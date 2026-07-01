@@ -353,10 +353,16 @@ class Bridge(QObject):
         elif self._wenlai_adapter and self._wenlai_adapter.is_active:
             self._pending_history_segment_label = self.wenlaiSegmentLabel
         else:
+            # 剪贴板段号优先于文本 ID / “1”兜底：剪贴板载文 text_id 为空，
+            # 此时若直接回退到“1”会丢掉真实段号。
+            seg_no = self._text_adapter.segment_no
             text_id = self._text_id
-            self._pending_history_segment_label = (
-                str(text_id) if text_id and text_id > 0 else "1"
-            )
+            if seg_no:
+                self._pending_history_segment_label = seg_no
+            else:
+                self._pending_history_segment_label = (
+                    str(text_id) if text_id and text_id > 0 else "1"
+                )
         self._pending_history_score_text = self._build_current_score_plain_text()
         self.typingEnded.emit()
 
@@ -392,6 +398,10 @@ class Bridge(QObject):
             total = self._typing_adapter.slice_total
             if idx > 0 and total > 0:
                 return f"第{idx}/{total}段"
+        # 剪贴板段号兜底（群赛文三行格式），优先于文本 ID 兜底。
+        seg_no = self._text_adapter.segment_no
+        if seg_no:
+            return f"第{seg_no}段"
         # 普通模式：使用文本ID作为段号（如果有）
         text_id = self._text_id
         if text_id and text_id > 0:
