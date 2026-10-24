@@ -1,4 +1,5 @@
 import sqlite3
+import threading
 from datetime import datetime
 from pathlib import Path
 
@@ -6,7 +7,14 @@ from ..models.entity.char_stat import CharStat
 
 
 class SqliteCharStatsRepository:
-    """基于 SQLite 的字符统计持久化实现。"""
+    """基于 SQLite 的字符统计持久化实现。
+
+    连接管理：进程内单连接复用（惰性创建），全部访问经 Lock 串行化——
+    调用方既有主线程（打字路径逐字 get）也有 QThreadPool 线程
+    （flush_async 的 save_batch），旧实现逐次新建连接、无 WAL、
+    无 busy_timeout，读写并发存在 database is locked 风险。
+    现统一：WAL + busy_timeout + synchronous=NORMAL。
+    """
 
     CREATE_TABLE_SQL = """
     CREATE TABLE IF NOT EXISTS char_stats (
@@ -24,14 +32,36 @@ class SqliteCharStatsRepository:
 
     def __init__(self, db_path: str):
         self._db_path = db_path
+        self._conn: sqlite3.Connection | None = None
+        self._lock = threading.Lock()
+
+    def _connection(self) -> sqlite3.Connection:
+        """惰性创建并复用唯一连接（调用方必须持锁）。"""
+        if self._conn is None:
+            Path(self._db_path).parent.mkdir(parents=True, exist_ok=True)
+            conn = sqlite3.connect(self._db_path, check_same_thread=False)
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("PRAGMA busy_timeout=5000")
+            conn.execute("PRAGMA synchronous=NORMAL")
+            self._conn = conn
+        return self._conn
+
+    def close(self) -> None:
+        """关闭共享连接（进程退出/测试清理时调用）。"""
+        with self._lock:
+            if self._conn is not None:
+                self._conn.close()
+                self._conn = None
 
     def init_db(self) -> None:
-        Path(self._db_path).parent.mkdir(parents=True, exist_ok=True)
-        with sqlite3.connect(self._db_path) as conn:
-            conn.execute(self.CREATE_TABLE_SQL)
+        with self._lock:
+            conn = self._connection()
+            with conn:
+                conn.execute(self.CREATE_TABLE_SQL)
 
     def get(self, char: str) -> CharStat | None:
-        with sqlite3.connect(self._db_path) as conn:
+        with self._lock:
+            conn = self._connection()
             row = conn.execute(
                 "SELECT char, char_count, error_char_count, total_ms, min_ms, max_ms, last_seen "
                 "FROM char_stats WHERE char = ?",
@@ -43,7 +73,8 @@ class SqliteCharStatsRepository:
         if not chars:
             return []
         placeholders = ",".join("?" for _ in chars)
-        with sqlite3.connect(self._db_path) as conn:
+        with self._lock:
+            conn = self._connection()
             rows = conn.execute(
                 "SELECT char, char_count, error_char_count, total_ms, min_ms, max_ms, last_seen "
                 f"FROM char_stats WHERE char IN ({placeholders})",
@@ -89,7 +120,8 @@ class SqliteCharStatsRepository:
             params.extend([cutoff, recent_days])
 
         params.append(n)
-        with sqlite3.connect(self._db_path) as conn:
+        with self._lock:
+            conn = self._connection()
             rows = conn.execute(
                 f"SELECT char, char_count, error_char_count, total_ms, min_ms, max_ms, last_seen "
                 f"FROM char_stats {where} ORDER BY {order_by} LIMIT ?",
@@ -102,63 +134,68 @@ class SqliteCharStatsRepository:
 
     def save(self, stat: CharStat) -> None:
         now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        with sqlite3.connect(self._db_path) as conn:
-            conn.execute(
-                "INSERT INTO char_stats (char, char_count, error_char_count, total_ms, min_ms, max_ms, last_seen, last_synced_at, is_dirty) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, NULL, 1) "
-                "ON CONFLICT(char) DO UPDATE SET "
-                "char_count = ?, error_char_count = ?, total_ms = ?, "
-                "min_ms = ?, max_ms = ?, last_seen = ?, is_dirty = 1",
-                (
-                    stat.char,
-                    stat.char_count,
-                    stat.error_char_count,
-                    stat.total_ms,
-                    stat.min_ms,
-                    stat.max_ms,
-                    stat.last_seen or now,
-                    stat.char_count,
-                    stat.error_char_count,
-                    stat.total_ms,
-                    stat.min_ms,
-                    stat.max_ms,
-                    stat.last_seen or now,
-                ),
-            )
+        with self._lock:
+            conn = self._connection()
+            with conn:
+                conn.execute(
+                    "INSERT INTO char_stats (char, char_count, error_char_count, total_ms, min_ms, max_ms, last_seen, last_synced_at, is_dirty) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, NULL, 1) "
+                    "ON CONFLICT(char) DO UPDATE SET "
+                    "char_count = ?, error_char_count = ?, total_ms = ?, "
+                    "min_ms = ?, max_ms = ?, last_seen = ?, is_dirty = 1",
+                    (
+                        stat.char,
+                        stat.char_count,
+                        stat.error_char_count,
+                        stat.total_ms,
+                        stat.min_ms,
+                        stat.max_ms,
+                        stat.last_seen or now,
+                        stat.char_count,
+                        stat.error_char_count,
+                        stat.total_ms,
+                        stat.min_ms,
+                        stat.max_ms,
+                        stat.last_seen or now,
+                    ),
+                )
 
     def save_batch(self, stats: list[CharStat]) -> None:
         if not stats:
             return
         now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        with sqlite3.connect(self._db_path) as conn:
-            conn.executemany(
-                "INSERT INTO char_stats (char, char_count, error_char_count, total_ms, min_ms, max_ms, last_seen, last_synced_at, is_dirty) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, NULL, 1) "
-                "ON CONFLICT(char) DO UPDATE SET "
-                "char_count = ?, error_char_count = ?, total_ms = ?, "
-                "min_ms = ?, max_ms = ?, last_seen = ?, is_dirty = 1",
-                [
-                    (
-                        s.char,
-                        s.char_count,
-                        s.error_char_count,
-                        s.total_ms,
-                        s.min_ms,
-                        s.max_ms,
-                        s.last_seen or now,
-                        s.char_count,
-                        s.error_char_count,
-                        s.total_ms,
-                        s.min_ms,
-                        s.max_ms,
-                        s.last_seen or now,
-                    )
-                    for s in stats
-                ],
-            )
+        with self._lock:
+            conn = self._connection()
+            with conn:
+                conn.executemany(
+                    "INSERT INTO char_stats (char, char_count, error_char_count, total_ms, min_ms, max_ms, last_seen, last_synced_at, is_dirty) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, NULL, 1) "
+                    "ON CONFLICT(char) DO UPDATE SET "
+                    "char_count = ?, error_char_count = ?, total_ms = ?, "
+                    "min_ms = ?, max_ms = ?, last_seen = ?, is_dirty = 1",
+                    [
+                        (
+                            s.char,
+                            s.char_count,
+                            s.error_char_count,
+                            s.total_ms,
+                            s.min_ms,
+                            s.max_ms,
+                            s.last_seen or now,
+                            s.char_count,
+                            s.error_char_count,
+                            s.total_ms,
+                            s.min_ms,
+                            s.max_ms,
+                            s.last_seen or now,
+                        )
+                        for s in stats
+                    ],
+                )
 
     def get_all(self) -> list[CharStat]:
-        with sqlite3.connect(self._db_path) as conn:
+        with self._lock:
+            conn = self._connection()
             rows = conn.execute(
                 "SELECT char, char_count, error_char_count, total_ms, min_ms, max_ms, last_seen "
                 "FROM char_stats"

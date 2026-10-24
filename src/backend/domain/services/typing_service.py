@@ -16,7 +16,7 @@ from datetime import datetime
 from time import time
 
 from ...models.entity.session_stat import SessionStat
-from ...utils.logger import log_debug
+from ...utils.logger import log_debug, log_debug_enabled
 from .char_stats_service import CharStatsService
 
 # 标顶排除标点集——输入法使用标点符号把首选字顶上屏时，
@@ -322,13 +322,14 @@ class TypingService:
                 )
                 if is_phrase:
                     self._state.phrase_positions.add(pos)
-                log_debug(
-                    f"[TypingService] handle_committed_text: "
-                    f"s='{s}' grow_length={grow_length} begin_pos={begin_pos} "
-                    f"pos={pos} char='{char}' char_count_before={self._state.score_data.char_count} "
-                    f"elapsed_ms={elapsed_ms:.0f} per_char_ms={per_char_ms:.0f} "
-                    f"is_phrase={is_phrase} phrase_positions={sorted(self._state.phrase_positions)}"
-                )
+                if log_debug_enabled():
+                    log_debug(
+                        f"[TypingService] handle_committed_text: "
+                        f"s='{s}' grow_length={grow_length} begin_pos={begin_pos} "
+                        f"pos={pos} char='{char}' char_count_before={self._state.score_data.char_count} "
+                        f"elapsed_ms={elapsed_ms:.0f} per_char_ms={per_char_ms:.0f} "
+                        f"is_phrase={is_phrase} phrase_positions={sorted(self._state.phrase_positions)}"
+                    )
                 # 累积字符统计
                 if self._char_stats_service:
                     self._char_stats_service.accumulate(char, per_char_ms, is_error)
@@ -467,10 +468,11 @@ class TypingService:
         phrase = self._state.phrase_positions
         total_input = self._state.score_data.char_count
 
-        log_debug(
-            f"[TypingService] _compute_word_typing_rate: "
-            f"total_input={total_input} phrase_positions={sorted(phrase)}"
-        )
+        if log_debug_enabled():
+            log_debug(
+                f"[TypingService] _compute_word_typing_rate: "
+                f"total_input={total_input} phrase_positions={sorted(phrase)}"
+            )
 
         if total_input <= 0 or not phrase:
             log_debug(

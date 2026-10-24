@@ -151,6 +151,11 @@ def log_debug(message: str) -> None:
     _logger.debug(message)
 
 
+def log_debug_enabled() -> bool:
+    """热路径惰性日志守卫：debug 未开启时应跳过昂贵的消息构造（f-string/排序等）。"""
+    return _logger.isEnabledFor(logging.DEBUG)
+
+
 def log_info(message: str) -> None:
     _logger.info(message)
 

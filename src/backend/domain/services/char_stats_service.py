@@ -3,7 +3,7 @@ import heapq
 from ...models.entity.char_stat import CharStat
 from ...ports.async_executor import AsyncExecutor
 from ...ports.char_stats_repository import CharStatsRepository
-from ...utils.logger import log_debug
+from ...utils.logger import log_debug, log_debug_enabled
 
 
 def _is_cjk(char: str) -> bool:
@@ -77,11 +77,12 @@ class CharStatsService:
         old_count = session_stat.char_count
         session_stat.accumulate(keystroke_ms, is_error)
         self._session_dirty.add(char)
-        log_debug(
-            f"[CharStatsService] accumulate: char='{char}' "
-            f"input_ms={keystroke_ms:.0f} session_count={old_count} session_avg={old_avg:.0f}ms "
-            f"→ session_count={session_stat.char_count} session_avg={session_stat.avg_ms:.0f}ms"
-        )
+        if log_debug_enabled():
+            log_debug(
+                f"[CharStatsService] accumulate: char='{char}' "
+                f"input_ms={keystroke_ms:.0f} session_count={old_count} session_avg={old_avg:.0f}ms "
+                f"→ session_count={session_stat.char_count} session_avg={session_stat.avg_ms:.0f}ms"
+            )
 
     def warm_chars(self, chars: list[str]) -> None:
         if not chars:
@@ -176,10 +177,11 @@ class CharStatsService:
 
         phrase = phrase_positions or set()
 
-        log_debug(
-            f"[CharStatsService] get_slow_entries: text='{text}' "
-            f"slow_positions={sorted(slow_positions)} phrase_positions={sorted(phrase)}"
-        )
+        if log_debug_enabled():
+            log_debug(
+                f"[CharStatsService] get_slow_entries: text='{text}' "
+                f"slow_positions={sorted(slow_positions)} phrase_positions={sorted(phrase)}"
+            )
 
         # 1. 提取 phrase_positions 中的连续区间（词组区间）
         phrase_ranges: list[tuple[int, int]] = []
