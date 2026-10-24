@@ -26,10 +26,12 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import parse_qs, quote, unquote, urljoin, urlparse
 
-from Crypto.Cipher import AES
+from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
 from .regex_worker import (
     REGEX_WORKER_MAX_INPUT_CHARS as REGEX_MAX_INPUT_CHARS,
+)
+from .regex_worker import (
     _has_nested_quantifier,
 )
 
@@ -338,20 +340,24 @@ def _zero_pad(data: bytes) -> bytes:
     return data + b"\x00" * pad_len
 
 
+def _aes_cbc_cipher(key_b: bytes, iv_b: bytes) -> Cipher:
+    return Cipher(algorithms.AES(key_b), modes.CBC(iv_b))
+
+
 def _p_aes_cbc_encrypt(key: Any, iv: Any, data: Any) -> bytes:
     key_b, iv_b, data_b = _t_bytes(key), _t_bytes(iv), _t_bytes(data)
     if len(key_b) != 16 or len(iv_b) != 16:
         raise DslError
-    cipher = AES.new(key_b, AES.MODE_CBC, iv_b)
-    return cipher.encrypt(_zero_pad(data_b))
+    encryptor = _aes_cbc_cipher(key_b, iv_b).encryptor()
+    return encryptor.update(_zero_pad(data_b)) + encryptor.finalize()
 
 
 def _p_aes_cbc_decrypt(key: Any, iv: Any, data: Any) -> bytes:
     key_b, iv_b, data_b = _t_bytes(key), _t_bytes(iv), _t_bytes(data)
     if len(key_b) != 16 or len(iv_b) != 16:
         raise DslError
-    cipher = AES.new(key_b, AES.MODE_CBC, iv_b)
-    return cipher.decrypt(data_b).rstrip(b"\x00")
+    decryptor = _aes_cbc_cipher(key_b, iv_b).decryptor()
+    return (decryptor.update(data_b) + decryptor.finalize()).rstrip(b"\x00")
 
 
 def _p_xor(a: Any, b: Any) -> bytes:
