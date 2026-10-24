@@ -111,3 +111,26 @@ def test_event_log_covers_all_mutation_types():
         "ReadOnlySet",
         "SessionStopped",
     } <= kinds
+
+
+def test_read_only_commit_rejected_without_event_or_state_change():
+    """2b：完成态/锁定期的迟到提交由状态所有者直接拒收，不入事件日志。"""
+    service = TypingService()
+    service.set_plain_doc(DOC)
+    service.set_total_chars(len(DOC))
+    service.start()
+    service.handle_committed_text("你好", 2)
+    service.set_read_only(True)
+    events_before = len(service.events)
+    char_before = service.state.score_data.char_count
+    updates, completed = service.handle_committed_text("世界", 2)
+    assert updates == [] and completed is False
+    assert service.state.score_data.char_count == char_before
+    assert len(service.events) == events_before
+    assert service.rejected_commits == 1
+    assert service.verify_replay()
+    # 解锁后提交恢复正常
+    service.set_read_only(False)
+    service.handle_committed_text("世界", 2)
+    assert service.state.score_data.char_count == char_before + 2
+    assert service.verify_replay()

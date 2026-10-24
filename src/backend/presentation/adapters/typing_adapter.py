@@ -345,7 +345,7 @@ class TypingAdapter(QObject):
         self._typing_service.set_plain_doc(plain_doc)
         self._typing_service.clear()
         self._reset_signal_cache()
-        self._typing_service.state.is_started = False
+        self._typing_service.stop()
         self._set_paused(False)
         self._emit_typing_signals()
         changed = self._typing_service.set_read_only(False)

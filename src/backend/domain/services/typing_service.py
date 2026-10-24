@@ -105,6 +105,12 @@ class TypingService:
         self._state = TypingState()
         self._char_stats_service = char_stats_service
         self._events: list[TypingEvent] = []
+        self._rejected_commits = 0
+
+    @property
+    def rejected_commits(self) -> int:
+        """因只读态被拒的提交次数（实例生命周期累计，仅诊断用）。"""
+        return self._rejected_commits
 
     @property
     def events(self) -> tuple[TypingEvent, ...]:
@@ -294,6 +300,13 @@ class TypingService:
                 char_updates: [(pos, char, is_error), ...] 需要更新的字符列表
                 is_completed: 是否打字完成
         """
+        if self._state.is_read_only:
+            # 完成态/载文锁定期的迟到 onTextChanged：状态所有者直接拒收，
+            # 不再只依赖 Adapter 的调用方守卫（防御纵深）。
+            self._rejected_commits += 1
+            if log_debug_enabled():
+                log_debug("[TypingService] handle_committed_text rejected: read-only")
+            return [], False
         event = TextCommitted(
             text=s, grow_length=grow_length, timestamp_ms=time() * 1000
         )

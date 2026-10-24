@@ -48,3 +48,15 @@ TypingService 的状态由 QML 异步 onTextChanged 回调与计时器、按键�
 
 新增引擎行为 = 加事件类型 + apply 分支 + 回放等价测试；调试时可直接
 打印事件日志复现会话，无需复现用户操作时序。
+
+## Phase 2b 补记（2026-10-24）
+
+- Adapter 载文路径仍有一处服务外直接写（`state.is_started = False`），
+  改为 `service.stop()`（SessionStopped 事件）；至此 TypingState 真正再无
+  服务外直接写（全仓 grep 验证）。
+- 状态所有者增加只读守卫：`handle_committed_text` 在 read_only 时直接
+  拒收迟到提交（不入事件日志，`rejected_commits` 计数供诊断），不再只
+  依赖 Adapter 的调用方守卫。生产流程中 Adapter 已先行拦截，行为不变。
+- 未做：基于内容指纹的重复提交去重——同一文本的合法重打与 IME 回流
+  重发在服务层不可区分，需 QML 侧事件身份协议，留待后续协议变更时
+  一并设计，不在此处用启发式猜测。
