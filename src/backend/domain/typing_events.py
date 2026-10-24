@@ -1,0 +1,422 @@
+"""打字会话事件溯源（Phase 2a）。
+
+TypingService 的每次状态变更先记为不可变事件，再由 apply_event 落到
+TypingState；状态 = 事件折叠。事件日志是会话的完整审计轨迹：
+
+- 排序/迟到/重复的 QML onTextChanged 事件不再直接改状态（现状的 begin_pos
+  越界、clear() 提前清零等陷阱均源于此），后续步骤可在回放层校验与纠正。
+- 计时口径（现状 QTimer 150ms 定步长，见分析 S6）与事件解耦：时间以
+  TimeAdvanced(interval) 的值进入日志，日后改真实时钟差无需改事件结构。
+- 回放不触碰字符统计服务（char_stats sink 为 None 时跳过累积），因此
+  replay(log) 与 live 状态可逐字段比对，测试锁死该等价性。
+
+注意：回放不复现 get_history_record 的读时副作用（date 打戳、
+word_typing_rate 回写），二者仍在读取时计算。
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import TYPE_CHECKING
+
+from ..utils.logger import log_debug, log_debug_enabled
+from .services.char_stats_service import CharStatsService
+
+if TYPE_CHECKING:
+    from .services.typing_service import TypingState
+
+
+@dataclass(frozen=True)
+class SessionStarted:
+    timestamp_ms: float
+
+
+@dataclass(frozen=True)
+class SessionStopped:
+    pass
+
+
+@dataclass(frozen=True)
+class SessionCleared:
+    """对应 clear()：刻意不重置 char_count / wrong_char_count /
+    wrong_char_prefix_sum（QML 异步 onTextChanged 陷阱，见 AGENTS.md）。"""
+
+
+@dataclass(frozen=True)
+class SessionReset:
+    """对应 reset()：状态整体换新。回放时将累加器重置为全新 TypingState。"""
+
+
+@dataclass(frozen=True)
+class TotalCharsSet:
+    total: int
+
+
+@dataclass(frozen=True)
+class PlainDocSet:
+    text: str
+
+
+@dataclass(frozen=True)
+class TextIdSet:
+    text_id: int | None
+
+
+@dataclass(frozen=True)
+class TextTitleSet:
+    title: str
+
+
+@dataclass(frozen=True)
+class ReadOnlySet:
+    read_only: bool
+
+
+@dataclass(frozen=True)
+class CursorMoved:
+    position: int
+
+
+@dataclass(frozen=True)
+class KeyCounted:
+    pass
+
+
+@dataclass(frozen=True)
+class BackspaceCounted:
+    pass
+
+
+@dataclass(frozen=True)
+class CorrectionCounted:
+    pass
+
+
+@dataclass(frozen=True)
+class TimeAdvanced:
+    interval: float
+
+
+@dataclass(frozen=True)
+class PunctKeyRecorded:
+    key_code: int
+    timestamp_ms: float
+
+
+@dataclass(frozen=True)
+class TextCommitted:
+    text: str
+    grow_length: int
+    timestamp_ms: float
+
+
+@dataclass(frozen=True)
+class PeaksUpdated:
+    pass
+
+
+@dataclass(frozen=True)
+class PeaksSnapshotted:
+    """完成时把 TypingState 峰值回填到 SessionStat（供 ScoreDTO 读取）。"""
+
+    speed: float
+    key_stroke: float
+    code_length: float
+
+
+@dataclass(frozen=True)
+class SlowCharsCaptured:
+    entries: tuple[tuple[str, float], ...] = ()
+
+
+TypingEvent = (
+    SessionStarted
+    | SessionStopped
+    | SessionCleared
+    | SessionReset
+    | TotalCharsSet
+    | PlainDocSet
+    | TextIdSet
+    | TextTitleSet
+    | ReadOnlySet
+    | CursorMoved
+    | KeyCounted
+    | BackspaceCounted
+    | CorrectionCounted
+    | TimeAdvanced
+    | PunctKeyRecorded
+    | TextCommitted
+    | PeaksUpdated
+    | PeaksSnapshotted
+    | SlowCharsCaptured
+)
+
+
+def _count_non_punct(text: str, exclude: frozenset[str]) -> int:
+    return sum(1 for c in text if c not in exclude)
+
+
+def apply_event(
+    state: TypingState,
+    event: TypingEvent,
+    char_stats: CharStatsService | None = None,
+    exclude_puncts: frozenset[str] = frozenset(),
+) -> tuple[list[tuple[int, str, bool]], bool]:
+    """将单个事件落到状态，返回 (char_updates, is_completed)。
+
+    与 TypingService 旧方法逐行同义；char_stats 为 None 时跳过字符统计
+    累积（回放路径），其余状态变更完全一致。
+    """
+    from .services.typing_service import EXCLUDE_PUNCTS
+
+    puncts = exclude_puncts or EXCLUDE_PUNCTS
+    s = state.score_data
+
+    if isinstance(event, SessionStarted):
+        state.last_commit_time_ms = event.timestamp_ms
+        state.is_started = True
+        return [], False
+    if isinstance(event, SessionStopped):
+        state.is_started = False
+        return [], False
+    if isinstance(event, SessionCleared):
+        s.time = 0.0
+        s.key_stroke_count = 0
+        s.backspace_count = 0
+        s.correction_count = 0
+        s.date = ""
+        s.slow_chars = []
+        s.biao_ding_count = 0
+        s.peak_speed = 0.0
+        s.peak_key_stroke = 0.0
+        s.peak_code_length = 0.0
+        state.last_commit_time_ms = 0.0
+        state.char_commit_times.clear()
+        state.phrase_positions.clear()
+        state.last_punct_key_time_ms = 0.0
+        state.last_punct_key_code = 0
+        if char_stats is not None:
+            char_stats.clear()
+        return [], False
+    if isinstance(event, SessionReset):
+        raise TypeError("SessionReset 由回放循环处理，不可直接 apply")
+    if isinstance(event, TotalCharsSet):
+        state.total_chars = event.total
+        s.char_count = 0
+        s.wrong_char_count = 0
+        state.wrong_char_prefix_sum = {}
+        state.peak_speed = 0.0
+        state.peak_key_stroke = 0.0
+        state.peak_code_length = float("inf")
+        return [], False
+    if isinstance(event, PlainDocSet):
+        state.plain_doc = event.text
+        return [], False
+    if isinstance(event, TextIdSet):
+        state.text_id = event.text_id
+        return [], False
+    if isinstance(event, TextTitleSet):
+        state.text_title = event.title
+        return [], False
+    if isinstance(event, ReadOnlySet):
+        state.is_read_only = event.read_only
+        return [], False
+    if isinstance(event, CursorMoved):
+        state.cursor_position = event.position
+        return [], False
+    if isinstance(event, KeyCounted):
+        s.key_stroke_count += 1
+        return [], False
+    if isinstance(event, BackspaceCounted):
+        s.backspace_count += 1
+        return [], False
+    if isinstance(event, CorrectionCounted):
+        s.correction_count += 1
+        return [], False
+    if isinstance(event, TimeAdvanced):
+        s.time += event.interval
+        return [], False
+    if isinstance(event, PunctKeyRecorded):
+        state.last_punct_key_time_ms = event.timestamp_ms
+        state.last_punct_key_code = event.key_code
+        return [], False
+    if isinstance(event, PeaksUpdated):
+        if s.time <= 0:
+            return [], False
+        state.peak_speed = max(state.peak_speed, s.speed)
+        state.peak_key_stroke = max(state.peak_key_stroke, s.keyStroke)
+        if s.char_count > 0 and s.codeLength < state.peak_code_length:
+            state.peak_code_length = s.codeLength
+        return [], False
+    if isinstance(event, SlowCharsCaptured):
+        s.slow_chars = list(event.entries)
+        return [], False
+    if isinstance(event, PeaksSnapshotted):
+        s.peak_speed = event.speed
+        s.peak_key_stroke = event.key_stroke
+        s.peak_code_length = event.code_length
+        return [], False
+    if isinstance(event, TextCommitted):
+        return _apply_text_committed(state, event, char_stats, puncts)
+    raise TypeError(f"未知事件类型：{type(event)!r}")
+
+
+def _apply_text_committed(
+    state: TypingState,
+    event: TextCommitted,
+    char_stats: CharStatsService | None,
+    puncts: frozenset[str],
+) -> tuple[list[tuple[int, str, bool]], bool]:
+    """handle_committed_text 的事件版（逻辑逐行同义）。"""
+    s = state.score_data
+    text = event.text
+    grow_length = event.grow_length
+    char_updates: list[tuple[int, str, bool]] = []
+    is_completed = False
+    begin_pos = s.char_count + grow_length - len(text)
+    if begin_pos < 0:
+        return char_updates, is_completed
+    now_ms = event.timestamp_ms
+
+    if grow_length > 0:
+        if state.last_commit_time_ms == 0.0:
+            state.last_commit_time_ms = now_ms
+        elapsed_ms = now_ms - state.last_commit_time_ms
+        per_char_ms = elapsed_ms / max(grow_length, 1)
+
+        non_punct_count = _count_non_punct(text, puncts)
+        for i in range(len(text)):
+            pos = begin_pos + i
+            if pos >= state.total_chars:
+                break
+            char = state.plain_doc[pos]
+            is_error = text[i] != char
+            char_updates.append((pos, char, is_error))
+
+            pre_sum = state.wrong_char_prefix_sum.get(pos - 1, 0) if pos > 0 else 0
+            state.wrong_char_prefix_sum[pos] = pre_sum + (1 if is_error else 0)
+            s.wrong_char_count = state.wrong_char_prefix_sum.get(pos, 0)
+
+            state.char_commit_times[pos] = now_ms
+            is_phrase = (
+                grow_length > 1
+                and pos >= s.char_count
+                and non_punct_count >= 2
+                and text[i] not in puncts
+            )
+            if is_phrase:
+                state.phrase_positions.add(pos)
+            if log_debug_enabled():
+                log_debug(
+                    f"[TypingService] handle_committed_text: "
+                    f"s='{text}' grow_length={grow_length} begin_pos={begin_pos} "
+                    f"pos={pos} char='{char}' char_count_before={s.char_count} "
+                    f"elapsed_ms={elapsed_ms:.0f} per_char_ms={per_char_ms:.0f} "
+                    f"is_phrase={is_phrase} phrase_positions={sorted(state.phrase_positions)}"
+                )
+            if char_stats is not None:
+                char_stats.accumulate(char, per_char_ms, is_error)
+
+        state.last_commit_time_ms = now_ms
+        s.char_count += grow_length
+
+        if text and state.last_punct_key_time_ms > 0:
+            key_ms = state.last_punct_key_time_ms
+            if now_ms - key_ms <= 20 and text[-1] in puncts:
+                s.biao_ding_count += 1
+                state.last_punct_key_time_ms = 0.0
+
+        if (
+            state.total_chars > 0
+            and s.char_count >= state.total_chars
+            and state.is_started
+        ):
+            last_pos = state.total_chars - 1
+            prev_wrong = state.wrong_char_prefix_sum.get(last_pos - 1, 0)
+            last_wrong = state.wrong_char_prefix_sum.get(last_pos, prev_wrong)
+            if last_wrong == prev_wrong:
+                is_completed = True
+    else:
+        for i in range(len(text)):
+            if begin_pos + i >= state.total_chars:
+                break
+            char = state.plain_doc[begin_pos + i]
+            is_error = text[i] != char
+            char_updates.append((begin_pos + i, char, is_error))
+
+            pre_sum = (
+                state.wrong_char_prefix_sum.get(begin_pos + i - 1, 0)
+                if begin_pos + i > 0
+                else 0
+            )
+            state.wrong_char_prefix_sum[begin_pos + i] = pre_sum + (
+                1 if is_error else 0
+            )
+            s.wrong_char_count = state.wrong_char_prefix_sum.get(begin_pos + i, 0)
+
+        if grow_length < 0:
+            char_count = s.char_count
+            for i in range(char_count + grow_length, char_count):
+                char_updates.append((i, "", False))
+                state.phrase_positions.discard(i)
+            state.last_commit_time_ms = now_ms
+
+        s.char_count += grow_length
+
+    return char_updates, is_completed
+
+
+def replay(
+    events: list[TypingEvent] | tuple[TypingEvent, ...],
+    char_stats: CharStatsService | None = None,
+) -> TypingState:
+    """从事件日志折叠出状态（SessionReset 将累加器换新）。"""
+    from .services.typing_service import TypingState
+
+    state = TypingState()
+    for event in events:
+        if isinstance(event, SessionReset):
+            state = TypingState()
+            continue
+        apply_event(state, event, char_stats)
+    return state
+
+
+def states_equal(a: TypingState, b: TypingState) -> bool:
+    """回放等价性比较：除 get_history_record 读时副作用字段
+    （date 打戳、word_typing_rate 回写）外逐项比对。"""
+    sa, sb = a.score_data, b.score_data
+    score_fields = (
+        "time",
+        "key_stroke_count",
+        "char_count",
+        "wrong_char_count",
+        "backspace_count",
+        "correction_count",
+        "peak_speed",
+        "peak_key_stroke",
+        "peak_code_length",
+        "biao_ding_count",
+        "slow_chars",
+    )
+    if any(getattr(sa, f) != getattr(sb, f) for f in score_fields):
+        return False
+    state_fields = (
+        "total_chars",
+        "cursor_position",
+        "is_started",
+        "is_read_only",
+        "wrong_char_prefix_sum",
+        "last_commit_time_ms",
+        "plain_doc",
+        "text_id",
+        "text_title",
+        "peak_speed",
+        "peak_key_stroke",
+        "peak_code_length",
+        "char_commit_times",
+        "phrase_positions",
+        "last_punct_key_time_ms",
+        "last_punct_key_code",
+    )
+    return all(getattr(a, f) == getattr(b, f) for f in state_fields)

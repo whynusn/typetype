@@ -1,0 +1,113 @@
+"""事件溯源测试：服务驱动的会话脚本经回放后必须与 live 状态逐项一致，
+且事件日志完整记录了全部变更（含无操作提交与峰值快照）。"""
+
+from src.backend.domain.services.typing_service import TypingService
+from src.backend.domain.typing_events import (
+    PeaksSnapshotted,
+    TextCommitted,
+    replay,
+    states_equal,
+)
+
+DOC = "你好世界这是一个测试文本"
+
+
+def _drive(service: TypingService) -> None:
+    """一段覆盖主路径的会话脚本（时间戳固定，保证回放确定性）。"""
+    service.set_plain_doc(DOC)
+    service.set_total_chars(len(DOC))
+    service.set_text_title("测试")
+    service.start()
+    # 首字正确 + 第二字错误 + 词组提交（一次 2 字，触发 phrase 标记）
+    service.handle_committed_text("你", 1)
+    service.handle_committed_text("好", 1)  # 实际应为“好”？DOC[1] 是“好”，故正确
+    service.handle_committed_text("世错", 2)  # DOC[2:4]="世界"，"错"为错字
+    service.accumulate_key()
+    service.accumulate_key()
+    service.accumulate_backspace()
+    service.accumulate_correction()
+    service.accumulate_time(0.15)
+    service.accumulate_time(0.15)
+    service.update_peaks()
+    # 删除 1 字（回删“错”）
+    service.handle_committed_text("", -1)
+    # 标点键 + 20ms 内提交标点 → 标顶计数
+    service.record_punct_key(44)
+    service.handle_committed_text("，", 1)
+    service.snapshot_peaks()
+    service.set_cursor_position(5)
+    service.set_read_only(True)
+    service.stop()
+
+
+def test_replay_matches_live_state():
+    service = TypingService()
+    _drive(service)
+    assert service.verify_replay()
+    assert states_equal(replay(service.events), service.state)
+
+
+def test_replay_after_clear_and_reset():
+    service = TypingService()
+    _drive(service)
+    service.clear()
+    assert service.verify_replay()
+    service.reset()
+    assert service.verify_replay()
+    assert service.state.score_data.char_count == 0
+    # reset 后的新会话同样可回放
+    service.set_plain_doc(DOC)
+    service.set_total_chars(len(DOC))
+    service.start()
+    service.handle_committed_text("你好", 2)
+    assert service.verify_replay()
+
+
+def test_noop_commit_is_logged_but_changes_nothing():
+    """begin_pos 越界的提交旧逻辑静默丢弃；事件仍入账，回放同样无操作。"""
+    service = TypingService()
+    service.set_plain_doc(DOC)
+    service.set_total_chars(len(DOC))
+    before = service.state.score_data.char_count
+    updates, completed = service.handle_committed_text("xxxx", -99)
+    assert updates == [] and completed is False
+    assert service.state.score_data.char_count == before
+    assert service.verify_replay()
+    assert isinstance(service.events[-1], TextCommitted)
+
+
+def test_peak_snapshot_is_an_event():
+    service = TypingService()
+    service.set_plain_doc(DOC)
+    service.set_total_chars(len(DOC))
+    service.start()
+    service.accumulate_time(1.0)
+    service.handle_committed_text("你好", 2)
+    service.update_peaks()
+    service.snapshot_peaks()
+    assert service.state.score_data.peak_speed == service.state.peak_speed
+    assert any(isinstance(e, PeaksSnapshotted) for e in service.events)
+    assert service.verify_replay()
+
+
+def test_event_log_covers_all_mutation_types():
+    service = TypingService()
+    _drive(service)
+    kinds = {type(e).__name__ for e in service.events}
+    assert {
+        "PlainDocSet",
+        "TotalCharsSet",
+        "TextTitleSet",
+        "SessionStarted",
+        "TextCommitted",
+        "KeyCounted",
+        "BackspaceCounted",
+        "CorrectionCounted",
+        "TimeAdvanced",
+        "PeaksUpdated",
+        "PunctKeyRecorded",
+        "PeaksSnapshotted",
+        "CursorMoved",
+        "ReadOnlySet",
+        "SessionStopped",
+    } <= kinds

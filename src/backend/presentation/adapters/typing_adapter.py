@@ -165,9 +165,7 @@ class TypingAdapter(QObject):
             # 捕获慢字和峰值（必须在 flush_char_stats 之前，否则 _dirty 被清空）
             ts = self._typing_service
             ts.update_peaks()
-            ts.score_data.peak_speed = ts.peak_speed
-            ts.score_data.peak_key_stroke = ts.peak_key_stroke
-            ts.score_data.peak_code_length = ts.peak_code_length
+            ts.snapshot_peaks()
             ts.capture_slow_chars()
 
             self._typing_service.flush_char_stats()
