@@ -20,6 +20,7 @@ from PySide6.QtQuick import QQuickTextDocument
 
 from ...application.gateways.score_gateway import ScoreGateway
 from ...application.session_context import SourceMode, TypingSessionContext
+from ...domain.metrics import MetricContext, PeakValues, build_slice_stats
 from ...domain.services.typing_service import TypingService
 
 
@@ -174,26 +175,17 @@ class TypingAdapter(QObject):
             # 分片模式：在任何清理之前捕获 score_data 快照
             if self._slice_index is not None:
                 s = self._typing_service.score_data
-                self._last_slice_stats = {
-                    "speed": s.speed,
-                    "keyStroke": s.keyStroke,
-                    "codeLength": s.codeLength,
-                    "accuracy": s.accuracy,
-                    "keyAccuracy": s.keyAccuracy,
-                    "effectiveSpeed": s.effectiveSpeed,
-                    "wrong_char_count": s.wrong_char_count,
-                    "backspace_count": s.backspace_count,
-                    "correction_count": s.correction_count,
-                    "char_count": s.char_count,
-                    "key_stroke_count": s.key_stroke_count,
-                    "time": s.time,
-                    "peakSpeed": self._typing_service.peak_speed,
-                    "peakKeyStroke": self._typing_service.peak_key_stroke,
-                    "peakCodeLength": self._typing_service.peak_code_length
-                    if self._typing_service.peak_code_length != float("inf")
-                    else 0.0,
-                    "slowChars": s.slow_chars,
-                }
+                self._last_slice_stats = build_slice_stats(
+                    MetricContext(
+                        stat=s,
+                        peaks=PeakValues(
+                            speed=self._typing_service.peak_speed,
+                            key_stroke=self._typing_service.peak_key_stroke,
+                            code_length=self._typing_service.peak_code_length,
+                        ),
+                    ),
+                    slow_chars=s.slow_chars,
+                )
 
             # 通知状态机完成当前会话
             if self._session_context:

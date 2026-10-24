@@ -17,6 +17,7 @@ from time import time
 
 from ...models.entity.session_stat import SessionStat
 from ...utils.logger import log_debug, log_debug_enabled
+from ..metrics import MetricContext, PeakValues, build_history_record
 from .char_stats_service import CharStatsService
 
 # 标顶排除标点集——输入法使用标点符号把首选字顶上屏时，
@@ -436,26 +437,19 @@ class TypingService:
                 self._state.plain_doc,
                 phrase_positions=self._state.phrase_positions,
             )
-        return {
-            "speed": round(self._state.score_data.speed, 2),
-            "keyStroke": round(self._state.score_data.keyStroke, 2),
-            "codeLength": round(self._state.score_data.codeLength, 2),
-            "wrongNum": self._state.score_data.wrong_char_count,
-            "correctionCount": self._state.score_data.correction_count,
-            "backspaceCount": self._state.score_data.backspace_count,
-            "keyAccuracy": round(self._state.score_data.keyAccuracy, 2),
-            "charNum": self._state.score_data.char_count,
-            "time": round(self._state.score_data.time, 2),
-            "date": self._state.score_data.date,
-            "peakSpeed": round(self._state.peak_speed, 2),
-            "peakKeyStroke": round(self._state.peak_key_stroke, 2),
-            "peakCodeLength": round(self._state.peak_code_length, 2)
-            if self._state.peak_code_length != float("inf")
-            else 0.0,
-            "slowChars": slow_chars,
-            "wordTypingRate": word_typing_rate,
-            "biaoDingCount": self._state.score_data.biao_ding_count,
-        }
+        return build_history_record(
+            MetricContext(
+                stat=self._state.score_data,
+                peaks=PeakValues(
+                    speed=self._state.peak_speed,
+                    key_stroke=self._state.peak_key_stroke,
+                    code_length=self._state.peak_code_length,
+                ),
+                word_typing_rate=word_typing_rate,
+            ),
+            date=self._state.score_data.date,
+            slow_chars=slow_chars,
+        )
 
     def _compute_word_typing_rate(self) -> float:
         """计算打词率：词组字符数 / 总已输入字符数 × 100。
