@@ -5,6 +5,9 @@ from dataclasses import dataclass
 
 from src.backend.ports.key_codes import KeyCodes
 from src.backend.presentation.bridge import Bridge
+from src.backend.application.usecases.slice_progress_usecase import (
+    SliceProgressUseCase,
+)
 from src.backend.domain.services.char_stats_service import CharStatsService
 from src.backend.domain.services.typing_service import TypingService
 from src.backend.integration.noop_char_stats_repository import NoopCharStatsRepository
@@ -1428,7 +1431,7 @@ class TestBridgeSpecialPlatform:
             text_adapter=text_adapter,
             char_stats_adapter=char_stats_adapter,
             local_article_adapter=local_article_adapter,
-            text_slice_progress_store=store,
+            slice_progress_usecase=SliceProgressUseCase(store),
             key_listener=None,
         )
 
@@ -1491,7 +1494,7 @@ class TestBridgeSpecialPlatform:
             text_adapter=text_adapter,
             char_stats_adapter=char_stats_adapter,
             trainer_adapter=trainer_adapter,
-            text_slice_progress_store=store,
+            slice_progress_usecase=SliceProgressUseCase(store),
             key_listener=None,
         )
         key = _compute_progress_key("trainer", "t1")
@@ -1636,7 +1639,7 @@ def test_find_progress_title_scan_prefers_newest():
             char_stats_adapter=MagicMock(),
             key_listener=None,
         )
-        bridge._text_slice_progress_store = store
+        bridge._slice_progress_usecase = SliceProgressUseCase(store)
 
         # hash 查找一定失败（key 不存在于 JSON）
         entry, key = bridge._find_progress("__local_article__:999", "前五百")
@@ -1666,7 +1669,7 @@ def test_full_shuffle_save_restore_cycle():
             char_stats_adapter=MagicMock(),
             key_listener=None,
         )
-        bridge._text_slice_progress_store = store
+        bridge._slice_progress_usecase = SliceProgressUseCase(store)
 
         article_id = "前五百-abc123def456"
         article_title = "前五百"

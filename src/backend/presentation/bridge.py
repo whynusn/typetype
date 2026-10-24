@@ -9,7 +9,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 from typing import TYPE_CHECKING, Any
 
@@ -18,6 +17,9 @@ from PySide6.QtQuick import QQuickTextDocument
 
 from ..ports.key_codes import KeyCodes
 from ..utils.logger import log_info
+from ..application.usecases.slice_progress_usecase import (
+    compute_progress_key as _compute_progress_key,
+)
 
 
 if TYPE_CHECKING:
@@ -25,7 +27,7 @@ if TYPE_CHECKING:
     from ..application.gateways.typing_totals_gateway import TypingTotalsGateway
     from ..application.gateways.typing_history_gateway import TypingHistoryGateway
     from ..integration.slice_metrics_prefs_store import SliceMetricsPrefsStore
-    from ..integration.text_slice_progress_store import TextSliceProgressStore
+    from ..application.usecases.slice_progress_usecase import SliceProgressUseCase
     from .adapters.char_stats_adapter import CharStatsAdapter
     from .adapters.local_article_adapter import LocalArticleAdapter
     from .adapters.registry_adapter import RegistryAdapter
@@ -84,19 +86,6 @@ class _FederationSegmentAdapter:
             "content_hash": str(data.get("content_hash", "")),
             "content": content,
         }
-
-
-def _compute_progress_key(key_type: str, identifier: str) -> str:
-    """统一的进度 key 生成。key_type: "local_article" / "trainer" / "custom_text"。"""
-    if key_type == "local_article":
-        return f"__local_article__:{identifier}"
-    if key_type == "trainer":
-        return f"__trainer__:{identifier}"
-    if key_type == "ott":
-        return f"ott:{identifier}"
-    return (
-        f"__custom_text__:{hashlib.sha256(identifier.encode('utf-8')).hexdigest()[:16]}"
-    )
 
 
 class Bridge(QObject):
@@ -218,7 +207,7 @@ class Bridge(QObject):
         typing_history_gateway: "TypingHistoryGateway | None" = None,
         key_listener: KeyListener | None = None,
         slice_metrics_prefs_store: "SliceMetricsPrefsStore | None" = None,
-        text_slice_progress_store: "TextSliceProgressStore | None" = None,
+        slice_progress_usecase: "SliceProgressUseCase | None" = None,
         ott_segment_provider_cls: "type | None" = None,
         update_adapter: "UpdateAdapter | None" = None,
         open_library_view_state_store: "ExpandedStateStore | None" = None,
@@ -244,7 +233,7 @@ class Bridge(QObject):
         self._trend_period = "day"
         self._key_listener = key_listener
         self._slice_metrics_prefs_store = slice_metrics_prefs_store
-        self._text_slice_progress_store = text_slice_progress_store
+        self._slice_progress_usecase = slice_progress_usecase
         # OttSegmentProvider 类由 container.py 装配注入（复用同一实现，参数每次实例化）
         self._ott_segment_provider_cls = ott_segment_provider_cls
         self._update_adapter = update_adapter
@@ -2038,7 +2027,7 @@ class Bridge(QObject):
         stats = self._typing_adapter.get_last_slice_stats()
         log_info(
             f"[collectSliceResult] stats={stats is not None} "
-            f"store={self._text_slice_progress_store is not None} "
+            f"store={self._slice_progress_usecase is not None} "
             f"slice_mode={self._typing_adapter.is_slice_mode()} "
             f"backend={self._coordinator.source_slice_backend}"
         )
@@ -2048,55 +2037,31 @@ class Bridge(QObject):
         self.sliceStatusChanged.emit(self._typing_adapter.get_slice_status())
         self.sliceModeChanged.emit()
 
-        if self._text_slice_progress_store and self._typing_adapter.is_slice_mode():
-            from datetime import datetime
-
+        if self._slice_progress_usecase and self._typing_adapter.is_slice_mode():
             snapshot = self._typing_adapter.get_slice_progress_snapshot()
             if snapshot:
                 # source-based 路径（本地文库、练单器）始终使用后端标识作为进度 key，
                 # 不受全文乱序影响。_progress_key_override 用于全文乱序本地文库路径
                 # （source_slice_backend 为 None 但需要使用 local_article 前缀 key）。
-                if self._progress_key_override:
-                    text = self._progress_key_override
-                elif self._coordinator.source_slice_backend == "local_article":
-                    text = _compute_progress_key(
-                        "local_article", self._coordinator.source_slice_article_id
-                    )
-                elif self._coordinator.source_slice_backend == "trainer":
-                    text = _compute_progress_key(
-                        "trainer", self._coordinator.source_slice_trainer_id
-                    )
-                else:
-                    # text-based 路径：使用乱序前原文（如有）生成稳定的 key
-                    raw = self._progress_key_text or snapshot["slice_text"]
-                    text = _compute_progress_key("custom_text", raw)
-                if not text:
-                    return
-                title = self._typing_adapter.text_title
-                # 保存下一片索引（用户正在打的片），而非刚完成的片
-                next_slice = (
-                    (snapshot["slice_index"] % snapshot["slice_total"]) + 1
-                    if snapshot["slice_total"] > 0
-                    else snapshot["slice_index"]
+                # text-based 路径：使用乱序前原文（如有）生成稳定的 key。
+                key = self._slice_progress_usecase.resolve_key(
+                    backend=self._coordinator.source_slice_backend,
+                    article_id=self._coordinator.source_slice_article_id,
+                    trainer_id=self._coordinator.source_slice_trainer_id,
+                    key_override=self._progress_key_override,
+                    raw_text=self._progress_key_text or snapshot["slice_text"],
                 )
-                progress = {
-                    "last_accessed": datetime.now().isoformat(),
-                    "total_slices": snapshot["slice_total"],
-                    "current_slice": next_slice,
-                    "slice_size": snapshot["slice_size"],
-                    "slice_pass_counts": snapshot["slice_pass_counts"],
-                    "slice_stats": snapshot["slice_stats"],
-                    "metrics": snapshot["metrics"],
-                    "advance_mode": self._coordinator.pending_slice_params.get(
+                if not key:
+                    return
+                self._slice_progress_usecase.collect(
+                    snapshot,
+                    key=key,
+                    title=self._typing_adapter.text_title,
+                    advance_mode=self._coordinator.pending_slice_params.get(
                         "advance_mode", "sequential"
                     ),
-                    "slice_metrics": snapshot["slice_metrics"],
-                    "shuffle_seed": self._current_shuffle_seed,
-                }
-                log_info(
-                    f"[collectSliceResult] saving key={text[:40]}... title={title}"
+                    shuffle_seed=self._current_shuffle_seed,
                 )
-                self._text_slice_progress_store.save_progress(text, title, progress)
 
     @Slot(result=bool)
     def isLastSlice(self) -> bool:
@@ -2109,30 +2074,18 @@ class Bridge(QObject):
 
     def _update_progress_current_slice(self) -> None:
         """片切换后，更新已保存进度的 current_slice 为当前正在打的片。"""
-        if (
-            not self._text_slice_progress_store
-            or not self._typing_adapter.is_slice_mode()
-        ):
+        if not self._slice_progress_usecase or not self._typing_adapter.is_slice_mode():
             return
-        if self._progress_key_override:
-            key = self._progress_key_override
-        elif self._coordinator.source_slice_backend == "local_article":
-            key = _compute_progress_key(
-                "local_article", self._coordinator.source_slice_article_id
-            )
-        elif self._coordinator.source_slice_backend == "trainer":
-            key = _compute_progress_key(
-                "trainer", self._coordinator.source_slice_trainer_id
-            )
-        else:
-            raw = self._progress_key_text or self._typing_adapter.slice_text
-            key = _compute_progress_key("custom_text", raw)
-        entry, hash_key = self._find_progress(key)
-        if entry and hash_key:
-            entry["current_slice"] = self._typing_adapter.slice_index
-            self._text_slice_progress_store.save_progress(
-                key, entry.get("text_title", ""), entry
-            )
+        key = self._slice_progress_usecase.resolve_key(
+            backend=self._coordinator.source_slice_backend,
+            article_id=self._coordinator.source_slice_article_id,
+            trainer_id=self._coordinator.source_slice_trainer_id,
+            key_override=self._progress_key_override,
+            raw_text=self._progress_key_text or self._typing_adapter.slice_text,
+        )
+        self._slice_progress_usecase.update_current_slice(
+            key, self._typing_adapter.slice_index
+        )
 
     @Slot()
     def loadNextSlice(self) -> None:
@@ -2203,46 +2156,11 @@ class Bridge(QObject):
     def _find_progress(
         self, progressKey: str, title: str = ""
     ) -> tuple[dict | None, str]:
-        """查找进度条目，返回 (entry, hash_key)。
-
-        hash_key 是 JSON 文件中的 SHA-256 hex key，可直接用于 delete_by_hash_key。
-        优先按 progressKey 直接查找，找不到时按标题前缀回退扫描（兼容旧格式 key）。
-        多条匹配时取 last_accessed 最新的条目。
-        """
-        if not self._text_slice_progress_store:
+        """查找进度条目，返回 (entry, hash_key)。查找语义见
+        SliceProgressUseCase.find（hash 直查 + 标题回退扫描）。"""
+        if not self._slice_progress_usecase:
             return None, ""
-        store = self._text_slice_progress_store
-        data = store.load()
-        hash_key = hashlib.sha256(progressKey.encode("utf-8")).hexdigest()
-        entry = data.get(hash_key)
-        if isinstance(entry, dict):
-            log_info(
-                f"[_find_progress] hash HIT: key={progressKey[:40]} "
-                f"title={entry.get('text_title')} seed={entry.get('shuffle_seed')}"
-            )
-            return entry, hash_key
-        # 回退：按标题前缀扫描（兼容旧格式 key），取最新条目
-        if title:
-            best: dict | None = None
-            best_key = ""
-            for key, item in data.items():
-                if isinstance(item, dict) and item.get("text_title", "").startswith(
-                    title
-                ):
-                    if best is None or item.get("last_accessed", "") > best.get(
-                        "last_accessed", ""
-                    ):
-                        best = item
-                        best_key = key
-            if best is not None:
-                log_info(
-                    f"[_find_progress] title SCAN: key={progressKey[:40]} "
-                    f"found={best.get('text_title')} seed={best.get('shuffle_seed')} "
-                    f"last_accessed={best.get('last_accessed')}"
-                )
-                return best, best_key
-        log_info(f"[_find_progress] MISS: key={progressKey[:40]} title={title}")
-        return None, ""
+        return self._slice_progress_usecase.find(progressKey, title)
 
     @Slot(str, str, result=bool)
     def hasSliceProgress(self, progressKey: str, title: str = "") -> bool:
@@ -2348,8 +2266,8 @@ class Bridge(QObject):
                 return json.dumps(progress, ensure_ascii=False)
             return ""
         else:
-            if actual_key and self._text_slice_progress_store:
-                self._text_slice_progress_store.delete_by_hash_key(actual_key)
+            if actual_key and self._slice_progress_usecase:
+                self._slice_progress_usecase.delete_by_hash_key(actual_key)
             return ""
 
     @Slot(str, str)
@@ -2505,15 +2423,15 @@ class Bridge(QObject):
 
     @Slot(str, result="QVariantMap")
     def getTextSliceProgress(self, text: str) -> dict:
-        if self._text_slice_progress_store:
-            result = self._text_slice_progress_store.get_progress(text)
+        if self._slice_progress_usecase:
+            result = self._slice_progress_usecase.get_progress(text)
             return result if result else {}
         return {}
 
     @Slot(str, str, "QVariantMap")
     def saveTextSliceProgress(self, text: str, title: str, progress: dict) -> None:
-        if self._text_slice_progress_store:
-            self._text_slice_progress_store.save_progress(text, title, progress)
+        if self._slice_progress_usecase:
+            self._slice_progress_usecase.save_progress(text, title, progress)
 
     @Slot(result=str)
     def getSliceStatus(self) -> str:
