@@ -34,5 +34,8 @@ GitHub raw → jsDelivr 映射、日志脱敏、safe_int 与
 summary/source 固定形状归一化；网络与缓存读写仍在调用方）
 及 ott_sdk.pipeline 的 part12（Phase 3b-part12：entry 拼装纯
 核心——build_entry，时间戳由调用方注入；DNS、抓取、DSL
-求值、正则子进程与 bs4 执行仍在调用方）。
+求值、正则子进程与 bs4 执行仍在调用方）
+及 ott_sdk.script_safety（Phase 3b-part13：ott-script AST
+安全检查纯核心——validate_script_source，黑白名单与动态
+导入判定；子进程沙箱执行与下载缓存仍在调用方）。
 """

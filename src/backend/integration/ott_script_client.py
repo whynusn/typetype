@@ -25,6 +25,7 @@ from urllib.parse import urlparse
 
 import httpx
 
+from ..ott_sdk.script_safety import validate_script_source
 from ..utils.logger import log_warning
 from .ott_normalization import (
     _script_authority,
@@ -33,7 +34,6 @@ from .ott_normalization import (
     to_jsdelivr_url,
 )
 from .ott_rule_interpreter import CLIENT_API_LEVEL
-from .ott_script_safety import validate_script_source
 
 if TYPE_CHECKING:
     from ..ports.token_store import TokenStore

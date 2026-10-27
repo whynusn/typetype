@@ -97,7 +97,7 @@ src/backend/
 ├── models/
 │   ├── dto/               # 数据传输对象
 │   └── entity/            # 领域实体
-├── ott_sdk/               # OTT 客户端纯核心（manifest 校验/哈希/验签 + TOFU 信任状态机纯决策 + L1 规则纯核心 + 执行管线纯核心 + 统一执行门控 + 快照目录读取模型 + URL 纯语法校验 + DNS 结果校验与 HTTP pin 纯核心 + extract_spec 分派判定纯核心 + DNS 失败归因纯核心 + 通用归一化/脱敏纯核心 + entry 拼装纯核心，无 Qt、无网络，可独立引用）
+├── ott_sdk/               # OTT 客户端纯核心（manifest 校验/哈希/验签 + TOFU 信任状态机纯决策 + L1 规则纯核心 + 执行管线纯核心 + 统一执行门控 + 快照目录读取模型 + URL 纯语法校验 + DNS 结果校验与 HTTP pin 纯核心 + extract_spec 分派判定纯核心 + DNS 失败归因纯核心 + 通用归一化/脱敏纯核心 + entry 拼装纯核心 + ott-script AST 安全检查纯核心，无 Qt、无网络，可独立引用）
 ├── ports/                 # 抽象协议
 ├── presentation/
 │   ├── bridge.py          # QML 门面
@@ -448,6 +448,7 @@ Directory（可选，发现层）                ← 未来 Phase 2+
 | extract_spec 分派判定纯核心 | `ott_sdk/extract.py`（`integration/ott_rule_interpreter.py` 的 `extract_field` 为薄壳，只剩正则子进程/bs4 执行与抓取循环） | spec 形态分派（JSON path / 正则 / CSS / stringify）、正则 pattern 去斜杠、正则首值选取（ADR-030） |
 | DNS 失败归因纯核心 | `ott_sdk/url.py`（`integration/ott_rule_interpreter.py` 的 `_url_dns_failed` 为薄壳，只剩对候选 host 的 DNS 解析本身） | 判定 URL 是否属于“域名暂时解析失败”候选并返回待解析 host，非候选（配置非法/字面量 IP）返回 None（ADR-031） |
 | 通用归一化 / 脱敏纯核心 | `ott_sdk/normalize.py`（`integration/ott_normalization.py` 为薄转发） | script/bridge authority 指纹、file URI 转本地路径、GitHub raw → jsDelivr 映射、日志脱敏、safe_int 与 summary/source 固定形状归一化；网络与缓存读写仍在调用方（ADR-032） |
+| ott-script AST 安全检查纯核心 | `ott_sdk/script_safety.py`（`integration/ott_script_safety.py` 为薄转发，`ott_script_client.py` 直接导入 ott_sdk） | 黑名单 import/call、对象模型逃逸属性、动态导入检测与赋值/导入别名解析；子进程沙箱执行与下载缓存仍在调用方（ADR-034） |
 | `OttFederationProvider` | `integration/ott_federation_provider.py` | 多 repo 联邦聚合（ott-instance + ott-rule）、authority 命名空间隔离、priority + 健康度 failover |
 | `_RuleClient` | `integration/ott_federation_provider.py` | ott-rule 客户端封装，调用 L1 解释器执行声明式规则 |
 | `OttRuleInterpreter` | `integration/ott_rule_interpreter.py`（纯核心见 `ott_sdk/rule.py`、`ott_sdk/pipeline.py`、`ott_sdk/execution.py`、`ott_sdk/url.py`、`ott_sdk/extract.py` 与 `ott_sdk/normalize.py`） | L1 声明式规则解释器（JSON path / 正则 / CSS 选择器 + transform 管道） |
@@ -455,7 +456,7 @@ Directory（可选，发现层）                ← 未来 Phase 2+
 | `ScriptSandbox` | `integration/ott_script_client.py` | ott-script 沙箱调度（写临时文件 + 启动子进程 + 解析结果） |
 | `ScriptCache` | `integration/ott_script_client.py` | 脚本下载缓存（TTL + AST 校验 + 原子写 + 离线回退） |
 | `ott_script_runner.py` | `integration/ott_script_runner.py` | 子进程沙箱入口（资源限制 + 受限 builtins + 白名单模块 + stdout JSON） |
-| `validate_script_source()` | `integration/ott_script_safety.py` | 脚本 AST 安全检查（黑名单 import/call + 动态导入检测） |
+| `validate_script_source()` | `ott_sdk/script_safety.py`（`integration/ott_script_safety.py` 为薄转发） | 脚本 AST 安全检查（黑名单 import/call + 动态导入检测） |
 | `SmartRouteSelector` | `integration/smart_router.py` | 网络选路：按实时延迟/连通性在原始地址、jsDelivr、`ott.route_mirrors` 前缀镜像、调用方显式 mirrors 间选路（短超时并发探测 + TTL 缓存 + 失败冷却 + 真实请求回写；供 OTT 与 OTA 复用） |
 | `EntrySnapshotStore` | `integration/entry_snapshot_store.py` | 条目内容快照落盘（`captured_at`=内容变化时间 + `last_checked_at`=检查时间，原子写） |
 | `SourceStatusStore` | `integration/source_status_store.py` | per-authority 源健康状态持久化（last check/success/error + 连续失败计数） |
@@ -503,7 +504,7 @@ src/backend/integration/
   ├─ ott_federation_provider.py             # OttFederationProvider + _InstanceClient + _RuleClient + _ScriptClient
   ├─ ott_rule_interpreter.py                # OttRuleInterpreter（L1 声明式规则解释器）
   ├─ ott_script_client.py                   # ScriptSandbox + ScriptCache（L3 脚本源调度）
-  ├─ ott_script_safety.py                   # validate_script_source（AST 安全检查）
+  ├─ ott_script_safety.py                   # validate_script_source 薄转发（实现见 ott_sdk/script_safety.py）
   ├─ ott_script_runner.py                   # 子进程沙箱入口（资源限制 + 执行 + stdout JSON）
   └─ smart_router.py                        # SmartRouteSelector（按实时延迟/连通性在 CDN/镜像/代理前缀间选路）
 src/backend/presentation/adapters/
