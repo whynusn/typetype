@@ -15,7 +15,6 @@ from __future__ import annotations
 import hashlib
 import ipaddress
 import json
-import re
 import socket
 from datetime import datetime, timezone
 from typing import Any
@@ -23,7 +22,29 @@ from urllib.parse import urlparse
 
 import httpx
 
+from ..ott_sdk.rule import (
+    CLIENT_API_LEVEL,
+    DEFAULT_MAX_BYTES,
+    DEFAULT_MAX_PAGES,
+    MAX_JSON_DEPTH,
+    MAX_TOTAL_ENTRIES,
+    TOTAL_FETCH_TIMEOUT_S,
+    apply_transform,  # noqa: F401 - 从本模块重导出，供测试导入
+    apply_transforms_to_entry,
+    declares_content_type,
+    extract_json_path,
+    is_blocked_address,
+    json_depth_exceeds,
+    parse_numeric_ip_literal,
+    parse_page_int,
+    stringify_value,
+    url_allowed_by_permissions,
+)
 from ..utils.logger import log_warning
+
+# 兼容别名：tests/test_ott_rule_interpreter.py 仍从本模块导入
+# _json_depth_exceeds；其余私有实现已改用 ott_sdk.rule 公共名。
+_json_depth_exceeds = json_depth_exceeds
 from .ott_dsl import DslError, _run_regex, run_steps
 from .ott_normalization import normalize_summary
 from .regex_worker import (
@@ -32,77 +53,12 @@ from .regex_worker import (
 )
 
 # ---------------------------------------------------------------------------
-# 常量
-# ---------------------------------------------------------------------------
-
-MAX_TOTAL_ENTRIES = 1000
-DEFAULT_MAX_BYTES = 1_048_576
-DEFAULT_MAX_PAGES = 5
-TOTAL_FETCH_TIMEOUT_S = 10.0
-# 客户端实现的 DSL API level（schema v2 rights.min_api_level 对照值）。
-# DSL 引擎（45 原语）+ schema v2 已落地 → 2；未来新增能力递增。
-CLIENT_API_LEVEL = 2
-
-
-# ---------------------------------------------------------------------------
 # URL 校验
 # ---------------------------------------------------------------------------
-
-
-# CGNAT 共享地址空间（RFC 6598），不在 is_private 覆盖内，显式拦截
-_CGNAT_NETWORK = ipaddress.ip_network("100.64.0.0/10")
-
-
-def _parse_numeric_ip_literal(hostname: str) -> int | None:
-    """解析非点分形式 IPv4 字面量为整数；非字面量返回 None。
-
-    2130706433 / 0x7f000001 / 017700000001 均等价 127.0.0.1，需拦截。
-    int(hostname, 0) 不接受 0177... 前导零形式，须显式按 8 解析。
-    """
-    if re.fullmatch(r"0[xX][0-9a-fA-F]+", hostname):
-        base = 16
-    elif re.fullmatch(r"0[0-7]+", hostname):
-        base = 8
-    elif re.fullmatch(r"[1-9]\d*", hostname):
-        base = 10
-    else:
-        return None
-    try:
-        value = int(hostname, base)
-    except ValueError:
-        return None
-    if 0 <= value <= 0xFFFFFFFF:
-        return value
-    return None
-
-
-def _is_blocked_address(addr: ipaddress._BaseAddress) -> bool:
-    """环回/私有/保留/链路本地/未指定/CGNAT/组播/IPv4 映射地址一律拦截。
-
-    Python 的 IPv6Address.is_loopback 不识别 ::ffff:127.0.0.1 等映射地址，
-    必须显式检查 ipv4_mapped。CGNAT（100.64.0.0/10）与组播 224.0.0.0/4
-    不在 is_private 覆盖内，须显式判定。
-    """
-    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
-        mapped = addr.ipv4_mapped
-        return (
-            mapped.is_private
-            or mapped.is_loopback
-            or mapped.is_reserved
-            or mapped.is_link_local
-            or mapped.is_unspecified
-            or mapped.is_multicast
-            or mapped in _CGNAT_NETWORK
-        )
-    return (
-        addr.is_private
-        or addr.is_loopback
-        or addr.is_reserved
-        or addr.is_link_local
-        or addr.is_unspecified
-        or addr.is_multicast
-        or (isinstance(addr, ipaddress.IPv4Address) and addr in _CGNAT_NETWORK)
-    )
+# 纯判定与常量已抽至 ott_sdk.rule（Phase 3b-part3）：字面量 IP
+# 拦截、permissions 白名单、分页整数、Content-Type 声明、JSON path
+# 提取、变换管道与 JSON 深度守卫；本模块只剩 DNS/网络/子进程/
+# bs4 集成与执行管线，并直接使用 ott_sdk.rule 的公共名。
 
 
 def _resolve_host(hostname: str) -> list[str]:
@@ -159,9 +115,9 @@ def validate_url(url: str) -> bool:
     if hostname_lower in ("localhost", "localhost.localdomain"):
         return False
 
-    numeric_value = _parse_numeric_ip_literal(hostname_lower)
+    numeric_value = parse_numeric_ip_literal(hostname_lower)
     if numeric_value is not None:
-        return not _is_blocked_address(ipaddress.ip_address(numeric_value))
+        return not is_blocked_address(ipaddress.ip_address(numeric_value))
 
     try:
         addr = ipaddress.ip_address(hostname_lower)
@@ -170,7 +126,7 @@ def validate_url(url: str) -> bool:
 
     if addr is not None:
         # 字面 IP：无 DNS 环节，直接判地址
-        return not _is_blocked_address(addr)
+        return not is_blocked_address(addr)
 
     # 域名：DNS 解析全部结果逐一校验；解析失败一律拒绝
     addrs = _resolve_host(hostname_lower)
@@ -181,185 +137,17 @@ def validate_url(url: str) -> bool:
             addr = ipaddress.ip_address(addr_text)
         except ValueError:
             continue
-        if _is_blocked_address(addr):
+        if is_blocked_address(addr):
             return False
     return True
-
-
-def _url_allowed_by_permissions(url: str, permissions: dict) -> bool:
-    """permissions.network 域名白名单（声明时生效）。
-
-    规则未声明 ``permissions`` 或未声明 ``network`` 列表 → 返回 True
-    （无白名单约束，回退 validate_url 基线）。声明了 ``network`` 且 URL
-    不在白名单内 → False。子域匹配：条目 ``example.com`` 允许
-    ``api.example.com``。条目可为裸域名或完整 URL（取 host）。规则作者
-    自行声明信任边界，白名单过宽（如 ``com``）风险自担。
-    """
-    if not isinstance(permissions, dict):
-        return True
-    network = permissions.get("network")
-    if not isinstance(network, list) or not network:
-        return True
-    host = (urlparse(url).hostname or "").lower().rstrip(".")
-    if not host:
-        return False
-    for entry in network:
-        if not isinstance(entry, str) or not entry.strip():
-            continue
-        allowed = entry.strip().lower().rstrip(".")
-        if "://" in allowed:
-            allowed = urlparse(allowed).hostname or allowed
-            allowed = allowed.lower().rstrip(".")
-        if not allowed:
-            continue
-        if host == allowed or host.endswith("." + allowed):
-            return True
-    return False
-
-
-def _parse_page_int(value: Any) -> int | None:
-    """安全解析分页整数（不可信 manifest）。非法值返回 None（调用方拒绝整条规则）。
-
-    int() 直转对 "abc" 抛 ValueError，此处吸收；bool 视为非法（int(True)==1
-    属于意外接受）。
-    """
-    if isinstance(value, bool):
-        return None
-    try:
-        return int(value)
-    except (TypeError, ValueError):
-        return None
-
-
-def _declares_content_type(headers: dict) -> bool:
-    """请求体规则必须显式声明 Content-Type（大小写不敏感）。"""
-    return any(isinstance(k, str) and k.lower() == "content-type" for k in headers)
 
 
 # ---------------------------------------------------------------------------
 # 提取
 # ---------------------------------------------------------------------------
-
-
-def _extract_json_path(data: Any, path: str) -> str:
-    """从 JSON 数据中按 $.a.b 或 items[*].title 简写提取文本。"""
-    if not path or data is None:
-        return ""
-
-    raw = path.strip()
-    # 去掉 "$." 或 "$" 前缀
-    if raw.startswith("$."):
-        raw = raw[2:]
-    elif raw.startswith("$["):
-        raw = raw[1:]  # 去掉 $，保留 [0]
-    elif raw == "$":
-        raw = ""
-    if not raw:
-        return _stringify(data)
-
-    # 处理纯索引路径：$[0]、[*]、[0][1]
-    if raw.startswith("["):
-        return _stringify(_navigate_index_only(data, raw))
-
-    parts = raw.split(".")
-    result = _navigate_parts(data, parts, 0)
-    return _stringify(result)
-
-
-def _navigate_index_only(data: Any, raw: str) -> Any:
-    """处理 [0]、[*]、[0][*] 等纯索引路径。"""
-    current = data
-    pos = 0
-    s = raw
-    while pos < len(s) and s[pos] == "[":
-        end = s.find("]", pos)
-        if end == -1:
-            return None
-        inner = s[pos + 1 : end]
-        if current is None:
-            return None
-        if inner == "*":
-            if not isinstance(current, list) or not current:
-                return None
-            current = current[0]
-        else:
-            try:
-                idx = int(inner)
-                if isinstance(current, list) and 0 <= idx < len(current):
-                    current = current[idx]
-                else:
-                    return None
-            except (ValueError, IndexError):
-                return None
-        pos = end + 1
-    return current
-
-
-def _navigate_parts(data: Any, parts: list[str], i: int) -> Any:
-    """按点分路径列表导航，支持 [*] 通配符。i 为当前 part 索引。"""
-    current: Any = data
-    while i < len(parts):
-        if current is None:
-            return None
-        part = parts[i]
-        if "[*]" in part:
-            # items[*].title → 先取 items 列表，再对每个元素取剩余路径
-            bracket_idx = part.find("[*]")
-            key = part[:bracket_idx]
-            if key:
-                if isinstance(current, dict):
-                    current = current.get(key)
-                else:
-                    return None
-            if not isinstance(current, list):
-                return None
-            # 剩余路径 = 当前 part [*] 之后 + 后续 parts
-            remaining = []
-            after = part[bracket_idx + 4 :].lstrip(".")
-            if after:
-                remaining.append(after)
-            remaining.extend(parts[i + 1 :])
-            if not remaining:
-                return current[0] if current else None
-            for item in current:
-                val = _navigate_parts(item, remaining, 0)
-                if val is not None and _stringify(val):
-                    return val
-            return None
-        else:
-            if isinstance(current, dict):
-                current = current.get(part)
-            elif isinstance(current, list):
-                try:
-                    current = current[int(part)]
-                except (ValueError, IndexError):
-                    return None
-            else:
-                return None
-            i += 1
-    return current
-
-
-def _stringify(value: Any) -> str:
-    if value is None:
-        return ""
-    if isinstance(value, str):
-        return value
-    if isinstance(value, (int, float, bool)):
-        return str(value)
-    if isinstance(value, list):
-        # 列表取第一个非空元素
-        for item in value:
-            s = _stringify(item)
-            if s:
-                return s
-        return ""
-    if isinstance(value, dict):
-        for k in ("title", "name", "text", "content", "value"):
-            if k in value:
-                return _stringify(value[k])
-        return ""
-    return str(value)
+# JSON path 提取已抽至 ott_sdk.rule；本模块的 extract_field
+# 直接调用 ott_sdk.rule 的 JSON 分支，正则/CSS 分支仍在此
+# （子进程 / bs4，非纯函数）。
 
 
 def _extract_regex(text: str, pattern: str) -> dict[str, str]:
@@ -429,32 +217,32 @@ def extract_field(data: Any, extract_spec: str) -> str:
     - 否则 → CSS 选择器
     """
     if not extract_spec:
-        return _stringify(data)
+        return stringify_value(data)
 
     spec = extract_spec.strip()
 
     # JSON path（$.xxx 或 $[idx] 或 $[*]）
     if spec.startswith("$."):
-        return _extract_json_path(data, spec)
+        return extract_json_path(data, spec)
     if spec.startswith("$["):
-        return _extract_json_path(data, spec)
+        return extract_json_path(data, spec)
     if spec == "$":
-        return _stringify(data)
+        return stringify_value(data)
 
     # 正则：显式 /.../ 或命名组
     if spec.startswith("/") and spec.endswith("/"):
         pattern = spec[1:-1]
-        text = _stringify(data) if not isinstance(data, str) else data
+        text = stringify_value(data) if not isinstance(data, str) else data
         result = _extract_regex(text, pattern)
         return _first_group_value(result)
 
     if "?P<" in spec:
-        text = _stringify(data) if not isinstance(data, str) else data
+        text = stringify_value(data) if not isinstance(data, str) else data
         result = _extract_regex(text, spec)
         return _first_group_value(result)
 
     # CSS 选择器
-    html = _stringify(data) if not isinstance(data, str) else data
+    html = stringify_value(data) if not isinstance(data, str) else data
     return _extract_css_selector(html, spec)
 
 
@@ -466,84 +254,10 @@ def extract_fields(data: Any, extract_spec: dict[str, str]) -> dict[str, str]:
 
 
 # ---------------------------------------------------------------------------
-# 变换
-# ---------------------------------------------------------------------------
-
-
-def apply_transform(value: str, transforms: list[str] | None) -> str:
-    """对单个值应用变换管道。
-
-    生产路径经 list_entries（apply_transforms_to_entry），此函数仅供测试与调试。
-    """
-    if not transforms or not isinstance(value, str):
-        return value
-    result = value
-    for t in transforms:
-        if t == "trim":
-            result = result.strip()
-        elif t == "truncate":
-            # truncate 默认 2000 字，可由调用方覆盖
-            result = result[:2000]
-        # replace 需要参数，在 apply_transforms_to_entry 中处理
-    return result
-
-
-def apply_transforms_to_entry(
-    entry: dict[str, str],
-    transforms: list[str] | None,
-    replace_map: dict[str, str] | None = None,
-) -> dict[str, str]:
-    """对 entry 的所有字符串字段应用变换。"""
-    if not transforms:
-        return entry
-    result = dict(entry)
-    replace_map = replace_map or {}
-    for key, value in result.items():
-        if not isinstance(value, str):
-            continue
-        for t in transforms:
-            if t == "trim":
-                value = value.strip()
-            elif t == "truncate":
-                value = value[:2000]
-            elif t == "replace" and replace_map:
-                for old, new in replace_map.items():
-                    value = value.replace(old, new)
-        result[key] = value
-    return result
-
-
-# ---------------------------------------------------------------------------
 # 解释器
 # ---------------------------------------------------------------------------
-
-
-MAX_JSON_DEPTH = 256
-
-
-def _json_depth_exceeds(text: str, limit: int) -> bool:
-    """预扫 JSON 括号深度是否超限（防深度炸弹触发 RecursionError）。"""
-    depth = 0
-    in_string = False
-    escape = False
-    for ch in text:
-        if in_string:
-            if escape:
-                escape = False
-            elif ch == "\\":
-                escape = True
-            elif ch == '"':
-                in_string = False
-            continue
-        if ch == '"':
-            in_string = True
-        elif ch in "[{":
-            depth += 1
-            if depth > limit:
-                return True
-        elif ch in "]}":
-            depth = max(depth - 1, 0)
-    return False
+# 变换管道与 JSON 深度守卫已抽至 ott_sdk.rule；本模块直接
+# 使用其公共名，另留 _json_depth_exceeds 兼容别名供旧测试导入。
 
 
 def _url_dns_failed(url: str) -> bool:
@@ -640,7 +354,7 @@ class OttRuleInterpreter:
                 return None
             return []
         # permissions.network 白名单（声明时生效）：URL 必须落在白名单内
-        if not _url_allowed_by_permissions(url_template, permissions):
+        if not url_allowed_by_permissions(url_template, permissions):
             return []
 
         method = request_spec.get("method", "GET").upper()
@@ -652,7 +366,7 @@ class OttRuleInterpreter:
         # Content-Type 强制：含请求体（request.body 或 steps）的规则必须显式
         # 声明 Content-Type（大小写不敏感），否则校验拒绝
         if steps is not None or "body" in request_spec:
-            if not _declares_content_type(headers):
+            if not declares_content_type(headers):
                 log_warning(
                     f"[OttRuleInterpreter] 规则 {rule_id} 含请求体但未声明 "
                     "Content-Type，整条规则拒绝"
@@ -670,17 +384,17 @@ class OttRuleInterpreter:
         if not isinstance(page_param, str) or not page_param:
             page_param = "page"
         page_start = (
-            _parse_page_int(pagination.get("start", 1))
+            parse_page_int(pagination.get("start", 1))
             if isinstance(pagination, dict)
             else 1
         )
         page_step = (
-            _parse_page_int(pagination.get("step", 1))
+            parse_page_int(pagination.get("step", 1))
             if isinstance(pagination, dict)
             else 1
         )
         rule_max_pages = (
-            _parse_page_int(pagination.get("max_pages", max_pages))
+            parse_page_int(pagination.get("max_pages", max_pages))
             if (isinstance(pagination, dict))
             else max_pages
         )
@@ -770,7 +484,7 @@ class OttRuleInterpreter:
                 addr = ipaddress.ip_address(addr_text)
             except ValueError:
                 continue
-            if _is_blocked_address(addr):
+            if is_blocked_address(addr):
                 return None, {}
 
         port = parsed.port or (443 if parsed.scheme == "https" else 80)
@@ -856,7 +570,7 @@ class OttRuleInterpreter:
     def _parse_response(self, text: str) -> list[Any]:
         """解析响应为条目列表。JSON 数组或含 entries/items 键的对象优先。"""
         # 尝试 JSON
-        if _json_depth_exceeds(text, MAX_JSON_DEPTH):
+        if json_depth_exceeds(text, MAX_JSON_DEPTH):
             return []
         try:
             data = json.loads(text)
