@@ -40,5 +40,9 @@ summary/source 固定形状归一化；网络与缓存读写仍在调用方）
 导入判定；子进程沙箱执行与下载缓存仍在调用方）
 及 ott_sdk.pipeline 的 part14（Phase 3b-part14：流式响应
 截断纯核心——accumulate_response_text；httpx 请求与 DNS
-pin 仍在调用方）。
+pin 仍在调用方）
+及 ott_sdk.federation（Phase 3b-part15：联邦层纯决策核心——
+OTT Core 版本约束满足判定、repo requires 不兼容原因、脚本
+声明提取与源刷新策略映射；endpoint priority 排序、健康度
+failover、网络与缓存读写仍在调用方）。
 """

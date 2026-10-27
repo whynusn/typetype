@@ -15,9 +15,7 @@
 from __future__ import annotations
 
 import hashlib
-import re
 import threading
-from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -38,58 +36,20 @@ if TYPE_CHECKING:
     from .smart_router import SmartRouteSelector
 
 
-CLIENT_OTT_CORE_VERSION = "1.0"
-CLIENT_FEATURES = frozenset({"entry_summary", "inline_content", "segmented_content"})
-_VERSION_CONSTRAINT_RE = re.compile(r"^(>=|<=|>|<|==|=)?\s*(\d+(?:\.\d+)*)$")
-_VERSION_OPERATIONS: dict[str, Callable[[int], bool]] = {
-    "": lambda c: c == 0,
-    "=": lambda c: c == 0,
-    "==": lambda c: c == 0,
-    ">": lambda c: c > 0,
-    ">=": lambda c: c >= 0,
-    "<": lambda c: c < 0,
-    "<=": lambda c: c <= 0,
-}
+# 客户端能力协商与 requires 判定已抽至 ott_sdk.federation
+# （Phase 3b-part15）：本模块只留旧私有名的薄转发，供旧测试与
+# 内部调用方直引；实现、常量与返回文案均以 ott_sdk 为准。
+from ..ott_sdk.federation import (
+    CLIENT_FEATURES,  # noqa: F401 - 从本模块重导出，供旧测试导入
+    CLIENT_OTT_CORE_VERSION,  # noqa: F401 - 从本模块重导出，供旧测试导入
+    compare_versions,
+    repo_incompatibility,
+    satisfies_ott_core,
+)
 
-
-def _compare_versions(a: str, b: str) -> int:
-    a_parts = tuple(int(p) for p in a.split("."))
-    b_parts = tuple(int(p) for p in b.split("."))
-    if a_parts > b_parts:
-        return 1
-    if a_parts < b_parts:
-        return -1
-    return 0
-
-
-def _satisfies_ott_core(constraint: str, version: str) -> bool:
-    match = _VERSION_CONSTRAINT_RE.match(constraint.strip())
-    if match is None:
-        return False
-    op, required = match.groups()
-    cmp_result = _compare_versions(version, required)
-    return _VERSION_OPERATIONS[op or ""](cmp_result)
-
-
-def _repo_incompatibility(manifest: dict) -> str | None:
-    requires = manifest.get("requires")
-    if not isinstance(requires, dict):
-        return None
-    ott_core = requires.get("ott_core")
-    if (
-        isinstance(ott_core, str)
-        and ott_core
-        and not _satisfies_ott_core(ott_core, CLIENT_OTT_CORE_VERSION)
-    ):
-        return f"需要 OTT Core {ott_core}，客户端为 {CLIENT_OTT_CORE_VERSION}"
-    features = requires.get("client_features")
-    if isinstance(features, list):
-        missing = sorted(
-            f for f in features if isinstance(f, str) and f and f not in CLIENT_FEATURES
-        )
-        if missing:
-            return f"缺少客户端能力: {', '.join(missing)}"
-    return None
+_compare_versions = compare_versions
+_satisfies_ott_core = satisfies_ott_core
+_repo_incompatibility = repo_incompatibility
 
 
 class _InstanceClient:
@@ -523,78 +483,19 @@ class _BridgeClient(_SourceClientBase):
         return entries
 
 
-def _declared_script_secrets(source: dict) -> list[str]:
-    """提取 manifest 脚本源声明的 permissions.secrets（容错，缺省为空）。
+# 脚本声明提取与刷新策略映射已抽至 ott_sdk.federation
+# （Phase 3b-part15）：本模块只留旧私有名的薄转发。
+from ..ott_sdk.federation import (
+    declared_refresh_policy,
+    declared_script_api_level,
+    declared_script_network,
+    declared_script_secrets,
+)
 
-    信任边界：仅 manifest 声明的凭据名会传给沙箱，脚本无法自行请求任意凭据。
-    """
-    permissions = source.get("permissions")
-    if not isinstance(permissions, dict):
-        return []
-    raw = permissions.get("secrets")
-    if not isinstance(raw, list):
-        return []
-    return [s for s in raw if isinstance(s, str) and s]
-
-
-def _declared_script_network(source: dict) -> list[str]:
-    """提取 manifest 脚本源声明的 permissions.network 域名白名单（容错，缺省为空）。
-
-    空 → 沙箱内一切 http(s) 请求被拒（deny-by-default）。
-    """
-    permissions = source.get("permissions")
-    if not isinstance(permissions, dict):
-        return []
-    raw = permissions.get("network")
-    if not isinstance(raw, list):
-        return []
-    return [h for h in raw if isinstance(h, str) and h.strip()]
-
-
-def _declared_script_api_level(source: dict) -> int | None:
-    """提取 manifest 脚本源声明的 rights.min_api_level（容错，缺省 None）。
-
-    None → 无版本门槛；高于客户端 CLIENT_API_LEVEL 的脚本被跳过。
-    """
-    rights = source.get("rights")
-    if not isinstance(rights, dict):
-        return None
-    level = rights.get("min_api_level")
-    if isinstance(level, int) and not isinstance(level, bool) and level > 0:
-        return level
-    return None
-
-
-# rule 的 schedule.mode → 客户端 RefreshPolicy（manual=on_demand；hourly/daily/
-# weekly 映射 interval_seconds）。v1.2 提案会把该字段提升为 source 公共 refresh。
-_REFRESH_MODE_INTERVALS = {
-    "manual": ("on_demand", 0),
-    "hourly": ("interval", 3600),
-    "daily": ("interval", 86400),
-    "weekly": ("interval", 604800),
-}
-
-
-def _declared_refresh_policy(source: dict) -> dict | None:
-    """提取 source 声明的刷新策略（公共 refresh 优先，rule.schedule 兼容）。
-
-    未知/非法 mode 返回 None（走客户端推断）；只接受正整数 interval 的
-    hourly/daily/weekly 与 manual。
-    """
-    raw = source.get("refresh")
-    if not isinstance(raw, dict):
-        rule = source.get("rule")
-        if isinstance(rule, dict):
-            raw = rule.get("schedule")
-    if not isinstance(raw, dict):
-        return None
-    mode = raw.get("mode")
-    if mode not in _REFRESH_MODE_INTERVALS:
-        return None
-    policy_mode, interval_seconds = _REFRESH_MODE_INTERVALS[mode]
-    # cache_ttl_seconds 不是源声明的刷新间隔：它是 catalog 对 static 源的后台
-    # 复查间隔（ADR-016 B1），不映射进 RefreshPolicy。
-    return {"mode": policy_mode, "interval_seconds": interval_seconds}
+_declared_script_secrets = declared_script_secrets
+_declared_script_network = declared_script_network
+_declared_script_api_level = declared_script_api_level
+_declared_refresh_policy = declared_refresh_policy
 
 
 # 联邦客户端类型 → 条目私有 _source_type（refresh_policy.source_type_of 消费，
