@@ -21,9 +21,9 @@ normalize_summary 拼装”的薄壳。
 - ``_build_request_body`` 的 DSL 求值分支：``run_steps`` 属
   执行层；本机只提供它调用的 ``normalize_request_body``。
 - ``_fetch``：httpx 抓取与流式截断，属执行层。
-- ``_build_entry`` 的时间戳与 ``normalize_summary`` 拼装：时间
-  与 integration 归一化，属宿主集成；本机只提供它调用的
-  纯构件（标题回退、确定性身份、authority 解析、来源元数据）。
+- ``_build_entry`` 的时间戳本身：调用方在调用本机
+  ``build_entry`` 前生成 ``fetched_at`` 并注入（Phase
+  3b-part12 起，拼装本身已是纯函数，时间获取仍在调用方）。
 - ``list_entries`` 的抓取循环本身：分页 URL 模板替换后仍须
   逐页 ``validate_url``（DNS），故循环留在解释器；本机只
   提供循环消费的 ``PaginationPlan``。
@@ -72,6 +72,7 @@ import json
 from dataclasses import dataclass
 from typing import Any
 
+from .normalize import normalize_summary
 from .rule import (
     MAX_JSON_DEPTH,
     json_depth_exceeds,
@@ -277,3 +278,61 @@ def entry_tags(rule: dict) -> list:
     """来源标签列表：非列表 → []。"""
     tags = rule.get("tags", [])
     return tags if isinstance(tags, list) else []
+
+
+# ---------------------------------------------------------------------------
+# entry 拼装（Phase 3b-part12：原 OttRuleInterpreter._build_entry）
+# ---------------------------------------------------------------------------
+
+
+def build_entry(
+    extracted: dict[str, str],
+    rule: dict,
+    rule_id: str,
+    page: int,
+    url: str,
+    authority: str,
+    fetched_at: str,
+) -> dict:
+    """由提取字段拼装标准化 entry dict（纯函数，时间由调用方注入）。
+
+    原实现逐条保留：``content`` 取 ``extracted["content"]``（缺省
+    ``""``）；``preview`` 为 ``content[:200]``；``char_count`` /
+    ``charCount`` 均为 ``len(content)``；固定形状经
+    ``normalize_summary`` 归一（tags 非 list 回 [] 等口径见
+    ``ott_sdk.normalize``）；拼装后再补回 ``content``（normalize
+    不保留该字段）与 ``_rule_id`` / ``_page`` 调试字段。
+    ``fetched_at`` 原为调用方 ``datetime.now(timezone.utc)`` 现取，
+    在此只作直传，不在此生成时间——否则不再是纯函数。
+    """
+    content = extracted.get("content", "")
+    title = entry_title(extracted)
+
+    entry_id_raw, revision_raw = entry_identity(content, url, page)
+    entry_authority, source_key = resolve_entry_authority(authority, rule_id)
+    source_label = entry_source_label(rule, rule_id)
+
+    base = {
+        "entry_id": entry_id_raw,
+        "title": title,
+        "preview": content[:200],
+        "source_key": source_key,
+        "source_label": source_label,
+        "char_count": len(content),
+        "charCount": len(content),
+        "fetched_at": fetched_at,
+        "category": "",
+        "tags": entry_tags(rule),
+        "content_mode": "inline",
+        "current_revision_id": revision_raw,
+        "segment_count": 0,
+        "segment_size_hint": 0,
+        "authority": entry_authority,
+    }
+    # 复用 normalize_summary 保证字段形状一致，再补回 content
+    # （normalize 不保留）——与原 _build_entry 顺序一致。
+    normalized = normalize_summary(base, entry_authority)
+    normalized["content"] = content
+    normalized["_rule_id"] = rule_id
+    normalized["_page"] = page
+    return normalized

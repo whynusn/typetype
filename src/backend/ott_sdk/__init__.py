@@ -31,5 +31,8 @@ regex_pattern / first_group_value；正则子进程与 bs4 执行
 及 ott_sdk.normalize（Phase 3b-part11：通用归一化 / 脱敏纯
 核心——script/bridge authority 指纹、file URI 转本地路径、
 GitHub raw → jsDelivr 映射、日志脱敏、safe_int 与
-summary/source 固定形状归一化；网络与缓存读写仍在调用方）。
+summary/source 固定形状归一化；网络与缓存读写仍在调用方）
+及 ott_sdk.pipeline 的 part12（Phase 3b-part12：entry 拼装纯
+核心——build_entry，时间戳由调用方注入；DNS、抓取、DSL
+求值、正则子进程与 bs4 执行仍在调用方）。
 """

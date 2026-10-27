@@ -29,15 +29,11 @@ from ..ott_sdk.extract import (
     regex_pattern,
 )
 from ..ott_sdk.pipeline import (
-    entry_identity,
-    entry_source_label,
-    entry_tags,
-    entry_title,
+    build_entry,
     normalize_request_body,
     normalize_request_headers,
     normalize_request_method,
     parse_response_items,
-    resolve_entry_authority,
 )
 from ..ott_sdk.rule import (
     CLIENT_API_LEVEL,
@@ -65,7 +61,6 @@ from ..utils.logger import log_warning
 # _json_depth_exceeds；其余私有实现已改用 ott_sdk.rule 公共名。
 _json_depth_exceeds = json_depth_exceeds
 from .ott_dsl import DslError, _run_regex, run_steps
-from .ott_normalization import normalize_summary
 from .regex_worker import (
     REGEX_WORKER_MAX_INPUT_CHARS as REGEX_MAX_INPUT_CHARS,
     _has_nested_quantifier,
@@ -475,42 +470,18 @@ class OttRuleInterpreter:
         url: str,
         authority: str,
     ) -> dict:
-        """构建标准化 entry dict。
+        """构建标准化 entry dict（薄壳，拼装已抽至 ott_sdk.pipeline）。
 
         ``authority`` 非空时作为 entry 的 authority/source_key（federation
         多 authority 命名空间隔离）；为空回退 ``rule:{rule_id}``。
+        时间戳仍在此生成并注入：纯函数 ``build_entry`` 不自己取时间。
         """
-        content = extracted.get("content", "")
-        title = entry_title(extracted)
-
-        # 确定性 ID 已抽至 ott_sdk.pipeline.entry_identity：entry_id
-        # 不掺 page（同内容多页不得产生不同 entry_id，否则联邦去重
-        # 失效）；revision 掺 page（同内容不同页 = 新修订）。
-        entry_id_raw, revision_raw = entry_identity(content, url, page)
-
-        entry_authority, source_key = resolve_entry_authority(authority, rule_id)
-        source_label = entry_source_label(rule, rule_id)
-
-        base = {
-            "entry_id": entry_id_raw,
-            "title": title,
-            "preview": content[:200],
-            "source_key": source_key,
-            "source_label": source_label,
-            "char_count": len(content),
-            "charCount": len(content),
-            "fetched_at": datetime.now(timezone.utc).isoformat(),
-            "category": "",
-            "tags": entry_tags(rule),
-            "content_mode": "inline",
-            "current_revision_id": revision_raw,
-            "segment_count": 0,
-            "segment_size_hint": 0,
-            "authority": entry_authority,
-        }
-        # 复用 normalize_summary 保证字段形状一致，再补回 content（normalize 不保留）
-        normalized = normalize_summary(base, entry_authority)
-        normalized["content"] = content
-        normalized["_rule_id"] = rule_id
-        normalized["_page"] = page
-        return normalized
+        return build_entry(
+            extracted,
+            rule,
+            rule_id,
+            page,
+            url,
+            authority,
+            datetime.now(timezone.utc).isoformat(),
+        )

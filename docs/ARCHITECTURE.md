@@ -97,7 +97,7 @@ src/backend/
 ├── models/
 │   ├── dto/               # 数据传输对象
 │   └── entity/            # 领域实体
-├── ott_sdk/               # OTT 客户端纯核心（manifest 校验/哈希/验签 + TOFU 信任状态机纯决策 + L1 规则纯核心 + 执行管线纯核心 + 统一执行门控 + 快照目录读取模型 + URL 纯语法校验 + DNS 结果校验与 HTTP pin 纯核心 + extract_spec 分派判定纯核心 + DNS 失败归因纯核心 + 通用归一化/脱敏纯核心，无 Qt、无网络，可独立引用）
+├── ott_sdk/               # OTT 客户端纯核心（manifest 校验/哈希/验签 + TOFU 信任状态机纯决策 + L1 规则纯核心 + 执行管线纯核心 + 统一执行门控 + 快照目录读取模型 + URL 纯语法校验 + DNS 结果校验与 HTTP pin 纯核心 + extract_spec 分派判定纯核心 + DNS 失败归因纯核心 + 通用归一化/脱敏纯核心 + entry 拼装纯核心，无 Qt、无网络，可独立引用）
 ├── ports/                 # 抽象协议
 ├── presentation/
 │   ├── bridge.py          # QML 门面
@@ -440,7 +440,7 @@ Directory（可选，发现层）                ← 未来 Phase 2+
 | `validate_repo_manifest()` | `ott_sdk/manifest.py`（`integration/ott_repo_manifest.py` 薄转发） | manifest 校验与归一化（遵循 OTT Repo v1 草案） |
 | `decide_manifest_trust()` / `decide_user_confirm()` / `decide_user_reject()` | `ott_sdk/trust.py`（`integration/ott_repo_manifest.py` 的 `_verify_trust` 与 `runtime_config.py` 的确认/拒绝方法为薄壳） | TOFU 信任状态机纯决策（ADR-023）：无签名 → unverified、无效签名 → failed、首次/变更/撤销 → pending（粘性不写盘）、用户确认仅 pending + 已固定公钥 → verified |
 | L1 规则纯核心 | `ott_sdk/rule.py`（`integration/ott_rule_interpreter.py` 为薄壳，只剩 DNS/网络/子进程/bs4 集成与执行管线） | 字面量 IP 拦截、permissions 白名单、分页整数、Content-Type 声明、JSON path 提取、变换管道、JSON 深度守卫（ADR-024） |
-| 执行管线纯核心 | `ott_sdk/pipeline.py`（`integration/ott_rule_interpreter.py` 为薄壳，只剩 DNS/网络/DSL 求值/子进程/bs4 集成与抓取循环） | 规则形态校验、请求方法/请求头/请求体归一化、分页规划、响应解析、entry 纯构件（标题回退、确定性身份、authority 解析、来源元数据）（ADR-025） |
+| 执行管线纯核心 | `ott_sdk/pipeline.py`（`integration/ott_rule_interpreter.py` 为薄壳，只剩 DNS/网络/DSL 求值/子进程/bs4 集成与抓取循环） | 规则形态校验、请求方法/请求头/请求体归一化、分页规划、响应解析、entry 纯构件（标题回退、确定性身份、authority 解析、来源元数据）（ADR-025）与 entry 拼装（时间戳由调用方注入，ADR-033） |
 | 统一执行门控 | `ott_sdk/execution.py`（`integration/ott_rule_interpreter.py` 按原顺序逐段消费其纯决策，URL/DNS 与 DSL 求值段仍在解释器） | 形态 → 权限 → Content-Type → 分页四段纯决策串成的 RuleExecutionPlan（ADR-026） |
 | 快照目录读取模型 | `ott_sdk/snapshot.py`（`application/services/snapshot_catalog_service.py` 的可见性/装饰/孤儿判定与 `integration/entry_snapshot_store.py` 的排序为薄壳，磁盘遍历/物化/策略到期判定仍在调用方） | 快照排序、视图可见性、freshness 装饰、相对时间文案与孤儿快照判定（ADR-027） |
 | URL 纯语法校验 | `ott_sdk/url.py`（`integration/ott_rule_interpreter.py` 的 `validate_url` 为薄壳，只剩域名分支 DNS 解析本身） | scheme / 端口 / host 形态 / localhost / 字面量 IP 拦截，域名分支 DNS 段仍在解释器（ADR-028） |
