@@ -27,5 +27,9 @@ build_pinned_url；DNS 解析本身仍在调用方）
 regex_pattern / first_group_value；正则子进程与 bs4 执行
 仍在调用方）
 及 ott_sdk.url 的 part10（Phase 3b-part10：DNS 失败归因纯
-核心——dns_failure_host；DNS 解析本身仍在调用方）。
+核心——dns_failure_host；DNS 解析本身仍在调用方）
+及 ott_sdk.normalize（Phase 3b-part11：通用归一化 / 脱敏纯
+核心——script/bridge authority 指纹、file URI 转本地路径、
+GitHub raw → jsDelivr 映射、日志脱敏、safe_int 与
+summary/source 固定形状归一化；网络与缓存读写仍在调用方）。
 """
