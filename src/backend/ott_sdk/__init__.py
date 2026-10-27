@@ -18,5 +18,8 @@ DSL 求值段仍在调用方）
 快照判定；磁盘遍历、物化与策略到期判定仍在调用方）
 及 ott_sdk.url（规则请求 URL 纯语法校验，Phase 3b-part7：
 scheme / 端口 / host 形态 / localhost / 字面量 IP 拦截；
-域名分支的 DNS 解析与解析结果校验仍在调用方）。
+域名分支的 DNS 解析与解析结果校验仍在调用方）
+及 ott_sdk.url 的 part8（Phase 3b-part8：DNS 解析结果校验
+与 HTTP DNS pin 纯核心——prepare_pin / dns_results_allowed /
+build_pinned_url；DNS 解析本身仍在调用方）。
 """

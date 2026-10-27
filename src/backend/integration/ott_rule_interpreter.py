@@ -42,11 +42,15 @@ from ..ott_sdk.rule import (
     apply_transform,  # noqa: F401 - 从本模块重导出，供测试导入
     apply_transforms_to_entry,
     extract_json_path,
-    is_blocked_address,
     json_depth_exceeds,
     stringify_value,
 )
-from ..ott_sdk.url import classify_url
+from ..ott_sdk.url import (
+    build_pinned_url,
+    classify_url,
+    dns_results_allowed,
+    prepare_pin,
+)
 from ..utils.logger import log_warning
 
 # 兼容别名：tests/test_ott_rule_interpreter.py 仍从本模块导入
@@ -65,8 +69,10 @@ from .regex_worker import (
 # 纯判定与常量已抽至 ott_sdk.rule（Phase 3b-part3）：字面量 IP
 # 拦截、permissions 白名单、分页整数、Content-Type 声明、JSON path
 # 提取、变换管道与 JSON 深度守卫；URL 纯语法校验已抽至
-# ott_sdk.url（Phase 3b-part7）；本模块只剩 DNS/网络/子进程/
-# bs4 集成与执行管线，并直接使用 ott_sdk 的公共名。
+# ott_sdk.url（Phase 3b-part7），DNS 结果校验与 HTTP pin 纯核心
+# 已抽至 ott_sdk.url（Phase 3b-part8）；本模块只剩 DNS 解析
+# 本身、网络/子进程/bs4 集成与执行管线，并直接使用 ott_sdk
+# 的公共名。
 
 
 def _resolve_host(hostname: str) -> list[str]:
@@ -95,8 +101,9 @@ def validate_url(url: str) -> bool:
       IPv4 映射 IPv6（::ffff:127.0.0.1）与非点分数值字面量
     - DNS 解析失败（不放行，防"校验过、请求挂"的假通过）
 
-    纯语法段已抽至 ott_sdk.url.classify_url（Phase 3b-part7）：
-    本函数只剩域名分支的 DNS 解析与解析结果校验。
+    纯语法段已抽至 ott_sdk.url.classify_url（Phase 3b-part7），
+    解析结果校验已抽至 ott_sdk.url.dns_results_allowed
+    （Phase 3b-part8）：本函数只剩域名分支的 DNS 解析本身。
     """
     syntax = classify_url(url)
     if syntax.kind == "rejected":
@@ -104,18 +111,13 @@ def validate_url(url: str) -> bool:
     if syntax.kind == "literal":
         return bool(syntax.allowed)
 
-    # 域名：DNS 解析全部结果逐一校验；解析失败一律拒绝
+    # 域名：DNS 解析全部结果逐一校验；解析失败一律拒绝。
+    # 解析结果校验已抽至 ott_sdk.url.dns_results_allowed
+    # （Phase 3b-part8），与 _pin_url 共用同一循环。
     addrs = _resolve_host(syntax.hostname)
     if not addrs:
         return False
-    for addr_text in addrs:
-        try:
-            addr = ipaddress.ip_address(addr_text)
-        except ValueError:
-            continue
-        if is_blocked_address(addr):
-            return False
-    return True
+    return dns_results_allowed(addrs)
 
 
 # ---------------------------------------------------------------------------
@@ -404,40 +406,26 @@ class OttRuleInterpreter:
         域名在请求时重新解析可能指向内网（校验与请求间 DNS 变化），
         因此 HTTP 请求前再次解析并校验；命中内网/解析失败则放弃请求。
         """
-        parsed = urlparse(url)
-        if parsed.scheme == "https":
+        # pin 前置判定与 pin 构造已抽至 ott_sdk.url（Phase
+        # 3b-part8）：prepare_pin 判定是否需要解析（HTTPS/无
+        # host/字面量 IP 直传），build_pinned_url 按解析结果
+        # 构造 pin 后的 URL 与 Host 头；本方法只剩 DNS 解析
+        # 本身与请求头的 setdefault 组装。
+        plan = prepare_pin(url)
+        if plan.kind == "unchanged":
             return url, headers
-        hostname = parsed.hostname
-        if not hostname:
-            return url, headers
-        # 字面 IP 无需 pin（validate_url 已拦截内网地址）
-        try:
-            ipaddress.ip_address(hostname)
-        except ValueError:
-            pass
-        else:
-            return url, headers
-
-        addrs = _resolve_host(hostname)
-        if not addrs:
+        if plan.kind == "rejected":
             return None, {}
-        for addr_text in addrs:
-            try:
-                addr = ipaddress.ip_address(addr_text)
-            except ValueError:
-                continue
-            if is_blocked_address(addr):
-                return None, {}
 
-        port = parsed.port or (443 if parsed.scheme == "https" else 80)
-        target = addrs[0]
-        if ":" in target:
-            target = f"[{target}]"
-        pinned = parsed._replace(netloc=f"{target}:{port}").geturl()
+        addrs = _resolve_host(plan.hostname)
+        outcome = build_pinned_url(url, addrs)
+        if outcome.kind == "rejected":
+            return None, {}
+        if outcome.kind != "pinned":
+            return url, headers
         pin_headers = dict(headers)
-        host_value = hostname if port in (80, 443) else f"{hostname}:{port}"
-        pin_headers.setdefault("Host", host_value)
-        return pinned, pin_headers
+        pin_headers.setdefault("Host", outcome.host_header)
+        return outcome.pinned_url, pin_headers
 
     def _build_request_body(self, body_template: Any, steps: Any) -> str | bytes | None:
         """构造 POST 请求体。
