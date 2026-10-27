@@ -1,0 +1,358 @@
+"""OTT SDK：manifest 纯核心（Phase 3b-part1）。
+
+边界：纯 Python，无 Qt、无应用配置、无网络、无日志。依赖仅标准库 +
+cryptography（Ed25519 验签）。本包可被第三方客户端直接引用；
+typetype 内部通过 integration.ott_repo_manifest 的薄转发继续使用，
+待后续批次再收敛调用方。
+
+内容：manifest 校验与归一化（validate_repo_manifest）、canonical
+JSON 哈希（manifest_hash）、Ed25519 签名校验
+（verify_manifest_signature，签名对象为剔除 trust 字段的 canonical
+JSON，与生产方签发口径一致）。
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from typing import Any
+
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+
+
+def repo_cache_key(url: str) -> str:
+    """派生 repo URL 对应的缓存文件名键。"""
+    digest = hashlib.sha256(url.encode("utf-8")).hexdigest()[:16]
+    return f"repo-{digest}"
+
+
+def manifest_hash(manifest: dict) -> str:
+    """manifest 的 sha256（canonical JSON），用作 TUF-lite snapshot 链参照。
+
+    canonical 形式与签名校验一致：sort_keys + ensure_ascii=False + compact
+    separators。链式设计（ADR-011 Phase 3.6）：下一版 manifest 的
+    ``snapshot_hash`` 必须等于当前已接受 manifest 的此 hash。
+    """
+    canonical = json.dumps(
+        manifest, sort_keys=True, ensure_ascii=False, separators=(",", ":")
+    )
+    return "sha256:" + hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _normalize_snapshot_hash(value: str) -> str:
+    """归一化 snapshot_hash 用于比较：容忍可选 ``sha256:`` 前缀、大小写。
+
+    生产方与客户端前缀格式不一致时不应误判回滚，故比较前剥离前缀。
+    """
+    return value.removeprefix("sha256:").strip().lower()
+
+
+def _normalize_revocations(value: Any) -> list[dict]:
+    """归一化 revocations 列表（ADR-011 Phase 2.7）。
+
+    条目为 dict，可含 ``content_hash``（内容级撤销 → 本地屏蔽）与
+    ``pubkey``（key 级撤销 → 信任降级）字段；非法/空条目丢弃。
+    """
+    if not isinstance(value, list):
+        return []
+    result: list[dict] = []
+    for item in value:
+        if not isinstance(item, dict):
+            continue
+        entry: dict = {}
+        ch = item.get("content_hash")
+        if isinstance(ch, str) and ch.strip():
+            entry["content_hash"] = ch.strip()
+        pk = item.get("pubkey")
+        if isinstance(pk, str) and pk.strip():
+            entry["pubkey"] = pk.strip()
+        if entry:
+            result.append(entry)
+    return result
+
+
+def validate_repo_manifest(data: Any) -> dict | None:
+    """校验并归一化一份 Repo Manifest。
+
+    通过返回 dict（可能补全默认字段），失败返回 None。
+    校验规则遵循 repo-manifest-spec.md §Field rules。
+    """
+    if not isinstance(data, dict):
+        return None
+    for required in ("protocol", "version", "type", "repo_id", "name"):
+        if not isinstance(data.get(required), str) or not data[required].strip():
+            return None
+    if data["protocol"] != "ott-repo":
+        return None
+    if data["type"] not in ("repository", "directory"):
+        return None
+
+    mirrors = data.get("mirrors")
+    if not isinstance(mirrors, list) or not mirrors:
+        return None
+    normalized_mirrors = []
+    for m in mirrors:
+        if not isinstance(m, dict):
+            continue
+        m_url = m.get("url")
+        if not isinstance(m_url, str) or not m_url.strip():
+            continue
+        normalized_mirrors.append(
+            {
+                "url": m_url.strip().rstrip("/"),
+                "priority": int(m.get("priority", 1))
+                if str(m.get("priority", "1")).isdigit()
+                else 1,
+            }
+        )
+    if not normalized_mirrors:
+        return None
+
+    sources = data.get("sources")
+    if not isinstance(sources, list):
+        sources = []
+    normalized_sources = [_normalize_source(s) for s in sources if isinstance(s, dict)]
+    normalized_sources = [s for s in normalized_sources if s is not None]
+
+    trust = data.get("trust")
+    normalized_trust: dict = {}
+    if isinstance(trust, dict):
+        sig = trust.get("signature")
+        pubkey = trust.get("pubkey")
+        if isinstance(sig, str) and sig.strip():
+            normalized_trust["signature"] = sig.strip()
+        if isinstance(pubkey, str) and pubkey.strip():
+            normalized_trust["pubkey"] = pubkey.strip()
+        required = trust.get("required")
+        normalized_trust["required"] = bool(required)
+
+    requires = data.get("requires")
+    normalized_requires: dict = {}
+    if isinstance(requires, dict):
+        ott_core = requires.get("ott_core")
+        if isinstance(ott_core, str) and ott_core.strip():
+            normalized_requires["ott_core"] = ott_core.strip()
+        feats = requires.get("client_features")
+        if isinstance(feats, list):
+            normalized_requires["client_features"] = [
+                f for f in feats if isinstance(f, str)
+            ]
+
+    return {
+        "protocol": "ott-repo",
+        "version": str(data["version"]),
+        "type": data["type"],
+        "repo_id": str(data["repo_id"]).strip(),
+        "name": str(data["name"]).strip(),
+        "description": str(data.get("description") or ""),
+        "maintainer": _normalize_maintainer(data.get("maintainer")),
+        "license": str(data.get("license") or ""),
+        "updated_at": str(data.get("updated_at") or ""),
+        # 可选：该订阅源声明的文本条目上限（缺失/非正 = 0 = 无上限）
+        "max_entries": (
+            int(data["max_entries"])
+            if isinstance(data.get("max_entries"), int) and data["max_entries"] > 0
+            else 0
+        ),
+        "mirrors": normalized_mirrors,
+        "trust": normalized_trust,
+        "requires": normalized_requires,
+        "sources": normalized_sources,
+        # ADR-011 Phase 2.7/3.6：TUF-lite 与撤销字段（可选，缺失即旧行为）
+        "revocations": _normalize_revocations(data.get("revocations")),
+        "expires_at": str(data.get("expires_at") or ""),
+        "snapshot_hash": str(data.get("snapshot_hash") or ""),
+    }
+
+
+def _normalize_maintainer(value: Any) -> dict:
+    if not isinstance(value, dict):
+        return {}
+    name = value.get("name")
+    homepage = value.get("homepage")
+    result = {}
+    if isinstance(name, str) and name.strip():
+        result["name"] = name.strip()
+    if isinstance(homepage, str) and homepage.strip():
+        result["homepage"] = homepage.strip()
+    return result
+
+
+def _normalize_script_permissions(value: Any) -> dict:
+    """归一化脚本源 permissions：仅保留 network/secrets 的非空字符串列表。"""
+    if not isinstance(value, dict):
+        return {}
+    result: dict = {}
+    network = value.get("network")
+    if isinstance(network, list):
+        result["network"] = [h for h in network if isinstance(h, str) and h.strip()]
+    secrets = value.get("secrets")
+    if isinstance(secrets, list):
+        result["secrets"] = [s for s in secrets if isinstance(s, str) and s.strip()]
+    return result
+
+
+def _normalize_script_rights(value: Any) -> dict:
+    """归一化脚本源 rights：仅保留正整数 min_api_level。"""
+    if not isinstance(value, dict):
+        return {}
+    result: dict = {}
+    level = value.get("min_api_level")
+    if isinstance(level, int) and not isinstance(level, bool) and level > 0:
+        result["min_api_level"] = level
+    return result
+
+
+def _normalize_source(source: dict) -> dict | None:
+    """归一化 manifest 中的一条 source 条目。"""
+    kind = source.get("type")
+    if kind not in (
+        "ott-instance",
+        "ott-rule",
+        "ott-bridge",
+        "ott-script",
+        "repository-ref",
+    ):
+        return None
+
+    if kind == "repository-ref":
+        url = source.get("url")
+        if not isinstance(url, str) or not url.strip():
+            return None
+        return {
+            "type": kind,
+            "url": url.strip().rstrip("/"),
+            "label": str(source.get("label") or ""),
+            "tags": _normalize_tags(source.get("tags")),
+        }
+
+    if kind == "ott-script":
+        url = source.get("url")
+        if not isinstance(url, str) or not url.strip():
+            return None
+        checksum = source.get("checksum")
+        return {
+            "type": kind,
+            "url": url.strip(),
+            "label": str(source.get("label") or ""),
+            "checksum": str(checksum) if isinstance(checksum, str) else "",
+            "tags": _normalize_tags(source.get("tags")),
+            "default_enabled": bool(source.get("default_enabled", True)),
+            # ADR-011 Phase 2.2/2.6：脚本源权限与 API level（运行时强制）
+            "permissions": _normalize_script_permissions(source.get("permissions")),
+            "rights": _normalize_script_rights(source.get("rights")),
+        }
+
+    if kind == "ott-instance":
+        authority = source.get("authority")
+        if not isinstance(authority, str) or not authority.strip():
+            return None
+        endpoints = source.get("endpoints")
+        norm_endpoints = _normalize_endpoints(endpoints)
+        if not norm_endpoints:
+            # 无有效端点时，用 source 内声明的 mirrors 不可用；标记空
+            return None
+        return {
+            "type": kind,
+            "authority": authority.strip(),
+            "label": str(source.get("label") or authority),
+            "endpoints": norm_endpoints,
+            "tags": _normalize_tags(source.get("tags")),
+            "default_enabled": bool(source.get("default_enabled", True)),
+        }
+
+    if kind == "ott-rule":
+        rule_id = source.get("rule_id")
+        if not isinstance(rule_id, str) or not rule_id.strip():
+            return None
+        return {
+            "type": kind,
+            "rule_id": rule_id.strip(),
+            "label": str(source.get("label") or rule_id),
+            "rule": source.get("rule") if isinstance(source.get("rule"), dict) else {},
+            "tags": _normalize_tags(source.get("tags")),
+            "default_enabled": bool(source.get("default_enabled", True)),
+        }
+
+    if kind == "ott-bridge":
+        bridge_kind = source.get("bridge_kind")
+        if not isinstance(bridge_kind, str) or not bridge_kind.strip():
+            return None
+        endpoint = source.get("endpoint")
+        if not isinstance(endpoint, str) or not endpoint.strip():
+            return None
+        return {
+            "type": kind,
+            "bridge_kind": bridge_kind.strip(),
+            "endpoint": endpoint.strip().rstrip("/"),
+            "label": str(source.get("label") or bridge_kind),
+            "requires_credentials": bool(source.get("requires_credentials", False)),
+            "tags": _normalize_tags(source.get("tags")),
+            "default_enabled": bool(source.get("default_enabled", True)),
+        }
+
+    return None
+
+
+def _normalize_endpoints(endpoints: Any) -> list[dict]:
+    if not isinstance(endpoints, list):
+        return []
+    result = []
+    for ep in endpoints:
+        if not isinstance(ep, dict):
+            continue
+        url = ep.get("url")
+        if not isinstance(url, str) or not url.strip():
+            continue
+        profile = ep.get("profile")
+        if profile not in ("static", "service"):
+            profile = "static"
+        priority_raw = ep.get("priority", 1)
+        try:
+            priority = int(priority_raw)
+        except (TypeError, ValueError):
+            priority = 1
+        result.append(
+            {
+                "url": url.strip().rstrip("/"),
+                "profile": profile,
+                "priority": max(1, priority),
+            }
+        )
+    return sorted(result, key=lambda e: e["priority"])
+
+
+def _normalize_tags(tags: Any) -> list[str]:
+    if not isinstance(tags, list):
+        return []
+    return [str(t) for t in tags if isinstance(t, str) and str(t).strip()]
+
+
+def verify_manifest_signature(manifest: dict, pubkey_str: str, signature: str) -> bool:
+    """验证 ed25519 签名。
+
+    pubkey 格式: "ed25519:<hex>" 或裸 hex；签名格式同。
+    签名对象为剔除 trust 字段的 manifest 的 canonical JSON。
+    任何格式错误均返回 False，不抛异常。
+    """
+    pubkey_clean = pubkey_str.split(":", 1)[1] if ":" in pubkey_str else pubkey_str
+    sig_clean = signature.split(":", 1)[1] if ":" in signature else signature
+
+    try:
+        pubkey_bytes = bytes.fromhex(pubkey_clean.strip())
+        sig_bytes = bytes.fromhex(sig_clean.strip())
+    except ValueError:
+        return False
+
+    canonical = {k: v for k, v in manifest.items() if k != "trust"}
+    canonical_bytes = json.dumps(
+        canonical, sort_keys=True, ensure_ascii=False, separators=(",", ":")
+    ).encode("utf-8")
+
+    try:
+        key = Ed25519PublicKey.from_public_bytes(pubkey_bytes)
+        key.verify(sig_bytes, canonical_bytes)
+        return True
+    except (InvalidSignature, ValueError):
+        return False

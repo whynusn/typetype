@@ -97,6 +97,7 @@ src/backend/
 ├── models/
 │   ├── dto/               # 数据传输对象
 │   └── entity/            # 领域实体
+├── ott_sdk/               # OTT 客户端纯核心（manifest 校验/哈希/验签，无 Qt、无网络，可独立引用）
 ├── ports/                 # 抽象协议
 ├── presentation/
 │   ├── bridge.py          # QML 门面
@@ -436,7 +437,7 @@ Directory（可选，发现层）                ← 未来 Phase 2+
 |:---|:---|:---|
 | `SourceRepoEntry` / `SourceReposConfig` | `runtime_config.py` | 订阅列表数据模型（v2：纯订阅，`registry.primary_url` 已删除） |
 | `RepoManifestCache` | `integration/ott_repo_manifest.py` | 单订阅 manifest 拉取与缓存（TTL/stale/原子写/后台刷新） |
-| `validate_repo_manifest()` | `integration/ott_repo_manifest.py` | manifest 校验与归一化（遵循 OTT Repo v1 草案） |
+| `validate_repo_manifest()` | `ott_sdk/manifest.py`（`integration/ott_repo_manifest.py` 薄转发） | manifest 校验与归一化（遵循 OTT Repo v1 草案） |
 | `OttFederationProvider` | `integration/ott_federation_provider.py` | 多 repo 联邦聚合（ott-instance + ott-rule）、authority 命名空间隔离、priority + 健康度 failover |
 | `_RuleClient` | `integration/ott_federation_provider.py` | ott-rule 客户端封装，调用 L1 解释器执行声明式规则 |
 | `OttRuleInterpreter` | `integration/ott_rule_interpreter.py` | L1 声明式规则解释器（JSON path / 正则 / CSS 选择器 + transform 管道） |
