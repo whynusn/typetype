@@ -11,7 +11,6 @@
 from __future__ import annotations
 
 import hashlib
-import ipaddress
 import json
 import os
 import shutil
@@ -21,10 +20,12 @@ import tempfile
 import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
-from urllib.parse import urlparse
 
 import httpx
 
+from ..ott_sdk.script_download import checksum_matches as _checksum_matches
+from ..ott_sdk.script_download import script_cache_key
+from ..ott_sdk.script_download import validate_script_url as _validate_script_url
 from ..ott_sdk.script_safety import validate_script_source
 from ..utils.logger import log_warning
 from .ott_normalization import (
@@ -41,9 +42,10 @@ if TYPE_CHECKING:
 
 # ── 常量 ────────────────────────────────────────────────────────────────
 
-# CGNAT 共享地址空间（RFC 6598，100.64.0.0/10），不在 ipaddress.is_private
-# 覆盖内；与 ott_rule_interpreter 的 URL 拦截策略对齐，显式拦截。
-_CGNAT_NETWORK = ipaddress.ip_network("100.64.0.0/10")
+# 下载校验纯核心（缓存键 / URL 最小校验 / checksum 归一化与比对）
+# 已抽至 ott_sdk.script_download（Phase 3b-part17），本模块只薄转发：
+# script_cache_key 与 _validate_script_url / _normalize_expected_checksum /
+# _checksum_matches 均为 ott_sdk 的导入别名，调用点零改动。
 
 SCRIPT_MAX_BYTES = 256 * 1024  # 256 KB
 SCRIPT_EXEC_TIMEOUT_S = 30.0
@@ -85,67 +87,6 @@ ALLOWED_MODULES = frozenset(
 
 
 # ── 缓存 ────────────────────────────────────────────────────────────────
-
-
-def script_cache_key(url: str) -> str:
-    digest = hashlib.sha256(url.encode("utf-8")).hexdigest()[:16]
-    return f"script-{digest}"
-
-
-def _validate_script_url(url: str) -> bool:
-    """脚本下载 URL 最小校验：仅 http/https 且 host 非内网 IP 字面量。
-
-    本地实现（不复用 ott_rule_interpreter.validate_url）：rule 版做 DNS 解析
-    且限 80/443 端口，下载路径不需要这么重，也避免测试依赖真实 DNS。
-    域名形式 host 放行（公网性由 manifest 审核保证）；IP 字面量必须公网。
-    """
-    if not isinstance(url, str) or not url.strip():
-        return False
-    try:
-        parsed = urlparse(url.strip())
-    except (ValueError, OSError):
-        return False
-    if parsed.scheme not in ("http", "https"):
-        return False  # file:// 等 scheme 一律拒绝
-    hostname = parsed.hostname
-    if not hostname:
-        return False
-    hostname = hostname.lower().rstrip(".")
-    if hostname in ("localhost", "localhost.localdomain"):
-        return False
-    try:
-        addr = ipaddress.ip_address(hostname)
-    except ValueError:
-        return True  # 域名形式，放行
-    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
-        addr = addr.ipv4_mapped
-    return not (
-        addr.is_private
-        or addr.is_loopback
-        or addr.is_link_local
-        or addr.is_multicast
-        or addr.is_reserved
-        or addr.is_unspecified
-        # CGNAT 共享地址空间（RFC 6598，100.64.0.0/10）不在 is_private 覆盖内，
-        # 与 ott_rule_interpreter.validate_url 的策略对齐，显式拦截
-        or (isinstance(addr, ipaddress.IPv4Address) and addr in _CGNAT_NETWORK)
-    )
-
-
-def _normalize_expected_checksum(expected: str) -> str:
-    """归一化期望 checksum：容忍 'sha256:' 前缀与大小写，返回小写 hex。"""
-    value = expected.strip().lower()
-    if value.startswith("sha256:"):
-        value = value[len("sha256:") :].strip()
-    return value
-
-
-def _checksum_matches(source: str, expected: str) -> bool:
-    """脚本源码 sha256 与期望 checksum 比对；期望为空视为放行。"""
-    expected = _normalize_expected_checksum(expected)
-    if not expected:
-        return True
-    return hashlib.sha256(source.encode("utf-8")).hexdigest() == expected
 
 
 class _ScriptTooLargeError(ValueError):

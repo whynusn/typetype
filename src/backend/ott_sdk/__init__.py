@@ -47,5 +47,8 @@ OTT Core 版本约束满足判定、repo requires 不兼容原因、脚本
 failover、网络与缓存读写仍在调用方）
 及 ott_sdk.client（Phase 3b-part16：OTT Core v1 客户端路由纯
 核心——profile 试探顺序、primary + mirror 候选 URL 列表与
-静态分段拼装；分页循环、归一化与抓取回调仍在调用方）。
+静态分段拼装；分页循环、归一化与抓取回调仍在调用方）
+及 ott_sdk.script_download（Phase 3b-part17：ott-script 下载
+校验纯核心——缓存键、下载 URL 最小校验与 checksum 归一化/
+比对；流式下载、缓存读写、AST 检查与沙箱执行仍在调用方）。
 """
