@@ -50,5 +50,10 @@ failover、网络与缓存读写仍在调用方）
 静态分段拼装；分页循环、归一化与抓取回调仍在调用方）
 及 ott_sdk.script_download（Phase 3b-part17：ott-script 下载
 校验纯核心——缓存键、下载 URL 最小校验与 checksum 归一化/
-比对；流式下载、缓存读写、AST 检查与沙箱执行仍在调用方）。
+比对；流式下载、缓存读写、AST 检查与沙箱执行仍在调用方）
+及 ott_sdk.script_entries（Phase 3b-part18：ott-script 执行
+结果整形纯核心——字符串条目包 dict、非法条目丢弃、单条内
+容 UTF-8 字节上限、entry_id 回退、字段缺省值与条目数上限，
+最终形状由 normalize_summary 定型后贴回 content；子进程执
+行、凭据注入与 stdout JSON 解析仍在调用方）。
 """

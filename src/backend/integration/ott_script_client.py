@@ -26,11 +26,13 @@ import httpx
 from ..ott_sdk.script_download import checksum_matches as _checksum_matches
 from ..ott_sdk.script_download import script_cache_key
 from ..ott_sdk.script_download import validate_script_url as _validate_script_url
+from ..ott_sdk.script_entries import (
+    normalize_script_entries as _normalize_script_entries,
+)
 from ..ott_sdk.script_safety import validate_script_source
 from ..utils.logger import log_warning
 from .ott_normalization import (
     _script_authority,
-    normalize_summary,
     redact_url,
     to_jsdelivr_url,
 )
@@ -537,46 +539,19 @@ class ScriptSandbox:
 
         authority 按脚本 URL 指纹命名空间化（与 _ScriptClient 一致）；
         source_key 是稳定的分组键，保持脚本自报值，不做命名空间化。
+        整形实现已抽至 ott_sdk.script_entries（Phase 3b-part18），
+        本方法只薄转发，超限条目的日志口径经 on_oversize 回调保留。
         """
-        result = []
-        for item in raw_entries:
-            if isinstance(item, str):
-                item = {"content": item}
-            if not isinstance(item, dict):
-                continue
-            if "content" not in item:
-                continue
-            content = str(item.get("content", ""))
-            if len(content.encode("utf-8")) > ENTRY_CONTENT_MAX_BYTES:
-                log_warning(
-                    f"[ScriptSandbox] 单条 entry 内容超过 "
-                    f"{ENTRY_CONTENT_MAX_BYTES} 上限，丢弃"
-                )
-                continue
-            entry = {
-                "entry_id": item.get("entry_id")
-                or hashlib.sha256(content.encode("utf-8")).hexdigest()[:16],
-                "title": str(item.get("title", "")),
-                "content": content,
-                "char_count": len(content),
-                "charCount": len(content),
-                "content_mode": "inline",
-                "current_revision_id": item.get("revision_id", "v1"),
-                "source_key": item.get("source_key", "script"),
-                "source_label": item.get("source_label", "脚本源"),
-                "tags": item.get("tags", [])
-                if isinstance(item.get("tags"), list)
-                else [],
-                "fetched_at": item.get("fetched_at", ""),
-                "category": str(item.get("category", "")),
-                "authority": authority,
-            }
-            normalized = normalize_summary(entry, authority)
-            normalized["content"] = entry["content"]  # normalize 不保留 content
-            result.append(normalized)
-            if len(result) >= MAX_ENTRIES_PER_SCRIPT:
-                break
-        return result
+        return _normalize_script_entries(
+            raw_entries,
+            authority,
+            max_entries=MAX_ENTRIES_PER_SCRIPT,
+            max_content_bytes=ENTRY_CONTENT_MAX_BYTES,
+            on_oversize=lambda: log_warning(
+                f"[ScriptSandbox] 单条 entry 内容超过 "
+                f"{ENTRY_CONTENT_MAX_BYTES} 上限，丢弃"
+            ),
+        )
 
 
 # ── 便捷函数 ────────────────────────────────────────────────────────────
