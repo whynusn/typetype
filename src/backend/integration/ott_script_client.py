@@ -29,6 +29,7 @@ from ..ott_sdk.script_download import validate_script_url as _validate_script_ur
 from ..ott_sdk.script_entries import (
     normalize_script_entries as _normalize_script_entries,
 )
+from ..ott_sdk.script_gate import classify_script_api_level
 from ..ott_sdk.script_safety import validate_script_source
 from ..utils.logger import log_warning
 from .ott_normalization import (
@@ -340,19 +341,20 @@ class ScriptSandbox:
         """
         if not self._enabled:
             return []
-        if min_api_level is not None:
-            try:
-                if int(min_api_level) > CLIENT_API_LEVEL:
-                    log_warning(
-                        f"[ScriptSandbox] 脚本要求 API level {min_api_level}，"
-                        f"客户端仅 {CLIENT_API_LEVEL}，跳过: {redact_url(script_url)}"
-                    )
-                    return []
-            except (TypeError, ValueError):
-                log_warning(
-                    f"[ScriptSandbox] 非法 min_api_level，跳过: {redact_url(script_url)}"
-                )
-                return []
+        # API level 门控已抽至 ott_sdk.script_gate（Phase 3b-part19）：
+        # 本段只按纯核心返回的原因记原口径日志并跳过。
+        gate = classify_script_api_level(min_api_level, CLIENT_API_LEVEL)
+        if gate == "too_high":
+            log_warning(
+                f"[ScriptSandbox] 脚本要求 API level {min_api_level}，"
+                f"客户端仅 {CLIENT_API_LEVEL}，跳过: {redact_url(script_url)}"
+            )
+            return []
+        if gate == "invalid":
+            log_warning(
+                f"[ScriptSandbox] 非法 min_api_level，跳过: {redact_url(script_url)}"
+            )
+            return []
         secrets = self._resolve_secrets(secret_names)
         if secrets is None:
             return None

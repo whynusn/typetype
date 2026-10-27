@@ -97,7 +97,7 @@ src/backend/
 ├── models/
 │   ├── dto/               # 数据传输对象
 │   └── entity/            # 领域实体
-├── ott_sdk/               # OTT 客户端纯核心（manifest 校验/哈希/验签 + TOFU 信任状态机纯决策 + L1 规则纯核心 + 执行管线纯核心 + 统一执行门控 + 快照目录读取模型 + URL 纯语法校验 + DNS 结果校验与 HTTP pin 纯核心 + extract_spec 分派判定纯核心 + DNS 失败归因纯核心 + 通用归一化/脱敏纯核心 + entry 拼装纯核心 + ott-script AST 安全检查纯核心 + 流式响应截断纯核心 + 联邦层纯决策核心 + OTT Core v1 客户端路由纯核心 + ott-script 下载校验纯核心 + ott-script 执行结果整形纯核心，无 Qt、无网络，可独立引用）
+├── ott_sdk/               # OTT 客户端纯核心（manifest 校验/哈希/验签 + TOFU 信任状态机纯决策 + L1 规则纯核心 + 执行管线纯核心 + 统一执行门控 + 快照目录读取模型 + URL 纯语法校验 + DNS 结果校验与 HTTP pin 纯核心 + extract_spec 分派判定纯核心 + DNS 失败归因纯核心 + 通用归一化/脱敏纯核心 + entry 拼装纯核心 + ott-script AST 安全检查纯核心 + 流式响应截断纯核心 + 联邦层纯决策核心 + OTT Core v1 客户端路由纯核心 + ott-script 下载校验纯核心 + ott-script 执行结果整形纯核心 + ott-script 执行前 API level 门控纯核心，无 Qt、无网络，可独立引用）
 ├── ports/                 # 抽象协议
 ├── presentation/
 │   ├── bridge.py          # QML 门面
@@ -453,6 +453,7 @@ Directory（可选，发现层）                ← 未来 Phase 2+
 | OTT Core v1 客户端路由纯核心 | `ott_sdk/client.py`（`integration/ott_client.py` 的路由三段为薄转发，常量由 ott_sdk 重导出） | profile 试探顺序、primary + mirror 候选 URL 列表、静态分段拼装（偏移/字符数/sha256 哈希）；分页循环、归一化与抓取回调仍在调用方（ADR-037） |
 | ott-script 下载校验纯核心 | `ott_sdk/script_download.py`（`integration/ott_script_client.py` 的缓存键 / URL 最小校验 / checksum 比对为薄转发，旧私有名为导入别名） | 脚本缓存键、下载 URL 最小校验（仅 http/https、非内网 IP 字面量、域名放行）、期望 checksum 归一化与比对（空期望放行）；流式下载、缓存读写、AST 检查与沙箱执行仍在调用方（ADR-038） |
 | ott-script 执行结果整形纯核心 | `ott_sdk/script_entries.py`（`integration/ott_script_client.py` 的 `ScriptSandbox._normalize_entries` 为薄转发，超限日志经 on_oversize 回调保留） | 字符串条目包 dict、非法条目丢弃、单条内容 UTF-8 字节上限、entry_id 回退、字段缺省值与条目数上限，最终形状由 normalize_summary 定型后贴回 content；子进程执行、凭据注入与 stdout JSON 解析仍在调用方（ADR-039） |
+| ott-script 执行前 API level 门控纯核心 | `ott_sdk/script_gate.py`（`integration/ott_script_client.py` 的 `ScriptSandbox.execute_strict` 开头门控为薄转发，按返回原因记原口径日志） | None 放行、int() 高于客户端跳过、int() 抛 TypeError / ValueError 跳过；子进程执行、凭据注入与 stdout JSON 解析仍在调用方（ADR-040） |
 | `OttFederationProvider` | `integration/ott_federation_provider.py` | 多 repo 联邦聚合（ott-instance + ott-rule）、authority 命名空间隔离、priority + 健康度 failover |
 | `_RuleClient` | `integration/ott_federation_provider.py` | ott-rule 客户端封装，调用 L1 解释器执行声明式规则 |
 | `OttRuleInterpreter` | `integration/ott_rule_interpreter.py`（纯核心见 `ott_sdk/rule.py`、`ott_sdk/pipeline.py`、`ott_sdk/execution.py`、`ott_sdk/url.py`、`ott_sdk/extract.py` 与 `ott_sdk/normalize.py`） | L1 声明式规则解释器（JSON path / 正则 / CSS 选择器 + transform 管道） |
@@ -507,7 +508,7 @@ src/backend/integration/
   ├─ ott_repo_manifest.py                   # RepoManifestCache + validate_repo_manifest
   ├─ ott_federation_provider.py             # OttFederationProvider + _InstanceClient + _RuleClient + _ScriptClient
   ├─ ott_rule_interpreter.py                # OttRuleInterpreter（L1 声明式规则解释器）
-  ├─ ott_script_client.py                   # ScriptSandbox + ScriptCache（L3 脚本源调度；下载校验与执行结果整形薄转发，实现见 ott_sdk/script_download.py 与 ott_sdk/script_entries.py）
+  ├─ ott_script_client.py                   # ScriptSandbox + ScriptCache（L3 脚本源调度；下载校验、执行结果整形与执行前 API level 门控薄转发，实现见 ott_sdk/script_download.py、ott_sdk/script_entries.py 与 ott_sdk/script_gate.py）
   ├─ ott_script_safety.py                   # validate_script_source 薄转发（实现见 ott_sdk/script_safety.py）
   ├─ ott_script_runner.py                   # 子进程沙箱入口（资源限制 + 执行 + stdout JSON）
   └─ smart_router.py                        # SmartRouteSelector（按实时延迟/连通性在 CDN/镜像/代理前缀间选路）

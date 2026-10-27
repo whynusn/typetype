@@ -55,5 +55,10 @@ failover、网络与缓存读写仍在调用方）
 结果整形纯核心——字符串条目包 dict、非法条目丢弃、单条内
 容 UTF-8 字节上限、entry_id 回退、字段缺省值与条目数上限，
 最终形状由 normalize_summary 定型后贴回 content；子进程执
-行、凭据注入与 stdout JSON 解析仍在调用方）。
+行、凭据注入与 stdout JSON 解析仍在调用方）
+及 ott_sdk.script_gate（Phase 3b-part19：ott-script 执行前
+API level 门控纯核心——None 放行、int() 高于客户端跳过、
+int() 抛 TypeError / ValueError 跳过，两种跳过原因以返回
+值区分、日志仍由调用方按原口径记；子进程执行、凭据注
+入与 stdout JSON 解析仍在调用方）。
 """
