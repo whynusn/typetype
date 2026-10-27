@@ -20,7 +20,8 @@ normalize_summary 拼装”的薄壳。
   3b-part10）。
 - ``_build_request_body`` 的 DSL 求值分支：``run_steps`` 属
   执行层；本机只提供它调用的 ``normalize_request_body``。
-- ``_fetch``：httpx 抓取与流式截断，属执行层。
+- ``_fetch``：httpx 抓取属执行层；流式截断已抽至本机
+  ``accumulate_response_text``（Phase 3b-part14）。
 - ``_build_entry`` 的时间戳本身：调用方在调用本机
   ``build_entry`` 前生成 ``fetched_at`` 并注入（Phase
   3b-part12 起，拼装本身已是纯函数，时间获取仍在调用方）。
@@ -235,6 +236,36 @@ def parse_response_items(text: str) -> list[Any]:
         # 单条对象包装为列表
         return [data]
     return []
+
+
+# ---------------------------------------------------------------------------
+# 流式响应截断（Phase 3b-part14：原 OttRuleInterpreter._fetch 内循环）
+# ---------------------------------------------------------------------------
+
+
+def accumulate_response_text(chunks: Any, max_bytes: int) -> str:
+    """按 max_bytes 上限累积流式文本块（纯函数，不做网络）。
+
+    原实现逐条保留：空块跳过；剩余量 = max_bytes - 已累积长度，
+    剩余 ≤ 0 即停；块长超剩余时只取前剩余部分并停；否则整块累积。
+    不依赖 content-length 头（chunked 传输可绕过该检查），与原
+    ``_fetch`` 的边读边截断语义一致；httpx 请求与 DNS pin 仍在
+    调用方（执行层），不在此。
+    """
+    accumulated: list[str] = []
+    total = 0
+    for chunk in chunks:
+        if not chunk:
+            continue
+        remaining = max_bytes - total
+        if remaining <= 0:
+            break
+        if len(chunk) > remaining:
+            accumulated.append(chunk[:remaining])
+            break
+        accumulated.append(chunk)
+        total += len(chunk)
+    return "".join(accumulated)
 
 
 # ---------------------------------------------------------------------------

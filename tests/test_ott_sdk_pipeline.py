@@ -12,6 +12,7 @@ import json
 
 from src.backend.ott_sdk.pipeline import (
     PaginationPlan,
+    accumulate_response_text,
     check_rule_shape,
     entry_identity,
     entry_source_label,
@@ -222,3 +223,34 @@ def test_integration_reexports_sdk_pipeline_core():
     assert client._parse_response('{"items": [1]}') == parse_response_items(
         '{"items": [1]}'
     )
+
+
+# ---------------------------------------------------------------------------
+# 流式响应截断（Phase 3b-part14：原 OttRuleInterpreter._fetch 内循环）
+# ---------------------------------------------------------------------------
+
+
+def test_accumulate_response_text_multi_chunk_and_exact_cap():
+    assert accumulate_response_text(["ab", "cd", "ef"], 10) == "abcdef"
+    assert accumulate_response_text(["ab", "cd", "ef"], 4) == "abcd"
+    assert accumulate_response_text(["abcdef"], 6) == "abcdef"
+
+
+def test_accumulate_response_text_truncates_mid_chunk_and_stops():
+    seen = []
+
+    def gen():
+        for chunk in ["ab", "cdef", "gh"]:
+            seen.append(chunk)
+            yield chunk
+
+    assert accumulate_response_text(gen(), 4) == "abcd"
+    # 截断当块即停：后续块 "gh" 不应被消费
+    assert seen == ["ab", "cdef"]
+
+
+def test_accumulate_response_text_skips_empty_and_zero_cap():
+    assert accumulate_response_text(["", "a", "", "b"], 10) == "ab"
+    assert accumulate_response_text(["a", "b"], 0) == ""
+    assert accumulate_response_text(["a", "b"], -5) == ""
+    assert accumulate_response_text([], 10) == ""

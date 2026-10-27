@@ -37,5 +37,8 @@ summary/source 固定形状归一化；网络与缓存读写仍在调用方）
 求值、正则子进程与 bs4 执行仍在调用方）
 及 ott_sdk.script_safety（Phase 3b-part13：ott-script AST
 安全检查纯核心——validate_script_source，黑白名单与动态
-导入判定；子进程沙箱执行与下载缓存仍在调用方）。
+导入判定；子进程沙箱执行与下载缓存仍在调用方）
+及 ott_sdk.pipeline 的 part14（Phase 3b-part14：流式响应
+截断纯核心——accumulate_response_text；httpx 请求与 DNS
+pin 仍在调用方）。
 """

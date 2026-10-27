@@ -29,6 +29,7 @@ from ..ott_sdk.extract import (
     regex_pattern,
 )
 from ..ott_sdk.pipeline import (
+    accumulate_response_text,
     build_entry,
     normalize_request_body,
     normalize_request_headers,
@@ -435,22 +436,9 @@ class OttRuleInterpreter:
                     request_url, headers=pin_headers, timeout=TOTAL_FETCH_TIMEOUT_S
                 )
             response.raise_for_status()
-            # Streaming 截断：边读边累积，到达 max_bytes 立即停止。
-            # 不依赖 content-length 头（chunked 传输可绕过该检查）。
-            chunks: list[str] = []
-            total = 0
-            for chunk in response.iter_text():
-                if not chunk:
-                    continue
-                remaining = self._max_bytes - total
-                if remaining <= 0:
-                    break
-                if len(chunk) > remaining:
-                    chunks.append(chunk[:remaining])
-                    break
-                chunks.append(chunk)
-                total += len(chunk)
-            return "".join(chunks)
+            # 流式截断已抽至 ott_sdk.pipeline.accumulate_response_text
+            # （Phase 3b-part14）；本方法只剩 httpx 请求与 DNS pin。
+            return accumulate_response_text(response.iter_text(), self._max_bytes)
         except (httpx.HTTPError, httpx.InvalidURL, OSError):
             return None
 
