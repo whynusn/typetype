@@ -20,8 +20,8 @@ from urllib.parse import urlparse
 
 import httpx
 
+from ..ott_sdk.execution import plan_rule_execution
 from ..ott_sdk.pipeline import (
-    check_rule_shape,
     entry_identity,
     entry_source_label,
     entry_tags,
@@ -30,7 +30,6 @@ from ..ott_sdk.pipeline import (
     normalize_request_headers,
     normalize_request_method,
     parse_response_items,
-    plan_pagination,
     resolve_entry_authority,
 )
 from ..ott_sdk.rule import (
@@ -42,13 +41,11 @@ from ..ott_sdk.rule import (
     TOTAL_FETCH_TIMEOUT_S,
     apply_transform,  # noqa: F401 - 从本模块重导出，供测试导入
     apply_transforms_to_entry,
-    declares_content_type,
     extract_json_path,
     is_blocked_address,
     json_depth_exceeds,
     parse_numeric_ip_literal,
     stringify_value,
-    url_allowed_by_permissions,
 )
 from ..utils.logger import log_warning
 
@@ -332,21 +329,22 @@ class OttRuleInterpreter:
         ``authority`` 非空时，产出 entry 的 authority/source_key 均使用该值
         （federation 侧多 authority 命名空间隔离）；为空回退 ``rule:{rule_id}``。
         """
-        # 规则形态校验已抽至 ott_sdk.pipeline（Phase 3b-part4）：
-        # request/extract 形态、steps/transform 并存、min_api_level
-        # 三项拒绝的顺序与原因均与原实现一致，任一拒绝 → []。
-        if check_rule_shape(rule, self._api_level) is not None:
+        # 统一执行门控已抽至 ott_sdk.execution（Phase 3b-part5）：
+        # 单一 RuleExecutionPlan 持有形态、权限、Content-Type 与分页
+        # 四段纯决策；本方法仍按原顺序逐段消费——形态 → URL
+        # （DNS）→ 权限 → Content-Type → 请求体求值 → 分页，
+        # 各段返回值（[] / None）与原实现逐段一致。
+        plan = plan_rule_execution(rule, self._api_level, max_pages)
+        if plan.shape_reason is not None:
             return []
 
         request_spec = rule.get("request") or {}
         extract_spec = rule.get("extract") or {}
         transforms = rule.get("transform") or []
-        pagination = rule.get("pagination") or {}
         replace_map = rule.get("replace") or {}
         steps = rule.get("steps")
-        permissions = rule.get("permissions") or {}
 
-        url_template = request_spec.get("url", "")
+        url_template = plan.url_template
         if not url_template or not validate_url(url_template):
             # 域名暂时解析失败 → 源不可用（None），与「规则配置非法（[]）」
             # 区分开，federation 才能把断网源计入刷新失败。
@@ -354,27 +352,26 @@ class OttRuleInterpreter:
                 return None
             return []
         # permissions.network 白名单（声明时生效）：URL 必须落在白名单内
-        if not url_allowed_by_permissions(url_template, permissions):
+        if not plan.permissions_ok:
             return []
 
         method = normalize_request_method(request_spec)
         headers = normalize_request_headers(request_spec)
         # Content-Type 强制：含请求体（request.body 或 steps）的规则必须显式
         # 声明 Content-Type（大小写不敏感），否则校验拒绝
-        if steps is not None or "body" in request_spec:
-            if not declares_content_type(headers):
-                log_warning(
-                    f"[OttRuleInterpreter] 规则 {rule_id} 含请求体但未声明 "
-                    "Content-Type，整条规则拒绝"
-                )
-                return []
+        if plan.requires_content_type and not plan.content_type_ok:
+            log_warning(
+                f"[OttRuleInterpreter] 规则 {rule_id} 含请求体但未声明 "
+                "Content-Type，整条规则拒绝"
+            )
+            return []
         body = self._build_request_body(request_spec.get("body", ""), steps)
         if body is None:
             # steps 求值失败（超限/未知原语）→ 整条规则跳过
             return []
 
         # 分页参数（不可信 manifest：安全解析，非法值 → 整条规则拒绝，不抛异常）
-        pagination_plan = plan_pagination(pagination, max_pages)
+        pagination_plan = plan.pagination
         if pagination_plan is None:
             log_warning(
                 f"[OttRuleInterpreter] 规则 {rule_id} 分页参数非法，整条规则拒绝"

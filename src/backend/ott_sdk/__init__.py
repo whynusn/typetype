@@ -8,5 +8,9 @@ trust 模块仅标准库，不依赖 cryptography）、ott_sdk.rule
 管道与 JSON 深度守卫；不含 DNS、正则子进程、bs4 与执行管线）
 与 ott_sdk.pipeline（执行管线纯核心，Phase 3b-part4：规则
 形态校验、请求归一化、分页规划、响应解析与 entry 纯构件；
-不含 DNS、抓取、DSL 求值、正则子进程、bs4 与时间戳拼装）。
+不含 DNS、抓取、DSL 求值、正则子进程、bs4 与时间戳拼装）
+及 ott_sdk.execution（统一执行门控纯核心，Phase 3b-part5：
+形态 → 权限 → Content-Type → 分页四段纯决策串成的
+RuleExecutionPlan，调用方按原顺序逐段消费；URL/DNS 与
+DSL 求值段仍在调用方）。
 """
