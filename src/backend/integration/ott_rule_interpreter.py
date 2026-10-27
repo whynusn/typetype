@@ -12,9 +12,7 @@ entry 流，供联邦聚合层消费。
 
 from __future__ import annotations
 
-import hashlib
 import ipaddress
-import json
 import socket
 from datetime import datetime, timezone
 from typing import Any
@@ -22,11 +20,24 @@ from urllib.parse import urlparse
 
 import httpx
 
+from ..ott_sdk.pipeline import (
+    check_rule_shape,
+    entry_identity,
+    entry_source_label,
+    entry_tags,
+    entry_title,
+    normalize_request_body,
+    normalize_request_headers,
+    normalize_request_method,
+    parse_response_items,
+    plan_pagination,
+    resolve_entry_authority,
+)
 from ..ott_sdk.rule import (
     CLIENT_API_LEVEL,
     DEFAULT_MAX_BYTES,
     DEFAULT_MAX_PAGES,
-    MAX_JSON_DEPTH,
+    MAX_JSON_DEPTH,  # noqa: F401 - 从本模块重导出，供测试导入
     MAX_TOTAL_ENTRIES,
     TOTAL_FETCH_TIMEOUT_S,
     apply_transform,  # noqa: F401 - 从本模块重导出，供测试导入
@@ -36,7 +47,6 @@ from ..ott_sdk.rule import (
     is_blocked_address,
     json_depth_exceeds,
     parse_numeric_ip_literal,
-    parse_page_int,
     stringify_value,
     url_allowed_by_permissions,
 )
@@ -322,7 +332,10 @@ class OttRuleInterpreter:
         ``authority`` 非空时，产出 entry 的 authority/source_key 均使用该值
         （federation 侧多 authority 命名空间隔离）；为空回退 ``rule:{rule_id}``。
         """
-        if not isinstance(rule, dict):
+        # 规则形态校验已抽至 ott_sdk.pipeline（Phase 3b-part4）：
+        # request/extract 形态、steps/transform 并存、min_api_level
+        # 三项拒绝的顺序与原因均与原实现一致，任一拒绝 → []。
+        if check_rule_shape(rule, self._api_level) is not None:
             return []
 
         request_spec = rule.get("request") or {}
@@ -332,19 +345,6 @@ class OttRuleInterpreter:
         replace_map = rule.get("replace") or {}
         steps = rule.get("steps")
         permissions = rule.get("permissions") or {}
-        rights = rule.get("rights") or {}
-
-        if not isinstance(request_spec, dict) or not isinstance(extract_spec, dict):
-            return []
-
-        # schema v2 校验拒绝：transform 与 steps 并存
-        if steps is not None and (transforms or replace_map):
-            return []
-        # rights.min_api_level：客户端低于声明值 → 规则不兼容，跳过
-        if isinstance(rights, dict):
-            min_level = rights.get("min_api_level", 1)
-            if not isinstance(min_level, int) or min_level > self._api_level:
-                return []
 
         url_template = request_spec.get("url", "")
         if not url_template or not validate_url(url_template):
@@ -357,12 +357,8 @@ class OttRuleInterpreter:
         if not url_allowed_by_permissions(url_template, permissions):
             return []
 
-        method = request_spec.get("method", "GET").upper()
-        if method not in ("GET", "POST"):
-            method = "GET"
-        headers = request_spec.get("headers") or {}
-        if not isinstance(headers, dict):
-            headers = {}
+        method = normalize_request_method(request_spec)
+        headers = normalize_request_headers(request_spec)
         # Content-Type 强制：含请求体（request.body 或 steps）的规则必须显式
         # 声明 Content-Type（大小写不敏感），否则校验拒绝
         if steps is not None or "body" in request_spec:
@@ -378,36 +374,16 @@ class OttRuleInterpreter:
             return []
 
         # 分页参数（不可信 manifest：安全解析，非法值 → 整条规则拒绝，不抛异常）
-        page_param = (
-            pagination.get("param", "page") if isinstance(pagination, dict) else "page"
-        )
-        if not isinstance(page_param, str) or not page_param:
-            page_param = "page"
-        page_start = (
-            parse_page_int(pagination.get("start", 1))
-            if isinstance(pagination, dict)
-            else 1
-        )
-        page_step = (
-            parse_page_int(pagination.get("step", 1))
-            if isinstance(pagination, dict)
-            else 1
-        )
-        rule_max_pages = (
-            parse_page_int(pagination.get("max_pages", max_pages))
-            if (isinstance(pagination, dict))
-            else max_pages
-        )
-        if page_start is None or page_step is None or rule_max_pages is None:
+        pagination_plan = plan_pagination(pagination, max_pages)
+        if pagination_plan is None:
             log_warning(
                 f"[OttRuleInterpreter] 规则 {rule_id} 分页参数非法，整条规则拒绝"
             )
             return []
-        effective_max_pages = min(int(max_pages), int(rule_max_pages), 20)
-        if page_step <= 0:
-            # 不可信 manifest 可能声明 step=0：page 永不前进，循环只会被
-            # MAX_TOTAL_ENTRIES 截断 → 同 URL 重复请求。归一到 1。
-            page_step = 1
+        page_param = pagination_plan.page_param
+        page_start = pagination_plan.page_start
+        page_step = pagination_plan.page_step
+        effective_max_pages = pagination_plan.effective_max_pages
 
         all_entries: list[dict] = []
         page = page_start
@@ -506,28 +482,15 @@ class OttRuleInterpreter:
         求值失败（超限/未知原语/不支持类型）返回 None。
         """
         if steps is None:
-            return self._normalize_body(body_template)
+            return normalize_request_body(body_template)
         try:
             output = run_steps(steps, initial=body_template)
         except DslError:
             return None
-        return self._normalize_body(output)
+        return normalize_request_body(output)
 
-    @staticmethod
-    def _normalize_body(value: Any) -> str | bytes | None:
-        """将 body 值规范化为可发送的 str/bytes；不支持类型返回 None。"""
-        if value is None:
-            return None
-        if isinstance(value, (str, bytes)):
-            return value
-        if isinstance(value, (dict, list)):
-            try:
-                return json.dumps(value, ensure_ascii=False)
-            except (TypeError, ValueError):
-                return None
-        if isinstance(value, (int, float, bool)):
-            return str(value)
-        return None
+    # 请求体归一化已抽至 ott_sdk.pipeline；保留本名供旧调用方使用。
+    _normalize_body = staticmethod(normalize_request_body)
 
     def _fetch(
         self, url: str, method: str, headers: dict, body: str | bytes | None = None
@@ -568,24 +531,11 @@ class OttRuleInterpreter:
             return None
 
     def _parse_response(self, text: str) -> list[Any]:
-        """解析响应为条目列表。JSON 数组或含 entries/items 键的对象优先。"""
-        # 尝试 JSON
-        if json_depth_exceeds(text, MAX_JSON_DEPTH):
-            return []
-        try:
-            data = json.loads(text)
-        except (ValueError, TypeError):
-            data = None
+        """解析响应为条目列表。JSON 数组或含 entries/items 键的对象优先。
 
-        if isinstance(data, list):
-            return data
-        if isinstance(data, dict):
-            for key in ("entries", "items", "data", "results", "list"):
-                if isinstance(data.get(key), list):
-                    return data[key]
-            # 单条对象包装为列表
-            return [data]
-        return []
+        实现已抽至 ott_sdk.pipeline.parse_response_items，本方法仅为薄壳。
+        """
+        return parse_response_items(text)
 
     def _build_entry(
         self,
@@ -601,26 +551,16 @@ class OttRuleInterpreter:
         ``authority`` 非空时作为 entry 的 authority/source_key（federation
         多 authority 命名空间隔离）；为空回退 ``rule:{rule_id}``。
         """
-        title = extracted.get("title", "")
         content = extracted.get("content", "")
-        if not title and content:
-            title = content[:60]
+        title = entry_title(extracted)
 
-        # 确定性 ID：sha256(content) 前 16 hex——内容为身份，不掺 page。
-        # page 参与 ID 会导致同内容多页产生不同 entry_id，federation 的
-        # authority:entry_id 去重失效（2026-08-13 实测 hitokoto 同句 ×5）。
-        entry_id_raw = hashlib.sha256(content.encode("utf-8")).hexdigest()[:16]
+        # 确定性 ID 已抽至 ott_sdk.pipeline.entry_identity：entry_id
+        # 不掺 page（同内容多页不得产生不同 entry_id，否则联邦去重
+        # 失效）；revision 掺 page（同内容不同页 = 新修订）。
+        entry_id_raw, revision_raw = entry_identity(content, url, page)
 
-        # revision 掺 page：同内容不同页 = 新修订，进度键仍可区分
-        revision_raw = hashlib.sha256(f"{url}:{page}".encode("utf-8")).hexdigest()[:12]
-
-        if authority:
-            entry_authority = authority
-            source_key = authority
-        else:
-            entry_authority = f"rule:{rule_id}"
-            source_key = f"rule:{rule_id}"
-        source_label = rule.get("label") or rule_id
+        entry_authority, source_key = resolve_entry_authority(authority, rule_id)
+        source_label = entry_source_label(rule, rule_id)
 
         base = {
             "entry_id": entry_id_raw,
@@ -632,7 +572,7 @@ class OttRuleInterpreter:
             "charCount": len(content),
             "fetched_at": datetime.now(timezone.utc).isoformat(),
             "category": "",
-            "tags": rule.get("tags", []) if isinstance(rule.get("tags"), list) else [],
+            "tags": entry_tags(rule),
             "content_mode": "inline",
             "current_revision_id": revision_raw,
             "segment_count": 0,
