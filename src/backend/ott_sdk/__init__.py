@@ -15,5 +15,8 @@ RuleExecutionPlan，调用方按原顺序逐段消费；URL/DNS 与
 DSL 求值段仍在调用方）
 与 ott_sdk.snapshot（快照目录读取模型纯核心，Phase 3b-part6：
 快照排序、视图可见性、freshness 装饰、相对时间文案与孤儿
-快照判定；磁盘遍历、物化与策略到期判定仍在调用方）。
+快照判定；磁盘遍历、物化与策略到期判定仍在调用方）
+及 ott_sdk.url（规则请求 URL 纯语法校验，Phase 3b-part7：
+scheme / 端口 / host 形态 / localhost / 字面量 IP 拦截；
+域名分支的 DNS 解析与解析结果校验仍在调用方）。
 """

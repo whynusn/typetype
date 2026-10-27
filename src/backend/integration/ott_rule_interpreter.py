@@ -44,9 +44,9 @@ from ..ott_sdk.rule import (
     extract_json_path,
     is_blocked_address,
     json_depth_exceeds,
-    parse_numeric_ip_literal,
     stringify_value,
 )
+from ..ott_sdk.url import classify_url
 from ..utils.logger import log_warning
 
 # 兼容别名：tests/test_ott_rule_interpreter.py 仍从本模块导入
@@ -64,8 +64,9 @@ from .regex_worker import (
 # ---------------------------------------------------------------------------
 # 纯判定与常量已抽至 ott_sdk.rule（Phase 3b-part3）：字面量 IP
 # 拦截、permissions 白名单、分页整数、Content-Type 声明、JSON path
-# 提取、变换管道与 JSON 深度守卫；本模块只剩 DNS/网络/子进程/
-# bs4 集成与执行管线，并直接使用 ott_sdk.rule 的公共名。
+# 提取、变换管道与 JSON 深度守卫；URL 纯语法校验已抽至
+# ott_sdk.url（Phase 3b-part7）；本模块只剩 DNS/网络/子进程/
+# bs4 集成与执行管线，并直接使用 ott_sdk 的公共名。
 
 
 def _resolve_host(hostname: str) -> list[str]:
@@ -93,50 +94,18 @@ def validate_url(url: str) -> bool:
     - 环回 / 私有 / 保留 / 链路本地地址，含编码、进制混淆、
       IPv4 映射 IPv6（::ffff:127.0.0.1）与非点分数值字面量
     - DNS 解析失败（不放行，防"校验过、请求挂"的假通过）
+
+    纯语法段已抽至 ott_sdk.url.classify_url（Phase 3b-part7）：
+    本函数只剩域名分支的 DNS 解析与解析结果校验。
     """
-    if not isinstance(url, str) or not url.strip():
+    syntax = classify_url(url)
+    if syntax.kind == "rejected":
         return False
-    try:
-        parsed = urlparse(url.strip())
-    except (ValueError, OSError):
-        return False
-
-    if parsed.scheme not in ("http", "https"):
-        return False
-
-    try:
-        port = parsed.port
-    except ValueError:
-        return False
-    if port not in (None, 80, 443):
-        return False
-
-    hostname = parsed.hostname
-    if not hostname:
-        return False
-    # urlparse 不做 percent-decode，host 出现 % 即视为编码混淆，直接拒绝
-    if "%" in hostname or any(ord(ch) > 127 for ch in hostname):
-        return False
-
-    hostname_lower = hostname.lower().rstrip(".")
-    if hostname_lower in ("localhost", "localhost.localdomain"):
-        return False
-
-    numeric_value = parse_numeric_ip_literal(hostname_lower)
-    if numeric_value is not None:
-        return not is_blocked_address(ipaddress.ip_address(numeric_value))
-
-    try:
-        addr = ipaddress.ip_address(hostname_lower)
-    except ValueError:
-        addr = None
-
-    if addr is not None:
-        # 字面 IP：无 DNS 环节，直接判地址
-        return not is_blocked_address(addr)
+    if syntax.kind == "literal":
+        return bool(syntax.allowed)
 
     # 域名：DNS 解析全部结果逐一校验；解析失败一律拒绝
-    addrs = _resolve_host(hostname_lower)
+    addrs = _resolve_host(syntax.hostname)
     if not addrs:
         return False
     for addr_text in addrs:

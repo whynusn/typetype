@@ -6,9 +6,10 @@
 本机原先在 ``integration/ott_rule_interpreter.py``，语义现
 收敛于此，调用方只剩“网络 / 子进程 / 宿主集成”的薄壳。
 仍留在解释器（不在此）：
-- ``validate_url``：域名分支依赖 DNS 解析（socket），是网络
-  行为而非纯判定；但它复用本机的字面量 IP 拦截
-  （``parse_numeric_ip_literal`` / ``is_blocked_address``）。
+- ``validate_url`` 的域名分支：依赖 DNS 解析（socket），是网络
+  行为而非纯判定；其纯语法段已抽至 ``ott_sdk.url``
+  （Phase 3b-part7），字面量 IP 拦截仍复用本机的
+  ``parse_numeric_ip_literal`` / ``is_blocked_address``。
 - ``_resolve_host`` / ``_url_dns_failed`` / ``_pin_url``：DNS
   与请求时重解析，属网络层。
 - 正则提取：ReDoS 防护要求 regex_worker 子进程执行；CSS
