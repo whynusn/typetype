@@ -44,5 +44,8 @@ pin 仍在调用方）
 及 ott_sdk.federation（Phase 3b-part15：联邦层纯决策核心——
 OTT Core 版本约束满足判定、repo requires 不兼容原因、脚本
 声明提取与源刷新策略映射；endpoint priority 排序、健康度
-failover、网络与缓存读写仍在调用方）。
+failover、网络与缓存读写仍在调用方）
+及 ott_sdk.client（Phase 3b-part16：OTT Core v1 客户端路由纯
+核心——profile 试探顺序、primary + mirror 候选 URL 列表与
+静态分段拼装；分页循环、归一化与抓取回调仍在调用方）。
 """

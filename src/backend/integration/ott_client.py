@@ -8,17 +8,20 @@ the persistence model.
 
 from __future__ import annotations
 
-import hashlib
 from collections.abc import Callable
 from urllib.parse import urlencode
 
-from .ott_normalization import normalize_source, normalize_summary, redact_url, safe_int
+from ..ott_sdk.client import (
+    DEFAULT_STATIC_SEGMENT_SIZE,
+    build_static_segment,
+    profile_base_urls,
+    profiles_to_try,
+)
 from ..utils.logger import log_warning
+from .ott_normalization import normalize_source, normalize_summary, redact_url, safe_int
 
 FetchJson = Callable[[str, str, str | None, int], dict | None]
 FetchText = Callable[[str, str, str | None, int], str | None]
-
-DEFAULT_STATIC_SEGMENT_SIZE = 1000
 
 
 class OttClient:
@@ -48,11 +51,7 @@ class OttClient:
         )
 
     def _profiles_to_try(self) -> tuple[str, ...]:
-        if self._endpoint_profile == "service":
-            return ("service",)
-        if self._endpoint_profile == "static":
-            return ("static",)
-        return ("service", "static")
+        return profiles_to_try(self._endpoint_profile)
 
     def list_entries(self) -> list[dict] | None:
         for base_url in self._profile_base_urls():
@@ -117,10 +116,7 @@ class OttClient:
         return None
 
     def _profile_base_urls(self) -> list[str]:
-        urls = [self._primary_url] if self._primary_url else []
-        if self._mirror_url and self._mirror_url not in urls:
-            urls.append(self._mirror_url)
-        return urls
+        return profile_base_urls(self._primary_url, self._mirror_url)
 
     def _list_service_entries(self, base_url: str) -> list[dict] | None:
         result: list[dict] = []
@@ -247,16 +243,6 @@ class OttClient:
         )
         if content is None:
             return None
-        segment_size = max(1, segment_size_hint)
-        start = (segment_index - 1) * segment_size
-        return {
-            "entry_id": entry_id,
-            "revision_id": revision_id,
-            "index": segment_index,
-            "start_char": start,
-            "end_char": start + len(content),
-            "char_count": len(content),
-            "content_hash": "sha256:"
-            + hashlib.sha256(content.encode("utf-8")).hexdigest(),
-            "content": content,
-        }
+        return build_static_segment(
+            entry_id, revision_id, segment_index, segment_size_hint, content
+        )

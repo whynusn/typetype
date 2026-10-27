@@ -97,7 +97,7 @@ src/backend/
 ├── models/
 │   ├── dto/               # 数据传输对象
 │   └── entity/            # 领域实体
-├── ott_sdk/               # OTT 客户端纯核心（manifest 校验/哈希/验签 + TOFU 信任状态机纯决策 + L1 规则纯核心 + 执行管线纯核心 + 统一执行门控 + 快照目录读取模型 + URL 纯语法校验 + DNS 结果校验与 HTTP pin 纯核心 + extract_spec 分派判定纯核心 + DNS 失败归因纯核心 + 通用归一化/脱敏纯核心 + entry 拼装纯核心 + ott-script AST 安全检查纯核心 + 流式响应截断纯核心 + 联邦层纯决策核心，无 Qt、无网络，可独立引用）
+├── ott_sdk/               # OTT 客户端纯核心（manifest 校验/哈希/验签 + TOFU 信任状态机纯决策 + L1 规则纯核心 + 执行管线纯核心 + 统一执行门控 + 快照目录读取模型 + URL 纯语法校验 + DNS 结果校验与 HTTP pin 纯核心 + extract_spec 分派判定纯核心 + DNS 失败归因纯核心 + 通用归一化/脱敏纯核心 + entry 拼装纯核心 + ott-script AST 安全检查纯核心 + 流式响应截断纯核心 + 联邦层纯决策核心 + OTT Core v1 客户端路由纯核心，无 Qt、无网络，可独立引用）
 ├── ports/                 # 抽象协议
 ├── presentation/
 │   ├── bridge.py          # QML 门面
@@ -450,6 +450,7 @@ Directory（可选，发现层）                ← 未来 Phase 2+
 | 通用归一化 / 脱敏纯核心 | `ott_sdk/normalize.py`（`integration/ott_normalization.py` 为薄转发） | script/bridge authority 指纹、file URI 转本地路径、GitHub raw → jsDelivr 映射、日志脱敏、safe_int 与 summary/source 固定形状归一化；网络与缓存读写仍在调用方（ADR-032） |
 | ott-script AST 安全检查纯核心 | `ott_sdk/script_safety.py`（`integration/ott_script_safety.py` 为薄转发，`ott_script_client.py` 直接导入 ott_sdk） | 黑名单 import/call、对象模型逃逸属性、动态导入检测与赋值/导入别名解析；子进程沙箱执行与下载缓存仍在调用方（ADR-034） |
 | 联邦层纯决策核心 | `ott_sdk/federation.py`（`integration/ott_federation_provider.py` 的版本协商、声明提取与刷新策略段为薄转发，旧私有名为兼容别名） | OTT Core 版本约束满足判定、repo requires 不兼容原因、脚本 permissions/rights 声明提取、source 刷新策略映射（公共 refresh 优先、rule.schedule 兼容）；endpoint priority 排序、健康度 failover、网络与缓存读写仍在调用方（ADR-036） |
+| OTT Core v1 客户端路由纯核心 | `ott_sdk/client.py`（`integration/ott_client.py` 的路由三段为薄转发，常量由 ott_sdk 重导出） | profile 试探顺序、primary + mirror 候选 URL 列表、静态分段拼装（偏移/字符数/sha256 哈希）；分页循环、归一化与抓取回调仍在调用方（ADR-037） |
 | `OttFederationProvider` | `integration/ott_federation_provider.py` | 多 repo 联邦聚合（ott-instance + ott-rule）、authority 命名空间隔离、priority + 健康度 failover |
 | `_RuleClient` | `integration/ott_federation_provider.py` | ott-rule 客户端封装，调用 L1 解释器执行声明式规则 |
 | `OttRuleInterpreter` | `integration/ott_rule_interpreter.py`（纯核心见 `ott_sdk/rule.py`、`ott_sdk/pipeline.py`、`ott_sdk/execution.py`、`ott_sdk/url.py`、`ott_sdk/extract.py` 与 `ott_sdk/normalize.py`） | L1 声明式规则解释器（JSON path / 正则 / CSS 选择器 + transform 管道） |
