@@ -11,7 +11,8 @@
   （Phase 3b-part7），字面量 IP 拦截仍复用本机的
   ``parse_numeric_ip_literal`` / ``is_blocked_address``。
 - ``_resolve_host`` / ``_url_dns_failed`` / ``_pin_url``：DNS
-  与请求时重解析，属网络层。
+  与请求时重解析，属网络层（``_url_dns_failed`` 的纯分类段
+  已抽至 ``ott_sdk.url.dns_failure_host``，Phase 3b-part10）。
 - 正则提取：ReDoS 防护要求 regex_worker 子进程执行；CSS
   提取：依赖 bs4；两者均非纯函数。
 - ``OttRuleInterpreter`` 执行管线：httpx 抓取、DSL steps

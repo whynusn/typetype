@@ -15,6 +15,7 @@ from src.backend.ott_sdk.url import (
     UrlSyntax,
     build_pinned_url,
     classify_url,
+    dns_failure_host,
     dns_results_allowed,
     prepare_pin,
 )
@@ -251,3 +252,37 @@ def test_build_pinned_url_rejects_empty_or_blocked_results():
         build_pinned_url("http://example.com/api", ["not-an-ip", "93.184.216.34"]).kind
         == "pinned"
     )
+
+
+# ---------------------------------------------------------------------------
+# Phase 3b-part10：DNS 失败归因纯分类段 dns_failure_host
+# （只引 ott_sdk.url，不引解释器，不做 DNS 解析）
+# ---------------------------------------------------------------------------
+
+
+def test_dns_failure_host_domain_candidate():
+    assert dns_failure_host("http://example.com/api") == "example.com"
+    assert dns_failure_host("https://EXAMPLE.com:443/api") == "example.com"
+    assert dns_failure_host("http://example.com:80/api") == "example.com"
+
+
+def test_dns_failure_host_non_candidate_inputs():
+    assert dns_failure_host(None) is None
+    assert dns_failure_host("") is None
+    assert dns_failure_host(123) is None
+    assert dns_failure_host("file:///etc/passwd") is None
+    assert dns_failure_host("ftp://example.com/data") is None
+    assert dns_failure_host("//example.com/api") is None
+    assert dns_failure_host("http:///api") is None
+
+
+def test_dns_failure_host_obfuscated_and_literal_not_candidates():
+    # 含 % 或非 ASCII 的 host 是配置非法，不是 DNS 失败
+    assert dns_failure_host("http://exa%mple.com/api") is None
+    assert dns_failure_host("http://例子.com/api") is None
+    # 字面量 IP 被拒是安全策略，不是 DNS 失败
+    assert dns_failure_host("http://127.0.0.1/api") is None
+    assert dns_failure_host("http://93.184.216.34/api") is None
+    assert dns_failure_host("http://[::1]/api") is None
+    # 非点分字面量在原实现里 ip_address 判失败，仍进 DNS 段
+    assert dns_failure_host("http://2130706433/api") == "2130706433"

@@ -23,7 +23,9 @@
 
 本机不做（仍在解释器）：
 - ``validate_url`` / ``_resolve_host`` / ``_url_dns_failed`` /
-  ``_pin_url``：DNS 与请求时重解析，属网络层。
+  ``_pin_url``：DNS 与请求时重解析，属网络层（``_url_dns_failed``
+  的纯分类段已抽至 ``ott_sdk.url.dns_failure_host``，Phase
+  3b-part10）。
 - ``_build_request_body`` 的 DSL 求值分支：``run_steps``
   属执行层。
 - ``_fetch``：httpx 抓取与流式截断，属执行层。

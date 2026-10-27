@@ -15,6 +15,11 @@ Phase 3b-part8 在此追加 DNS 结果校验与 HTTP pin 纯核心：
 ``build_pinned_url``（给定解析结果构造 pin 后的 URL 与 Host 头）。
 DNS 解析本身（socket.getaddrinfo）仍在解释器，不在本模块。
 
+Phase 3b-part10 在此追加 DNS 失败归因纯核心：
+``dns_failure_host``（``_url_dns_failed`` 的纯分类段——判定一条
+URL 是否属于“域名暂时解析失败”候选，返回待解析 host；非候选
+返回 None，调用方不再解析；DNS 解析本身仍在解释器）。
+
 ``classify_url`` 的口径与原实现逐字一致，改动任一条即改语义：
 
 - 非字符串、空白、``urlparse`` 抛错 → rejected。
@@ -272,3 +277,62 @@ def build_pinned_url(url: Any, resolved: list[str]) -> PinOutcome:
     pinned = parsed._replace(netloc=f"{target}:{port}").geturl()
     host_header = hostname if port in (80, 443) else f"{hostname}:{port}"
     return PinOutcome(kind="pinned", pinned_url=pinned, host_header=host_header)
+
+
+# ---------------------------------------------------------------------------
+# DNS 失败归因（Phase 3b-part10）
+# ---------------------------------------------------------------------------
+# 原先在 integration/ott_rule_interpreter.py 的 _url_dns_failed 中，
+# “区分配置非法 [] 与域名暂时解析失败 None” 的判定分两段：纯分类
+# 段（本函数）与 DNS 解析段（调用方 _resolve_host）。纯分类段的
+# 口径与原实现逐字一致，调用顺序：
+#   host = dns_failure_host(url)
+#   host is None → 不是 DNS 失败（配置非法或字面量等），调用方
+#     按原逻辑返回 [] / break
+#   host is not None → not _resolve_host(host) 即原返回值
+#
+# 有意保留的原实现口径（仅边缘输入，勿“修正”）：
+# - 不 strip：原实现直接 urlparse(url)，前导空白会使 scheme 为空
+#   而落入非候选；与 classify_url 的 strip 口径不同，各自保留。
+# - host 判定只用 ipaddress.ip_address 本体，不走
+#   parse_numeric_ip_literal：非点分字面量（如 2130706433）在原
+#   实现里 ip_address 判失败，仍进 DNS 段（由解析定生死）。
+# - parsed.hostname 自带小写化；不做去尾点归一化，传给
+#   _resolve_host 的就是该值（与原实现传值一致）。
+
+
+def dns_failure_host(url: Any) -> str | None:
+    """判定 URL 是否属于“域名暂时解析失败”候选。
+
+    属于候选时返回待解析的 hostname（调用方解析后，解析失败即
+    原 ``_url_dns_failed`` 返回 True）；不属于时返回 None：
+
+    - 非字符串、空串、``urlparse`` 抛错 → None。
+    - scheme 非 http/https → None。
+    - host 为空、含 ``%``（URL 编码混淆）或含非 ASCII（IDN）→ None。
+    - 字面量 IP（``ipaddress`` 本体可解析）→ None：validate_url
+      对它的拒绝是安全策略，不是 DNS 失败。
+    - 其余域名 → hostname。
+
+    本函数不做 DNS 解析，永不抛异常。
+    """
+    if not isinstance(url, str) or not url:
+        return None
+    try:
+        parsed = urlparse(url)
+    except (ValueError, OSError):
+        return None
+    if parsed.scheme not in ("http", "https"):
+        return None
+    hostname = parsed.hostname
+    if not hostname:
+        return None
+    if "%" in hostname or any(ord(ch) > 127 for ch in hostname):
+        return None
+    try:
+        ipaddress.ip_address(hostname)
+    except ValueError:
+        pass
+    else:
+        return None
+    return hostname

@@ -25,5 +25,7 @@ build_pinned_url；DNS 解析本身仍在调用方）
 及 ott_sdk.extract（Phase 3b-part9：extract_spec 分派判定
 与正则首值选取纯核心——classify_extract_spec /
 regex_pattern / first_group_value；正则子进程与 bs4 执行
-仍在调用方）。
+仍在调用方）
+及 ott_sdk.url 的 part10（Phase 3b-part10：DNS 失败归因纯
+核心——dns_failure_host；DNS 解析本身仍在调用方）。
 """

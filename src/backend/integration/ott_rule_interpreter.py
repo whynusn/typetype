@@ -12,11 +12,9 @@ entry 流，供联邦聚合层消费。
 
 from __future__ import annotations
 
-import ipaddress
 import socket
 from datetime import datetime, timezone
 from typing import Any
-from urllib.parse import urlparse
 
 import httpx
 
@@ -57,6 +55,7 @@ from ..ott_sdk.rule import (
 from ..ott_sdk.url import (
     build_pinned_url,
     classify_url,
+    dns_failure_host,
     dns_results_allowed,
     prepare_pin,
 )
@@ -79,7 +78,8 @@ from .regex_worker import (
 # 拦截、permissions 白名单、分页整数、Content-Type 声明、JSON path
 # 提取、变换管道与 JSON 深度守卫；URL 纯语法校验已抽至
 # ott_sdk.url（Phase 3b-part7），DNS 结果校验与 HTTP pin 纯核心
-# 已抽至 ott_sdk.url（Phase 3b-part8）；本模块只剩 DNS 解析
+# 已抽至 ott_sdk.url（Phase 3b-part8），DNS 失败归因纯分类段
+# 已抽至 ott_sdk.url（Phase 3b-part10）；本模块只剩 DNS 解析
 # 本身、网络/子进程/bs4 集成与执行管线，并直接使用 ott_sdk
 # 的公共名。
 
@@ -233,28 +233,14 @@ def _url_dns_failed(url: str) -> bool:
     用于区分「规则配置非法（安全拒绝 → 空结果）」与「域名暂时无法解析
     （源不可用 → None，刷新统计计失败）」。只对域名形态再做一次解析；
     字面 IP 被拒与 DNS 无关。
+
+    纯分类段已抽至 ott_sdk.url.dns_failure_host（Phase 3b-part10）：
+    非候选（配置非法、字面量等）返回 None，调用方不再解析；
+    本函数只剩对候选 host 的 DNS 解析本身。
     """
-    if not isinstance(url, str) or not url:
+    hostname = dns_failure_host(url)
+    if hostname is None:
         return False
-    try:
-        parsed = urlparse(url)
-    except (ValueError, OSError):
-        return False
-    if parsed.scheme not in ("http", "https"):
-        return False
-    hostname = parsed.hostname
-    if not hostname:
-        return False
-    # 与 validate_url 的拒绝理由对齐：这些是配置非法，不是 DNS 失败，
-    # 不要为了判定再对非法 host 发一次解析请求。
-    if "%" in hostname or any(ord(ch) > 127 for ch in hostname):
-        return False
-    try:
-        ipaddress.ip_address(hostname)
-    except ValueError:
-        pass
-    else:
-        return False  # IP 字面量：validate_url 拒绝是安全策略，不是 DNS 失败
     return not _resolve_host(hostname)
 
 
