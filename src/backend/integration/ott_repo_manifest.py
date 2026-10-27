@@ -40,6 +40,7 @@ from ..ott_sdk.manifest import (
     validate_repo_manifest,
     verify_manifest_signature,
 )
+from ..ott_sdk.trust import decide_manifest_trust
 
 __all__ = [
     "RepoManifestCache",
@@ -515,56 +516,60 @@ class RepoManifestCache:
         signature = trust.get("signature", "")
         pubkey = trust.get("pubkey", "")
 
-        if not signature or not pubkey:
-            # 无签名信息 → 未验证
-            self._runtime_config.set_source_repo_trust(repo.url, "unverified")
-            return "unverified"
-
-        try:
-            valid = self._verify_ed25519_signature(manifest, pubkey, signature)
-        except Exception as e:
-            log_warning(f"[RepoManifest] 签名校验异常: {redact_url(repo.url)} — {e}")
-            self._runtime_config.set_source_repo_trust(repo.url, "failed")
-            return "failed"
-
-        if not valid:
-            self._runtime_config.set_source_repo_trust(repo.url, "failed")
-            return "failed"
-
+        # 转移决策委托 ott_sdk.trust（Phase 3b-part2）；本方法只剩
+        # 验签、撤销检查、持久化与日志薄壳，分支顺序与原实现一致。
+        has_signature = bool(signature and pubkey)
+        signature_valid = False
+        if has_signature:
+            try:
+                signature_valid = self._verify_ed25519_signature(
+                    manifest, pubkey, signature
+                )
+            except Exception as e:
+                log_warning(
+                    f"[RepoManifest] 签名校验异常: {redact_url(repo.url)} — {e}"
+                )
         # ADR-011 Phase 2.7：manifest 声明撤销自身公钥 → 信任降级 pending，
         # 用户重新确认/拒绝（决策 12）。签名仍须有效：撤销声明是已签名内容
         # 的一部分，防伪造降级攻击。固定公钥保留，仓库停发撤销声明后下一轮
-        # 刷新即恢复正常；key 实际轮换时走下方 pin 变更路径。
-        if self._manifest_revokes_pubkey(manifest, pubkey):
-            self._runtime_config.set_source_repo_trust(
-                repo.url, "pending", pinned_pubkey=pubkey
-            )
+        # 刷新即恢复正常；key 实际轮换时走 pin 变更路径。
+        pubkey_revoked = bool(
+            has_signature
+            and signature_valid
+            and self._manifest_revokes_pubkey(manifest, pubkey)
+        )
+        decision = decide_manifest_trust(
+            current_state=repo.trust_state,
+            pinned_pubkey=repo.pinned_pubkey,
+            has_signature=has_signature,
+            signature_valid=signature_valid,
+            pubkey=pubkey,
+            pubkey_revoked=pubkey_revoked,
+        )
+        if decision.changed:
+            # 固定公钥变化时才传 pinned_pubkey（无签名/失败/已验证时
+            # 原实现不传 pin，固定值原样保留）；pending 粘性时
+            # changed=False，本分支不执行、不写盘。
+            if decision.next_pinned_pubkey != repo.pinned_pubkey:
+                self._runtime_config.set_source_repo_trust(
+                    repo.url,
+                    decision.next_state,
+                    pinned_pubkey=decision.next_pinned_pubkey,
+                )
+            else:
+                self._runtime_config.set_source_repo_trust(
+                    repo.url, decision.next_state
+                )
+        if decision.verdict == "pending_revoked":
             log_warning(
                 f"[RepoManifest] 仓库公钥被自身撤销，信任降级待确认: "
                 f"{redact_url(repo.url)}"
             )
-            return "pending_revoked"
-
-        if not repo.pinned_pubkey:
-            # 首次有效签名：固定公钥，进入 pending，等待用户 UI 确认
-            self._runtime_config.set_source_repo_trust(
-                repo.url, "pending", pinned_pubkey=pubkey
-            )
+        elif decision.verdict == "pending_new_key":
             log_info(f"[RepoManifest] 首次有效签名，待用户确认: {redact_url(repo.url)}")
-            return "pending_new_key"
-        elif repo.pinned_pubkey != pubkey:
-            # 公钥变更 → 回到 pending（固定新公钥），需用户重新确认/拒绝
-            self._runtime_config.set_source_repo_trust(
-                repo.url, "pending", pinned_pubkey=pubkey
-            )
+        elif decision.verdict == "pending_changed_key":
             log_warning(f"[RepoManifest] 公钥变更，待用户确认: {redact_url(repo.url)}")
-            return "pending_changed_key"
-        elif repo.trust_state == "pending":
-            # pending 粘性：刷新保持 pending，等待用户操作后再转 verified
-            return "pending"
-        else:
-            self._runtime_config.set_source_repo_trust(repo.url, "verified")
-            return "verified"
+        return decision.verdict
 
     def _verify_ed25519_signature(
         self, manifest: dict, pubkey_str: str, signature: str

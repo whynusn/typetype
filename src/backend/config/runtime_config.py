@@ -10,13 +10,18 @@ try:
 except ImportError:
     fcntl = None  # Windows 无 fcntl，lockf 在 _save_to_file 中静默降级
 
+from ..ott_sdk.trust import (
+    TRUST_STATES,
+    decide_user_confirm,
+    decide_user_reject,
+)
+from ..utils.logger import log_error, log_info
 from .app_paths import (
     builtin_ott_repo_url,
     default_ott_hub_url,
     user_config_dir,
     user_config_path,
 )
-from ..utils.logger import log_error, log_info
 from .text_source_config import TextSourceConfig, TextSourceEntry
 
 
@@ -211,7 +216,8 @@ class SourceRepoEntry:
             self.url = self.url.strip().rstrip("/")
         if not isinstance(self.enabled, bool):
             self.enabled = True
-        if self.trust_state not in {"verified", "pending", "unverified", "failed"}:
+        # 合法状态集以 ott_sdk.trust 为单一事实源（Phase 3b-part2）。
+        if self.trust_state not in TRUST_STATES:
             self.trust_state = "unverified"
         if not isinstance(self.pinned_pubkey, str):
             self.pinned_pubkey = ""
@@ -1153,14 +1159,20 @@ class RuntimeConfig:
     def confirm_source_repo_trust(self, url: str) -> None:
         """用户显式确认信任订阅（TOFU pending → verified）。
 
-        保留已固定的公钥；无固定公钥的订阅不改变状态（confirm 仅针对
-        pending 且有 pinned_pubkey 的条目生效）。
+        转移决策委托 ott_sdk.trust（Phase 3b-part2）；本方法只剩
+        持久化与日志薄壳。保留已固定的公钥；无固定公钥的订阅不
+        改变状态（confirm 仅针对 pending 且有 pinned_pubkey 的
+        条目生效）。
         """
         url = url.strip().rstrip("/") if url else ""
         for repo in self.source_repos.repos:
             if repo.url == url:
-                if repo.trust_state == "pending" and repo.pinned_pubkey:
-                    repo.trust_state = "verified"
+                decision = decide_user_confirm(
+                    current_state=repo.trust_state,
+                    pinned_pubkey=repo.pinned_pubkey,
+                )
+                if decision.changed:
+                    repo.trust_state = decision.next_state
                     self._save_to_file()
                     log_info(f"[RuntimeConfig] 用户确认信任订阅: {url}")
                 return
@@ -1168,15 +1180,20 @@ class RuntimeConfig:
     def reject_source_repo_trust(self, url: str) -> None:
         """用户显式拒绝信任订阅（pending → unverified，清空固定公钥）。
 
-        不删除订阅：清空 pinned_pubkey 后，下次刷新会重新评估并再次
-        进入 pending，等待用户重新决策。
+        转移决策委托 ott_sdk.trust（Phase 3b-part2）；本方法只剩
+        持久化与日志薄壳。不删除订阅：清空 pinned_pubkey 后，下次
+        刷新会重新评估并再次进入 pending，等待用户重新决策。
         """
         url = url.strip().rstrip("/") if url else ""
         for repo in self.source_repos.repos:
             if repo.url == url:
-                if repo.trust_state == "pending":
-                    repo.trust_state = "unverified"
-                    repo.pinned_pubkey = ""
+                decision = decide_user_reject(
+                    current_state=repo.trust_state,
+                    pinned_pubkey=repo.pinned_pubkey,
+                )
+                if decision.changed:
+                    repo.trust_state = decision.next_state
+                    repo.pinned_pubkey = decision.next_pinned_pubkey
                     self._save_to_file()
                     log_info(f"[RuntimeConfig] 用户拒绝信任订阅: {url}")
                 return
