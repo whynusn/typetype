@@ -97,7 +97,7 @@ src/backend/
 ├── models/
 │   ├── dto/               # 数据传输对象
 │   └── entity/            # 领域实体
-├── ott_sdk/               # OTT 客户端纯核心（manifest 校验/哈希/验签 + TOFU 信任状态机纯决策 + L1 规则纯核心 + 执行管线纯核心 + 统一执行门控，无 Qt、无网络，可独立引用）
+├── ott_sdk/               # OTT 客户端纯核心（manifest 校验/哈希/验签 + TOFU 信任状态机纯决策 + L1 规则纯核心 + 执行管线纯核心 + 统一执行门控 + 快照目录读取模型，无 Qt、无网络，可独立引用）
 ├── ports/                 # 抽象协议
 ├── presentation/
 │   ├── bridge.py          # QML 门面
@@ -442,6 +442,7 @@ Directory（可选，发现层）                ← 未来 Phase 2+
 | L1 规则纯核心 | `ott_sdk/rule.py`（`integration/ott_rule_interpreter.py` 为薄壳，只剩 DNS/网络/子进程/bs4 集成与执行管线） | 字面量 IP 拦截、permissions 白名单、分页整数、Content-Type 声明、JSON path 提取、变换管道、JSON 深度守卫（ADR-024） |
 | 执行管线纯核心 | `ott_sdk/pipeline.py`（`integration/ott_rule_interpreter.py` 为薄壳，只剩 DNS/网络/DSL 求值/子进程/bs4 集成与抓取循环） | 规则形态校验、请求方法/请求头/请求体归一化、分页规划、响应解析、entry 纯构件（标题回退、确定性身份、authority 解析、来源元数据）（ADR-025） |
 | 统一执行门控 | `ott_sdk/execution.py`（`integration/ott_rule_interpreter.py` 按原顺序逐段消费其纯决策，URL/DNS 与 DSL 求值段仍在解释器） | 形态 → 权限 → Content-Type → 分页四段纯决策串成的 RuleExecutionPlan（ADR-026） |
+| 快照目录读取模型 | `ott_sdk/snapshot.py`（`application/services/snapshot_catalog_service.py` 的可见性/装饰/孤儿判定与 `integration/entry_snapshot_store.py` 的排序为薄壳，磁盘遍历/物化/策略到期判定仍在调用方） | 快照排序、视图可见性、freshness 装饰、相对时间文案与孤儿快照判定（ADR-027） |
 | `OttFederationProvider` | `integration/ott_federation_provider.py` | 多 repo 联邦聚合（ott-instance + ott-rule）、authority 命名空间隔离、priority + 健康度 failover |
 | `_RuleClient` | `integration/ott_federation_provider.py` | ott-rule 客户端封装，调用 L1 解释器执行声明式规则 |
 | `OttRuleInterpreter` | `integration/ott_rule_interpreter.py`（纯核心见 `ott_sdk/rule.py`、`ott_sdk/pipeline.py` 与 `ott_sdk/execution.py`） | L1 声明式规则解释器（JSON path / 正则 / CSS 选择器 + transform 管道） |
@@ -453,7 +454,7 @@ Directory（可选，发现层）                ← 未来 Phase 2+
 | `SmartRouteSelector` | `integration/smart_router.py` | 网络选路：按实时延迟/连通性在原始地址、jsDelivr、`ott.route_mirrors` 前缀镜像、调用方显式 mirrors 间选路（短超时并发探测 + TTL 缓存 + 失败冷却 + 真实请求回写；供 OTT 与 OTA 复用） |
 | `EntrySnapshotStore` | `integration/entry_snapshot_store.py` | 条目内容快照落盘（`captured_at`=内容变化时间 + `last_checked_at`=检查时间，原子写） |
 | `SourceStatusStore` | `integration/source_status_store.py` | per-authority 源健康状态持久化（last check/success/error + 连续失败计数） |
-| `SnapshotCatalogService` | `application/services/snapshot_catalog_service.py` | 物化 → 快照/prune → 刷新策略/源状态 → 列表装饰 |
+| `SnapshotCatalogService` | `application/services/snapshot_catalog_service.py`（读取模型纯核心见 `ott_sdk/snapshot.py`） | 物化 → 快照/prune → 刷新策略/源状态 → 列表装饰 |
 | `RegistryAdapter` | `presentation/adapters/registry_adapter.py` | 订阅管理 + 条目聚合 + 源级刷新/健康状态的 Qt 适配层（Worker 异步） |
 | `RepoEntriesPanel` | `components/RepoEntriesPanel.qml` | 载文中心「开源文库」标签的联邦条目列表面板（源组卡片 + 选中即载入） |
 | `RepoConfigDialog` | `components/RepoConfigDialog.qml` | 订阅源管理弹窗（启用/信任/删除 + 元数据/不兼容原因） |

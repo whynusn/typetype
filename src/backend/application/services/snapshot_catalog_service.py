@@ -31,6 +31,12 @@ from ...integration.refresh_policy import (
     source_type_of,
 )
 from ...integration.source_status_store import SourceStatusStore
+from ...ott_sdk.snapshot import (
+    decorate_snapshot,
+    is_snapshot_visible,
+    relative_time,
+    unsubscribed_authorities,
+)
 
 if TYPE_CHECKING:
     from ...config.runtime_config import RuntimeConfig
@@ -151,32 +157,16 @@ class SnapshotCatalogService:
         return {h for h in raw if isinstance(h, str) and h}
 
     def _is_visible(self, snap: dict) -> bool:
-        if snap.get("content_hash") and snap.get("content_hash") in (
-            self._blocked_hashes()
-        ):
-            return False
-        states = self._repo_states()
-        repo_url = str(snap.get("_repo_url") or "").rstrip("/")
-        if states is None or not repo_url:
-            return True  # 旧快照缺归属：保守显示
-        enabled, trust_state = states.get(repo_url, (False, ""))
-        if not enabled:
-            return False
-        # L3 脚本源只在仓库 verified 时参与聚合；撤销信任后其快照同样隐藏
-        if snap.get("_source_type") == "ott-script" and trust_state != "verified":
-            return False
-        return True
+        # 薄壳：可见性纯决策见 ott_sdk.snapshot.is_snapshot_visible
+        # （屏蔽清单 / 订阅禁用 / L3 脚本源仅 verified 可见）。
+        return is_snapshot_visible(snap, self._blocked_hashes(), self._repo_states())
 
     def _purge_unsubscribed(self, snaps: list[dict]) -> None:
         """清理已不在配置中的订阅留下的快照（删订阅时漏清 / 旧版本残留）。"""
         states = self._repo_states()
         if states is None:
             return
-        doomed = {
-            str(s.get("_authority", ""))
-            for s in snaps
-            if s.get("_repo_url") and str(s.get("_repo_url")).rstrip("/") not in states
-        }
+        doomed = unsubscribed_authorities(snaps, states)
         for authority in doomed - {""}:
             self._store.clear_authority(authority)
         if doomed:
@@ -504,42 +494,13 @@ class SnapshotCatalogService:
 
     @staticmethod
     def _decorate(entry: dict, now: float) -> dict:
-        decorated = dict(entry)
-        policy = RefreshPolicy.from_dict(entry.get("refresh_policy"))
-        captured = entry.get("captured_at")
-        checked = entry.get("last_checked_at")
-        if isinstance(captured, (int, float)):
-            decorated["captured_at"] = captured
-            decorated["last_fetched_relative"] = _relative_time(now - captured)
-            nra = policy.next_refresh_at(float(captured))
-            decorated["next_refresh_at"] = nra
-            if policy.mode == MODE_INTERVAL:
-                decorated["freshness"] = (
-                    "fresh" if (nra is not None and nra > now) else "stale"
-                )
-            elif policy.mode == "on_demand":
-                decorated["freshness"] = "on_demand"
-            else:
-                decorated["freshness"] = "fresh"
-        if isinstance(checked, (int, float)):
-            decorated["last_checked_at"] = checked
-            decorated["last_checked_relative"] = _relative_time(now - checked)
-            # 检查时间明显晚于内容变化时间 → 最近一次刷新「内容无变化」
-            decorated["checked_without_change"] = bool(
-                isinstance(captured, (int, float)) and checked >= captured + 1.0
-            )
-        return decorated
+        # 薄壳：freshness 装饰纯变换见 ott_sdk.snapshot.decorate_snapshot。
+        return decorate_snapshot(entry, now)
 
 
 def _relative_time(seconds: float) -> str:
-    """秒差 → 「刚刚 / N 分钟前 / N 小时前 / N 天前」（UI 展示用，中英双语由 qsTr 在 QML 侧）。"""
-    seconds = max(0, seconds)
-    if seconds < 60:
-        return "刚刚"
-    minutes = int(seconds // 60)
-    if minutes < 60:
-        return f"{minutes} 分钟前"
-    hours = int(minutes // 60)
-    if hours < 24:
-        return f"{hours} 小时前"
-    return f"{int(hours // 24)} 天前"
+    """秒差 → 相对时间文案（UI 展示用，中英双语由 qsTr 在 QML 侧）。
+
+    薄壳转发：纯实现见 ott_sdk.snapshot.relative_time。
+    """
+    return relative_time(seconds)

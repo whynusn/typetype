@@ -13,6 +13,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+from ..ott_sdk.snapshot import sort_snapshots
 from .refresh_policy import MODE_INTERVAL, RefreshPolicy
 
 
@@ -126,11 +127,8 @@ class EntrySnapshotStore:
                     items.append(data)
         except OSError:
             return []
-        items.sort(
-            key=lambda e: (e.get("captured_at", 0.0), e.get("entry_id", "")),
-            reverse=True,
-        )
-        return items
+        # 薄壳：排序纯模型见 ott_sdk.snapshot.sort_snapshots。
+        return sort_snapshots(items)
 
     def list_all(self) -> list[dict]:
         """遍历所有 authority 目录返回全部快照（按 captured_at 倒序）。
@@ -163,11 +161,7 @@ class EntrySnapshotStore:
                         items.append(data)
         except OSError:
             return []
-        items.sort(
-            key=lambda e: (e.get("captured_at", 0.0), e.get("entry_id", "")),
-            reverse=True,
-        )
-        return items
+        return sort_snapshots(items)
 
     # ------------------------------------------------------------------
     # prune / 调度
