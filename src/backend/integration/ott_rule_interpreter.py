@@ -21,6 +21,15 @@ from urllib.parse import urlparse
 import httpx
 
 from ..ott_sdk.execution import plan_rule_execution
+from ..ott_sdk.extract import (
+    EXTRACT_CSS,
+    EXTRACT_JSON,
+    EXTRACT_REGEX,
+    EXTRACT_STRINGIFY,
+    classify_extract_spec,
+    first_group_value,
+    regex_pattern,
+)
 from ..ott_sdk.pipeline import (
     entry_identity,
     entry_source_label,
@@ -123,9 +132,10 @@ def validate_url(url: str) -> bool:
 # ---------------------------------------------------------------------------
 # 提取
 # ---------------------------------------------------------------------------
-# JSON path 提取已抽至 ott_sdk.rule；本模块的 extract_field
-# 直接调用 ott_sdk.rule 的 JSON 分支，正则/CSS 分支仍在此
-# （子进程 / bs4，非纯函数）。
+# JSON path 提取已抽至 ott_sdk.rule；extract_spec 分派判定
+# 与正则首值选取已抽至 ott_sdk.extract（Phase 3b-part9）；
+# 本模块的 extract_field 直接调用 ott_sdk 的 JSON 分支，
+# 正则/CSS 执行分支仍在此（子进程 / bs4，非纯函数）。
 
 
 def _extract_regex(text: str, pattern: str) -> dict[str, str]:
@@ -153,18 +163,8 @@ def _extract_regex(text: str, pattern: str) -> dict[str, str]:
     return {}
 
 
-def _first_group_value(result: dict[str, str] | None) -> str:
-    """从正则提取结果中取第一个非空值。"""
-    if not result:
-        return ""
-    # 优先 content/title，否则取第一个值
-    for key in ("content", "title", "text", "name"):
-        if result.get(key):
-            return result[key]
-    for v in result.values():
-        if v:
-            return v
-    return ""
+# 兼容别名：正则首值选取已抽至 ott_sdk.extract（Phase 3b-part9）。
+_first_group_value = first_group_value
 
 
 def _extract_css_selector(html: str, selector: str) -> str:
@@ -188,38 +188,27 @@ def _extract_css_selector(html: str, selector: str) -> str:
 def extract_field(data: Any, extract_spec: str) -> str:
     """根据 extract_spec 格式自动分派提取器。
 
-    规则：
-    - 以 "$." 开头 → JSON path
-    - 以 "/" 开头和结尾 → 正则
-    - 含 "(" 且含 "?P<" → 正则（命名组）
-    - 否则 → CSS 选择器
+    分派判定已抽至 ott_sdk.extract.classify_extract_spec
+    （Phase 3b-part9）；正则子进程 / bs4 执行仍在此。
     """
-    if not extract_spec:
+    kind = classify_extract_spec(extract_spec)
+    if kind == EXTRACT_STRINGIFY:
         return stringify_value(data)
 
     spec = extract_spec.strip()
 
     # JSON path（$.xxx 或 $[idx] 或 $[*]）
-    if spec.startswith("$."):
+    if kind == EXTRACT_JSON:
         return extract_json_path(data, spec)
-    if spec.startswith("$["):
-        return extract_json_path(data, spec)
-    if spec == "$":
-        return stringify_value(data)
 
     # 正则：显式 /.../ 或命名组
-    if spec.startswith("/") and spec.endswith("/"):
-        pattern = spec[1:-1]
+    if kind == EXTRACT_REGEX:
         text = stringify_value(data) if not isinstance(data, str) else data
-        result = _extract_regex(text, pattern)
-        return _first_group_value(result)
-
-    if "?P<" in spec:
-        text = stringify_value(data) if not isinstance(data, str) else data
-        result = _extract_regex(text, spec)
-        return _first_group_value(result)
+        result = _extract_regex(text, regex_pattern(spec))
+        return first_group_value(result)
 
     # CSS 选择器
+    assert kind == EXTRACT_CSS
     html = stringify_value(data) if not isinstance(data, str) else data
     return _extract_css_selector(html, spec)
 

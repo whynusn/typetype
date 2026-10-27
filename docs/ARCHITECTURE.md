@@ -97,7 +97,7 @@ src/backend/
 ├── models/
 │   ├── dto/               # 数据传输对象
 │   └── entity/            # 领域实体
-├── ott_sdk/               # OTT 客户端纯核心（manifest 校验/哈希/验签 + TOFU 信任状态机纯决策 + L1 规则纯核心 + 执行管线纯核心 + 统一执行门控 + 快照目录读取模型 + URL 纯语法校验 + DNS 结果校验与 HTTP pin 纯核心，无 Qt、无网络，可独立引用）
+├── ott_sdk/               # OTT 客户端纯核心（manifest 校验/哈希/验签 + TOFU 信任状态机纯决策 + L1 规则纯核心 + 执行管线纯核心 + 统一执行门控 + 快照目录读取模型 + URL 纯语法校验 + DNS 结果校验与 HTTP pin 纯核心 + extract_spec 分派判定纯核心，无 Qt、无网络，可独立引用）
 ├── ports/                 # 抽象协议
 ├── presentation/
 │   ├── bridge.py          # QML 门面
@@ -445,9 +445,10 @@ Directory（可选，发现层）                ← 未来 Phase 2+
 | 快照目录读取模型 | `ott_sdk/snapshot.py`（`application/services/snapshot_catalog_service.py` 的可见性/装饰/孤儿判定与 `integration/entry_snapshot_store.py` 的排序为薄壳，磁盘遍历/物化/策略到期判定仍在调用方） | 快照排序、视图可见性、freshness 装饰、相对时间文案与孤儿快照判定（ADR-027） |
 | URL 纯语法校验 | `ott_sdk/url.py`（`integration/ott_rule_interpreter.py` 的 `validate_url` 为薄壳，只剩域名分支 DNS 解析本身） | scheme / 端口 / host 形态 / localhost / 字面量 IP 拦截，域名分支 DNS 段仍在解释器（ADR-028） |
 | DNS 结果校验与 HTTP pin 纯核心 | `ott_sdk/url.py`（`integration/ott_rule_interpreter.py` 的 `validate_url` 域名分支与 `_pin_url` 为薄壳，只剩 DNS 解析本身） | 解析结果逐一拦截（validate_url 与 _pin_url 共用循环）、pin 前置判定与 pin URL/Host 头构造（ADR-029） |
+| extract_spec 分派判定纯核心 | `ott_sdk/extract.py`（`integration/ott_rule_interpreter.py` 的 `extract_field` 为薄壳，只剩正则子进程/bs4 执行与抓取循环） | spec 形态分派（JSON path / 正则 / CSS / stringify）、正则 pattern 去斜杠、正则首值选取（ADR-030） |
 | `OttFederationProvider` | `integration/ott_federation_provider.py` | 多 repo 联邦聚合（ott-instance + ott-rule）、authority 命名空间隔离、priority + 健康度 failover |
 | `_RuleClient` | `integration/ott_federation_provider.py` | ott-rule 客户端封装，调用 L1 解释器执行声明式规则 |
-| `OttRuleInterpreter` | `integration/ott_rule_interpreter.py`（纯核心见 `ott_sdk/rule.py`、`ott_sdk/pipeline.py`、`ott_sdk/execution.py` 与 `ott_sdk/url.py`） | L1 声明式规则解释器（JSON path / 正则 / CSS 选择器 + transform 管道） |
+| `OttRuleInterpreter` | `integration/ott_rule_interpreter.py`（纯核心见 `ott_sdk/rule.py`、`ott_sdk/pipeline.py`、`ott_sdk/execution.py`、`ott_sdk/url.py` 与 `ott_sdk/extract.py`） | L1 声明式规则解释器（JSON path / 正则 / CSS 选择器 + transform 管道） |
 | `_ScriptClient` | `integration/ott_federation_provider.py` | ott-script 客户端封装（下载 + AST 检查 + 沙箱执行） |
 | `ScriptSandbox` | `integration/ott_script_client.py` | ott-script 沙箱调度（写临时文件 + 启动子进程 + 解析结果） |
 | `ScriptCache` | `integration/ott_script_client.py` | 脚本下载缓存（TTL + AST 校验 + 原子写 + 离线回退） |

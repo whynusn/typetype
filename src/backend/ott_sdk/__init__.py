@@ -21,5 +21,9 @@ scheme / 端口 / host 形态 / localhost / 字面量 IP 拦截；
 域名分支的 DNS 解析与解析结果校验仍在调用方）
 及 ott_sdk.url 的 part8（Phase 3b-part8：DNS 解析结果校验
 与 HTTP DNS pin 纯核心——prepare_pin / dns_results_allowed /
-build_pinned_url；DNS 解析本身仍在调用方）。
+build_pinned_url；DNS 解析本身仍在调用方）
+及 ott_sdk.extract（Phase 3b-part9：extract_spec 分派判定
+与正则首值选取纯核心——classify_extract_spec /
+regex_pattern / first_group_value；正则子进程与 bs4 执行
+仍在调用方）。
 """
