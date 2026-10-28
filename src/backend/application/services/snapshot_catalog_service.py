@@ -21,9 +21,6 @@ from typing import TYPE_CHECKING
 
 from ...integration.entry_snapshot_store import EntrySnapshotStore
 from ...integration.refresh_policy import (
-    MODE_INTERVAL,
-    MODE_ON_DEMAND,
-    MODE_STATIC,
     RefreshPolicy,
     infer_policy,
     source_type_of,
@@ -39,6 +36,10 @@ from ...ott_sdk.snapshot_materialize import (
     content_fingerprint,
     next_captured_at,
     snapshot_unchanged,
+)
+from ...ott_sdk.snapshot_schedule import (
+    dropped_source_authorities,
+    is_catalog_due,
 )
 
 if TYPE_CHECKING:
@@ -234,14 +235,14 @@ class SnapshotCatalogService:
             for u in self._federation.authority_repo_urls().values()
             if u
         }
-        for authority, snaps in self._snapshots_by_authority().items():
-            if not authority or authority in current:
-                continue
-            repo_url = str(snaps[0].get("_repo_url") or "").rstrip("/")
-            if repo_url and repo_url in live_repo_urls:
-                self._store.clear_authority(authority)
-                if self._status_store is not None:
-                    self._status_store.remove(authority)
+        # 薄壳：掉线源判定纯决策见 ott_sdk.snapshot_schedule
+        # （Phase 3b-part26）；本方法只剩删快照与删状态的执行。
+        for authority in dropped_source_authorities(
+            self._snapshots_by_authority(), current, live_repo_urls
+        ):
+            self._store.clear_authority(authority)
+            if self._status_store is not None:
+                self._status_store.remove(authority)
 
     def _snapshots_by_authority(self) -> dict[str, list[dict]]:
         grouped: dict[str, list[dict]] = {}
@@ -252,33 +253,28 @@ class SnapshotCatalogService:
     def _is_due(
         self, authority: str, snapshots: dict[str, list[dict]], now: float
     ) -> bool:
-        """后台 revalidate 是否该物化该源（策略判定的唯一位置）。"""
+        """后台 revalidate 是否该物化该源（策略判定的唯一位置）。
+
+        薄壳：到期纯决策见 ott_sdk.snapshot_schedule.is_catalog_due
+        （Phase 3b-part26）；本方法只剩状态存储读与策略解析。
+        """
         snaps = snapshots.get(authority) or []
         if not snaps:
             return True
         status = (
             self._status_store.get(authority) if self._status_store is not None else {}
         )
-        if status.get("state") == "failed":
-            return True
         policy_entry = dict(snaps[0])
         policy_entry["_authority"] = authority
         policy = self._policy_for(policy_entry)
-        if policy.mode == MODE_ON_DEMAND:
-            return False
-        checked = status.get("last_checked_at")
-        if not isinstance(checked, (int, float)):
-            checked = max(
-                float(s.get("last_checked_at") or s.get("captured_at") or 0.0)
-                for s in snaps
-            )
-        if policy.mode == MODE_INTERVAL:
-            interval = policy.interval_seconds
-        elif policy.mode == MODE_STATIC:
-            interval = self._static_recheck_seconds()
-        else:  # pragma: no cover - RefreshPolicy 只有三种模式
-            return False
-        return checked + max(0, interval) <= now
+        return is_catalog_due(
+            snaps,
+            status,
+            policy.mode,
+            policy.interval_seconds,
+            self._static_recheck_seconds(),
+            now,
+        )
 
     def _static_recheck_seconds(self) -> int:
         if self._runtime_config is None:

@@ -84,5 +84,8 @@ payload 组装与 last_checked_at 解析、prune 删除集与
 interval 到期判定；磁盘遍历、原子写与目录清理仍在调用方）
 及 ott_sdk.snapshot_materialize（Phase 3b-part25：快照物化判定
 纯核心——内容指纹、内容未变判定与 captured_at 推进；联邦物化、
-快照读写、prune、源状态记录与调度到期判定仍在调用方）。
+快照读写、prune、源状态记录与调度到期判定仍在调用方）
+及 ott_sdk.snapshot_schedule（Phase 3b-part26：快照调度纯核心——
+后台 revalidate 到期判定与掉线源清理判定；联邦物化、快照读写、
+prune、源状态记录、策略解析与静态复查间隔的配置读取仍在调用方）。
 """

@@ -32,9 +32,11 @@
   同源），两段皆否才取 now。
 
 不在本模块内：联邦物化、快照读写、prune、源状态记录、
-刷新策略解析（用户覆盖 > 推断）与调度到期判定（``_is_due``，
-含 static 复查间隔与上次失败口径），以及 ``existing is None``
-时服务层从存储补读旧快照的分支（调用方薄壳保留）。
+刷新策略解析（用户覆盖 > 推断）与静态复查间隔的配置读取；
+调度到期判定（``_is_due``，含 static 复查间隔与上次失败口径）
+已抽至 ``ott_sdk.snapshot_schedule``（Phase 3b-part26），以及
+``existing is None`` 时服务层从存储补读旧快照的分支（调用方
+薄壳保留）。
 """
 
 from __future__ import annotations
