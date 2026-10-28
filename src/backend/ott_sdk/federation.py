@@ -60,6 +60,10 @@
   ``merge_instance_endpoints``（``_build_instance_client``
   的同 authority 合并分支原样上移：已有 url 跳过、新 url
   追加并补 profile 声明、合并后按 priority 重排）。
+- 物化结果聚合（Phase 3b-part38）：
+  ``aggregate_materialized``（``list_all_entries`` 循环与
+  ``refresh_source`` 单源分支原样上移：None 计失败、空列表
+  计成功、条目按结果顺序拼接）。
 
 不含网络、缓存读写、客户端构造与失败计数状态：失败次数的
 累积 / 清零（``_record_success`` / ``_record_failure``）仍在调用方，
@@ -71,7 +75,7 @@ from __future__ import annotations
 
 import hashlib
 import re
-from collections.abc import Callable, Container
+from collections.abc import Callable, Container, Iterable
 
 from .normalize import _bridge_authority, _script_authority
 
@@ -717,6 +721,33 @@ def slice_local_segment(
     }
 
 
+def aggregate_materialized(
+    results: Iterable[tuple[str, list[dict] | None]],
+) -> tuple[list[str], list[str], list[dict]]:
+    """多源物化结果分类与聚合（list_all_entries / refresh_source 共用）。
+
+    原 ``OttFederationProvider.list_all_entries`` 循环与
+    ``refresh_source`` 单源分支原样上移：结果为 None 的源计入
+    失败（区别于“成功但 0 条”，空列表仍计入成功）；其余源的
+    条目按结果顺序依次拼接，返回（成功 authority、失败
+    authority、聚合条目）三元组。入参条目本身不复制、不改动，
+    返回的新列表只含原条目对象引用；去重与屏蔽过滤仍由调用方
+    的 ``finalize_entries`` 在聚合后统一做（与原顺序一致：
+    refresh_source 的单源结果已在 materialize 内 finalize 过，
+    聚合本身不再重复 finalize）。
+    """
+    ok_authorities: list[str] = []
+    failed_authorities: list[str] = []
+    all_entries: list[dict] = []
+    for authority, entries in results:
+        if entries is None:
+            failed_authorities.append(authority)
+            continue
+        ok_authorities.append(authority)
+        all_entries.extend(entries)
+    return ok_authorities, failed_authorities, all_entries
+
+
 def finalize_entries(entries: list[dict], blocked: Container[str]) -> list[dict]:
     """去重 + 屏蔽 content_hash 过滤（list_all_entries / 物化共用）。
 
@@ -738,6 +769,7 @@ def finalize_entries(entries: list[dict], blocked: Container[str]) -> list[dict]
 __all__ = [
     "CLIENT_FEATURES",
     "CLIENT_OTT_CORE_VERSION",
+    "aggregate_materialized",
     "apply_repo_meta",
     "authorities_of_repo",
     "blocked_content_hashes",

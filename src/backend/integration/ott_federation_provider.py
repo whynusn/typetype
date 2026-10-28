@@ -42,6 +42,7 @@ if TYPE_CHECKING:
 from ..ott_sdk.federation import (
     CLIENT_FEATURES,  # noqa: F401 - 从本模块重导出，供旧测试导入
     CLIENT_OTT_CORE_VERSION,  # noqa: F401 - 从本模块重导出，供旧测试导入
+    aggregate_materialized,
     apply_repo_meta,
     authorities_of_repo as _sdk_authorities_of_repo,
     blocked_content_hashes,
@@ -819,33 +820,32 @@ class OttFederationProvider:
         return self._finalize(entries)
 
     def refresh_source(self, authority: str) -> list[dict]:
-        """单源物化（兼容入口）：同 materialize，并更新 last_list_ok/failed。"""
-        entries = self.materialize(authority)
-        if entries is None:
-            self._last_list_ok, self._last_list_failed = [], [authority]
-            return []
-        self._last_list_ok, self._last_list_failed = [authority], []
+        """单源物化（兼容入口）：同 materialize，并更新 last_list_ok/failed。
+
+        薄壳：分类与聚合纯实现见 ott_sdk.federation.aggregate_materialized
+        （Phase 3b-part38）；本方法只剩 materialize 调用与结果记账。
+        单源时聚合结果即 materialize 的条目（None 时为空列表）。
+        """
+        ok, failed, entries = aggregate_materialized(
+            [(authority, self.materialize(authority))]
+        )
+        self._last_list_ok, self._last_list_failed = ok, failed
         return entries
 
     def list_all_entries(self) -> list[dict]:
         """物化全部源并聚合（无 catalog 装配时的兜底路径）。
 
         每次调用后更新 ``last_list_ok`` / ``last_list_failed``。
+
+        薄壳：分类与聚合纯实现见 ott_sdk.federation.aggregate_materialized
+        （Phase 3b-part38）；本方法只剩逐源 materialize 调用、聚合后
+        的 _finalize 与结果记账。
         """
-        ok_authorities: list[str] = []
-        failed_authorities: list[str] = []
-        all_entries: list[dict] = []
-        for authority in self.list_authorities():
-            entries = self.materialize(authority)
-            if entries is None:
-                failed_authorities.append(authority)
-                continue
-            ok_authorities.append(authority)
-            all_entries.extend(entries)
-        self._last_list_ok, self._last_list_failed = (
-            ok_authorities,
-            failed_authorities,
+        ok, failed, all_entries = aggregate_materialized(
+            (authority, self.materialize(authority))
+            for authority in self.list_authorities()
         )
+        self._last_list_ok, self._last_list_failed = ok, failed
         return self._finalize(all_entries)
 
     @staticmethod
