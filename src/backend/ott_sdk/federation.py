@@ -17,17 +17,23 @@
   ``endpoint_profiles``（首现 url 的 profile 声明，非法声明归
   None，空 url 跳过）与 ``order_endpoint_urls``（健康度失败
   次数优先、同失败次数按 priority，空 url 跳过、重复 url 保留）。
+- 条目装饰与终态过滤（Phase 3b-part27）：
+  ``decorate_entries``（原地补 ``_authority`` / ``_source_type`` /
+  ``authority``）与 ``finalize_entries``（屏蔽 content_hash 过滤
+  + ``authority:entry_id`` 首次胜出去重，顺序不变）。
 
 不含网络、缓存读写、客户端构造与失败计数状态：失败次数的
 累积 / 清零（``_record_success`` / ``_record_failure``）仍在调用方，
-本模块只算“给定失败计数下”的排序结果。
+本模块只算“给定失败计数下”的排序结果；``_decorate_with_repo_meta``
+的订阅归属字段（``_repo_*`` / ``_source_label``）注入仍在调用方，
+因其读取调用方维护的 ``_authority_meta``。
 """
 
 from __future__ import annotations
 
 import hashlib
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Container
 
 CLIENT_OTT_CORE_VERSION = "1.0"
 CLIENT_FEATURES = frozenset({"entry_summary", "inline_content", "segmented_content"})
@@ -280,6 +286,43 @@ def order_endpoint_urls(
     return [p[2] for p in pairs]
 
 
+def decorate_entries(
+    entries: list[dict], authority: str, source_type: str | None
+) -> None:
+    """为单个 client 产出的条目补 authority / _source_type（原地修改）。
+
+    原 ``OttFederationProvider._decorate_entries`` 原样上移：非 dict
+    条目跳过；``_authority`` 恒覆盖，``_source_type`` 仅当调用方传入
+    非空且条目未声明时补写，``authority`` 仅当条目未声明时补写。
+    ``_repo_*`` 归属字段不在此函数内（见模块说明，仍在调用方）。
+    """
+    for e in entries:
+        if isinstance(e, dict):
+            e["_authority"] = authority
+            if source_type and not e.get("_source_type"):
+                e["_source_type"] = source_type
+            if not e.get("authority"):
+                e["authority"] = authority
+
+
+def finalize_entries(entries: list[dict], blocked: Container[str]) -> list[dict]:
+    """去重 + 屏蔽 content_hash 过滤（list_all_entries / 物化共用）。
+
+    原 ``OttFederationProvider._finalize`` 原样上移：content_hash
+    在屏蔽集中的条目丢弃；其余按 ``_authority:entry_id`` 首次胜出
+    去重，顺序不变，返回新列表（入参条目本身不复制、不改动）。
+    """
+    seen: dict[str, dict] = {}
+    for e in entries:
+        if e.get("content_hash") in blocked:
+            continue
+        key = f"{e.get('_authority', '')}:{e.get('entry_id', '')}"
+        if key in seen:
+            continue
+        seen[key] = e
+    return list(seen.values())
+
+
 __all__ = [
     "CLIENT_FEATURES",
     "CLIENT_OTT_CORE_VERSION",
@@ -288,7 +331,9 @@ __all__ = [
     "declared_script_api_level",
     "declared_script_network",
     "declared_script_secrets",
+    "decorate_entries",
     "endpoint_profiles",
+    "finalize_entries",
     "normalize_bridge_response",
     "normalize_endpoint_profile",
     "order_endpoint_urls",

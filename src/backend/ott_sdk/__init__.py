@@ -87,5 +87,9 @@ interval 到期判定；磁盘遍历、原子写与目录清理仍在调用方�
 快照读写、prune、源状态记录与调度到期判定仍在调用方）
 及 ott_sdk.snapshot_schedule（Phase 3b-part26：快照调度纯核心——
 后台 revalidate 到期判定与掉线源清理判定；联邦物化、快照读写、
-prune、源状态记录、策略解析与静态复查间隔的配置读取仍在调用方）。
+prune、源状态记录、策略解析与静态复查间隔的配置读取仍在调用方）
+及 ott_sdk.federation 的 part27（Phase 3b-part27：联邦条目装饰
+与终态过滤纯核心——decorate_entries 原地补 authority /
+_source_type 与 finalize_entries 屏蔽过滤 + 首次胜出去重；
+client 类型查表、屏蔽集读取与 _repo_* 归属注入仍在调用方）。
 """

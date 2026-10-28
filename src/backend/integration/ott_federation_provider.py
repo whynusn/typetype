@@ -43,7 +43,9 @@ from ..ott_sdk.federation import (
     CLIENT_FEATURES,  # noqa: F401 - 从本模块重导出，供旧测试导入
     CLIENT_OTT_CORE_VERSION,  # noqa: F401 - 从本模块重导出，供旧测试导入
     compare_versions,
+    decorate_entries,
     endpoint_profiles,
+    finalize_entries,
     normalize_bridge_response,
     normalize_endpoint_profile,
     order_endpoint_urls,
@@ -845,17 +847,11 @@ class OttFederationProvider:
     def _decorate_entries(client: object, authority: str, entries: list[dict]) -> None:
         """为单个 client 产出的条目补 authority / _source_type（原地修改）。
 
-        注意：_repo_* 归属字段由 _decorate_entries 的实例包装
+        薄壳：纯实现见 ott_sdk.federation.decorate_entries
+        （Phase 3b-part27）；_repo_* 归属字段由实例包装
         （_decorate_with_repo_meta）注入，本方法保持纯静态。
         """
-        source_type = _SOURCE_TYPE_OF_CLIENT.get(type(client))
-        for e in entries:
-            if isinstance(e, dict):
-                e["_authority"] = authority
-                if source_type and not e.get("_source_type"):
-                    e["_source_type"] = source_type
-                if not e.get("authority"):
-                    e["authority"] = authority
+        decorate_entries(entries, authority, _SOURCE_TYPE_OF_CLIENT.get(type(client)))
 
     def _decorate_with_repo_meta(
         self, client: object, authority: str, entries: list[dict]
@@ -907,17 +903,12 @@ class OttFederationProvider:
         return ""
 
     def _finalize(self, entries: list[dict]) -> list[dict]:
-        """去重 + 屏蔽 content_hash 过滤（list_all_entries / refresh_source 共用）。"""
-        seen: dict[str, dict] = {}
-        blocked = self._blocked_content_hashes()
-        for e in entries:
-            if e.get("content_hash") in blocked:
-                continue
-            key = f"{e.get('_authority', '')}:{e.get('entry_id', '')}"
-            if key in seen:
-                continue
-            seen[key] = e
-        return list(seen.values())
+        """去重 + 屏蔽 content_hash 过滤（list_all_entries / refresh_source 共用）。
+
+        薄壳：纯实现见 ott_sdk.federation.finalize_entries
+        （Phase 3b-part27）；本方法只剩屏蔽集读取。
+        """
+        return finalize_entries(entries, self._blocked_content_hashes())
 
     def get_entry(self, authority: str, entry_id: str) -> dict | None:
         clients = self._build_clients()
