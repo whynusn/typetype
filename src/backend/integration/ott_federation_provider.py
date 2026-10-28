@@ -47,10 +47,12 @@ from ..ott_sdk.federation import (
     decorate_entries,
     endpoint_profiles,
     finalize_entries,
+    manifest_source_authorities,
     normalize_bridge_response,
     normalize_endpoint_profile,
     order_endpoint_urls,
     repo_incompatibility,
+    rule_authority,
     satisfies_ott_core,
     sort_endpoints_by_priority,
 )
@@ -288,8 +290,9 @@ class _RuleClient(_SourceClientBase):
         self.rule_id = rule_id
         self._rule = rule
         self._interpreter = interpreter
-        # authority 格式：rule:{repo_id}:{rule_id}（上游规范）
-        self.authority = authority or f"rule:{rule_id}"
+        # authority 格式见 ott_sdk.federation.rule_authority
+        # （上游规范：rule:{repo_id}:{rule_id}，repo_id 为空回退 rule:{rule_id}）
+        self.authority = authority or rule_authority("", rule_id)
 
     def list_entries(self) -> list[dict] | None:
         try:
@@ -711,8 +714,9 @@ class OttFederationProvider:
         rule = source.get("rule")
         if not rule_id or not isinstance(rule, dict):
             return None
-        # 上游规范：rule:{repo_id}:{rule_id}（含 repo_id 命名空间，防跨 repo 冲突）
-        authority = f"rule:{repo_id}:{rule_id}" if repo_id else f"rule:{rule_id}"
+        # 上游规范见 ott_sdk.federation.rule_authority
+        # （rule:{repo_id}:{rule_id}，含 repo_id 命名空间，防跨 repo 冲突）
+        authority = rule_authority(repo_id, rule_id)
         if authority in clients:
             return None  # 同名 rule 已存在
         clients[authority] = _RuleClient(
@@ -1026,31 +1030,10 @@ class OttFederationProvider:
                 if source.get("type") == "ott-bridge"
                 and source.get("bridge_kind") != "generic-http"
             ]
-            # 收集 manifest 中所有源的 authority
-            authorities: list[str] = []
-            if manifest:
-                for source in manifest.get("sources", []):
-                    if source.get("type") == "ott-instance":
-                        auth = source.get("authority", "")
-                        if auth:
-                            authorities.append(auth)
-                    elif source.get("type") == "ott-rule":
-                        rule_id = source.get("rule_id", "")
-                        if rule_id:
-                            repo_id = manifest.get("repo_id", "")
-                            authorities.append(
-                                f"rule:{repo_id}:{rule_id}"
-                                if repo_id
-                                else f"rule:{rule_id}"
-                            )
-                    elif source.get("type") == "ott-script":
-                        url = source.get("url", "")
-                        authorities.append(_script_authority(url) if url else "script")
-                    elif source.get("type") == "ott-bridge":
-                        endpoint = source.get("endpoint", "")
-                        authorities.append(
-                            _bridge_authority(endpoint) if endpoint else "bridge"
-                        )
+            # 收集 manifest 中所有源的 authority：
+            # 纯实现见 ott_sdk.federation.manifest_source_authorities
+            # （Phase 3b-part29），本方法只剩 manifest 读取。
+            authorities = manifest_source_authorities(manifest)
             summary = {
                 "url": repo.url,
                 "enabled": repo.enabled,

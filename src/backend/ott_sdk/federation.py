@@ -24,6 +24,10 @@
 - 订阅归属注入（Phase 3b-part28）：
   ``apply_repo_meta``（原地补 ``_repo_*`` / ``_source_label`` /
   ``_source_type`` 回退 / ``_refresh_policy`` 条件注入）。
+- manifest 源 authority 收集（Phase 3b-part29）：
+  ``manifest_source_authorities``（ott-instance / ott-rule /
+  ott-script / ott-bridge 四类源的 authority 列表，含
+  ``rule_authority`` 的 repo 命名空间口径）。
 
 不含网络、缓存读写、客户端构造与失败计数状态：失败次数的
 累积 / 清零（``_record_success`` / ``_record_failure``）仍在调用方，
@@ -36,6 +40,8 @@ from __future__ import annotations
 import hashlib
 import re
 from collections.abc import Callable, Container
+
+from .normalize import _bridge_authority, _script_authority
 
 CLIENT_OTT_CORE_VERSION = "1.0"
 CLIENT_FEATURES = frozenset({"entry_summary", "inline_content", "segmented_content"})
@@ -340,6 +346,49 @@ def apply_repo_meta(entries: list[dict], meta: dict) -> None:
                 e["_refresh_policy"] = meta.get("refresh_policy")
 
 
+def rule_authority(repo_id: str, rule_id: str) -> str:
+    """rule 源 authority：``rule:{repo_id}:{rule_id}``。
+
+    原 ``OttFederationProvider._build_rule_client`` 与
+    ``list_repos`` 的拼装口径原样上移：repo_id 为空时回退
+    ``rule:{rule_id}``（含 repo_id 命名空间，防跨 repo 冲突）。
+    """
+    return f"rule:{repo_id}:{rule_id}" if repo_id else f"rule:{rule_id}"
+
+
+def manifest_source_authorities(manifest: dict | None) -> list[str]:
+    """manifest 中所有源的 authority 列表（按 sources 顺序）。
+
+    原 ``OttFederationProvider.list_repos`` 的收集循环原样上移：
+    manifest 为空时返回 []；ott-instance 只收非空 authority；
+    ott-rule 只收非空 rule_id（经 ``rule_authority`` 拼装）；
+    ott-script 按 URL 指纹（空 URL 时回退 ``"script"``）；
+    ott-bridge 按 endpoint 指纹（空 endpoint 时回退 ``"bridge"``）；
+    未知类型跳过。调用方传入的 manifest 须为已校验的 dict
+    （与原调用点一致，sources 元素按 dict 计）。
+    """
+    if not manifest:
+        return []
+    authorities: list[str] = []
+    repo_id = manifest.get("repo_id", "")
+    for source in manifest.get("sources", []):
+        if source.get("type") == "ott-instance":
+            auth = source.get("authority", "")
+            if auth:
+                authorities.append(auth)
+        elif source.get("type") == "ott-rule":
+            rule_id = source.get("rule_id", "")
+            if rule_id:
+                authorities.append(rule_authority(repo_id, rule_id))
+        elif source.get("type") == "ott-script":
+            url = source.get("url", "")
+            authorities.append(_script_authority(url) if url else "script")
+        elif source.get("type") == "ott-bridge":
+            endpoint = source.get("endpoint", "")
+            authorities.append(_bridge_authority(endpoint) if endpoint else "bridge")
+    return authorities
+
+
 def finalize_entries(entries: list[dict], blocked: Container[str]) -> list[dict]:
     """去重 + 屏蔽 content_hash 过滤（list_all_entries / 物化共用）。
 
@@ -370,10 +419,12 @@ __all__ = [
     "decorate_entries",
     "endpoint_profiles",
     "finalize_entries",
+    "manifest_source_authorities",
     "normalize_bridge_response",
     "normalize_endpoint_profile",
     "order_endpoint_urls",
     "repo_incompatibility",
+    "rule_authority",
     "satisfies_ott_core",
     "sort_endpoints_by_priority",
 ]

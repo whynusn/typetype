@@ -95,5 +95,9 @@ client 类型查表、屏蔽集读取与 _repo_* 归属注入仍在调用方）
 及 ott_sdk.federation 的 part28（Phase 3b-part28：联邦订阅归属
 注入纯核心——apply_repo_meta 原地补 _repo_* / _source_label /
 _source_type 回退 / _refresh_policy 条件注入；_authority_meta
-读取仍在调用方）。
+读取仍在调用方）
+及 ott_sdk.federation 的 part29（Phase 3b-part29：manifest 源
+authority 收集纯核心——manifest_source_authorities 按 sources
+顺序收四类源 authority，rule 经 rule_authority 拼装；manifest
+读取与 _build_clients 的客户端构造仍在调用方）。
 """
