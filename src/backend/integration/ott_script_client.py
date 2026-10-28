@@ -30,6 +30,11 @@ from ..ott_sdk.script_entries import (
     normalize_script_entries as _normalize_script_entries,
 )
 from ..ott_sdk.script_gate import classify_script_api_level
+from ..ott_sdk.script_output import (
+    parse_script_stdout,
+    stdout_within_limit,
+    summarize_script_stderr,
+)
 from ..ott_sdk.script_safety import validate_script_source
 from ..utils.logger import log_warning
 from .ott_normalization import (
@@ -508,30 +513,25 @@ class ScriptSandbox:
         if proc.returncode != 0:
             # 只取 stderr 最后一行（异常摘要）打一条单行日志：完整 traceback
             # 属于远端脚本内部错误，整段落盘会放大到 WARNING 里像客户端
-            # 崩溃，且 DNS 失败这类高频场景日志滚得极快。截断到 400 字符。
-            lines = [
-                line.strip() for line in (stderr or "").splitlines() if line.strip()
-            ]
-            summary = lines[-1] if lines else f"stderr 空（{len(stderr or '')} 字节）"
-            if len(summary) > 400:
-                summary = summary[:400] + "…"
+            # 崩溃，且 DNS 失败这类高频场景日志滚得极快。摘要口径已抽至
+            # ott_sdk.script_output（Phase 3b-part20），截断到 400 字符。
+            summary = summarize_script_stderr(stderr)
             log_warning(f"[ScriptSandbox] 脚本退出码 {proc.returncode}: {summary}")
             return None
 
         # stdout 上限（防子进程输出撑爆主进程内存）；text=True 下 len() 是
-        # 字符数，必须按 UTF-8 字节数对比，避免多字节文本绕过上限
-        if len(stdout.encode("utf-8")) > STDOUT_MAX_BYTES:
+        # 字符数，必须按 UTF-8 字节数对比，避免多字节文本绕过上限。
+        # 上限判定与 JSON 解析已抽至 ott_sdk.script_output（Phase 3b-part20）。
+        if not stdout_within_limit(stdout, STDOUT_MAX_BYTES):
             log_warning(f"[ScriptSandbox] 脚本 stdout 超过 {STDOUT_MAX_BYTES} 上限")
             return None
 
-        # 解析 stdout JSON
-        try:
-            raw_entries = json.loads(stdout)
-        except (json.JSONDecodeError, ValueError):
+        # 解析 stdout JSON：仅 bad_json 记日志，not_list 静默返回 None。
+        status, raw_entries = parse_script_stdout(stdout)
+        if status == "bad_json":
             log_warning("[ScriptSandbox] 脚本 stdout 不是合法 JSON")
             return None
-
-        if not isinstance(raw_entries, list):
+        if status != "ok":
             return None
 
         return self._normalize_entries(raw_entries, authority)

@@ -60,5 +60,9 @@ failover、网络与缓存读写仍在调用方）
 API level 门控纯核心——None 放行、int() 高于客户端跳过、
 int() 抛 TypeError / ValueError 跳过，两种跳过原因以返回
 值区分、日志仍由调用方按原口径记；子进程执行、凭据注
-入与 stdout JSON 解析仍在调用方）。
+入与 stdout JSON 解析仍在调用方）
+及 ott_sdk.script_output（Phase 3b-part20：ott-script 子进程
+输出整形纯核心——stderr 最后一行摘要与 400 字符截断、stdout
+UTF-8 字节上限判定、stdout JSON 解析三态（ok / bad_json /
+not_list）；子进程启动、凭据注入与日志口径仍在调用方）。
 """
