@@ -14,9 +14,13 @@ from src.backend.ott_sdk.federation import (
     declared_script_api_level,
     declared_script_network,
     declared_script_secrets,
+    endpoint_profiles,
     normalize_bridge_response,
+    normalize_endpoint_profile,
+    order_endpoint_urls,
     repo_incompatibility,
     satisfies_ott_core,
+    sort_endpoints_by_priority,
 )
 
 
@@ -183,3 +187,53 @@ def test_normalize_bridge_response_utf8_byte_truncation():
     )
     # max_content_bytes=0 表示不限。
     assert normalize_bridge_response({"content": "a中b"})[0]["content"] == "a中b"
+
+
+def test_sort_endpoints_by_priority_and_profiles():
+    # Phase 3b-part23：priority 升序（缺省 1）、不改动入参顺序。
+    endpoints = [
+        {"url": "b.example", "priority": 2, "profile": "static"},
+        {"url": "a.example", "profile": "service"},
+        {"url": "c.example", "priority": 0, "profile": "bogus"},
+    ]
+    ordered = sort_endpoints_by_priority(endpoints)
+    assert [e["url"] for e in ordered] == ["c.example", "a.example", "b.example"]
+    assert [e["url"] for e in endpoints] == ["b.example", "a.example", "c.example"]
+    # profile：首现胜出、非法声明归 None、空 url 跳过。
+    assert endpoint_profiles(
+        [
+            {"url": "", "profile": "service"},
+            {"url": "a.example", "profile": "service"},
+            {"url": "a.example", "profile": "static"},
+            {"url": "b.example", "profile": "bogus"},
+            {"url": "c.example"},
+        ]
+    ) == {"a.example": "service", "b.example": None, "c.example": None}
+    assert normalize_endpoint_profile("static") == "static"
+    assert normalize_endpoint_profile("bogus") is None
+    assert normalize_endpoint_profile(None) is None
+    assert normalize_endpoint_profile(42) is None
+
+
+def test_order_endpoint_urls_health_failover():
+    # Phase 3b-part23：失败次数优先、同次数按 priority、空 url 跳过、
+    # 未记录失败按 0 次计、重复 url 按原样保留。
+    endpoints = [
+        {"url": "healthy.example", "priority": 2},
+        {"url": "flaky.example", "priority": 1},
+        {"url": "", "priority": 0},
+        {"url": "down.example", "priority": 0},
+        {"url": "flaky.example", "priority": 1},
+    ]
+    assert order_endpoint_urls(endpoints, {"flaky.example": 3, "down.example": 1}) == [
+        "healthy.example",
+        "down.example",
+        "flaky.example",
+        "flaky.example",
+    ]
+    assert order_endpoint_urls(endpoints, {}) == [
+        "down.example",
+        "flaky.example",
+        "flaky.example",
+        "healthy.example",
+    ]

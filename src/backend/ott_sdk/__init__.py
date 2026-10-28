@@ -72,5 +72,10 @@ ScriptTooLargeError 拒绝整次下载，与 part14 的静默截断语义
 及 ott_sdk.federation 的 part22（Phase 3b-part22：桥接 generic-http
 响应归一化纯核心——单条 / entries 列表契约、空内容丢弃、
 UTF-8 字节截断、entry_id 缺省时 content hash 派生与字段缺省值；
-网络请求与 authority 注入仍在调用方）。
+网络请求与 authority 注入仍在调用方）
+及 ott_sdk.federation 的 part23（Phase 3b-part23：联邦 endpoint
+排序与 profile 声明纯核心——priority 升序、profile 首现胜出
+与非法归 None、健康度排序（失败次数优先、同次数按
+priority）；失败计数累积 / 清零、网络请求与缓存读写仍在
+调用方）。
 """

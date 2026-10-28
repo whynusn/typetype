@@ -11,10 +11,16 @@
 - 桥接源响应归一化（Phase 3b-part22）：
   ``normalize_bridge_response``（generic-http 单条 / ``entries`` 列表
   契约、空内容丢弃、UTF-8 字节截断、entry_id 缺省时 content hash
-  派生、字段缺省值与固定形状）。
+  派生、字段缺省值与固定形状）；
+- 联邦 endpoint 排序与声明（Phase 3b-part23）：
+  ``sort_endpoints_by_priority``（priority 升序，缺省 1）、
+  ``endpoint_profiles``（首现 url 的 profile 声明，非法声明归
+  None，空 url 跳过）与 ``order_endpoint_urls``（健康度失败
+  次数优先、同失败次数按 priority，空 url 跳过、重复 url 保留）。
 
-不含网络、缓存读写、客户端构造与健康度 failover：联邦客户端的
-endpoint priority 排序与失败指数退避仍在调用方（状态ful，非纯函数）。
+不含网络、缓存读写、客户端构造与失败计数状态：失败次数的
+累积 / 清零（``_record_success`` / ``_record_failure``）仍在调用方，
+本模块只算“给定失败计数下”的排序结果。
 """
 
 from __future__ import annotations
@@ -213,6 +219,67 @@ def normalize_bridge_response(data: dict, max_content_bytes: int = 0) -> list[di
     return entries
 
 
+_ENDPOINT_PROFILES = frozenset({"service", "static"})
+
+
+def normalize_endpoint_profile(profile: object) -> str | None:
+    """归一化单个 endpoint 的 profile 声明。
+
+    仅 ``"service"`` / ``"static"`` 原样保留，其余（含缺省、非法值）
+    一律归 None（调用方按“未声明 profile”处理，只探测对应 profile
+    的语义不变）。
+    """
+    if isinstance(profile, str) and profile in _ENDPOINT_PROFILES:
+        return profile
+    return None
+
+
+def sort_endpoints_by_priority(endpoints: list[dict]) -> list[dict]:
+    """按 priority 升序返回 endpoint 列表副本（缺省 priority 为 1）。
+
+    原 ``_InstanceClient.__init__`` 与 ``_build_instance_client``
+    合并分支的 ``sorted(..., key=priority)`` 原样上移；返回新列表，
+    不改动入参顺序（调用方合并分支仍对自有列表原地排序，见下）。
+    """
+    return sorted(endpoints, key=lambda e: e.get("priority", 1))
+
+
+def endpoint_profiles(endpoints: list[dict]) -> dict[str, str | None]:
+    """从 endpoint 列表构建 url → profile 声明映射。
+
+    原 ``_InstanceClient.__init__`` 的 profiles 循环原样上移：空 url
+    跳过、同 url 只取首次出现（调用方传入的已是 priority 排序后
+    的列表，故首现即最高 priority 的声明）。
+    """
+    profiles: dict[str, str | None] = {}
+    for ep in endpoints:
+        url = ep.get("url", "")
+        if not url or url in profiles:
+            continue
+        profiles[url] = normalize_endpoint_profile(ep.get("profile"))
+    return profiles
+
+
+def order_endpoint_urls(
+    endpoints: list[dict], failure_counts: dict[str, int]
+) -> list[str]:
+    """按健康度排序的端点 URL：失败次数少的优先，同次数按 priority。
+
+    原 ``_InstanceClient._ordered_urls`` 的排序段原样上移：空 url
+    跳过、未记录失败的 url 按 0 次计、重复 url 按原样保留（与原
+    pairs 列表一致）；失败计数本身仍由调用方在锁内维护，本函数
+    只读传入的快照。
+    """
+    pairs = []
+    for ep in endpoints:
+        url = ep.get("url", "")
+        if not url:
+            continue
+        pairs.append((failure_counts.get(url, 0), ep.get("priority", 1), url))
+    pairs.sort(key=lambda x: (x[0], x[1]))
+    return [p[2] for p in pairs]
+
+
 __all__ = [
     "CLIENT_FEATURES",
     "CLIENT_OTT_CORE_VERSION",
@@ -221,7 +288,11 @@ __all__ = [
     "declared_script_api_level",
     "declared_script_network",
     "declared_script_secrets",
+    "endpoint_profiles",
     "normalize_bridge_response",
+    "normalize_endpoint_profile",
+    "order_endpoint_urls",
     "repo_incompatibility",
     "satisfies_ott_core",
+    "sort_endpoints_by_priority",
 ]

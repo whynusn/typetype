@@ -43,9 +43,13 @@ from ..ott_sdk.federation import (
     CLIENT_FEATURES,  # noqa: F401 - 从本模块重导出，供旧测试导入
     CLIENT_OTT_CORE_VERSION,  # noqa: F401 - 从本模块重导出，供旧测试导入
     compare_versions,
+    endpoint_profiles,
     normalize_bridge_response,
+    normalize_endpoint_profile,
+    order_endpoint_urls,
     repo_incompatibility,
     satisfies_ott_core,
+    sort_endpoints_by_priority,
 )
 
 _compare_versions = compare_versions
@@ -68,33 +72,25 @@ class _InstanceClient:
         max_content_bytes: int,
     ) -> None:
         self.authority = authority
-        self._endpoints = sorted(endpoints, key=lambda e: e.get("priority", 1))
+        self._endpoints = sort_endpoints_by_priority(endpoints)
         self._cache = cache
         self._max_content_bytes = max_content_bytes
         self._failure_counts: dict[str, int] = {}
         self._lock = threading.Lock()
         # endpoint 声明 profile（service/static）：OttClient 只探测声明 profile，
         # 不再对 static 端点先打 service 路径（ADR-009 边界语义）
-        self._profiles: dict[str, str | None] = {}
-        for ep in self._endpoints:
-            url = ep.get("url", "")
-            if not url or url in self._profiles:
-                continue
-            profile = ep.get("profile")
-            self._profiles[url] = profile if profile in ("service", "static") else None
+        # 排序与 profile 映射实现见 ott_sdk.federation（Phase 3b-part23）。
+        self._profiles = endpoint_profiles(self._endpoints)
 
     def _ordered_urls(self) -> list[str]:
-        """按健康度排序的端点 URL：健康端点优先，同健康度按 priority。"""
+        """按健康度排序的端点 URL：健康端点优先，同健康度按 priority。
+
+        排序计算见 ott_sdk.federation.order_endpoint_urls；失败计数
+        快照在锁内取，排序在锁外做（与原实现相同的锁语义）。
+        """
         with self._lock:
-            pairs = []
-            for ep in self._endpoints:
-                url = ep.get("url", "")
-                if not url:
-                    continue
-                fails = self._failure_counts.get(url, 0)
-                pairs.append((fails, ep.get("priority", 1), url))
-        pairs.sort(key=lambda x: (x[0], x[1]))
-        return [p[2] for p in pairs]
+            failure_counts = dict(self._failure_counts)
+        return order_endpoint_urls(self._endpoints, failure_counts)
 
     def _record_success(self, url: str) -> None:
         with self._lock:
@@ -679,9 +675,8 @@ class OttFederationProvider:
                 url = ep.get("url")
                 if url not in seen:
                     existing._endpoints.append(ep)
-                    profile = ep.get("profile")
-                    existing._profiles[url] = (
-                        profile if profile in ("service", "static") else None
+                    existing._profiles[url] = normalize_endpoint_profile(
+                        ep.get("profile")
                     )
             existing._endpoints.sort(key=lambda e: e.get("priority", 1))
             return authority
