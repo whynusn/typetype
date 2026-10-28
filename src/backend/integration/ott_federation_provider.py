@@ -14,7 +14,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import threading
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -53,6 +52,7 @@ from ..ott_sdk.federation import (
     endpoint_profiles,
     finalize_entries,
     find_entry_by_id,
+    instance_cache_suffix,
     is_blocked_detail,
     merge_instance_endpoints,
     normalize_bridge_response,
@@ -783,10 +783,15 @@ class OttFederationProvider:
         return key
 
     def _instance_cache_dir(self, authority: str) -> Path:
+        """实例缓存目录：registry_cache_dir()/instances/<指纹后缀>。
+
+        薄壳：指纹纯实现见 ott_sdk.federation.instance_cache_suffix
+        （Phase 3b-part41）；目录拼接与 registry_cache_dir 读取
+        仍在本方法。
+        """
         from ..config.app_paths import registry_cache_dir
 
-        suffix = hashlib.sha256(authority.encode("utf-8")).hexdigest()[:12]
-        return registry_cache_dir() / "instances" / suffix
+        return registry_cache_dir() / "instances" / instance_cache_suffix(authority)
 
     # ------------------------------------------------------------------
     # 公共查询接口

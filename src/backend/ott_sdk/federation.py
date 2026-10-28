@@ -72,6 +72,11 @@
   ``find_entry_by_id``（``_SourceClientBase.get_entry`` 的
   查找循环原样上移：None 产出 → None、首个
   ``entry_id`` 命中胜出、未命中 → None）。
+- 实例缓存目录后缀（Phase 3b-part41）：
+  ``instance_cache_suffix``（``OttFederationProvider.
+  _instance_cache_dir`` 的指纹段原样上移：authority
+  UTF-8 编码的 sha256 hexdigest 前 12 位；目录拼接
+  与 ``registry_cache_dir()`` 读取仍在调用方）。
 
 不含网络、缓存读写、客户端构造与失败计数状态：失败次数的
 累积 / 清零（``_record_success`` / ``_record_failure``）仍在调用方，
@@ -811,6 +816,20 @@ def find_entry_by_id(entries: list[dict] | None, entry_id: str) -> dict | None:
     return None
 
 
+def instance_cache_suffix(authority: str) -> str:
+    """实例缓存目录后缀：authority 的 sha256 指纹前 12 位。
+
+    原 ``OttFederationProvider._instance_cache_dir`` 的指纹段
+    原样上移：authority 按 UTF-8 编码取 sha256 hexdigest
+    前 12 位（与快照存储 ``authority_dir_name`` 的口径数值
+    相同，但命名空间不同：此处只服务 ``instances/`` 下的
+    instance 缓存目录，不复用快照目录名函数，避免两类
+    目录的命名空间在语义上耦合）。目录拼接与
+    ``registry_cache_dir()`` 读取仍在调用方。
+    """
+    return hashlib.sha256(authority.encode("utf-8")).hexdigest()[:12]
+
+
 __all__ = [
     "CLIENT_FEATURES",
     "CLIENT_OTT_CORE_VERSION",
@@ -829,6 +848,7 @@ __all__ = [
     "endpoint_profiles",
     "finalize_entries",
     "find_entry_by_id",
+    "instance_cache_suffix",
     "is_blocked_detail",
     "manifest_source_authorities",
     "merge_instance_endpoints",

@@ -97,7 +97,7 @@ src/backend/
 ├── models/
 │   ├── dto/               # 数据传输对象
 │   └── entity/            # 领域实体
-├── ott_sdk/               # OTT 客户端纯核心（manifest 校验/哈希/验签 + TOFU 信任状态机纯决策 + L1 规则纯核心 + 执行管线纯核心 + 统一执行门控 + 快照目录读取模型 + URL 纯语法校验 + DNS 结果校验与 HTTP pin 纯核心 + extract_spec 分派判定纯核心 + DNS 失败归因纯核心 + 通用归一化/脱敏纯核心 + entry 拼装纯核心 + ott-script AST 安全检查纯核心 + 流式响应截断纯核心 + 联邦层纯决策核心 + OTT Core v1 客户端路由纯核心 + ott-script 下载校验纯核心 + ott-script 执行结果整形纯核心 + ott-script 执行前 API level 门控纯核心 + ott-script 子进程输出整形纯核心 + ott-script 下载流式字节累计纯核心 + 桥接响应归一化纯核心 + 联邦 endpoint 排序与 profile 声明纯核心 + 快照存储写路径纯核心 + 快照物化判定纯核心 + 快照调度纯核心 + 联邦条目装饰与终态过滤纯核心 + 联邦订阅归属注入纯核心 + manifest 源 authority 收集纯核心 + authority 元信息查询纯核心 + 屏蔽 content_hash 集纯核心 + 预览 repository-ref 提取纯核心 + 预览摘要组装纯核心 + 订阅摘要组装纯核心 + 本地分段切片纯核心 + 动态源条目装饰纯核心 + 实例端点合并纯核心 + 物化结果聚合纯核心 + 详情屏蔽判定纯核心 + 按 entry_id 查找条目纯核心，无 Qt、无网络，可独立引用）
+├── ott_sdk/               # OTT 客户端纯核心（manifest 校验/哈希/验签 + TOFU 信任状态机纯决策 + L1 规则纯核心 + 执行管线纯核心 + 统一执行门控 + 快照目录读取模型 + URL 纯语法校验 + DNS 结果校验与 HTTP pin 纯核心 + extract_spec 分派判定纯核心 + DNS 失败归因纯核心 + 通用归一化/脱敏纯核心 + entry 拼装纯核心 + ott-script AST 安全检查纯核心 + 流式响应截断纯核心 + 联邦层纯决策核心 + OTT Core v1 客户端路由纯核心 + ott-script 下载校验纯核心 + ott-script 执行结果整形纯核心 + ott-script 执行前 API level 门控纯核心 + ott-script 子进程输出整形纯核心 + ott-script 下载流式字节累计纯核心 + 桥接响应归一化纯核心 + 联邦 endpoint 排序与 profile 声明纯核心 + 快照存储写路径纯核心 + 快照物化判定纯核心 + 快照调度纯核心 + 联邦条目装饰与终态过滤纯核心 + 联邦订阅归属注入纯核心 + manifest 源 authority 收集纯核心 + authority 元信息查询纯核心 + 屏蔽 content_hash 集纯核心 + 预览 repository-ref 提取纯核心 + 预览摘要组装纯核心 + 订阅摘要组装纯核心 + 本地分段切片纯核心 + 动态源条目装饰纯核心 + 实例端点合并纯核心 + 物化结果聚合纯核心 + 详情屏蔽判定纯核心 + 按 entry_id 查找条目纯核心 + 实例缓存目录后缀纯核心，无 Qt、无网络，可独立引用）
 ├── ports/                 # 抽象协议
 ├── presentation/
 │   ├── bridge.py          # QML 门面
@@ -475,6 +475,7 @@ Directory（可选，发现层）                ← 未来 Phase 2+
 | 物化结果聚合纯核心 | `ott_sdk/federation.py`（`integration/ott_federation_provider.py` 的 `list_all_entries` 循环与 `refresh_source` 单源分支为薄转发） | None 计失败、空列表计成功、条目按结果顺序拼接；去重与屏蔽过滤仍由聚合后的 `_finalize` 统一做，聚合内不重复；逐源 materialize 调用与记账仍在调用方（ADR-059） |
 | 详情屏蔽判定纯核心 | `ott_sdk/federation.py`（`integration/ott_federation_provider.py` 的 `get_entry` 与 `get_segment` 屏蔽分支为薄转发） | 详情非空且其 content_hash 在屏蔽集中 → 视为不存在；None 详情不计屏蔽（调用方先判 None）、缺失 content_hash 不命中；屏蔽集读取仍在调用方，列表终态过滤仍由 `finalize_entries` 做（ADR-060） |
 | 按 entry_id 查找条目纯核心 | `ott_sdk/federation.py`（`integration/ott_federation_provider.py` 的 `_SourceClientBase.get_entry` 为薄转发） | None 产出 → None、首个 `entry_id` 命中胜出、未命中 → None；只读查找不改动入参；`list_entries` 调用仍在调用方，切片仍由 `slice_local_segment` 做（ADR-061） |
+| 实例缓存目录后缀纯核心 | `ott_sdk/federation.py`（`integration/ott_federation_provider.py` 的 `_instance_cache_dir` 为薄转发） | authority UTF-8 编码的 sha256 hexdigest 前 12 位；数值上与快照 `authority_dir_name` 相同但命名空间不同、不复用；目录拼接与 `registry_cache_dir()` 读取、目录创建仍在调用方（ADR-062） |
 | `OttFederationProvider` | `integration/ott_federation_provider.py` | 多 repo 联邦聚合（ott-instance + ott-rule）、authority 命名空间隔离、priority + 健康度 failover |
 | `_RuleClient` | `integration/ott_federation_provider.py` | ott-rule 客户端封装，调用 L1 解释器执行声明式规则 |
 | `OttRuleInterpreter` | `integration/ott_rule_interpreter.py`（纯核心见 `ott_sdk/rule.py`、`ott_sdk/pipeline.py`、`ott_sdk/execution.py`、`ott_sdk/url.py`、`ott_sdk/extract.py` 与 `ott_sdk/normalize.py`） | L1 声明式规则解释器（JSON path / 正则 / CSS 选择器 + transform 管道） |
