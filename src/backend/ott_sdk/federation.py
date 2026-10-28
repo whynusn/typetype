@@ -34,6 +34,10 @@
   缺省空串）与 ``repo_id_of_url``（订阅 url → 首个匹配的
   repo_id，无匹配为空串）；三者只读传入的 ``_authority_meta``
   快照，客户端构建与缓存失效仍在调用方。
+- 屏蔽 content_hash 集（Phase 3b-part31）：
+  ``blocked_content_hashes``（配置值非 list 时为空集，只收
+  非空字符串，重复去重；``_finalize`` / ``get_entry`` /
+  ``get_segment`` 的屏蔽口径共用此函数）。
 
 不含网络、缓存读写、客户端构造与失败计数状态：失败次数的
 累积 / 清零（``_record_success`` / ``_record_failure``）仍在调用方，
@@ -429,6 +433,19 @@ def repo_id_of_url(authority_meta: dict[str, dict], url: str) -> str:
     return ""
 
 
+def blocked_content_hashes(raw: object) -> set[str]:
+    """配置的屏蔽 content_hash 集。
+
+    原 ``OttFederationProvider._blocked_content_hashes`` 原样上移：
+    配置值非 list 时为空集；只收非空字符串（空串、非字符串一律
+    丢弃），重复值经 set 去重。配置读取仍在调用方，本函数只算
+    “给定配置值下”的集合。
+    """
+    if not isinstance(raw, list):
+        return set()
+    return {h for h in raw if isinstance(h, str) and h}
+
+
 def finalize_entries(entries: list[dict], blocked: Container[str]) -> list[dict]:
     """去重 + 屏蔽 content_hash 过滤（list_all_entries / 物化共用）。
 
@@ -452,6 +469,7 @@ __all__ = [
     "CLIENT_OTT_CORE_VERSION",
     "apply_repo_meta",
     "authorities_of_repo",
+    "blocked_content_hashes",
     "authority_repo_urls",
     "compare_versions",
     "declared_refresh_policy",

@@ -44,6 +44,7 @@ from ..ott_sdk.federation import (
     CLIENT_OTT_CORE_VERSION,  # noqa: F401 - 从本模块重导出，供旧测试导入
     apply_repo_meta,
     authorities_of_repo as _sdk_authorities_of_repo,
+    blocked_content_hashes,
     authority_repo_urls as _sdk_authority_repo_urls,
     compare_versions,
     decorate_entries,
@@ -650,10 +651,14 @@ class OttFederationProvider:
         return tuple(signature)
 
     def _blocked_content_hashes(self) -> set[str]:
-        raw = getattr(self._runtime_config, "blocked_content_hashes", None)
-        if not isinstance(raw, list):
-            return set()
-        return {h for h in raw if isinstance(h, str) and h}
+        """屏蔽 content_hash 集（供 _finalize / get_entry / get_segment 共用）。
+
+        薄壳：过滤纯实现见 ott_sdk.federation.blocked_content_hashes
+        （Phase 3b-part31）；本方法只剩配置值读取。
+        """
+        return blocked_content_hashes(
+            getattr(self._runtime_config, "blocked_content_hashes", None)
+        )
 
     def _manifest_for(self, repo: SourceRepoEntry) -> dict | None:
         """本地内置订阅直读 manifest，远程订阅走缓存。"""
