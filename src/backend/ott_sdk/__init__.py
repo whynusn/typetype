@@ -81,5 +81,8 @@ priority）；失败计数累积 / 清零、网络请求与缓存读写仍在
 及 ott_sdk.snapshot_store（Phase 3b-part24：快照存储写路径纯
 核心——authority 目录名/快照文件名、保留条数钳制、写盘
 payload 组装与 last_checked_at 解析、prune 删除集与
-interval 到期判定；磁盘遍历、原子写与目录清理仍在调用方）。
+interval 到期判定；磁盘遍历、原子写与目录清理仍在调用方）
+及 ott_sdk.snapshot_materialize（Phase 3b-part25：快照物化判定
+纯核心——内容指纹、内容未变判定与 captured_at 推进；联邦物化、
+快照读写、prune、源状态记录与调度到期判定仍在调用方）。
 """

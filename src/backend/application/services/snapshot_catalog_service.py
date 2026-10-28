@@ -16,8 +16,6 @@
 
 from __future__ import annotations
 
-import hashlib
-import json
 import time
 from typing import TYPE_CHECKING
 
@@ -37,6 +35,11 @@ from ...ott_sdk.snapshot import (
     relative_time,
     unsubscribed_authorities,
 )
+from ...ott_sdk.snapshot_materialize import (
+    content_fingerprint,
+    next_captured_at,
+    snapshot_unchanged,
+)
 
 if TYPE_CHECKING:
     from ...config.runtime_config import RuntimeConfig
@@ -44,28 +47,9 @@ if TYPE_CHECKING:
     from ...ports.async_executor import AsyncExecutor
 
 
-def _content_fingerprint(entry: dict) -> str:
-    """物化条目的内容指纹（展示相关内容字段的规范化哈希）。
-
-    instance 摘要（normalize_summary）与 rule/script/bridge 条目没有统一
-    content_hash 字段，故按列表展示/载入相关的字段自算；与 captured_at、
-    freshness 等装饰/元数据字段无关（那些不进指纹）。
-    """
-    parts = {
-        "title": entry.get("title", ""),
-        "preview": entry.get("preview", ""),
-        "content": entry.get("content", ""),
-        "char_count": entry.get("char_count", entry.get("charCount", "")),
-        "content_mode": entry.get("content_mode", ""),
-        "current_revision_id": entry.get("current_revision_id", ""),
-        "segment_count": entry.get("segment_count", ""),
-        "segment_size_hint": entry.get("segment_size_hint", ""),
-        "source_label": entry.get("source_label", ""),
-        "category": entry.get("category", ""),
-        "tags": sorted(entry.get("tags", []) or [], key=str),
-    }
-    canonical = json.dumps(parts, ensure_ascii=False, sort_keys=True, default=str)
-    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+# 兼容别名：物化指纹实现已抽至 ott_sdk.snapshot_materialize
+# （Phase 3b-part25）；本模块只剩联邦物化与快照读写编排。
+_content_fingerprint = content_fingerprint
 
 
 class SnapshotCatalogService:
@@ -351,14 +335,9 @@ class SnapshotCatalogService:
         （旧快照补 _repo_*/_source_* 字段）→ 同样保留；内容指纹变化或
         全新条目 → now。
         """
-        if existing is None:
-            return now
-        if self._snapshot_unchanged(entry, authority, existing):
-            return float(existing.get("captured_at", now))
-        if existing.get("snap_fingerprint") == fingerprint:
-            # 内容未变、仅归属元数据缺失/变化：本次只是补写字段
-            return float(existing.get("captured_at", now))
-        return now
+        # 薄壳：captured_at 推进判定见
+        # ott_sdk.snapshot_materialize.next_captured_at（Phase 3b-part25）。
+        return next_captured_at(entry, existing, fingerprint, now)
 
     def _snapshot_unchanged(
         self, entry: dict, authority: str, existing: dict | None = None
@@ -373,25 +352,11 @@ class SnapshotCatalogService:
         manifest 调整 max_entries 后同样需要补写，否则卡片上限展示不更新）。
         """
         if existing is None:
+            # 调用方补读分支保留：existing 未传入时从存储取旧快照。
             existing = self._store.get(authority, str(entry.get("entry_id", "")))
-        if existing is None:
-            return False
-        old = existing.get("snap_fingerprint")
-        if not old or old != _content_fingerprint(entry):
-            return False
-        for field in (
-            "_repo_id",
-            "_repo_name",
-            "_repo_url",
-            "_repo_max_entries",
-            "_repo_trust_state",
-            "_source_label",
-            "_source_type",
-            "_refresh_policy",
-        ):
-            if (existing.get(field) or "") != (entry.get(field) or ""):
-                return False
-        return True
+        # 薄壳：纯判定见 ott_sdk.snapshot_materialize.snapshot_unchanged
+        # （Phase 3b-part25）。
+        return snapshot_unchanged(entry, existing)
 
     def load_entry(self, authority: str, entry_id: str) -> dict | None:
         """快照命中且含正文直接返回（不重抽）；否则 federation.get_entry 兜底。
