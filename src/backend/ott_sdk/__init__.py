@@ -68,5 +68,9 @@ not_list）；子进程启动、凭据注入与日志口径仍在调用方）
 及 ott_sdk.script_download 的 part21（Phase 3b-part21：ott-script
 下载流式字节累计纯核心——按 UTF-8 字节数累计、超限即抛
 ScriptTooLargeError 拒绝整次下载，与 part14 的静默截断语义
-相反；httpx 流式请求本身、缓存读写与日志口径仍在调用方）。
+相反；httpx 流式请求本身、缓存读写与日志口径仍在调用方）
+及 ott_sdk.federation 的 part22（Phase 3b-part22：桥接 generic-http
+响应归一化纯核心——单条 / entries 列表契约、空内容丢弃、
+UTF-8 字节截断、entry_id 缺省时 content hash 派生与字段缺省值；
+网络请求与 authority 注入仍在调用方）。
 """

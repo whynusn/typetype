@@ -7,7 +7,11 @@
   与 repo ``requires`` 不兼容原因（``repo_incompatibility``）；
 - manifest 脚本源声明提取：``permissions.secrets`` / ``permissions.network`` /
   ``rights.min_api_level``（容错，缺省为空 / None）；
-- 源刷新策略映射：source 公共 ``refresh`` 优先，``rule.schedule`` 兼容。
+- 源刷新策略映射：source 公共 ``refresh`` 优先，``rule.schedule`` 兼容；
+- 桥接源响应归一化（Phase 3b-part22）：
+  ``normalize_bridge_response``（generic-http 单条 / ``entries`` 列表
+  契约、空内容丢弃、UTF-8 字节截断、entry_id 缺省时 content hash
+  派生、字段缺省值与固定形状）。
 
 不含网络、缓存读写、客户端构造与健康度 failover：联邦客户端的
 endpoint priority 排序与失败指数退避仍在调用方（状态ful，非纯函数）。
@@ -15,6 +19,7 @@ endpoint priority 排序与失败指数退避仍在调用方（状态ful，非�
 
 from __future__ import annotations
 
+import hashlib
 import re
 from collections.abc import Callable
 
@@ -154,6 +159,60 @@ def declared_refresh_policy(source: dict) -> dict | None:
     return {"mode": policy_mode, "interval_seconds": interval_seconds}
 
 
+def normalize_bridge_response(data: dict, max_content_bytes: int = 0) -> list[dict]:
+    """按 generic-http 契约把桥接响应归一化为 entry 列表。
+
+    单条：``{title, content, ...}``；列表：``{"entries": [{...}, ...]}``。
+    entry_id 缺省时从 content hash 派生稳定 id（重复内容去重）。
+    只做 dict/字符串/字节运算，不碰网络与日志；authority 注入仍在
+    调用方（``_BridgeClient.list_entries``）。
+
+    有意保留的边界口径（仅边缘输入，勿“修正”）：
+    - 非 dict 条目与空/空白 content 条目直接丢弃，不产出占位 entry；
+    - content 先 strip 再截断；``max_content_bytes`` 为 0 表示不限；
+    - 超限截断按 UTF-8 字节切、``errors="ignore"`` 解码，避免切片
+      落在多字节字符中间；entry_id hash 与 char_count 均按截断后
+      的 content 算，preview 回退取截断后 content 的前 80 字符；
+    - title / source_key 缺省文案分别为“桥接文本”/“bridge”；
+      preview 缺省为 content 前 80 字符；tags 非 list 时为空 list。
+    """
+    if isinstance(data.get("entries"), list):
+        raw_items = data["entries"]
+    else:
+        raw_items = [data]
+    entries: list[dict] = []
+    for item in raw_items:
+        if not isinstance(item, dict):
+            continue
+        content = item.get("content")
+        if not isinstance(content, str) or not content.strip():
+            continue
+        content = content.strip()
+        if max_content_bytes:
+            # 按 UTF-8 字节数安全截断（避免切片落在多字节字符中间）
+            encoded = content.encode("utf-8")
+            if len(encoded) > max_content_bytes:
+                content = encoded[:max_content_bytes].decode("utf-8", errors="ignore")
+        entry_id = str(item.get("entry_id") or "") or (
+            "bridge:" + hashlib.sha256(content.encode("utf-8")).hexdigest()[:16]
+        )
+        entries.append(
+            {
+                "entry_id": entry_id,
+                "title": str(item.get("title") or "") or "桥接文本",
+                "content": content,
+                "preview": str(item.get("preview") or "") or content[:80],
+                "source_key": str(item.get("source_key") or "") or "bridge",
+                "char_count": len(content),
+                "content_mode": "inline",
+                "current_revision_id": "v1",
+                "tags": item.get("tags") if isinstance(item.get("tags"), list) else [],
+                "category": str(item.get("category") or "") or "",
+            }
+        )
+    return entries
+
+
 __all__ = [
     "CLIENT_FEATURES",
     "CLIENT_OTT_CORE_VERSION",
@@ -162,6 +221,7 @@ __all__ = [
     "declared_script_api_level",
     "declared_script_network",
     "declared_script_secrets",
+    "normalize_bridge_response",
     "repo_incompatibility",
     "satisfies_ott_core",
 ]

@@ -43,6 +43,7 @@ from ..ott_sdk.federation import (
     CLIENT_FEATURES,  # noqa: F401 - 从本模块重导出，供旧测试导入
     CLIENT_OTT_CORE_VERSION,  # noqa: F401 - 从本模块重导出，供旧测试导入
     compare_versions,
+    normalize_bridge_response,
     repo_incompatibility,
     satisfies_ott_core,
 )
@@ -437,50 +438,12 @@ class _BridgeClient(_SourceClientBase):
         return data
 
     def _normalize_bridge_response(self, data: dict) -> list[dict]:
-        """按 generic-http 契约把响应归一化为 entry 列表。
+        """按 generic-http 契约把响应归一化为 entry 列表（薄转发）。
 
-        单条：{title, content, ...}；列表：{"entries": [{...}, ...]}。
-        entry_id 缺省时从 content hash 派生稳定 id（重复内容去重）。
+        实现见 ott_sdk.federation.normalize_bridge_response
+        （Phase 3b-part22）；网络与 authority 注入仍在调用方。
         """
-        if isinstance(data.get("entries"), list):
-            raw_items = data["entries"]
-        else:
-            raw_items = [data]
-        entries: list[dict] = []
-        for item in raw_items:
-            if not isinstance(item, dict):
-                continue
-            content = item.get("content")
-            if not isinstance(content, str) or not content.strip():
-                continue
-            content = content.strip()
-            if self._max_content_bytes:
-                # 按 UTF-8 字节数安全截断（避免切片落在多字节字符中间）
-                encoded = content.encode("utf-8")
-                if len(encoded) > self._max_content_bytes:
-                    content = encoded[: self._max_content_bytes].decode(
-                        "utf-8", errors="ignore"
-                    )
-            entry_id = str(item.get("entry_id") or "") or (
-                "bridge:" + hashlib.sha256(content.encode("utf-8")).hexdigest()[:16]
-            )
-            entries.append(
-                {
-                    "entry_id": entry_id,
-                    "title": str(item.get("title") or "") or "桥接文本",
-                    "content": content,
-                    "preview": str(item.get("preview") or "") or content[:80],
-                    "source_key": str(item.get("source_key") or "") or "bridge",
-                    "char_count": len(content),
-                    "content_mode": "inline",
-                    "current_revision_id": "v1",
-                    "tags": item.get("tags")
-                    if isinstance(item.get("tags"), list)
-                    else [],
-                    "category": str(item.get("category") or "") or "",
-                }
-            )
-        return entries
+        return normalize_bridge_response(data, self._max_content_bytes)
 
 
 # 脚本声明提取与刷新策略映射已抽至 ott_sdk.federation
