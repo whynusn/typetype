@@ -43,6 +43,8 @@ from ..ott_sdk.federation import (
     CLIENT_FEATURES,  # noqa: F401 - 从本模块重导出，供旧测试导入
     CLIENT_OTT_CORE_VERSION,  # noqa: F401 - 从本模块重导出，供旧测试导入
     apply_repo_meta,
+    authorities_of_repo as _sdk_authorities_of_repo,
+    authority_repo_urls as _sdk_authority_repo_urls,
     compare_versions,
     decorate_entries,
     endpoint_profiles,
@@ -51,6 +53,7 @@ from ..ott_sdk.federation import (
     normalize_bridge_response,
     normalize_endpoint_profile,
     order_endpoint_urls,
+    repo_id_of_url as _sdk_repo_id_of_url,
     repo_incompatibility,
     rule_authority,
     satisfies_ott_core,
@@ -873,24 +876,31 @@ class OttFederationProvider:
         apply_repo_meta(entries, self._authority_meta.get(authority, {}))
 
     def authorities_of_repo(self, repo_id: str) -> list[str]:
-        """该订阅源（repo_id）下的全部 authority（供 repo 级刷新/清理快照）。"""
+        """该订阅源（repo_id）下的全部 authority（供 repo 级刷新/清理快照）。
+
+        薄壳：过滤纯实现见 ott_sdk.federation.authorities_of_repo
+        （Phase 3b-part30）；本方法只剩客户端构建与快照传入。
+        """
         self._build_clients()
-        return [
-            a for a, m in self._authority_meta.items() if m.get("repo_id") == repo_id
-        ]
+        return _sdk_authorities_of_repo(self._authority_meta, repo_id)
 
     def authority_repo_urls(self) -> dict[str, str]:
-        """authority → 所属订阅 url（只含当前已启用、已成功解析的源）。"""
+        """authority → 所属订阅 url（只含当前已启用、已成功解析的源）。
+
+        薄壳：映射纯实现见 ott_sdk.federation.authority_repo_urls
+        （Phase 3b-part30）；本方法只剩客户端构建与快照传入。
+        """
         self._build_clients()
-        return {a: str(m.get("repo_url", "")) for a, m in self._authority_meta.items()}
+        return _sdk_authority_repo_urls(self._authority_meta)
 
     def repo_id_of_url(self, url: str) -> str:
-        """订阅 url → repo_id（删除订阅时定位其快照归属）。"""
+        """订阅 url → repo_id（删除订阅时定位其快照归属）。
+
+        薄壳：反查纯实现见 ott_sdk.federation.repo_id_of_url
+        （Phase 3b-part30）；本方法只剩客户端构建与快照传入。
+        """
         self._build_clients()
-        for m in self._authority_meta.values():
-            if m.get("repo_url") == url:
-                return m.get("repo_id", "")
-        return ""
+        return _sdk_repo_id_of_url(self._authority_meta, url)
 
     def _finalize(self, entries: list[dict]) -> list[dict]:
         """去重 + 屏蔽 content_hash 过滤（list_all_entries / refresh_source 共用）。

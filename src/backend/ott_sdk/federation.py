@@ -28,6 +28,12 @@
   ``manifest_source_authorities``（ott-instance / ott-rule /
   ott-script / ott-bridge 四类源的 authority 列表，含
   ``rule_authority`` 的 repo 命名空间口径）。
+- authority 元信息查询（Phase 3b-part30）：
+  ``authorities_of_repo``（按 repo_id 过滤 authority，顺序
+  不变）、``authority_repo_urls``（authority → 所属订阅 url，
+  缺省空串）与 ``repo_id_of_url``（订阅 url → 首个匹配的
+  repo_id，无匹配为空串）；三者只读传入的 ``_authority_meta``
+  快照，客户端构建与缓存失效仍在调用方。
 
 不含网络、缓存读写、客户端构造与失败计数状态：失败次数的
 累积 / 清零（``_record_success`` / ``_record_failure``）仍在调用方，
@@ -389,6 +395,40 @@ def manifest_source_authorities(manifest: dict | None) -> list[str]:
     return authorities
 
 
+def authorities_of_repo(authority_meta: dict[str, dict], repo_id: str) -> list[str]:
+    """该订阅源（repo_id）下的全部 authority（顺序与 meta 一致）。
+
+    原 ``OttFederationProvider.authorities_of_repo`` 的过滤段原样上移：
+    只比对 meta 的 ``repo_id`` 字段，缺省（无该键）按 ``None`` 计，
+    与传入 repo_id 不等即跳过；客户端构建仍在调用方（调用方须
+    先 ``_build_clients()`` 再传入本快照）。
+    """
+    return [a for a, m in authority_meta.items() if m.get("repo_id") == repo_id]
+
+
+def authority_repo_urls(authority_meta: dict[str, dict]) -> dict[str, str]:
+    """authority → 所属订阅 url（只含传入 meta 中的条目）。
+
+    原 ``OttFederationProvider.authority_repo_urls`` 原样上移：
+    ``repo_url`` 缺省为空串并经 ``str()`` 转换（与原 ``str(m.get(...))``
+    口径一致）；客户端构建仍在调用方。
+    """
+    return {a: str(m.get("repo_url", "")) for a, m in authority_meta.items()}
+
+
+def repo_id_of_url(authority_meta: dict[str, dict], url: str) -> str:
+    """订阅 url → repo_id（首个 ``repo_url`` 相等的 meta 胜出）。
+
+    原 ``OttFederationProvider.repo_id_of_url`` 原样上移：无匹配
+    返回 ``""``；匹配 meta 的 ``repo_id`` 缺省为空串；客户端构建
+    仍在调用方。
+    """
+    for m in authority_meta.values():
+        if m.get("repo_url") == url:
+            return m.get("repo_id", "")
+    return ""
+
+
 def finalize_entries(entries: list[dict], blocked: Container[str]) -> list[dict]:
     """去重 + 屏蔽 content_hash 过滤（list_all_entries / 物化共用）。
 
@@ -411,6 +451,8 @@ __all__ = [
     "CLIENT_FEATURES",
     "CLIENT_OTT_CORE_VERSION",
     "apply_repo_meta",
+    "authorities_of_repo",
+    "authority_repo_urls",
     "compare_versions",
     "declared_refresh_policy",
     "declared_script_api_level",
@@ -423,6 +465,7 @@ __all__ = [
     "normalize_bridge_response",
     "normalize_endpoint_profile",
     "order_endpoint_urls",
+    "repo_id_of_url",
     "repo_incompatibility",
     "rule_authority",
     "satisfies_ott_core",
