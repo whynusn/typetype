@@ -52,6 +52,7 @@ from ..ott_sdk.federation import (
     decorate_source_entries,
     endpoint_profiles,
     finalize_entries,
+    is_blocked_detail,
     merge_instance_endpoints,
     normalize_bridge_response,
     order_endpoint_urls,
@@ -915,7 +916,9 @@ class OttFederationProvider:
         detail = client.get_entry(entry_id)
         if detail is None:
             return None
-        if detail.get("content_hash") in self._blocked_content_hashes():
+        # 屏蔽判定纯实现见 ott_sdk.federation.is_blocked_detail
+        # （Phase 3b-part39）；屏蔽集读取仍在本方法。
+        if is_blocked_detail(detail, self._blocked_content_hashes()):
             return None
         return detail
 
@@ -934,8 +937,10 @@ class OttFederationProvider:
         seg = client.get_segment(entry_id, revision_id, segment_index, segment_size)
         if seg is None:
             return None
-        # 对齐 get_entry：content_hash 在屏蔽清单 → 视为不存在
-        if seg.get("content_hash") in self._blocked_content_hashes():
+        # 对齐 get_entry：content_hash 在屏蔽清单 → 视为不存在；
+        # 屏蔽判定纯实现见 ott_sdk.federation.is_blocked_detail
+        # （Phase 3b-part39），屏蔽集读取仍在本方法。
+        if is_blocked_detail(seg, self._blocked_content_hashes()):
             return None
         return seg
 

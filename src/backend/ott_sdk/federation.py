@@ -64,6 +64,10 @@
   ``aggregate_materialized``（``list_all_entries`` 循环与
   ``refresh_source`` 单源分支原样上移：None 计失败、空列表
   计成功、条目按结果顺序拼接）。
+- 详情屏蔽判定（Phase 3b-part39）：
+  ``is_blocked_detail``（``get_entry`` / ``get_segment`` 的
+  屏蔽分支原样上移：详情非空且其 ``content_hash`` 在屏蔽
+  集中 → 视为不存在）。
 
 不含网络、缓存读写、客户端构造与失败计数状态：失败次数的
 累积 / 清零（``_record_success`` / ``_record_failure``）仍在调用方，
@@ -748,6 +752,24 @@ def aggregate_materialized(
     return ok_authorities, failed_authorities, all_entries
 
 
+def is_blocked_detail(detail: dict | None, blocked: Container[str]) -> bool:
+    """详情是否被屏蔽：非空详情且其 content_hash 在屏蔽集中。
+
+    原 ``OttFederationProvider.get_entry`` 与 ``get_segment`` 的
+    屏蔽分支原样上移（两处此前逐字重复）：None 详情不计屏蔽
+    （调用方先按“无此条目 / 无此分段”返回 None，本函数只答
+    “命中屏蔽清单否”）；缺失 content_hash 时取 None，不命中
+    字符串屏蔽集；屏蔽集读取仍在调用方。
+
+    有意保留的边界口径（仅边缘输入，勿“修正”）：
+    - 本函数不做 None 详情的“视为不存在”合并：调用方仍先
+      判 None 再判屏蔽，与原两分支顺序一致；
+    - detail 非 dict 时沿用原 ``.get`` 口径（调用方传入的
+      详情恒为 dict，此处不另加容错分支）。
+    """
+    return detail is not None and detail.get("content_hash") in blocked
+
+
 def finalize_entries(entries: list[dict], blocked: Container[str]) -> list[dict]:
     """去重 + 屏蔽 content_hash 过滤（list_all_entries / 物化共用）。
 
@@ -783,6 +805,7 @@ __all__ = [
     "decorate_source_entries",
     "endpoint_profiles",
     "finalize_entries",
+    "is_blocked_detail",
     "manifest_source_authorities",
     "merge_instance_endpoints",
     "normalize_bridge_response",
