@@ -28,6 +28,23 @@ from urllib.parse import parse_qs, quote, unquote, urljoin, urlparse
 
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
+from ..ott_sdk.dsl_value import (
+    bit_shift,
+    coerce_bool,
+    coerce_int,
+    coerce_str,
+    div_int,
+    eq_values,
+    if_value,
+    int_binop,
+    mod_int,
+    not_value,
+    require_bytes,
+    require_int,
+    require_str,
+    value_bytes,
+    value_len,
+)
 from .regex_worker import (
     REGEX_WORKER_MAX_INPUT_CHARS as REGEX_MAX_INPUT_CHARS,
 )
@@ -76,113 +93,27 @@ class DslError(Exception):
     """统一求值错误，不暴露实现细节。"""
 
 
-def _value_bytes(value: Any) -> int:
-    """估算值占用字节数，用于资源上限检查。"""
-    if isinstance(value, str):
-        return len(value.encode("utf-8", "replace"))
-    if isinstance(value, bytes):
-        return len(value)
-    if isinstance(value, int):
-        return max(1, abs(value).bit_length() // 8)
-    if isinstance(value, (list, dict)):
-        try:
-            return len(json.dumps(value).encode("utf-8"))
-        except (TypeError, ValueError):
-            return 0
-    return 0
-
-
-def _t_str(v: Any) -> str:
-    if not isinstance(v, str):
-        raise DslError
-    return v
-
-
-def _t_bytes(v: Any) -> bytes:
-    if not isinstance(v, bytes):
-        raise DslError
-    return v
-
-
-def _t_int(v: Any) -> int:
-    if isinstance(v, bool) or not isinstance(v, int):
-        raise DslError
-    return v
-
-
-def _t_bool(v: Any) -> bool:
-    if not isinstance(v, bool):
-        raise DslError
-    return v
-
-
-def _p_str(v: Any) -> str:
-    if isinstance(v, bytes):
-        return v.decode("utf-8", "replace")
-    return str(v)
-
-
-def _p_int(v: Any) -> int:
-    if isinstance(v, bool):
-        raise DslError
-    if isinstance(v, int):
-        return v
-    if isinstance(v, str):
-        try:
-            return int(v)
-        except ValueError:
-            raise DslError from None
-    raise DslError
-
-
-def _p_bool(v: Any) -> bool:
-    return bool(v)
-
-
-def _p_len(v: Any) -> int:
-    if not isinstance(v, (str, bytes, list, dict)):
-        raise DslError
-    return len(v)
-
-
-def _p_if(cond: Any, a: Any, b: Any) -> Any:
-    return a if _t_bool(cond) else b
-
-
-def _p_eq(a: Any, b: Any) -> bool:
-    return a == b
-
-
-def _p_not(v: Any) -> bool:
-    return not _t_bool(v)
-
-
-def _bin_int(fn: Callable[[int, int], int]) -> Callable[[Any, Any], int]:
-    def op(a: Any, b: Any) -> int:
-        return fn(_t_int(a), _t_int(b))
-
-    return op
-
-
-def _p_div(a: Any, b: Any) -> int:
-    a_i, b_i = _t_int(a), _t_int(b)
-    if b_i == 0:
-        raise DslError
-    return a_i // b_i
-
-
-def _p_mod(a: Any, b: Any) -> int:
-    a_i, b_i = _t_int(a), _t_int(b)
-    if b_i == 0:
-        raise DslError
-    return a_i % b_i
+# 值类型归一化与基础算术纯实现已抽至 ott_sdk.dsl_value
+# （Phase 3b-part42）；本模块只留旧私有名为薄转发别名
+# 与一位移上限薄壳：位移上限取 MAX_VALUE_BYTES * 8，属本模块常量。
+_t_str = require_str
+_t_bytes = require_bytes
+_t_int = require_int
+_p_str = coerce_str
+_p_int = coerce_int
+_p_bool = coerce_bool
+_p_len = value_len
+_p_if = if_value
+_p_eq = eq_values
+_p_not = not_value
+_bin_int = int_binop
+_p_div = div_int
+_p_mod = mod_int
+_value_bytes = value_bytes
 
 
 def _p_bit_shift(v: Any, n: Any) -> int:
-    v_i, n_i = _t_int(v), _t_int(n)
-    if abs(n_i) > MAX_VALUE_BYTES * 8:
-        raise DslError
-    return v_i << n_i if n_i >= 0 else v_i >> (-n_i)
+    return bit_shift(v, n, MAX_VALUE_BYTES * 8)
 
 
 def _p_now_unix() -> int:
