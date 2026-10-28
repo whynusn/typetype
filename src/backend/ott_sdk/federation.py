@@ -38,6 +38,10 @@
   ``blocked_content_hashes``（配置值非 list 时为空集，只收
   非空字符串，重复去重；``_finalize`` / ``get_entry`` /
   ``get_segment`` 的屏蔽口径共用此函数）。
+- 预览 repository-ref 提取（Phase 3b-part32）：
+  ``preview_repository_refs``（directory manifest 的
+  ``repository-ref`` 源摘要列表：url / label 回退 / tags
+  列表；非 dict 源与非 repository-ref 类型跳过）。
 
 不含网络、缓存读写、客户端构造与失败计数状态：失败次数的
 累积 / 清零（``_record_success`` / ``_record_failure``）仍在调用方，
@@ -446,6 +450,34 @@ def blocked_content_hashes(raw: object) -> set[str]:
     return {h for h in raw if isinstance(h, str) and h}
 
 
+def preview_repository_refs(manifest: dict | None) -> list[dict]:
+    """directory manifest 的 repository-ref 源摘要列表（供添加订阅预览）。
+
+    原 ``OttFederationProvider.preview_manifest`` 的 refs 推导原样上移：
+    只收 ``type == "repository-ref"`` 的 dict 源；``url`` 经 ``str()``
+    转换（缺省空串），``label`` 为空时回退 url，``tags`` 非 list
+    时为空 list（原 ``list(s.get("tags", []) or [])`` 口径：None 与
+    空值均为空 list；字符串 tags 按字符展开的原口径保留——调用方
+    传入的 manifest 须为已校验的 dict，与原调用点一致）。manifest
+    为空或 sources 非 list 时返回 []（原调用点 sources 恒为校验后
+    的 list，此分支仅为纯函数容错）。
+    """
+    if not manifest:
+        return []
+    sources = manifest.get("sources", [])
+    if not isinstance(sources, list):
+        return []
+    return [
+        {
+            "url": str(s.get("url", "")),
+            "label": str(s.get("label", "") or s.get("url", "")),
+            "tags": list(s.get("tags", []) or []),
+        }
+        for s in sources
+        if isinstance(s, dict) and s.get("type") == "repository-ref"
+    ]
+
+
 def finalize_entries(entries: list[dict], blocked: Container[str]) -> list[dict]:
     """去重 + 屏蔽 content_hash 过滤（list_all_entries / 物化共用）。
 
@@ -483,6 +515,7 @@ __all__ = [
     "normalize_bridge_response",
     "normalize_endpoint_profile",
     "order_endpoint_urls",
+    "preview_repository_refs",
     "repo_id_of_url",
     "repo_incompatibility",
     "rule_authority",

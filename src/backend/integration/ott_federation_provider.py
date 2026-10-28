@@ -54,6 +54,7 @@ from ..ott_sdk.federation import (
     normalize_bridge_response,
     normalize_endpoint_profile,
     order_endpoint_urls,
+    preview_repository_refs,
     repo_id_of_url as _sdk_repo_id_of_url,
     repo_incompatibility,
     rule_authority,
@@ -964,15 +965,10 @@ class OttFederationProvider:
             manifest = None
         if manifest is None:
             return {"url": url, "error": "加载失败（网络不可达、校验失败或 URL 非法）"}
-        refs = [
-            {
-                "url": str(s.get("url", "")),
-                "label": str(s.get("label", "") or s.get("url", "")),
-                "tags": list(s.get("tags", []) or []),
-            }
-            for s in manifest.get("sources", [])
-            if isinstance(s, dict) and s.get("type") == "repository-ref"
-        ]
+        # repository-ref 摘要提取纯实现见 ott_sdk.federation
+        # .preview_repository_refs（Phase 3b-part32），本方法只剩
+        # manifest 读取与预览摘要组装。
+        refs = preview_repository_refs(manifest)
         sources = [s for s in manifest.get("sources", []) if isinstance(s, dict)]
         return {
             "url": url,
