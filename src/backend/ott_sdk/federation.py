@@ -47,6 +47,10 @@
   返回 dict 原样组装：url / error 空串 / type 缺省
   ``"repository"`` / name / description / license /
   maintainer / repo_id / dict 源计数 / repositories）。
+- 本地分段切片（Phase 3b-part35）：
+  ``slice_local_segment``（``_SourceClientBase.get_segment``
+  的本地切片段原样上移：按字符数切片、空内容 / 空分段
+  返回 None、``total_chars`` 为全文字符数）。
 
 不含网络、缓存读写、客户端构造与失败计数状态：失败次数的
 累积 / 清零（``_record_success`` / ``_record_failure``）仍在调用方，
@@ -602,6 +606,51 @@ def repo_summary(
     }
 
 
+def slice_local_segment(
+    content: str,
+    entry_id: str,
+    revision_id: str,
+    segment_index: int,
+    segment_size: int = 1000,
+) -> dict | None:
+    """对已取到的全文做本地分段切片（rule / script / bridge 源共用）。
+
+    原 ``_SourceClientBase.get_segment`` 的切片段原样上移：
+    ``segment_size`` 小于 1 时按 1 计；``start`` 按
+    ``(segment_index - 1) * segment_size`` 计；``char_count`` /
+    ``start_char`` / ``end_char`` 按 Python 字符数（非字节数）计；
+    内容哈希为分段内容 UTF-8 编码的 sha256，带 ``sha256:`` 前缀；
+    ``total_chars`` 为全文字符数。空内容或切片为空时返回 None
+    （区别于“成功但 0 条”的空列表语义，调用方据此视为无此分段）。
+
+    有意保留的边界口径（仅边缘输入，勿“修正”）：
+    - ``segment_index`` 不做下限校验：小于等于 1 以外的取值按
+      Python 切片原语义走（可能切出空分段并返回 None）；
+    - 入参 ``content`` 非空但非字符串时不做类型归一化，与原
+      调用点（``entry.get("content", "")`` 的返回值）口径一致。
+    """
+    if not content:
+        return None
+    seg_size = max(1, segment_size)
+    start = (segment_index - 1) * seg_size
+    end = start + seg_size
+    segment_content = content[start:end]
+    if not segment_content:
+        return None
+    return {
+        "entry_id": entry_id,
+        "revision_id": revision_id,
+        "index": segment_index,
+        "start_char": start,
+        "end_char": start + len(segment_content),
+        "char_count": len(segment_content),
+        "content_hash": "sha256:"
+        + hashlib.sha256(segment_content.encode("utf-8")).hexdigest(),
+        "content": segment_content,
+        "total_chars": len(content),
+    }
+
+
 def finalize_entries(entries: list[dict], blocked: Container[str]) -> list[dict]:
     """去重 + 屏蔽 content_hash 过滤（list_all_entries / 物化共用）。
 
@@ -646,5 +695,6 @@ __all__ = [
     "repo_summary",
     "rule_authority",
     "satisfies_ott_core",
+    "slice_local_segment",
     "sort_endpoints_by_priority",
 ]

@@ -60,6 +60,7 @@ from ..ott_sdk.federation import (
     repo_summary,
     rule_authority,
     satisfies_ott_core,
+    slice_local_segment,
     sort_endpoints_by_priority,
 )
 
@@ -251,31 +252,22 @@ class _SourceClientBase:
         segment_index: int,
         segment_size: int = DEFAULT_STATIC_SEGMENT_SIZE,
     ) -> dict | None:
-        """获取单条 entry 的内容分段（客户端本地切片）。"""
+        """获取单条 entry 的内容分段（客户端本地切片）。
+
+        薄壳：切片纯实现见 ott_sdk.federation.slice_local_segment
+        （Phase 3b-part35）；本方法只剩按 entry_id 取条目与
+        content 字段读取，空条目 / 空内容 / 空分段均返回 None。
+        """
         entry = self.get_entry(entry_id)
         if entry is None:
             return None
-        content = entry.get("content", "")
-        if not content:
-            return None
-        seg_size = max(1, segment_size)
-        start = (segment_index - 1) * seg_size
-        end = start + seg_size
-        segment_content = content[start:end]
-        if not segment_content:
-            return None
-        return {
-            "entry_id": entry_id,
-            "revision_id": revision_id,
-            "index": segment_index,
-            "start_char": start,
-            "end_char": start + len(segment_content),
-            "char_count": len(segment_content),
-            "content_hash": "sha256:"
-            + hashlib.sha256(segment_content.encode("utf-8")).hexdigest(),
-            "content": segment_content,
-            "total_chars": len(content),
-        }
+        return slice_local_segment(
+            entry.get("content", ""),
+            entry_id,
+            revision_id,
+            segment_index,
+            segment_size,
+        )
 
 
 class _RuleClient(_SourceClientBase):
