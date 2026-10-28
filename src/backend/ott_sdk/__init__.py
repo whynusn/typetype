@@ -77,5 +77,9 @@ UTF-8 字节截断、entry_id 缺省时 content hash 派生与字段缺省值；
 排序与 profile 声明纯核心——priority 升序、profile 首现胜出
 与非法归 None、健康度排序（失败次数优先、同次数按
 priority）；失败计数累积 / 清零、网络请求与缓存读写仍在
-调用方）。
+调用方）
+及 ott_sdk.snapshot_store（Phase 3b-part24：快照存储写路径纯
+核心——authority 目录名/快照文件名、保留条数钳制、写盘
+payload 组装与 last_checked_at 解析、prune 删除集与
+interval 到期判定；磁盘遍历、原子写与目录清理仍在调用方）。
 """
