@@ -68,6 +68,10 @@
   ``is_blocked_detail``（``get_entry`` / ``get_segment`` 的
   屏蔽分支原样上移：详情非空且其 ``content_hash`` 在屏蔽
   集中 → 视为不存在）。
+- 按 entry_id 查找条目（Phase 3b-part40）：
+  ``find_entry_by_id``（``_SourceClientBase.get_entry`` 的
+  查找循环原样上移：None 产出 → None、首个
+  ``entry_id`` 命中胜出、未命中 → None）。
 
 不含网络、缓存读写、客户端构造与失败计数状态：失败次数的
 累积 / 清零（``_record_success`` / ``_record_failure``）仍在调用方，
@@ -788,6 +792,25 @@ def finalize_entries(entries: list[dict], blocked: Container[str]) -> list[dict]
     return list(seen.values())
 
 
+def find_entry_by_id(entries: list[dict] | None, entry_id: str) -> dict | None:
+    """按 entry_id 从客户端产出中查找单条。
+
+    原 ``_SourceClientBase.get_entry`` 查找循环原样上移
+    （rule / script / bridge 三类客户端共用同一基类方法）：
+    产出为 None（源不可用）→ None；按顺序首个
+    ``entry_id`` 相等者胜出；无命中 → None。只读查找，
+    入参条目本身不复制、不改动；条目非 dict 时沿用原
+    ``.get`` 口径（调用方产出的条目恒为 dict，此处不另
+    加容错分支）。
+    """
+    if entries is None:
+        return None
+    for e in entries:
+        if e.get("entry_id") == entry_id:
+            return e
+    return None
+
+
 __all__ = [
     "CLIENT_FEATURES",
     "CLIENT_OTT_CORE_VERSION",
@@ -805,6 +828,7 @@ __all__ = [
     "decorate_source_entries",
     "endpoint_profiles",
     "finalize_entries",
+    "find_entry_by_id",
     "is_blocked_detail",
     "manifest_source_authorities",
     "merge_instance_endpoints",

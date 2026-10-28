@@ -52,6 +52,7 @@ from ..ott_sdk.federation import (
     decorate_source_entries,
     endpoint_profiles,
     finalize_entries,
+    find_entry_by_id,
     is_blocked_detail,
     merge_instance_endpoints,
     normalize_bridge_response,
@@ -239,14 +240,14 @@ class _SourceClientBase:
     """
 
     def get_entry(self, entry_id: str) -> dict | None:
-        """按 entry_id 从客户端产出中查找单条。"""
-        entries = self.list_entries()
-        if entries is None:
-            return None
-        for e in entries:
-            if e.get("entry_id") == entry_id:
-                return e
-        return None
+        """按 entry_id 从客户端产出中查找单条。
+
+        薄壳：查找纯实现见 ott_sdk.federation.find_entry_by_id
+        （Phase 3b-part40）；本方法只剩 list_entries 调用，
+        None 产出（源不可用）与未命中均返回 None 的口径
+        由纯函数承载。
+        """
+        return find_entry_by_id(self.list_entries(), entry_id)
 
     def get_segment(
         self,
