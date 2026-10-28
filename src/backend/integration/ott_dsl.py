@@ -13,7 +13,6 @@ DslError 不暴露细节。全部原语为纯函数、无状态、无 I/O 副作
 
 from __future__ import annotations
 
-import base64
 import hashlib
 import hmac
 import json
@@ -24,10 +23,23 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
-from urllib.parse import parse_qs, quote, unquote, urljoin, urlparse
+from urllib.parse import parse_qs, urljoin, urlparse
 
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
+from ..ott_sdk.dsl_encode import (
+    base64_decode,
+    base64_encode,
+    concat,
+    hex_decode,
+    hex_encode,
+    json_decode,
+    json_encode,
+    url_decode,
+    url_encode,
+    utf8_decode,
+    utf8_encode,
+)
 from ..ott_sdk.dsl_value import (
     bit_shift,
     coerce_bool,
@@ -157,53 +169,18 @@ def _p_regex_replace(text: Any, pattern: Any, repl: Any) -> str:
     return result if result is not None else text_s
 
 
-def _p_base64_encode(v: Any) -> str:
-    return base64.b64encode(_t_bytes(v)).decode("ascii")
-
-
-def _p_base64_decode(v: Any) -> bytes:
-    return base64.b64decode(_t_str(v))
-
-
-def _p_url_encode(v: Any) -> str:
-    return quote(_t_str(v), safe="")
-
-
-def _p_url_decode(v: Any) -> str:
-    return unquote(_t_str(v))
-
-
-def _p_hex_encode(v: Any) -> str:
-    return _t_bytes(v).hex()
-
-
-def _p_hex_decode(v: Any) -> bytes:
-    try:
-        return bytes.fromhex(_t_str(v))
-    except ValueError:
-        raise DslError from None
-
-
-def _p_utf8_encode(v: Any) -> bytes:
-    return _t_str(v).encode("utf-8")
-
-
-def _p_utf8_decode(v: Any) -> str:
-    return _t_bytes(v).decode("utf-8")
-
-
-def _p_json_encode(v: Any) -> str:
-    try:
-        return json.dumps(v, ensure_ascii=False)
-    except (TypeError, ValueError):
-        raise DslError from None
-
-
-def _p_json_decode(v: Any) -> Any:
-    try:
-        return json.loads(_t_str(v))
-    except (json.JSONDecodeError, ValueError):
-        raise DslError from None
+# 编解码原语纯实现已抽至 ott_sdk.dsl_encode
+# （Phase 3b-part43）；本模块只留旧私有名为薄转发别名。
+_p_base64_encode = base64_encode
+_p_base64_decode = base64_decode
+_p_url_encode = url_encode
+_p_url_decode = url_decode
+_p_hex_encode = hex_encode
+_p_hex_decode = hex_decode
+_p_utf8_encode = utf8_encode
+_p_utf8_decode = utf8_decode
+_p_json_encode = json_encode
+_p_json_decode = json_decode
 
 
 def _t_dict(v: Any) -> dict:
@@ -246,8 +223,7 @@ def _p_url_query(url: Any, key: Any) -> str:
     return values[0]
 
 
-def _p_concat(a: Any, b: Any) -> str:
-    return _t_str(a) + _t_str(b)
+_p_concat = concat
 
 
 def _p_md5(v: Any) -> str:

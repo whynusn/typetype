@@ -103,5 +103,9 @@ authority 收集纯核心——manifest_source_authorities 按 sources
 及 ott_sdk.federation 的 part30（Phase 3b-part30：authority 元
 信息查询纯核心——authorities_of_repo 按 repo_id 过滤、
 authority_repo_urls 映射订阅 url、repo_id_of_url 反查首个匹
-配 repo_id；客户端构建与 _authority_meta 缓存失效仍在调用方）。
+配 repo_id；客户端构建与 _authority_meta 缓存失效仍在调用方）
+及 ott_sdk.dsl_encode（Phase 3b-part43：DSL 编解码原语纯核心——
+base64 / URL / hex / UTF-8 / JSON 编解码与字符串拼接，严格守卫，
+错误统一为 DslValueError 由调用方求值器转为 DslError；时间/随机/
+正则子进程/哈希/AES/XOR 原语仍在调用方）。
 """
