@@ -21,12 +21,14 @@
   ``decorate_entries``（原地补 ``_authority`` / ``_source_type`` /
   ``authority``）与 ``finalize_entries``（屏蔽 content_hash 过滤
   + ``authority:entry_id`` 首次胜出去重，顺序不变）。
+- 订阅归属注入（Phase 3b-part28）：
+  ``apply_repo_meta``（原地补 ``_repo_*`` / ``_source_label`` /
+  ``_source_type`` 回退 / ``_refresh_policy`` 条件注入）。
 
 不含网络、缓存读写、客户端构造与失败计数状态：失败次数的
 累积 / 清零（``_record_success`` / ``_record_failure``）仍在调用方，
-本模块只算“给定失败计数下”的排序结果；``_decorate_with_repo_meta``
-的订阅归属字段（``_repo_*`` / ``_source_label``）注入仍在调用方，
-因其读取调用方维护的 ``_authority_meta``。
+本模块只算“给定失败计数下”的排序结果；``_authority_meta``
+的读取仍在调用方，本模块只算“给定 meta 下”的注入结果。
 """
 
 from __future__ import annotations
@@ -305,6 +307,39 @@ def decorate_entries(
                 e["authority"] = authority
 
 
+def apply_repo_meta(entries: list[dict], meta: dict) -> None:
+    """为条目注入所属订阅源 / 源元信息（原地修改）。
+
+    原 ``OttFederationProvider._decorate_with_repo_meta`` 的归属注入段
+    原样上移：meta 为空时不做任何事；非 dict 条目跳过；``_repo_*``
+    恒按 meta 缺省值覆盖（``repo_id`` / ``repo_name`` / ``repo_url`` /
+    ``repo_trust_state`` 缺省 ``""``，``repo_max_entries`` 缺省 ``0``）；
+    ``_source_label`` 按 meta ``source_label`` → 条目 ``source_label`` →
+    条目 ``source_key`` → ``""`` 回退；``_source_type`` 按 meta
+    ``source_type`` → 条目已有 ``_source_type`` → ``""`` 回退；
+    ``_refresh_policy`` 仅当 meta 值为非 None 时写入（None 时保留
+    条目已有值，不清除）。
+    """
+    if not meta:
+        return
+    for e in entries:
+        if isinstance(e, dict):
+            e["_repo_id"] = meta.get("repo_id", "")
+            e["_repo_name"] = meta.get("repo_name", "")
+            e["_repo_url"] = meta.get("repo_url", "")
+            e["_repo_max_entries"] = meta.get("repo_max_entries", 0)
+            e["_repo_trust_state"] = meta.get("repo_trust_state", "")
+            e["_source_label"] = (
+                meta.get("source_label")
+                or e.get("source_label")
+                or e.get("source_key")
+                or ""
+            )
+            e["_source_type"] = meta.get("source_type") or e.get("_source_type", "")
+            if meta.get("refresh_policy") is not None:
+                e["_refresh_policy"] = meta.get("refresh_policy")
+
+
 def finalize_entries(entries: list[dict], blocked: Container[str]) -> list[dict]:
     """去重 + 屏蔽 content_hash 过滤（list_all_entries / 物化共用）。
 
@@ -326,6 +361,7 @@ def finalize_entries(entries: list[dict], blocked: Container[str]) -> list[dict]
 __all__ = [
     "CLIENT_FEATURES",
     "CLIENT_OTT_CORE_VERSION",
+    "apply_repo_meta",
     "compare_versions",
     "declared_refresh_policy",
     "declared_script_api_level",

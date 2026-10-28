@@ -91,5 +91,9 @@ prune、源状态记录、策略解析与静态复查间隔的配置读取仍在
 及 ott_sdk.federation 的 part27（Phase 3b-part27：联邦条目装饰
 与终态过滤纯核心——decorate_entries 原地补 authority /
 _source_type 与 finalize_entries 屏蔽过滤 + 首次胜出去重；
-client 类型查表、屏蔽集读取与 _repo_* 归属注入仍在调用方）。
+client 类型查表、屏蔽集读取与 _repo_* 归属注入仍在调用方）
+及 ott_sdk.federation 的 part28（Phase 3b-part28：联邦订阅归属
+注入纯核心——apply_repo_meta 原地补 _repo_* / _source_label /
+_source_type 回退 / _refresh_policy 条件注入；_authority_meta
+读取仍在调用方）。
 """

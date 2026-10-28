@@ -42,6 +42,7 @@ if TYPE_CHECKING:
 from ..ott_sdk.federation import (
     CLIENT_FEATURES,  # noqa: F401 - 从本模块重导出，供旧测试导入
     CLIENT_OTT_CORE_VERSION,  # noqa: F401 - 从本模块重导出，供旧测试导入
+    apply_repo_meta,
     compare_versions,
     decorate_entries,
     endpoint_profiles,
@@ -858,29 +859,14 @@ class OttFederationProvider:
     ) -> None:
         """_decorate_entries + 注入所属订阅源/源元信息（动态分组键，不硬编码）。
 
-        注入 _repo_*（订阅源级归属：分组标识/管理/上限）与 _source_label
-        （源级显示名，manifest source.label 声明；UI 按 authority 分组展示）。
+        薄壳：归属注入纯实现见 ott_sdk.federation.apply_repo_meta
+        （Phase 3b-part28）；本方法只剩 _decorate_entries 转发与
+        _authority_meta 读取。注入 _repo_*（订阅源级归属：分组标识/
+        管理/上限）与 _source_label（源级显示名，manifest source.label
+        声明；UI 按 authority 分组展示）。
         """
         self._decorate_entries(client, authority, entries)
-        meta = self._authority_meta.get(authority, {})
-        if not meta:
-            return
-        for e in entries:
-            if isinstance(e, dict):
-                e["_repo_id"] = meta.get("repo_id", "")
-                e["_repo_name"] = meta.get("repo_name", "")
-                e["_repo_url"] = meta.get("repo_url", "")
-                e["_repo_max_entries"] = meta.get("repo_max_entries", 0)
-                e["_repo_trust_state"] = meta.get("repo_trust_state", "")
-                e["_source_label"] = (
-                    meta.get("source_label")
-                    or e.get("source_label")
-                    or e.get("source_key")
-                    or ""
-                )
-                e["_source_type"] = meta.get("source_type") or e.get("_source_type", "")
-                if meta.get("refresh_policy") is not None:
-                    e["_refresh_policy"] = meta.get("refresh_policy")
+        apply_repo_meta(entries, self._authority_meta.get(authority, {}))
 
     def authorities_of_repo(self, repo_id: str) -> list[str]:
         """该订阅源（repo_id）下的全部 authority（供 repo 级刷新/清理快照）。"""
