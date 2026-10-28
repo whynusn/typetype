@@ -51,6 +51,11 @@
   ``slice_local_segment``（``_SourceClientBase.get_segment``
   的本地切片段原样上移：按字符数切片、空内容 / 空分段
   返回 None、``total_chars`` 为全文字符数）。
+- 动态源条目装饰（Phase 3b-part36）：
+  ``decorate_source_entries``（``_ScriptClient`` /
+  ``_BridgeClient`` 的 ``list_entries`` 装饰循环原样上移：
+  ``authority`` / ``_authority`` 恒覆盖、``source_label``
+  按 label → 条目已有值 → 缺省回退）。
 
 不含网络、缓存读写、客户端构造与失败计数状态：失败次数的
 累积 / 清零（``_record_success`` / ``_record_failure``）仍在调用方，
@@ -369,6 +374,31 @@ def apply_repo_meta(entries: list[dict], meta: dict) -> None:
                 e["_refresh_policy"] = meta.get("refresh_policy")
 
 
+def decorate_source_entries(
+    entries: list[dict],
+    authority: str,
+    label: str,
+    default_label: str,
+) -> None:
+    """为动态源客户端产出的条目补 authority 与 source_label（原地修改）。
+
+    原 ``_ScriptClient.list_entries`` 与 ``_BridgeClient.list_entries``
+    的装饰循环原样上移（两处此前逐字重复）：``authority`` 与
+    ``_authority`` 恒覆盖；``source_label`` 按
+    ``label or e.get("source_label", default_label)`` 口径——label
+    非空时覆盖条目已有值，label 为空时保留条目已有值、缺失时
+    回退 ``default_label``（脚本源为 ``"脚本源"``、桥接源为
+    ``"桥接源"``）。与 ``decorate_entries`` 不同：后者仅在条目
+    未声明时补写 ``authority``，且不写 ``source_label``，两者
+    不得互相替代；下载 / 执行 / 网络与 ``_repo_*`` 归属注入
+    仍在调用方。
+    """
+    for e in entries:
+        e["authority"] = authority
+        e["_authority"] = authority
+        e["source_label"] = label or e.get("source_label", default_label)
+
+
 def rule_authority(repo_id: str, rule_id: str) -> str:
     """rule 源 authority：``rule:{repo_id}:{rule_id}``。
 
@@ -682,6 +712,7 @@ __all__ = [
     "declared_script_network",
     "declared_script_secrets",
     "decorate_entries",
+    "decorate_source_entries",
     "endpoint_profiles",
     "finalize_entries",
     "manifest_source_authorities",

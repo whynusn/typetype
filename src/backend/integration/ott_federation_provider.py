@@ -48,6 +48,7 @@ from ..ott_sdk.federation import (
     authority_repo_urls as _sdk_authority_repo_urls,
     compare_versions,
     decorate_entries,
+    decorate_source_entries,
     endpoint_profiles,
     finalize_entries,
     normalize_bridge_response,
@@ -370,10 +371,9 @@ class _ScriptClient(_SourceClientBase):
             return None
         if not entries:
             return []
-        for e in entries:
-            e["authority"] = self.authority
-            e["_authority"] = self.authority
-            e["source_label"] = self.label or e.get("source_label", "脚本源")
+        # 装饰纯实现见 ott_sdk.federation.decorate_source_entries
+        # （Phase 3b-part36）；下载 / 沙箱执行仍在调用方。
+        decorate_source_entries(entries, self.authority, self.label, "脚本源")
         return entries
 
 
@@ -416,10 +416,10 @@ class _BridgeClient(_SourceClientBase):
         entries = self._normalize_bridge_response(data)
         if not entries:
             return []
-        for e in entries:
-            e["authority"] = self.authority
-            e["_authority"] = self.authority
-            e["source_label"] = self.label or e.get("source_label", "桥接源")
+        # 装饰纯实现见 ott_sdk.federation.decorate_source_entries
+        # （Phase 3b-part36，与 _ScriptClient 共用同一纯函数）；
+        # 网络请求与响应归一化仍在调用方。
+        decorate_source_entries(entries, self.authority, self.label, "桥接源")
         return entries
 
     def _fetch_generic_http(self) -> Any:
