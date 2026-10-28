@@ -51,8 +51,8 @@ from ..ott_sdk.federation import (
     decorate_source_entries,
     endpoint_profiles,
     finalize_entries,
+    merge_instance_endpoints,
     normalize_bridge_response,
-    normalize_endpoint_profile,
     order_endpoint_urls,
     preview_manifest_summary,
     preview_repository_refs,
@@ -678,15 +678,13 @@ class OttFederationProvider:
         if existing:
             if not isinstance(existing, _InstanceClient):
                 return None  # authority 类型冲突，跳过
-            seen = {e.get("url") for e in existing._endpoints}
-            for ep in endpoints:
-                url = ep.get("url")
-                if url not in seen:
-                    existing._endpoints.append(ep)
-                    existing._profiles[url] = normalize_endpoint_profile(
-                        ep.get("profile")
-                    )
-            existing._endpoints.sort(key=lambda e: e.get("priority", 1))
+            # 合并纯实现见 ott_sdk.federation.merge_instance_endpoints
+            # （Phase 3b-part37）；客户端构造与缓存读写仍在调用方。
+            merged_endpoints, new_profiles = merge_instance_endpoints(
+                existing._endpoints, endpoints
+            )
+            existing._endpoints[:] = merged_endpoints
+            existing._profiles.update(new_profiles)
             return authority
         cache_dir = self._instance_cache_dir(authority)
         cache_dir.mkdir(parents=True, exist_ok=True)

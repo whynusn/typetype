@@ -56,6 +56,10 @@
   ``_BridgeClient`` 的 ``list_entries`` 装饰循环原样上移：
   ``authority`` / ``_authority`` 恒覆盖、``source_label``
   按 label → 条目已有值 → 缺省回退）。
+- 实例端点合并（Phase 3b-part37）：
+  ``merge_instance_endpoints``（``_build_instance_client``
+  的同 authority 合并分支原样上移：已有 url 跳过、新 url
+  追加并补 profile 声明、合并后按 priority 重排）。
 
 不含网络、缓存读写、客户端构造与失败计数状态：失败次数的
 累积 / 清零（``_record_success`` / ``_record_failure``）仍在调用方，
@@ -281,7 +285,8 @@ def sort_endpoints_by_priority(endpoints: list[dict]) -> list[dict]:
 
     原 ``_InstanceClient.__init__`` 与 ``_build_instance_client``
     合并分支的 ``sorted(..., key=priority)`` 原样上移；返回新列表，
-    不改动入参顺序（调用方合并分支仍对自有列表原地排序，见下）。
+    不改动入参顺序（合并分支见 ``merge_instance_endpoints``，
+    调用方以切片赋值把返回列表写回自有列表）。
     """
     return sorted(endpoints, key=lambda e: e.get("priority", 1))
 
@@ -300,6 +305,37 @@ def endpoint_profiles(endpoints: list[dict]) -> dict[str, str | None]:
             continue
         profiles[url] = normalize_endpoint_profile(ep.get("profile"))
     return profiles
+
+
+def merge_instance_endpoints(
+    existing_endpoints: list[dict], incoming_endpoints: list[dict]
+) -> tuple[list[dict], dict[object, str | None]]:
+    """合并同 authority 的实例端点：已有 url 跳过、新 url 追加并重排。
+
+    原 ``OttFederationProvider._build_instance_client`` 的合并分支
+    原样上移：返回（合并后按 priority 升序、缺省 1 的新列表，
+    仅新追加 url 的 ``url → profile`` 声明映射）；入参列表本身
+    不改动（端点 dict 对象共用），调用方以切片赋值写回自有列表
+    并用返回映射更新 ``_profiles``，客户端构造与缓存读写仍在
+    调用方。
+
+    有意保留的边界口径（仅边缘输入，勿“修正”）：
+    - ``seen`` 只按合并前已有的 url 建表，循环内不补：incoming
+      内重复出现的新 url 会两次追加，profile 以后一次为准；
+    - 已有 url 的 incoming 条目整体跳过，其 profile 声明不覆盖
+      已有映射；
+    - url 按 ``ep.get("url")`` 原样取键（缺失时为 None），与原
+      分支一致，不在此处跳过空 url。
+    """
+    merged = list(existing_endpoints)
+    seen = {e.get("url") for e in existing_endpoints}
+    new_profiles: dict[object, str | None] = {}
+    for ep in incoming_endpoints:
+        url = ep.get("url")
+        if url not in seen:
+            merged.append(ep)
+            new_profiles[url] = normalize_endpoint_profile(ep.get("profile"))
+    return sorted(merged, key=lambda e: e.get("priority", 1)), new_profiles
 
 
 def order_endpoint_urls(
@@ -716,6 +752,7 @@ __all__ = [
     "endpoint_profiles",
     "finalize_entries",
     "manifest_source_authorities",
+    "merge_instance_endpoints",
     "normalize_bridge_response",
     "normalize_endpoint_profile",
     "order_endpoint_urls",

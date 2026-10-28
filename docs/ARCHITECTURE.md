@@ -97,7 +97,7 @@ src/backend/
 ├── models/
 │   ├── dto/               # 数据传输对象
 │   └── entity/            # 领域实体
-├── ott_sdk/               # OTT 客户端纯核心（manifest 校验/哈希/验签 + TOFU 信任状态机纯决策 + L1 规则纯核心 + 执行管线纯核心 + 统一执行门控 + 快照目录读取模型 + URL 纯语法校验 + DNS 结果校验与 HTTP pin 纯核心 + extract_spec 分派判定纯核心 + DNS 失败归因纯核心 + 通用归一化/脱敏纯核心 + entry 拼装纯核心 + ott-script AST 安全检查纯核心 + 流式响应截断纯核心 + 联邦层纯决策核心 + OTT Core v1 客户端路由纯核心 + ott-script 下载校验纯核心 + ott-script 执行结果整形纯核心 + ott-script 执行前 API level 门控纯核心 + ott-script 子进程输出整形纯核心 + ott-script 下载流式字节累计纯核心 + 桥接响应归一化纯核心 + 联邦 endpoint 排序与 profile 声明纯核心 + 快照存储写路径纯核心 + 快照物化判定纯核心 + 快照调度纯核心 + 联邦条目装饰与终态过滤纯核心 + 联邦订阅归属注入纯核心 + manifest 源 authority 收集纯核心 + authority 元信息查询纯核心 + 屏蔽 content_hash 集纯核心 + 预览 repository-ref 提取纯核心 + 预览摘要组装纯核心 + 订阅摘要组装纯核心 + 本地分段切片纯核心 + 动态源条目装饰纯核心，无 Qt、无网络，可独立引用）
+├── ott_sdk/               # OTT 客户端纯核心（manifest 校验/哈希/验签 + TOFU 信任状态机纯决策 + L1 规则纯核心 + 执行管线纯核心 + 统一执行门控 + 快照目录读取模型 + URL 纯语法校验 + DNS 结果校验与 HTTP pin 纯核心 + extract_spec 分派判定纯核心 + DNS 失败归因纯核心 + 通用归一化/脱敏纯核心 + entry 拼装纯核心 + ott-script AST 安全检查纯核心 + 流式响应截断纯核心 + 联邦层纯决策核心 + OTT Core v1 客户端路由纯核心 + ott-script 下载校验纯核心 + ott-script 执行结果整形纯核心 + ott-script 执行前 API level 门控纯核心 + ott-script 子进程输出整形纯核心 + ott-script 下载流式字节累计纯核心 + 桥接响应归一化纯核心 + 联邦 endpoint 排序与 profile 声明纯核心 + 快照存储写路径纯核心 + 快照物化判定纯核心 + 快照调度纯核心 + 联邦条目装饰与终态过滤纯核心 + 联邦订阅归属注入纯核心 + manifest 源 authority 收集纯核心 + authority 元信息查询纯核心 + 屏蔽 content_hash 集纯核心 + 预览 repository-ref 提取纯核心 + 预览摘要组装纯核心 + 订阅摘要组装纯核心 + 本地分段切片纯核心 + 动态源条目装饰纯核心 + 实例端点合并纯核心，无 Qt、无网络，可独立引用）
 ├── ports/                 # 抽象协议
 ├── presentation/
 │   ├── bridge.py          # QML 门面
@@ -471,6 +471,7 @@ Directory（可选，发现层）                ← 未来 Phase 2+
 | 订阅摘要组装纯核心 | `ott_sdk/federation.py`（`integration/ott_federation_provider.py` 的 `list_repos` 逐订阅组装为薄转发） | 禁用 / 不兼容 / 正常三分支（不兼容分支键集不含 maintainer / license / updated_at / unsupported_sources）、loaded 标志 manifest 是否非空、拉取失败 error 为“加载失败”、unsupported_sources 只收非 generic-http 的 ott-bridge 源；订阅遍历、空 url 跳过与 manifest 拉取仍在调用方（ADR-055） |
 | 本地分段切片纯核心 | `ott_sdk/federation.py`（`integration/ott_federation_provider.py` 的 `_SourceClientBase.get_segment` 切片段为薄转发） | 按字符数切片（segment_size 小于 1 按 1 计）、空内容 / 空分段返回 None、分段哈希为分段内容 sha256、total_chars 为全文字符数；按 entry_id 取条目仍在调用方（ADR-056） |
 | 动态源条目装饰纯核心 | `ott_sdk/federation.py`（`integration/ott_federation_provider.py` 的 `_ScriptClient.list_entries` 与 `_BridgeClient.list_entries` 装饰循环为薄转发） | `authority` / `_authority` 恒覆盖、`source_label` 按 label → 条目已有值 → 缺省回退（脚本源“脚本源”/ 桥接源“桥接源”）；与仅未声明时补写的 `decorate_entries` 不得互替；下载 / 执行 / 网络仍在调用方（ADR-057） |
+| 实例端点合并纯核心 | `ott_sdk/federation.py`（`integration/ott_federation_provider.py` 的 `_build_instance_client` 同 authority 合并分支为薄转发） | 已有 url 跳过（其 priority 与 profile 声明不被覆盖）、新 url 追加并补 profile 声明（非法归 None）、合并后按 priority 升序（缺省 1）重排；incoming 内重复的新 url 两次追加、profile 以后一次为准；客户端构造与缓存读写仍在调用方（ADR-058） |
 | `OttFederationProvider` | `integration/ott_federation_provider.py` | 多 repo 联邦聚合（ott-instance + ott-rule）、authority 命名空间隔离、priority + 健康度 failover |
 | `_RuleClient` | `integration/ott_federation_provider.py` | ott-rule 客户端封装，调用 L1 解释器执行声明式规则 |
 | `OttRuleInterpreter` | `integration/ott_rule_interpreter.py`（纯核心见 `ott_sdk/rule.py`、`ott_sdk/pipeline.py`、`ott_sdk/execution.py`、`ott_sdk/url.py`、`ott_sdk/extract.py` 与 `ott_sdk/normalize.py`） | L1 声明式规则解释器（JSON path / 正则 / CSS 选择器 + transform 管道） |
