@@ -512,6 +512,96 @@ def preview_manifest_summary(
     }
 
 
+def repo_summary(
+    url: str,
+    enabled: bool,
+    trust_state: str,
+    added_at: str,
+    manifest: dict | None,
+) -> dict:
+    """单个订阅源的 list_repos 摘要 dict（供 UI 订阅管理使用）。
+
+    原 ``OttFederationProvider.list_repos`` 的逐订阅组装原样上移：
+    disabled 订阅不拉取 manifest（调用方须在 enabled 为 False 时
+    传 manifest=None，本函数直接按禁用分支组装，不读 manifest）；
+    启用订阅先算不兼容原因（manifest 为空时原因恒为 None）：
+    manifest 非空且不兼容 → 不兼容分支（loaded True、authorities
+    与 instance_count 恒空/零，且不含 maintainer / license /
+    updated_at / unsupported_sources 键，与原分支键集一致）；
+    其余走正常分支（loaded 标志 manifest 是否非空、拉取失败时
+    error 为“加载失败”、unsupported_sources 只收非 generic-http
+    的 ott-bridge 源的 label / bridge_kind 回退、instance_count
+    只计 ott-instance 源）。本函数不改动入参 manifest。
+    """
+    if not enabled:
+        return {
+            "url": url,
+            "enabled": False,
+            "trust_state": trust_state,
+            "added_at": added_at,
+            "loaded": False,
+            "name": "",
+            "description": "",
+            "maintainer": {},
+            "license": "",
+            "updated_at": "",
+            "repo_id": "",
+            "authorities": [],
+            "instance_count": 0,
+            "error": None,
+            "incompatible_reason": None,
+            "unsupported_sources": [],
+        }
+    reason = repo_incompatibility(manifest) if manifest else None
+    if manifest is not None and reason is not None:
+        return {
+            "url": url,
+            "enabled": enabled,
+            "trust_state": trust_state,
+            "added_at": added_at,
+            "loaded": True,
+            "name": manifest.get("name", ""),
+            "description": manifest.get("description", ""),
+            "repo_id": manifest.get("repo_id", ""),
+            "authorities": [],
+            "instance_count": 0,
+            "error": None,
+            "incompatible_reason": reason,
+        }
+    unsupported_sources = [
+        str(source.get("label") or source.get("bridge_kind") or "")
+        for source in (manifest or {}).get("sources", [])
+        if source.get("type") == "ott-bridge"
+        and source.get("bridge_kind") != "generic-http"
+    ]
+    return {
+        "url": url,
+        "enabled": enabled,
+        "trust_state": trust_state,
+        "added_at": added_at,
+        "loaded": manifest is not None,
+        "name": manifest.get("name", "") if manifest else "",
+        "description": manifest.get("description", "") if manifest else "",
+        "maintainer": manifest.get("maintainer", {}) if manifest else {},
+        "license": manifest.get("license", "") if manifest else "",
+        "updated_at": manifest.get("updated_at", "") if manifest else "",
+        "repo_id": manifest.get("repo_id", "") if manifest else "",
+        "authorities": manifest_source_authorities(manifest),
+        "instance_count": (
+            sum(
+                1
+                for s in manifest.get("sources", [])
+                if s.get("type") == "ott-instance"
+            )
+            if manifest
+            else 0
+        ),
+        "error": None if manifest else "加载失败",
+        "incompatible_reason": reason,
+        "unsupported_sources": unsupported_sources,
+    }
+
+
 def finalize_entries(entries: list[dict], blocked: Container[str]) -> list[dict]:
     """去重 + 屏蔽 content_hash 过滤（list_all_entries / 物化共用）。
 
@@ -553,6 +643,7 @@ __all__ = [
     "preview_repository_refs",
     "repo_id_of_url",
     "repo_incompatibility",
+    "repo_summary",
     "rule_authority",
     "satisfies_ott_core",
     "sort_endpoints_by_priority",

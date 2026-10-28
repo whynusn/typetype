@@ -50,7 +50,6 @@ from ..ott_sdk.federation import (
     decorate_entries,
     endpoint_profiles,
     finalize_entries,
-    manifest_source_authorities,
     normalize_bridge_response,
     normalize_endpoint_profile,
     order_endpoint_urls,
@@ -58,6 +57,7 @@ from ..ott_sdk.federation import (
     preview_repository_refs,
     repo_id_of_url as _sdk_repo_id_of_url,
     repo_incompatibility,
+    repo_summary,
     rule_authority,
     satisfies_ott_core,
     sort_endpoints_by_priority,
@@ -983,83 +983,17 @@ class OttFederationProvider:
         for repo in self._runtime_config.source_repos.repos:
             if not repo.url:
                 continue
-            if not repo.enabled:
-                result.append(
-                    {
-                        "url": repo.url,
-                        "enabled": False,
-                        "trust_state": repo.trust_state,
-                        "added_at": repo.added_at,
-                        "loaded": False,
-                        "name": "",
-                        "description": "",
-                        "maintainer": {},
-                        "license": "",
-                        "updated_at": "",
-                        "repo_id": "",
-                        "authorities": [],
-                        "instance_count": 0,
-                        "error": None,
-                        "incompatible_reason": None,
-                        "unsupported_sources": [],
-                    }
+            # 摘要组装纯实现见 ott_sdk.federation.repo_summary
+            # （Phase 3b-part34），本方法只剩订阅遍历、空 url 跳过与
+            # manifest 拉取（disabled 订阅零网络，不拉取 manifest）。
+            manifest = self._manifest_for(repo) if repo.enabled else None
+            result.append(
+                repo_summary(
+                    repo.url,
+                    repo.enabled,
+                    repo.trust_state,
+                    repo.added_at,
+                    manifest,
                 )
-                continue
-            manifest = self._manifest_for(repo)
-            reason = _repo_incompatibility(manifest) if manifest else None
-            if manifest is not None and reason is not None:
-                result.append(
-                    {
-                        "url": repo.url,
-                        "enabled": repo.enabled,
-                        "trust_state": repo.trust_state,
-                        "added_at": repo.added_at,
-                        "loaded": True,
-                        "name": manifest.get("name", ""),
-                        "description": manifest.get("description", ""),
-                        "repo_id": manifest.get("repo_id", ""),
-                        "authorities": [],
-                        "instance_count": 0,
-                        "error": None,
-                        "incompatible_reason": reason,
-                    }
-                )
-                continue
-            unsupported_sources = [
-                str(source.get("label") or source.get("bridge_kind") or "")
-                for source in (manifest or {}).get("sources", [])
-                if source.get("type") == "ott-bridge"
-                and source.get("bridge_kind") != "generic-http"
-            ]
-            # 收集 manifest 中所有源的 authority：
-            # 纯实现见 ott_sdk.federation.manifest_source_authorities
-            # （Phase 3b-part29），本方法只剩 manifest 读取。
-            authorities = manifest_source_authorities(manifest)
-            summary = {
-                "url": repo.url,
-                "enabled": repo.enabled,
-                "trust_state": repo.trust_state,
-                "added_at": repo.added_at,
-                "loaded": manifest is not None,
-                "name": manifest.get("name", "") if manifest else "",
-                "description": manifest.get("description", "") if manifest else "",
-                "maintainer": manifest.get("maintainer", {}) if manifest else {},
-                "license": manifest.get("license", "") if manifest else "",
-                "updated_at": manifest.get("updated_at", "") if manifest else "",
-                "repo_id": manifest.get("repo_id", "") if manifest else "",
-                "authorities": authorities,
-                "instance_count": (
-                    sum(
-                        1
-                        for s in manifest.get("sources", [])
-                        if s.get("type") == "ott-instance"
-                    )
-                    if manifest
-                    else 0
-                ),
-                "error": None if manifest else "加载失败",
-                "incompatible_reason": reason,
-                "unsupported_sources": unsupported_sources,
-            }
-            result.append(summary)
+            )
         return result
