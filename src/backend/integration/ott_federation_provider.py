@@ -54,6 +54,7 @@ from ..ott_sdk.federation import (
     normalize_bridge_response,
     normalize_endpoint_profile,
     order_endpoint_urls,
+    preview_manifest_summary,
     preview_repository_refs,
     repo_id_of_url as _sdk_repo_id_of_url,
     repo_incompatibility,
@@ -965,23 +966,12 @@ class OttFederationProvider:
             manifest = None
         if manifest is None:
             return {"url": url, "error": "加载失败（网络不可达、校验失败或 URL 非法）"}
-        # repository-ref 摘要提取纯实现见 ott_sdk.federation
-        # .preview_repository_refs（Phase 3b-part32），本方法只剩
-        # manifest 读取与预览摘要组装。
+        # repository-ref 摘要提取与预览摘要组装纯实现见
+        # ott_sdk.federation.preview_repository_refs（Phase 3b-part32）
+        # 与 .preview_manifest_summary（Phase 3b-part33），本方法
+        # 只剩 URL 清洗与 manifest 拉取。
         refs = preview_repository_refs(manifest)
-        sources = [s for s in manifest.get("sources", []) if isinstance(s, dict)]
-        return {
-            "url": url,
-            "error": "",
-            "type": manifest.get("type", "repository"),
-            "name": manifest.get("name", ""),
-            "description": manifest.get("description", ""),
-            "license": manifest.get("license", ""),
-            "maintainer": manifest.get("maintainer", {}),
-            "repo_id": manifest.get("repo_id", ""),
-            "source_count": len(sources),
-            "repositories": refs,
-        }
+        return preview_manifest_summary(manifest, url, refs)
 
     def list_repos(self) -> list[dict]:
         """返回订阅及其 manifest 摘要（供 UI 订阅管理使用）。

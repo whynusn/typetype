@@ -42,6 +42,11 @@
   ``preview_repository_refs``（directory manifest 的
   ``repository-ref`` 源摘要列表：url / label 回退 / tags
   列表；非 dict 源与非 repository-ref 类型跳过）。
+- 预览摘要组装（Phase 3b-part33）：
+  ``preview_manifest_summary``（``preview_manifest`` 的
+  返回 dict 原样组装：url / error 空串 / type 缺省
+  ``"repository"`` / name / description / license /
+  maintainer / repo_id / dict 源计数 / repositories）。
 
 不含网络、缓存读写、客户端构造与失败计数状态：失败次数的
 累积 / 清零（``_record_success`` / ``_record_failure``）仍在调用方，
@@ -478,6 +483,35 @@ def preview_repository_refs(manifest: dict | None) -> list[dict]:
     ]
 
 
+def preview_manifest_summary(
+    manifest: dict, url: str, repositories: list[dict]
+) -> dict:
+    """预览 manifest 的返回摘要 dict（供添加订阅预览）。
+
+    原 ``OttFederationProvider.preview_manifest`` 的返回组装原样上移：
+    ``error`` 恒为空串（失败路径仍在调用方，调用方须先确认
+    manifest 非空再调本函数）；``type`` 缺省 ``"repository"``；
+    ``source_count`` 只计 dict 源（与原
+    ``[s for s in manifest.get("sources", []) if isinstance(s, dict)]``
+    口径一致，非 dict 源不计）；``repositories`` 按传入原样贴回
+    （通常为 ``preview_repository_refs(manifest)`` 的结果）。
+    本函数不改动入参 manifest 与 repositories。
+    """
+    sources = [s for s in manifest.get("sources", []) if isinstance(s, dict)]
+    return {
+        "url": url,
+        "error": "",
+        "type": manifest.get("type", "repository"),
+        "name": manifest.get("name", ""),
+        "description": manifest.get("description", ""),
+        "license": manifest.get("license", ""),
+        "maintainer": manifest.get("maintainer", {}),
+        "repo_id": manifest.get("repo_id", ""),
+        "source_count": len(sources),
+        "repositories": repositories,
+    }
+
+
 def finalize_entries(entries: list[dict], blocked: Container[str]) -> list[dict]:
     """去重 + 屏蔽 content_hash 过滤（list_all_entries / 物化共用）。
 
@@ -515,6 +549,7 @@ __all__ = [
     "normalize_bridge_response",
     "normalize_endpoint_profile",
     "order_endpoint_urls",
+    "preview_manifest_summary",
     "preview_repository_refs",
     "repo_id_of_url",
     "repo_incompatibility",
