@@ -6,7 +6,11 @@
 
 import hashlib
 
+import pytest
+
 from src.backend.ott_sdk.script_download import (
+    ScriptTooLargeError,
+    accumulate_script_text,
     checksum_matches,
     normalize_expected_checksum,
     script_cache_key,
@@ -79,3 +83,27 @@ def test_checksum_matches_empty_means_allow():
     assert checksum_matches(source, "sha256:" + digest.upper()) is True
     assert checksum_matches(source, "0" * 64) is False
     assert checksum_matches("other", digest) is False
+
+
+def test_accumulate_script_text_under_and_exact_limit():
+    assert accumulate_script_text(["ab", "cd"], 10) == "abcd"
+    assert accumulate_script_text(["ab", "cd"], 4) == "abcd"
+    assert accumulate_script_text([], 4) == ""
+    assert accumulate_script_text(iter(["a", "b"]), 2) == "ab"
+
+
+def test_accumulate_script_text_over_limit_rejects_whole_download():
+    # 超限即拒绝整次下载，不返回已累积的部分块（与 part14 截断语义相反）。
+    with pytest.raises(ScriptTooLargeError, match="响应体超过 4 字节上限"):
+        accumulate_script_text(["ab", "cdef"], 4)
+    assert issubclass(ScriptTooLargeError, ValueError)
+
+
+def test_accumulate_script_text_counts_utf8_bytes_not_chars():
+    # “é”占 2 字节、“中”占 3 字节：按字符数算会绕过上限。
+    assert accumulate_script_text(["aé"], 3) == "aé"
+    with pytest.raises(ScriptTooLargeError):
+        accumulate_script_text(["aé"], 2)
+    assert accumulate_script_text(["中"], 3) == "中"
+    with pytest.raises(ScriptTooLargeError):
+        accumulate_script_text(["中", "文"], 3)

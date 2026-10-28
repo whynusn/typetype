@@ -23,8 +23,9 @@ from typing import TYPE_CHECKING, Any
 
 import httpx
 
+from ..ott_sdk.script_download import ScriptTooLargeError as _ScriptTooLargeError
+from ..ott_sdk.script_download import accumulate_script_text, script_cache_key
 from ..ott_sdk.script_download import checksum_matches as _checksum_matches
-from ..ott_sdk.script_download import script_cache_key
 from ..ott_sdk.script_download import validate_script_url as _validate_script_url
 from ..ott_sdk.script_entries import (
     normalize_script_entries as _normalize_script_entries,
@@ -54,6 +55,9 @@ if TYPE_CHECKING:
 # 已抽至 ott_sdk.script_download（Phase 3b-part17），本模块只薄转发：
 # script_cache_key 与 _validate_script_url / _normalize_expected_checksum /
 # _checksum_matches 均为 ott_sdk 的导入别名，调用点零改动。
+# 流式下载字节累计与超限拒绝亦已抽至同一模块（Phase 3b-part21）：
+# _ScriptTooLargeError 为 ott_sdk 的导入别名，_download_once 的累计
+# 循环改为调用 accumulate_script_text，httpx 流本身仍在本模块。
 
 SCRIPT_MAX_BYTES = 256 * 1024  # 256 KB
 SCRIPT_EXEC_TIMEOUT_S = 30.0
@@ -97,8 +101,8 @@ ALLOWED_MODULES = frozenset(
 # ── 缓存 ────────────────────────────────────────────────────────────────
 
 
-class _ScriptTooLargeError(ValueError):
-    """下载字节超过 SCRIPT_MAX_BYTES。"""
+# _ScriptTooLargeError 见顶部导入别名（ott_sdk.script_download，
+# Phase 3b-part21 上移的流式下载超限异常），此处不再重复定义。
 
 
 class ScriptCache:
@@ -221,18 +225,14 @@ class ScriptCache:
             raise
 
     def _download_once(self, url: str, max_bytes: int) -> str:
-        """单地址流式下载；iter_text() 返回 str，len() 是字符数而非 UTF-8 字节数，
-        非 ASCII 内容可能绕过上限，必须按编码后的字节数累计。"""
-        chunks: list[str] = []
-        total = 0
+        """单地址流式下载；字节累计与超限拒绝已抽至
+        ott_sdk.script_download.accumulate_script_text（Phase 3b-part21），
+        本方法只保留 httpx 流式请求本身（iter_text() 返回 str，len() 是
+        字符数而非 UTF-8 字节数，非 ASCII 内容必须按编码后字节数累计，
+        该口径在纯核心内保留）。"""
         with self._client.stream("GET", url, timeout=10.0) as response:
             response.raise_for_status()
-            for chunk in response.iter_text():
-                total += len(chunk.encode("utf-8"))
-                if total > max_bytes:
-                    raise _ScriptTooLargeError(f"响应体超过 {max_bytes} 字节上限")
-                chunks.append(chunk)
-        return "".join(chunks)
+            return accumulate_script_text(response.iter_text(), max_bytes)
 
     def cache_path(self, cache_key: str) -> Path:
         return self._cache_dir / f"{cache_key}.py"

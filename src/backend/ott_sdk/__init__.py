@@ -64,5 +64,9 @@ int() 抛 TypeError / ValueError 跳过，两种跳过原因以返回
 及 ott_sdk.script_output（Phase 3b-part20：ott-script 子进程
 输出整形纯核心——stderr 最后一行摘要与 400 字符截断、stdout
 UTF-8 字节上限判定、stdout JSON 解析三态（ok / bad_json /
-not_list）；子进程启动、凭据注入与日志口径仍在调用方）。
+not_list）；子进程启动、凭据注入与日志口径仍在调用方）
+及 ott_sdk.script_download 的 part21（Phase 3b-part21：ott-script
+下载流式字节累计纯核心——按 UTF-8 字节数累计、超限即抛
+ScriptTooLargeError 拒绝整次下载，与 part14 的静默截断语义
+相反；httpx 流式请求本身、缓存读写与日志口径仍在调用方）。
 """

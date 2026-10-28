@@ -12,16 +12,21 @@
   也避免测试依赖真实 DNS）；
 - 期望 checksum 归一化与比对：``normalize_expected_checksum``
   （容忍 ``sha256:`` 前缀与大小写，返回小写 hex）、
-  ``checksum_matches``（期望为空视为放行）。
+  ``checksum_matches``（期望为空视为放行）；
+- 流式下载字节累计与超限拒绝（Phase 3b-part21）：
+  ``accumulate_script_text``（按 UTF-8 编码后字节数累计，
+  超过上限即抛 ``ScriptTooLargeError``，与 part14 的静默截断
+  语义不同——脚本下载超限是拒绝整次下载，不是截断后执行）。
 
-不含网络下载、缓存读写、AST 检查与沙箱执行：流式下载、
-TTL/原子写/离线回退与子进程沙箱仍在调用方。
+不含网络下载、缓存读写、AST 检查与沙箱执行：httpx 流式
+请求本身、TTL/原子写/离线回退与子进程沙箱仍在调用方。
 """
 
 from __future__ import annotations
 
 import hashlib
 import ipaddress
+from collections.abc import Iterable
 from urllib.parse import urlparse
 
 # CGNAT 共享地址空间（RFC 6598，100.64.0.0/10），不在 ipaddress.is_private
@@ -93,7 +98,34 @@ def checksum_matches(source: str, expected: str) -> bool:
     return hashlib.sha256(source.encode("utf-8")).hexdigest() == expected
 
 
+class ScriptTooLargeError(ValueError):
+    """流式脚本下载超过字节上限（原 integration 的同名异常上移）。"""
+
+
+def accumulate_script_text(chunks: Iterable[str], max_bytes: int) -> str:
+    """按字节上限累积流式脚本下载文本块，超限即拒绝整次下载。
+
+    原属 ``integration/ott_script_client.py`` 的
+    ``ScriptCache._download_once`` 累计段，原样迁移：每块按
+    UTF-8 编码后字节数累计（text 模式下 ``len()`` 是字符数，
+    非 ASCII 内容按字符数算会绕过上限）；累计超过 ``max_bytes``
+    立即抛 ``ScriptTooLargeError``（不返回已累积的部分块，与
+    part14 流式响应截断的“超限截断保留”语义相反）；恰等于
+    上限放行。只做字符串/字节运算，不碰 httpx 流本身。
+    """
+    accumulated: list[str] = []
+    total = 0
+    for chunk in chunks:
+        total += len(chunk.encode("utf-8"))
+        if total > max_bytes:
+            raise ScriptTooLargeError(f"响应体超过 {max_bytes} 字节上限")
+        accumulated.append(chunk)
+    return "".join(accumulated)
+
+
 __all__ = [
+    "ScriptTooLargeError",
+    "accumulate_script_text",
     "checksum_matches",
     "normalize_expected_checksum",
     "script_cache_key",
