@@ -1,0 +1,365 @@
+// HubLaunchHandler.qml — 载文中心启动编排子系统（Phase 4-part16）
+// 从 TextLoadHubPage.qml 抽出：载文请求组装（buildLaunchRequest）、
+// 分发（startTypingFromRequest）、分片源 / 联邦条目 / 物化文本三路
+// 启动（startSegmentedSource / startFederatedEntry /
+// startMaterializedText）与切片参数组装（setupSliceCriteria 的判定
+// 部分）整体迁入，行为逐字保留。组件不直接碰 appBridge /
+// sliceSettingsPanel / sliceCriteriaPanel / textLoadPanel / Window，
+// 一律发信号，由 TextLoadHubPage 接信号后执行（与 Typing*
+// handler 组件不直引业务对象的惯例一致，见 ADR-072 至 086）。
+//
+// 调用方供给（页面以绑定供给，启动时刻现取，不提前缓存）：
+//   bridge：页面 appBridge，只作空守卫（原 loadSelectedItem /
+//     startTypingFromRequest / setupSliceCriteria 的 !appBridge 守卫）；
+//     桥接方法调用一律在页面信号接线里执行，组件内不调 bridge 方法。
+//   currentSource / selectedItem / itemTitle：请求组装输入；itemTitle
+//     由页面以 root.itemDisplayTitle() 供给（原 buildLaunchRequest
+//     直接调 itemDisplayTitle()，语义不变）。
+//   sliceModeChecked：全文 / 分片开关（原 root.sliceModeChecked）。
+//   customText / customSourceKey / customSourceLabel：自定义来源三件套
+//     （原 buildLaunchRequest 直接读 textLoadPanel，页面绑定时做
+//     || 回退：sourceKey 回退 "custom"，sourceLabel 回退“自定义文本”）。
+//   sliceSize / startSlice / totalSlices：分片设置面板三件套（原
+//     sliceSettingsPanel.sliceSize / startSlice / totalSlices；
+//     totalSlices 由面板按 itemDisplayCharCount 派生，页面只转发）。
+//   conditionChecked / keyStrokeMin / speedMin / accuracyMin /
+//     passCountMin / onFailAction / autoDecreaseEnabled /
+//     keyStrokeDecrease / speedDecrease / accuracyDecrease /
+//     advanceMode / fullShuffleChecked：切片达标面板与分片设置面板
+//     的达标参数（原 sliceCriteriaPanel.* 与 sliceSettingsPanel
+//     .fullShuffleChecked，页面只转发）。
+//
+// 信号与原内联实现一一对应（发射顺序即原执行顺序，页面接线同步
+// 执行，Qt.callLater 的载文调用仍在页面接线里延迟，与原时序一致）：
+//   launchError(message)：请求组装失败与不支持的载文方式（原直接写
+//     root.errorMessage）；未知来源的 buildLaunchRequest 回退仍静默
+//     返回 null（原行为：不写 errorMessage，start 直接返回）。
+//   clearPendingRestoreRequested：rp 为空时清待恢复进度（原
+//     startTypingFromRequest 首步 appBridge.clearPendingRestore）。
+//   sliceCriteriaRequested(saveCriteria, setCriteria)：切片参数两路
+//     桥接调用的入参（原 setupSliceCriteria 的 saveSliceMetricsPrefs
+//     与 setSliceCriteria 两路；save 的 onFailAction 不受 criteriaOn
+//     门控，set 的 onFailAction 在 criteriaOn 为假时为 "none"，与原
+//     两路逐字一致；rp 覆盖字段与回退规则见 _criteriaFor）。
+//   navigateRequested：进入跟打页（原 navigateToTyping，页面接线执行）。
+//   federatedLoadingRequested：联邦载文 busy 置位与超时定时器重启
+//     （原 federatedContentLoading = true 与 federatedLoadTimeoutTimer
+//     .restart；分片联邦分支在 navigate 之后、inline 分支在 navigate
+//     之前发射，与原两路顺序一致）。
+//   segmentedLaunchRequested(params)：分片源启动（原 queueTextSession
+//     入参；segmentIndex 已按 totalSlices 钳制，全文时 size = fullSize
+//     且 index = 1）。
+//   federatedSegmentedLaunchRequested(params)：联邦分片启动（原
+//     loadFederatedEntrySegment 入参，segmentIndex 恒为 1，segmentSize
+//     在分片时取 sliceSize、全文时取 totalChars）。
+//   federatedInlineLaunchRequested(params)：联邦 inline 启动（原
+//     loadFederatedInlineEntry 入参；sliceOpts 在分片时含 slice_size /
+//     start_slice / restored_progress，全文时为空对象）。
+//   materializedLaunchRequested(params)：物化文本启动（原 callLater 内
+//     的 loadFullText / setupSliceMode 二选一入参；全文时 sliceSize =
+//     文本长度且 startSlice = 1，达标参数取面板值、onFailAction 在
+//     conditionChecked 为假时为 "none"，restoredJson 为 rp 的 JSON）。
+import QtQuick 2.15
+import "../helpers/TextSourceBehaviors.js" as SrcBehav
+
+Item {
+    id: root
+
+    // 启动守卫：页面以 bridge: appBridge 供给，只判空，不调其方法。
+    property var bridge: null
+
+    // 请求组装输入（页面绑定供给）。
+    property string currentSource: ""
+    property var selectedItem: null
+    property string itemTitle: ""
+    property bool sliceModeChecked: true
+
+    // 自定义来源输入（页面绑定供给，含 || 回退）。
+    property string customText: ""
+    property string customSourceKey: "custom"
+    property string customSourceLabel: ""
+
+    // 分片设置输入（页面从 sliceSettingsPanel 转发）。
+    property int sliceSize: 100
+    property int startSlice: 1
+    property int totalSlices: 1
+
+    // 切片达标输入（页面从 sliceCriteriaPanel / sliceSettingsPanel 转发）。
+    property bool conditionChecked: true
+    property double keyStrokeMin: 6.0
+    property int speedMin: 100
+    property int accuracyMin: 95
+    property int passCountMin: 1
+    property string onFailAction: "retype"
+    property bool autoDecreaseEnabled: false
+    property double keyStrokeDecrease: 0.0
+    property int speedDecrease: 0
+    property int accuracyDecrease: 0
+    property string advanceMode: ""
+    property bool fullShuffleChecked: false
+
+    // 请求组装失败 / 不支持的载文方式（调用方写 errorMessage）。
+    signal launchError(string message)
+
+    // rp 为空时清待恢复进度（调用方调 bridge.clearPendingRestore）。
+    signal clearPendingRestoreRequested
+
+    // 切片参数两路调用入参（调用方调 bridge.saveSliceMetricsPrefs 与
+    // bridge.setSliceCriteria，字段名与原调用入参一一对应）。
+    signal sliceCriteriaRequested(var saveCriteria, var setCriteria)
+
+    // 进入跟打页（调用方调 navigateToTyping）。
+    signal navigateRequested
+
+    // 联邦载文 busy 置位与超时定时器重启（调用方执行）。
+    signal federatedLoadingRequested
+
+    // 三路启动的桥接调用入参（调用方在 Qt.callLater 里执行）。
+    signal segmentedLaunchRequested(var params)
+    signal federatedSegmentedLaunchRequested(var params)
+    signal federatedInlineLaunchRequested(var params)
+    signal materializedLaunchRequested(var params)
+
+    // ---- 请求组装（原 TextLoadHubPage.buildLaunchRequest，逐字搬运）----
+    function buildLaunchRequest() {
+        var capability = SrcBehav.capabilities[root.currentSource]
+        if (!capability) return null
+
+        if (root.currentSource === "custom") {
+            if (!root.customText) {
+                root.launchError(qsTr("请输入文本"))
+                return null
+            }
+            return {
+                source: "custom",
+                launchKind: capability.launchKind,
+                text: root.customText,
+                sourceKey: root.customSourceKey,
+                title: root.customSourceLabel,
+                textId: 0
+            }
+        }
+
+        if (!root.selectedItem) {
+            root.launchError(qsTr("请选择一个项目"))
+            return null
+        }
+
+        if (root.currentSource === "local") {
+            var id = SrcBehav.articleId(root.selectedItem)
+            if (!id) {
+                root.launchError(qsTr("文章缺少 ID"))
+                return null
+            }
+            return {
+                source: "local",
+                launchKind: capability.launchKind,
+                identifier: id,
+                title: root.itemTitle,
+                fullSize: SrcBehav.articleCharCount(root.selectedItem)
+            }
+        }
+
+        if (root.currentSource === "trainer") {
+            var tid = SrcBehav.trainerId(root.selectedItem)
+            if (!tid) {
+                root.launchError(qsTr("词库缺少 ID"))
+                return null
+            }
+            return {
+                source: "trainer",
+                launchKind: capability.launchKind,
+                identifier: tid,
+                title: root.itemTitle,
+                fullSize: SrcBehav.trainerEntryCount(root.selectedItem)
+            }
+        }
+
+        if (root.currentSource === "repos") {
+            var entry = root.selectedItem
+            var authority = entry._authority || entry.authority || ""
+            var entryId = entry.entry_id || ""
+            var revisionId = entry.current_revision_id || entry.revision_id || "v1"
+            var totalChars = entry.char_count || entry.charCount || 0
+            var title = entry.title || entry.source_label || qsTr("联邦文本")
+            // 后端字段为 segment_size_hint（旧 source_segment_size /
+            // segment_size 键从未存在）。
+            var sourceSegmentSize = entry.segment_size_hint || 1000
+            if (!authority || !entryId) {
+                root.launchError(qsTr("条目缺少 authority 或 entry_id"))
+                return null
+            }
+            return {
+                source: "repos",
+                launchKind: capability.launchKind,
+                authority: authority,
+                entryId: entryId,
+                revisionId: revisionId,
+                title: title,
+                totalChars: totalChars,
+                sourceSegmentSize: sourceSegmentSize,
+                contentMode: entry.content_mode || "inline"
+            }
+        }
+
+        return null
+    }
+
+    // ---- 切片参数判定（原 setupSliceCriteria 的判定部分，不调 bridge）----
+    function _criteriaFor(rp) {
+        var s = rp || {}
+        var criteriaOn = s.condition_on !== undefined ? s.condition_on : root.conditionChecked
+        var saveCriteria = {
+            keyStrokeMin: criteriaOn ? (s.key_stroke_min || root.keyStrokeMin) : 0,
+            speedMin: criteriaOn ? (s.speed_min || root.speedMin) : 0,
+            accuracyMin: criteriaOn ? (s.accuracy_min || root.accuracyMin) : 0,
+            passCountMin: criteriaOn ? (s.pass_count_min || root.passCountMin) : 1,
+            onFailAction: s.on_fail_action || root.onFailAction,
+            autoDecreaseEnabled: s.auto_decrease_enabled !== undefined ? s.auto_decrease_enabled : root.autoDecreaseEnabled,
+            keyStrokeDecrease: s.key_stroke_decrease || root.keyStrokeDecrease,
+            speedDecrease: s.speed_decrease || root.speedDecrease,
+            accuracyDecrease: s.accuracy_decrease || root.accuracyDecrease
+        }
+        var setCriteria = {
+            keyStrokeMin: criteriaOn ? (s.key_stroke_min || root.keyStrokeMin) : 0,
+            speedMin: criteriaOn ? (s.speed_min || root.speedMin) : 0,
+            accuracyMin: criteriaOn ? (s.accuracy_min || root.accuracyMin) : 0,
+            passCountMin: criteriaOn ? (s.pass_count_min || root.passCountMin) : 1,
+            onFailAction: criteriaOn ? (s.on_fail_action || root.onFailAction) : "none",
+            advanceMode: s.advance_mode || root.advanceMode,
+            fullShuffle: s.full_shuffle !== undefined ? s.full_shuffle : root.fullShuffleChecked,
+            autoDecreaseEnabled: s.auto_decrease_enabled !== undefined ? s.auto_decrease_enabled : root.autoDecreaseEnabled,
+            keyStrokeDecrease: s.key_stroke_decrease || root.keyStrokeDecrease,
+            speedDecrease: s.speed_decrease || root.speedDecrease,
+            accuracyDecrease: s.accuracy_decrease || root.accuracyDecrease
+        }
+        return { save: saveCriteria, set: setCriteria }
+    }
+
+    function _emitSliceCriteria(rp) {
+        var criteria = _criteriaFor(rp)
+        root.sliceCriteriaRequested(criteria.save, criteria.set)
+    }
+
+    // ---- 分发（原 startTypingFromRequest，逐字搬运）----
+    function startTypingFromRequest(request, rp) {
+        if (!root.bridge || !request) return
+        if (!rp) root.clearPendingRestoreRequested()
+
+        if (request.launchKind === "materialized_text") {
+            startMaterializedText(request, rp)
+        } else if (request.launchKind === "segmented_source") {
+            startSegmentedSource(request, rp)
+        } else if (request.launchKind === "federated_entry") {
+            startFederatedEntry(request, rp)
+        } else {
+            root.launchError(qsTr("不支持的载文方式"))
+        }
+    }
+
+    // ---- 分片源启动（原 startSegmentedSource，逐字搬运）----
+    function startSegmentedSource(request, rp) {
+        var fullText = !root.sliceModeChecked
+        var size = root.sliceSize
+        var index = root.startSlice
+        index = Math.max(1, Math.min(index, root.totalSlices))
+        if (fullText) { size = request.fullSize; index = 1 }
+
+        _emitSliceCriteria(rp)
+        root.navigateRequested()
+        root.segmentedLaunchRequested({
+            source: request.source,
+            identifier: request.identifier,
+            segmentIndex: index,
+            segmentSize: size
+        })
+    }
+
+    // ---- 联邦条目启动（原 startFederatedEntry，逐字搬运）----
+    function startFederatedEntry(request, rp) {
+        if (!root.bridge || !request) return
+        /* segmented：先进入打字页再加载分段（与 startSegmentedSource 一致），
+           后端同步直发 textLoaded 后由 TypingPage applyLoadedText 落地 */
+        if (request.contentMode === "segmented") {
+            _emitSliceCriteria(rp)
+            root.navigateRequested()
+            root.federatedLoadingRequested()
+            root.federatedSegmentedLaunchRequested({
+                authority: request.authority,
+                entryId: request.entryId,
+                revisionId: request.revisionId,
+                segmentSize: root.sliceModeChecked ? root.sliceSize : request.totalChars,
+                totalChars: request.totalChars,
+                sourceSegmentSize: request.sourceSegmentSize,
+                title: request.title
+            })
+            return
+        }
+        /* inline（规则/脚本/桥接源）同步读取快照/拉取内容，后端直发
+           textLoaded（镜像 loadFullText 链路）：先进入打字页再载文，
+           busy 由 onTextLoaded 清除。开启分片设置时经 sliceOpts 由后端
+           本地切分（setupSliceMode），进度键 ott:{authority}:{entry_id}@{revision_id} */
+        root.federatedLoadingRequested()
+        if (root.sliceModeChecked) _emitSliceCriteria(rp)
+        root.navigateRequested()
+        var s = rp || {}
+        var sliceOpts = {}
+        if (root.sliceModeChecked) {
+            sliceOpts = {
+                slice_size: root.sliceSize,
+                start_slice: s.current_slice > 0 ? s.current_slice : root.startSlice,
+                restored_progress: rp ? JSON.stringify(rp) : ""
+            }
+        }
+        root.federatedInlineLaunchRequested({
+            authority: request.authority,
+            entryId: request.entryId,
+            revisionId: request.revisionId,
+            title: request.title,
+            sliceOpts: sliceOpts
+        })
+    }
+
+    // ---- 物化文本启动（原 startMaterializedText，逐字搬运）----
+    function startMaterializedText(request, rp) {
+        if (!root.bridge || !request) return
+        if (!request.text) return
+
+        var s = rp || {}
+        var fullText = !root.sliceModeChecked
+        var sliceSize = s.slice_size > 0 ? s.slice_size : root.sliceSize
+        var startSlice = s.current_slice > 0 ? s.current_slice : root.startSlice
+        if (fullText) { sliceSize = request.text.length; startSlice = 1 }
+
+        _emitSliceCriteria(rp)
+        root.navigateRequested()
+        root.materializedLaunchRequested({
+            text: request.text,
+            sourceKey: request.sourceKey,
+            title: request.title,
+            textId: request.textId || 0,
+            fullText: fullText,
+            sliceSize: sliceSize,
+            startSlice: startSlice,
+            keyStrokeMin: root.keyStrokeMin,
+            speedMin: root.speedMin,
+            accuracyMin: root.accuracyMin,
+            passCountMin: root.passCountMin,
+            onFailAction: root.conditionChecked ? root.onFailAction : "none",
+            autoDecreaseEnabled: root.autoDecreaseEnabled,
+            keyStrokeDecrease: root.keyStrokeDecrease,
+            speedDecrease: root.speedDecrease,
+            accuracyDecrease: root.accuracyDecrease,
+            restoredJson: rp ? JSON.stringify(rp) : ""
+        })
+    }
+
+    // ---- 入口（原 loadSelectedItem / startCustomTyping，同一路径）----
+    function launch(rp) {
+        startTypingFromRequest(buildLaunchRequest(), rp)
+    }
+
+    function launchCustom(rp) {
+        launch(rp)
+    }
+}

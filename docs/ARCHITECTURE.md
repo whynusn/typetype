@@ -559,6 +559,7 @@ src/qml/helpers/TextSourceBehaviors.js      # + repos 来源分派
 src/qml/helpers/SourceBadges.js             # trust/tier 徽章文案与配色单一事实源
 src/qml/settings/                           # SettingsPage 拆分区块（WenlaiSection/AiSection/KeyboardDevicesSection/FontManagerDialog，各自包含模型/对话框/Connections）
 src/qml/pages/TextLoadHubPage.qml           # 6 来源 tab（本地/开源/练单/晴发文/AI/自定义）+ Segmented 切换
+src/qml/hub/HubLaunchHandler.qml            # 载文中心启动编排（Phase 4-part16：请求组装 / 分发 / 分片源 / 联邦条目 / 物化文本三路启动 + 切片参数判定，十路信号，不直引 appBridge 与面板；页面只做实例、输入供给与信号动作执行，见 ADR-087）
 src/qml/typing/SliceStatusBar.qml           # 跟打页分段状态条组件（Phase 4-part1：展示属性 + 导航信号，不直引 appBridge；可见性与外层 Layout 由 TypingPage 控制，见 ADR-072）
 src/qml/typing/AiLoadingBar.qml             # 跟打页 AI 生成提示条（Phase 4-part2：纯静态展示条，见 ADR-073）
 src/qml/typing/PausedBar.qml                # 跟打页已暂停提示条（Phase 4-part2：纯静态展示条，见 ADR-073）

@@ -4,6 +4,7 @@ import QtQuick.Layouts 1.15
 import QtQuick.Window 2.15
 import RinUI
 import "../typing"
+import "../hub"
 import "../components"
 import "../helpers/TextSourceBehaviors.js" as SrcBehav
 
@@ -234,7 +235,7 @@ FluentPage {
             var text = textLoadPanel.contentText
             if (!text) return
             var infoJson = appBridge.getSliceProgressInfo(appBridge.getProgressKey("custom_text", text), textLoadPanel.selectedSourceLabel || "")
-            if (!infoJson) { loadSelectedItem(); return }
+            if (!infoJson) { hubLaunchHandler.launch(); return }
             progressRestoreDialog.progressInfo = JSON.parse(infoJson)
             progressRestoreDialog._source = currentSource
             progressRestoreDialog._restoreId = text
@@ -246,7 +247,7 @@ FluentPage {
         var id = progressIdentifier()
         var title = itemDisplayTitle()
         var infoJson = appBridge.getSliceProgressInfo(appBridge.getProgressKey(progressKeyType(), id), title)
-        if (!infoJson) { loadSelectedItem(); return }
+        if (!infoJson) { hubLaunchHandler.launch(); return }
         progressRestoreDialog._source = currentSource
         progressRestoreDialog._restoreId = id
         progressRestoreDialog._restoreTitle = title
@@ -254,35 +255,100 @@ FluentPage {
         progressRestoreDialog.open()
     }
 
-    // ---- 切片参数 ----
-    function setupSliceCriteria(rp) {
-        if (!appBridge) return
-        var s = rp || {}
-        var criteriaOn = s.condition_on !== undefined ? s.condition_on : sliceCriteriaPanel.conditionChecked
-        appBridge.saveSliceMetricsPrefs(
-            criteriaOn ? (s.key_stroke_min || sliceCriteriaPanel.keyStrokeMinValue) : 0,
-            criteriaOn ? (s.speed_min || sliceCriteriaPanel.speedMinValue) : 0,
-            criteriaOn ? (s.accuracy_min || sliceCriteriaPanel.accuracyMinValue) : 0,
-            criteriaOn ? (s.pass_count_min || sliceCriteriaPanel.passCountMinValue) : 1,
-            s.on_fail_action || sliceCriteriaPanel.onFailActionValue,
-            s.auto_decrease_enabled !== undefined ? s.auto_decrease_enabled : sliceCriteriaPanel.autoDecreaseEnabled,
-            s.key_stroke_decrease || sliceCriteriaPanel.keyStrokeDecreaseValue,
-            s.speed_decrease || sliceCriteriaPanel.speedDecreaseValue,
-            s.accuracy_decrease || sliceCriteriaPanel.accuracyDecreaseValue
-        )
-        appBridge.setSliceCriteria(
-            criteriaOn ? (s.key_stroke_min || sliceCriteriaPanel.keyStrokeMinValue) : 0,
-            criteriaOn ? (s.speed_min || sliceCriteriaPanel.speedMinValue) : 0,
-            criteriaOn ? (s.accuracy_min || sliceCriteriaPanel.accuracyMinValue) : 0,
-            criteriaOn ? (s.pass_count_min || sliceCriteriaPanel.passCountMinValue) : 1,
-            criteriaOn ? (s.on_fail_action || sliceCriteriaPanel.onFailActionValue) : "none",
-            s.advance_mode || sliceCriteriaPanel.advanceModeValue,
-            s.full_shuffle !== undefined ? s.full_shuffle : sliceSettingsPanel.fullShuffleChecked,
-            s.auto_decrease_enabled !== undefined ? s.auto_decrease_enabled : sliceCriteriaPanel.autoDecreaseEnabled,
-            s.key_stroke_decrease || sliceCriteriaPanel.keyStrokeDecreaseValue,
-            s.speed_decrease || sliceCriteriaPanel.speedDecreaseValue,
-            s.accuracy_decrease || sliceCriteriaPanel.accuracyDecreaseValue
-        )
+    // ---- 载文启动编排（见 HubLaunchHandler.qml，Phase 4-part16）----
+    // 请求组装、分发、三路启动与切片参数判定整体迁入组件；页面只做
+    // 实例化、输入供给（面板属性转发）与信号动作执行，不直写启动逻辑。
+    // 信号发射顺序即原执行顺序（接线同步执行，载文调用仍在接线里
+    // Qt.callLater，与原时序一致）；联邦超时定时器仍在页面（常驻
+    // Connections 也要停它），故 busy 置位与定时器重启仍由接线执行。
+    HubLaunchHandler {
+        id: hubLaunchHandler
+        bridge: appBridge
+        currentSource: root.currentSource
+        selectedItem: root.selectedItem
+        itemTitle: root.itemDisplayTitle()
+        sliceModeChecked: root.sliceModeChecked
+        customText: textLoadPanel ? textLoadPanel.contentText : ""
+        customSourceKey: textLoadPanel ? (textLoadPanel.selectedSourceKey || "custom") : "custom"
+        customSourceLabel: textLoadPanel ? (textLoadPanel.selectedSourceLabel || qsTr("自定义文本")) : qsTr("自定义文本")
+        sliceSize: sliceSettingsPanel.sliceSize
+        startSlice: sliceSettingsPanel.startSlice
+        totalSlices: sliceSettingsPanel.totalSlices
+        conditionChecked: sliceCriteriaPanel.conditionChecked
+        keyStrokeMin: sliceCriteriaPanel.keyStrokeMinValue
+        speedMin: sliceCriteriaPanel.speedMinValue
+        accuracyMin: sliceCriteriaPanel.accuracyMinValue
+        passCountMin: sliceCriteriaPanel.passCountMinValue
+        onFailAction: sliceCriteriaPanel.onFailActionValue
+        autoDecreaseEnabled: sliceCriteriaPanel.autoDecreaseEnabled
+        keyStrokeDecrease: sliceCriteriaPanel.keyStrokeDecreaseValue
+        speedDecrease: sliceCriteriaPanel.speedDecreaseValue
+        accuracyDecrease: sliceCriteriaPanel.accuracyDecreaseValue
+        advanceMode: sliceCriteriaPanel.advanceModeValue
+        fullShuffleChecked: sliceSettingsPanel.fullShuffleChecked
+
+        onLaunchError: root.errorMessage = message
+        onClearPendingRestoreRequested: { if (appBridge) appBridge.clearPendingRestore() }
+        onSliceCriteriaRequested: function(saveCriteria, setCriteria) {
+            if (!appBridge) return
+            appBridge.saveSliceMetricsPrefs(
+                saveCriteria.keyStrokeMin, saveCriteria.speedMin,
+                saveCriteria.accuracyMin, saveCriteria.passCountMin,
+                saveCriteria.onFailAction, saveCriteria.autoDecreaseEnabled,
+                saveCriteria.keyStrokeDecrease, saveCriteria.speedDecrease,
+                saveCriteria.accuracyDecrease)
+            appBridge.setSliceCriteria(
+                setCriteria.keyStrokeMin, setCriteria.speedMin,
+                setCriteria.accuracyMin, setCriteria.passCountMin,
+                setCriteria.onFailAction, setCriteria.advanceMode,
+                setCriteria.fullShuffle, setCriteria.autoDecreaseEnabled,
+                setCriteria.keyStrokeDecrease, setCriteria.speedDecrease,
+                setCriteria.accuracyDecrease)
+        }
+        onNavigateRequested: root.navigateToTyping()
+        onFederatedLoadingRequested: {
+            root.federatedContentLoading = true
+            federatedLoadTimeoutTimer.restart()
+        }
+        onSegmentedLaunchRequested: function(params) {
+            Qt.callLater(function() {
+                if (appBridge) appBridge.queueTextSession({
+                    source: params.source,
+                    identifier: params.identifier,
+                    segmentIndex: params.segmentIndex,
+                    segmentSize: params.segmentSize
+                })
+            })
+        }
+        onFederatedSegmentedLaunchRequested: function(params) {
+            Qt.callLater(function() {
+                if (appBridge) appBridge.loadFederatedEntrySegment(
+                    params.authority, params.entryId, params.revisionId, 1,
+                    params.segmentSize, params.totalChars,
+                    params.sourceSegmentSize, params.title)
+            })
+        }
+        onFederatedInlineLaunchRequested: function(params) {
+            Qt.callLater(function() {
+                if (appBridge) appBridge.loadFederatedInlineEntry(
+                    params.authority, params.entryId, params.revisionId,
+                    params.title, params.sliceOpts)
+            })
+        }
+        onMaterializedLaunchRequested: function(params) {
+            Qt.callLater(function() {
+                if (!appBridge) return
+                if (params.fullText) appBridge.loadFullText(
+                    params.text, params.sourceKey, params.title, params.textId)
+                else appBridge.setupSliceMode(
+                    params.text, params.sliceSize, params.startSlice,
+                    params.keyStrokeMin, params.speedMin, params.accuracyMin,
+                    params.passCountMin, params.onFailAction,
+                    params.autoDecreaseEnabled, params.keyStrokeDecrease,
+                    params.speedDecrease, params.accuracyDecrease,
+                    params.restoredJson, params.title)
+            })
+        }
     }
 
     function navigateToTyping() {
@@ -298,188 +364,6 @@ FluentPage {
     // 统一的「就绪」表达：当前来源已加载完成 + 已满足 canLoad 前置条件
     // 供「载入跟打」按钮的 enabled / highlighted 绑定，避免按钮颜色受无关来源 API 牵制
     property bool readyForLoad: canLoad() && !currentSourceLoading() && !sliceCriteriaPanel.validationMessage
-
-    function loadSelectedItem(rp) {
-        if (!appBridge) return
-        startTypingFromRequest(buildLaunchRequest(), rp)
-    }
-
-    function buildLaunchRequest() {
-        var capability = SrcBehav.capabilities[currentSource]
-        if (!capability) return null
-
-        if (currentSource === "custom") {
-            var customText = textLoadPanel.contentText
-            if (!customText) { errorMessage = qsTr("请输入文本"); return null }
-            return {
-                source: "custom",
-                launchKind: capability.launchKind,
-                text: customText,
-                sourceKey: textLoadPanel.selectedSourceKey || "custom",
-                title: textLoadPanel.selectedSourceLabel || qsTr("自定义文本"),
-                textId: 0
-            }
-        }
-
-        if (!selectedItem) { errorMessage = qsTr("请选择一个项目"); return null }
-
-        if (currentSource === "local") {
-            var id = SrcBehav.articleId(selectedItem)
-            if (!id) { errorMessage = qsTr("文章缺少 ID"); return null }
-            return {
-                source: "local",
-                launchKind: capability.launchKind,
-                identifier: id,
-                title: itemDisplayTitle(),
-                fullSize: SrcBehav.articleCharCount(selectedItem)
-            }
-        }
-
-        if (currentSource === "trainer") {
-            var tid = SrcBehav.trainerId(selectedItem)
-            if (!tid) { errorMessage = qsTr("词库缺少 ID"); return null }
-            return {
-                source: "trainer",
-                launchKind: capability.launchKind,
-                identifier: tid,
-                title: itemDisplayTitle(),
-                fullSize: SrcBehav.trainerEntryCount(selectedItem)
-            }
-        }
-
-        if (currentSource === "repos") {
-            var entry = selectedItem
-            var authority = entry._authority || entry.authority || ""
-            var entryId = entry.entry_id || ""
-            var revisionId = entry.current_revision_id || entry.revision_id || "v1"
-            var totalChars = entry.char_count || entry.charCount || 0
-            var title = entry.title || entry.source_label || qsTr("联邦文本")
-            // 后端字段为 segment_size_hint（旧 source_segment_size / segment_size 键从未存在）
-            var sourceSegmentSize = entry.segment_size_hint || 1000
-            if (!authority || !entryId) {
-                errorMessage = qsTr("条目缺少 authority 或 entry_id")
-                return null
-            }
-            return {
-                source: "repos",
-                launchKind: capability.launchKind,
-                authority: authority,
-                entryId: entryId,
-                revisionId: revisionId,
-                title: title,
-                totalChars: totalChars,
-                sourceSegmentSize: sourceSegmentSize,
-                contentMode: entry.content_mode || "inline"
-            }
-        }
-
-        return null
-    }
-
-    function startTypingFromRequest(request, rp) {
-        if (!appBridge || !request) return
-        if (!rp) appBridge.clearPendingRestore()
-
-        if (request.launchKind === "materialized_text") {
-            startMaterializedText(request, rp)
-        } else if (request.launchKind === "segmented_source") {
-            startSegmentedSource(request, rp)
-        } else if (request.launchKind === "federated_entry") {
-            startFederatedEntry(request, rp)
-        } else {
-            errorMessage = qsTr("不支持的载文方式")
-        }
-    }
-
-    function startSegmentedSource(request, rp) {
-        var fullText = !root.sliceModeChecked
-        var size = sliceSettingsPanel.sliceSize
-        var index = sliceSettingsPanel.startSlice
-        index = Math.max(1, Math.min(index, sliceSettingsPanel.totalSlices))
-        if (fullText) { size = request.fullSize; index = 1 }
-
-        setupSliceCriteria(rp)
-        navigateToTyping()
-        Qt.callLater(function() {
-            appBridge.queueTextSession({
-                source: request.source,
-                identifier: request.identifier,
-                segmentIndex: index,
-                segmentSize: size
-            })
-        })
-    }
-
-    function startFederatedEntry(request, rp) {
-        if (!appBridge || !request) return
-        /* segmented：先进入打字页再加载分段（与 startSegmentedSource 一致），
-           后端同步直发 textLoaded 后由 TypingPage applyLoadedText 落地 */
-        if (request.contentMode === "segmented") {
-            setupSliceCriteria(rp)
-            navigateToTyping()
-            root.federatedContentLoading = true
-            federatedLoadTimeoutTimer.restart()
-            Qt.callLater(function() {
-                appBridge.loadFederatedEntrySegment(
-                    request.authority, request.entryId, request.revisionId,
-                    1,
-                    root.sliceModeChecked ? sliceSettingsPanel.sliceSize : request.totalChars,
-                    request.totalChars, request.sourceSegmentSize, request.title
-                )
-            })
-            return
-        }
-        /* inline（规则/脚本/桥接源）同步读取快照/拉取内容，后端直发
-           textLoaded（镜像 loadFullText 链路）：先进入打字页再载文，
-           busy 由 onTextLoaded 清除。开启分片设置时经 sliceOpts 由后端
-           本地切分（setupSliceMode），进度键 ott:{authority}:{entry_id}@{revision_id} */
-        root.federatedContentLoading = true
-        federatedLoadTimeoutTimer.restart()
-        if (root.sliceModeChecked) setupSliceCriteria(rp)
-        navigateToTyping()
-        Qt.callLater(function() {
-            var s = rp || {}
-            var sliceOpts = {}
-            if (root.sliceModeChecked) {
-                sliceOpts = {
-                    slice_size: sliceSettingsPanel.sliceSize,
-                    start_slice: s.current_slice > 0 ? s.current_slice : sliceSettingsPanel.startSlice,
-                    restored_progress: rp ? JSON.stringify(rp) : ""
-                }
-            }
-            appBridge.loadFederatedInlineEntry(
-                request.authority, request.entryId, request.revisionId, request.title, sliceOpts
-            )
-        })
-    }
-
-    function startMaterializedText(request, rp) {
-        if (!appBridge || !request) return
-        if (!request.text) return
-
-        var s = rp || {}
-        var fullText = !root.sliceModeChecked
-        var sliceSize = s.slice_size > 0 ? s.slice_size : sliceSettingsPanel.sliceSize
-        var startSlice = s.current_slice > 0 ? s.current_slice : sliceSettingsPanel.startSlice
-        if (fullText) { sliceSize = request.text.length; startSlice = 1 }
-
-        setupSliceCriteria(rp)
-        navigateToTyping()
-        Qt.callLater(function() {
-            if (fullText) appBridge.loadFullText(request.text, request.sourceKey, request.title, request.textId || 0)
-            else appBridge.setupSliceMode(request.text, sliceSize, startSlice,
-                sliceCriteriaPanel.keyStrokeMinValue, sliceCriteriaPanel.speedMinValue,
-                sliceCriteriaPanel.accuracyMinValue, sliceCriteriaPanel.passCountMinValue,
-                sliceCriteriaPanel.conditionChecked ? sliceCriteriaPanel.onFailActionValue : "none",
-                sliceCriteriaPanel.autoDecreaseEnabled, sliceCriteriaPanel.keyStrokeDecreaseValue,
-                sliceCriteriaPanel.speedDecreaseValue, sliceCriteriaPanel.accuracyDecreaseValue,
-                rp ? JSON.stringify(rp) : "", request.title)
-        })
-    }
-
-    function startCustomTyping(rp) {
-        startTypingFromRequest(buildLaunchRequest(), rp)
-    }
 
     function canLoad() {
         if (!appBridge) return false
@@ -607,7 +491,7 @@ FluentPage {
                     root.checkProgress()
                     Qt.callLater(function() {
                         if (root.readyForLoad && !root.federatedContentLoading)
-                            root.loadSelectedItem()
+                            hubLaunchHandler.launch()
                     })
                 }
                 // 总刷新 = 全部源强制换新；源组头刷新 = 该源（authority）换新
@@ -846,7 +730,7 @@ FluentPage {
                             text: qsTr("载入跟打")
                             highlighted: root.readyForLoad && !root.federatedContentLoading
                             enabled: root.readyForLoad && !root.federatedContentLoading
-                            onClicked: root.loadSelectedItem()
+                            onClicked: hubLaunchHandler.launch()
                         }
                     }
                 }
@@ -1071,22 +955,22 @@ FluentPage {
             if (_source === "" || _source === "custom") {
                 var text = textLoadPanel.contentText
                 var rp = appBridge.applySliceProgressRestore(appBridge.getProgressKey("custom_text", text), true, textLoadPanel.selectedSourceLabel || "")
-                root.startCustomTyping(rp)
+                hubLaunchHandler.launchCustom(rp)
                 return
             }
             appBridge.prepareSliceProgressRestore(appBridge.getProgressKey(root.progressKeyType(), _restoreId), _restoreTitle)
             var settings = JSON.parse(appBridge.getRestoredSliceSettings())
-            root.startTypingFromRequest(root.buildLaunchRequest(), settings)
+            hubLaunchHandler.startTypingFromRequest(hubLaunchHandler.buildLaunchRequest(), settings)
         }
 
         onStartFresh: {
             if (_source === "" || _source === "custom") {
                 appBridge.applySliceProgressRestore(appBridge.getProgressKey("custom_text", textLoadPanel.contentText), false, textLoadPanel.selectedSourceLabel || "")
-                root.startCustomTyping()
+                hubLaunchHandler.launchCustom()
                 return
             }
             appBridge.applySliceProgressRestore(appBridge.getProgressKey(root.progressKeyType(), _restoreId), false, _restoreTitle)
-            root.loadSelectedItem()
+            hubLaunchHandler.launch()
         }
     }
 

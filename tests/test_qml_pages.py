@@ -155,23 +155,26 @@ def test_text_load_hub_routes_text_sources_through_slice_launcher():
     source = page_qml.read_text(encoding="utf-8")
     js_behaviors = QML_DIR / "helpers/TextSourceBehaviors.js"
     js_source = js_behaviors.read_text(encoding="utf-8")
+    component = QML_DIR / "hub/HubLaunchHandler.qml"
+    component_source = component.read_text(encoding="utf-8")
 
     assert 'launchKind: "segmented_source"' in js_source
     assert 'launchKind: "materialized_text"' in js_source
 
-    assert "function buildLaunchRequest()" in source
-    assert "function startTypingFromRequest(request, rp)" in source
-    assert "function startMaterializedText(request, rp)" in source
-    assert "function startSegmentedSource(request, rp)" in source
-    assert "startTypingFromRequest(buildLaunchRequest()" in source
-    assert "var fullText = !root.sliceModeChecked" in source
+    # Phase 4-part16：启动编排整体位于 HubLaunchHandler，页面只做
+    # 实例化与信号接线，不再持有启动函数。
+    assert "function buildLaunchRequest()" in component_source
+    assert "function startTypingFromRequest(request, rp)" in component_source
+    assert "function startMaterializedText(request, rp)" in component_source
+    assert "function startSegmentedSource(request, rp)" in component_source
+    assert "function startTypingFromRequest(buildLaunchRequest()" not in source
+    assert "hubLaunchHandler.launch()" in source
+    assert "var fullText = !root.sliceModeChecked" in component_source
 
-    custom_start = source.index("function startCustomTyping")
-    custom_end = source.index("function canLoad", custom_start)
-    custom_body = source[custom_start:custom_end]
-    assert "textLoadPanel.sliceModeChecked" not in custom_body
-    assert "textLoadPanel.sliceSize" not in custom_body
-    assert "textLoadPanel.startSlice" not in custom_body
+    # 组件不直读面板的分片属性（输入由页面以属性供给）。
+    assert "textLoadPanel.sliceModeChecked" not in component_source
+    assert "textLoadPanel.sliceSize" not in component_source
+    assert "textLoadPanel.startSlice" not in component_source
 
 
 def test_typing_page_handles_local_article_segment_load_failure():
