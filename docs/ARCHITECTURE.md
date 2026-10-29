@@ -574,6 +574,8 @@ src/qml/typing/TypingLoadResultHandler.qml  # 跟打页载文结果处理（Phas
 src/qml/typing/TypingActivationHandler.qml  # 跟打页页面激活恢复（Phase 4-part9：handleActivated/handleReadOnlyRecovery 两步判定 + 五路信号，首次标记迁入组件，恢复分支读首次载文后新鲜 textReadOnly，不直引 appBridge；页面 onActiveChanged 只做两步转发，动作执行在信号接线，见 ADR-080）
 src/qml/typing/TypingHistoryHandler.qml     # 跟打页历史记录（Phase 4-part10：handleRecord 判定 + 两路信号，segmentNo 缺失补空后插入第 0 行、再按 maxRows 截断，插入在前截断在后，上限常量迁入组件，不直引 appBridge/historyArea；页面 onHistoryRecordUpdated 只做转发，后台定时器守卫仍在页面，见 ADR-081）
 src/qml/typing/TypingPaneTextHandler.qml     # 跟打页 pane 文本生命周期（Phase 4-part11：applyLoadedText / handleRetypeRequest / clearTypingPanes / setUpperTextSafe 四路编排 + 六路信号，载文落地六步顺序与清下 pane suppress 守卫逐字保留，不直引 appBridge/upperPane/lowerPane；页面只做 pane 原语执行，见 ADR-082）
+src/qml/typing/TypingHubNavigator.qml        # 跟打页分片配置跳转（Phase 4-part12：openSliceConfig 两步跳转，写回缓存 hub 实例 initialSource 再 push 同一绝对 URL，Item 作用域内解析 Window.window，不直引 appBridge；页面只做调用点转发，见 ADR-083）
+src/qml/typing/TypingSliceStatus.qml         # 跟打页分片状态同步与切分（Phase 4-part12：sliceStatusText/sliceCriteriaText 属性 + sync 成对同步 + primaryText/secondaryText 派生切分，按 "  |  " 切分，不直引 appBridge；页面只做同步输入供给与派生属性绑定，见 ADR-083）
 ```
 
 ### 配置字段

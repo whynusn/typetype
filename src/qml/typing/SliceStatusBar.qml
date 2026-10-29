@@ -10,7 +10,7 @@ import RinUI
 Rectangle {
     id: root
 
-    // 展示属性（调用方从 sliceStatusText / sliceCriteriaText 派生后传入）
+    // 展示属性（调用方从 TypingSliceStatus 派生后传入）
     property string primaryText: ""
     property string secondaryText: ""
     property string criteriaText: ""

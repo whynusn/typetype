@@ -89,8 +89,9 @@ def test_page_wires_signals_and_forwards_both_steps_in_order():
     # 五路信号接线与原内联动作逐一对应
     assert "onFocusInputRequested: Qt.callLater(lowerPane.focusInput)" in body
     assert "onSliceSyncRequested:" in body
-    assert "typingPage.syncSliceStatus();" in body
-    assert "typingPage.syncSliceCriteria();" in body
+    assert "typingSliceStatus.sync(" in body
+    assert "appBridge.getSliceStatus()" in body
+    assert "appBridge.getSliceCriteria()" in body
     assert "onResetTitleAndIdRequested:" in body
     assert "appBridge.setTextTitle(appBridge.defaultTextTitle);" in body
     assert "appBridge.setTextId(0);" in body

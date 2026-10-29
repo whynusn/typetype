@@ -25,3 +25,5 @@ TypingLoadResultHandler 254.0 TypingLoadResultHandler.qml
 TypingActivationHandler 254.0 TypingActivationHandler.qml
 TypingHistoryHandler 254.0 TypingHistoryHandler.qml
 TypingPaneTextHandler 254.0 TypingPaneTextHandler.qml
+TypingHubNavigator 254.0 TypingHubNavigator.qml
+TypingSliceStatus 254.0 TypingSliceStatus.qml

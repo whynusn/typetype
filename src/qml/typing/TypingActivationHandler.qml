@@ -8,7 +8,7 @@
 // 判定与原内联实现一一对应：
 //   激活时（非激活不做任何事）：先发焦点与分片同步信号（原顺序：
 //     焦点用 callLater、同步在前；调用方在接线里做 callLater 与
-//     syncSliceStatus / syncSliceCriteria，顺序不变）；
+//     TypingSliceStatus.sync（Phase 4-part12 起），顺序不变）；
 //   首次激活（有 Bridge 且非分片模式）：firstActivation 翻转为
 //     false 后发标题/序号复位信号，有 startupKey 时发载文信号——
 //     无可用本地来源时不发载文，避免空 key 触发“未知文本来源()”
@@ -38,8 +38,8 @@ Item {
     // 页面刚激活时输入区可能还没完成布局/启用）。
     signal focusInputRequested
 
-    // 分片状态与达标条件同步（调用方执行 syncSliceStatus 与
-    // syncSliceCriteria）。
+    // 分片状态与达标条件同步（调用方执行 TypingSliceStatus.sync，
+    // Phase 4-part12 起替代原 syncSliceStatus / syncSliceCriteria）。
     signal sliceSyncRequested
 
     // 首次激活复位：调用方执行 setTextTitle(defaultTextTitle)

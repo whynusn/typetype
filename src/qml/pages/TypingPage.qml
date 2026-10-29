@@ -8,41 +8,15 @@ import "../components"
 Item {
     id: typingPage
     property bool active: false  // 由 NavigationView 注入
-    property string sliceStatusText: ""
-    property string sliceCriteriaText: ""
     property string currentZitiHint: ""
     property string loadErrorMessage: ""
 
     //=====================================
-    // 函数（pane 文本生命周期见 TypingPaneTextHandler.qml）
+    // 函数（pane 文本生命周期见 TypingPaneTextHandler.qml；
+    // 分片状态同步与切分见 TypingSliceStatus.qml；
+    // 分片配置跳转见 TypingHubNavigator.qml；
+    // 函数区只剩字帖刷新 refreshZitiHint）
     //=====================================
-
-    function syncSliceStatus() {
-        typingPage.sliceStatusText = appBridge ? appBridge.getSliceStatus() : "";
-    }
-
-    function syncSliceCriteria() {
-        typingPage.sliceCriteriaText = appBridge ? appBridge.getSliceCriteria() : "";
-    }
-
-    function openSliceConfig() {
-        if (Window.window && Window.window.navigationView) {
-            var nav = Window.window.navigationView
-            // NavigationView 按 URL 缓存页面实例，重复 push 不重新应用 properties；
-            // 先直接写回 initialSource，让缓存的 hub 实例切到 custom 页签
-            var instances = nav.pageInstances
-            var keys = Object.keys(instances)
-            for (var i = 0; i < keys.length; i++) {
-                var instance = instances[keys[i]]
-                if (instance && instance.objectName === "TextLoadHubPage") {
-                    instance.initialSource = "custom"
-                    break
-                }
-            }
-            // 与 Main.qml navigationItems 解析到同一绝对 URL（src/qml/pages/TextLoadHubPage.qml），共用单实例缓存
-            nav.push(Qt.resolvedUrl("TextLoadHubPage.qml"), { initialSource: "custom" });
-        }
-    }
 
     function refreshZitiHint() {
         if (!appBridge || !appBridge.zitiEnabled) {
@@ -52,16 +26,6 @@ Item {
         var pos = appBridge.getCursorPos();
         var ch = pos >= 0 && pos < upperPane.text.length ? upperPane.text.charAt(pos) : "";
         typingPage.currentZitiHint = ch ? appBridge.getZitiHint(ch) : "";
-    }
-
-    function sliceStatusPrimaryText() {
-        var parts = typingPage.sliceStatusText.split("  |  ");
-        return parts.length > 0 ? parts[0] : "";
-    }
-
-    function sliceStatusSecondaryText() {
-        var parts = typingPage.sliceStatusText.split("  |  ");
-        return parts.length > 1 ? parts[1] : "";
     }
 
     //======================================
@@ -270,7 +234,7 @@ Item {
         }
 
         function onRequestOpenSliceConfig() {
-            typingPage.openSliceConfig();
+            typingHubNavigator.openSliceConfig();
         }
 
         function onRequestSendText() {
@@ -295,12 +259,13 @@ Item {
         enabled: appBridge !== null
 
         function onSliceStatusChanged(status) {
-            typingPage.sliceStatusText = status;
+            typingSliceStatus.sliceStatusText = status;
         }
 
         function onSliceModeChanged() {
-            typingPage.syncSliceStatus();
-            typingPage.syncSliceCriteria();
+            typingSliceStatus.sync(
+                appBridge ? appBridge.getSliceStatus() : "",
+                appBridge ? appBridge.getSliceCriteria() : "");
         }
     }
 
@@ -322,7 +287,7 @@ Item {
         onPauseToggled: { if (appBridge) appBridge.toggleTypingPause(); }
         onZoomInRequested: typingFontConfig.sharedFontSize = Math.min(72, typingFontConfig.sharedFontSize + 2)
         onZoomOutRequested: typingFontConfig.sharedFontSize = Math.max(8, typingFontConfig.sharedFontSize - 2)
-        onSliceConfigRequested: typingPage.openSliceConfig()
+        onSliceConfigRequested: typingHubNavigator.openSliceConfig()
         onRetypeRequested: typingPaneTextHandler.handleRetypeRequest(upperPane.text)
         onShuffleRequested: { if (appBridge) appBridge.requestShuffle(); }
         onClipboardLoadRequested: { if (appBridge) appBridge.loadTextFromClipboard(); }
@@ -338,8 +303,9 @@ Item {
         id: typingActivationHandler
         onFocusInputRequested: Qt.callLater(lowerPane.focusInput)
         onSliceSyncRequested: {
-            typingPage.syncSliceStatus();
-            typingPage.syncSliceCriteria();
+            typingSliceStatus.sync(
+                appBridge ? appBridge.getSliceStatus() : "",
+                appBridge ? appBridge.getSliceCriteria() : "");
         }
         onResetTitleAndIdRequested: {
             if (appBridge) {
@@ -390,6 +356,21 @@ Item {
         }
         onScrollUpperToTopRequested: upperPane.setCursorAndScroll(0, true);
         onSyncLastTextRequested: Qt.callLater(function() { lowerPane.lastText = lowerPane.text; })
+    }
+
+    // 分片状态同步与切分（见 TypingSliceStatus.qml）：状态文本与达标
+    // 条件文本成对同步、按 "  |  " 切分主/副文本整体迁入组件，页面
+    // 只做同步输入供给（appBridge 取值）与派生属性绑定，不直写
+    // 同步与切分逻辑；分片状态信号到达时只改状态文本。
+    TypingSliceStatus {
+        id: typingSliceStatus
+    }
+
+    // 分片配置跳转（见 TypingHubNavigator.qml）：写回缓存 hub 实例
+    // initialSource 再 push 同一绝对 URL 的两步跳转整体迁入组件，
+    // 页面只做调用点转发，不直写导航逻辑。
+    TypingHubNavigator {
+        id: typingHubNavigator
     }
 
     onActiveChanged: {
@@ -514,9 +495,9 @@ Item {
                         Layout.preferredHeight: 40
                         Layout.minimumHeight: 40
                         visible: appBridge && appBridge.sliceMode
-                        primaryText: typingPage.sliceStatusPrimaryText()
-                        secondaryText: typingPage.sliceStatusSecondaryText()
-                        criteriaText: typingPage.sliceCriteriaText
+                        primaryText: typingSliceStatus.primaryText
+                        secondaryText: typingSliceStatus.secondaryText
+                        criteriaText: typingSliceStatus.sliceCriteriaText
                         passCount: appBridge ? appBridge.slicePassCount : 0
                         sliceMode: appBridge ? appBridge.sliceMode : false
                         sliceIndex: appBridge ? appBridge.sliceIndex : 0

@@ -30,7 +30,7 @@ EXPECTED_SIGNALS = {
     "pauseToggled": "appBridge.toggleTypingPause()",
     "zoomInRequested": "sharedFontSize",
     "zoomOutRequested": "sharedFontSize",
-    "sliceConfigRequested": "openSliceConfig()",
+    "sliceConfigRequested": "typingHubNavigator.openSliceConfig()",
     "retypeRequested": "typingPaneTextHandler.handleRetypeRequest(upperPane.text)",
     "shuffleRequested": "appBridge.requestShuffle()",
     "clipboardLoadRequested": "appBridge.loadTextFromClipboard()",
