@@ -15,6 +15,7 @@ Item {
     // （根 Keys 处理仍是一行分发，见 TypingShortcuts.qml 注释）
     // （pane 文本生命周期见 TypingPaneTextHandler.qml；
     // 分片状态同步与切分见 TypingSliceStatus.qml；
+    // LowerPane 焦点同步与分片状态同步接线见 TypingBridgeSync.qml；
     // 分片配置跳转见 TypingHubNavigator.qml；
     // 字帖提示见 TypingZitiHint.qml；
     // 工具栏请求转发见 TypingToolRequests.qml）。
@@ -205,26 +206,20 @@ Item {
         }
     }
 
-    // 同步 LowerPane 焦点状态到 Bridge
-    Connections {
-        target: lowerPane
-        enabled: typingPage.active
-
-        function onLowerPaneFocusChanged(hasFocus) {
-            appBridge.setLowerPaneFocused(hasFocus);
-        }
-    }
-
-    // 监听 sliceStatusChanged 更新状态栏 & 上传结果
-    Connections {
-        target: appBridge
-        enabled: appBridge !== null
-
-        function onSliceStatusChanged(status) {
+    // 桥接同步接线（见 TypingBridgeSync.qml）：LowerPane 焦点同步与
+    // 分片状态同步整体迁入组件，页面只做信号动作执行，不直写
+    // Connections 接线；两处守卫各不相同（焦点同步守卫 active，
+    // 分片状态同步只守卫 bridge 非空），不可合并为一路。
+    TypingBridgeSync {
+        id: typingBridgeSync
+        bridge: appBridge
+        lowerPane: lowerPane
+        active: typingPage.active
+        onLowerPaneFocusRequested: appBridge.setLowerPaneFocused(hasFocus)
+        onSliceStatusRequested: {
             typingSliceStatus.sliceStatusText = status;
         }
-
-        function onSliceModeChanged() {
+        onSliceModeRequested: {
             typingSliceStatus.sync(
                 appBridge ? appBridge.getSliceStatus() : "",
                 appBridge ? appBridge.getSliceCriteria() : "");
