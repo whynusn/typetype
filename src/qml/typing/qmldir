@@ -10,3 +10,4 @@ SliceProgressRestoreDialog 254.0 SliceProgressRestoreDialog.qml
 TextLoadPanel 254.0 TextLoadPanel.qml
 TypingProgressBar 254.0 TypingProgressBar.qml
 TextInfoCard 254.0 TextInfoCard.qml
+SliceStatusBar 254.0 SliceStatusBar.qml

@@ -740,7 +740,7 @@ Item {
                         Layout.minimumHeight: fontMetricsText.height > 0 ? fontMetricsText.height * 2 : 80 // 保证最少能显示2行
                     }
 
-                    Rectangle {
+                    SliceStatusBar {
                         id: sliceStatusBar
                         Layout.fillWidth: true
                         Layout.topMargin: 8
@@ -748,117 +748,24 @@ Item {
                         Layout.preferredHeight: 40
                         Layout.minimumHeight: 40
                         visible: appBridge && appBridge.sliceMode
-
-                        radius: 8
-                        color: Theme.currentTheme
-                            ? Theme.currentTheme.colors.cardColor
-                            : Utils.fallbackSurfaceColor
-                        border.color: Theme.currentTheme
-                            ? Theme.currentTheme.colors.primaryColor
-                            : Utils.fallbackPrimaryColor
-                        border.width: 1
-
-                        RowLayout {
-                            anchors.fill: parent
-                            anchors.leftMargin: 12
-                            anchors.rightMargin: 12
-                            spacing: 10
-
-                            Rectangle {
-                                Layout.preferredWidth: 22
-                                Layout.preferredHeight: 22
-                                radius: Utils.radiusCard
-                                color: Theme.currentTheme
-                                    ? Theme.currentTheme.colors.primaryColor + "20"
-                                    : Utils.fallbackPrimaryColor + "20"
-
-                                Text {
-                                    anchors.centerIn: parent
-                                    text: qsTr("段")
-                                    typography: Typography.Caption
-                                    font.bold: true
-                                    color: Theme.currentTheme
-                                        ? Theme.currentTheme.colors.primaryColor
-                                        : Utils.fallbackPrimaryColor
-                                }
-                            }
-
-                            Column {
-                                Layout.fillWidth: true
-                                spacing: 1
-
-                                Text {
-                                    text: typingPage.sliceStatusPrimaryText()
-                                    typography: Typography.BodyStrong
-                                    font.bold: true
-                                    color: Theme.currentTheme
-                                        ? Theme.currentTheme.colors.textColor
-                                        : Utils.fallbackTextColor
-                                }
-
-                                Text {
-                                    text: typingPage.sliceStatusSecondaryText().length > 0
-                                        ? typingPage.sliceStatusSecondaryText()
-                                        : "分段模式下的成绩仅本地记录，不提交排行榜"
-                                    typography: Typography.Caption
-                                    color: Theme.currentTheme
-                                        ? Theme.currentTheme.colors.textSecondaryColor
-                                        : Utils.fallbackSecondaryTextColor
-                                }
-                            }
-
-                            Text {
-                                text: typingPage.sliceCriteriaText
-                                typography: Typography.Caption
-                                color: Theme.currentTheme
-                                    ? Theme.currentTheme.colors.textSecondaryColor
-                                    : Utils.fallbackSecondaryTextColor
-                                visible: typingPage.sliceCriteriaText.length > 0
-                            }
-
-                            Text {
-                                text: appBridge ? "达标次数: " + appBridge.slicePassCount : ""
-                                typography: Typography.Body
-                                font.bold: true
-                                color: Theme.currentTheme
-                                    ? Theme.currentTheme.colors.primaryColor
-                                    : Utils.fallbackPrimaryColor
-                                visible: appBridge && appBridge.sliceMode
-                            }
-
-                            Item { Layout.fillWidth: true }
-
-                            Button {
-                                text: "\u2190 " + qsTr("上一段")
-                                enabled: appBridge && appBridge.sliceIndex > 1
-                                visible: enabled
-                                onClicked: {
-                                    if (appBridge) {
-                                        appBridge.loadPrevSlice();
-                                    }
-                                }
-                            }
-
-                            Button {
-                                text: qsTr("随机段")
-                                enabled: appBridge && appBridge.sliceMode
-                                onClicked: {
-                                    if (appBridge) {
-                                        appBridge.loadRandomSlice();
-                                    }
-                                }
-                            }
-
-                            Button {
-                                text: qsTr("下一段") + " \u2192"
-                                enabled: appBridge && appBridge.sliceIndex < appBridge.totalSliceCount
-                                visible: enabled
-                                onClicked: {
-                                    if (appBridge) {
-                                        appBridge.loadNextSlice();
-                                    }
-                                }
-                            }
+                        primaryText: typingPage.sliceStatusPrimaryText()
+                        secondaryText: typingPage.sliceStatusSecondaryText()
+                        criteriaText: typingPage.sliceCriteriaText
+                        passCount: appBridge ? appBridge.slicePassCount : 0
+                        sliceMode: appBridge ? appBridge.sliceMode : false
+                        sliceIndex: appBridge ? appBridge.sliceIndex : 0
+                        totalSliceCount: appBridge ? appBridge.totalSliceCount : 0
+                        onPrevSliceRequested: {
+                            if (appBridge)
+                                appBridge.loadPrevSlice();
+                        }
+                        onRandomSliceRequested: {
+                            if (appBridge)
+                                appBridge.loadRandomSlice();
+                        }
+                        onNextSliceRequested: {
+                            if (appBridge)
+                                appBridge.loadNextSlice();
                         }
                     }
 

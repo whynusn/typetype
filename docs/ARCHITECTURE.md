@@ -559,6 +559,7 @@ src/qml/helpers/TextSourceBehaviors.js      # + repos 来源分派
 src/qml/helpers/SourceBadges.js             # trust/tier 徽章文案与配色单一事实源
 src/qml/settings/                           # SettingsPage 拆分区块（WenlaiSection/AiSection/KeyboardDevicesSection/FontManagerDialog，各自包含模型/对话框/Connections）
 src/qml/pages/TextLoadHubPage.qml           # 6 来源 tab（本地/开源/练单/晴发文/AI/自定义）+ Segmented 切换
+src/qml/typing/SliceStatusBar.qml           # 跟打页分段状态条组件（Phase 4-part1：展示属性 + 导航信号，不直引 appBridge；可见性与外层 Layout 由 TypingPage 控制，见 ADR-072）
 ```
 
 ### 配置字段
