@@ -12,7 +12,6 @@ Item {
     property string sliceCriteriaText: ""
     property string currentZitiHint: ""
     property string loadErrorMessage: ""
-    readonly property int historyMaxRows: 200
 
     //=====================================
     // 函数
@@ -264,14 +263,9 @@ Item {
         enabled: typingPage.active
 
         function onHistoryRecordUpdated(newRecord) {
-            // 确保 segmentNo 键始终存在，避免 TableModel role 警告
-            if (newRecord.segmentNo === undefined) {
-                newRecord.segmentNo = "";
-            }
-            historyArea.tableModel.insertRow(0, newRecord);
-            while (historyArea.tableModel.rows.length > typingPage.historyMaxRows) {
-                historyArea.tableModel.removeRow(historyArea.tableModel.rows.length - 1);
-            }
+            // 归一化与行数上限判定见 TypingHistoryHandler.handleRecord，
+            // 插入与截断动作由组件信号接线执行。
+            typingHistoryHandler.handleRecord(newRecord);
         }
 
         function onTypingEnded() {
@@ -403,6 +397,21 @@ Item {
                 appBridge.requestLoadText(key);
         }
         onRetypeRequested: typingPage.handleRetypeRequest()
+    }
+
+    // 历史记录子系统（见 TypingHistoryHandler.qml）：segmentNo 归一化
+    // 与 200 行上限判定整体迁入组件，页面只做信号动作执行；后台
+    // 定时器守卫（Connections 的 enabled: active）仍在页面。
+    TypingHistoryHandler {
+        id: typingHistoryHandler
+        onInsertRecordRequested: {
+            historyArea.tableModel.insertRow(0, record);
+        }
+        onTrimRecordsRequested: {
+            while (historyArea.tableModel.rows.length > maxRows) {
+                historyArea.tableModel.removeRow(historyArea.tableModel.rows.length - 1);
+            }
+        }
     }
 
     onActiveChanged: {

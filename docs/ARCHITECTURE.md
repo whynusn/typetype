@@ -572,6 +572,7 @@ src/qml/typing/TypingEndedHandler.qml       # 跟打页结束处理（Phase 4-pa
 src/qml/typing/TypingSegmentNavigator.qml   # 跟打页分片导航触发（Phase 4-part7：requestRandom/requestPrev/requestNext 纯判定 + 五路信号，wenlaiLoading 守卫与晴发文段/分片段二选一，不直引 appBridge；页面 trigger 函数已删除，判定输入供给与动作执行在调用方，见 ADR-078）
 src/qml/typing/TypingLoadResultHandler.qml  # 跟打页载文结果处理（Phase 4-part8：handleLoaded/handleLoadFailed/handleAiPartial 分发 + loaded/failed/aiPartial 三路信号，四类失败标题映射收敛一处，AI 局部文本加载中守卫，不直引 appBridge；页面载文 Connections 只做转发，动作执行在信号接线，见 ADR-079）
 src/qml/typing/TypingActivationHandler.qml  # 跟打页页面激活恢复（Phase 4-part9：handleActivated/handleReadOnlyRecovery 两步判定 + 五路信号，首次标记迁入组件，恢复分支读首次载文后新鲜 textReadOnly，不直引 appBridge；页面 onActiveChanged 只做两步转发，动作执行在信号接线，见 ADR-080）
+src/qml/typing/TypingHistoryHandler.qml     # 跟打页历史记录（Phase 4-part10：handleRecord 判定 + 两路信号，segmentNo 缺失补空后插入第 0 行、再按 maxRows 截断，插入在前截断在后，上限常量迁入组件，不直引 appBridge/historyArea；页面 onHistoryRecordUpdated 只做转发，后台定时器守卫仍在页面，见 ADR-081）
 ```
 
 ### 配置字段
