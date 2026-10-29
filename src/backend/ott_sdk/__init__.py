@@ -146,4 +146,10 @@ extract 失败为空串、replace 失败为原文本）；本模块自身不读�
 不调随机源、不启动子进程，时钟取值、随机源与子进程通道仍在
 调用方注入；至此 DSL 子系统收尾，ott_dsl 只剩效应注入、原语表
 装配与求值器包装）。
+及 ott_sdk.hub_client（Phase 3b-part50，3b 收尾：组装式订阅客户端——
+subscribe / HubSubscription / InstanceClient，把此前各批纯核心组装
+为第三方可直接用的客户端：manifest 订阅、原始 manifest 验签 +
+TOFU 信任判定、源枚举、ott-instance 的 Service / Static 双 profile
+条目 / 详情 / 分段；默认传输为标准库 urllib，可注入抓取函数；
+动态源只枚举不执行；至此 Phase 3b 宣告完成，见 ADR-071）。
 """
