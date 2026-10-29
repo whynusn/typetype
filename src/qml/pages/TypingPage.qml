@@ -36,6 +36,17 @@ Item {
         upperPane.text = plainText;
     }
 
+    // 分片结算三路（fail / pass / advance-next）共用的清 pane 动作：
+    // 下 pane 清空、上 pane 光标归 0 后清空；原 onTypingEnded 内三处
+    // 逐字相同的代码块收敛于此，行为不变。
+    function _clearTypingPanes() {
+        lowerPane.suppressTextChanged = true;
+        lowerPane.text = "";
+        lowerPane.suppressTextChanged = false;
+        upperPane.setCursorAndScroll(0, false);
+        upperPane.text = "";
+    }
+
     function applyLoadedText(plainText) {
         typingPage.loadErrorMessage = "";
         lowerPane.suppressTextChanged = true;
@@ -155,6 +166,34 @@ Item {
         id: typingShareFormatter
     }
 
+    // 跟打结束处理（见 TypingEndedHandler.qml）：分片结算 / 晴发文自动
+    // 推进 / 正常复制成绩的分支判定整体迁入组件，页面只做分片结果
+    // 收集与信号动作执行，不直写判定分支。
+    TypingEndedHandler {
+        id: typingEndedHandler
+        onSliceFail: {
+            typingPage._clearTypingPanes();
+            appBridge.handleSliceRetype();
+        }
+        onSlicePass: {
+            typingPage._clearTypingPanes();
+            appBridge.handleSliceRetypeNoDecrease();
+        }
+        onSliceAdvanceNext: {
+            typingPage._clearTypingPanes();
+            appBridge.loadNextSlice();
+        }
+        // advance 且 onFailAction 为 none 的原分支与 handleRetypeRequest
+        // 逐字等价（只清下 pane、重载当前上 pane 文本、延迟同步 lastText），
+        // 直接复用，不再重复写一遍。
+        onSliceAdvanceReload: typingPage.handleRetypeRequest()
+        onWenlaiAutoNext: appBridge.loadNextWenlaiSegmentWithScore()
+        onNormalFinish: {
+            appBridge.copyScoreMessage();
+            typingNotifier.notifySuccess(qsTr("成绩已复制到剪贴板"), 1600);
+        }
+    }
+
     // 载文结果必须始终处理，不守卫 active——否则异步载文完成时若页面恰好非活跃
     // （如窗口管理器短暂失焦），textLoaded 信号被静默丢弃，readOnly 卡在 true。
     // 用 Item 包裹 Connections，避免 Qt 在页面层级误报 Window.window 警告
@@ -230,50 +269,16 @@ Item {
         }
 
         function onTypingEnded() {
+            // 分片结果收集仍在页面（appBridge 编排调用）；分支判定见
+            // TypingEndedHandler.handleEnded，动作由组件信号接线执行。
             if (appBridge && appBridge.sliceMode) {
                 appBridge.collectSliceResult();
                 var result = appBridge.checkSliceResult();
-                if (result === "fail") {
-                    // 基础指标未达标：降击 + 重打
-                    lowerPane.suppressTextChanged = true;
-                    lowerPane.text = "";
-                    lowerPane.suppressTextChanged = false;
-                    upperPane.setCursorAndScroll(0, false);
-                    upperPane.text = "";
-                    appBridge.handleSliceRetype();
-                } else if (result === "pass") {
-                    // 基础指标达标，但连达标次数未满：重打，不降击
-                    lowerPane.suppressTextChanged = true;
-                    lowerPane.text = "";
-                    lowerPane.suppressTextChanged = false;
-                    upperPane.setCursorAndScroll(0, false);
-                    upperPane.text = "";
-                    appBridge.handleSliceRetypeNoDecrease();
-                } else {
-                    // advance：连达标次数已满，推进下一段
-                    if (appBridge.getOnFailAction() !== "none") {
-                        lowerPane.suppressTextChanged = true;
-                        lowerPane.text = "";
-                        lowerPane.suppressTextChanged = false;
-                        upperPane.setCursorAndScroll(0, false);
-                        upperPane.text = "";
-                        appBridge.loadNextSlice();
-                    } else {
-                        lowerPane.suppressTextChanged = true;
-                        lowerPane.text = "";
-                        lowerPane.suppressTextChanged = false;
-                        appBridge.handleLoadedText(upperPane.textDocument, upperPane.text);
-                        Qt.callLater(function() {
-                            lowerPane.lastText = lowerPane.text;
-                        });
-                    }
-                }
-            } else if (appBridge && appBridge.isWenlaiActive && appBridge.wenlaiSegmentMode === "auto") {
-                appBridge.loadNextWenlaiSegmentWithScore();
+                typingEndedHandler.handleEnded(true, false, "", result, appBridge.getOnFailAction());
             } else {
-                // 正常模式：复制成绩，不弹结束窗
-                appBridge.copyScoreMessage();
-                typingNotifier.notifySuccess(qsTr("成绩已复制到剪贴板"), 1600)
+                typingEndedHandler.handleEnded(false,
+                    appBridge ? appBridge.isWenlaiActive : false,
+                    appBridge ? appBridge.wenlaiSegmentMode : "", "", "");
             }
         }
     }

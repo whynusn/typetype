@@ -1,0 +1,100 @@
+"""跟打结束处理子系统组件化接口测试（Phase 4-part6）。
+
+无需 Qt 的静态接口交叉检查：TypingEndedHandler 组件声明的信号与
+handleEnded 分支，必须与 TypingPage.qml 的实例接线一一对应；
+组件不得直引 appBridge / upperPane / lowerPane / typingNotifier
+（接口契约：判定输入由调用方传入，动作由信号接线执行，见
+ADR-072/073/074/075/076 惯例）。
+
+注意：这只是接口契约测试，不能替代冒烟/真机验收；QML 真实加载
+由 tests/ui_probe 冒烟覆盖。
+"""
+
+import re
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+TYPING_DIR = REPO_ROOT / "src/qml/typing"
+PAGE = REPO_ROOT / "src/qml/pages/TypingPage.qml"
+COMPONENT = TYPING_DIR / "TypingEndedHandler.qml"
+QMLDIR = TYPING_DIR / "qmldir"
+
+# 组件信号 -> 页面接线里必须出现的动作（子串断言）
+EXPECTED_SIGNALS = {
+    "sliceFail": "appBridge.handleSliceRetype();",
+    "slicePass": "appBridge.handleSliceRetypeNoDecrease();",
+    "sliceAdvanceNext": "appBridge.loadNextSlice();",
+    "sliceAdvanceReload": "handleRetypeRequest()",
+    "wenlaiAutoNext": "appBridge.loadNextWenlaiSegmentWithScore()",
+    "normalFinish": "appBridge.copyScoreMessage();",
+}
+
+
+def _read(path: Path) -> str:
+    return path.read_text(encoding="utf-8")
+
+
+def _code_lines(source: str) -> list[str]:
+    return [line for line in source.splitlines() if not line.strip().startswith("//")]
+
+
+def test_component_and_qmldir_registration_exist():
+    assert COMPONENT.is_file(), "missing TypingEndedHandler.qml"
+    qmldir = _read(QMLDIR)
+    assert re.search(
+        r"^TypingEndedHandler 254\.0 TypingEndedHandler\.qml$", qmldir, re.MULTILINE
+    )
+
+
+def test_component_declares_signals_and_all_decision_branches():
+    source = _read(COMPONENT)
+    for signal in EXPECTED_SIGNALS:
+        assert f"signal {signal}" in source, f"missing signal {signal}"
+    assert (
+        "function handleEnded(sliceMode, isWenlaiActive, wenlaiSegmentMode, "
+        "sliceResult, onFailAction)" in source
+    )
+    # 分片结算三路 + advance 内 onFailAction 判定、晴发文自动、正常收尾
+    assert 'if (sliceResult === "fail")' in source
+    assert 'else if (sliceResult === "pass")' in source
+    assert 'else if (onFailAction !== "none")' in source
+    assert 'else if (isWenlaiActive && wenlaiSegmentMode === "auto")' in source
+    for signal in EXPECTED_SIGNALS:
+        assert f"root.{signal}();" in source, f"missing emit {signal}"
+    # 判定组件不碰业务对象：只发信号，动作由调用方执行
+    code = "\n".join(_code_lines(source))
+    assert "appBridge" not in code
+    assert "upperPane" not in code
+    assert "lowerPane" not in code
+    assert "typingNotifier" not in code
+
+
+def test_page_wires_all_signals_and_keeps_collection_only():
+    page = _read(PAGE)
+    assert "TypingEndedHandler {" in page
+    assert "id: typingEndedHandler" in page
+    for signal, action in EXPECTED_SIGNALS.items():
+        assert f"on{signal[0].upper()}{signal[1:]}:" in page, (
+            f"missing handler {signal}"
+        )
+        assert action in page, f"missing action for {signal}"
+    # 正常收尾的成功通知仍在页面接线内完成
+    assert 'typingNotifier.notifySuccess(qsTr("成绩已复制到剪贴板"), 1600)' in page
+    # 页面 onTypingEnded 只剩分片结果收集与判定委托，不再含分支判定
+    on_ended = page[page.index("function onTypingEnded()") :]
+    on_ended = on_ended[: on_ended.index("\n        }\n")]
+    assert "appBridge.collectSliceResult();" in on_ended
+    assert "appBridge.checkSliceResult();" in on_ended
+    assert "typingEndedHandler.handleEnded(" in on_ended
+    assert 'sliceResult === "fail"' not in on_ended
+    assert 'sliceResult === "pass"' not in on_ended
+    assert 'onFailAction !== "none"' not in on_ended
+    assert 'wenlaiSegmentMode === "auto"' not in on_ended
+
+
+def test_page_clear_helper_deduplicates_slice_clear_blocks():
+    page = _read(PAGE)
+    assert "function _clearTypingPanes()" in page
+    # 三路分片结算动作共用同一清 pane 辅助，不再各写一遍清 pane 代码
+    assert page.count("typingPage._clearTypingPanes();") == 3
+    assert "upperPane.setCursorAndScroll(0, false);" in page

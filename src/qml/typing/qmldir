@@ -19,3 +19,4 @@ TypingShortcuts 254.0 TypingShortcuts.qml
 TypingFontConfig 254.0 TypingFontConfig.qml
 TypingNotifier 254.0 TypingNotifier.qml
 TypingShareFormatter 254.0 TypingShareFormatter.qml
+TypingEndedHandler 254.0 TypingEndedHandler.qml
