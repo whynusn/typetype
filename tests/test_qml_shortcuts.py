@@ -53,22 +53,30 @@ def test_wenlai_previous_segment_shortcut_matches_typesunny_ctrl_o():
     `event.key === Qt.Key_O` 分支；行为契约由 Shortcut 断言承载。
     """
     typing_page = QML_DIR / "pages/TypingPage.qml"
+    shortcuts = QML_DIR / "typing/TypingShortcuts.qml"
     lower_pane = QML_DIR / "typing/LowerPane.qml"
     tp_source = typing_page.read_text(encoding="utf-8")
+    sc_source = shortcuts.read_text(encoding="utf-8")
     lp_source = lower_pane.read_text(encoding="utf-8")
-    assert 'sequence: "Ctrl+O"' in tp_source
+    # 快捷键已随 Phase 4-part3 迁入 TypingShortcuts 组件，页面只留信号接线
+    assert 'sequence: "Ctrl+O"' in sc_source
+    assert "onPrevSegmentRequested" in tp_source
     assert "triggerPrevSegment()" in tp_source
     assert "event.key === Qt.Key_O" not in tp_source
+    assert "event.key === Qt.Key_O" not in sc_source
     assert "event.key === Qt.Key_O" not in lp_source
 
 
 def test_enter_shortcut_toggles_typing_pause():
     typing_page = QML_DIR / "pages/TypingPage.qml"
+    shortcuts = QML_DIR / "typing/TypingShortcuts.qml"
     lower_pane = QML_DIR / "typing/LowerPane.qml"
-    tp_source = typing_page.read_text(encoding="utf-8")
+    sc_source = shortcuts.read_text(encoding="utf-8")
     lp_source = lower_pane.read_text(encoding="utf-8")
-    assert "Qt.Key_Return" in tp_source
-    assert "Qt.Key_Enter" in tp_source
+    # Enter 分发已迁入 TypingShortcuts.handleKeyPress，页面经 pauseToggled 接线
+    assert "Qt.Key_Return" in sc_source
+    assert "Qt.Key_Enter" in sc_source
+    assert "onPauseToggled" in typing_page.read_text(encoding="utf-8")
     assert "Qt.Key_Return" in lp_source
     assert "Qt.Key_Enter" in lp_source
     assert "toggleTypingPause" in BRIDGE_SLOTS
@@ -105,15 +113,19 @@ def test_settings_manual_wenlai_mode_prompt_matches_typesunny():
 
 def test_window_level_shortcuts_drive_wenlai_actions_without_text_focus():
     typing_page = QML_DIR / "pages/TypingPage.qml"
+    shortcuts = QML_DIR / "typing/TypingShortcuts.qml"
     source = typing_page.read_text(encoding="utf-8")
+    sc_source = shortcuts.read_text(encoding="utf-8")
     refs = _get_qml_refs(source)
-    assert "Shortcut" in source
-    assert 'sequence: "Ctrl+R"' in source
-    assert 'sequence: "Meta+R"' in source
+    # Shortcut 对象已迁入 TypingShortcuts 组件，页面只留信号接线与 trigger 函数
+    assert "Shortcut" in sc_source
+    assert 'sequence: "Ctrl+R"' in sc_source
+    assert 'sequence: "Meta+R"' in sc_source
+    assert "onRandomRequested" in source
     assert "triggerRandomWenlaiText()" in source
     assert "loadRandomWenlaiText" in refs and "loadRandomWenlaiText" in BRIDGE_SLOTS
-    assert 'sequence: "Ctrl+O"' in source
-    assert 'sequence: "Ctrl+P"' in source
+    assert 'sequence: "Ctrl+O"' in sc_source
+    assert 'sequence: "Ctrl+P"' in sc_source
     assert "triggerPrevSegment()" in source
     assert "triggerNextSegment()" in source
 
@@ -182,12 +194,15 @@ def test_ai_recommend_button_shows_ctrl_e_shortcut():
 def test_ctrl_e_shortcut_triggers_ai_text():
     """Ctrl+E 由 WindowShortcut 触发 AI 文本请求（Keys 分支已被遮蔽删除）。"""
     typing_page = PROJECT_ROOT / "src/qml/pages/TypingPage.qml"
+    shortcuts = PROJECT_ROOT / "src/qml/typing/TypingShortcuts.qml"
     tp = typing_page.read_text(encoding="utf-8")
+    sc = shortcuts.read_text(encoding="utf-8")
     # 词边界：Qt.Key_Enter 含子串 "Qt.Key_E"，裸 `in` 会误判
     assert not re.search(r"event\.key === Qt\.Key_E\b", tp)
+    assert not re.search(r"event\.key === Qt\.Key_E\b", sc)
     assert "appBridge.requestAiText()" in tp
-    assert 'sequence: "Ctrl+E"' in tp
-    assert 'sequence: "Meta+E"' in tp
+    assert 'sequence: "Ctrl+E"' in sc
+    assert 'sequence: "Meta+E"' in sc
 
 
 def test_tool_line_has_no_load_text_button():

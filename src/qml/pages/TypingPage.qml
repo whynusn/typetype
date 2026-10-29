@@ -130,148 +130,10 @@ Item {
         }
     }
 
-    function handleKeyPressEvent(event) {
-        var shortcutPressed = (event.modifiers & Qt.ControlModifier) || (event.modifiers & Qt.MetaModifier);
-
-        // --- Enter 暂停 / 继续 ---
-        if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
-            if (appBridge)
-                appBridge.toggleTypingPause();
-            event.accepted = true;
-            return;
-        }
-
-        // 检测是否按下了平台快捷键修饰键（Windows/Linux: Ctrl, macOS: Command）
-        if (shortcutPressed) {
-            if (event.key === Qt.Key_Plus || event.key === Qt.Key_Equal) {
-                // 放大
-                fontMetricsText.sharedFontSize = Math.min(72, fontMetricsText.sharedFontSize + 2);
-                event.accepted = true;
-            } else if (event.key === Qt.Key_Minus) {
-                // 缩小
-                fontMetricsText.sharedFontSize = Math.max(8, fontMetricsText.sharedFontSize - 2);
-                event.accepted = true;
-            }
-        }
-
-        // --- F2 按键响应（载文设置）---
-        if (event.key === Qt.Key_F2) {
-            typingPage.openSliceConfig();
-            event.accepted = true;
-        }
-
-        // --- F3 按键响应 ---
-        if (event.key === Qt.Key_F3) {
-            handleRetypeRequest();
-            event.accepted = true;
-        }
-
-        // --- F4 按键响应 ---
-        if (event.key === Qt.Key_F4) {
-            if (appBridge)
-                appBridge.requestShuffle();
-            event.accepted = true;
-        }
-
-        // --- Ctrl+L 乱序 ---
-        if (shortcutPressed && event.key === Qt.Key_L) {
-            if (appBridge)
-                appBridge.requestShuffle();
-            event.accepted = true;
-        }
-
-        // --- Ctrl+V 剪贴板载文 ---
-        if (shortcutPressed && event.key === Qt.Key_V) {
-            if (appBridge)
-                appBridge.loadTextFromClipboard();
-            event.accepted = true;
-        }
-
-        // 注意：Ctrl+R/O/U/D/P/E 由下方 Shortcut（WindowShortcut 上下文）统一接管，
-        // shortcut-override 优先于 item 按键分发，此处不要再写同名分支（会成死代码并漂移）。
-    }
-
     //======================================
 
     // 监听键盘按键
     focus: true
-
-    Shortcut {
-        sequence: "Ctrl+R"
-        context: Qt.WindowShortcut
-        enabled: typingPage.active
-        onActivated: typingPage.triggerRandomWenlaiText()
-    }
-
-    Shortcut {
-        sequence: "Meta+R"
-        context: Qt.WindowShortcut
-        enabled: typingPage.active
-        onActivated: typingPage.triggerRandomWenlaiText()
-    }
-
-    Shortcut {
-        sequence: "Ctrl+O"
-        context: Qt.WindowShortcut
-        enabled: typingPage.active
-        onActivated: typingPage.triggerPrevSegment()
-    }
-
-    Shortcut {
-        sequence: "Meta+O"
-        context: Qt.WindowShortcut
-        enabled: typingPage.active
-        onActivated: typingPage.triggerPrevSegment()
-    }
-
-    Shortcut {
-        sequence: "Ctrl+D"
-        context: Qt.WindowShortcut
-        enabled: typingPage.active
-        onActivated: toolLine.requestSendText()
-    }
-
-    Shortcut {
-        sequence: "Ctrl+U"
-        context: Qt.WindowShortcut
-        enabled: typingPage.active
-        onActivated: typingPage.triggerPrevSegment()
-    }
-
-    Shortcut {
-        sequence: "Meta+U"
-        context: Qt.WindowShortcut
-        enabled: typingPage.active
-        onActivated: typingPage.triggerPrevSegment()
-    }
-
-    Shortcut {
-        sequence: "Ctrl+P"
-        context: Qt.WindowShortcut
-        enabled: typingPage.active
-        onActivated: typingPage.triggerNextSegment()
-    }
-
-    Shortcut {
-        sequence: "Meta+P"
-        context: Qt.WindowShortcut
-        enabled: typingPage.active
-        onActivated: typingPage.triggerNextSegment()
-    }
-
-    Shortcut {
-        sequence: "Ctrl+E"
-        context: Qt.WindowShortcut
-        enabled: typingPage.active
-        onActivated: { if (appBridge) appBridge.requestAiText() }
-    }
-
-    Shortcut {
-        sequence: "Meta+E"
-        context: Qt.WindowShortcut
-        enabled: typingPage.active
-        onActivated: { if (appBridge) appBridge.requestAiText() }
-    }
 
     // ==========================================
     // 字体加载与配置（阅读/跟打专用）
@@ -543,7 +405,27 @@ Item {
     }
 
     Keys.onPressed: function (event) {
-        handleKeyPressEvent(event);
+        typingShortcuts.handleKeyPress(event);
+    }
+
+    // 键盘快捷键子系统：WindowShortcut + 按键分发（见 TypingShortcuts.qml）。
+    // 按键事件沿祖先链冒泡到页面根，故分发仍由页面根的按键入口触发，
+    // 组件内只放 Shortcut（WindowShortcut 上下文不依赖焦点）。
+    TypingShortcuts {
+        id: typingShortcuts
+        active: typingPage.active
+        onRandomRequested: typingPage.triggerRandomWenlaiText()
+        onPrevSegmentRequested: typingPage.triggerPrevSegment()
+        onNextSegmentRequested: typingPage.triggerNextSegment()
+        onSendTextRequested: toolLine.requestSendText()
+        onAiTextRequested: { if (appBridge) appBridge.requestAiText(); }
+        onPauseToggled: { if (appBridge) appBridge.toggleTypingPause(); }
+        onZoomInRequested: fontMetricsText.sharedFontSize = Math.min(72, fontMetricsText.sharedFontSize + 2)
+        onZoomOutRequested: fontMetricsText.sharedFontSize = Math.max(8, fontMetricsText.sharedFontSize - 2)
+        onSliceConfigRequested: typingPage.openSliceConfig()
+        onRetypeRequested: typingPage.handleRetypeRequest()
+        onShuffleRequested: { if (appBridge) appBridge.requestShuffle(); }
+        onClipboardLoadRequested: { if (appBridge) appBridge.loadTextFromClipboard(); }
     }
 
     property bool firstActivation: true
