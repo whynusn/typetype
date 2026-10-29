@@ -113,9 +113,11 @@ def test_page_instances_call_sites_and_no_residual_logic():
     assert "id: typingToolRequests" in page
     assert "toolLine: toolLine" in page
     assert "active: typingPage.active" in page
-    # 字帖刷新调用点：载文成功 1、光标变化 1、字帖状态变化 1，
-    # 均从 appBridge 取值后传入（appBridge 为空时传 false / -1）
-    assert page.count("typingZitiHint.refresh(") == 3
+    # 字帖刷新调用点：载文成功 1、光标/字帖同步接线 1（Phase 4-part15
+    # 起光标变化与字帖状态变化两路合并为 TypingCursorSync 的一路信号，
+    # 页面只写一次刷新接线），均从 appBridge 取值后传入（appBridge
+    # 为空时传 false / -1）
+    assert page.count("typingZitiHint.refresh(") == 2
     assert "appBridge ? appBridge.zitiEnabled : false" in page
     assert "appBridge ? appBridge.getCursorPos() : -1" in page
     # 查帖回调随每次 refresh 调用以函数参数传入（不存为 var 属性，
@@ -124,7 +126,7 @@ def test_page_instances_call_sites_and_no_residual_logic():
         page.count(
             'function(ch) { return appBridge ? appBridge.getZitiHint(ch) : ""; }'
         )
-        == 3
+        == 2
     )
     assert "hintForChar: function(ch)" not in page
     # 字帖提示条绑定改走组件提示文本

@@ -16,6 +16,7 @@ Item {
     // （pane 文本生命周期见 TypingPaneTextHandler.qml；
     // 分片状态同步与切分见 TypingSliceStatus.qml；
     // LowerPane 焦点同步与分片状态同步接线见 TypingBridgeSync.qml；
+    // 光标位置与字帖状态同步见 TypingCursorSync.qml；
     // 分片配置跳转见 TypingHubNavigator.qml；
     // 字帖提示见 TypingZitiHint.qml；
     // 工具栏请求转发见 TypingToolRequests.qml）。
@@ -158,20 +159,16 @@ Item {
         }
     }
 
-    // 光标/字体状态变化需要守卫，防止页面切换后旧事件干扰
-    Connections {
-        target: appBridge
-        enabled: typingPage.active
-
-        function onCursorPosChanged(newPos) {
-            typingZitiHint.refresh(
-                appBridge ? appBridge.zitiEnabled : false,
-                appBridge ? appBridge.getCursorPos() : -1,
-                upperPane.text,
-                function(ch) { return appBridge ? appBridge.getZitiHint(ch) : ""; });
-        }
-
-        function onZitiStateChanged() {
+    // 光标/字帖同步（见 TypingCursorSync.qml）：光标位置变化与
+    // 字帖状态变化两路原体逐字相同，均调一次字帖刷新，故合并为
+    // 一路 zitiRefreshRequested 信号，页面只写一次刷新接线；守卫
+    // 仍为 typingPage.active，刷新输入在信号到达时从 appBridge /
+    // upperPane 现取，与原两路调用点时序一致。
+    TypingCursorSync {
+        id: typingCursorSync
+        bridge: appBridge
+        active: typingPage.active
+        onZitiRefreshRequested: {
             typingZitiHint.refresh(
                 appBridge ? appBridge.zitiEnabled : false,
                 appBridge ? appBridge.getCursorPos() : -1,

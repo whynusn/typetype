@@ -579,6 +579,7 @@ src/qml/typing/TypingSliceStatus.qml         # 跟打页分片状态同步与切
 src/qml/typing/TypingZitiHint.qml            # 跟打页字帖提示（Phase 4-part13：currentHint 属性 + refresh 字帖刷新，开关守卫/光标越界取字/查帖回调随调用以函数参数传入，不直引 appBridge；页面具名函数区清零，见 ADR-084）
 src/qml/typing/TypingToolRequests.qml        # 跟打页工具栏请求转发（Phase 4-part13：内部 Connections 以 toolLine 为 target、active 为开关，六路请求转发信号，不直引 appBridge；页面只做信号动作执行，requestAiText 仍由 ToolLine 实例直调，见 ADR-084）
 src/qml/typing/TypingBridgeSync.qml          # 跟打页桥接同步接线（Phase 4-part14：LowerPane 焦点同步与分片状态同步两处 Connections，守卫各不相同不可合并——焦点同步守卫 active，分片状态同步只守卫 bridge 非空；三路 *Requested 信号，不直引 appBridge；页面只做信号动作执行，见 ADR-085）
+src/qml/typing/TypingCursorSync.qml          # 跟打页光标/字帖同步（Phase 4-part15：光标位置变化与字帖状态变化两路原体逐字相同，合并为一路 zitiRefreshRequested 信号，守卫 active，刷新输入由页面接线现取，不直引 appBridge；页面刷新调用点 3 → 2，见 ADR-086）
 ```
 
 ### 配置字段
