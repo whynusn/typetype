@@ -58,10 +58,11 @@ def test_wenlai_previous_segment_shortcut_matches_typesunny_ctrl_o():
     tp_source = typing_page.read_text(encoding="utf-8")
     sc_source = shortcuts.read_text(encoding="utf-8")
     lp_source = lower_pane.read_text(encoding="utf-8")
-    # 快捷键已随 Phase 4-part3 迁入 TypingShortcuts 组件，页面只留信号接线
+    # 快捷键已随 Phase 4-part3 迁入 TypingShortcuts 组件，页面只留信号接线；
+    # Phase 4-part7 起上一段触发判定迁入 TypingSegmentNavigator 组件
     assert 'sequence: "Ctrl+O"' in sc_source
     assert "onPrevSegmentRequested" in tp_source
-    assert "triggerPrevSegment()" in tp_source
+    assert "typingSegmentNavigator.requestPrev(" in tp_source
     assert "event.key === Qt.Key_O" not in tp_source
     assert "event.key === Qt.Key_O" not in sc_source
     assert "event.key === Qt.Key_O" not in lp_source
@@ -117,17 +118,18 @@ def test_window_level_shortcuts_drive_wenlai_actions_without_text_focus():
     source = typing_page.read_text(encoding="utf-8")
     sc_source = shortcuts.read_text(encoding="utf-8")
     refs = _get_qml_refs(source)
-    # Shortcut 对象已迁入 TypingShortcuts 组件，页面只留信号接线与 trigger 函数
+    # Shortcut 对象已迁入 TypingShortcuts 组件，页面只留信号接线；
+    # Phase 4-part7 起导航触发判定迁入 TypingSegmentNavigator 组件
     assert "Shortcut" in sc_source
     assert 'sequence: "Ctrl+R"' in sc_source
     assert 'sequence: "Meta+R"' in sc_source
     assert "onRandomRequested" in source
-    assert "triggerRandomWenlaiText()" in source
+    assert "typingSegmentNavigator.requestRandom(" in source
     assert "loadRandomWenlaiText" in refs and "loadRandomWenlaiText" in BRIDGE_SLOTS
     assert 'sequence: "Ctrl+O"' in sc_source
     assert 'sequence: "Ctrl+P"' in sc_source
-    assert "triggerPrevSegment()" in source
-    assert "triggerNextSegment()" in source
+    assert "typingSegmentNavigator.requestPrev(" in source
+    assert "typingSegmentNavigator.requestNext(" in source
 
 
 def test_wenlai_button_is_disabled_and_spinner_only_while_loading():

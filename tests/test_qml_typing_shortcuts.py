@@ -19,10 +19,12 @@ COMPONENT = TYPING_DIR / "TypingShortcuts.qml"
 QMLDIR = TYPING_DIR / "qmldir"
 
 # 组件信号 -> 页面接线里必须出现的转发目标（子串断言）
+# Phase 4-part7 起：快捷键信号不再经页面 trigger 函数转发，改调
+# TypingSegmentNavigator 组件函数（判定输入由页面供给）。
 EXPECTED_SIGNALS = {
-    "randomRequested": "triggerRandomWenlaiText()",
-    "prevSegmentRequested": "triggerPrevSegment()",
-    "nextSegmentRequested": "triggerNextSegment()",
+    "randomRequested": "typingSegmentNavigator.requestRandom(",
+    "prevSegmentRequested": "typingSegmentNavigator.requestPrev(",
+    "nextSegmentRequested": "typingSegmentNavigator.requestNext(",
     "sendTextRequested": "toolLine.requestSendText()",
     "aiTextRequested": "appBridge.requestAiText()",
     "pauseToggled": "appBridge.toggleTypingPause()",

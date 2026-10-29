@@ -110,37 +110,6 @@ Item {
         return parts.length > 1 ? parts[1] : "";
     }
 
-    function triggerRandomWenlaiText() {
-        if (appBridge && appBridge.wenlaiLoading)
-            return;
-        if (appBridge)
-            appBridge.loadRandomWenlaiText();
-    }
-
-    function triggerPrevSegment() {
-        if (appBridge && appBridge.wenlaiLoading)
-            return;
-        if (appBridge) {
-            if (appBridge.isWenlaiActive && !appBridge.sliceMode) {
-                appBridge.loadPrevWenlaiSegment();
-            } else {
-                appBridge.loadPrevSlice();
-            }
-        }
-    }
-
-    function triggerNextSegment() {
-        if (appBridge && appBridge.wenlaiLoading)
-            return;
-        if (appBridge) {
-            if (appBridge.isWenlaiActive && !appBridge.sliceMode) {
-                appBridge.loadNextWenlaiSegment();
-            } else {
-                appBridge.loadNextSlice();
-            }
-        }
-    }
-
     //======================================
 
     // 监听键盘按键
@@ -169,6 +138,33 @@ Item {
     // 跟打结束处理（见 TypingEndedHandler.qml）：分片结算 / 晴发文自动
     // 推进 / 正常复制成绩的分支判定整体迁入组件，页面只做分片结果
     // 收集与信号动作执行，不直写判定分支。
+    // 分片导航触发（见 TypingSegmentNavigator.qml）：晴发文随机换段与
+    // 上一段/下一段的 wenlaiLoading 守卫与晴发文段/分片段二选一判定
+    // 整体迁入组件，页面只做判定输入供给与信号动作执行。
+    TypingSegmentNavigator {
+        id: typingSegmentNavigator
+        onRandomRequested: {
+            if (appBridge)
+                appBridge.loadRandomWenlaiText();
+        }
+        onPrevWenlaiRequested: {
+            if (appBridge)
+                appBridge.loadPrevWenlaiSegment();
+        }
+        onPrevSliceRequested: {
+            if (appBridge)
+                appBridge.loadPrevSlice();
+        }
+        onNextWenlaiRequested: {
+            if (appBridge)
+                appBridge.loadNextWenlaiSegment();
+        }
+        onNextSliceRequested: {
+            if (appBridge)
+                appBridge.loadNextSlice();
+        }
+    }
+
     TypingEndedHandler {
         id: typingEndedHandler
         onSliceFail: {
@@ -307,7 +303,7 @@ Item {
         }
 
         function onRequestLoadWenlai() {
-            typingPage.triggerRandomWenlaiText();
+            typingSegmentNavigator.requestRandom(appBridge ? appBridge.wenlaiLoading : false);
         }
 
         function onRequestRetype() {
@@ -359,9 +355,9 @@ Item {
     TypingShortcuts {
         id: typingShortcuts
         active: typingPage.active
-        onRandomRequested: typingPage.triggerRandomWenlaiText()
-        onPrevSegmentRequested: typingPage.triggerPrevSegment()
-        onNextSegmentRequested: typingPage.triggerNextSegment()
+        onRandomRequested: typingSegmentNavigator.requestRandom(appBridge ? appBridge.wenlaiLoading : false)
+        onPrevSegmentRequested: typingSegmentNavigator.requestPrev(appBridge ? appBridge.wenlaiLoading : false, appBridge ? appBridge.isWenlaiActive : false, appBridge ? appBridge.sliceMode : false)
+        onNextSegmentRequested: typingSegmentNavigator.requestNext(appBridge ? appBridge.wenlaiLoading : false, appBridge ? appBridge.isWenlaiActive : false, appBridge ? appBridge.sliceMode : false)
         onSendTextRequested: toolLine.requestSendText()
         onAiTextRequested: { if (appBridge) appBridge.requestAiText(); }
         onPauseToggled: { if (appBridge) appBridge.toggleTypingPause(); }
