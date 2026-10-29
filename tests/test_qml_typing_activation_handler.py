@@ -96,7 +96,10 @@ def test_page_wires_signals_and_forwards_both_steps_in_order():
     assert "appBridge.setTextId(0);" in body
     assert "onLoadTextRequested:" in body
     assert "appBridge.requestLoadText(key);" in body
-    assert "onRetypeRequested: typingPage.handleRetypeRequest()" in body
+    assert (
+        "onRetypeRequested: typingPaneTextHandler.handleRetypeRequest(upperPane.text)"
+        in body
+    )
     # onActiveChanged 只做两步转发，不再直写判定分支；顺序不可调换
     active_block = re.search(r"onActiveChanged: \{(.*?)\n    \}", page, re.DOTALL)
     assert active_block, "page has no onActiveChanged"

@@ -24,7 +24,7 @@ EXPECTED_SIGNALS = {
     "sliceFail": "appBridge.handleSliceRetype();",
     "slicePass": "appBridge.handleSliceRetypeNoDecrease();",
     "sliceAdvanceNext": "appBridge.loadNextSlice();",
-    "sliceAdvanceReload": "handleRetypeRequest()",
+    "sliceAdvanceReload": "typingPaneTextHandler.handleRetypeRequest(upperPane.text)",
     "wenlaiAutoNext": "appBridge.loadNextWenlaiSegmentWithScore()",
     "normalFinish": "appBridge.copyScoreMessage();",
 }
@@ -94,7 +94,10 @@ def test_page_wires_all_signals_and_keeps_collection_only():
 
 def test_page_clear_helper_deduplicates_slice_clear_blocks():
     page = _read(PAGE)
-    assert "function _clearTypingPanes()" in page
-    # 三路分片结算动作共用同一清 pane 辅助，不再各写一遍清 pane 代码
-    assert page.count("typingPage._clearTypingPanes();") == 3
+    # Phase 4-part11 起清 pane 辅助迁入 TypingPaneTextHandler：
+    # 页面不再定义 _clearTypingPanes，三路分片结算动作改为调组件函数。
+    assert "function _clearTypingPanes()" not in page
+    assert page.count("typingPaneTextHandler.clearTypingPanes();") == 3
+    # pane 原语（光标归 0、suppress 守卫）只剩 pane 文本组件接线一处
     assert "upperPane.setCursorAndScroll(0, false);" in page
+    assert "lowerPane.suppressTextChanged = true;" in page

@@ -203,7 +203,7 @@ ToolLine.qml / TextLoadHubPage.qml
   -> LoadTextUseCase.load(plan)
   -> QtLocalTextLoader（本地文件）/ OttFederationProvider（OTT 联邦，Worker）
   -> Bridge 按 request identity 接受当前结果 -> textLoaded()
-  -> TypingPage.applyLoadedText()
+  -> TypingPaneTextHandler.applyLoadedText()
 ```
 
 ### 载文请求生命周期
@@ -573,6 +573,7 @@ src/qml/typing/TypingSegmentNavigator.qml   # 跟打页分片导航触发（Phas
 src/qml/typing/TypingLoadResultHandler.qml  # 跟打页载文结果处理（Phase 4-part8：handleLoaded/handleLoadFailed/handleAiPartial 分发 + loaded/failed/aiPartial 三路信号，四类失败标题映射收敛一处，AI 局部文本加载中守卫，不直引 appBridge；页面载文 Connections 只做转发，动作执行在信号接线，见 ADR-079）
 src/qml/typing/TypingActivationHandler.qml  # 跟打页页面激活恢复（Phase 4-part9：handleActivated/handleReadOnlyRecovery 两步判定 + 五路信号，首次标记迁入组件，恢复分支读首次载文后新鲜 textReadOnly，不直引 appBridge；页面 onActiveChanged 只做两步转发，动作执行在信号接线，见 ADR-080）
 src/qml/typing/TypingHistoryHandler.qml     # 跟打页历史记录（Phase 4-part10：handleRecord 判定 + 两路信号，segmentNo 缺失补空后插入第 0 行、再按 maxRows 截断，插入在前截断在后，上限常量迁入组件，不直引 appBridge/historyArea；页面 onHistoryRecordUpdated 只做转发，后台定时器守卫仍在页面，见 ADR-081）
+src/qml/typing/TypingPaneTextHandler.qml     # 跟打页 pane 文本生命周期（Phase 4-part11：applyLoadedText / handleRetypeRequest / clearTypingPanes / setUpperTextSafe 四路编排 + 六路信号，载文落地六步顺序与清下 pane suppress 守卫逐字保留，不直引 appBridge/upperPane/lowerPane；页面只做 pane 原语执行，见 ADR-082）
 ```
 
 ### 配置字段

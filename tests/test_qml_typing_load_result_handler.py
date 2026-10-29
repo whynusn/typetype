@@ -98,7 +98,7 @@ def test_page_wires_signals_and_forwards_all_six_handlers():
     body = block.group(1)
     # 成功接线：原四步动作逐一对应，条件回写守卫齐全
     assert "onLoaded:" in body
-    assert "applyLoadedText(text)" in body
+    assert "typingPaneTextHandler.applyLoadedText(text)" in body
     assert "typingPage.refreshZitiHint()" in body
     assert "if (appBridge && textId > 0) appBridge.setTextId(textId)" in body
     assert "if (appBridge && sourceLabel) appBridge.setTextTitle(sourceLabel)" in body
@@ -109,7 +109,7 @@ def test_page_wires_signals_and_forwards_all_six_handlers():
     assert "typingNotifier.notifyError(title, message)" in body
     # AI 局部接线
     assert "onAiPartial:" in body
-    assert "_setUpperTextSafe(text)" in body
+    assert "typingPaneTextHandler.setUpperTextSafe(text)" in body
     # 载文 Connections 六路只做转发，不再直写处理分支
     for handler, forward in EXPECTED_FORWARDS.items():
         assert f"function {handler}" in page, f"missing forward {handler}"

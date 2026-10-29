@@ -31,7 +31,7 @@ EXPECTED_SIGNALS = {
     "zoomInRequested": "sharedFontSize",
     "zoomOutRequested": "sharedFontSize",
     "sliceConfigRequested": "openSliceConfig()",
-    "retypeRequested": "handleRetypeRequest()",
+    "retypeRequested": "typingPaneTextHandler.handleRetypeRequest(upperPane.text)",
     "shuffleRequested": "appBridge.requestShuffle()",
     "clipboardLoadRequested": "appBridge.loadTextFromClipboard()",
 }

@@ -49,7 +49,8 @@ Item {
     // 载文动作（调用方执行 requestLoadText(key)）。
     signal loadTextRequested(string key)
 
-    // 重打当前段动作（调用方执行 handleRetypeRequest）。
+    // 重打当前段动作（调用方执行
+    // typingPaneTextHandler.handleRetypeRequest(upperPane.text)）。
     signal retypeRequested
 
     // 由 TypingPage 的 onActiveChanged 调用（第一步）。

@@ -14,53 +14,8 @@ Item {
     property string loadErrorMessage: ""
 
     //=====================================
-    // 函数
+    // 函数（pane 文本生命周期见 TypingPaneTextHandler.qml）
     //=====================================
-
-    function handleRetypeRequest() {
-        lowerPane.suppressTextChanged = true;
-        lowerPane.text = "";
-        lowerPane.suppressTextChanged = false;
-        if (appBridge)
-            appBridge.handleLoadedText(upperPane.textDocument, upperPane.text);
-        Qt.callLater(function() {
-            lowerPane.lastText = lowerPane.text;
-        });
-    }
-
-    // 赋新文本前先把光标归 0：旧文长光标靠后、新文更短时，
-    // 赋值瞬间 cursorPosition 越界（QTextCursor::setPosition 越界警告）。
-    function _setUpperTextSafe(plainText) {
-        upperPane.setCursorAndScroll(0, false);
-        upperPane.text = plainText;
-    }
-
-    // 分片结算三路（fail / pass / advance-next）共用的清 pane 动作：
-    // 下 pane 清空、上 pane 光标归 0 后清空；原 onTypingEnded 内三处
-    // 逐字相同的代码块收敛于此，行为不变。
-    function _clearTypingPanes() {
-        lowerPane.suppressTextChanged = true;
-        lowerPane.text = "";
-        lowerPane.suppressTextChanged = false;
-        upperPane.setCursorAndScroll(0, false);
-        upperPane.text = "";
-    }
-
-    function applyLoadedText(plainText) {
-        typingPage.loadErrorMessage = "";
-        lowerPane.suppressTextChanged = true;
-        lowerPane.text = "";
-        lowerPane.suppressTextChanged = false;
-        _setUpperTextSafe(plainText);
-        appBridge.handleLoadedText(upperPane.textDocument, plainText);
-        upperPane.setCursorAndScroll(0, true);
-        // handleLoadedText 完成后，延迟到当前事件循环末尾再同步 lastText。
-        // 这样可以捕获所有异步 onTextChanged 事件（如 IME preedit 清除），
-        // 确保 lastText 始终与 lowerPane.text 一致。
-        Qt.callLater(function() {
-            lowerPane.lastText = lowerPane.text;
-        });
-    }
 
     function syncSliceStatus() {
         typingPage.sliceStatusText = appBridge ? appBridge.getSliceStatus() : "";
@@ -170,7 +125,7 @@ Item {
     TypingLoadResultHandler {
         id: typingLoadResultHandler
         onLoaded: {
-            applyLoadedText(text)
+            typingPaneTextHandler.applyLoadedText(text)
             typingPage.refreshZitiHint()
             if (appBridge && textId > 0) appBridge.setTextId(textId)
             if (appBridge && sourceLabel) appBridge.setTextTitle(sourceLabel)
@@ -181,28 +136,28 @@ Item {
             typingNotifier.notifyError(title, message)
         }
         onAiPartial: {
-            _setUpperTextSafe(text)
+            typingPaneTextHandler.setUpperTextSafe(text)
         }
     }
 
     TypingEndedHandler {
         id: typingEndedHandler
         onSliceFail: {
-            typingPage._clearTypingPanes();
+            typingPaneTextHandler.clearTypingPanes();
             appBridge.handleSliceRetype();
         }
         onSlicePass: {
-            typingPage._clearTypingPanes();
+            typingPaneTextHandler.clearTypingPanes();
             appBridge.handleSliceRetypeNoDecrease();
         }
         onSliceAdvanceNext: {
-            typingPage._clearTypingPanes();
+            typingPaneTextHandler.clearTypingPanes();
             appBridge.loadNextSlice();
         }
-        // advance 且 onFailAction 为 none 的原分支与 handleRetypeRequest
+        // advance 且 onFailAction 为 none 的原分支与重打请求
         // 逐字等价（只清下 pane、重载当前上 pane 文本、延迟同步 lastText），
         // 直接复用，不再重复写一遍。
-        onSliceAdvanceReload: typingPage.handleRetypeRequest()
+        onSliceAdvanceReload: typingPaneTextHandler.handleRetypeRequest(upperPane.text)
         onWenlaiAutoNext: appBridge.loadNextWenlaiSegmentWithScore()
         onNormalFinish: {
             appBridge.copyScoreMessage();
@@ -311,7 +266,7 @@ Item {
         }
 
         function onRequestRetype() {
-            handleRetypeRequest();
+            typingPaneTextHandler.handleRetypeRequest(upperPane.text);
         }
 
         function onRequestOpenSliceConfig() {
@@ -368,7 +323,7 @@ Item {
         onZoomInRequested: typingFontConfig.sharedFontSize = Math.min(72, typingFontConfig.sharedFontSize + 2)
         onZoomOutRequested: typingFontConfig.sharedFontSize = Math.max(8, typingFontConfig.sharedFontSize - 2)
         onSliceConfigRequested: typingPage.openSliceConfig()
-        onRetypeRequested: typingPage.handleRetypeRequest()
+        onRetypeRequested: typingPaneTextHandler.handleRetypeRequest(upperPane.text)
         onShuffleRequested: { if (appBridge) appBridge.requestShuffle(); }
         onClipboardLoadRequested: { if (appBridge) appBridge.loadTextFromClipboard(); }
     }
@@ -396,7 +351,7 @@ Item {
             if (appBridge)
                 appBridge.requestLoadText(key);
         }
-        onRetypeRequested: typingPage.handleRetypeRequest()
+        onRetypeRequested: typingPaneTextHandler.handleRetypeRequest(upperPane.text)
     }
 
     // 历史记录子系统（见 TypingHistoryHandler.qml）：segmentNo 归一化
@@ -412,6 +367,29 @@ Item {
                 historyArea.tableModel.removeRow(historyArea.tableModel.rows.length - 1);
             }
         }
+    }
+
+    // pane 文本生命周期（见 TypingPaneTextHandler.qml）：载文落地、
+    // 重打、清 pane、安全设上文四路编排整体迁入组件，页面只做
+    // pane 原语执行；信号按发出顺序同步执行，顺序即语义。
+    TypingPaneTextHandler {
+        id: typingPaneTextHandler
+        onClearLoadErrorRequested: typingPage.loadErrorMessage = ""
+        onClearLowerPaneRequested: {
+            lowerPane.suppressTextChanged = true;
+            lowerPane.text = "";
+            lowerPane.suppressTextChanged = false;
+        }
+        onSetUpperTextRequested: {
+            upperPane.setCursorAndScroll(0, false);
+            upperPane.text = text;
+        }
+        onLoadedTextRequested: {
+            if (appBridge)
+                appBridge.handleLoadedText(upperPane.textDocument, text);
+        }
+        onScrollUpperToTopRequested: upperPane.setCursorAndScroll(0, true);
+        onSyncLastTextRequested: Qt.callLater(function() { lowerPane.lastText = lowerPane.text; })
     }
 
     onActiveChanged: {
