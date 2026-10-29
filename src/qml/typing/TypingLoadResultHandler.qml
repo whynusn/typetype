@@ -1,0 +1,62 @@
+// TypingLoadResultHandler.qml — 载文结果处理子系统（Phase 4-part8）
+// 从 TypingPage.qml 首个（不守卫 active 的）Connections 抽出：载文成功、
+// 四类载文失败与 AI 文本局部结果共六路信号处理的分发与标题判定
+// 整体迁入，行为逐字保留。组件不直接碰 appBridge / upperPane /
+// lowerPane / typingPage / typingNotifier，一律发信号，由 TypingPage
+// 接信号后执行（与 TypingEndedHandler 等 typing 组件不直引 appBridge
+// 的惯例一致）。
+//
+// 分发与原内联实现一一对应：
+//   载文成功：原样转发 text / textId / sourceLabel，由调用方执行
+//     applyLoadedText、refreshZitiHint 与 textId / sourceLabel 的
+//     条件回写（那是动作执行，不是分发判定）；
+//   四类失败：text（载文失败）/ wenlai（晴发文加载失败）/ ai（AI
+//     文本生成失败）/ local（本地文章加载失败）按 kind 映射标题后
+//     统一发 failed 信号，调用方只做一次 loadErrorMessage 回写、
+//     handleTextLoadFailed 与 notifyError——原四处逐字相同的三行
+//     动作收敛为一路接线，未知 kind 回退通用标题；
+//   AI 局部文本：aiTextLoading 为真时转发，否则静默丢弃（与原
+//     `appBridge && appBridge.aiTextLoading` 守卫等价，调用方在
+//     appBridge 为空时传入 false）。
+import QtQuick 2.15
+
+Item {
+    id: root
+
+    // 载文成功动作（调用方执行 applyLoadedText 等；参数类型与
+    // Bridge textLoaded(str, int, str) 一致）
+    signal loaded(string text, int textId, string sourceLabel)
+
+    // 载文失败动作（调用方执行 loadErrorMessage 回写、
+    // handleTextLoadFailed 与 notifyError）
+    signal failed(string title, string message)
+
+    // AI 局部文本动作（调用方执行 _setUpperTextSafe）
+    signal aiPartial(string text)
+
+    // 由 TypingPage 的载文 Connections 调用。
+    function handleLoaded(text, textId, sourceLabel) {
+        root.loaded(text, textId, sourceLabel);
+    }
+
+    // kind 取值：text / wenlai / ai / local；其余回退通用标题。
+    function handleLoadFailed(kind, message) {
+        var title;
+        if (kind === "wenlai") {
+            title = qsTr("晴发文加载失败");
+        } else if (kind === "ai") {
+            title = qsTr("AI 文本生成失败");
+        } else if (kind === "local") {
+            title = qsTr("本地文章加载失败");
+        } else {
+            title = qsTr("载文失败");
+        }
+        root.failed(title, message);
+    }
+
+    function handleAiPartial(text, aiTextLoading) {
+        if (aiTextLoading) {
+            root.aiPartial(text);
+        }
+    }
+}

@@ -91,13 +91,18 @@ def test_page_instances_both_components():
 
 def test_page_routes_all_notification_calls_through_notifier():
     page = _read(PAGE)
-    # 载文 Connections 的 4 处错误通知 + 成绩复制与发文复制的 2 处成功通知
-    assert page.count("typingNotifier.notifyError(") == 4
+    # Phase 4-part8：载文 Connections 的 4 处错误通知收敛为
+    # TypingLoadResultHandler 的一路 onFailed 接线（标题判定入组件），
+    # 加成绩复制与发文复制的 2 处成功通知
+    assert page.count("typingNotifier.notifyError(") == 1
     assert page.count("typingNotifier.notifySuccess(") == 2
-    assert 'typingNotifier.notifyError(qsTr("载文失败"), message)' in page
-    assert 'typingNotifier.notifyError(qsTr("晴发文加载失败"), message)' in page
-    assert 'typingNotifier.notifyError(qsTr("AI 文本生成失败"), message)' in page
-    assert 'typingNotifier.notifyError(qsTr("本地文章加载失败"), message)' in page
+    assert "typingNotifier.notifyError(title, message)" in page
+    # 四类失败标题判定在组件内，页面不再直写（见
+    # test_qml_typing_load_result_handler.py 的标题映射断言）
+    assert 'typingNotifier.notifyError(qsTr("载文失败"), message)' not in page
+    assert 'typingNotifier.notifyError(qsTr("晴发文加载失败"), message)' not in page
+    assert 'typingNotifier.notifyError(qsTr("AI 文本生成失败"), message)' not in page
+    assert 'typingNotifier.notifyError(qsTr("本地文章加载失败"), message)' not in page
     assert 'typingNotifier.notifySuccess(qsTr("成绩已复制到剪贴板"), 1600)' in page
     assert 'typingNotifier.notifySuccess(qsTr("发文格式已复制到剪贴板"), 1600)' in page
 

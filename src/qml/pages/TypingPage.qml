@@ -165,6 +165,27 @@ Item {
         }
     }
 
+    // 载文结果处理（见 TypingLoadResultHandler.qml）：载文成功、四类
+    // 载文失败与 AI 局部文本的分发与失败标题判定整体迁入组件，页面
+    // 只做信号动作执行与载文 Connections 转发，不直写六路处理分支。
+    TypingLoadResultHandler {
+        id: typingLoadResultHandler
+        onLoaded: {
+            applyLoadedText(text)
+            typingPage.refreshZitiHint()
+            if (appBridge && textId > 0) appBridge.setTextId(textId)
+            if (appBridge && sourceLabel) appBridge.setTextTitle(sourceLabel)
+        }
+        onFailed: {
+            typingPage.loadErrorMessage = message
+            if (appBridge) appBridge.handleTextLoadFailed()
+            typingNotifier.notifyError(title, message)
+        }
+        onAiPartial: {
+            _setUpperTextSafe(text)
+        }
+    }
+
     TypingEndedHandler {
         id: typingEndedHandler
         onSliceFail: {
@@ -192,44 +213,33 @@ Item {
 
     // 载文结果必须始终处理，不守卫 active——否则异步载文完成时若页面恰好非活跃
     // （如窗口管理器短暂失焦），textLoaded 信号被静默丢弃，readOnly 卡在 true。
-    // 用 Item 包裹 Connections，避免 Qt 在页面层级误报 Window.window 警告
+    // 用 Item 包裹 Connections，避免 Qt 在页面层级误报 Window.window 警告。
+    // 六路处理只做转发，分发与失败标题判定见 TypingLoadResultHandler。
     Item {
         Connections {
             target: appBridge
 
             function onTextLoaded(text, textId, sourceLabel) {
-                applyLoadedText(text)
-                typingPage.refreshZitiHint()
-                if (appBridge && textId > 0) appBridge.setTextId(textId)
-                if (appBridge && sourceLabel) appBridge.setTextTitle(sourceLabel)
+                typingLoadResultHandler.handleLoaded(text, textId, sourceLabel)
             }
 
             function onTextLoadFailed(message) {
-                typingPage.loadErrorMessage = message
-                if (appBridge) appBridge.handleTextLoadFailed()
-                typingNotifier.notifyError(qsTr("载文失败"), message)
+                typingLoadResultHandler.handleLoadFailed("text", message)
             }
 
             function onWenlaiLoadFailed(message) {
-                typingPage.loadErrorMessage = message
-                if (appBridge) appBridge.handleTextLoadFailed()
-                typingNotifier.notifyError(qsTr("晴发文加载失败"), message)
+                typingLoadResultHandler.handleLoadFailed("wenlai", message)
             }
 
             function onAiTextPartial(text) {
-                if (appBridge && appBridge.aiTextLoading)
-                    _setUpperTextSafe(text)
+                typingLoadResultHandler.handleAiPartial(text, appBridge ? appBridge.aiTextLoading : false)
             }
             function onAiTextFailed(message) {
-                typingPage.loadErrorMessage = message
-                if (appBridge) appBridge.handleTextLoadFailed()
-                typingNotifier.notifyError(qsTr("AI 文本生成失败"), message)
+                typingLoadResultHandler.handleLoadFailed("ai", message)
             }
 
             function onLocalArticleSegmentLoadFailed(message) {
-                typingPage.loadErrorMessage = message
-                if (appBridge) appBridge.handleTextLoadFailed()
-                typingNotifier.notifyError(qsTr("本地文章加载失败"), message)
+                typingLoadResultHandler.handleLoadFailed("local", message)
             }
         }
     }
