@@ -8,7 +8,7 @@
 //
 // 分发与原内联实现一一对应：
 //   载文成功：原样转发 text / textId / sourceLabel，由调用方执行
-//     typingPaneTextHandler.applyLoadedText、refreshZitiHint 与 textId / sourceLabel 的
+//     typingPaneTextHandler.applyLoadedText、typingZitiHint.refresh 与 textId / sourceLabel 的
 //     条件回写（那是动作执行，不是分发判定）；
 //   四类失败：text（载文失败）/ wenlai（晴发文加载失败）/ ai（AI
 //     文本生成失败）/ local（本地文章加载失败）按 kind 映射标题后

@@ -9,7 +9,7 @@ import RinUI
 Rectangle {
     id: root
 
-    // 展示属性（调用方从 appBridge / typingPage.currentZitiHint 传入）
+    // 展示属性（调用方从 appBridge / typingZitiHint.currentHint 传入）
     property string schemeText: ""
     property string hintText: ""
 

@@ -8,27 +8,18 @@ import "../components"
 Item {
     id: typingPage
     property bool active: false  // 由 NavigationView 注入
-    property string currentZitiHint: ""
     property string loadErrorMessage: ""
 
     //=====================================
-    // 函数（pane 文本生命周期见 TypingPaneTextHandler.qml；
+    // 页面不再定义具名自有函数：全部页面逻辑均已抽成 typing 组件
+    // （根 Keys 处理仍是一行分发，见 TypingShortcuts.qml 注释）
+    // （pane 文本生命周期见 TypingPaneTextHandler.qml；
     // 分片状态同步与切分见 TypingSliceStatus.qml；
     // 分片配置跳转见 TypingHubNavigator.qml；
-    // 函数区只剩字帖刷新 refreshZitiHint）
+    // 字帖提示见 TypingZitiHint.qml；
+    // 工具栏请求转发见 TypingToolRequests.qml）。
+    // 页面只做组件实例化、信号接线与布局编排。
     //=====================================
-
-    function refreshZitiHint() {
-        if (!appBridge || !appBridge.zitiEnabled) {
-            typingPage.currentZitiHint = "";
-            return;
-        }
-        var pos = appBridge.getCursorPos();
-        var ch = pos >= 0 && pos < upperPane.text.length ? upperPane.text.charAt(pos) : "";
-        typingPage.currentZitiHint = ch ? appBridge.getZitiHint(ch) : "";
-    }
-
-    //======================================
 
     // 监听键盘按键
     focus: true
@@ -90,7 +81,11 @@ Item {
         id: typingLoadResultHandler
         onLoaded: {
             typingPaneTextHandler.applyLoadedText(text)
-            typingPage.refreshZitiHint()
+            typingZitiHint.refresh(
+                appBridge ? appBridge.zitiEnabled : false,
+                appBridge ? appBridge.getCursorPos() : -1,
+                upperPane.text,
+                function(ch) { return appBridge ? appBridge.getZitiHint(ch) : ""; })
             if (appBridge && textId > 0) appBridge.setTextId(textId)
             if (appBridge && sourceLabel) appBridge.setTextTitle(sourceLabel)
         }
@@ -168,11 +163,19 @@ Item {
         enabled: typingPage.active
 
         function onCursorPosChanged(newPos) {
-            typingPage.refreshZitiHint();
+            typingZitiHint.refresh(
+                appBridge ? appBridge.zitiEnabled : false,
+                appBridge ? appBridge.getCursorPos() : -1,
+                upperPane.text,
+                function(ch) { return appBridge ? appBridge.getZitiHint(ch) : ""; });
         }
 
         function onZitiStateChanged() {
-            typingPage.refreshZitiHint();
+            typingZitiHint.refresh(
+                appBridge ? appBridge.zitiEnabled : false,
+                appBridge ? appBridge.getCursorPos() : -1,
+                upperPane.text,
+                function(ch) { return appBridge ? appBridge.getZitiHint(ch) : ""; });
         }
     }
 
@@ -209,47 +212,6 @@ Item {
 
         function onLowerPaneFocusChanged(hasFocus) {
             appBridge.setLowerPaneFocused(hasFocus);
-        }
-    }
-
-    Connections {
-        target: toolLine
-        enabled: typingPage.active
-
-        function onRequestShuffle() {
-            appBridge.requestShuffle();
-        }
-
-        function onRequestLoadTextFromClipboard() {
-            // 剪贴板载文，不提交成绩（text_id 为 None）
-            appBridge.loadTextFromClipboard();
-        }
-
-        function onRequestLoadWenlai() {
-            typingSegmentNavigator.requestRandom(appBridge ? appBridge.wenlaiLoading : false);
-        }
-
-        function onRequestRetype() {
-            typingPaneTextHandler.handleRetypeRequest(upperPane.text);
-        }
-
-        function onRequestOpenSliceConfig() {
-            typingHubNavigator.openSliceConfig();
-        }
-
-        function onRequestSendText() {
-            if (!appBridge || !upperPane) return;
-            var text = upperPane.text;
-            if (!text || text.length === 0) return;
-
-            // 发文格式组装见 TypingShareFormatter.qml；此处只传参、复制、通知
-            var output = typingShareFormatter.buildSendText(
-                appBridge.textTitle, text, appBridge.sliceMode,
-                appBridge.isWenlaiActive, appBridge.sliceIndex,
-                appBridge.totalSliceCount, appBridge.wenlaiSegmentLabel,
-                appBridge.textId);
-            appBridge.copyToClipboard(output);
-            typingNotifier.notifySuccess(qsTr("发文格式已复制到剪贴板"), 1600)
         }
     }
 
@@ -373,6 +335,50 @@ Item {
         id: typingHubNavigator
     }
 
+    // 字帖提示（见 TypingZitiHint.qml）：字帖开关守卫、光标位置取字
+    // 与查帖整体迁入组件，页面只做刷新输入供给（appBridge 取值与
+    // 上 pane 文本）与提示文本绑定，不直写刷新逻辑；查帖回调随
+    // 每次 refresh 调用以函数参数传入（要查的字符由组件内判定
+    // 产出，调用方事前无法算出；不存为 var 属性，避免 qmllint
+    // use-proper-function 警告）。
+    TypingZitiHint {
+        id: typingZitiHint
+    }
+
+    // 工具栏请求转发（见 TypingToolRequests.qml）：以 ToolLine 为
+    // target 的六路请求转发整体迁入组件，页面只做信号动作执行，
+    // 不直写转发接线；转发开关以 typingPage.active 供给（页面非
+    // 活跃时不转发，与原 Connections 的 enabled 守卫等价）。
+    // ToolLine 的 requestAiText 从未进过原 Connections，仍由实例
+    // 自身的 onRequestAiText 直调，不在本组件内。
+    TypingToolRequests {
+        id: typingToolRequests
+        toolLine: toolLine
+        active: typingPage.active
+        onShuffleRequested: appBridge.requestShuffle()
+        onClipboardLoadRequested: {
+            // 剪贴板载文，不提交成绩（text_id 为 None）
+            appBridge.loadTextFromClipboard();
+        }
+        onWenlaiRequested: typingSegmentNavigator.requestRandom(appBridge ? appBridge.wenlaiLoading : false)
+        onRetypeRequested: typingPaneTextHandler.handleRetypeRequest(upperPane.text)
+        onSliceConfigRequested: typingHubNavigator.openSliceConfig()
+        onSendTextRequested: {
+            if (!appBridge || !upperPane) return;
+            var text = upperPane.text;
+            if (!text || text.length === 0) return;
+
+            // 发文格式组装见 TypingShareFormatter.qml；此处只传参、复制、通知
+            var output = typingShareFormatter.buildSendText(
+                appBridge.textTitle, text, appBridge.sliceMode,
+                appBridge.isWenlaiActive, appBridge.sliceIndex,
+                appBridge.totalSliceCount, appBridge.wenlaiSegmentLabel,
+                appBridge.textId);
+            appBridge.copyToClipboard(output);
+            typingNotifier.notifySuccess(qsTr("发文格式已复制到剪贴板"), 1600)
+        }
+    }
+
     onActiveChanged: {
         typingActivationHandler.handleActivated(
             active,
@@ -471,9 +477,9 @@ Item {
                         Layout.preferredHeight: 30
                         Layout.minimumHeight: 30
                         Layout.maximumHeight: 30
-                        visible: appBridge && appBridge.zitiEnabled && typingPage.currentZitiHint.length > 0
+                        visible: appBridge && appBridge.zitiEnabled && typingZitiHint.currentHint.length > 0
                         schemeText: appBridge ? appBridge.zitiCurrentScheme : ""
-                        hintText: typingPage.currentZitiHint
+                        hintText: typingZitiHint.currentHint
                     }
 
                     LowerPane {

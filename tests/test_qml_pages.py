@@ -202,7 +202,7 @@ def test_typing_page_renders_ziti_hint_from_bridge():
     # Phase 4-part2：字帖提示条已抽成 ZitiHintBar 组件（ADR-073），
     # 页面不再持有 zitiHintText 内部 id；改为断言组件实例绑定与组件内渲染。
     assert "ZitiHintBar {" in source
-    assert "hintText: typingPage.currentZitiHint" in source
+    assert "hintText: typingZitiHint.currentHint" in source
     assert "schemeText: appBridge ? appBridge.zitiCurrentScheme" in source
     component = (QML_DIR / "typing/ZitiHintBar.qml").read_text(encoding="utf-8")
     assert "text: root.hintText" in component

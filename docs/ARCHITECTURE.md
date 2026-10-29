@@ -576,6 +576,8 @@ src/qml/typing/TypingHistoryHandler.qml     # 跟打页历史记录（Phase 4-pa
 src/qml/typing/TypingPaneTextHandler.qml     # 跟打页 pane 文本生命周期（Phase 4-part11：applyLoadedText / handleRetypeRequest / clearTypingPanes / setUpperTextSafe 四路编排 + 六路信号，载文落地六步顺序与清下 pane suppress 守卫逐字保留，不直引 appBridge/upperPane/lowerPane；页面只做 pane 原语执行，见 ADR-082）
 src/qml/typing/TypingHubNavigator.qml        # 跟打页分片配置跳转（Phase 4-part12：openSliceConfig 两步跳转，写回缓存 hub 实例 initialSource 再 push 同一绝对 URL，Item 作用域内解析 Window.window，不直引 appBridge；页面只做调用点转发，见 ADR-083）
 src/qml/typing/TypingSliceStatus.qml         # 跟打页分片状态同步与切分（Phase 4-part12：sliceStatusText/sliceCriteriaText 属性 + sync 成对同步 + primaryText/secondaryText 派生切分，按 "  |  " 切分，不直引 appBridge；页面只做同步输入供给与派生属性绑定，见 ADR-083）
+src/qml/typing/TypingZitiHint.qml            # 跟打页字帖提示（Phase 4-part13：currentHint 属性 + refresh 字帖刷新，开关守卫/光标越界取字/查帖回调随调用以函数参数传入，不直引 appBridge；页面具名函数区清零，见 ADR-084）
+src/qml/typing/TypingToolRequests.qml        # 跟打页工具栏请求转发（Phase 4-part13：内部 Connections 以 toolLine 为 target、active 为开关，六路请求转发信号，不直引 appBridge；页面只做信号动作执行，requestAiText 仍由 ToolLine 实例直调，见 ADR-084）
 ```
 
 ### 配置字段

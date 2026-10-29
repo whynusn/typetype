@@ -99,7 +99,7 @@ def test_page_wires_signals_and_forwards_all_six_handlers():
     # 成功接线：原四步动作逐一对应，条件回写守卫齐全
     assert "onLoaded:" in body
     assert "typingPaneTextHandler.applyLoadedText(text)" in body
-    assert "typingPage.refreshZitiHint()" in body
+    assert "typingZitiHint.refresh(" in body
     assert "if (appBridge && textId > 0) appBridge.setTextId(textId)" in body
     assert "if (appBridge && sourceLabel) appBridge.setTextTitle(sourceLabel)" in body
     # 失败接线只一路：原四处逐字相同的三行动作收敛于此

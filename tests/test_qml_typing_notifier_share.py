@@ -109,8 +109,11 @@ def test_page_routes_all_notification_calls_through_notifier():
 
 def test_page_send_text_delegates_to_formatter():
     page = _read(PAGE)
-    block = re.search(r"function onRequestSendText\(\) \{(.*?)\n        \}", page, re.S)
-    assert block, "page has no onRequestSendText"
+    # Phase 4-part13：工具栏请求转发入 TypingToolRequests 组件，
+    # 发文接线改走其 onSendTextRequested 信号（原 Connections 体逐字搬运）
+    block = re.search(r"TypingToolRequests \{(.*?)\n    \}", page, re.DOTALL)
+    assert block, "page has no TypingToolRequests instance"
+    assert "onSendTextRequested:" in block.group(1)
     body = block.group(1)
     assert "typingShareFormatter.buildSendText(" in body
     for arg in (

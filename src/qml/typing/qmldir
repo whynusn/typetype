@@ -27,3 +27,5 @@ TypingHistoryHandler 254.0 TypingHistoryHandler.qml
 TypingPaneTextHandler 254.0 TypingPaneTextHandler.qml
 TypingHubNavigator 254.0 TypingHubNavigator.qml
 TypingSliceStatus 254.0 TypingSliceStatus.qml
+TypingZitiHint 254.0 TypingZitiHint.qml
+TypingToolRequests 254.0 TypingToolRequests.qml
