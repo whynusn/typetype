@@ -142,6 +142,19 @@ Item {
         readerFontPath: appBridge ? appBridge.readerFontPath : ""
     }
 
+    // 通知子系统（见 TypingNotifier.qml）：Connections 里不得直接写
+    // Window.window（Connections 不是 Item，附加属性无从解析，每次信号
+    // 分发报一次警告）；一律调本组件的 Item 作用域函数。
+    TypingNotifier {
+        id: typingNotifier
+    }
+
+    // 发文格式构建（见 TypingShareFormatter.qml）：纯函数组件，不碰
+    // appBridge，输入由调用方以参数传入。
+    TypingShareFormatter {
+        id: typingShareFormatter
+    }
+
     // 载文结果必须始终处理，不守卫 active——否则异步载文完成时若页面恰好非活跃
     // （如窗口管理器短暂失焦），textLoaded 信号被静默丢弃，readOnly 卡在 true。
     // 用 Item 包裹 Connections，避免 Qt 在页面层级误报 Window.window 警告
@@ -159,13 +172,13 @@ Item {
             function onTextLoadFailed(message) {
                 typingPage.loadErrorMessage = message
                 if (appBridge) appBridge.handleTextLoadFailed()
-                _notifyError(qsTr("载文失败"), message)
+                typingNotifier.notifyError(qsTr("载文失败"), message)
             }
 
             function onWenlaiLoadFailed(message) {
                 typingPage.loadErrorMessage = message
                 if (appBridge) appBridge.handleTextLoadFailed()
-                _notifyError(qsTr("晴发文加载失败"), message)
+                typingNotifier.notifyError(qsTr("晴发文加载失败"), message)
             }
 
             function onAiTextPartial(text) {
@@ -175,31 +188,15 @@ Item {
             function onAiTextFailed(message) {
                 typingPage.loadErrorMessage = message
                 if (appBridge) appBridge.handleTextLoadFailed()
-                _notifyError(qsTr("AI 文本生成失败"), message)
+                typingNotifier.notifyError(qsTr("AI 文本生成失败"), message)
             }
 
             function onLocalArticleSegmentLoadFailed(message) {
                 typingPage.loadErrorMessage = message
                 if (appBridge) appBridge.handleTextLoadFailed()
-                _notifyError(qsTr("本地文章加载失败"), message)
+                typingNotifier.notifyError(qsTr("本地文章加载失败"), message)
             }
         }
-    }
-
-    // 辅助函数：统一通知调用
-    function _notifyError(title, message) {
-        if (Window.window && Window.window.appNotificationManager)
-            Window.window.appNotificationManager.show(
-                Severity.Error, title, message, -1, { showCopy: true })
-    }
-
-    // 通知必须走页面级函数，不能在 Connections 的信号处理器里直接写
-    // Window.window：Connections 不是 Item，附加属性无从解析，Qt 会对
-    // **每一次**信号分发报一次警告（实测一轮打字刷 900+ 条同类警告）。
-    function _notifySuccess(message, duration) {
-        if (Window.window && Window.window.appNotificationManager)
-            Window.window.appNotificationManager.show(
-                Severity.Success, "", message, duration)
     }
 
     // 光标/字体状态变化需要守卫，防止页面切换后旧事件干扰
@@ -276,7 +273,7 @@ Item {
             } else {
                 // 正常模式：复制成绩，不弹结束窗
                 appBridge.copyScoreMessage();
-                typingPage._notifySuccess(qsTr("成绩已复制到剪贴板"), 1600)
+                typingNotifier.notifySuccess(qsTr("成绩已复制到剪贴板"), 1600)
             }
         }
     }
@@ -321,43 +318,14 @@ Item {
             var text = upperPane.text;
             if (!text || text.length === 0) return;
 
-            // 构建发文格式：参考 TypeSunny 的 sender_content
-            // ponytail: 分片模式下标题末尾有 " X/Y" 后缀（载文 1/50），
-            // 方括号里已有 [段 X/Y]，去掉标题中的避免重复
-            var title = appBridge.textTitle || qsTr("未命名文本");
-            if (appBridge.sliceMode || appBridge.isWenlaiActive) {
-                title = title.replace(/ \d+\/\d+(?:（乱序）)?$/, '');
-            }
-            var charCount = text.length;
-            var metaParts = [];
-
-            // 段号信息：分片模式取实际段号，否则默认 1/1（QQ 机器人解析需要）
-            // 确定段号：分片→sliceIndex，晴发文→wenlaiSegmentLabel，有 textId→用它，否则 1
-            var seg = 1;
-            var segTotal = 0;
-            if (appBridge.sliceMode && appBridge.totalSliceCount > 0) {
-                seg = appBridge.sliceIndex;
-                segTotal = appBridge.totalSliceCount;
-            } else if (appBridge.isWenlaiActive && appBridge.wenlaiSegmentLabel) {
-                var wenlaiParts = appBridge.wenlaiSegmentLabel.split("/");
-                seg = parseInt(wenlaiParts[0]) || 1;
-                segTotal = parseInt(wenlaiParts[1]) || 0;
-            } else if (appBridge.textId && appBridge.textId > 0) {
-                seg = appBridge.textId;
-            }
-            // 段号信息
-            if (segTotal > 0) {
-                metaParts.push(qsTr("段 %1/%2").arg(seg).arg(segTotal));
-            } else {
-                metaParts.push(qsTr("段 %1").arg(seg));
-            }
-            metaParts.push(qsTr("%1字").arg(charCount));
-
-            var firstLine = title + " [" + metaParts.join(" ") + "]";
-            var footer = "-----第" + seg + "段-TypeType";
-            var output = firstLine + "\n" + text + "\n" + footer;
+            // 发文格式组装见 TypingShareFormatter.qml；此处只传参、复制、通知
+            var output = typingShareFormatter.buildSendText(
+                appBridge.textTitle, text, appBridge.sliceMode,
+                appBridge.isWenlaiActive, appBridge.sliceIndex,
+                appBridge.totalSliceCount, appBridge.wenlaiSegmentLabel,
+                appBridge.textId);
             appBridge.copyToClipboard(output);
-            typingPage._notifySuccess(qsTr("发文格式已复制到剪贴板"), 1600)
+            typingNotifier.notifySuccess(qsTr("发文格式已复制到剪贴板"), 1600)
         }
     }
 

@@ -566,6 +566,8 @@ src/qml/typing/ZitiHintBar.qml              # 跟打页字帖提示条（Phase 4
 src/qml/typing/TypingTotalsBar.qml          # 跟打页底部合计条（Phase 4-part2：展示属性 titleText/statsText，见 ADR-073）
 src/qml/typing/TypingShortcuts.qml          # 跟打页键盘快捷键子系统（Phase 4-part3：11 个 WindowShortcut + 按键分发函数，信号转发，不直引 appBridge；页面根保留一行 Keys 分发，见 ADR-074）
 src/qml/typing/TypingFontConfig.qml         # 跟打页字体配置（Phase 4-part4：内置/用户 FontLoader + FontMetrics，属性 sharedFontSize/readerFontPath，派生 fontFamily/lineHeight，不直引 appBridge；缩放钳制仍在调用方，见 ADR-075）
+src/qml/typing/TypingNotifier.qml           # 跟打页通知子系统（Phase 4-part5：notifyError / notifySuccess，Item 作用域内解析 Window.window，不直引 appBridge；页面 Connections 只调组件函数，见 ADR-076）
+src/qml/typing/TypingShareFormatter.qml     # 跟打页发文格式构建（Phase 4-part5：纯函数 buildSendText，标题回退/后缀去重/段号三路判定/首行段尾，不直引 appBridge；复制与通知仍在调用方，见 ADR-076）
 ```
 
 ### 配置字段

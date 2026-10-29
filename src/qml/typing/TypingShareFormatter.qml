@@ -1,0 +1,53 @@
+// TypingShareFormatter.qml — 跟打页发文格式构建子系统（Phase 4-part5）
+// 从 TypingPage.qml 的 ToolLine.onRequestSendText 抽出：发文格式组装
+// 逻辑整体迁入，行为逐字保留。
+// 组件为纯函数组件：不直接碰 appBridge / upperPane，全部输入由调用方
+// 以参数传入（标题、正文、分片/晴发文状态、段号信息），返回组装好的
+// 发文字符串，调用方只负责复制到剪贴板与成功通知。
+// 组装格式参考 TypeSunny 的 sender_content：标题行 + 正文 + 段尾行。
+import QtQuick 2.15
+
+Item {
+    id: root
+
+    // 构建发文格式字符串。参数与原内联实现的一一对应：
+    // title 取 appBridge.textTitle（空时回退“未命名文本”）；
+    // sliceMode / isWenlaiActive / sliceIndex / totalSliceCount /
+    // wenlaiSegmentLabel / textId 均取 appBridge 对应属性。
+    function buildSendText(title, text, sliceMode, isWenlaiActive, sliceIndex, totalSliceCount, wenlaiSegmentLabel, textId) {
+        // ponytail: 分片模式下标题末尾有 " X/Y" 后缀（载文 1/50），
+        // 方括号里已有 [段 X/Y]，去掉标题中的避免重复
+        var displayTitle = title || qsTr("未命名文本");
+        if (sliceMode || isWenlaiActive) {
+            displayTitle = displayTitle.replace(/ \d+\/\d+(?:（乱序）)?$/, '');
+        }
+        var charCount = text.length;
+        var metaParts = [];
+
+        // 段号信息：分片模式取实际段号，否则默认 1/1（QQ 机器人解析需要）
+        // 确定段号：分片→sliceIndex，晴发文→wenlaiSegmentLabel，有 textId→用它，否则 1
+        var seg = 1;
+        var segTotal = 0;
+        if (sliceMode && totalSliceCount > 0) {
+            seg = sliceIndex;
+            segTotal = totalSliceCount;
+        } else if (isWenlaiActive && wenlaiSegmentLabel) {
+            var wenlaiParts = wenlaiSegmentLabel.split("/");
+            seg = parseInt(wenlaiParts[0]) || 1;
+            segTotal = parseInt(wenlaiParts[1]) || 0;
+        } else if (textId && textId > 0) {
+            seg = textId;
+        }
+        // 段号信息
+        if (segTotal > 0) {
+            metaParts.push(qsTr("段 %1/%2").arg(seg).arg(segTotal));
+        } else {
+            metaParts.push(qsTr("段 %1").arg(seg));
+        }
+        metaParts.push(qsTr("%1字").arg(charCount));
+
+        var firstLine = displayTitle + " [" + metaParts.join(" ") + "]";
+        var footer = "-----第" + seg + "段-TypeType";
+        return firstLine + "\n" + text + "\n" + footer;
+    }
+}

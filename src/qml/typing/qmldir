@@ -17,3 +17,5 @@ ZitiHintBar 254.0 ZitiHintBar.qml
 TypingTotalsBar 254.0 TypingTotalsBar.qml
 TypingShortcuts 254.0 TypingShortcuts.qml
 TypingFontConfig 254.0 TypingFontConfig.qml
+TypingNotifier 254.0 TypingNotifier.qml
+TypingShareFormatter 254.0 TypingShareFormatter.qml
