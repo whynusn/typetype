@@ -21,10 +21,17 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
-from urllib.parse import parse_qs, urljoin, urlparse
 
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
+from ..ott_sdk.dsl_collection import (
+    dict_get,
+    list_get,
+    list_join,
+    list_len,
+    url_join,
+    url_query,
+)
 from ..ott_sdk.dsl_encode import (
     base64_decode,
     base64_encode,
@@ -188,44 +195,14 @@ _p_json_encode = json_encode
 _p_json_decode = json_decode
 
 
-def _t_dict(v: Any) -> dict:
-    if not isinstance(v, dict):
-        raise DslError
-    return v
-
-
-def _p_dict_get(d: Any, key: Any, default: Any = None) -> Any:
-    return _t_dict(d).get(_t_str(key), default)
-
-
-def _p_list_get(lst: Any, i: Any, default: Any = None) -> Any:
-    items, idx = _t_list(lst), _t_int(i)
-    return items[idx] if 0 <= idx < len(items) else default
-
-
-def _t_list(v: Any) -> list:
-    if not isinstance(v, list):
-        raise DslError
-    return v
-
-
-def _p_list_len(lst: Any) -> int:
-    return len(_t_list(lst))
-
-
-def _p_list_join(lst: Any, sep: Any) -> str:
-    items, sep_s = _t_list(lst), _t_str(sep)
-    return sep_s.join(_t_str(x) for x in items)
-
-
-def _p_url_join(base: Any, path: Any) -> str:
-    return urljoin(_t_str(base), _t_str(path))
-
-
-def _p_url_query(url: Any, key: Any) -> str:
-    parsed = urlparse(_t_str(url))
-    values = parse_qs(parsed.query).get(_t_str(key), [""])
-    return values[0]
+# 容器与 URL 拼装原语纯实现已抽至 ott_sdk.dsl_collection
+# （Phase 3b-part45）；本模块只留旧私有名为薄转发别名。
+_p_dict_get = dict_get
+_p_list_get = list_get
+_p_list_len = list_len
+_p_list_join = list_join
+_p_url_join = url_join
+_p_url_query = url_query
 
 
 _p_concat = concat

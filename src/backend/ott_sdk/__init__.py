@@ -112,5 +112,11 @@ base64 / URL / hex / UTF-8 / JSON 编解码与字符串拼接，严格守卫，
 纯核心——md5 / sha1 / sha256 / hmac_sha256 / xor，严格 bytes
 守卫、输出小写 hexdigest、xor 按 zip 截断，错误统一为
 DslValueError 由调用方求值器转为 DslError；时间/随机/
-正则子进程/AES 原语仍在调用方）。
+正则子进程/AES 原语仍在调用方）
+及 ott_sdk.dsl_collection（Phase 3b-part45：DSL 容器与 URL
+拼装原语纯核心——dict_get / list_get / list_len / list_join /
+url_join / url_query，严格守卫、缺省值直通、越界与负下标
+返回缺省值、拼接项严格 str、查询多值取首个与空值返回空串，
+错误统一为 DslValueError 由调用方求值器转为 DslError；
+时间/随机/正则子进程/AES 原语仍在调用方）。
 """

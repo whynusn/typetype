@@ -1,0 +1,93 @@
+"""OTT SDK：L1.5 DSL 容器与 URL 拼装原语纯核心（Phase 3b-part45）。
+
+边界与 ott_sdk.dsl_value / ott_sdk.dsl_encode / ott_sdk.dsl_hash
+相同：仅标准库，无 Qt、无应用配置、无网络、无日志、
+无时间/随机、无子进程、无 bs4、无 cryptography。本机原先在
+``integration/ott_dsl.py`` 的容器原语（``_p_dict_get`` /
+``_p_list_get`` / ``_p_list_len`` / ``_p_list_join``）与 URL
+拼装原语（``_p_url_join`` / ``_p_url_query``），语义现收敛于此，
+调用方只剩原语表装配与求值器。
+
+有意保留的边界口径（改动任一条即改语义）：
+- 容器与键/下标均严格守卫（复用 dsl_value 的 require_str /
+  require_int）：dict 非 dict 报错、list 非 list 报错、键非 str
+  报错、下标非 int 报错（bool 亦报错，因 require_int 排除 bool）。
+- ``dict_get`` 缺省值直通：缺键时返回调用方传入的 default
+  （缺省 None），不对缺省值做归一化。
+- ``list_get`` 越界口径为闭区间外返回缺省值：下标 < 0 或
+  >= len 时返回 default，不走 Python 负下标语义。
+- ``list_join`` 的每一项均须为严格 str（原实现对每一项用
+  require_str），非 str 项报错，不走宽松 coerce_str。
+- ``url_join`` 即 ``urllib.parse.urljoin`` 原口径：相对路径
+  按 RFC 合并，base 末段无斜杠时被替换，不做额外规范化。
+- ``url_query`` 即 ``parse_qs`` 原口径：同名多值取首个；
+  键不存在或值为空（parse_qs 默认丢弃空值）时返回空串，
+  不返回 None、不抛错。
+- 错误类型：本机统一抛 ``DslValueError``（复用 dsl_value 的
+  错误；调用方求值器将其统一转为对外暴露的 ``DslError``，
+  故 DSL 对外错误身份不变）。
+"""
+
+from __future__ import annotations
+
+from typing import Any
+from urllib.parse import parse_qs, urljoin, urlparse
+
+from .dsl_value import DslValueError, require_int, require_str
+
+__all__ = [
+    "dict_get",
+    "list_get",
+    "list_join",
+    "list_len",
+    "url_join",
+    "url_query",
+]
+
+
+def _require_dict(value: Any) -> dict:
+    """严格 dict 守卫：非 dict 即报错（不做归一化）。"""
+    if not isinstance(value, dict):
+        raise DslValueError
+    return value
+
+
+def _require_list(value: Any) -> list:
+    """严格 list 守卫：非 list 即报错（不做归一化）。"""
+    if not isinstance(value, list):
+        raise DslValueError
+    return value
+
+
+def dict_get(d: Any, key: Any, default: Any = None) -> Any:
+    """dict 取值：键须为严格 str，缺键返回 default（缺省 None）。"""
+    return _require_dict(d).get(require_str(key), default)
+
+
+def list_get(lst: Any, i: Any, default: Any = None) -> Any:
+    """list 取值：下标须为严格 int，越界（含负下标）返回 default。"""
+    items, idx = _require_list(lst), require_int(i)
+    return items[idx] if 0 <= idx < len(items) else default
+
+
+def list_len(lst: Any) -> int:
+    """list 长度：非 list 报错。"""
+    return len(_require_list(lst))
+
+
+def list_join(lst: Any, sep: Any) -> str:
+    """list 拼接：每一项均须为严格 str，分隔符须为严格 str。"""
+    items, sep_s = _require_list(lst), require_str(sep)
+    return sep_s.join(require_str(x) for x in items)
+
+
+def url_join(base: Any, path: Any) -> str:
+    """URL 合并：即 urljoin 原口径，base 与 path 均须为严格 str。"""
+    return urljoin(require_str(base), require_str(path))
+
+
+def url_query(url: Any, key: Any) -> str:
+    """URL 查询取值：同名多值取首个，缺键或空值返回空串。"""
+    parsed = urlparse(require_str(url))
+    values = parse_qs(parsed.query).get(require_str(key), [""])
+    return values[0]
