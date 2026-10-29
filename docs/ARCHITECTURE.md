@@ -571,6 +571,7 @@ src/qml/typing/TypingShareFormatter.qml     # 跟打页发文格式构建（Phas
 src/qml/typing/TypingEndedHandler.qml       # 跟打页结束处理（Phase 4-part6：handleEnded 纯判定 + 六路信号，分片 fail/pass/推进/重打、晴发文自动推进、正常复制成绩，不直引 appBridge；分片结果收集与动作执行仍在调用方，见 ADR-077）
 src/qml/typing/TypingSegmentNavigator.qml   # 跟打页分片导航触发（Phase 4-part7：requestRandom/requestPrev/requestNext 纯判定 + 五路信号，wenlaiLoading 守卫与晴发文段/分片段二选一，不直引 appBridge；页面 trigger 函数已删除，判定输入供给与动作执行在调用方，见 ADR-078）
 src/qml/typing/TypingLoadResultHandler.qml  # 跟打页载文结果处理（Phase 4-part8：handleLoaded/handleLoadFailed/handleAiPartial 分发 + loaded/failed/aiPartial 三路信号，四类失败标题映射收敛一处，AI 局部文本加载中守卫，不直引 appBridge；页面载文 Connections 只做转发，动作执行在信号接线，见 ADR-079）
+src/qml/typing/TypingActivationHandler.qml  # 跟打页页面激活恢复（Phase 4-part9：handleActivated/handleReadOnlyRecovery 两步判定 + 五路信号，首次标记迁入组件，恢复分支读首次载文后新鲜 textReadOnly，不直引 appBridge；页面 onActiveChanged 只做两步转发，动作执行在信号接线，见 ADR-080）
 ```
 
 ### 配置字段

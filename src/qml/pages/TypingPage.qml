@@ -379,36 +379,45 @@ Item {
         onClipboardLoadRequested: { if (appBridge) appBridge.loadTextFromClipboard(); }
     }
 
-    property bool firstActivation: true
-
-    onActiveChanged: {
-        if (active) {
-            // 切回本页就把焦点交回输入区：否则 F2/F3/F4 全靠"先点一下输入区"
-            // 才生效。用 callLater——页面刚激活时输入区可能还没完成布局/启用。
-            Qt.callLater(lowerPane.focusInput);
+    // 页面激活恢复（见 TypingActivationHandler.qml）：首次激活、
+    // 焦点恢复、分片同步与 readOnly 恢复的判定整体迁入组件，页面
+    // 只做判定输入供给与信号动作执行，不直写判定分支。两步调用
+    // 的顺序不可调换：恢复分支必须读首次载文后的新鲜 textReadOnly
+    // （见组件文件头），故先调 handleActivated、再调
+    // handleReadOnlyRecovery。
+    TypingActivationHandler {
+        id: typingActivationHandler
+        onFocusInputRequested: Qt.callLater(lowerPane.focusInput)
+        onSliceSyncRequested: {
             typingPage.syncSliceStatus();
             typingPage.syncSliceCriteria();
-            if (appBridge && !appBridge.sliceMode && firstActivation) {
-                firstActivation = false;
+        }
+        onResetTitleAndIdRequested: {
+            if (appBridge) {
                 appBridge.setTextTitle(appBridge.defaultTextTitle);
                 appBridge.setTextId(0);
-                // 同步调用（不用 Qt.callLater）：让 prepare_for_text_load() 立即设置
-                // readOnly=true，使下方恢复代码在同一次 onActiveChanged 中就能看到
-                // 正确的 textReadOnly 状态。requestLoadText 内部仅做计划+启动后台
-                // Worker，不阻塞 UI。没有可用本地来源时跳过自动载文，避免空 key
-                // 触发“未知文本来源()”误报。
-                if (appBridge.startupTextSourceKey)
-                    appBridge.requestLoadText(appBridge.startupTextSourceKey);
-            }
-            // 恢复：载文期间/之后 readOnly 可能仍为 true（信号丢失、用户切走再回来等）。
-            if (appBridge && appBridge.textReadOnly) {
-                if (typingPage.loadErrorMessage.length === 0 && upperPane.text.length > 0) {
-                    handleRetypeRequest();
-                } else if (typingPage.loadErrorMessage.length === 0 && appBridge.startupTextSourceKey) {
-                    appBridge.requestLoadText(appBridge.startupTextSourceKey);
-                }
             }
         }
+        onLoadTextRequested: {
+            if (appBridge)
+                appBridge.requestLoadText(key);
+        }
+        onRetypeRequested: typingPage.handleRetypeRequest()
+    }
+
+    onActiveChanged: {
+        typingActivationHandler.handleActivated(
+            active,
+            appBridge ? true : false,
+            appBridge ? appBridge.sliceMode : false,
+            appBridge ? appBridge.startupTextSourceKey : "");
+        typingActivationHandler.handleReadOnlyRecovery(
+            active,
+            appBridge ? true : false,
+            appBridge ? appBridge.textReadOnly : false,
+            typingPage.loadErrorMessage,
+            upperPane.text.length,
+            appBridge ? appBridge.startupTextSourceKey : "");
     }
 
     ColumnLayout {

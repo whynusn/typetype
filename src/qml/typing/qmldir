@@ -22,3 +22,4 @@ TypingShareFormatter 254.0 TypingShareFormatter.qml
 TypingEndedHandler 254.0 TypingEndedHandler.qml
 TypingSegmentNavigator 254.0 TypingSegmentNavigator.qml
 TypingLoadResultHandler 254.0 TypingLoadResultHandler.qml
+TypingActivationHandler 254.0 TypingActivationHandler.qml
