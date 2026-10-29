@@ -13,8 +13,6 @@ DslError 不暴露细节。全部原语为纯函数、无状态、无 I/O 副作
 
 from __future__ import annotations
 
-import hashlib
-import hmac
 import json
 import random
 import subprocess
@@ -39,6 +37,13 @@ from ..ott_sdk.dsl_encode import (
     url_encode,
     utf8_decode,
     utf8_encode,
+)
+from ..ott_sdk.dsl_hash import (
+    hmac_sha256,
+    md5,
+    sha1,
+    sha256,
+    xor,
 )
 from ..ott_sdk.dsl_value import (
     bit_shift,
@@ -226,20 +231,12 @@ def _p_url_query(url: Any, key: Any) -> str:
 _p_concat = concat
 
 
-def _p_md5(v: Any) -> str:
-    return hashlib.md5(_t_bytes(v)).hexdigest()
-
-
-def _p_sha1(v: Any) -> str:
-    return hashlib.sha1(_t_bytes(v)).hexdigest()
-
-
-def _p_sha256(v: Any) -> str:
-    return hashlib.sha256(_t_bytes(v)).hexdigest()
-
-
-def _p_hmac_sha256(key: Any, msg: Any) -> str:
-    return hmac.new(_t_bytes(key), _t_bytes(msg), hashlib.sha256).hexdigest()
+# 哈希原语纯实现已抽至 ott_sdk.dsl_hash
+# （Phase 3b-part44）；本模块只留旧私有名为薄转发别名。
+_p_md5 = md5
+_p_sha1 = sha1
+_p_sha256 = sha256
+_p_hmac_sha256 = hmac_sha256
 
 
 def _zero_pad(data: bytes) -> bytes:
@@ -267,9 +264,9 @@ def _p_aes_cbc_decrypt(key: Any, iv: Any, data: Any) -> bytes:
     return (decryptor.update(data_b) + decryptor.finalize()).rstrip(b"\x00")
 
 
-def _p_xor(a: Any, b: Any) -> bytes:
-    a_b, b_b = _t_bytes(a), _t_bytes(b)
-    return bytes(x ^ y for x, y in zip(a_b, b_b))
+# 异或原语纯实现已抽至 ott_sdk.dsl_hash
+# （Phase 3b-part44）；本模块只留旧私有名为薄转发别名。
+_p_xor = xor
 
 
 PRIMITIVES: dict[str, Callable[..., Any]] = {

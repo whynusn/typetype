@@ -107,5 +107,10 @@ authority_repo_urls 映射订阅 url、repo_id_of_url 反查首个匹
 及 ott_sdk.dsl_encode（Phase 3b-part43：DSL 编解码原语纯核心——
 base64 / URL / hex / UTF-8 / JSON 编解码与字符串拼接，严格守卫，
 错误统一为 DslValueError 由调用方求值器转为 DslError；时间/随机/
-正则子进程/哈希/AES/XOR 原语仍在调用方）。
+正则子进程/哈希/AES/XOR 原语仍在调用方）
+及 ott_sdk.dsl_hash（Phase 3b-part44：DSL 哈希与按字节异或原语
+纯核心——md5 / sha1 / sha256 / hmac_sha256 / xor，严格 bytes
+守卫、输出小写 hexdigest、xor 按 zip 截断，错误统一为
+DslValueError 由调用方求值器转为 DslError；时间/随机/
+正则子进程/AES 原语仍在调用方）。
 """
