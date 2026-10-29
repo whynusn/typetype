@@ -596,35 +596,11 @@ Item {
             }
         }
 
-        Rectangle {
+        AiLoadingBar {
             Layout.fillWidth: true
             Layout.preferredHeight: 28
             Layout.minimumHeight: 28
             visible: appBridge && appBridge.aiTextLoading
-            color: Theme.currentTheme
-                ? Theme.currentTheme.colors.subtleSecondaryColor
-                : Utils.fallbackSurfaceColor
-
-            RowLayout {
-                anchors.fill: parent
-                anchors.leftMargin: 12
-                anchors.rightMargin: 12
-                spacing: 8
-
-                BusyIndicator {
-                    Layout.preferredWidth: 16
-                    Layout.preferredHeight: 16
-                    running: parent.parent.visible
-                }
-
-                Text {
-                    text: qsTr("AI 正在生成文本")
-                    typography: Typography.Body
-                    color: Theme.currentTheme
-                        ? Theme.currentTheme.colors.textSecondaryColor
-                        : Utils.fallbackSecondaryTextColor
-                }
-            }
         }
 
         TypingProgressBar {
@@ -636,17 +612,11 @@ Item {
             visible: appBridge && appBridge.charNum !== "0/0"
         }
 
-        Rectangle {
+        PausedBar {
             Layout.fillWidth: true
             Layout.preferredHeight: 28
             Layout.minimumHeight: 28
             visible: appBridge && appBridge.typingPaused
-            color: Theme.currentTheme ? Theme.currentTheme.colors.subtleSecondaryColor : Utils.fallbackSurfaceColor
-            Text {
-                anchors.centerIn: parent
-                text: qsTr("已暂停")
-                color: Theme.currentTheme ? Theme.currentTheme.colors.textSecondaryColor : Utils.fallbackSecondaryTextColor
-            }
         }
 
         RowLayout {
@@ -685,48 +655,15 @@ Item {
                         Layout.maximumHeight: 36
                     }
 
-                    Rectangle {
+                    ZitiHintBar {
                         id: zitiHintBar
                         Layout.fillWidth: true
                         Layout.preferredHeight: 30
                         Layout.minimumHeight: 30
                         Layout.maximumHeight: 30
-                        visible: appBridge && appBridge.zitiEnabled && zitiHintText.text.length > 0
-                        radius: 4
-                        color: Theme.currentTheme
-                            ? Theme.currentTheme.colors.cardColor
-                            : Utils.fallbackSurfaceColor
-                        border.color: Theme.currentTheme
-                            ? Theme.currentTheme.colors.dividerBorderColor
-                            : Utils.fallbackSecondaryTextColor
-                        border.width: 1
-
-                        RowLayout {
-                            anchors.fill: parent
-                            anchors.leftMargin: 12
-                            anchors.rightMargin: 12
-                            spacing: 8
-
-                            Text {
-                                text: appBridge ? appBridge.zitiCurrentScheme : ""
-                                typography: Typography.Caption
-                                color: Theme.currentTheme
-                                    ? Theme.currentTheme.colors.textSecondaryColor
-                                    : Utils.fallbackSecondaryTextColor
-                            }
-
-                            Text {
-                                id: zitiHintText
-                                Layout.fillWidth: true
-                                text: typingPage.currentZitiHint
-                                elide: Text.ElideRight
-                                typography: Typography.BodyStrong
-                                font.bold: true
-                                color: Theme.currentTheme
-                                    ? Theme.currentTheme.colors.textColor
-                                    : Utils.fallbackTextColor
-                            }
-                        }
+                        visible: appBridge && appBridge.zitiEnabled && typingPage.currentZitiHint.length > 0
+                        schemeText: appBridge ? appBridge.zitiCurrentScheme : ""
+                        hintText: typingPage.currentZitiHint
                     }
 
                     LowerPane {
@@ -779,47 +716,16 @@ Item {
             }
         }
 
-        Rectangle {
+        TypingTotalsBar {
             id: typingTotalsBar
             Layout.fillWidth: true
             Layout.preferredHeight: 30
             Layout.minimumHeight: 30
             Layout.maximumHeight: 30
-            color: Theme.currentTheme
-                ? Theme.currentTheme.colors.cardColor
-                : Utils.fallbackSurfaceColor
-            border.color: Theme.currentTheme
-                ? Theme.currentTheme.colors.dividerBorderColor
-                : Utils.fallbackSecondaryTextColor
-            border.width: 1
-
-            RowLayout {
-                anchors.fill: parent
-                anchors.leftMargin: 12
-                anchors.rightMargin: 12
-                spacing: 12
-
-                Text {
-                    Layout.fillWidth: true
-                    text: appBridge ? appBridge.windowTitle : "TypeType"
-                    elide: Text.ElideRight
-                    typography: Typography.Body
-                    color: Theme.currentTheme
-                        ? Theme.currentTheme.colors.textSecondaryColor
-                        : Utils.fallbackSecondaryTextColor
-                }
-
-                Text {
-                    text: appBridge
-                        ? qsTr("今日字数: ") + appBridge.todayTypedChars + qsTr("  总字数: ") + appBridge.totalTypedChars
-                        : ""
-                    typography: Typography.Body
-                    font.bold: true
-                    color: Theme.currentTheme
-                        ? Theme.currentTheme.colors.textColor
-                        : Utils.fallbackTextColor
-                }
-            }
+            titleText: appBridge ? appBridge.windowTitle : "TypeType"
+            statsText: appBridge
+                ? qsTr("今日字数: ") + appBridge.todayTypedChars + qsTr("  总字数: ") + appBridge.totalTypedChars
+                : ""
         }
     }
 }

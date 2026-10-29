@@ -11,3 +11,7 @@ TextLoadPanel 254.0 TextLoadPanel.qml
 TypingProgressBar 254.0 TypingProgressBar.qml
 TextInfoCard 254.0 TextInfoCard.qml
 SliceStatusBar 254.0 SliceStatusBar.qml
+AiLoadingBar 254.0 AiLoadingBar.qml
+PausedBar 254.0 PausedBar.qml
+ZitiHintBar 254.0 ZitiHintBar.qml
+TypingTotalsBar 254.0 TypingTotalsBar.qml
