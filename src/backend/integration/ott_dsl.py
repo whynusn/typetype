@@ -30,6 +30,10 @@ from ..ott_sdk.dsl_collection import (
     url_join,
     url_query,
 )
+from ..ott_sdk.dsl_crypto import (
+    aes_cbc_decrypt,
+    aes_cbc_encrypt,
+)
 from ..ott_sdk.dsl_encode import (
     base64_decode,
     base64_encode,
@@ -43,9 +47,14 @@ from ..ott_sdk.dsl_encode import (
     utf8_decode,
     utf8_encode,
 )
-from ..ott_sdk.dsl_crypto import (
-    aes_cbc_decrypt,
-    aes_cbc_encrypt,
+from ..ott_sdk.dsl_engine import (
+    CallBudget,
+    DslEngineError,
+    EngineLimits,
+    evaluate_expression,
+    evaluate_with_budget,
+    resolve_refs,
+    run_pipeline,
 )
 from ..ott_sdk.dsl_hash import (
     hmac_sha256,
@@ -281,42 +290,27 @@ PRIMITIVES: dict[str, Callable[..., Any]] = {
 }
 
 
-class _Budget:
-    __slots__ = ("calls",)
+# 求值引擎纯实现已抽至 ott_sdk.dsl_engine（Phase 3b-part47）；
+# 本模块只留旧私有名为薄包装：引擎错误统一转为对外 DslError，
+# 上限取本模块常量（不得放松，见 AGENTS.md 陷阱）。
+_Budget = CallBudget
 
-    def __init__(self) -> None:
-        self.calls = 0
 
-    def spend(self) -> None:
-        self.calls += 1
-        if self.calls > MAX_CALLS:
-            raise DslError
+def _engine_limits() -> EngineLimits:
+    return EngineLimits(
+        max_value_bytes=MAX_VALUE_BYTES,
+        max_depth=MAX_DEPTH,
+        max_calls=MAX_CALLS,
+        max_steps=MAX_STEPS,
+        max_step_transfer_bytes=MAX_STEP_TRANSFER_BYTES,
+    )
 
 
 def _evaluate(expr: Any, budget: _Budget, depth: int = 0) -> Any:
-    if depth > MAX_DEPTH:
-        raise DslError
-    if not isinstance(expr, dict) or "fn" not in expr:
-        if _value_bytes(expr) > MAX_VALUE_BYTES:
-            raise DslError
-        return expr
-    budget.spend()
-    fn = expr["fn"]
-    if not isinstance(fn, str) or fn not in PRIMITIVES:
-        raise DslError
-    args = expr.get("args", [])
-    if not isinstance(args, list):
-        raise DslError
-    values = [_evaluate(a, budget, depth + 1) for a in args]
     try:
-        result = PRIMITIVES[fn](*values)
-        if _value_bytes(result) > MAX_VALUE_BYTES:
-            raise DslError
-    except DslError:
-        raise
-    except Exception:
+        return evaluate_with_budget(expr, PRIMITIVES, budget, depth, _engine_limits())
+    except DslEngineError:
         raise DslError from None
-    return result
 
 
 def evaluate(expr: Any) -> Any:
@@ -325,22 +319,13 @@ def evaluate(expr: Any) -> Any:
     生产路径经 run_steps（解释器 list_entries 内求值 steps），
     此函数仅供测试与调试。
     """
-    return _evaluate(expr, _Budget())
+    try:
+        return evaluate_expression(expr, PRIMITIVES, _engine_limits())
+    except DslEngineError:
+        raise DslError from None
 
 
-def _resolve_refs(args: list, ref_value: Any) -> list:
-    """将 args 中的 {"ref": "body"} 引用对象替换为 ref_value。
-
-    显式 ref 声明意图，替换后不再额外前置首参（避免重复）；无 ref 的
-    args 维持管道前置语义，由调用方处理。
-    """
-    out: list = []
-    for a in args:
-        if isinstance(a, dict) and a.get("ref") == "body":
-            out.append(ref_value)
-        else:
-            out.append(a)
-    return out
+_resolve_refs = resolve_refs
 
 
 def run_steps(steps: Any, initial: Any = None) -> Any:
@@ -349,28 +334,7 @@ def run_steps(steps: Any, initial: Any = None) -> Any:
     args 中的 ``{"ref": "body"}`` 引用对象被替换为 initial；该步不再
     前置首参（ref 显式声明了数据来源）。
     """
-    if not isinstance(steps, list) or not steps:
-        raise DslError
-    if len(steps) > MAX_STEPS:
-        raise DslError
-    budget = _Budget()
-    result = initial
-    transferred = _value_bytes(initial) if initial is not None else 0
-    for step in steps:
-        if (
-            not isinstance(step, dict)
-            or "fn" not in step
-            or not isinstance(step["fn"], str)
-        ):
-            raise DslError
-        args = step.get("args", [])
-        if not isinstance(args, list):
-            raise DslError
-        resolved = _resolve_refs(args, initial)
-        if not any(isinstance(a, dict) and a.get("ref") == "body" for a in args):
-            resolved = [result] + resolved if result is not None else resolved
-        result = _evaluate({"fn": step["fn"], "args": resolved}, budget)
-        transferred += _value_bytes(result)
-        if transferred > MAX_STEP_TRANSFER_BYTES:
-            raise DslError
-    return result
+    try:
+        return run_pipeline(steps, PRIMITIVES, initial, _engine_limits())
+    except DslEngineError:
+        raise DslError from None

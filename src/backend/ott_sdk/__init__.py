@@ -126,4 +126,10 @@ DslValueError 由调用方求值器转为 DslError；本模块明确允许
 cryptography（标准库无 AES，Phase 3c 收敛口径，manifest.py
 已有先例），其余 DSL 模块的仅标准库口径不变；时间/随机/
 正则子进程原语仍在调用方）。
+及 ott_sdk.dsl_engine（Phase 3b-part47：DSL 求值引擎纯核心——
+evaluate_with_budget / evaluate_expression / resolve_refs /
+run_pipeline，深度/调用次数/步数/值大小/传输量上限与原语表
+解耦（调用方注入原语表与上限）；原语任何异常统一转为
+DslEngineError 由调用方包装层转为对外 DslError；时间/随机/
+正则子进程原语本身与原语表装配仍在调用方）。
 """
