@@ -1,9 +1,20 @@
-"""OTT L1.5 受限 DSL 纯函数求值器。
+"""OTT L1.5 受限 DSL 纯函数求值器（薄壳，Phase 3b-part49 收尾）。
 
 安全红线：客户端从网络订阅的一切内容均无任意代码执行。表达式树仅
 白名单原语，资源上限硬约束（深度/调用/值大小/步数），异常统一
 DslError 不暴露细节。全部原语为纯函数、无状态、无 I/O 副作用；
 正则与加密原语仅做计算，网络仅由规则 request 声明发生。
+
+本模块自 Phase 3b-part49 起只剩三样东西，其余逻辑全部在 ott_sdk：
+
+- 效应注入：时钟取值（``time.time`` / ``datetime.now``）、随机源
+  （``random.randint``）与正则子进程通道（``_run_regex``）——
+  它们的纯判定（转换、上下界、守卫、失败折叠）在
+  ``ott_sdk.dsl_effects``，本模块只把效应值/函数注进去；
+- 原语表装配：45 原语白名单 ``PRIMITIVES``，各原语实现直引
+  ott_sdk（值/编解码/哈希/容器/AES/效应），不再经 ``_p_*`` 别名；
+- 求值器包装：引擎错误统一转为对外 ``DslError``，上限取本模块
+  常量（不得放松，见 AGENTS.md 陷阱）。
 
 用法：
     steps = [{"fn": "utf8_encode", "args": ["文本"]},
@@ -33,6 +44,19 @@ from ..ott_sdk.dsl_collection import (
 from ..ott_sdk.dsl_crypto import (
     aes_cbc_decrypt,
     aes_cbc_encrypt,
+)
+from ..ott_sdk.dsl_effects import (
+    iso_from_datetime,
+    random_int as _sdk_random_int,
+)
+from ..ott_sdk.dsl_effects import (
+    regex_extract as _sdk_regex_extract,
+)
+from ..ott_sdk.dsl_effects import (
+    regex_replace as _sdk_regex_replace,
+)
+from ..ott_sdk.dsl_effects import (
+    unix_from_epoch,
 )
 from ..ott_sdk.dsl_encode import (
     base64_decode,
@@ -74,10 +98,6 @@ from ..ott_sdk.dsl_value import (
     int_binop,
     mod_int,
     not_value,
-    require_bytes,
-    require_int,
-    require_str,
-    value_bytes,
     value_len,
 )
 from .regex_worker import (
@@ -128,51 +148,28 @@ class DslError(Exception):
     """统一求值错误，不暴露实现细节。"""
 
 
-# 值类型归一化与基础算术纯实现已抽至 ott_sdk.dsl_value
-# （Phase 3b-part42）；本模块只留旧私有名为薄转发别名
-# 与一位移上限薄壳：位移上限取 MAX_VALUE_BYTES * 8，属本模块常量。
-_t_str = require_str
-_t_bytes = require_bytes
-_t_int = require_int
-_p_str = coerce_str
-_p_int = coerce_int
-_p_bool = coerce_bool
-_p_len = value_len
-_p_if = if_value
-_p_eq = eq_values
-_p_not = not_value
-_bin_int = int_binop
-_p_div = div_int
-_p_mod = mod_int
-_value_bytes = value_bytes
-
-
-def _p_bit_shift(v: Any, n: Any) -> int:
-    return bit_shift(v, n, MAX_VALUE_BYTES * 8)
+# --- 效应注入（Phase 3b-part49）：纯判定在 ott_sdk.dsl_effects，
+# 本模块只注入时钟值、随机源与子进程通道。 ---
 
 
 def _p_now_unix() -> int:
-    return int(time.time())
+    return unix_from_epoch(time.time())
 
 
 def _p_now_iso() -> str:
-    return datetime.now(timezone.utc).isoformat()
+    return iso_from_datetime(datetime.now(timezone.utc))
 
 
 def _p_random_int(min_v: Any, max_v: Any) -> int:
-    lo, hi = _t_int(min_v), _t_int(max_v)
-    if lo > hi:
-        raise DslError
-    return random.randint(lo, hi)
+    return _sdk_random_int(min_v, max_v, random.randint)
 
 
-def _regex_worker(
-    pattern: str, text: str, op: str = "search", repl: str = ""
-) -> str | None:
-    if len(pattern) > REGEX_MAX_INPUT_CHARS or len(text) > REGEX_MAX_INPUT_CHARS:
-        return None
-    if _has_nested_quantifier(pattern):
-        return None
+def _regex_runner(pattern: str, text: str, op: str, repl: str) -> str | None:
+    """正则子进程通道的 SDK 适配：只跑子进程并取 content，不过守卫。
+
+    守卫（长度/嵌套量词）在 ott_sdk.dsl_effects 的 regex_* 内做，
+    本函数被 SDK 原语调用时守卫已通过；直接调用本函数不设防。
+    """
     result = _run_regex({"op": op, "pattern": pattern, "text": text, "repl": repl})
     if result is None:
         return None
@@ -181,117 +178,81 @@ def _regex_worker(
 
 
 def _p_regex_extract(text: Any, pattern: Any) -> str:
-    text_s, pattern_s = _t_str(text), _t_str(pattern)
-    result = _regex_worker(pattern_s, text_s)
-    return result if result is not None else ""
+    return _sdk_regex_extract(
+        text,
+        pattern,
+        _regex_runner,
+        max_input_chars=REGEX_MAX_INPUT_CHARS,
+        has_nested_quantifier=_has_nested_quantifier,
+    )
 
 
 def _p_regex_replace(text: Any, pattern: Any, repl: Any) -> str:
-    text_s, pattern_s, repl_s = _t_str(text), _t_str(pattern), _t_str(repl)
-    result = _regex_worker(pattern_s, text_s, op="replace", repl=repl_s)
-    return result if result is not None else text_s
+    return _sdk_regex_replace(
+        text,
+        pattern,
+        repl,
+        _regex_runner,
+        max_input_chars=REGEX_MAX_INPUT_CHARS,
+        has_nested_quantifier=_has_nested_quantifier,
+    )
 
 
-# 编解码原语纯实现已抽至 ott_sdk.dsl_encode
-# （Phase 3b-part43）；本模块只留旧私有名为薄转发别名。
-_p_base64_encode = base64_encode
-_p_base64_decode = base64_decode
-_p_url_encode = url_encode
-_p_url_decode = url_decode
-_p_hex_encode = hex_encode
-_p_hex_decode = hex_decode
-_p_utf8_encode = utf8_encode
-_p_utf8_decode = utf8_decode
-_p_json_encode = json_encode
-_p_json_decode = json_decode
-
-
-# 容器与 URL 拼装原语纯实现已抽至 ott_sdk.dsl_collection
-# （Phase 3b-part45）；本模块只留旧私有名为薄转发别名。
-_p_dict_get = dict_get
-_p_list_get = list_get
-_p_list_len = list_len
-_p_list_join = list_join
-_p_url_join = url_join
-_p_url_query = url_query
-
-
-_p_concat = concat
-
-
-# 哈希原语纯实现已抽至 ott_sdk.dsl_hash
-# （Phase 3b-part44）；本模块只留旧私有名为薄转发别名。
-_p_md5 = md5
-_p_sha1 = sha1
-_p_sha256 = sha256
-_p_hmac_sha256 = hmac_sha256
-
-
-# AES-CBC 原语纯实现已抽至 ott_sdk.dsl_crypto
-# （Phase 3b-part46）；本模块只留旧私有名为薄转发别名。
-# 注意：原实现 key/iv 长度非法时抛 DslError，本机抛
-# DslValueError；经求值器 _evaluate 统一转换后，对外仍是
-# DslError，故 DSL 对外错误身份不变。
-_p_aes_cbc_encrypt = aes_cbc_encrypt
-_p_aes_cbc_decrypt = aes_cbc_decrypt
-
-
-# 异或原语纯实现已抽至 ott_sdk.dsl_hash
-# （Phase 3b-part44）；本模块只留旧私有名为薄转发别名。
-_p_xor = xor
+def _p_bit_shift(v: Any, n: Any) -> int:
+    return bit_shift(v, n, MAX_VALUE_BYTES * 8)
 
 
 PRIMITIVES: dict[str, Callable[..., Any]] = {
-    "str": _p_str,
-    "int": _p_int,
-    "bool": _p_bool,
-    "len": _p_len,
-    "if": _p_if,
-    "eq": _p_eq,
-    "not": _p_not,
-    "add": _bin_int(lambda a, b: a + b),
-    "sub": _bin_int(lambda a, b: a - b),
-    "mul": _bin_int(lambda a, b: a * b),
-    "div": _p_div,
-    "mod": _p_mod,
-    "bit_and": _bin_int(lambda a, b: a & b),
-    "bit_or": _bin_int(lambda a, b: a | b),
-    "bit_xor": _bin_int(lambda a, b: a ^ b),
+    "str": coerce_str,
+    "int": coerce_int,
+    "bool": coerce_bool,
+    "len": value_len,
+    "if": if_value,
+    "eq": eq_values,
+    "not": not_value,
+    "add": int_binop(lambda a, b: a + b),
+    "sub": int_binop(lambda a, b: a - b),
+    "mul": int_binop(lambda a, b: a * b),
+    "div": div_int,
+    "mod": mod_int,
+    "bit_and": int_binop(lambda a, b: a & b),
+    "bit_or": int_binop(lambda a, b: a | b),
+    "bit_xor": int_binop(lambda a, b: a ^ b),
     "bit_shift": _p_bit_shift,
     "now_unix": _p_now_unix,
     "now_iso": _p_now_iso,
     "random_int": _p_random_int,
     "regex_extract": _p_regex_extract,
     "regex_replace": _p_regex_replace,
-    "base64_encode": _p_base64_encode,
-    "base64_decode": _p_base64_decode,
-    "url_encode": _p_url_encode,
-    "url_decode": _p_url_decode,
-    "hex_encode": _p_hex_encode,
-    "hex_decode": _p_hex_decode,
-    "utf8_encode": _p_utf8_encode,
-    "utf8_decode": _p_utf8_decode,
-    "json_encode": _p_json_encode,
-    "json_decode": _p_json_decode,
-    "dict_get": _p_dict_get,
-    "list_get": _p_list_get,
-    "list_len": _p_list_len,
-    "list_join": _p_list_join,
-    "url_join": _p_url_join,
-    "url_query": _p_url_query,
-    "concat": _p_concat,
-    "md5": _p_md5,
-    "sha1": _p_sha1,
-    "sha256": _p_sha256,
-    "hmac_sha256": _p_hmac_sha256,
-    "aes_cbc_encrypt": _p_aes_cbc_encrypt,
-    "aes_cbc_decrypt": _p_aes_cbc_decrypt,
-    "xor": _p_xor,
+    "base64_encode": base64_encode,
+    "base64_decode": base64_decode,
+    "url_encode": url_encode,
+    "url_decode": url_decode,
+    "hex_encode": hex_encode,
+    "hex_decode": hex_decode,
+    "utf8_encode": utf8_encode,
+    "utf8_decode": utf8_decode,
+    "json_encode": json_encode,
+    "json_decode": json_decode,
+    "dict_get": dict_get,
+    "list_get": list_get,
+    "list_len": list_len,
+    "list_join": list_join,
+    "url_join": url_join,
+    "url_query": url_query,
+    "concat": concat,
+    "md5": md5,
+    "sha1": sha1,
+    "sha256": sha256,
+    "hmac_sha256": hmac_sha256,
+    "aes_cbc_encrypt": aes_cbc_encrypt,
+    "aes_cbc_decrypt": aes_cbc_decrypt,
+    "xor": xor,
 }
 
 
 # 求值引擎纯实现已抽至 ott_sdk.dsl_engine（Phase 3b-part47）；
-# 本模块只留旧私有名为薄包装：引擎错误统一转为对外 DslError，
+# 本模块只留薄包装：引擎错误统一转为对外 DslError，
 # 上限取本模块常量（不得放松，见 AGENTS.md 陷阱）。
 _Budget = CallBudget
 

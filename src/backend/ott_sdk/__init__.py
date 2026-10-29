@@ -138,4 +138,12 @@ is_cache_expired（mtime / now / ttl 纯比较，inclusive 显式区分
 expires_at 判定：缺失/解析失败视为无过期、无时区按 UTC 解释、
 恰到期不算过期）；文件缺失 / stat 失败的磁盘兜底与 now 取值
 仍在调用方）。
+及 ott_sdk.dsl_effects（Phase 3b-part49：DSL 效应原语纯判定核心——
+unix_from_epoch / iso_from_datetime（时钟转换段）、random_int
+（严格守卫 + 上下界判定，随机源注入）、regex_input_allowed /
+regex_extract / regex_replace（长度与嵌套量词守卫、失败折叠：
+extract 失败为空串、replace 失败为原文本）；本模块自身不读时钟、
+不调随机源、不启动子进程，时钟取值、随机源与子进程通道仍在
+调用方注入；至此 DSL 子系统收尾，ott_dsl 只剩效应注入、原语表
+装配与求值器包装）。
 """
