@@ -1,2 +1,3 @@
 module hub
 HubLaunchHandler 254.0 HubLaunchHandler.qml
+HubBridgeSync 254.0 HubBridgeSync.qml

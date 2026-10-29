@@ -974,84 +974,58 @@ FluentPage {
         }
     }
 
-    // ---- AppBridge 信号 ----
-    Connections {
-        target: appBridge
-        enabled: root.active
-
-        function onLocalArticlesLoaded(articles) {
-            if (root.active && root.currentSource === "local") {
-                root._syncToCurrentList(articles)
-                root.errorMessage = ""
-                root.localListError = ""
-            }
+    // ---- 桥接同步接线（见 HubBridgeSync.qml，Phase 4-part17）----
+    // 本地/练单器同步接线（以 root.active 为开关的 12 个处理器）
+    // 整体迁入组件：守卫与标题回退在组件内，页面只做信号动作执行
+    // （列表整形、属性写入、checkProgress、删除/重命名成功后的重载），
+    // 不直写 Connections 处理体。常驻联邦 Connections 与 addRepoDialog
+    // 内的订阅 Connections 不属于本组接线，仍留在页面。
+    HubBridgeSync {
+        id: hubBridgeSync
+        bridge: appBridge
+        active: root.active
+        currentSource: root.currentSource
+        selectedItem: root.selectedItem
+        onLocalArticlesLoadedRequested: {
+            root._syncToCurrentList(articles)
+            root.errorMessage = ""
+            root.localListError = ""
         }
-        function onLocalArticlesLoadFailed(message) {
-            if (root.active && root.currentSource === "local") {
+        onLocalArticlesFailedRequested: {
+            root.errorMessage = message
+            root.statusMessage = ""
+            root.localListError = message
+        }
+        onTrainersLoadedRequested: {
+            root._syncToCurrentList(trainers)
+            root.trainerListError = ""
+        }
+        onTrainersFailedRequested: {
+            root.trainerItems = []
+            root.trainerListError = message
+        }
+        onSegmentLoadedRequested: {
+            root.statusMessage = qsTr("已载入：%1").arg(title)
+            root.errorMessage = ""
+        }
+        onSegmentFailedRequested: {
+            root.errorMessage = message
+        }
+        onPreviewLoadedRequested: {
+            root.previewContent = content
+            root.checkProgress()
+        }
+        onLocalArticleMutationRequested: {
+            if (success) {
+                root.statusMessage = message
+                root.errorMessage = ""
+                appBridge.loadLocalArticles()
+            } else {
                 root.errorMessage = message
-                root.statusMessage = ""
-                root.localListError = message
             }
-        }
-        function onTrainersLoaded(trainers) {
-            if (root.active && root.currentSource === "trainer") {
-                // 必须走统一整形：原样塞 bridge 原始数据时，列表项没有
-                // title/subtitle/raw 三件套——ListModel.append 遇到 undefined
-                // 成员会警告且不建 role，导致后续 itemClicked 取到的 raw 为空，
-                // 词库点了没反应（实测切到练单器即刷 17 条 warning）。
-                root._syncToCurrentList(trainers)
-                root.trainerListError = ""
-            }
-        }
-        function onTrainersLoadFailed(message) {
-            if (root.active && root.currentSource === "trainer") {
-                root.trainerItems = []
-                root.trainerListError = message
-            }
-        }
-        function onLocalArticleSegmentLoaded(segment) {
-            if (root.active) {
-                var title = segment && segment.title ? segment.title : SrcBehav.articleTitle(root.selectedItem)
-                root.statusMessage = qsTr("已载入：%1").arg(title)
-                root.errorMessage = ""
-            }
-        }
-        function onLocalArticleSegmentLoadFailed(message) {
-            if (root.active) root.errorMessage = message
-        }
-        function onLocalArticlePreviewLoaded(content) {
-            if (!root.active || root.currentSource !== "local") return
-            root.previewContent = content || ""
-            root.checkProgress()
-        }
-        function onTrainerPreviewLoaded(content) {
-            if (!root.active || root.currentSource !== "trainer") return
-            root.previewContent = content || ""
-            root.checkProgress()
-        }
-        function onLocalArticleDeleted(success, message) {
-            if (root.active) {
-                if (success) { root.statusMessage = message; root.errorMessage = ""; appBridge.loadLocalArticles() }
-                else root.errorMessage = message
-            }
-        }
-        function onLocalArticleRenamed(success, message) {
-            if (root.active) {
-                if (success) { root.statusMessage = message; root.errorMessage = ""; appBridge.loadLocalArticles() }
-                else root.errorMessage = message
-            }
-        }
-        function onTrainerSegmentLoaded(segment) {
-            if (root.active) {
-                var title = segment && segment.title ? segment.title : SrcBehav.trainerTitle(root.selectedItem)
-                root.statusMessage = qsTr("已载入：%1").arg(title)
-                root.errorMessage = ""
-            }
-        }
-        function onTrainerSegmentLoadFailed(message) {
-            if (root.active) root.errorMessage = message
         }
     }
+
 
     // ---- 联邦跨页面信号（不依赖 root.active）----
     // 联邦条目载文后 hub 可能已被 push 到 TypingPage，root.active 为 false，
