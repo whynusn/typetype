@@ -132,4 +132,10 @@ run_pipeline，深度/调用次数/步数/值大小/传输量上限与原语表
 解耦（调用方注入原语表与上限）；原语任何异常统一转为
 DslEngineError 由调用方包装层转为对外 DslError；时间/随机/
 正则子进程原语本身与原语表装配仍在调用方）。
+及 ott_sdk.cache_expiry（Phase 3b-part48：缓存过期判定纯核心——
+is_cache_expired（mtime / now / ttl 纯比较，inclusive 显式区分
+脚本缓存 >= 口径与其余 > 口径）与 manifest_expired（TUF-lite
+expires_at 判定：缺失/解析失败视为无过期、无时区按 UTC 解释、
+恰到期不算过期）；文件缺失 / stat 失败的磁盘兜底与 now 取值
+仍在调用方）。
 """

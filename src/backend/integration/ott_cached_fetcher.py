@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING
 import httpx
 
 from ..config.runtime_config import OttConfig
+from ..ott_sdk.cache_expiry import is_cache_expired
 from ..utils.logger import log_info, log_warning
 from .ott_normalization import local_path_from_file_uri, redact_url, to_jsdelivr_url
 
@@ -355,4 +356,6 @@ class OttCachedFetcher:
             mtime = path.stat().st_mtime
         except OSError:
             return True
-        return (time.time() - mtime) > self._config.cache_ttl_seconds
+        # TTL 过期判定已抽至 ott_sdk.cache_expiry（Phase 3b-part48）：
+        # 本方法只剩缓存文件缺失 / stat 失败时视为过期的磁盘兜底。
+        return is_cache_expired(mtime, time.time(), self._config.cache_ttl_seconds)

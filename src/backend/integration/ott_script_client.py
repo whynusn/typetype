@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, Any
 
 import httpx
 
+from ..ott_sdk.cache_expiry import is_cache_expired
 from ..ott_sdk.script_download import ScriptTooLargeError as _ScriptTooLargeError
 from ..ott_sdk.script_download import accumulate_script_text, script_cache_key
 from ..ott_sdk.script_download import checksum_matches as _checksum_matches
@@ -267,8 +268,11 @@ class ScriptCache:
             mtime = path.stat().st_mtime
         except OSError:
             return True
-        # >=：ttl=0 表示“总是刷新”；Windows 时钟粒度粗，刚写入的文件 age 可能恰为 0
-        return (time.time() - mtime) >= ttl_seconds
+        # TTL 过期判定已抽至 ott_sdk.cache_expiry（Phase 3b-part48）：
+        # 本方法只剩缓存文件缺失 / stat 失败时视为过期的磁盘兜底；
+        # inclusive=True 保留原 >= 口径：ttl=0 表示“总是刷新”，
+        # Windows 时钟粒度粗，刚写入的文件 age 可能恰为 0。
+        return is_cache_expired(mtime, time.time(), ttl_seconds, inclusive=True)
 
 
 def _is_owner(path: Path) -> bool:

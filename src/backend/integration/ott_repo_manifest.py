@@ -33,6 +33,7 @@ if TYPE_CHECKING:
     from .smart_router import SmartRouteSelector
 
 
+from ..ott_sdk.cache_expiry import is_cache_expired, manifest_expired
 from ..ott_sdk.manifest import (
     _normalize_snapshot_hash,
     manifest_hash,
@@ -400,25 +401,19 @@ class RepoManifestCache:
             mtime = path.stat().st_mtime
         except OSError:
             return True
-        return (time.time() - mtime) > ttl_seconds
+        # TTL 过期判定已抽至 ott_sdk.cache_expiry（Phase 3b-part48）：
+        # 本方法只剩缓存文件缺失 / stat 失败时视为过期的磁盘兜底。
+        return is_cache_expired(mtime, time.time(), ttl_seconds)
 
     @staticmethod
     def _manifest_expired(manifest: dict) -> bool:
         """TUF-lite（ADR-011 Phase 3.6）：manifest 自身 expires_at 是否已过。
 
-        语义：缺失 expires_at → 无过期（老 manifest 兼容）；ISO8601 解析失败
-        → 视为无过期（不崩溃、不硬失败）；无时区的时间按 UTC 解释。
+        判定已抽至 ott_sdk.cache_expiry.manifest_expired
+        （Phase 3b-part48）：缺失 → 无过期、解析失败 → 无过期、
+        无时区按 UTC 解释、恰到期不算过期；本方法只剩薄壳。
         """
-        raw = str(manifest.get("expires_at") or "").strip()
-        if not raw:
-            return False
-        try:
-            expires = datetime.fromisoformat(raw)
-        except ValueError:
-            return False
-        if expires.tzinfo is None:
-            expires = expires.replace(tzinfo=timezone.utc)
-        return datetime.now(timezone.utc) > expires
+        return manifest_expired(manifest, datetime.now(timezone.utc))
 
     def _check_snapshot_rollback(
         self, cache_key: str, repo: SourceRepoEntry, incoming: dict
