@@ -135,39 +135,11 @@ Item {
     // 监听键盘按键
     focus: true
 
-    // ==========================================
-    // 字体加载与配置（阅读/跟打专用）
-    // ==========================================
-
-    // 内置默认字体（fallback）
-    FontLoader {
-        id: defaultFontLoader
-        source: resourceBaseUrl + "fonts/LXGWWenKai-Regular.ttf"
-    }
-
-    // 用户自选字体：初始用属性绑定加载，后续用信号更新
-    FontLoader {
-        id: userFontLoader
-        source: {
-            if (!appBridge || !appBridge.readerFontPath) return "";
-            // Windows 路径（D:\\...）直接拼 "file://" 会被解析成非法 URL，统一转 file:/// 形式
-            var p = appBridge.readerFontPath.replace(/\\/g, "/");
-            return (p.charAt(0) === "/" ? "file://" : "file:///") + p;
-        }
-    }
-
-    // 阅读区字体配置
-    FontMetrics {
-        id: fontMetricsText
-        property int sharedFontSize: 40
-        font.family: {
-            if (userFontLoader.status === FontLoader.Ready)
-                return userFontLoader.name;
-            if (defaultFontLoader.status === FontLoader.Ready)
-                return defaultFontLoader.name;
-            return "monospace";
-        }
-        font.pointSize: fontMetricsText.sharedFontSize
+    // 字体加载与配置（阅读/跟打专用）：见 TypingFontConfig.qml。
+    // 共享字号 / 字体族 / 行高一律经 typingFontConfig 访问。
+    TypingFontConfig {
+        id: typingFontConfig
+        readerFontPath: appBridge ? appBridge.readerFontPath : ""
     }
 
     // 载文结果必须始终处理，不守卫 active——否则异步载文完成时若页面恰好非活跃
@@ -420,8 +392,8 @@ Item {
         onSendTextRequested: toolLine.requestSendText()
         onAiTextRequested: { if (appBridge) appBridge.requestAiText(); }
         onPauseToggled: { if (appBridge) appBridge.toggleTypingPause(); }
-        onZoomInRequested: fontMetricsText.sharedFontSize = Math.min(72, fontMetricsText.sharedFontSize + 2)
-        onZoomOutRequested: fontMetricsText.sharedFontSize = Math.max(8, fontMetricsText.sharedFontSize - 2)
+        onZoomInRequested: typingFontConfig.sharedFontSize = Math.min(72, typingFontConfig.sharedFontSize + 2)
+        onZoomOutRequested: typingFontConfig.sharedFontSize = Math.max(8, typingFontConfig.sharedFontSize - 2)
         onSliceConfigRequested: typingPage.openSliceConfig()
         onRetypeRequested: typingPage.handleRetypeRequest()
         onShuffleRequested: { if (appBridge) appBridge.requestShuffle(); }
@@ -522,11 +494,11 @@ Item {
 
                     UpperPane {
                         id: upperPane
-                        fontSize: fontMetricsText.sharedFontSize  // 绑定到共享属性
-                        fontFamily: fontMetricsText.font.family
+                        fontSize: typingFontConfig.sharedFontSize  // 绑定到共享属性
+                        fontFamily: typingFontConfig.fontFamily
                         Layout.fillWidth: true
-                        Layout.preferredHeight: fontMetricsText.height * 4
-                        Layout.minimumHeight: fontMetricsText.height > 0 ? fontMetricsText.height * 2 : 80
+                        Layout.preferredHeight: typingFontConfig.lineHeight * 4
+                        Layout.minimumHeight: typingFontConfig.lineHeight > 0 ? typingFontConfig.lineHeight * 2 : 80
                     }
 
                     ScoreArea {
@@ -550,13 +522,13 @@ Item {
 
                     LowerPane {
                         id: lowerPane
-                        fontSize: fontMetricsText.sharedFontSize  // 绑定到共享属性
-                        fontFamily: fontMetricsText.font.family
+                        fontSize: typingFontConfig.sharedFontSize  // 绑定到共享属性
+                        fontFamily: typingFontConfig.fontFamily
                         Layout.fillWidth: true
                         enabled: !(appBridge && appBridge.aiTextLoading)
                         // 固定高度：2倍字体高
-                        Layout.preferredHeight: fontMetricsText.height > 0 ? fontMetricsText.height * 3 : 80
-                        Layout.minimumHeight: fontMetricsText.height > 0 ? fontMetricsText.height * 2 : 80 // 保证最少能显示2行
+                        Layout.preferredHeight: typingFontConfig.lineHeight > 0 ? typingFontConfig.lineHeight * 3 : 80
+                        Layout.minimumHeight: typingFontConfig.lineHeight > 0 ? typingFontConfig.lineHeight * 2 : 80 // 保证最少能显示2行
                     }
 
                     SliceStatusBar {

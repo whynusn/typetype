@@ -114,8 +114,8 @@ def test_page_instances_and_wires_all_signals():
         assert handler in body, f"page missing handler {handler}"
         assert target in body, f"page handler {handler} missing forward to {target}"
     # 缩放钳制与原内联行为一致（上限 72 / 下限 8，步进 2）
-    assert "Math.min(72, fontMetricsText.sharedFontSize + 2)" in body
-    assert "Math.max(8, fontMetricsText.sharedFontSize - 2)" in body
+    assert "Math.min(72, typingFontConfig.sharedFontSize + 2)" in body
+    assert "Math.max(8, typingFontConfig.sharedFontSize - 2)" in body
 
 
 def test_page_keeps_single_key_dispatcher():
@@ -126,7 +126,7 @@ def test_page_keeps_single_key_dispatcher():
 
 def test_component_does_not_touch_bridge_or_page_ids():
     code = "\n".join(_code_lines(_read(COMPONENT)))
-    for forbidden in ("appBridge", "toolLine", "typingPage", "fontMetricsText"):
+    for forbidden in ("appBridge", "toolLine", "typingPage", "typingFontConfig"):
         assert forbidden not in code, f"TypingShortcuts must not reference {forbidden}"
 
 

@@ -16,3 +16,4 @@ PausedBar 254.0 PausedBar.qml
 ZitiHintBar 254.0 ZitiHintBar.qml
 TypingTotalsBar 254.0 TypingTotalsBar.qml
 TypingShortcuts 254.0 TypingShortcuts.qml
+TypingFontConfig 254.0 TypingFontConfig.qml

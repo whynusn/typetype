@@ -565,6 +565,7 @@ src/qml/typing/PausedBar.qml                # 跟打页已暂停提示条（Phas
 src/qml/typing/ZitiHintBar.qml              # 跟打页字帖提示条（Phase 4-part2：展示属性 schemeText/hintText，见 ADR-073）
 src/qml/typing/TypingTotalsBar.qml          # 跟打页底部合计条（Phase 4-part2：展示属性 titleText/statsText，见 ADR-073）
 src/qml/typing/TypingShortcuts.qml          # 跟打页键盘快捷键子系统（Phase 4-part3：11 个 WindowShortcut + 按键分发函数，信号转发，不直引 appBridge；页面根保留一行 Keys 分发，见 ADR-074）
+src/qml/typing/TypingFontConfig.qml         # 跟打页字体配置（Phase 4-part4：内置/用户 FontLoader + FontMetrics，属性 sharedFontSize/readerFontPath，派生 fontFamily/lineHeight，不直引 appBridge；缩放钳制仍在调用方，见 ADR-075）
 ```
 
 ### 配置字段
