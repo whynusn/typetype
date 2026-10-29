@@ -22,8 +22,6 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
-from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
-
 from ..ott_sdk.dsl_collection import (
     dict_get,
     list_get,
@@ -44,6 +42,10 @@ from ..ott_sdk.dsl_encode import (
     url_encode,
     utf8_decode,
     utf8_encode,
+)
+from ..ott_sdk.dsl_crypto import (
+    aes_cbc_decrypt,
+    aes_cbc_encrypt,
 )
 from ..ott_sdk.dsl_hash import (
     hmac_sha256,
@@ -216,29 +218,13 @@ _p_sha256 = sha256
 _p_hmac_sha256 = hmac_sha256
 
 
-def _zero_pad(data: bytes) -> bytes:
-    pad_len = 16 - (len(data) % 16)
-    return data + b"\x00" * pad_len
-
-
-def _aes_cbc_cipher(key_b: bytes, iv_b: bytes) -> Cipher:
-    return Cipher(algorithms.AES(key_b), modes.CBC(iv_b))
-
-
-def _p_aes_cbc_encrypt(key: Any, iv: Any, data: Any) -> bytes:
-    key_b, iv_b, data_b = _t_bytes(key), _t_bytes(iv), _t_bytes(data)
-    if len(key_b) != 16 or len(iv_b) != 16:
-        raise DslError
-    encryptor = _aes_cbc_cipher(key_b, iv_b).encryptor()
-    return encryptor.update(_zero_pad(data_b)) + encryptor.finalize()
-
-
-def _p_aes_cbc_decrypt(key: Any, iv: Any, data: Any) -> bytes:
-    key_b, iv_b, data_b = _t_bytes(key), _t_bytes(iv), _t_bytes(data)
-    if len(key_b) != 16 or len(iv_b) != 16:
-        raise DslError
-    decryptor = _aes_cbc_cipher(key_b, iv_b).decryptor()
-    return (decryptor.update(data_b) + decryptor.finalize()).rstrip(b"\x00")
+# AES-CBC 原语纯实现已抽至 ott_sdk.dsl_crypto
+# （Phase 3b-part46）；本模块只留旧私有名为薄转发别名。
+# 注意：原实现 key/iv 长度非法时抛 DslError，本机抛
+# DslValueError；经求值器 _evaluate 统一转换后，对外仍是
+# DslError，故 DSL 对外错误身份不变。
+_p_aes_cbc_encrypt = aes_cbc_encrypt
+_p_aes_cbc_decrypt = aes_cbc_decrypt
 
 
 # 异或原语纯实现已抽至 ott_sdk.dsl_hash

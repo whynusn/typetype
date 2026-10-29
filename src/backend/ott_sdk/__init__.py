@@ -119,4 +119,11 @@ url_join / url_query，严格守卫、缺省值直通、越界与负下标
 返回缺省值、拼接项严格 str、查询多值取首个与空值返回空串，
 错误统一为 DslValueError 由调用方求值器转为 DslError；
 时间/随机/正则子进程/AES 原语仍在调用方）。
+及 ott_sdk.dsl_crypto（Phase 3b-part46：DSL AES-CBC 原语纯
+核心——aes_cbc_encrypt / aes_cbc_decrypt，AES-128-CBC 零填充，
+key/iv 均须恰为 16 字节，解密剥离全部尾部零字节，错误统一为
+DslValueError 由调用方求值器转为 DslError；本模块明确允许
+cryptography（标准库无 AES，Phase 3c 收敛口径，manifest.py
+已有先例），其余 DSL 模块的仅标准库口径不变；时间/随机/
+正则子进程原语仍在调用方）。
 """
