@@ -129,10 +129,8 @@ def test_page_only_instantiates_wires_and_opens():
     at = page.index("id: progressRestoreDialog")
     body = page[at : page.index("\n    }", at)]
     assert "bridge: appBridge" in body
-    assert "customText: textLoadPanel ? textLoadPanel.contentText" in body
-    assert (
-        "customSourceLabel: textLoadPanel ? (textLoadPanel.selectedSourceLabel" in body
-    )
+    assert "customText: hubSourceStack.customContentText" in body
+    assert "customSourceLabel: hubSourceStack.customSelectedSourceLabel" in body
     assert "progressKeyType: root.progressKeyType()" in body
     assert "onLaunchCustomRequested: hubLaunchHandler.launchCustom(rp)" in body
     assert (
@@ -144,7 +142,7 @@ def test_page_only_instantiates_wires_and_opens():
     assert page.count("progressRestoreDialog.openRestore(") == 2
     assert (
         "progressRestoreDialog.openRestore(currentSource, text, "
-        'textLoadPanel.selectedSourceLabel || "", JSON.parse(infoJson))' in page
+        'hubSourceStack.customSelectedSourceLabel || "", JSON.parse(infoJson))' in page
     )
     assert (
         "progressRestoreDialog.openRestore(currentSource, id, title, "

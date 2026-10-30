@@ -171,7 +171,7 @@ def test_page_instances_and_wires_all_launch_signals():
         "selectedItem: root.selectedItem",
         "itemTitle: root.itemDisplayTitle()",
         "sliceModeChecked: root.sliceModeChecked",
-        "customText: textLoadPanel ? textLoadPanel.contentText",
+        "customText: hubSourceStack.customContentText",
         "sliceSize: sliceSettingsPanel.sliceSize",
         "startSlice: sliceSettingsPanel.startSlice",
         "totalSlices: sliceSettingsPanel.totalSlices",

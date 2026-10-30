@@ -115,7 +115,9 @@ def test_page_only_instantiates_and_wires():
     assert "id: hubRepoDialogs" in page
     assert "onAddRepoRequested: addRepoDialog.open()" in page
     # 左栏入口全部改走组件方法，不再直写对话框 id 与字段。
-    assert "onSubscriptionsRequested: hubRepoDialogs.openSubscriptions()" in page
+    # Phase 4-part25：左栏面板迁入 HubSourceStack 后，订阅入口经组件
+    # 信号转发，页面接线名为 onReposSubscriptionsRequested。
+    assert "onReposSubscriptionsRequested: hubRepoDialogs.openSubscriptions()" in page
     assert "hubRepoDialogs.openSourceInfo(" in page
     assert "hubRepoDialogs.openRepoConfig(repoId, url)" in page
     # 三对话框本体已迁出页面（不再有内联实例与直写字段）。

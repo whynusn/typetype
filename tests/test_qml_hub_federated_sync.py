@@ -135,12 +135,13 @@ def test_page_instances_and_wires_all_federated_sync_signals():
         "onFederatedEntriesLoadedRequested:",
     ):
         assert handler in page, f"missing handler {handler}"
-    # 接线执行原处理器体（页面仍是唯一停定时器 / 写面板 / 写属性的地方）。
+    # 接线执行原处理器体（页面仍是唯一停定时器 / 经组件方法写即时源错误 /
+    # 写属性的地方；左栏面板已迁入 HubSourceStack，面板 id 不再对外可见）。
     for action in (
         "federatedLoadTimeoutTimer.stop()",
         "root.federatedContentLoading = false",
-        "wenlaiPanel.errorText = message",
-        "aiPanel.errorText = message",
+        "hubSourceStack.setWenlaiError(message)",
+        "hubSourceStack.setAiError(message)",
         "root.reposEntriesError = message",
         "root.federatedEntries = entries || []",
         'SrcBehav.syncItems("repos", root.federatedEntries)',

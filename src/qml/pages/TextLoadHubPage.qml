@@ -187,28 +187,28 @@ FluentPage {
     // ---- 信息卡展示（数据统一由 TextSourceBehaviors 分派） ----
     function itemDisplayTitle() {
         return SrcBehav.cardTitle(currentSource, selectedItem, previewContent,
-                                  textLoadPanel ? textLoadPanel.selectedSourceLabel : "")
+                                  hubSourceStack.customSelectedSourceLabel)
     }
     function itemDisplayId() {
         return null
     }
     function itemDisplayCharCount() {
         return SrcBehav.cardCharCount(currentSource, selectedItem, previewContent,
-                                       textLoadPanel ? textLoadPanel.contentLength : 0)
+                                       hubSourceStack.customContentLength)
     }
     function itemDisplayContent() {
         return SrcBehav.cardContent(currentSource, selectedItem, previewContent,
-                                     textLoadPanel ? textLoadPanel.contentText : "")
+                                     hubSourceStack.customContentText)
     }
 
     // ---- 进度 key / identifier（数据统一由 TextSourceBehaviors 分派） ----
     function progressKeyType() {
         return SrcBehav.progressKeyAndId(currentSource, selectedItem, previewContent,
-                                         textLoadPanel ? textLoadPanel.contentText : "").key
+                                         hubSourceStack.customContentText).key
     }
     function progressIdentifier() {
         return SrcBehav.progressKeyAndId(currentSource, selectedItem, previewContent,
-                                         textLoadPanel ? textLoadPanel.contentText : "").identifier
+                                         hubSourceStack.customContentText).identifier
     }
 
     function checkProgress() {
@@ -228,15 +228,15 @@ FluentPage {
     // 经由 .pragma library 里的函数指针读字数，readyForLoad 的绑定就抓不到
     // 对 contentText 的依赖——粘贴完文本「载入跟打」仍是灰的，只有切走再切回来
     // （扰动 currentSource）才会刷新。回归场景：app-slice-progression。
-    readonly property int customTextLength: textLoadPanel ? textLoadPanel.contentLength : 0
+    readonly property int customTextLength: hubSourceStack.customContentLength
 
     function continueLastProgress() {
         if (currentSource === "custom") {
-            var text = textLoadPanel.contentText
+            var text = hubSourceStack.customContentText
             if (!text) return
-            var infoJson = appBridge.getSliceProgressInfo(appBridge.getProgressKey("custom_text", text), textLoadPanel.selectedSourceLabel || "")
+            var infoJson = appBridge.getSliceProgressInfo(appBridge.getProgressKey("custom_text", text), hubSourceStack.customSelectedSourceLabel || "")
             if (!infoJson) { hubLaunchHandler.launch(); return }
-            progressRestoreDialog.openRestore(currentSource, text, textLoadPanel.selectedSourceLabel || "", JSON.parse(infoJson))
+            progressRestoreDialog.openRestore(currentSource, text, hubSourceStack.customSelectedSourceLabel || "", JSON.parse(infoJson))
             return
         }
         if (!selectedItem) { errorMessage = qsTr("请先选择一个项目"); return }
@@ -260,9 +260,9 @@ FluentPage {
         selectedItem: root.selectedItem
         itemTitle: root.itemDisplayTitle()
         sliceModeChecked: root.sliceModeChecked
-        customText: textLoadPanel ? textLoadPanel.contentText : ""
-        customSourceKey: textLoadPanel ? (textLoadPanel.selectedSourceKey || "custom") : "custom"
-        customSourceLabel: textLoadPanel ? (textLoadPanel.selectedSourceLabel || qsTr("自定义文本")) : qsTr("自定义文本")
+        customText: hubSourceStack.customContentText
+        customSourceKey: hubSourceStack.customSelectedSourceKey || "custom"
+        customSourceLabel: hubSourceStack.customSelectedSourceLabel || qsTr("自定义文本")
         sliceSize: sliceSettingsPanel.sliceSize
         startSlice: sliceSettingsPanel.startSlice
         totalSlices: sliceSettingsPanel.totalSlices
@@ -359,7 +359,7 @@ FluentPage {
 
     function canLoad() {
         if (!appBridge) return false
-        // custom 来源字数校验（依赖 textLoadPanel，留在 hub）
+        // custom 来源字数校验（依赖 hubSourceStack 转发的自定义字数，留在 hub）
         if (currentSource === "custom") return customTextLength > 0
         // local / trainer / repos 选中即可载文（repos 不依赖预览内容）
         return selectedItem !== null
@@ -424,60 +424,41 @@ FluentPage {
             columns: root.wideMode ? 2 : 1
 
             // ---- 左侧内容 ----
-        StackLayout {
-            id: leftStack
-            Layout.fillWidth: !root.wideMode || !root.isListSource
-            Layout.preferredWidth: root.wideMode ? Math.max(300, parent.width * 0.38) : parent.width
-            Layout.maximumWidth: root.isListSource && root.wideMode ? 480 : parent.width
-            Layout.fillHeight: true
-            currentIndex: root.currentSourceIndex
-
-            // index 0: local — 本地文库
-            TextSourceListPanel {
-                id: localPanel
-                title: qsTr("文章")
-                icon: "ic_fluent_library_20_regular"
-                sourceItems: root.localItems
-                loading: root.currentSource === "local" && (appBridge ? appBridge.localArticleLoading : false)
-                emptyText: qsTr("暂无本地文章")
-                errorText: root.localListError
-                onItemClicked: function(originalIndex) { root.selectListItem("local", originalIndex) }
-                onRefreshRequested: {
+        // ---- 左侧来源栈（见 HubSourceStack.qml，Phase 4-part25）----
+            // 本地 / 开源 / 练单器 / 晴发文 / AI / 自定义六面板整体迁入组件；
+            // 页面只做实例化、输入供给与信号接线，不再持有左栏面板实例。
+            HubSourceStack {
+                id: hubSourceStack
+                Layout.fillWidth: !root.wideMode || !root.isListSource
+                Layout.preferredWidth: root.wideMode ? Math.max(300, parent.width * 0.38) : parent.width
+                Layout.maximumWidth: root.isListSource && root.wideMode ? 480 : parent.width
+                Layout.fillHeight: true
+                bridge: appBridge
+                currentSourceIndex: root.currentSourceIndex
+                currentSource: root.currentSource
+                localItems: root.localItems
+                trainerItems: root.trainerItems
+                federatedEntries: root.federatedEntries
+                selectedItem: root.selectedItem
+                federatedSourceStatuses: root.federatedSourceStatuses
+                localListError: root.localListError
+                trainerListError: root.trainerListError
+                reposEntriesError: root.reposEntriesError
+                onLocalItemClicked: function(originalIndex) { root.selectListItem("local", originalIndex) }
+                onLocalRefreshRequested: {
                     root.localListError = ""
                     if (appBridge) appBridge.loadLocalArticles()
                 }
-
-                ToolButton {
-                    Layout.preferredWidth: 28
-                    Layout.preferredHeight: 28
-                    icon.name: "ic_fluent_add_20_regular"
-                    flat: true
-                    onClicked: {
-                        if (Window.window && Window.window.navigationView)
-                            Window.window.navigationView.push(Qt.resolvedUrl("UploadTextPage.qml"))
-                    }
-                    ToolTip { text: qsTr("导入文本"); visible: parent.hovered }
+                onImportRequested: {
+                    if (Window.window && Window.window.navigationView)
+                        Window.window.navigationView.push(Qt.resolvedUrl("UploadTextPage.qml"))
                 }
-            }
-
-            // index 1: repos — 开源文库（按源/规则细分分组浏览）
-            RepoEntriesPanel {
-                entries: root.federatedEntries
-                loading: root.currentSource === "repos" && (appBridge ? appBridge.federatedEntriesLoading : false)
-                errorText: root.reposEntriesError
-                selectedEntry: root.selectedItem
-                // 源组头刷新动画：源级刷新不置列表级 loading，只驱动对应源组；
-                // refreshingSources 为并发集合（多源同时刷新各播各的动画）
-                refreshingSource: appBridge ? appBridge.refreshingFederatedSource : ""
-                refreshingSources: appBridge ? appBridge.refreshingFederatedSources : []
-                sourceStatuses: root.federatedSourceStatuses
-                onEntryClicked: function(entry) {
+                onReposEntryClicked: function(entry) {
                     root.selectedItem = entry
                     root.previewContent = entry.content || entry.preview || ""
                     root.checkProgress()
                 }
-                // 双击 = 选中 + 载入跟打（与右栏「载入跟打」同一路径与前置校验）
-                onEntryActivated: function(entry) {
+                onReposEntryActivated: function(entry) {
                     root.selectedItem = entry
                     root.previewContent = entry.content || entry.preview || ""
                     root.checkProgress()
@@ -486,12 +467,11 @@ FluentPage {
                             hubLaunchHandler.launch()
                     })
                 }
-                // 总刷新 = 全部源强制换新；源组头刷新 = 该源（authority）换新
-                onRefreshRequested: { if (appBridge) appBridge.refreshFederatedAll() }
-                onRefreshSourceRequested: function(authority) { if (appBridge) appBridge.refreshFederatedSource(authority) }
-                onAddRepoRequested: addRepoDialog.open()
-                onSubscriptionsRequested: hubRepoDialogs.openSubscriptions()
-                onSourceInfoRequested: function(authority) {
+                onReposRefreshRequested: { if (appBridge) appBridge.refreshFederatedAll() }
+                onReposRefreshSourceRequested: function(authority) { if (appBridge) appBridge.refreshFederatedSource(authority) }
+                onReposAddRepoRequested: addRepoDialog.open()
+                onReposSubscriptionsRequested: hubRepoDialogs.openSubscriptions()
+                onReposSourceInfoRequested: function(authority) {
                     var entry = null
                     for (var i = 0; i < root.federatedEntries.length; i++) {
                         if ((root.federatedEntries[i]._authority || root.federatedEntries[i].authority || "") === authority) {
@@ -505,71 +485,27 @@ FluentPage {
                         entry ? (entry._repo_id || "") : "",
                         entry ? (entry._repo_url || "") : "")
                 }
-                onManageRepoRequested: function(repoId, url) {
+                onReposManageRepoRequested: function(repoId, url) {
                     hubRepoDialogs.openRepoConfig(repoId, url)
                 }
-            }
-
-            // index 2: trainer — 练单器
-            TextSourceListPanel {
-                id: trainerPanel
-                title: qsTr("词库")
-                icon: "ic_fluent_apps_list_detail_20_regular"
-                sourceItems: root.trainerItems
-                loading: root.currentSource === "trainer" && (appBridge ? appBridge.trainerLoading : false)
-                emptyText: qsTr("暂无练单器词库")
-                errorText: root.trainerListError
-                onItemClicked: function(originalIndex) { root.selectListItem("trainer", originalIndex) }
-                onRefreshRequested: {
+                onTrainerItemClicked: function(originalIndex) { root.selectListItem("trainer", originalIndex) }
+                onTrainerRefreshRequested: {
                     root.trainerListError = ""
                     if (appBridge) appBridge.loadTrainers()
                 }
-            }
-
-            // index 3: wenlai — 晴发文
-            WenlaiSourcePanel {
-                id: wenlaiPanel
-                onLoadRequested: {
-                    wenlaiPanel.errorText = ""
+                onWenlaiLoadRequested: {
                     root.navigateToTyping()
                     Qt.callLater(function() {
                         if (appBridge) appBridge.loadRandomWenlaiText()
                     })
                 }
-            }
-
-            // index 4: ai — AI 推荐
-            AiSourcePanel {
-                id: aiPanel
-                onLoadRequested: {
-                    aiPanel.errorText = ""
+                onAiLoadRequested: {
                     root.navigateToTyping()
                     Qt.callLater(function() {
                         if (appBridge) appBridge.requestAiText()
                     })
                 }
             }
-
-            // index 5: custom — 自定义
-            Item {
-                Layout.fillWidth: true
-                Layout.fillHeight: true
-
-                Rectangle {
-                    anchors.fill: parent
-                    radius: 6
-                    color: Theme.currentTheme.colors.cardColor
-                    border.color: Theme.currentTheme.colors.cardBorderColor
-                    border.width: 1
-                }
-
-                TextLoadPanel {
-                    id: textLoadPanel
-                    anchors.fill: parent
-                    anchors.margins: 8
-                }
-            }
-        }
 
             // ---- 右侧预览与设置 ----
             Frame {
@@ -619,7 +555,7 @@ FluentPage {
                         // custom 来源靠字数校验，其余靠是否选中；supportsPreview==false 的来源永不展示
                         visible: SrcBehav.capabilities[root.currentSource].supportsPreview
                                 && (root.currentSource === "custom"
-                                    ? (textLoadPanel && textLoadPanel.contentText.length > 0)
+                                    ? (hubSourceStack.customContentText.length > 0)
                                     : root.selectedItem !== null)
                     }
 
@@ -727,8 +663,8 @@ FluentPage {
     HubProgressRestoreDialog {
         id: progressRestoreDialog
         bridge: appBridge
-        customText: textLoadPanel ? textLoadPanel.contentText : ""
-        customSourceLabel: textLoadPanel ? (textLoadPanel.selectedSourceLabel || "") : ""
+        customText: hubSourceStack.customContentText
+        customSourceLabel: hubSourceStack.customSelectedSourceLabel || ""
         progressKeyType: root.progressKeyType()
         onLaunchCustomRequested: hubLaunchHandler.launchCustom(rp)
         onStartFromRequestRequested: hubLaunchHandler.startTypingFromRequest(hubLaunchHandler.buildLaunchRequest(), settings)
@@ -822,10 +758,10 @@ FluentPage {
         // 即时源失败回流：载文落在 TypingPage，失败原因要留存在来源面板上，
         // 用户回到 hub 时能看到（再次发起时由面板自行清空）。
         onWenlaiLoadFailedRequested: {
-            wenlaiPanel.errorText = message
+            hubSourceStack.setWenlaiError(message)
         }
         onAiTextFailedRequested: {
-            aiPanel.errorText = message
+            hubSourceStack.setAiError(message)
         }
         onFederatedEntriesLoadFailedRequested: {
             root.reposEntriesError = message

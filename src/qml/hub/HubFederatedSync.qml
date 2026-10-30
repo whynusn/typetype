@@ -23,10 +23,11 @@
 //   federatedEntriesLoadingChangedRequested()：联邦条目加载状态变化
 //     ——接线在桥接 federatedEntriesLoading 为真时写“正在加载条目…”。
 //   wenlaiLoadFailedRequested(message)：晴发文即时源失败回流——接线
-//     写 wenlaiPanel.errorText（载文落在 TypingPage，失败原因要留存在
-//     来源面板上，用户回到 hub 时能看到）。
-//   aiTextFailedRequested(message)：AI 即时源失败回流——接线写
-//     aiPanel.errorText（同上）。
+//     经 HubSourceStack.setWenlaiError 写面板 errorText（Phase 4-part25
+//     起左栏面板迁入该组件，面板 id 不再对外可见；载文落在 TypingPage，
+//     失败原因要留存在来源面板上，用户回到 hub 时能看到）。
+//   aiTextFailedRequested(message)：AI 即时源失败回流——接线经
+//     HubSourceStack.setAiError 写面板 errorText（同上）。
 //   federatedEntriesLoadFailedRequested(message)：联邦条目加载失败——
 //     接线写 reposEntriesError、清 statusMessage、停超时定时器并清
 //     federatedContentLoading。
