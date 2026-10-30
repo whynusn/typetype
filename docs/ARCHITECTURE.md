@@ -566,6 +566,7 @@ src/qml/hub/HubAddRepoDialog.qml          # 载文中心添加订阅对话框（
 src/qml/hub/HubDeleteArticleDialog.qml    # 载文中心本地文章删除确认对话框（Phase 4-part20：Dialog 本体整体迁入，bridge/selectedItem 输入，删除调用走 bridge，成功重载由 HubBridgeSync 接线，见 ADR-091）
 src/qml/hub/HubRenameArticleDialog.qml    # 载文中心本地文章重命名对话框（Phase 4-part20：Dialog 本体整体迁入，bridge/selectedItem 输入，打开回填全选聚焦，确认守卫不变，见 ADR-091）
 src/qml/hub/HubProgressRestoreDialog.qml  # 载文中心进度恢复对话框（Phase 4-part21：SliceProgressRestoreDialog 本体与两路恢复编排整体迁入，bridge/customText/customSourceLabel/progressKeyType 输入，openRestore 打开入口，三路启动分发信号，页面只做实例、输入供给与信号接线，见 ADR-092）
+src/qml/hub/HubActionBar.qml              # 载文中心右栏操作区（Phase 4-part22：状态文案与刷新/继续上次进度/联邦载文 Busy/载入跟打按钮行整体迁入，能力位由页面查 SrcBehav 后以布尔值供给，三路分发信号，页面接线执行原 onClicked 本体，见 ADR-093）
 src/qml/typing/SliceStatusBar.qml           # 跟打页分段状态条组件（Phase 4-part1：展示属性 + 导航信号，不直引 appBridge；可见性与外层 Layout 由 TypingPage 控制，见 ADR-072）
 src/qml/typing/AiLoadingBar.qml             # 跟打页 AI 生成提示条（Phase 4-part2：纯静态展示条，见 ADR-073）
 src/qml/typing/PausedBar.qml                # 跟打页已暂停提示条（Phase 4-part2：纯静态展示条，见 ADR-073）

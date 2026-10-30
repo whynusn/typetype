@@ -668,62 +668,34 @@ FluentPage {
 
                     Item { Layout.fillHeight: true }
 
-                    Text {
+                    // ---- 右栏操作区（见 HubActionBar.qml，Phase 4-part22）----
+                    // 状态文案与三按钮 + 联邦载文 Busy 整体迁入组件；页面只做
+                    // 实例化、输入供给（能力位由页面查 SrcBehav 后以布尔值
+                    // 传入）与信号接线（接线体即原内联 onClicked 本体，刷新
+                    // 的 repos 分支在页面侧原样保留，仅作防卫：visible 已
+                    // 排除 repos，正常路径走不到该分支）。
+                    HubActionBar {
+                        id: hubActionBar
                         Layout.fillWidth: true
-                        Layout.preferredHeight: 24
-                        typography: Typography.Caption
-                        color: root.errorMessage.length > 0 ? Theme.currentTheme.colors.systemCriticalColor : Theme.currentTheme.colors.textSecondaryColor
-                        text: root.errorMessage.length > 0 ? root.errorMessage : root.statusMessage
-                        elide: Text.ElideRight
-                        visible: text.length > 0
-                    }
-
-                    RowLayout {
-                        Layout.fillWidth: true
-                        Layout.preferredHeight: 36
-                        spacing: 8
-
-                        Item { Layout.fillWidth: true }
-
-                        Button {
-                            Layout.preferredHeight: 34
-                            text: qsTr("刷新")
-                            // 开源文库左栏自带「刷新全部」与源级刷新，右栏不再重复
-                            visible: SrcBehav.capabilities[root.currentSource].supportsRefresh
-                                     && root.currentSource !== "repos"
-                            enabled: !root.currentSourceLoading()
-                            onClicked: {
-                                if (!appBridge) return
-                                // 在哪个层级刷新哪个层级的源：
-                                // repos 当前显示的列表即联邦聚合 → 全部源强制换新；
-                                // 其余来源沿用各自列表加载
-                                if (root.currentSource === "repos") appBridge.refreshFederatedAll()
-                                else root.loadCurrentSource()
-                            }
+                        errorMessage: root.errorMessage
+                        statusMessage: root.statusMessage
+                        currentSource: root.currentSource
+                        supportsRefresh: SrcBehav.capabilities[root.currentSource].supportsRefresh
+                        supportsProgress: SrcBehav.capabilities[root.currentSource].supportsProgress
+                        currentSourceLoading: root.currentSourceLoading()
+                        canContinue: root.canContinue()
+                        federatedContentLoading: root.federatedContentLoading
+                        readyForLoad: root.readyForLoad
+                        onRefreshRequested: {
+                            if (!appBridge) return
+                            // 在哪个层级刷新哪个层级的源：
+                            // repos 当前显示的列表即联邦聚合 → 全部源强制换新；
+                            // 其余来源沿用各自列表加载
+                            if (root.currentSource === "repos") appBridge.refreshFederatedAll()
+                            else root.loadCurrentSource()
                         }
-
-                        Button {
-                            Layout.preferredHeight: 34
-                            text: qsTr("继续上次进度")
-                            visible: SrcBehav.capabilities[root.currentSource].supportsProgress && root.canContinue()
-                            enabled: root.canContinue()
-                            onClicked: root.continueLastProgress()
-                        }
-
-                        BusyIndicator {
-                            Layout.preferredWidth: 18
-                            Layout.preferredHeight: 18
-                            running: root.federatedContentLoading
-                            visible: running
-                        }
-
-                        Button {
-                            Layout.preferredHeight: 34
-                            text: qsTr("载入跟打")
-                            highlighted: root.readyForLoad && !root.federatedContentLoading
-                            enabled: root.readyForLoad && !root.federatedContentLoading
-                            onClicked: hubLaunchHandler.launch()
-                        }
+                        onContinueRequested: root.continueLastProgress()
+                        onLaunchRequested: hubLaunchHandler.launch()
                     }
                 }
             }
