@@ -127,6 +127,19 @@ def test_text_load_hub_uses_expected_bridge_contract():
     # Phase 4-part19：添加订阅 Dialog 本体已抽成 HubAddRepoDialog，
     # addRepo / previewRepoManifest 引用随之移到组件内，页面只留实例。
     assert "HubAddRepoDialog" in qml_source
+    # Phase 4-part20：删除确认与重命名 Dialog 本体已抽成
+    # HubDeleteArticleDialog / HubRenameArticleDialog，删除 / 重命名
+    # 调用随之移到组件内，页面只留实例与打开入口。
+    assert "HubDeleteArticleDialog" in qml_source
+    assert "HubRenameArticleDialog" in qml_source
+    delete_qml = QML_DIR / "hub/HubDeleteArticleDialog.qml"
+    delete_refs = _get_qml_refs(delete_qml.read_text(encoding="utf-8"))
+    assert "deleteLocalArticle" in delete_refs
+    assert "deleteLocalArticle" in BRIDGE_SLOTS
+    rename_qml = QML_DIR / "hub/HubRenameArticleDialog.qml"
+    rename_refs = _get_qml_refs(rename_qml.read_text(encoding="utf-8"))
+    assert "renameLocalArticle" in rename_refs
+    assert "renameLocalArticle" in BRIDGE_SLOTS
     dialog_qml = QML_DIR / "hub/HubAddRepoDialog.qml"
     dialog_refs = _get_qml_refs(dialog_qml.read_text(encoding="utf-8"))
     assert "addRepo" in dialog_refs and "addRepo" in BRIDGE_SLOTS

@@ -624,7 +624,7 @@ FluentPage {
                                 size: 16
                                 flat: true
                                 enabled: root.selectedItem && !root.selectedItem.isBundled
-                                onClicked: renameDialog.open()
+                                onClicked: renameArticleDialog.open()
                                 ToolTip { text: qsTr("重命名"); visible: parent.hovered }
                             }
                             ToolButton {
@@ -632,7 +632,7 @@ FluentPage {
                                 size: 16
                                 flat: true
                                 enabled: root.selectedItem && !root.selectedItem.isBundled
-                                onClicked: deleteConfirmDialog.open()
+                                onClicked: deleteArticleDialog.open()
                                 ToolTip { text: qsTr("删除"); visible: parent.hovered }
                             }
                         }
@@ -779,49 +779,22 @@ FluentPage {
         onPreviewFinishedRequested: root.repoManifestPreviewLoading = false
     }
 
-    Dialog {
-        id: deleteConfirmDialog
-        title: qsTr("确认删除")
-        modal: true
-        standardButtons: Dialog.Ok | Dialog.Cancel
-
-        Text {
-            text: qsTr("确定要删除文章「%1」吗？此操作不可撤销。").arg(SrcBehav.articleTitle(root.selectedItem))
-        }
-
-        onAccepted: {
-            var id = SrcBehav.articleId(root.selectedItem)
-            if (appBridge && id) appBridge.deleteLocalArticle(id)
-        }
+    // 本地文章管理对话框（见 HubDeleteArticleDialog.qml /
+    // HubRenameArticleDialog.qml，Phase 4-part20）：删除确认与重命名
+    // Dialog 本体整体迁入组件；页面只做实例化、桥接与选中项供给，
+    // 打开入口沿用右栏按钮（id 已改为 deleteArticleDialog /
+    // renameArticleDialog）；删除/重命名调用是对话框本职操作，走
+    // bridge 属性，成功后的重载仍由 HubBridgeSync 接线执行。
+    HubDeleteArticleDialog {
+        id: deleteArticleDialog
+        bridge: appBridge
+        selectedItem: root.selectedItem
     }
 
-    Dialog {
-        id: renameDialog
-        title: qsTr("重命名")
-        modal: true
-        standardButtons: Dialog.Ok | Dialog.Cancel
-
-        RowLayout {
-            Layout.fillWidth: true
-            Text { text: qsTr("新名称：") }
-            TextField {
-                id: renameTextField
-                Layout.fillWidth: true
-                selectByMouse: true
-            }
-        }
-
-        onOpened: {
-            renameTextField.text = SrcBehav.articleTitle(root.selectedItem)
-            renameTextField.selectAll()
-            renameTextField.forceActiveFocus()
-        }
-
-        onAccepted: {
-            var newName = renameTextField.text.trim()
-            var id = SrcBehav.articleId(root.selectedItem)
-            if (newName && appBridge && id) appBridge.renameLocalArticle(id, newName)
-        }
+    HubRenameArticleDialog {
+        id: renameArticleDialog
+        bridge: appBridge
+        selectedItem: root.selectedItem
     }
 
     SliceProgressRestoreDialog {
