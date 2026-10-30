@@ -568,6 +568,7 @@ src/qml/hub/HubRenameArticleDialog.qml    # 载文中心本地文章重命名对
 src/qml/hub/HubProgressRestoreDialog.qml  # 载文中心进度恢复对话框（Phase 4-part21：SliceProgressRestoreDialog 本体与两路恢复编排整体迁入，bridge/customText/customSourceLabel/progressKeyType 输入，openRestore 打开入口，三路启动分发信号，页面只做实例、输入供给与信号接线，见 ADR-092）
 src/qml/hub/HubActionBar.qml              # 载文中心右栏操作区（Phase 4-part22：状态文案与刷新/继续上次进度/联邦载文 Busy/载入跟打按钮行整体迁入，能力位由页面查 SrcBehav 后以布尔值供给，三路分发信号，页面接线执行原 onClicked 本体，见 ADR-093）
 src/qml/hub/HubHeaderBar.qml              # 载文中心右栏标题行（Phase 4-part23：打开图标 + 标题文案 + 来源专属重命名 / 删除按钮行整体迁入，能力位与选中状态由页面查 SrcBehav / selectedItem 后以布尔值供给，两路分发信号，页面接线打开对应文章管理对话框，见 ADR-094）
+src/qml/hub/HubRepoDialogs.qml            # 载文中心订阅管理对话框组（Phase 4-part24：订阅源配置 / 源详情 / 我的订阅三对话框本体与两路管理接线整体迁入，三方法打开入口 + 一路添加订阅分发信号，页面只做实例与信号接线，对话框区至此全部组件化，见 ADR-095）
 src/qml/typing/SliceStatusBar.qml           # 跟打页分段状态条组件（Phase 4-part1：展示属性 + 导航信号，不直引 appBridge；可见性与外层 Layout 由 TypingPage 控制，见 ADR-072）
 src/qml/typing/AiLoadingBar.qml             # 跟打页 AI 生成提示条（Phase 4-part2：纯静态展示条，见 ADR-073）
 src/qml/typing/PausedBar.qml                # 跟打页已暂停提示条（Phase 4-part2：纯静态展示条，见 ADR-073）

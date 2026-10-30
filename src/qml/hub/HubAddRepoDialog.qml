@@ -4,7 +4,7 @@
 // repoManifestPreviewed）与 URL 输入、预览、目录仓库列表、错误提示
 // 全部 UI，行为逐字保留。页面只留实例与信号接线，仍以
 // addRepoDialog.open() 打开（RepoEntriesPanel 的 onAddRepoRequested 与
-// SubscriptionsDialog 的 onAddRequested 入口不变）。
+// HubRepoDialogs 转发的 SubscriptionsDialog onAddRequested 入口不变）。
 //
 // 信号与原内联实现一一对应（页面接线同步执行）：
 //   subscriptionAddedRequested：订阅添加成功（原写页面 statusMessage

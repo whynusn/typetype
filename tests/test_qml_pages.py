@@ -169,7 +169,14 @@ def test_text_load_hub_uses_expected_bridge_contract():
     subs_refs = _get_qml_refs(subs_qml.read_text(encoding="utf-8"))
     assert "getRepos" in subs_refs and "refreshRepos" in subs_refs
     assert "setRepoEnabled" in subs_refs
-    assert "SubscriptionsDialog" in qml_source
+    # Phase 4-part24：订阅管理三对话框已抽成 HubRepoDialogs，页面
+    # 只留实例与信号接线，SubscriptionsDialog 本体位于组件内。
+    assert "HubRepoDialogs" in qml_source
+    repo_dialogs_qml = QML_DIR / "hub/HubRepoDialogs.qml"
+    repo_dialogs_source = repo_dialogs_qml.read_text(encoding="utf-8")
+    assert "SubscriptionsDialog" in repo_dialogs_source
+    assert "SourceInfoDialog" in repo_dialogs_source
+    assert "RepoConfigDialog" in repo_dialogs_source
     assert "SliceCriteriaPanel" in qml_source
     assert "TextInfoCard" in qml_source
     assert (

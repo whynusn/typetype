@@ -139,4 +139,10 @@ def test_page_only_instantiates_and_wires_signals():
     ):
         assert fn not in page, f"residual {fn} in page"
     assert "onAddRepoRequested: addRepoDialog.open()" in page
-    assert "onAddRequested: addRepoDialog.open()" in page
+    # Phase 4-part24：我的订阅 onAddRequested 接线已随三对话框迁入
+    # HubRepoDialogs（组件内发 addRepoRequested，页面接线打开本对话框）。
+    assert "onAddRequested: addRepoDialog.open()" not in page
+    repo_dialogs = (REPO_ROOT / "src/qml/hub/HubRepoDialogs.qml").read_text(
+        encoding="utf-8"
+    )
+    assert "onAddRequested: root.addRepoRequested()" in repo_dialogs

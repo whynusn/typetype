@@ -490,7 +490,7 @@ FluentPage {
                 onRefreshRequested: { if (appBridge) appBridge.refreshFederatedAll() }
                 onRefreshSourceRequested: function(authority) { if (appBridge) appBridge.refreshFederatedSource(authority) }
                 onAddRepoRequested: addRepoDialog.open()
-                onSubscriptionsRequested: subscriptionsDialog.open()
+                onSubscriptionsRequested: hubRepoDialogs.openSubscriptions()
                 onSourceInfoRequested: function(authority) {
                     var entry = null
                     for (var i = 0; i < root.federatedEntries.length; i++) {
@@ -498,17 +498,15 @@ FluentPage {
                             entry = root.federatedEntries[i]; break
                         }
                     }
-                    sourceInfoDialog.authority = authority
-                    sourceInfoDialog.sourceLabel = entry ? (entry._source_label || entry.source_label || authority) : authority
-                    sourceInfoDialog.sourceType = entry ? (entry._source_type || "") : ""
-                    sourceInfoDialog.repoId = entry ? (entry._repo_id || "") : ""
-                    sourceInfoDialog.repoUrl = entry ? (entry._repo_url || "") : ""
-                    sourceInfoDialog.open()
+                    hubRepoDialogs.openSourceInfo(
+                        authority,
+                        entry ? (entry._source_label || entry.source_label || authority) : authority,
+                        entry ? (entry._source_type || "") : "",
+                        entry ? (entry._repo_id || "") : "",
+                        entry ? (entry._repo_url || "") : "")
                 }
                 onManageRepoRequested: function(repoId, url) {
-                    repoConfigDialog.repoId = repoId
-                    repoConfigDialog.repoUrl = url
-                    repoConfigDialog.open()
+                    hubRepoDialogs.openRepoConfig(repoId, url)
                 }
             }
 
@@ -678,30 +676,13 @@ FluentPage {
     }
 
     // ---- 对话框 ----
-    // 订阅源配置弹窗（开源文库源组头「管理该源」入口）
-    RepoConfigDialog {
-        id: repoConfigDialog
-    }
-
-    // 源详情弹窗（类型/健康状态/刷新频率覆盖）
-    SourceInfoDialog {
-        id: sourceInfoDialog
-        onManageRepoRequested: function(repoId, url) {
-            repoConfigDialog.repoId = repoId
-            repoConfigDialog.repoUrl = url
-            repoConfigDialog.open()
-        }
-    }
-
-    // 我的订阅：订阅级列表（含无条目组的订阅），每行进 RepoConfigDialog
-    SubscriptionsDialog {
-        id: subscriptionsDialog
-        onManageRequested: function(repoId, url) {
-            repoConfigDialog.repoId = repoId
-            repoConfigDialog.repoUrl = url
-            repoConfigDialog.open()
-        }
-        onAddRequested: addRepoDialog.open()
+    // 订阅管理对话框组（见 HubRepoDialogs.qml，Phase 4-part24）：
+    // 订阅源配置 / 源详情 / 我的订阅三对话框本体与两路管理接线
+    // 整体迁入组件；页面只做实例化与信号接线（我的订阅「添加订阅」
+    // 走信号打开添加订阅对话框），不再直写对话框 id 与字段。
+    HubRepoDialogs {
+        id: hubRepoDialogs
+        onAddRepoRequested: addRepoDialog.open()
     }
 
     // 添加订阅（开源文库「添加订阅」入口，见 HubAddRepoDialog.qml，Phase 4-part19）
