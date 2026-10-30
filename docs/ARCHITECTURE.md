@@ -576,6 +576,9 @@ src/qml/upload/UploadTitleCard.qml         # 导入文本标题卡片（Phase 4-
 src/qml/upload/UploadContentCard.qml       # 导入文本内容卡片（Phase 4-part38：内容 SettingCard + 文件导入按钮，字数上限由页面传入，点击只发 importRequested 信号，见 ADR-109）
 src/qml/upload/UploadContentArea.qml       # 导入文本内容显示区（Phase 4-part38：文件提示 / 只读文件预览（高 200）/ 手动输入与字数统计，文件路径与字数上限由页面传入，输入与预览文本以别名转发，截断时只发 limitReached 信号，见 ADR-109）
 src/qml/upload/UploadActionBar.qml         # 导入文本按钮行（Phase 4-part38：取消 / 高亮导入按钮行，上传中状态由页面传入、导入禁用与上传中绑定，点击只发信号，见 ADR-109；至此上传页四组全部组件化，页面 143 行只留状态与接线）
+src/qml/shell/                             # Main.qml 拆分主壳（MainNavigation/MainGlobalNotifier，两组全部组件化后主壳只持有窗口属性、失活暂停接线与两组件实例绑定，见 ADR-110）
+src/qml/shell/MainNavigation.qml           # 应用主壳导航定义（Phase 4-part39：五项标题 / 页面 / 图标 / 位置整体迁入，纯数据 QtObject，页面 URL 以 "../pages/..." 解析后绝对 URL 与原 Main.qml 一致，共用 NavigationView 单实例缓存，见 ADR-110）
+src/qml/shell/MainGlobalNotifier.qml       # 应用主壳全局通知子系统（Phase 4-part39：AppNotificationManager 实例 + 更新提示 Connections 整体迁入，锚定 / 边距 / 宽度 / z 逐字一致，管理器以别名转发供各页 Window.window.appNotificationManager 调用，见 ADR-110；至此主壳两组全部组件化，Main.qml 41 行只留窗口属性与接线）
 src/qml/pages/TextLoadHubPage.qml           # 6 来源 tab（本地/开源/练单/晴发文/AI/自定义）+ Segmented 切换
 src/qml/hub/HubLaunchHandler.qml            # 载文中心启动编排（Phase 4-part16：请求组装 / 分发 / 分片源 / 联邦条目 / 物化文本三路启动 + 切片参数判定，十路信号，不直引 appBridge 与面板；页面只做实例、输入供给与信号动作执行，见 ADR-087）
 src/qml/hub/HubBridgeSync.qml               # 载文中心桥接同步接线（Phase 4-part17：以 active 为开关的本地/练单器同步 Connections，12 个处理器，八路信号，不直引 appBridge 与页面属性；页面只做信号动作执行，订阅对话框 Connections 见 HubAddRepoDialog，见 ADR-088）

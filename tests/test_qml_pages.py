@@ -1,8 +1,7 @@
 """QML page Bridge API introspection tests."""
 
-from pathlib import Path
 import re
-
+from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 BRIDGE_PATH = PROJECT_ROOT / "src/backend/presentation/bridge.py"
@@ -48,10 +47,15 @@ def _get_qml_refs(source):
 
 
 def test_main_window_includes_unified_text_load_hub():
-    main_qml = QML_DIR / "Main.qml"
-    source = main_qml.read_text(encoding="utf-8")
+    # Phase 4-part39：导航定义迁入 shell/MainNavigation，主壳只做
+    # navigationItems: mainNavigation.items 绑定；载文入口断言随组件迁移。
+    nav_qml = QML_DIR / "shell/MainNavigation.qml"
+    source = nav_qml.read_text(encoding="utf-8")
     assert 'title: qsTr("载文")' in source
-    assert 'page: Qt.resolvedUrl("pages/TextLoadHubPage.qml")' in source
+    assert 'page: Qt.resolvedUrl("../pages/TextLoadHubPage.qml")' in source
+    main_qml = QML_DIR / "Main.qml"
+    main_source = main_qml.read_text(encoding="utf-8")
+    assert "navigationItems: mainNavigation.items" in main_source
 
 
 def test_text_load_panel_does_not_read_local_preview_synchronously():
