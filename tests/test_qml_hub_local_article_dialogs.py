@@ -108,13 +108,15 @@ def test_page_only_instantiates_and_opens():
     assert "HubRenameArticleDialog {" in page
     assert "id: renameArticleDialog" in page
     # 两处实例均供给桥接与选中项；右栏按钮只做打开。
+    # Phase 4-part23 起标题行已抽成 HubHeaderBar，打开动作由其
+    # 两路信号接线执行（原内联 onClicked 本体），不再是内联 onClicked。
     for instance in ("deleteArticleDialog", "renameArticleDialog"):
         at = page.index(f"id: {instance}")
         body = page[at : page.index("\n    }", at)]
         assert "bridge: appBridge" in body
         assert "selectedItem: root.selectedItem" in body
-    assert "onClicked: deleteArticleDialog.open()" in page
-    assert "onClicked: renameArticleDialog.open()" in page
+    assert "onDeleteRequested: deleteArticleDialog.open()" in page
+    assert "onRenameRequested: renameArticleDialog.open()" in page
     # 内联 Dialog 本体与旧 id 已不在页面；删除 / 重命名调用已随之迁出。
     assert "id: deleteConfirmDialog" not in page
     assert "id: renameDialog" not in page

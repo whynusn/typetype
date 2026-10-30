@@ -587,47 +587,22 @@ FluentPage {
                     anchors.fill: parent
                     spacing: 10
 
-                    RowLayout {
+                    // ---- 右栏标题行（见 HubHeaderBar.qml，Phase 4-part23）----
+                    // 打开图标 + 标题文案 + 来源专属重命名 / 删除按钮行整体
+                    // 迁入组件；页面只做实例化、输入供给（能力位由页面查
+                    // SrcBehav 后以布尔值传入，选中状态以布尔值传入）与
+                    // 信号接线（接线体即原内联 onClicked 本体：打开对应
+                    // 文章管理对话框）。
+                    HubHeaderBar {
+                        id: hubHeaderBar
                         Layout.fillWidth: true
                         Layout.preferredHeight: 28
-                        spacing: 8
-
-                        IconWidget {
-                            Layout.preferredWidth: 18
-                            Layout.preferredHeight: 18
-                            icon: "ic_fluent_open_20_regular"
-                            color: Theme.currentTheme.colors.primaryColor
-                        }
-
-                        Text {
-                            Layout.fillWidth: true
-                            typography: Typography.BodyStrong
-                            text: root.itemDisplayTitle()
-                            elide: Text.ElideRight
-                        }
-
-                        // 来源专属操作（当前仅 local 有「重命名/删除」）
-                        Row {
-                            spacing: 4
-                            visible: SrcBehav.capabilities[root.currentSource].supportsEdit && root.selectedItem !== null
-
-                            ToolButton {
-                                icon.name: "ic_fluent_rename_20_regular"
-                                size: 16
-                                flat: true
-                                enabled: root.selectedItem && !root.selectedItem.isBundled
-                                onClicked: renameArticleDialog.open()
-                                ToolTip { text: qsTr("重命名"); visible: parent.hovered }
-                            }
-                            ToolButton {
-                                icon.name: "ic_fluent_delete_20_regular"
-                                size: 16
-                                flat: true
-                                enabled: root.selectedItem && !root.selectedItem.isBundled
-                                onClicked: deleteArticleDialog.open()
-                                ToolTip { text: qsTr("删除"); visible: parent.hovered }
-                            }
-                        }
+                        title: root.itemDisplayTitle()
+                        supportsEdit: SrcBehav.capabilities[root.currentSource].supportsEdit
+                        hasSelected: root.selectedItem !== null
+                        selectedIsBundled: root.selectedItem ? root.selectedItem.isBundled : false
+                        onRenameRequested: renameArticleDialog.open()
+                        onDeleteRequested: deleteArticleDialog.open()
                     }
 
                     Rectangle {
