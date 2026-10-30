@@ -12,3 +12,4 @@ HubRepoDialogs 254.0 HubRepoDialogs.qml
 HubSourceStack 254.0 HubSourceStack.qml
 HubRightPanel 254.0 HubRightPanel.qml
 HubSelectionHandler 254.0 HubSelectionHandler.qml
+HubLoadDispatcher 254.0 HubLoadDispatcher.qml

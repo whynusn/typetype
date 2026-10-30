@@ -198,7 +198,7 @@ def test_page_instances_and_wires_all_launch_signals():
         "appBridge.saveSliceMetricsPrefs(",
         "appBridge.setSliceCriteria(",
         "root.navigateToTyping()",
-        "federatedLoadTimeoutTimer.restart()",
+        "hubLoadDispatcher.restartFederatedTimeout()",
         "appBridge.queueTextSession({",
         "appBridge.loadFederatedEntrySegment(",
         "appBridge.loadFederatedInlineEntry(",

@@ -108,32 +108,47 @@ FluentPage {
                 Severity.Success, "", message, duration)
     }
 
+    // ---- 加载分派与就绪判定（见 HubLoadDispatcher.qml，Phase 4-part28）----
+    // 来源列表加载分派、切片偏好加载、当前来源加载状态、就绪判定与
+    // 联邦超时定时器整体迁入组件；页面只做薄转发：按组件返回值执行
+    // 赋值（分派、偏好）、直接返回组件判定结果（加载状态、就绪），
+    // 超时信号接线执行原定时器 onTriggered 体。激活编排
+    // （onActiveChanged / onCurrentSourceChanged）仍在页面，只调
+    // 本节薄转发函数。
     function loadCurrentSource() {
-        if (!appBridge) return
-        // 开源文库先同步加载 per-source 健康状态（零网络），再分派列表
-        if (currentSource === "repos") {
-            root.federatedSourceStatuses = appBridge.getFederatedSourceStatuses() || {}
-        }
-        // 注册表分派当前来源的列表加载（bridge 调用 + 状态消息）
-        var msg = SrcBehav.loadList(appBridge, currentSource)
-        if (msg) statusMessage = msg
+        var result = hubLoadDispatcher.loadCurrentSource()
+        if (!result.applied) return
+        if (result.isRepos) root.federatedSourceStatuses = result.federatedStatuses
+        if (result.statusMessage) statusMessage = result.statusMessage
     }
 
     function loadSlicePrefs() {
-        if (!appBridge) return
-        var prefs = appBridge.loadSliceMetricsPrefs()
-        if (prefs && prefs.key_stroke_min !== undefined) {
-            hubRightPanel.keyStrokeMinValue = prefs.key_stroke_min
-            hubRightPanel.speedMinValue = prefs.speed_min || 100
-            hubRightPanel.accuracyMinValue = prefs.accuracy_min || 95
-            hubRightPanel.passCountMinValue = prefs.pass_count_min || 1
-            if (prefs.on_fail_action === "shuffle") hubRightPanel.onFailActionValue = "shuffle"
-            else if (prefs.on_fail_action === "retype") hubRightPanel.onFailActionValue = "retype"
-            else hubRightPanel.onFailActionValue = "none"
-            hubRightPanel.autoDecreaseEnabled = prefs.auto_decrease_enabled || false
-            hubRightPanel.keyStrokeDecreaseValue = prefs.key_stroke_decrease || 0.0
-            hubRightPanel.speedDecreaseValue = prefs.speed_decrease || 0
-            hubRightPanel.accuracyDecreaseValue = prefs.accuracy_decrease || 0
+        var prefs = hubLoadDispatcher.loadSlicePrefs()
+        if (!prefs) return
+        hubRightPanel.keyStrokeMinValue = prefs.keyStrokeMin
+        hubRightPanel.speedMinValue = prefs.speedMin
+        hubRightPanel.accuracyMinValue = prefs.accuracyMin
+        hubRightPanel.passCountMinValue = prefs.passCountMin
+        hubRightPanel.onFailActionValue = prefs.onFailAction
+        hubRightPanel.autoDecreaseEnabled = prefs.autoDecreaseEnabled
+        hubRightPanel.keyStrokeDecreaseValue = prefs.keyStrokeDecrease
+        hubRightPanel.speedDecreaseValue = prefs.speedDecrease
+        hubRightPanel.accuracyDecreaseValue = prefs.accuracyDecrease
+    }
+
+    HubLoadDispatcher {
+        id: hubLoadDispatcher
+        bridge: appBridge
+        currentSource: root.currentSource
+        selectedItem: root.selectedItem
+        customTextLength: root.customTextLength
+        hasProgress: root.hasProgress
+        onFederatedLoadTimedOut: {
+            if (root.federatedContentLoading) {
+                root.federatedContentLoading = false
+                root.errorMessage = qsTr("载文超时，请检查网络后重试")
+                root.statusMessage = ""
+            }
         }
     }
 
@@ -283,7 +298,7 @@ FluentPage {
         onNavigateRequested: root.navigateToTyping()
         onFederatedLoadingRequested: {
             root.federatedContentLoading = true
-            federatedLoadTimeoutTimer.restart()
+            hubLoadDispatcher.restartFederatedTimeout()
         }
         onSegmentedLaunchRequested: function(params) {
             Qt.callLater(function() {
@@ -332,42 +347,28 @@ FluentPage {
     }
 
     // 当前来源的加载状态（来源感知，不再把其它来源的 loading 混进来）
+    // 本体见 HubLoadDispatcher.qml（Phase 4-part28），页面只做薄转发。
     function currentSourceLoading() {
-        return SrcBehav.isLoading(currentSource, appBridge, root)
+        return hubLoadDispatcher.currentSourceLoading()
     }
 
     // 统一的「就绪」表达：当前来源已加载完成 + 已满足 canLoad 前置条件
     // 供「载入跟打」按钮的 enabled / highlighted 绑定，避免按钮颜色受无关来源 API 牵制
+    // 判定本体见 HubLoadDispatcher.qml（Phase 4-part28）。
     property bool readyForLoad: canLoad() && !currentSourceLoading() && !hubRightPanel.validationMessage
 
     function canLoad() {
-        if (!appBridge) return false
-        // custom 来源字数校验（依赖 hubSourceStack 转发的自定义字数，留在 hub）
-        if (currentSource === "custom") return customTextLength > 0
-        // local / trainer / repos 选中即可载文（repos 不依赖预览内容）
-        return selectedItem !== null
+        return hubLoadDispatcher.canLoad()
     }
 
     function canContinue() {
-        return hasProgress && canLoad()
+        return hubLoadDispatcher.canContinue()
     }
 
-    // ---- 联邦载文超时兜底 ----
-    // 与后端 RegistryAdapter._ENTRIES_REFRESH_TIMEOUT_S=45 对齐：极端路径（DNS 挂起等）
-    // 下 textLoaded/textLoadFailed 可能不到达，federatedContentLoading 会永转。
-    // 单发定时器；操作提前完成时在常驻 Connections 中停止，陈旧超时经状态检查忽略。
-    Timer {
-        id: federatedLoadTimeoutTimer
-        interval: 45000
-        repeat: false
-        onTriggered: {
-            if (root.federatedContentLoading) {
-                root.federatedContentLoading = false
-                root.errorMessage = qsTr("载文超时，请检查网络后重试")
-                root.statusMessage = ""
-            }
-        }
-    }
+    // 联邦载文超时兜底见 HubLoadDispatcher.qml（Phase 4-part28）：
+    // 单发 45s 定时器整体迁入组件，超时信号接线在上方
+    // HubLoadDispatcher 实例处执行原 onTriggered 体；启停由各接线
+    // 调 hubLoadDispatcher.restart/stopFederatedTimeout() 执行。
 
     // ===================================================================
     // UI
@@ -666,13 +667,13 @@ FluentPage {
         bridge: appBridge
         onTextLoadedRequested: {
             /* 联邦条目载文完成（segmented/inline 均直发 textLoaded），清除载文 busy 状态 */
-            federatedLoadTimeoutTimer.stop()
+            hubLoadDispatcher.stopFederatedTimeout()
             root.federatedContentLoading = false
         }
         onTextLoadFailedRequested: {
             /* 联邦载文失败：清除 busy 状态 */
             if (root.federatedContentLoading) {
-                federatedLoadTimeoutTimer.stop()
+                hubLoadDispatcher.stopFederatedTimeout()
                 root.federatedContentLoading = false
                 root.errorMessage = message
                 root.statusMessage = ""
@@ -694,7 +695,7 @@ FluentPage {
         onFederatedEntriesLoadFailedRequested: {
             root.reposEntriesError = message
             root.statusMessage = ""
-            federatedLoadTimeoutTimer.stop()
+            hubLoadDispatcher.stopFederatedTimeout()
             root.federatedContentLoading = false
         }
         onFederatedSourceStatusChangedRequested: {

@@ -78,8 +78,16 @@ def test_text_load_hub_uses_expected_bridge_contract():
     # Phase 4-part25：左栏面板迁入 HubSourceStack 后，列表 loading 与
     # 源级刷新动画状态经组件内 root.bridge 读取，桥接契约引用分布在
     # 页面 + JS + 该组件三处，refs 需一并计入组件源码。
+    # Phase 4-part28：加载分派迁入 HubLoadDispatcher 后，来源健康状态
+    # 同步经组件内 root.bridge 读取，refs 需一并计入该组件源码。
     hub_source_stack = QML_DIR / "hub/HubSourceStack.qml"
-    source = qml_source + js_source + hub_source_stack.read_text(encoding="utf-8")
+    hub_load_dispatcher = QML_DIR / "hub/HubLoadDispatcher.qml"
+    source = (
+        qml_source
+        + js_source
+        + hub_source_stack.read_text(encoding="utf-8")
+        + hub_load_dispatcher.read_text(encoding="utf-8")
+    )
     refs = _get_qml_refs(source)
     assert "property bool active: false" in qml_source
     # textListLoading/loadTextList/loadCatalog 已随 typetype-server 耦合移除
