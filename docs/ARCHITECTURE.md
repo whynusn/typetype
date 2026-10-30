@@ -557,9 +557,10 @@ src/qml/components/EmptyState.qml            # 空态占位组件
 src/qml/components/SettingSectionHeader.qml  # 设置页区块标题组件
 src/qml/helpers/TextSourceBehaviors.js      # + repos 来源分派
 src/qml/helpers/SourceBadges.js             # trust/tier 徽章文案与配色单一事实源
-src/qml/settings/                           # SettingsPage 拆分区块（WenlaiSection/AiSection/KeyboardDevicesSection/FontManagerDialog/UpdateSection/AppearanceSection，各自包含模型/对话框/Connections）
+src/qml/settings/                           # SettingsPage 拆分区块（WenlaiSection/AiSection/KeyboardDevicesSection/FontManagerDialog/UpdateSection/AppearanceSection/NetworkSection，各自包含模型/对话框/Connections）
 src/qml/settings/UpdateSection.qml          # 设置页关于与更新区块（Phase 4-part31：当前版本卡片 + 更新状态卡片 + 三路更新信号处理 + 七项更新状态，根为 ColumnLayout，标题行在组件内，桥接经上下文 appBridge 直引；忽略按钮 ToolTip 显式绑按钮自身 hovered——原页面 ambient hovered 解析到 FluentPage，组件根 ColumnLayout 无此属性，见 ADR-102）
 src/qml/settings/AppearanceSection.qml      # 设置页外观区块（Phase 4-part32：主题模式卡片 + 阅读字体卡片 + 字体模型/选中索引/三路字体信号处理 + 字体管理对话框接线，根为 ColumnLayout，标题行在组件内，桥接经上下文 appBridge 直引；字体加载由组件 Component.onCompleted 触发，见 ADR-103）
+src/qml/settings/NetworkSection.qml            # 设置页网络区块（Phase 4-part33：打字历史卡片 + 开源文库卡片（远程脚本开关与免责说明），无信号处理/对话框/模型，根为 ColumnLayout，标题行在组件内，桥接经上下文 appBridge 直引，见 ADR-104）
 src/qml/pages/TextLoadHubPage.qml           # 6 来源 tab（本地/开源/练单/晴发文/AI/自定义）+ Segmented 切换
 src/qml/hub/HubLaunchHandler.qml            # 载文中心启动编排（Phase 4-part16：请求组装 / 分发 / 分片源 / 联邦条目 / 物化文本三路启动 + 切片参数判定，十路信号，不直引 appBridge 与面板；页面只做实例、输入供给与信号动作执行，见 ADR-087）
 src/qml/hub/HubBridgeSync.qml               # 载文中心桥接同步接线（Phase 4-part17：以 active 为开关的本地/练单器同步 Connections，12 个处理器，八路信号，不直引 appBridge 与页面属性；页面只做信号动作执行，订阅对话框 Connections 见 HubAddRepoDialog，见 ADR-088）

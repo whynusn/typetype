@@ -9,8 +9,8 @@ FluentPage {
     title: qsTr("设置")
     contentSpacing: 4
 
-    // 晴发文 / AI / 键盘设备 / 关于与更新 / 外观五个区块已拆到 settings/ 子组件，
-    // 状态自洽于各自组件；本页只保留：网络、字提示。
+    // 晴发文 / AI / 键盘设备 / 关于与更新 / 外观 / 网络六个区块已拆到 settings/ 子组件，
+    // 状态自洽于各自组件；本页只保留：字提示。
 
     property bool syncingZitiControls: false
 
@@ -58,92 +58,11 @@ FluentPage {
         Layout.fillWidth: true
     }
 
-    SettingSectionHeader {
-        text: qsTr("网络")
-    }
-
-    SettingCard {
+    // 网络（见 settings/NetworkSection.qml，Phase 4-part33）：
+    // 打字历史卡片 + 开源文库卡片（远程脚本开关与免责说明）
+    // 整体迁入组件；页面只做实例化，不再持有网络卡片状态。
+    NetworkSection {
         Layout.fillWidth: true
-        title: qsTr("打字历史")
-        icon.name: "ic_fluent_history_20_regular"
-        description: qsTr("最多保留的历史记录条数，超出后自动截断旧记录")
-
-        RowLayout {
-            spacing: 8
-
-            SpinBox {
-                id: historyMaxSpinBox
-                from: 100
-                to: 100000
-                stepSize: 1000
-                value: appBridge ? appBridge.typingHistoryMaxRecords : 2000
-                onValueModified: {
-                    if (appBridge) appBridge.setTypingHistoryMaxRecords(value)
-                }
-            }
-
-            Text {
-                text: qsTr("条")
-                typography: Typography.Body
-                color: Theme.currentTheme.colors.textSecondaryColor
-            }
-
-            Item { Layout.fillWidth: true }
-
-            Text {
-                text: qsTr("当前: %1 条").arg(appBridge ? appBridge.typingHistoryCount : 0)
-                typography: Typography.Caption
-                color: Theme.currentTheme.colors.textSecondaryColor
-            }
-        }
-    }
-
-    SettingCard {
-        id: registryUrlCard
-        Layout.fillWidth: true
-        title: qsTr("开源文库")
-        icon.name: "ic_fluent_text_bullet_list_20_regular"
-        description: qsTr("开源文库远程脚本开关")
-
-        ColumnLayout {
-            spacing: 6
-
-            RowLayout {
-                spacing: 8
-
-                Text {
-                    typography: Typography.Caption
-                    text: qsTr("远程脚本")
-                    Layout.preferredWidth: 48
-                }
-
-                Switch {
-                    id: ottScriptsSwitch
-                    checked: appBridge ? appBridge.scriptsEnabled : false
-                    onCheckedChanged: {
-                        // 等值守卫：绑定回写与后端 notify 会形成反馈环
-                        // （checkedChanged → setScriptsEnabled → scriptsEnabledChanged
-                        // → 绑定重算 checked），仅在状态确有不一致时才写回
-                        if (appBridge && checked !== appBridge.scriptsEnabled)
-                            appBridge.setScriptsEnabled(checked)
-                    }
-                }
-
-                Text {
-                    typography: Typography.Caption
-                    Layout.fillWidth: true
-                    wrapMode: Text.WordWrap
-                    text: qsTr("执行开源文库分发的 ott-script 脚本（Windows 默认关闭：沙箱隔离强度不足）")
-                }
-
-                Text {
-                    typography: Typography.Caption
-                    Layout.fillWidth: true
-                    wrapMode: Text.WordWrap
-                    text: qsTr("TypeType 为中立打字工具，不含广告与聚合搜索；对订阅来源的内容与脚本不承担审核责任，请仅订阅可信来源。")
-                }
-            }
-        }
     }
 
     WenlaiSection {

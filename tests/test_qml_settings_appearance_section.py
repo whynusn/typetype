@@ -126,6 +126,6 @@ def test_page_only_instantiates_appearance_section():
     assert "appBridge.loadZitiSchemes()" in code
     assert "function onZitiSchemesLoaded(items)" in code
     assert "function onZitiStateChanged()" in code
-    # 网络与字提示卡片仍在页面（本轮未动）。
-    assert 'title: qsTr("打字历史")' in code
+    # 字提示卡片仍在页面（本轮未动；网络卡片已于 part33 迁入
+    # NetworkSection，不再作为页面残留守卫）。
     assert 'title: qsTr("字提示方案")' in code
