@@ -135,6 +135,8 @@ def test_page_only_instantiates_trend_chart():
         assert residue not in code, f"page must not hold {residue}"
     # 页面不再直接用 QtCharts：图表导入随组件迁移。
     assert "import QtCharts" not in code
-    # 页面其余区块（统计卡片、最近成绩）不受本轮影响。
-    assert "typingHistoryRecords" in code
-    assert "historyList" in code
+    # 页面其余区块在本轮（Phase 4-part36）已随整页组件化迁出：
+    # 最近成绩由 ProfileRecentResults 持有，页面只做实例化。
+    assert "ProfileRecentResults {" in code
+    assert "typingHistoryRecords" not in code
+    assert "historyList" not in code

@@ -1,0 +1,183 @@
+import QtQuick 2.15
+import QtQuick.Controls 2.15 as QQC
+import QtQuick.Layouts 1.15
+import QtQuick.Window 2.15
+import RinUI
+import "../components"
+
+// 个人中心最近成绩区块：表头行（日期 / 段 / 速度 / 键准 / 字数）
+// + 历史记录 ListView（id historyList，斑马纹行、键准着色、右键复制
+// 成绩文本）+ 无记录 EmptyState。整体自洽于本组件，页面不再持有该区块；
+// 桥接经上下文 appBridge 直引，不另设 bridge 属性（与 settings/ 区块
+// 及 ProfileTrendChart 约定一致）。
+// 间距常量取自原页面根属性：__xs 为 4、__sm 为 8、__md 为 16，组件内自给。
+Frame {
+    readonly property int __xs: 4
+    readonly property int __sm: 8
+    readonly property int __md: 16
+    radius: 8
+    padding: __md
+
+    ColumnLayout {
+        anchors.fill: parent
+        spacing: __sm
+
+        Text {
+            typography: Typography.BodyStrong
+            text: qsTr("最近成绩")
+        }
+
+        Rectangle {
+            Layout.fillWidth: true
+            Layout.preferredHeight: 1
+            color: Theme.currentTheme.colors.cardBorderColor
+        }
+
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: __xs
+
+            Text {
+                id: hDate
+                Layout.fillWidth: true
+                Layout.preferredWidth: 130
+                typography: Typography.Caption
+                color: Theme.currentTheme.colors.textSecondaryColor
+                text: qsTr("日期")
+            }
+            Text {
+                id: hSeg
+                Layout.fillWidth: true
+                Layout.preferredWidth: 30
+                typography: Typography.Caption
+                color: Theme.currentTheme.colors.textSecondaryColor
+                text: qsTr("段")
+            }
+            Text {
+                id: hSpeed
+                Layout.fillWidth: true
+                Layout.preferredWidth: 70
+                horizontalAlignment: Text.AlignRight
+                typography: Typography.Caption
+                color: Theme.currentTheme.colors.textSecondaryColor
+                text: qsTr("速度")
+            }
+            Text {
+                id: hAcc
+                Layout.fillWidth: true
+                Layout.preferredWidth: 70
+                horizontalAlignment: Text.AlignRight
+                typography: Typography.Caption
+                color: Theme.currentTheme.colors.textSecondaryColor
+                text: qsTr("键准")
+            }
+            Text {
+                id: hChars
+                Layout.fillWidth: true
+                Layout.preferredWidth: 50
+                horizontalAlignment: Text.AlignRight
+                typography: Typography.Caption
+                color: Theme.currentTheme.colors.textSecondaryColor
+                text: qsTr("字数")
+            }
+        }
+
+        ListView {
+            id: historyList
+            Layout.fillWidth: true
+            Layout.preferredHeight: Math.min(count * 36, 240)
+            Layout.minimumHeight: 60
+            clip: true
+            boundsBehavior: Flickable.StopAtBounds
+            visible: appBridge && appBridge.typingHistoryRecords.length > 0
+            model: appBridge ? appBridge.typingHistoryRecords : []
+
+            delegate: Rectangle {
+                width: historyList.width
+                height: 36
+                color: index % 2 === 0
+                    ? "transparent"
+                    : Theme.currentTheme.colors.subtleColor
+
+                property var rowData: modelData
+
+                RowLayout {
+                    anchors.fill: parent
+                    anchors.leftMargin: __xs
+                    anchors.rightMargin: __xs
+                    spacing: __xs
+
+                    Text {
+                        Layout.fillWidth: true
+                        Layout.preferredWidth: 130
+                        typography: Typography.Caption
+                        color: Theme.currentTheme.colors.textSecondaryColor
+                        text: rowData ? (rowData.date ? rowData.date.substring(0, 16) : "") : ""
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        Layout.preferredWidth: 30
+                        typography: Typography.Caption
+                        text: rowData ? (rowData.segmentNo || "") : ""
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        Layout.preferredWidth: 70
+                        horizontalAlignment: Text.AlignRight
+                        typography: Typography.Caption
+                        color: Theme.currentTheme.colors.primaryColor
+                        text: rowData ? (rowData.speed !== undefined && rowData.speed !== null ? Number(rowData.speed).toFixed(1) : "-") : "-"
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        Layout.preferredWidth: 70
+                        horizontalAlignment: Text.AlignRight
+                        typography: Typography.Caption
+                        color: {
+                            var ka = rowData ? rowData.keyAccuracy : null;
+                            if (ka === undefined || ka === null) return Theme.currentTheme.colors.textColor;
+                            if (ka >= 98) return Theme.currentTheme.colors.systemSuccessColor;
+                            if (ka >= 95) return Theme.currentTheme.colors.systemAttentionColor;
+                            return Theme.currentTheme.colors.textColor;
+                        }
+                        text: rowData ? (rowData.keyAccuracy !== undefined && rowData.keyAccuracy !== null ? Number(rowData.keyAccuracy).toFixed(1) + "%" : "-") : "-"
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        Layout.preferredWidth: 50
+                        horizontalAlignment: Text.AlignRight
+                        typography: Typography.Caption
+                        color: Theme.currentTheme.colors.textSecondaryColor
+                        text: rowData ? (rowData.charNum !== undefined && rowData.charNum !== null ? rowData.charNum + qsTr("字") : "-") : "-"
+                    }
+                }
+
+                MouseArea {
+                    anchors.fill: parent
+                    acceptedButtons: Qt.RightButton
+                    propagateComposedEvents: true
+                    onClicked: (mouse) => {
+                        if (mouse.button !== Qt.RightButton || !appBridge) return;
+                        var data = modelData;
+                        if (data && data.scoreText) {
+                            appBridge.copyToClipboard(data.scoreText);
+                            if (Window.window && Window.window.appNotificationManager)
+                                Window.window.appNotificationManager.show(Severity.Success, "", qsTr("已复制到剪贴板"), 1600);
+                        }
+                    }
+                }
+            }
+
+            QQC.ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+        }
+
+        EmptyState {
+            Layout.alignment: Qt.AlignHCenter
+            Layout.fillWidth: true
+            Layout.preferredHeight: 60
+            verticalAlignment: Text.AlignVCenter
+            text: qsTr("暂无历史记录，打完一局后会自动记录")
+            visible: appBridge && appBridge.typingHistoryRecords.length === 0
+        }
+    }
+}

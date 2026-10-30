@@ -1,2 +1,5 @@
 module profile
+ProfileLocalStatsHeader 254.0 ProfileLocalStatsHeader.qml
+ProfileRecentResults 254.0 ProfileRecentResults.qml
+ProfileStatsCards 254.0 ProfileStatsCards.qml
 ProfileTrendChart 254.0 ProfileTrendChart.qml
