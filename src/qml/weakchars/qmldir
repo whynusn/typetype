@@ -1,0 +1,4 @@
+module weakchars
+WeakCharsSortBar 254.0 WeakCharsSortBar.qml
+WeakCharsWeightPanel 254.0 WeakCharsWeightPanel.qml
+WeakCharsCharCard 254.0 WeakCharsCharCard.qml
