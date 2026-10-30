@@ -765,139 +765,18 @@ FluentPage {
         onAddRequested: addRepoDialog.open()
     }
 
-    // 添加订阅（开源文库「添加订阅」入口）
-    Dialog {
+    // 添加订阅（开源文库「添加订阅」入口，见 HubAddRepoDialog.qml，Phase 4-part19）
+    // 对话框本体（含订阅 Connections）整体迁入组件；页面只做实例化、
+    // 桥接供给与信号动作执行（成功状态消息与通知、预览加载标志）。
+    HubAddRepoDialog {
         id: addRepoDialog
-        title: qsTr("添加订阅")
-        modal: true
-        standardButtons: Dialog.Ok | Dialog.Cancel
-        property string _error: ""
-        property bool _awaitingAdd: false
-        property var _preview: null
-        property var _directoryRepos: []
-
-        onOpened: {
-            addRepoUrlField.text = ""
-            addRepoDialog._error = ""
-            addRepoDialog._preview = null
-            addRepoDialog._directoryRepos = []
-            addRepoUrlField.forceActiveFocus()
+        bridge: appBridge
+        onSubscriptionAddedRequested: {
+            root.statusMessage = qsTr("订阅添加成功")
+            root._notifySuccess(qsTr("订阅添加成功"), 1800)
         }
-        onAccepted: {
-            var u = addRepoUrlField.text.trim()
-            if (u.length > 0 && appBridge) {
-                addRepoDialog._awaitingAdd = true
-                appBridge.addRepo(u)
-            }
-        }
-
-        // 添加失败（网络/校验）→ 弹窗内提示，不关闭
-        Connections {
-            target: appBridge
-            function onReposLoadFailed(message) {
-                addRepoDialog._awaitingAdd = false
-                addRepoDialog._error = message
-                addRepoDialog.open()
-            }
-            function onReposChanged(repos) {
-                if (!addRepoDialog._awaitingAdd) return
-                addRepoDialog._awaitingAdd = false
-                root.statusMessage = qsTr("订阅添加成功")
-                root._notifySuccess(qsTr("订阅添加成功"), 1800)
-            }
-            function onRepoManifestPreviewed(result) {
-                root.repoManifestPreviewLoading = false
-                if (result && result.error) {
-                    addRepoDialog._error = result.error
-                } else {
-                    addRepoDialog._preview = result
-                    if (result && result.type === "directory" && result.repositories)
-                        addRepoDialog._directoryRepos = result.repositories
-                }
-            }
-        }
-
-        ColumnLayout {
-            width: 420
-            spacing: 8
-
-            Text {
-                Layout.fillWidth: true
-                typography: Typography.Body
-                color: Theme.currentTheme.colors.textColor
-                text: qsTr("粘贴源仓库订阅 URL（ott-repo.json）：")
-            }
-
-            TextField {
-                id: addRepoUrlField
-                Layout.fillWidth: true
-                placeholderText: "https://example.com/ott-repo.json"
-            }
-
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: 8
-
-                Button {
-                    text: qsTr("预览")
-                    flat: true
-                    enabled: addRepoUrlField.text.trim().length > 0 && appBridge !== null
-                    onClicked: {
-                        addRepoDialog._error = ""
-                        addRepoDialog._preview = null
-                        addRepoDialog._directoryRepos = []
-                        root.repoManifestPreviewLoading = true
-                        appBridge.previewRepoManifest(addRepoUrlField.text.trim())
-                    }
-                }
-
-                Text {
-                    Layout.fillWidth: true
-                    visible: addRepoDialog._preview !== null
-                    text: addRepoDialog._preview
-                          ? (addRepoDialog._preview.name + (addRepoDialog._preview.description ? " — " + addRepoDialog._preview.description : ""))
-                          : ""
-                    typography: Typography.Caption
-                    color: Theme.currentTheme.colors.textSecondaryColor
-                    elide: Text.ElideRight
-                }
-            }
-
-            // 目录 manifest：列出可添加的仓库引用（不自动订阅）
-            ColumnLayout {
-                visible: addRepoDialog._directoryRepos.length > 0
-                Layout.fillWidth: true
-                spacing: 4
-
-                Text {
-                    typography: Typography.Caption
-                    color: Theme.currentTheme.colors.textSecondaryColor
-                    text: qsTr("该地址是一个目录，选择要添加的仓库：")
-                }
-
-                Repeater {
-                    model: addRepoDialog._directoryRepos
-                    delegate: Button {
-                        Layout.fillWidth: true
-                        text: modelData.label || modelData.url
-                        flat: true
-                        onClicked: {
-                            if (appBridge) appBridge.addRepo(modelData.url)
-                            addRepoDialog.close()
-                        }
-                    }
-                }
-            }
-
-            Text {
-                Layout.fillWidth: true
-                typography: Typography.Caption
-                color: Theme.currentTheme.colors.systemCriticalColor
-                text: addRepoDialog._error
-                wrapMode: Text.Wrap
-                visible: text.length > 0
-            }
-        }
+        onPreviewStartedRequested: root.repoManifestPreviewLoading = true
+        onPreviewFinishedRequested: root.repoManifestPreviewLoading = false
     }
 
     Dialog {
@@ -978,8 +857,9 @@ FluentPage {
     // 本地/练单器同步接线（以 root.active 为开关的 12 个处理器）
     // 整体迁入组件：守卫与标题回退在组件内，页面只做信号动作执行
     // （列表整形、属性写入、checkProgress、删除/重命名成功后的重载），
-    // 不直写 Connections 处理体。addRepoDialog 内的订阅 Connections
-    // 不属于本组接线，仍留在页面；常驻联邦 Connections 见下方
+    // 不直写 Connections 处理体。订阅对话框 Connections 已迁入
+    // HubAddRepoDialog（Phase 4-part19），不属于本组接线；常驻联邦
+    // Connections 见下方
     // HubFederatedSync（Phase 4-part18）。
     HubBridgeSync {
         id: hubBridgeSync
@@ -1033,8 +913,8 @@ FluentPage {
     // 若留在上方 enabled: root.active 的 Connections 中，textLoaded 落地信号会被
     // 守卫丢弃，载入跟打按钮的 busy 状态无法清除。此处组件无 enabled 开关，
     // 常驻处理；页面只做信号动作执行（超时定时器停止、面板 errorText、
-    // 属性写入与列表整形），不直写 Connections 处理体。addRepoDialog
-    // 内的订阅 Connections 不属于本组接线，仍留在页面。
+    // 属性写入与列表整形），不直写 Connections 处理体。订阅对话框
+    // Connections 已迁入 HubAddRepoDialog（Phase 4-part19），不属于本组接线。
     HubFederatedSync {
         id: hubFederatedSync
         bridge: appBridge

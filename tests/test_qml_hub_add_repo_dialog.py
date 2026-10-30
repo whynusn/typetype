@@ -1,0 +1,142 @@
+"""载文中心添加订阅对话框组件化接口测试（Phase 4-part19）。
+
+无需 Qt 的静态接口交叉检查：TextLoadHubPage 的添加订阅 Dialog
+本体（含订阅 Connections 三路）必须整体位于 HubAddRepoDialog 内，
+页面只做实例化、桥接供给与信号动作执行；组件不得直写页面属性 /
+直调页面函数（接口契约：对话框自身状态与桥接调用在组件内，页面级
+副作用由信号接线执行，见 ADR-087 至 089 惯例）。
+
+关键语义：目录直加不置 _awaitingAdd，故不发成功信号；_awaitingAdd
+守卫与失败重开（root.open()）仍在组件内；预览结果到达的信号先于
+_error / _preview 回写发射，与原先置页面预览加载标志的顺序一致。
+
+注意：这只是接口契约测试，不能替代冒烟/真机验收；QML 真实加载
+由 tests/ui_probe 冒烟覆盖。
+"""
+
+import re
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+HUB_DIR = REPO_ROOT / "src/qml/hub"
+PAGE = REPO_ROOT / "src/qml/pages/TextLoadHubPage.qml"
+COMPONENT = HUB_DIR / "HubAddRepoDialog.qml"
+QMLDIR = HUB_DIR / "qmldir"
+
+
+def _read(path: Path) -> str:
+    return path.read_text(encoding="utf-8")
+
+
+def _code(source: str) -> str:
+    """去掉 // 行注释与 /* */ 块注释后的代码体。"""
+    source = re.sub(r"/\*.*?\*/", "", source, flags=re.DOTALL)
+    return "\n".join(
+        line for line in source.splitlines() if not line.strip().startswith("//")
+    )
+
+
+def test_component_and_qmldir_registration_exist():
+    assert COMPONENT.is_file(), "missing HubAddRepoDialog.qml"
+    qmldir = _read(QMLDIR)
+    assert "module hub" in qmldir
+    assert re.search(
+        r"^HubAddRepoDialog 254\.0 HubAddRepoDialog\.qml$",
+        qmldir,
+        re.MULTILINE,
+    )
+
+
+def test_component_is_dialog_with_own_state_and_bridge():
+    code = _code(_read(COMPONENT))
+    assert "Dialog {" in code
+    assert "id: root" in code
+    assert 'title: qsTr("添加订阅")' in code
+    assert "standardButtons: Dialog.Ok | Dialog.Cancel" in code
+    for prop in (
+        'property string _error: ""',
+        "property bool _awaitingAdd: false",
+        "property var _preview: null",
+        "property var _directoryRepos: []",
+        "property var bridge: null",
+    ):
+        assert prop in code, f"missing {prop}"
+    assert "id: addRepoUrlField" in code
+    assert "target: root.bridge" in code
+
+
+def test_component_owns_all_three_subscription_handlers():
+    code = _code(_read(COMPONENT))
+    for fn in (
+        "function onReposLoadFailed(message)",
+        "function onReposChanged(repos)",
+        "function onRepoManifestPreviewed(result)",
+    ):
+        assert fn in code, f"missing {fn}"
+    # 失败重开是对话框自身行为，留在组件内；成功守卫仍在组件内。
+    assert "root.open()" in code
+    assert "if (!root._awaitingAdd) return" in code
+
+
+def test_component_declares_three_signals_and_no_page_writes():
+    code = _code(_read(COMPONENT))
+    for signal in (
+        "signal subscriptionAddedRequested()",
+        "signal previewStartedRequested()",
+        "signal previewFinishedRequested()",
+    ):
+        assert signal in code, f"missing {signal}"
+    # 页面级副作用一律走信号：组件内不得出现页面属性与页面函数。
+    assert "statusMessage" not in code
+    assert "_notifySuccess" not in code
+    assert "repoManifestPreviewLoading" not in code
+    # 对话框本职的桥接调用走 bridge 属性（与 RepoConfigDialog 惯例一致）。
+    assert "root.bridge.addRepo(" in code
+    assert "root.bridge.previewRepoManifest(" in code
+
+
+def test_component_preserves_directory_add_without_awaiting_flag():
+    code = _code(_read(COMPONENT))
+    # 目录 Repeater 直加：不置 _awaitingAdd（故不发成功信号），随即关闭。
+    repeater_at = code.index("model: root._directoryRepos")
+    repeater_body = code[repeater_at : code.index("root.close()", repeater_at)]
+    assert "root.bridge.addRepo(modelData.url)" in repeater_body
+    assert "_awaitingAdd = true" not in repeater_body
+    # 预览结果到达的信号先于 _error / _preview 回写（与原先置标志顺序一致）。
+    previewed_at = code.index("function onRepoManifestPreviewed(result)")
+    previewed_body = code[previewed_at:]
+    assert previewed_body.index(
+        "root.previewFinishedRequested()"
+    ) < previewed_body.index("root._error = result.error")
+
+
+def test_page_only_instantiates_and_wires_signals():
+    page = _read(PAGE)
+    assert "HubAddRepoDialog {" in page
+    assert "id: addRepoDialog" in page
+    assert "bridge: appBridge" in page
+    for handler in (
+        "onSubscriptionAddedRequested:",
+        "onPreviewStartedRequested:",
+        "onPreviewFinishedRequested:",
+    ):
+        assert handler in page, f"missing {handler}"
+    # 成功接线写状态消息并发通知；预览接线置页面预览加载标志。
+    sub_at = page.index("onSubscriptionAddedRequested:")
+    sub_body = page[sub_at : page.index("\n        }", sub_at)]
+    assert 'root.statusMessage = qsTr("订阅添加成功")' in sub_body
+    assert 'root._notifySuccess(qsTr("订阅添加成功"), 1800)' in sub_body
+    assert "root.repoManifestPreviewLoading = true" in page
+    assert "root.repoManifestPreviewLoading = false" in page
+    # Dialog 本体与订阅处理器已不在页面；两处打开入口仍用原 id。
+    # 独立 Dialog 块已不在页面（注意 HubAddRepoDialog 实例行本身以
+    # "Dialog {" 结尾，故断言须带行首缩进，排除组件实例名干扰）。
+    assert "    Dialog {\n        id: addRepoDialog" not in page
+    for fn in (
+        "function onReposLoadFailed(",
+        "function onReposChanged(",
+        "function onRepoManifestPreviewed(",
+    ):
+        assert fn not in page, f"residual {fn} in page"
+    assert "onAddRepoRequested: addRepoDialog.open()" in page
+    assert "onAddRequested: addRepoDialog.open()" in page

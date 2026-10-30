@@ -124,8 +124,14 @@ def test_text_load_hub_uses_expected_bridge_contract():
     assert "requestAiText" in refs and "requestAiText" in BRIDGE_SLOTS
     # 订阅管理收敛到源组头弹窗（RepoConfigDialog，独立管理页已取消）：
     # 添加订阅入口在 hub，启用/信任/删除在弹窗
-    assert "addRepo" in refs and "addRepo" in BRIDGE_SLOTS
-    assert "previewRepoManifest" in refs and "previewRepoManifest" in BRIDGE_SLOTS
+    # Phase 4-part19：添加订阅 Dialog 本体已抽成 HubAddRepoDialog，
+    # addRepo / previewRepoManifest 引用随之移到组件内，页面只留实例。
+    assert "HubAddRepoDialog" in qml_source
+    dialog_qml = QML_DIR / "hub/HubAddRepoDialog.qml"
+    dialog_refs = _get_qml_refs(dialog_qml.read_text(encoding="utf-8"))
+    assert "addRepo" in dialog_refs and "addRepo" in BRIDGE_SLOTS
+    assert "previewRepoManifest" in dialog_refs
+    assert "previewRepoManifest" in BRIDGE_SLOTS
     config_qml = QML_DIR / "components/RepoConfigDialog.qml"
     config_refs = _get_qml_refs(config_qml.read_text(encoding="utf-8"))
     assert "removeRepo" in config_refs and "removeRepo" in BRIDGE_SLOTS

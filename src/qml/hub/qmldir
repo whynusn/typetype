@@ -2,3 +2,4 @@ module hub
 HubLaunchHandler 254.0 HubLaunchHandler.qml
 HubBridgeSync 254.0 HubBridgeSync.qml
 HubFederatedSync 254.0 HubFederatedSync.qml
+HubAddRepoDialog 254.0 HubAddRepoDialog.qml
