@@ -9,20 +9,14 @@ FluentPage {
     title: qsTr("设置")
     contentSpacing: 4
 
-    // 晴发文 / AI / 键盘设备 / 关于与更新四个区块已拆到 settings/ 子组件，
-    // 状态自洽于各自组件；本页只保留：外观（主题/字体）、网络、字提示。
+    // 晴发文 / AI / 键盘设备 / 关于与更新 / 外观五个区块已拆到 settings/ 子组件，
+    // 状态自洽于各自组件；本页只保留：网络、字提示。
 
     property bool syncingZitiControls: false
 
     ListModel {
         id: zitiSchemeModel
     }
-
-    ListModel {
-        id: readerFontModel
-    }
-
-    property int _selectedFontIndex: -1
 
     function syncZitiSchemeModel(items) {
         syncingZitiControls = true
@@ -53,116 +47,15 @@ FluentPage {
     Component.onCompleted: {
         if (appBridge) {
             appBridge.loadZitiSchemes()
-            appBridge.loadFonts()
         }
     }
 
-    SettingSectionHeader {
-        text: qsTr("外观")
-    }
-
-    SettingCard {
+    // 外观（见 settings/AppearanceSection.qml，Phase 4-part32）：
+    // 主题模式卡片 + 阅读字体卡片（含字体模型、选中索引、字体信号
+    // 处理与字体管理对话框接线）整体迁入组件；页面只做实例化，
+    // 不再持有外观状态与字体信号处理。
+    AppearanceSection {
         Layout.fillWidth: true
-        title: qsTr("主题模式")
-        icon.name: "ic_fluent_dark_theme_20_regular"
-        description: qsTr("在亮色和暗色主题之间切换，或跟随系统设置")
-
-        ComboBox {
-            id: themeComboBox
-            model: [qsTr("亮色"), qsTr("暗色"), qsTr("跟随系统")]
-            currentIndex: {
-                var themeName = Theme.getTheme()
-                if (themeName === "Light") return 0
-                if (themeName === "Dark") return 1
-                if (themeName === "Auto") return 2
-                return 0
-            }
-            onCurrentIndexChanged: {
-                var modes = ["Light", "Dark", "Auto"]
-                var selected = modes[currentIndex]
-                if (Theme.getTheme() !== selected) {
-                    Theme.setTheme(selected)
-                }
-            }
-        }
-    }
-
-    SettingCard {
-        Layout.fillWidth: true
-        title: qsTr("阅读字体")
-        icon.name: "ic_fluent_text_font_20_regular"
-        description: qsTr("选择打字练习区域使用的字体，可添加自定义字体文件")
-
-        RowLayout {
-            spacing: 8
-
-            Text {
-                id: currentFontLabel
-                text: {
-                    if (_selectedFontIndex >= 0 && _selectedFontIndex < readerFontModel.count) {
-                        var item = readerFontModel.get(_selectedFontIndex);
-                        return item ? item.label : qsTr("未选择");
-                    }
-                    return qsTr("未选择");
-                }
-                typography: Typography.Body
-                elide: Text.ElideRight
-                Layout.fillWidth: true
-                color: Theme.currentTheme.colors.textColor
-            }
-
-            Button {
-                text: qsTr("管理")
-                onClicked: fontManagerDialog.open()
-            }
-        }
-
-        Connections {
-            target: appBridge
-
-            function onFontsLoaded(fonts) {
-                readerFontModel.clear();
-                var currentPath = appBridge ? appBridge.readerFontPath : "";
-                var idx = -1;
-                for (var i = 0; i < fonts.length; i++) {
-                    var f = fonts[i];
-                    readerFontModel.append({
-                        label: f.name + (f.isBundled ? qsTr(" (内置)") : ""),
-                        name: f.name,
-                        filePath: f.filePath,
-                        isBundled: f.isBundled
-                    });
-                    if (f.filePath === currentPath) {
-                        idx = i;
-                    }
-                }
-                _selectedFontIndex = idx;
-                if (idx < 0 && readerFontModel.count > 0 && currentPath === "") {
-                    _selectedFontIndex = 0;
-                    if (appBridge) {
-                        appBridge.setReaderFontPath(readerFontModel.get(0).filePath);
-                    }
-                }
-            }
-
-            function onFontAdded(success, message) {
-                // loadFonts() is already triggered by FontAdapter on success
-            }
-
-            function onFontRemoved(success, message) {
-                // loadFonts() is already triggered by FontAdapter on success
-            }
-        }
-    }
-
-    FontManagerDialog {
-        id: fontManagerDialog
-        fontModel: readerFontModel
-        selectedFontIndex: _selectedFontIndex
-        onFontSelected: function(index, filePath) {
-            _selectedFontIndex = index
-            if (appBridge) appBridge.setReaderFontPath(filePath)
-        }
     }
 
     SettingSectionHeader {

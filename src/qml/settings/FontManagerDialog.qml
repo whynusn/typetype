@@ -5,7 +5,7 @@ import RinUI
 import "../components"
 
 // 阅读字体管理对话框：列出已装字体、切换当前字体、删除/添加自定义字体。
-// 字体模型与选中索引由 SettingsPage 持有（单一事实源），选中经 fontSelected 信号回写。
+// 字体模型与选中索引由外观区块组件持有（单一事实源），选中经 fontSelected 信号回写。
 Dialog {
     id: root
     title: qsTr("管理阅读字体")
