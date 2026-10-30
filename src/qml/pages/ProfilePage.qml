@@ -2,9 +2,9 @@ import QtQuick 2.15
 import QtQuick.Controls 2.15 as QQC
 import QtQuick.Layouts 1.15
 import QtQuick.Window 2.15
-import QtCharts
 import RinUI
 import "../components"
+import "../profile"
 
 FluentPage {
     id: root
@@ -143,178 +143,9 @@ FluentPage {
                 }
             }
 
-            // ============== 每日打字趋势 ==============
-            Frame {
+            // ============== 每日打字趋势（见 profile/ProfileTrendChart.qml，Phase 4-part35） ==============
+            ProfileTrendChart {
                 Layout.fillWidth: true
-                radius: 8
-                padding: __md
-
-                ColumnLayout {
-                    anchors.fill: parent
-                    spacing: __sm
-
-                    RowLayout {
-                        Layout.fillWidth: true
-
-                        Text {
-                            typography: Typography.BodyStrong
-                            text: qsTr("打字趋势")
-                        }
-
-                        Item { Layout.fillWidth: true }
-
-                        Segmented {
-                            id: trendRangeSelector
-                            currentIndex: 1  // 默认"按天"
-
-                            SegmentedItem { text: qsTr("按小时") }
-                            SegmentedItem { text: qsTr("按天") }
-                            SegmentedItem { text: qsTr("按周") }
-                            SegmentedItem { text: qsTr("按月") }
-
-                            onCurrentIndexChanged: {
-                                var range = ["hour", "day", "week", "month"][currentIndex]
-                                if (appBridge) appBridge.setTrendRange(range)
-                            }
-                        }
-                    }
-
-                    Item {
-                        id: trendChart
-                        Layout.fillWidth: true
-                        Layout.preferredHeight: 180
-
-                        property var trendData: appBridge ? appBridge.typingHistoryDailyTrend : []
-
-                        property var displayData: trendData || []
-
-                        property bool hasData: displayData && displayData.length > 0
-                        property real maxChars: {
-                            var m = 1;
-                            for (var i = 0; i < displayData.length; i++)
-                                if (displayData[i] && displayData[i].chars > m) m = displayData[i].chars;
-                            return m;
-                        }
-                        property real axisMax: Math.max(10, Math.ceil(maxChars * 1.15))
-                        property int labelStride: displayData.length > 30 ? 6 : (displayData.length > 14 ? 3 : 1)
-                        property real plotLeft: trendChartView.plotArea ? trendChartView.plotArea.x : 42
-                        property real plotWidth: trendChartView.plotArea ? trendChartView.plotArea.width : Math.max(0, trendChartView.width - plotLeft - 8)
-                        property real axisLabelWidth: displayData.length > 14 ? 42 : 56
-                        property var chartValues: {
-                            var values = []
-                            for (var i = 0; i < displayData.length; i++) {
-                                var item = displayData[i]
-                                values.push(item && item.chars ? Number(item.chars) : 0)
-                            }
-                            return values
-                        }
-                        property var chartCategories: {
-                            var categories = []
-                            for (var i = 0; i < displayData.length; i++)
-                                categories.push(String(i + 1))
-                            return categories
-                        }
-
-                        function formatAxisLabel(item, index) {
-                            if (!item || !item.date) return String(index + 1)
-                            if (labelStride > 1 && index % labelStride !== 0 && index !== displayData.length - 1)
-                                return " "
-                            var dateText = item.date
-                            var period = item && item.period ? item.period : "day"
-                            if (period === "hour" && dateText.length >= 13)
-                                return dateText.substring(11, 13) + qsTr("时")
-                            if (period === "week") {
-                                var weekIndex = dateText.indexOf("-W")
-                                return weekIndex >= 0 ? qsTr("第%1周").arg(dateText.substring(weekIndex + 2)) : dateText
-                            }
-                            if (period === "month" && dateText.length >= 7)
-                                return dateText.substring(5, 7) + qsTr("月")
-                            if (dateText.length >= 10)
-                                return dateText.substring(5, 10)
-                            return dateText
-                        }
-
-                        ChartView {
-                            id: trendChartView
-                            anchors.fill: parent
-                            anchors.bottomMargin: 28
-                            visible: trendChart.hasData
-                            antialiasing: true
-                            backgroundColor: "transparent"
-                            dropShadowEnabled: false
-                            legend.visible: false
-                            animationOptions: ChartView.SeriesAnimations
-                            plotAreaColor: "transparent"
-                            margins.top: 0
-                            margins.bottom: 0
-                            margins.left: 0
-                            margins.right: 0
-
-                            BarCategoryAxis {
-                                id: trendAxisX
-                                categories: trendChart.chartCategories
-                                labelsColor: "transparent"
-                                lineVisible: false
-                            }
-
-                            ValueAxis {
-                                id: trendAxisY
-                                min: 0
-                                max: trendChart.axisMax
-                                tickCount: 4
-                                labelFormat: "%d"
-                                labelsColor: Theme.currentTheme.colors.textSecondaryColor
-                                gridLineColor: Theme.currentTheme.colors.dividerBorderColor
-                                lineVisible: false
-                            }
-
-                            BarSeries {
-                                axisX: trendAxisX
-                                axisY: trendAxisY
-                                barWidth: trendChart.displayData.length > 30 ? 0.45 : 0.72
-                                labelsVisible: false
-
-                                BarSet {
-                                    label: qsTr("字数")
-                                    values: trendChart.chartValues
-                                    color: Theme.currentTheme.colors.primaryColor
-                                    borderColor: Theme.currentTheme.colors.primaryColor
-                                }
-                            }
-                        }
-
-                        Item {
-                            anchors.fill: parent
-                            visible: trendChart.hasData
-
-                            Repeater {
-                                model: trendChart.displayData
-
-                                Text {
-                                    width: trendChart.axisLabelWidth
-                                    height: 24
-                                    x: trendChart.plotLeft
-                                        + ((index + 0.5) / Math.max(1, trendChart.displayData.length)) * trendChart.plotWidth
-                                        - width / 2
-                                    y: parent.height - height
-                                    typography: Typography.Caption
-                                    color: Theme.currentTheme.colors.textSecondaryColor
-                                    horizontalAlignment: Text.AlignHCenter
-                                    verticalAlignment: Text.AlignVCenter
-                                    elide: Text.ElideRight
-                                    text: trendChart.formatAxisLabel(modelData, index)
-                                }
-                            }
-                        }
-
-                        // 无数据占位
-                        EmptyState {
-                            anchors.centerIn: parent
-                            text: qsTr("暂无趋势数据，多打几局后自动生成")
-                            visible: !parent.hasData
-                        }
-                    }
-                }
             }
 
             // ============== 最近成绩 ==============

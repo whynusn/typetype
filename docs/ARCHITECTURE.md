@@ -562,6 +562,8 @@ src/qml/settings/UpdateSection.qml          # 设置页关于与更新区块（P
 src/qml/settings/AppearanceSection.qml      # 设置页外观区块（Phase 4-part32：主题模式卡片 + 阅读字体卡片 + 字体模型/选中索引/三路字体信号处理 + 字体管理对话框接线，根为 ColumnLayout，标题行在组件内，桥接经上下文 appBridge 直引；字体加载由组件 Component.onCompleted 触发，见 ADR-103）
 src/qml/settings/NetworkSection.qml            # 设置页网络区块（Phase 4-part33：打字历史卡片 + 开源文库卡片（远程脚本开关与免责说明），无信号处理/对话框/模型，根为 ColumnLayout，标题行在组件内，桥接经上下文 appBridge 直引，见 ADR-104）
 src/qml/settings/ZitiSection.qml               # 设置页字提示区块（Phase 4-part34：字提示方案卡片 + 方案模型/同步锁/同步函数 + 两路字提示信号处理，根为 ColumnLayout，标题行在组件内，桥接经上下文 appBridge 直引；启用开关 objectName 保留供 ui_probe 场景按名查找，字提示加载由组件 Component.onCompleted 触发，见 ADR-105；至此设置页七区块全部组件化）
+src/qml/profile/                            # ProfilePage 拆分区块（ProfileTrendChart：打字趋势范围切换 + 柱状图 + 自定义横轴标签 + 无数据占位，见 ADR-106）
+src/qml/profile/ProfileTrendChart.qml       # 个人中心打字趋势区块（Phase 4-part35：范围 Segmented 默认按天 + 趋势派生属性 + formatAxisLabel 按 period 分支 + ChartView/BarSeries + 无数据占位，根为 Frame，桥接经上下文 appBridge 直引；间距常量 __sm=8/__md=16 组件内自给，页面只做实例化；页面不再直接导入 QtCharts，见 ADR-106）
 src/qml/pages/TextLoadHubPage.qml           # 6 来源 tab（本地/开源/练单/晴发文/AI/自定义）+ Segmented 切换
 src/qml/hub/HubLaunchHandler.qml            # 载文中心启动编排（Phase 4-part16：请求组装 / 分发 / 分片源 / 联邦条目 / 物化文本三路启动 + 切片参数判定，十路信号，不直引 appBridge 与面板；页面只做实例、输入供给与信号动作执行，见 ADR-087）
 src/qml/hub/HubBridgeSync.qml               # 载文中心桥接同步接线（Phase 4-part17：以 active 为开关的本地/练单器同步 Connections，12 个处理器，八路信号，不直引 appBridge 与页面属性；页面只做信号动作执行，订阅对话框 Connections 见 HubAddRepoDialog，见 ADR-088）
