@@ -1,0 +1,194 @@
+"""上传页整页组件化接口测试（Phase 4-part38）。
+
+无需 Qt 的静态接口交叉检查：UploadTextPage 的标题卡片 / 内容卡片 /
+内容显示区 / 按钮行四组必须整体位于 upload/ 新组件内，页面只持有
+上传状态、表单清空与提交校验、通知与桥接接线。
+
+关键语义（逐字保留原页面实现，仅一处等价改动）：
+- 标题卡片：标题 SettingCard + 宽 260 的标题输入框整体迁入，
+  标题文本以别名转发，页面以别名读写与清空；
+- 内容卡片：内容 SettingCard + 文件导入按钮整体迁入，字数上限由
+  页面传入，按钮点击只发 importRequested，页面负责调文件对话框；
+- 内容显示区：文件导入提示 + 文件预览（只读、高 200）+ 手动输入区
+  （字数截断 + 字数统计）整体迁入；文件路径与字数上限由页面传入，
+  手动输入与预览文本以别名转发，截断时只发 limitReached，页面负责
+  弹字数限制提示（截断后光标取 min(原光标, 上限）不变）；
+- 按钮行：取消 / 导入按钮行整体迁入，上传中状态由页面传入（导入
+  按钮禁用与上传中绑定），点击只发信号，页面负责清空与提交；
+- 页面保留：uploading/filePath/maxContentLength 状态、clearForm、
+  showInfo（验证类错误 5000ms、其余 2500ms）、submitUpload 三段
+  校验（标题空 / 无内容 / 手动输入超限）与桥接调用（有文件走
+  uploadTextFromFile、否则走 uploadText，目标恒为本地）、上传进度条
+  与三路桥接信号处理。
+
+注意：这只是接口契约测试，不能替代冒烟 / 真机验收；QML 真实加载
+由 tests/ui_probe 冒烟覆盖。
+"""
+
+import re
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+UPLOAD_DIR = REPO_ROOT / "src/qml/upload"
+PAGE = REPO_ROOT / "src/qml/pages/UploadTextPage.qml"
+TITLE_CARD = UPLOAD_DIR / "UploadTitleCard.qml"
+CONTENT_CARD = UPLOAD_DIR / "UploadContentCard.qml"
+CONTENT_AREA = UPLOAD_DIR / "UploadContentArea.qml"
+ACTION_BAR = UPLOAD_DIR / "UploadActionBar.qml"
+QMLDIR = UPLOAD_DIR / "qmldir"
+
+
+def _read(path: Path) -> str:
+    return path.read_text(encoding="utf-8")
+
+
+def _code(source: str) -> str:
+    """去掉 // 行注释与 /* */ 块注释后的代码体。"""
+    source = re.sub(r"/\*.*?\*/", "", source, flags=re.DOTALL)
+    return "\n".join(
+        line for line in source.splitlines() if not line.strip().startswith("//")
+    )
+
+
+def test_components_and_qmldir_registration_exist():
+    for component in (TITLE_CARD, CONTENT_CARD, CONTENT_AREA, ACTION_BAR):
+        assert component.is_file(), f"missing {component.name}"
+    qmldir = _read(QMLDIR)
+    assert "module upload" in qmldir
+    for name in (
+        "UploadTitleCard",
+        "UploadContentCard",
+        "UploadContentArea",
+        "UploadActionBar",
+    ):
+        assert re.search(
+            rf"^{name} 254\.0 {name}\.qml$",
+            qmldir,
+            re.MULTILINE,
+        ), f"missing qmldir registration for {name}"
+
+
+def test_title_card_forwards_title_text():
+    code = _code(_read(TITLE_CARD))
+    assert "SettingCard {" in code
+    assert "property alias titleText: titleField.text" in code
+    assert "id: titleField" in code
+    assert "Layout.preferredWidth: 260" in code
+    assert 'placeholderText: qsTr("请输入文本标题")' in code
+    assert 'title: qsTr("标题")' in code
+    assert 'description: qsTr("文本的显示名称")' in code
+    assert 'icon.name: "ic_fluent_text_font_20_regular"' in code
+    for forbidden in ("appBridge", "uploadText", "contentArea", "previewArea"):
+        assert forbidden not in code, f"title card must not reference {forbidden}"
+
+
+def test_content_card_emits_import_request():
+    code = _code(_read(CONTENT_CARD))
+    assert "SettingCard {" in code
+    assert "property int maxContentLength: 10000" in code
+    assert "signal importRequested()" in code
+    assert 'title: qsTr("内容")' in code
+    assert 'icon.name: "ic_fluent_document_text_20_regular"' in code
+    assert "onClicked: importRequested()" in code
+    assert 'icon.name: "ic_fluent_folder_open_20_regular"' in code
+    for forbidden in ("appBridge", "openTextFileDialog", "TextArea"):
+        assert forbidden not in code, f"content card must not reference {forbidden}"
+
+
+def test_content_area_holds_preview_and_manual_input():
+    code = _code(_read(CONTENT_AREA))
+    assert "ColumnLayout {" in code
+    assert 'property string filePath: ""' in code
+    assert "property int maxContentLength: 10000" in code
+    assert "property alias contentText: contentArea.text" in code
+    assert "property alias previewText: previewArea.text" in code
+    assert "signal limitReached()" in code
+    assert 'visible: filePath !== ""' in code
+    assert 'visible: filePath === ""' in code
+    assert "id: previewArea" in code
+    assert "readOnly: true" in code
+    assert "id: contentArea" in code
+    assert 'placeholderText: qsTr("请输入文本内容")' in code
+    assert "text = text.substring(0, maxContentLength)" in code
+    assert "cursorPosition = Math.min(cursorPos, maxContentLength)" in code
+    assert "limitReached()" in code
+    assert 'text: contentArea.text.length + "/" + maxContentLength' in code
+    assert "contentArea.text.length >= maxContentLength * 0.9" in code
+    assert code.count("Layout.preferredHeight: 200") == 2
+    for forbidden in ("appBridge", "uploadText", "showInfo"):
+        assert forbidden not in code, f"content area must not reference {forbidden}"
+
+
+def test_action_bar_holds_cancel_and_upload_buttons():
+    code = _code(_read(ACTION_BAR))
+    assert "RowLayout {" in code
+    assert "property bool uploading: false" in code
+    assert "signal cancelRequested()" in code
+    assert "signal uploadRequested()" in code
+    assert "onClicked: cancelRequested()" in code
+    assert "onClicked: uploadRequested()" in code
+    assert "enabled: !uploading" in code
+    assert "highlighted: true" in code
+    assert 'text: qsTr("取消")' in code
+    assert 'text: qsTr("导入")' in code
+    for forbidden in ("appBridge", "uploadText", "showInfo", "clearForm"):
+        assert forbidden not in code, f"action bar must not reference {forbidden}"
+
+
+def test_page_only_orchestrates():
+    code = _code(_read(PAGE))
+    assert "UploadTitleCard {" in code
+    assert "UploadContentCard {" in code
+    assert "UploadContentArea {" in code
+    assert "UploadActionBar {" in code
+    assert "id: titleCard" in code
+    assert "id: contentArea" in code
+    assert "filePath: uploadPage.filePath" in code
+    assert "maxContentLength: uploadPage.maxContentLength" in code
+    assert "uploading: uploadPage.uploading" in code
+    assert "onImportRequested:" in code
+    assert "appBridge.openTextFileDialog()" in code
+    assert "onLimitReached:" in code
+    assert "onCancelRequested: clearForm()" in code
+    assert "onUploadRequested: submitUpload()" in code
+    for forbidden in (
+        "TextField {",
+        "TextArea {",
+        'placeholderText: qsTr("请输入文本标题")',
+        'placeholderText: qsTr("请输入文本内容")',
+        "ic_fluent_folder_open_20_regular",
+        "Layout.preferredWidth: 260",
+        "Layout.preferredHeight: 200",
+        'text: qsTr("取消")',
+        'text: qsTr("导入")',
+        "substring(0, maxContentLength)",
+    ):
+        assert forbidden not in code, f"page must not hold {forbidden}"
+
+
+def test_page_keeps_state_clear_submit_and_bridge_wiring():
+    code = _code(_read(PAGE))
+    assert "property bool uploading: false" in code
+    assert 'property string filePath: ""' in code
+    assert "property int maxContentLength: 10000" in code
+    assert "function clearForm()" in code
+    assert 'titleCard.titleText = ""' in code
+    assert 'contentArea.contentText = ""' in code
+    assert "function showInfo(severity, title, text)" in code
+    assert "severity === Severity.Error ? 5000 : 2500" in code
+    assert "function submitUpload()" in code
+    assert "titleCard.titleText.trim()" in code
+    assert "contentArea.contentText.trim()" in code
+    assert (
+        'appBridge.uploadTextFromFile(title, uploadPage.filePath, "custom", true, false)'
+        in code
+    )
+    assert (
+        'appBridge.uploadText(title, contentArea.contentText.trim(), "custom", true, false)'
+        in code
+    )
+    assert "visible: uploadPage.uploading" in code
+    assert "function onUploadResult(success, message, textId)" in code
+    assert "contentArea.previewText = preview" in code
+    assert "function onTextFilePathLoaded(path)" in code
+    assert "uploadPage.filePath = path" in code

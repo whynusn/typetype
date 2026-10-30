@@ -571,6 +571,11 @@ src/qml/weakchars/                        # WeakCharsPage 拆分区块（WeakCha
 src/qml/weakchars/WeakCharsSortBar.qml      # 薄弱字排序条（Phase 4-part37：排序下拉 + 右侧填充，排序值由页面传入、索引由 sortBy 派生，切换只发 sortChanged 信号，页面负责改值与重载，见 ADR-108）
 src/qml/weakchars/WeakCharsWeightPanel.qml  # 薄弱字加权权重面板（Phase 4-part37：错误率/出现频率/错误次数三组权重下拉，模型 0~1 步进 0.1、初始索引 6/2/2，权重对象由页面传入共享，变化只发 weightChanged 信号，见 ADR-108）
 src/qml/weakchars/WeakCharsCharCard.qml     # 薄弱字单字卡片（Phase 4-part37：原 Repeater 委托 Frame 整体迁入，六个模型角色改为同名属性由页面委托供给，错误率阈值 >20 严重/>10 注意、高 72 不变，见 ADR-108；至此薄弱字页三组全部组件化，页面 84 行只留状态与接线）
+src/qml/upload/                            # UploadTextPage 拆分区块（UploadTitleCard/UploadContentCard/UploadContentArea/UploadActionBar，四组全部组件化后页面只持有上传状态、表单清空与提交校验、通知与桥接接线，见 ADR-109）
+src/qml/upload/UploadTitleCard.qml         # 导入文本标题卡片（Phase 4-part38：标题 SettingCard + 宽 260 标题输入框，标题文本以别名转发，页面以别名读写与清空，见 ADR-109）
+src/qml/upload/UploadContentCard.qml       # 导入文本内容卡片（Phase 4-part38：内容 SettingCard + 文件导入按钮，字数上限由页面传入，点击只发 importRequested 信号，见 ADR-109）
+src/qml/upload/UploadContentArea.qml       # 导入文本内容显示区（Phase 4-part38：文件提示 / 只读文件预览（高 200）/ 手动输入与字数统计，文件路径与字数上限由页面传入，输入与预览文本以别名转发，截断时只发 limitReached 信号，见 ADR-109）
+src/qml/upload/UploadActionBar.qml         # 导入文本按钮行（Phase 4-part38：取消 / 高亮导入按钮行，上传中状态由页面传入、导入禁用与上传中绑定，点击只发信号，见 ADR-109；至此上传页四组全部组件化，页面 143 行只留状态与接线）
 src/qml/pages/TextLoadHubPage.qml           # 6 来源 tab（本地/开源/练单/晴发文/AI/自定义）+ Segmented 切换
 src/qml/hub/HubLaunchHandler.qml            # 载文中心启动编排（Phase 4-part16：请求组装 / 分发 / 分片源 / 联邦条目 / 物化文本三路启动 + 切片参数判定，十路信号，不直引 appBridge 与面板；页面只做实例、输入供给与信号动作执行，见 ADR-087）
 src/qml/hub/HubBridgeSync.qml               # 载文中心桥接同步接线（Phase 4-part17：以 active 为开关的本地/练单器同步 Connections，12 个处理器，八路信号，不直引 appBridge 与页面属性；页面只做信号动作执行，订阅对话框 Connections 见 HubAddRepoDialog，见 ADR-088）

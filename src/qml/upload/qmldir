@@ -1,0 +1,5 @@
+module upload
+UploadTitleCard 254.0 UploadTitleCard.qml
+UploadContentCard 254.0 UploadContentCard.qml
+UploadContentArea 254.0 UploadContentArea.qml
+UploadActionBar 254.0 UploadActionBar.qml
