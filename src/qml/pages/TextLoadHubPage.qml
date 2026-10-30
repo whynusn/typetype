@@ -123,17 +123,17 @@ FluentPage {
         if (!appBridge) return
         var prefs = appBridge.loadSliceMetricsPrefs()
         if (prefs && prefs.key_stroke_min !== undefined) {
-            sliceCriteriaPanel.keyStrokeMinValue = prefs.key_stroke_min
-            sliceCriteriaPanel.speedMinValue = prefs.speed_min || 100
-            sliceCriteriaPanel.accuracyMinValue = prefs.accuracy_min || 95
-            sliceCriteriaPanel.passCountMinValue = prefs.pass_count_min || 1
-            if (prefs.on_fail_action === "shuffle") sliceCriteriaPanel.onFailActionValue = "shuffle"
-            else if (prefs.on_fail_action === "retype") sliceCriteriaPanel.onFailActionValue = "retype"
-            else sliceCriteriaPanel.onFailActionValue = "none"
-            sliceCriteriaPanel.autoDecreaseEnabled = prefs.auto_decrease_enabled || false
-            sliceCriteriaPanel.keyStrokeDecreaseValue = prefs.key_stroke_decrease || 0.0
-            sliceCriteriaPanel.speedDecreaseValue = prefs.speed_decrease || 0
-            sliceCriteriaPanel.accuracyDecreaseValue = prefs.accuracy_decrease || 0
+            hubRightPanel.keyStrokeMinValue = prefs.key_stroke_min
+            hubRightPanel.speedMinValue = prefs.speed_min || 100
+            hubRightPanel.accuracyMinValue = prefs.accuracy_min || 95
+            hubRightPanel.passCountMinValue = prefs.pass_count_min || 1
+            if (prefs.on_fail_action === "shuffle") hubRightPanel.onFailActionValue = "shuffle"
+            else if (prefs.on_fail_action === "retype") hubRightPanel.onFailActionValue = "retype"
+            else hubRightPanel.onFailActionValue = "none"
+            hubRightPanel.autoDecreaseEnabled = prefs.auto_decrease_enabled || false
+            hubRightPanel.keyStrokeDecreaseValue = prefs.key_stroke_decrease || 0.0
+            hubRightPanel.speedDecreaseValue = prefs.speed_decrease || 0
+            hubRightPanel.accuracyDecreaseValue = prefs.accuracy_decrease || 0
         }
     }
 
@@ -263,21 +263,21 @@ FluentPage {
         customText: hubSourceStack.customContentText
         customSourceKey: hubSourceStack.customSelectedSourceKey || "custom"
         customSourceLabel: hubSourceStack.customSelectedSourceLabel || qsTr("自定义文本")
-        sliceSize: sliceSettingsPanel.sliceSize
-        startSlice: sliceSettingsPanel.startSlice
-        totalSlices: sliceSettingsPanel.totalSlices
-        conditionChecked: sliceCriteriaPanel.conditionChecked
-        keyStrokeMin: sliceCriteriaPanel.keyStrokeMinValue
-        speedMin: sliceCriteriaPanel.speedMinValue
-        accuracyMin: sliceCriteriaPanel.accuracyMinValue
-        passCountMin: sliceCriteriaPanel.passCountMinValue
-        onFailAction: sliceCriteriaPanel.onFailActionValue
-        autoDecreaseEnabled: sliceCriteriaPanel.autoDecreaseEnabled
-        keyStrokeDecrease: sliceCriteriaPanel.keyStrokeDecreaseValue
-        speedDecrease: sliceCriteriaPanel.speedDecreaseValue
-        accuracyDecrease: sliceCriteriaPanel.accuracyDecreaseValue
-        advanceMode: sliceCriteriaPanel.advanceModeValue
-        fullShuffleChecked: sliceSettingsPanel.fullShuffleChecked
+        sliceSize: hubRightPanel.sliceSize
+        startSlice: hubRightPanel.startSlice
+        totalSlices: hubRightPanel.totalSlices
+        conditionChecked: hubRightPanel.conditionChecked
+        keyStrokeMin: hubRightPanel.keyStrokeMinValue
+        speedMin: hubRightPanel.speedMinValue
+        accuracyMin: hubRightPanel.accuracyMinValue
+        passCountMin: hubRightPanel.passCountMinValue
+        onFailAction: hubRightPanel.onFailActionValue
+        autoDecreaseEnabled: hubRightPanel.autoDecreaseEnabled
+        keyStrokeDecrease: hubRightPanel.keyStrokeDecreaseValue
+        speedDecrease: hubRightPanel.speedDecreaseValue
+        accuracyDecrease: hubRightPanel.accuracyDecreaseValue
+        advanceMode: hubRightPanel.advanceModeValue
+        fullShuffleChecked: hubRightPanel.fullShuffleChecked
 
         onLaunchError: root.errorMessage = message
         onClearPendingRestoreRequested: { if (appBridge) appBridge.clearPendingRestore() }
@@ -355,7 +355,7 @@ FluentPage {
 
     // 统一的「就绪」表达：当前来源已加载完成 + 已满足 canLoad 前置条件
     // 供「载入跟打」按钮的 enabled / highlighted 绑定，避免按钮颜色受无关来源 API 牵制
-    property bool readyForLoad: canLoad() && !currentSourceLoading() && !sliceCriteriaPanel.validationMessage
+    property bool readyForLoad: canLoad() && !currentSourceLoading() && !hubRightPanel.validationMessage
 
     function canLoad() {
         if (!appBridge) return false
@@ -507,106 +507,51 @@ FluentPage {
                 }
             }
 
-            // ---- 右侧预览与设置 ----
-            Frame {
-                id: rightPanel
+            // ---- 右侧预览与设置（见 HubRightPanel.qml，Phase 4-part26）----
+            // 标题行 + 信息卡 + 分片/达标设置 + 操作区整体迁入组件；
+            // 页面只做实例化、输入供给（能力位由页面查 SrcBehav 后以
+            // 布尔值传入，信息卡可见性按原内联条件供给）与信号接线
+            // （接线体即原内联 onClicked 本体）。分片开关不用绑定
+            // 供给，见 HubRightPanel.qml 文件头的陷阱说明：页面只以
+            // onSliceModeCheckedChanged 镜像回 root.sliceModeChecked。
+            HubRightPanel {
+                id: hubRightPanel
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 visible: root.isListSource
-                radius: 6
-                hoverable: false
-                padding: 12
-
-                ColumnLayout {
-                    anchors.fill: parent
-                    spacing: 10
-
-                    // ---- 右栏标题行（见 HubHeaderBar.qml，Phase 4-part23）----
-                    // 打开图标 + 标题文案 + 来源专属重命名 / 删除按钮行整体
-                    // 迁入组件；页面只做实例化、输入供给（能力位由页面查
-                    // SrcBehav 后以布尔值传入，选中状态以布尔值传入）与
-                    // 信号接线（接线体即原内联 onClicked 本体：打开对应
-                    // 文章管理对话框）。
-                    HubHeaderBar {
-                        id: hubHeaderBar
-                        Layout.fillWidth: true
-                        Layout.preferredHeight: 28
-                        title: root.itemDisplayTitle()
-                        supportsEdit: SrcBehav.capabilities[root.currentSource].supportsEdit
-                        hasSelected: root.selectedItem !== null
-                        selectedIsBundled: root.selectedItem ? root.selectedItem.isBundled : false
-                        onRenameRequested: renameArticleDialog.open()
-                        onDeleteRequested: deleteArticleDialog.open()
-                    }
-
-                    Rectangle {
-                        Layout.fillWidth: true
-                        Layout.preferredHeight: 1
-                        color: Theme.currentTheme.colors.cardBorderColor
-                    }
-
-                    TextInfoCard {
-                        id: textInfoCard
-                        Layout.fillWidth: true
-                        title: root.itemDisplayTitle()
-                        textId: root.itemDisplayId()
-                        charCount: root.itemDisplayCharCount()
-                        content: root.itemDisplayContent()
-                        // custom 来源靠字数校验，其余靠是否选中；supportsPreview==false 的来源永不展示
-                        visible: SrcBehav.capabilities[root.currentSource].supportsPreview
-                                && (root.currentSource === "custom"
-                                    ? (hubSourceStack.customContentText.length > 0)
-                                    : root.selectedItem !== null)
-                    }
-
-                    SliceSettingsPanel {
-                        id: sliceSettingsPanel
-                        Layout.fillWidth: true
-                        contentLength: root.itemDisplayCharCount()
-                        sliceSize: 100
-                        startSlice: 1
-                        sliceModeChecked: root.sliceModeChecked
-                        onSliceModeCheckedChanged: root.sliceModeChecked = sliceModeChecked
-                    }
-
-                    SliceCriteriaPanel {
-                        id: sliceCriteriaPanel
-                        Layout.fillWidth: true
-                        visible: root.sliceModeChecked
-                    }
-
-                    Item { Layout.fillHeight: true }
-
-                    // ---- 右栏操作区（见 HubActionBar.qml，Phase 4-part22）----
-                    // 状态文案与三按钮 + 联邦载文 Busy 整体迁入组件；页面只做
-                    // 实例化、输入供给（能力位由页面查 SrcBehav 后以布尔值
-                    // 传入）与信号接线（接线体即原内联 onClicked 本体，刷新
-                    // 的 repos 分支在页面侧原样保留，仅作防卫：visible 已
-                    // 排除 repos，正常路径走不到该分支）。
-                    HubActionBar {
-                        id: hubActionBar
-                        Layout.fillWidth: true
-                        errorMessage: root.errorMessage
-                        statusMessage: root.statusMessage
-                        currentSource: root.currentSource
-                        supportsRefresh: SrcBehav.capabilities[root.currentSource].supportsRefresh
-                        supportsProgress: SrcBehav.capabilities[root.currentSource].supportsProgress
-                        currentSourceLoading: root.currentSourceLoading()
-                        canContinue: root.canContinue()
-                        federatedContentLoading: root.federatedContentLoading
-                        readyForLoad: root.readyForLoad
-                        onRefreshRequested: {
-                            if (!appBridge) return
-                            // 在哪个层级刷新哪个层级的源：
-                            // repos 当前显示的列表即联邦聚合 → 全部源强制换新；
-                            // 其余来源沿用各自列表加载
-                            if (root.currentSource === "repos") appBridge.refreshFederatedAll()
-                            else root.loadCurrentSource()
-                        }
-                        onContinueRequested: root.continueLastProgress()
-                        onLaunchRequested: hubLaunchHandler.launch()
-                    }
+                title: root.itemDisplayTitle()
+                infoTextId: root.itemDisplayId()
+                infoCharCount: root.itemDisplayCharCount()
+                infoContent: root.itemDisplayContent()
+                infoVisible: SrcBehav.capabilities[root.currentSource].supportsPreview
+                        && (root.currentSource === "custom"
+                            ? (hubSourceStack.customContentText.length > 0)
+                            : root.selectedItem !== null)
+                supportsEdit: SrcBehav.capabilities[root.currentSource].supportsEdit
+                hasSelected: root.selectedItem !== null
+                selectedIsBundled: root.selectedItem ? root.selectedItem.isBundled : false
+                errorMessage: root.errorMessage
+                statusMessage: root.statusMessage
+                currentSource: root.currentSource
+                supportsRefresh: SrcBehav.capabilities[root.currentSource].supportsRefresh
+                supportsProgress: SrcBehav.capabilities[root.currentSource].supportsProgress
+                currentSourceLoading: root.currentSourceLoading()
+                canContinue: root.canContinue()
+                federatedContentLoading: root.federatedContentLoading
+                readyForLoad: root.readyForLoad
+                onSliceModeCheckedChanged: root.sliceModeChecked = sliceModeChecked
+                onRenameRequested: renameArticleDialog.open()
+                onDeleteRequested: deleteArticleDialog.open()
+                onRefreshRequested: {
+                    if (!appBridge) return
+                    // 在哪个层级刷新哪个层级的源：
+                    // repos 当前显示的列表即联邦聚合 → 全部源强制换新；
+                    // 其余来源沿用各自列表加载
+                    if (root.currentSource === "repos") appBridge.refreshFederatedAll()
+                    else root.loadCurrentSource()
                 }
+                onContinueRequested: root.continueLastProgress()
+                onLaunchRequested: hubLaunchHandler.launch()
             }
         }
     }

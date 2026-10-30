@@ -181,8 +181,13 @@ def test_text_load_hub_uses_expected_bridge_contract():
     assert "SubscriptionsDialog" in repo_dialogs_source
     assert "SourceInfoDialog" in repo_dialogs_source
     assert "RepoConfigDialog" in repo_dialogs_source
-    assert "SliceCriteriaPanel" in qml_source
-    assert "TextInfoCard" in qml_source
+    # Phase 4-part26：右栏整体已抽成 HubRightPanel，分片达标面板与
+    # 信息卡本体位于组件内，页面只留实例与信号接线。
+    assert "HubRightPanel" in qml_source
+    right_panel_qml = QML_DIR / "hub/HubRightPanel.qml"
+    right_panel_source = right_panel_qml.read_text(encoding="utf-8")
+    assert "SliceCriteriaPanel" in right_panel_source
+    assert "TextInfoCard" in right_panel_source
     assert (
         'Window.window.navigationView.push(Qt.resolvedUrl("TypingPage.qml"))'
         in qml_source

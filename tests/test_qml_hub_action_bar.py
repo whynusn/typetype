@@ -127,9 +127,17 @@ def test_component_has_no_page_refs():
 
 
 def test_page_only_instantiates_and_wires():
+    # Phase 4-part26 起操作区已随右栏整体迁入 HubRightPanel：页面
+    # 只实例化 HubRightPanel 并供给操作区输入、转发三路信号；
+    # HubActionBar 的唯一实例在 HubRightPanel 内。
     page = _code(_read(PAGE))
-    assert page.count("HubActionBar {") == 1
-    assert "id: hubActionBar" in page
+    panel = _code(_read(REPO_ROOT / "src/qml/hub/HubRightPanel.qml"))
+    assert page.count("HubRightPanel {") == 1
+    assert "id: hubRightPanel" in page
+    assert panel.count("HubActionBar {") == 1
+    assert "onRefreshRequested: root.refreshRequested()" in panel
+    assert "onContinueRequested: root.continueRequested()" in panel
+    assert "onLaunchRequested: root.launchRequested()" in panel
     assert "errorMessage: root.errorMessage" in page
     assert "statusMessage: root.statusMessage" in page
     assert "currentSource: root.currentSource" in page

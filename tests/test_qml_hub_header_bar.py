@@ -92,9 +92,13 @@ def test_component_has_no_page_refs():
 
 
 def test_page_only_instantiates_and_wires():
+    # Phase 4-part26 起标题行已随右栏整体迁入 HubRightPanel：页面
+    # 只实例化 HubRightPanel 并供给标题行输入、转发两路信号；
+    # HubHeaderBar 的唯一实例在 HubRightPanel 内。
     page = _code(_read(PAGE))
-    assert page.count("HubHeaderBar {") == 1
-    assert "id: hubHeaderBar" in page
+    panel = _code(_read(REPO_ROOT / "src/qml/hub/HubRightPanel.qml"))
+    assert page.count("HubRightPanel {") == 1
+    assert "id: hubRightPanel" in page
     assert "title: root.itemDisplayTitle()" in page
     assert (
         "supportsEdit: SrcBehav.capabilities[root.currentSource].supportsEdit" in page
@@ -107,6 +111,9 @@ def test_page_only_instantiates_and_wires():
     # 信号接线体即原内联 onClicked 本体。
     assert "onRenameRequested: renameArticleDialog.open()" in page
     assert "onDeleteRequested: deleteArticleDialog.open()" in page
+    assert panel.count("HubHeaderBar {") == 1
+    assert "onRenameRequested: root.renameRequested()" in panel
+    assert "onDeleteRequested: root.deleteRequested()" in panel
     # 内联标题行已迁出页面（右栏不再有打开图标与重命名/删除内联按钮）。
     assert 'icon: "ic_fluent_open_20_regular"' not in page
     assert 'icon.name: "ic_fluent_rename_20_regular"' not in page

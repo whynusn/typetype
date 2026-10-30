@@ -172,12 +172,12 @@ def test_page_instances_and_wires_all_launch_signals():
         "itemTitle: root.itemDisplayTitle()",
         "sliceModeChecked: root.sliceModeChecked",
         "customText: hubSourceStack.customContentText",
-        "sliceSize: sliceSettingsPanel.sliceSize",
-        "startSlice: sliceSettingsPanel.startSlice",
-        "totalSlices: sliceSettingsPanel.totalSlices",
-        "conditionChecked: sliceCriteriaPanel.conditionChecked",
-        "keyStrokeMin: sliceCriteriaPanel.keyStrokeMinValue",
-        "fullShuffleChecked: sliceSettingsPanel.fullShuffleChecked",
+        "sliceSize: hubRightPanel.sliceSize",
+        "startSlice: hubRightPanel.startSlice",
+        "totalSlices: hubRightPanel.totalSlices",
+        "conditionChecked: hubRightPanel.conditionChecked",
+        "keyStrokeMin: hubRightPanel.keyStrokeMinValue",
+        "fullShuffleChecked: hubRightPanel.fullShuffleChecked",
     ):
         assert binding in page, f"missing binding {binding}"
     for handler in (
