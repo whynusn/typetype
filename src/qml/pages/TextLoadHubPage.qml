@@ -72,40 +72,35 @@ FluentPage {
     property bool federatedContentLoading: false  // 联邦条目载文请求进行中（载入跟打按钮 Busy）
     property bool repoManifestPreviewLoading: false
 
-    // ---- 初始化 / 激活 ----
-    onActiveChanged: {
-        if (active) {
-            var sourceChanged = false
-            if (initialSource && initialSource !== currentSource) {
-                currentSource = initialSource
-                sourceChanged = true
-            }
-            initialSource = ""
-            // currentSource 变化时 onCurrentSourceChanged 已触发 loadCurrentSource，
-            // 仅当来源未变时才在此显式加载，避免双重加载
-            if (!sourceChanged) loadCurrentSource()
-            loadSlicePrefs()
+    // ---- 初始化 / 激活与导航（见 HubActivationHandler.qml，Phase 4-part29）----
+    // 激活编排（onActiveChanged / onCurrentSourceChanged 的判定本体）、
+    // 成功通知（_notifySuccess）与跟打页跳转（navigateToTyping）整体
+    // 迁入组件；页面只做实例化、输入供给与信号接线（复位八项、
+    // 来源应用、加载与偏好分发），不再持有激活与导航本体。
+    // 通知与跳转仍走组件函数：调用点直接调 hubActivation.notifySuccess /
+    // hubActivation.navigateToTyping（组件自身是 Item，Window.window
+    // 在组件作用域内解析，与 TypingNotifier 惯例一致）。
+    HubActivationHandler {
+        id: hubActivation
+        active: root.active
+        initialSource: root.initialSource
+        currentSource: root.currentSource
+        onApplyInitialSourceRequested: {
+            root.currentSource = source
+            root.initialSource = ""
         }
-    }
-
-    onCurrentSourceChanged: {
-        selectedItem = null
-        previewContent = ""
-        errorMessage = ""
-        statusMessage = ""
-        reposEntriesError = ""
-        localListError = ""
-        trainerListError = ""
-        hasProgress = false
-        if (active) loadCurrentSource()
-    }
-
-    // 通知走页面级函数：Connections 不是 Item，在其作用域里写 Window.window
-    // 会让 Qt 对**每次**信号分发报一次警告（静态看合法，只有真机跑才显形）
-    function _notifySuccess(message, duration) {
-        if (Window.window && Window.window.appNotificationManager)
-            Window.window.appNotificationManager.show(
-                Severity.Success, "", message, duration)
+        onSourceResetRequested: {
+            root.selectedItem = null
+            root.previewContent = ""
+            root.errorMessage = ""
+            root.statusMessage = ""
+            root.reposEntriesError = ""
+            root.localListError = ""
+            root.trainerListError = ""
+            root.hasProgress = false
+        }
+        onLoadCurrentRequested: root.loadCurrentSource()
+        onLoadSlicePrefsRequested: root.loadSlicePrefs()
     }
 
     // ---- 加载分派与就绪判定（见 HubLoadDispatcher.qml，Phase 4-part28）----
@@ -113,8 +108,7 @@ FluentPage {
     // 联邦超时定时器整体迁入组件；页面只做薄转发：按组件返回值执行
     // 赋值（分派、偏好）、直接返回组件判定结果（加载状态、就绪），
     // 超时信号接线执行原定时器 onTriggered 体。激活编排
-    // （onActiveChanged / onCurrentSourceChanged）仍在页面，只调
-    // 本节薄转发函数。
+    // 见 HubActivationHandler（Phase 4-part29），只调本节薄转发函数。
     function loadCurrentSource() {
         var result = hubLoadDispatcher.loadCurrentSource()
         if (!result.applied) return
@@ -295,7 +289,7 @@ FluentPage {
                 setCriteria.keyStrokeDecrease, setCriteria.speedDecrease,
                 setCriteria.accuracyDecrease)
         }
-        onNavigateRequested: root.navigateToTyping()
+        onNavigateRequested: hubActivation.navigateToTyping()
         onFederatedLoadingRequested: {
             root.federatedContentLoading = true
             hubLoadDispatcher.restartFederatedTimeout()
@@ -339,11 +333,6 @@ FluentPage {
                     params.restoredJson, params.title)
             })
         }
-    }
-
-    function navigateToTyping() {
-        if (Window.window && Window.window.navigationView)
-            Window.window.navigationView.push(Qt.resolvedUrl("TypingPage.qml"))
     }
 
     // 当前来源的加载状态（来源感知，不再把其它来源的 loading 混进来）
@@ -478,13 +467,13 @@ FluentPage {
                     if (appBridge) appBridge.loadTrainers()
                 }
                 onWenlaiLoadRequested: {
-                    root.navigateToTyping()
+                    hubActivation.navigateToTyping()
                     Qt.callLater(function() {
                         if (appBridge) appBridge.loadRandomWenlaiText()
                     })
                 }
                 onAiLoadRequested: {
-                    root.navigateToTyping()
+                    hubActivation.navigateToTyping()
                     Qt.callLater(function() {
                         if (appBridge) appBridge.requestAiText()
                     })
@@ -558,7 +547,7 @@ FluentPage {
         bridge: appBridge
         onSubscriptionAddedRequested: {
             root.statusMessage = qsTr("订阅添加成功")
-            root._notifySuccess(qsTr("订阅添加成功"), 1800)
+            hubActivation.notifySuccess(qsTr("订阅添加成功"), 1800)
         }
         onPreviewStartedRequested: root.repoManifestPreviewLoading = true
         onPreviewFinishedRequested: root.repoManifestPreviewLoading = false

@@ -196,9 +196,14 @@ def test_text_load_hub_uses_expected_bridge_contract():
     right_panel_source = right_panel_qml.read_text(encoding="utf-8")
     assert "SliceCriteriaPanel" in right_panel_source
     assert "TextInfoCard" in right_panel_source
+    # Phase 4-part29：跟打页跳转已抽成 HubActivationHandler，页面
+    # 只调组件函数，跳转本体位于组件内（以 hub/ 目录为基准拼 URL）。
+    assert "hubActivation.navigateToTyping()" in qml_source
+    activation_qml = QML_DIR / "hub/HubActivationHandler.qml"
+    activation_source = activation_qml.read_text(encoding="utf-8")
     assert (
-        'Window.window.navigationView.push(Qt.resolvedUrl("TypingPage.qml"))'
-        in qml_source
+        'Window.window.navigationView.push(Qt.resolvedUrl("../pages/TypingPage.qml"))'
+        in activation_source
     )
     assert (
         "Qt.callLater(function() {" in source or "Qt.callLater(function () {" in source

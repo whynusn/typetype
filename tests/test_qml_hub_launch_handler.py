@@ -197,7 +197,7 @@ def test_page_instances_and_wires_all_launch_signals():
         "appBridge.clearPendingRestore()",
         "appBridge.saveSliceMetricsPrefs(",
         "appBridge.setSliceCriteria(",
-        "root.navigateToTyping()",
+        "hubActivation.navigateToTyping()",
         "hubLoadDispatcher.restartFederatedTimeout()",
         "appBridge.queueTextSession({",
         "appBridge.loadFederatedEntrySegment(",

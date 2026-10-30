@@ -125,7 +125,7 @@ def test_page_only_instantiates_and_wires_signals():
     sub_at = page.index("onSubscriptionAddedRequested:")
     sub_body = page[sub_at : page.index("\n        }", sub_at)]
     assert 'root.statusMessage = qsTr("订阅添加成功")' in sub_body
-    assert 'root._notifySuccess(qsTr("订阅添加成功"), 1800)' in sub_body
+    assert 'hubActivation.notifySuccess(qsTr("订阅添加成功"), 1800)' in sub_body
     assert "root.repoManifestPreviewLoading = true" in page
     assert "root.repoManifestPreviewLoading = false" in page
     # Dialog 本体与订阅处理器已不在页面；两处打开入口仍用原 id。
