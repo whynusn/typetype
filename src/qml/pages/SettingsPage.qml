@@ -9,46 +9,9 @@ FluentPage {
     title: qsTr("设置")
     contentSpacing: 4
 
-    // 晴发文 / AI / 键盘设备 / 关于与更新 / 外观 / 网络六个区块已拆到 settings/ 子组件，
-    // 状态自洽于各自组件；本页只保留：字提示。
-
-    property bool syncingZitiControls: false
-
-    ListModel {
-        id: zitiSchemeModel
-    }
-
-    function syncZitiSchemeModel(items) {
-        syncingZitiControls = true
-        zitiSchemeModel.clear()
-        if (items) {
-            for (var i = 0; i < items.length; i++) {
-                var count = items[i].entryCount || 0
-                var label = items[i].name || ""
-                if (count > 0)
-                    label = label + " (" + count + qsTr("字") + ")"
-                zitiSchemeModel.append({
-                    nameValue: items[i].name || "",
-                    label: label
-                })
-            }
-        }
-        var selectedIndex = -1
-        for (var j = 0; j < zitiSchemeModel.count; j++) {
-            if (zitiSchemeModel.get(j).nameValue === appBridge.zitiCurrentScheme) {
-                selectedIndex = j
-                break
-            }
-        }
-        zitiSchemeCombo.currentIndex = selectedIndex
-        syncingZitiControls = false
-    }
-
-    Component.onCompleted: {
-        if (appBridge) {
-            appBridge.loadZitiSchemes()
-        }
-    }
+    // 七个区块（外观 / 网络 / 晴发文 / AI / 字提示 / 键盘设备 /
+    // 关于与更新）已全部拆到 settings/ 子组件，状态自洽于各自组件；
+    // 本页只做区块编排，不再持有任何区块状态、模型与信号处理。
 
     // 外观（见 settings/AppearanceSection.qml，Phase 4-part32）：
     // 主题模式卡片 + 阅读字体卡片（含字体模型、选中索引、字体信号
@@ -73,58 +36,11 @@ FluentPage {
         Layout.fillWidth: true
     }
 
-    Text {
-        typography: Typography.Subtitle
-        text: qsTr("字提示")
-        Layout.topMargin: 16
-        Layout.bottomMargin: 8
-    }
-
-    SettingCard {
+    // 字提示（见 settings/ZitiSection.qml，Phase 4-part34）：
+    // 字提示方案卡片 + 方案模型与同步函数 + 两路字提示信号处理
+    // 整体迁入组件；页面只做实例化，不再持有字提示状态与接线。
+    ZitiSection {
         Layout.fillWidth: true
-        title: qsTr("字提示方案")
-        icon.name: "ic_fluent_text_grammar_wand_20_regular"
-        description: appBridge && appBridge.zitiLoadedCount > 0
-            ? appBridge.zitiCurrentScheme + qsTr("，") + appBridge.zitiLoadedCount + qsTr(" 字")
-            : qsTr("在跟打页显示当前字的编码提示")
-
-        RowLayout {
-            spacing: 8
-
-            Switch {
-                id: zitiEnabledSwitch
-                // 命名关键交互节点：页面里同源 Switch 有多个（AI/键盘/…），
-                // 自动化验收靠 objectName 才指得准，只按类型+顺序会点到别的开关
-                objectName: "zitiEnabledSwitch"
-                checked: appBridge ? appBridge.zitiEnabled : false
-                onCheckedChanged: {
-                    if (appBridge && !syncingZitiControls)
-                        appBridge.setZitiEnabled(checked)
-                }
-            }
-
-            ComboBox {
-                id: zitiSchemeCombo
-                implicitWidth: 180
-                model: zitiSchemeModel
-                textRole: "label"
-                onCurrentIndexChanged: {
-                    if (!appBridge || syncingZitiControls)
-                        return
-                    if (currentIndex >= 0 && currentIndex < zitiSchemeModel.count) {
-                        appBridge.loadZitiScheme(zitiSchemeModel.get(currentIndex).nameValue)
-                    }
-                }
-            }
-
-            Button {
-                text: qsTr("刷新")
-                onClicked: {
-                    if (appBridge)
-                        appBridge.loadZitiSchemes()
-                }
-            }
-        }
     }
 
     KeyboardDevicesSection {
@@ -136,23 +52,5 @@ FluentPage {
     // 页面只做实例化，不再持有更新状态与更新信号处理。
     UpdateSection {
         Layout.fillWidth: true
-    }
-
-    Connections {
-        target: appBridge
-        enabled: appBridge !== null
-
-        // 晴发文（onWenlai*）与 AI（onAiConfigChanged）信号由 settings/WenlaiSection、
-        // settings/AiSection 各自内部消费；键盘设备信号由 settings/KeyboardDevicesSection 消费。
-
-        function onZitiSchemesLoaded(items) {
-            syncZitiSchemeModel(items)
-        }
-
-        function onZitiStateChanged() {
-            syncingZitiControls = true
-            zitiEnabledSwitch.checked = appBridge.zitiEnabled
-            syncingZitiControls = false
-        }
     }
 }

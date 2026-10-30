@@ -122,10 +122,12 @@ def test_page_only_instantiates_appearance_section():
         'title: qsTr("阅读字体")',
     ):
         assert residue not in code, f"page must not hold {residue}"
-    # 页面 onCompleted 只剩字提示加载；字提示接线仍在页面（误删防护）。
-    assert "appBridge.loadZitiSchemes()" in code
-    assert "function onZitiSchemesLoaded(items)" in code
-    assert "function onZitiStateChanged()" in code
-    # 字提示卡片仍在页面（本轮未动；网络卡片已于 part33 迁入
-    # NetworkSection，不再作为页面残留守卫）。
-    assert 'title: qsTr("字提示方案")' in code
+    # 字提示区块已于 part34 迁入 ZitiSection：页面不再有
+    # onCompleted（加载由组件触发），字提示接线与卡片均不在页面，
+    # 页面只做 ZitiSection 实例化（网络卡片已于 part33 迁入
+    # NetworkSection，同样不再作为页面残留守卫）。
+    assert "ZitiSection {" in code
+    assert "appBridge.loadZitiSchemes()" not in code
+    assert "function onZitiSchemesLoaded(items)" not in code
+    assert "function onZitiStateChanged()" not in code
+    assert 'title: qsTr("字提示方案")' not in code

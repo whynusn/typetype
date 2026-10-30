@@ -123,6 +123,8 @@ def test_page_only_instantiates_update_section():
     assert "updateCheckButton" not in code
     assert "checkForUpdate()" not in code
     assert "downloadAndInstallUpdate" not in code
-    # 字提示接线仍在页面（本轮未动）：误删防护。
-    assert "function onZitiSchemesLoaded(items)" in code
-    assert "function onZitiStateChanged()" in code
+    # 字提示接线已于 part34 迁入 ZitiSection，页面只做实例化
+    # （不再作为页面残留守卫）。
+    assert "ZitiSection {" in code
+    assert "function onZitiSchemesLoaded(items)" not in code
+    assert "function onZitiStateChanged()" not in code

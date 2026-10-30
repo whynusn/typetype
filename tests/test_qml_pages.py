@@ -303,8 +303,14 @@ def test_text_load_hub_clears_federated_busy_on_load_failure():
 
 
 def test_settings_page_exposes_ziti_controls():
+    # Phase 4-part34：字提示控件已迁入 settings/ZitiSection，
+    # 页面只做实例化；桥接引用改由组件面断言（页面面由
+    # test_qml_settings_ziti_section 覆盖实例化与无残留）。
     page_qml = QML_DIR / "pages/SettingsPage.qml"
-    source = page_qml.read_text(encoding="utf-8")
+    page_source = page_qml.read_text(encoding="utf-8")
+    assert "ZitiSection {" in page_source
+    component = QML_DIR / "settings/ZitiSection.qml"
+    source = component.read_text(encoding="utf-8")
     refs = _get_qml_refs(source)
     assert "loadZitiSchemes" in refs and "loadZitiSchemes" in BRIDGE_SLOTS
     assert "loadZitiScheme" in refs and "loadZitiScheme" in BRIDGE_SLOTS
