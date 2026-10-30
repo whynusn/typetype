@@ -137,45 +137,31 @@ FluentPage {
         }
     }
 
-    // ---- 列表同步（数据分派统一走 TextSourceBehaviors）----
-
-    // 把同步结果写入当前来源的列表 property
+    // ---- 列表同步、选择、展示与进度（见 HubSelectionHandler.qml，Phase 4-part27）----
+    // 同步 / 选择本体、信息卡展示、进度 key 与检查整体迁入组件；
+    // 页面只做薄转发：按组件返回值执行赋值（选择、同步、进度检查），
+    // 展示与进度 key 直接返回组件结果。去重守卫随选择本体迁入组件。
     function _syncToCurrentList(rawData) {
-        var propName = SrcBehav.itemsListPropertyName(currentSource)
-        if (!propName) return
-        var result = SrcBehav.syncItems(currentSource, rawData)
-        root[propName] = result.items
-        statusMessage = result.statusMessage
+        var syncResult = hubSelection.syncToCurrentList(rawData)
+        if (!syncResult.propName) return
+        root[syncResult.propName] = syncResult.items
+        statusMessage = syncResult.statusMessage
     }
 
-    // ---- 选择事件 ----
-    property var _lastSelectedRaw: null  // 去重守卫：防止重复点击同一项
-
     function selectListItem(source, originalIndex) {
-        // 注册表分派当前来源的列表属性名
-        var propName = SrcBehav.itemsListPropertyName(source)
-        var items = propName ? root[propName] : []
-        if (originalIndex < 0 || originalIndex >= items.length) {
-            selectedItem = null
-            _lastSelectedRaw = null
+        var result = hubSelection.selectListItem(source, originalIndex)
+        if (!result.applied) {
+            if (result.clearSelected) selectedItem = null
             return
         }
-        var raw = items[originalIndex].raw
-        // 去重：点击同一项不做重复操作
-        if (raw === _lastSelectedRaw && source === currentSource) return
-        _lastSelectedRaw = raw
-
-        selectedItem = raw
+        selectedItem = result.selected
         previewContent = ""
         errorMessage = ""
-        statusMessage = qsTr("已选择：%1").arg(itemDisplayTitle())
+        statusMessage = result.statusMessage
         hasProgress = false
-
-        // needsContentPrefetch == true 的来源点选即异步拉取内容预览
-        if (SrcBehav.capabilities[source].needsContentPrefetch && selectedItem && appBridge) {
-            var pid = SrcBehav.previewId(source, selectedItem)
-            if (pid) {
-                SrcBehav.startPreview(appBridge, source, pid)
+        if (result.needsPreview) {
+            if (result.previewId) {
+                SrcBehav.startPreview(appBridge, source, result.previewId)
             } else {
                 checkProgress()
             }
@@ -184,44 +170,28 @@ FluentPage {
         }
     }
 
-    // ---- 信息卡展示（数据统一由 TextSourceBehaviors 分派） ----
     function itemDisplayTitle() {
-        return SrcBehav.cardTitle(currentSource, selectedItem, previewContent,
-                                  hubSourceStack.customSelectedSourceLabel)
+        return hubSelection.cardTitle()
     }
     function itemDisplayId() {
-        return null
+        return hubSelection.cardId()
     }
     function itemDisplayCharCount() {
-        return SrcBehav.cardCharCount(currentSource, selectedItem, previewContent,
-                                       hubSourceStack.customContentLength)
+        return hubSelection.cardCharCount()
     }
     function itemDisplayContent() {
-        return SrcBehav.cardContent(currentSource, selectedItem, previewContent,
-                                     hubSourceStack.customContentText)
+        return hubSelection.cardContent()
     }
 
-    // ---- 进度 key / identifier（数据统一由 TextSourceBehaviors 分派） ----
     function progressKeyType() {
-        return SrcBehav.progressKeyAndId(currentSource, selectedItem, previewContent,
-                                         hubSourceStack.customContentText).key
+        return hubSelection.progressKey()
     }
     function progressIdentifier() {
-        return SrcBehav.progressKeyAndId(currentSource, selectedItem, previewContent,
-                                         hubSourceStack.customContentText).identifier
+        return hubSelection.progressIdentifier()
     }
 
     function checkProgress() {
-        if (!appBridge || !selectedItem) {
-            hasProgress = false
-            return
-        }
-        var id = progressIdentifier()
-        if (id && id.length > 0) {
-            hasProgress = appBridge.hasSliceProgress(appBridge.getProgressKey(progressKeyType(), id), itemDisplayTitle())
-        } else {
-            hasProgress = false
-        }
+        hasProgress = hubSelection.checkProgress()
     }
 
     // 自定义来源的字数。**必须是 QML 属性而不是 JS 回调**：canLoad() 一旦
@@ -230,21 +200,34 @@ FluentPage {
     // （扰动 currentSource）才会刷新。回归场景：app-slice-progression。
     readonly property int customTextLength: hubSourceStack.customContentLength
 
+    // 继续上次进度编排见 HubSelectionHandler.qml（Phase 4-part27）：
+    // 页面只做薄转发，恢复打开 / 启动 / 报错由组件信号接线执行。
     function continueLastProgress() {
-        if (currentSource === "custom") {
-            var text = hubSourceStack.customContentText
-            if (!text) return
-            var infoJson = appBridge.getSliceProgressInfo(appBridge.getProgressKey("custom_text", text), hubSourceStack.customSelectedSourceLabel || "")
-            if (!infoJson) { hubLaunchHandler.launch(); return }
-            progressRestoreDialog.openRestore(currentSource, text, hubSourceStack.customSelectedSourceLabel || "", JSON.parse(infoJson))
-            return
-        }
-        if (!selectedItem) { errorMessage = qsTr("请先选择一个项目"); return }
-        var id = progressIdentifier()
-        var title = itemDisplayTitle()
-        var infoJson = appBridge.getSliceProgressInfo(appBridge.getProgressKey(progressKeyType(), id), title)
-        if (!infoJson) { hubLaunchHandler.launch(); return }
-        progressRestoreDialog.openRestore(currentSource, id, title, JSON.parse(infoJson))
+        hubSelection.continueLastProgress()
+    }
+
+    // ---- 选择与展示（见 HubSelectionHandler.qml，Phase 4-part27）----
+    // 列表同步、选择（含去重守卫）、信息卡展示、进度 key 与检查、
+    // 继续上次进度编排整体迁入组件；页面只做实例化、输入供给
+    // （选择与展示输入、自定义三件套均以绑定供给）与信号接线
+    // （继续进度的报错写 errorMessage、恢复打开调
+    // progressRestoreDialog.openRestore、启动调 hubLaunchHandler），
+    // 不直写选择本体。实例在 HubLaunchHandler 之前声明无妨：
+    // 信号接线引用的对话框与启动编排实例均以后向 id 解析。
+    HubSelectionHandler {
+        id: hubSelection
+        bridge: appBridge
+        currentSource: root.currentSource
+        selectedItem: root.selectedItem
+        previewContent: root.previewContent
+        localItems: root.localItems
+        trainerItems: root.trainerItems
+        customText: hubSourceStack.customContentText
+        customSourceLabel: hubSourceStack.customSelectedSourceLabel
+        customTextLength: hubSourceStack.customContentLength
+        onContinueError: root.errorMessage = message
+        onContinueLaunchRequested: hubLaunchHandler.launch()
+        onContinueRestoreRequested: progressRestoreDialog.openRestore(source, restoreId, restoreTitle, progressInfo)
     }
 
     // ---- 载文启动编排（见 HubLaunchHandler.qml，Phase 4-part16）----

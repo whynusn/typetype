@@ -138,15 +138,22 @@ def test_page_only_instantiates_wires_and_opens():
         "(hubLaunchHandler.buildLaunchRequest(), settings)" in body
     )
     assert "onLaunchRequested: hubLaunchHandler.launch()" in body
-    # 打开入口收敛为两处 openRestore 调用（custom 与非 custom 各一处）。
-    assert page.count("progressRestoreDialog.openRestore(") == 2
+    # 打开入口收敛为一处 openRestore 调用：继续上次进度的两分支
+    # （custom 与非 custom）已随 Phase 4-part27 迁入 HubSelectionHandler，
+    # 页面只在继续信号接线里调一次 openRestore。
+    assert page.count("progressRestoreDialog.openRestore(") == 1
+    assert (
+        "onContinueRestoreRequested: progressRestoreDialog.openRestore("
+        "source, restoreId, restoreTitle, progressInfo)" in page
+    )
     assert (
         "progressRestoreDialog.openRestore(currentSource, text, "
-        'hubSourceStack.customSelectedSourceLabel || "", JSON.parse(infoJson))' in page
+        'hubSourceStack.customSelectedSourceLabel || "", JSON.parse(infoJson))'
+        not in page
     )
     assert (
         "progressRestoreDialog.openRestore(currentSource, id, title, "
-        "JSON.parse(infoJson))" in page
+        "JSON.parse(infoJson))" not in page
     )
     # 内联对话框本体与恢复编排已迁出页面。
     assert "SliceProgressRestoreDialog {" not in page
