@@ -18,6 +18,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 TYPING_DIR = REPO_ROOT / "src/qml/typing"
 PAGE = REPO_ROOT / "src/qml/pages/TypingPage.qml"
 COMPONENT = TYPING_DIR / "TypingLoadResultHandler.qml"
+SIGNAL_CONNECTIONS = TYPING_DIR / "TypingSignalConnections.qml"
 QMLDIR = TYPING_DIR / "qmldir"
 
 # 失败 kind -> 组件内必须出现的标题（子串断言）
@@ -110,10 +111,20 @@ def test_page_wires_signals_and_forwards_all_six_handlers():
     # AI 局部接线
     assert "onAiPartial:" in body
     assert "typingPaneTextHandler.setUpperTextSafe(text)" in body
-    # 载文 Connections 六路只做转发，不再直写处理分支
+    # 载文接线六路只做转发，不再直写处理分支：桥接处理器函数在
+    # TypingSignalConnections 内（Phase 4-part40），页面只剩信号接线。
+    signal_component = _read(SIGNAL_CONNECTIONS)
     for handler, forward in EXPECTED_FORWARDS.items():
-        assert f"function {handler}" in page, f"missing forward {handler}"
-        assert forward in page, f"missing forward call for {handler}"
+        assert f"function {handler}" in signal_component, f"missing forward {handler}"
+        # 接线组件信号名与桥接信号名仅本地文章一路不同（桥接
+        # localArticleSegmentLoadFailed -> 组件 localSegmentLoadFailed）。
+        wiring = (
+            "onLocalSegmentLoadFailed"
+            if handler == "onLocalArticleSegmentLoadFailed"
+            else handler
+        )
+        assert f"{wiring}: {forward}" in page, f"missing forward call for {handler}"
+        assert f"function {handler}" not in page, f"residual {handler} in page"
     assert page.count("typingLoadResultHandler.handleLoadFailed(") == 4
     # 页面不再残留四类失败的逐字标题直写（标题判定已入组件）
     assert 'notifyError(qsTr("载文失败")' not in page

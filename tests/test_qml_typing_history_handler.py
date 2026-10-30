@@ -17,6 +17,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 TYPING_DIR = REPO_ROOT / "src/qml/typing"
 PAGE = REPO_ROOT / "src/qml/pages/TypingPage.qml"
 COMPONENT = TYPING_DIR / "TypingHistoryHandler.qml"
+SIGNAL_CONNECTIONS = TYPING_DIR / "TypingSignalConnections.qml"
 QMLDIR = TYPING_DIR / "qmldir"
 
 
@@ -85,17 +86,18 @@ def test_page_wires_signals_and_forwards_record():
         "historyArea.tableModel.removeRow(historyArea.tableModel.rows.length - 1);"
         in body
     )
-    # onHistoryRecordUpdated 只做转发，不再直写归一化与截断
-    record_block = re.search(
-        r"function onHistoryRecordUpdated\(newRecord\) \{(.*?)\n        \}",
-        page,
-        re.DOTALL,
-    )
-    assert record_block, "page has no onHistoryRecordUpdated"
-    record_body = record_block.group(1)
-    assert "typingHistoryHandler.handleRecord(newRecord);" in record_body
-    assert "segmentNo" not in record_body
-    assert "insertRow" not in record_body
-    assert "removeRow" not in record_body
+    # onHistoryRecordUpdated 只做转发，不再直写归一化与截断：桥接
+    # 处理函数在 TypingSignalConnections 内（Phase 4-part40），页面
+    # 只剩一行信号接线。
+    signal_component = _read(SIGNAL_CONNECTIONS)
+    assert "function onHistoryRecordUpdated(newRecord)" in signal_component
+    assert "root.historyRecordUpdated(newRecord);" in signal_component
+    assert "function onHistoryRecordUpdated" not in page
+    wiring = re.search(r"onHistoryRecordUpdated: (.*)", page)
+    assert wiring, "page has no onHistoryRecordUpdated wiring"
+    assert "typingHistoryHandler.handleRecord(newRecord)" in wiring.group(1)
+    assert "segmentNo" not in wiring.group(1)
+    assert "insertRow" not in wiring.group(1)
+    assert "removeRow" not in wiring.group(1)
     # 页面不再持有历史上限常量（已迁入组件）
     assert "historyMaxRows" not in page

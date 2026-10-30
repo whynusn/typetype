@@ -607,9 +607,9 @@ src/qml/typing/TypingNotifier.qml           # 跟打页通知子系统（Phase 4
 src/qml/typing/TypingShareFormatter.qml     # 跟打页发文格式构建（Phase 4-part5：纯函数 buildSendText，标题回退/后缀去重/段号三路判定/首行段尾，不直引 appBridge；复制与通知仍在调用方，见 ADR-076）
 src/qml/typing/TypingEndedHandler.qml       # 跟打页结束处理（Phase 4-part6：handleEnded 纯判定 + 六路信号，分片 fail/pass/推进/重打、晴发文自动推进、正常复制成绩，不直引 appBridge；分片结果收集与动作执行仍在调用方，见 ADR-077）
 src/qml/typing/TypingSegmentNavigator.qml   # 跟打页分片导航触发（Phase 4-part7：requestRandom/requestPrev/requestNext 纯判定 + 五路信号，wenlaiLoading 守卫与晴发文段/分片段二选一，不直引 appBridge；页面 trigger 函数已删除，判定输入供给与动作执行在调用方，见 ADR-078）
-src/qml/typing/TypingLoadResultHandler.qml  # 跟打页载文结果处理（Phase 4-part8：handleLoaded/handleLoadFailed/handleAiPartial 分发 + loaded/failed/aiPartial 三路信号，四类失败标题映射收敛一处，AI 局部文本加载中守卫，不直引 appBridge；页面载文 Connections 只做转发，动作执行在信号接线，见 ADR-079）
+src/qml/typing/TypingLoadResultHandler.qml  # 跟打页载文结果处理（Phase 4-part8：handleLoaded/handleLoadFailed/handleAiPartial 分发 + loaded/failed/aiPartial 三路信号，四类失败标题映射收敛一处，AI 局部文本加载中守卫，不直引 appBridge；页面只做接线组件的信号接线（载文接线见 TypingSignalConnections，part40），动作执行在信号接线，见 ADR-079）
 src/qml/typing/TypingActivationHandler.qml  # 跟打页页面激活恢复（Phase 4-part9：handleActivated/handleReadOnlyRecovery 两步判定 + 五路信号，首次标记迁入组件，恢复分支读首次载文后新鲜 textReadOnly，不直引 appBridge；页面 onActiveChanged 只做两步转发，动作执行在信号接线，见 ADR-080）
-src/qml/typing/TypingHistoryHandler.qml     # 跟打页历史记录（Phase 4-part10：handleRecord 判定 + 两路信号，segmentNo 缺失补空后插入第 0 行、再按 maxRows 截断，插入在前截断在后，上限常量迁入组件，不直引 appBridge/historyArea；页面 onHistoryRecordUpdated 只做转发，后台定时器守卫仍在页面，见 ADR-081）
+src/qml/typing/TypingHistoryHandler.qml     # 跟打页历史记录（Phase 4-part10：handleRecord 判定 + 两路信号，segmentNo 缺失补空后插入第 0 行、再按 maxRows 截断，插入在前截断在后，上限常量迁入组件，不直引 appBridge/historyArea；页面只做接线组件的信号接线，后台定时器守卫随接线迁入 TypingSignalConnections（part40），见 ADR-081）
 src/qml/typing/TypingPaneTextHandler.qml     # 跟打页 pane 文本生命周期（Phase 4-part11：applyLoadedText / handleRetypeRequest / clearTypingPanes / setUpperTextSafe 四路编排 + 六路信号，载文落地六步顺序与清下 pane suppress 守卫逐字保留，不直引 appBridge/upperPane/lowerPane；页面只做 pane 原语执行，见 ADR-082）
 src/qml/typing/TypingHubNavigator.qml        # 跟打页分片配置跳转（Phase 4-part12：openSliceConfig 两步跳转，写回缓存 hub 实例 initialSource 再 push 同一绝对 URL，Item 作用域内解析 Window.window，不直引 appBridge；页面只做调用点转发，见 ADR-083）
 src/qml/typing/TypingSliceStatus.qml         # 跟打页分片状态同步与切分（Phase 4-part12：sliceStatusText/sliceCriteriaText 属性 + sync 成对同步 + primaryText/secondaryText 派生切分，按 "  |  " 切分，不直引 appBridge；页面只做同步输入供给与派生属性绑定，见 ADR-083）
@@ -617,6 +617,7 @@ src/qml/typing/TypingZitiHint.qml            # 跟打页字帖提示（Phase 4-p
 src/qml/typing/TypingToolRequests.qml        # 跟打页工具栏请求转发（Phase 4-part13：内部 Connections 以 toolLine 为 target、active 为开关，六路请求转发信号，不直引 appBridge；页面只做信号动作执行，requestAiText 仍由 ToolLine 实例直调，见 ADR-084）
 src/qml/typing/TypingBridgeSync.qml          # 跟打页桥接同步接线（Phase 4-part14：LowerPane 焦点同步与分片状态同步两处 Connections，守卫各不相同不可合并——焦点同步守卫 active，分片状态同步只守卫 bridge 非空；三路 *Requested 信号，不直引 appBridge；页面只做信号动作执行，见 ADR-085）
 src/qml/typing/TypingCursorSync.qml          # 跟打页光标/字帖同步（Phase 4-part15：光标位置变化与字帖状态变化两路原体逐字相同，合并为一路 zitiRefreshRequested 信号，守卫 active，刷新输入由页面接线现取，不直引 appBridge；页面刷新调用点 3 → 2，见 ADR-086）
+src/qml/typing/TypingSignalConnections.qml   # 跟打页信号接线收尾（Phase 4-part40：页面最后两处内联 Connections 整体迁入，载文六路无开关始终处理、结束/历史两路守卫 active，两块守卫不可合并，八路只发转发信号，不直引 appBridge；至此页面不再持有 Connections 本体，见 ADR-111）
 ```
 
 ### 配置字段

@@ -17,6 +17,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 TYPING_DIR = REPO_ROOT / "src/qml/typing"
 PAGE = REPO_ROOT / "src/qml/pages/TypingPage.qml"
 COMPONENT = TYPING_DIR / "TypingEndedHandler.qml"
+SIGNAL_CONNECTIONS = TYPING_DIR / "TypingSignalConnections.qml"
 QMLDIR = TYPING_DIR / "qmldir"
 
 # 组件信号 -> 页面接线里必须出现的动作（子串断言）
@@ -80,16 +81,20 @@ def test_page_wires_all_signals_and_keeps_collection_only():
         assert action in page, f"missing action for {signal}"
     # 正常收尾的成功通知仍在页面接线内完成
     assert 'typingNotifier.notifySuccess(qsTr("成绩已复制到剪贴板"), 1600)' in page
-    # 页面 onTypingEnded 只剩分片结果收集与判定委托，不再含分支判定
-    on_ended = page[page.index("function onTypingEnded()") :]
-    on_ended = on_ended[: on_ended.index("\n        }\n")]
-    assert "appBridge.collectSliceResult();" in on_ended
-    assert "appBridge.checkSliceResult();" in on_ended
-    assert "typingEndedHandler.handleEnded(" in on_ended
-    assert 'sliceResult === "fail"' not in on_ended
-    assert 'sliceResult === "pass"' not in on_ended
-    assert 'onFailAction !== "none"' not in on_ended
-    assert 'wenlaiSegmentMode === "auto"' not in on_ended
+    # 页面 onTypingEnded 接线只剩分片结果收集与判定委托，不再含分支
+    # 判定：桥接处理函数在 TypingSignalConnections 内（Phase 4-part40）。
+    signal_component = _read(SIGNAL_CONNECTIONS)
+    assert "function onTypingEnded()" in signal_component
+    assert "root.typingEnded();" in signal_component
+    assert "function onTypingEnded()" not in page
+    assert "onTypingEnded:" in page
+    assert "appBridge.collectSliceResult();" in page
+    assert "appBridge.checkSliceResult();" in page
+    assert "typingEndedHandler.handleEnded(" in page
+    assert 'sliceResult === "fail"' not in page
+    assert 'sliceResult === "pass"' not in page
+    assert 'onFailAction !== "none"' not in page
+    assert 'wenlaiSegmentMode === "auto"' not in page
 
 
 def test_page_clear_helper_deduplicates_slice_clear_blocks():

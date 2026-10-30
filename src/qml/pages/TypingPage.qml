@@ -78,7 +78,7 @@ Item {
 
     // 载文结果处理（见 TypingLoadResultHandler.qml）：载文成功、四类
     // 载文失败与 AI 局部文本的分发与失败标题判定整体迁入组件，页面
-    // 只做信号动作执行与载文 Connections 转发，不直写六路处理分支。
+    // 只做信号动作执行与接线组件的信号接线，不直写六路处理分支。
     TypingLoadResultHandler {
         id: typingLoadResultHandler
         onLoaded: {
@@ -126,35 +126,33 @@ Item {
         }
     }
 
-    // 载文结果必须始终处理，不守卫 active——否则异步载文完成时若页面恰好非活跃
-    // （如窗口管理器短暂失焦），textLoaded 信号被静默丢弃，readOnly 卡在 true。
-    // 用 Item 包裹 Connections，避免 Qt 在页面层级误报 Window.window 警告。
-    // 六路处理只做转发，分发与失败标题判定见 TypingLoadResultHandler。
-    Item {
-        Connections {
-            target: appBridge
-
-            function onTextLoaded(text, textId, sourceLabel) {
-                typingLoadResultHandler.handleLoaded(text, textId, sourceLabel)
-            }
-
-            function onTextLoadFailed(message) {
-                typingLoadResultHandler.handleLoadFailed("text", message)
-            }
-
-            function onWenlaiLoadFailed(message) {
-                typingLoadResultHandler.handleLoadFailed("wenlai", message)
-            }
-
-            function onAiTextPartial(text) {
-                typingLoadResultHandler.handleAiPartial(text, appBridge ? appBridge.aiTextLoading : false)
-            }
-            function onAiTextFailed(message) {
-                typingLoadResultHandler.handleLoadFailed("ai", message)
-            }
-
-            function onLocalArticleSegmentLoadFailed(message) {
-                typingLoadResultHandler.handleLoadFailed("local", message)
+    // 信号接线收尾（见 TypingSignalConnections.qml）：页面最后两处
+    // 内联接线整体迁入组件，此后页面不再持有任何接线本体，只做
+    // 实例化与信号接线。载文六路只做转发，分发与失败标题判定见
+    // TypingLoadResultHandler；载文结果始终处理不守卫 active 的原因
+    // 与结束 / 历史接线的 active 守卫见组件文件头。
+    TypingSignalConnections {
+        id: typingSignalConnections
+        bridge: appBridge
+        active: typingPage.active
+        onTextLoaded: typingLoadResultHandler.handleLoaded(text, textId, sourceLabel)
+        onTextLoadFailed: typingLoadResultHandler.handleLoadFailed("text", message)
+        onWenlaiLoadFailed: typingLoadResultHandler.handleLoadFailed("wenlai", message)
+        onAiTextPartial: typingLoadResultHandler.handleAiPartial(text, appBridge ? appBridge.aiTextLoading : false)
+        onAiTextFailed: typingLoadResultHandler.handleLoadFailed("ai", message)
+        onLocalSegmentLoadFailed: typingLoadResultHandler.handleLoadFailed("local", message)
+        onHistoryRecordUpdated: typingHistoryHandler.handleRecord(newRecord)
+        onTypingEnded: {
+            // 分片结果收集仍在页面（appBridge 编排调用）；分支判定见
+            // TypingEndedHandler.handleEnded，动作由组件信号接线执行。
+            if (appBridge && appBridge.sliceMode) {
+                appBridge.collectSliceResult();
+                var result = appBridge.checkSliceResult();
+                typingEndedHandler.handleEnded(true, false, "", result, appBridge.getOnFailAction());
+            } else {
+                typingEndedHandler.handleEnded(false,
+                    appBridge ? appBridge.isWenlaiActive : false,
+                    appBridge ? appBridge.wenlaiSegmentMode : "", "", "");
             }
         }
     }
@@ -177,31 +175,9 @@ Item {
         }
     }
 
-    // typingEnded/historyRecordUpdated 来自后台定时器，需要守卫防止旧实例重复弹窗
-    Connections {
-        target: appBridge
-        enabled: typingPage.active
-
-        function onHistoryRecordUpdated(newRecord) {
-            // 归一化与行数上限判定见 TypingHistoryHandler.handleRecord，
-            // 插入与截断动作由组件信号接线执行。
-            typingHistoryHandler.handleRecord(newRecord);
-        }
-
-        function onTypingEnded() {
-            // 分片结果收集仍在页面（appBridge 编排调用）；分支判定见
-            // TypingEndedHandler.handleEnded，动作由组件信号接线执行。
-            if (appBridge && appBridge.sliceMode) {
-                appBridge.collectSliceResult();
-                var result = appBridge.checkSliceResult();
-                typingEndedHandler.handleEnded(true, false, "", result, appBridge.getOnFailAction());
-            } else {
-                typingEndedHandler.handleEnded(false,
-                    appBridge ? appBridge.isWenlaiActive : false,
-                    appBridge ? appBridge.wenlaiSegmentMode : "", "", "");
-            }
-        }
-    }
+    // 结束 / 历史接线已随上方的 TypingSignalConnections 实例迁入组件
+    // （active 守卫在组件内，防后台定时器旧实例重复弹窗）；此处不再
+    // 残留第二处接线块。
 
     // 桥接同步接线（见 TypingBridgeSync.qml）：LowerPane 焦点同步与
     // 分片状态同步整体迁入组件，页面只做信号动作执行，不直写
@@ -276,7 +252,8 @@ Item {
 
     // 历史记录子系统（见 TypingHistoryHandler.qml）：segmentNo 归一化
     // 与 200 行上限判定整体迁入组件，页面只做信号动作执行；后台
-    // 定时器守卫（Connections 的 enabled: active）仍在页面。
+    // 定时器守卫（enabled: active）已随接线迁入 TypingSignalConnections，
+    // 仍守卫 active，转发入口见上方组件实例的 onHistoryRecordUpdated。
     TypingHistoryHandler {
         id: typingHistoryHandler
         onInsertRecordRequested: {
