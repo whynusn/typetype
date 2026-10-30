@@ -560,7 +560,8 @@ src/qml/helpers/SourceBadges.js             # trust/tier 徽章文案与配色�
 src/qml/settings/                           # SettingsPage 拆分区块（WenlaiSection/AiSection/KeyboardDevicesSection/FontManagerDialog，各自包含模型/对话框/Connections）
 src/qml/pages/TextLoadHubPage.qml           # 6 来源 tab（本地/开源/练单/晴发文/AI/自定义）+ Segmented 切换
 src/qml/hub/HubLaunchHandler.qml            # 载文中心启动编排（Phase 4-part16：请求组装 / 分发 / 分片源 / 联邦条目 / 物化文本三路启动 + 切片参数判定，十路信号，不直引 appBridge 与面板；页面只做实例、输入供给与信号动作执行，见 ADR-087）
-src/qml/hub/HubBridgeSync.qml               # 载文中心桥接同步接线（Phase 4-part17：以 active 为开关的本地/练单器同步 Connections，12 个处理器，八路信号，不直引 appBridge 与页面属性；页面只做信号动作执行，常驻联邦 Connections 与订阅弹窗 Connections 仍在页面，见 ADR-088）
+src/qml/hub/HubBridgeSync.qml               # 载文中心桥接同步接线（Phase 4-part17：以 active 为开关的本地/练单器同步 Connections，12 个处理器，八路信号，不直引 appBridge 与页面属性；页面只做信号动作执行，订阅弹窗 Connections 仍在页面，见 ADR-088）
+src/qml/hub/HubFederatedSync.qml            # 载文中心常驻联邦接线（Phase 4-part18：不依赖 active 的常驻联邦 Connections，8 个处理器，八路信号，绝无 enabled 开关，不直引 appBridge 与页面属性/面板/定时器；页面只做信号动作执行，见 ADR-089）
 src/qml/typing/SliceStatusBar.qml           # 跟打页分段状态条组件（Phase 4-part1：展示属性 + 导航信号，不直引 appBridge；可见性与外层 Layout 由 TypingPage 控制，见 ADR-072）
 src/qml/typing/AiLoadingBar.qml             # 跟打页 AI 生成提示条（Phase 4-part2：纯静态展示条，见 ADR-073）
 src/qml/typing/PausedBar.qml                # 跟打页已暂停提示条（Phase 4-part2：纯静态展示条，见 ADR-073）

@@ -978,8 +978,9 @@ FluentPage {
     // 本地/练单器同步接线（以 root.active 为开关的 12 个处理器）
     // 整体迁入组件：守卫与标题回退在组件内，页面只做信号动作执行
     // （列表整形、属性写入、checkProgress、删除/重命名成功后的重载），
-    // 不直写 Connections 处理体。常驻联邦 Connections 与 addRepoDialog
-    // 内的订阅 Connections 不属于本组接线，仍留在页面。
+    // 不直写 Connections 处理体。addRepoDialog 内的订阅 Connections
+    // 不属于本组接线，仍留在页面；常驻联邦 Connections 见下方
+    // HubFederatedSync（Phase 4-part18）。
     HubBridgeSync {
         id: hubBridgeSync
         bridge: appBridge
@@ -1027,19 +1028,22 @@ FluentPage {
     }
 
 
-    // ---- 联邦跨页面信号（不依赖 root.active）----
+    // ---- 联邦跨页面信号（不依赖 root.active，见 HubFederatedSync.qml，Phase 4-part18）----
     // 联邦条目载文后 hub 可能已被 push 到 TypingPage，root.active 为 false，
     // 若留在上方 enabled: root.active 的 Connections 中，textLoaded 落地信号会被
-    // 守卫丢弃，载入跟打按钮的 busy 状态无法清除。此处独立 Connections 常驻处理。
-    Connections {
-        target: appBridge
-
-        function onTextLoaded(text, textId, sourceLabel) {
+    // 守卫丢弃，载入跟打按钮的 busy 状态无法清除。此处组件无 enabled 开关，
+    // 常驻处理；页面只做信号动作执行（超时定时器停止、面板 errorText、
+    // 属性写入与列表整形），不直写 Connections 处理体。addRepoDialog
+    // 内的订阅 Connections 不属于本组接线，仍留在页面。
+    HubFederatedSync {
+        id: hubFederatedSync
+        bridge: appBridge
+        onTextLoadedRequested: {
             /* 联邦条目载文完成（segmented/inline 均直发 textLoaded），清除载文 busy 状态 */
             federatedLoadTimeoutTimer.stop()
             root.federatedContentLoading = false
         }
-        function onTextLoadFailed(message) {
+        onTextLoadFailedRequested: {
             /* 联邦载文失败：清除 busy 状态 */
             if (root.federatedContentLoading) {
                 federatedLoadTimeoutTimer.stop()
@@ -1048,26 +1052,26 @@ FluentPage {
                 root.statusMessage = ""
             }
         }
-        function onRegistryFederatedEntriesLoadingChanged() {
+        onFederatedEntriesLoadingChangedRequested: {
             if (appBridge && appBridge.federatedEntriesLoading) {
                 root.statusMessage = qsTr("正在加载条目…")
             }
         }
         // 即时源失败回流：载文落在 TypingPage，失败原因要留存在来源面板上，
         // 用户回到 hub 时能看到（再次发起时由面板自行清空）。
-        function onWenlaiLoadFailed(message) {
+        onWenlaiLoadFailedRequested: {
             wenlaiPanel.errorText = message
         }
-        function onAiTextFailed(message) {
+        onAiTextFailedRequested: {
             aiPanel.errorText = message
         }
-        function onRegistryFederatedEntriesLoadFailed(message) {
+        onFederatedEntriesLoadFailedRequested: {
             root.reposEntriesError = message
             root.statusMessage = ""
             federatedLoadTimeoutTimer.stop()
             root.federatedContentLoading = false
         }
-        function onFederatedSourceStatusChanged(authority, status) {
+        onFederatedSourceStatusChangedRequested: {
             /* 源级刷新结果：只更新该源组健康状态，绝不写 reposEntriesError
                （否则单源失败会用错误页盖掉整个开源文库列表） */
             var next = {}
@@ -1078,7 +1082,7 @@ FluentPage {
                 root.statusMessage = qsTr("源刷新失败，正在显示缓存快照：%1").arg(authority)
             }
         }
-        function onRegistryFederatedEntriesLoaded(entries) {
+        onFederatedEntriesLoadedRequested: {
             /* 同步快照显示 + 后台 revalidate 完成都走这里。数据总是更新
                （保持最新存储），状态消息仅在当前处于开源文库时写入，
                避免后台刷新结果覆盖其他 tab 的状态消息 */

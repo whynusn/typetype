@@ -219,23 +219,27 @@ def test_text_load_hub_clears_federated_busy_on_load_failure():
     （镜像本地文库链路），不再经 textContentLoaded/_pendingFederatedContent
     间接回传；失败/成功统一在常驻联邦 Connections 里清 busy，避免
     规则源「一直显示加载动画」。
+    Phase 4-part18：常驻联邦 Connections 已抽成 HubFederatedSync，
+    处理器在组件内，接线（清 busy）在页面内；断言分两处查。
     """
     page_qml = QML_DIR / "pages/TextLoadHubPage.qml"
     source = page_qml.read_text(encoding="utf-8")
+    component = (QML_DIR / "hub/HubFederatedSync.qml").read_text(encoding="utf-8")
     assert "textLoadFailed" in BRIDGE_SIGNALS
-    assert "function onTextLoadFailed" in source
+    assert "function onTextLoadFailed" in component
     assert "textLoaded" in BRIDGE_SIGNALS
-    assert "function onTextLoaded" in source
-    # 失败 handler 清除 busy（组件外需 root. 前缀）
-    failed_at = source.index("function onTextLoadFailed")
+    assert "function onTextLoaded" in component
+    # 失败接线清除 busy（组件外需 root. 前缀）
+    failed_at = source.index("onTextLoadFailedRequested:")
     failed_body = source[failed_at : source.index("\n        }", failed_at)]
     assert "root.federatedContentLoading = false" in failed_body
-    # 成功 handler（textLoaded 落地）同样清除 busy
-    loaded_at = source.index("function onTextLoaded")
+    # 成功接线（textLoaded 落地）同样清除 busy
+    loaded_at = source.index("onTextLoadedRequested:")
     loaded_body = source[loaded_at : source.index("\n        }", loaded_at)]
     assert "root.federatedContentLoading = false" in loaded_body
     # 常驻联邦 Connections 不依赖 root.active（页面已被 push 到 TypingPage）
-    assert "// ---- 联邦跨页面信号（不依赖 root.active）----" in source
+    assert "// ---- 联邦跨页面信号（不依赖 root.active" in source
+    assert "enabled:" not in component
 
 
 def test_settings_page_exposes_ziti_controls():
