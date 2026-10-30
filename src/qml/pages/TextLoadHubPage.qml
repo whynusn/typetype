@@ -26,26 +26,11 @@ FluentPage {
     property string initialSource: ""
     property string currentSource: initialSource || "local"
 
-    // ---- 来源定义 ----
-    readonly property var sourceKeys: ["local", "repos", "trainer", "wenlai", "ai", "custom"]
-    readonly property var sourceLabels: [
-        qsTr("本地文库"),
-        qsTr("开源文库"),
-        qsTr("练单器"),
-        qsTr("晴发文"),
-        qsTr("AI 推荐"),
-        qsTr("自定义")
-    ]
-    readonly property var sourceIcons: [
-        "ic_fluent_library_20_regular",
-        "ic_fluent_cloud_arrow_down_20_regular",
-        "ic_fluent_apps_list_detail_20_regular",
-        "ic_fluent_book_20_regular",
-        "ic_fluent_sparkle_20_regular",
-        "ic_fluent_edit_20_regular"
-    ]
-
-    readonly property int currentSourceIndex: sourceKeys.indexOf(currentSource)
+    // ---- 来源定义（见 HubSourceSwitcher.qml，Phase 4-part30）----
+    // 六来源键的唯一定义已随顶部切换整体迁入组件；页面只以
+    // hubSourceSwitcher.sourceKeys 派生 currentSourceIndex（HubSourceStack
+    // 的输入），不再重复持有来源定义。
+    readonly property int currentSourceIndex: hubSourceSwitcher.sourceKeys.indexOf(currentSource)
     // 有右侧预览/切片面板的来源；晴发文/AI 为全宽全出血布局
     readonly property bool isListSource: ["local", "repos", "trainer", "custom"].indexOf(currentSource) >= 0
 
@@ -368,22 +353,15 @@ FluentPage {
         width: parent.width
         spacing: 16
 
-        // ---- 顶部来源切换（RinUI Segmented）----
-        Segmented {
-            id: sourceSegmented
+        // ---- 顶部来源切换（见 HubSourceSwitcher.qml，Phase 4-part30）----
+        // 六来源定义 + SegmentedItem + 切源处理整体迁入组件；页面只做
+        // 实例化、输入供给（currentIndex 绑定）与信号接线（切源写
+        // currentSource，即原内联 onCurrentIndexChanged 本体），不再
+        // 持有来源定义与切换本体。
+        HubSourceSwitcher {
+            id: hubSourceSwitcher
             currentIndex: root.currentSourceIndex
-
-            SegmentedItem { text: qsTr("本地文库"); icon.name: "ic_fluent_library_20_regular" }
-            SegmentedItem { text: qsTr("开源文库"); icon.name: "ic_fluent_cloud_arrow_down_20_regular" }
-            SegmentedItem { text: qsTr("练单器"); icon.name: "ic_fluent_apps_list_detail_20_regular" }
-            SegmentedItem { text: qsTr("晴发文"); icon.name: "ic_fluent_book_20_regular" }
-            SegmentedItem { text: qsTr("AI 推荐"); icon.name: "ic_fluent_sparkle_20_regular" }
-            SegmentedItem { text: qsTr("自定义"); icon.name: "ic_fluent_edit_20_regular" }
-
-            onCurrentIndexChanged: {
-                if (currentIndex >= 0 && currentIndex < root.sourceKeys.length)
-                    root.currentSource = root.sourceKeys[currentIndex]
-            }
+            onSourceSelected: root.currentSource = key
         }
 
         // ---- 主体 ----

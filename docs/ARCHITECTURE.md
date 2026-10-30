@@ -574,6 +574,7 @@ src/qml/hub/HubRightPanel.qml             # 载文中心右侧面板（Phase 4-p
 src/qml/hub/HubSelectionHandler.qml       # 载文中心选择与展示子系统（Phase 4-part27：列表同步 / 选择含去重守卫 / 信息卡展示 / 进度 key 与检查 / 继续上次进度编排整体迁入，根为 Item 处理器，选择与同步返回值化、继续动作三路信号，页面只做薄转发与信号接线，不再持有选择本体，见 ADR-098）
 src/qml/hub/HubLoadDispatcher.qml         # 载文中心加载分派与就绪判定子系统（Phase 4-part28：来源列表加载分派 / 切片偏好加载 / 当前来源加载状态 / 就绪判定 / 联邦超时定时器整体迁入，根为 Item 处理器，分派与偏好返回值化、超时动作一路信号，页面只做薄转发与信号接线，不再持有分派与判定本体，见 ADR-099）
 src/qml/hub/HubActivationHandler.qml        # 载文中心激活编排与导航子系统（Phase 4-part29：页面激活编排 / 成功通知 / 跟打页跳转整体迁入，根为 Item 处理器，激活动作四路信号、通知与跳转为组件函数，页面只做实例化、输入供给与信号接线，不再持有激活与导航本体，见 ADR-100）
+src/qml/hub/HubSourceSwitcher.qml           # 载文中心顶部来源切换（Phase 4-part30：六来源定义 + Segmented 本体 + 切源处理整体迁入，根即原内联 Segmented，来源键为只读属性、切源为一路信号，页面只做实例化、输入供给与信号接线，不再持有来源定义与切换本体，见 ADR-101）
 src/qml/typing/SliceStatusBar.qml           # 跟打页分段状态条组件（Phase 4-part1：展示属性 + 导航信号，不直引 appBridge；可见性与外层 Layout 由 TypingPage 控制，见 ADR-072）
 src/qml/typing/AiLoadingBar.qml             # 跟打页 AI 生成提示条（Phase 4-part2：纯静态展示条，见 ADR-073）
 src/qml/typing/PausedBar.qml                # 跟打页已暂停提示条（Phase 4-part2：纯静态展示条，见 ADR-073）

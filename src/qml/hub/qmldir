@@ -9,6 +9,7 @@ HubProgressRestoreDialog 254.0 HubProgressRestoreDialog.qml
 HubActionBar 254.0 HubActionBar.qml
 HubHeaderBar 254.0 HubHeaderBar.qml
 HubRepoDialogs 254.0 HubRepoDialogs.qml
+HubSourceSwitcher 254.0 HubSourceSwitcher.qml
 HubSourceStack 254.0 HubSourceStack.qml
 HubRightPanel 254.0 HubRightPanel.qml
 HubSelectionHandler 254.0 HubSelectionHandler.qml
