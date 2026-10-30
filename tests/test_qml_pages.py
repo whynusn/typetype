@@ -140,6 +140,18 @@ def test_text_load_hub_uses_expected_bridge_contract():
     rename_refs = _get_qml_refs(rename_qml.read_text(encoding="utf-8"))
     assert "renameLocalArticle" in rename_refs
     assert "renameLocalArticle" in BRIDGE_SLOTS
+    # Phase 4-part21：进度恢复对话框本体与恢复编排已抽成
+    # HubProgressRestoreDialog，恢复调用随之移到组件内，页面只留
+    # 实例、输入供给、信号接线与 openRestore 打开调用。
+    assert "HubProgressRestoreDialog" in qml_source
+    restore_qml = QML_DIR / "hub/HubProgressRestoreDialog.qml"
+    restore_refs = _get_qml_refs(restore_qml.read_text(encoding="utf-8"))
+    assert "applySliceProgressRestore" in restore_refs
+    assert "applySliceProgressRestore" in BRIDGE_SLOTS
+    assert "prepareSliceProgressRestore" in restore_refs
+    assert "prepareSliceProgressRestore" in BRIDGE_SLOTS
+    assert "getRestoredSliceSettings" in restore_refs
+    assert "getRestoredSliceSettings" in BRIDGE_SLOTS
     dialog_qml = QML_DIR / "hub/HubAddRepoDialog.qml"
     dialog_refs = _get_qml_refs(dialog_qml.read_text(encoding="utf-8"))
     assert "addRepo" in dialog_refs and "addRepo" in BRIDGE_SLOTS

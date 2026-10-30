@@ -236,11 +236,7 @@ FluentPage {
             if (!text) return
             var infoJson = appBridge.getSliceProgressInfo(appBridge.getProgressKey("custom_text", text), textLoadPanel.selectedSourceLabel || "")
             if (!infoJson) { hubLaunchHandler.launch(); return }
-            progressRestoreDialog.progressInfo = JSON.parse(infoJson)
-            progressRestoreDialog._source = currentSource
-            progressRestoreDialog._restoreId = text
-            progressRestoreDialog._restoreTitle = textLoadPanel.selectedSourceLabel || ""
-            progressRestoreDialog.open()
+            progressRestoreDialog.openRestore(currentSource, text, textLoadPanel.selectedSourceLabel || "", JSON.parse(infoJson))
             return
         }
         if (!selectedItem) { errorMessage = qsTr("请先选择一个项目"); return }
@@ -248,11 +244,7 @@ FluentPage {
         var title = itemDisplayTitle()
         var infoJson = appBridge.getSliceProgressInfo(appBridge.getProgressKey(progressKeyType(), id), title)
         if (!infoJson) { hubLaunchHandler.launch(); return }
-        progressRestoreDialog._source = currentSource
-        progressRestoreDialog._restoreId = id
-        progressRestoreDialog._restoreTitle = title
-        progressRestoreDialog.progressInfo = JSON.parse(infoJson)
-        progressRestoreDialog.open()
+        progressRestoreDialog.openRestore(currentSource, id, title, JSON.parse(infoJson))
     }
 
     // ---- 载文启动编排（见 HubLaunchHandler.qml，Phase 4-part16）----
@@ -797,33 +789,22 @@ FluentPage {
         selectedItem: root.selectedItem
     }
 
-    SliceProgressRestoreDialog {
+    // 进度恢复对话框（见 HubProgressRestoreDialog.qml，Phase 4-part21）：
+    // SliceProgressRestoreDialog 本体与两路恢复编排整体迁入组件；
+    // 页面只做实例化、输入供给（桥接、自定义两件套、进度 key 类型）
+    // 与信号接线（启动分发调 hubLaunchHandler），打开入口收敛为
+    // continueLastProgress 里的 openRestore() 一次调用。恢复应用
+    // 调用是对话框本职操作，走组件内 bridge 属性；启动分发走信号，
+    // 与 HubLaunchHandler 的信号约定一致。
+    HubProgressRestoreDialog {
         id: progressRestoreDialog
-        property string _source: ""
-        property string _restoreId: ""
-        property string _restoreTitle: ""
-
-        onRestoreAccepted: {
-            if (_source === "" || _source === "custom") {
-                var text = textLoadPanel.contentText
-                var rp = appBridge.applySliceProgressRestore(appBridge.getProgressKey("custom_text", text), true, textLoadPanel.selectedSourceLabel || "")
-                hubLaunchHandler.launchCustom(rp)
-                return
-            }
-            appBridge.prepareSliceProgressRestore(appBridge.getProgressKey(root.progressKeyType(), _restoreId), _restoreTitle)
-            var settings = JSON.parse(appBridge.getRestoredSliceSettings())
-            hubLaunchHandler.startTypingFromRequest(hubLaunchHandler.buildLaunchRequest(), settings)
-        }
-
-        onStartFresh: {
-            if (_source === "" || _source === "custom") {
-                appBridge.applySliceProgressRestore(appBridge.getProgressKey("custom_text", textLoadPanel.contentText), false, textLoadPanel.selectedSourceLabel || "")
-                hubLaunchHandler.launchCustom()
-                return
-            }
-            appBridge.applySliceProgressRestore(appBridge.getProgressKey(root.progressKeyType(), _restoreId), false, _restoreTitle)
-            hubLaunchHandler.launch()
-        }
+        bridge: appBridge
+        customText: textLoadPanel ? textLoadPanel.contentText : ""
+        customSourceLabel: textLoadPanel ? (textLoadPanel.selectedSourceLabel || "") : ""
+        progressKeyType: root.progressKeyType()
+        onLaunchCustomRequested: hubLaunchHandler.launchCustom(rp)
+        onStartFromRequestRequested: hubLaunchHandler.startTypingFromRequest(hubLaunchHandler.buildLaunchRequest(), settings)
+        onLaunchRequested: hubLaunchHandler.launch()
     }
 
     // ---- 桥接同步接线（见 HubBridgeSync.qml，Phase 4-part17）----
