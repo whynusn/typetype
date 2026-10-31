@@ -4,6 +4,7 @@ from ...models.entity.char_stat import CharStat
 from ...ports.async_executor import AsyncExecutor
 from ...ports.char_stats_repository import CharStatsRepository
 from ...utils.logger import log_debug, log_debug_enabled
+from .char_stats_sync import merge_stats, snapshot_from_dict, snapshot_to_dict
 
 
 def _is_cjk(char: str) -> bool:
@@ -122,6 +123,32 @@ class CharStatsService:
 
     def get_all(self) -> dict[str, CharStat]:
         return dict(self._cache)
+
+    def export_snapshot(self) -> dict:
+        """导出全部字符统计快照（Phase 6-part1，见 ADR-131）。
+
+        先 flush 再读库：get_all() 只含本会话缓存，漏掉库里从未
+        warm 的字；导出必须以仓库全集为准，否则跨设备会丢字。
+        """
+        self.flush()
+        return snapshot_to_dict(self._repo.get_all())
+
+    def import_snapshot(self, payload: object) -> dict[str, int]:
+        """导入快照并合并，返回 merge_stats 报告（Phase 6-part1）。
+
+        先整包校验（非法即 ValueError、零写盘），再 flush、按快照
+        字集取库中现有行、合并、批量写回并刷新会话缓存。会话级
+        缓存（慢字统计）不受影响：导入只动全局持久统计。
+        """
+        incoming = snapshot_from_dict(payload)
+        self.flush()
+        existing = self._repo.get_batch([stat.char for stat in incoming])
+        affected, report = merge_stats(existing, incoming)
+        if affected:
+            self._repo.save_batch(affected)
+            for stat in affected:
+                self._cache[stat.char] = stat
+        return report
 
     def get_slow_chars(
         self, threshold_ms: float = 500.0, limit: int = 10

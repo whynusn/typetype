@@ -257,6 +257,24 @@ WeakCharsPage.qml -> WeakPracticeGenerator.generate()
 ```
 
 
+### 字符统计离线快照同步链路（Phase 6-part1，见 ADR-131）
+
+```
+本机：CharStatsService.export_snapshot()（先 flush 再读库全集）
+  -> 快照 JSON（schema_version=1，原始累计字段 totalMs，按码点排序）
+  -> 用户自选通道搬运（文件拷贝 / 网盘 / U 盘，无服务端点）
+另一台：scripts/char_stats_sync.py import --file 快照.json
+  -> snapshot_from_dict() 整包校验（非法零写盘）
+  -> merge_stats() 复用 CharStat.merge() max 语义（幂等，不重复计数）
+  -> SqliteCharStatsRepository.save_batch()（只写受影响行）
+应用内同路：CharStatsService.import_snapshot()（先校验、flush、
+  按快照字集取现有行、合并、写回并刷新会话缓存；会话慢字缓存不动）
+```
+
+注意：合并取极值故跨设备合计是下限而非求和；`is_dirty` /
+`last_synced_at` 目前只写不读，增量同步（设备维度 + 水位）未立项，
+不得把本轮载体说成“已求和”或“已远端同步”。
+
 ### OTA 更新链路
 
 ```
@@ -623,6 +641,7 @@ Phase 5 第八个里程碑（part8，见 ADR-127）：薄弱字练习材料复�
 Phase 5 第九个里程碑（part9，见 ADR-128）：薄弱字练习按错误率加权遍数落地——默认每字等遍数不变，开启后遍数按错误率在基准的一半到一倍间线性缩放（错得最多练满基准遍数、错误率为零仍练半数取整遍、下限 1 遍不丢字，等错误率或全零时退化为等遍数）；领域服务新增 weighted_repetitions 选项与材料字段，UseCase / Worker / Adapter / Bridge 逐层透传（旧调用零改动），config.json weak_practice 段新增 weighted_repetitions 键，生成器新增 Switch 开关行与 pendingWeighted / usedWeighted 过期快照、状态行明示加权模式；WeakCharsPage 零改动、仍为 100 行，weakchars 目录仍为 4 个组件。
 Phase 5 第十个里程碑（part10，见 ADR-129）：薄弱字练习材料逐字明细落地——领域服务新增 WeakPracticeMaterial.error_rates（百分比单位、同字取最高、无统计按 0 计）与 to_dict() 的 errorRates 键，加权遍数计算复用同一 _rates_by_char 助手；Worker → Adapter → Bridge 的 dict 信号原样透传，不新增后端槽与配置键；新 weakchars/WeakPracticeBreakdown.qml 组件按错误率降序展示“字 错误率%×遍数遍”，生成器落地同步存 counts / errorRates、空材料清零；WeakCharsPage 零改动、仍为 100 行，weakchars 目录新增 1 个组件。
 Phase 5 第十一个里程碑（part11，见 ADR-130）：Phase 5 完成宣告与收口门禁——本轮不再抽取新子系统，实地审计 part1–part10 闭环（生成、参数、持久化、种子、过期、复制、加权、明细）与练后统计回流（跟打结束与页面重激活均触发薄弱字重载）后宣告 Phase 5 完成；新增 tests/test_qml_phase5_closure.py 门禁（薄弱字页面预算 100 行、weakchars 6 组件与 qmldir 注册齐全、QML 总数 ≥97、ADR 120–129 连续且 130 存在、弱练习链路文件与五组专项测试齐全）；WeakCharsPage 零改动、仍为 100 行。
+Phase 6 首个里程碑（part1，见 ADR-131）：字符统计离线快照同步落地——纯领域模块 char_stats_sync（快照序列化用原始累计字段 totalMs、整包严格校验、复用 CharStat.merge() max 语义且只返回受影响行）+ CharStatsService.export_snapshot() / import_snapshot()（导出先 flush 读库全集、导入先校验再合并并刷新会话缓存）+ 离线 CLI scripts/char_stats_sync.py（export / import，不 import Qt，非法快照返回码 2 且零写盘）；附带修正 CharStat.merge() 在自身 min_ms==0 时恒假的 min 合并缺陷；QML 与 Bridge 零改动、页面仍为 100 行。
 
 src/qml/pages/TextLoadHubPage.qml           # 6 来源 tab（本地/开源/练单/晴发文/AI/自定义）+ Segmented 切换
 src/qml/hub/HubLaunchHandler.qml            # 载文中心启动编排（Phase 4-part16：请求组装 / 分发 / 分片源 / 联邦条目 / 物化文本三路启动 + 切片参数判定，十路信号，不直引 appBridge 与面板；页面只做实例、输入供给与信号动作执行，见 ADR-087）
@@ -749,7 +768,7 @@ src/qml/typing/TypingMainLayout.qml          # 跟打页主布局（Phase 4-part
 | 优先级 | 方向 |
 |:--- |:---|
 | 高 | 基于薄弱字自动生成练习材料（后端链路见 ADR-120，QML 入口与载入跟打见 ADR-121，已端到端落地；生成参数可调面板见 ADR-122；生成参数持久化见 ADR-124；按错误率加权遍数见 ADR-128；逐字明细见 ADR-129；Phase 5 已收口完成，见 ADR-130） |
-| 中 | 远端同步字符统计 / AI Typing Coach |
+| 中 | 远端同步字符统计 / AI Typing Coach（离线快照载体见 ADR-131：导出 / 导入 / 合并已落地，远端传输与增量同步仍未立项） |
 | 低 | 更细粒度学习分析 |
 
 ---
