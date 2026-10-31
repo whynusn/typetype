@@ -39,7 +39,8 @@ FluentPage {
     WeakCharsWeightPanel {
         visible: weakCharsPage.sortBy === "weighted"
         sortWeights: weakCharsPage.sortWeights
-        onWeightChanged: weakCharsReloader.reload()
+        // Phase 5-part7：权重原地变异，页面直调 markMaterialStale() 补标记（ADR-126）。
+        onWeightChanged: { weakCharsReloader.reload(); weakPracticeGenerator.markMaterialStale(); }
     }
 
     // 练习材料生成器（见 weakchars/WeakPracticeGenerator.qml，Phase 5-part2）：

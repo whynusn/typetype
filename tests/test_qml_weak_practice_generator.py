@@ -23,6 +23,10 @@ WeakPracticeGenerator.qml，WeakCharsPage 只做实例化、输入供给
 - 失败路径（part4）：Worker 失败经 Adapter weakPracticeFailed -> Bridge
   转发 -> 页面 Connections -> 生成器 receiveFailure，复位 generating
   并展示错误文案，不清旧预览；下一轮生成或成功落地清掉文案；
+- 材料过期（part7）：参数 / 排序 / 种子变更后旧预览标 materialStale
+  并出黄字横幅提示重新生成，开始练习不拦截；权重原地变异由页面
+  onWeightChanged 直调 markMaterialStale() 补标记；生成途中改参数
+  由落地 pending 快照比对判定，失败不碰过期标志；
 - 载入：复用既有全文载入路径，不新增后端槽——先跳跟打页
   （与载文中心“先进入打字页再载文”顺序一致），再调
   loadFullText(practiceText, "weak_practice", "薄弱字练习")；
@@ -227,7 +231,13 @@ def test_generator_params_persist_and_restore():
     assert "onRepetitionsPerCharChanged:" in code
     assert "onLineLengthChanged:" in code
     assert "onPracticeSeedChanged:" in code
-    assert code.count("if (!_restoringParams) persistParams()") == 4
+    # Phase 5-part7 起：四组参数处理器在写回之外兼记过期（见
+    # test_generator_material_stale_marking），故为带 noteParamChanged
+    # 的复合形态，不再是单句 persistParams()。
+    assert (
+        code.count("if (!_restoringParams) { persistParams(); noteParamChanged(); }")
+        == 4
+    )
     assert "Component.onCompleted: loadPersistedParams()" in code
     # 页面零改动：接线与预算测试已覆盖，参数属性仍不上浮页面。
     page_code = _code(_read(PAGE))
@@ -265,3 +275,71 @@ def test_generator_seed_control():
     assert 'qsTr(" · 固定种子 %1")' in code
     assert 'qsTr(" · 随机顺序")' in code
     assert 'qsTr(" · 每次随机")' in code
+
+
+def test_generator_material_stale_marking():
+    # Phase 5-part7：材料过期提示——参数 / 排序 / 种子变更后旧预览标
+    # 过期并出黄字横幅，权重原地变异由页面直调补标记；开始练习不
+    # 拦截旧材料；失败不碰过期标志；生成途中改参数由落地 pending
+    # 比对判定，改回原值不误标。
+    code = _code(_read(GENERATOR))
+    # 快照属性与过期标志。
+    assert "property bool materialStale: false" in code
+    assert "property bool _weightsStalePending: false" in code
+    assert "property int pendingCharCount: 10" in code
+    assert "property int pendingRepetitions: 5" in code
+    assert "property int pendingLineLength: 20" in code
+    assert 'property string pendingSortBy: "error_rate"' in code
+    assert "property int usedCharCount: 10" in code
+    assert "property int usedRepetitions: 5" in code
+    assert "property int usedLineLength: 20" in code
+    assert 'property string usedSortBy: "error_rate"' in code
+    # generate() 记请求快照、清过期与待处理权重标志。
+    assert "pendingCharCount = practiceCharCount;" in code
+    assert "pendingRepetitions = repetitionsPerChar;" in code
+    assert "pendingLineLength = lineLength;" in code
+    assert "pendingSortBy = sortBy;" in code
+    assert "materialStale = false;" in code
+    assert "_weightsStalePending = false;" in code
+    # receiveMaterial() 记落地快照并按 pending 比对判定过期。
+    assert "usedCharCount = pendingCharCount;" in code
+    assert "usedRepetitions = pendingRepetitions;" in code
+    assert "usedLineLength = pendingLineLength;" in code
+    assert "usedSortBy = pendingSortBy;" in code
+    assert "practiceCharCount !== pendingCharCount" in code
+    assert "repetitionsPerChar !== pendingRepetitions" in code
+    assert "lineLength !== pendingLineLength" in code
+    assert "sortBy !== pendingSortBy" in code
+    assert "practiceSeed !== pendingSeed" in code
+    assert "|| _weightsStalePending" in code
+    # 参数 / 排序变更处理器与权重补标记函数。
+    assert "onSortByChanged: { noteParamChanged(); }" in code
+    assert "function noteParamChanged() {" in code
+    assert "if (root.hasMaterial && !root.generating)" in code
+    assert "function markMaterialStale() {" in code
+    assert "if (root.hasMaterial)" in code
+    assert "if (root.generating)" in code
+    # 失败路径不碰过期标志：receiveFailure 体内无 materialStale。
+    failure_body = code.split("function receiveFailure(message) {")[1]
+    failure_body = failure_body.split("function navigateToTyping()")[0]
+    assert "materialStale" not in failure_body
+    assert "_weightsStalePending" not in failure_body
+    # 过期横幅：有材料且过期时可见，黄字（caution）提示重新生成。
+    assert "visible: root.materialStale && root.hasMaterial" in code
+    assert "systemCautionColor" in code
+    assert 'qsTr("参数或排序已变更，当前预览为旧参数生成，请重新生成")' in code
+    # 旧材料仍可开始练习：开始按钮只守 hasMaterial，不守过期标志。
+    assert "enabled: root.hasMaterial" in code
+    # 页面：权重变更直调补标记，页面仍在预算内、无根级具名函数。
+    page_code = _code(_read(PAGE))
+    assert "weakPracticeGenerator.markMaterialStale()" in page_code
+    assert "weakCharsReloader.reload()" in page_code
+    assert len(_read(PAGE).splitlines()) <= 100
+    root_functions = [
+        line.strip()
+        for line in page_code.splitlines()
+        if re.match(r"^    function [A-Za-z_]", line)
+    ]
+    assert root_functions == []
+    for prop in ("materialStale", "pendingCharCount", "usedCharCount"):
+        assert prop not in page_code, "过期状态只属于生成器组件，不上浮到页面"

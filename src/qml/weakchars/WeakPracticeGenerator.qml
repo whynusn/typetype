@@ -24,7 +24,11 @@ import RinUI
 // config.json 的 weak_practice 段，SpinBox 变更经桥接写回；
 // 种子控制见 Phase 5-part6 / ADR-125：practiceSeed 为 -1 时每次
 // 随机顺序，>= 0 时固定种子——同一种子同字集恒得同一材料，
-// QML 传 -1、Bridge 在槽边界翻译为后端 None，种子本身亦持久化）：
+// QML 传 -1、Bridge 在槽边界翻译为后端 None，种子本身亦持久化；
+// 材料过期提示见 Phase 5-part7 / ADR-126：参数 / 排序 / 种子变更后
+// 旧预览不再对应当前设置时标 materialStale 并出黄字提示，权重对象
+// 为原地变异、绑定感知不到，故权重变更由页面 onWeightChanged 直调
+// markMaterialStale() 补标记，开始练习不拦截——旧材料仍可练）：
 //   generate() 按 practiceCharCount / repetitionsPerChar / lineLength
 //   三个属性与 practiceSeed 传参，默认值 10 / 5 / 20 / -1；进行中置
 //   禁用、BusyIndicator 转动，重复点击不重复发请求；后端结果经
@@ -78,6 +82,26 @@ ColumnLayout {
     property int pendingSeed: -1
     property int usedSeed: -1
 
+    // 生成请求与落地快照（Phase 5-part7）：generate() 记录请求时刻的
+    // 参数 / 排序（pending*），receiveMaterial() 落地时先比对当前值
+    // 再记 used*——生成途中改了参数，落地材料按请求时刻判定过期，
+    // 改回原值则不误判；used* 默认值与面板默认值一致。
+    property int pendingCharCount: 10
+    property int pendingRepetitions: 5
+    property int pendingLineLength: 20
+    property string pendingSortBy: "error_rate"
+    property int usedCharCount: 10
+    property int usedRepetitions: 5
+    property int usedLineLength: 20
+    property string usedSortBy: "error_rate"
+
+    // 材料过期标志（Phase 5-part7）：true 表示当前预览不是按当前
+    // 参数 / 排序 / 种子 / 权重生成的，横幅提示重新生成；旧材料仍
+    // 可开始练习，不拦截。_weightsStalePending 只记生成进行中的
+    // 权重变更（落地时并入过期判定后清零），其余变更由落地比对覆盖。
+    property bool materialStale: false
+    property bool _weightsStalePending: false
+
     // 读回抑制标志（Phase 5-part5）：loadPersistedParams() 批量赋值
     // 三个参数时不触发写回，否则一次启动要连写三次中间值；用户经
     // SpinBox 改值时标志为假，变更处理器正常写回。
@@ -114,10 +138,31 @@ ColumnLayout {
             bridge.setWeakPracticeParams(practiceCharCount, repetitionsPerChar, lineLength, practiceSeed);
     }
 
-    onPracticeCharCountChanged: { if (!_restoringParams) persistParams() }
-    onRepetitionsPerCharChanged: { if (!_restoringParams) persistParams() }
-    onLineLengthChanged: { if (!_restoringParams) persistParams() }
-    onPracticeSeedChanged: { if (!_restoringParams) persistParams() }
+    onPracticeCharCountChanged: { if (!_restoringParams) { persistParams(); noteParamChanged(); } }
+    onRepetitionsPerCharChanged: { if (!_restoringParams) { persistParams(); noteParamChanged(); } }
+    onLineLengthChanged: { if (!_restoringParams) { persistParams(); noteParamChanged(); } }
+    onPracticeSeedChanged: { if (!_restoringParams) { persistParams(); noteParamChanged(); } }
+    onSortByChanged: { noteParamChanged(); }
+
+    // ---- 参数变更记录（Phase 5-part7：参数 / 排序 / 种子自带变更
+    // 信号，改动时若已有材料且不在生成途中，直接标过期；生成途中
+    // 的改动不由这里标——落地时 pending 快照比对会判定，避免改回
+    // 原值后仍误标。读回期间 _restoringParams 为真，调用方不进此函数）----
+    function noteParamChanged() {
+        if (root.hasMaterial && !root.generating)
+            root.materialStale = true;
+    }
+
+    // ---- 权重变更标记（Phase 5-part7：权重对象由页面持有、面板
+    // 原地改字段，绑定感知不到字段变异，故页面 onWeightChanged 直调
+    // 本函数补标记；已有材料时直接标过期，生成途中则记待处理标志，
+    // 落地时并入判定——无材料时两路均为无操作，不空挂横幅）----
+    function markMaterialStale() {
+        if (root.hasMaterial)
+            root.materialStale = true;
+        if (root.generating)
+            root._weightsStalePending = true;
+    }
 
     Component.onCompleted: loadPersistedParams()
 
@@ -141,12 +186,21 @@ ColumnLayout {
             generating = true;
             practiceError = "";
             pendingSeed = practiceSeed;
+            pendingCharCount = practiceCharCount;
+            pendingRepetitions = repetitionsPerChar;
+            pendingLineLength = lineLength;
+            pendingSortBy = sortBy;
+            materialStale = false;
+            _weightsStalePending = false;
             var w = sortBy === "weighted" ? sortWeights : {};
             bridge.generateWeakPractice(practiceCharCount, sortBy, w, repetitionsPerChar, lineLength, practiceSeed);
         }
     }
 
-    // ---- 结果落地（页面 Connections 接线调用；空材料清旧预览）----
+    // ---- 结果落地（页面 Connections 接线调用；空材料清旧预览；
+    // Phase 5-part7：落地时记 used* 快照并按 pending* 比对当前参数 /
+    // 排序 / 种子判定过期，生成途中的权重变更经 _weightsStalePending
+    // 并入判定后清零；空材料无预览可言，过期标志直接清零）----
     function receiveMaterial(data) {
         generating = false;
         practiceError = "";
@@ -155,11 +209,25 @@ ColumnLayout {
             practiceText = "";
             practiceChars = [];
             totalChars = 0;
+            materialStale = false;
+            _weightsStalePending = false;
             return;
         }
         practiceText = data.text || "";
         practiceChars = data.chars || [];
         totalChars = data.totalChars || 0;
+        usedCharCount = pendingCharCount;
+        usedRepetitions = pendingRepetitions;
+        usedLineLength = pendingLineLength;
+        usedSortBy = pendingSortBy;
+        materialStale = practiceText.length > 0
+            && (practiceCharCount !== pendingCharCount
+                || repetitionsPerChar !== pendingRepetitions
+                || lineLength !== pendingLineLength
+                || sortBy !== pendingSortBy
+                || practiceSeed !== pendingSeed
+                || _weightsStalePending);
+        _weightsStalePending = false;
     }
 
     // ---- 生成失败落地（页面 Connections 接线调用，Phase 5-part4）----
@@ -323,6 +391,15 @@ ColumnLayout {
         text: root.generating ? qsTr("正在生成…")
             : root.hasMaterial ? qsTr("共 %1 字 · %2 个薄弱字").arg(root.totalChars).arg(root.practiceChars.length) + (root.usedSeed >= 0 ? qsTr(" · 固定种子 %1").arg(root.usedSeed) : qsTr(" · 随机顺序"))
             : qsTr("按当前排序取前 %1 个薄弱字，每字练 %2 遍").arg(root.practiceCharCount).arg(root.repetitionsPerChar) + (root.practiceSeed >= 0 ? qsTr(" · 固定种子 %1").arg(root.practiceSeed) : qsTr(" · 每次随机"))
+        elide: Text.ElideRight
+    }
+
+    Text {
+        visible: root.materialStale && root.hasMaterial
+        Layout.fillWidth: true
+        typography: Typography.Caption
+        color: Theme.currentTheme.colors.systemCautionColor
+        text: qsTr("参数或排序已变更，当前预览为旧参数生成，请重新生成")
         elide: Text.ElideRight
     }
 

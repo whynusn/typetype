@@ -233,7 +233,7 @@ WeakCharsPage.qml
   -> Adapter emit weakestCharsLoaded -> QML 渲染
 
 薄弱字练习材料生成（Phase 5-part1 后端链路见 ADR-120；Phase 5-part2
-QML 入口见 ADR-121；种子控制见 ADR-125）：
+QML 入口见 ADR-121；种子控制见 ADR-125；材料过期提示见 ADR-126）：
 
 ```
 WeakCharsPage.qml -> WeakPracticeGenerator.generate()
@@ -249,6 +249,11 @@ WeakCharsPage.qml -> WeakPracticeGenerator.generate()
 参数持久化：生成器创建时 appBridge.getWeakPracticeParams() 读回
   config.json weak_practice 段，参数变更时 appBridge.setWeakPracticeParams()
   写回（见 ADR-124）
+材料过期提示：参数 / 排序 / 种子变更后旧预览标 materialStale 并出黄字
+  横幅提示重新生成（生成途中的改动由落地 pending 快照比对判定，改回
+  原值不误标）；权重字段原地变异无信号，由页面 onWeightChanged 直调
+  markMaterialStale() 补标记；开始练习不拦截旧材料，失败不碰过期标志
+  （见 ADR-126）
 ```
 
 
@@ -591,7 +596,7 @@ src/qml/weakchars/WeakCharsSortBar.qml      # 薄弱字排序条（Phase 4-part3
 src/qml/weakchars/WeakCharsWeightPanel.qml  # 薄弱字加权权重面板（Phase 4-part37：错误率/出现频率/错误次数三组权重下拉，模型 0~1 步进 0.1、初始索引 6/2/2，权重对象由页面传入共享，变化只发 weightChanged 信号，见 ADR-108）
 src/qml/weakchars/WeakCharsCharCard.qml     # 薄弱字单字卡片（Phase 4-part37：原 Repeater 委托 Frame 整体迁入，六个模型角色改为同名属性由页面委托供给，错误率阈值 >20 严重/>10 注意、高 72 不变，见 ADR-108）
 src/qml/weakchars/WeakCharsReloader.qml    # 薄弱字重载子系统（Phase 4-part46：原 reloadWeakChars() 整体迁入 reload()，根为 Item 处理器，桥接空守卫、取前 10 条、weighted 时传权重对象否则传空对象、参数顺序逐字保留，权重对象与权重面板共享同一 var 对象不复制，见 ADR-117；至此薄弱字页四组全部组件化，页面 88 行只留状态、重载实例与接线，根级具名函数清零）
-src/qml/weakchars/WeakPracticeGenerator.qml # 薄弱字练习材料生成器（Phase 5-part2：生成按钮 + 材料预览 + 开始练习整体落此组件，generate() 取前 10 字、每字 5 遍、每行 20 字，参数规则与 Reloader 一致；receiveMaterial() 落地后端结果，空材料清旧预览；startPractice() 先跳跟打页再调既有 loadFullText 全文载入，不新增后端槽，见 ADR-121；页面 100 行恰在预算内，根级具名函数仍清零；Phase 5-part3：三组 SpinBox 参数面板，字数 / 遍数 / 行长属性默认值 10 / 5 / 20、范围 1–50 / 1–20 / 5–100，generate() 现取属性传参，参数会话内有效不持久化，页面零改动，见 ADR-122；Phase 5-part4：失败路径补齐，Worker 失败经 Adapter weakPracticeFailed → Bridge 转发 → 页面 Connections → 生成器 receiveFailure，复位 generating 并显示 systemCriticalColor 错误行、不清旧预览，页面两处理器改单行后 99 行仍在预算内，见 ADR-123；Phase 5-part5：参数持久化，生成器创建时经 Bridge getWeakPracticeParams 读回 config.json weak_practice 段，参数变更经 setWeakPracticeParams 写回（越界钳制、无变化不写盘均在 RuntimeConfig 内），读回期间 _restoringParams 抑制写回，页面零改动，见 ADR-124；Phase 5-part6：种子控制，生成器新增 practiceSeed（-1 随机 / >= 0 固定）与 seedDraft 编辑缓冲、种子 SpinBox（0–999999）与随机 / 固定模式按钮、pendingSeed / usedSeed 落地快照与状态行种子说明，generate() 六参传种子，config.json weak_practice 段新增 seed 键，Bridge 在槽边界把 -1 翻译为后端 None、setWeakPracticeParams 新增四参重载，页面零改动，见 ADR-125）
+src/qml/weakchars/WeakPracticeGenerator.qml # 薄弱字练习材料生成器（Phase 5-part2：生成按钮 + 材料预览 + 开始练习整体落此组件，generate() 取前 10 字、每字 5 遍、每行 20 字，参数规则与 Reloader 一致；receiveMaterial() 落地后端结果，空材料清旧预览；startPractice() 先跳跟打页再调既有 loadFullText 全文载入，不新增后端槽，见 ADR-121；页面 100 行恰在预算内，根级具名函数仍清零；Phase 5-part3：三组 SpinBox 参数面板，字数 / 遍数 / 行长属性默认值 10 / 5 / 20、范围 1–50 / 1–20 / 5–100，generate() 现取属性传参，参数会话内有效不持久化，页面零改动，见 ADR-122；Phase 5-part4：失败路径补齐，Worker 失败经 Adapter weakPracticeFailed → Bridge 转发 → 页面 Connections → 生成器 receiveFailure，复位 generating 并显示 systemCriticalColor 错误行、不清旧预览，页面两处理器改单行后 99 行仍在预算内，见 ADR-123；Phase 5-part5：参数持久化，生成器创建时经 Bridge getWeakPracticeParams 读回 config.json weak_practice 段，参数变更经 setWeakPracticeParams 写回（越界钳制、无变化不写盘均在 RuntimeConfig 内），读回期间 _restoringParams 抑制写回，页面零改动，见 ADR-124；Phase 5-part6：种子控制，生成器新增 practiceSeed（-1 随机 / >= 0 固定）与 seedDraft 编辑缓冲、种子 SpinBox（0–999999）与随机 / 固定模式按钮、pendingSeed / usedSeed 落地快照与状态行种子说明，generate() 六参传种子，config.json weak_practice 段新增 seed 键，Bridge 在槽边界把 -1 翻译为后端 None、setWeakPracticeParams 新增四参重载，页面零改动，见 ADR-125；Phase 5-part7：材料过期提示，generate() 记 pending* 请求快照、receiveMaterial() 落地记 used* 并比对当前参数 / 排序 / 种子判定 materialStale，参数 / 排序变更经自有信号标过期、权重原地变异由页面 onWeightChanged 直调 markMaterialStale() 补标记（生成途中记 _weightsStalePending、落地并入判定），过期横幅 systemCautionColor 黄字提示重新生成、开始练习不拦截，失败不碰过期标志，页面 100 行恰在预算内，见 ADR-126）
 src/qml/upload/                            # UploadTextPage 拆分区块（UploadTitleCard/UploadContentCard/UploadContentArea/UploadActionBar/UploadSubmitHandler/UploadBridgeSync，六组全部组件化后页面只持有上传状态、通知与信号接线，见 ADR-109/ADR-114/ADR-117）
 src/qml/upload/UploadTitleCard.qml         # 导入文本标题卡片（Phase 4-part38：标题 SettingCard + 宽 260 标题输入框，标题文本以别名转发，页面以别名读写与清空，见 ADR-109）
 src/qml/upload/UploadContentCard.qml       # 导入文本内容卡片（Phase 4-part38：内容 SettingCard + 文件导入按钮，字数上限由页面传入，点击只发 importRequested 信号，见 ADR-109）
@@ -612,6 +617,7 @@ Phase 5 第三个里程碑（part3，见 ADR-122）：薄弱字练习生成参�
 Phase 5 第四个里程碑（part4，见 ADR-123）：薄弱字练习生成失败路径补齐——此前 Worker 失败只写日志，QML generating 永不复位（按钮永久禁用、转圈不止、无反馈）；本轮 Adapter 新增 weakPracticeFailed 信号、Bridge 薄转发、生成器 receiveFailure 复位并显示错误行且不清旧预览；页面两处理器改单行后 99 行，仍在 Phase 4 收口预算内。
 Phase 5 第五个里程碑（part5，见 ADR-124）：薄弱字练习生成参数持久化落地——config.json 新增独立 weak_practice 段（不复用 ui 字典，避开 RinUI 直写并发语义），Bridge 新增 get/setWeakPracticeParams 两槽（写法与分片偏好槽对齐，无属性通知，薄弱字页单实例）；生成器创建时读回一次、参数变更即写回，读回期间 _restoringParams 抑制写回、越界钳制与无变化不写盘均在 RuntimeConfig 内；WeakCharsPage 零改动、仍在预算内。
 Phase 5 第六个里程碑（part6，见 ADR-125）：薄弱字练习生成顺序种子控制落地——后端 part1 起就支持的 seed 首次暴露到界面：生成器新增 practiceSeed（-1 每次随机 / >= 0 固定种子，种子 SpinBox 0–999999 改值即选固定、模式按钮在随机 / 固定间切换、种子行状态明示）与 pendingSeed / usedSeed 落地快照（失败不覆盖旧预览的种子说明）；config.json weak_practice 段新增 seed 键（负值归一为 -1、上限不钳制、旧配置缺失回随机）；Bridge generateWeakPractice 在槽边界把 QML 的 -1 翻译为后端 None，setWeakPracticeParams 新增四参重载（三参旧调用保持现种子）；WeakCharsPage 零改动、仍在预算内，weakchars 目录仍为 4 个组件。
+Phase 5 第七个里程碑（part7，见 ADR-126）：薄弱字练习材料过期提示落地——生成器新增 materialStale 标志与 pending* / used* 快照：generate() 记请求时刻参数 / 排序，receiveMaterial() 落地比对当前值判定过期（生成途中改回原值不误标，空材料清过期标志）；参数 / 排序 / 种子变更经自有信号标过期，权重原地变异无信号、由页面 onWeightChanged 直调 markMaterialStale() 补标记（生成途中记待处理标志、落地并入判定）；过期横幅黄字提示重新生成、开始练习不拦截旧材料、失败不碰过期标志；页面 99 行 → 100 行恰在收口预算内，weakchars 目录仍为 4 个组件。
 
 src/qml/pages/TextLoadHubPage.qml           # 6 来源 tab（本地/开源/练单/晴发文/AI/自定义）+ Segmented 切换
 src/qml/hub/HubLaunchHandler.qml            # 载文中心启动编排（Phase 4-part16：请求组装 / 分发 / 分片源 / 联邦条目 / 物化文本三路启动 + 切片参数判定，十路信号，不直引 appBridge 与面板；页面只做实例、输入供给与信号动作执行，见 ADR-087）
