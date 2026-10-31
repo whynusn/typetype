@@ -67,3 +67,14 @@ class CharStatsRepository(Protocol):
         增量快照导出的水位推进（Phase 6-part2）。空列表时无操作。
         """
         ...
+
+    def replace_all(self, stats: list[CharStat]) -> None:
+        """原子替换整张表：删除全部行后写入给定行集。
+
+        恢复（Phase 6-part3）的底层原语：导入是 max 合并、不可逆，
+        只有整表替换才能把一次误导入精确回滚到备份时的状态。
+        写入行一律标脏（is_dirty=1、last_synced_at 清空，与
+        save_batch 语义一致），恢复后的状态可经下一次增量导出
+        继续传播；空列表表示清空整表。
+        """
+        ...

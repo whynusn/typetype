@@ -231,6 +231,37 @@ class SqliteCharStatsRepository:
                     [synced_at, *chars],
                 )
 
+    def replace_all(self, stats: list[CharStat]) -> None:
+        """原子替换整张表：先删全部行，再写入给定行集（Phase 6-part3 恢复原语）。
+
+        DELETE + INSERT 包在同一 `with conn:` 事务里，中途失败整批
+        回滚，不会出现“旧表已删、新表只写一半”的中间态。写入行
+        一律标脏（is_dirty=1、last_synced_at=NULL，与 save_batch
+        语义一致），恢复后的状态可经下一次增量导出继续传播。
+        """
+        now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        with self._lock:
+            conn = self._connection()
+            with conn:
+                conn.execute("DELETE FROM char_stats")
+                if stats:
+                    conn.executemany(
+                        "INSERT INTO char_stats (char, char_count, error_char_count, total_ms, min_ms, max_ms, last_seen, last_synced_at, is_dirty) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?, NULL, 1)",
+                        [
+                            (
+                                s.char,
+                                s.char_count,
+                                s.error_char_count,
+                                s.total_ms,
+                                s.min_ms,
+                                s.max_ms,
+                                s.last_seen or now,
+                            )
+                            for s in stats
+                        ],
+                    )
+
     @staticmethod
     def _row_to_stat(row: tuple) -> CharStat:
         return CharStat(

@@ -171,6 +171,53 @@ class CharStatsService:
                 self._cache[stat.char] = stat
         return report
 
+    def preview_import(self, payload: object) -> dict:
+        """干跑导入：只算合并结果，不写盘（Phase 6-part3）。
+
+        与 import_snapshot 共用同一校验与同一 merge_stats，故预览
+        的报告与真实导入一致；区别是本方法不 flush、不 save、不
+        改缓存——连未落库的会话击键也不会被顺带写盘，预览前后
+        持久态严格不变。返回报告 + changed_chars（新增或字段确实
+        变化的字，按码点排序；重复导入同一快照时为空）。
+        注意：预览以持久库为准；调用方若有未 flush 的会话击键，
+        真实导入会先 flush 再合并，个别字的合并结果可能与预览
+        不同——CLI 路径无会话缓存，预览即精确。
+        """
+        incoming = snapshot_from_dict(payload)
+        existing = self._repo.get_batch([stat.char for stat in incoming])
+        affected, report = merge_stats(existing, incoming)
+        before = {stat.char: stat for stat in existing}
+        changed_chars = sorted(
+            stat.char
+            for stat in affected
+            if stat.char not in before or before[stat.char] != stat
+        )
+        return {**report, "changed_chars": changed_chars}
+
+    def restore_snapshot(self, payload: object) -> dict[str, int]:
+        """从全量快照恢复整库：整表替换，不是合并（Phase 6-part3）。
+
+        导入是 max 合并、不可逆：一次误导入（错文件、被抬高的计数）
+        无法靠“再导一次”撤销。本方法把库精确恢复到备份快照的
+        状态——备份里没有的字会被删除，备份里的计数原样写回。
+        只接受全量快照（kind 缺失视为 full、kind="delta" 拒绝）：
+        用增量包恢复会误删全部非增量行，是数据丢失陷阱，必须挡住。
+        恢复后会话缓存与库一致（不在备份里的字从缓存逐出），
+        会话级慢字缓存不受影响；恢复行经 replace_all 一律标脏，
+        可经下一次增量导出继续传播。
+        """
+        if not isinstance(payload, dict) or payload.get("kind", "full") != "full":
+            raise ValueError(
+                "restore requires a full snapshot "
+                f"(got kind={payload.get('kind') if isinstance(payload, dict) else type(payload).__name__!r})"
+            )
+        incoming = snapshot_from_dict(payload)
+        self.flush()
+        self._repo.replace_all(incoming)
+        self._cache = {stat.char: stat for stat in incoming}
+        self._dirty.clear()
+        return {"restored": len(incoming)}
+
     def get_slow_chars(
         self, threshold_ms: float = 500.0, limit: int = 10
     ) -> list[tuple[str, float]]:

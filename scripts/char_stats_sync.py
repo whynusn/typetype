@@ -3,7 +3,8 @@
 用法：
     uv run python scripts/char_stats_sync.py export [--db PATH] [--out FILE]
     uv run python scripts/char_stats_sync.py export --delta [--no-mark-synced] [--db PATH] [--out FILE]
-    uv run python scripts/char_stats_sync.py import --file FILE [--db PATH]
+    uv run python scripts/char_stats_sync.py import --file FILE [--db PATH] [--dry-run] [--backup-to FILE]
+    uv run python scripts/char_stats_sync.py restore --file FILE [--db PATH]
 
 说明：
 - 不依赖服务器、不启动 UI、不 import Qt：导出本机字符统计库为
@@ -16,6 +17,10 @@
   的行，缺省同时推进水位（标已同步）；--no-mark-synced 只预览
   不推进水位。import 对 full / delta 一视同仁，合并行经
   save_batch 自动标脏，可继续向第三台设备传播。
+- import --dry-run / --backup-to 与 restore（Phase 6-part3，见 ADR-133）：
+  干跑只算合并预览不写盘；导入前可把当前全库备份为全量快照
+  （备份写失败则取消导入）；restore 从全量快照整表替换恢复，
+  增量快照拒绝恢复（会误删非增量行）。
 """
 
 from __future__ import annotations
@@ -80,9 +85,43 @@ def _cmd_import(args: argparse.Namespace) -> int:
     except ValueError as exc:
         print(f"错误：快照校验失败：{exc}", file=sys.stderr)
         return 2
+    if args.dry_run and args.backup_to:
+        print("错误：--dry-run 与 --backup-to 不能同用", file=sys.stderr)
+        return 2
     repo = SqliteCharStatsRepository(db_path=args.db)
     try:
         repo.init_db()
+        if args.dry_run:
+            # 干跑：只算合并结果，不 save、不改水位、不写盘。
+            existing = repo.get_batch([stat.char for stat in incoming])
+            _affected, report = merge_stats(existing, incoming)
+            before = {stat.char: stat for stat in existing}
+            changed_chars = sorted(
+                stat.char
+                for stat in _affected
+                if stat.char not in before or before[stat.char] != stat
+            )
+            print(
+                json.dumps(
+                    {**report, "changed_chars": changed_chars}, ensure_ascii=False
+                )
+            )
+            return 0
+        if args.backup_to:
+            # 先备份当前全库再合并：备份写失败则放弃导入，库严格不变。
+            # 备份复用全量快照格式，可直接作 restore 的输入。
+            try:
+                backup = snapshot_to_dict(repo.get_all())
+                Path(args.backup_to).write_text(
+                    json.dumps(backup, ensure_ascii=False, indent=2) + "\n",
+                    encoding="utf-8",
+                )
+            except OSError as exc:
+                print(
+                    f"错误：无法写入备份文件 {args.backup_to}：{exc}，导入已取消",
+                    file=sys.stderr,
+                )
+                return 2
         existing = repo.get_batch([stat.char for stat in incoming])
         affected, report = merge_stats(existing, incoming)
         if affected:
@@ -90,6 +129,37 @@ def _cmd_import(args: argparse.Namespace) -> int:
     finally:
         repo.close()
     print(json.dumps(report, ensure_ascii=False))
+    return 0
+
+
+def _cmd_restore(args: argparse.Namespace) -> int:
+    # 先读文件、整包校验，再开库：非法快照零写盘；增量快照拒绝恢复
+    # （用局部包整表替换会误删全部非增量行，见 ADR-133）。
+    try:
+        with Path(args.file).open(encoding="utf-8") as f:
+            raw = json.load(f)
+    except (OSError, json.JSONDecodeError) as exc:
+        print(f"错误：无法读取快照文件 {args.file}：{exc}", file=sys.stderr)
+        return 2
+    if not isinstance(raw, dict) or raw.get("kind", "full") != "full":
+        kind = raw.get("kind") if isinstance(raw, dict) else type(raw).__name__
+        print(
+            f"错误：恢复只接受全量快照，当前 kind={kind!r}",
+            file=sys.stderr,
+        )
+        return 2
+    try:
+        incoming = snapshot_from_dict(raw)
+    except ValueError as exc:
+        print(f"错误：快照校验失败：{exc}", file=sys.stderr)
+        return 2
+    repo = SqliteCharStatsRepository(db_path=args.db)
+    try:
+        repo.init_db()
+        repo.replace_all(incoming)
+    finally:
+        repo.close()
+    print(json.dumps({"restored": len(incoming)}, ensure_ascii=False))
     return 0
 
 
@@ -111,7 +181,23 @@ def build_parser() -> argparse.ArgumentParser:
     importer = sub.add_parser("import", help="导入快照 JSON 并合并")
     importer.add_argument("--file", required=True, help="快照 JSON 文件")
     importer.add_argument("--db", default=_default_db(), help="字符统计库路径")
+    importer.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="干跑：只打印合并预览（报告 + changed_chars），不写盘",
+    )
+    importer.add_argument(
+        "--backup-to",
+        default=None,
+        help="导入前把当前全库备份为全量快照写入该文件（写失败则取消导入）",
+    )
     importer.set_defaults(func=_cmd_import)
+    restorer = sub.add_parser(
+        "restore", help="从全量快照恢复整库（整表替换，不是合并）"
+    )
+    restorer.add_argument("--file", required=True, help="全量快照 JSON 文件")
+    restorer.add_argument("--db", default=_default_db(), help="字符统计库路径")
+    restorer.set_defaults(func=_cmd_restore)
     return parser
 
 

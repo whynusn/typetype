@@ -292,6 +292,23 @@ WeakCharsPage.qml -> WeakPracticeGenerator.generate()
 收敛性由 max 合并保证，不由水位保证。求和式合并（设备维度增量
 协议）与远端传输仍未立项。
 
+### 字符统计同步导入安全网（Phase 6-part3，见 ADR-133）
+
+```
+导入前：scripts/char_stats_sync.py import --dry-run --file 快照.json
+  -> 与真实导入同一校验与同一 merge_stats，只打印报告 +
+     changed_chars（新增字与字段确实变化的字），不 flush、不写盘
+导入时：import --backup-to 备份.json（顺序：校验快照 -> 写备份 ->
+  合并写盘；备份写失败则取消导入；--dry-run 与 --backup-to 同用拒绝）
+误导入后：scripts/char_stats_sync.py restore --file 备份.json
+  -> 只接受全量快照（kind="delta" 拒绝，防误删非增量行）
+  -> SqliteCharStatsRepository.replace_all()（DELETE + INSERT 同一事务）
+     整表替换：备份里没有的字删除、计数原样写回、恢复行一律标脏
+```
+
+注意：`changed` 只计已存在且字段确实变化的行（新增字计入 `new`），
+而 `changed_chars` 含新增字与变化字两类，两者口径不同是故意的。
+
 ### OTA 更新链路
 
 ```
@@ -660,6 +677,7 @@ Phase 5 第十个里程碑（part10，见 ADR-129）：薄弱字练习材料逐�
 Phase 5 第十一个里程碑（part11，见 ADR-130）：Phase 5 完成宣告与收口门禁——本轮不再抽取新子系统，实地审计 part1–part10 闭环（生成、参数、持久化、种子、过期、复制、加权、明细）与练后统计回流（跟打结束与页面重激活均触发薄弱字重载）后宣告 Phase 5 完成；新增 tests/test_qml_phase5_closure.py 门禁（薄弱字页面预算 100 行、weakchars 6 组件与 qmldir 注册齐全、QML 总数 ≥97、ADR 120–129 连续且 130 存在、弱练习链路文件与五组专项测试齐全）；WeakCharsPage 零改动、仍为 100 行。
 Phase 6 首个里程碑（part1，见 ADR-131）：字符统计离线快照同步落地——纯领域模块 char_stats_sync（快照序列化用原始累计字段 totalMs、整包严格校验、复用 CharStat.merge() max 语义且只返回受影响行）+ CharStatsService.export_snapshot() / import_snapshot()（导出先 flush 读库全集、导入先校验再合并并刷新会话缓存）+ 离线 CLI scripts/char_stats_sync.py（export / import，不 import Qt，非法快照返回码 2 且零写盘）；附带修正 CharStat.merge() 在自身 min_ms==0 时恒假的 min 合并缺陷；QML 与 Bridge 零改动、页面仍为 100 行。
 Phase 6 第二个里程碑（part2，见 ADR-132）：字符统计增量快照同步落地——快照新增 kind 键（full / delta，缺失视为 full、非法值整包拒绝，合并语义与 kind 无关）+ 仓库协议新增 get_dirty() / mark_synced()（is_dirty / last_synced_at 从只写不读变为增量水位）+ CharStatsService.export_delta_snapshot()（先 flush 再读脏行，缺省推进水位、空增量不写水位）+ CLI export --delta [--no-mark-synced]；导入行经 save_batch 自动标脏，可向第三台设备传播；QML 与 Bridge 零改动。
+Phase 6 第三个里程碑（part3，见 ADR-133）：字符统计同步导入安全网落地——仓库协议新增 replace_all()（DELETE + INSERT 同一事务整表替换）+ CharStatsService.preview_import()（干跑预览：同一校验与同一 merge_stats，报告 + changed_chars，不 flush、不写盘）/ restore_snapshot()（只接受全量快照，增量快照拒绝，缓存同步逐出）+ CLI import --dry-run / --backup-to（校验 -> 写备份 -> 合并，备份失败取消导入）/ restore；QML 与 Bridge 零改动。
 
 src/qml/pages/TextLoadHubPage.qml           # 6 来源 tab（本地/开源/练单/晴发文/AI/自定义）+ Segmented 切换
 src/qml/hub/HubLaunchHandler.qml            # 载文中心启动编排（Phase 4-part16：请求组装 / 分发 / 分片源 / 联邦条目 / 物化文本三路启动 + 切片参数判定，十路信号，不直引 appBridge 与面板；页面只做实例、输入供给与信号动作执行，见 ADR-087）
@@ -786,7 +804,7 @@ src/qml/typing/TypingMainLayout.qml          # 跟打页主布局（Phase 4-part
 | 优先级 | 方向 |
 |:--- |:---|
 | 高 | 基于薄弱字自动生成练习材料（后端链路见 ADR-120，QML 入口与载入跟打见 ADR-121，已端到端落地；生成参数可调面板见 ADR-122；生成参数持久化见 ADR-124；按错误率加权遍数见 ADR-128；逐字明细见 ADR-129；Phase 5 已收口完成，见 ADR-130） |
-| 中 | 远端同步字符统计 / AI Typing Coach（离线快照载体见 ADR-131：导出 / 导入 / 合并已落地；增量快照见 ADR-132：脏行导出与水位推进已落地；远端传输与求和式合并仍未立项） |
+| 中 | 远端同步字符统计 / AI Typing Coach（离线快照载体见 ADR-131：导出 / 导入 / 合并已落地；增量快照见 ADR-132：脏行导出与水位推进已落地；导入安全网见 ADR-133：干跑预览 / 导入前备份 / 全量恢复已落地；远端传输与求和式合并仍未立项） |
 | 低 | 更细粒度学习分析 |
 
 ---
