@@ -42,7 +42,7 @@ def test_component_declares_expected_interface():
     # 两个 FontLoader + 一个 FontMetrics 整体迁入
     assert source.count("FontLoader {") == 2
     assert source.count("FontMetrics {") == 1
-    assert 'source: resourceBaseUrl + "fonts/LXGWWenKai-Regular.ttf"' in source
+    assert 'source: resourceBaseUrl + "fonts/LXGWWenKai-Regular-subset.ttf"' in source
     # 用户字体回退链与原页面逐字一致：用户就绪 > 内置就绪 > monospace
     assert "userFontLoader.status === FontLoader.Ready" in source
     assert "defaultFontLoader.status === FontLoader.Ready" in source

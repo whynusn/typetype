@@ -687,6 +687,23 @@ src/qml/typing/TypingMainLayout.qml          # 跟打页主布局（Phase 4-part
 
 ---
 
+## 分发打包（ADR-118）
+
+> 决策依据：ADR-118（`docs/decisions/118-phase4-distribution-slimming-subset-fonts.md`）。
+
+| 项目 | 位置 / 做法 |
+|:---|:---|
+| 打包 workflow | `.github/workflows/build-release.yml` 三任务（Linux / Windows / macOS），Nuitka 数据包含项三任务一致，统一排除 Qt 翻译与 WebEngine |
+| 发版字体 | 只发子集字体 `resources/fonts/*-subset.ttf`（GB2312 + ASCII + 标点，合计约 1.3 MiB）；全量字体保留在仓库内作为子集源，不进包 |
+| 清单清查 | `scripts/packaging_inventory.py`（纯标准库）：展开 workflow 包含项求和、报告缺失项与跨任务漂移、列出 `resources/` 未进包文件 |
+| 清单门禁 | `tests/test_packaging_inventory.py`、`tests/test_packaging_fonts.py`：发版字体只能是子集、未进包文件只能是两份全量子集源、代码 / QML / workflow 不得引用全量字体文件名 |
+
+注意：子集文件虽然后缀是 `.ttf`，实际是 WOFF2 容器，Qt 实测可加载，
+族名与全量一致；练单词库与字提表中超出 GB2312 的字符在子集发版下
+走 Qt 回退字体，与 2026-03 至 05 发版行为一致。
+
+---
+
 ## 后续方向
 
 | 优先级 | 方向 |

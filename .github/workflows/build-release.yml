@@ -85,8 +85,8 @@ jobs:
             --include-data-dir=resources/texts=resources/texts \
             --include-data-dir=resources/ott-repo=resources/ott-repo \
             --include-data-files=resources/images/TypeTypeLogo.png=resources/images/TypeTypeLogo.png \
-            --include-data-files=resources/fonts/HarmonyOS_Sans_SC_Regular.ttf=resources/fonts/HarmonyOS_Sans_SC_Regular.ttf \
-            --include-data-files=resources/fonts/LXGWWenKai-Regular.ttf=resources/fonts/LXGWWenKai-Regular.ttf \
+            --include-data-files=resources/fonts/HarmonyOS_Sans_SC_Regular-subset.ttf=resources/fonts/HarmonyOS_Sans_SC_Regular-subset.ttf \
+            --include-data-files=resources/fonts/LXGWWenKai-Regular-subset.ttf=resources/fonts/LXGWWenKai-Regular-subset.ttf \
             --include-data-dir=resources/trainer=resources/trainer \
             --include-data-dir=resources/ziti=resources/ziti \
             --include-data-dir=resources/updater=resources/updater
@@ -164,8 +164,8 @@ jobs:
             --include-data-dir=resources/texts=resources/texts `
             --include-data-dir=resources/ott-repo=resources/ott-repo `
             --include-data-files=resources/images/TypeTypeLogo.png=resources/images/TypeTypeLogo.png `
-            --include-data-files=resources/fonts/HarmonyOS_Sans_SC_Regular.ttf=resources/fonts/HarmonyOS_Sans_SC_Regular.ttf `
-            --include-data-files=resources/fonts/LXGWWenKai-Regular.ttf=resources/fonts/LXGWWenKai-Regular.ttf `
+            --include-data-files=resources/fonts/HarmonyOS_Sans_SC_Regular-subset.ttf=resources/fonts/HarmonyOS_Sans_SC_Regular-subset.ttf `
+            --include-data-files=resources/fonts/LXGWWenKai-Regular-subset.ttf=resources/fonts/LXGWWenKai-Regular-subset.ttf `
             --include-data-dir=resources/trainer=resources/trainer `
             --include-data-dir=resources/ziti=resources/ziti `
             --include-data-dir=resources/updater=resources/updater
@@ -242,8 +242,8 @@ jobs:
             --include-data-dir=resources/texts=resources/texts \
             --include-data-dir=resources/ott-repo=resources/ott-repo \
             --include-data-files=resources/images/TypeTypeLogo.png=resources/images/TypeTypeLogo.png \
-            --include-data-files=resources/fonts/HarmonyOS_Sans_SC_Regular.ttf=resources/fonts/HarmonyOS_Sans_SC_Regular.ttf \
-            --include-data-files=resources/fonts/LXGWWenKai-Regular.ttf=resources/fonts/LXGWWenKai-Regular.ttf \
+            --include-data-files=resources/fonts/HarmonyOS_Sans_SC_Regular-subset.ttf=resources/fonts/HarmonyOS_Sans_SC_Regular-subset.ttf \
+            --include-data-files=resources/fonts/LXGWWenKai-Regular-subset.ttf=resources/fonts/LXGWWenKai-Regular-subset.ttf \
             --include-data-dir=resources/trainer=resources/trainer \
             --include-data-dir=resources/ziti=resources/ziti \
             --include-data-dir=resources/updater=resources/updater
