@@ -584,6 +584,8 @@ src/qml/upload/UploadProgressSection.qml   # 导入文本上传进度区（Phase
 src/qml/shell/                             # Main.qml 拆分主壳（MainNavigation/MainGlobalNotifier，两组全部组件化后主壳只持有窗口属性、失活暂停接线与两组件实例绑定，见 ADR-110）
 src/qml/shell/MainNavigation.qml           # 应用主壳导航定义（Phase 4-part39：五项标题 / 页面 / 图标 / 位置整体迁入，纯数据 QtObject，页面 URL 以 "../pages/..." 解析后绝对 URL 与原 Main.qml 一致，共用 NavigationView 单实例缓存，见 ADR-110）
 src/qml/shell/MainGlobalNotifier.qml       # 应用主壳全局通知子系统（Phase 4-part39：AppNotificationManager 实例 + 更新提示 Connections 整体迁入，锚定 / 边距 / 宽度 / z 逐字一致，管理器以别名转发供各页 Window.window.appNotificationManager 调用，见 ADR-110；至此主壳两组全部组件化，Main.qml 41 行只留窗口属性与接线）
+Phase 4 收口（part48，见 ADR-119）：页面层组件化、分发瘦身与跟打页重做全部落地——6 页 + 主壳行数 45 / 56 / 625 / 425 / 139 / 88 / 41，根级具名函数清零；src/qml 下共 96 个 QML 文件（hub 17、typing 35、settings 8、profile 4、weakchars 4、upload 8、shell 2、components 10、managers 1、pages 6、Main 1）；ADR 072–118 连续 47 篇；发版数据三任务各 265 文件、4.6 MiB、缺失 0 项。收口不变量由 tests/test_qml_phase4_closure.py 看守（页面行数预算、组件清单下限、qmldir 存在、ADR 序列连续），超预算改动须配 ADR 说明。
+
 src/qml/pages/TextLoadHubPage.qml           # 6 来源 tab（本地/开源/练单/晴发文/AI/自定义）+ Segmented 切换
 src/qml/hub/HubLaunchHandler.qml            # 载文中心启动编排（Phase 4-part16：请求组装 / 分发 / 分片源 / 联邦条目 / 物化文本三路启动 + 切片参数判定，十路信号，不直引 appBridge 与面板；页面只做实例、输入供给与信号动作执行，见 ADR-087）
 src/qml/hub/HubBridgeSync.qml               # 载文中心桥接同步接线（Phase 4-part17：以 active 为开关的本地/练单器同步 Connections，12 个处理器，八路信号，不直引 appBridge 与页面属性；页面只做信号动作执行，订阅对话框 Connections 见 HubAddRepoDialog，见 ADR-088）
