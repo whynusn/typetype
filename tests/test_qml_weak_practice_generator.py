@@ -15,6 +15,11 @@ WeakPracticeGenerator.qml，WeakCharsPage 只做实例化、输入供给
   1–50 / 1–20 / 5–100；参数持久化（part5）：创建时经桥接读回
   config.json 的 weak_practice 段，变更时经桥接写回，无存量配置
   时读回默认值；
+- 种子控制（part6）：practiceSeed 为 -1 时每次随机、>= 0 时固定种子
+  （同一种子同字集恒得同一材料），种子输入框（0–999999）改值即选
+  固定种子，模式按钮在随机 / 固定间切换，种子本身参与持久化，
+  QML 传 -1、Bridge 在槽边界翻译为后端 None；状态行明示当前预览
+  所用的种子模式（失败不覆盖旧预览的种子说明）；
 - 失败路径（part4）：Worker 失败经 Adapter weakPracticeFailed -> Bridge
   转发 -> 页面 Connections -> 生成器 receiveFailure，复位 generating
   并展示错误文案，不清旧预览；下一轮生成或成功落地清掉文案；
@@ -74,13 +79,15 @@ def test_generator_holds_generate_body():
     assert "property int practiceCharCount: 10" in code
     assert "property int repetitionsPerChar: 5" in code
     assert "property int lineLength: 20" in code
+    assert "property int practiceSeed: -1" in code
+    assert "property int seedDraft: 0" in code
     assert "function generate() {" in code
     assert "if (bridge && !generating) {" in code
     assert "generating = true;" in code
     assert 'var w = sortBy === "weighted" ? sortWeights : {}' in code
     assert (
         "bridge.generateWeakPractice(practiceCharCount, sortBy, w, "
-        "repetitionsPerChar, lineLength);" in code
+        "repetitionsPerChar, lineLength, practiceSeed);" in code
     )
     assert 'text: qsTr("生成薄弱字练习")' in code
     assert "enabled: !root.generating" in code
@@ -93,6 +100,7 @@ def test_generator_holds_receive_and_launch_body():
     assert 'practiceText = data.text || ""' in code
     assert "practiceChars = data.chars || []" in code
     assert "totalChars = data.totalChars || 0" in code
+    assert "usedSeed = pendingSeed;" in code
     assert "function startPractice() {" in code
     assert "if (bridge && practiceText.length > 0) {" in code
     assert "navigateToTyping();" in code
@@ -207,18 +215,53 @@ def test_generator_params_persist_and_restore():
     assert "practiceCharCount = p.charCount;" in code
     assert "repetitionsPerChar = p.repetitionsPerChar;" in code
     assert "lineLength = p.lineLength;" in code
+    assert "practiceSeed = p.seed;" in code
+    assert "seedDraft = p.seed;" in code
     assert "_restoringParams = false;" in code
     assert "function persistParams() {" in code
     assert (
-        "bridge.setWeakPracticeParams(practiceCharCount, repetitionsPerChar, lineLength);"
+        "bridge.setWeakPracticeParams(practiceCharCount, repetitionsPerChar, lineLength, practiceSeed);"
         in code
     )
     assert "onPracticeCharCountChanged:" in code
     assert "onRepetitionsPerCharChanged:" in code
     assert "onLineLengthChanged:" in code
-    assert code.count("if (!_restoringParams) persistParams()") == 3
+    assert "onPracticeSeedChanged:" in code
+    assert code.count("if (!_restoringParams) persistParams()") == 4
     assert "Component.onCompleted: loadPersistedParams()" in code
     # 页面零改动：接线与预算测试已覆盖，参数属性仍不上浮页面。
     page_code = _code(_read(PAGE))
     for token in ("getWeakPracticeParams", "setWeakPracticeParams", "persistParams"):
         assert token not in page_code, "参数持久化本体在组件内，不在页面"
+    for prop in ("practiceSeed", "seedDraft", "usedSeed"):
+        assert prop not in page_code, "种子属性只属于生成器组件，不上浮到页面"
+
+
+def test_generator_seed_control():
+    # Phase 5-part6：种子输入框 + 模式切换按钮 + 状态行种子说明；
+    # 输入框改值即选固定种子，按钮在随机 / 固定间切换（固定时沿用
+    # 输入框的 seedDraft），生成时记 pendingSeed、落地时记 usedSeed。
+    code = _code(_read(GENERATOR))
+    assert "property int practiceSeed: -1" in code
+    assert "property int seedDraft: 0" in code
+    assert "property int pendingSeed: -1" in code
+    assert "property int usedSeed: -1" in code
+    assert "pendingSeed = practiceSeed;" in code
+    assert "usedSeed = pendingSeed;" in code
+    assert 'text: qsTr("种子")' in code
+    assert "value: root.seedDraft" in code
+    assert "from: 0" in code
+    assert "to: 999999" in code
+    assert (
+        "onValueChanged: { root.seedDraft = value; root.practiceSeed = value }" in code
+    )
+    assert 'text: root.practiceSeed >= 0 ? qsTr("随机顺序") : qsTr("固定顺序")' in code
+    assert (
+        "onClicked: root.practiceSeed = root.practiceSeed >= 0 ? -1 : root.seedDraft"
+        in code
+    )
+    assert 'qsTr("固定种子 %1：同一种子生成顺序相同")' in code
+    assert 'qsTr("每次随机顺序")' in code
+    assert 'qsTr(" · 固定种子 %1")' in code
+    assert 'qsTr(" · 随机顺序")' in code
+    assert 'qsTr(" · 每次随机")' in code

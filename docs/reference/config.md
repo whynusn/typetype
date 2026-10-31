@@ -125,6 +125,7 @@ AI API Key 不写入 JSON 配置，走系统密钥环 `ai_api_key`。
 | `weak_practice.char_count` | `int` | `10` | 生成取前 N 个薄弱字（钳制 1–50） |
 | `weak_practice.repetitions_per_char` | `int` | `5` | 每字重复遍数（钳制 1–20） |
 | `weak_practice.line_length` | `int` | `20` | 每行字数（钳制 5–100） |
+| `weak_practice.seed` | `int` | `-1` | 生成顺序种子：`-1` 为每次随机，`>= 0` 为固定种子（负值读回归一为 `-1`，上限不钳制，见 ADR-125） |
 
 ## UI 子字段
 

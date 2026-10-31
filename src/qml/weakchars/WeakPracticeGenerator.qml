@@ -21,10 +21,12 @@ import RinUI
 // Worker 失败经 weakPracticeFailed 到页面 Connections 再调本组件
 // receiveFailure()，复位 generating 并记 practiceError，不清旧预览；
 // 参数持久化见 Phase 5-part5 / ADR-124：创建时经桥接读回
-// config.json 的 weak_practice 段，SpinBox 变更经桥接写回）：
+// config.json 的 weak_practice 段，SpinBox 变更经桥接写回；
+// 种子控制见 Phase 5-part6 / ADR-125：practiceSeed 为 -1 时每次
+// 随机顺序，>= 0 时固定种子——同一种子同字集恒得同一材料，
+// QML 传 -1、Bridge 在槽边界翻译为后端 None，种子本身亦持久化）：
 //   generate() 按 practiceCharCount / repetitionsPerChar / lineLength
-//   三个属性传参，默认值 10 / 5 / 20 与 part2 固定值一致，seed 不指定
-//   （后端 Random(None) 每次不同顺序）；进行中置 generating，按钮
+//   三个属性与 practiceSeed 传参，默认值 10 / 5 / 20 / -1；进行中置
 //   禁用、BusyIndicator 转动，重复点击不重复发请求；后端结果经
 //   页面 Connections 交 receiveMaterial(data)，空材料（无薄弱字时
 //   后端发空 dict）清掉旧预览，不残留上一轮材料。
@@ -55,10 +57,26 @@ ColumnLayout {
     // Phase 5-part5：跨启动持久化，见 ADR-124——创建时由
     // loadPersistedParams() 经桥接读回，变更时由参数变更处理器经
     // persistParams() 写回 config.json 的 weak_practice 段；无存量
-    // 配置时读回默认值，行为与 part3 会话内一致）。
+    // 配置时读回默认值，行为与 part3 会话内一致；Phase 5-part6：
+    // 种子 practiceSeed（-1 随机 / >= 0 固定）同属持久化参数，
+    // 种子行见文件下方的种子 RowLayout，见 ADR-125）。
     property int practiceCharCount: 10
     property int repetitionsPerChar: 5
     property int lineLength: 20
+
+    // 生成顺序种子（Phase 5-part6）：-1 表示每次随机，>= 0 表示
+    // 固定种子；种子本身参与持久化，见 loadPersistedParams /
+    // persistParams。seedDraft 是种子输入框的编辑缓冲：随机模式下
+    // 仍保留上次填过的种子值，点“固定顺序”即按该值固定，不必重填；
+    // 输入框改值即视为选固定种子（practiceSeed 随之改值）。
+    property int practiceSeed: -1
+    property int seedDraft: 0
+
+    // 生成时的种子快照（Phase 5-part6）：generate() 记录 pendingSeed，
+    // receiveMaterial() 落地时才记为 usedSeed——失败不覆盖旧预览的
+    // 种子说明，状态行展示的始终是当前预览实际所用的种子模式。
+    property int pendingSeed: -1
+    property int usedSeed: -1
 
     // 读回抑制标志（Phase 5-part5）：loadPersistedParams() 批量赋值
     // 三个参数时不触发写回，否则一次启动要连写三次中间值；用户经
@@ -80,19 +98,26 @@ ColumnLayout {
             repetitionsPerChar = p.repetitionsPerChar;
         if (p.lineLength !== undefined)
             lineLength = p.lineLength;
+        if (p.seed !== undefined) {
+            practiceSeed = p.seed;
+            if (p.seed >= 0)
+                seedDraft = p.seed;
+        }
         _restoringParams = false;
     }
 
     // ---- 参数写回（Phase 5-part5：越界钳制与无变化不写盘均在
-    // RuntimeConfig.update_weak_practice_config 内完成）----
+    // RuntimeConfig.update_weak_practice_config 内完成；Phase 5-part6
+    // 起四参写回，种子一并持久化，三参旧调用在 Bridge 侧保持现种子）----
     function persistParams() {
         if (bridge)
-            bridge.setWeakPracticeParams(practiceCharCount, repetitionsPerChar, lineLength);
+            bridge.setWeakPracticeParams(practiceCharCount, repetitionsPerChar, lineLength, practiceSeed);
     }
 
     onPracticeCharCountChanged: { if (!_restoringParams) persistParams() }
     onRepetitionsPerCharChanged: { if (!_restoringParams) persistParams() }
     onLineLengthChanged: { if (!_restoringParams) persistParams() }
+    onPracticeSeedChanged: { if (!_restoringParams) persistParams() }
 
     Component.onCompleted: loadPersistedParams()
 
@@ -115,8 +140,9 @@ ColumnLayout {
         if (bridge && !generating) {
             generating = true;
             practiceError = "";
+            pendingSeed = practiceSeed;
             var w = sortBy === "weighted" ? sortWeights : {};
-            bridge.generateWeakPractice(practiceCharCount, sortBy, w, repetitionsPerChar, lineLength);
+            bridge.generateWeakPractice(practiceCharCount, sortBy, w, repetitionsPerChar, lineLength, practiceSeed);
         }
     }
 
@@ -124,6 +150,7 @@ ColumnLayout {
     function receiveMaterial(data) {
         generating = false;
         practiceError = "";
+        usedSeed = pendingSeed;
         if (!data) {
             practiceText = "";
             practiceChars = [];
@@ -221,6 +248,45 @@ ColumnLayout {
         }
     }
 
+    // ---- 生成顺序种子（Phase 5-part6：种子输入框 + 模式切换按钮；
+    // 输入框改值即选固定种子，按钮在“随机顺序 / 固定顺序”间切换，
+    // 固定时沿用输入框的 seedDraft，不必重填；种子模式由状态行明示）----
+    RowLayout {
+        Layout.fillWidth: true
+        spacing: 16
+
+        RowLayout {
+            spacing: 4
+            Text {
+                typography: Typography.Caption
+                color: Theme.currentTheme.colors.textSecondaryColor
+                text: qsTr("种子")
+            }
+            SpinBox {
+                Layout.preferredWidth: 120
+                Layout.preferredHeight: 30
+                from: 0
+                to: 999999
+                value: root.seedDraft
+                editable: true
+                onValueChanged: { root.seedDraft = value; root.practiceSeed = value }
+            }
+        }
+
+        Button {
+            Layout.preferredHeight: 30
+            text: root.practiceSeed >= 0 ? qsTr("随机顺序") : qsTr("固定顺序")
+            onClicked: root.practiceSeed = root.practiceSeed >= 0 ? -1 : root.seedDraft
+        }
+
+        Text {
+            typography: Typography.Caption
+            color: Theme.currentTheme.colors.textSecondaryColor
+            text: root.practiceSeed >= 0 ? qsTr("固定种子 %1：同一种子生成顺序相同").arg(root.practiceSeed) : qsTr("每次随机顺序")
+            elide: Text.ElideRight
+        }
+    }
+
     RowLayout {
         Layout.fillWidth: true
         spacing: 8
@@ -255,8 +321,8 @@ ColumnLayout {
         typography: Typography.Caption
         color: Theme.currentTheme.colors.textSecondaryColor
         text: root.generating ? qsTr("正在生成…")
-            : root.hasMaterial ? qsTr("共 %1 字 · %2 个薄弱字").arg(root.totalChars).arg(root.practiceChars.length)
-            : qsTr("按当前排序取前 %1 个薄弱字，每字练 %2 遍").arg(root.practiceCharCount).arg(root.repetitionsPerChar)
+            : root.hasMaterial ? qsTr("共 %1 字 · %2 个薄弱字").arg(root.totalChars).arg(root.practiceChars.length) + (root.usedSeed >= 0 ? qsTr(" · 固定种子 %1").arg(root.usedSeed) : qsTr(" · 随机顺序"))
+            : qsTr("按当前排序取前 %1 个薄弱字，每字练 %2 遍").arg(root.practiceCharCount).arg(root.repetitionsPerChar) + (root.practiceSeed >= 0 ? qsTr(" · 固定种子 %1").arg(root.practiceSeed) : qsTr(" · 每次随机"))
         elide: Text.ElideRight
     }
 

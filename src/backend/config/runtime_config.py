@@ -287,21 +287,27 @@ class TextSessionConfig:
 
 @dataclass
 class WeakPracticeConfig:
-    """薄弱字练习生成参数（Phase 5-part5，见 ADR-124）。
+    """薄弱字练习生成参数（Phase 5-part5，见 ADR-124；种子见 ADR-125）。
 
     与 QML 参数面板范围一致：字数 1–50、每字遍数 1–20、每行字数
     5–100；__post_init__ 钳制到范围内，越界旧配置读回时不抛错、
-    不静默回默认值，而是贴到最近边界。
+    不静默回默认值，而是贴到最近边界。种子 seed：-1 表示每次随机
+    （后端 Random(None)），>= 0 表示固定种子（同一种子同字集恒得
+    同一材料）；任何负值读回时统一归一为 -1，上限不钳制（Random
+    接受任意非负整数，QML 面板只开放 0–999999 的常用范围）。
     """
 
     char_count: int = 10
     repetitions_per_char: int = 5
     line_length: int = 20
+    seed: int = -1
 
     def __post_init__(self) -> None:
         self.char_count = min(50, max(1, self.char_count))
         self.repetitions_per_char = min(20, max(1, self.repetitions_per_char))
         self.line_length = min(100, max(5, self.line_length))
+        if self.seed < 0:
+            self.seed = -1
 
 
 @dataclass
@@ -888,6 +894,7 @@ class RuntimeConfig:
             char_count=cls._safe_int(wp_data.get("char_count"), 10),
             repetitions_per_char=cls._safe_int(wp_data.get("repetitions_per_char"), 5),
             line_length=cls._safe_int(wp_data.get("line_length"), 20),
+            seed=cls._safe_int(wp_data.get("seed"), -1),
         )
 
         ai_data = data.get("ai", {})
@@ -1425,6 +1432,7 @@ class RuntimeConfig:
                 "char_count": self.weak_practice.char_count,
                 "repetitions_per_char": self.weak_practice.repetitions_per_char,
                 "line_length": self.weak_practice.line_length,
+                "seed": self.weak_practice.seed,
             },
             "ui": self.ui,
         }
@@ -1505,12 +1513,15 @@ class RuntimeConfig:
         char_count: int | None = None,
         repetitions_per_char: int | None = None,
         line_length: int | None = None,
+        seed: int | None = None,
     ) -> None:
-        """更新薄弱字练习生成参数并持久化（Phase 5-part5，见 ADR-124）。
+        """更新薄弱字练习生成参数并持久化（Phase 5-part5，见 ADR-124；种子见 ADR-125）。
 
         未传字段保持现值；越界值由 WeakPracticeConfig 钳制到 QML
         面板范围；与现值相等时不写盘——QML 参数变更处理器在读回
         与初始绑定时也会触发写调用，无变化不写可避免启动时多余写盘。
+        种子语义：None 表示不传（保持现值），-1 表示每次随机，
+        >= 0 表示固定种子；负值经 WeakPracticeConfig 归一为 -1。
         """
         current = self.weak_practice
         updated = WeakPracticeConfig(
@@ -1528,6 +1539,9 @@ class RuntimeConfig:
                 self._safe_int(line_length, current.line_length)
                 if line_length is not None
                 else current.line_length
+            ),
+            seed=(
+                self._safe_int(seed, current.seed) if seed is not None else current.seed
             ),
         )
         if updated == current:
