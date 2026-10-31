@@ -1,8 +1,9 @@
-"""上传页整页组件化接口测试（Phase 4-part38）。
+"""上传页整页组件化接口测试（Phase 4-part38，part43 续）。
 
 无需 Qt 的静态接口交叉检查：UploadTextPage 的标题卡片 / 内容卡片 /
 内容显示区 / 按钮行四组必须整体位于 upload/ 新组件内，页面只持有
-上传状态、表单清空与提交校验、通知与桥接接线。
+上传状态、表单清空、通知与信号接线；提交校验与桥接回流见
+test_qml_upload_submit_sync.py（Phase 4-part43）。
 
 关键语义（逐字保留原页面实现，仅一处等价改动）：
 - 标题卡片：标题 SettingCard + 宽 260 的标题输入框整体迁入，
@@ -16,10 +17,8 @@
 - 按钮行：取消 / 导入按钮行整体迁入，上传中状态由页面传入（导入
   按钮禁用与上传中绑定），点击只发信号，页面负责清空与提交；
 - 页面保留：uploading/filePath/maxContentLength 状态、clearForm、
-  showInfo（验证类错误 5000ms、其余 2500ms）、submitUpload 三段
-  校验（标题空 / 无内容 / 手动输入超限）与桥接调用（有文件走
-  uploadTextFromFile、否则走 uploadText，目标恒为本地）、上传进度条
-  与三路桥接信号处理。
+  showInfo（验证类错误 5000ms、其余 2500ms）、上传进度条与信号
+  接线（提交走 UploadSubmitHandler、回流走 UploadBridgeSync）。
 
 注意：这只是接口契约测试，不能替代冒烟 / 真机验收；QML 真实加载
 由 tests/ui_probe 冒烟覆盖。
@@ -150,7 +149,7 @@ def test_page_only_orchestrates():
     assert "appBridge.openTextFileDialog()" in code
     assert "onLimitReached:" in code
     assert "onCancelRequested: clearForm()" in code
-    assert "onUploadRequested: submitUpload()" in code
+    assert "onUploadRequested: uploadSubmitHandler.submit()" in code
     for forbidden in (
         "TextField {",
         "TextArea {",
@@ -166,7 +165,7 @@ def test_page_only_orchestrates():
         assert forbidden not in code, f"page must not hold {forbidden}"
 
 
-def test_page_keeps_state_clear_submit_and_bridge_wiring():
+def test_page_keeps_state_clear_and_signal_wiring():
     code = _code(_read(PAGE))
     assert "property bool uploading: false" in code
     assert 'property string filePath: ""' in code
@@ -176,19 +175,28 @@ def test_page_keeps_state_clear_submit_and_bridge_wiring():
     assert 'contentArea.contentText = ""' in code
     assert "function showInfo(severity, title, text)" in code
     assert "severity === Severity.Error ? 5000 : 2500" in code
-    assert "function submitUpload()" in code
-    assert "titleCard.titleText.trim()" in code
-    assert "contentArea.contentText.trim()" in code
+    # 提交与回流本体已迁入 upload/ 新组件（见
+    # test_qml_upload_submit_sync.py）：页面只留信号接线，桥接调用
+    # 仍在页面接线里（有文件走 uploadTextFromFile、否则走 uploadText，
+    # 目标恒为本地）。
+    assert "UploadSubmitHandler {" in code
+    assert "id: uploadSubmitHandler" in code
+    assert "UploadBridgeSync {" in code
+    assert "id: uploadBridgeSync" in code
     assert (
-        'appBridge.uploadTextFromFile(title, uploadPage.filePath, "custom", true, false)'
-        in code
+        'appBridge.uploadTextFromFile(title, filePath, "custom", true, false)' in code
     )
-    assert (
-        'appBridge.uploadText(title, contentArea.contentText.trim(), "custom", true, false)'
-        in code
-    )
+    assert 'appBridge.uploadText(title, text, "custom", true, false)' in code
     assert "visible: uploadPage.uploading" in code
-    assert "function onUploadResult(success, message, textId)" in code
+    assert "onUploadResultReceived:" in code
     assert "contentArea.previewText = preview" in code
-    assert "function onTextFilePathLoaded(path)" in code
+    assert "onTextFilePathLoadedReceived:" in code
     assert "uploadPage.filePath = path" in code
+    for forbidden in (
+        "function submitUpload()",
+        "Connections {",
+        "function onUploadResult(",
+        "function onTextFileLoaded(",
+        "function onTextFilePathLoaded(",
+    ):
+        assert forbidden not in code, f"page must not hold {forbidden}"

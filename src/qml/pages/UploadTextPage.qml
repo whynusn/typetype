@@ -34,38 +34,6 @@ FluentPage {
         }
     }
 
-    function submitUpload() {
-        var title = titleCard.titleText.trim();
-        if (!title) {
-            showInfo(Severity.Error, qsTr("验证失败"), qsTr("请输入标题"));
-            return;
-        }
-
-        // 检查内容：文件路径或手动输入
-        var hasFile = uploadPage.filePath !== "";
-        var hasContent = contentArea.contentText.trim() !== "";
-        if (!hasFile && !hasContent) {
-            showInfo(Severity.Error, qsTr("验证失败"), qsTr("请选择文件或输入内容"));
-            return;
-        }
-
-        // 手动输入时检查字数
-        if (!hasFile && contentArea.contentText.length > maxContentLength) {
-            showInfo(Severity.Error, qsTr("验证失败"), qsTr("内容超出字数限制，请精简内容或使用文件导入"));
-            return;
-        }
-
-        uploadPage.uploading = true;
-        if (appBridge) {
-            // 目标恒为本地文本库（云端上传已随 ADR-013 移除，参数保留兼容）
-            if (hasFile) {
-                appBridge.uploadTextFromFile(title, uploadPage.filePath, "custom", true, false);
-            } else {
-                appBridge.uploadText(title, contentArea.contentText.trim(), "custom", true, false);
-            }
-        }
-    }
-
     // 标题（见 upload/UploadTitleCard.qml，Phase 4-part38）：
     // 标题卡片整体迁入组件；页面只以别名读写标题文本与清空。
     UploadTitleCard {
@@ -94,6 +62,29 @@ FluentPage {
         }
     }
 
+    // 提交校验（见 upload/UploadSubmitHandler.qml，Phase 4-part43）：
+    // 原 submitUpload() 三段校验与两路桥接分发整体迁入组件；
+    // 页面只做实例化、输入供给（标题 / 内容 / 文件路径 / 字数上限
+    // 均以绑定供给，提交时现取）与信号接线（校验失败弹验证提示、
+    // 分发时先置 uploading 再调桥接，目标恒为本地），不再持有
+    // 提交校验本体。
+    UploadSubmitHandler {
+        id: uploadSubmitHandler
+        titleText: titleCard.titleText
+        contentText: contentArea.contentText
+        filePath: uploadPage.filePath
+        maxContentLength: uploadPage.maxContentLength
+        onValidationFailed: showInfo(Severity.Error, title, text)
+        onUploadFromFileRequested: {
+            uploadPage.uploading = true;
+            if (appBridge) appBridge.uploadTextFromFile(title, filePath, "custom", true, false);
+        }
+        onUploadFromTextRequested: {
+            uploadPage.uploading = true;
+            if (appBridge) appBridge.uploadText(title, text, "custom", true, false);
+        }
+    }
+
     // 上传进度
     ProgressBar {
         Layout.fillWidth: true
@@ -108,18 +99,22 @@ FluentPage {
 
     // 取消 / 导入按钮行（见 upload/UploadActionBar.qml，Phase 4-part38）：
     // 按钮行整体迁入组件；上传中状态由页面传入，取消与导入走信号，
-    // 页面负责清空与导入校验、桥接调用。
+    // 页面负责清空与提交（提交走 UploadSubmitHandler.submit()）。
     UploadActionBar {
         uploading: uploadPage.uploading
         onCancelRequested: clearForm()
-        onUploadRequested: submitUpload()
+        onUploadRequested: uploadSubmitHandler.submit()
     }
 
-    Connections {
-        target: appBridge
-        enabled: appBridge !== null
-
-        function onUploadResult(success, message, textId) {
+    // 桥接回流接线（见 upload/UploadBridgeSync.qml，Phase 4-part43）：
+    // 原 AppBridge Connections 三路处理器整体迁入组件；页面只做
+    // 实例化、桥接供给与信号接线（上传结果先清 uploading 再按成败
+    // 分支、文件内容按有无分支、文件路径写入 filePath），不再直写
+    // Connections 处理体。
+    UploadBridgeSync {
+        id: uploadBridgeSync
+        bridge: appBridge
+        onUploadResultReceived: {
             uploadPage.uploading = false;
             if (success) {
                 clearForm();
@@ -128,7 +123,7 @@ FluentPage {
                 showInfo(Severity.Error, qsTr("导入失败"), message);
             }
         }
-        function onTextFileLoaded(preview) {
+        onTextFileLoadedReceived: {
             if (preview) {
                 contentArea.previewText = preview;
                 showInfo(Severity.Info, qsTr("文件已导入"), qsTr("已显示前 20 行预览，上传时直接传输文件"));
@@ -136,7 +131,7 @@ FluentPage {
                 showInfo(Severity.Error, qsTr("导入失败"), qsTr("无法读取文件内容"));
             }
         }
-        function onTextFilePathLoaded(path) {
+        onTextFilePathLoadedReceived: {
             uploadPage.filePath = path;
         }
     }
