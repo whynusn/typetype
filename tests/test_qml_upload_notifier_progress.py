@@ -2,7 +2,8 @@
 
 无需 Qt 的静态接口交叉检查：UploadTextPage 原 showInfo() 辅助函数与
 原内联不确定进度条 / 撑满填充必须整体位于 upload/ 新组件内，页面
-只做实例化、状态供给与信号接线，具名函数只剩 clearForm。
+只做实例化、状态供给与信号接线，具名函数清零（Phase 4-part46：
+表单清空改为三处调用点直写）。
 
 关键语义（逐字保留原页面实现，仅调用点改道）：
 - 通知（UploadNotifier）：show(severity, title, text) 在 Item 作用域内
@@ -123,8 +124,9 @@ def test_page_only_instantiates_notifier_and_progress():
     ):
         assert call in page, f"missing notifier call {call}"
     assert page.count("uploadNotifier.show(") == 6
-    # 页面具名函数只剩 clearForm；通知与进度本体已迁出。
-    assert "function clearForm()" in page
+    # 页面具名函数清零（Phase 4-part46）；通知与进度本体已迁出。
+    assert "function clearForm()" not in page
+    assert "clearForm(" not in page
     for forbidden in (
         "function showInfo(",
         "ProgressBar {",

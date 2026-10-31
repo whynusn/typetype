@@ -159,7 +159,11 @@ def test_page_only_instantiates_and_wires():
     assert "bridge: appBridge" in page
     assert "onUploadResultReceived: {" in page
     assert "uploadPage.uploading = false;" in page
-    assert "clearForm();" in page
+    # Phase 4-part46：上传成功分支直写三赋值，不再经 clearForm。
+    assert 'titleCard.titleText = ""' in page
+    assert 'contentArea.contentText = ""' in page
+    assert 'uploadPage.filePath = ""' in page
+    assert "clearForm(" not in page
     assert (
         'uploadNotifier.show(Severity.Success, qsTr("导入成功"), message || qsTr("文本已成功导入"));'
         in page

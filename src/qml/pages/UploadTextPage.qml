@@ -11,19 +11,15 @@ FluentPage {
 
     onActiveChanged: {
         if (active) {
-            clearForm();
+            titleCard.titleText = "";
+            contentArea.contentText = "";
+            uploadPage.filePath = "";
         }
     }
 
     property bool uploading: false
     property string filePath: ""  // 导入的文件路径
     property int maxContentLength: 10000  // 手动输入字数上限
-
-    function clearForm() {
-        titleCard.titleText = "";
-        contentArea.contentText = "";
-        filePath = "";
-    }
 
     // 通知（见 upload/UploadNotifier.qml，Phase 4-part44）：
     // 原 showInfo() 整体迁入组件；页面只做实例化，六处通知调用点
@@ -96,10 +92,16 @@ FluentPage {
 
     // 取消 / 导入按钮行（见 upload/UploadActionBar.qml，Phase 4-part38）：
     // 按钮行整体迁入组件；上传中状态由页面传入，取消与导入走信号，
-    // 页面负责清空与提交（提交走 UploadSubmitHandler.submit()）。
+    // 页面负责清空（取消接线直写标题 / 内容 / 文件路径三赋值，
+    // Phase 4-part46 起不再经 clearForm 薄转发）与提交（提交走
+    // UploadSubmitHandler.submit()）。
     UploadActionBar {
         uploading: uploadPage.uploading
-        onCancelRequested: clearForm()
+        onCancelRequested: {
+            titleCard.titleText = "";
+            contentArea.contentText = "";
+            uploadPage.filePath = "";
+        }
         onUploadRequested: uploadSubmitHandler.submit()
     }
 
@@ -114,7 +116,9 @@ FluentPage {
         onUploadResultReceived: {
             uploadPage.uploading = false;
             if (success) {
-                clearForm();
+                titleCard.titleText = "";
+                contentArea.contentText = "";
+                uploadPage.filePath = "";
                 uploadNotifier.show(Severity.Success, qsTr("导入成功"), message || qsTr("文本已成功导入"));
             } else {
                 uploadNotifier.show(Severity.Error, qsTr("导入失败"), message);

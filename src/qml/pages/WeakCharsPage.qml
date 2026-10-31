@@ -12,11 +12,15 @@ FluentPage {
     property string sortBy: "error_rate"
     property var sortWeights: ({ "error_rate": 0.6, "total_count": 0.2, "error_count": 0.2 })
 
-    function reloadWeakChars() {
-        if (appBridge) {
-            var w = sortBy === "weighted" ? sortWeights : {};
-            appBridge.loadWeakChars(10, sortBy, w);
-        }
+    // 重载（见 weakchars/WeakCharsReloader.qml，Phase 4-part46）：
+    // 原 reloadWeakChars() 整体迁入组件；页面只做实例化、输入供给
+    // （桥接 / 排序方式 / 权重对象均以绑定供给，调用时现取）与
+    // 四处调用点改调 weakCharsReloader.reload()，不再持有重载本体。
+    WeakCharsReloader {
+        id: weakCharsReloader
+        bridge: appBridge
+        sortBy: weakCharsPage.sortBy
+        sortWeights: weakCharsPage.sortWeights
     }
 
     // 排序条（见 weakchars/WeakCharsSortBar.qml，Phase 4-part37）：
@@ -25,7 +29,7 @@ FluentPage {
         sortBy: weakCharsPage.sortBy
         onSortChanged: {
             weakCharsPage.sortBy = newSort;
-            reloadWeakChars();
+            weakCharsReloader.reload();
         }
     }
 
@@ -35,7 +39,7 @@ FluentPage {
     WeakCharsWeightPanel {
         visible: weakCharsPage.sortBy === "weighted"
         sortWeights: weakCharsPage.sortWeights
-        onWeightChanged: reloadWeakChars()
+        onWeightChanged: weakCharsReloader.reload()
     }
 
     // 薄弱字列表（见 weakchars/WeakCharsCharCard.qml，Phase 4-part37）：
@@ -72,13 +76,13 @@ FluentPage {
             }
         }
         function onTypingEnded() {
-            reloadWeakChars();
+            weakCharsReloader.reload();
         }
     }
 
     onActiveChanged: {
         if (active && appBridge) {
-            reloadWeakChars();
+            weakCharsReloader.reload();
         }
     }
 }

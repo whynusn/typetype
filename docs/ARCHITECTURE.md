@@ -567,19 +567,20 @@ src/qml/profile/ProfileTrendChart.qml       # 个人中心打字趋势区块（P
 src/qml/profile/ProfileLocalStatsHeader.qml # 个人中心本地统计信息区块（Phase 4-part36：Logo + “本地打字统计”标题行 + “%1 场”计数，根为 Frame radius 12，桥接经上下文 appBridge 直引；间距常量 __xs=4/__md=16 组件内自给，见 ADR-107）
 src/qml/profile/ProfileStatsCards.qml       # 个人中心统计卡片区块（Phase 4-part36：今日字数/总字数/平均速度/最高速度/平均键准/总场次六卡片，根为 GridLayout，列数判定由页面根宽改为组件自身宽，断点 760 不变，桥接经上下文 appBridge 直引；间距常量 __xs=4/__sm=8/__md=16 组件内自给，见 ADR-107）
 src/qml/profile/ProfileRecentResults.qml    # 个人中心最近成绩区块（Phase 4-part36：表头行 + historyList 斑马纹/键准着色/右键复制 + 无记录 EmptyState，根为 Frame radius 8，桥接经上下文 appBridge 直引；间距常量 __xs=4/__sm=8/__md=16 组件内自给，见 ADR-107；至此个人中心页四区块全部组件化，页面 45 行只做编排）
-src/qml/weakchars/                        # WeakCharsPage 拆分区块（WeakCharsSortBar/WeakCharsWeightPanel/WeakCharsCharCard，三组全部组件化后页面只持有排序状态、薄弱字模型与桥接接线，见 ADR-108）
+src/qml/weakchars/                        # WeakCharsPage 拆分区块（WeakCharsSortBar/WeakCharsWeightPanel/WeakCharsCharCard/WeakCharsReloader，四组全部组件化后页面只持有排序状态、薄弱字模型与桥接接线，见 ADR-108 / ADR-117）
 src/qml/weakchars/WeakCharsSortBar.qml      # 薄弱字排序条（Phase 4-part37：排序下拉 + 右侧填充，排序值由页面传入、索引由 sortBy 派生，切换只发 sortChanged 信号，页面负责改值与重载，见 ADR-108）
 src/qml/weakchars/WeakCharsWeightPanel.qml  # 薄弱字加权权重面板（Phase 4-part37：错误率/出现频率/错误次数三组权重下拉，模型 0~1 步进 0.1、初始索引 6/2/2，权重对象由页面传入共享，变化只发 weightChanged 信号，见 ADR-108）
-src/qml/weakchars/WeakCharsCharCard.qml     # 薄弱字单字卡片（Phase 4-part37：原 Repeater 委托 Frame 整体迁入，六个模型角色改为同名属性由页面委托供给，错误率阈值 >20 严重/>10 注意、高 72 不变，见 ADR-108；至此薄弱字页三组全部组件化，页面 84 行只留状态与接线）
-src/qml/upload/                            # UploadTextPage 拆分区块（UploadTitleCard/UploadContentCard/UploadContentArea/UploadActionBar/UploadSubmitHandler/UploadBridgeSync，六组全部组件化后页面只持有上传状态、表单清空、通知与信号接线，见 ADR-109/ADR-114）
+src/qml/weakchars/WeakCharsCharCard.qml     # 薄弱字单字卡片（Phase 4-part37：原 Repeater 委托 Frame 整体迁入，六个模型角色改为同名属性由页面委托供给，错误率阈值 >20 严重/>10 注意、高 72 不变，见 ADR-108）
+src/qml/weakchars/WeakCharsReloader.qml    # 薄弱字重载子系统（Phase 4-part46：原 reloadWeakChars() 整体迁入 reload()，根为 Item 处理器，桥接空守卫、取前 10 条、weighted 时传权重对象否则传空对象、参数顺序逐字保留，权重对象与权重面板共享同一 var 对象不复制，见 ADR-117；至此薄弱字页四组全部组件化，页面 88 行只留状态、重载实例与接线，根级具名函数清零）
+src/qml/upload/                            # UploadTextPage 拆分区块（UploadTitleCard/UploadContentCard/UploadContentArea/UploadActionBar/UploadSubmitHandler/UploadBridgeSync，六组全部组件化后页面只持有上传状态、通知与信号接线，见 ADR-109/ADR-114/ADR-117）
 src/qml/upload/UploadTitleCard.qml         # 导入文本标题卡片（Phase 4-part38：标题 SettingCard + 宽 260 标题输入框，标题文本以别名转发，页面以别名读写与清空，见 ADR-109）
 src/qml/upload/UploadContentCard.qml       # 导入文本内容卡片（Phase 4-part38：内容 SettingCard + 文件导入按钮，字数上限由页面传入，点击只发 importRequested 信号，见 ADR-109）
 src/qml/upload/UploadContentArea.qml       # 导入文本内容显示区（Phase 4-part38：文件提示 / 只读文件预览（高 200）/ 手动输入与字数统计，文件路径与字数上限由页面传入，输入与预览文本以别名转发，截断时只发 limitReached 信号，见 ADR-109）
 src/qml/upload/UploadActionBar.qml         # 导入文本按钮行（Phase 4-part38：取消 / 高亮导入按钮行，上传中状态由页面传入、导入禁用与上传中绑定，点击只发信号，见 ADR-109；至此上传页四组视觉区块全部组件化，页面 143 行只留状态与接线）
 src/qml/upload/UploadSubmitHandler.qml     # 导入文本提交校验（Phase 4-part43：原 submitUpload() 三段校验与两路桥接分发整体迁入，根为 Item 处理器，校验顺序标题空 → 无内容 → 手动输入超限逐字保留，失败只发 validationFailed、通过按有无文件二选一分发，桥接调用与通知仍在页面接线，见 ADR-114）
-src/qml/upload/UploadBridgeSync.qml        # 导入文本桥接回流接线（Phase 4-part43：原 AppBridge Connections 三路处理器整体迁入，根为 Item 处理器，开关仍为 bridge 非空、不加 active 守卫，textId 在组件边界处丢弃，页面接线执行原处理体；至此上传页逻辑本体清零，页面 138 行只留状态、表单清空、通知与信号接线，见 ADR-114）
+src/qml/upload/UploadBridgeSync.qml        # 导入文本桥接回流接线（Phase 4-part43：原 AppBridge Connections 三路处理器整体迁入，根为 Item 处理器，开关仍为 bridge 非空、不加 active 守卫，textId 在组件边界处丢弃，页面接线执行原处理体；至此上传页逻辑本体清零，见 ADR-114；Phase 4-part46 起页面 139 行只留状态、通知与信号接线，根级具名函数清零，见 ADR-117）
 src/qml/upload/UploadNotifier.qml          # 导入文本通知子系统（Phase 4-part44：原 showInfo() 整体迁入 show(severity, title, text)，Item 作用域内解析 Window.window，验证类错误 5000ms、其余 2500ms，无窗口或无管理器时静默丢弃，见 ADR-115）
-src/qml/upload/UploadProgressSection.qml   # 导入文本上传进度区（Phase 4-part44：原不确定进度条与撑满填充整体迁入，根为 Item、内层 ColumnLayout 撑满父项，进度条可见性绑定 uploading、填充把按钮行顶到底部，页面实例须同时给 Layout.fillWidth / fillHeight，见 ADR-115；至此上传页组件化收口，页面 135 行只留状态、表单清空与信号接线，具名函数只剩 clearForm）
+src/qml/upload/UploadProgressSection.qml   # 导入文本上传进度区（Phase 4-part44：原不确定进度条与撑满填充整体迁入，根为 Item、内层 ColumnLayout 撑满父项，进度条可见性绑定 uploading、填充把按钮行顶到底部，页面实例须同时给 Layout.fillWidth / fillHeight，见 ADR-115；Phase 4-part46 起页面 139 行只留状态与信号接线，根级具名函数清零，至此全部页面根级具名函数清零、Phase 4 页面层收口，见 ADR-117）
 src/qml/shell/                             # Main.qml 拆分主壳（MainNavigation/MainGlobalNotifier，两组全部组件化后主壳只持有窗口属性、失活暂停接线与两组件实例绑定，见 ADR-110）
 src/qml/shell/MainNavigation.qml           # 应用主壳导航定义（Phase 4-part39：五项标题 / 页面 / 图标 / 位置整体迁入，纯数据 QtObject，页面 URL 以 "../pages/..." 解析后绝对 URL 与原 Main.qml 一致，共用 NavigationView 单实例缓存，见 ADR-110）
 src/qml/shell/MainGlobalNotifier.qml       # 应用主壳全局通知子系统（Phase 4-part39：AppNotificationManager 实例 + 更新提示 Connections 整体迁入，锚定 / 边距 / 宽度 / z 逐字一致，管理器以别名转发供各页 Window.window.appNotificationManager 调用，见 ADR-110；至此主壳两组全部组件化，Main.qml 41 行只留窗口属性与接线）

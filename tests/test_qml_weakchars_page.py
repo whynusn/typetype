@@ -18,8 +18,9 @@
   同名组件属性由页面委托按 model.<角色> 供给；字色 / 徽章
   severity / 进度条色的错误率阈值（>20 严重、>10 注意）与尺寸
   （高 72、字宽 48）不变；
-- 页面保留：sortBy/sortWeights 状态、reloadWeakChars（取前 10 条，
-  weighted 时传权重对象否则传空对象）、weakCharsModel、
+- 页面保留：sortBy/sortWeights 状态、WeakCharsReloader 实例与四处
+  调用点（重载本体取前 10 条、weighted 时传权重对象否则传空对象，
+  见 test_qml_pages_named_functions.py）、weakCharsModel、
   weakestCharsLoaded 追加、onTypingEnded 与 onActiveChanged 重载、
   无记录 EmptyState 文案不变。
 
@@ -169,8 +170,16 @@ def test_page_keeps_state_and_bridge_wiring():
     assert '"error_rate": 0.6' in code
     assert '"total_count": 0.2' in code
     assert '"error_count": 0.2' in code
-    assert "appBridge.loadWeakChars(10, sortBy, w)" in code
-    assert 'var w = sortBy === "weighted" ? sortWeights : {}' in code
+    # Phase 4-part46：重载本体已迁入 WeakCharsReloader，页面只留
+    # 实例、输入供给与四处调用点。
+    assert "WeakCharsReloader {" in code
+    assert "id: weakCharsReloader" in code
+    assert "bridge: appBridge" in code
+    assert "sortBy: weakCharsPage.sortBy" in code
+    assert "sortWeights: weakCharsPage.sortWeights" in code
+    assert code.count("weakCharsReloader.reload()") == 4
+    assert "function reloadWeakChars()" not in code
+    assert "loadWeakChars(10" not in code
     assert "id: weakCharsModel" in code
     assert "function onWeakestCharsLoaded(data)" in code
     assert "weakCharsModel.append(data[i])" in code

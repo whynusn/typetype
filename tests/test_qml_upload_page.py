@@ -16,11 +16,12 @@ test_qml_upload_submit_sync.py（Phase 4-part43）。
   弹字数限制提示（截断后光标取 min(原光标, 上限）不变）；
 - 按钮行：取消 / 导入按钮行整体迁入，上传中状态由页面传入（导入
   按钮禁用与上传中绑定），点击只发信号，页面负责清空与提交；
-- 页面保留：uploading/filePath/maxContentLength 状态、clearForm 与
-  信号接线（提交走 UploadSubmitHandler、回流走 UploadBridgeSync）；
+- 页面保留：uploading/filePath/maxContentLength 状态与信号接线
+  （提交走 UploadSubmitHandler、回流走 UploadBridgeSync，表单清空
+  改为三处调用点直写，见 test_qml_pages_named_functions.py）；
   通知与上传进度见 test_qml_upload_notifier_progress.py（Phase 4-part44：
   showInfo 与进度条 / 填充整体迁入 upload/ 新组件，页面只留实例与
-  状态供给，具名函数只剩 clearForm）。
+  状态供给；Phase 4-part46 起页面具名函数清零）。
 
 注意：这只是接口契约测试，不能替代冒烟 / 真机验收；QML 真实加载
 由 tests/ui_probe 冒烟覆盖。
@@ -150,7 +151,7 @@ def test_page_only_orchestrates():
     assert "onImportRequested:" in code
     assert "appBridge.openTextFileDialog()" in code
     assert "onLimitReached:" in code
-    assert "onCancelRequested: clearForm()" in code
+    assert "onCancelRequested: {" in code
     assert "onUploadRequested: uploadSubmitHandler.submit()" in code
     for forbidden in (
         "TextField {",
@@ -172,9 +173,12 @@ def test_page_keeps_state_clear_and_signal_wiring():
     assert "property bool uploading: false" in code
     assert 'property string filePath: ""' in code
     assert "property int maxContentLength: 10000" in code
-    assert "function clearForm()" in code
-    assert 'titleCard.titleText = ""' in code
-    assert 'contentArea.contentText = ""' in code
+    # Phase 4-part46：clearForm 已删除，三处调用点各直写三赋值。
+    assert "function clearForm()" not in code
+    assert "clearForm(" not in code
+    assert code.count('titleCard.titleText = ""') == 3
+    assert code.count('contentArea.contentText = ""') == 3
+    assert code.count('uploadPage.filePath = ""') == 3
     assert "UploadNotifier {" in code
     assert "id: uploadNotifier" in code
     assert "UploadProgressSection {" in code
