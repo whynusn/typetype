@@ -17,7 +17,9 @@ import RinUI
 //     WeakCharsReloader.reload() 的参数规则一致）。
 //
 // 生成语义（沿用 Phase 5-part1 后端链路，见 ADR-120；参数可调见
-// Phase 5-part3 / ADR-122）：
+// Phase 5-part3 / ADR-122；失败路径见 Phase 5-part4 / ADR-123：
+// Worker 失败经 weakPracticeFailed 到页面 Connections 再调本组件
+// receiveFailure()，复位 generating 并记 practiceError，不清旧预览）：
 //   generate() 按 practiceCharCount / repetitionsPerChar / lineLength
 //   三个属性传参，默认值 10 / 5 / 20 与 part2 固定值一致，seed 不指定
 //   （后端 Random(None) 每次不同顺序）；进行中置 generating，按钮
@@ -60,12 +62,18 @@ ColumnLayout {
     property bool generating: false
     property bool hasMaterial: practiceText.length > 0
 
+    // 生成失败信息（receiveFailure 写入，Phase 5-part4）：失败只复位
+    // generating 并展示文案，不清旧预览——上一轮材料仍可开始练习；
+    // 下一次 generate() 或成功落地时清掉。
+    property string practiceError: ""
+
     // ---- 生成（原 QML 入口缺口，Phase 5-part2 新建；参数规则与
     // WeakCharsReloader.reload() 一致：取前 practiceCharCount 条、
     // weighted 时传权重对象否则传空对象；参数面板见 part3）----
     function generate() {
         if (bridge && !generating) {
             generating = true;
+            practiceError = "";
             var w = sortBy === "weighted" ? sortWeights : {};
             bridge.generateWeakPractice(practiceCharCount, sortBy, w, repetitionsPerChar, lineLength);
         }
@@ -74,6 +82,7 @@ ColumnLayout {
     // ---- 结果落地（页面 Connections 接线调用；空材料清旧预览）----
     function receiveMaterial(data) {
         generating = false;
+        practiceError = "";
         if (!data) {
             practiceText = "";
             practiceChars = [];
@@ -83,6 +92,14 @@ ColumnLayout {
         practiceText = data.text || "";
         practiceChars = data.chars || [];
         totalChars = data.totalChars || 0;
+    }
+
+    // ---- 生成失败落地（页面 Connections 接线调用，Phase 5-part4）----
+    // 只复位 generating 并记错误文案：不碰 practiceText / practiceChars /
+    // totalChars，上一轮材料仍可开始练习；空消息时用通用文案兜底。
+    function receiveFailure(message) {
+        generating = false;
+        practiceError = message || qsTr("生成薄弱字练习失败，请重试");
     }
 
     // ---- 跟打页跳转（与 HubActivationHandler.navigateToTyping
@@ -199,6 +216,15 @@ ColumnLayout {
         text: root.generating ? qsTr("正在生成…")
             : root.hasMaterial ? qsTr("共 %1 字 · %2 个薄弱字").arg(root.totalChars).arg(root.practiceChars.length)
             : qsTr("按当前排序取前 %1 个薄弱字，每字练 %2 遍").arg(root.practiceCharCount).arg(root.repetitionsPerChar)
+        elide: Text.ElideRight
+    }
+
+    Text {
+        visible: root.practiceError.length > 0
+        Layout.fillWidth: true
+        typography: Typography.Caption
+        color: Theme.currentTheme.colors.systemCriticalColor
+        text: root.practiceError
         elide: Text.ElideRight
     }
 

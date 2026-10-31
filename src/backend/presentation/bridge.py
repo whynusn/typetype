@@ -113,6 +113,7 @@ class Bridge(QObject):
     typingPausedChanged = Signal()
     weakestCharsLoaded = Signal(list)
     weakPracticeGenerated = Signal(dict)
+    weakPracticeFailed = Signal(str)
     uploadResult = Signal(bool, str, int)  # (success, message, server_text_id)
     textFileLoaded = Signal(str)  # 文件导入：预览内容
     textFilePathLoaded = Signal(str)  # 文件导入：文件路径（用于上传）
@@ -425,6 +426,9 @@ class Bridge(QObject):
         )
         self._char_stats_adapter.weakPracticeGenerated.connect(
             self.weakPracticeGenerated.emit
+        )
+        self._char_stats_adapter.weakPracticeFailed.connect(
+            self.weakPracticeFailed.emit
         )
 
     def _connect_upload_signals(self) -> None:

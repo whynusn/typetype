@@ -15,6 +15,7 @@ from ...workers.weak_practice_worker import WeakPracticeWorker
 class CharStatsAdapter(QObject):
     weakestCharsLoaded = Signal(list)
     weakPracticeGenerated = Signal(dict)
+    weakPracticeFailed = Signal(str)
 
     def __init__(self, char_stats_service: CharStatsService | None = None):
         super().__init__()
@@ -99,6 +100,7 @@ class CharStatsAdapter(QObject):
 
     def _on_weak_practice_failed(self, message: str) -> None:
         log_info(f"[CharStatsAdapter] {message}")
+        self.weakPracticeFailed.emit(message)
 
     @Slot()
     def generateWeakPractice(

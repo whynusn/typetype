@@ -61,3 +61,11 @@ class TestAdapter:
         adapter.weakPracticeGenerated.connect(emitted.append)
         adapter._on_weak_practice_generated({"text": "错字"})
         assert emitted == [{"text": "错字"}]
+
+    def test_failed_handler_emits_failure_signal(self):
+        # Phase 5-part4：失败此前只写日志，QML generating 永不复位。
+        adapter = CharStatsAdapter(char_stats_service=MagicMock())
+        emitted: list[str] = []
+        adapter.weakPracticeFailed.connect(emitted.append)
+        adapter._on_weak_practice_failed("生成薄弱字练习失败：数据库不可用")
+        assert emitted == ["生成薄弱字练习失败：数据库不可用"]

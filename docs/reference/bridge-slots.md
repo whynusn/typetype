@@ -51,6 +51,7 @@
 | `historyRecordUpdated` | `(dict record)` | 历史记录更新 |
 | `weakestCharsLoaded` | `(list chars)` | 薄弱字加载完成 |
 | `weakPracticeGenerated` | `(dict material)` | 薄弱字练习材料生成完成，元素为 `{text, lines, chars, counts, totalChars, repetitionsPerChar, lineLength}` |
+| `weakPracticeFailed` | `(str message)` | 薄弱字练习材料生成失败（Worker 抛错时，见 ADR-123；无薄弱字的空材料仍走 weakPracticeGenerated 空 dict，不是失败） |
 | `cursorPosChanged` | `(int pos)` | 光标位置变化 |
 | `specialPlatformConfirmed` | `(bool confirmed)` | 特殊平台确认 |
 | `textIdChanged` | 无 | textId 变化 |

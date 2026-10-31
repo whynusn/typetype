@@ -13,6 +13,9 @@ WeakPracticeGenerator.qml，WeakCharsPage 只做实例化、输入供给
   发请求；结果经 receiveMaterial(data) 落地，空材料清旧预览；
 - 参数面板（part3）：三组 SpinBox 直写上述三个属性，范围分别为
   1–50 / 1–20 / 5–100，参数会话内有效、不持久化；
+- 失败路径（part4）：Worker 失败经 Adapter weakPracticeFailed -> Bridge
+  转发 -> 页面 Connections -> 生成器 receiveFailure，复位 generating
+  并展示错误文案，不清旧预览；下一轮生成或成功落地清掉文案；
 - 载入：复用既有全文载入路径，不新增后端槽——先跳跟打页
   （与载文中心“先进入打字页再载文”顺序一致），再调
   loadFullText(practiceText, "weak_practice", "薄弱字练习")；
@@ -149,6 +152,39 @@ def test_page_only_wires_generator():
     ]
     assert root_functions == [], (
         f"page still defines root-level named functions: {root_functions}"
+    )
+
+
+def test_generator_failure_path_resets_and_reports():
+    # Phase 5-part4：失败信号链 Adapter -> Bridge -> 页面 Connections ->
+    # 生成器 receiveFailure；失败只复位 generating 并记文案，不清旧预览。
+    adapter = _read(
+        REPO_ROOT / "src/backend/presentation/adapters/char_stats_adapter.py"
+    )
+    assert "weakPracticeFailed = Signal(str)" in adapter
+    assert "self.weakPracticeFailed.emit(message)" in adapter
+    bridge = _read(REPO_ROOT / "src/backend/presentation/bridge.py")
+    assert "weakPracticeFailed = Signal(str)" in bridge
+    assert "self._char_stats_adapter.weakPracticeFailed.connect(" in bridge
+    assert "self.weakPracticeFailed.emit" in bridge
+    code = _code(_read(GENERATOR))
+    assert 'property string practiceError: ""' in code
+    assert "function receiveFailure(message) {" in code
+    assert "generating = false;" in code
+    assert "practiceError = message" in code
+    assert (
+        "practiceText"
+        not in code.split("function receiveFailure(message) {")[1].split("}")[0]
+    )
+    assert "visible: root.practiceError.length > 0" in code
+    assert "systemCriticalColor" in code
+    # 新一轮生成与成功落地清掉旧错误文案。
+    assert 'generating = true;\n            practiceError = "";' in code
+    page_code = _code(_read(PAGE))
+    assert "onWeakPracticeFailed(message)" in page_code
+    assert "weakPracticeGenerator.receiveFailure(message)" in page_code
+    assert "receiveFailure(" not in page_code.replace(
+        "weakPracticeGenerator.receiveFailure(message)", ""
     )
 
 

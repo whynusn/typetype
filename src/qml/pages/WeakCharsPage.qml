@@ -84,9 +84,8 @@ FluentPage {
                 weakCharsModel.append(data[i])
             }
         }
-        function onWeakPracticeGenerated(data) {
-            weakPracticeGenerator.receiveMaterial(data)
-        }
+        function onWeakPracticeGenerated(data) { weakPracticeGenerator.receiveMaterial(data) }
+        function onWeakPracticeFailed(message) { weakPracticeGenerator.receiveFailure(message) }
         function onTypingEnded() {
             weakCharsReloader.reload();
         }
