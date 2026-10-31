@@ -16,8 +16,10 @@ import RinUI
 //     var 对象，weighted 时原样透传，否则传空对象，与
 //     WeakCharsReloader.reload() 的参数规则一致）。
 //
-// 生成语义（沿用 Phase 5-part1 后端链路，见 ADR-120）：
-//   generate() 取前 10 个薄弱字、每字 5 遍、每行 20 字，seed 不指定
+// 生成语义（沿用 Phase 5-part1 后端链路，见 ADR-120；参数可调见
+// Phase 5-part3 / ADR-122）：
+//   generate() 按 practiceCharCount / repetitionsPerChar / lineLength
+//   三个属性传参，默认值 10 / 5 / 20 与 part2 固定值一致，seed 不指定
 //   （后端 Random(None) 每次不同顺序）；进行中置 generating，按钮
 //   禁用、BusyIndicator 转动，重复点击不重复发请求；后端结果经
 //   页面 Connections 交 receiveMaterial(data)，空材料（无薄弱字时
@@ -45,6 +47,12 @@ ColumnLayout {
     property string sortBy: "error_rate"
     property var sortWeights
 
+    // 生成参数（Phase 5-part3：面板可调，默认值与 part2 固定值一致；
+    // 会话内有效，不持久化——持久化须另立项接设置存储，见 ADR-122）。
+    property int practiceCharCount: 10
+    property int repetitionsPerChar: 5
+    property int lineLength: 20
+
     // 生成结果（receiveMaterial 写入，预览与开始按钮绑定读取）。
     property string practiceText: ""
     property var practiceChars: []
@@ -53,13 +61,13 @@ ColumnLayout {
     property bool hasMaterial: practiceText.length > 0
 
     // ---- 生成（原 QML 入口缺口，Phase 5-part2 新建；参数规则与
-    // WeakCharsReloader.reload() 一致：取前 10 条、weighted 时传
-    // 权重对象否则传空对象）----
+    // WeakCharsReloader.reload() 一致：取前 practiceCharCount 条、
+    // weighted 时传权重对象否则传空对象；参数面板见 part3）----
     function generate() {
         if (bridge && !generating) {
             generating = true;
             var w = sortBy === "weighted" ? sortWeights : {};
-            bridge.generateWeakPractice(10, sortBy, w, 5, 20);
+            bridge.generateWeakPractice(practiceCharCount, sortBy, w, repetitionsPerChar, lineLength);
         }
     }
 
@@ -90,6 +98,68 @@ ColumnLayout {
         if (bridge && practiceText.length > 0) {
             navigateToTyping();
             bridge.loadFullText(practiceText, "weak_practice", qsTr("薄弱字练习"));
+        }
+    }
+
+    // ---- 生成参数（Phase 5-part3：三组 SpinBox，范围见各 from/to；
+    // onValueChanged 直写属性，generate() 调用时现取，不提前缓存）----
+    RowLayout {
+        Layout.fillWidth: true
+        spacing: 16
+
+        RowLayout {
+            spacing: 4
+            Text {
+                typography: Typography.Caption
+                color: Theme.currentTheme.colors.textSecondaryColor
+                text: qsTr("字数")
+            }
+            SpinBox {
+                Layout.preferredWidth: 96
+                Layout.preferredHeight: 30
+                from: 1
+                to: 50
+                value: root.practiceCharCount
+                editable: true
+                onValueChanged: root.practiceCharCount = value
+            }
+        }
+
+        RowLayout {
+            spacing: 4
+            Text {
+                typography: Typography.Caption
+                color: Theme.currentTheme.colors.textSecondaryColor
+                text: qsTr("每字遍数")
+            }
+            SpinBox {
+                Layout.preferredWidth: 96
+                Layout.preferredHeight: 30
+                from: 1
+                to: 20
+                value: root.repetitionsPerChar
+                editable: true
+                onValueChanged: root.repetitionsPerChar = value
+            }
+        }
+
+        RowLayout {
+            spacing: 4
+            Text {
+                typography: Typography.Caption
+                color: Theme.currentTheme.colors.textSecondaryColor
+                text: qsTr("每行字数")
+            }
+            SpinBox {
+                Layout.preferredWidth: 96
+                Layout.preferredHeight: 30
+                from: 5
+                to: 100
+                stepSize: 5
+                value: root.lineLength
+                editable: true
+                onValueChanged: root.lineLength = value
+            }
         }
     }
 
@@ -128,7 +198,7 @@ ColumnLayout {
         color: Theme.currentTheme.colors.textSecondaryColor
         text: root.generating ? qsTr("正在生成…")
             : root.hasMaterial ? qsTr("共 %1 字 · %2 个薄弱字").arg(root.totalChars).arg(root.practiceChars.length)
-            : qsTr("按当前排序取前 10 个薄弱字，每字练 5 遍")
+            : qsTr("按当前排序取前 %1 个薄弱字，每字练 %2 遍").arg(root.practiceCharCount).arg(root.repetitionsPerChar)
         elide: Text.ElideRight
     }
 

@@ -588,7 +588,7 @@ src/qml/weakchars/WeakCharsSortBar.qml      # 薄弱字排序条（Phase 4-part3
 src/qml/weakchars/WeakCharsWeightPanel.qml  # 薄弱字加权权重面板（Phase 4-part37：错误率/出现频率/错误次数三组权重下拉，模型 0~1 步进 0.1、初始索引 6/2/2，权重对象由页面传入共享，变化只发 weightChanged 信号，见 ADR-108）
 src/qml/weakchars/WeakCharsCharCard.qml     # 薄弱字单字卡片（Phase 4-part37：原 Repeater 委托 Frame 整体迁入，六个模型角色改为同名属性由页面委托供给，错误率阈值 >20 严重/>10 注意、高 72 不变，见 ADR-108）
 src/qml/weakchars/WeakCharsReloader.qml    # 薄弱字重载子系统（Phase 4-part46：原 reloadWeakChars() 整体迁入 reload()，根为 Item 处理器，桥接空守卫、取前 10 条、weighted 时传权重对象否则传空对象、参数顺序逐字保留，权重对象与权重面板共享同一 var 对象不复制，见 ADR-117；至此薄弱字页四组全部组件化，页面 88 行只留状态、重载实例与接线，根级具名函数清零）
-src/qml/weakchars/WeakPracticeGenerator.qml # 薄弱字练习材料生成器（Phase 5-part2：生成按钮 + 材料预览 + 开始练习整体落此组件，generate() 取前 10 字、每字 5 遍、每行 20 字，参数规则与 Reloader 一致；receiveMaterial() 落地后端结果，空材料清旧预览；startPractice() 先跳跟打页再调既有 loadFullText 全文载入，不新增后端槽，见 ADR-121；页面 100 行恰在预算内，根级具名函数仍清零）
+src/qml/weakchars/WeakPracticeGenerator.qml # 薄弱字练习材料生成器（Phase 5-part2：生成按钮 + 材料预览 + 开始练习整体落此组件，generate() 取前 10 字、每字 5 遍、每行 20 字，参数规则与 Reloader 一致；receiveMaterial() 落地后端结果，空材料清旧预览；startPractice() 先跳跟打页再调既有 loadFullText 全文载入，不新增后端槽，见 ADR-121；页面 100 行恰在预算内，根级具名函数仍清零；Phase 5-part3：三组 SpinBox 参数面板，字数 / 遍数 / 行长属性默认值 10 / 5 / 20、范围 1–50 / 1–20 / 5–100，generate() 现取属性传参，参数会话内有效不持久化，页面零改动，见 ADR-122）
 src/qml/upload/                            # UploadTextPage 拆分区块（UploadTitleCard/UploadContentCard/UploadContentArea/UploadActionBar/UploadSubmitHandler/UploadBridgeSync，六组全部组件化后页面只持有上传状态、通知与信号接线，见 ADR-109/ADR-114/ADR-117）
 src/qml/upload/UploadTitleCard.qml         # 导入文本标题卡片（Phase 4-part38：标题 SettingCard + 宽 260 标题输入框，标题文本以别名转发，页面以别名读写与清空，见 ADR-109）
 src/qml/upload/UploadContentCard.qml       # 导入文本内容卡片（Phase 4-part38：内容 SettingCard + 文件导入按钮，字数上限由页面传入，点击只发 importRequested 信号，见 ADR-109）
@@ -605,6 +605,7 @@ Phase 4 收口（part48，见 ADR-119）：页面层组件化、分发瘦身与�
 
 Phase 5 首个里程碑（part1，见 ADR-120）：薄弱字练习材料生成后端链路落地——纯领域服务生成（每字恰好 repetitions 次、按行切分、堆式消相邻重复、seed 确定性）经 UseCase → Worker → Adapter → Bridge 全链路可达，QML 入口尚未接线（下一轮按 Phase 4 组件化约定做新 weakchars 组件，页面行数预算仍为 100 行）。
 Phase 5 第二个里程碑（part2，见 ADR-121）：薄弱字练习材料生成 QML 入口落地——新 weakchars/WeakPracticeGenerator.qml 组件承载生成按钮、材料预览与开始练习，页面只做实例化、输入供给与 weakPracticeGenerated 接线；开始练习复用既有 loadFullText 全文载入路径（先跳跟打页再载文），不新增后端槽；WeakCharsPage 100 行恰在 Phase 4 收口预算内，根级具名函数仍清零。
+Phase 5 第三个里程碑（part3，见 ADR-122）：薄弱字练习生成参数可调面板落地——生成器组件新增字数 / 遍数 / 行长三属性（默认值 10 / 5 / 20、范围 1–50 / 1–20 / 5–100），三组 SpinBox 直写属性、generate() 现取属性传参；后端槽本就接受三参数，本轮零后端改动；参数会话内有效、不持久化，WeakCharsPage 零改动、仍为 100 行预算内。
 
 src/qml/pages/TextLoadHubPage.qml           # 6 来源 tab（本地/开源/练单/晴发文/AI/自定义）+ Segmented 切换
 src/qml/hub/HubLaunchHandler.qml            # 载文中心启动编排（Phase 4-part16：请求组装 / 分发 / 分片源 / 联邦条目 / 物化文本三路启动 + 切片参数判定，十路信号，不直引 appBridge 与面板；页面只做实例、输入供给与信号动作执行，见 ADR-087）
@@ -730,7 +731,7 @@ src/qml/typing/TypingMainLayout.qml          # 跟打页主布局（Phase 4-part
 
 | 优先级 | 方向 |
 |:--- |:---|
-| 高 | 基于薄弱字自动生成练习材料（后端链路见 ADR-120，QML 入口与载入跟打见 ADR-121，已端到端落地） |
+| 高 | 基于薄弱字自动生成练习材料（后端链路见 ADR-120，QML 入口与载入跟打见 ADR-121，已端到端落地；生成参数可调面板见 ADR-122） |
 | 中 | 远端同步字符统计 / AI Typing Coach |
 | 低 | 更细粒度学习分析 |
 

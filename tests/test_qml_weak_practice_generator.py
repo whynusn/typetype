@@ -6,10 +6,13 @@ WeakPracticeGenerator.qml，WeakCharsPage 只做实例化、输入供给
 与 weakPracticeGenerated 接线。
 
 关键语义：
-- 生成：取前 10 个薄弱字、每字 5 遍、每行 20 字，weighted 时传
-  权重对象否则传空对象（与 WeakCharsReloader.reload() 的参数
-  规则一致）；进行中置 generating、按钮禁用，重复点击不重复
+- 生成：取前 practiceCharCount 个薄弱字、每字 repetitionsPerChar 遍、
+  每行 lineLength 字（默认值 10 / 5 / 20，与 part2 固定值一致），
+  weighted 时传权重对象否则传空对象（与 WeakCharsReloader.reload()
+  的参数规则一致）；进行中置 generating、按钮禁用，重复点击不重复
   发请求；结果经 receiveMaterial(data) 落地，空材料清旧预览；
+- 参数面板（part3）：三组 SpinBox 直写上述三个属性，范围分别为
+  1–50 / 1–20 / 5–100，参数会话内有效、不持久化；
 - 载入：复用既有全文载入路径，不新增后端槽——先跳跟打页
   （与载文中心“先进入打字页再载文”顺序一致），再调
   loadFullText(practiceText, "weak_practice", "薄弱字练习")；
@@ -63,11 +66,17 @@ def test_generator_holds_generate_body():
     assert "property string practiceText" in code
     assert "property bool generating" in code
     assert "property bool hasMaterial: practiceText.length > 0" in code
+    assert "property int practiceCharCount: 10" in code
+    assert "property int repetitionsPerChar: 5" in code
+    assert "property int lineLength: 20" in code
     assert "function generate() {" in code
     assert "if (bridge && !generating) {" in code
     assert "generating = true;" in code
     assert 'var w = sortBy === "weighted" ? sortWeights : {}' in code
-    assert "bridge.generateWeakPractice(10, sortBy, w, 5, 20);" in code
+    assert (
+        "bridge.generateWeakPractice(practiceCharCount, sortBy, w, "
+        "repetitionsPerChar, lineLength);" in code
+    )
     assert 'text: qsTr("生成薄弱字练习")' in code
     assert "enabled: !root.generating" in code
 
@@ -95,6 +104,27 @@ def test_generator_holds_receive_and_launch_body():
         "sortModeModel",
     ):
         assert forbidden not in code, f"generator must not reference {forbidden}"
+
+
+def test_generator_parameter_panel():
+    code = _code(_read(GENERATOR))
+    for label, prop, frm, to in (
+        ("字数", "practiceCharCount", 1, 50),
+        ("每字遍数", "repetitionsPerChar", 1, 20),
+        ("每行字数", "lineLength", 5, 100),
+    ):
+        assert f'text: qsTr("{label}")' in code
+        assert f"onValueChanged: root.{prop} = value" in code
+        assert f"value: root.{prop}" in code
+    assert "from: 1\n" in code and "to: 50" in code
+    assert "to: 20" in code and "to: 100" in code
+    assert "stepSize: 5" in code
+    # 参数不写盘：组件内不得出现设置存储调用，页面也不持有参数属性。
+    assert "setWeakPractice" not in code
+    page_code = _code(_read(PAGE))
+    for prop in ("practiceCharCount", "repetitionsPerChar", "lineLength"):
+        assert prop not in page_code, "参数属性只属于生成器组件，不上浮到页面"
+    assert 'qsTr("按当前排序取前 %1 个薄弱字，每字练 %2 遍")' in code
 
 
 def test_page_only_wires_generator():
