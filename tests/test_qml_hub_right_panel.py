@@ -158,27 +158,36 @@ def test_component_has_no_page_refs():
 
 
 def test_page_only_instantiates_and_wires():
+    # Phase 4-part42 起右栏已随主布局整体迁入 HubMainLayout：
+    # 页面只实例化 HubMainLayout 并供给右栏输入、转发信号；
+    # HubRightPanel 的唯一实例在 HubMainLayout 内，页面以同名
+    # 别名承接，启动编排与偏好加载仍以原名直引。
     page = _code(_read(PAGE))
-    assert page.count("HubRightPanel {") == 1
-    assert "id: hubRightPanel" in page
-    assert "visible: root.isListSource" in page
-    assert "title: root.itemDisplayTitle()" in page
-    assert "infoTextId: root.itemDisplayId()" in page
-    assert "infoCharCount: root.itemDisplayCharCount()" in page
-    assert "infoContent: root.itemDisplayContent()" in page
+    layout = _code(_read(REPO_ROOT / "src/qml/hub/HubMainLayout.qml"))
+    assert page.count("HubMainLayout {") == 1
+    assert "id: hubMainLayout" in page
+    assert layout.count("HubRightPanel {") == 1
+    assert "id: rightPanel" in layout
+    assert "isListSource: root.isListSource" in page
+    assert "visible: hubLayout.isListSource" in layout
+    assert "panelTitle: root.itemDisplayTitle()" in page
+    assert "panelInfoTextId: root.itemDisplayId()" in page
+    assert "panelInfoCharCount: root.itemDisplayCharCount()" in page
+    assert "panelInfoContent: root.itemDisplayContent()" in page
     assert (
-        "supportsEdit: SrcBehav.capabilities[root.currentSource].supportsEdit" in page
+        "panelSupportsEdit: SrcBehav.capabilities[root.currentSource].supportsEdit"
+        in page
     )
-    assert "errorMessage: root.errorMessage" in page
-    assert "currentSourceLoading: root.currentSourceLoading()" in page
-    assert "canContinue: root.canContinue()" in page
-    assert "readyForLoad: root.readyForLoad" in page
+    assert "panelErrorMessage: root.errorMessage" in page
+    assert "panelCurrentSourceLoading: root.currentSourceLoading()" in page
+    assert "panelCanContinue: root.canContinue()" in page
+    assert "panelReadyForLoad: root.readyForLoad" in page
     # 分片开关只镜像，不绑定供给：实例块内在镜像处理器之前
     # 不得出现 sliceModeChecked 绑定（HubLaunchHandler 处的同名
     # 绑定不在实例块内，不受此断言影响）。
-    assert "onSliceModeCheckedChanged: root.sliceModeChecked = sliceModeChecked" in page
-    panel_block = page.split("HubRightPanel {", 1)[1].split(
-        "onSliceModeCheckedChanged", 1
+    assert "onSliceModeCheckedMirrored: root.sliceModeChecked = checked" in page
+    panel_block = page.split("HubMainLayout {", 1)[1].split(
+        "onSliceModeCheckedMirrored", 1
     )[0]
     assert "sliceModeChecked:" not in panel_block
     # 信号接线体即原内联 onClicked 本体。

@@ -194,8 +194,13 @@ def test_text_load_hub_uses_expected_bridge_contract():
     assert "SourceInfoDialog" in repo_dialogs_source
     assert "RepoConfigDialog" in repo_dialogs_source
     # Phase 4-part26：右栏整体已抽成 HubRightPanel，分片达标面板与
-    # 信息卡本体位于组件内，页面只留实例与信号接线。
-    assert "HubRightPanel" in qml_source
+    # 信息卡本体位于组件内；
+    # Phase 4-part42：右栏已随主布局整体迁入 HubMainLayout，页面
+    # 只留主布局实例与信号接线，右栏本体位于主布局内。
+    assert "HubMainLayout" in qml_source
+    main_layout_qml = QML_DIR / "hub/HubMainLayout.qml"
+    main_layout_source = main_layout_qml.read_text(encoding="utf-8")
+    assert "HubRightPanel" in main_layout_source
     right_panel_qml = QML_DIR / "hub/HubRightPanel.qml"
     right_panel_source = right_panel_qml.read_text(encoding="utf-8")
     assert "SliceCriteriaPanel" in right_panel_source

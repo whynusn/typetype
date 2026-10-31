@@ -194,7 +194,9 @@ def test_page_only_instantiates_delegates_and_wires():
     ):
         assert residual not in page, f"page still contains {residual}"
     # 页面 API 不变：右栏输入与刷新分发仍走原函数名。
-    assert "currentSourceLoading: root.currentSourceLoading()" in page
-    assert "canContinue: root.canContinue()" in page
-    assert "readyForLoad: root.readyForLoad" in page
+    # Phase 4-part42 起右栏输入改由主布局 panel* 输入供给，
+    # 再由主布局原样转给右栏。
+    assert "panelCurrentSourceLoading: root.currentSourceLoading()" in page
+    assert "panelCanContinue: root.canContinue()" in page
+    assert "panelReadyForLoad: root.readyForLoad" in page
     assert "else root.loadCurrentSource()" in page

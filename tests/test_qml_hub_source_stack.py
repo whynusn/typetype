@@ -172,9 +172,20 @@ def test_component_has_no_page_or_bridge_calls():
 
 
 def test_page_only_instantiates_and_wires():
+    # Phase 4-part42 起左栏来源栈已随主布局整体迁入 HubMainLayout：
+    # 页面只实例化 HubMainLayout 并供给左栏输入、转发十五路信号；
+    # HubSourceStack 的唯一实例在 HubMainLayout 内，页面以同名别名
+    # 承接，页面其余引用仍以原名直引。
     page = _code(_read(PAGE))
-    assert page.count("HubSourceStack {") == 1
-    assert "id: hubSourceStack" in page
+    layout = _code(_read(HUB_DIR / "HubMainLayout.qml"))
+    assert page.count("HubMainLayout {") == 1
+    assert "id: hubMainLayout" in page
+    assert "property alias hubSourceStack: hubMainLayout.hubSourceStack" in page
+    assert layout.count("HubSourceStack {") == 1
+    assert "id: sourceStack" in layout
+    assert "bridge: hubLayout.bridge" in layout
+    assert "currentSourceIndex: hubLayout.currentSourceIndex" in layout
+    assert "currentSource: hubLayout.currentSource" in layout
     assert "bridge: appBridge" in page
     assert "currentSourceIndex: root.currentSourceIndex" in page
     assert "currentSource: root.currentSource" in page

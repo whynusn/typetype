@@ -596,6 +596,7 @@ src/qml/hub/HubSelectionHandler.qml       # 载文中心选择与展示子系统
 src/qml/hub/HubLoadDispatcher.qml         # 载文中心加载分派与就绪判定子系统（Phase 4-part28：来源列表加载分派 / 切片偏好加载 / 当前来源加载状态 / 就绪判定 / 联邦超时定时器整体迁入，根为 Item 处理器，分派与偏好返回值化、超时动作一路信号，页面只做薄转发与信号接线，不再持有分派与判定本体，见 ADR-099）
 src/qml/hub/HubActivationHandler.qml        # 载文中心激活编排与导航子系统（Phase 4-part29：页面激活编排 / 成功通知 / 跟打页跳转整体迁入，根为 Item 处理器，激活动作四路信号、通知与跳转为组件函数，页面只做实例化、输入供给与信号接线，不再持有激活与导航本体，见 ADR-100）
 src/qml/hub/HubSourceSwitcher.qml           # 载文中心顶部来源切换（Phase 4-part30：六来源定义 + Segmented 本体 + 切源处理整体迁入，根即原内联 Segmented，来源键为只读属性、切源为一路信号，页面只做实例化、输入供给与信号接线，不再持有来源定义与切换本体，见 ADR-101）
+src/qml/hub/HubMainLayout.qml               # 载文中心主布局（Phase 4-part42：页面最后的内联 ColumnLayout 整体迁入，根为 Item、内层 ColumnLayout 撑满父项；顶部切换 + 主体 GridLayout（左栏来源栈 / 右栏面板）顺序、断点与尺寸逐字保留，共享与左栏十五件套 + 右栏十八件套输入由页面供给，二十二路动作只发信号，sourceKeys/hubSourceStack/hubRightPanel 以别名转发供页面其余接线原名直引；分片开关只以 sliceModeCheckedMirrored 信号镜像、不写绑定；至此页面不再持有布局本体，691 行 → 659 行只留实例、接线、薄转发与别名，见 ADR-113）
 src/qml/typing/SliceStatusBar.qml           # 跟打页分段状态条组件（Phase 4-part1：展示属性 + 导航信号，不直引 appBridge；可见性与外层 Layout 由 TypingPage 控制，见 ADR-072）
 src/qml/typing/AiLoadingBar.qml             # 跟打页 AI 生成提示条（Phase 4-part2：纯静态展示条，见 ADR-073）
 src/qml/typing/PausedBar.qml                # 跟打页已暂停提示条（Phase 4-part2：纯静态展示条，见 ADR-073）

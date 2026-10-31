@@ -15,3 +15,4 @@ HubRightPanel 254.0 HubRightPanel.qml
 HubSelectionHandler 254.0 HubSelectionHandler.qml
 HubLoadDispatcher 254.0 HubLoadDispatcher.qml
 HubActivationHandler 254.0 HubActivationHandler.qml
+HubMainLayout 254.0 HubMainLayout.qml

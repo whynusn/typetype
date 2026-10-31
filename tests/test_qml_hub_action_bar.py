@@ -127,32 +127,40 @@ def test_component_has_no_page_refs():
 
 
 def test_page_only_instantiates_and_wires():
-    # Phase 4-part26 起操作区已随右栏整体迁入 HubRightPanel：页面
-    # 只实例化 HubRightPanel 并供给操作区输入、转发三路信号；
-    # HubActionBar 的唯一实例在 HubRightPanel 内。
+    # Phase 4-part26 起操作区已随右栏整体迁入 HubRightPanel；
+    # Phase 4-part42 起右栏已随主布局整体迁入 HubMainLayout：
+    # 页面只实例化 HubMainLayout 并供给操作区输入、转发三路信号；
+    # HubActionBar 的唯一实例在 HubRightPanel 内，HubRightPanel
+    # 的唯一实例在 HubMainLayout 内。
     page = _code(_read(PAGE))
     panel = _code(_read(REPO_ROOT / "src/qml/hub/HubRightPanel.qml"))
-    assert page.count("HubRightPanel {") == 1
-    assert "id: hubRightPanel" in page
+    layout = _code(_read(REPO_ROOT / "src/qml/hub/HubMainLayout.qml"))
+    assert page.count("HubMainLayout {") == 1
+    assert "id: hubMainLayout" in page
+    assert layout.count("HubRightPanel {") == 1
+    assert "id: rightPanel" in layout
     assert panel.count("HubActionBar {") == 1
     assert "onRefreshRequested: root.refreshRequested()" in panel
     assert "onContinueRequested: root.continueRequested()" in panel
     assert "onLaunchRequested: root.launchRequested()" in panel
-    assert "errorMessage: root.errorMessage" in page
-    assert "statusMessage: root.statusMessage" in page
+    assert "onRefreshRequested: hubLayout.refreshRequested()" in layout
+    assert "onContinueRequested: hubLayout.continueRequested()" in layout
+    assert "onLaunchRequested: hubLayout.launchRequested()" in layout
+    assert "panelErrorMessage: root.errorMessage" in page
+    assert "panelStatusMessage: root.statusMessage" in page
     assert "currentSource: root.currentSource" in page
     assert (
-        "supportsRefresh: SrcBehav.capabilities[root.currentSource].supportsRefresh"
+        "panelSupportsRefresh: SrcBehav.capabilities[root.currentSource].supportsRefresh"
         in page
     )
     assert (
-        "supportsProgress: SrcBehav.capabilities[root.currentSource].supportsProgress"
+        "panelSupportsProgress: SrcBehav.capabilities[root.currentSource].supportsProgress"
         in page
     )
-    assert "currentSourceLoading: root.currentSourceLoading()" in page
-    assert "canContinue: root.canContinue()" in page
-    assert "federatedContentLoading: root.federatedContentLoading" in page
-    assert "readyForLoad: root.readyForLoad" in page
+    assert "panelCurrentSourceLoading: root.currentSourceLoading()" in page
+    assert "panelCanContinue: root.canContinue()" in page
+    assert "panelFederatedContentLoading: root.federatedContentLoading" in page
+    assert "panelReadyForLoad: root.readyForLoad" in page
     # 信号接线体即原内联 onClicked 本体。
     assert "onRefreshRequested:" in page
     assert 'if (root.currentSource === "repos") appBridge.refreshFederatedAll()' in page

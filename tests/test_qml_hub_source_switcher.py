@@ -92,15 +92,23 @@ def test_component_switch_body_and_no_page_references():
 
 
 def test_page_only_instantiates_and_wires():
+    # Phase 4-part42 起顶部切换已随主布局整体迁入 HubMainLayout：
+    # 页面只实例化 HubMainLayout 并供给切换输入、转发切源信号；
+    # HubSourceSwitcher 的唯一实例在 HubMainLayout 内。
     code = _code(_read(PAGE))
-    assert "HubSourceSwitcher {" in code
-    assert "id: hubSourceSwitcher" in code
-    assert "currentIndex: root.currentSourceIndex" in code
+    layout = _code(_read(HUB_DIR / "HubMainLayout.qml"))
+    assert "HubMainLayout {" in code
+    assert "id: hubMainLayout" in code
+    assert "currentSourceIndex: root.currentSourceIndex" in code
     assert "onSourceSelected: root.currentSource = key" in code
     assert (
         "readonly property int currentSourceIndex: "
-        "hubSourceSwitcher.sourceKeys.indexOf(currentSource)"
+        "hubMainLayout.sourceKeys.indexOf(currentSource)"
     ) in code
+    assert layout.count("HubSourceSwitcher {") == 1
+    assert "id: sourceSwitcher" in layout
+    assert "currentIndex: hubLayout.currentSourceIndex" in layout
+    assert "onSourceSelected: hubLayout.sourceSelected(key)" in layout
     assert "id: sourceSegmented" not in code
     assert "readonly property var sourceKeys" not in code
     assert "readonly property var sourceLabels" not in code

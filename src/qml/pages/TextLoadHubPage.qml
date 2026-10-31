@@ -26,11 +26,19 @@ FluentPage {
     property string initialSource: ""
     property string currentSource: initialSource || "local"
 
+    // ---- 主布局内对象转发（见 HubMainLayout.qml，Phase 4-part42）----
+    // 顶部切换、左栏来源栈与右栏面板整体迁入主布局组件后，布局内
+    // 对象的 id 不再对外可见；页面以同名别名承接，页面其余接线
+    // （选择与展示、启动编排、偏好加载、就绪判定、联邦接线、
+    // 恢复对话框）仍以原名直引，接线代码逐字不变。
+    property alias hubSourceStack: hubMainLayout.hubSourceStack
+    property alias hubRightPanel: hubMainLayout.hubRightPanel
+
     // ---- 来源定义（见 HubSourceSwitcher.qml，Phase 4-part30）----
-    // 六来源键的唯一定义已随顶部切换整体迁入组件；页面只以
-    // hubSourceSwitcher.sourceKeys 派生 currentSourceIndex（HubSourceStack
+    // 六来源键的唯一定义已随顶部切换整体迁入主布局组件；页面只以
+    // hubMainLayout.sourceKeys 派生 currentSourceIndex（HubSourceStack
     // 的输入），不再重复持有来源定义。
-    readonly property int currentSourceIndex: hubSourceSwitcher.sourceKeys.indexOf(currentSource)
+    readonly property int currentSourceIndex: hubMainLayout.sourceKeys.indexOf(currentSource)
     // 有右侧预览/切片面板的来源；晴发文/AI 为全宽全出血布局
     readonly property bool isListSource: ["local", "repos", "trainer", "custom"].indexOf(currentSource) >= 0
 
@@ -348,163 +356,123 @@ FluentPage {
     // UI
     // ===================================================================
 
-    ColumnLayout {
-        id: container
-        width: parent.width
-        spacing: 16
-
-        // ---- 顶部来源切换（见 HubSourceSwitcher.qml，Phase 4-part30）----
-        // 六来源定义 + SegmentedItem + 切源处理整体迁入组件；页面只做
-        // 实例化、输入供给（currentIndex 绑定）与信号接线（切源写
-        // currentSource，即原内联 onCurrentIndexChanged 本体），不再
-        // 持有来源定义与切换本体。
-        HubSourceSwitcher {
-            id: hubSourceSwitcher
-            currentIndex: root.currentSourceIndex
-            onSourceSelected: root.currentSource = key
+    // 主布局（见 HubMainLayout.qml）：页面最后的内联
+    // ColumnLayout 整体迁入组件，此后页面不再持有任何布局本体，
+    // 只做实例化、输入供给与信号接线。输入均由页面现取后以
+    // 属性传入，动作由信号接线执行原内联本体与守卫；分片开关
+    // 只以 sliceModeCheckedMirrored 信号镜像回 root.sliceModeChecked，
+    // 绝不写 sliceModeChecked 绑定（见 HubRightPanel 文件头陷阱说明）。
+    HubMainLayout {
+        id: hubMainLayout
+        Layout.fillWidth: true
+        bridge: appBridge
+        currentSourceIndex: root.currentSourceIndex
+        currentSource: root.currentSource
+        localItems: root.localItems
+        trainerItems: root.trainerItems
+        federatedEntries: root.federatedEntries
+        selectedItem: root.selectedItem
+        federatedSourceStatuses: root.federatedSourceStatuses
+        localListError: root.localListError
+        trainerListError: root.trainerListError
+        reposEntriesError: root.reposEntriesError
+        pageHeight: root.height
+        wideMode: root.wideMode
+        isListSource: root.isListSource
+        panelTitle: root.itemDisplayTitle()
+        panelInfoTextId: root.itemDisplayId()
+        panelInfoCharCount: root.itemDisplayCharCount()
+        panelInfoContent: root.itemDisplayContent()
+        panelInfoVisible: SrcBehav.capabilities[root.currentSource].supportsPreview
+                && (root.currentSource === "custom"
+                    ? (hubSourceStack.customContentText.length > 0)
+                    : root.selectedItem !== null)
+        panelSupportsEdit: SrcBehav.capabilities[root.currentSource].supportsEdit
+        panelHasSelected: root.selectedItem !== null
+        panelSelectedIsBundled: root.selectedItem ? root.selectedItem.isBundled : false
+        panelErrorMessage: root.errorMessage
+        panelStatusMessage: root.statusMessage
+        panelSupportsRefresh: SrcBehav.capabilities[root.currentSource].supportsRefresh
+        panelSupportsProgress: SrcBehav.capabilities[root.currentSource].supportsProgress
+        panelCurrentSourceLoading: root.currentSourceLoading()
+        panelCanContinue: root.canContinue()
+        panelFederatedContentLoading: root.federatedContentLoading
+        panelReadyForLoad: root.readyForLoad
+        onSourceSelected: root.currentSource = key
+        onLocalItemClicked: function(originalIndex) { root.selectListItem("local", originalIndex) }
+        onLocalRefreshRequested: {
+            root.localListError = ""
+            if (appBridge) appBridge.loadLocalArticles()
         }
-
-        // ---- 主体 ----
-        GridLayout {
-            Layout.fillWidth: true
-            /* FluentPage 内容区高度由内容驱动（Flickable），fillHeight 无效；
-               用页面可视高度兜底让左右栏撑满首屏，大窗不再出现底部死空间 */
-            Layout.preferredHeight: Math.max(implicitHeight, root.height - 180)
-            columnSpacing: 12
-            rowSpacing: 12
-            columns: root.wideMode ? 2 : 1
-
-            // ---- 左侧内容 ----
-        // ---- 左侧来源栈（见 HubSourceStack.qml，Phase 4-part25）----
-            // 本地 / 开源 / 练单器 / 晴发文 / AI / 自定义六面板整体迁入组件；
-            // 页面只做实例化、输入供给与信号接线，不再持有左栏面板实例。
-            HubSourceStack {
-                id: hubSourceStack
-                Layout.fillWidth: !root.wideMode || !root.isListSource
-                Layout.preferredWidth: root.wideMode ? Math.max(300, parent.width * 0.38) : parent.width
-                Layout.maximumWidth: root.isListSource && root.wideMode ? 480 : parent.width
-                Layout.fillHeight: true
-                bridge: appBridge
-                currentSourceIndex: root.currentSourceIndex
-                currentSource: root.currentSource
-                localItems: root.localItems
-                trainerItems: root.trainerItems
-                federatedEntries: root.federatedEntries
-                selectedItem: root.selectedItem
-                federatedSourceStatuses: root.federatedSourceStatuses
-                localListError: root.localListError
-                trainerListError: root.trainerListError
-                reposEntriesError: root.reposEntriesError
-                onLocalItemClicked: function(originalIndex) { root.selectListItem("local", originalIndex) }
-                onLocalRefreshRequested: {
-                    root.localListError = ""
-                    if (appBridge) appBridge.loadLocalArticles()
-                }
-                onImportRequested: {
-                    if (Window.window && Window.window.navigationView)
-                        Window.window.navigationView.push(Qt.resolvedUrl("UploadTextPage.qml"))
-                }
-                onReposEntryClicked: function(entry) {
-                    root.selectedItem = entry
-                    root.previewContent = entry.content || entry.preview || ""
-                    root.checkProgress()
-                }
-                onReposEntryActivated: function(entry) {
-                    root.selectedItem = entry
-                    root.previewContent = entry.content || entry.preview || ""
-                    root.checkProgress()
-                    Qt.callLater(function() {
-                        if (root.readyForLoad && !root.federatedContentLoading)
-                            hubLaunchHandler.launch()
-                    })
-                }
-                onReposRefreshRequested: { if (appBridge) appBridge.refreshFederatedAll() }
-                onReposRefreshSourceRequested: function(authority) { if (appBridge) appBridge.refreshFederatedSource(authority) }
-                onReposAddRepoRequested: addRepoDialog.open()
-                onReposSubscriptionsRequested: hubRepoDialogs.openSubscriptions()
-                onReposSourceInfoRequested: function(authority) {
-                    var entry = null
-                    for (var i = 0; i < root.federatedEntries.length; i++) {
-                        if ((root.federatedEntries[i]._authority || root.federatedEntries[i].authority || "") === authority) {
-                            entry = root.federatedEntries[i]; break
-                        }
-                    }
-                    hubRepoDialogs.openSourceInfo(
-                        authority,
-                        entry ? (entry._source_label || entry.source_label || authority) : authority,
-                        entry ? (entry._source_type || "") : "",
-                        entry ? (entry._repo_id || "") : "",
-                        entry ? (entry._repo_url || "") : "")
-                }
-                onReposManageRepoRequested: function(repoId, url) {
-                    hubRepoDialogs.openRepoConfig(repoId, url)
-                }
-                onTrainerItemClicked: function(originalIndex) { root.selectListItem("trainer", originalIndex) }
-                onTrainerRefreshRequested: {
-                    root.trainerListError = ""
-                    if (appBridge) appBridge.loadTrainers()
-                }
-                onWenlaiLoadRequested: {
-                    hubActivation.navigateToTyping()
-                    Qt.callLater(function() {
-                        if (appBridge) appBridge.loadRandomWenlaiText()
-                    })
-                }
-                onAiLoadRequested: {
-                    hubActivation.navigateToTyping()
-                    Qt.callLater(function() {
-                        if (appBridge) appBridge.requestAiText()
-                    })
+        onImportRequested: {
+            if (Window.window && Window.window.navigationView)
+                Window.window.navigationView.push(Qt.resolvedUrl("UploadTextPage.qml"))
+        }
+        onReposEntryClicked: function(entry) {
+            root.selectedItem = entry
+            root.previewContent = entry.content || entry.preview || ""
+            root.checkProgress()
+        }
+        onReposEntryActivated: function(entry) {
+            root.selectedItem = entry
+            root.previewContent = entry.content || entry.preview || ""
+            root.checkProgress()
+            Qt.callLater(function() {
+                if (root.readyForLoad && !root.federatedContentLoading)
+                    hubLaunchHandler.launch()
+            })
+        }
+        onReposRefreshRequested: { if (appBridge) appBridge.refreshFederatedAll() }
+        onReposRefreshSourceRequested: function(authority) { if (appBridge) appBridge.refreshFederatedSource(authority) }
+        onReposAddRepoRequested: addRepoDialog.open()
+        onReposSubscriptionsRequested: hubRepoDialogs.openSubscriptions()
+        onReposSourceInfoRequested: function(authority) {
+            var entry = null
+            for (var i = 0; i < root.federatedEntries.length; i++) {
+                if ((root.federatedEntries[i]._authority || root.federatedEntries[i].authority || "") === authority) {
+                    entry = root.federatedEntries[i]; break
                 }
             }
-
-            // ---- 右侧预览与设置（见 HubRightPanel.qml，Phase 4-part26）----
-            // 标题行 + 信息卡 + 分片/达标设置 + 操作区整体迁入组件；
-            // 页面只做实例化、输入供给（能力位由页面查 SrcBehav 后以
-            // 布尔值传入，信息卡可见性按原内联条件供给）与信号接线
-            // （接线体即原内联 onClicked 本体）。分片开关不用绑定
-            // 供给，见 HubRightPanel.qml 文件头的陷阱说明：页面只以
-            // onSliceModeCheckedChanged 镜像回 root.sliceModeChecked。
-            HubRightPanel {
-                id: hubRightPanel
-                Layout.fillWidth: true
-                Layout.fillHeight: true
-                visible: root.isListSource
-                title: root.itemDisplayTitle()
-                infoTextId: root.itemDisplayId()
-                infoCharCount: root.itemDisplayCharCount()
-                infoContent: root.itemDisplayContent()
-                infoVisible: SrcBehav.capabilities[root.currentSource].supportsPreview
-                        && (root.currentSource === "custom"
-                            ? (hubSourceStack.customContentText.length > 0)
-                            : root.selectedItem !== null)
-                supportsEdit: SrcBehav.capabilities[root.currentSource].supportsEdit
-                hasSelected: root.selectedItem !== null
-                selectedIsBundled: root.selectedItem ? root.selectedItem.isBundled : false
-                errorMessage: root.errorMessage
-                statusMessage: root.statusMessage
-                currentSource: root.currentSource
-                supportsRefresh: SrcBehav.capabilities[root.currentSource].supportsRefresh
-                supportsProgress: SrcBehav.capabilities[root.currentSource].supportsProgress
-                currentSourceLoading: root.currentSourceLoading()
-                canContinue: root.canContinue()
-                federatedContentLoading: root.federatedContentLoading
-                readyForLoad: root.readyForLoad
-                onSliceModeCheckedChanged: root.sliceModeChecked = sliceModeChecked
-                onRenameRequested: renameArticleDialog.open()
-                onDeleteRequested: deleteArticleDialog.open()
-                onRefreshRequested: {
-                    if (!appBridge) return
-                    // 在哪个层级刷新哪个层级的源：
-                    // repos 当前显示的列表即联邦聚合 → 全部源强制换新；
-                    // 其余来源沿用各自列表加载
-                    if (root.currentSource === "repos") appBridge.refreshFederatedAll()
-                    else root.loadCurrentSource()
-                }
-                onContinueRequested: root.continueLastProgress()
-                onLaunchRequested: hubLaunchHandler.launch()
-            }
+            hubRepoDialogs.openSourceInfo(
+                authority,
+                entry ? (entry._source_label || entry.source_label || authority) : authority,
+                entry ? (entry._source_type || "") : "",
+                entry ? (entry._repo_id || "") : "",
+                entry ? (entry._repo_url || "") : "")
         }
+        onReposManageRepoRequested: function(repoId, url) {
+            hubRepoDialogs.openRepoConfig(repoId, url)
+        }
+        onTrainerItemClicked: function(originalIndex) { root.selectListItem("trainer", originalIndex) }
+        onTrainerRefreshRequested: {
+            root.trainerListError = ""
+            if (appBridge) appBridge.loadTrainers()
+        }
+        onWenlaiLoadRequested: {
+            hubActivation.navigateToTyping()
+            Qt.callLater(function() {
+                if (appBridge) appBridge.loadRandomWenlaiText()
+            })
+        }
+        onAiLoadRequested: {
+            hubActivation.navigateToTyping()
+            Qt.callLater(function() {
+                if (appBridge) appBridge.requestAiText()
+            })
+        }
+        onSliceModeCheckedMirrored: root.sliceModeChecked = checked
+        onRenameRequested: renameArticleDialog.open()
+        onDeleteRequested: deleteArticleDialog.open()
+        onRefreshRequested: {
+            if (!appBridge) return
+            // 在哪个层级刷新哪个层级的源：
+            // repos 当前显示的列表即联邦聚合 → 全部源强制换新；
+            // 其余来源沿用各自列表加载
+            if (root.currentSource === "repos") appBridge.refreshFederatedAll()
+            else root.loadCurrentSource()
+        }
+        onContinueRequested: root.continueLastProgress()
+        onLaunchRequested: hubLaunchHandler.launch()
     }
 
     // ---- 对话框 ----

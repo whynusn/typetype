@@ -92,20 +92,26 @@ def test_component_has_no_page_refs():
 
 
 def test_page_only_instantiates_and_wires():
-    # Phase 4-part26 起标题行已随右栏整体迁入 HubRightPanel：页面
-    # 只实例化 HubRightPanel 并供给标题行输入、转发两路信号；
-    # HubHeaderBar 的唯一实例在 HubRightPanel 内。
+    # Phase 4-part26 起标题行已随右栏整体迁入 HubRightPanel；
+    # Phase 4-part42 起右栏已随主布局整体迁入 HubMainLayout：
+    # 页面只实例化 HubMainLayout 并供给标题行输入、转发两路信号；
+    # HubHeaderBar 的唯一实例在 HubRightPanel 内，HubRightPanel
+    # 的唯一实例在 HubMainLayout 内。
     page = _code(_read(PAGE))
     panel = _code(_read(REPO_ROOT / "src/qml/hub/HubRightPanel.qml"))
-    assert page.count("HubRightPanel {") == 1
-    assert "id: hubRightPanel" in page
-    assert "title: root.itemDisplayTitle()" in page
+    layout = _code(_read(REPO_ROOT / "src/qml/hub/HubMainLayout.qml"))
+    assert page.count("HubMainLayout {") == 1
+    assert "id: hubMainLayout" in page
+    assert layout.count("HubRightPanel {") == 1
+    assert "id: rightPanel" in layout
+    assert "panelTitle: root.itemDisplayTitle()" in page
     assert (
-        "supportsEdit: SrcBehav.capabilities[root.currentSource].supportsEdit" in page
+        "panelSupportsEdit: SrcBehav.capabilities[root.currentSource].supportsEdit"
+        in page
     )
-    assert "hasSelected: root.selectedItem !== null" in page
+    assert "panelHasSelected: root.selectedItem !== null" in page
     assert (
-        "selectedIsBundled: root.selectedItem ? root.selectedItem.isBundled : false"
+        "panelSelectedIsBundled: root.selectedItem ? root.selectedItem.isBundled : false"
         in page
     )
     # 信号接线体即原内联 onClicked 本体。
