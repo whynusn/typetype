@@ -114,6 +114,9 @@ class Bridge(QObject):
     weakestCharsLoaded = Signal(list)
     weakPracticeGenerated = Signal(dict)
     weakPracticeFailed = Signal(str)
+    charStatsSyncExported = Signal(dict)
+    charStatsSyncImported = Signal(dict)
+    charStatsSyncFailed = Signal(str)
     uploadResult = Signal(bool, str, int)  # (success, message, server_text_id)
     textFileLoaded = Signal(str)  # 文件导入：预览内容
     textFilePathLoaded = Signal(str)  # 文件导入：文件路径（用于上传）
@@ -429,6 +432,15 @@ class Bridge(QObject):
         )
         self._char_stats_adapter.weakPracticeFailed.connect(
             self.weakPracticeFailed.emit
+        )
+        self._char_stats_adapter.charStatsSyncExported.connect(
+            self.charStatsSyncExported.emit
+        )
+        self._char_stats_adapter.charStatsSyncImported.connect(
+            self.charStatsSyncImported.emit
+        )
+        self._char_stats_adapter.charStatsSyncFailed.connect(
+            self.charStatsSyncFailed.emit
         )
 
     def _connect_upload_signals(self) -> None:
@@ -1265,6 +1277,57 @@ class Bridge(QObject):
             seed=resolved_seed,
             weighted_repetitions=bool(weighted_repetitions),
         )
+
+    @Slot()
+    @Slot(bool)
+    def exportCharStatsSnapshot(self, delta: bool = False) -> None:
+        """打开保存对话框，导出字符统计快照（Phase 7-part1，见 ADR-135）。
+
+        对话框样式与 openTextFileDialog / openFontFileDialog 一致：
+        用户取消时不调用 Adapter、不发信号。增量导出即推进同步水位。
+        """
+        from PySide6.QtWidgets import QFileDialog
+
+        dialog = QFileDialog()
+        dialog.setAcceptMode(QFileDialog.AcceptMode.AcceptSave)
+        dialog.setDefaultSuffix("json")
+        dialog.setNameFilter("快照 JSON (*.json)")
+        dialog.setWindowTitle("导出字符统计快照")
+        dialog.selectFile("char-stats-snapshot.json")
+        if dialog.exec():
+            files = dialog.selectedFiles()
+            if files:
+                self.exportCharStatsSnapshotTo(files[0], delta)
+
+    @Slot(str)
+    @Slot(str, bool)
+    def exportCharStatsSnapshotTo(self, path: str, delta: bool = False) -> None:
+        """不经对话框导出快照到指定路径（供测试与程序化调用）。"""
+        self._char_stats_adapter.exportSnapshot(path, delta)
+
+    @Slot()
+    @Slot(bool)
+    def importCharStatsSnapshot(self, dry_run: bool = False) -> None:
+        """打开文件对话框，导入字符统计快照（Phase 7-part1，见 ADR-135）。
+
+        dry_run 为真时只干跑预览、不写盘；用户取消时不调用 Adapter。
+        """
+        from PySide6.QtWidgets import QFileDialog
+
+        dialog = QFileDialog()
+        dialog.setFileMode(QFileDialog.FileMode.ExistingFile)
+        dialog.setNameFilter("快照 JSON (*.json)")
+        dialog.setWindowTitle("导入字符统计快照")
+        if dialog.exec():
+            files = dialog.selectedFiles()
+            if files:
+                self.importCharStatsSnapshotFrom(files[0], dry_run)
+
+    @Slot(str)
+    @Slot(str, bool)
+    def importCharStatsSnapshotFrom(self, path: str, dry_run: bool = False) -> None:
+        """不经对话框从指定路径导入快照（供测试与程序化调用）。"""
+        self._char_stats_adapter.importSnapshot(path, dry_run)
 
     @Slot(list)
     def requestLocalTextContents(self, source_keys: list) -> None:

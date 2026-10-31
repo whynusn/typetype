@@ -633,11 +633,12 @@ src/qml/components/EmptyState.qml            # 空态占位组件
 src/qml/components/SettingSectionHeader.qml  # 设置页区块标题组件
 src/qml/helpers/TextSourceBehaviors.js      # + repos 来源分派
 src/qml/helpers/SourceBadges.js             # trust/tier 徽章文案与配色单一事实源
-src/qml/settings/                           # SettingsPage 拆分区块（WenlaiSection/AiSection/KeyboardDevicesSection/FontManagerDialog/UpdateSection/AppearanceSection/NetworkSection/ZitiSection，各自包含模型/对话框/Connections；七区块全部组件化后页面只做编排）
+src/qml/settings/                           # SettingsPage 拆分区块（WenlaiSection/AiSection/KeyboardDevicesSection/FontManagerDialog/UpdateSection/AppearanceSection/NetworkSection/ZitiSection/CharStatsSyncSection，各自包含模型/对话框/Connections；八区块全部组件化后页面只做编排）
 src/qml/settings/UpdateSection.qml          # 设置页关于与更新区块（Phase 4-part31：当前版本卡片 + 更新状态卡片 + 三路更新信号处理 + 七项更新状态，根为 ColumnLayout，标题行在组件内，桥接经上下文 appBridge 直引；忽略按钮 ToolTip 显式绑按钮自身 hovered——原页面 ambient hovered 解析到 FluentPage，组件根 ColumnLayout 无此属性，见 ADR-102）
 src/qml/settings/AppearanceSection.qml      # 设置页外观区块（Phase 4-part32：主题模式卡片 + 阅读字体卡片 + 字体模型/选中索引/三路字体信号处理 + 字体管理对话框接线，根为 ColumnLayout，标题行在组件内，桥接经上下文 appBridge 直引；字体加载由组件 Component.onCompleted 触发，见 ADR-103）
 src/qml/settings/NetworkSection.qml            # 设置页网络区块（Phase 4-part33：打字历史卡片 + 开源文库卡片（远程脚本开关与免责说明），无信号处理/对话框/模型，根为 ColumnLayout，标题行在组件内，桥接经上下文 appBridge 直引，见 ADR-104）
 src/qml/settings/ZitiSection.qml               # 设置页字提示区块（Phase 4-part34：字提示方案卡片 + 方案模型/同步锁/同步函数 + 两路字提示信号处理，根为 ColumnLayout，标题行在组件内，桥接经上下文 appBridge 直引；启用开关 objectName 保留供 ui_probe 场景按名查找，字提示加载由组件 Component.onCompleted 触发，见 ADR-105；至此设置页七区块全部组件化）
+src/qml/settings/CharStatsSyncSection.qml      # 设置页字符统计同步区块（Phase 7-part1：导出卡（全量 / 增量）+ 导入卡（预览 / 合并）+ 状态行，文件选择由 Bridge 系统对话框完成，组件只做按钮、状态文案与三路信号接线；恢复（整表替换）有意不进界面、仍只走 CLI，见 ADR-135；至此设置页八区块全部组件化）
 src/qml/profile/                            # ProfilePage 拆分区块（ProfileLocalStatsHeader/ProfileStatsCards/ProfileTrendChart/ProfileRecentResults，四区块全部组件化后页面只做编排，见 ADR-106/107）
 src/qml/profile/ProfileTrendChart.qml       # 个人中心打字趋势区块（Phase 4-part35：范围 Segmented 默认按天 + 趋势派生属性 + formatAxisLabel 按 period 分支 + ChartView/BarSeries + 无数据占位，根为 Frame，桥接经上下文 appBridge 直引；间距常量 __sm=8/__md=16 组件内自给，页面只做实例化；页面不再直接导入 QtCharts，见 ADR-106）
 src/qml/profile/ProfileLocalStatsHeader.qml # 个人中心本地统计信息区块（Phase 4-part36：Logo + “本地打字统计”标题行 + “%1 场”计数，根为 Frame radius 12，桥接经上下文 appBridge 直引；间距常量 __xs=4/__md=16 组件内自给，见 ADR-107）
@@ -679,6 +680,7 @@ Phase 6 首个里程碑（part1，见 ADR-131）：字符统计离线快照同�
 Phase 6 第二个里程碑（part2，见 ADR-132）：字符统计增量快照同步落地——快照新增 kind 键（full / delta，缺失视为 full、非法值整包拒绝，合并语义与 kind 无关）+ 仓库协议新增 get_dirty() / mark_synced()（is_dirty / last_synced_at 从只写不读变为增量水位）+ CharStatsService.export_delta_snapshot()（先 flush 再读脏行，缺省推进水位、空增量不写水位）+ CLI export --delta [--no-mark-synced]；导入行经 save_batch 自动标脏，可向第三台设备传播；QML 与 Bridge 零改动。
 Phase 6 第三个里程碑（part3，见 ADR-133）：字符统计同步导入安全网落地——仓库协议新增 replace_all()（DELETE + INSERT 同一事务整表替换）+ CharStatsService.preview_import()（干跑预览：同一校验与同一 merge_stats，报告 + changed_chars，不 flush、不写盘）/ restore_snapshot()（只接受全量快照，增量快照拒绝，缓存同步逐出）+ CLI import --dry-run / --backup-to（校验 -> 写备份 -> 合并，备份失败取消导入）/ restore；QML 与 Bridge 零改动。
 Phase 6 第四个里程碑（part4，见 ADR-134）：Phase 6 完成宣告与收口门禁——本轮不再抽取新子系统，实地审计 part1–part3 闭环（全量导出 / 导入合并、增量快照与水位、导入安全网干跑 / 备份 / 恢复）与双库端到端往返后宣告 Phase 6 完成；新增 tests/test_phase6_closure.py 门禁（ADR 131–133 连续且 134 存在、纯领域与服务与仓库协议与 CLI 的链路表面齐全、双库全量往返与幂等、增量脏行与水位与再传播、干跑与真实导入一致且零写盘、CLI 备份与恢复往返与增量恢复拒绝、快照格式不变量）；远端传输与求和式合并仍未立项，属下一阶段候选，非遗留缺口；QML 与 Bridge 全程零改动。
+Phase 7 首个里程碑（part1，见 ADR-135）：字符统计快照同步 QML 入口落地——CharStatsAdapter 新增 exportSnapshot / importSnapshot 与三路信号（导出 / 导入 / 失败，导入先干跑再真实导入故总带 changed_chars），Bridge 转发信号并提供对话框槽与直写路径槽，settings/CharStatsSyncSection.qml 为设置页第八区块（导出卡全量 / 增量、导入卡预览 / 合并、状态行），SettingsPage 只做实例化；同步语义与 CLI 完全一致（max 合并、幂等、增量导出即推进水位、非法快照零写盘）；恢复（整表替换）有意不进界面、仍只走 CLI，远端传输与求和式合并仍未立项；Phase 6 纯领域 / 服务 / 仓库 / CLI 一行未动。
 
 src/qml/pages/TextLoadHubPage.qml           # 6 来源 tab（本地/开源/练单/晴发文/AI/自定义）+ Segmented 切换
 src/qml/hub/HubLaunchHandler.qml            # 载文中心启动编排（Phase 4-part16：请求组装 / 分发 / 分片源 / 联邦条目 / 物化文本三路启动 + 切片参数判定，十路信号，不直引 appBridge 与面板；页面只做实例、输入供给与信号动作执行，见 ADR-087）
@@ -805,7 +807,7 @@ src/qml/typing/TypingMainLayout.qml          # 跟打页主布局（Phase 4-part
 | 优先级 | 方向 |
 |:--- |:---|
 | 高 | 基于薄弱字自动生成练习材料（后端链路见 ADR-120，QML 入口与载入跟打见 ADR-121，已端到端落地；生成参数可调面板见 ADR-122；生成参数持久化见 ADR-124；按错误率加权遍数见 ADR-128；逐字明细见 ADR-129；Phase 5 已收口完成，见 ADR-130） |
-| 中 | 远端同步字符统计 / AI Typing Coach（离线快照载体见 ADR-131：导出 / 导入 / 合并已落地；增量快照见 ADR-132：脏行导出与水位推进已落地；导入安全网见 ADR-133：干跑预览 / 导入前备份 / 全量恢复已落地；Phase 6 已收口完成，见 ADR-134；远端传输与求和式合并仍未立项，属下一阶段候选） |
+| 中 | 远端同步字符统计 / AI Typing Coach（离线快照载体见 ADR-131：导出 / 导入 / 合并已落地；增量快照见 ADR-132：脏行导出与水位推进已落地；导入安全网见 ADR-133：干跑预览 / 导入前备份 / 全量恢复已落地；Phase 6 已收口完成，见 ADR-134；QML 入口见 ADR-135：设置页快照导出 / 导入已落地，恢复仍只走 CLI；远端传输与求和式合并仍未立项，属 Phase 7 后续候选） |
 | 低 | 更细粒度学习分析 |
 
 ---

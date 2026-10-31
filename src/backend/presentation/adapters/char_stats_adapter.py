@@ -1,3 +1,5 @@
+import json
+from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import QObject, QThreadPool, QTimer, Signal, Slot
@@ -16,6 +18,14 @@ class CharStatsAdapter(QObject):
     weakestCharsLoaded = Signal(list)
     weakPracticeGenerated = Signal(dict)
     weakPracticeFailed = Signal(str)
+    # 字符统计快照同步 QML 入口（Phase 7-part1，见 ADR-135）：
+    # 导出成功 / 导入成功（含干跑）/ 任一步失败。导出与导入的
+    # 文件读写在本方法内同步完成：快照是本地小文件操作，不走
+    # Worker；导入先经服务层 preview_import 干跑再真实导入，
+    # 故 imported 信号总能带上 changed_chars（新增或字段变化的字）。
+    charStatsSyncExported = Signal(dict)
+    charStatsSyncImported = Signal(dict)
+    charStatsSyncFailed = Signal(str)
 
     def __init__(self, char_stats_service: CharStatsService | None = None):
         super().__init__()
@@ -160,3 +170,74 @@ class CharStatsAdapter(QObject):
         self._pending_args = (n, sort_mode, weights)
         self._latest_requested = signature
         self._debounce_timer.start()
+
+    def exportSnapshot(self, path: str, delta: bool = False) -> None:
+        """导出字符统计快照到文件（Phase 7-part1，见 ADR-135）。
+
+        全量走 CharStatsService.export_snapshot()，增量走
+        export_delta_snapshot()（与 CLI 默认一致：导出即推进水位）。
+        写盘失败时发 failed 信号；注意增量导出已先行推进水位，
+        写盘失败不会回滚水位——与 CLI 同款语义，见 ADR-135。
+        无服务时同样发 failed，不抛异常（QML 路径无 try 接应）。
+        """
+        if not self._char_stats_service:
+            self.charStatsSyncFailed.emit("字符统计服务不可用，无法导出快照")
+            return
+        try:
+            if delta:
+                payload = self._char_stats_service.export_delta_snapshot()
+            else:
+                payload = self._char_stats_service.export_snapshot()
+            Path(path).write_text(
+                json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
+                encoding="utf-8",
+            )
+        except (OSError, ValueError) as exc:
+            self.charStatsSyncFailed.emit(f"导出快照失败：{exc}")
+            return
+        self.charStatsSyncExported.emit(
+            {
+                "kind": "delta" if delta else "full",
+                "path": path,
+                "entries": len(payload.get("entries", [])),
+            }
+        )
+
+    def importSnapshot(self, path: str, dry_run: bool = False) -> None:
+        """从文件导入字符统计快照（Phase 7-part1，见 ADR-135）。
+
+        先读文件、再经服务层 preview_import 干跑：非法文件或非法
+        快照发 failed 且零写盘（服务层整包校验保证）。干跑时只发
+        预览报告不写盘；真实导入时先干跑取 changed_chars 再导入，
+        故 imported 信号同时带合并报告与 changed_chars。注意预览
+        以持久库为准：调用时若有未 flush 的会话击键，真实导入会
+        先 flush 再合并，个别字的结果可能与预览不同（与服务层
+        preview_import 的既有说明一致，CLI 路径无此偏差）。
+        """
+        if not self._char_stats_service:
+            self.charStatsSyncFailed.emit("字符统计服务不可用，无法导入快照")
+            return
+        try:
+            raw = json.loads(Path(path).read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            self.charStatsSyncFailed.emit(f"无法读取快照文件：{exc}")
+            return
+        try:
+            preview = self._char_stats_service.preview_import(raw)
+            if dry_run:
+                self.charStatsSyncImported.emit(
+                    {**preview, "dry_run": True, "path": path}
+                )
+                return
+            report = self._char_stats_service.import_snapshot(raw)
+        except ValueError as exc:
+            self.charStatsSyncFailed.emit(f"快照校验失败：{exc}")
+            return
+        self.charStatsSyncImported.emit(
+            {
+                **report,
+                "changed_chars": preview.get("changed_chars", []),
+                "dry_run": False,
+                "path": path,
+            }
+        )
