@@ -2,14 +2,19 @@ from typing import Any
 
 from PySide6.QtCore import QObject, QThreadPool, QTimer, Signal, Slot
 
+from ...application.usecases.generate_weak_practice_usecase import (
+    GenerateWeakPracticeUseCase,
+)
 from ...domain.services.char_stats_service import CharStatsService
 from ...utils.logger import log_info
 from ...workers.base_worker import start_worker
 from ...workers.weak_chars_query_worker import WeakCharsQueryWorker
+from ...workers.weak_practice_worker import WeakPracticeWorker
 
 
 class CharStatsAdapter(QObject):
     weakestCharsLoaded = Signal(list)
+    weakPracticeGenerated = Signal(dict)
 
     def __init__(self, char_stats_service: CharStatsService | None = None):
         super().__init__()
@@ -87,6 +92,48 @@ class CharStatsAdapter(QObject):
         worker.signals.failed.connect(
             lambda msg, sig=signature: self._on_weak_chars_failed(msg, sig)
         )
+        start_worker(QThreadPool.globalInstance(), worker)
+
+    def _on_weak_practice_generated(self, data: dict) -> None:
+        self.weakPracticeGenerated.emit(data)
+
+    def _on_weak_practice_failed(self, message: str) -> None:
+        log_info(f"[CharStatsAdapter] {message}")
+
+    @Slot()
+    def generateWeakPractice(
+        self,
+        n: int = 10,
+        sort_mode: str = "error_rate",
+        weights: dict | None = None,
+        repetitions: int = 5,
+        line_length: int = 20,
+        seed: int | None = None,
+    ) -> None:
+        if not self._char_stats_service:
+            self.weakPracticeGenerated.emit(
+                {
+                    "text": "",
+                    "lines": [],
+                    "chars": [],
+                    "counts": {},
+                    "totalChars": 0,
+                    "repetitionsPerChar": repetitions,
+                    "lineLength": line_length,
+                }
+            )
+            return
+        worker = WeakPracticeWorker(
+            GenerateWeakPracticeUseCase(self._char_stats_service),
+            n=n,
+            sort_mode=sort_mode,
+            weights=weights,
+            repetitions_per_char=repetitions,
+            line_length=line_length,
+            seed=seed,
+        )
+        worker.signals.succeeded.connect(self._on_weak_practice_generated)
+        worker.signals.failed.connect(self._on_weak_practice_failed)
         start_worker(QThreadPool.globalInstance(), worker)
 
     @Slot()

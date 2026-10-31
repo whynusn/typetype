@@ -50,6 +50,7 @@
 | `typingEnded` | 无 | 打字结束 |
 | `historyRecordUpdated` | `(dict record)` | 历史记录更新 |
 | `weakestCharsLoaded` | `(list chars)` | 薄弱字加载完成 |
+| `weakPracticeGenerated` | `(dict material)` | 薄弱字练习材料生成完成，元素为 `{text, lines, chars, counts, totalChars, repetitionsPerChar, lineLength}` |
 | `cursorPosChanged` | `(int pos)` | 光标位置变化 |
 | `specialPlatformConfirmed` | `(bool confirmed)` | 特殊平台确认 |
 | `textIdChanged` | 无 | textId 变化 |
@@ -99,6 +100,7 @@
 | `getScorePlainText` | → `str` | 获取纯文本成绩摘要 |
 | `copyScoreMessage` | 无 | 复制成绩到剪贴板 |
 | `loadWeakChars` | `(int n=10, str sortMode="error_rate", dict weights=None)` | 加载薄弱字 |
+| `generateWeakPractice` | `(int n=10, str sortMode="error_rate", dict weights=None, int repetitions=5, int lineLength=20, int seed=None)` | 按薄弱字生成练习材料（离线，见 ADR-120） |
 | `requestShuffle` | 无 | 乱序当前文本 |
 | `copyToClipboard` | `(str text)` | 复制文本到剪贴板 |
 | `loadLocalArticles` | 无 | 异步扫描本地文库目录 |

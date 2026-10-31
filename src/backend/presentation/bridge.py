@@ -112,6 +112,7 @@ class Bridge(QObject):
     keyAccuracyChanged = Signal()
     typingPausedChanged = Signal()
     weakestCharsLoaded = Signal(list)
+    weakPracticeGenerated = Signal(dict)
     uploadResult = Signal(bool, str, int)  # (success, message, server_text_id)
     textFileLoaded = Signal(str)  # 文件导入：预览内容
     textFilePathLoaded = Signal(str)  # 文件导入：文件路径（用于上传）
@@ -421,6 +422,9 @@ class Bridge(QObject):
     def _connect_char_stats_signals(self) -> None:
         self._char_stats_adapter.weakestCharsLoaded.connect(
             self.weakestCharsLoaded.emit
+        )
+        self._char_stats_adapter.weakPracticeGenerated.connect(
+            self.weakPracticeGenerated.emit
         )
 
     def _connect_upload_signals(self) -> None:
@@ -1163,6 +1167,31 @@ class Bridge(QObject):
             n=n,
             sort_mode=sortMode,
             weights=weights if weights else None,
+        )
+
+    @Slot()
+    @Slot(int)
+    @Slot(int, str)
+    @Slot(int, str, "QVariantMap")
+    @Slot(int, str, "QVariantMap", int)
+    @Slot(int, str, "QVariantMap", int, int)
+    @Slot(int, str, "QVariantMap", int, int, int)
+    def generateWeakPractice(
+        self,
+        n=10,
+        sortMode="error_rate",
+        weights=None,
+        repetitions=5,
+        lineLength=20,
+        seed=None,
+    ):
+        self._char_stats_adapter.generateWeakPractice(
+            n=n,
+            sort_mode=sortMode,
+            weights=weights if weights else None,
+            repetitions=repetitions,
+            line_length=lineLength,
+            seed=seed,
         )
 
     @Slot(list)
