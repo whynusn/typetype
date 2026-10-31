@@ -12,7 +12,9 @@ WeakPracticeGenerator.qml，WeakCharsPage 只做实例化、输入供给
   的参数规则一致）；进行中置 generating、按钮禁用，重复点击不重复
   发请求；结果经 receiveMaterial(data) 落地，空材料清旧预览；
 - 参数面板（part3）：三组 SpinBox 直写上述三个属性，范围分别为
-  1–50 / 1–20 / 5–100，参数会话内有效、不持久化；
+  1–50 / 1–20 / 5–100；参数持久化（part5）：创建时经桥接读回
+  config.json 的 weak_practice 段，变更时经桥接写回，无存量配置
+  时读回默认值；
 - 失败路径（part4）：Worker 失败经 Adapter weakPracticeFailed -> Bridge
   转发 -> 页面 Connections -> 生成器 receiveFailure，复位 generating
   并展示错误文案，不清旧预览；下一轮生成或成功落地清掉文案；
@@ -122,8 +124,8 @@ def test_generator_parameter_panel():
     assert "from: 1\n" in code and "to: 50" in code
     assert "to: 20" in code and "to: 100" in code
     assert "stepSize: 5" in code
-    # 参数不写盘：组件内不得出现设置存储调用，页面也不持有参数属性。
-    assert "setWeakPractice" not in code
+    # 参数持久化（part5）：变更经桥接写回，页面仍不持有参数属性。
+    assert "bridge.setWeakPracticeParams(" in code
     page_code = _code(_read(PAGE))
     for prop in ("practiceCharCount", "repetitionsPerChar", "lineLength"):
         assert prop not in page_code, "参数属性只属于生成器组件，不上浮到页面"
@@ -191,3 +193,32 @@ def test_generator_failure_path_resets_and_reports():
 def test_page_stays_within_phase4_budget():
     count = len(_read(PAGE).splitlines())
     assert count <= 100, f"WeakCharsPage {count} 行 > 预算 100 行"
+
+
+def test_generator_params_persist_and_restore():
+    # Phase 5-part5：创建时读回、变更时写回；读回批量赋值期间抑制
+    # 写回，避免一次启动连写三次中间值；无桥接时两路均静默返回。
+    code = _code(_read(GENERATOR))
+    assert "property bool _restoringParams: false" in code
+    assert "function loadPersistedParams() {" in code
+    assert "if (!bridge)" in code
+    assert "bridge.getWeakPracticeParams()" in code
+    assert "_restoringParams = true;" in code
+    assert "practiceCharCount = p.charCount;" in code
+    assert "repetitionsPerChar = p.repetitionsPerChar;" in code
+    assert "lineLength = p.lineLength;" in code
+    assert "_restoringParams = false;" in code
+    assert "function persistParams() {" in code
+    assert (
+        "bridge.setWeakPracticeParams(practiceCharCount, repetitionsPerChar, lineLength);"
+        in code
+    )
+    assert "onPracticeCharCountChanged:" in code
+    assert "onRepetitionsPerCharChanged:" in code
+    assert "onLineLengthChanged:" in code
+    assert code.count("if (!_restoringParams) persistParams()") == 3
+    assert "Component.onCompleted: loadPersistedParams()" in code
+    # 页面零改动：接线与预算测试已覆盖，参数属性仍不上浮页面。
+    page_code = _code(_read(PAGE))
+    for token in ("getWeakPracticeParams", "setWeakPracticeParams", "persistParams"):
+        assert token not in page_code, "参数持久化本体在组件内，不在页面"

@@ -286,6 +286,25 @@ class TextSessionConfig:
 
 
 @dataclass
+class WeakPracticeConfig:
+    """薄弱字练习生成参数（Phase 5-part5，见 ADR-124）。
+
+    与 QML 参数面板范围一致：字数 1–50、每字遍数 1–20、每行字数
+    5–100；__post_init__ 钳制到范围内，越界旧配置读回时不抛错、
+    不静默回默认值，而是贴到最近边界。
+    """
+
+    char_count: int = 10
+    repetitions_per_char: int = 5
+    line_length: int = 20
+
+    def __post_init__(self) -> None:
+        self.char_count = min(50, max(1, self.char_count))
+        self.repetitions_per_char = min(20, max(1, self.repetitions_per_char))
+        self.line_length = min(100, max(5, self.line_length))
+
+
+@dataclass
 class RuntimeConfig:
     """运行时配置，从 JSON 文件加载（schema_version=2，ADR-013 决策 3/4）。"""
 
@@ -309,6 +328,7 @@ class RuntimeConfig:
     )
     ai: AiConfig = field(default_factory=AiConfig)
     text_session: TextSessionConfig = field(default_factory=TextSessionConfig)
+    weak_practice: WeakPracticeConfig = field(default_factory=WeakPracticeConfig)
     ui: dict[str, Any] = field(
         default_factory=dict
     )  # UI 配置（主题/外观等），RinUI 通过桥写入
@@ -861,6 +881,15 @@ class RuntimeConfig:
             ),
         )
 
+        wp_data = data.get("weak_practice", {})
+        if not isinstance(wp_data, dict):
+            wp_data = {}
+        weak_practice = WeakPracticeConfig(
+            char_count=cls._safe_int(wp_data.get("char_count"), 10),
+            repetitions_per_char=cls._safe_int(wp_data.get("repetitions_per_char"), 5),
+            line_length=cls._safe_int(wp_data.get("line_length"), 20),
+        )
+
         ai_data = data.get("ai", {})
         if not isinstance(ai_data, dict):
             ai_data = {}
@@ -896,6 +925,7 @@ class RuntimeConfig:
             source_refresh_overrides=source_refresh_overrides,
             ai=ai,
             text_session=text_session,
+            weak_practice=weak_practice,
             ui=ui_data,
         )
 
@@ -1307,6 +1337,7 @@ class RuntimeConfig:
             self.source_refresh_overrides = updated.source_refresh_overrides
             self.ai = updated.ai
             self.text_session = updated.text_session
+            self.weak_practice = updated.weak_practice
             self.ui = updated.ui
 
     def update_ui_config(self, **kwargs: Any) -> None:
@@ -1390,6 +1421,11 @@ class RuntimeConfig:
                 "small_file_threshold": self.text_session.small_file_threshold,
                 "full_shuffle_threshold": self.text_session.full_shuffle_threshold,
             },
+            "weak_practice": {
+                "char_count": self.weak_practice.char_count,
+                "repetitions_per_char": self.weak_practice.repetitions_per_char,
+                "line_length": self.weak_practice.line_length,
+            },
             "ui": self.ui,
         }
 
@@ -1461,4 +1497,40 @@ class RuntimeConfig:
     def update_typing_history_max_records(self, max_records: int) -> None:
         """更新打字历史最大保留条数并持久化。"""
         self.typing_history_max_records = max(100, min(int(max_records), 100000))
+        self._save_to_file()
+
+    def update_weak_practice_config(
+        self,
+        *,
+        char_count: int | None = None,
+        repetitions_per_char: int | None = None,
+        line_length: int | None = None,
+    ) -> None:
+        """更新薄弱字练习生成参数并持久化（Phase 5-part5，见 ADR-124）。
+
+        未传字段保持现值；越界值由 WeakPracticeConfig 钳制到 QML
+        面板范围；与现值相等时不写盘——QML 参数变更处理器在读回
+        与初始绑定时也会触发写调用，无变化不写可避免启动时多余写盘。
+        """
+        current = self.weak_practice
+        updated = WeakPracticeConfig(
+            char_count=(
+                self._safe_int(char_count, current.char_count)
+                if char_count is not None
+                else current.char_count
+            ),
+            repetitions_per_char=(
+                self._safe_int(repetitions_per_char, current.repetitions_per_char)
+                if repetitions_per_char is not None
+                else current.repetitions_per_char
+            ),
+            line_length=(
+                self._safe_int(line_length, current.line_length)
+                if line_length is not None
+                else current.line_length
+            ),
+        )
+        if updated == current:
+            return
+        self.weak_practice = updated
         self._save_to_file()

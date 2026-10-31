@@ -19,7 +19,9 @@ import RinUI
 // 生成语义（沿用 Phase 5-part1 后端链路，见 ADR-120；参数可调见
 // Phase 5-part3 / ADR-122；失败路径见 Phase 5-part4 / ADR-123：
 // Worker 失败经 weakPracticeFailed 到页面 Connections 再调本组件
-// receiveFailure()，复位 generating 并记 practiceError，不清旧预览）：
+// receiveFailure()，复位 generating 并记 practiceError，不清旧预览；
+// 参数持久化见 Phase 5-part5 / ADR-124：创建时经桥接读回
+// config.json 的 weak_practice 段，SpinBox 变更经桥接写回）：
 //   generate() 按 practiceCharCount / repetitionsPerChar / lineLength
 //   三个属性传参，默认值 10 / 5 / 20 与 part2 固定值一致，seed 不指定
 //   （后端 Random(None) 每次不同顺序）；进行中置 generating，按钮
@@ -50,10 +52,49 @@ ColumnLayout {
     property var sortWeights
 
     // 生成参数（Phase 5-part3：面板可调，默认值与 part2 固定值一致；
-    // 会话内有效，不持久化——持久化须另立项接设置存储，见 ADR-122）。
+    // Phase 5-part5：跨启动持久化，见 ADR-124——创建时由
+    // loadPersistedParams() 经桥接读回，变更时由参数变更处理器经
+    // persistParams() 写回 config.json 的 weak_practice 段；无存量
+    // 配置时读回默认值，行为与 part3 会话内一致）。
     property int practiceCharCount: 10
     property int repetitionsPerChar: 5
     property int lineLength: 20
+
+    // 读回抑制标志（Phase 5-part5）：loadPersistedParams() 批量赋值
+    // 三个参数时不触发写回，否则一次启动要连写三次中间值；用户经
+    // SpinBox 改值时标志为假，变更处理器正常写回。
+    property bool _restoringParams: false
+
+    // ---- 参数读回（Phase 5-part5：创建时调用一次；桥接无配置时
+    // 返回默认值，缺失键只跳过该项，不碰其余参数）----
+    function loadPersistedParams() {
+        if (!bridge)
+            return;
+        var p = bridge.getWeakPracticeParams();
+        if (!p)
+            return;
+        _restoringParams = true;
+        if (p.charCount !== undefined)
+            practiceCharCount = p.charCount;
+        if (p.repetitionsPerChar !== undefined)
+            repetitionsPerChar = p.repetitionsPerChar;
+        if (p.lineLength !== undefined)
+            lineLength = p.lineLength;
+        _restoringParams = false;
+    }
+
+    // ---- 参数写回（Phase 5-part5：越界钳制与无变化不写盘均在
+    // RuntimeConfig.update_weak_practice_config 内完成）----
+    function persistParams() {
+        if (bridge)
+            bridge.setWeakPracticeParams(practiceCharCount, repetitionsPerChar, lineLength);
+    }
+
+    onPracticeCharCountChanged: { if (!_restoringParams) persistParams() }
+    onRepetitionsPerCharChanged: { if (!_restoringParams) persistParams() }
+    onLineLengthChanged: { if (!_restoringParams) persistParams() }
+
+    Component.onCompleted: loadPersistedParams()
 
     // 生成结果（receiveMaterial 写入，预览与开始按钮绑定读取）。
     property string practiceText: ""

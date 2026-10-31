@@ -1173,6 +1173,42 @@ class Bridge(QObject):
             weights=weights if weights else None,
         )
 
+    @Slot(result="QVariantMap")
+    def getWeakPracticeParams(self) -> dict:
+        """读取已持久化的薄弱字练习生成参数（Phase 5-part5，见 ADR-124）。
+
+        无配置时返回与 QML 默认值一致的 10 / 5 / 20；QML 生成器在
+        Component.onCompleted 时读回一次，之后参数变更经
+        setWeakPracticeParams 写回，不设属性通知——薄弱字页单实例，
+        无跨实例同步需求。
+        """
+        runtime_config = getattr(self._text_adapter, "runtime_config", None)
+        weak_practice = getattr(runtime_config, "weak_practice", None)
+        if weak_practice is None:
+            return {"charCount": 10, "repetitionsPerChar": 5, "lineLength": 20}
+        return {
+            "charCount": weak_practice.char_count,
+            "repetitionsPerChar": weak_practice.repetitions_per_char,
+            "lineLength": weak_practice.line_length,
+        }
+
+    @Slot(int, int, int)
+    def setWeakPracticeParams(
+        self, charCount: int, repetitionsPerChar: int, lineLength: int
+    ) -> None:
+        """持久化薄弱字练习生成参数（Phase 5-part5，见 ADR-124）。
+
+        越界值由 RuntimeConfig 钳制；与现值相等时不写盘。
+        """
+        runtime_config = getattr(self._text_adapter, "runtime_config", None)
+        if runtime_config is None:
+            return
+        runtime_config.update_weak_practice_config(
+            char_count=charCount,
+            repetitions_per_char=repetitionsPerChar,
+            line_length=lineLength,
+        )
+
     @Slot()
     @Slot(int)
     @Slot(int, str)

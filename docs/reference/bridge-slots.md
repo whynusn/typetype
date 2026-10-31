@@ -102,6 +102,8 @@
 | `copyScoreMessage` | 无 | 复制成绩到剪贴板 |
 | `loadWeakChars` | `(int n=10, str sortMode="error_rate", dict weights=None)` | 加载薄弱字 |
 | `generateWeakPractice` | `(int n=10, str sortMode="error_rate", dict weights=None, int repetitions=5, int lineLength=20, int seed=None)` | 按薄弱字生成练习材料（离线，见 ADR-120） |
+| `getWeakPracticeParams` | → `dict {charCount, repetitionsPerChar, lineLength}` | 读取已持久化的薄弱字练习生成参数，无配置时返回 10 / 5 / 20（见 ADR-124） |
+| `setWeakPracticeParams` | `(int charCount, int repetitionsPerChar, int lineLength)` | 持久化薄弱字练习生成参数到 config.json 的 weak_practice 段，越界钳制、无变化不写盘（见 ADR-124） |
 | `requestShuffle` | 无 | 乱序当前文本 |
 | `copyToClipboard` | `(str text)` | 复制文本到剪贴板 |
 | `loadLocalArticles` | 无 | 异步扫描本地文库目录 |

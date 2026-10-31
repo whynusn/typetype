@@ -18,6 +18,7 @@
 | `wenlai` | `dict` | 见下 | 晴发文服务配置 |
 | `ai` | `dict` | 见下 | AI 智能推荐配置 |
 | `text_session` | `dict` | 见下 | 载文会话配置 |
+| `weak_practice` | `dict` | 见下 | 薄弱字练习生成参数（Phase 5-part5，见 ADR-124） |
 | `ui` | `dict` | 见下 | UI 主题与外观配置 |
 
 > **v2 已删除字段**（v1 → v2 迁移时丢弃）：`base_url`、`api_timeout`、`registry` 段（含 `registry.primary_url` / `registry.mirror_url`）、`text_sources` 中的 server/registry 条目与 `loader`/`leaderboard_mode`/`source_type`/`has_ranking` 字段、`font_config.json`（合并进 `ui.reader_font_path` 后文件退役）。干净 v2 配置允许 `text_sources: {}` 表示暂不配置本地来源；只有新配置、迁移配置或损坏的非对象字段会补入内置默认来源。
@@ -116,6 +117,14 @@ AI API Key 不写入 JSON 配置，走系统密钥环 `ai_api_key`。
 |------|------|--------|------|
 | `text_session.small_file_threshold` | `int` | `100000` | 小文件阈值（低于此大小不启用分片优化） |
 | `text_session.full_shuffle_threshold` | `int` | `1000000` | 全文乱序阈值 |
+
+## weak_practice 子字段
+
+| 字段 | 类型 | 默认值 | 说明 |
+|------|------|--------|------|
+| `weak_practice.char_count` | `int` | `10` | 生成取前 N 个薄弱字（钳制 1–50） |
+| `weak_practice.repetitions_per_char` | `int` | `5` | 每字重复遍数（钳制 1–20） |
+| `weak_practice.line_length` | `int` | `20` | 每行字数（钳制 5–100） |
 
 ## UI 子字段
 
