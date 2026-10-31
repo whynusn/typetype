@@ -134,24 +134,69 @@ class CharStatsService:
         self.flush()
         return snapshot_to_dict(self._repo.get_all())
 
-    def export_delta_snapshot(self, mark_synced: bool = True) -> dict:
-        """导出增量快照：仅含自上次同步以来变更过的行（Phase 6-part2，见 ADR-132）。
+    def prepare_delta_snapshot(self) -> dict:
+        """准备增量快照：仅含自上次同步以来变更过的行，不推进水位
+        （Phase 7-part2，见 ADR-136）。
 
-        先 flush 再读脏行：会话缓存里未落库的击键也必须进本次增量，
-        否则导出后水位推进会把它们当成“已同步”丢掉。mark_synced
-        为真时把本次导出的行标为已同步（is_dirty 清零、水位写为
-        本次 exported_at），下次导出不再含它们；为假时只预览、不
-        推进水位，可重复导出同一增量。空增量（无脏行）时不写水位。
-        注意：导出读行与标水位之间若有新击键落库（仅异步 flush
-        路径可能），该行会被一并标为已同步——单进程离线导出场景
-        下不构成实际风险，见 ADR-132。
+        先 flush 再读脏行：会话缓存里未落库的击键也必须进本次增量。
+        本方法只取快照、不标水位——写盘类调用方（CLI / QML 入口）
+        必须在写盘成功后调用 confirm_delta_export() 传入同一 payload
+        确认，水位才推进；写盘失败时不确认，脏行仍在，下次增量
+        导出会再次含它们，不会丢增量。空增量（无脏行）时确认亦为
+        空操作。确认只标 payload 里列出的字：准备后新产生的脏行
+        不在确认之列，下次增量仍会导出它们。
         """
         self.flush()
         dirty = self._repo.get_dirty()
         exported_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        payload = snapshot_to_dict(dirty, exported_at=exported_at, kind="delta")
-        if mark_synced and dirty:
-            self._repo.mark_synced([stat.char for stat in dirty], exported_at)
+        return snapshot_to_dict(dirty, exported_at=exported_at, kind="delta")
+
+    def confirm_delta_export(self, payload: dict) -> int:
+        """确认一次增量导出已落盘，推进其中各字的水位（Phase 7-part2）。
+
+        只接受 prepare_delta_snapshot() 产出的增量快照原样传入：
+        kind 非 \"delta\" 即 ValueError；entries 为空时不写水位，
+        返回 0。返回本次标为已同步的字数。写盘失败时不要调用本
+        方法——未确认的增量下次仍可导出，这是两段提交的全部意义。
+        """
+        if not isinstance(payload, dict) or payload.get("kind") != "delta":
+            raise ValueError(
+                "confirm_delta_export requires a delta snapshot "
+                f"(got kind={payload.get('kind') if isinstance(payload, dict) else type(payload).__name__!r})"
+            )
+        entries = payload.get("entries")
+        if not isinstance(entries, list):
+            raise ValueError("delta snapshot entries must be a list")
+        chars: list[str] = []
+        for entry in entries:
+            if not isinstance(entry, dict) or not isinstance(entry.get("ch"), str):
+                raise ValueError("delta snapshot entry is missing a valid ch")
+            chars.append(entry["ch"])
+        exported_at = payload.get("exported_at")
+        if chars:
+            if not isinstance(exported_at, str):
+                raise ValueError("delta snapshot is missing exported_at")
+            self._repo.mark_synced(chars, exported_at)
+        return len(chars)
+
+    def export_delta_snapshot(self, mark_synced: bool = True) -> dict:
+        """导出增量快照：仅含自上次同步以来变更过的行（Phase 6-part2，见 ADR-132）。
+
+        mark_synced 为真时在返回前即推进水位——调用方取到 dict
+        的那一刻起就视为已交付：只适用于 dict 不再经磁盘写盘的
+        内存内调用（如测试、程序内直接转交）。凡是要写盘的调用
+        方一律改走 prepare_delta_snapshot() + confirm_delta_export()
+        两段提交，不得用本方法先标水位、后写盘（旧 flaw，见
+        ADR-135 已知取舍与 ADR-136）。为假时只预览、不推进水位，
+        可重复导出同一增量。空增量（无脏行）时不写水位。
+        注意：导出读行与标水位之间若有新击键落库（仅异步 flush
+        路径可能），该行会被一并标为已同步——单进程离线导出场景
+        下不构成实际风险，见 ADR-132；两段提交路径只确认准备时
+        列出的字，不受此影响。
+        """
+        payload = self.prepare_delta_snapshot()
+        if mark_synced:
+            self.confirm_delta_export(payload)
         return payload
 
     def import_snapshot(self, payload: object) -> dict[str, int]:

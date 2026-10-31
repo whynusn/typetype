@@ -172,26 +172,31 @@ class CharStatsAdapter(QObject):
         self._debounce_timer.start()
 
     def exportSnapshot(self, path: str, delta: bool = False) -> None:
-        """导出字符统计快照到文件（Phase 7-part1，见 ADR-135）。
+        """导出字符统计快照到文件（Phase 7-part1，见 ADR-135；增量
+        两段提交见 ADR-136）。
 
-        全量走 CharStatsService.export_snapshot()，增量走
-        export_delta_snapshot()（与 CLI 默认一致：导出即推进水位）。
-        写盘失败时发 failed 信号；注意增量导出已先行推进水位，
-        写盘失败不会回滚水位——与 CLI 同款语义，见 ADR-135。
-        无服务时同样发 failed，不抛异常（QML 路径无 try 接应）。
+        全量走 CharStatsService.export_snapshot()。增量走两段提交：
+        先 prepare_delta_snapshot() 取快照、写盘成功后再
+        confirm_delta_export() 推进水位；写盘失败时发 failed 信号
+        且水位不动，脏行仍在，下次增量导出会再次含它们——旧的
+        “先标水位、后写盘，写盘失败丢增量”语义已废除（见 ADR-135
+        已知取舍与 ADR-136）。无服务时同样发 failed，不抛异常
+        （QML 路径无 try 接应）。
         """
         if not self._char_stats_service:
             self.charStatsSyncFailed.emit("字符统计服务不可用，无法导出快照")
             return
         try:
             if delta:
-                payload = self._char_stats_service.export_delta_snapshot()
+                payload = self._char_stats_service.prepare_delta_snapshot()
             else:
                 payload = self._char_stats_service.export_snapshot()
             Path(path).write_text(
                 json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
                 encoding="utf-8",
             )
+            if delta:
+                self._char_stats_service.confirm_delta_export(payload)
         except (OSError, ValueError) as exc:
             self.charStatsSyncFailed.emit(f"导出快照失败：{exc}")
             return

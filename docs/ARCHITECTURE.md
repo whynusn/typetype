@@ -277,10 +277,15 @@ WeakCharsPage.qml -> WeakPracticeGenerator.generate()
 ### 字符统计增量快照同步链路（Phase 6-part2，见 ADR-132）
 
 ```
-本机：CharStatsService.export_delta_snapshot()（先 flush 再读脏行）
+本机：CharStatsService.prepare_delta_snapshot()（先 flush 再读脏行）
   -> 增量快照 JSON（schema_version=1，kind="delta"，仅含 is_dirty=1 的行）
-  -> 缺省推进水位：SqliteCharStatsRepository.mark_synced()（清脏并写
-     last_synced_at=本次 exported_at）；--no-mark-synced 只预览不推进
+  -> 写盘成功后 confirm_delta_export() 才推进水位：
+     SqliteCharStatsRepository.mark_synced()（清脏并写
+     last_synced_at=本次 exported_at）；写盘失败不确认，脏行仍在，
+     下次增量仍会导出它们（两段提交，见 ADR-136；旧的先标水位、
+     后写盘顺序已废除）。CLI export --delta 与 QML 入口均走此两段
+     顺序；--no-mark-synced 只预览不推进。内存内直接转交 dict 的
+     调用方可沿用 export_delta_snapshot()（返回即视为已交付）。
   -> 用户自选通道搬运（与全量快照同一通道，无服务端点）
 另一台：scripts/char_stats_sync.py import --file 增量.json
   -> snapshot_from_dict() 校验 kind（缺失视为 full，非法值整包拒绝）
@@ -680,7 +685,8 @@ Phase 6 首个里程碑（part1，见 ADR-131）：字符统计离线快照同�
 Phase 6 第二个里程碑（part2，见 ADR-132）：字符统计增量快照同步落地——快照新增 kind 键（full / delta，缺失视为 full、非法值整包拒绝，合并语义与 kind 无关）+ 仓库协议新增 get_dirty() / mark_synced()（is_dirty / last_synced_at 从只写不读变为增量水位）+ CharStatsService.export_delta_snapshot()（先 flush 再读脏行，缺省推进水位、空增量不写水位）+ CLI export --delta [--no-mark-synced]；导入行经 save_batch 自动标脏，可向第三台设备传播；QML 与 Bridge 零改动。
 Phase 6 第三个里程碑（part3，见 ADR-133）：字符统计同步导入安全网落地——仓库协议新增 replace_all()（DELETE + INSERT 同一事务整表替换）+ CharStatsService.preview_import()（干跑预览：同一校验与同一 merge_stats，报告 + changed_chars，不 flush、不写盘）/ restore_snapshot()（只接受全量快照，增量快照拒绝，缓存同步逐出）+ CLI import --dry-run / --backup-to（校验 -> 写备份 -> 合并，备份失败取消导入）/ restore；QML 与 Bridge 零改动。
 Phase 6 第四个里程碑（part4，见 ADR-134）：Phase 6 完成宣告与收口门禁——本轮不再抽取新子系统，实地审计 part1–part3 闭环（全量导出 / 导入合并、增量快照与水位、导入安全网干跑 / 备份 / 恢复）与双库端到端往返后宣告 Phase 6 完成；新增 tests/test_phase6_closure.py 门禁（ADR 131–133 连续且 134 存在、纯领域与服务与仓库协议与 CLI 的链路表面齐全、双库全量往返与幂等、增量脏行与水位与再传播、干跑与真实导入一致且零写盘、CLI 备份与恢复往返与增量恢复拒绝、快照格式不变量）；远端传输与求和式合并仍未立项，属下一阶段候选，非遗留缺口；QML 与 Bridge 全程零改动。
-Phase 7 首个里程碑（part1，见 ADR-135）：字符统计快照同步 QML 入口落地——CharStatsAdapter 新增 exportSnapshot / importSnapshot 与三路信号（导出 / 导入 / 失败，导入先干跑再真实导入故总带 changed_chars），Bridge 转发信号并提供对话框槽与直写路径槽，settings/CharStatsSyncSection.qml 为设置页第八区块（导出卡全量 / 增量、导入卡预览 / 合并、状态行），SettingsPage 只做实例化；同步语义与 CLI 完全一致（max 合并、幂等、增量导出即推进水位、非法快照零写盘）；恢复（整表替换）有意不进界面、仍只走 CLI，远端传输与求和式合并仍未立项；Phase 6 纯领域 / 服务 / 仓库 / CLI 一行未动。
+Phase 7 首个里程碑（part1，见 ADR-135）：字符统计快照同步 QML 入口落地——CharStatsAdapter 新增 exportSnapshot / importSnapshot 与三路信号（导出 / 导入 / 失败，导入先干跑再真实导入故总带 changed_chars），Bridge 转发信号并提供对话框槽与直写路径槽，settings/CharStatsSyncSection.qml 为设置页第八区块（导出卡全量 / 增量、导入卡预览 / 合并、状态行），SettingsPage 只做实例化；同步语义与 CLI 完全一致（max 合并、幂等、增量导出写盘成功后推进水位——自 part2 起两段提交，见 ADR-136、非法快照零写盘）；恢复（整表替换）有意不进界面、仍只走 CLI，远端传输与求和式合并仍未立项；Phase 6 纯领域 / 服务 / 仓库 / CLI 一行未动。
+Phase 7 第二个里程碑（part2，见 ADR-136）：增量导出写盘确认两段提交落地——修复 ADR-135 已知取舍（先标水位、后写盘，写盘失败丢增量）：服务层新增 prepare_delta_snapshot() / confirm_delta_export()（确认只标准备时列出的字，空增量空操作，非增量确认拒绝），export_delta_snapshot() 收窄为内存内调用语义；CLI export --delta 与 QML 入口均改为写盘成功后才推进水位，写盘失败返回码 2 / 发 failed 信号且水位不动；快照格式与合并语义不变，Bridge 与 QML 区块零改动，恢复仍只走 CLI。
 
 src/qml/pages/TextLoadHubPage.qml           # 6 来源 tab（本地/开源/练单/晴发文/AI/自定义）+ Segmented 切换
 src/qml/hub/HubLaunchHandler.qml            # 载文中心启动编排（Phase 4-part16：请求组装 / 分发 / 分片源 / 联邦条目 / 物化文本三路启动 + 切片参数判定，十路信号，不直引 appBridge 与面板；页面只做实例、输入供给与信号动作执行，见 ADR-087）
@@ -807,7 +813,7 @@ src/qml/typing/TypingMainLayout.qml          # 跟打页主布局（Phase 4-part
 | 优先级 | 方向 |
 |:--- |:---|
 | 高 | 基于薄弱字自动生成练习材料（后端链路见 ADR-120，QML 入口与载入跟打见 ADR-121，已端到端落地；生成参数可调面板见 ADR-122；生成参数持久化见 ADR-124；按错误率加权遍数见 ADR-128；逐字明细见 ADR-129；Phase 5 已收口完成，见 ADR-130） |
-| 中 | 远端同步字符统计 / AI Typing Coach（离线快照载体见 ADR-131：导出 / 导入 / 合并已落地；增量快照见 ADR-132：脏行导出与水位推进已落地；导入安全网见 ADR-133：干跑预览 / 导入前备份 / 全量恢复已落地；Phase 6 已收口完成，见 ADR-134；QML 入口见 ADR-135：设置页快照导出 / 导入已落地，恢复仍只走 CLI；远端传输与求和式合并仍未立项，属 Phase 7 后续候选） |
+| 中 | 远端同步字符统计 / AI Typing Coach（离线快照载体见 ADR-131：导出 / 导入 / 合并已落地；增量快照见 ADR-132：脏行导出与水位推进已落地；导入安全网见 ADR-133：干跑预览 / 导入前备份 / 全量恢复已落地；Phase 6 已收口完成，见 ADR-134；QML 入口见 ADR-135：设置页快照导出 / 导入已落地，恢复仍只走 CLI；增量导出两段提交见 ADR-136：写盘成功后才推进水位，写盘失败增量不丢；远端传输与求和式合并仍未立项，属 Phase 7 后续候选） |
 | 低 | 更细粒度学习分析 |
 
 ---

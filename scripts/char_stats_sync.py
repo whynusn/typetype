@@ -13,8 +13,9 @@
   char_stats_db_path）；--out 缺省写 stdout。
 - import 先整包校验再写盘：文件非法、版本不符、条目非法时
   返回码 2 且不写库；成功时在 stdout 打印合并报告 JSON。
-- export --delta（Phase 6-part2，见 ADR-132）：只导出 is_dirty=1
-  的行，缺省同时推进水位（标已同步）；--no-mark-synced 只预览
+- export --delta（Phase 6-part2，见 ADR-132；两段提交见 ADR-136）：
+  只导出 is_dirty=1 的行，缺省在写盘成功后才推进水位（标已
+  同步）；写盘失败返回码 2 且水位不动。--no-mark-synced 只预览
   不推进水位。import 对 full / delta 一视同仁，合并行经
   save_batch 自动标脏，可继续向第三台设备传播。
 - import --dry-run / --backup-to 与 restore（Phase 6-part3，见 ADR-133）：
@@ -55,20 +56,33 @@ def _cmd_export(args: argparse.Namespace) -> int:
     try:
         repo.init_db()
         if args.delta:
+            # 两段提交（Phase 7-part2，见 ADR-136）：先写盘、写盘
+            # 成功后才推进水位。写盘失败（返回码 2）时水位不动，
+            # 脏行仍在，下次增量导出会再次含它们，不会丢增量。
+            # 旧顺序（先标水位、后写盘）在写盘失败时丢增量，勿恢复。
             dirty = repo.get_dirty()
             exported_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
             payload = snapshot_to_dict(dirty, exported_at=exported_at, kind="delta")
+            text = json.dumps(payload, ensure_ascii=False, indent=2)
+            try:
+                if args.out:
+                    Path(args.out).write_text(text + "\n", encoding="utf-8")
+                else:
+                    print(text)
+            except OSError as exc:
+                print(f"错误：无法写入快照：{exc}，水位未推进", file=sys.stderr)
+                return 2
             if not args.no_mark_synced and dirty:
                 repo.mark_synced([stat.char for stat in dirty], exported_at)
         else:
             payload = snapshot_to_dict(repo.get_all())
+            text = json.dumps(payload, ensure_ascii=False, indent=2)
+            if args.out:
+                Path(args.out).write_text(text + "\n", encoding="utf-8")
+            else:
+                print(text)
     finally:
         repo.close()
-    text = json.dumps(payload, ensure_ascii=False, indent=2)
-    if args.out:
-        Path(args.out).write_text(text + "\n", encoding="utf-8")
-    else:
-        print(text)
     return 0
 
 
