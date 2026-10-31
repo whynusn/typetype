@@ -56,6 +56,13 @@ import RinUI
 //   （与种子同款 pendingWeighted / usedWeighted 快照），状态行明示
 //   当前预览是否加权；加权只改遍数分配，不改字集、行长与种子语义。
 //
+// 逐字明细（Phase 5-part10，见 ADR-129）：
+//   receiveMaterial() 落地时同步存 practiceCounts / practiceErrorRates
+//   （后端材料 counts / errorRates 原样透传，空材料清零），明细本体
+//   整体落 weakchars/WeakPracticeBreakdown.qml 组件——按错误率降序
+//   展示“字 错误率%×遍数遍”，加权结果可见可核；生成器只做实例化
+//   与输入供给，页面零改动。
+//
 // 不做：排序值持有（页面 sortBy 属性）、薄弱字模型与桥接接线
 // （页面持有，Connections 处理体仍在页面——信号处理器不是页面
 // 具名函数）；分片载入（材料全文载入，分片模式由跟打页既有
@@ -193,6 +200,8 @@ ColumnLayout {
     // 生成结果（receiveMaterial 写入，预览与开始按钮绑定读取）。
     property string practiceText: ""
     property var practiceChars: []
+    property var practiceCounts: ({})
+    property var practiceErrorRates: ({})
     property int totalChars: 0
     property bool generating: false
     property bool hasMaterial: practiceText.length > 0
@@ -240,6 +249,8 @@ ColumnLayout {
         if (!data) {
             practiceText = "";
             practiceChars = [];
+            practiceCounts = {};
+            practiceErrorRates = {};
             totalChars = 0;
             materialStale = false;
             _weightsStalePending = false;
@@ -247,6 +258,8 @@ ColumnLayout {
         }
         practiceText = data.text || "";
         practiceChars = data.chars || [];
+        practiceCounts = data.counts || {};
+        practiceErrorRates = data.errorRates || {};
         totalChars = data.totalChars || 0;
         usedCharCount = pendingCharCount;
         usedRepetitions = pendingRepetitions;
@@ -466,6 +479,14 @@ ColumnLayout {
             : root.hasMaterial ? qsTr("共 %1 字 · %2 个薄弱字").arg(root.totalChars).arg(root.practiceChars.length) + (root.usedSeed >= 0 ? qsTr(" · 固定种子 %1").arg(root.usedSeed) : qsTr(" · 随机顺序")) + (root.usedWeighted ? qsTr(" · 加权遍数") : qsTr(" · 等遍数"))
             : qsTr("按当前排序取前 %1 个薄弱字，每字练 %2 遍").arg(root.practiceCharCount).arg(root.repetitionsPerChar) + (root.practiceSeed >= 0 ? qsTr(" · 固定种子 %1").arg(root.practiceSeed) : qsTr(" · 每次随机")) + (root.weightedRepetitions ? qsTr(" · 按错误率加权") : qsTr(" · 每字等遍"))
         elide: Text.ElideRight
+    }
+
+    // ---- 逐字明细（Phase 5-part10：本体整体落组件，生成器只做
+    // 实例化与输入供给；无材料时组件自身不可见，不占行高）----
+    WeakPracticeBreakdown {
+        chars: root.practiceChars
+        counts: root.practiceCounts
+        errorRates: root.practiceErrorRates
     }
 
     Text {

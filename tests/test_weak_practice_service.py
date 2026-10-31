@@ -170,3 +170,48 @@ class TestWeightedRepetitions:
             ),
         )
         assert material.counts == {"错": 1, "字": 1}
+
+
+class TestErrorRates:
+    def _rated_stat(self, char: str, errors: int) -> CharStat:
+        return CharStat(char=char, char_count=10, error_char_count=errors)
+
+    def test_error_rates_capture_max_per_char(self, service):
+        # 同一字出现多次取最高错误率（百分比单位，与 CharStat 一致）。
+        stats = [
+            self._rated_stat("错", 4),
+            self._rated_stat("错", 10),
+            self._rated_stat("字", 5),
+        ]
+        material = service.generate(stats, WeakPracticeOptions(seed=3))
+        assert material.error_rates == {"错": 100.0, "字": 50.0}
+        assert material.to_dict()["errorRates"] == {"错": 100.0, "字": 50.0}
+
+    def test_error_rates_present_without_weighting(self, service):
+        # 明细不依赖加权开关：等遍数下仍可展示各字错误率。
+        material = service.generate(
+            [self._rated_stat("错", 10), self._rated_stat("字", 0)],
+            WeakPracticeOptions(repetitions_per_char=3, seed=3),
+        )
+        assert material.error_rates == {"错": 100.0, "字": 0.0}
+        assert material.counts == {"错": 3, "字": 3}
+
+    def test_empty_material_has_empty_error_rates(self, service):
+        material = service.generate([])
+        assert material.error_rates == {}
+        assert material.to_dict()["errorRates"] == {}
+
+    def test_error_rates_match_weighted_counts(self, service):
+        # 加权材料：错误率与缩放后遍数成对出现，明细可据此核对加权。
+        material = service.generate(
+            [
+                self._rated_stat("错", 10),
+                self._rated_stat("字", 5),
+                self._rated_stat("的", 0),
+            ],
+            WeakPracticeOptions(
+                repetitions_per_char=4, seed=7, weighted_repetitions=True
+            ),
+        )
+        assert material.error_rates == {"错": 100.0, "字": 50.0, "的": 0.0}
+        assert material.counts == {"错": 4, "字": 3, "的": 2}

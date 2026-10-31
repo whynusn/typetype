@@ -29,6 +29,9 @@ class WeakPracticeMaterial:
     lines: tuple[str, ...] = ()
     chars: tuple[str, ...] = ()
     counts: dict[str, int] = field(default_factory=dict)
+    # 每字错误率（与 CharStat.error_rate 同单位：百分比 0–100；统计中
+    # 没有该字时按 0 计）。加权遍数只看相对大小，明细展示直接读本字段。
+    error_rates: dict[str, float] = field(default_factory=dict)
     repetitions_per_char: int = 5
     line_length: int = 20
     weighted_repetitions: bool = False
@@ -47,6 +50,7 @@ class WeakPracticeMaterial:
             "lines": list(self.lines),
             "chars": list(self.chars),
             "counts": dict(self.counts),
+            "errorRates": dict(self.error_rates),
             "totalChars": self.total_chars,
             "repetitionsPerChar": self.repetitions_per_char,
             "lineLength": self.line_length,
@@ -124,13 +128,27 @@ class WeakPracticeService:
             lines=lines,
             chars=tuple(chars),
             counts=counts,
+            error_rates=self._rates_by_char(chars, stats),
             repetitions_per_char=opts.repetitions_per_char,
             line_length=opts.line_length,
             weighted_repetitions=opts.weighted_repetitions,
         )
 
     @staticmethod
+    def _rates_by_char(chars: list[str], stats: list[CharStat]) -> dict[str, float]:
+        """每字错误率：同一字出现多次取最高，统计中没有该字按 0 计。
+
+        加权遍数与明细展示共用本字段：加权只看相对大小（百分比与
+        小数单位不影响缩放结果），明细展示直接按百分比出数。
+        """
+        rates: dict[str, float] = {}
+        for stat in stats:
+            if stat.char:
+                rates[stat.char] = max(rates.get(stat.char, 0.0), stat.error_rate)
+        return {ch: rates.get(ch, 0.0) for ch in chars}
+
     def _repetition_counts(
+        self,
         chars: list[str],
         stats: list[CharStat],
         opts: WeakPracticeOptions,
@@ -147,11 +165,8 @@ class WeakPracticeService:
         base = opts.repetitions_per_char
         if not opts.weighted_repetitions:
             return {ch: base for ch in chars}
-        rates: dict[str, float] = {}
-        for stat in stats:
-            if stat.char:
-                rates[stat.char] = max(rates.get(stat.char, 0.0), stat.error_rate)
-        max_rate = max((rates.get(ch, 0.0) for ch in chars), default=0.0)
+        rates = self._rates_by_char(chars, stats)
+        max_rate = max(rates.values(), default=0.0)
         if max_rate <= 0:
             return {ch: base for ch in chars}
         return {
