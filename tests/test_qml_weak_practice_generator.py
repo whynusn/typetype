@@ -343,3 +343,41 @@ def test_generator_material_stale_marking():
     assert root_functions == []
     for prop in ("materialStale", "pendingCharCount", "usedCharCount"):
         assert prop not in page_code, "过期状态只属于生成器组件，不上浮到页面"
+
+
+def test_generator_material_copy():
+    # Phase 5-part8：练习材料复制——经既有 Bridge copyToClipboard 槽，
+    # 不新增后端槽；复制按钮只守 hasMaterial，复制成功后文案切为
+    # “已复制”，下一轮生成或新材料落地时清零，失败不碰该标志。
+    code = _code(_read(GENERATOR))
+    assert "property bool materialCopied: false" in code
+    assert "function copyMaterial() {" in code
+    copy_body = code.split("function copyMaterial() {")[1].split("\n    }", 1)[0]
+    assert "if (bridge && practiceText.length > 0) {" in copy_body
+    assert "bridge.copyToClipboard(practiceText);" in copy_body
+    assert "materialCopied = true;" in copy_body
+    # 复制按钮：文案随已复制状态切换，只守 hasMaterial（生成途中仍可
+    # 复制旧预览），不守过期标志。
+    assert 'text: root.materialCopied ? qsTr("已复制") : qsTr("复制材料")' in code
+    assert "onClicked: root.copyMaterial()" in code
+    # 清零点：generate() 与 receiveMaterial() 顶部清零；失败体不碰标志。
+    generate_body = code.split("function generate() {")[1].split(
+        "function receiveMaterial"
+    )[0]
+    assert "materialCopied = false;" in generate_body
+    receive_body = code.split("function receiveMaterial(data) {")[1].split(
+        "function receiveFailure"
+    )[0]
+    assert "materialCopied = false;" in receive_body
+    failure_body = code.split("function receiveFailure(message) {")[1]
+    failure_body = failure_body.split("function navigateToTyping()")[0]
+    assert "materialCopied" not in failure_body
+    # 复制不改过期 / 错误语义：复制体不碰 materialStale 与 practiceError。
+    assert "materialStale" not in copy_body
+    assert "practiceError" not in copy_body
+    # 页面零改动：不持有复制状态与复制调用，仍在预算内。
+    page_code = _code(_read(PAGE))
+    assert "materialCopied" not in page_code
+    assert "copyMaterial" not in page_code
+    assert "copyToClipboard" not in page_code
+    assert len(_read(PAGE).splitlines()) <= 100

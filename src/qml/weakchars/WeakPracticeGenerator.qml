@@ -4,7 +4,7 @@ import QtQuick.Layouts 1.15
 import RinUI
 
 // 薄弱字练习材料生成器（见 WeakCharsPage.qml，Phase 5-part2）：
-// 生成按钮 + 材料预览 + 开始练习三件套整体落在此组件，页面只做
+// 生成按钮 + 材料预览 + 开始练习 + 复制材料整体落在此组件，页面只做
 // 实例化、输入供给（桥接 / 排序方式 / 权重对象均以绑定供给）与
 // weakPracticeGenerated 接线（页面 Connections 直调 receiveMaterial），
 // 不再持有生成与载入本体。
@@ -41,6 +41,13 @@ import RinUI
 //   "weak_practice", "薄弱字练习")；跟打页载文接线无 active 守卫，
 //   textLoaded 不会因页面尚未激活而丢失。材料不写盘、不记统计，
 //   跟打该材料产生的击键统计自然经现有 CharStatsService 累积。
+//
+// 复制语义（Phase 5-part8，见 ADR-127）：
+//   copyMaterial() 经既有 Bridge copyToClipboard 槽把当前预览全文
+//   写入剪贴板，不新增后端槽；无桥接或无材料时静默不做，按钮只守
+//   hasMaterial（生成途中仍可复制旧预览）；复制成功记 materialCopied，
+//   按钮文案切为“已复制”，下一轮生成或新材料落地时清零，失败不碰
+//   该标志（预览未变，已复制状态仍有效）。
 //
 // 不做：排序值持有（页面 sortBy 属性）、薄弱字模型与桥接接线
 // （页面持有，Connections 处理体仍在页面——信号处理器不是页面
@@ -178,6 +185,10 @@ ColumnLayout {
     // 下一次 generate() 或成功落地时清掉。
     property string practiceError: ""
 
+    // 复制反馈（Phase 5-part8）：copyMaterial() 成功后为真，按钮文案
+    // 切为“已复制”；下一轮生成或新材料落地时清零，失败不碰该标志。
+    property bool materialCopied: false
+
     // ---- 生成（原 QML 入口缺口，Phase 5-part2 新建；参数规则与
     // WeakCharsReloader.reload() 一致：取前 practiceCharCount 条、
     // weighted 时传权重对象否则传空对象；参数面板见 part3）----
@@ -185,6 +196,7 @@ ColumnLayout {
         if (bridge && !generating) {
             generating = true;
             practiceError = "";
+            materialCopied = false;
             pendingSeed = practiceSeed;
             pendingCharCount = practiceCharCount;
             pendingRepetitions = repetitionsPerChar;
@@ -204,6 +216,7 @@ ColumnLayout {
     function receiveMaterial(data) {
         generating = false;
         practiceError = "";
+        materialCopied = false;
         usedSeed = pendingSeed;
         if (!data) {
             practiceText = "";
@@ -251,6 +264,15 @@ ColumnLayout {
         if (bridge && practiceText.length > 0) {
             navigateToTyping();
             bridge.loadFullText(practiceText, "weak_practice", qsTr("薄弱字练习"));
+        }
+    }
+
+    // ---- 复制材料（Phase 5-part8：经既有 Bridge 剪贴板槽，不新增
+    // 后端槽；无桥接或无材料时静默不做，不改过期 / 错误标志）----
+    function copyMaterial() {
+        if (bridge && practiceText.length > 0) {
+            bridge.copyToClipboard(practiceText);
+            materialCopied = true;
         }
     }
 
@@ -374,6 +396,13 @@ ColumnLayout {
         }
 
         Item { Layout.fillWidth: true }
+
+        Button {
+            Layout.preferredHeight: 34
+            text: root.materialCopied ? qsTr("已复制") : qsTr("复制材料")
+            enabled: root.hasMaterial
+            onClicked: root.copyMaterial()
+        }
 
         Button {
             Layout.preferredHeight: 34
