@@ -232,15 +232,20 @@ WeakCharsPage.qml
   -> CharStatsService -> SqliteCharStatsRepository
   -> Adapter emit weakestCharsLoaded -> QML 渲染
 
-薄弱字练习材料生成（Phase 5-part1，见 ADR-120；QML 入口尚未接线）：
+薄弱字练习材料生成（Phase 5-part1 后端链路见 ADR-120；Phase 5-part2
+QML 入口见 ADR-121）：
 
 ```
-appBridge.generateWeakPractice(n, sortMode, weights, repetitions, lineLength, seed)
+WeakCharsPage.qml -> WeakPracticeGenerator.generate()
+  -> appBridge.generateWeakPractice(n, sortMode, weights, repetitions, lineLength, seed)
   -> CharStatsAdapter -> WeakPracticeWorker
   -> GenerateWeakPracticeUseCase -> CharStatsService.get_weakest_chars()
   -> WeakPracticeService.generate()（纯领域服务：每字恰好 repetitions 次、
      按 lineLength 切行、堆式重排消除相邻重复、seed 确定性）
-  -> Adapter emit weakPracticeGenerated(dict) -> QML（待接线）
+  -> Adapter emit weakPracticeGenerated(dict)
+  -> WeakCharsPage Connections -> WeakPracticeGenerator.receiveMaterial()
+  -> 用户点“开始练习” -> 先跳跟打页，再 appBridge.loadFullText(text,
+     "weak_practice", "薄弱字练习")（复用既有全文载入路径，不新增后端槽）
 ```
 
 
@@ -578,11 +583,12 @@ src/qml/profile/ProfileTrendChart.qml       # 个人中心打字趋势区块（P
 src/qml/profile/ProfileLocalStatsHeader.qml # 个人中心本地统计信息区块（Phase 4-part36：Logo + “本地打字统计”标题行 + “%1 场”计数，根为 Frame radius 12，桥接经上下文 appBridge 直引；间距常量 __xs=4/__md=16 组件内自给，见 ADR-107）
 src/qml/profile/ProfileStatsCards.qml       # 个人中心统计卡片区块（Phase 4-part36：今日字数/总字数/平均速度/最高速度/平均键准/总场次六卡片，根为 GridLayout，列数判定由页面根宽改为组件自身宽，断点 760 不变，桥接经上下文 appBridge 直引；间距常量 __xs=4/__sm=8/__md=16 组件内自给，见 ADR-107）
 src/qml/profile/ProfileRecentResults.qml    # 个人中心最近成绩区块（Phase 4-part36：表头行 + historyList 斑马纹/键准着色/右键复制 + 无记录 EmptyState，根为 Frame radius 8，桥接经上下文 appBridge 直引；间距常量 __xs=4/__sm=8/__md=16 组件内自给，见 ADR-107；至此个人中心页四区块全部组件化，页面 45 行只做编排）
-src/qml/weakchars/                        # WeakCharsPage 拆分区块（WeakCharsSortBar/WeakCharsWeightPanel/WeakCharsCharCard/WeakCharsReloader，四组全部组件化后页面只持有排序状态、薄弱字模型与桥接接线，见 ADR-108 / ADR-117）
+src/qml/weakchars/                        # WeakCharsPage 拆分区块（WeakCharsSortBar/WeakCharsWeightPanel/WeakCharsCharCard/WeakCharsReloader/WeakPracticeGenerator，五组全部组件化后页面只持有排序状态、薄弱字模型与桥接接线，见 ADR-108 / ADR-117 / ADR-121）
 src/qml/weakchars/WeakCharsSortBar.qml      # 薄弱字排序条（Phase 4-part37：排序下拉 + 右侧填充，排序值由页面传入、索引由 sortBy 派生，切换只发 sortChanged 信号，页面负责改值与重载，见 ADR-108）
 src/qml/weakchars/WeakCharsWeightPanel.qml  # 薄弱字加权权重面板（Phase 4-part37：错误率/出现频率/错误次数三组权重下拉，模型 0~1 步进 0.1、初始索引 6/2/2，权重对象由页面传入共享，变化只发 weightChanged 信号，见 ADR-108）
 src/qml/weakchars/WeakCharsCharCard.qml     # 薄弱字单字卡片（Phase 4-part37：原 Repeater 委托 Frame 整体迁入，六个模型角色改为同名属性由页面委托供给，错误率阈值 >20 严重/>10 注意、高 72 不变，见 ADR-108）
 src/qml/weakchars/WeakCharsReloader.qml    # 薄弱字重载子系统（Phase 4-part46：原 reloadWeakChars() 整体迁入 reload()，根为 Item 处理器，桥接空守卫、取前 10 条、weighted 时传权重对象否则传空对象、参数顺序逐字保留，权重对象与权重面板共享同一 var 对象不复制，见 ADR-117；至此薄弱字页四组全部组件化，页面 88 行只留状态、重载实例与接线，根级具名函数清零）
+src/qml/weakchars/WeakPracticeGenerator.qml # 薄弱字练习材料生成器（Phase 5-part2：生成按钮 + 材料预览 + 开始练习整体落此组件，generate() 取前 10 字、每字 5 遍、每行 20 字，参数规则与 Reloader 一致；receiveMaterial() 落地后端结果，空材料清旧预览；startPractice() 先跳跟打页再调既有 loadFullText 全文载入，不新增后端槽，见 ADR-121；页面 100 行恰在预算内，根级具名函数仍清零）
 src/qml/upload/                            # UploadTextPage 拆分区块（UploadTitleCard/UploadContentCard/UploadContentArea/UploadActionBar/UploadSubmitHandler/UploadBridgeSync，六组全部组件化后页面只持有上传状态、通知与信号接线，见 ADR-109/ADR-114/ADR-117）
 src/qml/upload/UploadTitleCard.qml         # 导入文本标题卡片（Phase 4-part38：标题 SettingCard + 宽 260 标题输入框，标题文本以别名转发，页面以别名读写与清空，见 ADR-109）
 src/qml/upload/UploadContentCard.qml       # 导入文本内容卡片（Phase 4-part38：内容 SettingCard + 文件导入按钮，字数上限由页面传入，点击只发 importRequested 信号，见 ADR-109）
@@ -598,6 +604,7 @@ src/qml/shell/MainGlobalNotifier.qml       # 应用主壳全局通知子系统�
 Phase 4 收口（part48，见 ADR-119）：页面层组件化、分发瘦身与跟打页重做全部落地——6 页 + 主壳行数 45 / 56 / 625 / 425 / 139 / 88 / 41，根级具名函数清零；src/qml 下共 96 个 QML 文件（hub 17、typing 35、settings 8、profile 4、weakchars 4、upload 8、shell 2、components 10、managers 1、pages 6、Main 1）；ADR 072–118 连续 47 篇；发版数据三任务各 265 文件、4.6 MiB、缺失 0 项。收口不变量由 tests/test_qml_phase4_closure.py 看守（页面行数预算、组件清单下限、qmldir 存在、ADR 序列连续），超预算改动须配 ADR 说明。
 
 Phase 5 首个里程碑（part1，见 ADR-120）：薄弱字练习材料生成后端链路落地——纯领域服务生成（每字恰好 repetitions 次、按行切分、堆式消相邻重复、seed 确定性）经 UseCase → Worker → Adapter → Bridge 全链路可达，QML 入口尚未接线（下一轮按 Phase 4 组件化约定做新 weakchars 组件，页面行数预算仍为 100 行）。
+Phase 5 第二个里程碑（part2，见 ADR-121）：薄弱字练习材料生成 QML 入口落地——新 weakchars/WeakPracticeGenerator.qml 组件承载生成按钮、材料预览与开始练习，页面只做实例化、输入供给与 weakPracticeGenerated 接线；开始练习复用既有 loadFullText 全文载入路径（先跳跟打页再载文），不新增后端槽；WeakCharsPage 100 行恰在 Phase 4 收口预算内，根级具名函数仍清零。
 
 src/qml/pages/TextLoadHubPage.qml           # 6 来源 tab（本地/开源/练单/晴发文/AI/自定义）+ Segmented 切换
 src/qml/hub/HubLaunchHandler.qml            # 载文中心启动编排（Phase 4-part16：请求组装 / 分发 / 分片源 / 联邦条目 / 物化文本三路启动 + 切片参数判定，十路信号，不直引 appBridge 与面板；页面只做实例、输入供给与信号动作执行，见 ADR-087）
@@ -723,7 +730,7 @@ src/qml/typing/TypingMainLayout.qml          # 跟打页主布局（Phase 4-part
 
 | 优先级 | 方向 |
 |:--- |:---|
-| 高 | 基于薄弱字自动生成练习材料（后端链路已落地，见 ADR-120；QML 入口待接线） |
+| 高 | 基于薄弱字自动生成练习材料（后端链路见 ADR-120，QML 入口与载入跟打见 ADR-121，已端到端落地） |
 | 中 | 远端同步字符统计 / AI Typing Coach |
 | 低 | 更细粒度学习分析 |
 

@@ -1,0 +1,153 @@
+import QtQuick 2.15
+import QtQuick.Controls 2.15 as QQC
+import QtQuick.Layouts 1.15
+import RinUI
+
+// 薄弱字练习材料生成器（见 WeakCharsPage.qml，Phase 5-part2）：
+// 生成按钮 + 材料预览 + 开始练习三件套整体落在此组件，页面只做
+// 实例化、输入供给（桥接 / 排序方式 / 权重对象均以绑定供给）与
+// weakPracticeGenerated 接线（页面 Connections 直调 receiveMaterial），
+// 不再持有生成与载入本体。
+//
+// 调用方供给（页面以绑定供给，调用时刻现取，不提前缓存）：
+//   bridge：页面 appBridge，只作空守卫与本子系统本职的桥接调用；
+//   sortBy：页面排序方式（error_rate / error_count / weighted）；
+//   sortWeights：页面权重对象（与 WeakCharsWeightPanel 共享同一
+//     var 对象，weighted 时原样透传，否则传空对象，与
+//     WeakCharsReloader.reload() 的参数规则一致）。
+//
+// 生成语义（沿用 Phase 5-part1 后端链路，见 ADR-120）：
+//   generate() 取前 10 个薄弱字、每字 5 遍、每行 20 字，seed 不指定
+//   （后端 Random(None) 每次不同顺序）；进行中置 generating，按钮
+//   禁用、BusyIndicator 转动，重复点击不重复发请求；后端结果经
+//   页面 Connections 交 receiveMaterial(data)，空材料（无薄弱字时
+//   后端发空 dict）清掉旧预览，不残留上一轮材料。
+//
+// 载入语义（复用既有全文载入路径，不新增后端槽）：
+//   startPractice() 先跳跟打页（与载文中心“先进入打字页再载文”
+//   的顺序一致），再调 bridge.loadFullText(practiceText,
+//   "weak_practice", "薄弱字练习")；跟打页载文接线无 active 守卫，
+//   textLoaded 不会因页面尚未激活而丢失。材料不写盘、不记统计，
+//   跟打该材料产生的击键统计自然经现有 CharStatsService 累积。
+//
+// 不做：排序值持有（页面 sortBy 属性）、薄弱字模型与桥接接线
+// （页面持有，Connections 处理体仍在页面——信号处理器不是页面
+// 具名函数）；分片载入（材料全文载入，分片模式由跟打页既有
+// 设置另行控制，不在此处拼 sliceOptions）。
+ColumnLayout {
+    id: root
+    spacing: 8
+
+    Layout.fillWidth: true
+
+    // 桥接与排序输入（页面绑定供给）。
+    property var bridge: null
+    property string sortBy: "error_rate"
+    property var sortWeights
+
+    // 生成结果（receiveMaterial 写入，预览与开始按钮绑定读取）。
+    property string practiceText: ""
+    property var practiceChars: []
+    property int totalChars: 0
+    property bool generating: false
+    property bool hasMaterial: practiceText.length > 0
+
+    // ---- 生成（原 QML 入口缺口，Phase 5-part2 新建；参数规则与
+    // WeakCharsReloader.reload() 一致：取前 10 条、weighted 时传
+    // 权重对象否则传空对象）----
+    function generate() {
+        if (bridge && !generating) {
+            generating = true;
+            var w = sortBy === "weighted" ? sortWeights : {};
+            bridge.generateWeakPractice(10, sortBy, w, 5, 20);
+        }
+    }
+
+    // ---- 结果落地（页面 Connections 接线调用；空材料清旧预览）----
+    function receiveMaterial(data) {
+        generating = false;
+        if (!data) {
+            practiceText = "";
+            practiceChars = [];
+            totalChars = 0;
+            return;
+        }
+        practiceText = data.text || "";
+        practiceChars = data.chars || [];
+        totalChars = data.totalChars || 0;
+    }
+
+    // ---- 跟打页跳转（与 HubActivationHandler.navigateToTyping
+    // 一致；Qt.resolvedUrl 以本文件所在 weakchars/ 目录为基准，
+    // 故用 ../pages/ 拼出 pages/TypingPage.qml 绝对 URL）----
+    function navigateToTyping() {
+        if (Window.window && Window.window.navigationView)
+            Window.window.navigationView.push(Qt.resolvedUrl("../pages/TypingPage.qml"));
+    }
+
+    // ---- 开始练习（先跳转再载文，见文件头载入语义）----
+    function startPractice() {
+        if (bridge && practiceText.length > 0) {
+            navigateToTyping();
+            bridge.loadFullText(practiceText, "weak_practice", qsTr("薄弱字练习"));
+        }
+    }
+
+    RowLayout {
+        Layout.fillWidth: true
+        spacing: 8
+
+        Button {
+            Layout.preferredHeight: 34
+            text: qsTr("生成薄弱字练习")
+            enabled: !root.generating
+            onClicked: root.generate()
+        }
+
+        BusyIndicator {
+            Layout.preferredWidth: 18
+            Layout.preferredHeight: 18
+            running: root.generating
+            visible: running
+        }
+
+        Item { Layout.fillWidth: true }
+
+        Button {
+            Layout.preferredHeight: 34
+            text: qsTr("开始练习")
+            highlighted: root.hasMaterial
+            enabled: root.hasMaterial
+            onClicked: root.startPractice()
+        }
+    }
+
+    Text {
+        Layout.fillWidth: true
+        typography: Typography.Caption
+        color: Theme.currentTheme.colors.textSecondaryColor
+        text: root.generating ? qsTr("正在生成…")
+            : root.hasMaterial ? qsTr("共 %1 字 · %2 个薄弱字").arg(root.totalChars).arg(root.practiceChars.length)
+            : qsTr("按当前排序取前 10 个薄弱字，每字练 5 遍")
+        elide: Text.ElideRight
+    }
+
+    Frame {
+        visible: root.hasMaterial
+        Layout.fillWidth: true
+        Layout.preferredHeight: 120
+        radius: 6
+        hoverable: false
+
+        QQC.ScrollView {
+            anchors.fill: parent
+
+            TextArea {
+                readOnly: true
+                wrapMode: TextArea.Wrap
+                text: root.practiceText
+                font.pixelSize: 14
+            }
+        }
+    }
+}

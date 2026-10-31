@@ -42,6 +42,15 @@ FluentPage {
         onWeightChanged: weakCharsReloader.reload()
     }
 
+    // 练习材料生成器（见 weakchars/WeakPracticeGenerator.qml，Phase 5-part2）：
+    // 生成与载入本体整体迁入组件；页面只做实例化、输入供给与接线。
+    WeakPracticeGenerator {
+        id: weakPracticeGenerator
+        bridge: appBridge
+        sortBy: weakCharsPage.sortBy
+        sortWeights: weakCharsPage.sortWeights
+    }
+
     // 薄弱字列表（见 weakchars/WeakCharsCharCard.qml，Phase 4-part37）：
     // 单字卡片整体迁入组件；页面只持有模型与桥接接线。
     Repeater {
@@ -74,6 +83,9 @@ FluentPage {
             for (var i = 0; i < data.length; i++) {
                 weakCharsModel.append(data[i])
             }
+        }
+        function onWeakPracticeGenerated(data) {
+            weakPracticeGenerator.receiveMaterial(data)
         }
         function onTypingEnded() {
             weakCharsReloader.reload();
