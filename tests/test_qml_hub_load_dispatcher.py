@@ -156,7 +156,8 @@ def test_page_only_instantiates_delegates_and_wires():
         "hasProgress: root.hasProgress",
     ):
         assert binding in page, f"missing binding {binding}"
-    # 薄转发：页面函数体只做委托与返回值赋值，不含本体逻辑。
+    # Phase 4-part45 起页面不再持有薄转发函数：激活接线与刷新接线
+    # 直接调组件并按返回值执行赋值，判定由绑定点直调组件方法。
     for delegation in (
         "hubLoadDispatcher.loadCurrentSource()",
         "hubLoadDispatcher.loadSlicePrefs()",
@@ -173,6 +174,14 @@ def test_page_only_instantiates_delegates_and_wires():
     assert "if (!prefs) return" in page
     assert "hubRightPanel.keyStrokeMinValue = prefs.keyStrokeMin" in page
     assert "hubRightPanel.onFailActionValue = prefs.onFailAction" in page
+    for fn in (
+        "function loadCurrentSource(",
+        "function loadSlicePrefs(",
+        "function currentSourceLoading(",
+        "function canLoad(",
+        "function canContinue(",
+    ):
+        assert fn not in page, f"page still defines {fn}"
     # 超时信号接线执行原 onTriggered 体（守卫、busy 清除、报错、状态清空）。
     assert "onFederatedLoadTimedOut:" in page
     assert "if (root.federatedContentLoading) {" in page
@@ -193,10 +202,14 @@ def test_page_only_instantiates_delegates_and_wires():
         "loadSliceMetricsPrefs",
     ):
         assert residual not in page, f"page still contains {residual}"
-    # 页面 API 不变：右栏输入与刷新分发仍走原函数名。
+    # 页面 API 变化（Phase 4-part45）：右栏输入与刷新分发不再走
+    # 页面转发函数名，改由绑定点 / 接线直调分派组件方法。
     # Phase 4-part42 起右栏输入改由主布局 panel* 输入供给，
     # 再由主布局原样转给右栏。
-    assert "panelCurrentSourceLoading: root.currentSourceLoading()" in page
-    assert "panelCanContinue: root.canContinue()" in page
+    assert "panelCurrentSourceLoading: hubLoadDispatcher.currentSourceLoading()" in page
+    assert "panelCanContinue: hubLoadDispatcher.canContinue()" in page
     assert "panelReadyForLoad: root.readyForLoad" in page
-    assert "else root.loadCurrentSource()" in page
+    assert "hubLoadDispatcher.loadCurrentSource()" in page
+    assert "root.loadCurrentSource()" not in page
+    assert "root.canContinue()" not in page
+    assert "root.currentSourceLoading()" not in page

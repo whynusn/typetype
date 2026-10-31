@@ -13,7 +13,7 @@
 //     startTypingFromRequest / setupSliceCriteria 的 !appBridge 守卫）；
 //     桥接方法调用一律在页面信号接线里执行，组件内不调 bridge 方法。
 //   currentSource / selectedItem / itemTitle：请求组装输入；itemTitle
-//     由页面以 root.itemDisplayTitle() 供给（原 buildLaunchRequest
+//     由页面以 hubSelection.cardTitle() 供给（原 buildLaunchRequest
 //     直接调 itemDisplayTitle()，语义不变）。
 //   sliceModeChecked：全文 / 分片开关（原 root.sliceModeChecked）。
 //   customText / customSourceKey / customSourceLabel：自定义来源三件套
@@ -21,7 +21,7 @@
 //     || 回退：sourceKey 回退 "custom"，sourceLabel 回退“自定义文本”）。
 //   sliceSize / startSlice / totalSlices：分片设置面板三件套（原
 //     sliceSettingsPanel.sliceSize / startSlice / totalSlices；
-//     totalSlices 由面板按 itemDisplayCharCount 派生，页面只转发）。
+//     totalSlices 由面板按 cardCharCount 派生，页面只转发）。
 //   conditionChecked / keyStrokeMin / speedMin / accuracyMin /
 //     passCountMin / onFailAction / autoDecreaseEnabled /
 //     keyStrokeDecrease / speedDecrease / accuracyDecrease /

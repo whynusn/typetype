@@ -1,7 +1,7 @@
 // HubProgressRestoreDialog.qml — 载文中心进度恢复对话框子系统（Phase 4-part21）
 // 从 TextLoadHubPage.qml 抽出：SliceProgressRestoreDialog 本体与两路恢复
 // 编排（onRestoreAccepted / onStartFresh）整体迁入，行为逐字保留。
-// 页面只留实例与信号接线，以及 continueLastProgress 里的 openRestore
+// 页面只留实例与信号接线，以及 hubSelection.continueLastProgress() 里的 openRestore
 // 打开调用（原四行属性赋值 + open() 收敛为一次方法调用）。
 //
 // 输入（页面以绑定供给，恢复时刻现取，不提前缓存）：
@@ -12,10 +12,10 @@
 //   customText / customSourceLabel：自定义来源两件套（原接线体直接
 //     读 textLoadPanel，页面绑定时做 || 回退：label 回退 ""）；
 //   progressKeyType：非自定义来源的进度 key 类型（原接线体直接调
-//     root.progressKeyType()，页面以绑定供给，绑定随 currentSource /
+//     root.progressKeyType()，页面以 hubSelection.progressKey() 绑定供给，绑定随 currentSource /
 //     selectedItem / 预览内容变化而更新，对话框打开期间选中项不变）。
 //
-// 打开（页面 continueLastProgress 调用，取代原四行赋值 + open()）：
+// 打开（页面 hubSelection.continueLastProgress() 调用，取代原四行赋值 + open()）：
 //   openRestore(source, restoreId, restoreTitle, progressInfo)：
 //     把打开时才确定的 _source / _restoreId / _restoreTitle /
 //     progressInfo 一次写好再 open()，与原两分支的赋值顺序一致
@@ -45,7 +45,7 @@ SliceProgressRestoreDialog {
     // 自定义来源输入（页面从 textLoadPanel 转发，含 || 回退）。
     property string customText: ""
     property string customSourceLabel: ""
-    // 非自定义来源的进度 key 类型（页面以 root.progressKeyType() 供给）。
+    // 非自定义来源的进度 key 类型（页面以 hubSelection.progressKey() 供给）。
     property string progressKeyType: ""
 
     // 打开时才确定的恢复上下文（页面经 openRestore 一次写好）。

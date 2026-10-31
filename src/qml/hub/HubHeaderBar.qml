@@ -5,7 +5,7 @@
 //
 // 输入（页面以绑定供给，能力布尔值由页面查 SrcBehav 后传入，组件内
 // 不读 TextSourceBehaviors、不调页面函数、不直引对话框与选中项对象）：
-//   title：展示标题（页面以 root.itemDisplayTitle() 供给，与原内联
+//   title：展示标题（页面以 hubSelection.cardTitle() 供给，与原内联
 //     Text 的 text 绑定一致）；
 //   supportsEdit：当前来源是否支持编辑（页面从
 //     SrcBehav.capabilities[currentSource].supportsEdit 转发）；

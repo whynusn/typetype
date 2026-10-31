@@ -29,7 +29,8 @@
 //     故其余来源无列表可查；原页面 root[propName] 对 local / trainer
 //     以外同样取不到列表，映射与原行为等价，且避免在组件内用字符
 //     串下标访问 QML 属性；
-//   返回值（页面接线按返回值执行赋值，组件内不写页面属性）：
+//   返回值（Phase 4-part45 起页面走 applySelection() 信号入口，
+//   不再按返回值执行赋值；返回值契约本身不变，见信号说明）：
 //     { applied: false, clearSelected: true }——下标越界：原体置
 //     selectedItem = null、去重守卫清零后返回，页面只执行前者，
 //     守卫清零已在组件内完成；
@@ -100,6 +101,19 @@ Item {
     signal continueLaunchRequested()
     signal continueRestoreRequested(string source, string restoreId, string restoreTitle, var progressInfo)
 
+    // 选择应用动作（Phase 4-part45：页面薄转发函数区收敛）：
+    // applySelection() 包住 selectListItem() 的返回值，改以信号
+    // 回页面——选中发 selectionApplied（页面写 selectedItem /
+    // previewContent "" / errorMessage "" / statusMessage /
+    // hasProgress false，再按 needsPreview / previewId 分支发起
+    // 预览或进度检查），越界发 selectionCleared（页面只清
+    // selectedItem），去重不发信号（页面不做任何赋值）。页面
+    // 因此不再持有 selectListItem 薄转发函数，调用点直调
+    // applySelection，selectListItem 本身的返回值契约不变，
+    // 仍供测试与组件内复用。
+    signal selectionApplied(string source, var selected, string statusMessage, bool needsPreview, string previewId)
+    signal selectionCleared()
+
     // ---- 列表同步（原 _syncToCurrentList，返回值化）----
     function syncToCurrentList(rawData) {
         var propName = SrcBehav.itemsListPropertyName(root.currentSource)
@@ -143,6 +157,15 @@ Item {
             applied: true, selected: raw, statusMessage: statusMessage,
             needsPreview: false, previewId: ""
         }
+    }
+
+    // ---- 选择应用（信号化入口，见上方信号说明）----
+    function applySelection(source, originalIndex) {
+        var result = selectListItem(source, originalIndex)
+        if (result.clearSelected) { root.selectionCleared(); return }
+        if (!result.applied) return
+        root.selectionApplied(source, result.selected, result.statusMessage,
+                              result.needsPreview, result.previewId)
     }
 
     // ---- 信息卡展示（原 itemDisplay*，入参改为绑定属性）----

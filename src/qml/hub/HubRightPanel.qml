@@ -8,11 +8,11 @@
 // 输入（页面以绑定供给，组件内不读 TextSourceBehaviors、不调页面
 //   函数、不直引桥接与对话框；能力位与选中状态由页面查 SrcBehav /
 //   selectedItem 后以布尔值传入，与 part22/part23 的约定一致）：
-//   title：展示标题（页面以 root.itemDisplayTitle() 供给，标题行与
+//   title：展示标题（页面以 hubSelection.cardTitle() 供给，标题行与
 //     信息卡同取此值，与原内联一致）；
 //   infoTextId / infoCharCount / infoContent：信息卡三路（页面以
-//     root.itemDisplayId() / itemDisplayCharCount() /
-//     itemDisplayContent() 供给）；
+//     hubSelection.cardId() / cardCharCount() /
+//     cardContent() 供给）；
 //   infoVisible：信息卡可见性（页面按原内联条件供给：
 //     supportsPreview 且 custom 靠自定义字数、其余靠是否选中）；
 //   supportsEdit / hasSelected / selectedIsBundled：标题行编辑能力；

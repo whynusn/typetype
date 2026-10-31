@@ -92,37 +92,34 @@ FluentPage {
             root.trainerListError = ""
             root.hasProgress = false
         }
-        onLoadCurrentRequested: root.loadCurrentSource()
-        onLoadSlicePrefsRequested: root.loadSlicePrefs()
+        onLoadCurrentRequested: {
+            var result = hubLoadDispatcher.loadCurrentSource()
+            if (!result.applied) return
+            if (result.isRepos) root.federatedSourceStatuses = result.federatedStatuses
+            if (result.statusMessage) statusMessage = result.statusMessage
+        }
+        onLoadSlicePrefsRequested: {
+            var prefs = hubLoadDispatcher.loadSlicePrefs()
+            if (!prefs) return
+            hubRightPanel.keyStrokeMinValue = prefs.keyStrokeMin
+            hubRightPanel.speedMinValue = prefs.speedMin
+            hubRightPanel.accuracyMinValue = prefs.accuracyMin
+            hubRightPanel.passCountMinValue = prefs.passCountMin
+            hubRightPanel.onFailActionValue = prefs.onFailAction
+            hubRightPanel.autoDecreaseEnabled = prefs.autoDecreaseEnabled
+            hubRightPanel.keyStrokeDecreaseValue = prefs.keyStrokeDecrease
+            hubRightPanel.speedDecreaseValue = prefs.speedDecrease
+            hubRightPanel.accuracyDecreaseValue = prefs.accuracyDecrease
+        }
     }
 
     // ---- 加载分派与就绪判定（见 HubLoadDispatcher.qml，Phase 4-part28）----
     // 来源列表加载分派、切片偏好加载、当前来源加载状态、就绪判定与
-    // 联邦超时定时器整体迁入组件；页面只做薄转发：按组件返回值执行
-    // 赋值（分派、偏好）、直接返回组件判定结果（加载状态、就绪），
-    // 超时信号接线执行原定时器 onTriggered 体。激活编排
-    // 见 HubActivationHandler（Phase 4-part29），只调本节薄转发函数。
-    function loadCurrentSource() {
-        var result = hubLoadDispatcher.loadCurrentSource()
-        if (!result.applied) return
-        if (result.isRepos) root.federatedSourceStatuses = result.federatedStatuses
-        if (result.statusMessage) statusMessage = result.statusMessage
-    }
-
-    function loadSlicePrefs() {
-        var prefs = hubLoadDispatcher.loadSlicePrefs()
-        if (!prefs) return
-        hubRightPanel.keyStrokeMinValue = prefs.keyStrokeMin
-        hubRightPanel.speedMinValue = prefs.speedMin
-        hubRightPanel.accuracyMinValue = prefs.accuracyMin
-        hubRightPanel.passCountMinValue = prefs.passCountMin
-        hubRightPanel.onFailActionValue = prefs.onFailAction
-        hubRightPanel.autoDecreaseEnabled = prefs.autoDecreaseEnabled
-        hubRightPanel.keyStrokeDecreaseValue = prefs.keyStrokeDecrease
-        hubRightPanel.speedDecreaseValue = prefs.speedDecrease
-        hubRightPanel.accuracyDecreaseValue = prefs.accuracyDecrease
-    }
-
+    // 联邦超时定时器整体迁入组件；Phase 4-part45 起页面不再持有
+    // loadCurrentSource / loadSlicePrefs 薄转发函数：激活接线与刷新
+    // 接线直接调组件并按返回值执行赋值（分派、偏好），加载状态与
+    // 就绪判定由各绑定点直调组件方法，超时信号接线执行原定时器
+    // onTriggered 体。激活编排见 HubActivationHandler（Phase 4-part29）。
     HubLoadDispatcher {
         id: hubLoadDispatcher
         bridge: appBridge
@@ -141,81 +138,31 @@ FluentPage {
 
     // ---- 列表同步、选择、展示与进度（见 HubSelectionHandler.qml，Phase 4-part27）----
     // 同步 / 选择本体、信息卡展示、进度 key 与检查整体迁入组件；
-    // 页面只做薄转发：按组件返回值执行赋值（选择、同步、进度检查），
-    // 展示与进度 key 直接返回组件结果。去重守卫随选择本体迁入组件。
-    function _syncToCurrentList(rawData) {
-        var syncResult = hubSelection.syncToCurrentList(rawData)
-        if (!syncResult.propName) return
-        root[syncResult.propName] = syncResult.items
-        statusMessage = syncResult.statusMessage
-    }
-
-    function selectListItem(source, originalIndex) {
-        var result = hubSelection.selectListItem(source, originalIndex)
-        if (!result.applied) {
-            if (result.clearSelected) selectedItem = null
-            return
-        }
-        selectedItem = result.selected
-        previewContent = ""
-        errorMessage = ""
-        statusMessage = result.statusMessage
-        hasProgress = false
-        if (result.needsPreview) {
-            if (result.previewId) {
-                SrcBehav.startPreview(appBridge, source, result.previewId)
-            } else {
-                checkProgress()
-            }
-        } else {
-            checkProgress()
-        }
-    }
-
-    function itemDisplayTitle() {
-        return hubSelection.cardTitle()
-    }
-    function itemDisplayId() {
-        return hubSelection.cardId()
-    }
-    function itemDisplayCharCount() {
-        return hubSelection.cardCharCount()
-    }
-    function itemDisplayContent() {
-        return hubSelection.cardContent()
-    }
-
-    function progressKeyType() {
-        return hubSelection.progressKey()
-    }
-    function progressIdentifier() {
-        return hubSelection.progressIdentifier()
-    }
-
-    function checkProgress() {
-        hasProgress = hubSelection.checkProgress()
-    }
-
-    // 自定义来源的字数。**必须是 QML 属性而不是 JS 回调**：canLoad() 一旦
+    // Phase 4-part45 起页面不再持有任何薄转发函数：同步由桥接接线
+    // 直调组件并按返回值赋值，展示与进度 key 由各绑定点直调组件
+    // 方法，选择由调用点直调 hubSelection.applySelection() 并由
+    // 下方信号接线执行赋值与预览分支，进度检查由各调用点直写
+    // hasProgress = hubSelection.checkProgress()。去重守卫随选择
+    // 本体迁入组件。
+    // 自定义来源的字数。**必须是 QML 属性而不是 JS 回调**：就绪判定一旦
     // 经由 .pragma library 里的函数指针读字数，readyForLoad 的绑定就抓不到
     // 对 contentText 的依赖——粘贴完文本「载入跟打」仍是灰的，只有切走再切回来
     // （扰动 currentSource）才会刷新。回归场景：app-slice-progression。
     readonly property int customTextLength: hubSourceStack.customContentLength
 
     // 继续上次进度编排见 HubSelectionHandler.qml（Phase 4-part27）：
-    // 页面只做薄转发，恢复打开 / 启动 / 报错由组件信号接线执行。
-    function continueLastProgress() {
-        hubSelection.continueLastProgress()
-    }
+    // 调用点直调 hubSelection.continueLastProgress()，恢复打开 /
+    // 启动 / 报错由下方组件信号接线执行，页面不再持有薄转发函数。
 
     // ---- 选择与展示（见 HubSelectionHandler.qml，Phase 4-part27）----
     // 列表同步、选择（含去重守卫）、信息卡展示、进度 key 与检查、
     // 继续上次进度编排整体迁入组件；页面只做实例化、输入供给
     // （选择与展示输入、自定义三件套均以绑定供给）与信号接线
-    // （继续进度的报错写 errorMessage、恢复打开调
-    // progressRestoreDialog.openRestore、启动调 hubLaunchHandler），
-    // 不直写选择本体。实例在 HubLaunchHandler 之前声明无妨：
-    // 信号接线引用的对话框与启动编排实例均以后向 id 解析。
+    // （选择应用的赋值与预览分支、继续进度的报错写 errorMessage、
+    // 恢复打开调 progressRestoreDialog.openRestore、启动调
+    // hubLaunchHandler），不直写选择本体。实例在 HubLaunchHandler
+    // 之前声明无妨：信号接线引用的对话框与启动编排实例均以后向
+    // id 解析。
     HubSelectionHandler {
         id: hubSelection
         bridge: appBridge
@@ -227,6 +174,23 @@ FluentPage {
         customText: hubSourceStack.customContentText
         customSourceLabel: hubSourceStack.customSelectedSourceLabel
         customTextLength: hubSourceStack.customContentLength
+        onSelectionApplied: {
+            selectedItem = selected
+            previewContent = ""
+            errorMessage = ""
+            root.statusMessage = statusMessage
+            hasProgress = false
+            if (needsPreview) {
+                if (previewId) {
+                    SrcBehav.startPreview(appBridge, source, previewId)
+                } else {
+                    hasProgress = hubSelection.checkProgress()
+                }
+            } else {
+                hasProgress = hubSelection.checkProgress()
+            }
+        }
+        onSelectionCleared: selectedItem = null
         onContinueError: root.errorMessage = message
         onContinueLaunchRequested: hubLaunchHandler.launch()
         onContinueRestoreRequested: progressRestoreDialog.openRestore(source, restoreId, restoreTitle, progressInfo)
@@ -243,7 +207,7 @@ FluentPage {
         bridge: appBridge
         currentSource: root.currentSource
         selectedItem: root.selectedItem
-        itemTitle: root.itemDisplayTitle()
+        itemTitle: hubSelection.cardTitle()
         sliceModeChecked: root.sliceModeChecked
         customText: hubSourceStack.customContentText
         customSourceKey: hubSourceStack.customSelectedSourceKey || "custom"
@@ -328,24 +292,12 @@ FluentPage {
         }
     }
 
-    // 当前来源的加载状态（来源感知，不再把其它来源的 loading 混进来）
-    // 本体见 HubLoadDispatcher.qml（Phase 4-part28），页面只做薄转发。
-    function currentSourceLoading() {
-        return hubLoadDispatcher.currentSourceLoading()
-    }
-
     // 统一的「就绪」表达：当前来源已加载完成 + 已满足 canLoad 前置条件
     // 供「载入跟打」按钮的 enabled / highlighted 绑定，避免按钮颜色受无关来源 API 牵制
-    // 判定本体见 HubLoadDispatcher.qml（Phase 4-part28）。
-    property bool readyForLoad: canLoad() && !currentSourceLoading() && !hubRightPanel.validationMessage
-
-    function canLoad() {
-        return hubLoadDispatcher.canLoad()
-    }
-
-    function canContinue() {
-        return hubLoadDispatcher.canContinue()
-    }
+    // 判定本体见 HubLoadDispatcher.qml（Phase 4-part28）；Phase 4-part45 起
+    // 页面不再持有 currentSourceLoading / canLoad / canContinue 薄转发函数，
+    // 各绑定点直调 hubLoadDispatcher 方法。
+    property bool readyForLoad: hubLoadDispatcher.canLoad() && !hubLoadDispatcher.currentSourceLoading() && !hubRightPanel.validationMessage
 
     // 联邦载文超时兜底见 HubLoadDispatcher.qml（Phase 4-part28）：
     // 单发 45s 定时器整体迁入组件，超时信号接线在上方
@@ -379,10 +331,10 @@ FluentPage {
         pageHeight: root.height
         wideMode: root.wideMode
         isListSource: root.isListSource
-        panelTitle: root.itemDisplayTitle()
-        panelInfoTextId: root.itemDisplayId()
-        panelInfoCharCount: root.itemDisplayCharCount()
-        panelInfoContent: root.itemDisplayContent()
+        panelTitle: hubSelection.cardTitle()
+        panelInfoTextId: hubSelection.cardId()
+        panelInfoCharCount: hubSelection.cardCharCount()
+        panelInfoContent: hubSelection.cardContent()
         panelInfoVisible: SrcBehav.capabilities[root.currentSource].supportsPreview
                 && (root.currentSource === "custom"
                     ? (hubSourceStack.customContentText.length > 0)
@@ -394,12 +346,12 @@ FluentPage {
         panelStatusMessage: root.statusMessage
         panelSupportsRefresh: SrcBehav.capabilities[root.currentSource].supportsRefresh
         panelSupportsProgress: SrcBehav.capabilities[root.currentSource].supportsProgress
-        panelCurrentSourceLoading: root.currentSourceLoading()
-        panelCanContinue: root.canContinue()
+        panelCurrentSourceLoading: hubLoadDispatcher.currentSourceLoading()
+        panelCanContinue: hubLoadDispatcher.canContinue()
         panelFederatedContentLoading: root.federatedContentLoading
         panelReadyForLoad: root.readyForLoad
         onSourceSelected: root.currentSource = key
-        onLocalItemClicked: function(originalIndex) { root.selectListItem("local", originalIndex) }
+        onLocalItemClicked: function(originalIndex) { hubSelection.applySelection("local", originalIndex) }
         onLocalRefreshRequested: {
             root.localListError = ""
             if (appBridge) appBridge.loadLocalArticles()
@@ -411,12 +363,12 @@ FluentPage {
         onReposEntryClicked: function(entry) {
             root.selectedItem = entry
             root.previewContent = entry.content || entry.preview || ""
-            root.checkProgress()
+            root.hasProgress = hubSelection.checkProgress()
         }
         onReposEntryActivated: function(entry) {
             root.selectedItem = entry
             root.previewContent = entry.content || entry.preview || ""
-            root.checkProgress()
+            root.hasProgress = hubSelection.checkProgress()
             Qt.callLater(function() {
                 if (root.readyForLoad && !root.federatedContentLoading)
                     hubLaunchHandler.launch()
@@ -443,7 +395,7 @@ FluentPage {
         onReposManageRepoRequested: function(repoId, url) {
             hubRepoDialogs.openRepoConfig(repoId, url)
         }
-        onTrainerItemClicked: function(originalIndex) { root.selectListItem("trainer", originalIndex) }
+        onTrainerItemClicked: function(originalIndex) { hubSelection.applySelection("trainer", originalIndex) }
         onTrainerRefreshRequested: {
             root.trainerListError = ""
             if (appBridge) appBridge.loadTrainers()
@@ -469,9 +421,15 @@ FluentPage {
             // repos 当前显示的列表即联邦聚合 → 全部源强制换新；
             // 其余来源沿用各自列表加载
             if (root.currentSource === "repos") appBridge.refreshFederatedAll()
-            else root.loadCurrentSource()
+            else {
+                var refreshResult = hubLoadDispatcher.loadCurrentSource()
+                if (refreshResult.applied) {
+                    if (refreshResult.isRepos) root.federatedSourceStatuses = refreshResult.federatedStatuses
+                    if (refreshResult.statusMessage) root.statusMessage = refreshResult.statusMessage
+                }
+            }
         }
-        onContinueRequested: root.continueLastProgress()
+        onContinueRequested: hubSelection.continueLastProgress()
         onLaunchRequested: hubLaunchHandler.launch()
     }
 
@@ -529,7 +487,7 @@ FluentPage {
         bridge: appBridge
         customText: hubSourceStack.customContentText
         customSourceLabel: hubSourceStack.customSelectedSourceLabel || ""
-        progressKeyType: root.progressKeyType()
+        progressKeyType: hubSelection.progressKey()
         onLaunchCustomRequested: hubLaunchHandler.launchCustom(rp)
         onStartFromRequestRequested: hubLaunchHandler.startTypingFromRequest(hubLaunchHandler.buildLaunchRequest(), settings)
         onLaunchRequested: hubLaunchHandler.launch()
@@ -550,7 +508,11 @@ FluentPage {
         currentSource: root.currentSource
         selectedItem: root.selectedItem
         onLocalArticlesLoadedRequested: {
-            root._syncToCurrentList(articles)
+            var localSync = hubSelection.syncToCurrentList(articles)
+            if (localSync.propName) {
+                root[localSync.propName] = localSync.items
+                root.statusMessage = localSync.statusMessage
+            }
             root.errorMessage = ""
             root.localListError = ""
         }
@@ -560,7 +522,11 @@ FluentPage {
             root.localListError = message
         }
         onTrainersLoadedRequested: {
-            root._syncToCurrentList(trainers)
+            var trainerSync = hubSelection.syncToCurrentList(trainers)
+            if (trainerSync.propName) {
+                root[trainerSync.propName] = trainerSync.items
+                root.statusMessage = trainerSync.statusMessage
+            }
             root.trainerListError = ""
         }
         onTrainersFailedRequested: {
@@ -576,7 +542,7 @@ FluentPage {
         }
         onPreviewLoadedRequested: {
             root.previewContent = content
-            root.checkProgress()
+            root.hasProgress = hubSelection.checkProgress()
         }
         onLocalArticleMutationRequested: {
             if (success) {

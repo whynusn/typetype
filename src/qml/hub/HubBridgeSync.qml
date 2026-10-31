@@ -21,15 +21,15 @@
 // 信号与原内联实现一一对应（发射即原执行，页面接线同步执行；
 // 两处原体逐字相同的处理器合并为一路信号，合并点已注明）：
 //   localArticlesLoadedRequested(articles)：本地文章列表到达——接线
-//     调 _syncToCurrentList 并清 errorMessage 与 localListError。
+//     调 hubSelection.syncToCurrentList 并清 errorMessage 与 localListError。
 //   localArticlesFailedRequested(message)：本地文章列表失败——接线
 //     写 errorMessage 与 localListError、清 statusMessage。
 //   trainersLoadedRequested(trainers)：练单器词库列表到达——接线调
-//     _syncToCurrentList 并清 trainerListError（必须走统一整形：
+//     hubSelection.syncToCurrentList 并清 trainerListError（必须走统一整形：
 //     原样塞 bridge 原始数据时列表项没有 title/subtitle/raw 三件套，
 //     ListModel.append 遇 undefined 成员会警告且不建 role，导致后续
 //     itemClicked 取到的 raw 为空，词库点了没反应；整形仍在页面的
-//     _syncToCurrentList 里，组件只转发原始数据）。
+//     hubSelection.syncToCurrentList 里，组件只转发原始数据）。
 //   trainersFailedRequested(message)：练单器词库列表失败——接线清
 //     trainerItems 并写 trainerListError。
 //   segmentLoadedRequested(title)：段加载成功（本地段与练单器段两
@@ -40,7 +40,7 @@
 //     两路原体逐字相同，合并为一路）——接线写 errorMessage。
 //   previewLoadedRequested(content)：内容预览到达（本地与练单器两
 //     路原体除来源守卫外逐字相同，合并为一路；content 已在组件内
-//     做 `|| ""` 归一化）——接线写 previewContent 并调 checkProgress。
+//     做 `|| ""` 归一化）——接线写 previewContent 并写 hasProgress = hubSelection.checkProgress()。
 //   localArticleMutationRequested(success, message)：本地文章删除与
 //     重命名成功/失败回流（两路原体逐字相同，合并为一路）——接线在
 //     成功时写 statusMessage、清 errorMessage 并调 loadLocalArticles，
@@ -69,7 +69,7 @@ Item {
     // 段标题回退输入：页面以 root.selectedItem 供给。
     property var selectedItem: null
 
-    // 列表到达 / 失败（调用方执行 _syncToCurrentList 与属性写入）。
+    // 列表到达 / 失败（调用方调 hubSelection.syncToCurrentList 与属性写入）。
     signal localArticlesLoadedRequested(var articles)
     signal localArticlesFailedRequested(string message)
     signal trainersLoadedRequested(var trainers)
@@ -79,7 +79,7 @@ Item {
     signal segmentLoadedRequested(string title)
     signal segmentFailedRequested(string message)
 
-    // 内容预览到达（调用方写 previewContent 并调 checkProgress）。
+    // 内容预览到达（调用方写 previewContent 并写 hasProgress = hubSelection.checkProgress()）。
     signal previewLoadedRequested(string content)
 
     // 本地文章删除 / 重命名回流（调用方按 success 分支执行）。

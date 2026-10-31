@@ -157,15 +157,15 @@ def test_page_only_instantiates_and_wires():
         "panelSupportsProgress: SrcBehav.capabilities[root.currentSource].supportsProgress"
         in page
     )
-    assert "panelCurrentSourceLoading: root.currentSourceLoading()" in page
-    assert "panelCanContinue: root.canContinue()" in page
+    assert "panelCurrentSourceLoading: hubLoadDispatcher.currentSourceLoading()" in page
+    assert "panelCanContinue: hubLoadDispatcher.canContinue()" in page
     assert "panelFederatedContentLoading: root.federatedContentLoading" in page
     assert "panelReadyForLoad: root.readyForLoad" in page
     # 信号接线体即原内联 onClicked 本体。
     assert "onRefreshRequested:" in page
     assert 'if (root.currentSource === "repos") appBridge.refreshFederatedAll()' in page
-    assert "else root.loadCurrentSource()" in page
-    assert "onContinueRequested: root.continueLastProgress()" in page
+    assert "hubLoadDispatcher.loadCurrentSource()" in page
+    assert "onContinueRequested: hubSelection.continueLastProgress()" in page
     assert "onLaunchRequested: hubLaunchHandler.launch()" in page
     # 内联状态文案与按钮行已迁出页面。
     assert 'text: qsTr("刷新")' not in page

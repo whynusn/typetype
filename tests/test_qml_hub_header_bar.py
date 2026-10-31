@@ -104,7 +104,7 @@ def test_page_only_instantiates_and_wires():
     assert "id: hubMainLayout" in page
     assert layout.count("HubRightPanel {") == 1
     assert "id: rightPanel" in layout
-    assert "panelTitle: root.itemDisplayTitle()" in page
+    assert "panelTitle: hubSelection.cardTitle()" in page
     assert (
         "panelSupportsEdit: SrcBehav.capabilities[root.currentSource].supportsEdit"
         in page

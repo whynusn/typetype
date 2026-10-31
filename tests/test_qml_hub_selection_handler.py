@@ -2,8 +2,9 @@
 
 无需 Qt 的静态接口交叉检查：TextLoadHubPage 的列表同步、
 选择（含去重守卫）、信息卡展示、进度 key / 检查与继续上次进度
-编排必须整体位于 HubSelectionHandler 内，页面只做薄转发与信号
-接线，组件不直写页面属性、不直引对话框与启动编排。
+编排必须整体位于 HubSelectionHandler 内，页面只做信号接线
+（Phase 4-part45 起无薄转发函数），组件不直写页面属性、
+不直引对话框与启动编排。
 
 关键语义（逐字保留原页面实现）：
 - 选择查表只映射本地 / 练单器列表（其余来源不走本函数）；
@@ -173,20 +174,40 @@ def test_page_only_instantiates_delegates_and_wires():
         "onContinueRestoreRequested: progressRestoreDialog.openRestore(source, restoreId, restoreTitle, progressInfo)"
         in page
     )
-    # 薄转发：页面函数体只做委托与返回值赋值，不含本体逻辑。
+    # Phase 4-part45 起页面不再持有薄转发函数：选择走信号入口，
+    # 展示与进度 key 由绑定点直调组件方法，同步与进度检查由接线
+    # 直调组件方法并赋值。
+    assert "hubSelection.applySelection(" in page
+    assert "onSelectionApplied:" in page
+    assert "root.statusMessage = statusMessage" in page
+    assert "SrcBehav.startPreview(appBridge, source, previewId)" in page
+    assert "onSelectionCleared: selectedItem = null" in page
     for delegation in (
-        "hubSelection.syncToCurrentList(rawData)",
-        "hubSelection.selectListItem(source, originalIndex)",
-        "return hubSelection.cardTitle()",
-        "return hubSelection.cardId()",
-        "return hubSelection.cardCharCount()",
-        "return hubSelection.cardContent()",
-        "return hubSelection.progressKey()",
-        "return hubSelection.progressIdentifier()",
+        "hubSelection.syncToCurrentList(",
+        "hubSelection.cardTitle()",
+        "hubSelection.cardId()",
+        "hubSelection.cardCharCount()",
+        "hubSelection.cardContent()",
+        "hubSelection.progressKey()",
         "hasProgress = hubSelection.checkProgress()",
         "hubSelection.continueLastProgress()",
     ):
         assert delegation in page, f"missing delegation {delegation}"
+    # 页面具名函数清零：不再有 selectListItem / checkProgress /
+    # itemDisplay* / progressKeyType / continueLastProgress 转发函数。
+    for fn in (
+        "function selectListItem(",
+        "function checkProgress(",
+        "function itemDisplayTitle(",
+        "function itemDisplayId(",
+        "function itemDisplayCharCount(",
+        "function itemDisplayContent(",
+        "function progressKeyType(",
+        "function progressIdentifier(",
+        "function continueLastProgress(",
+        "function _syncToCurrentList(",
+    ):
+        assert fn not in page, f"page still defines {fn}"
     # 选择本体已迁出页面：去重守卫、标题 / 进度分派、预览发起的
     # 原体调用与继续进度的报错文案均不在页面代码体中。
     for residual in (
@@ -197,3 +218,37 @@ def test_page_only_instantiates_delegates_and_wires():
         'qsTr("请先选择一个项目")',
     ):
         assert residual not in page, f"page still contains {residual}"
+
+
+def test_component_apply_selection_signals():
+    """Phase 4-part45：applySelection 信号入口契约。
+
+    selectListItem 返回值契约不变；applySelection 包住它改以信号
+    回页面：选中发 selectionApplied（透传点击来源 source，供页面
+    预览分支原样调 SrcBehav.startPreview），越界发 selectionCleared，
+    去重不发信号。组件内不写页面属性。
+    """
+    code = _code(_read(COMPONENT))
+    assert (
+        "signal selectionApplied(string source, var selected, string statusMessage, bool needsPreview, string previewId)"
+        in code
+    )
+    assert "signal selectionCleared()" in code
+    assert "function applySelection(source, originalIndex) {" in code
+    assert "var result = selectListItem(source, originalIndex)" in code
+    assert "if (result.clearSelected) { root.selectionCleared(); return }" in code
+    assert "if (!result.applied) return" in code
+    assert (
+        "root.selectionApplied(source, result.selected, result.statusMessage," in code
+    )
+    assert "result.needsPreview, result.previewId)" in code
+    # 信号入口不直接写页面属性、不调页面函数。
+    body = code[code.index("function applySelection(source, originalIndex) {") :]
+    body = body[: body.index("function cardTitle()")]
+    for forbidden in (
+        "selectedItem =",
+        "previewContent =",
+        "statusMessage =",
+        "hasProgress =",
+    ):
+        assert forbidden not in body, f"applySelection writes {forbidden}"

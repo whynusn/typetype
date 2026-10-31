@@ -157,13 +157,13 @@ def test_page_instances_and_wires_all_bridge_sync_signals():
         assert handler in page, f"missing handler {handler}"
     # 接线执行原处理器体（页面仍是唯一写属性 / 调桥接的地方）。
     for action in (
-        "root._syncToCurrentList(articles)",
-        "root._syncToCurrentList(trainers)",
+        "hubSelection.syncToCurrentList(articles)",
+        "hubSelection.syncToCurrentList(trainers)",
         "root.localListError = message",
         "root.trainerItems = []",
         'root.statusMessage = qsTr("已载入：%1").arg(title)',
         "root.previewContent = content",
-        "root.checkProgress()",
+        "root.hasProgress = hubSelection.checkProgress()",
         "appBridge.loadLocalArticles()",
     ):
         assert action in page, f"missing wired action {action}"

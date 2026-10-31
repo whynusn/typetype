@@ -206,7 +206,7 @@ def test_page_only_instantiates_and_wires():
     assert "aiPanel" not in page
     # 页面接线执行原内联处理器体。
     for handler in (
-        "onLocalItemClicked: function(originalIndex) { root.selectListItem(",
+        "onLocalItemClicked: function(originalIndex) { hubSelection.applySelection(",
         "onLocalRefreshRequested:",
         "onImportRequested:",
         "onReposEntryClicked: function(entry) {",
@@ -215,7 +215,7 @@ def test_page_only_instantiates_and_wires():
         "onReposSubscriptionsRequested: hubRepoDialogs.openSubscriptions()",
         "onReposSourceInfoRequested: function(authority) {",
         "onReposManageRepoRequested: function(repoId, url) {",
-        "onTrainerItemClicked: function(originalIndex) { root.selectListItem(",
+        "onTrainerItemClicked: function(originalIndex) { hubSelection.applySelection(",
         "onTrainerRefreshRequested:",
         "onWenlaiLoadRequested: {",
         "onAiLoadRequested: {",

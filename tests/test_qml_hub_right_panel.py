@@ -170,17 +170,17 @@ def test_page_only_instantiates_and_wires():
     assert "id: rightPanel" in layout
     assert "isListSource: root.isListSource" in page
     assert "visible: hubLayout.isListSource" in layout
-    assert "panelTitle: root.itemDisplayTitle()" in page
-    assert "panelInfoTextId: root.itemDisplayId()" in page
-    assert "panelInfoCharCount: root.itemDisplayCharCount()" in page
-    assert "panelInfoContent: root.itemDisplayContent()" in page
+    assert "panelTitle: hubSelection.cardTitle()" in page
+    assert "panelInfoTextId: hubSelection.cardId()" in page
+    assert "panelInfoCharCount: hubSelection.cardCharCount()" in page
+    assert "panelInfoContent: hubSelection.cardContent()" in page
     assert (
         "panelSupportsEdit: SrcBehav.capabilities[root.currentSource].supportsEdit"
         in page
     )
     assert "panelErrorMessage: root.errorMessage" in page
-    assert "panelCurrentSourceLoading: root.currentSourceLoading()" in page
-    assert "panelCanContinue: root.canContinue()" in page
+    assert "panelCurrentSourceLoading: hubLoadDispatcher.currentSourceLoading()" in page
+    assert "panelCanContinue: hubLoadDispatcher.canContinue()" in page
     assert "panelReadyForLoad: root.readyForLoad" in page
     # 分片开关只镜像，不绑定供给：实例块内在镜像处理器之前
     # 不得出现 sliceModeChecked 绑定（HubLaunchHandler 处的同名
@@ -193,7 +193,7 @@ def test_page_only_instantiates_and_wires():
     # 信号接线体即原内联 onClicked 本体。
     assert "onRenameRequested: renameArticleDialog.open()" in page
     assert "onDeleteRequested: deleteArticleDialog.open()" in page
-    assert "onContinueRequested: root.continueLastProgress()" in page
+    assert "onContinueRequested: hubSelection.continueLastProgress()" in page
     assert "onLaunchRequested: hubLaunchHandler.launch()" in page
     # 启动编排与偏好加载、就绪判定走 hubRightPanel 转发。
     assert "sliceSize: hubRightPanel.sliceSize" in page

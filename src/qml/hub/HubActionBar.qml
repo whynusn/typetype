@@ -12,8 +12,8 @@
 //   supportsRefresh / supportsProgress：当前来源的能力位（页面从
 //     SrcBehav.capabilities[currentSource] 转发）；
 //   currentSourceLoading：当前来源加载中（页面以
-//     root.currentSourceLoading() 供给，刷新按钮的 enabled 取反）；
-//   canContinue：可继续上次进度（页面以 root.canContinue() 供给，
+//     hubLoadDispatcher.currentSourceLoading() 供给，刷新按钮的 enabled 取反）；
+//   canContinue：可继续上次进度（页面以 hubLoadDispatcher.canContinue() 供给，
 //     继续按钮的 visible 与 enabled 同取此值）；
 //   federatedContentLoading：联邦条目载文进行中（Busy 的 running /
 //     visible 与载入跟打按钮的高亮 / enabled 取反均取此值）；
@@ -23,9 +23,9 @@
 //
 // 信号（页面接线执行原内联 onClicked 本体，时序与守卫不变）：
 //   refreshRequested：刷新（页面接线：无桥接直接返回；repos 走
-//     refreshFederatedAll，其余走 loadCurrentSource；原 visible 已
+//     refreshFederatedAll，其余走 hubLoadDispatcher.loadCurrentSource；原 visible 已
 //     排除 repos，该分支在页面侧原样保留，仅作防卫）；
-//   continueRequested：继续上次进度（页面接线调 continueLastProgress）；
+//   continueRequested：继续上次进度（页面接线调 hubSelection.continueLastProgress）；
 //   launchRequested：载入跟打（页面接线调 hubLaunchHandler.launch()）。
 // 间距约定：根 ColumnLayout 的 spacing 取 10，与原右栏 ColumnLayout
 // 的 spacing 一致，状态文案与按钮行的间距与抽取前相同。

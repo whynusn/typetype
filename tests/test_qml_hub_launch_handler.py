@@ -169,7 +169,7 @@ def test_page_instances_and_wires_all_launch_signals():
         "bridge: appBridge",
         "currentSource: root.currentSource",
         "selectedItem: root.selectedItem",
-        "itemTitle: root.itemDisplayTitle()",
+        "itemTitle: hubSelection.cardTitle()",
         "sliceModeChecked: root.sliceModeChecked",
         "customText: hubSourceStack.customContentText",
         "sliceSize: hubRightPanel.sliceSize",

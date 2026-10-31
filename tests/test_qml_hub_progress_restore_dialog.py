@@ -131,7 +131,7 @@ def test_page_only_instantiates_wires_and_opens():
     assert "bridge: appBridge" in body
     assert "customText: hubSourceStack.customContentText" in body
     assert "customSourceLabel: hubSourceStack.customSelectedSourceLabel" in body
-    assert "progressKeyType: root.progressKeyType()" in body
+    assert "progressKeyType: hubSelection.progressKey()" in body
     assert "onLaunchCustomRequested: hubLaunchHandler.launchCustom(rp)" in body
     assert (
         "onStartFromRequestRequested: hubLaunchHandler.startTypingFromRequest"

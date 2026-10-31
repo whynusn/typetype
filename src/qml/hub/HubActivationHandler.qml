@@ -25,7 +25,7 @@
 //   来源切换时：先发 sourceResetRequested（页面接线复位选中项 /
 //     预览 / 错误 / 状态 / 三路列表错误 / hasProgress 八项，与原体
 //     复位表一一对应），激活状态下再发 loadCurrentRequested
-//     （原体 if (active) loadCurrentSource() 守卫逐字保留）。
+//     （原体 if (active) 分派守卫逐字保留，页面接线调分派组件）。
 //
 // 通知与跳转（原页面 _notifySuccess / navigateToTyping，逐字搬运）：
 //   本组件自身是 Item，函数体在组件作用域内解析 Window.window，
