@@ -1,4 +1,5 @@
 import heapq
+from datetime import datetime
 
 from ...models.entity.char_stat import CharStat
 from ...ports.async_executor import AsyncExecutor
@@ -132,6 +133,26 @@ class CharStatsService:
         """
         self.flush()
         return snapshot_to_dict(self._repo.get_all())
+
+    def export_delta_snapshot(self, mark_synced: bool = True) -> dict:
+        """导出增量快照：仅含自上次同步以来变更过的行（Phase 6-part2，见 ADR-132）。
+
+        先 flush 再读脏行：会话缓存里未落库的击键也必须进本次增量，
+        否则导出后水位推进会把它们当成“已同步”丢掉。mark_synced
+        为真时把本次导出的行标为已同步（is_dirty 清零、水位写为
+        本次 exported_at），下次导出不再含它们；为假时只预览、不
+        推进水位，可重复导出同一增量。空增量（无脏行）时不写水位。
+        注意：导出读行与标水位之间若有新击键落库（仅异步 flush
+        路径可能），该行会被一并标为已同步——单进程离线导出场景
+        下不构成实际风险，见 ADR-132。
+        """
+        self.flush()
+        dirty = self._repo.get_dirty()
+        exported_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        payload = snapshot_to_dict(dirty, exported_at=exported_at, kind="delta")
+        if mark_synced and dirty:
+            self._repo.mark_synced([stat.char for stat in dirty], exported_at)
+        return payload
 
     def import_snapshot(self, payload: object) -> dict[str, int]:
         """导入快照并合并，返回 merge_stats 报告（Phase 6-part1）。

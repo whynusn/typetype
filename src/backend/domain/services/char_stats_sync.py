@@ -29,6 +29,14 @@ Phase 6-part1（见 ADR-131）：把“远端同步字符统计”先落为不�
   本轮不谎称“已求和”。
 - 未知顶层 / 条目键一律忽略（前向兼容：旧客户端读新快照不炸），
   但缺失必填键、类型错误、负数、错误数超总数、重复单字一律拒绝。
+
+Phase 6-part2（见 ADR-132）：增量快照。`snapshot_to_dict` 新增
+`kind` 参数（"full" 全量 / "delta" 增量），快照 dict 带 "kind" 键；
+`snapshot_from_dict` 校验 kind（缺失视为 "full"，非法值整包拒绝）。
+kind 只说明导出范围，不改变合并语义：导入对 full / delta 一视同仁
+（max 合并），故 part1 旧客户端读增量快照仍能正确收敛，只是无法
+得知它是局部包。增量范围与水位推进不在本模块：调用方（Service /
+CLI）用仓库的 is_dirty 选行、用 mark_synced 推进水位。
 """
 
 from __future__ import annotations
@@ -42,6 +50,7 @@ from ...models.entity.char_stat import CharStat
 
 SNAPSHOT_SCHEMA_VERSION = 1
 MAX_SNAPSHOT_ENTRIES = 100_000
+SNAPSHOT_KINDS = ("full", "delta")
 
 _ENTRY_KEYS = (
     "ch",
@@ -70,8 +79,18 @@ def _is_number(value: object) -> bool:
 def snapshot_to_dict(
     stats: Iterable[CharStat],
     exported_at: str | None = None,
+    kind: str = "full",
 ) -> dict:
-    """把一组 CharStat 序列化为快照 dict（按码点排序，输出确定）。"""
+    """把一组 CharStat 序列化为快照 dict（按码点排序，输出确定）。
+
+    kind="full" 为全量快照，kind="delta" 为增量快照（仅含调用方
+    选出的脏行，见 ADR-132）；非法 kind 直接 ValueError，不产出
+    含义不明的快照。
+    """
+    if kind not in SNAPSHOT_KINDS:
+        raise ValueError(
+            f"invalid snapshot kind: {kind!r} (expected one of {SNAPSHOT_KINDS})"
+        )
     entries = [
         {
             "ch": stat.char,
@@ -87,6 +106,7 @@ def snapshot_to_dict(
     entries.sort(key=lambda entry: entry["ch"])
     return {
         "schema_version": SNAPSHOT_SCHEMA_VERSION,
+        "kind": kind,
         "exported_at": exported_at or datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         "entries": entries,
     }
@@ -106,6 +126,11 @@ def snapshot_from_dict(payload: object) -> list[CharStat]:
             "unsupported snapshot schema_version: "
             f"{payload.get('schema_version')!r} "
             f"(expected {SNAPSHOT_SCHEMA_VERSION})"
+        )
+    kind = payload.get("kind", "full")
+    if kind not in SNAPSHOT_KINDS:
+        raise ValueError(
+            f"unsupported snapshot kind: {kind!r} (expected one of {SNAPSHOT_KINDS})"
         )
     entries = payload.get("entries")
     if not isinstance(entries, list):

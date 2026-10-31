@@ -53,3 +53,17 @@ class CharStatsRepository(Protocol):
     def get_all(self) -> list[CharStat]:
         """获取全部字符统计。"""
         ...
+
+    def get_dirty(self) -> list[CharStat]:
+        """获取自上次同步以来变更过的字符统计（is_dirty=1 的行）。
+
+        增量快照导出的数据源（Phase 6-part2，见 ADR-132）。
+        """
+        ...
+
+    def mark_synced(self, chars: list[str], synced_at: str) -> None:
+        """把指定字符标为已同步：is_dirty 清零并写 last_synced_at。
+
+        增量快照导出的水位推进（Phase 6-part2）。空列表时无操作。
+        """
+        ...

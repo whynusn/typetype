@@ -202,6 +202,35 @@ class SqliteCharStatsRepository:
             ).fetchall()
         return [self._row_to_stat(row) for row in rows]
 
+    def get_dirty(self) -> list[CharStat]:
+        """返回 is_dirty=1 的行（Phase 6-part2 增量导出的数据源）。
+
+        save/save_batch 一律把写过的行标脏，mark_synced 负责清脏；
+        导入的合并行经 save_batch 同样标脏，故可继续向第三台设备
+        传播（max 合并语义下收敛，不重复计数）。
+        """
+        with self._lock:
+            conn = self._connection()
+            rows = conn.execute(
+                "SELECT char, char_count, error_char_count, total_ms, min_ms, max_ms, last_seen "
+                "FROM char_stats WHERE is_dirty = 1"
+            ).fetchall()
+        return [self._row_to_stat(row) for row in rows]
+
+    def mark_synced(self, chars: list[str], synced_at: str) -> None:
+        """把指定字符标为已同步（Phase 6-part2 增量导出的水位推进）。"""
+        if not chars:
+            return
+        placeholders = ",".join("?" for _ in chars)
+        with self._lock:
+            conn = self._connection()
+            with conn:
+                conn.execute(
+                    f"UPDATE char_stats SET is_dirty = 0, last_synced_at = ? "
+                    f"WHERE char IN ({placeholders})",
+                    [synced_at, *chars],
+                )
+
     @staticmethod
     def _row_to_stat(row: tuple) -> CharStat:
         return CharStat(
