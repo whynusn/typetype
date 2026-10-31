@@ -49,6 +49,13 @@ import RinUI
 //   按钮文案切为“已复制”，下一轮生成或新材料落地时清零，失败不碰
 //   该标志（预览未变，已复制状态仍有效）。
 //
+// 加权遍数（Phase 5-part9，见 ADR-128）：
+//   weightedRepetitions 开关控制每字遍数是否按错误率加权：关闭时
+//   每字等遍数（part1 语义不变），开启时遍数按错误率在基准的一半
+//   到一倍间缩放、错得越多练得越多；开关本身参与持久化与过期判定
+//   （与种子同款 pendingWeighted / usedWeighted 快照），状态行明示
+//   当前预览是否加权；加权只改遍数分配，不改字集、行长与种子语义。
+//
 // 不做：排序值持有（页面 sortBy 属性）、薄弱字模型与桥接接线
 // （页面持有，Connections 处理体仍在页面——信号处理器不是页面
 // 具名函数）；分片载入（材料全文载入，分片模式由跟打页既有
@@ -88,6 +95,13 @@ ColumnLayout {
     // 种子说明，状态行展示的始终是当前预览实际所用的种子模式。
     property int pendingSeed: -1
     property int usedSeed: -1
+
+    // 加权遍数开关（Phase 5-part9）：false 为每字等遍数（默认，
+    // part1 语义），true 为按错误率加权遍数；开关参与持久化与过期
+    // 判定，pendingWeighted / usedWeighted 与种子快照同款语义。
+    property bool weightedRepetitions: false
+    property bool pendingWeighted: false
+    property bool usedWeighted: false
 
     // 生成请求与落地快照（Phase 5-part7）：generate() 记录请求时刻的
     // 参数 / 排序（pending*），receiveMaterial() 落地时先比对当前值
@@ -134,6 +148,8 @@ ColumnLayout {
             if (p.seed >= 0)
                 seedDraft = p.seed;
         }
+        if (p.weightedRepetitions !== undefined)
+            weightedRepetitions = p.weightedRepetitions;
         _restoringParams = false;
     }
 
@@ -142,13 +158,14 @@ ColumnLayout {
     // 起四参写回，种子一并持久化，三参旧调用在 Bridge 侧保持现种子）----
     function persistParams() {
         if (bridge)
-            bridge.setWeakPracticeParams(practiceCharCount, repetitionsPerChar, lineLength, practiceSeed);
+            bridge.setWeakPracticeParams(practiceCharCount, repetitionsPerChar, lineLength, practiceSeed, weightedRepetitions);
     }
 
     onPracticeCharCountChanged: { if (!_restoringParams) { persistParams(); noteParamChanged(); } }
     onRepetitionsPerCharChanged: { if (!_restoringParams) { persistParams(); noteParamChanged(); } }
     onLineLengthChanged: { if (!_restoringParams) { persistParams(); noteParamChanged(); } }
     onPracticeSeedChanged: { if (!_restoringParams) { persistParams(); noteParamChanged(); } }
+    onWeightedRepetitionsChanged: { if (!_restoringParams) { persistParams(); noteParamChanged(); } }
     onSortByChanged: { noteParamChanged(); }
 
     // ---- 参数变更记录（Phase 5-part7：参数 / 排序 / 种子自带变更
@@ -198,6 +215,7 @@ ColumnLayout {
             practiceError = "";
             materialCopied = false;
             pendingSeed = practiceSeed;
+            pendingWeighted = weightedRepetitions;
             pendingCharCount = practiceCharCount;
             pendingRepetitions = repetitionsPerChar;
             pendingLineLength = lineLength;
@@ -205,7 +223,7 @@ ColumnLayout {
             materialStale = false;
             _weightsStalePending = false;
             var w = sortBy === "weighted" ? sortWeights : {};
-            bridge.generateWeakPractice(practiceCharCount, sortBy, w, repetitionsPerChar, lineLength, practiceSeed);
+            bridge.generateWeakPractice(practiceCharCount, sortBy, w, repetitionsPerChar, lineLength, practiceSeed, weightedRepetitions);
         }
     }
 
@@ -218,6 +236,7 @@ ColumnLayout {
         practiceError = "";
         materialCopied = false;
         usedSeed = pendingSeed;
+        usedWeighted = pendingWeighted;
         if (!data) {
             practiceText = "";
             practiceChars = [];
@@ -239,6 +258,7 @@ ColumnLayout {
                 || lineLength !== pendingLineLength
                 || sortBy !== pendingSortBy
                 || practiceSeed !== pendingSeed
+                || weightedRepetitions !== pendingWeighted
                 || _weightsStalePending);
         _weightsStalePending = false;
     }
@@ -377,6 +397,31 @@ ColumnLayout {
         }
     }
 
+    // ---- 加权遍数开关（Phase 5-part9：Switch 直写 weightedRepetitions
+    // 属性，generate() 调用时现取；说明文案明示缩放区间与方向）----
+    RowLayout {
+        Layout.fillWidth: true
+        spacing: 8
+
+        Switch {
+            checked: root.weightedRepetitions
+            onCheckedChanged: root.weightedRepetitions = checked
+        }
+
+        Text {
+            typography: Typography.Caption
+            color: Theme.currentTheme.colors.textSecondaryColor
+            text: qsTr("按错误率加权遍数")
+        }
+
+        Text {
+            typography: Typography.Caption
+            color: Theme.currentTheme.colors.textSecondaryColor
+            text: qsTr("开启后错得越多的字练得越多，遍数在基准的一半到一倍间缩放")
+            elide: Text.ElideRight
+        }
+    }
+
     RowLayout {
         Layout.fillWidth: true
         spacing: 8
@@ -418,8 +463,8 @@ ColumnLayout {
         typography: Typography.Caption
         color: Theme.currentTheme.colors.textSecondaryColor
         text: root.generating ? qsTr("正在生成…")
-            : root.hasMaterial ? qsTr("共 %1 字 · %2 个薄弱字").arg(root.totalChars).arg(root.practiceChars.length) + (root.usedSeed >= 0 ? qsTr(" · 固定种子 %1").arg(root.usedSeed) : qsTr(" · 随机顺序"))
-            : qsTr("按当前排序取前 %1 个薄弱字，每字练 %2 遍").arg(root.practiceCharCount).arg(root.repetitionsPerChar) + (root.practiceSeed >= 0 ? qsTr(" · 固定种子 %1").arg(root.practiceSeed) : qsTr(" · 每次随机"))
+            : root.hasMaterial ? qsTr("共 %1 字 · %2 个薄弱字").arg(root.totalChars).arg(root.practiceChars.length) + (root.usedSeed >= 0 ? qsTr(" · 固定种子 %1").arg(root.usedSeed) : qsTr(" · 随机顺序")) + (root.usedWeighted ? qsTr(" · 加权遍数") : qsTr(" · 等遍数"))
+            : qsTr("按当前排序取前 %1 个薄弱字，每字练 %2 遍").arg(root.practiceCharCount).arg(root.repetitionsPerChar) + (root.practiceSeed >= 0 ? qsTr(" · 固定种子 %1").arg(root.practiceSeed) : qsTr(" · 每次随机")) + (root.weightedRepetitions ? qsTr(" · 按错误率加权") : qsTr(" · 每字等遍"))
         elide: Text.ElideRight
     }
 

@@ -41,11 +41,13 @@ def test_weak_practice_config_defaults_and_clamps():
 def test_from_dict_defaults_when_section_absent():
     config = RuntimeConfig._from_dict({})
     assert config.weak_practice == WeakPracticeConfig()
+    assert config.weak_practice.weighted_repetitions is False
     assert config._to_dict()["weak_practice"] == {
         "char_count": 10,
         "repetitions_per_char": 5,
         "line_length": 20,
         "seed": -1,
+        "weighted_repetitions": False,
     }
 
 
@@ -70,6 +72,7 @@ def test_from_dict_round_trip_clamps_and_ignores_bad_types():
         "repetitions_per_char": 5,
         "line_length": 100,
         "seed": -1,
+        "weighted_repetitions": False,
     }
     assert RuntimeConfig._from_dict({"weak_practice": rt}).weak_practice == (
         config.weak_practice
@@ -96,6 +99,7 @@ def test_update_weak_practice_config_persists_and_reloads(monkeypatch, tmp_path)
         "repetitions_per_char": 3,
         "line_length": 30,
         "seed": -1,
+        "weighted_repetitions": False,
     }
 
     config.reload()
@@ -111,6 +115,7 @@ def test_update_weak_practice_config_persists_and_reloads(monkeypatch, tmp_path)
         "repetitions_per_char": 3,
         "line_length": 25,
         "seed": -1,
+        "weighted_repetitions": False,
     }
 
 
@@ -194,16 +199,56 @@ def test_bridge_params_slots_wire_to_runtime_config():
     assert '"lineLength": weak_practice.line_length' in bridge
     assert '"seed": weak_practice.seed' in bridge
     assert '"seed": -1' in bridge
+    assert '"weightedRepetitions": weak_practice.weighted_repetitions' in bridge
+    assert '"weightedRepetitions": False' in bridge
     assert "def setWeakPracticeParams(" in bridge
     assert "@Slot(int, int, int, int)" in bridge
+    assert "@Slot(int, int, int, int, bool)" in bridge
     assert "runtime_config.update_weak_practice_config(" in bridge
     assert '"char_count": charCount' in bridge
     assert '"repetitions_per_char": repetitionsPerChar' in bridge
     assert '"line_length": lineLength' in bridge
     assert 'kwargs["seed"] = seed' in bridge
+    assert 'kwargs["weighted_repetitions"] = weighted_repetitions' in bridge
+    assert '@Slot(int, str, "QVariantMap", int, int, int, bool)' in bridge
+    assert "weighted_repetitions=bool(weighted_repetitions)" in bridge
     # 种子边界翻译：QML 的 -1（随机）在 Bridge 槽边界归一为后端 None。
     assert (
         "resolved_seed = seed if isinstance(seed, int) and seed >= 0 else None"
         in bridge
     )
     assert "seed=resolved_seed" in bridge
+
+
+def test_update_weak_practice_weighted_persists_and_keeps_when_absent(
+    monkeypatch, tmp_path
+):
+    # Phase 5-part9：加权开关写盘、reload 读回；不传时保持现值；
+    # 非布尔旧值读回时回 False，不抛错。
+    user_config = tmp_path / "user" / "config.json"
+    user_config.parent.mkdir(parents=True)
+    user_config.write_text(json.dumps({"text_sources": {}}), encoding="utf-8")
+    monkeypatch.setattr(
+        "src.backend.config.runtime_config.user_config_path",
+        lambda: user_config,
+    )
+
+    config = RuntimeConfig.load_from_file(str(user_config))
+    assert config.weak_practice.weighted_repetitions is False
+
+    config.update_weak_practice_config(weighted_repetitions=True)
+    saved = json.loads(user_config.read_text(encoding="utf-8"))["weak_practice"]
+    assert saved["weighted_repetitions"] is True
+    config.reload()
+    assert config.weak_practice.weighted_repetitions is True
+
+    config.update_weak_practice_config(line_length=25)
+    saved = json.loads(user_config.read_text(encoding="utf-8"))["weak_practice"]
+    assert saved["weighted_repetitions"] is True
+
+    config.update_weak_practice_config(weighted_repetitions=False)
+    config.reload()
+    assert config.weak_practice.weighted_repetitions is False
+
+    bad = RuntimeConfig._from_dict({"weak_practice": {"weighted_repetitions": "yes"}})
+    assert bad.weak_practice.weighted_repetitions is False

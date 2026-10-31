@@ -86,3 +86,87 @@ class TestOptions:
         assert data["totalChars"] == 4
         assert data["repetitionsPerChar"] == 2
         assert data["lineLength"] == 10
+
+
+class TestWeightedRepetitions:
+    def _rated_stat(self, char: str, errors: int) -> CharStat:
+        return CharStat(char=char, char_count=10, error_char_count=errors)
+
+    def test_weighted_scales_by_error_rate(self, service):
+        # 基准 4 遍：错误率 100% → 4 遍，50% → 3 遍，0% → 2 遍。
+        stats = [
+            self._rated_stat("错", 10),
+            self._rated_stat("字", 5),
+            self._rated_stat("的", 0),
+        ]
+        material = service.generate(
+            stats,
+            WeakPracticeOptions(
+                repetitions_per_char=4,
+                line_length=20,
+                seed=7,
+                weighted_repetitions=True,
+            ),
+        )
+        assert material.counts == {"错": 4, "字": 3, "的": 2}
+        assert material.total_chars == 9
+        assert material.weighted_repetitions is True
+        assert material.to_dict()["weightedRepetitions"] is True
+        assert material.to_dict()["repetitionsPerChar"] == 4
+
+    def test_weighted_equal_rates_degenerate_to_equal(self, service):
+        stats = [self._rated_stat(c, 5) for c in "打字练习"]
+        material = service.generate(
+            stats,
+            WeakPracticeOptions(
+                repetitions_per_char=3, seed=7, weighted_repetitions=True
+            ),
+        )
+        assert material.counts == {c: 3 for c in "打字练习"}
+
+    def test_weighted_zero_rates_degenerate_to_equal(self, service):
+        stats = [self._rated_stat(c, 0) for c in "打字练习"]
+        material = service.generate(
+            stats,
+            WeakPracticeOptions(
+                repetitions_per_char=3, seed=7, weighted_repetitions=True
+            ),
+        )
+        assert material.counts == {c: 3 for c in "打字练习"}
+
+    def test_unweighted_ignores_error_rates(self, service):
+        stats = [
+            self._rated_stat("错", 10),
+            self._rated_stat("字", 0),
+        ]
+        material = service.generate(
+            stats,
+            WeakPracticeOptions(repetitions_per_char=3, seed=7),
+        )
+        assert material.counts == {"错": 3, "字": 3}
+        assert material.weighted_repetitions is False
+        assert material.to_dict()["weightedRepetitions"] is False
+
+    def test_weighted_is_deterministic_for_same_seed(self, service):
+        stats = [
+            self._rated_stat("错", 10),
+            self._rated_stat("字", 5),
+            self._rated_stat("的", 0),
+        ]
+        opts = WeakPracticeOptions(
+            repetitions_per_char=4, seed=11, weighted_repetitions=True
+        )
+        assert service.generate(stats, opts) == service.generate(
+            list(reversed(stats)), opts
+        )
+
+    def test_weighted_never_drops_a_char(self, service):
+        # 基准 1 遍时加权下限 1 遍兜底：错误率为零的字仍出现。
+        stats = [self._rated_stat("错", 10), self._rated_stat("字", 0)]
+        material = service.generate(
+            stats,
+            WeakPracticeOptions(
+                repetitions_per_char=1, seed=3, weighted_repetitions=True
+            ),
+        )
+        assert material.counts == {"错": 1, "字": 1}

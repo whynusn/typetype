@@ -295,12 +295,16 @@ class WeakPracticeConfig:
     （后端 Random(None)），>= 0 表示固定种子（同一种子同字集恒得
     同一材料）；任何负值读回时统一归一为 -1，上限不钳制（Random
     接受任意非负整数，QML 面板只开放 0–999999 的常用范围）。
+    加权遍数 weighted_repetitions（Phase 5-part9，见 ADR-128）：
+    False 为每字等遍数（默认），True 为按错误率加权遍数；非法类型
+    读回时回 False，不抛错。
     """
 
     char_count: int = 10
     repetitions_per_char: int = 5
     line_length: int = 20
     seed: int = -1
+    weighted_repetitions: bool = False
 
     def __post_init__(self) -> None:
         self.char_count = min(50, max(1, self.char_count))
@@ -895,6 +899,11 @@ class RuntimeConfig:
             repetitions_per_char=cls._safe_int(wp_data.get("repetitions_per_char"), 5),
             line_length=cls._safe_int(wp_data.get("line_length"), 20),
             seed=cls._safe_int(wp_data.get("seed"), -1),
+            weighted_repetitions=(
+                wp_data.get("weighted_repetitions")
+                if isinstance(wp_data.get("weighted_repetitions"), bool)
+                else False
+            ),
         )
 
         ai_data = data.get("ai", {})
@@ -1433,6 +1442,7 @@ class RuntimeConfig:
                 "repetitions_per_char": self.weak_practice.repetitions_per_char,
                 "line_length": self.weak_practice.line_length,
                 "seed": self.weak_practice.seed,
+                "weighted_repetitions": self.weak_practice.weighted_repetitions,
             },
             "ui": self.ui,
         }
@@ -1514,6 +1524,7 @@ class RuntimeConfig:
         repetitions_per_char: int | None = None,
         line_length: int | None = None,
         seed: int | None = None,
+        weighted_repetitions: bool | None = None,
     ) -> None:
         """更新薄弱字练习生成参数并持久化（Phase 5-part5，见 ADR-124；种子见 ADR-125）。
 
@@ -1522,6 +1533,7 @@ class RuntimeConfig:
         与初始绑定时也会触发写调用，无变化不写可避免启动时多余写盘。
         种子语义：None 表示不传（保持现值），-1 表示每次随机，
         >= 0 表示固定种子；负值经 WeakPracticeConfig 归一为 -1。
+        加权语义与种子同款：None 保持现值，True / False 写回对应值。
         """
         current = self.weak_practice
         updated = WeakPracticeConfig(
@@ -1542,6 +1554,11 @@ class RuntimeConfig:
             ),
             seed=(
                 self._safe_int(seed, current.seed) if seed is not None else current.seed
+            ),
+            weighted_repetitions=(
+                weighted_repetitions
+                if weighted_repetitions is not None
+                else current.weighted_repetitions
             ),
         )
         if updated == current:

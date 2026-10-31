@@ -111,6 +111,7 @@ class CharStatsAdapter(QObject):
         repetitions: int = 5,
         line_length: int = 20,
         seed: int | None = None,
+        weighted_repetitions: bool = False,
     ) -> None:
         if not self._char_stats_service:
             self.weakPracticeGenerated.emit(
@@ -122,6 +123,7 @@ class CharStatsAdapter(QObject):
                     "totalChars": 0,
                     "repetitionsPerChar": repetitions,
                     "lineLength": line_length,
+                    "weightedRepetitions": weighted_repetitions,
                 }
             )
             return
@@ -133,6 +135,7 @@ class CharStatsAdapter(QObject):
             repetitions_per_char=repetitions,
             line_length=line_length,
             seed=seed,
+            weighted_repetitions=weighted_repetitions,
         )
         worker.signals.succeeded.connect(self._on_weak_practice_generated)
         worker.signals.failed.connect(self._on_weak_practice_failed)

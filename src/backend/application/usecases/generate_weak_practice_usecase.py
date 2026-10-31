@@ -29,6 +29,7 @@ class GenerateWeakPracticeUseCase:
         repetitions_per_char: int = 5,
         line_length: int = 20,
         seed: int | None = None,
+        weighted_repetitions: bool = False,
     ) -> WeakPracticeMaterial:
         stats = self._char_stats_service.get_weakest_chars(n, sort_mode, weights)
         return self._practice_service.generate(
@@ -37,5 +38,6 @@ class GenerateWeakPracticeUseCase:
                 repetitions_per_char=repetitions_per_char,
                 line_length=line_length,
                 seed=seed,
+                weighted_repetitions=weighted_repetitions,
             ),
         )

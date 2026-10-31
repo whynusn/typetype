@@ -13,6 +13,7 @@ class WeakPracticeOptions:
     repetitions_per_char: int = 5
     line_length: int = 20
     seed: int | None = None
+    weighted_repetitions: bool = False
 
     def __post_init__(self) -> None:
         if self.repetitions_per_char < 1:
@@ -30,6 +31,7 @@ class WeakPracticeMaterial:
     counts: dict[str, int] = field(default_factory=dict)
     repetitions_per_char: int = 5
     line_length: int = 20
+    weighted_repetitions: bool = False
 
     @property
     def text(self) -> str:
@@ -48,6 +50,7 @@ class WeakPracticeMaterial:
             "totalChars": self.total_chars,
             "repetitionsPerChar": self.repetitions_per_char,
             "lineLength": self.line_length,
+            "weightedRepetitions": self.weighted_repetitions,
         }
 
 
@@ -86,10 +89,12 @@ class WeakPracticeService:
     """薄弱字练习材料生成领域服务，纯逻辑、离线、确定性。
 
     输入为已排好序的薄弱字统计（通常来自 CharStatsService），输出为
-    仅由薄弱字组成的跟打练习行：每个薄弱字恰好出现
+    仅由薄弱字组成的跟打练习行：默认每个薄弱字恰好出现
     ``repetitions_per_char`` 次（覆盖保证），行按 ``line_length`` 切分，
     相邻重复尽可能消除。输入顺序不影响输出：生成前按码点排序，
     同一 seed 下同一字集恒得同一材料，便于复现与测试。
+    加权模式见 _repetition_counts：每字遍数按错误率缩放，错得越多
+    练得越多，但每字至少 1 遍、不丢字。
     不负责：数据库查询（由调用方先取薄弱字）、UI / Bridge 接线。
     """
 
@@ -104,8 +109,10 @@ class WeakPracticeService:
             return WeakPracticeMaterial(
                 repetitions_per_char=opts.repetitions_per_char,
                 line_length=opts.line_length,
+                weighted_repetitions=opts.weighted_repetitions,
             )
-        pool = [ch for ch in chars for _ in range(opts.repetitions_per_char)]
+        counts = self._repetition_counts(chars, stats, opts)
+        pool = [ch for ch in chars for _ in range(counts[ch])]
         rng = Random(opts.seed)
         rng.shuffle(pool)
         ordered = _deadjacent(pool)
@@ -113,11 +120,41 @@ class WeakPracticeService:
             "".join(ordered[i : i + opts.line_length])
             for i in range(0, len(ordered), opts.line_length)
         )
-        counts = {ch: opts.repetitions_per_char for ch in chars}
         return WeakPracticeMaterial(
             lines=lines,
             chars=tuple(chars),
             counts=counts,
             repetitions_per_char=opts.repetitions_per_char,
             line_length=opts.line_length,
+            weighted_repetitions=opts.weighted_repetitions,
         )
+
+    @staticmethod
+    def _repetition_counts(
+        chars: list[str],
+        stats: list[CharStat],
+        opts: WeakPracticeOptions,
+    ) -> dict[str, int]:
+        """按选项算每字遍数：等遍数直接返回基准；加权按错误率缩放。
+
+        加权公式：以该批字中最高错误率为基准，遍数 =
+        round(基准 × (0.5 + 0.5 × 错误率 / 最高错误率))，下限 1 遍。
+        错得最多的字练满基准遍数，错误率为零的字仍练半数（取整）遍，
+        不因加权丢字；各字错误率相等或全为零时退化为等遍数。
+        遍数不等时堆式消相邻重复不再恒可做到零相邻（最高频字数可能
+        超过总数一半），此时算法仍尽可能消除、剩余相邻属必然结果。
+        """
+        base = opts.repetitions_per_char
+        if not opts.weighted_repetitions:
+            return {ch: base for ch in chars}
+        rates: dict[str, float] = {}
+        for stat in stats:
+            if stat.char:
+                rates[stat.char] = max(rates.get(stat.char, 0.0), stat.error_rate)
+        max_rate = max((rates.get(ch, 0.0) for ch in chars), default=0.0)
+        if max_rate <= 0:
+            return {ch: base for ch in chars}
+        return {
+            ch: max(1, round(base * (0.5 + 0.5 * rates.get(ch, 0.0) / max_rate)))
+            for ch in chars
+        }

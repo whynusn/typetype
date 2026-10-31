@@ -1190,28 +1190,33 @@ class Bridge(QObject):
                 "repetitionsPerChar": 5,
                 "lineLength": 20,
                 "seed": -1,
+                "weightedRepetitions": False,
             }
         return {
             "charCount": weak_practice.char_count,
             "repetitionsPerChar": weak_practice.repetitions_per_char,
             "lineLength": weak_practice.line_length,
             "seed": weak_practice.seed,
+            "weightedRepetitions": weak_practice.weighted_repetitions,
         }
 
     @Slot(int, int, int)
     @Slot(int, int, int, int)
+    @Slot(int, int, int, int, bool)
     def setWeakPracticeParams(
         self,
         charCount: int,
         repetitionsPerChar: int,
         lineLength: int,
         seed: int | None = None,
+        weighted_repetitions: bool | None = None,
     ) -> None:
-        """持久化薄弱字练习生成参数（Phase 5-part5，见 ADR-124；种子见 ADR-125）。
+        """持久化薄弱字练习生成参数（Phase 5-part5，见 ADR-124；种子见 ADR-125；加权见 ADR-128）。
 
         越界值由 RuntimeConfig 钳制；与现值相等时不写盘。三参
         调用（旧 QML / 旧测试）保持现种子不变；四参调用同时写回
-        种子（-1 为每次随机，>= 0 为固定种子）。
+        种子（-1 为每次随机，>= 0 为固定种子）；五参调用同时写回
+        加权遍数开关（未传时保持现值）。
         """
         runtime_config = getattr(self._text_adapter, "runtime_config", None)
         if runtime_config is None:
@@ -1223,6 +1228,8 @@ class Bridge(QObject):
         }
         if seed is not None:
             kwargs["seed"] = seed
+        if weighted_repetitions is not None:
+            kwargs["weighted_repetitions"] = weighted_repetitions
         runtime_config.update_weak_practice_config(**kwargs)
 
     @Slot()
@@ -1232,6 +1239,7 @@ class Bridge(QObject):
     @Slot(int, str, "QVariantMap", int)
     @Slot(int, str, "QVariantMap", int, int)
     @Slot(int, str, "QVariantMap", int, int, int)
+    @Slot(int, str, "QVariantMap", int, int, int, bool)
     def generateWeakPractice(
         self,
         n=10,
@@ -1240,10 +1248,13 @@ class Bridge(QObject):
         repetitions=5,
         lineLength=20,
         seed=None,
+        weighted_repetitions=False,
     ):
         # 种子边界翻译（Phase 5-part6，见 ADR-125）：QML 以 -1 表示
         # “每次随机”，后端链路（Adapter / Worker / UseCase / 服务）以
         # None 表示随机；负值一律归一为 None，>= 0 原样透传为固定种子。
+        # 加权遍数（Phase 5-part9，见 ADR-128）：QML 开关直传，缺省
+        # False（等遍数），与旧六参调用兼容。
         resolved_seed = seed if isinstance(seed, int) and seed >= 0 else None
         self._char_stats_adapter.generateWeakPractice(
             n=n,
@@ -1252,6 +1263,7 @@ class Bridge(QObject):
             repetitions=repetitions,
             line_length=lineLength,
             seed=resolved_seed,
+            weighted_repetitions=bool(weighted_repetitions),
         )
 
     @Slot(list)

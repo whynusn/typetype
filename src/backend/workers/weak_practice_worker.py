@@ -16,6 +16,7 @@ class WeakPracticeWorker(BaseWorker):
         repetitions_per_char: int = 5,
         line_length: int = 20,
         seed: int | None = None,
+        weighted_repetitions: bool = False,
     ):
         self._usecase = usecase
         self._n = n
@@ -24,6 +25,7 @@ class WeakPracticeWorker(BaseWorker):
         self._repetitions_per_char = repetitions_per_char
         self._line_length = line_length
         self._seed = seed
+        self._weighted_repetitions = weighted_repetitions
         super().__init__(task=self._generate, error_prefix="生成薄弱字练习失败")
 
     def _generate(self) -> dict:
@@ -34,4 +36,5 @@ class WeakPracticeWorker(BaseWorker):
             repetitions_per_char=self._repetitions_per_char,
             line_length=self._line_length,
             seed=self._seed,
+            weighted_repetitions=self._weighted_repetitions,
         ).to_dict()

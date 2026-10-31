@@ -91,7 +91,7 @@ def test_generator_holds_generate_body():
     assert 'var w = sortBy === "weighted" ? sortWeights : {}' in code
     assert (
         "bridge.generateWeakPractice(practiceCharCount, sortBy, w, "
-        "repetitionsPerChar, lineLength, practiceSeed);" in code
+        "repetitionsPerChar, lineLength, practiceSeed, weightedRepetitions);" in code
     )
     assert 'text: qsTr("生成薄弱字练习")' in code
     assert "enabled: !root.generating" in code
@@ -221,22 +221,24 @@ def test_generator_params_persist_and_restore():
     assert "lineLength = p.lineLength;" in code
     assert "practiceSeed = p.seed;" in code
     assert "seedDraft = p.seed;" in code
+    assert "weightedRepetitions = p.weightedRepetitions;" in code
     assert "_restoringParams = false;" in code
     assert "function persistParams() {" in code
     assert (
-        "bridge.setWeakPracticeParams(practiceCharCount, repetitionsPerChar, lineLength, practiceSeed);"
+        "bridge.setWeakPracticeParams(practiceCharCount, repetitionsPerChar, lineLength, practiceSeed, weightedRepetitions);"
         in code
     )
     assert "onPracticeCharCountChanged:" in code
     assert "onRepetitionsPerCharChanged:" in code
     assert "onLineLengthChanged:" in code
     assert "onPracticeSeedChanged:" in code
-    # Phase 5-part7 起：四组参数处理器在写回之外兼记过期（见
+    assert "onWeightedRepetitionsChanged:" in code
+    # Phase 5-part7 起：参数处理器在写回之外兼记过期（见
     # test_generator_material_stale_marking），故为带 noteParamChanged
-    # 的复合形态，不再是单句 persistParams()。
+    # 的复合形态，不再是单句 persistParams()；part9 起共五组。
     assert (
         code.count("if (!_restoringParams) { persistParams(); noteParamChanged(); }")
-        == 4
+        == 5
     )
     assert "Component.onCompleted: loadPersistedParams()" in code
     # 页面零改动：接线与预算测试已覆盖，参数属性仍不上浮页面。
@@ -380,4 +382,39 @@ def test_generator_material_copy():
     assert "materialCopied" not in page_code
     assert "copyMaterial" not in page_code
     assert "copyToClipboard" not in page_code
+    assert len(_read(PAGE).splitlines()) <= 100
+
+
+def test_generator_weighted_repetitions():
+    # Phase 5-part9：按错误率加权遍数——开关直写 weightedRepetitions
+    # 属性，generate() 七参透传、持久化五参写回、过期判定与种子同款
+    # pending / used 快照，状态行明示当前预览是否加权；页面零改动。
+    code = _code(_read(GENERATOR))
+    assert "property bool weightedRepetitions: false" in code
+    assert "property bool pendingWeighted: false" in code
+    assert "property bool usedWeighted: false" in code
+    assert "pendingWeighted = weightedRepetitions;" in code
+    assert "usedWeighted = pendingWeighted;" in code
+    assert "weightedRepetitions !== pendingWeighted" in code
+    # 开关行：Switch 直写属性 + 标签 + 缩放说明。
+    assert "checked: root.weightedRepetitions" in code
+    assert "onCheckedChanged: root.weightedRepetitions = checked" in code
+    assert 'qsTr("按错误率加权遍数")' in code
+    assert 'qsTr("开启后错得越多的字练得越多，遍数在基准的一半到一倍间缩放")' in code
+    # 状态行：有材料时展示落地快照的加权模式，无材料时展示当前开关。
+    assert 'qsTr(" · 加权遍数")' in code
+    assert 'qsTr(" · 等遍数")' in code
+    assert 'qsTr(" · 按错误率加权")' in code
+    assert 'qsTr(" · 每字等遍")' in code
+    # 加权开关变更不碰复制 / 失败语义：复制体与失败体均无该属性。
+    copy_body = code.split("function copyMaterial() {")[1].split("\n    }", 1)[0]
+    assert "weightedRepetitions" not in copy_body
+    failure_body = code.split("function receiveFailure(message) {")[1]
+    failure_body = failure_body.split("function navigateToTyping()")[0]
+    assert "weightedRepetitions" not in failure_body
+    assert "pendingWeighted" not in failure_body
+    # 页面零改动：不持有加权属性与开关调用，仍在预算内。
+    page_code = _code(_read(PAGE))
+    for token in ("weightedRepetitions", "pendingWeighted", "usedWeighted"):
+        assert token not in page_code, "加权状态只属于生成器组件，不上浮到页面"
     assert len(_read(PAGE).splitlines()) <= 100

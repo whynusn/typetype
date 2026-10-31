@@ -23,6 +23,22 @@ class TestUseCase:
         assert material.counts == {"错": 2, "字": 2}
         assert material.total_chars == 4
 
+    def test_generate_weighted_flag_reaches_service(self):
+        # 加权开关经 UseCase 直达领域服务：同批字、错误率不同时遍数
+        # 不再相等（_stat 默认错误率 50%，此处改写错误次数造差异）。
+        from src.backend.models.entity.char_stat import CharStat
+
+        service = MagicMock()
+        service.get_weakest_chars.return_value = [
+            CharStat(char="错", char_count=10, error_char_count=10),
+            CharStat(char="字", char_count=10, error_char_count=0),
+        ]
+        usecase = GenerateWeakPracticeUseCase(service)
+        material = usecase.generate(
+            n=2, repetitions_per_char=4, weighted_repetitions=True
+        )
+        assert material.counts == {"错": 4, "字": 2}
+
 
 class TestWorker:
     def test_generate_returns_dict(self):
@@ -35,6 +51,15 @@ class TestWorker:
         assert data["text"] == "错字"
         assert data["totalChars"] == 2
         usecase.generate.assert_called_once()
+
+    def test_generate_passes_weighted_flag(self):
+        usecase = MagicMock()
+        usecase.generate.return_value = WeakPracticeMaterial(
+            lines=("错字",), chars=("错", "字"), counts={"错": 1, "字": 1}
+        )
+        worker = WeakPracticeWorker(usecase, n=2, weighted_repetitions=True)
+        worker._generate()
+        assert usecase.generate.call_args.kwargs["weighted_repetitions"] is True
 
 
 class TestAdapter:
@@ -52,6 +77,7 @@ class TestAdapter:
                 "totalChars": 0,
                 "repetitionsPerChar": 5,
                 "lineLength": 20,
+                "weightedRepetitions": False,
             }
         ]
 
