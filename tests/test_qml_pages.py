@@ -256,7 +256,9 @@ def test_typing_page_handles_local_article_segment_load_failure():
 def test_typing_page_locks_ai_stream_and_exposes_pause_state():
     source = (QML_DIR / "pages/TypingPage.qml").read_text(encoding="utf-8")
     assert "appBridge.aiTextLoading" in source
-    assert "enabled: !(appBridge && appBridge.aiTextLoading)" in source
+    # Phase 4-part41 起下 pane 启用改由主布局输入供给：页面以
+    # lowerPaneEnabled 传入，布局内再以 enabled 转给 LowerPane。
+    assert "lowerPaneEnabled: !(appBridge && appBridge.aiTextLoading)" in source
     assert "appBridge.typingPaused" in source
 
 
@@ -268,9 +270,15 @@ def test_typing_page_renders_ziti_hint_from_bridge():
     assert "getZitiHint" in refs and "getZitiHint" in BRIDGE_SLOTS
     # Phase 4-part2：字帖提示条已抽成 ZitiHintBar 组件（ADR-073），
     # 页面不再持有 zitiHintText 内部 id；改为断言组件实例绑定与组件内渲染。
-    assert "ZitiHintBar {" in source
-    assert "hintText: typingZitiHint.currentHint" in source
-    assert "schemeText: appBridge ? appBridge.zitiCurrentScheme" in source
+    # Phase 4-part41 起字帖条迁入主布局：页面以布局输入供给，布局内
+    # 再以原属性名转给 ZitiHintBar。
+    assert "TypingMainLayout {" in source
+    assert "zitiHintText: typingZitiHint.currentHint" in source
+    assert "zitiSchemeText: appBridge ? appBridge.zitiCurrentScheme" in source
+    layout = (QML_DIR / "typing/TypingMainLayout.qml").read_text(encoding="utf-8")
+    assert "ZitiHintBar {" in layout
+    assert "hintText: root.zitiHintText" in layout
+    assert "schemeText: root.zitiSchemeText" in layout
     component = (QML_DIR / "typing/ZitiHintBar.qml").read_text(encoding="utf-8")
     assert "text: root.hintText" in component
     assert "text: root.schemeText" in component

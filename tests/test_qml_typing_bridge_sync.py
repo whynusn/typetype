@@ -73,7 +73,9 @@ def test_page_instances_and_no_residual_sync_connections():
     assert "TypingBridgeSync {" in page
     assert "id: typingBridgeSync" in page
     assert "bridge: appBridge" in page
-    assert "lowerPane: lowerPane" in page
+    # Phase 4-part41 起 lowerPane 来自主布局别名：与别名同名的实例属性
+    # 绑定须显写布局实例，否则 Qt 报自命名绑定环（见 ADR-112）。
+    assert "lowerPane: typingMainLayout.lowerPane" in page
     assert "active: typingPage.active" in page
     # 三路动作接线与原内联体逐一对应：焦点同步原体、状态信号只改
     # 状态文本、模式变化成对同步（状态在前、条件在后）。

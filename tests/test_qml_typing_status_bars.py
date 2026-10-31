@@ -15,6 +15,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[1]
 TYPING_DIR = REPO_ROOT / "src/qml/typing"
 PAGE = REPO_ROOT / "src/qml/pages/TypingPage.qml"
+LAYOUT = TYPING_DIR / "TypingMainLayout.qml"
 QMLDIR = TYPING_DIR / "qmldir"
 
 # 组件 -> {属性名: QML 类型}；AiLoadingBar / PausedBar 为纯静态条，无属性
@@ -53,16 +54,36 @@ def test_components_declare_expected_props():
 
 
 def test_page_instances_bind_all_props():
+    # Phase 4-part41 起四条状态条迁入主布局：页面不再直持有实例，
+    # 改以布局输入供给，布局内再以原属性名转给各状态条组件。
     page = _read(PAGE)
+    layout = _read(LAYOUT)
+    layout_inputs = {
+        "ZitiHintBar": {"schemeText": "zitiSchemeText", "hintText": "zitiHintText"},
+        "TypingTotalsBar": {
+            "titleText": "totalsTitleText",
+            "statsText": "totalsStatsText",
+        },
+    }
     for name, props in EXPECTED_PROPS.items():
-        block = re.search(rf"{name} \{{(.*?)\n\s+\}}", page, re.S)
-        assert block, f"page has no {name} instance"
+        block = re.search(rf"{name} \{{(.*?)\n\s+\}}", layout, re.S)
+        assert block, f"layout has no {name} instance"
         for prop in props:
             assert re.search(rf"\b{prop}:", block.group(1)), (
-                f"page {name} instance missing binding for {prop}"
+                f"layout {name} instance missing binding for {prop}"
+            )
+        for prop, layout_input in layout_inputs[name].items():
+            assert re.search(rf"\b{layout_input}:", _page_layout_block(page)), (
+                f"page layout instance missing input {layout_input} for {name}"
             )
     for name in STATIC_COMPONENTS:
-        assert re.search(rf"\b{name} \{{", page), f"page has no {name} instance"
+        assert re.search(rf"\b{name} \{{", layout), f"layout has no {name} instance"
+    assert "TypingMainLayout {" in page
+
+
+def _page_layout_block(page: str) -> str:
+    block = re.search(r"TypingMainLayout \{(.*?)\n    \}", page, re.S)
+    return block.group(1) if block else ""
 
 
 def test_components_do_not_touch_app_bridge():
@@ -73,14 +94,16 @@ def test_components_do_not_touch_app_bridge():
 
 def test_page_has_no_leftover_inline_status_bars():
     page = _read(PAGE)
-    # 内联块的静态文案 / 内部 id 必须随迁出消失
-    for leftover in ("AI 正在生成文本", "已暂停", "zitiHintText"):
+    # 内联块的静态文案 / 状态条实例必须随迁出消失；zitiHintText
+    # 是 Phase 4-part41 起页面供给主布局的输入名，不再算残留，
+    # 且只允许在布局实例绑定里出现一次。
+    for leftover in ("AI 正在生成文本", "已暂停", "ZitiHintBar {", "TypingTotalsBar {"):
         assert leftover not in page, f"page still contains inline residue: {leftover}"
-    # 今日字数只允许出现一次，且必须在 TypingTotalsBar 实例的 statsText 绑定里
+    assert page.count("zitiHintText:") == 1
+    # 今日字数只允许出现一次，且必须在主布局实例的 totalsStatsText 绑定里
     assert page.count("今日字数") == 1
     assert "今日字数" in _page_totals_binding(page)
 
 
 def _page_totals_binding(page: str) -> str:
-    block = re.search(r"TypingTotalsBar \{(.*?)\n\s+\}", page, re.S)
-    return block.group(1) if block else ""
+    return _page_layout_block(page)

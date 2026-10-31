@@ -111,10 +111,18 @@ def test_page_instances_call_sites_and_no_residual_functions():
     assert page.count("typingSliceStatus.sliceStatusText = status;") == 1
     assert "appBridge.getSliceStatus()" in page
     assert "appBridge.getSliceCriteria()" in page
-    # 状态条绑定改走组件派生属性
-    assert "primaryText: typingSliceStatus.primaryText" in page
-    assert "secondaryText: typingSliceStatus.secondaryText" in page
-    assert "criteriaText: typingSliceStatus.sliceCriteriaText" in page
+    # 状态条绑定改走组件派生属性；Phase 4-part41 起分片状态条
+    # 迁入主布局：页面以布局输入供给派生文本，布局内再以原属性名
+    # 转给 SliceStatusBar。
+    assert "slicePrimaryText: typingSliceStatus.primaryText" in page
+    assert "sliceSecondaryText: typingSliceStatus.secondaryText" in page
+    assert "sliceCriteriaText: typingSliceStatus.sliceCriteriaText" in page
+    layout = (REPO_ROOT / "src/qml/typing/TypingMainLayout.qml").read_text(
+        encoding="utf-8"
+    )
+    assert "primaryText: root.slicePrimaryText" in layout
+    assert "secondaryText: root.sliceSecondaryText" in layout
+    assert "criteriaText: root.sliceCriteriaText" in layout
     # 页面不再定义五个旧函数与两个旧属性
     for signature in (
         "function syncSliceStatus(",

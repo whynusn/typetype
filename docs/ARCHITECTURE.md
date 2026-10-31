@@ -618,6 +618,7 @@ src/qml/typing/TypingToolRequests.qml        # 跟打页工具栏请求转发（
 src/qml/typing/TypingBridgeSync.qml          # 跟打页桥接同步接线（Phase 4-part14：LowerPane 焦点同步与分片状态同步两处 Connections，守卫各不相同不可合并——焦点同步守卫 active，分片状态同步只守卫 bridge 非空；三路 *Requested 信号，不直引 appBridge；页面只做信号动作执行，见 ADR-085）
 src/qml/typing/TypingCursorSync.qml          # 跟打页光标/字帖同步（Phase 4-part15：光标位置变化与字帖状态变化两路原体逐字相同，合并为一路 zitiRefreshRequested 信号，守卫 active，刷新输入由页面接线现取，不直引 appBridge；页面刷新调用点 3 → 2，见 ADR-086）
 src/qml/typing/TypingSignalConnections.qml   # 跟打页信号接线收尾（Phase 4-part40：页面最后两处内联 Connections 整体迁入，载文六路无开关始终处理、结束/历史两路守卫 active，两块守卫不可合并，八路只发转发信号，不直引 appBridge；至此页面不再持有 Connections 本体，见 ADR-111）
+src/qml/typing/TypingMainLayout.qml          # 跟打页主布局（Phase 4-part41：页面最后的内联 ColumnLayout 整体迁入，根为 Item、内层 ColumnLayout 撑满父项；字体/状态/字帖/分片/合计输入由页面供给，四路动作只发信号，toolLine/upperPane/lowerPane/historyArea 以别名转发供页面其余接线原名直引；同名实例绑定须显写布局实例以避自命名绑定环；至此页面不再持有布局本体，516 行 → 425 行只留实例与接线，见 ADR-112）
 ```
 
 ### 配置字段

@@ -111,7 +111,9 @@ def test_page_instances_call_sites_and_no_residual_logic():
     assert "id: typingZitiHint" in page
     assert "TypingToolRequests {" in page
     assert "id: typingToolRequests" in page
-    assert "toolLine: toolLine" in page
+    # Phase 4-part41 起 toolLine 来自主布局别名：与别名同名的实例属性
+    # 绑定须显写布局实例，否则 Qt 报自命名绑定环（见 ADR-112）。
+    assert "toolLine: typingMainLayout.toolLine" in page
     assert "active: typingPage.active" in page
     # 字帖刷新调用点：载文成功 1、光标/字帖同步接线 1（Phase 4-part15
     # 起光标变化与字帖状态变化两路合并为 TypingCursorSync 的一路信号，
@@ -130,7 +132,9 @@ def test_page_instances_call_sites_and_no_residual_logic():
     )
     assert "hintForChar: function(ch)" not in page
     # 字帖提示条绑定改走组件提示文本
-    assert "hintText: typingZitiHint.currentHint" in page
+    # Phase 4-part41 起字帖条迁入主布局：页面以 zitiHintText 供给布局，
+    # 布局内再以 hintText 转给 ZitiHintBar（见主布局测试）。
+    assert "zitiHintText: typingZitiHint.currentHint" in page
     assert "typingZitiHint.currentHint.length > 0" in page
     # 工具栏六路动作接线一一对应（原 Connections 体逐字搬运）
     for handler in (

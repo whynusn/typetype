@@ -10,6 +10,14 @@ Item {
     property bool active: false  // 由 NavigationView 注入
     property string loadErrorMessage: ""
 
+    // 主布局内对象转发（见 TypingMainLayout.qml）：页面同名别名
+    // 承接布局组件的别名，绑定链为直接属性读取；实例在文件尾，
+    // 前向 id 引用在 QML 作用域内解析。
+    property alias toolLine: typingMainLayout.toolLine
+    property alias upperPane: typingMainLayout.upperPane
+    property alias lowerPane: typingMainLayout.lowerPane
+    property alias historyArea: typingMainLayout.historyArea
+
     //=====================================
     // 页面不再定义具名自有函数：全部页面逻辑均已抽成 typing 组件
     // （根 Keys 处理仍是一行分发，见 TypingShortcuts.qml 注释）
@@ -20,7 +28,10 @@ Item {
     // 分片配置跳转见 TypingHubNavigator.qml；
     // 字帖提示见 TypingZitiHint.qml；
     // 工具栏请求转发见 TypingToolRequests.qml）。
-    // 页面只做组件实例化、信号接线与布局编排。
+    // 页面只做组件实例化与信号接线；布局编排整体迁入
+    // TypingMainLayout（见该文件头），pane 以页面同名别名透出，
+    // 其余接线仍以原名直引 upperPane / lowerPane / toolLine /
+    // historyArea，接线代码逐字不变。
     //=====================================
 
     // 监听键盘按键
@@ -186,7 +197,7 @@ Item {
     TypingBridgeSync {
         id: typingBridgeSync
         bridge: appBridge
-        lowerPane: lowerPane
+        lowerPane: typingMainLayout.lowerPane
         active: typingPage.active
         onLowerPaneFocusRequested: appBridge.setLowerPaneFocused(hasFocus)
         onSliceStatusRequested: {
@@ -322,7 +333,7 @@ Item {
     // 自身的 onRequestAiText 直调，不在本组件内。
     TypingToolRequests {
         id: typingToolRequests
-        toolLine: toolLine
+        toolLine: typingMainLayout.toolLine
         active: typingPage.active
         onShuffleRequested: appBridge.requestShuffle()
         onClipboardLoadRequested: {
@@ -363,154 +374,52 @@ Item {
             appBridge ? appBridge.startupTextSourceKey : "");
     }
 
-    ColumnLayout {
-        id: columnLayout
+    // 主布局（见 TypingMainLayout.qml）：页面最后的内联
+    // ColumnLayout 整体迁入组件，此后页面不再持有任何布局本体，
+    // 只做实例化、输入供给与信号接线。输入均由页面现取后以
+    // 属性传入，动作由信号接线执行原内联本体与守卫。
+    TypingMainLayout {
+        id: typingMainLayout
         anchors.fill: parent
-        spacing: 0
-
-        ToolLine {
-            id: toolLine
-            Layout.fillWidth: true
-            Layout.preferredHeight: implicitHeight
-            Layout.minimumHeight: implicitHeight
-            wenlaiLoading: appBridge ? appBridge.wenlaiLoading : false
-            aiTextLoading: appBridge ? appBridge.aiTextLoading : false
-            onRequestAiText: {
-                if (appBridge)
-                    appBridge.requestAiText();
-            }
+        fontSize: typingFontConfig.sharedFontSize
+        fontFamily: typingFontConfig.fontFamily
+        lineHeight: typingFontConfig.lineHeight
+        wenlaiLoading: appBridge ? appBridge.wenlaiLoading : false
+        aiTextLoading: appBridge ? appBridge.aiTextLoading : false
+        typingProgress: appBridge ? appBridge.typingProgress : 0.0
+        progressVisible: appBridge && appBridge.charNum !== "0/0"
+        typingPaused: appBridge ? appBridge.typingPaused : false
+        zitiVisible: appBridge && appBridge.zitiEnabled && typingZitiHint.currentHint.length > 0
+        zitiSchemeText: appBridge ? appBridge.zitiCurrentScheme : ""
+        zitiHintText: typingZitiHint.currentHint
+        lowerPaneEnabled: !(appBridge && appBridge.aiTextLoading)
+        sliceVisible: appBridge && appBridge.sliceMode
+        slicePrimaryText: typingSliceStatus.primaryText
+        sliceSecondaryText: typingSliceStatus.secondaryText
+        sliceCriteriaText: typingSliceStatus.sliceCriteriaText
+        slicePassCount: appBridge ? appBridge.slicePassCount : 0
+        sliceMode: appBridge ? appBridge.sliceMode : false
+        sliceIndex: appBridge ? appBridge.sliceIndex : 0
+        totalSliceCount: appBridge ? appBridge.totalSliceCount : 0
+        totalsTitleText: appBridge ? appBridge.windowTitle : "TypeType"
+        totalsStatsText: appBridge
+            ? qsTr("今日字数: ") + appBridge.todayTypedChars + qsTr("  总字数: ") + appBridge.totalTypedChars
+            : ""
+        onAiTextRequested: {
+            if (appBridge)
+                appBridge.requestAiText();
         }
-
-        AiLoadingBar {
-            Layout.fillWidth: true
-            Layout.preferredHeight: 28
-            Layout.minimumHeight: 28
-            visible: appBridge && appBridge.aiTextLoading
+        onPrevSliceRequested: {
+            if (appBridge)
+                appBridge.loadPrevSlice();
         }
-
-        TypingProgressBar {
-            id: typingProgressBar
-            Layout.fillWidth: true
-            Layout.topMargin: 2
-            Layout.bottomMargin: 2
-            progress: appBridge ? appBridge.typingProgress : 0.0
-            visible: appBridge && appBridge.charNum !== "0/0"
+        onRandomSliceRequested: {
+            if (appBridge)
+                appBridge.loadRandomSlice();
         }
-
-        PausedBar {
-            Layout.fillWidth: true
-            Layout.preferredHeight: 28
-            Layout.minimumHeight: 28
-            visible: appBridge && appBridge.typingPaused
-        }
-
-        RowLayout {
-            Layout.fillWidth: true
-            Layout.fillHeight: true
-            spacing: 8
-
-            // 左侧主要内容区
-            Flickable {
-                id: leftFlickable
-                Layout.fillWidth: true
-                Layout.fillHeight: true
-                contentHeight: Math.max(leftColumn.implicitHeight, leftFlickable.height)
-                clip: true
-
-                ColumnLayout {
-                    id: leftColumn
-                    width: leftFlickable.width
-                    height: Math.max(implicitHeight, leftFlickable.height)
-                    spacing: 0
-
-                    UpperPane {
-                        id: upperPane
-                        fontSize: typingFontConfig.sharedFontSize  // 绑定到共享属性
-                        fontFamily: typingFontConfig.fontFamily
-                        Layout.fillWidth: true
-                        Layout.preferredHeight: typingFontConfig.lineHeight * 4
-                        Layout.minimumHeight: typingFontConfig.lineHeight > 0 ? typingFontConfig.lineHeight * 2 : 80
-                    }
-
-                    ScoreArea {
-                        id: scoreArea
-                        Layout.fillWidth: true
-                        Layout.preferredHeight: 36
-                        Layout.minimumHeight: 36
-                        Layout.maximumHeight: 36
-                    }
-
-                    ZitiHintBar {
-                        id: zitiHintBar
-                        Layout.fillWidth: true
-                        Layout.preferredHeight: 30
-                        Layout.minimumHeight: 30
-                        Layout.maximumHeight: 30
-                        visible: appBridge && appBridge.zitiEnabled && typingZitiHint.currentHint.length > 0
-                        schemeText: appBridge ? appBridge.zitiCurrentScheme : ""
-                        hintText: typingZitiHint.currentHint
-                    }
-
-                    LowerPane {
-                        id: lowerPane
-                        fontSize: typingFontConfig.sharedFontSize  // 绑定到共享属性
-                        fontFamily: typingFontConfig.fontFamily
-                        Layout.fillWidth: true
-                        enabled: !(appBridge && appBridge.aiTextLoading)
-                        // 固定高度：2倍字体高
-                        Layout.preferredHeight: typingFontConfig.lineHeight > 0 ? typingFontConfig.lineHeight * 3 : 80
-                        Layout.minimumHeight: typingFontConfig.lineHeight > 0 ? typingFontConfig.lineHeight * 2 : 80 // 保证最少能显示2行
-                    }
-
-                    SliceStatusBar {
-                        id: sliceStatusBar
-                        Layout.fillWidth: true
-                        Layout.topMargin: 8
-                        Layout.bottomMargin: 8
-                        Layout.preferredHeight: 40
-                        Layout.minimumHeight: 40
-                        visible: appBridge && appBridge.sliceMode
-                        primaryText: typingSliceStatus.primaryText
-                        secondaryText: typingSliceStatus.secondaryText
-                        criteriaText: typingSliceStatus.sliceCriteriaText
-                        passCount: appBridge ? appBridge.slicePassCount : 0
-                        sliceMode: appBridge ? appBridge.sliceMode : false
-                        sliceIndex: appBridge ? appBridge.sliceIndex : 0
-                        totalSliceCount: appBridge ? appBridge.totalSliceCount : 0
-                        onPrevSliceRequested: {
-                            if (appBridge)
-                                appBridge.loadPrevSlice();
-                        }
-                        onRandomSliceRequested: {
-                            if (appBridge)
-                                appBridge.loadRandomSlice();
-                        }
-                        onNextSliceRequested: {
-                            if (appBridge)
-                                appBridge.loadNextSlice();
-                        }
-                    }
-
-                    HistoryArea {
-                        id: historyArea
-                        Layout.fillWidth: true
-                        Layout.fillHeight: true  // 拿走所有剩余空间
-                        Layout.minimumHeight: 72  // 最小高度保证至少能看到一条历史记录
-                    }
-                }
-            }
-        }
-
-        TypingTotalsBar {
-            id: typingTotalsBar
-            Layout.fillWidth: true
-            Layout.preferredHeight: 30
-            Layout.minimumHeight: 30
-            Layout.maximumHeight: 30
-            titleText: appBridge ? appBridge.windowTitle : "TypeType"
-            statsText: appBridge
-                ? qsTr("今日字数: ") + appBridge.todayTypedChars + qsTr("  总字数: ") + appBridge.totalTypedChars
-                : ""
+        onNextSliceRequested: {
+            if (appBridge)
+                appBridge.loadNextSlice();
         }
     }
 }

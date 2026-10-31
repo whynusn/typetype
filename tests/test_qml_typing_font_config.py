@@ -74,12 +74,17 @@ def test_page_routes_all_font_references_through_component():
     # 缩放钳制（上限 72 / 下限 8，步进 2）仍在调用方
     assert "Math.min(72, typingFontConfig.sharedFontSize + 2)" in page
     assert "Math.max(8, typingFontConfig.sharedFontSize - 2)" in page
-    # 上下两个 Pane 的字号 / 字体族 / 行高全部经组件
-    assert page.count("fontSize: typingFontConfig.sharedFontSize") == 2
-    assert page.count("fontFamily: typingFontConfig.fontFamily") == 2
-    assert "typingFontConfig.lineHeight * 4" in page
-    assert "typingFontConfig.lineHeight * 3" in page
-    assert page.count("typingFontConfig.lineHeight * 2") == 2
+    # Phase 4-part41 起上下两个 Pane 迁入主布局：页面只以布局输入
+    # 供给一次字号 / 字体族 / 行高，布局内再以根属性乘出行高倍数。
+    assert page.count("fontSize: typingFontConfig.sharedFontSize") == 1
+    assert page.count("fontFamily: typingFontConfig.fontFamily") == 1
+    assert "lineHeight: typingFontConfig.lineHeight" in page
+    layout = (REPO_ROOT / "src/qml/typing/TypingMainLayout.qml").read_text(
+        encoding="utf-8"
+    )
+    assert "root.lineHeight * 4" in layout
+    assert "root.lineHeight * 3" in layout
+    assert layout.count("root.lineHeight * 2") == 2
 
 
 def test_page_has_no_leftover_font_blocks():

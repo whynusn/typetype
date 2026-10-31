@@ -62,16 +62,28 @@ def test_component_does_not_touch_app_bridge():
 
 
 def test_page_binds_every_prop_and_signal():
+    # Phase 4-part41 起分片状态条迁入主布局：页面不再直持有实例，
+    # 改以 slice* 布局输入供给，布局内再以原属性名转给 SliceStatusBar。
     page = _read(PAGE)
-    block = re.search(r"SliceStatusBar \{(.*?)\n                    \}", page, re.S)
-    assert block is not None, "TypingPage 缺少 SliceStatusBar 实例"
+    layout = _read(REPO_ROOT / "src/qml/typing/TypingMainLayout.qml")
+    block = re.search(r"SliceStatusBar \{(.*?)\n                    \}", layout, re.S)
+    assert block is not None, "主布局缺少 SliceStatusBar 实例"
     instance = block.group(1)
-    assert "id: sliceStatusBar" in instance
     for name in EXPECTED_PROPS:
-        assert re.search(rf"^\s*{name}:", instance, re.M), f"page 未绑定 {name}"
+        assert re.search(rf"^\s*{name}:", instance, re.M), f"layout 未绑定 {name}"
     for name in EXPECTED_SIGNALS:
         handler = "on" + name[0].upper() + name[1:]
-        assert handler in instance, f"page 未处理 {handler}"
+        assert handler in instance, f"layout 未处理 {handler}"
+    for layout_input in (
+        "slicePrimaryText:",
+        "sliceSecondaryText:",
+        "sliceCriteriaText:",
+        "slicePassCount:",
+        "sliceMode:",
+        "sliceIndex:",
+        "totalSliceCount:",
+    ):
+        assert layout_input in page, f"page 布局实例未绑定 {layout_input}"
 
 
 def test_page_signal_handlers_forward_to_app_bridge():
@@ -85,4 +97,7 @@ def test_no_inline_slice_status_block_left_in_page():
     page = _read(PAGE)
     # 旧内联块的特征：页内直接出现“达标次数”拼接与分段兜底文案。
     assert "分段模式下的成绩仅本地记录" not in page
-    assert page.count("id: sliceStatusBar") == 1
+    # Phase 4-part41 起状态条实例迁入主布局，页面不再持有该实例。
+    assert "SliceStatusBar {" not in page
+    layout = _read(REPO_ROOT / "src/qml/typing/TypingMainLayout.qml")
+    assert "SliceStatusBar {" in layout
