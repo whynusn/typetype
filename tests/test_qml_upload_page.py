@@ -16,9 +16,11 @@ test_qml_upload_submit_sync.py（Phase 4-part43）。
   弹字数限制提示（截断后光标取 min(原光标, 上限）不变）；
 - 按钮行：取消 / 导入按钮行整体迁入，上传中状态由页面传入（导入
   按钮禁用与上传中绑定），点击只发信号，页面负责清空与提交；
-- 页面保留：uploading/filePath/maxContentLength 状态、clearForm、
-  showInfo（验证类错误 5000ms、其余 2500ms）、上传进度条与信号
-  接线（提交走 UploadSubmitHandler、回流走 UploadBridgeSync）。
+- 页面保留：uploading/filePath/maxContentLength 状态、clearForm 与
+  信号接线（提交走 UploadSubmitHandler、回流走 UploadBridgeSync）；
+  通知与上传进度见 test_qml_upload_notifier_progress.py（Phase 4-part44：
+  showInfo 与进度条 / 填充整体迁入 upload/ 新组件，页面只留实例与
+  状态供给，具名函数只剩 clearForm）。
 
 注意：这只是接口契约测试，不能替代冒烟 / 真机验收；QML 真实加载
 由 tests/ui_probe 冒烟覆盖。
@@ -173,8 +175,12 @@ def test_page_keeps_state_clear_and_signal_wiring():
     assert "function clearForm()" in code
     assert 'titleCard.titleText = ""' in code
     assert 'contentArea.contentText = ""' in code
-    assert "function showInfo(severity, title, text)" in code
-    assert "severity === Severity.Error ? 5000 : 2500" in code
+    assert "UploadNotifier {" in code
+    assert "id: uploadNotifier" in code
+    assert "UploadProgressSection {" in code
+    assert "Layout.fillWidth: true" in code
+    assert "Layout.fillHeight: true" in code
+    assert "uploading: uploadPage.uploading" in code
     # 提交与回流本体已迁入 upload/ 新组件（见
     # test_qml_upload_submit_sync.py）：页面只留信号接线，桥接调用
     # 仍在页面接线里（有文件走 uploadTextFromFile、否则走 uploadText，
@@ -187,13 +193,15 @@ def test_page_keeps_state_clear_and_signal_wiring():
         'appBridge.uploadTextFromFile(title, filePath, "custom", true, false)' in code
     )
     assert 'appBridge.uploadText(title, text, "custom", true, false)' in code
-    assert "visible: uploadPage.uploading" in code
+    assert "uploadNotifier.show(Severity.Warning" in code
     assert "onUploadResultReceived:" in code
     assert "contentArea.previewText = preview" in code
     assert "onTextFilePathLoadedReceived:" in code
     assert "uploadPage.filePath = path" in code
     for forbidden in (
         "function submitUpload()",
+        "function showInfo(",
+        "ProgressBar {",
         "Connections {",
         "function onUploadResult(",
         "function onTextFileLoaded(",

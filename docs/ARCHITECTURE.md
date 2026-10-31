@@ -578,6 +578,8 @@ src/qml/upload/UploadContentArea.qml       # 导入文本内容显示区（Phase
 src/qml/upload/UploadActionBar.qml         # 导入文本按钮行（Phase 4-part38：取消 / 高亮导入按钮行，上传中状态由页面传入、导入禁用与上传中绑定，点击只发信号，见 ADR-109；至此上传页四组视觉区块全部组件化，页面 143 行只留状态与接线）
 src/qml/upload/UploadSubmitHandler.qml     # 导入文本提交校验（Phase 4-part43：原 submitUpload() 三段校验与两路桥接分发整体迁入，根为 Item 处理器，校验顺序标题空 → 无内容 → 手动输入超限逐字保留，失败只发 validationFailed、通过按有无文件二选一分发，桥接调用与通知仍在页面接线，见 ADR-114）
 src/qml/upload/UploadBridgeSync.qml        # 导入文本桥接回流接线（Phase 4-part43：原 AppBridge Connections 三路处理器整体迁入，根为 Item 处理器，开关仍为 bridge 非空、不加 active 守卫，textId 在组件边界处丢弃，页面接线执行原处理体；至此上传页逻辑本体清零，页面 138 行只留状态、表单清空、通知与信号接线，见 ADR-114）
+src/qml/upload/UploadNotifier.qml          # 导入文本通知子系统（Phase 4-part44：原 showInfo() 整体迁入 show(severity, title, text)，Item 作用域内解析 Window.window，验证类错误 5000ms、其余 2500ms，无窗口或无管理器时静默丢弃，见 ADR-115）
+src/qml/upload/UploadProgressSection.qml   # 导入文本上传进度区（Phase 4-part44：原不确定进度条与撑满填充整体迁入，根为 Item、内层 ColumnLayout 撑满父项，进度条可见性绑定 uploading、填充把按钮行顶到底部，页面实例须同时给 Layout.fillWidth / fillHeight，见 ADR-115；至此上传页组件化收口，页面 135 行只留状态、表单清空与信号接线，具名函数只剩 clearForm）
 src/qml/shell/                             # Main.qml 拆分主壳（MainNavigation/MainGlobalNotifier，两组全部组件化后主壳只持有窗口属性、失活暂停接线与两组件实例绑定，见 ADR-110）
 src/qml/shell/MainNavigation.qml           # 应用主壳导航定义（Phase 4-part39：五项标题 / 页面 / 图标 / 位置整体迁入，纯数据 QtObject，页面 URL 以 "../pages/..." 解析后绝对 URL 与原 Main.qml 一致，共用 NavigationView 单实例缓存，见 ADR-110）
 src/qml/shell/MainGlobalNotifier.qml       # 应用主壳全局通知子系统（Phase 4-part39：AppNotificationManager 实例 + 更新提示 Connections 整体迁入，锚定 / 边距 / 宽度 / z 逐字一致，管理器以别名转发供各页 Window.window.appNotificationManager 调用，见 ADR-110；至此主壳两组全部组件化，Main.qml 41 行只留窗口属性与接线）

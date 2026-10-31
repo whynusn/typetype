@@ -1,6 +1,5 @@
 import QtQuick 2.15
 import QtQuick.Layouts 1.15
-import QtQuick.Window 2.15
 import RinUI
 import "../upload"
 
@@ -26,12 +25,12 @@ FluentPage {
         filePath = "";
     }
 
-    function showInfo(severity, title, text) {
-        if (Window.window && Window.window.appNotificationManager) {
-            // 验证类错误停留较久，成功/提示类自动关闭
-            var duration = severity === Severity.Error ? 5000 : 2500
-            Window.window.appNotificationManager.show(severity, title, text, duration)
-        }
+    // 通知（见 upload/UploadNotifier.qml，Phase 4-part44）：
+    // 原 showInfo() 整体迁入组件；页面只做实例化，六处通知调用点
+    // 改调 uploadNotifier.show，时长规则（验证类错误 5000ms、其余
+    // 2500ms）收敛于组件内，页面不再持有通知本体。
+    UploadNotifier {
+        id: uploadNotifier
     }
 
     // 标题（见 upload/UploadTitleCard.qml，Phase 4-part38）：
@@ -58,7 +57,7 @@ FluentPage {
         filePath: uploadPage.filePath
         maxContentLength: uploadPage.maxContentLength
         onLimitReached: {
-            showInfo(Severity.Warning, qsTr("字数限制"), qsTr("已截断至 " + maxContentLength + " 字，请使用文件导入大文本"));
+            uploadNotifier.show(Severity.Warning, qsTr("字数限制"), qsTr("已截断至 " + maxContentLength + " 字，请使用文件导入大文本"));
         }
     }
 
@@ -74,7 +73,7 @@ FluentPage {
         contentText: contentArea.contentText
         filePath: uploadPage.filePath
         maxContentLength: uploadPage.maxContentLength
-        onValidationFailed: showInfo(Severity.Error, title, text)
+        onValidationFailed: uploadNotifier.show(Severity.Error, title, text)
         onUploadFromFileRequested: {
             uploadPage.uploading = true;
             if (appBridge) appBridge.uploadTextFromFile(title, filePath, "custom", true, false);
@@ -85,16 +84,14 @@ FluentPage {
         }
     }
 
-    // 上传进度
-    ProgressBar {
+    // 上传进度区（见 upload/UploadProgressSection.qml，Phase 4-part44）：
+    // 原不确定进度条与撑满填充整体迁入组件；页面只做实例化与
+    // 上传中状态供给，按钮行位置（始终顶到底部）与原页面一致，
+    // 页面不再持有进度条与填充本体。
+    UploadProgressSection {
         Layout.fillWidth: true
-        visible: uploadPage.uploading
-        indeterminate: true
-    }
-
-    // 按钮区
-    Item {
         Layout.fillHeight: true
+        uploading: uploadPage.uploading
     }
 
     // 取消 / 导入按钮行（见 upload/UploadActionBar.qml，Phase 4-part38）：
@@ -118,17 +115,17 @@ FluentPage {
             uploadPage.uploading = false;
             if (success) {
                 clearForm();
-                showInfo(Severity.Success, qsTr("导入成功"), message || qsTr("文本已成功导入"));
+                uploadNotifier.show(Severity.Success, qsTr("导入成功"), message || qsTr("文本已成功导入"));
             } else {
-                showInfo(Severity.Error, qsTr("导入失败"), message);
+                uploadNotifier.show(Severity.Error, qsTr("导入失败"), message);
             }
         }
         onTextFileLoadedReceived: {
             if (preview) {
                 contentArea.previewText = preview;
-                showInfo(Severity.Info, qsTr("文件已导入"), qsTr("已显示前 20 行预览，上传时直接传输文件"));
+                uploadNotifier.show(Severity.Info, qsTr("文件已导入"), qsTr("已显示前 20 行预览，上传时直接传输文件"));
             } else {
-                showInfo(Severity.Error, qsTr("导入失败"), qsTr("无法读取文件内容"));
+                uploadNotifier.show(Severity.Error, qsTr("导入失败"), qsTr("无法读取文件内容"));
             }
         }
         onTextFilePathLoadedReceived: {

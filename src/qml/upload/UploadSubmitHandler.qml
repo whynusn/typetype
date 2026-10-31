@@ -26,7 +26,7 @@
 //     true, false)；目标恒为本地文本库（云端上传已随 ADR-013 移除，
 //     "custom"/true/false 三个兼容参数保留在页面桥接调用处，不进组件）。
 //
-// 不做：通知（showInfo 的 Severity/Error 5000ms 规则仍在页面）、
+// 不做：通知（Severity/Error 5000ms 规则见 UploadNotifier.qml，Phase 4-part44）、
 // uploading 置位与桥接调用（页面接线执行，含原实现“先置 uploading
 // 再判 appBridge 非空”的顺序，即使 appBridge 为空 uploading 也会
 // 置 true，与原 submitUpload() 一致）；文件选择对话框调用仍在

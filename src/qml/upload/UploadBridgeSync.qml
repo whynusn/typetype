@@ -26,7 +26,7 @@
 //
 // 不做：文件选择对话框调用（UploadContentCard 的 onImportRequested
 // 页面接线）、提交校验（见 UploadSubmitHandler.qml）、通知本体
-// （页面 showInfo 的 Severity/Error 5000ms 规则）。
+// （Severity/Error 5000ms 规则见 UploadNotifier.qml，Phase 4-part44）。
 import QtQuick 2.15
 
 Item {

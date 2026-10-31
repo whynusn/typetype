@@ -10,7 +10,7 @@ Connections 处理体。
   / 无文件且无内容 / 无文件且手动输入超限（长度取未 trim 原文本，
   trim 只用于判空与上传文本）；通过后按有无文件二选一分发，绝不
   双发；校验失败只发 validationFailed，页面接线弹验证提示
-  （Severity.Error，showInfo 的 5000ms 规则仍在页面）；
+  （Severity.Error，5000ms 规则见 UploadNotifier.qml，Phase 4-part44）；
 - 桥接调用仍在页面接线里：分发时先置 uploading 再判 appBridge
   非空（即使桥接为空 uploading 也会置 true，与原 submitUpload()
   一致）；有文件走 uploadTextFromFile、否则走 uploadText，目标恒
@@ -143,7 +143,9 @@ def test_page_only_instantiates_and_wires():
         "maxContentLength: uploadPage.maxContentLength",
     ):
         assert binding in page, f"missing submit input {binding}"
-    assert "onValidationFailed: showInfo(Severity.Error, title, text)" in page
+    assert (
+        "onValidationFailed: uploadNotifier.show(Severity.Error, title, text)" in page
+    )
     assert "onUploadFromFileRequested: {" in page
     assert "uploadPage.uploading = true;" in page
     assert (
@@ -159,18 +161,19 @@ def test_page_only_instantiates_and_wires():
     assert "uploadPage.uploading = false;" in page
     assert "clearForm();" in page
     assert (
-        'showInfo(Severity.Success, qsTr("导入成功"), message || qsTr("文本已成功导入"));'
+        'uploadNotifier.show(Severity.Success, qsTr("导入成功"), message || qsTr("文本已成功导入"));'
         in page
     )
-    assert 'showInfo(Severity.Error, qsTr("导入失败"), message);' in page
+    assert 'uploadNotifier.show(Severity.Error, qsTr("导入失败"), message);' in page
     assert "onTextFileLoadedReceived: {" in page
     assert "contentArea.previewText = preview;" in page
     assert (
-        'showInfo(Severity.Info, qsTr("文件已导入"), qsTr("已显示前 20 行预览，上传时直接传输文件"));'
+        'uploadNotifier.show(Severity.Info, qsTr("文件已导入"), qsTr("已显示前 20 行预览，上传时直接传输文件"));'
         in page
     )
     assert (
-        'showInfo(Severity.Error, qsTr("导入失败"), qsTr("无法读取文件内容"));' in page
+        'uploadNotifier.show(Severity.Error, qsTr("导入失败"), qsTr("无法读取文件内容"));'
+        in page
     )
     assert "onTextFilePathLoadedReceived: {" in page
     assert "uploadPage.filePath = path;" in page
