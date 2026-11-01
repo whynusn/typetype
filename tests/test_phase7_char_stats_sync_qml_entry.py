@@ -13,6 +13,8 @@ charStatsSyncImported / charStatsSyncFailed），Bridge 转发信号并
   的名字与调用关系（与 Phase 5-part2 的 QML 入口测试同款做法，
   真实加载由 tests/ui_probe 冒烟覆盖）；
 - ADR-135 存在且立项正确（恢复仍只走 CLI，属有意不做）。
+  注：该排除已由 Phase 7-part3（ADR-137）以安全网版恢复入口取代，
+  下面的“区块内不得出现 restore”断言随之改为新口径。
 """
 
 import json
@@ -202,8 +204,11 @@ class TestQmlContract:
         assert "function onCharStatsSyncImported(data)" in source
         assert "function onCharStatsSyncFailed(message)" in source
         assert "statusText" in source
-        # 恢复不进界面：区块内不得出现 restore 调用。
-        assert "restore" not in source.lower()
+        # 恢复已进界面（Phase 7-part3，ADR-137 取代 ADR-135 的排除）：
+        # 区块须有恢复卡与确认对话框，且确认路径恒带备份后缀。
+        assert "restoreCharStatsSnapshot" in source
+        assert "restoreConfirmDialog" in source
+        assert ".before-restore.json" in source
 
     def test_section_registered_and_page_instantiates(self):
         assert "CharStatsSyncSection 254.0 CharStatsSyncSection.qml" in (

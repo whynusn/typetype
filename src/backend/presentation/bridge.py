@@ -117,6 +117,8 @@ class Bridge(QObject):
     charStatsSyncExported = Signal(dict)
     charStatsSyncImported = Signal(dict)
     charStatsSyncFailed = Signal(str)
+    charStatsSyncRestorePreviewed = Signal(dict)
+    charStatsSyncRestored = Signal(dict)
     uploadResult = Signal(bool, str, int)  # (success, message, server_text_id)
     textFileLoaded = Signal(str)  # 文件导入：预览内容
     textFilePathLoaded = Signal(str)  # 文件导入：文件路径（用于上传）
@@ -441,6 +443,12 @@ class Bridge(QObject):
         )
         self._char_stats_adapter.charStatsSyncFailed.connect(
             self.charStatsSyncFailed.emit
+        )
+        self._char_stats_adapter.charStatsSyncRestorePreviewed.connect(
+            self.charStatsSyncRestorePreviewed.emit
+        )
+        self._char_stats_adapter.charStatsSyncRestored.connect(
+            self.charStatsSyncRestored.emit
         )
 
     def _connect_upload_signals(self) -> None:
@@ -1328,6 +1336,41 @@ class Bridge(QObject):
     def importCharStatsSnapshotFrom(self, path: str, dry_run: bool = False) -> None:
         """不经对话框从指定路径导入快照（供测试与程序化调用）。"""
         self._char_stats_adapter.importSnapshot(path, dry_run)
+
+    @Slot()
+    def restoreCharStatsSnapshot(self) -> None:
+        """打开文件对话框，预览恢复（Phase 7-part3，见 ADR-137）。
+
+        对话框只选文件、不恢复：选中后走预览，删除清单经
+        charStatsSyncRestorePreviewed 发给 QML 确认对话框，用户确认
+        后 QML 再调 restoreCharStatsSnapshotFrom 真正恢复。用户取消
+        时不调用 Adapter、不发信号。
+        """
+        from PySide6.QtWidgets import QFileDialog
+
+        dialog = QFileDialog()
+        dialog.setFileMode(QFileDialog.FileMode.ExistingFile)
+        dialog.setNameFilter("快照 JSON (*.json)")
+        dialog.setWindowTitle("恢复字符统计快照")
+        if dialog.exec():
+            files = dialog.selectedFiles()
+            if files:
+                self.previewRestoreCharStatsSnapshotFrom(files[0])
+
+    @Slot(str)
+    def previewRestoreCharStatsSnapshotFrom(self, path: str) -> None:
+        """不经对话框预览指定路径快照的恢复删除清单（供测试与程序化调用）。"""
+        self._char_stats_adapter.previewRestoreSnapshot(path)
+
+    @Slot(str)
+    @Slot(str, str)
+    def restoreCharStatsSnapshotFrom(self, path: str, backup_path: str = "") -> None:
+        """不经对话框从指定路径恢复快照（供测试与程序化调用）。
+
+        backup_path 非空时先写恢复前备份，备份失败则取消恢复；
+        为空表示调用方显式放弃备份。QML 确认路径恒传备份路径。
+        """
+        self._char_stats_adapter.restoreSnapshot(path, backup_path)
 
     @Slot(list)
     def requestLocalTextContents(self, source_keys: list) -> None:

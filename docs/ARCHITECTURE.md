@@ -643,7 +643,7 @@ src/qml/settings/UpdateSection.qml          # 设置页关于与更新区块（P
 src/qml/settings/AppearanceSection.qml      # 设置页外观区块（Phase 4-part32：主题模式卡片 + 阅读字体卡片 + 字体模型/选中索引/三路字体信号处理 + 字体管理对话框接线，根为 ColumnLayout，标题行在组件内，桥接经上下文 appBridge 直引；字体加载由组件 Component.onCompleted 触发，见 ADR-103）
 src/qml/settings/NetworkSection.qml            # 设置页网络区块（Phase 4-part33：打字历史卡片 + 开源文库卡片（远程脚本开关与免责说明），无信号处理/对话框/模型，根为 ColumnLayout，标题行在组件内，桥接经上下文 appBridge 直引，见 ADR-104）
 src/qml/settings/ZitiSection.qml               # 设置页字提示区块（Phase 4-part34：字提示方案卡片 + 方案模型/同步锁/同步函数 + 两路字提示信号处理，根为 ColumnLayout，标题行在组件内，桥接经上下文 appBridge 直引；启用开关 objectName 保留供 ui_probe 场景按名查找，字提示加载由组件 Component.onCompleted 触发，见 ADR-105；至此设置页七区块全部组件化）
-src/qml/settings/CharStatsSyncSection.qml      # 设置页字符统计同步区块（Phase 7-part1：导出卡（全量 / 增量）+ 导入卡（预览 / 合并）+ 状态行，文件选择由 Bridge 系统对话框完成，组件只做按钮、状态文案与三路信号接线；恢复（整表替换）有意不进界面、仍只走 CLI，见 ADR-135；至此设置页八区块全部组件化）
+src/qml/settings/CharStatsSyncSection.qml      # 设置页字符统计同步区块（Phase 7-part1：导出卡（全量 / 增量）+ 导入卡（预览 / 合并）+ 状态行，文件选择由 Bridge 系统对话框完成，组件只做按钮、状态文案与三路信号接线；Phase 7-part3：恢复卡（预览恢复）+ 确认对话框（删除清单 + 恢复前备份路径），见 ADR-137，ADR-135 的“恢复仍只走 CLI”自此废止；至此设置页八区块全部组件化）
 src/qml/profile/                            # ProfilePage 拆分区块（ProfileLocalStatsHeader/ProfileStatsCards/ProfileTrendChart/ProfileRecentResults，四区块全部组件化后页面只做编排，见 ADR-106/107）
 src/qml/profile/ProfileTrendChart.qml       # 个人中心打字趋势区块（Phase 4-part35：范围 Segmented 默认按天 + 趋势派生属性 + formatAxisLabel 按 period 分支 + ChartView/BarSeries + 无数据占位，根为 Frame，桥接经上下文 appBridge 直引；间距常量 __sm=8/__md=16 组件内自给，页面只做实例化；页面不再直接导入 QtCharts，见 ADR-106）
 src/qml/profile/ProfileLocalStatsHeader.qml # 个人中心本地统计信息区块（Phase 4-part36：Logo + “本地打字统计”标题行 + “%1 场”计数，根为 Frame radius 12，桥接经上下文 appBridge 直引；间距常量 __xs=4/__md=16 组件内自给，见 ADR-107）
@@ -687,6 +687,7 @@ Phase 6 第三个里程碑（part3，见 ADR-133）：字符统计同步导入�
 Phase 6 第四个里程碑（part4，见 ADR-134）：Phase 6 完成宣告与收口门禁——本轮不再抽取新子系统，实地审计 part1–part3 闭环（全量导出 / 导入合并、增量快照与水位、导入安全网干跑 / 备份 / 恢复）与双库端到端往返后宣告 Phase 6 完成；新增 tests/test_phase6_closure.py 门禁（ADR 131–133 连续且 134 存在、纯领域与服务与仓库协议与 CLI 的链路表面齐全、双库全量往返与幂等、增量脏行与水位与再传播、干跑与真实导入一致且零写盘、CLI 备份与恢复往返与增量恢复拒绝、快照格式不变量）；远端传输与求和式合并仍未立项，属下一阶段候选，非遗留缺口；QML 与 Bridge 全程零改动。
 Phase 7 首个里程碑（part1，见 ADR-135）：字符统计快照同步 QML 入口落地——CharStatsAdapter 新增 exportSnapshot / importSnapshot 与三路信号（导出 / 导入 / 失败，导入先干跑再真实导入故总带 changed_chars），Bridge 转发信号并提供对话框槽与直写路径槽，settings/CharStatsSyncSection.qml 为设置页第八区块（导出卡全量 / 增量、导入卡预览 / 合并、状态行），SettingsPage 只做实例化；同步语义与 CLI 完全一致（max 合并、幂等、增量导出写盘成功后推进水位——自 part2 起两段提交，见 ADR-136、非法快照零写盘）；恢复（整表替换）有意不进界面、仍只走 CLI，远端传输与求和式合并仍未立项；Phase 6 纯领域 / 服务 / 仓库 / CLI 一行未动。
 Phase 7 第二个里程碑（part2，见 ADR-136）：增量导出写盘确认两段提交落地——修复 ADR-135 已知取舍（先标水位、后写盘，写盘失败丢增量）：服务层新增 prepare_delta_snapshot() / confirm_delta_export()（确认只标准备时列出的字，空增量空操作，非增量确认拒绝），export_delta_snapshot() 收窄为内存内调用语义；CLI export --delta 与 QML 入口均改为写盘成功后才推进水位，写盘失败返回码 2 / 发 failed 信号且水位不动；快照格式与合并语义不变，Bridge 与 QML 区块零改动，恢复仍只走 CLI。
+Phase 7 第三个里程碑（part3，见 ADR-137）：字符统计恢复 QML 入口（安全网版）落地——取代 ADR-135 的“恢复仍只走 CLI”排除决定：服务层新增 preview_restore()（干跑删除清单，只接受全量快照，增量包拒绝），Adapter 新增 previewRestoreSnapshot() / restoreSnapshot() 两步入口（预览 → 确认对话框确认 → 恢复，确认时恒写恢复前备份，备份写失败取消恢复、库未改动），Bridge 转发两路新信号并提供对话框槽与直写路径槽，CharStatsSyncSection 新增恢复卡与确认对话框（删除清单前 20 字 + 备份路径）；快照格式与合并语义不变，SettingsPage 与 qmldir 零改动。
 
 src/qml/pages/TextLoadHubPage.qml           # 6 来源 tab（本地/开源/练单/晴发文/AI/自定义）+ Segmented 切换
 src/qml/hub/HubLaunchHandler.qml            # 载文中心启动编排（Phase 4-part16：请求组装 / 分发 / 分片源 / 联邦条目 / 物化文本三路启动 + 切片参数判定，十路信号，不直引 appBridge 与面板；页面只做实例、输入供给与信号动作执行，见 ADR-087）
@@ -813,7 +814,7 @@ src/qml/typing/TypingMainLayout.qml          # 跟打页主布局（Phase 4-part
 | 优先级 | 方向 |
 |:--- |:---|
 | 高 | 基于薄弱字自动生成练习材料（后端链路见 ADR-120，QML 入口与载入跟打见 ADR-121，已端到端落地；生成参数可调面板见 ADR-122；生成参数持久化见 ADR-124；按错误率加权遍数见 ADR-128；逐字明细见 ADR-129；Phase 5 已收口完成，见 ADR-130） |
-| 中 | 远端同步字符统计 / AI Typing Coach（离线快照载体见 ADR-131：导出 / 导入 / 合并已落地；增量快照见 ADR-132：脏行导出与水位推进已落地；导入安全网见 ADR-133：干跑预览 / 导入前备份 / 全量恢复已落地；Phase 6 已收口完成，见 ADR-134；QML 入口见 ADR-135：设置页快照导出 / 导入已落地，恢复仍只走 CLI；增量导出两段提交见 ADR-136：写盘成功后才推进水位，写盘失败增量不丢；远端传输与求和式合并仍未立项，属 Phase 7 后续候选） |
+| 中 | 远端同步字符统计 / AI Typing Coach（离线快照载体见 ADR-131：导出 / 导入 / 合并已落地；增量快照见 ADR-132：脏行导出与水位推进已落地；导入安全网见 ADR-133：干跑预览 / 导入前备份 / 全量恢复已落地；Phase 6 已收口完成，见 ADR-134；QML 入口见 ADR-135：设置页快照导出 / 导入已落地；增量导出两段提交见 ADR-136：写盘成功后才推进水位，写盘失败增量不丢；恢复 QML 入口见 ADR-137：预览删除清单 + 确认对话框 + 恢复前备份，设置页快照同步至此完整；远端传输与求和式合并仍未立项，属 Phase 7 后续候选） |
 | 低 | 更细粒度学习分析 |
 
 ---

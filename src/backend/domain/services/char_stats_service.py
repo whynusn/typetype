@@ -239,6 +239,32 @@ class CharStatsService:
         )
         return {**report, "changed_chars": changed_chars}
 
+    def preview_restore(self, payload: object) -> dict:
+        """干跑恢复：只算删除清单，不写盘（Phase 7-part3）。
+
+        与 preview_import 共用同一校验（整包校验、只接受全量快照）：
+        增量包拒绝，防止用局部包恢复误删全部非增量行。删除清单 =
+        （持久行 ∪ 未 flush 的脏字）中不在快照里的字，按码点排序；
+        仅 warm 未脏的字不是持久行，恢复不会删它们，故不计入。
+        预览不 flush、不 save：恢复本身会先 flush 再整表替换，预览
+        列出的删除集与真实恢复一致（与 preview_import 的会话偏差
+        说明同款：预览以持久库 + 脏集为准）。
+        """
+        if not isinstance(payload, dict) or payload.get("kind", "full") != "full":
+            raise ValueError(
+                "restore preview requires a full snapshot "
+                f"(got kind={payload.get('kind') if isinstance(payload, dict) else type(payload).__name__!r})"
+            )
+        incoming = snapshot_from_dict(payload)
+        incoming_chars = {stat.char for stat in incoming}
+        persisted = {stat.char for stat in self._repo.get_all()}
+        deleted_chars = sorted((persisted | set(self._dirty)) - incoming_chars)
+        return {
+            "restored": len(incoming),
+            "deleted": len(deleted_chars),
+            "deleted_chars": deleted_chars,
+        }
+
     def restore_snapshot(self, payload: object) -> dict[str, int]:
         """从全量快照恢复整库：整表替换，不是合并（Phase 6-part3）。
 

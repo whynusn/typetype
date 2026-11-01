@@ -26,6 +26,11 @@ class CharStatsAdapter(QObject):
     charStatsSyncExported = Signal(dict)
     charStatsSyncImported = Signal(dict)
     charStatsSyncFailed = Signal(str)
+    # 恢复 QML 入口（Phase 7-part3，见 ADR-137）：预览成功 / 恢复成功。
+    # 恢复是整表替换（备份里没有的字删除），故分两步：先预览拿删除
+    # 清单，QML 确认对话框确认后才真正恢复；两步共用 failed 信号。
+    charStatsSyncRestorePreviewed = Signal(dict)
+    charStatsSyncRestored = Signal(dict)
 
     def __init__(self, char_stats_service: CharStatsService | None = None):
         super().__init__()
@@ -244,5 +249,77 @@ class CharStatsAdapter(QObject):
                 "changed_chars": preview.get("changed_chars", []),
                 "dry_run": False,
                 "path": path,
+            }
+        )
+
+    def previewRestoreSnapshot(self, path: str) -> None:
+        """干跑恢复：只算删除清单，不写盘（Phase 7-part3，见 ADR-137）。
+
+        读文件失败、非法快照（含增量包）发 failed 且零写盘；成功发
+        previewed 信号，带 restored / deleted / deleted_chars 与 path，
+        供 QML 确认对话框展示。无服务时同样发 failed，不抛异常。
+        """
+        if not self._char_stats_service:
+            self.charStatsSyncFailed.emit("字符统计服务不可用，无法预览恢复")
+            return
+        try:
+            raw = json.loads(Path(path).read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            self.charStatsSyncFailed.emit(f"无法读取快照文件：{exc}")
+            return
+        try:
+            preview = self._char_stats_service.preview_restore(raw)
+        except ValueError as exc:
+            self.charStatsSyncFailed.emit(f"快照校验失败：{exc}")
+            return
+        self.charStatsSyncRestorePreviewed.emit({**preview, "path": path})
+
+    def restoreSnapshot(self, path: str, backup_path: str = "") -> None:
+        """从文件恢复字符统计整库（Phase 7-part3，见 ADR-137）。
+
+        整表替换：备份里没有的字删除、计数原样写回，恢复行一律标脏。
+        顺序保证安全网：先读文件并预览校验（非法 / 增量包拒绝、零写
+        盘），再写恢复前备份（backup_path 非空时；备份写失败则取消
+        恢复、库未改动），最后才整表替换。backup_path 为空表示调用
+        方显式放弃备份——QML 路径恒传备份路径（快照路径 +
+        ".before-restore.json"），程序化调用放弃备份时须自担风险。
+        备份经 export_snapshot() 取数：先 flush 再读库全集，故备份
+        恰为恢复即将替换掉的状态，可直接作下一次 restore 的输入。
+        """
+        if not self._char_stats_service:
+            self.charStatsSyncFailed.emit("字符统计服务不可用，无法恢复快照")
+            return
+        try:
+            raw = json.loads(Path(path).read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            self.charStatsSyncFailed.emit(f"无法读取快照文件：{exc}")
+            return
+        try:
+            preview = self._char_stats_service.preview_restore(raw)
+        except ValueError as exc:
+            self.charStatsSyncFailed.emit(f"快照校验失败：{exc}")
+            return
+        if backup_path:
+            try:
+                backup = self._char_stats_service.export_snapshot()
+                Path(backup_path).write_text(
+                    json.dumps(backup, ensure_ascii=False, indent=2) + "\n",
+                    encoding="utf-8",
+                )
+            except OSError as exc:
+                self.charStatsSyncFailed.emit(f"恢复前备份失败，库未改动：{exc}")
+                return
+        try:
+            report = self._char_stats_service.restore_snapshot(raw)
+        except ValueError as exc:
+            self.charStatsSyncFailed.emit(f"快照校验失败：{exc}")
+            return
+        self.charStatsSyncRestored.emit(
+            {
+                **report,
+                "deleted": preview["deleted"],
+                "deleted_chars": preview["deleted_chars"],
+                "path": path,
+                "backup_path": backup_path,
             }
         )
