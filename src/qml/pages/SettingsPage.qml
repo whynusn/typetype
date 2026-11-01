@@ -59,6 +59,12 @@ FluentPage {
         Layout.fillWidth: true
     }
 
+    // 成绩文本（见 settings/ScoreTextSection.qml，ADR-148）：
+    // 复制/分享成绩文本的可选项与慢字词上限整体在组件内；页面只做实例化。
+    ScoreTextSection {
+        Layout.fillWidth: true
+    }
+
     // 关于与更新（见 settings/UpdateSection.qml，Phase 4-part31）：
     // 当前版本卡片 + 更新状态卡片 + 三路更新信号处理整体迁入组件；
     // 页面只做实例化，不再持有更新状态与更新信号处理。

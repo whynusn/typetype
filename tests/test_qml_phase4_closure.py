@@ -38,7 +38,7 @@ PAGE_BUDGETS = {
     PAGES_DIR / "UploadTextPage.qml": 160,
     PAGES_DIR / "WeakCharsPage.qml": 100,
     PAGES_DIR / "ProfilePage.qml": 60,
-    PAGES_DIR / "SettingsPage.qml": 70,
+    PAGES_DIR / "SettingsPage.qml": 74,  # ADR-148：新增成绩文本区块实例化（页面仍只做实例化）
     QML_DIR / "Main.qml": 50,
 }
 
