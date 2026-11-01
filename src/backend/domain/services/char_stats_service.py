@@ -5,6 +5,7 @@ from ...models.entity.char_stat import CharStat
 from ...ports.async_executor import AsyncExecutor
 from ...ports.char_stats_repository import CharStatsRepository
 from ...utils.logger import log_debug, log_debug_enabled
+from .char_stats_report import build_char_stats_report
 from .char_stats_sync import merge_stats, snapshot_from_dict, snapshot_to_dict
 
 
@@ -133,6 +134,18 @@ class CharStatsService:
         """
         self.flush()
         return snapshot_to_dict(self._repo.get_all())
+
+    def build_report(self, top_n: int = 10, min_count: int = 5) -> dict:
+        """构建本地学习分析报告（Phase 8-part1，见 ADR-139）。
+
+        只读聚合：先 flush 再读库全集（与 export_snapshot 同款理由——
+        get_all() 只含本会话缓存，会漏掉库里从未 warm 的字），
+        报告本身不写库、不改快照、不改合并语义。
+        """
+        self.flush()
+        return build_char_stats_report(
+            self._repo.get_all(), top_n=top_n, min_count=min_count
+        )
 
     def prepare_delta_snapshot(self) -> dict:
         """准备增量快照：仅含自上次同步以来变更过的行，不推进水位

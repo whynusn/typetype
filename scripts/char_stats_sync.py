@@ -5,6 +5,7 @@
     uv run python scripts/char_stats_sync.py export --delta [--no-mark-synced] [--db PATH] [--out FILE]
     uv run python scripts/char_stats_sync.py import --file FILE [--db PATH] [--dry-run] [--backup-to FILE]
     uv run python scripts/char_stats_sync.py restore --file FILE [--db PATH]
+    uv run python scripts/char_stats_sync.py report [--db PATH] [--out FILE] [--top-n N] [--min-count N]
 
 说明：
 - 不依赖服务器、不启动 UI、不 import Qt：导出本机字符统计库为
@@ -37,6 +38,9 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from src.backend.config.app_paths import char_stats_db_path  # noqa: E402
+from src.backend.domain.services.char_stats_report import (  # noqa: E402
+    build_char_stats_report,
+)
 from src.backend.domain.services.char_stats_sync import (  # noqa: E402
     merge_stats,
     snapshot_from_dict,
@@ -177,6 +181,38 @@ def _cmd_restore(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_report(args: argparse.Namespace) -> int:
+    """report 子命令（Phase 8-part1，见 ADR-139）：只读生成报告。
+
+    参数非法（top_n / min_count < 1）或输出写失败时返回码 2，
+    且不写盘、不改库——先算出报告再写输出，写失败时文件不产生
+    半成品（写文件本身失败则文件可能已部分写入属 OS 层行为，
+    但库严格不变；调用方应以返回码为准）。
+    """
+    repo = SqliteCharStatsRepository(db_path=args.db)
+    try:
+        repo.init_db()
+        try:
+            report = build_char_stats_report(
+                repo.get_all(), top_n=args.top_n, min_count=args.min_count
+            )
+        except ValueError as exc:
+            print(f"错误：报告参数非法：{exc}", file=sys.stderr)
+            return 2
+        text = json.dumps(report, ensure_ascii=False, indent=2)
+        try:
+            if args.out:
+                Path(args.out).write_text(text + "\n", encoding="utf-8")
+            else:
+                print(text)
+        except OSError as exc:
+            print(f"错误：无法写入报告：{exc}", file=sys.stderr)
+            return 2
+    finally:
+        repo.close()
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="字符统计离线快照同步")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -212,6 +248,21 @@ def build_parser() -> argparse.ArgumentParser:
     restorer.add_argument("--file", required=True, help="全量快照 JSON 文件")
     restorer.add_argument("--db", default=_default_db(), help="字符统计库路径")
     restorer.set_defaults(func=_cmd_restore)
+    reporter = sub.add_parser(
+        "report", help="生成本地学习分析报告 JSON（只读，不改库）"
+    )
+    reporter.add_argument("--db", default=_default_db(), help="字符统计库路径")
+    reporter.add_argument("--out", default=None, help="输出文件（缺省 stdout）")
+    reporter.add_argument(
+        "--top-n", type=int, default=10, help="每榜单最多条目数（缺省 10）"
+    )
+    reporter.add_argument(
+        "--min-count",
+        type=int,
+        default=5,
+        help="进榜/进分桶的最少练习次数（缺省 5，防单样本噪声）",
+    )
+    reporter.set_defaults(func=_cmd_report)
     return parser
 
 
