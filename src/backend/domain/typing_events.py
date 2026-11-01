@@ -5,8 +5,10 @@ TypingState；状态 = 事件折叠。事件日志是会话的完整审计轨迹
 
 - 排序/迟到/重复的 QML onTextChanged 事件不再直接改状态（现状的 begin_pos
   越界、clear() 提前清零等陷阱均源于此），后续步骤可在回放层校验与纠正。
-- 计时口径（现状 QTimer 150ms 定步长，见分析 S6）与事件解耦：时间以
-  TimeAdvanced(interval) 的值进入日志，日后改真实时钟差无需改事件结构。
+- 计时口径（ADR-144 起为单调时钟实测）与事件解耦：时间以
+  TimeAdvanced(interval) 的值进入日志；各事件的 timestamp_ms 均为单调
+  毫秒（clock()*1000），只看差值，绝对值无意义，绝不与墙钟混用；
+  历史记录日期由 datetime.now() 另行打戳，不走此字段。
 - 回放不触碰字符统计服务（char_stats sink 为 None 时跳过累积），因此
   replay(log) 与 live 状态可逐字段比对，测试锁死该等价性。
 

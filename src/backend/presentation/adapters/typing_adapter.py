@@ -62,9 +62,10 @@ class TypingAdapter(QObject):
         self._error_fmt = QTextCharFormat()
         self._match_color_format()
 
-        # 计时器
+        # 刷新定时器：仅用于周期性刷新显示，用时由 TypingService 按单调
+        # 时钟实测（ADR-144），与 tick 频率无关，不在此处累加固定步长。
         self._second_timer = QTimer()
-        self._second_timer.timeout.connect(self._accumulate_time)
+        self._second_timer.timeout.connect(self._refresh_time)
         self._second_timer.setInterval(int(self.timeInterval * 1000))
 
         # 后台线程池
@@ -152,8 +153,9 @@ class TypingAdapter(QObject):
         cursor.select(QTextCursor.SelectionType.Document)
         cursor.setCharFormat(QTextCharFormat())
 
-    def _accumulate_time(self) -> None:
-        self._typing_service.accumulate_time(self.timeInterval)
+    def _refresh_time(self) -> None:
+        """刷新用时显示。用时由 TypingService 按单调时钟实测，此处只负责取值与通知。"""
+        self._typing_service.update_elapsed()
         self.totalTimeChanged.emit()
         self.typeSpeedChanged.emit()
         self.keyStrokeChanged.emit()
@@ -194,6 +196,13 @@ class TypingAdapter(QObject):
         ):
             self._typing_service.stop()
             self._second_timer.stop()
+            # stop() 已按单调时钟结算最终用时；补发时间信号，让上方实时
+            # 用时刷新到最终值，与随后写入历史记录的快照值一致（ADR-144，
+            # 否则完成瞬间上下两处对不上，分片模式每片重现）。
+            self.totalTimeChanged.emit()
+            self.typeSpeedChanged.emit()
+            self.keyStrokeChanged.emit()
+            self.keyAccuracyChanged.emit()
             self._set_paused(False)
             changed = self._typing_service.set_read_only(True)
             if changed:
