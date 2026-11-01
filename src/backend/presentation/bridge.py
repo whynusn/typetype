@@ -142,6 +142,7 @@ class Bridge(QObject):
     federatedSourceStatusChanged = Signal(str, object)  # (authority, status dict)
     # 会话状态机信号
     scriptsEnabledChanged = Signal()
+    chordModeChanged = Signal()
     windowTitleChanged = Signal()
     textTitleChanged = Signal()
     textSourceOptionsChanged = Signal()
@@ -900,6 +901,13 @@ class Bridge(QObject):
     def scriptsEnabled(self) -> bool:
         """ott-script（L3）脚本是否启用。"""
         return self._text_adapter.runtime_config.ott.scripts_enabled
+
+    @Property(bool, notify=chordModeChanged)
+    def chordModeEnabled(self) -> bool:
+        """和弦模式是否开启（多个物理键组成的和弦只计逻辑击键）。"""
+        rc = getattr(self._text_adapter, "runtime_config", None)
+        typing_cfg = getattr(rc, "typing", None)
+        return bool(getattr(typing_cfg, "chord_mode_enabled", False))
 
     @Property(str, notify=windowTitleChanged)
     def windowTitle(self) -> str:
@@ -2709,6 +2717,18 @@ class Bridge(QObject):
             primary_url=primary_url,
             mirror_url=mirror_url,
         )
+
+    @Slot(bool)
+    def setChordModeEnabled(self, enabled: bool) -> None:
+        """更新和弦模式开关并持久化（实时读取配置，无需同步 Adapter）。"""
+        if self.chordModeEnabled == bool(enabled):
+            return
+        rc = getattr(self._text_adapter, "runtime_config", None)
+        updater = getattr(rc, "update_typing_config", None)
+        if updater is None:
+            return
+        updater(chord_mode_enabled=bool(enabled))
+        self.chordModeChanged.emit()
 
     @Slot(bool)
     def setScriptsEnabled(self, enabled: bool) -> None:

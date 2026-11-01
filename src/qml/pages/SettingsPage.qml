@@ -53,6 +53,12 @@ FluentPage {
         Layout.fillWidth: true
     }
 
+    // 打字统计（见 settings/TypingSection.qml，ADR-145）：
+    // 和弦模式开关卡片整体在组件内；页面只做实例化。
+    TypingSection {
+        Layout.fillWidth: true
+    }
+
     // 关于与更新（见 settings/UpdateSection.qml，Phase 4-part31）：
     // 当前版本卡片 + 更新状态卡片 + 三路更新信号处理整体迁入组件；
     // 页面只做实例化，不再持有更新状态与更新信号处理。
