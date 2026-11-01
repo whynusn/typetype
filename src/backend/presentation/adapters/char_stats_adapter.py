@@ -1,4 +1,5 @@
 import json
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -43,6 +44,14 @@ class CharStatsAdapter(QObject):
     # 为假）或把“导出失败”说成“生成失败”。
     charStatsReportExported = Signal(dict)
     charStatsReportExportFailed = Signal(str)
+    # 按日趋势 QML 入口（Phase 9-part2，见 ADR-154）：生成成功发
+    # 完整区间 dict（days 为 Service.daily_totals 同口径的每日总量
+    # 列表，按 day 升序，另带 start_day / end_day / day_count），
+    # 参数非法或无服务发失败信号；只读聚合，不写盘、不改库、
+    # 不改快照语义。区间取“最近 days 天（含今天）”，QML 不必
+    # 输日期文本框——日期校验仍由 Service.daily_totals 兜底。
+    charStatsDailyTrendLoaded = Signal(dict)
+    charStatsDailyTrendFailed = Signal(str)
 
     def __init__(self, char_stats_service: CharStatsService | None = None):
         super().__init__()
@@ -395,5 +404,41 @@ class CharStatsAdapter(QObject):
                 "min_count": min_count,
                 "distinct_chars": totals.get("distinct_chars", 0),
                 "total_keystrokes": totals.get("total_keystrokes", 0),
+            }
+        )
+
+    def buildDailyTrend(self, days: int = 30) -> None:
+        """生成最近 days 天的按日趋势（Phase 9-part2，见 ADR-154）。
+
+        直通 CharStatsService.daily_totals()：先 flush 再读日表，
+        只读聚合。区间为 [今天 - (days - 1), 今天]，无记录的天
+        不出现在 days 里（Service 按天汇总只含当日有日行的天，
+        QML 不得把缺失的天补 0——那会把“没练”说成“练了 0 次”
+        的假数据点）。参数非法（非 int、布尔、< 1 或 > 365）
+        或无服务时发 failed 信号、不抛异常；成功发 loaded 信号。
+        """
+        if not self._char_stats_service:
+            self.charStatsDailyTrendFailed.emit("字符统计服务不可用，无法生成按日趋势")
+            return
+        if isinstance(days, bool) or not isinstance(days, int) or not 1 <= days <= 365:
+            self.charStatsDailyTrendFailed.emit(
+                f"按日趋势天数非法：{days!r}（须为 1–365 的整数）"
+            )
+            return
+        try:
+            end = date.today()
+            start = end - timedelta(days=days - 1)
+            start_day = start.isoformat()
+            end_day = end.isoformat()
+            trend = self._char_stats_service.daily_totals(start_day, end_day)
+        except (ValueError, TypeError) as exc:
+            self.charStatsDailyTrendFailed.emit(f"按日趋势参数非法：{exc}")
+            return
+        self.charStatsDailyTrendLoaded.emit(
+            {
+                "days": trend,
+                "start_day": start_day,
+                "end_day": end_day,
+                "day_count": len(trend),
             }
         )

@@ -35,6 +35,13 @@ ColumnLayout {
     property string reportSlowestText: ""
     property string reportMostText: ""
     property string reportBucketsText: ""
+    // 按日趋势（Phase 9-part2，见 ADR-154）：只读展示最近 N 天的
+    // 每日总量，与 CLI daily 子命令同一口径；查看不改库、不写盘。
+    // 无记录的天不补 0、不进列表，展示文本只含当日有日行的天。
+    property string dailyTrendStatusText: qsTr("尚未生成：点“查看按日趋势”即可只读聚合最近 30 天")
+    property int dailyTrendDaysShown: 30
+    property bool dailyTrendLoaded: false
+    property string dailyTrendText: ""
 
     function _formatReportEntries(entries, mode) {
         if (!entries || entries.length === 0)
@@ -50,6 +57,19 @@ ColumnLayout {
                 parts.push(e.ch + " " + e.charCount + "次")
         }
         return parts.join("、")
+    }
+
+    function _formatDailyTrend(days) {
+        if (!days || days.length === 0)
+            return qsTr("该区间内暂无日记录")
+        var parts = []
+        for (var i = 0; i < days.length; i++) {
+            var d = days[i]
+            parts.push(d.day + "：" + d.total_keystrokes + "次击键、"
+                + d.total_errors + "错、错误率" + d.error_rate + "%、平均"
+                + d.avg_ms + "ms、" + d.distinct_chars + "字")
+        }
+        return parts.join("\n")
     }
 
     SettingSectionHeader {
@@ -255,6 +275,75 @@ ColumnLayout {
         color: Theme.currentTheme.colors.textSecondaryColor
     }
 
+    SettingCard {
+        Layout.fillWidth: true
+        title: qsTr("按日趋势")
+        icon.name: "ic_fluent_calendar_20_regular"
+        description: qsTr("只读聚合最近 N 天的每日总量：击键、错误、错误率、平均耗时与当日字数；查看不改库，无记录的天不进列表")
+
+        ColumnLayout {
+            spacing: 8
+
+            RowLayout {
+                spacing: 8
+
+                Text {
+                    typography: Typography.Body
+                    text: qsTr("最近天数")
+                }
+
+                SpinBox {
+                    id: dailyTrendDaysSpinBox
+                    from: 1
+                    to: 90
+                    value: 30
+                }
+
+                Text {
+                    typography: Typography.Caption
+                    text: qsTr("天")
+                }
+            }
+
+            RowLayout {
+                spacing: 8
+
+                Button {
+                    text: qsTr("查看按日趋势")
+                    highlighted: true
+                    onClicked: {
+                        if (appBridge) appBridge.buildCharStatsDailyTrend(dailyTrendDaysSpinBox.value)
+                    }
+                }
+            }
+        }
+    }
+
+    // 趋势展示区（放卡片外，与报告展示区同款全宽文本行）。
+    ColumnLayout {
+        Layout.fillWidth: true
+        spacing: 4
+        visible: dailyTrendLoaded
+
+        Text {
+            Layout.fillWidth: true
+            Layout.leftMargin: 16
+            wrapMode: Text.WordWrap
+            text: dailyTrendText
+            typography: Typography.Body
+            color: Theme.currentTheme.colors.textSecondaryColor
+        }
+    }
+
+    Text {
+        Layout.fillWidth: true
+        Layout.leftMargin: 16
+        wrapMode: Text.WordWrap
+        text: dailyTrendStatusText
+        typography: Typography.Caption
+        color: Theme.currentTheme.colors.textSecondaryColor
+    }
+
     Dialog {
         id: restoreConfirmDialog
         title: qsTr("确认恢复字符统计？")
@@ -388,6 +477,19 @@ ColumnLayout {
         }
         function onCharStatsReportExportFailed(message) {
             reportStatusText = qsTr("报告导出失败：%1").arg(message)
+        }
+        function onCharStatsDailyTrendLoaded(data) {
+            dailyTrendDaysShown = dailyTrendDaysSpinBox.value
+            dailyTrendText = _formatDailyTrend(data.days)
+            dailyTrendLoaded = true
+            dailyTrendStatusText = qsTr("按日趋势已生成（只读，未改库）：%1 至 %2，共 %3 天有记录")
+                .arg(data.start_day)
+                .arg(data.end_day)
+                .arg(data.day_count)
+        }
+        function onCharStatsDailyTrendFailed(message) {
+            dailyTrendLoaded = false
+            dailyTrendStatusText = qsTr("按日趋势生成失败：%1").arg(message)
         }
     }
 }

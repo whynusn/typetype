@@ -123,6 +123,8 @@ class Bridge(QObject):
     charStatsReportFailed = Signal(str)
     charStatsReportExported = Signal(dict)
     charStatsReportExportFailed = Signal(str)
+    charStatsDailyTrendLoaded = Signal(dict)
+    charStatsDailyTrendFailed = Signal(str)
     uploadResult = Signal(bool, str, int)  # (success, message, server_text_id)
     textFileLoaded = Signal(str)  # 文件导入：预览内容
     textFilePathLoaded = Signal(str)  # 文件导入：文件路径（用于上传）
@@ -480,6 +482,12 @@ class Bridge(QObject):
         )
         self._char_stats_adapter.charStatsReportExportFailed.connect(
             self.charStatsReportExportFailed.emit
+        )
+        self._char_stats_adapter.charStatsDailyTrendLoaded.connect(
+            self.charStatsDailyTrendLoaded.emit
+        )
+        self._char_stats_adapter.charStatsDailyTrendFailed.connect(
+            self.charStatsDailyTrendFailed.emit
         )
 
     def _connect_upload_signals(self) -> None:
@@ -1485,6 +1493,18 @@ class Bridge(QObject):
     ) -> None:
         """不经对话框导出学习报告到指定路径（供测试与程序化调用）。"""
         self._char_stats_adapter.exportReport(path, top_n, min_count)
+
+    @Slot()
+    @Slot(int)
+    def buildCharStatsDailyTrend(self, days: int = 30) -> None:
+        """生成最近 days 天的按日趋势（Phase 9-part2，见 ADR-154）。
+
+        直通 CharStatsAdapter.buildDailyTrend：只读聚合，不写盘、
+        不改库；结果经 charStatsDailyTrendLoaded 发给 QML，失败经
+        charStatsDailyTrendFailed。缺省 30 天，与 QML 参数面板
+        的缺省值一致。
+        """
+        self._char_stats_adapter.buildDailyTrend(days)
 
     @Slot(list)
     def requestLocalTextContents(self, source_keys: list) -> None:
