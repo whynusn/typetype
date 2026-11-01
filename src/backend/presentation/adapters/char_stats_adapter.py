@@ -69,6 +69,18 @@ class CharStatsAdapter(QObject):
     charStatsDailyTrendExportFailed = Signal(str)
     charStatsDailyRankingExported = Signal(dict)
     charStatsDailyRankingExportFailed = Signal(str)
+    # 按日明细传输 QML 入口（Phase 11-part2，见 ADR-163）：导出
+    # 成功 / 导出失败（专用信号，不清空导入预览状态）、导入预览
+    # 成功 / 导入成功 / 预览或导入失败（共用 failed 信号，与恢复
+    # 入口同款：预览与真实导入是同一确认流程的两步）。导出与
+    # 导入的文件读写在本方法内同步完成：明细是本地小文件操作，
+    # 不走 Worker；导入先经服务层 preview_daily_import 干跑，
+    # QML 确认对话框确认后才调 import_daily_detail 真实合并。
+    charStatsDailyDetailExported = Signal(dict)
+    charStatsDailyDetailExportFailed = Signal(str)
+    charStatsDailyDetailImportPreviewed = Signal(dict)
+    charStatsDailyDetailImported = Signal(dict)
+    charStatsDailyDetailFailed = Signal(str)
 
     def __init__(self, char_stats_service: CharStatsService | None = None):
         super().__init__()
@@ -593,3 +605,109 @@ class CharStatsAdapter(QObject):
                 "total_keystrokes": totals.get("total_keystrokes", 0),
             }
         )
+
+    def exportDailyDetail(self, path: str, days: int = 30) -> None:
+        """把最近 days 天的按日明细导出为 JSON 文件（Phase 11-part2，见 ADR-163）。
+
+        与 buildDailyTrend 同一区间算法（今天起往前 days 天）与
+        Service.export_daily_detail 同一口径：文件内容即完整载体
+        dict（kind=\"daily-detail\" / schema_version / 起止日 /
+        entries），与 CLI daily-export --out 逐项一致，写盘格式为
+        indent=2 的 JSON + 末尾换行。参数非法、写盘失败或无服务
+        时发 exportFailed 信号、不抛异常，且不改库、不推进任何
+        水位、不记回执——导出不是传输，同一区间可反复导出；
+        无记录的区间导出空载体、发 exported，不是失败。
+        """
+        if not self._char_stats_service:
+            self.charStatsDailyDetailExportFailed.emit(
+                "字符统计服务不可用，无法导出按日明细"
+            )
+            return
+        if isinstance(days, bool) or not isinstance(days, int) or not 1 <= days <= 365:
+            self.charStatsDailyDetailExportFailed.emit(
+                f"按日明细天数非法：{days!r}（须为 1–365 的整数）"
+            )
+            return
+        try:
+            end = date.today()
+            start = end - timedelta(days=days - 1)
+            start_day = start.isoformat()
+            end_day = end.isoformat()
+            payload = self._char_stats_service.export_daily_detail(start_day, end_day)
+        except (ValueError, TypeError) as exc:
+            self.charStatsDailyDetailExportFailed.emit(f"按日明细参数非法：{exc}")
+            return
+        try:
+            Path(path).write_text(
+                json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
+                encoding="utf-8",
+            )
+        except OSError as exc:
+            self.charStatsDailyDetailExportFailed.emit(f"无法写入明细文件：{exc}")
+            return
+        self.charStatsDailyDetailExported.emit(
+            {
+                "path": path,
+                "days": days,
+                "start_day": start_day,
+                "end_day": end_day,
+                "entry_count": len(payload.get("entries", [])),
+            }
+        )
+
+    def previewDailyDetailImport(self, path: str) -> None:
+        """干跑按日明细导入：只算加法合并报告，不写盘（Phase 11-part2，见 ADR-163）。
+
+        直通 CharStatsService.preview_daily_import：读文件失败、
+        非法载体（服务层整包校验）或无服务时发 failed 且零写盘；
+        成功发 previewed 信号，带预览报告（imported / new /
+        merged / changed / already_imported / changed_rows）与
+        path，供 QML 确认对话框展示。预览不记回执，重复预览
+        同一文件不会被回执挡住；已导入过的文件预览时
+        already_imported 为真、changed 为 0，QML 不应再弹确认
+        对话框（真实导入将是 no-op）。
+        """
+        if not self._char_stats_service:
+            self.charStatsDailyDetailFailed.emit(
+                "字符统计服务不可用，无法预览按日明细导入"
+            )
+            return
+        try:
+            raw = json.loads(Path(path).read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            self.charStatsDailyDetailFailed.emit(f"无法读取按日明细文件：{exc}")
+            return
+        try:
+            preview = self._char_stats_service.preview_daily_import(raw)
+        except ValueError as exc:
+            self.charStatsDailyDetailFailed.emit(f"按日明细校验失败：{exc}")
+            return
+        self.charStatsDailyDetailImportPreviewed.emit({**preview, "path": path})
+
+    def importDailyDetail(self, path: str) -> None:
+        """从文件导入按日明细并加法合并（Phase 11-part2，见 ADR-163）。
+
+        直通 CharStatsService.import_daily_detail：先整包校验、再
+        flush、查回执、原子写库 + 记回执。读文件失败、非法载体
+        或无服务时发 failed 且零写盘；已导入过的文件整包拒绝
+        写入、发 imported 信号且 already_imported 为真、
+        applied_rows 为 0（成功的 no-op，不是失败）。调用方
+        必须先经 previewDailyDetailImport 确认——加法合并没有
+        减法逆操作，导错文件无法靠“再导一次”撤销，本方法
+        不设备份（备份的日明细同样只能加法导入，起不到回滚
+        作用，见 ADR-162）。
+        """
+        if not self._char_stats_service:
+            self.charStatsDailyDetailFailed.emit("字符统计服务不可用，无法导入按日明细")
+            return
+        try:
+            raw = json.loads(Path(path).read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            self.charStatsDailyDetailFailed.emit(f"无法读取按日明细文件：{exc}")
+            return
+        try:
+            report = self._char_stats_service.import_daily_detail(raw)
+        except ValueError as exc:
+            self.charStatsDailyDetailFailed.emit(f"按日明细校验失败：{exc}")
+            return
+        self.charStatsDailyDetailImported.emit({**report, "path": path})

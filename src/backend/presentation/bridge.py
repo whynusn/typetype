@@ -131,6 +131,11 @@ class Bridge(QObject):
     charStatsDailyTrendExportFailed = Signal(str)
     charStatsDailyRankingExported = Signal(dict)
     charStatsDailyRankingExportFailed = Signal(str)
+    charStatsDailyDetailExported = Signal(dict)
+    charStatsDailyDetailExportFailed = Signal(str)
+    charStatsDailyDetailImportPreviewed = Signal(dict)
+    charStatsDailyDetailImported = Signal(dict)
+    charStatsDailyDetailFailed = Signal(str)
     uploadResult = Signal(bool, str, int)  # (success, message, server_text_id)
     textFileLoaded = Signal(str)  # 文件导入：预览内容
     textFilePathLoaded = Signal(str)  # 文件导入：文件路径（用于上传）
@@ -512,6 +517,21 @@ class Bridge(QObject):
         )
         self._char_stats_adapter.charStatsDailyRankingExportFailed.connect(
             self.charStatsDailyRankingExportFailed.emit
+        )
+        self._char_stats_adapter.charStatsDailyDetailExported.connect(
+            self.charStatsDailyDetailExported.emit
+        )
+        self._char_stats_adapter.charStatsDailyDetailExportFailed.connect(
+            self.charStatsDailyDetailExportFailed.emit
+        )
+        self._char_stats_adapter.charStatsDailyDetailImportPreviewed.connect(
+            self.charStatsDailyDetailImportPreviewed.emit
+        )
+        self._char_stats_adapter.charStatsDailyDetailImported.connect(
+            self.charStatsDailyDetailImported.emit
+        )
+        self._char_stats_adapter.charStatsDailyDetailFailed.connect(
+            self.charStatsDailyDetailFailed.emit
         )
 
     def _connect_upload_signals(self) -> None:
@@ -1606,6 +1626,71 @@ class Bridge(QObject):
     ) -> None:
         """不经对话框导出按日单字榜单到指定路径（供测试与程序化调用）。"""
         self._char_stats_adapter.exportDailyCharRanking(path, day, top_n, min_count)
+
+    @Slot()
+    @Slot(int)
+    def exportCharStatsDailyDetail(self, days: int = 30) -> None:
+        """打开保存对话框，导出按日明细（Phase 11-part2，见 ADR-163）。
+
+        对话框样式与 exportCharStatsDailyTrend 一致：用户取消时不调用
+        Adapter、不发信号。导出参数取调用方传入的面板天数，与按日
+        趋势卡片的“最近 N 天”同一口径；不改库、不推进任何水位、
+        不记回执。
+        """
+        from PySide6.QtWidgets import QFileDialog
+
+        dialog = QFileDialog()
+        dialog.setAcceptMode(QFileDialog.AcceptMode.AcceptSave)
+        dialog.setDefaultSuffix("json")
+        dialog.setNameFilter("按日明细 JSON (*.json)")
+        dialog.setWindowTitle("导出按日明细")
+        dialog.selectFile("char-stats-daily-detail.json")
+        if dialog.exec():
+            files = dialog.selectedFiles()
+            if files:
+                self.exportCharStatsDailyDetailTo(files[0], days)
+
+    @Slot(str)
+    @Slot(str, int)
+    def exportCharStatsDailyDetailTo(self, path: str, days: int = 30) -> None:
+        """不经对话框导出按日明细到指定路径（供测试与程序化调用）。"""
+        self._char_stats_adapter.exportDailyDetail(path, days)
+
+    @Slot()
+    def previewCharStatsDailyDetailImport(self) -> None:
+        """打开文件对话框，预览按日明细导入（Phase 11-part2，见 ADR-163）。
+
+        对话框只选文件、不导入：选中后走预览，合并报告经
+        charStatsDailyDetailImportPreviewed 发给 QML 确认对话框，
+        用户确认后 QML 再调 importCharStatsDailyDetailImportFrom
+        真实合并。用户取消时不调用 Adapter、不发信号。注意与
+        恢复入口的区别：加法合并没有减法逆操作、也不设备份，
+        确认对话框必须明示“导入后无法撤销”。
+        """
+        from PySide6.QtWidgets import QFileDialog
+
+        dialog = QFileDialog()
+        dialog.setFileMode(QFileDialog.FileMode.ExistingFile)
+        dialog.setNameFilter("按日明细 JSON (*.json)")
+        dialog.setWindowTitle("预览按日明细导入")
+        if dialog.exec():
+            files = dialog.selectedFiles()
+            if files:
+                self.previewCharStatsDailyDetailImportFrom(files[0])
+
+    @Slot(str)
+    def previewCharStatsDailyDetailImportFrom(self, path: str) -> None:
+        """不经对话框预览指定路径按日明细的导入报告（供测试与程序化调用）。"""
+        self._char_stats_adapter.previewDailyDetailImport(path)
+
+    @Slot(str)
+    def importCharStatsDailyDetailImportFrom(self, path: str) -> None:
+        """不经对话框从指定路径导入按日明细（供测试与程序化调用）。
+
+        只由 QML 确认对话框在用户确认后调用；直接调本槽而不先
+        预览的调用方须自担“加法不可撤销”的风险。
+        """
+        self._char_stats_adapter.importDailyDetail(path)
 
     @Slot(list)
     def requestLocalTextContents(self, source_keys: list) -> None:

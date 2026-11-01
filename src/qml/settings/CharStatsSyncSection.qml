@@ -74,6 +74,22 @@ ColumnLayout {
     property var dailyRankingWeakestEntries: []
     property var dailyRankingSlowestEntries: []
     property var dailyRankingMostEntries: []
+    // 按日明细传输（Phase 11-part2，见 ADR-163）：导出最近 N 天的
+    // 明细载体（与 CLI daily-export 同口径），或从另一台设备的
+    // 明细文件加法导入。导入分两步：先预览拿合并报告，确认
+    // 对话框确认后才真实合并；加法合并没有减法逆操作、也不
+    // 设备份，确认对话框必须明示“导入后无法撤销”。已导入过
+    // 的文件预览时 already_imported 为真，不弹确认对话框，
+    // 真实导入将是 no-op。导出失败走专用 exportFailed 信号，
+    // 不碰导入预览状态；预览 / 导入失败共用 failed 信号，只改
+    // 本卡状态行。
+    property string dailyDetailStatusText: qsTr("尚未传输：导出按日明细后拿到另一台设备导入即可加法合并单字明细")
+    property int dailyDetailDaysShown: 30
+    property string pendingDailyDetailPath: ""
+    property int pendingDailyDetailImported: 0
+    property int pendingDailyDetailNew: 0
+    property int pendingDailyDetailChanged: 0
+    property string pendingDailyDetailChangedRowsText: ""
 
     function _formatReportEntries(entries, mode) {
         if (!entries || entries.length === 0)
@@ -189,6 +205,64 @@ ColumnLayout {
                 onClicked: {
                     if (appBridge) appBridge.restoreCharStatsSnapshot()
                 }
+            }
+        }
+    }
+
+    SettingCard {
+        Layout.fillWidth: true
+        title: qsTr("按日明细传输")
+        icon.name: "ic_fluent_arrow_sync_20_regular"
+        description: qsTr("导出最近 N 天的单字明细（可跨设备还原单字榜单），或从另一台设备的明细文件加法导入；加法合并不可撤销，导入前请先预览核对")
+
+        ColumnLayout {
+            spacing: 8
+
+            RowLayout {
+                spacing: 8
+
+                Text {
+                    typography: Typography.Body
+                    text: qsTr("最近天数")
+                }
+
+                SpinBox {
+                    id: dailyDetailDaysSpinBox
+                    from: 1
+                    to: 365
+                    value: 30
+                }
+
+                Text {
+                    typography: Typography.Caption
+                    text: qsTr("天")
+                }
+            }
+
+            RowLayout {
+                spacing: 8
+
+                Button {
+                    text: qsTr("导出按日明细")
+                    onClicked: {
+                        if (appBridge) appBridge.exportCharStatsDailyDetail(dailyDetailDaysSpinBox.value)
+                    }
+                }
+
+                Button {
+                    text: qsTr("预览明细导入")
+                    onClicked: {
+                        if (appBridge) appBridge.previewCharStatsDailyDetailImport()
+                    }
+                }
+            }
+
+            Text {
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+                text: dailyDetailStatusText
+                typography: Typography.Caption
+                color: Theme.currentTheme.colors.textSecondaryColor
             }
         }
     }
@@ -629,6 +703,56 @@ ColumnLayout {
         }
     }
 
+    Dialog {
+        id: dailyDetailConfirmDialog
+        title: qsTr("确认导入按日明细？")
+        modal: true
+        width: 420
+
+        contentItem: ColumnLayout {
+            spacing: 12
+
+            Text {
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+                text: qsTr("导入会把该文件的单字明细按加法合并进本机日表：共 %1 行，新增 %2 行，已存在行变化 %3 行。加法合并无法撤销，导错文件无法靠“再导一次”撤销，且不设备份（备份的日明细同样只能加法导入，起不到回滚作用）。")
+                    .arg(pendingDailyDetailImported)
+                    .arg(pendingDailyDetailNew)
+                    .arg(pendingDailyDetailChanged)
+                typography: Typography.Body
+                color: Theme.currentTheme.colors.textSecondaryColor
+            }
+
+            Text {
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+                visible: pendingDailyDetailChangedRowsText !== ""
+                text: qsTr("将变化的行：%1").arg(pendingDailyDetailChangedRowsText)
+                typography: Typography.Caption
+                color: Theme.currentTheme.colors.textSecondaryColor
+            }
+
+            RowLayout {
+                spacing: 8
+                Layout.alignment: Qt.AlignRight
+
+                Button {
+                    text: qsTr("取消")
+                    onClicked: dailyDetailConfirmDialog.close()
+                }
+
+                Button {
+                    text: qsTr("确认导入")
+                    highlighted: true
+                    onClicked: {
+                        if (appBridge) appBridge.importCharStatsDailyDetailImportFrom(pendingDailyDetailPath)
+                        dailyDetailConfirmDialog.close()
+                    }
+                }
+            }
+        }
+    }
+
     Text {
         Layout.fillWidth: true
         Layout.leftMargin: 16
@@ -770,6 +894,49 @@ ColumnLayout {
         }
         function onCharStatsDailyRankingExportFailed(message) {
             dailyRankingStatusText = qsTr("今日单字榜单导出失败：%1").arg(message)
+        }
+        function onCharStatsDailyDetailExported(data) {
+            dailyDetailDaysShown = dailyDetailDaysSpinBox.value
+            dailyDetailStatusText = qsTr("按日明细已导出：%1（%2 至 %3，共 %4 行）")
+                .arg(data.path)
+                .arg(data.start_day)
+                .arg(data.end_day)
+                .arg(data.entry_count)
+        }
+        function onCharStatsDailyDetailExportFailed(message) {
+            dailyDetailStatusText = qsTr("按日明细导出失败：%1").arg(message)
+        }
+        function onCharStatsDailyDetailImportPreviewed(data) {
+            if (data.already_imported) {
+                dailyDetailStatusText = qsTr("该文件已导入过，真实导入将是 no-op，未重复合并")
+                return
+            }
+            pendingDailyDetailPath = data.path
+            pendingDailyDetailImported = data.imported
+            pendingDailyDetailNew = data.new
+            pendingDailyDetailChanged = data.changed
+            var rows = data.changed_rows
+            if (!rows || rows.length === 0) {
+                pendingDailyDetailChangedRowsText = qsTr("无")
+            } else {
+                pendingDailyDetailChangedRowsText = rows.slice(0, 20).join("、")
+                if (rows.length > 20)
+                    pendingDailyDetailChangedRowsText += qsTr(" 等 %1 行").arg(rows.length)
+            }
+            dailyDetailConfirmDialog.open()
+        }
+        function onCharStatsDailyDetailImported(data) {
+            if (data.already_imported) {
+                dailyDetailStatusText = qsTr("该文件已导入过，未重复合并")
+            } else {
+                dailyDetailStatusText = qsTr("按日明细导入成功：共 %1 行，新增 %2 行，变化 %3 行")
+                    .arg(data.imported)
+                    .arg(data.new)
+                    .arg(data.changed)
+            }
+        }
+        function onCharStatsDailyDetailFailed(message) {
+            dailyDetailStatusText = qsTr("按日明细导入失败：%1").arg(message)
         }
     }
 }
