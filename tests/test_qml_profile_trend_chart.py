@@ -70,7 +70,10 @@ def test_component_holds_trend_range_and_chart():
     assert "appBridge.setTrendRange(range)" in code
     # 趋势数据派生
     assert "id: trendChart" in code
-    assert "appBridge.typingHistoryDailyTrend" in code
+    # ADR-146 子部分 3：趋势改走页面下发的快照
+    assert "property var typingHistoryDailyTrend: []" in code
+    assert "property var trendData: typingHistoryDailyTrend" in code
+    assert "appBridge.typingHistoryDailyTrend" not in code
     assert "property var displayData" in code
     assert "property bool hasData" in code
     assert "property real maxChars" in code
@@ -124,7 +127,6 @@ def test_page_only_instantiates_trend_chart():
         "trendChartView",
         "trendRangeSelector",
         "setTrendRange",
-        "typingHistoryDailyTrend",
         "formatAxisLabel",
         "chartValues",
         "chartCategories",
@@ -136,7 +138,8 @@ def test_page_only_instantiates_trend_chart():
     # 页面不再直接用 QtCharts：图表导入随组件迁移。
     assert "import QtCharts" not in code
     # 页面其余区块在本轮（Phase 4-part36）已随整页组件化迁出：
-    # 最近成绩由 ProfileRecentResults 持有，页面只做实例化。
+    # 最近成绩由 ProfileRecentResults 持有，页面只做实例化与快照持有
+    # （ADR-146 子部分 3：页面快照读取含 typingHistoryDailyTrend /
+    # typingHistoryRecords，属快照持有而非 UI 本体）。
     assert "ProfileRecentResults {" in code
-    assert "typingHistoryRecords" not in code
     assert "historyList" not in code

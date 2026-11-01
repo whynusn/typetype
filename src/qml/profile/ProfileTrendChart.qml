@@ -11,6 +11,12 @@ import "../components"
 // appBridge 直引，不另设 bridge 属性（与 settings/ 区块约定一致）。
 // 间距常量取自原页面根属性：__sm 为 8、__md 为 16，组件内自给。
 Frame {
+    // 快照输入（ADR-146 子部分 3）：页面持有活动期快照并下发，
+    // 本组件不再直绑桥接历史属性，避免缓存页面在离开后重算。
+    // 范围切换仍调 appBridge.setTrendRange（动作类调用，页面活动期
+    // Connections 会随摘要信号刷新本快照）。
+    property var typingHistoryDailyTrend: []
+
     readonly property int __sm: 8
     readonly property int __md: 16
     radius: 8
@@ -51,7 +57,7 @@ Frame {
             Layout.fillWidth: true
             Layout.preferredHeight: 180
 
-            property var trendData: appBridge ? appBridge.typingHistoryDailyTrend : []
+            property var trendData: typingHistoryDailyTrend
 
             property var displayData: trendData || []
 

@@ -10,6 +10,15 @@ import RinUI
 // 原页面列数判定用页面根宽（root.width >= 760 时 3 列否则 2 列）；
 // 组件根宽即布局分配宽，与原页面内容宽等价，故改用自身 width 判定。
 GridLayout {
+    // 快照输入（ADR-146 子部分 3）：页面持有活动期快照并下发，
+    // 本组件不再直绑桥接历史属性，避免缓存页面在离开后重算。
+    property int todayTypedChars: 0
+    property int totalTypedChars: 0
+    property real typingHistoryAverageSpeed: 0
+    property real typingHistoryMaxSpeed: 0
+    property real typingHistoryAverageKeyAccuracy: 0
+    property int typingHistoryCount: 0
+
     readonly property int __xs: 4
     readonly property int __sm: 8
     readonly property int __md: 16
@@ -19,12 +28,12 @@ GridLayout {
 
     Repeater {
         model: [
-            { label: qsTr("今日字数"), value: appBridge ? appBridge.todayTypedChars : 0, unit: qsTr("字"), icon: "ic_fluent_calendar_20_regular" },
-            { label: qsTr("总字数"), value: appBridge ? appBridge.totalTypedChars : 0, unit: qsTr("字"), icon: "ic_fluent_autosum_20_regular" },
-            { label: qsTr("平均速度"), value: (appBridge ? appBridge.typingHistoryAverageSpeed : 0).toFixed(0), unit: qsTr("字/分"), icon: "ic_fluent_gauge_20_regular" },
-            { label: qsTr("最高速度"), value: (appBridge ? appBridge.typingHistoryMaxSpeed : 0).toFixed(0), unit: qsTr("字/分"), icon: "ic_fluent_flash_20_regular" },
-            { label: qsTr("平均键准"), value: (appBridge ? appBridge.typingHistoryAverageKeyAccuracy : 0).toFixed(1), unit: qsTr("%"), icon: "ic_fluent_target_arrow_20_regular" },
-            { label: qsTr("总场次"), value: appBridge ? appBridge.typingHistoryCount : 0, unit: qsTr("场"), icon: "ic_fluent_trophy_20_regular" }
+            { label: qsTr("今日字数"), value: todayTypedChars, unit: qsTr("字"), icon: "ic_fluent_calendar_20_regular" },
+            { label: qsTr("总字数"), value: totalTypedChars, unit: qsTr("字"), icon: "ic_fluent_autosum_20_regular" },
+            { label: qsTr("平均速度"), value: typingHistoryAverageSpeed.toFixed(0), unit: qsTr("字/分"), icon: "ic_fluent_gauge_20_regular" },
+            { label: qsTr("最高速度"), value: typingHistoryMaxSpeed.toFixed(0), unit: qsTr("字/分"), icon: "ic_fluent_flash_20_regular" },
+            { label: qsTr("平均键准"), value: typingHistoryAverageKeyAccuracy.toFixed(1), unit: qsTr("%"), icon: "ic_fluent_target_arrow_20_regular" },
+            { label: qsTr("总场次"), value: typingHistoryCount, unit: qsTr("场"), icon: "ic_fluent_trophy_20_regular" }
         ]
 
         Frame {

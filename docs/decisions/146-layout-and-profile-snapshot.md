@@ -41,6 +41,20 @@ TypingMainLayout，ProfilePage 仅 56 行编排、四组件直绑桥接历史信
   测试更新，不是放宽），默认值断言移入拖动测试。
 - 测试：tests/test_qml_typing_main_layout_drag.py。
 
-## 待办
+## 子部分 3（已落地）：个人中心快照 + active 门控
 
-- 个人中心快照 + active 门控（四组件，见上）。
+- ProfilePage 持有快照（属性名与桥接一致：typingHistoryCount /
+  todayTypedChars / totalTypedChars / typingHistoryAverageSpeed /
+  typingHistoryMaxSpeed / typingHistoryAverageKeyAccuracy /
+  typingHistoryRecords / typingHistoryDailyTrend），refreshHistoryRecords /
+  refreshHistorySummary 均以 active 门控；进入时直接读快照，不再
+  只发 loadTypingHistory 信号等组件各自重读；Connections 以
+  root.active 门控，离开后不再响应 totals/history/summary 信号；
+  范围切换仍调 setTrendRange（动作类调用，活动期摘要信号会刷新快照）。
+- 四组件改为快照输入属性并下发：LocalStatsHeader（场次）、
+  StatsCards（六卡片）、TrendChart（趋势）、RecentResults（记录）；
+  复制成绩文本仍走 appBridge.copyToClipboard（动作类调用）。
+- 既有测试按新口径更新（属行为变更的正当测试更新，不是放宽）：
+  场次/记录/趋势不再直绑桥接，页面测试不再要求 loadTypingHistory，
+  快照读取属页面持有而非 UI 本体。
+- 测试：tests/test_qml_profile_snapshot.py。
