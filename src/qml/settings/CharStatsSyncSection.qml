@@ -52,6 +52,8 @@ ColumnLayout {
     property var dailyTrendDays: []
     // 按日单字榜单（Phase 9-part3，见 ADR-155）：只读展示今日单字
     // 三榜，与 CLI daily-ranking 子命令同一口径；查看不改库、不写盘。
+    // Phase 10-part3，见 ADR-160：展示区新增 DailyRankingBarChart
+    // 柱状图三张（最弱 / 最慢 / 练得最多各一图，分图不合图）。
     // Phase 9-part4，见 ADR-156：趋势卡与榜单卡内各加导出按钮
     // （按面板参数调 Bridge 系统保存对话框槽，导出成功与失败只改
     // 状态行、不碰展示区，导出失败走专用 exportFailed 信号）。
@@ -67,6 +69,11 @@ ColumnLayout {
     property string dailyRankingSlowestText: ""
     property string dailyRankingMostText: ""
     property string dailyRankingBucketsText: ""
+    // Phase 10-part3，见 ADR-160：存放 Loaded 信号的三榜原样
+    // 下发给 DailyRankingBarChart，只读展示；失败时清空，避免旧图残留。
+    property var dailyRankingWeakestEntries: []
+    property var dailyRankingSlowestEntries: []
+    property var dailyRankingMostEntries: []
 
     function _formatReportEntries(entries, mode) {
         if (!entries || entries.length === 0)
@@ -477,11 +484,39 @@ ColumnLayout {
         }
     }
 
-    // 榜单展示区（放卡片外，与报告展示区同款全宽文本行）。
+    // 榜单展示区（放卡片外，与报告展示区同款全宽文本行；
+    // Phase 10-part3：柱状图在前、文本明细在后）。
     ColumnLayout {
         Layout.fillWidth: true
         spacing: 4
         visible: dailyRankingLoaded
+
+        // Phase 10-part3，见 ADR-160：榜单柱状图在前、文本明细
+        // 在后，共享 dailyRankingLoaded 门控与同一 Loaded payload；
+        // 三榜量纲不同（% / ms / 次），各一图一轴，不合图、不双轴。
+        DailyRankingBarChart {
+            Layout.fillWidth: true
+            Layout.preferredHeight: 212
+            rankingEntries: dailyRankingWeakestEntries
+            metricField: "errorRate"
+            chartTitle: qsTr("最弱（错误率最高）")
+        }
+
+        DailyRankingBarChart {
+            Layout.fillWidth: true
+            Layout.preferredHeight: 212
+            rankingEntries: dailyRankingSlowestEntries
+            metricField: "avgMs"
+            chartTitle: qsTr("最慢（平均耗时最高）")
+        }
+
+        DailyRankingBarChart {
+            Layout.fillWidth: true
+            Layout.preferredHeight: 212
+            rankingEntries: dailyRankingMostEntries
+            metricField: "charCount"
+            chartTitle: qsTr("练得最多")
+        }
 
         Text {
             Layout.fillWidth: true
@@ -707,6 +742,9 @@ ColumnLayout {
                 .arg(totals.total_errors || 0)
                 .arg(totals.error_rate || 0)
                 .arg(totals.avg_ms || 0)
+            dailyRankingWeakestEntries = data.weakest_by_error_rate || []
+            dailyRankingSlowestEntries = data.slowest_by_avg_ms || []
+            dailyRankingMostEntries = data.most_practiced || []
             dailyRankingWeakestText = _formatDailyRankingEntries(data.weakest_by_error_rate, "error")
             dailyRankingSlowestText = _formatDailyRankingEntries(data.slowest_by_avg_ms, "slow")
             dailyRankingMostText = _formatDailyRankingEntries(data.most_practiced, "count")
@@ -718,6 +756,9 @@ ColumnLayout {
         }
         function onCharStatsDailyRankingFailed(message) {
             dailyRankingLoaded = false
+            dailyRankingWeakestEntries = []
+            dailyRankingSlowestEntries = []
+            dailyRankingMostEntries = []
             dailyRankingStatusText = qsTr("今日单字榜单生成失败：%1").arg(message)
         }
         function onCharStatsDailyRankingExported(data) {
