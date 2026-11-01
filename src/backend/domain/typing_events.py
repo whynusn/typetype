@@ -392,14 +392,19 @@ def _apply_text_committed(
 def replay(
     events: list[TypingEvent] | tuple[TypingEvent, ...],
     char_stats: CharStatsService | None = None,
+    penalized_speed_enabled: bool = False,
 ) -> TypingState:
-    """从事件日志折叠出状态（SessionReset 将累加器换新）。"""
+    """从事件日志折叠出状态（SessionReset 将累加器换新）。
+    错一罚五是会话级设置而非事件，故以参数传入并作用于每次换新的
+    状态（含 SessionReset 后），否则峰值在罚五开/关时与 live 分叉。"""
     from .services.typing_service import TypingState
 
     state = TypingState()
+    state.score_data.penalized_speed_enabled = penalized_speed_enabled
     for event in events:
         if isinstance(event, SessionReset):
             state = TypingState()
+            state.score_data.penalized_speed_enabled = penalized_speed_enabled
             continue
         apply_event(state, event, char_stats)
     return state
@@ -421,6 +426,7 @@ def states_equal(a: TypingState, b: TypingState) -> bool:
         "peak_code_length",
         "biao_ding_count",
         "slow_chars",
+        "penalized_speed_enabled",
     )
     if any(getattr(sa, f) != getattr(sb, f) for f in score_fields):
         return False

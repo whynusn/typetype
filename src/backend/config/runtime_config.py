@@ -291,13 +291,19 @@ class TypingConfig:
 
     - chord_mode_enabled：和弦模式开关。开启后一次提交按实际提交字符数
       计逻辑击键，多个物理按键组成的和弦不再逐个物理键累加。
+    - penalized_speed_enabled：错一罚五开关（ADR-147）。开启后速度
+      改用有效字数（已打字数 - 错字数 × 5，最低为 0）计算，默认关，
+      因开启会改变现有速度体验、旧分数不可比。
     """
 
     chord_mode_enabled: bool = False
+    penalized_speed_enabled: bool = False
 
     def __post_init__(self) -> None:
         if not isinstance(self.chord_mode_enabled, bool):
             self.chord_mode_enabled = False
+        if not isinstance(self.penalized_speed_enabled, bool):
+            self.penalized_speed_enabled = False
 
 
 @dataclass
@@ -914,6 +920,9 @@ class RuntimeConfig:
             chord_mode_enabled=cls._safe_bool(
                 typing_data.get("chord_mode_enabled"), False
             ),
+            penalized_speed_enabled=cls._safe_bool(
+                typing_data.get("penalized_speed_enabled"), False
+            ),
         )
 
         wp_data = data.get("weak_practice", {})
@@ -1466,6 +1475,7 @@ class RuntimeConfig:
             },
             "typing": {
                 "chord_mode_enabled": self.typing.chord_mode_enabled,
+                "penalized_speed_enabled": self.typing.penalized_speed_enabled,
             },
             "weak_practice": {
                 "char_count": self.weak_practice.char_count,
@@ -1547,10 +1557,17 @@ class RuntimeConfig:
         self.typing_history_max_records = max(100, min(int(max_records), 100000))
         self._save_to_file()
 
-    def update_typing_config(self, *, chord_mode_enabled: bool | None = None) -> None:
-        """更新打字统计配置并持久化到 config.json（typing 段，ADR-145）。"""
+    def update_typing_config(
+        self,
+        *,
+        chord_mode_enabled: bool | None = None,
+        penalized_speed_enabled: bool | None = None,
+    ) -> None:
+        """更新打字统计配置并持久化到 config.json（typing 段，ADR-145/147）。"""
         if chord_mode_enabled is not None:
             self.typing.chord_mode_enabled = bool(chord_mode_enabled)
+        if penalized_speed_enabled is not None:
+            self.typing.penalized_speed_enabled = bool(penalized_speed_enabled)
         self._save_to_file()
 
     def update_weak_practice_config(

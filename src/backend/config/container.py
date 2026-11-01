@@ -356,7 +356,12 @@ def create_services(infra: Infra, runtime_config: RuntimeConfig) -> Services:
     if common_chars:
         char_stats_service.warm_chars(common_chars)
 
-    typing_service = TypingService(char_stats_service=char_stats_service)
+    typing_service = TypingService(
+        char_stats_service=char_stats_service,
+        penalized_speed_provider=lambda: bool(
+            runtime_config.typing.penalized_speed_enabled
+        ),
+    )
 
     return Services(
         char_stats=char_stats_service,

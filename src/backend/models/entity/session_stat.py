@@ -33,6 +33,10 @@ class SessionStat:
     peak_key_stroke: float = 0.0
     peak_code_length: float = 0.0
 
+    # 错一罚五开关（ADR-147）：由 TypingService 从配置同步，默认关；
+    # 开启后 speed 改用 penalized_char_count 计算，旧分数不可比。
+    penalized_speed_enabled: bool = False
+
     # 慢字列表 [(char, seconds), ...]
     # 打词率（0~100）
     word_typing_rate: float = 0.0
@@ -57,10 +61,20 @@ class SessionStat:
             self.date = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
     @property
+    def penalized_char_count(self) -> int:
+        """错一罚五：有效字数 = 已打字数 - 错字数 × 5，最低为 0。"""
+        return max(0, self.char_count - self.wrong_char_count * 5)
+
+    @property
     def speed(self) -> float:
         if self.time == 0:
             return 0.0
-        return self.char_count * 60 / self.time
+        counted = (
+            self.penalized_char_count
+            if self.penalized_speed_enabled
+            else self.char_count
+        )
+        return counted * 60 / self.time
 
     @property
     def keyStroke(self) -> float:
