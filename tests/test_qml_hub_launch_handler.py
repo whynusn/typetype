@@ -104,8 +104,9 @@ def test_component_criteria_split_keeps_save_set_difference():
 
 def test_component_launch_branches_keep_original_semantics():
     code = _code(_read(COMPONENT))
-    # 分片源：钳制与全文覆盖。
-    assert "index = Math.max(1, Math.min(index, root.totalSlices))" in code
+    # 分片源：历史恢复优先（见 test_segmented_source_restores_history_segment_size），
+    # 钳制用重算后的总段数，全文覆盖不变。
+    assert "index = Math.max(1, Math.min(index, totalSlices))" in code
     assert "if (fullText) { size = request.fullSize; index = 1 }" in code
     # 联邦分片：segmentSize 分片取 sliceSize、全文取 totalChars。
     assert (
@@ -130,6 +131,20 @@ def test_component_launch_branches_keep_original_semantics():
         < code.index("root.navigateRequested()", seg)
         < code.index("root.segmentedLaunchRequested", seg)
     )
+
+
+def test_segmented_source_restores_history_segment_size():
+    """分片源恢复：rp 的 slice_size / current_slice 优先于面板值，
+    总段数按恢复后的段大小重算（fork wllwwa 37d5d56 在 HubLaunchHandler 的重实现）。"""
+    code = _code(_read(COMPONENT))
+    start = code.index("function startSegmentedSource(request, rp)")
+    end = code.index("function startFederatedEntry", start)
+    body = code[start:end]
+    assert "var s = rp || {}" in body
+    assert "var size = s.slice_size > 0 ? s.slice_size : root.sliceSize" in body
+    assert "var index = s.current_slice > 0 ? s.current_slice : root.startSlice" in body
+    assert "Math.ceil(request.fullSize / size)" in body
+    assert "Math.min(index, totalSlices)" in body
 
 
 def test_component_does_not_touch_business_objects():
