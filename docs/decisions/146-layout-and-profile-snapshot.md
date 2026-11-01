@@ -28,7 +28,19 @@ TypingMainLayout，ProfilePage 仅 56 行编排、四组件直绑桥接历史信
 - 测试：tests/test_qml_upper_pane_scroll.py（QML 文本断言，同款
   fork 验收口径，另加动画时长与缓动断言）。
 
+## 子部分 2（已落地）：拖动分隔线
+
+- TypingMainLayout：upperPaneHeight（默认 4 倍行高，拖动赋值后断开
+  初始绑定，与 fork 一致）、upperPaneMinHeight（2 倍行高/80）、
+  upperPaneMaxHeight=600、resizingUpperPane、setUpperPaneHeight
+  钳制；UpperPane preferred/min 改走该属性；分隔线为 1px 灰条 +
+  10px 命中区 MouseArea（SizeVerCursor、preventStealing），拖动按
+  root 坐标差值改高度；拖动期间全布局覆盖 MouseArea（NoButton、
+  SizeVerCursor）防子项改写光标；本文件未引 RinUI，分隔线用回退灰。
+- 既有布局测试的「4 倍行高」断言按新口径更新（属行为变更的正当
+  测试更新，不是放宽），默认值断言移入拖动测试。
+- 测试：tests/test_qml_typing_main_layout_drag.py。
+
 ## 待办
 
-- 拖动分隔线（TypingMainLayout，min/max 约束、拖动光标统一）。
 - 个人中心快照 + active 门控（四组件，见上）。
