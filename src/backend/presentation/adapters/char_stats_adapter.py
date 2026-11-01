@@ -98,6 +98,16 @@ class CharStatsAdapter(QObject):
     charStatsDailyDetailGuardedExported = Signal(dict)
     charStatsDailyDetailGuardBlocked = Signal(dict)
     charStatsDailyDetailGuardedExportFailed = Signal(str)
+    # 导出区间账本列表 QML 入口（Phase 13-part1，见 ADR-168）：
+    # 只读查看本机账本（Service.list_daily_export_ledger 同口径），
+    # 成功发 loaded（ledger_supported / entries），无服务或账本行
+    # 损坏发 failed；不支持账本的仓库仍发 loaded 但
+    # ledger_supported 为 False、entries 为空——调用方不得把
+    # “无账本”读成“无重叠导出”，与 ADR-165 退化语义一致。
+    # 本方法不写盘、不记账、不改库；查账本仍可走 CLI
+    # daily-export-ledger（完整指纹），QML 只展示指纹前 12 位。
+    charStatsDailyExportLedgerLoaded = Signal(dict)
+    charStatsDailyExportLedgerFailed = Signal(str)
 
     def __init__(self, char_stats_service: CharStatsService | None = None):
         super().__init__()
@@ -774,6 +784,39 @@ class CharStatsAdapter(QObject):
                 "ledger_supported": ledger_supported,
             }
         )
+
+    @Slot()
+    def loadDailyExportLedger(self) -> None:
+        """只读加载本机按日明细导出区间账本（Phase 13-part1，见 ADR-168）。
+
+        直通 CharStatsService.list_daily_export_ledger：不 flush、
+        不写库、不记账。无服务时发 failed；账本行损坏（缺字段 /
+        类型非法）时发 failed，不发含糊的 loaded。账本不支持时
+        仍发 loaded（ledger_supported 为 False、entries 为空），
+        由 QML 展示“无账本能力”而非“暂无记录”。
+        """
+        if not self._char_stats_service:
+            self.charStatsDailyExportLedgerFailed.emit(
+                "字符统计服务不可用，无法查看导出区间账本"
+            )
+            return
+        try:
+            ledger = self._char_stats_service.list_daily_export_ledger()
+            entries = ledger.get("entries", [])
+            for row in entries:
+                _ = (
+                    str(row["fingerprint"]),
+                    str(row["start_day"]),
+                    str(row["end_day"]),
+                    int(row["row_count"]),
+                    str(row["exported_at"]),
+                )
+        except (ValueError, TypeError, KeyError, AttributeError) as exc:
+            self.charStatsDailyExportLedgerFailed.emit(
+                f"导出区间账本损坏，无法查看：{exc}"
+            )
+            return
+        self.charStatsDailyExportLedgerLoaded.emit(ledger)
 
     def previewDailyDetailImport(self, path: str) -> None:
         """干跑按日明细导入：只算加法合并报告，不写盘（Phase 11-part2，见 ADR-163）。

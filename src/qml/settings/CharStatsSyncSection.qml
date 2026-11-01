@@ -96,6 +96,14 @@ ColumnLayout {
     property int pendingDailyDetailNew: 0
     property int pendingDailyDetailChanged: 0
     property string pendingDailyDetailChangedRowsText: ""
+    // 导出区间账本列表（Phase 13-part1，见 ADR-168）：只读查看
+    // 本机账本（与 CLI daily-export-ledger 同口径，QML 只展示
+    // 指纹前 12 位）；查看不写盘、不记账、不改库。无账本能力时
+    // loaded 仍为假，状态行明示“无账本能力”，不得把空列表读成
+    // “无重叠导出”；失败时清空旧列表，避免旧账本残留。
+    property var dailyExportLedgerEntries: []
+    property bool dailyExportLedgerLoaded: false
+    property string dailyExportLedgerStatusText: qsTr("尚未查看：点“查看导出区间账本”列出本机已记账的守卫导出区间")
 
     function _formatReportEntries(entries, mode) {
         if (!entries || entries.length === 0)
@@ -127,6 +135,19 @@ ColumnLayout {
                 parts.push(e.ch + " " + e.charCount + "次")
         }
         return parts.join("、")
+    }
+
+    function _formatDailyExportLedger(entries) {
+        if (!entries || entries.length === 0)
+            return qsTr("暂无守卫导出记录（尚未有记账的守卫导出）")
+        var parts = []
+        for (var i = 0; i < entries.length; i++) {
+            var e = entries[i]
+            var fp = e.fingerprint ? String(e.fingerprint).substring(0, 12) : ""
+            parts.push(e.start_day + " 至 " + e.end_day + "（共 " + e.row_count
+                + " 行，导出于 " + e.exported_at + "，指纹 " + fp + "…）")
+        }
+        return parts.join("\n")
     }
 
     function _formatDailyTrend(days) {
@@ -282,6 +303,45 @@ ColumnLayout {
                 Layout.fillWidth: true
                 wrapMode: Text.WordWrap
                 text: dailyDetailStatusText
+                typography: Typography.Caption
+                color: Theme.currentTheme.colors.textSecondaryColor
+            }
+        }
+    }
+
+    SettingCard {
+        Layout.fillWidth: true
+        title: qsTr("导出区间账本")
+        icon.name: "ic_fluent_document_text_20_regular"
+        description: qsTr("只读列出本机守卫导出账本：每次记账的守卫导出的声明区间、行数与导出时间；查看不写盘、不记账。完整指纹查账本请走 CLI daily-export-ledger")
+
+        ColumnLayout {
+            spacing: 8
+
+            RowLayout {
+                spacing: 8
+
+                Button {
+                    text: qsTr("查看导出区间账本")
+                    onClicked: {
+                        if (appBridge) appBridge.loadCharStatsDailyExportLedger()
+                    }
+                }
+            }
+
+            Text {
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+                visible: dailyExportLedgerLoaded
+                text: _formatDailyExportLedger(dailyExportLedgerEntries)
+                typography: Typography.Caption
+                color: Theme.currentTheme.colors.textSecondaryColor
+            }
+
+            Text {
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+                text: dailyExportLedgerStatusText
                 typography: Typography.Caption
                 color: Theme.currentTheme.colors.textSecondaryColor
             }
@@ -975,6 +1035,25 @@ ColumnLayout {
             dailyDetailGuardBlocked = false
             pendingGuardedDailyDetailPath = ""
             dailyDetailStatusText = qsTr("守卫导出失败：%1").arg(message)
+        }
+        function onCharStatsDailyExportLedgerLoaded(data) {
+            if (!data.ledger_supported) {
+                dailyExportLedgerLoaded = false
+                dailyExportLedgerEntries = []
+                dailyExportLedgerStatusText = qsTr("本机无账本能力（旧库或无日仓），账本列表不可用；这不等于“无重叠导出”")
+                return
+            }
+            dailyExportLedgerLoaded = true
+            dailyExportLedgerEntries = data.entries
+            if (!data.entries || data.entries.length === 0)
+                dailyExportLedgerStatusText = qsTr("暂无守卫导出记录（尚未有记账的守卫导出）")
+            else
+                dailyExportLedgerStatusText = qsTr("导出区间账本已加载：共 %1 条").arg(data.entries.length)
+        }
+        function onCharStatsDailyExportLedgerFailed(message) {
+            dailyExportLedgerLoaded = false
+            dailyExportLedgerEntries = []
+            dailyExportLedgerStatusText = qsTr("导出区间账本查看失败：%1").arg(message)
         }
         function onCharStatsDailyDetailImportPreviewed(data) {
             if (data.already_imported) {

@@ -139,6 +139,8 @@ class Bridge(QObject):
     charStatsDailyDetailGuardedExported = Signal(dict)
     charStatsDailyDetailGuardBlocked = Signal(dict)
     charStatsDailyDetailGuardedExportFailed = Signal(str)
+    charStatsDailyExportLedgerLoaded = Signal(dict)
+    charStatsDailyExportLedgerFailed = Signal(str)
     uploadResult = Signal(bool, str, int)  # (success, message, server_text_id)
     textFileLoaded = Signal(str)  # 文件导入：预览内容
     textFilePathLoaded = Signal(str)  # 文件导入：文件路径（用于上传）
@@ -544,6 +546,12 @@ class Bridge(QObject):
         )
         self._char_stats_adapter.charStatsDailyDetailGuardedExportFailed.connect(
             self.charStatsDailyDetailGuardedExportFailed.emit
+        )
+        self._char_stats_adapter.charStatsDailyExportLedgerLoaded.connect(
+            self.charStatsDailyExportLedgerLoaded.emit
+        )
+        self._char_stats_adapter.charStatsDailyExportLedgerFailed.connect(
+            self.charStatsDailyExportLedgerFailed.emit
         )
 
     def _connect_upload_signals(self) -> None:
@@ -1699,6 +1707,15 @@ class Bridge(QObject):
     ) -> None:
         """不经对话框守卫导出按日明细到指定路径（供测试与程序化调用）。"""
         self._char_stats_adapter.exportDailyDetailGuarded(path, days, allow_overlap)
+
+    @Slot()
+    def loadCharStatsDailyExportLedger(self) -> None:
+        """直通 Adapter 只读查看导出区间账本（Phase 13-part1，见 ADR-168）。
+
+        无对话框、无写盘：QML 点“查看导出区间账本”即调本槽，
+        结果经 charStatsDailyExportLedgerLoaded / Failed 回到 QML。
+        """
+        self._char_stats_adapter.loadDailyExportLedger()
 
     @Slot()
     def previewCharStatsDailyDetailImport(self) -> None:
