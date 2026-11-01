@@ -137,7 +137,9 @@ def test_component_declares_inputs_aliases_and_signals():
         "SliceStatusBar {",
         "HistoryArea {",
         "TypingTotalsBar {",
-        "Layout.preferredHeight: root.lineHeight * 4",
+        # ADR-146 子部分 2：上 pane 高度改走可拖动属性，默认值仍为 4 倍行高
+        # （见 test_qml_typing_main_layout_drag.py 的默认值断言）。
+        "Layout.preferredHeight: root.upperPaneHeight",
         "Layout.preferredHeight: root.lineHeight > 0 ? root.lineHeight * 3 : 80",
         "Layout.minimumHeight: 72",
     ):

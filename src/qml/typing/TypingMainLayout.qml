@@ -77,6 +77,19 @@ Item {
     property string totalsTitleText: "TypeType"
     property string totalsStatsText: ""
 
+    // 跟打区高度拖动（ADR-146 子部分 2，fork 3679751 拖动部分重实现）：
+    // 上 pane 高度默认 4 倍行高，拖动后显式赋值会断开该初始绑定，
+    // 此后行高变化不再自动重置用户拖出的高度，与 fork 行为一致。
+    property real upperPaneHeight: root.lineHeight > 0 ? root.lineHeight * 4 : 80
+    readonly property real upperPaneMinHeight: root.lineHeight > 0 ? root.lineHeight * 2 : 80
+    readonly property real upperPaneMaxHeight: 600
+    property bool resizingUpperPane: false
+
+    function setUpperPaneHeight(height) {
+        upperPaneHeight = Math.max(upperPaneMinHeight,
+            Math.min(upperPaneMaxHeight, height));
+    }
+
     // ---- 布局内对象转发（别名）----
     property alias toolLine: toolLineItem
     property alias upperPane: upperPaneItem
@@ -151,8 +164,48 @@ Item {
                         fontSize: root.fontSize
                         fontFamily: root.fontFamily
                         Layout.fillWidth: true
-                        Layout.preferredHeight: root.lineHeight * 4
-                        Layout.minimumHeight: root.lineHeight > 0 ? root.lineHeight * 2 : 80
+                        Layout.preferredHeight: root.upperPaneHeight
+                        Layout.minimumHeight: root.upperPaneMinHeight
+                    }
+
+                    Rectangle {
+                        id: upperPaneResizeHandle
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 1
+                        // 本文件未引 RinUI（布局组件不直读主题），分隔线用
+                        // fork 的回退灰，避免新增主题依赖。
+                        color: "#c8c8c8"
+
+                        MouseArea {
+                            id: resizeArea
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.verticalCenter: parent.verticalCenter
+                            height: 10
+                            acceptedButtons: Qt.LeftButton
+                            preventStealing: true
+                            hoverEnabled: true
+                            cursorShape: Qt.SizeVerCursor
+                            property real dragStartPageY: 0
+                            property real dragStartHeight: 0
+
+                            onPressed: function(mouse) {
+                                dragStartPageY = resizeArea.mapToItem(
+                                    root, mouse.x, mouse.y).y;
+                                dragStartHeight = root.upperPaneHeight;
+                                root.resizingUpperPane = true;
+                            }
+                            onPositionChanged: function(mouse) {
+                                if (pressed) {
+                                    var pageY = resizeArea.mapToItem(
+                                        root, mouse.x, mouse.y).y;
+                                    root.setUpperPaneHeight(
+                                        dragStartHeight + pageY - dragStartPageY);
+                                }
+                            }
+                            onReleased: root.resizingUpperPane = false
+                            onCanceled: root.resizingUpperPane = false
+                        }
                     }
 
                     ScoreArea {
@@ -226,5 +279,16 @@ Item {
             titleText: root.totalsTitleText
             statsText: root.totalsStatsText
         }
+    }
+
+    // 拖动期间覆盖整个布局，避免文本区等子项改写光标样式。
+    MouseArea {
+        anchors.fill: parent
+        z: 999
+        visible: root.resizingUpperPane
+        enabled: visible
+        hoverEnabled: true
+        acceptedButtons: Qt.NoButton
+        cursorShape: Qt.SizeVerCursor
     }
 }
