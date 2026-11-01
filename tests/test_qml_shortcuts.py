@@ -89,6 +89,47 @@ def test_lower_pane_rejects_middle_cursor_edits():
     assert "textArea.text = root.lastText" in source
 
 
+def test_typing_panes_disable_horizontal_scrollbars():
+    upper_pane = PROJECT_ROOT / "src/qml/typing/UpperPane.qml"
+    lower_pane = PROJECT_ROOT / "src/qml/typing/LowerPane.qml"
+
+    for pane in (upper_pane, lower_pane):
+        source = pane.read_text(encoding="utf-8")
+
+        assert "QQC.ScrollBar.horizontal: QQC.ScrollBar {" in source
+        assert "policy: QQC.ScrollBar.AlwaysOff" in source
+        assert "QQC.ScrollBar.vertical: QQC.ScrollBar {" in source
+        assert "policy: QQC.ScrollBar.AsNeeded" in source
+
+
+def test_linux_preedit_backspace_counts_as_backspace():
+    lower_pane = PROJECT_ROOT / "src/qml/typing/LowerPane.qml"
+
+    source = lower_pane.read_text(encoding="utf-8")
+
+    assert "function isPreeditBackspace(preedit, growLength)" in source
+    assert "root.lastPreeditText.indexOf(preedit) === 0" in source
+    assert "var preeditBackspace = isPreeditBackspace(preeditText, growLength)" in source
+    assert (
+        "if (preeditBackspace && !root.preeditBackspaceCountedOnPressed)"
+        in source
+    )
+
+
+def test_committed_text_backspace_does_not_count_as_backspace():
+    lower_pane = PROJECT_ROOT / "src/qml/typing/LowerPane.qml"
+
+    source = lower_pane.read_text(encoding="utf-8")
+
+    assert (
+        "event.key === Qt.Key_Backspace && appBridge "
+        "&& !appBridge.isSpecialPlatform && preeditText.length > 0"
+    ) in source
+    assert "root.preeditBackspaceCountedOnPressed = true" in source
+    assert "if (growLength < 0)" in source
+    assert "appBridge.accumulateCorrection();" in source
+
+
 def test_main_window_auto_pauses_when_deactivated():
     main_qml = QML_DIR / "Main.qml"
     source = main_qml.read_text(encoding="utf-8")

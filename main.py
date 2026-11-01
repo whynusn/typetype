@@ -24,6 +24,7 @@ from src.backend.config.font_setup import (
     setup_quick_controls_style,
 )
 from src.backend.config.runtime_config import RuntimeConfig
+from src.backend.integration.wayland_clipboard_reader import WaylandClipboardReader
 from src.backend.presentation.bridge import Bridge
 from src.backend.utils.logger import (
     install_qt_message_handler,
@@ -76,7 +77,8 @@ def bootstrap(argv: list[str] | None = None) -> AppRuntime:
     providers = create_providers(runtime_config, infra)
     clipboard = QApplication.clipboard()
     gateways = create_gateways(runtime_config, providers, infra, repos, clipboard)
-    use_cases = create_use_cases(gateways, repos, providers, clipboard)
+    clipboard_reader = WaylandClipboardReader(clipboard)
+    use_cases = create_use_cases(gateways, repos, providers, clipboard_reader)
     services = create_services(infra, runtime_config)
     adapters = create_adapters(
         services, gateways, use_cases, providers, infra, runtime_config

@@ -55,6 +55,7 @@ class TextAdapter(QObject):
         self._file_segment_provider_cls = file_segment_provider_cls
         self._in_memory_provider_cls = in_memory_provider_cls
         self._text_loading = False
+        self._segment_no = ""
         self._thread_pool = QThreadPool.globalInstance()
         self._load_generation = 0
         self._preview_generation = 0
@@ -70,6 +71,7 @@ class TextAdapter(QObject):
         """失效当前普通载文和本地预览 worker。"""
         self._load_generation += 1
         self._preview_generation += 1
+        self._segment_no = ""
         self._set_text_loading(False)
 
     def _next_load_generation(self) -> int:
@@ -86,6 +88,7 @@ class TextAdapter(QObject):
         text = result.text if hasattr(result, "text") else str(result)
         text_id = result.text_id if hasattr(result, "text_id") else None
         source_label = result.source_label if hasattr(result, "source_label") else ""
+        self._segment_no = getattr(result, "segment_no", "") or ""
         if not isinstance(text, str):
             self.textLoadFailed.emit("加载文本失败：返回数据格式错误")
             return
@@ -197,6 +200,10 @@ class TextAdapter(QObject):
     @property
     def text_loading(self) -> bool:
         return self._text_loading
+
+    @property
+    def segment_no(self) -> str:
+        return self._segment_no
 
     def get_source_options(self) -> list[dict[str, str | bool]]:
         """获取 UI 可选的来源列表（全部来源，用于载文下拉框）。"""
