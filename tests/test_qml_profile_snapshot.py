@@ -10,6 +10,7 @@ from pathlib import Path
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 PROFILE_DIR = PROJECT_ROOT / "src/qml/profile"
 PAGE = PROJECT_ROOT / "src/qml/pages/ProfilePage.qml"
+SNAPSHOT = PROFILE_DIR / "ProfileSnapshot.qml"
 
 
 def _read(path: Path) -> str:
@@ -17,7 +18,7 @@ def _read(path: Path) -> str:
 
 
 def test_page_holds_snapshot_and_active_gate():
-    code = _read(PAGE)
+    code = _read(SNAPSHOT)
     assert "id: root" in code
     assert "property var typingHistoryRecords: []" in code
     assert "property var typingHistoryDailyTrend: []" in code
@@ -32,13 +33,14 @@ def test_page_holds_snapshot_and_active_gate():
     assert "typingHistoryCount = appBridge.typingHistoryCount;" in code
     assert "typingHistoryRecords = appBridge.typingHistoryRecords;" in code
     assert "typingHistoryDailyTrend = appBridge.typingHistoryDailyTrend;" in code
-    # 快照下发到四个区块
-    assert "typingHistoryCount: root.typingHistoryCount" in code
-    assert "todayTypedChars: root.todayTypedChars" in code
-    assert "typingHistoryDailyTrend: root.typingHistoryDailyTrend" in code
-    assert "typingHistoryRecords: root.typingHistoryRecords" in code
     # 进入时直接读快照，不再只发 load 信号等组件各自重读
     assert "appBridge.loadTypingHistory()" not in code
+    page = _read(PAGE)
+    assert "ProfileSnapshot {" in page
+    assert "active: root.active" in page
+    assert "typingHistoryCount: profileSnapshot.typingHistoryCount" in page
+    assert "typingHistoryDailyTrend: profileSnapshot.typingHistoryDailyTrend" in page
+    assert "typingHistoryRecords: profileSnapshot.typingHistoryRecords" in page
 
 
 def test_components_consume_snapshot_not_bridge_history():

@@ -155,11 +155,10 @@ def test_page_only_orchestrates_four_blocks():
         "ProfileRecentResults",
     ):
         assert f"{component} {{" in code
-    assert "onActiveChanged" in code
-    # ADR-146 子部分 3：页面持有快照（故含桥接历史属性读取），
-    # 但仍不持有任何区块 UI 本体；进入时直接读快照，不再只发信号。
-    assert "refreshHistoryRecords()" in code
-    assert "refreshHistorySummary()" in code
+    # ADR-146 子部分 3：快照本体在 ProfileSnapshot 组件（页面根级
+    # 具名函数须清零），页面只做实例化、active 供给与快照下发。
+    assert "ProfileSnapshot {" in code
+    assert "active: root.active" in code
     assert "appBridge.loadTypingHistory()" not in code
     assert "readonly property int __lg: 24" in code
     for residue in (
