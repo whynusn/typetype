@@ -143,6 +143,7 @@ class Bridge(QObject):
     # 会话状态机信号
     scriptsEnabledChanged = Signal()
     chordModeChanged = Signal()
+    penalizedSpeedChanged = Signal()
     windowTitleChanged = Signal()
     textTitleChanged = Signal()
     textSourceOptionsChanged = Signal()
@@ -901,6 +902,13 @@ class Bridge(QObject):
     def scriptsEnabled(self) -> bool:
         """ott-script（L3）脚本是否启用。"""
         return self._text_adapter.runtime_config.ott.scripts_enabled
+
+    @Property(bool, notify=penalizedSpeedChanged)
+    def penalizedSpeedEnabled(self) -> bool:
+        """错一罚五是否开启（速度改用有效字数计算，默认关）。"""
+        rc = getattr(self._text_adapter, "runtime_config", None)
+        typing_cfg = getattr(rc, "typing", None)
+        return bool(getattr(typing_cfg, "penalized_speed_enabled", False))
 
     @Property(bool, notify=chordModeChanged)
     def chordModeEnabled(self) -> bool:
@@ -2717,6 +2725,21 @@ class Bridge(QObject):
             primary_url=primary_url,
             mirror_url=mirror_url,
         )
+
+    @Slot(bool)
+    def setPenalizedSpeedEnabled(self, enabled: bool) -> None:
+        """更新错一罚五开关并持久化，立即同步当前会话的 speed 口径。"""
+        if self.penalizedSpeedEnabled == bool(enabled):
+            return
+        rc = getattr(self._text_adapter, "runtime_config", None)
+        updater = getattr(rc, "update_typing_config", None)
+        if updater is None:
+            return
+        updater(penalized_speed_enabled=bool(enabled))
+        sync = getattr(self._typing_adapter, "sync_penalized_speed", None)
+        if sync is not None:
+            sync()
+        self.penalizedSpeedChanged.emit()
 
     @Slot(bool)
     def setChordModeEnabled(self, enabled: bool) -> None:

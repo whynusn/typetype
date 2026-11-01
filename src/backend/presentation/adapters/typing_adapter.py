@@ -164,6 +164,13 @@ class TypingAdapter(QObject):
         self.keyStrokeChanged.emit()
         self.keyAccuracyChanged.emit()
 
+    def sync_penalized_speed(self) -> None:
+        """把错一罚五开关同步进当前会话（开关切换时立即生效）。"""
+        sync = getattr(self._typing_service, "sync_penalized_speed", None)
+        if sync is not None:
+            sync()
+        self._emit_typing_signals()
+
     @property
     def chord_mode_enabled(self) -> bool:
         """当前是否开启和弦模式（实时读取配置，未注入配置时视为关闭）。"""

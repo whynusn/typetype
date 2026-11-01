@@ -114,6 +114,7 @@ class TypingService:
         self,
         char_stats_service: CharStatsService | None = None,
         clock: Callable[[], float] = monotonic,
+        penalized_speed_provider: Callable[[], bool] | None = None,
     ):
         self._state = TypingState()
         self._char_stats_service = char_stats_service
@@ -127,6 +128,8 @@ class TypingService:
         # 草稿，不进 TypingState，故回放比对时不看它们；用时本身仍经
         # TimeAdvanced 事件落到状态，live 与回放一致。
         self._clock = clock
+        self._penalized_speed_provider = penalized_speed_provider
+        self._sync_penalized_speed()
         self._elapsed_base: float = 0.0
         self._run_start: float | None = None
 
@@ -145,9 +148,33 @@ class TypingService:
         """事件日志是否因超限丢过最旧事件（此时回放可能不再等价）。"""
         return self._events_truncated
 
+    def _penalized_speed_enabled(self) -> bool:
+        if self._penalized_speed_provider is None:
+            return False
+        try:
+            return bool(self._penalized_speed_provider())
+        except Exception:
+            return False
+
+    def _sync_penalized_speed(self) -> None:
+        """把配置开关同步进当前 score_data（speed 的唯一口径，ADR-147）。
+        回放侧以同一参数重建，峰值才不会在罚五开/关时分叉。"""
+        self._state.score_data.penalized_speed_enabled = self._penalized_speed_enabled()
+
+    def sync_penalized_speed(self) -> None:
+        """供 Adapter 在开关切换时立即同步，无需等下一个事件。"""
+        self._sync_penalized_speed()
+
     def verify_replay(self) -> bool:
         """回放等价性：事件日志折叠出的状态与 live 状态逐项一致。"""
-        return states_equal(replay(self._events), self._state)
+        self._sync_penalized_speed()
+        return states_equal(
+            replay(
+                self._events,
+                penalized_speed_enabled=self._penalized_speed_enabled(),
+            ),
+            self._state,
+        )
 
     def _append_event(self, event: TypingEvent) -> None:
         self._events.append(event)
@@ -159,6 +186,7 @@ class TypingService:
     def _record(self, event: TypingEvent) -> None:
         self._append_event(event)
         apply_event(self._state, event, self._char_stats_service)
+        self._sync_penalized_speed()
 
     @property
     def state(self) -> TypingState:
@@ -302,6 +330,7 @@ class TypingService:
         self._events_truncated = False
         self._events.append(SessionReset())
         self._state = TypingState()
+        self._sync_penalized_speed()
         self._elapsed_base = 0.0
         self._run_start = None
 
