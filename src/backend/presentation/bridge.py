@@ -119,6 +119,8 @@ class Bridge(QObject):
     charStatsSyncFailed = Signal(str)
     charStatsSyncRestorePreviewed = Signal(dict)
     charStatsSyncRestored = Signal(dict)
+    charStatsReportLoaded = Signal(dict)
+    charStatsReportFailed = Signal(str)
     uploadResult = Signal(bool, str, int)  # (success, message, server_text_id)
     textFileLoaded = Signal(str)  # 文件导入：预览内容
     textFilePathLoaded = Signal(str)  # 文件导入：文件路径（用于上传）
@@ -459,6 +461,12 @@ class Bridge(QObject):
         )
         self._char_stats_adapter.charStatsSyncRestored.connect(
             self.charStatsSyncRestored.emit
+        )
+        self._char_stats_adapter.charStatsReportLoaded.connect(
+            self.charStatsReportLoaded.emit
+        )
+        self._char_stats_adapter.charStatsReportFailed.connect(
+            self.charStatsReportFailed.emit
         )
 
     def _connect_upload_signals(self) -> None:
@@ -1381,6 +1389,19 @@ class Bridge(QObject):
         为空表示调用方显式放弃备份。QML 确认路径恒传备份路径。
         """
         self._char_stats_adapter.restoreSnapshot(path, backup_path)
+
+    @Slot()
+    @Slot(int)
+    @Slot(int, int)
+    def buildCharStatsReport(self, top_n: int = 10, min_count: int = 5) -> None:
+        """生成本地学习分析报告（Phase 8-part2，见 ADR-140）。
+
+        直通 CharStatsAdapter.buildReport：只读聚合，不写盘、不改库；
+        结果经 charStatsReportLoaded 发给 QML，失败经
+        charStatsReportFailed。参数缺省与 CLI report 子命令一致
+        （top_n=10，min_count=5）。
+        """
+        self._char_stats_adapter.buildReport(top_n, min_count)
 
     @Slot(list)
     def requestLocalTextContents(self, source_keys: list) -> None:

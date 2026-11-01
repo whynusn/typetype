@@ -31,6 +31,11 @@ class CharStatsAdapter(QObject):
     # 清单，QML 确认对话框确认后才真正恢复；两步共用 failed 信号。
     charStatsSyncRestorePreviewed = Signal(dict)
     charStatsSyncRestored = Signal(dict)
+    # 学习分析报告 QML 入口（Phase 8-part2，见 ADR-140）：生成成功
+    # 发完整报告 dict（与 CLI report 子命令同一口径），参数非法或
+    # 无服务发失败信号；只读聚合，不写盘、不改库、不改快照语义。
+    charStatsReportLoaded = Signal(dict)
+    charStatsReportFailed = Signal(str)
 
     def __init__(self, char_stats_service: CharStatsService | None = None):
         super().__init__()
@@ -323,3 +328,23 @@ class CharStatsAdapter(QObject):
                 "backup_path": backup_path,
             }
         )
+
+    def buildReport(self, top_n: int = 10, min_count: int = 5) -> None:
+        """生成本地学习分析报告（Phase 8-part2，见 ADR-140）。
+
+        直通 CharStatsService.build_report()：先 flush 再读库全集，
+        只读聚合。参数非法（ValueError / TypeError）或无服务时发
+        failed 信号、不抛异常（QML 路径无 try 接应）；成功发
+        loaded 信号，带完整报告 dict（totals / 三榜 / 分桶）。
+        """
+        if not self._char_stats_service:
+            self.charStatsReportFailed.emit("字符统计服务不可用，无法生成学习报告")
+            return
+        try:
+            report = self._char_stats_service.build_report(
+                top_n=top_n, min_count=min_count
+            )
+        except (ValueError, TypeError) as exc:
+            self.charStatsReportFailed.emit(f"学习报告参数非法：{exc}")
+            return
+        self.charStatsReportLoaded.emit(report)

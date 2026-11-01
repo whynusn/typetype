@@ -20,6 +20,31 @@ ColumnLayout {
     property int pendingRestoreDeleted: 0
     property int pendingRestoreRestored: 0
     property string pendingRestoreCharsText: ""
+    // 学习分析报告（Phase 8-part2，见 ADR-140）：只读展示，与 CLI
+    // report 子命令同一口径；报告本身不写盘、不改库。
+    property string reportStatusText: qsTr("尚未生成：点“查看学习报告”即可只读聚合本机统计")
+    property bool reportLoaded: false
+    property string reportTotalsText: ""
+    property string reportWeakestText: ""
+    property string reportSlowestText: ""
+    property string reportMostText: ""
+    property string reportBucketsText: ""
+
+    function _formatReportEntries(entries, mode) {
+        if (!entries || entries.length === 0)
+            return qsTr("暂无达标字（需至少 5 次才进榜）")
+        var parts = []
+        for (var i = 0; i < entries.length; i++) {
+            var e = entries[i]
+            if (mode === "error")
+                parts.push(e.ch + " " + e.errorRate + "%（" + e.charCount + "次）")
+            else if (mode === "slow")
+                parts.push(e.ch + " " + e.avgMs + "ms（" + e.charCount + "次）")
+            else
+                parts.push(e.ch + " " + e.charCount + "次")
+        }
+        return parts.join("、")
+    }
 
     SettingSectionHeader {
         text: qsTr("字符统计同步")
@@ -92,6 +117,87 @@ ColumnLayout {
                 }
             }
         }
+    }
+
+    SettingCard {
+        Layout.fillWidth: true
+        title: qsTr("学习分析报告")
+        icon.name: "ic_fluent_document_text_20_regular"
+        description: qsTr("只读聚合本机统计：总量 + 三榜 + 错误率分桶；不改库、不写盘")
+
+        RowLayout {
+            spacing: 8
+
+            Button {
+                text: qsTr("查看学习报告")
+                highlighted: true
+                onClicked: {
+                    if (appBridge) appBridge.buildCharStatsReport()
+                }
+            }
+        }
+    }
+
+    // 报告展示区（放卡片外：SettingCard 内容槽为横向右区，放不下
+    // 多行榜单；与底部同步状态行同款全宽文本行）。
+    ColumnLayout {
+        Layout.fillWidth: true
+        spacing: 4
+        visible: reportLoaded
+
+        Text {
+            Layout.fillWidth: true
+            Layout.leftMargin: 16
+            wrapMode: Text.WordWrap
+            text: reportTotalsText
+            typography: Typography.Body
+            color: Theme.currentTheme.colors.textSecondaryColor
+        }
+
+        Text {
+            Layout.fillWidth: true
+            Layout.leftMargin: 16
+            wrapMode: Text.WordWrap
+            text: qsTr("最弱（错误率最高）：%1").arg(reportWeakestText)
+            typography: Typography.Caption
+            color: Theme.currentTheme.colors.textSecondaryColor
+        }
+
+        Text {
+            Layout.fillWidth: true
+            Layout.leftMargin: 16
+            wrapMode: Text.WordWrap
+            text: qsTr("最慢（平均耗时最高）：%1").arg(reportSlowestText)
+            typography: Typography.Caption
+            color: Theme.currentTheme.colors.textSecondaryColor
+        }
+
+        Text {
+            Layout.fillWidth: true
+            Layout.leftMargin: 16
+            wrapMode: Text.WordWrap
+            text: qsTr("练得最多：%1").arg(reportMostText)
+            typography: Typography.Caption
+            color: Theme.currentTheme.colors.textSecondaryColor
+        }
+
+        Text {
+            Layout.fillWidth: true
+            Layout.leftMargin: 16
+            wrapMode: Text.WordWrap
+            text: qsTr("错误率分桶（零错 / 低 / 中 / 高）：%1").arg(reportBucketsText)
+            typography: Typography.Caption
+            color: Theme.currentTheme.colors.textSecondaryColor
+        }
+    }
+
+    Text {
+        Layout.fillWidth: true
+        Layout.leftMargin: 16
+        wrapMode: Text.WordWrap
+        text: reportStatusText
+        typography: Typography.Caption
+        color: Theme.currentTheme.colors.textSecondaryColor
     }
 
     Dialog {
@@ -196,6 +302,27 @@ ColumnLayout {
                 .arg(data.restored)
                 .arg(data.deleted)
                 .arg(data.backup_path)
+        }
+        function onCharStatsReportLoaded(data) {
+            var totals = data.totals || {}
+            reportTotalsText = qsTr("共 %1 字，%2 次击键，%3 次错误，错误率 %4%，平均耗时 %5ms")
+                .arg(totals.distinct_chars || 0)
+                .arg(totals.total_keystrokes || 0)
+                .arg(totals.total_errors || 0)
+                .arg(totals.error_rate || 0)
+                .arg(totals.avg_ms || 0)
+            reportWeakestText = _formatReportEntries(data.weakest_by_error_rate, "error")
+            reportSlowestText = _formatReportEntries(data.slowest_by_avg_ms, "slow")
+            reportMostText = _formatReportEntries(data.most_practiced, "count")
+            var buckets = data.error_rate_buckets || {}
+            reportBucketsText = (buckets.zero || 0) + " / " + (buckets.low || 0)
+                + " / " + (buckets.medium || 0) + " / " + (buckets.high || 0)
+            reportLoaded = true
+            reportStatusText = qsTr("报告已生成（只读，未改库）")
+        }
+        function onCharStatsReportFailed(message) {
+            reportLoaded = false
+            reportStatusText = qsTr("报告生成失败：%1").arg(message)
         }
     }
 }
