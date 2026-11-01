@@ -76,6 +76,26 @@ def test_noop_commit_is_logged_but_changes_nothing():
     assert isinstance(service.events[-1], TextCommitted)
 
 
+def test_peaks_start_after_one_second():
+    """峰值守卫（ADR-143）：1 秒内不计峰值，1 秒后正常计入。"""
+    service = TypingService()
+    service.set_plain_doc(DOC)
+    service.set_total_chars(len(DOC))
+    service.start()
+    service.handle_committed_text("你好", 2)
+    service.accumulate_time(0.9)
+    service.update_peaks()
+    assert service.state.peak_speed == 0.0
+    assert service.state.peak_key_stroke == 0.0
+    assert service.state.peak_code_length == float("inf")
+    service.accumulate_time(0.1)
+    service.update_peaks()
+    assert service.state.peak_speed == service.state.score_data.speed
+    assert service.state.peak_key_stroke == service.state.score_data.keyStroke
+    assert service.state.peak_code_length == service.state.score_data.codeLength
+    assert service.verify_replay()
+
+
 def test_peak_snapshot_is_an_event():
     service = TypingService()
     service.set_plain_doc(DOC)
