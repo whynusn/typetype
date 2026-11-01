@@ -1,3 +1,4 @@
+from ..models.entity.char_daily_stat import DailyCharStat
 from ..models.entity.char_stat import CharStat
 
 
@@ -42,3 +43,9 @@ class NoopCharStatsRepository:
 
     def replace_all(self, stats: list[CharStat]) -> None:
         pass
+
+    def add_daily_batch(self, stats: list[DailyCharStat]) -> None:
+        pass
+
+    def get_daily_range(self, start_day: str, end_day: str) -> list[DailyCharStat]:
+        return []

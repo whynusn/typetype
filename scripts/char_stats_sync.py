@@ -6,6 +6,7 @@
     uv run python scripts/char_stats_sync.py import --file FILE [--db PATH] [--dry-run] [--backup-to FILE]
     uv run python scripts/char_stats_sync.py restore --file FILE [--db PATH]
     uv run python scripts/char_stats_sync.py report [--db PATH] [--out FILE] [--top-n N] [--min-count N]
+    uv run python scripts/char_stats_sync.py daily [--db PATH] [--out FILE] [--start YYYY-MM-DD] [--end YYYY-MM-DD]
 
 说明：
 - 不依赖服务器、不启动 UI、不 import Qt：导出本机字符统计库为
@@ -38,6 +39,10 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from src.backend.config.app_paths import char_stats_db_path  # noqa: E402
+from src.backend.domain.services.char_daily_report import (  # noqa: E402
+    build_daily_totals,
+    check_day_range,
+)
 from src.backend.domain.services.char_stats_report import (  # noqa: E402
     build_char_stats_report,
 )
@@ -213,6 +218,57 @@ def _cmd_report(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_daily(args: argparse.Namespace) -> int:
+    """daily 子命令（Phase 9-part1，见 ADR-153）：按天汇总总量。
+
+    只读：init_db 仅在库缺日表时补建表（幂等），不改累计表、
+    不改快照、不推进水位。--start / --end 缺省时取全部有记录
+    的天（起止取库中最小 / 最大 day，无记录时输出空列表）；
+    只给一端时另一端取同侧极值；日期非法或 start > end 时
+    返回码 2，写失败同样返回码 2。
+    """
+    repo = SqliteCharStatsRepository(db_path=args.db)
+    try:
+        repo.init_db()
+        if args.start is None and args.end is None:
+            rows = repo.get_daily_range("0000-01-01", "9999-12-31")
+        elif args.start is not None and args.end is not None:
+            # 双端齐给时先校验：空库也不得绕过 start > end 的拒绝。
+            try:
+                start, end = check_day_range(args.start, args.end)
+            except ValueError as exc:
+                print(f"错误：日期参数非法：{exc}", file=sys.stderr)
+                return 2
+            rows = repo.get_daily_range(start, end)
+        else:
+            all_rows = repo.get_daily_range("0000-01-01", "9999-12-31")
+            days = sorted({row.day for row in all_rows})
+            if not days:
+                rows = []
+            else:
+                start = args.start or days[0]
+                end = args.end or days[-1]
+                try:
+                    start, end = check_day_range(start, end)
+                except ValueError as exc:
+                    print(f"错误：日期参数非法：{exc}", file=sys.stderr)
+                    return 2
+                rows = repo.get_daily_range(start, end)
+        totals = build_daily_totals(rows)
+        text = json.dumps(totals, ensure_ascii=False, indent=2)
+        try:
+            if args.out:
+                Path(args.out).write_text(text + "\n", encoding="utf-8")
+            else:
+                print(text)
+        except OSError as exc:
+            print(f"错误：无法写入日汇总：{exc}", file=sys.stderr)
+            return 2
+    finally:
+        repo.close()
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="字符统计离线快照同步")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -263,6 +319,16 @@ def build_parser() -> argparse.ArgumentParser:
         help="进榜/进分桶的最少练习次数（缺省 5，防单样本噪声）",
     )
     reporter.set_defaults(func=_cmd_report)
+    daily = sub.add_parser("daily", help="按天汇总字符统计总量 JSON（只读，不改库）")
+    daily.add_argument("--db", default=_default_db(), help="字符统计库路径")
+    daily.add_argument("--out", default=None, help="输出文件（缺省 stdout）")
+    daily.add_argument(
+        "--start", default=None, help="起始日期 YYYY-MM-DD（缺省为最早记录日）"
+    )
+    daily.add_argument(
+        "--end", default=None, help="结束日期 YYYY-MM-DD（缺省为最晚记录日）"
+    )
+    daily.set_defaults(func=_cmd_daily)
     return parser
 
 

@@ -1,10 +1,13 @@
 import heapq
 from datetime import datetime
 
+from ...models.entity.char_daily_stat import DailyCharStat
 from ...models.entity.char_stat import CharStat
 from ...ports.async_executor import AsyncExecutor
+from ...ports.char_daily_stats_repository import CharDailyStatsRepository
 from ...ports.char_stats_repository import CharStatsRepository
 from ...utils.logger import log_debug, log_debug_enabled
+from .char_daily_report import build_daily_totals, check_day_range
 from .char_stats_report import build_char_stats_report
 from .char_stats_sync import merge_stats, snapshot_from_dict, snapshot_to_dict
 
@@ -55,13 +58,29 @@ class CharStatsService:
         self,
         repository: CharStatsRepository,
         async_executor: AsyncExecutor | None = None,
+        daily_repository: CharDailyStatsRepository | None = None,
     ):
         self._repo = repository
         self._async_executor = async_executor
+        # Phase 9-part1：日粒度仓。未显式传入时，累计仓本身若已
+        # 实现日协议（Sqlite / Noop 均已实现）即复用它，生产装配
+        # （container.py）无需改动；既不显式传入、累计仓又无日
+        # 方法的旧测试替身则日记录静默关闭，累计路径不受影响。
+        if daily_repository is not None:
+            self._daily_repo = daily_repository
+        elif isinstance(repository, CharDailyStatsRepository):
+            self._daily_repo = repository
+        else:
+            self._daily_repo = None
         self._cache: dict[str, CharStat] = {}  # 全局数据（持久化，弱字分析用）
         self._dirty: set[str] = set()  # 全局脏标记
         self._session_cache: dict[str, CharStat] = {}  # 会话数据（慢字统计用）
         self._session_dirty: set[str] = set()
+        # 日粒度待落库行：只含自上次 flush 以来新增的增量，键为
+        # (day, char)。flush 时经 add_daily_batch 加法合并进库后
+        # 清空——重复传入已落库行会 double-count，故清空是语义
+        # 的一部分，不是缓存清理。
+        self._daily_pending: dict[tuple[str, str], DailyCharStat] = {}
         self._repo.init_db()
 
     def accumulate(self, char: str, keystroke_ms: float, is_error: bool) -> None:
@@ -71,6 +90,16 @@ class CharStatsService:
             self._cache[char] = existing if existing else CharStat(char)
         self._cache[char].accumulate(keystroke_ms, is_error)
         self._dirty.add(char)
+
+        # Phase 9-part1：同一次击键同步记入当日行。day 取本地
+        # 日期（与 CharStat.last_seen 同一时钟源）；跨午夜的击键
+        # 自然落入新一天的键，不跨日合并。日仓缺失时跳过。
+        if self._daily_repo is not None:
+            day = datetime.now().strftime("%Y-%m-%d")
+            key = (day, char)
+            if key not in self._daily_pending:
+                self._daily_pending[key] = DailyCharStat(day=day, char=char)
+            self._daily_pending[key].accumulate(keystroke_ms, is_error)
 
         # 会话缓存（慢字统计，从零开始）
         if char not in self._session_cache:
@@ -97,23 +126,50 @@ class CharStatsService:
             if char not in self._cache:
                 self._cache[char] = CharStat(char)
 
-    def flush(self) -> None:
-        if not self._dirty:
+    def _flush_daily(self) -> None:
+        """把待落库日行加法合并进库并清空（Phase 9-part1）。
+
+        与累计 save_batch 的覆盖写不同：这里传的只是自上次
+        flush 以来的增量，库侧必须相加；清空后新击键重新累计，
+        故同一行不会被两次 flush 重复计入。
+        """
+        if not self._daily_pending or self._daily_repo is None:
+            self._daily_pending.clear()
             return
-        entries = [self._cache[c] for c in self._dirty if c in self._cache]
-        self._repo.save_batch(entries)
-        self._dirty.clear()
+        entries = list(self._daily_pending.values())
+        self._daily_pending.clear()
+        self._daily_repo.add_daily_batch(entries)
+
+    def flush(self) -> None:
+        if not self._dirty and not self._daily_pending:
+            return
+        if self._dirty:
+            entries = [self._cache[c] for c in self._dirty if c in self._cache]
+            self._repo.save_batch(entries)
+            self._dirty.clear()
+        self._flush_daily()
 
     def flush_async(self) -> None:
-        if not self._dirty:
+        if not self._dirty and not self._daily_pending:
             return
         entries = [self._cache[c] for c in self._dirty if c in self._cache]
         self._dirty.clear()
+        daily_entries = list(self._daily_pending.values())
+        self._daily_pending.clear()
+        daily_repo = self._daily_repo
 
         if self._async_executor:
-            self._async_executor.submit(lambda: self._repo.save_batch(entries))
+            if entries:
+                self._async_executor.submit(lambda: self._repo.save_batch(entries))
+            if daily_entries and daily_repo is not None:
+                self._async_executor.submit(
+                    lambda: daily_repo.add_daily_batch(daily_entries)
+                )
         else:
-            self._repo.save_batch(entries)
+            if entries:
+                self._repo.save_batch(entries)
+            if daily_entries and daily_repo is not None:
+                daily_repo.add_daily_batch(daily_entries)
 
     def get_weakest_chars(
         self,
@@ -146,6 +202,20 @@ class CharStatsService:
         return build_char_stats_report(
             self._repo.get_all(), top_n=top_n, min_count=min_count
         )
+
+    def daily_totals(self, start_day: str, end_day: str) -> list[dict]:
+        """取 [start_day, end_day] 的每日总量（Phase 9-part1）。
+
+        先 flush 再读日表：会话内未落库的当日击键也必须计入
+        本日总量，否则当日趋势在进程退出前永远少一块。日仓缺
+        失时返回空列表（不抛异常，与无日记录的旧替身兼容）。
+        日期非法或 start > end 时 ValueError。
+        """
+        start_day, end_day = check_day_range(start_day, end_day)
+        self.flush()
+        if self._daily_repo is None:
+            return []
+        return build_daily_totals(self._daily_repo.get_daily_range(start_day, end_day))
 
     def prepare_delta_snapshot(self) -> dict:
         """准备增量快照：仅含自上次同步以来变更过的行，不推进水位

@@ -3,6 +3,7 @@ import threading
 from datetime import datetime
 from pathlib import Path
 
+from ..models.entity.char_daily_stat import DailyCharStat
 from ..models.entity.char_stat import CharStat
 
 
@@ -27,6 +28,22 @@ class SqliteCharStatsRepository:
         last_seen         TEXT NOT NULL DEFAULT '',
         last_synced_at    TEXT,
         is_dirty          INTEGER NOT NULL DEFAULT 1
+    );
+    """
+
+    # Phase 9-part1（见 ADR-153）：日粒度表。主键 (day, char)，与累计
+    # 表分离——累计表是 max 合并的同步载体，日表是本地趋势日志，
+    # 不进快照、不标脏、不参与 mark_synced / replace_all。
+    CREATE_DAILY_TABLE_SQL = """
+    CREATE TABLE IF NOT EXISTS char_daily_stats (
+        day               TEXT NOT NULL,
+        char              TEXT NOT NULL,
+        char_count        INTEGER NOT NULL DEFAULT 0,
+        error_char_count  INTEGER NOT NULL DEFAULT 0,
+        total_ms          REAL NOT NULL DEFAULT 0.0,
+        min_ms            REAL NOT NULL DEFAULT 0.0,
+        max_ms            REAL NOT NULL DEFAULT 0.0,
+        PRIMARY KEY (day, char)
     );
     """
 
@@ -58,6 +75,7 @@ class SqliteCharStatsRepository:
             conn = self._connection()
             with conn:
                 conn.execute(self.CREATE_TABLE_SQL)
+                conn.execute(self.CREATE_DAILY_TABLE_SQL)
 
     def get(self, char: str) -> CharStat | None:
         with self._lock:
@@ -261,6 +279,72 @@ class SqliteCharStatsRepository:
                             for s in stats
                         ],
                     )
+
+    def add_daily_batch(self, stats: list[DailyCharStat]) -> None:
+        """把一批日行加法合并进 char_daily_stats（Phase 9-part1）。
+
+        同 (day, char) 的计数与 total_ms 相加（增量语义，区别于
+        累计表的覆盖写）；min 按“忽略 0 取最小”合并（0 表示当
+        日尚无正确击键，与 DailyCharStat.add 的语义逐字一致），
+        max 取最大。空列表无操作。调用方只传自上次 flush 以来
+        新增的行，重复传入已落库行会 double-count。
+        """
+        if not stats:
+            return
+        with self._lock:
+            conn = self._connection()
+            with conn:
+                conn.executemany(
+                    "INSERT INTO char_daily_stats (day, char, char_count, error_char_count, total_ms, min_ms, max_ms) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?) "
+                    "ON CONFLICT(day, char) DO UPDATE SET "
+                    "char_count = char_daily_stats.char_count + excluded.char_count, "
+                    "error_char_count = char_daily_stats.error_char_count + excluded.error_char_count, "
+                    "total_ms = char_daily_stats.total_ms + excluded.total_ms, "
+                    "min_ms = CASE "
+                    "WHEN char_daily_stats.min_ms = 0 THEN excluded.min_ms "
+                    "WHEN excluded.min_ms = 0 THEN char_daily_stats.min_ms "
+                    "ELSE MIN(char_daily_stats.min_ms, excluded.min_ms) END, "
+                    "max_ms = MAX(char_daily_stats.max_ms, excluded.max_ms)",
+                    [
+                        (
+                            s.day,
+                            s.char,
+                            s.char_count,
+                            s.error_char_count,
+                            s.total_ms,
+                            s.min_ms,
+                            s.max_ms,
+                        )
+                        for s in stats
+                    ],
+                )
+
+    def get_daily_range(self, start_day: str, end_day: str) -> list[DailyCharStat]:
+        """取 [start_day, end_day] 闭区间的日行，按 (day, char) 排序。"""
+        if start_day > end_day:
+            return []
+        with self._lock:
+            conn = self._connection()
+            rows = conn.execute(
+                "SELECT day, char, char_count, error_char_count, total_ms, min_ms, max_ms "
+                "FROM char_daily_stats WHERE day >= ? AND day <= ? "
+                "ORDER BY day, char",
+                (start_day, end_day),
+            ).fetchall()
+        return [self._row_to_daily(row) for row in rows]
+
+    @staticmethod
+    def _row_to_daily(row: tuple) -> DailyCharStat:
+        return DailyCharStat(
+            day=row[0],
+            char=row[1],
+            char_count=row[2],
+            error_char_count=row[3],
+            total_ms=row[4],
+            min_ms=row[5],
+            max_ms=row[6],
+        )
 
     @staticmethod
     def _row_to_stat(row: tuple) -> CharStat:
