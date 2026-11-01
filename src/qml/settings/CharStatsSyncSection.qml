@@ -85,6 +85,12 @@ ColumnLayout {
     // 本卡状态行。
     property string dailyDetailStatusText: qsTr("尚未传输：导出按日明细后拿到另一台设备导入即可加法合并单字明细")
     property int dailyDetailDaysShown: 30
+    // 守卫导出（Phase 12-part2，见 ADR-166）：blocked 时才记下
+    // 待放行的路径与天数，“仍要导出”按钮用同一路径直接放行，
+    // 不再弹一次保存对话框；成功或失败后清掉，避免旧路径被误放行。
+    property bool dailyDetailGuardBlocked: false
+    property string pendingGuardedDailyDetailPath: ""
+    property int pendingGuardedDailyDetailDays: 30
     property string pendingDailyDetailPath: ""
     property int pendingDailyDetailImported: 0
     property int pendingDailyDetailNew: 0
@@ -246,6 +252,21 @@ ColumnLayout {
                     text: qsTr("导出按日明细")
                     onClicked: {
                         if (appBridge) appBridge.exportCharStatsDailyDetail(dailyDetailDaysSpinBox.value)
+                    }
+                }
+
+                Button {
+                    text: qsTr("守卫导出按日明细")
+                    onClicked: {
+                        if (appBridge) appBridge.exportCharStatsDailyDetailGuarded(dailyDetailDaysSpinBox.value)
+                    }
+                }
+
+                Button {
+                    visible: dailyDetailGuardBlocked
+                    text: qsTr("仍要导出（放行重叠）")
+                    onClicked: {
+                        if (appBridge) appBridge.exportCharStatsDailyDetailGuardedTo(pendingGuardedDailyDetailPath, pendingGuardedDailyDetailDays, true)
                     }
                 }
 
@@ -905,6 +926,55 @@ ColumnLayout {
         }
         function onCharStatsDailyDetailExportFailed(message) {
             dailyDetailStatusText = qsTr("按日明细导出失败：%1").arg(message)
+        }
+        function onCharStatsDailyDetailGuardedExported(data) {
+            dailyDetailGuardBlocked = false
+            pendingGuardedDailyDetailPath = ""
+            dailyDetailDaysShown = dailyDetailDaysSpinBox.value
+            if (data.recorded) {
+                dailyDetailStatusText = qsTr("守卫导出已记账：%1（%2 至 %3，共 %4 行）")
+                    .arg(data.path)
+                    .arg(data.start_day)
+                    .arg(data.end_day)
+                    .arg(data.entry_count)
+            } else if (!data.ledger_supported) {
+                dailyDetailStatusText = qsTr("守卫导出成功（本机无账本能力，未记账）：%1（%2 至 %3，共 %4 行）")
+                    .arg(data.path)
+                    .arg(data.start_day)
+                    .arg(data.end_day)
+                    .arg(data.entry_count)
+            } else if (data.entry_count === 0) {
+                dailyDetailStatusText = qsTr("守卫导出成功（空区间，未记账）：%1（%2 至 %3，共 %4 行）")
+                    .arg(data.path)
+                    .arg(data.start_day)
+                    .arg(data.end_day)
+                    .arg(data.entry_count)
+            } else {
+                dailyDetailStatusText = qsTr("守卫导出成功（该区间已在账本中，不重复记账）：%1（%2 至 %3，共 %4 行）")
+                    .arg(data.path)
+                    .arg(data.start_day)
+                    .arg(data.end_day)
+                    .arg(data.entry_count)
+            }
+        }
+        function onCharStatsDailyDetailGuardBlocked(data) {
+            dailyDetailGuardBlocked = true
+            pendingGuardedDailyDetailPath = data.path
+            pendingGuardedDailyDetailDays = data.days
+            var rows = data.overlapping
+            var text = ""
+            if (rows && rows.length > 0) {
+                var parts = []
+                for (var i = 0; i < rows.length; i++)
+                    parts.push(qsTr("%1 至 %2（共 %3 行）").arg(rows[i].start_day).arg(rows[i].end_day).arg(rows[i].row_count))
+                text = parts.join("、")
+            }
+            dailyDetailStatusText = qsTr("守卫导出已拒绝写盘：区间与已导出区间重叠（%1），对方导入会重复加法；确认补导请点“仍要导出”放行").arg(text)
+        }
+        function onCharStatsDailyDetailGuardedExportFailed(message) {
+            dailyDetailGuardBlocked = false
+            pendingGuardedDailyDetailPath = ""
+            dailyDetailStatusText = qsTr("守卫导出失败：%1").arg(message)
         }
         function onCharStatsDailyDetailImportPreviewed(data) {
             if (data.already_imported) {

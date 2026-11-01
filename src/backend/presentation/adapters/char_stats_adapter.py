@@ -8,6 +8,11 @@ from PySide6.QtCore import QObject, QThreadPool, QTimer, Signal, Slot
 from ...application.usecases.generate_weak_practice_usecase import (
     GenerateWeakPracticeUseCase,
 )
+from ...domain.services.char_daily_export_ledger import (
+    DailyExportLedgerEntry,
+    find_overlapping_ranges,
+    ledger_entry_to_dict,
+)
 from ...domain.services.char_stats_service import CharStatsService
 from ...utils.logger import log_info
 from ...workers.base_worker import start_worker
@@ -81,6 +86,18 @@ class CharStatsAdapter(QObject):
     charStatsDailyDetailImportPreviewed = Signal(dict)
     charStatsDailyDetailImported = Signal(dict)
     charStatsDailyDetailFailed = Signal(str)
+    # 守卫导出 QML 入口（Phase 12-part2，见 ADR-166）：守卫成功 /
+    # 区间重叠被拒（专用 blocked 信号，带 overlapping 账本行——
+    # 拒绝不是失败，不复用 exportFailed，以免被读成“导出失败”）/
+    # 参数非法或写盘失败（专用 failed 信号，不碰导入预览状态）。
+    # 关键顺序与 CLI --guarded 同款两段提交：先查账、只读导出、
+    # 写盘，写盘成功后才记账——故本方法不调 Service 的写盘前
+    # 记账版守卫方法（它在写盘前就记账，写盘失败会留下一条
+    # 挡住日后导出的账本行）；重叠判定复用纯函数
+    # find_overlapping_ranges，记账走 Service.record_daily_export。
+    charStatsDailyDetailGuardedExported = Signal(dict)
+    charStatsDailyDetailGuardBlocked = Signal(dict)
+    charStatsDailyDetailGuardedExportFailed = Signal(str)
 
     def __init__(self, char_stats_service: CharStatsService | None = None):
         super().__init__()
@@ -652,6 +669,109 @@ class CharStatsAdapter(QObject):
                 "start_day": start_day,
                 "end_day": end_day,
                 "entry_count": len(payload.get("entries", [])),
+            }
+        )
+
+    def exportDailyDetailGuarded(
+        self, path: str, days: int = 30, allow_overlap: bool = False
+    ) -> None:
+        """守卫导出最近 days 天的按日明细（Phase 12-part2，见 ADR-166）。
+
+        与 exportDailyDetail 同一窗口算法（今天起往前 days 天）与
+        同一载体口径，差别只在账本：先查本机账本，区间与已记区间
+        重叠且未显式放行时发 blocked 信号、不写文件、不记账；
+        放行或无重叠时写盘，写盘成功后才记账（空导出与无账本
+        仓库恒不记账，只发 exported 且 recorded 为 False）。
+        参数非法、写盘失败或无服务时发 guardedExportFailed 信号、
+        不抛异常、不记账；只读导出 exportDailyDetail 一行未动。
+        """
+        if not self._char_stats_service:
+            self.charStatsDailyDetailGuardedExportFailed.emit(
+                "字符统计服务不可用，无法守卫导出按日明细"
+            )
+            return
+        if isinstance(days, bool) or not isinstance(days, int) or not 1 <= days <= 365:
+            self.charStatsDailyDetailGuardedExportFailed.emit(
+                f"按日明细天数非法：{days!r}（须为 1–365 的整数）"
+            )
+            return
+        try:
+            end = date.today()
+            start = end - timedelta(days=days - 1)
+            start_day = start.isoformat()
+            end_day = end.isoformat()
+            payload = self._char_stats_service.export_daily_detail(start_day, end_day)
+        except (ValueError, TypeError) as exc:
+            self.charStatsDailyDetailGuardedExportFailed.emit(
+                f"按日明细参数非法：{exc}"
+            )
+            return
+        entries = payload.get("entries", [])
+        if entries:
+            ledger = self._char_stats_service.list_daily_export_ledger()
+            if ledger.get("ledger_supported"):
+                try:
+                    stored = [
+                        DailyExportLedgerEntry(
+                            fingerprint=str(row["fingerprint"]),
+                            start_day=str(row["start_day"]),
+                            end_day=str(row["end_day"]),
+                            row_count=int(row["row_count"]),
+                            exported_at=str(row["exported_at"]),
+                        )
+                        for row in ledger.get("entries", [])
+                    ]
+                    overlapping = [
+                        ledger_entry_to_dict(entry)
+                        for entry in find_overlapping_ranges(stored, start_day, end_day)
+                    ]
+                except (ValueError, TypeError, KeyError) as exc:
+                    self.charStatsDailyDetailGuardedExportFailed.emit(
+                        f"按日明细账本损坏，无法守卫导出：{exc}"
+                    )
+                    return
+                if overlapping and not allow_overlap:
+                    self.charStatsDailyDetailGuardBlocked.emit(
+                        {
+                            "path": path,
+                            "days": days,
+                            "start_day": start_day,
+                            "end_day": end_day,
+                            "overlapping": overlapping,
+                        }
+                    )
+                    return
+        try:
+            Path(path).write_text(
+                json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
+                encoding="utf-8",
+            )
+        except OSError as exc:
+            self.charStatsDailyDetailGuardedExportFailed.emit(
+                f"无法写入明细文件：{exc}"
+            )
+            return
+        recorded = False
+        ledger_supported = False
+        if entries:
+            record = self._char_stats_service.record_daily_export(start_day, end_day)
+            recorded = bool(record.get("recorded"))
+            ledger_supported = bool(record.get("ledger_supported"))
+        else:
+            ledger_supported = bool(
+                self._char_stats_service.list_daily_export_ledger().get(
+                    "ledger_supported"
+                )
+            )
+        self.charStatsDailyDetailGuardedExported.emit(
+            {
+                "path": path,
+                "days": days,
+                "start_day": start_day,
+                "end_day": end_day,
+                "entry_count": len(entries),
+                "recorded": recorded,
+                "ledger_supported": ledger_supported,
             }
         )
 

@@ -136,6 +136,9 @@ class Bridge(QObject):
     charStatsDailyDetailImportPreviewed = Signal(dict)
     charStatsDailyDetailImported = Signal(dict)
     charStatsDailyDetailFailed = Signal(str)
+    charStatsDailyDetailGuardedExported = Signal(dict)
+    charStatsDailyDetailGuardBlocked = Signal(dict)
+    charStatsDailyDetailGuardedExportFailed = Signal(str)
     uploadResult = Signal(bool, str, int)  # (success, message, server_text_id)
     textFileLoaded = Signal(str)  # 文件导入：预览内容
     textFilePathLoaded = Signal(str)  # 文件导入：文件路径（用于上传）
@@ -532,6 +535,15 @@ class Bridge(QObject):
         )
         self._char_stats_adapter.charStatsDailyDetailFailed.connect(
             self.charStatsDailyDetailFailed.emit
+        )
+        self._char_stats_adapter.charStatsDailyDetailGuardedExported.connect(
+            self.charStatsDailyDetailGuardedExported.emit
+        )
+        self._char_stats_adapter.charStatsDailyDetailGuardBlocked.connect(
+            self.charStatsDailyDetailGuardBlocked.emit
+        )
+        self._char_stats_adapter.charStatsDailyDetailGuardedExportFailed.connect(
+            self.charStatsDailyDetailGuardedExportFailed.emit
         )
 
     def _connect_upload_signals(self) -> None:
@@ -1655,6 +1667,38 @@ class Bridge(QObject):
     def exportCharStatsDailyDetailTo(self, path: str, days: int = 30) -> None:
         """不经对话框导出按日明细到指定路径（供测试与程序化调用）。"""
         self._char_stats_adapter.exportDailyDetail(path, days)
+
+    @Slot()
+    @Slot(int)
+    def exportCharStatsDailyDetailGuarded(self, days: int = 30) -> None:
+        """打开保存对话框，守卫导出按日明细（Phase 12-part2，见 ADR-166）。
+
+        对话框样式与 exportCharStatsDailyDetail 一致：用户取消时不调用
+        Adapter、不发信号。被账本拒绝时不写文件，QML 收到 blocked
+        信号后在卡片内提示重叠区间，用户点“仍要导出”放行时走
+        exportCharStatsDailyDetailGuardedTo（不再弹一次对话框）。
+        """
+        from PySide6.QtWidgets import QFileDialog
+
+        dialog = QFileDialog()
+        dialog.setAcceptMode(QFileDialog.AcceptMode.AcceptSave)
+        dialog.setDefaultSuffix("json")
+        dialog.setNameFilter("按日明细 JSON (*.json)")
+        dialog.setWindowTitle("守卫导出按日明细")
+        dialog.selectFile("char-stats-daily-detail.json")
+        if dialog.exec():
+            files = dialog.selectedFiles()
+            if files:
+                self.exportCharStatsDailyDetailGuardedTo(files[0], days)
+
+    @Slot(str)
+    @Slot(str, int)
+    @Slot(str, int, bool)
+    def exportCharStatsDailyDetailGuardedTo(
+        self, path: str, days: int = 30, allow_overlap: bool = False
+    ) -> None:
+        """不经对话框守卫导出按日明细到指定路径（供测试与程序化调用）。"""
+        self._char_stats_adapter.exportDailyDetailGuarded(path, days, allow_overlap)
 
     @Slot()
     def previewCharStatsDailyDetailImport(self) -> None:

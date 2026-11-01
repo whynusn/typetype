@@ -385,6 +385,56 @@ class CharStatsService:
             "overlapping": overlapping,
         }
 
+    def record_daily_export(self, start_day: str, end_day: str) -> dict:
+        """在写盘成功后补记一次守卫导出（Phase 12-part2，见 ADR-166）。
+
+        供 Adapter 的 QML 守卫导出用：Adapter 先查账本、再只读导出、
+        写盘，写盘成功后才调本方法记账——与 CLI daily-export
+        --guarded 的两段提交同款顺序。不得用本方法代替查账：
+        它不做重叠判定，只记账；空区间不记账（与 guarded 同款
+        理由）；日仓缺失或仓库无记账能力时 recorded 为 False、
+        ledger_supported 为 False。日期非法时 ValueError。
+        """
+        start_day, end_day = check_day_range(start_day, end_day)
+        self.flush()
+        rows = (
+            self._daily_repo.get_daily_range(start_day, end_day)
+            if self._daily_repo is not None
+            else []
+        )
+        if not rows:
+            return {
+                "recorded": False,
+                "ledger_supported": self.list_daily_export_ledger()["ledger_supported"],
+                "fingerprint": daily_detail_fingerprint(rows),
+            }
+        recorder = (
+            getattr(self._daily_repo, "record_daily_export", None)
+            if self._daily_repo is not None
+            else None
+        )
+        if not callable(recorder):
+            return {
+                "recorded": False,
+                "ledger_supported": False,
+                "fingerprint": daily_detail_fingerprint(rows),
+            }
+        payload = daily_detail_to_dict(rows, start_day, end_day)
+        recorded = bool(
+            recorder(
+                daily_detail_fingerprint(rows),
+                start_day,
+                end_day,
+                len(rows),
+                payload["exported_at"],
+            )
+        )
+        return {
+            "recorded": recorded,
+            "ledger_supported": True,
+            "fingerprint": daily_detail_fingerprint(rows),
+        }
+
     def preview_daily_import(self, payload: object) -> dict:
         """干跑按日明细导入：只算加法合并报告，不写盘（Phase 11-part1）。
 
