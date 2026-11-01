@@ -47,6 +47,18 @@ class SqliteCharStatsRepository:
     );
     """
 
+    # Phase 11-part1（见 ADR-162）：按日明细传输回执表。主键即传输
+    # 指纹（daily_detail_fingerprint，条目集 sha256）：同一文件重复
+    # 导入时指纹已存在，整包拒绝写入；回执只防同一文件重复导入，
+    # 不防区间重叠的不同文件（指纹不同），见 ADR-162 的边界说明。
+    CREATE_DAILY_IMPORT_RECEIPT_TABLE_SQL = """
+    CREATE TABLE IF NOT EXISTS daily_import_receipts (
+        fingerprint       TEXT PRIMARY KEY,
+        imported_at       TEXT NOT NULL DEFAULT '',
+        row_count         INTEGER NOT NULL DEFAULT 0
+    );
+    """
+
     def __init__(self, db_path: str):
         self._db_path = db_path
         self._conn: sqlite3.Connection | None = None
@@ -76,6 +88,7 @@ class SqliteCharStatsRepository:
             with conn:
                 conn.execute(self.CREATE_TABLE_SQL)
                 conn.execute(self.CREATE_DAILY_TABLE_SQL)
+                conn.execute(self.CREATE_DAILY_IMPORT_RECEIPT_TABLE_SQL)
 
     def get(self, char: str) -> CharStat | None:
         with self._lock:
@@ -333,6 +346,70 @@ class SqliteCharStatsRepository:
                 (start_day, end_day),
             ).fetchall()
         return [self._row_to_daily(row) for row in rows]
+
+    def has_daily_import_receipt(self, fingerprint: str) -> bool:
+        """该传输指纹是否已有回执（Phase 11-part1，见 ADR-162）。"""
+        with self._lock:
+            conn = self._connection()
+            row = conn.execute(
+                "SELECT 1 FROM daily_import_receipts WHERE fingerprint = ?",
+                (fingerprint,),
+            ).fetchone()
+        return row is not None
+
+    def apply_daily_import(
+        self, stats: list[DailyCharStat], fingerprint: str, imported_at: str
+    ) -> bool:
+        """把一批日行加法合并进库并在同一事务内记下传输回执。
+
+        指纹已存在时整包拒绝写入、返回 False（调用方报告
+        already_imported，不改库）；否则加法合并（与 add_daily_batch
+        同款 SQL 语义）并插入回执，同一事务提交，返回 True。
+        合并与回执记账不可拆成两步：中途崩溃后重试若只写了
+        一半，重复导入要么 double-count、要么回执与数据不一致。
+        空行集仍记回执（空传输重复导入亦为 no-op，语义一致）。
+        """
+        with self._lock:
+            conn = self._connection()
+            with conn:
+                existing = conn.execute(
+                    "SELECT 1 FROM daily_import_receipts WHERE fingerprint = ?",
+                    (fingerprint,),
+                ).fetchone()
+                if existing is not None:
+                    return False
+                if stats:
+                    conn.executemany(
+                        "INSERT INTO char_daily_stats (day, char, char_count, error_char_count, total_ms, min_ms, max_ms) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?) "
+                        "ON CONFLICT(day, char) DO UPDATE SET "
+                        "char_count = char_daily_stats.char_count + excluded.char_count, "
+                        "error_char_count = char_daily_stats.error_char_count + excluded.error_char_count, "
+                        "total_ms = char_daily_stats.total_ms + excluded.total_ms, "
+                        "min_ms = CASE "
+                        "WHEN char_daily_stats.min_ms = 0 THEN excluded.min_ms "
+                        "WHEN excluded.min_ms = 0 THEN char_daily_stats.min_ms "
+                        "ELSE MIN(char_daily_stats.min_ms, excluded.min_ms) END, "
+                        "max_ms = MAX(char_daily_stats.max_ms, excluded.max_ms)",
+                        [
+                            (
+                                s.day,
+                                s.char,
+                                s.char_count,
+                                s.error_char_count,
+                                s.total_ms,
+                                s.min_ms,
+                                s.max_ms,
+                            )
+                            for s in stats
+                        ],
+                    )
+                conn.execute(
+                    "INSERT INTO daily_import_receipts "
+                    "(fingerprint, imported_at, row_count) VALUES (?, ?, ?)",
+                    (fingerprint, imported_at, len(stats)),
+                )
+        return True
 
     @staticmethod
     def _row_to_daily(row: tuple) -> DailyCharStat:

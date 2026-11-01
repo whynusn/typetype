@@ -13,6 +13,12 @@ from .char_daily_report import (
     check_day,
     check_day_range,
 )
+from .char_daily_transfer import (
+    daily_detail_fingerprint,
+    daily_detail_from_dict,
+    daily_detail_to_dict,
+    merge_daily_rows,
+)
 from .char_stats_report import build_char_stats_report
 from .char_stats_sync import merge_stats, snapshot_from_dict, snapshot_to_dict
 
@@ -239,6 +245,153 @@ class CharStatsService:
             else []
         )
         return build_daily_char_ranking(rows, day, top_n=top_n, min_count=min_count)
+
+    def export_daily_detail(self, start_day: str, end_day: str) -> dict:
+        """导出 [start_day, end_day] 的按日明细载体（Phase 11-part1）。
+
+        先 flush 再读日表（与 daily_totals 同款理由——会话内未落库
+        的当日击键也必须计入本次导出）。只读：不改库、不推进任何
+        水位、不记回执（导出不是传输，重复导出同一区间是合法的，
+        指纹只在导入侧用于防重）。日仓缺失时返回该区间的空载体，
+        不抛异常，与无日记录的旧替身兼容；日期非法时 ValueError。
+        """
+        start_day, end_day = check_day_range(start_day, end_day)
+        self.flush()
+        rows = (
+            self._daily_repo.get_daily_range(start_day, end_day)
+            if self._daily_repo is not None
+            else []
+        )
+        return daily_detail_to_dict(rows, start_day, end_day)
+
+    def preview_daily_import(self, payload: object) -> dict:
+        """干跑按日明细导入：只算加法合并报告，不写盘（Phase 11-part1）。
+
+        与 import_daily_detail 共用同一校验与同一 merge_daily_rows，
+        故预览报告与真实导入一致；区别是本方法不 flush、不写库、
+        不记回执——预览前后持久态严格不变，重复预览同一文件也不会
+        被回执挡住（回执只在真实导入时记）。已导入过的文件预览时
+        already_imported 为真、changed 为 0，调用方可据此提示用户
+        “该文件已导入过，真实导入将是 no-op”。日仓缺失时报告
+        daily_repository 为 False，调用方不得据此假装已合并。
+        """
+        incoming = daily_detail_from_dict(payload)
+        fingerprint = daily_detail_fingerprint(incoming)
+        if self._daily_repo is None:
+            return {
+                **{
+                    "imported": len(incoming),
+                    "new": 0,
+                    "merged": 0,
+                    "changed": 0,
+                },
+                "already_imported": False,
+                "daily_repository": False,
+                "fingerprint": fingerprint,
+                "changed_rows": [],
+            }
+        has_receipt = getattr(self._daily_repo, "has_daily_import_receipt", None)
+        already = bool(has_receipt(fingerprint)) if callable(has_receipt) else False
+        if not incoming:
+            return {
+                "imported": 0,
+                "new": 0,
+                "merged": 0,
+                "changed": 0,
+                "already_imported": already,
+                "daily_repository": True,
+                "fingerprint": fingerprint,
+                "changed_rows": [],
+            }
+        days = sorted({stat.day for stat in incoming})
+        existing = self._daily_repo.get_daily_range(days[0], days[-1])
+        _affected, report = merge_daily_rows(existing, incoming)
+        # changed_rows 只列合并后确实变化的行：merge 报告只给计数不
+        # 定位行，故在此按“新增行必变、已存在行按字段比对”重算一次
+        # （预览不写库，重算无副作用）。
+        existing_by_key = {(s.day, s.char): s for s in existing}
+        changed_rows = []
+        for stat in incoming:
+            current = existing_by_key.get((stat.day, stat.char))
+            if current is None:
+                changed_rows.append(f"{stat.day}:{stat.char}")
+                continue
+            merged_copy = DailyCharStat(
+                day=current.day,
+                char=current.char,
+                char_count=current.char_count,
+                error_char_count=current.error_char_count,
+                total_ms=current.total_ms,
+                min_ms=current.min_ms,
+                max_ms=current.max_ms,
+            )
+            merged_copy.add(stat)
+            if (
+                merged_copy.char_count != current.char_count
+                or merged_copy.error_char_count != current.error_char_count
+                or merged_copy.total_ms != current.total_ms
+                or merged_copy.min_ms != current.min_ms
+                or merged_copy.max_ms != current.max_ms
+            ):
+                changed_rows.append(f"{stat.day}:{stat.char}")
+        if already:
+            # 已导入过的文件真实导入将是 no-op：预览报告也按 no-op
+            # 计，不展示“若再合并一次”的假设数字，以免误导用户。
+            report = {
+                "imported": len(incoming),
+                "new": 0,
+                "merged": 0,
+                "changed": 0,
+            }
+            changed_rows = []
+        return {
+            **report,
+            "already_imported": already,
+            "daily_repository": True,
+            "fingerprint": fingerprint,
+            "changed_rows": sorted(changed_rows),
+        }
+
+    def import_daily_detail(self, payload: object) -> dict:
+        """导入按日明细载体并加法合并，返回合并报告（Phase 11-part1）。
+
+        先整包校验（非法即 ValueError、零写盘），再 flush、查回执、
+        原子写库 + 记回执。已导入过的文件整包拒绝写入，报告
+        already_imported 为真、applied_rows 为 0，库严格不变——
+        这是加法合并唯一的幂等护栏，调用方不得绕过本方法直接
+        调 add_daily_batch 做传输导入（内部 flush 路径除外）。
+        日仓缺失时 ValueError（静默丢弃传输比报错更危险）；无
+        回执能力的旧仓库（无 apply_daily_import 方法）退化为
+        直接加法合并并报告 receipt_guarded 为 False，调用方须知
+        该路径下重复导入会 double-count——生产 SQLite 仓库恒有
+        回执能力，此退化只影响测试替身。
+        """
+        incoming = daily_detail_from_dict(payload)
+        fingerprint = daily_detail_fingerprint(incoming)
+        if self._daily_repo is None:
+            raise ValueError("daily repository unavailable for daily import")
+        self.flush()
+        preview = self.preview_daily_import(payload)
+        apply = getattr(self._daily_repo, "apply_daily_import", None)
+        if callable(apply):
+            applied = apply(
+                incoming,
+                fingerprint,
+                datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            )
+            return {
+                **preview,
+                "already_imported": not applied,
+                "applied_rows": len(incoming) if applied else 0,
+                "receipt_guarded": True,
+            }
+        self._daily_repo.add_daily_batch(incoming)
+        return {
+            **preview,
+            "already_imported": False,
+            "applied_rows": len(incoming),
+            "receipt_guarded": False,
+        }
 
     def prepare_delta_snapshot(self) -> dict:
         """准备增量快照：仅含自上次同步以来变更过的行，不推进水位

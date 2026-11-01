@@ -8,6 +8,8 @@
     uv run python scripts/char_stats_sync.py report [--db PATH] [--out FILE] [--top-n N] [--min-count N]
     uv run python scripts/char_stats_sync.py daily [--db PATH] [--out FILE] [--start YYYY-MM-DD] [--end YYYY-MM-DD]
     uv run python scripts/char_stats_sync.py daily-ranking [--db PATH] [--out FILE] [--day YYYY-MM-DD] [--top-n N] [--min-count N]
+    uv run python scripts/char_stats_sync.py daily-export [--db PATH] [--out FILE] [--start YYYY-MM-DD] [--end YYYY-MM-DD]
+    uv run python scripts/char_stats_sync.py daily-import --file FILE [--db PATH] [--dry-run]
 
 说明：
 - 不依赖服务器、不启动 UI、不 import Qt：导出本机字符统计库为
@@ -44,6 +46,12 @@ from src.backend.domain.services.char_daily_report import (  # noqa: E402
     build_daily_char_ranking,
     build_daily_totals,
     check_day_range,
+)
+from src.backend.domain.services.char_daily_transfer import (  # noqa: E402
+    daily_detail_fingerprint,
+    daily_detail_from_dict,
+    daily_detail_to_dict,
+    merge_daily_rows,
 )
 from src.backend.domain.services.char_stats_report import (  # noqa: E402
     build_char_stats_report,
@@ -309,6 +317,207 @@ def _cmd_daily_ranking(args: argparse.Namespace) -> int:
     return 0
 
 
+def _resolve_daily_range(repo, start, end):
+    """解析 daily-export 的区间：与 _cmd_daily 同款缺省语义。
+
+    双端齐给时先校验（空库也不得绕过 start > end 的拒绝）；只给
+    一端时另一端取同侧极值；双端皆无时取全部有记录的天；无记录
+    时返回空行与空区间标记（调用方输出 entries 为空的合法载体，
+    但 start_day / end_day 仍需合法值——无记录时用今天作两端，
+    载体本身不含任何条目，指纹为固定空集指纹）。
+    """
+    from datetime import date as _date
+
+    if start is not None and end is not None:
+        try:
+            start, end = check_day_range(start, end)
+        except ValueError as exc:
+            print(f"错误：日期参数非法：{exc}", file=sys.stderr)
+            return None
+        return repo.get_daily_range(start, end), start, end
+    all_rows = repo.get_daily_range("0000-01-01", "9999-12-31")
+    days = sorted({row.day for row in all_rows})
+    if not days:
+        today = _date.today().isoformat()
+        return [], today, today
+    start = start or days[0]
+    end = end or days[-1]
+    try:
+        start, end = check_day_range(start, end)
+    except ValueError as exc:
+        print(f"错误：日期参数非法：{exc}", file=sys.stderr)
+        return None
+    return repo.get_daily_range(start, end), start, end
+
+
+def _cmd_daily_export(args: argparse.Namespace) -> int:
+    """daily-export 子命令（Phase 11-part1，见 ADR-162）：按日明细导出。
+
+    只读：init_db 仅在库缺日表 / 回执表时补建表（幂等），不改日行、
+    不推进水位、不记回执。日期非法或写失败时返回码 2。
+    """
+    repo = SqliteCharStatsRepository(db_path=args.db)
+    try:
+        repo.init_db()
+        resolved = _resolve_daily_range(repo, args.start, args.end)
+        if resolved is None:
+            return 2
+        rows, start, end = resolved
+        payload = daily_detail_to_dict(rows, start, end)
+        text = json.dumps(payload, ensure_ascii=False, indent=2)
+        try:
+            if args.out:
+                Path(args.out).write_text(text + "\n", encoding="utf-8")
+            else:
+                print(text)
+        except OSError as exc:
+            print(f"错误：无法写入按日明细：{exc}", file=sys.stderr)
+            return 2
+    finally:
+        repo.close()
+    return 0
+
+
+def _cmd_daily_import(args: argparse.Namespace) -> int:
+    """daily-import 子命令（Phase 11-part1，见 ADR-162）：按日明细求和导入。
+
+    先读文件、整包校验，再开库：非法载体返回码 2 且零写盘。
+    --dry-run 只打印合并预览（报告 + changed_rows + already_imported），
+    不写库、不记回执。真实导入经仓库同一事务写库 + 记回执：
+    已导入过的文件整包拒绝写入，报告 already_imported 且返回码 0
+    （重复导入是成功的 no-op，不是错误，调用方以报告为准）。
+    注意：加法导入不可逆——导错文件无法靠“再导一次”撤销，调用方
+    导入前应先用 --dry-run 核对区间与 changed_rows，见 ADR-162。
+    """
+    try:
+        with Path(args.file).open(encoding="utf-8") as f:
+            raw = json.load(f)
+    except (OSError, json.JSONDecodeError) as exc:
+        print(f"错误：无法读取按日明细文件 {args.file}：{exc}", file=sys.stderr)
+        return 2
+    try:
+        incoming = daily_detail_from_dict(raw)
+    except ValueError as exc:
+        print(f"错误：按日明细校验失败：{exc}", file=sys.stderr)
+        return 2
+    fingerprint = daily_detail_fingerprint(incoming)
+    repo = SqliteCharStatsRepository(db_path=args.db)
+    try:
+        repo.init_db()
+        already = repo.has_daily_import_receipt(fingerprint)
+        if not incoming:
+            report = {
+                "imported": 0,
+                "new": 0,
+                "merged": 0,
+                "changed": 0,
+                "already_imported": already,
+                "applied_rows": 0,
+                "receipt_guarded": True,
+                "fingerprint": fingerprint,
+                "changed_rows": [],
+            }
+            print(json.dumps(report, ensure_ascii=False))
+            return 0
+        days = sorted({stat.day for stat in incoming})
+        existing = repo.get_daily_range(days[0], days[-1])
+        _affected, report = merge_daily_rows(existing, incoming)
+        if already:
+            report = {
+                "imported": len(incoming),
+                "new": 0,
+                "merged": 0,
+                "changed": 0,
+            }
+            changed_rows: list[str] = []
+        else:
+            existing_by_key = {(s.day, s.char): s for s in existing}
+            changed_rows = []
+            for stat in incoming:
+                current = existing_by_key.get((stat.day, stat.char))
+                if current is None:
+                    changed_rows.append(f"{stat.day}:{stat.char}")
+                    continue
+                merged_copy = type(current)(
+                    day=current.day,
+                    char=current.char,
+                    char_count=current.char_count,
+                    error_char_count=current.error_char_count,
+                    total_ms=current.total_ms,
+                    min_ms=current.min_ms,
+                    max_ms=current.max_ms,
+                )
+                merged_copy.add(stat)
+                if (
+                    merged_copy.char_count != current.char_count
+                    or merged_copy.error_char_count != current.error_char_count
+                    or merged_copy.total_ms != current.total_ms
+                    or merged_copy.min_ms != current.min_ms
+                    or merged_copy.max_ms != current.max_ms
+                ):
+                    changed_rows.append(f"{stat.day}:{stat.char}")
+        if args.dry_run:
+            print(
+                json.dumps(
+                    {
+                        **report,
+                        "already_imported": already,
+                        "applied_rows": 0,
+                        "receipt_guarded": True,
+                        "fingerprint": fingerprint,
+                        "changed_rows": sorted(changed_rows),
+                    },
+                    ensure_ascii=False,
+                )
+            )
+            return 0
+        if already:
+            print(
+                json.dumps(
+                    {
+                        **report,
+                        "already_imported": True,
+                        "applied_rows": 0,
+                        "receipt_guarded": True,
+                        "fingerprint": fingerprint,
+                        "changed_rows": [],
+                    },
+                    ensure_ascii=False,
+                )
+            )
+            return 0
+        applied = repo.apply_daily_import(
+            incoming, fingerprint, datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        )
+        # apply 在回执已存在时返回 False；本函数已先查回执，applied
+        # 为 False 只可能发生在并发导入竞态下，同样按 no-op 报告。
+        print(
+            json.dumps(
+                {
+                    **(
+                        report
+                        if applied
+                        else {
+                            "imported": len(incoming),
+                            "new": 0,
+                            "merged": 0,
+                            "changed": 0,
+                        }
+                    ),
+                    "already_imported": not applied,
+                    "applied_rows": len(incoming) if applied else 0,
+                    "receipt_guarded": True,
+                    "fingerprint": fingerprint,
+                    "changed_rows": sorted(changed_rows) if applied else [],
+                },
+                ensure_ascii=False,
+            )
+        )
+        return 0
+    finally:
+        repo.close()
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="字符统计离线快照同步")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -383,6 +592,27 @@ def build_parser() -> argparse.ArgumentParser:
         help="进榜/进分桶的最少练习次数（缺省 5，防单样本噪声）",
     )
     ranking.set_defaults(func=_cmd_daily_ranking)
+    daily_export = sub.add_parser(
+        "daily-export", help="导出按日明细载体 JSON（只读，不改库）"
+    )
+    daily_export.add_argument("--db", default=_default_db(), help="字符统计库路径")
+    daily_export.add_argument("--out", default=None, help="输出文件（缺省 stdout）")
+    daily_export.add_argument(
+        "--start", default=None, help="起始日期 YYYY-MM-DD（缺省为最早记录日）"
+    )
+    daily_export.add_argument(
+        "--end", default=None, help="结束日期 YYYY-MM-DD（缺省为最晚记录日）"
+    )
+    daily_export.set_defaults(func=_cmd_daily_export)
+    daily_import = sub.add_parser("daily-import", help="导入按日明细载体并求和合并")
+    daily_import.add_argument("--file", required=True, help="按日明细 JSON 文件")
+    daily_import.add_argument("--db", default=_default_db(), help="字符统计库路径")
+    daily_import.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="干跑：只打印合并预览，不写库、不记回执",
+    )
+    daily_import.set_defaults(func=_cmd_daily_import)
     return parser
 
 

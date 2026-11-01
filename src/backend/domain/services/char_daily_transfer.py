@@ -1,0 +1,321 @@
+"""按日明细离线传输载体（纯逻辑，无 Qt、无 IO）。
+
+Phase 11-part1（见 ADR-162）：把 Phase 9 的日粒度记录做成可跨设备
+搬运的明细载体，补上 ADR-131 留下的“真正的求和”缺口的第一步——
+按日明细的求和式合并。背景缺口：既有 CLI daily / daily-ranking
+只导出聚合结果（每日总量、某日榜单），丢了单字明细，另一台设备
+拿到聚合文件后无法还原单字榜单；既有累计快照是 max 合并、幂等，
+但它不含日表，日粒度数据此前根本没有离线载体。
+
+格式（kind="daily-detail"，schema_version=1）：
+    {
+        "kind": "daily-detail",
+        "schema_version": 1,
+        "exported_at": "2026-11-02 01:00:00",
+        "start_day": "2026-10-01",
+        "end_day": "2026-10-31",
+        "entries": [
+            {"day": "2026-10-01", "ch": "的", "charCount": 120,
+             "errorCharCount": 9, "totalMs": 54321.0, "minMs": 210.0,
+             "maxMs": 980.0},
+            ...
+        ],
+    }
+
+设计取舍（ADR-162 有完整论证）：
+- 序列化用原始日行字段（totalMs 等），不用 DailyCharStat.to_dict()：
+  后者只给 avgMs（四舍五入），丢 totalMs 后无法再求和，往返失真——
+  与 ADR-131 快照不用 to_dict() 同款理由。
+- 合并用 DailyCharStat.add() 的加法语义（计数与 total_ms 相加、
+  min 忽略 0 取最小、max 取最大），与日表 add_daily_batch 的 SQL
+  语义逐字一致；与累计快照的 max 语义不同，调用方不得混用。
+- 加法天然不幂等：同一文件导两次会 double-count。本模块用文件
+  指纹 + 仓库回执表堵住最常见的重复导入——指纹只由条目集算出
+  （与起止区间、导出时间无关：同一批数据换区间重导出仍是同一
+  份传输），仓库在与写库同一事务内记下指纹，重复文件整包拒绝
+  写入、报告 already_imported。回执只防“同一文件重复导入”，
+  不防“同一设备两次导出区间重叠的不同文件”：后者是不同传输，
+  指纹不同，调用方导出时应选不重叠的区间，ADR-162 已如实写明
+  这一边界，不谎称已实现多设备水位同步。
+- 导入先整包校验、再写盘：任一条目非法即整包拒绝，不做部分
+  合并；未知顶层 / 条目键一律忽略（前向兼容，见 ADR-131），但
+  缺失必填键、类型错误、负数、错误数超总数、重复 (day, ch)、
+  条目落在声明区间外一律拒绝。
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+from datetime import datetime
+
+from ...models.entity.char_daily_stat import DailyCharStat
+from .char_daily_report import check_day, check_day_range
+
+DAILY_DETAIL_KIND = "daily-detail"
+DAILY_DETAIL_SCHEMA_VERSION = 1
+MAX_DAILY_DETAIL_ENTRIES = 100_000
+
+_ENTRY_KEYS = (
+    "day",
+    "ch",
+    "charCount",
+    "errorCharCount",
+    "totalMs",
+    "minMs",
+    "maxMs",
+)
+
+
+def _is_int(value: object) -> bool:
+    # bool 是 int 的子类，必须先排除，否则 True 会被当成 1。
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _is_number(value: object) -> bool:
+    return (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and math.isfinite(float(value))
+    )
+
+
+def daily_detail_to_dict(
+    rows: list[DailyCharStat],
+    start_day: str,
+    end_day: str,
+    exported_at: str | None = None,
+) -> dict:
+    """把一组日行序列化为按日明细载体 dict（按 (day, ch) 排序，输出确定）。
+
+    只含调用方传入的行：导出方负责按区间取行，本函数不按区间过滤、
+    不读库；区间非法（格式错或 start > end）时 ValueError，不产出
+    含义不明的载体。空区间产出 entries 为空的合法载体（与空日非
+    错误的 Phase 9 口径一致：无记录不是错误）。
+    """
+    start_day, end_day = check_day_range(start_day, end_day)
+    entries = [
+        {
+            "day": row.day,
+            "ch": row.char,
+            "charCount": row.char_count,
+            "errorCharCount": row.error_char_count,
+            "totalMs": row.total_ms,
+            "minMs": row.min_ms,
+            "maxMs": row.max_ms,
+        }
+        for row in rows
+    ]
+    entries.sort(key=lambda entry: (entry["day"], entry["ch"]))
+    return {
+        "kind": DAILY_DETAIL_KIND,
+        "schema_version": DAILY_DETAIL_SCHEMA_VERSION,
+        "exported_at": exported_at or datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "start_day": start_day,
+        "end_day": end_day,
+        "entries": entries,
+    }
+
+
+def daily_detail_from_dict(payload: object) -> list[DailyCharStat]:
+    """严格校验并解析按日明细载体，非法即 raises ValueError（不返回半包）。
+
+    校验项：顶层为 dict、kind 恰为 "daily-detail"、schema_version
+    恰为 1、start_day / end_day 齐全合法且 start <= end、entries 为
+    list 且不超上限、每条目必填键齐全且类型 / 范围合法、(day, ch)
+    不重复、errorCharCount 不超 charCount、毫秒数有限非负、
+    min / max 均 > 0 时 min 不超 max、条目 day 落在声明区间内。
+    """
+    if not isinstance(payload, dict):
+        raise ValueError("daily detail must be a JSON object")
+    if payload.get("kind") != DAILY_DETAIL_KIND:
+        raise ValueError(
+            "unsupported daily detail kind: "
+            f"{payload.get('kind')!r} (expected {DAILY_DETAIL_KIND!r})"
+        )
+    if payload.get("schema_version") != DAILY_DETAIL_SCHEMA_VERSION:
+        raise ValueError(
+            "unsupported daily detail schema_version: "
+            f"{payload.get('schema_version')!r} "
+            f"(expected {DAILY_DETAIL_SCHEMA_VERSION})"
+        )
+    try:
+        start_day, end_day = check_day_range(
+            payload.get("start_day"),
+            payload.get("end_day"),  # type: ignore[arg-type]
+        )
+    except ValueError as exc:
+        raise ValueError(f"daily detail has invalid day range: {exc}") from None
+    entries = payload.get("entries")
+    if not isinstance(entries, list):
+        raise ValueError("daily detail entries must be a list")
+    if len(entries) > MAX_DAILY_DETAIL_ENTRIES:
+        raise ValueError(
+            f"daily detail has {len(entries)} entries, "
+            f"exceeding the limit {MAX_DAILY_DETAIL_ENTRIES}"
+        )
+
+    stats: list[DailyCharStat] = []
+    seen: set[tuple[str, str]] = set()
+    for index, entry in enumerate(entries):
+        if not isinstance(entry, dict):
+            raise ValueError(f"entry {index} must be an object")
+        for key in _ENTRY_KEYS:
+            if key not in entry:
+                raise ValueError(f"entry {index} is missing key {key!r}")
+        day = entry["day"]
+        try:
+            day = check_day(day)
+        except ValueError:
+            raise ValueError(f"entry {index} has invalid day: {day!r}") from None
+        if not start_day <= day <= end_day:
+            raise ValueError(
+                f"entry {index} day {day!r} is outside [{start_day}, {end_day}]"
+            )
+        ch = entry["ch"]
+        if not isinstance(ch, str) or len(ch) != 1:
+            raise ValueError(f"entry {index} has invalid ch: {ch!r}")
+        if (day, ch) in seen:
+            raise ValueError(f"entry {index} duplicates (day, ch) {(day, ch)!r}")
+        seen.add((day, ch))
+        char_count = entry["charCount"]
+        error_count = entry["errorCharCount"]
+        if not _is_int(char_count) or char_count < 0:
+            raise ValueError(f"entry {index} has invalid charCount: {char_count!r}")
+        if not _is_int(error_count) or error_count < 0:
+            raise ValueError(
+                f"entry {index} has invalid errorCharCount: {error_count!r}"
+            )
+        if error_count > char_count:
+            raise ValueError(
+                f"entry {index} errorCharCount {error_count} exceeds "
+                f"charCount {char_count}"
+            )
+        ms_values: dict[str, float] = {}
+        for key in ("totalMs", "minMs", "maxMs"):
+            value = entry[key]
+            if not _is_number(value):
+                raise ValueError(f"entry {index} has invalid {key}: {value!r}")
+            if float(value) < 0:
+                raise ValueError(f"entry {index} has negative {key}: {value!r}")
+            ms_values[key] = float(value)
+        if (
+            ms_values["minMs"] > 0
+            and ms_values["maxMs"] > 0
+            and ms_values["minMs"] > ms_values["maxMs"]
+        ):
+            raise ValueError(
+                f"entry {index} minMs {ms_values['minMs']} exceeds "
+                f"maxMs {ms_values['maxMs']}"
+            )
+        stats.append(
+            DailyCharStat(
+                day=day,
+                char=ch,
+                char_count=char_count,
+                error_char_count=error_count,
+                total_ms=ms_values["totalMs"],
+                min_ms=ms_values["minMs"],
+                max_ms=ms_values["maxMs"],
+            )
+        )
+    stats.sort(key=lambda stat: (stat.day, stat.char))
+    return stats
+
+
+def daily_detail_fingerprint(rows: list[DailyCharStat]) -> str:
+    """由条目集算出传输指纹（sha256，条目顺序无关）。
+
+    只含条目本身的七个字段，不含 kind / 区间 / 导出时间：同一批
+    数据换区间或换时间重导出，指纹不变，重复导入仍可被回执挡住；
+    任一计数字段变化，指纹即变，视为一次新的传输。
+    """
+    canonical = [
+        [
+            row.day,
+            row.char,
+            row.char_count,
+            row.error_char_count,
+            row.total_ms,
+            row.min_ms,
+            row.max_ms,
+        ]
+        for row in sorted(rows, key=lambda r: (r.day, r.char))
+    ]
+    text = json.dumps(canonical, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def merge_daily_rows(
+    existing: list[DailyCharStat],
+    incoming: list[DailyCharStat],
+) -> tuple[list[DailyCharStat], dict[str, int]]:
+    """把 incoming 按加法语义合并进 existing 的快照，返回（受影响行，报告）。
+
+    只返回新增或参与合并的行（调用方写库时不碰无关行）；不改动任何
+    入参对象：existing 逐项复制后再 add，incoming 只读。报告：
+    imported=本次处理行数、new=新增 (day, ch) 数、merged=已存在行数、
+    changed=合并后字段确实变化的行数（零计数行合并后不变，不计入）。
+    本函数只算不写库：真正的写库走仓库的加法合并（SQL 或 add()），
+    预览与真实导入共用同一加法语义，故预览报告与真实导入一致。
+    """
+    by_key: dict[tuple[str, str], DailyCharStat] = {}
+    for stat in existing:
+        by_key[(stat.day, stat.char)] = DailyCharStat(
+            day=stat.day,
+            char=stat.char,
+            char_count=stat.char_count,
+            error_char_count=stat.error_char_count,
+            total_ms=stat.total_ms,
+            min_ms=stat.min_ms,
+            max_ms=stat.max_ms,
+        )
+    affected: dict[tuple[str, str], DailyCharStat] = {}
+    new = 0
+    merged = 0
+    changed = 0
+    for stat in incoming:
+        key = (stat.day, stat.char)
+        current = by_key.get(key)
+        if current is None:
+            copy = DailyCharStat(
+                day=stat.day,
+                char=stat.char,
+                char_count=stat.char_count,
+                error_char_count=stat.error_char_count,
+                total_ms=stat.total_ms,
+                min_ms=stat.min_ms,
+                max_ms=stat.max_ms,
+            )
+            by_key[key] = copy
+            affected[key] = copy
+            new += 1
+            continue
+        before = (
+            current.char_count,
+            current.error_char_count,
+            current.total_ms,
+            current.min_ms,
+            current.max_ms,
+        )
+        current.add(stat)
+        affected[key] = current
+        merged += 1
+        after = (
+            current.char_count,
+            current.error_char_count,
+            current.total_ms,
+            current.min_ms,
+            current.max_ms,
+        )
+        if after != before:
+            changed += 1
+    ordered = [affected[key] for key in sorted(affected)]
+    report = {
+        "imported": len(incoming),
+        "new": new,
+        "merged": merged,
+        "changed": changed,
+    }
+    return ordered, report
