@@ -22,7 +22,10 @@ ColumnLayout {
     property string pendingRestoreCharsText: ""
     // 学习分析报告（Phase 8-part2，见 ADR-140）：只读展示，与 CLI
     // report 子命令同一口径；报告本身不写盘、不改库。
+    // Phase 8-part3，见 ADR-150：参数面板（榜单字数 / 最低次数）
+    // 只改本次生成用的参数，不改报告口径；空榜文案用本次参数。
     property string reportStatusText: qsTr("尚未生成：点“查看学习报告”即可只读聚合本机统计")
+    property int reportMinCountShown: 5
     property bool reportLoaded: false
     property string reportTotalsText: ""
     property string reportWeakestText: ""
@@ -32,7 +35,7 @@ ColumnLayout {
 
     function _formatReportEntries(entries, mode) {
         if (!entries || entries.length === 0)
-            return qsTr("暂无达标字（需至少 5 次才进榜）")
+            return qsTr("暂无达标字（需至少 %1 次才进榜）").arg(reportMinCountShown)
         var parts = []
         for (var i = 0; i < entries.length; i++) {
             var e = entries[i]
@@ -123,16 +126,58 @@ ColumnLayout {
         Layout.fillWidth: true
         title: qsTr("学习分析报告")
         icon.name: "ic_fluent_document_text_20_regular"
-        description: qsTr("只读聚合本机统计：总量 + 三榜 + 错误率分桶；不改库、不写盘")
+        description: qsTr("只读聚合本机统计：总量 + 三榜 + 错误率分桶；不改库、不写盘；改参数后点按钮重新生成")
 
-        RowLayout {
+        ColumnLayout {
             spacing: 8
 
-            Button {
-                text: qsTr("查看学习报告")
-                highlighted: true
-                onClicked: {
-                    if (appBridge) appBridge.buildCharStatsReport()
+            RowLayout {
+                spacing: 8
+
+                Text {
+                    typography: Typography.Body
+                    text: qsTr("榜单字数")
+                }
+
+                SpinBox {
+                    id: reportTopNSpinBox
+                    from: 1
+                    to: 50
+                    value: 10
+                }
+
+                Text {
+                    typography: Typography.Caption
+                    text: qsTr("条")
+                }
+
+                Text {
+                    typography: Typography.Body
+                    text: qsTr("最低次数")
+                }
+
+                SpinBox {
+                    id: reportMinCountSpinBox
+                    from: 1
+                    to: 100
+                    value: 5
+                }
+
+                Text {
+                    typography: Typography.Caption
+                    text: qsTr("次")
+                }
+            }
+
+            RowLayout {
+                spacing: 8
+
+                Button {
+                    text: qsTr("查看学习报告")
+                    highlighted: true
+                    onClicked: {
+                        if (appBridge) appBridge.buildCharStatsReport(reportTopNSpinBox.value, reportMinCountSpinBox.value)
+                    }
                 }
             }
         }
@@ -304,6 +349,7 @@ ColumnLayout {
                 .arg(data.backup_path)
         }
         function onCharStatsReportLoaded(data) {
+            reportMinCountShown = reportMinCountSpinBox.value
             var totals = data.totals || {}
             reportTotalsText = qsTr("共 %1 字，%2 次击键，%3 次错误，错误率 %4%，平均耗时 %5ms")
                 .arg(totals.distinct_chars || 0)

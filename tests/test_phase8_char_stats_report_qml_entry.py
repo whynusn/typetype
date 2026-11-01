@@ -184,7 +184,11 @@ class TestQmlContract:
     def test_section_report_card_and_handlers(self):
         assert SECTION.exists()
         source = _code(SECTION)
-        assert "appBridge.buildCharStatsReport()" in source
+        # Phase 8-part3（ADR-150）：按钮改走参数面板，不再用无参调用。
+        assert (
+            "appBridge.buildCharStatsReport(reportTopNSpinBox.value, reportMinCountSpinBox.value)"
+            in source
+        )
         assert "function onCharStatsReportLoaded(data)" in source
         assert "function onCharStatsReportFailed(message)" in source
         assert "function _formatReportEntries(entries, mode)" in source
