@@ -40,6 +40,8 @@ ColumnLayout {
     // 无记录的天不补 0、不进列表，展示文本只含当日有日行的天。
     // Phase 10-part1，见 ADR-158：展示区新增 DailyTrendChart
     // 折线图（击键 / 错误双线，同一 days 列表，不补 0）。
+    // Phase 10-part2，见 ADR-159：展示区再加两张质量分图
+    // （错误率 / 平均耗时各一线，分图不共轴，同一 days 列表）。
     property string dailyTrendStatusText: qsTr("尚未生成：点“查看按日趋势”即可只读聚合最近 30 天")
     property int dailyTrendDaysShown: 30
     property bool dailyTrendLoaded: false
@@ -367,7 +369,8 @@ ColumnLayout {
 
     // 趋势展示区（放卡片外，与报告展示区同款全宽文本行；
     // Phase 10-part1：折线图在前、逐日文本明细在后，同一
-    // dailyTrendLoaded 门控，失败时整区隐藏）。
+    // dailyTrendLoaded 门控，失败时整区隐藏；Phase 10-part2：
+    // 计数图后接错误率 / 平均耗时两张质量分图，再接文本明细）。
     ColumnLayout {
         Layout.fillWidth: true
         spacing: 4
@@ -377,6 +380,24 @@ ColumnLayout {
             Layout.fillWidth: true
             Layout.preferredHeight: 212
             trendDays: dailyTrendDays
+        }
+
+        // Phase 10-part2，见 ADR-159：质量分图在计数图之后、
+        // 逐日文本明细之前，共享 dailyTrendLoaded 门控与同一
+        // dailyTrendDays 列表；错误率与平均耗时量纲不同，各自
+        // 一线一轴，不共轴、不双轴。
+        DailyTrendMetricChart {
+            Layout.fillWidth: true
+            Layout.preferredHeight: 212
+            trendDays: dailyTrendDays
+            metricField: "error_rate"
+        }
+
+        DailyTrendMetricChart {
+            Layout.fillWidth: true
+            Layout.preferredHeight: 212
+            trendDays: dailyTrendDays
+            metricField: "avg_ms"
         }
 
         Text {
