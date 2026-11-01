@@ -7,7 +7,12 @@ from ...ports.async_executor import AsyncExecutor
 from ...ports.char_daily_stats_repository import CharDailyStatsRepository
 from ...ports.char_stats_repository import CharStatsRepository
 from ...utils.logger import log_debug, log_debug_enabled
-from .char_daily_report import build_daily_totals, check_day_range
+from .char_daily_report import (
+    build_daily_char_ranking,
+    build_daily_totals,
+    check_day,
+    check_day_range,
+)
 from .char_stats_report import build_char_stats_report
 from .char_stats_sync import merge_stats, snapshot_from_dict, snapshot_to_dict
 
@@ -216,6 +221,24 @@ class CharStatsService:
         if self._daily_repo is None:
             return []
         return build_daily_totals(self._daily_repo.get_daily_range(start_day, end_day))
+
+    def daily_char_ranking(self, day: str, top_n: int = 10, min_count: int = 5) -> dict:
+        """取某日的单字榜单（Phase 9-part3，见 ADR-155）。
+
+        先 flush 再读日表（与 daily_totals 同款理由——会话内未落库
+        的当日击键也必须计入本日榜单）。日仓缺失时返回该日的空榜
+        结构（totals 全 0、三榜与分桶全空），不抛异常，与无日记
+        录的旧替身兼容；日期非法或 top_n / min_count 非法时
+        ValueError。只读聚合，不写库、不改快照、不改合并语义。
+        """
+        day = check_day(day)
+        self.flush()
+        rows = (
+            self._daily_repo.get_daily_range(day, day)
+            if self._daily_repo is not None
+            else []
+        )
+        return build_daily_char_ranking(rows, day, top_n=top_n, min_count=min_count)
 
     def prepare_delta_snapshot(self) -> dict:
         """准备增量快照：仅含自上次同步以来变更过的行，不推进水位

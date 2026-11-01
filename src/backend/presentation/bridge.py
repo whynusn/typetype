@@ -125,6 +125,8 @@ class Bridge(QObject):
     charStatsReportExportFailed = Signal(str)
     charStatsDailyTrendLoaded = Signal(dict)
     charStatsDailyTrendFailed = Signal(str)
+    charStatsDailyRankingLoaded = Signal(dict)
+    charStatsDailyRankingFailed = Signal(str)
     uploadResult = Signal(bool, str, int)  # (success, message, server_text_id)
     textFileLoaded = Signal(str)  # 文件导入：预览内容
     textFilePathLoaded = Signal(str)  # 文件导入：文件路径（用于上传）
@@ -488,6 +490,12 @@ class Bridge(QObject):
         )
         self._char_stats_adapter.charStatsDailyTrendFailed.connect(
             self.charStatsDailyTrendFailed.emit
+        )
+        self._char_stats_adapter.charStatsDailyRankingLoaded.connect(
+            self.charStatsDailyRankingLoaded.emit
+        )
+        self._char_stats_adapter.charStatsDailyRankingFailed.connect(
+            self.charStatsDailyRankingFailed.emit
         )
 
     def _connect_upload_signals(self) -> None:
@@ -1505,6 +1513,22 @@ class Bridge(QObject):
         的缺省值一致。
         """
         self._char_stats_adapter.buildDailyTrend(days)
+
+    @Slot()
+    @Slot(str, int, int)
+    def buildCharStatsDailyRanking(
+        self, day: str = "", top_n: int = 10, min_count: int = 5
+    ) -> None:
+        """生成某日的单字榜单（Phase 9-part3，见 ADR-155）。
+
+        直通 CharStatsAdapter.buildDailyCharRanking：只读聚合，不写盘、
+        不改库；结果经 charStatsDailyRankingLoaded 发给 QML，失败经
+        charStatsDailyRankingFailed。day 为空串即今天，与 QML 卡片
+        （今日榜单 + 榜单字数 / 最低次数 SpinBox）的缺省调用一致；
+        参数缺省与 CLI daily-ranking 子命令一致（top_n=10 /
+        min_count=5）。
+        """
+        self._char_stats_adapter.buildDailyCharRanking(day, top_n, min_count)
 
     @Slot(list)
     def requestLocalTextContents(self, source_keys: list) -> None:

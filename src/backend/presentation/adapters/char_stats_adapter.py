@@ -52,6 +52,13 @@ class CharStatsAdapter(QObject):
     # 输日期文本框——日期校验仍由 Service.daily_totals 兜底。
     charStatsDailyTrendLoaded = Signal(dict)
     charStatsDailyTrendFailed = Signal(str)
+    # 按日单字榜单 QML 入口（Phase 9-part3，见 ADR-155）：生成成功发
+    # 完整榜单 dict（day / totals / 三榜 / 分桶，与 CLI daily-ranking
+    # 同一口径），参数非法或无服务发失败信号；只读聚合，不写盘、
+    # 不改库、不改快照语义。day 为空串即今天（QML 不设日期文本框，
+    # 见 ADR-154 同款理由；任意指定日仍走 CLI daily-ranking --day）。
+    charStatsDailyRankingLoaded = Signal(dict)
+    charStatsDailyRankingFailed = Signal(str)
 
     def __init__(self, char_stats_service: CharStatsService | None = None):
         super().__init__()
@@ -442,3 +449,31 @@ class CharStatsAdapter(QObject):
                 "day_count": len(trend),
             }
         )
+
+    def buildDailyCharRanking(
+        self, day: str = "", top_n: int = 10, min_count: int = 5
+    ) -> None:
+        """生成某日的单字榜单（Phase 9-part3，见 ADR-155）。
+
+        直通 CharStatsService.daily_char_ranking()：先 flush 再读日表，
+        只读聚合。day 为空串或 None 即今天（本地日期）；显式日期
+        须为 YYYY-MM-DD。参数非法（日期 / top_n / min_count）或无
+        服务时发 failed 信号、不抛异常（QML 路径无 try 接应）；
+        成功发 loaded 信号，带完整榜单 dict（day / totals / 三榜 /
+        分桶）。无记录的某日发空榜 loaded，不是 failed——“没练”
+        不是错误，与趋势“缺失天不进列表”同款立场。
+        """
+        if not self._char_stats_service:
+            self.charStatsDailyRankingFailed.emit(
+                "字符统计服务不可用，无法生成按日单字榜单"
+            )
+            return
+        target_day = day or date.today().isoformat()
+        try:
+            ranking = self._char_stats_service.daily_char_ranking(
+                target_day, top_n=top_n, min_count=min_count
+            )
+        except (ValueError, TypeError) as exc:
+            self.charStatsDailyRankingFailed.emit(f"按日单字榜单参数非法：{exc}")
+            return
+        self.charStatsDailyRankingLoaded.emit(ranking)

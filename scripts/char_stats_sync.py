@@ -7,6 +7,7 @@
     uv run python scripts/char_stats_sync.py restore --file FILE [--db PATH]
     uv run python scripts/char_stats_sync.py report [--db PATH] [--out FILE] [--top-n N] [--min-count N]
     uv run python scripts/char_stats_sync.py daily [--db PATH] [--out FILE] [--start YYYY-MM-DD] [--end YYYY-MM-DD]
+    uv run python scripts/char_stats_sync.py daily-ranking [--db PATH] [--out FILE] [--day YYYY-MM-DD] [--top-n N] [--min-count N]
 
 说明：
 - 不依赖服务器、不启动 UI、不 import Qt：导出本机字符统计库为
@@ -40,6 +41,7 @@ sys.path.insert(0, str(ROOT))
 
 from src.backend.config.app_paths import char_stats_db_path  # noqa: E402
 from src.backend.domain.services.char_daily_report import (  # noqa: E402
+    build_daily_char_ranking,
     build_daily_totals,
     check_day_range,
 )
@@ -269,6 +271,44 @@ def _cmd_daily(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_daily_ranking(args: argparse.Namespace) -> int:
+    """daily-ranking 子命令（Phase 9-part3，见 ADR-155）：某日单字榜单。
+
+    只读：init_db 仅在库缺日表时补建表（幂等），不改累计表、
+    不改快照、不推进水位。--day 缺省为今天（本地日期）；日期、
+    top_n 或 min_count 非法、写失败时返回码 2。无记录的某日
+    不是错误：输出该日的空榜结构（totals 全 0、三榜与分桶全空）。
+    """
+    from datetime import date as _date
+
+    repo = SqliteCharStatsRepository(db_path=args.db)
+    try:
+        repo.init_db()
+        day = args.day or _date.today().isoformat()
+        try:
+            ranking = build_daily_char_ranking(
+                repo.get_daily_range(day, day),
+                day,
+                top_n=args.top_n,
+                min_count=args.min_count,
+            )
+        except ValueError as exc:
+            print(f"错误：单字榜单参数非法：{exc}", file=sys.stderr)
+            return 2
+        text = json.dumps(ranking, ensure_ascii=False, indent=2)
+        try:
+            if args.out:
+                Path(args.out).write_text(text + "\n", encoding="utf-8")
+            else:
+                print(text)
+        except OSError as exc:
+            print(f"错误：无法写入单字榜单：{exc}", file=sys.stderr)
+            return 2
+    finally:
+        repo.close()
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="字符统计离线快照同步")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -329,6 +369,20 @@ def build_parser() -> argparse.ArgumentParser:
         "--end", default=None, help="结束日期 YYYY-MM-DD（缺省为最晚记录日）"
     )
     daily.set_defaults(func=_cmd_daily)
+    ranking = sub.add_parser("daily-ranking", help="某日单字榜单 JSON（只读，不改库）")
+    ranking.add_argument("--db", default=_default_db(), help="字符统计库路径")
+    ranking.add_argument("--out", default=None, help="输出文件（缺省 stdout）")
+    ranking.add_argument("--day", default=None, help="日期 YYYY-MM-DD（缺省为今天）")
+    ranking.add_argument(
+        "--top-n", type=int, default=10, help="每榜单最多条目数（缺省 10）"
+    )
+    ranking.add_argument(
+        "--min-count",
+        type=int,
+        default=5,
+        help="进榜/进分桶的最少练习次数（缺省 5，防单样本噪声）",
+    )
+    ranking.set_defaults(func=_cmd_daily_ranking)
     return parser
 
 
