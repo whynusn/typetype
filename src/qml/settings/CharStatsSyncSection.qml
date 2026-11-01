@@ -24,6 +24,9 @@ ColumnLayout {
     // report 子命令同一口径；报告本身不写盘、不改库。
     // Phase 8-part3，见 ADR-150：参数面板（榜单字数 / 最低次数）
     // 只改本次生成用的参数，不改报告口径；空榜文案用本次参数。
+    // Phase 8-part4，见 ADR-151：报告导出按钮（同一参数面板取值，
+    // 经 Bridge 系统保存对话框导出 JSON）；查看本身仍不写盘，
+    // 只有点导出才写所选路径那一份文件，导出失败不清空已展示报告。
     property string reportStatusText: qsTr("尚未生成：点“查看学习报告”即可只读聚合本机统计")
     property int reportMinCountShown: 5
     property bool reportLoaded: false
@@ -126,7 +129,7 @@ ColumnLayout {
         Layout.fillWidth: true
         title: qsTr("学习分析报告")
         icon.name: "ic_fluent_document_text_20_regular"
-        description: qsTr("只读聚合本机统计：总量 + 三榜 + 错误率分桶；不改库、不写盘；改参数后点按钮重新生成")
+        description: qsTr("只读聚合本机统计：总量 + 三榜 + 错误率分桶；查看不改库，导出才按当前参数写一份 JSON；改参数后点按钮重新生成或导出")
 
         ColumnLayout {
             spacing: 8
@@ -177,6 +180,13 @@ ColumnLayout {
                     highlighted: true
                     onClicked: {
                         if (appBridge) appBridge.buildCharStatsReport(reportTopNSpinBox.value, reportMinCountSpinBox.value)
+                    }
+                }
+
+                Button {
+                    text: qsTr("导出报告 JSON")
+                    onClicked: {
+                        if (appBridge) appBridge.exportCharStatsReport(reportTopNSpinBox.value, reportMinCountSpinBox.value)
                     }
                 }
             }
@@ -369,6 +379,15 @@ ColumnLayout {
         function onCharStatsReportFailed(message) {
             reportLoaded = false
             reportStatusText = qsTr("报告生成失败：%1").arg(message)
+        }
+        function onCharStatsReportExported(data) {
+            reportStatusText = qsTr("报告已导出：%1（榜单 %2 条，最低 %3 次）")
+                .arg(data.path)
+                .arg(data.top_n)
+                .arg(data.min_count)
+        }
+        function onCharStatsReportExportFailed(message) {
+            reportStatusText = qsTr("报告导出失败：%1").arg(message)
         }
     }
 }

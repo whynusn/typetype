@@ -121,6 +121,8 @@ class Bridge(QObject):
     charStatsSyncRestored = Signal(dict)
     charStatsReportLoaded = Signal(dict)
     charStatsReportFailed = Signal(str)
+    charStatsReportExported = Signal(dict)
+    charStatsReportExportFailed = Signal(str)
     uploadResult = Signal(bool, str, int)  # (success, message, server_text_id)
     textFileLoaded = Signal(str)  # 文件导入：预览内容
     textFilePathLoaded = Signal(str)  # 文件导入：文件路径（用于上传）
@@ -472,6 +474,12 @@ class Bridge(QObject):
         )
         self._char_stats_adapter.charStatsReportFailed.connect(
             self.charStatsReportFailed.emit
+        )
+        self._char_stats_adapter.charStatsReportExported.connect(
+            self.charStatsReportExported.emit
+        )
+        self._char_stats_adapter.charStatsReportExportFailed.connect(
+            self.charStatsReportExportFailed.emit
         )
 
     def _connect_upload_signals(self) -> None:
@@ -1445,6 +1453,38 @@ class Bridge(QObject):
         （top_n=10，min_count=5）。
         """
         self._char_stats_adapter.buildReport(top_n, min_count)
+
+    @Slot()
+    @Slot(int)
+    @Slot(int, int)
+    def exportCharStatsReport(self, top_n: int = 10, min_count: int = 5) -> None:
+        """打开保存对话框，导出学习分析报告（Phase 8-part4，见 ADR-151）。
+
+        对话框样式与 exportCharStatsSnapshot 一致：用户取消时不调用
+        Adapter、不发信号。导出参数取调用方传入的面板值，与本次
+        查看用的参数同一口径；不改库、不推进快照水位。
+        """
+        from PySide6.QtWidgets import QFileDialog
+
+        dialog = QFileDialog()
+        dialog.setAcceptMode(QFileDialog.AcceptMode.AcceptSave)
+        dialog.setDefaultSuffix("json")
+        dialog.setNameFilter("报告 JSON (*.json)")
+        dialog.setWindowTitle("导出学习分析报告")
+        dialog.selectFile("char-stats-report.json")
+        if dialog.exec():
+            files = dialog.selectedFiles()
+            if files:
+                self.exportCharStatsReportTo(files[0], top_n, min_count)
+
+    @Slot(str)
+    @Slot(str, int)
+    @Slot(str, int, int)
+    def exportCharStatsReportTo(
+        self, path: str, top_n: int = 10, min_count: int = 5
+    ) -> None:
+        """不经对话框导出学习报告到指定路径（供测试与程序化调用）。"""
+        self._char_stats_adapter.exportReport(path, top_n, min_count)
 
     @Slot(list)
     def requestLocalTextContents(self, source_keys: list) -> None:

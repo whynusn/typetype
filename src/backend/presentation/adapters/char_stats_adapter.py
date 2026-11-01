@@ -36,6 +36,13 @@ class CharStatsAdapter(QObject):
     # 无服务发失败信号；只读聚合，不写盘、不改库、不改快照语义。
     charStatsReportLoaded = Signal(dict)
     charStatsReportFailed = Signal(str)
+    # 学习分析报告导出 QML 入口（Phase 8-part4，见 ADR-151）：导出成功
+    # 发 exported 信号（path / top_n / min_count / totals 摘要），导出
+    # 失败发专用的 exportFailed 信号——不复用 reportFailed，以免导出
+    # 失败清空已展示的报告（onCharStatsReportFailed 会置 reportLoaded
+    # 为假）或把“导出失败”说成“生成失败”。
+    charStatsReportExported = Signal(dict)
+    charStatsReportExportFailed = Signal(str)
 
     def __init__(self, char_stats_service: CharStatsService | None = None):
         super().__init__()
@@ -348,3 +355,45 @@ class CharStatsAdapter(QObject):
             self.charStatsReportFailed.emit(f"学习报告参数非法：{exc}")
             return
         self.charStatsReportLoaded.emit(report)
+
+    def exportReport(self, path: str, top_n: int = 10, min_count: int = 5) -> None:
+        """把本地学习分析报告导出为 JSON 文件（Phase 8-part4，见 ADR-151）。
+
+        与 CLI report --out 同一口径：先经 CharStatsService.build_report()
+        算出完整报告再写盘，写盘格式为 indent=2 的 JSON + 末尾换行；
+        参数非法、写盘失败或无服务时发 exportFailed 信号、不抛异常
+        （QML 路径无 try 接应），且不改库、不推进快照水位——导出
+        本身不产生同步语义，同一报告可反复导出。成功发 exported
+        信号，带 path / top_n / min_count 与 totals 摘要（供状态行用，
+        完整报告在文件里，不经信号再发一份）。
+        """
+        if not self._char_stats_service:
+            self.charStatsReportExportFailed.emit(
+                "字符统计服务不可用，无法导出学习报告"
+            )
+            return
+        try:
+            report = self._char_stats_service.build_report(
+                top_n=top_n, min_count=min_count
+            )
+        except (ValueError, TypeError) as exc:
+            self.charStatsReportExportFailed.emit(f"学习报告参数非法：{exc}")
+            return
+        try:
+            Path(path).write_text(
+                json.dumps(report, ensure_ascii=False, indent=2) + "\n",
+                encoding="utf-8",
+            )
+        except OSError as exc:
+            self.charStatsReportExportFailed.emit(f"无法写入报告文件：{exc}")
+            return
+        totals = report.get("totals", {})
+        self.charStatsReportExported.emit(
+            {
+                "path": path,
+                "top_n": top_n,
+                "min_count": min_count,
+                "distinct_chars": totals.get("distinct_chars", 0),
+                "total_keystrokes": totals.get("total_keystrokes", 0),
+            }
+        )
