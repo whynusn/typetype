@@ -26,6 +26,10 @@ if TYPE_CHECKING:
     from .services.typing_service import TypingState
 
 
+# 峰值开始计入的最小时长（秒），见 PeaksUpdated 分支与 ADR-143。
+PEAK_DELAY_SECONDS = 1.0
+
+
 @dataclass(frozen=True)
 class SessionStarted:
     timestamp_ms: float
@@ -241,7 +245,11 @@ def apply_event(
         state.last_punct_key_code = event.key_code
         return [], False
     if isinstance(event, PeaksUpdated):
-        if s.time <= 0:
+        if s.time < PEAK_DELAY_SECONDS:
+            # 峰值守卫（ADR-143，fork m205k9b 94a9c84 在事件系统的重实现）：
+            # 开始 1 秒内速度虚高，不计入峰值；1 秒后正常取最大。
+            # 时间口径仍是 TimeAdvanced 累计值，单调时钟重实现后会更准，
+            # 但门槛本身不依赖时钟来源。
             return [], False
         state.peak_speed = max(state.peak_speed, s.speed)
         state.peak_key_stroke = max(state.peak_key_stroke, s.keyStroke)
