@@ -1,0 +1,216 @@
+import QtQuick 2.15
+import QtQuick.Layouts 1.15
+import QtCharts
+import RinUI
+import "../components"
+
+// 按日趋势折线图（Phase 10-part1，见 ADR-158）：只读展示
+// CharStatsSyncSection 已加载的按日趋势 payload（data.days）。
+// 本组件不拉取、不补 0、不写盘：X 轴只含 days 里有日行的天，
+// 无记录的天不进图（与 ADR-154 的“不补 0”口径一致）；后端
+// （领域 / Service / Adapter / Bridge）一行未动，数据仍由
+// buildCharStatsDailyTrend 一次性下发，本组件只做展示。
+// 双线共享计数轴：击键数（主色）与错误数（系统警示色）；
+// 单日只有一点时 pointsVisible 保证该点仍可见；空区间显示
+// 与文本展示区同款“暂无日记录”占位，不画空轴。
+Item {
+    // 输入：Adapter charStatsDailyTrendLoaded 的 days 列表，每项
+    // {day / distinct_chars / total_keystrokes / total_errors /
+    //  error_rate / avg_ms}（与 build_daily_totals 单日项同口径）。
+    property var trendDays: []
+
+    property var displayDays: trendDays || []
+    property bool hasData: displayDays && displayDays.length > 0
+    property real maxValue: {
+        var m = 1
+        var days = displayDays || []
+        for (var i = 0; i < days.length; i++) {
+            var d = days[i]
+            if (d) {
+                if (d.total_keystrokes > m) m = d.total_keystrokes
+                if (d.total_errors > m) m = d.total_errors
+            }
+        }
+        return m
+    }
+    property real axisMax: Math.max(10, Math.ceil(maxValue * 1.15))
+    property int labelStride: displayDays.length > 30 ? 6 : (displayDays.length > 14 ? 3 : 1)
+    property real plotLeft: trendChartView.plotArea ? trendChartView.plotArea.x : 42
+    property real plotWidth: trendChartView.plotArea ? trendChartView.plotArea.width : Math.max(0, trendChartView.width - plotLeft - 8)
+    property real axisLabelWidth: displayDays.length > 14 ? 42 : 56
+
+    // 折线点横坐标即下标：点 i 落在 plot 区的 i / (n - 1) 处，
+    // 单点居中；横轴标签与点对齐（柱状图的 (i + 0.5) / n
+    // 居中公式不适用于折线，勿照搬 ProfileTrendChart）。
+    function _pointX(index) {
+        var n = (displayDays || []).length
+        if (n <= 1)
+            return plotLeft + plotWidth / 2
+        return plotLeft + (index / (n - 1)) * plotWidth
+    }
+
+    function formatDayLabel(item, index) {
+        if (!item || !item.day) return String(index + 1)
+        if (labelStride > 1 && index % labelStride !== 0 && index !== displayDays.length - 1)
+            return " "
+        var dayText = item.day
+        if (dayText.length >= 10)
+            return dayText.substring(5, 10)
+        return dayText
+    }
+
+    function _refreshSeries() {
+        keystrokeSeries.clear()
+        errorSeries.clear()
+        // 冒烟加载时 onCompleted 可能跑在 displayDays 绑定就绪
+        // 之前（实测 undefined 读 .length 刷一条警告），故本地兜底。
+        var days = displayDays || []
+        for (var i = 0; i < days.length; i++) {
+            var d = days[i]
+            if (!d) continue
+            keystrokeSeries.append(i, d.total_keystrokes ? Number(d.total_keystrokes) : 0)
+            errorSeries.append(i, d.total_errors ? Number(d.total_errors) : 0)
+        }
+    }
+
+    onTrendDaysChanged: _refreshSeries()
+    Component.onCompleted: _refreshSeries()
+
+    ColumnLayout {
+        anchors.fill: parent
+        spacing: 4
+
+        // 图例（ChartView 自带 legend 居底会与自定义横轴标签
+        // 抢 28px 底边，故图例放图上、只做色块 + 文案）。
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 16
+            visible: hasData
+
+            RowLayout {
+                spacing: 4
+
+                Rectangle {
+                    width: 10
+                    height: 10
+                    radius: 5
+                    color: Theme.currentTheme.colors.primaryColor
+                }
+
+                Text {
+                    typography: Typography.Caption
+                    color: Theme.currentTheme.colors.textSecondaryColor
+                    text: qsTr("击键")
+                }
+            }
+
+            RowLayout {
+                spacing: 4
+
+                Rectangle {
+                    width: 10
+                    height: 10
+                    radius: 5
+                    color: Theme.currentTheme.colors.systemCriticalColor
+                }
+
+                Text {
+                    typography: Typography.Caption
+                    color: Theme.currentTheme.colors.textSecondaryColor
+                    text: qsTr("错误")
+                }
+            }
+        }
+
+        Item {
+            id: trendChart
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+
+            ChartView {
+                id: trendChartView
+                anchors.fill: parent
+                anchors.bottomMargin: 28
+                visible: hasData
+                antialiasing: true
+                backgroundColor: "transparent"
+                dropShadowEnabled: false
+                legend.visible: false
+                animationOptions: ChartView.SeriesAnimations
+                plotAreaColor: "transparent"
+                margins.top: 0
+                margins.bottom: 0
+                margins.left: 0
+                margins.right: 0
+
+                ValueAxis {
+                    id: trendAxisX
+                    min: 0
+                    max: Math.max(0, displayDays.length - 1)
+                    labelsColor: "transparent"
+                    lineVisible: false
+                }
+
+                ValueAxis {
+                    id: trendAxisY
+                    min: 0
+                    max: axisMax
+                    tickCount: 4
+                    labelFormat: "%d"
+                    labelsColor: Theme.currentTheme.colors.textSecondaryColor
+                    gridLineColor: Theme.currentTheme.colors.dividerBorderColor
+                    lineVisible: false
+                }
+
+                LineSeries {
+                    id: keystrokeSeries
+                    axisX: trendAxisX
+                    axisY: trendAxisY
+                    name: qsTr("击键")
+                    color: Theme.currentTheme.colors.primaryColor
+                    width: 2
+                    pointsVisible: true
+                }
+
+                LineSeries {
+                    id: errorSeries
+                    axisX: trendAxisX
+                    axisY: trendAxisY
+                    name: qsTr("错误")
+                    color: Theme.currentTheme.colors.systemCriticalColor
+                    width: 2
+                    pointsVisible: true
+                }
+            }
+
+            Item {
+                anchors.fill: parent
+                visible: hasData
+
+                Repeater {
+                    model: displayDays
+
+                    Text {
+                        width: axisLabelWidth
+                        height: 24
+                        x: _pointX(index) - width / 2
+                        y: parent.height - height
+                        typography: Typography.Caption
+                        color: Theme.currentTheme.colors.textSecondaryColor
+                        horizontalAlignment: Text.AlignHCenter
+                        verticalAlignment: Text.AlignVCenter
+                        elide: Text.ElideRight
+                        text: formatDayLabel(modelData, index)
+                    }
+                }
+            }
+
+            // 无数据占位（已加载但该区间无日记录时）
+            EmptyState {
+                anchors.centerIn: parent
+                text: qsTr("该区间内暂无日记录")
+                visible: !hasData
+            }
+        }
+    }
+}

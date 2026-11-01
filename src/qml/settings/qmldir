@@ -8,5 +8,6 @@ AppearanceSection 254.0 AppearanceSection.qml
 NetworkSection 254.0 NetworkSection.qml
 ZitiSection 254.0 ZitiSection.qml
 CharStatsSyncSection 254.0 CharStatsSyncSection.qml
+DailyTrendChart 254.0 DailyTrendChart.qml
 TypingSection 254.0 TypingSection.qml
 ScoreTextSection 254.0 ScoreTextSection.qml

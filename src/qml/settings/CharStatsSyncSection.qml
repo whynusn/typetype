@@ -38,10 +38,16 @@ ColumnLayout {
     // 按日趋势（Phase 9-part2，见 ADR-154）：只读展示最近 N 天的
     // 每日总量，与 CLI daily 子命令同一口径；查看不改库、不写盘。
     // 无记录的天不补 0、不进列表，展示文本只含当日有日行的天。
+    // Phase 10-part1，见 ADR-158：展示区新增 DailyTrendChart
+    // 折线图（击键 / 错误双线，同一 days 列表，不补 0）。
     property string dailyTrendStatusText: qsTr("尚未生成：点“查看按日趋势”即可只读聚合最近 30 天")
     property int dailyTrendDaysShown: 30
     property bool dailyTrendLoaded: false
     property string dailyTrendText: ""
+    // 按日趋势折线图（Phase 10-part1，见 ADR-158）：存放
+    // Loaded 信号的 days 列表原样下发给 DailyTrendChart，只读
+    // 展示；失败时清空，避免旧图残留。
+    property var dailyTrendDays: []
     // 按日单字榜单（Phase 9-part3，见 ADR-155）：只读展示今日单字
     // 三榜，与 CLI daily-ranking 子命令同一口径；查看不改库、不写盘。
     // Phase 9-part4，见 ADR-156：趋势卡与榜单卡内各加导出按钮
@@ -359,11 +365,19 @@ ColumnLayout {
         }
     }
 
-    // 趋势展示区（放卡片外，与报告展示区同款全宽文本行）。
+    // 趋势展示区（放卡片外，与报告展示区同款全宽文本行；
+    // Phase 10-part1：折线图在前、逐日文本明细在后，同一
+    // dailyTrendLoaded 门控，失败时整区隐藏）。
     ColumnLayout {
         Layout.fillWidth: true
         spacing: 4
         visible: dailyTrendLoaded
+
+        DailyTrendChart {
+            Layout.fillWidth: true
+            Layout.preferredHeight: 212
+            trendDays: dailyTrendDays
+        }
 
         Text {
             Layout.fillWidth: true
@@ -639,6 +653,7 @@ ColumnLayout {
         }
         function onCharStatsDailyTrendLoaded(data) {
             dailyTrendDaysShown = dailyTrendDaysSpinBox.value
+            dailyTrendDays = data.days || []
             dailyTrendText = _formatDailyTrend(data.days)
             dailyTrendLoaded = true
             dailyTrendStatusText = qsTr("按日趋势已生成（只读，未改库）：%1 至 %2，共 %3 天有记录")
@@ -648,6 +663,7 @@ ColumnLayout {
         }
         function onCharStatsDailyTrendFailed(message) {
             dailyTrendLoaded = false
+            dailyTrendDays = []
             dailyTrendStatusText = qsTr("按日趋势生成失败：%1").arg(message)
         }
         function onCharStatsDailyTrendExported(data) {
