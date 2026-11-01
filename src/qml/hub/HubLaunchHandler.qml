@@ -258,11 +258,18 @@ Item {
     }
 
     // ---- 分片源启动（原 startSegmentedSource，逐字搬运）----
+    // 历史恢复（rp）优先：继续上次进度时用 rp 的每段字数与当前段，
+    // 并按恢复后的段大小重算总段数再钳制段号；普通载入仍用面板值。
+    // fullSize 未知时回退面板总段数，避免 NaN 钳制。
     function startSegmentedSource(request, rp) {
         var fullText = !root.sliceModeChecked
-        var size = root.sliceSize
-        var index = root.startSlice
-        index = Math.max(1, Math.min(index, root.totalSlices))
+        var s = rp || {}
+        var size = s.slice_size > 0 ? s.slice_size : root.sliceSize
+        var index = s.current_slice > 0 ? s.current_slice : root.startSlice
+        var totalSlices = (size > 0 && request.fullSize > 0)
+            ? Math.max(1, Math.ceil(request.fullSize / size))
+            : root.totalSlices
+        index = Math.max(1, Math.min(index, totalSlices))
         if (fullText) { size = request.fullSize; index = 1 }
 
         _emitSliceCriteria(rp)
