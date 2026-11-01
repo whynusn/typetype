@@ -44,6 +44,9 @@ ColumnLayout {
     property string dailyTrendText: ""
     // 按日单字榜单（Phase 9-part3，见 ADR-155）：只读展示今日单字
     // 三榜，与 CLI daily-ranking 子命令同一口径；查看不改库、不写盘。
+    // Phase 9-part4，见 ADR-156：趋势卡与榜单卡内各加导出按钮
+    // （按面板参数调 Bridge 系统保存对话框槽，导出成功与失败只改
+    // 状态行、不碰展示区，导出失败走专用 exportFailed 信号）。
     // QML 只给今日入口（不设日期文本框，见 ADR-154 同款理由），
     // 指定某日仍走 CLI daily-ranking --day；失败只改状态行、不碰
     // 已展示的趋势区与报告区（榜单的状态行、展示区、Loaded 标志
@@ -345,6 +348,13 @@ ColumnLayout {
                         if (appBridge) appBridge.buildCharStatsDailyTrend(dailyTrendDaysSpinBox.value)
                     }
                 }
+
+                Button {
+                    text: qsTr("导出按日趋势 JSON")
+                    onClicked: {
+                        if (appBridge) appBridge.exportCharStatsDailyTrend(dailyTrendDaysSpinBox.value)
+                    }
+                }
             }
         }
     }
@@ -419,6 +429,13 @@ ColumnLayout {
                     highlighted: true
                     onClicked: {
                         if (appBridge) appBridge.buildCharStatsDailyRanking("", dailyRankingTopNSpinBox.value, dailyRankingMinCountSpinBox.value)
+                    }
+                }
+
+                Button {
+                    text: qsTr("导出今日单字榜单 JSON")
+                    onClicked: {
+                        if (appBridge) appBridge.exportCharStatsDailyRanking("", dailyRankingTopNSpinBox.value, dailyRankingMinCountSpinBox.value)
                     }
                 }
             }
@@ -633,6 +650,16 @@ ColumnLayout {
             dailyTrendLoaded = false
             dailyTrendStatusText = qsTr("按日趋势生成失败：%1").arg(message)
         }
+        function onCharStatsDailyTrendExported(data) {
+            dailyTrendStatusText = qsTr("按日趋势已导出：%1（%2 至 %3，共 %4 天有记录）")
+                .arg(data.path)
+                .arg(data.start_day)
+                .arg(data.end_day)
+                .arg(data.day_count)
+        }
+        function onCharStatsDailyTrendExportFailed(message) {
+            dailyTrendStatusText = qsTr("按日趋势导出失败：%1").arg(message)
+        }
         function onCharStatsDailyRankingLoaded(data) {
             dailyRankingMinCountShown = dailyRankingMinCountSpinBox.value
             var totals = data.totals || {}
@@ -655,6 +682,16 @@ ColumnLayout {
         function onCharStatsDailyRankingFailed(message) {
             dailyRankingLoaded = false
             dailyRankingStatusText = qsTr("今日单字榜单生成失败：%1").arg(message)
+        }
+        function onCharStatsDailyRankingExported(data) {
+            dailyRankingStatusText = qsTr("今日单字榜单已导出：%1（%2，榜单 %3 条，最低 %4 次）")
+                .arg(data.path)
+                .arg(data.day)
+                .arg(data.top_n)
+                .arg(data.min_count)
+        }
+        function onCharStatsDailyRankingExportFailed(message) {
+            dailyRankingStatusText = qsTr("今日单字榜单导出失败：%1").arg(message)
         }
     }
 }

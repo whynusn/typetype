@@ -127,6 +127,10 @@ class Bridge(QObject):
     charStatsDailyTrendFailed = Signal(str)
     charStatsDailyRankingLoaded = Signal(dict)
     charStatsDailyRankingFailed = Signal(str)
+    charStatsDailyTrendExported = Signal(dict)
+    charStatsDailyTrendExportFailed = Signal(str)
+    charStatsDailyRankingExported = Signal(dict)
+    charStatsDailyRankingExportFailed = Signal(str)
     uploadResult = Signal(bool, str, int)  # (success, message, server_text_id)
     textFileLoaded = Signal(str)  # 文件导入：预览内容
     textFilePathLoaded = Signal(str)  # 文件导入：文件路径（用于上传）
@@ -496,6 +500,18 @@ class Bridge(QObject):
         )
         self._char_stats_adapter.charStatsDailyRankingFailed.connect(
             self.charStatsDailyRankingFailed.emit
+        )
+        self._char_stats_adapter.charStatsDailyTrendExported.connect(
+            self.charStatsDailyTrendExported.emit
+        )
+        self._char_stats_adapter.charStatsDailyTrendExportFailed.connect(
+            self.charStatsDailyTrendExportFailed.emit
+        )
+        self._char_stats_adapter.charStatsDailyRankingExported.connect(
+            self.charStatsDailyRankingExported.emit
+        )
+        self._char_stats_adapter.charStatsDailyRankingExportFailed.connect(
+            self.charStatsDailyRankingExportFailed.emit
         )
 
     def _connect_upload_signals(self) -> None:
@@ -1529,6 +1545,67 @@ class Bridge(QObject):
         min_count=5）。
         """
         self._char_stats_adapter.buildDailyCharRanking(day, top_n, min_count)
+
+    @Slot()
+    @Slot(int)
+    def exportCharStatsDailyTrend(self, days: int = 30) -> None:
+        """打开保存对话框，导出按日趋势（Phase 9-part4，见 ADR-156）。
+
+        对话框样式与 exportCharStatsReport 一致：用户取消时不调用
+        Adapter、不发信号。导出参数取调用方传入的面板值，与本次
+        查看用的天数同一口径；不改库、不推进快照水位。
+        """
+        from PySide6.QtWidgets import QFileDialog
+
+        dialog = QFileDialog()
+        dialog.setAcceptMode(QFileDialog.AcceptMode.AcceptSave)
+        dialog.setDefaultSuffix("json")
+        dialog.setNameFilter("趋势 JSON (*.json)")
+        dialog.setWindowTitle("导出按日趋势")
+        dialog.selectFile("char-stats-daily-trend.json")
+        if dialog.exec():
+            files = dialog.selectedFiles()
+            if files:
+                self.exportCharStatsDailyTrendTo(files[0], days)
+
+    @Slot(str)
+    @Slot(str, int)
+    def exportCharStatsDailyTrendTo(self, path: str, days: int = 30) -> None:
+        """不经对话框导出按日趋势到指定路径（供测试与程序化调用）。"""
+        self._char_stats_adapter.exportDailyTrend(path, days)
+
+    @Slot()
+    @Slot(str, int, int)
+    def exportCharStatsDailyRanking(
+        self, day: str = "", top_n: int = 10, min_count: int = 5
+    ) -> None:
+        """打开保存对话框，导出按日单字榜单（Phase 9-part4，见 ADR-156）。
+
+        对话框样式与 exportCharStatsReport 一致：用户取消时不调用
+        Adapter、不发信号。day 为空串即今天，与 QML 今日榜单卡片
+        的调用一致；导出参数取面板值，与本次查看同一口径；不改库、
+        不推进快照水位。
+        """
+        from PySide6.QtWidgets import QFileDialog
+
+        dialog = QFileDialog()
+        dialog.setAcceptMode(QFileDialog.AcceptMode.AcceptSave)
+        dialog.setDefaultSuffix("json")
+        dialog.setNameFilter("榜单 JSON (*.json)")
+        dialog.setWindowTitle("导出按日单字榜单")
+        dialog.selectFile("char-stats-daily-ranking.json")
+        if dialog.exec():
+            files = dialog.selectedFiles()
+            if files:
+                self.exportCharStatsDailyRankingTo(files[0], day, top_n, min_count)
+
+    @Slot(str)
+    @Slot(str, str, int, int)
+    def exportCharStatsDailyRankingTo(
+        self, path: str, day: str = "", top_n: int = 10, min_count: int = 5
+    ) -> None:
+        """不经对话框导出按日单字榜单到指定路径（供测试与程序化调用）。"""
+        self._char_stats_adapter.exportDailyCharRanking(path, day, top_n, min_count)
 
     @Slot(list)
     def requestLocalTextContents(self, source_keys: list) -> None:

@@ -59,6 +59,16 @@ class CharStatsAdapter(QObject):
     # 见 ADR-154 同款理由；任意指定日仍走 CLI daily-ranking --day）。
     charStatsDailyRankingLoaded = Signal(dict)
     charStatsDailyRankingFailed = Signal(str)
+    # 按日趋势 / 按日榜单导出 QML 入口（Phase 9-part4，见 ADR-156）：
+    # 与 Phase 8-part4 的报告导出同款隔离——导出成功发 exported
+    # 信号（path / 参数 / 摘要），导出失败发专用的 exportFailed
+    # 信号，不复用趋势 / 榜单的 Failed 信号，以免导出失败清空
+    # 已展示的趋势区或榜单区（onCharStatsDailyTrendFailed /
+    # onCharStatsDailyRankingFailed 会置 Loaded 为假）。
+    charStatsDailyTrendExported = Signal(dict)
+    charStatsDailyTrendExportFailed = Signal(str)
+    charStatsDailyRankingExported = Signal(dict)
+    charStatsDailyRankingExportFailed = Signal(str)
 
     def __init__(self, char_stats_service: CharStatsService | None = None):
         super().__init__()
@@ -477,3 +487,109 @@ class CharStatsAdapter(QObject):
             self.charStatsDailyRankingFailed.emit(f"按日单字榜单参数非法：{exc}")
             return
         self.charStatsDailyRankingLoaded.emit(ranking)
+
+    def exportDailyTrend(self, path: str, days: int = 30) -> None:
+        """把最近 days 天的按日趋势导出为 JSON 文件（Phase 9-part4，见 ADR-156）。
+
+        与 buildDailyTrend 同一口径、同一区间算法（今天起往前
+        days 天，无记录的天不进 days）：先算完整趋势 payload
+        再写盘，写盘格式为 indent=2 的 JSON + 末尾换行，与 CLI
+        daily --out 一致（CLI 的 --out 写的是 days 列表本身，
+        本方法写的是 QML 侧的完整 payload，含 start_day /
+        end_day / day_count，便于存档时一眼看出区间；days
+        列表本身与 CLI 口径逐项一致）。参数非法、写盘失败或
+        无服务时发 exportFailed 信号、不抛异常，且不改库、不
+        推进快照水位；成功发 exported 信号，带 path / days /
+        start_day / end_day / day_count。
+        """
+        if not self._char_stats_service:
+            self.charStatsDailyTrendExportFailed.emit(
+                "字符统计服务不可用，无法导出按日趋势"
+            )
+            return
+        if isinstance(days, bool) or not isinstance(days, int) or not 1 <= days <= 365:
+            self.charStatsDailyTrendExportFailed.emit(
+                f"按日趋势天数非法：{days!r}（须为 1–365 的整数）"
+            )
+            return
+        try:
+            end = date.today()
+            start = end - timedelta(days=days - 1)
+            start_day = start.isoformat()
+            end_day = end.isoformat()
+            trend = self._char_stats_service.daily_totals(start_day, end_day)
+        except (ValueError, TypeError) as exc:
+            self.charStatsDailyTrendExportFailed.emit(f"按日趋势参数非法：{exc}")
+            return
+        payload = {
+            "days": trend,
+            "start_day": start_day,
+            "end_day": end_day,
+            "day_count": len(trend),
+        }
+        try:
+            Path(path).write_text(
+                json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
+                encoding="utf-8",
+            )
+        except OSError as exc:
+            self.charStatsDailyTrendExportFailed.emit(f"无法写入趋势文件：{exc}")
+            return
+        self.charStatsDailyTrendExported.emit(
+            {
+                "path": path,
+                "days": days,
+                "start_day": start_day,
+                "end_day": end_day,
+                "day_count": len(trend),
+            }
+        )
+
+    def exportDailyCharRanking(
+        self, path: str, day: str = "", top_n: int = 10, min_count: int = 5
+    ) -> None:
+        """把某日的单字榜单导出为 JSON 文件（Phase 9-part4，见 ADR-156）。
+
+        与 buildDailyCharRanking 同一口径：day 为空串或 None
+        即今天（QML 只给今日入口），显式日期须为 YYYY-MM-DD；
+        文件内容即完整榜单 dict（day / totals / 三榜 / 分桶），
+        与 CLI daily-ranking --out 逐项一致，写盘格式为
+        indent=2 的 JSON + 末尾换行。参数非法、写盘失败或无
+        服务时发 exportFailed 信号、不抛异常，且不改库、不推
+        进快照水位；无记录的某日导出空榜、返回码意义上的
+        成功（发 exported），与查看侧“没练不是错误”一致。
+        成功发 exported 信号，带 path / day / top_n /
+        min_count 与 totals 摘要。
+        """
+        if not self._char_stats_service:
+            self.charStatsDailyRankingExportFailed.emit(
+                "字符统计服务不可用，无法导出按日单字榜单"
+            )
+            return
+        target_day = day or date.today().isoformat()
+        try:
+            ranking = self._char_stats_service.daily_char_ranking(
+                target_day, top_n=top_n, min_count=min_count
+            )
+        except (ValueError, TypeError) as exc:
+            self.charStatsDailyRankingExportFailed.emit(f"按日单字榜单参数非法：{exc}")
+            return
+        try:
+            Path(path).write_text(
+                json.dumps(ranking, ensure_ascii=False, indent=2) + "\n",
+                encoding="utf-8",
+            )
+        except OSError as exc:
+            self.charStatsDailyRankingExportFailed.emit(f"无法写入榜单文件：{exc}")
+            return
+        totals = ranking.get("totals", {})
+        self.charStatsDailyRankingExported.emit(
+            {
+                "path": path,
+                "day": target_day,
+                "top_n": top_n,
+                "min_count": min_count,
+                "distinct_chars": totals.get("distinct_chars", 0),
+                "total_keystrokes": totals.get("total_keystrokes", 0),
+            }
+        )
