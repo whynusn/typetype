@@ -11,9 +11,10 @@
 - 信号发射（由 TypingAdapter 负责）
 """
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
-from time import time
+from time import monotonic
 
 from ...models.entity.session_stat import SessionStat
 from ...utils.logger import log_debug, log_debug_enabled
@@ -108,12 +109,25 @@ class TypingService:
     # （历史记录与字符统计另有持久化）。测试可临时改小该值验证。
     MAX_EVENTS = 100000
 
-    def __init__(self, char_stats_service: CharStatsService | None = None):
+    def __init__(
+        self,
+        char_stats_service: CharStatsService | None = None,
+        clock: Callable[[], float] = monotonic,
+    ):
         self._state = TypingState()
         self._char_stats_service = char_stats_service
         self._events: list[TypingEvent] = []
         self._events_truncated = False
         self._rejected_commits = 0
+        # 单调时钟（ADR-144）：用时按真实经过时间实测，不受系统时钟调整影响。
+        # clock 只返回单调秒数，绝不用于日期；历史记录日期仍由 datetime.now()
+        # 单独打戳。_elapsed_base 为已结算秒数，_run_start 为本次连续运行起点
+        # （None 表示未在运行，暂停/停止区间不计入）。二者是服务侧算时间的
+        # 草稿，不进 TypingState，故回放比对时不看它们；用时本身仍经
+        # TimeAdvanced 事件落到状态，live 与回放一致。
+        self._clock = clock
+        self._elapsed_base: float = 0.0
+        self._run_start: float | None = None
 
     @property
     def rejected_commits(self) -> int:
@@ -233,11 +247,37 @@ class TypingService:
         )
 
     def start(self) -> None:
-        """开始打字。"""
-        self._record(SessionStarted(timestamp_ms=time() * 1000))
+        """开始打字。
+
+        timestamp_ms 从此是单调毫秒（clock()*1000），只看差值，绝对值
+        无意义；已在运行则不重锚起点，暂停恢复同样经此重锚。
+        """
+        self._record(SessionStarted(timestamp_ms=self._clock() * 1000))
+        if self._run_start is None:
+            self._run_start = self._clock()
+
+    def update_elapsed(self) -> None:
+        """按单调时钟刷新 score_data.time（ADR-144）。
+
+        用时 = 已结算秒数 + 本次连续运行区间。差值经 TimeAdvanced 事件
+        落到状态，绝不直接赋值 score_data.time，否则回放对不上。
+        差值 <= 0 时不记事件（已结算、时钟未前进、或此前混用
+        accumulate_time 把时间推前时，单调时钟追上前不重复计）。
+        """
+        if self._run_start is not None:
+            current = self._elapsed_base + (self._clock() - self._run_start)
+        else:
+            current = self._elapsed_base
+        delta = current - self._state.score_data.time
+        if delta > 0:
+            self._record(TimeAdvanced(interval=delta))
 
     def stop(self) -> None:
-        """停止打字。"""
+        """停止打字：先结算本次运行区间并冻结用时，再记停止事件。"""
+        if self._run_start is not None:
+            self._elapsed_base += self._clock() - self._run_start
+            self._run_start = None
+        self.update_elapsed()
         self._record(SessionStopped())
 
     def clear(self) -> None:
@@ -247,8 +287,11 @@ class TypingService:
         它们由 handle_committed_text 触发更新对应方法隐式归零。
         若在此提前归零，QML 侧尚未完成的 onTextChanged 事件会以 char_count=0
         计算出负数 beginPos，导致 QTextCursor 越界。
+        单调时钟草稿同步归零：全新开始时 start() 会重新锚定。
         """
         self._record(SessionCleared())
+        self._elapsed_base = 0.0
+        self._run_start = None
 
     def reset(self) -> None:
         """重置所有状态。"""
@@ -258,6 +301,8 @@ class TypingService:
         self._events_truncated = False
         self._events.append(SessionReset())
         self._state = TypingState()
+        self._elapsed_base = 0.0
+        self._run_start = None
 
     def set_total_chars(self, total: int) -> None:
         """设置总字符数。"""
@@ -299,11 +344,18 @@ class TypingService:
         self._record(CorrectionCounted())
 
     def accumulate_time(self, interval: float) -> None:
-        """累积时间。"""
+        """累积时间（遗留/测试用，生产路径改走 update_elapsed）。
+
+        保留以兼容只用固定步长推进时间的旧测试；生产适配器不再调用它。
+        注意：同一会话内不要与 update_elapsed 混用，否则单调时钟追上
+        accumulate_time 推前的时间之前，update_elapsed 的差值为负会被忽略。
+        """
         self._record(TimeAdvanced(interval=interval))
 
     def record_punct_key(self, key_code: int) -> None:
-        self._record(PunctKeyRecorded(key_code=key_code, timestamp_ms=time() * 1000))
+        self._record(
+            PunctKeyRecorded(key_code=key_code, timestamp_ms=self._clock() * 1000)
+        )
 
     @staticmethod
     def _count_non_punct(text: str) -> int:
@@ -332,7 +384,7 @@ class TypingService:
                 log_debug("[TypingService] handle_committed_text rejected: read-only")
             return [], False
         event = TextCommitted(
-            text=s, grow_length=grow_length, timestamp_ms=time() * 1000
+            text=s, grow_length=grow_length, timestamp_ms=self._clock() * 1000
         )
         self._append_event(event)
         return apply_event(self._state, event, self._char_stats_service)

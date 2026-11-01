@@ -65,7 +65,7 @@ QQC.Pane {
         }
         PillButton {
             id: totalTime
-            text: qsTr("用时: %1").arg(appBridge ? appBridge.totalTime.toFixed(1) : "0.0")
+            text: qsTr("用时: %1").arg(appBridge ? appBridge.totalTime.toFixed(2) : "0.00")
             checked: true
             Layout.alignment: Qt.AlignVCenter
         }
