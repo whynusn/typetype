@@ -286,6 +286,21 @@ class TextSessionConfig:
 
 
 @dataclass
+class TypingConfig:
+    """打字统计配置（ADR-145）。
+
+    - chord_mode_enabled：和弦模式开关。开启后一次提交按实际提交字符数
+      计逻辑击键，多个物理按键组成的和弦不再逐个物理键累加。
+    """
+
+    chord_mode_enabled: bool = False
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.chord_mode_enabled, bool):
+            self.chord_mode_enabled = False
+
+
+@dataclass
 class WeakPracticeConfig:
     """薄弱字练习生成参数（Phase 5-part5，见 ADR-124；种子见 ADR-125）。
 
@@ -338,6 +353,7 @@ class RuntimeConfig:
     )
     ai: AiConfig = field(default_factory=AiConfig)
     text_session: TextSessionConfig = field(default_factory=TextSessionConfig)
+    typing: TypingConfig = field(default_factory=TypingConfig)
     weak_practice: WeakPracticeConfig = field(default_factory=WeakPracticeConfig)
     ui: dict[str, Any] = field(
         default_factory=dict
@@ -891,6 +907,15 @@ class RuntimeConfig:
             ),
         )
 
+        typing_data = data.get("typing", {})
+        if not isinstance(typing_data, dict):
+            typing_data = {}
+        typing_cfg = TypingConfig(
+            chord_mode_enabled=cls._safe_bool(
+                typing_data.get("chord_mode_enabled"), False
+            ),
+        )
+
         wp_data = data.get("weak_practice", {})
         if not isinstance(wp_data, dict):
             wp_data = {}
@@ -941,6 +966,7 @@ class RuntimeConfig:
             source_refresh_overrides=source_refresh_overrides,
             ai=ai,
             text_session=text_session,
+            typing=typing_cfg,
             weak_practice=weak_practice,
             ui=ui_data,
         )
@@ -1353,6 +1379,7 @@ class RuntimeConfig:
             self.source_refresh_overrides = updated.source_refresh_overrides
             self.ai = updated.ai
             self.text_session = updated.text_session
+            self.typing = updated.typing
             self.weak_practice = updated.weak_practice
             self.ui = updated.ui
 
@@ -1437,6 +1464,9 @@ class RuntimeConfig:
                 "small_file_threshold": self.text_session.small_file_threshold,
                 "full_shuffle_threshold": self.text_session.full_shuffle_threshold,
             },
+            "typing": {
+                "chord_mode_enabled": self.typing.chord_mode_enabled,
+            },
             "weak_practice": {
                 "char_count": self.weak_practice.char_count,
                 "repetitions_per_char": self.weak_practice.repetitions_per_char,
@@ -1515,6 +1545,12 @@ class RuntimeConfig:
     def update_typing_history_max_records(self, max_records: int) -> None:
         """更新打字历史最大保留条数并持久化。"""
         self.typing_history_max_records = max(100, min(int(max_records), 100000))
+        self._save_to_file()
+
+    def update_typing_config(self, *, chord_mode_enabled: bool | None = None) -> None:
+        """更新打字统计配置并持久化到 config.json（typing 段，ADR-145）。"""
+        if chord_mode_enabled is not None:
+            self.typing.chord_mode_enabled = bool(chord_mode_enabled)
         self._save_to_file()
 
     def update_weak_practice_config(

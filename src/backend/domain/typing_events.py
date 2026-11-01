@@ -94,6 +94,14 @@ class BackspaceCounted:
 
 
 @dataclass(frozen=True)
+class LogicalKeyCounted:
+    """和弦模式逻辑击键（ADR-145）：一次提交按字符数计，非正数不由
+    服务侧产生；回放时与 KeyCounted 同样加到 key_stroke_count。"""
+
+    count: int = 1
+
+
+@dataclass(frozen=True)
 class CorrectionCounted:
     pass
 
@@ -148,6 +156,7 @@ TypingEvent = (
     | CursorMoved
     | KeyCounted
     | BackspaceCounted
+    | LogicalKeyCounted
     | CorrectionCounted
     | TimeAdvanced
     | PunctKeyRecorded
@@ -235,6 +244,10 @@ def apply_event(
         return [], False
     if isinstance(event, BackspaceCounted):
         s.backspace_count += 1
+        return [], False
+    if isinstance(event, LogicalKeyCounted):
+        if event.count > 0:
+            s.key_stroke_count += event.count
         return [], False
     if isinstance(event, CorrectionCounted):
         s.correction_count += 1
