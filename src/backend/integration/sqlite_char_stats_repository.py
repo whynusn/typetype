@@ -59,6 +59,21 @@ class SqliteCharStatsRepository:
     );
     """
 
+    # Phase 12-part1（见 ADR-165）：按日明细导出区间账本。主键即
+    # 传输指纹（daily_detail_fingerprint，条目集 sha256）：同一批
+    # 数据换声明区间重导出不新增行（首次记录为准）；账本只记
+    # 非空导出，空载体不记账（否则会挡住日后该区间的真实导出）。
+    # 账本只存于导出方本地库，不随载体传输，不是多设备水位同步。
+    CREATE_DAILY_EXPORT_LEDGER_TABLE_SQL = """
+    CREATE TABLE IF NOT EXISTS daily_export_ledger (
+        fingerprint       TEXT PRIMARY KEY,
+        start_day         TEXT NOT NULL DEFAULT '',
+        end_day           TEXT NOT NULL DEFAULT '',
+        row_count         INTEGER NOT NULL DEFAULT 0,
+        exported_at       TEXT NOT NULL DEFAULT ''
+    );
+    """
+
     def __init__(self, db_path: str):
         self._db_path = db_path
         self._conn: sqlite3.Connection | None = None
@@ -89,6 +104,7 @@ class SqliteCharStatsRepository:
                 conn.execute(self.CREATE_TABLE_SQL)
                 conn.execute(self.CREATE_DAILY_TABLE_SQL)
                 conn.execute(self.CREATE_DAILY_IMPORT_RECEIPT_TABLE_SQL)
+                conn.execute(self.CREATE_DAILY_EXPORT_LEDGER_TABLE_SQL)
 
     def get(self, char: str) -> CharStat | None:
         with self._lock:
@@ -410,6 +426,55 @@ class SqliteCharStatsRepository:
                     (fingerprint, imported_at, len(stats)),
                 )
         return True
+
+    def list_daily_export_ledger(self) -> list[dict]:
+        """返回本机按日明细导出账本的全部行（按区间排序，Phase 12-part1）。
+
+        行字段：fingerprint / start_day / end_day / row_count /
+        exported_at。空账本返回空列表，不抛异常。
+        """
+        with self._lock:
+            conn = self._connection()
+            rows = conn.execute(
+                "SELECT fingerprint, start_day, end_day, row_count, exported_at "
+                "FROM daily_export_ledger ORDER BY start_day, end_day",
+            ).fetchall()
+        return [
+            {
+                "fingerprint": row[0],
+                "start_day": row[1],
+                "end_day": row[2],
+                "row_count": row[3],
+                "exported_at": row[4],
+            }
+            for row in rows
+        ]
+
+    def record_daily_export(
+        self,
+        fingerprint: str,
+        start_day: str,
+        end_day: str,
+        row_count: int,
+        exported_at: str,
+    ) -> bool:
+        """记下一笔守卫导出（Phase 12-part1）。
+
+        同一指纹已存在时不新增行、返回 False（首次记录为准）；
+        否则插入并返回 True。调用方只在载体成功落盘（CLI）或
+        成功产出（Service）后才记账：写盘失败不记账，见 ADR-136
+        同款两段提交理由。空导出调用方不得调用本方法。
+        """
+        with self._lock:
+            conn = self._connection()
+            with conn:
+                cursor = conn.execute(
+                    "INSERT OR IGNORE INTO daily_export_ledger "
+                    "(fingerprint, start_day, end_day, row_count, exported_at) "
+                    "VALUES (?, ?, ?, ?, ?)",
+                    (fingerprint, start_day, end_day, row_count, exported_at),
+                )
+        return cursor.rowcount == 1
 
     @staticmethod
     def _row_to_daily(row: tuple) -> DailyCharStat:

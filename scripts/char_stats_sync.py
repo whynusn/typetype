@@ -8,7 +8,8 @@
     uv run python scripts/char_stats_sync.py report [--db PATH] [--out FILE] [--top-n N] [--min-count N]
     uv run python scripts/char_stats_sync.py daily [--db PATH] [--out FILE] [--start YYYY-MM-DD] [--end YYYY-MM-DD]
     uv run python scripts/char_stats_sync.py daily-ranking [--db PATH] [--out FILE] [--day YYYY-MM-DD] [--top-n N] [--min-count N]
-    uv run python scripts/char_stats_sync.py daily-export [--db PATH] [--out FILE] [--start YYYY-MM-DD] [--end YYYY-MM-DD]
+    uv run python scripts/char_stats_sync.py daily-export [--db PATH] [--out FILE] [--start YYYY-MM-DD] [--end YYYY-MM-DD] [--guarded] [--allow-overlap]
+    uv run python scripts/char_stats_sync.py daily-export-ledger [--db PATH]
     uv run python scripts/char_stats_sync.py daily-import --file FILE [--db PATH] [--dry-run]
 
 说明：
@@ -46,6 +47,10 @@ from src.backend.domain.services.char_daily_report import (  # noqa: E402
     build_daily_char_ranking,
     build_daily_totals,
     check_day_range,
+)
+from src.backend.domain.services.char_daily_export_ledger import (  # noqa: E402
+    DailyExportLedgerEntry,
+    find_overlapping_ranges,
 )
 from src.backend.domain.services.char_daily_transfer import (  # noqa: E402
     daily_detail_fingerprint,
@@ -351,10 +356,15 @@ def _resolve_daily_range(repo, start, end):
 
 
 def _cmd_daily_export(args: argparse.Namespace) -> int:
-    """daily-export 子命令（Phase 11-part1，见 ADR-162）：按日明细导出。
+    """daily-export 子命令（Phase 11-part1，见 ADR-162；守卫见 ADR-165）。
 
-    只读：init_db 仅在库缺日表 / 回执表时补建表（幂等），不改日行、
-    不推进水位、不记回执。日期非法或写失败时返回码 2。
+    缺省只读：init_db 仅在库缺表时补建表（幂等），不改日行、
+    不推进水位、不记回执、不记账本。日期非法或写失败时返回码 2。
+    --guarded（Phase 12-part1）：导出前查本机账本，区间与已记
+    区间重叠时拒绝（返回码 2，不写输出文件、不记账）；--allow-overlap
+    显式放行。写盘成功后才记账（两段提交同款理由），写盘失败
+    不记账；空导出恒放行且不记账；stdout 输出时同样先写盘（打印
+    成功）后记账——打印失败（BrokenPipe 等）不记账。
     """
     repo = SqliteCharStatsRepository(db_path=args.db)
     try:
@@ -363,6 +373,39 @@ def _cmd_daily_export(args: argparse.Namespace) -> int:
         if resolved is None:
             return 2
         rows, start, end = resolved
+        guarded = bool(getattr(args, "guarded", False))
+        allow_overlap = bool(getattr(args, "allow_overlap", False))
+        overlapping: list[dict] = []
+        if guarded and rows:
+            entries = [
+                DailyExportLedgerEntry(
+                    fingerprint=str(row["fingerprint"]),
+                    start_day=str(row["start_day"]),
+                    end_day=str(row["end_day"]),
+                    row_count=int(row["row_count"]),
+                    exported_at=str(row["exported_at"]),
+                )
+                for row in repo.list_daily_export_ledger()
+            ]
+            overlapping = [
+                {
+                    "fingerprint": entry.fingerprint,
+                    "start_day": entry.start_day,
+                    "end_day": entry.end_day,
+                    "row_count": entry.row_count,
+                    "exported_at": entry.exported_at,
+                }
+                for entry in find_overlapping_ranges(entries, start, end)
+            ]
+            if overlapping and not allow_overlap:
+                print(
+                    "错误：导出区间与本机账本中已导区间重叠，"
+                    "为防止对方重复加法已拒绝导出；"
+                    "确认无误后用 --allow-overlap 显式放行："
+                    f"{json.dumps(overlapping, ensure_ascii=False)}",
+                    file=sys.stderr,
+                )
+                return 2
         payload = daily_detail_to_dict(rows, start, end)
         text = json.dumps(payload, ensure_ascii=False, indent=2)
         try:
@@ -373,6 +416,34 @@ def _cmd_daily_export(args: argparse.Namespace) -> int:
         except OSError as exc:
             print(f"错误：无法写入按日明细：{exc}", file=sys.stderr)
             return 2
+        if guarded and rows:
+            repo.record_daily_export(
+                daily_detail_fingerprint(rows),
+                start,
+                end,
+                len(rows),
+                payload["exported_at"],
+            )
+    finally:
+        repo.close()
+    return 0
+
+
+def _cmd_daily_export_ledger(args: argparse.Namespace) -> int:
+    """daily-export-ledger 子命令（Phase 12-part1）：打印本机导出账本。
+
+    只读：init_db 仅补建表。stdout 打印 {"entries": [...]} JSON，
+    空账本打印空列表。日期与区间不作过滤——账本本身就是审计视图。
+    """
+    repo = SqliteCharStatsRepository(db_path=args.db)
+    try:
+        repo.init_db()
+        print(
+            json.dumps(
+                {"entries": repo.list_daily_export_ledger()},
+                ensure_ascii=False,
+            )
+        )
     finally:
         repo.close()
     return 0
@@ -603,7 +674,22 @@ def build_parser() -> argparse.ArgumentParser:
     daily_export.add_argument(
         "--end", default=None, help="结束日期 YYYY-MM-DD（缺省为最晚记录日）"
     )
+    daily_export.add_argument(
+        "--guarded",
+        action="store_true",
+        help="守卫导出：区间与本机账本重叠时拒绝（Phase 12-part1），写盘成功后记账",
+    )
+    daily_export.add_argument(
+        "--allow-overlap",
+        action="store_true",
+        help="与 --guarded 联用：显式放行重叠导出（同一指纹不重复记账）",
+    )
     daily_export.set_defaults(func=_cmd_daily_export)
+    daily_ledger = sub.add_parser(
+        "daily-export-ledger", help="打印本机按日明细导出账本 JSON（只读）"
+    )
+    daily_ledger.add_argument("--db", default=_default_db(), help="字符统计库路径")
+    daily_ledger.set_defaults(func=_cmd_daily_export_ledger)
     daily_import = sub.add_parser("daily-import", help="导入按日明细载体并求和合并")
     daily_import.add_argument("--file", required=True, help="按日明细 JSON 文件")
     daily_import.add_argument("--db", default=_default_db(), help="字符统计库路径")

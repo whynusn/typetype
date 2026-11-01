@@ -13,6 +13,11 @@ from .char_daily_report import (
     check_day,
     check_day_range,
 )
+from .char_daily_export_ledger import (
+    DailyExportLedgerEntry,
+    find_overlapping_ranges,
+    ledger_entry_to_dict,
+)
 from .char_daily_transfer import (
     daily_detail_fingerprint,
     daily_detail_from_dict,
@@ -263,6 +268,122 @@ class CharStatsService:
             else []
         )
         return daily_detail_to_dict(rows, start_day, end_day)
+
+    def list_daily_export_ledger(self) -> dict:
+        """返回本机按日明细导出账本（Phase 12-part1，见 ADR-165）。
+
+        只读：不 flush、不写库。日仓缺失或仓库无账本能力时
+        ledger_supported 为 False、entries 为空——调用方不得把
+        “无账本”读成“无重叠导出”，守卫导出在该路径下照常产出
+        载体但不记账（与回执 receipt_guarded 退化同款语义）。
+        """
+        if self._daily_repo is None:
+            return {"ledger_supported": False, "entries": []}
+        lister = getattr(self._daily_repo, "list_daily_export_ledger", None)
+        if not callable(lister):
+            return {"ledger_supported": False, "entries": []}
+        rows = lister()
+        entries = [
+            ledger_entry_to_dict(
+                DailyExportLedgerEntry(
+                    fingerprint=str(row["fingerprint"]),
+                    start_day=str(row["start_day"]),
+                    end_day=str(row["end_day"]),
+                    row_count=int(row["row_count"]),
+                    exported_at=str(row["exported_at"]),
+                )
+            )
+            for row in rows
+        ]
+        return {"ledger_supported": True, "entries": entries}
+
+    def export_daily_detail_guarded(
+        self, start_day: str, end_day: str, allow_overlap: bool = False
+    ) -> dict:
+        """守卫导出 [start_day, end_day] 的按日明细载体（Phase 12-part1）。
+
+        与只读的 export_daily_detail 不同：本方法在产出载体后记账。
+        流程：先 flush 再读日表（与 export_daily_detail 同款理由），
+        再查本机账本——区间与已记区间重叠且未显式放行时拒绝，
+        返回 exported=False、payload=None，不写账本；空导出
+        （entries 为空）恒放行且不记账（空区间不含传输，记账只
+        会挡住日后该区间的真实导出）；放行或无重叠时产出载体并
+        记账（同一指纹只保留首次记录，放行重导出不新增行）。
+        日仓缺失时退化为只读导出（ledger_supported=False、
+        recorded=False）；日期非法时 ValueError。
+        """
+        start_day, end_day = check_day_range(start_day, end_day)
+        self.flush()
+        rows = (
+            self._daily_repo.get_daily_range(start_day, end_day)
+            if self._daily_repo is not None
+            else []
+        )
+        payload = daily_detail_to_dict(rows, start_day, end_day)
+        if not rows:
+            # 空导出不记账，但账本能力如实报告：有账本的仓库
+            # ledger_supported 仍为 True，只是 recorded 为 False。
+            return {
+                "exported": True,
+                "payload": payload,
+                "fingerprint": daily_detail_fingerprint(rows),
+                "recorded": False,
+                "ledger_supported": self.list_daily_export_ledger()["ledger_supported"],
+                "overlapping": [],
+            }
+        ledger = self.list_daily_export_ledger()
+        if not ledger["ledger_supported"]:
+            return {
+                "exported": True,
+                "payload": payload,
+                "fingerprint": daily_detail_fingerprint(rows),
+                "recorded": False,
+                "ledger_supported": False,
+                "overlapping": [],
+            }
+        entries = [
+            DailyExportLedgerEntry(
+                fingerprint=str(row["fingerprint"]),
+                start_day=str(row["start_day"]),
+                end_day=str(row["end_day"]),
+                row_count=int(row["row_count"]),
+                exported_at=str(row["exported_at"]),
+            )
+            for row in ledger["entries"]
+        ]
+        overlapping = [
+            ledger_entry_to_dict(entry)
+            for entry in find_overlapping_ranges(entries, start_day, end_day)
+        ]
+        if overlapping and not allow_overlap:
+            return {
+                "exported": False,
+                "payload": None,
+                "fingerprint": daily_detail_fingerprint(rows),
+                "recorded": False,
+                "ledger_supported": True,
+                "overlapping": overlapping,
+            }
+        recorder = getattr(self._daily_repo, "record_daily_export", None)
+        recorded = False
+        if callable(recorder):
+            recorded = bool(
+                recorder(
+                    daily_detail_fingerprint(rows),
+                    start_day,
+                    end_day,
+                    len(rows),
+                    payload["exported_at"],
+                )
+            )
+        return {
+            "exported": True,
+            "payload": payload,
+            "fingerprint": daily_detail_fingerprint(rows),
+            "recorded": recorded,
+            "ledger_supported": True,
+            "overlapping": overlapping,
+        }
 
     def preview_daily_import(self, payload: object) -> dict:
         """干跑按日明细导入：只算加法合并报告，不写盘（Phase 11-part1）。
