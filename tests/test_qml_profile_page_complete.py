@@ -69,7 +69,9 @@ def test_header_holds_local_stats():
     assert 'text: qsTr("本地打字统计")' in code
     assert 'text: qsTr("打字历史与统计保存在本地")' in code
     assert 'text: qsTr("%1 场")' in code
-    assert "appBridge.typingHistoryCount" in code
+    # ADR-146 子部分 3：场次改走页面下发的快照，不再直绑桥接
+    assert "property int typingHistoryCount: 0" in code
+    assert "appBridge.typingHistoryCount" not in code
     assert "images/TypeTypeLogo.png" in code
     assert "readonly property int __xs: 4" in code
     assert "readonly property int __md: 16" in code
@@ -119,7 +121,10 @@ def test_recent_holds_history_list():
     assert "Frame {" in code
     assert 'text: qsTr("最近成绩")' in code
     assert "id: historyList" in code
-    assert "appBridge.typingHistoryRecords" in code
+    # ADR-146 子部分 3：记录改走页面下发的快照
+    assert "property var typingHistoryRecords: []" in code
+    assert "model: typingHistoryRecords" in code
+    assert "appBridge.typingHistoryRecords" not in code
     assert "Math.min(count * 36, 240)" in code
     assert "copyToClipboard(data.scoreText)" in code
     assert "已复制到剪贴板" in code
@@ -150,17 +155,17 @@ def test_page_only_orchestrates_four_blocks():
         "ProfileRecentResults",
     ):
         assert f"{component} {{" in code
-    assert "onActiveChanged" in code
-    assert "appBridge.loadTypingHistory()" in code
+    # ADR-146 子部分 3：快照本体在 ProfileSnapshot 组件（页面根级
+    # 具名函数须清零），页面只做实例化、active 供给与快照下发。
+    assert "ProfileSnapshot {" in code
+    assert "active: root.active" in code
+    assert "appBridge.loadTypingHistory()" not in code
     assert "readonly property int __lg: 24" in code
     for residue in (
         "本地打字统计",
         "今日字数",
         "最近成绩",
         "historyList",
-        "typingHistoryRecords",
-        "todayTypedChars",
-        "typingHistoryDailyTrend",
         "setTrendRange",
         "ChartView",
         "GridLayout",

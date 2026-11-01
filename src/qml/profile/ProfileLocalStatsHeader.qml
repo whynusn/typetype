@@ -7,6 +7,10 @@ import RinUI
 // 不另设 bridge 属性（与 settings/ 区块及 ProfileTrendChart 约定一致）。
 // 间距常量取自原页面根属性：__xs 为 4、__md 为 16，组件内自给。
 Frame {
+    // 快照输入（ADR-146 子部分 3）：页面持有活动期快照并下发，
+    // 本组件不再直绑桥接历史属性，避免缓存页面在离开后重算。
+    property int typingHistoryCount: 0
+
     readonly property int __xs: 4
     readonly property int __md: 16
     radius: 12
@@ -48,8 +52,8 @@ Frame {
             Layout.alignment: Qt.AlignVCenter
             typography: Typography.BodyStrong
             color: Theme.currentTheme.colors.primaryColor
-            text: qsTr("%1 场").arg(appBridge ? appBridge.typingHistoryCount : 0)
-            visible: appBridge && appBridge.typingHistoryCount > 0
+            text: qsTr("%1 场").arg(typingHistoryCount)
+            visible: typingHistoryCount > 0
         }
     }
 }

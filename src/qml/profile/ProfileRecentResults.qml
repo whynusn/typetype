@@ -12,6 +12,11 @@ import "../components"
 // 及 ProfileTrendChart 约定一致）。
 // 间距常量取自原页面根属性：__xs 为 4、__sm 为 8、__md 为 16，组件内自给。
 Frame {
+    // 快照输入（ADR-146 子部分 3）：页面持有活动期快照并下发，
+    // 本组件不再直绑桥接历史属性，避免缓存页面在离开后重算。
+    // 右键复制仍调 appBridge.copyToClipboard（动作类调用）。
+    property var typingHistoryRecords: []
+
     readonly property int __xs: 4
     readonly property int __sm: 8
     readonly property int __md: 16
@@ -89,8 +94,8 @@ Frame {
             Layout.minimumHeight: 60
             clip: true
             boundsBehavior: Flickable.StopAtBounds
-            visible: appBridge && appBridge.typingHistoryRecords.length > 0
-            model: appBridge ? appBridge.typingHistoryRecords : []
+            visible: typingHistoryRecords.length > 0
+            model: typingHistoryRecords
 
             delegate: Rectangle {
                 width: historyList.width
@@ -177,7 +182,7 @@ Frame {
             Layout.preferredHeight: 60
             verticalAlignment: Text.AlignVCenter
             text: qsTr("暂无历史记录，打完一局后会自动记录")
-            visible: appBridge && appBridge.typingHistoryRecords.length === 0
+            visible: typingHistoryRecords.length === 0
         }
     }
 }

@@ -4,6 +4,7 @@ import RinUI
 import "../profile"
 
 FluentPage {
+    id: root
     title: qsTr("个人中心")
     horizontalPadding: 20
     wrapperWidth: 900
@@ -12,34 +13,40 @@ FluentPage {
 
     readonly property int __lg: 24
 
-    onActiveChanged: {
-        if (active && appBridge) appBridge.loadTypingHistory();
+    // 活动期快照（ADR-146 子部分 3）：本体在 profile/ProfileSnapshot.qml，
+    // 页面只做实例化、active 供给与快照下发，四区块只消费快照。
+    ProfileSnapshot {
+        id: profileSnapshot
+        active: root.active
     }
 
     // FluentPage 自带 Flickable — content 直接放入内建 ColumnLayout
-    // 四个区块已全部拆到 profile/ 子组件，状态自洽于各自组件；
-    // 本页只做区块编排，不再持有任何区块状态、模型与信号处理。
     ColumnLayout {
         spacing: __lg
 
-        // 本地统计信息（见 profile/ProfileLocalStatsHeader.qml，Phase 4-part36）
         ProfileLocalStatsHeader {
             Layout.fillWidth: true
+            typingHistoryCount: profileSnapshot.typingHistoryCount
         }
 
-        // 统计卡片（见 profile/ProfileStatsCards.qml，Phase 4-part36）
         ProfileStatsCards {
             Layout.fillWidth: true
+            todayTypedChars: profileSnapshot.todayTypedChars
+            totalTypedChars: profileSnapshot.totalTypedChars
+            typingHistoryAverageSpeed: profileSnapshot.typingHistoryAverageSpeed
+            typingHistoryMaxSpeed: profileSnapshot.typingHistoryMaxSpeed
+            typingHistoryAverageKeyAccuracy: profileSnapshot.typingHistoryAverageKeyAccuracy
+            typingHistoryCount: profileSnapshot.typingHistoryCount
         }
 
-        // 每日打字趋势（见 profile/ProfileTrendChart.qml，Phase 4-part35）
         ProfileTrendChart {
             Layout.fillWidth: true
+            typingHistoryDailyTrend: profileSnapshot.typingHistoryDailyTrend
         }
 
-        // 最近成绩（见 profile/ProfileRecentResults.qml，Phase 4-part36）
         ProfileRecentResults {
             Layout.fillWidth: true
+            typingHistoryRecords: profileSnapshot.typingHistoryRecords
         }
     }
 }
