@@ -101,10 +101,18 @@ class TypingService:
     - 信号发射（由 TypingAdapter 负责）
     """
 
+    # 事件日志上限（ADR-141）：内存中只保留审计轨迹，不写盘。
+    # 实测约 242 字节/条，100000 条约 24 MB，约覆盖 1.5 小时持续打字；
+    # 超限丢最旧并置 events_truncated，生产代码不调用 verify_replay，
+    # 故超限后回放不再等价是可接受的审计损失，不是用户数据丢失
+    # （历史记录与字符统计另有持久化）。测试可临时改小该值验证。
+    MAX_EVENTS = 100000
+
     def __init__(self, char_stats_service: CharStatsService | None = None):
         self._state = TypingState()
         self._char_stats_service = char_stats_service
         self._events: list[TypingEvent] = []
+        self._events_truncated = False
         self._rejected_commits = 0
 
     @property
@@ -117,12 +125,24 @@ class TypingService:
         """本次服务实例的事件日志（审计轨迹；回放可复现 live 状态）。"""
         return tuple(self._events)
 
+    @property
+    def events_truncated(self) -> bool:
+        """事件日志是否因超限丢过最旧事件（此时回放可能不再等价）。"""
+        return self._events_truncated
+
     def verify_replay(self) -> bool:
         """回放等价性：事件日志折叠出的状态与 live 状态逐项一致。"""
         return states_equal(replay(self._events), self._state)
 
-    def _record(self, event: TypingEvent) -> None:
+    def _append_event(self, event: TypingEvent) -> None:
         self._events.append(event)
+        if len(self._events) > self.MAX_EVENTS:
+            excess = len(self._events) - self.MAX_EVENTS
+            del self._events[:excess]
+            self._events_truncated = True
+
+    def _record(self, event: TypingEvent) -> None:
+        self._append_event(event)
         apply_event(self._state, event, self._char_stats_service)
 
     @property
@@ -232,6 +252,10 @@ class TypingService:
 
     def reset(self) -> None:
         """重置所有状态。"""
+        # 状态换新，旧事件不再是当前状态的审计轨迹，直接清空：
+        # 回放从 [SessionReset] 起仍与新状态一致，且不跨会话攒内存。
+        self._events = []
+        self._events_truncated = False
         self._events.append(SessionReset())
         self._state = TypingState()
 
@@ -310,7 +334,7 @@ class TypingService:
         event = TextCommitted(
             text=s, grow_length=grow_length, timestamp_ms=time() * 1000
         )
-        self._events.append(event)
+        self._append_event(event)
         return apply_event(self._state, event, self._char_stats_service)
 
     def flush_char_stats(self) -> None:

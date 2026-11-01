@@ -113,6 +113,34 @@ def test_event_log_covers_all_mutation_types():
     } <= kinds
 
 
+def test_event_log_is_bounded_and_marks_truncation(monkeypatch):
+    """上限：超限丢最旧、长度恒等于上限、置截断标记（ADR-141）。"""
+    service = TypingService()
+    monkeypatch.setattr(TypingService, "MAX_EVENTS", 10)
+    for _ in range(15):
+        service.accumulate_key()
+    assert len(service.events) == 10
+    assert service.events_truncated is True
+    # 提交路径（handle_committed_text）同样走上限，不绕过
+    service.set_plain_doc(DOC)
+    service.set_total_chars(len(DOC))
+    service.start()
+    for _ in range(5):
+        service.handle_committed_text("你", 1)
+    assert len(service.events) == 10
+
+
+def test_reset_clears_event_log_without_truncation_flag():
+    """reset 换新状态，旧事件直接清空，回放仍与新状态一致。"""
+    service = TypingService()
+    _drive(service)
+    assert len(service.events) > 0
+    service.reset()
+    assert len(service.events) == 1
+    assert service.events_truncated is False
+    assert service.verify_replay()
+
+
 def test_read_only_commit_rejected_without_event_or_state_change():
     """2b：完成态/锁定期的迟到提交由状态所有者直接拒收，不入事件日志。"""
     service = TypingService()
