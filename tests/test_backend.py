@@ -184,12 +184,15 @@ class DummyZitiAdapter(QObject):
     schemesLoadFailed = Signal(str)
     schemeLoaded = Signal(str, int)
     schemeLoadFailed = Signal(str)
+    schemeImported = Signal(str)
+    schemeImportFailed = Signal(str)
     zitiStateChanged = Signal()
 
     def __init__(self):
         super().__init__()
         self.load_schemes_count = 0
         self.loaded_scheme_names: list[str] = []
+        self.imported_paths: list[str] = []
         self.enabled_values: list[bool] = []
         self._enabled = False
         self._current_scheme = ""
@@ -214,6 +217,9 @@ class DummyZitiAdapter(QObject):
     def loadScheme(self, name: str) -> None:
         self.loaded_scheme_names.append(name)
         self._current_scheme = name
+
+    def importScheme(self, source_path: str) -> None:
+        self.imported_paths.append(source_path)
 
     def setEnabled(self, enabled: bool) -> None:
         self.enabled_values.append(enabled)
@@ -1173,6 +1179,7 @@ class TestBridgeSpecialPlatform:
 
         bridge.loadZitiSchemes()
         bridge.loadZitiScheme("小鹤")
+        bridge.importZitiScheme("/tmp/scheme.txt")
         bridge.setZitiEnabled(True)
         ziti_adapter.schemesLoaded.emit([{"name": "小鹤", "entryCount": 1}])
         ziti_adapter.schemeLoadFailed.emit("失败")
@@ -1180,6 +1187,7 @@ class TestBridgeSpecialPlatform:
 
         assert ziti_adapter.load_schemes_count == 1
         assert ziti_adapter.loaded_scheme_names == ["小鹤"]
+        assert ziti_adapter.imported_paths == ["/tmp/scheme.txt"]
         assert ziti_adapter.enabled_values == [True]
         assert bridge.zitiEnabled is True
         assert bridge.zitiCurrentScheme == "小鹤"

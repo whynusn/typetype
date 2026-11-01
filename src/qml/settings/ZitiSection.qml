@@ -104,6 +104,14 @@ ColumnLayout {
                         appBridge.loadZitiSchemes()
                 }
             }
+
+            Button {
+                text: qsTr("导入方案")
+                onClicked: {
+                    if (appBridge)
+                        appBridge.openZitiFileDialog()
+                }
+            }
         }
     }
 
