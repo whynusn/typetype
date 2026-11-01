@@ -143,6 +143,7 @@ class Bridge(QObject):
     # 会话状态机信号
     scriptsEnabledChanged = Signal()
     chordModeChanged = Signal()
+    scoreTextConfigChanged = Signal()
     windowTitleChanged = Signal()
     textTitleChanged = Signal()
     textSourceOptionsChanged = Signal()
@@ -1203,6 +1204,28 @@ class Bridge(QObject):
     @Slot(result=str)
     def getScorePlainText(self) -> str:
         return self._build_current_score_plain_text()
+
+    @Slot(result="QVariantList")
+    def getScoreTextOptions(self) -> list[dict[str, str]]:
+        return self._typing_adapter.get_score_text_options()
+
+    @Slot(str, result=bool)
+    def isScoreTextItemEnabled(self, key: str) -> bool:
+        return self._typing_adapter.is_score_text_item_enabled(key)
+
+    @Slot(str, bool)
+    def setScoreTextItemEnabled(self, key: str, enabled: bool) -> None:
+        self._typing_adapter.set_score_text_item_enabled(key, enabled)
+        self.scoreTextConfigChanged.emit()
+
+    @Property(int, notify=scoreTextConfigChanged)
+    def scoreTextSlowCharsLimit(self) -> int:
+        return self._typing_adapter.get_score_text_slow_chars_limit()
+
+    @Slot(int)
+    def setScoreTextSlowCharsLimit(self, limit: int) -> None:
+        self._typing_adapter.set_score_text_slow_chars_limit(limit)
+        self.scoreTextConfigChanged.emit()
 
     @Slot()
     def copyScoreMessage(self) -> None:

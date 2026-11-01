@@ -22,6 +22,7 @@ from .app_paths import (
     user_config_dir,
     user_config_path,
 )
+from ..models.dto.score_dto import SCORE_TEXT_OPTIONAL_KEYS
 from .text_source_config import TextSourceConfig, TextSourceEntry
 
 
@@ -301,6 +302,39 @@ class TypingConfig:
 
 
 @dataclass
+class ScoreTextConfig:
+    """可复制成绩文本配置（ADR-148，fork a732bb1）。
+
+    enabled_optional_items：成绩文本中开启的可选项键，默认全部开启；
+    非法/重复键在 __post_init__ 中清洗掉。
+    slow_chars_limit：慢字词最多显示条数，默认 10，钳制 1–10。
+    """
+
+    enabled_optional_items: list[str] = field(
+        default_factory=lambda: list(SCORE_TEXT_OPTIONAL_KEYS)
+    )
+    slow_chars_limit: int = 10
+
+    def __post_init__(self) -> None:
+        allowed = set(SCORE_TEXT_OPTIONAL_KEYS)
+        seen: set[str] = set()
+        cleaned: list[str] = []
+        if isinstance(self.enabled_optional_items, list):
+            for item in self.enabled_optional_items:
+                if isinstance(item, str) and item in allowed and item not in seen:
+                    cleaned.append(item)
+                    seen.add(item)
+        else:
+            cleaned = list(SCORE_TEXT_OPTIONAL_KEYS)
+        self.enabled_optional_items = cleaned
+        try:
+            limit = int(self.slow_chars_limit)
+        except (TypeError, ValueError):
+            limit = 10
+        self.slow_chars_limit = min(max(limit, 1), 10)
+
+
+@dataclass
 class WeakPracticeConfig:
     """薄弱字练习生成参数（Phase 5-part5，见 ADR-124；种子见 ADR-125）。
 
@@ -354,6 +388,7 @@ class RuntimeConfig:
     ai: AiConfig = field(default_factory=AiConfig)
     text_session: TextSessionConfig = field(default_factory=TextSessionConfig)
     typing: TypingConfig = field(default_factory=TypingConfig)
+    score_text: ScoreTextConfig = field(default_factory=ScoreTextConfig)
     weak_practice: WeakPracticeConfig = field(default_factory=WeakPracticeConfig)
     ui: dict[str, Any] = field(
         default_factory=dict
@@ -916,6 +951,18 @@ class RuntimeConfig:
             ),
         )
 
+        score_text_data = data.get("score_text", {})
+        if not isinstance(score_text_data, dict):
+            score_text_data = {}
+        score_text = ScoreTextConfig(
+            enabled_optional_items=score_text_data.get(
+                "enabled_optional_items", list(SCORE_TEXT_OPTIONAL_KEYS)
+            ),
+            slow_chars_limit=cls._safe_int(
+                score_text_data.get("slow_chars_limit"), 10
+            ),
+        )
+
         wp_data = data.get("weak_practice", {})
         if not isinstance(wp_data, dict):
             wp_data = {}
@@ -967,6 +1014,7 @@ class RuntimeConfig:
             ai=ai,
             text_session=text_session,
             typing=typing_cfg,
+            score_text=score_text,
             weak_practice=weak_practice,
             ui=ui_data,
         )
@@ -1467,6 +1515,10 @@ class RuntimeConfig:
             "typing": {
                 "chord_mode_enabled": self.typing.chord_mode_enabled,
             },
+            "score_text": {
+                "enabled_optional_items": list(self.score_text.enabled_optional_items),
+                "slow_chars_limit": self.score_text.slow_chars_limit,
+            },
             "weak_practice": {
                 "char_count": self.weak_practice.char_count,
                 "repetitions_per_char": self.weak_practice.repetitions_per_char,
@@ -1551,6 +1603,24 @@ class RuntimeConfig:
         """更新打字统计配置并持久化到 config.json（typing 段，ADR-145）。"""
         if chord_mode_enabled is not None:
             self.typing.chord_mode_enabled = bool(chord_mode_enabled)
+        self._save_to_file()
+
+    def update_score_text_config(
+        self,
+        *,
+        enabled_optional_items: list[str] | None = None,
+        slow_chars_limit: int | None = None,
+    ) -> None:
+        """更新成绩文本配置并持久化到 config.json（score_text 段，ADR-148）。"""
+        next_config = ScoreTextConfig(
+            enabled_optional_items=self.score_text.enabled_optional_items
+            if enabled_optional_items is None
+            else enabled_optional_items,
+            slow_chars_limit=self.score_text.slow_chars_limit
+            if slow_chars_limit is None
+            else slow_chars_limit,
+        )
+        self.score_text = next_config
         self._save_to_file()
 
     def update_weak_practice_config(
