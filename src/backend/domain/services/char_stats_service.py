@@ -297,6 +297,30 @@ class CharStatsService:
         ]
         return {"ledger_supported": True, "entries": entries}
 
+    def list_daily_import_receipts(self) -> dict:
+        """返回本机按日明细导入回执（Phase 16-part1，见 ADR-175）。
+
+        只读：不 flush、不写库。日仓缺失或仓库无回执能力时
+        receipt_supported 为 False、entries 为空——调用方不得把
+        “无回执”读成“未导入过”，与账本退化语义（ADR-165）
+        同款。回执行字段：fingerprint / imported_at / row_count。
+        """
+        if self._daily_repo is None:
+            return {"receipt_supported": False, "entries": []}
+        lister = getattr(self._daily_repo, "list_daily_import_receipts", None)
+        if not callable(lister):
+            return {"receipt_supported": False, "entries": []}
+        rows = lister()
+        entries = [
+            {
+                "fingerprint": str(row["fingerprint"]),
+                "imported_at": str(row["imported_at"]),
+                "row_count": int(row["row_count"]),
+            }
+            for row in rows
+        ]
+        return {"receipt_supported": True, "entries": entries}
+
     def export_daily_detail_guarded(
         self, start_day: str, end_day: str, allow_overlap: bool = False
     ) -> dict:

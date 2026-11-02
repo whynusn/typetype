@@ -118,6 +118,16 @@ class CharStatsAdapter(QObject):
     # 以免清空已展示的账本列表；导出本身不记账、不改库。
     charStatsDailyExportLedgerExported = Signal(dict)
     charStatsDailyExportLedgerExportFailed = Signal(str)
+    # 按日明细导入回执列表 QML 入口（Phase 16-part1，见 ADR-175）：
+    # 只读查看本机回执（Service.list_daily_import_receipts 同口径），
+    # 成功发 loaded（receipt_supported / entries），无服务或回执行
+    # 损坏发 failed；不支持回执的仓库仍发 loaded 但
+    # receipt_supported 为 False、entries 为空——调用方不得把
+    # “无回执”读成“未导入过”，与账本退化语义（ADR-165）同款。
+    # 本方法不写盘、不记账、不改库；回执只防同一文件重复导入，
+    # 不防区间重叠的不同文件（见 ADR-162），查看不改变该语义。
+    charStatsDailyImportReceiptsLoaded = Signal(dict)
+    charStatsDailyImportReceiptsFailed = Signal(str)
 
     def __init__(self, char_stats_service: CharStatsService | None = None):
         super().__init__()
@@ -895,6 +905,37 @@ class CharStatsAdapter(QObject):
                 "ledger_supported": bool(ledger.get("ledger_supported")),
             }
         )
+
+    @Slot()
+    def loadDailyImportReceipts(self) -> None:
+        """只读加载本机按日明细导入回执（Phase 16-part1，见 ADR-175）。
+
+        直通 CharStatsService.list_daily_import_receipts：不 flush、
+        不写库、不记账。无服务时发 failed；回执行损坏（缺字段 /
+        类型非法）时发 failed，不发含糊的 loaded。回执不支持时
+        仍发 loaded（receipt_supported 为 False、entries 为空），
+        由 QML 展示“无回执能力”而非“未导入过”。
+        """
+        if not self._char_stats_service:
+            self.charStatsDailyImportReceiptsFailed.emit(
+                "字符统计服务不可用，无法查看导入回执"
+            )
+            return
+        try:
+            receipts = self._char_stats_service.list_daily_import_receipts()
+            entries = receipts.get("entries", [])
+            for row in entries:
+                _ = (
+                    str(row["fingerprint"]),
+                    str(row["imported_at"]),
+                    int(row["row_count"]),
+                )
+        except (ValueError, TypeError, KeyError, AttributeError) as exc:
+            self.charStatsDailyImportReceiptsFailed.emit(
+                f"导入回执损坏，无法查看：{exc}"
+            )
+            return
+        self.charStatsDailyImportReceiptsLoaded.emit(receipts)
 
     def previewDailyDetailImport(self, path: str) -> None:
         """干跑按日明细导入：只算加法合并报告，不写盘（Phase 11-part2，见 ADR-163）。

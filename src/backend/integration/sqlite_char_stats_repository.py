@@ -450,6 +450,28 @@ class SqliteCharStatsRepository:
             for row in rows
         ]
 
+    def list_daily_import_receipts(self) -> list[dict]:
+        """返回本机按日明细导入回执的全部行（Phase 16-part1，见 ADR-175）。
+
+        行字段：fingerprint / imported_at / row_count，按导入时间、
+        指纹排序。空回执表返回空列表，不抛异常。只读：本方法
+        不写库、不记账，与 list_daily_export_ledger 同款语义。
+        """
+        with self._lock:
+            conn = self._connection()
+            rows = conn.execute(
+                "SELECT fingerprint, imported_at, row_count "
+                "FROM daily_import_receipts ORDER BY imported_at, fingerprint",
+            ).fetchall()
+        return [
+            {
+                "fingerprint": row[0],
+                "imported_at": row[1],
+                "row_count": row[2],
+            }
+            for row in rows
+        ]
+
     def record_daily_export(
         self,
         fingerprint: str,

@@ -143,6 +143,8 @@ class Bridge(QObject):
     charStatsDailyExportLedgerFailed = Signal(str)
     charStatsDailyExportLedgerExported = Signal(dict)
     charStatsDailyExportLedgerExportFailed = Signal(str)
+    charStatsDailyImportReceiptsLoaded = Signal(dict)
+    charStatsDailyImportReceiptsFailed = Signal(str)
     uploadResult = Signal(bool, str, int)  # (success, message, server_text_id)
     textFileLoaded = Signal(str)  # 文件导入：预览内容
     textFilePathLoaded = Signal(str)  # 文件导入：文件路径（用于上传）
@@ -560,6 +562,12 @@ class Bridge(QObject):
         )
         self._char_stats_adapter.charStatsDailyExportLedgerExportFailed.connect(
             self.charStatsDailyExportLedgerExportFailed.emit
+        )
+        self._char_stats_adapter.charStatsDailyImportReceiptsLoaded.connect(
+            self.charStatsDailyImportReceiptsLoaded.emit
+        )
+        self._char_stats_adapter.charStatsDailyImportReceiptsFailed.connect(
+            self.charStatsDailyImportReceiptsFailed.emit
         )
 
     def _connect_upload_signals(self) -> None:
@@ -1724,6 +1732,15 @@ class Bridge(QObject):
     ) -> None:
         """不经对话框守卫导出按日明细到指定路径（供测试与程序化调用）。"""
         self._char_stats_adapter.exportDailyDetailGuarded(path, days, allow_overlap)
+
+    @Slot()
+    def loadCharStatsDailyImportReceipts(self) -> None:
+        """直通 Adapter 只读查看按日明细导入回执（Phase 16-part1，见 ADR-175）。
+
+        无对话框、无写盘：QML 点“查看导入回执”即调本槽，
+        结果经 charStatsDailyImportReceiptsLoaded / Failed 回到 QML。
+        """
+        self._char_stats_adapter.loadDailyImportReceipts()
 
     @Slot()
     def loadCharStatsDailyExportLedger(self) -> None:

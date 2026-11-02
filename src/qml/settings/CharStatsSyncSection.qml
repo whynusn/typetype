@@ -110,6 +110,14 @@ ColumnLayout {
     property bool dailyExportLedgerLoaded: false
     property bool dailyExportLedgerFullFingerprint: false
     property string dailyExportLedgerStatusText: qsTr("尚未查看：点“查看导出区间账本”列出本机已记账的守卫导出区间")
+    // 按日明细导入回执列表（Phase 16-part1，见 ADR-175）：只读查看
+    // 本机回执（Service.list_daily_import_receipts 同口径）；查看不
+    // 写盘、不记账、不改库。无回执能力时 loaded 仍为假，状态行明示
+    // “无回执能力”，不得把空列表读成“未导入过”；失败时清空旧列表，
+    // 避免旧回执残留。指纹缺省只展示前 12 位，与账本卡同款。
+    property var dailyImportReceiptsEntries: []
+    property bool dailyImportReceiptsLoaded: false
+    property string dailyImportReceiptsStatusText: qsTr("尚未查看：点“查看导入回执”列出本机已记下的按日明细导入回执")
 
     function _formatReportEntries(entries, mode) {
         if (!entries || entries.length === 0)
@@ -154,6 +162,19 @@ ColumnLayout {
                 fp = fp.substring(0, 12) + "…"
             parts.push(e.start_day + " 至 " + e.end_day + "（共 " + e.row_count
                 + " 行，导出于 " + e.exported_at + "，指纹 " + fp + "）")
+        }
+        return parts.join("\n")
+    }
+
+    function _formatDailyImportReceipts(entries) {
+        if (!entries || entries.length === 0)
+            return qsTr("暂无导入回执（尚未成功导入过按日明细）")
+        var parts = []
+        for (var i = 0; i < entries.length; i++) {
+            var e = entries[i]
+            var fp = e.fingerprint ? String(e.fingerprint) : ""
+            fp = fp.substring(0, 12) + "…"
+            parts.push(qsTr("导入于 %1（共 %2 行，指纹 %3）").arg(e.imported_at).arg(e.row_count).arg(fp))
         }
         return parts.join("\n")
     }
@@ -364,6 +385,45 @@ ColumnLayout {
                 Layout.fillWidth: true
                 wrapMode: Text.WordWrap
                 text: dailyExportLedgerStatusText
+                typography: Typography.Caption
+                color: Theme.currentTheme.colors.textSecondaryColor
+            }
+        }
+    }
+
+    SettingCard {
+        Layout.fillWidth: true
+        title: qsTr("导入回执")
+        icon.name: "ic_fluent_document_text_20_regular"
+        description: qsTr("只读列出本机按日明细导入回执：每次成功导入的传输指纹、行数与导入时间；查看不写库、不记账。缺省只显示指纹前 12 位。回执只防同一文件重复导入，不防区间重叠的不同文件")
+
+        ColumnLayout {
+            spacing: 8
+
+            RowLayout {
+                spacing: 8
+
+                Button {
+                    text: qsTr("查看导入回执")
+                    onClicked: {
+                        if (appBridge) appBridge.loadCharStatsDailyImportReceipts()
+                    }
+                }
+            }
+
+            Text {
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+                visible: dailyImportReceiptsLoaded
+                text: _formatDailyImportReceipts(dailyImportReceiptsEntries)
+                typography: Typography.Caption
+                color: Theme.currentTheme.colors.textSecondaryColor
+            }
+
+            Text {
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+                text: dailyImportReceiptsStatusText
                 typography: Typography.Caption
                 color: Theme.currentTheme.colors.textSecondaryColor
             }
@@ -1151,6 +1211,25 @@ ColumnLayout {
         }
         function onCharStatsDailyExportLedgerExportFailed(message) {
             dailyExportLedgerStatusText = qsTr("导出区间账本导出失败：%1").arg(message)
+        }
+        function onCharStatsDailyImportReceiptsLoaded(data) {
+            if (!data.receipt_supported) {
+                dailyImportReceiptsLoaded = false
+                dailyImportReceiptsEntries = []
+                dailyImportReceiptsStatusText = qsTr("本机无回执能力（旧库或无日仓），回执列表不可用；这不等于“未导入过”")
+                return
+            }
+            dailyImportReceiptsLoaded = true
+            dailyImportReceiptsEntries = data.entries
+            if (!data.entries || data.entries.length === 0)
+                dailyImportReceiptsStatusText = qsTr("暂无导入回执（尚未成功导入过按日明细）")
+            else
+                dailyImportReceiptsStatusText = qsTr("导入回执已加载：共 %1 条").arg(data.entries.length)
+        }
+        function onCharStatsDailyImportReceiptsFailed(message) {
+            dailyImportReceiptsLoaded = false
+            dailyImportReceiptsEntries = []
+            dailyImportReceiptsStatusText = qsTr("导入回执查看失败：%1").arg(message)
         }
         function onCharStatsDailyDetailImportPreviewed(data) {
             if (data.already_imported) {
