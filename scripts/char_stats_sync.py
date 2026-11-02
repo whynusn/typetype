@@ -9,8 +9,9 @@
     uv run python scripts/char_stats_sync.py daily [--db PATH] [--out FILE] [--start YYYY-MM-DD] [--end YYYY-MM-DD]
     uv run python scripts/char_stats_sync.py daily-ranking [--db PATH] [--out FILE] [--day YYYY-MM-DD] [--top-n N] [--min-count N]
     uv run python scripts/char_stats_sync.py daily-export [--db PATH] [--out FILE] [--start YYYY-MM-DD] [--end YYYY-MM-DD] [--guarded] [--allow-overlap]
-    uv run python scripts/char_stats_sync.py daily-export-ledger [--db PATH]
+    uv run python scripts/char_stats_sync.py daily-export-ledger [--db PATH] [--out FILE]
     uv run python scripts/char_stats_sync.py daily-import --file FILE [--db PATH] [--dry-run]
+    uv run python scripts/char_stats_sync.py daily-import-receipts [--db PATH] [--out FILE]
 
 说明：
 - 不依赖服务器、不启动 UI、不 import Qt：导出本机字符统计库为
@@ -429,24 +430,69 @@ def _cmd_daily_export(args: argparse.Namespace) -> int:
     return 0
 
 
+def _emit_audit_payload(payload: dict, out: str | None, label: str) -> int:
+    """审计视图输出：缺省 stdout（紧凑 JSON），--out 写盘。
+
+    写盘格式与 daily / daily-ranking 等 --out 同款：indent=2 +
+    末尾换行。写盘失败返回码 2 且不向 stdout 打印载荷；
+    stdout 与写盘载荷为同一 dict（entries 行含完整指纹），
+    与 QML 导出文件的 entries 部分同口径（QML 文件外层另含
+    ledger_supported / receipt_supported 标记，CLI 不附带）。
+    """
+    if out:
+        try:
+            Path(out).write_text(
+                json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
+                encoding="utf-8",
+            )
+        except OSError as exc:
+            print(f"错误：无法写入{label}：{exc}", file=sys.stderr)
+            return 2
+    else:
+        print(json.dumps(payload, ensure_ascii=False))
+    return 0
+
+
 def _cmd_daily_export_ledger(args: argparse.Namespace) -> int:
-    """daily-export-ledger 子命令（Phase 12-part1）：打印本机导出账本。
+    """daily-export-ledger 子命令（Phase 12-part1；--out 见 ADR-180）。
 
     只读：init_db 仅补建表。stdout 打印 {"entries": [...]} JSON，
     空账本打印空列表。日期与区间不作过滤——账本本身就是审计视图。
+    --out 写盘时载荷与 stdout 相同、格式为 indent=2 + 末尾换行，
+    写盘失败返回码 2 且不改库。
     """
     repo = SqliteCharStatsRepository(db_path=args.db)
     try:
         repo.init_db()
-        print(
-            json.dumps(
-                {"entries": repo.list_daily_export_ledger()},
-                ensure_ascii=False,
-            )
+        return _emit_audit_payload(
+            {"entries": repo.list_daily_export_ledger()},
+            getattr(args, "out", None),
+            "账本文件",
         )
     finally:
         repo.close()
-    return 0
+
+
+def _cmd_daily_import_receipts(args: argparse.Namespace) -> int:
+    """daily-import-receipts 子命令（Phase 19-part1，见 ADR-180）。
+
+    只读：与 daily-export-ledger 同款语义，init_db 仅补建表。
+    stdout 打印 {"entries": [...]} JSON，每行 fingerprint /
+    imported_at / row_count，指纹为完整指纹（QML 回执卡缺省
+    只展示前 12 位，CLI 不截断）；空回执表打印空列表。
+    --out 写盘时载荷与 stdout 相同、格式为 indent=2 + 末尾换行，
+    写盘失败返回码 2 且不改库、不记回执。
+    """
+    repo = SqliteCharStatsRepository(db_path=args.db)
+    try:
+        repo.init_db()
+        return _emit_audit_payload(
+            {"entries": repo.list_daily_import_receipts()},
+            getattr(args, "out", None),
+            "回执文件",
+        )
+    finally:
+        repo.close()
 
 
 def _cmd_daily_import(args: argparse.Namespace) -> int:
@@ -689,7 +735,14 @@ def build_parser() -> argparse.ArgumentParser:
         "daily-export-ledger", help="打印本机按日明细导出账本 JSON（只读）"
     )
     daily_ledger.add_argument("--db", default=_default_db(), help="字符统计库路径")
+    daily_ledger.add_argument("--out", default=None, help="输出文件（缺省 stdout）")
     daily_ledger.set_defaults(func=_cmd_daily_export_ledger)
+    daily_receipts = sub.add_parser(
+        "daily-import-receipts", help="打印本机按日明细导入回执 JSON（只读）"
+    )
+    daily_receipts.add_argument("--db", default=_default_db(), help="字符统计库路径")
+    daily_receipts.add_argument("--out", default=None, help="输出文件（缺省 stdout）")
+    daily_receipts.set_defaults(func=_cmd_daily_import_receipts)
     daily_import = sub.add_parser("daily-import", help="导入按日明细载体并求和合并")
     daily_import.add_argument("--file", required=True, help="按日明细 JSON 文件")
     daily_import.add_argument("--db", default=_default_db(), help="字符统计库路径")
