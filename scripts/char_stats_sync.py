@@ -13,6 +13,7 @@
     uv run python scripts/char_stats_sync.py daily-import --file FILE [--db PATH] [--dry-run] [--backup-to FILE]
     uv run python scripts/char_stats_sync.py daily-restore --file FILE [--db PATH]
     uv run python scripts/char_stats_sync.py daily-import-receipts [--db PATH] [--out FILE]
+    uv run python scripts/char_stats_sync.py daily-delete --start DAY --end DAY [--db PATH] [--dry-run] [--backup-to FILE]
 
 说明：
 - 不依赖服务器、不启动 UI、不 import Qt：导出本机字符统计库为
@@ -759,6 +760,79 @@ def _cmd_daily_restore(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_daily_delete(args: argparse.Namespace) -> int:
+    """daily-delete 子命令（Phase 24-part1，见 ADR-190）：按日区间删除。
+
+    先校验区间（非法返回码 2 且不开库、零写盘），再开库：--dry-run
+    只打印删除预览（区间内现有行数与有记录的天，不写库）；真实删除
+    先 flush 语义等价地读区间现行（CLI 无会话缓存，直接读库），经
+    仓库 replace_daily_range([], start, end) 原子删区间旧行（复用
+    Phase 20 底座，不新增删除 SQL）。--backup-to（与 --dry-run 不能
+    同用）：删除前先把区间当前日行写为按日明细载体（indent=2 +
+    末尾换行，空区间亦写空载体），备份写失败返回码 2 且不删库；
+    备份文件本身可作 daily-restore 的输入，即删除可逆。回执与账本
+    一律不动：删除不是撤销导入，删后重导同一文件仍被回执挡为
+    already_imported；累计快照表与同步水位一律不动。
+    成功时 stdout 打印删除报告 JSON。
+    """
+    try:
+        start_day, end_day = check_day_range(args.start, args.end)
+    except ValueError as exc:
+        print(f"错误：按日删除区间非法：{exc}", file=sys.stderr)
+        return 2
+    if args.dry_run and getattr(args, "backup_to", None):
+        print("错误：--dry-run 与 --backup-to 不能同用", file=sys.stderr)
+        return 2
+    repo = SqliteCharStatsRepository(db_path=args.db)
+    try:
+        repo.init_db()
+        existing = repo.get_daily_range(start_day, end_day)
+        if args.dry_run:
+            print(
+                json.dumps(
+                    {
+                        "deleted": 0,
+                        "start_day": start_day,
+                        "end_day": end_day,
+                        "existing_rows": len(existing),
+                        "days_with_rows": sorted({stat.day for stat in existing}),
+                        "dry_run": True,
+                        "backup_to": None,
+                    },
+                    ensure_ascii=False,
+                )
+            )
+            return 0
+        if getattr(args, "backup_to", None):
+            try:
+                backup = daily_detail_to_dict(existing, start_day, end_day)
+                Path(args.backup_to).write_text(
+                    json.dumps(backup, ensure_ascii=False, indent=2) + "\n",
+                    encoding="utf-8",
+                )
+            except OSError as exc:
+                print(
+                    f"错误：无法写入删除前备份文件 {args.backup_to}：{exc}，删除已取消",
+                    file=sys.stderr,
+                )
+                return 2
+        repo.replace_daily_range([], start_day, end_day)
+    finally:
+        repo.close()
+    print(
+        json.dumps(
+            {
+                "deleted": len(existing),
+                "start_day": start_day,
+                "end_day": end_day,
+                "backup_to": getattr(args, "backup_to", None),
+            },
+            ensure_ascii=False,
+        )
+    )
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="字符统计离线快照同步")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -892,6 +966,23 @@ def build_parser() -> argparse.ArgumentParser:
     daily_restore.add_argument("--file", required=True, help="按日明细 JSON 文件")
     daily_restore.add_argument("--db", default=_default_db(), help="字符统计库路径")
     daily_restore.set_defaults(func=_cmd_daily_restore)
+    daily_delete = sub.add_parser(
+        "daily-delete", help="删除按日明细闭区间的日行（可先备份，见 ADR-190）"
+    )
+    daily_delete.add_argument("--start", required=True, help="起始日期 YYYY-MM-DD")
+    daily_delete.add_argument("--end", required=True, help="结束日期 YYYY-MM-DD")
+    daily_delete.add_argument("--db", default=_default_db(), help="字符统计库路径")
+    daily_delete.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="干跑：只打印删除预览，不删库",
+    )
+    daily_delete.add_argument(
+        "--backup-to",
+        default=None,
+        help="删除前把区间当前日行备份为按日明细载体写入该文件（写失败则取消删除；与 --dry-run 不能同用）",
+    )
+    daily_delete.set_defaults(func=_cmd_daily_delete)
     return parser
 
 

@@ -680,6 +680,62 @@ class CharStatsService:
             "row_count": len(incoming),
         }
 
+    def preview_daily_delete(self, start_day: str, end_day: str) -> dict:
+        """干跑按日明细区间删除：只算区间内本机现有行数，不写盘
+        （Phase 24-part1，见 ADR-190）。
+
+        与 preview_daily_restore 同款语义：区间先经 check_day_range
+        校验（非法即 ValueError、零写盘），预览本身不 flush、不写库、
+        不动回执与账本；日仓缺失时报告 daily_repository 为 False，
+        调用方不得据此假装已删除。注意：预览不 flush，故会话内
+        未落库的当日行不在计数内；真实删除先 flush 再计数，删除
+        报告的行数才是权威值，两者差额只能来自未落库的会话行。
+        """
+        start_day, end_day = check_day_range(start_day, end_day)
+        if self._daily_repo is None:
+            return {
+                "start_day": start_day,
+                "end_day": end_day,
+                "existing_rows": 0,
+                "days_with_rows": [],
+                "daily_repository": False,
+            }
+        existing = self._daily_repo.get_daily_range(start_day, end_day)
+        return {
+            "start_day": start_day,
+            "end_day": end_day,
+            "existing_rows": len(existing),
+            "days_with_rows": sorted({stat.day for stat in existing}),
+            "daily_repository": True,
+        }
+
+    def delete_daily_detail_range(self, start_day: str, end_day: str) -> dict:
+        """原子删除 [start_day, end_day] 闭区间的日行（Phase 24-part1）。
+
+        与 restore_daily_detail 同款底座：先校验区间、再确认日仓与
+        replace 能力（缺失即 ValueError、零写盘），然后 flush、经
+        仓库 replace_daily_range([], start, end) 在同一事务内删区间
+        旧行——复用 Phase 20 的原子替换，不新增删除 SQL。删除只改
+        日行本身：回执表与账本表一律不动（删除不是撤销导入，删后
+        重导同一文件仍被回执挡为 already_imported）；累计快照表与
+        同步水位一律不动（日行删除不改累计历史，累计报告口径不变）。
+        返回的 deleted 为 flush 后区间内实际删掉的行数。
+        """
+        start_day, end_day = check_day_range(start_day, end_day)
+        if self._daily_repo is None:
+            raise ValueError("daily repository unavailable for daily delete")
+        replace = getattr(self._daily_repo, "replace_daily_range", None)
+        if not callable(replace):
+            raise ValueError("daily repository does not support daily range delete")
+        self.flush()
+        existing = self._daily_repo.get_daily_range(start_day, end_day)
+        replace([], start_day, end_day)
+        return {
+            "deleted": len(existing),
+            "start_day": start_day,
+            "end_day": end_day,
+        }
+
     def prepare_delta_snapshot(self) -> dict:
         """准备增量快照：仅含自上次同步以来变更过的行，不推进水位
         （Phase 7-part2，见 ADR-136）。
