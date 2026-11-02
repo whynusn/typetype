@@ -427,6 +427,56 @@ class SqliteCharStatsRepository:
                 )
         return True
 
+    def replace_daily_range(
+        self, stats: list[DailyCharStat], start_day: str, end_day: str
+    ) -> None:
+        """原子替换 [start_day, end_day] 闭区间的日行（Phase 20-part1）。
+
+        DELETE 区间旧行 + INSERT 给定行包在同一 `with conn:` 事务里，
+        中途失败整批回滚，不出现“旧区间已删、新行只写一半”的中间态。
+        区间非法（start > end）或任一行落在区间外时 ValueError 且零写盘：
+        调用方（CLI daily-restore）传的载体已由 daily_detail_from_dict
+        整包校验过区间与条目归属，本方法再守一道，防止误传拼错的
+        行集把区间外数据写进来。回执表与账本表一律不动：恢复只改
+        日行本身，导入事实仍留在回执里——恢复后重导同一文件仍被
+        回执挡为 already_imported，不得把恢复说成“撤销导入”。
+        """
+        if start_day > end_day:
+            raise ValueError(
+                f"invalid daily range [{start_day}, {end_day}]: start > end"
+            )
+        for stat in stats:
+            if not start_day <= stat.day <= end_day:
+                raise ValueError(
+                    f"daily row {stat.day}:{stat.char} is outside "
+                    f"[{start_day}, {end_day}]"
+                )
+        with self._lock:
+            conn = self._connection()
+            with conn:
+                conn.execute(
+                    "DELETE FROM char_daily_stats WHERE day >= ? AND day <= ?",
+                    (start_day, end_day),
+                )
+                if stats:
+                    conn.executemany(
+                        "INSERT INTO char_daily_stats (day, char, char_count, "
+                        "error_char_count, total_ms, min_ms, max_ms) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                        [
+                            (
+                                s.day,
+                                s.char,
+                                s.char_count,
+                                s.error_char_count,
+                                s.total_ms,
+                                s.min_ms,
+                                s.max_ms,
+                            )
+                            for s in stats
+                        ],
+                    )
+
     def list_daily_export_ledger(self) -> list[dict]:
         """返回本机按日明细导出账本的全部行（按区间排序，Phase 12-part1）。
 

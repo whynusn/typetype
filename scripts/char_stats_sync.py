@@ -4,13 +4,14 @@
     uv run python scripts/char_stats_sync.py export [--db PATH] [--out FILE]
     uv run python scripts/char_stats_sync.py export --delta [--no-mark-synced] [--db PATH] [--out FILE]
     uv run python scripts/char_stats_sync.py import --file FILE [--db PATH] [--dry-run] [--backup-to FILE]
-    uv run python scripts/char_stats_sync.py restore --file FILE [--db PATH]
+    uv run python scripts/char_stats_sync.py restore --file FILE [--db PATH] [--backup-to FILE]
     uv run python scripts/char_stats_sync.py report [--db PATH] [--out FILE] [--top-n N] [--min-count N]
     uv run python scripts/char_stats_sync.py daily [--db PATH] [--out FILE] [--start YYYY-MM-DD] [--end YYYY-MM-DD]
     uv run python scripts/char_stats_sync.py daily-ranking [--db PATH] [--out FILE] [--day YYYY-MM-DD] [--top-n N] [--min-count N]
     uv run python scripts/char_stats_sync.py daily-export [--db PATH] [--out FILE] [--start YYYY-MM-DD] [--end YYYY-MM-DD] [--guarded] [--allow-overlap]
     uv run python scripts/char_stats_sync.py daily-export-ledger [--db PATH] [--out FILE]
-    uv run python scripts/char_stats_sync.py daily-import --file FILE [--db PATH] [--dry-run]
+    uv run python scripts/char_stats_sync.py daily-import --file FILE [--db PATH] [--dry-run] [--backup-to FILE]
+    uv run python scripts/char_stats_sync.py daily-restore --file FILE [--db PATH]
     uv run python scripts/char_stats_sync.py daily-import-receipts [--db PATH] [--out FILE]
 
 说明：
@@ -28,7 +29,10 @@
 - import --dry-run / --backup-to 与 restore（Phase 6-part3，见 ADR-133）：
   干跑只算合并预览不写盘；导入前可把当前全库备份为全量快照
   （备份写失败则取消导入）；restore 从全量快照整表替换恢复，
-  增量快照拒绝恢复（会误删非增量行）。
+  增量快照拒绝恢复（会误删非增量行）。restore 亦有 --backup-to
+  （Phase 20-part1，见 ADR-182）：整表替换前先把当前全库备份
+  为全量快照，备份写失败则取消恢复、库严格不变，备份文件
+  本身可再作 restore 的输入。
 """
 
 from __future__ import annotations
@@ -195,6 +199,22 @@ def _cmd_restore(args: argparse.Namespace) -> int:
     repo = SqliteCharStatsRepository(db_path=args.db)
     try:
         repo.init_db()
+        if getattr(args, "backup_to", None):
+            # 整表替换前先备份当前全库（Phase 20-part1，见 ADR-182）：
+            # 与 import --backup-to 同款语义——备份写失败则取消恢复，
+            # 库严格不变；备份本身为全量快照，可再作 restore 的输入。
+            try:
+                backup = snapshot_to_dict(repo.get_all())
+                Path(args.backup_to).write_text(
+                    json.dumps(backup, ensure_ascii=False, indent=2) + "\n",
+                    encoding="utf-8",
+                )
+            except OSError as exc:
+                print(
+                    f"错误：无法写入备份文件 {args.backup_to}：{exc}，恢复已取消",
+                    file=sys.stderr,
+                )
+                return 2
         repo.replace_all(incoming)
     finally:
         repo.close()
@@ -505,6 +525,14 @@ def _cmd_daily_import(args: argparse.Namespace) -> int:
     （重复导入是成功的 no-op，不是错误，调用方以报告为准）。
     注意：加法导入不可逆——导错文件无法靠“再导一次”撤销，调用方
     导入前应先用 --dry-run 核对区间与 changed_rows，见 ADR-162。
+    --backup-to（Phase 20-part1，见 ADR-182）：真实导入前先把
+    导入区间内的当前日行备份为按日明细载体（indent=2 + 末尾换行），
+    备份写失败返回码 2 且不写库、不记回执；备份区间外的日行、
+    回执与账本一律不动；--dry-run 与 --backup-to 不能同用
+    （与 import 同款冲突语义）。备份是导入区间的“事前快照”，
+    导错后用 daily-restore 把它写回该区间即可还原区间日行；
+    恢复不碰回执——恢复后重导同一文件仍被回执挡为
+    already_imported，不得把恢复说成“撤销导入”。
     """
     try:
         with Path(args.file).open(encoding="utf-8") as f:
@@ -516,6 +544,9 @@ def _cmd_daily_import(args: argparse.Namespace) -> int:
         incoming = daily_detail_from_dict(raw)
     except ValueError as exc:
         print(f"错误：按日明细校验失败：{exc}", file=sys.stderr)
+        return 2
+    if args.dry_run and getattr(args, "backup_to", None):
+        print("错误：--dry-run 与 --backup-to 不能同用", file=sys.stderr)
         return 2
     fingerprint = daily_detail_fingerprint(incoming)
     repo = SqliteCharStatsRepository(db_path=args.db)
@@ -603,6 +634,22 @@ def _cmd_daily_import(args: argparse.Namespace) -> int:
                 )
             )
             return 0
+        if getattr(args, "backup_to", None):
+            # 真实导入前先备份导入区间的当前日行（Phase 20-part1）：
+            # 备份写失败则取消导入，库与回执严格不变；空导入与
+            # already_imported 早已在上游返回，走到这里必有真实写盘。
+            try:
+                backup = daily_detail_to_dict(existing, days[0], days[-1])
+                Path(args.backup_to).write_text(
+                    json.dumps(backup, ensure_ascii=False, indent=2) + "\n",
+                    encoding="utf-8",
+                )
+            except OSError as exc:
+                print(
+                    f"错误：无法写入备份文件 {args.backup_to}：{exc}，导入已取消",
+                    file=sys.stderr,
+                )
+                return 2
         applied = repo.apply_daily_import(
             incoming, fingerprint, datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         )
@@ -633,6 +680,57 @@ def _cmd_daily_import(args: argparse.Namespace) -> int:
         return 0
     finally:
         repo.close()
+
+
+def _cmd_daily_restore(args: argparse.Namespace) -> int:
+    """daily-restore 子命令（Phase 20-part1，见 ADR-182）：按日区间恢复。
+
+    先读文件、整包校验，再开库：非法载体返回码 2 且零写盘。
+    载体即 daily-import --backup-to 产出的事前快照格式
+    （kind="daily-detail"，与 daily-export 同款）：以载体声明区间
+    为准，原子替换该区间的日行（删旧行 + 写载体行，同一事务；
+    载体行集为空即清空该区间）。回执与账本一律不动：恢复只改
+    日行，不删除“曾经导入过”的事实，恢复后重导同一文件仍被
+    回执挡为 already_imported；累计快照表、同步水位一律不动。
+    成功时 stdout 打印恢复报告 JSON。
+    """
+    try:
+        with Path(args.file).open(encoding="utf-8") as f:
+            raw = json.load(f)
+    except (OSError, json.JSONDecodeError) as exc:
+        print(f"错误：无法读取按日明细文件 {args.file}：{exc}", file=sys.stderr)
+        return 2
+    try:
+        incoming = daily_detail_from_dict(raw)
+    except ValueError as exc:
+        print(f"错误：按日明细校验失败：{exc}", file=sys.stderr)
+        return 2
+    # from_dict 已校验 start_day / end_day 合法且 start <= end、
+    # 全部条目落在区间内，此处直接取声明区间，不再二次校验。
+    start_day = str(raw["start_day"])
+    end_day = str(raw["end_day"])
+    repo = SqliteCharStatsRepository(db_path=args.db)
+    try:
+        repo.init_db()
+        try:
+            repo.replace_daily_range(incoming, start_day, end_day)
+        except ValueError as exc:
+            print(f"错误：按日区间恢复失败：{exc}", file=sys.stderr)
+            return 2
+    finally:
+        repo.close()
+    print(
+        json.dumps(
+            {
+                "restored": len(incoming),
+                "start_day": start_day,
+                "end_day": end_day,
+                "row_count": len(incoming),
+            },
+            ensure_ascii=False,
+        )
+    )
+    return 0
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -669,6 +767,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     restorer.add_argument("--file", required=True, help="全量快照 JSON 文件")
     restorer.add_argument("--db", default=_default_db(), help="字符统计库路径")
+    restorer.add_argument(
+        "--backup-to",
+        default=None,
+        help="恢复前把当前全库备份为全量快照写入该文件（写失败则取消恢复）",
+    )
     restorer.set_defaults(func=_cmd_restore)
     reporter = sub.add_parser(
         "report", help="生成本地学习分析报告 JSON（只读，不改库）"
@@ -751,7 +854,18 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="干跑：只打印合并预览，不写库、不记回执",
     )
+    daily_import.add_argument(
+        "--backup-to",
+        default=None,
+        help="导入前把导入区间的当前日行备份为按日明细载体写入该文件（写失败则取消导入；与 --dry-run 不能同用）",
+    )
     daily_import.set_defaults(func=_cmd_daily_import)
+    daily_restore = sub.add_parser(
+        "daily-restore", help="用按日明细载体原子替换其声明区间的日行"
+    )
+    daily_restore.add_argument("--file", required=True, help="按日明细 JSON 文件")
+    daily_restore.add_argument("--db", default=_default_db(), help="字符统计库路径")
+    daily_restore.set_defaults(func=_cmd_daily_restore)
     return parser
 
 
