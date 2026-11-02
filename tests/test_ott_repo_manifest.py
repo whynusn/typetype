@@ -21,8 +21,33 @@ from src.backend.integration.ott_repo_manifest import (
 # 开放文本仓的 schema 路径（兄弟目录），用于跨仓对齐验证
 # __file__ = .../typetype/tests/test_ott_repo_manifest.py
 # parents[2] = .../work/  →  open-typing-texts 在 .../work/open-typing-texts
+# 权威位置随协议仓 2026-10-24 规范拆分迁入 spec/schemas/（旧 schemas/
+# 路径已不存在；旧路径曾让下面三项跨仓测试静默跳过，见 ADR-186）。
+# 解析顺序：spec/schemas/ → 旧 schemas/（老检出兼容）→ 全仓搜索兜底；
+# 兄弟仓在但三路都找不到时，由守卫测试显式失败，绝不静默跳过。
 OTT_REPO_ROOT = Path(__file__).resolve().parents[2] / "open-typing-texts"
-OTT_REPO_SCHEMA_PATH = OTT_REPO_ROOT / "schemas" / "ott-repo.schema.json"
+
+
+def _resolve_official_schema_path() -> Path | None:
+    candidates = [
+        OTT_REPO_ROOT / "spec" / "schemas" / "ott-repo.schema.json",
+        OTT_REPO_ROOT / "schemas" / "ott-repo.schema.json",
+    ]
+    for candidate in candidates:
+        if candidate.exists():
+            return candidate
+    if not OTT_REPO_ROOT.exists():
+        return None
+    matches = sorted(
+        p for p in OTT_REPO_ROOT.rglob("ott-repo.schema.json") if ".git" not in p.parts
+    )
+    return matches[0] if matches else None
+
+
+OTT_REPO_SCHEMA_PATH = (
+    _resolve_official_schema_path()
+    or OTT_REPO_ROOT / "spec" / "schemas" / "ott-repo.schema.json"
+)
 
 
 # ---------------------------------------------------------------------------
@@ -298,6 +323,16 @@ def test_validate_endpoints_sorted_by_priority():
     v = validate_repo_manifest(m)
     assert v is not None
     assert v["sources"][0]["endpoints"][0]["url"] == "https://a.org"
+
+
+def test_official_schema_path_resolves_when_brother_repo_present():
+    """兄弟仓在场时必须能解析到官方 schema：路径再漂移要报红，不是跳过。"""
+    if not OTT_REPO_ROOT.exists():
+        pytest.skip("open-typing-texts 仓未克隆到兄弟目录")
+    assert _resolve_official_schema_path() is not None, (
+        "open-typing-texts 在兄弟目录，但找不到 ott-repo.schema.json："
+        "跨仓 schema 路径已漂移，须先修复解析路径再谈跳过"
+    )
 
 
 @pytest.mark.skipif(
