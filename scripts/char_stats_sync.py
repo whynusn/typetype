@@ -62,6 +62,7 @@ from src.backend.domain.services.char_daily_transfer import (  # noqa: E402
     daily_detail_from_dict,
     daily_detail_to_dict,
     merge_daily_rows,
+    receipt_overlap_days,
 )
 from src.backend.domain.services.char_stats_report import (  # noqa: E402
     build_char_stats_report,
@@ -525,6 +526,9 @@ def _cmd_daily_import(args: argparse.Namespace) -> int:
     （重复导入是成功的 no-op，不是错误，调用方以报告为准）。
     注意：加法导入不可逆——导错文件无法靠“再导一次”撤销，调用方
     导入前应先用 --dry-run 核对区间与 changed_rows，见 ADR-162。
+    Phase 23-part1（见 ADR-188）：干跑报告另附 overlap_days /
+    overlap_receipt_count（待导入天与既往回执区间的重叠预警，只
+    提示、不拦截；已导入文件按 no-op 计、重叠字段置空）。
     --backup-to（Phase 20-part1，见 ADR-182）：真实导入前先把
     导入区间内的当前日行备份为按日明细载体（indent=2 + 末尾换行），
     备份写失败返回码 2 且不写库、不记回执；备份区间外的日行、
@@ -553,6 +557,20 @@ def _cmd_daily_import(args: argparse.Namespace) -> int:
     try:
         repo.init_db()
         already = repo.has_daily_import_receipt(fingerprint)
+        # Phase 23-part1：重叠预警与 Service.preview_daily_import
+        # 同款纯函数、同款 already 优先规则（已导入文件置空）。
+        if already:
+            overlap_days: list[str] = []
+            overlap_receipt_count = 0
+        else:
+            intervals = [
+                (str(row.get("start_day", "")), str(row.get("end_day", "")))
+                for row in repo.list_daily_import_receipts()
+                if isinstance(row, dict)
+            ]
+            overlap_days, overlap_receipt_count = receipt_overlap_days(
+                sorted({stat.day for stat in incoming}), intervals
+            )
         if not incoming:
             report = {
                 "imported": 0,
@@ -564,6 +582,8 @@ def _cmd_daily_import(args: argparse.Namespace) -> int:
                 "receipt_guarded": True,
                 "fingerprint": fingerprint,
                 "changed_rows": [],
+                "overlap_days": [],
+                "overlap_receipt_count": 0,
             }
             print(json.dumps(report, ensure_ascii=False))
             return 0
@@ -614,6 +634,8 @@ def _cmd_daily_import(args: argparse.Namespace) -> int:
                         "receipt_guarded": True,
                         "fingerprint": fingerprint,
                         "changed_rows": sorted(changed_rows),
+                        "overlap_days": overlap_days,
+                        "overlap_receipt_count": overlap_receipt_count,
                     },
                     ensure_ascii=False,
                 )
@@ -629,6 +651,8 @@ def _cmd_daily_import(args: argparse.Namespace) -> int:
                         "receipt_guarded": True,
                         "fingerprint": fingerprint,
                         "changed_rows": [],
+                        "overlap_days": [],
+                        "overlap_receipt_count": 0,
                     },
                     ensure_ascii=False,
                 )
@@ -673,6 +697,8 @@ def _cmd_daily_import(args: argparse.Namespace) -> int:
                     "receipt_guarded": True,
                     "fingerprint": fingerprint,
                     "changed_rows": sorted(changed_rows) if applied else [],
+                    "overlap_days": overlap_days if applied else [],
+                    "overlap_receipt_count": overlap_receipt_count if applied else 0,
                 },
                 ensure_ascii=False,
             )

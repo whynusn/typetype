@@ -97,6 +97,9 @@ ColumnLayout {
     property int pendingDailyDetailNew: 0
     property int pendingDailyDetailChanged: 0
     property string pendingDailyDetailChangedRowsText: ""
+    // Phase 23-part1，见 ADR-188：待导入文件与既往回执区间的重叠
+    // 预警文案（空串 = 无重叠或已导入文件，不显示预警行）。
+    property string pendingDailyDetailOverlapText: ""
     // 按日明细恢复（Phase 21-part1，见 ADR-184）：与 CLI
     // daily-restore 同款语义——先预览拿载体声明区间与本机现有
     // 行数，确认对话框确认后才原子替换该区间日行；回执与账本
@@ -1022,6 +1025,15 @@ ColumnLayout {
                 color: Theme.currentTheme.colors.textSecondaryColor
             }
 
+            Text {
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+                visible: pendingDailyDetailOverlapText !== ""
+                text: pendingDailyDetailOverlapText
+                typography: Typography.Caption
+                color: Theme.currentTheme.colors.textSecondaryColor
+            }
+
             RowLayout {
                 spacing: 8
                 Layout.alignment: Qt.AlignRight
@@ -1346,6 +1358,7 @@ ColumnLayout {
         function onCharStatsDailyDetailImportPreviewed(data) {
             if (data.already_imported) {
                 dailyDetailStatusText = qsTr("该文件已导入过，真实导入将是 no-op，未重复合并")
+                pendingDailyDetailOverlapText = ""
                 return
             }
             pendingDailyDetailPath = data.path
@@ -1359,6 +1372,18 @@ ColumnLayout {
                 pendingDailyDetailChangedRowsText = rows.slice(0, 20).join("、")
                 if (rows.length > 20)
                     pendingDailyDetailChangedRowsText += qsTr(" 等 %1 行").arg(rows.length)
+            }
+            // Phase 23-part1，见 ADR-188：重叠预警只提示、不拦截——
+            // 重叠天可能是另一台设备的正常数据，也可能是同一设备的
+            // 重复导出，回执不记设备来源故无法区分，由用户确认。
+            var overlap = data.overlap_days
+            if (!overlap || overlap.length === 0) {
+                pendingDailyDetailOverlapText = ""
+            } else {
+                var shown = overlap.slice(0, 20).join("、")
+                if (overlap.length > 20)
+                    shown += qsTr(" 等 %1 天").arg(overlap.length)
+                pendingDailyDetailOverlapText = qsTr("注意：其中 %1 天此前已导入过其他按日明细文件（%2），加法合并会把这些天的计数再次累加；请确认这不是同一设备的重复导出，确认无误再导入。").arg(overlap.length).arg(shown)
             }
             dailyDetailConfirmDialog.open()
         }

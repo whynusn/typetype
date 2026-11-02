@@ -23,6 +23,7 @@ from .char_daily_transfer import (
     daily_detail_from_dict,
     daily_detail_to_dict,
     merge_daily_rows,
+    receipt_overlap_days,
 )
 from .char_stats_report import build_char_stats_report
 from .char_stats_sync import merge_stats, snapshot_from_dict, snapshot_to_dict
@@ -316,6 +317,9 @@ class CharStatsService:
                 "fingerprint": str(row["fingerprint"]),
                 "imported_at": str(row["imported_at"]),
                 "row_count": int(row["row_count"]),
+                # Phase 23-part1：回执区间（旧行 / 旧测试替身无此键时为空串）。
+                "start_day": str(row.get("start_day", "")),
+                "end_day": str(row.get("end_day", "")),
             }
             for row in rows
         ]
@@ -469,6 +473,12 @@ class CharStatsService:
         already_imported 为真、changed 为 0，调用方可据此提示用户
         “该文件已导入过，真实导入将是 no-op”。日仓缺失时报告
         daily_repository 为 False，调用方不得据此假装已合并。
+        Phase 23-part1：预览另附区间重叠预警（overlap_days /
+        overlap_receipt_count）：待导入天与既往回执区间相交的天与
+        回执条数，只提示、不拦截——重叠可能是另一台设备的正常
+        数据，也可能是同一设备重叠导出的重复数据，回执不记设备
+        来源故无法区分；已导入过的文件按 no-op 计、重叠字段置空，
+        以免把“已导入”与“待确认的重叠”混成两条提示。
         """
         incoming = daily_detail_from_dict(payload)
         fingerprint = daily_detail_fingerprint(incoming)
@@ -484,6 +494,8 @@ class CharStatsService:
                 "daily_repository": False,
                 "fingerprint": fingerprint,
                 "changed_rows": [],
+                "overlap_days": [],
+                "overlap_receipt_count": 0,
             }
         has_receipt = getattr(self._daily_repo, "has_daily_import_receipt", None)
         already = bool(has_receipt(fingerprint)) if callable(has_receipt) else False
@@ -497,6 +509,8 @@ class CharStatsService:
                 "daily_repository": True,
                 "fingerprint": fingerprint,
                 "changed_rows": [],
+                "overlap_days": [],
+                "overlap_receipt_count": 0,
             }
         days = sorted({stat.day for stat in incoming})
         existing = self._daily_repo.get_daily_range(days[0], days[-1])
@@ -539,12 +553,29 @@ class CharStatsService:
                 "changed": 0,
             }
             changed_rows = []
+            overlap_days: list[str] = []
+            overlap_receipt_count = 0
+        else:
+            lister = getattr(self._daily_repo, "list_daily_import_receipts", None)
+            intervals: list[tuple[str, str]] = []
+            if callable(lister):
+                for row in lister():
+                    if isinstance(row, dict):
+                        intervals.append(
+                            (
+                                str(row.get("start_day", "")),
+                                str(row.get("end_day", "")),
+                            )
+                        )
+            overlap_days, overlap_receipt_count = receipt_overlap_days(days, intervals)
         return {
             **report,
             "already_imported": already,
             "daily_repository": True,
             "fingerprint": fingerprint,
             "changed_rows": sorted(changed_rows),
+            "overlap_days": overlap_days,
+            "overlap_receipt_count": overlap_receipt_count,
         }
 
     def import_daily_detail(self, payload: object) -> dict:

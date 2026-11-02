@@ -51,11 +51,17 @@ class SqliteCharStatsRepository:
     # 指纹（daily_detail_fingerprint，条目集 sha256）：同一文件重复
     # 导入时指纹已存在，整包拒绝写入；回执只防同一文件重复导入，
     # 不防区间重叠的不同文件（指纹不同），见 ADR-162 的边界说明。
+    # Phase 23-part1（见 ADR-188）：回执增记 start_day / end_day
+    # （本次实际导入行的最小 / 最大 day，空导入记 ''），供导入预览
+    # 算区间重叠预警；旧库由 init_db 幂等迁移补列，旧行区间为空串、
+    # 预览时按“未知”跳过、不谎报重叠。
     CREATE_DAILY_IMPORT_RECEIPT_TABLE_SQL = """
     CREATE TABLE IF NOT EXISTS daily_import_receipts (
         fingerprint       TEXT PRIMARY KEY,
         imported_at       TEXT NOT NULL DEFAULT '',
-        row_count         INTEGER NOT NULL DEFAULT 0
+        row_count         INTEGER NOT NULL DEFAULT 0,
+        start_day         TEXT NOT NULL DEFAULT '',
+        end_day           TEXT NOT NULL DEFAULT ''
     );
     """
 
@@ -105,6 +111,25 @@ class SqliteCharStatsRepository:
                 conn.execute(self.CREATE_DAILY_TABLE_SQL)
                 conn.execute(self.CREATE_DAILY_IMPORT_RECEIPT_TABLE_SQL)
                 conn.execute(self.CREATE_DAILY_EXPORT_LEDGER_TABLE_SQL)
+                # Phase 23-part1：旧库回执表缺 start_day / end_day 时幂等
+                # 补列（CREATE TABLE IF NOT EXISTS 不动已存在的旧表）；
+                # 旧行区间为空串，预览按“未知”跳过、不谎报重叠。
+                columns = {
+                    row[1]
+                    for row in conn.execute(
+                        "PRAGMA table_info(daily_import_receipts)"
+                    ).fetchall()
+                }
+                if "start_day" not in columns:
+                    conn.execute(
+                        "ALTER TABLE daily_import_receipts "
+                        "ADD COLUMN start_day TEXT NOT NULL DEFAULT ''"
+                    )
+                if "end_day" not in columns:
+                    conn.execute(
+                        "ALTER TABLE daily_import_receipts "
+                        "ADD COLUMN end_day TEXT NOT NULL DEFAULT ''"
+                    )
 
     def get(self, char: str) -> CharStat | None:
         with self._lock:
@@ -384,6 +409,10 @@ class SqliteCharStatsRepository:
         合并与回执记账不可拆成两步：中途崩溃后重试若只写了
         一半，重复导入要么 double-count、要么回执与数据不一致。
         空行集仍记回执（空传输重复导入亦为 no-op，语义一致）。
+        Phase 23-part1：回执同事务记下本次实际导入行的 day 区间
+        （最小 / 最大 day，空导入记 ''），供导入预览算区间重叠
+        预警；区间取自行本身、不取载体声明区间（声明区间可能含
+        空白天，行区间才是 double-count 风险的真实范围）。
         """
         with self._lock:
             conn = self._connection()
@@ -422,8 +451,15 @@ class SqliteCharStatsRepository:
                     )
                 conn.execute(
                     "INSERT INTO daily_import_receipts "
-                    "(fingerprint, imported_at, row_count) VALUES (?, ?, ?)",
-                    (fingerprint, imported_at, len(stats)),
+                    "(fingerprint, imported_at, row_count, start_day, end_day) "
+                    "VALUES (?, ?, ?, ?, ?)",
+                    (
+                        fingerprint,
+                        imported_at,
+                        len(stats),
+                        min((s.day for s in stats), default=""),
+                        max((s.day for s in stats), default=""),
+                    ),
                 )
         return True
 
@@ -503,14 +539,16 @@ class SqliteCharStatsRepository:
     def list_daily_import_receipts(self) -> list[dict]:
         """返回本机按日明细导入回执的全部行（Phase 16-part1，见 ADR-175）。
 
-        行字段：fingerprint / imported_at / row_count，按导入时间、
-        指纹排序。空回执表返回空列表，不抛异常。只读：本方法
-        不写库、不记账，与 list_daily_export_ledger 同款语义。
+        行字段：fingerprint / imported_at / row_count / start_day /
+        end_day，按导入时间、指纹排序。空回执表返回空列表，不抛
+        异常。只读：本方法不写库、不记账，与 list_daily_export_ledger
+        同款语义。Phase 23-part1：start_day / end_day 为该次导入的
+        实际行区间，旧库迁移前的行区间为空串（未知，预览跳过）。
         """
         with self._lock:
             conn = self._connection()
             rows = conn.execute(
-                "SELECT fingerprint, imported_at, row_count "
+                "SELECT fingerprint, imported_at, row_count, start_day, end_day "
                 "FROM daily_import_receipts ORDER BY imported_at, fingerprint",
             ).fetchall()
         return [
@@ -518,6 +556,8 @@ class SqliteCharStatsRepository:
                 "fingerprint": row[0],
                 "imported_at": row[1],
                 "row_count": row[2],
+                "start_day": row[3],
+                "end_day": row[4],
             }
             for row in rows
         ]

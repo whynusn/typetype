@@ -34,9 +34,13 @@ Phase 11-part1（见 ADR-162）：把 Phase 9 的日粒度记录做成可跨设�
   （与起止区间、导出时间无关：同一批数据换区间重导出仍是同一
   份传输），仓库在与写库同一事务内记下指纹，重复文件整包拒绝
   写入、报告 already_imported。回执只防“同一文件重复导入”，
-  不防“同一设备两次导出区间重叠的不同文件”：后者是不同传输，
-  指纹不同，调用方导出时应选不重叠的区间，ADR-162 已如实写明
-  这一边界，不谎称已实现多设备水位同步。
+  不拦“同一设备两次导出区间重叠的不同文件”：后者是不同传输，
+  指纹不同；Phase 23-part1（见 ADR-188）起回执同事务记下实际
+  行区间、预览对重叠天作非阻塞预警，但回执不记设备来源、无法
+  区分“另一台设备的正常数据”与“同一设备的重复导出”，故预警
+  不拦截导入，这仍不是多设备水位同步，调用方导出时仍应选不
+  重叠的区间，ADR-162 的边界说明至此被 ADR-188 部分收窄而非
+  废除。
 - 导入先整包校验、再写盘：任一条目非法即整包拒绝，不做部分
   合并；未知顶层 / 条目键一律忽略（前向兼容，见 ADR-131），但
   缺失必填键、类型错误、负数、错误数超总数、重复 (day, ch)、
@@ -245,6 +249,37 @@ def daily_detail_fingerprint(rows: list[DailyCharStat]) -> str:
     ]
     text = json.dumps(canonical, ensure_ascii=False, separators=(",", ":"))
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def receipt_overlap_days(
+    incoming_days: list[str],
+    receipt_intervals: list[tuple[str, str]],
+) -> tuple[list[str], int]:
+    """算 incoming 天与既往导入回执区间的重叠（Phase 23-part1，见 ADR-188）。
+
+    纯函数：incoming_days 为待导入文件实际含有的天（已去重与否均可），
+    receipt_intervals 为既往回执的 (start_day, end_day)。返回（重叠
+    天排序列表，重叠到的回执条数）。区间为空串的旧行视为“未知”、
+    直接跳过——不把未知算成重叠，也不谎称无重叠。
+
+    语义边界：这只是非阻塞预警，不是 double-count 证明——重叠天可能
+    是另一台设备的正常数据（加法合并本就是期望行为），也可能是同
+    一设备两次导出区间重叠的不同文件（会 double-count）；回执不记
+    设备来源，无法区分两者，故预览只提示、导入仍由用户确认。
+    """
+    incoming = set(incoming_days)
+    if not incoming:
+        return [], 0
+    overlap: set[str] = set()
+    overlapping_receipts = 0
+    for start_day, end_day in receipt_intervals:
+        if not start_day or not end_day:
+            continue
+        covered = {day for day in incoming if start_day <= day <= end_day}
+        if covered:
+            overlap |= covered
+            overlapping_receipts += 1
+    return sorted(overlap), overlapping_receipts
 
 
 def merge_daily_rows(
