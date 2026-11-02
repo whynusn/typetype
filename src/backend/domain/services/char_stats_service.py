@@ -588,6 +588,67 @@ class CharStatsService:
             "receipt_guarded": False,
         }
 
+    def preview_daily_restore(self, payload: object) -> dict:
+        """干跑按日明细恢复：只算载体声明区间与本机现有行数，不写盘
+        （Phase 21-part1，见 ADR-184）。
+
+        与 CLI daily-restore 同款语义：载体先经
+        daily_detail_from_dict 整包校验（非法即 ValueError、零写盘），
+        再读声明区间内本机现有行数。预览本身不 flush、不写库、
+        不动回执与账本；日仓缺失时报告 daily_repository 为 False，
+        调用方不得据此假装已恢复。
+        """
+        incoming = daily_detail_from_dict(payload)
+        assert isinstance(payload, dict)
+        start_day = str(payload["start_day"])
+        end_day = str(payload["end_day"])
+        if self._daily_repo is None:
+            return {
+                "start_day": start_day,
+                "end_day": end_day,
+                "incoming": len(incoming),
+                "existing": 0,
+                "daily_repository": False,
+            }
+        existing = self._daily_repo.get_daily_range(start_day, end_day)
+        return {
+            "start_day": start_day,
+            "end_day": end_day,
+            "incoming": len(incoming),
+            "existing": len(existing),
+            "daily_repository": True,
+        }
+
+    def restore_daily_detail(self, payload: object) -> dict:
+        """用按日明细载体原子替换其声明区间的日行（Phase 21-part1）。
+
+        与 CLI daily-restore 同款语义：先整包校验（非法即
+        ValueError、零写盘），再 flush、经仓库 replace_daily_range
+        在同一事务内删旧行 + 写载体行（载体行集为空即清空该区间）。
+        回执表与账本表一律不动：恢复只改日行，不删除“曾经导入过”
+        的事实，恢复后重导同一文件仍被回执挡为 already_imported；
+        累计快照表与同步水位一律不动。恢复不是撤销导入——恢复是
+        “把区间日行写回载体值”，不得把两者说成一回事。日仓缺失
+        或仓库无 replace_daily_range 能力时 ValueError。
+        """
+        incoming = daily_detail_from_dict(payload)
+        assert isinstance(payload, dict)
+        start_day = str(payload["start_day"])
+        end_day = str(payload["end_day"])
+        if self._daily_repo is None:
+            raise ValueError("daily repository unavailable for daily restore")
+        replace = getattr(self._daily_repo, "replace_daily_range", None)
+        if not callable(replace):
+            raise ValueError("daily repository does not support daily range restore")
+        self.flush()
+        replace(incoming, start_day, end_day)
+        return {
+            "restored": len(incoming),
+            "start_day": start_day,
+            "end_day": end_day,
+            "row_count": len(incoming),
+        }
+
     def prepare_delta_snapshot(self) -> dict:
         """准备增量快照：仅含自上次同步以来变更过的行，不推进水位
         （Phase 7-part2，见 ADR-136）。

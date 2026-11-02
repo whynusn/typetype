@@ -344,9 +344,11 @@ class TestClosureStaticContract:
         assert "previewCharStatsDailyDetailImport()" in text
         assert "dailyDetailConfirmDialog" in text
         assert "importCharStatsDailyDetailImportFrom(pendingDailyDetailPath)" in text
-        # 确认对话框必须明示加法不可撤销且不设备份。
+        # 确认对话框必须明示加法不可撤销；Phase 21-part1（ADR-184）
+        # 起不再说“不设备份”——导错后的补救是恢复卡，对话框须
+        # 指明该补救路径。
         assert "无法撤销" in text
-        assert "不设备份" in text
+        assert "按日明细恢复" in text
         # 已导入文件不弹对话框：预览处理器里 already_imported 分支
         # 必须在 open() 之前 return。
         body = _handler_body(text, "onCharStatsDailyDetailImportPreviewed")

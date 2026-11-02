@@ -136,6 +136,11 @@ class Bridge(QObject):
     charStatsDailyDetailImportPreviewed = Signal(dict)
     charStatsDailyDetailImported = Signal(dict)
     charStatsDailyDetailFailed = Signal(str)
+    # 按日明细恢复（Phase 21-part1，见 ADR-184）：Adapter
+    # restorePreviewed / restored / restoreFailed 的同名转发。
+    charStatsDailyDetailRestorePreviewed = Signal(dict)
+    charStatsDailyDetailRestored = Signal(dict)
+    charStatsDailyDetailRestoreFailed = Signal(str)
     charStatsDailyDetailGuardedExported = Signal(dict)
     charStatsDailyDetailGuardBlocked = Signal(dict)
     charStatsDailyDetailGuardedExportFailed = Signal(str)
@@ -543,6 +548,15 @@ class Bridge(QObject):
         )
         self._char_stats_adapter.charStatsDailyDetailFailed.connect(
             self.charStatsDailyDetailFailed.emit
+        )
+        self._char_stats_adapter.charStatsDailyDetailRestorePreviewed.connect(
+            self.charStatsDailyDetailRestorePreviewed.emit
+        )
+        self._char_stats_adapter.charStatsDailyDetailRestored.connect(
+            self.charStatsDailyDetailRestored.emit
+        )
+        self._char_stats_adapter.charStatsDailyDetailRestoreFailed.connect(
+            self.charStatsDailyDetailRestoreFailed.emit
         )
         self._char_stats_adapter.charStatsDailyDetailGuardedExported.connect(
             self.charStatsDailyDetailGuardedExported.emit
@@ -1821,8 +1835,10 @@ class Bridge(QObject):
         charStatsDailyDetailImportPreviewed 发给 QML 确认对话框，
         用户确认后 QML 再调 importCharStatsDailyDetailImportFrom
         真实合并。用户取消时不调用 Adapter、不发信号。注意与
-        恢复入口的区别：加法合并没有减法逆操作、也不设备份，
-        确认对话框必须明示“导入后无法撤销”。
+        恢复入口的区别：加法合并没有减法逆操作，确认对话框必须
+        明示“导入后无法撤销”；导错后的补救是恢复卡（导入前先
+        导出本机明细作备份，再用按日明细恢复写回该区间，见
+        ADR-184）。
         """
         from PySide6.QtWidgets import QFileDialog
 
@@ -1848,6 +1864,42 @@ class Bridge(QObject):
         预览的调用方须自担“加法不可撤销”的风险。
         """
         self._char_stats_adapter.importDailyDetail(path)
+
+    @Slot()
+    def restoreCharStatsDailyDetail(self) -> None:
+        """打开文件对话框，预览按日明细恢复（Phase 21-part1，见 ADR-184）。
+
+        对话框只选文件、不恢复：选中后走预览，区间与行数经
+        charStatsDailyDetailRestorePreviewed 发给 QML 确认对话框，
+        用户确认后 QML 再调 restoreCharStatsDailyDetailFrom 真正
+        恢复。用户取消时不调用 Adapter、不发信号。注意与快照恢复
+        的区别：按日恢复不写恢复前备份——恢复的输入文件本身就是
+        导入前导出的备份，恢复前如需留档应先用传输卡导出当前区间。
+        """
+        from PySide6.QtWidgets import QFileDialog
+
+        dialog = QFileDialog()
+        dialog.setFileMode(QFileDialog.FileMode.ExistingFile)
+        dialog.setNameFilter("按日明细 JSON (*.json)")
+        dialog.setWindowTitle("预览按日明细恢复")
+        if dialog.exec():
+            files = dialog.selectedFiles()
+            if files:
+                self.previewRestoreCharStatsDailyDetailFrom(files[0])
+
+    @Slot(str)
+    def previewRestoreCharStatsDailyDetailFrom(self, path: str) -> None:
+        """不经对话框预览指定路径按日明细的恢复区间与行数（供测试与程序化调用）。"""
+        self._char_stats_adapter.previewDailyDetailRestore(path)
+
+    @Slot(str)
+    def restoreCharStatsDailyDetailFrom(self, path: str) -> None:
+        """不经对话框从指定路径恢复按日明细（供测试与程序化调用）。
+
+        只由 QML 确认对话框在用户确认后调用；直接调本槽而不先
+        预览的调用方须自担“区间替换会删行”的风险。
+        """
+        self._char_stats_adapter.restoreDailyDetail(path)
 
     @Slot(list)
     def requestLocalTextContents(self, source_keys: list) -> None:

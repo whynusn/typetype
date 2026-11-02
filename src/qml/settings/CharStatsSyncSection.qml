@@ -97,6 +97,17 @@ ColumnLayout {
     property int pendingDailyDetailNew: 0
     property int pendingDailyDetailChanged: 0
     property string pendingDailyDetailChangedRowsText: ""
+    // 按日明细恢复（Phase 21-part1，见 ADR-184）：与 CLI
+    // daily-restore 同款语义——先预览拿载体声明区间与本机现有
+    // 行数，确认对话框确认后才原子替换该区间日行；回执与账本
+    // 一律不动，恢复后重导同一文件仍被回执挡住。失败复用导入
+    // 侧 failed 信号，只改本卡状态行，不碰传输卡的预览状态。
+    property string dailyDetailRestoreStatusText: qsTr("尚未恢复：选一个按日明细文件（通常是导入前导出的备份），可把其声明区间的日行写回文件值")
+    property string pendingDailyDetailRestorePath: ""
+    property string pendingDailyDetailRestoreStartDay: ""
+    property string pendingDailyDetailRestoreEndDay: ""
+    property int pendingDailyDetailRestoreIncoming: 0
+    property int pendingDailyDetailRestoreExisting: 0
     // 导出区间账本列表（Phase 13-part1，见 ADR-168）：只读查看
     // 本机账本（与 CLI daily-export-ledger 同口径，QML 缺省只展示
     // 指纹前 12 位）；查看不写盘、不记账、不改库。无账本能力时
@@ -338,6 +349,36 @@ ColumnLayout {
                 Layout.fillWidth: true
                 wrapMode: Text.WordWrap
                 text: dailyDetailStatusText
+                typography: Typography.Caption
+                color: Theme.currentTheme.colors.textSecondaryColor
+            }
+        }
+    }
+
+    SettingCard {
+        Layout.fillWidth: true
+        title: qsTr("按日明细恢复")
+        icon.name: "ic_fluent_arrow_counterclockwise_20_regular"
+        description: qsTr("用按日明细文件原子替换其声明区间的日行（区间内文件没有的行会被删除）；先预览区间与行数，确认后才恢复。回执与账本不动，恢复不是撤销导入——恢复后重导同一文件仍会被回执挡住")
+
+        ColumnLayout {
+            spacing: 8
+
+            RowLayout {
+                spacing: 8
+
+                Button {
+                    text: qsTr("预览明细恢复")
+                    onClicked: {
+                        if (appBridge) appBridge.restoreCharStatsDailyDetail()
+                    }
+                }
+            }
+
+            Text {
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+                text: dailyDetailRestoreStatusText
                 typography: Typography.Caption
                 color: Theme.currentTheme.colors.textSecondaryColor
             }
@@ -964,7 +1005,7 @@ ColumnLayout {
             Text {
                 Layout.fillWidth: true
                 wrapMode: Text.WordWrap
-                text: qsTr("导入会把该文件的单字明细按加法合并进本机日表：共 %1 行，新增 %2 行，已存在行变化 %3 行。加法合并无法撤销，导错文件无法靠“再导一次”撤销，且不设备份（备份的日明细同样只能加法导入，起不到回滚作用）。")
+                text: qsTr("导入会把该文件的单字明细按加法合并进本机日表：共 %1 行，新增 %2 行，已存在行变化 %3 行。加法合并无法撤销，导错文件无法靠“再导一次”撤销；导错后的补救是先导出本机明细作备份，再用“按日明细恢复”卡把区间写回备份值。")
                     .arg(pendingDailyDetailImported)
                     .arg(pendingDailyDetailNew)
                     .arg(pendingDailyDetailChanged)
@@ -996,6 +1037,48 @@ ColumnLayout {
                     onClicked: {
                         if (appBridge) appBridge.importCharStatsDailyDetailImportFrom(pendingDailyDetailPath)
                         dailyDetailConfirmDialog.close()
+                    }
+                }
+            }
+        }
+    }
+
+    Dialog {
+        id: dailyDetailRestoreConfirmDialog
+        title: qsTr("确认恢复按日明细？")
+        modal: true
+        width: 420
+
+        contentItem: ColumnLayout {
+            spacing: 12
+
+            Text {
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+                text: qsTr("恢复会用该文件原子替换 %1 至 %2 的日行：文件共 %3 行，本机该区间现有 %4 行（文件里没有的行会被删除）。回执与账本不动，恢复不是撤销导入。")
+                    .arg(pendingDailyDetailRestoreStartDay)
+                    .arg(pendingDailyDetailRestoreEndDay)
+                    .arg(pendingDailyDetailRestoreIncoming)
+                    .arg(pendingDailyDetailRestoreExisting)
+                typography: Typography.Body
+                color: Theme.currentTheme.colors.textSecondaryColor
+            }
+
+            RowLayout {
+                spacing: 8
+                Layout.alignment: Qt.AlignRight
+
+                Button {
+                    text: qsTr("取消")
+                    onClicked: dailyDetailRestoreConfirmDialog.close()
+                }
+
+                Button {
+                    text: qsTr("确认恢复")
+                    highlighted: true
+                    onClicked: {
+                        if (appBridge) appBridge.restoreCharStatsDailyDetailFrom(pendingDailyDetailRestorePath)
+                        dailyDetailRestoreConfirmDialog.close()
                     }
                 }
             }
@@ -1291,6 +1374,27 @@ ColumnLayout {
         }
         function onCharStatsDailyDetailFailed(message) {
             dailyDetailStatusText = qsTr("按日明细导入失败：%1").arg(message)
+        }
+        function onCharStatsDailyDetailRestorePreviewed(data) {
+            if (!data.daily_repository) {
+                dailyDetailRestoreStatusText = qsTr("按日明细恢复不可用：本机无日仓，无法恢复区间日行")
+                return
+            }
+            pendingDailyDetailRestorePath = data.path
+            pendingDailyDetailRestoreStartDay = data.start_day
+            pendingDailyDetailRestoreEndDay = data.end_day
+            pendingDailyDetailRestoreIncoming = data.incoming
+            pendingDailyDetailRestoreExisting = data.existing
+            dailyDetailRestoreConfirmDialog.open()
+        }
+        function onCharStatsDailyDetailRestored(data) {
+            dailyDetailRestoreStatusText = qsTr("按日明细恢复成功：%1 至 %2 已写回 %3 行（回执与账本未动）")
+                .arg(data.start_day)
+                .arg(data.end_day)
+                .arg(data.restored)
+        }
+        function onCharStatsDailyDetailRestoreFailed(message) {
+            dailyDetailRestoreStatusText = qsTr("按日明细恢复失败：%1").arg(message)
         }
     }
 }

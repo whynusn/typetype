@@ -87,6 +87,15 @@ class CharStatsAdapter(QObject):
     charStatsDailyDetailImportPreviewed = Signal(dict)
     charStatsDailyDetailImported = Signal(dict)
     charStatsDailyDetailFailed = Signal(str)
+    # 按日明细恢复 QML 入口（Phase 21-part1，见 ADR-184）：与 CLI
+    # daily-restore 同款语义——先预览拿声明区间与本机现有行数，
+    # 确认对话框确认后才原子替换该区间日行；回执与账本一律不动，
+    # 恢复后重导同一文件仍被回执挡为 already_imported。预览与
+    # 真实恢复走专用 restoreFailed 信号（不复用导入侧 failed，
+    # 以免失败文案写到传输卡状态行），成功发 previewed / restored。
+    charStatsDailyDetailRestorePreviewed = Signal(dict)
+    charStatsDailyDetailRestored = Signal(dict)
+    charStatsDailyDetailRestoreFailed = Signal(str)
     # 守卫导出 QML 入口（Phase 12-part2，见 ADR-166）：守卫成功 /
     # 区间重叠被拒（专用 blocked 信号，带 overlapping 账本行——
     # 拒绝不是失败，不复用 exportFailed，以免被读成“导出失败”）/
@@ -1037,9 +1046,9 @@ class CharStatsAdapter(QObject):
         写入、发 imported 信号且 already_imported 为真、
         applied_rows 为 0（成功的 no-op，不是失败）。调用方
         必须先经 previewDailyDetailImport 确认——加法合并没有
-        减法逆操作，导错文件无法靠“再导一次”撤销，本方法
-        不设备份（备份的日明细同样只能加法导入，起不到回滚
-        作用，见 ADR-162）。
+        减法逆操作，导错文件无法靠“再导一次”撤销；导错后的
+        补救是恢复卡：导入前先导出本机明细作备份，再用按日明细
+        恢复把该区间写回备份值（见 ADR-184）。
         """
         if not self._char_stats_service:
             self.charStatsDailyDetailFailed.emit("字符统计服务不可用，无法导入按日明细")
@@ -1055,3 +1064,60 @@ class CharStatsAdapter(QObject):
             self.charStatsDailyDetailFailed.emit(f"按日明细校验失败：{exc}")
             return
         self.charStatsDailyDetailImported.emit({**report, "path": path})
+
+    def previewDailyDetailRestore(self, path: str) -> None:
+        """干跑按日明细恢复：只算载体声明区间与本机现有行数，不写盘
+        （Phase 21-part1，见 ADR-184）。
+
+        直通 CharStatsService.preview_daily_restore：读文件失败、
+        非法载体（服务层整包校验）或无服务时发 failed 且零写盘；
+        成功发 restorePreviewed 信号，带区间（start_day /
+        end_day）、载体行数（incoming）与本机现有行数（existing）
+        与 path，供 QML 确认对话框展示。预览不写库、不动回执
+        与账本；无日仓能力时 preview 仍发信号但 daily_repository
+        为 False，QML 不应弹确认对话框。
+        """
+        if not self._char_stats_service:
+            self.charStatsDailyDetailRestoreFailed.emit(
+                "字符统计服务不可用，无法预览按日明细恢复"
+            )
+            return
+        try:
+            raw = json.loads(Path(path).read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            self.charStatsDailyDetailRestoreFailed.emit(f"无法读取按日明细文件：{exc}")
+            return
+        try:
+            preview = self._char_stats_service.preview_daily_restore(raw)
+        except ValueError as exc:
+            self.charStatsDailyDetailRestoreFailed.emit(f"按日明细校验失败：{exc}")
+            return
+        self.charStatsDailyDetailRestorePreviewed.emit({**preview, "path": path})
+
+    def restoreDailyDetail(self, path: str) -> None:
+        """从文件恢复按日明细并原子替换其声明区间的日行
+        （Phase 21-part1，见 ADR-184）。
+
+        直通 CharStatsService.restore_daily_detail：先整包校验、再
+        flush、仓库同一事务删旧行 + 写载体行。读文件失败、非法
+        载体、无服务或仓库无区间恢复能力时发 failed 且零写盘；
+        回执与账本一律不动。调用方必须先经
+        previewDailyDetailRestore 确认——替换会删掉区间内载体里
+        没有的本机行，确认对话框必须明示该区间与行数。
+        """
+        if not self._char_stats_service:
+            self.charStatsDailyDetailRestoreFailed.emit(
+                "字符统计服务不可用，无法恢复按日明细"
+            )
+            return
+        try:
+            raw = json.loads(Path(path).read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            self.charStatsDailyDetailRestoreFailed.emit(f"无法读取按日明细文件：{exc}")
+            return
+        try:
+            report = self._char_stats_service.restore_daily_detail(raw)
+        except ValueError as exc:
+            self.charStatsDailyDetailRestoreFailed.emit(f"按日明细校验失败：{exc}")
+            return
+        self.charStatsDailyDetailRestored.emit({**report, "path": path})
