@@ -96,6 +96,17 @@ class CharStatsAdapter(QObject):
     charStatsDailyDetailRestorePreviewed = Signal(dict)
     charStatsDailyDetailRestored = Signal(dict)
     charStatsDailyDetailRestoreFailed = Signal(str)
+    # 按日明细删除 QML 入口（Phase 24-part2，见 ADR-191）：与 CLI
+    # daily-delete 同款语义——先预览拿区间内本机现有行数与有记录
+    # 的天，确认对话框确认后才原子删除该区间日行；回执与账本一律
+    # 不动，删除不是撤销导入，删后重导同一文件仍被回执挡住。
+    # 预览与真实删除走专用 deleteFailed 信号（不复用导入侧
+    # failed，以免失败文案写到传输卡状态行），成功发 previewed
+    # / deleted；无日仓能力时预览仍发信号但 daily_repository 为
+    # False，QML 不应弹确认对话框。
+    charStatsDailyDetailDeletePreviewed = Signal(dict)
+    charStatsDailyDetailDeleted = Signal(dict)
+    charStatsDailyDetailDeleteFailed = Signal(str)
     # 守卫导出 QML 入口（Phase 12-part2，见 ADR-166）：守卫成功 /
     # 区间重叠被拒（专用 blocked 信号，带 overlapping 账本行——
     # 拒绝不是失败，不复用 exportFailed，以免被读成“导出失败”）/
@@ -1121,3 +1132,57 @@ class CharStatsAdapter(QObject):
             self.charStatsDailyDetailRestoreFailed.emit(f"按日明细校验失败：{exc}")
             return
         self.charStatsDailyDetailRestored.emit({**report, "path": path})
+
+    def previewDailyDetailDelete(self, start_day: str, end_day: str) -> None:
+        """干跑按日明细区间删除：只算区间内本机现有行数，不写盘
+        （Phase 24-part2，见 ADR-191）。
+
+        直通 CharStatsService.preview_daily_delete：区间非法
+        （服务层 check_day_range 校验）或无服务时发 failed 且零写
+        盘；成功发 deletePreviewed 信号，带区间（start_day /
+        end_day）、区间内现有行数（existing_rows）与有记录的天
+        （days_with_rows），供 QML 确认对话框展示。预览不 flush、
+        不写库、不动回执与账本；无日仓能力时 preview 仍发信号
+        但 daily_repository 为 False，QML 不应弹确认对话框。
+        注意：预览不 flush，故会话内未落库的当日行不在计数内，
+        真实删除先 flush 再计数，删除报告的行数才是权威值。
+        """
+        if not self._char_stats_service:
+            self.charStatsDailyDetailDeleteFailed.emit(
+                "字符统计服务不可用，无法预览按日明细删除"
+            )
+            return
+        try:
+            preview = self._char_stats_service.preview_daily_delete(start_day, end_day)
+        except ValueError as exc:
+            self.charStatsDailyDetailDeleteFailed.emit(f"按日明细删除校验失败：{exc}")
+            return
+        self.charStatsDailyDetailDeletePreviewed.emit(preview)
+
+    def deleteDailyDetail(self, start_day: str, end_day: str) -> None:
+        """原子删除 [start_day, end_day] 闭区间的按日明细日行
+        （Phase 24-part2，见 ADR-191）。
+
+        直通 CharStatsService.delete_daily_detail_range：先校验
+        区间、再确认日仓与 replace 能力（缺失即 ValueError、零写
+        盘），然后 flush、经仓库 replace_daily_range([], start,
+        end) 在同一事务内删区间旧行。区间非法、无服务或仓库无
+        区间删除能力时发 failed 且零写盘；回执与账本一律不动。
+        调用方必须先经 previewDailyDetailDelete 确认——删除只改
+        日行、删后重导同一文件仍被回执挡住，且区间内行删后只能
+        靠事先导出的备份经恢复卡写回，确认对话框必须明示该区间
+        与行数并提示先备份。
+        """
+        if not self._char_stats_service:
+            self.charStatsDailyDetailDeleteFailed.emit(
+                "字符统计服务不可用，无法删除按日明细"
+            )
+            return
+        try:
+            report = self._char_stats_service.delete_daily_detail_range(
+                start_day, end_day
+            )
+        except ValueError as exc:
+            self.charStatsDailyDetailDeleteFailed.emit(f"按日明细删除校验失败：{exc}")
+            return
+        self.charStatsDailyDetailDeleted.emit(report)

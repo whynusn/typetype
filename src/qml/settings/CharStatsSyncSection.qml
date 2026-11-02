@@ -111,6 +111,18 @@ ColumnLayout {
     property string pendingDailyDetailRestoreEndDay: ""
     property int pendingDailyDetailRestoreIncoming: 0
     property int pendingDailyDetailRestoreExisting: 0
+    // 按日明细删除（Phase 24-part2，见 ADR-191）：与 CLI
+    // daily-delete 同款语义——先预览拿区间内本机现有行数与有
+    // 记录的天，确认对话框确认后才原子删除该区间日行；回执与
+    // 账本一律不动，删除不是撤销导入，删后重导同一文件仍被回执
+    // 挡住。删前务必先用传输卡导出该区间备份：删错后可用恢复卡
+    // 把备份写回该区间。预览不 flush，会话内未落库的当日行不在
+    // 预览计数内，删除报告的行数才是权威值。
+    property string dailyDetailDeleteStatusText: qsTr("尚未删除：填起止日期（YYYY-MM-DD，闭区间），先预览区间内现有行数，确认后才删除；删前请先用传输卡导出该区间备份")
+    property string pendingDailyDetailDeleteStartDay: ""
+    property string pendingDailyDetailDeleteEndDay: ""
+    property int pendingDailyDetailDeleteExisting: 0
+    property string pendingDailyDetailDeleteDaysText: ""
     // 导出区间账本列表（Phase 13-part1，见 ADR-168）：只读查看
     // 本机账本（与 CLI daily-export-ledger 同口径，QML 缺省只展示
     // 指纹前 12 位）；查看不写盘、不记账、不改库。无账本能力时
@@ -382,6 +394,62 @@ ColumnLayout {
                 Layout.fillWidth: true
                 wrapMode: Text.WordWrap
                 text: dailyDetailRestoreStatusText
+                typography: Typography.Caption
+                color: Theme.currentTheme.colors.textSecondaryColor
+            }
+        }
+    }
+
+    SettingCard {
+        Layout.fillWidth: true
+        title: qsTr("按日明细删除")
+        icon.name: "ic_fluent_delete_20_regular"
+        description: qsTr("原子删除起止日期闭区间内的日行；先预览区间内现有行数与有记录的天，确认后才删除。回执与账本不动，删除不是撤销导入——删后重导同一文件仍会被回执挡住；删前请先用传输卡导出该区间备份，删错后可用恢复卡把备份写回该区间")
+
+        ColumnLayout {
+            spacing: 8
+
+            RowLayout {
+                spacing: 8
+
+                Text {
+                    typography: Typography.Body
+                    text: qsTr("起止日期")
+                }
+
+                TextField {
+                    id: dailyDetailDeleteStartDayTextField
+                    implicitWidth: 160
+                    placeholderText: qsTr("YYYY-MM-DD")
+                }
+
+                Text {
+                    typography: Typography.Body
+                    text: qsTr("至")
+                }
+
+                TextField {
+                    id: dailyDetailDeleteEndDayTextField
+                    implicitWidth: 160
+                    placeholderText: qsTr("YYYY-MM-DD")
+                }
+            }
+
+            RowLayout {
+                spacing: 8
+
+                Button {
+                    text: qsTr("预览明细删除")
+                    onClicked: {
+                        if (appBridge) appBridge.previewCharStatsDailyDetailDelete(dailyDetailDeleteStartDayTextField.text.trim(), dailyDetailDeleteEndDayTextField.text.trim())
+                    }
+                }
+            }
+
+            Text {
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+                text: dailyDetailDeleteStatusText
                 typography: Typography.Caption
                 color: Theme.currentTheme.colors.textSecondaryColor
             }
@@ -1097,6 +1165,48 @@ ColumnLayout {
         }
     }
 
+    Dialog {
+        id: dailyDetailDeleteConfirmDialog
+        title: qsTr("确认删除按日明细？")
+        modal: true
+        width: 420
+
+        contentItem: ColumnLayout {
+            spacing: 12
+
+            Text {
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+                text: qsTr("删除会删掉 %1 至 %2 的日行：本机该区间现有 %3 行（有记录的天：%4）。回执与账本不动，删除不是撤销导入；删后重导同一文件仍会被回执挡住。删错只能靠事先导出的备份经恢复卡写回——确认已备份后再删除。")
+                    .arg(pendingDailyDetailDeleteStartDay)
+                    .arg(pendingDailyDetailDeleteEndDay)
+                    .arg(pendingDailyDetailDeleteExisting)
+                    .arg(pendingDailyDetailDeleteDaysText)
+                typography: Typography.Body
+                color: Theme.currentTheme.colors.textSecondaryColor
+            }
+
+            RowLayout {
+                spacing: 8
+                Layout.alignment: Qt.AlignRight
+
+                Button {
+                    text: qsTr("取消")
+                    onClicked: dailyDetailDeleteConfirmDialog.close()
+                }
+
+                Button {
+                    text: qsTr("确认删除")
+                    highlighted: true
+                    onClicked: {
+                        if (appBridge) appBridge.deleteCharStatsDailyDetailFrom(pendingDailyDetailDeleteStartDay, pendingDailyDetailDeleteEndDay)
+                        dailyDetailDeleteConfirmDialog.close()
+                    }
+                }
+            }
+        }
+    }
+
     Text {
         Layout.fillWidth: true
         Layout.leftMargin: 16
@@ -1420,6 +1530,33 @@ ColumnLayout {
         }
         function onCharStatsDailyDetailRestoreFailed(message) {
             dailyDetailRestoreStatusText = qsTr("按日明细恢复失败：%1").arg(message)
+        }
+        function onCharStatsDailyDetailDeletePreviewed(data) {
+            if (!data.daily_repository) {
+                dailyDetailDeleteStatusText = qsTr("按日明细删除不可用：本机无日仓，无法删除区间日行")
+                return
+            }
+            pendingDailyDetailDeleteStartDay = data.start_day
+            pendingDailyDetailDeleteEndDay = data.end_day
+            pendingDailyDetailDeleteExisting = data.existing_rows
+            var days = data.days_with_rows
+            if (!days || days.length === 0) {
+                pendingDailyDetailDeleteDaysText = qsTr("无")
+            } else {
+                pendingDailyDetailDeleteDaysText = days.slice(0, 20).join("、")
+                if (days.length > 20)
+                    pendingDailyDetailDeleteDaysText += qsTr(" 等 %1 天").arg(days.length)
+            }
+            dailyDetailDeleteConfirmDialog.open()
+        }
+        function onCharStatsDailyDetailDeleted(data) {
+            dailyDetailDeleteStatusText = qsTr("按日明细删除成功：%1 至 %2 已删除 %3 行（回执与账本未动，删后重导仍会被回执挡住）")
+                .arg(data.start_day)
+                .arg(data.end_day)
+                .arg(data.deleted)
+        }
+        function onCharStatsDailyDetailDeleteFailed(message) {
+            dailyDetailDeleteStatusText = qsTr("按日明细删除失败：%1").arg(message)
         }
     }
 }

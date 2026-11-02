@@ -141,6 +141,11 @@ class Bridge(QObject):
     charStatsDailyDetailRestorePreviewed = Signal(dict)
     charStatsDailyDetailRestored = Signal(dict)
     charStatsDailyDetailRestoreFailed = Signal(str)
+    # 按日明细删除（Phase 24-part2，见 ADR-191）：Adapter
+    # deletePreviewed / deleted / deleteFailed 的同名转发。
+    charStatsDailyDetailDeletePreviewed = Signal(dict)
+    charStatsDailyDetailDeleted = Signal(dict)
+    charStatsDailyDetailDeleteFailed = Signal(str)
     charStatsDailyDetailGuardedExported = Signal(dict)
     charStatsDailyDetailGuardBlocked = Signal(dict)
     charStatsDailyDetailGuardedExportFailed = Signal(str)
@@ -557,6 +562,15 @@ class Bridge(QObject):
         )
         self._char_stats_adapter.charStatsDailyDetailRestoreFailed.connect(
             self.charStatsDailyDetailRestoreFailed.emit
+        )
+        self._char_stats_adapter.charStatsDailyDetailDeletePreviewed.connect(
+            self.charStatsDailyDetailDeletePreviewed.emit
+        )
+        self._char_stats_adapter.charStatsDailyDetailDeleted.connect(
+            self.charStatsDailyDetailDeleted.emit
+        )
+        self._char_stats_adapter.charStatsDailyDetailDeleteFailed.connect(
+            self.charStatsDailyDetailDeleteFailed.emit
         )
         self._char_stats_adapter.charStatsDailyDetailGuardedExported.connect(
             self.charStatsDailyDetailGuardedExported.emit
@@ -1900,6 +1914,29 @@ class Bridge(QObject):
         预览的调用方须自担“区间替换会删行”的风险。
         """
         self._char_stats_adapter.restoreDailyDetail(path)
+
+    @Slot(str, str)
+    def previewCharStatsDailyDetailDelete(self, start_day: str, end_day: str) -> None:
+        """预览指定闭区间的按日明细删除（供 QML 与程序化调用，
+        Phase 24-part2，见 ADR-191）。
+
+        只算区间内本机现有行数与有记录的天，不写盘；结果经
+        charStatsDailyDetailDeletePreviewed 发给 QML 确认对话框，
+        用户确认后 QML 再调 deleteCharStatsDailyDetailFrom 真正
+        删除。日期为空或格式非法时 Adapter 发 deleteFailed，
+        QML 状态行展示失败原因，不弹确认对话框。
+        """
+        self._char_stats_adapter.previewDailyDetailDelete(start_day, end_day)
+
+    @Slot(str, str)
+    def deleteCharStatsDailyDetailFrom(self, start_day: str, end_day: str) -> None:
+        """删除指定闭区间的按日明细日行（供 QML 与程序化调用）。
+
+        只由 QML 确认对话框在用户确认后调用；直接调本槽而不先
+        预览的调用方须自担“区间日行被删、只能靠事先备份经恢复
+        卡写回”的风险。回执与账本一律不动。
+        """
+        self._char_stats_adapter.deleteDailyDetail(start_day, end_day)
 
     @Slot(list)
     def requestLocalTextContents(self, source_keys: list) -> None:
