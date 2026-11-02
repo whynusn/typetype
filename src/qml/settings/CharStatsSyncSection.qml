@@ -50,17 +50,18 @@ ColumnLayout {
     // Loaded 信号的 days 列表原样下发给 DailyTrendChart，只读
     // 展示；失败时清空，避免旧图残留。
     property var dailyTrendDays: []
-    // 按日单字榜单（Phase 9-part3，见 ADR-155）：只读展示今日单字
+    // 按日单字榜单（Phase 9-part3，见 ADR-155）：只读展示某日单字
     // 三榜，与 CLI daily-ranking 子命令同一口径；查看不改库、不写盘。
     // Phase 10-part3，见 ADR-160：展示区新增 DailyRankingBarChart
     // 柱状图三张（最弱 / 最慢 / 练得最多各一图，分图不合图）。
     // Phase 9-part4，见 ADR-156：趋势卡与榜单卡内各加导出按钮
     // （按面板参数调 Bridge 系统保存对话框槽，导出成功与失败只改
     // 状态行、不碰展示区，导出失败走专用 exportFailed 信号）。
-    // QML 只给今日入口（不设日期文本框，见 ADR-154 同款理由），
-    // 指定某日仍走 CLI daily-ranking --day；失败只改状态行、不碰
-    // 已展示的趋势区与报告区（榜单的状态行、展示区、Loaded 标志
-    // 各自独立，互不清空）。
+    // Phase 14-part1，见 ADR-170：榜单卡在今日按钮之外新增日期框
+    // 与指定日按钮（日期框留空即今天；今日按钮与调用原样保留，
+    // 指定日复用同一 Adapter / Bridge / 处理器与展示区，不新增
+    // 后端口径）；失败只改状态行并清空榜单展示区（与既有
+    // Failed 处理器一致），不碰趋势区与报告区。
     property string dailyRankingStatusText: qsTr("尚未生成：点“查看今日单字榜单”即可只读聚合今日单字三榜")
     property int dailyRankingMinCountShown: 5
     property bool dailyRankingLoaded: false
@@ -585,7 +586,7 @@ ColumnLayout {
         Layout.fillWidth: true
         title: qsTr("今日单字榜单")
         icon.name: "ic_fluent_calendar_20_regular"
-        description: qsTr("只读聚合今日单字三榜：最弱（错误率最高）、最慢（平均耗时最高）、练得最多，及错误率分桶；查看不改库，无记录的今日只显示空榜")
+        description: qsTr("只读聚合今日单字三榜：最弱（错误率最高）、最慢（平均耗时最高）、练得最多，及错误率分桶；查看不改库，无记录的今日只显示空榜；指定日：在日期框填 YYYY-MM-DD 后点指定日按钮，留空即今天，非法日期只发失败信号、不改库")
 
         ColumnLayout {
             spacing: 8
@@ -621,6 +622,21 @@ ColumnLayout {
             RowLayout {
                 spacing: 8
 
+                Text {
+                    typography: Typography.Body
+                    text: qsTr("日期")
+                }
+
+                TextField {
+                    id: dailyRankingDayTextField
+                    implicitWidth: 160
+                    placeholderText: qsTr("YYYY-MM-DD，留空为今天")
+                }
+            }
+
+            RowLayout {
+                spacing: 8
+
                 Button {
                     text: qsTr("查看今日单字榜单")
                     highlighted: true
@@ -633,6 +649,24 @@ ColumnLayout {
                     text: qsTr("导出今日单字榜单 JSON")
                     onClicked: {
                         if (appBridge) appBridge.exportCharStatsDailyRanking("", dailyRankingTopNSpinBox.value, dailyRankingMinCountSpinBox.value)
+                    }
+                }
+            }
+
+            RowLayout {
+                spacing: 8
+
+                Button {
+                    text: qsTr("查看指定日单字榜单")
+                    onClicked: {
+                        if (appBridge) appBridge.buildCharStatsDailyRanking(dailyRankingDayTextField.text.trim(), dailyRankingTopNSpinBox.value, dailyRankingMinCountSpinBox.value)
+                    }
+                }
+
+                Button {
+                    text: qsTr("导出指定日单字榜单 JSON")
+                    onClicked: {
+                        if (appBridge) appBridge.exportCharStatsDailyRanking(dailyRankingDayTextField.text.trim(), dailyRankingTopNSpinBox.value, dailyRankingMinCountSpinBox.value)
                     }
                 }
             }
