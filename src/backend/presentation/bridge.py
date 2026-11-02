@@ -141,6 +141,8 @@ class Bridge(QObject):
     charStatsDailyDetailGuardedExportFailed = Signal(str)
     charStatsDailyExportLedgerLoaded = Signal(dict)
     charStatsDailyExportLedgerFailed = Signal(str)
+    charStatsDailyExportLedgerExported = Signal(dict)
+    charStatsDailyExportLedgerExportFailed = Signal(str)
     uploadResult = Signal(bool, str, int)  # (success, message, server_text_id)
     textFileLoaded = Signal(str)  # 文件导入：预览内容
     textFilePathLoaded = Signal(str)  # 文件导入：文件路径（用于上传）
@@ -552,6 +554,12 @@ class Bridge(QObject):
         )
         self._char_stats_adapter.charStatsDailyExportLedgerFailed.connect(
             self.charStatsDailyExportLedgerFailed.emit
+        )
+        self._char_stats_adapter.charStatsDailyExportLedgerExported.connect(
+            self.charStatsDailyExportLedgerExported.emit
+        )
+        self._char_stats_adapter.charStatsDailyExportLedgerExportFailed.connect(
+            self.charStatsDailyExportLedgerExportFailed.emit
         )
 
     def _connect_upload_signals(self) -> None:
@@ -1725,6 +1733,33 @@ class Bridge(QObject):
         结果经 charStatsDailyExportLedgerLoaded / Failed 回到 QML。
         """
         self._char_stats_adapter.loadDailyExportLedger()
+
+    @Slot()
+    def exportCharStatsDailyExportLedger(self) -> None:
+        """打开保存对话框，导出区间账本（Phase 15-part1，见 ADR-173）。
+
+        对话框样式与 exportCharStatsDailyTrend 一致：用户取消时
+        不调用 Adapter、不发信号。导出文件即账本审计视图
+        （ledger_supported / entries，每行含完整指纹），与 CLI
+        daily-export-ledger 同口径；导出只读，不记账、不改库。
+        """
+        from PySide6.QtWidgets import QFileDialog
+
+        dialog = QFileDialog()
+        dialog.setAcceptMode(QFileDialog.AcceptMode.AcceptSave)
+        dialog.setDefaultSuffix("json")
+        dialog.setNameFilter("账本 JSON (*.json)")
+        dialog.setWindowTitle("导出区间账本")
+        dialog.selectFile("char-stats-daily-export-ledger.json")
+        if dialog.exec():
+            files = dialog.selectedFiles()
+            if files:
+                self.exportCharStatsDailyExportLedgerTo(files[0])
+
+    @Slot(str)
+    def exportCharStatsDailyExportLedgerTo(self, path: str) -> None:
+        """不经对话框导出区间账本到指定路径（供测试与程序化调用）。"""
+        self._char_stats_adapter.exportDailyExportLedger(path)
 
     @Slot()
     def previewCharStatsDailyDetailImport(self) -> None:

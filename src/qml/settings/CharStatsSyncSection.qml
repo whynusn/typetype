@@ -98,12 +98,17 @@ ColumnLayout {
     property int pendingDailyDetailChanged: 0
     property string pendingDailyDetailChangedRowsText: ""
     // 导出区间账本列表（Phase 13-part1，见 ADR-168）：只读查看
-    // 本机账本（与 CLI daily-export-ledger 同口径，QML 只展示
+    // 本机账本（与 CLI daily-export-ledger 同口径，QML 缺省只展示
     // 指纹前 12 位）；查看不写盘、不记账、不改库。无账本能力时
     // loaded 仍为假，状态行明示“无账本能力”，不得把空列表读成
     // “无重叠导出”；失败时清空旧列表，避免旧账本残留。
+    // Phase 15-part1（见 ADR-173）：账本卡另有完整指纹开关
+    // （dailyExportLedgerFullFingerprint，缺省关）与账本导出按钮；
+    // 导出失败走专用 ExportFailed 处理器，只改状态行、不碰已展示
+    // 的账本列表。
     property var dailyExportLedgerEntries: []
     property bool dailyExportLedgerLoaded: false
+    property bool dailyExportLedgerFullFingerprint: false
     property string dailyExportLedgerStatusText: qsTr("尚未查看：点“查看导出区间账本”列出本机已记账的守卫导出区间")
 
     function _formatReportEntries(entries, mode) {
@@ -138,15 +143,17 @@ ColumnLayout {
         return parts.join("、")
     }
 
-    function _formatDailyExportLedger(entries) {
+    function _formatDailyExportLedger(entries, fullFingerprint) {
         if (!entries || entries.length === 0)
             return qsTr("暂无守卫导出记录（尚未有记账的守卫导出）")
         var parts = []
         for (var i = 0; i < entries.length; i++) {
             var e = entries[i]
-            var fp = e.fingerprint ? String(e.fingerprint).substring(0, 12) : ""
+            var fp = e.fingerprint ? String(e.fingerprint) : ""
+            if (!fullFingerprint)
+                fp = fp.substring(0, 12) + "…"
             parts.push(e.start_day + " 至 " + e.end_day + "（共 " + e.row_count
-                + " 行，导出于 " + e.exported_at + "，指纹 " + fp + "…）")
+                + " 行，导出于 " + e.exported_at + "，指纹 " + fp + "）")
         }
         return parts.join("\n")
     }
@@ -314,7 +321,7 @@ ColumnLayout {
         Layout.fillWidth: true
         title: qsTr("导出区间账本")
         icon.name: "ic_fluent_document_text_20_regular"
-        description: qsTr("只读列出本机守卫导出账本：每次记账的守卫导出的声明区间、行数与导出时间；查看不写盘、不记账。完整指纹查账本请走 CLI daily-export-ledger")
+        description: qsTr("只读列出本机守卫导出账本：每次记账的守卫导出的声明区间、行数与导出时间；查看与导出均不写库、不记账。缺省只显示指纹前 12 位，点“显示完整指纹”切换完整指纹，点“导出账本”把含完整指纹的账本写为 JSON 文件")
 
         ColumnLayout {
             spacing: 8
@@ -328,13 +335,27 @@ ColumnLayout {
                         if (appBridge) appBridge.loadCharStatsDailyExportLedger()
                     }
                 }
+
+                Button {
+                    text: dailyExportLedgerFullFingerprint ? qsTr("只显示指纹前 12 位") : qsTr("显示完整指纹")
+                    onClicked: {
+                        dailyExportLedgerFullFingerprint = !dailyExportLedgerFullFingerprint
+                    }
+                }
+
+                Button {
+                    text: qsTr("导出账本")
+                    onClicked: {
+                        if (appBridge) appBridge.exportCharStatsDailyExportLedger()
+                    }
+                }
             }
 
             Text {
                 Layout.fillWidth: true
                 wrapMode: Text.WordWrap
                 visible: dailyExportLedgerLoaded
-                text: _formatDailyExportLedger(dailyExportLedgerEntries)
+                text: _formatDailyExportLedger(dailyExportLedgerEntries, dailyExportLedgerFullFingerprint)
                 typography: Typography.Caption
                 color: Theme.currentTheme.colors.textSecondaryColor
             }
@@ -1121,6 +1142,15 @@ ColumnLayout {
             dailyExportLedgerLoaded = false
             dailyExportLedgerEntries = []
             dailyExportLedgerStatusText = qsTr("导出区间账本查看失败：%1").arg(message)
+        }
+        function onCharStatsDailyExportLedgerExported(data) {
+            if (!data.ledger_supported)
+                dailyExportLedgerStatusText = qsTr("导出区间账本已导出（本机无账本能力，文件为空账本视图）：%1").arg(data.path)
+            else
+                dailyExportLedgerStatusText = qsTr("导出区间账本已导出：%1（共 %2 条，含完整指纹）").arg(data.path).arg(data.entry_count)
+        }
+        function onCharStatsDailyExportLedgerExportFailed(message) {
+            dailyExportLedgerStatusText = qsTr("导出区间账本导出失败：%1").arg(message)
         }
         function onCharStatsDailyDetailImportPreviewed(data) {
             if (data.already_imported) {

@@ -107,8 +107,17 @@ class CharStatsAdapter(QObject):
     # “无账本”读成“无重叠导出”，与 ADR-165 退化语义一致。
     # 本方法不写盘、不记账、不改库；查账本仍可走 CLI
     # daily-export-ledger（完整指纹），QML 只展示指纹前 12 位。
+    # Phase 15-part1（见 ADR-173）起：账本卡另有完整指纹开关
+    # 与账本导出——导出写盘的 JSON 含完整指纹，与 CLI 同口径。
     charStatsDailyExportLedgerLoaded = Signal(dict)
     charStatsDailyExportLedgerFailed = Signal(str)
+    # 导出区间账本文件 QML 入口（Phase 15-part1，见 ADR-173）：
+    # 只读导出本机账本（Service.list_daily_export_ledger 同口径），
+    # 成功发 exported（path / entry_count / ledger_supported），
+    # 失败发 exportFailed——导出失败专用信号，不复用查看侧 Failed，
+    # 以免清空已展示的账本列表；导出本身不记账、不改库。
+    charStatsDailyExportLedgerExported = Signal(dict)
+    charStatsDailyExportLedgerExportFailed = Signal(str)
 
     def __init__(self, char_stats_service: CharStatsService | None = None):
         super().__init__()
@@ -833,6 +842,59 @@ class CharStatsAdapter(QObject):
             )
             return
         self.charStatsDailyExportLedgerLoaded.emit(ledger)
+
+    def exportDailyExportLedger(self, path: str) -> None:
+        """把本机按日明细导出区间账本导出为 JSON 文件（Phase 15-part1，见 ADR-173）。
+
+        与 loadDailyExportLedger 同一口径：直通
+        CharStatsService.list_daily_export_ledger，文件内容即
+        {"ledger_supported": bool, "entries": [...]}，entries 每行
+        含完整指纹（与 CLI daily-export-ledger 同口径，QML 查看
+        缺省只展示前 12 位、完整指纹另由账本卡开关切换）。
+        只读：导出不 flush、不写库、不记账、不推进任何水位；
+        无服务、账本行损坏或写盘失败时发 exportFailed 信号、
+        不写盘、不发 exported，且不清空已展示的账本列表
+        （导出失败走专用信号，不复用查看侧 Failed）。
+        无账本能力的仓库仍导出成功：文件写 supported 为 False、
+        entries 为空的诚实审计视图，调用方不得把空列表读成
+        “无重叠导出”。
+        """
+        if not self._char_stats_service:
+            self.charStatsDailyExportLedgerExportFailed.emit(
+                "字符统计服务不可用，无法导出区间账本"
+            )
+            return
+        try:
+            ledger = self._char_stats_service.list_daily_export_ledger()
+            entries = ledger.get("entries", [])
+            for row in entries:
+                _ = (
+                    str(row["fingerprint"]),
+                    str(row["start_day"]),
+                    str(row["end_day"]),
+                    int(row["row_count"]),
+                    str(row["exported_at"]),
+                )
+        except (ValueError, TypeError, KeyError, AttributeError) as exc:
+            self.charStatsDailyExportLedgerExportFailed.emit(
+                f"导出区间账本损坏，无法导出：{exc}"
+            )
+            return
+        try:
+            Path(path).write_text(
+                json.dumps(ledger, ensure_ascii=False, indent=2) + "\n",
+                encoding="utf-8",
+            )
+        except OSError as exc:
+            self.charStatsDailyExportLedgerExportFailed.emit(f"无法写入账本文件：{exc}")
+            return
+        self.charStatsDailyExportLedgerExported.emit(
+            {
+                "path": path,
+                "entry_count": len(entries),
+                "ledger_supported": bool(ledger.get("ledger_supported")),
+            }
+        )
 
     def previewDailyDetailImport(self, path: str) -> None:
         """干跑按日明细导入：只算加法合并报告，不写盘（Phase 11-part2，见 ADR-163）。
