@@ -115,8 +115,13 @@ ColumnLayout {
     // 写盘、不记账、不改库。无回执能力时 loaded 仍为假，状态行明示
     // “无回执能力”，不得把空列表读成“未导入过”；失败时清空旧列表，
     // 避免旧回执残留。指纹缺省只展示前 12 位，与账本卡同款。
+    // Phase 17-part1（见 ADR-177）：回执卡另有完整指纹开关
+    // （dailyImportReceiptsFullFingerprint，缺省关）与回执导出按钮；
+    // 导出失败走专用 ExportFailed 处理器，只改状态行、不碰已展示
+    // 的回执列表。
     property var dailyImportReceiptsEntries: []
     property bool dailyImportReceiptsLoaded: false
+    property bool dailyImportReceiptsFullFingerprint: false
     property string dailyImportReceiptsStatusText: qsTr("尚未查看：点“查看导入回执”列出本机已记下的按日明细导入回执")
 
     function _formatReportEntries(entries, mode) {
@@ -166,14 +171,15 @@ ColumnLayout {
         return parts.join("\n")
     }
 
-    function _formatDailyImportReceipts(entries) {
+    function _formatDailyImportReceipts(entries, fullFingerprint) {
         if (!entries || entries.length === 0)
             return qsTr("暂无导入回执（尚未成功导入过按日明细）")
         var parts = []
         for (var i = 0; i < entries.length; i++) {
             var e = entries[i]
             var fp = e.fingerprint ? String(e.fingerprint) : ""
-            fp = fp.substring(0, 12) + "…"
+            if (!fullFingerprint)
+                fp = fp.substring(0, 12) + "…"
             parts.push(qsTr("导入于 %1（共 %2 行，指纹 %3）").arg(e.imported_at).arg(e.row_count).arg(fp))
         }
         return parts.join("\n")
@@ -395,7 +401,7 @@ ColumnLayout {
         Layout.fillWidth: true
         title: qsTr("导入回执")
         icon.name: "ic_fluent_document_text_20_regular"
-        description: qsTr("只读列出本机按日明细导入回执：每次成功导入的传输指纹、行数与导入时间；查看不写库、不记账。缺省只显示指纹前 12 位。回执只防同一文件重复导入，不防区间重叠的不同文件")
+        description: qsTr("只读列出本机按日明细导入回执：每次成功导入的传输指纹、行数与导入时间；查看与导出均不写库、不记账。缺省只显示指纹前 12 位，点“显示完整指纹”切换完整指纹，点“导出回执”把含完整指纹的回执写为 JSON 文件。回执只防同一文件重复导入，不防区间重叠的不同文件")
 
         ColumnLayout {
             spacing: 8
@@ -409,13 +415,27 @@ ColumnLayout {
                         if (appBridge) appBridge.loadCharStatsDailyImportReceipts()
                     }
                 }
+
+                Button {
+                    text: dailyImportReceiptsFullFingerprint ? qsTr("只显示指纹前 12 位") : qsTr("显示完整指纹")
+                    onClicked: {
+                        dailyImportReceiptsFullFingerprint = !dailyImportReceiptsFullFingerprint
+                    }
+                }
+
+                Button {
+                    text: qsTr("导出回执")
+                    onClicked: {
+                        if (appBridge) appBridge.exportCharStatsDailyImportReceipts()
+                    }
+                }
             }
 
             Text {
                 Layout.fillWidth: true
                 wrapMode: Text.WordWrap
                 visible: dailyImportReceiptsLoaded
-                text: _formatDailyImportReceipts(dailyImportReceiptsEntries)
+                text: _formatDailyImportReceipts(dailyImportReceiptsEntries, dailyImportReceiptsFullFingerprint)
                 typography: Typography.Caption
                 color: Theme.currentTheme.colors.textSecondaryColor
             }
@@ -1230,6 +1250,15 @@ ColumnLayout {
             dailyImportReceiptsLoaded = false
             dailyImportReceiptsEntries = []
             dailyImportReceiptsStatusText = qsTr("导入回执查看失败：%1").arg(message)
+        }
+        function onCharStatsDailyImportReceiptsExported(data) {
+            if (!data.receipt_supported)
+                dailyImportReceiptsStatusText = qsTr("导入回执已导出（本机无回执能力，文件为空回执视图）：%1").arg(data.path)
+            else
+                dailyImportReceiptsStatusText = qsTr("导入回执已导出：%1（共 %2 条，含完整指纹）").arg(data.path).arg(data.entry_count)
+        }
+        function onCharStatsDailyImportReceiptsExportFailed(message) {
+            dailyImportReceiptsStatusText = qsTr("导入回执导出失败：%1").arg(message)
         }
         function onCharStatsDailyDetailImportPreviewed(data) {
             if (data.already_imported) {

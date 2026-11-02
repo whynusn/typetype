@@ -126,8 +126,17 @@ class CharStatsAdapter(QObject):
     # “无回执”读成“未导入过”，与账本退化语义（ADR-165）同款。
     # 本方法不写盘、不记账、不改库；回执只防同一文件重复导入，
     # 不防区间重叠的不同文件（见 ADR-162），查看不改变该语义。
+    # Phase 17-part1（见 ADR-177）起：回执卡另有完整指纹开关
+    # 与回执导出——导出写盘的 JSON 含完整指纹，与查看同口径。
     charStatsDailyImportReceiptsLoaded = Signal(dict)
     charStatsDailyImportReceiptsFailed = Signal(str)
+    # 导出按日明细导入回执文件 QML 入口（Phase 17-part1，见 ADR-177）：
+    # 只读导出本机回执（Service.list_daily_import_receipts 同口径），
+    # 成功发 exported（path / entry_count / receipt_supported），
+    # 失败发 exportFailed——导出失败专用信号，不复用查看侧 Failed，
+    # 以免清空已展示的回执列表；导出本身不记账、不改库。
+    charStatsDailyImportReceiptsExported = Signal(dict)
+    charStatsDailyImportReceiptsExportFailed = Signal(str)
 
     def __init__(self, char_stats_service: CharStatsService | None = None):
         super().__init__()
@@ -936,6 +945,59 @@ class CharStatsAdapter(QObject):
             )
             return
         self.charStatsDailyImportReceiptsLoaded.emit(receipts)
+
+    def exportDailyImportReceipts(self, path: str) -> None:
+        """把本机按日明细导入回执导出为 JSON 文件（Phase 17-part1，见 ADR-177）。
+
+        与 loadDailyImportReceipts 同一口径：直通
+        CharStatsService.list_daily_import_receipts，文件内容即
+        {"receipt_supported": bool, "entries": [...]}，entries 每行
+        含完整指纹（与查看同口径，QML 查看缺省只展示前 12 位、
+        完整指纹另由回执卡开关切换）。
+        只读：导出不 flush、不写库、不记账、不推进任何水位；
+        无服务、回执行损坏或写盘失败时发 exportFailed 信号、
+        不写盘、不发 exported，且不清空已展示的回执列表
+        （导出失败走专用信号，不复用查看侧 Failed）。
+        无回执能力的仓库仍导出成功：文件写 supported 为 False、
+        entries 为空的诚实审计视图，调用方不得把空列表读成
+        “未导入过”。导出文件本身不是新的回执，不参与导入判定。
+        """
+        if not self._char_stats_service:
+            self.charStatsDailyImportReceiptsExportFailed.emit(
+                "字符统计服务不可用，无法导出导入回执"
+            )
+            return
+        try:
+            receipts = self._char_stats_service.list_daily_import_receipts()
+            entries = receipts.get("entries", [])
+            for row in entries:
+                _ = (
+                    str(row["fingerprint"]),
+                    str(row["imported_at"]),
+                    int(row["row_count"]),
+                )
+        except (ValueError, TypeError, KeyError, AttributeError) as exc:
+            self.charStatsDailyImportReceiptsExportFailed.emit(
+                f"导入回执损坏，无法导出：{exc}"
+            )
+            return
+        try:
+            Path(path).write_text(
+                json.dumps(receipts, ensure_ascii=False, indent=2) + "\n",
+                encoding="utf-8",
+            )
+        except OSError as exc:
+            self.charStatsDailyImportReceiptsExportFailed.emit(
+                f"无法写入回执文件：{exc}"
+            )
+            return
+        self.charStatsDailyImportReceiptsExported.emit(
+            {
+                "path": path,
+                "entry_count": len(entries),
+                "receipt_supported": bool(receipts.get("receipt_supported")),
+            }
+        )
 
     def previewDailyDetailImport(self, path: str) -> None:
         """干跑按日明细导入：只算加法合并报告，不写盘（Phase 11-part2，见 ADR-163）。

@@ -145,6 +145,8 @@ class Bridge(QObject):
     charStatsDailyExportLedgerExportFailed = Signal(str)
     charStatsDailyImportReceiptsLoaded = Signal(dict)
     charStatsDailyImportReceiptsFailed = Signal(str)
+    charStatsDailyImportReceiptsExported = Signal(dict)
+    charStatsDailyImportReceiptsExportFailed = Signal(str)
     uploadResult = Signal(bool, str, int)  # (success, message, server_text_id)
     textFileLoaded = Signal(str)  # 文件导入：预览内容
     textFilePathLoaded = Signal(str)  # 文件导入：文件路径（用于上传）
@@ -568,6 +570,12 @@ class Bridge(QObject):
         )
         self._char_stats_adapter.charStatsDailyImportReceiptsFailed.connect(
             self.charStatsDailyImportReceiptsFailed.emit
+        )
+        self._char_stats_adapter.charStatsDailyImportReceiptsExported.connect(
+            self.charStatsDailyImportReceiptsExported.emit
+        )
+        self._char_stats_adapter.charStatsDailyImportReceiptsExportFailed.connect(
+            self.charStatsDailyImportReceiptsExportFailed.emit
         )
 
     def _connect_upload_signals(self) -> None:
@@ -1741,6 +1749,33 @@ class Bridge(QObject):
         结果经 charStatsDailyImportReceiptsLoaded / Failed 回到 QML。
         """
         self._char_stats_adapter.loadDailyImportReceipts()
+
+    @Slot()
+    def exportCharStatsDailyImportReceipts(self) -> None:
+        """打开保存对话框，导出按日明细导入回执（Phase 17-part1，见 ADR-177）。
+
+        对话框样式与 exportCharStatsDailyExportLedger 一致：用户取消时
+        不调用 Adapter、不发信号。导出文件即回执审计视图
+        （receipt_supported / entries，每行含完整指纹），与查看同口径；
+        导出只读，不记账、不改库。
+        """
+        from PySide6.QtWidgets import QFileDialog
+
+        dialog = QFileDialog()
+        dialog.setAcceptMode(QFileDialog.AcceptMode.AcceptSave)
+        dialog.setDefaultSuffix("json")
+        dialog.setNameFilter("回执 JSON (*.json)")
+        dialog.setWindowTitle("导出导入回执")
+        dialog.selectFile("char-stats-daily-import-receipts.json")
+        if dialog.exec():
+            files = dialog.selectedFiles()
+            if files:
+                self.exportCharStatsDailyImportReceiptsTo(files[0])
+
+    @Slot(str)
+    def exportCharStatsDailyImportReceiptsTo(self, path: str) -> None:
+        """不经对话框导出按日明细导入回执到指定路径（供测试与程序化调用）。"""
+        self._char_stats_adapter.exportDailyImportReceipts(path)
 
     @Slot()
     def loadCharStatsDailyExportLedger(self) -> None:
