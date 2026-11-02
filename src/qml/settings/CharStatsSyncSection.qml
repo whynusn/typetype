@@ -483,7 +483,7 @@ ColumnLayout {
         Layout.fillWidth: true
         title: qsTr("按日趋势")
         icon.name: "ic_fluent_calendar_20_regular"
-        description: qsTr("只读聚合最近 N 天的每日总量：击键、错误、错误率、平均耗时与当日字数；查看不改库，无记录的天不进列表")
+        description: qsTr("只读聚合最近 N 天的每日总量：击键、错误、错误率、平均耗时与当日字数；截止日期留空为今天，填日期则聚合截至该日的 N 天；查看不改库，无记录的天不进列表")
 
         ColumnLayout {
             spacing: 8
@@ -512,6 +512,21 @@ ColumnLayout {
             RowLayout {
                 spacing: 8
 
+                Text {
+                    typography: Typography.Body
+                    text: qsTr("截止日期")
+                }
+
+                TextField {
+                    id: dailyTrendEndDayTextField
+                    implicitWidth: 160
+                    placeholderText: qsTr("YYYY-MM-DD，留空为今天")
+                }
+            }
+
+            RowLayout {
+                spacing: 8
+
                 Button {
                     text: qsTr("查看按日趋势")
                     highlighted: true
@@ -524,6 +539,24 @@ ColumnLayout {
                     text: qsTr("导出按日趋势 JSON")
                     onClicked: {
                         if (appBridge) appBridge.exportCharStatsDailyTrend(dailyTrendDaysSpinBox.value)
+                    }
+                }
+            }
+
+            RowLayout {
+                spacing: 8
+
+                Button {
+                    text: qsTr("查看截止日趋势")
+                    onClicked: {
+                        if (appBridge) appBridge.buildCharStatsDailyTrend(dailyTrendDaysSpinBox.value, dailyTrendEndDayTextField.text.trim())
+                    }
+                }
+
+                Button {
+                    text: qsTr("导出截止日趋势 JSON")
+                    onClicked: {
+                        if (appBridge) appBridge.exportCharStatsDailyTrend(dailyTrendDaysSpinBox.value, dailyTrendEndDayTextField.text.trim())
                     }
                 }
             }

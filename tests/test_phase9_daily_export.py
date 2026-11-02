@@ -282,7 +282,9 @@ class TestBridgeContract:
             assert f"self._char_stats_adapter.{name}.connect" in source, name
         assert "def exportCharStatsDailyTrend(self, days: int = 30" in source
         assert "def exportCharStatsDailyTrendTo(" in source
-        assert "self._char_stats_adapter.exportDailyTrend(path, days)" in source
+        assert (
+            "self._char_stats_adapter.exportDailyTrend(path, days, end_day)" in source
+        )
         assert "def exportCharStatsDailyRanking(" in source
         assert "def exportCharStatsDailyRankingTo(" in source
         assert (

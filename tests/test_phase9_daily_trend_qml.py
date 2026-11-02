@@ -194,7 +194,7 @@ class TestBridgeContract:
             assert f"{name} = {sig}" in source, name
             assert f"self._char_stats_adapter.{name}.connect" in source, name
         assert "def buildCharStatsDailyTrend(self, days: int = 30" in source
-        assert "self._char_stats_adapter.buildDailyTrend(days)" in source
+        assert "self._char_stats_adapter.buildDailyTrend(days, end_day)" in source
         # 本轮插入不得抢占相邻槽的装饰器：requestLocalTextContents
         # 仍须带 @Slot(list)。
         assert "@Slot(list)\n    def requestLocalTextContents" in source

@@ -13,6 +13,7 @@ from ...domain.services.char_daily_export_ledger import (
     find_overlapping_ranges,
     ledger_entry_to_dict,
 )
+from ...domain.services.char_daily_report import check_day
 from ...domain.services.char_stats_service import CharStatsService
 from ...utils.logger import log_info
 from ...workers.base_worker import start_worker
@@ -463,15 +464,19 @@ class CharStatsAdapter(QObject):
             }
         )
 
-    def buildDailyTrend(self, days: int = 30) -> None:
+    def buildDailyTrend(self, days: int = 30, end_day: str = "") -> None:
         """生成最近 days 天的按日趋势（Phase 9-part2，见 ADR-154）。
 
         直通 CharStatsService.daily_totals()：先 flush 再读日表，
-        只读聚合。区间为 [今天 - (days - 1), 今天]，无记录的天
-        不出现在 days 里（Service 按天汇总只含当日有日行的天，
+        只读聚合。区间缺省为 [今天 - (days - 1), 今天]；Phase
+        14-part2（见 ADR-171）起接受显式截止日 end_day：空串或
+        None 即今天，非空须为 YYYY-MM-DD（复用纯领域 check_day
+        严格校验），区间为 [end_day - (days - 1), end_day]，无记录
+        的天不出现在 days 里（Service 按天汇总只含当日有日行的天，
         QML 不得把缺失的天补 0——那会把“没练”说成“练了 0 次”
-        的假数据点）。参数非法（非 int、布尔、< 1 或 > 365）
-        或无服务时发 failed 信号、不抛异常；成功发 loaded 信号。
+        的假数据点）。参数非法（非 int、布尔、< 1 或 > 365、
+        非法截止日）或无服务时发 failed 信号、不抛异常；成功发
+        loaded 信号，payload 的 start_day / end_day 即本次区间。
         """
         if not self._char_stats_service:
             self.charStatsDailyTrendFailed.emit("字符统计服务不可用，无法生成按日趋势")
@@ -482,11 +487,15 @@ class CharStatsAdapter(QObject):
             )
             return
         try:
-            end = date.today()
+            end = date.fromisoformat(check_day(end_day)) if end_day else date.today()
+        except ValueError as exc:
+            self.charStatsDailyTrendFailed.emit(f"按日趋势参数非法：{exc}")
+            return
+        try:
             start = end - timedelta(days=days - 1)
             start_day = start.isoformat()
-            end_day = end.isoformat()
-            trend = self._char_stats_service.daily_totals(start_day, end_day)
+            end_day_out = end.isoformat()
+            trend = self._char_stats_service.daily_totals(start_day, end_day_out)
         except (ValueError, TypeError) as exc:
             self.charStatsDailyTrendFailed.emit(f"按日趋势参数非法：{exc}")
             return
@@ -494,7 +503,7 @@ class CharStatsAdapter(QObject):
             {
                 "days": trend,
                 "start_day": start_day,
-                "end_day": end_day,
+                "end_day": end_day_out,
                 "day_count": len(trend),
             }
         )
@@ -527,14 +536,17 @@ class CharStatsAdapter(QObject):
             return
         self.charStatsDailyRankingLoaded.emit(ranking)
 
-    def exportDailyTrend(self, path: str, days: int = 30) -> None:
+    def exportDailyTrend(self, path: str, days: int = 30, end_day: str = "") -> None:
         """把最近 days 天的按日趋势导出为 JSON 文件（Phase 9-part4，见 ADR-156）。
 
-        与 buildDailyTrend 同一口径、同一区间算法（今天起往前
-        days 天，无记录的天不进 days）：先算完整趋势 payload
-        再写盘，写盘格式为 indent=2 的 JSON + 末尾换行，与 CLI
-        daily --out 一致（CLI 的 --out 写的是 days 列表本身，
-        本方法写的是 QML 侧的完整 payload，含 start_day /
+        与 buildDailyTrend 同一口径、同一区间算法：缺省今天起往前
+        days 天；Phase 14-part2（见 ADR-171）起接受显式截止日
+        end_day（空串即今天，非空须为 YYYY-MM-DD，非法发
+        exportFailed 信号、不写盘），区间为
+        [end_day - (days - 1), end_day]，无记录的天不进 days：先算
+        完整趋势 payload 再写盘，写盘格式为 indent=2 的 JSON + 末尾
+        换行，与 CLI daily --out 一致（CLI 的 --out 写的是 days
+        列表本身，本方法写的是 QML 侧的完整 payload，含 start_day /
         end_day / day_count，便于存档时一眼看出区间；days
         列表本身与 CLI 口径逐项一致）。参数非法、写盘失败或
         无服务时发 exportFailed 信号、不抛异常，且不改库、不
@@ -552,18 +564,22 @@ class CharStatsAdapter(QObject):
             )
             return
         try:
-            end = date.today()
+            end = date.fromisoformat(check_day(end_day)) if end_day else date.today()
+        except ValueError as exc:
+            self.charStatsDailyTrendExportFailed.emit(f"按日趋势参数非法：{exc}")
+            return
+        try:
             start = end - timedelta(days=days - 1)
             start_day = start.isoformat()
-            end_day = end.isoformat()
-            trend = self._char_stats_service.daily_totals(start_day, end_day)
+            end_day_out = end.isoformat()
+            trend = self._char_stats_service.daily_totals(start_day, end_day_out)
         except (ValueError, TypeError) as exc:
             self.charStatsDailyTrendExportFailed.emit(f"按日趋势参数非法：{exc}")
             return
         payload = {
             "days": trend,
             "start_day": start_day,
-            "end_day": end_day,
+            "end_day": end_day_out,
             "day_count": len(trend),
         }
         try:
@@ -579,7 +595,7 @@ class CharStatsAdapter(QObject):
                 "path": path,
                 "days": days,
                 "start_day": start_day,
-                "end_day": end_day,
+                "end_day": end_day_out,
                 "day_count": len(trend),
             }
         )

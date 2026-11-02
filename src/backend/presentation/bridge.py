@@ -1560,15 +1560,18 @@ class Bridge(QObject):
 
     @Slot()
     @Slot(int)
-    def buildCharStatsDailyTrend(self, days: int = 30) -> None:
+    @Slot(int, str)
+    def buildCharStatsDailyTrend(self, days: int = 30, end_day: str = "") -> None:
         """生成最近 days 天的按日趋势（Phase 9-part2，见 ADR-154）。
 
         直通 CharStatsAdapter.buildDailyTrend：只读聚合，不写盘、
         不改库；结果经 charStatsDailyTrendLoaded 发给 QML，失败经
         charStatsDailyTrendFailed。缺省 30 天，与 QML 参数面板
-        的缺省值一致。
+        的缺省值一致。Phase 14-part2（见 ADR-171）起接受显式
+        截止日 end_day：空串即今天，非空须为 YYYY-MM-DD，非法
+        发 failed 信号；单参调用语义与既往完全一致。
         """
-        self._char_stats_adapter.buildDailyTrend(days)
+        self._char_stats_adapter.buildDailyTrend(days, end_day)
 
     @Slot()
     @Slot(str, int, int)
@@ -1588,12 +1591,15 @@ class Bridge(QObject):
 
     @Slot()
     @Slot(int)
-    def exportCharStatsDailyTrend(self, days: int = 30) -> None:
+    @Slot(int, str)
+    def exportCharStatsDailyTrend(self, days: int = 30, end_day: str = "") -> None:
         """打开保存对话框，导出按日趋势（Phase 9-part4，见 ADR-156）。
 
         对话框样式与 exportCharStatsReport 一致：用户取消时不调用
         Adapter、不发信号。导出参数取调用方传入的面板值，与本次
-        查看用的天数同一口径；不改库、不推进快照水位。
+        查看用的天数同一口径；不改库、不推进快照水位。Phase
+        14-part2（见 ADR-171）起接受显式截止日 end_day：空串即
+        今天，非空须为 YYYY-MM-DD，非法发 exportFailed 信号。
         """
         from PySide6.QtWidgets import QFileDialog
 
@@ -1606,13 +1612,16 @@ class Bridge(QObject):
         if dialog.exec():
             files = dialog.selectedFiles()
             if files:
-                self.exportCharStatsDailyTrendTo(files[0], days)
+                self.exportCharStatsDailyTrendTo(files[0], days, end_day)
 
     @Slot(str)
     @Slot(str, int)
-    def exportCharStatsDailyTrendTo(self, path: str, days: int = 30) -> None:
+    @Slot(str, int, str)
+    def exportCharStatsDailyTrendTo(
+        self, path: str, days: int = 30, end_day: str = ""
+    ) -> None:
         """不经对话框导出按日趋势到指定路径（供测试与程序化调用）。"""
-        self._char_stats_adapter.exportDailyTrend(path, days)
+        self._char_stats_adapter.exportDailyTrend(path, days, end_day)
 
     @Slot()
     @Slot(str, int, int)
