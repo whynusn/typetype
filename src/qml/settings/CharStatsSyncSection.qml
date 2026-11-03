@@ -179,8 +179,11 @@ ColumnLayout {
     // 同口径。Phase 30-part1，见 ADR-207：展示区在逐日文本明细
     // 之前加错误率折线图，画法定为断点语义——无记录天不画点、
     // 不连线、不补零，孤立单日只画点；练了但全对（0%）的点与
-    // 无记录天的空白可区分。轨迹不设 min_count 门槛，练 1 次
-    // 的字也有轨迹；查看与导出均不写库、不记账、不记回执。
+    // 无记录天的空白可区分。Phase 31-part1，见 ADR-209：
+    // 错误率图之后再加平均耗时 / 击键数两张量纲分图，同断点
+    // 语义、同门控、同一 series，分图不合图、不双轴。轨迹不设
+    // min_count 门槛，练 1 次的字也有轨迹；查看与导出均不写库、
+    // 不记账、不记回执。
     // 导出失败走专用 ExportFailed 处理器，只改状态行、不碰已
     // 展示轨迹与折线图。
     property string dailyCharHistoryStatusText: qsTr("尚未查看：填一个字与起止日期（各为 YYYY-MM-DD 闭区间），点“查看单字轨迹”即可只读聚合该字逐日击键与错误率")
@@ -998,7 +1001,7 @@ ColumnLayout {
         Layout.fillWidth: true
         title: qsTr("单字历史轨迹")
         icon.name: "ic_fluent_calendar_20_regular"
-        description: qsTr("只读查看某字在闭区间内的逐日轨迹：同日多行加法聚合、按自然日历逐日展开含无记录占位天、区间聚合不受最低次数门槛影响；与 CLI daily-char-history 同口径。查看先 flush 再读日表，会话内未落库的当日击键也计入；查看与导出均不写库、不记账、不记回执；无记录的区间只显示占位轨迹。展示区为错误率折线图加逐日文本明细：折线图按断点语义画，无记录天不画点、不连线、不补零，孤立单日只画点；文本明细里无记录天明示“无记录”，与练了但全对 / 全错可区分")
+        description: qsTr("只读查看某字在闭区间内的逐日轨迹：同日多行加法聚合、按自然日历逐日展开含无记录占位天、区间聚合不受最低次数门槛影响；与 CLI daily-char-history 同口径。查看先 flush 再读日表，会话内未落库的当日击键也计入；查看与导出均不写库、不记账、不记回执；无记录的区间只显示占位轨迹。展示区为错误率折线图、平均耗时折线图、击键数折线图加逐日文本明细：三图量纲各异、分图不合图，折线图按断点语义画，无记录天不画点、不连线、不补零，孤立单日只画点；文本明细里无记录天明示“无记录”，与练了但全对 / 全错可区分")
 
         ColumnLayout {
             spacing: 8
@@ -1064,7 +1067,9 @@ ColumnLayout {
     // 单字历史轨迹展示区（放卡片外，与区间对比展示区同款全宽
     // 布局；Phase 29-part2，见 ADR-205：逐日文本明细不丢
     // hasRecord 语义；Phase 30-part1，见 ADR-207：错误率折线图
-    // 在前、逐日文本明细在后，共享 dailyCharHistoryLoaded 门控）。
+    // 在前、逐日文本明细在后，共享 dailyCharHistoryLoaded 门控；
+    // Phase 31-part1，见 ADR-209：错误率图之后、文本明细之前
+    // 再加平均耗时图与击键数图，三图同门控、同一 series）。
     ColumnLayout {
         Layout.fillWidth: true
         spacing: 4
@@ -1083,6 +1088,24 @@ ColumnLayout {
             Layout.fillWidth: true
             Layout.preferredHeight: 212
             historySeries: dailyCharHistorySeries
+        }
+
+        // Phase 31-part1，见 ADR-209：量纲分图在错误率图之后、
+        // 逐日文本明细之前，共享 dailyCharHistoryLoaded 门控与
+        // 同一 dailyCharHistorySeries；平均耗时与击键数量纲不同，
+        // 各一图一轴，不合图、不双轴，占位天同断点语义。
+        DailyCharHistoryMetricChart {
+            Layout.fillWidth: true
+            Layout.preferredHeight: 212
+            historySeries: dailyCharHistorySeries
+            metricField: "avgMs"
+        }
+
+        DailyCharHistoryMetricChart {
+            Layout.fillWidth: true
+            Layout.preferredHeight: 212
+            historySeries: dailyCharHistorySeries
+            metricField: "charCount"
         }
 
         Text {
