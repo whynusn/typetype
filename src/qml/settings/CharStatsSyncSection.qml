@@ -1022,7 +1022,7 @@ ColumnLayout {
         Layout.fillWidth: true
         title: qsTr("单字历史轨迹")
         icon.name: "ic_fluent_calendar_20_regular"
-        description: qsTr("只读查看某字在闭区间内的逐日轨迹：同日多行加法聚合、按自然日历逐日展开含无记录占位天、区间聚合不受最低次数门槛影响；与 CLI daily-char-history 同口径。查看先 flush 再读日表，会话内未落库的当日击键也计入；查看与导出均不写库、不记账、不记回执；无记录的区间只显示占位轨迹。展示区为错误率折线图、平均耗时折线图、击键数折线图加逐日文本明细：三图量纲各异、分图不合图，折线图按断点语义画，无记录天不画点、不连线、不补零，孤立单日只画点；文本明细里无记录天明示“无记录”，与练了但全对 / 全错可区分")
+        description: qsTr("只读查看某字在闭区间内的逐日轨迹：同日多行加法聚合、按自然日历逐日展开含无记录占位天、区间聚合不受最低次数门槛影响；与 CLI daily-char-history 同口径。查看先 flush 再读日表，会话内未落库的当日击键也计入；查看与导出均不写库、不记账、不记回执；无记录的区间只显示占位轨迹。展示区为错误率折线图、平均耗时折线图、击键数折线图加逐日文本明细，另有耗时区间图：各图量纲各异、分图不合图，折线图按断点语义画，无记录天不画点、不连线、不补零，孤立单日只画点，耗时区间图的最快线在 minMs 为 0 的天断开（0 表示当日无正确击键，不是 0ms）；文本明细里无记录天明示“无记录”，与练了但全对 / 全错可区分")
 
         ColumnLayout {
             spacing: 8
@@ -1090,7 +1090,12 @@ ColumnLayout {
     // hasRecord 语义；Phase 30-part1，见 ADR-207：错误率折线图
     // 在前、逐日文本明细在后，共享 dailyCharHistoryLoaded 门控；
     // Phase 31-part1，见 ADR-209：错误率图之后、文本明细之前
-    // 再加平均耗时图与击键数图，三图同门控、同一 series）。
+    // 再加平均耗时图与击键数图，三图同门控、同一 series；
+    // Phase 33-part1，见 ADR-213：逐日文本明细之后再加耗时区间图
+    // （最快 / 平均 / 最慢三线同轴毫秒），同门控、同一 series——
+    // 放在文本明细之后而不是三图之间，是有意的：Phase 31 门禁锁死
+    // 的三图顺序（错误率 → 平均耗时 → 击键数 → 文本明细）与计数
+    // 原样不动，新图只作同一展示区内的补充，不插队改旧顺序）。
     ColumnLayout {
         Layout.fillWidth: true
         spacing: 4
@@ -1136,6 +1141,16 @@ ColumnLayout {
             text: dailyCharHistorySeriesText
             typography: Typography.Caption
             color: Theme.currentTheme.colors.textSecondaryColor
+        }
+
+        // Phase 33-part1，见 ADR-213：耗时区间图在逐日文本明细之后、
+        // 同一展示区内，共享 dailyCharHistoryLoaded 门控与同一
+        // dailyCharHistorySeries；三线同轴毫秒（最快 / 平均 / 最慢），
+        // minMs 为 0 的天最快线断开（该值表示当日无正确击键，不是 0ms）。
+        DailyCharHistoryRangeChart {
+            Layout.fillWidth: true
+            Layout.preferredHeight: 212
+            historySeries: dailyCharHistorySeries
         }
     }
 
