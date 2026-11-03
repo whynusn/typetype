@@ -176,17 +176,22 @@ ColumnLayout {
     property string dailyRangeComparisonWorsenedText: ""
     // 按日明细单字历史轨迹（Phase 29-part2，见 ADR-205）：只读
     // 展示某字在闭区间内的逐日轨迹，与 CLI daily-char-history
-    // 同口径。展示区用逐日文本明细，不画折线图：ADR-204 有意
-    // 未定的占位天画法（断点还是零点）一日不定，折线一日不画
-    // ——文本明细里无记录天明示“无记录”，与“练了但全对 /
-    // 全错”可区分，强行画图反而会把两者压成同一种点。轨迹
-    // 不设 min_count 门槛，练 1 次的字也有轨迹；查看与导出均
-    // 不写库、不记账、不记回执。导出失败走专用 ExportFailed
-    // 处理器，只改状态行、不碰已展示轨迹。
+    // 同口径。Phase 30-part1，见 ADR-207：展示区在逐日文本明细
+    // 之前加错误率折线图，画法定为断点语义——无记录天不画点、
+    // 不连线、不补零，孤立单日只画点；练了但全对（0%）的点与
+    // 无记录天的空白可区分。轨迹不设 min_count 门槛，练 1 次
+    // 的字也有轨迹；查看与导出均不写库、不记账、不记回执。
+    // 导出失败走专用 ExportFailed 处理器，只改状态行、不碰已
+    // 展示轨迹与折线图。
     property string dailyCharHistoryStatusText: qsTr("尚未查看：填一个字与起止日期（各为 YYYY-MM-DD 闭区间），点“查看单字轨迹”即可只读聚合该字逐日击键与错误率")
     property bool dailyCharHistoryLoaded: false
     property string dailyCharHistoryTotalsText: ""
     property string dailyCharHistorySeriesText: ""
+    // Phase 30-part1，见 ADR-207：存放 Loaded 信号的 series 列表
+    // 原样下发给 DailyCharHistoryChart，只读展示错误率折线图
+    // （断点语义）；失败时清空，避免旧图残留，导出成功 / 失败
+    // 只改状态行、不碰已展示轨迹与折线图。
+    property var dailyCharHistorySeries: []
     // 导出区间账本列表（Phase 13-part1，见 ADR-168）：只读查看
     // 本机账本（与 CLI daily-export-ledger 同口径，QML 缺省只展示
     // 指纹前 12 位）；查看不写盘、不记账、不改库。无账本能力时
@@ -993,7 +998,7 @@ ColumnLayout {
         Layout.fillWidth: true
         title: qsTr("单字历史轨迹")
         icon.name: "ic_fluent_calendar_20_regular"
-        description: qsTr("只读查看某字在闭区间内的逐日轨迹：同日多行加法聚合、按自然日历逐日展开含无记录占位天、区间聚合不受最低次数门槛影响；与 CLI daily-char-history 同口径。查看先 flush 再读日表，会话内未落库的当日击键也计入；查看与导出均不写库、不记账、不记回执；无记录的区间只显示占位轨迹。展示区为逐日文本明细，不画折线图——占位天在折线上的断点还是零点画法尚未定，文本明细里无记录天明示“无记录”，与练了但全对 / 全错可区分")
+        description: qsTr("只读查看某字在闭区间内的逐日轨迹：同日多行加法聚合、按自然日历逐日展开含无记录占位天、区间聚合不受最低次数门槛影响；与 CLI daily-char-history 同口径。查看先 flush 再读日表，会话内未落库的当日击键也计入；查看与导出均不写库、不记账、不记回执；无记录的区间只显示占位轨迹。展示区为错误率折线图加逐日文本明细：折线图按断点语义画，无记录天不画点、不连线、不补零，孤立单日只画点；文本明细里无记录天明示“无记录”，与练了但全对 / 全错可区分")
 
         ColumnLayout {
             spacing: 8
@@ -1057,8 +1062,9 @@ ColumnLayout {
     }
 
     // 单字历史轨迹展示区（放卡片外，与区间对比展示区同款全宽
-    // 布局；Phase 29-part2，见 ADR-205：逐日文本明细在前，不画
-    // 折线图——占位天画法未定，文本明细不丢 hasRecord 语义）。
+    // 布局；Phase 29-part2，见 ADR-205：逐日文本明细不丢
+    // hasRecord 语义；Phase 30-part1，见 ADR-207：错误率折线图
+    // 在前、逐日文本明细在后，共享 dailyCharHistoryLoaded 门控）。
     ColumnLayout {
         Layout.fillWidth: true
         spacing: 4
@@ -1071,6 +1077,12 @@ ColumnLayout {
             text: dailyCharHistoryTotalsText
             typography: Typography.Body
             color: Theme.currentTheme.colors.textSecondaryColor
+        }
+
+        DailyCharHistoryChart {
+            Layout.fillWidth: true
+            Layout.preferredHeight: 212
+            historySeries: dailyCharHistorySeries
         }
 
         Text {
@@ -2341,6 +2353,7 @@ ColumnLayout {
                 .arg(totals.error_rate || 0)
                 .arg(totals.avg_ms || 0)
             dailyCharHistorySeriesText = _formatDailyCharHistorySeries(data.series)
+            dailyCharHistorySeries = data.series || []
             dailyCharHistoryLoaded = true
             dailyCharHistoryStatusText = qsTr("单字轨迹已生成（只读，未改库）")
         }
@@ -2348,6 +2361,7 @@ ColumnLayout {
             dailyCharHistoryLoaded = false
             dailyCharHistoryTotalsText = ""
             dailyCharHistorySeriesText = ""
+            dailyCharHistorySeries = []
             dailyCharHistoryStatusText = qsTr("单字轨迹失败：%1").arg(message)
         }
         function onCharStatsDailyCharHistoryExported(data) {

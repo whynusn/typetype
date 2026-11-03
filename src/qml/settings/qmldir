@@ -11,5 +11,6 @@ CharStatsSyncSection 254.0 CharStatsSyncSection.qml
 DailyRankingBarChart 254.0 DailyRankingBarChart.qml
 DailyTrendChart 254.0 DailyTrendChart.qml
 DailyTrendMetricChart 254.0 DailyTrendMetricChart.qml
+DailyCharHistoryChart 254.0 DailyCharHistoryChart.qml
 TypingSection 254.0 TypingSection.qml
 ScoreTextSection 254.0 ScoreTextSection.qml
