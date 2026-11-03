@@ -509,6 +509,13 @@ ColumnLayout {
                         if (appBridge) appBridge.loadCharStatsDailyRangeSummary(dailyRangeSummaryStartDayTextField.text.trim(), dailyRangeSummaryEndDayTextField.text.trim())
                     }
                 }
+
+                Button {
+                    text: qsTr("导出区间汇总")
+                    onClicked: {
+                        if (appBridge) appBridge.exportCharStatsDailyRangeSummary(dailyRangeSummaryStartDayTextField.text.trim(), dailyRangeSummaryEndDayTextField.text.trim())
+                    }
+                }
             }
 
             Text {
@@ -1651,6 +1658,12 @@ ColumnLayout {
             dailyRangeSummaryLoaded = false
             dailyRangeSummaryText = ""
             dailyRangeSummaryStatusText = qsTr("区间汇总失败：%1").arg(message)
+        }
+        function onCharStatsDailyRangeSummaryExported(data) {
+            dailyRangeSummaryStatusText = qsTr("区间汇总已导出：%1（%2 至 %3，只读聚合，不写库、不记账、不记回执）").arg(data.path).arg(data.start_day).arg(data.end_day)
+        }
+        function onCharStatsDailyRangeSummaryExportFailed(message) {
+            dailyRangeSummaryStatusText = qsTr("区间汇总导出失败：%1").arg(message)
         }
     }
 }

@@ -150,6 +150,10 @@ class Bridge(QObject):
     # dailyRangeSummaryLoaded / dailyRangeSummaryFailed 的同名转发。
     charStatsDailyRangeSummaryLoaded = Signal(dict)
     charStatsDailyRangeSummaryFailed = Signal(str)
+    # 按日明细区间汇总导出（Phase 26-part1，见 ADR-196）：Adapter
+    # dailyRangeSummaryExported / ExportFailed 的同名转发。
+    charStatsDailyRangeSummaryExported = Signal(dict)
+    charStatsDailyRangeSummaryExportFailed = Signal(str)
     charStatsDailyDetailGuardedExported = Signal(dict)
     charStatsDailyDetailGuardBlocked = Signal(dict)
     charStatsDailyDetailGuardedExportFailed = Signal(str)
@@ -581,6 +585,12 @@ class Bridge(QObject):
         )
         self._char_stats_adapter.charStatsDailyRangeSummaryFailed.connect(
             self.charStatsDailyRangeSummaryFailed.emit
+        )
+        self._char_stats_adapter.charStatsDailyRangeSummaryExported.connect(
+            self.charStatsDailyRangeSummaryExported.emit
+        )
+        self._char_stats_adapter.charStatsDailyRangeSummaryExportFailed.connect(
+            self.charStatsDailyRangeSummaryExportFailed.emit
         )
         self._char_stats_adapter.charStatsDailyDetailGuardedExported.connect(
             self.charStatsDailyDetailGuardedExported.emit
@@ -1949,6 +1959,39 @@ class Bridge(QObject):
         日仓缺失时仍发 loaded（零汇总），不是失败。
         """
         self._char_stats_adapter.loadDailyRangeSummary(start_day, end_day)
+
+    @Slot(str, str)
+    def exportCharStatsDailyRangeSummary(self, start_day: str, end_day: str) -> None:
+        """打开保存对话框，导出指定闭区间的按日明细区间汇总
+        （Phase 26-part1，见 ADR-196）。
+
+        对话框样式与 exportCharStatsDailyExportLedger 一致：用户取消时
+        不调用 Adapter、不发信号。导出文件即汇总 dict（与 CLI
+        daily-summary --out 同口径，导出时重新经 Service 先 flush
+        再聚合，不是上次查看的缓存）；导出只读，不写库、不记账、
+        不记回执。结果经 charStatsDailyRangeSummaryExported /
+        ExportFailed 回到 QML，失败不清空已展示的汇总。
+        """
+        from PySide6.QtWidgets import QFileDialog
+
+        dialog = QFileDialog()
+        dialog.setAcceptMode(QFileDialog.AcceptMode.AcceptSave)
+        dialog.setDefaultSuffix("json")
+        dialog.setNameFilter("汇总 JSON (*.json)")
+        dialog.setWindowTitle("导出区间汇总")
+        dialog.selectFile("char-stats-daily-range-summary.json")
+        if dialog.exec():
+            files = dialog.selectedFiles()
+            if files:
+                self.exportCharStatsDailyRangeSummaryTo(start_day, end_day, files[0])
+
+    @Slot(str, str, str)
+    def exportCharStatsDailyRangeSummaryTo(
+        self, start_day: str, end_day: str, path: str
+    ) -> None:
+        """不经对话框导出指定闭区间的按日明细区间汇总到指定路径
+        （供测试与程序化调用）。"""
+        self._char_stats_adapter.exportDailyRangeSummary(start_day, end_day, path)
 
     @Slot(str, str)
     def deleteCharStatsDailyDetailFrom(self, start_day: str, end_day: str) -> None:

@@ -118,6 +118,14 @@ class CharStatsAdapter(QObject):
     # loaded），QML 不得把零汇总读成“无日仓”。
     charStatsDailyRangeSummaryLoaded = Signal(dict)
     charStatsDailyRangeSummaryFailed = Signal(str)
+    # 导出区间汇总文件 QML 入口（Phase 26-part1，见 ADR-196）：
+    # 只读导出 [start_day, end_day] 闭区间的汇总（Service
+    # daily_range_summary 同口径，与 CLI daily-summary --out
+    # 逐项一致）。成功发 exported（path / start_day / end_day），
+    # 失败发 exportFailed——导出失败专用信号，不复用查看侧 Failed，
+    # 以免清空已展示的汇总；导出本身不记账、不记回执、不改库。
+    charStatsDailyRangeSummaryExported = Signal(dict)
+    charStatsDailyRangeSummaryExportFailed = Signal(str)
     # 守卫导出 QML 入口（Phase 12-part2，见 ADR-166）：守卫成功 /
     # 区间重叠被拒（专用 blocked 信号，带 overlapping 账本行——
     # 拒绝不是失败，不复用 exportFailed，以免被读成“导出失败”）/
@@ -1222,3 +1230,63 @@ class CharStatsAdapter(QObject):
             self.charStatsDailyRangeSummaryFailed.emit(f"区间汇总校验失败：{exc}")
             return
         self.charStatsDailyRangeSummaryLoaded.emit(summary)
+
+    def exportDailyRangeSummary(self, start_day: str, end_day: str, path: str) -> None:
+        """把 [start_day, end_day] 闭区间的按日明细区间汇总导出为
+        JSON 文件（Phase 26-part1，见 ADR-196）。
+
+        与 loadDailyRangeSummary 同一口径：直通
+        CharStatsService.daily_range_summary（先 flush 再读日表，
+        故导出文件与刚查看的汇总同为当前权威值，不是上次查看
+        的缓存 payload；不复用已展示 payload，避免会话内新击键
+        落库后导出旧值）。文件内容即汇总 dict（与 CLI
+        daily-summary --out 逐项一致），只读：导出不写库、不记账、
+        不记回执、不推进任何水位；无服务、区间非法或写盘失败时
+        发 exportFailed 信号、不写盘、不发 exported，且不清空已
+        展示的汇总（导出失败走专用信号，不复用查看侧 Failed）。
+        无日仓时 Service 退化为零汇总，仍导出成功。
+        """
+        if not self._char_stats_service:
+            self.charStatsDailyRangeSummaryExportFailed.emit(
+                "字符统计服务不可用，无法导出区间汇总"
+            )
+            return
+        try:
+            summary = self._char_stats_service.daily_range_summary(start_day, end_day)
+            _ = (
+                str(summary["start_day"]),
+                str(summary["end_day"]),
+                int(summary["days_in_range"]),
+                int(summary["days_with_records"]),
+                int(summary["days_without_records"]),
+                int(summary["distinct_chars"]),
+                int(summary["total_keystrokes"]),
+                int(summary["total_errors"]),
+                float(summary["error_rate"]),
+                float(summary["avg_ms"]),
+            )
+        except ValueError as exc:
+            self.charStatsDailyRangeSummaryExportFailed.emit(f"区间汇总校验失败：{exc}")
+            return
+        except (TypeError, KeyError, AttributeError) as exc:
+            self.charStatsDailyRangeSummaryExportFailed.emit(
+                f"区间汇总损坏，无法导出：{exc}"
+            )
+            return
+        try:
+            Path(path).write_text(
+                json.dumps(summary, ensure_ascii=False, indent=2) + "\n",
+                encoding="utf-8",
+            )
+        except OSError as exc:
+            self.charStatsDailyRangeSummaryExportFailed.emit(
+                f"无法写入区间汇总文件：{exc}"
+            )
+            return
+        self.charStatsDailyRangeSummaryExported.emit(
+            {
+                "path": path,
+                "start_day": summary["start_day"],
+                "end_day": summary["end_day"],
+            }
+        )
