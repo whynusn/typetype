@@ -21,7 +21,7 @@ Phase 9-part1（见 ADR-153）：把 DailyCharStat 日行按天汇总为
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, timedelta
 
 from ...models.entity.char_daily_stat import DailyCharStat
 
@@ -475,4 +475,130 @@ def build_daily_range_comparison(
         },
         "most_improved": _public(most_improved),
         "most_worsened": _public(most_worsened),
+    }
+
+
+def _check_char(value: object) -> str:
+    """校验单字参数：须为恰好一个字符的字符串，否则 ValueError。"""
+    if not isinstance(value, str) or len(value) != 1:
+        raise ValueError(f"char must be exactly one character (got {value!r})")
+    return value
+
+
+def build_daily_char_history(
+    rows: list[DailyCharStat], char: str, start_day: str, end_day: str
+) -> dict:
+    """由日行集构建 [start_day, end_day] 闭区间内某字的逐日轨迹（只读纯函数）。
+
+    Phase 29-part1（见 ADR-204）：区间榜单（build_daily_range_ranking）
+    回答“区间内谁最弱”，本函数回答“某弱字每天怎么变”——供弱字
+    复盘与后续折线图消费。同一 (day, char) 的多行先加法聚合
+    （与日表合并语义一致：计数 / 错误数 / 总耗时相加，min 按
+    “忽略 0 取最小”合并，max 取最大），再按自然日历逐日展开：
+
+    - series 覆盖区间内每一天（含无记录的天），按 day 升序；无记
+      录的天以 charCount / errorCharCount / total 均为 0、errorRate /
+      avgMs / minMs / maxMs 均为 0.0、hasRecord 为 False 占位——
+      连续横轴不断档，无记录与“练了但全对 / 全错”可区分；
+    - 有记录的天 errorRate / avgMs / minMs / maxMs 保留 1 位小数，
+      口径与 DailyCharStat.to_dict 一致（零击键时为 0.0）；
+    - totals 为该字在区间内的聚合（与区间榜单跨日加法同款），
+      不受任何 min_count 门槛影响；days_in_range 按自然日历算。
+    - 区间外行与其他字的行一律不计入；无记录的区间不是错误：
+      series 全为占位行、totals 全 0、first / last_record_day 为 None。
+    - 参数校验：char 须为恰好一个字符，区间须为合法闭区间，
+      否则 ValueError。
+
+    榜单条目字段：day / charCount / errorCharCount / errorRate /
+    avgMs / minMs / maxMs / hasRecord。只读聚合，不读库、不写库、
+    不改任何输入行、不记账、不记回执。
+    """
+    char = _check_char(char)
+    start, end = check_day_range(start_day, end_day)
+    aggregated: dict[str, dict] = {}
+    for row in rows:
+        if row.char != char or not (start <= row.day <= end):
+            continue
+        entry = aggregated.setdefault(
+            row.day,
+            {
+                "char_count": 0,
+                "error_char_count": 0,
+                "total_ms": 0.0,
+                "min_ms": 0.0,
+                "max_ms": 0.0,
+            },
+        )
+        entry["char_count"] += row.char_count
+        entry["error_char_count"] += row.error_char_count
+        entry["total_ms"] += row.total_ms
+        if row.min_ms > 0 and (entry["min_ms"] == 0 or row.min_ms < entry["min_ms"]):
+            entry["min_ms"] = row.min_ms
+        entry["max_ms"] = max(entry["max_ms"], row.max_ms)
+
+    series: list[dict] = []
+    cursor = date.fromisoformat(start)
+    last = date.fromisoformat(end)
+    total_keystrokes = 0
+    total_errors = 0
+    total_ms = 0.0
+    while cursor <= last:
+        day = cursor.isoformat()
+        entry = aggregated.get(day)
+        if entry is None:
+            series.append(
+                {
+                    "day": day,
+                    "charCount": 0,
+                    "errorCharCount": 0,
+                    "errorRate": 0.0,
+                    "avgMs": 0.0,
+                    "minMs": 0.0,
+                    "maxMs": 0.0,
+                    "hasRecord": False,
+                }
+            )
+        else:
+            count = entry["char_count"]
+            errors = entry["error_char_count"]
+            total_keystrokes += count
+            total_errors += errors
+            total_ms += entry["total_ms"]
+            series.append(
+                {
+                    "day": day,
+                    "charCount": count,
+                    "errorCharCount": errors,
+                    "errorRate": round((errors / count * 100), 1) if count else 0.0,
+                    "avgMs": round((entry["total_ms"] / count), 1) if count else 0.0,
+                    "minMs": round(entry["min_ms"], 1),
+                    "maxMs": round(entry["max_ms"], 1),
+                    "hasRecord": True,
+                }
+            )
+        cursor += timedelta(days=1)
+
+    days_with_records = len(aggregated)
+    days_in_range = (last - date.fromisoformat(start)).days + 1
+    recorded_days = sorted(aggregated)
+    return {
+        "char": char,
+        "start_day": start,
+        "end_day": end,
+        "days_in_range": days_in_range,
+        "days_with_records": days_with_records,
+        "days_without_records": days_in_range - days_with_records,
+        "first_record_day": recorded_days[0] if recorded_days else None,
+        "last_record_day": recorded_days[-1] if recorded_days else None,
+        "totals": {
+            "total_keystrokes": total_keystrokes,
+            "total_errors": total_errors,
+            "error_rate": round((total_errors / total_keystrokes * 100), 1)
+            if total_keystrokes
+            else 0.0,
+            "avg_ms": round((total_ms / total_keystrokes), 1)
+            if total_keystrokes
+            else 0.0,
+        },
+        "series": series,
     }

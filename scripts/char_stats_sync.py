@@ -50,6 +50,7 @@ sys.path.insert(0, str(ROOT))
 
 from src.backend.config.app_paths import char_stats_db_path  # noqa: E402
 from src.backend.domain.services.char_daily_report import (  # noqa: E402
+    build_daily_char_history,
     build_daily_char_ranking,
     build_daily_range_comparison,
     build_daily_range_ranking,
@@ -459,6 +460,41 @@ def _cmd_daily_range_comparison(args: argparse.Namespace) -> int:
                 print(text)
         except OSError as exc:
             print(f"错误：无法写入区间对比：{exc}", file=sys.stderr)
+            return 2
+    finally:
+        repo.close()
+    return 0
+
+
+def _cmd_daily_char_history(args: argparse.Namespace) -> int:
+    """daily-char-history 子命令（Phase 29-part1，见 ADR-204）：某字逐日轨迹 JSON。
+
+    只读：init_db 仅在库缺日表时补建表（幂等），不改累计表、
+    不改快照、不推进水位、不记账、不记回执。三个参数均为必填
+    （轨迹无缺省语义：缺省取“全部有记录的天”无法定义单字区间
+    端点，且单字必须显式指定）；char 非单字、日期非法或写失败
+    时返回码 2 且不写输出文件。无记录的区间不是错误：输出该字
+    该区间的占位 series 与零 totals。轨迹口径与 Service
+    daily_char_history 同源（build_daily_char_history），设置页
+    QML 入口属 part2 候选。
+    """
+    repo = SqliteCharStatsRepository(db_path=args.db)
+    try:
+        repo.init_db()
+        rows = repo.get_daily_range(args.start, args.end)
+        try:
+            history = build_daily_char_history(rows, args.char, args.start, args.end)
+        except ValueError as exc:
+            print(f"错误：单字轨迹参数非法：{exc}", file=sys.stderr)
+            return 2
+        text = json.dumps(history, ensure_ascii=False, indent=2)
+        try:
+            if args.out:
+                Path(args.out).write_text(text + "\n", encoding="utf-8")
+            else:
+                print(text)
+        except OSError as exc:
+            print(f"错误：无法写入单字轨迹：{exc}", file=sys.stderr)
             return 2
     finally:
         repo.close()
@@ -1092,6 +1128,17 @@ def build_parser() -> argparse.ArgumentParser:
         help="进变化榜的最少练习次数（两区间均须达标，缺省 5）",
     )
     range_comparison.set_defaults(func=_cmd_daily_range_comparison)
+    char_history = sub.add_parser(
+        "daily-char-history", help="某字按日明细逐日轨迹 JSON（只读，不改库）"
+    )
+    char_history.add_argument("--db", default=_default_db(), help="字符统计库路径")
+    char_history.add_argument("--out", default=None, help="输出文件（缺省 stdout）")
+    char_history.add_argument(
+        "--char", required=True, help="要查轨迹的单字（恰好一个字符）"
+    )
+    char_history.add_argument("--start", required=True, help="起始日期 YYYY-MM-DD")
+    char_history.add_argument("--end", required=True, help="结束日期 YYYY-MM-DD")
+    char_history.set_defaults(func=_cmd_daily_char_history)
     daily_export = sub.add_parser(
         "daily-export", help="导出按日明细载体 JSON（只读，不改库）"
     )

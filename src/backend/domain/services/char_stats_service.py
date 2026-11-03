@@ -8,6 +8,7 @@ from ...ports.char_daily_stats_repository import CharDailyStatsRepository
 from ...ports.char_stats_repository import CharStatsRepository
 from ...utils.logger import log_debug, log_debug_enabled
 from .char_daily_report import (
+    build_daily_char_history,
     build_daily_char_ranking,
     build_daily_range_comparison,
     build_daily_range_ranking,
@@ -321,6 +322,25 @@ class CharStatsService:
             top_n=top_n,
             min_count=min_count,
         )
+
+    def daily_char_history(self, char: str, start_day: str, end_day: str) -> dict:
+        """取某字在 [start_day, end_day] 的逐日轨迹（Phase 29-part1，见 ADR-204）。
+
+        先 flush 再读日表（与 daily_range_summary 同款理由——会话内
+        未落库的当日击键也必须计入本字轨迹）。只读聚合，不写库、
+        不改快照、不改合并语义。日仓缺失时返回该字该区间的空轨迹
+        （series 全为占位行、totals 全 0、首末记录日为 None），不抛
+        异常；char 非单字或日期非法时 ValueError。设置页 QML 入口
+        属 part2 候选，本轮不做。
+        """
+        start_day, end_day = check_day_range(start_day, end_day)
+        self.flush()
+        rows = (
+            self._daily_repo.get_daily_range(start_day, end_day)
+            if self._daily_repo is not None
+            else []
+        )
+        return build_daily_char_history(rows, char, start_day, end_day)
 
     def daily_char_ranking(self, day: str, top_n: int = 10, min_count: int = 5) -> dict:
         """取某日的单字榜单（Phase 9-part3，见 ADR-155）。
