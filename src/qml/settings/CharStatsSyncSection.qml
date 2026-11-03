@@ -164,7 +164,12 @@ ColumnLayout {
     // 变化榜的量纲是带符号的百分点差值（进步为负），而该组件
     // 纵轴从 0 起、只画非负量，套用会把进步画成负柱或截断，
     // 且单柱画不出基准 / 对比两端点；故用文本明细同时给出
-    // 两端错误率与差值。导出失败走专用 ExportFailed 处理器，
+    // 两端错误率与差值。Phase 32-part1，见 ADR-211：展示区在
+    // 总量差之后、变化榜文本明细之前再加 DailyRangeComparisonDeltaChart
+    // 发散图（零线居中、进步向左成功色、退步向右警示色，单行文本
+    // 同时给出两端错误率与差值，补齐单柱丢两端点的问题），与
+    // 文本明细共享 dailyRangeComparisonLoaded 门控与同一 Loaded
+    // payload 的两榜列表。导出失败走专用 ExportFailed 处理器，
     // 只改状态行、不碰已展示对比。
     property string dailyRangeComparisonStatusText: qsTr("尚未查看：填基准区间与对比区间（各为 YYYY-MM-DD 闭区间），点“查看区间对比”即可只读聚合两区间总量差与逐字错误率变化榜")
     property int dailyRangeComparisonMinCountShown: 5
@@ -174,6 +179,8 @@ ColumnLayout {
     property string dailyRangeComparisonDeltaText: ""
     property string dailyRangeComparisonImprovedText: ""
     property string dailyRangeComparisonWorsenedText: ""
+    property var dailyRangeComparisonImprovedEntries: []
+    property var dailyRangeComparisonWorsenedEntries: []
     // 按日明细单字历史轨迹（Phase 29-part2，见 ADR-205）：只读
     // 展示某字在闭区间内的逐日轨迹，与 CLI daily-char-history
     // 同口径。Phase 30-part1，见 ADR-207：展示区在逐日文本明细
@@ -828,7 +835,7 @@ ColumnLayout {
         Layout.fillWidth: true
         title: qsTr("区间对比")
         icon.name: "ic_fluent_calendar_20_regular"
-        description: qsTr("只读对比基准区间与对比区间的按日明细：两区间汇总同口径、总量差为对比区间减基准区间、逐字错误率变化榜只收两区间均达标且错误率有变化的字；与 CLI daily-range-comparison 同口径。查看先 flush 再读日表，会话内未落库的当日击键也计入；查看与导出均不写库、不记账、不记回执；两区间重叠合法（如本月 vs 本周），无记录的区间只显示空对比")
+        description: qsTr("只读对比基准区间与对比区间的按日明细：两区间汇总同口径、总量差为对比区间减基准区间、逐字错误率变化榜只收两区间均达标且错误率有变化的字；与 CLI daily-range-comparison 同口径。查看先 flush 再读日表，会话内未落库的当日击键也计入；查看与导出均不写库、不记账、不记回执；两区间重叠合法（如本月 vs 本周），无记录的区间只显示空对比；变化榜另有发散图（进步向左、退步向右，零线居中，单行同时给出两端错误率与差值）")
 
         ColumnLayout {
             spacing: 8
@@ -936,7 +943,9 @@ ColumnLayout {
     // 区间对比展示区（放卡片外，与区间榜单展示区同款全宽布局；
     // Phase 28-part2，见 ADR-202：文本明细在前，不画柱状图——
     // 变化榜量纲为带符号百分点差值，与 Phase 10 柱状图的 0 基线
-    // 纵轴不兼容，且单柱画不出基准 / 对比两端点）。
+    // 纵轴不兼容，且单柱画不出基准 / 对比两端点。Phase 32-part1，
+    // 见 ADR-211：总量差之后、变化榜文本明细之前加发散图，条
+    // 本身只画差值方向与大小，两端点由单行文本补齐）。
     ColumnLayout {
         Layout.fillWidth: true
         spacing: 4
@@ -967,6 +976,18 @@ ColumnLayout {
             text: dailyRangeComparisonDeltaText
             typography: Typography.Body
             color: Theme.currentTheme.colors.textSecondaryColor
+        }
+
+        // Phase 32-part1，见 ADR-211：发散图在总量差之后、变化榜
+        // 文本明细之前，共享 dailyRangeComparisonLoaded 门控与同一
+        // Loaded payload 的两榜列表；高度随行数算出，不固定 212。
+        DailyRangeComparisonDeltaChart {
+            id: dailyRangeComparisonDeltaChart
+            Layout.fillWidth: true
+            Layout.leftMargin: 16
+            Layout.preferredHeight: dailyRangeComparisonDeltaChart.preferredChartHeight
+            improvedEntries: dailyRangeComparisonImprovedEntries
+            worsenedEntries: dailyRangeComparisonWorsenedEntries
         }
 
         Text {
@@ -2335,6 +2356,8 @@ ColumnLayout {
                 .arg(deltaAvg)
             dailyRangeComparisonImprovedText = _formatDailyRangeComparisonEntries(data.most_improved)
             dailyRangeComparisonWorsenedText = _formatDailyRangeComparisonEntries(data.most_worsened)
+            dailyRangeComparisonImprovedEntries = data.most_improved || []
+            dailyRangeComparisonWorsenedEntries = data.most_worsened || []
             dailyRangeComparisonLoaded = true
             dailyRangeComparisonStatusText = qsTr("区间对比已生成（只读，未改库）")
         }
@@ -2345,6 +2368,8 @@ ColumnLayout {
             dailyRangeComparisonDeltaText = ""
             dailyRangeComparisonImprovedText = ""
             dailyRangeComparisonWorsenedText = ""
+            dailyRangeComparisonImprovedEntries = []
+            dailyRangeComparisonWorsenedEntries = []
             dailyRangeComparisonStatusText = qsTr("区间对比失败：%1").arg(message)
         }
         function onCharStatsDailyRangeComparisonExported(data) {
