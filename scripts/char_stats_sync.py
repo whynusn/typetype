@@ -51,6 +51,7 @@ sys.path.insert(0, str(ROOT))
 from src.backend.config.app_paths import char_stats_db_path  # noqa: E402
 from src.backend.domain.services.char_daily_report import (  # noqa: E402
     build_daily_char_ranking,
+    build_daily_range_comparison,
     build_daily_range_ranking,
     build_daily_range_summary,
     build_daily_totals,
@@ -412,6 +413,52 @@ def _cmd_daily_range_ranking(args: argparse.Namespace) -> int:
                 print(text)
         except OSError as exc:
             print(f"错误：无法写入区间榜单：{exc}", file=sys.stderr)
+            return 2
+    finally:
+        repo.close()
+    return 0
+
+
+def _cmd_daily_range_comparison(args: argparse.Namespace) -> int:
+    """daily-range-comparison 子命令（Phase 28-part1，见 ADR-201）：双区间对比 JSON。
+
+    只读：init_db 仅在库缺日表时补建表（幂等），不改累计表、
+    不改快照、不推进水位、不记账、不记回执。四个日期均为必填
+    （对比无缺省语义：缺省取“全部有记录的天”无法定义第二区间），
+    各自先校验为合法闭区间；top_n 或 min_count 非法、写失败时
+    返回码 2 且不写输出文件。无记录的区间不是错误：输出该区间
+    的空汇总与空变化榜。对比口径与 Service daily_range_comparison
+    同源（build_daily_range_comparison），设置页 QML 入口属 part2
+    候选。
+    """
+    repo = SqliteCharStatsRepository(db_path=args.db)
+    try:
+        repo.init_db()
+        rows = repo.get_daily_range(
+            min(args.base_start, args.compare_start),
+            max(args.base_end, args.compare_end),
+        )
+        try:
+            comparison = build_daily_range_comparison(
+                rows,
+                args.base_start,
+                args.base_end,
+                args.compare_start,
+                args.compare_end,
+                top_n=args.top_n,
+                min_count=args.min_count,
+            )
+        except ValueError as exc:
+            print(f"错误：区间对比参数非法：{exc}", file=sys.stderr)
+            return 2
+        text = json.dumps(comparison, ensure_ascii=False, indent=2)
+        try:
+            if args.out:
+                Path(args.out).write_text(text + "\n", encoding="utf-8")
+            else:
+                print(text)
+        except OSError as exc:
+            print(f"错误：无法写入区间对比：{exc}", file=sys.stderr)
             return 2
     finally:
         repo.close()
@@ -1018,6 +1065,33 @@ def build_parser() -> argparse.ArgumentParser:
         help="进榜/进分桶的最少练习次数（缺省 5，防单样本噪声）",
     )
     range_ranking.set_defaults(func=_cmd_daily_range_ranking)
+    range_comparison = sub.add_parser(
+        "daily-range-comparison", help="按日明细双区间对比 JSON（只读，不改库）"
+    )
+    range_comparison.add_argument("--db", default=_default_db(), help="字符统计库路径")
+    range_comparison.add_argument("--out", default=None, help="输出文件（缺省 stdout）")
+    range_comparison.add_argument(
+        "--base-start", required=True, help="基准区间起始日期 YYYY-MM-DD"
+    )
+    range_comparison.add_argument(
+        "--base-end", required=True, help="基准区间结束日期 YYYY-MM-DD"
+    )
+    range_comparison.add_argument(
+        "--compare-start", required=True, help="对比区间起始日期 YYYY-MM-DD"
+    )
+    range_comparison.add_argument(
+        "--compare-end", required=True, help="对比区间结束日期 YYYY-MM-DD"
+    )
+    range_comparison.add_argument(
+        "--top-n", type=int, default=10, help="每变化榜最多条目数（缺省 10）"
+    )
+    range_comparison.add_argument(
+        "--min-count",
+        type=int,
+        default=5,
+        help="进变化榜的最少练习次数（两区间均须达标，缺省 5）",
+    )
+    range_comparison.set_defaults(func=_cmd_daily_range_comparison)
     daily_export = sub.add_parser(
         "daily-export", help="导出按日明细载体 JSON（只读，不改库）"
     )

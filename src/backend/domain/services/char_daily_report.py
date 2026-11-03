@@ -320,3 +320,159 @@ def build_daily_range_ranking(
         "most_practiced": _public(most_practiced),
         "error_rate_buckets": buckets,
     }
+
+
+def _aggregate_range_chars(
+    rows: list[DailyCharStat], start_day: str, end_day: str
+) -> dict[str, dict]:
+    """把 [start_day, end_day] 内日行按字加法聚合（与区间榜单同款语义）。
+
+    返回 {字: {"char_count": int, "error_char_count": int, "total_ms": float}}。
+    区间外行不计入；本函数只供 build_daily_range_comparison 使用，
+    不改动 build_daily_range_ranking 的既有聚合代码。
+    """
+    aggregated: dict[str, dict] = {}
+    for row in rows:
+        if not (start_day <= row.day <= end_day):
+            continue
+        entry = aggregated.setdefault(
+            row.char, {"char_count": 0, "error_char_count": 0, "total_ms": 0.0}
+        )
+        entry["char_count"] += row.char_count
+        entry["error_char_count"] += row.error_char_count
+        entry["total_ms"] += row.total_ms
+    return aggregated
+
+
+def build_daily_range_comparison(
+    rows: list[DailyCharStat],
+    base_start_day: str,
+    base_end_day: str,
+    compare_start_day: str,
+    compare_end_day: str,
+    top_n: int = DEFAULT_TOP_N,
+    min_count: int = DEFAULT_MIN_COUNT,
+) -> dict:
+    """对比两个闭区间的日明细（只读纯函数）。
+
+    Phase 28-part1（见 ADR-201）：区间汇总（build_daily_range_summary）
+    与区间榜单（build_daily_range_ranking）之上的“双区间对比”——回答
+    “后一区间比前一区间练得更好还是更差”。两区间各自先出与
+    build_daily_range_summary 同口径的汇总（base / compare），再出
+    总量差（compare − base）与逐字错误率变化榜：
+
+    - totals_delta：total_keystrokes / total_errors 为整数差；
+      distinct_chars 为字数差；error_rate_pp 为未舍入错误率之差
+      再保留 1 位小数（百分点）；avg_ms 为未舍入加权平均耗时之差
+      再保留 1 位小数。零击键的区间错误率 / 平均耗时按 0.0 计。
+    - most_improved：两区间均达标（聚合次数 >= min_count）的字中
+      错误率下降最多者（delta < 0），按 delta 升序、对比区间次数
+      降序、码点升序，截断 top_n；most_worsened 对称（delta > 0，
+      按 delta 降序、对比区间次数降序、码点升序）。
+    - 只在一区间出现的字没有可比错误率，不进两榜（其练习量仍
+      反映在各自 totals 与 totals_delta 里）；两区间重叠是合法的
+      （如“本月 vs 本周”子集对比），不设重叠拒绝。
+    - 无记录的区间不是错误：汇总全 0、两榜全空、差值按 0 计。
+    - 参数校验：两区间各须为合法闭区间，top_n / min_count 须为
+      >= 1 的整数（布尔除外），否则 ValueError。
+
+    榜单条目字段：ch / baseCount / baseErrorRate / baseAvgMs /
+    compareCount / compareErrorRate / compareAvgMs /
+    deltaErrorRate（百分点，1 位小数）/ deltaAvgMs（1 位小数）。
+    """
+    base_start, base_end = check_day_range(base_start_day, base_end_day)
+    compare_start, compare_end = check_day_range(compare_start_day, compare_end_day)
+    top_n = _check_int("top_n", top_n)
+    min_count = _check_int("min_count", min_count)
+
+    base_summary = build_daily_range_summary(rows, base_start, base_end)
+    compare_summary = build_daily_range_summary(rows, compare_start, compare_end)
+    base_agg = _aggregate_range_chars(rows, base_start, base_end)
+    compare_agg = _aggregate_range_chars(rows, compare_start, compare_end)
+
+    def _rate(agg: dict) -> float:
+        count = agg["char_count"]
+        return (agg["error_char_count"] / count * 100) if count else 0.0
+
+    def _avg(agg: dict) -> float:
+        count = agg["char_count"]
+        return (agg["total_ms"] / count) if count else 0.0
+
+    base_keys = base_summary["total_keystrokes"]
+    compare_keys = compare_summary["total_keystrokes"]
+    base_errors = base_summary["total_errors"]
+    compare_errors = compare_summary["total_errors"]
+    base_rate = (base_errors / base_keys * 100) if base_keys else 0.0
+    compare_rate = (compare_errors / compare_keys * 100) if compare_keys else 0.0
+    base_total_ms = sum(entry["total_ms"] for entry in base_agg.values())
+    compare_total_ms = sum(entry["total_ms"] for entry in compare_agg.values())
+    base_avg = (base_total_ms / base_keys) if base_keys else 0.0
+    compare_avg = (compare_total_ms / compare_keys) if compare_keys else 0.0
+
+    deltas: list[dict] = []
+    for char in sorted(set(base_agg) & set(compare_agg)):
+        base_entry = base_agg[char]
+        compare_entry = compare_agg[char]
+        if (
+            base_entry["char_count"] < min_count
+            or compare_entry["char_count"] < min_count
+        ):
+            continue
+        base_r = _rate(base_entry)
+        compare_r = _rate(compare_entry)
+        base_a = _avg(base_entry)
+        compare_a = _avg(compare_entry)
+        deltas.append(
+            {
+                "ch": char,
+                "baseCount": base_entry["char_count"],
+                "baseErrorRate": round(base_r, 1),
+                "baseAvgMs": round(base_a, 1),
+                "compareCount": compare_entry["char_count"],
+                "compareErrorRate": round(compare_r, 1),
+                "compareAvgMs": round(compare_a, 1),
+                "deltaErrorRate": round(compare_r - base_r, 1),
+                "deltaAvgMs": round(compare_a - base_a, 1),
+                "_delta_rate": compare_r - base_r,
+            }
+        )
+
+    most_improved = sorted(
+        (d for d in deltas if d["_delta_rate"] < 0),
+        key=lambda d: (d["_delta_rate"], -d["compareCount"], d["ch"]),
+    )[:top_n]
+    most_worsened = sorted(
+        (d for d in deltas if d["_delta_rate"] > 0),
+        key=lambda d: (-d["_delta_rate"], -d["compareCount"], d["ch"]),
+    )[:top_n]
+
+    def _public(entries: list[dict]) -> list[dict]:
+        return [
+            {
+                "ch": e["ch"],
+                "baseCount": e["baseCount"],
+                "baseErrorRate": e["baseErrorRate"],
+                "baseAvgMs": e["baseAvgMs"],
+                "compareCount": e["compareCount"],
+                "compareErrorRate": e["compareErrorRate"],
+                "compareAvgMs": e["compareAvgMs"],
+                "deltaErrorRate": e["deltaErrorRate"],
+                "deltaAvgMs": e["deltaAvgMs"],
+            }
+            for e in entries
+        ]
+
+    return {
+        "base": base_summary,
+        "compare": compare_summary,
+        "totals_delta": {
+            "distinct_chars": compare_summary["distinct_chars"]
+            - base_summary["distinct_chars"],
+            "total_keystrokes": compare_keys - base_keys,
+            "total_errors": compare_errors - base_errors,
+            "error_rate_pp": round(compare_rate - base_rate, 1),
+            "avg_ms": round(compare_avg - base_avg, 1),
+        },
+        "most_improved": _public(most_improved),
+        "most_worsened": _public(most_worsened),
+    }

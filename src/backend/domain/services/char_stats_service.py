@@ -9,6 +9,7 @@ from ...ports.char_stats_repository import CharStatsRepository
 from ...utils.logger import log_debug, log_debug_enabled
 from .char_daily_report import (
     build_daily_char_ranking,
+    build_daily_range_comparison,
     build_daily_range_ranking,
     build_daily_range_summary,
     build_daily_totals,
@@ -279,6 +280,46 @@ class CharStatsService:
         )
         return build_daily_range_ranking(
             rows, start_day, end_day, top_n=top_n, min_count=min_count
+        )
+
+    def daily_range_comparison(
+        self,
+        base_start_day: str,
+        base_end_day: str,
+        compare_start_day: str,
+        compare_end_day: str,
+        top_n: int = 10,
+        min_count: int = 5,
+    ) -> dict:
+        """对比两个闭区间的日明细（Phase 28-part1，见 ADR-201）。
+
+        先 flush 再读日表（与 daily_range_summary 同款理由——会话内
+        未落库的当日击键也必须计入对比）。只读聚合，不写库、不改
+        快照、不改合并语义。日仓缺失时返回两区间的空对比结构
+        （汇总全 0、两榜全空、差值全 0），不抛异常；日期或 top_n /
+        min_count 非法时 ValueError。设置页 QML 入口属 part2 候选，
+        本轮不做。
+        """
+        base_start_day, base_end_day = check_day_range(base_start_day, base_end_day)
+        compare_start_day, compare_end_day = check_day_range(
+            compare_start_day, compare_end_day
+        )
+        self.flush()
+        if self._daily_repo is None:
+            rows: list = []
+        else:
+            rows = self._daily_repo.get_daily_range(
+                min(base_start_day, compare_start_day),
+                max(base_end_day, compare_end_day),
+            )
+        return build_daily_range_comparison(
+            rows,
+            base_start_day,
+            base_end_day,
+            compare_start_day,
+            compare_end_day,
+            top_n=top_n,
+            min_count=min_count,
         )
 
     def daily_char_ranking(self, day: str, top_n: int = 10, min_count: int = 5) -> dict:
