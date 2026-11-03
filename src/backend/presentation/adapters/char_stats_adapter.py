@@ -107,6 +107,17 @@ class CharStatsAdapter(QObject):
     charStatsDailyDetailDeletePreviewed = Signal(dict)
     charStatsDailyDetailDeleted = Signal(dict)
     charStatsDailyDetailDeleteFailed = Signal(str)
+    # 按日明细区间汇总 QML 入口（Phase 25-part2，见 ADR-194）：
+    # 只读查看 [start_day, end_day] 闭区间的总量（与 CLI
+    # daily-summary 同口径，见 ADR-193）。成功发 loaded，带
+    # 区间、区间天数、有 / 无记录天数、跨日去重字数、总量、
+    # 错误数、错误率与平均耗时；无服务或区间非法发 failed。
+    # 与删除预览不同：汇总经 Service 先 flush 再读日表，故
+    # 会话内未落库的当日击键也计入，汇总值即当前权威值，
+    # 不是“预览值”。无日仓时 Service 退化为零汇总（仍发
+    # loaded），QML 不得把零汇总读成“无日仓”。
+    charStatsDailyRangeSummaryLoaded = Signal(dict)
+    charStatsDailyRangeSummaryFailed = Signal(str)
     # 守卫导出 QML 入口（Phase 12-part2，见 ADR-166）：守卫成功 /
     # 区间重叠被拒（专用 blocked 信号，带 overlapping 账本行——
     # 拒绝不是失败，不复用 exportFailed，以免被读成“导出失败”）/
@@ -1186,3 +1197,28 @@ class CharStatsAdapter(QObject):
             self.charStatsDailyDetailDeleteFailed.emit(f"按日明细删除校验失败：{exc}")
             return
         self.charStatsDailyDetailDeleted.emit(report)
+
+    def loadDailyRangeSummary(self, start_day: str, end_day: str) -> None:
+        """只读查看 [start_day, end_day] 闭区间的按日明细区间汇总
+        （Phase 25-part2，见 ADR-194）。
+
+        直通 CharStatsService.daily_range_summary：先 flush 再读
+        日表（与 daily_totals 同款理由——会话内未落库的当日击键
+        也必须计入本区间汇总），只读聚合，不写库、不改快照、
+        不改合并语义、不记账、不记回执。无服务或区间非法
+        （服务层 check_day_range 校验）时发 failed；日仓缺失时
+        Service 退化为该区间的零汇总，仍发 loaded，调用方不得
+        把零汇总读成“无日仓”。汇总口径与 CLI daily-summary
+        （ADR-193）逐项一致。
+        """
+        if not self._char_stats_service:
+            self.charStatsDailyRangeSummaryFailed.emit(
+                "字符统计服务不可用，无法查看区间汇总"
+            )
+            return
+        try:
+            summary = self._char_stats_service.daily_range_summary(start_day, end_day)
+        except ValueError as exc:
+            self.charStatsDailyRangeSummaryFailed.emit(f"区间汇总校验失败：{exc}")
+            return
+        self.charStatsDailyRangeSummaryLoaded.emit(summary)

@@ -146,6 +146,10 @@ class Bridge(QObject):
     charStatsDailyDetailDeletePreviewed = Signal(dict)
     charStatsDailyDetailDeleted = Signal(dict)
     charStatsDailyDetailDeleteFailed = Signal(str)
+    # 按日明细区间汇总（Phase 25-part2，见 ADR-194）：Adapter
+    # dailyRangeSummaryLoaded / dailyRangeSummaryFailed 的同名转发。
+    charStatsDailyRangeSummaryLoaded = Signal(dict)
+    charStatsDailyRangeSummaryFailed = Signal(str)
     charStatsDailyDetailGuardedExported = Signal(dict)
     charStatsDailyDetailGuardBlocked = Signal(dict)
     charStatsDailyDetailGuardedExportFailed = Signal(str)
@@ -571,6 +575,12 @@ class Bridge(QObject):
         )
         self._char_stats_adapter.charStatsDailyDetailDeleteFailed.connect(
             self.charStatsDailyDetailDeleteFailed.emit
+        )
+        self._char_stats_adapter.charStatsDailyRangeSummaryLoaded.connect(
+            self.charStatsDailyRangeSummaryLoaded.emit
+        )
+        self._char_stats_adapter.charStatsDailyRangeSummaryFailed.connect(
+            self.charStatsDailyRangeSummaryFailed.emit
         )
         self._char_stats_adapter.charStatsDailyDetailGuardedExported.connect(
             self.charStatsDailyDetailGuardedExported.emit
@@ -1927,6 +1937,18 @@ class Bridge(QObject):
         QML 状态行展示失败原因，不弹确认对话框。
         """
         self._char_stats_adapter.previewDailyDetailDelete(start_day, end_day)
+
+    @Slot(str, str)
+    def loadCharStatsDailyRangeSummary(self, start_day: str, end_day: str) -> None:
+        """查看指定闭区间的按日明细区间汇总（供 QML 与程序化调用，
+        Phase 25-part2，见 ADR-194）。
+
+        只读聚合，与 CLI daily-summary 同口径：先 flush 再读日表，
+        会话内未落库的当日击键也计入；不写库、不记账、不记回执。
+        结果经 charStatsDailyRangeSummaryLoaded / Failed 回到 QML；
+        日仓缺失时仍发 loaded（零汇总），不是失败。
+        """
+        self._char_stats_adapter.loadDailyRangeSummary(start_day, end_day)
 
     @Slot(str, str)
     def deleteCharStatsDailyDetailFrom(self, start_day: str, end_day: str) -> None:

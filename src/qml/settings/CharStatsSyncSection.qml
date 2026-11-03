@@ -123,6 +123,15 @@ ColumnLayout {
     property string pendingDailyDetailDeleteEndDay: ""
     property int pendingDailyDetailDeleteExisting: 0
     property string pendingDailyDetailDeleteDaysText: ""
+    // 按日明细区间汇总（Phase 25-part2，见 ADR-194）：只读查看
+    // 起止日期闭区间的总量（与 CLI daily-summary 同口径，见
+    // ADR-193）；查看先 flush 再读日表，会话内未落库的当日击键
+    // 也计入，汇总值即当前权威值，不是预览值。无日仓时仍展示
+    // 零汇总，不得把零汇总读成“无日仓”；失败时清空展示区，
+    // 只改本卡状态行，不碰删除卡与传输卡的状态。
+    property string dailyRangeSummaryStatusText: qsTr("尚未查看：填起止日期（YYYY-MM-DD，闭区间），点“查看区间汇总”即可只读聚合该区间的总量与覆盖天数")
+    property bool dailyRangeSummaryLoaded: false
+    property string dailyRangeSummaryText: ""
     // 导出区间账本列表（Phase 13-part1，见 ADR-168）：只读查看
     // 本机账本（与 CLI daily-export-ledger 同口径，QML 缺省只展示
     // 指纹前 12 位）；查看不写盘、不记账、不改库。无账本能力时
@@ -450,6 +459,71 @@ ColumnLayout {
                 Layout.fillWidth: true
                 wrapMode: Text.WordWrap
                 text: dailyDetailDeleteStatusText
+                typography: Typography.Caption
+                color: Theme.currentTheme.colors.textSecondaryColor
+            }
+        }
+    }
+
+    SettingCard {
+        Layout.fillWidth: true
+        title: qsTr("区间汇总")
+        icon.name: "ic_fluent_calendar_20_regular"
+        description: qsTr("只读聚合起止日期闭区间内的按日明细：区间天数、有记录 / 无记录天数、跨日去重字数、击键总量、错误数、错误率与平均耗时；与 CLI daily-summary 同口径。查看先 flush 再读日表，会话内未落库的当日击键也计入；查看不写库、不记账、不记回执")
+
+        ColumnLayout {
+            spacing: 8
+
+            RowLayout {
+                spacing: 8
+
+                Text {
+                    typography: Typography.Body
+                    text: qsTr("起止日期")
+                }
+
+                TextField {
+                    id: dailyRangeSummaryStartDayTextField
+                    implicitWidth: 160
+                    placeholderText: qsTr("YYYY-MM-DD")
+                }
+
+                Text {
+                    typography: Typography.Body
+                    text: qsTr("至")
+                }
+
+                TextField {
+                    id: dailyRangeSummaryEndDayTextField
+                    implicitWidth: 160
+                    placeholderText: qsTr("YYYY-MM-DD")
+                }
+            }
+
+            RowLayout {
+                spacing: 8
+
+                Button {
+                    text: qsTr("查看区间汇总")
+                    onClicked: {
+                        if (appBridge) appBridge.loadCharStatsDailyRangeSummary(dailyRangeSummaryStartDayTextField.text.trim(), dailyRangeSummaryEndDayTextField.text.trim())
+                    }
+                }
+            }
+
+            Text {
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+                visible: dailyRangeSummaryLoaded
+                text: dailyRangeSummaryText
+                typography: Typography.Body
+                color: Theme.currentTheme.colors.textSecondaryColor
+            }
+
+            Text {
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+                text: dailyRangeSummaryStatusText
                 typography: Typography.Caption
                 color: Theme.currentTheme.colors.textSecondaryColor
             }
@@ -1557,6 +1631,26 @@ ColumnLayout {
         }
         function onCharStatsDailyDetailDeleteFailed(message) {
             dailyDetailDeleteStatusText = qsTr("按日明细删除失败：%1").arg(message)
+        }
+        function onCharStatsDailyRangeSummaryLoaded(data) {
+            dailyRangeSummaryLoaded = true
+            dailyRangeSummaryText = qsTr("%1 至 %2：共 %3 天，有记录 %4 天，无记录 %5 天，去重 %6 字，击键 %7 次，错误 %8 次，错误率 %9%，平均耗时 %10ms")
+                .arg(data.start_day)
+                .arg(data.end_day)
+                .arg(data.days_in_range)
+                .arg(data.days_with_records)
+                .arg(data.days_without_records)
+                .arg(data.distinct_chars)
+                .arg(data.total_keystrokes)
+                .arg(data.total_errors)
+                .arg(data.error_rate)
+                .arg(data.avg_ms)
+            dailyRangeSummaryStatusText = qsTr("区间汇总已更新（只读聚合，不写库、不记账、不记回执）")
+        }
+        function onCharStatsDailyRangeSummaryFailed(message) {
+            dailyRangeSummaryLoaded = false
+            dailyRangeSummaryText = ""
+            dailyRangeSummaryStatusText = qsTr("区间汇总失败：%1").arg(message)
         }
     }
 }
