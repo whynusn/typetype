@@ -51,6 +51,7 @@ sys.path.insert(0, str(ROOT))
 from src.backend.config.app_paths import char_stats_db_path  # noqa: E402
 from src.backend.domain.services.char_daily_report import (  # noqa: E402
     build_daily_char_ranking,
+    build_daily_range_summary,
     build_daily_totals,
     check_day_range,
 )
@@ -339,6 +340,38 @@ def _cmd_daily_ranking(args: argparse.Namespace) -> int:
                 print(text)
         except OSError as exc:
             print(f"错误：无法写入单字榜单：{exc}", file=sys.stderr)
+            return 2
+    finally:
+        repo.close()
+    return 0
+
+
+def _cmd_daily_summary(args: argparse.Namespace) -> int:
+    """daily-summary 子命令（Phase 25-part1，见 ADR-193）：区间汇总 JSON。
+
+    只读：init_db 仅在库缺日表时补建表（幂等），不改累计表、
+    不改快照、不推进水位。区间缺省语义与 daily / daily-export
+    同款（复用 _resolve_daily_range：双端皆无取全部有记录的天、
+    只给一端取同侧极值、无记录时以今天为两端出零汇总）；日期
+    非法或写失败时返回码 2。汇总口径与 Service daily_range_summary
+    同源（build_daily_range_summary），设置页 QML 入口属 part2 候选。
+    """
+    repo = SqliteCharStatsRepository(db_path=args.db)
+    try:
+        repo.init_db()
+        resolved = _resolve_daily_range(repo, args.start, args.end)
+        if resolved is None:
+            return 2
+        rows, start, end = resolved
+        summary = build_daily_range_summary(rows, start, end)
+        text = json.dumps(summary, ensure_ascii=False, indent=2)
+        try:
+            if args.out:
+                Path(args.out).write_text(text + "\n", encoding="utf-8")
+            else:
+                print(text)
+        except OSError as exc:
+            print(f"错误：无法写入区间汇总：{exc}", file=sys.stderr)
             return 2
     finally:
         repo.close()
@@ -912,6 +945,18 @@ def build_parser() -> argparse.ArgumentParser:
         help="进榜/进分桶的最少练习次数（缺省 5，防单样本噪声）",
     )
     ranking.set_defaults(func=_cmd_daily_ranking)
+    daily_summary = sub.add_parser(
+        "daily-summary", help="按日明细区间汇总 JSON（只读，不改库）"
+    )
+    daily_summary.add_argument("--db", default=_default_db(), help="字符统计库路径")
+    daily_summary.add_argument("--out", default=None, help="输出文件（缺省 stdout）")
+    daily_summary.add_argument(
+        "--start", default=None, help="起始日期 YYYY-MM-DD（缺省为最早记录日）"
+    )
+    daily_summary.add_argument(
+        "--end", default=None, help="结束日期 YYYY-MM-DD（缺省为最晚记录日）"
+    )
+    daily_summary.set_defaults(func=_cmd_daily_summary)
     daily_export = sub.add_parser(
         "daily-export", help="导出按日明细载体 JSON（只读，不改库）"
     )

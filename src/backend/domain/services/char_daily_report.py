@@ -179,3 +179,38 @@ def build_daily_totals(rows: list[DailyCharStat]) -> list[dict]:
             }
         )
     return result
+
+
+def build_daily_range_summary(
+    rows: list[DailyCharStat], start_day: str, end_day: str
+) -> dict:
+    """由日行集汇总 [start_day, end_day] 闭区间的总量（只读纯函数）。
+
+    Phase 25-part1（见 ADR-193）：逐日列表（build_daily_totals）之上
+    的区间聚合——区间内总量、覆盖天数与跨日去重字数，供 Service
+    daily_range_summary 与 CLI daily-summary 消费。不读库、不写库、
+    不改任何输入行；区间外行（调用方误传时）不计入，days_in_range
+    按自然日历算（含无记录的天），口径与 build_daily_totals 一致
+    （error_rate / avg_ms 保留 1 位小数，零击键时为 0.0）。
+    """
+    start, end = check_day_range(start_day, end_day)
+    in_range = [row for row in rows if start <= row.day <= end]
+    days_in_range = (date.fromisoformat(end) - date.fromisoformat(start)).days + 1
+    days_with_records = len({row.day for row in in_range})
+    total_keystrokes = sum(row.char_count for row in in_range)
+    total_errors = sum(row.error_char_count for row in in_range)
+    total_ms = sum(row.total_ms for row in in_range)
+    return {
+        "start_day": start,
+        "end_day": end,
+        "days_in_range": days_in_range,
+        "days_with_records": days_with_records,
+        "days_without_records": days_in_range - days_with_records,
+        "distinct_chars": len({row.char for row in in_range}),
+        "total_keystrokes": total_keystrokes,
+        "total_errors": total_errors,
+        "error_rate": round((total_errors / total_keystrokes * 100), 1)
+        if total_keystrokes
+        else 0.0,
+        "avg_ms": round((total_ms / total_keystrokes), 1) if total_keystrokes else 0.0,
+    }

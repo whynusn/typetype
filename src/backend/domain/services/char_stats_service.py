@@ -9,6 +9,7 @@ from ...ports.char_stats_repository import CharStatsRepository
 from ...utils.logger import log_debug, log_debug_enabled
 from .char_daily_report import (
     build_daily_char_ranking,
+    build_daily_range_summary,
     build_daily_totals,
     check_day,
     check_day_range,
@@ -233,6 +234,24 @@ class CharStatsService:
         if self._daily_repo is None:
             return []
         return build_daily_totals(self._daily_repo.get_daily_range(start_day, end_day))
+
+    def daily_range_summary(self, start_day: str, end_day: str) -> dict:
+        """取 [start_day, end_day] 的区间汇总（Phase 25-part1，见 ADR-193）。
+
+        先 flush 再读日表（与 daily_totals 同款理由——会话内未落库
+        的当日击键也必须计入本区间汇总）。只读聚合，不写库、不改
+        快照、不改合并语义。日仓缺失时返回该区间的零汇总（不抛
+        异常，与无日记录的旧替身兼容）；日期非法或 start > end 时
+        ValueError。设置页 QML 入口属 part2 候选，本轮不做。
+        """
+        start_day, end_day = check_day_range(start_day, end_day)
+        self.flush()
+        rows = (
+            self._daily_repo.get_daily_range(start_day, end_day)
+            if self._daily_repo is not None
+            else []
+        )
+        return build_daily_range_summary(rows, start_day, end_day)
 
     def daily_char_ranking(self, day: str, top_n: int = 10, min_count: int = 5) -> dict:
         """取某日的单字榜单（Phase 9-part3，见 ADR-155）。
