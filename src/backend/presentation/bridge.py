@@ -154,6 +154,13 @@ class Bridge(QObject):
     # dailyRangeSummaryExported / ExportFailed 的同名转发。
     charStatsDailyRangeSummaryExported = Signal(dict)
     charStatsDailyRangeSummaryExportFailed = Signal(str)
+    # 按日明细区间单字榜单（Phase 27-part2，见 ADR-199）：Adapter
+    # dailyRangeRankingLoaded / Failed 与 exported / ExportFailed
+    # 的同名转发。
+    charStatsDailyRangeRankingLoaded = Signal(dict)
+    charStatsDailyRangeRankingFailed = Signal(str)
+    charStatsDailyRangeRankingExported = Signal(dict)
+    charStatsDailyRangeRankingExportFailed = Signal(str)
     charStatsDailyDetailGuardedExported = Signal(dict)
     charStatsDailyDetailGuardBlocked = Signal(dict)
     charStatsDailyDetailGuardedExportFailed = Signal(str)
@@ -591,6 +598,18 @@ class Bridge(QObject):
         )
         self._char_stats_adapter.charStatsDailyRangeSummaryExportFailed.connect(
             self.charStatsDailyRangeSummaryExportFailed.emit
+        )
+        self._char_stats_adapter.charStatsDailyRangeRankingLoaded.connect(
+            self.charStatsDailyRangeRankingLoaded.emit
+        )
+        self._char_stats_adapter.charStatsDailyRangeRankingFailed.connect(
+            self.charStatsDailyRangeRankingFailed.emit
+        )
+        self._char_stats_adapter.charStatsDailyRangeRankingExported.connect(
+            self.charStatsDailyRangeRankingExported.emit
+        )
+        self._char_stats_adapter.charStatsDailyRangeRankingExportFailed.connect(
+            self.charStatsDailyRangeRankingExportFailed.emit
         )
         self._char_stats_adapter.charStatsDailyDetailGuardedExported.connect(
             self.charStatsDailyDetailGuardedExported.emit
@@ -1992,6 +2011,77 @@ class Bridge(QObject):
         """不经对话框导出指定闭区间的按日明细区间汇总到指定路径
         （供测试与程序化调用）。"""
         self._char_stats_adapter.exportDailyRangeSummary(start_day, end_day, path)
+
+    @Slot(str, str)
+    @Slot(str, str, int, int)
+    def loadCharStatsDailyRangeRanking(
+        self,
+        start_day: str,
+        end_day: str,
+        top_n: int = 10,
+        min_count: int = 5,
+    ) -> None:
+        """查看指定闭区间的按日明细区间单字榜单（供 QML 与程序化调用，
+        Phase 27-part2，见 ADR-199）。
+
+        只读聚合，与 CLI daily-range-ranking 同口径：先 flush 再读日表，
+        会话内未落库的当日击键也计入；不写库、不记账、不记回执。
+        结果经 charStatsDailyRangeRankingLoaded / Failed 回到 QML；
+        日仓缺失时仍发 loaded（空榜），不是失败。
+        """
+        self._char_stats_adapter.loadDailyRangeRanking(
+            start_day, end_day, top_n, min_count
+        )
+
+    @Slot(str, str)
+    @Slot(str, str, int, int)
+    def exportCharStatsDailyRangeRanking(
+        self,
+        start_day: str,
+        end_day: str,
+        top_n: int = 10,
+        min_count: int = 5,
+    ) -> None:
+        """打开保存对话框，导出指定闭区间的按日明细区间单字榜单
+        （Phase 27-part2，见 ADR-199）。
+
+        对话框样式与 exportCharStatsDailyRangeSummary 一致：用户取消时
+        不调用 Adapter、不发信号。导出文件即完整榜单 dict（与 CLI
+        daily-range-ranking --out 同口径，导出时重新经 Service 先 flush
+        再聚合，不是上次查看的缓存）；导出只读，不写库、不记账、
+        不记回执。结果经 charStatsDailyRangeRankingExported /
+        ExportFailed 回到 QML，失败不清空已展示的榜单。
+        """
+        from PySide6.QtWidgets import QFileDialog
+
+        dialog = QFileDialog()
+        dialog.setAcceptMode(QFileDialog.AcceptMode.AcceptSave)
+        dialog.setDefaultSuffix("json")
+        dialog.setNameFilter("榜单 JSON (*.json)")
+        dialog.setWindowTitle("导出区间单字榜单")
+        dialog.selectFile("char-stats-daily-range-ranking.json")
+        if dialog.exec():
+            files = dialog.selectedFiles()
+            if files:
+                self.exportCharStatsDailyRangeRankingTo(
+                    start_day, end_day, files[0], top_n, min_count
+                )
+
+    @Slot(str, str, str)
+    @Slot(str, str, str, int, int)
+    def exportCharStatsDailyRangeRankingTo(
+        self,
+        start_day: str,
+        end_day: str,
+        path: str,
+        top_n: int = 10,
+        min_count: int = 5,
+    ) -> None:
+        """不经对话框导出指定闭区间的按日明细区间单字榜单到指定路径
+        （供测试与程序化调用）。"""
+        self._char_stats_adapter.exportDailyRangeRanking(
+            start_day, end_day, path, top_n, min_count
+        )
 
     @Slot(str, str)
     def deleteCharStatsDailyDetailFrom(self, start_day: str, end_day: str) -> None:

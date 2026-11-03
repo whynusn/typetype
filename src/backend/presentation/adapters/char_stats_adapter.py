@@ -126,6 +126,20 @@ class CharStatsAdapter(QObject):
     # 以免清空已展示的汇总；导出本身不记账、不记回执、不改库。
     charStatsDailyRangeSummaryExported = Signal(dict)
     charStatsDailyRangeSummaryExportFailed = Signal(str)
+    # 按日明细区间单字榜单 QML 入口（Phase 27-part2，见 ADR-199）：
+    # 只读查看 [start_day, end_day] 闭区间的跨日聚合三榜（与 CLI
+    # daily-range-ranking 同口径，见 ADR-198）。成功发 loaded，带
+    # 区间、覆盖天数、totals、三榜与分桶；无服务或区间 / top_n /
+    # min_count 非法发 failed。导出走专用 exported / exportFailed
+    # 信号（不复用查看侧 Failed，以免导出失败清空已展示榜单）；
+    # 导出时重新经 Service 先 flush 再聚合，不是上次查看的缓存
+    # payload；导出只读，不写库、不记账、不记回执。无日仓时
+    # Service 退化为空榜（仍发 loaded / 仍导出成功），不得把空榜
+    # 读成“无日仓”。
+    charStatsDailyRangeRankingLoaded = Signal(dict)
+    charStatsDailyRangeRankingFailed = Signal(str)
+    charStatsDailyRangeRankingExported = Signal(dict)
+    charStatsDailyRangeRankingExportFailed = Signal(str)
     # 守卫导出 QML 入口（Phase 12-part2，见 ADR-166）：守卫成功 /
     # 区间重叠被拒（专用 blocked 信号，带 overlapping 账本行——
     # 拒绝不是失败，不复用 exportFailed，以免被读成“导出失败”）/
@@ -1288,5 +1302,114 @@ class CharStatsAdapter(QObject):
                 "path": path,
                 "start_day": summary["start_day"],
                 "end_day": summary["end_day"],
+            }
+        )
+
+    def loadDailyRangeRanking(
+        self,
+        start_day: str,
+        end_day: str,
+        top_n: int = 10,
+        min_count: int = 5,
+    ) -> None:
+        """只读查看 [start_day, end_day] 闭区间的按日明细区间单字榜单
+        （Phase 27-part2，见 ADR-199）。
+
+        直通 CharStatsService.daily_range_ranking：先 flush 再读
+        日表（与 daily_range_summary 同款理由——会话内未落库的
+        当日击键也必须计入本区间榜单），只读聚合，不写库、不改
+        快照、不改合并语义、不记账、不记回执。无服务或区间 /
+        top_n / min_count 非法时发 failed；日仓缺失时 Service
+        退化为该区间的空榜结构，仍发 loaded，调用方不得把空榜
+        读成“无日仓”。榜单口径与 CLI daily-range-ranking
+        （ADR-198）逐项一致：同一字跨日加法聚合后按三榜 +
+        分桶出榜，条目不含单日极值。
+        """
+        if not self._char_stats_service:
+            self.charStatsDailyRangeRankingFailed.emit(
+                "字符统计服务不可用，无法查看区间单字榜单"
+            )
+            return
+        try:
+            ranking = self._char_stats_service.daily_range_ranking(
+                start_day, end_day, top_n=top_n, min_count=min_count
+            )
+        except (ValueError, TypeError) as exc:
+            self.charStatsDailyRangeRankingFailed.emit(f"区间单字榜单校验失败：{exc}")
+            return
+        self.charStatsDailyRangeRankingLoaded.emit(ranking)
+
+    def exportDailyRangeRanking(
+        self,
+        start_day: str,
+        end_day: str,
+        path: str,
+        top_n: int = 10,
+        min_count: int = 5,
+    ) -> None:
+        """把 [start_day, end_day] 闭区间的按日明细区间单字榜单导出为
+        JSON 文件（Phase 27-part2，见 ADR-199）。
+
+        与 loadDailyRangeRanking 同一口径：直通
+        CharStatsService.daily_range_ranking（先 flush 再读日表，
+        故导出文件与刚查看的榜单同为当前权威值，不是上次查看
+        的缓存 payload；不复用已展示 payload，避免会话内新击键
+        落库后导出旧值）。文件内容即完整榜单 dict（与 CLI
+        daily-range-ranking --out 逐项一致），只读：导出不写库、
+        不记账、不记回执、不推进任何水位；无服务、区间 / top_n /
+        min_count 非法或写盘失败时发 exportFailed 信号、不写盘、
+        不发 exported，且不清空已展示的榜单（导出失败走专用
+        信号，不复用查看侧 Failed）。无日仓时 Service 退化为空榜，
+        仍导出成功。
+        """
+        if not self._char_stats_service:
+            self.charStatsDailyRangeRankingExportFailed.emit(
+                "字符统计服务不可用，无法导出区间单字榜单"
+            )
+            return
+        try:
+            ranking = self._char_stats_service.daily_range_ranking(
+                start_day, end_day, top_n=top_n, min_count=min_count
+            )
+            totals = ranking["totals"]
+            _ = (
+                str(ranking["start_day"]),
+                str(ranking["end_day"]),
+                int(totals["distinct_chars"]),
+                int(totals["total_keystrokes"]),
+                list(ranking["weakest_by_error_rate"]),
+                list(ranking["slowest_by_avg_ms"]),
+                list(ranking["most_practiced"]),
+                dict(ranking["error_rate_buckets"]),
+            )
+        except (ValueError, TypeError) as exc:
+            self.charStatsDailyRangeRankingExportFailed.emit(
+                f"区间单字榜单校验失败：{exc}"
+            )
+            return
+        except (KeyError, AttributeError) as exc:
+            self.charStatsDailyRangeRankingExportFailed.emit(
+                f"区间单字榜单损坏，无法导出：{exc}"
+            )
+            return
+        try:
+            Path(path).write_text(
+                json.dumps(ranking, ensure_ascii=False, indent=2) + "\n",
+                encoding="utf-8",
+            )
+        except OSError as exc:
+            self.charStatsDailyRangeRankingExportFailed.emit(
+                f"无法写入区间单字榜单文件：{exc}"
+            )
+            return
+        self.charStatsDailyRangeRankingExported.emit(
+            {
+                "path": path,
+                "start_day": ranking["start_day"],
+                "end_day": ranking["end_day"],
+                "top_n": top_n,
+                "min_count": min_count,
+                "distinct_chars": totals["distinct_chars"],
+                "total_keystrokes": totals["total_keystrokes"],
             }
         )

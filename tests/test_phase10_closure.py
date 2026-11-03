@@ -242,18 +242,20 @@ class TestPhase10QmlSurface:
         assert trend_block.count("DailyTrendMetricChart {") == 2
         # 榜单展示区：最弱图 → 最慢图 → 练得最多图 → 文本明细，
         # 共享 dailyRankingLoaded 门控与同一 Loaded payload。
-        assert qml.count("DailyRankingBarChart {") == 3
-        first_bar = qml.index("DailyRankingBarChart {")
-        second_bar = qml.index("DailyRankingBarChart {", first_bar + 1)
-        third_bar = qml.index("DailyRankingBarChart {", second_bar + 1)
-        totals_idx = qml.index("text: dailyRankingTotalsText")
-        assert first_bar < second_bar < third_bar < totals_idx
-        assert '"errorRate"' in qml[first_bar : first_bar + 500]
-        assert '"avgMs"' in qml[second_bar : second_bar + 500]
-        assert '"charCount"' in qml[third_bar : third_bar + 500]
+        # Phase 27-part2（ADR-199）起 Section 另有一组区间榜单图，
+        # 全文件 DailyRankingBarChart 不再恰为 3 份；顺序断言收窄
+        # 到今日榜单展示区内，今日三榜的顺序契约本身不变。
         ranking_block = qml[qml.index("visible: dailyRankingLoaded") :]
         ranking_block = ranking_block[: ranking_block.index("dailyRankingStatusText")]
         assert ranking_block.count("DailyRankingBarChart {") == 3
+        first_bar = ranking_block.index("DailyRankingBarChart {")
+        second_bar = ranking_block.index("DailyRankingBarChart {", first_bar + 1)
+        third_bar = ranking_block.index("DailyRankingBarChart {", second_bar + 1)
+        totals_idx = ranking_block.index("text: dailyRankingTotalsText")
+        assert first_bar < second_bar < third_bar < totals_idx
+        assert '"errorRate"' in ranking_block[first_bar : first_bar + 500]
+        assert '"avgMs"' in ranking_block[second_bar : second_bar + 500]
+        assert '"charCount"' in ranking_block[third_bar : third_bar + 500]
 
     def test_failed_clears_and_export_failed_is_isolated(self):
         qml = SECTION.read_text(encoding="utf-8")

@@ -132,6 +132,27 @@ ColumnLayout {
     property string dailyRangeSummaryStatusText: qsTr("尚未查看：填起止日期（YYYY-MM-DD，闭区间），点“查看区间汇总”即可只读聚合该区间的总量与覆盖天数")
     property bool dailyRangeSummaryLoaded: false
     property string dailyRangeSummaryText: ""
+    // 按日明细区间单字榜单（Phase 27-part2，见 ADR-199）：只读查看
+    // 起止日期闭区间的跨日聚合三榜（与 CLI daily-range-ranking
+    // 同口径，见 ADR-198；totals 与区间汇总同源，条目不含单日
+    // 极值）。查看先 flush 再读日表，会话内未落库的当日击键
+    // 也计入，榜单值即当前权威值，不是预览值。无日仓时仍展示
+    // 空榜，不得把空榜读成“无日仓”；失败时清空展示区，只改
+    // 本卡状态行，不碰区间汇总卡的状态。展示区复用 Phase 10
+    // DailyRankingBarChart（三榜各一图，分图不合图），放卡片外
+    // 与今日榜单展示区同款全宽布局；导出失败走专用
+    // ExportFailed 处理器，只改状态行、不碰已展示榜单。
+    property string dailyRangeRankingStatusText: qsTr("尚未查看：填起止日期（YYYY-MM-DD，闭区间），点“查看区间单字榜单”即可只读聚合该区间的弱字三榜")
+    property int dailyRangeRankingMinCountShown: 5
+    property bool dailyRangeRankingLoaded: false
+    property string dailyRangeRankingTotalsText: ""
+    property string dailyRangeRankingWeakestText: ""
+    property string dailyRangeRankingSlowestText: ""
+    property string dailyRangeRankingMostText: ""
+    property string dailyRangeRankingBucketsText: ""
+    property var dailyRangeRankingWeakestEntries: []
+    property var dailyRangeRankingSlowestEntries: []
+    property var dailyRangeRankingMostEntries: []
     // 导出区间账本列表（Phase 13-part1，见 ADR-168）：只读查看
     // 本机账本（与 CLI daily-export-ledger 同口径，QML 缺省只展示
     // 指纹前 12 位）；查看不写盘、不记账、不改库。无账本能力时
@@ -178,6 +199,25 @@ ColumnLayout {
     function _formatDailyRankingEntries(entries, mode) {
         if (!entries || entries.length === 0)
             return qsTr("暂无达标字（需至少 %1 次才进榜）").arg(dailyRankingMinCountShown)
+        var parts = []
+        for (var i = 0; i < entries.length; i++) {
+            var e = entries[i]
+            if (mode === "error")
+                parts.push(e.ch + " " + e.errorRate + "%（" + e.charCount + "次）")
+            else if (mode === "slow")
+                parts.push(e.ch + " " + e.avgMs + "ms（" + e.charCount + "次）")
+            else
+                parts.push(e.ch + " " + e.charCount + "次")
+        }
+        return parts.join("、")
+    }
+
+    // Phase 27-part2，见 ADR-199：与 _formatDailyRankingEntries
+    // 同款条目文案，空榜提示取本卡的最低次数（不用今日榜单的
+    // dailyRankingMinCountShown，以免两卡参数不同时文案串位）。
+    function _formatDailyRangeRankingEntries(entries, mode) {
+        if (!entries || entries.length === 0)
+            return qsTr("暂无达标字（需至少 %1 次才进榜）").arg(dailyRangeRankingMinCountShown)
         var parts = []
         for (var i = 0; i < entries.length; i++) {
             var e = entries[i]
@@ -535,6 +575,177 @@ ColumnLayout {
                 color: Theme.currentTheme.colors.textSecondaryColor
             }
         }
+    }
+
+    SettingCard {
+        Layout.fillWidth: true
+        title: qsTr("区间单字榜单")
+        icon.name: "ic_fluent_calendar_20_regular"
+        description: qsTr("只读聚合起止日期闭区间内的单字三榜：最弱（错误率最高）、最慢（平均耗时最高）、练得最多，及错误率分桶；与 CLI daily-range-ranking 同口径，同一字跨日先加法聚合再出榜，条目不含单日极值。查看先 flush 再读日表，会话内未落库的当日击键也计入；查看与导出均不写库、不记账、不记回执；无记录的区间只显示空榜")
+
+        ColumnLayout {
+            spacing: 8
+
+            RowLayout {
+                spacing: 8
+
+                Text {
+                    typography: Typography.Body
+                    text: qsTr("起止日期")
+                }
+
+                TextField {
+                    id: dailyRangeRankingStartDayTextField
+                    implicitWidth: 160
+                    placeholderText: qsTr("YYYY-MM-DD")
+                }
+
+                Text {
+                    typography: Typography.Body
+                    text: qsTr("至")
+                }
+
+                TextField {
+                    id: dailyRangeRankingEndDayTextField
+                    implicitWidth: 160
+                    placeholderText: qsTr("YYYY-MM-DD")
+                }
+            }
+
+            RowLayout {
+                spacing: 8
+
+                Text {
+                    typography: Typography.Body
+                    text: qsTr("榜单字数")
+                }
+
+                SpinBox {
+                    id: dailyRangeRankingTopNSpinBox
+                    from: 1
+                    to: 50
+                    value: 10
+                }
+
+                Text {
+                    typography: Typography.Body
+                    text: qsTr("最低次数")
+                }
+
+                SpinBox {
+                    id: dailyRangeRankingMinCountSpinBox
+                    from: 1
+                    to: 100
+                    value: 5
+                }
+            }
+
+            RowLayout {
+                spacing: 8
+
+                Button {
+                    text: qsTr("查看区间单字榜单")
+                    onClicked: {
+                        if (appBridge) appBridge.loadCharStatsDailyRangeRanking(dailyRangeRankingStartDayTextField.text.trim(), dailyRangeRankingEndDayTextField.text.trim(), dailyRangeRankingTopNSpinBox.value, dailyRangeRankingMinCountSpinBox.value)
+                    }
+                }
+
+                Button {
+                    text: qsTr("导出区间单字榜单")
+                    onClicked: {
+                        if (appBridge) appBridge.exportCharStatsDailyRangeRanking(dailyRangeRankingStartDayTextField.text.trim(), dailyRangeRankingEndDayTextField.text.trim(), dailyRangeRankingTopNSpinBox.value, dailyRangeRankingMinCountSpinBox.value)
+                    }
+                }
+            }
+        }
+    }
+
+    // 区间榜单展示区（放卡片外，与今日榜单展示区同款全宽布局；
+    // Phase 27-part2，见 ADR-199：柱状图在前、文本明细在后，
+    // 共享 dailyRangeRankingLoaded 门控与同一 Loaded payload；
+    // 三榜量纲不同（% / ms / 次），各一图一轴，不合图、不双轴）。
+    ColumnLayout {
+        Layout.fillWidth: true
+        spacing: 4
+        visible: dailyRangeRankingLoaded
+
+        DailyRankingBarChart {
+            Layout.fillWidth: true
+            Layout.preferredHeight: 212
+            rankingEntries: dailyRangeRankingWeakestEntries
+            metricField: "errorRate"
+            chartTitle: qsTr("最弱（错误率最高）")
+        }
+
+        DailyRankingBarChart {
+            Layout.fillWidth: true
+            Layout.preferredHeight: 212
+            rankingEntries: dailyRangeRankingSlowestEntries
+            metricField: "avgMs"
+            chartTitle: qsTr("最慢（平均耗时最高）")
+        }
+
+        DailyRankingBarChart {
+            Layout.fillWidth: true
+            Layout.preferredHeight: 212
+            rankingEntries: dailyRangeRankingMostEntries
+            metricField: "charCount"
+            chartTitle: qsTr("练得最多")
+        }
+
+        Text {
+            Layout.fillWidth: true
+            Layout.leftMargin: 16
+            wrapMode: Text.WordWrap
+            text: dailyRangeRankingTotalsText
+            typography: Typography.Body
+            color: Theme.currentTheme.colors.textSecondaryColor
+        }
+
+        Text {
+            Layout.fillWidth: true
+            Layout.leftMargin: 16
+            wrapMode: Text.WordWrap
+            text: qsTr("最弱（错误率最高）：%1").arg(dailyRangeRankingWeakestText)
+            typography: Typography.Caption
+            color: Theme.currentTheme.colors.textSecondaryColor
+        }
+
+        Text {
+            Layout.fillWidth: true
+            Layout.leftMargin: 16
+            wrapMode: Text.WordWrap
+            text: qsTr("最慢（平均耗时最高）：%1").arg(dailyRangeRankingSlowestText)
+            typography: Typography.Caption
+            color: Theme.currentTheme.colors.textSecondaryColor
+        }
+
+        Text {
+            Layout.fillWidth: true
+            Layout.leftMargin: 16
+            wrapMode: Text.WordWrap
+            text: qsTr("练得最多：%1").arg(dailyRangeRankingMostText)
+            typography: Typography.Caption
+            color: Theme.currentTheme.colors.textSecondaryColor
+        }
+
+        Text {
+            Layout.fillWidth: true
+            Layout.leftMargin: 16
+            wrapMode: Text.WordWrap
+            text: qsTr("错误率分桶（零错 / 低 / 中 / 高）：%1").arg(dailyRangeRankingBucketsText)
+            typography: Typography.Caption
+            color: Theme.currentTheme.colors.textSecondaryColor
+        }
+    }
+
+    Text {
+        Layout.fillWidth: true
+        Layout.leftMargin: 16
+        wrapMode: Text.WordWrap
+        text: dailyRangeRankingStatusText
+        typography: Typography.Caption
+        color: Theme.currentTheme.colors.textSecondaryColor
     }
 
     SettingCard {
@@ -1664,6 +1875,48 @@ ColumnLayout {
         }
         function onCharStatsDailyRangeSummaryExportFailed(message) {
             dailyRangeSummaryStatusText = qsTr("区间汇总导出失败：%1").arg(message)
+        }
+        function onCharStatsDailyRangeRankingLoaded(data) {
+            dailyRangeRankingMinCountShown = dailyRangeRankingMinCountSpinBox.value
+            var totals = data.totals || {}
+            dailyRangeRankingTotalsText = qsTr("%1 至 %2：共 %3 字，%4 次击键，%5 次错误，错误率 %6%，平均耗时 %7ms（有记录 %8 天）")
+                .arg(data.start_day || "")
+                .arg(data.end_day || "")
+                .arg(totals.distinct_chars || 0)
+                .arg(totals.total_keystrokes || 0)
+                .arg(totals.total_errors || 0)
+                .arg(totals.error_rate || 0)
+                .arg(totals.avg_ms || 0)
+                .arg(data.days_with_records || 0)
+            dailyRangeRankingWeakestEntries = data.weakest_by_error_rate || []
+            dailyRangeRankingSlowestEntries = data.slowest_by_avg_ms || []
+            dailyRangeRankingMostEntries = data.most_practiced || []
+            dailyRangeRankingWeakestText = _formatDailyRangeRankingEntries(data.weakest_by_error_rate, "error")
+            dailyRangeRankingSlowestText = _formatDailyRangeRankingEntries(data.slowest_by_avg_ms, "slow")
+            dailyRangeRankingMostText = _formatDailyRangeRankingEntries(data.most_practiced, "count")
+            var buckets = data.error_rate_buckets || {}
+            dailyRangeRankingBucketsText = (buckets.zero || 0) + " / " + (buckets.low || 0)
+                + " / " + (buckets.medium || 0) + " / " + (buckets.high || 0)
+            dailyRangeRankingLoaded = true
+            dailyRangeRankingStatusText = qsTr("区间单字榜单已生成（只读，未改库）")
+        }
+        function onCharStatsDailyRangeRankingFailed(message) {
+            dailyRangeRankingLoaded = false
+            dailyRangeRankingWeakestEntries = []
+            dailyRangeRankingSlowestEntries = []
+            dailyRangeRankingMostEntries = []
+            dailyRangeRankingStatusText = qsTr("区间单字榜单生成失败：%1").arg(message)
+        }
+        function onCharStatsDailyRangeRankingExported(data) {
+            dailyRangeRankingStatusText = qsTr("区间单字榜单已导出：%1（%2 至 %3，榜单 %4 条，最低 %5 次）")
+                .arg(data.path)
+                .arg(data.start_day)
+                .arg(data.end_day)
+                .arg(data.top_n)
+                .arg(data.min_count)
+        }
+        function onCharStatsDailyRangeRankingExportFailed(message) {
+            dailyRangeRankingStatusText = qsTr("区间单字榜单导出失败：%1").arg(message)
         }
     }
 }

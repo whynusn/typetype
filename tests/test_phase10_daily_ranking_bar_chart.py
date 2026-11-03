@@ -174,27 +174,36 @@ class TestRankingBarChartQmlContract:
 
     def test_section_wires_three_bar_charts_in_order(self):
         qml = SECTION.read_text(encoding="utf-8")
-        assert qml.count("DailyRankingBarChart {") == 3
-        first = qml.index("DailyRankingBarChart {")
-        second = qml.index("DailyRankingBarChart {", first + 1)
-        third = qml.index("DailyRankingBarChart {", second + 1)
-        totals_idx = qml.index("text: dailyRankingTotalsText")
+        # Phase 27-part2（ADR-199）起 Section 另有一组区间榜单图，
+        # 全文件 DailyRankingBarChart 不再恰为 3 份；顺序断言收窄
+        # 到今日榜单展示区内（visible: dailyRankingLoaded 门控区），
+        # 今日三榜的顺序契约本身不变。
+        display = qml[qml.index("visible: dailyRankingLoaded") :]
+        display = display[: display.index("dailyRankingStatusText")]
+        assert display.count("DailyRankingBarChart {") == 3
+        first = display.index("DailyRankingBarChart {")
+        second = display.index("DailyRankingBarChart {", first + 1)
+        third = display.index("DailyRankingBarChart {", second + 1)
+        totals_idx = display.index("text: dailyRankingTotalsText")
         # 顺序：最弱图 → 最慢图 → 练得最多图 → 文本明细。
         assert first < second < third < totals_idx
-        assert '"errorRate"' in qml[first : first + 500]
-        assert '"avgMs"' in qml[second : second + 500]
-        assert '"charCount"' in qml[third : third + 500]
+        assert '"errorRate"' in display[first : first + 500]
+        assert '"avgMs"' in display[second : second + 500]
+        assert '"charCount"' in display[third : third + 500]
         for block in (
-            qml[first : first + 500],
-            qml[second : second + 500],
-            qml[third : third + 500],
+            display[first : first + 500],
+            display[second : second + 500],
+            display[third : third + 500],
         ):
             assert "Layout.preferredHeight: 212" in block
-        assert "rankingEntries: dailyRankingWeakestEntries" in qml[first : first + 500]
         assert (
-            "rankingEntries: dailyRankingSlowestEntries" in qml[second : second + 500]
+            "rankingEntries: dailyRankingWeakestEntries" in display[first : first + 500]
         )
-        assert "rankingEntries: dailyRankingMostEntries" in qml[third : third + 500]
+        assert (
+            "rankingEntries: dailyRankingSlowestEntries"
+            in display[second : second + 500]
+        )
+        assert "rankingEntries: dailyRankingMostEntries" in display[third : third + 500]
         # 三张图都在 dailyRankingLoaded 门控的榜单展示区内，
         # 失败时整区隐藏、不残留旧图。
         display = qml[qml.index("visible: dailyRankingLoaded") :]
