@@ -51,6 +51,7 @@ sys.path.insert(0, str(ROOT))
 from src.backend.config.app_paths import char_stats_db_path  # noqa: E402
 from src.backend.domain.services.char_daily_report import (  # noqa: E402
     build_daily_char_ranking,
+    build_daily_range_ranking,
     build_daily_range_summary,
     build_daily_totals,
     check_day_range,
@@ -372,6 +373,45 @@ def _cmd_daily_summary(args: argparse.Namespace) -> int:
                 print(text)
         except OSError as exc:
             print(f"错误：无法写入区间汇总：{exc}", file=sys.stderr)
+            return 2
+    finally:
+        repo.close()
+    return 0
+
+
+def _cmd_daily_range_ranking(args: argparse.Namespace) -> int:
+    """daily-range-ranking 子命令（Phase 27-part1，见 ADR-198）：区间单字榜单 JSON。
+
+    只读：init_db 仅在库缺日表时补建表（幂等），不改累计表、
+    不改快照、不推进水位、不记账、不记回执。区间缺省语义与
+    daily-summary 同款（复用 _resolve_daily_range）；日期、top_n
+    或 min_count 非法、写失败时返回码 2 且不写输出文件。无记录
+    的区间不是错误：输出该区间的空榜结构。榜单口径与 Service
+    daily_range_ranking 同源（build_daily_range_ranking），设置页
+    QML 入口属 part2 候选。
+    """
+    repo = SqliteCharStatsRepository(db_path=args.db)
+    try:
+        repo.init_db()
+        resolved = _resolve_daily_range(repo, args.start, args.end)
+        if resolved is None:
+            return 2
+        rows, start, end = resolved
+        try:
+            ranking = build_daily_range_ranking(
+                rows, start, end, top_n=args.top_n, min_count=args.min_count
+            )
+        except ValueError as exc:
+            print(f"错误：区间榜单参数非法：{exc}", file=sys.stderr)
+            return 2
+        text = json.dumps(ranking, ensure_ascii=False, indent=2)
+        try:
+            if args.out:
+                Path(args.out).write_text(text + "\n", encoding="utf-8")
+            else:
+                print(text)
+        except OSError as exc:
+            print(f"错误：无法写入区间榜单：{exc}", file=sys.stderr)
             return 2
     finally:
         repo.close()
@@ -957,6 +997,27 @@ def build_parser() -> argparse.ArgumentParser:
         "--end", default=None, help="结束日期 YYYY-MM-DD（缺省为最晚记录日）"
     )
     daily_summary.set_defaults(func=_cmd_daily_summary)
+    range_ranking = sub.add_parser(
+        "daily-range-ranking", help="按日明细区间单字榜单 JSON（只读，不改库）"
+    )
+    range_ranking.add_argument("--db", default=_default_db(), help="字符统计库路径")
+    range_ranking.add_argument("--out", default=None, help="输出文件（缺省 stdout）")
+    range_ranking.add_argument(
+        "--start", default=None, help="起始日期 YYYY-MM-DD（缺省为最早记录日）"
+    )
+    range_ranking.add_argument(
+        "--end", default=None, help="结束日期 YYYY-MM-DD（缺省为最晚记录日）"
+    )
+    range_ranking.add_argument(
+        "--top-n", type=int, default=10, help="每榜单最多条目数（缺省 10）"
+    )
+    range_ranking.add_argument(
+        "--min-count",
+        type=int,
+        default=5,
+        help="进榜/进分桶的最少练习次数（缺省 5，防单样本噪声）",
+    )
+    range_ranking.set_defaults(func=_cmd_daily_range_ranking)
     daily_export = sub.add_parser(
         "daily-export", help="导出按日明细载体 JSON（只读，不改库）"
     )

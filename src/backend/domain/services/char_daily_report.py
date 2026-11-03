@@ -214,3 +214,109 @@ def build_daily_range_summary(
         else 0.0,
         "avg_ms": round((total_ms / total_keystrokes), 1) if total_keystrokes else 0.0,
     }
+
+
+def build_daily_range_ranking(
+    rows: list[DailyCharStat],
+    start_day: str,
+    end_day: str,
+    top_n: int = DEFAULT_TOP_N,
+    min_count: int = DEFAULT_MIN_COUNT,
+) -> dict:
+    """由日行集构建 [start_day, end_day] 闭区间的单字榜单（只读纯函数）。
+
+    Phase 27-part1（见 ADR-198）：区间汇总（build_daily_range_summary）
+    之上的“区间弱字复盘”——把某日榜单（build_daily_char_ranking）
+    的样本从单日放宽到整个闭区间：同一字跨日先加法聚合（与日表
+    合并语义一致：计数 / 错误数 / 总耗时相加），再按 Phase 8 /
+    Phase 9-part3 同款三榜 + 分桶口径出榜。totals 与区间汇总同源
+    （复用 build_daily_range_summary 的总量字段），榜单条目不含
+    day / min_ms / max_ms（跨日聚合后单日极值无意义），只含
+    ch / charCount / errorCharCount / errorRate / avgMs（1 位小数）。
+    区间外行不计入；无记录的区间不是错误：totals 全 0、三榜与
+    分桶全空。参数校验与单日榜单一致，否则 ValueError。
+    """
+    start, end = check_day_range(start_day, end_day)
+    top_n = _check_int("top_n", top_n)
+    min_count = _check_int("min_count", min_count)
+
+    summary = build_daily_range_summary(rows, start, end)
+    aggregated: dict[str, dict] = {}
+    for row in rows:
+        if not (start <= row.day <= end):
+            continue
+        entry = aggregated.setdefault(
+            row.char, {"char_count": 0, "error_char_count": 0, "total_ms": 0.0}
+        )
+        entry["char_count"] += row.char_count
+        entry["error_char_count"] += row.error_char_count
+        entry["total_ms"] += row.total_ms
+
+    qualified: list[dict] = []
+    for char, agg in aggregated.items():
+        if agg["char_count"] < min_count:
+            continue
+        count = agg["char_count"]
+        errors = agg["error_char_count"]
+        qualified.append(
+            {
+                "ch": char,
+                "charCount": count,
+                "errorCharCount": errors,
+                "errorRate": round((errors / count * 100), 1) if count else 0.0,
+                "avgMs": round((agg["total_ms"] / count), 1) if count else 0.0,
+                "_rate": (errors / count * 100) if count else 0.0,
+                "_avg": (agg["total_ms"] / count) if count else 0.0,
+            }
+        )
+
+    weakest = sorted(qualified, key=lambda e: (-e["_rate"], -e["charCount"], e["ch"]))[
+        :top_n
+    ]
+    slowest = sorted(qualified, key=lambda e: (-e["_avg"], -e["charCount"], e["ch"]))[
+        :top_n
+    ]
+    most_practiced = sorted(qualified, key=lambda e: (-e["charCount"], e["ch"]))[:top_n]
+
+    buckets = {"zero": 0, "low": 0, "medium": 0, "high": 0}
+    for entry in qualified:
+        rate = entry["_rate"]
+        if rate == 0:
+            buckets["zero"] += 1
+        elif rate <= _BUCKET_LOW_MAX:
+            buckets["low"] += 1
+        elif rate <= _BUCKET_MEDIUM_MAX:
+            buckets["medium"] += 1
+        else:
+            buckets["high"] += 1
+
+    def _public(entries: list[dict]) -> list[dict]:
+        return [
+            {
+                "ch": e["ch"],
+                "charCount": e["charCount"],
+                "errorCharCount": e["errorCharCount"],
+                "errorRate": e["errorRate"],
+                "avgMs": e["avgMs"],
+            }
+            for e in entries
+        ]
+
+    return {
+        "start_day": start,
+        "end_day": end,
+        "days_in_range": summary["days_in_range"],
+        "days_with_records": summary["days_with_records"],
+        "days_without_records": summary["days_without_records"],
+        "totals": {
+            "distinct_chars": summary["distinct_chars"],
+            "total_keystrokes": summary["total_keystrokes"],
+            "total_errors": summary["total_errors"],
+            "error_rate": summary["error_rate"],
+            "avg_ms": summary["avg_ms"],
+        },
+        "weakest_by_error_rate": _public(weakest),
+        "slowest_by_avg_ms": _public(slowest),
+        "most_practiced": _public(most_practiced),
+        "error_rate_buckets": buckets,
+    }
