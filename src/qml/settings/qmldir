@@ -14,6 +14,7 @@ DailyTrendMetricChart 254.0 DailyTrendMetricChart.qml
 DailyCharHistoryChart 254.0 DailyCharHistoryChart.qml
 DailyCharHistoryMetricChart 254.0 DailyCharHistoryMetricChart.qml
 DailyCharHistoryRangeChart 254.0 DailyCharHistoryRangeChart.qml
+DailyCharHistoryErrorCountChart 254.0 DailyCharHistoryErrorCountChart.qml
 DailyRangeComparisonDeltaChart 254.0 DailyRangeComparisonDeltaChart.qml
 TypingSection 254.0 TypingSection.qml
 ScoreTextSection 254.0 ScoreTextSection.qml
