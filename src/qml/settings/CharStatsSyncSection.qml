@@ -174,6 +174,19 @@ ColumnLayout {
     property string dailyRangeComparisonDeltaText: ""
     property string dailyRangeComparisonImprovedText: ""
     property string dailyRangeComparisonWorsenedText: ""
+    // 按日明细单字历史轨迹（Phase 29-part2，见 ADR-205）：只读
+    // 展示某字在闭区间内的逐日轨迹，与 CLI daily-char-history
+    // 同口径。展示区用逐日文本明细，不画折线图：ADR-204 有意
+    // 未定的占位天画法（断点还是零点）一日不定，折线一日不画
+    // ——文本明细里无记录天明示“无记录”，与“练了但全对 /
+    // 全错”可区分，强行画图反而会把两者压成同一种点。轨迹
+    // 不设 min_count 门槛，练 1 次的字也有轨迹；查看与导出均
+    // 不写库、不记账、不记回执。导出失败走专用 ExportFailed
+    // 处理器，只改状态行、不碰已展示轨迹。
+    property string dailyCharHistoryStatusText: qsTr("尚未查看：填一个字与起止日期（各为 YYYY-MM-DD 闭区间），点“查看单字轨迹”即可只读聚合该字逐日击键与错误率")
+    property bool dailyCharHistoryLoaded: false
+    property string dailyCharHistoryTotalsText: ""
+    property string dailyCharHistorySeriesText: ""
     // 导出区间账本列表（Phase 13-part1，见 ADR-168）：只读查看
     // 本机账本（与 CLI daily-export-ledger 同口径，QML 缺省只展示
     // 指纹前 12 位）；查看不写盘、不记账、不改库。无账本能力时
@@ -266,6 +279,24 @@ ColumnLayout {
             parts.push(e.ch + " " + e.baseErrorRate + "% → " + e.compareErrorRate + "%（" + delta + "百分点，基准 " + e.baseCount + "次 / 对比 " + e.compareCount + "次）")
         }
         return parts.join("、")
+    }
+
+    // Phase 29-part2，见 ADR-205：逐日轨迹条目文案。无记录天
+    // 明示“无记录”，不与 0% 错误率的有记录天混同；有记录天
+    // 同时给出击键 / 错误 / 错误率 / 平均耗时四项，拐点定位
+    // 靠逐日数值对比，不靠折线形状。
+    function _formatDailyCharHistorySeries(series) {
+        if (!series || series.length === 0)
+            return qsTr("暂无轨迹（区间内无记录天）")
+        var parts = []
+        for (var i = 0; i < series.length; i++) {
+            var d = series[i]
+            if (!d.hasRecord)
+                parts.push(d.day + "：无记录")
+            else
+                parts.push(d.day + "：" + d.charCount + "次，错误 " + d.errorCharCount + "次，错误率 " + d.errorRate + "%，平均 " + d.avgMs + "ms")
+        }
+        return parts.join("\n")
     }
 
     function _formatDailyExportLedger(entries, fullFingerprint) {
@@ -954,6 +985,109 @@ ColumnLayout {
         Layout.leftMargin: 16
         wrapMode: Text.WordWrap
         text: dailyRangeComparisonStatusText
+        typography: Typography.Caption
+        color: Theme.currentTheme.colors.textSecondaryColor
+    }
+
+    SettingCard {
+        Layout.fillWidth: true
+        title: qsTr("单字历史轨迹")
+        icon.name: "ic_fluent_calendar_20_regular"
+        description: qsTr("只读查看某字在闭区间内的逐日轨迹：同日多行加法聚合、按自然日历逐日展开含无记录占位天、区间聚合不受最低次数门槛影响；与 CLI daily-char-history 同口径。查看先 flush 再读日表，会话内未落库的当日击键也计入；查看与导出均不写库、不记账、不记回执；无记录的区间只显示占位轨迹。展示区为逐日文本明细，不画折线图——占位天在折线上的断点还是零点画法尚未定，文本明细里无记录天明示“无记录”，与练了但全对 / 全错可区分")
+
+        ColumnLayout {
+            spacing: 8
+
+            RowLayout {
+                spacing: 8
+
+                Text {
+                    typography: Typography.Body
+                    text: qsTr("字")
+                }
+
+                TextField {
+                    id: dailyCharHistoryCharTextField
+                    implicitWidth: 80
+                    maximumLength: 1
+                    placeholderText: qsTr("单个字")
+                }
+
+                Text {
+                    typography: Typography.Body
+                    text: qsTr("起止日期")
+                }
+
+                TextField {
+                    id: dailyCharHistoryStartDayTextField
+                    implicitWidth: 160
+                    placeholderText: qsTr("YYYY-MM-DD")
+                }
+
+                Text {
+                    typography: Typography.Body
+                    text: qsTr("至")
+                }
+
+                TextField {
+                    id: dailyCharHistoryEndDayTextField
+                    implicitWidth: 160
+                    placeholderText: qsTr("YYYY-MM-DD")
+                }
+            }
+
+            RowLayout {
+                spacing: 8
+
+                Button {
+                    text: qsTr("查看单字轨迹")
+                    onClicked: {
+                        if (appBridge) appBridge.loadCharStatsDailyCharHistory(dailyCharHistoryCharTextField.text.trim(), dailyCharHistoryStartDayTextField.text.trim(), dailyCharHistoryEndDayTextField.text.trim())
+                    }
+                }
+
+                Button {
+                    text: qsTr("导出单字轨迹")
+                    onClicked: {
+                        if (appBridge) appBridge.exportCharStatsDailyCharHistory(dailyCharHistoryCharTextField.text.trim(), dailyCharHistoryStartDayTextField.text.trim(), dailyCharHistoryEndDayTextField.text.trim())
+                    }
+                }
+            }
+        }
+    }
+
+    // 单字历史轨迹展示区（放卡片外，与区间对比展示区同款全宽
+    // 布局；Phase 29-part2，见 ADR-205：逐日文本明细在前，不画
+    // 折线图——占位天画法未定，文本明细不丢 hasRecord 语义）。
+    ColumnLayout {
+        Layout.fillWidth: true
+        spacing: 4
+        visible: dailyCharHistoryLoaded
+
+        Text {
+            Layout.fillWidth: true
+            Layout.leftMargin: 16
+            wrapMode: Text.WordWrap
+            text: dailyCharHistoryTotalsText
+            typography: Typography.Body
+            color: Theme.currentTheme.colors.textSecondaryColor
+        }
+
+        Text {
+            Layout.fillWidth: true
+            Layout.leftMargin: 16
+            wrapMode: Text.WordWrap
+            text: dailyCharHistorySeriesText
+            typography: Typography.Caption
+            color: Theme.currentTheme.colors.textSecondaryColor
+        }
+    }
+
+    Text {
+        Layout.fillWidth: true
+        Layout.leftMargin: 16
+        wrapMode: Text.WordWrap
+        text: dailyCharHistoryStatusText
         typography: Typography.Caption
         color: Theme.currentTheme.colors.textSecondaryColor
     }
@@ -2190,6 +2324,44 @@ ColumnLayout {
         }
         function onCharStatsDailyRangeComparisonExportFailed(message) {
             dailyRangeComparisonStatusText = qsTr("区间对比导出失败：%1").arg(message)
+        }
+        function onCharStatsDailyCharHistoryLoaded(data) {
+            var totals = data.totals || {}
+            dailyCharHistoryTotalsText = qsTr("“%1” %2 至 %3：共 %4 天，有记录 %5 天，无记录 %6 天，首记 %7，末记 %8，击键 %9 次，错误 %10 次，错误率 %11%，平均耗时 %12ms")
+                .arg(data.char || "")
+                .arg(data.start_day || "")
+                .arg(data.end_day || "")
+                .arg(data.days_in_range || 0)
+                .arg(data.days_with_records || 0)
+                .arg(data.days_without_records || 0)
+                .arg(data.first_record_day || qsTr("无"))
+                .arg(data.last_record_day || qsTr("无"))
+                .arg(totals.total_keystrokes || 0)
+                .arg(totals.total_errors || 0)
+                .arg(totals.error_rate || 0)
+                .arg(totals.avg_ms || 0)
+            dailyCharHistorySeriesText = _formatDailyCharHistorySeries(data.series)
+            dailyCharHistoryLoaded = true
+            dailyCharHistoryStatusText = qsTr("单字轨迹已生成（只读，未改库）")
+        }
+        function onCharStatsDailyCharHistoryFailed(message) {
+            dailyCharHistoryLoaded = false
+            dailyCharHistoryTotalsText = ""
+            dailyCharHistorySeriesText = ""
+            dailyCharHistoryStatusText = qsTr("单字轨迹失败：%1").arg(message)
+        }
+        function onCharStatsDailyCharHistoryExported(data) {
+            dailyCharHistoryStatusText = qsTr("单字轨迹已导出：%1（“%2” %3 至 %4，共 %5 天，有记录 %6 天，击键 %7 次）")
+                .arg(data.path)
+                .arg(data.char)
+                .arg(data.start_day)
+                .arg(data.end_day)
+                .arg(data.days_in_range)
+                .arg(data.days_with_records)
+                .arg(data.total_keystrokes)
+        }
+        function onCharStatsDailyCharHistoryExportFailed(message) {
+            dailyCharHistoryStatusText = qsTr("单字轨迹导出失败：%1").arg(message)
         }
     }
 }

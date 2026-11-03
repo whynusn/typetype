@@ -155,6 +155,23 @@ class CharStatsAdapter(QObject):
     charStatsDailyRangeComparisonFailed = Signal(str)
     charStatsDailyRangeComparisonExported = Signal(dict)
     charStatsDailyRangeComparisonExportFailed = Signal(str)
+    # 按日明细单字历史轨迹 QML 入口（Phase 29-part2，见 ADR-205）：
+    # 只读查看某字在闭区间内的逐日轨迹（与 CLI daily-char-history
+    # 同口径，见 ADR-204）。成功发 loaded，带 char / 起止日 /
+    # days_in_range / days_with_records / days_without_records /
+    # first_record_day / last_record_day / totals / series（含无记
+    # 录占位天，hasRecord=False）；无服务或 char 非单字 / 区间
+    # 非法发 failed。导出走专用 exported / exportFailed 信号
+    # （不复用查看侧 Failed，以免导出失败清空已展示轨迹）；导出
+    # 时重新经 Service 先 flush 再聚合，不是上次查看的缓存
+    # payload；导出只读，不写库、不记账、不记回执。无日仓时
+    # Service 退化为空轨迹（仍发 loaded / 仍导出成功），不得把
+    # 空轨迹读成“无日仓”。轨迹不设 min_count 门槛，练 1 次的
+    # 字也有轨迹。
+    charStatsDailyCharHistoryLoaded = Signal(dict)
+    charStatsDailyCharHistoryFailed = Signal(str)
+    charStatsDailyCharHistoryExported = Signal(dict)
+    charStatsDailyCharHistoryExportFailed = Signal(str)
     # 守卫导出 QML 入口（Phase 12-part2，见 ADR-166）：守卫成功 /
     # 区间重叠被拒（专用 blocked 信号，带 overlapping 账本行——
     # 拒绝不是失败，不复用 exportFailed，以免被读成“导出失败”）/
@@ -1555,5 +1572,112 @@ class CharStatsAdapter(QObject):
                 "total_keystrokes_delta": comparison["totals_delta"][
                     "total_keystrokes"
                 ],
+            }
+        )
+
+    def loadDailyCharHistory(
+        self,
+        char: str,
+        start_day: str,
+        end_day: str,
+    ) -> None:
+        """只读查看某字在 [start_day, end_day] 的逐日轨迹
+        （Phase 29-part2，见 ADR-205）。
+
+        直通 CharStatsService.daily_char_history：先 flush 再读
+        日表（与 daily_range_summary 同款理由——会话内未落库的
+        当日击键也必须计入本字轨迹），只读聚合，不写库、不改
+        快照、不改合并语义、不记账、不记回执。无服务或 char
+        非单字 / 区间非法时发 failed；日仓缺失时 Service 退化
+        为该字该区间的空轨迹（series 全为占位行、totals 全 0、
+        首末记录日为 None），仍发 loaded，调用方不得把空轨迹
+        读成“无日仓”。轨迹口径与 CLI daily-char-history
+        （ADR-204）逐项一致：同日多行加法聚合、按自然日历逐
+        日展开含无记录占位天、区间聚合不受 min_count 门槛影响。
+        """
+        if not self._char_stats_service:
+            self.charStatsDailyCharHistoryFailed.emit(
+                "字符统计服务不可用，无法查看单字历史轨迹"
+            )
+            return
+        try:
+            history = self._char_stats_service.daily_char_history(
+                char,
+                start_day,
+                end_day,
+            )
+        except (ValueError, TypeError) as exc:
+            self.charStatsDailyCharHistoryFailed.emit(f"单字轨迹校验失败：{exc}")
+            return
+        self.charStatsDailyCharHistoryLoaded.emit(history)
+
+    def exportDailyCharHistory(
+        self,
+        char: str,
+        start_day: str,
+        end_day: str,
+        path: str,
+    ) -> None:
+        """把某字在 [start_day, end_day] 的逐日轨迹导出为
+        JSON 文件（Phase 29-part2，见 ADR-205）。
+
+        与 loadDailyCharHistory 同一口径：直通
+        CharStatsService.daily_char_history（先 flush 再读日表，
+        故导出文件与刚查看的轨迹同为当前权威值，不是上次查看
+        的缓存 payload；不复用已展示 payload，避免会话内新击键
+        落库后导出旧值）。文件内容即完整轨迹 dict（与 CLI
+        daily-char-history --out 逐项一致），只读：导出不写库、
+        不记账、不记回执、不推进任何水位；无服务、char 非单字
+        / 区间非法或写盘失败时发 exportFailed 信号、不写盘、
+        不发 exported，且不清空已展示的轨迹（导出失败走专用
+        信号，不复用查看侧 Failed）。无日仓时 Service 退化为
+        空轨迹，仍导出成功。
+        """
+        if not self._char_stats_service:
+            self.charStatsDailyCharHistoryExportFailed.emit(
+                "字符统计服务不可用，无法导出单字历史轨迹"
+            )
+            return
+        try:
+            history = self._char_stats_service.daily_char_history(
+                char,
+                start_day,
+                end_day,
+            )
+            _ = (
+                str(history["char"]),
+                str(history["start_day"]),
+                str(history["end_day"]),
+                int(history["days_in_range"]),
+                list(history["series"]),
+                dict(history["totals"]),
+            )
+        except (ValueError, TypeError) as exc:
+            self.charStatsDailyCharHistoryExportFailed.emit(f"单字轨迹校验失败：{exc}")
+            return
+        except (KeyError, AttributeError) as exc:
+            self.charStatsDailyCharHistoryExportFailed.emit(
+                f"单字轨迹损坏，无法导出：{exc}"
+            )
+            return
+        try:
+            Path(path).write_text(
+                json.dumps(history, ensure_ascii=False, indent=2) + "\n",
+                encoding="utf-8",
+            )
+        except OSError as exc:
+            self.charStatsDailyCharHistoryExportFailed.emit(
+                f"无法写入单字轨迹文件：{exc}"
+            )
+            return
+        self.charStatsDailyCharHistoryExported.emit(
+            {
+                "path": path,
+                "char": history["char"],
+                "start_day": history["start_day"],
+                "end_day": history["end_day"],
+                "days_in_range": history["days_in_range"],
+                "days_with_records": history["days_with_records"],
+                "total_keystrokes": history["totals"]["total_keystrokes"],
             }
         )
