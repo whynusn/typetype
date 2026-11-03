@@ -140,6 +140,21 @@ class CharStatsAdapter(QObject):
     charStatsDailyRangeRankingFailed = Signal(str)
     charStatsDailyRangeRankingExported = Signal(dict)
     charStatsDailyRangeRankingExportFailed = Signal(str)
+    # 按日明细双区间对比 QML 入口（Phase 28-part2，见 ADR-202）：
+    # 只读查看基准区间与对比区间（与 CLI daily-range-comparison
+    # 同口径，见 ADR-201）。成功发 loaded，带 base / compare 两
+    # 区间汇总、totals_delta（compare − base）与 most_improved /
+    # most_worsened 两变化榜；无服务或任一区间 / top_n /
+    # min_count 非法发 failed。导出走专用 exported / exportFailed
+    # 信号（不复用查看侧 Failed，以免导出失败清空已展示对比）；
+    # 导出时重新经 Service 先 flush 再聚合，不是上次查看的缓存
+    # payload；导出只读，不写库、不记账、不记回执。无日仓时
+    # Service 退化为空对比（仍发 loaded / 仍导出成功），不得把
+    # 空对比读成“无日仓”。
+    charStatsDailyRangeComparisonLoaded = Signal(dict)
+    charStatsDailyRangeComparisonFailed = Signal(str)
+    charStatsDailyRangeComparisonExported = Signal(dict)
+    charStatsDailyRangeComparisonExportFailed = Signal(str)
     # 守卫导出 QML 入口（Phase 12-part2，见 ADR-166）：守卫成功 /
     # 区间重叠被拒（专用 blocked 信号，带 overlapping 账本行——
     # 拒绝不是失败，不复用 exportFailed，以免被读成“导出失败”）/
@@ -1411,5 +1426,134 @@ class CharStatsAdapter(QObject):
                 "min_count": min_count,
                 "distinct_chars": totals["distinct_chars"],
                 "total_keystrokes": totals["total_keystrokes"],
+            }
+        )
+
+    def loadDailyRangeComparison(
+        self,
+        base_start_day: str,
+        base_end_day: str,
+        compare_start_day: str,
+        compare_end_day: str,
+        top_n: int = 10,
+        min_count: int = 5,
+    ) -> None:
+        """只读查看基准区间与对比区间的按日明细双区间对比
+        （Phase 28-part2，见 ADR-202）。
+
+        直通 CharStatsService.daily_range_comparison：先 flush 再读
+        日表（与 daily_range_summary 同款理由——会话内未落库的
+        当日击键也必须计入对比），只读聚合，不写库、不改
+        快照、不改合并语义、不记账、不记回执。无服务或任一
+        区间 / top_n / min_count 非法时发 failed；日仓缺失时
+        Service 退化为两区间的空对比结构，仍发 loaded，调用方
+        不得把空对比读成“无日仓”。对比口径与 CLI
+        daily-range-comparison（ADR-201）逐项一致：两区间汇总
+        同口径、totals_delta 为 compare − base、变化榜只收两
+        区间均达标且错误率有变化的字。
+        """
+        if not self._char_stats_service:
+            self.charStatsDailyRangeComparisonFailed.emit(
+                "字符统计服务不可用，无法查看区间对比"
+            )
+            return
+        try:
+            comparison = self._char_stats_service.daily_range_comparison(
+                base_start_day,
+                base_end_day,
+                compare_start_day,
+                compare_end_day,
+                top_n=top_n,
+                min_count=min_count,
+            )
+        except (ValueError, TypeError) as exc:
+            self.charStatsDailyRangeComparisonFailed.emit(f"区间对比校验失败：{exc}")
+            return
+        self.charStatsDailyRangeComparisonLoaded.emit(comparison)
+
+    def exportDailyRangeComparison(
+        self,
+        base_start_day: str,
+        base_end_day: str,
+        compare_start_day: str,
+        compare_end_day: str,
+        path: str,
+        top_n: int = 10,
+        min_count: int = 5,
+    ) -> None:
+        """把基准区间与对比区间的按日明细双区间对比导出为
+        JSON 文件（Phase 28-part2，见 ADR-202）。
+
+        与 loadDailyRangeComparison 同一口径：直通
+        CharStatsService.daily_range_comparison（先 flush 再读日表，
+        故导出文件与刚查看的对比同为当前权威值，不是上次查看
+        的缓存 payload；不复用已展示 payload，避免会话内新击键
+        落库后导出旧值）。文件内容即完整对比 dict（与 CLI
+        daily-range-comparison --out 逐项一致），只读：导出不写库、
+        不记账、不记回执、不推进任何水位；无服务、任一区间 /
+        top_n / min_count 非法或写盘失败时发 exportFailed 信号、
+        不写盘、不发 exported，且不清空已展示的对比（导出失败走
+        专用信号，不复用查看侧 Failed）。无日仓时 Service 退化为
+        空对比，仍导出成功。
+        """
+        if not self._char_stats_service:
+            self.charStatsDailyRangeComparisonExportFailed.emit(
+                "字符统计服务不可用，无法导出区间对比"
+            )
+            return
+        try:
+            comparison = self._char_stats_service.daily_range_comparison(
+                base_start_day,
+                base_end_day,
+                compare_start_day,
+                compare_end_day,
+                top_n=top_n,
+                min_count=min_count,
+            )
+            base = comparison["base"]
+            compare = comparison["compare"]
+            _ = (
+                str(base["start_day"]),
+                str(base["end_day"]),
+                str(compare["start_day"]),
+                str(compare["end_day"]),
+                int(base["total_keystrokes"]),
+                int(compare["total_keystrokes"]),
+                dict(comparison["totals_delta"]),
+                list(comparison["most_improved"]),
+                list(comparison["most_worsened"]),
+            )
+        except (ValueError, TypeError) as exc:
+            self.charStatsDailyRangeComparisonExportFailed.emit(
+                f"区间对比校验失败：{exc}"
+            )
+            return
+        except (KeyError, AttributeError) as exc:
+            self.charStatsDailyRangeComparisonExportFailed.emit(
+                f"区间对比损坏，无法导出：{exc}"
+            )
+            return
+        try:
+            Path(path).write_text(
+                json.dumps(comparison, ensure_ascii=False, indent=2) + "\n",
+                encoding="utf-8",
+            )
+        except OSError as exc:
+            self.charStatsDailyRangeComparisonExportFailed.emit(
+                f"无法写入区间对比文件：{exc}"
+            )
+            return
+        self.charStatsDailyRangeComparisonExported.emit(
+            {
+                "path": path,
+                "base_start_day": base["start_day"],
+                "base_end_day": base["end_day"],
+                "compare_start_day": compare["start_day"],
+                "compare_end_day": compare["end_day"],
+                "top_n": top_n,
+                "min_count": min_count,
+                "total_keystrokes_delta": comparison["totals_delta"][
+                    "total_keystrokes"
+                ],
             }
         )

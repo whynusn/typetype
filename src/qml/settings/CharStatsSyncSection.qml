@@ -153,6 +153,27 @@ ColumnLayout {
     property var dailyRangeRankingWeakestEntries: []
     property var dailyRangeRankingSlowestEntries: []
     property var dailyRangeRankingMostEntries: []
+    // 按日明细双区间对比（Phase 28-part2，见 ADR-202）：只读查看
+    // 基准区间与对比区间（与 CLI daily-range-comparison 同口径，
+    // 见 ADR-201；totals_delta 为对比区间减基准区间，两变化榜
+    // 只收两区间均达标且错误率有变化的字）。查看先 flush 再读
+    // 日表，会话内未落库的当日击键也计入，对比值即当前权威值，
+    // 不是预览值。无日仓时仍展示空对比，不得把空对比读成
+    // “无日仓”；失败时清空展示区，只改本卡状态行，不碰区间
+    // 榜单卡的状态。展示区不复用 Phase 10 DailyRankingBarChart：
+    // 变化榜的量纲是带符号的百分点差值（进步为负），而该组件
+    // 纵轴从 0 起、只画非负量，套用会把进步画成负柱或截断，
+    // 且单柱画不出基准 / 对比两端点；故用文本明细同时给出
+    // 两端错误率与差值。导出失败走专用 ExportFailed 处理器，
+    // 只改状态行、不碰已展示对比。
+    property string dailyRangeComparisonStatusText: qsTr("尚未查看：填基准区间与对比区间（各为 YYYY-MM-DD 闭区间），点“查看区间对比”即可只读聚合两区间总量差与逐字错误率变化榜")
+    property int dailyRangeComparisonMinCountShown: 5
+    property bool dailyRangeComparisonLoaded: false
+    property string dailyRangeComparisonBaseText: ""
+    property string dailyRangeComparisonCompareText: ""
+    property string dailyRangeComparisonDeltaText: ""
+    property string dailyRangeComparisonImprovedText: ""
+    property string dailyRangeComparisonWorsenedText: ""
     // 导出区间账本列表（Phase 13-part1，见 ADR-168）：只读查看
     // 本机账本（与 CLI daily-export-ledger 同口径，QML 缺省只展示
     // 指纹前 12 位）；查看不写盘、不记账、不改库。无账本能力时
@@ -227,6 +248,22 @@ ColumnLayout {
                 parts.push(e.ch + " " + e.avgMs + "ms（" + e.charCount + "次）")
             else
                 parts.push(e.ch + " " + e.charCount + "次")
+        }
+        return parts.join("、")
+    }
+
+    // Phase 28-part2，见 ADR-202：变化榜条目文案，空榜提示取
+    // 本卡的最低次数（不用区间榜单卡的 dailyRangeRankingMinCountShown，
+    // 以免两卡参数不同时文案串位）。每项同时给出基准 / 对比两端
+    // 错误率与差值（百分点，带符号），只给差值会丢口径。
+    function _formatDailyRangeComparisonEntries(entries) {
+        if (!entries || entries.length === 0)
+            return qsTr("暂无达标字（需两区间均至少 %1 次才进榜）").arg(dailyRangeComparisonMinCountShown)
+        var parts = []
+        for (var i = 0; i < entries.length; i++) {
+            var e = entries[i]
+            var delta = e.deltaErrorRate >= 0 ? "+" + e.deltaErrorRate : "" + e.deltaErrorRate
+            parts.push(e.ch + " " + e.baseErrorRate + "% → " + e.compareErrorRate + "%（" + delta + "百分点，基准 " + e.baseCount + "次 / 对比 " + e.compareCount + "次）")
         }
         return parts.join("、")
     }
@@ -744,6 +781,179 @@ ColumnLayout {
         Layout.leftMargin: 16
         wrapMode: Text.WordWrap
         text: dailyRangeRankingStatusText
+        typography: Typography.Caption
+        color: Theme.currentTheme.colors.textSecondaryColor
+    }
+
+    SettingCard {
+        Layout.fillWidth: true
+        title: qsTr("区间对比")
+        icon.name: "ic_fluent_calendar_20_regular"
+        description: qsTr("只读对比基准区间与对比区间的按日明细：两区间汇总同口径、总量差为对比区间减基准区间、逐字错误率变化榜只收两区间均达标且错误率有变化的字；与 CLI daily-range-comparison 同口径。查看先 flush 再读日表，会话内未落库的当日击键也计入；查看与导出均不写库、不记账、不记回执；两区间重叠合法（如本月 vs 本周），无记录的区间只显示空对比")
+
+        ColumnLayout {
+            spacing: 8
+
+            RowLayout {
+                spacing: 8
+
+                Text {
+                    typography: Typography.Body
+                    text: qsTr("基准区间")
+                }
+
+                TextField {
+                    id: dailyRangeComparisonBaseStartDayTextField
+                    implicitWidth: 160
+                    placeholderText: qsTr("YYYY-MM-DD")
+                }
+
+                Text {
+                    typography: Typography.Body
+                    text: qsTr("至")
+                }
+
+                TextField {
+                    id: dailyRangeComparisonBaseEndDayTextField
+                    implicitWidth: 160
+                    placeholderText: qsTr("YYYY-MM-DD")
+                }
+            }
+
+            RowLayout {
+                spacing: 8
+
+                Text {
+                    typography: Typography.Body
+                    text: qsTr("对比区间")
+                }
+
+                TextField {
+                    id: dailyRangeComparisonCompareStartDayTextField
+                    implicitWidth: 160
+                    placeholderText: qsTr("YYYY-MM-DD")
+                }
+
+                Text {
+                    typography: Typography.Body
+                    text: qsTr("至")
+                }
+
+                TextField {
+                    id: dailyRangeComparisonCompareEndDayTextField
+                    implicitWidth: 160
+                    placeholderText: qsTr("YYYY-MM-DD")
+                }
+            }
+
+            RowLayout {
+                spacing: 8
+
+                Text {
+                    typography: Typography.Body
+                    text: qsTr("榜单字数")
+                }
+
+                SpinBox {
+                    id: dailyRangeComparisonTopNSpinBox
+                    from: 1
+                    to: 50
+                    value: 10
+                }
+
+                Text {
+                    typography: Typography.Body
+                    text: qsTr("最低次数")
+                }
+
+                SpinBox {
+                    id: dailyRangeComparisonMinCountSpinBox
+                    from: 1
+                    to: 100
+                    value: 5
+                }
+            }
+
+            RowLayout {
+                spacing: 8
+
+                Button {
+                    text: qsTr("查看区间对比")
+                    onClicked: {
+                        if (appBridge) appBridge.loadCharStatsDailyRangeComparison(dailyRangeComparisonBaseStartDayTextField.text.trim(), dailyRangeComparisonBaseEndDayTextField.text.trim(), dailyRangeComparisonCompareStartDayTextField.text.trim(), dailyRangeComparisonCompareEndDayTextField.text.trim(), dailyRangeComparisonTopNSpinBox.value, dailyRangeComparisonMinCountSpinBox.value)
+                    }
+                }
+
+                Button {
+                    text: qsTr("导出区间对比")
+                    onClicked: {
+                        if (appBridge) appBridge.exportCharStatsDailyRangeComparison(dailyRangeComparisonBaseStartDayTextField.text.trim(), dailyRangeComparisonBaseEndDayTextField.text.trim(), dailyRangeComparisonCompareStartDayTextField.text.trim(), dailyRangeComparisonCompareEndDayTextField.text.trim(), dailyRangeComparisonTopNSpinBox.value, dailyRangeComparisonMinCountSpinBox.value)
+                    }
+                }
+            }
+        }
+    }
+
+    // 区间对比展示区（放卡片外，与区间榜单展示区同款全宽布局；
+    // Phase 28-part2，见 ADR-202：文本明细在前，不画柱状图——
+    // 变化榜量纲为带符号百分点差值，与 Phase 10 柱状图的 0 基线
+    // 纵轴不兼容，且单柱画不出基准 / 对比两端点）。
+    ColumnLayout {
+        Layout.fillWidth: true
+        spacing: 4
+        visible: dailyRangeComparisonLoaded
+
+        Text {
+            Layout.fillWidth: true
+            Layout.leftMargin: 16
+            wrapMode: Text.WordWrap
+            text: dailyRangeComparisonBaseText
+            typography: Typography.Body
+            color: Theme.currentTheme.colors.textSecondaryColor
+        }
+
+        Text {
+            Layout.fillWidth: true
+            Layout.leftMargin: 16
+            wrapMode: Text.WordWrap
+            text: dailyRangeComparisonCompareText
+            typography: Typography.Body
+            color: Theme.currentTheme.colors.textSecondaryColor
+        }
+
+        Text {
+            Layout.fillWidth: true
+            Layout.leftMargin: 16
+            wrapMode: Text.WordWrap
+            text: dailyRangeComparisonDeltaText
+            typography: Typography.Body
+            color: Theme.currentTheme.colors.textSecondaryColor
+        }
+
+        Text {
+            Layout.fillWidth: true
+            Layout.leftMargin: 16
+            wrapMode: Text.WordWrap
+            text: qsTr("进步最大（错误率下降）：%1").arg(dailyRangeComparisonImprovedText)
+            typography: Typography.Caption
+            color: Theme.currentTheme.colors.textSecondaryColor
+        }
+
+        Text {
+            Layout.fillWidth: true
+            Layout.leftMargin: 16
+            wrapMode: Text.WordWrap
+            text: qsTr("退步最多（错误率上升）：%1").arg(dailyRangeComparisonWorsenedText)
+            typography: Typography.Caption
+            color: Theme.currentTheme.colors.textSecondaryColor
+        }
+    }
+
+    Text {
+        Layout.fillWidth: true
+        Layout.leftMargin: 16
+        wrapMode: Text.WordWrap
+        text: dailyRangeComparisonStatusText
         typography: Typography.Caption
         color: Theme.currentTheme.colors.textSecondaryColor
     }
@@ -1917,6 +2127,69 @@ ColumnLayout {
         }
         function onCharStatsDailyRangeRankingExportFailed(message) {
             dailyRangeRankingStatusText = qsTr("区间单字榜单导出失败：%1").arg(message)
+        }
+        function onCharStatsDailyRangeComparisonLoaded(data) {
+            dailyRangeComparisonMinCountShown = dailyRangeComparisonMinCountSpinBox.value
+            var base = data.base || {}
+            var compare = data.compare || {}
+            var delta = data.totals_delta || {}
+            dailyRangeComparisonBaseText = qsTr("基准 %1 至 %2：共 %3 天，有记录 %4 天，去重 %5 字，击键 %6 次，错误 %7 次，错误率 %8%，平均耗时 %9ms")
+                .arg(base.start_day || "")
+                .arg(base.end_day || "")
+                .arg(base.days_in_range || 0)
+                .arg(base.days_with_records || 0)
+                .arg(base.distinct_chars || 0)
+                .arg(base.total_keystrokes || 0)
+                .arg(base.total_errors || 0)
+                .arg(base.error_rate || 0)
+                .arg(base.avg_ms || 0)
+            dailyRangeComparisonCompareText = qsTr("对比 %1 至 %2：共 %3 天，有记录 %4 天，去重 %5 字，击键 %6 次，错误 %7 次，错误率 %8%，平均耗时 %9ms")
+                .arg(compare.start_day || "")
+                .arg(compare.end_day || "")
+                .arg(compare.days_in_range || 0)
+                .arg(compare.days_with_records || 0)
+                .arg(compare.distinct_chars || 0)
+                .arg(compare.total_keystrokes || 0)
+                .arg(compare.total_errors || 0)
+                .arg(compare.error_rate || 0)
+                .arg(compare.avg_ms || 0)
+            var deltaKeys = (delta.total_keystrokes || 0) >= 0 ? "+" + (delta.total_keystrokes || 0) : "" + (delta.total_keystrokes || 0)
+            var deltaErrors = (delta.total_errors || 0) >= 0 ? "+" + (delta.total_errors || 0) : "" + (delta.total_errors || 0)
+            var deltaChars = (delta.distinct_chars || 0) >= 0 ? "+" + (delta.distinct_chars || 0) : "" + (delta.distinct_chars || 0)
+            var deltaRate = (delta.error_rate_pp || 0) >= 0 ? "+" + (delta.error_rate_pp || 0) : "" + (delta.error_rate_pp || 0)
+            var deltaAvg = (delta.avg_ms || 0) >= 0 ? "+" + (delta.avg_ms || 0) : "" + (delta.avg_ms || 0)
+            dailyRangeComparisonDeltaText = qsTr("总量差（对比 − 基准）：去重 %1 字，击键 %2 次，错误 %3 次，错误率 %4 百分点，平均耗时 %5ms")
+                .arg(deltaChars)
+                .arg(deltaKeys)
+                .arg(deltaErrors)
+                .arg(deltaRate)
+                .arg(deltaAvg)
+            dailyRangeComparisonImprovedText = _formatDailyRangeComparisonEntries(data.most_improved)
+            dailyRangeComparisonWorsenedText = _formatDailyRangeComparisonEntries(data.most_worsened)
+            dailyRangeComparisonLoaded = true
+            dailyRangeComparisonStatusText = qsTr("区间对比已生成（只读，未改库）")
+        }
+        function onCharStatsDailyRangeComparisonFailed(message) {
+            dailyRangeComparisonLoaded = false
+            dailyRangeComparisonBaseText = ""
+            dailyRangeComparisonCompareText = ""
+            dailyRangeComparisonDeltaText = ""
+            dailyRangeComparisonImprovedText = ""
+            dailyRangeComparisonWorsenedText = ""
+            dailyRangeComparisonStatusText = qsTr("区间对比失败：%1").arg(message)
+        }
+        function onCharStatsDailyRangeComparisonExported(data) {
+            dailyRangeComparisonStatusText = qsTr("区间对比已导出：%1（基准 %2 至 %3，对比 %4 至 %5，榜单 %6 条，最低 %7 次）")
+                .arg(data.path)
+                .arg(data.base_start_day)
+                .arg(data.base_end_day)
+                .arg(data.compare_start_day)
+                .arg(data.compare_end_day)
+                .arg(data.top_n)
+                .arg(data.min_count)
+        }
+        function onCharStatsDailyRangeComparisonExportFailed(message) {
+            dailyRangeComparisonStatusText = qsTr("区间对比导出失败：%1").arg(message)
         }
     }
 }

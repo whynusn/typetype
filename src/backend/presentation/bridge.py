@@ -161,6 +161,13 @@ class Bridge(QObject):
     charStatsDailyRangeRankingFailed = Signal(str)
     charStatsDailyRangeRankingExported = Signal(dict)
     charStatsDailyRangeRankingExportFailed = Signal(str)
+    # 按日明细双区间对比（Phase 28-part2，见 ADR-202）：Adapter
+    # dailyRangeComparisonLoaded / Failed 与 exported / ExportFailed
+    # 的同名转发。
+    charStatsDailyRangeComparisonLoaded = Signal(dict)
+    charStatsDailyRangeComparisonFailed = Signal(str)
+    charStatsDailyRangeComparisonExported = Signal(dict)
+    charStatsDailyRangeComparisonExportFailed = Signal(str)
     charStatsDailyDetailGuardedExported = Signal(dict)
     charStatsDailyDetailGuardBlocked = Signal(dict)
     charStatsDailyDetailGuardedExportFailed = Signal(str)
@@ -610,6 +617,18 @@ class Bridge(QObject):
         )
         self._char_stats_adapter.charStatsDailyRangeRankingExportFailed.connect(
             self.charStatsDailyRangeRankingExportFailed.emit
+        )
+        self._char_stats_adapter.charStatsDailyRangeComparisonLoaded.connect(
+            self.charStatsDailyRangeComparisonLoaded.emit
+        )
+        self._char_stats_adapter.charStatsDailyRangeComparisonFailed.connect(
+            self.charStatsDailyRangeComparisonFailed.emit
+        )
+        self._char_stats_adapter.charStatsDailyRangeComparisonExported.connect(
+            self.charStatsDailyRangeComparisonExported.emit
+        )
+        self._char_stats_adapter.charStatsDailyRangeComparisonExportFailed.connect(
+            self.charStatsDailyRangeComparisonExportFailed.emit
         )
         self._char_stats_adapter.charStatsDailyDetailGuardedExported.connect(
             self.charStatsDailyDetailGuardedExported.emit
@@ -2081,6 +2100,100 @@ class Bridge(QObject):
         （供测试与程序化调用）。"""
         self._char_stats_adapter.exportDailyRangeRanking(
             start_day, end_day, path, top_n, min_count
+        )
+
+    @Slot(str, str, str, str)
+    @Slot(str, str, str, str, int, int)
+    def loadCharStatsDailyRangeComparison(
+        self,
+        base_start_day: str,
+        base_end_day: str,
+        compare_start_day: str,
+        compare_end_day: str,
+        top_n: int = 10,
+        min_count: int = 5,
+    ) -> None:
+        """查看基准区间与对比区间的按日明细双区间对比（供 QML 与
+        程序化调用，Phase 28-part2，见 ADR-202）。
+
+        只读聚合，与 CLI daily-range-comparison 同口径：先 flush
+        再读日表，会话内未落库的当日击键也计入；不写库、不记账、
+        不记回执。结果经 charStatsDailyRangeComparisonLoaded /
+        Failed 回到 QML；日仓缺失时仍发 loaded（空对比），不是失败。
+        """
+        self._char_stats_adapter.loadDailyRangeComparison(
+            base_start_day,
+            base_end_day,
+            compare_start_day,
+            compare_end_day,
+            top_n,
+            min_count,
+        )
+
+    @Slot(str, str, str, str)
+    @Slot(str, str, str, str, int, int)
+    def exportCharStatsDailyRangeComparison(
+        self,
+        base_start_day: str,
+        base_end_day: str,
+        compare_start_day: str,
+        compare_end_day: str,
+        top_n: int = 10,
+        min_count: int = 5,
+    ) -> None:
+        """打开保存对话框，导出基准区间与对比区间的按日明细双区间
+        对比（Phase 28-part2，见 ADR-202）。
+
+        对话框样式与 exportCharStatsDailyRangeRanking 一致：用户取消时
+        不调用 Adapter、不发信号。导出文件即完整对比 dict（与 CLI
+        daily-range-comparison --out 同口径，导出时重新经 Service 先 flush
+        再聚合，不是上次查看的缓存）；导出只读，不写库、不记账、
+        不记回执。结果经 charStatsDailyRangeComparisonExported /
+        ExportFailed 回到 QML，失败不清空已展示的对比。
+        """
+        from PySide6.QtWidgets import QFileDialog
+
+        dialog = QFileDialog()
+        dialog.setAcceptMode(QFileDialog.AcceptMode.AcceptSave)
+        dialog.setDefaultSuffix("json")
+        dialog.setNameFilter("对比 JSON (*.json)")
+        dialog.setWindowTitle("导出区间对比")
+        dialog.selectFile("char-stats-daily-range-comparison.json")
+        if dialog.exec():
+            files = dialog.selectedFiles()
+            if files:
+                self.exportCharStatsDailyRangeComparisonTo(
+                    base_start_day,
+                    base_end_day,
+                    compare_start_day,
+                    compare_end_day,
+                    files[0],
+                    top_n,
+                    min_count,
+                )
+
+    @Slot(str, str, str, str, str)
+    @Slot(str, str, str, str, str, int, int)
+    def exportCharStatsDailyRangeComparisonTo(
+        self,
+        base_start_day: str,
+        base_end_day: str,
+        compare_start_day: str,
+        compare_end_day: str,
+        path: str,
+        top_n: int = 10,
+        min_count: int = 5,
+    ) -> None:
+        """不经对话框导出基准区间与对比区间的按日明细双区间对比到
+        指定路径（供测试与程序化调用）。"""
+        self._char_stats_adapter.exportDailyRangeComparison(
+            base_start_day,
+            base_end_day,
+            compare_start_day,
+            compare_end_day,
+            path,
+            top_n,
+            min_count,
         )
 
     @Slot(str, str)
