@@ -66,7 +66,8 @@ class TestSnapshotRoundTrip:
         assert payload["schema_version"] == 1
         back = snapshot_from_dict(payload)
         assert back == sorted(stats, key=lambda s: s.char)
-        # to_dict() 只给 avgMs、丢 totalMs：快照必须用原始累计字段，
+        # to_dict() 各值均为取整 1 位的展示值（Phase 45-part1 起含
+        # totalMs，但仍为取整值）：快照必须用原始累计字段，
         # 否则往返后合并失真。
         assert back[0].total_ms == 1234.5
 

@@ -24,7 +24,8 @@ Phase 11-part1（见 ADR-162）：把 Phase 9 的日粒度记录做成可跨设�
 
 设计取舍（ADR-162 有完整论证）：
 - 序列化用原始日行字段（totalMs 等），不用 DailyCharStat.to_dict()：
-  后者只给 avgMs（四舍五入），丢 totalMs 后无法再求和，往返失真——
+  后者各数值均为取整 1 位的展示值（Phase 45-part1 起含 totalMs，
+  但仍为取整值），用它往返会失真，无法再精确求和——
   与 ADR-131 快照不用 to_dict() 同款理由。
 - 合并用 DailyCharStat.add() 的加法语义（计数与 total_ms 相加、
   min 忽略 0 取最小、max 取最大），与日表 add_daily_batch 的 SQL

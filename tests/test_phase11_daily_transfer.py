@@ -84,7 +84,8 @@ class TestDailyDetailFormat:
         ]
         back = daily_detail_from_dict(payload)
         assert back == sorted(rows, key=lambda r: (r.day, r.char))
-        # to_dict() 只给 avgMs、丢 totalMs：明细载体必须用原始字段，
+        # to_dict() 各值均为取整 1 位的展示值（Phase 45-part1 起含
+        # totalMs，但仍为取整值）：明细载体必须用原始字段，
         # 否则往返后求和失真。
         assert back[0].total_ms == 2500.0
 

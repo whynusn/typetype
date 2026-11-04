@@ -87,6 +87,7 @@ def build_daily_char_ranking(
                        error_rate / avg_ms / total_ms}（与 build_daily_totals
                        单日项同口径，Phase 41-part1 起含 total_ms），
             "weakest_by_error_rate": [...],  # DailyCharStat.to_dict() 条目
+            # （Phase 45-part1 起含 totalMs，见 ADR-237），
             "slowest_by_avg_ms": [...],
             "most_practiced": [...],
             "error_rate_buckets": {"zero" / "low" / "medium" / "high": 字数},

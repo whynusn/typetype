@@ -27,7 +27,8 @@ Phase 8-part1（见 ADR-139）：把 Phase 6/7 已落地的字符统计库
     }
 
 榜单条目复用 CharStat.to_dict()（ch / charCount / errorCharCount /
-errorRate / avgMs / minMs / maxMs / lastSeen），不另造字段口径。
+errorRate / avgMs / totalMs / minMs / maxMs / lastSeen；totalMs 自
+Phase 45-part1 起下发，见 ADR-237），不另造字段口径。
 
 两个防噪声约定（与薄弱字练习“样本太少不进榜”同款思路）：
 - 榜单与分桶只统计达标字：char_count >= min_count（缺省 5）。

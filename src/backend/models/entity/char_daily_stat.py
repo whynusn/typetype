@@ -96,6 +96,12 @@ class DailyCharStat:
             "errorCharCount": self.error_char_count,
             "errorRate": round(self.error_rate, 1),
             "avgMs": round(self.avg_ms, 1),
+            # Phase 45-part1（见 ADR-237）：当日 total_ms 原值取整
+            # 1 位下发，不由 avgMs × charCount 反推（avgMs 已取整
+            # 1 位，反推会引入误差，与区间榜单条目 totalMs 同款
+            # 立场）；展示用，非明细传输往返用——明细载体仍须用
+            # 原始字段，见 char_daily_transfer.py（取整值往返会失真）。
+            "totalMs": round(self.total_ms, 1),
             "minMs": round(self.min_ms, 1),
             "maxMs": round(self.max_ms, 1),
         }

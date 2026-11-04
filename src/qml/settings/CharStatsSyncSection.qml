@@ -229,6 +229,9 @@ ColumnLayout {
     property bool dailyImportReceiptsFullFingerprint: false
     property string dailyImportReceiptsStatusText: qsTr("尚未查看：点“查看导入回执”列出本机已记下的按日明细导入回执")
 
+    // Phase 45-part1，见 ADR-237：每项末尾追加条目总耗时（累计
+    // total_ms 原值取整 1 位），既有三档文案顺序不动；与区间榜单
+    // _formatDailyRangeRankingEntries 同款追加口径。
     function _formatReportEntries(entries, mode) {
         if (!entries || entries.length === 0)
             return qsTr("暂无达标字（需至少 %1 次才进榜）").arg(reportMinCountShown)
@@ -236,15 +239,18 @@ ColumnLayout {
         for (var i = 0; i < entries.length; i++) {
             var e = entries[i]
             if (mode === "error")
-                parts.push(e.ch + " " + e.errorRate + "%（" + e.charCount + "次）")
+                parts.push(e.ch + " " + e.errorRate + "%（" + e.charCount + "次，总耗时 " + (e.totalMs || 0) + "ms）")
             else if (mode === "slow")
-                parts.push(e.ch + " " + e.avgMs + "ms（" + e.charCount + "次）")
+                parts.push(e.ch + " " + e.avgMs + "ms（" + e.charCount + "次，总耗时 " + (e.totalMs || 0) + "ms）")
             else
-                parts.push(e.ch + " " + e.charCount + "次")
+                parts.push(e.ch + " " + e.charCount + "次，总耗时 " + (e.totalMs || 0) + "ms")
         }
         return parts.join("、")
     }
 
+    // Phase 45-part1，见 ADR-237：每项末尾追加条目总耗时（当日
+    // total_ms 原值取整 1 位），既有三档文案顺序不动；与区间榜单
+    // _formatDailyRangeRankingEntries 同款追加口径。
     function _formatDailyRankingEntries(entries, mode) {
         if (!entries || entries.length === 0)
             return qsTr("暂无达标字（需至少 %1 次才进榜）").arg(dailyRankingMinCountShown)
@@ -252,11 +258,11 @@ ColumnLayout {
         for (var i = 0; i < entries.length; i++) {
             var e = entries[i]
             if (mode === "error")
-                parts.push(e.ch + " " + e.errorRate + "%（" + e.charCount + "次）")
+                parts.push(e.ch + " " + e.errorRate + "%（" + e.charCount + "次，总耗时 " + (e.totalMs || 0) + "ms）")
             else if (mode === "slow")
-                parts.push(e.ch + " " + e.avgMs + "ms（" + e.charCount + "次）")
+                parts.push(e.ch + " " + e.avgMs + "ms（" + e.charCount + "次，总耗时 " + (e.totalMs || 0) + "ms）")
             else
-                parts.push(e.ch + " " + e.charCount + "次")
+                parts.push(e.ch + " " + e.charCount + "次，总耗时 " + (e.totalMs || 0) + "ms")
         }
         return parts.join("、")
     }

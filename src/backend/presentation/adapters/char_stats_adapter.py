@@ -562,6 +562,17 @@ class CharStatsAdapter(QObject):
             # Phase 42-part1（见 ADR-231）：报告 totals 缺 total_ms 的
             # 损坏报告走 exportFailed、零写盘，与按日榜单同款。
             _ = float(report["totals"]["total_ms"])
+            # Phase 45-part1（见 ADR-237）：三榜条目缺 totalMs 的
+            # 损坏报告同样走 exportFailed、零写盘——条目总耗时既已
+            # 成为报告公开字段，缺失即视为损坏载体；正常 Service
+            # 载体恒含该字段，故正常导出不受影响。
+            for _entries in (
+                report["weakest_by_error_rate"],
+                report["slowest_by_avg_ms"],
+                report["most_practiced"],
+            ):
+                for _entry in _entries:
+                    _ = float(_entry["totalMs"])
         except (KeyError, TypeError, ValueError) as exc:
             self.charStatsReportExportFailed.emit(f"学习报告损坏，无法导出：{exc}")
             return
@@ -753,6 +764,17 @@ class CharStatsAdapter(QObject):
             # Phase 41-part1（见 ADR-229）：榜单 totals 缺 total_ms 的
             # 损坏榜单走 exportFailed、零写盘，与区间榜单同款。
             _ = float(ranking["totals"]["total_ms"])
+            # Phase 45-part1（见 ADR-237）：三榜条目缺 totalMs 的
+            # 损坏榜单同样走 exportFailed、零写盘——条目总耗时既已
+            # 成为榜单公开字段，缺失即视为损坏载体；正常 Service
+            # 载体恒含该字段，故正常导出不受影响。
+            for _entries in (
+                ranking["weakest_by_error_rate"],
+                ranking["slowest_by_avg_ms"],
+                ranking["most_practiced"],
+            ):
+                for _entry in _entries:
+                    _ = float(_entry["totalMs"])
         except (KeyError, TypeError, ValueError) as exc:
             self.charStatsDailyRankingExportFailed.emit(
                 f"按日单字榜单损坏，无法导出：{exc}"
