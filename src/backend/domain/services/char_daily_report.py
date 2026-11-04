@@ -259,9 +259,17 @@ def build_daily_range_ranking(
     （复用 build_daily_range_summary 的总量字段，Phase 40-part1 起
     含 total_ms：区间原值加总，1 位小数，见 ADR-227），榜单条目不含
     day / min_ms / max_ms（跨日聚合后单日极值无意义），只含
-    ch / charCount / errorCharCount / errorRate / avgMs（1 位小数）。
+    ch / charCount / errorCharCount / errorRate / avgMs / totalMs
+    （1 位小数，totalMs 自 Phase 43-part1 起下发）。
     区间外行不计入；无记录的区间不是错误：totals 全 0、三榜与
     分桶全空。参数校验与单日榜单一致，否则 ValueError。
+    榜单条目字段：ch / charCount / errorCharCount / errorRate /
+    avgMs / totalMs（Phase 43-part1，见 ADR-233：该字在区间内
+    total_ms 原值加总，1 位小数，不由 avgMs × charCount 反推——
+    avgMs 已取整 1 位，反推会引入误差，与 totals total_ms 同款
+    立场；此前聚合时已算出该字 total_ms，却只在 totals 用它，
+    条目公开时丢弃，导致同均速不同总投入的两字在榜单条目上
+    同高、无法从条目本身读出单字总投入）。
     """
     start, end = check_day_range(start_day, end_day)
     top_n = _check_int("top_n", top_n)
@@ -292,6 +300,10 @@ def build_daily_range_ranking(
                 "errorCharCount": errors,
                 "errorRate": round((errors / count * 100), 1) if count else 0.0,
                 "avgMs": round((agg["total_ms"] / count), 1) if count else 0.0,
+                # Phase 43-part1（见 ADR-233）：该字区间总耗时原值加总，
+                # 1 位小数，不由 avgMs × charCount 反推（avgMs 已取整
+                # 1 位，反推会引入误差，与 totals total_ms 同款立场）。
+                "totalMs": round(agg["total_ms"], 1),
                 "_rate": (errors / count * 100) if count else 0.0,
                 "_avg": (agg["total_ms"] / count) if count else 0.0,
             }
@@ -325,6 +337,7 @@ def build_daily_range_ranking(
                 "errorCharCount": e["errorCharCount"],
                 "errorRate": e["errorRate"],
                 "avgMs": e["avgMs"],
+                "totalMs": e["totalMs"],
             }
             for e in entries
         ]

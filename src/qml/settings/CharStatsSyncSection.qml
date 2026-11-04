@@ -264,6 +264,8 @@ ColumnLayout {
     // Phase 27-part2，见 ADR-199：与 _formatDailyRankingEntries
     // 同款条目文案，空榜提示取本卡的最低次数（不用今日榜单的
     // dailyRankingMinCountShown，以免两卡参数不同时文案串位）。
+    // Phase 43-part1，见 ADR-233：每项末尾追加条目总耗时（区间内
+    // 该字 total_ms 原值加总，1 位小数），既有三档文案顺序不动。
     function _formatDailyRangeRankingEntries(entries, mode) {
         if (!entries || entries.length === 0)
             return qsTr("暂无达标字（需至少 %1 次才进榜）").arg(dailyRangeRankingMinCountShown)
@@ -271,11 +273,11 @@ ColumnLayout {
         for (var i = 0; i < entries.length; i++) {
             var e = entries[i]
             if (mode === "error")
-                parts.push(e.ch + " " + e.errorRate + "%（" + e.charCount + "次）")
+                parts.push(e.ch + " " + e.errorRate + "%（" + e.charCount + "次，总耗时 " + (e.totalMs || 0) + "ms）")
             else if (mode === "slow")
-                parts.push(e.ch + " " + e.avgMs + "ms（" + e.charCount + "次）")
+                parts.push(e.ch + " " + e.avgMs + "ms（" + e.charCount + "次，总耗时 " + (e.totalMs || 0) + "ms）")
             else
-                parts.push(e.ch + " " + e.charCount + "次")
+                parts.push(e.ch + " " + e.charCount + "次，总耗时 " + (e.totalMs || 0) + "ms")
         }
         return parts.join("、")
     }

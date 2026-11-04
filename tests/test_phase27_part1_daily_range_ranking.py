@@ -131,6 +131,9 @@ class TestPureRangeRanking:
             "errorCharCount": 2,
             "errorRate": 13.3,
             "avgMs": 233.3,
+            # Phase 43-part1（见 ADR-233）门禁演进：区间榜单条目
+            # 下发 totalMs（2500 + 1000ms 原值加总，1 位小数）。
+            "totalMs": 3500.0,
         }
         # 最慢榜按聚合平均耗时：的 233.3 > 我 200.0。
         assert [e["ch"] for e in ranking["slowest_by_avg_ms"]] == ["的", "我"]

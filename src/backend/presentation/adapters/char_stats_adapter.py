@@ -1434,6 +1434,18 @@ class CharStatsAdapter(QObject):
                 list(ranking["most_practiced"]),
                 dict(ranking["error_rate_buckets"]),
             )
+            # Phase 43-part1（见 ADR-233）：三榜条目缺 totalMs 的
+            # 损坏榜单同样走 exportFailed、零写盘——条目总耗时既已
+            # 成为榜单公开字段，缺失即视为损坏载体，不静默导出
+            # 旧口径条目；正常 Service 载体恒含该字段，故正常
+            # 导出不受影响。
+            for _entries in (
+                ranking["weakest_by_error_rate"],
+                ranking["slowest_by_avg_ms"],
+                ranking["most_practiced"],
+            ):
+                for _entry in _entries:
+                    _ = float(_entry["totalMs"])
         except (ValueError, TypeError) as exc:
             self.charStatsDailyRangeRankingExportFailed.emit(
                 f"区间单字榜单校验失败：{exc}"
