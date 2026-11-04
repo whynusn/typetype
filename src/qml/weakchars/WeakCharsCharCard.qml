@@ -3,14 +3,18 @@ import QtQuick.Layouts 1.15
 import RinUI
 
 // 薄弱字单字卡片（见 WeakCharsPage.qml，Phase 4-part37）：原页面
-// Repeater 委托 Frame 整体迁入。六个模型角色改为同名组件属性，
+// Repeater 委托 Frame 整体迁入。七个模型角色改为同名组件属性，
 // 由页面委托按 model.<角色> 供给；字色 / 徽章 severity / 进度条色
 // 的错误率阈值（>20 严重、>10 注意）与尺寸（高 72、字宽 48）逐字保留。
+// Phase 46-part1：新增 totalMs 属性（Phase 45 起 Worker 载体已含
+// 该字段，本轮只补展示），显示在第二行错误率之后、lastSeen 之前，
+// 卡片高度与首行布局不动。
 Frame {
     property string ch: ""
     property int errorCharCount: 0
     property int charCount: 0
     property int avgMs: 0
+    property real totalMs: 0
     property real errorRate: 0
     property string lastSeen: ""
 
@@ -85,6 +89,12 @@ Frame {
                     typography: Typography.Caption
                     color: Theme.currentTheme.colors.textSecondaryColor
                     text: qsTr("错误率: %1%").arg(errorRate)
+                }
+
+                Text {
+                    typography: Typography.Caption
+                    color: Theme.currentTheme.colors.textSecondaryColor
+                    text: qsTr("总耗时 %1 ms").arg(totalMs || 0)
                 }
 
                 Item {

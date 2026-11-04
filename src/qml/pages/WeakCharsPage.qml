@@ -52,8 +52,7 @@ FluentPage {
         sortWeights: weakCharsPage.sortWeights
     }
 
-    // 薄弱字列表（见 weakchars/WeakCharsCharCard.qml，Phase 4-part37）：
-    // 单字卡片整体迁入组件；页面只持有模型与桥接接线。
+    // 薄弱字列表（见 weakchars/WeakCharsCharCard.qml，Phase 4-part37，Phase 46-part1 补 totalMs 接线）：单字卡片整体迁入组件；页面只持有模型与桥接接线。
     Repeater {
         model: ListModel {
             id: weakCharsModel
@@ -64,6 +63,7 @@ FluentPage {
             errorCharCount: model.errorCharCount
             charCount: model.charCount
             avgMs: model.avgMs
+            totalMs: model.totalMs
             errorRate: model.errorRate
             lastSeen: model.lastSeen
         }
