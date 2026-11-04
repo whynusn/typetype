@@ -498,19 +498,23 @@ def build_daily_char_history(
 
     - series 覆盖区间内每一天（含无记录的天），按 day 升序；无记
       录的天以 charCount / errorCharCount / total 均为 0、errorRate /
-      avgMs / minMs / maxMs 均为 0.0、hasRecord 为 False 占位——
+      avgMs / minMs / maxMs / totalMs 均为 0.0、hasRecord 为 False 占位——
       连续横轴不断档，无记录与“练了但全对 / 全错”可区分；
-    - 有记录的天 errorRate / avgMs / minMs / maxMs 保留 1 位小数，
-      口径与 DailyCharStat.to_dict 一致（零击键时为 0.0）；
+    - 有记录的天 errorRate / avgMs / minMs / maxMs / totalMs 保留 1 位小数，
+      口径与 DailyCharStat.to_dict 一致（零击键时为 0.0）；totalMs 是
+      当日 total_ms 的原值加总（不是 avgMs × charCount 反推，反推会
+      因 avgMs 已取整 1 位而引入误差），与平均耗时是两个量；
     - totals 为该字在区间内的聚合（与区间榜单跨日加法同款），
-      不受任何 min_count 门槛影响；days_in_range 按自然日历算。
+      不受任何 min_count 门槛影响；days_in_range 按自然日历算；
+      totals 另含 total_ms（区间总耗时，1 位小数，与各日 totalMs
+      加总一致）。
     - 区间外行与其他字的行一律不计入；无记录的区间不是错误：
       series 全为占位行、totals 全 0、first / last_record_day 为 None。
     - 参数校验：char 须为恰好一个字符，区间须为合法闭区间，
       否则 ValueError。
 
     榜单条目字段：day / charCount / errorCharCount / errorRate /
-    avgMs / minMs / maxMs / hasRecord。只读聚合，不读库、不写库、
+    avgMs / minMs / maxMs / totalMs / hasRecord。只读聚合，不读库、不写库、
     不改任何输入行、不记账、不记回执。
     """
     char = _check_char(char)
@@ -555,6 +559,7 @@ def build_daily_char_history(
                     "avgMs": 0.0,
                     "minMs": 0.0,
                     "maxMs": 0.0,
+                    "totalMs": 0.0,
                     "hasRecord": False,
                 }
             )
@@ -573,6 +578,7 @@ def build_daily_char_history(
                     "avgMs": round((entry["total_ms"] / count), 1) if count else 0.0,
                     "minMs": round(entry["min_ms"], 1),
                     "maxMs": round(entry["max_ms"], 1),
+                    "totalMs": round(entry["total_ms"], 1),
                     "hasRecord": True,
                 }
             )
@@ -599,6 +605,7 @@ def build_daily_char_history(
             "avg_ms": round((total_ms / total_keystrokes), 1)
             if total_keystrokes
             else 0.0,
+            "total_ms": round(total_ms, 1),
         },
         "series": series,
     }

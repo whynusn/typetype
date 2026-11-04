@@ -253,8 +253,10 @@ class TestSectionWiring:
         assert detail_pos < range_pos < status_pos
         range_block = text[detail_pos:status_pos]
         assert range_block.count("DailyCharHistoryRangeChart {") == 1
-        assert range_block.count("historySeries: dailyCharHistorySeries") == 1
-        assert range_block.count("Layout.preferredHeight: 212") == 1
+        # Phase 36-part1 起总耗时图追加在区间图之后，明细后区块
+        # 由 1 张扩为 2 张（区间图 + 总耗时图），见 ADR-219。
+        assert range_block.count("historySeries: dailyCharHistorySeries") == 2
+        assert range_block.count("Layout.preferredHeight: 212") == 2
         # 柱状图实例仍为 6：本轮加的是折线图，不是柱状图。
         assert text.count("DailyRankingBarChart {") == 6
 
@@ -288,6 +290,7 @@ class TestPayloadContract:
             "avgMs": 0.0,
             "minMs": 0.0,
             "maxMs": 0.0,
+            "totalMs": 0.0,
             "hasRecord": False,
         }
         assert by_day["2026-10-01"]["avgMs"] == 200.0

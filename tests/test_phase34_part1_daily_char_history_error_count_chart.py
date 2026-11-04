@@ -224,7 +224,8 @@ class TestSectionWiring:
         # 展示区共五张图、同门控、同一 series、等高 212（Phase 35-part1
         # 起正确字数图加入展示区最前，图集扩为六张，见 ADR-217；本
         # 断言随之更新为 6，其余 Phase 34 断言原样不动）。
-        assert text.count("historySeries: dailyCharHistorySeries") == 6
+        # Phase 36-part1 起总耗时图追加在区间图之后，图集扩为七张，见 ADR-219。
+        assert text.count("historySeries: dailyCharHistorySeries") == 7
         assert text.count("Layout.preferredHeight: 212") >= 5
         # 柱状图实例仍为 6：本轮加的是折线图，不是柱状图。
         assert text.count("DailyRankingBarChart {") == 6
@@ -260,6 +261,7 @@ class TestPayloadContract:
             "avgMs": 0.0,
             "minMs": 0.0,
             "maxMs": 0.0,
+            "totalMs": 0.0,
             "hasRecord": False,
         }
         # 同错误率、不同错误量：错误率图上两天同高，新图上两天一高一低。

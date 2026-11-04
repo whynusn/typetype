@@ -104,6 +104,7 @@ class TestPureCharHistory:
             "total_errors": 6,
             "error_rate": 30.0,
             "avg_ms": 250.0,
+            "total_ms": 5000.0,
         }
         series = result["series"]
         assert [entry["day"] for entry in series] == [
@@ -123,6 +124,7 @@ class TestPureCharHistory:
             "avgMs": 0.0,
             "minMs": 0.0,
             "maxMs": 0.0,
+            "totalMs": 0.0,
             "hasRecord": False,
         }
         assert series[2]["errorRate"] == 10.0
@@ -162,6 +164,7 @@ class TestPureCharHistory:
             "total_errors": 0,
             "error_rate": 0.0,
             "avg_ms": 0.0,
+            "total_ms": 0.0,
         }
         assert result["first_record_day"] is None
         assert result["last_record_day"] is None

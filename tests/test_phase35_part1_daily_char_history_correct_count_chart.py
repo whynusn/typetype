@@ -258,8 +258,9 @@ class TestSectionWiring:
         assert old_block.count("Layout.preferredHeight: 212") == 4
         # 区间图仍在文本明细之后、状态行之前，位置未被新图顶走。
         assert detail_pos < range_pos < status_pos
-        # 展示区共六张图、同门控、同一 series、等高 212。
-        assert text.count("historySeries: dailyCharHistorySeries") == 6
+        # 展示区共七张图、同门控、同一 series、等高 212（Phase 36-part1
+        # 起总耗时图追加在区间图之后，见 ADR-219）。
+        assert text.count("historySeries: dailyCharHistorySeries") == 7
         assert text.count("Layout.preferredHeight: 212") >= 6
         # 柱状图实例仍为 6：本轮加的是折线图，不是柱状图。
         assert text.count("DailyRankingBarChart {") == 6
@@ -297,6 +298,7 @@ class TestPayloadContract:
             "avgMs": 0.0,
             "minMs": 0.0,
             "maxMs": 0.0,
+            "totalMs": 0.0,
             "hasRecord": False,
         }
         # 同击键数、不同正确量：击键数图上 10-01 与 10-02 同高，

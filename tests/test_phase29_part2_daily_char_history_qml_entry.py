@@ -152,6 +152,7 @@ class TestAdapterHistory:
             "avgMs": 0.0,
             "minMs": 0.0,
             "maxMs": 0.0,
+            "totalMs": 0.0,
             "hasRecord": False,
         }
         totals = history["totals"]

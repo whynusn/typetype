@@ -190,6 +190,7 @@ class TestHistoryAndMetricInvariants:
             "avgMs": 0.0,
             "minMs": 0.0,
             "maxMs": 0.0,
+            "totalMs": 0.0,
             "hasRecord": False,
         }
         # 断点分段：10-01/10-02 一段，10-03 断开，10-04 孤立成段，

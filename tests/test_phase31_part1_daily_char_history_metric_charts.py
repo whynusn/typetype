@@ -224,6 +224,7 @@ class TestPayloadContract:
             "avgMs": 0.0,
             "minMs": 0.0,
             "maxMs": 0.0,
+            "totalMs": 0.0,
             "hasRecord": False,
         }
         assert by_day["2026-10-01"]["avgMs"] == 200.0

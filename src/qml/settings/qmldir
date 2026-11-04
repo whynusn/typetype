@@ -19,3 +19,4 @@ DailyCharHistoryCorrectCountChart 254.0 DailyCharHistoryCorrectCountChart.qml
 DailyRangeComparisonDeltaChart 254.0 DailyRangeComparisonDeltaChart.qml
 TypingSection 254.0 TypingSection.qml
 ScoreTextSection 254.0 ScoreTextSection.qml
+DailyCharHistoryTotalTimeChart 254.0 DailyCharHistoryTotalTimeChart.qml

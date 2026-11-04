@@ -177,6 +177,7 @@ class TestHistoryChainInvariants:
             "total_errors": 6,
             "error_rate": 24.0,
             "avg_ms": 200.0,
+            "total_ms": 5000.0,
         }
         series = history["series"]
         assert [entry["day"] for entry in series] == [
@@ -199,6 +200,7 @@ class TestHistoryChainInvariants:
             "avgMs": 0.0,
             "minMs": 0.0,
             "maxMs": 0.0,
+            "totalMs": 0.0,
             "hasRecord": False,
         }
         # 轨迹不设 min_count 门槛：只练 1 次的字也有完整轨迹。

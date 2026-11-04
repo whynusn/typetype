@@ -282,6 +282,7 @@ class TestCorrectCountHistoryInvariants:
             "avgMs": 0.0,
             "minMs": 0.0,
             "maxMs": 0.0,
+            "totalMs": 0.0,
             "hasRecord": False,
         }
         # 断点分段：两段（10-01~10-02、孤立 10-04），占位天不成点；
@@ -443,12 +444,14 @@ class TestQmlSixChartWiring:
         assert old_block.count("Layout.preferredHeight: 212") == 4
         range_block = text[detail_pos:status_pos]
         assert range_block.count("DailyCharHistoryRangeChart {") == 1
-        assert range_block.count("historySeries: dailyCharHistorySeries") == 1
-        assert range_block.count("Layout.preferredHeight: 212") == 1
+        # Phase 36-part1 起总耗时图追加在区间图之后，明细后区块
+        # 由 1 张扩为 2 张（区间图 + 总耗时图），见 ADR-219。
+        assert range_block.count("historySeries: dailyCharHistorySeries") == 2
+        assert range_block.count("Layout.preferredHeight: 212") == 2
         # 六图同门控、同一 series；柱状图实例仍为 6：本轮加的是
         # 收口门禁，不是折线图也不是柱状图（图集仍为六张）。
         assert "visible: dailyCharHistoryLoaded" in text
-        assert text.count("historySeries: dailyCharHistorySeries") == 6
+        assert text.count("historySeries: dailyCharHistorySeries") == 7
         assert text.count("DailyRankingBarChart {") == 6
         qmldir = QMLDIR.read_text(encoding="utf-8")
         assert "DailyCharHistoryChart 254.0 DailyCharHistoryChart.qml" in qmldir
