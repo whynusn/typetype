@@ -84,7 +84,8 @@ def build_daily_char_ranking(
         {
             "day": day,
             "totals": {distinct_chars / total_keystrokes / total_errors /
-                       error_rate / avg_ms}（与 build_daily_totals 单日项同口径），
+                       error_rate / avg_ms / total_ms}（与 build_daily_totals
+                       单日项同口径，Phase 41-part1 起含 total_ms），
             "weakest_by_error_rate": [...],  # DailyCharStat.to_dict() 条目
             "slowest_by_avg_ms": [...],
             "most_practiced": [...],
@@ -114,6 +115,14 @@ def build_daily_char_ranking(
         if total_keystrokes
         else 0.0,
         "avg_ms": round((total_ms / total_keystrokes), 1) if total_keystrokes else 0.0,
+        # Phase 41-part1（见 ADR-229）：当日总耗时原值加总，1 位小数——
+        # 此前 total_ms 只在函数内用于算 avg_ms 就丢弃，与 Phase 38-part1
+        # 之前 build_daily_totals、Phase 39-part1 之前区间汇总的缺口
+        # 同款：同均速不同总投入的两天在平均耗时上同高，总投入却
+        # 差一个数量级；下发后单日榜单展示行与 CLI daily-ranking
+        # 直接取原值，不由 avg_ms × total_keystrokes 反推。空日 0.0；
+        # totals 不受 min_count 影响，仍反映该日全量。
+        "total_ms": round(total_ms, 1),
     }
 
     qualified = [row for row in day_rows if row.char_count >= min_count]

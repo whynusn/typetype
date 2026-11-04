@@ -221,6 +221,7 @@ class TestRankingRoundTrip:
             "total_errors": 4,
             "error_rate": 20.0,
             "avg_ms": 350.0,
+            "total_ms": 7000.0,
         }
         # 最弱：是 60% > 的 10% > 我 0%；最慢：是 700 > 的 300 > 我 100；
         # 最多：的 10 > 我 5 = 是 5（并列码点升序，我 < 是）。

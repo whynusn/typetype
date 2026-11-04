@@ -743,6 +743,15 @@ class CharStatsAdapter(QObject):
             self.charStatsDailyRankingExportFailed.emit(f"按日单字榜单参数非法：{exc}")
             return
         try:
+            # Phase 41-part1（见 ADR-229）：榜单 totals 缺 total_ms 的
+            # 损坏榜单走 exportFailed、零写盘，与区间榜单同款。
+            _ = float(ranking["totals"]["total_ms"])
+        except (KeyError, TypeError, ValueError) as exc:
+            self.charStatsDailyRankingExportFailed.emit(
+                f"按日单字榜单损坏，无法导出：{exc}"
+            )
+            return
+        try:
             Path(path).write_text(
                 json.dumps(ranking, ensure_ascii=False, indent=2) + "\n",
                 encoding="utf-8",

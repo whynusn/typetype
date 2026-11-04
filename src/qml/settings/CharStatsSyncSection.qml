@@ -2096,13 +2096,14 @@ ColumnLayout {
         function onCharStatsDailyRankingLoaded(data) {
             dailyRankingMinCountShown = dailyRankingMinCountSpinBox.value
             var totals = data.totals || {}
-            dailyRankingTotalsText = qsTr("%1：共 %2 字，%3 次击键，%4 次错误，错误率 %5%，平均耗时 %6ms")
+            dailyRankingTotalsText = qsTr("%1：共 %2 字，%3 次击键，%4 次错误，错误率 %5%，平均耗时 %6ms，总耗时 %7ms")
                 .arg(data.day || "")
                 .arg(totals.distinct_chars || 0)
                 .arg(totals.total_keystrokes || 0)
                 .arg(totals.total_errors || 0)
                 .arg(totals.error_rate || 0)
                 .arg(totals.avg_ms || 0)
+                .arg(totals.total_ms || 0)
             dailyRankingWeakestEntries = data.weakest_by_error_rate || []
             dailyRankingSlowestEntries = data.slowest_by_avg_ms || []
             dailyRankingMostEntries = data.most_practiced || []

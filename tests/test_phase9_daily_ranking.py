@@ -98,6 +98,7 @@ class TestPureRanking:
             "total_errors": 6,
             "error_rate": 27.3,
             "avg_ms": 359.1,
+            "total_ms": 7900.0,
         }
         assert [e["ch"] for e in ranking["weakest_by_error_rate"]] == [
             "是",
@@ -147,6 +148,7 @@ class TestPureRanking:
             "total_errors": 0,
             "error_rate": 0.0,
             "avg_ms": 0.0,
+            "total_ms": 0.0,
         }
         assert ranking["weakest_by_error_rate"] == []
         assert ranking["error_rate_buckets"] == {
