@@ -1562,6 +1562,21 @@ ColumnLayout {
             metricField: "avg_ms"
         }
 
+        // Phase 37-part1，见 ADR-221：不同字数分图在平均耗时图之后、
+        // 逐日文本明细之前，同一展示区内，共享 dailyTrendLoaded
+        // 门控与同一 dailyTrendDays 列表；不同字数（字）单线、
+        // 成功色（广度是“越多越好”，与击键数图的总量不同、与
+        // 错误率图的百分比和平均耗时图的毫秒各一轴），刻度取整、
+        // 轴底 5 字、1.15 裕度。放在最后而不是两张质量分图之间，
+        // 是有意的：Phase 10 门禁锁死的三图相对顺序原样不动，
+        // 新图只作同一展示区内的补充；先看总量与质量，再看广度。
+        DailyTrendMetricChart {
+            Layout.fillWidth: true
+            Layout.preferredHeight: 212
+            trendDays: dailyTrendDays
+            metricField: "distinct_chars"
+        }
+
         Text {
             Layout.fillWidth: true
             Layout.leftMargin: 16

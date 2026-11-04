@@ -9,8 +9,11 @@ import "../components"
 // 单一质量指标。ADR-158 明确不把错误率 / 平均耗时与计数共轴
 // （百分比与毫秒量纲不同，共轴会失真），故本组件一次只画一条
 // 线，调用方按指标各实例化一份（分图而非双轴）：
-//   metricField "error_rate" → 错误率（%，系统警示色）
-//   metricField "avg_ms"     → 平均耗时（ms，主色）
+//   metricField "error_rate"     → 错误率（%，系统警示色）
+//   metricField "avg_ms"         → 平均耗时（ms，主色）
+//   metricField "distinct_chars" → 不同字数（字，系统成功色，
+//     Phase 37-part1，见 ADR-221：当日练了多少个不同的字，
+//     是“广度”量，与击键数“总量”不同）
 // 本组件不拉取、不补 0、不写盘：X 轴只含 days 里有日行的天，
 // 无记录的天不进图（与 ADR-154 的“不补 0”口径一致）；后端
 // （领域 / Service / Adapter / Bridge）一行未动，数据仍由
@@ -19,19 +22,25 @@ import "../components"
 // 与文本展示区同款“暂无日记录”占位，不画空轴。
 Item {
     // 输入：Adapter charStatsDailyTrendLoaded 的 days 列表，每项
-    // 含 day / error_rate / avg_ms（与 build_daily_totals 单日项
-    // 同口径）。本组件只读 metricField 指定的那一项，不碰计数项。
+    // 含 day / distinct_chars / error_rate / avg_ms（与
+    // build_daily_totals 单日项同口径）。本组件只读 metricField
+    // 指定的那一项，不碰其余项（计数仍只由 DailyTrendChart 画，
+    // 不同字数是广度量、不是击键总量，故不进计数图共轴）。
     property var trendDays: []
     property string metricField: "error_rate"
 
     property var displayDays: trendDays || []
     property bool hasData: displayDays && displayDays.length > 0
-    property string metricLabel: metricField === "avg_ms" ? qsTr("平均耗时") : qsTr("错误率")
-    property string metricUnit: metricField === "avg_ms" ? qsTr("ms") : qsTr("%")
-    property color metricColor: metricField === "avg_ms" ? Theme.currentTheme.colors.primaryColor : Theme.currentTheme.colors.systemCriticalColor
+    property string metricLabel: metricField === "avg_ms" ? qsTr("平均耗时") : (metricField === "distinct_chars" ? qsTr("不同字数") : qsTr("错误率"))
+    property string metricUnit: metricField === "avg_ms" ? qsTr("ms") : (metricField === "distinct_chars" ? qsTr("字") : qsTr("%"))
+    property color metricColor: metricField === "avg_ms" ? Theme.currentTheme.colors.primaryColor : (metricField === "distinct_chars" ? Theme.currentTheme.colors.systemSuccessColor : Theme.currentTheme.colors.systemCriticalColor)
     // 错误率是百分比（轴底 5%），平均耗时是毫秒（轴底 10ms，同
-    // 计数图的 10 底线）；两者都不与计数共轴，各自 1.15 裕度。
+    // 计数图的 10 底线），不同字数是整数计数（轴底 5 字，与
+    // 历史正确 / 错误字数图同款）；三者都不与计数共轴，各自
+    // 1.15 裕度。不同字数刻度取整（%d），百分比与毫秒保留一位
+    // 小数（%.1f，与 build_daily_totals 口径一致）。
     property real axisFloor: metricField === "avg_ms" ? 10 : 5
+    property string axisLabelFormat: metricField === "distinct_chars" ? "%d" : "%.1f"
     property real maxValue: {
         var m = 0
         var days = displayDays || []
@@ -150,7 +159,7 @@ Item {
                     min: 0
                     max: axisMax
                     tickCount: 4
-                    labelFormat: "%.1f"
+                    labelFormat: axisLabelFormat
                     labelsColor: Theme.currentTheme.colors.textSecondaryColor
                     gridLineColor: Theme.currentTheme.colors.dividerBorderColor
                     lineVisible: false

@@ -130,10 +130,12 @@ class TestMetricChartQmlContract:
         # displayDays 未就绪时本地兜底为空列表，不刷 undefined 警告。
         assert "(n - 1)" in qml
         assert "displayDays || []" in qml
-        # 轴底分量纲：错误率 5%、平均耗时 10ms，各自 1.15 裕度。
+        # 轴底分量纲：错误率 5%、平均耗时 10ms，各自 1.15 裕度；
+        # 不同字数（Phase 37-part1，见 ADR-221）走 5 字底线、
+        # 刻度取整（%d），其余仍一位小数。
         assert 'metricField === "avg_ms" ? 10 : 5' in qml
         assert "Math.ceil(maxValue * 1.15)" in qml
-        assert 'labelFormat: "%.1f"' in qml
+        assert 'metricField === "distinct_chars" ? "%d" : "%.1f"' in qml
         # 分图组件不得硬编码计数项：计数仍只由 DailyTrendChart 画。
         assert "total_keystrokes" not in qml
         assert "total_errors" not in qml
@@ -142,23 +144,33 @@ class TestMetricChartQmlContract:
 
     def test_section_wires_two_metric_charts_in_order(self):
         qml = SECTION.read_text(encoding="utf-8")
-        assert qml.count("DailyTrendMetricChart {") == 2
+        # 门禁演进（Phase 37-part1，见 ADR-221）：分图集有意扩为
+        # 三张，计数 2→3、顺序扩为错误率 → 平均耗时 → 不同字数；
+        # 旧三图相对顺序与门控断言原样不动。
+        assert qml.count("DailyTrendMetricChart {") == 3
         count_idx = qml.index("DailyTrendChart {")
         first = qml.index("DailyTrendMetricChart {")
         second = qml.index("DailyTrendMetricChart {", first + 1)
+        third = qml.index("DailyTrendMetricChart {", second + 1)
         text_idx = qml.index("text: dailyTrendText")
-        # 顺序：计数图 → 错误率图 → 平均耗时图 → 逐日文本明细。
-        assert count_idx < first < second < text_idx
+        # 顺序：计数图 → 错误率图 → 平均耗时图 → 不同字数图 →
+        # 逐日文本明细。
+        assert count_idx < first < second < third < text_idx
         assert '"error_rate"' in qml[first : first + 500]
         assert '"avg_ms"' in qml[second : second + 500]
-        for block in (qml[first : first + 500], qml[second : second + 500]):
+        assert '"distinct_chars"' in qml[third : third + 500]
+        for block in (
+            qml[first : first + 500],
+            qml[second : second + 500],
+            qml[third : third + 500],
+        ):
             assert "trendDays: dailyTrendDays" in block
             assert "Layout.preferredHeight: 212" in block
-        # 两张分图都在 dailyTrendLoaded 门控的展示区内（与计数图
+        # 三张分图都在 dailyTrendLoaded 门控的展示区内（与计数图
         # 同区），失败时整区隐藏、不残留旧图。
         display = qml[qml.index("visible: dailyTrendLoaded") :]
         display = display[: display.index("dailyTrendStatusText")]
-        assert display.count("DailyTrendMetricChart {") == 2
+        assert display.count("DailyTrendMetricChart {") == 3
         loaded = _handler_body(qml, "onCharStatsDailyTrendLoaded")
         assert "dailyTrendDays = data.days" in loaded
         failed = _handler_body(qml, "onCharStatsDailyTrendFailed")
