@@ -424,8 +424,12 @@ def build_daily_range_comparison(
       >= 1 的整数（布尔除外），否则 ValueError。
 
     榜单条目字段：ch / baseCount / baseErrorRate / baseAvgMs /
-    compareCount / compareErrorRate / compareAvgMs /
+    baseTotalMs / compareCount / compareErrorRate / compareAvgMs /
+    compareTotalMs /
     deltaErrorRate（百分点，1 位小数）/ deltaAvgMs（1 位小数）。
+    baseTotalMs / compareTotalMs 自 Phase 44-part1 起下发（见
+    ADR-235：该字在各区间内 total_ms 原值加总，1 位小数，不由
+    avgMs × 次数反推）。
     """
     base_start, base_end = check_day_range(base_start_day, base_end_day)
     compare_start, compare_end = check_day_range(compare_start_day, compare_end_day)
@@ -475,9 +479,13 @@ def build_daily_range_comparison(
                 "baseCount": base_entry["char_count"],
                 "baseErrorRate": round(base_r, 1),
                 "baseAvgMs": round(base_a, 1),
+                # Phase 44-part1（见 ADR-235）：两端总耗时为各区间
+                # total_ms 原值加总 1 位小数，不由 avgMs 反推。
+                "baseTotalMs": round(base_entry["total_ms"], 1),
                 "compareCount": compare_entry["char_count"],
                 "compareErrorRate": round(compare_r, 1),
                 "compareAvgMs": round(compare_a, 1),
+                "compareTotalMs": round(compare_entry["total_ms"], 1),
                 "deltaErrorRate": round(compare_r - base_r, 1),
                 "deltaAvgMs": round(compare_a - base_a, 1),
                 "_delta_rate": compare_r - base_r,
@@ -500,9 +508,11 @@ def build_daily_range_comparison(
                 "baseCount": e["baseCount"],
                 "baseErrorRate": e["baseErrorRate"],
                 "baseAvgMs": e["baseAvgMs"],
+                "baseTotalMs": e["baseTotalMs"],
                 "compareCount": e["compareCount"],
                 "compareErrorRate": e["compareErrorRate"],
                 "compareAvgMs": e["compareAvgMs"],
+                "compareTotalMs": e["compareTotalMs"],
                 "deltaErrorRate": e["deltaErrorRate"],
                 "deltaAvgMs": e["deltaAvgMs"],
             }

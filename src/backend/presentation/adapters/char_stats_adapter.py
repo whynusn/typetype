@@ -1574,6 +1574,13 @@ class CharStatsAdapter(QObject):
                 float(comparison["totals_delta"]["total_ms"]),
                 list(comparison["most_improved"]),
                 list(comparison["most_worsened"]),
+                # Phase 44-part1（见 ADR-235）：两榜条目缺
+                # baseTotalMs / compareTotalMs 的损坏对比走
+                # exportFailed、零写盘，与 totals total_ms 同款。
+                tuple(float(e["baseTotalMs"]) for e in comparison["most_improved"]),
+                tuple(float(e["compareTotalMs"]) for e in comparison["most_improved"]),
+                tuple(float(e["baseTotalMs"]) for e in comparison["most_worsened"]),
+                tuple(float(e["compareTotalMs"]) for e in comparison["most_worsened"]),
             )
         except (ValueError, TypeError) as exc:
             self.charStatsDailyRangeComparisonExportFailed.emit(

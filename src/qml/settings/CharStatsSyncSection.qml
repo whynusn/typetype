@@ -293,7 +293,7 @@ ColumnLayout {
         for (var i = 0; i < entries.length; i++) {
             var e = entries[i]
             var delta = e.deltaErrorRate >= 0 ? "+" + e.deltaErrorRate : "" + e.deltaErrorRate
-            parts.push(e.ch + " " + e.baseErrorRate + "% → " + e.compareErrorRate + "%（" + delta + "百分点，基准 " + e.baseCount + "次 / 对比 " + e.compareCount + "次）")
+            parts.push(e.ch + " " + e.baseErrorRate + "% → " + e.compareErrorRate + "%（" + delta + "百分点，基准 " + e.baseCount + "次 / 对比 " + e.compareCount + "次，基准总耗时 " + e.baseTotalMs + "ms / 对比总耗时 " + e.compareTotalMs + "ms）")
         }
         return parts.join("、")
     }

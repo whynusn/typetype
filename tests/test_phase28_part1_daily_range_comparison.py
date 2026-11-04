@@ -136,14 +136,18 @@ class TestPureRangeComparison:
         }
         improved = result["most_improved"]
         assert [e["ch"] for e in improved] == ["的"]
+        # Phase 44-part1（见 ADR-235）门禁演进：条目全等断言
+        # 同步纳入两端总耗时（基准 2000.0ms / 对比 2000.0ms）。
         assert improved[0] == {
             "ch": "的",
             "baseCount": 10,
             "baseErrorRate": 50.0,
             "baseAvgMs": 200.0,
+            "baseTotalMs": 2000.0,
             "compareCount": 10,
             "compareErrorRate": 10.0,
             "compareAvgMs": 200.0,
+            "compareTotalMs": 2000.0,
             "deltaErrorRate": -40.0,
             "deltaAvgMs": 0.0,
         }
