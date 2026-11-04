@@ -559,6 +559,13 @@ class CharStatsAdapter(QObject):
             self.charStatsReportExportFailed.emit(f"学习报告参数非法：{exc}")
             return
         try:
+            # Phase 42-part1（见 ADR-231）：报告 totals 缺 total_ms 的
+            # 损坏报告走 exportFailed、零写盘，与按日榜单同款。
+            _ = float(report["totals"]["total_ms"])
+        except (KeyError, TypeError, ValueError) as exc:
+            self.charStatsReportExportFailed.emit(f"学习报告损坏，无法导出：{exc}")
+            return
+        try:
             Path(path).write_text(
                 json.dumps(report, ensure_ascii=False, indent=2) + "\n",
                 encoding="utf-8",

@@ -12,6 +12,8 @@ Phase 8-part1（见 ADR-139）：把 Phase 6/7 已落地的字符统计库
             "total_errors": 所有字 error_char_count 之和，
             "error_rate": 总错误率（%，保留 1 位小数），
             "avg_ms": 加权平均耗时（total_ms / total_keystrokes，保留 1 位），
+            "total_ms": 总耗时（全库 total_ms 原值加总，保留 1 位，
+                Phase 42-part1 起下发，不由 avg_ms 反推），
         },
         "weakest_by_error_rate": [...],  # 按错误率降序，见下
         "slowest_by_avg_ms": [...],      # 按平均耗时降序，见下
@@ -87,6 +89,12 @@ def build_char_stats_report(
         if total_keystrokes
         else 0.0,
         "avg_ms": round((total_ms / total_keystrokes), 1) if total_keystrokes else 0.0,
+        # Phase 42-part1（见 ADR-231）：此前 total_ms 只在函数内
+        # 用于算 avg_ms 就丢弃，与按日链路 Phase 38 之前的缺口同款：
+        # 同均速不同总投入的两库在平均耗时上同高，却无法从报告
+        # 本身读出总投入。现下发原值加总 1 位小数，不由 avg_ms 反推
+        # （3 字各 100.04ms 鉴别例：反推 300.0ms，原值 300.1ms）。
+        "total_ms": round(total_ms, 1),
     }
 
     qualified = [stat for stat in rows if stat.char_count >= min_count]

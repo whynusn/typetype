@@ -2040,12 +2040,13 @@ ColumnLayout {
         function onCharStatsReportLoaded(data) {
             reportMinCountShown = reportMinCountSpinBox.value
             var totals = data.totals || {}
-            reportTotalsText = qsTr("共 %1 字，%2 次击键，%3 次错误，错误率 %4%，平均耗时 %5ms")
+            reportTotalsText = qsTr("共 %1 字，%2 次击键，%3 次错误，错误率 %4%，平均耗时 %5ms，总耗时 %6ms")
                 .arg(totals.distinct_chars || 0)
                 .arg(totals.total_keystrokes || 0)
                 .arg(totals.total_errors || 0)
                 .arg(totals.error_rate || 0)
                 .arg(totals.avg_ms || 0)
+                .arg(totals.total_ms || 0)
             reportWeakestText = _formatReportEntries(data.weakest_by_error_rate, "error")
             reportSlowestText = _formatReportEntries(data.slowest_by_avg_ms, "slow")
             reportMostText = _formatReportEntries(data.most_practiced, "count")

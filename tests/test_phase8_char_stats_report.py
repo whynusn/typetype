@@ -54,6 +54,9 @@ def test_totals_cover_full_library_not_qualified_only():
         "total_errors": 20,
         "error_rate": 13.1,
         "avg_ms": 332.7,
+        # Phase 42-part1（见 ADR-231）：夹具总耗时原值加总
+        # 30000 + 10000 + 4000 + 900 + 6000 = 50900.0。
+        "total_ms": 50900.0,
     }
 
 
@@ -101,6 +104,7 @@ def test_empty_input_and_invalid_params():
         "total_errors": 0,
         "error_rate": 0.0,
         "avg_ms": 0.0,
+        "total_ms": 0.0,
     }
     assert report["weakest_by_error_rate"] == []
     assert report["error_rate_buckets"] == {
