@@ -2371,7 +2371,7 @@ ColumnLayout {
         function onCharStatsDailyRangeRankingLoaded(data) {
             dailyRangeRankingMinCountShown = dailyRangeRankingMinCountSpinBox.value
             var totals = data.totals || {}
-            dailyRangeRankingTotalsText = qsTr("%1 至 %2：共 %3 字，%4 次击键，%5 次错误，错误率 %6%，平均耗时 %7ms（有记录 %8 天）")
+            dailyRangeRankingTotalsText = qsTr("%1 至 %2：共 %3 字，%4 次击键，%5 次错误，错误率 %6%，平均耗时 %7ms（有记录 %8 天），总耗时 %9ms")
                 .arg(data.start_day || "")
                 .arg(data.end_day || "")
                 .arg(totals.distinct_chars || 0)
@@ -2380,6 +2380,7 @@ ColumnLayout {
                 .arg(totals.error_rate || 0)
                 .arg(totals.avg_ms || 0)
                 .arg(data.days_with_records || 0)
+                .arg(totals.total_ms || 0)
             dailyRangeRankingWeakestEntries = data.weakest_by_error_rate || []
             dailyRangeRankingSlowestEntries = data.slowest_by_avg_ms || []
             dailyRangeRankingMostEntries = data.most_practiced || []
@@ -2415,7 +2416,7 @@ ColumnLayout {
             var base = data.base || {}
             var compare = data.compare || {}
             var delta = data.totals_delta || {}
-            dailyRangeComparisonBaseText = qsTr("基准 %1 至 %2：共 %3 天，有记录 %4 天，去重 %5 字，击键 %6 次，错误 %7 次，错误率 %8%，平均耗时 %9ms")
+            dailyRangeComparisonBaseText = qsTr("基准 %1 至 %2：共 %3 天，有记录 %4 天，去重 %5 字，击键 %6 次，错误 %7 次，错误率 %8%，平均耗时 %9ms，总耗时 %10ms")
                 .arg(base.start_day || "")
                 .arg(base.end_day || "")
                 .arg(base.days_in_range || 0)
@@ -2425,7 +2426,8 @@ ColumnLayout {
                 .arg(base.total_errors || 0)
                 .arg(base.error_rate || 0)
                 .arg(base.avg_ms || 0)
-            dailyRangeComparisonCompareText = qsTr("对比 %1 至 %2：共 %3 天，有记录 %4 天，去重 %5 字，击键 %6 次，错误 %7 次，错误率 %8%，平均耗时 %9ms")
+                .arg(base.total_ms || 0)
+            dailyRangeComparisonCompareText = qsTr("对比 %1 至 %2：共 %3 天，有记录 %4 天，去重 %5 字，击键 %6 次，错误 %7 次，错误率 %8%，平均耗时 %9ms，总耗时 %10ms")
                 .arg(compare.start_day || "")
                 .arg(compare.end_day || "")
                 .arg(compare.days_in_range || 0)
@@ -2435,17 +2437,20 @@ ColumnLayout {
                 .arg(compare.total_errors || 0)
                 .arg(compare.error_rate || 0)
                 .arg(compare.avg_ms || 0)
+                .arg(compare.total_ms || 0)
             var deltaKeys = (delta.total_keystrokes || 0) >= 0 ? "+" + (delta.total_keystrokes || 0) : "" + (delta.total_keystrokes || 0)
             var deltaErrors = (delta.total_errors || 0) >= 0 ? "+" + (delta.total_errors || 0) : "" + (delta.total_errors || 0)
             var deltaChars = (delta.distinct_chars || 0) >= 0 ? "+" + (delta.distinct_chars || 0) : "" + (delta.distinct_chars || 0)
             var deltaRate = (delta.error_rate_pp || 0) >= 0 ? "+" + (delta.error_rate_pp || 0) : "" + (delta.error_rate_pp || 0)
             var deltaAvg = (delta.avg_ms || 0) >= 0 ? "+" + (delta.avg_ms || 0) : "" + (delta.avg_ms || 0)
-            dailyRangeComparisonDeltaText = qsTr("总量差（对比 − 基准）：去重 %1 字，击键 %2 次，错误 %3 次，错误率 %4 百分点，平均耗时 %5ms")
+            var deltaTotal = (delta.total_ms || 0) >= 0 ? "+" + (delta.total_ms || 0) : "" + (delta.total_ms || 0)
+            dailyRangeComparisonDeltaText = qsTr("总量差（对比 − 基准）：去重 %1 字，击键 %2 次，错误 %3 次，错误率 %4 百分点，平均耗时 %5ms，总耗时 %6ms")
                 .arg(deltaChars)
                 .arg(deltaKeys)
                 .arg(deltaErrors)
                 .arg(deltaRate)
                 .arg(deltaAvg)
+                .arg(deltaTotal)
             dailyRangeComparisonImprovedText = _formatDailyRangeComparisonEntries(data.most_improved)
             dailyRangeComparisonWorsenedText = _formatDailyRangeComparisonEntries(data.most_worsened)
             dailyRangeComparisonImprovedEntries = data.most_improved || []

@@ -1410,6 +1410,9 @@ class CharStatsAdapter(QObject):
                 str(ranking["end_day"]),
                 int(totals["distinct_chars"]),
                 int(totals["total_keystrokes"]),
+                # Phase 40-part1（见 ADR-227）：榜单 totals 缺 total_ms
+                # 的损坏榜单走 exportFailed、零写盘，与区间汇总同款。
+                float(totals["total_ms"]),
                 list(ranking["weakest_by_error_rate"]),
                 list(ranking["slowest_by_avg_ms"]),
                 list(ranking["most_practiced"]),
@@ -1538,6 +1541,9 @@ class CharStatsAdapter(QObject):
                 int(base["total_keystrokes"]),
                 int(compare["total_keystrokes"]),
                 dict(comparison["totals_delta"]),
+                # Phase 40-part1（见 ADR-227）：对比 totals_delta 缺
+                # total_ms 的损坏对比走 exportFailed、零写盘。
+                float(comparison["totals_delta"]["total_ms"]),
                 list(comparison["most_improved"]),
                 list(comparison["most_worsened"]),
             )

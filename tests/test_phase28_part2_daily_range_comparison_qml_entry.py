@@ -144,9 +144,10 @@ class TestAdapterComparison:
         assert captured["failed"] == []
         assert len(captured["loaded"]) == 1
         comparison = captured["loaded"][0]
-        # 基准：30 次 / 7 错 / 23.3% / 166.7ms；对比：20 次 / 4 错 /
-        # 20.0% / 175.0ms；差值：去重 -1 字 / -10 次 / -3 错 /
-        # -3.3 百分点 / +8.3ms。
+        # 基准：30 次 / 7 错 / 23.3% / 166.7ms / 总耗时 5000.0ms；
+        # 对比：20 次 / 4 错 / 20.0% / 175.0ms / 总耗时 3500.0ms；
+        # 差值：去重 -1 字 / -10 次 / -3 错 / -3.3 百分点 /
+        # +8.3ms / -1500.0ms（Phase 40-part1，见 ADR-227）。
         assert comparison["base"]["total_keystrokes"] == 30
         assert comparison["base"]["error_rate"] == 23.3
         assert comparison["compare"]["total_keystrokes"] == 20
@@ -157,6 +158,7 @@ class TestAdapterComparison:
             "total_errors": -3,
             "error_rate_pp": -3.3,
             "avg_ms": 8.3,
+            "total_ms": -1500.0,
         }
         # “的”50% → 10% 进步；“我”0% → 30% 退步；只在基准
         # 出现的“他”不进任何一榜，但仍计入基准 totals。

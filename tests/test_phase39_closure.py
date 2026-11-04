@@ -263,6 +263,11 @@ class TestPhase39QmlSurface:
         assert "dailyRangeSummaryText =" not in export_failed
 
     def test_ranking_and_comparison_totals_untouched(self):
+        # Phase 40-part1（见 ADR-227）门禁演进：本测试原断言榜单 /
+        # 对比 totals 不含 total_ms；Phase 40 起两者跟随区间汇总
+        # 下发 total_ms，故该“不动”断言改为六项全等断言——
+        # 其余五项口径原样不动，只作加法追加。旧断言的历史含义
+        # 见 ADR-226：Phase 39 收口时榜单 / 对比确实未动。
         rows = [_row("2026-10-01", "的", count=10, total_ms=2500.0)]
         ranking = build_daily_range_ranking(rows, "2026-10-01", "2026-10-01")
         assert set(ranking["totals"].keys()) == {
@@ -271,7 +276,9 @@ class TestPhase39QmlSurface:
             "total_errors",
             "error_rate",
             "avg_ms",
+            "total_ms",
         }
+        assert ranking["totals"]["total_ms"] == 2500.0
         comparison = build_daily_range_comparison(
             rows,
             "2026-10-01",
@@ -285,7 +292,12 @@ class TestPhase39QmlSurface:
             "total_errors",
             "error_rate_pp",
             "avg_ms",
+            "total_ms",
         }
+        assert comparison["totals_delta"]["total_ms"] == 0.0
         qml = SECTION.read_text(encoding="utf-8")
         ranking_body = _handler_body(qml, "onCharStatsDailyRangeRankingLoaded")
-        assert "总耗时" not in ranking_body
+        assert "总耗时 %9ms" in ranking_body
+        comparison_body = _handler_body(qml, "onCharStatsDailyRangeComparisonLoaded")
+        assert "总耗时 %10ms" in comparison_body
+        assert "总耗时 %6ms" in comparison_body

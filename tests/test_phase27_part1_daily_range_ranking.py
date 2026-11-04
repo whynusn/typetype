@@ -90,12 +90,15 @@ class TestPureRangeRanking:
         assert ranking["days_in_range"] == 3
         assert ranking["days_with_records"] == 0
         assert ranking["days_without_records"] == 3
+        # Phase 40-part1（见 ADR-227）门禁演进：榜单 totals 跟随
+        # 区间汇总下发 total_ms，空区间为 0.0。
         assert ranking["totals"] == {
             "distinct_chars": 0,
             "total_keystrokes": 0,
             "total_errors": 0,
             "error_rate": 0.0,
             "avg_ms": 0.0,
+            "total_ms": 0.0,
         }
         assert ranking["weakest_by_error_rate"] == []
         assert ranking["slowest_by_avg_ms"] == []

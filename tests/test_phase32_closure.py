@@ -158,7 +158,9 @@ class TestComparisonDeltaInvariants:
 
     def test_totals_delta_is_compare_minus_base(self, tmp_path: Path) -> None:
         comparison = _comparison(tmp_path)
-        # 基准 40 次 / 10 错 / 25.0%；对比 40 次 / 21 错 / 52.5%。
+        # 基准 40 次 / 10 错 / 25.0% / 总耗时 8000.0ms；对比 40 次 /
+        # 21 错 / 52.5% / 总耗时 8000.0ms；差值总耗时 0.0ms
+        # （Phase 40-part1，见 ADR-227：两区间总投入相等时差为 0）。
         assert comparison["base"]["total_keystrokes"] == 40
         assert comparison["compare"]["total_keystrokes"] == 40
         assert comparison["totals_delta"] == {
@@ -167,6 +169,7 @@ class TestComparisonDeltaInvariants:
             "total_errors": 11,
             "error_rate_pp": 27.5,
             "avg_ms": 0.0,
+            "total_ms": 0.0,
         }
 
     def test_merged_order_and_axis_and_height(self, tmp_path: Path) -> None:

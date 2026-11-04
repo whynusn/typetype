@@ -159,9 +159,10 @@ class TestComparisonChainInvariants:
             "2026-10-01", "2026-10-02", "2026-10-02", "2026-10-03"
         )
         # 共享日 10-02 计入两侧（重叠合法）；区间外行 10-05 不计入。
-        # 基准：50 次 / 11 错 / 22.0% / 170.0ms；对比：20 次 / 4 错 /
-        # 20.0% / 175.0ms；差值：去重 -1 字 / -30 次 / -7 错 /
-        # -2.0 百分点 / +5.0ms。
+        # 基准：50 次 / 11 错 / 22.0% / 170.0ms / 总耗时 8500.0ms；
+        # 对比：20 次 / 4 错 / 20.0% / 175.0ms / 总耗时 3500.0ms；
+        # 差值：去重 -1 字 / -30 次 / -7 错 / -2.0 百分点 /
+        # +5.0ms / -5000.0ms（Phase 40-part1，见 ADR-227）。
         assert comparison["base"]["days_in_range"] == 2
         assert comparison["base"]["days_with_records"] == 2
         assert comparison["compare"]["days_in_range"] == 2
@@ -175,6 +176,7 @@ class TestComparisonChainInvariants:
             "total_errors": -7,
             "error_rate_pp": -2.0,
             "avg_ms": 5.0,
+            "total_ms": -5000.0,
         }
         # “的”跨日聚合基准 30.0% → 对比 10.0% 进步；
         # “我”基准 15.0% → 对比 30.0% 退步；

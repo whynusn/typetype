@@ -94,12 +94,15 @@ class TestPureRangeComparison:
         assert result["base"]["days_in_range"] == 3
         assert result["compare"]["total_keystrokes"] == 0
         assert result["compare"]["days_in_range"] == 2
+        # Phase 40-part1（见 ADR-227）门禁演进：totals_delta 跟随
+        # 下发 total_ms，空区间差为 0.0。
         assert result["totals_delta"] == {
             "distinct_chars": 0,
             "total_keystrokes": 0,
             "total_errors": 0,
             "error_rate_pp": 0.0,
             "avg_ms": 0.0,
+            "total_ms": 0.0,
         }
         assert result["most_improved"] == []
         assert result["most_worsened"] == []
@@ -116,8 +119,10 @@ class TestPureRangeComparison:
         result = build_daily_range_comparison(
             rows, "2026-10-01", "2026-10-01", "2026-10-02", "2026-10-02"
         )
-        # 基准：30 次 / 7 错 / 23.3% / 166.7ms；对比：30 次 / 6 错 /
-        # 20.0% / 183.3ms；差值：0 次 / -1 错 / -3.3pp / +16.7ms。
+        # 基准：30 次 / 7 错 / 23.3% / 166.7ms / 总耗时 5000.0ms；
+        # 对比：30 次 / 6 错 / 20.0% / 183.3ms / 总耗时 5500.0ms；
+        # 差值：0 次 / -1 错 / -3.3pp / +16.7ms / +500.0ms
+        # （Phase 40-part1，见 ADR-227：未舍入原值之差再取整）。
         assert result["base"]["total_keystrokes"] == 30
         assert result["base"]["error_rate"] == 23.3
         assert result["compare"]["total_errors"] == 6
@@ -127,6 +132,7 @@ class TestPureRangeComparison:
             "total_errors": -1,
             "error_rate_pp": -3.3,
             "avg_ms": 16.7,
+            "total_ms": 500.0,
         }
         improved = result["most_improved"]
         assert [e["ch"] for e in improved] == ["的"]

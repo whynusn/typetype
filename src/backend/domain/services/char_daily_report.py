@@ -227,7 +227,8 @@ def build_daily_range_summary(
         # 在平均耗时上同高，总投入却差一个数量级；下发后区间汇总展示行
         # 与 CLI daily-summary 直接取原值，不由 avg_ms × total_keystrokes
         # 反推（avg_ms 已取整 1 位，反推会引入误差，与单日项 total_ms
-        # 同款立场）。区间榜单 / 对比的 totals 本轮不动，见 ADR-225。
+        # 同款立场）。Phase 40-part1（见 ADR-227）起，区间榜单 totals
+        # 与双区间对比 totals_delta 跟随本汇总下发 total_ms。
         "total_ms": round(total_ms, 1),
     }
 
@@ -246,7 +247,8 @@ def build_daily_range_ranking(
     的样本从单日放宽到整个闭区间：同一字跨日先加法聚合（与日表
     合并语义一致：计数 / 错误数 / 总耗时相加），再按 Phase 8 /
     Phase 9-part3 同款三榜 + 分桶口径出榜。totals 与区间汇总同源
-    （复用 build_daily_range_summary 的总量字段），榜单条目不含
+    （复用 build_daily_range_summary 的总量字段，Phase 40-part1 起
+    含 total_ms：区间原值加总，1 位小数，见 ADR-227），榜单条目不含
     day / min_ms / max_ms（跨日聚合后单日极值无意义），只含
     ch / charCount / errorCharCount / errorRate / avgMs（1 位小数）。
     区间外行不计入；无记录的区间不是错误：totals 全 0、三榜与
@@ -330,6 +332,9 @@ def build_daily_range_ranking(
             "total_errors": summary["total_errors"],
             "error_rate": summary["error_rate"],
             "avg_ms": summary["avg_ms"],
+            # Phase 40-part1（见 ADR-227）：跟随区间汇总下发 total_ms，
+            # 直取 summary 已取整 1 位的原值加总，不由 avg_ms 反推。
+            "total_ms": summary["total_ms"],
         },
         "weakest_by_error_rate": _public(weakest),
         "slowest_by_avg_ms": _public(slowest),
@@ -380,7 +385,11 @@ def build_daily_range_comparison(
     - totals_delta：total_keystrokes / total_errors 为整数差；
       distinct_chars 为字数差；error_rate_pp 为未舍入错误率之差
       再保留 1 位小数（百分点）；avg_ms 为未舍入加权平均耗时之差
-      再保留 1 位小数。零击键的区间错误率 / 平均耗时按 0.0 计。
+      再保留 1 位小数；total_ms 为未舍入区间总耗时之差再保留
+      1 位小数（Phase 40-part1，见 ADR-227：与 avg_ms / error_rate_pp
+      同款“未舍入差再取整”立场，不是两区间已取整 total_ms 之差，
+      极端舍入下两者可差 0.1）。零击键的区间错误率 / 平均耗时按
+      0.0 计，空区间 total_ms 差为 0.0。
     - most_improved：两区间均达标（聚合次数 >= min_count）的字中
       错误率下降最多者（delta < 0），按 delta 升序、对比区间次数
       降序、码点升序，截断 top_n；most_worsened 对称（delta > 0，
@@ -488,6 +497,9 @@ def build_daily_range_comparison(
             "total_errors": compare_errors - base_errors,
             "error_rate_pp": round(compare_rate - base_rate, 1),
             "avg_ms": round(compare_avg - base_avg, 1),
+            # Phase 40-part1（见 ADR-227）：总耗时差 = 未舍入原值之差
+            # 再取整 1 位，可为负（对比区间总投入少于基准时）。
+            "total_ms": round(compare_total_ms - base_total_ms, 1),
         },
         "most_improved": _public(most_improved),
         "most_worsened": _public(most_worsened),
