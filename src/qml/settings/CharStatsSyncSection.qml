@@ -1577,6 +1577,21 @@ ColumnLayout {
             metricField: "distinct_chars"
         }
 
+        // Phase 38-part1，见 ADR-223：当日总耗时分图在不同字数图之后、
+        // 逐日文本明细之前，同一展示区内，共享 dailyTrendLoaded
+        // 门控与同一 dailyTrendDays 列表；总耗时（ms）单线、主色
+        // （时长量，与平均耗时图同款主色、不同图各一轴），刻度
+        // 一位小数、轴底 10ms、1.15 裕度。放在最后而不是平均耗时
+        // 图之间，是有意的：Phase 10 / Phase 37 门禁锁死的四图相对
+        // 顺序原样不动，新图只作同一展示区内的补充；先看总量、
+        // 质量与广度，再看总投入。
+        DailyTrendMetricChart {
+            Layout.fillWidth: true
+            Layout.preferredHeight: 212
+            trendDays: dailyTrendDays
+            metricField: "total_ms"
+        }
+
         Text {
             Layout.fillWidth: true
             Layout.leftMargin: 16

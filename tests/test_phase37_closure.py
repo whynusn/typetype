@@ -195,38 +195,45 @@ class TestPhase37QmlSurface:
         assert "total_keystrokes" not in qml
         assert "total_errors" not in qml
 
-    def test_section_wires_four_trend_charts_in_order(self):
+    def test_section_wires_five_trend_charts_in_order(self):
         qml = SECTION.read_text(encoding="utf-8")
+        # 门禁演进（Phase 38-part1，见 ADR-223）：分图集有意扩为
+        # 四张，计数 3→4、顺序扩为错误率 → 平均耗时 → 不同字数 →
+        # 当日总耗时；旧四图相对顺序原样不动。
         assert qml.count("DailyTrendChart {") == 1
-        assert qml.count("DailyTrendMetricChart {") == 3
+        assert qml.count("DailyTrendMetricChart {") == 4
         count_idx = qml.index("DailyTrendChart {")
         first = qml.index("DailyTrendMetricChart {")
         second = qml.index("DailyTrendMetricChart {", first + 1)
         third = qml.index("DailyTrendMetricChart {", second + 1)
+        fourth = qml.index("DailyTrendMetricChart {", third + 1)
         text_idx = qml.index("text: dailyTrendText")
         # 顺序：计数图 → 错误率图 → 平均耗时图 → 不同字数图 →
-        # 逐日文本明细；Phase 10 的三图相对顺序原样不动，新图
-        # 只追加在平均耗时图之后。先看总量与质量，再看广度。
-        assert count_idx < first < second < third < text_idx
+        # 当日总耗时图 → 逐日文本明细；Phase 10 的三图相对顺序
+        # 原样不动，新图只追加在平均耗时图之后。先看总量与质量，
+        # 再看广度与总投入。
+        assert count_idx < first < second < third < fourth < text_idx
         assert '"error_rate"' in qml[first : first + 500]
         assert '"avg_ms"' in qml[second : second + 500]
         assert '"distinct_chars"' in qml[third : third + 500]
+        assert '"total_ms"' in qml[fourth : fourth + 500]
         for block in (
             qml[first : first + 500],
             qml[second : second + 500],
             qml[third : third + 500],
+            qml[fourth : fourth + 500],
         ):
             assert "trendDays: dailyTrendDays" in block
             assert "Layout.preferredHeight: 212" in block
         assert "Layout.preferredHeight: 212" in qml[count_idx : count_idx + 500]
         assert "trendDays: dailyTrendDays" in qml[count_idx : count_idx + 500]
 
-    def test_four_charts_share_loaded_gate(self):
+    def test_five_charts_share_loaded_gate(self):
         qml = SECTION.read_text(encoding="utf-8")
         display = qml[qml.index("visible: dailyTrendLoaded") :]
         display = display[: display.index("dailyTrendStatusText")]
         assert display.count("DailyTrendChart {") == 1
-        assert display.count("DailyTrendMetricChart {") == 3
+        assert display.count("DailyTrendMetricChart {") == 4
         loaded = _handler_body(qml, "onCharStatsDailyTrendLoaded")
         assert "dailyTrendDays = data.days" in loaded
         assert "dailyTrendLoaded = true" in loaded
@@ -247,7 +254,7 @@ class TestPhase37QmlSurface:
         # 天不进列表的口径仍在文案里。
         assert "当日字数" in qml
         assert "无记录的天不进列表" in qml
-        # SettingsPage 只实例化区块，不直引四张图组件。
+        # SettingsPage 只实例化区块，不直引五张图组件。
         page = PAGE.read_text(encoding="utf-8")
         assert "CharStatsSyncSection {" in page
         assert "DailyTrendChart" not in page

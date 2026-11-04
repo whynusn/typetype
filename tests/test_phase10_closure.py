@@ -226,24 +226,34 @@ class TestPhase10QmlSurface:
     def test_section_wires_charts_in_order_under_loaded_gates(self):
         qml = SECTION.read_text(encoding="utf-8")
         # 趋势展示区：计数图 → 错误率图 → 平均耗时图 →
-        # 不同字数图（Phase 37-part1，见 ADR-221 追加在后，旧三图
+        # 不同字数图（Phase 37-part1，见 ADR-221 追加在后）→
+        # 当日总耗时图（Phase 38-part1，见 ADR-223 追加在后，旧四图
         # 相对顺序原样不动）→ 文本明细，共享 dailyTrendLoaded
         # 门控与同一 dailyTrendDays 列表。
         assert qml.count("DailyTrendChart {") == 1
-        assert qml.count("DailyTrendMetricChart {") == 3
+        assert qml.count("DailyTrendMetricChart {") == 4
         trend_idx = qml.index("DailyTrendChart {")
         first_metric = qml.index("DailyTrendMetricChart {")
         second_metric = qml.index("DailyTrendMetricChart {", first_metric + 1)
         third_metric = qml.index("DailyTrendMetricChart {", second_metric + 1)
+        fourth_metric = qml.index("DailyTrendMetricChart {", third_metric + 1)
         trend_text_idx = qml.index("text: dailyTrendText")
-        assert trend_idx < first_metric < second_metric < third_metric < trend_text_idx
+        assert (
+            trend_idx
+            < first_metric
+            < second_metric
+            < third_metric
+            < fourth_metric
+            < trend_text_idx
+        )
         assert '"error_rate"' in qml[first_metric : first_metric + 500]
         assert '"avg_ms"' in qml[second_metric : second_metric + 500]
         assert '"distinct_chars"' in qml[third_metric : third_metric + 500]
+        assert '"total_ms"' in qml[fourth_metric : fourth_metric + 500]
         trend_block = qml[qml.index("visible: dailyTrendLoaded") :]
         trend_block = trend_block[: trend_block.index("dailyTrendStatusText")]
         assert trend_block.count("DailyTrendChart {") == 1
-        assert trend_block.count("DailyTrendMetricChart {") == 3
+        assert trend_block.count("DailyTrendMetricChart {") == 4
         # 榜单展示区：最弱图 → 最慢图 → 练得最多图 → 文本明细，
         # 共享 dailyRankingLoaded 门控与同一 Loaded payload。
         # Phase 27-part2（ADR-199）起 Section 另有一组区间榜单图，

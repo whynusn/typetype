@@ -176,6 +176,14 @@ def build_daily_totals(rows: list[DailyCharStat]) -> list[dict]:
                 "avg_ms": round((total_ms / total_keystrokes), 1)
                 if total_keystrokes
                 else 0.0,
+                # Phase 38-part1（见 ADR-223）：当日总耗时原值加总，
+                # 1 位小数——此前 total_ms 只在函数内用于算 avg_ms
+                # 就丢弃，平均耗时图掩盖了“同均速不同总投入”的
+                # 差异；下发后趋势总耗时分图直接取原值，不由
+                # avg_ms × total_keystrokes 反推（avg_ms 已取整
+                # 1 位，反推会引入误差，与单字轨迹 totalMs 同款
+                # 立场，见 ADR-219）。
+                "total_ms": round(total_ms, 1),
             }
         )
     return result

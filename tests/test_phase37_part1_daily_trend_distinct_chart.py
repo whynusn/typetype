@@ -175,30 +175,37 @@ class TestDistinctChartQmlContract:
 
     def test_section_wires_three_metric_charts_in_order(self):
         qml = SECTION.read_text(encoding="utf-8")
-        assert qml.count("DailyTrendMetricChart {") == 3
+        # 门禁演进（Phase 38-part1，见 ADR-223）：分图集有意扩为
+        # 四张，计数 3→4、顺序扩为错误率 → 平均耗时 → 不同字数 →
+        # 当日总耗时；旧三图相对顺序原样不动。
+        assert qml.count("DailyTrendMetricChart {") == 4
         count_idx = qml.index("DailyTrendChart {")
         first = qml.index("DailyTrendMetricChart {")
         second = qml.index("DailyTrendMetricChart {", first + 1)
         third = qml.index("DailyTrendMetricChart {", second + 1)
+        fourth = qml.index("DailyTrendMetricChart {", third + 1)
         text_idx = qml.index("text: dailyTrendText")
         # 顺序：计数图 → 错误率图 → 平均耗时图 → 不同字数图 →
-        # 逐日文本明细；旧三图相对顺序原样不动，新图只追加在后。
-        assert count_idx < first < second < third < text_idx
+        # 当日总耗时图 → 逐日文本明细；旧三图相对顺序原样不动，
+        # 新图只追加在后。
+        assert count_idx < first < second < third < fourth < text_idx
         assert '"error_rate"' in qml[first : first + 500]
         assert '"avg_ms"' in qml[second : second + 500]
         assert '"distinct_chars"' in qml[third : third + 500]
+        assert '"total_ms"' in qml[fourth : fourth + 500]
         for block in (
             qml[first : first + 500],
             qml[second : second + 500],
             qml[third : third + 500],
+            qml[fourth : fourth + 500],
         ):
             assert "trendDays: dailyTrendDays" in block
             assert "Layout.preferredHeight: 212" in block
-        # 三张分图都在 dailyTrendLoaded 门控的展示区内（与计数图
+        # 四张分图都在 dailyTrendLoaded 门控的展示区内（与计数图
         # 同区），失败时整区隐藏、不残留旧图。
         display = qml[qml.index("visible: dailyTrendLoaded") :]
         display = display[: display.index("dailyTrendStatusText")]
-        assert display.count("DailyTrendMetricChart {") == 3
+        assert display.count("DailyTrendMetricChart {") == 4
         loaded = _handler_body(qml, "onCharStatsDailyTrendLoaded")
         assert "dailyTrendDays = data.days" in loaded
         failed = _handler_body(qml, "onCharStatsDailyTrendFailed")
