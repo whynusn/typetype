@@ -381,9 +381,11 @@ class TestQmlFiveChartWiring:
         assert range_block.count("historySeries: dailyCharHistorySeries") == 1
         assert range_block.count("Layout.preferredHeight: 212") == 1
         # 五图同门控、同一 series；柱状图实例仍为 6：本轮加的是
-        # 折线图，不是柱状图。
+        # 折线图，不是柱状图（Phase 35-part1 起正确字数图加入展示区
+        # 最前，图集扩为六张，见 ADR-217；本计数随之更新为 6，其余
+        # Phase 34 断言原样不动）。
         assert "visible: dailyCharHistoryLoaded" in text
-        assert text.count("historySeries: dailyCharHistorySeries") == 5
+        assert text.count("historySeries: dailyCharHistorySeries") == 6
         assert text.count("DailyRankingBarChart {") == 6
         qmldir = QMLDIR.read_text(encoding="utf-8")
         assert "DailyCharHistoryChart 254.0 DailyCharHistoryChart.qml" in qmldir
