@@ -96,6 +96,8 @@ class TestPureSummary:
             "total_errors": 0,
             "error_rate": 0.0,
             "avg_ms": 0.0,
+            # Phase 39-part1（见 ADR-225）：区间汇总新增 total_ms，空区间为 0.0。
+            "total_ms": 0.0,
         }
 
     def test_multi_day_totals_coverage_and_distinct(self) -> None:

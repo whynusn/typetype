@@ -2343,7 +2343,7 @@ ColumnLayout {
         }
         function onCharStatsDailyRangeSummaryLoaded(data) {
             dailyRangeSummaryLoaded = true
-            dailyRangeSummaryText = qsTr("%1 至 %2：共 %3 天，有记录 %4 天，无记录 %5 天，去重 %6 字，击键 %7 次，错误 %8 次，错误率 %9%，平均耗时 %10ms")
+            dailyRangeSummaryText = qsTr("%1 至 %2：共 %3 天，有记录 %4 天，无记录 %5 天，去重 %6 字，击键 %7 次，错误 %8 次，错误率 %9%，平均耗时 %10ms，总耗时 %11ms")
                 .arg(data.start_day)
                 .arg(data.end_day)
                 .arg(data.days_in_range)
@@ -2354,6 +2354,7 @@ ColumnLayout {
                 .arg(data.total_errors)
                 .arg(data.error_rate)
                 .arg(data.avg_ms)
+                .arg(data.total_ms)
             dailyRangeSummaryStatusText = qsTr("区间汇总已更新（只读聚合，不写库、不记账、不记回执）")
         }
         function onCharStatsDailyRangeSummaryFailed(message) {

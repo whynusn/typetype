@@ -221,6 +221,14 @@ def build_daily_range_summary(
         if total_keystrokes
         else 0.0,
         "avg_ms": round((total_ms / total_keystrokes), 1) if total_keystrokes else 0.0,
+        # Phase 39-part1（见 ADR-225）：区间总耗时原值加总，1 位小数——
+        # 此前 total_ms 只在函数内用于算 avg_ms 就丢弃，与 Phase 38-part1
+        # 之前 build_daily_totals 的缺口同款：同均速不同总投入的两个区间
+        # 在平均耗时上同高，总投入却差一个数量级；下发后区间汇总展示行
+        # 与 CLI daily-summary 直接取原值，不由 avg_ms × total_keystrokes
+        # 反推（avg_ms 已取整 1 位，反推会引入误差，与单日项 total_ms
+        # 同款立场）。区间榜单 / 对比的 totals 本轮不动，见 ADR-225。
+        "total_ms": round(total_ms, 1),
     }
 
 

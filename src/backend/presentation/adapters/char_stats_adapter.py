@@ -1310,6 +1310,7 @@ class CharStatsAdapter(QObject):
                 int(summary["total_errors"]),
                 float(summary["error_rate"]),
                 float(summary["avg_ms"]),
+                float(summary["total_ms"]),
             )
         except ValueError as exc:
             self.charStatsDailyRangeSummaryExportFailed.emit(f"区间汇总校验失败：{exc}")
