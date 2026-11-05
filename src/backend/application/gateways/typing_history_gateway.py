@@ -83,7 +83,7 @@ class TypingHistoryGateway:
         }
 
     def get_trend(self, period: str = "day") -> list[dict[str, Any]]:
-        """返回指定粒度的趋势（字数 / 总耗时 / 错误字数，按时间升序）。"""
+        """返回指定粒度的趋势（字数 / 总耗时 / 错误字数 / 正确字数，按时间升序）。"""
         if period == "hour":
             return self._get_hourly_trend()
         if period == "week":
@@ -121,6 +121,13 @@ class TypingHistoryGateway:
                     "chars": daily.get(key, 0),
                     "timeSeconds": round(daily_time.get(key, 0.0), 1),
                     "errorChars": daily_errors.get(key, 0),
+                    # Phase 54-part1：逐周期正确字数——已归一的逐周期
+                    # 字数减错误字数，下限钳制为 0（防脏数据 wrongNum
+                    # 大于 charNum）；不由平均速度反推，与 Phase 35
+                    # 正确字数折线图同款派生口径（charCount − errorCharCount）。
+                    "correctChars": max(
+                        0, daily.get(key, 0) - daily_errors.get(key, 0)
+                    ),
                 }
             )
         return result
@@ -150,6 +157,9 @@ class TypingHistoryGateway:
                     "chars": hourly.get(key, 0),
                     "timeSeconds": round(hourly_time.get(key, 0.0), 1),
                     "errorChars": hourly_errors.get(key, 0),
+                    "correctChars": max(
+                        0, hourly.get(key, 0) - hourly_errors.get(key, 0)
+                    ),
                 }
             )
         return result
@@ -181,6 +191,9 @@ class TypingHistoryGateway:
                     "chars": weekly.get(key, 0),
                     "timeSeconds": round(weekly_time.get(key, 0.0), 1),
                     "errorChars": weekly_errors.get(key, 0),
+                    "correctChars": max(
+                        0, weekly.get(key, 0) - weekly_errors.get(key, 0)
+                    ),
                 }
             )
         return result
@@ -210,6 +223,9 @@ class TypingHistoryGateway:
                     "chars": monthly.get(key, 0),
                     "timeSeconds": round(monthly_time.get(key, 0.0), 1),
                     "errorChars": monthly_errors.get(key, 0),
+                    "correctChars": max(
+                        0, monthly.get(key, 0) - monthly_errors.get(key, 0)
+                    ),
                 }
             )
         return result

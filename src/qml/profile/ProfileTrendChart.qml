@@ -4,8 +4,9 @@ import QtCharts
 import RinUI
 import "../components"
 
-// 个人中心打字趋势区块：指标切换（字数 / 耗时 / 错误字，Phase 52-part1
-// 引入字数与耗时切换，Phase 53-part1 补错误字第三指标）
+// 个人中心打字趋势区块：指标切换（字数 / 耗时 / 错误字 / 正确字，Phase 52-part1
+// 引入字数与耗时切换，Phase 53-part1 补错误字第三指标，Phase 54-part1
+// 补正确字第四指标）
 // + 趋势范围切换 + 柱状趋势图 + 自定义横轴标签 + 无数据占位。
 // 范围切换、指标切换、趋势数据派生（最大值/轴上限/标签步长/
 // 绘图区几何/图表值与分类）、横轴标签格式化与无数据占位自洽于
@@ -40,6 +41,7 @@ Frame {
 
             // Phase 52-part1：指标切换（字数 / 耗时），缺省字数；
             // Phase 53-part1：补第三指标“错误字”，仍缺省字数；
+            // Phase 54-part1：补第四指标“正确字”，仍缺省字数；
             // 只切换本组件的绘图指标，不调 appBridge、不改范围切换。
             Segmented {
                 id: trendMetricSelector
@@ -48,6 +50,7 @@ Frame {
                 SegmentedItem { text: qsTr("字数") }
                 SegmentedItem { text: qsTr("耗时") }
                 SegmentedItem { text: qsTr("错误字") }
+                SegmentedItem { text: qsTr("正确字") }
             }
 
             Segmented {
@@ -80,6 +83,8 @@ Frame {
             // 切换供给；字数与耗时各走自己的最大值与轴上限，不共轴。
             // Phase 53-part1：补第三指标（2 错误字），三指标各走
             // 自己的最大值与轴上限，不共轴、不双轴。
+            // Phase 54-part1：补第四指标（3 正确字），四指标各走
+            // 自己的最大值与轴上限，不共轴、不双轴。
             property int metricIndex: trendMetricSelector.currentIndex
             property real maxChars: {
                 var m = 1;
@@ -105,11 +110,23 @@ Frame {
                 }
                 return m;
             }
+            // Phase 54-part1：正确字最大值，逐周期 correctChars 原值；
+            // 缺失 / 非法以 0 兜底，与错误字分支同款。
+            property real maxCorrectChars: {
+                var m = 1.0;
+                for (var i = 0; i < displayData.length; i++) {
+                    var c = displayData[i] ? Number(displayData[i].correctChars) : 0;
+                    if (!isNaN(c) && c > m) m = c;
+                }
+                return m;
+            }
             property real axisMax: metricIndex === 0
                 ? Math.max(10, Math.ceil(maxChars * 1.15))
                 : metricIndex === 1
                 ? Math.max(10, Math.ceil(maxTimeSeconds * 1.15))
-                : Math.max(5, Math.ceil(maxErrorChars * 1.15))
+                : metricIndex === 2
+                ? Math.max(5, Math.ceil(maxErrorChars * 1.15))
+                : Math.max(5, Math.ceil(maxCorrectChars * 1.15))
             property string axisLabelFormat: metricIndex === 1 ? "%.1f" : "%d"
             property int labelStride: displayData.length > 30 ? 6 : (displayData.length > 14 ? 3 : 1)
             property real plotLeft: trendChartView.plotArea ? trendChartView.plotArea.x : 42
@@ -124,12 +141,16 @@ Frame {
                     // 缺失 / 非法以 0 兜底，与字数分支同款。
                     // Phase 53-part1：错误字取逐周期 errorChars 原值
                     // （int，各记录 wrongNum 相加），缺失以 0 兜底。
+                    // Phase 54-part1：正确字取逐周期 correctChars 原值
+                    // （int，字数减错误字数、下限钳制为 0），缺失以 0 兜底。
                     if (metricIndex === 0)
                         values.push(item && item.chars ? Number(item.chars) : 0)
                     else if (metricIndex === 1)
                         values.push(item && item.timeSeconds ? Number(item.timeSeconds) : 0)
-                    else
+                    else if (metricIndex === 2)
                         values.push(item && item.errorChars ? Number(item.errorChars) : 0)
+                    else
+                        values.push(item && item.correctChars ? Number(item.correctChars) : 0)
                 }
                 return values
             }
@@ -202,16 +223,25 @@ Frame {
                     BarSet {
                         label: trendChart.metricIndex === 0
                             ? qsTr("字数")
-                            : trendChart.metricIndex === 1 ? qsTr("耗时") : qsTr("错误字")
+                            : trendChart.metricIndex === 1
+                            ? qsTr("耗时")
+                            : trendChart.metricIndex === 2 ? qsTr("错误字") : qsTr("正确字")
                         values: trendChart.chartValues
                         // Phase 53-part1：错误字系列用警示色（与 Phase 34
                         // 错误字数折线图同款 systemCriticalColor），
                         // 字数 / 耗时仍用主色。
+                        // Phase 54-part1：正确字系列用成功色（与 Phase 35
+                        // 正确字数折线图同款 systemSuccessColor），
+                        // 字数 / 耗时仍用主色。
                         color: trendChart.metricIndex === 2
                             ? Theme.currentTheme.colors.systemCriticalColor
+                            : trendChart.metricIndex === 3
+                            ? Theme.currentTheme.colors.systemSuccessColor
                             : Theme.currentTheme.colors.primaryColor
                         borderColor: trendChart.metricIndex === 2
                             ? Theme.currentTheme.colors.systemCriticalColor
+                            : trendChart.metricIndex === 3
+                            ? Theme.currentTheme.colors.systemSuccessColor
                             : Theme.currentTheme.colors.primaryColor
                     }
                 }

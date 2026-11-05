@@ -157,7 +157,7 @@ class TestTrendErrorCarrierInvariants:
         assert trend[-1]["chars"] == 30
         assert trend[-1]["errorChars"] == 0
 
-    def test_trend_item_key_set_exactly_five(self) -> None:
+    def test_trend_item_key_set_exactly_six(self) -> None:
         gateway = self._gateway(
             [
                 {
@@ -171,7 +171,15 @@ class TestTrendErrorCarrierInvariants:
         for period in ("hour", "day", "week", "month"):
             trend = gateway.get_trend(period)
             assert all(
-                set(item) == {"date", "period", "chars", "timeSeconds", "errorChars"}
+                set(item)
+                == {
+                    "date",
+                    "period",
+                    "chars",
+                    "timeSeconds",
+                    "errorChars",
+                    "correctChars",
+                }
                 for item in trend
             )
 
@@ -210,7 +218,9 @@ class TestTrendChartErrorMetricToggle:
             'property string axisLabelFormat: metricIndex === 1 ? "%.1f" : "%d"' in code
         )
         assert "labelFormat: trendChart.axisLabelFormat" in code
-        assert 'trendChart.metricIndex === 1 ? qsTr("耗时") : qsTr("错误字")' in code
+        # Phase 54 演进：柱标签自 ADR-255 起为四分支嵌套三元式，
+        # 末位为正确字。
+        assert 'trendChart.metricIndex === 2 ? qsTr("错误字") : qsTr("正确字")' in code
         # 错误字分支读逐周期 errorChars 原值，缺失以 0 兜底。
         assert (
             "values.push(item && item.errorChars ? Number(item.errorChars) : 0)" in code

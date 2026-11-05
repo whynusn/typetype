@@ -48,6 +48,7 @@ def test_hourly_trend_aggregates_recent_24_hours_by_hour():
         "chars": 25,
         "timeSeconds": 0.0,
         "errorChars": 0,
+        "correctChars": 25,
     }
     assert trend[23] == {
         "date": "2026-07-09 23:00",
@@ -55,6 +56,7 @@ def test_hourly_trend_aggregates_recent_24_hours_by_hour():
         "chars": 7,
         "timeSeconds": 0.0,
         "errorChars": 0,
+        "correctChars": 7,
     }
 
 
@@ -78,6 +80,7 @@ def test_daily_trend_keeps_recent_30_days_by_day():
         "chars": 20,
         "timeSeconds": 0.0,
         "errorChars": 0,
+        "correctChars": 20,
     }
     assert trend[-1] == {
         "date": "2026-07-09",
@@ -85,6 +88,7 @@ def test_daily_trend_keeps_recent_30_days_by_day():
         "chars": 7,
         "timeSeconds": 0.0,
         "errorChars": 0,
+        "correctChars": 7,
     }
 
 
@@ -109,6 +113,7 @@ def test_weekly_trend_aggregates_recent_12_iso_weeks():
         "chars": 3,
         "timeSeconds": 0.0,
         "errorChars": 0,
+        "correctChars": 3,
     }
     assert trend[-1] == {
         "date": "2026-W28",
@@ -116,6 +121,7 @@ def test_weekly_trend_aggregates_recent_12_iso_weeks():
         "chars": 27,
         "timeSeconds": 0.0,
         "errorChars": 0,
+        "correctChars": 27,
     }
 
 
@@ -140,6 +146,7 @@ def test_monthly_trend_aggregates_recent_12_months():
         "chars": 3,
         "timeSeconds": 0.0,
         "errorChars": 0,
+        "correctChars": 3,
     }
     assert trend[-1] == {
         "date": "2026-07",
@@ -147,6 +154,7 @@ def test_monthly_trend_aggregates_recent_12_months():
         "chars": 27,
         "timeSeconds": 0.0,
         "errorChars": 0,
+        "correctChars": 27,
     }
 
 
@@ -173,6 +181,7 @@ def test_daily_trend_sums_time_seconds_per_day():
         "chars": 25,
         "timeSeconds": 425.6,
         "errorChars": 0,
+        "correctChars": 25,
     }
     assert trend[-1] == {
         "date": "2026-07-09",
@@ -180,6 +189,7 @@ def test_daily_trend_sums_time_seconds_per_day():
         "chars": 7,
         "timeSeconds": 1800.0,
         "errorChars": 0,
+        "correctChars": 7,
     }
 
 
