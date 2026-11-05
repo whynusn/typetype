@@ -85,6 +85,8 @@ class TestGatewayTrendCarriesTimeSeconds:
             # Phase 54 演进：趋势项键集自 ADR-255 起恰六项，新增逐周期
             # correctChars（字数减错误字数，下限钳制为 0）。
             # Phase 55 演进：趋势项键集自 ADR-257 起恰七项，新增逐周期
+            # Phase 56 演进：趋势项键集自 ADR-259 起恰八项，新增逐周期
+            # speed（各场 speed 原值的均值，取整 1 位小数）。
             # accuracy（正确字数 / 字数 × 100，取整 1 位小数）。
             assert all(
                 set(item)
@@ -96,6 +98,7 @@ class TestGatewayTrendCarriesTimeSeconds:
                     "errorChars",
                     "correctChars",
                     "accuracy",
+                    "speed",
                 }
                 for item in trend
             )
@@ -139,7 +142,8 @@ class TestTrendChartMetricToggle:
         # Phase 55 演进：刻度格式自 ADR-257 起耗时与正确率刻度一位小数，
         # 字数与错误字均为整数 "%d"。
         assert (
-            'property string axisLabelFormat: (metricIndex === 1 || metricIndex === 4) ? "%.1f" : "%d"'
+            # Phase 56 演进：刻度格式自 ADR-259 起耗时、正确率与速度刻度一位小数，字数、错误字与正确字均为整数 "%d"。
+            'property string axisLabelFormat: (metricIndex === 1 || metricIndex === 4 || metricIndex === 5) ? "%.1f" : "%d"'
             in code
         )
         assert "labelFormat: trendChart.axisLabelFormat" in code
@@ -149,7 +153,12 @@ class TestTrendChartMetricToggle:
         # 末位为正确字。
         # Phase 55 演进：柱标签自 ADR-257 起为五分支嵌套三元式，
         # 末位为正确率。
-        assert 'trendChart.metricIndex === 3 ? qsTr("正确字") : qsTr("正确率")' in code
+        assert (
+            # Phase 56 演进：柱标签自 ADR-259 起为六分支嵌套三元式，末位为速度。
+            "                            : trendChart.metricIndex === 4\n"
+            '                            ? qsTr("正确率")\n'
+            '                            : qsTr("速度")' in code
+        )
         # 耗时分支读逐周期 timeSeconds 原值，缺失以 0 兜底。
         assert (
             "Number(item.timeSeconds) : 0" in code

@@ -83,7 +83,7 @@ class TypingHistoryGateway:
         }
 
     def get_trend(self, period: str = "day") -> list[dict[str, Any]]:
-        """返回指定粒度的趋势（字数 / 总耗时 / 错误字数 / 正确字数 / 正确率，按时间升序）。"""
+        """返回指定粒度的趋势（字数 / 总耗时 / 错误字数 / 正确字数 / 正确率 / 速度，按时间升序）。"""
         if period == "hour":
             return self._get_hourly_trend()
         if period == "week":
@@ -98,6 +98,7 @@ class TypingHistoryGateway:
         daily: dict[str, int] = defaultdict(int)
         daily_time: dict[str, float] = defaultdict(float)
         daily_errors: dict[str, int] = defaultdict(int)
+        daily_speeds: dict[str, list[float]] = defaultdict(list)
         for r in records:
             date_key = self._extract_date_key(r.get("date"))
             if date_key:
@@ -107,6 +108,12 @@ class TypingHistoryGateway:
                 # 原值相加（int，无需取整；缺失 / 非法 / 负值由
                 # _safe_int 钳制为 0，不由字数或平均速度反推）。
                 daily_errors[date_key] += self._safe_int(r.get("wrongNum"))
+                # Phase 56-part1：逐周期速度——各场 speed（字/分）原值
+                # 收集，缺失 / 非法 / 负值不计入（与 get_summary()
+                # 的 average_speed 同口径）；均值在出项时取整 1 位小数。
+                speed = r.get("speed")
+                if isinstance(speed, (int, float)) and speed >= 0:
+                    daily_speeds[date_key].append(float(speed))
 
         today = self._today_provider()
 
@@ -134,6 +141,10 @@ class TypingHistoryGateway:
                     "accuracy": self._accuracy(
                         daily.get(key, 0), daily_errors.get(key, 0)
                     ),
+                    # Phase 56-part1：逐周期速度（字/分）——周期内各场
+                    # speed 原值的均值，取整 1 位小数；无有效速度的周期
+                    # 为 0.0，不由字数或总耗时反推。
+                    "speed": self._mean_speed(daily_speeds.get(key, [])),
                 }
             )
         return result
@@ -143,6 +154,7 @@ class TypingHistoryGateway:
         hourly: dict[str, int] = defaultdict(int)
         hourly_time: dict[str, float] = defaultdict(float)
         hourly_errors: dict[str, int] = defaultdict(int)
+        hourly_speeds: dict[str, list[float]] = defaultdict(list)
         for r in records:
             dt = self._parse_record_datetime(r.get("date"))
             if dt:
@@ -150,6 +162,9 @@ class TypingHistoryGateway:
                 hourly[key] += self._safe_int(r.get("charNum"))
                 hourly_time[key] += self._safe_time_seconds(r.get("time"))
                 hourly_errors[key] += self._safe_int(r.get("wrongNum"))
+                speed = r.get("speed")
+                if isinstance(speed, (int, float)) and speed >= 0:
+                    hourly_speeds[key].append(float(speed))
 
         today_start = datetime.combine(self._today_provider(), time.min)
         result = []
@@ -172,6 +187,10 @@ class TypingHistoryGateway:
                     "accuracy": self._accuracy(
                         hourly.get(key, 0), hourly_errors.get(key, 0)
                     ),
+                    # Phase 56-part1：逐周期速度（字/分）——周期内各场
+                    # speed 原值的均值，取整 1 位小数；无有效速度的周期
+                    # 为 0.0，不由字数或总耗时反推。
+                    "speed": self._mean_speed(hourly_speeds.get(key, [])),
                 }
             )
         return result
@@ -181,6 +200,7 @@ class TypingHistoryGateway:
         weekly: dict[str, int] = defaultdict(int)
         weekly_time: dict[str, float] = defaultdict(float)
         weekly_errors: dict[str, int] = defaultdict(int)
+        weekly_speeds: dict[str, list[float]] = defaultdict(list)
         for r in records:
             dt = self._parse_record_datetime(r.get("date"))
             if dt:
@@ -188,6 +208,9 @@ class TypingHistoryGateway:
                 weekly[key] += self._safe_int(r.get("charNum"))
                 weekly_time[key] += self._safe_time_seconds(r.get("time"))
                 weekly_errors[key] += self._safe_int(r.get("wrongNum"))
+                speed = r.get("speed")
+                if isinstance(speed, (int, float)) and speed >= 0:
+                    weekly_speeds[key].append(float(speed))
 
         current_week_start = self._today_provider() - timedelta(
             days=self._today_provider().weekday()
@@ -212,6 +235,10 @@ class TypingHistoryGateway:
                     "accuracy": self._accuracy(
                         weekly.get(key, 0), weekly_errors.get(key, 0)
                     ),
+                    # Phase 56-part1：逐周期速度（字/分）——周期内各场
+                    # speed 原值的均值，取整 1 位小数；无有效速度的周期
+                    # 为 0.0，不由字数或总耗时反推。
+                    "speed": self._mean_speed(weekly_speeds.get(key, [])),
                 }
             )
         return result
@@ -221,6 +248,7 @@ class TypingHistoryGateway:
         monthly: dict[str, int] = defaultdict(int)
         monthly_time: dict[str, float] = defaultdict(float)
         monthly_errors: dict[str, int] = defaultdict(int)
+        monthly_speeds: dict[str, list[float]] = defaultdict(list)
         for r in records:
             dt = self._parse_record_datetime(r.get("date"))
             if dt:
@@ -228,6 +256,9 @@ class TypingHistoryGateway:
                 monthly[key] += self._safe_int(r.get("charNum"))
                 monthly_time[key] += self._safe_time_seconds(r.get("time"))
                 monthly_errors[key] += self._safe_int(r.get("wrongNum"))
+                speed = r.get("speed")
+                if isinstance(speed, (int, float)) and speed >= 0:
+                    monthly_speeds[key].append(float(speed))
 
         today = self._today_provider()
         result = []
@@ -250,6 +281,10 @@ class TypingHistoryGateway:
                     "accuracy": self._accuracy(
                         monthly.get(key, 0), monthly_errors.get(key, 0)
                     ),
+                    # Phase 56-part1：逐周期速度（字/分）——周期内各场
+                    # speed 原值的均值，取整 1 位小数；无有效速度的周期
+                    # 为 0.0，不由字数或总耗时反推。
+                    "speed": self._mean_speed(monthly_speeds.get(key, [])),
                 }
             )
         return result
@@ -322,6 +357,18 @@ class TypingHistoryGateway:
         if chars <= 0:
             return 0.0
         return round(100.0 * max(0, chars - errors) / chars, 1)
+
+    @staticmethod
+    def _mean_speed(speeds: list[float]) -> float:
+        """逐周期平均速度（字/分）：周期内各场 speed 原值的均值，取整 1 位小数。
+
+        与 get_summary() 的 average_speed 同口径（各场 speed 原值均值，
+        仅取整位数不同：摘要 2 位、趋势 1 位）；无有效速度的周期为 0.0，
+        不由字数或总耗时反推（Phase 56-part1）。
+        """
+        if not speeds:
+            return 0.0
+        return round(sum(speeds) / len(speeds), 1)
 
     @staticmethod
     def _extract_date_key(date_str: Any) -> str | None:
