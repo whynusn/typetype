@@ -131,9 +131,11 @@ class TestTrendTimeCarrierInvariants:
         assert trend[-1]["chars"] == 30
         assert trend[-1]["timeSeconds"] == 0.0
 
-    def test_trend_item_key_set_exactly_six(self) -> None:
+    def test_trend_item_key_set_exactly_seven(self) -> None:
         # Phase 53 演进：趋势项键集自 ADR-253 起恰五项，新增逐周期
         # errorChars（各记录 wrongNum 原值相加）。
+        # Phase 55 演进：趋势项键集自 ADR-257 起恰七项，新增逐周期
+        # accuracy（正确字数 / 字数 × 100，取整 1 位小数）。
         gateway = self._gateway(
             [{"date": "2026-07-09 10:00:00", "charNum": 10, "time": 120.0}]
         )
@@ -148,6 +150,7 @@ class TestTrendTimeCarrierInvariants:
                     "timeSeconds",
                     "errorChars",
                     "correctChars",
+                    "accuracy",
                 }
                 for item in trend
             )
@@ -182,14 +185,18 @@ class TestTrendChartMetricToggle:
         assert "property real axisMax: metricIndex === 0" in code
         assert "Math.ceil(maxTimeSeconds * 1.15)" in code
         # Phase 53 演进：刻度格式自 ADR-253 起只有耗时刻度一位小数，
+        # Phase 55 演进：刻度格式自 ADR-257 起耗时与正确率刻度一位小数，
         # 字数与错误字均为整数 "%d"；柱标签为三分支嵌套三元式。
         assert (
-            'property string axisLabelFormat: metricIndex === 1 ? "%.1f" : "%d"' in code
+            'property string axisLabelFormat: (metricIndex === 1 || metricIndex === 4) ? "%.1f" : "%d"'
+            in code
         )
         assert "labelFormat: trendChart.axisLabelFormat" in code
         # Phase 54 演进：柱标签自 ADR-255 起为四分支嵌套三元式，
         # 末位为正确字。
-        assert 'trendChart.metricIndex === 2 ? qsTr("错误字") : qsTr("正确字")' in code
+        # Phase 55 演进：柱标签自 ADR-257 起为五分支嵌套三元式，
+        # 末位为正确率。
+        assert 'trendChart.metricIndex === 3 ? qsTr("正确字") : qsTr("正确率")' in code
         # 耗时分支读逐周期 timeSeconds 原值，缺失以 0 兜底。
         assert (
             "values.push(item && item.timeSeconds ? Number(item.timeSeconds) : 0)"

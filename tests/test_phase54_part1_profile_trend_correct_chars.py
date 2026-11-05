@@ -98,6 +98,8 @@ class TestGatewayTrendCarriesCorrectChars:
         ):
             trend = gateway.get_trend(period)
             assert len(trend) == expected_len
+            # Phase 55 演进：趋势项键集自 ADR-257 起恰七项，新增逐周期
+            # accuracy（正确字数 / 字数 × 100，取整 1 位小数）。
             assert all(
                 set(item)
                 == {
@@ -107,6 +109,7 @@ class TestGatewayTrendCarriesCorrectChars:
                     "timeSeconds",
                     "errorChars",
                     "correctChars",
+                    "accuracy",
                 }
                 for item in trend
             )
@@ -177,12 +180,13 @@ class TestTrendChartCorrectMetricToggle:
         assert "property real axisMax: metricIndex === 0" in code
         # 正确字轴底 5（Phase 35 正确字数图同款），刻度取整、无 100 上限。
         assert "Math.max(5, Math.ceil(maxCorrectChars * 1.15))" in code
-        # 只有耗时刻度一位小数，字数、错误字与正确字均为整数 "%d"。
+        # Phase 55 演进：耗时与正确率刻度一位小数，字数、错误字与正确字均为整数 "%d"。
         assert (
-            'property string axisLabelFormat: metricIndex === 1 ? "%.1f" : "%d"' in code
+            'property string axisLabelFormat: (metricIndex === 1 || metricIndex === 4) ? "%.1f" : "%d"'
+            in code
         )
         assert "labelFormat: trendChart.axisLabelFormat" in code
-        assert 'trendChart.metricIndex === 2 ? qsTr("错误字") : qsTr("正确字")' in code
+        assert 'trendChart.metricIndex === 3 ? qsTr("正确字") : qsTr("正确率")' in code
         # 正确字分支读逐周期 correctChars 原值，缺失以 0 兜底。
         assert (
             "values.push(item && item.correctChars ? Number(item.correctChars) : 0)"

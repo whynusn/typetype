@@ -1,0 +1,263 @@
+"""Phase 55-part1：个人中心趋势图正确率系列（见 ADR-257）。
+
+背景：历史记录自带单场字数 charNum 与错误字数 wrongNum
+（均经 _normalize_record 以 _safe_int 归一），统计卡片（Phase 50）
+与最近成绩表（Phase 51）已下发总耗时、趋势图（Phase 52）已下发
+逐周期总耗时、（Phase 53）已下发逐周期错误字数、（Phase 54）
+已下发逐周期正确字数，但个人中心趋势图仍没有正确率指标：
+同字数不同正确率的两天在趋势图上看不出差别（例如两天各打
+100 字，一天错 1 字、一天错 25 字，字数一柱同高、错误字一柱
+一长、正确字一柱一短，但“正确率 99% 与 75%”仍需心算）。
+本轮：TypingHistoryGateway 趋势四粒度（小时 / 天 / 周 / 月）
+逐周期新增 accuracy（已归一的正确字数 / 字数 × 100，取整 1 位
+小数；无字周期为 0.0，不由字数或平均速度反推，与设置页按日
+趋势错误率分图同款百分比口径）→ ProfileTrendChart 指标
+切换补第五项“正确率”（字数 / 耗时 / 错误字 / 正确字 / 正确率，
+缺省字数），同一柱状图按指标切换绘图值、轴上限（封顶 100）、
+刻度格式（一位小数）与柱色（正确率系列用主色）；范围切换、
+横轴标签、无数据占位均不动；Bridge / 快照 / 页面链路原样
+不动（typingHistoryDailyTrend 仍走快照下发，组件不直绑桥接）。
+
+不联网、不启动 UI；QML 真实加载由 tests/ui_probe 冒烟覆盖。
+"""
+
+import re
+from datetime import date
+from pathlib import Path
+
+from src.backend.application.gateways.typing_history_gateway import (
+    TypingHistoryGateway,
+)
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+PROFILE_DIR = REPO_ROOT / "src/qml/profile"
+TREND = PROFILE_DIR / "ProfileTrendChart.qml"
+SNAPSHOT = PROFILE_DIR / "ProfileSnapshot.qml"
+PAGE = REPO_ROOT / "src/qml/pages/ProfilePage.qml"
+BRIDGE = REPO_ROOT / "src/backend/presentation/bridge.py"
+GATEWAY = REPO_ROOT / "src/backend/application/gateways/typing_history_gateway.py"
+ARCH = REPO_ROOT / "docs" / "ARCHITECTURE.md"
+
+
+def _read(path: Path) -> str:
+    return path.read_text(encoding="utf-8")
+
+
+def _code(source: str) -> str:
+    """去掉 // 行注释与 /* */ 块注释后的代码体。"""
+    source = re.sub(r"/\*.*?\*/", "", source, flags=re.DOTALL)
+    return "\n".join(
+        line for line in source.splitlines() if not line.strip().startswith("//")
+    )
+
+
+class InMemoryTypingHistoryStore:
+    def __init__(self, records=None):
+        self.data = {"version": 1, "records": records or []}
+
+    def load(self):
+        return {
+            "version": self.data.get("version", 1),
+            "records": list(self.data.get("records", [])),
+        }
+
+    def save(self, data):
+        self.data = data
+
+
+class TestGatewayTrendCarriesAccuracy:
+    def _gateway(self, records):
+        return TypingHistoryGateway(
+            InMemoryTypingHistoryStore(records),
+            today_provider=lambda: date(2026, 7, 9),
+        )
+
+    def test_all_four_granularities_carry_accuracy(self) -> None:
+        gateway = self._gateway(
+            [
+                {
+                    "date": "2026-07-09 10:00:00",
+                    "charNum": 10,
+                    "time": 120.0,
+                    "wrongNum": 2,
+                },
+                {
+                    "date": "2026-07-08 10:00:00",
+                    "charNum": 5,
+                    "time": 60.0,
+                    "wrongNum": 1,
+                },
+            ]
+        )
+        for period, expected_len in (
+            ("hour", 24),
+            ("day", 30),
+            ("week", 12),
+            ("month", 12),
+        ):
+            trend = gateway.get_trend(period)
+            assert len(trend) == expected_len
+            assert all(
+                set(item)
+                == {
+                    "date",
+                    "period",
+                    "chars",
+                    "timeSeconds",
+                    "errorChars",
+                    "correctChars",
+                    "accuracy",
+                }
+                for item in trend
+            )
+
+    def test_accuracy_is_correct_over_chars_percent(self) -> None:
+        gateway = self._gateway(
+            [
+                {
+                    "date": "2026-07-09 10:00:00",
+                    "charNum": 10,
+                    "time": 100.0,
+                    "wrongNum": 3,
+                },
+                {
+                    "date": "2026-07-09 11:00:00",
+                    "charNum": 10,
+                    "time": 25.0,
+                    "wrongNum": 4,
+                },
+            ]
+        )
+        trend = gateway.get_trend("day")
+        assert trend[-1]["chars"] == 20
+        assert trend[-1]["errorChars"] == 7
+        assert trend[-1]["correctChars"] == 13
+        assert trend[-1]["accuracy"] == 65.0
+        assert isinstance(trend[-1]["accuracy"], float)
+
+    def test_accuracy_rounds_to_one_decimal(self) -> None:
+        # 2 / 3 → 66.7%，不是 66.666…也不是 67。
+        gateway = self._gateway(
+            [
+                {
+                    "date": "2026-07-09 10:00:00",
+                    "charNum": 3,
+                    "time": 100.0,
+                    "wrongNum": 1,
+                },
+            ]
+        )
+        trend = gateway.get_trend("day")
+        assert trend[-1]["accuracy"] == 66.7
+
+    def test_accuracy_zero_when_no_chars(self) -> None:
+        gateway = self._gateway([])
+        trend = gateway.get_trend("day")
+        assert all(item["accuracy"] == 0.0 for item in trend)
+        assert all(item["chars"] == 0 for item in trend)
+
+    def test_accuracy_zero_when_errors_exceed_chars(self) -> None:
+        # 脏数据：wrongNum 大于 charNum 时正确字数钳制为 0，正确率亦为 0.0，
+        # 不出负数、不超 100.0。
+        gateway = self._gateway(
+            [
+                {
+                    "date": "2026-07-09 10:00:00",
+                    "charNum": 5,
+                    "time": 100.0,
+                    "wrongNum": 9,
+                },
+            ]
+        )
+        trend = gateway.get_trend("day")
+        assert trend[-1]["chars"] == 5
+        assert trend[-1]["errorChars"] == 9
+        assert trend[-1]["correctChars"] == 0
+        assert trend[-1]["accuracy"] == 0.0
+
+    def test_accuracy_never_exceeds_100(self) -> None:
+        gateway = self._gateway(
+            [
+                {
+                    "date": "2026-07-09 10:00:00",
+                    "charNum": 10,
+                    "time": 100.0,
+                    "wrongNum": 0,
+                },
+            ]
+        )
+        trend = gateway.get_trend("day")
+        assert trend[-1]["accuracy"] == 100.0
+        assert all(item["accuracy"] <= 100.0 for item in trend)
+
+
+class TestTrendChartAccuracyMetricToggle:
+    def test_metric_selector_has_five_items_and_defaults_to_chars(self) -> None:
+        code = _code(_read(TREND))
+        assert "id: trendMetricSelector" in code
+        assert "currentIndex: 0" in code
+        assert 'SegmentedItem { text: qsTr("字数") }' in code
+        assert 'SegmentedItem { text: qsTr("耗时") }' in code
+        assert 'SegmentedItem { text: qsTr("错误字") }' in code
+        assert 'SegmentedItem { text: qsTr("正确字") }' in code
+        assert 'SegmentedItem { text: qsTr("正确率") }' in code
+        # 指标切换是纯展示切换，不调桥接、不改范围。
+        assert "property int metricIndex: trendMetricSelector.currentIndex" in code
+
+    def test_accuracy_axis_values_and_label_branch_on_metric(self) -> None:
+        code = _code(_read(TREND))
+        assert "property real maxAccuracy" in code
+        assert "Number(displayData[i].accuracy)" in code
+        assert "property real axisMax: metricIndex === 0" in code
+        # 正确率轴上限走自己的 max(5, ceil(max * 1.15))，但封顶 100
+        # （百分比量纲；与设置页按日趋势错误率分图同款 100 上限）。
+        assert "Math.min(100, Math.max(5, Math.ceil(maxAccuracy * 1.15)))" in code
+        # 耗时刻度与正确率刻度一位小数，字数、错误字与正确字均为整数 "%d"。
+        assert (
+            'property string axisLabelFormat: (metricIndex === 1 || metricIndex === 4) ? "%.1f" : "%d"'
+            in code
+        )
+        assert "labelFormat: trendChart.axisLabelFormat" in code
+        assert 'trendChart.metricIndex === 3 ? qsTr("正确字") : qsTr("正确率")' in code
+        # 正确率分支读逐周期 accuracy 原值，缺失以 0 兜底。
+        assert "values.push(item && item.accuracy ? Number(item.accuracy) : 0)" in code
+        # 正确率系列用主色（比率量纲，不另设专色），错误字仍用警示色，
+        # 正确字仍用成功色。
+        assert "metricIndex === 4" in code
+        assert "systemSuccessColor" in code
+        assert "systemCriticalColor" in code
+
+    def test_chars_time_error_and_correct_branches_unchanged(self) -> None:
+        code = _code(_read(TREND))
+        assert "property real maxChars" in code
+        assert "Math.ceil(maxChars * 1.15)" in code
+        assert "property real maxTimeSeconds" in code
+        assert "Math.ceil(maxTimeSeconds * 1.15)" in code
+        assert "property real maxErrorChars" in code
+        assert "Math.max(5, Math.ceil(maxErrorChars * 1.15))" in code
+        assert "property real maxCorrectChars" in code
+        assert "Math.max(5, Math.ceil(maxCorrectChars * 1.15))" in code
+        assert "id: trendRangeSelector" in code
+        assert "currentIndex: 1" in code
+        assert '["hour", "day", "week", "month"][currentIndex]' in code
+        assert "appBridge.setTrendRange(range)" in code
+        assert "function formatAxisLabel(item, index)" in code
+        assert "displayData.length > 30 ? 0.45 : 0.72" in code
+        assert "暂无趋势数据" in code
+
+    def test_trend_still_fed_from_snapshot_not_bridge(self) -> None:
+        code = _code(_read(TREND))
+        assert "property var typingHistoryDailyTrend: []" in code
+        assert "appBridge.typingHistoryDailyTrend" not in code
+        assert (
+            "typingHistoryDailyTrend: profileSnapshot.typingHistoryDailyTrend"
+            in _code(_read(PAGE))
+        )
+        bridge = _read(BRIDGE)
+        assert "def typingHistoryDailyTrend" in bridge
+        assert "get_trend(self._trend_period)" in bridge
+
+    def test_architecture_mentions_phase55(self) -> None:
+        arch = _read(ARCH)
+        assert "Phase 55-part1" in arch
+        assert "ADR-257" in arch

@@ -84,6 +84,8 @@ class TestGatewayTrendCarriesTimeSeconds:
             # errorChars（各记录 wrongNum 原值相加）。
             # Phase 54 演进：趋势项键集自 ADR-255 起恰六项，新增逐周期
             # correctChars（字数减错误字数，下限钳制为 0）。
+            # Phase 55 演进：趋势项键集自 ADR-257 起恰七项，新增逐周期
+            # accuracy（正确字数 / 字数 × 100，取整 1 位小数）。
             assert all(
                 set(item)
                 == {
@@ -93,6 +95,7 @@ class TestGatewayTrendCarriesTimeSeconds:
                     "timeSeconds",
                     "errorChars",
                     "correctChars",
+                    "accuracy",
                 }
                 for item in trend
             )
@@ -133,16 +136,20 @@ class TestTrendChartMetricToggle:
         assert "property real axisMax: metricIndex === 0" in code
         assert "Math.ceil(maxTimeSeconds * 1.15)" in code
         # Phase 53 演进：刻度格式自 ADR-253 起只有耗时刻度一位小数，
+        # Phase 55 演进：刻度格式自 ADR-257 起耗时与正确率刻度一位小数，
         # 字数与错误字均为整数 "%d"。
         assert (
-            'property string axisLabelFormat: metricIndex === 1 ? "%.1f" : "%d"' in code
+            'property string axisLabelFormat: (metricIndex === 1 || metricIndex === 4) ? "%.1f" : "%d"'
+            in code
         )
         assert "labelFormat: trendChart.axisLabelFormat" in code
         # Phase 53 演进：柱标签自 ADR-253 起为三分支嵌套三元式，
         # 末位为错误字。
         # Phase 54 演进：柱标签自 ADR-255 起为四分支嵌套三元式，
         # 末位为正确字。
-        assert 'trendChart.metricIndex === 2 ? qsTr("错误字") : qsTr("正确字")' in code
+        # Phase 55 演进：柱标签自 ADR-257 起为五分支嵌套三元式，
+        # 末位为正确率。
+        assert 'trendChart.metricIndex === 3 ? qsTr("正确字") : qsTr("正确率")' in code
         # 耗时分支读逐周期 timeSeconds 原值，缺失以 0 兜底。
         assert (
             "Number(item.timeSeconds) : 0" in code

@@ -83,7 +83,7 @@ class TypingHistoryGateway:
         }
 
     def get_trend(self, period: str = "day") -> list[dict[str, Any]]:
-        """返回指定粒度的趋势（字数 / 总耗时 / 错误字数 / 正确字数，按时间升序）。"""
+        """返回指定粒度的趋势（字数 / 总耗时 / 错误字数 / 正确字数 / 正确率，按时间升序）。"""
         if period == "hour":
             return self._get_hourly_trend()
         if period == "week":
@@ -128,6 +128,12 @@ class TypingHistoryGateway:
                     "correctChars": max(
                         0, daily.get(key, 0) - daily_errors.get(key, 0)
                     ),
+                    # Phase 55-part1：逐周期正确率（%）——已归一的正确字数 /
+                    # 字数，取整 1 位小数；无字周期为 0.0，不由字数或平均
+                    # 速度反推，与设置页按日趋势错误率分图同款百分比口径。
+                    "accuracy": self._accuracy(
+                        daily.get(key, 0), daily_errors.get(key, 0)
+                    ),
                 }
             )
         return result
@@ -159,6 +165,12 @@ class TypingHistoryGateway:
                     "errorChars": hourly_errors.get(key, 0),
                     "correctChars": max(
                         0, hourly.get(key, 0) - hourly_errors.get(key, 0)
+                    ),
+                    # Phase 55-part1：逐周期正确率（%）——已归一的正确字数 /
+                    # 字数，取整 1 位小数；无字周期为 0.0，不由字数或平均
+                    # 速度反推，与设置页按日趋势错误率分图同款百分比口径。
+                    "accuracy": self._accuracy(
+                        hourly.get(key, 0), hourly_errors.get(key, 0)
                     ),
                 }
             )
@@ -194,6 +206,12 @@ class TypingHistoryGateway:
                     "correctChars": max(
                         0, weekly.get(key, 0) - weekly_errors.get(key, 0)
                     ),
+                    # Phase 55-part1：逐周期正确率（%）——已归一的正确字数 /
+                    # 字数，取整 1 位小数；无字周期为 0.0，不由字数或平均
+                    # 速度反推，与设置页按日趋势错误率分图同款百分比口径。
+                    "accuracy": self._accuracy(
+                        weekly.get(key, 0), weekly_errors.get(key, 0)
+                    ),
                 }
             )
         return result
@@ -225,6 +243,12 @@ class TypingHistoryGateway:
                     "errorChars": monthly_errors.get(key, 0),
                     "correctChars": max(
                         0, monthly.get(key, 0) - monthly_errors.get(key, 0)
+                    ),
+                    # Phase 55-part1：逐周期正确率（%）——已归一的正确字数 /
+                    # 字数，取整 1 位小数；无字周期为 0.0，不由字数或平均
+                    # 速度反推，与设置页按日趋势错误率分图同款百分比口径。
+                    "accuracy": self._accuracy(
+                        monthly.get(key, 0), monthly_errors.get(key, 0)
                     ),
                 }
             )
@@ -286,6 +310,18 @@ class TypingHistoryGateway:
         if isinstance(value, (int, float)) and value >= 0:
             return float(value)
         return 0.0
+
+    @staticmethod
+    def _accuracy(chars: int, errors: int) -> float:
+        """逐周期正确率（%）：已归一的正确字数 / 字数，取整 1 位小数。
+
+        正确字数即 chars − errors（下限钳制为 0，与 correctChars
+        同款派生口径，Phase 54-part1）；无字周期为 0.0，不出负数、
+        不超 100.0；不由字数或平均速度反推（Phase 55-part1）。
+        """
+        if chars <= 0:
+            return 0.0
+        return round(100.0 * max(0, chars - errors) / chars, 1)
 
     @staticmethod
     def _extract_date_key(date_str: Any) -> str | None:
