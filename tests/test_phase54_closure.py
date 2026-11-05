@@ -1,0 +1,310 @@
+"""Phase 54 完成宣告收口门禁（见 ADR-256）。
+
+审计 Phase 54 的既定范围是否全部落地：part1（ADR-255：个人中心
+趋势图正确字数系列——历史记录自带单场字数 charNum 与错误字数
+wrongNum（均经 _normalize_record 以 _safe_int 归一），统计卡片
+（Phase 50）已下发总耗时、最近成绩表（Phase 51）已补单场耗时列、
+趋势图（Phase 52）已下发逐周期总耗时、（Phase 53）已下发逐周期
+错误字数，但个人中心趋势图仍没有正确字数指标：同字数同耗时、
+正确量不同的两天在趋势图上看不出差别。本轮：
+TypingHistoryGateway 趋势四粒度（小时 / 天 / 周 / 月）逐周期新增
+correctChars（已归一的逐周期字数减错误字数，下限钳制为 0，
+防脏数据 wrongNum 大于 charNum；int，不由字数或平均速度反推，
+与 Phase 35 正确字数折线图同款派生口径），趋势项键集恰六项；
+ProfileTrendChart 指标切换补第四项“正确字”（字数 / 耗时 /
+错误字 / 正确字，缺省字数），同一柱状图按指标切换绘图值、轴上限
+（正确字轴底 5、刻度取整）与柱色（正确字系列用成功色
+systemSuccessColor，与 Phase 35 正确字数折线图同款）；范围切换、
+横轴标签、无数据占位均不动；Bridge / 快照 / 页面零改动；
+Phase 52/53 收口断言同步演进）。
+本轮不新增任何统计口径、载体格式、合并语义与界面组件：
+只把 part1 既定范围固化为自动化门禁并宣告 Phase 54 完成。
+不联网、不启动 UI；QML 真实加载由 tests/ui_probe 冒烟覆盖。
+
+编号说明：Phase 54 的 ADR 是连续的——255（part1），本收口为 256。
+"""
+
+import re
+from datetime import date
+from pathlib import Path
+
+from src.backend.application.gateways.typing_history_gateway import (
+    TypingHistoryGateway,
+)
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+PROFILE_DIR = REPO_ROOT / "src/qml/profile"
+TREND = PROFILE_DIR / "ProfileTrendChart.qml"
+CARDS = PROFILE_DIR / "ProfileStatsCards.qml"
+RECENT = PROFILE_DIR / "ProfileRecentResults.qml"
+SNAPSHOT = PROFILE_DIR / "ProfileSnapshot.qml"
+PAGE = REPO_ROOT / "src/qml/pages/ProfilePage.qml"
+BRIDGE = REPO_ROOT / "src/backend/presentation/bridge.py"
+GATEWAY = REPO_ROOT / "src/backend/application/gateways/typing_history_gateway.py"
+SETTINGS_TREND = REPO_ROOT / "src/qml/settings/DailyTrendMetricChart.qml"
+CORRECT_COUNT_CHART = (
+    REPO_ROOT / "src/qml/settings/DailyCharHistoryCorrectCountChart.qml"
+)
+ERROR_COUNT_CHART = REPO_ROOT / "src/qml/settings/DailyCharHistoryErrorCountChart.qml"
+PART1_TEST = REPO_ROOT / "tests/test_phase54_part1_profile_trend_correct_chars.py"
+ARCH = REPO_ROOT / "docs" / "ARCHITECTURE.md"
+
+
+def _read(path: Path) -> str:
+    return path.read_text(encoding="utf-8")
+
+
+def _code(source: str) -> str:
+    """去掉 // 行注释与 /* */ 块注释后的代码体。"""
+    source = re.sub(r"/\*.*?\*/", "", source, flags=re.DOTALL)
+    return "\n".join(
+        line for line in source.splitlines() if not line.strip().startswith("//")
+    )
+
+
+def _read_adr(number: int) -> str:
+    matches = sorted((REPO_ROOT / "docs" / "decisions").glob(f"{number}-*.md"))
+    assert len(matches) == 1, f"ADR-{number} 必须恰有一篇"
+    return matches[0].read_text(encoding="utf-8")
+
+
+class InMemoryTypingHistoryStore:
+    def __init__(self, records=None):
+        self.data = {"version": 1, "records": records or []}
+
+    def load(self):
+        return {
+            "version": self.data.get("version", 1),
+            "records": list(self.data.get("records", [])),
+        }
+
+    def save(self, data):
+        self.data = data
+
+
+class TestPhase54Adrs:
+    def test_part1_and_closure_adrs_exist(self) -> None:
+        part1 = _read_adr(255)
+        assert "趋势图" in part1
+        assert "correctChars" in part1
+        assert "_safe_int" in part1
+        closure = _read_adr(256)
+        assert "完成" in closure
+        assert "趋势图" in closure
+        assert "correctChars" in closure
+        # 收口 ADR 必须明言仍未做的事项，不许把阻塞项写成已完成。
+        assert "多设备水位同步" in closure
+        assert "52dazi" in closure
+
+    def test_part1_test_file_still_present(self) -> None:
+        assert PART1_TEST.exists(), "Phase 54-part1 测试文件必须仍在"
+
+    def test_architecture_declares_phase54_closed(self) -> None:
+        arch = _read(ARCH)
+        assert "Phase 54 已收口完成" in arch
+        assert "ADR-256" in arch
+
+
+class TestTrendCorrectCarrierInvariants:
+    def _gateway(self, records):
+        return TypingHistoryGateway(
+            InMemoryTypingHistoryStore(records),
+            today_provider=lambda: date(2026, 7, 9),
+        )
+
+    def test_same_chars_and_time_different_correct_distinguished(self) -> None:
+        # 鉴别例：字数与耗时同为 100 字 / 300 秒的两天，正确字数
+        # 99 与 75 在 correctChars 上一长一短，趋势图正确字指标下
+        # 不再同高。
+        gateway = self._gateway(
+            [
+                {
+                    "date": "2026-07-09 10:00:00",
+                    "charNum": 100,
+                    "time": 300.0,
+                    "wrongNum": 1,
+                },
+                {
+                    "date": "2026-07-08 10:00:00",
+                    "charNum": 100,
+                    "time": 300.0,
+                    "wrongNum": 25,
+                },
+            ]
+        )
+        trend = gateway.get_trend("day")
+        today, yesterday = trend[-1], trend[-2]
+        assert today["chars"] == yesterday["chars"] == 100
+        assert today["timeSeconds"] == yesterday["timeSeconds"] == 300.0
+        assert today["errorChars"] == 1
+        assert yesterday["errorChars"] == 25
+        assert today["correctChars"] == 99
+        assert yesterday["correctChars"] == 75
+        assert isinstance(today["correctChars"], int)
+        assert isinstance(yesterday["correctChars"], int)
+
+    def test_correct_chars_never_negative_on_dirty_data(self) -> None:
+        # 脏数据：wrongNum 大于 charNum 时 correctChars 钳制为 0。
+        gateway = self._gateway(
+            [
+                {
+                    "date": "2026-07-09 10:00:00",
+                    "charNum": 5,
+                    "time": 100.0,
+                    "wrongNum": 9,
+                },
+            ]
+        )
+        trend = gateway.get_trend("day")
+        assert trend[-1]["chars"] == 5
+        assert trend[-1]["errorChars"] == 9
+        assert trend[-1]["correctChars"] == 0
+
+    def test_trend_item_key_set_exactly_six(self) -> None:
+        gateway = self._gateway(
+            [
+                {
+                    "date": "2026-07-09 10:00:00",
+                    "charNum": 10,
+                    "time": 120.0,
+                    "wrongNum": 2,
+                }
+            ]
+        )
+        for period in ("hour", "day", "week", "month"):
+            trend = gateway.get_trend(period)
+            assert all(
+                set(item)
+                == {
+                    "date",
+                    "period",
+                    "chars",
+                    "timeSeconds",
+                    "errorChars",
+                    "correctChars",
+                }
+                for item in trend
+            )
+
+    def test_trend_correct_is_derived_from_normalized_aggregates(self) -> None:
+        code = _read(GATEWAY)
+        # correctChars 由已归一的逐周期 chars 减 errorChars 派生，
+        # 四粒度各一处，下限钳制为 0。
+        assert code.count("correctChars") >= 4
+        assert "max(" in code
+        # _normalize_record 归一 charNum / wrongNum 时用同一守卫。
+        assert code.count('_safe_int(record.get("charNum"))') == 1
+        assert code.count('_safe_int(record.get("wrongNum"))') == 1
+
+
+class TestTrendChartCorrectMetricToggle:
+    def test_metric_selector_has_four_items_and_defaults_to_chars(self) -> None:
+        code = _code(_read(TREND))
+        assert "id: trendMetricSelector" in code
+        assert "currentIndex: 0" in code
+        assert 'SegmentedItem { text: qsTr("字数") }' in code
+        assert 'SegmentedItem { text: qsTr("耗时") }' in code
+        assert 'SegmentedItem { text: qsTr("错误字") }' in code
+        assert 'SegmentedItem { text: qsTr("正确字") }' in code
+        assert "property int metricIndex: trendMetricSelector.currentIndex" in code
+        # 指标切换在范围切换之前：头部先指标、后范围。
+        assert code.index("id: trendMetricSelector") < code.index(
+            "id: trendRangeSelector"
+        )
+
+    def test_correct_axis_floor_five_and_integer_ticks(self) -> None:
+        code = _code(_read(TREND))
+        assert "property real maxCorrectChars" in code
+        assert "Number(displayData[i].correctChars)" in code
+        # 正确字轴上限走自己的 max(5, ceil(max * 1.15))，与 Phase 35
+        # 正确字数折线图同款轴底 5、刻度取整、无 100 上限。
+        assert "Math.max(5, Math.ceil(maxCorrectChars * 1.15))" in code
+        # 刻度格式只有耗时刻度一位小数，字数、错误字与正确字均为整数 "%d"。
+        assert (
+            'property string axisLabelFormat: metricIndex === 1 ? "%.1f" : "%d"' in code
+        )
+        assert "labelFormat: trendChart.axisLabelFormat" in code
+        assert 'trendChart.metricIndex === 2 ? qsTr("错误字") : qsTr("正确字")' in code
+        # 正确字分支读逐周期 correctChars 原值，缺失以 0 兜底。
+        assert (
+            "values.push(item && item.correctChars ? Number(item.correctChars) : 0)"
+            in code
+        )
+
+    def test_correct_bars_use_success_color(self) -> None:
+        code = _code(_read(TREND))
+        assert "trendChart.metricIndex === 3" in code
+        assert "Theme.currentTheme.colors.systemSuccessColor" in code
+        # 字数 / 耗时仍用主色，错误字仍用警示色，正确字才用成功色。
+        assert code.count("systemSuccessColor") == 2  # 柱色 + 边框色
+        assert code.count("systemCriticalColor") == 2  # 柱色 + 边框色
+
+    def test_chars_time_and_error_branches_unchanged(self) -> None:
+        code = _code(_read(TREND))
+        assert "property real maxChars" in code
+        assert "Math.ceil(maxChars * 1.15)" in code
+        assert "property real maxTimeSeconds" in code
+        assert "Number(displayData[i].timeSeconds)" in code
+        assert "Math.ceil(maxTimeSeconds * 1.15)" in code
+        assert "property real maxErrorChars" in code
+        assert "Math.max(5, Math.ceil(maxErrorChars * 1.15))" in code
+        assert "id: trendRangeSelector" in code
+        assert "currentIndex: 1" in code
+        assert '["hour", "day", "week", "month"][currentIndex]' in code
+        assert "appBridge.setTrendRange(range)" in code
+        assert "function formatAxisLabel(item, index)" in code
+        assert "displayData.length > 30 ? 0.45 : 0.72" in code
+        assert "Layout.preferredHeight: 180" in code
+        assert "暂无趋势数据" in code
+
+    def test_trend_still_fed_from_snapshot_not_bridge(self) -> None:
+        code = _code(_read(TREND))
+        assert "property var typingHistoryDailyTrend: []" in code
+        assert "appBridge.typingHistoryDailyTrend" not in code
+        assert (
+            "typingHistoryDailyTrend: profileSnapshot.typingHistoryDailyTrend"
+            in _code(_read(PAGE))
+        )
+        bridge = _read(BRIDGE)
+        assert "def typingHistoryDailyTrend" in bridge
+        assert "get_trend(self._trend_period)" in bridge
+
+
+class TestNeighbouringSurfacesUntouched:
+    def test_stats_cards_total_time_card_still_present(self) -> None:
+        # Phase 50 的第七张总耗时卡片原样不动：趋势图只加指标切换，不动卡片。
+        code = _read(CARDS)
+        assert "总耗时" in code
+
+    def test_recent_results_time_column_still_present(self) -> None:
+        # Phase 51 的最近成绩表耗时列原样不动：趋势图只加指标切换，不动该表。
+        code = _read(RECENT)
+        assert 'text: qsTr("耗时")' in code
+
+    def test_settings_daily_trend_total_ms_and_error_rate_still_present(self) -> None:
+        # Phase 38 的设置页按日趋势总耗时分图与错误率分图原样不动：
+        # 本轮只补个人中心趋势图，不碰设置页；正确字数（绝对量）
+        # 与正确率（相对量）分属两处展示面，不互相替代。
+        code = _read(SETTINGS_TREND)
+        assert 'metricField === "total_ms"' in code
+        assert 'metricField: "error_rate"' in code
+
+    def test_single_char_correct_count_chart_untouched(self) -> None:
+        # Phase 35 的单字轨迹正确字数折线图只被本轮复用轴规则与
+        # 派生口径，组件本身一行不动：仍用成功色画正确字数单线。
+        assert CORRECT_COUNT_CHART.exists()
+        code = _read(CORRECT_COUNT_CHART)
+        assert "systemSuccessColor" in code
+
+    def test_single_char_error_count_chart_untouched(self) -> None:
+        # Phase 34 的单字轨迹错误字数折线图原样不动：仍用警示色
+        # 画错误字数单线。
+        assert ERROR_COUNT_CHART.exists()
+        code = _read(ERROR_COUNT_CHART)
+        assert "systemCriticalColor" in code
+
+    def test_trend_chart_does_not_touch_other_components_or_export(self) -> None:
+        code = _code(_read(TREND))
+        assert "ProfileRecentResults {" not in code
+        assert "ProfileStatsCards {" not in code
+        assert "export" not in code.lower()
