@@ -192,8 +192,10 @@ class TestTrendErrorCarrierInvariants:
     def test_trend_error_uses_shared_safe_int_guard(self) -> None:
         code = _read(GATEWAY)
         assert "def _safe_int" in code
-        # 四粒度趋势聚合各一处以 _safe_int 守卫 wrongNum。
-        assert code.count('_safe_int(r.get("wrongNum"))') == 4
+        # 四粒度趋势聚合各一处以 _safe_int 守卫 wrongNum；Phase 57-part1
+        # 演进：摘要级 total_error_chars 聚合亦用同一守卫（见 ADR-261），
+        # 故共五处。
+        assert code.count('_safe_int(r.get("wrongNum"))') == 5
         # _normalize_record 归一 wrongNum 时亦用同一守卫。
         assert code.count('_safe_int(record.get("wrongNum"))') == 1
 

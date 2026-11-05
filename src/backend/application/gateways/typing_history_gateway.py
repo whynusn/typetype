@@ -51,12 +51,14 @@ class TypingHistoryGateway:
                 "average_key_accuracy": 0.0,
                 "total_chars": 0,
                 "total_time_seconds": 0.0,
+                "total_error_chars": 0,
             }
 
         speeds: list[float] = []
         key_accuracies: list[float] = []
         total_chars = 0
         total_time_seconds = 0.0
+        total_error_chars = 0
         for r in records:
             speed = r.get("speed")
             if isinstance(speed, (int, float)) and speed >= 0:
@@ -70,6 +72,10 @@ class TypingHistoryGateway:
             t = r.get("time")
             if isinstance(t, (int, float)) and t >= 0:
                 total_time_seconds += float(t)
+            # 单场错误字数 wrongNum 原值相加（int；缺失 / 非法 / 负值由
+            # _safe_int 钳制为 0，不由字数或平均速度反推，与逐周期
+            # errorChars 同款口径，见 Phase 53-part1）。
+            total_error_chars += self._safe_int(r.get("wrongNum"))
 
         return {
             "total_sessions": total,
@@ -80,6 +86,7 @@ class TypingHistoryGateway:
             else 0.0,
             "total_chars": total_chars,
             "total_time_seconds": round(total_time_seconds, 1),
+            "total_error_chars": total_error_chars,
         }
 
     def get_trend(self, period: str = "day") -> list[dict[str, Any]]:

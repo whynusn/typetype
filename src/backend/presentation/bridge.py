@@ -4143,6 +4143,13 @@ class Bridge(QObject):
             return self._typing_history_gateway.get_summary()["total_time_seconds"]
         return 0.0
 
+    @Property(int, notify=typingHistorySummaryChanged)
+    def typingHistoryTotalErrorChars(self) -> int:
+        """历史记录单场错误字数 wrongNum 原值加总（Phase 57-part1）。"""
+        if self._typing_history_gateway:
+            return self._typing_history_gateway.get_summary()["total_error_chars"]
+        return 0
+
     @Property("QVariantList", notify=typingHistoryChanged)
     def typingHistoryRecords(self) -> list:
         if self._typing_history_gateway:

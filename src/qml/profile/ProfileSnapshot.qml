@@ -21,6 +21,7 @@ Item {
     property real typingHistoryMaxSpeed: 0
     property real typingHistoryAverageKeyAccuracy: 0
     property real typingHistoryTotalTimeSeconds: 0
+    property int typingHistoryTotalErrorChars: 0
     property var typingHistoryRecords: []
     property var typingHistoryDailyTrend: []
 
@@ -38,6 +39,7 @@ Item {
         typingHistoryMaxSpeed = appBridge.typingHistoryMaxSpeed;
         typingHistoryAverageKeyAccuracy = appBridge.typingHistoryAverageKeyAccuracy;
         typingHistoryTotalTimeSeconds = appBridge.typingHistoryTotalTimeSeconds;
+        typingHistoryTotalErrorChars = appBridge.typingHistoryTotalErrorChars;
         typingHistoryDailyTrend = appBridge.typingHistoryDailyTrend;
     }
 
