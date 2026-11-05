@@ -80,8 +80,10 @@ class TestGatewayTrendCarriesTimeSeconds:
         ):
             trend = gateway.get_trend(period)
             assert len(trend) == expected_len
+            # Phase 53 演进：趋势项键集自 ADR-253 起恰五项，新增逐周期
+            # errorChars（各记录 wrongNum 原值相加）。
             assert all(
-                set(item) == {"date", "period", "chars", "timeSeconds"}
+                set(item) == {"date", "period", "chars", "timeSeconds", "errorChars"}
                 for item in trend
             )
 
@@ -120,13 +122,15 @@ class TestTrendChartMetricToggle:
         assert "displayData[i].timeSeconds" in code
         assert "property real axisMax: metricIndex === 0" in code
         assert "Math.ceil(maxTimeSeconds * 1.15)" in code
+        # Phase 53 演进：刻度格式自 ADR-253 起只有耗时刻度一位小数，
+        # 字数与错误字均为整数 "%d"。
         assert (
-            'property string axisLabelFormat: metricIndex === 0 ? "%d" : "%.1f"' in code
+            'property string axisLabelFormat: metricIndex === 1 ? "%.1f" : "%d"' in code
         )
         assert "labelFormat: trendChart.axisLabelFormat" in code
-        assert (
-            'label: trendChart.metricIndex === 0 ? qsTr("字数") : qsTr("耗时")' in code
-        )
+        # Phase 53 演进：柱标签自 ADR-253 起为三分支嵌套三元式，
+        # 末位为错误字。
+        assert 'trendChart.metricIndex === 1 ? qsTr("耗时") : qsTr("错误字")' in code
         # 耗时分支读逐周期 timeSeconds 原值，缺失以 0 兜底。
         assert (
             "Number(item.timeSeconds) : 0" in code

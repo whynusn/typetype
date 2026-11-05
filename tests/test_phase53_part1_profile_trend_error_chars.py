@@ -1,0 +1,186 @@
+"""Phase 53-part1：个人中心趋势图错误字数系列（见 ADR-253）。
+
+背景：历史记录自带单场错误字数 wrongNum（SessionStat.wrong_char_count
+经 _normalize_record 以 _safe_int 归一），统计卡片（Phase 50）与
+最近成绩表（Phase 51）已下发总耗时、趋势图（Phase 52）已下发
+逐周期总耗时，但个人中心趋势图仍只有字数与耗时两个指标：
+同字数同耗时、错误量不同的两天在趋势图上看不出差别。本轮：
+TypingHistoryGateway 趋势四粒度（小时 / 天 / 周 / 月）逐周期
+新增 errorChars（各记录 wrongNum 原值相加，int，不由字数或
+平均速度反推；缺失 / 非法 / 负值由 _safe_int 钳制为 0）→
+ProfileTrendChart 指标切换补第三项“错误字”（字数 / 耗时 /
+错误字，缺省字数），同一柱状图按指标切换绘图值、轴上限、
+刻度格式与柱色（错误字系列用警示色 systemCriticalColor，
+与 Phase 34 错误字数折线图同款）；范围切换、横轴标签、
+无数据占位均不动；Bridge / 快照 / 页面链路原样不动
+（typingHistoryDailyTrend 仍走快照下发，组件不直绑桥接）。
+
+不联网、不启动 UI；QML 真实加载由 tests/ui_probe 冒烟覆盖。
+"""
+
+import re
+from datetime import date
+from pathlib import Path
+
+from src.backend.application.gateways.typing_history_gateway import (
+    TypingHistoryGateway,
+)
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+PROFILE_DIR = REPO_ROOT / "src/qml/profile"
+TREND = PROFILE_DIR / "ProfileTrendChart.qml"
+SNAPSHOT = PROFILE_DIR / "ProfileSnapshot.qml"
+PAGE = REPO_ROOT / "src/qml/pages/ProfilePage.qml"
+BRIDGE = REPO_ROOT / "src/backend/presentation/bridge.py"
+GATEWAY = REPO_ROOT / "src/backend/application/gateways/typing_history_gateway.py"
+ARCH = REPO_ROOT / "docs" / "ARCHITECTURE.md"
+
+
+def _read(path: Path) -> str:
+    return path.read_text(encoding="utf-8")
+
+
+def _code(source: str) -> str:
+    """去掉 // 行注释与 /* */ 块注释后的代码体。"""
+    source = re.sub(r"/\*.*?\*/", "", source, flags=re.DOTALL)
+    return "\n".join(
+        line for line in source.splitlines() if not line.strip().startswith("//")
+    )
+
+
+class InMemoryTypingHistoryStore:
+    def __init__(self, records=None):
+        self.data = {"version": 1, "records": records or []}
+
+    def load(self):
+        return {
+            "version": self.data.get("version", 1),
+            "records": list(self.data.get("records", [])),
+        }
+
+    def save(self, data):
+        self.data = data
+
+
+class TestGatewayTrendCarriesErrorChars:
+    def _gateway(self, records):
+        return TypingHistoryGateway(
+            InMemoryTypingHistoryStore(records),
+            today_provider=lambda: date(2026, 7, 9),
+        )
+
+    def test_all_four_granularities_carry_error_chars(self) -> None:
+        gateway = self._gateway(
+            [
+                {
+                    "date": "2026-07-09 10:00:00",
+                    "charNum": 10,
+                    "time": 120.0,
+                    "wrongNum": 2,
+                },
+                {
+                    "date": "2026-07-08 10:00:00",
+                    "charNum": 5,
+                    "time": 60.0,
+                    "wrongNum": 1,
+                },
+            ]
+        )
+        for period, expected_len in (
+            ("hour", 24),
+            ("day", 30),
+            ("week", 12),
+            ("month", 12),
+        ):
+            trend = gateway.get_trend(period)
+            assert len(trend) == expected_len
+            assert all(
+                set(item) == {"date", "period", "chars", "timeSeconds", "errorChars"}
+                for item in trend
+            )
+
+    def test_error_chars_is_raw_int_sum(self) -> None:
+        gateway = self._gateway(
+            [
+                {
+                    "date": "2026-07-09 10:00:00",
+                    "charNum": 10,
+                    "time": 100.0,
+                    "wrongNum": 3,
+                },
+                {
+                    "date": "2026-07-09 11:00:00",
+                    "charNum": 10,
+                    "time": 25.0,
+                    "wrongNum": 4,
+                },
+            ]
+        )
+        trend = gateway.get_trend("day")
+        assert trend[-1]["chars"] == 20
+        assert trend[-1]["errorChars"] == 7
+        assert isinstance(trend[-1]["errorChars"], int)
+
+
+class TestTrendChartErrorMetricToggle:
+    def test_metric_selector_has_three_items_and_defaults_to_chars(self) -> None:
+        code = _code(_read(TREND))
+        assert "id: trendMetricSelector" in code
+        assert "currentIndex: 0" in code
+        assert 'SegmentedItem { text: qsTr("字数") }' in code
+        assert 'SegmentedItem { text: qsTr("耗时") }' in code
+        assert 'SegmentedItem { text: qsTr("错误字") }' in code
+        # 指标切换是纯展示切换，不调桥接、不改范围。
+        assert "property int metricIndex: trendMetricSelector.currentIndex" in code
+
+    def test_error_axis_values_and_label_branch_on_metric(self) -> None:
+        code = _code(_read(TREND))
+        assert "property real maxErrorChars" in code
+        assert "Number(displayData[i].errorChars)" in code
+        assert "property real axisMax: metricIndex === 0" in code
+        # 错误字轴底 5（Phase 34 错误字数图同款），刻度取整、无 100 上限。
+        assert "Math.max(5, Math.ceil(maxErrorChars * 1.15))" in code
+        # 只有耗时刻度一位小数，字数与错误字均为整数 "%d"。
+        assert (
+            'property string axisLabelFormat: metricIndex === 1 ? "%.1f" : "%d"' in code
+        )
+        assert "labelFormat: trendChart.axisLabelFormat" in code
+        assert 'trendChart.metricIndex === 1 ? qsTr("耗时") : qsTr("错误字")' in code
+        # 错误字分支读逐周期 errorChars 原值，缺失以 0 兜底。
+        assert (
+            "values.push(item && item.errorChars ? Number(item.errorChars) : 0)" in code
+        )
+        # 错误字系列用警示色，字数 / 耗时仍用主色。
+        assert "metricIndex === 2" in code
+        assert "systemCriticalColor" in code
+
+    def test_chars_and_time_branches_unchanged(self) -> None:
+        code = _code(_read(TREND))
+        assert "property real maxChars" in code
+        assert "Math.ceil(maxChars * 1.15)" in code
+        assert "property real maxTimeSeconds" in code
+        assert "Math.ceil(maxTimeSeconds * 1.15)" in code
+        assert "id: trendRangeSelector" in code
+        assert "currentIndex: 1" in code
+        assert '["hour", "day", "week", "month"][currentIndex]' in code
+        assert "appBridge.setTrendRange(range)" in code
+        assert "function formatAxisLabel(item, index)" in code
+        assert "displayData.length > 30 ? 0.45 : 0.72" in code
+        assert "暂无趋势数据" in code
+
+    def test_trend_still_fed_from_snapshot_not_bridge(self) -> None:
+        code = _code(_read(TREND))
+        assert "property var typingHistoryDailyTrend: []" in code
+        assert "appBridge.typingHistoryDailyTrend" not in code
+        assert (
+            "typingHistoryDailyTrend: profileSnapshot.typingHistoryDailyTrend"
+            in _code(_read(PAGE))
+        )
+        bridge = _read(BRIDGE)
+        assert "def typingHistoryDailyTrend" in bridge
+        assert "get_trend(self._trend_period)" in bridge
+
+    def test_architecture_mentions_phase53(self) -> None:
+        arch = _read(ARCH)
+        assert "Phase 53-part1" in arch
+        assert "ADR-253" in arch

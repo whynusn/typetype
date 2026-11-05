@@ -83,7 +83,7 @@ class TypingHistoryGateway:
         }
 
     def get_trend(self, period: str = "day") -> list[dict[str, Any]]:
-        """返回指定粒度的字数趋势（按时间升序）。"""
+        """返回指定粒度的趋势（字数 / 总耗时 / 错误字数，按时间升序）。"""
         if period == "hour":
             return self._get_hourly_trend()
         if period == "week":
@@ -97,11 +97,16 @@ class TypingHistoryGateway:
         records = self._load_normalized()["records"]
         daily: dict[str, int] = defaultdict(int)
         daily_time: dict[str, float] = defaultdict(float)
+        daily_errors: dict[str, int] = defaultdict(int)
         for r in records:
             date_key = self._extract_date_key(r.get("date"))
             if date_key:
                 daily[date_key] += self._safe_int(r.get("charNum"))
                 daily_time[date_key] += self._safe_time_seconds(r.get("time"))
+                # Phase 53-part1：逐周期错误字数——各记录 wrongNum
+                # 原值相加（int，无需取整；缺失 / 非法 / 负值由
+                # _safe_int 钳制为 0，不由字数或平均速度反推）。
+                daily_errors[date_key] += self._safe_int(r.get("wrongNum"))
 
         today = self._today_provider()
 
@@ -115,6 +120,7 @@ class TypingHistoryGateway:
                     "period": "day",
                     "chars": daily.get(key, 0),
                     "timeSeconds": round(daily_time.get(key, 0.0), 1),
+                    "errorChars": daily_errors.get(key, 0),
                 }
             )
         return result
@@ -123,12 +129,14 @@ class TypingHistoryGateway:
         records = self._load_normalized()["records"]
         hourly: dict[str, int] = defaultdict(int)
         hourly_time: dict[str, float] = defaultdict(float)
+        hourly_errors: dict[str, int] = defaultdict(int)
         for r in records:
             dt = self._parse_record_datetime(r.get("date"))
             if dt:
                 key = dt.strftime("%Y-%m-%d %H:00")
                 hourly[key] += self._safe_int(r.get("charNum"))
                 hourly_time[key] += self._safe_time_seconds(r.get("time"))
+                hourly_errors[key] += self._safe_int(r.get("wrongNum"))
 
         today_start = datetime.combine(self._today_provider(), time.min)
         result = []
@@ -141,6 +149,7 @@ class TypingHistoryGateway:
                     "period": "hour",
                     "chars": hourly.get(key, 0),
                     "timeSeconds": round(hourly_time.get(key, 0.0), 1),
+                    "errorChars": hourly_errors.get(key, 0),
                 }
             )
         return result
@@ -149,12 +158,14 @@ class TypingHistoryGateway:
         records = self._load_normalized()["records"]
         weekly: dict[str, int] = defaultdict(int)
         weekly_time: dict[str, float] = defaultdict(float)
+        weekly_errors: dict[str, int] = defaultdict(int)
         for r in records:
             dt = self._parse_record_datetime(r.get("date"))
             if dt:
                 key = self._iso_week_key(dt.date())
                 weekly[key] += self._safe_int(r.get("charNum"))
                 weekly_time[key] += self._safe_time_seconds(r.get("time"))
+                weekly_errors[key] += self._safe_int(r.get("wrongNum"))
 
         current_week_start = self._today_provider() - timedelta(
             days=self._today_provider().weekday()
@@ -169,6 +180,7 @@ class TypingHistoryGateway:
                     "period": "week",
                     "chars": weekly.get(key, 0),
                     "timeSeconds": round(weekly_time.get(key, 0.0), 1),
+                    "errorChars": weekly_errors.get(key, 0),
                 }
             )
         return result
@@ -177,12 +189,14 @@ class TypingHistoryGateway:
         records = self._load_normalized()["records"]
         monthly: dict[str, int] = defaultdict(int)
         monthly_time: dict[str, float] = defaultdict(float)
+        monthly_errors: dict[str, int] = defaultdict(int)
         for r in records:
             dt = self._parse_record_datetime(r.get("date"))
             if dt:
                 key = dt.strftime("%Y-%m")
                 monthly[key] += self._safe_int(r.get("charNum"))
                 monthly_time[key] += self._safe_time_seconds(r.get("time"))
+                monthly_errors[key] += self._safe_int(r.get("wrongNum"))
 
         today = self._today_provider()
         result = []
@@ -195,6 +209,7 @@ class TypingHistoryGateway:
                     "period": "month",
                     "chars": monthly.get(key, 0),
                     "timeSeconds": round(monthly_time.get(key, 0.0), 1),
+                    "errorChars": monthly_errors.get(key, 0),
                 }
             )
         return result

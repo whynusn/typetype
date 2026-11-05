@@ -4,7 +4,8 @@ import QtCharts
 import RinUI
 import "../components"
 
-// 个人中心打字趋势区块：指标切换（字数 / 耗时，Phase 52-part1）
+// 个人中心打字趋势区块：指标切换（字数 / 耗时 / 错误字，Phase 52-part1
+// 引入字数与耗时切换，Phase 53-part1 补错误字第三指标）
 // + 趋势范围切换 + 柱状趋势图 + 自定义横轴标签 + 无数据占位。
 // 范围切换、指标切换、趋势数据派生（最大值/轴上限/标签步长/
 // 绘图区几何/图表值与分类）、横轴标签格式化与无数据占位自洽于
@@ -38,6 +39,7 @@ Frame {
             Item { Layout.fillWidth: true }
 
             // Phase 52-part1：指标切换（字数 / 耗时），缺省字数；
+            // Phase 53-part1：补第三指标“错误字”，仍缺省字数；
             // 只切换本组件的绘图指标，不调 appBridge、不改范围切换。
             Segmented {
                 id: trendMetricSelector
@@ -45,6 +47,7 @@ Frame {
 
                 SegmentedItem { text: qsTr("字数") }
                 SegmentedItem { text: qsTr("耗时") }
+                SegmentedItem { text: qsTr("错误字") }
             }
 
             Segmented {
@@ -75,6 +78,8 @@ Frame {
             property bool hasData: displayData && displayData.length > 0
             // Phase 52-part1：绘图指标（0 字数 / 1 耗时），由指标
             // 切换供给；字数与耗时各走自己的最大值与轴上限，不共轴。
+            // Phase 53-part1：补第三指标（2 错误字），三指标各走
+            // 自己的最大值与轴上限，不共轴、不双轴。
             property int metricIndex: trendMetricSelector.currentIndex
             property real maxChars: {
                 var m = 1;
@@ -90,10 +95,22 @@ Frame {
                 }
                 return m;
             }
+            // Phase 53-part1：错误字最大值，逐周期 errorChars 原值；
+            // 缺失 / 非法以 0 兜底，与耗时分支同款。
+            property real maxErrorChars: {
+                var m = 1.0;
+                for (var i = 0; i < displayData.length; i++) {
+                    var e = displayData[i] ? Number(displayData[i].errorChars) : 0;
+                    if (!isNaN(e) && e > m) m = e;
+                }
+                return m;
+            }
             property real axisMax: metricIndex === 0
                 ? Math.max(10, Math.ceil(maxChars * 1.15))
-                : Math.max(10, Math.ceil(maxTimeSeconds * 1.15))
-            property string axisLabelFormat: metricIndex === 0 ? "%d" : "%.1f"
+                : metricIndex === 1
+                ? Math.max(10, Math.ceil(maxTimeSeconds * 1.15))
+                : Math.max(5, Math.ceil(maxErrorChars * 1.15))
+            property string axisLabelFormat: metricIndex === 1 ? "%.1f" : "%d"
             property int labelStride: displayData.length > 30 ? 6 : (displayData.length > 14 ? 3 : 1)
             property real plotLeft: trendChartView.plotArea ? trendChartView.plotArea.x : 42
             property real plotWidth: trendChartView.plotArea ? trendChartView.plotArea.width : Math.max(0, trendChartView.width - plotLeft - 8)
@@ -105,10 +122,14 @@ Frame {
                     // Phase 52-part1：耗时取逐周期 timeSeconds 原值
                     // （秒，1 位小数），不由字数或平均速度反推；
                     // 缺失 / 非法以 0 兜底，与字数分支同款。
+                    // Phase 53-part1：错误字取逐周期 errorChars 原值
+                    // （int，各记录 wrongNum 相加），缺失以 0 兜底。
                     if (metricIndex === 0)
                         values.push(item && item.chars ? Number(item.chars) : 0)
-                    else
+                    else if (metricIndex === 1)
                         values.push(item && item.timeSeconds ? Number(item.timeSeconds) : 0)
+                    else
+                        values.push(item && item.errorChars ? Number(item.errorChars) : 0)
                 }
                 return values
             }
@@ -179,10 +200,19 @@ Frame {
                     labelsVisible: false
 
                     BarSet {
-                        label: trendChart.metricIndex === 0 ? qsTr("字数") : qsTr("耗时")
+                        label: trendChart.metricIndex === 0
+                            ? qsTr("字数")
+                            : trendChart.metricIndex === 1 ? qsTr("耗时") : qsTr("错误字")
                         values: trendChart.chartValues
-                        color: Theme.currentTheme.colors.primaryColor
-                        borderColor: Theme.currentTheme.colors.primaryColor
+                        // Phase 53-part1：错误字系列用警示色（与 Phase 34
+                        // 错误字数折线图同款 systemCriticalColor），
+                        // 字数 / 耗时仍用主色。
+                        color: trendChart.metricIndex === 2
+                            ? Theme.currentTheme.colors.systemCriticalColor
+                            : Theme.currentTheme.colors.primaryColor
+                        borderColor: trendChart.metricIndex === 2
+                            ? Theme.currentTheme.colors.systemCriticalColor
+                            : Theme.currentTheme.colors.primaryColor
                     }
                 }
             }

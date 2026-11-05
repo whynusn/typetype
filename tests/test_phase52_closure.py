@@ -131,14 +131,16 @@ class TestTrendTimeCarrierInvariants:
         assert trend[-1]["chars"] == 30
         assert trend[-1]["timeSeconds"] == 0.0
 
-    def test_trend_item_key_set_exactly_four(self) -> None:
+    def test_trend_item_key_set_exactly_five(self) -> None:
+        # Phase 53 演进：趋势项键集自 ADR-253 起恰五项，新增逐周期
+        # errorChars（各记录 wrongNum 原值相加）。
         gateway = self._gateway(
             [{"date": "2026-07-09 10:00:00", "charNum": 10, "time": 120.0}]
         )
         for period in ("hour", "day", "week", "month"):
             trend = gateway.get_trend(period)
             assert all(
-                set(item) == {"date", "period", "chars", "timeSeconds"}
+                set(item) == {"date", "period", "chars", "timeSeconds", "errorChars"}
                 for item in trend
             )
 
@@ -157,6 +159,8 @@ class TestTrendChartMetricToggle:
         assert "currentIndex: 0" in code
         assert 'SegmentedItem { text: qsTr("字数") }' in code
         assert 'SegmentedItem { text: qsTr("耗时") }' in code
+        # Phase 53 演进：指标切换自 ADR-253 起补第三项“错误字”，仍缺省字数。
+        assert 'SegmentedItem { text: qsTr("错误字") }' in code
         assert "property int metricIndex: trendMetricSelector.currentIndex" in code
         # 指标切换在范围切换之前：头部先指标、后范围。
         assert code.index("id: trendMetricSelector") < code.index(
@@ -169,13 +173,13 @@ class TestTrendChartMetricToggle:
         assert "Number(displayData[i].timeSeconds)" in code
         assert "property real axisMax: metricIndex === 0" in code
         assert "Math.ceil(maxTimeSeconds * 1.15)" in code
+        # Phase 53 演进：刻度格式自 ADR-253 起只有耗时刻度一位小数，
+        # 字数与错误字均为整数 "%d"；柱标签为三分支嵌套三元式。
         assert (
-            'property string axisLabelFormat: metricIndex === 0 ? "%d" : "%.1f"' in code
+            'property string axisLabelFormat: metricIndex === 1 ? "%.1f" : "%d"' in code
         )
         assert "labelFormat: trendChart.axisLabelFormat" in code
-        assert (
-            'label: trendChart.metricIndex === 0 ? qsTr("字数") : qsTr("耗时")' in code
-        )
+        assert 'trendChart.metricIndex === 1 ? qsTr("耗时") : qsTr("错误字")' in code
         # 耗时分支读逐周期 timeSeconds 原值，缺失以 0 兜底。
         assert (
             "values.push(item && item.timeSeconds ? Number(item.timeSeconds) : 0)"
