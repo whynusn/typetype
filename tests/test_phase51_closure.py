@@ -122,7 +122,9 @@ class TestSessionTimeCarrierInvariants:
 
 
 class TestRecentResultsTimeColumn:
-    def test_six_headers_in_order_with_time_last(self) -> None:
+    def test_seven_headers_in_order_with_error_last(self) -> None:
+        # Phase 58-part1 演进：最近成绩表补单场错字列后为七列，
+        # 错字列在耗时之后、表头末位（见 ADR-263）。
         code = _read(RECENT)
         assert 'text: qsTr("日期")' in code
         assert 'text: qsTr("段")' in code
@@ -130,6 +132,7 @@ class TestRecentResultsTimeColumn:
         assert 'text: qsTr("键准")' in code
         assert 'text: qsTr("字数")' in code
         assert 'text: qsTr("耗时")' in code
+        assert 'text: qsTr("错字")' in code
         assert (
             code.index("id: hDate")
             < code.index("id: hSeg")
@@ -137,6 +140,7 @@ class TestRecentResultsTimeColumn:
             < code.index("id: hAcc")
             < code.index("id: hChars")
             < code.index("id: hTime")
+            < code.index("id: hErr")
         )
 
     def test_time_header_width_and_alignment(self) -> None:

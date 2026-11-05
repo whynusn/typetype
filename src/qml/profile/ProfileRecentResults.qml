@@ -5,7 +5,7 @@ import QtQuick.Window 2.15
 import RinUI
 import "../components"
 
-// 个人中心最近成绩区块：表头行（日期 / 段 / 速度 / 键准 / 字数 / 耗时）
+// 个人中心最近成绩区块：表头行（日期 / 段 / 速度 / 键准 / 字数 / 耗时 / 错字）
 // + 历史记录 ListView（id historyList，斑马纹行、键准着色、右键复制
 // 成绩文本）+ 无记录 EmptyState。整体自洽于本组件，页面不再持有该区块；
 // 桥接经上下文 appBridge 直引，不另设 bridge 属性（与 settings/ 区块
@@ -14,6 +14,9 @@ import "../components"
 // 耗时列（Phase 51-part1）：记录自带单场 time（秒，网关归一化），
 // 与统计卡片总耗时同款分档显示（<60 秒按秒、<3600 秒按分钟、
 // 其余按小时，数值 1 位小数），缺失 / 非法 / 负值以 "-" 兜底；
+// 错字列（Phase 58-part1）：记录自带单场 wrongNum（网关 _normalize_record
+// 以 _safe_int 归一，缺失 / 非法 / 负值已钳制为 0），整数字数、单位“字”，
+// 显示侧对 undefined / null / 负值 / NaN 再以 "-" 兜底；
 // 后端零改动，记录 / 快照 / 页面链路原样不动。
 Frame {
     // 快照输入（ADR-146 子部分 3）：页面持有活动期快照并下发，
@@ -36,6 +39,16 @@ Frame {
         if (s < 60) return s.toFixed(1) + qsTr("秒");
         if (s < 3600) return (s / 60).toFixed(1) + qsTr("分钟");
         return (s / 3600).toFixed(1) + qsTr("小时");
+    }
+
+    // 单场错误字数显示（Phase 58-part1）：整数字数、单位“字”；
+    // 缺失 / 非法 / 负值以 "-" 兜底（网关已归一化，本分支只防
+    // 快照外注入的脏记录）。
+    function _formatErrorChars(count) {
+        if (count === undefined || count === null || count < 0) return "-";
+        var n = Number(count);
+        if (isNaN(n) || n < 0) return "-";
+        return Math.trunc(n) + qsTr("字");
     }
 
     ColumnLayout {
@@ -108,6 +121,15 @@ Frame {
                 typography: Typography.Caption
                 color: Theme.currentTheme.colors.textSecondaryColor
                 text: qsTr("耗时")
+            }
+            Text {
+                id: hErr
+                Layout.fillWidth: true
+                Layout.preferredWidth: 50
+                horizontalAlignment: Text.AlignRight
+                typography: Typography.Caption
+                color: Theme.currentTheme.colors.textSecondaryColor
+                text: qsTr("错字")
             }
         }
 
@@ -186,6 +208,14 @@ Frame {
                         typography: Typography.Caption
                         color: Theme.currentTheme.colors.textSecondaryColor
                         text: rowData ? _formatSessionTime(rowData.time) : "-"
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        Layout.preferredWidth: 50
+                        horizontalAlignment: Text.AlignRight
+                        typography: Typography.Caption
+                        color: Theme.currentTheme.colors.textSecondaryColor
+                        text: rowData ? _formatErrorChars(rowData.wrongNum) : "-"
                     }
                 }
 

@@ -316,9 +316,10 @@ class TestNeighbouringSurfacesUntouched:
         assert "Number(displayData[i].errorChars)" in code
         assert "systemCriticalColor" in code
 
-    def test_recent_results_has_no_per_session_error_column(self) -> None:
-        # 最近成绩表单场错误字数列属后续候选：本轮只补统计卡片，
-        # 该表六列（日期 / 段 / 速度 / 键准 / 字数 / 耗时）原样不动。
+    def test_recent_results_error_column_added_by_phase58(self) -> None:
+        # Phase 58-part1 演进：最近成绩表单场错字列已落地（见 ADR-263），
+        # 本断言随之由“无单场错字列”演进为“有单场错字列且在表头末位”；
+        # 其余六列（日期 / 段 / 速度 / 键准 / 字数 / 耗时）原样不动。
         code = _code(_read(RECENT))
         assert 'text: qsTr("日期")' in code
         assert 'text: qsTr("段")' in code
@@ -326,8 +327,10 @@ class TestNeighbouringSurfacesUntouched:
         assert 'text: qsTr("键准")' in code
         assert 'text: qsTr("字数")' in code
         assert 'text: qsTr("耗时")' in code
-        assert "错误字" not in code
-        assert "wrongNum" not in code
+        assert 'text: qsTr("错字")' in code
+        assert "id: hErr" in code
+        assert "wrongNum" in code
+        assert code.index("id: hTime") < code.index("id: hErr")
 
     def test_settings_daily_trend_total_ms_still_present(self) -> None:
         # Phase 38 的设置页按日趋势当日总耗时分图原样不动。
