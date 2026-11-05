@@ -1032,7 +1032,7 @@ ColumnLayout {
         Layout.fillWidth: true
         title: qsTr("单字历史轨迹")
         icon.name: "ic_fluent_calendar_20_regular"
-        description: qsTr("只读查看某字在闭区间内的逐日轨迹：同日多行加法聚合、按自然日历逐日展开含无记录占位天、区间聚合不受最低次数门槛影响；与 CLI daily-char-history 同口径。查看先 flush 再读日表，会话内未落库的当日击键也计入；查看与导出均不写库、不记账、不记回执；无记录的区间只显示占位轨迹。展示区为正确字数折线图、错误字数折线图、错误率折线图、平均耗时折线图、击键数折线图加逐日文本明细，另有耗时区间图与当日总耗时图：各图量纲各异、分图不合图，折线图按断点语义画，无记录天不画点、不连线、不补零，孤立单日只画点，耗时区间图的最快线在 minMs 为 0 的天断开（0 表示当日无正确击键，不是 0ms）；文本明细里无记录天明示“无记录”，与练了但全对 / 全错可区分，有记录天行末追加总耗时（Phase 47-part1，见 ADR-241）；错误字数图在错误率图之前，先看绝对错误量、再看错误率，以免百分比掩盖量级；正确字数图在错误字数图之前，先看练对量、再看错误量；当日总耗时图在耗时区间图之后，先看单次快慢与波动、再看当日总投入")
+        description: qsTr("只读查看某字在闭区间内的逐日轨迹：同日多行加法聚合、按自然日历逐日展开含无记录占位天、区间聚合不受最低次数门槛影响；与 CLI daily-char-history 同口径。查看先 flush 再读日表，会话内未落库的当日击键也计入；查看与导出均不写库、不记账、不记回执；无记录的区间只显示占位轨迹。展示区为正确字数折线图、错误字数折线图、错误率折线图、平均耗时折线图、击键数折线图加逐日文本明细，另有耗时区间图与当日总耗时图：各图量纲各异、分图不合图，折线图按断点语义画，无记录天不画点、不连线、不补零，孤立单日只画点，耗时区间图的最快线在 minMs 为 0 的天断开（0 表示当日无正确击键，不是 0ms）；文本明细里无记录天明示“无记录”，与练了但全对 / 全错可区分，有记录天行末追加总耗时（Phase 47-part1，见 ADR-241）；汇总行末尾追加总耗时（Phase 48-part1，见 ADR-243）；错误字数图在错误率图之前，先看绝对错误量、再看错误率，以免百分比掩盖量级；正确字数图在错误字数图之前，先看练对量、再看错误量；当日总耗时图在耗时区间图之后，先看单次快慢与波动、再看当日总投入")
 
         ColumnLayout {
             spacing: 8
@@ -2496,7 +2496,7 @@ ColumnLayout {
         }
         function onCharStatsDailyCharHistoryLoaded(data) {
             var totals = data.totals || {}
-            dailyCharHistoryTotalsText = qsTr("“%1” %2 至 %3：共 %4 天，有记录 %5 天，无记录 %6 天，首记 %7，末记 %8，击键 %9 次，错误 %10 次，错误率 %11%，平均耗时 %12ms")
+            dailyCharHistoryTotalsText = qsTr("“%1” %2 至 %3：共 %4 天，有记录 %5 天，无记录 %6 天，首记 %7，末记 %8，击键 %9 次，错误 %10 次，错误率 %11%，平均耗时 %12ms，总耗时 %13ms")
                 .arg(data.char || "")
                 .arg(data.start_day || "")
                 .arg(data.end_day || "")
@@ -2509,6 +2509,7 @@ ColumnLayout {
                 .arg(totals.total_errors || 0)
                 .arg(totals.error_rate || 0)
                 .arg(totals.avg_ms || 0)
+                .arg(totals.total_ms || 0)
             dailyCharHistorySeriesText = _formatDailyCharHistorySeries(data.series)
             dailyCharHistorySeries = data.series || []
             dailyCharHistoryLoaded = true
