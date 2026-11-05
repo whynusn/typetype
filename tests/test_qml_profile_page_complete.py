@@ -7,9 +7,10 @@
 关键语义（逐字保留原页面实现，仅一处等价改动）：
 - 本地统计信息：Logo + “本地打字统计”/“打字历史与统计保存在本地”
   + “%1 场”计数（appBridge.typingHistoryCount，>0 才可见）；
-- 统计卡片：六卡片模型与取值公式不变（今日字数 / 总字数 /
+- 统计卡片：七卡片模型与取值公式不变（今日字数 / 总字数 /
   平均速度 toFixed(0) / 最高速度 toFixed(0) / 平均键准 toFixed(1) /
-  总场次），列数判定由原页面根宽改为组件自身宽（布局分配宽等价）；
+  总场次 / 总耗时分档显示，见 ADR-247），列数判定由原页面根宽
+  改为组件自身宽（布局分配宽等价）；
 - 最近成绩：表头行（日期 / 段 / 速度 / 键准 / 字数）+ historyList
   （行高 36、上限 240、斑马纹、键准 >=98 成功色 / >=95 注意色、
   右键复制 scoreText）+ 无记录 EmptyState 文案不变；
@@ -86,7 +87,7 @@ def test_header_holds_local_stats():
         assert forbidden not in code, f"header must not reference {forbidden}"
 
 
-def test_cards_hold_six_stat_cards():
+def test_cards_hold_seven_stat_cards():
     code = _code(_read(CARDS))
     assert "GridLayout {" in code
     assert "columns: width >= 760 ? 3 : 2" in code
@@ -97,6 +98,7 @@ def test_cards_hold_six_stat_cards():
         ("最高速度", "typingHistoryMaxSpeed"),
         ("平均键准", "typingHistoryAverageKeyAccuracy"),
         ("总场次", "typingHistoryCount"),
+        ("总耗时", "typingHistoryTotalTimeSeconds"),
     ):
         assert f'qsTr("{label}")' in code
         assert prop in code

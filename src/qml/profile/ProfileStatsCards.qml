@@ -3,7 +3,7 @@ import QtQuick.Layouts 1.15
 import RinUI
 
 // 个人中心统计卡片区块：今日字数 / 总字数 / 平均速度 / 最高速度 /
-// 平均键准 / 总场次六张卡片。卡片模型与取值公式整体自洽于本组件，
+// 平均键准 / 总场次 / 总耗时七张卡片。卡片模型与取值公式整体自洽于本组件，
 // 页面不再持有该区块；桥接经上下文 appBridge 直引，不另设 bridge 属性
 // （与 settings/ 区块及 ProfileTrendChart 约定一致）。
 // 间距常量取自原页面根属性：__xs 为 4、__sm 为 8、__md 为 16，组件内自给。
@@ -18,6 +18,24 @@ GridLayout {
     property real typingHistoryMaxSpeed: 0
     property real typingHistoryAverageKeyAccuracy: 0
     property int typingHistoryCount: 0
+    // 总耗时（秒，Phase 50-part1）：历史记录单场 time 原值加总，
+    // 1 位小数，不由平均速度反推；缺失以 0 兜底。
+    property real typingHistoryTotalTimeSeconds: 0
+
+    // 总耗时分档显示：<60 秒按秒、<3600 秒按分钟、其余按小时，
+    // 数值 1 位小数；单位与数值分离，沿用既有 {value, unit} 模型。
+    function _totalTimeValue(seconds) {
+        var s = seconds || 0;
+        if (s < 60) return s.toFixed(1);
+        if (s < 3600) return (s / 60).toFixed(1);
+        return (s / 3600).toFixed(1);
+    }
+    function _totalTimeUnit(seconds) {
+        var s = seconds || 0;
+        if (s < 60) return qsTr("秒");
+        if (s < 3600) return qsTr("分钟");
+        return qsTr("小时");
+    }
 
     readonly property int __xs: 4
     readonly property int __sm: 8
@@ -33,7 +51,8 @@ GridLayout {
             { label: qsTr("平均速度"), value: typingHistoryAverageSpeed.toFixed(0), unit: qsTr("字/分"), icon: "ic_fluent_gauge_20_regular" },
             { label: qsTr("最高速度"), value: typingHistoryMaxSpeed.toFixed(0), unit: qsTr("字/分"), icon: "ic_fluent_flash_20_regular" },
             { label: qsTr("平均键准"), value: typingHistoryAverageKeyAccuracy.toFixed(1), unit: qsTr("%"), icon: "ic_fluent_target_arrow_20_regular" },
-            { label: qsTr("总场次"), value: typingHistoryCount, unit: qsTr("场"), icon: "ic_fluent_trophy_20_regular" }
+            { label: qsTr("总场次"), value: typingHistoryCount, unit: qsTr("场"), icon: "ic_fluent_trophy_20_regular" },
+            { label: qsTr("总耗时"), value: _totalTimeValue(typingHistoryTotalTimeSeconds), unit: _totalTimeUnit(typingHistoryTotalTimeSeconds), icon: "ic_fluent_history_20_regular" }
         ]
 
         Frame {

@@ -36,6 +36,7 @@ FluentPage {
             typingHistoryAverageSpeed: profileSnapshot.typingHistoryAverageSpeed
             typingHistoryMaxSpeed: profileSnapshot.typingHistoryMaxSpeed
             typingHistoryAverageKeyAccuracy: profileSnapshot.typingHistoryAverageKeyAccuracy
+            typingHistoryTotalTimeSeconds: profileSnapshot.typingHistoryTotalTimeSeconds
             typingHistoryCount: profileSnapshot.typingHistoryCount
         }
 

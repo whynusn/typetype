@@ -50,11 +50,13 @@ class TypingHistoryGateway:
                 "max_speed": 0.0,
                 "average_key_accuracy": 0.0,
                 "total_chars": 0,
+                "total_time_seconds": 0.0,
             }
 
         speeds: list[float] = []
         key_accuracies: list[float] = []
         total_chars = 0
+        total_time_seconds = 0.0
         for r in records:
             speed = r.get("speed")
             if isinstance(speed, (int, float)) and speed >= 0:
@@ -63,6 +65,11 @@ class TypingHistoryGateway:
             if isinstance(ka, (int, float)) and ka >= 0:
                 key_accuracies.append(float(ka))
             total_chars += self._safe_int(r.get("charNum"))
+            # 单场耗时 time（秒）原值加总，1 位小数，不由平均速度反推：
+            # 同均速不同总投入的两库在总耗时上不再同高（Phase 50-part1）。
+            t = r.get("time")
+            if isinstance(t, (int, float)) and t >= 0:
+                total_time_seconds += float(t)
 
         return {
             "total_sessions": total,
@@ -72,6 +79,7 @@ class TypingHistoryGateway:
             if key_accuracies
             else 0.0,
             "total_chars": total_chars,
+            "total_time_seconds": round(total_time_seconds, 1),
         }
 
     def get_trend(self, period: str = "day") -> list[dict[str, Any]]:

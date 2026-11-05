@@ -4136,6 +4136,13 @@ class Bridge(QObject):
             return self._typing_history_gateway.get_summary()["total_chars"]
         return 0
 
+    @Property(float, notify=typingHistorySummaryChanged)
+    def typingHistoryTotalTimeSeconds(self) -> float:
+        """历史记录单场耗时 time（秒）原值加总（Phase 50-part1）。"""
+        if self._typing_history_gateway:
+            return self._typing_history_gateway.get_summary()["total_time_seconds"]
+        return 0.0
+
     @Property("QVariantList", notify=typingHistoryChanged)
     def typingHistoryRecords(self) -> list:
         if self._typing_history_gateway:
