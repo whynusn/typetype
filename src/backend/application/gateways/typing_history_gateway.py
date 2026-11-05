@@ -52,6 +52,7 @@ class TypingHistoryGateway:
                 "total_chars": 0,
                 "total_time_seconds": 0.0,
                 "total_error_chars": 0,
+                "total_correct_chars": 0,
             }
 
         speeds: list[float] = []
@@ -59,6 +60,7 @@ class TypingHistoryGateway:
         total_chars = 0
         total_time_seconds = 0.0
         total_error_chars = 0
+        total_correct_chars = 0
         for r in records:
             speed = r.get("speed")
             if isinstance(speed, (int, float)) and speed >= 0:
@@ -66,7 +68,9 @@ class TypingHistoryGateway:
             ka = r.get("keyAccuracy")
             if isinstance(ka, (int, float)) and ka >= 0:
                 key_accuracies.append(float(ka))
-            total_chars += self._safe_int(r.get("charNum"))
+            chars = self._safe_int(r.get("charNum"))
+            errors = self._safe_int(r.get("wrongNum"))
+            total_chars += chars
             # 单场耗时 time（秒）原值加总，1 位小数，不由平均速度反推：
             # 同均速不同总投入的两库在总耗时上不再同高（Phase 50-part1）。
             t = r.get("time")
@@ -75,7 +79,12 @@ class TypingHistoryGateway:
             # 单场错误字数 wrongNum 原值相加（int；缺失 / 非法 / 负值由
             # _safe_int 钳制为 0，不由字数或平均速度反推，与逐周期
             # errorChars 同款口径，见 Phase 53-part1）。
-            total_error_chars += self._safe_int(r.get("wrongNum"))
+            total_error_chars += errors
+            # 单场正确字数：已归一的单场字数减错误字数，下限钳制为 0
+            # （防脏数据 wrongNum 大于 charNum；int，不由字数或平均
+            # 速度反推，与逐周期 correctChars 同款派生口径，
+            # 见 Phase 54-part1）。
+            total_correct_chars += max(chars - errors, 0)
 
         return {
             "total_sessions": total,
@@ -87,6 +96,7 @@ class TypingHistoryGateway:
             "total_chars": total_chars,
             "total_time_seconds": round(total_time_seconds, 1),
             "total_error_chars": total_error_chars,
+            "total_correct_chars": total_correct_chars,
         }
 
     def get_trend(self, period: str = "day") -> list[dict[str, Any]]:

@@ -4150,6 +4150,13 @@ class Bridge(QObject):
             return self._typing_history_gateway.get_summary()["total_error_chars"]
         return 0
 
+    @Property(int, notify=typingHistorySummaryChanged)
+    def typingHistoryTotalCorrectChars(self) -> int:
+        """历史记录单场正确字数（字数减错误字数，下限钳制为 0）加总（Phase 59-part1）。"""
+        if self._typing_history_gateway:
+            return self._typing_history_gateway.get_summary()["total_correct_chars"]
+        return 0
+
     @Property("QVariantList", notify=typingHistoryChanged)
     def typingHistoryRecords(self) -> list:
         if self._typing_history_gateway:

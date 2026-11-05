@@ -41,6 +41,9 @@ SUMMARY_KEYS = [
     "total_chars",
     "total_time_seconds",
     "total_error_chars",
+    # Phase 59-part1 演进：摘要键集随总正确字数下发而扩为八项
+    # （见 ADR-265），total_correct_chars 末位。
+    "total_correct_chars",
 ]
 
 CARD_LABELS = [
@@ -52,6 +55,9 @@ CARD_LABELS = [
     "总场次",
     "总耗时",
     "总错误字数",
+    # Phase 59-part1 演进：卡片随总正确字数下发而扩为九张（见 ADR-265），
+    # 总正确字数末位。
+    "总正确字数",
 ]
 
 
@@ -126,7 +132,7 @@ class TestGatewaySummaryCarriesTotalErrorChars:
         assert few_errors["total_error_chars"] == 1
         assert many_errors["total_error_chars"] == 25
 
-    def test_summary_keys_exactly_seven_with_total_error_chars_last(self) -> None:
+    def test_summary_keys_exactly_eight_with_total_correct_chars_last(self) -> None:
         summary = TypingHistoryGateway(
             InMemoryTypingHistoryStore([_record(wrongNum=2)])
         ).get_summary()
@@ -157,15 +163,17 @@ class TestBridgeSnapshotPageWiring:
 
 
 class TestCardsRenderTotalErrorChars:
-    def test_eighth_card_after_total_time_with_fallback(self) -> None:
+    def test_ninth_card_after_total_error_chars_with_fallback(self) -> None:
         code = _read(CARDS)
         assert "property int typingHistoryTotalErrorChars: 0" in code
         assert 'qsTr("总错误字数")' in code
         assert "ic_fluent_dismiss_20_regular" in code
-        # 既有七卡顺序不动，总错误字数在总耗时之后、模型末位。
+        # 既有七卡顺序不动，总错误字数在总耗时之后；Phase 59-part1
+        # 演进：总正确字数在总错误字数之后、模型末位。
         assert code.index('qsTr("总耗时")') < code.index('qsTr("总错误字数")')
+        assert code.index('qsTr("总错误字数")') < code.index('qsTr("总正确字数")')
         positions = [code.index(f'qsTr("{label}")') for label in CARD_LABELS]
-        assert positions == sorted(positions), "八卡顺序必须为既有七卡 + 总错误字数末位"
+        assert positions == sorted(positions), "九卡顺序必须为既有八卡 + 总正确字数末位"
         assert "appBridge.typingHistoryTotalErrorChars" not in code
 
     def test_total_error_chars_renders_as_plain_int_chars(self) -> None:

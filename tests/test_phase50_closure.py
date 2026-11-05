@@ -52,6 +52,9 @@ SUMMARY_KEYS = [
     # Phase 57-part1 演进：摘要键集随总错误字数下发而扩为七项
     # （见 ADR-261），total_error_chars 末位。
     "total_error_chars",
+    # Phase 59-part1 演进：摘要键集随总正确字数下发而扩为八项
+    # （见 ADR-265），total_correct_chars 末位。
+    "total_correct_chars",
 ]
 
 CARD_LABELS = [
@@ -65,6 +68,9 @@ CARD_LABELS = [
     # Phase 57-part1 演进：卡片随总错误字数下发而扩为八张（见 ADR-261），
     # 总错误字数末位。
     "总错误字数",
+    # Phase 59-part1 演进：卡片随总正确字数下发而扩为九张（见 ADR-265），
+    # 总正确字数末位。
+    "总正确字数",
 ]
 
 
@@ -128,7 +134,7 @@ class TestPhase50Adrs:
 
 
 class TestSummaryCarrierInvariants:
-    def test_summary_keys_exactly_seven_with_total_error_chars_last(self) -> None:
+    def test_summary_keys_exactly_eight_with_total_correct_chars_last(self) -> None:
         summary = TypingHistoryGateway(InMemoryTypingHistoryStore([])).get_summary()
         assert list(summary.keys()) == SUMMARY_KEYS
 
@@ -225,10 +231,10 @@ class TestBridgeSnapshotPageWiring:
 
 
 class TestCardsRenderInvariants:
-    def test_eight_cards_in_order_total_error_chars_last(self) -> None:
+    def test_nine_cards_in_order_total_correct_chars_last(self) -> None:
         code = _read(CARDS)
         positions = [code.index(f'qsTr("{label}")') for label in CARD_LABELS]
-        assert positions == sorted(positions), "八卡顺序必须为既有七卡 + 总错误字数末位"
+        assert positions == sorted(positions), "九卡顺序必须为既有八卡 + 总正确字数末位"
         assert code.count('qsTr("总耗时")') == 1
         assert "ic_fluent_history_20_regular" in code
 

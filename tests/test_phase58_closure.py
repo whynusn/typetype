@@ -189,12 +189,15 @@ class TestRecentResultsRenderSessionErrorChars:
 
 
 class TestNeighbouringSurfacesUntouched:
-    def test_stats_cards_eight_cards_with_total_error_last(self) -> None:
-        # Phase 57 的统计卡片八张原样不动：总错误字数仍在总耗时之后、模型末位。
+    def test_stats_cards_nine_cards_with_total_correct_last(self) -> None:
+        # Phase 57 的统计卡片八张原样不动：总错误字数仍在总耗时之后；
+        # Phase 59-part1 演进：总正确字数在总错误字数之后、模型末位，九张。
         code = _code(_read(CARDS))
         assert 'qsTr("总耗时")' in code
         assert 'qsTr("总错误字数")' in code
+        assert 'qsTr("总正确字数")' in code
         assert code.index('qsTr("总耗时")') < code.index('qsTr("总错误字数")')
+        assert code.index('qsTr("总错误字数")') < code.index('qsTr("总正确字数")')
         assert "columns: width >= 760 ? 3 : 2" in code
 
     def test_trend_chart_error_metric_still_present(self) -> None:

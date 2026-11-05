@@ -3,7 +3,7 @@ import QtQuick.Layouts 1.15
 import RinUI
 
 // 个人中心统计卡片区块：今日字数 / 总字数 / 平均速度 / 最高速度 /
-// 平均键准 / 总场次 / 总耗时 / 总错误字数八张卡片。卡片模型与取值公式整体自洽于本组件，
+// 平均键准 / 总场次 / 总耗时 / 总错误字数 / 总正确字数九张卡片。卡片模型与取值公式整体自洽于本组件，
 // 页面不再持有该区块；桥接经上下文 appBridge 直引，不另设 bridge 属性
 // （与 settings/ 区块及 ProfileTrendChart 约定一致）。
 // 间距常量取自原页面根属性：__xs 为 4、__sm 为 8、__md 为 16，组件内自给。
@@ -24,6 +24,10 @@ GridLayout {
     // 总错误字数（Phase 57-part1）：历史记录单场 wrongNum 原值相加，
     // int，不由字数或平均速度反推；缺失以 0 兜底。
     property int typingHistoryTotalErrorChars: 0
+    // 总正确字数（Phase 59-part1）：历史记录单场正确字数（已归一的
+    // 单场字数减错误字数，下限钳制为 0）相加，int，不由字数或平均
+    // 速度反推；缺失以 0 兜底。
+    property int typingHistoryTotalCorrectChars: 0
 
     // 总耗时分档显示：<60 秒按秒、<3600 秒按分钟、其余按小时，
     // 数值 1 位小数；单位与数值分离，沿用既有 {value, unit} 模型。
@@ -56,7 +60,8 @@ GridLayout {
             { label: qsTr("平均键准"), value: typingHistoryAverageKeyAccuracy.toFixed(1), unit: qsTr("%"), icon: "ic_fluent_target_arrow_20_regular" },
             { label: qsTr("总场次"), value: typingHistoryCount, unit: qsTr("场"), icon: "ic_fluent_trophy_20_regular" },
             { label: qsTr("总耗时"), value: _totalTimeValue(typingHistoryTotalTimeSeconds), unit: _totalTimeUnit(typingHistoryTotalTimeSeconds), icon: "ic_fluent_history_20_regular" },
-            { label: qsTr("总错误字数"), value: typingHistoryTotalErrorChars, unit: qsTr("字"), icon: "ic_fluent_dismiss_20_regular" }
+            { label: qsTr("总错误字数"), value: typingHistoryTotalErrorChars, unit: qsTr("字"), icon: "ic_fluent_dismiss_20_regular" },
+            { label: qsTr("总正确字数"), value: typingHistoryTotalCorrectChars, unit: qsTr("字"), icon: "ic_fluent_checkmark_20_regular" }
         ]
 
         Frame {
