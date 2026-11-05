@@ -257,10 +257,18 @@ class TestUntouchedSurfaces:
         assert "typingHistoryRecords: profileSnapshot.typingHistoryRecords" in code
 
     def test_total_time_not_leaked_into_trend_or_recent(self) -> None:
+        # Phase 52 演进：趋势图自 ADR-251 起以逐周期 timeSeconds
+        # （小写、无 Total 前缀）承载总耗时，不再是“趋势图无耗时”；
+        # 但摘要级 TotalTimeSeconds 属性仍不进趋势图与最近成绩表。
         assert "TotalTimeSeconds" not in _read(TREND)
         assert "TotalTimeSeconds" not in _read(RECENT)
+        assert "timeSeconds" in _read(TREND)
 
     def test_gateway_total_time_only_in_summary(self) -> None:
         code = _read(GATEWAY)
         # 五处皆在 get_summary() 内：空库键、累加初值、累加、返回键与返回值。
         assert code.count("total_time_seconds") == 5
+        # Phase 52 演进：趋势四粒度自 ADR-251 起另以逐周期
+        # timeSeconds 承载总耗时，走共用守卫 _safe_time_seconds。
+        assert code.count("_safe_time_seconds") >= 5
+        assert '"timeSeconds"' in code

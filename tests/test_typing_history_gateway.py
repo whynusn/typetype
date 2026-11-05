@@ -17,8 +17,11 @@ class InMemoryTypingHistoryStore:
         self.data = data
 
 
-def _record(date_text: str, chars: int):
-    return {"date": date_text, "charNum": chars}
+def _record(date_text: str, chars: int, time_seconds=None):
+    record = {"date": date_text, "charNum": chars}
+    if time_seconds is not None:
+        record["time"] = time_seconds
+    return record
 
 
 def test_hourly_trend_aggregates_recent_24_hours_by_hour():
@@ -37,8 +40,18 @@ def test_hourly_trend_aggregates_recent_24_hours_by_hour():
     trend = gateway.get_trend("hour")
 
     assert len(trend) == 24
-    assert trend[10] == {"date": "2026-07-09 10:00", "period": "hour", "chars": 25}
-    assert trend[23] == {"date": "2026-07-09 23:00", "period": "hour", "chars": 7}
+    assert trend[10] == {
+        "date": "2026-07-09 10:00",
+        "period": "hour",
+        "chars": 25,
+        "timeSeconds": 0.0,
+    }
+    assert trend[23] == {
+        "date": "2026-07-09 23:00",
+        "period": "hour",
+        "chars": 7,
+        "timeSeconds": 0.0,
+    }
 
 
 def test_daily_trend_keeps_recent_30_days_by_day():
@@ -55,8 +68,18 @@ def test_daily_trend_keeps_recent_30_days_by_day():
     trend = gateway.get_trend("day")
 
     assert len(trend) == 30
-    assert trend[-2] == {"date": "2026-07-08", "period": "day", "chars": 20}
-    assert trend[-1] == {"date": "2026-07-09", "period": "day", "chars": 7}
+    assert trend[-2] == {
+        "date": "2026-07-08",
+        "period": "day",
+        "chars": 20,
+        "timeSeconds": 0.0,
+    }
+    assert trend[-1] == {
+        "date": "2026-07-09",
+        "period": "day",
+        "chars": 7,
+        "timeSeconds": 0.0,
+    }
 
 
 def test_weekly_trend_aggregates_recent_12_iso_weeks():
@@ -74,8 +97,18 @@ def test_weekly_trend_aggregates_recent_12_iso_weeks():
     trend = gateway.get_trend("week")
 
     assert len(trend) == 12
-    assert trend[-2] == {"date": "2026-W27", "period": "week", "chars": 3}
-    assert trend[-1] == {"date": "2026-W28", "period": "week", "chars": 27}
+    assert trend[-2] == {
+        "date": "2026-W27",
+        "period": "week",
+        "chars": 3,
+        "timeSeconds": 0.0,
+    }
+    assert trend[-1] == {
+        "date": "2026-W28",
+        "period": "week",
+        "chars": 27,
+        "timeSeconds": 0.0,
+    }
 
 
 def test_monthly_trend_aggregates_recent_12_months():
@@ -93,5 +126,112 @@ def test_monthly_trend_aggregates_recent_12_months():
     trend = gateway.get_trend("month")
 
     assert len(trend) == 12
-    assert trend[-2] == {"date": "2026-06", "period": "month", "chars": 3}
-    assert trend[-1] == {"date": "2026-07", "period": "month", "chars": 27}
+    assert trend[-2] == {
+        "date": "2026-06",
+        "period": "month",
+        "chars": 3,
+        "timeSeconds": 0.0,
+    }
+    assert trend[-1] == {
+        "date": "2026-07",
+        "period": "month",
+        "chars": 27,
+        "timeSeconds": 0.0,
+    }
+
+
+# Phase 52-part1：趋势四粒度逐周期 timeSeconds——单场 time 原值加总、
+# 1 位小数，不由字数或平均速度反推；缺失 / 非法 / 负值不计入。
+def test_daily_trend_sums_time_seconds_per_day():
+    gateway = TypingHistoryGateway(
+        InMemoryTypingHistoryStore(
+            [
+                _record("2026-07-08 10:00:00", 20, 300.0),
+                _record("2026-07-08 11:00:00", 5, 125.55),
+                _record("2026-07-09 10:00:00", 7, 1800.0),
+            ]
+        ),
+        today_provider=lambda: date(2026, 7, 9),
+    )
+
+    trend = gateway.get_trend("day")
+
+    assert len(trend) == 30
+    assert trend[-2] == {
+        "date": "2026-07-08",
+        "period": "day",
+        "chars": 25,
+        "timeSeconds": 425.6,
+    }
+    assert trend[-1] == {
+        "date": "2026-07-09",
+        "period": "day",
+        "chars": 7,
+        "timeSeconds": 1800.0,
+    }
+
+
+def test_trend_time_ignores_missing_invalid_negative():
+    gateway = TypingHistoryGateway(
+        InMemoryTypingHistoryStore(
+            [
+                _record("2026-07-09 10:00:00", 10, 60.0),
+                _record("2026-07-09 11:00:00", 10),  # 缺失 time
+                _record("2026-07-09 12:00:00", 10, "bad"),  # 非法 time
+                _record("2026-07-09 13:00:00", 10, -5.0),  # 负值 time
+            ]
+        ),
+        today_provider=lambda: date(2026, 7, 9),
+    )
+
+    trend = gateway.get_trend("day")
+
+    assert trend[-1]["chars"] == 40
+    assert trend[-1]["timeSeconds"] == 60.0
+
+
+def test_trend_same_chars_different_time_differs():
+    # 鉴别例：两天字数相同、耗时一短一长，timeSeconds 不再同高。
+    gateway = TypingHistoryGateway(
+        InMemoryTypingHistoryStore(
+            [
+                _record("2026-07-08 10:00:00", 100, 300.0),
+                _record("2026-07-09 10:00:00", 100, 1800.0),
+            ]
+        ),
+        today_provider=lambda: date(2026, 7, 9),
+    )
+
+    trend = gateway.get_trend("day")
+
+    assert trend[-2]["chars"] == trend[-1]["chars"] == 100
+    assert trend[-2]["timeSeconds"] == 300.0
+    assert trend[-1]["timeSeconds"] == 1800.0
+
+
+def test_hourly_weekly_monthly_trends_carry_time_seconds():
+    gateway = TypingHistoryGateway(
+        InMemoryTypingHistoryStore(
+            [
+                _record("2026-07-09 10:15:00", 20, 100.0),
+                _record("2026-07-09 10:55:00", 5, 50.0),
+                _record("2026-07-06 10:00:00", 20, 200.0),
+                _record("2026-06-30 09:00:00", 3, 30.0),
+            ]
+        ),
+        today_provider=lambda: date(2026, 7, 9),
+    )
+
+    hourly = gateway.get_trend("hour")
+    assert hourly[10]["chars"] == 25
+    assert hourly[10]["timeSeconds"] == 150.0
+
+    weekly = gateway.get_trend("week")
+    assert weekly[-1]["chars"] == 45
+    assert weekly[-1]["timeSeconds"] == 350.0
+
+    monthly = gateway.get_trend("month")
+    assert monthly[-1]["chars"] == 45
+    assert monthly[-1]["timeSeconds"] == 350.0
+    assert monthly[-2]["chars"] == 3
+    assert monthly[-2]["timeSeconds"] == 30.0

@@ -1,0 +1,163 @@
+"""Phase 52-part1：个人中心趋势图总耗时系列（见 ADR-251）。
+
+背景：历史记录自带单场耗时 time（秒），统计卡片（Phase 50）与
+最近成绩表（Phase 51）已下发总耗时，但个人中心趋势图仍只画
+字数：同字数不同耗时的两天在趋势图上看不出差别。本轮：
+TypingHistoryGateway 趋势四粒度（小时 / 天 / 周 / 月）逐周期
+新增 timeSeconds（各记录 time 原值加总，1 位小数，不由字数
+或平均速度反推；缺失 / 非法 / 负值不计入）→ ProfileTrendChart
+新增指标切换（字数 / 耗时，缺省字数），同一柱状图按指标切
+换绘图值、轴上限与刻度格式；范围切换、横轴标签、无数据占位
+均不动；Bridge / 快照 / 页面链路原样不动（typingHistoryDailyTrend
+仍走快照下发，组件不直绑桥接）。
+
+不联网、不启动 UI；QML 真实加载由 tests/ui_probe 冒烟覆盖。
+"""
+
+import re
+from datetime import date
+from pathlib import Path
+
+from src.backend.application.gateways.typing_history_gateway import (
+    TypingHistoryGateway,
+)
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+PROFILE_DIR = REPO_ROOT / "src/qml/profile"
+TREND = PROFILE_DIR / "ProfileTrendChart.qml"
+SNAPSHOT = PROFILE_DIR / "ProfileSnapshot.qml"
+PAGE = REPO_ROOT / "src/qml/pages/ProfilePage.qml"
+BRIDGE = REPO_ROOT / "src/backend/presentation/bridge.py"
+GATEWAY = REPO_ROOT / "src/backend/application/gateways/typing_history_gateway.py"
+ARCH = REPO_ROOT / "docs" / "ARCHITECTURE.md"
+
+
+def _read(path: Path) -> str:
+    return path.read_text(encoding="utf-8")
+
+
+def _code(source: str) -> str:
+    """去掉 // 行注释与 /* */ 块注释后的代码体。"""
+    source = re.sub(r"/\*.*?\*/", "", source, flags=re.DOTALL)
+    return "\n".join(
+        line for line in source.splitlines() if not line.strip().startswith("//")
+    )
+
+
+class InMemoryTypingHistoryStore:
+    def __init__(self, records=None):
+        self.data = {"version": 1, "records": records or []}
+
+    def load(self):
+        return {
+            "version": self.data.get("version", 1),
+            "records": list(self.data.get("records", [])),
+        }
+
+    def save(self, data):
+        self.data = data
+
+
+class TestGatewayTrendCarriesTimeSeconds:
+    def _gateway(self, records):
+        return TypingHistoryGateway(
+            InMemoryTypingHistoryStore(records),
+            today_provider=lambda: date(2026, 7, 9),
+        )
+
+    def test_all_four_granularities_carry_time_seconds(self) -> None:
+        gateway = self._gateway(
+            [
+                {"date": "2026-07-09 10:00:00", "charNum": 10, "time": 120.0},
+                {"date": "2026-07-08 10:00:00", "charNum": 5, "time": 60.0},
+            ]
+        )
+        for period, expected_len in (
+            ("hour", 24),
+            ("day", 30),
+            ("week", 12),
+            ("month", 12),
+        ):
+            trend = gateway.get_trend(period)
+            assert len(trend) == expected_len
+            assert all(
+                set(item) == {"date", "period", "chars", "timeSeconds"}
+                for item in trend
+            )
+
+    def test_time_seconds_is_raw_sum_rounded_to_one_decimal(self) -> None:
+        gateway = self._gateway(
+            [
+                {"date": "2026-07-09 10:00:00", "charNum": 10, "time": 100.05},
+                {"date": "2026-07-09 11:00:00", "charNum": 10, "time": 25.05},
+            ]
+        )
+        trend = gateway.get_trend("day")
+        assert trend[-1]["chars"] == 20
+        assert trend[-1]["timeSeconds"] == 125.1
+
+    def test_trend_time_uses_shared_safe_helper(self) -> None:
+        code = _read(GATEWAY)
+        assert "def _safe_time_seconds" in code
+        assert code.count("_safe_time_seconds") >= 5  # 定义 + 四粒度各一处
+        # 摘要的 total_time_seconds 口径不动：仍恰 5 处。
+        assert code.count("total_time_seconds") == 5
+
+
+class TestTrendChartMetricToggle:
+    def test_metric_selector_exists_and_defaults_to_chars(self) -> None:
+        code = _code(_read(TREND))
+        assert "id: trendMetricSelector" in code
+        assert "currentIndex: 0" in code
+        assert 'SegmentedItem { text: qsTr("字数") }' in code
+        assert 'SegmentedItem { text: qsTr("耗时") }' in code
+        # 指标切换是纯展示切换，不调桥接、不改范围。
+        assert "property int metricIndex: trendMetricSelector.currentIndex" in code
+
+    def test_time_axis_and_values_branch_on_metric(self) -> None:
+        code = _code(_read(TREND))
+        assert "property real maxTimeSeconds" in code
+        assert "displayData[i].timeSeconds" in code
+        assert "property real axisMax: metricIndex === 0" in code
+        assert "Math.ceil(maxTimeSeconds * 1.15)" in code
+        assert (
+            'property string axisLabelFormat: metricIndex === 0 ? "%d" : "%.1f"' in code
+        )
+        assert "labelFormat: trendChart.axisLabelFormat" in code
+        assert (
+            'label: trendChart.metricIndex === 0 ? qsTr("字数") : qsTr("耗时")' in code
+        )
+        # 耗时分支读逐周期 timeSeconds 原值，缺失以 0 兜底。
+        assert (
+            "Number(item.timeSeconds) : 0" in code
+            or "Number(item.timeSeconds): 0" in code
+        )
+
+    def test_chars_branch_and_range_unchanged(self) -> None:
+        code = _code(_read(TREND))
+        assert "property real maxChars" in code
+        assert "Math.ceil(maxChars * 1.15)" in code
+        assert "id: trendRangeSelector" in code
+        assert "currentIndex: 1" in code
+        assert '["hour", "day", "week", "month"][currentIndex]' in code
+        assert "appBridge.setTrendRange(range)" in code
+        assert "function formatAxisLabel(item, index)" in code
+        assert "displayData.length > 30 ? 0.45 : 0.72" in code
+        assert "暂无趋势数据" in code
+
+    def test_trend_still_fed_from_snapshot_not_bridge(self) -> None:
+        code = _code(_read(TREND))
+        assert "property var typingHistoryDailyTrend: []" in code
+        assert "appBridge.typingHistoryDailyTrend" not in code
+        assert (
+            "typingHistoryDailyTrend: profileSnapshot.typingHistoryDailyTrend"
+            in _code(_read(PAGE))
+        )
+        bridge = _read(BRIDGE)
+        assert "def typingHistoryDailyTrend" in bridge
+        assert "get_trend(self._trend_period)" in bridge
+
+    def test_architecture_mentions_phase52(self) -> None:
+        arch = _read(ARCH)
+        assert "Phase 52-part1" in arch
+        assert "ADR-251" in arch

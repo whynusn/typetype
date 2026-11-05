@@ -96,10 +96,12 @@ class TypingHistoryGateway:
         """返回最近 days 天每日字数列表（按日期升序）。"""
         records = self._load_normalized()["records"]
         daily: dict[str, int] = defaultdict(int)
+        daily_time: dict[str, float] = defaultdict(float)
         for r in records:
             date_key = self._extract_date_key(r.get("date"))
             if date_key:
                 daily[date_key] += self._safe_int(r.get("charNum"))
+                daily_time[date_key] += self._safe_time_seconds(r.get("time"))
 
         today = self._today_provider()
 
@@ -107,36 +109,52 @@ class TypingHistoryGateway:
         for i in range(days - 1, -1, -1):
             day = today - timedelta(days=i)
             key = day.isoformat()
-            result.append({"date": key, "period": "day", "chars": daily.get(key, 0)})
+            result.append(
+                {
+                    "date": key,
+                    "period": "day",
+                    "chars": daily.get(key, 0),
+                    "timeSeconds": round(daily_time.get(key, 0.0), 1),
+                }
+            )
         return result
 
     def _get_hourly_trend(self) -> list[dict[str, Any]]:
         records = self._load_normalized()["records"]
         hourly: dict[str, int] = defaultdict(int)
+        hourly_time: dict[str, float] = defaultdict(float)
         for r in records:
             dt = self._parse_record_datetime(r.get("date"))
             if dt:
-                hourly[dt.strftime("%Y-%m-%d %H:00")] += self._safe_int(
-                    r.get("charNum")
-                )
+                key = dt.strftime("%Y-%m-%d %H:00")
+                hourly[key] += self._safe_int(r.get("charNum"))
+                hourly_time[key] += self._safe_time_seconds(r.get("time"))
 
         today_start = datetime.combine(self._today_provider(), time.min)
         result = []
         for i in range(24):
             hour = today_start + timedelta(hours=i)
             key = hour.strftime("%Y-%m-%d %H:00")
-            result.append({"date": key, "period": "hour", "chars": hourly.get(key, 0)})
+            result.append(
+                {
+                    "date": key,
+                    "period": "hour",
+                    "chars": hourly.get(key, 0),
+                    "timeSeconds": round(hourly_time.get(key, 0.0), 1),
+                }
+            )
         return result
 
     def _get_weekly_trend(self, weeks: int = 12) -> list[dict[str, Any]]:
         records = self._load_normalized()["records"]
         weekly: dict[str, int] = defaultdict(int)
+        weekly_time: dict[str, float] = defaultdict(float)
         for r in records:
             dt = self._parse_record_datetime(r.get("date"))
             if dt:
-                weekly[self._iso_week_key(dt.date())] += self._safe_int(
-                    r.get("charNum")
-                )
+                key = self._iso_week_key(dt.date())
+                weekly[key] += self._safe_int(r.get("charNum"))
+                weekly_time[key] += self._safe_time_seconds(r.get("time"))
 
         current_week_start = self._today_provider() - timedelta(
             days=self._today_provider().weekday()
@@ -145,16 +163,26 @@ class TypingHistoryGateway:
         for i in range(weeks - 1, -1, -1):
             week_start = current_week_start - timedelta(weeks=i)
             key = self._iso_week_key(week_start)
-            result.append({"date": key, "period": "week", "chars": weekly.get(key, 0)})
+            result.append(
+                {
+                    "date": key,
+                    "period": "week",
+                    "chars": weekly.get(key, 0),
+                    "timeSeconds": round(weekly_time.get(key, 0.0), 1),
+                }
+            )
         return result
 
     def _get_monthly_trend(self, months: int = 12) -> list[dict[str, Any]]:
         records = self._load_normalized()["records"]
         monthly: dict[str, int] = defaultdict(int)
+        monthly_time: dict[str, float] = defaultdict(float)
         for r in records:
             dt = self._parse_record_datetime(r.get("date"))
             if dt:
-                monthly[dt.strftime("%Y-%m")] += self._safe_int(r.get("charNum"))
+                key = dt.strftime("%Y-%m")
+                monthly[key] += self._safe_int(r.get("charNum"))
+                monthly_time[key] += self._safe_time_seconds(r.get("time"))
 
         today = self._today_provider()
         result = []
@@ -162,7 +190,12 @@ class TypingHistoryGateway:
             month = self._shift_month(today.year, today.month, -i)
             key = f"{month[0]:04d}-{month[1]:02d}"
             result.append(
-                {"date": key, "period": "month", "chars": monthly.get(key, 0)}
+                {
+                    "date": key,
+                    "period": "month",
+                    "chars": monthly.get(key, 0),
+                    "timeSeconds": round(monthly_time.get(key, 0.0), 1),
+                }
             )
         return result
 
@@ -210,6 +243,18 @@ class TypingHistoryGateway:
             return float(value or 0)
         except (TypeError, ValueError):
             return 0.0
+
+    @staticmethod
+    def _safe_time_seconds(value: Any) -> float:
+        """单场耗时 time（秒）取有效非负值，否则 0.0。
+
+        与 get_summary() 的总耗时累加守卫同口径
+        （Phase 50-part1）：缺失 / 非法 / 负值不计入；趋势四粒度
+        共用，逐周期原值加总、取整 1 位小数（Phase 52-part1）。
+        """
+        if isinstance(value, (int, float)) and value >= 0:
+            return float(value)
+        return 0.0
 
     @staticmethod
     def _extract_date_key(date_str: Any) -> str | None:

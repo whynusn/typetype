@@ -4,8 +4,9 @@ import QtCharts
 import RinUI
 import "../components"
 
-// 个人中心打字趋势区块：趋势范围切换 + 柱状趋势图 + 自定义横轴标签
-// + 无数据占位。范围切换、趋势数据派生（最大值/轴上限/标签步长/
+// 个人中心打字趋势区块：指标切换（字数 / 耗时，Phase 52-part1）
+// + 趋势范围切换 + 柱状趋势图 + 自定义横轴标签 + 无数据占位。
+// 范围切换、指标切换、趋势数据派生（最大值/轴上限/标签步长/
 // 绘图区几何/图表值与分类）、横轴标签格式化与无数据占位自洽于
 // 本组件，页面不再持有任何趋势状态与图表逻辑；桥接经上下文
 // appBridge 直引，不另设 bridge 属性（与 settings/ 区块约定一致）。
@@ -36,6 +37,16 @@ Frame {
 
             Item { Layout.fillWidth: true }
 
+            // Phase 52-part1：指标切换（字数 / 耗时），缺省字数；
+            // 只切换本组件的绘图指标，不调 appBridge、不改范围切换。
+            Segmented {
+                id: trendMetricSelector
+                currentIndex: 0  // 默认"字数"
+
+                SegmentedItem { text: qsTr("字数") }
+                SegmentedItem { text: qsTr("耗时") }
+            }
+
             Segmented {
                 id: trendRangeSelector
                 currentIndex: 1  // 默认"按天"
@@ -62,13 +73,27 @@ Frame {
             property var displayData: trendData || []
 
             property bool hasData: displayData && displayData.length > 0
+            // Phase 52-part1：绘图指标（0 字数 / 1 耗时），由指标
+            // 切换供给；字数与耗时各走自己的最大值与轴上限，不共轴。
+            property int metricIndex: trendMetricSelector.currentIndex
             property real maxChars: {
                 var m = 1;
                 for (var i = 0; i < displayData.length; i++)
                     if (displayData[i] && displayData[i].chars > m) m = displayData[i].chars;
                 return m;
             }
-            property real axisMax: Math.max(10, Math.ceil(maxChars * 1.15))
+            property real maxTimeSeconds: {
+                var m = 1.0;
+                for (var i = 0; i < displayData.length; i++) {
+                    var t = displayData[i] ? Number(displayData[i].timeSeconds) : 0;
+                    if (!isNaN(t) && t > m) m = t;
+                }
+                return m;
+            }
+            property real axisMax: metricIndex === 0
+                ? Math.max(10, Math.ceil(maxChars * 1.15))
+                : Math.max(10, Math.ceil(maxTimeSeconds * 1.15))
+            property string axisLabelFormat: metricIndex === 0 ? "%d" : "%.1f"
             property int labelStride: displayData.length > 30 ? 6 : (displayData.length > 14 ? 3 : 1)
             property real plotLeft: trendChartView.plotArea ? trendChartView.plotArea.x : 42
             property real plotWidth: trendChartView.plotArea ? trendChartView.plotArea.width : Math.max(0, trendChartView.width - plotLeft - 8)
@@ -77,7 +102,13 @@ Frame {
                 var values = []
                 for (var i = 0; i < displayData.length; i++) {
                     var item = displayData[i]
-                    values.push(item && item.chars ? Number(item.chars) : 0)
+                    // Phase 52-part1：耗时取逐周期 timeSeconds 原值
+                    // （秒，1 位小数），不由字数或平均速度反推；
+                    // 缺失 / 非法以 0 兜底，与字数分支同款。
+                    if (metricIndex === 0)
+                        values.push(item && item.chars ? Number(item.chars) : 0)
+                    else
+                        values.push(item && item.timeSeconds ? Number(item.timeSeconds) : 0)
                 }
                 return values
             }
@@ -135,7 +166,7 @@ Frame {
                     min: 0
                     max: trendChart.axisMax
                     tickCount: 4
-                    labelFormat: "%d"
+                    labelFormat: trendChart.axisLabelFormat
                     labelsColor: Theme.currentTheme.colors.textSecondaryColor
                     gridLineColor: Theme.currentTheme.colors.dividerBorderColor
                     lineVisible: false
@@ -148,7 +179,7 @@ Frame {
                     labelsVisible: false
 
                     BarSet {
-                        label: qsTr("字数")
+                        label: trendChart.metricIndex === 0 ? qsTr("字数") : qsTr("耗时")
                         values: trendChart.chartValues
                         color: Theme.currentTheme.colors.primaryColor
                         borderColor: Theme.currentTheme.colors.primaryColor
