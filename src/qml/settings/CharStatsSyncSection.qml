@@ -353,6 +353,10 @@ ColumnLayout {
         return parts.join("\n")
     }
 
+    // Phase 49-part1，见 ADR-245：每行末追加当日总耗时（days 单日项
+    // Phase 38 已含 total_ms 原值取整 1 位），既有五项顺序不动；
+    // 与单字轨迹文本明细（Phase 47-part1）同款行末追加口径，
+    // 只是字段为蛇形 total_ms（趋势 days 项）而非驼峰 totalMs。
     function _formatDailyTrend(days) {
         if (!days || days.length === 0)
             return qsTr("该区间内暂无日记录")
@@ -361,7 +365,8 @@ ColumnLayout {
             var d = days[i]
             parts.push(d.day + "：" + d.total_keystrokes + "次击键、"
                 + d.total_errors + "错、错误率" + d.error_rate + "%、平均"
-                + d.avg_ms + "ms、" + d.distinct_chars + "字")
+                + d.avg_ms + "ms、" + d.distinct_chars + "字、总耗时 "
+                + (d.total_ms || 0) + "ms")
         }
         return parts.join("\n")
     }
@@ -1459,7 +1464,7 @@ ColumnLayout {
         Layout.fillWidth: true
         title: qsTr("按日趋势")
         icon.name: "ic_fluent_calendar_20_regular"
-        description: qsTr("只读聚合最近 N 天的每日总量：击键、错误、错误率、平均耗时与当日字数；截止日期留空为今天，填日期则聚合截至该日的 N 天；查看不改库，无记录的天不进列表")
+        description: qsTr("只读聚合最近 N 天的每日总量：击键、错误、错误率、平均耗时与当日字数；截止日期留空为今天，填日期则聚合截至该日的 N 天；查看不改库，无记录的天不进列表；逐日文本明细每行末尾追加总耗时（Phase 49-part1，见 ADR-245）")
 
         ColumnLayout {
             spacing: 8
