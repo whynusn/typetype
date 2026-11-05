@@ -11,9 +11,10 @@
   平均速度 toFixed(0) / 最高速度 toFixed(0) / 平均键准 toFixed(1) /
   总场次 / 总耗时分档显示，见 ADR-247），列数判定由原页面根宽
   改为组件自身宽（布局分配宽等价）；
-- 最近成绩：表头行（日期 / 段 / 速度 / 键准 / 字数）+ historyList
+- 最近成绩：表头行（日期 / 段 / 速度 / 键准 / 字数 / 耗时）+ historyList
   （行高 36、上限 240、斑马纹、键准 >=98 成功色 / >=95 注意色、
-  右键复制 scoreText）+ 无记录 EmptyState 文案不变；
+  右键复制 scoreText）+ 无记录 EmptyState 文案不变；耗时列分档
+  显示单场 time（<60 秒按秒、<3600 秒按分钟、其余按小时，见 ADR-249）；
 - 间距常量：原页面根属性 __xs=4、__sm=8、__md=16 在各组件内自给，
   页面只留编排用 __lg=24；桥接经上下文 appBridge 直引。
 
@@ -133,8 +134,9 @@ def test_recent_holds_history_list():
     assert "暂无历史记录，打完一局后会自动记录" in code
     assert "ka >= 98" in code
     assert "ka >= 95" in code
-    for header_id in ("hDate", "hSeg", "hSpeed", "hAcc", "hChars"):
+    for header_id in ("hDate", "hSeg", "hSpeed", "hAcc", "hChars", "hTime"):
         assert f"id: {header_id}" in code
+    assert 'text: qsTr("耗时")' in code
     assert "readonly property int __xs: 4" in code
     assert "readonly property int __sm: 8" in code
     assert "readonly property int __md: 16" in code
