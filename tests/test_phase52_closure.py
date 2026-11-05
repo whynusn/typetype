@@ -1,0 +1,231 @@
+"""Phase 52 完成宣告收口门禁（见 ADR-252）。
+
+审计 Phase 52 的既定范围是否全部落地：part1（ADR-251：个人中心
+趋势图总耗时系列——历史记录自带单场耗时 time（秒，
+SessionStat.time 经单调时钟累计），统计卡片（Phase 50）与最近
+成绩表（Phase 51）已下发总耗时，但个人中心趋势图仍只画字数：
+同字数不同耗时的两天在趋势图上看不出差别。本轮：
+TypingHistoryGateway 趋势四粒度（小时 / 天 / 周 / 月）逐周期
+新增 timeSeconds（各记录 time 原值加总，1 位小数，不由字数
+或平均速度反推；缺失 / 非法 / 负值不计入，共用
+_safe_time_seconds 守卫），趋势项键集恰四项；ProfileTrendChart
+新增指标切换 Segmented（字数 / 耗时，缺省字数），同一柱状图
+按指标切换绘图值、轴上限与刻度格式；范围切换、横轴标签、
+无数据占位均不动；Bridge / 快照 / 页面零改动；Phase 50 收口
+两处断言同步演进）。
+本轮不新增任何统计口径、载体格式、合并语义与界面组件：
+只把 part1 既定范围固化为自动化门禁并宣告 Phase 52 完成。
+不联网、不启动 UI；QML 真实加载由 tests/ui_probe 冒烟覆盖。
+
+编号说明：Phase 52 的 ADR 是连续的——251（part1），本收口为 252。
+"""
+
+import re
+from datetime import date
+from pathlib import Path
+
+from src.backend.application.gateways.typing_history_gateway import (
+    TypingHistoryGateway,
+)
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+PROFILE_DIR = REPO_ROOT / "src/qml/profile"
+TREND = PROFILE_DIR / "ProfileTrendChart.qml"
+CARDS = PROFILE_DIR / "ProfileStatsCards.qml"
+RECENT = PROFILE_DIR / "ProfileRecentResults.qml"
+SNAPSHOT = PROFILE_DIR / "ProfileSnapshot.qml"
+PAGE = REPO_ROOT / "src/qml/pages/ProfilePage.qml"
+BRIDGE = REPO_ROOT / "src/backend/presentation/bridge.py"
+GATEWAY = REPO_ROOT / "src/backend/application/gateways/typing_history_gateway.py"
+SETTINGS_TREND = REPO_ROOT / "src/qml/settings/DailyTrendMetricChart.qml"
+PART1_TEST = REPO_ROOT / "tests/test_phase52_part1_profile_trend_time.py"
+ARCH = REPO_ROOT / "docs" / "ARCHITECTURE.md"
+
+
+def _read(path: Path) -> str:
+    return path.read_text(encoding="utf-8")
+
+
+def _code(source: str) -> str:
+    """去掉 // 行注释与 /* */ 块注释后的代码体。"""
+    source = re.sub(r"/\*.*?\*/", "", source, flags=re.DOTALL)
+    return "\n".join(
+        line for line in source.splitlines() if not line.strip().startswith("//")
+    )
+
+
+def _read_adr(number: int) -> str:
+    matches = sorted((REPO_ROOT / "docs" / "decisions").glob(f"{number}-*.md"))
+    assert len(matches) == 1, f"ADR-{number} 必须恰有一篇"
+    return matches[0].read_text(encoding="utf-8")
+
+
+class InMemoryTypingHistoryStore:
+    def __init__(self, records=None):
+        self.data = {"version": 1, "records": records or []}
+
+    def load(self):
+        return {
+            "version": self.data.get("version", 1),
+            "records": list(self.data.get("records", [])),
+        }
+
+    def save(self, data):
+        self.data = data
+
+
+class TestPhase52Adrs:
+    def test_part1_and_closure_adrs_exist(self) -> None:
+        part1 = _read_adr(251)
+        assert "趋势图" in part1
+        assert "timeSeconds" in part1
+        assert "_safe_time_seconds" in part1
+        closure = _read_adr(252)
+        assert "完成" in closure
+        assert "趋势图" in closure
+        assert "timeSeconds" in closure
+        # 收口 ADR 必须明言仍未做的事项，不许把阻塞项写成已完成。
+        assert "多设备水位同步" in closure
+        assert "52dazi" in closure
+
+    def test_part1_test_file_still_present(self) -> None:
+        assert PART1_TEST.exists(), "Phase 52-part1 测试文件必须仍在"
+
+    def test_architecture_declares_phase52_closed(self) -> None:
+        arch = _read(ARCH)
+        assert "Phase 52 已收口完成" in arch
+        assert "ADR-252" in arch
+
+
+class TestTrendTimeCarrierInvariants:
+    def _gateway(self, records):
+        return TypingHistoryGateway(
+            InMemoryTypingHistoryStore(records),
+            today_provider=lambda: date(2026, 7, 9),
+        )
+
+    def test_same_chars_different_time_distinguished_in_trend(self) -> None:
+        # 鉴别例：字数同为 100 的两天，耗时 300 秒与 1800 秒在
+        # timeSeconds 上一短一长，趋势图耗时指标下不再同高。
+        gateway = self._gateway(
+            [
+                {"date": "2026-07-09 10:00:00", "charNum": 100, "time": 300.0},
+                {"date": "2026-07-08 10:00:00", "charNum": 100, "time": 1800.0},
+            ]
+        )
+        trend = gateway.get_trend("day")
+        today, yesterday = trend[-1], trend[-2]
+        assert today["chars"] == yesterday["chars"] == 100
+        assert today["timeSeconds"] == 300.0
+        assert yesterday["timeSeconds"] == 1800.0
+
+    def test_missing_invalid_negative_time_excluded(self) -> None:
+        gateway = self._gateway(
+            [
+                {"date": "2026-07-09 10:00:00", "charNum": 10},
+                {"date": "2026-07-09 11:00:00", "charNum": 10, "time": "bad"},
+                {"date": "2026-07-09 12:00:00", "charNum": 10, "time": -30.0},
+            ]
+        )
+        trend = gateway.get_trend("day")
+        assert trend[-1]["chars"] == 30
+        assert trend[-1]["timeSeconds"] == 0.0
+
+    def test_trend_item_key_set_exactly_four(self) -> None:
+        gateway = self._gateway(
+            [{"date": "2026-07-09 10:00:00", "charNum": 10, "time": 120.0}]
+        )
+        for period in ("hour", "day", "week", "month"):
+            trend = gateway.get_trend(period)
+            assert all(
+                set(item) == {"date", "period", "chars", "timeSeconds"}
+                for item in trend
+            )
+
+    def test_trend_time_uses_shared_safe_helper(self) -> None:
+        code = _read(GATEWAY)
+        assert "def _safe_time_seconds" in code
+        assert code.count("_safe_time_seconds") >= 5  # 定义 + 四粒度各一处
+        # 摘要的 total_time_seconds 口径不动：仍恰 5 处。
+        assert code.count("total_time_seconds") == 5
+
+
+class TestTrendChartMetricToggle:
+    def test_metric_selector_exists_and_defaults_to_chars(self) -> None:
+        code = _code(_read(TREND))
+        assert "id: trendMetricSelector" in code
+        assert "currentIndex: 0" in code
+        assert 'SegmentedItem { text: qsTr("字数") }' in code
+        assert 'SegmentedItem { text: qsTr("耗时") }' in code
+        assert "property int metricIndex: trendMetricSelector.currentIndex" in code
+        # 指标切换在范围切换之前：头部先指标、后范围。
+        assert code.index("id: trendMetricSelector") < code.index(
+            "id: trendRangeSelector"
+        )
+
+    def test_time_axis_and_values_branch_on_metric(self) -> None:
+        code = _code(_read(TREND))
+        assert "property real maxTimeSeconds" in code
+        assert "Number(displayData[i].timeSeconds)" in code
+        assert "property real axisMax: metricIndex === 0" in code
+        assert "Math.ceil(maxTimeSeconds * 1.15)" in code
+        assert (
+            'property string axisLabelFormat: metricIndex === 0 ? "%d" : "%.1f"' in code
+        )
+        assert "labelFormat: trendChart.axisLabelFormat" in code
+        assert (
+            'label: trendChart.metricIndex === 0 ? qsTr("字数") : qsTr("耗时")' in code
+        )
+        # 耗时分支读逐周期 timeSeconds 原值，缺失以 0 兜底。
+        assert (
+            "values.push(item && item.timeSeconds ? Number(item.timeSeconds) : 0)"
+            in code
+        )
+
+    def test_chars_branch_and_range_unchanged(self) -> None:
+        code = _code(_read(TREND))
+        assert "property real maxChars" in code
+        assert "Math.ceil(maxChars * 1.15)" in code
+        assert "id: trendRangeSelector" in code
+        assert "currentIndex: 1" in code
+        assert '["hour", "day", "week", "month"][currentIndex]' in code
+        assert "appBridge.setTrendRange(range)" in code
+        assert "function formatAxisLabel(item, index)" in code
+        assert "displayData.length > 30 ? 0.45 : 0.72" in code
+        assert "Layout.preferredHeight: 180" in code
+        assert "暂无趋势数据" in code
+
+    def test_trend_still_fed_from_snapshot_not_bridge(self) -> None:
+        code = _code(_read(TREND))
+        assert "property var typingHistoryDailyTrend: []" in code
+        assert "appBridge.typingHistoryDailyTrend" not in code
+        assert (
+            "typingHistoryDailyTrend: profileSnapshot.typingHistoryDailyTrend"
+            in _code(_read(PAGE))
+        )
+        bridge = _read(BRIDGE)
+        assert "def typingHistoryDailyTrend" in bridge
+        assert "get_trend(self._trend_period)" in bridge
+
+
+class TestNeighbouringSurfacesUntouched:
+    def test_stats_cards_total_time_card_still_present(self) -> None:
+        # Phase 50 的第七张总耗时卡片原样不动：趋势图只加指标切换，不动卡片。
+        code = _read(CARDS)
+        assert "总耗时" in code
+
+    def test_recent_results_time_column_still_present(self) -> None:
+        # Phase 51 的最近成绩表耗时列原样不动：趋势图只加指标切换，不动该表。
+        code = _read(RECENT)
+        assert 'text: qsTr("耗时")' in code
+
+    def test_settings_daily_trend_total_ms_still_present(self) -> None:
+        # Phase 38 的设置页按日趋势总耗时分图原样不动：本轮只补个人中心趋势图。
+        code = _read(SETTINGS_TREND)
+        assert 'metricField === "total_ms"' in code
+
+    def test_trend_chart_does_not_touch_other_components_or_export(self) -> None:
+        code = _code(_read(TREND))
+        assert "ProfileRecentResults {" not in code
+        assert "ProfileStatsCards {" not in code
+        assert "export" not in code.lower()
