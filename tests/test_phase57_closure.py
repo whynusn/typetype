@@ -329,6 +329,8 @@ class TestNeighbouringSurfacesUntouched:
         # 本断言随之由“无单场错字列”演进为“有单场错字列且在耗时之后”；
         # Phase 60-part1 演进：正确字列已落地（见 ADR-267），错字列
         # 仍在耗时之后、正确字列之前，不再是表头末位；
+        # Phase 65-part1 演进：峰值速度列已落地（见 ADR-277），正确字列
+        # 仍在错字之后、峰值速度列之前，不再是表头末位；
         # 其余六列（日期 / 段 / 速度 / 键准 / 字数 / 耗时）原样不动。
         code = _code(_read(RECENT))
         assert 'text: qsTr("日期")' in code

@@ -46,8 +46,28 @@ CORRECT_COUNT_CHART = (
 PART1_TEST = REPO_ROOT / "tests/test_phase60_part1_recent_results_correct_chars.py"
 ARCH = REPO_ROOT / "docs" / "ARCHITECTURE.md"
 
-HEADER_LABELS = ["日期", "段", "速度", "键准", "字数", "耗时", "错字", "正确字"]
-HEADER_IDS = ["hDate", "hSeg", "hSpeed", "hAcc", "hChars", "hTime", "hErr", "hCorrect"]
+HEADER_LABELS = [
+    "日期",
+    "段",
+    "速度",
+    "键准",
+    "字数",
+    "耗时",
+    "错字",
+    "正确字",
+    "峰值速度",
+]
+HEADER_IDS = [
+    "hDate",
+    "hSeg",
+    "hSpeed",
+    "hAcc",
+    "hChars",
+    "hTime",
+    "hErr",
+    "hCorrect",
+    "hPeak",
+]
 
 
 def _read(path: Path) -> str:
@@ -194,12 +214,12 @@ class TestGatewayRecordsCarrySessionCorrectInputs:
 
 
 class TestRecentResultsRenderSessionCorrectChars:
-    def test_eight_headers_in_order_with_correct_last(self) -> None:
+    def test_nine_headers_in_order_with_peak_speed_last(self) -> None:
         code = _code(_read(RECENT))
         for label in HEADER_LABELS:
             assert f'text: qsTr("{label}")' in code
         positions = [code.index(f"id: {header_id}") for header_id in HEADER_IDS]
-        assert positions == sorted(positions), "八列顺序必须为既有七列 + 正确字末位"
+        assert positions == sorted(positions), "九列顺序必须为既有八列 + 峰值速度末位"
 
     def test_correct_header_width_and_alignment(self) -> None:
         code = _code(_read(RECENT))
