@@ -100,6 +100,8 @@ class TestGatewayTrendCarriesSessions:
         ):
             trend = gateway.get_trend(period)
             assert len(trend) == expected_len
+            # Phase 64 演进：趋势项键集自 ADR-275 起恰十二项，新增逐周期
+            # peakSpeed（周期内各场 peakSpeed 原值的最大值，取整 1 位小数）。
             assert all(
                 set(item)
                 == {
@@ -114,6 +116,7 @@ class TestGatewayTrendCarriesSessions:
                     "maxSpeed",
                     "sessions",
                     "keyAccuracy",
+                    "peakSpeed",
                 }
                 for item in trend
             )
@@ -255,7 +258,7 @@ class TestTrendChartSessionsMetricToggle:
         # 场次刻度为整数 "%d"，与字数、错误字与正确字同款；耗时、
         # 正确率与速度仍为一位小数。
         assert (
-            'property string axisLabelFormat: (metricIndex === 1 || metricIndex === 4 || metricIndex === 5 || metricIndex === 7 || metricIndex === 8) ? "%.1f" : "%d"'
+            'property string axisLabelFormat: (metricIndex === 1 || metricIndex === 4 || metricIndex === 5 || metricIndex === 7 || metricIndex === 8 || metricIndex === 9) ? "%.1f" : "%d"'
             in code
         )
         assert "labelFormat: trendChart.axisLabelFormat" in code
@@ -266,7 +269,9 @@ class TestTrendChartSessionsMetricToggle:
             '                            ? qsTr("场次")\n'
             "                            : trendChart.metricIndex === 7\n"
             '                            ? qsTr("最高速度")\n'
-            '                            : qsTr("键准")' in code
+            "                            : trendChart.metricIndex === 8\n"
+            '                            ? qsTr("键准")\n'
+            '                            : qsTr("峰值速度")' in code
         )
         # 场次分支读逐周期 sessions 原值，缺失以 0 兜底。
         assert "values.push(item && item.sessions ? Number(item.sessions) : 0)" in code

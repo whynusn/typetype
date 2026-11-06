@@ -103,6 +103,8 @@ class TestGatewayTrendCarriesKeyAccuracy:
         ):
             trend = gateway.get_trend(period)
             assert len(trend) == expected_len
+            # Phase 64 演进：趋势项键集自 ADR-275 起恰十二项，新增逐周期
+            # peakSpeed（周期内各场 peakSpeed 原值的最大值，取整 1 位小数）。
             assert all(
                 set(item)
                 == {
@@ -117,6 +119,7 @@ class TestGatewayTrendCarriesKeyAccuracy:
                     "maxSpeed",
                     "sessions",
                     "keyAccuracy",
+                    "peakSpeed",
                 }
                 for item in trend
             )
@@ -260,14 +263,16 @@ class TestTrendChartKeyAccuracyMetricToggle:
         # 键准刻度为一位小数 "%.1f"，与耗时、正确率、速度与最高速度同款；
         # 字数、错误字、正确字与场次仍为整数 "%d"。
         assert (
-            'property string axisLabelFormat: (metricIndex === 1 || metricIndex === 4 || metricIndex === 5 || metricIndex === 7 || metricIndex === 8) ? "%.1f" : "%d"'
+            'property string axisLabelFormat: (metricIndex === 1 || metricIndex === 4 || metricIndex === 5 || metricIndex === 7 || metricIndex === 8 || metricIndex === 9) ? "%.1f" : "%d"'
             in code
         )
         assert "labelFormat: trendChart.axisLabelFormat" in code
         assert (
             "                            : trendChart.metricIndex === 7\n"
             '                            ? qsTr("最高速度")\n'
-            '                            : qsTr("键准")' in code
+            "                            : trendChart.metricIndex === 8\n"
+            '                            ? qsTr("键准")\n'
+            '                            : qsTr("峰值速度")' in code
         )
         # 键准分支读逐周期 keyAccuracy 原值，缺失以 0 兜底。
         assert (
@@ -275,8 +280,8 @@ class TestTrendChartKeyAccuracyMetricToggle:
             in code
         )
         # 键准系列用主色（比率量纲，不另设专色），错误字仍用警示色，
-        # 正确字仍用成功色；键准是五条链（轴上限 / 绘图值 / 柱标签 /
-        # 刻度格式）的末位 else 分支，不另设 metricIndex === 8 显式分支。
+        # 正确字仍用成功色；Phase 64 演进：键准自 ADR-275 起为
+        # metricIndex === 8 显式分支，末位 else 分支为峰值速度。
         assert "systemSuccessColor" in code
         assert "systemCriticalColor" in code
 

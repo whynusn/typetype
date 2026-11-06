@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from collections.abc import Callable
 from datetime import date, datetime, time, timedelta
-from typing import Any, Callable
+from typing import Any
 
 from ...ports.typing_history_store import TypingHistoryStore
 
@@ -100,7 +101,7 @@ class TypingHistoryGateway:
         }
 
     def get_trend(self, period: str = "day") -> list[dict[str, Any]]:
-        """返回指定粒度的趋势（字数 / 总耗时 / 错误字数 / 正确字数 / 正确率 / 速度 / 最高速度 / 场次 / 平均键准，按时间升序）。"""
+        """返回指定粒度的趋势（字数 / 总耗时 / 错误字数 / 正确字数 / 正确率 / 速度 / 最高速度 / 场次 / 平均键准 / 场内峰值速度，按时间升序）。"""
         if period == "hour":
             return self._get_hourly_trend()
         if period == "week":
@@ -120,6 +121,10 @@ class TypingHistoryGateway:
         # 原值（%，与 get_summary() 的 average_key_accuracy 同口径；
         # 缺失 / 非法 / 负值不计入，与速度同款守卫）。
         daily_key_accuracies: dict[str, list[float]] = defaultdict(list)
+        # Phase 64-part1：逐周期场内峰值速度——落入该周期的各场 peakSpeed
+        # 原值（字/分，单场内的峰值速度 ctx.peaks.speed；缺失 / 非法 / 负值
+        # 不计入，与速度同款守卫）。
+        daily_peak_speeds: dict[str, list[float]] = defaultdict(list)
         # Phase 61-part1：逐周期场次——落入该周期的记录条数（int，
         # 与 get_summary() 的 total_sessions 同口径；日期无法解析
         # 的记录不计入，与字数 / 耗时等聚合口径一致）。
@@ -146,6 +151,12 @@ class TypingHistoryGateway:
                 key_accuracy = r.get("keyAccuracy")
                 if isinstance(key_accuracy, (int, float)) and key_accuracy >= 0:
                     daily_key_accuracies[date_key].append(float(key_accuracy))
+                # Phase 64-part1：逐周期场内峰值速度——各场 peakSpeed 原值
+                # 收集，缺失 / 非法 / 负值不计入（与速度同款守卫）；最大值
+                # 在出项时取整 1 位小数。
+                peak_speed = r.get("peakSpeed")
+                if isinstance(peak_speed, (int, float)) and peak_speed >= 0:
+                    daily_peak_speeds[date_key].append(float(peak_speed))
 
         today = self._today_provider()
 
@@ -192,6 +203,13 @@ class TypingHistoryGateway:
                     "keyAccuracy": self._mean_key_accuracy(
                         daily_key_accuracies.get(key, [])
                     ),
+                    # Phase 64-part1：逐周期场内峰值速度（字/分）——周期内各场
+                    # peakSpeed 原值的最大值，取整 1 位小数；无有效峰值的周期
+                    # 为 0.0，不由字数或总耗时反推，不是最高速度 maxSpeed
+                    # （各场 speed 原值的最大值，见 ADR-271）——peakSpeed 是
+                    # 单场内的峰值速度（ctx.peaks.speed），maxSpeed 是单场
+                    # 整体速度 speed 的周期最大值，见 ADR-275。
+                    "peakSpeed": self._max_peak_speed(daily_peak_speeds.get(key, [])),
                     # Phase 61-part1：逐周期场次——落入该周期的记录条数，
                     # int，无记录的周期为 0，不由字数或总耗时反推。
                     "sessions": daily_sessions.get(key, 0),
@@ -209,6 +227,10 @@ class TypingHistoryGateway:
         # 原值（%，与 get_summary() 的 average_key_accuracy 同口径；
         # 缺失 / 非法 / 负值不计入，与速度同款守卫）。
         hourly_key_accuracies: dict[str, list[float]] = defaultdict(list)
+        # Phase 64-part1：逐周期场内峰值速度——落入该周期的各场 peakSpeed
+        # 原值（字/分，单场内的峰值速度 ctx.peaks.speed；缺失 / 非法 / 负值
+        # 不计入，与速度同款守卫）。
+        hourly_peak_speeds: dict[str, list[float]] = defaultdict(list)
         hourly_sessions: dict[str, int] = defaultdict(int)
         for r in records:
             dt = self._parse_record_datetime(r.get("date"))
@@ -227,6 +249,12 @@ class TypingHistoryGateway:
                 key_accuracy = r.get("keyAccuracy")
                 if isinstance(key_accuracy, (int, float)) and key_accuracy >= 0:
                     hourly_key_accuracies[key].append(float(key_accuracy))
+                # Phase 64-part1：逐周期场内峰值速度——各场 peakSpeed 原值
+                # 收集，缺失 / 非法 / 负值不计入（与速度同款守卫）；最大值
+                # 在出项时取整 1 位小数。
+                peak_speed = r.get("peakSpeed")
+                if isinstance(peak_speed, (int, float)) and peak_speed >= 0:
+                    hourly_peak_speeds[key].append(float(peak_speed))
 
         today_start = datetime.combine(self._today_provider(), time.min)
         result = []
@@ -266,6 +294,13 @@ class TypingHistoryGateway:
                     "keyAccuracy": self._mean_key_accuracy(
                         hourly_key_accuracies.get(key, [])
                     ),
+                    # Phase 64-part1：逐周期场内峰值速度（字/分）——周期内各场
+                    # peakSpeed 原值的最大值，取整 1 位小数；无有效峰值的周期
+                    # 为 0.0，不由字数或总耗时反推，不是最高速度 maxSpeed
+                    # （各场 speed 原值的最大值，见 ADR-271）——peakSpeed 是
+                    # 单场内的峰值速度（ctx.peaks.speed），maxSpeed 是单场
+                    # 整体速度 speed 的周期最大值，见 ADR-275。
+                    "peakSpeed": self._max_peak_speed(hourly_peak_speeds.get(key, [])),
                     "sessions": hourly_sessions.get(key, 0),
                 }
             )
@@ -281,6 +316,10 @@ class TypingHistoryGateway:
         # 原值（%，与 get_summary() 的 average_key_accuracy 同口径；
         # 缺失 / 非法 / 负值不计入，与速度同款守卫）。
         weekly_key_accuracies: dict[str, list[float]] = defaultdict(list)
+        # Phase 64-part1：逐周期场内峰值速度——落入该周期的各场 peakSpeed
+        # 原值（字/分，单场内的峰值速度 ctx.peaks.speed；缺失 / 非法 / 负值
+        # 不计入，与速度同款守卫）。
+        weekly_peak_speeds: dict[str, list[float]] = defaultdict(list)
         weekly_sessions: dict[str, int] = defaultdict(int)
         for r in records:
             dt = self._parse_record_datetime(r.get("date"))
@@ -299,6 +338,12 @@ class TypingHistoryGateway:
                 key_accuracy = r.get("keyAccuracy")
                 if isinstance(key_accuracy, (int, float)) and key_accuracy >= 0:
                     weekly_key_accuracies[key].append(float(key_accuracy))
+                # Phase 64-part1：逐周期场内峰值速度——各场 peakSpeed 原值
+                # 收集，缺失 / 非法 / 负值不计入（与速度同款守卫）；最大值
+                # 在出项时取整 1 位小数。
+                peak_speed = r.get("peakSpeed")
+                if isinstance(peak_speed, (int, float)) and peak_speed >= 0:
+                    weekly_peak_speeds[key].append(float(peak_speed))
 
         current_week_start = self._today_provider() - timedelta(
             days=self._today_provider().weekday()
@@ -340,6 +385,13 @@ class TypingHistoryGateway:
                     "keyAccuracy": self._mean_key_accuracy(
                         weekly_key_accuracies.get(key, [])
                     ),
+                    # Phase 64-part1：逐周期场内峰值速度（字/分）——周期内各场
+                    # peakSpeed 原值的最大值，取整 1 位小数；无有效峰值的周期
+                    # 为 0.0，不由字数或总耗时反推，不是最高速度 maxSpeed
+                    # （各场 speed 原值的最大值，见 ADR-271）——peakSpeed 是
+                    # 单场内的峰值速度（ctx.peaks.speed），maxSpeed 是单场
+                    # 整体速度 speed 的周期最大值，见 ADR-275。
+                    "peakSpeed": self._max_peak_speed(weekly_peak_speeds.get(key, [])),
                     "sessions": weekly_sessions.get(key, 0),
                 }
             )
@@ -355,6 +407,10 @@ class TypingHistoryGateway:
         # 原值（%，与 get_summary() 的 average_key_accuracy 同口径；
         # 缺失 / 非法 / 负值不计入，与速度同款守卫）。
         monthly_key_accuracies: dict[str, list[float]] = defaultdict(list)
+        # Phase 64-part1：逐周期场内峰值速度——落入该周期的各场 peakSpeed
+        # 原值（字/分，单场内的峰值速度 ctx.peaks.speed；缺失 / 非法 / 负值
+        # 不计入，与速度同款守卫）。
+        monthly_peak_speeds: dict[str, list[float]] = defaultdict(list)
         monthly_sessions: dict[str, int] = defaultdict(int)
         for r in records:
             dt = self._parse_record_datetime(r.get("date"))
@@ -373,6 +429,12 @@ class TypingHistoryGateway:
                 key_accuracy = r.get("keyAccuracy")
                 if isinstance(key_accuracy, (int, float)) and key_accuracy >= 0:
                     monthly_key_accuracies[key].append(float(key_accuracy))
+                # Phase 64-part1：逐周期场内峰值速度——各场 peakSpeed 原值
+                # 收集，缺失 / 非法 / 负值不计入（与速度同款守卫）；最大值
+                # 在出项时取整 1 位小数。
+                peak_speed = r.get("peakSpeed")
+                if isinstance(peak_speed, (int, float)) and peak_speed >= 0:
+                    monthly_peak_speeds[key].append(float(peak_speed))
 
         today = self._today_provider()
         result = []
@@ -412,6 +474,13 @@ class TypingHistoryGateway:
                     "keyAccuracy": self._mean_key_accuracy(
                         monthly_key_accuracies.get(key, [])
                     ),
+                    # Phase 64-part1：逐周期场内峰值速度（字/分）——周期内各场
+                    # peakSpeed 原值的最大值，取整 1 位小数；无有效峰值的周期
+                    # 为 0.0，不由字数或总耗时反推，不是最高速度 maxSpeed
+                    # （各场 speed 原值的最大值，见 ADR-271）——peakSpeed 是
+                    # 单场内的峰值速度（ctx.peaks.speed），maxSpeed 是单场
+                    # 整体速度 speed 的周期最大值，见 ADR-275。
+                    "peakSpeed": self._max_peak_speed(monthly_peak_speeds.get(key, [])),
                     "sessions": monthly_sessions.get(key, 0),
                 }
             )
@@ -522,6 +591,18 @@ class TypingHistoryGateway:
         if not speeds:
             return 0.0
         return round(max(speeds), 1)
+
+    @staticmethod
+    def _max_peak_speed(peak_speeds: list[float]) -> float:
+        """逐周期场内峰值速度（字/分）：周期内各场 peakSpeed 原值的最大值，取整 1 位小数。
+
+        无有效峰值的周期为 0.0，不由字数或总耗时反推；不是最高速度
+        maxSpeed（各场 speed 原值的最大值，见 ADR-271）——peakSpeed
+        是单场内的峰值速度（ctx.peaks.speed），见 ADR-275。
+        """
+        if not peak_speeds:
+            return 0.0
+        return round(max(peak_speeds), 1)
 
     @staticmethod
     def _extract_date_key(date_str: Any) -> str | None:

@@ -67,6 +67,7 @@ METRIC_LABELS = [
     "场次",
     "最高速度",
     "键准",
+    "峰值速度",
 ]
 TREND_KEYS = {
     "date",
@@ -80,6 +81,7 @@ TREND_KEYS = {
     "maxSpeed",
     "sessions",
     "keyAccuracy",
+    "peakSpeed",
 }
 
 
@@ -249,6 +251,8 @@ class TestGatewayTrendMaxSpeedCaliber:
         ):
             trend = gateway.get_trend(period)
             assert len(trend) == expected_len
+            # Phase 64 演进：趋势项键集自 ADR-275 起恰十二项，新增逐周期
+            # peakSpeed（周期内各场 peakSpeed 原值的最大值，取整 1 位小数）。
             assert all(set(item) == TREND_KEYS for item in trend)
 
 
@@ -262,7 +266,7 @@ class TestTrendChartMaxSpeedMetric:
             for label in METRIC_LABELS
         ]
         assert positions == sorted(positions), (
-            "九指标顺序必须为字数 / 耗时 / 错误字 / 正确字 / 正确率 / 速度 / 场次 / 最高速度 / 键准"
+            "十指标顺序必须为字数 / 耗时 / 错误字 / 正确字 / 正确率 / 速度 / 场次 / 最高速度 / 键准 / 峰值速度"
         )
         assert "property int metricIndex: trendMetricSelector.currentIndex" in code
 
@@ -273,7 +277,7 @@ class TestTrendChartMaxSpeedMetric:
         # 最高速度刻度为一位小数 "%.1f"：耗时 / 正确率 / 速度亦然，
         # 字数、错误字、正确字与场次仍为整数 "%d"。
         assert (
-            'property string axisLabelFormat: (metricIndex === 1 || metricIndex === 4 || metricIndex === 5 || metricIndex === 7 || metricIndex === 8) ? "%.1f" : "%d"'
+            'property string axisLabelFormat: (metricIndex === 1 || metricIndex === 4 || metricIndex === 5 || metricIndex === 7 || metricIndex === 8 || metricIndex === 9) ? "%.1f" : "%d"'
             in code
         )
         assert "Number(displayData[i].maxSpeed)" in code
@@ -281,7 +285,8 @@ class TestTrendChartMaxSpeedMetric:
 
     def test_max_speed_bar_label_last_and_primary_color(self) -> None:
         code = _code(_read(TREND))
-        # 柱标签链末位为键准（metricIndex === 7 最高速度之后无显式分支）。
+        # Phase 64 演进：柱标签链末位为峰值速度；键准自 ADR-275 起为
+        # metricIndex === 8 显式分支，最高速度仍为 metricIndex === 7。
         assert (
             "                            : trendChart.metricIndex === 5\n"
             '                            ? qsTr("速度")\n'
@@ -289,7 +294,9 @@ class TestTrendChartMaxSpeedMetric:
             '                            ? qsTr("场次")\n'
             "                            : trendChart.metricIndex === 7\n"
             '                            ? qsTr("最高速度")\n'
-            '                            : qsTr("键准")' in code
+            "                            : trendChart.metricIndex === 8\n"
+            '                            ? qsTr("键准")\n'
+            '                            : qsTr("峰值速度")' in code
         )
         # 柱色链只有错误字（2）警示色、正确字（3）成功色，其余
         # （含最高速度）均走主色 primaryColor。
