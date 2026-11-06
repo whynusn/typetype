@@ -4,10 +4,11 @@ import QtCharts
 import RinUI
 import "../components"
 
-// 个人中心打字趋势区块：指标切换（字数 / 耗时 / 错误字 / 正确字 / 正确率 / 速度 / 场次，Phase 52-part1
+// 个人中心打字趋势区块：指标切换（字数 / 耗时 / 错误字 / 正确字 / 正确率 / 速度 / 场次 / 最高速度，Phase 52-part1
 // 引入字数与耗时切换，Phase 53-part1 补错误字第三指标，Phase 54-part1
 // 补正确字第四指标，Phase 55-part1 补正确率第五指标，Phase 56-part1
-// 补速度第六指标，Phase 61-part1 补场次第七指标）
+// 补速度第六指标，Phase 61-part1 补场次第七指标，Phase 62-part1
+// 补最高速度第八指标）
 // + 趋势范围切换 + 柱状趋势图 + 自定义横轴标签 + 无数据占位。
 // 范围切换、指标切换、趋势数据派生（最大值/轴上限/标签步长/
 // 绘图区几何/图表值与分类）、横轴标签格式化与无数据占位自洽于
@@ -46,6 +47,7 @@ Frame {
             // Phase 55-part1：补第五指标“正确率”，仍缺省字数；
             // Phase 56-part1：补第六指标“速度”，仍缺省字数；
             // Phase 61-part1：补第七指标“场次”，仍缺省字数；
+            // Phase 62-part1：补第八指标“最高速度”，仍缺省字数；
             // 只切换本组件的绘图指标，不调 appBridge、不改范围切换。
             Segmented {
                 id: trendMetricSelector
@@ -58,6 +60,7 @@ Frame {
                 SegmentedItem { text: qsTr("正确率") }
                 SegmentedItem { text: qsTr("速度") }
                 SegmentedItem { text: qsTr("场次") }
+                SegmentedItem { text: qsTr("最高速度") }
             }
 
             Segmented {
@@ -97,6 +100,8 @@ Frame {
             // Phase 56-part1：补第六指标（5 速度），六指标各走
             // 自己的最大值与轴上限，不共轴、不双轴。
             // Phase 61-part1：补第七指标（6 场次），七指标各走
+            // 自己的最大值与轴上限，不共轴、不双轴。
+            // Phase 62-part1：补第八指标（7 最高速度），八指标各走
             // 自己的最大值与轴上限，不共轴、不双轴。
             property int metricIndex: trendMetricSelector.currentIndex
             property real maxChars: {
@@ -164,6 +169,17 @@ Frame {
                 }
                 return m;
             }
+            // Phase 62-part1：最高速度最大值，逐周期 maxSpeed 原值
+            // （字/分，1 位小数）；缺失 / 非法以 0 兜底，与速度分支
+            // 同款（速率量纲，轴底 10、刻度一位小数）。
+            property real maxMaxSpeed: {
+                var m = 1.0;
+                for (var i = 0; i < displayData.length; i++) {
+                    var s = displayData[i] ? Number(displayData[i].maxSpeed) : 0;
+                    if (!isNaN(s) && s > m) m = s;
+                }
+                return m;
+            }
             property real axisMax: metricIndex === 0
                 ? Math.max(10, Math.ceil(maxChars * 1.15))
                 : metricIndex === 1
@@ -176,7 +192,9 @@ Frame {
                 ? Math.min(100, Math.max(5, Math.ceil(maxAccuracy * 1.15)))
                 : metricIndex === 5
                 ? Math.max(10, Math.ceil(maxSpeed * 1.15))
-                : Math.max(5, Math.ceil(maxSessions * 1.15))
+                : metricIndex === 6
+                ? Math.max(5, Math.ceil(maxSessions * 1.15))
+                : Math.max(10, Math.ceil(maxMaxSpeed * 1.15))
             // Phase 55-part1：正确率刻度一位小数（与耗时同款，设置页
             // 按日趋势错误率分图亦为 "%.1f"），字数、错误字与正确字
             // 仍为整数 "%d"。
@@ -184,7 +202,9 @@ Frame {
             // 与耗时、正确率同款）。
             // Phase 61-part1：场次刻度为整数 "%d"（计数，与字数、
             // 错误字与正确字同款），轴上限条件不改。
-            property string axisLabelFormat: (metricIndex === 1 || metricIndex === 4 || metricIndex === 5) ? "%.1f" : "%d"
+            // Phase 62-part1：最高速度刻度亦一位小数（字/分，1 位小数，
+            // 与耗时、正确率与速度同款）。
+            property string axisLabelFormat: (metricIndex === 1 || metricIndex === 4 || metricIndex === 5 || metricIndex === 7) ? "%.1f" : "%d"
             property int labelStride: displayData.length > 30 ? 6 : (displayData.length > 14 ? 3 : 1)
             property real plotLeft: trendChartView.plotArea ? trendChartView.plotArea.x : 42
             property real plotWidth: trendChartView.plotArea ? trendChartView.plotArea.width : Math.max(0, trendChartView.width - plotLeft - 8)
@@ -206,6 +226,8 @@ Frame {
                     // （字/分，1 位小数），缺失以 0 兜底。
                     // Phase 61-part1：场次取逐周期 sessions 原值
                     // （int，落入该周期的记录条数），缺失以 0 兜底。
+                    // Phase 62-part1：最高速度取逐周期 maxSpeed 原值
+                    // （字/分，1 位小数），缺失以 0 兜底。
                     if (metricIndex === 0)
                         values.push(item && item.chars ? Number(item.chars) : 0)
                     else if (metricIndex === 1)
@@ -218,8 +240,10 @@ Frame {
                         values.push(item && item.accuracy ? Number(item.accuracy) : 0)
                     else if (metricIndex === 5)
                         values.push(item && item.speed ? Number(item.speed) : 0)
-                    else
+                    else if (metricIndex === 6)
                         values.push(item && item.sessions ? Number(item.sessions) : 0)
+                    else
+                        values.push(item && item.maxSpeed ? Number(item.maxSpeed) : 0)
                 }
                 return values
             }
@@ -302,7 +326,9 @@ Frame {
                             ? qsTr("正确率")
                             : trendChart.metricIndex === 5
                             ? qsTr("速度")
-                            : qsTr("场次")
+                            : trendChart.metricIndex === 6
+                            ? qsTr("场次")
+                            : qsTr("最高速度")
                         values: trendChart.chartValues
                         // Phase 53-part1：错误字系列用警示色（与 Phase 34
                         // 错误字数折线图同款 systemCriticalColor），
@@ -316,6 +342,8 @@ Frame {
                         // 另设专色；与字数 / 耗时 / 正确率同款 primaryColor）。
                         // Phase 61-part1：场次系列亦用主色（计数，不另设
                         // 专色；与字数 / 耗时 / 正确率 / 速度同款 primaryColor）。
+                        // Phase 62-part1：最高速度系列亦用主色（速率量纲，
+                        // 不另设专色；与字数 / 耗时 / 正确率 / 速度同款 primaryColor）。
                         color: trendChart.metricIndex === 2
                             ? Theme.currentTheme.colors.systemCriticalColor
                             : trendChart.metricIndex === 3

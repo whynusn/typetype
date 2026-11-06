@@ -100,7 +100,7 @@ class TypingHistoryGateway:
         }
 
     def get_trend(self, period: str = "day") -> list[dict[str, Any]]:
-        """返回指定粒度的趋势（字数 / 总耗时 / 错误字数 / 正确字数 / 正确率 / 速度 / 场次，按时间升序）。"""
+        """返回指定粒度的趋势（字数 / 总耗时 / 错误字数 / 正确字数 / 正确率 / 速度 / 最高速度 / 场次，按时间升序）。"""
         if period == "hour":
             return self._get_hourly_trend()
         if period == "week":
@@ -167,6 +167,12 @@ class TypingHistoryGateway:
                     # speed 原值的均值，取整 1 位小数；无有效速度的周期
                     # 为 0.0，不由字数或总耗时反推。
                     "speed": self._mean_speed(daily_speeds.get(key, [])),
+                    # Phase 62-part1：逐周期最高速度（字/分）——周期内各场
+                    # speed 原值的最大值，取整 1 位小数；无有效速度的周期
+                    # 为 0.0，不由字数或总耗时反推，与 get_summary() 的
+                    # max_speed 同口径（各场 speed 原值取最大；不是记录
+                    # peakSpeed 场内峰值，见 ADR-271）。
+                    "maxSpeed": self._max_speed(daily_speeds.get(key, [])),
                     # Phase 61-part1：逐周期场次——落入该周期的记录条数，
                     # int，无记录的周期为 0，不由字数或总耗时反推。
                     "sessions": daily_sessions.get(key, 0),
@@ -218,6 +224,10 @@ class TypingHistoryGateway:
                     # speed 原值的均值，取整 1 位小数；无有效速度的周期
                     # 为 0.0，不由字数或总耗时反推。
                     "speed": self._mean_speed(hourly_speeds.get(key, [])),
+                    # Phase 62-part1：逐周期最高速度（字/分）——周期内各场
+                    # speed 原值的最大值，取整 1 位小数；无有效速度的周期
+                    # 为 0.0，与 get_summary() 的 max_speed 同口径。
+                    "maxSpeed": self._max_speed(hourly_speeds.get(key, [])),
                     "sessions": hourly_sessions.get(key, 0),
                 }
             )
@@ -269,6 +279,10 @@ class TypingHistoryGateway:
                     # speed 原值的均值，取整 1 位小数；无有效速度的周期
                     # 为 0.0，不由字数或总耗时反推。
                     "speed": self._mean_speed(weekly_speeds.get(key, [])),
+                    # Phase 62-part1：逐周期最高速度（字/分）——周期内各场
+                    # speed 原值的最大值，取整 1 位小数；无有效速度的周期
+                    # 为 0.0，与 get_summary() 的 max_speed 同口径。
+                    "maxSpeed": self._max_speed(weekly_speeds.get(key, [])),
                     "sessions": weekly_sessions.get(key, 0),
                 }
             )
@@ -318,6 +332,10 @@ class TypingHistoryGateway:
                     # speed 原值的均值，取整 1 位小数；无有效速度的周期
                     # 为 0.0，不由字数或总耗时反推。
                     "speed": self._mean_speed(monthly_speeds.get(key, [])),
+                    # Phase 62-part1：逐周期最高速度（字/分）——周期内各场
+                    # speed 原值的最大值，取整 1 位小数；无有效速度的周期
+                    # 为 0.0，与 get_summary() 的 max_speed 同口径。
+                    "maxSpeed": self._max_speed(monthly_speeds.get(key, [])),
                     "sessions": monthly_sessions.get(key, 0),
                 }
             )
@@ -403,6 +421,19 @@ class TypingHistoryGateway:
         if not speeds:
             return 0.0
         return round(sum(speeds) / len(speeds), 1)
+
+    @staticmethod
+    def _max_speed(speeds: list[float]) -> float:
+        """逐周期最高速度（字/分）：周期内各场 speed 原值的最大值，取整 1 位小数。
+
+        与 get_summary() 的 max_speed 同口径（各场 speed 原值取最大，
+        仅取整位数不同：摘要 2 位、趋势 1 位）；无有效速度的周期为 0.0，
+        不由字数或总耗时反推；不是记录 peakSpeed（场内峰值）的最大值
+        （Phase 62-part1）。
+        """
+        if not speeds:
+            return 0.0
+        return round(max(speeds), 1)
 
     @staticmethod
     def _extract_date_key(date_str: Any) -> str | None:

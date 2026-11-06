@@ -54,7 +54,16 @@ CORRECT_COUNT_CHART = (
 PART1_TEST = REPO_ROOT / "tests/test_phase61_part1_profile_trend_sessions.py"
 ARCH = REPO_ROOT / "docs" / "ARCHITECTURE.md"
 
-METRIC_LABELS = ["字数", "耗时", "错误字", "正确字", "正确率", "速度", "场次"]
+METRIC_LABELS = [
+    "字数",
+    "耗时",
+    "错误字",
+    "正确字",
+    "正确率",
+    "速度",
+    "场次",
+    "最高速度",
+]
 TREND_KEYS = {
     "date",
     "period",
@@ -64,6 +73,7 @@ TREND_KEYS = {
     "correctChars",
     "accuracy",
     "speed",
+    "maxSpeed",
     "sessions",
 }
 
@@ -244,7 +254,7 @@ class TestTrendChartSessionsMetric:
             for label in METRIC_LABELS
         ]
         assert positions == sorted(positions), (
-            "七指标顺序必须为字数 / 耗时 / 错误字 / 正确字 / 正确率 / 速度 / 场次"
+            "八指标顺序必须为字数 / 耗时 / 错误字 / 正确字 / 正确率 / 速度 / 场次 / 最高速度"
         )
         assert "property int metricIndex: trendMetricSelector.currentIndex" in code
 
@@ -255,7 +265,7 @@ class TestTrendChartSessionsMetric:
         # 场次刻度为整数 "%d"：耗时 / 正确率 / 速度才走一位小数，
         # 场次不在 "%.1f" 分支里。
         assert (
-            'property string axisLabelFormat: (metricIndex === 1 || metricIndex === 4 || metricIndex === 5) ? "%.1f" : "%d"'
+            'property string axisLabelFormat: (metricIndex === 1 || metricIndex === 4 || metricIndex === 5 || metricIndex === 7) ? "%.1f" : "%d"'
             in code
         )
         assert "Number(displayData[i].sessions)" in code
@@ -263,11 +273,13 @@ class TestTrendChartSessionsMetric:
 
     def test_sessions_bar_label_last_and_primary_color(self) -> None:
         code = _code(_read(TREND))
-        # 柱标签链末位为场次（metricIndex === 5 速度之后无显式分支）。
+        # 柱标签链末位为最高速度（metricIndex === 6 场次之后无显式分支）。
         assert (
             "                            : trendChart.metricIndex === 5\n"
             '                            ? qsTr("速度")\n'
-            '                            : qsTr("场次")' in code
+            "                            : trendChart.metricIndex === 6\n"
+            '                            ? qsTr("场次")\n'
+            '                            : qsTr("最高速度")' in code
         )
         # 柱色链只有错误字（2）警示色、正确字（3）成功色，其余（含场次）
         # 均走主色 primaryColor。

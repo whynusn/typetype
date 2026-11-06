@@ -110,6 +110,7 @@ class TestGatewayTrendCarriesSpeed:
                     "correctChars",
                     "accuracy",
                     "speed",
+                    "maxSpeed",
                     "sessions",
                 }
                 for item in trend
@@ -268,7 +269,7 @@ class TestTrendChartSpeedMetricToggle:
         # 速度刻度一位小数，与耗时、正确率同款；字数、错误字与正确字
         # 仍为整数 "%d"。
         assert (
-            'property string axisLabelFormat: (metricIndex === 1 || metricIndex === 4 || metricIndex === 5) ? "%.1f" : "%d"'
+            'property string axisLabelFormat: (metricIndex === 1 || metricIndex === 4 || metricIndex === 5 || metricIndex === 7) ? "%.1f" : "%d"'
             in code
         )
         assert "labelFormat: trendChart.axisLabelFormat" in code
@@ -277,7 +278,9 @@ class TestTrendChartSpeedMetricToggle:
             '                            ? qsTr("正确率")\n'
             "                            : trendChart.metricIndex === 5\n"
             '                            ? qsTr("速度")\n'
-            '                            : qsTr("场次")' in code
+            "                            : trendChart.metricIndex === 6\n"
+            '                            ? qsTr("场次")\n'
+            '                            : qsTr("最高速度")' in code
         )
         # 速度分支读逐周期 speed 原值，缺失以 0 兜底。
         assert "values.push(item && item.speed ? Number(item.speed) : 0)" in code
