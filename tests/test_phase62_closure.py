@@ -66,6 +66,7 @@ METRIC_LABELS = [
     "速度",
     "场次",
     "最高速度",
+    "键准",
 ]
 TREND_KEYS = {
     "date",
@@ -78,6 +79,7 @@ TREND_KEYS = {
     "speed",
     "maxSpeed",
     "sessions",
+    "keyAccuracy",
 }
 
 
@@ -260,7 +262,7 @@ class TestTrendChartMaxSpeedMetric:
             for label in METRIC_LABELS
         ]
         assert positions == sorted(positions), (
-            "八指标顺序必须为字数 / 耗时 / 错误字 / 正确字 / 正确率 / 速度 / 场次 / 最高速度"
+            "九指标顺序必须为字数 / 耗时 / 错误字 / 正确字 / 正确率 / 速度 / 场次 / 最高速度 / 键准"
         )
         assert "property int metricIndex: trendMetricSelector.currentIndex" in code
 
@@ -271,7 +273,7 @@ class TestTrendChartMaxSpeedMetric:
         # 最高速度刻度为一位小数 "%.1f"：耗时 / 正确率 / 速度亦然，
         # 字数、错误字、正确字与场次仍为整数 "%d"。
         assert (
-            'property string axisLabelFormat: (metricIndex === 1 || metricIndex === 4 || metricIndex === 5 || metricIndex === 7) ? "%.1f" : "%d"'
+            'property string axisLabelFormat: (metricIndex === 1 || metricIndex === 4 || metricIndex === 5 || metricIndex === 7 || metricIndex === 8) ? "%.1f" : "%d"'
             in code
         )
         assert "Number(displayData[i].maxSpeed)" in code
@@ -279,13 +281,15 @@ class TestTrendChartMaxSpeedMetric:
 
     def test_max_speed_bar_label_last_and_primary_color(self) -> None:
         code = _code(_read(TREND))
-        # 柱标签链末位为最高速度（metricIndex === 6 场次之后无显式分支）。
+        # 柱标签链末位为键准（metricIndex === 7 最高速度之后无显式分支）。
         assert (
             "                            : trendChart.metricIndex === 5\n"
             '                            ? qsTr("速度")\n'
             "                            : trendChart.metricIndex === 6\n"
             '                            ? qsTr("场次")\n'
-            '                            : qsTr("最高速度")' in code
+            "                            : trendChart.metricIndex === 7\n"
+            '                            ? qsTr("最高速度")\n'
+            '                            : qsTr("键准")' in code
         )
         # 柱色链只有错误字（2）警示色、正确字（3）成功色，其余
         # （含最高速度）均走主色 primaryColor。

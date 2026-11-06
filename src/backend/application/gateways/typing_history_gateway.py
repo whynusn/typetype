@@ -100,7 +100,7 @@ class TypingHistoryGateway:
         }
 
     def get_trend(self, period: str = "day") -> list[dict[str, Any]]:
-        """返回指定粒度的趋势（字数 / 总耗时 / 错误字数 / 正确字数 / 正确率 / 速度 / 最高速度 / 场次，按时间升序）。"""
+        """返回指定粒度的趋势（字数 / 总耗时 / 错误字数 / 正确字数 / 正确率 / 速度 / 最高速度 / 场次 / 平均键准，按时间升序）。"""
         if period == "hour":
             return self._get_hourly_trend()
         if period == "week":
@@ -116,6 +116,10 @@ class TypingHistoryGateway:
         daily_time: dict[str, float] = defaultdict(float)
         daily_errors: dict[str, int] = defaultdict(int)
         daily_speeds: dict[str, list[float]] = defaultdict(list)
+        # Phase 63-part1：逐周期平均键准——落入该周期的各场 keyAccuracy
+        # 原值（%，与 get_summary() 的 average_key_accuracy 同口径；
+        # 缺失 / 非法 / 负值不计入，与速度同款守卫）。
+        daily_key_accuracies: dict[str, list[float]] = defaultdict(list)
         # Phase 61-part1：逐周期场次——落入该周期的记录条数（int，
         # 与 get_summary() 的 total_sessions 同口径；日期无法解析
         # 的记录不计入，与字数 / 耗时等聚合口径一致）。
@@ -136,6 +140,12 @@ class TypingHistoryGateway:
                 speed = r.get("speed")
                 if isinstance(speed, (int, float)) and speed >= 0:
                     daily_speeds[date_key].append(float(speed))
+                # Phase 63-part1：逐周期平均键准——各场 keyAccuracy 原值
+                # 收集，缺失 / 非法 / 负值不计入（与 get_summary() 的
+                # average_key_accuracy 同口径）；均值在出项时取整 1 位小数。
+                key_accuracy = r.get("keyAccuracy")
+                if isinstance(key_accuracy, (int, float)) and key_accuracy >= 0:
+                    daily_key_accuracies[date_key].append(float(key_accuracy))
 
         today = self._today_provider()
 
@@ -173,6 +183,15 @@ class TypingHistoryGateway:
                     # max_speed 同口径（各场 speed 原值取最大；不是记录
                     # peakSpeed 场内峰值，见 ADR-271）。
                     "maxSpeed": self._max_speed(daily_speeds.get(key, [])),
+                    # Phase 63-part1：逐周期平均键准（%）——周期内各场
+                    # keyAccuracy 原值的均值，取整 1 位小数；无有效键准
+                    # 的周期为 0.0，不由字数或正确率反推，与 get_summary()
+                    # 的 average_key_accuracy 同口径（各场 keyAccuracy
+                    # 原值取均值；不是字符正确率 accuracy——键准是击键
+                    # 准确率，正确率是字符正确字数占比，见 ADR-273）。
+                    "keyAccuracy": self._mean_key_accuracy(
+                        daily_key_accuracies.get(key, [])
+                    ),
                     # Phase 61-part1：逐周期场次——落入该周期的记录条数，
                     # int，无记录的周期为 0，不由字数或总耗时反推。
                     "sessions": daily_sessions.get(key, 0),
@@ -186,6 +205,10 @@ class TypingHistoryGateway:
         hourly_time: dict[str, float] = defaultdict(float)
         hourly_errors: dict[str, int] = defaultdict(int)
         hourly_speeds: dict[str, list[float]] = defaultdict(list)
+        # Phase 63-part1：逐周期平均键准——落入该周期的各场 keyAccuracy
+        # 原值（%，与 get_summary() 的 average_key_accuracy 同口径；
+        # 缺失 / 非法 / 负值不计入，与速度同款守卫）。
+        hourly_key_accuracies: dict[str, list[float]] = defaultdict(list)
         hourly_sessions: dict[str, int] = defaultdict(int)
         for r in records:
             dt = self._parse_record_datetime(r.get("date"))
@@ -198,6 +221,12 @@ class TypingHistoryGateway:
                 speed = r.get("speed")
                 if isinstance(speed, (int, float)) and speed >= 0:
                     hourly_speeds[key].append(float(speed))
+                # Phase 63-part1：逐周期平均键准——各场 keyAccuracy 原值
+                # 收集，缺失 / 非法 / 负值不计入（与 get_summary() 的
+                # average_key_accuracy 同口径）；均值在出项时取整 1 位小数。
+                key_accuracy = r.get("keyAccuracy")
+                if isinstance(key_accuracy, (int, float)) and key_accuracy >= 0:
+                    hourly_key_accuracies[key].append(float(key_accuracy))
 
         today_start = datetime.combine(self._today_provider(), time.min)
         result = []
@@ -228,6 +257,15 @@ class TypingHistoryGateway:
                     # speed 原值的最大值，取整 1 位小数；无有效速度的周期
                     # 为 0.0，与 get_summary() 的 max_speed 同口径。
                     "maxSpeed": self._max_speed(hourly_speeds.get(key, [])),
+                    # Phase 63-part1：逐周期平均键准（%）——周期内各场
+                    # keyAccuracy 原值的均值，取整 1 位小数；无有效键准
+                    # 的周期为 0.0，不由字数或正确率反推，与 get_summary()
+                    # 的 average_key_accuracy 同口径（各场 keyAccuracy
+                    # 原值取均值；不是字符正确率 accuracy——键准是击键
+                    # 准确率，正确率是字符正确字数占比，见 ADR-273）。
+                    "keyAccuracy": self._mean_key_accuracy(
+                        hourly_key_accuracies.get(key, [])
+                    ),
                     "sessions": hourly_sessions.get(key, 0),
                 }
             )
@@ -239,6 +277,10 @@ class TypingHistoryGateway:
         weekly_time: dict[str, float] = defaultdict(float)
         weekly_errors: dict[str, int] = defaultdict(int)
         weekly_speeds: dict[str, list[float]] = defaultdict(list)
+        # Phase 63-part1：逐周期平均键准——落入该周期的各场 keyAccuracy
+        # 原值（%，与 get_summary() 的 average_key_accuracy 同口径；
+        # 缺失 / 非法 / 负值不计入，与速度同款守卫）。
+        weekly_key_accuracies: dict[str, list[float]] = defaultdict(list)
         weekly_sessions: dict[str, int] = defaultdict(int)
         for r in records:
             dt = self._parse_record_datetime(r.get("date"))
@@ -251,6 +293,12 @@ class TypingHistoryGateway:
                 speed = r.get("speed")
                 if isinstance(speed, (int, float)) and speed >= 0:
                     weekly_speeds[key].append(float(speed))
+                # Phase 63-part1：逐周期平均键准——各场 keyAccuracy 原值
+                # 收集，缺失 / 非法 / 负值不计入（与 get_summary() 的
+                # average_key_accuracy 同口径）；均值在出项时取整 1 位小数。
+                key_accuracy = r.get("keyAccuracy")
+                if isinstance(key_accuracy, (int, float)) and key_accuracy >= 0:
+                    weekly_key_accuracies[key].append(float(key_accuracy))
 
         current_week_start = self._today_provider() - timedelta(
             days=self._today_provider().weekday()
@@ -283,6 +331,15 @@ class TypingHistoryGateway:
                     # speed 原值的最大值，取整 1 位小数；无有效速度的周期
                     # 为 0.0，与 get_summary() 的 max_speed 同口径。
                     "maxSpeed": self._max_speed(weekly_speeds.get(key, [])),
+                    # Phase 63-part1：逐周期平均键准（%）——周期内各场
+                    # keyAccuracy 原值的均值，取整 1 位小数；无有效键准
+                    # 的周期为 0.0，不由字数或正确率反推，与 get_summary()
+                    # 的 average_key_accuracy 同口径（各场 keyAccuracy
+                    # 原值取均值；不是字符正确率 accuracy——键准是击键
+                    # 准确率，正确率是字符正确字数占比，见 ADR-273）。
+                    "keyAccuracy": self._mean_key_accuracy(
+                        weekly_key_accuracies.get(key, [])
+                    ),
                     "sessions": weekly_sessions.get(key, 0),
                 }
             )
@@ -294,6 +351,10 @@ class TypingHistoryGateway:
         monthly_time: dict[str, float] = defaultdict(float)
         monthly_errors: dict[str, int] = defaultdict(int)
         monthly_speeds: dict[str, list[float]] = defaultdict(list)
+        # Phase 63-part1：逐周期平均键准——落入该周期的各场 keyAccuracy
+        # 原值（%，与 get_summary() 的 average_key_accuracy 同口径；
+        # 缺失 / 非法 / 负值不计入，与速度同款守卫）。
+        monthly_key_accuracies: dict[str, list[float]] = defaultdict(list)
         monthly_sessions: dict[str, int] = defaultdict(int)
         for r in records:
             dt = self._parse_record_datetime(r.get("date"))
@@ -306,6 +367,12 @@ class TypingHistoryGateway:
                 speed = r.get("speed")
                 if isinstance(speed, (int, float)) and speed >= 0:
                     monthly_speeds[key].append(float(speed))
+                # Phase 63-part1：逐周期平均键准——各场 keyAccuracy 原值
+                # 收集，缺失 / 非法 / 负值不计入（与 get_summary() 的
+                # average_key_accuracy 同口径）；均值在出项时取整 1 位小数。
+                key_accuracy = r.get("keyAccuracy")
+                if isinstance(key_accuracy, (int, float)) and key_accuracy >= 0:
+                    monthly_key_accuracies[key].append(float(key_accuracy))
 
         today = self._today_provider()
         result = []
@@ -336,6 +403,15 @@ class TypingHistoryGateway:
                     # speed 原值的最大值，取整 1 位小数；无有效速度的周期
                     # 为 0.0，与 get_summary() 的 max_speed 同口径。
                     "maxSpeed": self._max_speed(monthly_speeds.get(key, [])),
+                    # Phase 63-part1：逐周期平均键准（%）——周期内各场
+                    # keyAccuracy 原值的均值，取整 1 位小数；无有效键准
+                    # 的周期为 0.0，不由字数或正确率反推，与 get_summary()
+                    # 的 average_key_accuracy 同口径（各场 keyAccuracy
+                    # 原值取均值；不是字符正确率 accuracy——键准是击键
+                    # 准确率，正确率是字符正确字数占比，见 ADR-273）。
+                    "keyAccuracy": self._mean_key_accuracy(
+                        monthly_key_accuracies.get(key, [])
+                    ),
                     "sessions": monthly_sessions.get(key, 0),
                 }
             )
@@ -421,6 +497,18 @@ class TypingHistoryGateway:
         if not speeds:
             return 0.0
         return round(sum(speeds) / len(speeds), 1)
+
+    @staticmethod
+    def _mean_key_accuracy(key_accuracies: list[float]) -> float:
+        """逐周期平均键准（%）：周期内各场 keyAccuracy 原值的均值，取整 1 位小数。
+
+        与 get_summary() 的 average_key_accuracy 同口径（各场 keyAccuracy
+        原值均值，仅取整位数不同：摘要 2 位、趋势 1 位）；无有效键准的周期
+        为 0.0，不由字数或正确率反推；不是字符正确率 accuracy（Phase 63-part1）。
+        """
+        if not key_accuracies:
+            return 0.0
+        return round(sum(key_accuracies) / len(key_accuracies), 1)
 
     @staticmethod
     def _max_speed(speeds: list[float]) -> float:

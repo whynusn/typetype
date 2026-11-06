@@ -1,0 +1,324 @@
+"""Phase 63-part1：个人中心趋势图平均键准系列（见 ADR-273）。
+
+背景：统计卡片（Phase 50）已下发平均键准（get_summary() 的
+average_key_accuracy——各场 keyAccuracy 原值的均值），最近成绩表
+（Phase 51）亦有单场键准列，但个人中心趋势图仍没有键准指标：同字数
+同正确率的两天在趋势图上看不出击键准确率的差别（例如两天各打 100 字、
+正确率同为 90%，一天两场键准 80 与 100、一天一场 95，正确率两柱同高，
+键准仍需心算）。本轮：
+TypingHistoryGateway 趋势四粒度（小时 / 天 / 周 / 月）逐周期新增
+keyAccuracy（周期内各场 keyAccuracy 原值的均值，取整 1 位小数；无有效键准
+的周期为 0.0，不由字数或正确率反推，与 get_summary() 的
+average_key_accuracy 同口径——average_key_accuracy 即全部记录
+keyAccuracy 的均值；不是字符正确率 accuracy——键准是击键准确率，
+正确率是字符正确字数占比）→ ProfileTrendChart 指标切换补第九项“键准”
+（字数 / 耗时 / 错误字 / 正确字 / 正确率 / 速度 / 场次 / 最高速度 / 键准，
+缺省字数），同一柱状图按指标切换绘图值、轴上限（键准走自己的
+min(100, max(5, ceil(max × 1.15)))，与正确率同款封顶 100、刻度一位小数）、
+刻度格式（一位小数 "%.1f"，与耗时、正确率、速度与最高速度同款）与柱色（键准
+系列用主色）；范围切换、横轴标签、无数据占位均不动；Bridge / 快照 /
+页面链路原样不动（typingHistoryDailyTrend 仍走快照下发，组件不直绑
+桥接）。
+
+不联网、不启动 UI；QML 真实加载由 tests/ui_probe 冒烟覆盖。
+"""
+
+import re
+from datetime import date
+from pathlib import Path
+
+from src.backend.application.gateways.typing_history_gateway import (
+    TypingHistoryGateway,
+)
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+PROFILE_DIR = REPO_ROOT / "src/qml/profile"
+TREND = PROFILE_DIR / "ProfileTrendChart.qml"
+SNAPSHOT = PROFILE_DIR / "ProfileSnapshot.qml"
+PAGE = REPO_ROOT / "src/qml/pages/ProfilePage.qml"
+BRIDGE = REPO_ROOT / "src/backend/presentation/bridge.py"
+GATEWAY = REPO_ROOT / "src/backend/application/gateways/typing_history_gateway.py"
+ARCH = REPO_ROOT / "docs" / "ARCHITECTURE.md"
+
+
+def _read(path: Path) -> str:
+    return path.read_text(encoding="utf-8")
+
+
+def _code(source: str) -> str:
+    """去掉 // 行注释与 /* */ 块注释后的代码体。"""
+    source = re.sub(r"/\*.*?\*/", "", source, flags=re.DOTALL)
+    return "\n".join(
+        line for line in source.splitlines() if not line.strip().startswith("//")
+    )
+
+
+class InMemoryTypingHistoryStore:
+    def __init__(self, records=None):
+        self.data = {"version": 1, "records": records or []}
+
+    def load(self):
+        return {
+            "version": self.data.get("version", 1),
+            "records": list(self.data.get("records", [])),
+        }
+
+    def save(self, data):
+        self.data = data
+
+
+class TestGatewayTrendCarriesKeyAccuracy:
+    def _gateway(self, records):
+        return TypingHistoryGateway(
+            InMemoryTypingHistoryStore(records),
+            today_provider=lambda: date(2026, 7, 9),
+        )
+
+    def test_all_four_granularities_carry_key_accuracy(self) -> None:
+        gateway = self._gateway(
+            [
+                {
+                    "date": "2026-07-09 10:00:00",
+                    "charNum": 10,
+                    "time": 120.0,
+                    "wrongNum": 2,
+                    "speed": 60.0,
+                    "keyAccuracy": 80.0,
+                },
+                {
+                    "date": "2026-07-08 10:00:00",
+                    "charNum": 5,
+                    "time": 60.0,
+                    "wrongNum": 1,
+                    "speed": 30.0,
+                    "keyAccuracy": 90.0,
+                },
+            ]
+        )
+        for period, expected_len in (
+            ("hour", 24),
+            ("day", 30),
+            ("week", 12),
+            ("month", 12),
+        ):
+            trend = gateway.get_trend(period)
+            assert len(trend) == expected_len
+            assert all(
+                set(item)
+                == {
+                    "date",
+                    "period",
+                    "chars",
+                    "timeSeconds",
+                    "errorChars",
+                    "correctChars",
+                    "accuracy",
+                    "speed",
+                    "maxSpeed",
+                    "sessions",
+                    "keyAccuracy",
+                }
+                for item in trend
+            )
+
+    def test_key_accuracy_is_mean_of_session_key_accuracies_per_period(self) -> None:
+        # 鉴别例：两天字数同为 100、正确率同为 90%，键准 90.0 与 95.0，
+        # accuracy 两柱同高、keyAccuracy 一短一长。
+        gateway = self._gateway(
+            [
+                {
+                    "date": "2026-07-08 10:00:00",
+                    "charNum": 50,
+                    "time": 100.0,
+                    "wrongNum": 5,
+                    "speed": 60.0,
+                    "keyAccuracy": 80.0,
+                },
+                {
+                    "date": "2026-07-08 11:00:00",
+                    "charNum": 50,
+                    "time": 100.0,
+                    "wrongNum": 5,
+                    "speed": 120.0,
+                    "keyAccuracy": 100.0,
+                },
+                {
+                    "date": "2026-07-09 10:00:00",
+                    "charNum": 100,
+                    "time": 200.0,
+                    "wrongNum": 10,
+                    "speed": 90.0,
+                    "keyAccuracy": 95.0,
+                },
+            ]
+        )
+        trend = gateway.get_trend("day")
+        assert trend[-2]["chars"] == trend[-1]["chars"] == 100
+        assert trend[-2]["accuracy"] == trend[-1]["accuracy"] == 90.0
+        assert trend[-2]["keyAccuracy"] == 90.0
+        assert trend[-1]["keyAccuracy"] == 95.0
+        assert isinstance(trend[-1]["keyAccuracy"], float)
+
+    def test_key_accuracy_zero_when_no_records(self) -> None:
+        gateway = self._gateway([])
+        trend = gateway.get_trend("day")
+        assert all(item["keyAccuracy"] == 0.0 for item in trend)
+        assert all(item["accuracy"] == 0.0 for item in trend)
+
+    def test_key_accuracy_ignores_missing_invalid_negative_values(self) -> None:
+        # 缺失 / 非法 / 负值不计入均值分母——与平均速度同款守卫；
+        # 只有非法键准的周期平均键准为 0.0。
+        gateway = self._gateway(
+            [
+                {
+                    "date": "2026-07-09 10:00:00",
+                    "charNum": 10,
+                    "keyAccuracy": 88.0,
+                },
+                {
+                    "date": "2026-07-09 11:00:00",
+                    "charNum": 10,
+                    "keyAccuracy": -5.0,
+                },
+                {
+                    "date": "2026-07-09 12:00:00",
+                    "charNum": 10,
+                    "keyAccuracy": "bad",
+                },
+                {"date": "2026-07-09 13:00:00", "charNum": 10},
+                {
+                    "date": "2026-07-08 10:00:00",
+                    "charNum": 10,
+                    "keyAccuracy": -1.0,
+                },
+            ]
+        )
+        trend = gateway.get_trend("day")
+        assert trend[-1]["keyAccuracy"] == 88.0
+        assert trend[-2]["keyAccuracy"] == 0.0
+
+    def test_key_accuracy_is_not_char_accuracy(self) -> None:
+        # 键准取各场 keyAccuracy 原值的均值，不是字符正确率 accuracy：
+        # 两场字数 / 错误字数相同（正确率同为 90.0），键准各 70 与 90，
+        # 平均键准为 80.0。
+        gateway = self._gateway(
+            [
+                {
+                    "date": "2026-07-09 10:00:00",
+                    "charNum": 50,
+                    "wrongNum": 5,
+                    "keyAccuracy": 70.0,
+                },
+                {
+                    "date": "2026-07-09 11:00:00",
+                    "charNum": 50,
+                    "wrongNum": 5,
+                    "keyAccuracy": 90.0,
+                },
+            ]
+        )
+        trend = gateway.get_trend("day")
+        assert trend[-1]["accuracy"] == 90.0
+        assert trend[-1]["keyAccuracy"] == 80.0
+
+    def test_key_accuracy_rounds_to_one_decimal(self) -> None:
+        gateway = self._gateway(
+            [
+                {"date": "2026-07-09 10:00:00", "charNum": 10, "keyAccuracy": 88.06},
+                {"date": "2026-07-09 11:00:00", "charNum": 10, "keyAccuracy": 87.9},
+            ]
+        )
+        trend = gateway.get_trend("day")
+        assert trend[-1]["keyAccuracy"] == 88.0
+
+
+class TestTrendChartKeyAccuracyMetricToggle:
+    def test_metric_selector_has_nine_items_and_defaults_to_chars(self) -> None:
+        code = _code(_read(TREND))
+        assert "id: trendMetricSelector" in code
+        assert "currentIndex: 0" in code
+        assert 'SegmentedItem { text: qsTr("字数") }' in code
+        assert 'SegmentedItem { text: qsTr("耗时") }' in code
+        assert 'SegmentedItem { text: qsTr("错误字") }' in code
+        assert 'SegmentedItem { text: qsTr("正确字") }' in code
+        assert 'SegmentedItem { text: qsTr("正确率") }' in code
+        assert 'SegmentedItem { text: qsTr("速度") }' in code
+        assert 'SegmentedItem { text: qsTr("场次") }' in code
+        assert 'SegmentedItem { text: qsTr("最高速度") }' in code
+        assert 'SegmentedItem { text: qsTr("键准") }' in code
+        # 指标切换是纯展示切换，不调桥接、不改范围。
+        assert "property int metricIndex: trendMetricSelector.currentIndex" in code
+
+    def test_key_accuracy_axis_values_and_label_branch_on_metric(self) -> None:
+        code = _code(_read(TREND))
+        assert "property real maxKeyAccuracy" in code
+        assert "Number(displayData[i].keyAccuracy)" in code
+        assert "property real axisMax: metricIndex === 0" in code
+        # 键准轴上限走自己的 min(100, max(5, ceil(max × 1.15)))，与正确率
+        # 同款封顶 100（比率量纲，轴底 5）。
+        assert "Math.min(100, Math.max(5, Math.ceil(maxKeyAccuracy * 1.15)))" in code
+        # 键准刻度为一位小数 "%.1f"，与耗时、正确率、速度与最高速度同款；
+        # 字数、错误字、正确字与场次仍为整数 "%d"。
+        assert (
+            'property string axisLabelFormat: (metricIndex === 1 || metricIndex === 4 || metricIndex === 5 || metricIndex === 7 || metricIndex === 8) ? "%.1f" : "%d"'
+            in code
+        )
+        assert "labelFormat: trendChart.axisLabelFormat" in code
+        assert (
+            "                            : trendChart.metricIndex === 7\n"
+            '                            ? qsTr("最高速度")\n'
+            '                            : qsTr("键准")' in code
+        )
+        # 键准分支读逐周期 keyAccuracy 原值，缺失以 0 兜底。
+        assert (
+            "values.push(item && item.keyAccuracy ? Number(item.keyAccuracy) : 0)"
+            in code
+        )
+        # 键准系列用主色（比率量纲，不另设专色），错误字仍用警示色，
+        # 正确字仍用成功色；键准是五条链（轴上限 / 绘图值 / 柱标签 /
+        # 刻度格式）的末位 else 分支，不另设 metricIndex === 8 显式分支。
+        assert "systemSuccessColor" in code
+        assert "systemCriticalColor" in code
+
+    def test_other_eight_branches_unchanged(self) -> None:
+        code = _code(_read(TREND))
+        assert "property real maxChars" in code
+        assert "Math.ceil(maxChars * 1.15)" in code
+        assert "property real maxTimeSeconds" in code
+        assert "Math.ceil(maxTimeSeconds * 1.15)" in code
+        assert "property real maxErrorChars" in code
+        assert "Math.max(5, Math.ceil(maxErrorChars * 1.15))" in code
+        assert "property real maxCorrectChars" in code
+        assert "Math.max(5, Math.ceil(maxCorrectChars * 1.15))" in code
+        assert "property real maxAccuracy" in code
+        assert "Math.min(100, Math.max(5, Math.ceil(maxAccuracy * 1.15)))" in code
+        assert "property real maxSpeed" in code
+        assert "Math.max(10, Math.ceil(maxSpeed * 1.15))" in code
+        assert "property real maxSessions" in code
+        assert "Math.max(5, Math.ceil(maxSessions * 1.15))" in code
+        assert "property real maxMaxSpeed" in code
+        assert "Math.max(10, Math.ceil(maxMaxSpeed * 1.15))" in code
+        assert "id: trendRangeSelector" in code
+        assert "currentIndex: 1" in code
+        assert '["hour", "day", "week", "month"][currentIndex]' in code
+        assert "appBridge.setTrendRange(range)" in code
+        assert "function formatAxisLabel(item, index)" in code
+        assert "displayData.length > 30 ? 0.45 : 0.72" in code
+        assert "暂无趋势数据" in code
+
+    def test_trend_still_fed_from_snapshot_not_bridge(self) -> None:
+        code = _code(_read(TREND))
+        assert "property var typingHistoryDailyTrend: []" in code
+        assert "appBridge.typingHistoryDailyTrend" not in code
+        assert (
+            "typingHistoryDailyTrend: profileSnapshot.typingHistoryDailyTrend"
+            in _code(_read(PAGE))
+        )
+        bridge = _read(BRIDGE)
+        assert "def typingHistoryDailyTrend" in bridge
+        assert "get_trend(self._trend_period)" in bridge
+
+    def test_architecture_mentions_phase63(self) -> None:
+        arch = _read(ARCH)
+        assert "Phase 63-part1" in arch
+        assert "ADR-273" in arch

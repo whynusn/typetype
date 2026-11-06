@@ -113,6 +113,7 @@ class TestGatewayTrendCarriesMaxSpeed:
                     "speed",
                     "maxSpeed",
                     "sessions",
+                    "keyAccuracy",
                 }
                 for item in trend
             )
@@ -236,7 +237,7 @@ class TestTrendChartMaxSpeedMetricToggle:
         # 最高速度刻度为一位小数 "%.1f"，与耗时、正确率与速度同款；
         # 字数、错误字、正确字与场次仍为整数 "%d"。
         assert (
-            'property string axisLabelFormat: (metricIndex === 1 || metricIndex === 4 || metricIndex === 5 || metricIndex === 7) ? "%.1f" : "%d"'
+            'property string axisLabelFormat: (metricIndex === 1 || metricIndex === 4 || metricIndex === 5 || metricIndex === 7 || metricIndex === 8) ? "%.1f" : "%d"'
             in code
         )
         assert "labelFormat: trendChart.axisLabelFormat" in code
@@ -245,13 +246,15 @@ class TestTrendChartMaxSpeedMetricToggle:
             '                            ? qsTr("速度")\n'
             "                            : trendChart.metricIndex === 6\n"
             '                            ? qsTr("场次")\n'
-            '                            : qsTr("最高速度")' in code
+            "                            : trendChart.metricIndex === 7\n"
+            '                            ? qsTr("最高速度")\n'
+            '                            : qsTr("键准")' in code
         )
         # 最高速度分支读逐周期 maxSpeed 原值，缺失以 0 兜底。
         assert "values.push(item && item.maxSpeed ? Number(item.maxSpeed) : 0)" in code
         # 最高速度系列用主色（速率量纲，不另设专色），错误字仍用警示色，
-        # 正确字仍用成功色；最高速度是四条链（轴上限 / 绘图值 / 柱标签 /
-        # 刻度格式）的末位 else 分支，不另设 metricIndex === 7 显式分支。
+        # 正确字仍用成功色；Phase 63 演进：最高速度自 ADR-273 起为
+        # metricIndex === 7 显式分支，末位 else 分支为键准。
         assert "systemSuccessColor" in code
         assert "systemCriticalColor" in code
 

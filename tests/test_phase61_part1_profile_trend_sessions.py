@@ -113,6 +113,7 @@ class TestGatewayTrendCarriesSessions:
                     "speed",
                     "maxSpeed",
                     "sessions",
+                    "keyAccuracy",
                 }
                 for item in trend
             )
@@ -254,7 +255,7 @@ class TestTrendChartSessionsMetricToggle:
         # 场次刻度为整数 "%d"，与字数、错误字与正确字同款；耗时、
         # 正确率与速度仍为一位小数。
         assert (
-            'property string axisLabelFormat: (metricIndex === 1 || metricIndex === 4 || metricIndex === 5 || metricIndex === 7) ? "%.1f" : "%d"'
+            'property string axisLabelFormat: (metricIndex === 1 || metricIndex === 4 || metricIndex === 5 || metricIndex === 7 || metricIndex === 8) ? "%.1f" : "%d"'
             in code
         )
         assert "labelFormat: trendChart.axisLabelFormat" in code
@@ -263,7 +264,9 @@ class TestTrendChartSessionsMetricToggle:
             '                            ? qsTr("速度")\n'
             "                            : trendChart.metricIndex === 6\n"
             '                            ? qsTr("场次")\n'
-            '                            : qsTr("最高速度")' in code
+            "                            : trendChart.metricIndex === 7\n"
+            '                            ? qsTr("最高速度")\n'
+            '                            : qsTr("键准")' in code
         )
         # 场次分支读逐周期 sessions 原值，缺失以 0 兜底。
         assert "values.push(item && item.sessions ? Number(item.sessions) : 0)" in code
