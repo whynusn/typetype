@@ -39,8 +39,8 @@ ERROR_COUNT_CHART = REPO_ROOT / "src/qml/settings/DailyCharHistoryErrorCountChar
 PART1_TEST = REPO_ROOT / "tests/test_phase58_part1_recent_results_error_chars.py"
 ARCH = REPO_ROOT / "docs" / "ARCHITECTURE.md"
 
-HEADER_LABELS = ["日期", "段", "速度", "键准", "字数", "耗时", "错字"]
-HEADER_IDS = ["hDate", "hSeg", "hSpeed", "hAcc", "hChars", "hTime", "hErr"]
+HEADER_LABELS = ["日期", "段", "速度", "键准", "字数", "耗时", "错字", "正确字"]
+HEADER_IDS = ["hDate", "hSeg", "hSpeed", "hAcc", "hChars", "hTime", "hErr", "hCorrect"]
 
 
 def _read(path: Path) -> str:
@@ -141,12 +141,12 @@ class TestGatewayRecordsCarrySessionErrorChars:
 
 
 class TestRecentResultsRenderSessionErrorChars:
-    def test_seven_headers_in_order_with_error_last(self) -> None:
+    def test_eight_headers_in_order_with_correct_last(self) -> None:
         code = _code(_read(RECENT))
         for label in HEADER_LABELS:
             assert f'text: qsTr("{label}")' in code
         positions = [code.index(f"id: {header_id}") for header_id in HEADER_IDS]
-        assert positions == sorted(positions), "七列顺序必须为既有六列 + 错字末位"
+        assert positions == sorted(positions), "八列顺序必须为既有七列 + 正确字末位"
 
     def test_error_header_width_and_alignment(self) -> None:
         code = _code(_read(RECENT))

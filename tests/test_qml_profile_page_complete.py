@@ -138,10 +138,20 @@ def test_recent_holds_history_list():
     assert "暂无历史记录，打完一局后会自动记录" in code
     assert "ka >= 98" in code
     assert "ka >= 95" in code
-    for header_id in ("hDate", "hSeg", "hSpeed", "hAcc", "hChars", "hTime", "hErr"):
+    for header_id in (
+        "hDate",
+        "hSeg",
+        "hSpeed",
+        "hAcc",
+        "hChars",
+        "hTime",
+        "hErr",
+        "hCorrect",
+    ):
         assert f"id: {header_id}" in code
     assert 'text: qsTr("耗时")' in code
     assert 'text: qsTr("错字")' in code
+    assert 'text: qsTr("正确字")' in code
     assert "readonly property int __xs: 4" in code
     assert "readonly property int __sm: 8" in code
     assert "readonly property int __md: 16" in code

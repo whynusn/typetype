@@ -5,7 +5,7 @@ import QtQuick.Window 2.15
 import RinUI
 import "../components"
 
-// 个人中心最近成绩区块：表头行（日期 / 段 / 速度 / 键准 / 字数 / 耗时 / 错字）
+// 个人中心最近成绩区块：表头行（日期 / 段 / 速度 / 键准 / 字数 / 耗时 / 错字 / 正确字）
 // + 历史记录 ListView（id historyList，斑马纹行、键准着色、右键复制
 // 成绩文本）+ 无记录 EmptyState。整体自洽于本组件，页面不再持有该区块；
 // 桥接经上下文 appBridge 直引，不另设 bridge 属性（与 settings/ 区块
@@ -17,7 +17,11 @@ import "../components"
 // 错字列（Phase 58-part1）：记录自带单场 wrongNum（网关 _normalize_record
 // 以 _safe_int 归一，缺失 / 非法 / 负值已钳制为 0），整数字数、单位“字”，
 // 显示侧对 undefined / null / 负值 / NaN 再以 "-" 兜底；
-// 后端零改动，记录 / 快照 / 页面链路原样不动。
+// 正确字列（Phase 60-part1）：单场正确字数由行内 charNum − wrongNum
+// 派生（已归一的单场字数减错误字数，下限钳制为 0，防脏数据
+// wrongNum 大于 charNum，与摘要 total_correct_chars、趋势 correctChars
+// 同款派生口径，见 ADR-255/265），整数字数、单位“字”，缺失 / 非法 /
+// 负值以 "-" 兜底；后端零改动，记录 / 快照 / 页面链路原样不动。
 Frame {
     // 快照输入（ADR-146 子部分 3）：页面持有活动期快照并下发，
     // 本组件不再直绑桥接历史属性，避免缓存页面在离开后重算。
@@ -49,6 +53,20 @@ Frame {
         var n = Number(count);
         if (isNaN(n) || n < 0) return "-";
         return Math.trunc(n) + qsTr("字");
+    }
+
+    // 单场正确字数显示（Phase 60-part1）：已归一的单场字数减错误字数，
+    // 下限钳制为 0（防脏数据 wrongNum 大于 charNum，网关层不改——
+    // wrongNum 原值保留，见 Phase 58 收口；派生口径与摘要
+    // total_correct_chars、趋势 correctChars 一致）；整数字数、单位“字”；
+    // 任一输入缺失 / 非法 / 负值以 "-" 兜底。
+    function _formatCorrectChars(charNum, wrongNum) {
+        if (charNum === undefined || charNum === null || charNum < 0) return "-";
+        if (wrongNum === undefined || wrongNum === null || wrongNum < 0) return "-";
+        var c = Number(charNum);
+        var w = Number(wrongNum);
+        if (isNaN(c) || isNaN(w) || c < 0 || w < 0) return "-";
+        return Math.trunc(Math.max(c - w, 0)) + qsTr("字");
     }
 
     ColumnLayout {
@@ -130,6 +148,15 @@ Frame {
                 typography: Typography.Caption
                 color: Theme.currentTheme.colors.textSecondaryColor
                 text: qsTr("错字")
+            }
+            Text {
+                id: hCorrect
+                Layout.fillWidth: true
+                Layout.preferredWidth: 50
+                horizontalAlignment: Text.AlignRight
+                typography: Typography.Caption
+                color: Theme.currentTheme.colors.textSecondaryColor
+                text: qsTr("正确字")
             }
         }
 
@@ -216,6 +243,14 @@ Frame {
                         typography: Typography.Caption
                         color: Theme.currentTheme.colors.textSecondaryColor
                         text: rowData ? _formatErrorChars(rowData.wrongNum) : "-"
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        Layout.preferredWidth: 50
+                        horizontalAlignment: Text.AlignRight
+                        typography: Typography.Caption
+                        color: Theme.currentTheme.colors.textSecondaryColor
+                        text: rowData ? _formatCorrectChars(rowData.charNum, rowData.wrongNum) : "-"
                     }
                 }
 
