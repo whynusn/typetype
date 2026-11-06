@@ -55,11 +55,13 @@ class TypingHistoryGateway:
                 "total_error_chars": 0,
                 "total_correct_chars": 0,
                 "max_peak_speed": 0.0,
+                "average_accuracy": 0.0,
             }
 
         speeds: list[float] = []
         key_accuracies: list[float] = []
         peak_speeds: list[float] = []
+        accuracies: list[float] = []
         total_chars = 0
         total_time_seconds = 0.0
         total_error_chars = 0
@@ -95,6 +97,14 @@ class TypingHistoryGateway:
             peak_speed = r.get("peakSpeed")
             if isinstance(peak_speed, (int, float)) and peak_speed >= 0:
                 peak_speeds.append(float(peak_speed))
+            # Phase 67-part1：各场正确率收集——单场正确字数 / 单场字数
+            # × 100，正确字数即已归一的单场字数减错误字数（下限钳制为
+            # 0，与逐周期 accuracy 同款派生口径，见 ADR-257）；字数为 0
+            # 的场不计入，与速度 / 键准同款“只收有效值、均值在出项时
+            # 取整”口径；均值在出项时取整 2 位小数（与 average_speed /
+            # average_key_accuracy 同款）。
+            if chars > 0:
+                accuracies.append(100.0 * max(chars - errors, 0) / chars)
 
         return {
             "total_sessions": total,
@@ -114,6 +124,17 @@ class TypingHistoryGateway:
             # 与逐周期 peakSpeed 同款取最大口径（见 ADR-275），仅
             # 聚合粒度不同：趋势是逐周期内取最大，本摘要是全库取最大。
             "max_peak_speed": round(max(peak_speeds), 1) if peak_speeds else 0.0,
+            # Phase 67-part1：平均正确率——各场正确率原值的均值，取整
+            # 2 位小数；无有效场（空库或全部场字数为 0）的库为 0.0，
+            # 不由总正确字数 / 总字数反推（全库比值是另一统计量，不是
+            # 本键；见 ADR-281），不是平均键准 average_key_accuracy
+            # （键准是击键准确率，正确率是字符正确字数占比，见
+            # ADR-273）——与逐周期 accuracy 同款“正确字数 / 字数”
+            # 定义，仅聚合粒度不同：趋势是周期内汇总比值，本摘要是
+            # 各场正确率取均值。
+            "average_accuracy": round(sum(accuracies) / len(accuracies), 2)
+            if accuracies
+            else 0.0,
         }
 
     def get_trend(self, period: str = "day") -> list[dict[str, Any]]:

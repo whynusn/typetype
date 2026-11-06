@@ -62,6 +62,9 @@ SUMMARY_KEYS = [
     # Phase 66-part1 演进：摘要键集随最高峰值速度下发而扩为九项
     # （见 ADR-279），max_peak_speed 末位。
     "max_peak_speed",
+    # Phase 67-part1 演进：摘要键集随平均正确率下发而扩为十项
+    # （见 ADR-281），average_accuracy 末位。
+    "average_accuracy",
 ]
 
 CARD_LABELS = [
@@ -77,6 +80,9 @@ CARD_LABELS = [
     # Phase 66-part1 演进：卡片随最高峰值速度下发而扩为十张（见 ADR-279），
     # 最高峰值速度末位。
     "最高峰值速度",
+    # Phase 67-part1 演进：卡片随平均正确率下发而扩为十一张（见 ADR-281），
+    # 平均正确率末位。
+    "平均正确率",
 ]
 
 
@@ -196,7 +202,7 @@ class TestGatewaySummaryCarriesTotalCorrectChars:
         assert summary["total_chars"] == 0
         assert summary["total_error_chars"] == 0
 
-    def test_summary_keys_exactly_nine_with_max_peak_speed_last(self) -> None:
+    def test_summary_keys_exactly_ten_with_average_accuracy_last(self) -> None:
         summary = TypingHistoryGateway(
             InMemoryTypingHistoryStore([_record(charNum=100, wrongNum=2)])
         ).get_summary()
@@ -280,16 +286,18 @@ class TestBridgeSnapshotPageCardsWiring:
 
 
 class TestCardsRenderTotalCorrectChars:
-    def test_tenth_card_after_total_correct_chars_in_order(self) -> None:
+    def test_eleventh_card_after_max_peak_speed_in_order(self) -> None:
         code = _code(_read(CARDS))
         positions = [code.index(f'qsTr("{label}")') for label in CARD_LABELS]
         assert positions == sorted(positions), (
-            "十卡顺序必须为既有九卡 + 最高峰值速度末位"
+            "十一卡顺序必须为既有十卡 + 平均正确率末位"
         )
         assert code.index('qsTr("总耗时")') < code.index('qsTr("总错误字数")')
         assert code.index('qsTr("总错误字数")') < code.index('qsTr("总正确字数")')
         # Phase 66-part1 演进：最高峰值速度在总正确字数之后、模型末位。
         assert code.index('qsTr("总正确字数")') < code.index('qsTr("最高峰值速度")')
+        # Phase 67-part1 演进：平均正确率在最高峰值速度之后、模型末位。
+        assert code.index('qsTr("最高峰值速度")') < code.index('qsTr("平均正确率")')
 
     def test_total_correct_chars_renders_as_plain_int_chars(self) -> None:
         code = _code(_read(CARDS))

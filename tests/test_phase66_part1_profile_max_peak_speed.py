@@ -47,6 +47,9 @@ SUMMARY_KEYS = [
     "total_error_chars",
     "total_correct_chars",
     "max_peak_speed",
+    # Phase 67-part1 演进：摘要键集随平均正确率下发而扩为十项
+    # （见 ADR-281），average_accuracy 末位。
+    "average_accuracy",
 ]
 
 CARD_LABELS = [
@@ -60,6 +63,9 @@ CARD_LABELS = [
     "总错误字数",
     "总正确字数",
     "最高峰值速度",
+    # Phase 67-part1 演进：卡片随平均正确率下发而扩为十一张（见 ADR-281），
+    # 平均正确率末位。
+    "平均正确率",
 ]
 
 
@@ -159,7 +165,7 @@ class TestGatewaySummaryCarriesMaxPeakSpeed:
         assert low_peak["max_peak_speed"] == 100.0
         assert high_peak["max_peak_speed"] == 200.0
 
-    def test_summary_keys_exactly_nine_with_max_peak_speed_last(self) -> None:
+    def test_summary_keys_exactly_ten_with_average_accuracy_last(self) -> None:
         summary = TypingHistoryGateway(
             InMemoryTypingHistoryStore([_record(speed=60.0, peakSpeed=100.0)])
         ).get_summary()
@@ -189,16 +195,18 @@ class TestBridgeSnapshotPageWiring:
 
 
 class TestCardsRenderMaxPeakSpeed:
-    def test_tenth_card_after_total_correct_chars_with_fallback(self) -> None:
+    def test_eleventh_card_after_max_peak_speed_with_fallback(self) -> None:
         code = _read(CARDS)
         assert "property real typingHistoryMaxPeakSpeed: 0" in code
         assert 'qsTr("最高峰值速度")' in code
         assert "ic_fluent_arrow_trending_20_regular" in code
         # 既有九卡顺序不动，最高峰值速度在总正确字数之后、模型末位。
         assert code.index('qsTr("总正确字数")') < code.index('qsTr("最高峰值速度")')
+        # Phase 67-part1 演进：平均正确率在最高峰值速度之后、模型末位。
+        assert code.index('qsTr("最高峰值速度")') < code.index('qsTr("平均正确率")')
         positions = [code.index(f'qsTr("{label}")') for label in CARD_LABELS]
         assert positions == sorted(positions), (
-            "十卡顺序必须为既有九卡 + 最高峰值速度末位"
+            "十一卡顺序必须为既有十卡 + 平均正确率末位"
         )
         assert "appBridge.typingHistoryMaxPeakSpeed" not in code
 

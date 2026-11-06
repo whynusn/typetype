@@ -58,6 +58,9 @@ SUMMARY_KEYS = [
     # Phase 66-part1 演进：摘要键集随最高峰值速度下发而扩为九项
     # （见 ADR-279），max_peak_speed 末位。
     "max_peak_speed",
+    # Phase 67-part1 演进：摘要键集随平均正确率下发而扩为十项
+    # （见 ADR-281），average_accuracy 末位。
+    "average_accuracy",
 ]
 
 CARD_LABELS = [
@@ -77,6 +80,9 @@ CARD_LABELS = [
     # Phase 66-part1 演进：卡片随最高峰值速度下发而扩为十张（见 ADR-279），
     # 最高峰值速度末位。
     "最高峰值速度",
+    # Phase 67-part1 演进：卡片随平均正确率下发而扩为十一张（见 ADR-281），
+    # 平均正确率末位。
+    "平均正确率",
 ]
 
 
@@ -140,7 +146,7 @@ class TestPhase50Adrs:
 
 
 class TestSummaryCarrierInvariants:
-    def test_summary_keys_exactly_nine_with_max_peak_speed_last(self) -> None:
+    def test_summary_keys_exactly_ten_with_average_accuracy_last(self) -> None:
         summary = TypingHistoryGateway(InMemoryTypingHistoryStore([])).get_summary()
         assert list(summary.keys()) == SUMMARY_KEYS
 
@@ -237,11 +243,11 @@ class TestBridgeSnapshotPageWiring:
 
 
 class TestCardsRenderInvariants:
-    def test_ten_cards_in_order_max_peak_speed_last(self) -> None:
+    def test_eleven_cards_in_order_average_accuracy_last(self) -> None:
         code = _read(CARDS)
         positions = [code.index(f'qsTr("{label}")') for label in CARD_LABELS]
         assert positions == sorted(positions), (
-            "十卡顺序必须为既有九卡 + 最高峰值速度末位"
+            "十一卡顺序必须为既有十卡 + 平均正确率末位"
         )
         assert code.count('qsTr("总耗时")') == 1
         assert "ic_fluent_history_20_regular" in code
