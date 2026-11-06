@@ -377,8 +377,8 @@ class TestNeighbouringSurfacesUntouched:
         assert code.index('qsTr("平均键准")') < code.index('qsTr("总场次")')
         assert "columns: width >= 760 ? 3 : 2" in code
 
-    def test_recent_results_nine_columns_unchanged(self) -> None:
-        # Phase 58 / 60 / 65 的最近成绩表九列原样不动：趋势图只补峰值速度指标，
+    def test_recent_results_ten_columns_unchanged(self) -> None:
+        # Phase 58 / 60 / 65 的最近成绩表十列原样不动：趋势图只补峰值速度指标，
         # 不动最近成绩表（速度列为单场速度、峰值速度列为单场峰值速度；
         # 趋势图峰值速度是逐周期最大值、最近成绩表峰值速度是单场原值）。
         code = _code(_read(RECENT))
@@ -392,11 +392,13 @@ class TestNeighbouringSurfacesUntouched:
             "错字",
             "正确字",
             "峰值速度",
+            "正确率",
         ]:
             assert f'text: qsTr("{label}")' in code
         assert "function _formatCorrectChars(charNum, wrongNum)" in code
         assert "function _formatErrorChars(count)" in code
         assert "function _formatPeakSpeed(value)" in code
+        assert "function _formatAccuracy(charNum, wrongNum)" in code
 
     def test_settings_daily_trend_total_ms_still_present(self) -> None:
         # Phase 38 的设置页按日趋势当日总耗时分图原样不动。

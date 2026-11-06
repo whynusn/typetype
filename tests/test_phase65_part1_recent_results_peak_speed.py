@@ -146,11 +146,13 @@ class TestGatewayRecordsCarrySessionPeakSpeed:
 
 
 class TestRecentResultsRenderSessionPeakSpeed:
-    def test_nine_headers_in_order_with_peak_speed_last(self) -> None:
+    def test_ten_headers_in_order_with_accuracy_last(self) -> None:
         code = _read(RECENT)
         assert "id: hPeak" in code
         assert 'text: qsTr("峰值速度")' in code
-        # 既有八列顺序不动，峰值速度列在正确字之后、表头末位。
+        assert "id: hAccuracy" in code
+        assert 'text: qsTr("正确率")' in code
+        # 既有九列顺序不动，正确率列在峰值速度之后、表头末位。
         assert (
             code.index("id: hDate")
             < code.index("id: hSeg")
@@ -161,6 +163,7 @@ class TestRecentResultsRenderSessionPeakSpeed:
             < code.index("id: hErr")
             < code.index("id: hCorrect")
             < code.index("id: hPeak")
+            < code.index("id: hAccuracy")
         )
 
     def test_peak_header_width_and_alignment(self) -> None:

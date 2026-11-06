@@ -49,6 +49,7 @@ HEADER_LABELS = [
     "错字",
     "正确字",
     "峰值速度",
+    "正确率",
 ]
 HEADER_IDS = [
     "hDate",
@@ -60,6 +61,7 @@ HEADER_IDS = [
     "hErr",
     "hCorrect",
     "hPeak",
+    "hAccuracy",
 ]
 
 
@@ -161,12 +163,12 @@ class TestGatewayRecordsCarrySessionErrorChars:
 
 
 class TestRecentResultsRenderSessionErrorChars:
-    def test_nine_headers_in_order_with_peak_speed_last(self) -> None:
+    def test_ten_headers_in_order_with_accuracy_last(self) -> None:
         code = _code(_read(RECENT))
         for label in HEADER_LABELS:
             assert f'text: qsTr("{label}")' in code
         positions = [code.index(f"id: {header_id}") for header_id in HEADER_IDS]
-        assert positions == sorted(positions), "九列顺序必须为既有八列 + 峰值速度末位"
+        assert positions == sorted(positions), "十列顺序必须为既有九列 + 正确率末位"
 
     def test_error_header_width_and_alignment(self) -> None:
         code = _code(_read(RECENT))

@@ -122,13 +122,15 @@ class TestSessionTimeCarrierInvariants:
 
 
 class TestRecentResultsTimeColumn:
-    def test_nine_headers_in_order_with_peak_speed_last(self) -> None:
+    def test_ten_headers_in_order_with_accuracy_last(self) -> None:
         # Phase 58-part1 演进：最近成绩表补单场错字列后为七列，
         # 错字列在耗时之后、表头末位（见 ADR-263）。
         # Phase 60-part1 演进：最近成绩表补单场正确字列后为八列，
         # 正确字列在错字之后、表头末位（见 ADR-267）。
         # Phase 65-part1 演进：最近成绩表补单场峰值速度列后为九列，
         # 峰值速度列在正确字之后、表头末位（见 ADR-277）。
+        # Phase 68-part1 演进：最近成绩表补单场正确率列后为十列，
+        # 正确率列在峰值速度之后、表头末位（见 ADR-283）。
         code = _read(RECENT)
         assert 'text: qsTr("日期")' in code
         assert 'text: qsTr("段")' in code
@@ -139,6 +141,7 @@ class TestRecentResultsTimeColumn:
         assert 'text: qsTr("错字")' in code
         assert 'text: qsTr("正确字")' in code
         assert 'text: qsTr("峰值速度")' in code
+        assert 'text: qsTr("正确率")' in code
         assert (
             code.index("id: hDate")
             < code.index("id: hSeg")
@@ -149,6 +152,7 @@ class TestRecentResultsTimeColumn:
             < code.index("id: hErr")
             < code.index("id: hCorrect")
             < code.index("id: hPeak")
+            < code.index("id: hAccuracy")
         )
 
     def test_time_header_width_and_alignment(self) -> None:

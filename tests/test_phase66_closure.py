@@ -101,6 +101,7 @@ HEADER_LABELS = [
     "错字",
     "正确字",
     "峰值速度",
+    "正确率",
 ]
 
 
@@ -308,8 +309,8 @@ class TestNeighbouringSurfacesUntouched:
         assert "property real maxPeakSpeed" in code
         assert "Number(displayData[i].peakSpeed)" in code
 
-    def test_recent_results_nine_columns_unchanged(self) -> None:
-        # Phase 65 的最近成绩表九列原样不动：统计卡片只补最高峰值
+    def test_recent_results_ten_columns_unchanged(self) -> None:
+        # Phase 65 的最近成绩表十列原样不动：统计卡片只补最高峰值
         # 速度卡片，不动最近成绩表（最近成绩表单场峰值速度是单场原值、
         # 摘要最高峰值速度是全库最大值，口径见 ADR-277/279）。
         code = _read(RECENT)
@@ -325,8 +326,10 @@ class TestNeighbouringSurfacesUntouched:
             < code.index("id: hErr")
             < code.index("id: hCorrect")
             < code.index("id: hPeak")
+            < code.index("id: hAccuracy")
         )
         assert "function _formatPeakSpeed(value)" in code
+        assert "function _formatAccuracy(charNum, wrongNum)" in code
 
     def test_settings_daily_trend_and_single_char_charts_untouched(self) -> None:
         # Phase 38 的设置页按日趋势当日总耗时分图原样不动。

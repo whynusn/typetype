@@ -5,7 +5,7 @@ import QtQuick.Window 2.15
 import RinUI
 import "../components"
 
-// 个人中心最近成绩区块：表头行（日期 / 段 / 速度 / 键准 / 字数 / 耗时 / 错字 / 正确字 / 峰值速度）
+// 个人中心最近成绩区块：表头行（日期 / 段 / 速度 / 键准 / 字数 / 耗时 / 错字 / 正确字 / 峰值速度 / 正确率）
 // + 历史记录 ListView（id historyList，斑马纹行、键准着色、右键复制
 // 成绩文本）+ 无记录 EmptyState。整体自洽于本组件，页面不再持有该区块；
 // 桥接经上下文 appBridge 直引，不另设 bridge 属性（与 settings/ 区块
@@ -27,6 +27,12 @@ import "../components"
 // 缺失 / 非法归一为 0.0，负值不归零、由显示侧兜底），数值 1 位小数，
 // 与速度列同款无单位裸数显示、柱色主色（速率量纲，与趋势图峰值速度
 // 指标同款，见 ADR-275）；缺失 / 非法 / 负值以 "-" 兜底；
+// 正确率列（Phase 68-part1）：单场正确率由行内 charNum − wrongNum
+// 派生（已归一的单场字数减错误字数，下限钳制为 0，防脏数据
+// wrongNum 大于 charNum，与摘要 average_accuracy 的单场原值、趋势
+// accuracy 同款派生口径，见 ADR-257/281），数值 1 位小数、单位“%”，
+// 与键准列同款百分数量纲、阈值着色（≥98 成功色、≥95 提示色）；
+// 字数为 0 的场无正确率可言、缺失 / 非法 / 负值以 "-" 兜底；
 // 后端零改动，记录 / 快照 / 页面链路原样不动。
 Frame {
     // 快照输入（ADR-146 子部分 3）：页面持有活动期快照并下发，
@@ -86,6 +92,30 @@ Frame {
         var v = Number(value);
         if (isNaN(v) || v < 0) return "-";
         return v.toFixed(1);
+    }
+
+    // 单场正确率数值（Phase 68-part1）：_formatAccuracy 与行着色共用——
+    // 已归一的单场字数减错误字数，下限钳制为 0；字数为 0 的场、任一输入
+    // 缺失 / 非法 / 负值返回 null（无正确率可言，显示侧以 "-" 兜底），
+    // 其余返回 0.0–100.0 的数值（1 位小数取整在 _formatAccuracy 出项时做）。
+    function _accuracyValue(charNum, wrongNum) {
+        if (charNum === undefined || charNum === null || charNum < 0) return null;
+        if (wrongNum === undefined || wrongNum === null || wrongNum < 0) return null;
+        var c = Number(charNum);
+        var w = Number(wrongNum);
+        if (isNaN(c) || isNaN(w) || c < 0 || w < 0 || c <= 0) return null;
+        return 100.0 * Math.max(c - w, 0) / c;
+    }
+
+    // 单场正确率显示（Phase 68-part1）：已归一的单场字数减错误字数，
+    // 下限钳制为 0（防脏数据 wrongNum 大于 charNum，与 _formatCorrectChars
+    // / 摘要 total_correct_chars / 趋势 correctChars 同款派生口径，
+    // 见 ADR-257/265）；数值 1 位小数、单位“%”（与键准列同款百分数量纲）；
+    // 字数为 0 的场无正确率可言、任一输入缺失 / 非法 / 负值以 "-" 兜底。
+    function _formatAccuracy(charNum, wrongNum) {
+        var acc = _accuracyValue(charNum, wrongNum);
+        if (acc === null) return "-";
+        return acc.toFixed(1) + "%";
     }
 
     ColumnLayout {
@@ -185,6 +215,15 @@ Frame {
                 typography: Typography.Caption
                 color: Theme.currentTheme.colors.textSecondaryColor
                 text: qsTr("峰值速度")
+            }
+            Text {
+                id: hAccuracy
+                Layout.fillWidth: true
+                Layout.preferredWidth: 70
+                horizontalAlignment: Text.AlignRight
+                typography: Typography.Caption
+                color: Theme.currentTheme.colors.textSecondaryColor
+                text: qsTr("正确率")
             }
         }
 
@@ -287,6 +326,20 @@ Frame {
                         typography: Typography.Caption
                         color: Theme.currentTheme.colors.primaryColor
                         text: rowData ? _formatPeakSpeed(rowData.peakSpeed) : "-"
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        Layout.preferredWidth: 70
+                        horizontalAlignment: Text.AlignRight
+                        typography: Typography.Caption
+                        color: {
+                            var acc = rowData ? _accuracyValue(rowData.charNum, rowData.wrongNum) : null;
+                            if (acc === null) return Theme.currentTheme.colors.textColor;
+                            if (acc >= 98) return Theme.currentTheme.colors.systemSuccessColor;
+                            if (acc >= 95) return Theme.currentTheme.colors.systemAttentionColor;
+                            return Theme.currentTheme.colors.textColor;
+                        }
+                        text: rowData ? _formatAccuracy(rowData.charNum, rowData.wrongNum) : "-"
                     }
                 }
 
