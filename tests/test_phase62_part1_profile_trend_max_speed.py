@@ -100,8 +100,8 @@ class TestGatewayTrendCarriesMaxSpeed:
         ):
             trend = gateway.get_trend(period)
             assert len(trend) == expected_len
-            # Phase 69 演进：趋势项键集自 ADR-285 起恰十三项，新增逐周期
-            # avgPeakSpeed（周期内各场 peakSpeed 原值的均值，取整 1 位小数）。
+            # Phase 71 演进：趋势项键集自 ADR-289 起恰十四项，新增逐周期
+            # avgAccuracy（周期内各场正确率原值的均值，取整 1 位小数）。
             assert all(
                 set(item)
                 == {
@@ -118,6 +118,7 @@ class TestGatewayTrendCarriesMaxSpeed:
                     "keyAccuracy",
                     "peakSpeed",
                     "avgPeakSpeed",
+                    "avgAccuracy",
                 }
                 for item in trend
             )
@@ -241,7 +242,7 @@ class TestTrendChartMaxSpeedMetricToggle:
         # 最高速度刻度为一位小数 "%.1f"，与耗时、正确率与速度同款；
         # 字数、错误字、正确字与场次仍为整数 "%d"。
         assert (
-            'property string axisLabelFormat: (metricIndex === 1 || metricIndex === 4 || metricIndex === 5 || metricIndex === 7 || metricIndex === 8 || metricIndex === 9 || metricIndex === 10) ? "%.1f" : "%d"'
+            'property string axisLabelFormat: (metricIndex === 1 || metricIndex === 4 || metricIndex === 5 || metricIndex === 7 || metricIndex === 8 || metricIndex === 9 || metricIndex === 10 || metricIndex === 11) ? "%.1f" : "%d"'
             in code
         )
         assert "labelFormat: trendChart.axisLabelFormat" in code
@@ -256,14 +257,16 @@ class TestTrendChartMaxSpeedMetricToggle:
             '                            ? qsTr("键准")\n'
             "                            : trendChart.metricIndex === 9\n"
             '                            ? qsTr("峰值速度")\n'
-            '                            : qsTr("平均峰值速度")' in code
+            "                            : trendChart.metricIndex === 10\n"
+            '                            ? qsTr("平均峰值速度")\n'
+            '                            : qsTr("平均正确率")' in code
         )
         # 最高速度分支读逐周期 maxSpeed 原值，缺失以 0 兜底。
         assert "values.push(item && item.maxSpeed ? Number(item.maxSpeed) : 0)" in code
         # 最高速度系列用主色（速率量纲，不另设专色），错误字仍用警示色，
         # 正确字仍用成功色；Phase 63 演进：最高速度自 ADR-273 起为
         # metricIndex === 7 显式分支；Phase 64 演进：键准自 ADR-275 起为
-        # metricIndex === 8 显式分支，末位 else 分支为平均峰值速度，峰值速度为 metricIndex === 9 显式分支。
+        # metricIndex === 8 显式分支，平均峰值速度为 metricIndex === 10 显式分支、末位 else 分支为平均正确率，峰值速度为 metricIndex === 9 显式分支。
         assert "systemSuccessColor" in code
         assert "systemCriticalColor" in code
 

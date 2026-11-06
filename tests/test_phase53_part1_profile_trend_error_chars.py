@@ -104,8 +104,8 @@ class TestGatewayTrendCarriesErrorChars:
             # sessions（落入该周期的记录条数）。
             # Phase 62 演进：趋势项键集自 ADR-271 起恰十项，新增逐周期
             # maxSpeed（周期内各场 speed 原值的最大值，取整 1 位小数）。
-            # Phase 69 演进：趋势项键集自 ADR-285 起恰十三项，新增逐周期
-            # avgPeakSpeed（周期内各场 peakSpeed 原值的均值，取整 1 位小数）。
+            # Phase 71 演进：趋势项键集自 ADR-289 起恰十四项，新增逐周期
+            # avgAccuracy（周期内各场正确率原值的均值，取整 1 位小数）。
             assert all(
                 set(item)
                 == {
@@ -122,6 +122,7 @@ class TestGatewayTrendCarriesErrorChars:
                     "keyAccuracy",
                     "peakSpeed",
                     "avgPeakSpeed",
+                    "avgAccuracy",
                 }
                 for item in trend
             )
@@ -170,7 +171,7 @@ class TestTrendChartErrorMetricToggle:
         # Phase 55 演进：耗时与正确率刻度一位小数，字数与错误字均为整数 "%d"。
         assert (
             # Phase 56 演进：刻度格式自 ADR-259 起耗时、正确率与速度刻度一位小数，字数、错误字与正确字均为整数 "%d"。
-            'property string axisLabelFormat: (metricIndex === 1 || metricIndex === 4 || metricIndex === 5 || metricIndex === 7 || metricIndex === 8 || metricIndex === 9 || metricIndex === 10) ? "%.1f" : "%d"'
+            'property string axisLabelFormat: (metricIndex === 1 || metricIndex === 4 || metricIndex === 5 || metricIndex === 7 || metricIndex === 8 || metricIndex === 9 || metricIndex === 10 || metricIndex === 11) ? "%.1f" : "%d"'
             in code
         )
         assert "labelFormat: trendChart.axisLabelFormat" in code
@@ -192,7 +193,9 @@ class TestTrendChartErrorMetricToggle:
             '                            ? qsTr("键准")\n'
             "                            : trendChart.metricIndex === 9\n"
             '                            ? qsTr("峰值速度")\n'
-            '                            : qsTr("平均峰值速度")' in code
+            "                            : trendChart.metricIndex === 10\n"
+            '                            ? qsTr("平均峰值速度")\n'
+            '                            : qsTr("平均正确率")' in code
         )
         # 错误字分支读逐周期 errorChars 原值，缺失以 0 兜底。
         assert (

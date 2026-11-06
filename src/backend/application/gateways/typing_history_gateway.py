@@ -149,7 +149,7 @@ class TypingHistoryGateway:
         }
 
     def get_trend(self, period: str = "day") -> list[dict[str, Any]]:
-        """返回指定粒度的趋势（字数 / 总耗时 / 错误字数 / 正确字数 / 正确率 / 速度 / 最高速度 / 场次 / 平均键准 / 场内峰值速度 / 平均峰值速度，按时间升序）。"""
+        """返回指定粒度的趋势（字数 / 总耗时 / 错误字数 / 正确字数 / 正确率 / 速度 / 最高速度 / 场次 / 平均键准 / 场内峰值速度 / 平均峰值速度 / 平均正确率，按时间升序）。"""
         if period == "hour":
             return self._get_hourly_trend()
         if period == "week":
@@ -173,6 +173,11 @@ class TypingHistoryGateway:
         # 原值（字/分，单场内的峰值速度 ctx.peaks.speed；缺失 / 非法 / 负值
         # 不计入，与速度同款守卫）。
         daily_peak_speeds: dict[str, list[float]] = defaultdict(list)
+        # Phase 71-part1：逐周期平均正确率——落入该周期的各场正确率原值
+        # （%，单场正确字数 / 单场字数 × 100，正确字数即已归一的单场字数
+        # 减错误字数、下限钳制为 0，与 get_summary() 的 average_accuracy
+        # 同口径，见 ADR-281；字数为 0 的场不计入，与速度同款守卫）。
+        daily_accuracies: dict[str, list[float]] = defaultdict(list)
         # Phase 61-part1：逐周期场次——落入该周期的记录条数（int，
         # 与 get_summary() 的 total_sessions 同口径；日期无法解析
         # 的记录不计入，与字数 / 耗时等聚合口径一致）。
@@ -205,6 +210,17 @@ class TypingHistoryGateway:
                 peak_speed = r.get("peakSpeed")
                 if isinstance(peak_speed, (int, float)) and peak_speed >= 0:
                     daily_peak_speeds[date_key].append(float(peak_speed))
+                # Phase 71-part1：逐周期平均正确率——各场正确率原值收集
+                # （单场正确字数 / 单场字数 × 100，正确字数即已归一的
+                # 单场字数减错误字数、下限钳制为 0，与 get_summary() 的
+                # average_accuracy 同口径，见 ADR-281；字数为 0 的场
+                # 不计入）；均值在出项时取整 1 位小数。
+                chars = self._safe_int(r.get("charNum"))
+                errors = self._safe_int(r.get("wrongNum"))
+                if chars > 0:
+                    daily_accuracies[date_key].append(
+                        100.0 * max(chars - errors, 0) / chars
+                    )
 
         today = self._today_provider()
 
@@ -268,6 +284,14 @@ class TypingHistoryGateway:
                     "avgPeakSpeed": self._mean_peak_speed(
                         daily_peak_speeds.get(key, [])
                     ),
+                    # Phase 71-part1：逐周期平均正确率（%）——周期内各场
+                    # 正确率原值的均值，取整 1 位小数；无有效正确率的周期
+                    # 为 0.0，不由字数或总耗时反推，不是逐周期正确率
+                    # accuracy（周期内正确字数 / 字数，见 ADR-257）——
+                    # accuracy 是周期汇总比值，avgAccuracy 是各场正确率
+                    # 取均值；与逐周期 keyAccuracy 同款均值口径（见
+                    # ADR-273），仅字段不同。
+                    "avgAccuracy": self._mean_accuracy(daily_accuracies.get(key, [])),
                     # Phase 61-part1：逐周期场次——落入该周期的记录条数，
                     # int，无记录的周期为 0，不由字数或总耗时反推。
                     "sessions": daily_sessions.get(key, 0),
@@ -289,6 +313,11 @@ class TypingHistoryGateway:
         # 原值（字/分，单场内的峰值速度 ctx.peaks.speed；缺失 / 非法 / 负值
         # 不计入，与速度同款守卫）。
         hourly_peak_speeds: dict[str, list[float]] = defaultdict(list)
+        # Phase 71-part1：逐周期平均正确率——落入该周期的各场正确率原值
+        # （%，单场正确字数 / 单场字数 × 100，正确字数即已归一的单场字数
+        # 减错误字数、下限钳制为 0，与 get_summary() 的 average_accuracy
+        # 同口径，见 ADR-281；字数为 0 的场不计入，与速度同款守卫）。
+        hourly_accuracies: dict[str, list[float]] = defaultdict(list)
         hourly_sessions: dict[str, int] = defaultdict(int)
         for r in records:
             dt = self._parse_record_datetime(r.get("date"))
@@ -313,6 +342,17 @@ class TypingHistoryGateway:
                 peak_speed = r.get("peakSpeed")
                 if isinstance(peak_speed, (int, float)) and peak_speed >= 0:
                     hourly_peak_speeds[key].append(float(peak_speed))
+                # Phase 71-part1：逐周期平均正确率——各场正确率原值收集
+                # （单场正确字数 / 单场字数 × 100，正确字数即已归一的
+                # 单场字数减错误字数、下限钳制为 0，与 get_summary() 的
+                # average_accuracy 同口径，见 ADR-281；字数为 0 的场
+                # 不计入）；均值在出项时取整 1 位小数。
+                chars = self._safe_int(r.get("charNum"))
+                errors = self._safe_int(r.get("wrongNum"))
+                if chars > 0:
+                    hourly_accuracies[key].append(
+                        100.0 * max(chars - errors, 0) / chars
+                    )
 
         today_start = datetime.combine(self._today_provider(), time.min)
         result = []
@@ -366,6 +406,14 @@ class TypingHistoryGateway:
                     "avgPeakSpeed": self._mean_peak_speed(
                         hourly_peak_speeds.get(key, [])
                     ),
+                    # Phase 71-part1：逐周期平均正确率（%）——周期内各场
+                    # 正确率原值的均值，取整 1 位小数；无有效正确率的周期
+                    # 为 0.0，不由字数或总耗时反推，不是逐周期正确率
+                    # accuracy（周期内正确字数 / 字数，见 ADR-257）——
+                    # accuracy 是周期汇总比值，avgAccuracy 是各场正确率
+                    # 取均值；与逐周期 keyAccuracy 同款均值口径（见
+                    # ADR-273），仅字段不同。
+                    "avgAccuracy": self._mean_accuracy(hourly_accuracies.get(key, [])),
                     "sessions": hourly_sessions.get(key, 0),
                 }
             )
@@ -385,6 +433,11 @@ class TypingHistoryGateway:
         # 原值（字/分，单场内的峰值速度 ctx.peaks.speed；缺失 / 非法 / 负值
         # 不计入，与速度同款守卫）。
         weekly_peak_speeds: dict[str, list[float]] = defaultdict(list)
+        # Phase 71-part1：逐周期平均正确率——落入该周期的各场正确率原值
+        # （%，单场正确字数 / 单场字数 × 100，正确字数即已归一的单场字数
+        # 减错误字数、下限钳制为 0，与 get_summary() 的 average_accuracy
+        # 同口径，见 ADR-281；字数为 0 的场不计入，与速度同款守卫）。
+        weekly_accuracies: dict[str, list[float]] = defaultdict(list)
         weekly_sessions: dict[str, int] = defaultdict(int)
         for r in records:
             dt = self._parse_record_datetime(r.get("date"))
@@ -409,6 +462,17 @@ class TypingHistoryGateway:
                 peak_speed = r.get("peakSpeed")
                 if isinstance(peak_speed, (int, float)) and peak_speed >= 0:
                     weekly_peak_speeds[key].append(float(peak_speed))
+                # Phase 71-part1：逐周期平均正确率——各场正确率原值收集
+                # （单场正确字数 / 单场字数 × 100，正确字数即已归一的
+                # 单场字数减错误字数、下限钳制为 0，与 get_summary() 的
+                # average_accuracy 同口径，见 ADR-281；字数为 0 的场
+                # 不计入）；均值在出项时取整 1 位小数。
+                chars = self._safe_int(r.get("charNum"))
+                errors = self._safe_int(r.get("wrongNum"))
+                if chars > 0:
+                    weekly_accuracies[key].append(
+                        100.0 * max(chars - errors, 0) / chars
+                    )
 
         current_week_start = self._today_provider() - timedelta(
             days=self._today_provider().weekday()
@@ -464,6 +528,14 @@ class TypingHistoryGateway:
                     "avgPeakSpeed": self._mean_peak_speed(
                         weekly_peak_speeds.get(key, [])
                     ),
+                    # Phase 71-part1：逐周期平均正确率（%）——周期内各场
+                    # 正确率原值的均值，取整 1 位小数；无有效正确率的周期
+                    # 为 0.0，不由字数或总耗时反推，不是逐周期正确率
+                    # accuracy（周期内正确字数 / 字数，见 ADR-257）——
+                    # accuracy 是周期汇总比值，avgAccuracy 是各场正确率
+                    # 取均值；与逐周期 keyAccuracy 同款均值口径（见
+                    # ADR-273），仅字段不同。
+                    "avgAccuracy": self._mean_accuracy(weekly_accuracies.get(key, [])),
                     "sessions": weekly_sessions.get(key, 0),
                 }
             )
@@ -483,6 +555,11 @@ class TypingHistoryGateway:
         # 原值（字/分，单场内的峰值速度 ctx.peaks.speed；缺失 / 非法 / 负值
         # 不计入，与速度同款守卫）。
         monthly_peak_speeds: dict[str, list[float]] = defaultdict(list)
+        # Phase 71-part1：逐周期平均正确率——落入该周期的各场正确率原值
+        # （%，单场正确字数 / 单场字数 × 100，正确字数即已归一的单场字数
+        # 减错误字数、下限钳制为 0，与 get_summary() 的 average_accuracy
+        # 同口径，见 ADR-281；字数为 0 的场不计入，与速度同款守卫）。
+        monthly_accuracies: dict[str, list[float]] = defaultdict(list)
         monthly_sessions: dict[str, int] = defaultdict(int)
         for r in records:
             dt = self._parse_record_datetime(r.get("date"))
@@ -507,6 +584,17 @@ class TypingHistoryGateway:
                 peak_speed = r.get("peakSpeed")
                 if isinstance(peak_speed, (int, float)) and peak_speed >= 0:
                     monthly_peak_speeds[key].append(float(peak_speed))
+                # Phase 71-part1：逐周期平均正确率——各场正确率原值收集
+                # （单场正确字数 / 单场字数 × 100，正确字数即已归一的
+                # 单场字数减错误字数、下限钳制为 0，与 get_summary() 的
+                # average_accuracy 同口径，见 ADR-281；字数为 0 的场
+                # 不计入）；均值在出项时取整 1 位小数。
+                chars = self._safe_int(r.get("charNum"))
+                errors = self._safe_int(r.get("wrongNum"))
+                if chars > 0:
+                    monthly_accuracies[key].append(
+                        100.0 * max(chars - errors, 0) / chars
+                    )
 
         today = self._today_provider()
         result = []
@@ -560,6 +648,14 @@ class TypingHistoryGateway:
                     "avgPeakSpeed": self._mean_peak_speed(
                         monthly_peak_speeds.get(key, [])
                     ),
+                    # Phase 71-part1：逐周期平均正确率（%）——周期内各场
+                    # 正确率原值的均值，取整 1 位小数；无有效正确率的周期
+                    # 为 0.0，不由字数或总耗时反推，不是逐周期正确率
+                    # accuracy（周期内正确字数 / 字数，见 ADR-257）——
+                    # accuracy 是周期汇总比值，avgAccuracy 是各场正确率
+                    # 取均值；与逐周期 keyAccuracy 同款均值口径（见
+                    # ADR-273），仅字段不同。
+                    "avgAccuracy": self._mean_accuracy(monthly_accuracies.get(key, [])),
                     "sessions": monthly_sessions.get(key, 0),
                 }
             )
@@ -696,6 +792,19 @@ class TypingHistoryGateway:
         if not peak_speeds:
             return 0.0
         return round(sum(peak_speeds) / len(peak_speeds), 1)
+
+    @staticmethod
+    def _mean_accuracy(accuracies: list[float]) -> float:
+        """逐周期平均正确率（%）：周期内各场正确率原值的均值，取整 1 位小数。
+
+        与 _mean_key_accuracy 同口径（各场原值均值，仅字段不同）；无有效
+        正确率的周期为 0.0，不由字数或总耗时反推；不是逐周期正确率
+        accuracy（周期内正确字数 / 字数，见 ADR-257）——accuracy 是周期
+        汇总比值，avgAccuracy 是各场正确率取均值（Phase 71-part1）。
+        """
+        if not accuracies:
+            return 0.0
+        return round(sum(accuracies) / len(accuracies), 1)
 
     @staticmethod
     def _extract_date_key(date_str: Any) -> str | None:

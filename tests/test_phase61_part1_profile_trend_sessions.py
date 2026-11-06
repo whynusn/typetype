@@ -100,8 +100,8 @@ class TestGatewayTrendCarriesSessions:
         ):
             trend = gateway.get_trend(period)
             assert len(trend) == expected_len
-            # Phase 69 演进：趋势项键集自 ADR-285 起恰十三项，新增逐周期
-            # avgPeakSpeed（周期内各场 peakSpeed 原值的均值，取整 1 位小数）。
+            # Phase 71 演进：趋势项键集自 ADR-289 起恰十四项，新增逐周期
+            # avgAccuracy（周期内各场正确率原值的均值，取整 1 位小数）。
             assert all(
                 set(item)
                 == {
@@ -118,6 +118,7 @@ class TestGatewayTrendCarriesSessions:
                     "keyAccuracy",
                     "peakSpeed",
                     "avgPeakSpeed",
+                    "avgAccuracy",
                 }
                 for item in trend
             )
@@ -259,7 +260,7 @@ class TestTrendChartSessionsMetricToggle:
         # 场次刻度为整数 "%d"，与字数、错误字与正确字同款；耗时、
         # 正确率与速度仍为一位小数。
         assert (
-            'property string axisLabelFormat: (metricIndex === 1 || metricIndex === 4 || metricIndex === 5 || metricIndex === 7 || metricIndex === 8 || metricIndex === 9 || metricIndex === 10) ? "%.1f" : "%d"'
+            'property string axisLabelFormat: (metricIndex === 1 || metricIndex === 4 || metricIndex === 5 || metricIndex === 7 || metricIndex === 8 || metricIndex === 9 || metricIndex === 10 || metricIndex === 11) ? "%.1f" : "%d"'
             in code
         )
         assert "labelFormat: trendChart.axisLabelFormat" in code
@@ -274,7 +275,9 @@ class TestTrendChartSessionsMetricToggle:
             '                            ? qsTr("键准")\n'
             "                            : trendChart.metricIndex === 9\n"
             '                            ? qsTr("峰值速度")\n'
-            '                            : qsTr("平均峰值速度")' in code
+            "                            : trendChart.metricIndex === 10\n"
+            '                            ? qsTr("平均峰值速度")\n'
+            '                            : qsTr("平均正确率")' in code
         )
         # 场次分支读逐周期 sessions 原值，缺失以 0 兜底。
         assert "values.push(item && item.sessions ? Number(item.sessions) : 0)" in code

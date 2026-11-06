@@ -10,7 +10,8 @@ import "../components"
 // 补速度第六指标，Phase 61-part1 补场次第七指标，Phase 62-part1
 // 补最高速度第八指标，Phase 63-part1 补键准第九指标，Phase 64-part1
 // 补峰值速度第十指标，Phase 69-part1
-// 补平均峰值速度第十一指标）
+// 补平均峰值速度第十一指标，Phase 71-part1
+// 补平均正确率第十二指标）
 // + 趋势范围切换 + 柱状趋势图 + 自定义横轴标签 + 无数据占位。
 // 范围切换、指标切换、趋势数据派生（最大值/轴上限/标签步长/
 // 绘图区几何/图表值与分类）、横轴标签格式化与无数据占位自洽于
@@ -53,6 +54,7 @@ Frame {
             // Phase 63-part1：补第九指标“键准”，仍缺省字数；
             // Phase 64-part1：补第十指标“峰值速度”，仍缺省字数；
             // Phase 69-part1：补第十一指标“平均峰值速度”，仍缺省字数；
+            // Phase 71-part1：补第十二指标“平均正确率”，仍缺省字数；
             // 只切换本组件的绘图指标，不调 appBridge、不改范围切换。
             Segmented {
                 id: trendMetricSelector
@@ -69,6 +71,7 @@ Frame {
                 SegmentedItem { text: qsTr("键准") }
                 SegmentedItem { text: qsTr("峰值速度") }
                 SegmentedItem { text: qsTr("平均峰值速度") }
+                SegmentedItem { text: qsTr("平均正确率") }
             }
 
             Segmented {
@@ -116,6 +119,8 @@ Frame {
             // Phase 64-part1：补第十指标（9 峰值速度），十指标各走
             // 自己的最大值与轴上限，不共轴、不双轴。
             // Phase 69-part1：补第十一指标（10 平均峰值速度），十一指标各走
+            // 自己的最大值与轴上限，不共轴、不双轴。
+            // Phase 71-part1：补第十二指标（11 平均正确率），十二指标各走
             // 自己的最大值与轴上限，不共轴、不双轴。
             property int metricIndex: trendMetricSelector.currentIndex
             property real maxChars: {
@@ -227,6 +232,17 @@ Frame {
                 }
                 return m;
             }
+            // Phase 71-part1：平均正确率最大值，逐周期 avgAccuracy 原值
+            // （%，1 位小数）；缺失 / 非法以 0 兜底，与正确率分支同款
+            // （比率量纲，轴封顶 100、刻度一位小数）。
+            property real maxAvgAccuracy: {
+                var m = 1.0;
+                for (var i = 0; i < displayData.length; i++) {
+                    var a = displayData[i] ? Number(displayData[i].avgAccuracy) : 0;
+                    if (!isNaN(a) && a > m) m = a;
+                }
+                return m;
+            }
             property real axisMax: metricIndex === 0
                 ? Math.max(10, Math.ceil(maxChars * 1.15))
                 : metricIndex === 1
@@ -247,7 +263,9 @@ Frame {
                 ? Math.min(100, Math.max(5, Math.ceil(maxKeyAccuracy * 1.15)))
                 : metricIndex === 9
                 ? Math.max(10, Math.ceil(maxPeakSpeed * 1.15))
-                : Math.max(10, Math.ceil(maxAvgPeakSpeed * 1.15))
+                : metricIndex === 10
+                ? Math.max(10, Math.ceil(maxAvgPeakSpeed * 1.15))
+                : Math.min(100, Math.max(5, Math.ceil(maxAvgAccuracy * 1.15)))
             // Phase 55-part1：正确率刻度一位小数（与耗时同款，设置页
             // 按日趋势错误率分图亦为 "%.1f"），字数、错误字与正确字
             // 仍为整数 "%d"。
@@ -263,7 +281,9 @@ Frame {
             // 与耗时、正确率、速度、最高速度与键准同款）。
             // Phase 69-part1：平均峰值速度刻度亦一位小数（字/分，1 位小数，
             // 与耗时、正确率、速度、最高速度、键准与峰值速度同款）。
-            property string axisLabelFormat: (metricIndex === 1 || metricIndex === 4 || metricIndex === 5 || metricIndex === 7 || metricIndex === 8 || metricIndex === 9 || metricIndex === 10) ? "%.1f" : "%d"
+            // Phase 71-part1：平均正确率刻度亦一位小数（%，1 位小数，
+            // 与耗时、正确率、速度、最高速度、键准、峰值速度与平均峰值速度同款）。
+            property string axisLabelFormat: (metricIndex === 1 || metricIndex === 4 || metricIndex === 5 || metricIndex === 7 || metricIndex === 8 || metricIndex === 9 || metricIndex === 10 || metricIndex === 11) ? "%.1f" : "%d"
             property int labelStride: displayData.length > 30 ? 6 : (displayData.length > 14 ? 3 : 1)
             property real plotLeft: trendChartView.plotArea ? trendChartView.plotArea.x : 42
             property real plotWidth: trendChartView.plotArea ? trendChartView.plotArea.width : Math.max(0, trendChartView.width - plotLeft - 8)
@@ -293,6 +313,8 @@ Frame {
                     // （字/分，1 位小数），缺失以 0 兜底。
                     // Phase 69-part1：平均峰值速度取逐周期 avgPeakSpeed 原值
                     // （字/分，1 位小数），缺失以 0 兜底。
+                    // Phase 71-part1：平均正确率取逐周期 avgAccuracy 原值
+                    // （%，1 位小数），缺失以 0 兜底。
                     if (metricIndex === 0)
                         values.push(item && item.chars ? Number(item.chars) : 0)
                     else if (metricIndex === 1)
@@ -313,8 +335,10 @@ Frame {
                         values.push(item && item.keyAccuracy ? Number(item.keyAccuracy) : 0)
                     else if (metricIndex === 9)
                         values.push(item && item.peakSpeed ? Number(item.peakSpeed) : 0)
-                    else
+                    else if (metricIndex === 10)
                         values.push(item && item.avgPeakSpeed ? Number(item.avgPeakSpeed) : 0)
+                    else
+                        values.push(item && item.avgAccuracy ? Number(item.avgAccuracy) : 0)
                 }
                 return values
             }
@@ -405,7 +429,9 @@ Frame {
                             ? qsTr("键准")
                             : trendChart.metricIndex === 9
                             ? qsTr("峰值速度")
-                            : qsTr("平均峰值速度")
+                            : trendChart.metricIndex === 10
+                            ? qsTr("平均峰值速度")
+                            : qsTr("平均正确率")
                         values: trendChart.chartValues
                         // Phase 53-part1：错误字系列用警示色（与 Phase 34
                         // 错误字数折线图同款 systemCriticalColor），
@@ -427,6 +453,8 @@ Frame {
                         // 专色；与字数 / 耗时 / 正确率 / 速度 / 最高速度 / 键准同款 primaryColor）。
                         // Phase 69-part1：平均峰值速度系列亦用主色（速率量纲，不另设
                         // 专色；与字数 / 耗时 / 正确率 / 速度 / 最高速度 / 键准 / 峰值速度同款 primaryColor）。
+                        // Phase 71-part1：平均正确率系列亦用主色（比率量纲，不另设
+                        // 专色；与字数 / 耗时 / 正确率 / 速度 / 最高速度 / 键准 / 峰值速度 / 平均峰值速度同款 primaryColor）。
                         color: trendChart.metricIndex === 2
                             ? Theme.currentTheme.colors.systemCriticalColor
                             : trendChart.metricIndex === 3

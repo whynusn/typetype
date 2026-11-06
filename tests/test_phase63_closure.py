@@ -71,6 +71,7 @@ METRIC_LABELS = [
     "键准",
     "峰值速度",
     "平均峰值速度",
+    "平均正确率",
 ]
 TREND_KEYS = {
     "date",
@@ -86,6 +87,7 @@ TREND_KEYS = {
     "keyAccuracy",
     "peakSpeed",
     "avgPeakSpeed",
+    "avgAccuracy",
 }
 
 
@@ -229,7 +231,7 @@ class TestGatewayTrendKeyAccuracyCaliber:
         assert trend[-1]["accuracy"] == 90.0
         assert trend[-1]["keyAccuracy"] == 80.0
 
-    def test_trend_key_set_exactly_eleven_items_all_granularities(self) -> None:
+    def test_trend_key_set_exactly_fourteen_items_all_granularities(self) -> None:
         gateway = self._gateway(
             [
                 {
@@ -258,13 +260,13 @@ class TestGatewayTrendKeyAccuracyCaliber:
         ):
             trend = gateway.get_trend(period)
             assert len(trend) == expected_len
-            # Phase 69 演进：趋势项键集自 ADR-285 起恰十三项，新增逐周期
-            # avgPeakSpeed（周期内各场 peakSpeed 原值的均值，取整 1 位小数）。
+            # Phase 71 演进：趋势项键集自 ADR-289 起恰十四项，新增逐周期
+            # avgAccuracy（周期内各场正确率原值的均值，取整 1 位小数）。
             assert all(set(item) == TREND_KEYS for item in trend)
 
 
 class TestTrendChartKeyAccuracyMetric:
-    def test_metric_selector_has_eleven_items_in_order_defaults_to_chars(self) -> None:
+    def test_metric_selector_has_twelve_items_in_order_defaults_to_chars(self) -> None:
         code = _code(_read(TREND))
         assert "id: trendMetricSelector" in code
         assert "currentIndex: 0" in code
@@ -273,7 +275,7 @@ class TestTrendChartKeyAccuracyMetric:
             for label in METRIC_LABELS
         ]
         assert positions == sorted(positions), (
-            "十一指标顺序必须为字数 / 耗时 / 错误字 / 正确字 / 正确率 / 速度 / 场次 / 最高速度 / 键准 / 峰值速度 / 平均峰值速度"
+            "十二指标顺序必须为字数 / 耗时 / 错误字 / 正确字 / 正确率 / 速度 / 场次 / 最高速度 / 键准 / 峰值速度 / 平均峰值速度 / 平均正确率"
         )
         assert "property int metricIndex: trendMetricSelector.currentIndex" in code
 
@@ -284,7 +286,7 @@ class TestTrendChartKeyAccuracyMetric:
         # 键准刻度为一位小数 "%.1f"：耗时 / 正确率 / 速度 / 最高速度亦然，
         # 字数、错误字、正确字与场次仍为整数 "%d"。
         assert (
-            'property string axisLabelFormat: (metricIndex === 1 || metricIndex === 4 || metricIndex === 5 || metricIndex === 7 || metricIndex === 8 || metricIndex === 9 || metricIndex === 10) ? "%.1f" : "%d"'
+            'property string axisLabelFormat: (metricIndex === 1 || metricIndex === 4 || metricIndex === 5 || metricIndex === 7 || metricIndex === 8 || metricIndex === 9 || metricIndex === 10 || metricIndex === 11) ? "%.1f" : "%d"'
             in code
         )
         assert "Number(displayData[i].keyAccuracy)" in code
@@ -295,8 +297,8 @@ class TestTrendChartKeyAccuracyMetric:
 
     def test_key_accuracy_bar_label_last_and_primary_color(self) -> None:
         code = _code(_read(TREND))
-        # Phase 69 演进：柱标签链末位为平均峰值速度；峰值速度自 ADR-285 起为
-        # metricIndex === 9 显式分支，键准仍为 metricIndex === 8。
+        # Phase 71 演进：柱标签链末位为平均正确率；平均峰值速度自 ADR-289 起为
+        # metricIndex === 10 显式分支，峰值速度仍为 metricIndex === 9。
         assert (
             "                            : trendChart.metricIndex === 5\n"
             '                            ? qsTr("速度")\n'
@@ -308,7 +310,9 @@ class TestTrendChartKeyAccuracyMetric:
             '                            ? qsTr("键准")\n'
             "                            : trendChart.metricIndex === 9\n"
             '                            ? qsTr("峰值速度")\n'
-            '                            : qsTr("平均峰值速度")' in code
+            "                            : trendChart.metricIndex === 10\n"
+            '                            ? qsTr("平均峰值速度")\n'
+            '                            : qsTr("平均正确率")' in code
         )
         # 柱色链只有错误字（2）警示色、正确字（3）成功色，其余
         # （含键准）均走主色 primaryColor。
