@@ -138,7 +138,7 @@ class TypingHistoryGateway:
         }
 
     def get_trend(self, period: str = "day") -> list[dict[str, Any]]:
-        """返回指定粒度的趋势（字数 / 总耗时 / 错误字数 / 正确字数 / 正确率 / 速度 / 最高速度 / 场次 / 平均键准 / 场内峰值速度，按时间升序）。"""
+        """返回指定粒度的趋势（字数 / 总耗时 / 错误字数 / 正确字数 / 正确率 / 速度 / 最高速度 / 场次 / 平均键准 / 场内峰值速度 / 平均峰值速度，按时间升序）。"""
         if period == "hour":
             return self._get_hourly_trend()
         if period == "week":
@@ -247,6 +247,16 @@ class TypingHistoryGateway:
                     # 单场内的峰值速度（ctx.peaks.speed），maxSpeed 是单场
                     # 整体速度 speed 的周期最大值，见 ADR-275。
                     "peakSpeed": self._max_peak_speed(daily_peak_speeds.get(key, [])),
+                    # Phase 69-part1：逐周期平均峰值速度（字/分）——周期内各场
+                    # peakSpeed 原值的均值，取整 1 位小数；无有效峰值的周期
+                    # 为 0.0，不由字数或总耗时反推，不是场内峰值速度
+                    # peakSpeed（周期内各场 peakSpeed 原值的最大值，见
+                    # ADR-275）——peakSpeed 是单场内的峰值速度
+                    # （ctx.peaks.speed），平均峰值速度是各场峰值的典型
+                    # 爆发水平；与逐周期 speed 同款均值口径（见 ADR-259）。
+                    "avgPeakSpeed": self._mean_peak_speed(
+                        daily_peak_speeds.get(key, [])
+                    ),
                     # Phase 61-part1：逐周期场次——落入该周期的记录条数，
                     # int，无记录的周期为 0，不由字数或总耗时反推。
                     "sessions": daily_sessions.get(key, 0),
@@ -338,6 +348,13 @@ class TypingHistoryGateway:
                     # 单场内的峰值速度（ctx.peaks.speed），maxSpeed 是单场
                     # 整体速度 speed 的周期最大值，见 ADR-275。
                     "peakSpeed": self._max_peak_speed(hourly_peak_speeds.get(key, [])),
+                    # Phase 69-part1：逐周期平均峰值速度（字/分）——周期内各场
+                    # peakSpeed 原值的均值，取整 1 位小数；无有效峰值的周期
+                    # 为 0.0，不由字数或总耗时反推，不是场内峰值速度
+                    # peakSpeed（周期内各场 peakSpeed 原值的最大值）。
+                    "avgPeakSpeed": self._mean_peak_speed(
+                        hourly_peak_speeds.get(key, [])
+                    ),
                     "sessions": hourly_sessions.get(key, 0),
                 }
             )
@@ -429,6 +446,13 @@ class TypingHistoryGateway:
                     # 单场内的峰值速度（ctx.peaks.speed），maxSpeed 是单场
                     # 整体速度 speed 的周期最大值，见 ADR-275。
                     "peakSpeed": self._max_peak_speed(weekly_peak_speeds.get(key, [])),
+                    # Phase 69-part1：逐周期平均峰值速度（字/分）——周期内各场
+                    # peakSpeed 原值的均值，取整 1 位小数；无有效峰值的周期
+                    # 为 0.0，不由字数或总耗时反推，不是场内峰值速度
+                    # peakSpeed（周期内各场 peakSpeed 原值的最大值）。
+                    "avgPeakSpeed": self._mean_peak_speed(
+                        weekly_peak_speeds.get(key, [])
+                    ),
                     "sessions": weekly_sessions.get(key, 0),
                 }
             )
@@ -518,6 +542,13 @@ class TypingHistoryGateway:
                     # 单场内的峰值速度（ctx.peaks.speed），maxSpeed 是单场
                     # 整体速度 speed 的周期最大值，见 ADR-275。
                     "peakSpeed": self._max_peak_speed(monthly_peak_speeds.get(key, [])),
+                    # Phase 69-part1：逐周期平均峰值速度（字/分）——周期内各场
+                    # peakSpeed 原值的均值，取整 1 位小数；无有效峰值的周期
+                    # 为 0.0，不由字数或总耗时反推，不是场内峰值速度
+                    # peakSpeed（周期内各场 peakSpeed 原值的最大值）。
+                    "avgPeakSpeed": self._mean_peak_speed(
+                        monthly_peak_speeds.get(key, [])
+                    ),
                     "sessions": monthly_sessions.get(key, 0),
                 }
             )
@@ -640,6 +671,20 @@ class TypingHistoryGateway:
         if not peak_speeds:
             return 0.0
         return round(max(peak_speeds), 1)
+
+    @staticmethod
+    def _mean_peak_speed(peak_speeds: list[float]) -> float:
+        """逐周期平均峰值速度（字/分）：周期内各场 peakSpeed 原值的均值，取整 1 位小数。
+
+        与 _mean_speed 同口径（各场原值均值，仅字段不同）；无有效峰值的
+        周期为 0.0，不由字数或总耗时反推；不是场内峰值速度 peakSpeed
+        （周期内各场 peakSpeed 原值的最大值，见 ADR-275）——peakSpeed
+        是单场内的峰值速度（ctx.peaks.speed），平均峰值速度是各场峰值
+        的典型爆发水平（Phase 69-part1）。
+        """
+        if not peak_speeds:
+            return 0.0
+        return round(sum(peak_speeds) / len(peak_speeds), 1)
 
     @staticmethod
     def _extract_date_key(date_str: Any) -> str | None:

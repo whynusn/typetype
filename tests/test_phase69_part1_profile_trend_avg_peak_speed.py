@@ -1,0 +1,343 @@
+"""Phase 69-part1：个人中心趋势图平均峰值速度系列（见 ADR-285）。
+
+背景：个人中心趋势图已在 Phase 64-part1 下发逐周期场内峰值速度
+（peakSpeed——周期内各场 peakSpeed 原值的最大值），但趋势图仍没有
+平均峰值速度指标：同字数同平均速度同最高速度同场内峰值速度的两天
+在趋势图上看不出各场峰值的典型爆发水平差别（例如两天各打 100 字、
+平均速度与最高速度同为 60、场内峰值速度同为 150，一天两场
+peakSpeed 120 与 150、一天一场 150，峰值速度两柱同高，典型爆发
+135.0 与 150.0 仍需心算）。本轮：
+TypingHistoryGateway 趋势四粒度（小时 / 天 / 周 / 月）逐周期新增
+avgPeakSpeed（周期内各场 peakSpeed 原值的均值，取整 1 位小数；无有效
+峰值的周期为 0.0，不由字数或总耗时反推，不是场内峰值速度
+peakSpeed——peakSpeed 是周期内各场 peakSpeed 原值的最大值，
+avgPeakSpeed 是各场峰值的均值；与逐周期 speed 同款均值口径，见
+ADR-259）→ ProfileTrendChart 指标切换补第十一项“平均峰值速度”
+（字数 / 耗时 / 错误字 / 正确字 / 正确率 / 速度 / 场次 / 最高速度 /
+键准 / 峰值速度 / 平均峰值速度，缺省字数），同一柱状图按指标切换
+绘图值、轴上限（平均峰值速度走自己的 max(10, ceil(max × 1.15))，
+与速度、最高速度、峰值速度同款轴底 10、刻度一位小数，无 100 上限）、
+刻度格式（一位小数 "%.1f"，与耗时、正确率、速度、最高速度、键准与
+峰值速度同款）与柱色（平均峰值速度系列用主色）；范围切换、横轴标签、
+无数据占位均不动；Bridge / 快照 / 页面链路原样不动
+（typingHistoryDailyTrend 仍走快照下发，组件不直绑桥接）。
+
+不联网、不启动 UI；QML 真实加载由 tests/ui_probe 冒烟覆盖。
+"""
+
+import re
+from datetime import date
+from pathlib import Path
+
+from src.backend.application.gateways.typing_history_gateway import (
+    TypingHistoryGateway,
+)
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+PROFILE_DIR = REPO_ROOT / "src/qml/profile"
+TREND = PROFILE_DIR / "ProfileTrendChart.qml"
+SNAPSHOT = PROFILE_DIR / "ProfileSnapshot.qml"
+PAGE = REPO_ROOT / "src/qml/pages/ProfilePage.qml"
+BRIDGE = REPO_ROOT / "src/backend/presentation/bridge.py"
+GATEWAY = REPO_ROOT / "src/backend/application/gateways/typing_history_gateway.py"
+ARCH = REPO_ROOT / "docs" / "ARCHITECTURE.md"
+
+
+def _read(path: Path) -> str:
+    return path.read_text(encoding="utf-8")
+
+
+def _code(source: str) -> str:
+    """去掉 // 行注释与 /* */ 块注释后的代码体。"""
+    source = re.sub(r"/\*.*?\*/", "", source, flags=re.DOTALL)
+    return "\n".join(
+        line for line in source.splitlines() if not line.strip().startswith("//")
+    )
+
+
+class InMemoryTypingHistoryStore:
+    def __init__(self, records=None):
+        self.data = {"version": 1, "records": records or []}
+
+    def load(self):
+        return {
+            "version": self.data.get("version", 1),
+            "records": list(self.data.get("records", [])),
+        }
+
+    def save(self, data):
+        self.data = data
+
+
+class TestGatewayTrendCarriesAvgPeakSpeed:
+    def _gateway(self, records):
+        return TypingHistoryGateway(
+            InMemoryTypingHistoryStore(records),
+            today_provider=lambda: date(2026, 7, 9),
+        )
+
+    def test_all_four_granularities_carry_avg_peak_speed(self) -> None:
+        gateway = self._gateway(
+            [
+                {
+                    "date": "2026-07-09 10:00:00",
+                    "charNum": 10,
+                    "time": 120.0,
+                    "wrongNum": 2,
+                    "speed": 60.0,
+                    "keyAccuracy": 80.0,
+                    "peakSpeed": 120.0,
+                },
+                {
+                    "date": "2026-07-08 10:00:00",
+                    "charNum": 5,
+                    "time": 60.0,
+                    "wrongNum": 1,
+                    "speed": 30.0,
+                    "keyAccuracy": 90.0,
+                    "peakSpeed": 90.0,
+                },
+            ]
+        )
+        for period, expected_len in (
+            ("hour", 24),
+            ("day", 30),
+            ("week", 12),
+            ("month", 12),
+        ):
+            trend = gateway.get_trend(period)
+            assert len(trend) == expected_len
+            # Phase 69 演进：趋势项键集自 ADR-285 起恰十三项，新增逐周期
+            # avgPeakSpeed（周期内各场 peakSpeed 原值的均值，取整 1 位小数）。
+            assert all(
+                set(item)
+                == {
+                    "date",
+                    "period",
+                    "chars",
+                    "timeSeconds",
+                    "errorChars",
+                    "correctChars",
+                    "accuracy",
+                    "speed",
+                    "maxSpeed",
+                    "sessions",
+                    "keyAccuracy",
+                    "peakSpeed",
+                    "avgPeakSpeed",
+                }
+                for item in trend
+            )
+
+    def test_avg_peak_speed_is_mean_of_session_peak_speeds_per_period(self) -> None:
+        # 鉴别例：两天字数同为 100、平均速度与最高速度同为 60.0、
+        # 场内峰值速度同为 150.0，一天两场 peakSpeed 120 与 150、
+        # 一天一场 150——peakSpeed 两柱同高，avgPeakSpeed 135.0
+        # 与 150.0 不再同高。
+        gateway = self._gateway(
+            [
+                {
+                    "date": "2026-07-08 10:00:00",
+                    "charNum": 50,
+                    "time": 100.0,
+                    "wrongNum": 5,
+                    "speed": 60.0,
+                    "peakSpeed": 120.0,
+                },
+                {
+                    "date": "2026-07-08 11:00:00",
+                    "charNum": 50,
+                    "time": 100.0,
+                    "wrongNum": 5,
+                    "speed": 60.0,
+                    "peakSpeed": 150.0,
+                },
+                {
+                    "date": "2026-07-09 10:00:00",
+                    "charNum": 100,
+                    "time": 200.0,
+                    "wrongNum": 10,
+                    "speed": 60.0,
+                    "peakSpeed": 150.0,
+                },
+            ]
+        )
+        trend = gateway.get_trend("day")
+        assert trend[-2]["chars"] == trend[-1]["chars"] == 100
+        assert trend[-2]["maxSpeed"] == trend[-1]["maxSpeed"] == 60.0
+        assert trend[-2]["peakSpeed"] == trend[-1]["peakSpeed"] == 150.0
+        assert trend[-2]["avgPeakSpeed"] == 135.0
+        assert trend[-1]["avgPeakSpeed"] == 150.0
+        assert isinstance(trend[-1]["avgPeakSpeed"], float)
+
+    def test_avg_peak_speed_zero_when_no_records(self) -> None:
+        gateway = self._gateway([])
+        trend = gateway.get_trend("day")
+        assert all(item["avgPeakSpeed"] == 0.0 for item in trend)
+        assert all(item["peakSpeed"] == 0.0 for item in trend)
+
+    def test_avg_peak_speed_ignores_missing_invalid_negative_values(self) -> None:
+        # 缺失 / 非法 / 负值不计入均值分母——与平均速度同款守卫；
+        # 只有非法峰值的周期平均峰值速度为 0.0。
+        gateway = self._gateway(
+            [
+                {
+                    "date": "2026-07-09 10:00:00",
+                    "charNum": 10,
+                    "peakSpeed": 200.0,
+                },
+                {
+                    "date": "2026-07-09 11:00:00",
+                    "charNum": 10,
+                    "peakSpeed": -5.0,
+                },
+                {
+                    "date": "2026-07-09 12:00:00",
+                    "charNum": 10,
+                    "peakSpeed": "bad",
+                },
+                {"date": "2026-07-09 13:00:00", "charNum": 10},
+                {
+                    "date": "2026-07-08 10:00:00",
+                    "charNum": 10,
+                    "peakSpeed": -1.0,
+                },
+            ]
+        )
+        trend = gateway.get_trend("day")
+        assert trend[-1]["avgPeakSpeed"] == 200.0
+        assert trend[-2]["avgPeakSpeed"] == 0.0
+
+    def test_avg_peak_speed_is_not_peak_speed(self) -> None:
+        # 平均峰值速度取各场 peakSpeed 原值的均值，不是各场 peakSpeed
+        # 原值的最大值：两场 peakSpeed 各 100 与 200，场内峰值速度为
+        # 200.0，平均峰值速度为 150.0。
+        gateway = self._gateway(
+            [
+                {
+                    "date": "2026-07-09 10:00:00",
+                    "charNum": 50,
+                    "speed": 60.0,
+                    "peakSpeed": 100.0,
+                },
+                {
+                    "date": "2026-07-09 11:00:00",
+                    "charNum": 50,
+                    "speed": 60.0,
+                    "peakSpeed": 200.0,
+                },
+            ]
+        )
+        trend = gateway.get_trend("day")
+        assert trend[-1]["peakSpeed"] == 200.0
+        assert trend[-1]["avgPeakSpeed"] == 150.0
+
+    def test_avg_peak_speed_rounds_to_one_decimal(self) -> None:
+        gateway = self._gateway(
+            [
+                {"date": "2026-07-09 10:00:00", "charNum": 10, "peakSpeed": 123.06},
+                {"date": "2026-07-09 11:00:00", "charNum": 10, "peakSpeed": 120.0},
+            ]
+        )
+        trend = gateway.get_trend("day")
+        assert trend[-1]["avgPeakSpeed"] == 121.5
+
+
+class TestTrendChartAvgPeakSpeedMetricToggle:
+    def test_metric_selector_has_eleven_items_and_defaults_to_chars(self) -> None:
+        code = _code(_read(TREND))
+        assert "id: trendMetricSelector" in code
+        assert "currentIndex: 0" in code
+        assert 'SegmentedItem { text: qsTr("字数") }' in code
+        assert 'SegmentedItem { text: qsTr("耗时") }' in code
+        assert 'SegmentedItem { text: qsTr("错误字") }' in code
+        assert 'SegmentedItem { text: qsTr("正确字") }' in code
+        assert 'SegmentedItem { text: qsTr("正确率") }' in code
+        assert 'SegmentedItem { text: qsTr("速度") }' in code
+        assert 'SegmentedItem { text: qsTr("场次") }' in code
+        assert 'SegmentedItem { text: qsTr("最高速度") }' in code
+        assert 'SegmentedItem { text: qsTr("键准") }' in code
+        assert 'SegmentedItem { text: qsTr("峰值速度") }' in code
+        assert 'SegmentedItem { text: qsTr("平均峰值速度") }' in code
+        # 指标切换是纯展示切换，不调桥接、不改范围。
+        assert "property int metricIndex: trendMetricSelector.currentIndex" in code
+
+    def test_avg_peak_speed_axis_values_and_label_branch_on_metric(self) -> None:
+        code = _code(_read(TREND))
+        assert "property real maxAvgPeakSpeed" in code
+        assert "Number(displayData[i].avgPeakSpeed)" in code
+        assert "property real axisMax: metricIndex === 0" in code
+        # 平均峰值速度轴上限走自己的 max(10, ceil(max × 1.15))，与速度、
+        # 最高速度、峰值速度同款轴底 10（速率量纲，无 100 上限）。
+        assert "Math.max(10, Math.ceil(maxAvgPeakSpeed * 1.15))" in code
+        # 平均峰值速度刻度为一位小数 "%.1f"，与耗时、正确率、速度、最高速度、
+        # 键准与峰值速度同款；字数、错误字、正确字与场次仍为整数 "%d"。
+        assert (
+            'property string axisLabelFormat: (metricIndex === 1 || metricIndex === 4 || metricIndex === 5 || metricIndex === 7 || metricIndex === 8 || metricIndex === 9 || metricIndex === 10) ? "%.1f" : "%d"'
+            in code
+        )
+        assert "labelFormat: trendChart.axisLabelFormat" in code
+        assert (
+            "                            : trendChart.metricIndex === 8\n"
+            '                            ? qsTr("键准")\n'
+            "                            : trendChart.metricIndex === 9\n"
+            '                            ? qsTr("峰值速度")\n'
+            '                            : qsTr("平均峰值速度")' in code
+        )
+        # 平均峰值速度分支读逐周期 avgPeakSpeed 原值，缺失以 0 兜底。
+        assert (
+            "values.push(item && item.avgPeakSpeed ? Number(item.avgPeakSpeed) : 0)"
+            in code
+        )
+        # 平均峰值速度系列用主色（速率量纲，不另设专色），错误字仍用警示色，
+        # 正确字仍用成功色；平均峰值速度是五条链（轴上限 / 绘图值 / 柱标签 /
+        # 刻度格式）的末位 else 分支，峰值速度为 metricIndex === 9 显式分支。
+        assert "systemSuccessColor" in code
+        assert "systemCriticalColor" in code
+
+    def test_other_ten_branches_unchanged(self) -> None:
+        code = _code(_read(TREND))
+        assert "property real maxChars" in code
+        assert "Math.ceil(maxChars * 1.15)" in code
+        assert "property real maxTimeSeconds" in code
+        assert "Math.ceil(maxTimeSeconds * 1.15)" in code
+        assert "property real maxErrorChars" in code
+        assert "Math.max(5, Math.ceil(maxErrorChars * 1.15))" in code
+        assert "property real maxCorrectChars" in code
+        assert "Math.max(5, Math.ceil(maxCorrectChars * 1.15))" in code
+        assert "property real maxAccuracy" in code
+        assert "Math.min(100, Math.max(5, Math.ceil(maxAccuracy * 1.15)))" in code
+        assert "property real maxSpeed" in code
+        assert "Math.max(10, Math.ceil(maxSpeed * 1.15))" in code
+        assert "property real maxSessions" in code
+        assert "Math.max(5, Math.ceil(maxSessions * 1.15))" in code
+        assert "property real maxMaxSpeed" in code
+        assert "Math.max(10, Math.ceil(maxMaxSpeed * 1.15))" in code
+        assert "property real maxKeyAccuracy" in code
+        assert "Math.min(100, Math.max(5, Math.ceil(maxKeyAccuracy * 1.15)))" in code
+        assert "property real maxPeakSpeed" in code
+        assert "Math.max(10, Math.ceil(maxPeakSpeed * 1.15))" in code
+        assert "id: trendRangeSelector" in code
+        assert "currentIndex: 1" in code
+        assert '["hour", "day", "week", "month"][currentIndex]' in code
+        assert "appBridge.setTrendRange(range)" in code
+        assert "function formatAxisLabel(item, index)" in code
+        assert "displayData.length > 30 ? 0.45 : 0.72" in code
+        assert "暂无趋势数据" in code
+
+    def test_trend_still_fed_from_snapshot_not_bridge(self) -> None:
+        code = _code(_read(TREND))
+        assert "property var typingHistoryDailyTrend: []" in code
+        assert "appBridge.typingHistoryDailyTrend" not in code
+        assert (
+            "typingHistoryDailyTrend: profileSnapshot.typingHistoryDailyTrend"
+            in _code(_read(PAGE))
+        )
+        bridge = _read(BRIDGE)
+        assert "def typingHistoryDailyTrend" in bridge
+        assert "get_trend(self._trend_period)" in bridge
+
+    def test_architecture_mentions_phase69(self) -> None:
+        arch = _read(ARCH)
+        assert "Phase 69-part1" in arch
+        assert "ADR-285" in arch

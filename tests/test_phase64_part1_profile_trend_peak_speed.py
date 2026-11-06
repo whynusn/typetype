@@ -105,8 +105,8 @@ class TestGatewayTrendCarriesPeakSpeed:
         ):
             trend = gateway.get_trend(period)
             assert len(trend) == expected_len
-            # Phase 64 演进：趋势项键集自 ADR-275 起恰十二项，新增逐周期
-            # peakSpeed（周期内各场 peakSpeed 原值的最大值，取整 1 位小数）。
+            # Phase 69 演进：趋势项键集自 ADR-285 起恰十三项，新增逐周期
+            # avgPeakSpeed（周期内各场 peakSpeed 原值的均值，取整 1 位小数）。
             assert all(
                 set(item)
                 == {
@@ -122,6 +122,7 @@ class TestGatewayTrendCarriesPeakSpeed:
                     "sessions",
                     "keyAccuracy",
                     "peakSpeed",
+                    "avgPeakSpeed",
                 }
                 for item in trend
             )
@@ -239,7 +240,7 @@ class TestGatewayTrendCarriesPeakSpeed:
 
 
 class TestTrendChartPeakSpeedMetricToggle:
-    def test_metric_selector_has_ten_items_and_defaults_to_chars(self) -> None:
+    def test_metric_selector_has_eleven_items_and_defaults_to_chars(self) -> None:
         code = _code(_read(TREND))
         assert "id: trendMetricSelector" in code
         assert "currentIndex: 0" in code
@@ -253,6 +254,7 @@ class TestTrendChartPeakSpeedMetricToggle:
         assert 'SegmentedItem { text: qsTr("最高速度") }' in code
         assert 'SegmentedItem { text: qsTr("键准") }' in code
         assert 'SegmentedItem { text: qsTr("峰值速度") }' in code
+        assert 'SegmentedItem { text: qsTr("平均峰值速度") }' in code
         # 指标切换是纯展示切换，不调桥接、不改范围。
         assert "property int metricIndex: trendMetricSelector.currentIndex" in code
 
@@ -267,7 +269,7 @@ class TestTrendChartPeakSpeedMetricToggle:
         # 峰值速度刻度为一位小数 "%.1f"，与耗时、正确率、速度、最高速度
         # 与键准同款；字数、错误字、正确字与场次仍为整数 "%d"。
         assert (
-            'property string axisLabelFormat: (metricIndex === 1 || metricIndex === 4 || metricIndex === 5 || metricIndex === 7 || metricIndex === 8 || metricIndex === 9) ? "%.1f" : "%d"'
+            'property string axisLabelFormat: (metricIndex === 1 || metricIndex === 4 || metricIndex === 5 || metricIndex === 7 || metricIndex === 8 || metricIndex === 9 || metricIndex === 10) ? "%.1f" : "%d"'
             in code
         )
         assert "labelFormat: trendChart.axisLabelFormat" in code
@@ -276,19 +278,21 @@ class TestTrendChartPeakSpeedMetricToggle:
             '                            ? qsTr("最高速度")\n'
             "                            : trendChart.metricIndex === 8\n"
             '                            ? qsTr("键准")\n'
-            '                            : qsTr("峰值速度")' in code
+            "                            : trendChart.metricIndex === 9\n"
+            '                            ? qsTr("峰值速度")\n'
+            '                            : qsTr("平均峰值速度")' in code
         )
         # 峰值速度分支读逐周期 peakSpeed 原值，缺失以 0 兜底。
         assert (
             "values.push(item && item.peakSpeed ? Number(item.peakSpeed) : 0)" in code
         )
         # 峰值速度系列用主色（速率量纲，不另设专色），错误字仍用警示色，
-        # 正确字仍用成功色；峰值速度是五条链（轴上限 / 绘图值 / 柱标签 /
-        # 刻度格式）的末位 else 分支，键准为 metricIndex === 8 显式分支。
+        # 正确字仍用成功色；平均峰值速度是五条链（轴上限 / 绘图值 / 柱标签 /
+        # 刻度格式）的末位 else 分支，峰值速度为 metricIndex === 9 显式分支。
         assert "systemSuccessColor" in code
         assert "systemCriticalColor" in code
 
-    def test_other_nine_branches_unchanged(self) -> None:
+    def test_other_ten_branches_unchanged(self) -> None:
         code = _code(_read(TREND))
         assert "property real maxChars" in code
         assert "Math.ceil(maxChars * 1.15)" in code
@@ -308,6 +312,8 @@ class TestTrendChartPeakSpeedMetricToggle:
         assert "Math.max(10, Math.ceil(maxMaxSpeed * 1.15))" in code
         assert "property real maxKeyAccuracy" in code
         assert "Math.min(100, Math.max(5, Math.ceil(maxKeyAccuracy * 1.15)))" in code
+        assert "property real maxPeakSpeed" in code
+        assert "Math.max(10, Math.ceil(maxPeakSpeed * 1.15))" in code
         assert "id: trendRangeSelector" in code
         assert "currentIndex: 1" in code
         assert '["hour", "day", "week", "month"][currentIndex]' in code

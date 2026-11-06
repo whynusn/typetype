@@ -223,6 +223,8 @@ class TestTrendAccuracyCarrierInvariants:
             # maxSpeed（周期内各场 speed 原值的最大值，取整 1 位小数）。
             # Phase 64 演进：趋势项键集自 ADR-275 起恰十二项，新增逐周期
             # peakSpeed（周期内各场 peakSpeed 原值的最大值，取整 1 位小数）。
+            # Phase 69 演进：趋势项键集自 ADR-285 起恰十三项，新增逐周期
+            # avgPeakSpeed（周期内各场 peakSpeed 原值的均值，取整 1 位小数）。
             assert all(
                 set(item)
                 == {
@@ -238,6 +240,7 @@ class TestTrendAccuracyCarrierInvariants:
                     "sessions",
                     "keyAccuracy",
                     "peakSpeed",
+                    "avgPeakSpeed",
                 }
                 for item in trend
             )
@@ -281,7 +284,7 @@ class TestTrendChartAccuracyMetricToggle:
         # 耗时刻度与正确率刻度一位小数，字数、错误字与正确字均为整数 "%d"。
         assert (
             # Phase 56 演进：刻度格式自 ADR-259 起耗时、正确率与速度刻度一位小数，字数、错误字与正确字均为整数 "%d"。
-            'property string axisLabelFormat: (metricIndex === 1 || metricIndex === 4 || metricIndex === 5 || metricIndex === 7 || metricIndex === 8 || metricIndex === 9) ? "%.1f" : "%d"'
+            'property string axisLabelFormat: (metricIndex === 1 || metricIndex === 4 || metricIndex === 5 || metricIndex === 7 || metricIndex === 8 || metricIndex === 9 || metricIndex === 10) ? "%.1f" : "%d"'
             in code
         )
         assert "labelFormat: trendChart.axisLabelFormat" in code
@@ -297,7 +300,9 @@ class TestTrendChartAccuracyMetricToggle:
             '                            ? qsTr("最高速度")\n'
             "                            : trendChart.metricIndex === 8\n"
             '                            ? qsTr("键准")\n'
-            '                            : qsTr("峰值速度")' in code
+            "                            : trendChart.metricIndex === 9\n"
+            '                            ? qsTr("峰值速度")\n'
+            '                            : qsTr("平均峰值速度")' in code
         )
         # 正确率分支读逐周期 accuracy 原值，缺失以 0 兜底。
         assert "values.push(item && item.accuracy ? Number(item.accuracy) : 0)" in code
