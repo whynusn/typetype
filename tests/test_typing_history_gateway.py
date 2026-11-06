@@ -51,6 +51,7 @@ def test_hourly_trend_aggregates_recent_24_hours_by_hour():
         "correctChars": 25,
         "accuracy": 100.0,
         "speed": 0.0,
+        "sessions": 2,
     }
     assert trend[23] == {
         "date": "2026-07-09 23:00",
@@ -61,6 +62,7 @@ def test_hourly_trend_aggregates_recent_24_hours_by_hour():
         "correctChars": 7,
         "accuracy": 100.0,
         "speed": 0.0,
+        "sessions": 1,
     }
 
 
@@ -87,6 +89,7 @@ def test_daily_trend_keeps_recent_30_days_by_day():
         "correctChars": 20,
         "accuracy": 100.0,
         "speed": 0.0,
+        "sessions": 1,
     }
     assert trend[-1] == {
         "date": "2026-07-09",
@@ -97,6 +100,7 @@ def test_daily_trend_keeps_recent_30_days_by_day():
         "correctChars": 7,
         "accuracy": 100.0,
         "speed": 0.0,
+        "sessions": 1,
     }
 
 
@@ -124,6 +128,7 @@ def test_weekly_trend_aggregates_recent_12_iso_weeks():
         "correctChars": 3,
         "accuracy": 100.0,
         "speed": 0.0,
+        "sessions": 1,
     }
     assert trend[-1] == {
         "date": "2026-W28",
@@ -134,6 +139,7 @@ def test_weekly_trend_aggregates_recent_12_iso_weeks():
         "correctChars": 27,
         "accuracy": 100.0,
         "speed": 0.0,
+        "sessions": 2,
     }
 
 
@@ -161,6 +167,7 @@ def test_monthly_trend_aggregates_recent_12_months():
         "correctChars": 3,
         "accuracy": 100.0,
         "speed": 0.0,
+        "sessions": 1,
     }
     assert trend[-1] == {
         "date": "2026-07",
@@ -171,6 +178,7 @@ def test_monthly_trend_aggregates_recent_12_months():
         "correctChars": 27,
         "accuracy": 100.0,
         "speed": 0.0,
+        "sessions": 2,
     }
 
 
@@ -200,6 +208,7 @@ def test_daily_trend_sums_time_seconds_per_day():
         "correctChars": 25,
         "accuracy": 100.0,
         "speed": 0.0,
+        "sessions": 2,
     }
     assert trend[-1] == {
         "date": "2026-07-09",
@@ -210,6 +219,7 @@ def test_daily_trend_sums_time_seconds_per_day():
         "correctChars": 7,
         "accuracy": 100.0,
         "speed": 0.0,
+        "sessions": 1,
     }
 
 

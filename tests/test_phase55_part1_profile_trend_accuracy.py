@@ -99,6 +99,8 @@ class TestGatewayTrendCarriesAccuracy:
             assert len(trend) == expected_len
             # Phase 56 演进：趋势项键集自 ADR-259 起恰八项，新增逐周期
             # speed（各场 speed 原值的均值，取整 1 位小数）。
+            # Phase 61 演进：趋势项键集自 ADR-269 起恰九项，新增逐周期
+            # sessions（落入该周期的记录条数）。
             assert all(
                 set(item)
                 == {
@@ -110,6 +112,7 @@ class TestGatewayTrendCarriesAccuracy:
                     "correctChars",
                     "accuracy",
                     "speed",
+                    "sessions",
                 }
                 for item in trend
             )
@@ -226,7 +229,9 @@ class TestTrendChartAccuracyMetricToggle:
             # Phase 56 演进：柱标签自 ADR-259 起为六分支嵌套三元式，末位为速度。
             "                            : trendChart.metricIndex === 4\n"
             '                            ? qsTr("正确率")\n'
-            '                            : qsTr("速度")' in code
+            "                            : trendChart.metricIndex === 5\n"
+            '                            ? qsTr("速度")\n'
+            '                            : qsTr("场次")' in code
         )
         # 正确率分支读逐周期 accuracy 原值，缺失以 0 兜底。
         assert "values.push(item && item.accuracy ? Number(item.accuracy) : 0)" in code

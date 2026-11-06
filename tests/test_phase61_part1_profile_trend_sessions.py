@@ -1,0 +1,310 @@
+"""Phase 61-part1：个人中心趋势图场次系列（见 ADR-269）。
+
+背景：历史记录自带单场条数（每条记录即一场），统计卡片（Phase 50）
+已下发总场次，趋势图（Phase 52）已下发逐周期总耗时、（Phase 53）
+已下发逐周期错误字数、（Phase 54）已下发逐周期正确字数、（Phase 55）
+已下发逐周期正确率、（Phase 56）已下发逐周期速度，但个人中心趋势图
+仍没有场次指标：同字数同耗时不同场次的两天在趋势图上看不出差别
+（例如两天各打 100 字、耗时各 300 秒，一天 1 场、一天 3 场，字数与
+耗时两柱同高，练习密度仍需心算）。本轮：
+TypingHistoryGateway 趋势四粒度（小时 / 天 / 周 / 月）逐周期新增
+sessions（落入该周期的记录条数，int；无记录的周期为 0，不由字数
+或总耗时反推，与 get_summary() 的 total_sessions 同口径——
+total_sessions 即全部记录条数）→ ProfileTrendChart 指标切换补第七项
+“场次”（字数 / 耗时 / 错误字 / 正确字 / 正确率 / 速度 / 场次，
+缺省字数），同一柱状图按指标切换绘图值、轴上限（场次走自己的
+max(5, ceil(max × 1.15))，与错误字 / 正确字同款轴底 5、刻度取整）、
+刻度格式（整数 "%d"，与字数、错误字与正确字同款）与柱色（场次系列
+用主色）；范围切换、横轴标签、无数据占位均不动；Bridge / 快照 /
+页面链路原样不动（typingHistoryDailyTrend 仍走快照下发，组件不直绑
+桥接）。
+
+不联网、不启动 UI；QML 真实加载由 tests/ui_probe 冒烟覆盖。
+"""
+
+import re
+from datetime import date
+from pathlib import Path
+
+from src.backend.application.gateways.typing_history_gateway import (
+    TypingHistoryGateway,
+)
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+PROFILE_DIR = REPO_ROOT / "src/qml/profile"
+TREND = PROFILE_DIR / "ProfileTrendChart.qml"
+SNAPSHOT = PROFILE_DIR / "ProfileSnapshot.qml"
+PAGE = REPO_ROOT / "src/qml/pages/ProfilePage.qml"
+BRIDGE = REPO_ROOT / "src/backend/presentation/bridge.py"
+GATEWAY = REPO_ROOT / "src/backend/application/gateways/typing_history_gateway.py"
+ARCH = REPO_ROOT / "docs" / "ARCHITECTURE.md"
+
+
+def _read(path: Path) -> str:
+    return path.read_text(encoding="utf-8")
+
+
+def _code(source: str) -> str:
+    """去掉 // 行注释与 /* */ 块注释后的代码体。"""
+    source = re.sub(r"/\*.*?\*/", "", source, flags=re.DOTALL)
+    return "\n".join(
+        line for line in source.splitlines() if not line.strip().startswith("//")
+    )
+
+
+class InMemoryTypingHistoryStore:
+    def __init__(self, records=None):
+        self.data = {"version": 1, "records": records or []}
+
+    def load(self):
+        return {
+            "version": self.data.get("version", 1),
+            "records": list(self.data.get("records", [])),
+        }
+
+    def save(self, data):
+        self.data = data
+
+
+class TestGatewayTrendCarriesSessions:
+    def _gateway(self, records):
+        return TypingHistoryGateway(
+            InMemoryTypingHistoryStore(records),
+            today_provider=lambda: date(2026, 7, 9),
+        )
+
+    def test_all_four_granularities_carry_sessions(self) -> None:
+        gateway = self._gateway(
+            [
+                {
+                    "date": "2026-07-09 10:00:00",
+                    "charNum": 10,
+                    "time": 120.0,
+                    "wrongNum": 2,
+                    "speed": 60.0,
+                },
+                {
+                    "date": "2026-07-08 10:00:00",
+                    "charNum": 5,
+                    "time": 60.0,
+                    "wrongNum": 1,
+                    "speed": 30.0,
+                },
+            ]
+        )
+        for period, expected_len in (
+            ("hour", 24),
+            ("day", 30),
+            ("week", 12),
+            ("month", 12),
+        ):
+            trend = gateway.get_trend(period)
+            assert len(trend) == expected_len
+            assert all(
+                set(item)
+                == {
+                    "date",
+                    "period",
+                    "chars",
+                    "timeSeconds",
+                    "errorChars",
+                    "correctChars",
+                    "accuracy",
+                    "speed",
+                    "sessions",
+                }
+                for item in trend
+            )
+
+    def test_sessions_counts_records_per_period(self) -> None:
+        # 同日两场、隔日一场：逐周期场次为落入该周期的记录条数，
+        # 不是字数 / 总耗时反推（两场 50 + 50 字与一场 100 字
+        # 字数相同，场次 2 与 1 不同）。
+        gateway = self._gateway(
+            [
+                {
+                    "date": "2026-07-09 10:00:00",
+                    "charNum": 50,
+                    "time": 100.0,
+                    "wrongNum": 0,
+                    "speed": 60.0,
+                },
+                {
+                    "date": "2026-07-09 11:00:00",
+                    "charNum": 50,
+                    "time": 125.0,
+                    "wrongNum": 0,
+                    "speed": 120.0,
+                },
+                {
+                    "date": "2026-07-08 10:00:00",
+                    "charNum": 100,
+                    "time": 225.0,
+                    "wrongNum": 0,
+                    "speed": 90.0,
+                },
+            ]
+        )
+        trend = gateway.get_trend("day")
+        assert trend[-1]["chars"] == 100
+        assert trend[-1]["sessions"] == 2
+        assert isinstance(trend[-1]["sessions"], int)
+        assert trend[-2]["chars"] == 100
+        assert trend[-2]["sessions"] == 1
+
+    def test_sessions_zero_when_no_records(self) -> None:
+        gateway = self._gateway([])
+        trend = gateway.get_trend("day")
+        assert all(item["sessions"] == 0 for item in trend)
+        assert all(item["chars"] == 0 for item in trend)
+
+    def test_sessions_counts_zero_char_records(self) -> None:
+        # 字数为 0 的记录仍是一场：场次只计条数，不看字数。
+        gateway = self._gateway(
+            [
+                {"date": "2026-07-09 10:00:00", "charNum": 0, "time": 60.0},
+                {"date": "2026-07-09 11:00:00", "charNum": 0, "time": 60.0},
+                {"date": "2026-07-09 12:00:00", "charNum": 0, "time": 60.0},
+            ]
+        )
+        trend = gateway.get_trend("day")
+        assert trend[-1]["chars"] == 0
+        assert trend[-1]["sessions"] == 3
+
+    def test_sessions_ignores_records_without_valid_date(self) -> None:
+        # 日期无法解析的记录不落入任何周期：与字数 / 耗时等聚合
+        # 口径一致，不计入场次。
+        gateway = self._gateway(
+            [
+                {"date": "2026-07-09 10:00:00", "charNum": 10, "time": 60.0},
+                {"date": "bad", "charNum": 99, "time": 60.0},
+                {"date": "", "charNum": 99, "time": 60.0},
+            ]
+        )
+        trend = gateway.get_trend("day")
+        assert trend[-1]["chars"] == 10
+        assert trend[-1]["sessions"] == 1
+
+    def test_same_chars_same_time_different_sessions_differs(self) -> None:
+        # 鉴别例：两天字数同为 100、耗时同为 300 秒，场次 1 与 3，
+        # sessions 一短一长，字数与耗时两柱同高。
+        gateway = self._gateway(
+            [
+                {
+                    "date": "2026-07-08 10:00:00",
+                    "charNum": 100,
+                    "time": 300.0,
+                    "wrongNum": 0,
+                    "speed": 60.0,
+                },
+                {
+                    "date": "2026-07-09 10:00:00",
+                    "charNum": 40,
+                    "time": 100.0,
+                    "wrongNum": 0,
+                    "speed": 60.0,
+                },
+                {
+                    "date": "2026-07-09 11:00:00",
+                    "charNum": 30,
+                    "time": 100.0,
+                    "wrongNum": 0,
+                    "speed": 60.0,
+                },
+                {
+                    "date": "2026-07-09 12:00:00",
+                    "charNum": 30,
+                    "time": 100.0,
+                    "wrongNum": 0,
+                    "speed": 60.0,
+                },
+            ]
+        )
+        trend = gateway.get_trend("day")
+        assert trend[-2]["chars"] == trend[-1]["chars"] == 100
+        assert trend[-2]["timeSeconds"] == trend[-1]["timeSeconds"] == 300.0
+        assert trend[-2]["sessions"] == 1
+        assert trend[-1]["sessions"] == 3
+
+
+class TestTrendChartSessionsMetricToggle:
+    def test_metric_selector_has_seven_items_and_defaults_to_chars(self) -> None:
+        code = _code(_read(TREND))
+        assert "id: trendMetricSelector" in code
+        assert "currentIndex: 0" in code
+        assert 'SegmentedItem { text: qsTr("字数") }' in code
+        assert 'SegmentedItem { text: qsTr("耗时") }' in code
+        assert 'SegmentedItem { text: qsTr("错误字") }' in code
+        assert 'SegmentedItem { text: qsTr("正确字") }' in code
+        assert 'SegmentedItem { text: qsTr("正确率") }' in code
+        assert 'SegmentedItem { text: qsTr("速度") }' in code
+        assert 'SegmentedItem { text: qsTr("场次") }' in code
+        # 指标切换是纯展示切换，不调桥接、不改范围。
+        assert "property int metricIndex: trendMetricSelector.currentIndex" in code
+
+    def test_sessions_axis_values_and_label_branch_on_metric(self) -> None:
+        code = _code(_read(TREND))
+        assert "property real maxSessions" in code
+        assert "Number(displayData[i].sessions)" in code
+        assert "property real axisMax: metricIndex === 0" in code
+        # 场次轴上限走自己的 max(5, ceil(max * 1.15))，与错误字 /
+        # 正确字同款轴底 5（计数，无 100 上限）。
+        assert "Math.max(5, Math.ceil(maxSessions * 1.15))" in code
+        # 场次刻度为整数 "%d"，与字数、错误字与正确字同款；耗时、
+        # 正确率与速度仍为一位小数。
+        assert (
+            'property string axisLabelFormat: (metricIndex === 1 || metricIndex === 4 || metricIndex === 5) ? "%.1f" : "%d"'
+            in code
+        )
+        assert "labelFormat: trendChart.axisLabelFormat" in code
+        assert (
+            "                            : trendChart.metricIndex === 5\n"
+            '                            ? qsTr("速度")\n'
+            '                            : qsTr("场次")' in code
+        )
+        # 场次分支读逐周期 sessions 原值，缺失以 0 兜底。
+        assert "values.push(item && item.sessions ? Number(item.sessions) : 0)" in code
+        # 场次系列用主色（计数，不另设专色），错误字仍用警示色，
+        # 正确字仍用成功色；场次是三条链（轴上限 / 绘图值 / 柱标签）
+        # 的末位 else 分支，不另设 metricIndex === 6 显式分支。
+        assert "systemSuccessColor" in code
+        assert "systemCriticalColor" in code
+
+    def test_other_six_branches_unchanged(self) -> None:
+        code = _code(_read(TREND))
+        assert "property real maxChars" in code
+        assert "Math.ceil(maxChars * 1.15)" in code
+        assert "property real maxTimeSeconds" in code
+        assert "Math.ceil(maxTimeSeconds * 1.15)" in code
+        assert "property real maxErrorChars" in code
+        assert "Math.max(5, Math.ceil(maxErrorChars * 1.15))" in code
+        assert "property real maxCorrectChars" in code
+        assert "Math.max(5, Math.ceil(maxCorrectChars * 1.15))" in code
+        assert "property real maxAccuracy" in code
+        assert "Math.min(100, Math.max(5, Math.ceil(maxAccuracy * 1.15)))" in code
+        assert "property real maxSpeed" in code
+        assert "Math.max(10, Math.ceil(maxSpeed * 1.15))" in code
+        assert "id: trendRangeSelector" in code
+        assert "currentIndex: 1" in code
+        assert '["hour", "day", "week", "month"][currentIndex]' in code
+        assert "appBridge.setTrendRange(range)" in code
+        assert "function formatAxisLabel(item, index)" in code
+        assert "displayData.length > 30 ? 0.45 : 0.72" in code
+        assert "暂无趋势数据" in code
+
+    def test_trend_still_fed_from_snapshot_not_bridge(self) -> None:
+        code = _code(_read(TREND))
+        assert "property var typingHistoryDailyTrend: []" in code
+        assert "appBridge.typingHistoryDailyTrend" not in code
+        assert (
+            "typingHistoryDailyTrend: profileSnapshot.typingHistoryDailyTrend"
+            in _code(_read(PAGE))
+        )
+        bridge = _read(BRIDGE)
+        assert "def typingHistoryDailyTrend" in bridge
+        assert "get_trend(self._trend_period)" in bridge
+
+    def test_architecture_mentions_phase61(self) -> None:
+        arch = _read(ARCH)
+        assert "Phase 61-part1" in arch
+        assert "ADR-269" in arch

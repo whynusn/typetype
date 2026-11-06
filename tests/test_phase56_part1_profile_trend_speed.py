@@ -110,6 +110,7 @@ class TestGatewayTrendCarriesSpeed:
                     "correctChars",
                     "accuracy",
                     "speed",
+                    "sessions",
                 }
                 for item in trend
             )
@@ -274,7 +275,9 @@ class TestTrendChartSpeedMetricToggle:
         assert (
             "                            : trendChart.metricIndex === 4\n"
             '                            ? qsTr("正确率")\n'
-            '                            : qsTr("速度")' in code
+            "                            : trendChart.metricIndex === 5\n"
+            '                            ? qsTr("速度")\n'
+            '                            : qsTr("场次")' in code
         )
         # 速度分支读逐周期 speed 原值，缺失以 0 兜底。
         assert "values.push(item && item.speed ? Number(item.speed) : 0)" in code
