@@ -88,7 +88,7 @@ def test_header_holds_local_stats():
         assert forbidden not in code, f"header must not reference {forbidden}"
 
 
-def test_cards_hold_nine_stat_cards():
+def test_cards_hold_ten_stat_cards():
     code = _code(_read(CARDS))
     assert "GridLayout {" in code
     assert "columns: width >= 760 ? 3 : 2" in code
@@ -104,6 +104,8 @@ def test_cards_hold_nine_stat_cards():
         ("总错误字数", "typingHistoryTotalErrorChars"),
         # Phase 59-part1 演进：卡片随总正确字数下发而扩为九张（见 ADR-265）。
         ("总正确字数", "typingHistoryTotalCorrectChars"),
+        # Phase 66-part1 演进：卡片随最高峰值速度下发而扩为十张（见 ADR-279）。
+        ("最高峰值速度", "typingHistoryMaxPeakSpeed"),
     ):
         assert f'qsTr("{label}")' in code
         assert prop in code

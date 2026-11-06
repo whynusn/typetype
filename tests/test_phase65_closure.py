@@ -295,9 +295,10 @@ class TestNeighbouringSurfacesUntouched:
         assert "property real maxPeakSpeed" in code
         assert "Number(displayData[i].peakSpeed)" in code
 
-    def test_stats_cards_nine_cards_unchanged(self) -> None:
+    def test_stats_cards_ten_cards_with_max_peak_speed_last(self) -> None:
         # Phase 50 / 57 / 59 的统计卡片九卡原样不动；Phase 65 本轮
-        # 不给统计卡片加峰值速度卡片。
+        # 不给统计卡片加峰值速度卡片；Phase 66-part1 演进：统计卡片
+        # 十张，最高峰值速度在总正确字数之后、模型末位。
         code = _code(_read(CARDS))
         for label in [
             "今日字数",
@@ -309,9 +310,11 @@ class TestNeighbouringSurfacesUntouched:
             "最高速度",
             "总错误字数",
             "总正确字数",
+            "最高峰值速度",
         ]:
             assert f'qsTr("{label}")' in code
         assert code.index('qsTr("平均键准")') < code.index('qsTr("总场次")')
+        assert code.index('qsTr("总正确字数")') < code.index('qsTr("最高峰值速度")')
         assert "columns: width >= 760 ? 3 : 2" in code
 
     def test_settings_daily_trend_and_single_char_charts_untouched(self) -> None:

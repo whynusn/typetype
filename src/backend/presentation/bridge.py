@@ -4157,6 +4157,13 @@ class Bridge(QObject):
             return self._typing_history_gateway.get_summary()["total_correct_chars"]
         return 0
 
+    @Property(float, notify=typingHistorySummaryChanged)
+    def typingHistoryMaxPeakSpeed(self) -> float:
+        """历史记录各场 peakSpeed 原值的最大值，取整 1 位小数（Phase 66-part1）。"""
+        if self._typing_history_gateway:
+            return self._typing_history_gateway.get_summary()["max_peak_speed"]
+        return 0.0
+
     @Property("QVariantList", notify=typingHistoryChanged)
     def typingHistoryRecords(self) -> list:
         if self._typing_history_gateway:

@@ -54,10 +54,12 @@ class TypingHistoryGateway:
                 "total_time_seconds": 0.0,
                 "total_error_chars": 0,
                 "total_correct_chars": 0,
+                "max_peak_speed": 0.0,
             }
 
         speeds: list[float] = []
         key_accuracies: list[float] = []
+        peak_speeds: list[float] = []
         total_chars = 0
         total_time_seconds = 0.0
         total_error_chars = 0
@@ -86,6 +88,13 @@ class TypingHistoryGateway:
             # 速度反推，与逐周期 correctChars 同款派生口径，
             # 见 Phase 54-part1）。
             total_correct_chars += max(chars - errors, 0)
+            # Phase 66-part1：各场 peakSpeed 原值收集（字/分，单场内的
+            # 峰值速度 ctx.peaks.speed；缺失 / 非法 / 负值不计入，与
+            # 速度同款守卫、与逐周期 peakSpeed 同款收集口径，见
+            # ADR-275）；最大值在出项时取整 1 位小数。
+            peak_speed = r.get("peakSpeed")
+            if isinstance(peak_speed, (int, float)) and peak_speed >= 0:
+                peak_speeds.append(float(peak_speed))
 
         return {
             "total_sessions": total,
@@ -98,6 +107,13 @@ class TypingHistoryGateway:
             "total_time_seconds": round(total_time_seconds, 1),
             "total_error_chars": total_error_chars,
             "total_correct_chars": total_correct_chars,
+            # Phase 66-part1：最高峰值速度——各场 peakSpeed 原值的
+            # 最大值，取整 1 位小数；无有效峰值的库为 0.0，不由字数
+            # 或总耗时反推，不是最高速度 maxSpeed（各场 speed 原值
+            # 的最大值，见 ADR-271）——peakSpeed 是单场内的峰值速度，
+            # 与逐周期 peakSpeed 同款取最大口径（见 ADR-275），仅
+            # 聚合粒度不同：趋势是逐周期内取最大，本摘要是全库取最大。
+            "max_peak_speed": round(max(peak_speeds), 1) if peak_speeds else 0.0,
         }
 
     def get_trend(self, period: str = "day") -> list[dict[str, Any]]:
