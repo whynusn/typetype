@@ -65,6 +65,9 @@ SUMMARY_KEYS = [
     "total_correct_chars",
     "max_peak_speed",
     "average_accuracy",
+    # Phase 70-part1 演进：摘要键集随平均峰值速度下发而扩为十一项
+    # （见 ADR-287），average_peak_speed 末位。
+    "average_peak_speed",
 ]
 CARD_LABELS = [
     "今日字数",
@@ -78,6 +81,9 @@ CARD_LABELS = [
     "总正确字数",
     "最高峰值速度",
     "平均正确率",
+    # Phase 70-part1 演进：卡片随平均峰值速度下发而扩为十二张（见 ADR-287），
+    # 平均峰值速度末位。
+    "平均峰值速度",
 ]
 METRIC_LABELS = [
     "字数",
@@ -200,7 +206,7 @@ class TestGatewayAverageAccuracyCaliber:
         assert summary["average_accuracy"] == 100.0
         assert summary["average_key_accuracy"] == 80.0
 
-    def test_summary_keys_exactly_ten_with_average_accuracy_last(self) -> None:
+    def test_summary_keys_exactly_eleven_with_average_peak_speed_last(self) -> None:
         summary = self._gateway([_record(charNum=100, wrongNum=10)]).get_summary()
         assert list(summary.keys()) == SUMMARY_KEYS
 
@@ -248,15 +254,16 @@ class TestGatewayAverageAccuracyCaliber:
 
 
 class TestCardsAverageAccuracy:
-    def test_eleven_cards_in_order_with_average_accuracy_last(self) -> None:
+    def test_twelve_cards_in_order_with_average_peak_speed_last(self) -> None:
         code = _code(_read(CARDS))
         positions = [code.index(f'qsTr("{label}")') for label in CARD_LABELS]
         assert positions == sorted(positions), (
-            "十一卡顺序必须为今日字数 / 总字数 / 平均速度 / 最高速度 / "
+            "十二卡顺序必须为今日字数 / 总字数 / 平均速度 / 最高速度 / "
             "平均键准 / 总场次 / 总耗时 / 总错误字数 / 总正确字数 / "
-            "最高峰值速度 / 平均正确率，平均正确率末位"
+            "最高峰值速度 / 平均正确率 / 平均峰值速度，平均峰值速度末位"
         )
         assert code.index('qsTr("最高峰值速度")') < code.index('qsTr("平均正确率")')
+        assert code.index('qsTr("平均正确率")') < code.index('qsTr("平均峰值速度")')
         assert "columns: width >= 760 ? 3 : 2" in code
 
     def test_average_accuracy_card_one_decimal_percent(self) -> None:

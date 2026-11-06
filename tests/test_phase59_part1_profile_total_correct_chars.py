@@ -51,6 +51,9 @@ SUMMARY_KEYS = [
     # Phase 67-part1 演进：摘要键集随平均正确率下发而扩为十项
     # （见 ADR-281），average_accuracy 末位。
     "average_accuracy",
+    # Phase 70-part1 演进：摘要键集随平均峰值速度下发而扩为十一项
+    # （见 ADR-287），average_peak_speed 末位。
+    "average_peak_speed",
 ]
 
 CARD_LABELS = [
@@ -69,6 +72,9 @@ CARD_LABELS = [
     # Phase 67-part1 演进：卡片随平均正确率下发而扩为十一张（见 ADR-281），
     # 平均正确率末位。
     "平均正确率",
+    # Phase 70-part1 演进：卡片随平均峰值速度下发而扩为十二张（见 ADR-287），
+    # 平均峰值速度末位。
+    "平均峰值速度",
 ]
 
 
@@ -171,7 +177,7 @@ class TestGatewaySummaryCarriesTotalCorrectChars:
         assert few_errors["total_correct_chars"] == 99
         assert many_errors["total_correct_chars"] == 75
 
-    def test_summary_keys_exactly_ten_with_average_accuracy_last(self) -> None:
+    def test_summary_keys_exactly_eleven_with_average_peak_speed_last(self) -> None:
         summary = TypingHistoryGateway(
             InMemoryTypingHistoryStore([_record(charNum=100, wrongNum=2)])
         ).get_summary()
@@ -202,7 +208,7 @@ class TestBridgeSnapshotPageWiring:
 
 
 class TestCardsRenderTotalCorrectChars:
-    def test_eleventh_card_after_max_peak_speed_with_fallback(self) -> None:
+    def test_twelfth_card_after_average_accuracy_with_fallback(self) -> None:
         code = _read(CARDS)
         assert "property int typingHistoryTotalCorrectChars: 0" in code
         assert 'qsTr("总正确字数")' in code
@@ -213,9 +219,11 @@ class TestCardsRenderTotalCorrectChars:
         assert code.index('qsTr("总正确字数")') < code.index('qsTr("最高峰值速度")')
         # Phase 67-part1 演进：平均正确率在最高峰值速度之后、模型末位。
         assert code.index('qsTr("最高峰值速度")') < code.index('qsTr("平均正确率")')
+        # Phase 70-part1 演进：平均峰值速度在平均正确率之后、模型末位。
+        assert code.index('qsTr("平均正确率")') < code.index('qsTr("平均峰值速度")')
         positions = [code.index(f'qsTr("{label}")') for label in CARD_LABELS]
         assert positions == sorted(positions), (
-            "十一卡顺序必须为既有十卡 + 平均正确率末位"
+            "十二卡顺序必须为既有十一卡 + 平均峰值速度末位"
         )
         assert "appBridge.typingHistoryTotalCorrectChars" not in code
 

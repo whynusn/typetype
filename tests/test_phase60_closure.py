@@ -274,22 +274,25 @@ class TestRecentResultsRenderSessionCorrectChars:
 
 
 class TestNeighbouringSurfacesUntouched:
-    def test_stats_cards_eleven_cards_with_average_accuracy_last(self) -> None:
+    def test_stats_cards_twelve_cards_with_average_peak_speed_last(self) -> None:
         # Phase 59-part1 演进：统计卡片九张，总正确字数在总错误字数
         # 之后、模型末位；Phase 66-part1 演进：统计卡片十张，最高峰值
         # 速度在总正确字数之后、模型末位；Phase 67-part1 演进：统计卡片
-        # 十一张，平均正确率在最高峰值速度之后、模型末位；Phase 60 本轮
-        # 不碰统计卡片。
+        # 十一张，平均正确率在最高峰值速度之后、模型末位；Phase 70-part1
+        # 演进：统计卡片十二张，平均峰值速度在平均正确率之后、模型末位；
+        # Phase 60 本轮不碰统计卡片。
         code = _code(_read(CARDS))
         assert 'qsTr("总耗时")' in code
         assert 'qsTr("总错误字数")' in code
         assert 'qsTr("总正确字数")' in code
         assert 'qsTr("最高峰值速度")' in code
         assert 'qsTr("平均正确率")' in code
+        assert 'qsTr("平均峰值速度")' in code
         assert code.index('qsTr("总耗时")') < code.index('qsTr("总错误字数")')
         assert code.index('qsTr("总错误字数")') < code.index('qsTr("总正确字数")')
         assert code.index('qsTr("总正确字数")') < code.index('qsTr("最高峰值速度")')
         assert code.index('qsTr("最高峰值速度")') < code.index('qsTr("平均正确率")')
+        assert code.index('qsTr("平均正确率")') < code.index('qsTr("平均峰值速度")')
         assert "columns: width >= 760 ? 3 : 2" in code
 
     def test_trend_chart_correct_metric_still_present(self) -> None:

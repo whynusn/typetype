@@ -56,6 +56,7 @@ class TypingHistoryGateway:
                 "total_correct_chars": 0,
                 "max_peak_speed": 0.0,
                 "average_accuracy": 0.0,
+                "average_peak_speed": 0.0,
             }
 
         speeds: list[float] = []
@@ -134,6 +135,16 @@ class TypingHistoryGateway:
             # 各场正确率取均值。
             "average_accuracy": round(sum(accuracies) / len(accuracies), 2)
             if accuracies
+            else 0.0,
+            # Phase 70-part1：平均峰值速度——各场 peakSpeed 原值的
+            # 均值，取整 1 位小数；无有效峰值的库为 0.0，不由字数
+            # 或总耗时反推，不是最高峰值速度 max_peak_speed（各场
+            # peakSpeed 原值的最大值，见 ADR-279）——与逐周期
+            # avgPeakSpeed 同款“各场峰值取均值”口径（见 ADR-285），
+            # 仅聚合粒度不同：趋势是周期内取均值，本摘要是全库取均值；
+            # 复用 Phase 66 已收集的 peak_speeds 列表，不新增遍历。
+            "average_peak_speed": round(sum(peak_speeds) / len(peak_speeds), 1)
+            if peak_speeds
             else 0.0,
         }
 

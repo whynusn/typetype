@@ -80,6 +80,9 @@ CARD_LABELS = [
     "总正确字数",
     "最高峰值速度",
     "平均正确率",
+    # Phase 70-part1 演进：卡片随平均峰值速度下发而扩为十二张（见 ADR-287），
+    # 平均峰值速度末位。
+    "平均峰值速度",
 ]
 HEADER_LABELS = [
     "日期",
@@ -441,21 +444,22 @@ class TestTrendSnapshotChain:
 
 
 class TestNeighbouringSurfacesUntouched:
-    def test_stats_cards_eleven_cards_unchanged(self) -> None:
-        # Phase 67 的统计卡片十一卡原样不动：趋势图只补平均峰值速度
-        # 指标，不动统计卡片（统计卡片最高峰值速度是各场 peakSpeed
-        # 原值的最大值、趋势平均峰值速度是各场峰值的均值，口径见
-        # ADR-279/285）。
+    def test_stats_cards_twelve_cards_unchanged(self) -> None:
+        # Phase 70-part1 演进：统计卡片十二卡，平均峰值速度在平均正确率
+        # 之后、模型末位；趋势图只补平均峰值速度指标，不动统计卡片
+        # （统计卡片最高峰值速度是各场 peakSpeed 原值的最大值、趋势
+        # 平均峰值速度是各场峰值的均值，口径见 ADR-279/285）。
         code = _code(_read(CARDS))
         positions = [code.index(f'qsTr("{label}")') for label in CARD_LABELS]
         assert positions == sorted(positions), (
-            "十一卡顺序必须为今日字数 / 总字数 / 平均速度 / 最高速度 / "
+            "十二卡顺序必须为今日字数 / 总字数 / 平均速度 / 最高速度 / "
             "平均键准 / 总场次 / 总耗时 / 总错误字数 / 总正确字数 / "
-            "最高峰值速度 / 平均正确率，平均正确率末位"
+            "最高峰值速度 / 平均正确率 / 平均峰值速度，平均峰值速度末位"
         )
         assert "columns: width >= 760 ? 3 : 2" in code
         assert "typingHistoryMaxPeakSpeed.toFixed(1)" in code
         assert "typingHistoryAverageAccuracy.toFixed(1)" in code
+        assert "typingHistoryAveragePeakSpeed.toFixed(1)" in code
 
     def test_recent_results_ten_columns_unchanged(self) -> None:
         # Phase 68 的最近成绩表十列原样不动：趋势图只补平均峰值速度
