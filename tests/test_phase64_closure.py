@@ -18,7 +18,7 @@ history_key="peakSpeed" 落库，_normalize_record 以 _safe_float
 的最大值；不是最高速度 maxSpeed——maxSpeed 是各场 speed 原值的最大值，
 peakSpeed 是单场内的峰值速度）；趋势项键集自此恰为 {date, period, chars,
 timeSeconds, errorChars, correctChars, accuracy, speed, maxSpeed,
-sessions, keyAccuracy, peakSpeed, avgPeakSpeed, avgAccuracy} 十四项；ProfileTrendChart 指标切换补
+sessions, keyAccuracy, peakSpeed, avgPeakSpeed, avgAccuracy, keyStrokes} 十五项；ProfileTrendChart 指标切换补
 第十项“峰值速度”（字数 / 耗时 / 错误字 / 正确字 / 正确率 / 速度 / 场次 /
 最高速度 / 键准 / 峰值速度，缺省字数，纯展示切换、不调桥接）→ 同一柱状图
 按指标切换：绘图值（峰值速度读逐周期 peakSpeed 原值，缺失以 0 兜底）、
@@ -73,6 +73,7 @@ METRIC_LABELS = [
     "峰值速度",
     "平均峰值速度",
     "平均正确率",
+    "总击键数",
 ]
 TREND_KEYS = {
     "date",
@@ -89,6 +90,7 @@ TREND_KEYS = {
     "peakSpeed",
     "avgPeakSpeed",
     "avgAccuracy",
+    "keyStrokes",
 }
 
 
@@ -284,7 +286,9 @@ class TestGatewayTrendPeakSpeedCaliber:
 
 
 class TestTrendChartPeakSpeedMetric:
-    def test_metric_selector_has_twelve_items_in_order_defaults_to_chars(self) -> None:
+    def test_metric_selector_has_thirteen_items_in_order_defaults_to_chars(
+        self,
+    ) -> None:
         code = _code(_read(TREND))
         assert "id: trendMetricSelector" in code
         assert "currentIndex: 0" in code
@@ -293,7 +297,7 @@ class TestTrendChartPeakSpeedMetric:
             for label in METRIC_LABELS
         ]
         assert positions == sorted(positions), (
-            "十二指标顺序必须为字数 / 耗时 / 错误字 / 正确字 / 正确率 / 速度 / 场次 / 最高速度 / 键准 / 峰值速度 / 平均峰值速度 / 平均正确率"
+            "十三指标顺序必须为字数 / 耗时 / 错误字 / 正确字 / 正确率 / 速度 / 场次 / 最高速度 / 键准 / 峰值速度 / 平均峰值速度 / 平均正确率 / 总击键数"
         )
         assert "property int metricIndex: trendMetricSelector.currentIndex" in code
 
@@ -314,7 +318,7 @@ class TestTrendChartPeakSpeedMetric:
 
     def test_peak_speed_bar_label_and_primary_color(self) -> None:
         code = _code(_read(TREND))
-        # 柱标签链末位为平均正确率（metricIndex === 10 平均峰值速度为显式分支，峰值速度仍为 metricIndex === 9）。
+        # 柱标签链末位为总击键数（metricIndex === 11 平均正确率为显式分支，metricIndex === 10 平均峰值速度为显式分支，峰值速度仍为 metricIndex === 9）。
         assert (
             "                            : trendChart.metricIndex === 5\n"
             '                            ? qsTr("速度")\n'
@@ -328,7 +332,9 @@ class TestTrendChartPeakSpeedMetric:
             '                            ? qsTr("峰值速度")\n'
             "                            : trendChart.metricIndex === 10\n"
             '                            ? qsTr("平均峰值速度")\n'
-            '                            : qsTr("平均正确率")' in code
+            "                            : trendChart.metricIndex === 11\n"
+            '                            ? qsTr("平均正确率")\n'
+            '                            : qsTr("总击键数")' in code
         )
         # 柱色链只有错误字（2）警示色、正确字（3）成功色，其余
         # （含峰值速度）均走主色 primaryColor。

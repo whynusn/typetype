@@ -105,6 +105,8 @@ class TestGatewayTrendCarriesKeyAccuracy:
             assert len(trend) == expected_len
             # Phase 71 演进：趋势项键集自 ADR-289 起恰十四项，新增逐周期
             # avgAccuracy（周期内各场正确率原值的均值，取整 1 位小数）。
+            # Phase 72 演进：趋势项键集自 ADR-291 起恰十五项，新增逐周期
+            # keyStrokes（周期内各场 keyStroke 原值的和，int）。
             assert all(
                 set(item)
                 == {
@@ -122,6 +124,7 @@ class TestGatewayTrendCarriesKeyAccuracy:
                     "peakSpeed",
                     "avgPeakSpeed",
                     "avgAccuracy",
+                    "keyStrokes",
                 }
                 for item in trend
             )
@@ -278,7 +281,9 @@ class TestTrendChartKeyAccuracyMetricToggle:
             '                            ? qsTr("峰值速度")\n'
             "                            : trendChart.metricIndex === 10\n"
             '                            ? qsTr("平均峰值速度")\n'
-            '                            : qsTr("平均正确率")' in code
+            "                            : trendChart.metricIndex === 11\n"
+            '                            ? qsTr("平均正确率")\n'
+            '                            : qsTr("总击键数")' in code
         )
         # 键准分支读逐周期 keyAccuracy 原值，缺失以 0 兜底。
         assert (
@@ -287,7 +292,7 @@ class TestTrendChartKeyAccuracyMetricToggle:
         )
         # 键准系列用主色（比率量纲，不另设专色），错误字仍用警示色，
         # 正确字仍用成功色；Phase 64 演进：键准自 ADR-275 起为
-        # metricIndex === 8 显式分支，平均峰值速度为 metricIndex === 10 显式分支、末位 else 分支为平均正确率，峰值速度为 metricIndex === 9 显式分支。
+        # metricIndex === 8 显式分支，平均峰值速度为 metricIndex === 10 显式分支、平均正确率为 metricIndex === 11 显式分支、末位 else 分支为总击键数，峰值速度为 metricIndex === 9 显式分支。
         assert "systemSuccessColor" in code
         assert "systemCriticalColor" in code
 

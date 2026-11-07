@@ -107,6 +107,8 @@ class TestGatewayTrendCarriesPeakSpeed:
             assert len(trend) == expected_len
             # Phase 71 演进：趋势项键集自 ADR-289 起恰十四项，新增逐周期
             # avgAccuracy（周期内各场正确率原值的均值，取整 1 位小数）。
+            # Phase 72 演进：趋势项键集自 ADR-291 起恰十五项，新增逐周期
+            # keyStrokes（周期内各场 keyStroke 原值的和，int）。
             assert all(
                 set(item)
                 == {
@@ -124,6 +126,7 @@ class TestGatewayTrendCarriesPeakSpeed:
                     "peakSpeed",
                     "avgPeakSpeed",
                     "avgAccuracy",
+                    "keyStrokes",
                 }
                 for item in trend
             )
@@ -241,7 +244,7 @@ class TestGatewayTrendCarriesPeakSpeed:
 
 
 class TestTrendChartPeakSpeedMetricToggle:
-    def test_metric_selector_has_twelve_items_and_defaults_to_chars(self) -> None:
+    def test_metric_selector_has_thirteen_items_and_defaults_to_chars(self) -> None:
         code = _code(_read(TREND))
         assert "id: trendMetricSelector" in code
         assert "currentIndex: 0" in code
@@ -256,6 +259,8 @@ class TestTrendChartPeakSpeedMetricToggle:
         assert 'SegmentedItem { text: qsTr("键准") }' in code
         assert 'SegmentedItem { text: qsTr("峰值速度") }' in code
         assert 'SegmentedItem { text: qsTr("平均峰值速度") }' in code
+        assert 'SegmentedItem { text: qsTr("平均正确率") }' in code
+        assert 'SegmentedItem { text: qsTr("总击键数") }' in code
         # 指标切换是纯展示切换，不调桥接、不改范围。
         assert "property int metricIndex: trendMetricSelector.currentIndex" in code
 
@@ -283,7 +288,9 @@ class TestTrendChartPeakSpeedMetricToggle:
             '                            ? qsTr("峰值速度")\n'
             "                            : trendChart.metricIndex === 10\n"
             '                            ? qsTr("平均峰值速度")\n'
-            '                            : qsTr("平均正确率")' in code
+            "                            : trendChart.metricIndex === 11\n"
+            '                            ? qsTr("平均正确率")\n'
+            '                            : qsTr("总击键数")' in code
         )
         # 峰值速度分支读逐周期 peakSpeed 原值，缺失以 0 兜底。
         assert (
@@ -291,7 +298,7 @@ class TestTrendChartPeakSpeedMetricToggle:
         )
         # 峰值速度系列用主色（速率量纲，不另设专色），错误字仍用警示色，
         # 正确字仍用成功色；平均峰值速度是五条链（轴上限 / 绘图值 / 柱标签 /
-        # 刻度格式）的 metricIndex === 10 显式分支、末位 else 为平均正确率，峰值速度为 metricIndex === 9 显式分支。
+        # 刻度格式）的 metricIndex === 10 显式分支，平均正确率为 metricIndex === 11 显式分支、末位 else 为总击键数，峰值速度为 metricIndex === 9 显式分支。
         assert "systemSuccessColor" in code
         assert "systemCriticalColor" in code
 

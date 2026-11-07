@@ -1,0 +1,374 @@
+"""Phase 72-part1：个人中心趋势图总击键数系列（见 ADR-291）。
+
+背景：个人中心趋势图已在 Phase 52–71-part1 下发十二指标
+（字数 / 耗时 / 错误字 / 正确字 / 正确率 / 速度 / 场次 / 最高速度 /
+键准 / 峰值速度 / 平均峰值速度 / 平均正确率），但趋势图仍没有
+击键量指标：同字数同耗时同正确率的两天在趋势图上看不出
+击键总量的差别（例如两天各打 200 字、正确率同为 95.0，一天两场
+各敲 100 键、一天两场敲 100 与 180 键，字数两柱同高，总击键
+200 与 280 仍需心算——后者多出的 80 键是退格等修正键）。
+记录本身已有 `keyStroke` 字段（`_normalize_record`
+以 `_safe_float` 归一化）。本轮：
+TypingHistoryGateway 趋势四粒度（小时 / 天 / 周 / 月）逐周期新增
+keyStrokes（周期内各场 keyStroke 原值的和，int；无有效击键的周期
+为 0，不由字数或平均速度反推，不是逐周期字数 chars——chars 是各场
+charNum 原值的和，字数计字符，击键数计按键；与逐周期 errorChars
+同款求和口径，见 ADR-253，仅字段不同）→ ProfileTrendChart 指标切换
+补第十三项“总击键数”（字数 / 耗时 / 错误字 / 正确字 / 正确率 /
+速度 / 场次 / 最高速度 / 键准 / 峰值速度 / 平均峰值速度 / 平均正确率 /
+总击键数，缺省字数），同一柱状图按指标切换绘图值、轴上限（总击键数
+走自己的 max(5, ceil(max × 1.15))，与错误字、正确字、场次同款计数轴
+底 5、刻度取整）、刻度格式（整数 "%d"，与字数、错误字、正确字与场次
+同款）与柱色（总击键数系列用主色）；范围切换、横轴标签、无数据占位
+均不动；Bridge / 快照 / 页面链路原样不动（typingHistoryDailyTrend
+仍走快照下发，组件不直绑桥接）。
+
+不联网、不启动 UI；QML 真实加载由 tests/ui_probe 冒烟覆盖。
+"""
+
+import re
+from datetime import date
+from pathlib import Path
+
+from src.backend.application.gateways.typing_history_gateway import (
+    TypingHistoryGateway,
+)
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+PROFILE_DIR = REPO_ROOT / "src/qml/profile"
+TREND = PROFILE_DIR / "ProfileTrendChart.qml"
+SNAPSHOT = PROFILE_DIR / "ProfileSnapshot.qml"
+PAGE = REPO_ROOT / "src/qml/pages/ProfilePage.qml"
+BRIDGE = REPO_ROOT / "src/backend/presentation/bridge.py"
+GATEWAY = REPO_ROOT / "src/backend/application/gateways/typing_history_gateway.py"
+ARCH = REPO_ROOT / "docs" / "ARCHITECTURE.md"
+
+
+def _read(path: Path) -> str:
+    return path.read_text(encoding="utf-8")
+
+
+def _code(source: str) -> str:
+    """去掉 // 行注释与 /* */ 块注释后的代码体。"""
+    source = re.sub(r"/\*.*?\*/", "", source, flags=re.DOTALL)
+    return "\n".join(
+        line for line in source.splitlines() if not line.strip().startswith("//")
+    )
+
+
+class InMemoryTypingHistoryStore:
+    def __init__(self, records=None):
+        self.data = {"version": 1, "records": records or []}
+
+    def load(self):
+        return {
+            "version": self.data.get("version", 1),
+            "records": list(self.data.get("records", [])),
+        }
+
+    def save(self, data):
+        self.data = data
+
+
+class TestGatewayTrendCarriesKeyStrokes:
+    def _gateway(self, records):
+        return TypingHistoryGateway(
+            InMemoryTypingHistoryStore(records),
+            today_provider=lambda: date(2026, 7, 9),
+        )
+
+    def test_all_four_granularities_carry_key_strokes(self) -> None:
+        gateway = self._gateway(
+            [
+                {
+                    "date": "2026-07-09 10:00:00",
+                    "charNum": 10,
+                    "time": 120.0,
+                    "wrongNum": 2,
+                    "speed": 60.0,
+                    "keyAccuracy": 80.0,
+                    "peakSpeed": 120.0,
+                    "keyStroke": 120,
+                },
+                {
+                    "date": "2026-07-08 10:00:00",
+                    "charNum": 5,
+                    "time": 60.0,
+                    "wrongNum": 1,
+                    "speed": 30.0,
+                    "keyAccuracy": 90.0,
+                    "peakSpeed": 90.0,
+                    "keyStroke": 60,
+                },
+            ]
+        )
+        for period, expected_len in (
+            ("hour", 24),
+            ("day", 30),
+            ("week", 12),
+            ("month", 12),
+        ):
+            trend = gateway.get_trend(period)
+            assert len(trend) == expected_len
+            # Phase 72 演进：趋势项键集自 ADR-291 起恰十五项，新增逐周期
+            # keyStrokes（周期内各场 keyStroke 原值的和，int）。
+            assert all(
+                set(item)
+                == {
+                    "date",
+                    "period",
+                    "chars",
+                    "timeSeconds",
+                    "errorChars",
+                    "correctChars",
+                    "accuracy",
+                    "speed",
+                    "maxSpeed",
+                    "sessions",
+                    "keyAccuracy",
+                    "peakSpeed",
+                    "avgPeakSpeed",
+                    "avgAccuracy",
+                    "keyStrokes",
+                }
+                for item in trend
+            )
+
+    def test_key_strokes_is_sum_of_session_key_strokes_per_period(self) -> None:
+        # 鉴别例：两天字数同为 200、正确率同为 95.0、速度同为 60.0，
+        # 一天两场各敲 100 键、一天两场敲 100 与 180 键——chars 两柱同高，
+        # keyStrokes 200 与 280 不再同高。
+        gateway = self._gateway(
+            [
+                {
+                    "date": "2026-07-08 10:00:00",
+                    "charNum": 100,
+                    "time": 100.0,
+                    "wrongNum": 5,
+                    "speed": 60.0,
+                    "keyStroke": 100,
+                },
+                {
+                    "date": "2026-07-08 11:00:00",
+                    "charNum": 100,
+                    "time": 100.0,
+                    "wrongNum": 5,
+                    "speed": 60.0,
+                    "keyStroke": 100,
+                },
+                {
+                    "date": "2026-07-09 10:00:00",
+                    "charNum": 100,
+                    "time": 100.0,
+                    "wrongNum": 5,
+                    "speed": 60.0,
+                    "keyStroke": 100,
+                },
+                {
+                    "date": "2026-07-09 11:00:00",
+                    "charNum": 100,
+                    "time": 100.0,
+                    "wrongNum": 5,
+                    "speed": 60.0,
+                    "keyStroke": 180,
+                },
+            ]
+        )
+        trend = gateway.get_trend("day")
+        assert trend[-2]["chars"] == trend[-1]["chars"] == 200
+        assert trend[-2]["accuracy"] == trend[-1]["accuracy"] == 95.0
+        assert trend[-2]["speed"] == trend[-1]["speed"] == 60.0
+        assert trend[-2]["keyStrokes"] == 200
+        assert trend[-1]["keyStrokes"] == 280
+        assert isinstance(trend[-1]["keyStrokes"], int)
+
+    def test_key_strokes_zero_when_no_records(self) -> None:
+        gateway = self._gateway([])
+        trend = gateway.get_trend("day")
+        assert all(item["keyStrokes"] == 0 for item in trend)
+        assert all(item["chars"] == 0 for item in trend)
+
+    def test_key_strokes_ignores_missing_illegal_and_negative_values(
+        self,
+    ) -> None:
+        # 缺失 / 非法 / 负值 keyStroke 不计入（与速度同款守卫）；
+        # 浮点 keyStroke 按 int 截断后相加（击键数为整计数）。
+        gateway = self._gateway(
+            [
+                {
+                    "date": "2026-07-07 10:00:00",
+                    "charNum": 10,
+                    "keyStroke": -5,
+                },
+                {
+                    "date": "2026-07-07 11:00:00",
+                    "charNum": 10,
+                    "keyStroke": "bad",
+                },
+                {
+                    "date": "2026-07-08 10:00:00",
+                    "charNum": 10,
+                    "keyStroke": 100.9,
+                },
+                {
+                    "date": "2026-07-08 11:00:00",
+                    "charNum": 10,
+                },
+                {
+                    "date": "2026-07-09 10:00:00",
+                    "charNum": 10,
+                    "keyStroke": 50,
+                },
+            ]
+        )
+        trend = gateway.get_trend("day")
+        assert trend[-3]["keyStrokes"] == 0
+        assert trend[-2]["keyStrokes"] == 100
+        assert trend[-1]["keyStrokes"] == 50
+
+    def test_key_strokes_is_not_chars(self) -> None:
+        # 总击键数是各场 keyStroke 原值的和，不是字数：同字两场，
+        # 一场 100 字敲 100 键、一场 100 字敲 150 键，字数 200、
+        # 总击键数 250。
+        gateway = self._gateway(
+            [
+                {
+                    "date": "2026-07-09 10:00:00",
+                    "charNum": 100,
+                    "speed": 60.0,
+                    "keyStroke": 100,
+                },
+                {
+                    "date": "2026-07-09 11:00:00",
+                    "charNum": 100,
+                    "speed": 60.0,
+                    "keyStroke": 150,
+                },
+            ]
+        )
+        trend = gateway.get_trend("day")
+        assert trend[-1]["chars"] == 200
+        assert trend[-1]["keyStrokes"] == 250
+
+
+class TestTrendChartKeyStrokesMetricToggle:
+    def test_metric_selector_has_thirteen_items_and_defaults_to_chars(self) -> None:
+        code = _code(_read(TREND))
+        assert "id: trendMetricSelector" in code
+        assert "currentIndex: 0" in code
+        assert 'SegmentedItem { text: qsTr("字数") }' in code
+        assert 'SegmentedItem { text: qsTr("耗时") }' in code
+        assert 'SegmentedItem { text: qsTr("错误字") }' in code
+        assert 'SegmentedItem { text: qsTr("正确字") }' in code
+        assert 'SegmentedItem { text: qsTr("正确率") }' in code
+        assert 'SegmentedItem { text: qsTr("速度") }' in code
+        assert 'SegmentedItem { text: qsTr("场次") }' in code
+        assert 'SegmentedItem { text: qsTr("最高速度") }' in code
+        assert 'SegmentedItem { text: qsTr("键准") }' in code
+        assert 'SegmentedItem { text: qsTr("峰值速度") }' in code
+        assert 'SegmentedItem { text: qsTr("平均峰值速度") }' in code
+        assert 'SegmentedItem { text: qsTr("平均正确率") }' in code
+        assert 'SegmentedItem { text: qsTr("总击键数") }' in code
+        # 指标切换是纯展示切换，不调桥接、不改范围。
+        assert "property int metricIndex: trendMetricSelector.currentIndex" in code
+
+    def test_key_strokes_axis_max_and_label_format(self) -> None:
+        code = _code(_read(TREND))
+        assert "property real maxKeyStrokes" in code
+        assert "Number(displayData[i].keyStrokes)" in code
+        assert "property real axisMax: metricIndex === 0" in code
+        # 总击键数轴上限走自己的 max(5, ceil(max × 1.15))，
+        # 与错误字、正确字、场次同款计数轴底 5、刻度取整。
+        assert "Math.max(5, Math.ceil(maxKeyStrokes * 1.15))" in code
+        # 平均正确率仍为 metricIndex === 11 显式分支、轴封顶 100。
+        assert (
+            "                : metricIndex === 11\n"
+            "                ? Math.min(100, Math.max(5, Math.ceil(maxAvgAccuracy * 1.15)))"
+            in code
+        )
+        # 总击键数刻度为整数 "%d"：metricIndex === 12 不进 "%.1f" 分支；
+        # 字数、错误字、正确字与场次仍为整数 "%d"。
+        assert (
+            'property string axisLabelFormat: (metricIndex === 1 || metricIndex === 4 || metricIndex === 5 || metricIndex === 7 || metricIndex === 8 || metricIndex === 9 || metricIndex === 10 || metricIndex === 11) ? "%.1f" : "%d"'
+            in code
+        )
+        assert "labelFormat: trendChart.axisLabelFormat" in code
+        # 柱标签：平均正确率为 metricIndex === 11 显式分支、末位 else 为
+        # 总击键数；平均峰值速度仍为 metricIndex === 10 显式分支。
+        assert (
+            "                            : trendChart.metricIndex === 10\n"
+            '                            ? qsTr("平均峰值速度")\n'
+            "                            : trendChart.metricIndex === 11\n"
+            '                            ? qsTr("平均正确率")\n'
+            '                            : qsTr("总击键数")' in code
+        )
+        # 绘图值：平均正确率为 metricIndex === 11 显式分支、末位 else 读
+        # 逐周期 keyStrokes 原值，缺失以 0 兜底。
+        assert "else if (metricIndex === 11)" in code
+        assert (
+            "values.push(item && item.avgAccuracy ? Number(item.avgAccuracy) : 0)"
+            in code
+        )
+        assert (
+            "values.push(item && item.keyStrokes ? Number(item.keyStrokes) : 0)" in code
+        )
+        assert code.index(
+            "values.push(item && item.avgAccuracy ? Number(item.avgAccuracy) : 0)"
+        ) < code.index(
+            "values.push(item && item.keyStrokes ? Number(item.keyStrokes) : 0)"
+        )
+        # 总击键数系列用主色（计数，不另设专色），错误字仍用警示色，
+        # 正确字仍用成功色。
+        assert "systemSuccessColor" in code
+        assert "systemCriticalColor" in code
+
+    def test_other_twelve_branches_unchanged(self) -> None:
+        code = _code(_read(TREND))
+        assert "property real maxChars" in code
+        assert "Math.ceil(maxChars * 1.15)" in code
+        assert "property real maxTimeSeconds" in code
+        assert "Math.ceil(maxTimeSeconds * 1.15)" in code
+        assert "property real maxErrorChars" in code
+        assert "Math.max(5, Math.ceil(maxErrorChars * 1.15))" in code
+        assert "property real maxCorrectChars" in code
+        assert "Math.max(5, Math.ceil(maxCorrectChars * 1.15))" in code
+        assert "property real maxAccuracy" in code
+        assert "Math.min(100, Math.max(5, Math.ceil(maxAccuracy * 1.15)))" in code
+        assert "property real maxSpeed" in code
+        assert "Math.max(10, Math.ceil(maxSpeed * 1.15))" in code
+        assert "property real maxSessions" in code
+        assert "Math.max(5, Math.ceil(maxSessions * 1.15))" in code
+        assert "property real maxMaxSpeed" in code
+        assert "Math.max(10, Math.ceil(maxMaxSpeed * 1.15))" in code
+        assert "property real maxKeyAccuracy" in code
+        assert "Math.min(100, Math.max(5, Math.ceil(maxKeyAccuracy * 1.15)))" in code
+        assert "property real maxPeakSpeed" in code
+        assert "Math.max(10, Math.ceil(maxPeakSpeed * 1.15))" in code
+        assert "property real maxAvgPeakSpeed" in code
+        assert "Math.max(10, Math.ceil(maxAvgPeakSpeed * 1.15))" in code
+        assert "property real maxAvgAccuracy" in code
+        assert "Math.min(100, Math.max(5, Math.ceil(maxAvgAccuracy * 1.15)))" in code
+        assert "id: trendRangeSelector" in code
+        assert "currentIndex: 1" in code
+        assert '["hour", "day", "week", "month"][currentIndex]' in code
+        assert "appBridge.setTrendRange(range)" in code
+        assert "function formatAxisLabel(item, index)" in code
+        assert "displayData.length > 30 ? 0.45 : 0.72" in code
+        assert "暂无趋势数据" in code
+
+    def test_trend_still_fed_from_snapshot_not_bridge(self) -> None:
+        code = _code(_read(TREND))
+        assert "property var typingHistoryDailyTrend: []" in code
+        assert "appBridge.typingHistoryDailyTrend" not in code
+        assert (
+            "typingHistoryDailyTrend: profileSnapshot.typingHistoryDailyTrend"
+            in _code(_read(PAGE))
+        )
+        bridge = _read(BRIDGE)
+        assert "def typingHistoryDailyTrend" in bridge
+        assert "get_trend(self._trend_period)" in bridge
+
+    def test_architecture_mentions_phase72(self) -> None:
+        arch = _read(ARCH)
+        assert "Phase 72-part1" in arch
+        assert "ADR-291" in arch

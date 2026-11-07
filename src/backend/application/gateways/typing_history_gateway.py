@@ -149,7 +149,7 @@ class TypingHistoryGateway:
         }
 
     def get_trend(self, period: str = "day") -> list[dict[str, Any]]:
-        """返回指定粒度的趋势（字数 / 总耗时 / 错误字数 / 正确字数 / 正确率 / 速度 / 最高速度 / 场次 / 平均键准 / 场内峰值速度 / 平均峰值速度 / 平均正确率，按时间升序）。"""
+        """返回指定粒度的趋势（字数 / 总耗时 / 错误字数 / 正确字数 / 正确率 / 速度 / 最高速度 / 场次 / 平均键准 / 场内峰值速度 / 平均峰值速度 / 平均正确率 / 总击键数，按时间升序）。"""
         if period == "hour":
             return self._get_hourly_trend()
         if period == "week":
@@ -178,6 +178,10 @@ class TypingHistoryGateway:
         # 减错误字数、下限钳制为 0，与 get_summary() 的 average_accuracy
         # 同口径，见 ADR-281；字数为 0 的场不计入，与速度同款守卫）。
         daily_accuracies: dict[str, list[float]] = defaultdict(list)
+        # Phase 72-part1：逐周期总击键数——落入该周期的各场 keyStroke
+        # 原值（次，单场击键总数；缺失 / 非法 / 负值不计入，与速度同款
+        # 守卫）；出项时为 int，不由字数或平均速度反推。
+        daily_key_strokes: dict[str, int] = defaultdict(int)
         # Phase 61-part1：逐周期场次——落入该周期的记录条数（int，
         # 与 get_summary() 的 total_sessions 同口径；日期无法解析
         # 的记录不计入，与字数 / 耗时等聚合口径一致）。
@@ -221,6 +225,11 @@ class TypingHistoryGateway:
                     daily_accuracies[date_key].append(
                         100.0 * max(chars - errors, 0) / chars
                     )
+                # Phase 72-part1：逐周期总击键数——各场 keyStroke 原值
+                # 相加（int；缺失 / 非法 / 负值不计入，与速度同款守卫）。
+                key_strokes = r.get("keyStroke")
+                if isinstance(key_strokes, (int, float)) and key_strokes >= 0:
+                    daily_key_strokes[date_key] += int(key_strokes)
 
         today = self._today_provider()
 
@@ -292,6 +301,12 @@ class TypingHistoryGateway:
                     # 取均值；与逐周期 keyAccuracy 同款均值口径（见
                     # ADR-273），仅字段不同。
                     "avgAccuracy": self._mean_accuracy(daily_accuracies.get(key, [])),
+                    # Phase 72-part1：逐周期总击键数（次）——周期内各场
+                    # keyStroke 原值的和，int；无有效击键的周期为 0，
+                    # 不由字数或平均速度反推，不是逐周期字数 chars
+                    # （各场 charNum 原值的和）——字数计字符，击键数计
+                    # 按键（含退格等修正键）。
+                    "keyStrokes": daily_key_strokes.get(key, 0),
                     # Phase 61-part1：逐周期场次——落入该周期的记录条数，
                     # int，无记录的周期为 0，不由字数或总耗时反推。
                     "sessions": daily_sessions.get(key, 0),
@@ -318,6 +333,10 @@ class TypingHistoryGateway:
         # 减错误字数、下限钳制为 0，与 get_summary() 的 average_accuracy
         # 同口径，见 ADR-281；字数为 0 的场不计入，与速度同款守卫）。
         hourly_accuracies: dict[str, list[float]] = defaultdict(list)
+        # Phase 72-part1：逐周期总击键数——落入该周期的各场 keyStroke
+        # 原值（次，单场击键总数；缺失 / 非法 / 负值不计入，与速度同款
+        # 守卫）；出项时为 int，不由字数或平均速度反推。
+        hourly_key_strokes: dict[str, int] = defaultdict(int)
         hourly_sessions: dict[str, int] = defaultdict(int)
         for r in records:
             dt = self._parse_record_datetime(r.get("date"))
@@ -353,6 +372,11 @@ class TypingHistoryGateway:
                     hourly_accuracies[key].append(
                         100.0 * max(chars - errors, 0) / chars
                     )
+                # Phase 72-part1：逐周期总击键数——各场 keyStroke 原值
+                # 相加（int；缺失 / 非法 / 负值不计入，与速度同款守卫）。
+                key_strokes = r.get("keyStroke")
+                if isinstance(key_strokes, (int, float)) and key_strokes >= 0:
+                    hourly_key_strokes[key] += int(key_strokes)
 
         today_start = datetime.combine(self._today_provider(), time.min)
         result = []
@@ -414,6 +438,12 @@ class TypingHistoryGateway:
                     # 取均值；与逐周期 keyAccuracy 同款均值口径（见
                     # ADR-273），仅字段不同。
                     "avgAccuracy": self._mean_accuracy(hourly_accuracies.get(key, [])),
+                    # Phase 72-part1：逐周期总击键数（次）——周期内各场
+                    # keyStroke 原值的和，int；无有效击键的周期为 0，
+                    # 不由字数或平均速度反推，不是逐周期字数 chars
+                    # （各场 charNum 原值的和）——字数计字符，击键数计
+                    # 按键（含退格等修正键）。
+                    "keyStrokes": hourly_key_strokes.get(key, 0),
                     "sessions": hourly_sessions.get(key, 0),
                 }
             )
@@ -438,6 +468,10 @@ class TypingHistoryGateway:
         # 减错误字数、下限钳制为 0，与 get_summary() 的 average_accuracy
         # 同口径，见 ADR-281；字数为 0 的场不计入，与速度同款守卫）。
         weekly_accuracies: dict[str, list[float]] = defaultdict(list)
+        # Phase 72-part1：逐周期总击键数——落入该周期的各场 keyStroke
+        # 原值（次，单场击键总数；缺失 / 非法 / 负值不计入，与速度同款
+        # 守卫）；出项时为 int，不由字数或平均速度反推。
+        weekly_key_strokes: dict[str, int] = defaultdict(int)
         weekly_sessions: dict[str, int] = defaultdict(int)
         for r in records:
             dt = self._parse_record_datetime(r.get("date"))
@@ -473,6 +507,11 @@ class TypingHistoryGateway:
                     weekly_accuracies[key].append(
                         100.0 * max(chars - errors, 0) / chars
                     )
+                # Phase 72-part1：逐周期总击键数——各场 keyStroke 原值
+                # 相加（int；缺失 / 非法 / 负值不计入，与速度同款守卫）。
+                key_strokes = r.get("keyStroke")
+                if isinstance(key_strokes, (int, float)) and key_strokes >= 0:
+                    weekly_key_strokes[key] += int(key_strokes)
 
         current_week_start = self._today_provider() - timedelta(
             days=self._today_provider().weekday()
@@ -536,6 +575,12 @@ class TypingHistoryGateway:
                     # 取均值；与逐周期 keyAccuracy 同款均值口径（见
                     # ADR-273），仅字段不同。
                     "avgAccuracy": self._mean_accuracy(weekly_accuracies.get(key, [])),
+                    # Phase 72-part1：逐周期总击键数（次）——周期内各场
+                    # keyStroke 原值的和，int；无有效击键的周期为 0，
+                    # 不由字数或平均速度反推，不是逐周期字数 chars
+                    # （各场 charNum 原值的和）——字数计字符，击键数计
+                    # 按键（含退格等修正键）。
+                    "keyStrokes": weekly_key_strokes.get(key, 0),
                     "sessions": weekly_sessions.get(key, 0),
                 }
             )
@@ -560,6 +605,10 @@ class TypingHistoryGateway:
         # 减错误字数、下限钳制为 0，与 get_summary() 的 average_accuracy
         # 同口径，见 ADR-281；字数为 0 的场不计入，与速度同款守卫）。
         monthly_accuracies: dict[str, list[float]] = defaultdict(list)
+        # Phase 72-part1：逐周期总击键数——落入该周期的各场 keyStroke
+        # 原值（次，单场击键总数；缺失 / 非法 / 负值不计入，与速度同款
+        # 守卫）；出项时为 int，不由字数或平均速度反推。
+        monthly_key_strokes: dict[str, int] = defaultdict(int)
         monthly_sessions: dict[str, int] = defaultdict(int)
         for r in records:
             dt = self._parse_record_datetime(r.get("date"))
@@ -595,6 +644,11 @@ class TypingHistoryGateway:
                     monthly_accuracies[key].append(
                         100.0 * max(chars - errors, 0) / chars
                     )
+                # Phase 72-part1：逐周期总击键数——各场 keyStroke 原值
+                # 相加（int；缺失 / 非法 / 负值不计入，与速度同款守卫）。
+                key_strokes = r.get("keyStroke")
+                if isinstance(key_strokes, (int, float)) and key_strokes >= 0:
+                    monthly_key_strokes[key] += int(key_strokes)
 
         today = self._today_provider()
         result = []
@@ -656,6 +710,12 @@ class TypingHistoryGateway:
                     # 取均值；与逐周期 keyAccuracy 同款均值口径（见
                     # ADR-273），仅字段不同。
                     "avgAccuracy": self._mean_accuracy(monthly_accuracies.get(key, [])),
+                    # Phase 72-part1：逐周期总击键数（次）——周期内各场
+                    # keyStroke 原值的和，int；无有效击键的周期为 0，
+                    # 不由字数或平均速度反推，不是逐周期字数 chars
+                    # （各场 charNum 原值的和）——字数计字符，击键数计
+                    # 按键（含退格等修正键）。
+                    "keyStrokes": monthly_key_strokes.get(key, 0),
                     "sessions": monthly_sessions.get(key, 0),
                 }
             )

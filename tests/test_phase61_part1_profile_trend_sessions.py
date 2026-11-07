@@ -102,6 +102,8 @@ class TestGatewayTrendCarriesSessions:
             assert len(trend) == expected_len
             # Phase 71 演进：趋势项键集自 ADR-289 起恰十四项，新增逐周期
             # avgAccuracy（周期内各场正确率原值的均值，取整 1 位小数）。
+            # Phase 72 演进：趋势项键集自 ADR-291 起恰十五项，新增逐周期
+            # keyStrokes（周期内各场 keyStroke 原值的和，int）。
             assert all(
                 set(item)
                 == {
@@ -119,6 +121,7 @@ class TestGatewayTrendCarriesSessions:
                     "peakSpeed",
                     "avgPeakSpeed",
                     "avgAccuracy",
+                    "keyStrokes",
                 }
                 for item in trend
             )
@@ -277,7 +280,9 @@ class TestTrendChartSessionsMetricToggle:
             '                            ? qsTr("峰值速度")\n'
             "                            : trendChart.metricIndex === 10\n"
             '                            ? qsTr("平均峰值速度")\n'
-            '                            : qsTr("平均正确率")' in code
+            "                            : trendChart.metricIndex === 11\n"
+            '                            ? qsTr("平均正确率")\n'
+            '                            : qsTr("总击键数")' in code
         )
         # 场次分支读逐周期 sessions 原值，缺失以 0 兜底。
         assert "values.push(item && item.sessions ? Number(item.sessions) : 0)" in code
