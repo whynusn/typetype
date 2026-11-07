@@ -180,7 +180,11 @@ METRICS: tuple[Metric, ...] = (
     Metric(
         history_key="peakCodeLength",
         slice_key="peakCodeLength",
-        label="最长码长",
+        # 最短码长：单场峰值码长是会话内逐次提交 codeLength 的最小值
+        # （见 typing_events.PeaksUpdated：仅当 codeLength 更小时才更新，
+        # 码长越低越好），不是最大值；旧 label“最长码长”与该语义相反，
+        # 见 ADR-313。
+        label="最短码长",
         unit="键/字",
         value=_peak_code_length,
     ),
