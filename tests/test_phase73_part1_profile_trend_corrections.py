@@ -116,6 +116,8 @@ class TestGatewayTrendCarriesCorrections:
             assert len(trend) == expected_len
             # Phase 73 演进：趋势项键集自 ADR-293 起恰十六项，新增逐周期
             # corrections（周期内各场 correctionCount 原值的和，int）。
+            # Phase 74 演进：趋势项键集自 ADR-295 起恰十七项，新增逐周期
+            # backspaces（周期内各场 backspaceCount 原值的和，int）。
             assert all(
                 set(item)
                 == {
@@ -135,6 +137,7 @@ class TestGatewayTrendCarriesCorrections:
                     "avgAccuracy",
                     "keyStrokes",
                     "corrections",
+                    "backspaces",
                 }
                 for item in trend
             )
@@ -265,7 +268,7 @@ class TestGatewayTrendCarriesCorrections:
 
 
 class TestTrendChartCorrectionsMetricToggle:
-    def test_metric_selector_has_fourteen_items_and_defaults_to_chars(self) -> None:
+    def test_metric_selector_has_fifteen_items_and_defaults_to_chars(self) -> None:
         code = _code(_read(TREND))
         assert "id: trendMetricSelector" in code
         assert "currentIndex: 0" in code
@@ -283,6 +286,7 @@ class TestTrendChartCorrectionsMetricToggle:
         assert 'SegmentedItem { text: qsTr("平均正确率") }' in code
         assert 'SegmentedItem { text: qsTr("总击键数") }' in code
         assert 'SegmentedItem { text: qsTr("总修正次数") }' in code
+        assert 'SegmentedItem { text: qsTr("总退格次数") }' in code
         # 指标切换是纯展示切换，不调桥接、不改范围。
         assert "property int metricIndex: trendMetricSelector.currentIndex" in code
 
@@ -290,12 +294,20 @@ class TestTrendChartCorrectionsMetricToggle:
         code = _code(_read(TREND))
         assert "property real maxCorrections" in code
         assert "Number(displayData[i].corrections)" in code
+        assert "property real maxBackspaces" in code
+        assert "Number(displayData[i].backspaces)" in code
         assert "property real axisMax: metricIndex === 0" in code
-        # 总修正次数轴上限走自己的 max(5, ceil(max × 1.15))，
-        # 与错误字、正确字、场次与总击键数同款计数轴底 5、刻度取整。
-        assert "Math.max(5, Math.ceil(maxCorrections * 1.15))" in code
+        # 总退格次数轴上限走自己的 max(5, ceil(max × 1.15))，
+        # 与错误字、正确字、场次、总击键数与总修正次数同款计数轴底 5、无 100 上限；
+        # 总修正次数仍为 metricIndex === 13 显式分支、轴底 5；
         # 总击键数仍为 metricIndex === 12 显式分支、轴底 5；
         # 平均正确率仍为 metricIndex === 11 显式分支、轴封顶 100。
+        assert "Math.max(5, Math.ceil(maxBackspaces * 1.15))" in code
+        assert "Math.max(5, Math.ceil(maxCorrections * 1.15))" in code
+        assert (
+            "                : metricIndex === 13\n"
+            "                ? Math.max(5, Math.ceil(maxCorrections * 1.15))" in code
+        )
         assert (
             "                : metricIndex === 12\n"
             "                ? Math.max(5, Math.ceil(maxKeyStrokes * 1.15))" in code
@@ -305,8 +317,8 @@ class TestTrendChartCorrectionsMetricToggle:
             "                ? Math.min(100, Math.max(5, Math.ceil(maxAvgAccuracy * 1.15)))"
             in code
         )
-        # 总修正次数刻度为整数 "%d"：metricIndex === 13 不进 "%.1f" 分支；
-        # 字数、错误字、正确字、场次与总击键数仍为整数 "%d"。
+        # 总退格次数刻度为整数 "%d"：metricIndex === 14 不进 "%.1f" 分支；
+        # 字数、错误字、正确字、场次、总击键数与总修正次数仍为整数 "%d"。
         assert (
             'property string axisLabelFormat: (metricIndex === 1 || metricIndex === 4 || metricIndex === 5 || metricIndex === 7 || metricIndex === 8 || metricIndex === 9 || metricIndex === 10 || metricIndex === 11) ? "%.1f" : "%d"'
             in code
@@ -319,11 +331,14 @@ class TestTrendChartCorrectionsMetricToggle:
             '                            ? qsTr("平均正确率")\n'
             "                            : trendChart.metricIndex === 12\n"
             '                            ? qsTr("总击键数")\n'
-            '                            : qsTr("总修正次数")' in code
+            "                            : trendChart.metricIndex === 13\n"
+            '                            ? qsTr("总修正次数")\n'
+            '                            : qsTr("总退格次数")' in code
         )
-        # 绘图值：总击键数为 metricIndex === 12 显式分支、末位 else 读
-        # 逐周期 corrections 原值，缺失以 0 兜底。
+        # 绘图值：总击键数为 metricIndex === 12 显式分支、总修正次数为 metricIndex === 13 显式分支、末位 else 读
+        # 逐周期 backspaces 原值，缺失以 0 兜底。
         assert "else if (metricIndex === 12)" in code
+        assert "else if (metricIndex === 13)" in code
         assert (
             "values.push(item && item.keyStrokes ? Number(item.keyStrokes) : 0)" in code
         )
@@ -331,10 +346,18 @@ class TestTrendChartCorrectionsMetricToggle:
             "values.push(item && item.corrections ? Number(item.corrections) : 0)"
             in code
         )
+        assert (
+            "values.push(item && item.backspaces ? Number(item.backspaces) : 0)" in code
+        )
         assert code.index(
             "values.push(item && item.keyStrokes ? Number(item.keyStrokes) : 0)"
         ) < code.index(
             "values.push(item && item.corrections ? Number(item.corrections) : 0)"
+        )
+        assert code.index(
+            "values.push(item && item.corrections ? Number(item.corrections) : 0)"
+        ) < code.index(
+            "values.push(item && item.backspaces ? Number(item.backspaces) : 0)"
         )
         # 总修正次数系列用主色（计数，不另设专色），错误字仍用警示色，
         # 正确字仍用成功色。

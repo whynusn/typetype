@@ -1,0 +1,416 @@
+"""Phase 74-part1：个人中心趋势图总退格次数系列（见 ADR-295）。
+
+背景：个人中心趋势图已在 Phase 52–73-part1 下发十四指标
+（字数 / 耗时 / 错误字 / 正确字 / 正确率 / 速度 / 场次 / 最高速度 /
+键准 / 峰值速度 / 平均峰值速度 / 平均正确率 / 总击键数 / 总修正次数），
+但趋势图仍没有退格量指标：同字数同耗时同正确率同击键数同修正次数的
+两天在趋势图上看不出退格次数的差别（例如两天各打 200 字、正确率同为
+95.0、总击键同为 280、总修正同为 30，一天两场各退格 10 次、一天两场
+退格 10 与 40 次，字数与击键、修正三柱同高，总退格 20 与 50 仍需心算——
+退格次数是 session_stat backspace_count 的单场原值，见 metrics.py「退格」）。
+记录本身已有 `backspaceCount` 字段（`_normalize_record`
+以 `_safe_int` 归一化）。本轮：
+TypingHistoryGateway 趋势四粒度（小时 / 天 / 周 / 月）逐周期新增
+backspaces（周期内各场 backspaceCount 原值的和，int；无有效退格的周期
+为 0，不由字数、总击键数、总修正次数或平均速度反推，不是逐周期总修正次数
+corrections——corrections 是各场 correctionCount 原值的和，修正次数只计
+回改动作，退格次数只计退格键；与逐周期 corrections
+同款求和口径，见 ADR-293，仅字段不同）→ ProfileTrendChart 指标切换
+补第十五项“总退格次数”（字数 / 耗时 / 错误字 / 正确字 / 正确率 /
+速度 / 场次 / 最高速度 / 键准 / 峰值速度 / 平均峰值速度 / 平均正确率 /
+总击键数 / 总修正次数 / 总退格次数，缺省字数），同一柱状图按指标切换绘图值、轴上限（总退格次数
+走自己的 max(5, ceil(max × 1.15))，与错误字、正确字、场次、总击键数与
+总修正次数同款计数轴底 5、刻度取整）、刻度格式（整数 "%d"，与字数、错误字、
+正确字、场次、总击键数与总修正次数同款）与柱色（总退格次数系列用主色）；
+范围切换、横轴标签、无数据占位均不动；Bridge / 快照 / 页面链路原样不动
+（typingHistoryDailyTrend 仍走快照下发，组件不直绑桥接）。
+
+不联网、不启动 UI；QML 真实加载由 tests/ui_probe 冒烟覆盖。
+"""
+
+import re
+from datetime import date
+from pathlib import Path
+
+from src.backend.application.gateways.typing_history_gateway import (
+    TypingHistoryGateway,
+)
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+PROFILE_DIR = REPO_ROOT / "src/qml/profile"
+TREND = PROFILE_DIR / "ProfileTrendChart.qml"
+SNAPSHOT = PROFILE_DIR / "ProfileSnapshot.qml"
+PAGE = REPO_ROOT / "src/qml/pages/ProfilePage.qml"
+BRIDGE = REPO_ROOT / "src/backend/presentation/bridge.py"
+GATEWAY = REPO_ROOT / "src/backend/application/gateways/typing_history_gateway.py"
+ARCH = REPO_ROOT / "docs" / "ARCHITECTURE.md"
+
+
+def _read(path: Path) -> str:
+    return path.read_text(encoding="utf-8")
+
+
+def _code(source: str) -> str:
+    """去掉 // 行注释与 /* */ 块注释后的代码体。"""
+    source = re.sub(r"/\*.*?\*/", "", source, flags=re.DOTALL)
+    return "\n".join(
+        line for line in source.splitlines() if not line.strip().startswith("//")
+    )
+
+
+class InMemoryTypingHistoryStore:
+    def __init__(self, records=None):
+        self.data = {"version": 1, "records": records or []}
+
+    def load(self):
+        return {
+            "version": self.data.get("version", 1),
+            "records": list(self.data.get("records", [])),
+        }
+
+    def save(self, data):
+        self.data = data
+
+
+class TestGatewayTrendCarriesBackspaces:
+    def _gateway(self, records):
+        return TypingHistoryGateway(
+            InMemoryTypingHistoryStore(records),
+            today_provider=lambda: date(2026, 7, 9),
+        )
+
+    def test_all_four_granularities_carry_backspaces(self) -> None:
+        gateway = self._gateway(
+            [
+                {
+                    "date": "2026-07-09 10:00:00",
+                    "charNum": 10,
+                    "time": 120.0,
+                    "wrongNum": 2,
+                    "speed": 60.0,
+                    "keyAccuracy": 80.0,
+                    "peakSpeed": 120.0,
+                    "keyStroke": 120,
+                    "correctionCount": 7,
+                    "backspaceCount": 7,
+                },
+                {
+                    "date": "2026-07-08 10:00:00",
+                    "charNum": 5,
+                    "time": 60.0,
+                    "wrongNum": 1,
+                    "speed": 30.0,
+                    "keyAccuracy": 90.0,
+                    "peakSpeed": 90.0,
+                    "keyStroke": 60,
+                    "correctionCount": 3,
+                    "backspaceCount": 3,
+                },
+            ]
+        )
+        for period, expected_len in (
+            ("hour", 24),
+            ("day", 30),
+            ("week", 12),
+            ("month", 12),
+        ):
+            trend = gateway.get_trend(period)
+            assert len(trend) == expected_len
+            # Phase 74 演进：趋势项键集自 ADR-295 起恰十七项，新增逐周期
+            # backspaces（周期内各场 backspaceCount 原值的和，int）。
+            assert all(
+                set(item)
+                == {
+                    "date",
+                    "period",
+                    "chars",
+                    "timeSeconds",
+                    "errorChars",
+                    "correctChars",
+                    "accuracy",
+                    "speed",
+                    "maxSpeed",
+                    "sessions",
+                    "keyAccuracy",
+                    "peakSpeed",
+                    "avgPeakSpeed",
+                    "avgAccuracy",
+                    "keyStrokes",
+                    "corrections",
+                    "backspaces",
+                }
+                for item in trend
+            )
+
+    def test_backspaces_is_sum_of_session_backspaces_per_period(self) -> None:
+        # 鉴别例：两天字数同为 200、正确率同为 95.0、速度同为 60.0、
+        # 总击键同为 280、总修正同为 30，一天两场各退格 10 次、一天两场退格
+        # 10 与 40 次——chars、keyStrokes、corrections 三柱同高，
+        # backspaces 20 与 50 不再同高。
+        gateway = self._gateway(
+            [
+                {
+                    "date": "2026-07-08 10:00:00",
+                    "charNum": 100,
+                    "time": 100.0,
+                    "wrongNum": 5,
+                    "speed": 60.0,
+                    "keyStroke": 140,
+                    "correctionCount": 15,
+                    "backspaceCount": 10,
+                },
+                {
+                    "date": "2026-07-08 11:00:00",
+                    "charNum": 100,
+                    "time": 100.0,
+                    "wrongNum": 5,
+                    "speed": 60.0,
+                    "keyStroke": 140,
+                    "correctionCount": 15,
+                    "backspaceCount": 10,
+                },
+                {
+                    "date": "2026-07-09 10:00:00",
+                    "charNum": 100,
+                    "time": 100.0,
+                    "wrongNum": 5,
+                    "speed": 60.0,
+                    "keyStroke": 140,
+                    "correctionCount": 15,
+                    "backspaceCount": 10,
+                },
+                {
+                    "date": "2026-07-09 11:00:00",
+                    "charNum": 100,
+                    "time": 100.0,
+                    "wrongNum": 5,
+                    "speed": 60.0,
+                    "keyStroke": 140,
+                    "correctionCount": 15,
+                    "backspaceCount": 40,
+                },
+            ]
+        )
+        trend = gateway.get_trend("day")
+        assert trend[-2]["chars"] == trend[-1]["chars"] == 200
+        assert trend[-2]["accuracy"] == trend[-1]["accuracy"] == 95.0
+        assert trend[-2]["speed"] == trend[-1]["speed"] == 60.0
+        assert trend[-2]["keyStrokes"] == trend[-1]["keyStrokes"] == 280
+        assert trend[-2]["corrections"] == trend[-1]["corrections"] == 30
+        assert trend[-2]["backspaces"] == 20
+        assert trend[-1]["backspaces"] == 50
+        assert isinstance(trend[-1]["backspaces"], int)
+
+    def test_backspaces_zero_when_no_records(self) -> None:
+        gateway = self._gateway([])
+        trend = gateway.get_trend("day")
+        assert all(item["backspaces"] == 0 for item in trend)
+        assert all(item["chars"] == 0 for item in trend)
+
+    def test_backspaces_ignores_missing_illegal_and_negative_values(
+        self,
+    ) -> None:
+        # 缺失 / 非法 / 负值 backspaceCount 不计入（与速度同款守卫）；
+        # 浮点 backspaceCount 按 int 截断后相加（退格数为整计数）。
+        gateway = self._gateway(
+            [
+                {
+                    "date": "2026-07-07 10:00:00",
+                    "charNum": 10,
+                    "backspaceCount": -5,
+                },
+                {
+                    "date": "2026-07-07 11:00:00",
+                    "charNum": 10,
+                    "backspaceCount": "bad",
+                },
+                {
+                    "date": "2026-07-08 10:00:00",
+                    "charNum": 10,
+                    "backspaceCount": 100.9,
+                },
+                {
+                    "date": "2026-07-08 11:00:00",
+                    "charNum": 10,
+                },
+                {
+                    "date": "2026-07-09 10:00:00",
+                    "charNum": 10,
+                    "backspaceCount": 50,
+                },
+            ]
+        )
+        trend = gateway.get_trend("day")
+        assert trend[-3]["backspaces"] == 0
+        assert trend[-2]["backspaces"] == 100
+        assert trend[-1]["backspaces"] == 50
+
+    def test_backspaces_is_not_corrections(self) -> None:
+        # 总退格次数是各场 backspaceCount 原值的和，不是总修正次数：
+        # 同字两场，一场 100 字敲 100 键回改 10 次退格 20 次、一场 100 字敲
+        # 150 键回改 30 次退格 5 次，字数 200、总击键数 250、总修正次数 40、
+        # 总退格次数 25。
+        gateway = self._gateway(
+            [
+                {
+                    "date": "2026-07-09 10:00:00",
+                    "charNum": 100,
+                    "speed": 60.0,
+                    "keyStroke": 100,
+                    "correctionCount": 10,
+                    "backspaceCount": 20,
+                },
+                {
+                    "date": "2026-07-09 11:00:00",
+                    "charNum": 100,
+                    "speed": 60.0,
+                    "keyStroke": 150,
+                    "correctionCount": 30,
+                    "backspaceCount": 5,
+                },
+            ]
+        )
+        trend = gateway.get_trend("day")
+        assert trend[-1]["chars"] == 200
+        assert trend[-1]["keyStrokes"] == 250
+        assert trend[-1]["corrections"] == 40
+        assert trend[-1]["backspaces"] == 25
+
+
+class TestTrendChartBackspacesMetricToggle:
+    def test_metric_selector_has_fifteen_items_and_defaults_to_chars(self) -> None:
+        code = _code(_read(TREND))
+        assert "id: trendMetricSelector" in code
+        assert "currentIndex: 0" in code
+        assert 'SegmentedItem { text: qsTr("字数") }' in code
+        assert 'SegmentedItem { text: qsTr("耗时") }' in code
+        assert 'SegmentedItem { text: qsTr("错误字") }' in code
+        assert 'SegmentedItem { text: qsTr("正确字") }' in code
+        assert 'SegmentedItem { text: qsTr("正确率") }' in code
+        assert 'SegmentedItem { text: qsTr("速度") }' in code
+        assert 'SegmentedItem { text: qsTr("场次") }' in code
+        assert 'SegmentedItem { text: qsTr("最高速度") }' in code
+        assert 'SegmentedItem { text: qsTr("键准") }' in code
+        assert 'SegmentedItem { text: qsTr("峰值速度") }' in code
+        assert 'SegmentedItem { text: qsTr("平均峰值速度") }' in code
+        assert 'SegmentedItem { text: qsTr("平均正确率") }' in code
+        assert 'SegmentedItem { text: qsTr("总击键数") }' in code
+        assert 'SegmentedItem { text: qsTr("总修正次数") }' in code
+        assert 'SegmentedItem { text: qsTr("总退格次数") }' in code
+        # 指标切换是纯展示切换，不调桥接、不改范围。
+        assert "property int metricIndex: trendMetricSelector.currentIndex" in code
+
+    def test_backspaces_axis_max_and_label_format(self) -> None:
+        code = _code(_read(TREND))
+        assert "property real maxBackspaces" in code
+        assert "Number(displayData[i].backspaces)" in code
+        assert "property real axisMax: metricIndex === 0" in code
+        # 总退格次数轴上限走自己的 max(5, ceil(max × 1.15))，
+        # 与错误字、正确字、场次、总击键数与总修正次数同款计数轴底 5、刻度取整。
+        assert "Math.max(5, Math.ceil(maxBackspaces * 1.15))" in code
+        # 总修正次数仍为 metricIndex === 13 显式分支、轴底 5；
+        # 总击键数仍为 metricIndex === 12 显式分支、轴底 5；
+        # 平均正确率仍为 metricIndex === 11 显式分支、轴封顶 100。
+        assert (
+            "                : metricIndex === 13\n"
+            "                ? Math.max(5, Math.ceil(maxCorrections * 1.15))" in code
+        )
+        assert (
+            "                : metricIndex === 12\n"
+            "                ? Math.max(5, Math.ceil(maxKeyStrokes * 1.15))" in code
+        )
+        assert (
+            "                : metricIndex === 11\n"
+            "                ? Math.min(100, Math.max(5, Math.ceil(maxAvgAccuracy * 1.15)))"
+            in code
+        )
+        # 总退格次数刻度为整数 "%d"：metricIndex === 14 不进 "%.1f" 分支；
+        # 字数、错误字、正确字、场次、总击键数与总修正次数仍为整数 "%d"。
+        assert (
+            'property string axisLabelFormat: (metricIndex === 1 || metricIndex === 4 || metricIndex === 5 || metricIndex === 7 || metricIndex === 8 || metricIndex === 9 || metricIndex === 10 || metricIndex === 11) ? "%.1f" : "%d"'
+            in code
+        )
+        assert "labelFormat: trendChart.axisLabelFormat" in code
+        # 柱标签：总修正次数为 metricIndex === 13 显式分支、末位 else 为
+        # 总退格次数；总击键数仍为 metricIndex === 12 显式分支。
+        assert (
+            "                            : trendChart.metricIndex === 12\n"
+            '                            ? qsTr("总击键数")\n'
+            "                            : trendChart.metricIndex === 13\n"
+            '                            ? qsTr("总修正次数")\n'
+            '                            : qsTr("总退格次数")' in code
+        )
+        # 绘图值：总修正次数为 metricIndex === 13 显式分支、末位 else 读
+        # 逐周期 backspaces 原值，缺失以 0 兜底。
+        assert "else if (metricIndex === 13)" in code
+        assert (
+            "values.push(item && item.corrections ? Number(item.corrections) : 0)"
+            in code
+        )
+        assert (
+            "values.push(item && item.backspaces ? Number(item.backspaces) : 0)" in code
+        )
+        assert code.index(
+            "values.push(item && item.corrections ? Number(item.corrections) : 0)"
+        ) < code.index(
+            "values.push(item && item.backspaces ? Number(item.backspaces) : 0)"
+        )
+        # 总退格次数系列用主色（计数，不另设专色），错误字仍用警示色，
+        # 正确字仍用成功色。
+        assert "systemSuccessColor" in code
+        assert "systemCriticalColor" in code
+
+    def test_other_fourteen_branches_unchanged(self) -> None:
+        code = _code(_read(TREND))
+        assert "property real maxChars" in code
+        assert "Math.ceil(maxChars * 1.15)" in code
+        assert "property real maxTimeSeconds" in code
+        assert "Math.ceil(maxTimeSeconds * 1.15)" in code
+        assert "property real maxErrorChars" in code
+        assert "Math.max(5, Math.ceil(maxErrorChars * 1.15))" in code
+        assert "property real maxCorrectChars" in code
+        assert "Math.max(5, Math.ceil(maxCorrectChars * 1.15))" in code
+        assert "property real maxAccuracy" in code
+        assert "Math.min(100, Math.max(5, Math.ceil(maxAccuracy * 1.15)))" in code
+        assert "property real maxSpeed" in code
+        assert "Math.max(10, Math.ceil(maxSpeed * 1.15))" in code
+        assert "property real maxSessions" in code
+        assert "Math.max(5, Math.ceil(maxSessions * 1.15))" in code
+        assert "property real maxMaxSpeed" in code
+        assert "Math.max(10, Math.ceil(maxMaxSpeed * 1.15))" in code
+        assert "property real maxKeyAccuracy" in code
+        assert "Math.min(100, Math.max(5, Math.ceil(maxKeyAccuracy * 1.15)))" in code
+        assert "property real maxPeakSpeed" in code
+        assert "Math.max(10, Math.ceil(maxPeakSpeed * 1.15))" in code
+        assert "property real maxAvgPeakSpeed" in code
+        assert "Math.max(10, Math.ceil(maxAvgPeakSpeed * 1.15))" in code
+        assert "property real maxAvgAccuracy" in code
+        assert "Math.min(100, Math.max(5, Math.ceil(maxAvgAccuracy * 1.15)))" in code
+        assert "property real maxKeyStrokes" in code
+        assert "Math.max(5, Math.ceil(maxKeyStrokes * 1.15))" in code
+        assert "property real maxCorrections" in code
+        assert "Math.max(5, Math.ceil(maxCorrections * 1.15))" in code
+        assert "id: trendRangeSelector" in code
+        assert "currentIndex: 1" in code
+        assert '["hour", "day", "week", "month"][currentIndex]' in code
+        assert "appBridge.setTrendRange(range)" in code
+        assert "function formatAxisLabel(item, index)" in code
+        assert "displayData.length > 30 ? 0.45 : 0.72" in code
+        assert "暂无趋势数据" in code
+
+    def test_trend_still_fed_from_snapshot_not_bridge(self) -> None:
+        code = _code(_read(TREND))
+        assert "property var typingHistoryDailyTrend: []" in code
+        assert "appBridge.typingHistoryDailyTrend" not in code
+        assert (
+            "typingHistoryDailyTrend: profileSnapshot.typingHistoryDailyTrend"
+            in _code(_read(PAGE))
+        )
+        bridge = _read(BRIDGE)
+        assert "def typingHistoryDailyTrend" in bridge
+        assert "get_trend(self._trend_period)" in bridge
+
+    def test_architecture_mentions_phase74(self) -> None:
+        arch = _read(ARCH)
+        assert "Phase 74-part1" in arch
+        assert "ADR-295" in arch

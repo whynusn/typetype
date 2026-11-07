@@ -114,6 +114,8 @@ class TestGatewayTrendCarriesKeyStrokes:
             # keyStrokes（周期内各场 keyStroke 原值的和，int）。
             # Phase 73 演进：趋势项键集自 ADR-293 起恰十六项，新增逐周期
             # corrections（周期内各场 correctionCount 原值的和，int）。
+            # Phase 74 演进：趋势项键集自 ADR-295 起恰十七项，新增逐周期
+            # backspaces（周期内各场 backspaceCount 原值的和，int）。
             assert all(
                 set(item)
                 == {
@@ -133,6 +135,7 @@ class TestGatewayTrendCarriesKeyStrokes:
                     "avgAccuracy",
                     "keyStrokes",
                     "corrections",
+                    "backspaces",
                 }
                 for item in trend
             )
@@ -255,7 +258,7 @@ class TestGatewayTrendCarriesKeyStrokes:
 
 
 class TestTrendChartKeyStrokesMetricToggle:
-    def test_metric_selector_has_fourteen_items_and_defaults_to_chars(self) -> None:
+    def test_metric_selector_has_fifteen_items_and_defaults_to_chars(self) -> None:
         code = _code(_read(TREND))
         assert "id: trendMetricSelector" in code
         assert "currentIndex: 0" in code
@@ -299,15 +302,15 @@ class TestTrendChartKeyStrokesMetricToggle:
             "                ? Math.min(100, Math.max(5, Math.ceil(maxAvgAccuracy * 1.15)))"
             in code
         )
-        # 总修正次数刻度为整数 "%d"：metricIndex === 13 不进 "%.1f" 分支；
-        # 字数、错误字、正确字、场次与总击键数仍为整数 "%d"。
+        # 总退格次数刻度为整数 "%d"：metricIndex === 14 不进 "%.1f" 分支；
+        # 字数、错误字、正确字、场次、总击键数与总修正次数仍为整数 "%d"。
         assert (
             'property string axisLabelFormat: (metricIndex === 1 || metricIndex === 4 || metricIndex === 5 || metricIndex === 7 || metricIndex === 8 || metricIndex === 9 || metricIndex === 10 || metricIndex === 11) ? "%.1f" : "%d"'
             in code
         )
         assert "labelFormat: trendChart.axisLabelFormat" in code
-        # 柱标签：总击键数为 metricIndex === 12 显式分支、末位 else 为
-        # 总修正次数；平均正确率为 metricIndex === 11 显式分支，平均峰值速度仍为 metricIndex === 10 显式分支。
+        # 柱标签：总击键数为 metricIndex === 12 显式分支、总修正次数为 metricIndex === 13 显式分支、末位 else 为
+        # 总退格次数；平均正确率为 metricIndex === 11 显式分支，平均峰值速度仍为 metricIndex === 10 显式分支。
         assert (
             "                            : trendChart.metricIndex === 10\n"
             '                            ? qsTr("平均峰值速度")\n'
@@ -315,10 +318,12 @@ class TestTrendChartKeyStrokesMetricToggle:
             '                            ? qsTr("平均正确率")\n'
             "                            : trendChart.metricIndex === 12\n"
             '                            ? qsTr("总击键数")\n'
-            '                            : qsTr("总修正次数")' in code
+            "                            : trendChart.metricIndex === 13\n"
+            '                            ? qsTr("总修正次数")\n'
+            '                            : qsTr("总退格次数")' in code
         )
-        # 绘图值：总击键数为 metricIndex === 12 显式分支、末位 else 读
-        # 逐周期 corrections 原值，缺失以 0 兜底。
+        # 绘图值：总击键数为 metricIndex === 12 显式分支、总修正次数为 metricIndex === 13 显式分支、末位 else 读
+        # 逐周期 backspaces 原值，缺失以 0 兜底。
         assert "else if (metricIndex === 11)" in code
         assert (
             "values.push(item && item.avgAccuracy ? Number(item.avgAccuracy) : 0)"

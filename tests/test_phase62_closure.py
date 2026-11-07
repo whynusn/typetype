@@ -72,6 +72,7 @@ METRIC_LABELS = [
     "平均正确率",
     "总击键数",
     "总修正次数",
+    "总退格次数",
 ]
 TREND_KEYS = {
     "date",
@@ -90,6 +91,7 @@ TREND_KEYS = {
     "avgAccuracy",
     "keyStrokes",
     "corrections",
+    "backspaces",
 }
 
 
@@ -265,11 +267,13 @@ class TestGatewayTrendMaxSpeedCaliber:
             # keyStrokes（周期内各场 keyStroke 原值的和，int）。
             # Phase 73 演进：趋势项键集自 ADR-293 起恰十六项，新增逐周期
             # corrections（周期内各场 correctionCount 原值的和，int）。
+            # Phase 74 演进：趋势项键集自 ADR-295 起恰十七项，新增逐周期
+            # backspaces（周期内各场 backspaceCount 原值的和，int）。
             assert all(set(item) == TREND_KEYS for item in trend)
 
 
 class TestTrendChartMaxSpeedMetric:
-    def test_metric_selector_has_fourteen_items_in_order_defaults_to_chars(
+    def test_metric_selector_has_fifteen_items_in_order_defaults_to_chars(
         self,
     ) -> None:
         code = _code(_read(TREND))
@@ -280,7 +284,7 @@ class TestTrendChartMaxSpeedMetric:
             for label in METRIC_LABELS
         ]
         assert positions == sorted(positions), (
-            "十四指标顺序必须为字数 / 耗时 / 错误字 / 正确字 / 正确率 / 速度 / 场次 / 最高速度 / 键准 / 峰值速度 / 平均峰值速度 / 平均正确率 / 总击键数 / 总修正次数"
+            "十五指标顺序必须为字数 / 耗时 / 错误字 / 正确字 / 正确率 / 速度 / 场次 / 最高速度 / 键准 / 峰值速度 / 平均峰值速度 / 平均正确率 / 总击键数 / 总修正次数 / 总退格次数"
         )
         assert "property int metricIndex: trendMetricSelector.currentIndex" in code
 
@@ -299,8 +303,8 @@ class TestTrendChartMaxSpeedMetric:
 
     def test_max_speed_bar_label_last_and_primary_color(self) -> None:
         code = _code(_read(TREND))
-        # Phase 73 演进：柱标签链末位为总修正次数；总击键数自 ADR-293 起为
-        # metricIndex === 12 显式分支，平均正确率为 metricIndex === 11 显式分支，平均峰值速度为 metricIndex === 10 显式分支，峰值速度仍为 metricIndex === 9。
+        # Phase 74 演进：柱标签链末位为总退格次数；总修正次数自 ADR-295 起为
+        # metricIndex === 13 显式分支，总击键数为 metricIndex === 12 显式分支，平均正确率为 metricIndex === 11 显式分支，平均峰值速度为 metricIndex === 10 显式分支，峰值速度仍为 metricIndex === 9。
         assert (
             "                            : trendChart.metricIndex === 5\n"
             '                            ? qsTr("速度")\n'
@@ -318,7 +322,9 @@ class TestTrendChartMaxSpeedMetric:
             '                            ? qsTr("平均正确率")\n'
             "                            : trendChart.metricIndex === 12\n"
             '                            ? qsTr("总击键数")\n'
-            '                            : qsTr("总修正次数")' in code
+            "                            : trendChart.metricIndex === 13\n"
+            '                            ? qsTr("总修正次数")\n'
+            '                            : qsTr("总退格次数")' in code
         )
         # 柱色链只有错误字（2）警示色、正确字（3）成功色，其余
         # （含最高速度）均走主色 primaryColor。

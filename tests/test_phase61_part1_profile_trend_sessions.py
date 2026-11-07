@@ -106,6 +106,8 @@ class TestGatewayTrendCarriesSessions:
             # keyStrokes（周期内各场 keyStroke 原值的和，int）。
             # Phase 73 演进：趋势项键集自 ADR-293 起恰十六项，新增逐周期
             # corrections（周期内各场 correctionCount 原值的和，int）。
+            # Phase 74 演进：趋势项键集自 ADR-295 起恰十七项，新增逐周期
+            # backspaces（周期内各场 backspaceCount 原值的和，int）。
             assert all(
                 set(item)
                 == {
@@ -125,6 +127,7 @@ class TestGatewayTrendCarriesSessions:
                     "avgAccuracy",
                     "keyStrokes",
                     "corrections",
+                    "backspaces",
                 }
                 for item in trend
             )
@@ -287,7 +290,9 @@ class TestTrendChartSessionsMetricToggle:
             '                            ? qsTr("平均正确率")\n'
             "                            : trendChart.metricIndex === 12\n"
             '                            ? qsTr("总击键数")\n'
-            '                            : qsTr("总修正次数")' in code
+            "                            : trendChart.metricIndex === 13\n"
+            '                            ? qsTr("总修正次数")\n'
+            '                            : qsTr("总退格次数")' in code
         )
         # 场次分支读逐周期 sessions 原值，缺失以 0 兜底。
         assert "values.push(item && item.sessions ? Number(item.sessions) : 0)" in code
