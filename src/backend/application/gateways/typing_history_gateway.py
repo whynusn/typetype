@@ -149,7 +149,7 @@ class TypingHistoryGateway:
         }
 
     def get_trend(self, period: str = "day") -> list[dict[str, Any]]:
-        """返回指定粒度的趋势（字数 / 总耗时 / 错误字数 / 正确字数 / 正确率 / 速度 / 最高速度 / 场次 / 平均键准 / 场内峰值速度 / 平均峰值速度 / 平均正确率 / 总击键数 / 总修正次数 / 总退格次数，按时间升序）。"""
+        """返回指定粒度的趋势（字数 / 总耗时 / 错误字数 / 正确字数 / 正确率 / 速度 / 最高速度 / 场次 / 平均键准 / 场内峰值速度 / 平均峰值速度 / 平均正确率 / 总击键数 / 总修正次数 / 总退格次数 / 总标顶次数，按时间升序）。"""
         if period == "hour":
             return self._get_hourly_trend()
         if period == "week":
@@ -190,6 +190,10 @@ class TypingHistoryGateway:
         # 原值（次，单场退格次数；缺失 / 非法 / 负值不计入，与速度同款
         # 守卫）；出项时为 int，不由字数、总击键数、总修正次数或平均速度反推。
         daily_backspaces: dict[str, int] = defaultdict(int)
+        # Phase 75-part1：逐周期总标顶次数——落入该周期的各场 biaoDingCount
+        # 原值（次，单场标顶次数；缺失 / 非法 / 负值不计入，与速度同款
+        # 守卫）；出项时为 int，不由字数、总击键数、总修正次数、总退格次数或平均速度反推。
+        daily_biao_dings: dict[str, int] = defaultdict(int)
         # Phase 61-part1：逐周期场次——落入该周期的记录条数（int，
         # 与 get_summary() 的 total_sessions 同口径；日期无法解析
         # 的记录不计入，与字数 / 耗时等聚合口径一致）。
@@ -248,6 +252,11 @@ class TypingHistoryGateway:
                 backspaces = r.get("backspaceCount")
                 if isinstance(backspaces, (int, float)) and backspaces >= 0:
                     daily_backspaces[date_key] += int(backspaces)
+                # Phase 75-part1：逐周期总标顶次数——各场 biaoDingCount 原值
+                # 相加（int；缺失 / 非法 / 负值不计入，与速度同款守卫）。
+                biao_dings = r.get("biaoDingCount")
+                if isinstance(biao_dings, (int, float)) and biao_dings >= 0:
+                    daily_biao_dings[date_key] += int(biao_dings)
 
         today = self._today_provider()
 
@@ -337,6 +346,12 @@ class TypingHistoryGateway:
                     # corrections（各场 correctionCount 原值的和）——修正次数只计回改动作，
                     # 退格次数只计退格键。
                     "backspaces": daily_backspaces.get(key, 0),
+                    # Phase 75-part1：逐周期总标顶次数（次）——周期内各场
+                    # biaoDingCount 原值的和，int；无有效标顶的周期为 0，
+                    # 不由字数、总击键数、总修正次数、总退格次数或平均速度反推，不是逐周期总退格次数
+                    # backspaces（各场 backspaceCount 原值的和）——退格次数只计退格键，
+                    # 标顶次数只计标点顶字上屏。
+                    "biaoDings": daily_biao_dings.get(key, 0),
                     # Phase 61-part1：逐周期场次——落入该周期的记录条数，
                     # int，无记录的周期为 0，不由字数或总耗时反推。
                     "sessions": daily_sessions.get(key, 0),
@@ -375,6 +390,10 @@ class TypingHistoryGateway:
         # 原值（次，单场退格次数；缺失 / 非法 / 负值不计入，与速度同款
         # 守卫）；出项时为 int，不由字数、总击键数、总修正次数或平均速度反推。
         hourly_backspaces: dict[str, int] = defaultdict(int)
+        # Phase 75-part1：逐周期总标顶次数——落入该周期的各场 biaoDingCount
+        # 原值（次，单场标顶次数；缺失 / 非法 / 负值不计入，与速度同款
+        # 守卫）；出项时为 int，不由字数、总击键数、总修正次数、总退格次数或平均速度反推。
+        hourly_biao_dings: dict[str, int] = defaultdict(int)
         hourly_sessions: dict[str, int] = defaultdict(int)
         for r in records:
             dt = self._parse_record_datetime(r.get("date"))
@@ -425,6 +444,11 @@ class TypingHistoryGateway:
                 backspaces = r.get("backspaceCount")
                 if isinstance(backspaces, (int, float)) and backspaces >= 0:
                     hourly_backspaces[key] += int(backspaces)
+                # Phase 75-part1：逐周期总标顶次数——各场 biaoDingCount 原值
+                # 相加（int；缺失 / 非法 / 负值不计入，与速度同款守卫）。
+                biao_dings = r.get("biaoDingCount")
+                if isinstance(biao_dings, (int, float)) and biao_dings >= 0:
+                    hourly_biao_dings[key] += int(biao_dings)
 
         today_start = datetime.combine(self._today_provider(), time.min)
         result = []
@@ -504,6 +528,12 @@ class TypingHistoryGateway:
                     # corrections（各场 correctionCount 原值的和）——修正次数只计回改动作，
                     # 退格次数只计退格键。
                     "backspaces": hourly_backspaces.get(key, 0),
+                    # Phase 75-part1：逐周期总标顶次数（次）——周期内各场
+                    # biaoDingCount 原值的和，int；无有效标顶的周期为 0，
+                    # 不由字数、总击键数、总修正次数、总退格次数或平均速度反推，不是逐周期总退格次数
+                    # backspaces（各场 backspaceCount 原值的和）——退格次数只计退格键，
+                    # 标顶次数只计标点顶字上屏。
+                    "biaoDings": hourly_biao_dings.get(key, 0),
                     "sessions": hourly_sessions.get(key, 0),
                 }
             )
@@ -540,6 +570,10 @@ class TypingHistoryGateway:
         # 原值（次，单场退格次数；缺失 / 非法 / 负值不计入，与速度同款
         # 守卫）；出项时为 int，不由字数、总击键数、总修正次数或平均速度反推。
         weekly_backspaces: dict[str, int] = defaultdict(int)
+        # Phase 75-part1：逐周期总标顶次数——落入该周期的各场 biaoDingCount
+        # 原值（次，单场标顶次数；缺失 / 非法 / 负值不计入，与速度同款
+        # 守卫）；出项时为 int，不由字数、总击键数、总修正次数、总退格次数或平均速度反推。
+        weekly_biao_dings: dict[str, int] = defaultdict(int)
         weekly_sessions: dict[str, int] = defaultdict(int)
         for r in records:
             dt = self._parse_record_datetime(r.get("date"))
@@ -590,6 +624,11 @@ class TypingHistoryGateway:
                 backspaces = r.get("backspaceCount")
                 if isinstance(backspaces, (int, float)) and backspaces >= 0:
                     weekly_backspaces[key] += int(backspaces)
+                # Phase 75-part1：逐周期总标顶次数——各场 biaoDingCount 原值
+                # 相加（int；缺失 / 非法 / 负值不计入，与速度同款守卫）。
+                biao_dings = r.get("biaoDingCount")
+                if isinstance(biao_dings, (int, float)) and biao_dings >= 0:
+                    weekly_biao_dings[key] += int(biao_dings)
 
         current_week_start = self._today_provider() - timedelta(
             days=self._today_provider().weekday()
@@ -671,6 +710,12 @@ class TypingHistoryGateway:
                     # corrections（各场 correctionCount 原值的和）——修正次数只计回改动作，
                     # 退格次数只计退格键。
                     "backspaces": weekly_backspaces.get(key, 0),
+                    # Phase 75-part1：逐周期总标顶次数（次）——周期内各场
+                    # biaoDingCount 原值的和，int；无有效标顶的周期为 0，
+                    # 不由字数、总击键数、总修正次数、总退格次数或平均速度反推，不是逐周期总退格次数
+                    # backspaces（各场 backspaceCount 原值的和）——退格次数只计退格键，
+                    # 标顶次数只计标点顶字上屏。
+                    "biaoDings": weekly_biao_dings.get(key, 0),
                     "sessions": weekly_sessions.get(key, 0),
                 }
             )
@@ -707,6 +752,10 @@ class TypingHistoryGateway:
         # 原值（次，单场退格次数；缺失 / 非法 / 负值不计入，与速度同款
         # 守卫）；出项时为 int，不由字数、总击键数、总修正次数或平均速度反推。
         monthly_backspaces: dict[str, int] = defaultdict(int)
+        # Phase 75-part1：逐周期总标顶次数——落入该周期的各场 biaoDingCount
+        # 原值（次，单场标顶次数；缺失 / 非法 / 负值不计入，与速度同款
+        # 守卫）；出项时为 int，不由字数、总击键数、总修正次数、总退格次数或平均速度反推。
+        monthly_biao_dings: dict[str, int] = defaultdict(int)
         monthly_sessions: dict[str, int] = defaultdict(int)
         for r in records:
             dt = self._parse_record_datetime(r.get("date"))
@@ -757,6 +806,11 @@ class TypingHistoryGateway:
                 backspaces = r.get("backspaceCount")
                 if isinstance(backspaces, (int, float)) and backspaces >= 0:
                     monthly_backspaces[key] += int(backspaces)
+                # Phase 75-part1：逐周期总标顶次数——各场 biaoDingCount 原值
+                # 相加（int；缺失 / 非法 / 负值不计入，与速度同款守卫）。
+                biao_dings = r.get("biaoDingCount")
+                if isinstance(biao_dings, (int, float)) and biao_dings >= 0:
+                    monthly_biao_dings[key] += int(biao_dings)
 
         today = self._today_provider()
         result = []
@@ -836,6 +890,12 @@ class TypingHistoryGateway:
                     # corrections（各场 correctionCount 原值的和）——修正次数只计回改动作，
                     # 退格次数只计退格键。
                     "backspaces": monthly_backspaces.get(key, 0),
+                    # Phase 75-part1：逐周期总标顶次数（次）——周期内各场
+                    # biaoDingCount 原值的和，int；无有效标顶的周期为 0，
+                    # 不由字数、总击键数、总修正次数、总退格次数或平均速度反推，不是逐周期总退格次数
+                    # backspaces（各场 backspaceCount 原值的和）——退格次数只计退格键，
+                    # 标顶次数只计标点顶字上屏。
+                    "biaoDings": monthly_biao_dings.get(key, 0),
                     "sessions": monthly_sessions.get(key, 0),
                 }
             )

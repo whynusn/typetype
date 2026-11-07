@@ -118,6 +118,8 @@ class TestGatewayTrendCarriesCorrections:
             # corrections（周期内各场 correctionCount 原值的和，int）。
             # Phase 74 演进：趋势项键集自 ADR-295 起恰十七项，新增逐周期
             # backspaces（周期内各场 backspaceCount 原值的和，int）。
+            # Phase 75 演进：趋势项键集自 ADR-297 起恰十八项，新增逐周期
+            # biaoDings（周期内各场 biaoDingCount 原值的和，int）。
             assert all(
                 set(item)
                 == {
@@ -138,6 +140,7 @@ class TestGatewayTrendCarriesCorrections:
                     "keyStrokes",
                     "corrections",
                     "backspaces",
+                    "biaoDings",
                 }
                 for item in trend
             )
@@ -268,7 +271,7 @@ class TestGatewayTrendCarriesCorrections:
 
 
 class TestTrendChartCorrectionsMetricToggle:
-    def test_metric_selector_has_fifteen_items_and_defaults_to_chars(self) -> None:
+    def test_metric_selector_has_sixteen_items_and_defaults_to_chars(self) -> None:
         code = _code(_read(TREND))
         assert "id: trendMetricSelector" in code
         assert "currentIndex: 0" in code
@@ -333,10 +336,12 @@ class TestTrendChartCorrectionsMetricToggle:
             '                            ? qsTr("总击键数")\n'
             "                            : trendChart.metricIndex === 13\n"
             '                            ? qsTr("总修正次数")\n'
-            '                            : qsTr("总退格次数")' in code
+            "                            : trendChart.metricIndex === 14\n"
+            '                            ? qsTr("总退格次数")\n'
+            '                            : qsTr("总标顶次数")' in code
         )
-        # 绘图值：总击键数为 metricIndex === 12 显式分支、总修正次数为 metricIndex === 13 显式分支、末位 else 读
-        # 逐周期 backspaces 原值，缺失以 0 兜底。
+        # 绘图值：总击键数为 metricIndex === 12 显式分支、总修正次数为 metricIndex === 13 显式分支、总退格次数为 metricIndex === 14 显式分支、末位 else 读
+        # 逐周期 biaoDings 原值，缺失以 0 兜底。
         assert "else if (metricIndex === 12)" in code
         assert "else if (metricIndex === 13)" in code
         assert (

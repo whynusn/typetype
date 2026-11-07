@@ -113,6 +113,8 @@ class TestGatewayTrendCarriesPeakSpeed:
             # corrections（周期内各场 correctionCount 原值的和，int）。
             # Phase 74 演进：趋势项键集自 ADR-295 起恰十七项，新增逐周期
             # backspaces（周期内各场 backspaceCount 原值的和，int）。
+            # Phase 75 演进：趋势项键集自 ADR-297 起恰十八项，新增逐周期
+            # biaoDings（周期内各场 biaoDingCount 原值的和，int）。
             assert all(
                 set(item)
                 == {
@@ -133,6 +135,7 @@ class TestGatewayTrendCarriesPeakSpeed:
                     "keyStrokes",
                     "corrections",
                     "backspaces",
+                    "biaoDings",
                 }
                 for item in trend
             )
@@ -250,7 +253,7 @@ class TestGatewayTrendCarriesPeakSpeed:
 
 
 class TestTrendChartPeakSpeedMetricToggle:
-    def test_metric_selector_has_fifteen_items_and_defaults_to_chars(self) -> None:
+    def test_metric_selector_has_sixteen_items_and_defaults_to_chars(self) -> None:
         code = _code(_read(TREND))
         assert "id: trendMetricSelector" in code
         assert "currentIndex: 0" in code
@@ -300,7 +303,9 @@ class TestTrendChartPeakSpeedMetricToggle:
             '                            ? qsTr("总击键数")\n'
             "                            : trendChart.metricIndex === 13\n"
             '                            ? qsTr("总修正次数")\n'
-            '                            : qsTr("总退格次数")' in code
+            "                            : trendChart.metricIndex === 14\n"
+            '                            ? qsTr("总退格次数")\n'
+            '                            : qsTr("总标顶次数")' in code
         )
         # 峰值速度分支读逐周期 peakSpeed 原值，缺失以 0 兜底。
         assert (
@@ -308,7 +313,7 @@ class TestTrendChartPeakSpeedMetricToggle:
         )
         # 峰值速度系列用主色（速率量纲，不另设专色），错误字仍用警示色，
         # 正确字仍用成功色；平均峰值速度是五条链（轴上限 / 绘图值 / 柱标签 /
-        # 刻度格式）的 metricIndex === 10 显式分支，平均正确率为 metricIndex === 11 显式分支、总击键数为 metricIndex === 12 显式分支、总修正次数为 metricIndex === 13 显式分支、末位 else 为总退格次数，峰值速度为 metricIndex === 9 显式分支。
+        # 刻度格式）的 metricIndex === 10 显式分支，平均正确率为 metricIndex === 11 显式分支、总击键数为 metricIndex === 12 显式分支、总修正次数为 metricIndex === 13 显式分支、总退格次数为 metricIndex === 14 显式分支、末位 else 为总标顶次数，峰值速度为 metricIndex === 9 显式分支。
         assert "systemSuccessColor" in code
         assert "systemCriticalColor" in code
 

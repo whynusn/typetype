@@ -14,7 +14,8 @@ import "../components"
 // 补平均正确率第十二指标，Phase 72-part1
 // 补总击键数第十三指标，Phase 73-part1
 // 补总修正次数第十四指标，Phase 74-part1
-// 补总退格次数第十五指标）
+// 补总退格次数第十五指标，Phase 75-part1
+// 补总标顶次数第十六指标）
 // + 趋势范围切换 + 柱状趋势图 + 自定义横轴标签 + 无数据占位。
 // 范围切换、指标切换、趋势数据派生（最大值/轴上限/标签步长/
 // 绘图区几何/图表值与分类）、横轴标签格式化与无数据占位自洽于
@@ -61,6 +62,7 @@ Frame {
             // Phase 72-part1：补第十三指标“总击键数”，仍缺省字数；
             // Phase 73-part1：补第十四指标“总修正次数”，仍缺省字数；
             // Phase 74-part1：补第十五指标“总退格次数”，仍缺省字数；
+            // Phase 75-part1：补第十六指标“总标顶次数”，仍缺省字数；
             // 只切换本组件的绘图指标，不调 appBridge、不改范围切换。
             Segmented {
                 id: trendMetricSelector
@@ -81,6 +83,7 @@ Frame {
                 SegmentedItem { text: qsTr("总击键数") }
                 SegmentedItem { text: qsTr("总修正次数") }
                 SegmentedItem { text: qsTr("总退格次数") }
+                SegmentedItem { text: qsTr("总标顶次数") }
             }
 
             Segmented {
@@ -136,6 +139,8 @@ Frame {
             // Phase 73-part1：补第十四指标（13 总修正次数），十四指标各走
             // 自己的最大值与轴上限，不共轴、不双轴。
             // Phase 74-part1：补第十五指标（14 总退格次数），十五指标各走
+            // 自己的最大值与轴上限，不共轴、不双轴。
+            // Phase 75-part1：补第十六指标（15 总标顶次数），十六指标各走
             // 自己的最大值与轴上限，不共轴、不双轴。
             property int metricIndex: trendMetricSelector.currentIndex
             property real maxChars: {
@@ -291,6 +296,17 @@ Frame {
                 }
                 return m;
             }
+            // Phase 75-part1：总标顶次数最大值，逐周期 biaoDings 原值
+            // （次，int）；缺失 / 非法以 0 兜底，与总退格次数分支同款
+            // （计数，轴底 5、刻度取整）。
+            property real maxBiaoDings: {
+                var m = 1.0;
+                for (var i = 0; i < displayData.length; i++) {
+                    var b = displayData[i] ? Number(displayData[i].biaoDings) : 0;
+                    if (!isNaN(b) && b > m) m = b;
+                }
+                return m;
+            }
             property real axisMax: metricIndex === 0
                 ? Math.max(10, Math.ceil(maxChars * 1.15))
                 : metricIndex === 1
@@ -319,7 +335,9 @@ Frame {
                 ? Math.max(5, Math.ceil(maxKeyStrokes * 1.15))
                 : metricIndex === 13
                 ? Math.max(5, Math.ceil(maxCorrections * 1.15))
-                : Math.max(5, Math.ceil(maxBackspaces * 1.15))
+                : metricIndex === 14
+                ? Math.max(5, Math.ceil(maxBackspaces * 1.15))
+                : Math.max(5, Math.ceil(maxBiaoDings * 1.15))
             // Phase 55-part1：正确率刻度一位小数（与耗时同款，设置页
             // 按日趋势错误率分图亦为 "%.1f"），字数、错误字与正确字
             // 仍为整数 "%d"。
@@ -343,6 +361,8 @@ Frame {
             // 错误字、正确字、场次与总击键数同款），轴上限条件不改。
             // Phase 74-part1：总退格次数刻度为整数 "%d"（计数，与字数、
             // 错误字、正确字、场次、总击键数与总修正次数同款），轴上限条件不改。
+            // Phase 75-part1：总标顶次数刻度为整数 "%d"（计数，与字数、
+            // 错误字、正确字、场次、总击键数、总修正次数与总退格次数同款），轴上限条件不改。
             property string axisLabelFormat: (metricIndex === 1 || metricIndex === 4 || metricIndex === 5 || metricIndex === 7 || metricIndex === 8 || metricIndex === 9 || metricIndex === 10 || metricIndex === 11) ? "%.1f" : "%d"
             property int labelStride: displayData.length > 30 ? 6 : (displayData.length > 14 ? 3 : 1)
             property real plotLeft: trendChartView.plotArea ? trendChartView.plotArea.x : 42
@@ -381,6 +401,8 @@ Frame {
                     // （次，int），缺失以 0 兜底。
                     // Phase 74-part1：总退格次数取逐周期 backspaces 原值
                     // （次，int），缺失以 0 兜底。
+                    // Phase 75-part1：总标顶次数取逐周期 biaoDings 原值
+                    // （次，int），缺失以 0 兜底。
                     if (metricIndex === 0)
                         values.push(item && item.chars ? Number(item.chars) : 0)
                     else if (metricIndex === 1)
@@ -409,8 +431,10 @@ Frame {
                         values.push(item && item.keyStrokes ? Number(item.keyStrokes) : 0)
                     else if (metricIndex === 13)
                         values.push(item && item.corrections ? Number(item.corrections) : 0)
-                    else
+                    else if (metricIndex === 14)
                         values.push(item && item.backspaces ? Number(item.backspaces) : 0)
+                    else
+                        values.push(item && item.biaoDings ? Number(item.biaoDings) : 0)
                 }
                 return values
             }
@@ -509,7 +533,9 @@ Frame {
                             ? qsTr("总击键数")
                             : trendChart.metricIndex === 13
                             ? qsTr("总修正次数")
-                            : qsTr("总退格次数")
+                            : trendChart.metricIndex === 14
+                            ? qsTr("总退格次数")
+                            : qsTr("总标顶次数")
                         values: trendChart.chartValues
                         // Phase 53-part1：错误字系列用警示色（与 Phase 34
                         // 错误字数折线图同款 systemCriticalColor），
@@ -539,6 +565,8 @@ Frame {
                         // 专色；与字数 / 耗时 / 正确率 / 速度 / 场次 / 最高速度 / 键准 / 峰值速度 / 平均峰值速度 / 平均正确率 / 总击键数同款 primaryColor）。
                         // Phase 74-part1：总退格次数系列亦用主色（计数，不另设
                         // 专色；与字数 / 耗时 / 正确率 / 速度 / 场次 / 最高速度 / 键准 / 峰值速度 / 平均峰值速度 / 平均正确率 / 总击键数 / 总修正次数同款 primaryColor）。
+                        // Phase 75-part1：总标顶次数系列亦用主色（计数，不另设
+                        // 专色；与字数 / 耗时 / 正确率 / 速度 / 场次 / 最高速度 / 键准 / 峰值速度 / 平均峰值速度 / 平均正确率 / 总击键数 / 总修正次数 / 总退格次数同款 primaryColor）。
                         color: trendChart.metricIndex === 2
                             ? Theme.currentTheme.colors.systemCriticalColor
                             : trendChart.metricIndex === 3

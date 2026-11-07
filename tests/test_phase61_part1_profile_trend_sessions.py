@@ -108,6 +108,8 @@ class TestGatewayTrendCarriesSessions:
             # corrections（周期内各场 correctionCount 原值的和，int）。
             # Phase 74 演进：趋势项键集自 ADR-295 起恰十七项，新增逐周期
             # backspaces（周期内各场 backspaceCount 原值的和，int）。
+            # Phase 75 演进：趋势项键集自 ADR-297 起恰十八项，新增逐周期
+            # biaoDings（周期内各场 biaoDingCount 原值的和，int）。
             assert all(
                 set(item)
                 == {
@@ -128,6 +130,7 @@ class TestGatewayTrendCarriesSessions:
                     "keyStrokes",
                     "corrections",
                     "backspaces",
+                    "biaoDings",
                 }
                 for item in trend
             )
@@ -292,7 +295,9 @@ class TestTrendChartSessionsMetricToggle:
             '                            ? qsTr("总击键数")\n'
             "                            : trendChart.metricIndex === 13\n"
             '                            ? qsTr("总修正次数")\n'
-            '                            : qsTr("总退格次数")' in code
+            "                            : trendChart.metricIndex === 14\n"
+            '                            ? qsTr("总退格次数")\n'
+            '                            : qsTr("总标顶次数")' in code
         )
         # 场次分支读逐周期 sessions 原值，缺失以 0 兜底。
         assert "values.push(item && item.sessions ? Number(item.sessions) : 0)" in code

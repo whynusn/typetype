@@ -19,7 +19,7 @@ average_accuracy 是各场正确率原值的均值；见 ADR-283：
 正确字数 / 字数，avgAccuracy 是各场正确率的均值；趋势项键集
 自此恰为 {date, period, chars, timeSeconds, errorChars,
 correctChars, accuracy, speed, maxSpeed, sessions, keyAccuracy,
-peakSpeed, avgPeakSpeed, avgAccuracy, keyStrokes, corrections, backspaces} 十七项；ProfileTrendChart
+peakSpeed, avgPeakSpeed, avgAccuracy, keyStrokes, corrections, backspaces, biaoDings} 十八项；ProfileTrendChart
 指标切换补第十二项“平均正确率”（字数 / 耗时 / 错误字 / 正确字 /
 正确率 / 速度 / 场次 / 最高速度 / 键准 / 峰值速度 / 平均峰值速度 /
 平均正确率，缺省字数，纯展示切换、不调桥接）→ 同一柱状图按指标
@@ -81,6 +81,7 @@ METRIC_LABELS = [
     "总击键数",
     "总修正次数",
     "总退格次数",
+    "总标顶次数",
 ]
 CARD_LABELS = [
     "今日字数",
@@ -126,6 +127,7 @@ TREND_KEY_SET = {
     "keyStrokes",
     "corrections",
     "backspaces",
+    "biaoDings",
 }
 
 
@@ -365,7 +367,7 @@ class TestGatewayAvgAccuracyCaliber:
 
 
 class TestTrendChartAvgAccuracyMetric:
-    def test_metric_selector_has_fifteen_items_in_order_defaults_to_chars(
+    def test_metric_selector_has_sixteen_items_in_order_defaults_to_chars(
         self,
     ) -> None:
         code = _code(_read(TREND))
@@ -376,9 +378,9 @@ class TestTrendChartAvgAccuracyMetric:
             for label in METRIC_LABELS
         ]
         assert positions == sorted(positions), (
-            "十五指标顺序必须为字数 / 耗时 / 错误字 / 正确字 / 正确率 / "
+            "十六指标顺序必须为字数 / 耗时 / 错误字 / 正确字 / 正确率 / "
             "速度 / 场次 / 最高速度 / 键准 / 峰值速度 / 平均峰值速度 / "
-            "平均正确率 / 总击键数 / 总修正次数 / 总退格次数，总退格次数末位"
+            "平均正确率 / 总击键数 / 总修正次数 / 总退格次数 / 总标顶次数，总标顶次数末位"
         )
         # 指标切换是纯展示切换，不调桥接、不改范围。
         assert "property int metricIndex: trendMetricSelector.currentIndex" in code
@@ -402,7 +404,7 @@ class TestTrendChartAvgAccuracyMetric:
     def test_avg_accuracy_bar_label_and_values_and_color(self) -> None:
         code = _code(_read(TREND))
         # 柱标签：峰值速度为 metricIndex === 9 显式分支、平均峰值速度为
-        # metricIndex === 10 显式分支、平均正确率为 metricIndex === 11 显式分支、总击键数为 metricIndex === 12 显式分支、总修正次数为 metricIndex === 13 显式分支、末位 else 为总退格次数。
+        # metricIndex === 10 显式分支、平均正确率为 metricIndex === 11 显式分支、总击键数为 metricIndex === 12 显式分支、总修正次数为 metricIndex === 13 显式分支、总退格次数为 metricIndex === 14 显式分支、末位 else 为总标顶次数。
         assert (
             "                            : trendChart.metricIndex === 9\n"
             '                            ? qsTr("峰值速度")\n'
@@ -414,10 +416,12 @@ class TestTrendChartAvgAccuracyMetric:
             '                            ? qsTr("总击键数")\n'
             "                            : trendChart.metricIndex === 13\n"
             '                            ? qsTr("总修正次数")\n'
-            '                            : qsTr("总退格次数")' in code
+            "                            : trendChart.metricIndex === 14\n"
+            '                            ? qsTr("总退格次数")\n'
+            '                            : qsTr("总标顶次数")' in code
         )
-        # 绘图值：总击键数为 metricIndex === 12 显式分支、总修正次数为 metricIndex === 13 显式分支、末位 else 读
-        # 逐周期 backspaces 原值，缺失以 0 兜底。
+        # 绘图值：总击键数为 metricIndex === 12 显式分支、总修正次数为 metricIndex === 13 显式分支、总退格次数为 metricIndex === 14 显式分支、末位 else 读
+        # 逐周期 biaoDings 原值，缺失以 0 兜底。
         assert "else if (metricIndex === 10)" in code
         assert (
             "values.push(item && item.avgAccuracy ? Number(item.avgAccuracy) : 0)"

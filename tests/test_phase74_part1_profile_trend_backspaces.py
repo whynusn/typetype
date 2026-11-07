@@ -118,6 +118,8 @@ class TestGatewayTrendCarriesBackspaces:
             assert len(trend) == expected_len
             # Phase 74 演进：趋势项键集自 ADR-295 起恰十七项，新增逐周期
             # backspaces（周期内各场 backspaceCount 原值的和，int）。
+            # Phase 75 演进：趋势项键集自 ADR-297 起恰十八项，新增逐周期
+            # biaoDings（周期内各场 biaoDingCount 原值的和，int）。
             assert all(
                 set(item)
                 == {
@@ -138,6 +140,7 @@ class TestGatewayTrendCarriesBackspaces:
                     "keyStrokes",
                     "corrections",
                     "backspaces",
+                    "biaoDings",
                 }
                 for item in trend
             )
@@ -278,7 +281,7 @@ class TestGatewayTrendCarriesBackspaces:
 
 
 class TestTrendChartBackspacesMetricToggle:
-    def test_metric_selector_has_fifteen_items_and_defaults_to_chars(self) -> None:
+    def test_metric_selector_has_sixteen_items_and_defaults_to_chars(self) -> None:
         code = _code(_read(TREND))
         assert "id: trendMetricSelector" in code
         assert "currentIndex: 0" in code
@@ -308,6 +311,13 @@ class TestTrendChartBackspacesMetricToggle:
         # 总退格次数轴上限走自己的 max(5, ceil(max × 1.15))，
         # 与错误字、正确字、场次、总击键数与总修正次数同款计数轴底 5、刻度取整。
         assert "Math.max(5, Math.ceil(maxBackspaces * 1.15))" in code
+        # 总退格次数自 ADR-297 起为 metricIndex === 14 显式分支、轴底 5；
+        # 总标顶次数为末位 else 分支，不另设 metricIndex === 15。
+        assert (
+            "                : metricIndex === 14\n"
+            "                ? Math.max(5, Math.ceil(maxBackspaces * 1.15))" in code
+        )
+        assert "Math.max(5, Math.ceil(maxBiaoDings * 1.15))" in code
         # 总修正次数仍为 metricIndex === 13 显式分支、轴底 5；
         # 总击键数仍为 metricIndex === 12 显式分支、轴底 5；
         # 平均正确率仍为 metricIndex === 11 显式分支、轴封顶 100。
@@ -331,18 +341,22 @@ class TestTrendChartBackspacesMetricToggle:
             in code
         )
         assert "labelFormat: trendChart.axisLabelFormat" in code
-        # 柱标签：总修正次数为 metricIndex === 13 显式分支、末位 else 为
-        # 总退格次数；总击键数仍为 metricIndex === 12 显式分支。
+        # 柱标签：总修正次数为 metricIndex === 13 显式分支、总退格次数为
+        # metricIndex === 14 显式分支、末位 else 为总标顶次数；总击键数仍为
+        # metricIndex === 12 显式分支。
         assert (
             "                            : trendChart.metricIndex === 12\n"
             '                            ? qsTr("总击键数")\n'
             "                            : trendChart.metricIndex === 13\n"
             '                            ? qsTr("总修正次数")\n'
-            '                            : qsTr("总退格次数")' in code
+            "                            : trendChart.metricIndex === 14\n"
+            '                            ? qsTr("总退格次数")\n'
+            '                            : qsTr("总标顶次数")' in code
         )
-        # 绘图值：总修正次数为 metricIndex === 13 显式分支、末位 else 读
-        # 逐周期 backspaces 原值，缺失以 0 兜底。
+        # 绘图值：总修正次数为 metricIndex === 13 显式分支、总退格次数为 metricIndex === 14 显式分支、末位 else 读
+        # 逐周期 biaoDings 原值，缺失以 0 兜底。
         assert "else if (metricIndex === 13)" in code
+        assert "else if (metricIndex === 14)" in code
         assert (
             "values.push(item && item.corrections ? Number(item.corrections) : 0)"
             in code
@@ -350,10 +364,18 @@ class TestTrendChartBackspacesMetricToggle:
         assert (
             "values.push(item && item.backspaces ? Number(item.backspaces) : 0)" in code
         )
+        assert (
+            "values.push(item && item.biaoDings ? Number(item.biaoDings) : 0)" in code
+        )
         assert code.index(
             "values.push(item && item.corrections ? Number(item.corrections) : 0)"
         ) < code.index(
             "values.push(item && item.backspaces ? Number(item.backspaces) : 0)"
+        )
+        assert code.index(
+            "values.push(item && item.backspaces ? Number(item.backspaces) : 0)"
+        ) < code.index(
+            "values.push(item && item.biaoDings ? Number(item.biaoDings) : 0)"
         )
         # 总退格次数系列用主色（计数，不另设专色），错误字仍用警示色，
         # 正确字仍用成功色。
