@@ -19,8 +19,8 @@ biaoDingCount 原值的和，int；无有效标顶的周期为 0，不由字数�
 标顶次数只计标点顶字上屏；
 与逐周期 `backspaces` 同款求和口径（见 ADR-295），仅字段不同；
 趋势项键集自此恰为
-`{date, period, chars, timeSeconds, errorChars, correctChars, accuracy, speed, maxSpeed, sessions, keyAccuracy, peakSpeed, avgPeakSpeed, avgAccuracy, keyStrokes, corrections, backspaces, biaoDings}`
-十八项；`ProfileTrendChart` 指标切换补第十六项“总标顶次数”（字数 /
+`{date, period, chars, timeSeconds, errorChars, correctChars, accuracy, speed, maxSpeed, sessions, keyAccuracy, peakSpeed, avgPeakSpeed, avgAccuracy, keyStrokes, corrections, backspaces, biaoDings, avgCodeLength}`
+十九项；`ProfileTrendChart` 指标切换补第十六项“总标顶次数”（字数 /
 耗时 / 错误字 / 正确字 / 正确率 / 速度 / 场次 / 最高速度 / 键准 /
 峰值速度 / 平均峰值速度 / 平均正确率 / 总击键数 / 总修正次数 /
 总退格次数 / 总标顶次数，缺省字数，纯展示切换、不调桥接）→ 同一柱状图按指标切换：
@@ -84,6 +84,7 @@ METRIC_LABELS = [
     "总修正次数",
     "总退格次数",
     "总标顶次数",
+    "平均码长",
 ]
 CARD_LABELS = [
     "今日字数",
@@ -130,6 +131,7 @@ TREND_KEY_SET = {
     "corrections",
     "backspaces",
     "biaoDings",
+    "avgCodeLength",
 }
 
 
@@ -405,7 +407,7 @@ class TestGatewayBiaoDingsCaliber:
         assert isinstance(trend[-1]["biaoDings"], int)
         assert all(isinstance(item["biaoDings"], int) for item in trend)
 
-    def test_all_four_granularities_carry_eighteen_key_set(self) -> None:
+    def test_all_four_granularities_carry_nineteen_key_set(self) -> None:
         gateway = self._gateway(
             [
                 {
@@ -448,7 +450,7 @@ class TestGatewayBiaoDingsCaliber:
 
 
 class TestTrendChartBiaoDingsMetric:
-    def test_metric_selector_has_sixteen_items_in_order_defaults_to_chars(
+    def test_metric_selector_has_seventeen_items_in_order_defaults_to_chars(
         self,
     ) -> None:
         code = _code(_read(TREND))
@@ -459,9 +461,9 @@ class TestTrendChartBiaoDingsMetric:
             for label in METRIC_LABELS
         ]
         assert positions == sorted(positions), (
-            "十六指标顺序必须为字数 / 耗时 / 错误字 / 正确字 / 正确率 / "
+            "十七指标顺序必须为字数 / 耗时 / 错误字 / 正确字 / 正确率 / "
             "速度 / 场次 / 最高速度 / 键准 / 峰值速度 / 平均峰值速度 / "
-            "平均正确率 / 总击键数 / 总修正次数 / 总退格次数 / 总标顶次数，总标顶次数末位"
+            "平均正确率 / 总击键数 / 总修正次数 / 总退格次数 / 总标顶次数 / 平均码长，平均码长末位"
         )
         # 指标切换是纯展示切换，不调桥接、不改范围。
         assert "property int metricIndex: trendMetricSelector.currentIndex" in code
@@ -483,7 +485,7 @@ class TestTrendChartBiaoDingsMetric:
         # 总击键数仍为 metricIndex === 12 显式分支、轴底 5；
         # 平均正确率仍为 metricIndex === 11 显式分支、轴封顶 100；
         # 总退格次数自 ADR-297 起为 metricIndex === 14 显式分支、轴底 5；
-        # 总标顶次数为末位 else 分支，不另设 metricIndex === 15。
+        # 总标顶次数为 metricIndex === 15 显式分支、平均码长为末位 else 分支，不另设 metricIndex === 16。
         assert "Math.max(5, Math.ceil(maxBackspaces * 1.15))" in code
         assert "Math.max(5, Math.ceil(maxBiaoDings * 1.15))" in code
         assert "Math.max(5, Math.ceil(maxCorrections * 1.15))" in code
@@ -491,8 +493,10 @@ class TestTrendChartBiaoDingsMetric:
         assert (
             "                : metricIndex === 14\n"
             "                ? Math.max(5, Math.ceil(maxBackspaces * 1.15))\n"
-            "                : Math.max(5, Math.ceil(maxBiaoDings * 1.15))" in code
+            "                : metricIndex === 15\n"
+            "                ? Math.max(5, Math.ceil(maxBiaoDings * 1.15))" in code
         )
+        assert "Math.max(5, Math.ceil(maxAvgCodeLength * 1.15))" in code
         assert (
             "                : metricIndex === 13\n"
             "                ? Math.max(5, Math.ceil(maxCorrections * 1.15))" in code
@@ -506,10 +510,10 @@ class TestTrendChartBiaoDingsMetric:
             "                ? Math.min(100, Math.max(5, Math.ceil(maxAvgAccuracy * 1.15)))"
             in code
         )
-        # 总标顶次数刻度为整数 "%d"：metricIndex === 15 不进 "%.1f" 分支；
+        # 总标顶次数刻度为整数 "%d"：metricIndex === 15 不进 "%.1f" 与 "%.2f" 分支；
         # 字数、错误字、正确字、场次、总击键数、总修正次数与总退格次数仍为整数 "%d"。
         assert (
-            'property string axisLabelFormat: (metricIndex === 1 || metricIndex === 4 || metricIndex === 5 || metricIndex === 7 || metricIndex === 8 || metricIndex === 9 || metricIndex === 10 || metricIndex === 11) ? "%.1f" : "%d"'
+            'property string axisLabelFormat: metricIndex === 16 ? "%.2f" : (metricIndex === 1 || metricIndex === 4 || metricIndex === 5 || metricIndex === 7 || metricIndex === 8 || metricIndex === 9 || metricIndex === 10 || metricIndex === 11) ? "%.1f" : "%d"'
             in code
         )
         assert "labelFormat: trendChart.axisLabelFormat" in code
@@ -517,7 +521,7 @@ class TestTrendChartBiaoDingsMetric:
     def test_biao_dings_bar_label_and_values_and_color(self) -> None:
         code = _code(_read(TREND))
         # 柱标签：平均峰值速度为 metricIndex === 10 显式分支、平均正确率
-        # 为 metricIndex === 11 显式分支、总击键数为 metricIndex === 12 显式分支、总修正次数为 metricIndex === 13 显式分支、总退格次数为 metricIndex === 14 显式分支、末位 else 为总标顶次数。
+        # 为 metricIndex === 11 显式分支、总击键数为 metricIndex === 12 显式分支、总修正次数为 metricIndex === 13 显式分支、总退格次数为 metricIndex === 14 显式分支、总标顶次数为 metricIndex === 15 显式分支、末位 else 为平均码长。
         assert (
             "                            : trendChart.metricIndex === 10\n"
             '                            ? qsTr("平均峰值速度")\n'
@@ -529,7 +533,9 @@ class TestTrendChartBiaoDingsMetric:
             '                            ? qsTr("总修正次数")\n'
             "                            : trendChart.metricIndex === 14\n"
             '                            ? qsTr("总退格次数")\n'
-            '                            : qsTr("总标顶次数")' in code
+            "                            : trendChart.metricIndex === 15\n"
+            '                            ? qsTr("总标顶次数")\n'
+            '                            : qsTr("平均码长")' in code
         )
         # 绘图值：总击键数为 metricIndex === 12 显式分支、总修正次数为 metricIndex === 13 显式分支、总退格次数为 metricIndex === 14 显式分支、末位 else 读
         # 逐周期 biaoDings 原值，缺失以 0 兜底。
@@ -581,7 +587,7 @@ class TestTrendChartBiaoDingsMetric:
             < color.index("primaryColor")
         )
 
-    def test_other_fifteen_metric_branches_unchanged(self) -> None:
+    def test_other_sixteen_metric_branches_unchanged(self) -> None:
         code = _code(_read(TREND))
         assert "property real maxChars" in code
         assert "Math.ceil(maxChars * 1.15)" in code
@@ -613,6 +619,8 @@ class TestTrendChartBiaoDingsMetric:
         assert "Math.max(5, Math.ceil(maxCorrections * 1.15))" in code
         assert "property real maxBackspaces" in code
         assert "Math.max(5, Math.ceil(maxBackspaces * 1.15))" in code
+        assert "property real maxBiaoDings" in code
+        assert "Math.max(5, Math.ceil(maxBiaoDings * 1.15))" in code
 
     def test_range_axis_label_bar_width_empty_state_unchanged(self) -> None:
         code = _code(_read(TREND))

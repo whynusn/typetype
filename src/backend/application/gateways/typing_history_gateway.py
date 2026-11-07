@@ -149,7 +149,7 @@ class TypingHistoryGateway:
         }
 
     def get_trend(self, period: str = "day") -> list[dict[str, Any]]:
-        """返回指定粒度的趋势（字数 / 总耗时 / 错误字数 / 正确字数 / 正确率 / 速度 / 最高速度 / 场次 / 平均键准 / 场内峰值速度 / 平均峰值速度 / 平均正确率 / 总击键数 / 总修正次数 / 总退格次数 / 总标顶次数，按时间升序）。"""
+        """返回指定粒度的趋势（字数 / 总耗时 / 错误字数 / 正确字数 / 正确率 / 速度 / 最高速度 / 场次 / 平均键准 / 场内峰值速度 / 平均峰值速度 / 平均正确率 / 总击键数 / 总修正次数 / 总退格次数 / 总标顶次数 / 平均码长，按时间升序）。"""
         if period == "hour":
             return self._get_hourly_trend()
         if period == "week":
@@ -194,6 +194,11 @@ class TypingHistoryGateway:
         # 原值（次，单场标顶次数；缺失 / 非法 / 负值不计入，与速度同款
         # 守卫）；出项时为 int，不由字数、总击键数、总修正次数、总退格次数或平均速度反推。
         daily_biao_dings: dict[str, int] = defaultdict(int)
+        # Phase 76-part1：逐周期平均码长——落入该周期的各场 codeLength
+        # 原值（键/字，单场击键总数 / 单场字数，见 metrics.py「码长」；
+        # 缺失 / 非法 / 负值不计入，与速度同款守卫；字数为 0 的场不计入，
+        # 与平均正确率同款守卫，见 ADR-289）；均值在出项时取整 2 位小数。
+        daily_code_lengths: dict[str, list[float]] = defaultdict(list)
         # Phase 61-part1：逐周期场次——落入该周期的记录条数（int，
         # 与 get_summary() 的 total_sessions 同口径；日期无法解析
         # 的记录不计入，与字数 / 耗时等聚合口径一致）。
@@ -257,6 +262,19 @@ class TypingHistoryGateway:
                 biao_dings = r.get("biaoDingCount")
                 if isinstance(biao_dings, (int, float)) and biao_dings >= 0:
                     daily_biao_dings[date_key] += int(biao_dings)
+                # Phase 76-part1：逐周期平均码长——各场 codeLength 原值
+                # 收集（键/字，单场击键总数 / 单场字数；缺失 / 非法 / 负值
+                # 不计入，与速度同款守卫；字数为 0 的场不计入——码长在
+                # 无字场上无定义，SessionStat.codeLength 此时为哨兵 0.0，
+                # 与平均正确率同款守卫，见 ADR-289）；均值在出项时取整
+                # 2 位小数。
+                code_length = r.get("codeLength")
+                if (
+                    chars > 0
+                    and isinstance(code_length, (int, float))
+                    and code_length >= 0
+                ):
+                    daily_code_lengths[date_key].append(float(code_length))
 
         today = self._today_provider()
 
@@ -352,6 +370,15 @@ class TypingHistoryGateway:
                     # backspaces（各场 backspaceCount 原值的和）——退格次数只计退格键，
                     # 标顶次数只计标点顶字上屏。
                     "biaoDings": daily_biao_dings.get(key, 0),
+                    # Phase 76-part1：逐周期平均码长（键/字）——周期内各场
+                    # codeLength 原值的均值，取整 2 位小数；无有效码长的周期
+                    # 为 0.0，不由字数或总击键数反推，不是逐周期总击键数
+                    # keyStrokes（各场 keyStroke 原值的和）——击键数计按键
+                    # 总数，码长是每字的平均击键数；与逐周期 avgAccuracy
+                    # 同款均值口径（见 ADR-289），仅字段与取整位数不同。
+                    "avgCodeLength": self._mean_code_length(
+                        daily_code_lengths.get(key, [])
+                    ),
                     # Phase 61-part1：逐周期场次——落入该周期的记录条数，
                     # int，无记录的周期为 0，不由字数或总耗时反推。
                     "sessions": daily_sessions.get(key, 0),
@@ -394,6 +421,11 @@ class TypingHistoryGateway:
         # 原值（次，单场标顶次数；缺失 / 非法 / 负值不计入，与速度同款
         # 守卫）；出项时为 int，不由字数、总击键数、总修正次数、总退格次数或平均速度反推。
         hourly_biao_dings: dict[str, int] = defaultdict(int)
+        # Phase 76-part1：逐周期平均码长——落入该周期的各场 codeLength
+        # 原值（键/字，单场击键总数 / 单场字数，见 metrics.py「码长」；
+        # 缺失 / 非法 / 负值不计入，与速度同款守卫；字数为 0 的场不计入，
+        # 与平均正确率同款守卫，见 ADR-289）；均值在出项时取整 2 位小数。
+        hourly_code_lengths: dict[str, list[float]] = defaultdict(list)
         hourly_sessions: dict[str, int] = defaultdict(int)
         for r in records:
             dt = self._parse_record_datetime(r.get("date"))
@@ -449,6 +481,19 @@ class TypingHistoryGateway:
                 biao_dings = r.get("biaoDingCount")
                 if isinstance(biao_dings, (int, float)) and biao_dings >= 0:
                     hourly_biao_dings[key] += int(biao_dings)
+                # Phase 76-part1：逐周期平均码长——各场 codeLength 原值
+                # 收集（键/字，单场击键总数 / 单场字数；缺失 / 非法 / 负值
+                # 不计入，与速度同款守卫；字数为 0 的场不计入——码长在
+                # 无字场上无定义，SessionStat.codeLength 此时为哨兵 0.0，
+                # 与平均正确率同款守卫，见 ADR-289）；均值在出项时取整
+                # 2 位小数。
+                code_length = r.get("codeLength")
+                if (
+                    chars > 0
+                    and isinstance(code_length, (int, float))
+                    and code_length >= 0
+                ):
+                    hourly_code_lengths[key].append(float(code_length))
 
         today_start = datetime.combine(self._today_provider(), time.min)
         result = []
@@ -534,6 +579,15 @@ class TypingHistoryGateway:
                     # backspaces（各场 backspaceCount 原值的和）——退格次数只计退格键，
                     # 标顶次数只计标点顶字上屏。
                     "biaoDings": hourly_biao_dings.get(key, 0),
+                    # Phase 76-part1：逐周期平均码长（键/字）——周期内各场
+                    # codeLength 原值的均值，取整 2 位小数；无有效码长的周期
+                    # 为 0.0，不由字数或总击键数反推，不是逐周期总击键数
+                    # keyStrokes（各场 keyStroke 原值的和）——击键数计按键
+                    # 总数，码长是每字的平均击键数；与逐周期 avgAccuracy
+                    # 同款均值口径（见 ADR-289），仅字段与取整位数不同。
+                    "avgCodeLength": self._mean_code_length(
+                        hourly_code_lengths.get(key, [])
+                    ),
                     "sessions": hourly_sessions.get(key, 0),
                 }
             )
@@ -574,6 +628,11 @@ class TypingHistoryGateway:
         # 原值（次，单场标顶次数；缺失 / 非法 / 负值不计入，与速度同款
         # 守卫）；出项时为 int，不由字数、总击键数、总修正次数、总退格次数或平均速度反推。
         weekly_biao_dings: dict[str, int] = defaultdict(int)
+        # Phase 76-part1：逐周期平均码长——落入该周期的各场 codeLength
+        # 原值（键/字，单场击键总数 / 单场字数，见 metrics.py「码长」；
+        # 缺失 / 非法 / 负值不计入，与速度同款守卫；字数为 0 的场不计入，
+        # 与平均正确率同款守卫，见 ADR-289）；均值在出项时取整 2 位小数。
+        weekly_code_lengths: dict[str, list[float]] = defaultdict(list)
         weekly_sessions: dict[str, int] = defaultdict(int)
         for r in records:
             dt = self._parse_record_datetime(r.get("date"))
@@ -629,6 +688,19 @@ class TypingHistoryGateway:
                 biao_dings = r.get("biaoDingCount")
                 if isinstance(biao_dings, (int, float)) and biao_dings >= 0:
                     weekly_biao_dings[key] += int(biao_dings)
+                # Phase 76-part1：逐周期平均码长——各场 codeLength 原值
+                # 收集（键/字，单场击键总数 / 单场字数；缺失 / 非法 / 负值
+                # 不计入，与速度同款守卫；字数为 0 的场不计入——码长在
+                # 无字场上无定义，SessionStat.codeLength 此时为哨兵 0.0，
+                # 与平均正确率同款守卫，见 ADR-289）；均值在出项时取整
+                # 2 位小数。
+                code_length = r.get("codeLength")
+                if (
+                    chars > 0
+                    and isinstance(code_length, (int, float))
+                    and code_length >= 0
+                ):
+                    weekly_code_lengths[key].append(float(code_length))
 
         current_week_start = self._today_provider() - timedelta(
             days=self._today_provider().weekday()
@@ -716,6 +788,15 @@ class TypingHistoryGateway:
                     # backspaces（各场 backspaceCount 原值的和）——退格次数只计退格键，
                     # 标顶次数只计标点顶字上屏。
                     "biaoDings": weekly_biao_dings.get(key, 0),
+                    # Phase 76-part1：逐周期平均码长（键/字）——周期内各场
+                    # codeLength 原值的均值，取整 2 位小数；无有效码长的周期
+                    # 为 0.0，不由字数或总击键数反推，不是逐周期总击键数
+                    # keyStrokes（各场 keyStroke 原值的和）——击键数计按键
+                    # 总数，码长是每字的平均击键数；与逐周期 avgAccuracy
+                    # 同款均值口径（见 ADR-289），仅字段与取整位数不同。
+                    "avgCodeLength": self._mean_code_length(
+                        weekly_code_lengths.get(key, [])
+                    ),
                     "sessions": weekly_sessions.get(key, 0),
                 }
             )
@@ -756,6 +837,11 @@ class TypingHistoryGateway:
         # 原值（次，单场标顶次数；缺失 / 非法 / 负值不计入，与速度同款
         # 守卫）；出项时为 int，不由字数、总击键数、总修正次数、总退格次数或平均速度反推。
         monthly_biao_dings: dict[str, int] = defaultdict(int)
+        # Phase 76-part1：逐周期平均码长——落入该周期的各场 codeLength
+        # 原值（键/字，单场击键总数 / 单场字数，见 metrics.py「码长」；
+        # 缺失 / 非法 / 负值不计入，与速度同款守卫；字数为 0 的场不计入，
+        # 与平均正确率同款守卫，见 ADR-289）；均值在出项时取整 2 位小数。
+        monthly_code_lengths: dict[str, list[float]] = defaultdict(list)
         monthly_sessions: dict[str, int] = defaultdict(int)
         for r in records:
             dt = self._parse_record_datetime(r.get("date"))
@@ -811,6 +897,19 @@ class TypingHistoryGateway:
                 biao_dings = r.get("biaoDingCount")
                 if isinstance(biao_dings, (int, float)) and biao_dings >= 0:
                     monthly_biao_dings[key] += int(biao_dings)
+                # Phase 76-part1：逐周期平均码长——各场 codeLength 原值
+                # 收集（键/字，单场击键总数 / 单场字数；缺失 / 非法 / 负值
+                # 不计入，与速度同款守卫；字数为 0 的场不计入——码长在
+                # 无字场上无定义，SessionStat.codeLength 此时为哨兵 0.0，
+                # 与平均正确率同款守卫，见 ADR-289）；均值在出项时取整
+                # 2 位小数。
+                code_length = r.get("codeLength")
+                if (
+                    chars > 0
+                    and isinstance(code_length, (int, float))
+                    and code_length >= 0
+                ):
+                    monthly_code_lengths[key].append(float(code_length))
 
         today = self._today_provider()
         result = []
@@ -896,6 +995,15 @@ class TypingHistoryGateway:
                     # backspaces（各场 backspaceCount 原值的和）——退格次数只计退格键，
                     # 标顶次数只计标点顶字上屏。
                     "biaoDings": monthly_biao_dings.get(key, 0),
+                    # Phase 76-part1：逐周期平均码长（键/字）——周期内各场
+                    # codeLength 原值的均值，取整 2 位小数；无有效码长的周期
+                    # 为 0.0，不由字数或总击键数反推，不是逐周期总击键数
+                    # keyStrokes（各场 keyStroke 原值的和）——击键数计按键
+                    # 总数，码长是每字的平均击键数；与逐周期 avgAccuracy
+                    # 同款均值口径（见 ADR-289），仅字段与取整位数不同。
+                    "avgCodeLength": self._mean_code_length(
+                        monthly_code_lengths.get(key, [])
+                    ),
                     "sessions": monthly_sessions.get(key, 0),
                 }
             )
@@ -1045,6 +1153,19 @@ class TypingHistoryGateway:
         if not accuracies:
             return 0.0
         return round(sum(accuracies) / len(accuracies), 1)
+
+    @staticmethod
+    def _mean_code_length(code_lengths: list[float]) -> float:
+        """逐周期平均码长（键/字）：周期内各场 codeLength 原值的均值，取整 2 位小数。
+
+        与 _mean_accuracy 同口径（各场原值均值，仅字段不同）；无有效
+        码长的周期为 0.0，不由字数或总击键数反推；取整 2 位小数——码长
+        量级为个位数且落库精度为 2 位小数（见 metrics.py history_precision），
+        1 位小数会抹掉真实改进（Phase 76-part1）。
+        """
+        if not code_lengths:
+            return 0.0
+        return round(sum(code_lengths) / len(code_lengths), 2)
 
     @staticmethod
     def _extract_date_key(date_str: Any) -> str | None:

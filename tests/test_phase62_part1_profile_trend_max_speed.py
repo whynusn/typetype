@@ -110,6 +110,8 @@ class TestGatewayTrendCarriesMaxSpeed:
             # backspaces（周期内各场 backspaceCount 原值的和，int）。
             # Phase 75 演进：趋势项键集自 ADR-297 起恰十八项，新增逐周期
             # biaoDings（周期内各场 biaoDingCount 原值的和，int）。
+            # Phase 76 演进：趋势项键集自 ADR-299 起恰十九项，新增逐周期
+            # avgCodeLength（周期内各场 codeLength 原值的均值，取整 2 位小数）。
             assert all(
                 set(item)
                 == {
@@ -131,6 +133,7 @@ class TestGatewayTrendCarriesMaxSpeed:
                     "corrections",
                     "backspaces",
                     "biaoDings",
+                    "avgCodeLength",
                 }
                 for item in trend
             )
@@ -254,7 +257,7 @@ class TestTrendChartMaxSpeedMetricToggle:
         # 最高速度刻度为一位小数 "%.1f"，与耗时、正确率与速度同款；
         # 字数、错误字、正确字与场次仍为整数 "%d"。
         assert (
-            'property string axisLabelFormat: (metricIndex === 1 || metricIndex === 4 || metricIndex === 5 || metricIndex === 7 || metricIndex === 8 || metricIndex === 9 || metricIndex === 10 || metricIndex === 11) ? "%.1f" : "%d"'
+            'property string axisLabelFormat: metricIndex === 16 ? "%.2f" : (metricIndex === 1 || metricIndex === 4 || metricIndex === 5 || metricIndex === 7 || metricIndex === 8 || metricIndex === 9 || metricIndex === 10 || metricIndex === 11) ? "%.1f" : "%d"'
             in code
         )
         assert "labelFormat: trendChart.axisLabelFormat" in code
@@ -279,7 +282,9 @@ class TestTrendChartMaxSpeedMetricToggle:
             '                            ? qsTr("总修正次数")\n'
             "                            : trendChart.metricIndex === 14\n"
             '                            ? qsTr("总退格次数")\n'
-            '                            : qsTr("总标顶次数")' in code
+            "                            : trendChart.metricIndex === 15\n"
+            '                            ? qsTr("总标顶次数")\n'
+            '                            : qsTr("平均码长")' in code
         )
         # 最高速度分支读逐周期 maxSpeed 原值，缺失以 0 兜底。
         assert "values.push(item && item.maxSpeed ? Number(item.maxSpeed) : 0)" in code
