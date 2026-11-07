@@ -116,6 +116,8 @@ class TestGatewayTrendCarriesSessions:
             # avgWordTypingRate（周期内各场 wordTypingRate 原值的均值，取整 1 位小数）。
             # Phase 78 演进：趋势项键集自 ADR-303 起恰二十一项，新增逐周期
             # peakCodeLength（周期内各场 peakCodeLength 原值的最小值，取整 2 位小数）。
+            # Phase 79 演进：趋势项键集自 ADR-305 起恰二十二项，新增逐周期
+            # avgPeakCodeLength（周期内各场 peakCodeLength 原值的均值，取整 2 位小数）。
             assert all(
                 set(item)
                 == {
@@ -140,6 +142,7 @@ class TestGatewayTrendCarriesSessions:
                     "avgCodeLength",
                     "avgWordTypingRate",
                     "peakCodeLength",
+                    "avgPeakCodeLength",
                 }
                 for item in trend
             )
@@ -281,7 +284,7 @@ class TestTrendChartSessionsMetricToggle:
         # 场次刻度为整数 "%d"，与字数、错误字与正确字同款；耗时、
         # 正确率与速度仍为一位小数。
         assert (
-            'property string axisLabelFormat: (metricIndex === 16 || metricIndex === 18) ? "%.2f" : (metricIndex === 1 || metricIndex === 4 || metricIndex === 5 || metricIndex === 7 || metricIndex === 8 || metricIndex === 9 || metricIndex === 10 || metricIndex === 11 || metricIndex === 17) ? "%.1f" : "%d"'
+            'property string axisLabelFormat: (metricIndex === 16 || metricIndex === 18 || metricIndex === 19) ? "%.2f" : (metricIndex === 1 || metricIndex === 4 || metricIndex === 5 || metricIndex === 7 || metricIndex === 8 || metricIndex === 9 || metricIndex === 10 || metricIndex === 11 || metricIndex === 17) ? "%.1f" : "%d"'
             in code
         )
         assert "labelFormat: trendChart.axisLabelFormat" in code
@@ -312,7 +315,9 @@ class TestTrendChartSessionsMetricToggle:
             '                            ? qsTr("平均码长")\n'
             "                            : trendChart.metricIndex === 17\n"
             '                            ? qsTr("平均打词率")\n'
-            '                            : qsTr("峰值码长")' in code
+            "                            : trendChart.metricIndex === 18\n"
+            '                            ? qsTr("峰值码长")\n'
+            '                            : qsTr("平均峰值码长")' in code
         )
         # 场次分支读逐周期 sessions 原值，缺失以 0 兜底。
         assert "values.push(item && item.sessions ? Number(item.sessions) : 0)" in code

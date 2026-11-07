@@ -149,7 +149,7 @@ class TypingHistoryGateway:
         }
 
     def get_trend(self, period: str = "day") -> list[dict[str, Any]]:
-        """返回指定粒度的趋势（字数 / 总耗时 / 错误字数 / 正确字数 / 正确率 / 速度 / 最高速度 / 场次 / 平均键准 / 场内峰值速度 / 平均峰值速度 / 平均正确率 / 总击键数 / 总修正次数 / 总退格次数 / 总标顶次数 / 平均码长 / 平均打词率 / 峰值码长，按时间升序）。"""
+        """返回指定粒度的趋势（字数 / 总耗时 / 错误字数 / 正确字数 / 正确率 / 速度 / 最高速度 / 场次 / 平均键准 / 场内峰值速度 / 平均峰值速度 / 平均正确率 / 总击键数 / 总修正次数 / 总退格次数 / 总标顶次数 / 平均码长 / 平均打词率 / 峰值码长 / 平均峰值码长，按时间升序）。"""
         if period == "hour":
             return self._get_hourly_trend()
         if period == "week":
@@ -436,6 +436,16 @@ class TypingHistoryGateway:
                     "peakCodeLength": self._min_peak_code_length(
                         daily_peak_code_lengths.get(key, [])
                     ),
+                    # Phase 79-part1：逐周期平均峰值码长（键/字）——周期内各场
+                    # peakCodeLength 原值的均值，取整 2 位小数；无有效峰值的周期
+                    # 为 0.0，不由字数、总击键数或平均码长反推，不是逐周期峰值码长
+                    # peakCodeLength（周期内各场 peakCodeLength 原值的最小值）——峰值码长是
+                    # 周期内单场最佳码长，平均峰值码长是各场峰值的典型水平（码长越低
+                    # 越好，见 typing_events PeaksUpdated）；与逐周期 avgPeakSpeed
+                    # 同款均值口径（见 ADR-285），仅字段不同。
+                    "avgPeakCodeLength": self._mean_peak_code_length(
+                        daily_peak_code_lengths.get(key, [])
+                    ),
                     # Phase 61-part1：逐周期场次——落入该周期的记录条数，
                     # int，无记录的周期为 0，不由字数或总耗时反推。
                     "sessions": daily_sessions.get(key, 0),
@@ -700,6 +710,16 @@ class TypingHistoryGateway:
                     # 同款峰值口径（见 ADR-275），仅聚合方向不同（速度取最大、
                     # 码长取最小）。
                     "peakCodeLength": self._min_peak_code_length(
+                        hourly_peak_code_lengths.get(key, [])
+                    ),
+                    # Phase 79-part1：逐周期平均峰值码长（键/字）——周期内各场
+                    # peakCodeLength 原值的均值，取整 2 位小数；无有效峰值的周期
+                    # 为 0.0，不由字数、总击键数或平均码长反推，不是逐周期峰值码长
+                    # peakCodeLength（周期内各场 peakCodeLength 原值的最小值）——峰值码长是
+                    # 周期内单场最佳码长，平均峰值码长是各场峰值的典型水平（码长越低
+                    # 越好，见 typing_events PeaksUpdated）；与逐周期 avgPeakSpeed
+                    # 同款均值口径（见 ADR-285），仅字段不同。
+                    "avgPeakCodeLength": self._mean_peak_code_length(
                         hourly_peak_code_lengths.get(key, [])
                     ),
                     "sessions": hourly_sessions.get(key, 0),
@@ -968,6 +988,16 @@ class TypingHistoryGateway:
                     "peakCodeLength": self._min_peak_code_length(
                         weekly_peak_code_lengths.get(key, [])
                     ),
+                    # Phase 79-part1：逐周期平均峰值码长（键/字）——周期内各场
+                    # peakCodeLength 原值的均值，取整 2 位小数；无有效峰值的周期
+                    # 为 0.0，不由字数、总击键数或平均码长反推，不是逐周期峰值码长
+                    # peakCodeLength（周期内各场 peakCodeLength 原值的最小值）——峰值码长是
+                    # 周期内单场最佳码长，平均峰值码长是各场峰值的典型水平（码长越低
+                    # 越好，见 typing_events PeaksUpdated）；与逐周期 avgPeakSpeed
+                    # 同款均值口径（见 ADR-285），仅字段不同。
+                    "avgPeakCodeLength": self._mean_peak_code_length(
+                        weekly_peak_code_lengths.get(key, [])
+                    ),
                     "sessions": weekly_sessions.get(key, 0),
                 }
             )
@@ -1232,6 +1262,16 @@ class TypingHistoryGateway:
                     "peakCodeLength": self._min_peak_code_length(
                         monthly_peak_code_lengths.get(key, [])
                     ),
+                    # Phase 79-part1：逐周期平均峰值码长（键/字）——周期内各场
+                    # peakCodeLength 原值的均值，取整 2 位小数；无有效峰值的周期
+                    # 为 0.0，不由字数、总击键数或平均码长反推，不是逐周期峰值码长
+                    # peakCodeLength（周期内各场 peakCodeLength 原值的最小值）——峰值码长是
+                    # 周期内单场最佳码长，平均峰值码长是各场峰值的典型水平（码长越低
+                    # 越好，见 typing_events PeaksUpdated）；与逐周期 avgPeakSpeed
+                    # 同款均值口径（见 ADR-285），仅字段不同。
+                    "avgPeakCodeLength": self._mean_peak_code_length(
+                        monthly_peak_code_lengths.get(key, [])
+                    ),
                     "sessions": monthly_sessions.get(key, 0),
                 }
             )
@@ -1420,6 +1460,22 @@ class TypingHistoryGateway:
         if not peak_code_lengths:
             return 0.0
         return round(min(peak_code_lengths), 2)
+
+    @staticmethod
+    def _mean_peak_code_length(peak_code_lengths: list[float]) -> float:
+        """逐周期平均峰值码长（键/字）：周期内各场 peakCodeLength 原值的均值，取整 2 位小数。
+
+        与 _mean_code_length 同口径（各场原值均值，仅字段不同）；无有效
+        峰值的周期为 0.0，不由字数或总击键数反推；不是逐周期峰值码长
+        peakCodeLength（周期内各场 peakCodeLength 原值的最小值，见 ADR-303）——
+        peakCodeLength 是周期内单场最佳码长，avgPeakCodeLength 是各场峰值
+        的典型水平；取整 2 位小数——码长量级为个位数且落库精度为 2 位小数
+        （见 metrics.py history_precision），1 位小数会抹掉真实改进
+        （Phase 79-part1）。
+        """
+        if not peak_code_lengths:
+            return 0.0
+        return round(sum(peak_code_lengths) / len(peak_code_lengths), 2)
 
     @staticmethod
     def _extract_date_key(date_str: Any) -> str | None:

@@ -18,7 +18,8 @@ import "../components"
 // 补总标顶次数第十六指标，Phase 76-part1
 // 补平均码长第十七指标，Phase 77-part1
 // 补平均打词率第十八指标，Phase 78-part1
-// 补峰值码长第十九指标）
+// 补峰值码长第十九指标，Phase 79-part1
+// 补平均峰值码长第二十指标）
 // + 趋势范围切换 + 柱状趋势图 + 自定义横轴标签 + 无数据占位。
 // 范围切换、指标切换、趋势数据派生（最大值/轴上限/标签步长/
 // 绘图区几何/图表值与分类）、横轴标签格式化与无数据占位自洽于
@@ -69,6 +70,7 @@ Frame {
             // Phase 76-part1：补第十七指标“平均码长”，仍缺省字数；
             // Phase 77-part1：补第十八指标“平均打词率”，仍缺省字数；
             // Phase 78-part1：补第十九指标“峰值码长”，仍缺省字数；
+            // Phase 79-part1：补第二十指标“平均峰值码长”，仍缺省字数；
             // 只切换本组件的绘图指标，不调 appBridge、不改范围切换。
             Segmented {
                 id: trendMetricSelector
@@ -93,6 +95,7 @@ Frame {
                 SegmentedItem { text: qsTr("平均码长") }
                 SegmentedItem { text: qsTr("平均打词率") }
                 SegmentedItem { text: qsTr("峰值码长") }
+                SegmentedItem { text: qsTr("平均峰值码长") }
             }
 
             Segmented {
@@ -156,6 +159,8 @@ Frame {
             // Phase 77-part1：补第十八指标（17 平均打词率），十八指标各走
             // 自己的最大值与轴上限，不共轴、不双轴。
             // Phase 78-part1：补第十九指标（18 峰值码长），十九指标各走
+            // 自己的最大值与轴上限，不共轴、不双轴。
+            // Phase 79-part1：补第二十指标（19 平均峰值码长），二十指标各走
             // 自己的最大值与轴上限，不共轴、不双轴。
             property int metricIndex: trendMetricSelector.currentIndex
             property real maxChars: {
@@ -355,6 +360,17 @@ Frame {
                 }
                 return m;
             }
+            // Phase 79-part1：平均峰值码长最大值，逐周期 avgPeakCodeLength 原值
+            // （键/字，2 位小数）；缺失 / 非法以 0 兜底，与峰值码长分支同款
+            // （码长量纲，轴底 5、刻度两位小数，无 100 上限）。
+            property real maxAvgPeakCodeLength: {
+                var m = 1.0;
+                for (var i = 0; i < displayData.length; i++) {
+                    var p = displayData[i] ? Number(displayData[i].avgPeakCodeLength) : 0;
+                    if (!isNaN(p) && p > m) m = p;
+                }
+                return m;
+            }
             property real axisMax: metricIndex === 0
                 ? Math.max(10, Math.ceil(maxChars * 1.15))
                 : metricIndex === 1
@@ -391,7 +407,9 @@ Frame {
                 ? Math.max(5, Math.ceil(maxAvgCodeLength * 1.15))
                 : metricIndex === 17
                 ? Math.min(100, Math.max(5, Math.ceil(maxAvgWordTypingRate * 1.15)))
-                : Math.max(5, Math.ceil(maxPeakCodeLength * 1.15))
+                : metricIndex === 18
+                ? Math.max(5, Math.ceil(maxPeakCodeLength * 1.15))
+                : Math.max(5, Math.ceil(maxAvgPeakCodeLength * 1.15))
             // Phase 55-part1：正确率刻度一位小数（与耗时同款，设置页
             // 按日趋势错误率分图亦为 "%.1f"），字数、错误字与正确字
             // 仍为整数 "%d"。
@@ -423,7 +441,9 @@ Frame {
             // 与耗时、正确率、速度、最高速度、键准、峰值速度、平均峰值速度与平均正确率同款），轴上限条件不改。
             // Phase 78-part1：峰值码长刻度为两位小数 "%.2f"（键/字，2 位小数，
             // 与平均码长同款；其余一位小数指标仍为 "%.1f"，计数指标仍为 "%d"），轴上限条件不改。
-            property string axisLabelFormat: (metricIndex === 16 || metricIndex === 18) ? "%.2f" : (metricIndex === 1 || metricIndex === 4 || metricIndex === 5 || metricIndex === 7 || metricIndex === 8 || metricIndex === 9 || metricIndex === 10 || metricIndex === 11 || metricIndex === 17) ? "%.1f" : "%d"
+            // Phase 79-part1：平均峰值码长刻度为两位小数 "%.2f"（键/字，2 位小数，
+            // 与峰值码长同款；其余一位小数指标仍为 "%.1f"，计数指标仍为 "%d"），轴上限条件不改。
+            property string axisLabelFormat: (metricIndex === 16 || metricIndex === 18 || metricIndex === 19) ? "%.2f" : (metricIndex === 1 || metricIndex === 4 || metricIndex === 5 || metricIndex === 7 || metricIndex === 8 || metricIndex === 9 || metricIndex === 10 || metricIndex === 11 || metricIndex === 17) ? "%.1f" : "%d"
             property int labelStride: displayData.length > 30 ? 6 : (displayData.length > 14 ? 3 : 1)
             property real plotLeft: trendChartView.plotArea ? trendChartView.plotArea.x : 42
             property real plotWidth: trendChartView.plotArea ? trendChartView.plotArea.width : Math.max(0, trendChartView.width - plotLeft - 8)
@@ -469,6 +489,8 @@ Frame {
                     // （%，1 位小数），缺失以 0 兜底。
                     // Phase 78-part1：峰值码长取逐周期 peakCodeLength 原值
                     // （键/字，2 位小数），缺失以 0 兜底。
+                    // Phase 79-part1：平均峰值码长取逐周期 avgPeakCodeLength 原值
+                    // （键/字，2 位小数），缺失以 0 兜底。
                     if (metricIndex === 0)
                         values.push(item && item.chars ? Number(item.chars) : 0)
                     else if (metricIndex === 1)
@@ -505,8 +527,10 @@ Frame {
                         values.push(item && item.avgCodeLength ? Number(item.avgCodeLength) : 0)
                     else if (metricIndex === 17)
                         values.push(item && item.avgWordTypingRate ? Number(item.avgWordTypingRate) : 0)
-                    else
+                    else if (metricIndex === 18)
                         values.push(item && item.peakCodeLength ? Number(item.peakCodeLength) : 0)
+                    else
+                        values.push(item && item.avgPeakCodeLength ? Number(item.avgPeakCodeLength) : 0)
                 }
                 return values
             }
@@ -613,7 +637,9 @@ Frame {
                             ? qsTr("平均码长")
                             : trendChart.metricIndex === 17
                             ? qsTr("平均打词率")
-                            : qsTr("峰值码长")
+                            : trendChart.metricIndex === 18
+                            ? qsTr("峰值码长")
+                            : qsTr("平均峰值码长")
                         values: trendChart.chartValues
                         // Phase 53-part1：错误字系列用警示色（与 Phase 34
                         // 错误字数折线图同款 systemCriticalColor），
@@ -651,6 +677,8 @@ Frame {
                         // 专色；与字数 / 耗时 / 正确率 / 速度 / 场次 / 最高速度 / 键准 / 峰值速度 / 平均峰值速度 / 平均正确率 / 总击键数 / 总修正次数 / 总退格次数 / 总标顶次数 / 平均码长同款 primaryColor）。
                         // Phase 78-part1：峰值码长系列亦用主色（码长量纲，不另设
                         // 专色；与字数 / 耗时 / 正确率 / 速度 / 场次 / 最高速度 / 键准 / 峰值速度 / 平均峰值速度 / 平均正确率 / 总击键数 / 总修正次数 / 总退格次数 / 总标顶次数 / 平均码长 / 平均打词率同款 primaryColor）。
+                        // Phase 79-part1：平均峰值码长系列亦用主色（码长量纲，不另设
+                        // 专色；与字数 / 耗时 / 正确率 / 速度 / 场次 / 最高速度 / 键准 / 峰值速度 / 平均峰值速度 / 平均正确率 / 总击键数 / 总修正次数 / 总退格次数 / 总标顶次数 / 平均码长 / 平均打词率 / 峰值码长同款 primaryColor）。
                         color: trendChart.metricIndex === 2
                             ? Theme.currentTheme.colors.systemCriticalColor
                             : trendChart.metricIndex === 3
