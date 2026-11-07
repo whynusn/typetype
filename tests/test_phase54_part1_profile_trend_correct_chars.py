@@ -126,6 +126,8 @@ class TestGatewayTrendCarriesCorrectChars:
             # avgPeakCodeLength（周期内各场 peakCodeLength 原值的均值，取整 2 位小数）。
             # Phase 80 演进：趋势项键集自 ADR-307 起恰二十三项，新增逐周期
             # peakKeyStroke（周期内各场 peakKeyStroke 原值的最大值，取整 1 位小数）。
+            # Phase 81 演进：趋势项键集自 ADR-309 起恰二十四项，新增逐周期
+            # avgPeakKeyStroke（周期内各场 peakKeyStroke 原值的均值，取整 1 位小数）。
             assert all(
                 set(item)
                 == {
@@ -152,6 +154,7 @@ class TestGatewayTrendCarriesCorrectChars:
                     "peakCodeLength",
                     "avgPeakCodeLength",
                     "peakKeyStroke",
+                    "avgPeakKeyStroke",
                 }
                 for item in trend
             )
@@ -225,7 +228,7 @@ class TestTrendChartCorrectMetricToggle:
         # Phase 55 演进：耗时与正确率刻度一位小数，字数、错误字与正确字均为整数 "%d"。
         assert (
             # Phase 56 演进：刻度格式自 ADR-259 起耗时、正确率与速度刻度一位小数，字数、错误字与正确字均为整数 "%d"。
-            'property string axisLabelFormat: (metricIndex === 16 || metricIndex === 18 || metricIndex === 19) ? "%.2f" : (metricIndex === 1 || metricIndex === 4 || metricIndex === 5 || metricIndex === 7 || metricIndex === 8 || metricIndex === 9 || metricIndex === 10 || metricIndex === 11 || metricIndex === 17 || metricIndex === 20) ? "%.1f" : "%d"'
+            'property string axisLabelFormat: (metricIndex === 16 || metricIndex === 18 || metricIndex === 19) ? "%.2f" : (metricIndex === 1 || metricIndex === 4 || metricIndex === 5 || metricIndex === 7 || metricIndex === 8 || metricIndex === 9 || metricIndex === 10 || metricIndex === 11 || metricIndex === 17 || metricIndex === 20 || metricIndex === 21) ? "%.1f" : "%d"'
             in code
         )
         assert "labelFormat: trendChart.axisLabelFormat" in code
@@ -263,7 +266,9 @@ class TestTrendChartCorrectMetricToggle:
             '                            ? qsTr("峰值码长")\n'
             "                            : trendChart.metricIndex === 19\n"
             '                            ? qsTr("平均峰值码长")\n'
-            '                            : qsTr("峰值击键")' in code
+            "                            : trendChart.metricIndex === 20\n"
+            '                            ? qsTr("峰值击键")\n'
+            '                            : qsTr("平均峰值击键")' in code
         )
         # 正确字分支读逐周期 correctChars 原值，缺失以 0 兜底。
         assert (

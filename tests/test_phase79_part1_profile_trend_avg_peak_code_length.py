@@ -134,6 +134,8 @@ class TestGatewayTrendCarriesAvgPeakCodeLength:
             # avgPeakCodeLength（周期内各场 peakCodeLength 原值的均值，取整 2 位小数）。
             # Phase 80 演进：趋势项键集自 ADR-307 起恰二十三项，新增逐周期
             # peakKeyStroke（周期内各场 peakKeyStroke 原值的最大值，取整 1 位小数）。
+            # Phase 81 演进：趋势项键集自 ADR-309 起恰二十四项，新增逐周期
+            # avgPeakKeyStroke（周期内各场 peakKeyStroke 原值的均值，取整 1 位小数）。
             assert all(
                 set(item)
                 == {
@@ -160,6 +162,7 @@ class TestGatewayTrendCarriesAvgPeakCodeLength:
                     "peakCodeLength",
                     "avgPeakCodeLength",
                     "peakKeyStroke",
+                    "avgPeakKeyStroke",
                 }
                 for item in trend
             )
@@ -351,7 +354,7 @@ class TestGatewayTrendCarriesAvgPeakCodeLength:
 
 
 class TestTrendChartAvgPeakCodeLengthMetricToggle:
-    def test_metric_selector_has_twenty_one_items_and_defaults_to_chars(self) -> None:
+    def test_metric_selector_has_twenty_two_items_and_defaults_to_chars(self) -> None:
         code = _code(_read(TREND))
         assert "id: trendMetricSelector" in code
         assert "currentIndex: 0" in code
@@ -387,7 +390,7 @@ class TestTrendChartAvgPeakCodeLengthMetricToggle:
         # 与峰值码长同款轴底 5、码长量纲无 100 上限。
         assert "Math.max(5, Math.ceil(maxAvgPeakCodeLength * 1.15))" in code
         # 峰值码长自 ADR-305 起为 metricIndex === 18 显式分支、轴底 5；
-        # 平均峰值码长为 metricIndex === 19 显式分支、峰值击键为末位 else 分支，不另设 metricIndex === 20。
+        # 平均峰值码长为 metricIndex === 19 显式分支、峰值击键为 metricIndex === 20 显式分支、平均峰值击键为末位 else 分支，不另设 metricIndex === 21。
         assert (
             "                : metricIndex === 17\n"
             "                ? Math.min(100, Math.max(5, Math.ceil(maxAvgWordTypingRate * 1.15)))\n"
@@ -395,7 +398,10 @@ class TestTrendChartAvgPeakCodeLengthMetricToggle:
             "                ? Math.max(5, Math.ceil(maxPeakCodeLength * 1.15))\n"
             "                : metricIndex === 19\n"
             "                ? Math.max(5, Math.ceil(maxAvgPeakCodeLength * 1.15))\n"
-            "                : Math.max(10, Math.ceil(maxPeakKeyStroke * 1.15))" in code
+            "                : metricIndex === 20\n"
+            "                ? Math.max(10, Math.ceil(maxPeakKeyStroke * 1.15))\n"
+            "                : Math.max(10, Math.ceil(maxAvgPeakKeyStroke * 1.15))"
+            in code
         )
         # 平均码长仍为 metricIndex === 16 显式分支、轴底 5；
         # 总标顶次数仍为 metricIndex === 15 显式分支、轴底 5；
@@ -434,14 +440,14 @@ class TestTrendChartAvgPeakCodeLengthMetricToggle:
         # metricIndex === 16 走两位小数 "%.2f"；平均打词率仍为
         # metricIndex === 17 走一位小数 "%.1f"，计数指标仍为整数 "%d"。
         assert (
-            'property string axisLabelFormat: (metricIndex === 16 || metricIndex === 18 || metricIndex === 19) ? "%.2f" : (metricIndex === 1 || metricIndex === 4 || metricIndex === 5 || metricIndex === 7 || metricIndex === 8 || metricIndex === 9 || metricIndex === 10 || metricIndex === 11 || metricIndex === 17 || metricIndex === 20) ? "%.1f" : "%d"'
+            'property string axisLabelFormat: (metricIndex === 16 || metricIndex === 18 || metricIndex === 19) ? "%.2f" : (metricIndex === 1 || metricIndex === 4 || metricIndex === 5 || metricIndex === 7 || metricIndex === 8 || metricIndex === 9 || metricIndex === 10 || metricIndex === 11 || metricIndex === 17 || metricIndex === 20 || metricIndex === 21) ? "%.1f" : "%d"'
             in code
         )
         assert "labelFormat: trendChart.axisLabelFormat" in code
         # 柱标签：总修正次数为 metricIndex === 13 显式分支、总退格次数为
         # metricIndex === 14 显式分支、总标顶次数为 metricIndex === 15 显式分支、
         # 平均码长为 metricIndex === 16 显式分支、平均打词率为 metricIndex === 17 显式分支、
-        # 峰值码长为 metricIndex === 18 显式分支、平均峰值码长为 metricIndex === 19 显式分支、末位 else 为峰值击键；总击键数仍为 metricIndex === 12 显式分支。
+        # 峰值码长为 metricIndex === 18 显式分支、平均峰值码长为 metricIndex === 19 显式分支、峰值击键为 metricIndex === 20 显式分支、末位 else 为平均峰值击键；总击键数仍为 metricIndex === 12 显式分支。
         assert (
             "                            : trendChart.metricIndex === 12\n"
             '                            ? qsTr("总击键数")\n'
@@ -459,12 +465,14 @@ class TestTrendChartAvgPeakCodeLengthMetricToggle:
             '                            ? qsTr("峰值码长")\n'
             "                            : trendChart.metricIndex === 19\n"
             '                            ? qsTr("平均峰值码长")\n'
-            '                            : qsTr("峰值击键")' in code
+            "                            : trendChart.metricIndex === 20\n"
+            '                            ? qsTr("峰值击键")\n'
+            '                            : qsTr("平均峰值击键")' in code
         )
         # 绘图值：总修正次数为 metricIndex === 13 显式分支、总退格次数为
         # metricIndex === 14 显式分支、总标顶次数为 metricIndex === 15 显式分支、
         # 平均码长为 metricIndex === 16 显式分支、平均打词率为 metricIndex === 17 显式分支、
-        # 峰值码长为 metricIndex === 18 显式分支、平均峰值码长为 metricIndex === 19 显式分支、末位 else 读逐周期 peakKeyStroke 原值，缺失以 0 兜底。
+        # 峰值码长为 metricIndex === 18 显式分支、平均峰值码长为 metricIndex === 19 显式分支、峰值击键为 metricIndex === 20 显式分支、末位 else 读逐周期 avgPeakKeyStroke 原值，缺失以 0 兜底。
         assert "else if (metricIndex === 13)" in code
         assert "else if (metricIndex === 14)" in code
         assert "else if (metricIndex === 15)" in code
@@ -472,6 +480,7 @@ class TestTrendChartAvgPeakCodeLengthMetricToggle:
         assert "else if (metricIndex === 17)" in code
         assert "else if (metricIndex === 18)" in code
         assert "else if (metricIndex === 19)" in code
+        assert "else if (metricIndex === 20)" in code
         assert (
             "values.push(item && item.corrections ? Number(item.corrections) : 0)"
             in code
@@ -502,6 +511,10 @@ class TestTrendChartAvgPeakCodeLengthMetricToggle:
             "values.push(item && item.peakKeyStroke ? Number(item.peakKeyStroke) : 0)"
             in code
         )
+        assert (
+            "values.push(item && item.avgPeakKeyStroke ? Number(item.avgPeakKeyStroke) : 0)"
+            in code
+        )
         assert code.index(
             "values.push(item && item.corrections ? Number(item.corrections) : 0)"
         ) < code.index(
@@ -537,12 +550,17 @@ class TestTrendChartAvgPeakCodeLengthMetricToggle:
         ) < code.index(
             "values.push(item && item.peakKeyStroke ? Number(item.peakKeyStroke) : 0)"
         )
+        assert code.index(
+            "values.push(item && item.peakKeyStroke ? Number(item.peakKeyStroke) : 0)"
+        ) < code.index(
+            "values.push(item && item.avgPeakKeyStroke ? Number(item.avgPeakKeyStroke) : 0)"
+        )
         # 平均峰值码长系列用主色（码长量纲，不另设专色），错误字仍用警示色，
         # 正确字仍用成功色。
         assert "systemSuccessColor" in code
         assert "systemCriticalColor" in code
 
-    def test_other_twenty_branches_unchanged(self) -> None:
+    def test_other_twenty_one_branches_unchanged(self) -> None:
         code = _code(_read(TREND))
         assert "property real maxChars" in code
         assert "Math.ceil(maxChars * 1.15)" in code
@@ -586,6 +604,8 @@ class TestTrendChartAvgPeakCodeLengthMetricToggle:
         assert "property real maxAvgPeakCodeLength" in code
         assert "Math.max(5, Math.ceil(maxPeakCodeLength * 1.15))" in code
         assert "Math.max(5, Math.ceil(maxAvgPeakCodeLength * 1.15))" in code
+        assert "property real maxPeakKeyStroke" in code
+        assert "Math.max(10, Math.ceil(maxPeakKeyStroke * 1.15))" in code
         assert "id: trendRangeSelector" in code
         assert "currentIndex: 1" in code
         assert '["hour", "day", "week", "month"][currentIndex]' in code
