@@ -1,0 +1,554 @@
+"""Phase 78-part1：个人中心趋势图峰值码长系列（见 ADR-303）。
+
+背景：个人中心趋势图已在 Phase 52–77-part1 下发十八指标
+（字数 / 耗时 / 错误字 / 正确字 / 正确率 / 速度 / 场次 / 最高速度 /
+键准 / 峰值速度 / 平均峰值速度 / 平均正确率 / 总击键数 / 总修正次数 /
+总退格次数 / 总标顶次数 / 平均码长 / 平均打词率），
+但趋势图仍没有峰值码长指标：同字数同耗时同正确率同击键数同修正次数同退格次数同标顶次数同平均码长同平均打词率的
+两天在趋势图上看不出峰值码长的差别（例如两天各打 200 字、正确率同为
+95.0、总击键同为 280、总修正同为 30、总退格同为 20、总标顶同为 50、平均码长同为
+2.00 键/字、平均打词率同为 50.0%，一天两场单场峰值码长均为 2.00 键/字、一天两场单场峰值码长为
+1.50 与 1.80 键/字，字数与击键、修正、退格、标顶、码长、打词率七柱同高，峰值码长
+2.00 与 1.50 仍需心算——后者单场最佳码长低 0.50 键/字）。
+峰值码长是单场 peakCodeLength 原值（键/字，单场内历次码长的最小值，即最佳码长，
+码长越低越好；见 typing_events PeaksUpdated：s.codeLength < state.peak_code_length
+时更新，初值 inf；未出现时 metrics._peak_code_length 记 0.0，落库精度 2 位小数；
+字数为 0 的场峰值无定义）。
+记录本身已有 `peakCodeLength` 字段（`_normalize_record`
+以 `_safe_float` 归一化）。本轮：
+TypingHistoryGateway 趋势四粒度（小时 / 天 / 周 / 月）逐周期新增
+peakCodeLength（周期内各场 peakCodeLength 原值的最小值，取整 2 位小数；无有效峰值的周期
+为 0.0，不由字数、总击键数或平均码长反推，不是逐周期平均码长
+avgCodeLength——avgCodeLength 是各场 codeLength 原值的均值，码长是每字的
+平均击键数，峰值码长是周期内单场最佳码长；与逐周期 peakSpeed 同款峰值口径，见 ADR-275，
+仅聚合方向不同——速度取最大、码长取最小；0.0 为“无峰值”哨兵，不进最小值；
+字数为 0 的场不计入——无字场峰值无定义，与平均正确率
+同款守卫）→ ProfileTrendChart 指标切换
+补第十九项“峰值码长”（字数 / 耗时 / 错误字 / 正确字 / 正确率 /
+速度 / 场次 / 最高速度 / 键准 / 峰值速度 / 平均峰值速度 / 平均正确率 /
+总击键数 / 总修正次数 / 总退格次数 / 总标顶次数 / 平均码长 / 平均打词率 / 峰值码长，缺省字数），同一柱状图按指标切换绘图值、轴上限（峰值码长
+走自己的 max(5, ceil(max × 1.15))，与平均码长同款轴底 5、码长量纲无 100 上限）、刻度格式（两位小数 "%.2f"，与平均码长同款；
+平均打词率仍为一位小数 "%.1f"，计数指标仍为整数 "%d"）与柱色（峰值码长系列用主色）；
+范围切换、横轴标签、无数据占位均不动；Bridge / 快照 / 页面链路原样不动
+（typingHistoryDailyTrend 仍走快照下发，组件不直绑桥接）。
+
+不联网、不启动 UI；QML 真实加载由 tests/ui_probe 冒烟覆盖。
+"""
+
+import re
+from datetime import date
+from pathlib import Path
+
+from src.backend.application.gateways.typing_history_gateway import (
+    TypingHistoryGateway,
+)
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+PROFILE_DIR = REPO_ROOT / "src/qml/profile"
+TREND = PROFILE_DIR / "ProfileTrendChart.qml"
+SNAPSHOT = PROFILE_DIR / "ProfileSnapshot.qml"
+PAGE = REPO_ROOT / "src/qml/pages/ProfilePage.qml"
+BRIDGE = REPO_ROOT / "src/backend/presentation/bridge.py"
+GATEWAY = REPO_ROOT / "src/backend/application/gateways/typing_history_gateway.py"
+ARCH = REPO_ROOT / "docs" / "ARCHITECTURE.md"
+
+
+def _read(path: Path) -> str:
+    return path.read_text(encoding="utf-8")
+
+
+def _code(source: str) -> str:
+    """去掉 // 行注释与 /* */ 块注释后的代码体。"""
+    source = re.sub(r"/\*.*?\*/", "", source, flags=re.DOTALL)
+    return "\n".join(
+        line for line in source.splitlines() if not line.strip().startswith("//")
+    )
+
+
+class InMemoryTypingHistoryStore:
+    def __init__(self, records=None):
+        self.data = {"version": 1, "records": records or []}
+
+    def load(self):
+        return {
+            "version": self.data.get("version", 1),
+            "records": list(self.data.get("records", [])),
+        }
+
+    def save(self, data):
+        self.data = data
+
+
+class TestGatewayTrendCarriesPeakCodeLength:
+    def _gateway(self, records):
+        return TypingHistoryGateway(
+            InMemoryTypingHistoryStore(records),
+            today_provider=lambda: date(2026, 7, 9),
+        )
+
+    def test_all_four_granularities_carry_peak_code_length(self) -> None:
+        gateway = self._gateway(
+            [
+                {
+                    "date": "2026-07-09 10:00:00",
+                    "charNum": 10,
+                    "time": 120.0,
+                    "wrongNum": 2,
+                    "speed": 60.0,
+                    "keyAccuracy": 80.0,
+                    "peakSpeed": 120.0,
+                    "keyStroke": 120,
+                    "correctionCount": 7,
+                    "biaoDingCount": 7,
+                    "codeLength": 2.5,
+                    "wordTypingRate": 42.5,
+                    "peakCodeLength": 2.0,
+                },
+                {
+                    "date": "2026-07-08 10:00:00",
+                    "charNum": 5,
+                    "time": 60.0,
+                    "wrongNum": 1,
+                    "speed": 30.0,
+                    "keyAccuracy": 90.0,
+                    "peakSpeed": 90.0,
+                    "keyStroke": 60,
+                    "correctionCount": 3,
+                    "biaoDingCount": 3,
+                    "codeLength": 2.0,
+                    "wordTypingRate": 30.0,
+                    "peakCodeLength": 1.5,
+                },
+            ]
+        )
+        for period, expected_len in (
+            ("hour", 24),
+            ("day", 30),
+            ("week", 12),
+            ("month", 12),
+        ):
+            trend = gateway.get_trend(period)
+            assert len(trend) == expected_len
+            # Phase 78 演进：趋势项键集自 ADR-303 起恰二十一项，新增逐周期
+            # peakCodeLength（周期内各场 peakCodeLength 原值的最小值，取整 2 位小数）。
+            assert all(
+                set(item)
+                == {
+                    "date",
+                    "period",
+                    "chars",
+                    "timeSeconds",
+                    "errorChars",
+                    "correctChars",
+                    "accuracy",
+                    "speed",
+                    "maxSpeed",
+                    "sessions",
+                    "keyAccuracy",
+                    "peakSpeed",
+                    "avgPeakSpeed",
+                    "avgAccuracy",
+                    "keyStrokes",
+                    "corrections",
+                    "backspaces",
+                    "biaoDings",
+                    "avgCodeLength",
+                    "avgWordTypingRate",
+                    "peakCodeLength",
+                }
+                for item in trend
+            )
+
+    def test_peak_code_length_is_min_of_session_peaks_per_period(self) -> None:
+        # 鉴别例：两天字数同为 200、正确率同为 95.0、速度同为 60.0、
+        # 总击键同为 280、总修正同为 30、总退格同为 20、总标顶同为 50、平均码长同为
+        # 2.00、平均打词率同为 50.0，一天两场单场峰值码长均为 2.00 键/字、一天两场单场峰值码长为
+        # 1.50 与 1.80 键/字——chars、keyStrokes、corrections、
+        # backspaces、biaoDings、avgCodeLength、avgWordTypingRate 七柱同高，peakCodeLength 2.00 与 1.50 不再同高；
+        # 周期取最小值（不是最大值 1.80，也不是均值 1.65）。
+        gateway = self._gateway(
+            [
+                {
+                    "date": "2026-07-08 10:00:00",
+                    "charNum": 100,
+                    "time": 100.0,
+                    "wrongNum": 5,
+                    "speed": 60.0,
+                    "keyStroke": 140,
+                    "correctionCount": 15,
+                    "backspaceCount": 10,
+                    "biaoDingCount": 25,
+                    "codeLength": 2.0,
+                    "wordTypingRate": 50.0,
+                    "peakCodeLength": 2.0,
+                },
+                {
+                    "date": "2026-07-08 11:00:00",
+                    "charNum": 100,
+                    "time": 100.0,
+                    "wrongNum": 5,
+                    "speed": 60.0,
+                    "keyStroke": 140,
+                    "correctionCount": 15,
+                    "backspaceCount": 10,
+                    "biaoDingCount": 25,
+                    "codeLength": 2.0,
+                    "wordTypingRate": 50.0,
+                    "peakCodeLength": 2.0,
+                },
+                {
+                    "date": "2026-07-09 10:00:00",
+                    "charNum": 100,
+                    "time": 100.0,
+                    "wrongNum": 5,
+                    "speed": 60.0,
+                    "keyStroke": 140,
+                    "correctionCount": 15,
+                    "backspaceCount": 10,
+                    "biaoDingCount": 25,
+                    "codeLength": 2.0,
+                    "wordTypingRate": 50.0,
+                    "peakCodeLength": 1.5,
+                },
+                {
+                    "date": "2026-07-09 11:00:00",
+                    "charNum": 100,
+                    "time": 100.0,
+                    "wrongNum": 5,
+                    "speed": 60.0,
+                    "keyStroke": 140,
+                    "correctionCount": 15,
+                    "backspaceCount": 10,
+                    "biaoDingCount": 25,
+                    "codeLength": 2.0,
+                    "wordTypingRate": 50.0,
+                    "peakCodeLength": 1.8,
+                },
+            ]
+        )
+        trend = gateway.get_trend("day")
+        assert trend[-2]["chars"] == trend[-1]["chars"] == 200
+        assert trend[-2]["accuracy"] == trend[-1]["accuracy"] == 95.0
+        assert trend[-2]["speed"] == trend[-1]["speed"] == 60.0
+        assert trend[-2]["keyStrokes"] == trend[-1]["keyStrokes"] == 280
+        assert trend[-2]["corrections"] == trend[-1]["corrections"] == 30
+        assert trend[-2]["backspaces"] == trend[-1]["backspaces"] == 20
+        assert trend[-2]["biaoDings"] == trend[-1]["biaoDings"] == 50
+        assert trend[-2]["avgCodeLength"] == trend[-1]["avgCodeLength"] == 2.0
+        assert trend[-2]["avgWordTypingRate"] == trend[-1]["avgWordTypingRate"] == 50.0
+        assert trend[-2]["peakCodeLength"] == 2.0
+        assert trend[-1]["peakCodeLength"] == 1.5
+        assert isinstance(trend[-1]["peakCodeLength"], float)
+
+    def test_peak_code_length_zero_when_no_records(self) -> None:
+        gateway = self._gateway([])
+        trend = gateway.get_trend("day")
+        assert all(item["peakCodeLength"] == 0.0 for item in trend)
+        assert all(item["chars"] == 0 for item in trend)
+
+    def test_peak_code_length_ignores_missing_illegal_negative_zero_sentinel_and_zero_char_sessions(
+        self,
+    ) -> None:
+        # 缺失 / 非法 / 负值 peakCodeLength 不计入（与速度同款守卫）；
+        # 0.0 为“无峰值”哨兵（未出现时记 0.0，见 metrics._peak_code_length），
+        # 不进最小值——否则含无峰值场的周期恒为 0.0；
+        # 字数为 0 的场不计入——无字场峰值无定义
+        # （与平均正确率同款守卫，见 ADR-289）；最小值取整 2 位小数。
+        gateway = self._gateway(
+            [
+                {
+                    "date": "2026-07-07 10:00:00",
+                    "charNum": 10,
+                    "peakCodeLength": -1.0,
+                },
+                {
+                    "date": "2026-07-07 11:00:00",
+                    "charNum": 10,
+                    "peakCodeLength": "bad",
+                },
+                {
+                    "date": "2026-07-07 12:00:00",
+                    "charNum": 10,
+                    "peakCodeLength": 0.0,
+                },
+                {
+                    "date": "2026-07-07 13:00:00",
+                    "charNum": 0,
+                    "peakCodeLength": 1.0,
+                },
+                {
+                    "date": "2026-07-08 10:00:00",
+                    "charNum": 10,
+                    "peakCodeLength": 1.234,
+                },
+                {
+                    "date": "2026-07-08 11:00:00",
+                    "charNum": 10,
+                    "peakCodeLength": 1.236,
+                },
+                {
+                    "date": "2026-07-09 10:00:00",
+                    "charNum": 10,
+                },
+            ]
+        )
+        trend = gateway.get_trend("day")
+        assert trend[-3]["peakCodeLength"] == 0.0
+        assert trend[-2]["peakCodeLength"] == 1.23
+        assert trend[-1]["peakCodeLength"] == 0.0
+
+    def test_peak_code_length_is_not_avg_code_length(self) -> None:
+        # 峰值码长是各场 peakCodeLength 原值的最小值，不是平均码长：
+        # 两天平均码长同为 2.00，一天单场峰值码长 2.00、一天单场峰值码长 1.00，
+        # avgCodeLength 同高，peakCodeLength 2.00 与 1.00 不再同高。
+        gateway = self._gateway(
+            [
+                {
+                    "date": "2026-07-08 10:00:00",
+                    "charNum": 100,
+                    "speed": 60.0,
+                    "keyStroke": 200,
+                    "codeLength": 2.0,
+                    "peakCodeLength": 2.0,
+                },
+                {
+                    "date": "2026-07-09 10:00:00",
+                    "charNum": 200,
+                    "speed": 60.0,
+                    "keyStroke": 200,
+                    "codeLength": 2.0,
+                    "peakCodeLength": 1.0,
+                },
+            ]
+        )
+        trend = gateway.get_trend("day")
+        assert trend[-2]["avgCodeLength"] == trend[-1]["avgCodeLength"] == 2.0
+        assert trend[-2]["peakCodeLength"] == 2.0
+        assert trend[-1]["peakCodeLength"] == 1.0
+
+
+class TestTrendChartPeakCodeLengthMetricToggle:
+    def test_metric_selector_has_nineteen_items_and_defaults_to_chars(self) -> None:
+        code = _code(_read(TREND))
+        assert "id: trendMetricSelector" in code
+        assert "currentIndex: 0" in code
+        assert 'SegmentedItem { text: qsTr("字数") }' in code
+        assert 'SegmentedItem { text: qsTr("耗时") }' in code
+        assert 'SegmentedItem { text: qsTr("错误字") }' in code
+        assert 'SegmentedItem { text: qsTr("正确字") }' in code
+        assert 'SegmentedItem { text: qsTr("正确率") }' in code
+        assert 'SegmentedItem { text: qsTr("速度") }' in code
+        assert 'SegmentedItem { text: qsTr("场次") }' in code
+        assert 'SegmentedItem { text: qsTr("最高速度") }' in code
+        assert 'SegmentedItem { text: qsTr("键准") }' in code
+        assert 'SegmentedItem { text: qsTr("峰值速度") }' in code
+        assert 'SegmentedItem { text: qsTr("平均峰值速度") }' in code
+        assert 'SegmentedItem { text: qsTr("平均正确率") }' in code
+        assert 'SegmentedItem { text: qsTr("总击键数") }' in code
+        assert 'SegmentedItem { text: qsTr("总修正次数") }' in code
+        assert 'SegmentedItem { text: qsTr("总退格次数") }' in code
+        assert 'SegmentedItem { text: qsTr("总标顶次数") }' in code
+        assert 'SegmentedItem { text: qsTr("平均码长") }' in code
+        assert 'SegmentedItem { text: qsTr("平均打词率") }' in code
+        assert 'SegmentedItem { text: qsTr("峰值码长") }' in code
+        # 指标切换是纯展示切换，不调桥接、不改范围。
+        assert "property int metricIndex: trendMetricSelector.currentIndex" in code
+
+    def test_peak_code_length_axis_max_and_label_format(self) -> None:
+        code = _code(_read(TREND))
+        assert "property real maxPeakCodeLength" in code
+        assert "Number(displayData[i].peakCodeLength)" in code
+        assert "property real axisMax: metricIndex === 0" in code
+        # 峰值码长轴上限走自己的 max(5, ceil(max × 1.15))，
+        # 与平均码长同款轴底 5、码长量纲无 100 上限。
+        assert "Math.max(5, Math.ceil(maxPeakCodeLength * 1.15))" in code
+        # 平均打词率自 ADR-303 起为 metricIndex === 17 显式分支、轴封顶 100；
+        # 峰值码长为末位 else 分支，不另设 metricIndex === 18。
+        assert (
+            "                : metricIndex === 17\n"
+            "                ? Math.min(100, Math.max(5, Math.ceil(maxAvgWordTypingRate * 1.15)))\n"
+            "                : Math.max(5, Math.ceil(maxPeakCodeLength * 1.15))" in code
+        )
+        # 平均码长仍为 metricIndex === 16 显式分支、轴底 5；
+        # 总标顶次数仍为 metricIndex === 15 显式分支、轴底 5；
+        # 总退格次数仍为 metricIndex === 14 显式分支、轴底 5；
+        # 总修正次数仍为 metricIndex === 13 显式分支、轴底 5；
+        # 总击键数仍为 metricIndex === 12 显式分支、轴底 5；
+        # 平均正确率仍为 metricIndex === 11 显式分支、轴封顶 100。
+        assert (
+            "                : metricIndex === 16\n"
+            "                ? Math.max(5, Math.ceil(maxAvgCodeLength * 1.15))" in code
+        )
+        assert (
+            "                : metricIndex === 15\n"
+            "                ? Math.max(5, Math.ceil(maxBiaoDings * 1.15))" in code
+        )
+        assert (
+            "                : metricIndex === 14\n"
+            "                ? Math.max(5, Math.ceil(maxBackspaces * 1.15))" in code
+        )
+        assert (
+            "                : metricIndex === 13\n"
+            "                ? Math.max(5, Math.ceil(maxCorrections * 1.15))" in code
+        )
+        assert (
+            "                : metricIndex === 12\n"
+            "                ? Math.max(5, Math.ceil(maxKeyStrokes * 1.15))" in code
+        )
+        assert (
+            "                : metricIndex === 11\n"
+            "                ? Math.min(100, Math.max(5, Math.ceil(maxAvgAccuracy * 1.15)))"
+            in code
+        )
+        # 峰值码长刻度为两位小数 "%.2f"：metricIndex === 18 走 "%.2f" 分支；
+        # 平均码长仍为 metricIndex === 16 走两位小数 "%.2f"；平均打词率仍为
+        # metricIndex === 17 走一位小数 "%.1f"，计数指标仍为整数 "%d"。
+        assert (
+            'property string axisLabelFormat: (metricIndex === 16 || metricIndex === 18) ? "%.2f" : (metricIndex === 1 || metricIndex === 4 || metricIndex === 5 || metricIndex === 7 || metricIndex === 8 || metricIndex === 9 || metricIndex === 10 || metricIndex === 11 || metricIndex === 17) ? "%.1f" : "%d"'
+            in code
+        )
+        assert "labelFormat: trendChart.axisLabelFormat" in code
+        # 柱标签：总修正次数为 metricIndex === 13 显式分支、总退格次数为
+        # metricIndex === 14 显式分支、总标顶次数为 metricIndex === 15 显式分支、
+        # 平均码长为 metricIndex === 16 显式分支、平均打词率为 metricIndex === 17 显式分支、
+        # 末位 else 为峰值码长；总击键数仍为 metricIndex === 12 显式分支。
+        assert (
+            "                            : trendChart.metricIndex === 12\n"
+            '                            ? qsTr("总击键数")\n'
+            "                            : trendChart.metricIndex === 13\n"
+            '                            ? qsTr("总修正次数")\n'
+            "                            : trendChart.metricIndex === 14\n"
+            '                            ? qsTr("总退格次数")\n'
+            "                            : trendChart.metricIndex === 15\n"
+            '                            ? qsTr("总标顶次数")\n'
+            "                            : trendChart.metricIndex === 16\n"
+            '                            ? qsTr("平均码长")\n'
+            "                            : trendChart.metricIndex === 17\n"
+            '                            ? qsTr("平均打词率")\n'
+            '                            : qsTr("峰值码长")' in code
+        )
+        # 绘图值：总修正次数为 metricIndex === 13 显式分支、总退格次数为
+        # metricIndex === 14 显式分支、总标顶次数为 metricIndex === 15 显式分支、
+        # 平均码长为 metricIndex === 16 显式分支、平均打词率为 metricIndex === 17 显式分支、
+        # 末位 else 读逐周期 peakCodeLength 原值，缺失以 0 兜底。
+        assert "else if (metricIndex === 13)" in code
+        assert "else if (metricIndex === 14)" in code
+        assert "else if (metricIndex === 15)" in code
+        assert "else if (metricIndex === 16)" in code
+        assert "else if (metricIndex === 17)" in code
+        assert (
+            "values.push(item && item.corrections ? Number(item.corrections) : 0)"
+            in code
+        )
+        assert (
+            "values.push(item && item.backspaces ? Number(item.backspaces) : 0)" in code
+        )
+        assert (
+            "values.push(item && item.biaoDings ? Number(item.biaoDings) : 0)" in code
+        )
+        assert (
+            "values.push(item && item.avgCodeLength ? Number(item.avgCodeLength) : 0)"
+            in code
+        )
+        assert (
+            "values.push(item && item.avgWordTypingRate ? Number(item.avgWordTypingRate) : 0)"
+            in code
+        )
+        assert (
+            "values.push(item && item.peakCodeLength ? Number(item.peakCodeLength) : 0)"
+            in code
+        )
+        assert code.index(
+            "values.push(item && item.corrections ? Number(item.corrections) : 0)"
+        ) < code.index(
+            "values.push(item && item.backspaces ? Number(item.backspaces) : 0)"
+        )
+        assert code.index(
+            "values.push(item && item.backspaces ? Number(item.backspaces) : 0)"
+        ) < code.index(
+            "values.push(item && item.biaoDings ? Number(item.biaoDings) : 0)"
+        )
+        assert code.index(
+            "values.push(item && item.biaoDings ? Number(item.biaoDings) : 0)"
+        ) < code.index(
+            "values.push(item && item.avgCodeLength ? Number(item.avgCodeLength) : 0)"
+        )
+        assert code.index(
+            "values.push(item && item.avgCodeLength ? Number(item.avgCodeLength) : 0)"
+        ) < code.index(
+            "values.push(item && item.avgWordTypingRate ? Number(item.avgWordTypingRate) : 0)"
+        )
+        assert code.index(
+            "values.push(item && item.avgWordTypingRate ? Number(item.avgWordTypingRate) : 0)"
+        ) < code.index(
+            "values.push(item && item.peakCodeLength ? Number(item.peakCodeLength) : 0)"
+        )
+        # 峰值码长系列用主色（码长量纲，不另设专色），错误字仍用警示色，
+        # 正确字仍用成功色。
+        assert "systemSuccessColor" in code
+        assert "systemCriticalColor" in code
+
+    def test_other_eighteen_branches_unchanged(self) -> None:
+        code = _code(_read(TREND))
+        assert "property real maxChars" in code
+        assert "Math.ceil(maxChars * 1.15)" in code
+        assert "property real maxTimeSeconds" in code
+        assert "Math.ceil(maxTimeSeconds * 1.15)" in code
+        assert "property real maxErrorChars" in code
+        assert "Math.max(5, Math.ceil(maxErrorChars * 1.15))" in code
+        assert "property real maxCorrectChars" in code
+        assert "Math.max(5, Math.ceil(maxCorrectChars * 1.15))" in code
+        assert "property real maxAccuracy" in code
+        assert "Math.min(100, Math.max(5, Math.ceil(maxAccuracy * 1.15)))" in code
+        assert "property real maxSpeed" in code
+        assert "Math.max(10, Math.ceil(maxSpeed * 1.15))" in code
+        assert "property real maxSessions" in code
+        assert "Math.max(5, Math.ceil(maxSessions * 1.15))" in code
+        assert "property real maxMaxSpeed" in code
+        assert "Math.max(10, Math.ceil(maxMaxSpeed * 1.15))" in code
+        assert "property real maxKeyAccuracy" in code
+        assert "Math.min(100, Math.max(5, Math.ceil(maxKeyAccuracy * 1.15)))" in code
+        assert "property real maxPeakSpeed" in code
+        assert "Math.max(10, Math.ceil(maxPeakSpeed * 1.15))" in code
+        assert "property real maxAvgPeakSpeed" in code
+        assert "Math.max(10, Math.ceil(maxAvgPeakSpeed * 1.15))" in code
+        assert "property real maxAvgAccuracy" in code
+        assert "Math.min(100, Math.max(5, Math.ceil(maxAvgAccuracy * 1.15)))" in code
+        assert "property real maxKeyStrokes" in code
+        assert "Math.max(5, Math.ceil(maxKeyStrokes * 1.15))" in code
+        assert "property real maxCorrections" in code
+        assert "Math.max(5, Math.ceil(maxCorrections * 1.15))" in code
+        assert "property real maxBackspaces" in code
+        assert "Math.max(5, Math.ceil(maxBackspaces * 1.15))" in code
+        assert "property real maxBiaoDings" in code
+        assert "Math.max(5, Math.ceil(maxBiaoDings * 1.15))" in code
+        assert "property real maxAvgCodeLength" in code
+        assert "Math.max(5, Math.ceil(maxAvgCodeLength * 1.15))" in code
+        assert "property real maxAvgWordTypingRate" in code
+        assert (
+            "Math.min(100, Math.max(5, Math.ceil(maxAvgWordTypingRate * 1.15)))" in code
+        )
+        assert "id: trendRangeSelector" in code
+        assert "currentIndex: 1" in code
+        assert '["hour", "day", "week", "month"][currentIndex]' in code
+        assert "appBridge.setTrendRange(range)" in code
+        assert "function formatAxisLabel(item, index)" in code
+        assert "displayData.length > 30 ? 0.45 : 0.72" in code
+        assert "暂无趋势数据" in code
+
+    def test_trend_still_fed_from_snapshot_not_bridge(self) -> None:
+        code = _code(_read(TREND))
+        assert "property var typingHistoryDailyTrend: []" in code
+        assert "appBridge.typingHistoryDailyTrend" not in code
+        assert (
+            "typingHistoryDailyTrend: profileSnapshot.typingHistoryDailyTrend"
+            in _code(_read(PAGE))
+        )
+        bridge = _read(BRIDGE)
+        assert "def typingHistoryDailyTrend" in bridge
+        assert "get_trend(self._trend_period)" in bridge
+
+    def test_architecture_mentions_phase78(self) -> None:
+        arch = _read(ARCH)
+        assert "Phase 78-part1" in arch
+        assert "ADR-303" in arch

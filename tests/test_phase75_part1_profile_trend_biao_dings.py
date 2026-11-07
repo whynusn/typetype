@@ -124,6 +124,8 @@ class TestGatewayTrendCarriesBiaoDings:
             # avgCodeLength（周期内各场 codeLength 原值的均值，取整 2 位小数）。
             # Phase 77 演进：趋势项键集自 ADR-301 起恰二十项，新增逐周期
             # avgWordTypingRate（周期内各场 wordTypingRate 原值的均值，取整 1 位小数）。
+            # Phase 78 演进：趋势项键集自 ADR-303 起恰二十一项，新增逐周期
+            # peakCodeLength（周期内各场 peakCodeLength 原值的最小值，取整 2 位小数）。
             assert all(
                 set(item)
                 == {
@@ -147,6 +149,7 @@ class TestGatewayTrendCarriesBiaoDings:
                     "biaoDings",
                     "avgCodeLength",
                     "avgWordTypingRate",
+                    "peakCodeLength",
                 }
                 for item in trend
             )
@@ -350,12 +353,12 @@ class TestTrendChartBiaoDingsMetricToggle:
         # 总标顶次数刻度为整数 "%d"：metricIndex === 15 不进 "%.1f" 与 "%.2f" 分支；
         # 字数、错误字、正确字、场次、总击键数、总修正次数与总退格次数仍为整数 "%d"。
         assert (
-            'property string axisLabelFormat: metricIndex === 16 ? "%.2f" : (metricIndex === 1 || metricIndex === 4 || metricIndex === 5 || metricIndex === 7 || metricIndex === 8 || metricIndex === 9 || metricIndex === 10 || metricIndex === 11 || metricIndex === 17) ? "%.1f" : "%d"'
+            'property string axisLabelFormat: (metricIndex === 16 || metricIndex === 18) ? "%.2f" : (metricIndex === 1 || metricIndex === 4 || metricIndex === 5 || metricIndex === 7 || metricIndex === 8 || metricIndex === 9 || metricIndex === 10 || metricIndex === 11 || metricIndex === 17) ? "%.1f" : "%d"'
             in code
         )
         assert "labelFormat: trendChart.axisLabelFormat" in code
         # 柱标签：总修正次数为 metricIndex === 13 显式分支、总退格次数为
-        # metricIndex === 14 显式分支、总标顶次数为 metricIndex === 15 显式分支、平均码长为 metricIndex === 16 显式分支、末位 else 为平均打词率；总击键数仍为
+        # metricIndex === 14 显式分支、总标顶次数为 metricIndex === 15 显式分支、平均码长为 metricIndex === 16 显式分支、平均打词率为 metricIndex === 17 显式分支、末位 else 为峰值码长；总击键数仍为
         # metricIndex === 12 显式分支。
         assert (
             "                            : trendChart.metricIndex === 12\n"
@@ -368,10 +371,12 @@ class TestTrendChartBiaoDingsMetricToggle:
             '                            ? qsTr("总标顶次数")\n'
             "                            : trendChart.metricIndex === 16\n"
             '                            ? qsTr("平均码长")\n'
-            '                            : qsTr("平均打词率")' in code
+            "                            : trendChart.metricIndex === 17\n"
+            '                            ? qsTr("平均打词率")\n'
+            '                            : qsTr("峰值码长")' in code
         )
         # 绘图值：总修正次数为 metricIndex === 13 显式分支、总退格次数为
-        # metricIndex === 14 显式分支、总标顶次数为 metricIndex === 15 显式分支、平均码长为 metricIndex === 16 显式分支、末位 else 读逐周期 avgWordTypingRate 原值，缺失以 0 兜底。
+        # metricIndex === 14 显式分支、总标顶次数为 metricIndex === 15 显式分支、平均码长为 metricIndex === 16 显式分支、平均打词率为 metricIndex === 17 显式分支、末位 else 读逐周期 peakCodeLength 原值，缺失以 0 兜底。
         assert "else if (metricIndex === 13)" in code
         assert "else if (metricIndex === 14)" in code
         assert (

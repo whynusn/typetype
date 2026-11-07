@@ -126,6 +126,8 @@ class TestGatewayTrendCarriesAvgWordTypingRate:
             assert len(trend) == expected_len
             # Phase 77 演进：趋势项键集自 ADR-301 起恰二十项，新增逐周期
             # avgWordTypingRate（周期内各场 wordTypingRate 原值的均值，取整 1 位小数）。
+            # Phase 78 演进：趋势项键集自 ADR-303 起恰二十一项，新增逐周期
+            # peakCodeLength（周期内各场 peakCodeLength 原值的最小值，取整 2 位小数）。
             assert all(
                 set(item)
                 == {
@@ -149,6 +151,7 @@ class TestGatewayTrendCarriesAvgWordTypingRate:
                     "biaoDings",
                     "avgCodeLength",
                     "avgWordTypingRate",
+                    "peakCodeLength",
                 }
                 for item in trend
             )
@@ -308,7 +311,7 @@ class TestGatewayTrendCarriesAvgWordTypingRate:
 
 
 class TestTrendChartAvgWordTypingRateMetricToggle:
-    def test_metric_selector_has_eighteen_items_and_defaults_to_chars(self) -> None:
+    def test_metric_selector_has_nineteen_items_and_defaults_to_chars(self) -> None:
         code = _code(_read(TREND))
         assert "id: trendMetricSelector" in code
         assert "currentIndex: 0" in code
@@ -344,12 +347,13 @@ class TestTrendChartAvgWordTypingRateMetricToggle:
             "Math.min(100, Math.max(5, Math.ceil(maxAvgWordTypingRate * 1.15)))" in code
         )
         # 平均码长自 ADR-301 起为 metricIndex === 16 显式分支、轴底 5；
-        # 平均打词率为末位 else 分支，不另设 metricIndex === 17。
+        # 平均打词率为 metricIndex === 17 显式分支、峰值码长为末位 else 分支，不另设 metricIndex === 18。
         assert (
             "                : metricIndex === 16\n"
             "                ? Math.max(5, Math.ceil(maxAvgCodeLength * 1.15))\n"
-            "                : Math.min(100, Math.max(5, Math.ceil(maxAvgWordTypingRate * 1.15)))"
-            in code
+            "                : metricIndex === 17\n"
+            "                ? Math.min(100, Math.max(5, Math.ceil(maxAvgWordTypingRate * 1.15)))\n"
+            "                : Math.max(5, Math.ceil(maxPeakCodeLength * 1.15))" in code
         )
         # 总标顶次数仍为 metricIndex === 15 显式分支、轴底 5；
         # 总退格次数仍为 metricIndex === 14 显式分支、轴底 5；
@@ -378,15 +382,16 @@ class TestTrendChartAvgWordTypingRateMetricToggle:
             in code
         )
         # 平均打词率刻度为一位小数 "%.1f"：metricIndex === 17 走 "%.1f" 分支；
+        # 峰值码长刻度为两位小数 "%.2f"：metricIndex === 18 走 "%.2f" 分支；
         # 平均码长仍为 metricIndex === 16 走两位小数 "%.2f"，计数指标仍为整数 "%d"。
         assert (
-            'property string axisLabelFormat: metricIndex === 16 ? "%.2f" : (metricIndex === 1 || metricIndex === 4 || metricIndex === 5 || metricIndex === 7 || metricIndex === 8 || metricIndex === 9 || metricIndex === 10 || metricIndex === 11 || metricIndex === 17) ? "%.1f" : "%d"'
+            'property string axisLabelFormat: (metricIndex === 16 || metricIndex === 18) ? "%.2f" : (metricIndex === 1 || metricIndex === 4 || metricIndex === 5 || metricIndex === 7 || metricIndex === 8 || metricIndex === 9 || metricIndex === 10 || metricIndex === 11 || metricIndex === 17) ? "%.1f" : "%d"'
             in code
         )
         assert "labelFormat: trendChart.axisLabelFormat" in code
         # 柱标签：总修正次数为 metricIndex === 13 显式分支、总退格次数为
         # metricIndex === 14 显式分支、总标顶次数为 metricIndex === 15 显式分支、
-        # 平均码长为 metricIndex === 16 显式分支、末位 else 为平均打词率；总击键数仍为 metricIndex === 12 显式分支。
+        # 平均码长为 metricIndex === 16 显式分支、平均打词率为 metricIndex === 17 显式分支、末位 else 为峰值码长；总击键数仍为 metricIndex === 12 显式分支。
         assert (
             "                            : trendChart.metricIndex === 12\n"
             '                            ? qsTr("总击键数")\n'
@@ -398,11 +403,13 @@ class TestTrendChartAvgWordTypingRateMetricToggle:
             '                            ? qsTr("总标顶次数")\n'
             "                            : trendChart.metricIndex === 16\n"
             '                            ? qsTr("平均码长")\n'
-            '                            : qsTr("平均打词率")' in code
+            "                            : trendChart.metricIndex === 17\n"
+            '                            ? qsTr("平均打词率")\n'
+            '                            : qsTr("峰值码长")' in code
         )
         # 绘图值：总修正次数为 metricIndex === 13 显式分支、总退格次数为
         # metricIndex === 14 显式分支、总标顶次数为 metricIndex === 15 显式分支、
-        # 平均码长为 metricIndex === 16 显式分支、末位 else 读逐周期 avgWordTypingRate 原值，缺失以 0 兜底。
+        # 平均码长为 metricIndex === 16 显式分支、平均打词率为 metricIndex === 17 显式分支、末位 else 读逐周期 peakCodeLength 原值，缺失以 0 兜底。
         assert "else if (metricIndex === 13)" in code
         assert "else if (metricIndex === 14)" in code
         assert "else if (metricIndex === 15)" in code
@@ -450,7 +457,7 @@ class TestTrendChartAvgWordTypingRateMetricToggle:
         assert "systemSuccessColor" in code
         assert "systemCriticalColor" in code
 
-    def test_other_seventeen_branches_unchanged(self) -> None:
+    def test_other_eighteen_branches_unchanged(self) -> None:
         code = _code(_read(TREND))
         assert "property real maxChars" in code
         assert "Math.ceil(maxChars * 1.15)" in code
@@ -486,6 +493,7 @@ class TestTrendChartAvgWordTypingRateMetricToggle:
         assert "Math.max(5, Math.ceil(maxBiaoDings * 1.15))" in code
         assert "property real maxAvgCodeLength" in code
         assert "Math.max(5, Math.ceil(maxAvgCodeLength * 1.15))" in code
+        assert "Math.max(5, Math.ceil(maxPeakCodeLength * 1.15))" in code
         assert "id: trendRangeSelector" in code
         assert "currentIndex: 1" in code
         assert '["hour", "day", "week", "month"][currentIndex]' in code
