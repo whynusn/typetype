@@ -149,7 +149,7 @@ class TypingHistoryGateway:
         }
 
     def get_trend(self, period: str = "day") -> list[dict[str, Any]]:
-        """返回指定粒度的趋势（字数 / 总耗时 / 错误字数 / 正确字数 / 正确率 / 速度 / 最高速度 / 场次 / 平均键准 / 场内峰值速度 / 平均峰值速度 / 平均正确率 / 总击键数 / 总修正次数 / 总退格次数 / 总标顶次数 / 平均码长 / 平均打词率 / 峰值码长 / 平均峰值码长 / 峰值击键 / 平均峰值击键，按时间升序）。"""
+        """返回指定粒度的趋势（字数 / 总耗时 / 错误字数 / 正确字数 / 正确率 / 速度 / 最高速度 / 场次 / 平均键准 / 场内峰值速度 / 平均峰值速度 / 平均正确率 / 总击键数 / 总修正次数 / 总退格次数 / 总标顶次数 / 平均码长 / 平均打词率 / 峰值码长 / 平均峰值码长 / 峰值击键 / 平均峰值击键 / 平均击键 / 平均有效速度，按时间升序）。"""
         if period == "hour":
             return self._get_hourly_trend()
         if period == "week":
@@ -223,6 +223,18 @@ class TypingHistoryGateway:
         # 负值不计入，与速度同款守卫；0.0 计入均值——time 为 0 的场
         # keyStroke 记 0.0 是落库值本身，与速度同款，见 ADR-259）。
         daily_key_stroke_rates: dict[str, list[float]] = defaultdict(list)
+        # Phase 84-part1：逐周期平均有效速度——落入该周期的各场有效速度
+        # 派生值（字/分，单场 speed × 单场正确率 / 100，正确率同 Phase 71
+        # 派生口径：单场正确字数 / 单场字数 × 100，正确字数即已归一的单场
+        # 字数减错误字数、下限钳制为 0；见 SessionStat.effectiveSpeed：
+        # speed * (accuracy / 100)；历史记录不落库 effectiveSpeed（注册表
+        # history_key 为 None，见 metrics.py），故网关内由 speed 与
+        # charNum / wrongNum 派生，不由逐周期 speed 或 avgAccuracy 反推；
+        # 缺失 / 非法 / 负值 speed 不计入，与速度同款守卫；字数为 0 的场
+        # 不计入——无字场正确率无定义，与平均正确率同款守卫，见 ADR-289；
+        # 0.0 计入均值——speed 为 0 的场有效速度记 0.0 是派生值本身，
+        # 与速度同款，见 ADR-259）。
+        daily_effective_speeds: dict[str, list[float]] = defaultdict(list)
         # Phase 61-part1：逐周期场次——落入该周期的记录条数（int，
         # 与 get_summary() 的 total_sessions 同口径；日期无法解析
         # 的记录不计入，与字数 / 耗时等聚合口径一致）。
@@ -337,6 +349,15 @@ class TypingHistoryGateway:
                 key_stroke = r.get("keyStroke")
                 if isinstance(key_stroke, (int, float)) and key_stroke >= 0:
                     daily_key_stroke_rates[date_key].append(float(key_stroke))
+                # Phase 84-part1：逐周期平均有效速度——各场有效速度派生值
+                # 收集（字/分，单场 speed × 单场正确率 / 100，正确率同
+                # Phase 71 派生口径；speed 缺失 / 非法 / 负值不计入，与
+                # 速度同款守卫；字数为 0 的场不计入，与平均正确率同款守卫，
+                # 见 ADR-289；0.0 计入均值）；均值在出项时取整 1 位小数。
+                if chars > 0 and isinstance(speed, (int, float)) and speed >= 0:
+                    daily_effective_speeds[date_key].append(
+                        float(speed) * max(chars - errors, 0) / chars
+                    )
 
         today = self._today_provider()
 
@@ -506,6 +527,17 @@ class TypingHistoryGateway:
                     "avgKeyStroke": self._mean_key_stroke(
                         daily_key_stroke_rates.get(key, [])
                     ),
+                    # Phase 84-part1：逐周期平均有效速度（字/分）——周期内各场
+                    # 有效速度派生值的均值，取整 1 位小数；无有效场的周期
+                    # 为 0.0，不由字数、总耗时或平均速度反推，不是逐周期速度
+                    # speed（周期内各场 speed 原值的均值）——速度是整场速度的
+                    # 典型水平，有效速度是扣错后的有效速度；也不是逐周期平均
+                    # 正确率 avgAccuracy（周期内各场正确率原值的均值）——正确率
+                    # 是字符正确字数占比，有效速度是速度与正确率的乘积；与逐周期
+                    # speed 同款均值口径（见 ADR-259），仅字段不同。
+                    "avgEffectiveSpeed": self._mean_effective_speed(
+                        daily_effective_speeds.get(key, [])
+                    ),
                     # Phase 61-part1：逐周期场次——落入该周期的记录条数，
                     # int，无记录的周期为 0，不由字数或总耗时反推。
                     "sessions": daily_sessions.get(key, 0),
@@ -577,6 +609,18 @@ class TypingHistoryGateway:
         # 负值不计入，与速度同款守卫；0.0 计入均值——time 为 0 的场
         # keyStroke 记 0.0 是落库值本身，与速度同款，见 ADR-259）。
         hourly_key_stroke_rates: dict[str, list[float]] = defaultdict(list)
+        # Phase 84-part1：逐周期平均有效速度——落入该周期的各场有效速度
+        # 派生值（字/分，单场 speed × 单场正确率 / 100，正确率同 Phase 71
+        # 派生口径：单场正确字数 / 单场字数 × 100，正确字数即已归一的单场
+        # 字数减错误字数、下限钳制为 0；见 SessionStat.effectiveSpeed：
+        # speed * (accuracy / 100)；历史记录不落库 effectiveSpeed（注册表
+        # history_key 为 None，见 metrics.py），故网关内由 speed 与
+        # charNum / wrongNum 派生，不由逐周期 speed 或 avgAccuracy 反推；
+        # 缺失 / 非法 / 负值 speed 不计入，与速度同款守卫；字数为 0 的场
+        # 不计入——无字场正确率无定义，与平均正确率同款守卫，见 ADR-289；
+        # 0.0 计入均值——speed 为 0 的场有效速度记 0.0 是派生值本身，
+        # 与速度同款，见 ADR-259）。
+        hourly_effective_speeds: dict[str, list[float]] = defaultdict(list)
         hourly_sessions: dict[str, int] = defaultdict(int)
         for r in records:
             dt = self._parse_record_datetime(r.get("date"))
@@ -683,6 +727,15 @@ class TypingHistoryGateway:
                 key_stroke = r.get("keyStroke")
                 if isinstance(key_stroke, (int, float)) and key_stroke >= 0:
                     hourly_key_stroke_rates[key].append(float(key_stroke))
+                # Phase 84-part1：逐周期平均有效速度——各场有效速度派生值
+                # 收集（字/分，单场 speed × 单场正确率 / 100，正确率同
+                # Phase 71 派生口径；speed 缺失 / 非法 / 负值不计入，与
+                # 速度同款守卫；字数为 0 的场不计入，与平均正确率同款守卫，
+                # 见 ADR-289；0.0 计入均值）；均值在出项时取整 1 位小数。
+                if chars > 0 and isinstance(speed, (int, float)) and speed >= 0:
+                    hourly_effective_speeds[key].append(
+                        float(speed) * max(chars - errors, 0) / chars
+                    )
 
         today_start = datetime.combine(self._today_provider(), time.min)
         result = []
@@ -842,6 +895,17 @@ class TypingHistoryGateway:
                     "avgKeyStroke": self._mean_key_stroke(
                         hourly_key_stroke_rates.get(key, [])
                     ),
+                    # Phase 84-part1：逐周期平均有效速度（字/分）——周期内各场
+                    # 有效速度派生值的均值，取整 1 位小数；无有效场的周期
+                    # 为 0.0，不由字数、总耗时或平均速度反推，不是逐周期速度
+                    # speed（周期内各场 speed 原值的均值）——速度是整场速度的
+                    # 典型水平，有效速度是扣错后的有效速度；也不是逐周期平均
+                    # 正确率 avgAccuracy（周期内各场正确率原值的均值）——正确率
+                    # 是字符正确字数占比，有效速度是速度与正确率的乘积；与逐周期
+                    # speed 同款均值口径（见 ADR-259），仅字段不同。
+                    "avgEffectiveSpeed": self._mean_effective_speed(
+                        hourly_effective_speeds.get(key, [])
+                    ),
                     "sessions": hourly_sessions.get(key, 0),
                 }
             )
@@ -911,6 +975,18 @@ class TypingHistoryGateway:
         # 负值不计入，与速度同款守卫；0.0 计入均值——time 为 0 的场
         # keyStroke 记 0.0 是落库值本身，与速度同款，见 ADR-259）。
         weekly_key_stroke_rates: dict[str, list[float]] = defaultdict(list)
+        # Phase 84-part1：逐周期平均有效速度——落入该周期的各场有效速度
+        # 派生值（字/分，单场 speed × 单场正确率 / 100，正确率同 Phase 71
+        # 派生口径：单场正确字数 / 单场字数 × 100，正确字数即已归一的单场
+        # 字数减错误字数、下限钳制为 0；见 SessionStat.effectiveSpeed：
+        # speed * (accuracy / 100)；历史记录不落库 effectiveSpeed（注册表
+        # history_key 为 None，见 metrics.py），故网关内由 speed 与
+        # charNum / wrongNum 派生，不由逐周期 speed 或 avgAccuracy 反推；
+        # 缺失 / 非法 / 负值 speed 不计入，与速度同款守卫；字数为 0 的场
+        # 不计入——无字场正确率无定义，与平均正确率同款守卫，见 ADR-289；
+        # 0.0 计入均值——speed 为 0 的场有效速度记 0.0 是派生值本身，
+        # 与速度同款，见 ADR-259）。
+        weekly_effective_speeds: dict[str, list[float]] = defaultdict(list)
         weekly_sessions: dict[str, int] = defaultdict(int)
         for r in records:
             dt = self._parse_record_datetime(r.get("date"))
@@ -1017,6 +1093,15 @@ class TypingHistoryGateway:
                 key_stroke = r.get("keyStroke")
                 if isinstance(key_stroke, (int, float)) and key_stroke >= 0:
                     weekly_key_stroke_rates[key].append(float(key_stroke))
+                # Phase 84-part1：逐周期平均有效速度——各场有效速度派生值
+                # 收集（字/分，单场 speed × 单场正确率 / 100，正确率同
+                # Phase 71 派生口径；speed 缺失 / 非法 / 负值不计入，与
+                # 速度同款守卫；字数为 0 的场不计入，与平均正确率同款守卫，
+                # 见 ADR-289；0.0 计入均值）；均值在出项时取整 1 位小数。
+                if chars > 0 and isinstance(speed, (int, float)) and speed >= 0:
+                    weekly_effective_speeds[key].append(
+                        float(speed) * max(chars - errors, 0) / chars
+                    )
 
         current_week_start = self._today_provider() - timedelta(
             days=self._today_provider().weekday()
@@ -1178,6 +1263,17 @@ class TypingHistoryGateway:
                     "avgKeyStroke": self._mean_key_stroke(
                         weekly_key_stroke_rates.get(key, [])
                     ),
+                    # Phase 84-part1：逐周期平均有效速度（字/分）——周期内各场
+                    # 有效速度派生值的均值，取整 1 位小数；无有效场的周期
+                    # 为 0.0，不由字数、总耗时或平均速度反推，不是逐周期速度
+                    # speed（周期内各场 speed 原值的均值）——速度是整场速度的
+                    # 典型水平，有效速度是扣错后的有效速度；也不是逐周期平均
+                    # 正确率 avgAccuracy（周期内各场正确率原值的均值）——正确率
+                    # 是字符正确字数占比，有效速度是速度与正确率的乘积；与逐周期
+                    # speed 同款均值口径（见 ADR-259），仅字段不同。
+                    "avgEffectiveSpeed": self._mean_effective_speed(
+                        weekly_effective_speeds.get(key, [])
+                    ),
                     "sessions": weekly_sessions.get(key, 0),
                 }
             )
@@ -1247,6 +1343,18 @@ class TypingHistoryGateway:
         # 负值不计入，与速度同款守卫；0.0 计入均值——time 为 0 的场
         # keyStroke 记 0.0 是落库值本身，与速度同款，见 ADR-259）。
         monthly_key_stroke_rates: dict[str, list[float]] = defaultdict(list)
+        # Phase 84-part1：逐周期平均有效速度——落入该周期的各场有效速度
+        # 派生值（字/分，单场 speed × 单场正确率 / 100，正确率同 Phase 71
+        # 派生口径：单场正确字数 / 单场字数 × 100，正确字数即已归一的单场
+        # 字数减错误字数、下限钳制为 0；见 SessionStat.effectiveSpeed：
+        # speed * (accuracy / 100)；历史记录不落库 effectiveSpeed（注册表
+        # history_key 为 None，见 metrics.py），故网关内由 speed 与
+        # charNum / wrongNum 派生，不由逐周期 speed 或 avgAccuracy 反推；
+        # 缺失 / 非法 / 负值 speed 不计入，与速度同款守卫；字数为 0 的场
+        # 不计入——无字场正确率无定义，与平均正确率同款守卫，见 ADR-289；
+        # 0.0 计入均值——speed 为 0 的场有效速度记 0.0 是派生值本身，
+        # 与速度同款，见 ADR-259）。
+        monthly_effective_speeds: dict[str, list[float]] = defaultdict(list)
         monthly_sessions: dict[str, int] = defaultdict(int)
         for r in records:
             dt = self._parse_record_datetime(r.get("date"))
@@ -1353,6 +1461,15 @@ class TypingHistoryGateway:
                 key_stroke = r.get("keyStroke")
                 if isinstance(key_stroke, (int, float)) and key_stroke >= 0:
                     monthly_key_stroke_rates[key].append(float(key_stroke))
+                # Phase 84-part1：逐周期平均有效速度——各场有效速度派生值
+                # 收集（字/分，单场 speed × 单场正确率 / 100，正确率同
+                # Phase 71 派生口径；speed 缺失 / 非法 / 负值不计入，与
+                # 速度同款守卫；字数为 0 的场不计入，与平均正确率同款守卫，
+                # 见 ADR-289；0.0 计入均值）；均值在出项时取整 1 位小数。
+                if chars > 0 and isinstance(speed, (int, float)) and speed >= 0:
+                    monthly_effective_speeds[key].append(
+                        float(speed) * max(chars - errors, 0) / chars
+                    )
 
         today = self._today_provider()
         result = []
@@ -1511,6 +1628,17 @@ class TypingHistoryGateway:
                     # 的典型水平；与逐周期 speed 同款均值口径（见 ADR-259），仅字段不同。
                     "avgKeyStroke": self._mean_key_stroke(
                         monthly_key_stroke_rates.get(key, [])
+                    ),
+                    # Phase 84-part1：逐周期平均有效速度（字/分）——周期内各场
+                    # 有效速度派生值的均值，取整 1 位小数；无有效场的周期
+                    # 为 0.0，不由字数、总耗时或平均速度反推，不是逐周期速度
+                    # speed（周期内各场 speed 原值的均值）——速度是整场速度的
+                    # 典型水平，有效速度是扣错后的有效速度；也不是逐周期平均
+                    # 正确率 avgAccuracy（周期内各场正确率原值的均值）——正确率
+                    # 是字符正确字数占比，有效速度是速度与正确率的乘积；与逐周期
+                    # speed 同款均值口径（见 ADR-259），仅字段不同。
+                    "avgEffectiveSpeed": self._mean_effective_speed(
+                        monthly_effective_speeds.get(key, [])
                     ),
                     "sessions": monthly_sessions.get(key, 0),
                 }
@@ -1753,6 +1881,24 @@ class TypingHistoryGateway:
         if not key_strokes:
             return 0.0
         return round(sum(key_strokes) / len(key_strokes), 1)
+
+    @staticmethod
+    def _mean_effective_speed(effective_speeds: list[float]) -> float:
+        """逐周期平均有效速度（字/分）：周期内各场有效速度派生值的均值，取整 1 位小数。
+
+        与 _mean_speed 同口径（各场原值均值，仅字段不同）；无有效场的
+        周期为 0.0，不由字数、总耗时或平均速度反推；不是逐周期速度
+        speed（周期内各场 speed 原值的均值，见 ADR-259）——速度是整场
+        速度的典型水平，有效速度是扣错后的有效速度；不是逐周期平均
+        正确率 avgAccuracy（周期内各场正确率原值的均值，见 ADR-289）——
+        正确率是字符正确字数占比，有效速度是速度与正确率的乘积；0.0
+        计入均值——speed 为 0 的场有效速度记 0.0 是派生值本身，与
+        _mean_speed 同款（含 0.0 的场取均值，见 ADR-259）
+        （Phase 84-part1）。
+        """
+        if not effective_speeds:
+            return 0.0
+        return round(sum(effective_speeds) / len(effective_speeds), 1)
 
     @staticmethod
     def _max_peak_key_stroke(peak_key_strokes: list[float]) -> float:

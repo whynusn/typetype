@@ -83,6 +83,7 @@ METRIC_LABELS = [
     "峰值击键",
     "平均峰值击键",
     "平均击键",
+    "平均有效速度",
 ]
 TREND_KEYS = {
     "date",
@@ -110,6 +111,7 @@ TREND_KEYS = {
     "peakKeyStroke",
     "avgPeakKeyStroke",
     "avgKeyStroke",
+    "avgEffectiveSpeed",
 }
 
 
@@ -253,7 +255,7 @@ class TestGatewayTrendKeyAccuracyCaliber:
         assert trend[-1]["accuracy"] == 90.0
         assert trend[-1]["keyAccuracy"] == 80.0
 
-    def test_trend_key_set_exactly_twenty_five_items_all_granularities(self) -> None:
+    def test_trend_key_set_exactly_twenty_six_items_all_granularities(self) -> None:
         gateway = self._gateway(
             [
                 {
@@ -306,6 +308,8 @@ class TestGatewayTrendKeyAccuracyCaliber:
             # avgPeakKeyStroke（周期内各场 peakKeyStroke 原值的均值，取整 1 位小数）。
             # Phase 82 演进：趋势项键集自 ADR-311 起恰二十五项，新增逐周期
             # avgKeyStroke（周期内各场 keyStroke 原值的均值，取整 1 位小数）。
+            # Phase 84 演进：趋势项键集自 ADR-315 起恰二十六项，新增逐周期
+            # avgEffectiveSpeed（周期内各场有效速度派生值的均值，取整 1 位小数）。
             assert all(set(item) == TREND_KEYS for item in trend)
 
 
@@ -321,7 +325,7 @@ class TestTrendChartKeyAccuracyMetric:
             for label in METRIC_LABELS
         ]
         assert positions == sorted(positions), (
-            "二十三指标顺序必须为字数 / 耗时 / 错误字 / 正确字 / 正确率 / 速度 / 场次 / 最高速度 / 键准 / 峰值速度 / 平均峰值速度 / 平均正确率 / 总击键数 / 总修正次数 / 总退格次数 / 总标顶次数 / 平均码长 / 平均打词率 / 峰值码长 / 平均峰值码长 / 峰值击键 / 平均峰值击键 / 平均击键"
+            "二十四指标顺序必须为字数 / 耗时 / 错误字 / 正确字 / 正确率 / 速度 / 场次 / 最高速度 / 键准 / 峰值速度 / 平均峰值速度 / 平均正确率 / 总击键数 / 总修正次数 / 总退格次数 / 总标顶次数 / 平均码长 / 平均打词率 / 峰值码长 / 平均峰值码长 / 峰值击键 / 平均峰值击键 / 平均击键 / 平均有效速度"
         )
         assert "property int metricIndex: trendMetricSelector.currentIndex" in code
 
@@ -332,7 +336,7 @@ class TestTrendChartKeyAccuracyMetric:
         # 键准刻度为一位小数 "%.1f"：耗时 / 正确率 / 速度 / 最高速度亦然，
         # 字数、错误字、正确字与场次仍为整数 "%d"。
         assert (
-            'property string axisLabelFormat: (metricIndex === 16 || metricIndex === 18 || metricIndex === 19) ? "%.2f" : (metricIndex === 1 || metricIndex === 4 || metricIndex === 5 || metricIndex === 7 || metricIndex === 8 || metricIndex === 9 || metricIndex === 10 || metricIndex === 11 || metricIndex === 17 || metricIndex === 20 || metricIndex === 21 || metricIndex === 22) ? "%.1f" : "%d"'
+            'property string axisLabelFormat: (metricIndex === 16 || metricIndex === 18 || metricIndex === 19) ? "%.2f" : (metricIndex === 1 || metricIndex === 4 || metricIndex === 5 || metricIndex === 7 || metricIndex === 8 || metricIndex === 9 || metricIndex === 10 || metricIndex === 11 || metricIndex === 17 || metricIndex === 20 || metricIndex === 21 || metricIndex === 22 || metricIndex === 23) ? "%.1f" : "%d"'
             in code
         )
         assert "Number(displayData[i].keyAccuracy)" in code
@@ -380,7 +384,9 @@ class TestTrendChartKeyAccuracyMetric:
             '                            ? qsTr("峰值击键")\n'
             "                            : trendChart.metricIndex === 21\n"
             '                            ? qsTr("平均峰值击键")\n'
-            '                            : qsTr("平均击键")' in code
+            "                            : trendChart.metricIndex === 22\n"
+            '                            ? qsTr("平均击键")\n'
+            '                            : qsTr("平均有效速度")' in code
         )
         # 柱色链只有错误字（2）警示色、正确字（3）成功色，其余
         # （含键准）均走主色 primaryColor。

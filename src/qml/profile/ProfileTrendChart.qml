@@ -22,7 +22,8 @@ import "../components"
 // 补平均峰值码长第二十指标，Phase 80-part1
 // 补峰值击键第二十一指标，Phase 81-part1
 // 补平均峰值击键第二十二指标，Phase 82-part1
-// 补平均击键第二十三指标）
+// 补平均击键第二十三指标，Phase 84-part1
+// 补平均有效速度第二十四指标）
 // + 趋势范围切换 + 柱状趋势图 + 自定义横轴标签 + 无数据占位。
 // 范围切换、指标切换、趋势数据派生（最大值/轴上限/标签步长/
 // 绘图区几何/图表值与分类）、横轴标签格式化与无数据占位自洽于
@@ -77,6 +78,7 @@ Frame {
             // Phase 80-part1：补第二十一指标“峰值击键”，仍缺省字数；
             // Phase 81-part1：补第二十二指标“平均峰值击键”，仍缺省字数；
             // Phase 82-part1：补第二十三指标“平均击键”，仍缺省字数；
+            // Phase 84-part1：补第二十四指标“平均有效速度”，仍缺省字数；
             // 只切换本组件的绘图指标，不调 appBridge、不改范围切换。
             Segmented {
                 id: trendMetricSelector
@@ -105,6 +107,7 @@ Frame {
                 SegmentedItem { text: qsTr("峰值击键") }
                 SegmentedItem { text: qsTr("平均峰值击键") }
                 SegmentedItem { text: qsTr("平均击键") }
+                SegmentedItem { text: qsTr("平均有效速度") }
             }
 
             Segmented {
@@ -174,6 +177,8 @@ Frame {
             // Phase 80-part1：补第二十一指标（20 峰值击键），二十一指标各走
             // 自己的最大值与轴上限，不共轴、不双轴。
             // Phase 82-part1：补第二十三指标（22 平均击键），二十三指标各走
+            // 自己的最大值与轴上限，不共轴、不双轴。
+            // Phase 84-part1：补第二十四指标（23 平均有效速度），二十四指标各走
             // 自己的最大值与轴上限，不共轴、不双轴。
             property int metricIndex: trendMetricSelector.currentIndex
             property real maxChars: {
@@ -417,6 +422,17 @@ Frame {
                 }
                 return m;
             }
+            // Phase 84-part1：平均有效速度最大值，逐周期 avgEffectiveSpeed 原值
+            // （字/分，1 位小数）；缺失 / 非法以 0 兜底，与速度分支同款
+            // （速率量纲，轴底 10、刻度一位小数，无 100 上限）。
+            property real maxAvgEffectiveSpeed: {
+                var m = 1.0;
+                for (var i = 0; i < displayData.length; i++) {
+                    var p = displayData[i] ? Number(displayData[i].avgEffectiveSpeed) : 0;
+                    if (!isNaN(p) && p > m) m = p;
+                }
+                return m;
+            }
             property real axisMax: metricIndex === 0
                 ? Math.max(10, Math.ceil(maxChars * 1.15))
                 : metricIndex === 1
@@ -461,7 +477,9 @@ Frame {
                 ? Math.max(10, Math.ceil(maxPeakKeyStroke * 1.15))
                 : metricIndex === 21
                 ? Math.max(10, Math.ceil(maxAvgPeakKeyStroke * 1.15))
-                : Math.max(10, Math.ceil(maxAvgKeyStroke * 1.15))
+                : metricIndex === 22
+                ? Math.max(10, Math.ceil(maxAvgKeyStroke * 1.15))
+                : Math.max(10, Math.ceil(maxAvgEffectiveSpeed * 1.15))
             // Phase 55-part1：正确率刻度一位小数（与耗时同款，设置页
             // 按日趋势错误率分图亦为 "%.1f"），字数、错误字与正确字
             // 仍为整数 "%d"。
@@ -501,7 +519,9 @@ Frame {
             // 与峰值击键同款），轴上限条件不改。
             // Phase 82-part1：平均击键刻度亦一位小数（键/秒，1 位小数，
             // 与平均峰值击键同款），轴上限条件不改。
-            property string axisLabelFormat: (metricIndex === 16 || metricIndex === 18 || metricIndex === 19) ? "%.2f" : (metricIndex === 1 || metricIndex === 4 || metricIndex === 5 || metricIndex === 7 || metricIndex === 8 || metricIndex === 9 || metricIndex === 10 || metricIndex === 11 || metricIndex === 17 || metricIndex === 20 || metricIndex === 21 || metricIndex === 22) ? "%.1f" : "%d"
+            // Phase 84-part1：平均有效速度刻度亦一位小数（字/分，1 位小数，
+            // 与速度同款），轴上限条件不改。
+            property string axisLabelFormat: (metricIndex === 16 || metricIndex === 18 || metricIndex === 19) ? "%.2f" : (metricIndex === 1 || metricIndex === 4 || metricIndex === 5 || metricIndex === 7 || metricIndex === 8 || metricIndex === 9 || metricIndex === 10 || metricIndex === 11 || metricIndex === 17 || metricIndex === 20 || metricIndex === 21 || metricIndex === 22 || metricIndex === 23) ? "%.1f" : "%d"
             property int labelStride: displayData.length > 30 ? 6 : (displayData.length > 14 ? 3 : 1)
             property real plotLeft: trendChartView.plotArea ? trendChartView.plotArea.x : 42
             property real plotWidth: trendChartView.plotArea ? trendChartView.plotArea.width : Math.max(0, trendChartView.width - plotLeft - 8)
@@ -555,6 +575,8 @@ Frame {
                     // （键/秒，1 位小数），缺失以 0 兜底。
                     // Phase 82-part1：平均击键取逐周期 avgKeyStroke 原值
                     // （键/秒，1 位小数），缺失以 0 兜底。
+                    // Phase 84-part1：平均有效速度取逐周期 avgEffectiveSpeed 原值
+                    // （字/分，1 位小数），缺失以 0 兜底。
                     if (metricIndex === 0)
                         values.push(item && item.chars ? Number(item.chars) : 0)
                     else if (metricIndex === 1)
@@ -599,8 +621,10 @@ Frame {
                         values.push(item && item.peakKeyStroke ? Number(item.peakKeyStroke) : 0)
                     else if (metricIndex === 21)
                         values.push(item && item.avgPeakKeyStroke ? Number(item.avgPeakKeyStroke) : 0)
-                    else
+                    else if (metricIndex === 22)
                         values.push(item && item.avgKeyStroke ? Number(item.avgKeyStroke) : 0)
+                    else
+                        values.push(item && item.avgEffectiveSpeed ? Number(item.avgEffectiveSpeed) : 0)
                 }
                 return values
             }
@@ -715,7 +739,9 @@ Frame {
                             ? qsTr("峰值击键")
                             : trendChart.metricIndex === 21
                             ? qsTr("平均峰值击键")
-                            : qsTr("平均击键")
+                            : trendChart.metricIndex === 22
+                            ? qsTr("平均击键")
+                            : qsTr("平均有效速度")
                         values: trendChart.chartValues
                         // Phase 53-part1：错误字系列用警示色（与 Phase 34
                         // 错误字数折线图同款 systemCriticalColor），
@@ -761,6 +787,8 @@ Frame {
                         // 专色；与字数 / 耗时 / 正确率 / 速度 / 场次 / 最高速度 / 键准 / 峰值速度 / 平均峰值速度 / 平均正确率 / 总击键数 / 总修正次数 / 总退格次数 / 总标顶次数 / 平均码长 / 平均打词率 / 峰值码长 / 平均峰值码长 / 峰值击键同款 primaryColor）。
                         // Phase 82-part1：平均击键系列亦用主色（速率量纲，不另设
                         // 专色；与字数 / 耗时 / 正确率 / 速度 / 场次 / 最高速度 / 键准 / 峰值速度 / 平均峰值速度 / 平均正确率 / 总击键数 / 总修正次数 / 总退格次数 / 总标顶次数 / 平均码长 / 平均打词率 / 峰值码长 / 平均峰值码长 / 峰值击键 / 平均峰值击键同款 primaryColor）。
+                        // Phase 84-part1：平均有效速度系列亦用主色（速率量纲，不另设
+                        // 专色；与字数 / 耗时 / 正确率 / 速度 / 场次 / 最高速度 / 键准 / 峰值速度 / 平均峰值速度 / 平均正确率 / 总击键数 / 总修正次数 / 总退格次数 / 总标顶次数 / 平均码长 / 平均打词率 / 峰值码长 / 平均峰值码长 / 峰值击键 / 平均峰值击键 / 平均击键同款 primaryColor）。
                         color: trendChart.metricIndex === 2
                             ? Theme.currentTheme.colors.systemCriticalColor
                             : trendChart.metricIndex === 3

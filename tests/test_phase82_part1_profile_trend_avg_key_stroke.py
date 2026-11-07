@@ -142,6 +142,8 @@ class TestGatewayTrendCarriesAvgKeyStroke:
             assert len(trend) == expected_len
             # Phase 82 演进：趋势项键集自 ADR-311 起恰二十五项，新增逐周期
             # avgKeyStroke（周期内各场 keyStroke 原值的均值，取整 1 位小数）。
+            # Phase 84 演进：趋势项键集自 ADR-315 起恰二十六项，新增逐周期
+            # avgEffectiveSpeed（周期内各场有效速度派生值的均值，取整 1 位小数）。
             assert all(
                 set(item)
                 == {
@@ -170,6 +172,7 @@ class TestGatewayTrendCarriesAvgKeyStroke:
                     "peakKeyStroke",
                     "avgPeakKeyStroke",
                     "avgKeyStroke",
+                    "avgEffectiveSpeed",
                 }
                 for item in trend
             )
@@ -420,7 +423,7 @@ class TestGatewayTrendCarriesAvgKeyStroke:
 
 
 class TestTrendChartAvgKeyStrokeMetricToggle:
-    def test_metric_selector_has_twenty_three_items_and_defaults_to_chars(self) -> None:
+    def test_metric_selector_has_twenty_four_items_and_defaults_to_chars(self) -> None:
         code = _code(_read(TREND))
         assert "id: trendMetricSelector" in code
         assert "currentIndex: 0" in code
@@ -459,7 +462,7 @@ class TestTrendChartAvgKeyStrokeMetricToggle:
         # 与平均峰值击键同款轴底 10、速率量纲无 100 上限。
         assert "Math.max(10, Math.ceil(maxAvgKeyStroke * 1.15))" in code
         # 平均峰值击键自 ADR-311 起为 metricIndex === 21 显式分支、轴底 10；
-        # 平均击键为末位 else 分支，不另设 metricIndex === 22。
+        # 平均击键为 metricIndex === 22 显式分支、平均有效速度为末位 else 分支，不另设 metricIndex === 23。
         assert (
             "                : metricIndex === 19\n"
             "                ? Math.max(5, Math.ceil(maxAvgPeakCodeLength * 1.15))\n"
@@ -467,7 +470,9 @@ class TestTrendChartAvgKeyStrokeMetricToggle:
             "                ? Math.max(10, Math.ceil(maxPeakKeyStroke * 1.15))\n"
             "                : metricIndex === 21\n"
             "                ? Math.max(10, Math.ceil(maxAvgPeakKeyStroke * 1.15))\n"
-            "                : Math.max(10, Math.ceil(maxAvgKeyStroke * 1.15))" in code
+            "                : metricIndex === 22\n"
+            "                ? Math.max(10, Math.ceil(maxAvgKeyStroke * 1.15))\n"
+            "                : Math.max(10, Math.ceil(maxAvgEffectiveSpeed * 1.15))" in code
         )
         # 平均码长仍为 metricIndex === 16 显式分支、轴底 5；
         # 总标顶次数仍为 metricIndex === 15 显式分支、轴底 5；
@@ -507,7 +512,7 @@ class TestTrendChartAvgKeyStrokeMetricToggle:
         # metricIndex === 16 走两位小数 "%.2f"；平均打词率仍为
         # metricIndex === 17 走一位小数 "%.1f"，计数指标仍为整数 "%d"。
         assert (
-            'property string axisLabelFormat: (metricIndex === 16 || metricIndex === 18 || metricIndex === 19) ? "%.2f" : (metricIndex === 1 || metricIndex === 4 || metricIndex === 5 || metricIndex === 7 || metricIndex === 8 || metricIndex === 9 || metricIndex === 10 || metricIndex === 11 || metricIndex === 17 || metricIndex === 20 || metricIndex === 21 || metricIndex === 22) ? "%.1f" : "%d"'
+            'property string axisLabelFormat: (metricIndex === 16 || metricIndex === 18 || metricIndex === 19) ? "%.2f" : (metricIndex === 1 || metricIndex === 4 || metricIndex === 5 || metricIndex === 7 || metricIndex === 8 || metricIndex === 9 || metricIndex === 10 || metricIndex === 11 || metricIndex === 17 || metricIndex === 20 || metricIndex === 21 || metricIndex === 22 || metricIndex === 23) ? "%.1f" : "%d"'
             in code
         )
         assert "labelFormat: trendChart.axisLabelFormat" in code
@@ -515,7 +520,7 @@ class TestTrendChartAvgKeyStrokeMetricToggle:
         # metricIndex === 14 显式分支、总标顶次数为 metricIndex === 15 显式分支、
         # 平均码长为 metricIndex === 16 显式分支、平均打词率为 metricIndex === 17 显式分支、
         # 峰值码长为 metricIndex === 18 显式分支、平均峰值码长为 metricIndex === 19 显式分支、
-        # 峰值击键为 metricIndex === 20 显式分支、平均峰值击键为 metricIndex === 21 显式分支、末位 else 为平均击键；总击键数仍为 metricIndex === 12 显式分支。
+        # 峰值击键为 metricIndex === 20 显式分支、平均峰值击键为 metricIndex === 21 显式分支、平均击键为 metricIndex === 22 显式分支、末位 else 为平均有效速度；总击键数仍为 metricIndex === 12 显式分支。
         assert (
             "                            : trendChart.metricIndex === 12\n"
             '                            ? qsTr("总击键数")\n'
@@ -537,13 +542,15 @@ class TestTrendChartAvgKeyStrokeMetricToggle:
             '                            ? qsTr("峰值击键")\n'
             "                            : trendChart.metricIndex === 21\n"
             '                            ? qsTr("平均峰值击键")\n'
-            '                            : qsTr("平均击键")' in code
+            "                            : trendChart.metricIndex === 22\n"
+            '                            ? qsTr("平均击键")\n'
+            '                            : qsTr("平均有效速度")' in code
         )
         # 绘图值：总修正次数为 metricIndex === 13 显式分支、总退格次数为
         # metricIndex === 14 显式分支、总标顶次数为 metricIndex === 15 显式分支、
         # 平均码长为 metricIndex === 16 显式分支、平均打词率为 metricIndex === 17 显式分支、
         # 峰值码长为 metricIndex === 18 显式分支、平均峰值码长为 metricIndex === 19 显式分支、
-        # 峰值击键为 metricIndex === 20 显式分支、平均峰值击键为 metricIndex === 21 显式分支、末位 else 读逐周期 avgKeyStroke 原值，缺失以 0 兜底。
+        # 峰值击键为 metricIndex === 20 显式分支、平均峰值击键为 metricIndex === 21 显式分支、平均击键为 metricIndex === 22 显式分支、末位 else 读逐周期 avgEffectiveSpeed 原值，缺失以 0 兜底。
         assert "else if (metricIndex === 13)" in code
         assert "else if (metricIndex === 14)" in code
         assert "else if (metricIndex === 15)" in code
@@ -553,6 +560,7 @@ class TestTrendChartAvgKeyStrokeMetricToggle:
         assert "else if (metricIndex === 19)" in code
         assert "else if (metricIndex === 20)" in code
         assert "else if (metricIndex === 21)" in code
+        assert "else if (metricIndex === 22)" in code
         assert (
             "values.push(item && item.corrections ? Number(item.corrections) : 0)"
             in code
@@ -591,6 +599,10 @@ class TestTrendChartAvgKeyStrokeMetricToggle:
             "values.push(item && item.avgKeyStroke ? Number(item.avgKeyStroke) : 0)"
             in code
         )
+        assert (
+            "values.push(item && item.avgEffectiveSpeed ? Number(item.avgEffectiveSpeed) : 0)"
+            in code
+        )
         assert code.index(
             "values.push(item && item.corrections ? Number(item.corrections) : 0)"
         ) < code.index(
@@ -636,12 +648,17 @@ class TestTrendChartAvgKeyStrokeMetricToggle:
         ) < code.index(
             "values.push(item && item.avgKeyStroke ? Number(item.avgKeyStroke) : 0)"
         )
+        assert code.index(
+            "values.push(item && item.avgKeyStroke ? Number(item.avgKeyStroke) : 0)"
+        ) < code.index(
+            "values.push(item && item.avgEffectiveSpeed ? Number(item.avgEffectiveSpeed) : 0)"
+        )
         # 平均击键系列用主色（速率量纲，不另设专色），错误字仍用警示色，
         # 正确字仍用成功色。
         assert "systemSuccessColor" in code
         assert "systemCriticalColor" in code
 
-    def test_other_twenty_two_branches_unchanged(self) -> None:
+    def test_other_twenty_three_branches_unchanged(self) -> None:
         code = _code(_read(TREND))
         assert "property real maxChars" in code
         assert "Math.ceil(maxChars * 1.15)" in code
@@ -689,6 +706,8 @@ class TestTrendChartAvgKeyStrokeMetricToggle:
         assert "Math.max(10, Math.ceil(maxPeakKeyStroke * 1.15))" in code
         assert "property real maxAvgPeakKeyStroke" in code
         assert "Math.max(10, Math.ceil(maxAvgPeakKeyStroke * 1.15))" in code
+        assert "property real maxAvgKeyStroke" in code
+        assert "Math.max(10, Math.ceil(maxAvgKeyStroke * 1.15))" in code
         assert "id: trendRangeSelector" in code
         assert "currentIndex: 1" in code
         assert '["hour", "day", "week", "month"][currentIndex]' in code
