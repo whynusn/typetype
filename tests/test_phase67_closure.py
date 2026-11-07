@@ -108,6 +108,7 @@ METRIC_LABELS = [
     "平均峰值码长",
     "峰值击键",
     "平均峰值击键",
+    "平均击键",
 ]
 HEADER_LABELS = [
     "日期",
@@ -329,7 +330,7 @@ class TestCardsAverageAccuracy:
 
 class TestNeighbouringSurfacesUntouched:
     def test_trend_chart_seventeen_metrics_unchanged(self) -> None:
-        # Phase 81 的趋势图二十二指标原样不动：统计卡片只补平均正确率
+        # Phase 82 的趋势图二十三指标原样不动：统计卡片只补平均正确率
         # 卡片，不动趋势图（趋势逐周期正确率是周期内汇总比值、摘要平均
         # 正确率是各场正确率取均值，口径见 ADR-257/281）。
         code = _code(_read(TREND))
@@ -339,7 +340,7 @@ class TestNeighbouringSurfacesUntouched:
             for label in METRIC_LABELS
         ]
         assert positions == sorted(positions), (
-            "二十二指标顺序必须为字数 / 耗时 / 错误字 / 正确字 / 正确率 / 速度 / 场次 / 最高速度 / 键准 / 峰值速度 / 平均峰值速度 / 平均正确率 / 总击键数 / 总修正次数 / 总退格次数 / 总标顶次数 / 平均码长 / 平均打词率 / 峰值码长 / 平均峰值码长 / 峰值击键 / 平均峰值击键"
+            "二十三指标顺序必须为字数 / 耗时 / 错误字 / 正确字 / 正确率 / 速度 / 场次 / 最高速度 / 键准 / 峰值速度 / 平均峰值速度 / 平均正确率 / 总击键数 / 总修正次数 / 总退格次数 / 总标顶次数 / 平均码长 / 平均打词率 / 峰值码长 / 平均峰值码长 / 峰值击键 / 平均峰值击键 / 平均击键"
         )
         assert "property real maxPeakSpeed" in code
         assert "Number(displayData[i].peakSpeed)" in code

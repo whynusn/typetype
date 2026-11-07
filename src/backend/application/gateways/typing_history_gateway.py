@@ -217,6 +217,12 @@ class TypingHistoryGateway:
         # state.peak_key_stroke = max(state.peak_key_stroke, s.keyStroke)，
         # 1 秒峰值守卫；缺失 / 非法 / 负值不计入，与峰值速度同款守卫）。
         daily_peak_key_strokes: dict[str, list[float]] = defaultdict(list)
+        # Phase 82-part1：逐周期平均击键——落入该周期的各场 keyStroke
+        # 原值（键/秒，单场平均击键速率，见 SessionStat.keyStroke：
+        # key_stroke_count / time，time 为 0 时记 0.0；缺失 / 非法 /
+        # 负值不计入，与速度同款守卫；0.0 计入均值——time 为 0 的场
+        # keyStroke 记 0.0 是落库值本身，与速度同款，见 ADR-259）。
+        daily_key_stroke_rates: dict[str, list[float]] = defaultdict(list)
         # Phase 61-part1：逐周期场次——落入该周期的记录条数（int，
         # 与 get_summary() 的 total_sessions 同口径；日期无法解析
         # 的记录不计入，与字数 / 耗时等聚合口径一致）。
@@ -324,6 +330,13 @@ class TypingHistoryGateway:
                 peak_key_stroke = r.get("peakKeyStroke")
                 if isinstance(peak_key_stroke, (int, float)) and peak_key_stroke >= 0:
                     daily_peak_key_strokes[date_key].append(float(peak_key_stroke))
+                # Phase 82-part1：逐周期平均击键——各场 keyStroke 原值
+                # 收集（键/秒，单场平均击键速率，见 SessionStat.keyStroke；
+                # 缺失 / 非法 / 负值不计入，与速度同款守卫；0.0 计入均值）；
+                # 均值在出项时取整 1 位小数。
+                key_stroke = r.get("keyStroke")
+                if isinstance(key_stroke, (int, float)) and key_stroke >= 0:
+                    daily_key_stroke_rates[date_key].append(float(key_stroke))
 
         today = self._today_provider()
 
@@ -482,6 +495,17 @@ class TypingHistoryGateway:
                     "avgPeakKeyStroke": self._mean_peak_key_stroke(
                         daily_peak_key_strokes.get(key, [])
                     ),
+                    # Phase 82-part1：逐周期平均击键（键/秒）——周期内各场
+                    # keyStroke 原值的均值，取整 1 位小数；无有效击键速率的周期
+                    # 为 0.0，不由字数、总击键数或平均速度反推，不是逐周期总击键数
+                    # keyStrokes（各场 keyStroke 原值的和，int）——总击键数计各场
+                    # 击键速率原值之和，平均击键是各场击键速率的均值；也不是逐周期
+                    # 峰值击键 peakKeyStroke（各场 peakKeyStroke 原值的最大值）——
+                    # 峰值击键是单场内峰值击键速率的最大值，平均击键是各场整场击键速率
+                    # 的典型水平；与逐周期 speed 同款均值口径（见 ADR-259），仅字段不同。
+                    "avgKeyStroke": self._mean_key_stroke(
+                        daily_key_stroke_rates.get(key, [])
+                    ),
                     # Phase 61-part1：逐周期场次——落入该周期的记录条数，
                     # int，无记录的周期为 0，不由字数或总耗时反推。
                     "sessions": daily_sessions.get(key, 0),
@@ -547,6 +571,12 @@ class TypingHistoryGateway:
         # state.peak_key_stroke = max(state.peak_key_stroke, s.keyStroke)，
         # 1 秒峰值守卫；缺失 / 非法 / 负值不计入，与峰值速度同款守卫）。
         hourly_peak_key_strokes: dict[str, list[float]] = defaultdict(list)
+        # Phase 82-part1：逐周期平均击键——落入该周期的各场 keyStroke
+        # 原值（键/秒，单场平均击键速率，见 SessionStat.keyStroke：
+        # key_stroke_count / time，time 为 0 时记 0.0；缺失 / 非法 /
+        # 负值不计入，与速度同款守卫；0.0 计入均值——time 为 0 的场
+        # keyStroke 记 0.0 是落库值本身，与速度同款，见 ADR-259）。
+        hourly_key_stroke_rates: dict[str, list[float]] = defaultdict(list)
         hourly_sessions: dict[str, int] = defaultdict(int)
         for r in records:
             dt = self._parse_record_datetime(r.get("date"))
@@ -646,6 +676,13 @@ class TypingHistoryGateway:
                 peak_key_stroke = r.get("peakKeyStroke")
                 if isinstance(peak_key_stroke, (int, float)) and peak_key_stroke >= 0:
                     hourly_peak_key_strokes[key].append(float(peak_key_stroke))
+                # Phase 82-part1：逐周期平均击键——各场 keyStroke 原值
+                # 收集（键/秒，单场平均击键速率，见 SessionStat.keyStroke；
+                # 缺失 / 非法 / 负值不计入，与速度同款守卫；0.0 计入均值）；
+                # 均值在出项时取整 1 位小数。
+                key_stroke = r.get("keyStroke")
+                if isinstance(key_stroke, (int, float)) and key_stroke >= 0:
+                    hourly_key_stroke_rates[key].append(float(key_stroke))
 
         today_start = datetime.combine(self._today_provider(), time.min)
         result = []
@@ -794,6 +831,17 @@ class TypingHistoryGateway:
                     "avgPeakKeyStroke": self._mean_peak_key_stroke(
                         hourly_peak_key_strokes.get(key, [])
                     ),
+                    # Phase 82-part1：逐周期平均击键（键/秒）——周期内各场
+                    # keyStroke 原值的均值，取整 1 位小数；无有效击键速率的周期
+                    # 为 0.0，不由字数、总击键数或平均速度反推，不是逐周期总击键数
+                    # keyStrokes（各场 keyStroke 原值的和，int）——总击键数计各场
+                    # 击键速率原值之和，平均击键是各场击键速率的均值；也不是逐周期
+                    # 峰值击键 peakKeyStroke（各场 peakKeyStroke 原值的最大值）——
+                    # 峰值击键是单场内峰值击键速率的最大值，平均击键是各场整场击键速率
+                    # 的典型水平；与逐周期 speed 同款均值口径（见 ADR-259），仅字段不同。
+                    "avgKeyStroke": self._mean_key_stroke(
+                        hourly_key_stroke_rates.get(key, [])
+                    ),
                     "sessions": hourly_sessions.get(key, 0),
                 }
             )
@@ -857,6 +905,12 @@ class TypingHistoryGateway:
         # state.peak_key_stroke = max(state.peak_key_stroke, s.keyStroke)，
         # 1 秒峰值守卫；缺失 / 非法 / 负值不计入，与峰值速度同款守卫）。
         weekly_peak_key_strokes: dict[str, list[float]] = defaultdict(list)
+        # Phase 82-part1：逐周期平均击键——落入该周期的各场 keyStroke
+        # 原值（键/秒，单场平均击键速率，见 SessionStat.keyStroke：
+        # key_stroke_count / time，time 为 0 时记 0.0；缺失 / 非法 /
+        # 负值不计入，与速度同款守卫；0.0 计入均值——time 为 0 的场
+        # keyStroke 记 0.0 是落库值本身，与速度同款，见 ADR-259）。
+        weekly_key_stroke_rates: dict[str, list[float]] = defaultdict(list)
         weekly_sessions: dict[str, int] = defaultdict(int)
         for r in records:
             dt = self._parse_record_datetime(r.get("date"))
@@ -956,6 +1010,13 @@ class TypingHistoryGateway:
                 peak_key_stroke = r.get("peakKeyStroke")
                 if isinstance(peak_key_stroke, (int, float)) and peak_key_stroke >= 0:
                     weekly_peak_key_strokes[key].append(float(peak_key_stroke))
+                # Phase 82-part1：逐周期平均击键——各场 keyStroke 原值
+                # 收集（键/秒，单场平均击键速率，见 SessionStat.keyStroke；
+                # 缺失 / 非法 / 负值不计入，与速度同款守卫；0.0 计入均值）；
+                # 均值在出项时取整 1 位小数。
+                key_stroke = r.get("keyStroke")
+                if isinstance(key_stroke, (int, float)) and key_stroke >= 0:
+                    weekly_key_stroke_rates[key].append(float(key_stroke))
 
         current_week_start = self._today_provider() - timedelta(
             days=self._today_provider().weekday()
@@ -1106,6 +1167,17 @@ class TypingHistoryGateway:
                     "avgPeakKeyStroke": self._mean_peak_key_stroke(
                         weekly_peak_key_strokes.get(key, [])
                     ),
+                    # Phase 82-part1：逐周期平均击键（键/秒）——周期内各场
+                    # keyStroke 原值的均值，取整 1 位小数；无有效击键速率的周期
+                    # 为 0.0，不由字数、总击键数或平均速度反推，不是逐周期总击键数
+                    # keyStrokes（各场 keyStroke 原值的和，int）——总击键数计各场
+                    # 击键速率原值之和，平均击键是各场击键速率的均值；也不是逐周期
+                    # 峰值击键 peakKeyStroke（各场 peakKeyStroke 原值的最大值）——
+                    # 峰值击键是单场内峰值击键速率的最大值，平均击键是各场整场击键速率
+                    # 的典型水平；与逐周期 speed 同款均值口径（见 ADR-259），仅字段不同。
+                    "avgKeyStroke": self._mean_key_stroke(
+                        weekly_key_stroke_rates.get(key, [])
+                    ),
                     "sessions": weekly_sessions.get(key, 0),
                 }
             )
@@ -1169,6 +1241,12 @@ class TypingHistoryGateway:
         # state.peak_key_stroke = max(state.peak_key_stroke, s.keyStroke)，
         # 1 秒峰值守卫；缺失 / 非法 / 负值不计入，与峰值速度同款守卫）。
         monthly_peak_key_strokes: dict[str, list[float]] = defaultdict(list)
+        # Phase 82-part1：逐周期平均击键——落入该周期的各场 keyStroke
+        # 原值（键/秒，单场平均击键速率，见 SessionStat.keyStroke：
+        # key_stroke_count / time，time 为 0 时记 0.0；缺失 / 非法 /
+        # 负值不计入，与速度同款守卫；0.0 计入均值——time 为 0 的场
+        # keyStroke 记 0.0 是落库值本身，与速度同款，见 ADR-259）。
+        monthly_key_stroke_rates: dict[str, list[float]] = defaultdict(list)
         monthly_sessions: dict[str, int] = defaultdict(int)
         for r in records:
             dt = self._parse_record_datetime(r.get("date"))
@@ -1268,6 +1346,13 @@ class TypingHistoryGateway:
                 peak_key_stroke = r.get("peakKeyStroke")
                 if isinstance(peak_key_stroke, (int, float)) and peak_key_stroke >= 0:
                     monthly_peak_key_strokes[key].append(float(peak_key_stroke))
+                # Phase 82-part1：逐周期平均击键——各场 keyStroke 原值
+                # 收集（键/秒，单场平均击键速率，见 SessionStat.keyStroke；
+                # 缺失 / 非法 / 负值不计入，与速度同款守卫；0.0 计入均值）；
+                # 均值在出项时取整 1 位小数。
+                key_stroke = r.get("keyStroke")
+                if isinstance(key_stroke, (int, float)) and key_stroke >= 0:
+                    monthly_key_stroke_rates[key].append(float(key_stroke))
 
         today = self._today_provider()
         result = []
@@ -1415,6 +1500,17 @@ class TypingHistoryGateway:
                     # 复用 Phase 80 已收集的各粒度 peak_key_strokes 列表，不新增遍历。
                     "avgPeakKeyStroke": self._mean_peak_key_stroke(
                         monthly_peak_key_strokes.get(key, [])
+                    ),
+                    # Phase 82-part1：逐周期平均击键（键/秒）——周期内各场
+                    # keyStroke 原值的均值，取整 1 位小数；无有效击键速率的周期
+                    # 为 0.0，不由字数、总击键数或平均速度反推，不是逐周期总击键数
+                    # keyStrokes（各场 keyStroke 原值的和，int）——总击键数计各场
+                    # 击键速率原值之和，平均击键是各场击键速率的均值；也不是逐周期
+                    # 峰值击键 peakKeyStroke（各场 peakKeyStroke 原值的最大值）——
+                    # 峰值击键是单场内峰值击键速率的最大值，平均击键是各场整场击键速率
+                    # 的典型水平；与逐周期 speed 同款均值口径（见 ADR-259），仅字段不同。
+                    "avgKeyStroke": self._mean_key_stroke(
+                        monthly_key_stroke_rates.get(key, [])
                     ),
                     "sessions": monthly_sessions.get(key, 0),
                 }
@@ -1639,6 +1735,24 @@ class TypingHistoryGateway:
         if not peak_key_strokes:
             return 0.0
         return round(sum(peak_key_strokes) / len(peak_key_strokes), 1)
+
+    @staticmethod
+    def _mean_key_stroke(key_strokes: list[float]) -> float:
+        """逐周期平均击键（键/秒）：周期内各场 keyStroke 原值的均值，取整 1 位小数。
+
+        与 _mean_speed 同口径（各场原值均值，仅字段不同）；无有效击键速率的
+        周期为 0.0，不由字数、总击键数或平均速度反推；不是逐周期总击键数
+        keyStrokes（各场 keyStroke 原值的和，int，见 ADR-291）——总击键数计各场
+        击键速率原值之和，平均击键是各场击键速率的均值；不是逐周期峰值击键
+        peakKeyStroke（周期内各场 peakKeyStroke 原值的最大值，见 ADR-307）——
+        峰值击键是单场内峰值击键速率的最大值，平均击键是各场整场击键速率的
+        典型水平；0.0 计入均值——time 为 0 的场 keyStroke 记 0.0 是落库值本身
+        （见 SessionStat.keyStroke），与 _mean_speed 同款（含 0.0 的场取均值，
+        见 ADR-259）（Phase 82-part1）。
+        """
+        if not key_strokes:
+            return 0.0
+        return round(sum(key_strokes) / len(key_strokes), 1)
 
     @staticmethod
     def _max_peak_key_stroke(peak_key_strokes: list[float]) -> float:

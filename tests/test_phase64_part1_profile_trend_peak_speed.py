@@ -127,6 +127,8 @@ class TestGatewayTrendCarriesPeakSpeed:
             # peakKeyStroke（周期内各场 peakKeyStroke 原值的最大值，取整 1 位小数）。
             # Phase 81 演进：趋势项键集自 ADR-309 起恰二十四项，新增逐周期
             # avgPeakKeyStroke（周期内各场 peakKeyStroke 原值的均值，取整 1 位小数）。
+            # Phase 82 演进：趋势项键集自 ADR-311 起恰二十五项，新增逐周期
+            # avgKeyStroke（周期内各场 keyStroke 原值的均值，取整 1 位小数）。
             assert all(
                 set(item)
                 == {
@@ -154,6 +156,7 @@ class TestGatewayTrendCarriesPeakSpeed:
                     "avgPeakCodeLength",
                     "peakKeyStroke",
                     "avgPeakKeyStroke",
+                    "avgKeyStroke",
                 }
                 for item in trend
             )
@@ -302,7 +305,7 @@ class TestTrendChartPeakSpeedMetricToggle:
         # 峰值速度刻度为一位小数 "%.1f"，与耗时、正确率、速度、最高速度
         # 与键准同款；字数、错误字、正确字与场次仍为整数 "%d"。
         assert (
-            'property string axisLabelFormat: (metricIndex === 16 || metricIndex === 18 || metricIndex === 19) ? "%.2f" : (metricIndex === 1 || metricIndex === 4 || metricIndex === 5 || metricIndex === 7 || metricIndex === 8 || metricIndex === 9 || metricIndex === 10 || metricIndex === 11 || metricIndex === 17 || metricIndex === 20 || metricIndex === 21) ? "%.1f" : "%d"'
+            'property string axisLabelFormat: (metricIndex === 16 || metricIndex === 18 || metricIndex === 19) ? "%.2f" : (metricIndex === 1 || metricIndex === 4 || metricIndex === 5 || metricIndex === 7 || metricIndex === 8 || metricIndex === 9 || metricIndex === 10 || metricIndex === 11 || metricIndex === 17 || metricIndex === 20 || metricIndex === 21 || metricIndex === 22) ? "%.1f" : "%d"'
             in code
         )
         assert "labelFormat: trendChart.axisLabelFormat" in code
@@ -335,7 +338,9 @@ class TestTrendChartPeakSpeedMetricToggle:
             '                            ? qsTr("平均峰值码长")\n'
             "                            : trendChart.metricIndex === 20\n"
             '                            ? qsTr("峰值击键")\n'
-            '                            : qsTr("平均峰值击键")' in code
+            "                            : trendChart.metricIndex === 21\n"
+            '                            ? qsTr("平均峰值击键")\n'
+            '                            : qsTr("平均击键")' in code
         )
         # 峰值速度分支读逐周期 peakSpeed 原值，缺失以 0 兜底。
         assert (
@@ -343,7 +348,7 @@ class TestTrendChartPeakSpeedMetricToggle:
         )
         # 峰值速度系列用主色（速率量纲，不另设专色），错误字仍用警示色，
         # 正确字仍用成功色；平均峰值速度是五条链（轴上限 / 绘图值 / 柱标签 /
-        # 刻度格式）的 metricIndex === 10 显式分支，平均正确率为 metricIndex === 11 显式分支、总击键数为 metricIndex === 12 显式分支、总修正次数为 metricIndex === 13 显式分支、总退格次数为 metricIndex === 14 显式分支、总标顶次数为 metricIndex === 15 显式分支、平均码长为 metricIndex === 16 显式分支、平均打词率为 metricIndex === 17 显式分支、峰值码长为 metricIndex === 18 显式分支、平均峰值码长为 metricIndex === 19 显式分支、峰值击键为 metricIndex === 20 显式分支、末位 else 为平均峰值击键，峰值速度为 metricIndex === 9 显式分支。
+        # 刻度格式）的 metricIndex === 10 显式分支，平均正确率为 metricIndex === 11 显式分支、总击键数为 metricIndex === 12 显式分支、总修正次数为 metricIndex === 13 显式分支、总退格次数为 metricIndex === 14 显式分支、总标顶次数为 metricIndex === 15 显式分支、平均码长为 metricIndex === 16 显式分支、平均打词率为 metricIndex === 17 显式分支、峰值码长为 metricIndex === 18 显式分支、平均峰值码长为 metricIndex === 19 显式分支、峰值击键为 metricIndex === 20 显式分支、平均峰值击键为 metricIndex === 21 显式分支、末位 else 为平均击键，峰值速度为 metricIndex === 9 显式分支。
         assert "systemSuccessColor" in code
         assert "systemCriticalColor" in code
 

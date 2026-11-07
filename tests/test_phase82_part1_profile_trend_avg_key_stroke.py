@@ -1,0 +1,715 @@
+"""Phase 82-part1：个人中心趋势图平均击键系列（见 ADR-311）。
+
+背景：个人中心趋势图已在 Phase 52–81-part1 下发二十二指标
+（字数 / 耗时 / 错误字 / 正确字 / 正确率 / 速度 / 场次 / 最高速度 /
+键准 / 峰值速度 / 平均峰值速度 / 平均正确率 / 总击键数 / 总修正次数 /
+总退格次数 / 总标顶次数 / 平均码长 / 平均打词率 / 峰值码长 /
+平均峰值码长 / 峰值击键 / 平均峰值击键），
+但趋势图仍没有平均击键指标：同字数同耗时同正确率同速度同总击键数同修正次数同退格次数同标顶次数同平均码长同平均打词率同峰值码长同平均峰值码长同峰值速度同峰值击键同平均峰值击键的
+两天在趋势图上看不出平均击键的差别（例如两天各打 200 字、正确率同为
+96.0、速度同为 60.0、总击键同为 20、总修正同为 28、总退格同为 20、总标顶同为 48、平均码长同为
+2.00 键/字、平均打词率同为 50.0%、单场峰值码长最小值同为 1.50 键/字、平均峰值码长同为
+1.75 键/字、峰值速度同为 120.0 字/分、峰值击键同为 12.0 键/秒、平均峰值击键同为 12.0 键/秒，
+一天四场单场击键速率均为 5.0 键/秒、一天两场单场击键速率均为 10.0 键/秒，字数与击键、修正、退格、标顶、码长、打词率、峰值码长、平均峰值码长、峰值速度、峰值击键、平均峰值击键
+十二柱同高，平均击键
+5.0 与 10.0 仍需心算——后者各场整场击键速率的典型水平高 5.0 键/秒）。
+平均击键是周期内各场 keyStroke 原值的均值（键/秒，单场平均击键速率，
+见 SessionStat.keyStroke：key_stroke_count / time，time 为 0 时记 0.0；
+落库精度 2 位小数，见 metrics.py 注册表）。ADR-307 已言明峰值击键是另一统计量（周期内各场
+peakKeyStroke 原值的最大值），ADR-309 已言明平均峰值击键是各场峰值击键速率的均值，
+平均击键是各场整场击键速率的均值对应物（不是峰值击键，不是平均峰值击键，
+也不是总击键数），本轮下发。
+记录本身已有 `keyStroke` 字段（`_normalize_record`
+以 `_safe_float` 归一化）。本轮：
+TypingHistoryGateway 趋势四粒度（小时 / 天 / 周 / 月）逐周期新增
+avgKeyStroke（周期内各场 keyStroke 原值的均值，取整 1 位小数；无有效击键速率的周期
+为 0.0，不由字数、总击键数或平均速度反推，不是逐周期总击键数
+keyStrokes——keyStrokes
+是各场 keyStroke 原值的和（int），平均击键是各场击键速率的均值；也不是逐周期峰值击键
+peakKeyStroke——peakKeyStroke 是各场 peakKeyStroke 原值的最大值（键/秒），平均击键是各场
+整场击键速率的均值；也不是逐周期平均峰值击键 avgPeakKeyStroke——avgPeakKeyStroke
+是各场 peakKeyStroke 原值的均值，平均击键是各场 keyStroke 原值的均值；与逐周期
+speed 同款均值口径，见 ADR-259，仅字段不同；缺失 / 非法 / 负值不计入，与
+速度同款守卫；0.0 计入均值——time 为 0 的场 keyStroke 记 0.0 是落库值本身，与
+速度同款，见 ADR-259；新增各粒度 key_stroke_rates 列表收集，不复用总击键数的
+int 求和字典）→ ProfileTrendChart 指标切换
+补第二十三项“平均击键”（字数 / 耗时 / 错误字 / 正确字 / 正确率 /
+速度 / 场次 / 最高速度 / 键准 / 峰值速度 / 平均峰值速度 / 平均正确率 /
+总击键数 / 总修正次数 / 总退格次数 / 总标顶次数 / 平均码长 / 平均打词率 / 峰值码长 / 平均峰值码长 / 峰值击键 / 平均峰值击键 / 平均击键，缺省字数），同一柱状图按指标切换绘图值、轴上限（平均击键
+走自己的 max(10, ceil(max × 1.15))，与平均峰值击键同款轴底 10、速率量纲无 100 上限）、刻度格式（一位小数 "%.1f"，与平均峰值击键同款；
+平均峰值码长仍为两位小数 "%.2f"，计数指标仍为整数 "%d"）与柱色（平均击键系列用主色）；
+范围切换、横轴标签、无数据占位均不动；Bridge / 快照 / 页面链路原样不动
+（typingHistoryDailyTrend 仍走快照下发，组件不直绑桥接）。
+
+不联网、不启动 UI；QML 真实加载由 tests/ui_probe 冒烟覆盖。
+"""
+
+import re
+from datetime import date
+from pathlib import Path
+
+from src.backend.application.gateways.typing_history_gateway import (
+    TypingHistoryGateway,
+)
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+PROFILE_DIR = REPO_ROOT / "src/qml/profile"
+TREND = PROFILE_DIR / "ProfileTrendChart.qml"
+SNAPSHOT = PROFILE_DIR / "ProfileSnapshot.qml"
+PAGE = REPO_ROOT / "src/qml/pages/ProfilePage.qml"
+BRIDGE = REPO_ROOT / "src/backend/presentation/bridge.py"
+GATEWAY = REPO_ROOT / "src/backend/application/gateways/typing_history_gateway.py"
+ARCH = REPO_ROOT / "docs" / "ARCHITECTURE.md"
+
+
+def _read(path: Path) -> str:
+    return path.read_text(encoding="utf-8")
+
+
+def _code(source: str) -> str:
+    """去掉 // 行注释与 /* */ 块注释后的代码体。"""
+    source = re.sub(r"/\*.*?\*/", "", source, flags=re.DOTALL)
+    return "\n".join(
+        line for line in source.splitlines() if not line.strip().startswith("//")
+    )
+
+
+class InMemoryTypingHistoryStore:
+    def __init__(self, records=None):
+        self.data = {"version": 1, "records": records or []}
+
+    def load(self):
+        return {
+            "version": self.data.get("version", 1),
+            "records": list(self.data.get("records", [])),
+        }
+
+    def save(self, data):
+        self.data = data
+
+
+class TestGatewayTrendCarriesAvgKeyStroke:
+    def _gateway(self, records):
+        return TypingHistoryGateway(
+            InMemoryTypingHistoryStore(records),
+            today_provider=lambda: date(2026, 7, 9),
+        )
+
+    def test_all_four_granularities_carry_avg_key_stroke(self) -> None:
+        gateway = self._gateway(
+            [
+                {
+                    "date": "2026-07-09 10:00:00",
+                    "charNum": 10,
+                    "time": 120.0,
+                    "wrongNum": 2,
+                    "speed": 60.0,
+                    "keyAccuracy": 80.0,
+                    "peakSpeed": 120.0,
+                    "keyStroke": 120,
+                    "correctionCount": 7,
+                    "biaoDingCount": 7,
+                    "codeLength": 2.5,
+                    "wordTypingRate": 42.5,
+                    "peakCodeLength": 2.0,
+                    "peakKeyStroke": 9.5,
+                },
+                {
+                    "date": "2026-07-08 10:00:00",
+                    "charNum": 5,
+                    "time": 60.0,
+                    "wrongNum": 1,
+                    "speed": 30.0,
+                    "keyAccuracy": 90.0,
+                    "peakSpeed": 90.0,
+                    "keyStroke": 60,
+                    "correctionCount": 3,
+                    "biaoDingCount": 3,
+                    "codeLength": 2.0,
+                    "wordTypingRate": 30.0,
+                    "peakCodeLength": 1.5,
+                    "peakKeyStroke": 7.0,
+                },
+            ]
+        )
+        for period, expected_len in (
+            ("hour", 24),
+            ("day", 30),
+            ("week", 12),
+            ("month", 12),
+        ):
+            trend = gateway.get_trend(period)
+            assert len(trend) == expected_len
+            # Phase 82 演进：趋势项键集自 ADR-311 起恰二十五项，新增逐周期
+            # avgKeyStroke（周期内各场 keyStroke 原值的均值，取整 1 位小数）。
+            assert all(
+                set(item)
+                == {
+                    "date",
+                    "period",
+                    "chars",
+                    "timeSeconds",
+                    "errorChars",
+                    "correctChars",
+                    "accuracy",
+                    "speed",
+                    "maxSpeed",
+                    "sessions",
+                    "keyAccuracy",
+                    "peakSpeed",
+                    "avgPeakSpeed",
+                    "avgAccuracy",
+                    "keyStrokes",
+                    "corrections",
+                    "backspaces",
+                    "biaoDings",
+                    "avgCodeLength",
+                    "avgWordTypingRate",
+                    "peakCodeLength",
+                    "avgPeakCodeLength",
+                    "peakKeyStroke",
+                    "avgPeakKeyStroke",
+                    "avgKeyStroke",
+                }
+                for item in trend
+            )
+
+    def test_avg_key_stroke_is_mean_of_session_key_stroke_rates_per_period(
+        self,
+    ) -> None:
+        # 鉴别例：两天字数同为 200、正确率同为 96.0、速度同为 60.0、
+        # 总击键同为 20、总修正同为 28、总退格同为 20、总标顶同为 48、平均码长同为
+        # 2.00、平均打词率同为 50.0、峰值码长（最小值）同为 1.50、平均峰值码长同为
+        # 1.75、峰值速度同为 120.0、峰值击键同为 12.0、平均峰值击键同为 12.0，一天四场单场击键速率为
+        # 5.0 键/秒、一天两场单场击键速率为 10.0 键/秒——chars、keyStrokes、corrections、
+        # backspaces、biaoDings、avgCodeLength、avgWordTypingRate、peakCodeLength、avgPeakCodeLength、peakSpeed、peakKeyStroke、avgPeakKeyStroke
+        # 十二柱同高，avgKeyStroke 5.0 与 10.0 不再同高；
+        # 周期取均值（不是总和 20.0，也不是最大值 10.0）。
+        gateway = self._gateway(
+            [
+                {
+                    "date": "2026-07-08 10:00:00",
+                    "charNum": 50,
+                    "time": 100.0,
+                    "wrongNum": 2,
+                    "speed": 60.0,
+                    "keyStroke": 5.0,
+                    "correctionCount": 7,
+                    "backspaceCount": 5,
+                    "biaoDingCount": 12,
+                    "codeLength": 2.0,
+                    "wordTypingRate": 50.0,
+                    "peakCodeLength": 1.5,
+                    "peakSpeed": 120.0,
+                    "peakKeyStroke": 12.0,
+                },
+                {
+                    "date": "2026-07-08 11:00:00",
+                    "charNum": 50,
+                    "time": 100.0,
+                    "wrongNum": 2,
+                    "speed": 60.0,
+                    "keyStroke": 5.0,
+                    "correctionCount": 7,
+                    "backspaceCount": 5,
+                    "biaoDingCount": 12,
+                    "codeLength": 2.0,
+                    "wordTypingRate": 50.0,
+                    "peakCodeLength": 2.0,
+                    "peakSpeed": 120.0,
+                    "peakKeyStroke": 12.0,
+                },
+                {
+                    "date": "2026-07-08 12:00:00",
+                    "charNum": 50,
+                    "time": 100.0,
+                    "wrongNum": 2,
+                    "speed": 60.0,
+                    "keyStroke": 5.0,
+                    "correctionCount": 7,
+                    "backspaceCount": 5,
+                    "biaoDingCount": 12,
+                    "codeLength": 2.0,
+                    "wordTypingRate": 50.0,
+                    "peakCodeLength": 1.5,
+                    "peakSpeed": 120.0,
+                    "peakKeyStroke": 12.0,
+                },
+                {
+                    "date": "2026-07-08 13:00:00",
+                    "charNum": 50,
+                    "time": 100.0,
+                    "wrongNum": 2,
+                    "speed": 60.0,
+                    "keyStroke": 5.0,
+                    "correctionCount": 7,
+                    "backspaceCount": 5,
+                    "biaoDingCount": 12,
+                    "codeLength": 2.0,
+                    "wordTypingRate": 50.0,
+                    "peakCodeLength": 2.0,
+                    "peakSpeed": 120.0,
+                    "peakKeyStroke": 12.0,
+                },
+                {
+                    "date": "2026-07-09 10:00:00",
+                    "charNum": 100,
+                    "time": 100.0,
+                    "wrongNum": 4,
+                    "speed": 60.0,
+                    "keyStroke": 10.0,
+                    "correctionCount": 14,
+                    "backspaceCount": 10,
+                    "biaoDingCount": 24,
+                    "codeLength": 2.0,
+                    "wordTypingRate": 50.0,
+                    "peakCodeLength": 1.5,
+                    "peakSpeed": 120.0,
+                    "peakKeyStroke": 12.0,
+                },
+                {
+                    "date": "2026-07-09 11:00:00",
+                    "charNum": 100,
+                    "time": 100.0,
+                    "wrongNum": 4,
+                    "speed": 60.0,
+                    "keyStroke": 10.0,
+                    "correctionCount": 14,
+                    "backspaceCount": 10,
+                    "biaoDingCount": 24,
+                    "codeLength": 2.0,
+                    "wordTypingRate": 50.0,
+                    "peakCodeLength": 2.0,
+                    "peakSpeed": 120.0,
+                    "peakKeyStroke": 12.0,
+                },
+            ]
+        )
+        trend = gateway.get_trend("day")
+        assert trend[-2]["chars"] == trend[-1]["chars"] == 200
+        assert trend[-2]["accuracy"] == trend[-1]["accuracy"] == 96.0
+        assert trend[-2]["speed"] == trend[-1]["speed"] == 60.0
+        assert trend[-2]["keyStrokes"] == trend[-1]["keyStrokes"] == 20
+        assert trend[-2]["corrections"] == trend[-1]["corrections"] == 28
+        assert trend[-2]["backspaces"] == trend[-1]["backspaces"] == 20
+        assert trend[-2]["biaoDings"] == trend[-1]["biaoDings"] == 48
+        assert trend[-2]["avgCodeLength"] == trend[-1]["avgCodeLength"] == 2.0
+        assert trend[-2]["avgWordTypingRate"] == trend[-1]["avgWordTypingRate"] == 50.0
+        assert trend[-2]["peakCodeLength"] == trend[-1]["peakCodeLength"] == 1.5
+        assert trend[-2]["avgPeakCodeLength"] == trend[-1]["avgPeakCodeLength"] == 1.75
+        assert trend[-2]["peakSpeed"] == trend[-1]["peakSpeed"] == 120.0
+        assert trend[-2]["peakKeyStroke"] == trend[-1]["peakKeyStroke"] == 12.0
+        assert trend[-2]["avgPeakKeyStroke"] == trend[-1]["avgPeakKeyStroke"] == 12.0
+        assert trend[-2]["sessions"] == 4
+        assert trend[-1]["sessions"] == 2
+        assert trend[-2]["avgKeyStroke"] == 5.0
+        assert trend[-1]["avgKeyStroke"] == 10.0
+        assert isinstance(trend[-1]["avgKeyStroke"], float)
+
+    def test_avg_key_stroke_zero_when_no_records(self) -> None:
+        gateway = self._gateway([])
+        trend = gateway.get_trend("day")
+        assert all(item["avgKeyStroke"] == 0.0 for item in trend)
+        assert all(item["chars"] == 0 for item in trend)
+
+    def test_avg_key_stroke_ignores_missing_illegal_and_negative(self) -> None:
+        # 缺失 / 非法 / 负值 keyStroke 不计入（与速度同款守卫）；
+        # 均值取整 1 位小数；0.0 的场计入均值——time 为 0 的场 keyStroke
+        # 记 0.0 是落库值本身（见 SessionStat.keyStroke），与速度同款
+        # （含 0.0 的场取均值，见 ADR-259）。
+        gateway = self._gateway(
+            [
+                {
+                    "date": "2026-07-07 10:00:00",
+                    "charNum": 10,
+                    "keyStroke": -1.0,
+                },
+                {
+                    "date": "2026-07-07 11:00:00",
+                    "charNum": 10,
+                    "keyStroke": "bad",
+                },
+                {
+                    "date": "2026-07-07 12:00:00",
+                    "charNum": 10,
+                    "keyStroke": 0.0,
+                },
+                {
+                    "date": "2026-07-08 10:00:00",
+                    "charNum": 10,
+                    "keyStroke": 8.04,
+                },
+                {
+                    "date": "2026-07-08 11:00:00",
+                    "charNum": 10,
+                    "keyStroke": 8.06,
+                },
+                {
+                    "date": "2026-07-09 10:00:00",
+                    "charNum": 10,
+                },
+            ]
+        )
+        trend = gateway.get_trend("day")
+        assert trend[-3]["avgKeyStroke"] == 0.0
+        assert trend[-2]["avgKeyStroke"] == 8.1
+        assert trend[-1]["avgKeyStroke"] == 0.0
+
+    def test_avg_key_stroke_is_not_peak_key_stroke(self) -> None:
+        # 平均击键是各场 keyStroke 原值的均值，不是峰值击键：
+        # 两天峰值速度同为 100.0、总击键同为 20、平均峰值击键同为 12.0，一天三场单场击键速率为
+        # 4.0、8.0 与 8.0 键/秒、一天两场单场击键速率均为 10.0 键/秒，peakSpeed 与
+        # keyStrokes、avgPeakKeyStroke 同高，avgKeyStroke 6.7 与 10.0 不再同高；
+        # 周期取均值（不是总和 20.0，也不是最大值 10.0）。
+        gateway = self._gateway(
+            [
+                {
+                    "date": "2026-07-08 10:00:00",
+                    "charNum": 100,
+                    "speed": 60.0,
+                    "keyStroke": 4.0,
+                    "codeLength": 2.0,
+                    "peakSpeed": 100.0,
+                    "peakKeyStroke": 12.0,
+                },
+                {
+                    "date": "2026-07-08 11:00:00",
+                    "charNum": 100,
+                    "speed": 60.0,
+                    "keyStroke": 8.0,
+                    "codeLength": 2.0,
+                    "peakSpeed": 100.0,
+                    "peakKeyStroke": 12.0,
+                },
+                {
+                    "date": "2026-07-08 12:00:00",
+                    "charNum": 100,
+                    "speed": 60.0,
+                    "keyStroke": 8.0,
+                    "codeLength": 2.0,
+                    "peakSpeed": 100.0,
+                    "peakKeyStroke": 12.0,
+                },
+                {
+                    "date": "2026-07-09 10:00:00",
+                    "charNum": 200,
+                    "speed": 60.0,
+                    "keyStroke": 10.0,
+                    "codeLength": 2.0,
+                    "peakSpeed": 100.0,
+                    "peakKeyStroke": 12.0,
+                },
+                {
+                    "date": "2026-07-09 11:00:00",
+                    "charNum": 200,
+                    "speed": 60.0,
+                    "keyStroke": 10.0,
+                    "codeLength": 2.0,
+                    "peakSpeed": 100.0,
+                    "peakKeyStroke": 12.0,
+                },
+            ]
+        )
+        trend = gateway.get_trend("day")
+        assert trend[-2]["peakSpeed"] == trend[-1]["peakSpeed"] == 100.0
+        assert trend[-2]["keyStrokes"] == trend[-1]["keyStrokes"] == 20
+        assert trend[-2]["peakKeyStroke"] == trend[-1]["peakKeyStroke"] == 12.0
+        assert trend[-2]["avgPeakKeyStroke"] == trend[-1]["avgPeakKeyStroke"] == 12.0
+        assert trend[-2]["avgKeyStroke"] == 6.7
+        assert trend[-1]["avgKeyStroke"] == 10.0
+
+
+class TestTrendChartAvgKeyStrokeMetricToggle:
+    def test_metric_selector_has_twenty_three_items_and_defaults_to_chars(self) -> None:
+        code = _code(_read(TREND))
+        assert "id: trendMetricSelector" in code
+        assert "currentIndex: 0" in code
+        assert 'SegmentedItem { text: qsTr("字数") }' in code
+        assert 'SegmentedItem { text: qsTr("耗时") }' in code
+        assert 'SegmentedItem { text: qsTr("错误字") }' in code
+        assert 'SegmentedItem { text: qsTr("正确字") }' in code
+        assert 'SegmentedItem { text: qsTr("正确率") }' in code
+        assert 'SegmentedItem { text: qsTr("速度") }' in code
+        assert 'SegmentedItem { text: qsTr("场次") }' in code
+        assert 'SegmentedItem { text: qsTr("最高速度") }' in code
+        assert 'SegmentedItem { text: qsTr("键准") }' in code
+        assert 'SegmentedItem { text: qsTr("峰值速度") }' in code
+        assert 'SegmentedItem { text: qsTr("平均峰值速度") }' in code
+        assert 'SegmentedItem { text: qsTr("平均正确率") }' in code
+        assert 'SegmentedItem { text: qsTr("总击键数") }' in code
+        assert 'SegmentedItem { text: qsTr("总修正次数") }' in code
+        assert 'SegmentedItem { text: qsTr("总退格次数") }' in code
+        assert 'SegmentedItem { text: qsTr("总标顶次数") }' in code
+        assert 'SegmentedItem { text: qsTr("平均码长") }' in code
+        assert 'SegmentedItem { text: qsTr("平均打词率") }' in code
+        assert 'SegmentedItem { text: qsTr("峰值码长") }' in code
+        assert 'SegmentedItem { text: qsTr("平均峰值码长") }' in code
+        assert 'SegmentedItem { text: qsTr("峰值击键") }' in code
+        assert 'SegmentedItem { text: qsTr("平均峰值击键") }' in code
+        assert 'SegmentedItem { text: qsTr("平均击键") }' in code
+        # 指标切换是纯展示切换，不调桥接、不改范围。
+        assert "property int metricIndex: trendMetricSelector.currentIndex" in code
+
+    def test_avg_key_stroke_axis_max_and_label_format(self) -> None:
+        code = _code(_read(TREND))
+        assert "property real maxAvgKeyStroke" in code
+        assert "Number(displayData[i].avgKeyStroke)" in code
+        assert "property real axisMax: metricIndex === 0" in code
+        # 平均击键轴上限走自己的 max(10, ceil(max × 1.15))，
+        # 与平均峰值击键同款轴底 10、速率量纲无 100 上限。
+        assert "Math.max(10, Math.ceil(maxAvgKeyStroke * 1.15))" in code
+        # 平均峰值击键自 ADR-311 起为 metricIndex === 21 显式分支、轴底 10；
+        # 平均击键为末位 else 分支，不另设 metricIndex === 22。
+        assert (
+            "                : metricIndex === 19\n"
+            "                ? Math.max(5, Math.ceil(maxAvgPeakCodeLength * 1.15))\n"
+            "                : metricIndex === 20\n"
+            "                ? Math.max(10, Math.ceil(maxPeakKeyStroke * 1.15))\n"
+            "                : metricIndex === 21\n"
+            "                ? Math.max(10, Math.ceil(maxAvgPeakKeyStroke * 1.15))\n"
+            "                : Math.max(10, Math.ceil(maxAvgKeyStroke * 1.15))" in code
+        )
+        # 平均码长仍为 metricIndex === 16 显式分支、轴底 5；
+        # 总标顶次数仍为 metricIndex === 15 显式分支、轴底 5；
+        # 总退格次数仍为 metricIndex === 14 显式分支、轴底 5；
+        # 总修正次数仍为 metricIndex === 13 显式分支、轴底 5；
+        # 总击键数仍为 metricIndex === 12 显式分支、轴底 5；
+        # 平均正确率仍为 metricIndex === 11 显式分支、轴封顶 100。
+        assert (
+            "                : metricIndex === 16\n"
+            "                ? Math.max(5, Math.ceil(maxAvgCodeLength * 1.15))" in code
+        )
+        assert (
+            "                : metricIndex === 15\n"
+            "                ? Math.max(5, Math.ceil(maxBiaoDings * 1.15))" in code
+        )
+        assert (
+            "                : metricIndex === 14\n"
+            "                ? Math.max(5, Math.ceil(maxBackspaces * 1.15))" in code
+        )
+        assert (
+            "                : metricIndex === 13\n"
+            "                ? Math.max(5, Math.ceil(maxCorrections * 1.15))" in code
+        )
+        assert (
+            "                : metricIndex === 12\n"
+            "                ? Math.max(5, Math.ceil(maxKeyStrokes * 1.15))" in code
+        )
+        assert (
+            "                : metricIndex === 11\n"
+            "                ? Math.min(100, Math.max(5, Math.ceil(maxAvgAccuracy * 1.15)))"
+            in code
+        )
+        # 平均击键刻度为一位小数 "%.1f"：metricIndex === 22 走 "%.1f" 分支；
+        # 平均峰值击键仍为 metricIndex === 21 走一位小数 "%.1f"；峰值击键仍为 metricIndex === 20 走一位小数 "%.1f"；平均峰值码长仍为
+        # metricIndex === 19 走两位小数 "%.2f"；峰值码长仍为
+        # metricIndex === 18 走两位小数 "%.2f"；平均码长仍为
+        # metricIndex === 16 走两位小数 "%.2f"；平均打词率仍为
+        # metricIndex === 17 走一位小数 "%.1f"，计数指标仍为整数 "%d"。
+        assert (
+            'property string axisLabelFormat: (metricIndex === 16 || metricIndex === 18 || metricIndex === 19) ? "%.2f" : (metricIndex === 1 || metricIndex === 4 || metricIndex === 5 || metricIndex === 7 || metricIndex === 8 || metricIndex === 9 || metricIndex === 10 || metricIndex === 11 || metricIndex === 17 || metricIndex === 20 || metricIndex === 21 || metricIndex === 22) ? "%.1f" : "%d"'
+            in code
+        )
+        assert "labelFormat: trendChart.axisLabelFormat" in code
+        # 柱标签：总修正次数为 metricIndex === 13 显式分支、总退格次数为
+        # metricIndex === 14 显式分支、总标顶次数为 metricIndex === 15 显式分支、
+        # 平均码长为 metricIndex === 16 显式分支、平均打词率为 metricIndex === 17 显式分支、
+        # 峰值码长为 metricIndex === 18 显式分支、平均峰值码长为 metricIndex === 19 显式分支、
+        # 峰值击键为 metricIndex === 20 显式分支、平均峰值击键为 metricIndex === 21 显式分支、末位 else 为平均击键；总击键数仍为 metricIndex === 12 显式分支。
+        assert (
+            "                            : trendChart.metricIndex === 12\n"
+            '                            ? qsTr("总击键数")\n'
+            "                            : trendChart.metricIndex === 13\n"
+            '                            ? qsTr("总修正次数")\n'
+            "                            : trendChart.metricIndex === 14\n"
+            '                            ? qsTr("总退格次数")\n'
+            "                            : trendChart.metricIndex === 15\n"
+            '                            ? qsTr("总标顶次数")\n'
+            "                            : trendChart.metricIndex === 16\n"
+            '                            ? qsTr("平均码长")\n'
+            "                            : trendChart.metricIndex === 17\n"
+            '                            ? qsTr("平均打词率")\n'
+            "                            : trendChart.metricIndex === 18\n"
+            '                            ? qsTr("峰值码长")\n'
+            "                            : trendChart.metricIndex === 19\n"
+            '                            ? qsTr("平均峰值码长")\n'
+            "                            : trendChart.metricIndex === 20\n"
+            '                            ? qsTr("峰值击键")\n'
+            "                            : trendChart.metricIndex === 21\n"
+            '                            ? qsTr("平均峰值击键")\n'
+            '                            : qsTr("平均击键")' in code
+        )
+        # 绘图值：总修正次数为 metricIndex === 13 显式分支、总退格次数为
+        # metricIndex === 14 显式分支、总标顶次数为 metricIndex === 15 显式分支、
+        # 平均码长为 metricIndex === 16 显式分支、平均打词率为 metricIndex === 17 显式分支、
+        # 峰值码长为 metricIndex === 18 显式分支、平均峰值码长为 metricIndex === 19 显式分支、
+        # 峰值击键为 metricIndex === 20 显式分支、平均峰值击键为 metricIndex === 21 显式分支、末位 else 读逐周期 avgKeyStroke 原值，缺失以 0 兜底。
+        assert "else if (metricIndex === 13)" in code
+        assert "else if (metricIndex === 14)" in code
+        assert "else if (metricIndex === 15)" in code
+        assert "else if (metricIndex === 16)" in code
+        assert "else if (metricIndex === 17)" in code
+        assert "else if (metricIndex === 18)" in code
+        assert "else if (metricIndex === 19)" in code
+        assert "else if (metricIndex === 20)" in code
+        assert "else if (metricIndex === 21)" in code
+        assert (
+            "values.push(item && item.corrections ? Number(item.corrections) : 0)"
+            in code
+        )
+        assert (
+            "values.push(item && item.backspaces ? Number(item.backspaces) : 0)" in code
+        )
+        assert (
+            "values.push(item && item.biaoDings ? Number(item.biaoDings) : 0)" in code
+        )
+        assert (
+            "values.push(item && item.avgCodeLength ? Number(item.avgCodeLength) : 0)"
+            in code
+        )
+        assert (
+            "values.push(item && item.avgWordTypingRate ? Number(item.avgWordTypingRate) : 0)"
+            in code
+        )
+        assert (
+            "values.push(item && item.peakCodeLength ? Number(item.peakCodeLength) : 0)"
+            in code
+        )
+        assert (
+            "values.push(item && item.avgPeakCodeLength ? Number(item.avgPeakCodeLength) : 0)"
+            in code
+        )
+        assert (
+            "values.push(item && item.peakKeyStroke ? Number(item.peakKeyStroke) : 0)"
+            in code
+        )
+        assert (
+            "values.push(item && item.avgPeakKeyStroke ? Number(item.avgPeakKeyStroke) : 0)"
+            in code
+        )
+        assert (
+            "values.push(item && item.avgKeyStroke ? Number(item.avgKeyStroke) : 0)"
+            in code
+        )
+        assert code.index(
+            "values.push(item && item.corrections ? Number(item.corrections) : 0)"
+        ) < code.index(
+            "values.push(item && item.backspaces ? Number(item.backspaces) : 0)"
+        )
+        assert code.index(
+            "values.push(item && item.backspaces ? Number(item.backspaces) : 0)"
+        ) < code.index(
+            "values.push(item && item.biaoDings ? Number(item.biaoDings) : 0)"
+        )
+        assert code.index(
+            "values.push(item && item.biaoDings ? Number(item.biaoDings) : 0)"
+        ) < code.index(
+            "values.push(item && item.avgCodeLength ? Number(item.avgCodeLength) : 0)"
+        )
+        assert code.index(
+            "values.push(item && item.avgCodeLength ? Number(item.avgCodeLength) : 0)"
+        ) < code.index(
+            "values.push(item && item.avgWordTypingRate ? Number(item.avgWordTypingRate) : 0)"
+        )
+        assert code.index(
+            "values.push(item && item.avgWordTypingRate ? Number(item.avgWordTypingRate) : 0)"
+        ) < code.index(
+            "values.push(item && item.peakCodeLength ? Number(item.peakCodeLength) : 0)"
+        )
+        assert code.index(
+            "values.push(item && item.peakCodeLength ? Number(item.peakCodeLength) : 0)"
+        ) < code.index(
+            "values.push(item && item.avgPeakCodeLength ? Number(item.avgPeakCodeLength) : 0)"
+        )
+        assert code.index(
+            "values.push(item && item.avgPeakCodeLength ? Number(item.avgPeakCodeLength) : 0)"
+        ) < code.index(
+            "values.push(item && item.peakKeyStroke ? Number(item.peakKeyStroke) : 0)"
+        )
+        assert code.index(
+            "values.push(item && item.peakKeyStroke ? Number(item.peakKeyStroke) : 0)"
+        ) < code.index(
+            "values.push(item && item.avgPeakKeyStroke ? Number(item.avgPeakKeyStroke) : 0)"
+        )
+        assert code.index(
+            "values.push(item && item.avgPeakKeyStroke ? Number(item.avgPeakKeyStroke) : 0)"
+        ) < code.index(
+            "values.push(item && item.avgKeyStroke ? Number(item.avgKeyStroke) : 0)"
+        )
+        # 平均击键系列用主色（速率量纲，不另设专色），错误字仍用警示色，
+        # 正确字仍用成功色。
+        assert "systemSuccessColor" in code
+        assert "systemCriticalColor" in code
+
+    def test_other_twenty_two_branches_unchanged(self) -> None:
+        code = _code(_read(TREND))
+        assert "property real maxChars" in code
+        assert "Math.ceil(maxChars * 1.15)" in code
+        assert "property real maxTimeSeconds" in code
+        assert "Math.ceil(maxTimeSeconds * 1.15)" in code
+        assert "property real maxErrorChars" in code
+        assert "Math.max(5, Math.ceil(maxErrorChars * 1.15))" in code
+        assert "property real maxCorrectChars" in code
+        assert "Math.max(5, Math.ceil(maxCorrectChars * 1.15))" in code
+        assert "property real maxAccuracy" in code
+        assert "Math.min(100, Math.max(5, Math.ceil(maxAccuracy * 1.15)))" in code
+        assert "property real maxSpeed" in code
+        assert "Math.max(10, Math.ceil(maxSpeed * 1.15))" in code
+        assert "property real maxSessions" in code
+        assert "Math.max(5, Math.ceil(maxSessions * 1.15))" in code
+        assert "property real maxMaxSpeed" in code
+        assert "Math.max(10, Math.ceil(maxMaxSpeed * 1.15))" in code
+        assert "property real maxKeyAccuracy" in code
+        assert "Math.min(100, Math.max(5, Math.ceil(maxKeyAccuracy * 1.15)))" in code
+        assert "property real maxPeakSpeed" in code
+        assert "Math.max(10, Math.ceil(maxPeakSpeed * 1.15))" in code
+        assert "property real maxAvgPeakSpeed" in code
+        assert "Math.max(10, Math.ceil(maxAvgPeakSpeed * 1.15))" in code
+        assert "property real maxAvgAccuracy" in code
+        assert "Math.min(100, Math.max(5, Math.ceil(maxAvgAccuracy * 1.15)))" in code
+        assert "property real maxKeyStrokes" in code
+        assert "Math.max(5, Math.ceil(maxKeyStrokes * 1.15))" in code
+        assert "property real maxCorrections" in code
+        assert "Math.max(5, Math.ceil(maxCorrections * 1.15))" in code
+        assert "property real maxBackspaces" in code
+        assert "Math.max(5, Math.ceil(maxBackspaces * 1.15))" in code
+        assert "property real maxBiaoDings" in code
+        assert "Math.max(5, Math.ceil(maxBiaoDings * 1.15))" in code
+        assert "property real maxAvgCodeLength" in code
+        assert "Math.max(5, Math.ceil(maxAvgCodeLength * 1.15))" in code
+        assert "property real maxAvgWordTypingRate" in code
+        assert (
+            "Math.min(100, Math.max(5, Math.ceil(maxAvgWordTypingRate * 1.15)))" in code
+        )
+        assert "property real maxPeakCodeLength" in code
+        assert "Math.max(5, Math.ceil(maxPeakCodeLength * 1.15))" in code
+        assert "property real maxAvgPeakCodeLength" in code
+        assert "Math.max(5, Math.ceil(maxAvgPeakCodeLength * 1.15))" in code
+        assert "property real maxPeakKeyStroke" in code
+        assert "Math.max(10, Math.ceil(maxPeakKeyStroke * 1.15))" in code
+        assert "property real maxAvgPeakKeyStroke" in code
+        assert "Math.max(10, Math.ceil(maxAvgPeakKeyStroke * 1.15))" in code
+        assert "id: trendRangeSelector" in code
+        assert "currentIndex: 1" in code
+        assert '["hour", "day", "week", "month"][currentIndex]' in code
+        assert "appBridge.setTrendRange(range)" in code
+        assert "function formatAxisLabel(item, index)" in code
+        assert "displayData.length > 30 ? 0.45 : 0.72" in code
+        assert "暂无趋势数据" in code
+
+    def test_trend_still_fed_from_snapshot_not_bridge(self) -> None:
+        code = _code(_read(TREND))
+        assert "property var typingHistoryDailyTrend: []" in code
+        assert "appBridge.typingHistoryDailyTrend" not in code
+        assert (
+            "typingHistoryDailyTrend: profileSnapshot.typingHistoryDailyTrend"
+            in _code(_read(PAGE))
+        )
+        bridge = _read(BRIDGE)
+        assert "def typingHistoryDailyTrend" in bridge
+        assert "get_trend(self._trend_period)" in bridge
+
+    def test_architecture_mentions_phase82(self) -> None:
+        arch = _read(ARCH)
+        assert "Phase 82-part1" in arch
+        assert "ADR-311" in arch
