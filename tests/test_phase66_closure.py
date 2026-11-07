@@ -99,6 +99,7 @@ METRIC_LABELS = [
     "平均峰值速度",
     "平均正确率",
     "总击键数",
+    "总修正次数",
 ]
 HEADER_LABELS = [
     "日期",
@@ -304,8 +305,8 @@ class TestCardsMaxPeakSpeed:
 
 
 class TestNeighbouringSurfacesUntouched:
-    def test_trend_chart_thirteen_metrics_unchanged(self) -> None:
-        # Phase 72 的趋势图十三指标原样不动：统计卡片只补最高峰值速度
+    def test_trend_chart_fourteen_metrics_unchanged(self) -> None:
+        # Phase 73 的趋势图十四指标原样不动：统计卡片只补最高峰值速度
         # 卡片，不动趋势图（趋势峰值速度是逐周期最大值、摘要最高峰值
         # 速度是全库最大值，口径见 ADR-275/279）。
         code = _code(_read(TREND))
@@ -315,7 +316,7 @@ class TestNeighbouringSurfacesUntouched:
             for label in METRIC_LABELS
         ]
         assert positions == sorted(positions), (
-            "十三指标顺序必须为字数 / 耗时 / 错误字 / 正确字 / 正确率 / 速度 / 场次 / 最高速度 / 键准 / 峰值速度 / 平均峰值速度 / 平均正确率 / 总击键数"
+            "十四指标顺序必须为字数 / 耗时 / 错误字 / 正确字 / 正确率 / 速度 / 场次 / 最高速度 / 键准 / 峰值速度 / 平均峰值速度 / 平均正确率 / 总击键数 / 总修正次数"
         )
         assert "property real maxPeakSpeed" in code
         assert "Number(displayData[i].peakSpeed)" in code

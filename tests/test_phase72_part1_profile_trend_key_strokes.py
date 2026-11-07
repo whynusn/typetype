@@ -112,6 +112,8 @@ class TestGatewayTrendCarriesKeyStrokes:
             assert len(trend) == expected_len
             # Phase 72 演进：趋势项键集自 ADR-291 起恰十五项，新增逐周期
             # keyStrokes（周期内各场 keyStroke 原值的和，int）。
+            # Phase 73 演进：趋势项键集自 ADR-293 起恰十六项，新增逐周期
+            # corrections（周期内各场 correctionCount 原值的和，int）。
             assert all(
                 set(item)
                 == {
@@ -130,6 +132,7 @@ class TestGatewayTrendCarriesKeyStrokes:
                     "avgPeakSpeed",
                     "avgAccuracy",
                     "keyStrokes",
+                    "corrections",
                 }
                 for item in trend
             )
@@ -252,7 +255,7 @@ class TestGatewayTrendCarriesKeyStrokes:
 
 
 class TestTrendChartKeyStrokesMetricToggle:
-    def test_metric_selector_has_thirteen_items_and_defaults_to_chars(self) -> None:
+    def test_metric_selector_has_fourteen_items_and_defaults_to_chars(self) -> None:
         code = _code(_read(TREND))
         assert "id: trendMetricSelector" in code
         assert "currentIndex: 0" in code
@@ -269,6 +272,7 @@ class TestTrendChartKeyStrokesMetricToggle:
         assert 'SegmentedItem { text: qsTr("平均峰值速度") }' in code
         assert 'SegmentedItem { text: qsTr("平均正确率") }' in code
         assert 'SegmentedItem { text: qsTr("总击键数") }' in code
+        assert 'SegmentedItem { text: qsTr("总修正次数") }' in code
         # 指标切换是纯展示切换，不调桥接、不改范围。
         assert "property int metricIndex: trendMetricSelector.currentIndex" in code
 
@@ -276,9 +280,18 @@ class TestTrendChartKeyStrokesMetricToggle:
         code = _code(_read(TREND))
         assert "property real maxKeyStrokes" in code
         assert "Number(displayData[i].keyStrokes)" in code
+        assert "property real maxCorrections" in code
+        assert "Number(displayData[i].corrections)" in code
         assert "property real axisMax: metricIndex === 0" in code
-        # 总击键数轴上限走自己的 max(5, ceil(max × 1.15))，
-        # 与错误字、正确字、场次同款计数轴底 5、刻度取整。
+        # 总修正次数轴上限走自己的 max(5, ceil(max × 1.15))，
+        # 与错误字、正确字、场次与总击键数同款计数轴底 5、刻度取整。
+        assert "Math.max(5, Math.ceil(maxCorrections * 1.15))" in code
+        # 总击键数仍为 metricIndex === 12 显式分支、轴底 5；
+        # 平均正确率仍为 metricIndex === 11 显式分支、轴封顶 100。
+        assert (
+            "                : metricIndex === 12\n"
+            "                ? Math.max(5, Math.ceil(maxKeyStrokes * 1.15))" in code
+        )
         assert "Math.max(5, Math.ceil(maxKeyStrokes * 1.15))" in code
         # 平均正确率仍为 metricIndex === 11 显式分支、轴封顶 100。
         assert (
@@ -286,24 +299,26 @@ class TestTrendChartKeyStrokesMetricToggle:
             "                ? Math.min(100, Math.max(5, Math.ceil(maxAvgAccuracy * 1.15)))"
             in code
         )
-        # 总击键数刻度为整数 "%d"：metricIndex === 12 不进 "%.1f" 分支；
-        # 字数、错误字、正确字与场次仍为整数 "%d"。
+        # 总修正次数刻度为整数 "%d"：metricIndex === 13 不进 "%.1f" 分支；
+        # 字数、错误字、正确字、场次与总击键数仍为整数 "%d"。
         assert (
             'property string axisLabelFormat: (metricIndex === 1 || metricIndex === 4 || metricIndex === 5 || metricIndex === 7 || metricIndex === 8 || metricIndex === 9 || metricIndex === 10 || metricIndex === 11) ? "%.1f" : "%d"'
             in code
         )
         assert "labelFormat: trendChart.axisLabelFormat" in code
-        # 柱标签：平均正确率为 metricIndex === 11 显式分支、末位 else 为
-        # 总击键数；平均峰值速度仍为 metricIndex === 10 显式分支。
+        # 柱标签：总击键数为 metricIndex === 12 显式分支、末位 else 为
+        # 总修正次数；平均正确率为 metricIndex === 11 显式分支，平均峰值速度仍为 metricIndex === 10 显式分支。
         assert (
             "                            : trendChart.metricIndex === 10\n"
             '                            ? qsTr("平均峰值速度")\n'
             "                            : trendChart.metricIndex === 11\n"
             '                            ? qsTr("平均正确率")\n'
-            '                            : qsTr("总击键数")' in code
+            "                            : trendChart.metricIndex === 12\n"
+            '                            ? qsTr("总击键数")\n'
+            '                            : qsTr("总修正次数")' in code
         )
-        # 绘图值：平均正确率为 metricIndex === 11 显式分支、末位 else 读
-        # 逐周期 keyStrokes 原值，缺失以 0 兜底。
+        # 绘图值：总击键数为 metricIndex === 12 显式分支、末位 else 读
+        # 逐周期 corrections 原值，缺失以 0 兜底。
         assert "else if (metricIndex === 11)" in code
         assert (
             "values.push(item && item.avgAccuracy ? Number(item.avgAccuracy) : 0)"
@@ -317,12 +332,12 @@ class TestTrendChartKeyStrokesMetricToggle:
         ) < code.index(
             "values.push(item && item.keyStrokes ? Number(item.keyStrokes) : 0)"
         )
-        # 总击键数系列用主色（计数，不另设专色），错误字仍用警示色，
+        # 总修正次数系列用主色（计数，不另设专色），错误字仍用警示色，
         # 正确字仍用成功色。
         assert "systemSuccessColor" in code
         assert "systemCriticalColor" in code
 
-    def test_other_twelve_branches_unchanged(self) -> None:
+    def test_other_thirteen_branches_unchanged(self) -> None:
         code = _code(_read(TREND))
         assert "property real maxChars" in code
         assert "Math.ceil(maxChars * 1.15)" in code
@@ -348,6 +363,8 @@ class TestTrendChartKeyStrokesMetricToggle:
         assert "Math.max(10, Math.ceil(maxAvgPeakSpeed * 1.15))" in code
         assert "property real maxAvgAccuracy" in code
         assert "Math.min(100, Math.max(5, Math.ceil(maxAvgAccuracy * 1.15)))" in code
+        assert "property real maxKeyStrokes" in code
+        assert "Math.max(5, Math.ceil(maxKeyStrokes * 1.15))" in code
         assert "id: trendRangeSelector" in code
         assert "currentIndex: 1" in code
         assert '["hour", "day", "week", "month"][currentIndex]' in code

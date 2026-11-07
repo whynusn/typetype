@@ -68,6 +68,7 @@ METRIC_LABELS = [
     "平均峰值速度",
     "平均正确率",
     "总击键数",
+    "总修正次数",
 ]
 TREND_KEYS = {
     "date",
@@ -85,6 +86,7 @@ TREND_KEYS = {
     "avgPeakSpeed",
     "avgAccuracy",
     "keyStrokes",
+    "corrections",
 }
 
 
@@ -255,11 +257,13 @@ class TestGatewayTrendSessionsCaliber:
             # avgAccuracy（周期内各场正确率原值的均值，取整 1 位小数）。
             # Phase 72 演进：趋势项键集自 ADR-291 起恰十五项，新增逐周期
             # keyStrokes（周期内各场 keyStroke 原值的和，int）。
+            # Phase 73 演进：趋势项键集自 ADR-293 起恰十六项，新增逐周期
+            # corrections（周期内各场 correctionCount 原值的和，int）。
             assert all(set(item) == TREND_KEYS for item in trend)
 
 
 class TestTrendChartSessionsMetric:
-    def test_metric_selector_has_thirteen_items_in_order_defaults_to_chars(
+    def test_metric_selector_has_fourteen_items_in_order_defaults_to_chars(
         self,
     ) -> None:
         code = _code(_read(TREND))
@@ -270,7 +274,7 @@ class TestTrendChartSessionsMetric:
             for label in METRIC_LABELS
         ]
         assert positions == sorted(positions), (
-            "十三指标顺序必须为字数 / 耗时 / 错误字 / 正确字 / 正确率 / 速度 / 场次 / 最高速度 / 键准 / 峰值速度 / 平均峰值速度 / 平均正确率 / 总击键数"
+            "十四指标顺序必须为字数 / 耗时 / 错误字 / 正确字 / 正确率 / 速度 / 场次 / 最高速度 / 键准 / 峰值速度 / 平均峰值速度 / 平均正确率 / 总击键数 / 总修正次数"
         )
         assert "property int metricIndex: trendMetricSelector.currentIndex" in code
 
@@ -289,8 +293,8 @@ class TestTrendChartSessionsMetric:
 
     def test_sessions_bar_label_last_and_primary_color(self) -> None:
         code = _code(_read(TREND))
-        # Phase 72 演进：柱标签链末位为总击键数；平均正确率自 ADR-291 起为
-        # metricIndex === 11 显式分支，平均峰值速度为 metricIndex === 10 显式分支，峰值速度仍为 metricIndex === 9。
+        # Phase 73 演进：柱标签链末位为总修正次数；总击键数自 ADR-293 起为
+        # metricIndex === 12 显式分支，平均正确率为 metricIndex === 11 显式分支，平均峰值速度为 metricIndex === 10 显式分支，峰值速度仍为 metricIndex === 9。
         assert (
             "                            : trendChart.metricIndex === 5\n"
             '                            ? qsTr("速度")\n'
@@ -306,7 +310,9 @@ class TestTrendChartSessionsMetric:
             '                            ? qsTr("平均峰值速度")\n'
             "                            : trendChart.metricIndex === 11\n"
             '                            ? qsTr("平均正确率")\n'
-            '                            : qsTr("总击键数")' in code
+            "                            : trendChart.metricIndex === 12\n"
+            '                            ? qsTr("总击键数")\n'
+            '                            : qsTr("总修正次数")' in code
         )
         # 柱色链只有错误字（2）警示色、正确字（3）成功色，其余（含场次）
         # 均走主色 primaryColor。

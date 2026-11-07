@@ -12,7 +12,8 @@ import "../components"
 // 补峰值速度第十指标，Phase 69-part1
 // 补平均峰值速度第十一指标，Phase 71-part1
 // 补平均正确率第十二指标，Phase 72-part1
-// 补总击键数第十三指标）
+// 补总击键数第十三指标，Phase 73-part1
+// 补总修正次数第十四指标）
 // + 趋势范围切换 + 柱状趋势图 + 自定义横轴标签 + 无数据占位。
 // 范围切换、指标切换、趋势数据派生（最大值/轴上限/标签步长/
 // 绘图区几何/图表值与分类）、横轴标签格式化与无数据占位自洽于
@@ -57,6 +58,7 @@ Frame {
             // Phase 69-part1：补第十一指标“平均峰值速度”，仍缺省字数；
             // Phase 71-part1：补第十二指标“平均正确率”，仍缺省字数；
             // Phase 72-part1：补第十三指标“总击键数”，仍缺省字数；
+            // Phase 73-part1：补第十四指标“总修正次数”，仍缺省字数；
             // 只切换本组件的绘图指标，不调 appBridge、不改范围切换。
             Segmented {
                 id: trendMetricSelector
@@ -75,6 +77,7 @@ Frame {
                 SegmentedItem { text: qsTr("平均峰值速度") }
                 SegmentedItem { text: qsTr("平均正确率") }
                 SegmentedItem { text: qsTr("总击键数") }
+                SegmentedItem { text: qsTr("总修正次数") }
             }
 
             Segmented {
@@ -126,6 +129,8 @@ Frame {
             // Phase 71-part1：补第十二指标（11 平均正确率），十二指标各走
             // 自己的最大值与轴上限，不共轴、不双轴。
             // Phase 72-part1：补第十三指标（12 总击键数），十三指标各走
+            // 自己的最大值与轴上限，不共轴、不双轴。
+            // Phase 73-part1：补第十四指标（13 总修正次数），十四指标各走
             // 自己的最大值与轴上限，不共轴、不双轴。
             property int metricIndex: trendMetricSelector.currentIndex
             property real maxChars: {
@@ -259,6 +264,17 @@ Frame {
                 }
                 return m;
             }
+            // Phase 73-part1：总修正次数最大值，逐周期 corrections 原值
+            // （次，int）；缺失 / 非法以 0 兜底，与总击键数分支同款
+            // （计数，轴底 5、刻度取整）。
+            property real maxCorrections: {
+                var m = 1.0;
+                for (var i = 0; i < displayData.length; i++) {
+                    var c = displayData[i] ? Number(displayData[i].corrections) : 0;
+                    if (!isNaN(c) && c > m) m = c;
+                }
+                return m;
+            }
             property real axisMax: metricIndex === 0
                 ? Math.max(10, Math.ceil(maxChars * 1.15))
                 : metricIndex === 1
@@ -283,7 +299,9 @@ Frame {
                 ? Math.max(10, Math.ceil(maxAvgPeakSpeed * 1.15))
                 : metricIndex === 11
                 ? Math.min(100, Math.max(5, Math.ceil(maxAvgAccuracy * 1.15)))
-                : Math.max(5, Math.ceil(maxKeyStrokes * 1.15))
+                : metricIndex === 12
+                ? Math.max(5, Math.ceil(maxKeyStrokes * 1.15))
+                : Math.max(5, Math.ceil(maxCorrections * 1.15))
             // Phase 55-part1：正确率刻度一位小数（与耗时同款，设置页
             // 按日趋势错误率分图亦为 "%.1f"），字数、错误字与正确字
             // 仍为整数 "%d"。
@@ -303,6 +321,8 @@ Frame {
             // 与耗时、正确率、速度、最高速度、键准、峰值速度与平均峰值速度同款）。
             // Phase 72-part1：总击键数刻度为整数 "%d"（计数，与字数、
             // 错误字、正确字与场次同款），轴上限条件不改。
+            // Phase 73-part1：总修正次数刻度为整数 "%d"（计数，与字数、
+            // 错误字、正确字、场次与总击键数同款），轴上限条件不改。
             property string axisLabelFormat: (metricIndex === 1 || metricIndex === 4 || metricIndex === 5 || metricIndex === 7 || metricIndex === 8 || metricIndex === 9 || metricIndex === 10 || metricIndex === 11) ? "%.1f" : "%d"
             property int labelStride: displayData.length > 30 ? 6 : (displayData.length > 14 ? 3 : 1)
             property real plotLeft: trendChartView.plotArea ? trendChartView.plotArea.x : 42
@@ -337,6 +357,8 @@ Frame {
                     // （%，1 位小数），缺失以 0 兜底。
                     // Phase 72-part1：总击键数取逐周期 keyStrokes 原值
                     // （次，int），缺失以 0 兜底。
+                    // Phase 73-part1：总修正次数取逐周期 corrections 原值
+                    // （次，int），缺失以 0 兜底。
                     if (metricIndex === 0)
                         values.push(item && item.chars ? Number(item.chars) : 0)
                     else if (metricIndex === 1)
@@ -361,8 +383,10 @@ Frame {
                         values.push(item && item.avgPeakSpeed ? Number(item.avgPeakSpeed) : 0)
                     else if (metricIndex === 11)
                         values.push(item && item.avgAccuracy ? Number(item.avgAccuracy) : 0)
-                    else
+                    else if (metricIndex === 12)
                         values.push(item && item.keyStrokes ? Number(item.keyStrokes) : 0)
+                    else
+                        values.push(item && item.corrections ? Number(item.corrections) : 0)
                 }
                 return values
             }
@@ -457,7 +481,9 @@ Frame {
                             ? qsTr("平均峰值速度")
                             : trendChart.metricIndex === 11
                             ? qsTr("平均正确率")
-                            : qsTr("总击键数")
+                            : trendChart.metricIndex === 12
+                            ? qsTr("总击键数")
+                            : qsTr("总修正次数")
                         values: trendChart.chartValues
                         // Phase 53-part1：错误字系列用警示色（与 Phase 34
                         // 错误字数折线图同款 systemCriticalColor），
@@ -483,6 +509,8 @@ Frame {
                         // 专色；与字数 / 耗时 / 正确率 / 速度 / 最高速度 / 键准 / 峰值速度 / 平均峰值速度同款 primaryColor）。
                         // Phase 72-part1：总击键数系列亦用主色（计数，不另设
                         // 专色；与字数 / 耗时 / 正确率 / 速度 / 场次 / 最高速度 / 键准 / 峰值速度 / 平均峰值速度 / 平均正确率同款 primaryColor）。
+                        // Phase 73-part1：总修正次数系列亦用主色（计数，不另设
+                        // 专色；与字数 / 耗时 / 正确率 / 速度 / 场次 / 最高速度 / 键准 / 峰值速度 / 平均峰值速度 / 平均正确率 / 总击键数同款 primaryColor）。
                         color: trendChart.metricIndex === 2
                             ? Theme.currentTheme.colors.systemCriticalColor
                             : trendChart.metricIndex === 3

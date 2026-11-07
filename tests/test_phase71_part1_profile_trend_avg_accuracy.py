@@ -111,6 +111,8 @@ class TestGatewayTrendCarriesAvgAccuracy:
             # avgAccuracy（周期内各场正确率原值的均值，取整 1 位小数）。
             # Phase 72 演进：趋势项键集自 ADR-291 起恰十五项，新增逐周期
             # keyStrokes（周期内各场 keyStroke 原值的和，int）。
+            # Phase 73 演进：趋势项键集自 ADR-293 起恰十六项，新增逐周期
+            # corrections（周期内各场 correctionCount 原值的和，int）。
             assert all(
                 set(item)
                 == {
@@ -129,6 +131,7 @@ class TestGatewayTrendCarriesAvgAccuracy:
                     "avgPeakSpeed",
                     "avgAccuracy",
                     "keyStrokes",
+                    "corrections",
                 }
                 for item in trend
             )
@@ -261,7 +264,7 @@ class TestGatewayTrendCarriesAvgAccuracy:
 
 
 class TestTrendChartAvgAccuracyMetricToggle:
-    def test_metric_selector_has_thirteen_items_and_defaults_to_chars(self) -> None:
+    def test_metric_selector_has_fourteen_items_and_defaults_to_chars(self) -> None:
         code = _code(_read(TREND))
         assert "id: trendMetricSelector" in code
         assert "currentIndex: 0" in code
@@ -296,8 +299,8 @@ class TestTrendChartAvgAccuracyMetricToggle:
             in code
         )
         assert "labelFormat: trendChart.axisLabelFormat" in code
-        # 柱标签：平均正确率为 metricIndex === 11 显式分支、末位 else 为
-        # 总击键数；平均峰值速度为 metricIndex === 10 显式分支，峰值速度仍为 metricIndex === 9 显式分支。
+        # 柱标签：总击键数为 metricIndex === 12 显式分支、末位 else 为
+        # 总修正次数；平均正确率为 metricIndex === 11 显式分支，平均峰值速度为 metricIndex === 10 显式分支，峰值速度仍为 metricIndex === 9 显式分支。
         assert (
             "                            : trendChart.metricIndex === 9\n"
             '                            ? qsTr("峰值速度")\n'
@@ -305,10 +308,12 @@ class TestTrendChartAvgAccuracyMetricToggle:
             '                            ? qsTr("平均峰值速度")\n'
             "                            : trendChart.metricIndex === 11\n"
             '                            ? qsTr("平均正确率")\n'
-            '                            : qsTr("总击键数")' in code
+            "                            : trendChart.metricIndex === 12\n"
+            '                            ? qsTr("总击键数")\n'
+            '                            : qsTr("总修正次数")' in code
         )
-        # 绘图值：平均正确率为 metricIndex === 11 显式分支、末位 else 读
-        # 逐周期 keyStrokes 原值，缺失以 0 兜底。
+        # 绘图值：总击键数为 metricIndex === 12 显式分支、末位 else 读
+        # 逐周期 corrections 原值，缺失以 0 兜底。
         assert "else if (metricIndex === 10)" in code
         assert (
             "values.push(item && item.avgAccuracy ? Number(item.avgAccuracy) : 0)"

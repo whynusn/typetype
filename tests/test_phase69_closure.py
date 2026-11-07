@@ -69,6 +69,7 @@ METRIC_LABELS = [
     "平均峰值速度",
     "平均正确率",
     "总击键数",
+    "总修正次数",
 ]
 CARD_LABELS = [
     "今日字数",
@@ -114,6 +115,7 @@ TREND_KEY_SET = {
     "avgPeakSpeed",
     "avgAccuracy",
     "keyStrokes",
+    "corrections",
 }
 
 
@@ -335,7 +337,7 @@ class TestGatewayAvgPeakSpeedCaliber:
 
 
 class TestTrendChartAvgPeakSpeedMetric:
-    def test_metric_selector_has_thirteen_items_in_order_defaults_to_chars(
+    def test_metric_selector_has_fourteen_items_in_order_defaults_to_chars(
         self,
     ) -> None:
         code = _code(_read(TREND))
@@ -346,9 +348,9 @@ class TestTrendChartAvgPeakSpeedMetric:
             for label in METRIC_LABELS
         ]
         assert positions == sorted(positions), (
-            "十三指标顺序必须为字数 / 耗时 / 错误字 / 正确字 / 正确率 / "
+            "十四指标顺序必须为字数 / 耗时 / 错误字 / 正确字 / 正确率 / "
             "速度 / 场次 / 最高速度 / 键准 / 峰值速度 / 平均峰值速度 / "
-            "平均正确率 / 总击键数，总击键数末位"
+            "平均正确率 / 总击键数 / 总修正次数，总修正次数末位"
         )
         # 指标切换是纯展示切换，不调桥接、不改范围。
         assert "property int metricIndex: trendMetricSelector.currentIndex" in code
@@ -372,7 +374,7 @@ class TestTrendChartAvgPeakSpeedMetric:
     def test_avg_peak_speed_bar_label_and_values_and_color(self) -> None:
         code = _code(_read(TREND))
         # 柱标签：峰值速度为 metricIndex === 9 显式分支、平均峰值速度为
-        # 平均正确率为 metricIndex === 11 显式分支、末位 else 为总击键数。
+        # metricIndex === 10 显式分支、平均正确率为 metricIndex === 11 显式分支、总击键数为 metricIndex === 12 显式分支、末位 else 为总修正次数。
         assert (
             "                            : trendChart.metricIndex === 9\n"
             '                            ? qsTr("峰值速度")\n'
@@ -380,10 +382,12 @@ class TestTrendChartAvgPeakSpeedMetric:
             '                            ? qsTr("平均峰值速度")\n'
             "                            : trendChart.metricIndex === 11\n"
             '                            ? qsTr("平均正确率")\n'
-            '                            : qsTr("总击键数")' in code
+            "                            : trendChart.metricIndex === 12\n"
+            '                            ? qsTr("总击键数")\n'
+            '                            : qsTr("总修正次数")' in code
         )
         # 绘图值：峰值速度为 metricIndex === 9 显式分支、平均峰值速度为
-        # metricIndex === 10 显式分支、平均正确率为 metricIndex === 11 显式分支、末位 else 读逐周期 keyStrokes 原值，缺失以 0 兜底。
+        # metricIndex === 10 显式分支、平均正确率为 metricIndex === 11 显式分支、总击键数为 metricIndex === 12 显式分支、末位 else 读逐周期 corrections 原值，缺失以 0 兜底。
         assert "else if (metricIndex === 9)" in code
         assert "else if (metricIndex === 10)" in code
         assert (

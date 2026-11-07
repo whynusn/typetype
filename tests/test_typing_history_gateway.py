@@ -58,6 +58,7 @@ def test_hourly_trend_aggregates_recent_24_hours_by_hour():
         "avgPeakSpeed": 0.0,
         "avgAccuracy": 100.0,
         "keyStrokes": 0,
+        "corrections": 0,
     }
     assert trend[23] == {
         "date": "2026-07-09 23:00",
@@ -75,6 +76,7 @@ def test_hourly_trend_aggregates_recent_24_hours_by_hour():
         "avgPeakSpeed": 0.0,
         "avgAccuracy": 100.0,
         "keyStrokes": 0,
+        "corrections": 0,
     }
 
 
@@ -108,6 +110,7 @@ def test_daily_trend_keeps_recent_30_days_by_day():
         "avgPeakSpeed": 0.0,
         "avgAccuracy": 100.0,
         "keyStrokes": 0,
+        "corrections": 0,
     }
     assert trend[-1] == {
         "date": "2026-07-09",
@@ -125,6 +128,7 @@ def test_daily_trend_keeps_recent_30_days_by_day():
         "avgPeakSpeed": 0.0,
         "avgAccuracy": 100.0,
         "keyStrokes": 0,
+        "corrections": 0,
     }
 
 
@@ -159,6 +163,7 @@ def test_weekly_trend_aggregates_recent_12_iso_weeks():
         "avgPeakSpeed": 0.0,
         "avgAccuracy": 100.0,
         "keyStrokes": 0,
+        "corrections": 0,
     }
     assert trend[-1] == {
         "date": "2026-W28",
@@ -176,6 +181,7 @@ def test_weekly_trend_aggregates_recent_12_iso_weeks():
         "avgPeakSpeed": 0.0,
         "avgAccuracy": 100.0,
         "keyStrokes": 0,
+        "corrections": 0,
     }
 
 
@@ -210,6 +216,7 @@ def test_monthly_trend_aggregates_recent_12_months():
         "avgPeakSpeed": 0.0,
         "avgAccuracy": 100.0,
         "keyStrokes": 0,
+        "corrections": 0,
     }
     assert trend[-1] == {
         "date": "2026-07",
@@ -227,6 +234,7 @@ def test_monthly_trend_aggregates_recent_12_months():
         "avgPeakSpeed": 0.0,
         "avgAccuracy": 100.0,
         "keyStrokes": 0,
+        "corrections": 0,
     }
 
 
@@ -263,6 +271,7 @@ def test_daily_trend_sums_time_seconds_per_day():
         "avgPeakSpeed": 0.0,
         "avgAccuracy": 100.0,
         "keyStrokes": 0,
+        "corrections": 0,
     }
     assert trend[-1] == {
         "date": "2026-07-09",
@@ -280,6 +289,7 @@ def test_daily_trend_sums_time_seconds_per_day():
         "avgPeakSpeed": 0.0,
         "avgAccuracy": 100.0,
         "keyStrokes": 0,
+        "corrections": 0,
     }
 
 
