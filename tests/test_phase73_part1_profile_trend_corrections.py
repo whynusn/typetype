@@ -122,6 +122,8 @@ class TestGatewayTrendCarriesCorrections:
             # biaoDings（周期内各场 biaoDingCount 原值的和，int）。
             # Phase 76 演进：趋势项键集自 ADR-299 起恰十九项，新增逐周期
             # avgCodeLength（周期内各场 codeLength 原值的均值，取整 2 位小数）。
+            # Phase 77 演进：趋势项键集自 ADR-301 起恰二十项，新增逐周期
+            # avgWordTypingRate（周期内各场 wordTypingRate 原值的均值，取整 1 位小数）。
             assert all(
                 set(item)
                 == {
@@ -144,6 +146,7 @@ class TestGatewayTrendCarriesCorrections:
                     "backspaces",
                     "biaoDings",
                     "avgCodeLength",
+                    "avgWordTypingRate",
                 }
                 for item in trend
             )
@@ -326,7 +329,7 @@ class TestTrendChartCorrectionsMetricToggle:
         # 总退格次数刻度为整数 "%d"：metricIndex === 14 不进 "%.1f" 分支；
         # 字数、错误字、正确字、场次、总击键数与总修正次数仍为整数 "%d"。
         assert (
-            'property string axisLabelFormat: metricIndex === 16 ? "%.2f" : (metricIndex === 1 || metricIndex === 4 || metricIndex === 5 || metricIndex === 7 || metricIndex === 8 || metricIndex === 9 || metricIndex === 10 || metricIndex === 11) ? "%.1f" : "%d"'
+            'property string axisLabelFormat: metricIndex === 16 ? "%.2f" : (metricIndex === 1 || metricIndex === 4 || metricIndex === 5 || metricIndex === 7 || metricIndex === 8 || metricIndex === 9 || metricIndex === 10 || metricIndex === 11 || metricIndex === 17) ? "%.1f" : "%d"'
             in code
         )
         assert "labelFormat: trendChart.axisLabelFormat" in code
@@ -343,7 +346,9 @@ class TestTrendChartCorrectionsMetricToggle:
             '                            ? qsTr("总退格次数")\n'
             "                            : trendChart.metricIndex === 15\n"
             '                            ? qsTr("总标顶次数")\n'
-            '                            : qsTr("平均码长")' in code
+            "                            : trendChart.metricIndex === 16\n"
+            '                            ? qsTr("平均码长")\n'
+            '                            : qsTr("平均打词率")' in code
         )
         # 绘图值：总击键数为 metricIndex === 12 显式分支、总修正次数为 metricIndex === 13 显式分支、总退格次数为 metricIndex === 14 显式分支、末位 else 读
         # 逐周期 biaoDings 原值，缺失以 0 兜底。

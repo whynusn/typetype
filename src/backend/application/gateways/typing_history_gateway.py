@@ -199,6 +199,12 @@ class TypingHistoryGateway:
         # 缺失 / 非法 / 负值不计入，与速度同款守卫；字数为 0 的场不计入，
         # 与平均正确率同款守卫，见 ADR-289）；均值在出项时取整 2 位小数。
         daily_code_lengths: dict[str, list[float]] = defaultdict(list)
+        # Phase 77-part1：逐周期平均打词率——落入该周期的各场 wordTypingRate
+        # 原值（%，词组字符数 / 总已输入字符数 × 100，见 typing_service
+        # _compute_word_typing_rate；缺失 / 非法 / 负值不计入，与速度同款
+        # 守卫；字数为 0 的场不计入——无字场无已输入字符，打词率无定义，
+        # 与平均正确率同款守卫，见 ADR-289）；均值在出项时取整 1 位小数。
+        daily_word_typing_rates: dict[str, list[float]] = defaultdict(list)
         # Phase 61-part1：逐周期场次——落入该周期的记录条数（int，
         # 与 get_summary() 的 total_sessions 同口径；日期无法解析
         # 的记录不计入，与字数 / 耗时等聚合口径一致）。
@@ -275,6 +281,18 @@ class TypingHistoryGateway:
                     and code_length >= 0
                 ):
                     daily_code_lengths[date_key].append(float(code_length))
+                # Phase 77-part1：逐周期平均打词率——各场 wordTypingRate 原值
+                # 收集（%，词组字符数 / 总已输入字符数 × 100；缺失 / 非法 /
+                # 负值不计入，与速度同款守卫；字数为 0 的场不计入——无字场
+                # 无已输入字符，打词率无定义，与平均正确率同款守卫，见 ADR-289）；
+                # 均值在出项时取整 1 位小数。
+                word_typing_rate = r.get("wordTypingRate")
+                if (
+                    chars > 0
+                    and isinstance(word_typing_rate, (int, float))
+                    and word_typing_rate >= 0
+                ):
+                    daily_word_typing_rates[date_key].append(float(word_typing_rate))
 
         today = self._today_provider()
 
@@ -379,6 +397,15 @@ class TypingHistoryGateway:
                     "avgCodeLength": self._mean_code_length(
                         daily_code_lengths.get(key, [])
                     ),
+                    # Phase 77-part1：逐周期平均打词率（%）——周期内各场
+                    # wordTypingRate 原值的均值，取整 1 位小数；无有效打词率的周期
+                    # 为 0.0，不由字数、总击键数或平均码长反推，不是逐周期平均码长
+                    # avgCodeLength（周期内各场 codeLength 原值的均值）——码长是每字
+                    # 的平均击键数，打词率是词组字符占总已输入字符的比率；与逐周期
+                    # avgAccuracy 同款均值口径（见 ADR-289），仅字段不同。
+                    "avgWordTypingRate": self._mean_word_typing_rate(
+                        daily_word_typing_rates.get(key, [])
+                    ),
                     # Phase 61-part1：逐周期场次——落入该周期的记录条数，
                     # int，无记录的周期为 0，不由字数或总耗时反推。
                     "sessions": daily_sessions.get(key, 0),
@@ -426,6 +453,12 @@ class TypingHistoryGateway:
         # 缺失 / 非法 / 负值不计入，与速度同款守卫；字数为 0 的场不计入，
         # 与平均正确率同款守卫，见 ADR-289）；均值在出项时取整 2 位小数。
         hourly_code_lengths: dict[str, list[float]] = defaultdict(list)
+        # Phase 77-part1：逐周期平均打词率——落入该周期的各场 wordTypingRate
+        # 原值（%，词组字符数 / 总已输入字符数 × 100，见 typing_service
+        # _compute_word_typing_rate；缺失 / 非法 / 负值不计入，与速度同款
+        # 守卫；字数为 0 的场不计入——无字场无已输入字符，打词率无定义，
+        # 与平均正确率同款守卫，见 ADR-289）；均值在出项时取整 1 位小数。
+        hourly_word_typing_rates: dict[str, list[float]] = defaultdict(list)
         hourly_sessions: dict[str, int] = defaultdict(int)
         for r in records:
             dt = self._parse_record_datetime(r.get("date"))
@@ -494,6 +527,18 @@ class TypingHistoryGateway:
                     and code_length >= 0
                 ):
                     hourly_code_lengths[key].append(float(code_length))
+                # Phase 77-part1：逐周期平均打词率——各场 wordTypingRate 原值
+                # 收集（%，词组字符数 / 总已输入字符数 × 100；缺失 / 非法 /
+                # 负值不计入，与速度同款守卫；字数为 0 的场不计入——无字场
+                # 无已输入字符，打词率无定义，与平均正确率同款守卫，见 ADR-289）；
+                # 均值在出项时取整 1 位小数。
+                word_typing_rate = r.get("wordTypingRate")
+                if (
+                    chars > 0
+                    and isinstance(word_typing_rate, (int, float))
+                    and word_typing_rate >= 0
+                ):
+                    hourly_word_typing_rates[key].append(float(word_typing_rate))
 
         today_start = datetime.combine(self._today_provider(), time.min)
         result = []
@@ -588,6 +633,15 @@ class TypingHistoryGateway:
                     "avgCodeLength": self._mean_code_length(
                         hourly_code_lengths.get(key, [])
                     ),
+                    # Phase 77-part1：逐周期平均打词率（%）——周期内各场
+                    # wordTypingRate 原值的均值，取整 1 位小数；无有效打词率的周期
+                    # 为 0.0，不由字数、总击键数或平均码长反推，不是逐周期平均码长
+                    # avgCodeLength（周期内各场 codeLength 原值的均值）——码长是每字
+                    # 的平均击键数，打词率是词组字符占总已输入字符的比率；与逐周期
+                    # avgAccuracy 同款均值口径（见 ADR-289），仅字段不同。
+                    "avgWordTypingRate": self._mean_word_typing_rate(
+                        hourly_word_typing_rates.get(key, [])
+                    ),
                     "sessions": hourly_sessions.get(key, 0),
                 }
             )
@@ -633,6 +687,12 @@ class TypingHistoryGateway:
         # 缺失 / 非法 / 负值不计入，与速度同款守卫；字数为 0 的场不计入，
         # 与平均正确率同款守卫，见 ADR-289）；均值在出项时取整 2 位小数。
         weekly_code_lengths: dict[str, list[float]] = defaultdict(list)
+        # Phase 77-part1：逐周期平均打词率——落入该周期的各场 wordTypingRate
+        # 原值（%，词组字符数 / 总已输入字符数 × 100，见 typing_service
+        # _compute_word_typing_rate；缺失 / 非法 / 负值不计入，与速度同款
+        # 守卫；字数为 0 的场不计入——无字场无已输入字符，打词率无定义，
+        # 与平均正确率同款守卫，见 ADR-289）；均值在出项时取整 1 位小数。
+        weekly_word_typing_rates: dict[str, list[float]] = defaultdict(list)
         weekly_sessions: dict[str, int] = defaultdict(int)
         for r in records:
             dt = self._parse_record_datetime(r.get("date"))
@@ -701,6 +761,18 @@ class TypingHistoryGateway:
                     and code_length >= 0
                 ):
                     weekly_code_lengths[key].append(float(code_length))
+                # Phase 77-part1：逐周期平均打词率——各场 wordTypingRate 原值
+                # 收集（%，词组字符数 / 总已输入字符数 × 100；缺失 / 非法 /
+                # 负值不计入，与速度同款守卫；字数为 0 的场不计入——无字场
+                # 无已输入字符，打词率无定义，与平均正确率同款守卫，见 ADR-289）；
+                # 均值在出项时取整 1 位小数。
+                word_typing_rate = r.get("wordTypingRate")
+                if (
+                    chars > 0
+                    and isinstance(word_typing_rate, (int, float))
+                    and word_typing_rate >= 0
+                ):
+                    weekly_word_typing_rates[key].append(float(word_typing_rate))
 
         current_week_start = self._today_provider() - timedelta(
             days=self._today_provider().weekday()
@@ -797,6 +869,15 @@ class TypingHistoryGateway:
                     "avgCodeLength": self._mean_code_length(
                         weekly_code_lengths.get(key, [])
                     ),
+                    # Phase 77-part1：逐周期平均打词率（%）——周期内各场
+                    # wordTypingRate 原值的均值，取整 1 位小数；无有效打词率的周期
+                    # 为 0.0，不由字数、总击键数或平均码长反推，不是逐周期平均码长
+                    # avgCodeLength（周期内各场 codeLength 原值的均值）——码长是每字
+                    # 的平均击键数，打词率是词组字符占总已输入字符的比率；与逐周期
+                    # avgAccuracy 同款均值口径（见 ADR-289），仅字段不同。
+                    "avgWordTypingRate": self._mean_word_typing_rate(
+                        weekly_word_typing_rates.get(key, [])
+                    ),
                     "sessions": weekly_sessions.get(key, 0),
                 }
             )
@@ -842,6 +923,12 @@ class TypingHistoryGateway:
         # 缺失 / 非法 / 负值不计入，与速度同款守卫；字数为 0 的场不计入，
         # 与平均正确率同款守卫，见 ADR-289）；均值在出项时取整 2 位小数。
         monthly_code_lengths: dict[str, list[float]] = defaultdict(list)
+        # Phase 77-part1：逐周期平均打词率——落入该周期的各场 wordTypingRate
+        # 原值（%，词组字符数 / 总已输入字符数 × 100，见 typing_service
+        # _compute_word_typing_rate；缺失 / 非法 / 负值不计入，与速度同款
+        # 守卫；字数为 0 的场不计入——无字场无已输入字符，打词率无定义，
+        # 与平均正确率同款守卫，见 ADR-289）；均值在出项时取整 1 位小数。
+        monthly_word_typing_rates: dict[str, list[float]] = defaultdict(list)
         monthly_sessions: dict[str, int] = defaultdict(int)
         for r in records:
             dt = self._parse_record_datetime(r.get("date"))
@@ -910,6 +997,18 @@ class TypingHistoryGateway:
                     and code_length >= 0
                 ):
                     monthly_code_lengths[key].append(float(code_length))
+                # Phase 77-part1：逐周期平均打词率——各场 wordTypingRate 原值
+                # 收集（%，词组字符数 / 总已输入字符数 × 100；缺失 / 非法 /
+                # 负值不计入，与速度同款守卫；字数为 0 的场不计入——无字场
+                # 无已输入字符，打词率无定义，与平均正确率同款守卫，见 ADR-289）；
+                # 均值在出项时取整 1 位小数。
+                word_typing_rate = r.get("wordTypingRate")
+                if (
+                    chars > 0
+                    and isinstance(word_typing_rate, (int, float))
+                    and word_typing_rate >= 0
+                ):
+                    monthly_word_typing_rates[key].append(float(word_typing_rate))
 
         today = self._today_provider()
         result = []
@@ -1003,6 +1102,15 @@ class TypingHistoryGateway:
                     # 同款均值口径（见 ADR-289），仅字段与取整位数不同。
                     "avgCodeLength": self._mean_code_length(
                         monthly_code_lengths.get(key, [])
+                    ),
+                    # Phase 77-part1：逐周期平均打词率（%）——周期内各场
+                    # wordTypingRate 原值的均值，取整 1 位小数；无有效打词率的周期
+                    # 为 0.0，不由字数、总击键数或平均码长反推，不是逐周期平均码长
+                    # avgCodeLength（周期内各场 codeLength 原值的均值）——码长是每字
+                    # 的平均击键数，打词率是词组字符占总已输入字符的比率；与逐周期
+                    # avgAccuracy 同款均值口径（见 ADR-289），仅字段不同。
+                    "avgWordTypingRate": self._mean_word_typing_rate(
+                        monthly_word_typing_rates.get(key, [])
                     ),
                     "sessions": monthly_sessions.get(key, 0),
                 }
@@ -1166,6 +1274,18 @@ class TypingHistoryGateway:
         if not code_lengths:
             return 0.0
         return round(sum(code_lengths) / len(code_lengths), 2)
+
+    @staticmethod
+    def _mean_word_typing_rate(word_typing_rates: list[float]) -> float:
+        """逐周期平均打词率（%）：周期内各场 wordTypingRate 原值的均值，取整 1 位小数。
+
+        与 _mean_accuracy 同口径（各场原值均值，仅字段不同）；无有效
+        打词率的周期为 0.0，不由字数或总击键数反推；取整 1 位小数——打词率
+        是百分比量纲，与平均正确率、键准同款 1 位小数（Phase 77-part1）。
+        """
+        if not word_typing_rates:
+            return 0.0
+        return round(sum(word_typing_rates) / len(word_typing_rates), 1)
 
     @staticmethod
     def _extract_date_key(date_str: Any) -> str | None:
