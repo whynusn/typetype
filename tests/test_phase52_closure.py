@@ -197,6 +197,8 @@ class TestTrendTimeCarrierInvariants:
             # peakBackspaces（周期内各场 backspaceCount 原值的最大值，取整 1 位小数）。
             # Phase 95 演进：趋势项键集自 ADR-337 起恰三十七项，新增逐周期
             # avgBiaoDings（周期内各场 biaoDingCount 原值的均值，取整 1 位小数）。
+            # Phase 96 演进：趋势项键集自 ADR-339 起恰三十八项，新增逐周期
+            # peakBiaoDings（周期内各场 biaoDingCount 原值的最大值，取整 1 位小数）。
             assert all(
                 set(item)
                 == {
@@ -221,6 +223,7 @@ class TestTrendTimeCarrierInvariants:
                     "peakBackspaces",
                     "biaoDings",
                     "avgBiaoDings",
+                    "peakBiaoDings",
                     "avgCodeLength",
                     "avgWordTypingRate",
                     "peakCodeLength",
@@ -275,7 +278,7 @@ class TestTrendChartMetricToggle:
         # 字数与错误字均为整数 "%d"；柱标签为三分支嵌套三元式。
         assert (
             # Phase 56 演进：刻度格式自 ADR-259 起耗时、正确率与速度刻度一位小数，字数、错误字与正确字均为整数 "%d"。
-            'property string axisLabelFormat: (metricIndex === 16 || metricIndex === 18 || metricIndex === 19) ? "%.2f" : (metricIndex === 1 || metricIndex === 4 || metricIndex === 5 || metricIndex === 7 || metricIndex === 8 || metricIndex === 9 || metricIndex === 10 || metricIndex === 11 || metricIndex === 17 || metricIndex === 20 || metricIndex === 21 || metricIndex === 22 || metricIndex === 23 || metricIndex === 24 || metricIndex === 25 || metricIndex === 26 || metricIndex === 27 || metricIndex === 28 || metricIndex === 29 || metricIndex === 30 || metricIndex === 31 || metricIndex === 32 || metricIndex === 33 || metricIndex === 34) ? "%.1f" : "%d"'
+            'property string axisLabelFormat: (metricIndex === 16 || metricIndex === 18 || metricIndex === 19) ? "%.2f" : (metricIndex === 1 || metricIndex === 4 || metricIndex === 5 || metricIndex === 7 || metricIndex === 8 || metricIndex === 9 || metricIndex === 10 || metricIndex === 11 || metricIndex === 17 || metricIndex === 20 || metricIndex === 21 || metricIndex === 22 || metricIndex === 23 || metricIndex === 24 || metricIndex === 25 || metricIndex === 26 || metricIndex === 27 || metricIndex === 28 || metricIndex === 29 || metricIndex === 30 || metricIndex === 31 || metricIndex === 32 || metricIndex === 33 || metricIndex === 34 || metricIndex === 35) ? "%.1f" : "%d"'
             in code
         )
         assert "labelFormat: trendChart.axisLabelFormat" in code
@@ -345,7 +348,9 @@ class TestTrendChartMetricToggle:
             '                            ? qsTr("平均退格")\n'
             "                            : trendChart.metricIndex === 33\n"
             '                            ? qsTr("峰值退格")\n'
-            '                            : qsTr("平均标顶")' in code
+            "                            : trendChart.metricIndex === 34\n"
+            '                            ? qsTr("平均标顶")\n'
+            '                            : qsTr("峰值标顶")' in code
         )
         # 耗时分支读逐周期 timeSeconds 原值，缺失以 0 兜底。
         assert (
