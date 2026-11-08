@@ -1,0 +1,789 @@
+"""Phase 88 完成宣告收口门禁（见 ADR-324）。
+
+审计 Phase 88 的既定范围是否全部落地：part1（ADR-323：个人中心趋势图
+峰值键准系列——网关趋势四粒度逐周期新增 peakKeyAccuracy：周期内
+各场 keyAccuracy 原值的最大值，取整 1 位小数；无有效键准的周期 0.0；
+不由字数或正确率反推，不是逐周期平均键准
+keyAccuracy——keyAccuracy 是各场 keyAccuracy 原值的均值（见
+ADR-273），峰值键准是各场键准的最大值；也不是单场键准本身——单场
+键准是某一场的原值，峰值键准是周期内各场原值的最大值；与逐周期
+peakSpeed 同款峰值口径（见 ADR-275），仅字段不同；缺失 / 非法 / 负值
+不计入，与平均键准同款守卫，见 ADR-273；0.0 计入最大值——
+单场键准为 0.0 是落库值本身（未击键或全错的场），与平均键准同款，见 ADR-273；
+字数为 0 的场仍计入——键准收集无字数守卫，与平均键准同款，见 ADR-273，
+与打词率守卫不同，见 ADR-301；复用 Phase 63 已收集的各粒度
+key_accuracies 列表，不新增收集列表；单场键准由历史记录直接落库
+（注册表 history_key 为 keyAccuracy 的“键准”指标，见 metrics.py），
+网关内直接读原值，不由 charNum / wrongNum 派生；趋势项键集恰三十项；
+ProfileTrendChart 指标切换补第二十八项
+“峰值键准”（轴上限 min(100, max(5, ceil(max × 1.15)))、刻度一位小数、
+柱色主色）；范围切换与横轴标签与无数据占位均不动；Bridge / 快照 / 页面零改动；
+get_trend docstring 顺手补全峰值键准一项。
+
+本收口不新增任何生产代码与统计口径，只把 part1 既定范围固化为自动化
+门禁并宣告 Phase 88 完成：门禁覆盖 ADR-323/324 各一篇、网关四粒度
+三十键与峰值键准最大值口径（含鉴别例 100.0 vs 80.0、非平均键准、
+守卫与 0.0 计入与字数为 0 的场仍计入、峰值恒不小于均值且恒不大于 100）、
+单场键准落库历史记录（与单场正确率不落库不同；与打词率不同，
+键准的 slice_key 亦为 keyAccuracy，故分片快照亦含该键）、趋势图二十八指标顺序
+与峰值键准轴上限 / 刻度 / 柱标签 / 绘图值、其余二十七指标原样不动、
+快照下发链路与统计卡片十二卡与最近成绩表十列与设置页按日趋势与成绩
+文本原样不动。
+多设备水位同步与 52dazi 官方格式仍未做：前者口径未定——现有水位是每行
+最后一次导出时间，不是全局版本号，缺的是多设备之间增量同步的范围定义，
+先定口径才能立项（ADR-185 只是 Phase 21 的完成收口，不是同步的
+阻塞项），后者仍待用户决策，本收口不擅自实施、不把阻塞项写成已完成。
+不联网、不启动 UI；QML 真实加载由 tests/ui_probe 冒烟覆盖。
+
+编号说明：Phase 88 的 ADR 是连续的——323（part1），本收口为 324。
+"""
+
+import re
+from datetime import date
+from pathlib import Path
+
+from src.backend.application.gateways.typing_history_gateway import (
+    TypingHistoryGateway,
+)
+from src.backend.domain.metrics import (
+    METRICS,
+    MetricContext,
+    build_history_record,
+    build_slice_stats,
+)
+from src.backend.models.entity.session_stat import SessionStat
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+PROFILE_DIR = REPO_ROOT / "src/qml/profile"
+PAGE = REPO_ROOT / "src/qml/pages/ProfilePage.qml"
+SNAPSHOT = PROFILE_DIR / "ProfileSnapshot.qml"
+CARDS = PROFILE_DIR / "ProfileStatsCards.qml"
+TREND = PROFILE_DIR / "ProfileTrendChart.qml"
+RECENT = PROFILE_DIR / "ProfileRecentResults.qml"
+BRIDGE = REPO_ROOT / "src/backend/presentation/bridge.py"
+GATEWAY = REPO_ROOT / "src/backend/application/gateways/typing_history_gateway.py"
+DAILY_REPORT = REPO_ROOT / "src/backend/domain/services/char_daily_report.py"
+METRICS_PY = REPO_ROOT / "src/backend/domain/metrics.py"
+SCORE_DTO = REPO_ROOT / "src/backend/models/dto/score_dto.py"
+PART1_TEST = REPO_ROOT / "tests/test_phase88_part1_profile_trend_peak_key_accuracy.py"
+ARCH = REPO_ROOT / "docs" / "ARCHITECTURE.md"
+
+METRIC_LABELS = [
+    "字数",
+    "耗时",
+    "错误字",
+    "正确字",
+    "正确率",
+    "速度",
+    "场次",
+    "最高速度",
+    "键准",
+    "峰值速度",
+    "平均峰值速度",
+    "平均正确率",
+    "总击键数",
+    "总修正次数",
+    "总退格次数",
+    "总标顶次数",
+    "平均码长",
+    "平均打词率",
+    "峰值码长",
+    "平均峰值码长",
+    "峰值击键",
+    "平均峰值击键",
+    "平均击键",
+    "平均有效速度",
+    "峰值有效速度",
+    "峰值正确率",
+    "峰值打词率",
+    "峰值键准",
+]
+
+CARD_LABELS = [
+    "今日字数",
+    "总字数",
+    "平均速度",
+    "最高速度",
+    "平均键准",
+    "总场次",
+    "总耗时",
+    "总错误字数",
+    "总正确字数",
+    "最高峰值速度",
+    "平均正确率",
+    "平均峰值速度",
+]
+
+HEADER_LABELS = [
+    "日期",
+    "段",
+    "速度",
+    "键准",
+    "字数",
+    "耗时",
+    "错字",
+    "正确字",
+    "峰值速度",
+    "正确率",
+]
+
+TREND_KEY_SET = {
+    "date",
+    "period",
+    "chars",
+    "timeSeconds",
+    "errorChars",
+    "correctChars",
+    "accuracy",
+    "speed",
+    "maxSpeed",
+    "sessions",
+    "keyAccuracy",
+    "peakSpeed",
+    "avgPeakSpeed",
+    "avgAccuracy",
+    "keyStrokes",
+    "corrections",
+    "backspaces",
+    "biaoDings",
+    "avgCodeLength",
+    "avgWordTypingRate",
+    "peakCodeLength",
+    "avgPeakCodeLength",
+    "peakKeyStroke",
+    "avgPeakKeyStroke",
+    "avgKeyStroke",
+    "avgEffectiveSpeed",
+    "peakEffectiveSpeed",
+    "peakAccuracy",
+    "peakWordTypingRate",
+    "peakKeyAccuracy",
+}
+
+# Phase 88-part1 鉴别例（见 ADR-323）：两天字数同为 200、周期正确率同为
+# 50.0、周期速度同为 100.0、最高速度同为 100.0、总击键同为 20、总修正同为
+# 14、总退格同为 10、总标顶同为 24、平均码长同为 2.00、平均打词率同为
+# 50.0、峰值码长（最小值）同为 1.50、平均峰值码长同为 1.50、峰值速度同为
+# 120.0、峰值击键同为 12.0、平均峰值击键同为 12.0、平均击键同为 10.0、
+# 平均正确率同为 50.0、平均有效速度同为 50.0、峰值有效速度同为 50.0、
+# 峰值正确率同为 50.0、峰值打词率同为 50.0、平均键准同为 80.0，一天两场
+# 单场键准为 100.0、60.0、一天两场单场键准均为 80.0，二十二柱同高，
+# peakKeyAccuracy 100.0 与 80.0 不再同高。
+# 注：本鉴别例两天峰值打词率亦相同（50.0），那是另一指标；
+# 本测试只断言峰值键准的辨别力，峰值打词率由 Phase 87 测试覆盖。
+DISCRIMINATION_RECORDS = [
+    {
+        "date": "2026-07-08 10:00:00",
+        "charNum": 100,
+        "time": 100.0,
+        "wrongNum": 50,
+        "speed": 100.0,
+        "keyAccuracy": 100.0,
+        "keyStroke": 10.0,
+        "correctionCount": 7,
+        "backspaceCount": 5,
+        "biaoDingCount": 12,
+        "codeLength": 2.0,
+        "wordTypingRate": 50.0,
+        "peakCodeLength": 1.5,
+        "peakSpeed": 120.0,
+        "peakKeyStroke": 12.0,
+    },
+    {
+        "date": "2026-07-08 11:00:00",
+        "charNum": 100,
+        "time": 100.0,
+        "wrongNum": 50,
+        "speed": 100.0,
+        "keyAccuracy": 60.0,
+        "keyStroke": 10.0,
+        "correctionCount": 7,
+        "backspaceCount": 5,
+        "biaoDingCount": 12,
+        "codeLength": 2.0,
+        "wordTypingRate": 50.0,
+        "peakCodeLength": 1.5,
+        "peakSpeed": 120.0,
+        "peakKeyStroke": 12.0,
+    },
+    {
+        "date": "2026-07-09 10:00:00",
+        "charNum": 100,
+        "time": 100.0,
+        "wrongNum": 50,
+        "speed": 100.0,
+        "keyAccuracy": 80.0,
+        "keyStroke": 10.0,
+        "correctionCount": 7,
+        "backspaceCount": 5,
+        "biaoDingCount": 12,
+        "codeLength": 2.0,
+        "wordTypingRate": 50.0,
+        "peakCodeLength": 1.5,
+        "peakSpeed": 120.0,
+        "peakKeyStroke": 12.0,
+    },
+    {
+        "date": "2026-07-09 11:00:00",
+        "charNum": 100,
+        "time": 100.0,
+        "wrongNum": 50,
+        "speed": 100.0,
+        "keyAccuracy": 80.0,
+        "keyStroke": 10.0,
+        "correctionCount": 7,
+        "backspaceCount": 5,
+        "biaoDingCount": 12,
+        "codeLength": 2.0,
+        "wordTypingRate": 50.0,
+        "peakCodeLength": 1.5,
+        "peakSpeed": 120.0,
+        "peakKeyStroke": 12.0,
+    },
+]
+
+
+def _read(path: Path) -> str:
+    return path.read_text(encoding="utf-8")
+
+
+def _code(source: str) -> str:
+    """去掉 // 行注释与 /* */ 块注释后的代码体。"""
+    source = re.sub(r"/\*.*?\*/", "", source, flags=re.DOTALL)
+    return "\n".join(
+        line for line in source.splitlines() if not line.strip().startswith("//")
+    )
+
+
+def _read_adr(number: int) -> str:
+    matches = sorted((REPO_ROOT / "docs" / "decisions").glob(f"{number}-*.md"))
+    assert len(matches) == 1, f"ADR-{number} 必须恰有一篇"
+    return matches[0].read_text(encoding="utf-8")
+
+
+class InMemoryTypingHistoryStore:
+    def __init__(self, records=None):
+        self.data = {"version": 1, "records": records or []}
+
+    def load(self):
+        return {
+            "version": self.data.get("version", 1),
+            "records": list(self.data.get("records", [])),
+        }
+
+    def save(self, data):
+        self.data = data
+
+
+def _gateway(records):
+    return TypingHistoryGateway(
+        InMemoryTypingHistoryStore(records),
+        today_provider=lambda: date(2026, 7, 9),
+    )
+
+
+class TestPhase88Adrs:
+    def test_part1_and_closure_adrs_exist(self) -> None:
+        part1 = _read_adr(323)
+        assert "峰值键准" in part1
+        assert "peakKeyAccuracy" in part1
+        assert "Phase 88-part1" in part1
+        closure = _read_adr(324)
+        assert "完成" in closure
+        assert "峰值键准" in closure
+        assert "peakKeyAccuracy" in closure
+        assert "Phase 88" in closure
+        # 收口 ADR 必须明言仍未做的事项，不许把阻塞项写成已完成。
+        assert "多设备水位同步" in closure
+        assert "52dazi" in closure
+        assert "二十八指标" in closure
+
+    def test_part1_test_file_still_present(self) -> None:
+        assert PART1_TEST.exists(), "Phase 88-part1 测试文件必须仍在"
+
+    def test_architecture_declares_phase88_closed(self) -> None:
+        arch = _read(ARCH)
+        assert "Phase 88 已收口完成" in arch
+        assert "ADR-324" in arch
+
+
+class TestPeakKeyAccuracyMaxSemantics:
+    def test_four_granularities_carry_30_key_set(self) -> None:
+        gateway = _gateway(DISCRIMINATION_RECORDS)
+        for period, expected_len in (
+            ("hour", 24),
+            ("day", 30),
+            ("week", 12),
+            ("month", 12),
+        ):
+            trend = gateway.get_trend(period)
+            assert len(trend) == expected_len
+            assert all(set(item) == TREND_KEY_SET for item in trend)
+
+    def test_discrimination_two_days_100_0_vs_80_0(self) -> None:
+        trend = _gateway(DISCRIMINATION_RECORDS).get_trend("day")
+        assert trend[-2]["chars"] == trend[-1]["chars"] == 200
+        assert trend[-2]["accuracy"] == trend[-1]["accuracy"] == 50.0
+        assert trend[-2]["speed"] == trend[-1]["speed"] == 100.0
+        assert trend[-2]["maxSpeed"] == trend[-1]["maxSpeed"] == 100.0
+        assert trend[-2]["keyStrokes"] == trend[-1]["keyStrokes"] == 20
+        assert trend[-2]["corrections"] == trend[-1]["corrections"] == 14
+        assert trend[-2]["backspaces"] == trend[-1]["backspaces"] == 10
+        assert trend[-2]["biaoDings"] == trend[-1]["biaoDings"] == 24
+        assert trend[-2]["avgCodeLength"] == trend[-1]["avgCodeLength"] == 2.0
+        assert trend[-2]["avgWordTypingRate"] == trend[-1]["avgWordTypingRate"] == 50.0
+        assert trend[-2]["peakCodeLength"] == trend[-1]["peakCodeLength"] == 1.5
+        assert trend[-2]["avgPeakCodeLength"] == trend[-1]["avgPeakCodeLength"] == 1.5
+        assert trend[-2]["peakSpeed"] == trend[-1]["peakSpeed"] == 120.0
+        assert trend[-2]["peakKeyStroke"] == trend[-1]["peakKeyStroke"] == 12.0
+        assert trend[-2]["avgPeakKeyStroke"] == trend[-1]["avgPeakKeyStroke"] == 12.0
+        assert trend[-2]["avgKeyStroke"] == trend[-1]["avgKeyStroke"] == 10.0
+        assert trend[-2]["avgAccuracy"] == trend[-1]["avgAccuracy"] == 50.0
+        assert trend[-2]["avgEffectiveSpeed"] == trend[-1]["avgEffectiveSpeed"] == 50.0
+        assert (
+            trend[-2]["peakEffectiveSpeed"] == trend[-1]["peakEffectiveSpeed"] == 50.0
+        )
+        assert trend[-2]["peakAccuracy"] == trend[-1]["peakAccuracy"] == 50.0
+        assert (
+            trend[-2]["peakWordTypingRate"] == trend[-1]["peakWordTypingRate"] == 50.0
+        )
+        assert trend[-2]["keyAccuracy"] == trend[-1]["keyAccuracy"] == 80.0
+        assert trend[-2]["sessions"] == trend[-1]["sessions"] == 2
+        assert trend[-2]["peakKeyAccuracy"] == 100.0
+        assert trend[-1]["peakKeyAccuracy"] == 80.0
+        assert isinstance(trend[-1]["peakKeyAccuracy"], float)
+
+    def test_not_avg_key_accuracy(self) -> None:
+        trend = _gateway(DISCRIMINATION_RECORDS).get_trend("day")
+        # 第一天平均键准（各场均值）为 80.0，峰值键准（各场最大值）
+        # 为 100.0；峰值是周期内各场原值的最大值，不是均值，也不是单场
+        # 键准本身——单场键准是某一场的原值（100.0 / 60.0），峰值是
+        # 两场原值的最大值 100.0。
+        assert trend[-2]["keyAccuracy"] == 80.0
+        assert trend[-2]["peakKeyAccuracy"] != trend[-2]["keyAccuracy"]
+        assert trend[-2]["peakKeyAccuracy"] == max(100.0, 60.0)
+        # 两场键准相同时峰值与均值重合——峰值是最大值，不是另一量纲。
+        assert trend[-1]["peakKeyAccuracy"] == trend[-1]["keyAccuracy"] == 80.0
+
+    def test_zero_when_no_records(self) -> None:
+        trend = _gateway([]).get_trend("day")
+        assert all(item["peakKeyAccuracy"] == 0.0 for item in trend)
+        assert all(item["chars"] == 0 for item in trend)
+
+    def test_guards_invalid_sessions_and_zero_char(self) -> None:
+        # 缺失 / 非法 / 负值不计入（与平均键准同款守卫，
+        # 见 ADR-273）；0.0 计入最大值——单场键准为 0.0 是落库值本身
+        # （未击键或全错的场）；最大值取整 1 位小数；无有效键准的周期为 0.0；
+        # 字数为 0 的场仍计入——键准收集无字数守卫（与打词率不同，
+        # 打词率在无字场上无定义，见 ADR-301），本测试锁定该差异。
+        gateway = _gateway(
+            [
+                {
+                    "date": "2026-07-07 10:00:00",
+                    "charNum": 10,
+                    "wrongNum": 0,
+                    "speed": 60.0,
+                    "keyAccuracy": -10.0,
+                },
+                {
+                    "date": "2026-07-07 11:00:00",
+                    "charNum": 10,
+                    "wrongNum": 0,
+                    "speed": 60.0,
+                    "keyAccuracy": "bad",
+                },
+                {
+                    "date": "2026-07-07 12:00:00",
+                    "charNum": 10,
+                    "wrongNum": 0,
+                    "speed": 60.0,
+                },
+                {
+                    "date": "2026-07-08 10:00:00",
+                    "charNum": 10,
+                    "wrongNum": 0,
+                    "speed": 60.0,
+                    "keyAccuracy": 33.333,
+                },
+                {
+                    "date": "2026-07-08 11:00:00",
+                    "charNum": 10,
+                    "wrongNum": 0,
+                    "speed": 60.0,
+                    "keyAccuracy": 0.0,
+                },
+                {
+                    "date": "2026-07-09 10:00:00",
+                    "charNum": 0,
+                    "wrongNum": 0,
+                    "speed": 60.0,
+                    "keyAccuracy": 77.7,
+                },
+            ]
+        )
+        trend = gateway.get_trend("day")
+        assert trend[-3]["peakKeyAccuracy"] == 0.0
+        assert trend[-2]["peakKeyAccuracy"] == 33.3
+        assert trend[-1]["peakKeyAccuracy"] == 77.7
+
+    def test_peak_key_accuracy_is_not_avg_key_accuracy(self) -> None:
+        # 峰值键准是各场 keyAccuracy 原值的最大值，不是均值：
+        # 两天周期速度同为 60.0、平均键准同为 50.0、平均正确率同为 50.0、
+        # 平均有效速度同为 30.0，一天两场单场键准为 100.0 与 0.0、一天两场
+        # 单场键准均为 50.0，speed 与 keyAccuracy 与 avgAccuracy 与
+        # avgEffectiveSpeed 同高，peakKeyAccuracy 100.0 与 50.0 不再同高。
+        gateway = _gateway(
+            [
+                {
+                    "date": "2026-07-08 10:00:00",
+                    "charNum": 100,
+                    "speed": 60.0,
+                    "wrongNum": 50,
+                    "keyAccuracy": 100.0,
+                    "keyStroke": 10.0,
+                    "codeLength": 2.0,
+                    "wordTypingRate": 50.0,
+                    "peakSpeed": 100.0,
+                    "peakKeyStroke": 12.0,
+                },
+                {
+                    "date": "2026-07-08 11:00:00",
+                    "charNum": 100,
+                    "speed": 60.0,
+                    "wrongNum": 50,
+                    "keyAccuracy": 0.0,
+                    "keyStroke": 10.0,
+                    "codeLength": 2.0,
+                    "wordTypingRate": 50.0,
+                    "peakSpeed": 100.0,
+                    "peakKeyStroke": 12.0,
+                },
+                {
+                    "date": "2026-07-09 10:00:00",
+                    "charNum": 100,
+                    "speed": 60.0,
+                    "wrongNum": 50,
+                    "keyAccuracy": 50.0,
+                    "keyStroke": 10.0,
+                    "codeLength": 2.0,
+                    "wordTypingRate": 50.0,
+                    "peakSpeed": 100.0,
+                    "peakKeyStroke": 12.0,
+                },
+                {
+                    "date": "2026-07-09 11:00:00",
+                    "charNum": 100,
+                    "speed": 60.0,
+                    "wrongNum": 50,
+                    "keyAccuracy": 50.0,
+                    "keyStroke": 10.0,
+                    "codeLength": 2.0,
+                    "wordTypingRate": 50.0,
+                    "peakSpeed": 100.0,
+                    "peakKeyStroke": 12.0,
+                },
+            ]
+        )
+        trend = gateway.get_trend("day")
+        assert trend[-2]["speed"] == trend[-1]["speed"] == 60.0
+        assert trend[-2]["keyAccuracy"] == trend[-1]["keyAccuracy"] == 50.0
+        assert trend[-2]["avgAccuracy"] == trend[-1]["avgAccuracy"] == 50.0
+        assert trend[-2]["avgEffectiveSpeed"] == trend[-1]["avgEffectiveSpeed"] == 30.0
+        assert trend[-2]["peakKeyAccuracy"] == 100.0
+        assert trend[-1]["peakKeyAccuracy"] == 50.0
+
+    def test_peak_never_below_avg_never_above_100(self) -> None:
+        trend = _gateway(DISCRIMINATION_RECORDS).get_trend("day")
+        assert trend[-2]["peakKeyAccuracy"] >= trend[-2]["keyAccuracy"]
+        assert trend[-1]["peakKeyAccuracy"] >= trend[-1]["keyAccuracy"]
+        assert trend[-2]["peakKeyAccuracy"] <= 100.0
+        assert trend[-1]["peakKeyAccuracy"] <= 100.0
+
+    def test_max_helper_empty_is_zero_and_rounds_to_one_decimal(self) -> None:
+        assert TypingHistoryGateway._max_key_accuracy([]) == 0.0
+        assert TypingHistoryGateway._max_key_accuracy([100.0, 0.0, 10.0]) == 100.0
+        assert TypingHistoryGateway._max_key_accuracy([20.0, 0.0, 50.0]) == 50.0
+        assert TypingHistoryGateway._max_key_accuracy([33.33, 33.34, 0.0]) == 33.3
+
+    def test_key_accuracy_is_persisted_to_history(self) -> None:
+        # 单场键准由历史记录直接落库（与单场正确率不落库不同）：
+        # 注册表 history_key 为 keyAccuracy，build_history_record 的
+        # 键集里有 keyAccuracy；与打词率不同，键准的 slice_key 亦为
+        # keyAccuracy，故 build_slice_stats 亦含该键——逐周期峰值键准
+        # 只进趋势图，不进快照与明细载体，但单场键准本身进分片快照。
+        metric = next(m for m in METRICS if m.history_key == "keyAccuracy")
+        assert metric.slice_key == "keyAccuracy"
+        assert metric.label == "键准"
+        assert metric.unit == "%"
+        ctx = MetricContext(
+            stat=SessionStat(
+                time=60.0,
+                char_count=100,
+                wrong_char_count=50,
+                key_stroke_count=200,
+                backspace_count=20,
+                correction_count=0,
+            ),
+        )
+        record = build_history_record(ctx, date="2026-07-09 10:00:00")
+        assert record["keyAccuracy"] == 90.0
+        assert record["speed"] == 100.0
+        assert build_slice_stats(ctx)["keyAccuracy"] == 90.0
+
+
+class TestTrendChartPeakKeyAccuracyMetricGate:
+    def test_metric_selector_has_twenty_eight_items_in_order(self) -> None:
+        code = _code(_read(TREND))
+        assert "id: trendMetricSelector" in code
+        assert "currentIndex: 0" in code
+        positions = [
+            code.index(f'SegmentedItem {{ text: qsTr("{label}") }}')
+            for label in METRIC_LABELS
+        ]
+        assert positions == sorted(positions), (
+            "二十八指标顺序必须为字数 / 耗时 / 错误字 / 正确字 / 正确率 / "
+            "速度 / 场次 / 最高速度 / 键准 / 峰值速度 / 平均峰值速度 / "
+            "平均正确率 / 总击键数 / 总修正次数 / 总退格次数 / 总标顶次数 / 平均码长 / 平均打词率 / 峰值码长 / 平均峰值码长 / 峰值击键 / 平均峰值击键 / 平均击键 / 平均有效速度 / 峰值有效速度 / 峰值正确率 / 峰值打词率 / 峰值键准，峰值键准仍为第二十八项"
+        )
+        assert "property int metricIndex: trendMetricSelector.currentIndex" in code
+
+    def test_peak_key_accuracy_axis_max_and_label_format(self) -> None:
+        code = _code(_read(TREND))
+        assert "property real maxPeakKeyAccuracy" in code
+        assert "Number(displayData[i].peakKeyAccuracy)" in code
+        # 峰值键准轴上限走自己的 min(100, max(5, ceil(max × 1.15)))，
+        # 与平均键准同款轴封顶 100、比率量纲；为末位 else 分支，
+        # 不另设 metricIndex === 27 显式分支；峰值打词率仍为
+        # metricIndex === 26 显式分支。
+        assert (
+            "Math.min(100, Math.max(5, Math.ceil(maxPeakKeyAccuracy * 1.15)))" in code
+        )
+        assert (
+            "                : metricIndex === 22\n"
+            "                ? Math.max(10, Math.ceil(maxAvgKeyStroke * 1.15))\n"
+            "                : metricIndex === 23\n"
+            "                ? Math.max(10, Math.ceil(maxAvgEffectiveSpeed * 1.15))\n"
+            "                : metricIndex === 24\n"
+            "                ? Math.max(10, Math.ceil(maxPeakEffectiveSpeed * 1.15))\n"
+            "                : metricIndex === 25\n"
+            "                ? Math.min(100, Math.max(5, Math.ceil(maxPeakAccuracy * 1.15)))\n"
+            "                : metricIndex === 26\n"
+            "                ? Math.min(100, Math.max(5, Math.ceil(maxPeakWordTypingRate * 1.15)))\n"
+            "                : Math.min(100, Math.max(5, Math.ceil(maxPeakKeyAccuracy * 1.15)))"
+            in code
+        )
+        # 峰值键准刻度为一位小数 "%.1f"：metricIndex === 27 走 "%.1f" 分支；
+        # 峰值打词率仍为 metricIndex === 26、峰值正确率仍为 metricIndex === 25、
+        # 峰值有效速度仍为 metricIndex === 24、平均有效速度仍为 23、
+        # 平均击键仍为 22、平均峰值击键仍为 21、峰值击键仍为 20、
+        # 平均打词率仍为 17 走一位小数；平均峰值码长仍为 19、峰值码长仍为 18、
+        # 平均码长仍为 16 走两位小数 "%.2f"；计数指标仍为整数 "%d"。
+        assert (
+            'property string axisLabelFormat: (metricIndex === 16 || metricIndex === 18 || metricIndex === 19) ? "%.2f" : (metricIndex === 1 || metricIndex === 4 || metricIndex === 5 || metricIndex === 7 || metricIndex === 8 || metricIndex === 9 || metricIndex === 10 || metricIndex === 11 || metricIndex === 17 || metricIndex === 20 || metricIndex === 21 || metricIndex === 22 || metricIndex === 23 || metricIndex === 24 || metricIndex === 25 || metricIndex === 26 || metricIndex === 27) ? "%.1f" : "%d"'
+            in code
+        )
+        assert "labelFormat: trendChart.axisLabelFormat" in code
+
+    def test_peak_key_accuracy_bar_label_and_values(self) -> None:
+        code = _code(_read(TREND))
+        # 柱标签：平均击键为 metricIndex === 22 显式分支、平均有效速度为
+        # metricIndex === 23 显式分支、峰值有效速度为 metricIndex === 24
+        # 显式分支、峰值正确率为 metricIndex === 25 显式分支、峰值打词率为
+        # metricIndex === 26 显式分支、末位 else 为峰值键准。
+        assert (
+            "                            : trendChart.metricIndex === 22\n"
+            '                            ? qsTr("平均击键")\n'
+            "                            : trendChart.metricIndex === 23\n"
+            '                            ? qsTr("平均有效速度")\n'
+            "                            : trendChart.metricIndex === 24\n"
+            '                            ? qsTr("峰值有效速度")\n'
+            "                            : trendChart.metricIndex === 25\n"
+            '                            ? qsTr("峰值正确率")\n'
+            "                            : trendChart.metricIndex === 26\n"
+            '                            ? qsTr("峰值打词率")\n'
+            '                            : qsTr("峰值键准")' in code
+        )
+        # 绘图值：峰值键准读逐周期 peakKeyAccuracy 原值，缺失以 0 兜底，
+        # 且在峰值打词率绘图值之后；峰值打词率仍为 metricIndex === 26
+        # 显式分支。
+        assert "else if (metricIndex === 26)" in code
+        assert (
+            "values.push(item && item.peakKeyAccuracy ? Number(item.peakKeyAccuracy) : 0)"
+            in code
+        )
+        assert code.index(
+            "values.push(item && item.peakEffectiveSpeed ? Number(item.peakEffectiveSpeed) : 0)"
+        ) < code.index(
+            "values.push(item && item.peakAccuracy ? Number(item.peakAccuracy) : 0)"
+        )
+        assert code.index(
+            "values.push(item && item.peakAccuracy ? Number(item.peakAccuracy) : 0)"
+        ) < code.index(
+            "values.push(item && item.peakWordTypingRate ? Number(item.peakWordTypingRate) : 0)"
+        )
+        assert code.index(
+            "values.push(item && item.peakWordTypingRate ? Number(item.peakWordTypingRate) : 0)"
+        ) < code.index(
+            "values.push(item && item.peakKeyAccuracy ? Number(item.peakKeyAccuracy) : 0)"
+        )
+        # 峰值键准系列用主色（比率量纲，不另设专色），错误字仍用警示色，
+        # 正确字仍用成功色。
+        assert "systemSuccessColor" in code
+        assert "systemCriticalColor" in code
+
+    def test_other_twenty_seven_metric_branches_unchanged(self) -> None:
+        code = _code(_read(TREND))
+        assert "property real maxChars" in code
+        assert "Math.ceil(maxChars * 1.15)" in code
+        assert "property real maxTimeSeconds" in code
+        assert "Math.ceil(maxTimeSeconds * 1.15)" in code
+        assert "property real maxErrorChars" in code
+        assert "Math.max(5, Math.ceil(maxErrorChars * 1.15))" in code
+        assert "property real maxCorrectChars" in code
+        assert "Math.max(5, Math.ceil(maxCorrectChars * 1.15))" in code
+        assert "property real maxAccuracy" in code
+        assert "Math.min(100, Math.max(5, Math.ceil(maxAccuracy * 1.15)))" in code
+        assert "property real maxSpeed" in code
+        assert "Math.max(10, Math.ceil(maxSpeed * 1.15))" in code
+        assert "property real maxSessions" in code
+        assert "Math.max(5, Math.ceil(maxSessions * 1.15))" in code
+        assert "property real maxMaxSpeed" in code
+        assert "Math.max(10, Math.ceil(maxMaxSpeed * 1.15))" in code
+        assert "property real maxKeyAccuracy" in code
+        assert "Math.min(100, Math.max(5, Math.ceil(maxKeyAccuracy * 1.15)))" in code
+        assert "property real maxPeakSpeed" in code
+        assert "Math.max(10, Math.ceil(maxPeakSpeed * 1.15))" in code
+        assert "property real maxAvgPeakSpeed" in code
+        assert "Math.max(10, Math.ceil(maxAvgPeakSpeed * 1.15))" in code
+        assert "property real maxAvgAccuracy" in code
+        assert "Math.min(100, Math.max(5, Math.ceil(maxAvgAccuracy * 1.15)))" in code
+        assert "property real maxKeyStrokes" in code
+        assert "Math.max(5, Math.ceil(maxKeyStrokes * 1.15))" in code
+        assert "property real maxCorrections" in code
+        assert "Math.max(5, Math.ceil(maxCorrections * 1.15))" in code
+        assert "property real maxBackspaces" in code
+        assert "Math.max(5, Math.ceil(maxBackspaces * 1.15))" in code
+        assert "property real maxBiaoDings" in code
+        assert "Math.max(5, Math.ceil(maxBiaoDings * 1.15))" in code
+        assert "property real maxAvgCodeLength" in code
+        assert "Math.max(5, Math.ceil(maxAvgCodeLength * 1.15))" in code
+        assert "property real maxAvgWordTypingRate" in code
+        assert (
+            "Math.min(100, Math.max(5, Math.ceil(maxAvgWordTypingRate * 1.15)))" in code
+        )
+        assert "property real maxPeakCodeLength" in code
+        assert "Math.max(5, Math.ceil(maxPeakCodeLength * 1.15))" in code
+        assert "property real maxAvgPeakCodeLength" in code
+        assert "Math.max(5, Math.ceil(maxAvgPeakCodeLength * 1.15))" in code
+        assert "property real maxPeakKeyStroke" in code
+        assert "Math.max(10, Math.ceil(maxPeakKeyStroke * 1.15))" in code
+        assert "property real maxAvgPeakKeyStroke" in code
+        assert "Math.max(10, Math.ceil(maxAvgPeakKeyStroke * 1.15))" in code
+        assert "property real maxAvgKeyStroke" in code
+        assert "Math.max(10, Math.ceil(maxAvgKeyStroke * 1.15))" in code
+        assert "property real maxAvgEffectiveSpeed" in code
+        assert "Math.max(10, Math.ceil(maxAvgEffectiveSpeed * 1.15))" in code
+        assert "property real maxPeakEffectiveSpeed" in code
+        assert "Math.max(10, Math.ceil(maxPeakEffectiveSpeed * 1.15))" in code
+        assert "property real maxPeakAccuracy" in code
+        assert "Math.min(100, Math.max(5, Math.ceil(maxPeakAccuracy * 1.15)))" in code
+        assert "property real maxPeakWordTypingRate" in code
+        assert (
+            "Math.min(100, Math.max(5, Math.ceil(maxPeakWordTypingRate * 1.15)))"
+            in code
+        )
+        assert "id: trendRangeSelector" in code
+        assert "currentIndex: 1" in code
+        assert '["hour", "day", "week", "month"][currentIndex]' in code
+        assert "appBridge.setTrendRange(range)" in code
+        assert "function formatAxisLabel(item, index)" in code
+        assert "displayData.length > 30 ? 0.45 : 0.72" in code
+        assert "暂无趋势数据" in code
+
+    def test_get_trend_docstring_lists_peak_key_accuracy(self) -> None:
+        gateway_source = _read(GATEWAY)
+        assert "峰值键准" in gateway_source
+        assert "峰值打词率" in gateway_source
+        assert "峰值正确率" in gateway_source
+        assert "峰值有效速度" in gateway_source
+        assert "平均有效速度" in gateway_source
+        # 网关各粒度复用 Phase 63 已收集的 key_accuracies 列表，不新增
+        # 收集列表；峰值取该列表的最大值。
+        assert "key_accuracies" in gateway_source
+        assert "daily_key_accuracies" in gateway_source
+        assert "hourly_key_accuracies" in gateway_source
+        assert "weekly_key_accuracies" in gateway_source
+        assert "monthly_key_accuracies" in gateway_source
+        assert "_max_key_accuracy" in gateway_source
+
+
+class TestTrendSnapshotChain:
+    def test_trend_still_fed_from_snapshot_not_bridge(self) -> None:
+        code = _code(_read(TREND))
+        assert "property var typingHistoryDailyTrend: []" in code
+        assert "appBridge.typingHistoryDailyTrend" not in code
+        assert (
+            "typingHistoryDailyTrend: profileSnapshot.typingHistoryDailyTrend"
+            in _code(_read(PAGE))
+        )
+        bridge = _read(BRIDGE)
+        assert "def typingHistoryDailyTrend" in bridge
+        assert "get_trend(self._trend_period)" in bridge
+
+
+class TestNeighbouringSurfacesUntouched:
+    def test_score_text_peak_combo_unchanged(self) -> None:
+        # 成绩文本不走趋势指标：ScoreDTO 的峰值组合项仍为硬编码
+        # “峰值 speed/keyStroke/codeLength”，本轮不给成绩文本加
+        # 峰值键准项。
+        code = _read(SCORE_DTO)
+        assert (
+            'f"峰值{self.peak_speed:.2f}/{self.peak_key_stroke:.2f}/{self.peak_code_length:.2f}"'
+            in code
+        )
+        assert '("peak", "峰值")' in code
+        assert "峰值键准" not in code
+
+    def test_stats_cards_twelve_cards_unchanged(self) -> None:
+        code = _code(_read(CARDS))
+        positions = [code.index(f'qsTr("{label}")') for label in CARD_LABELS]
+        assert positions == sorted(positions), (
+            "十二卡顺序必须为今日字数 / 总字数 / 平均速度 / 最高速度 / "
+            "平均键准 / 总场次 / 总耗时 / 总错误字数 / 总正确字数 / "
+            "最高峰值速度 / 平均正确率 / 平均峰值速度，平均峰值速度末位"
+        )
+        assert "columns: width >= 760 ? 3 : 2" in code
+        assert "typingHistoryMaxPeakSpeed.toFixed(1)" in code
+        assert "typingHistoryAverageAccuracy.toFixed(1)" in code
+        assert "typingHistoryAveragePeakSpeed.toFixed(1)" in code
+
+    def test_recent_results_ten_columns_unchanged(self) -> None:
+        code = _read(RECENT)
+        for label in HEADER_LABELS:
+            assert f'text: qsTr("{label}")' in code
+        assert (
+            code.index("id: hDate")
+            < code.index("id: hSeg")
+            < code.index("id: hSpeed")
+            < code.index("id: hAcc")
+            < code.index("id: hChars")
+            < code.index("id: hTime")
+            < code.index("id: hErr")
+            < code.index("id: hCorrect")
+            < code.index("id: hPeak")
+            < code.index("id: hAccuracy")
+        )
+        assert "function _formatPeakSpeed(value)" in code
+        assert "function _formatAccuracy(charNum, wrongNum)" in code
+
+    def test_settings_daily_trend_untouched(self) -> None:
+        # 设置页按日趋势只走 build_daily_totals 各分图：本轮只补个人中心
+        # 趋势图，设置页按日趋势一行不动，peakKeyAccuracy 与
+        # keyAccuracy 不进该载体。
+        assert "peakKeyAccuracy" not in _read(DAILY_REPORT)
+        assert "keyAccuracy" not in _read(DAILY_REPORT)
+
+    def test_trend_chart_does_not_touch_other_components(self) -> None:
+        code = _code(_read(TREND))
+        assert "ProfileStatsCards {" not in code
+        assert "ProfileRecentResults {" not in code
