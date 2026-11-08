@@ -33,7 +33,8 @@ import "../components"
 // 补平均修正第三十一指标，Phase 92-part1
 // 补峰值修正第三十二指标，Phase 93-part1
 // 补平均退格第三十三指标，Phase 94-part1
-// 补峰值退格第三十四指标）
+// 补峰值退格第三十四指标，Phase 95-part1
+// 补平均标顶第三十五指标）
 // + 趋势范围切换 + 柱状趋势图 + 自定义横轴标签 + 无数据占位。
 // 范围切换、指标切换、趋势数据派生（最大值/轴上限/标签步长/
 // 绘图区几何/图表值与分类）、横轴标签格式化与无数据占位自洽于
@@ -99,6 +100,7 @@ Frame {
             // Phase 92-part1：补第三十二指标“峰值修正”，仍缺省字数；
             // Phase 93-part1：补第三十三指标“平均退格”，仍缺省字数；
             // Phase 94-part1：补第三十四指标“峰值退格”，仍缺省字数；
+            // Phase 95-part1：补第三十五指标“平均标顶”，仍缺省字数；
             // 只切换本组件的绘图指标，不调 appBridge、不改范围切换。
             Segmented {
                 id: trendMetricSelector
@@ -138,6 +140,7 @@ Frame {
                 SegmentedItem { text: qsTr("峰值修正") }
                 SegmentedItem { text: qsTr("平均退格") }
                 SegmentedItem { text: qsTr("峰值退格") }
+                SegmentedItem { text: qsTr("平均标顶") }
             }
 
             Segmented {
@@ -229,6 +232,8 @@ Frame {
             // Phase 93-part1：补第三十三指标（32 平均退格），三十三指标各走
             // 自己的最大值与轴上限，不共轴、不双轴。
             // Phase 94-part1：补第三十四指标（33 峰值退格），三十四指标各走
+            // 自己的最大值与轴上限，不共轴、不双轴。
+            // Phase 95-part1：补第三十五指标（34 平均标顶），三十五指标各走
             // 自己的最大值与轴上限，不共轴、不双轴。
             property int metricIndex: trendMetricSelector.currentIndex
             property real maxChars: {
@@ -593,6 +598,17 @@ Frame {
                 }
                 return m;
             }
+            // Phase 95-part1：平均标顶次数最大值，逐周期 avgBiaoDings 原值
+            // （次，1 位小数）；缺失 / 非法以 0 兜底，与平均退格分支同款
+            // （均值量纲，轴底 5、刻度一位小数，无 100 上限）。
+            property real maxAvgBiaoDings: {
+                var m = 1.0;
+                for (var i = 0; i < displayData.length; i++) {
+                    var e = displayData[i] ? Number(displayData[i].avgBiaoDings) : 0;
+                    if (!isNaN(e) && e > m) m = e;
+                }
+                return m;
+            }
             property real axisMax: metricIndex === 0
                 ? Math.max(10, Math.ceil(maxChars * 1.15))
                 : metricIndex === 1
@@ -659,7 +675,9 @@ Frame {
                 ? Math.max(5, Math.ceil(maxPeakCorrections * 1.15))
                 : metricIndex === 32
                 ? Math.max(5, Math.ceil(maxAvgBackspaces * 1.15))
-                : Math.max(5, Math.ceil(maxPeakBackspaces * 1.15))
+                : metricIndex === 33
+                ? Math.max(5, Math.ceil(maxPeakBackspaces * 1.15))
+                : Math.max(5, Math.ceil(maxAvgBiaoDings * 1.15))
             // Phase 55-part1：正确率刻度一位小数（与耗时同款，设置页
             // 按日趋势错误率分图亦为 "%.1f"），字数、错误字与正确字
             // 仍为整数 "%d"。
@@ -721,7 +739,9 @@ Frame {
             // 与平均修正同款），轴上限条件不改。
             // Phase 94-part1：峰值退格次数刻度亦一位小数（次，1 位小数，
             // 与峰值修正同款），轴上限条件不改。
-            property string axisLabelFormat: (metricIndex === 16 || metricIndex === 18 || metricIndex === 19) ? "%.2f" : (metricIndex === 1 || metricIndex === 4 || metricIndex === 5 || metricIndex === 7 || metricIndex === 8 || metricIndex === 9 || metricIndex === 10 || metricIndex === 11 || metricIndex === 17 || metricIndex === 20 || metricIndex === 21 || metricIndex === 22 || metricIndex === 23 || metricIndex === 24 || metricIndex === 25 || metricIndex === 26 || metricIndex === 27 || metricIndex === 28 || metricIndex === 29 || metricIndex === 30 || metricIndex === 31 || metricIndex === 32 || metricIndex === 33) ? "%.1f" : "%d"
+            // Phase 95-part1：平均标顶次数刻度亦一位小数（次，1 位小数，
+            // 与平均退格同款），轴上限条件不改。
+            property string axisLabelFormat: (metricIndex === 16 || metricIndex === 18 || metricIndex === 19) ? "%.2f" : (metricIndex === 1 || metricIndex === 4 || metricIndex === 5 || metricIndex === 7 || metricIndex === 8 || metricIndex === 9 || metricIndex === 10 || metricIndex === 11 || metricIndex === 17 || metricIndex === 20 || metricIndex === 21 || metricIndex === 22 || metricIndex === 23 || metricIndex === 24 || metricIndex === 25 || metricIndex === 26 || metricIndex === 27 || metricIndex === 28 || metricIndex === 29 || metricIndex === 30 || metricIndex === 31 || metricIndex === 32 || metricIndex === 33 || metricIndex === 34) ? "%.1f" : "%d"
             property int labelStride: displayData.length > 30 ? 6 : (displayData.length > 14 ? 3 : 1)
             property real plotLeft: trendChartView.plotArea ? trendChartView.plotArea.x : 42
             property real plotWidth: trendChartView.plotArea ? trendChartView.plotArea.width : Math.max(0, trendChartView.width - plotLeft - 8)
@@ -797,6 +817,8 @@ Frame {
                     // （次，1 位小数），缺失以 0 兜底。
                     // Phase 94-part1：峰值退格次数取逐周期 peakBackspaces 原值
                     // （次，1 位小数），缺失以 0 兜底。
+                    // Phase 95-part1：平均标顶次数取逐周期 avgBiaoDings 原值
+                    // （次，1 位小数），缺失以 0 兜底。
                     if (metricIndex === 0)
                         values.push(item && item.chars ? Number(item.chars) : 0)
                     else if (metricIndex === 1)
@@ -863,8 +885,10 @@ Frame {
                         values.push(item && item.peakCorrections ? Number(item.peakCorrections) : 0)
                     else if (metricIndex === 32)
                         values.push(item && item.avgBackspaces ? Number(item.avgBackspaces) : 0)
-                    else
+                    else if (metricIndex === 33)
                         values.push(item && item.peakBackspaces ? Number(item.peakBackspaces) : 0)
+                    else
+                        values.push(item && item.avgBiaoDings ? Number(item.avgBiaoDings) : 0)
                 }
                 return values
             }
@@ -1001,7 +1025,9 @@ Frame {
                             ? qsTr("峰值修正")
                             : trendChart.metricIndex === 32
                             ? qsTr("平均退格")
-                            : qsTr("峰值退格")
+                            : trendChart.metricIndex === 33
+                            ? qsTr("峰值退格")
+                            : qsTr("平均标顶")
                         values: trendChart.chartValues
                         // Phase 53-part1：错误字系列用警示色（与 Phase 34
                         // 错误字数折线图同款 systemCriticalColor），
@@ -1069,6 +1095,8 @@ Frame {
                         // 专色；与字数 / 耗时 / 正确率 / 速度 / 场次 / 最高速度 / 键准 / 峰值速度 / 平均峰值速度 / 平均正确率 / 总击键数 / 总修正次数 / 总退格次数 / 总标顶次数 / 平均码长 / 平均打词率 / 峰值码长 / 平均峰值码长 / 峰值击键 / 平均峰值击键 / 平均击键 / 平均有效速度 / 峰值有效速度 / 峰值正确率 / 峰值打词率 / 峰值键准 / 平均错字 / 峰值错字 / 平均修正 / 峰值修正同款 primaryColor）。
                         // Phase 94-part1：峰值退格次数系列亦用主色（计数峰值量纲，不另设
                         // 专色；与字数 / 耗时 / 正确率 / 速度 / 场次 / 最高速度 / 键准 / 峰值速度 / 平均峰值速度 / 平均正确率 / 总击键数 / 总修正次数 / 总退格次数 / 总标顶次数 / 平均码长 / 平均打词率 / 峰值码长 / 平均峰值码长 / 峰值击键 / 平均峰值击键 / 平均击键 / 平均有效速度 / 峰值有效速度 / 峰值正确率 / 峰值打词率 / 峰值键准 / 平均错字 / 峰值错字 / 平均修正 / 峰值修正 / 平均退格同款 primaryColor）。
+                        // Phase 95-part1：平均标顶次数系列亦用主色（均值量纲，不另设
+                        // 专色；与字数 / 耗时 / 正确率 / 速度 / 场次 / 最高速度 / 键准 / 峰值速度 / 平均峰值速度 / 平均正确率 / 总击键数 / 总修正次数 / 总退格次数 / 总标顶次数 / 平均码长 / 平均打词率 / 峰值码长 / 平均峰值码长 / 峰值击键 / 平均峰值击键 / 平均击键 / 平均有效速度 / 峰值有效速度 / 峰值正确率 / 峰值打词率 / 峰值键准 / 平均错字 / 峰值错字 / 平均修正 / 峰值修正 / 平均退格 / 峰值退格同款 primaryColor）。
                         color: trendChart.metricIndex === 2
                             ? Theme.currentTheme.colors.systemCriticalColor
                             : trendChart.metricIndex === 3

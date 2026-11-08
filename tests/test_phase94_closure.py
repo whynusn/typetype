@@ -18,7 +18,7 @@ backspaces——backspaces 是各场 backspaceCount 原值的和（见 ADR-295�
 不新增收集、不新增 _safe_int 调用点；新增 _max_backspaces 辅助函数；
 单场 backspaceCount 由历史记录直接落库（注册表 history_key 为
 backspaceCount 的“退格”指标，见 metrics.py），网关内直接读原值，
-不由 charNum / wrongNum 派生比值；趋势项键集恰三十六项；
+不由 charNum / wrongNum 派生比值；趋势项键集恰三十七项；
 ProfileTrendChart 指标切换补第三十四项“峰值退格”（轴上限
 max(5, ceil(max × 1.15))、刻度一位小数、柱色主色）；范围切换与横轴标签
 与无数据占位均不动；Bridge / 快照 / 页面零改动；get_trend docstring
@@ -26,13 +26,13 @@ max(5, ceil(max × 1.15))、刻度一位小数、柱色主色）；范围切换�
 
 本收口不新增任何生产代码与统计口径，只把 part1 既定范围固化为自动化
 门禁并宣告 Phase 94 完成：门禁覆盖 ADR-335/336 各一篇、网关四粒度
-三十六键与峰值退格次数峰值口径（含鉴别例 7.0 vs 14.0、非总退格次数、
+三十七键与峰值退格次数峰值口径（含鉴别例 7.0 vs 14.0、非总退格次数、
 非平均退格次数、非峰值修正次数、非峰值错误字数、非平均击键、守卫与 0 不拉低峰值与
 字数为 0 的场仍计入、峰值 ≥ 均值且峰值 ≤ 总量、复用 backspace_counts
 收集与 _safe_int 调用点仍为四处、wrongNum 守卫仍为十三处）、
 单场退格次数落库历史记录与分片快照（与单场正确率不落库不同；与错字不同，
 退格次数的 slice_key 为 backspace_count，故分片快照含该键而不含 backspaceCount）、
-趋势图三十四指标顺序与峰值退格轴上限 / 刻度 / 柱标签 / 绘图值、其余三十三指标原样不动、
+趋势图三十五指标顺序与峰值退格轴上限 / 刻度 / 柱标签 / 绘图值、其余三十四指标原样不动、
 快照下发链路与统计卡片十二卡与最近成绩表十列与设置页按日趋势与成绩
 文本原样不动。
 多设备水位同步与 52dazi 官方格式仍未做：前者口径未定——现有水位是每行
@@ -111,6 +111,7 @@ METRIC_LABELS = [
     "峰值修正",
     "平均退格",
     "峰值退格",
+    "平均标顶",
 ]
 
 CARD_LABELS = [
@@ -164,6 +165,7 @@ TREND_KEY_SET = {
     "avgBackspaces",
     "peakBackspaces",
     "biaoDings",
+    "avgBiaoDings",
     "avgCodeLength",
     "avgWordTypingRate",
     "peakCodeLength",
@@ -710,7 +712,7 @@ class TestPeakBackspacesPeakSemantics:
 
 
 class TestTrendChartPeakBackspacesMetricGate:
-    def test_metric_selector_has_thirty_four_items_in_order(self) -> None:
+    def test_metric_selector_has_thirty_five_items_in_order(self) -> None:
         code = _code(_read(TREND))
         assert "id: trendMetricSelector" in code
         assert "currentIndex: 0" in code
@@ -719,9 +721,9 @@ class TestTrendChartPeakBackspacesMetricGate:
             for label in METRIC_LABELS
         ]
         assert positions == sorted(positions), (
-            "三十四指标顺序必须为字数 / 耗时 / 错误字 / 正确字 / 正确率 / "
+            "三十五指标顺序必须为字数 / 耗时 / 错误字 / 正确字 / 正确率 / "
             "速度 / 场次 / 最高速度 / 键准 / 峰值速度 / 平均峰值速度 / "
-            "平均正确率 / 总击键数 / 总修正次数 / 总退格次数 / 总标顶次数 / 平均码长 / 平均打词率 / 峰值码长 / 平均峰值码长 / 峰值击键 / 平均峰值击键 / 平均击键 / 平均有效速度 / 峰值有效速度 / 峰值正确率 / 峰值打词率 / 峰值键准 / 平均错字 / 峰值错字 / 平均修正 / 峰值修正 / 平均退格 / 峰值退格，峰值退格为第三十四项、平均退格仍为第三十三项"
+            "平均正确率 / 总击键数 / 总修正次数 / 总退格次数 / 总标顶次数 / 平均码长 / 平均打词率 / 峰值码长 / 平均峰值码长 / 峰值击键 / 平均峰值击键 / 平均击键 / 平均有效速度 / 峰值有效速度 / 峰值正确率 / 峰值打词率 / 峰值键准 / 平均错字 / 峰值错字 / 平均修正 / 峰值修正 / 平均退格 / 峰值退格 / 平均标顶，峰值退格为第三十四项、平均退格仍为第三十三项"
         )
         assert "property int metricIndex: trendMetricSelector.currentIndex" in code
 
@@ -731,10 +733,10 @@ class TestTrendChartPeakBackspacesMetricGate:
         assert "Number(displayData[i].avgBackspaces)" in code
         assert "property real maxPeakBackspaces" in code
         assert "Number(displayData[i].peakBackspaces)" in code
-        # 峰值退格轴上限走自己的 max(5, ceil(max × 1.15))，
-        # 与峰值修正同款轴底 5、计数峰值量纲，无 100 封顶；平均退格仍为
-        # metricIndex === 32 显式分支，峰值修正仍为 metricIndex === 31
-        # 显式分支，峰值退格为末位 else 分支；峰值键准仍为
+        # 平均标顶轴上限走自己的 max(5, ceil(max × 1.15))，
+        # 与平均退格同款轴底 5、均值量纲，无 100 封顶；峰值退格仍为
+        # metricIndex === 33 显式分支，平均退格仍为 metricIndex === 32
+        # 显式分支，平均标顶为末位 else 分支；峰值键准仍为
         # metricIndex === 27 显式分支。
         assert "Math.max(5, Math.ceil(maxAvgBackspaces * 1.15))" in code
         assert (
@@ -760,10 +762,12 @@ class TestTrendChartPeakBackspacesMetricGate:
             "                ? Math.max(5, Math.ceil(maxPeakCorrections * 1.15))\n"
             "                : metricIndex === 32\n"
             "                ? Math.max(5, Math.ceil(maxAvgBackspaces * 1.15))\n"
-            "                : Math.max(5, Math.ceil(maxPeakBackspaces * 1.15))" in code
+            "                : metricIndex === 33\n"
+            "                ? Math.max(5, Math.ceil(maxPeakBackspaces * 1.15))\n"
+            "                : Math.max(5, Math.ceil(maxAvgBiaoDings * 1.15))" in code
         )
-        # 峰值退格刻度为一位小数 "%.1f"：metricIndex === 33 走 "%.1f" 分支；
-        # 平均退格仍为 metricIndex === 32、峰值修正仍为 metricIndex === 31、平均修正仍为 metricIndex === 30、峰值错字仍为 metricIndex === 29、平均错字仍为 metricIndex === 28、峰值键准仍为 metricIndex === 27、
+        # 平均标顶刻度为一位小数 "%.1f"：metricIndex === 34 走 "%.1f" 分支；
+        # 峰值退格仍为 metricIndex === 33、平均退格仍为 metricIndex === 32、峰值修正仍为 metricIndex === 31、平均修正仍为 metricIndex === 30、峰值错字仍为 metricIndex === 29、平均错字仍为 metricIndex === 28、峰值键准仍为 metricIndex === 27、
         # 峰值打词率仍为 metricIndex === 26、峰值正确率仍为 metricIndex === 25、
         # 峰值有效速度仍为 metricIndex === 24、平均有效速度仍为 23、
         # 平均击键仍为 22、平均峰值击键仍为 21、峰值击键仍为 20、
@@ -771,7 +775,7 @@ class TestTrendChartPeakBackspacesMetricGate:
         # 峰值码长仍为 18、平均码长仍为 16 走两位小数 "%.2f"；
         # 计数指标仍为整数 "%d"。
         assert (
-            'property string axisLabelFormat: (metricIndex === 16 || metricIndex === 18 || metricIndex === 19) ? "%.2f" : (metricIndex === 1 || metricIndex === 4 || metricIndex === 5 || metricIndex === 7 || metricIndex === 8 || metricIndex === 9 || metricIndex === 10 || metricIndex === 11 || metricIndex === 17 || metricIndex === 20 || metricIndex === 21 || metricIndex === 22 || metricIndex === 23 || metricIndex === 24 || metricIndex === 25 || metricIndex === 26 || metricIndex === 27 || metricIndex === 28 || metricIndex === 29 || metricIndex === 30 || metricIndex === 31 || metricIndex === 32 || metricIndex === 33) ? "%.1f" : "%d"'
+            'property string axisLabelFormat: (metricIndex === 16 || metricIndex === 18 || metricIndex === 19) ? "%.2f" : (metricIndex === 1 || metricIndex === 4 || metricIndex === 5 || metricIndex === 7 || metricIndex === 8 || metricIndex === 9 || metricIndex === 10 || metricIndex === 11 || metricIndex === 17 || metricIndex === 20 || metricIndex === 21 || metricIndex === 22 || metricIndex === 23 || metricIndex === 24 || metricIndex === 25 || metricIndex === 26 || metricIndex === 27 || metricIndex === 28 || metricIndex === 29 || metricIndex === 30 || metricIndex === 31 || metricIndex === 32 || metricIndex === 33 || metricIndex === 34) ? "%.1f" : "%d"'
             in code
         )
         assert "labelFormat: trendChart.axisLabelFormat" in code
@@ -783,7 +787,7 @@ class TestTrendChartPeakBackspacesMetricGate:
         # 显式分支、峰值正确率为 metricIndex === 25 显式分支、峰值打词率为
         # metricIndex === 26 显式分支、峰值键准为 metricIndex === 27
         # 显式分支、平均错字为 metricIndex === 28 显式分支、峰值错字为
-        # metricIndex === 29 显式分支、平均修正为 metricIndex === 30 显式分支、峰值修正为 metricIndex === 31 显式分支、平均退格为 metricIndex === 32 显式分支、末位 else 为峰值退格。
+        # metricIndex === 29 显式分支、平均修正为 metricIndex === 30 显式分支、峰值修正为 metricIndex === 31 显式分支、平均退格为 metricIndex === 32 显式分支、峰值退格为 metricIndex === 33 显式分支、末位 else 为平均标顶。
         assert (
             "                            : trendChart.metricIndex === 22\n"
             '                            ? qsTr("平均击键")\n'
@@ -807,19 +811,22 @@ class TestTrendChartPeakBackspacesMetricGate:
             '                            ? qsTr("峰值修正")\n'
             "                            : trendChart.metricIndex === 32\n"
             '                            ? qsTr("平均退格")\n'
-            '                            : qsTr("峰值退格")' in code
+            "                            : trendChart.metricIndex === 33\n"
+            '                            ? qsTr("峰值退格")\n'
+            '                            : qsTr("平均标顶")' in code
         )
-        # 绘图值：峰值退格读逐周期 peakBackspaces 原值，缺失以 0 兜底，
-        # 末位 else 分支、无 metricIndex === 33 显式分支；平均退格仍为
-        # metricIndex === 32 显式分支，峰值修正仍为 metricIndex === 31
-        # 显式分支，峰值退格绘图值在平均退格绘图值之后。
+        # 绘图值：平均标顶读逐周期 avgBiaoDings 原值，缺失以 0 兜底，
+        # 末位 else 分支、无 metricIndex === 34 显式分支；峰值退格仍为
+        # metricIndex === 33 显式分支，平均退格仍为 metricIndex === 32
+        # 显式分支，平均标顶绘图值在峰值退格绘图值之后。
         assert "else if (metricIndex === 27)" in code
         assert "else if (metricIndex === 28)" in code
         assert "else if (metricIndex === 29)" in code
         assert "else if (metricIndex === 30)" in code
         assert "else if (metricIndex === 31)" in code
         assert "else if (metricIndex === 32)" in code
-        assert "else if (metricIndex === 33)" not in code
+        assert "else if (metricIndex === 33)" in code
+        assert "else if (metricIndex === 34)" not in code
         assert (
             "values.push(item && item.avgErrorChars ? Number(item.avgErrorChars) : 0)"
             in code
@@ -842,6 +849,10 @@ class TestTrendChartPeakBackspacesMetricGate:
         )
         assert (
             "values.push(item && item.peakBackspaces ? Number(item.peakBackspaces) : 0)"
+            in code
+        )
+        assert (
+            "values.push(item && item.avgBiaoDings ? Number(item.avgBiaoDings) : 0)"
             in code
         )
         assert code.index(
@@ -889,12 +900,17 @@ class TestTrendChartPeakBackspacesMetricGate:
         ) < code.index(
             "values.push(item && item.peakBackspaces ? Number(item.peakBackspaces) : 0)"
         )
+        assert code.index(
+            "values.push(item && item.peakBackspaces ? Number(item.peakBackspaces) : 0)"
+        ) < code.index(
+            "values.push(item && item.avgBiaoDings ? Number(item.avgBiaoDings) : 0)"
+        )
         # 平均退格系列用主色（均值量纲，不另设专色），错误字仍用警示色，
         # 正确字仍用成功色。
         assert "systemSuccessColor" in code
         assert "systemCriticalColor" in code
 
-    def test_other_thirty_three_metric_branches_unchanged(self) -> None:
+    def test_other_thirty_four_metric_branches_unchanged(self) -> None:
         code = _code(_read(TREND))
         assert "property real maxChars" in code
         assert "Math.ceil(maxChars * 1.15)" in code
@@ -969,6 +985,10 @@ class TestTrendChartPeakBackspacesMetricGate:
         assert "Math.max(5, Math.ceil(maxPeakCorrections * 1.15))" in code
         assert "property real maxAvgBackspaces" in code
         assert "Math.max(5, Math.ceil(maxAvgBackspaces * 1.15))" in code
+        assert "property real maxPeakBackspaces" in code
+        assert "Math.max(5, Math.ceil(maxPeakBackspaces * 1.15))" in code
+        assert "property real maxAvgBiaoDings" in code
+        assert "Math.max(5, Math.ceil(maxAvgBiaoDings * 1.15))" in code
         assert "id: trendRangeSelector" in code
         assert "currentIndex: 1" in code
         assert '["hour", "day", "week", "month"][currentIndex]' in code
