@@ -149,7 +149,7 @@ class TypingHistoryGateway:
         }
 
     def get_trend(self, period: str = "day") -> list[dict[str, Any]]:
-        """返回指定粒度的趋势（字数 / 总耗时 / 错误字数 / 正确字数 / 正确率 / 速度 / 最高速度 / 场次 / 平均键准 / 场内峰值速度 / 平均峰值速度 / 平均正确率 / 总击键数 / 总修正次数 / 总退格次数 / 总标顶次数 / 平均码长 / 平均打词率 / 峰值码长 / 平均峰值码长 / 峰值击键 / 平均峰值击键 / 平均击键 / 平均有效速度 / 峰值有效速度 / 峰值正确率 / 峰值打词率 / 峰值键准 / 平均错误字数 / 峰值错误字数，按时间升序）。"""
+        """返回指定粒度的趋势（字数 / 总耗时 / 错误字数 / 正确字数 / 正确率 / 速度 / 最高速度 / 场次 / 平均键准 / 场内峰值速度 / 平均峰值速度 / 平均正确率 / 总击键数 / 总修正次数 / 总退格次数 / 总标顶次数 / 平均码长 / 平均打词率 / 峰值码长 / 平均峰值码长 / 峰值击键 / 平均峰值击键 / 平均击键 / 平均有效速度 / 峰值有效速度 / 峰值正确率 / 峰值打词率 / 峰值键准 / 平均错误字数 / 峰值错误字数 / 平均修正次数，按时间升序）。"""
         if period == "hour":
             return self._get_hourly_trend()
         if period == "week":
@@ -192,6 +192,13 @@ class TypingHistoryGateway:
         # 原值（次，单场回改次数；缺失 / 非法 / 负值不计入，与速度同款
         # 守卫）；出项时为 int，不由字数、总击键数或平均速度反推。
         daily_corrections: dict[str, int] = defaultdict(int)
+        # Phase 91-part1：逐周期平均修正次数——落入该周期的各场 correctionCount
+        # 原值（次，单场回改次数；缺失 / 非法 / 负值由 _safe_int 钳制为 0，
+        # 与逐周期 corrections 不同——总量用 isinstance ≥ 0 守卫跳过非法场，
+        # 均值用 _safe_int 钳制为 0 计入分母，见 ADR-329；0.0 计入均值——
+        # correctionCount 记 0 是落库值本身，与平均错字同款，见 ADR-325）；
+        # 均值在出项时取整 1 位小数。
+        daily_correction_counts: dict[str, list[float]] = defaultdict(list)
         # Phase 74-part1：逐周期总退格次数——落入该周期的各场 backspaceCount
         # 原值（次，单场退格次数；缺失 / 非法 / 负值不计入，与速度同款
         # 守卫）；出项时为 int，不由字数、总击键数、总修正次数或平均速度反推。
@@ -302,6 +309,15 @@ class TypingHistoryGateway:
                 corrections = r.get("correctionCount")
                 if isinstance(corrections, (int, float)) and corrections >= 0:
                     daily_corrections[date_key] += int(corrections)
+                # Phase 91-part1：逐周期平均修正次数——各场 correctionCount 原值
+                # 收集（次，单场回改次数；缺失 / 非法 / 负值由 _safe_int 钳制
+                # 为 0，与逐周期 corrections 不同——总量用 isinstance ≥ 0 守卫
+                # 跳过非法场，均值用 _safe_int 钳制为 0 计入分母，见 ADR-329；
+                # 0.0 计入均值——correctionCount 记 0 是落库值本身，与平均错字
+                # 同款，见 ADR-325）；均值在出项时取整 1 位小数。
+                daily_correction_counts[date_key].append(
+                    float(self._safe_int(r.get("correctionCount")))
+                )
                 # Phase 74-part1：逐周期总退格次数——各场 backspaceCount 原值
                 # 相加（int；缺失 / 非法 / 负值不计入，与速度同款守卫）。
                 backspaces = r.get("backspaceCount")
@@ -455,6 +471,18 @@ class TypingHistoryGateway:
                     # keyStrokes（各场 keyStroke 原值的和）——击键数计按键
                     # （含退格等修正键），修正次数只计回改动作。
                     "corrections": daily_corrections.get(key, 0),
+                    # Phase 91-part1：逐周期平均修正次数（次）——周期内各场
+                    # correctionCount 原值的均值，取整 1 位小数；无有效场的周期
+                    # 为 0.0，不由字数、总击键数或总修正次数反推，不是逐周期总修正次数
+                    # corrections（各场 correctionCount 原值的和，int，见 ADR-293）——
+                    # corrections 是周期修正总量，avgCorrections 是各场修正次数的
+                    # 典型水平；与逐周期 avgErrorChars 同款均值口径（见 ADR-325），仅字段不同；
+                    # 新增各粒度 correction_counts 收集列表（缺失 / 非法 / 负值由 _safe_int
+                    # 钳制为 0 计入分母，与总量 corrections 的 isinstance ≥ 0 守卫不同，
+                    # 见 ADR-329）。
+                    "avgCorrections": self._mean_corrections(
+                        daily_correction_counts.get(key, [])
+                    ),
                     # Phase 74-part1：逐周期总退格次数（次）——周期内各场
                     # backspaceCount 原值的和，int；无有效退格的周期为 0，
                     # 不由字数、总击键数、总修正次数或平均速度反推，不是逐周期总修正次数
@@ -658,6 +686,13 @@ class TypingHistoryGateway:
         # 原值（次，单场回改次数；缺失 / 非法 / 负值不计入，与速度同款
         # 守卫）；出项时为 int，不由字数、总击键数或平均速度反推。
         hourly_corrections: dict[str, int] = defaultdict(int)
+        # Phase 91-part1：逐周期平均修正次数——落入该周期的各场 correctionCount
+        # 原值（次，单场回改次数；缺失 / 非法 / 负值由 _safe_int 钳制为 0，
+        # 与逐周期 corrections 不同——总量用 isinstance ≥ 0 守卫跳过非法场，
+        # 均值用 _safe_int 钳制为 0 计入分母，见 ADR-329；0.0 计入均值——
+        # correctionCount 记 0 是落库值本身，与平均错字同款，见 ADR-325）；
+        # 均值在出项时取整 1 位小数。
+        hourly_correction_counts: dict[str, list[float]] = defaultdict(list)
         # Phase 74-part1：逐周期总退格次数——落入该周期的各场 backspaceCount
         # 原值（次，单场退格次数；缺失 / 非法 / 负值不计入，与速度同款
         # 守卫）；出项时为 int，不由字数、总击键数、总修正次数或平均速度反推。
@@ -760,6 +795,15 @@ class TypingHistoryGateway:
                 corrections = r.get("correctionCount")
                 if isinstance(corrections, (int, float)) and corrections >= 0:
                     hourly_corrections[key] += int(corrections)
+                # Phase 91-part1：逐周期平均修正次数——各场 correctionCount 原值
+                # 收集（次，单场回改次数；缺失 / 非法 / 负值由 _safe_int 钳制
+                # 为 0，与逐周期 corrections 不同——总量用 isinstance ≥ 0 守卫
+                # 跳过非法场，均值用 _safe_int 钳制为 0 计入分母，见 ADR-329；
+                # 0.0 计入均值——correctionCount 记 0 是落库值本身，与平均错字
+                # 同款，见 ADR-325）；均值在出项时取整 1 位小数。
+                hourly_correction_counts[key].append(
+                    float(self._safe_int(r.get("correctionCount")))
+                )
                 # Phase 74-part1：逐周期总退格次数——各场 backspaceCount 原值
                 # 相加（int；缺失 / 非法 / 负值不计入，与速度同款守卫）。
                 backspaces = r.get("backspaceCount")
@@ -903,6 +947,18 @@ class TypingHistoryGateway:
                     # keyStrokes（各场 keyStroke 原值的和）——击键数计按键
                     # （含退格等修正键），修正次数只计回改动作。
                     "corrections": hourly_corrections.get(key, 0),
+                    # Phase 91-part1：逐周期平均修正次数（次）——周期内各场
+                    # correctionCount 原值的均值，取整 1 位小数；无有效场的周期
+                    # 为 0.0，不由字数、总击键数或总修正次数反推，不是逐周期总修正次数
+                    # corrections（各场 correctionCount 原值的和，int，见 ADR-293）——
+                    # corrections 是周期修正总量，avgCorrections 是各场修正次数的
+                    # 典型水平；与逐周期 avgErrorChars 同款均值口径（见 ADR-325），仅字段不同；
+                    # 新增各粒度 correction_counts 收集列表（缺失 / 非法 / 负值由 _safe_int
+                    # 钳制为 0 计入分母，与总量 corrections 的 isinstance ≥ 0 守卫不同，
+                    # 见 ADR-329）。
+                    "avgCorrections": self._mean_corrections(
+                        hourly_correction_counts.get(key, [])
+                    ),
                     # Phase 74-part1：逐周期总退格次数（次）——周期内各场
                     # backspaceCount 原值的和，int；无有效退格的周期为 0，
                     # 不由字数、总击键数、总修正次数或平均速度反推，不是逐周期总修正次数
@@ -1104,6 +1160,13 @@ class TypingHistoryGateway:
         # 原值（次，单场回改次数；缺失 / 非法 / 负值不计入，与速度同款
         # 守卫）；出项时为 int，不由字数、总击键数或平均速度反推。
         weekly_corrections: dict[str, int] = defaultdict(int)
+        # Phase 91-part1：逐周期平均修正次数——落入该周期的各场 correctionCount
+        # 原值（次，单场回改次数；缺失 / 非法 / 负值由 _safe_int 钳制为 0，
+        # 与逐周期 corrections 不同——总量用 isinstance ≥ 0 守卫跳过非法场，
+        # 均值用 _safe_int 钳制为 0 计入分母，见 ADR-329；0.0 计入均值——
+        # correctionCount 记 0 是落库值本身，与平均错字同款，见 ADR-325）；
+        # 均值在出项时取整 1 位小数。
+        weekly_correction_counts: dict[str, list[float]] = defaultdict(list)
         # Phase 74-part1：逐周期总退格次数——落入该周期的各场 backspaceCount
         # 原值（次，单场退格次数；缺失 / 非法 / 负值不计入，与速度同款
         # 守卫）；出项时为 int，不由字数、总击键数、总修正次数或平均速度反推。
@@ -1206,6 +1269,15 @@ class TypingHistoryGateway:
                 corrections = r.get("correctionCount")
                 if isinstance(corrections, (int, float)) and corrections >= 0:
                     weekly_corrections[key] += int(corrections)
+                # Phase 91-part1：逐周期平均修正次数——各场 correctionCount 原值
+                # 收集（次，单场回改次数；缺失 / 非法 / 负值由 _safe_int 钳制
+                # 为 0，与逐周期 corrections 不同——总量用 isinstance ≥ 0 守卫
+                # 跳过非法场，均值用 _safe_int 钳制为 0 计入分母，见 ADR-329；
+                # 0.0 计入均值——correctionCount 记 0 是落库值本身，与平均错字
+                # 同款，见 ADR-325）；均值在出项时取整 1 位小数。
+                weekly_correction_counts[key].append(
+                    float(self._safe_int(r.get("correctionCount")))
+                )
                 # Phase 74-part1：逐周期总退格次数——各场 backspaceCount 原值
                 # 相加（int；缺失 / 非法 / 负值不计入，与速度同款守卫）。
                 backspaces = r.get("backspaceCount")
@@ -1351,6 +1423,18 @@ class TypingHistoryGateway:
                     # keyStrokes（各场 keyStroke 原值的和）——击键数计按键
                     # （含退格等修正键），修正次数只计回改动作。
                     "corrections": weekly_corrections.get(key, 0),
+                    # Phase 91-part1：逐周期平均修正次数（次）——周期内各场
+                    # correctionCount 原值的均值，取整 1 位小数；无有效场的周期
+                    # 为 0.0，不由字数、总击键数或总修正次数反推，不是逐周期总修正次数
+                    # corrections（各场 correctionCount 原值的和，int，见 ADR-293）——
+                    # corrections 是周期修正总量，avgCorrections 是各场修正次数的
+                    # 典型水平；与逐周期 avgErrorChars 同款均值口径（见 ADR-325），仅字段不同；
+                    # 新增各粒度 correction_counts 收集列表（缺失 / 非法 / 负值由 _safe_int
+                    # 钳制为 0 计入分母，与总量 corrections 的 isinstance ≥ 0 守卫不同，
+                    # 见 ADR-329）。
+                    "avgCorrections": self._mean_corrections(
+                        weekly_correction_counts.get(key, [])
+                    ),
                     # Phase 74-part1：逐周期总退格次数（次）——周期内各场
                     # backspaceCount 原值的和，int；无有效退格的周期为 0，
                     # 不由字数、总击键数、总修正次数或平均速度反推，不是逐周期总修正次数
@@ -1552,6 +1636,13 @@ class TypingHistoryGateway:
         # 原值（次，单场回改次数；缺失 / 非法 / 负值不计入，与速度同款
         # 守卫）；出项时为 int，不由字数、总击键数或平均速度反推。
         monthly_corrections: dict[str, int] = defaultdict(int)
+        # Phase 91-part1：逐周期平均修正次数——落入该周期的各场 correctionCount
+        # 原值（次，单场回改次数；缺失 / 非法 / 负值由 _safe_int 钳制为 0，
+        # 与逐周期 corrections 不同——总量用 isinstance ≥ 0 守卫跳过非法场，
+        # 均值用 _safe_int 钳制为 0 计入分母，见 ADR-329；0.0 计入均值——
+        # correctionCount 记 0 是落库值本身，与平均错字同款，见 ADR-325）；
+        # 均值在出项时取整 1 位小数。
+        monthly_correction_counts: dict[str, list[float]] = defaultdict(list)
         # Phase 74-part1：逐周期总退格次数——落入该周期的各场 backspaceCount
         # 原值（次，单场退格次数；缺失 / 非法 / 负值不计入，与速度同款
         # 守卫）；出项时为 int，不由字数、总击键数、总修正次数或平均速度反推。
@@ -1654,6 +1745,15 @@ class TypingHistoryGateway:
                 corrections = r.get("correctionCount")
                 if isinstance(corrections, (int, float)) and corrections >= 0:
                     monthly_corrections[key] += int(corrections)
+                # Phase 91-part1：逐周期平均修正次数——各场 correctionCount 原值
+                # 收集（次，单场回改次数；缺失 / 非法 / 负值由 _safe_int 钳制
+                # 为 0，与逐周期 corrections 不同——总量用 isinstance ≥ 0 守卫
+                # 跳过非法场，均值用 _safe_int 钳制为 0 计入分母，见 ADR-329；
+                # 0.0 计入均值——correctionCount 记 0 是落库值本身，与平均错字
+                # 同款，见 ADR-325）；均值在出项时取整 1 位小数。
+                monthly_correction_counts[key].append(
+                    float(self._safe_int(r.get("correctionCount")))
+                )
                 # Phase 74-part1：逐周期总退格次数——各场 backspaceCount 原值
                 # 相加（int；缺失 / 非法 / 负值不计入，与速度同款守卫）。
                 backspaces = r.get("backspaceCount")
@@ -1797,6 +1897,18 @@ class TypingHistoryGateway:
                     # keyStrokes（各场 keyStroke 原值的和）——击键数计按键
                     # （含退格等修正键），修正次数只计回改动作。
                     "corrections": monthly_corrections.get(key, 0),
+                    # Phase 91-part1：逐周期平均修正次数（次）——周期内各场
+                    # correctionCount 原值的均值，取整 1 位小数；无有效场的周期
+                    # 为 0.0，不由字数、总击键数或总修正次数反推，不是逐周期总修正次数
+                    # corrections（各场 correctionCount 原值的和，int，见 ADR-293）——
+                    # corrections 是周期修正总量，avgCorrections 是各场修正次数的
+                    # 典型水平；与逐周期 avgErrorChars 同款均值口径（见 ADR-325），仅字段不同；
+                    # 新增各粒度 correction_counts 收集列表（缺失 / 非法 / 负值由 _safe_int
+                    # 钳制为 0 计入分母，与总量 corrections 的 isinstance ≥ 0 守卫不同，
+                    # 见 ADR-329）。
+                    "avgCorrections": self._mean_corrections(
+                        monthly_correction_counts.get(key, [])
+                    ),
                     # Phase 74-part1：逐周期总退格次数（次）——周期内各场
                     # backspaceCount 原值的和，int；无有效退格的周期为 0，
                     # 不由字数、总击键数、总修正次数或平均速度反推，不是逐周期总修正次数
@@ -2336,6 +2448,26 @@ class TypingHistoryGateway:
         if not error_counts:
             return 0.0
         return round(max(error_counts), 1)
+
+    @staticmethod
+    def _mean_corrections(correction_counts: list[float]) -> float:
+        """逐周期平均修正次数（次）：周期内各场 correctionCount 原值的均值，取整 1 位小数。
+
+        与 _mean_error_chars 同口径（各场原值均值，仅字段不同）；无有效
+        场的周期为 0.0，不由字数、总击键数或总修正次数反推；不是逐周期总修正次数
+        corrections（各场 correctionCount 原值的和，int，见 ADR-293）——
+        corrections 是周期修正总量，avgCorrections 是各场修正次数的
+        典型水平；0.0 计入均值——correctionCount 记 0 是落库值本身
+        （见 metrics.py 注册表「回改」），与 _mean_error_chars 同款
+        （含 0.0 的场取均值，见 ADR-325）；收集用 _safe_int 钳制
+        （缺失 / 非法 / 负值记 0 计入分母），与总量 corrections 的
+        isinstance ≥ 0 守卫不同——总量跳过非法场，均值计入钳制后的 0，
+        两者之和一致（非法场对总量贡献 0），均值 × 场次恒等于总量
+        （取整 1 位小数后至多差 0.05 × 场次，见 ADR-329）（Phase 91-part1）。
+        """
+        if not correction_counts:
+            return 0.0
+        return round(sum(correction_counts) / len(correction_counts), 1)
 
     @staticmethod
     def _extract_date_key(date_str: Any) -> str | None:

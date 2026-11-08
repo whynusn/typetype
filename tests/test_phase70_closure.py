@@ -113,6 +113,7 @@ METRIC_LABELS = [
     "峰值键准",
     "平均错字",
     "峰值错字",
+    "平均修正",
 ]
 HEADER_LABELS = [
     "日期",
@@ -333,7 +334,7 @@ class TestCardsAveragePeakSpeed:
 
 class TestNeighbouringSurfacesUntouched:
     def test_trend_chart_seventeen_metrics_unchanged(self) -> None:
-        # Phase 90 的趋势图三十指标原样不动：统计卡片只补平均峰值速度
+        # Phase 91 的趋势图三十一指标原样不动：统计卡片只补平均峰值速度
         # 卡片，不动趋势图（趋势逐周期平均峰值速度是周期内各场峰值
         # 取均值、摘要平均峰值速度是全库各场峰值取均值，口径见
         # ADR-285/287，仅聚合粒度不同）。
@@ -344,7 +345,7 @@ class TestNeighbouringSurfacesUntouched:
             for label in METRIC_LABELS
         ]
         assert positions == sorted(positions), (
-            "三十指标顺序必须为字数 / 耗时 / 错误字 / 正确字 / 正确率 / 速度 / 场次 / 最高速度 / 键准 / 峰值速度 / 平均峰值速度 / 平均正确率 / 总击键数 / 总修正次数 / 总退格次数 / 总标顶次数 / 平均码长 / 平均打词率 / 峰值码长 / 平均峰值码长 / 峰值击键 / 平均峰值击键 / 平均击键 / 平均有效速度 / 峰值有效速度 / 峰值正确率 / 峰值打词率 / 峰值键准 / 平均错字 / 峰值错字"
+            "三十一指标顺序必须为字数 / 耗时 / 错误字 / 正确字 / 正确率 / 速度 / 场次 / 最高速度 / 键准 / 峰值速度 / 平均峰值速度 / 平均正确率 / 总击键数 / 总修正次数 / 总退格次数 / 总标顶次数 / 平均码长 / 平均打词率 / 峰值码长 / 平均峰值码长 / 峰值击键 / 平均峰值击键 / 平均击键 / 平均有效速度 / 峰值有效速度 / 峰值正确率 / 峰值打词率 / 峰值键准 / 平均错字 / 峰值错字 / 平均修正"
         )
         assert "property real maxAvgPeakSpeed" in code
         assert "Number(displayData[i].avgPeakSpeed)" in code

@@ -137,6 +137,8 @@ class TestGatewayTrendCarriesSpeed:
             # avgErrorChars（周期内各场 wrongNum 原值的均值，取整 1 位小数）。
             # Phase 90 演进：趋势项键集自 ADR-327 起恰三十二项，新增逐周期
             # peakErrorChars（周期内各场 wrongNum 原值的最大值，取整 1 位小数）。
+            # Phase 91 演进：趋势项键集自 ADR-329 起恰三十三项，新增逐周期
+            # avgCorrections（周期内各场 correctionCount 原值的均值，取整 1 位小数）。
             assert all(
                 set(item)
                 == {
@@ -172,6 +174,7 @@ class TestGatewayTrendCarriesSpeed:
                     "peakKeyAccuracy",
                     "avgErrorChars",
                     "peakErrorChars",
+                    "avgCorrections",
                 }
                 for item in trend
             )
@@ -329,7 +332,7 @@ class TestTrendChartSpeedMetricToggle:
         # 速度刻度一位小数，与耗时、正确率同款；字数、错误字与正确字
         # 仍为整数 "%d"。
         assert (
-            'property string axisLabelFormat: (metricIndex === 16 || metricIndex === 18 || metricIndex === 19) ? "%.2f" : (metricIndex === 1 || metricIndex === 4 || metricIndex === 5 || metricIndex === 7 || metricIndex === 8 || metricIndex === 9 || metricIndex === 10 || metricIndex === 11 || metricIndex === 17 || metricIndex === 20 || metricIndex === 21 || metricIndex === 22 || metricIndex === 23 || metricIndex === 24 || metricIndex === 25 || metricIndex === 26 || metricIndex === 27 || metricIndex === 28 || metricIndex === 29) ? "%.1f" : "%d"'
+            'property string axisLabelFormat: (metricIndex === 16 || metricIndex === 18 || metricIndex === 19) ? "%.2f" : (metricIndex === 1 || metricIndex === 4 || metricIndex === 5 || metricIndex === 7 || metricIndex === 8 || metricIndex === 9 || metricIndex === 10 || metricIndex === 11 || metricIndex === 17 || metricIndex === 20 || metricIndex === 21 || metricIndex === 22 || metricIndex === 23 || metricIndex === 24 || metricIndex === 25 || metricIndex === 26 || metricIndex === 27 || metricIndex === 28 || metricIndex === 29 || metricIndex === 30) ? "%.1f" : "%d"'
             in code
         )
         assert "labelFormat: trendChart.axisLabelFormat" in code
@@ -384,7 +387,9 @@ class TestTrendChartSpeedMetricToggle:
             '                            ? qsTr("峰值键准")\n'
             "                            : trendChart.metricIndex === 28\n"
             '                            ? qsTr("平均错字")\n'
-            '                            : qsTr("峰值错字")' in code
+            "                            : trendChart.metricIndex === 29\n"
+            '                            ? qsTr("峰值错字")\n'
+            '                            : qsTr("平均修正")' in code
         )
         # 速度分支读逐周期 speed 原值，缺失以 0 兜底。
         assert "values.push(item && item.speed ? Number(item.speed) : 0)" in code
