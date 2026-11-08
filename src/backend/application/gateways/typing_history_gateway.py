@@ -149,7 +149,7 @@ class TypingHistoryGateway:
         }
 
     def get_trend(self, period: str = "day") -> list[dict[str, Any]]:
-        """返回指定粒度的趋势（字数 / 总耗时 / 错误字数 / 正确字数 / 正确率 / 速度 / 最高速度 / 场次 / 平均键准 / 场内峰值速度 / 平均峰值速度 / 平均正确率 / 总击键数 / 总修正次数 / 总退格次数 / 总标顶次数 / 平均码长 / 平均打词率 / 峰值码长 / 平均峰值码长 / 峰值击键 / 平均峰值击键 / 平均击键 / 平均有效速度 / 峰值有效速度 / 峰值正确率 / 峰值打词率 / 峰值键准 / 平均错误字数 / 峰值错误字数 / 平均修正次数 / 峰值修正次数，按时间升序）。"""
+        """返回指定粒度的趋势（字数 / 总耗时 / 错误字数 / 正确字数 / 正确率 / 速度 / 最高速度 / 场次 / 平均键准 / 场内峰值速度 / 平均峰值速度 / 平均正确率 / 总击键数 / 总修正次数 / 总退格次数 / 总标顶次数 / 平均码长 / 平均打词率 / 峰值码长 / 平均峰值码长 / 峰值击键 / 平均峰值击键 / 平均击键 / 平均有效速度 / 峰值有效速度 / 峰值正确率 / 峰值打词率 / 峰值键准 / 平均错误字数 / 峰值错误字数 / 平均修正次数 / 峰值修正次数 / 平均退格次数，按时间升序）。"""
         if period == "hour":
             return self._get_hourly_trend()
         if period == "week":
@@ -203,6 +203,13 @@ class TypingHistoryGateway:
         # 原值（次，单场退格次数；缺失 / 非法 / 负值不计入，与速度同款
         # 守卫）；出项时为 int，不由字数、总击键数、总修正次数或平均速度反推。
         daily_backspaces: dict[str, int] = defaultdict(int)
+        # Phase 93-part1：逐周期平均退格次数——落入该周期的各场 backspaceCount
+        # 原值（次，单场退格次数；缺失 / 非法 / 负值由 _safe_int 钳制为 0，
+        # 与逐周期 backspaces 不同——总量用 isinstance ≥ 0 守卫跳过非法场，
+        # 均值用 _safe_int 钳制为 0 计入分母，见 ADR-333；0.0 计入均值——
+        # backspaceCount 记 0 是落库值本身，与平均错字同款，见 ADR-325）；
+        # 均值在出项时取整 1 位小数。
+        daily_backspace_counts: dict[str, list[float]] = defaultdict(list)
         # Phase 75-part1：逐周期总标顶次数——落入该周期的各场 biaoDingCount
         # 原值（次，单场标顶次数；缺失 / 非法 / 负值不计入，与速度同款
         # 守卫）；出项时为 int，不由字数、总击键数、总修正次数、总退格次数或平均速度反推。
@@ -323,6 +330,15 @@ class TypingHistoryGateway:
                 backspaces = r.get("backspaceCount")
                 if isinstance(backspaces, (int, float)) and backspaces >= 0:
                     daily_backspaces[date_key] += int(backspaces)
+                # Phase 93-part1：逐周期平均退格次数——各场 backspaceCount 原值
+                # 收集（次，单场退格次数；缺失 / 非法 / 负值由 _safe_int 钳制
+                # 为 0，与逐周期 backspaces 不同——总量用 isinstance ≥ 0 守卫
+                # 跳过非法场，均值用 _safe_int 钳制为 0 计入分母，见 ADR-333；
+                # 0.0 计入均值——backspaceCount 记 0 是落库值本身，与平均错字
+                # 同款，见 ADR-325）；均值在出项时取整 1 位小数。
+                daily_backspace_counts[date_key].append(
+                    float(self._safe_int(r.get("backspaceCount")))
+                )
                 # Phase 75-part1：逐周期总标顶次数——各场 biaoDingCount 原值
                 # 相加（int；缺失 / 非法 / 负值不计入，与速度同款守卫）。
                 biao_dings = r.get("biaoDingCount")
@@ -500,6 +516,18 @@ class TypingHistoryGateway:
                     # corrections（各场 correctionCount 原值的和）——修正次数只计回改动作，
                     # 退格次数只计退格键。
                     "backspaces": daily_backspaces.get(key, 0),
+                    # Phase 93-part1：逐周期平均退格次数（次）——周期内各场
+                    # backspaceCount 原值的均值，取整 1 位小数；无有效场的周期
+                    # 为 0.0，不由字数、总击键数、总修正次数或总退格次数反推，不是逐周期总退格次数
+                    # backspaces（各场 backspaceCount 原值的和，int，见 ADR-295）——
+                    # backspaces 是周期退格总量，avgBackspaces 是各场退格次数的
+                    # 典型水平；与逐周期 avgCorrections 同款均值口径（见 ADR-329），仅字段不同；
+                    # 新增各粒度 backspace_counts 收集列表（缺失 / 非法 / 负值由 _safe_int
+                    # 钳制为 0 计入分母，与总量 backspaces 的 isinstance ≥ 0 守卫不同，
+                    # 见 ADR-333）。
+                    "avgBackspaces": self._mean_backspaces(
+                        daily_backspace_counts.get(key, [])
+                    ),
                     # Phase 75-part1：逐周期总标顶次数（次）——周期内各场
                     # biaoDingCount 原值的和，int；无有效标顶的周期为 0，
                     # 不由字数、总击键数、总修正次数、总退格次数或平均速度反推，不是逐周期总退格次数
@@ -708,6 +736,13 @@ class TypingHistoryGateway:
         # 原值（次，单场退格次数；缺失 / 非法 / 负值不计入，与速度同款
         # 守卫）；出项时为 int，不由字数、总击键数、总修正次数或平均速度反推。
         hourly_backspaces: dict[str, int] = defaultdict(int)
+        # Phase 93-part1：逐周期平均退格次数——落入该周期的各场 backspaceCount
+        # 原值（次，单场退格次数；缺失 / 非法 / 负值由 _safe_int 钳制为 0，
+        # 与逐周期 backspaces 不同——总量用 isinstance ≥ 0 守卫跳过非法场，
+        # 均值用 _safe_int 钳制为 0 计入分母，见 ADR-333；0.0 计入均值——
+        # backspaceCount 记 0 是落库值本身，与平均错字同款，见 ADR-325）；
+        # 均值在出项时取整 1 位小数。
+        hourly_backspace_counts: dict[str, list[float]] = defaultdict(list)
         # Phase 75-part1：逐周期总标顶次数——落入该周期的各场 biaoDingCount
         # 原值（次，单场标顶次数；缺失 / 非法 / 负值不计入，与速度同款
         # 守卫）；出项时为 int，不由字数、总击键数、总修正次数、总退格次数或平均速度反推。
@@ -820,6 +855,15 @@ class TypingHistoryGateway:
                 backspaces = r.get("backspaceCount")
                 if isinstance(backspaces, (int, float)) and backspaces >= 0:
                     hourly_backspaces[key] += int(backspaces)
+                # Phase 93-part1：逐周期平均退格次数——各场 backspaceCount 原值
+                # 收集（次，单场退格次数；缺失 / 非法 / 负值由 _safe_int 钳制
+                # 为 0，与逐周期 backspaces 不同——总量用 isinstance ≥ 0 守卫
+                # 跳过非法场，均值用 _safe_int 钳制为 0 计入分母，见 ADR-333；
+                # 0.0 计入均值——backspaceCount 记 0 是落库值本身，与平均错字
+                # 同款，见 ADR-325）；均值在出项时取整 1 位小数。
+                hourly_backspace_counts[key].append(
+                    float(self._safe_int(r.get("backspaceCount")))
+                )
                 # Phase 75-part1：逐周期总标顶次数——各场 biaoDingCount 原值
                 # 相加（int；缺失 / 非法 / 负值不计入，与速度同款守卫）。
                 biao_dings = r.get("biaoDingCount")
@@ -987,6 +1031,18 @@ class TypingHistoryGateway:
                     # corrections（各场 correctionCount 原值的和）——修正次数只计回改动作，
                     # 退格次数只计退格键。
                     "backspaces": hourly_backspaces.get(key, 0),
+                    # Phase 93-part1：逐周期平均退格次数（次）——周期内各场
+                    # backspaceCount 原值的均值，取整 1 位小数；无有效场的周期
+                    # 为 0.0，不由字数、总击键数、总修正次数或总退格次数反推，不是逐周期总退格次数
+                    # backspaces（各场 backspaceCount 原值的和，int，见 ADR-295）——
+                    # backspaces 是周期退格总量，avgBackspaces 是各场退格次数的
+                    # 典型水平；与逐周期 avgCorrections 同款均值口径（见 ADR-329），仅字段不同；
+                    # 新增各粒度 backspace_counts 收集列表（缺失 / 非法 / 负值由 _safe_int
+                    # 钳制为 0 计入分母，与总量 backspaces 的 isinstance ≥ 0 守卫不同，
+                    # 见 ADR-333）。
+                    "avgBackspaces": self._mean_backspaces(
+                        hourly_backspace_counts.get(key, [])
+                    ),
                     # Phase 75-part1：逐周期总标顶次数（次）——周期内各场
                     # biaoDingCount 原值的和，int；无有效标顶的周期为 0，
                     # 不由字数、总击键数、总修正次数、总退格次数或平均速度反推，不是逐周期总退格次数
@@ -1193,6 +1249,13 @@ class TypingHistoryGateway:
         # 原值（次，单场退格次数；缺失 / 非法 / 负值不计入，与速度同款
         # 守卫）；出项时为 int，不由字数、总击键数、总修正次数或平均速度反推。
         weekly_backspaces: dict[str, int] = defaultdict(int)
+        # Phase 93-part1：逐周期平均退格次数——落入该周期的各场 backspaceCount
+        # 原值（次，单场退格次数；缺失 / 非法 / 负值由 _safe_int 钳制为 0，
+        # 与逐周期 backspaces 不同——总量用 isinstance ≥ 0 守卫跳过非法场，
+        # 均值用 _safe_int 钳制为 0 计入分母，见 ADR-333；0.0 计入均值——
+        # backspaceCount 记 0 是落库值本身，与平均错字同款，见 ADR-325）；
+        # 均值在出项时取整 1 位小数。
+        weekly_backspace_counts: dict[str, list[float]] = defaultdict(list)
         # Phase 75-part1：逐周期总标顶次数——落入该周期的各场 biaoDingCount
         # 原值（次，单场标顶次数；缺失 / 非法 / 负值不计入，与速度同款
         # 守卫）；出项时为 int，不由字数、总击键数、总修正次数、总退格次数或平均速度反推。
@@ -1305,6 +1368,15 @@ class TypingHistoryGateway:
                 backspaces = r.get("backspaceCount")
                 if isinstance(backspaces, (int, float)) and backspaces >= 0:
                     weekly_backspaces[key] += int(backspaces)
+                # Phase 93-part1：逐周期平均退格次数——各场 backspaceCount 原值
+                # 收集（次，单场退格次数；缺失 / 非法 / 负值由 _safe_int 钳制
+                # 为 0，与逐周期 backspaces 不同——总量用 isinstance ≥ 0 守卫
+                # 跳过非法场，均值用 _safe_int 钳制为 0 计入分母，见 ADR-333；
+                # 0.0 计入均值——backspaceCount 记 0 是落库值本身，与平均错字
+                # 同款，见 ADR-325）；均值在出项时取整 1 位小数。
+                weekly_backspace_counts[key].append(
+                    float(self._safe_int(r.get("backspaceCount")))
+                )
                 # Phase 75-part1：逐周期总标顶次数——各场 biaoDingCount 原值
                 # 相加（int；缺失 / 非法 / 负值不计入，与速度同款守卫）。
                 biao_dings = r.get("biaoDingCount")
@@ -1474,6 +1546,18 @@ class TypingHistoryGateway:
                     # corrections（各场 correctionCount 原值的和）——修正次数只计回改动作，
                     # 退格次数只计退格键。
                     "backspaces": weekly_backspaces.get(key, 0),
+                    # Phase 93-part1：逐周期平均退格次数（次）——周期内各场
+                    # backspaceCount 原值的均值，取整 1 位小数；无有效场的周期
+                    # 为 0.0，不由字数、总击键数、总修正次数或总退格次数反推，不是逐周期总退格次数
+                    # backspaces（各场 backspaceCount 原值的和，int，见 ADR-295）——
+                    # backspaces 是周期退格总量，avgBackspaces 是各场退格次数的
+                    # 典型水平；与逐周期 avgCorrections 同款均值口径（见 ADR-329），仅字段不同；
+                    # 新增各粒度 backspace_counts 收集列表（缺失 / 非法 / 负值由 _safe_int
+                    # 钳制为 0 计入分母，与总量 backspaces 的 isinstance ≥ 0 守卫不同，
+                    # 见 ADR-333）。
+                    "avgBackspaces": self._mean_backspaces(
+                        weekly_backspace_counts.get(key, [])
+                    ),
                     # Phase 75-part1：逐周期总标顶次数（次）——周期内各场
                     # biaoDingCount 原值的和，int；无有效标顶的周期为 0，
                     # 不由字数、总击键数、总修正次数、总退格次数或平均速度反推，不是逐周期总退格次数
@@ -1680,6 +1764,13 @@ class TypingHistoryGateway:
         # 原值（次，单场退格次数；缺失 / 非法 / 负值不计入，与速度同款
         # 守卫）；出项时为 int，不由字数、总击键数、总修正次数或平均速度反推。
         monthly_backspaces: dict[str, int] = defaultdict(int)
+        # Phase 93-part1：逐周期平均退格次数——落入该周期的各场 backspaceCount
+        # 原值（次，单场退格次数；缺失 / 非法 / 负值由 _safe_int 钳制为 0，
+        # 与逐周期 backspaces 不同——总量用 isinstance ≥ 0 守卫跳过非法场，
+        # 均值用 _safe_int 钳制为 0 计入分母，见 ADR-333；0.0 计入均值——
+        # backspaceCount 记 0 是落库值本身，与平均错字同款，见 ADR-325）；
+        # 均值在出项时取整 1 位小数。
+        monthly_backspace_counts: dict[str, list[float]] = defaultdict(list)
         # Phase 75-part1：逐周期总标顶次数——落入该周期的各场 biaoDingCount
         # 原值（次，单场标顶次数；缺失 / 非法 / 负值不计入，与速度同款
         # 守卫）；出项时为 int，不由字数、总击键数、总修正次数、总退格次数或平均速度反推。
@@ -1792,6 +1883,15 @@ class TypingHistoryGateway:
                 backspaces = r.get("backspaceCount")
                 if isinstance(backspaces, (int, float)) and backspaces >= 0:
                     monthly_backspaces[key] += int(backspaces)
+                # Phase 93-part1：逐周期平均退格次数——各场 backspaceCount 原值
+                # 收集（次，单场退格次数；缺失 / 非法 / 负值由 _safe_int 钳制
+                # 为 0，与逐周期 backspaces 不同——总量用 isinstance ≥ 0 守卫
+                # 跳过非法场，均值用 _safe_int 钳制为 0 计入分母，见 ADR-333；
+                # 0.0 计入均值——backspaceCount 记 0 是落库值本身，与平均错字
+                # 同款，见 ADR-325）；均值在出项时取整 1 位小数。
+                monthly_backspace_counts[key].append(
+                    float(self._safe_int(r.get("backspaceCount")))
+                )
                 # Phase 75-part1：逐周期总标顶次数——各场 biaoDingCount 原值
                 # 相加（int；缺失 / 非法 / 负值不计入，与速度同款守卫）。
                 biao_dings = r.get("biaoDingCount")
@@ -1959,6 +2059,18 @@ class TypingHistoryGateway:
                     # corrections（各场 correctionCount 原值的和）——修正次数只计回改动作，
                     # 退格次数只计退格键。
                     "backspaces": monthly_backspaces.get(key, 0),
+                    # Phase 93-part1：逐周期平均退格次数（次）——周期内各场
+                    # backspaceCount 原值的均值，取整 1 位小数；无有效场的周期
+                    # 为 0.0，不由字数、总击键数、总修正次数或总退格次数反推，不是逐周期总退格次数
+                    # backspaces（各场 backspaceCount 原值的和，int，见 ADR-295）——
+                    # backspaces 是周期退格总量，avgBackspaces 是各场退格次数的
+                    # 典型水平；与逐周期 avgCorrections 同款均值口径（见 ADR-329），仅字段不同；
+                    # 新增各粒度 backspace_counts 收集列表（缺失 / 非法 / 负值由 _safe_int
+                    # 钳制为 0 计入分母，与总量 backspaces 的 isinstance ≥ 0 守卫不同，
+                    # 见 ADR-333）。
+                    "avgBackspaces": self._mean_backspaces(
+                        monthly_backspace_counts.get(key, [])
+                    ),
                     # Phase 75-part1：逐周期总标顶次数（次）——周期内各场
                     # biaoDingCount 原值的和，int；无有效标顶的周期为 0，
                     # 不由字数、总击键数、总修正次数、总退格次数或平均速度反推，不是逐周期总退格次数
@@ -2530,6 +2642,26 @@ class TypingHistoryGateway:
         if not correction_counts:
             return 0.0
         return round(max(correction_counts), 1)
+
+    @staticmethod
+    def _mean_backspaces(backspace_counts: list[float]) -> float:
+        """逐周期平均退格次数（次）：周期内各场 backspaceCount 原值的均值，取整 1 位小数。
+
+        与 _mean_corrections 同口径（各场原值均值，仅字段不同）；无有效
+        场的周期为 0.0，不由字数、总击键数、总修正次数或总退格次数反推；不是逐周期总退格次数
+        backspaces（各场 backspaceCount 原值的和，int，见 ADR-295）——
+        backspaces 是周期退格总量，avgBackspaces 是各场退格次数的
+        典型水平；0.0 计入均值——backspaceCount 记 0 是落库值本身
+        （见 metrics.py 注册表「退格」），与 _mean_error_chars 同款
+        （含 0.0 的场取均值，见 ADR-325）；收集用 _safe_int 钳制
+        （缺失 / 非法 / 负值记 0 计入分母），与总量 backspaces 的
+        isinstance ≥ 0 守卫不同——总量跳过非法场，均值计入钳制后的 0，
+        两者之和一致（非法场对总量贡献 0），均值 × 场次恒等于总量
+        （取整 1 位小数后至多差 0.05 × 场次，见 ADR-333）（Phase 93-part1）。
+        """
+        if not backspace_counts:
+            return 0.0
+        return round(sum(backspace_counts) / len(backspace_counts), 1)
 
     @staticmethod
     def _extract_date_key(date_str: Any) -> str | None:
