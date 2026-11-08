@@ -122,6 +122,8 @@ class TestGatewayTrendCarriesTimeSeconds:
             # peakEffectiveSpeed（周期内各场有效速度派生值的最大值，取整 1 位小数）。
             # Phase 86 演进：趋势项键集自 ADR-319 起恰二十八项，新增逐周期
             # peakAccuracy（周期内各场正确率派生值的最大值，取整 1 位小数）。
+            # Phase 87 演进：趋势项键集自 ADR-321 起恰二十九项，新增逐周期
+            # peakWordTypingRate（周期内各场 wordTypingRate 原值的最大值，取整 1 位小数）。
             assert all(
                 set(item)
                 == {
@@ -153,6 +155,7 @@ class TestGatewayTrendCarriesTimeSeconds:
                     "avgEffectiveSpeed",
                     "peakEffectiveSpeed",
                     "peakAccuracy",
+                    "peakWordTypingRate",
                 }
                 for item in trend
             )
@@ -197,7 +200,7 @@ class TestTrendChartMetricToggle:
         # 字数与错误字均为整数 "%d"。
         assert (
             # Phase 56 演进：刻度格式自 ADR-259 起耗时、正确率与速度刻度一位小数，字数、错误字与正确字均为整数 "%d"。
-            'property string axisLabelFormat: (metricIndex === 16 || metricIndex === 18 || metricIndex === 19) ? "%.2f" : (metricIndex === 1 || metricIndex === 4 || metricIndex === 5 || metricIndex === 7 || metricIndex === 8 || metricIndex === 9 || metricIndex === 10 || metricIndex === 11 || metricIndex === 17 || metricIndex === 20 || metricIndex === 21 || metricIndex === 22 || metricIndex === 23 || metricIndex === 24 || metricIndex === 25) ? "%.1f" : "%d"'
+            'property string axisLabelFormat: (metricIndex === 16 || metricIndex === 18 || metricIndex === 19) ? "%.2f" : (metricIndex === 1 || metricIndex === 4 || metricIndex === 5 || metricIndex === 7 || metricIndex === 8 || metricIndex === 9 || metricIndex === 10 || metricIndex === 11 || metricIndex === 17 || metricIndex === 20 || metricIndex === 21 || metricIndex === 22 || metricIndex === 23 || metricIndex === 24 || metricIndex === 25 || metricIndex === 26) ? "%.1f" : "%d"'
             in code
         )
         assert "labelFormat: trendChart.axisLabelFormat" in code
@@ -251,7 +254,9 @@ class TestTrendChartMetricToggle:
             '                            ? qsTr("平均有效速度")\n'
             "                            : trendChart.metricIndex === 24\n"
             '                            ? qsTr("峰值有效速度")\n'
-            '                            : qsTr("峰值正确率")' in code
+            "                            : trendChart.metricIndex === 25\n"
+            '                            ? qsTr("峰值正确率")\n'
+            '                            : qsTr("峰值打词率")' in code
         )
         # 耗时分支读逐周期 timeSeconds 原值，缺失以 0 兜底。
         assert (

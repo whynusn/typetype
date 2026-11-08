@@ -149,7 +149,7 @@ class TypingHistoryGateway:
         }
 
     def get_trend(self, period: str = "day") -> list[dict[str, Any]]:
-        """返回指定粒度的趋势（字数 / 总耗时 / 错误字数 / 正确字数 / 正确率 / 速度 / 最高速度 / 场次 / 平均键准 / 场内峰值速度 / 平均峰值速度 / 平均正确率 / 总击键数 / 总修正次数 / 总退格次数 / 总标顶次数 / 平均码长 / 平均打词率 / 峰值码长 / 平均峰值码长 / 峰值击键 / 平均峰值击键 / 平均击键 / 平均有效速度 / 峰值有效速度 / 峰值正确率，按时间升序）。"""
+        """返回指定粒度的趋势（字数 / 总耗时 / 错误字数 / 正确字数 / 正确率 / 速度 / 最高速度 / 场次 / 平均键准 / 场内峰值速度 / 平均峰值速度 / 平均正确率 / 总击键数 / 总修正次数 / 总退格次数 / 总标顶次数 / 平均码长 / 平均打词率 / 峰值码长 / 平均峰值码长 / 峰值击键 / 平均峰值击键 / 平均击键 / 平均有效速度 / 峰值有效速度 / 峰值正确率 / 峰值打词率，按时间升序）。"""
         if period == "hour":
             return self._get_hourly_trend()
         if period == "week":
@@ -562,6 +562,17 @@ class TypingHistoryGateway:
                     # 仅字段不同；复用 Phase 71 已收集的各粒度 accuracies 列表，
                     # 不新增遍历。
                     "peakAccuracy": self._max_accuracy(daily_accuracies.get(key, [])),
+                    # Phase 87-part1：逐周期峰值打词率（%）——周期内各场
+                    # wordTypingRate 原值的最大值，取整 1 位小数；无有效打词率的周期
+                    # 为 0.0，不由字数或总击键数反推，不是逐周期平均打词率
+                    # avgWordTypingRate（周期内各场 wordTypingRate 原值的均值）——
+                    # 平均打词率是各场打词率的典型水平，峰值打词率是周期内单场
+                    # 最佳打词率；与逐周期 peakSpeed 同款峰值口径（见 ADR-275），
+                    # 仅字段不同；复用 Phase 77 已收集的各粒度 word_typing_rates 列表，
+                    # 不新增遍历。
+                    "peakWordTypingRate": self._max_word_typing_rate(
+                        daily_word_typing_rates.get(key, [])
+                    ),
                     # Phase 61-part1：逐周期场次——落入该周期的记录条数，
                     # int，无记录的周期为 0，不由字数或总耗时反推。
                     "sessions": daily_sessions.get(key, 0),
@@ -954,6 +965,17 @@ class TypingHistoryGateway:
                     # 仅字段不同；复用 Phase 71 已收集的各粒度 accuracies 列表，
                     # 不新增遍历。
                     "peakAccuracy": self._max_accuracy(hourly_accuracies.get(key, [])),
+                    # Phase 87-part1：逐周期峰值打词率（%）——周期内各场
+                    # wordTypingRate 原值的最大值，取整 1 位小数；无有效打词率的周期
+                    # 为 0.0，不由字数或总击键数反推，不是逐周期平均打词率
+                    # avgWordTypingRate（周期内各场 wordTypingRate 原值的均值）——
+                    # 平均打词率是各场打词率的典型水平，峰值打词率是周期内单场
+                    # 最佳打词率；与逐周期 peakSpeed 同款峰值口径（见 ADR-275），
+                    # 仅字段不同；复用 Phase 77 已收集的各粒度 word_typing_rates 列表，
+                    # 不新增遍历。
+                    "peakWordTypingRate": self._max_word_typing_rate(
+                        hourly_word_typing_rates.get(key, [])
+                    ),
                     "sessions": hourly_sessions.get(key, 0),
                 }
             )
@@ -1346,6 +1368,17 @@ class TypingHistoryGateway:
                     # 仅字段不同；复用 Phase 71 已收集的各粒度 accuracies 列表，
                     # 不新增遍历。
                     "peakAccuracy": self._max_accuracy(weekly_accuracies.get(key, [])),
+                    # Phase 87-part1：逐周期峰值打词率（%）——周期内各场
+                    # wordTypingRate 原值的最大值，取整 1 位小数；无有效打词率的周期
+                    # 为 0.0，不由字数或总击键数反推，不是逐周期平均打词率
+                    # avgWordTypingRate（周期内各场 wordTypingRate 原值的均值）——
+                    # 平均打词率是各场打词率的典型水平，峰值打词率是周期内单场
+                    # 最佳打词率；与逐周期 peakSpeed 同款峰值口径（见 ADR-275），
+                    # 仅字段不同；复用 Phase 77 已收集的各粒度 word_typing_rates 列表，
+                    # 不新增遍历。
+                    "peakWordTypingRate": self._max_word_typing_rate(
+                        weekly_word_typing_rates.get(key, [])
+                    ),
                     "sessions": weekly_sessions.get(key, 0),
                 }
             )
@@ -1736,6 +1769,17 @@ class TypingHistoryGateway:
                     # 仅字段不同；复用 Phase 71 已收集的各粒度 accuracies 列表，
                     # 不新增遍历。
                     "peakAccuracy": self._max_accuracy(monthly_accuracies.get(key, [])),
+                    # Phase 87-part1：逐周期峰值打词率（%）——周期内各场
+                    # wordTypingRate 原值的最大值，取整 1 位小数；无有效打词率的周期
+                    # 为 0.0，不由字数或总击键数反推，不是逐周期平均打词率
+                    # avgWordTypingRate（周期内各场 wordTypingRate 原值的均值）——
+                    # 平均打词率是各场打词率的典型水平，峰值打词率是周期内单场
+                    # 最佳打词率；与逐周期 peakSpeed 同款峰值口径（见 ADR-275），
+                    # 仅字段不同；复用 Phase 77 已收集的各粒度 word_typing_rates 列表，
+                    # 不新增遍历。
+                    "peakWordTypingRate": self._max_word_typing_rate(
+                        monthly_word_typing_rates.get(key, [])
+                    ),
                     "sessions": monthly_sessions.get(key, 0),
                 }
             )
@@ -1927,6 +1971,22 @@ class TypingHistoryGateway:
         if not word_typing_rates:
             return 0.0
         return round(sum(word_typing_rates) / len(word_typing_rates), 1)
+
+    @staticmethod
+    def _max_word_typing_rate(word_typing_rates: list[float]) -> float:
+        """逐周期峰值打词率（%）：周期内各场 wordTypingRate 原值的最大值，取整 1 位小数。
+
+        与 _max_peak_speed 同口径（各场峰值原值取最大，仅字段不同）；无有效
+        打词率的周期为 0.0，不由字数或总击键数反推；不是逐周期平均打词率
+        avgWordTypingRate（周期内各场 wordTypingRate 原值的均值，见 ADR-301）——
+        平均打词率是各场打词率的典型水平，峰值打词率是周期内单场最佳打词率；
+        复用 Phase 77 已收集的 word_typing_rates 列表，不新增收集字典
+        （与 _mean_peak_speed 复用 Phase 66 列表同款，见 ADR-285）
+        （Phase 87-part1）。
+        """
+        if not word_typing_rates:
+            return 0.0
+        return round(max(word_typing_rates), 1)
 
     @staticmethod
     def _min_peak_code_length(peak_code_lengths: list[float]) -> float:

@@ -24,7 +24,7 @@ Phase 78-part1 的逐周期峰值码长是各场 `peakCodeLength` 原值的最�
 3.0，峰值 3.0 → 1.5 后保持 1.5，变大不抬高峰值）、未出现峰值时两份
 输出均为 0.0、有限峰值 1.5 两份输出直通、历史记录键顺序
 `peakKeyStroke → peakCodeLength → slowChars` 不动、趋势图第十九项
-“峰值码长”指标名与二十六指标 / 二十八键原样不动、成绩文本“峰值…”
+“峰值码长”指标名与二十七指标 / 二十九键原样不动、成绩文本“峰值…”
 组合项原样不动、既有十二卡与十列与邻面原样不动。
 多设备水位同步与 52dazi 官方格式仍未做：前者口径未定——现有水位是每行
 最后一次导出时间，不是全局版本号，缺的是多设备之间增量同步的范围定义，
@@ -114,6 +114,7 @@ METRIC_LABELS = [
     "平均有效速度",
     "峰值有效速度",
     "峰值正确率",
+    "峰值打词率",
 ]
 
 CARD_LABELS = [
@@ -173,6 +174,7 @@ TREND_KEY_SET = {
     "avgEffectiveSpeed",
     "peakEffectiveSpeed",
     "peakAccuracy",
+    "peakWordTypingRate",
 }
 
 
@@ -333,7 +335,7 @@ class TestPeakCodeLengthMinSemantics:
 
 
 class TestTrendChartPeakCodeLengthMetricUntouched:
-    def test_metric_selector_still_has_twenty_six_items_in_order(
+    def test_metric_selector_still_has_twenty_seven_items_in_order(
         self,
     ) -> None:
         code = _code(_read(TREND))
@@ -344,9 +346,9 @@ class TestTrendChartPeakCodeLengthMetricUntouched:
             for label in METRIC_LABELS
         ]
         assert positions == sorted(positions), (
-            "二十六指标顺序必须为字数 / 耗时 / 错误字 / 正确字 / 正确率 / "
+            "二十七指标顺序必须为字数 / 耗时 / 错误字 / 正确字 / 正确率 / "
             "速度 / 场次 / 最高速度 / 键准 / 峰值速度 / 平均峰值速度 / "
-            "平均正确率 / 总击键数 / 总修正次数 / 总退格次数 / 总标顶次数 / 平均码长 / 平均打词率 / 峰值码长 / 平均峰值码长 / 峰值击键 / 平均峰值击键 / 平均击键 / 平均有效速度 / 峰值有效速度 / 峰值正确率，峰值码长仍为第十九项"
+            "平均正确率 / 总击键数 / 总修正次数 / 总退格次数 / 总标顶次数 / 平均码长 / 平均打词率 / 峰值码长 / 平均峰值码长 / 峰值击键 / 平均峰值击键 / 平均击键 / 平均有效速度 / 峰值有效速度 / 峰值正确率 / 峰值打词率，峰值码长仍为第十九项"
         )
         assert "property int metricIndex: trendMetricSelector.currentIndex" in code
 
@@ -369,7 +371,7 @@ class TestTrendChartPeakCodeLengthMetricUntouched:
         # 平均峰值码长仍为 metricIndex === 19 走 "%.2f" 分支；
         # 平均码长仍为 metricIndex === 16 走 "%.2f" 分支。
         assert (
-            'property string axisLabelFormat: (metricIndex === 16 || metricIndex === 18 || metricIndex === 19) ? "%.2f" : (metricIndex === 1 || metricIndex === 4 || metricIndex === 5 || metricIndex === 7 || metricIndex === 8 || metricIndex === 9 || metricIndex === 10 || metricIndex === 11 || metricIndex === 17 || metricIndex === 20 || metricIndex === 21 || metricIndex === 22 || metricIndex === 23 || metricIndex === 24 || metricIndex === 25) ? "%.1f" : "%d"'
+            'property string axisLabelFormat: (metricIndex === 16 || metricIndex === 18 || metricIndex === 19) ? "%.2f" : (metricIndex === 1 || metricIndex === 4 || metricIndex === 5 || metricIndex === 7 || metricIndex === 8 || metricIndex === 9 || metricIndex === 10 || metricIndex === 11 || metricIndex === 17 || metricIndex === 20 || metricIndex === 21 || metricIndex === 22 || metricIndex === 23 || metricIndex === 24 || metricIndex === 25 || metricIndex === 26) ? "%.1f" : "%d"'
             in code
         )
         assert "labelFormat: trendChart.axisLabelFormat" in code
@@ -399,7 +401,7 @@ class TestTrendChartPeakCodeLengthMetricUntouched:
             "values.push(item && item.avgPeakCodeLength ? Number(item.avgPeakCodeLength) : 0)"
         )
 
-    def test_trend_key_set_still_exactly_twenty_eight(self) -> None:
+    def test_trend_key_set_still_exactly_twenty_nine(self) -> None:
         gateway = TypingHistoryGateway(
             InMemoryTypingHistoryStore(
                 [

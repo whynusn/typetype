@@ -18,7 +18,7 @@ history_key="peakSpeed" 落库，_normalize_record 以 _safe_float
 的最大值；不是最高速度 maxSpeed——maxSpeed 是各场 speed 原值的最大值，
 peakSpeed 是单场内的峰值速度）；趋势项键集自此恰为 {date, period, chars,
 timeSeconds, errorChars, correctChars, accuracy, speed, maxSpeed,
-sessions, keyAccuracy, peakSpeed, avgPeakSpeed, avgAccuracy, keyStrokes, corrections, backspaces, biaoDings, avgCodeLength, avgWordTypingRate, peakCodeLength, avgPeakCodeLength, peakKeyStroke, avgPeakKeyStroke, avgKeyStroke, avgEffectiveSpeed, peakEffectiveSpeed, peakAccuracy} 二十八项；ProfileTrendChart 指标切换补
+sessions, keyAccuracy, peakSpeed, avgPeakSpeed, avgAccuracy, keyStrokes, corrections, backspaces, biaoDings, avgCodeLength, avgWordTypingRate, peakCodeLength, avgPeakCodeLength, peakKeyStroke, avgPeakKeyStroke, avgKeyStroke, avgEffectiveSpeed, peakEffectiveSpeed, peakAccuracy, peakWordTypingRate} 二十九项；ProfileTrendChart 指标切换补
 第十项“峰值速度”（字数 / 耗时 / 错误字 / 正确字 / 正确率 / 速度 / 场次 /
 最高速度 / 键准 / 峰值速度，缺省字数，纯展示切换、不调桥接）→ 同一柱状图
 按指标切换：绘图值（峰值速度读逐周期 peakSpeed 原值，缺失以 0 兜底）、
@@ -87,6 +87,7 @@ METRIC_LABELS = [
     "平均有效速度",
     "峰值有效速度",
     "峰值正确率",
+    "峰值打词率",
 ]
 TREND_KEYS = {
     "date",
@@ -117,6 +118,7 @@ TREND_KEYS = {
     "avgEffectiveSpeed",
     "peakEffectiveSpeed",
     "peakAccuracy",
+    "peakWordTypingRate",
 }
 
 
@@ -323,7 +325,7 @@ class TestTrendChartPeakSpeedMetric:
             for label in METRIC_LABELS
         ]
         assert positions == sorted(positions), (
-            "二十六指标顺序必须为字数 / 耗时 / 错误字 / 正确字 / 正确率 / 速度 / 场次 / 最高速度 / 键准 / 峰值速度 / 平均峰值速度 / 平均正确率 / 总击键数 / 总修正次数 / 总退格次数 / 总标顶次数 / 平均码长 / 平均打词率 / 峰值码长 / 平均峰值码长 / 峰值击键 / 平均峰值击键 / 平均击键 / 平均有效速度 / 峰值有效速度 / 峰值正确率"
+            "二十七指标顺序必须为字数 / 耗时 / 错误字 / 正确字 / 正确率 / 速度 / 场次 / 最高速度 / 键准 / 峰值速度 / 平均峰值速度 / 平均正确率 / 总击键数 / 总修正次数 / 总退格次数 / 总标顶次数 / 平均码长 / 平均打词率 / 峰值码长 / 平均峰值码长 / 峰值击键 / 平均峰值击键 / 平均击键 / 平均有效速度 / 峰值有效速度 / 峰值正确率 / 峰值打词率"
         )
         assert "property int metricIndex: trendMetricSelector.currentIndex" in code
 
@@ -334,7 +336,7 @@ class TestTrendChartPeakSpeedMetric:
         # 峰值速度刻度为一位小数 "%.1f"：耗时 / 正确率 / 速度 / 最高速度 /
         # 键准亦然，字数、错误字、正确字与场次仍为整数 "%d"。
         assert (
-            'property string axisLabelFormat: (metricIndex === 16 || metricIndex === 18 || metricIndex === 19) ? "%.2f" : (metricIndex === 1 || metricIndex === 4 || metricIndex === 5 || metricIndex === 7 || metricIndex === 8 || metricIndex === 9 || metricIndex === 10 || metricIndex === 11 || metricIndex === 17 || metricIndex === 20 || metricIndex === 21 || metricIndex === 22 || metricIndex === 23 || metricIndex === 24 || metricIndex === 25) ? "%.1f" : "%d"'
+            'property string axisLabelFormat: (metricIndex === 16 || metricIndex === 18 || metricIndex === 19) ? "%.2f" : (metricIndex === 1 || metricIndex === 4 || metricIndex === 5 || metricIndex === 7 || metricIndex === 8 || metricIndex === 9 || metricIndex === 10 || metricIndex === 11 || metricIndex === 17 || metricIndex === 20 || metricIndex === 21 || metricIndex === 22 || metricIndex === 23 || metricIndex === 24 || metricIndex === 25 || metricIndex === 26) ? "%.1f" : "%d"'
             in code
         )
         assert "Number(displayData[i].peakSpeed)" in code
@@ -386,7 +388,9 @@ class TestTrendChartPeakSpeedMetric:
             '                            ? qsTr("平均有效速度")\n'
             "                            : trendChart.metricIndex === 24\n"
             '                            ? qsTr("峰值有效速度")\n'
-            '                            : qsTr("峰值正确率")' in code
+            "                            : trendChart.metricIndex === 25\n"
+            '                            ? qsTr("峰值正确率")\n'
+            '                            : qsTr("峰值打词率")' in code
         )
         # 柱色链只有错误字（2）警示色、正确字（3）成功色，其余
         # （含峰值速度）均走主色 primaryColor。

@@ -19,10 +19,10 @@ Bridge / 快照 / 页面零改动；get_trend docstring 顺手补全平均击键
 
 本收口不新增任何生产代码与统计口径，只把 part1 既定范围固化为自动化
 门禁并宣告 Phase 84 完成：门禁覆盖 ADR-315/316 各一篇、网关四粒度
-二十八键与平均有效速度均值口径与峰值有效速度最大值口径（含鉴别例 36.7 vs 23.3、非周期乘积、
+二十九键与平均有效速度均值口径与峰值有效速度最大值口径（含鉴别例 36.7 vs 23.3、非周期乘积、
 守卫与 0.0 计入）、有效速度不落库历史记录、单场 effectiveSpeed 公式、
-趋势图二十六指标顺序与峰值有效速度轴上限 / 刻度 / 柱标签 / 绘图值、
-其余二十五指标原样不动、快照下发链路与统计卡片十二卡与最近成绩表
+趋势图二十七指标顺序与峰值有效速度轴上限 / 刻度 / 柱标签 / 绘图值、
+其余二十六指标原样不动、快照下发链路与统计卡片十二卡与最近成绩表
 十列与设置页按日趋势与成绩文本原样不动。
 多设备水位同步与 52dazi 官方格式仍未做：前者口径未定——现有水位是每行
 最后一次导出时间，不是全局版本号，缺的是多设备之间增量同步的范围定义，
@@ -85,6 +85,7 @@ METRIC_LABELS = [
     "平均有效速度",
     "峰值有效速度",
     "峰值正确率",
+    "峰值打词率",
 ]
 
 CARD_LABELS = [
@@ -144,6 +145,7 @@ TREND_KEY_SET = {
     "avgEffectiveSpeed",
     "peakEffectiveSpeed",
     "peakAccuracy",
+    "peakWordTypingRate",
 }
 
 # Phase 84-part1 鉴别例（见 ADR-315）：两天字数同为 300、周期正确率同为
@@ -522,7 +524,7 @@ class TestAvgEffectiveSpeedMeanSemantics:
 
 
 class TestTrendChartAvgEffectiveSpeedMetricGate:
-    def test_metric_selector_has_twenty_six_items_in_order(self) -> None:
+    def test_metric_selector_has_twenty_seven_items_in_order(self) -> None:
         code = _code(_read(TREND))
         assert "id: trendMetricSelector" in code
         assert "currentIndex: 0" in code
@@ -531,9 +533,9 @@ class TestTrendChartAvgEffectiveSpeedMetricGate:
             for label in METRIC_LABELS
         ]
         assert positions == sorted(positions), (
-            "二十六指标顺序必须为字数 / 耗时 / 错误字 / 正确字 / 正确率 / "
+            "二十七指标顺序必须为字数 / 耗时 / 错误字 / 正确字 / 正确率 / "
             "速度 / 场次 / 最高速度 / 键准 / 峰值速度 / 平均峰值速度 / "
-            "平均正确率 / 总击键数 / 总修正次数 / 总退格次数 / 总标顶次数 / 平均码长 / 平均打词率 / 峰值码长 / 平均峰值码长 / 峰值击键 / 平均峰值击键 / 平均击键 / 平均有效速度 / 峰值有效速度 / 峰值正确率，平均有效速度仍为第二十四项"
+            "平均正确率 / 总击键数 / 总修正次数 / 总退格次数 / 总标顶次数 / 平均码长 / 平均打词率 / 峰值码长 / 平均峰值码长 / 峰值击键 / 平均峰值击键 / 平均击键 / 平均有效速度 / 峰值有效速度 / 峰值正确率 / 峰值打词率，平均有效速度仍为第二十四项"
         )
         assert "property int metricIndex: trendMetricSelector.currentIndex" in code
 
@@ -552,7 +554,9 @@ class TestTrendChartAvgEffectiveSpeedMetricGate:
             "                ? Math.max(10, Math.ceil(maxAvgEffectiveSpeed * 1.15))\n"
             "                : metricIndex === 24\n"
             "                ? Math.max(10, Math.ceil(maxPeakEffectiveSpeed * 1.15))\n"
-            "                : Math.min(100, Math.max(5, Math.ceil(maxPeakAccuracy * 1.15)))"
+            "                : metricIndex === 25\n"
+            "                ? Math.min(100, Math.max(5, Math.ceil(maxPeakAccuracy * 1.15)))\n"
+            "                : Math.min(100, Math.max(5, Math.ceil(maxPeakWordTypingRate * 1.15)))"
             in code
         )
         # 平均有效速度刻度为一位小数 "%.1f"：metricIndex === 23 走 "%.1f" 分支；峰值有效速度刻度为一位小数 "%.1f"：metricIndex === 24 走 "%.1f" 分支；
@@ -560,7 +564,7 @@ class TestTrendChartAvgEffectiveSpeedMetricGate:
         # 20、平均打词率仍为 17 走一位小数；平均峰值码长仍为 19、峰值码长仍为
         # 18、平均码长仍为 16 走两位小数 "%.2f"；计数指标仍为整数 "%d"。
         assert (
-            'property string axisLabelFormat: (metricIndex === 16 || metricIndex === 18 || metricIndex === 19) ? "%.2f" : (metricIndex === 1 || metricIndex === 4 || metricIndex === 5 || metricIndex === 7 || metricIndex === 8 || metricIndex === 9 || metricIndex === 10 || metricIndex === 11 || metricIndex === 17 || metricIndex === 20 || metricIndex === 21 || metricIndex === 22 || metricIndex === 23 || metricIndex === 24 || metricIndex === 25) ? "%.1f" : "%d"'
+            'property string axisLabelFormat: (metricIndex === 16 || metricIndex === 18 || metricIndex === 19) ? "%.2f" : (metricIndex === 1 || metricIndex === 4 || metricIndex === 5 || metricIndex === 7 || metricIndex === 8 || metricIndex === 9 || metricIndex === 10 || metricIndex === 11 || metricIndex === 17 || metricIndex === 20 || metricIndex === 21 || metricIndex === 22 || metricIndex === 23 || metricIndex === 24 || metricIndex === 25 || metricIndex === 26) ? "%.1f" : "%d"'
             in code
         )
         assert "labelFormat: trendChart.axisLabelFormat" in code
@@ -576,7 +580,9 @@ class TestTrendChartAvgEffectiveSpeedMetricGate:
             '                            ? qsTr("平均有效速度")\n'
             "                            : trendChart.metricIndex === 24\n"
             '                            ? qsTr("峰值有效速度")\n'
-            '                            : qsTr("峰值正确率")' in code
+            "                            : trendChart.metricIndex === 25\n"
+            '                            ? qsTr("峰值正确率")\n'
+            '                            : qsTr("峰值打词率")' in code
         )
         # 绘图值：平均有效速度读逐周期 avgEffectiveSpeed 原值，缺失以 0 兜底，
         # 且在平均击键绘图值之后。
@@ -594,7 +600,7 @@ class TestTrendChartAvgEffectiveSpeedMetricGate:
         assert "systemSuccessColor" in code
         assert "systemCriticalColor" in code
 
-    def test_other_twenty_five_branches_unchanged(self) -> None:
+    def test_other_twenty_six_branches_unchanged(self) -> None:
         code = _code(_read(TREND))
         assert "property real maxChars" in code
         assert "Math.ceil(maxChars * 1.15)" in code
@@ -648,6 +654,8 @@ class TestTrendChartAvgEffectiveSpeedMetricGate:
         assert "Math.max(10, Math.ceil(maxAvgEffectiveSpeed * 1.15))" in code
         assert "property real maxPeakEffectiveSpeed" in code
         assert "Math.max(10, Math.ceil(maxPeakEffectiveSpeed * 1.15))" in code
+        assert "property real maxPeakAccuracy" in code
+        assert "Math.min(100, Math.max(5, Math.ceil(maxPeakAccuracy * 1.15)))" in code
         assert "id: trendRangeSelector" in code
         assert "currentIndex: 1" in code
         assert '["hour", "day", "week", "month"][currentIndex]' in code
