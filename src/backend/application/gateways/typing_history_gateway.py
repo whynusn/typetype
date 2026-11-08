@@ -149,7 +149,7 @@ class TypingHistoryGateway:
         }
 
     def get_trend(self, period: str = "day") -> list[dict[str, Any]]:
-        """返回指定粒度的趋势（字数 / 总耗时 / 错误字数 / 正确字数 / 正确率 / 速度 / 最高速度 / 场次 / 平均键准 / 场内峰值速度 / 平均峰值速度 / 平均正确率 / 总击键数 / 总修正次数 / 总退格次数 / 总标顶次数 / 平均码长 / 平均打词率 / 峰值码长 / 平均峰值码长 / 峰值击键 / 平均峰值击键 / 平均击键 / 平均有效速度 / 峰值有效速度 / 峰值正确率 / 峰值打词率，按时间升序）。"""
+        """返回指定粒度的趋势（字数 / 总耗时 / 错误字数 / 正确字数 / 正确率 / 速度 / 最高速度 / 场次 / 平均键准 / 场内峰值速度 / 平均峰值速度 / 平均正确率 / 总击键数 / 总修正次数 / 总退格次数 / 总标顶次数 / 平均码长 / 平均打词率 / 峰值码长 / 平均峰值码长 / 峰值击键 / 平均峰值击键 / 平均击键 / 平均有效速度 / 峰值有效速度 / 峰值正确率 / 峰值打词率 / 峰值键准，按时间升序）。"""
         if period == "hour":
             return self._get_hourly_trend()
         if period == "week":
@@ -573,6 +573,17 @@ class TypingHistoryGateway:
                     "peakWordTypingRate": self._max_word_typing_rate(
                         daily_word_typing_rates.get(key, [])
                     ),
+                    # Phase 88-part1：逐周期峰值键准（%）——周期内各场
+                    # keyAccuracy 原值的最大值，取整 1 位小数；无有效键准的周期
+                    # 为 0.0，不由字数或正确率反推，不是逐周期平均键准
+                    # keyAccuracy（周期内各场 keyAccuracy 原值的均值）——
+                    # 平均键准是各场键准的典型水平，峰值键准是周期内单场
+                    # 最佳键准；与逐周期 peakSpeed 同款峰值口径（见 ADR-275），
+                    # 仅字段不同；复用 Phase 63 已收集的各粒度 key_accuracies 列表，
+                    # 不新增遍历。
+                    "peakKeyAccuracy": self._max_key_accuracy(
+                        daily_key_accuracies.get(key, [])
+                    ),
                     # Phase 61-part1：逐周期场次——落入该周期的记录条数，
                     # int，无记录的周期为 0，不由字数或总耗时反推。
                     "sessions": daily_sessions.get(key, 0),
@@ -975,6 +986,17 @@ class TypingHistoryGateway:
                     # 不新增遍历。
                     "peakWordTypingRate": self._max_word_typing_rate(
                         hourly_word_typing_rates.get(key, [])
+                    ),
+                    # Phase 88-part1：逐周期峰值键准（%）——周期内各场
+                    # keyAccuracy 原值的最大值，取整 1 位小数；无有效键准的周期
+                    # 为 0.0，不由字数或正确率反推，不是逐周期平均键准
+                    # keyAccuracy（周期内各场 keyAccuracy 原值的均值）——
+                    # 平均键准是各场键准的典型水平，峰值键准是周期内单场
+                    # 最佳键准；与逐周期 peakSpeed 同款峰值口径（见 ADR-275），
+                    # 仅字段不同；复用 Phase 63 已收集的各粒度 key_accuracies 列表，
+                    # 不新增遍历。
+                    "peakKeyAccuracy": self._max_key_accuracy(
+                        hourly_key_accuracies.get(key, [])
                     ),
                     "sessions": hourly_sessions.get(key, 0),
                 }
@@ -1379,6 +1401,17 @@ class TypingHistoryGateway:
                     "peakWordTypingRate": self._max_word_typing_rate(
                         weekly_word_typing_rates.get(key, [])
                     ),
+                    # Phase 88-part1：逐周期峰值键准（%）——周期内各场
+                    # keyAccuracy 原值的最大值，取整 1 位小数；无有效键准的周期
+                    # 为 0.0，不由字数或正确率反推，不是逐周期平均键准
+                    # keyAccuracy（周期内各场 keyAccuracy 原值的均值）——
+                    # 平均键准是各场键准的典型水平，峰值键准是周期内单场
+                    # 最佳键准；与逐周期 peakSpeed 同款峰值口径（见 ADR-275），
+                    # 仅字段不同；复用 Phase 63 已收集的各粒度 key_accuracies 列表，
+                    # 不新增遍历。
+                    "peakKeyAccuracy": self._max_key_accuracy(
+                        weekly_key_accuracies.get(key, [])
+                    ),
                     "sessions": weekly_sessions.get(key, 0),
                 }
             )
@@ -1780,6 +1813,17 @@ class TypingHistoryGateway:
                     "peakWordTypingRate": self._max_word_typing_rate(
                         monthly_word_typing_rates.get(key, [])
                     ),
+                    # Phase 88-part1：逐周期峰值键准（%）——周期内各场
+                    # keyAccuracy 原值的最大值，取整 1 位小数；无有效键准的周期
+                    # 为 0.0，不由字数或正确率反推，不是逐周期平均键准
+                    # keyAccuracy（周期内各场 keyAccuracy 原值的均值）——
+                    # 平均键准是各场键准的典型水平，峰值键准是周期内单场
+                    # 最佳键准；与逐周期 peakSpeed 同款峰值口径（见 ADR-275），
+                    # 仅字段不同；复用 Phase 63 已收集的各粒度 key_accuracies 列表，
+                    # 不新增遍历。
+                    "peakKeyAccuracy": self._max_key_accuracy(
+                        monthly_key_accuracies.get(key, [])
+                    ),
                     "sessions": monthly_sessions.get(key, 0),
                 }
             )
@@ -1877,6 +1921,22 @@ class TypingHistoryGateway:
         if not key_accuracies:
             return 0.0
         return round(sum(key_accuracies) / len(key_accuracies), 1)
+
+    @staticmethod
+    def _max_key_accuracy(key_accuracies: list[float]) -> float:
+        """逐周期峰值键准（%）：周期内各场 keyAccuracy 原值的最大值，取整 1 位小数。
+
+        与 _max_accuracy 同口径（各场原值取最大，仅字段不同）；无有效
+        键准的周期为 0.0，不由字数或正确率反推；不是逐周期平均键准
+        keyAccuracy（周期内各场 keyAccuracy 原值的均值，见 ADR-273）——
+        平均键准是各场键准的典型水平，峰值键准是周期内单场最佳键准；
+        复用 Phase 63 已收集的 key_accuracies 列表，不新增收集字典
+        （与 _mean_peak_speed 复用 Phase 66 列表同款，见 ADR-285）
+        （Phase 88-part1）。
+        """
+        if not key_accuracies:
+            return 0.0
+        return round(max(key_accuracies), 1)
 
     @staticmethod
     def _max_speed(speeds: list[float]) -> float:

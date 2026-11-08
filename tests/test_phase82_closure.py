@@ -31,8 +31,8 @@ ADR-309 已言明平均峰值击键是各场峰值击键速率的均值，平均
 inf 转 0.0 的“无峰值”哨兵（见 ADR-305），与 `speed` 同款（含 0.0 的场取均值，见 ADR-259）；
 新增各粒度 `key_stroke_rates` 列表收集，不复用总击键数的 int 求和字典；
 趋势项键集自此恰为
-`{date, period, chars, timeSeconds, errorChars, correctChars, accuracy, speed, maxSpeed, sessions, keyAccuracy, peakSpeed, avgPeakSpeed, avgAccuracy, keyStrokes, corrections, backspaces, biaoDings, avgCodeLength, avgWordTypingRate, peakCodeLength, avgPeakCodeLength, peakKeyStroke, avgPeakKeyStroke, avgKeyStroke, avgEffectiveSpeed, peakEffectiveSpeed, peakAccuracy, peakWordTypingRate}`
-二十九项；`ProfileTrendChart` 指标切换补第二十三项“平均击键”（字数 /
+`{date, period, chars, timeSeconds, errorChars, correctChars, accuracy, speed, maxSpeed, sessions, keyAccuracy, peakSpeed, avgPeakSpeed, avgAccuracy, keyStrokes, corrections, backspaces, biaoDings, avgCodeLength, avgWordTypingRate, peakCodeLength, avgPeakCodeLength, peakKeyStroke, avgPeakKeyStroke, avgKeyStroke, avgEffectiveSpeed, peakEffectiveSpeed, peakAccuracy, peakWordTypingRate, peakKeyAccuracy}`
+三十项；`ProfileTrendChart` 指标切换补第二十三项“平均击键”（字数 /
 耗时 / 错误字 / 正确字 / 正确率 / 速度 / 场次 / 最高速度 / 键准 /
 峰值速度 / 平均峰值速度 / 平均正确率 / 总击键数 / 总修正次数 / 总退格次数 /
 总标顶次数 / 平均码长 / 平均打词率 / 峰值码长 / 平均峰值码长 / 峰值击键 / 平均峰值击键 / 平均击键，缺省字数，纯展示切换、不调桥接）→ 同一柱状图按指标切换：
@@ -107,6 +107,7 @@ METRIC_LABELS = [
     "峰值有效速度",
     "峰值正确率",
     "峰值打词率",
+    "峰值键准",
 ]
 CARD_LABELS = [
     "今日字数",
@@ -164,6 +165,7 @@ TREND_KEY_SET = {
     "peakEffectiveSpeed",
     "peakAccuracy",
     "peakWordTypingRate",
+    "peakKeyAccuracy",
 }
 
 
@@ -582,7 +584,7 @@ class TestGatewayAvgKeyStrokeCaliber:
         assert isinstance(trend[-1]["avgKeyStroke"], float)
         assert all(isinstance(item["avgKeyStroke"], float) for item in trend)
 
-    def test_all_four_granularities_carry_twenty_nine_key_set(self) -> None:
+    def test_all_four_granularities_carry_thirty_key_set(self) -> None:
         gateway = self._gateway(
             [
                 {
@@ -633,7 +635,7 @@ class TestGatewayAvgKeyStrokeCaliber:
 
 
 class TestTrendChartAvgKeyStrokeMetric:
-    def test_metric_selector_has_twenty_seven_items_in_order_defaults_to_chars(
+    def test_metric_selector_has_twenty_eight_items_in_order_defaults_to_chars(
         self,
     ) -> None:
         code = _code(_read(TREND))
@@ -644,9 +646,9 @@ class TestTrendChartAvgKeyStrokeMetric:
             for label in METRIC_LABELS
         ]
         assert positions == sorted(positions), (
-            "二十七指标顺序必须为字数 / 耗时 / 错误字 / 正确字 / 正确率 / "
+            "二十八指标顺序必须为字数 / 耗时 / 错误字 / 正确字 / 正确率 / "
             "速度 / 场次 / 最高速度 / 键准 / 峰值速度 / 平均峰值速度 / "
-            "平均正确率 / 总击键数 / 总修正次数 / 总退格次数 / 总标顶次数 / 平均码长 / 平均打词率 / 峰值码长 / 平均峰值码长 / 峰值击键 / 平均峰值击键 / 平均击键 / 平均有效速度 / 峰值有效速度 / 峰值正确率 / 峰值打词率，峰值打词率末位"
+            "平均正确率 / 总击键数 / 总修正次数 / 总退格次数 / 总标顶次数 / 平均码长 / 平均打词率 / 峰值码长 / 平均峰值码长 / 峰值击键 / 平均峰值击键 / 平均击键 / 平均有效速度 / 峰值有效速度 / 峰值正确率 / 峰值打词率 / 峰值键准，峰值键准末位"
         )
         # 指标切换是纯展示切换，不调桥接、不改范围。
         assert "property int metricIndex: trendMetricSelector.currentIndex" in code
@@ -713,7 +715,9 @@ class TestTrendChartAvgKeyStrokeMetric:
             "                ? Math.max(10, Math.ceil(maxPeakEffectiveSpeed * 1.15))\n"
             "                : metricIndex === 25\n"
             "                ? Math.min(100, Math.max(5, Math.ceil(maxPeakAccuracy * 1.15)))\n"
-            "                : Math.min(100, Math.max(5, Math.ceil(maxPeakWordTypingRate * 1.15)))"
+            "                : metricIndex === 26\n"
+            "                ? Math.min(100, Math.max(5, Math.ceil(maxPeakWordTypingRate * 1.15)))\n"
+            "                : Math.min(100, Math.max(5, Math.ceil(maxPeakKeyAccuracy * 1.15)))"
             in code
         )
         assert (
@@ -742,7 +746,7 @@ class TestTrendChartAvgKeyStrokeMetric:
         # 平均打词率仍为 metricIndex === 17 走 "%.1f" 分支；
         # 一位小数指标仍为 "%.1f"，计数指标仍为整数 "%d"。
         assert (
-            'property string axisLabelFormat: (metricIndex === 16 || metricIndex === 18 || metricIndex === 19) ? "%.2f" : (metricIndex === 1 || metricIndex === 4 || metricIndex === 5 || metricIndex === 7 || metricIndex === 8 || metricIndex === 9 || metricIndex === 10 || metricIndex === 11 || metricIndex === 17 || metricIndex === 20 || metricIndex === 21 || metricIndex === 22 || metricIndex === 23 || metricIndex === 24 || metricIndex === 25 || metricIndex === 26) ? "%.1f" : "%d"'
+            'property string axisLabelFormat: (metricIndex === 16 || metricIndex === 18 || metricIndex === 19) ? "%.2f" : (metricIndex === 1 || metricIndex === 4 || metricIndex === 5 || metricIndex === 7 || metricIndex === 8 || metricIndex === 9 || metricIndex === 10 || metricIndex === 11 || metricIndex === 17 || metricIndex === 20 || metricIndex === 21 || metricIndex === 22 || metricIndex === 23 || metricIndex === 24 || metricIndex === 25 || metricIndex === 26 || metricIndex === 27) ? "%.1f" : "%d"'
             in code
         )
         assert "labelFormat: trendChart.axisLabelFormat" in code
@@ -750,7 +754,7 @@ class TestTrendChartAvgKeyStrokeMetric:
     def test_avg_key_stroke_bar_label_and_values_and_color(self) -> None:
         code = _code(_read(TREND))
         # 柱标签：平均峰值速度为 metricIndex === 10 显式分支、平均正确率
-        # 为 metricIndex === 11 显式分支、总击键数为 metricIndex === 12 显式分支、总修正次数为 metricIndex === 13 显式分支、总退格次数为 metricIndex === 14 显式分支、总标顶次数为 metricIndex === 15 显式分支、平均码长为 metricIndex === 16 显式分支、平均打词率为 metricIndex === 17 显式分支、峰值码长为 metricIndex === 18 显式分支、平均峰值码长为 metricIndex === 19 显式分支、峰值击键为 metricIndex === 20 显式分支、平均峰值击键为 metricIndex === 21 显式分支、平均击键为 metricIndex === 22 显式分支、平均有效速度为 metricIndex === 23 显式分支、峰值有效速度为 metricIndex === 24 显式分支、峰值正确率为 metricIndex === 25 显式分支、末位 else 为峰值打词率。
+        # 为 metricIndex === 11 显式分支、总击键数为 metricIndex === 12 显式分支、总修正次数为 metricIndex === 13 显式分支、总退格次数为 metricIndex === 14 显式分支、总标顶次数为 metricIndex === 15 显式分支、平均码长为 metricIndex === 16 显式分支、平均打词率为 metricIndex === 17 显式分支、峰值码长为 metricIndex === 18 显式分支、平均峰值码长为 metricIndex === 19 显式分支、峰值击键为 metricIndex === 20 显式分支、平均峰值击键为 metricIndex === 21 显式分支、平均击键为 metricIndex === 22 显式分支、平均有效速度为 metricIndex === 23 显式分支、峰值有效速度为 metricIndex === 24 显式分支、峰值正确率为 metricIndex === 25 显式分支、峰值打词率为 metricIndex === 26 显式分支、末位 else 为峰值键准。
         assert (
             "                            : trendChart.metricIndex === 10\n"
             '                            ? qsTr("平均峰值速度")\n'
@@ -784,7 +788,9 @@ class TestTrendChartAvgKeyStrokeMetric:
             '                            ? qsTr("峰值有效速度")\n'
             "                            : trendChart.metricIndex === 25\n"
             '                            ? qsTr("峰值正确率")\n'
-            '                            : qsTr("峰值打词率")' in code
+            "                            : trendChart.metricIndex === 26\n"
+            '                            ? qsTr("峰值打词率")\n'
+            '                            : qsTr("峰值键准")' in code
         )
         # 绘图值：总击键数为 metricIndex === 12 显式分支、总修正次数为 metricIndex === 13 显式分支、总退格次数为 metricIndex === 14 显式分支、总标顶次数为 metricIndex === 15 显式分支、平均码长为 metricIndex === 16 显式分支、平均打词率为 metricIndex === 17 显式分支、峰值码长为 metricIndex === 18 显式分支、平均峰值码长为 metricIndex === 19 显式分支、峰值击键为 metricIndex === 20 显式分支、平均峰值击键为 metricIndex === 21 显式分支、末位 else 读
         # 逐周期 avgKeyStroke 原值，缺失以 0 兜底。
@@ -911,7 +917,7 @@ class TestTrendChartAvgKeyStrokeMetric:
             < color.index("primaryColor")
         )
 
-    def test_other_twenty_six_metric_branches_unchanged(self) -> None:
+    def test_other_twenty_seven_metric_branches_unchanged(self) -> None:
         code = _code(_read(TREND))
         assert "property real maxChars" in code
         assert "Math.ceil(maxChars * 1.15)" in code
@@ -967,6 +973,11 @@ class TestTrendChartAvgKeyStrokeMetric:
         assert "Math.max(10, Math.ceil(maxPeakEffectiveSpeed * 1.15))" in code
         assert "property real maxPeakAccuracy" in code
         assert "Math.min(100, Math.max(5, Math.ceil(maxPeakAccuracy * 1.15)))" in code
+        assert "property real maxPeakWordTypingRate" in code
+        assert (
+            "Math.min(100, Math.max(5, Math.ceil(maxPeakWordTypingRate * 1.15)))"
+            in code
+        )
 
     def test_range_axis_label_bar_width_empty_state_unchanged(self) -> None:
         code = _code(_read(TREND))

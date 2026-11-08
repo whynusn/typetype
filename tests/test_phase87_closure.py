@@ -13,17 +13,17 @@ peakSpeed 同款峰值口径（见 ADR-275），仅字段不同；缺失 / 非�
 复用 Phase 77 已收集的各粒度 word_typing_rates 列表，不新增收集列表；
 单场打词率由历史记录直接落库（注册表 history_key 为 wordTypingRate 的
 “打词率”指标，见 metrics.py），网关内直接读原值，不由 charNum /
-wrongNum 派生；趋势项键集恰二十九项；ProfileTrendChart 指标切换补第二十七项
+wrongNum 派生；趋势项键集恰三十项；ProfileTrendChart 指标切换补第二十七项
 “峰值打词率”（轴上限 min(100, max(5, ceil(max × 1.15)))、刻度一位小数、
 柱色主色）；范围切换与横轴标签与无数据占位均不动；Bridge / 快照 / 页面零改动；
 get_trend docstring 顺手补全峰值打词率一项。
 
 本收口不新增任何生产代码与统计口径，只把 part1 既定范围固化为自动化
 门禁并宣告 Phase 87 完成：门禁覆盖 ADR-321/322 各一篇、网关四粒度
-二十九键与峰值打词率最大值口径（含鉴别例 100.0 vs 50.0、非平均打词率、
+三十键与峰值打词率最大值口径（含鉴别例 100.0 vs 50.0、非平均打词率、
 守卫与 0.0 计入、峰值恒不小于均值且恒不大于 100）、
-单场打词率落库历史记录（与单场正确率不落库不同）、趋势图二十七指标顺序
-与峰值打词率轴上限 / 刻度 / 柱标签 / 绘图值、其余二十六指标原样不动、
+单场打词率落库历史记录（与单场正确率不落库不同）、趋势图二十八指标顺序
+与峰值打词率轴上限 / 刻度 / 柱标签 / 绘图值、其余二十七指标原样不动、
 快照下发链路与统计卡片十二卡与最近成绩表十列与设置页按日趋势与成绩
 文本原样不动。
 多设备水位同步与 52dazi 官方格式仍未做：前者口径未定——现有水位是每行
@@ -95,6 +95,7 @@ METRIC_LABELS = [
     "峰值有效速度",
     "峰值正确率",
     "峰值打词率",
+    "峰值键准",
 ]
 
 CARD_LABELS = [
@@ -155,6 +156,7 @@ TREND_KEY_SET = {
     "peakEffectiveSpeed",
     "peakAccuracy",
     "peakWordTypingRate",
+    "peakKeyAccuracy",
 }
 
 # Phase 87-part1 鉴别例（见 ADR-321）：两天字数同为 200、周期正确率同为
@@ -516,7 +518,7 @@ class TestPeakWordTypingRateMaxSemantics:
 
 
 class TestTrendChartPeakWordTypingRateMetricGate:
-    def test_metric_selector_has_twenty_seven_items_in_order(self) -> None:
+    def test_metric_selector_has_twenty_eight_items_in_order(self) -> None:
         code = _code(_read(TREND))
         assert "id: trendMetricSelector" in code
         assert "currentIndex: 0" in code
@@ -525,9 +527,9 @@ class TestTrendChartPeakWordTypingRateMetricGate:
             for label in METRIC_LABELS
         ]
         assert positions == sorted(positions), (
-            "二十七指标顺序必须为字数 / 耗时 / 错误字 / 正确字 / 正确率 / "
+            "二十八指标顺序必须为字数 / 耗时 / 错误字 / 正确字 / 正确率 / "
             "速度 / 场次 / 最高速度 / 键准 / 峰值速度 / 平均峰值速度 / "
-            "平均正确率 / 总击键数 / 总修正次数 / 总退格次数 / 总标顶次数 / 平均码长 / 平均打词率 / 峰值码长 / 平均峰值码长 / 峰值击键 / 平均峰值击键 / 平均击键 / 平均有效速度 / 峰值有效速度 / 峰值正确率 / 峰值打词率，峰值打词率仍为第二十七项"
+            "平均正确率 / 总击键数 / 总修正次数 / 总退格次数 / 总标顶次数 / 平均码长 / 平均打词率 / 峰值码长 / 平均峰值码长 / 峰值击键 / 平均峰值击键 / 平均击键 / 平均有效速度 / 峰值有效速度 / 峰值正确率 / 峰值打词率 / 峰值键准，峰值打词率仍为第二十七项"
         )
         assert "property int metricIndex: trendMetricSelector.currentIndex" in code
 
@@ -552,7 +554,9 @@ class TestTrendChartPeakWordTypingRateMetricGate:
             "                ? Math.max(10, Math.ceil(maxPeakEffectiveSpeed * 1.15))\n"
             "                : metricIndex === 25\n"
             "                ? Math.min(100, Math.max(5, Math.ceil(maxPeakAccuracy * 1.15)))\n"
-            "                : Math.min(100, Math.max(5, Math.ceil(maxPeakWordTypingRate * 1.15)))"
+            "                : metricIndex === 26\n"
+            "                ? Math.min(100, Math.max(5, Math.ceil(maxPeakWordTypingRate * 1.15)))\n"
+            "                : Math.min(100, Math.max(5, Math.ceil(maxPeakKeyAccuracy * 1.15)))"
             in code
         )
         # 峰值打词率刻度为一位小数 "%.1f"：metricIndex === 26 走 "%.1f" 分支；
@@ -561,7 +565,7 @@ class TestTrendChartPeakWordTypingRateMetricGate:
         # 平均打词率仍为 17 走一位小数；平均峰值码长仍为 19、峰值码长仍为 18、平均码长仍为 16
         # 走两位小数 "%.2f"；计数指标仍为整数 "%d"。
         assert (
-            'property string axisLabelFormat: (metricIndex === 16 || metricIndex === 18 || metricIndex === 19) ? "%.2f" : (metricIndex === 1 || metricIndex === 4 || metricIndex === 5 || metricIndex === 7 || metricIndex === 8 || metricIndex === 9 || metricIndex === 10 || metricIndex === 11 || metricIndex === 17 || metricIndex === 20 || metricIndex === 21 || metricIndex === 22 || metricIndex === 23 || metricIndex === 24 || metricIndex === 25 || metricIndex === 26) ? "%.1f" : "%d"'
+            'property string axisLabelFormat: (metricIndex === 16 || metricIndex === 18 || metricIndex === 19) ? "%.2f" : (metricIndex === 1 || metricIndex === 4 || metricIndex === 5 || metricIndex === 7 || metricIndex === 8 || metricIndex === 9 || metricIndex === 10 || metricIndex === 11 || metricIndex === 17 || metricIndex === 20 || metricIndex === 21 || metricIndex === 22 || metricIndex === 23 || metricIndex === 24 || metricIndex === 25 || metricIndex === 26 || metricIndex === 27) ? "%.1f" : "%d"'
             in code
         )
         assert "labelFormat: trendChart.axisLabelFormat" in code
@@ -581,7 +585,9 @@ class TestTrendChartPeakWordTypingRateMetricGate:
             '                            ? qsTr("峰值有效速度")\n'
             "                            : trendChart.metricIndex === 25\n"
             '                            ? qsTr("峰值正确率")\n'
-            '                            : qsTr("峰值打词率")' in code
+            "                            : trendChart.metricIndex === 26\n"
+            '                            ? qsTr("峰值打词率")\n'
+            '                            : qsTr("峰值键准")' in code
         )
         # 绘图值：峰值打词率读逐周期 peakWordTypingRate 原值，缺失以 0 兜底，
         # 且在峰值正确率绘图值之后；峰值正确率仍为 metricIndex === 25
@@ -606,7 +612,7 @@ class TestTrendChartPeakWordTypingRateMetricGate:
         assert "systemSuccessColor" in code
         assert "systemCriticalColor" in code
 
-    def test_other_twenty_six_branches_unchanged(self) -> None:
+    def test_other_twenty_seven_branches_unchanged(self) -> None:
         code = _code(_read(TREND))
         assert "property real maxChars" in code
         assert "Math.ceil(maxChars * 1.15)" in code
@@ -662,6 +668,11 @@ class TestTrendChartPeakWordTypingRateMetricGate:
         assert "Math.max(10, Math.ceil(maxPeakEffectiveSpeed * 1.15))" in code
         assert "property real maxPeakAccuracy" in code
         assert "Math.min(100, Math.max(5, Math.ceil(maxPeakAccuracy * 1.15)))" in code
+        assert "property real maxPeakWordTypingRate" in code
+        assert (
+            "Math.min(100, Math.max(5, Math.ceil(maxPeakWordTypingRate * 1.15)))"
+            in code
+        )
         assert "id: trendRangeSelector" in code
         assert "currentIndex: 1" in code
         assert '["hour", "day", "week", "month"][currentIndex]' in code
