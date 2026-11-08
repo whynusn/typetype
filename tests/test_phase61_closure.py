@@ -88,6 +88,7 @@ METRIC_LABELS = [
     "平均修正",
     "峰值修正",
     "平均退格",
+    "峰值退格",
 ]
 TREND_KEYS = {
     "date",
@@ -108,6 +109,7 @@ TREND_KEYS = {
     "corrections",
     "backspaces",
     "avgBackspaces",
+    "peakBackspaces",
     "biaoDings",
     "avgCodeLength",
     "avgWordTypingRate",
@@ -335,6 +337,8 @@ class TestGatewayTrendSessionsCaliber:
             # peakCorrections（周期内各场 correctionCount 原值的最大值，取整 1 位小数）。
             # Phase 93 演进：趋势项键集自 ADR-333 起恰三十五项，新增逐周期
             # avgBackspaces（周期内各场 backspaceCount 原值的均值，取整 1 位小数）。
+            # Phase 94 演进：趋势项键集自 ADR-335 起恰三十六项，新增逐周期
+            # peakBackspaces（周期内各场 backspaceCount 原值的最大值，取整 1 位小数）。
             assert all(set(item) == TREND_KEYS for item in trend)
 
 
@@ -350,7 +354,7 @@ class TestTrendChartSessionsMetric:
             for label in METRIC_LABELS
         ]
         assert positions == sorted(positions), (
-            "三十三指标顺序必须为字数 / 耗时 / 错误字 / 正确字 / 正确率 / 速度 / 场次 / 最高速度 / 键准 / 峰值速度 / 平均峰值速度 / 平均正确率 / 总击键数 / 总修正次数 / 总退格次数 / 总标顶次数 / 平均码长 / 平均打词率 / 峰值码长 / 平均峰值码长 / 峰值击键 / 平均峰值击键 / 平均击键 / 平均有效速度 / 峰值有效速度 / 峰值正确率 / 峰值打词率 / 峰值键准 / 平均错字 / 峰值错字 / 平均修正 / 峰值修正 / 平均退格"
+            "三十四指标顺序必须为字数 / 耗时 / 错误字 / 正确字 / 正确率 / 速度 / 场次 / 最高速度 / 键准 / 峰值速度 / 平均峰值速度 / 平均正确率 / 总击键数 / 总修正次数 / 总退格次数 / 总标顶次数 / 平均码长 / 平均打词率 / 峰值码长 / 平均峰值码长 / 峰值击键 / 平均峰值击键 / 平均击键 / 平均有效速度 / 峰值有效速度 / 峰值正确率 / 峰值打词率 / 峰值键准 / 平均错字 / 峰值错字 / 平均修正 / 峰值修正 / 平均退格 / 峰值退格"
         )
         assert "property int metricIndex: trendMetricSelector.currentIndex" in code
 
@@ -361,7 +365,7 @@ class TestTrendChartSessionsMetric:
         # 场次刻度为整数 "%d"：耗时 / 正确率 / 速度才走一位小数，
         # 场次不在 "%.1f" 分支里。
         assert (
-            'property string axisLabelFormat: (metricIndex === 16 || metricIndex === 18 || metricIndex === 19) ? "%.2f" : (metricIndex === 1 || metricIndex === 4 || metricIndex === 5 || metricIndex === 7 || metricIndex === 8 || metricIndex === 9 || metricIndex === 10 || metricIndex === 11 || metricIndex === 17 || metricIndex === 20 || metricIndex === 21 || metricIndex === 22 || metricIndex === 23 || metricIndex === 24 || metricIndex === 25 || metricIndex === 26 || metricIndex === 27 || metricIndex === 28 || metricIndex === 29 || metricIndex === 30 || metricIndex === 31 || metricIndex === 32) ? "%.1f" : "%d"'
+            'property string axisLabelFormat: (metricIndex === 16 || metricIndex === 18 || metricIndex === 19) ? "%.2f" : (metricIndex === 1 || metricIndex === 4 || metricIndex === 5 || metricIndex === 7 || metricIndex === 8 || metricIndex === 9 || metricIndex === 10 || metricIndex === 11 || metricIndex === 17 || metricIndex === 20 || metricIndex === 21 || metricIndex === 22 || metricIndex === 23 || metricIndex === 24 || metricIndex === 25 || metricIndex === 26 || metricIndex === 27 || metricIndex === 28 || metricIndex === 29 || metricIndex === 30 || metricIndex === 31 || metricIndex === 32 || metricIndex === 33) ? "%.1f" : "%d"'
             in code
         )
         assert "Number(displayData[i].sessions)" in code
@@ -426,7 +430,9 @@ class TestTrendChartSessionsMetric:
             '                            ? qsTr("平均修正")\n'
             "                            : trendChart.metricIndex === 31\n"
             '                            ? qsTr("峰值修正")\n'
-            '                            : qsTr("平均退格")' in code
+            "                            : trendChart.metricIndex === 32\n"
+            '                            ? qsTr("平均退格")\n'
+            '                            : qsTr("峰值退格")' in code
         )
         # 柱色链只有错误字（2）警示色、正确字（3）成功色，其余（含场次）
         # 均走主色 primaryColor。

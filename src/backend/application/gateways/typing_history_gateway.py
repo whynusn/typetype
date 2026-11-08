@@ -149,7 +149,7 @@ class TypingHistoryGateway:
         }
 
     def get_trend(self, period: str = "day") -> list[dict[str, Any]]:
-        """返回指定粒度的趋势（字数 / 总耗时 / 错误字数 / 正确字数 / 正确率 / 速度 / 最高速度 / 场次 / 平均键准 / 场内峰值速度 / 平均峰值速度 / 平均正确率 / 总击键数 / 总修正次数 / 总退格次数 / 总标顶次数 / 平均码长 / 平均打词率 / 峰值码长 / 平均峰值码长 / 峰值击键 / 平均峰值击键 / 平均击键 / 平均有效速度 / 峰值有效速度 / 峰值正确率 / 峰值打词率 / 峰值键准 / 平均错误字数 / 峰值错误字数 / 平均修正次数 / 峰值修正次数 / 平均退格次数，按时间升序）。"""
+        """返回指定粒度的趋势（字数 / 总耗时 / 错误字数 / 正确字数 / 正确率 / 速度 / 最高速度 / 场次 / 平均键准 / 场内峰值速度 / 平均峰值速度 / 平均正确率 / 总击键数 / 总修正次数 / 总退格次数 / 总标顶次数 / 平均码长 / 平均打词率 / 峰值码长 / 平均峰值码长 / 峰值击键 / 平均峰值击键 / 平均击键 / 平均有效速度 / 峰值有效速度 / 峰值正确率 / 峰值打词率 / 峰值键准 / 平均错误字数 / 峰值错误字数 / 平均修正次数 / 峰值修正次数 / 平均退格次数 / 峰值退格次数，按时间升序）。"""
         if period == "hour":
             return self._get_hourly_trend()
         if period == "week":
@@ -526,6 +526,17 @@ class TypingHistoryGateway:
                     # 钳制为 0 计入分母，与总量 backspaces 的 isinstance ≥ 0 守卫不同，
                     # 见 ADR-333）。
                     "avgBackspaces": self._mean_backspaces(
+                        daily_backspace_counts.get(key, [])
+                    ),
+                    # Phase 94-part1：逐周期峰值退格次数（次）——周期内各场
+                    # backspaceCount 原值的最大值，取整 1 位小数；无有效场的周期
+                    # 为 0.0，不由字数、总击键数、总修正次数、总退格次数或平均退格次数反推，不是逐周期总退格次数
+                    # backspaces（各场 backspaceCount 原值的和，int，见 ADR-295）——
+                    # backspaces 是周期退格总量，avgBackspaces 是各场退格次数的
+                    # 典型水平，peakBackspaces 是周期内单场退格次数的最坏水平；与逐周期
+                    # peakCorrections 同款峰值口径（见 ADR-331），仅字段不同；复用 Phase 93
+                    # 已收集的各粒度 backspace_counts 列表，不新增收集。
+                    "peakBackspaces": self._max_backspaces(
                         daily_backspace_counts.get(key, [])
                     ),
                     # Phase 75-part1：逐周期总标顶次数（次）——周期内各场
@@ -1043,6 +1054,17 @@ class TypingHistoryGateway:
                     "avgBackspaces": self._mean_backspaces(
                         hourly_backspace_counts.get(key, [])
                     ),
+                    # Phase 94-part1：逐周期峰值退格次数（次）——周期内各场
+                    # backspaceCount 原值的最大值，取整 1 位小数；无有效场的周期
+                    # 为 0.0，不由字数、总击键数、总修正次数、总退格次数或平均退格次数反推，不是逐周期总退格次数
+                    # backspaces（各场 backspaceCount 原值的和，int，见 ADR-295）——
+                    # backspaces 是周期退格总量，avgBackspaces 是各场退格次数的
+                    # 典型水平，peakBackspaces 是周期内单场退格次数的最坏水平；与逐周期
+                    # peakCorrections 同款峰值口径（见 ADR-331），仅字段不同；复用 Phase 93
+                    # 已收集的各粒度 backspace_counts 列表，不新增收集。
+                    "peakBackspaces": self._max_backspaces(
+                        hourly_backspace_counts.get(key, [])
+                    ),
                     # Phase 75-part1：逐周期总标顶次数（次）——周期内各场
                     # biaoDingCount 原值的和，int；无有效标顶的周期为 0，
                     # 不由字数、总击键数、总修正次数、总退格次数或平均速度反推，不是逐周期总退格次数
@@ -1558,6 +1580,17 @@ class TypingHistoryGateway:
                     "avgBackspaces": self._mean_backspaces(
                         weekly_backspace_counts.get(key, [])
                     ),
+                    # Phase 94-part1：逐周期峰值退格次数（次）——周期内各场
+                    # backspaceCount 原值的最大值，取整 1 位小数；无有效场的周期
+                    # 为 0.0，不由字数、总击键数、总修正次数、总退格次数或平均退格次数反推，不是逐周期总退格次数
+                    # backspaces（各场 backspaceCount 原值的和，int，见 ADR-295）——
+                    # backspaces 是周期退格总量，avgBackspaces 是各场退格次数的
+                    # 典型水平，peakBackspaces 是周期内单场退格次数的最坏水平；与逐周期
+                    # peakCorrections 同款峰值口径（见 ADR-331），仅字段不同；复用 Phase 93
+                    # 已收集的各粒度 backspace_counts 列表，不新增收集。
+                    "peakBackspaces": self._max_backspaces(
+                        weekly_backspace_counts.get(key, [])
+                    ),
                     # Phase 75-part1：逐周期总标顶次数（次）——周期内各场
                     # biaoDingCount 原值的和，int；无有效标顶的周期为 0，
                     # 不由字数、总击键数、总修正次数、总退格次数或平均速度反推，不是逐周期总退格次数
@@ -2069,6 +2102,17 @@ class TypingHistoryGateway:
                     # 钳制为 0 计入分母，与总量 backspaces 的 isinstance ≥ 0 守卫不同，
                     # 见 ADR-333）。
                     "avgBackspaces": self._mean_backspaces(
+                        monthly_backspace_counts.get(key, [])
+                    ),
+                    # Phase 94-part1：逐周期峰值退格次数（次）——周期内各场
+                    # backspaceCount 原值的最大值，取整 1 位小数；无有效场的周期
+                    # 为 0.0，不由字数、总击键数、总修正次数、总退格次数或平均退格次数反推，不是逐周期总退格次数
+                    # backspaces（各场 backspaceCount 原值的和，int，见 ADR-295）——
+                    # backspaces 是周期退格总量，avgBackspaces 是各场退格次数的
+                    # 典型水平，peakBackspaces 是周期内单场退格次数的最坏水平；与逐周期
+                    # peakCorrections 同款峰值口径（见 ADR-331），仅字段不同；复用 Phase 93
+                    # 已收集的各粒度 backspace_counts 列表，不新增收集。
+                    "peakBackspaces": self._max_backspaces(
                         monthly_backspace_counts.get(key, [])
                     ),
                     # Phase 75-part1：逐周期总标顶次数（次）——周期内各场
@@ -2662,6 +2706,24 @@ class TypingHistoryGateway:
         if not backspace_counts:
             return 0.0
         return round(sum(backspace_counts) / len(backspace_counts), 1)
+
+    @staticmethod
+    def _max_backspaces(backspace_counts: list[float]) -> float:
+        """逐周期峰值退格次数（次）：周期内各场 backspaceCount 原值的最大值，取整 1 位小数。
+
+        与 _max_corrections 同口径（各场原值取最大，仅字段不同）；无有效
+        场的周期为 0.0，不由字数、总击键数、总修正次数、总退格次数或平均退格次数反推；不是逐周期总退格次数
+        backspaces（各场 backspaceCount 原值的和，int，见 ADR-295）——
+        backspaces 是周期退格总量，avgBackspaces 是各场退格次数的
+        典型水平，peakBackspaces 是周期内单场退格次数的最坏水平；
+        0.0 不影响最大值——backspaceCount 记 0 是落库值本身
+        （见 metrics.py 注册表「退格」），与 _mean_backspaces 同款
+        守卫（Phase 93 已收集的 backspace_counts 列表，缺失 / 非法 / 负值
+        由 _safe_int 钳制为 0，见 ADR-333）（Phase 94-part1）。
+        """
+        if not backspace_counts:
+            return 0.0
+        return round(max(backspace_counts), 1)
 
     @staticmethod
     def _extract_date_key(date_str: Any) -> str | None:

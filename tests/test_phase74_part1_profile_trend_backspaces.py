@@ -154,6 +154,8 @@ class TestGatewayTrendCarriesBackspaces:
             # peakCorrections（周期内各场 correctionCount 原值的最大值，取整 1 位小数）。
             # Phase 93 演进：趋势项键集自 ADR-333 起恰三十五项，新增逐周期
             # avgBackspaces（周期内各场 backspaceCount 原值的均值，取整 1 位小数）。
+            # Phase 94 演进：趋势项键集自 ADR-335 起恰三十六项，新增逐周期
+            # peakBackspaces（周期内各场 backspaceCount 原值的最大值，取整 1 位小数）。
             assert all(
                 set(item)
                 == {
@@ -175,6 +177,7 @@ class TestGatewayTrendCarriesBackspaces:
                     "corrections",
                     "backspaces",
                     "avgBackspaces",
+                    "peakBackspaces",
                     "biaoDings",
                     "avgCodeLength",
                     "avgWordTypingRate",
@@ -363,7 +366,7 @@ class TestTrendChartBackspacesMetricToggle:
         # 与错误字、正确字、场次、总击键数与总修正次数同款计数轴底 5、刻度取整。
         assert "Math.max(5, Math.ceil(maxBackspaces * 1.15))" in code
         # 总退格次数自 ADR-297 起为 metricIndex === 14 显式分支、轴底 5；
-        # 总标顶次数为 metricIndex === 15 显式分支、平均码长为 metricIndex === 16 显式分支、平均打词率为 metricIndex === 17 显式分支、峰值码长为 metricIndex === 18 显式分支、平均峰值码长为 metricIndex === 19 显式分支、峰值击键为 metricIndex === 20 显式分支、平均峰值击键为 metricIndex === 21 显式分支、平均击键为 metricIndex === 22 显式分支、平均有效速度为 metricIndex === 23 显式分支、峰值有效速度为 metricIndex === 24 显式分支、峰值正确率为 metricIndex === 25 显式分支、峰值打词率为 metricIndex === 26 显式分支、峰值键准为 metricIndex === 27 显式分支、平均错字为 metricIndex === 28 显式分支、峰值错字为 metricIndex === 29 显式分支、平均修正为 metricIndex === 30 显式分支、峰值修正为 metricIndex === 31 显式分支、平均退格为末位 else 分支，不另设 metricIndex === 32。
+        # 总标顶次数为 metricIndex === 15 显式分支、平均码长为 metricIndex === 16 显式分支、平均打词率为 metricIndex === 17 显式分支、峰值码长为 metricIndex === 18 显式分支、平均峰值码长为 metricIndex === 19 显式分支、峰值击键为 metricIndex === 20 显式分支、平均峰值击键为 metricIndex === 21 显式分支、平均击键为 metricIndex === 22 显式分支、平均有效速度为 metricIndex === 23 显式分支、峰值有效速度为 metricIndex === 24 显式分支、峰值正确率为 metricIndex === 25 显式分支、峰值打词率为 metricIndex === 26 显式分支、峰值键准为 metricIndex === 27 显式分支、平均错字为 metricIndex === 28 显式分支、峰值错字为 metricIndex === 29 显式分支、平均修正为 metricIndex === 30 显式分支、峰值修正为 metricIndex === 31 显式分支、平均退格为 metricIndex === 32 显式分支、峰值退格为末位 else 分支，不另设 metricIndex === 33。
         assert (
             "                : metricIndex === 14\n"
             "                ? Math.max(5, Math.ceil(maxBackspaces * 1.15))" in code
@@ -388,12 +391,12 @@ class TestTrendChartBackspacesMetricToggle:
         # 总退格次数刻度为整数 "%d"：metricIndex === 14 不进 "%.1f" 分支；
         # 字数、错误字、正确字、场次、总击键数与总修正次数仍为整数 "%d"。
         assert (
-            'property string axisLabelFormat: (metricIndex === 16 || metricIndex === 18 || metricIndex === 19) ? "%.2f" : (metricIndex === 1 || metricIndex === 4 || metricIndex === 5 || metricIndex === 7 || metricIndex === 8 || metricIndex === 9 || metricIndex === 10 || metricIndex === 11 || metricIndex === 17 || metricIndex === 20 || metricIndex === 21 || metricIndex === 22 || metricIndex === 23 || metricIndex === 24 || metricIndex === 25 || metricIndex === 26 || metricIndex === 27 || metricIndex === 28 || metricIndex === 29 || metricIndex === 30 || metricIndex === 31 || metricIndex === 32) ? "%.1f" : "%d"'
+            'property string axisLabelFormat: (metricIndex === 16 || metricIndex === 18 || metricIndex === 19) ? "%.2f" : (metricIndex === 1 || metricIndex === 4 || metricIndex === 5 || metricIndex === 7 || metricIndex === 8 || metricIndex === 9 || metricIndex === 10 || metricIndex === 11 || metricIndex === 17 || metricIndex === 20 || metricIndex === 21 || metricIndex === 22 || metricIndex === 23 || metricIndex === 24 || metricIndex === 25 || metricIndex === 26 || metricIndex === 27 || metricIndex === 28 || metricIndex === 29 || metricIndex === 30 || metricIndex === 31 || metricIndex === 32 || metricIndex === 33) ? "%.1f" : "%d"'
             in code
         )
         assert "labelFormat: trendChart.axisLabelFormat" in code
         # 柱标签：总修正次数为 metricIndex === 13 显式分支、总退格次数为
-        # metricIndex === 14 显式分支、总标顶次数为 metricIndex === 15 显式分支、平均码长为 metricIndex === 16 显式分支、平均打词率为 metricIndex === 17 显式分支、峰值码长为 metricIndex === 18 显式分支、平均峰值码长为 metricIndex === 19 显式分支、峰值击键为 metricIndex === 20 显式分支、平均峰值击键为 metricIndex === 21 显式分支、平均击键为 metricIndex === 22 显式分支、平均有效速度为 metricIndex === 23 显式分支、峰值有效速度为 metricIndex === 24 显式分支、峰值正确率为 metricIndex === 25 显式分支、峰值打词率为 metricIndex === 26 显式分支、峰值键准为 metricIndex === 27 显式分支、平均错字为 metricIndex === 28 显式分支、平均修正为 metricIndex === 30 显式分支、峰值修正为 metricIndex === 31 显式分支、末位 else 为平均退格；总击键数仍为
+        # metricIndex === 14 显式分支、总标顶次数为 metricIndex === 15 显式分支、平均码长为 metricIndex === 16 显式分支、平均打词率为 metricIndex === 17 显式分支、峰值码长为 metricIndex === 18 显式分支、平均峰值码长为 metricIndex === 19 显式分支、峰值击键为 metricIndex === 20 显式分支、平均峰值击键为 metricIndex === 21 显式分支、平均击键为 metricIndex === 22 显式分支、平均有效速度为 metricIndex === 23 显式分支、峰值有效速度为 metricIndex === 24 显式分支、峰值正确率为 metricIndex === 25 显式分支、峰值打词率为 metricIndex === 26 显式分支、峰值键准为 metricIndex === 27 显式分支、平均错字为 metricIndex === 28 显式分支、平均修正为 metricIndex === 30 显式分支、峰值修正为 metricIndex === 31 显式分支、平均退格为 metricIndex === 32 显式分支、末位 else 为峰值退格；总击键数仍为
         # metricIndex === 12 显式分支。
         assert (
             "                            : trendChart.metricIndex === 12\n"
@@ -436,7 +439,9 @@ class TestTrendChartBackspacesMetricToggle:
             '                            ? qsTr("平均修正")\n'
             "                            : trendChart.metricIndex === 31\n"
             '                            ? qsTr("峰值修正")\n'
-            '                            : qsTr("平均退格")' in code
+            "                            : trendChart.metricIndex === 32\n"
+            '                            ? qsTr("平均退格")\n'
+            '                            : qsTr("峰值退格")' in code
         )
         # 绘图值：总修正次数为 metricIndex === 13 显式分支、总退格次数为 metricIndex === 14 显式分支、末位 else 读
         # 逐周期 biaoDings 原值，缺失以 0 兜底。

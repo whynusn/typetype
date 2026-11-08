@@ -310,6 +310,8 @@ class TestTrendSpeedCarrierInvariants:
             # peakCorrections（周期内各场 correctionCount 原值的最大值，取整 1 位小数）。
             # Phase 93 演进：趋势项键集自 ADR-333 起恰三十五项，新增逐周期
             # avgBackspaces（周期内各场 backspaceCount 原值的均值，取整 1 位小数）。
+            # Phase 94 演进：趋势项键集自 ADR-335 起恰三十六项，新增逐周期
+            # peakBackspaces（周期内各场 backspaceCount 原值的最大值，取整 1 位小数）。
             assert all(
                 set(item)
                 == {
@@ -331,6 +333,7 @@ class TestTrendSpeedCarrierInvariants:
                     "corrections",
                     "backspaces",
                     "avgBackspaces",
+                    "peakBackspaces",
                     "biaoDings",
                     "avgCodeLength",
                     "avgWordTypingRate",
@@ -425,7 +428,7 @@ class TestTrendChartSpeedMetricToggle:
         # 耗时刻度、正确率刻度与速度刻度一位小数，字数、错误字与正确字
         # 均为整数 "%d"。
         assert (
-            'property string axisLabelFormat: (metricIndex === 16 || metricIndex === 18 || metricIndex === 19) ? "%.2f" : (metricIndex === 1 || metricIndex === 4 || metricIndex === 5 || metricIndex === 7 || metricIndex === 8 || metricIndex === 9 || metricIndex === 10 || metricIndex === 11 || metricIndex === 17 || metricIndex === 20 || metricIndex === 21 || metricIndex === 22 || metricIndex === 23 || metricIndex === 24 || metricIndex === 25 || metricIndex === 26 || metricIndex === 27 || metricIndex === 28 || metricIndex === 29 || metricIndex === 30 || metricIndex === 31 || metricIndex === 32) ? "%.1f" : "%d"'
+            'property string axisLabelFormat: (metricIndex === 16 || metricIndex === 18 || metricIndex === 19) ? "%.2f" : (metricIndex === 1 || metricIndex === 4 || metricIndex === 5 || metricIndex === 7 || metricIndex === 8 || metricIndex === 9 || metricIndex === 10 || metricIndex === 11 || metricIndex === 17 || metricIndex === 20 || metricIndex === 21 || metricIndex === 22 || metricIndex === 23 || metricIndex === 24 || metricIndex === 25 || metricIndex === 26 || metricIndex === 27 || metricIndex === 28 || metricIndex === 29 || metricIndex === 30 || metricIndex === 31 || metricIndex === 32 || metricIndex === 33) ? "%.1f" : "%d"'
             in code
         )
         assert "labelFormat: trendChart.axisLabelFormat" in code
@@ -486,7 +489,9 @@ class TestTrendChartSpeedMetricToggle:
             '                            ? qsTr("平均修正")\n'
             "                            : trendChart.metricIndex === 31\n"
             '                            ? qsTr("峰值修正")\n'
-            '                            : qsTr("平均退格")' in code
+            "                            : trendChart.metricIndex === 32\n"
+            '                            ? qsTr("平均退格")\n'
+            '                            : qsTr("峰值退格")' in code
         )
         # 速度分支读逐周期 speed 原值，缺失以 0 兜底。
         assert "values.push(item && item.speed ? Number(item.speed) : 0)" in code
