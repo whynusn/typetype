@@ -144,6 +144,8 @@ class TestGatewayTrendCarriesPeakKeyAccuracy:
             # peakErrorChars（周期内各场 wrongNum 原值的最大值，取整 1 位小数）。
             # Phase 91 演进：趋势项键集自 ADR-329 起恰三十三项，新增逐周期
             # avgCorrections（周期内各场 correctionCount 原值的均值，取整 1 位小数）。
+            # Phase 92 演进：趋势项键集自 ADR-331 起恰三十四项，新增逐周期
+            # peakCorrections（周期内各场 correctionCount 原值的最大值，取整 1 位小数）。
             assert all(
                 set(item)
                 == {
@@ -180,6 +182,7 @@ class TestGatewayTrendCarriesPeakKeyAccuracy:
                     "avgErrorChars",
                     "peakErrorChars",
                     "avgCorrections",
+                    "peakCorrections",
                 }
                 for item in trend
             )
@@ -446,7 +449,7 @@ class TestGatewayTrendCarriesPeakKeyAccuracy:
 
 
 class TestTrendChartPeakKeyAccuracyMetricToggle:
-    def test_metric_selector_has_thirty_one_items_and_defaults_to_chars(self) -> None:
+    def test_metric_selector_has_thirty_two_items_and_defaults_to_chars(self) -> None:
         code = _code(_read(TREND))
         assert "id: trendMetricSelector" in code
         assert "currentIndex: 0" in code
@@ -526,7 +529,10 @@ class TestTrendChartPeakKeyAccuracyMetricToggle:
             "                ? Math.max(5, Math.ceil(maxAvgErrorChars * 1.15))\n"
             "                : metricIndex === 29\n"
             "                ? Math.max(5, Math.ceil(maxPeakErrorChars * 1.15))\n"
-            "                : Math.max(5, Math.ceil(maxAvgCorrections * 1.15))" in code
+            "                : metricIndex === 30\n"
+            "                ? Math.max(5, Math.ceil(maxAvgCorrections * 1.15))\n"
+            "                : Math.max(5, Math.ceil(maxPeakCorrections * 1.15))"
+            in code
         )
         # 平均码长仍为 metricIndex === 16 显式分支、轴底 5；
         # 总标顶次数仍为 metricIndex === 15 显式分支、轴底 5；
@@ -569,7 +575,7 @@ class TestTrendChartPeakKeyAccuracyMetricToggle:
         # metricIndex === 16 走两位小数 "%.2f"；平均打词率仍为
         # metricIndex === 17 走一位小数 "%.1f"，计数指标仍为整数 "%d"。
         assert (
-            'property string axisLabelFormat: (metricIndex === 16 || metricIndex === 18 || metricIndex === 19) ? "%.2f" : (metricIndex === 1 || metricIndex === 4 || metricIndex === 5 || metricIndex === 7 || metricIndex === 8 || metricIndex === 9 || metricIndex === 10 || metricIndex === 11 || metricIndex === 17 || metricIndex === 20 || metricIndex === 21 || metricIndex === 22 || metricIndex === 23 || metricIndex === 24 || metricIndex === 25 || metricIndex === 26 || metricIndex === 27 || metricIndex === 28 || metricIndex === 29 || metricIndex === 30) ? "%.1f" : "%d"'
+            'property string axisLabelFormat: (metricIndex === 16 || metricIndex === 18 || metricIndex === 19) ? "%.2f" : (metricIndex === 1 || metricIndex === 4 || metricIndex === 5 || metricIndex === 7 || metricIndex === 8 || metricIndex === 9 || metricIndex === 10 || metricIndex === 11 || metricIndex === 17 || metricIndex === 20 || metricIndex === 21 || metricIndex === 22 || metricIndex === 23 || metricIndex === 24 || metricIndex === 25 || metricIndex === 26 || metricIndex === 27 || metricIndex === 28 || metricIndex === 29 || metricIndex === 30 || metricIndex === 31) ? "%.1f" : "%d"'
             in code
         )
         assert "labelFormat: trendChart.axisLabelFormat" in code
@@ -577,7 +583,7 @@ class TestTrendChartPeakKeyAccuracyMetricToggle:
         # metricIndex === 14 显式分支、总标顶次数为 metricIndex === 15 显式分支、
         # 平均码长为 metricIndex === 16 显式分支、平均打词率为 metricIndex === 17 显式分支、
         # 峰值码长为 metricIndex === 18 显式分支、平均峰值码长为 metricIndex === 19 显式分支、
-        # 峰值击键为 metricIndex === 20 显式分支、平均峰值击键为 metricIndex === 21 显式分支、平均击键为 metricIndex === 22 显式分支、平均有效速度为 metricIndex === 23 显式分支、峰值有效速度为 metricIndex === 24 显式分支、峰值正确率为 metricIndex === 25 显式分支、峰值打词率为 metricIndex === 26 显式分支、峰值键准为 metricIndex === 27 显式分支、平均错字为 metricIndex === 28 显式分支、峰值错字为 metricIndex === 29 显式分支、末位 else 为平均修正；总击键数仍为 metricIndex === 12 显式分支。
+        # 峰值击键为 metricIndex === 20 显式分支、平均峰值击键为 metricIndex === 21 显式分支、平均击键为 metricIndex === 22 显式分支、平均有效速度为 metricIndex === 23 显式分支、峰值有效速度为 metricIndex === 24 显式分支、峰值正确率为 metricIndex === 25 显式分支、峰值打词率为 metricIndex === 26 显式分支、峰值键准为 metricIndex === 27 显式分支、平均错字为 metricIndex === 28 显式分支、平均修正为 metricIndex === 30 显式分支、末位 else 为峰值修正；总击键数仍为 metricIndex === 12 显式分支。
         assert (
             "                            : trendChart.metricIndex === 12\n"
             '                            ? qsTr("总击键数")\n'
@@ -615,13 +621,15 @@ class TestTrendChartPeakKeyAccuracyMetricToggle:
             '                            ? qsTr("平均错字")\n'
             "                            : trendChart.metricIndex === 29\n"
             '                            ? qsTr("峰值错字")\n'
-            '                            : qsTr("平均修正")' in code
+            "                            : trendChart.metricIndex === 30\n"
+            '                            ? qsTr("平均修正")\n'
+            '                            : qsTr("峰值修正")' in code
         )
         # 绘图值：总修正次数为 metricIndex === 13 显式分支、总退格次数为
         # metricIndex === 14 显式分支、总标顶次数为 metricIndex === 15 显式分支、
         # 平均码长为 metricIndex === 16 显式分支、平均打词率为 metricIndex === 17 显式分支、
         # 峰值码长为 metricIndex === 18 显式分支、平均峰值码长为 metricIndex === 19 显式分支、
-        # 峰值击键为 metricIndex === 20 显式分支、平均峰值击键为 metricIndex === 21 显式分支、平均击键为 metricIndex === 22 显式分支、平均有效速度为 metricIndex === 23 显式分支、峰值有效速度为 metricIndex === 24 显式分支、峰值正确率为 metricIndex === 25 显式分支、峰值打词率为 metricIndex === 26 显式分支、峰值键准为 metricIndex === 27 显式分支、平均错字为 metricIndex === 28 显式分支、峰值错字为 metricIndex === 29 显式分支、末位 else 读逐周期 avgCorrections 原值，缺失以 0 兜底。
+        # 峰值击键为 metricIndex === 20 显式分支、平均峰值击键为 metricIndex === 21 显式分支、平均击键为 metricIndex === 22 显式分支、平均有效速度为 metricIndex === 23 显式分支、峰值有效速度为 metricIndex === 24 显式分支、峰值正确率为 metricIndex === 25 显式分支、峰值打词率为 metricIndex === 26 显式分支、峰值键准为 metricIndex === 27 显式分支、平均错字为 metricIndex === 28 显式分支、平均修正为 metricIndex === 30 显式分支、末位 else 读逐周期 peakCorrections 原值，缺失以 0 兜底。
         assert "else if (metricIndex === 13)" in code
         assert "else if (metricIndex === 14)" in code
         assert "else if (metricIndex === 15)" in code
@@ -769,7 +777,7 @@ class TestTrendChartPeakKeyAccuracyMetricToggle:
         assert "systemSuccessColor" in code
         assert "systemCriticalColor" in code
 
-    def test_other_thirty_branches_unchanged(self) -> None:
+    def test_other_thirty_one_branches_unchanged(self) -> None:
         code = _code(_read(TREND))
         assert "property real maxChars" in code
         assert "Math.ceil(maxChars * 1.15)" in code
@@ -835,6 +843,10 @@ class TestTrendChartPeakKeyAccuracyMetricToggle:
         assert "Math.max(5, Math.ceil(maxAvgErrorChars * 1.15))" in code
         assert "property real maxPeakErrorChars" in code
         assert "Math.max(5, Math.ceil(maxPeakErrorChars * 1.15))" in code
+        assert "property real maxAvgCorrections" in code
+        assert "Math.max(5, Math.ceil(maxAvgCorrections * 1.15))" in code
+        assert "property real maxPeakCorrections" in code
+        assert "Math.max(5, Math.ceil(maxPeakCorrections * 1.15))" in code
         assert "id: trendRangeSelector" in code
         assert "currentIndex: 1" in code
         assert '["hour", "day", "week", "month"][currentIndex]' in code
