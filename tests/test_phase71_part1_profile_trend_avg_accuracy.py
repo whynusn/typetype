@@ -143,6 +143,8 @@ class TestGatewayTrendCarriesAvgAccuracy:
             # peakKeyAccuracy（周期内各场 keyAccuracy 原值的最大值，取整 1 位小数）。
             # Phase 89 演进：趋势项键集自 ADR-325 起恰三十一项，新增逐周期
             # avgErrorChars（周期内各场 wrongNum 原值的均值，取整 1 位小数）。
+            # Phase 90 演进：趋势项键集自 ADR-327 起恰三十二项，新增逐周期
+            # peakErrorChars（周期内各场 wrongNum 原值的最大值，取整 1 位小数）。
             assert all(
                 set(item)
                 == {
@@ -177,6 +179,7 @@ class TestGatewayTrendCarriesAvgAccuracy:
                     "peakWordTypingRate",
                     "peakKeyAccuracy",
                     "avgErrorChars",
+                    "peakErrorChars",
                 }
                 for item in trend
             )
@@ -340,7 +343,7 @@ class TestTrendChartAvgAccuracyMetricToggle:
         # 平均正确率刻度为一位小数 "%.1f"：metricIndex === 11 进
         # "%.1f" 分支；字数、错误字、正确字与场次仍为整数 "%d"。
         assert (
-            'property string axisLabelFormat: (metricIndex === 16 || metricIndex === 18 || metricIndex === 19) ? "%.2f" : (metricIndex === 1 || metricIndex === 4 || metricIndex === 5 || metricIndex === 7 || metricIndex === 8 || metricIndex === 9 || metricIndex === 10 || metricIndex === 11 || metricIndex === 17 || metricIndex === 20 || metricIndex === 21 || metricIndex === 22 || metricIndex === 23 || metricIndex === 24 || metricIndex === 25 || metricIndex === 26 || metricIndex === 27 || metricIndex === 28) ? "%.1f" : "%d"'
+            'property string axisLabelFormat: (metricIndex === 16 || metricIndex === 18 || metricIndex === 19) ? "%.2f" : (metricIndex === 1 || metricIndex === 4 || metricIndex === 5 || metricIndex === 7 || metricIndex === 8 || metricIndex === 9 || metricIndex === 10 || metricIndex === 11 || metricIndex === 17 || metricIndex === 20 || metricIndex === 21 || metricIndex === 22 || metricIndex === 23 || metricIndex === 24 || metricIndex === 25 || metricIndex === 26 || metricIndex === 27 || metricIndex === 28 || metricIndex === 29) ? "%.1f" : "%d"'
             in code
         )
         assert "labelFormat: trendChart.axisLabelFormat" in code
@@ -385,7 +388,9 @@ class TestTrendChartAvgAccuracyMetricToggle:
             '                            ? qsTr("峰值打词率")\n'
             "                            : trendChart.metricIndex === 27\n"
             '                            ? qsTr("峰值键准")\n'
-            '                            : qsTr("平均错字")' in code
+            "                            : trendChart.metricIndex === 28\n"
+            '                            ? qsTr("平均错字")\n'
+            '                            : qsTr("峰值错字")' in code
         )
         # 绘图值：总击键数为 metricIndex === 12 显式分支、总修正次数为 metricIndex === 13 显式分支、总退格次数为 metricIndex === 14 显式分支、末位 else 读
         # 逐周期 biaoDings 原值，缺失以 0 兜底。

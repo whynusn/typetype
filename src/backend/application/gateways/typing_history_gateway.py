@@ -149,7 +149,7 @@ class TypingHistoryGateway:
         }
 
     def get_trend(self, period: str = "day") -> list[dict[str, Any]]:
-        """返回指定粒度的趋势（字数 / 总耗时 / 错误字数 / 正确字数 / 正确率 / 速度 / 最高速度 / 场次 / 平均键准 / 场内峰值速度 / 平均峰值速度 / 平均正确率 / 总击键数 / 总修正次数 / 总退格次数 / 总标顶次数 / 平均码长 / 平均打词率 / 峰值码长 / 平均峰值码长 / 峰值击键 / 平均峰值击键 / 平均击键 / 平均有效速度 / 峰值有效速度 / 峰值正确率 / 峰值打词率 / 峰值键准 / 平均错误字数，按时间升序）。"""
+        """返回指定粒度的趋势（字数 / 总耗时 / 错误字数 / 正确字数 / 正确率 / 速度 / 最高速度 / 场次 / 平均键准 / 场内峰值速度 / 平均峰值速度 / 平均正确率 / 总击键数 / 总修正次数 / 总退格次数 / 总标顶次数 / 平均码长 / 平均打词率 / 峰值码长 / 平均峰值码长 / 峰值击键 / 平均峰值击键 / 平均击键 / 平均有效速度 / 峰值有效速度 / 峰值正确率 / 峰值打词率 / 峰值键准 / 平均错误字数 / 峰值错误字数，按时间升序）。"""
         if period == "hour":
             return self._get_hourly_trend()
         if period == "week":
@@ -607,6 +607,17 @@ class TypingHistoryGateway:
                     "avgErrorChars": self._mean_error_chars(
                         daily_error_counts.get(key, [])
                     ),
+                    # Phase 90-part1：逐周期峰值错误字数（次）——周期内各场
+                    # wrongNum 原值的最大值，取整 1 位小数；无有效场的周期
+                    # 为 0.0，不由字数、总错误字数或平均错误字数反推，不是逐周期错误字
+                    # errorChars（周期内各场 wrongNum 原值的和，int，见 ADR-253）——
+                    # errorChars 是周期错误总量，avgErrorChars 是各场错误字数的
+                    # 典型水平，peakErrorChars 是周期内单场错误字数的最坏水平；与逐周期
+                    # peakKeyStroke 同款峰值口径（见 ADR-307），仅字段不同；复用 Phase 89
+                    # 已收集的各粒度 error_counts 列表，不新增收集。
+                    "peakErrorChars": self._max_error_chars(
+                        daily_error_counts.get(key, [])
+                    ),
                     # Phase 61-part1：逐周期场次——落入该周期的记录条数，
                     # int，无记录的周期为 0，不由字数或总耗时反推。
                     "sessions": daily_sessions.get(key, 0),
@@ -1042,6 +1053,17 @@ class TypingHistoryGateway:
                     # errorChars 是周期错误总量，avgErrorChars 是各场错误字数的
                     # 典型水平；与逐周期 avgKeyStroke 同款均值口径（见 ADR-311），仅字段不同。
                     "avgErrorChars": self._mean_error_chars(
+                        hourly_error_counts.get(key, [])
+                    ),
+                    # Phase 90-part1：逐周期峰值错误字数（次）——周期内各场
+                    # wrongNum 原值的最大值，取整 1 位小数；无有效场的周期
+                    # 为 0.0，不由字数、总错误字数或平均错误字数反推，不是逐周期错误字
+                    # errorChars（周期内各场 wrongNum 原值的和，int，见 ADR-253）——
+                    # errorChars 是周期错误总量，avgErrorChars 是各场错误字数的
+                    # 典型水平，peakErrorChars 是周期内单场错误字数的最坏水平；与逐周期
+                    # peakKeyStroke 同款峰值口径（见 ADR-307），仅字段不同；复用 Phase 89
+                    # 已收集的各粒度 error_counts 列表，不新增收集。
+                    "peakErrorChars": self._max_error_chars(
                         hourly_error_counts.get(key, [])
                     ),
                     "sessions": hourly_sessions.get(key, 0),
@@ -1481,6 +1503,17 @@ class TypingHistoryGateway:
                     "avgErrorChars": self._mean_error_chars(
                         weekly_error_counts.get(key, [])
                     ),
+                    # Phase 90-part1：逐周期峰值错误字数（次）——周期内各场
+                    # wrongNum 原值的最大值，取整 1 位小数；无有效场的周期
+                    # 为 0.0，不由字数、总错误字数或平均错误字数反推，不是逐周期错误字
+                    # errorChars（周期内各场 wrongNum 原值的和，int，见 ADR-253）——
+                    # errorChars 是周期错误总量，avgErrorChars 是各场错误字数的
+                    # 典型水平，peakErrorChars 是周期内单场错误字数的最坏水平；与逐周期
+                    # peakKeyStroke 同款峰值口径（见 ADR-307），仅字段不同；复用 Phase 89
+                    # 已收集的各粒度 error_counts 列表，不新增收集。
+                    "peakErrorChars": self._max_error_chars(
+                        weekly_error_counts.get(key, [])
+                    ),
                     "sessions": weekly_sessions.get(key, 0),
                 }
             )
@@ -1916,6 +1949,17 @@ class TypingHistoryGateway:
                     "avgErrorChars": self._mean_error_chars(
                         monthly_error_counts.get(key, [])
                     ),
+                    # Phase 90-part1：逐周期峰值错误字数（次）——周期内各场
+                    # wrongNum 原值的最大值，取整 1 位小数；无有效场的周期
+                    # 为 0.0，不由字数、总错误字数或平均错误字数反推，不是逐周期错误字
+                    # errorChars（周期内各场 wrongNum 原值的和，int，见 ADR-253）——
+                    # errorChars 是周期错误总量，avgErrorChars 是各场错误字数的
+                    # 典型水平，peakErrorChars 是周期内单场错误字数的最坏水平；与逐周期
+                    # peakKeyStroke 同款峰值口径（见 ADR-307），仅字段不同；复用 Phase 89
+                    # 已收集的各粒度 error_counts 列表，不新增收集。
+                    "peakErrorChars": self._max_error_chars(
+                        monthly_error_counts.get(key, [])
+                    ),
                     "sessions": monthly_sessions.get(key, 0),
                 }
             )
@@ -2274,6 +2318,24 @@ class TypingHistoryGateway:
         if not error_counts:
             return 0.0
         return round(sum(error_counts) / len(error_counts), 1)
+
+    @staticmethod
+    def _max_error_chars(error_counts: list[float]) -> float:
+        """逐周期峰值错误字数（次）：周期内各场 wrongNum 原值的最大值，取整 1 位小数。
+
+        与 _max_peak_key_stroke 同口径（各场原值取最大，仅字段不同）；无有效
+        场的周期为 0.0，不由字数、总错误字数或平均错误字数反推；不是逐周期错误字
+        errorChars（各场 wrongNum 原值的和，int，见 ADR-253）——
+        errorChars 是周期错误总量，avgErrorChars 是各场错误字数的
+        典型水平，peakErrorChars 是周期内单场错误字数的最坏水平；
+        0.0 不影响最大值——wrongNum 记 0 是落库值本身
+        （见 metrics.py 注册表「错字」），与 _mean_error_chars 同款
+        守卫（Phase 89 已收集的 error_counts 列表，缺失 / 非法 / 负值
+        由 _safe_int 钳制为 0，见 ADR-253）（Phase 90-part1）。
+        """
+        if not error_counts:
+            return 0.0
+        return round(max(error_counts), 1)
 
     @staticmethod
     def _extract_date_key(date_str: Any) -> str | None:
