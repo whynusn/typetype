@@ -149,7 +149,7 @@ class TypingHistoryGateway:
         }
 
     def get_trend(self, period: str = "day") -> list[dict[str, Any]]:
-        """返回指定粒度的趋势（字数 / 总耗时 / 错误字数 / 正确字数 / 正确率 / 速度 / 最高速度 / 场次 / 平均键准 / 场内峰值速度 / 平均峰值速度 / 平均正确率 / 总击键数 / 总修正次数 / 总退格次数 / 总标顶次数 / 平均码长 / 平均打词率 / 峰值码长 / 平均峰值码长 / 峰值击键 / 平均峰值击键 / 平均击键 / 平均有效速度，按时间升序）。"""
+        """返回指定粒度的趋势（字数 / 总耗时 / 错误字数 / 正确字数 / 正确率 / 速度 / 最高速度 / 场次 / 平均键准 / 场内峰值速度 / 平均峰值速度 / 平均正确率 / 总击键数 / 总修正次数 / 总退格次数 / 总标顶次数 / 平均码长 / 平均打词率 / 峰值码长 / 平均峰值码长 / 峰值击键 / 平均峰值击键 / 平均击键 / 平均有效速度 / 峰值有效速度，按时间升序）。"""
         if period == "hour":
             return self._get_hourly_trend()
         if period == "week":
@@ -538,6 +538,19 @@ class TypingHistoryGateway:
                     "avgEffectiveSpeed": self._mean_effective_speed(
                         daily_effective_speeds.get(key, [])
                     ),
+                    # Phase 85-part1：逐周期峰值有效速度（字/分）——周期内各场
+                    # 有效速度派生值的最大值，取整 1 位小数；无有效场的周期
+                    # 为 0.0，不由字数、总耗时或平均速度反推，不是逐周期平均
+                    # 有效速度 avgEffectiveSpeed（周期内各场有效速度派生值的
+                    # 均值）——平均有效速度是各场有效速度的典型水平，峰值有效
+                    # 速度是周期内单场最佳有效速度；也不是逐周期最高速度
+                    # maxSpeed（各场 speed 原值的最大值）——最高速度是整场速度
+                    # 的最大值，峰值有效速度是扣错后有效速度的最大值；与逐周期
+                    # peakSpeed 同款峰值口径（见 ADR-275），仅字段不同；复用
+                    # Phase 84 已收集的各粒度 effective_speeds 列表，不新增遍历。
+                    "peakEffectiveSpeed": self._max_effective_speed(
+                        daily_effective_speeds.get(key, [])
+                    ),
                     # Phase 61-part1：逐周期场次——落入该周期的记录条数，
                     # int，无记录的周期为 0，不由字数或总耗时反推。
                     "sessions": daily_sessions.get(key, 0),
@@ -904,6 +917,19 @@ class TypingHistoryGateway:
                     # 是字符正确字数占比，有效速度是速度与正确率的乘积；与逐周期
                     # speed 同款均值口径（见 ADR-259），仅字段不同。
                     "avgEffectiveSpeed": self._mean_effective_speed(
+                        hourly_effective_speeds.get(key, [])
+                    ),
+                    # Phase 85-part1：逐周期峰值有效速度（字/分）——周期内各场
+                    # 有效速度派生值的最大值，取整 1 位小数；无有效场的周期
+                    # 为 0.0，不由字数、总耗时或平均速度反推，不是逐周期平均
+                    # 有效速度 avgEffectiveSpeed（周期内各场有效速度派生值的
+                    # 均值）——平均有效速度是各场有效速度的典型水平，峰值有效
+                    # 速度是周期内单场最佳有效速度；也不是逐周期最高速度
+                    # maxSpeed（各场 speed 原值的最大值）——最高速度是整场速度
+                    # 的最大值，峰值有效速度是扣错后有效速度的最大值；与逐周期
+                    # peakSpeed 同款峰值口径（见 ADR-275），仅字段不同；复用
+                    # Phase 84 已收集的各粒度 effective_speeds 列表，不新增遍历。
+                    "peakEffectiveSpeed": self._max_effective_speed(
                         hourly_effective_speeds.get(key, [])
                     ),
                     "sessions": hourly_sessions.get(key, 0),
@@ -1274,6 +1300,19 @@ class TypingHistoryGateway:
                     "avgEffectiveSpeed": self._mean_effective_speed(
                         weekly_effective_speeds.get(key, [])
                     ),
+                    # Phase 85-part1：逐周期峰值有效速度（字/分）——周期内各场
+                    # 有效速度派生值的最大值，取整 1 位小数；无有效场的周期
+                    # 为 0.0，不由字数、总耗时或平均速度反推，不是逐周期平均
+                    # 有效速度 avgEffectiveSpeed（周期内各场有效速度派生值的
+                    # 均值）——平均有效速度是各场有效速度的典型水平，峰值有效
+                    # 速度是周期内单场最佳有效速度；也不是逐周期最高速度
+                    # maxSpeed（各场 speed 原值的最大值）——最高速度是整场速度
+                    # 的最大值，峰值有效速度是扣错后有效速度的最大值；与逐周期
+                    # peakSpeed 同款峰值口径（见 ADR-275），仅字段不同；复用
+                    # Phase 84 已收集的各粒度 effective_speeds 列表，不新增遍历。
+                    "peakEffectiveSpeed": self._max_effective_speed(
+                        weekly_effective_speeds.get(key, [])
+                    ),
                     "sessions": weekly_sessions.get(key, 0),
                 }
             )
@@ -1640,6 +1679,19 @@ class TypingHistoryGateway:
                     "avgEffectiveSpeed": self._mean_effective_speed(
                         monthly_effective_speeds.get(key, [])
                     ),
+                    # Phase 85-part1：逐周期峰值有效速度（字/分）——周期内各场
+                    # 有效速度派生值的最大值，取整 1 位小数；无有效场的周期
+                    # 为 0.0，不由字数、总耗时或平均速度反推，不是逐周期平均
+                    # 有效速度 avgEffectiveSpeed（周期内各场有效速度派生值的
+                    # 均值）——平均有效速度是各场有效速度的典型水平，峰值有效
+                    # 速度是周期内单场最佳有效速度；也不是逐周期最高速度
+                    # maxSpeed（各场 speed 原值的最大值）——最高速度是整场速度
+                    # 的最大值，峰值有效速度是扣错后有效速度的最大值；与逐周期
+                    # peakSpeed 同款峰值口径（见 ADR-275），仅字段不同；复用
+                    # Phase 84 已收集的各粒度 effective_speeds 列表，不新增遍历。
+                    "peakEffectiveSpeed": self._max_effective_speed(
+                        monthly_effective_speeds.get(key, [])
+                    ),
                     "sessions": monthly_sessions.get(key, 0),
                 }
             )
@@ -1899,6 +1951,24 @@ class TypingHistoryGateway:
         if not effective_speeds:
             return 0.0
         return round(sum(effective_speeds) / len(effective_speeds), 1)
+
+    @staticmethod
+    def _max_effective_speed(effective_speeds: list[float]) -> float:
+        """逐周期峰值有效速度（字/分）：周期内各场有效速度派生值的最大值，取整 1 位小数。
+
+        与 _max_peak_speed 同口径（各场峰值原值取最大，仅字段不同）；无有效
+        场的周期为 0.0，不由字数、总耗时或平均速度反推；不是逐周期平均
+        有效速度 avgEffectiveSpeed（周期内各场有效速度派生值的均值，见 ADR-315）——
+        平均有效速度是各场有效速度的典型水平，峰值有效速度是周期内单场
+        最佳有效速度；不是逐周期最高速度 maxSpeed（各场 speed 原值的最大值，
+        见 ADR-271）——最高速度是整场速度的最大值，峰值有效速度是扣错后
+        有效速度的最大值；复用 Phase 84 已收集的 effective_speeds 列表，
+        不新增收集字典（与 _mean_peak_speed 复用 Phase 66 列表同款，见 ADR-285）
+        （Phase 85-part1）。
+        """
+        if not effective_speeds:
+            return 0.0
+        return round(max(effective_speeds), 1)
 
     @staticmethod
     def _max_peak_key_stroke(peak_key_strokes: list[float]) -> float:

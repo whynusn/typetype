@@ -126,6 +126,8 @@ class TestGatewayTrendCarriesMaxSpeed:
             # avgKeyStroke（周期内各场 keyStroke 原值的均值，取整 1 位小数）。
             # Phase 84 演进：趋势项键集自 ADR-315 起恰二十六项，新增逐周期
             # avgEffectiveSpeed（周期内各场有效速度派生值的均值，取整 1 位小数）。
+            # Phase 85 演进：趋势项键集自 ADR-317 起恰二十七项，新增逐周期
+            # peakEffectiveSpeed（周期内各场有效速度派生值的最大值，取整 1 位小数）。
             assert all(
                 set(item)
                 == {
@@ -155,6 +157,7 @@ class TestGatewayTrendCarriesMaxSpeed:
                     "avgPeakKeyStroke",
                     "avgKeyStroke",
                     "avgEffectiveSpeed",
+                    "peakEffectiveSpeed",
                 }
                 for item in trend
             )
@@ -278,7 +281,7 @@ class TestTrendChartMaxSpeedMetricToggle:
         # 最高速度刻度为一位小数 "%.1f"，与耗时、正确率与速度同款；
         # 字数、错误字、正确字与场次仍为整数 "%d"。
         assert (
-            'property string axisLabelFormat: (metricIndex === 16 || metricIndex === 18 || metricIndex === 19) ? "%.2f" : (metricIndex === 1 || metricIndex === 4 || metricIndex === 5 || metricIndex === 7 || metricIndex === 8 || metricIndex === 9 || metricIndex === 10 || metricIndex === 11 || metricIndex === 17 || metricIndex === 20 || metricIndex === 21 || metricIndex === 22 || metricIndex === 23) ? "%.1f" : "%d"'
+            'property string axisLabelFormat: (metricIndex === 16 || metricIndex === 18 || metricIndex === 19) ? "%.2f" : (metricIndex === 1 || metricIndex === 4 || metricIndex === 5 || metricIndex === 7 || metricIndex === 8 || metricIndex === 9 || metricIndex === 10 || metricIndex === 11 || metricIndex === 17 || metricIndex === 20 || metricIndex === 21 || metricIndex === 22 || metricIndex === 23 || metricIndex === 24) ? "%.1f" : "%d"'
             in code
         )
         assert "labelFormat: trendChart.axisLabelFormat" in code
@@ -319,7 +322,9 @@ class TestTrendChartMaxSpeedMetricToggle:
             '                            ? qsTr("平均峰值击键")\n'
             "                            : trendChart.metricIndex === 22\n"
             '                            ? qsTr("平均击键")\n'
-            '                            : qsTr("平均有效速度")' in code
+            "                            : trendChart.metricIndex === 23\n"
+            '                            ? qsTr("平均有效速度")\n'
+            '                            : qsTr("峰值有效速度")' in code
         )
         # 最高速度分支读逐周期 maxSpeed 原值，缺失以 0 兜底。
         assert "values.push(item && item.maxSpeed ? Number(item.maxSpeed) : 0)" in code
