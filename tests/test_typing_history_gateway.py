@@ -70,6 +70,7 @@ def test_hourly_trend_aggregates_recent_24_hours_by_hour():
         "avgKeyStroke": 0.0,
         "avgEffectiveSpeed": 0.0,
         "peakEffectiveSpeed": 0.0,
+        "peakAccuracy": 100.0,
     }
     assert trend[23] == {
         "date": "2026-07-09 23:00",
@@ -99,6 +100,7 @@ def test_hourly_trend_aggregates_recent_24_hours_by_hour():
         "avgKeyStroke": 0.0,
         "avgEffectiveSpeed": 0.0,
         "peakEffectiveSpeed": 0.0,
+        "peakAccuracy": 100.0,
     }
 
 
@@ -144,6 +146,7 @@ def test_daily_trend_keeps_recent_30_days_by_day():
         "avgKeyStroke": 0.0,
         "avgEffectiveSpeed": 0.0,
         "peakEffectiveSpeed": 0.0,
+        "peakAccuracy": 100.0,
     }
     assert trend[-1] == {
         "date": "2026-07-09",
@@ -173,6 +176,7 @@ def test_daily_trend_keeps_recent_30_days_by_day():
         "avgKeyStroke": 0.0,
         "avgEffectiveSpeed": 0.0,
         "peakEffectiveSpeed": 0.0,
+        "peakAccuracy": 100.0,
     }
 
 
@@ -219,6 +223,7 @@ def test_weekly_trend_aggregates_recent_12_iso_weeks():
         "avgKeyStroke": 0.0,
         "avgEffectiveSpeed": 0.0,
         "peakEffectiveSpeed": 0.0,
+        "peakAccuracy": 100.0,
     }
     assert trend[-1] == {
         "date": "2026-W28",
@@ -248,6 +253,7 @@ def test_weekly_trend_aggregates_recent_12_iso_weeks():
         "avgKeyStroke": 0.0,
         "avgEffectiveSpeed": 0.0,
         "peakEffectiveSpeed": 0.0,
+        "peakAccuracy": 100.0,
     }
 
 
@@ -294,6 +300,7 @@ def test_monthly_trend_aggregates_recent_12_months():
         "avgKeyStroke": 0.0,
         "avgEffectiveSpeed": 0.0,
         "peakEffectiveSpeed": 0.0,
+        "peakAccuracy": 100.0,
     }
     assert trend[-1] == {
         "date": "2026-07",
@@ -323,6 +330,7 @@ def test_monthly_trend_aggregates_recent_12_months():
         "avgKeyStroke": 0.0,
         "avgEffectiveSpeed": 0.0,
         "peakEffectiveSpeed": 0.0,
+        "peakAccuracy": 100.0,
     }
 
 
@@ -371,6 +379,7 @@ def test_daily_trend_sums_time_seconds_per_day():
         "avgKeyStroke": 0.0,
         "avgEffectiveSpeed": 0.0,
         "peakEffectiveSpeed": 0.0,
+        "peakAccuracy": 100.0,
     }
     assert trend[-1] == {
         "date": "2026-07-09",
@@ -400,6 +409,7 @@ def test_daily_trend_sums_time_seconds_per_day():
         "avgKeyStroke": 0.0,
         "avgEffectiveSpeed": 0.0,
         "peakEffectiveSpeed": 0.0,
+        "peakAccuracy": 100.0,
     }
 
 
