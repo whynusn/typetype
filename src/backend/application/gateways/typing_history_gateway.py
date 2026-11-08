@@ -149,7 +149,7 @@ class TypingHistoryGateway:
         }
 
     def get_trend(self, period: str = "day") -> list[dict[str, Any]]:
-        """返回指定粒度的趋势（字数 / 总耗时 / 错误字数 / 正确字数 / 正确率 / 速度 / 最高速度 / 场次 / 平均键准 / 场内峰值速度 / 平均峰值速度 / 平均正确率 / 总击键数 / 总修正次数 / 总退格次数 / 总标顶次数 / 平均码长 / 平均打词率 / 峰值码长 / 平均峰值码长 / 峰值击键 / 平均峰值击键 / 平均击键 / 平均有效速度 / 峰值有效速度 / 峰值正确率 / 峰值打词率 / 峰值键准，按时间升序）。"""
+        """返回指定粒度的趋势（字数 / 总耗时 / 错误字数 / 正确字数 / 正确率 / 速度 / 最高速度 / 场次 / 平均键准 / 场内峰值速度 / 平均峰值速度 / 平均正确率 / 总击键数 / 总修正次数 / 总退格次数 / 总标顶次数 / 平均码长 / 平均打词率 / 峰值码长 / 平均峰值码长 / 峰值击键 / 平均峰值击键 / 平均击键 / 平均有效速度 / 峰值有效速度 / 峰值正确率 / 峰值打词率 / 峰值键准 / 平均错误字数，按时间升序）。"""
         if period == "hour":
             return self._get_hourly_trend()
         if period == "week":
@@ -164,6 +164,12 @@ class TypingHistoryGateway:
         daily: dict[str, int] = defaultdict(int)
         daily_time: dict[str, float] = defaultdict(float)
         daily_errors: dict[str, int] = defaultdict(int)
+        # Phase 89-part1：逐周期平均错误字数——落入该周期的各场 wrongNum
+        # 原值（次，单场错误字数；缺失 / 非法 / 负值由 _safe_int 钳制为 0，
+        # 与逐周期 errorChars 同款守卫，见 ADR-253；0.0 计入均值——wrongNum
+        # 记 0 是落库值本身，与平均击键同款，见 ADR-311）；均值在出项时
+        # 取整 1 位小数。
+        daily_error_counts: dict[str, list[float]] = defaultdict(list)
         daily_speeds: dict[str, list[float]] = defaultdict(list)
         # Phase 63-part1：逐周期平均键准——落入该周期的各场 keyAccuracy
         # 原值（%，与 get_summary() 的 average_key_accuracy 同口径；
@@ -249,6 +255,14 @@ class TypingHistoryGateway:
                 # 原值相加（int，无需取整；缺失 / 非法 / 负值由
                 # _safe_int 钳制为 0，不由字数或平均速度反推）。
                 daily_errors[date_key] += self._safe_int(r.get("wrongNum"))
+                # Phase 89-part1：逐周期平均错误字数——各场 wrongNum 原值
+                # 收集（次，单场错误字数；缺失 / 非法 / 负值由 _safe_int 钳制
+                # 为 0，与逐周期 errorChars 同款守卫，见 ADR-253；0.0 计入
+                # 均值——wrongNum 记 0 是落库值本身，与平均击键同款，见 ADR-311）；
+                # 均值在出项时取整 1 位小数。
+                daily_error_counts[date_key].append(
+                    float(self._safe_int(r.get("wrongNum")))
+                )
                 # Phase 56-part1：逐周期速度——各场 speed（字/分）原值
                 # 收集，缺失 / 非法 / 负值不计入（与 get_summary()
                 # 的 average_speed 同口径）；均值在出项时取整 1 位小数。
@@ -584,6 +598,15 @@ class TypingHistoryGateway:
                     "peakKeyAccuracy": self._max_key_accuracy(
                         daily_key_accuracies.get(key, [])
                     ),
+                    # Phase 89-part1：逐周期平均错误字数（次）——周期内各场
+                    # wrongNum 原值的均值，取整 1 位小数；无有效场的周期
+                    # 为 0.0，不由字数或总错误字数反推，不是逐周期错误字
+                    # errorChars（周期内各场 wrongNum 原值的和，int，见 ADR-253）——
+                    # errorChars 是周期错误总量，avgErrorChars 是各场错误字数的
+                    # 典型水平；与逐周期 avgKeyStroke 同款均值口径（见 ADR-311），仅字段不同。
+                    "avgErrorChars": self._mean_error_chars(
+                        daily_error_counts.get(key, [])
+                    ),
                     # Phase 61-part1：逐周期场次——落入该周期的记录条数，
                     # int，无记录的周期为 0，不由字数或总耗时反推。
                     "sessions": daily_sessions.get(key, 0),
@@ -596,6 +619,12 @@ class TypingHistoryGateway:
         hourly: dict[str, int] = defaultdict(int)
         hourly_time: dict[str, float] = defaultdict(float)
         hourly_errors: dict[str, int] = defaultdict(int)
+        # Phase 89-part1：逐周期平均错误字数——落入该周期的各场 wrongNum
+        # 原值（次，单场错误字数；缺失 / 非法 / 负值由 _safe_int 钳制为 0，
+        # 与逐周期 errorChars 同款守卫，见 ADR-253；0.0 计入均值——wrongNum
+        # 记 0 是落库值本身，与平均击键同款，见 ADR-311）；均值在出项时
+        # 取整 1 位小数。
+        hourly_error_counts: dict[str, list[float]] = defaultdict(list)
         hourly_speeds: dict[str, list[float]] = defaultdict(list)
         # Phase 63-part1：逐周期平均键准——落入该周期的各场 keyAccuracy
         # 原值（%，与 get_summary() 的 average_key_accuracy 同口径；
@@ -676,6 +705,14 @@ class TypingHistoryGateway:
                 hourly_sessions[key] += 1
                 hourly_time[key] += self._safe_time_seconds(r.get("time"))
                 hourly_errors[key] += self._safe_int(r.get("wrongNum"))
+                # Phase 89-part1：逐周期平均错误字数——各场 wrongNum 原值
+                # 收集（次，单场错误字数；缺失 / 非法 / 负值由 _safe_int 钳制
+                # 为 0，与逐周期 errorChars 同款守卫，见 ADR-253；0.0 计入
+                # 均值——wrongNum 记 0 是落库值本身，与平均击键同款，见 ADR-311）；
+                # 均值在出项时取整 1 位小数。
+                hourly_error_counts[key].append(
+                    float(self._safe_int(r.get("wrongNum")))
+                )
                 speed = r.get("speed")
                 if isinstance(speed, (int, float)) and speed >= 0:
                     hourly_speeds[key].append(float(speed))
@@ -998,6 +1035,15 @@ class TypingHistoryGateway:
                     "peakKeyAccuracy": self._max_key_accuracy(
                         hourly_key_accuracies.get(key, [])
                     ),
+                    # Phase 89-part1：逐周期平均错误字数（次）——周期内各场
+                    # wrongNum 原值的均值，取整 1 位小数；无有效场的周期
+                    # 为 0.0，不由字数或总错误字数反推，不是逐周期错误字
+                    # errorChars（周期内各场 wrongNum 原值的和，int，见 ADR-253）——
+                    # errorChars 是周期错误总量，avgErrorChars 是各场错误字数的
+                    # 典型水平；与逐周期 avgKeyStroke 同款均值口径（见 ADR-311），仅字段不同。
+                    "avgErrorChars": self._mean_error_chars(
+                        hourly_error_counts.get(key, [])
+                    ),
                     "sessions": hourly_sessions.get(key, 0),
                 }
             )
@@ -1008,6 +1054,12 @@ class TypingHistoryGateway:
         weekly: dict[str, int] = defaultdict(int)
         weekly_time: dict[str, float] = defaultdict(float)
         weekly_errors: dict[str, int] = defaultdict(int)
+        # Phase 89-part1：逐周期平均错误字数——落入该周期的各场 wrongNum
+        # 原值（次，单场错误字数；缺失 / 非法 / 负值由 _safe_int 钳制为 0，
+        # 与逐周期 errorChars 同款守卫，见 ADR-253；0.0 计入均值——wrongNum
+        # 记 0 是落库值本身，与平均击键同款，见 ADR-311）；均值在出项时
+        # 取整 1 位小数。
+        weekly_error_counts: dict[str, list[float]] = defaultdict(list)
         weekly_speeds: dict[str, list[float]] = defaultdict(list)
         # Phase 63-part1：逐周期平均键准——落入该周期的各场 keyAccuracy
         # 原值（%，与 get_summary() 的 average_key_accuracy 同口径；
@@ -1088,6 +1140,14 @@ class TypingHistoryGateway:
                 weekly_sessions[key] += 1
                 weekly_time[key] += self._safe_time_seconds(r.get("time"))
                 weekly_errors[key] += self._safe_int(r.get("wrongNum"))
+                # Phase 89-part1：逐周期平均错误字数——各场 wrongNum 原值
+                # 收集（次，单场错误字数；缺失 / 非法 / 负值由 _safe_int 钳制
+                # 为 0，与逐周期 errorChars 同款守卫，见 ADR-253；0.0 计入
+                # 均值——wrongNum 记 0 是落库值本身，与平均击键同款，见 ADR-311）；
+                # 均值在出项时取整 1 位小数。
+                weekly_error_counts[key].append(
+                    float(self._safe_int(r.get("wrongNum")))
+                )
                 speed = r.get("speed")
                 if isinstance(speed, (int, float)) and speed >= 0:
                     weekly_speeds[key].append(float(speed))
@@ -1412,6 +1472,15 @@ class TypingHistoryGateway:
                     "peakKeyAccuracy": self._max_key_accuracy(
                         weekly_key_accuracies.get(key, [])
                     ),
+                    # Phase 89-part1：逐周期平均错误字数（次）——周期内各场
+                    # wrongNum 原值的均值，取整 1 位小数；无有效场的周期
+                    # 为 0.0，不由字数或总错误字数反推，不是逐周期错误字
+                    # errorChars（周期内各场 wrongNum 原值的和，int，见 ADR-253）——
+                    # errorChars 是周期错误总量，avgErrorChars 是各场错误字数的
+                    # 典型水平；与逐周期 avgKeyStroke 同款均值口径（见 ADR-311），仅字段不同。
+                    "avgErrorChars": self._mean_error_chars(
+                        weekly_error_counts.get(key, [])
+                    ),
                     "sessions": weekly_sessions.get(key, 0),
                 }
             )
@@ -1422,6 +1491,12 @@ class TypingHistoryGateway:
         monthly: dict[str, int] = defaultdict(int)
         monthly_time: dict[str, float] = defaultdict(float)
         monthly_errors: dict[str, int] = defaultdict(int)
+        # Phase 89-part1：逐周期平均错误字数——落入该周期的各场 wrongNum
+        # 原值（次，单场错误字数；缺失 / 非法 / 负值由 _safe_int 钳制为 0，
+        # 与逐周期 errorChars 同款守卫，见 ADR-253；0.0 计入均值——wrongNum
+        # 记 0 是落库值本身，与平均击键同款，见 ADR-311）；均值在出项时
+        # 取整 1 位小数。
+        monthly_error_counts: dict[str, list[float]] = defaultdict(list)
         monthly_speeds: dict[str, list[float]] = defaultdict(list)
         # Phase 63-part1：逐周期平均键准——落入该周期的各场 keyAccuracy
         # 原值（%，与 get_summary() 的 average_key_accuracy 同口径；
@@ -1502,6 +1577,14 @@ class TypingHistoryGateway:
                 monthly_sessions[key] += 1
                 monthly_time[key] += self._safe_time_seconds(r.get("time"))
                 monthly_errors[key] += self._safe_int(r.get("wrongNum"))
+                # Phase 89-part1：逐周期平均错误字数——各场 wrongNum 原值
+                # 收集（次，单场错误字数；缺失 / 非法 / 负值由 _safe_int 钳制
+                # 为 0，与逐周期 errorChars 同款守卫，见 ADR-253；0.0 计入
+                # 均值——wrongNum 记 0 是落库值本身，与平均击键同款，见 ADR-311）；
+                # 均值在出项时取整 1 位小数。
+                monthly_error_counts[key].append(
+                    float(self._safe_int(r.get("wrongNum")))
+                )
                 speed = r.get("speed")
                 if isinstance(speed, (int, float)) and speed >= 0:
                     monthly_speeds[key].append(float(speed))
@@ -1823,6 +1906,15 @@ class TypingHistoryGateway:
                     # 不新增遍历。
                     "peakKeyAccuracy": self._max_key_accuracy(
                         monthly_key_accuracies.get(key, [])
+                    ),
+                    # Phase 89-part1：逐周期平均错误字数（次）——周期内各场
+                    # wrongNum 原值的均值，取整 1 位小数；无有效场的周期
+                    # 为 0.0，不由字数或总错误字数反推，不是逐周期错误字
+                    # errorChars（周期内各场 wrongNum 原值的和，int，见 ADR-253）——
+                    # errorChars 是周期错误总量，avgErrorChars 是各场错误字数的
+                    # 典型水平；与逐周期 avgKeyStroke 同款均值口径（见 ADR-311），仅字段不同。
+                    "avgErrorChars": self._mean_error_chars(
+                        monthly_error_counts.get(key, [])
                     ),
                     "sessions": monthly_sessions.get(key, 0),
                 }
@@ -2166,6 +2258,22 @@ class TypingHistoryGateway:
         if not peak_key_strokes:
             return 0.0
         return round(max(peak_key_strokes), 1)
+
+    @staticmethod
+    def _mean_error_chars(error_counts: list[float]) -> float:
+        """逐周期平均错误字数（次）：周期内各场 wrongNum 原值的均值，取整 1 位小数。
+
+        与 _mean_key_stroke 同口径（各场原值均值，仅字段不同）；无有效
+        场的周期为 0.0，不由字数或总错误字数反推；不是逐周期错误字
+        errorChars（各场 wrongNum 原值的和，int，见 ADR-253）——
+        errorChars 是周期错误总量，avgErrorChars 是各场错误字数的
+        典型水平；0.0 计入均值——wrongNum 记 0 是落库值本身
+        （见 metrics.py 注册表「错字」），与 _mean_key_stroke 同款
+        （含 0.0 的场取均值，见 ADR-311）（Phase 89-part1）。
+        """
+        if not error_counts:
+            return 0.0
+        return round(sum(error_counts) / len(error_counts), 1)
 
     @staticmethod
     def _extract_date_key(date_str: Any) -> str | None:

@@ -138,6 +138,8 @@ class TestGatewayTrendCarriesErrorChars:
             # peakWordTypingRate（周期内各场 wordTypingRate 原值的最大值，取整 1 位小数）。
             # Phase 88 演进：趋势项键集自 ADR-323 起恰三十项，新增逐周期
             # peakKeyAccuracy（周期内各场 keyAccuracy 原值的最大值，取整 1 位小数）。
+            # Phase 89 演进：趋势项键集自 ADR-325 起恰三十一项，新增逐周期
+            # avgErrorChars（周期内各场 wrongNum 原值的均值，取整 1 位小数）。
             assert all(
                 set(item)
                 == {
@@ -171,6 +173,7 @@ class TestGatewayTrendCarriesErrorChars:
                     "peakAccuracy",
                     "peakWordTypingRate",
                     "peakKeyAccuracy",
+                    "avgErrorChars",
                 }
                 for item in trend
             )
@@ -219,7 +222,7 @@ class TestTrendChartErrorMetricToggle:
         # Phase 55 演进：耗时与正确率刻度一位小数，字数与错误字均为整数 "%d"。
         assert (
             # Phase 56 演进：刻度格式自 ADR-259 起耗时、正确率与速度刻度一位小数，字数、错误字与正确字均为整数 "%d"。
-            'property string axisLabelFormat: (metricIndex === 16 || metricIndex === 18 || metricIndex === 19) ? "%.2f" : (metricIndex === 1 || metricIndex === 4 || metricIndex === 5 || metricIndex === 7 || metricIndex === 8 || metricIndex === 9 || metricIndex === 10 || metricIndex === 11 || metricIndex === 17 || metricIndex === 20 || metricIndex === 21 || metricIndex === 22 || metricIndex === 23 || metricIndex === 24 || metricIndex === 25 || metricIndex === 26 || metricIndex === 27) ? "%.1f" : "%d"'
+            'property string axisLabelFormat: (metricIndex === 16 || metricIndex === 18 || metricIndex === 19) ? "%.2f" : (metricIndex === 1 || metricIndex === 4 || metricIndex === 5 || metricIndex === 7 || metricIndex === 8 || metricIndex === 9 || metricIndex === 10 || metricIndex === 11 || metricIndex === 17 || metricIndex === 20 || metricIndex === 21 || metricIndex === 22 || metricIndex === 23 || metricIndex === 24 || metricIndex === 25 || metricIndex === 26 || metricIndex === 27 || metricIndex === 28) ? "%.1f" : "%d"'
             in code
         )
         assert "labelFormat: trendChart.axisLabelFormat" in code
@@ -275,7 +278,9 @@ class TestTrendChartErrorMetricToggle:
             '                            ? qsTr("峰值正确率")\n'
             "                            : trendChart.metricIndex === 26\n"
             '                            ? qsTr("峰值打词率")\n'
-            '                            : qsTr("峰值键准")' in code
+            "                            : trendChart.metricIndex === 27\n"
+            '                            ? qsTr("峰值键准")\n'
+            '                            : qsTr("平均错字")' in code
         )
         # 错误字分支读逐周期 errorChars 原值，缺失以 0 兜底。
         assert (

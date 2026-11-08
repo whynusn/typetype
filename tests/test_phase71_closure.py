@@ -19,7 +19,7 @@ average_accuracy 是各场正确率原值的均值；见 ADR-283：
 正确字数 / 字数，avgAccuracy 是各场正确率的均值；趋势项键集
 自此恰为 {date, period, chars, timeSeconds, errorChars,
 correctChars, accuracy, speed, maxSpeed, sessions, keyAccuracy,
-peakSpeed, avgPeakSpeed, avgAccuracy, keyStrokes, corrections, backspaces, biaoDings, avgCodeLength, avgWordTypingRate, peakCodeLength, avgPeakCodeLength, peakKeyStroke, avgPeakKeyStroke, avgKeyStroke, avgEffectiveSpeed, peakEffectiveSpeed, peakAccuracy, peakWordTypingRate, peakKeyAccuracy} 三十项；ProfileTrendChart
+peakSpeed, avgPeakSpeed, avgAccuracy, keyStrokes, corrections, backspaces, biaoDings, avgCodeLength, avgWordTypingRate, peakCodeLength, avgPeakCodeLength, peakKeyStroke, avgPeakKeyStroke, avgKeyStroke, avgEffectiveSpeed, peakEffectiveSpeed, peakAccuracy, peakWordTypingRate, peakKeyAccuracy, avgErrorChars} 三十一项；ProfileTrendChart
 指标切换补第十二项“平均正确率”（字数 / 耗时 / 错误字 / 正确字 /
 正确率 / 速度 / 场次 / 最高速度 / 键准 / 峰值速度 / 平均峰值速度 /
 平均正确率，缺省字数，纯展示切换、不调桥接）→ 同一柱状图按指标
@@ -94,6 +94,7 @@ METRIC_LABELS = [
     "峰值正确率",
     "峰值打词率",
     "峰值键准",
+    "平均错字",
 ]
 CARD_LABELS = [
     "今日字数",
@@ -152,6 +153,7 @@ TREND_KEY_SET = {
     "peakAccuracy",
     "peakWordTypingRate",
     "peakKeyAccuracy",
+    "avgErrorChars",
 }
 
 
@@ -402,9 +404,9 @@ class TestTrendChartAvgAccuracyMetric:
             for label in METRIC_LABELS
         ]
         assert positions == sorted(positions), (
-            "二十八指标顺序必须为字数 / 耗时 / 错误字 / 正确字 / 正确率 / "
+            "二十九指标顺序必须为字数 / 耗时 / 错误字 / 正确字 / 正确率 / "
             "速度 / 场次 / 最高速度 / 键准 / 峰值速度 / 平均峰值速度 / "
-            "平均正确率 / 总击键数 / 总修正次数 / 总退格次数 / 总标顶次数 / 平均码长 / 平均打词率 / 峰值码长 / 平均峰值码长 / 峰值击键 / 平均峰值击键 / 平均击键 / 平均有效速度 / 峰值有效速度 / 峰值正确率 / 峰值打词率 / 峰值键准，峰值键准末位"
+            "平均正确率 / 总击键数 / 总修正次数 / 总退格次数 / 总标顶次数 / 平均码长 / 平均打词率 / 峰值码长 / 平均峰值码长 / 峰值击键 / 平均峰值击键 / 平均击键 / 平均有效速度 / 峰值有效速度 / 峰值正确率 / 峰值打词率 / 峰值键准 / 平均错字，平均错字末位"
         )
         # 指标切换是纯展示切换，不调桥接、不改范围。
         assert "property int metricIndex: trendMetricSelector.currentIndex" in code
@@ -420,7 +422,7 @@ class TestTrendChartAvgAccuracyMetric:
         # 平均正确率刻度为一位小数 "%.1f"：metricIndex === 11 进
         # "%.1f" 分支；字数、错误字、正确字与场次仍为整数 "%d"。
         assert (
-            'property string axisLabelFormat: (metricIndex === 16 || metricIndex === 18 || metricIndex === 19) ? "%.2f" : (metricIndex === 1 || metricIndex === 4 || metricIndex === 5 || metricIndex === 7 || metricIndex === 8 || metricIndex === 9 || metricIndex === 10 || metricIndex === 11 || metricIndex === 17 || metricIndex === 20 || metricIndex === 21 || metricIndex === 22 || metricIndex === 23 || metricIndex === 24 || metricIndex === 25 || metricIndex === 26 || metricIndex === 27) ? "%.1f" : "%d"'
+            'property string axisLabelFormat: (metricIndex === 16 || metricIndex === 18 || metricIndex === 19) ? "%.2f" : (metricIndex === 1 || metricIndex === 4 || metricIndex === 5 || metricIndex === 7 || metricIndex === 8 || metricIndex === 9 || metricIndex === 10 || metricIndex === 11 || metricIndex === 17 || metricIndex === 20 || metricIndex === 21 || metricIndex === 22 || metricIndex === 23 || metricIndex === 24 || metricIndex === 25 || metricIndex === 26 || metricIndex === 27 || metricIndex === 28) ? "%.1f" : "%d"'
             in code
         )
         assert "labelFormat: trendChart.axisLabelFormat" in code
@@ -428,7 +430,7 @@ class TestTrendChartAvgAccuracyMetric:
     def test_avg_accuracy_bar_label_and_values_and_color(self) -> None:
         code = _code(_read(TREND))
         # 柱标签：峰值速度为 metricIndex === 9 显式分支、平均峰值速度为
-        # metricIndex === 10 显式分支、平均正确率为 metricIndex === 11 显式分支、总击键数为 metricIndex === 12 显式分支、总修正次数为 metricIndex === 13 显式分支、总退格次数为 metricIndex === 14 显式分支、总标顶次数为 metricIndex === 15 显式分支、平均码长为 metricIndex === 16 显式分支、平均打词率为 metricIndex === 17 显式分支、峰值码长为 metricIndex === 18 显式分支、平均峰值码长为 metricIndex === 19 显式分支、峰值击键为 metricIndex === 20 显式分支、平均峰值击键为 metricIndex === 21 显式分支、平均击键为 metricIndex === 22 显式分支、平均有效速度为 metricIndex === 23 显式分支、峰值有效速度为 metricIndex === 24 显式分支、峰值正确率为 metricIndex === 25 显式分支、峰值打词率为 metricIndex === 26 显式分支、末位 else 为峰值键准。
+        # metricIndex === 10 显式分支、平均正确率为 metricIndex === 11 显式分支、总击键数为 metricIndex === 12 显式分支、总修正次数为 metricIndex === 13 显式分支、总退格次数为 metricIndex === 14 显式分支、总标顶次数为 metricIndex === 15 显式分支、平均码长为 metricIndex === 16 显式分支、平均打词率为 metricIndex === 17 显式分支、峰值码长为 metricIndex === 18 显式分支、平均峰值码长为 metricIndex === 19 显式分支、峰值击键为 metricIndex === 20 显式分支、平均峰值击键为 metricIndex === 21 显式分支、平均击键为 metricIndex === 22 显式分支、平均有效速度为 metricIndex === 23 显式分支、峰值有效速度为 metricIndex === 24 显式分支、峰值正确率为 metricIndex === 25 显式分支、峰值打词率为 metricIndex === 26 显式分支、峰值键准为 metricIndex === 27 显式分支、末位 else 为平均错字。
         assert (
             "                            : trendChart.metricIndex === 9\n"
             '                            ? qsTr("峰值速度")\n'
@@ -466,7 +468,9 @@ class TestTrendChartAvgAccuracyMetric:
             '                            ? qsTr("峰值正确率")\n'
             "                            : trendChart.metricIndex === 26\n"
             '                            ? qsTr("峰值打词率")\n'
-            '                            : qsTr("峰值键准")' in code
+            "                            : trendChart.metricIndex === 27\n"
+            '                            ? qsTr("峰值键准")\n'
+            '                            : qsTr("平均错字")' in code
         )
         # 绘图值：总击键数为 metricIndex === 12 显式分支、总修正次数为 metricIndex === 13 显式分支、总退格次数为 metricIndex === 14 显式分支、末位 else 读
         # 逐周期 biaoDings 原值，缺失以 0 兜底。

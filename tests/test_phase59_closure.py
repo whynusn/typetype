@@ -220,9 +220,11 @@ class TestGatewaySummaryCarriesTotalCorrectChars:
         # _safe_int 守卫：摘要一处 + 小时 / 天 / 周 / 月各一处；
         # Phase 71-part1 演进：四粒度逐周期平均正确率收集亦用同一守卫
         # （见 ADR-289），故共九处；循环内复用同一调用求字数与错误字数，
-        # 不新增守卫调用点。
+        # 不新增守卫调用点。Phase 89-part1 演进：四粒度逐周期平均错误字数
+        # 收集新增四处同一守卫调用（见 ADR-325），故 wrongNum 共十三处，
+        # charNum 仍为九处。
         assert code.count('self._safe_int(r.get("charNum"))') == 9
-        assert code.count('self._safe_int(r.get("wrongNum"))') == 9
+        assert code.count('self._safe_int(r.get("wrongNum"))') == 13
         # _normalize_record 归一 charNum / wrongNum 时各另有一处同一守卫。
         assert code.count('self._safe_int(record.get("charNum"))') == 1
         assert code.count('self._safe_int(record.get("wrongNum"))') == 1
