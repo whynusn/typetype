@@ -149,7 +149,7 @@ class TypingHistoryGateway:
         }
 
     def get_trend(self, period: str = "day") -> list[dict[str, Any]]:
-        """返回指定粒度的趋势（字数 / 总耗时 / 错误字数 / 正确字数 / 正确率 / 速度 / 最高速度 / 场次 / 平均键准 / 场内峰值速度 / 平均峰值速度 / 平均正确率 / 总击键数 / 总修正次数 / 总退格次数 / 总标顶次数 / 平均码长 / 平均打词率 / 峰值码长 / 平均峰值码长 / 峰值击键 / 平均峰值击键 / 平均击键 / 平均有效速度 / 峰值有效速度 / 峰值正确率 / 峰值打词率 / 峰值键准 / 平均错误字数 / 峰值错误字数 / 平均修正次数 / 峰值修正次数 / 平均退格次数 / 峰值退格次数 / 平均标顶次数 / 峰值标顶次数 / 平均耗时 / 峰值耗时 / 平均字数，按时间升序）。"""
+        """返回指定粒度的趋势（字数 / 总耗时 / 错误字数 / 正确字数 / 正确率 / 速度 / 最高速度 / 场次 / 平均键准 / 场内峰值速度 / 平均峰值速度 / 平均正确率 / 总击键数 / 总修正次数 / 总退格次数 / 总标顶次数 / 平均码长 / 平均打词率 / 峰值码长 / 平均峰值码长 / 峰值击键 / 平均峰值击键 / 平均击键 / 平均有效速度 / 峰值有效速度 / 峰值正确率 / 峰值打词率 / 峰值键准 / 平均错误字数 / 峰值错误字数 / 平均修正次数 / 峰值修正次数 / 平均退格次数 / 峰值退格次数 / 平均标顶次数 / 峰值标顶次数 / 平均耗时 / 峰值耗时 / 平均字数 / 峰值字数，按时间升序）。"""
         if period == "hour":
             return self._get_hourly_trend()
         if period == "week":
@@ -640,6 +640,16 @@ class TypingHistoryGateway:
                     # 钳制为 0 计入分母，与总量 chars 的守卫相同——
                     # 总量亦用 _safe_int 累加，见 ADR-253，均值 × 场次恒等于总字数）。
                     "avgChars": self._mean_chars(daily_char_counts.get(key, [])),
+                    # Phase 100-part1：逐周期峰值字数（字）——周期内各场
+                    # charNum 原值的最大值，取整 1 位小数；无有效场的周期
+                    # 为 0.0，不由总耗时、总击键数、总修正次数、总退格次数、总标顶次数或平均耗时反推，不是逐周期字数
+                    # chars（各场 charNum 原值的和，int）——
+                    # chars 是周期字数总量，peakChars 是周期内单场字数的
+                    # 最高水平；与逐周期 peakTime 同款峰值口径（见 ADR-343），仅字段不同；复用 Phase 99
+                    # 已收集的各粒度 char_counts 列表，不新增收集（缺失 / 非法 / 负值由 _safe_int
+                    # 钳制为 0 计入峰值，与总量 chars 的守卫相同——
+                    # 总量亦用 _safe_int 累加，见 ADR-253；0.0 不影响最大值）。
+                    "peakChars": self._max_chars(daily_char_counts.get(key, [])),
                     # Phase 76-part1：逐周期平均码长（键/字）——周期内各场
                     # codeLength 原值的均值，取整 2 位小数；无有效码长的周期
                     # 为 0.0，不由字数或总击键数反推，不是逐周期总击键数
@@ -1259,6 +1269,16 @@ class TypingHistoryGateway:
                     # 钳制为 0 计入分母，与总量 chars 的守卫相同——
                     # 总量亦用 _safe_int 累加，见 ADR-253，均值 × 场次恒等于总字数）。
                     "avgChars": self._mean_chars(hourly_char_counts.get(key, [])),
+                    # Phase 100-part1：逐周期峰值字数（字）——周期内各场
+                    # charNum 原值的最大值，取整 1 位小数；无有效场的周期
+                    # 为 0.0，不由总耗时、总击键数、总修正次数、总退格次数、总标顶次数或平均耗时反推，不是逐周期字数
+                    # chars（各场 charNum 原值的和，int）——
+                    # chars 是周期字数总量，peakChars 是周期内单场字数的
+                    # 最高水平；与逐周期 peakTime 同款峰值口径（见 ADR-343），仅字段不同；复用 Phase 99
+                    # 已收集的各粒度 char_counts 列表，不新增收集（缺失 / 非法 / 负值由 _safe_int
+                    # 钳制为 0 计入峰值，与总量 chars 的守卫相同——
+                    # 总量亦用 _safe_int 累加，见 ADR-253；0.0 不影响最大值）。
+                    "peakChars": self._max_chars(hourly_char_counts.get(key, [])),
                     # Phase 76-part1：逐周期平均码长（键/字）——周期内各场
                     # codeLength 原值的均值，取整 2 位小数；无有效码长的周期
                     # 为 0.0，不由字数或总击键数反推，不是逐周期总击键数
@@ -1878,6 +1898,16 @@ class TypingHistoryGateway:
                     # 钳制为 0 计入分母，与总量 chars 的守卫相同——
                     # 总量亦用 _safe_int 累加，见 ADR-253，均值 × 场次恒等于总字数）。
                     "avgChars": self._mean_chars(weekly_char_counts.get(key, [])),
+                    # Phase 100-part1：逐周期峰值字数（字）——周期内各场
+                    # charNum 原值的最大值，取整 1 位小数；无有效场的周期
+                    # 为 0.0，不由总耗时、总击键数、总修正次数、总退格次数、总标顶次数或平均耗时反推，不是逐周期字数
+                    # chars（各场 charNum 原值的和，int）——
+                    # chars 是周期字数总量，peakChars 是周期内单场字数的
+                    # 最高水平；与逐周期 peakTime 同款峰值口径（见 ADR-343），仅字段不同；复用 Phase 99
+                    # 已收集的各粒度 char_counts 列表，不新增收集（缺失 / 非法 / 负值由 _safe_int
+                    # 钳制为 0 计入峰值，与总量 chars 的守卫相同——
+                    # 总量亦用 _safe_int 累加，见 ADR-253；0.0 不影响最大值）。
+                    "peakChars": self._max_chars(weekly_char_counts.get(key, [])),
                     # Phase 76-part1：逐周期平均码长（键/字）——周期内各场
                     # codeLength 原值的均值，取整 2 位小数；无有效码长的周期
                     # 为 0.0，不由字数或总击键数反推，不是逐周期总击键数
@@ -2495,6 +2525,16 @@ class TypingHistoryGateway:
                     # 钳制为 0 计入分母，与总量 chars 的守卫相同——
                     # 总量亦用 _safe_int 累加，见 ADR-253，均值 × 场次恒等于总字数）。
                     "avgChars": self._mean_chars(monthly_char_counts.get(key, [])),
+                    # Phase 100-part1：逐周期峰值字数（字）——周期内各场
+                    # charNum 原值的最大值，取整 1 位小数；无有效场的周期
+                    # 为 0.0，不由总耗时、总击键数、总修正次数、总退格次数、总标顶次数或平均耗时反推，不是逐周期字数
+                    # chars（各场 charNum 原值的和，int）——
+                    # chars 是周期字数总量，peakChars 是周期内单场字数的
+                    # 最高水平；与逐周期 peakTime 同款峰值口径（见 ADR-343），仅字段不同；复用 Phase 99
+                    # 已收集的各粒度 char_counts 列表，不新增收集（缺失 / 非法 / 负值由 _safe_int
+                    # 钳制为 0 计入峰值，与总量 chars 的守卫相同——
+                    # 总量亦用 _safe_int 累加，见 ADR-253；0.0 不影响最大值）。
+                    "peakChars": self._max_chars(monthly_char_counts.get(key, [])),
                     # Phase 76-part1：逐周期平均码长（键/字）——周期内各场
                     # codeLength 原值的均值，取整 2 位小数；无有效码长的周期
                     # 为 0.0，不由字数或总击键数反推，不是逐周期总击键数
@@ -3190,6 +3230,24 @@ class TypingHistoryGateway:
         if not char_counts:
             return 0.0
         return round(sum(char_counts) / len(char_counts), 1)
+
+    @staticmethod
+    def _max_chars(char_counts: list[float]) -> float:
+        """逐周期峰值字数（字）：周期内各场 charNum 原值的最大值，取整 1 位小数。
+
+        与 _max_time 同口径（各场原值取最大，仅字段不同）；无有效
+        场的周期为 0.0，不由总耗时、总击键数、总修正次数、总退格次数、总标顶次数或平均耗时反推；不是逐周期字数
+        chars（各场 charNum 原值的和，int）——
+        chars 是周期字数总量，peakChars 是周期内单场字数的
+        最高水平；0.0 不影响最大值——charNum 记 0 是落库值本身
+        （与总量同款，见 ADR-253），与 _max_time 同款
+        守卫（各粒度 char_counts 列表，缺失 / 非法 / 负值由 _safe_int
+        钳制为 0，见 ADR-253）；复用 Phase 99 已收集的各粒度
+        char_counts 列表，不新增收集（Phase 100-part1，见 ADR-347）。
+        """
+        if not char_counts:
+            return 0.0
+        return round(max(char_counts), 1)
 
     @staticmethod
     def _extract_date_key(date_str: Any) -> str | None:

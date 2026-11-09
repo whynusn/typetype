@@ -159,6 +159,8 @@ class TestGatewayTrendCarriesKeyAccuracy:
             # peakTime（周期内各场 time 原值的最大值，取整 1 位小数）。
             # Phase 99 演进：趋势项键集自 ADR-345 起恰四十一项，新增逐周期
             # avgChars（周期内各场 charNum 原值的均值，取整 1 位小数）。
+            # Phase 100 演进：趋势项键集自 ADR-347 起恰四十二项，新增逐周期
+            # peakChars（周期内各场 charNum 原值的最大值，取整 1 位小数）。
             assert all(
                 set(item)
                 == {
@@ -187,6 +189,7 @@ class TestGatewayTrendCarriesKeyAccuracy:
                     "avgTime",
                     "peakTime",
                     "avgChars",
+                    "peakChars",
                     "avgCodeLength",
                     "avgWordTypingRate",
                     "peakCodeLength",
@@ -346,7 +349,7 @@ class TestTrendChartKeyAccuracyMetricToggle:
         # 键准刻度为一位小数 "%.1f"，与耗时、正确率、速度与最高速度同款；
         # 字数、错误字、正确字与场次仍为整数 "%d"。
         assert (
-            'property string axisLabelFormat: (metricIndex === 16 || metricIndex === 18 || metricIndex === 19) ? "%.2f" : (metricIndex === 1 || metricIndex === 4 || metricIndex === 5 || metricIndex === 7 || metricIndex === 8 || metricIndex === 9 || metricIndex === 10 || metricIndex === 11 || metricIndex === 17 || metricIndex === 20 || metricIndex === 21 || metricIndex === 22 || metricIndex === 23 || metricIndex === 24 || metricIndex === 25 || metricIndex === 26 || metricIndex === 27 || metricIndex === 28 || metricIndex === 29 || metricIndex === 30 || metricIndex === 31 || metricIndex === 32 || metricIndex === 33 || metricIndex === 34 || metricIndex === 35 || metricIndex === 36 || metricIndex === 37 || metricIndex === 38) ? "%.1f" : "%d"'
+            'property string axisLabelFormat: (metricIndex === 16 || metricIndex === 18 || metricIndex === 19) ? "%.2f" : (metricIndex === 1 || metricIndex === 4 || metricIndex === 5 || metricIndex === 7 || metricIndex === 8 || metricIndex === 9 || metricIndex === 10 || metricIndex === 11 || metricIndex === 17 || metricIndex === 20 || metricIndex === 21 || metricIndex === 22 || metricIndex === 23 || metricIndex === 24 || metricIndex === 25 || metricIndex === 26 || metricIndex === 27 || metricIndex === 28 || metricIndex === 29 || metricIndex === 30 || metricIndex === 31 || metricIndex === 32 || metricIndex === 33 || metricIndex === 34 || metricIndex === 35 || metricIndex === 36 || metricIndex === 37 || metricIndex === 38 || metricIndex === 39) ? "%.1f" : "%d"'
             in code
         )
         assert "labelFormat: trendChart.axisLabelFormat" in code
@@ -413,7 +416,9 @@ class TestTrendChartKeyAccuracyMetricToggle:
             '                            ? qsTr("平均耗时")\n'
             "                            : trendChart.metricIndex === 37\n"
             '                            ? qsTr("峰值耗时")\n'
-            '                            : qsTr("平均字数")' in code
+            "                            : trendChart.metricIndex === 38\n"
+            '                            ? qsTr("平均字数")\n'
+            '                            : qsTr("峰值字数")' in code
         )
         # 键准分支读逐周期 keyAccuracy 原值，缺失以 0 兜底。
         assert (
