@@ -149,7 +149,7 @@ class TypingHistoryGateway:
         }
 
     def get_trend(self, period: str = "day") -> list[dict[str, Any]]:
-        """返回指定粒度的趋势（字数 / 总耗时 / 错误字数 / 正确字数 / 正确率 / 速度 / 最高速度 / 场次 / 平均键准 / 场内峰值速度 / 平均峰值速度 / 平均正确率 / 总击键数 / 总修正次数 / 总退格次数 / 总标顶次数 / 平均码长 / 平均打词率 / 峰值码长 / 平均峰值码长 / 峰值击键 / 平均峰值击键 / 平均击键 / 平均有效速度 / 峰值有效速度 / 峰值正确率 / 峰值打词率 / 峰值键准 / 平均错误字数 / 峰值错误字数 / 平均修正次数 / 峰值修正次数 / 平均退格次数 / 峰值退格次数 / 平均标顶次数 / 峰值标顶次数 / 平均耗时 / 峰值耗时 / 平均字数 / 峰值字数 / 平均正确字数 / 峰值正确字数，按时间升序）。"""
+        """返回指定粒度的趋势（字数 / 总耗时 / 错误字数 / 正确字数 / 正确率 / 速度 / 最高速度 / 场次 / 平均键准 / 场内峰值速度 / 平均峰值速度 / 平均正确率 / 总击键数 / 总修正次数 / 总退格次数 / 总标顶次数 / 平均码长 / 平均打词率 / 峰值码长 / 平均峰值码长 / 峰值击键 / 平均峰值击键 / 平均击键 / 平均有效速度 / 峰值有效速度 / 峰值正确率 / 峰值打词率 / 峰值键准 / 平均错误字数 / 峰值错误字数 / 平均修正次数 / 峰值修正次数 / 平均退格次数 / 峰值退格次数 / 平均标顶次数 / 峰值标顶次数 / 平均耗时 / 峰值耗时 / 平均字数 / 峰值字数 / 平均正确字数 / 峰值正确字数 / 平均击键总数，按时间升序）。"""
         if period == "hour":
             return self._get_hourly_trend()
         if period == "week":
@@ -240,6 +240,13 @@ class TypingHistoryGateway:
         # 正确字数记 0 是派生值本身（单场全错或无字），与总量同款，见 ADR-257）；
         # 均值在出项时取整 1 位小数。
         daily_correct_char_counts: dict[str, list[float]] = defaultdict(list)
+        # Phase 103-part1：逐周期平均单场击键总数——落入该周期的各场 keyStrokeCount
+        # 原值（次，单场击键总数，见 metrics.py「键数」，Phase 103 起进历史记录；
+        # 缺失 / 非法 / 负值由 _safe_int 钳制为 0，与逐周期 chars 同款守卫，见 ADR-253；
+        # 0 计入均值——keyStrokeCount 记 0 是落库值本身（无击键场）与旧记录缺失的归一值，
+        # 与平均修正次数同款口径，见 ADR-329；旧记录（Phase 103 前落库）无此键，归一为 0 计入均值，
+        # 故含旧记录的周期均值会被拉低，见 ADR-353；均值在出项时取整 1 位小数。
+        daily_key_stroke_counts: dict[str, list[float]] = defaultdict(list)
         # Phase 76-part1：逐周期平均码长——落入该周期的各场 codeLength
         # 原值（键/字，单场击键总数 / 单场字数，见 metrics.py「码长」；
         # 缺失 / 非法 / 负值不计入，与速度同款守卫；字数为 0 的场不计入，
@@ -311,6 +318,13 @@ class TypingHistoryGateway:
                             0,
                         )
                     )
+                )
+                # Phase 103-part1：逐周期平均单场击键总数——各场 keyStrokeCount 原值
+                # 收集（次，单场击键总数；缺失 / 非法 / 负值由 _safe_int 钳制为 0 计入均值，
+                # 与平均修正次数同款守卫，见 ADR-329；0 计入均值——keyStrokeCount 记 0 是落库值本身，
+                # 与总量同款，见 ADR-253；均值在出项时取整 1 位小数。
+                daily_key_stroke_counts[date_key].append(
+                    float(self._safe_int(r.get("keyStrokeCount")))
                 )
                 daily_sessions[date_key] += 1
                 daily_time[date_key] += self._safe_time_seconds(r.get("time"))
@@ -698,6 +712,17 @@ class TypingHistoryGateway:
                     "peakCorrectChars": self._max_correct_chars(
                         daily_correct_char_counts.get(key, [])
                     ),
+                    # Phase 103-part1：逐周期平均单场击键总数（次）——周期内各场
+                    # keyStrokeCount 原值的均值，取整 1 位小数；无有效场的周期
+                    # 为 0.0，不由总耗时、总击键数、总修正次数、总退格次数、总标顶次数或平均耗时反推，不是逐周期
+                    # keyStrokes（各场 keyStroke 速率原值的和，int，见 ADR-283）——
+                    # keyStrokes 是周期击键速率总量，avgKeyStrokeCount 是各场击键总数的
+                    # 典型水平；与逐周期 avgCorrectChars 同款均值口径（见 ADR-349），仅字段不同；
+                    # 缺失 / 非法 / 负值由 _safe_int 钳制为 0 计入均值，与平均修正次数同款守卫，见 ADR-329；
+                    # 均值 × 场次恒等于总击键总数（取整 1 位小数后至多差 0.05 × 场次，见 ADR-353）。
+                    "avgKeyStrokeCount": self._mean_key_stroke_count(
+                        daily_key_stroke_counts.get(key, [])
+                    ),
                     # Phase 76-part1：逐周期平均码长（键/字）——周期内各场
                     # codeLength 原值的均值，取整 2 位小数；无有效码长的周期
                     # 为 0.0，不由字数或总击键数反推，不是逐周期总击键数
@@ -937,6 +962,13 @@ class TypingHistoryGateway:
         # 正确字数记 0 是派生值本身（单场全错或无字），与总量同款，见 ADR-257）；
         # 均值在出项时取整 1 位小数。
         hourly_correct_char_counts: dict[str, list[float]] = defaultdict(list)
+        # Phase 103-part1：逐周期平均单场击键总数——落入该周期的各场 keyStrokeCount
+        # 原值（次，单场击键总数，见 metrics.py「键数」，Phase 103 起进历史记录；
+        # 缺失 / 非法 / 负值由 _safe_int 钳制为 0，与逐周期 chars 同款守卫，见 ADR-253；
+        # 0 计入均值——keyStrokeCount 记 0 是落库值本身（无击键场）与旧记录缺失的归一值，
+        # 与平均修正次数同款口径，见 ADR-329；旧记录（Phase 103 前落库）无此键，归一为 0 计入均值，
+        # 故含旧记录的周期均值会被拉低，见 ADR-353；均值在出项时取整 1 位小数。
+        hourly_key_stroke_counts: dict[str, list[float]] = defaultdict(list)
         # Phase 76-part1：逐周期平均码长——落入该周期的各场 codeLength
         # 原值（键/字，单场击键总数 / 单场字数，见 metrics.py「码长」；
         # 缺失 / 非法 / 负值不计入，与速度同款守卫；字数为 0 的场不计入，
@@ -1004,6 +1036,13 @@ class TypingHistoryGateway:
                             0,
                         )
                     )
+                )
+                # Phase 103-part1：逐周期平均单场击键总数——各场 keyStrokeCount 原值
+                # 收集（次，单场击键总数；缺失 / 非法 / 负值由 _safe_int 钳制为 0 计入均值，
+                # 与平均修正次数同款守卫，见 ADR-329；0 计入均值——keyStrokeCount 记 0 是落库值本身，
+                # 与总量同款，见 ADR-253；均值在出项时取整 1 位小数。
+                hourly_key_stroke_counts[key].append(
+                    float(self._safe_int(r.get("keyStrokeCount")))
                 )
                 hourly_sessions[key] += 1
                 hourly_time[key] += self._safe_time_seconds(r.get("time"))
@@ -1375,6 +1414,17 @@ class TypingHistoryGateway:
                     "peakCorrectChars": self._max_correct_chars(
                         hourly_correct_char_counts.get(key, [])
                     ),
+                    # Phase 103-part1：逐周期平均单场击键总数（次）——周期内各场
+                    # keyStrokeCount 原值的均值，取整 1 位小数；无有效场的周期
+                    # 为 0.0，不由总耗时、总击键数、总修正次数、总退格次数、总标顶次数或平均耗时反推，不是逐周期
+                    # keyStrokes（各场 keyStroke 速率原值的和，int，见 ADR-283）——
+                    # keyStrokes 是周期击键速率总量，avgKeyStrokeCount 是各场击键总数的
+                    # 典型水平；与逐周期 avgCorrectChars 同款均值口径（见 ADR-349），仅字段不同；
+                    # 缺失 / 非法 / 负值由 _safe_int 钳制为 0 计入均值，与平均修正次数同款守卫，见 ADR-329；
+                    # 均值 × 场次恒等于总击键总数（取整 1 位小数后至多差 0.05 × 场次，见 ADR-353）。
+                    "avgKeyStrokeCount": self._mean_key_stroke_count(
+                        hourly_key_stroke_counts.get(key, [])
+                    ),
                     # Phase 76-part1：逐周期平均码长（键/字）——周期内各场
                     # codeLength 原值的均值，取整 2 位小数；无有效码长的周期
                     # 为 0.0，不由字数或总击键数反推，不是逐周期总击键数
@@ -1612,6 +1662,13 @@ class TypingHistoryGateway:
         # 正确字数记 0 是派生值本身（单场全错或无字），与总量同款，见 ADR-257）；
         # 均值在出项时取整 1 位小数。
         weekly_correct_char_counts: dict[str, list[float]] = defaultdict(list)
+        # Phase 103-part1：逐周期平均单场击键总数——落入该周期的各场 keyStrokeCount
+        # 原值（次，单场击键总数，见 metrics.py「键数」，Phase 103 起进历史记录；
+        # 缺失 / 非法 / 负值由 _safe_int 钳制为 0，与逐周期 chars 同款守卫，见 ADR-253；
+        # 0 计入均值——keyStrokeCount 记 0 是落库值本身（无击键场）与旧记录缺失的归一值，
+        # 与平均修正次数同款口径，见 ADR-329；旧记录（Phase 103 前落库）无此键，归一为 0 计入均值，
+        # 故含旧记录的周期均值会被拉低，见 ADR-353；均值在出项时取整 1 位小数。
+        weekly_key_stroke_counts: dict[str, list[float]] = defaultdict(list)
         # Phase 76-part1：逐周期平均码长——落入该周期的各场 codeLength
         # 原值（键/字，单场击键总数 / 单场字数，见 metrics.py「码长」；
         # 缺失 / 非法 / 负值不计入，与速度同款守卫；字数为 0 的场不计入，
@@ -1679,6 +1736,13 @@ class TypingHistoryGateway:
                             0,
                         )
                     )
+                )
+                # Phase 103-part1：逐周期平均单场击键总数——各场 keyStrokeCount 原值
+                # 收集（次，单场击键总数；缺失 / 非法 / 负值由 _safe_int 钳制为 0 计入均值，
+                # 与平均修正次数同款守卫，见 ADR-329；0 计入均值——keyStrokeCount 记 0 是落库值本身，
+                # 与总量同款，见 ADR-253；均值在出项时取整 1 位小数。
+                weekly_key_stroke_counts[key].append(
+                    float(self._safe_int(r.get("keyStrokeCount")))
                 )
                 weekly_sessions[key] += 1
                 weekly_time[key] += self._safe_time_seconds(r.get("time"))
@@ -2052,6 +2116,17 @@ class TypingHistoryGateway:
                     "peakCorrectChars": self._max_correct_chars(
                         weekly_correct_char_counts.get(key, [])
                     ),
+                    # Phase 103-part1：逐周期平均单场击键总数（次）——周期内各场
+                    # keyStrokeCount 原值的均值，取整 1 位小数；无有效场的周期
+                    # 为 0.0，不由总耗时、总击键数、总修正次数、总退格次数、总标顶次数或平均耗时反推，不是逐周期
+                    # keyStrokes（各场 keyStroke 速率原值的和，int，见 ADR-283）——
+                    # keyStrokes 是周期击键速率总量，avgKeyStrokeCount 是各场击键总数的
+                    # 典型水平；与逐周期 avgCorrectChars 同款均值口径（见 ADR-349），仅字段不同；
+                    # 缺失 / 非法 / 负值由 _safe_int 钳制为 0 计入均值，与平均修正次数同款守卫，见 ADR-329；
+                    # 均值 × 场次恒等于总击键总数（取整 1 位小数后至多差 0.05 × 场次，见 ADR-353）。
+                    "avgKeyStrokeCount": self._mean_key_stroke_count(
+                        weekly_key_stroke_counts.get(key, [])
+                    ),
                     # Phase 76-part1：逐周期平均码长（键/字）——周期内各场
                     # codeLength 原值的均值，取整 2 位小数；无有效码长的周期
                     # 为 0.0，不由字数或总击键数反推，不是逐周期总击键数
@@ -2289,6 +2364,13 @@ class TypingHistoryGateway:
         # 正确字数记 0 是派生值本身（单场全错或无字），与总量同款，见 ADR-257）；
         # 均值在出项时取整 1 位小数。
         monthly_correct_char_counts: dict[str, list[float]] = defaultdict(list)
+        # Phase 103-part1：逐周期平均单场击键总数——落入该周期的各场 keyStrokeCount
+        # 原值（次，单场击键总数，见 metrics.py「键数」，Phase 103 起进历史记录；
+        # 缺失 / 非法 / 负值由 _safe_int 钳制为 0，与逐周期 chars 同款守卫，见 ADR-253；
+        # 0 计入均值——keyStrokeCount 记 0 是落库值本身（无击键场）与旧记录缺失的归一值，
+        # 与平均修正次数同款口径，见 ADR-329；旧记录（Phase 103 前落库）无此键，归一为 0 计入均值，
+        # 故含旧记录的周期均值会被拉低，见 ADR-353；均值在出项时取整 1 位小数。
+        monthly_key_stroke_counts: dict[str, list[float]] = defaultdict(list)
         # Phase 76-part1：逐周期平均码长——落入该周期的各场 codeLength
         # 原值（键/字，单场击键总数 / 单场字数，见 metrics.py「码长」；
         # 缺失 / 非法 / 负值不计入，与速度同款守卫；字数为 0 的场不计入，
@@ -2356,6 +2438,13 @@ class TypingHistoryGateway:
                             0,
                         )
                     )
+                )
+                # Phase 103-part1：逐周期平均单场击键总数——各场 keyStrokeCount 原值
+                # 收集（次，单场击键总数；缺失 / 非法 / 负值由 _safe_int 钳制为 0 计入均值，
+                # 与平均修正次数同款守卫，见 ADR-329；0 计入均值——keyStrokeCount 记 0 是落库值本身，
+                # 与总量同款，见 ADR-253；均值在出项时取整 1 位小数。
+                monthly_key_stroke_counts[key].append(
+                    float(self._safe_int(r.get("keyStrokeCount")))
                 )
                 monthly_sessions[key] += 1
                 monthly_time[key] += self._safe_time_seconds(r.get("time"))
@@ -2727,6 +2816,17 @@ class TypingHistoryGateway:
                     "peakCorrectChars": self._max_correct_chars(
                         monthly_correct_char_counts.get(key, [])
                     ),
+                    # Phase 103-part1：逐周期平均单场击键总数（次）——周期内各场
+                    # keyStrokeCount 原值的均值，取整 1 位小数；无有效场的周期
+                    # 为 0.0，不由总耗时、总击键数、总修正次数、总退格次数、总标顶次数或平均耗时反推，不是逐周期
+                    # keyStrokes（各场 keyStroke 速率原值的和，int，见 ADR-283）——
+                    # keyStrokes 是周期击键速率总量，avgKeyStrokeCount 是各场击键总数的
+                    # 典型水平；与逐周期 avgCorrectChars 同款均值口径（见 ADR-349），仅字段不同；
+                    # 缺失 / 非法 / 负值由 _safe_int 钳制为 0 计入均值，与平均修正次数同款守卫，见 ADR-329；
+                    # 均值 × 场次恒等于总击键总数（取整 1 位小数后至多差 0.05 × 场次，见 ADR-353）。
+                    "avgKeyStrokeCount": self._mean_key_stroke_count(
+                        monthly_key_stroke_counts.get(key, [])
+                    ),
                     # Phase 76-part1：逐周期平均码长（键/字）——周期内各场
                     # codeLength 原值的均值，取整 2 位小数；无有效码长的周期
                     # 为 0.0，不由字数或总击键数反推，不是逐周期总击键数
@@ -2903,6 +3003,7 @@ class TypingHistoryGateway:
             "wordTypingRate": self._safe_float(record.get("wordTypingRate")),
             "biaoDingCount": self._safe_int(record.get("biaoDingCount")),
             "charNum": self._safe_int(record.get("charNum")),
+            "keyStrokeCount": self._safe_int(record.get("keyStrokeCount")),
             "time": self._safe_float(record.get("time")),
             "date": record.get("date") or datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
             "segmentNo": record.get("segmentNo") or "",
@@ -3478,6 +3579,25 @@ class TypingHistoryGateway:
         if not correct_char_counts:
             return 0.0
         return round(max(correct_char_counts), 1)
+
+    @staticmethod
+    def _mean_key_stroke_count(key_stroke_counts: list[float]) -> float:
+        """逐周期平均单场击键总数（次）：周期内各场 keyStrokeCount 原值的均值，取整 1 位小数。
+
+        与 _mean_correct_chars 同口径（各场原值均值，仅字段不同）；无有效
+        场的周期为 0.0，不由总耗时、总击键数、总修正次数、总退格次数、总标顶次数或平均耗时反推；不是逐周期
+        keyStrokes（各场 keyStroke 速率原值的和，int）——
+        keyStrokes 是周期击键速率总量，avgKeyStrokeCount 是各场击键总数的
+        典型水平；0.0 计入均值——keyStrokeCount 记 0 是落库值本身
+        （无击键场，与总量同款，见 ADR-253），与 _mean_corrections 同款
+        守卫（各粒度 key_stroke_counts 列表，单场击键总数 =
+        r.get("keyStrokeCount")，缺失 / 非法 / 负值由 _safe_int
+        钳制为 0，见 ADR-329；旧记录无此键亦归一为 0 计入均值，见 ADR-353）；均值 × 场次恒等于总击键总数
+        （取整 1 位小数后至多差 0.05 × 场次，见 ADR-353）（Phase 103-part1）。
+        """
+        if not key_stroke_counts:
+            return 0.0
+        return round(sum(key_stroke_counts) / len(key_stroke_counts), 1)
 
     @staticmethod
     def _extract_date_key(date_str: Any) -> str | None:

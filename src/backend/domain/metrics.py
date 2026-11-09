@@ -150,7 +150,7 @@ METRICS: tuple[Metric, ...] = (
         value=lambda ctx: ctx.stat.char_count,
     ),
     Metric(
-        history_key=None,
+        history_key="keyStrokeCount",
         slice_key="key_stroke_count",
         label="键数",
         history_precision=None,
