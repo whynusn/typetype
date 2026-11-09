@@ -149,7 +149,7 @@ class TypingHistoryGateway:
         }
 
     def get_trend(self, period: str = "day") -> list[dict[str, Any]]:
-        """返回指定粒度的趋势（字数 / 总耗时 / 错误字数 / 正确字数 / 正确率 / 速度 / 最高速度 / 场次 / 平均键准 / 场内峰值速度 / 平均峰值速度 / 平均正确率 / 总击键数 / 总修正次数 / 总退格次数 / 总标顶次数 / 平均码长 / 平均打词率 / 峰值码长 / 平均峰值码长 / 峰值击键 / 平均峰值击键 / 平均击键 / 平均有效速度 / 峰值有效速度 / 峰值正确率 / 峰值打词率 / 峰值键准 / 平均错误字数 / 峰值错误字数 / 平均修正次数 / 峰值修正次数 / 平均退格次数 / 峰值退格次数 / 平均标顶次数 / 峰值标顶次数，按时间升序）。"""
+        """返回指定粒度的趋势（字数 / 总耗时 / 错误字数 / 正确字数 / 正确率 / 速度 / 最高速度 / 场次 / 平均键准 / 场内峰值速度 / 平均峰值速度 / 平均正确率 / 总击键数 / 总修正次数 / 总退格次数 / 总标顶次数 / 平均码长 / 平均打词率 / 峰值码长 / 平均峰值码长 / 峰值击键 / 平均峰值击键 / 平均击键 / 平均有效速度 / 峰值有效速度 / 峰值正确率 / 峰值打词率 / 峰值键准 / 平均错误字数 / 峰值错误字数 / 平均修正次数 / 峰值修正次数 / 平均退格次数 / 峰值退格次数 / 平均标顶次数 / 峰值标顶次数 / 平均耗时，按时间升序）。"""
         if period == "hour":
             return self._get_hourly_trend()
         if period == "week":
@@ -221,6 +221,12 @@ class TypingHistoryGateway:
         # biaoDingCount 记 0 是落库值本身，与平均错字同款，见 ADR-325）；
         # 均值在出项时取整 1 位小数。
         daily_biao_ding_counts: dict[str, list[float]] = defaultdict(list)
+        # Phase 97-part1：逐周期平均耗时——落入该周期的各场 time
+        # 原值（秒，单场耗时；缺失 / 非法 / 负值由 _safe_time_seconds 钳制
+        # 为 0.0，与逐周期 timeSeconds 同款守卫，见 ADR-251；0.0 计入均值——
+        # time 记 0 是落库值本身，与总耗时同款，见 ADR-251）；均值在出项时
+        # 取整 1 位小数。
+        daily_times: dict[str, list[float]] = defaultdict(list)
         # Phase 76-part1：逐周期平均码长——落入该周期的各场 codeLength
         # 原值（键/字，单场击键总数 / 单场字数，见 metrics.py「码长」；
         # 缺失 / 非法 / 负值不计入，与速度同款守卫；字数为 0 的场不计入，
@@ -272,6 +278,12 @@ class TypingHistoryGateway:
                 daily[date_key] += self._safe_int(r.get("charNum"))
                 daily_sessions[date_key] += 1
                 daily_time[date_key] += self._safe_time_seconds(r.get("time"))
+                # Phase 97-part1：逐周期平均耗时——各场 time 原值
+                # 收集（秒，单场耗时；缺失 / 非法 / 负值由 _safe_time_seconds
+                # 钳制为 0.0，与逐周期 timeSeconds 同款守卫，见 ADR-251；
+                # 0.0 计入均值——time 记 0 是落库值本身，与总耗时同款，
+                # 见 ADR-251）；均值在出项时取整 1 位小数。
+                daily_times[date_key].append(self._safe_time_seconds(r.get("time")))
                 # Phase 53-part1：逐周期错误字数——各记录 wrongNum
                 # 原值相加（int，无需取整；缺失 / 非法 / 负值由
                 # _safe_int 钳制为 0，不由字数或平均速度反推）。
@@ -584,6 +596,16 @@ class TypingHistoryGateway:
                     "peakBiaoDings": self._max_biao_dings(
                         daily_biao_ding_counts.get(key, [])
                     ),
+                    # Phase 97-part1：逐周期平均耗时（秒）——周期内各场
+                    # time 原值的均值，取整 1 位小数；无有效场的周期
+                    # 为 0.0，不由字数、总击键数、总修正次数、总退格次数、总标顶次数或平均标顶次数反推，不是逐周期总耗时
+                    # timeSeconds（各场 time 原值的和，见 ADR-251）——
+                    # timeSeconds 是周期耗时总量，avgTime 是各场耗时的
+                    # 典型水平；与逐周期 avgBiaoDings 同款均值口径（见 ADR-337），仅字段不同；新增各粒度
+                    # times 收集列表（缺失 / 非法 / 负值由 _safe_time_seconds
+                    # 钳制为 0.0 计入分母，与总量 timeSeconds 的守卫相同——
+                    # 总量亦用 _safe_time_seconds 累加，见 ADR-251，均值 × 场次恒等于总耗时）。
+                    "avgTime": self._mean_time(daily_times.get(key, [])),
                     # Phase 76-part1：逐周期平均码长（键/字）——周期内各场
                     # codeLength 原值的均值，取整 2 位小数；无有效码长的周期
                     # 为 0.0，不由字数或总击键数反推，不是逐周期总击键数
@@ -804,6 +826,12 @@ class TypingHistoryGateway:
         # biaoDingCount 记 0 是落库值本身，与平均错字同款，见 ADR-325）；
         # 均值在出项时取整 1 位小数。
         hourly_biao_ding_counts: dict[str, list[float]] = defaultdict(list)
+        # Phase 97-part1：逐周期平均耗时——落入该周期的各场 time
+        # 原值（秒，单场耗时；缺失 / 非法 / 负值由 _safe_time_seconds 钳制
+        # 为 0.0，与逐周期 timeSeconds 同款守卫，见 ADR-251；0.0 计入均值——
+        # time 记 0 是落库值本身，与总耗时同款，见 ADR-251）；均值在出项时
+        # 取整 1 位小数。
+        hourly_times: dict[str, list[float]] = defaultdict(list)
         # Phase 76-part1：逐周期平均码长——落入该周期的各场 codeLength
         # 原值（键/字，单场击键总数 / 单场字数，见 metrics.py「码长」；
         # 缺失 / 非法 / 负值不计入，与速度同款守卫；字数为 0 的场不计入，
@@ -853,6 +881,12 @@ class TypingHistoryGateway:
                 hourly[key] += self._safe_int(r.get("charNum"))
                 hourly_sessions[key] += 1
                 hourly_time[key] += self._safe_time_seconds(r.get("time"))
+                # Phase 97-part1：逐周期平均耗时——各场 time 原值
+                # 收集（秒，单场耗时；缺失 / 非法 / 负值由 _safe_time_seconds
+                # 钳制为 0.0，与逐周期 timeSeconds 同款守卫，见 ADR-251；
+                # 0.0 计入均值——time 记 0 是落库值本身，与总耗时同款，
+                # 见 ADR-251）；均值在出项时取整 1 位小数。
+                hourly_times[key].append(self._safe_time_seconds(r.get("time")))
                 hourly_errors[key] += self._safe_int(r.get("wrongNum"))
                 # Phase 89-part1：逐周期平均错误字数——各场 wrongNum 原值
                 # 收集（次，单场错误字数；缺失 / 非法 / 负值由 _safe_int 钳制
@@ -1149,6 +1183,16 @@ class TypingHistoryGateway:
                     "peakBiaoDings": self._max_biao_dings(
                         hourly_biao_ding_counts.get(key, [])
                     ),
+                    # Phase 97-part1：逐周期平均耗时（秒）——周期内各场
+                    # time 原值的均值，取整 1 位小数；无有效场的周期
+                    # 为 0.0，不由字数、总击键数、总修正次数、总退格次数、总标顶次数或平均标顶次数反推，不是逐周期总耗时
+                    # timeSeconds（各场 time 原值的和，见 ADR-251）——
+                    # timeSeconds 是周期耗时总量，avgTime 是各场耗时的
+                    # 典型水平；与逐周期 avgBiaoDings 同款均值口径（见 ADR-337），仅字段不同；新增各粒度
+                    # times 收集列表（缺失 / 非法 / 负值由 _safe_time_seconds
+                    # 钳制为 0.0 计入分母，与总量 timeSeconds 的守卫相同——
+                    # 总量亦用 _safe_time_seconds 累加，见 ADR-251，均值 × 场次恒等于总耗时）。
+                    "avgTime": self._mean_time(hourly_times.get(key, [])),
                     # Phase 76-part1：逐周期平均码长（键/字）——周期内各场
                     # codeLength 原值的均值，取整 2 位小数；无有效码长的周期
                     # 为 0.0，不由字数或总击键数反推，不是逐周期总击键数
@@ -1367,6 +1411,12 @@ class TypingHistoryGateway:
         # biaoDingCount 记 0 是落库值本身，与平均错字同款，见 ADR-325）；
         # 均值在出项时取整 1 位小数。
         weekly_biao_ding_counts: dict[str, list[float]] = defaultdict(list)
+        # Phase 97-part1：逐周期平均耗时——落入该周期的各场 time
+        # 原值（秒，单场耗时；缺失 / 非法 / 负值由 _safe_time_seconds 钳制
+        # 为 0.0，与逐周期 timeSeconds 同款守卫，见 ADR-251；0.0 计入均值——
+        # time 记 0 是落库值本身，与总耗时同款，见 ADR-251）；均值在出项时
+        # 取整 1 位小数。
+        weekly_times: dict[str, list[float]] = defaultdict(list)
         # Phase 76-part1：逐周期平均码长——落入该周期的各场 codeLength
         # 原值（键/字，单场击键总数 / 单场字数，见 metrics.py「码长」；
         # 缺失 / 非法 / 负值不计入，与速度同款守卫；字数为 0 的场不计入，
@@ -1416,6 +1466,12 @@ class TypingHistoryGateway:
                 weekly[key] += self._safe_int(r.get("charNum"))
                 weekly_sessions[key] += 1
                 weekly_time[key] += self._safe_time_seconds(r.get("time"))
+                # Phase 97-part1：逐周期平均耗时——各场 time 原值
+                # 收集（秒，单场耗时；缺失 / 非法 / 负值由 _safe_time_seconds
+                # 钳制为 0.0，与逐周期 timeSeconds 同款守卫，见 ADR-251；
+                # 0.0 计入均值——time 记 0 是落库值本身，与总耗时同款，
+                # 见 ADR-251）；均值在出项时取整 1 位小数。
+                weekly_times[key].append(self._safe_time_seconds(r.get("time")))
                 weekly_errors[key] += self._safe_int(r.get("wrongNum"))
                 # Phase 89-part1：逐周期平均错误字数——各场 wrongNum 原值
                 # 收集（次，单场错误字数；缺失 / 非法 / 负值由 _safe_int 钳制
@@ -1714,6 +1770,16 @@ class TypingHistoryGateway:
                     "peakBiaoDings": self._max_biao_dings(
                         weekly_biao_ding_counts.get(key, [])
                     ),
+                    # Phase 97-part1：逐周期平均耗时（秒）——周期内各场
+                    # time 原值的均值，取整 1 位小数；无有效场的周期
+                    # 为 0.0，不由字数、总击键数、总修正次数、总退格次数、总标顶次数或平均标顶次数反推，不是逐周期总耗时
+                    # timeSeconds（各场 time 原值的和，见 ADR-251）——
+                    # timeSeconds 是周期耗时总量，avgTime 是各场耗时的
+                    # 典型水平；与逐周期 avgBiaoDings 同款均值口径（见 ADR-337），仅字段不同；新增各粒度
+                    # times 收集列表（缺失 / 非法 / 负值由 _safe_time_seconds
+                    # 钳制为 0.0 计入分母，与总量 timeSeconds 的守卫相同——
+                    # 总量亦用 _safe_time_seconds 累加，见 ADR-251，均值 × 场次恒等于总耗时）。
+                    "avgTime": self._mean_time(weekly_times.get(key, [])),
                     # Phase 76-part1：逐周期平均码长（键/字）——周期内各场
                     # codeLength 原值的均值，取整 2 位小数；无有效码长的周期
                     # 为 0.0，不由字数或总击键数反推，不是逐周期总击键数
@@ -1932,6 +1998,12 @@ class TypingHistoryGateway:
         # biaoDingCount 记 0 是落库值本身，与平均错字同款，见 ADR-325）；
         # 均值在出项时取整 1 位小数。
         monthly_biao_ding_counts: dict[str, list[float]] = defaultdict(list)
+        # Phase 97-part1：逐周期平均耗时——落入该周期的各场 time
+        # 原值（秒，单场耗时；缺失 / 非法 / 负值由 _safe_time_seconds 钳制
+        # 为 0.0，与逐周期 timeSeconds 同款守卫，见 ADR-251；0.0 计入均值——
+        # time 记 0 是落库值本身，与总耗时同款，见 ADR-251）；均值在出项时
+        # 取整 1 位小数。
+        monthly_times: dict[str, list[float]] = defaultdict(list)
         # Phase 76-part1：逐周期平均码长——落入该周期的各场 codeLength
         # 原值（键/字，单场击键总数 / 单场字数，见 metrics.py「码长」；
         # 缺失 / 非法 / 负值不计入，与速度同款守卫；字数为 0 的场不计入，
@@ -1981,6 +2053,12 @@ class TypingHistoryGateway:
                 monthly[key] += self._safe_int(r.get("charNum"))
                 monthly_sessions[key] += 1
                 monthly_time[key] += self._safe_time_seconds(r.get("time"))
+                # Phase 97-part1：逐周期平均耗时——各场 time 原值
+                # 收集（秒，单场耗时；缺失 / 非法 / 负值由 _safe_time_seconds
+                # 钳制为 0.0，与逐周期 timeSeconds 同款守卫，见 ADR-251；
+                # 0.0 计入均值——time 记 0 是落库值本身，与总耗时同款，
+                # 见 ADR-251）；均值在出项时取整 1 位小数。
+                monthly_times[key].append(self._safe_time_seconds(r.get("time")))
                 monthly_errors[key] += self._safe_int(r.get("wrongNum"))
                 # Phase 89-part1：逐周期平均错误字数——各场 wrongNum 原值
                 # 收集（次，单场错误字数；缺失 / 非法 / 负值由 _safe_int 钳制
@@ -2277,6 +2355,16 @@ class TypingHistoryGateway:
                     "peakBiaoDings": self._max_biao_dings(
                         monthly_biao_ding_counts.get(key, [])
                     ),
+                    # Phase 97-part1：逐周期平均耗时（秒）——周期内各场
+                    # time 原值的均值，取整 1 位小数；无有效场的周期
+                    # 为 0.0，不由字数、总击键数、总修正次数、总退格次数、总标顶次数或平均标顶次数反推，不是逐周期总耗时
+                    # timeSeconds（各场 time 原值的和，见 ADR-251）——
+                    # timeSeconds 是周期耗时总量，avgTime 是各场耗时的
+                    # 典型水平；与逐周期 avgBiaoDings 同款均值口径（见 ADR-337），仅字段不同；新增各粒度
+                    # times 收集列表（缺失 / 非法 / 负值由 _safe_time_seconds
+                    # 钳制为 0.0 计入分母，与总量 timeSeconds 的守卫相同——
+                    # 总量亦用 _safe_time_seconds 累加，见 ADR-251，均值 × 场次恒等于总耗时）。
+                    "avgTime": self._mean_time(monthly_times.get(key, [])),
                     # Phase 76-part1：逐周期平均码长（键/字）——周期内各场
                     # codeLength 原值的均值，取整 2 位小数；无有效码长的周期
                     # 为 0.0，不由字数或总击键数反推，不是逐周期总击键数
@@ -2918,6 +3006,24 @@ class TypingHistoryGateway:
         if not biao_ding_counts:
             return 0.0
         return round(max(biao_ding_counts), 1)
+
+    @staticmethod
+    def _mean_time(times: list[float]) -> float:
+        """逐周期平均耗时（秒）：周期内各场 time 原值的均值，取整 1 位小数。
+
+        与 _mean_biao_dings 同口径（各场原值均值，仅字段不同）；无有效
+        场的周期为 0.0，不由字数、总击键数、总修正次数、总退格次数、总标顶次数或平均标顶次数反推；不是逐周期总耗时
+        timeSeconds（各场 time 原值的和，见 ADR-251）——
+        timeSeconds 是周期耗时总量，avgTime 是各场耗时的
+        典型水平；0.0 计入均值——time 记 0 是落库值本身
+        （与总耗时同款，见 ADR-251），与 _mean_biao_dings 同款
+        守卫（各粒度 times 列表，缺失 / 非法 / 负值由 _safe_time_seconds
+        钳制为 0.0，见 ADR-251）；均值 × 场次恒等于总耗时
+        （取整 1 位小数后至多差 0.05 × 场次，见 ADR-341）（Phase 97-part1）。
+        """
+        if not times:
+            return 0.0
+        return round(sum(times) / len(times), 1)
 
     @staticmethod
     def _extract_date_key(date_str: Any) -> str | None:
