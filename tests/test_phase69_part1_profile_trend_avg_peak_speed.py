@@ -165,6 +165,8 @@ class TestGatewayTrendCarriesAvgPeakSpeed:
             # avgChars（周期内各场 charNum 原值的均值，取整 1 位小数）。
             # Phase 100 演进：趋势项键集自 ADR-347 起恰四十二项，新增逐周期
             # peakChars（周期内各场 charNum 原值的最大值，取整 1 位小数）。
+            # Phase 101 演进：趋势项键集自 ADR-349 起恰四十三项，新增逐周期
+            # avgCorrectChars（周期内各场正确字数原值的均值，取整 1 位小数）。
             assert all(
                 set(item)
                 == {
@@ -194,6 +196,7 @@ class TestGatewayTrendCarriesAvgPeakSpeed:
                     "peakTime",
                     "avgChars",
                     "peakChars",
+                    "avgCorrectChars",
                     "avgCodeLength",
                     "avgWordTypingRate",
                     "peakCodeLength",
@@ -360,7 +363,7 @@ class TestTrendChartAvgPeakSpeedMetricToggle:
         # 平均峰值速度刻度为一位小数 "%.1f"，与耗时、正确率、速度、最高速度、
         # 键准与峰值速度同款；字数、错误字、正确字与场次仍为整数 "%d"。
         assert (
-            'property string axisLabelFormat: (metricIndex === 16 || metricIndex === 18 || metricIndex === 19) ? "%.2f" : (metricIndex === 1 || metricIndex === 4 || metricIndex === 5 || metricIndex === 7 || metricIndex === 8 || metricIndex === 9 || metricIndex === 10 || metricIndex === 11 || metricIndex === 17 || metricIndex === 20 || metricIndex === 21 || metricIndex === 22 || metricIndex === 23 || metricIndex === 24 || metricIndex === 25 || metricIndex === 26 || metricIndex === 27 || metricIndex === 28 || metricIndex === 29 || metricIndex === 30 || metricIndex === 31 || metricIndex === 32 || metricIndex === 33 || metricIndex === 34 || metricIndex === 35 || metricIndex === 36 || metricIndex === 37 || metricIndex === 38 || metricIndex === 39) ? "%.1f" : "%d"'
+            'property string axisLabelFormat: (metricIndex === 16 || metricIndex === 18 || metricIndex === 19) ? "%.2f" : (metricIndex === 1 || metricIndex === 4 || metricIndex === 5 || metricIndex === 7 || metricIndex === 8 || metricIndex === 9 || metricIndex === 10 || metricIndex === 11 || metricIndex === 17 || metricIndex === 20 || metricIndex === 21 || metricIndex === 22 || metricIndex === 23 || metricIndex === 24 || metricIndex === 25 || metricIndex === 26 || metricIndex === 27 || metricIndex === 28 || metricIndex === 29 || metricIndex === 30 || metricIndex === 31 || metricIndex === 32 || metricIndex === 33 || metricIndex === 34 || metricIndex === 35 || metricIndex === 36 || metricIndex === 37 || metricIndex === 38 || metricIndex === 39 || metricIndex === 40) ? "%.1f" : "%d"'
             in code
         )
         assert "labelFormat: trendChart.axisLabelFormat" in code
@@ -427,7 +430,9 @@ class TestTrendChartAvgPeakSpeedMetricToggle:
             '                            ? qsTr("峰值耗时")\n'
             "                            : trendChart.metricIndex === 38\n"
             '                            ? qsTr("平均字数")\n'
-            '                            : qsTr("峰值字数")' in code
+            "                            : trendChart.metricIndex === 39\n"
+            '                            ? qsTr("峰值字数")\n'
+            '                            : qsTr("平均正确字数")' in code
         )
         # 平均峰值速度分支读逐周期 avgPeakSpeed 原值，缺失以 0 兜底。
         assert (

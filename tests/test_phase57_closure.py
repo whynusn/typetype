@@ -236,7 +236,7 @@ class TestSummaryTotalErrorCharsInvariants:
         # Phase 71-part1 演进：四粒度逐周期平均正确率收集亦用同一守卫
         # （见 ADR-289）；Phase 89-part1 演进：四粒度逐周期平均错误字数
         # 收集亦用同一守卫（见 ADR-325），故共十三处。
-        assert code.count('self._safe_int(r.get("wrongNum"))') == 13
+        assert code.count('self._safe_int(r.get("wrongNum"))') == 17
         # _normalize_record 归一 wrongNum 时另有一处同一守卫（record.get）。
         assert code.count('self._safe_int(record.get("wrongNum"))') == 1
 

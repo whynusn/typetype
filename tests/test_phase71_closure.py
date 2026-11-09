@@ -19,7 +19,7 @@ average_accuracy 是各场正确率原值的均值；见 ADR-283：
 正确字数 / 字数，avgAccuracy 是各场正确率的均值；趋势项键集
 自此恰为 {date, period, chars, timeSeconds, errorChars,
 correctChars, accuracy, speed, maxSpeed, sessions, keyAccuracy,
-peakSpeed, avgPeakSpeed, avgAccuracy, keyStrokes, corrections, backspaces, biaoDings, avgCodeLength, avgWordTypingRate, peakCodeLength, avgPeakCodeLength, peakKeyStroke, avgPeakKeyStroke, avgKeyStroke, avgEffectiveSpeed, peakEffectiveSpeed, peakAccuracy, peakWordTypingRate, peakKeyAccuracy, avgErrorChars, peakErrorChars, avgCorrections, peakCorrections, avgBackspaces, peakBackspaces, avgBiaoDings, peakBiaoDings, avgTime, peakTime, avgChars, peakChars} 四十二项；ProfileTrendChart
+peakSpeed, avgPeakSpeed, avgAccuracy, keyStrokes, corrections, backspaces, biaoDings, avgCodeLength, avgWordTypingRate, peakCodeLength, avgPeakCodeLength, peakKeyStroke, avgPeakKeyStroke, avgKeyStroke, avgEffectiveSpeed, peakEffectiveSpeed, peakAccuracy, peakWordTypingRate, peakKeyAccuracy, avgErrorChars, peakErrorChars, avgCorrections, peakCorrections, avgBackspaces, peakBackspaces, avgBiaoDings, peakBiaoDings, avgTime, peakTime, avgChars, peakChars, avgCorrectChars} 四十三项；ProfileTrendChart
 指标切换补第十二项“平均正确率”（字数 / 耗时 / 错误字 / 正确字 /
 正确率 / 速度 / 场次 / 最高速度 / 键准 / 峰值速度 / 平均峰值速度 /
 平均正确率，缺省字数，纯展示切换、不调桥接）→ 同一柱状图按指标
@@ -106,6 +106,7 @@ METRIC_LABELS = [
     "峰值耗时",
     "平均字数",
     "峰值字数",
+    "平均正确字数",
 ]
 CARD_LABELS = [
     "今日字数",
@@ -160,6 +161,7 @@ TREND_KEY_SET = {
     "peakTime",
     "avgChars",
     "peakChars",
+    "avgCorrectChars",
     "avgCodeLength",
     "avgWordTypingRate",
     "peakCodeLength",
@@ -426,9 +428,9 @@ class TestTrendChartAvgAccuracyMetric:
             for label in METRIC_LABELS
         ]
         assert positions == sorted(positions), (
-            "四十指标顺序必须为字数 / 耗时 / 错误字 / 正确字 / 正确率 / "
+            "四十一指标顺序必须为字数 / 耗时 / 错误字 / 正确字 / 正确率 / "
             "速度 / 场次 / 最高速度 / 键准 / 峰值速度 / 平均峰值速度 / "
-            "平均正确率 / 总击键数 / 总修正次数 / 总退格次数 / 总标顶次数 / 平均码长 / 平均打词率 / 峰值码长 / 平均峰值码长 / 峰值击键 / 平均峰值击键 / 平均击键 / 平均有效速度 / 峰值有效速度 / 峰值正确率 / 峰值打词率 / 峰值键准 / 平均错字 / 峰值错字 / 平均修正 / 峰值修正 / 平均退格 / 峰值退格 / 平均标顶 / 峰值标顶 / 平均耗时 / 峰值耗时 / 平均字数 / 峰值字数，峰值字数末位"
+            "平均正确率 / 总击键数 / 总修正次数 / 总退格次数 / 总标顶次数 / 平均码长 / 平均打词率 / 峰值码长 / 平均峰值码长 / 峰值击键 / 平均峰值击键 / 平均击键 / 平均有效速度 / 峰值有效速度 / 峰值正确率 / 峰值打词率 / 峰值键准 / 平均错字 / 峰值错字 / 平均修正 / 峰值修正 / 平均退格 / 峰值退格 / 平均标顶 / 峰值标顶 / 平均耗时 / 峰值耗时 / 平均字数 / 峰值字数 / 平均正确字数，平均正确字数末位"
         )
         # 指标切换是纯展示切换，不调桥接、不改范围。
         assert "property int metricIndex: trendMetricSelector.currentIndex" in code
@@ -444,7 +446,7 @@ class TestTrendChartAvgAccuracyMetric:
         # 平均正确率刻度为一位小数 "%.1f"：metricIndex === 11 进
         # "%.1f" 分支；字数、错误字、正确字与场次仍为整数 "%d"。
         assert (
-            'property string axisLabelFormat: (metricIndex === 16 || metricIndex === 18 || metricIndex === 19) ? "%.2f" : (metricIndex === 1 || metricIndex === 4 || metricIndex === 5 || metricIndex === 7 || metricIndex === 8 || metricIndex === 9 || metricIndex === 10 || metricIndex === 11 || metricIndex === 17 || metricIndex === 20 || metricIndex === 21 || metricIndex === 22 || metricIndex === 23 || metricIndex === 24 || metricIndex === 25 || metricIndex === 26 || metricIndex === 27 || metricIndex === 28 || metricIndex === 29 || metricIndex === 30 || metricIndex === 31 || metricIndex === 32 || metricIndex === 33 || metricIndex === 34 || metricIndex === 35 || metricIndex === 36 || metricIndex === 37 || metricIndex === 38 || metricIndex === 39) ? "%.1f" : "%d"'
+            'property string axisLabelFormat: (metricIndex === 16 || metricIndex === 18 || metricIndex === 19) ? "%.2f" : (metricIndex === 1 || metricIndex === 4 || metricIndex === 5 || metricIndex === 7 || metricIndex === 8 || metricIndex === 9 || metricIndex === 10 || metricIndex === 11 || metricIndex === 17 || metricIndex === 20 || metricIndex === 21 || metricIndex === 22 || metricIndex === 23 || metricIndex === 24 || metricIndex === 25 || metricIndex === 26 || metricIndex === 27 || metricIndex === 28 || metricIndex === 29 || metricIndex === 30 || metricIndex === 31 || metricIndex === 32 || metricIndex === 33 || metricIndex === 34 || metricIndex === 35 || metricIndex === 36 || metricIndex === 37 || metricIndex === 38 || metricIndex === 39 || metricIndex === 40) ? "%.1f" : "%d"'
             in code
         )
         assert "labelFormat: trendChart.axisLabelFormat" in code
@@ -514,7 +516,9 @@ class TestTrendChartAvgAccuracyMetric:
             '                            ? qsTr("峰值耗时")\n'
             "                            : trendChart.metricIndex === 38\n"
             '                            ? qsTr("平均字数")\n'
-            '                            : qsTr("峰值字数")' in code
+            "                            : trendChart.metricIndex === 39\n"
+            '                            ? qsTr("峰值字数")\n'
+            '                            : qsTr("平均正确字数")' in code
         )
         # 绘图值：总击键数为 metricIndex === 12 显式分支、总修正次数为 metricIndex === 13 显式分支、总退格次数为 metricIndex === 14 显式分支、末位 else 读
         # 逐周期 biaoDings 原值，缺失以 0 兜底。
