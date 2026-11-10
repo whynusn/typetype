@@ -5,7 +5,7 @@ import QtQuick.Window 2.15
 import RinUI
 import "../components"
 
-// 个人中心最近成绩区块：表头行（日期 / 段 / 速度 / 键准 / 字数 / 耗时 / 错字 / 正确字 / 峰值速度 / 正确率 / 击键总数 / 回改 / 退格 / 打词率 / 标顶 / 峰值击键 / 最短码长）
+// 个人中心最近成绩区块：表头行（日期 / 段 / 速度 / 键准 / 字数 / 耗时 / 错字 / 正确字 / 峰值速度 / 正确率 / 击键总数 / 回改 / 退格 / 打词率 / 标顶 / 峰值击键 / 最短码长 / 平均码长）
 // + 历史记录 ListView（id historyList，斑马纹行、键准着色、右键复制
 // 成绩文本）+ 无记录 EmptyState。整体自洽于本组件，页面不再持有该区块；
 // 桥接经上下文 appBridge 直引，不另设 bridge 属性（与 settings/ 区块
@@ -108,6 +108,24 @@ import "../components"
 // 哨兵（PeaksUpdated 初值 inf、落库记 0.0，见 metrics.py
 // _peak_code_length），显示侧以 "-" 兜底（与趋势图逐周期峰值码长只计
 // > 0 原值同款，见 ADR-303）；
+// 平均码长列（Phase 113-part1）：记录自带单场 codeLength（网关
+// _normalize_record 以 _safe_float 归一，缺失 / 非法归一为 0.0，
+// 负值不归零、由显示侧兜底，与峰值速度列同款，见 ADR-275），数值 2 位
+// 小数、与峰值速度列同款无单位裸数显示（码长量纲，键/字，与趋势图平均
+// 码长指标同款，见 ADR-299）；不是单场最短码长 peakCodeLength（键/字，
+// 见 ADR-371）——peakCodeLength 是单场内最短码长（各次提交时码长的最
+// 小值，见 typing_events.py PeaksUpdated），codeLength 是整场平均码长
+// （整场击键总数 / 字数，SessionStat 终值，见 ADR-299）；不是逐周期平均
+// 码长 avgCodeLength（各场 codeLength 原值的均值，见 ADR-299）或平均峰值
+// 码长 avgPeakCodeLength（各场 peakCodeLength 原值的均值，见 ADR-305），
+// 平均码长列是单场原值本身；单场原值直接显示，不由击键总数、字数或键准
+// 反推——数值上等于击键总数 / 字数，但列是落库原值直显（注册表
+// history_key 为 codeLength、history_precision 为 2，见 metrics.py；
+// 与正确率列同款——正确率亦由 charNum / wrongNum 派生仍独立成列，见
+// ADR-283），且与最短码长配对（平均 vs 单场最小，同速度 / 峰值速度配对，
+// 见 ADR-275）；0.0 是“无字场”哨兵（char_count 为 0 时 SessionStat
+// codeLength 返回 0.0，见 ADR-299），显示侧以 "-" 兜底（与趋势图逐周期
+// 平均码长不计无字场同款，见 ADR-299）；
 // 后端零改动，记录 / 快照 / 页面链路原样不动。
 Frame {
     // 快照输入（ADR-146 子部分 3）：页面持有活动期快照并下发，
@@ -277,6 +295,23 @@ Frame {
     // 显，码长 0.0 无意义，与趋势图逐周期峰值码长只计 > 0 原值同款，
     // 见 ADR-303）。
     function _formatPeakCodeLength(value) {
+        if (value === undefined || value === null || value <= 0) return "-";
+        var v = Number(value);
+        if (isNaN(v) || v <= 0) return "-";
+        return v.toFixed(2);
+    }
+
+    // 单场平均码长显示（Phase 113-part1）：记录自带单场 codeLength
+    // 原值（键/字，整场平均码长 ctx.stat.codeLength，见 ADR-299），
+    // 数值 2 位小数，与峰值速度列同款无单位裸数显示（不是单场最短码长
+    // peakCodeLength——peakCodeLength 是单场内最短码长，见 ADR-371；2 位
+    // 小数与注册表 history_precision=2、趋势图 2 位小数同款，1 位小数
+    // 会抹掉真实改进，见 ADR-299）；缺失 / 非法 / 负值 / 0.0 以 "-" 兜底
+    // （0.0 是“无字场”哨兵，char_count 为 0 时 SessionStat.codeLength
+    // 返回 0.0，见 ADR-299；与峰值速度列不同：峰值速度 0.0 可直显，
+    // 码长 0.0 无意义，与趋势图逐周期平均码长不计无字场同款，
+    // 见 ADR-299）。
+    function _formatCodeLength(value) {
         if (value === undefined || value === null || value <= 0) return "-";
         var v = Number(value);
         if (isNaN(v) || v <= 0) return "-";
@@ -453,6 +488,15 @@ Frame {
                 color: Theme.currentTheme.colors.textSecondaryColor
                 text: qsTr("最短码长")
             }
+            Text {
+                id: hCodeLength
+                Layout.fillWidth: true
+                Layout.preferredWidth: 70
+                horizontalAlignment: Text.AlignRight
+                typography: Typography.Caption
+                color: Theme.currentTheme.colors.textSecondaryColor
+                text: qsTr("平均码长")
+            }
         }
 
         ListView {
@@ -624,6 +668,14 @@ Frame {
                         typography: Typography.Caption
                         color: Theme.currentTheme.colors.primaryColor
                         text: rowData ? _formatPeakCodeLength(rowData.peakCodeLength) : "-"
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        Layout.preferredWidth: 70
+                        horizontalAlignment: Text.AlignRight
+                        typography: Typography.Caption
+                        color: Theme.currentTheme.colors.primaryColor
+                        text: rowData ? _formatCodeLength(rowData.codeLength) : "-"
                     }
                 }
 
