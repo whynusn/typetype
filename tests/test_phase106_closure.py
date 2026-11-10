@@ -355,11 +355,13 @@ class TestRecentResultsKeyStrokeCountColumnGate:
             "_formatAccuracy(rowData.charNum, rowData.wrongNum)"
         ) < code.index("_formatKeyStrokeCount(rowData.keyStrokeCount)")
 
-    def test_header_comment_lists_eleven_columns(self) -> None:
+    # Phase 107-part1 既有断言同步演进：表头注释随第十二列回改演进为
+    # 十二列列举（击键总数列仍在正确率之后、回改之前，顺序不变）。
+    def test_header_comment_lists_twelve_columns(self) -> None:
         code = _read(RECENT)
         assert (
             "表头行（日期 / 段 / 速度 / 键准 / 字数 / 耗时 / 错字 / 正确字 / "
-            "峰值速度 / 正确率 / 击键总数）"
+            "峰值速度 / 正确率 / 击键总数 / 回改）"
         ) in code
 
     def test_format_function_defined_once_and_called_once(self) -> None:
