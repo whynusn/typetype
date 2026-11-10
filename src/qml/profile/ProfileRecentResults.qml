@@ -5,7 +5,7 @@ import QtQuick.Window 2.15
 import RinUI
 import "../components"
 
-// 个人中心最近成绩区块：表头行（日期 / 段 / 速度 / 键准 / 字数 / 耗时 / 错字 / 正确字 / 峰值速度 / 正确率 / 击键总数 / 回改 / 退格 / 打词率 / 标顶 / 峰值击键 / 最短码长 / 平均码长 / 击键 / 有效速度 / 字准）
+// 个人中心最近成绩区块：表头行（日期 / 段 / 速度 / 键准 / 字数 / 耗时 / 错字 / 正确字 / 峰值速度 / 正确率 / 击键总数 / 回改 / 退格 / 打词率 / 标顶 / 峰值击键 / 最短码长 / 平均码长 / 击键 / 有效速度 / 字准 / 有效字数）
 // + 历史记录 ListView（id historyList，斑马纹行、键准着色、右键复制
 // 成绩文本）+ 无记录 EmptyState。整体自洽于本组件，页面不再持有该区块；
 // 桥接经上下文 appBridge 直引，不另设 bridge 属性（与 settings/ 区块
@@ -189,6 +189,28 @@ import "../components"
 // 无此键、归一为 0.0，若读落库值会把旧场计 0 拉低周期均值，见 ADR-353；
 // 字数为 0 的场不计入趋势均值——落库 accuracy 对无字场记 100.0，趋势
 // 口径不收该约定，见 ADR-379）；桥接 / 快照 / 页面链路原样不动。
+// 有效字数列（Phase 117-part1）：记录自带单场 penalizedCharCount
+// （网关 _normalize_record 以 _safe_int 归一，缺失 / 非法归一为 0，
+// 负值钳制为 0，与击键总数列同款，见 ADR-359），整数计数、单位“字”，
+// 与字数 / 错字 / 正确字列同款整数字数显示（见 ADR-263/267）；不是
+// 正确字列——正确字由行内 charNum − wrongNum 派生、下限钳制为 0（见
+// ADR-267），有效字数是落库原值直显（注册表 history_key 为
+// penalizedCharCount、history_precision 为 None，见 metrics.py；
+// SessionStat.penalized_char_count = max(0, char_count −
+// wrong_char_count × 5)，错一罚五有效字数，见 ADR-147）；不是整场
+// 速度 speed——开关开启后 speed 改用 penalized_char_count 计算（见
+// ADR-147），有效字数是字数本身不是速度；不是逐周期平均 / 峰值有效
+// 字数（趋势图不设该指标，见 ADR-381），有效字数列是单场原值本身；
+// 单场原值直接显示，不由字数、错字或正确字反推——数值上等于字数 −
+// 错字 × 5（下限 0），但列是落库原值直显（与正确率列同款——正确率
+// 亦由 charNum / wrongNum 派生仍独立成列，见 ADR-283），且与错一罚
+// 五速度配对（开关开启后速度由有效字数导出，同速度 / 峰值速度配对，
+// 见 ADR-275）；0 可直显（错字过多致有效字数为 0 的场记 0 是落库值
+// 本身，与速度同款，见 ADR-259）；
+// 后端：有效字数自本轮起落库（注册表末位新增 Metric，网关
+// _normalize_record 补归一，见 ADR-381；趋势图不加指标——旧记录无
+// 此键、归一为 0，若读落库值会把旧场计 0 拉低周期均值，见 ADR-353）；
+// 桥接 / 快照 / 页面链路原样不动。
 Frame {
     // 快照输入（ADR-146 子部分 3）：页面持有活动期快照并下发，
     // 本组件不再直绑桥接历史属性，避免缓存页面在离开后重算。
@@ -426,6 +448,21 @@ Frame {
         return v.toFixed(1) + "%";
     }
 
+    // 单场有效字数显示（Phase 117-part1）：记录自带单场 penalizedCharCount
+    // 原值（字，错一罚五有效字数 max(0, char_count − wrong_char_count × 5)，
+    // 见 SessionStat.penalized_char_count、ADR-147），网关 _normalize_record
+    // 以 _safe_int 归一，缺失 / 非法归一为 0，负值钳制为 0（与击键总数列
+    // 同款，见 ADR-359）；整数计数、单位“字”，与字数 / 错字 / 正确字列
+    // 同款整数字数显示（见 ADR-263/267）；缺失 / 非法 / 负值以 "-" 兜底
+    // （只防快照外注入的脏记录，见 Phase 58 收口）；0 可直显（错字过多
+    // 的场记 0 是落库值本身，与速度同款，见 ADR-259）。
+    function _formatPenalizedCharCount(count) {
+        if (count === undefined || count === null || count < 0) return "-";
+        var n = Number(count);
+        if (isNaN(n) || n < 0) return "-";
+        return Math.trunc(n) + qsTr("字");
+    }
+
     ColumnLayout {
         anchors.fill: parent
         spacing: __sm
@@ -632,6 +669,15 @@ Frame {
                 color: Theme.currentTheme.colors.textSecondaryColor
                 text: qsTr("字准")
             }
+            Text {
+                id: hPenalizedCharCount
+                Layout.fillWidth: true
+                Layout.preferredWidth: 70
+                horizontalAlignment: Text.AlignRight
+                typography: Typography.Caption
+                color: Theme.currentTheme.colors.textSecondaryColor
+                text: qsTr("有效字数")
+            }
         }
 
         ListView {
@@ -835,6 +881,14 @@ Frame {
                         typography: Typography.Caption
                         color: Theme.currentTheme.colors.primaryColor
                         text: rowData ? _formatAccuracyValue(rowData.accuracy) : "-"
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        Layout.preferredWidth: 70
+                        horizontalAlignment: Text.AlignRight
+                        typography: Typography.Caption
+                        color: Theme.currentTheme.colors.primaryColor
+                        text: rowData ? _formatPenalizedCharCount(rowData.penalizedCharCount) : "-"
                     }
                 }
 

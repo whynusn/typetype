@@ -3152,6 +3152,7 @@ class TypingHistoryGateway:
             "effectiveSpeed": self._safe_float(record.get("effectiveSpeed")),
             "wordTypingRate": self._safe_float(record.get("wordTypingRate")),
             "biaoDingCount": self._safe_int(record.get("biaoDingCount")),
+            "penalizedCharCount": self._safe_int(record.get("penalizedCharCount")),
             "charNum": self._safe_int(record.get("charNum")),
             "keyStrokeCount": self._safe_int(record.get("keyStrokeCount")),
             "time": self._safe_float(record.get("time")),

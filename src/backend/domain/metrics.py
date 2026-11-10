@@ -203,6 +203,13 @@ METRICS: tuple[Metric, ...] = (
         history_precision=None,
         value=lambda ctx: ctx.stat.biao_ding_count,
     ),
+    Metric(
+        history_key="penalizedCharCount",
+        slice_key="penalized_char_count",
+        label="有效字数",
+        history_precision=None,
+        value=lambda ctx: ctx.stat.penalized_char_count,
+    ),
 )
 
 

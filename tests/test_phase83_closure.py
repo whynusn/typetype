@@ -85,6 +85,7 @@ EXPECTED_LABELS = [
     "最短码长",
     "打词率",
     "标顶",
+    "有效字数",
 ]
 
 METRIC_LABELS = [
