@@ -5,7 +5,7 @@ import QtQuick.Window 2.15
 import RinUI
 import "../components"
 
-// 个人中心最近成绩区块：表头行（日期 / 段 / 速度 / 键准 / 字数 / 耗时 / 错字 / 正确字 / 峰值速度 / 正确率 / 击键总数 / 回改 / 退格 / 打词率 / 标顶 / 峰值击键）
+// 个人中心最近成绩区块：表头行（日期 / 段 / 速度 / 键准 / 字数 / 耗时 / 错字 / 正确字 / 峰值速度 / 正确率 / 击键总数 / 回改 / 退格 / 打词率 / 标顶 / 峰值击键 / 最短码长）
 // + 历史记录 ListView（id historyList，斑马纹行、键准着色、右键复制
 // 成绩文本）+ 无记录 EmptyState。整体自洽于本组件，页面不再持有该区块；
 // 桥接经上下文 appBridge 直引，不另设 bridge 属性（与 settings/ 区块
@@ -90,7 +90,24 @@ import "../components"
 // ADR-363 称峰值击键“由既有三列完全决定”不成立：running 最大值
 // 取决于全程节奏（先快后慢与匀速两场终值相同、峰值不同），与峰值
 // 速度列同款 running 峰值口径，见 ADR-369；
-// 后端零改动，记录 / 快照 / 页面链路原样不动。
+// 最短码长列（Phase 112-part1）：记录自带单场 peakCodeLength（网关
+// _normalize_record 以 _safe_float 归一，缺失 / 非法归一为 0.0，
+// 负值不归零、由显示侧兜底，与峰值速度列同款，见 ADR-275），数值 2 位
+// 小数、与峰值速度列同款无单位裸数显示（码长量纲，键/字，与趋势图峰值
+// 码长指标同款，见 ADR-303）；不是整场平均码长 codeLength（键/字，见
+// ADR-313）——codeLength 是整场击键总数 / 字数（SessionStat 终值），
+// peakCodeLength 是单场内最短码长（各次提交时码长的最小值，见
+// typing_events.py PeaksUpdated，仅当 codeLength 更小时才更新，码长
+// 越低越好，1 秒峰值守卫同样适用，见 ADR-143）；不是逐周期峰值码长
+// peakCodeLength（各场原值的最小值，见 ADR-303）或平均峰值码长
+// avgPeakCodeLength（各场原值的均值，见 ADR-305），最短码长列是单场
+// 原值本身；单场原值直接显示，不由击键总数、字数或键准反推——
+// ADR-363 称最短码长“由既有三列完全决定”不成立：running 最小值
+// 取决于全程节奏（开局打词与码长平稳的两场终值相同、峰值不同），
+// 与峰值速度列同款 running 峰值口径，见 ADR-371；0.0 是“峰值未出现”
+// 哨兵（PeaksUpdated 初值 inf、落库记 0.0，见 metrics.py
+// _peak_code_length），显示侧以 "-" 兜底（与趋势图逐周期峰值码长只计
+// > 0 原值同款，见 ADR-303）；
 // 后端零改动，记录 / 快照 / 页面链路原样不动。
 Frame {
     // 快照输入（ADR-146 子部分 3）：页面持有活动期快照并下发，
@@ -247,6 +264,23 @@ Frame {
         var v = Number(value);
         if (isNaN(v) || v < 0) return "-";
         return v.toFixed(1);
+    }
+
+    // 单场最短码长显示（Phase 112-part1）：记录自带单场 peakCodeLength
+    // 原值（键/字，单场内最短码长 ctx.peaks.code_length，见 ADR-303），
+    // 数值 2 位小数，与峰值速度列同款无单位裸数显示（不是整场平均码长
+    // codeLength——codeLength 是整场击键总数 / 字数，见 ADR-313；2 位
+    // 小数与注册表 history_precision=2、趋势图 2 位小数同款，1 位小数
+    // 会抹掉真实改进，见 ADR-303）；缺失 / 非法 / 负值 / 0.0 以 "-" 兜底
+    // （0.0 是“峰值未出现”哨兵，网关 _safe_float 不钳制 0.0，见
+    // metrics.py _peak_code_length；与峰值速度列不同：峰值速度 0.0 可直
+    // 显，码长 0.0 无意义，与趋势图逐周期峰值码长只计 > 0 原值同款，
+    // 见 ADR-303）。
+    function _formatPeakCodeLength(value) {
+        if (value === undefined || value === null || value <= 0) return "-";
+        var v = Number(value);
+        if (isNaN(v) || v <= 0) return "-";
+        return v.toFixed(2);
     }
 
     ColumnLayout {
@@ -409,6 +443,15 @@ Frame {
                 typography: Typography.Caption
                 color: Theme.currentTheme.colors.textSecondaryColor
                 text: qsTr("峰值击键")
+            }
+            Text {
+                id: hPeakCodeLength
+                Layout.fillWidth: true
+                Layout.preferredWidth: 70
+                horizontalAlignment: Text.AlignRight
+                typography: Typography.Caption
+                color: Theme.currentTheme.colors.textSecondaryColor
+                text: qsTr("最短码长")
             }
         }
 
@@ -573,6 +616,14 @@ Frame {
                         typography: Typography.Caption
                         color: Theme.currentTheme.colors.primaryColor
                         text: rowData ? _formatPeakKeyStroke(rowData.peakKeyStroke) : "-"
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        Layout.preferredWidth: 70
+                        horizontalAlignment: Text.AlignRight
+                        typography: Typography.Caption
+                        color: Theme.currentTheme.colors.primaryColor
+                        text: rowData ? _formatPeakCodeLength(rowData.peakCodeLength) : "-"
                     }
                 }
 
