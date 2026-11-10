@@ -386,11 +386,11 @@ class TestRecentResultsBackspaceCountColumnGate:
             "_formatCorrectionCount(rowData.correctionCount)"
         ) < code.index("_formatBackspaceCount(rowData.backspaceCount)")
 
-    def test_header_comment_lists_thirteen_columns(self) -> None:
+    def test_header_comment_lists_fourteen_columns(self) -> None:
         code = _read(RECENT)
         assert (
             "表头行（日期 / 段 / 速度 / 键准 / 字数 / 耗时 / 错字 / 正确字 / "
-            "峰值速度 / 正确率 / 击键总数 / 回改 / 退格）"
+            "峰值速度 / 正确率 / 击键总数 / 回改 / 退格 / 打词率）"
         ) in code
 
     def test_format_function_defined_once_and_called_once(self) -> None:
