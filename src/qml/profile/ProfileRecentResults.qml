@@ -5,7 +5,7 @@ import QtQuick.Window 2.15
 import RinUI
 import "../components"
 
-// 个人中心最近成绩区块：表头行（日期 / 段 / 速度 / 键准 / 字数 / 耗时 / 错字 / 正确字 / 峰值速度 / 正确率）
+// 个人中心最近成绩区块：表头行（日期 / 段 / 速度 / 键准 / 字数 / 耗时 / 错字 / 正确字 / 峰值速度 / 正确率 / 击键总数）
 // + 历史记录 ListView（id historyList，斑马纹行、键准着色、右键复制
 // 成绩文本）+ 无记录 EmptyState。整体自洽于本组件，页面不再持有该区块；
 // 桥接经上下文 appBridge 直引，不另设 bridge 属性（与 settings/ 区块
@@ -33,6 +33,13 @@ import "../components"
 // accuracy 同款派生口径，见 ADR-257/281），数值 1 位小数、单位“%”，
 // 与键准列同款百分数量纲、阈值着色（≥98 成功色、≥95 提示色）；
 // 字数为 0 的场无正确率可言、缺失 / 非法 / 负值以 "-" 兜底；
+// 击键总数列（Phase 106-part1）：记录自带单场 keyStrokeCount（网关
+// _normalize_record 以 _safe_int 归一，缺失 / 非法 / 负值已钳制为 0），
+// 整数计数、单位“次”，显示侧对 undefined / null / 负值 / NaN 再以 "-"
+// 兜底；不是单场击键速率 keyStroke（键/秒，见 ADR-336）——keyStrokeCount
+// 是单场敲键总次数，与趋势图总击键总数同款字段、不同聚合（见 ADR-357），
+// 单场原值直接整显，不由速度、字数、耗时或击键速率反推；
+// 后端零改动，记录 / 快照 / 页面链路原样不动。
 // 后端零改动，记录 / 快照 / 页面链路原样不动。
 Frame {
     // 快照输入（ADR-146 子部分 3）：页面持有活动期快照并下发，
@@ -116,6 +123,18 @@ Frame {
         var acc = _accuracyValue(charNum, wrongNum);
         if (acc === null) return "-";
         return acc.toFixed(1) + "%";
+    }
+
+    // 单场击键总数显示（Phase 106-part1）：记录自带单场 keyStrokeCount
+    // 原值（次，单场敲键总次数，网关 _normalize_record 以 _safe_int 归一，
+    // 缺失 / 非法归一为 0，负值钳制为 0），整数计数、单位“次”；
+    // 缺失 / 非法 / 负值以 "-" 兜底（与单场错字列同款整显 + 单位，
+    // 见 Phase 58 收口）；不是单场击键速率 keyStroke（键/秒）。
+    function _formatKeyStrokeCount(count) {
+        if (count === undefined || count === null || count < 0) return "-";
+        var n = Number(count);
+        if (isNaN(n) || n < 0) return "-";
+        return Math.trunc(n) + qsTr("次");
     }
 
     ColumnLayout {
@@ -224,6 +243,15 @@ Frame {
                 typography: Typography.Caption
                 color: Theme.currentTheme.colors.textSecondaryColor
                 text: qsTr("正确率")
+            }
+            Text {
+                id: hKeyStrokeCount
+                Layout.fillWidth: true
+                Layout.preferredWidth: 70
+                horizontalAlignment: Text.AlignRight
+                typography: Typography.Caption
+                color: Theme.currentTheme.colors.textSecondaryColor
+                text: qsTr("击键总数")
             }
         }
 
@@ -340,6 +368,14 @@ Frame {
                             return Theme.currentTheme.colors.textColor;
                         }
                         text: rowData ? _formatAccuracy(rowData.charNum, rowData.wrongNum) : "-"
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        Layout.preferredWidth: 70
+                        horizontalAlignment: Text.AlignRight
+                        typography: Typography.Caption
+                        color: Theme.currentTheme.colors.textSecondaryColor
+                        text: rowData ? _formatKeyStrokeCount(rowData.keyStrokeCount) : "-"
                     }
                 }
 
