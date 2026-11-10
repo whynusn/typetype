@@ -170,6 +170,8 @@ class TestGatewayTrendCarriesPeakWordTypingRate:
             # avgKeyStrokeCount（周期内各场击键总数原值的均值，取整 1 位小数）。
             # Phase 104 演进：趋势项键集自 ADR-355 起恰四十六项，新增逐周期
             # peakKeyStrokeCount（周期内各场击键总数原值的最大值，取整 1 位小数）。
+            # Phase 105 演进：趋势项键集自 ADR-357 起恰四十七项，新增逐周期
+            # totalKeyStrokeCount（周期内各场 keyStrokeCount 原值之和，取整 1 位小数）。
             assert all(
                 set(item)
                 == {
@@ -203,6 +205,7 @@ class TestGatewayTrendCarriesPeakWordTypingRate:
                     "peakCorrectChars",
                     "avgKeyStrokeCount",
                     "peakKeyStrokeCount",
+                    "totalKeyStrokeCount",
                     "avgCodeLength",
                     "avgWordTypingRate",
                     "peakCodeLength",
@@ -478,7 +481,7 @@ class TestGatewayTrendCarriesPeakWordTypingRate:
 
 
 class TestTrendChartPeakWordTypingRateMetricToggle:
-    def test_metric_selector_has_forty_four_items_and_defaults_to_chars(self) -> None:
+    def test_metric_selector_has_forty_five_items_and_defaults_to_chars(self) -> None:
         code = _code(_read(TREND))
         assert "id: trendMetricSelector" in code
         assert "currentIndex: 0" in code
@@ -580,7 +583,9 @@ class TestTrendChartPeakWordTypingRateMetricToggle:
             "                ? Math.max(5, Math.ceil(maxPeakCorrectChars * 1.15))\n"
             "                : metricIndex === 42\n"
             "                ? Math.max(5, Math.ceil(maxAvgKeyStrokeCount * 1.15))\n"
-            "                : Math.max(5, Math.ceil(maxPeakKeyStrokeCount * 1.15))"
+            "                : metricIndex === 43\n"
+            "                ? Math.max(5, Math.ceil(maxPeakKeyStrokeCount * 1.15))\n"
+            "                : Math.max(5, Math.ceil(maxTotalKeyStrokeCount * 1.15))"
             in code
         )
         # 平均码长仍为 metricIndex === 16 显式分支、轴底 5；
@@ -623,7 +628,7 @@ class TestTrendChartPeakWordTypingRateMetricToggle:
         # metricIndex === 16 走两位小数 "%.2f"；平均打词率仍为
         # metricIndex === 17 走一位小数 "%.1f"，计数指标仍为整数 "%d"。
         assert (
-            'property string axisLabelFormat: (metricIndex === 16 || metricIndex === 18 || metricIndex === 19) ? "%.2f" : (metricIndex === 1 || metricIndex === 4 || metricIndex === 5 || metricIndex === 7 || metricIndex === 8 || metricIndex === 9 || metricIndex === 10 || metricIndex === 11 || metricIndex === 17 || metricIndex === 20 || metricIndex === 21 || metricIndex === 22 || metricIndex === 23 || metricIndex === 24 || metricIndex === 25 || metricIndex === 26 || metricIndex === 27 || metricIndex === 28 || metricIndex === 29 || metricIndex === 30 || metricIndex === 31 || metricIndex === 32 || metricIndex === 33 || metricIndex === 34 || metricIndex === 35 || metricIndex === 36 || metricIndex === 37 || metricIndex === 38 || metricIndex === 39 || metricIndex === 40 || metricIndex === 41 || metricIndex === 42 || metricIndex === 43) ? "%.1f" : "%d"'
+            'property string axisLabelFormat: (metricIndex === 16 || metricIndex === 18 || metricIndex === 19) ? "%.2f" : (metricIndex === 1 || metricIndex === 4 || metricIndex === 5 || metricIndex === 7 || metricIndex === 8 || metricIndex === 9 || metricIndex === 10 || metricIndex === 11 || metricIndex === 17 || metricIndex === 20 || metricIndex === 21 || metricIndex === 22 || metricIndex === 23 || metricIndex === 24 || metricIndex === 25 || metricIndex === 26 || metricIndex === 27 || metricIndex === 28 || metricIndex === 29 || metricIndex === 30 || metricIndex === 31 || metricIndex === 32 || metricIndex === 33 || metricIndex === 34 || metricIndex === 35 || metricIndex === 36 || metricIndex === 37 || metricIndex === 38 || metricIndex === 39 || metricIndex === 40 || metricIndex === 41 || metricIndex === 42 || metricIndex === 43 || metricIndex === 44) ? "%.1f" : "%d"'
             in code
         )
         assert "labelFormat: trendChart.axisLabelFormat" in code
@@ -695,13 +700,15 @@ class TestTrendChartPeakWordTypingRateMetricToggle:
             '                            ? qsTr("峰值正确字数")\n'
             "                            : trendChart.metricIndex === 42\n"
             '                            ? qsTr("平均击键总数")\n'
-            '                            : qsTr("峰值击键总数")' in code
+            "                            : trendChart.metricIndex === 43\n"
+            '                            ? qsTr("峰值击键总数")\n'
+            '                            : qsTr("总击键总数")' in code
         )
         # 绘图值：总修正次数为 metricIndex === 13 显式分支、总退格次数为
         # metricIndex === 14 显式分支、总标顶次数为 metricIndex === 15 显式分支、
         # 平均码长为 metricIndex === 16 显式分支、平均打词率为 metricIndex === 17 显式分支、
         # 峰值码长为 metricIndex === 18 显式分支、平均峰值码长为 metricIndex === 19 显式分支、
-        # 峰值击键为 metricIndex === 20 显式分支、平均峰值击键为 metricIndex === 21 显式分支、平均击键为 metricIndex === 22 显式分支、平均有效速度为 metricIndex === 23 显式分支、峰值有效速度为 metricIndex === 24 显式分支、峰值正确率为 metricIndex === 25 显式分支、峰值打词率为 metricIndex === 26 显式分支、峰值键准为 metricIndex === 27 显式分支、平均错字为 metricIndex === 28 显式分支、平均修正为 metricIndex === 30 显式分支、峰值修正为 metricIndex === 31 显式分支、平均退格为 metricIndex === 32 显式分支、峰值退格为 metricIndex === 33 显式分支、平均标顶为 metricIndex === 34 显式分支、峰值标顶为 metricIndex === 35 显式分支、平均耗时为 metricIndex === 36 显式分支、峰值耗时为 metricIndex === 37 显式分支、平均字数为 metricIndex === 38 显式分支、峰值字数为 metricIndex === 39 显式分支、平均正确字数为 metricIndex === 40 显式分支、峰值正确字数为 metricIndex === 41 显式分支、平均击键总数为 metricIndex === 42 显式分支、末位 else 读逐周期 peakKeyStrokeCount 原值，缺失以 0 兜底。
+        # 峰值击键为 metricIndex === 20 显式分支、平均峰值击键为 metricIndex === 21 显式分支、平均击键为 metricIndex === 22 显式分支、平均有效速度为 metricIndex === 23 显式分支、峰值有效速度为 metricIndex === 24 显式分支、峰值正确率为 metricIndex === 25 显式分支、峰值打词率为 metricIndex === 26 显式分支、峰值键准为 metricIndex === 27 显式分支、平均错字为 metricIndex === 28 显式分支、平均修正为 metricIndex === 30 显式分支、峰值修正为 metricIndex === 31 显式分支、平均退格为 metricIndex === 32 显式分支、峰值退格为 metricIndex === 33 显式分支、平均标顶为 metricIndex === 34 显式分支、峰值标顶为 metricIndex === 35 显式分支、平均耗时为 metricIndex === 36 显式分支、峰值耗时为 metricIndex === 37 显式分支、平均字数为 metricIndex === 38 显式分支、峰值字数为 metricIndex === 39 显式分支、平均正确字数为 metricIndex === 40 显式分支、峰值正确字数为 metricIndex === 41 显式分支、平均击键总数为 metricIndex === 42 显式分支、峰值击键总数为 metricIndex === 43 显式分支、末位 else 读逐周期 totalKeyStrokeCount 原值，缺失以 0 兜底。
         assert "else if (metricIndex === 13)" in code
         assert "else if (metricIndex === 14)" in code
         assert "else if (metricIndex === 15)" in code
@@ -839,7 +846,7 @@ class TestTrendChartPeakWordTypingRateMetricToggle:
         assert "systemSuccessColor" in code
         assert "systemCriticalColor" in code
 
-    def test_other_forty_three_branches_unchanged(self) -> None:
+    def test_other_forty_four_branches_unchanged(self) -> None:
         code = _code(_read(TREND))
         assert "property real maxChars" in code
         assert "Math.ceil(maxChars * 1.15)" in code

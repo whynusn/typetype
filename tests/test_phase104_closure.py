@@ -18,7 +18,7 @@ _safe_int(r.get("keyStrokeCount")) 调用点；
 单场击键总数由历史记录直接落库的 keyStrokeCount 原值直读——Phase 103 已补数据缺口：
 注册表“键数”指标 history_key 为 "keyStrokeCount"（slice_key 仍为 key_stroke_count），
 _normalize_record 白名单已补 keyStrokeCount；
-趋势项键集恰四十六项；
+趋势项键集恰四十七项；
 ProfileTrendChart 指标切换补第四十四项“峰值击键总数”（轴上限
 max(5, ceil(max × 1.15))、刻度一位小数、柱色主色）；范围切换与横轴标签
 与无数据占位均不动；Bridge / 快照 / 页面零改动；get_trend docstring
@@ -26,7 +26,7 @@ max(5, ceil(max × 1.15))、刻度一位小数、柱色主色）；范围切换�
 
 本收口不新增任何生产代码与统计口径，只把 part1 既定范围固化为自动化
 门禁并宣告 Phase 104 完成：门禁覆盖 ADR-355/356 各一篇、网关四粒度
-四十六键与峰值单场击键总数最大值口径（含鉴别例 300.0 vs 200.0、非总击键数、
+四十七键与峰值单场击键总数最大值口径（含鉴别例 300.0 vs 200.0、非总击键数、
 非平均击键、非平均耗时、非平均修正次数、非平均击键总数、守卫与 0 场不影响最大值、
 峰值 ≥ 均值与峰值 ≤ 总量、单场钳制峰值 25.0 与全负场峰值 0.0（≠ 未钳制最大值 -5.0）的区分、
 新增 _max_key_stroke_count 调用点为五处、复用 key_stroke_counts 收集与 _mean_key_stroke_count 调用点仍为五处、_safe_int keyStrokeCount 调用点仍为四处、_safe_int charNum 调用点仍为十七处、
@@ -34,8 +34,8 @@ wrongNum 守卫仍为十七处、backspaceCount 与 correctionCount 守卫仍为
 单场击键总数落库历史记录与分片快照（注册表 history_key 为 keyStrokeCount、slice_key 为
 key_stroke_count，build_history_record 含 keyStrokeCount、build_slice_stats 含
 key_stroke_count——逐周期 avgKeyStrokeCount 与 peakKeyStrokeCount
-只进趋势图，不进快照与明细载体，单场击键总数本身进分片快照与历史记录）、趋势图四十四指标顺序与峰值击键总数轴上限 /
-刻度 / 柱标签 / 绘图值、其余四十三指标原样不动、快照下发链路与
+只进趋势图，不进快照与明细载体，单场击键总数本身进分片快照与历史记录）、趋势图四十五指标顺序与峰值击键总数轴上限 /
+刻度 / 柱标签 / 绘图值、其余四十四指标原样不动、快照下发链路与
 统计卡片十二卡与最近成绩表十列与设置页按日趋势与成绩文本原样不动。
 多设备水位同步与 52dazi 官方格式仍未做（原因同 Phase 102 收口写法）：前者口径未定——现有水位是每行
 最后一次导出时间，不是全局版本号，缺的是多设备之间增量同步的范围定义，
@@ -126,6 +126,7 @@ METRIC_LABELS = [
     "峰值正确字数",
     "平均击键总数",
     "峰值击键总数",
+    "总击键总数",
 ]
 
 CARD_LABELS = [
@@ -189,6 +190,7 @@ TREND_KEY_SET = {
     "peakCorrectChars",
     "avgKeyStrokeCount",
     "peakKeyStrokeCount",
+    "totalKeyStrokeCount",
     "avgCodeLength",
     "avgWordTypingRate",
     "peakCodeLength",
@@ -1014,7 +1016,7 @@ class TestPeakKeyStrokeCountMaxSemantics:
 
 
 class TestTrendChartPeakKeyStrokeCountMetricGate:
-    def test_metric_selector_has_forty_four_items_in_order(self) -> None:
+    def test_metric_selector_has_forty_five_items_in_order(self) -> None:
         code = _code(_read(TREND))
         assert "id: trendMetricSelector" in code
         assert "currentIndex: 0" in code
@@ -1023,9 +1025,9 @@ class TestTrendChartPeakKeyStrokeCountMetricGate:
             for label in METRIC_LABELS
         ]
         assert positions == sorted(positions), (
-            "四十四指标顺序必须为字数 / 耗时 / 错误字 / 正确字 / 正确率 / "
+            "四十五指标顺序必须为字数 / 耗时 / 错误字 / 正确字 / 正确率 / "
             "速度 / 场次 / 最高速度 / 键准 / 峰值速度 / 平均峰值速度 / "
-            "平均正确率 / 总击键数 / 总修正次数 / 总退格次数 / 总标顶次数 / 平均码长 / 平均打词率 / 峰值码长 / 平均峰值码长 / 峰值击键 / 平均峰值击键 / 平均击键 / 平均有效速度 / 峰值有效速度 / 峰值正确率 / 峰值打词率 / 峰值键准 / 平均错字 / 峰值错字 / 平均修正 / 峰值修正 / 平均退格 / 峰值退格 / 平均标顶 / 峰值标顶 / 平均耗时 / 峰值耗时 / 平均字数 / 峰值字数 / 平均正确字数 / 峰值正确字数 / 平均击键总数 / 峰值击键总数，峰值击键总数为第四十四项、平均击键总数仍为第四十三项、峰值正确字数仍为第四十二项、平均正确字数仍为第四十一项、峰值字数仍为第四十项、平均字数仍为第三十九项"
+            "平均正确率 / 总击键数 / 总修正次数 / 总退格次数 / 总标顶次数 / 平均码长 / 平均打词率 / 峰值码长 / 平均峰值码长 / 峰值击键 / 平均峰值击键 / 平均击键 / 平均有效速度 / 峰值有效速度 / 峰值正确率 / 峰值打词率 / 峰值键准 / 平均错字 / 峰值错字 / 平均修正 / 峰值修正 / 平均退格 / 峰值退格 / 平均标顶 / 峰值标顶 / 平均耗时 / 峰值耗时 / 平均字数 / 峰值字数 / 平均正确字数 / 峰值正确字数 / 平均击键总数 / 峰值击键总数 / 总击键总数，总击键总数为第四十五项、峰值击键总数仍为第四十四项、平均击键总数仍为第四十三项、峰值正确字数仍为第四十二项、平均正确字数仍为第四十一项、峰值字数仍为第四十项、平均字数仍为第三十九项"
         )
         assert "property int metricIndex: trendMetricSelector.currentIndex" in code
 
@@ -1107,11 +1109,13 @@ class TestTrendChartPeakKeyStrokeCountMetricGate:
             "                ? Math.max(5, Math.ceil(maxPeakCorrectChars * 1.15))\n"
             "                : metricIndex === 42\n"
             "                ? Math.max(5, Math.ceil(maxAvgKeyStrokeCount * 1.15))\n"
-            "                : Math.max(5, Math.ceil(maxPeakKeyStrokeCount * 1.15))"
+            "                : metricIndex === 43\n"
+            "                ? Math.max(5, Math.ceil(maxPeakKeyStrokeCount * 1.15))\n"
+            "                : Math.max(5, Math.ceil(maxTotalKeyStrokeCount * 1.15))"
             in code
         )
-        # 峰值击键总数刻度为一位小数 "%.1f"：metricIndex === 43 走 "%.1f" 分支；
-        # 平均击键总数仍为 metricIndex === 42、峰值正确字数仍为 metricIndex === 41、平均正确字数仍为 metricIndex === 40 走一位小数 "%.1f"；
+        # 总击键总数刻度为一位小数 "%.1f"：metricIndex === 44 走 "%.1f" 分支；
+        # 峰值击键总数仍为 metricIndex === 43、平均击键总数仍为 metricIndex === 42、峰值正确字数仍为 metricIndex === 41 走一位小数 "%.1f"；
         # 峰值耗时仍为 metricIndex === 37、平均耗时仍为 metricIndex === 36、峰值标顶仍为 metricIndex === 35、平均标顶仍为 metricIndex === 34、峰值退格仍为 metricIndex === 33、平均退格仍为 metricIndex === 32、峰值修正仍为 metricIndex === 31、平均修正仍为 metricIndex === 30、峰值错字仍为 metricIndex === 29、平均错字仍为 metricIndex === 28、峰值键准仍为 metricIndex === 27、
         # 峰值打词率仍为 metricIndex === 26、峰值正确率仍为 metricIndex === 25、
         # 峰值有效速度仍为 metricIndex === 24、平均有效速度仍为 23、
@@ -1120,7 +1124,7 @@ class TestTrendChartPeakKeyStrokeCountMetricGate:
         # 峰值码长仍为 18、平均码长仍为 16 走两位小数 "%.2f"；
         # 计数指标仍为整数 "%d"。
         assert (
-            'property string axisLabelFormat: (metricIndex === 16 || metricIndex === 18 || metricIndex === 19) ? "%.2f" : (metricIndex === 1 || metricIndex === 4 || metricIndex === 5 || metricIndex === 7 || metricIndex === 8 || metricIndex === 9 || metricIndex === 10 || metricIndex === 11 || metricIndex === 17 || metricIndex === 20 || metricIndex === 21 || metricIndex === 22 || metricIndex === 23 || metricIndex === 24 || metricIndex === 25 || metricIndex === 26 || metricIndex === 27 || metricIndex === 28 || metricIndex === 29 || metricIndex === 30 || metricIndex === 31 || metricIndex === 32 || metricIndex === 33 || metricIndex === 34 || metricIndex === 35 || metricIndex === 36 || metricIndex === 37 || metricIndex === 38 || metricIndex === 39 || metricIndex === 40 || metricIndex === 41 || metricIndex === 42 || metricIndex === 43) ? "%.1f" : "%d"'
+            'property string axisLabelFormat: (metricIndex === 16 || metricIndex === 18 || metricIndex === 19) ? "%.2f" : (metricIndex === 1 || metricIndex === 4 || metricIndex === 5 || metricIndex === 7 || metricIndex === 8 || metricIndex === 9 || metricIndex === 10 || metricIndex === 11 || metricIndex === 17 || metricIndex === 20 || metricIndex === 21 || metricIndex === 22 || metricIndex === 23 || metricIndex === 24 || metricIndex === 25 || metricIndex === 26 || metricIndex === 27 || metricIndex === 28 || metricIndex === 29 || metricIndex === 30 || metricIndex === 31 || metricIndex === 32 || metricIndex === 33 || metricIndex === 34 || metricIndex === 35 || metricIndex === 36 || metricIndex === 37 || metricIndex === 38 || metricIndex === 39 || metricIndex === 40 || metricIndex === 41 || metricIndex === 42 || metricIndex === 43 || metricIndex === 44) ? "%.1f" : "%d"'
             in code
         )
         assert "labelFormat: trendChart.axisLabelFormat" in code
@@ -1176,13 +1180,15 @@ class TestTrendChartPeakKeyStrokeCountMetricGate:
             '                            ? qsTr("峰值正确字数")\n'
             "                            : trendChart.metricIndex === 42\n"
             '                            ? qsTr("平均击键总数")\n'
-            '                            : qsTr("峰值击键总数")' in code
+            "                            : trendChart.metricIndex === 43\n"
+            '                            ? qsTr("峰值击键总数")\n'
+            '                            : qsTr("总击键总数")' in code
         )
-        # 绘图值：峰值击键总数读逐周期 peakKeyStrokeCount 原值，缺失以 0 兜底，
-        # 末位 else 分支、无 metricIndex === 43 显式分支；平均击键总数仍为
-        # metricIndex === 42 显式分支，峰值正确字数仍为 metricIndex === 41 显式分支，平均正确字数仍为 metricIndex === 40 显式分支，峰值字数仍为 metricIndex === 39 显式分支，平均字数仍为 metricIndex === 38 显式分支，峰值耗时仍为 metricIndex === 37
+        # 绘图值：总击键总数读逐周期 totalKeyStrokeCount 原值，缺失以 0 兜底，
+        # 末位 else 分支、无 metricIndex === 44 显式分支；峰值击键总数仍为
+        # metricIndex === 43 显式分支，平均击键总数仍为 metricIndex === 42 显式分支，峰值正确字数仍为 metricIndex === 41 显式分支，平均正确字数仍为 metricIndex === 40 显式分支，峰值字数仍为 metricIndex === 39 显式分支，平均字数仍为 metricIndex === 38 显式分支，峰值耗时仍为 metricIndex === 37
         # 显式分支，平均耗时仍为 metricIndex === 36 显式分支，
-        # 峰值击键总数绘图值在平均击键总数绘图值之后。
+        # 总击键总数绘图值在峰值击键总数绘图值之后。
         assert "else if (metricIndex === 27)" in code
         assert "else if (metricIndex === 28)" in code
         assert "else if (metricIndex === 29)" in code
@@ -1199,7 +1205,8 @@ class TestTrendChartPeakKeyStrokeCountMetricGate:
         assert "else if (metricIndex === 40)" in code
         assert "else if (metricIndex === 41)" in code
         assert "else if (metricIndex === 42)" in code
-        assert "else if (metricIndex === 43)" not in code
+        assert "else if (metricIndex === 43)" in code
+        assert "else if (metricIndex === 44)" not in code
         assert (
             "values.push(item && item.avgErrorChars ? Number(item.avgErrorChars) : 0)"
             in code
@@ -1254,6 +1261,10 @@ class TestTrendChartPeakKeyStrokeCountMetricGate:
             "values.push(item && item.peakKeyStrokeCount ? Number(item.peakKeyStrokeCount) : 0)"
             in code
         )
+        assert (
+            "values.push(item && item.totalKeyStrokeCount ? Number(item.totalKeyStrokeCount) : 0)"
+            in code
+        )
         assert code.index(
             "values.push(item && item.peakTime ? Number(item.peakTime) : 0)"
         ) < code.index("values.push(item && item.avgChars ? Number(item.avgChars) : 0)")
@@ -1284,6 +1295,11 @@ class TestTrendChartPeakKeyStrokeCountMetricGate:
             "values.push(item && item.avgKeyStrokeCount ? Number(item.avgKeyStrokeCount) : 0)"
         ) < code.index(
             "values.push(item && item.peakKeyStrokeCount ? Number(item.peakKeyStrokeCount) : 0)"
+        )
+        assert code.index(
+            "values.push(item && item.peakKeyStrokeCount ? Number(item.peakKeyStrokeCount) : 0)"
+        ) < code.index(
+            "values.push(item && item.totalKeyStrokeCount ? Number(item.totalKeyStrokeCount) : 0)"
         )
         assert code.index(
             "values.push(item && item.peakEffectiveSpeed ? Number(item.peakEffectiveSpeed) : 0)"
@@ -1348,7 +1364,7 @@ class TestTrendChartPeakKeyStrokeCountMetricGate:
         assert "systemSuccessColor" in code
         assert "systemCriticalColor" in code
 
-    def test_other_forty_three_metric_branches_unchanged(self) -> None:
+    def test_other_forty_four_metric_branches_unchanged(self) -> None:
         code = _code(_read(TREND))
         assert "property real maxChars" in code
         assert "Math.ceil(maxChars * 1.15)" in code
@@ -1439,12 +1455,14 @@ class TestTrendChartPeakKeyStrokeCountMetricGate:
         assert "property real maxPeakCorrectChars" in code
         assert "property real maxAvgKeyStrokeCount" in code
         assert "property real maxPeakKeyStrokeCount" in code
+        assert "property real maxTotalKeyStrokeCount" in code
         assert "Math.max(5, Math.ceil(maxAvgChars * 1.15))" in code
         assert "Math.max(5, Math.ceil(maxPeakChars * 1.15))" in code
         assert "Math.max(5, Math.ceil(maxAvgCorrectChars * 1.15))" in code
         assert "Math.max(5, Math.ceil(maxPeakCorrectChars * 1.15))" in code
         assert "Math.max(5, Math.ceil(maxAvgKeyStrokeCount * 1.15))" in code
         assert "Math.max(5, Math.ceil(maxPeakKeyStrokeCount * 1.15))" in code
+        assert "Math.max(5, Math.ceil(maxTotalKeyStrokeCount * 1.15))" in code
         assert "id: trendRangeSelector" in code
         assert "currentIndex: 1" in code
         assert '["hour", "day", "week", "month"][currentIndex]' in code

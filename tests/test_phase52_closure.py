@@ -215,6 +215,8 @@ class TestTrendTimeCarrierInvariants:
             # avgKeyStrokeCount（周期内各场击键总数原值的均值，取整 1 位小数）。
             # Phase 104 演进：趋势项键集自 ADR-355 起恰四十六项，新增逐周期
             # peakKeyStrokeCount（周期内各场击键总数原值的最大值，取整 1 位小数）。
+            # Phase 105 演进：趋势项键集自 ADR-357 起恰四十七项，新增逐周期
+            # totalKeyStrokeCount（周期内各场 keyStrokeCount 原值之和，取整 1 位小数）。
             assert all(
                 set(item)
                 == {
@@ -248,6 +250,7 @@ class TestTrendTimeCarrierInvariants:
                     "peakCorrectChars",
                     "avgKeyStrokeCount",
                     "peakKeyStrokeCount",
+                    "totalKeyStrokeCount",
                     "avgCodeLength",
                     "avgWordTypingRate",
                     "peakCodeLength",
@@ -302,7 +305,7 @@ class TestTrendChartMetricToggle:
         # 字数与错误字均为整数 "%d"；柱标签为三分支嵌套三元式。
         assert (
             # Phase 56 演进：刻度格式自 ADR-259 起耗时、正确率与速度刻度一位小数，字数、错误字与正确字均为整数 "%d"。
-            'property string axisLabelFormat: (metricIndex === 16 || metricIndex === 18 || metricIndex === 19) ? "%.2f" : (metricIndex === 1 || metricIndex === 4 || metricIndex === 5 || metricIndex === 7 || metricIndex === 8 || metricIndex === 9 || metricIndex === 10 || metricIndex === 11 || metricIndex === 17 || metricIndex === 20 || metricIndex === 21 || metricIndex === 22 || metricIndex === 23 || metricIndex === 24 || metricIndex === 25 || metricIndex === 26 || metricIndex === 27 || metricIndex === 28 || metricIndex === 29 || metricIndex === 30 || metricIndex === 31 || metricIndex === 32 || metricIndex === 33 || metricIndex === 34 || metricIndex === 35 || metricIndex === 36 || metricIndex === 37 || metricIndex === 38 || metricIndex === 39 || metricIndex === 40 || metricIndex === 41 || metricIndex === 42 || metricIndex === 43) ? "%.1f" : "%d"'
+            'property string axisLabelFormat: (metricIndex === 16 || metricIndex === 18 || metricIndex === 19) ? "%.2f" : (metricIndex === 1 || metricIndex === 4 || metricIndex === 5 || metricIndex === 7 || metricIndex === 8 || metricIndex === 9 || metricIndex === 10 || metricIndex === 11 || metricIndex === 17 || metricIndex === 20 || metricIndex === 21 || metricIndex === 22 || metricIndex === 23 || metricIndex === 24 || metricIndex === 25 || metricIndex === 26 || metricIndex === 27 || metricIndex === 28 || metricIndex === 29 || metricIndex === 30 || metricIndex === 31 || metricIndex === 32 || metricIndex === 33 || metricIndex === 34 || metricIndex === 35 || metricIndex === 36 || metricIndex === 37 || metricIndex === 38 || metricIndex === 39 || metricIndex === 40 || metricIndex === 41 || metricIndex === 42 || metricIndex === 43 || metricIndex === 44) ? "%.1f" : "%d"'
             in code
         )
         assert "labelFormat: trendChart.axisLabelFormat" in code
@@ -390,7 +393,9 @@ class TestTrendChartMetricToggle:
             '                            ? qsTr("峰值正确字数")\n'
             "                            : trendChart.metricIndex === 42\n"
             '                            ? qsTr("平均击键总数")\n'
-            '                            : qsTr("峰值击键总数")' in code
+            "                            : trendChart.metricIndex === 43\n"
+            '                            ? qsTr("峰值击键总数")\n'
+            '                            : qsTr("总击键总数")' in code
         )
         # 耗时分支读逐周期 timeSeconds 原值，缺失以 0 兜底。
         assert (
