@@ -5,7 +5,7 @@ import QtQuick.Window 2.15
 import RinUI
 import "../components"
 
-// 个人中心最近成绩区块：表头行（日期 / 段 / 速度 / 键准 / 字数 / 耗时 / 错字 / 正确字 / 峰值速度 / 正确率 / 击键总数 / 回改）
+// 个人中心最近成绩区块：表头行（日期 / 段 / 速度 / 键准 / 字数 / 耗时 / 错字 / 正确字 / 峰值速度 / 正确率 / 击键总数 / 回改 / 退格）
 // + 历史记录 ListView（id historyList，斑马纹行、键准着色、右键复制
 // 成绩文本）+ 无记录 EmptyState。整体自洽于本组件，页面不再持有该区块；
 // 桥接经上下文 appBridge 直引，不另设 bridge 属性（与 settings/ 区块
@@ -48,6 +48,15 @@ import "../components"
 // 平均修正次数 avgCorrections（各场原值的均值，见 ADR-329）或峰值修正
 // 次数 peakCorrections（各场原值的最大值，见 ADR-331），回改列是单场原值
 // 本身；单场原值直接整显，不由键准、码长或退格次数反推；
+// 退格列（Phase 108-part1）：记录自带单场 backspaceCount（网关
+// _normalize_record 以 _safe_int 归一，缺失 / 非法 / 负值已钳制为 0），
+// 整数计数、单位“键”，显示侧对 undefined / null / 负值 / NaN 再以 "-"
+// 兜底；不是回改次数 correctionCount（次，见 ADR-361）——backspaceCount
+// 只计退格键，correctionCount 只计回改动作（见 ADR-295）；不是逐周期
+// 总退格次数 backspaces（各场 backspaceCount 原值的和，见 ADR-295）、
+// 平均退格次数 avgBackspaces（各场原值的均值，见 ADR-333）或峰值退格
+// 次数 peakBackspaces（各场原值的最大值，见 ADR-335），退格列是单场原值
+// 本身；单场原值直接整显，不由键准、码长或回改次数反推；
 // 后端零改动，记录 / 快照 / 页面链路原样不动。
 // 后端零改动，记录 / 快照 / 页面链路原样不动。
 Frame {
@@ -156,6 +165,18 @@ Frame {
         var n = Number(count);
         if (isNaN(n) || n < 0) return "-";
         return Math.trunc(n) + qsTr("次");
+    }
+
+    // 单场退格次数显示（Phase 108-part1）：记录自带单场 backspaceCount
+    // 原值（键，单场退格键次数，网关 _normalize_record 以 _safe_int 归一，
+    // 缺失 / 非法归一为 0，负值钳制为 0），整数计数、单位“键”；
+    // 缺失 / 非法 / 负值以 "-" 兜底（与单场回改列同款整显 + 单位，
+    // 见 Phase 107 收口）；不是回改次数 correctionCount（次）。
+    function _formatBackspaceCount(count) {
+        if (count === undefined || count === null || count < 0) return "-";
+        var n = Number(count);
+        if (isNaN(n) || n < 0) return "-";
+        return Math.trunc(n) + qsTr("键");
     }
 
     ColumnLayout {
@@ -282,6 +303,15 @@ Frame {
                 typography: Typography.Caption
                 color: Theme.currentTheme.colors.textSecondaryColor
                 text: qsTr("回改")
+            }
+            Text {
+                id: hBackspaceCount
+                Layout.fillWidth: true
+                Layout.preferredWidth: 70
+                horizontalAlignment: Text.AlignRight
+                typography: Typography.Caption
+                color: Theme.currentTheme.colors.textSecondaryColor
+                text: qsTr("退格")
             }
         }
 
@@ -414,6 +444,14 @@ Frame {
                         typography: Typography.Caption
                         color: Theme.currentTheme.colors.textSecondaryColor
                         text: rowData ? _formatCorrectionCount(rowData.correctionCount) : "-"
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        Layout.preferredWidth: 70
+                        horizontalAlignment: Text.AlignRight
+                        typography: Typography.Caption
+                        color: Theme.currentTheme.colors.textSecondaryColor
+                        text: rowData ? _formatBackspaceCount(rowData.backspaceCount) : "-"
                     }
                 }
 

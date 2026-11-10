@@ -380,11 +380,13 @@ class TestRecentResultsCorrectionCountColumnGate:
             "_formatCorrectionCount(rowData.correctionCount)"
         )
 
-    def test_header_comment_lists_twelve_columns(self) -> None:
+    # Phase 108-part1 既有断言同步演进：表头注释随第十三列退格演进为
+    # 十三列列举（回改列仍在击键总数之后、退格之前，顺序不变）。
+    def test_header_comment_lists_thirteen_columns(self) -> None:
         code = _read(RECENT)
         assert (
             "表头行（日期 / 段 / 速度 / 键准 / 字数 / 耗时 / 错字 / 正确字 / "
-            "峰值速度 / 正确率 / 击键总数 / 回改）"
+            "峰值速度 / 正确率 / 击键总数 / 回改 / 退格）"
         ) in code
 
     def test_format_function_defined_once_and_called_once(self) -> None:
