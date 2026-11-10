@@ -5,7 +5,7 @@ import QtQuick.Window 2.15
 import RinUI
 import "../components"
 
-// 个人中心最近成绩区块：表头行（日期 / 段 / 速度 / 键准 / 字数 / 耗时 / 错字 / 正确字 / 峰值速度 / 正确率 / 击键总数 / 回改 / 退格 / 打词率 / 标顶 / 峰值击键 / 最短码长 / 平均码长）
+// 个人中心最近成绩区块：表头行（日期 / 段 / 速度 / 键准 / 字数 / 耗时 / 错字 / 正确字 / 峰值速度 / 正确率 / 击键总数 / 回改 / 退格 / 打词率 / 标顶 / 峰值击键 / 最短码长 / 平均码长 / 击键）
 // + 历史记录 ListView（id historyList，斑马纹行、键准着色、右键复制
 // 成绩文本）+ 无记录 EmptyState。整体自洽于本组件，页面不再持有该区块；
 // 桥接经上下文 appBridge 直引，不另设 bridge 属性（与 settings/ 区块
@@ -126,6 +126,26 @@ import "../components"
 // 见 ADR-275）；0.0 是“无字场”哨兵（char_count 为 0 时 SessionStat
 // codeLength 返回 0.0，见 ADR-299），显示侧以 "-" 兜底（与趋势图逐周期
 // 平均码长不计无字场同款，见 ADR-299）；
+// 击键列（Phase 114-part1）：记录自带单场 keyStroke（网关
+// _normalize_record 以 _safe_float 归一，缺失 / 非法归一为 0.0，
+// 负值不归零、由显示侧兜底，与峰值速度列同款，见 ADR-275），数值 1 位
+// 小数、与峰值速度列同款无单位裸数显示（速率量纲，键/秒，与趋势图平均
+// 击键指标同款，见 ADR-311）；不是单场击键总数 keyStrokeCount（次，见
+// ADR-359）——keyStrokeCount 是单场敲键总次数，keyStroke 是整场击键
+// 速率（击键总数 / 耗时，见 SessionStat.keyStroke，time 为 0 时记 0.0，
+// 见 ADR-259）；不是单场峰值击键 peakKeyStroke（键/秒，见 ADR-369）
+// ——peakKeyStroke 是单场内峰值击键速率（各次提交时段内击键速率的最
+// 大值，见 typing_events.py PeaksUpdated）；不是逐周期平均击键
+// avgKeyStroke（各场 keyStroke 原值的均值，见 ADR-311）或逐周期峰值击键
+// peakKeyStroke（各场原值的最大值，见 ADR-307），击键列是单场原值本身；
+// 单场原值直接显示，不由击键总数、耗时或字数反推——数值上等于击键总数 /
+// 耗时、亦等于平均码长 × 速度 / 60，但列是落库原值直显（注册表
+// history_key 为 keyStroke、history_precision 为 2，见 metrics.py；
+// 与正确率列同款——正确率亦由 charNum / wrongNum 派生仍独立成列，见
+// ADR-283），且与峰值击键配对（平均 vs 单场峰值，同速度 / 峰值速度配对，
+// 见 ADR-275）；0.0 可直显（time 为 0 的场记 0.0 是落库值本身，与速度
+// 同款，见 ADR-259；与平均码长列不同：码长 0.0 是“无字场”哨兵，见
+// ADR-299）；
 // 后端零改动，记录 / 快照 / 页面链路原样不动。
 Frame {
     // 快照输入（ADR-146 子部分 3）：页面持有活动期快照并下发，
@@ -318,6 +338,23 @@ Frame {
         return v.toFixed(2);
     }
 
+    // 单场击键显示（Phase 114-part1）：记录自带单场 keyStroke
+    // 原值（键/秒，整场击键速率 ctx.stat.keyStroke，见 ADR-311），
+    // 数值 1 位小数，与峰值速度列同款无单位裸数显示（不是单场击键总数
+    // keyStrokeCount——keyStrokeCount 是单场敲键总次数，见 ADR-359；不是
+    // 单场峰值击键 peakKeyStroke——peakKeyStroke 是单场内峰值击键速率，
+    // 见 ADR-369；1 位小数与速度 / 峰值速度 / 峰值击键列同款、与趋势图
+    // 平均击键 1 位小数同款，见 ADR-311）；缺失 / 非法 / 负值以 "-" 兜底
+    // （网关 _safe_float 不钳制负值，与峰值速度列同款，见 Phase 65 收口）；
+    // 0.0 可直显（time 为 0 的场记 0.0 是落库值本身，与速度同款，见
+    // ADR-259；与平均码长列不同：码长 0.0 是“无字场”哨兵，见 ADR-299）。
+    function _formatKeyStroke(value) {
+        if (value === undefined || value === null || value < 0) return "-";
+        var v = Number(value);
+        if (isNaN(v) || v < 0) return "-";
+        return v.toFixed(1);
+    }
+
     ColumnLayout {
         anchors.fill: parent
         spacing: __sm
@@ -496,6 +533,15 @@ Frame {
                 typography: Typography.Caption
                 color: Theme.currentTheme.colors.textSecondaryColor
                 text: qsTr("平均码长")
+            }
+            Text {
+                id: hKeyStroke
+                Layout.fillWidth: true
+                Layout.preferredWidth: 70
+                horizontalAlignment: Text.AlignRight
+                typography: Typography.Caption
+                color: Theme.currentTheme.colors.textSecondaryColor
+                text: qsTr("击键")
             }
         }
 
@@ -676,6 +722,14 @@ Frame {
                         typography: Typography.Caption
                         color: Theme.currentTheme.colors.primaryColor
                         text: rowData ? _formatCodeLength(rowData.codeLength) : "-"
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        Layout.preferredWidth: 70
+                        horizontalAlignment: Text.AlignRight
+                        typography: Typography.Caption
+                        color: Theme.currentTheme.colors.primaryColor
+                        text: rowData ? _formatKeyStroke(rowData.keyStroke) : "-"
                     }
                 }
 
