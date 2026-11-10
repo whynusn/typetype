@@ -101,7 +101,7 @@ METRICS: tuple[Metric, ...] = (
         value=lambda ctx: ctx.stat.codeLength,
     ),
     Metric(
-        history_key=None,
+        history_key="accuracy",
         slice_key="accuracy",
         label="字准",
         unit="%",

@@ -183,6 +183,13 @@ class TypingHistoryGateway:
         # （%，单场正确字数 / 单场字数 × 100，正确字数即已归一的单场字数
         # 减错误字数、下限钳制为 0，与 get_summary() 的 average_accuracy
         # 同口径，见 ADR-281；字数为 0 的场不计入，与速度同款守卫）。
+        # 历史记录自 Phase 116-part1 起落库 accuracy（注册表 history_key
+        # 为 accuracy，见 metrics.py；网关 _normalize_record 以 _safe_float
+        # 归一），但趋势仍由 charNum / wrongNum 派生——Phase 116 前落库的
+        # 旧记录无此键、归一为 0.0，若读落库值会把旧场计 0 拉低周期均值
+        # （与 Phase 103 keyStrokeCount 旧记录口径同款，见 ADR-353）；
+        # 字数为 0 的场不计入——落库 accuracy 对无字场记 100.0
+        # （SessionStat 定义），趋势口径不收该约定，见 ADR-379。
         daily_accuracies: dict[str, list[float]] = defaultdict(list)
         # Phase 72-part1：逐周期总击键数——落入该周期的各场 keyStroke
         # 原值（次，单场击键总数；缺失 / 非法 / 负值不计入，与速度同款
@@ -935,6 +942,13 @@ class TypingHistoryGateway:
         # （%，单场正确字数 / 单场字数 × 100，正确字数即已归一的单场字数
         # 减错误字数、下限钳制为 0，与 get_summary() 的 average_accuracy
         # 同口径，见 ADR-281；字数为 0 的场不计入，与速度同款守卫）。
+        # 历史记录自 Phase 116-part1 起落库 accuracy（注册表 history_key
+        # 为 accuracy，见 metrics.py；网关 _normalize_record 以 _safe_float
+        # 归一），但趋势仍由 charNum / wrongNum 派生——Phase 116 前落库的
+        # 旧记录无此键、归一为 0.0，若读落库值会把旧场计 0 拉低周期均值
+        # （与 Phase 103 keyStrokeCount 旧记录口径同款，见 ADR-353）；
+        # 字数为 0 的场不计入——落库 accuracy 对无字场记 100.0
+        # （SessionStat 定义），趋势口径不收该约定，见 ADR-379。
         hourly_accuracies: dict[str, list[float]] = defaultdict(list)
         # Phase 72-part1：逐周期总击键数——落入该周期的各场 keyStroke
         # 原值（次，单场击键总数；缺失 / 非法 / 负值不计入，与速度同款
@@ -1665,6 +1679,13 @@ class TypingHistoryGateway:
         # （%，单场正确字数 / 单场字数 × 100，正确字数即已归一的单场字数
         # 减错误字数、下限钳制为 0，与 get_summary() 的 average_accuracy
         # 同口径，见 ADR-281；字数为 0 的场不计入，与速度同款守卫）。
+        # 历史记录自 Phase 116-part1 起落库 accuracy（注册表 history_key
+        # 为 accuracy，见 metrics.py；网关 _normalize_record 以 _safe_float
+        # 归一），但趋势仍由 charNum / wrongNum 派生——Phase 116 前落库的
+        # 旧记录无此键、归一为 0.0，若读落库值会把旧场计 0 拉低周期均值
+        # （与 Phase 103 keyStrokeCount 旧记录口径同款，见 ADR-353）；
+        # 字数为 0 的场不计入——落库 accuracy 对无字场记 100.0
+        # （SessionStat 定义），趋势口径不收该约定，见 ADR-379。
         weekly_accuracies: dict[str, list[float]] = defaultdict(list)
         # Phase 72-part1：逐周期总击键数——落入该周期的各场 keyStroke
         # 原值（次，单场击键总数；缺失 / 非法 / 负值不计入，与速度同款
@@ -2397,6 +2418,13 @@ class TypingHistoryGateway:
         # （%，单场正确字数 / 单场字数 × 100，正确字数即已归一的单场字数
         # 减错误字数、下限钳制为 0，与 get_summary() 的 average_accuracy
         # 同口径，见 ADR-281；字数为 0 的场不计入，与速度同款守卫）。
+        # 历史记录自 Phase 116-part1 起落库 accuracy（注册表 history_key
+        # 为 accuracy，见 metrics.py；网关 _normalize_record 以 _safe_float
+        # 归一），但趋势仍由 charNum / wrongNum 派生——Phase 116 前落库的
+        # 旧记录无此键、归一为 0.0，若读落库值会把旧场计 0 拉低周期均值
+        # （与 Phase 103 keyStrokeCount 旧记录口径同款，见 ADR-353）；
+        # 字数为 0 的场不计入——落库 accuracy 对无字场记 100.0
+        # （SessionStat 定义），趋势口径不收该约定，见 ADR-379。
         monthly_accuracies: dict[str, list[float]] = defaultdict(list)
         # Phase 72-part1：逐周期总击键数——落入该周期的各场 keyStroke
         # 原值（次，单场击键总数；缺失 / 非法 / 负值不计入，与速度同款
@@ -3116,6 +3144,7 @@ class TypingHistoryGateway:
             "speed": self._safe_float(record.get("speed")),
             "keyStroke": self._safe_float(record.get("keyStroke")),
             "codeLength": self._safe_float(record.get("codeLength")),
+            "accuracy": self._safe_float(record.get("accuracy")),
             "wrongNum": self._safe_int(record.get("wrongNum")),
             "correctionCount": self._safe_int(record.get("correctionCount")),
             "backspaceCount": self._safe_int(record.get("backspaceCount")),

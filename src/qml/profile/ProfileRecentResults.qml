@@ -5,7 +5,7 @@ import QtQuick.Window 2.15
 import RinUI
 import "../components"
 
-// 个人中心最近成绩区块：表头行（日期 / 段 / 速度 / 键准 / 字数 / 耗时 / 错字 / 正确字 / 峰值速度 / 正确率 / 击键总数 / 回改 / 退格 / 打词率 / 标顶 / 峰值击键 / 最短码长 / 平均码长 / 击键 / 有效速度）
+// 个人中心最近成绩区块：表头行（日期 / 段 / 速度 / 键准 / 字数 / 耗时 / 错字 / 正确字 / 峰值速度 / 正确率 / 击键总数 / 回改 / 退格 / 打词率 / 标顶 / 峰值击键 / 最短码长 / 平均码长 / 击键 / 有效速度 / 字准）
 // + 历史记录 ListView（id historyList，斑马纹行、键准着色、右键复制
 // 成绩文本）+ 无记录 EmptyState。整体自洽于本组件，页面不再持有该区块；
 // 桥接经上下文 appBridge 直引，不另设 bridge 属性（与 settings/ 区块
@@ -167,6 +167,28 @@ import "../components"
 // 峰值有效速度仍由 speed 与 charNum / wrongNum 派生，不读落库值——
 // Phase 115 前落库的旧记录无此键、归一为 0.0，若读落库值会把旧场计 0
 // 拉低周期均值，见 ADR-353）；桥接 / 快照 / 页面链路原样不动。
+// 字准列（Phase 116-part1）：记录自带单场 accuracy（网关
+// _normalize_record 以 _safe_float 归一，缺失 / 非法归一为 0.0，
+// 负值不归零、由显示侧兜底，与峰值速度列同款，见 ADR-275），数值 1 位
+// 小数、单位“%”，与键准 / 正确率列同款百分数量纲（见 ADR-273/283）；
+// 不是正确率列——正确率由行内 charNum − wrongNum 派生、字数为 0 的场以
+// "-" 兜底（见 ADR-283），字准是落库原值直显（注册表 history_key 为
+// accuracy、history_precision 为 2，见 metrics.py；SessionStat.accuracy
+// = (char_count − wrong_char_count) / char_count × 100，字数为 0 的场
+// 记 100.0，见 ADR-379）；非空正常场两列逐行相同（ADR-377 的判断在此
+// 范围内成立），空字场字准列显 "100.0%"、正确率列显 "-"（脏数据
+// wrongNum 大于 charNum 时亦不同：字准落库负值、显示侧以 "-" 兜底，
+// 正确率钳制为 0.0%，见 ADR-379）；不是逐周期平均正确率 avgAccuracy
+// （各场正确率原值的均值，见 ADR-281）或逐周期峰值正确率 peakAccuracy
+// （各场正确率原值的最大值，见 ADR-319），字准列是单场原值本身；单场
+// 原值直接显示，不由速度、字数或正确率反推；0.0 可直显（错字等于字数
+// 的场记 0.0 是落库值本身，与速度同款，见 ADR-259）；
+// 后端：字准自本轮起落库（注册表 history_key 由 None 改为 accuracy，
+// 网关 _normalize_record 补归一，见 ADR-379；趋势图平均 / 峰值正确率
+// 仍由 charNum / wrongNum 派生，不读落库值——Phase 116 前落库的旧记录
+// 无此键、归一为 0.0，若读落库值会把旧场计 0 拉低周期均值，见 ADR-353；
+// 字数为 0 的场不计入趋势均值——落库 accuracy 对无字场记 100.0，趋势
+// 口径不收该约定，见 ADR-379）；桥接 / 快照 / 页面链路原样不动。
 Frame {
     // 快照输入（ADR-146 子部分 3）：页面持有活动期快照并下发，
     // 本组件不再直绑桥接历史属性，避免缓存页面在离开后重算。
@@ -391,6 +413,19 @@ Frame {
         return v.toFixed(1);
     }
 
+    // 单场字准显示（Phase 116-part1）：记录自带单场 accuracy 原值
+    // （%，SessionStat.accuracy，字数为 0 的场记 100.0，见 ADR-379），
+    // 数值 1 位小数、单位“%”，与正确率 / 键准列同款百分数量纲（见
+    // ADR-273/283）；缺失 / 非法 / 负值以 "-" 兜底（网关 _safe_float
+    // 不钳制负值，与峰值速度列同款，见 Phase 65 收口）；0.0 可直显
+    // （错字等于字数的场记 0.0 是落库值本身，与速度同款，见 ADR-259）。
+    function _formatAccuracyValue(value) {
+        if (value === undefined || value === null || value < 0) return "-";
+        var v = Number(value);
+        if (isNaN(v) || v < 0) return "-";
+        return v.toFixed(1) + "%";
+    }
+
     ColumnLayout {
         anchors.fill: parent
         spacing: __sm
@@ -588,6 +623,15 @@ Frame {
                 color: Theme.currentTheme.colors.textSecondaryColor
                 text: qsTr("有效速度")
             }
+            Text {
+                id: hCharAccuracy
+                Layout.fillWidth: true
+                Layout.preferredWidth: 70
+                horizontalAlignment: Text.AlignRight
+                typography: Typography.Caption
+                color: Theme.currentTheme.colors.textSecondaryColor
+                text: qsTr("字准")
+            }
         }
 
         ListView {
@@ -783,6 +827,14 @@ Frame {
                         typography: Typography.Caption
                         color: Theme.currentTheme.colors.primaryColor
                         text: rowData ? _formatEffectiveSpeed(rowData.effectiveSpeed) : "-"
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        Layout.preferredWidth: 70
+                        horizontalAlignment: Text.AlignRight
+                        typography: Typography.Caption
+                        color: Theme.currentTheme.colors.primaryColor
+                        text: rowData ? _formatAccuracyValue(rowData.accuracy) : "-"
                     }
                 }
 

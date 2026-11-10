@@ -22,7 +22,7 @@ docstring 顺手补全峰值正确率一项。
 门禁并宣告 Phase 86 完成：门禁覆盖 ADR-319/320 各一篇、网关四粒度
 四十七键与峰值正确率最大值口径（含鉴别例 100.0 vs 50.0、非周期正确率
 与非平均正确率、守卫与 0.0 计入、峰值恒不小于均值且恒不大于 100）、
-单场正确率不落库历史记录、单场 accuracy 公式、趋势图四十五指标顺序
+单场字准自 Phase 116-part1 起落库历史记录（见 ADR-379）、单场 accuracy 公式、趋势图四十五指标顺序
 与峰值正确率轴上限 / 刻度 / 柱标签 / 绘图值、其余四十四指标原样不动、
 快照下发链路与统计卡片十二卡与最近成绩表十列与设置页按日趋势与成绩
 文本原样不动。
@@ -503,11 +503,14 @@ class TestPeakAccuracyMaxSemantics:
         assert TypingHistoryGateway._max_accuracy([20.0, 0.0, 50.0]) == 50.0
         assert TypingHistoryGateway._max_accuracy([33.33, 33.34, 0.0]) == 33.3
 
-    def test_accuracy_not_persisted_to_history(self) -> None:
-        # 历史记录不落库单场正确率：注册表 history_key 为 None，
-        # build_history_record 的键集里没有 accuracy。
+    def test_accuracy_persisted_to_history_since_phase116(self) -> None:
+        # Phase 116-part1 既有断言同步演进：历史记录自本轮起落库单场字准——
+        # 注册表 history_key 为 accuracy，build_history_record 的键集里有
+        # accuracy（见 ADR-379；此前 Phase 86 收口时不落库，随决策变更演进，
+        # 与 Phase 115-part1 演进 test_phase84/85 的 effectiveSpeed
+        # “不落库”断言同款做法）。
         metric = next(m for m in METRICS if m.slice_key == "accuracy")
-        assert metric.history_key is None
+        assert metric.history_key == "accuracy"
         assert metric.label == "字准"
         assert metric.unit == "%"
         record = build_history_record(
@@ -516,7 +519,8 @@ class TestPeakAccuracyMaxSemantics:
             ),
             date="2026-07-09 10:00:00",
         )
-        assert "accuracy" not in record
+        assert "accuracy" in record
+        assert record["accuracy"] == 50.0
         assert record["speed"] == 100.0
 
     def test_session_stat_accuracy_formula(self) -> None:
