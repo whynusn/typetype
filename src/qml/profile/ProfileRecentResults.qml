@@ -5,7 +5,7 @@ import QtQuick.Window 2.15
 import RinUI
 import "../components"
 
-// 个人中心最近成绩区块：表头行（日期 / 段 / 速度 / 键准 / 字数 / 耗时 / 错字 / 正确字 / 峰值速度 / 正确率 / 击键总数 / 回改 / 退格 / 打词率）
+// 个人中心最近成绩区块：表头行（日期 / 段 / 速度 / 键准 / 字数 / 耗时 / 错字 / 正确字 / 峰值速度 / 正确率 / 击键总数 / 回改 / 退格 / 打词率 / 标顶）
 // + 历史记录 ListView（id historyList，斑马纹行、键准着色、右键复制
 // 成绩文本）+ 无记录 EmptyState。整体自洽于本组件，页面不再持有该区块；
 // 桥接经上下文 appBridge 直引，不另设 bridge 属性（与 settings/ 区块
@@ -66,6 +66,16 @@ import "../components"
 // 不是逐周期平均打词率 avgWordTypingRate（各场原值的均值，见 ADR-301）
 // 或峰值打词率 peakWordTypingRate（各场原值的最大值，见 ADR-321），
 // 打词率列是单场原值本身；单场原值直接显示，不由速度、字数或键准反推；
+// 标顶列（Phase 110-part1）：记录自带单场 biaoDingCount（网关
+// _normalize_record 以 _safe_int 归一，缺失 / 非法 / 负值钳制为 0，
+// 与退格列同款，见 ADR-363），整数计数、单位“次”，与回改列同款
+// 量纲（见 ADR-361）；不是回改次数 correctionCount（次，见 ADR-361）
+// ——correctionCount 只计回改动作，biaoDingCount 只计标顶次数
+// （标点键 20ms 内随上屏文本末字标点计 1 次，见 typing_events.py）；
+// 不是逐周期总标顶次数 biaoDings（各场原值的和，见 ADR-297）、
+// 平均标顶次数 avgBiaoDings（各场原值的均值，见 ADR-337）或峰值
+// 标顶次数 peakBiaoDings（各场原值的最大值，见 ADR-339），标顶列
+// 是单场原值本身；单场原值直接整显，不由键准、码长或回改次数反推；
 // 后端零改动，记录 / 快照 / 页面链路原样不动。
 // 后端零改动，记录 / 快照 / 页面链路原样不动。
 Frame {
@@ -198,6 +208,18 @@ Frame {
         var v = Number(rate);
         if (isNaN(v) || v < 0) return "-";
         return v.toFixed(1) + "%";
+    }
+
+    // 单场标顶次数显示（Phase 110-part1）：记录自带单场 biaoDingCount
+    // 原值（次，标点键 20ms 内随上屏文本末字标点计 1 次，网关
+    // _normalize_record 以 _safe_int 归一，缺失 / 非法 / 负值钳制为 0，
+    // 与退格列同款，见 ADR-363），整数计数、单位“次”（与回改列同款
+    // 量纲，见 ADR-361）；不是回改次数 correctionCount。
+    function _formatBiaoDingCount(count) {
+        if (count === undefined || count === null || count < 0) return "-";
+        var n = Number(count);
+        if (isNaN(n) || n < 0) return "-";
+        return Math.trunc(n) + qsTr("次");
     }
 
     ColumnLayout {
@@ -342,6 +364,15 @@ Frame {
                 typography: Typography.Caption
                 color: Theme.currentTheme.colors.textSecondaryColor
                 text: qsTr("打词率")
+            }
+            Text {
+                id: hBiaoDingCount
+                Layout.fillWidth: true
+                Layout.preferredWidth: 70
+                horizontalAlignment: Text.AlignRight
+                typography: Typography.Caption
+                color: Theme.currentTheme.colors.textSecondaryColor
+                text: qsTr("标顶")
             }
         }
 
@@ -490,6 +521,14 @@ Frame {
                         typography: Typography.Caption
                         color: Theme.currentTheme.colors.textSecondaryColor
                         text: rowData ? _formatWordTypingRate(rowData.wordTypingRate) : "-"
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        Layout.preferredWidth: 70
+                        horizontalAlignment: Text.AlignRight
+                        typography: Typography.Caption
+                        color: Theme.currentTheme.colors.textSecondaryColor
+                        text: rowData ? _formatBiaoDingCount(rowData.biaoDingCount) : "-"
                     }
                 }
 
