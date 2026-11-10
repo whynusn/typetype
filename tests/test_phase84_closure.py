@@ -529,11 +529,13 @@ class TestAvgEffectiveSpeedMeanSemantics:
         assert TypingHistoryGateway._mean_effective_speed([100.0, 0.0, 10.0]) == 36.7
         assert TypingHistoryGateway._mean_effective_speed([20.0, 0.0, 50.0]) == 23.3
 
-    def test_effective_speed_not_persisted_to_history(self) -> None:
-        # 历史记录不落库 effectiveSpeed：注册表 history_key 为 None，
-        # build_history_record 的键集里没有 effectiveSpeed。
+    def test_effective_speed_persisted_to_history_since_phase115(self) -> None:
+        # Phase 115-part1 演进：历史记录自本轮起落库 effectiveSpeed
+        # （注册表 history_key 由 None 改为 "effectiveSpeed"，见
+        # ADR-377）；趋势平均 / 峰值有效速度仍由 speed 与 charNum /
+        # wrongNum 派生、不读落库值（旧记录兼容），本断言只锁落库事实。
         metric = next(m for m in METRICS if m.slice_key == "effectiveSpeed")
-        assert metric.history_key is None
+        assert metric.history_key == "effectiveSpeed"
         assert metric.label == "有效速度"
         assert metric.unit == "字/分"
         record = build_history_record(
@@ -542,7 +544,7 @@ class TestAvgEffectiveSpeedMeanSemantics:
             ),
             date="2026-07-09 10:00:00",
         )
-        assert "effectiveSpeed" not in record
+        assert record["effectiveSpeed"] == 50.0
         assert record["speed"] == 100.0
 
     def test_session_stat_effective_speed_formula(self) -> None:

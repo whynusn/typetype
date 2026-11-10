@@ -280,9 +280,13 @@ class TypingHistoryGateway:
         # 派生值（字/分，单场 speed × 单场正确率 / 100，正确率同 Phase 71
         # 派生口径：单场正确字数 / 单场字数 × 100，正确字数即已归一的单场
         # 字数减错误字数、下限钳制为 0；见 SessionStat.effectiveSpeed：
-        # speed * (accuracy / 100)；历史记录不落库 effectiveSpeed（注册表
-        # history_key 为 None，见 metrics.py），故网关内由 speed 与
-        # charNum / wrongNum 派生，不由逐周期 speed 或 avgAccuracy 反推；
+        # speed * (accuracy / 100)；历史记录自 Phase 115-part1 起落库
+        # effectiveSpeed（注册表 history_key 为 effectiveSpeed，见
+        # metrics.py；网关 _normalize_record 以 _safe_float 归一），但
+        # 趋势仍由 speed 与 charNum / wrongNum 派生——Phase 115 前落库
+        # 的旧记录无此键、归一为 0.0，若读落库值会把旧场计 0 拉低周期
+        # 均值（与 Phase 103 keyStrokeCount 旧记录口径同款，见 ADR-353），
+        # 不由逐周期 speed 或 avgAccuracy 反推；
         # 缺失 / 非法 / 负值 speed 不计入，与速度同款守卫；字数为 0 的场
         # 不计入——无字场正确率无定义，与平均正确率同款守卫，见 ADR-289；
         # 0.0 计入均值——speed 为 0 的场有效速度记 0.0 是派生值本身，
@@ -1028,9 +1032,13 @@ class TypingHistoryGateway:
         # 派生值（字/分，单场 speed × 单场正确率 / 100，正确率同 Phase 71
         # 派生口径：单场正确字数 / 单场字数 × 100，正确字数即已归一的单场
         # 字数减错误字数、下限钳制为 0；见 SessionStat.effectiveSpeed：
-        # speed * (accuracy / 100)；历史记录不落库 effectiveSpeed（注册表
-        # history_key 为 None，见 metrics.py），故网关内由 speed 与
-        # charNum / wrongNum 派生，不由逐周期 speed 或 avgAccuracy 反推；
+        # speed * (accuracy / 100)；历史记录自 Phase 115-part1 起落库
+        # effectiveSpeed（注册表 history_key 为 effectiveSpeed，见
+        # metrics.py；网关 _normalize_record 以 _safe_float 归一），但
+        # 趋势仍由 speed 与 charNum / wrongNum 派生——Phase 115 前落库
+        # 的旧记录无此键、归一为 0.0，若读落库值会把旧场计 0 拉低周期
+        # 均值（与 Phase 103 keyStrokeCount 旧记录口径同款，见 ADR-353），
+        # 不由逐周期 speed 或 avgAccuracy 反推；
         # 缺失 / 非法 / 负值 speed 不计入，与速度同款守卫；字数为 0 的场
         # 不计入——无字场正确率无定义，与平均正确率同款守卫，见 ADR-289；
         # 0.0 计入均值——speed 为 0 的场有效速度记 0.0 是派生值本身，
@@ -1754,9 +1762,13 @@ class TypingHistoryGateway:
         # 派生值（字/分，单场 speed × 单场正确率 / 100，正确率同 Phase 71
         # 派生口径：单场正确字数 / 单场字数 × 100，正确字数即已归一的单场
         # 字数减错误字数、下限钳制为 0；见 SessionStat.effectiveSpeed：
-        # speed * (accuracy / 100)；历史记录不落库 effectiveSpeed（注册表
-        # history_key 为 None，见 metrics.py），故网关内由 speed 与
-        # charNum / wrongNum 派生，不由逐周期 speed 或 avgAccuracy 反推；
+        # speed * (accuracy / 100)；历史记录自 Phase 115-part1 起落库
+        # effectiveSpeed（注册表 history_key 为 effectiveSpeed，见
+        # metrics.py；网关 _normalize_record 以 _safe_float 归一），但
+        # 趋势仍由 speed 与 charNum / wrongNum 派生——Phase 115 前落库
+        # 的旧记录无此键、归一为 0.0，若读落库值会把旧场计 0 拉低周期
+        # 均值（与 Phase 103 keyStrokeCount 旧记录口径同款，见 ADR-353），
+        # 不由逐周期 speed 或 avgAccuracy 反推；
         # 缺失 / 非法 / 负值 speed 不计入，与速度同款守卫；字数为 0 的场
         # 不计入——无字场正确率无定义，与平均正确率同款守卫，见 ADR-289；
         # 0.0 计入均值——speed 为 0 的场有效速度记 0.0 是派生值本身，
@@ -2482,9 +2494,13 @@ class TypingHistoryGateway:
         # 派生值（字/分，单场 speed × 单场正确率 / 100，正确率同 Phase 71
         # 派生口径：单场正确字数 / 单场字数 × 100，正确字数即已归一的单场
         # 字数减错误字数、下限钳制为 0；见 SessionStat.effectiveSpeed：
-        # speed * (accuracy / 100)；历史记录不落库 effectiveSpeed（注册表
-        # history_key 为 None，见 metrics.py），故网关内由 speed 与
-        # charNum / wrongNum 派生，不由逐周期 speed 或 avgAccuracy 反推；
+        # speed * (accuracy / 100)；历史记录自 Phase 115-part1 起落库
+        # effectiveSpeed（注册表 history_key 为 effectiveSpeed，见
+        # metrics.py；网关 _normalize_record 以 _safe_float 归一），但
+        # 趋势仍由 speed 与 charNum / wrongNum 派生——Phase 115 前落库
+        # 的旧记录无此键、归一为 0.0，若读落库值会把旧场计 0 拉低周期
+        # 均值（与 Phase 103 keyStrokeCount 旧记录口径同款，见 ADR-353），
+        # 不由逐周期 speed 或 avgAccuracy 反推；
         # 缺失 / 非法 / 负值 speed 不计入，与速度同款守卫；字数为 0 的场
         # 不计入——无字场正确率无定义，与平均正确率同款守卫，见 ADR-289；
         # 0.0 计入均值——speed 为 0 的场有效速度记 0.0 是派生值本身，
@@ -3104,6 +3120,7 @@ class TypingHistoryGateway:
             "correctionCount": self._safe_int(record.get("correctionCount")),
             "backspaceCount": self._safe_int(record.get("backspaceCount")),
             "keyAccuracy": self._safe_float(record.get("keyAccuracy")),
+            "effectiveSpeed": self._safe_float(record.get("effectiveSpeed")),
             "wordTypingRate": self._safe_float(record.get("wordTypingRate")),
             "biaoDingCount": self._safe_int(record.get("biaoDingCount")),
             "charNum": self._safe_int(record.get("charNum")),

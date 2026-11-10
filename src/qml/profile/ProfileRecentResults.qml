@@ -5,7 +5,7 @@ import QtQuick.Window 2.15
 import RinUI
 import "../components"
 
-// 个人中心最近成绩区块：表头行（日期 / 段 / 速度 / 键准 / 字数 / 耗时 / 错字 / 正确字 / 峰值速度 / 正确率 / 击键总数 / 回改 / 退格 / 打词率 / 标顶 / 峰值击键 / 最短码长 / 平均码长 / 击键）
+// 个人中心最近成绩区块：表头行（日期 / 段 / 速度 / 键准 / 字数 / 耗时 / 错字 / 正确字 / 峰值速度 / 正确率 / 击键总数 / 回改 / 退格 / 打词率 / 标顶 / 峰值击键 / 最短码长 / 平均码长 / 击键 / 有效速度）
 // + 历史记录 ListView（id historyList，斑马纹行、键准着色、右键复制
 // 成绩文本）+ 无记录 EmptyState。整体自洽于本组件，页面不再持有该区块；
 // 桥接经上下文 appBridge 直引，不另设 bridge 属性（与 settings/ 区块
@@ -146,7 +146,27 @@ import "../components"
 // 见 ADR-275）；0.0 可直显（time 为 0 的场记 0.0 是落库值本身，与速度
 // 同款，见 ADR-259；与平均码长列不同：码长 0.0 是“无字场”哨兵，见
 // ADR-299）；
-// 后端零改动，记录 / 快照 / 页面链路原样不动。
+// 有效速度列（Phase 115-part1）：记录自带单场 effectiveSpeed（网关
+// _normalize_record 以 _safe_float 归一，缺失 / 非法归一为 0.0，
+// 负值不归零、由显示侧兜底，与峰值速度列同款，见 ADR-275），数值 1 位
+// 小数、与速度列同款无单位裸数显示（有效速度量纲，字/分，与趋势图平均
+// 有效速度指标同款，见 ADR-315）；不是整场速度 speed（字/分，见
+// ADR-259）——speed 是整场速度原值，effectiveSpeed 是扣错后有效速度
+// （整场速度 × 字准 / 100，见 SessionStat.effectiveSpeed）；不是逐周期
+// 平均有效速度 avgEffectiveSpeed（各场有效速度派生值的均值，见 ADR-315）
+// 或逐周期峰值有效速度 peakEffectiveSpeed（各场有效速度派生值的最大值，
+// 见 ADR-317），有效速度列是单场原值本身；单场原值直接显示，不由速度、
+// 字数或正确率反推——数值上等于速度 × 正确率 / 100，但列是落库原值直显
+// （注册表 history_key 为 effectiveSpeed、history_precision 为 2，见
+// metrics.py；与正确率列同款——正确率亦由 charNum / wrongNum 派生仍独立
+// 成列，见 ADR-283），且与速度配对（原值 vs 扣错后有效值，同速度 / 峰值
+// 速度配对，见 ADR-275）；0.0 可直显（speed 为 0 的场记 0.0 是落库值本
+// 身，与速度同款，见 ADR-259）；
+// 后端：有效速度自本轮起落库（注册表 history_key 由 None 改为
+// effectiveSpeed，网关 _normalize_record 补归一，见 ADR-377；趋势图平均 /
+// 峰值有效速度仍由 speed 与 charNum / wrongNum 派生，不读落库值——
+// Phase 115 前落库的旧记录无此键、归一为 0.0，若读落库值会把旧场计 0
+// 拉低周期均值，见 ADR-353）；桥接 / 快照 / 页面链路原样不动。
 Frame {
     // 快照输入（ADR-146 子部分 3）：页面持有活动期快照并下发，
     // 本组件不再直绑桥接历史属性，避免缓存页面在离开后重算。
@@ -355,6 +375,22 @@ Frame {
         return v.toFixed(1);
     }
 
+    // 单场有效速度显示（Phase 115-part1）：记录自带单场 effectiveSpeed
+    // 原值（字/分，整场速度 × 字准 / 100，见 SessionStat.effectiveSpeed），
+    // 数值 1 位小数，与速度列同款无单位裸数显示（不是整场速度 speed——
+    // speed 是整场速度原值，effectiveSpeed 是扣错后有效速度，见 ADR-377；
+    // 1 位小数与速度 / 峰值速度 / 峰值击键列同款、与趋势图平均有效速度
+    // 1 位小数同款，见 ADR-315）；缺失 / 非法 / 负值以 "-" 兜底
+    // （网关 _safe_float 不钳制负值，与峰值速度列同款，见 Phase 65 收口）；
+    // 0.0 可直显（speed 为 0 的场记 0.0 是落库值本身，与速度同款，见
+    // ADR-259）。
+    function _formatEffectiveSpeed(value) {
+        if (value === undefined || value === null || value < 0) return "-";
+        var v = Number(value);
+        if (isNaN(v) || v < 0) return "-";
+        return v.toFixed(1);
+    }
+
     ColumnLayout {
         anchors.fill: parent
         spacing: __sm
@@ -543,6 +579,15 @@ Frame {
                 color: Theme.currentTheme.colors.textSecondaryColor
                 text: qsTr("击键")
             }
+            Text {
+                id: hEffectiveSpeed
+                Layout.fillWidth: true
+                Layout.preferredWidth: 70
+                horizontalAlignment: Text.AlignRight
+                typography: Typography.Caption
+                color: Theme.currentTheme.colors.textSecondaryColor
+                text: qsTr("有效速度")
+            }
         }
 
         ListView {
@@ -730,6 +775,14 @@ Frame {
                         typography: Typography.Caption
                         color: Theme.currentTheme.colors.primaryColor
                         text: rowData ? _formatKeyStroke(rowData.keyStroke) : "-"
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        Layout.preferredWidth: 70
+                        horizontalAlignment: Text.AlignRight
+                        typography: Typography.Caption
+                        color: Theme.currentTheme.colors.primaryColor
+                        text: rowData ? _formatEffectiveSpeed(rowData.effectiveSpeed) : "-"
                     }
                 }
 

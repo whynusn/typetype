@@ -136,7 +136,7 @@ METRICS: tuple[Metric, ...] = (
         value=lambda ctx: ctx.stat.keyAccuracy,
     ),
     Metric(
-        history_key=None,
+        history_key="effectiveSpeed",
         slice_key="effectiveSpeed",
         label="有效速度",
         unit="字/分",
