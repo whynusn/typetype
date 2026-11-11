@@ -111,6 +111,17 @@ class SessionStat:
         return self.correction_count / self.char_count * 100
 
     @property
+    def backspace_rate(self) -> float:
+        """退格率：退格次数占已打字数的百分比；无字场记 0.0（无字则无退格，
+
+        与 accuracy 空字场记 100.0 不同是定义不同，见 ADR-385）。退格
+        次数理论上可超过字数（同一字反复退格），比值不钳制上限。
+        """
+        if self.char_count == 0:
+            return 0.0
+        return self.backspace_count / self.char_count * 100
+
+    @property
     def keyAccuracy(self) -> float:
         if self.key_stroke_count == 0:
             return 100.0

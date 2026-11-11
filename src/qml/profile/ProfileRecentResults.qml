@@ -5,7 +5,7 @@ import QtQuick.Window 2.15
 import RinUI
 import "../components"
 
-// 个人中心最近成绩区块：表头行（日期 / 段 / 速度 / 键准 / 字数 / 耗时 / 错字 / 正确字 / 峰值速度 / 正确率 / 击键总数 / 回改 / 退格 / 打词率 / 标顶 / 峰值击键 / 最短码长 / 平均码长 / 击键 / 有效速度 / 字准 / 有效字数 / 回改率）
+// 个人中心最近成绩区块：表头行（日期 / 段 / 速度 / 键准 / 字数 / 耗时 / 错字 / 正确字 / 峰值速度 / 正确率 / 击键总数 / 回改 / 退格 / 打词率 / 标顶 / 峰值击键 / 最短码长 / 平均码长 / 击键 / 有效速度 / 字准 / 有效字数 / 回改率 / 退格率）
 // + 历史记录 ListView（id historyList，斑马纹行、键准着色、右键复制
 // 成绩文本）+ 无记录 EmptyState。整体自洽于本组件，页面不再持有该区块；
 // 桥接经上下文 appBridge 直引，不另设 bridge 属性（与 settings/ 区块
@@ -232,6 +232,28 @@ import "../components"
 // 此键、归一为 0.0，若读落库值会把旧场计 0 拉低周期均值，见 ADR-353；
 // 趋势平均回改次数仍由 correctionCount 原值派生，不读落库值，见
 // ADR-329）；桥接 / 快照 / 页面链路原样不动。
+// 退格率列（Phase 119-part1）：记录自带单场 backspaceRate
+// （网关 _normalize_record 以 _safe_float 归一，缺失 / 非法归一为 0.0，
+// 负值不钳制、落库保留，显示侧以 "-" 兜底，与字准列同款，见 ADR-379），
+// 数值 1 位小数、单位“%”，与字准 / 键准 / 打词率列同款百分数量纲
+// （见 ADR-273/283/365）；不是退格列——退格是单场 backspaceCount
+// 原值整数计数、单位“键”（见 ADR-363），退格率是退格次数占已打字数
+// 的百分比（SessionStat.backspace_rate = backspace_count /
+// char_count × 100，字数为 0 的场记 0.0，无字则无退格，与字准列的
+// 空字场 100.0 不同是定义不同，见 ADR-385）；不是键准列——键准由
+// 击键总数、退格与回改 × 码长派生（见 SessionStat.keyAccuracy），
+// 退格率只计退格与字数；不是回改率列——回改率只计回改与字数（见
+// ADR-383），退格率只计退格与字数；不是逐周期平均退格率（趋势图不
+// 设该指标，见 ADR-385），退格率列是单场原值本身；单场原值直接显
+// 示，不由退格或字数反推——数值上等于退格 / 字数 × 100，但列是落库
+// 原值直显（与正确率列同款——正确率亦由 charNum / wrongNum 派生仍独
+// 立成列，见 ADR-283）；0.0 可直显（无退格的场记 0.0 是落库值本身，
+// 与速度同款，见 ADR-259）；
+// 后端：退格率自本轮起落库（注册表末位新增 Metric，网关
+// _normalize_record 补归一，见 ADR-385；趋势图不加指标——旧记录无
+// 此键、归一为 0.0，若读落库值会把旧场计 0 拉低周期均值，见 ADR-353；
+// 趋势平均退格次数仍由 backspaceCount 原值派生，不读落库值，见
+// ADR-333）；桥接 / 快照 / 页面链路原样不动。
 Frame {
     // 快照输入（ADR-146 子部分 3）：页面持有活动期快照并下发，
     // 本组件不再直绑桥接历史属性，避免缓存页面在离开后重算。
@@ -498,6 +520,20 @@ Frame {
         return v.toFixed(1) + "%";
     }
 
+    // 单场退格率显示（Phase 119-part1）：记录自带单场 backspaceRate
+    // 原值（%，退格次数占已打字数的百分比，见 SessionStat.backspace_rate、
+    // ADR-385），网关 _normalize_record 以 _safe_float 归一，缺失 / 非法
+    // 归一为 0.0，负值不钳制、显示侧以 "-" 兜底（与字准列同款，见 ADR-379；
+    // 只防快照外注入的脏记录，见 Phase 58 收口）；数值 1 位小数、单位“%”，
+    // 与字准 / 键准 / 打词率列同款百分数量纲（见 ADR-273/283/365）；0.0
+    // 可直显（无退格的场记 0.0 是落库值本身，与速度同款，见 ADR-259）。
+    function _formatBackspaceRate(value) {
+        if (value === undefined || value === null || value < 0) return "-";
+        var v = Number(value);
+        if (isNaN(v) || v < 0) return "-";
+        return v.toFixed(1) + "%";
+    }
+
     ColumnLayout {
         anchors.fill: parent
         spacing: __sm
@@ -722,6 +758,15 @@ Frame {
                 color: Theme.currentTheme.colors.textSecondaryColor
                 text: qsTr("回改率")
             }
+            Text {
+                id: hBackspaceRate
+                Layout.fillWidth: true
+                Layout.preferredWidth: 70
+                horizontalAlignment: Text.AlignRight
+                typography: Typography.Caption
+                color: Theme.currentTheme.colors.textSecondaryColor
+                text: qsTr("退格率")
+            }
         }
 
         ListView {
@@ -941,6 +986,14 @@ Frame {
                         typography: Typography.Caption
                         color: Theme.currentTheme.colors.primaryColor
                         text: rowData ? _formatCorrectionRate(rowData.correctionRate) : "-"
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        Layout.preferredWidth: 70
+                        horizontalAlignment: Text.AlignRight
+                        typography: Typography.Caption
+                        color: Theme.currentTheme.colors.primaryColor
+                        text: rowData ? _formatBackspaceRate(rowData.backspaceRate) : "-"
                     }
                 }
 

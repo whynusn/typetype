@@ -217,6 +217,13 @@ METRICS: tuple[Metric, ...] = (
         unit="%",
         value=lambda ctx: ctx.stat.correction_rate,
     ),
+    Metric(
+        history_key="backspaceRate",
+        slice_key="backspace_rate",
+        label="退格率",
+        unit="%",
+        value=lambda ctx: ctx.stat.backspace_rate,
+    ),
 )
 
 

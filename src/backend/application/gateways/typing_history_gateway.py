@@ -3149,6 +3149,7 @@ class TypingHistoryGateway:
             "correctionCount": self._safe_int(record.get("correctionCount")),
             "correctionRate": self._safe_float(record.get("correctionRate")),
             "backspaceCount": self._safe_int(record.get("backspaceCount")),
+            "backspaceRate": self._safe_float(record.get("backspaceRate")),
             "keyAccuracy": self._safe_float(record.get("keyAccuracy")),
             "effectiveSpeed": self._safe_float(record.get("effectiveSpeed")),
             "wordTypingRate": self._safe_float(record.get("wordTypingRate")),

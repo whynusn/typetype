@@ -521,11 +521,11 @@ class TestRecentResultsPenalizedCharCountColumnGate:
             "_formatPenalizedCharCount(rowData.penalizedCharCount)"
         )
 
-    def test_header_comment_lists_twenty_three_columns(self) -> None:
+    def test_header_comment_lists_twenty_four_columns(self) -> None:
         code = _read(RECENT)
         assert (
             "表头行（日期 / 段 / 速度 / 键准 / 字数 / 耗时 / 错字 / 正确字 / "
-            "峰值速度 / 正确率 / 击键总数 / 回改 / 退格 / 打词率 / 标顶 / 峰值击键 / 最短码长 / 平均码长 / 击键 / 有效速度 / 字准 / 有效字数 / 回改率）"
+            "峰值速度 / 正确率 / 击键总数 / 回改 / 退格 / 打词率 / 标顶 / 峰值击键 / 最短码长 / 平均码长 / 击键 / 有效速度 / 字准 / 有效字数 / 回改率 / 退格率）"
         ) in code
 
     def test_format_function_defined_once_and_called_once(self) -> None:

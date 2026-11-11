@@ -87,6 +87,7 @@ EXPECTED_LABELS = [
     "标顶",
     "有效字数",
     "回改率",
+    "退格率",
 ]
 
 METRIC_LABELS = [
