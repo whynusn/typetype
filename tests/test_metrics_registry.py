@@ -60,6 +60,7 @@ def test_history_record_matches_legacy_dict():
         "biaoDingRate": 3.0,
         "slowestCharTime": 1.5,
         "slowCharCount": 1,
+        "slowCharTotalTime": 1.5,
     }
     # 键顺序与旧手工 dict 一致（历史文件可读性）
     assert list(record) == [
@@ -88,6 +89,7 @@ def test_history_record_matches_legacy_dict():
         "biaoDingRate",
         "slowestCharTime",
         "slowCharCount",
+        "slowCharTotalTime",
     ]
 
 
@@ -115,6 +117,7 @@ def test_slice_stats_matches_legacy_dict():
         "biao_ding_rate": 3.0,
         "slowest_char_time": 1.5,
         "slow_char_count": 1,
+        "slow_char_total_time": 1.5,
         "slowChars": [("测", 1.5)],
     }
 
@@ -172,6 +175,7 @@ def test_registry_covers_all_legacy_keys():
         "biaoDingRate",
         "slowestCharTime",
         "slowCharCount",
+        "slowCharTotalTime",
     }
     assert slice_keys == {
         "speed",
@@ -195,4 +199,5 @@ def test_registry_covers_all_legacy_keys():
         "biao_ding_rate",
         "slowest_char_time",
         "slow_char_count",
+        "slow_char_total_time",
     }

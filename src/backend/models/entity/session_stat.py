@@ -154,6 +154,20 @@ class SessionStat:
         return len(self.slow_chars)
 
     @property
+    def slow_char_total_time(self) -> float:
+        """慢字总耗时：单场慢字条目各条秒数之和（秒）；无慢字场记 0.0。
+
+        慢字条目由 CharStatsService.get_slow_entries 产出（单字平均耗时
+        >= 500ms、按耗时降序、至多 10 条，见 char_stats_service.py），
+        每条秒数已是 1 位小数（avg_ms / 1000 四舍五入；成词合并条亦对
+        各字秒数之和取 1 位小数）；故总和再 round(..., 1)，只为抹掉
+        二进制浮点求和 artifact（如 1.2 + 1.1 = 2.3000000000000003），
+        不改变数值口径；不钳制上限（条目至多 10 条、每条秒数不钳制，
+        与最慢字耗时不钳制同款，见 ADR-389）。
+        """
+        return round(sum(seconds for _, seconds in self.slow_chars), 1)
+
+    @property
     def keyAccuracy(self) -> float:
         if self.key_stroke_count == 0:
             return 100.0

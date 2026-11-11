@@ -5,7 +5,7 @@ import QtQuick.Window 2.15
 import RinUI
 import "../components"
 
-// 个人中心最近成绩区块：表头行（日期 / 段 / 速度 / 键准 / 字数 / 耗时 / 错字 / 正确字 / 峰值速度 / 正确率 / 击键总数 / 回改 / 退格 / 打词率 / 标顶 / 峰值击键 / 最短码长 / 平均码长 / 击键 / 有效速度 / 字准 / 有效字数 / 回改率 / 退格率 / 标顶率 / 最慢字耗时 / 慢字个数）
+// 个人中心最近成绩区块：表头行（日期 / 段 / 速度 / 键准 / 字数 / 耗时 / 错字 / 正确字 / 峰值速度 / 正确率 / 击键总数 / 回改 / 退格 / 打词率 / 标顶 / 峰值击键 / 最短码长 / 平均码长 / 击键 / 有效速度 / 字准 / 有效字数 / 回改率 / 退格率 / 标顶率 / 最慢字耗时 / 慢字个数 / 慢字总耗时）
 // + 历史记录 ListView（id historyList，斑马纹行、键准着色、右键复制
 // 成绩文本）+ 无记录 EmptyState。整体自洽于本组件，页面不再持有该区块；
 // 桥接经上下文 appBridge 直引，不另设 bridge 属性（与 settings/ 区块
@@ -321,6 +321,30 @@ import "../components"
 // 趋势平均慢字个数仍不设指标，见 ADR-391；TypingService 无改动——
 // Phase 121 已在 get_history_record 回写慢字条目进 score_data，
 // 注册表取值（ctx.stat.slow_char_count）与记录 slowChars 同源，见
+// ADR-389）；桥接 / 快照 / 页面链路原样不动。
+// 慢字总耗时列（Phase 123-part1）：记录自带单场 slowCharTotalTime
+// （网关 _normalize_record 以 _safe_float 归一，缺失 / 非法归 0.0，
+// 负值落库保留、显示侧兜底，与最慢字耗时列同款，见 ADR-389；显示侧
+// 仍以 "-" 兜底，只防快照外注入的脏记录，见 Phase 58 收口），数值
+// 1 位小数、单位“秒”，与最慢字耗时列同款秒数量纲（见 ADR-389）；不
+// 是最慢字耗时列——最慢字耗时是单场慢字条目中的最大单字平均耗时
+// （秒，见 ADR-389），慢字总耗时是其各条秒数之和
+// （SessionStat.slow_char_total_time = round(sum(seconds), 1)，
+// 无慢字场记 0.0，见 ADR-393）；不是 slowChars 明细——slowChars 是
+// 单场最慢 10 字明细（字，秒），慢字总耗时是其秒数和单值；总耗时不钳
+// 制上限（条目至多 10 条、每条秒数不钳制，与最慢字耗时不钳制同款，
+// 见 ADR-389）；不是逐周期平均慢字总耗时（趋势图不设该指标，见
+// ADR-393），慢字总耗时列是单场原值本身；
+// 单场原值直接显示，不由 slowChars 反推——数值上等于 slowChars 各条
+// 秒数之和，但列是落库原值直显（与正确率列同款——正确率亦由 charNum /
+// wrongNum 派生仍独立成列，见 ADR-283）；0.0 可直显（无慢字的场记
+// 0.0 是落库值本身，与速度同款，见 ADR-259）；
+// 后端：慢字总耗时自本轮起落库（注册表末位新增 Metric，网关
+// _normalize_record 补归一，见 ADR-393；趋势图不加指标——旧记录无
+// 此键、归一为 0，若读落库值会把旧场计 0 拉低周期均值，见 ADR-353；
+// 趋势平均慢字总耗时仍不设指标，见 ADR-393；TypingService 无改动——
+// Phase 121 已在 get_history_record 回写慢字条目进 score_data，
+// 注册表取值（ctx.stat.slow_char_total_time）与记录 slowChars 同源，见
 // ADR-389）；桥接 / 快照 / 页面链路原样不动。
 Frame {
     // 快照输入（ADR-146 子部分 3）：页面持有活动期快照并下发，
@@ -644,6 +668,20 @@ Frame {
         return Math.trunc(n) + qsTr("个");
     }
 
+    // 单场慢字总耗时显示（Phase 123-part1）：记录自带单场 slowCharTotalTime
+    // 原值（秒，单场慢字条目各条秒数之和，见 SessionStat.slow_char_total_time、
+    // ADR-393），网关 _normalize_record 以 _safe_float 归一，缺失 / 非法
+    // 归 0.0，负值落库保留、显示侧兜底（与最慢字耗时列同款，见 ADR-389；
+    // 显示侧仍以 "-" 兜底，只防快照外注入的脏记录，见 Phase 58 收口）；
+    // 数值 1 位小数、单位“秒”，与最慢字耗时列同款秒数量纲（见 ADR-389）；
+    // 0.0 可直显（无慢字的场记 0.0 是落库值本身，与速度同款，见 ADR-259）。
+    function _formatSlowCharTotalTime(value) {
+        if (value === undefined || value === null || value < 0) return "-";
+        var v = Number(value);
+        if (isNaN(v) || v < 0) return "-";
+        return v.toFixed(1) + qsTr("秒");
+    }
+
     ColumnLayout {
         anchors.fill: parent
         spacing: __sm
@@ -904,6 +942,15 @@ Frame {
                 color: Theme.currentTheme.colors.textSecondaryColor
                 text: qsTr("慢字个数")
             }
+            Text {
+                id: hSlowCharTotalTime
+                Layout.fillWidth: true
+                Layout.preferredWidth: 70
+                horizontalAlignment: Text.AlignRight
+                typography: Typography.Caption
+                color: Theme.currentTheme.colors.textSecondaryColor
+                text: qsTr("慢字总耗时")
+            }
         }
 
         ListView {
@@ -1155,6 +1202,14 @@ Frame {
                         typography: Typography.Caption
                         color: Theme.currentTheme.colors.primaryColor
                         text: rowData ? _formatSlowCharCount(rowData.slowCharCount) : "-"
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        Layout.preferredWidth: 70
+                        horizontalAlignment: Text.AlignRight
+                        typography: Typography.Caption
+                        color: Theme.currentTheme.colors.primaryColor
+                        text: rowData ? _formatSlowCharTotalTime(rowData.slowCharTotalTime) : "-"
                     }
                 }
 
