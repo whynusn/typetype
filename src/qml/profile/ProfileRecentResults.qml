@@ -5,7 +5,7 @@ import QtQuick.Window 2.15
 import RinUI
 import "../components"
 
-// 个人中心最近成绩区块：表头行（日期 / 段 / 速度 / 键准 / 字数 / 耗时 / 错字 / 正确字 / 峰值速度 / 正确率 / 击键总数 / 回改 / 退格 / 打词率 / 标顶 / 峰值击键 / 最短码长 / 平均码长 / 击键 / 有效速度 / 字准 / 有效字数 / 回改率 / 退格率 / 标顶率 / 最慢字耗时 / 慢字个数 / 慢字总耗时）
+// 个人中心最近成绩区块：表头行（日期 / 段 / 速度 / 键准 / 字数 / 耗时 / 错字 / 正确字 / 峰值速度 / 正确率 / 击键总数 / 回改 / 退格 / 打词率 / 标顶 / 峰值击键 / 最短码长 / 平均码长 / 击键 / 有效速度 / 字准 / 有效字数 / 回改率 / 退格率 / 标顶率 / 最慢字耗时 / 慢字个数 / 慢字总耗时 / 首字耗时）
 // + 历史记录 ListView（id historyList，斑马纹行、键准着色、右键复制
 // 成绩文本）+ 无记录 EmptyState。整体自洽于本组件，页面不再持有该区块；
 // 桥接经上下文 appBridge 直引，不另设 bridge 属性（与 settings/ 区块
@@ -346,6 +346,30 @@ import "../components"
 // Phase 121 已在 get_history_record 回写慢字条目进 score_data，
 // 注册表取值（ctx.stat.slow_char_total_time）与记录 slowChars 同源，见
 // ADR-389）；桥接 / 快照 / 页面链路原样不动。
+// 首字耗时列（Phase 124-part1）：记录自带单场 firstCharTime
+// （事件溯源计量：首个正向 TextCommitted 事件在 apply_event 内以
+// SessionStarted 写下的 last_commit_time_ms 为锚点计首字耗时，单调时钟
+// 毫秒差再 round(..., 1)，不走 1 秒定时器量化的 score_data.time；暂停
+// 后恢复重锚，暂停区间不计入，与用时口径一致；未按「开始」直接提交不计
+// 量；只计一次，删光重打不重计；SessionCleared 与 TotalCharsSet 均归零，
+// 见 ADR-395；网关 _normalize_record 以 _safe_float 归一，缺失 / 非法
+// 归 0.0，负值落库保留、显示侧兜底，与最慢字耗时列同款，见 ADR-389；
+// 显示侧仍以 "-" 兜底，只防快照外注入的脏记录，见 Phase 58 收口），数值
+// 1 位小数、单位“秒”，与最慢字耗时列同款秒数量纲（见 ADR-389）；不
+// 是耗时列——耗时是单场 time 总用时（见 ADR-259），首字耗时计开局一段；
+// 不是最慢字耗时列——最慢字耗时是单场慢字条目中的最大单字平均耗时
+// （秒，见 ADR-389），首字耗时与慢字条目无关；0.0 是“未测得”哨兵，显示
+// "-"（与峰值码长列同款，见 ADR-371），与最慢字耗时列 0.0 可直显不同；
+// 不是逐周期平均首字耗时（趋势图不设该指标，见 ADR-395），首字耗时列是
+// 单场原值本身；单场原值直接显示，不由耗时反推——数值上不大于耗时，但
+// 两场耗时相同首字耗时仍可不同（与正确率列同款——正确率亦由 charNum /
+// wrongNum 派生仍独立成列，见 ADR-283）；
+// 后端：首字耗时自本轮起落库（注册表末位新增 Metric，网关
+// _normalize_record 补归一，见 ADR-395；趋势图不加指标——旧记录无
+// 此键、归一为 0，若读落库值会把旧场计 0 拉低周期均值，见 ADR-353；
+// 趋势平均首字耗时仍不设指标，见 ADR-395；TypingService.get_history_record
+// 无改动——首字耗时由事件流计量进 score_data，注册表取值与事件流同源，
+// 见 ADR-395）；桥接 / 快照 / 页面链路原样不动。
 Frame {
     // 快照输入（ADR-146 子部分 3）：页面持有活动期快照并下发，
     // 本组件不再直绑桥接历史属性，避免缓存页面在离开后重算。
@@ -682,6 +706,21 @@ Frame {
         return v.toFixed(1) + qsTr("秒");
     }
 
+    // 单场首字耗时显示（Phase 124-part1）：记录自带单场 firstCharTime
+    // 原值（秒，按下「开始」到打出第一个字之间计时器累计的用时，见
+    // SessionStat.first_char_time、ADR-395），网关 _normalize_record 以
+    // _safe_float 归一，缺失 / 非法归 0.0，负值落库保留、显示侧兜底（与
+    // 最慢字耗时列同款，见 ADR-389；显示侧仍以 "-" 兜底，只防快照外注入
+    // 的脏记录，见 Phase 58 收口）；数值 1 位小数、单位“秒”，与最慢字耗
+    // 时列同款秒数量纲（见 ADR-389）；0.0 是“未测得”哨兵，显示 "-"
+    // （与峰值码长列同款，见 ADR-371），与最慢字耗时列 0.0 可直显不同。
+    function _formatFirstCharTime(value) {
+        if (value === undefined || value === null || value <= 0) return "-";
+        var v = Number(value);
+        if (isNaN(v) || v <= 0) return "-";
+        return v.toFixed(1) + qsTr("秒");
+    }
+
     ColumnLayout {
         anchors.fill: parent
         spacing: __sm
@@ -951,6 +990,15 @@ Frame {
                 color: Theme.currentTheme.colors.textSecondaryColor
                 text: qsTr("慢字总耗时")
             }
+            Text {
+                id: hFirstCharTime
+                Layout.fillWidth: true
+                Layout.preferredWidth: 70
+                horizontalAlignment: Text.AlignRight
+                typography: Typography.Caption
+                color: Theme.currentTheme.colors.textSecondaryColor
+                text: qsTr("首字耗时")
+            }
         }
 
         ListView {
@@ -1210,6 +1258,14 @@ Frame {
                         typography: Typography.Caption
                         color: Theme.currentTheme.colors.primaryColor
                         text: rowData ? _formatSlowCharTotalTime(rowData.slowCharTotalTime) : "-"
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        Layout.preferredWidth: 70
+                        horizontalAlignment: Text.AlignRight
+                        typography: Typography.Caption
+                        color: Theme.currentTheme.colors.primaryColor
+                        text: rowData ? _formatFirstCharTime(rowData.firstCharTime) : "-"
                     }
                 }
 

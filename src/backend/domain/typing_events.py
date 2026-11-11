@@ -202,6 +202,7 @@ def apply_event(
         s.date = ""
         s.slow_chars = []
         s.biao_ding_count = 0
+        s.first_char_time = 0.0
         s.peak_speed = 0.0
         s.peak_key_stroke = 0.0
         s.peak_code_length = 0.0
@@ -219,6 +220,7 @@ def apply_event(
         state.total_chars = event.total
         s.char_count = 0
         s.wrong_char_count = 0
+        s.first_char_time = 0.0
         state.wrong_char_prefix_sum = {}
         state.peak_speed = 0.0
         state.peak_key_stroke = 0.0
@@ -302,6 +304,18 @@ def _apply_text_committed(
     now_ms = event.timestamp_ms
 
     if grow_length > 0:
+        if (
+            s.char_count == 0
+            and s.first_char_time == 0.0
+            and state.last_commit_time_ms > 0.0
+        ):
+            # 首字耗时（ADR-395）：按下「开始」到打出第一个字之间计时器
+            # 累计的用时（秒，1 位小数）。锚点是 SessionStarted 写下的
+            # last_commit_time_ms；暂停后恢复会重锚，暂停区间不计入，与
+            # 用时口径一致；未按「开始」直接提交时锚点为 0，不计量；只计
+            # 一次，删光重打不重计（char_count == 0 亦防重开不清字数时
+            # 的误计量，见 typing_adapter.py 的 handleStartStatus）。
+            s.first_char_time = round((now_ms - state.last_commit_time_ms) / 1000, 1)
         if state.last_commit_time_ms == 0.0:
             state.last_commit_time_ms = now_ms
         elapsed_ms = now_ms - state.last_commit_time_ms
@@ -425,6 +439,7 @@ def states_equal(a: TypingState, b: TypingState) -> bool:
         "peak_key_stroke",
         "peak_code_length",
         "biao_ding_count",
+        "first_char_time",
         "slow_chars",
         "penalized_speed_enabled",
     )

@@ -44,6 +44,11 @@ class SessionStat:
     biao_ding_count: int = 0
     slow_chars: list[tuple[str, float]] = field(default_factory=list)
 
+    # 首字耗时（秒）：按下「开始」到打出第一个字之间计时器累计的用时，
+    # 1 位小数；默认 0.0 为“未测得”哨兵（本场未打出第一个字，或未按
+    # 「开始」直接提交），见 ADR-395。
+    first_char_time: float = 0.0
+
     def __post_init__(self):
         if self.time < 0:
             self.time = 0.0
@@ -57,6 +62,8 @@ class SessionStat:
             self.backspace_count = 0
         if self.correction_count < 0:
             self.correction_count = 0
+        if self.first_char_time < 0:
+            self.first_char_time = 0.0
         if not self.date:
             self.date = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
