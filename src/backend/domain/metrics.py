@@ -224,6 +224,13 @@ METRICS: tuple[Metric, ...] = (
         unit="%",
         value=lambda ctx: ctx.stat.backspace_rate,
     ),
+    Metric(
+        history_key="biaoDingRate",
+        slice_key="biao_ding_rate",
+        label="标顶率",
+        unit="%",
+        value=lambda ctx: ctx.stat.biao_ding_rate,
+    ),
 )
 
 

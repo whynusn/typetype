@@ -122,6 +122,18 @@ class SessionStat:
         return self.backspace_count / self.char_count * 100
 
     @property
+    def biao_ding_rate(self) -> float:
+        """标顶率：标顶次数占已打字数的百分比；无字场记 0.0（无字则无标顶，
+
+        与 accuracy 空字场记 100.0 不同是定义不同，见 ADR-387）。标顶
+        按提交事件计次（每次提交至多计 1 次，见 typing_events.py），字数
+        按增长计，零增长提交仍可计标顶，故比值理论上可超过字数，不钳制上限。
+        """
+        if self.char_count == 0:
+            return 0.0
+        return self.biao_ding_count / self.char_count * 100
+
+    @property
     def keyAccuracy(self) -> float:
         if self.key_stroke_count == 0:
             return 100.0
