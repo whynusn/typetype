@@ -213,6 +213,8 @@ def apply_event(
         s.biao_ding_count = 0
         s.first_char_time = 0.0
         s.fastest_char_time = 0.0
+        s.longest_correct_streak = 0
+        state.current_correct_streak = 0
         s.peak_speed = 0.0
         s.peak_key_stroke = 0.0
         s.peak_code_length = 0.0
@@ -232,6 +234,8 @@ def apply_event(
         s.wrong_char_count = 0
         s.first_char_time = 0.0
         s.fastest_char_time = 0.0
+        s.longest_correct_streak = 0
+        state.current_correct_streak = 0
         state.wrong_char_prefix_sum = {}
         state.peak_speed = 0.0
         state.peak_key_stroke = 0.0
@@ -300,6 +304,35 @@ def apply_event(
     raise TypeError(f"未知事件类型：{type(event)!r}")
 
 
+def _recompute_correct_streak(state: TypingState) -> None:
+    """从 wrong_char_prefix_sum 全量重算当前连续与本场最长连续正确字数。
+
+    用于覆盖 / 替换 / 删除路径：已提交位置的正确性被改写或已打文本缩短后，
+    增量维护的当前连续不再可信，按已打文本逐位重算。无前缀和条目的位置
+    （未实际对文提交，如超打越过 total_chars 的位置）按打断计，不计入
+    连续；历史最大值不回退（max(旧最长, 现算最大)，与峰值速度“峰值不
+    回退”同款语义，见 ADR-399）。
+    """
+    s = state.score_data
+    prefix = state.wrong_char_prefix_sum
+    current = 0
+    best = 0
+    for pos in range(s.char_count):
+        if pos not in prefix:
+            current = 0
+            continue
+        prev = prefix.get(pos - 1, 0) if pos > 0 else 0
+        if prefix[pos] > prev:
+            current = 0
+        else:
+            current += 1
+            if current > best:
+                best = current
+    state.current_correct_streak = current
+    if best > s.longest_correct_streak:
+        s.longest_correct_streak = best
+
+
 def _apply_text_committed(
     state: TypingState,
     event: TextCommitted,
@@ -318,6 +351,11 @@ def _apply_text_committed(
     now_ms = event.timestamp_ms
 
     if grow_length > 0:
+        # 纯追加路径（begin_pos == 提交前字数）：新提交的字全部落在未提交
+        # 位置，可逐字增量更新当前连续；否则本次提交覆盖了已提交位置的正
+        # 确性，增量值不再可信，循环后全量重算，见 ADR-399。
+        char_count_before = s.char_count
+        is_pure_append = begin_pos == char_count_before
         if (
             s.char_count == 0
             and s.first_char_time == 0.0
@@ -347,6 +385,15 @@ def _apply_text_committed(
             pre_sum = state.wrong_char_prefix_sum.get(pos - 1, 0) if pos > 0 else 0
             state.wrong_char_prefix_sum[pos] = pre_sum + (1 if is_error else 0)
             s.wrong_char_count = state.wrong_char_prefix_sum.get(pos, 0)
+            if is_pure_append:
+                # 最长连对（ADR-399）：纯追加路径逐字增量更新——正确字延
+                # 续当前连续，错字打断清零；历史最大值不回退。
+                if is_error:
+                    state.current_correct_streak = 0
+                else:
+                    state.current_correct_streak += 1
+                    if state.current_correct_streak > s.longest_correct_streak:
+                        s.longest_correct_streak = state.current_correct_streak
 
             state.char_commit_times[pos] = now_ms
             is_phrase = (
@@ -370,6 +417,10 @@ def _apply_text_committed(
 
         state.last_commit_time_ms = now_ms
         s.char_count += grow_length
+        if not is_pure_append:
+            # 覆盖路径：已提交位置的正确性被改写，增量维护的当前连续不再
+            # 可信，按已打文本全量重算（历史最大值不回退），见 ADR-399。
+            _recompute_correct_streak(state)
 
         if text and state.last_punct_key_time_ms > 0:
             key_ms = state.last_punct_key_time_ms
@@ -413,6 +464,9 @@ def _apply_text_committed(
             state.last_commit_time_ms = now_ms
 
         s.char_count += grow_length
+        # 替换 / 删除路径：已打文本缩短或位置正确性被改写，当前连续按
+        # 删除后的已打文本末尾重算（历史最大值不回退），见 ADR-399。
+        _recompute_correct_streak(state)
 
     return char_updates, is_completed
 
@@ -455,6 +509,7 @@ def states_equal(a: TypingState, b: TypingState) -> bool:
         "biao_ding_count",
         "first_char_time",
         "fastest_char_time",
+        "longest_correct_streak",
         "slow_chars",
         "penalized_speed_enabled",
     )
@@ -475,6 +530,7 @@ def states_equal(a: TypingState, b: TypingState) -> bool:
         "peak_code_length",
         "char_commit_times",
         "phrase_positions",
+        "current_correct_streak",
         "last_punct_key_time_ms",
         "last_punct_key_code",
     )

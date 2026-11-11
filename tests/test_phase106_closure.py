@@ -357,11 +357,11 @@ class TestRecentResultsKeyStrokeCountColumnGate:
 
     # Phase 125-part1 既有断言同步演进：表头注释随第三十列最快字耗时演进为
     # 三十列列举（首字耗时列仍在慢字总耗时之后、最快字耗时之前，顺序不变）。
-    def test_header_comment_lists_thirty_columns(self) -> None:
+    def test_header_comment_lists_thirty_one_columns(self) -> None:
         code = _read(RECENT)
         assert (
             "表头行（日期 / 段 / 速度 / 键准 / 字数 / 耗时 / 错字 / 正确字 / "
-            "峰值速度 / 正确率 / 击键总数 / 回改 / 退格 / 打词率 / 标顶 / 峰值击键 / 最短码长 / 平均码长 / 击键 / 有效速度 / 字准 / 有效字数 / 回改率 / 退格率 / 标顶率 / 最慢字耗时 / 慢字个数 / 慢字总耗时 / 首字耗时 / 最快字耗时）"
+            "峰值速度 / 正确率 / 击键总数 / 回改 / 退格 / 打词率 / 标顶 / 峰值击键 / 最短码长 / 平均码长 / 击键 / 有效速度 / 字准 / 有效字数 / 回改率 / 退格率 / 标顶率 / 最慢字耗时 / 慢字个数 / 慢字总耗时 / 首字耗时 / 最快字耗时 / 最长连对）"
         ) in code
 
     def test_format_function_defined_once_and_called_once(self) -> None:

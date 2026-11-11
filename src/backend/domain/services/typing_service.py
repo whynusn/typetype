@@ -87,6 +87,10 @@ class TypingState:
     phrase_positions: set[int] = field(default_factory=set)
     last_punct_key_time_ms: float = 0.0
     last_punct_key_code: int = 0
+    # 当前连续正确字数（字）：已打文本末尾连续打对的字数，随 TextCommitted
+    # 事件折叠；错字打断清零，删除 / 替换后按已打文本末尾重算；是 longest_correct_streak
+    # 的计算中间态，不直接落库，见 ADR-399。
+    current_correct_streak: int = 0
 
 
 class TypingService:

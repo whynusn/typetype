@@ -5,7 +5,7 @@ import QtQuick.Window 2.15
 import RinUI
 import "../components"
 
-// 个人中心最近成绩区块：表头行（日期 / 段 / 速度 / 键准 / 字数 / 耗时 / 错字 / 正确字 / 峰值速度 / 正确率 / 击键总数 / 回改 / 退格 / 打词率 / 标顶 / 峰值击键 / 最短码长 / 平均码长 / 击键 / 有效速度 / 字准 / 有效字数 / 回改率 / 退格率 / 标顶率 / 最慢字耗时 / 慢字个数 / 慢字总耗时 / 首字耗时 / 最快字耗时）
+// 个人中心最近成绩区块：表头行（日期 / 段 / 速度 / 键准 / 字数 / 耗时 / 错字 / 正确字 / 峰值速度 / 正确率 / 击键总数 / 回改 / 退格 / 打词率 / 标顶 / 峰值击键 / 最短码长 / 平均码长 / 击键 / 有效速度 / 字准 / 有效字数 / 回改率 / 退格率 / 标顶率 / 最慢字耗时 / 慢字个数 / 慢字总耗时 / 首字耗时 / 最快字耗时 / 最长连对）
 // + 历史记录 ListView（id historyList，斑马纹行、键准着色、右键复制
 // 成绩文本）+ 无记录 EmptyState。整体自洽于本组件，页面不再持有该区块；
 // 桥接经上下文 appBridge 直引，不另设 bridge 属性（与 settings/ 区块
@@ -402,6 +402,29 @@ import "../components"
 // 趋势平均最快字耗时仍不设指标，见 ADR-397；TypingService.get_history_record
 // 回退路径现算最快字耗时并回写进 score_data，注册表取值与记录同源，
 // 见 ADR-397）；桥接 / 快照 / 页面链路原样不动。
+// 最长连对列（Phase 126-part1）：记录自带单场 longestCorrectStreak
+// （本场连续打对的字数的最大值，字；按提交顺序连续提交且与原文一致
+// 的字计入当前连续，一个错字打断、当前连续清零，删除 / 替换后当前连
+// 续按已打文本末尾重算，历史最大值不回退——与峰值速度“峰值不回退”同
+// 款语义；TextCommitted 事件流内折叠，无新增事件类型，数据已在事件流
+// 内，与最快字耗时需 CharStatsService 会话缓存不同，见 ADR-399；
+// SessionCleared 与 TotalCharsSet 均归零，见 ADR-399；网关
+// _normalize_record 以 _safe_int 归一，缺失 / 非法 / 负值钳制为 0，与
+// 慢字个数列同款，见 ADR-391；显示侧仍以 "-" 兜底，只防快照外注入的
+// 脏记录，见 Phase 58 收口），整数计数、单位“字”，与标顶列同款整数
+// 量纲（见 ADR-367）；0 可直显（未打出连续正确字的场记 0 是落库值本
+// 身，与速度同款，见 ADR-259），不设“-”哨兵；不是错字列——错字是单
+// 场错误字总数，最长连对是连续打对的最大段长；不是正确字列——正确字
+// 是单场正确字总数，最长连对是其中最长的一段；不是字准列——字准是正
+// 确字占比，最长连对是位置分布（错字均匀分散与集中在开头时，总数相
+// 同、最长连对不同）；不是逐周期平均最长连对（趋势图不设该指标，见
+// ADR-399），最长连对列是单场原值本身；单场原值直接显示，不由既有
+// 30 列反推——需要逐字正确性序列，错字数只给总数不给位置分布；
+// 后端：最长连对自本轮起落库（注册表末位新增 Metric，网关
+// _normalize_record 补归一，见 ADR-399；趋势图不加指标——旧记录无
+// 此键、归一为 0，若读落库值会把旧场计 0 拉低周期均值，见 ADR-353；
+// 趋势平均最长连对仍不设指标，见 ADR-399）；桥接 / 快照 / 页面链路
+// 原样不动。
 Frame {
     // 快照输入（ADR-146 子部分 3）：页面持有活动期快照并下发，
     // 本组件不再直绑桥接历史属性，避免缓存页面在离开后重算。
@@ -769,6 +792,21 @@ Frame {
         return v.toFixed(2) + qsTr("秒");
     }
 
+    // 单场最长连对显示（Phase 126-part1）：记录自带单场 longestCorrectStreak
+    // 原值（字，本场连续打对的字数的最大值，见
+    // SessionStat.longest_correct_streak、ADR-399），网关 _normalize_record
+    // 以 _safe_int 归一，缺失 / 非法 / 负值钳制为 0（与慢字个数列同款，见
+    // ADR-391；显示侧仍以 "-" 兜底，只防快照外注入的脏记录，见 Phase 58
+    // 收口）；整数计数、单位“字”，与标顶列同款整数量纲（见 ADR-367）；
+    // 0 可直显（未打出连续正确字的场记 0 是落库值本身，与速度同款，见
+    // ADR-259），不设“-”哨兵，与错字 / 回改 / 退格等计数列同款。
+    function _formatLongestCorrectStreak(count) {
+        if (count === undefined || count === null || count < 0) return "-";
+        var n = Number(count);
+        if (isNaN(n) || n < 0) return "-";
+        return Math.trunc(n) + qsTr("字");
+    }
+
     ColumnLayout {
         anchors.fill: parent
         spacing: __sm
@@ -1056,6 +1094,15 @@ Frame {
                 color: Theme.currentTheme.colors.textSecondaryColor
                 text: qsTr("最快字耗时")
             }
+            Text {
+                id: hLongestCorrectStreak
+                Layout.fillWidth: true
+                Layout.preferredWidth: 70
+                horizontalAlignment: Text.AlignRight
+                typography: Typography.Caption
+                color: Theme.currentTheme.colors.textSecondaryColor
+                text: qsTr("最长连对")
+            }
         }
 
         ListView {
@@ -1331,6 +1378,14 @@ Frame {
                         typography: Typography.Caption
                         color: Theme.currentTheme.colors.primaryColor
                         text: rowData ? _formatFastestCharTime(rowData.fastestCharTime) : "-"
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        Layout.preferredWidth: 70
+                        horizontalAlignment: Text.AlignRight
+                        typography: Typography.Caption
+                        color: Theme.currentTheme.colors.primaryColor
+                        text: rowData ? _formatLongestCorrectStreak(rowData.longestCorrectStreak) : "-"
                     }
                 }
 

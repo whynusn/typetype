@@ -54,6 +54,13 @@ class SessionStat:
     # 未打字），见 ADR-397。
     fastest_char_time: float = 0.0
 
+    # 最长连续正确字数（字）：本场连续打对的字数的最大值；按提交顺序连续
+    # 提交且与原文一致的字计入当前连续，一个错字打断、当前连续清零，删除 /
+    # 替换后当前连续按已打文本末尾重算，历史最大值不回退（与峰值速度“峰值
+    # 不回退”同款语义）；默认 0 为合法值（未打出连续正确字，或未打字），
+    # 显示侧直接显示 0，不设“-”哨兵，见 ADR-399。
+    longest_correct_streak: int = 0
+
     def __post_init__(self):
         if self.time < 0:
             self.time = 0.0
@@ -71,6 +78,8 @@ class SessionStat:
             self.first_char_time = 0.0
         if self.fastest_char_time < 0:
             self.fastest_char_time = 0.0
+        if self.longest_correct_streak < 0:
+            self.longest_correct_streak = 0
         if not self.date:
             self.date = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
