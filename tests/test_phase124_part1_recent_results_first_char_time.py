@@ -286,12 +286,12 @@ class TestGatewayRecordsCarryFirstCharTime:
         assert metric.label == "首字耗时"
         assert metric.unit == "秒"
         assert metric.history_precision == 2
-        # Phase 126-part1 演进：注册表末位新增 longestCorrectStreak，历史记录
-        # 末键随之变为 longestCorrectStreak，fastestCharTime 为其前一位、
-        # firstCharTime 为其前两位。
-        assert list(build_history_record(ctx).keys())[-1] == "longestCorrectStreak"
-        assert list(build_history_record(ctx).keys())[-2] == "fastestCharTime"
-        assert list(build_history_record(ctx).keys())[-3] == "firstCharTime"
+        # Phase 128-part1 演进：注册表末位新增 longestWrongStreak，历史记录
+        # 末键随之变为 longestWrongStreak，longestCorrectStreak 为其前一位、
+        # fastestCharTime 为其前两位。
+        assert list(build_history_record(ctx).keys())[-1] == "longestWrongStreak"
+        assert list(build_history_record(ctx).keys())[-2] == "longestCorrectStreak"
+        assert list(build_history_record(ctx).keys())[-3] == "fastestCharTime"
         assert "avgFirstCharTime" not in build_history_record(ctx)
         assert "peakFirstCharTime" not in build_history_record(ctx)
 

@@ -542,12 +542,12 @@ class TestGatewayRecordsCarrySlowCharCount:
         assert record["wrongNum"] == 5
         assert "avgSlowCharCount" not in record
         assert "peakSlowCharCount" not in record
-        # Phase 126-part1 演进：注册表末位新增 longestCorrectStreak，历史记录
-        # 末键随之变为 longestCorrectStreak，fastestCharTime 为其前一位、
-        # firstCharTime 为其前两位。
-        assert list(record.keys())[-1] == "longestCorrectStreak"
-        assert list(record.keys())[-2] == "fastestCharTime"
-        assert list(record.keys())[-3] == "firstCharTime"
+        # Phase 128-part1 演进：注册表末位新增 longestWrongStreak，历史记录
+        # 末键随之变为 longestWrongStreak，longestCorrectStreak 为其前一位、
+        # fastestCharTime 为其前两位。
+        assert list(record.keys())[-1] == "longestWrongStreak"
+        assert list(record.keys())[-2] == "longestCorrectStreak"
+        assert list(record.keys())[-3] == "fastestCharTime"
         slice_stats = build_slice_stats(ctx)
         # 分片快照取未取整原值：2 条即 2；slow_char_count 在
         # slowest_char_time 之后、slowChars 之前（见 ADR-391 键顺序）。
@@ -666,11 +666,11 @@ class TestRecentResultsSlowCharCountColumnGate:
             "_formatSlowestCharTime(rowData.slowestCharTime)"
         ) < code.index("_formatSlowCharCount(rowData.slowCharCount)")
 
-    def test_header_comment_lists_thirty_one_columns(self) -> None:
+    def test_header_comment_lists_thirty_two_columns(self) -> None:
         code = _read(RECENT)
         assert (
             "表头行（日期 / 段 / 速度 / 键准 / 字数 / 耗时 / 错字 / 正确字 / "
-            "峰值速度 / 正确率 / 击键总数 / 回改 / 退格 / 打词率 / 标顶 / 峰值击键 / 最短码长 / 平均码长 / 击键 / 有效速度 / 字准 / 有效字数 / 回改率 / 退格率 / 标顶率 / 最慢字耗时 / 慢字个数 / 慢字总耗时 / 首字耗时 / 最快字耗时 / 最长连对）"
+            "峰值速度 / 正确率 / 击键总数 / 回改 / 退格 / 打词率 / 标顶 / 峰值击键 / 最短码长 / 平均码长 / 击键 / 有效速度 / 字准 / 有效字数 / 回改率 / 退格率 / 标顶率 / 最慢字耗时 / 慢字个数 / 慢字总耗时 / 首字耗时 / 最快字耗时 / 最长连对 / 最长连错）"
         ) in code
 
     def test_format_function_defined_once_and_called_once(self) -> None:

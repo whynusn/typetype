@@ -296,10 +296,11 @@ class TestGatewayRecordsCarryLongestCorrectStreak:
         assert metric.label == "最长连对"
         assert metric.unit == "字"
         assert metric.history_precision is None
-        assert list(build_history_record(ctx).keys())[-1] == "longestCorrectStreak"
-        assert list(build_history_record(ctx).keys())[-2] == "fastestCharTime"
-        assert list(build_history_record(ctx).keys())[-3] == "firstCharTime"
-        assert list(build_slice_stats(ctx).keys())[-2] == "longest_correct_streak"
+        assert list(build_history_record(ctx).keys())[-1] == "longestWrongStreak"
+        assert list(build_history_record(ctx).keys())[-2] == "longestCorrectStreak"
+        assert list(build_history_record(ctx).keys())[-3] == "fastestCharTime"
+        assert list(build_slice_stats(ctx).keys())[-2] == "longest_wrong_streak"
+        assert list(build_slice_stats(ctx).keys())[-3] == "longest_correct_streak"
         assert "avgLongestCorrectStreak" not in build_history_record(ctx)
         assert "peakLongestCorrectStreak" not in build_history_record(ctx)
 

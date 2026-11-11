@@ -215,6 +215,8 @@ def apply_event(
         s.fastest_char_time = 0.0
         s.longest_correct_streak = 0
         state.current_correct_streak = 0
+        s.longest_wrong_streak = 0
+        state.current_wrong_streak = 0
         s.peak_speed = 0.0
         s.peak_key_stroke = 0.0
         s.peak_code_length = 0.0
@@ -236,6 +238,8 @@ def apply_event(
         s.fastest_char_time = 0.0
         s.longest_correct_streak = 0
         state.current_correct_streak = 0
+        s.longest_wrong_streak = 0
+        state.current_wrong_streak = 0
         state.wrong_char_prefix_sum = {}
         state.peak_speed = 0.0
         state.peak_key_stroke = 0.0
@@ -305,7 +309,8 @@ def apply_event(
 
 
 def _recompute_correct_streak(state: TypingState) -> None:
-    """从 wrong_char_prefix_sum 全量重算当前连续与本场最长连续正确字数。
+    """从 wrong_char_prefix_sum 全量重算当前连续与本场最长连续正确字数，
+    同时重算当前连续错误字数与本场最长连续错误字数（最长连错，见 ADR-403）。
 
     用于覆盖 / 替换 / 删除路径：已提交位置的正确性被改写或已打文本缩短后，
     增量维护的当前连续不再可信，按已打文本逐位重算。无前缀和条目的位置
@@ -317,20 +322,28 @@ def _recompute_correct_streak(state: TypingState) -> None:
     prefix = state.wrong_char_prefix_sum
     current = 0
     best = 0
+    current_wrong = 0
+    best_wrong = 0
     for pos in range(s.char_count):
         if pos not in prefix:
             current = 0
+            current_wrong = 0
             continue
         prev = prefix.get(pos - 1, 0) if pos > 0 else 0
         if prefix[pos] > prev:
             current = 0
+            current_wrong += 1
+            best_wrong = max(best_wrong, current_wrong)
         else:
             current += 1
             if current > best:
                 best = current
+            current_wrong = 0
     state.current_correct_streak = current
     if best > s.longest_correct_streak:
         s.longest_correct_streak = best
+    state.current_wrong_streak = current_wrong
+    s.longest_wrong_streak = max(s.longest_wrong_streak, best_wrong)
 
 
 def _apply_text_committed(
@@ -394,6 +407,15 @@ def _apply_text_committed(
                     state.current_correct_streak += 1
                     if state.current_correct_streak > s.longest_correct_streak:
                         s.longest_correct_streak = state.current_correct_streak
+                # 最长连错（ADR-403）：与最长连对对称——错字延续当前连续
+                # 错误，正确字打断清零；历史最大值不回退。
+                if is_error:
+                    state.current_wrong_streak += 1
+                    s.longest_wrong_streak = max(
+                        s.longest_wrong_streak, state.current_wrong_streak
+                    )
+                else:
+                    state.current_wrong_streak = 0
 
             state.char_commit_times[pos] = now_ms
             is_phrase = (
@@ -510,6 +532,7 @@ def states_equal(a: TypingState, b: TypingState) -> bool:
         "first_char_time",
         "fastest_char_time",
         "longest_correct_streak",
+        "longest_wrong_streak",
         "slow_chars",
         "penalized_speed_enabled",
     )
@@ -531,6 +554,7 @@ def states_equal(a: TypingState, b: TypingState) -> bool:
         "char_commit_times",
         "phrase_positions",
         "current_correct_streak",
+        "current_wrong_streak",
         "last_punct_key_time_ms",
         "last_punct_key_code",
     )

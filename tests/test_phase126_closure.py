@@ -511,7 +511,7 @@ class TestGatewayRecordsCarryLongestCorrectStreak:
     ) -> None:
         # 单场最长连对由历史记录直接落库的 longestCorrectStreak 原值直读：
         # 注册表 history_key 为 longestCorrectStreak，build_history_record 的
-        # 键集里有 longestCorrectStreak（注册表末位，历史记录末键）；单场最长连对
+        # 键集里有 longestCorrectStreak（注册表倒数第二位，历史记录倒数第二键）；单场最长连对
         # 的 slice_key 为 longest_correct_streak（与打词率列的 slice_key 为 None
         # 不同，见 ADR-399），故 build_slice_stats 同样含 longest_correct_streak
         # （在 fastest_char_time 之后、slowChars 之前）。
@@ -563,20 +563,22 @@ class TestGatewayRecordsCarryLongestCorrectStreak:
         assert record["wrongNum"] == 5
         assert "avgLongestCorrectStreak" not in record
         assert "peakLongestCorrectStreak" not in record
-        # 注册表末位即 longestCorrectStreak，历史记录末键为 longestCorrectStreak，
-        # fastestCharTime 为其前一位、firstCharTime 为其前两位、
-        # slowCharTotalTime 为倒数第四键、slowCharCount 为倒数第五键、
-        # slowestCharTime 为倒数第六键。
-        assert list(record.keys())[-1] == "longestCorrectStreak"
-        assert list(record.keys())[-2] == "fastestCharTime"
-        assert list(record.keys())[-3] == "firstCharTime"
-        assert list(record.keys())[-4] == "slowCharTotalTime"
-        assert list(record.keys())[-5] == "slowCharCount"
-        assert list(record.keys())[-6] == "slowestCharTime"
+        # 注册表末位即 longestWrongStreak，历史记录末键为 longestWrongStreak，
+        # longestCorrectStreak 为其前一位、fastestCharTime 为其前两位、
+        # firstCharTime 为倒数第四键、slowCharTotalTime 为倒数第五键、
+        # slowCharCount 为倒数第六键、slowestCharTime 为倒数第七键。
+        assert list(record.keys())[-1] == "longestWrongStreak"
+        assert list(record.keys())[-2] == "longestCorrectStreak"
+        assert list(record.keys())[-3] == "fastestCharTime"
+        assert list(record.keys())[-4] == "firstCharTime"
+        assert list(record.keys())[-5] == "slowCharTotalTime"
+        assert list(record.keys())[-6] == "slowCharCount"
+        assert list(record.keys())[-7] == "slowestCharTime"
         slice_stats = build_slice_stats(ctx)
         # 分片快照取未取整原值：最长连对 95 字直通；longest_correct_streak 在
         # fastest_char_time 之后、slowChars 之前（见 ADR-399 键顺序），
-        # 分片快照末键为 slowChars，longest_correct_streak 为其前一位。
+        # 分片快照末键为 slowChars，longest_wrong_streak 为其前一位、
+        # longest_correct_streak 为其前两位。
         assert slice_stats["longest_correct_streak"] == 95
         assert list(slice_stats.keys()).index("longest_correct_streak") > list(
             slice_stats.keys()
@@ -584,8 +586,9 @@ class TestGatewayRecordsCarryLongestCorrectStreak:
         assert list(slice_stats.keys()).index("longest_correct_streak") < list(
             slice_stats.keys()
         ).index("slowChars")
-        assert list(slice_stats.keys())[-2] == "longest_correct_streak"
-        assert list(slice_stats.keys())[-3] == "fastest_char_time"
+        assert list(slice_stats.keys())[-2] == "longest_wrong_streak"
+        assert list(slice_stats.keys())[-3] == "longest_correct_streak"
+        assert list(slice_stats.keys())[-4] == "fastest_char_time"
         # 标顶次数本身不进分片快照（biaoDingCount 的 slice_key 为 None，
         # 见 ADR-367），只有标顶率进分片快照。
         assert "biao_ding_count" not in slice_stats
@@ -782,11 +785,11 @@ class TestRecentResultsLongestCorrectStreakColumnGate:
             "_formatFastestCharTime(rowData.fastestCharTime)"
         ) < code.index("_formatLongestCorrectStreak(rowData.longestCorrectStreak)")
 
-    def test_header_comment_lists_thirty_one_columns(self) -> None:
+    def test_header_comment_lists_thirty_two_columns(self) -> None:
         code = _read(RECENT)
         assert (
             "表头行（日期 / 段 / 速度 / 键准 / 字数 / 耗时 / 错字 / 正确字 / "
-            "峰值速度 / 正确率 / 击键总数 / 回改 / 退格 / 打词率 / 标顶 / 峰值击键 / 最短码长 / 平均码长 / 击键 / 有效速度 / 字准 / 有效字数 / 回改率 / 退格率 / 标顶率 / 最慢字耗时 / 慢字个数 / 慢字总耗时 / 首字耗时 / 最快字耗时 / 最长连对）"
+            "峰值速度 / 正确率 / 击键总数 / 回改 / 退格 / 打词率 / 标顶 / 峰值击键 / 最短码长 / 平均码长 / 击键 / 有效速度 / 字准 / 有效字数 / 回改率 / 退格率 / 标顶率 / 最慢字耗时 / 慢字个数 / 慢字总耗时 / 首字耗时 / 最快字耗时 / 最长连对 / 最长连错）"
         ) in code
 
     def test_format_function_defined_once_and_called_once(self) -> None:
