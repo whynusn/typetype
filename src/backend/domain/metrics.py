@@ -260,6 +260,14 @@ METRICS: tuple[Metric, ...] = (
         unit="秒",
         value=lambda ctx: ctx.stat.first_char_time,
     ),
+    Metric(
+        history_key="fastestCharTime",
+        slice_key="fastest_char_time",
+        label="最快字耗时",
+        unit="秒",
+        history_precision=2,
+        value=lambda ctx: ctx.stat.fastest_char_time,
+    ),
 )
 
 

@@ -23,6 +23,7 @@ from ..typing_events import (
     BackspaceCounted,
     CorrectionCounted,
     CursorMoved,
+    FastestCharCaptured,
     KeyCounted,
     LogicalKeyCounted,
     PeaksSnapshotted,
@@ -436,9 +437,10 @@ class TypingService:
             self._char_stats_service.flush_async()
 
     def capture_slow_chars(self) -> None:
-        """捕获慢字条目到 score_data 中。
+        """捕获慢字条目与最快字耗时到 score_data 中。
 
         必须在 flush_char_stats() 之前调用，否则 _dirty 被清空后无法获取。
+        最快字耗时与慢字条目同调用点捕获（见 ADR-397）。
         """
         if self._char_stats_service:
             log_debug(
@@ -451,6 +453,11 @@ class TypingService:
                 phrase_positions=self._state.phrase_positions,
             )
             self._record(SlowCharsCaptured(entries=tuple(entries)))
+            fastest_getter = getattr(
+                self._char_stats_service, "get_fastest_char_time", None
+            )
+            if callable(fastest_getter):
+                self._record(FastestCharCaptured(time_seconds=fastest_getter()))
             log_debug(
                 f"[TypingService] capture_slow_chars result: {self._state.score_data.slow_chars}"
             )
@@ -475,6 +482,16 @@ class TypingService:
         # 回写进 score_data，注册表取值（ctx.stat.slowest_char_time）与
         # 记录 slowChars 读同一份慢字条目，见 ADR-389。
         self._state.score_data.slow_chars = slow_chars
+        # 最快字耗时与记录 fastestCharTime 同源：回退路径现算的最快字耗时
+        # 也在此回写进 score_data，注册表取值（ctx.stat.fastest_char_time）
+        # 与记录 fastestCharTime 读同一份会话缓存，见 ADR-397；已捕获场
+        # fastest_char_time 非 0 不重算（只计一次）。
+        if self._state.score_data.fastest_char_time == 0.0:
+            fastest_getter = getattr(
+                self._char_stats_service, "get_fastest_char_time", None
+            )
+            if callable(fastest_getter):
+                self._state.score_data.fastest_char_time = fastest_getter()
         return build_history_record(
             MetricContext(
                 stat=self._state.score_data,

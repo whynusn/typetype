@@ -3159,6 +3159,7 @@ class TypingHistoryGateway:
             "slowCharCount": self._safe_int(record.get("slowCharCount")),
             "slowCharTotalTime": self._safe_float(record.get("slowCharTotalTime")),
             "firstCharTime": self._safe_float(record.get("firstCharTime")),
+            "fastestCharTime": self._safe_float(record.get("fastestCharTime")),
             "penalizedCharCount": self._safe_int(record.get("penalizedCharCount")),
             "charNum": self._safe_int(record.get("charNum")),
             "keyStrokeCount": self._safe_int(record.get("keyStrokeCount")),

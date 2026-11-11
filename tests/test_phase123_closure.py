@@ -535,11 +535,11 @@ class TestGatewayRecordsCarrySlowCharTotalTime:
         assert record["wrongNum"] == 5
         assert "avgSlowCharTotalTime" not in record
         assert "peakSlowCharTotalTime" not in record
-        # 注册表末位即 firstCharTime，历史记录末键为 firstCharTime，
-        # slowCharTotalTime 为其前一位、slowCharCount 为其前两位。
-        assert list(record.keys())[-1] == "firstCharTime"
-        assert list(record.keys())[-2] == "slowCharTotalTime"
-        assert list(record.keys())[-3] == "slowCharCount"
+        # 注册表末位即 fastestCharTime，历史记录末键为 fastestCharTime，
+        # firstCharTime 为其前一位、slowCharTotalTime 为其前两位。
+        assert list(record.keys())[-1] == "fastestCharTime"
+        assert list(record.keys())[-2] == "firstCharTime"
+        assert list(record.keys())[-3] == "slowCharTotalTime"
         slice_stats = build_slice_stats(ctx)
         # 分片快照取未取整原值：1.5 + 3.5 = 5.0；slow_char_total_time 在
         # slow_char_count 之后、slowChars 之前（见 ADR-393 键顺序）。
@@ -678,11 +678,11 @@ class TestRecentResultsSlowCharTotalTimeColumnGate:
             "_formatSlowCharTotalTime(rowData.slowCharTotalTime)"
         )
 
-    def test_header_comment_lists_twenty_nine_columns(self) -> None:
+    def test_header_comment_lists_thirty_columns(self) -> None:
         code = _read(RECENT)
         assert (
             "表头行（日期 / 段 / 速度 / 键准 / 字数 / 耗时 / 错字 / 正确字 / "
-            "峰值速度 / 正确率 / 击键总数 / 回改 / 退格 / 打词率 / 标顶 / 峰值击键 / 最短码长 / 平均码长 / 击键 / 有效速度 / 字准 / 有效字数 / 回改率 / 退格率 / 标顶率 / 最慢字耗时 / 慢字个数 / 慢字总耗时 / 首字耗时）"
+            "峰值速度 / 正确率 / 击键总数 / 回改 / 退格 / 打词率 / 标顶 / 峰值击键 / 最短码长 / 平均码长 / 击键 / 有效速度 / 字准 / 有效字数 / 回改率 / 退格率 / 标顶率 / 最慢字耗时 / 慢字个数 / 慢字总耗时 / 首字耗时 / 最快字耗时）"
         ) in code
 
     def test_format_function_defined_once_and_called_once(self) -> None:

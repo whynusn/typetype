@@ -61,6 +61,7 @@ def test_all_other_labels_unchanged_and_unique():
         "慢字个数",
         "慢字总耗时",
         "首字耗时",
+        "最快字耗时",
     ]
     assert len({m.label for m in METRICS}) == len(METRICS)
 

@@ -1014,6 +1014,26 @@ class CharStatsService:
                         heapq.heapreplace(heap, (time_s, char))
         return [(char, time) for time, char in sorted(heap, reverse=True)]
 
+    def get_fastest_char_time(self) -> float:
+        """本场最快字耗时（秒）：会话级单字平均耗时（avg_ms）的最小值。
+
+        与 get_slow_chars 同源对称：都读 _session_cache / _session_dirty
+        （本场会话级，clear() 清空）；最慢取阈值上的最大值，最快取全量
+        单字最小值，不设阈值——快字无需慢字阈值。秒数 round(..., 2)：
+        最快字值落在 0.0–0.5 秒区间，1 位小数会把真实 0.04 秒抹成 0.0
+        与“未测得”哨兵重合，见 ADR-397。无击键场记 0.0（哨兵）。
+        avg_ms 与最慢字耗时同款口径（含错字 500ms 罚时，见
+        char_stat.py 的 accumulate），快慢两极值同源可比。
+        """
+        fastest: float | None = None
+        for char in self._session_dirty:
+            if char in self._session_cache:
+                stat = self._session_cache[char]
+                time_s = round(stat.avg_ms / 1000, 2)
+                if fastest is None or time_s < fastest:
+                    fastest = time_s
+        return fastest if fastest is not None else 0.0
+
     def get_slow_entries(
         self,
         text: str,

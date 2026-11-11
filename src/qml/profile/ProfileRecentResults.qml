@@ -5,7 +5,7 @@ import QtQuick.Window 2.15
 import RinUI
 import "../components"
 
-// 个人中心最近成绩区块：表头行（日期 / 段 / 速度 / 键准 / 字数 / 耗时 / 错字 / 正确字 / 峰值速度 / 正确率 / 击键总数 / 回改 / 退格 / 打词率 / 标顶 / 峰值击键 / 最短码长 / 平均码长 / 击键 / 有效速度 / 字准 / 有效字数 / 回改率 / 退格率 / 标顶率 / 最慢字耗时 / 慢字个数 / 慢字总耗时 / 首字耗时）
+// 个人中心最近成绩区块：表头行（日期 / 段 / 速度 / 键准 / 字数 / 耗时 / 错字 / 正确字 / 峰值速度 / 正确率 / 击键总数 / 回改 / 退格 / 打词率 / 标顶 / 峰值击键 / 最短码长 / 平均码长 / 击键 / 有效速度 / 字准 / 有效字数 / 回改率 / 退格率 / 标顶率 / 最慢字耗时 / 慢字个数 / 慢字总耗时 / 首字耗时 / 最快字耗时）
 // + 历史记录 ListView（id historyList，斑马纹行、键准着色、右键复制
 // 成绩文本）+ 无记录 EmptyState。整体自洽于本组件，页面不再持有该区块；
 // 桥接经上下文 appBridge 直引，不另设 bridge 属性（与 settings/ 区块
@@ -370,6 +370,38 @@ import "../components"
 // 趋势平均首字耗时仍不设指标，见 ADR-395；TypingService.get_history_record
 // 无改动——首字耗时由事件流计量进 score_data，注册表取值与事件流同源，
 // 见 ADR-395）；桥接 / 快照 / 页面链路原样不动。
+// 最快字耗时列（Phase 125-part1）：记录自带单场 fastestCharTime
+// （本场打得最快的那一个单字的平均耗时，秒；CharStatsService 会话级
+// 单字平均耗时缓存 _session_cache / _session_dirty 取最小值，不设阈值、
+// 全量单字取最小，与最慢字耗时同源对称——最慢取最大值（见 ADR-389），
+// 最快取最小值；avg_ms 与最慢字耗时同款口径，含错字 500ms 罚时，见
+// char_stat.py 的 accumulate；TypingService.capture_slow_chars 同调用
+// 点随慢字条目一并捕获（FastestCharCaptured 事件，见 ADR-397），未走
+// 捕获的回退路径由 get_history_record 现算并回写进 score_data，注册表
+// 取值与记录同源，与 slow_chars 回退写法同款，见 ADR-389；
+// SessionCleared 与 TotalCharsSet 均归零，见 ADR-397；网关
+// _normalize_record 以 _safe_float 归一，缺失 / 非法归 0.0，负值落库
+// 保留、显示侧兜底，与首字耗时列同款，见 ADR-395；显示侧仍以 "-" 兜
+// 底，只防快照外注入的脏记录，见 Phase 58 收口），数值 2 位小数、单位
+// “秒”——最快字值落在 0.0–0.5 秒区间，1 位小数会把真实 0.04 秒抹成
+// 0.0 与“未测得”哨兵重合，故服务侧 round(..., 2)、落库 2 位、显示
+// toFixed(2)，见 ADR-397；0.0 是“未测得”哨兵，显示 "-"（与首字耗时
+// 列同款，见 ADR-395），与最慢字耗时列 0.0 可直显不同；不是耗时列——
+// 耗时是单场 time 总用时（见 ADR-259），最快字耗时计单字平均耗时最小
+// 值；不是最慢字耗时列——最慢字耗时是单场慢字条目中的最大单字平均耗时
+// （秒，见 ADR-389），最快字耗时是全量单字的最小单字平均耗时；不是
+// slowChars 明细——slowChars 是单场最慢 10 字明细（字，秒），最快字耗
+// 时与慢字条目无关（快字不在慢字阈值内）；不是逐周期平均最快字耗时
+// （趋势图不设该指标，见 ADR-397），最快字耗时列是单场原值本身；单场
+// 原值直接显示，不由既有 29 列反推——最小值不是最大 / 个数 / 总和的
+// 函数（与正确率列同款——正确率亦由 charNum / wrongNum 派生仍独立成
+// 列，见 ADR-283）；
+// 后端：最快字耗时自本轮起落库（注册表末位新增 Metric，网关
+// _normalize_record 补归一，见 ADR-397；趋势图不加指标——旧记录无
+// 此键、归一为 0，若读落库值会把旧场计 0 拉低周期均值，见 ADR-353；
+// 趋势平均最快字耗时仍不设指标，见 ADR-397；TypingService.get_history_record
+// 回退路径现算最快字耗时并回写进 score_data，注册表取值与记录同源，
+// 见 ADR-397）；桥接 / 快照 / 页面链路原样不动。
 Frame {
     // 快照输入（ADR-146 子部分 3）：页面持有活动期快照并下发，
     // 本组件不再直绑桥接历史属性，避免缓存页面在离开后重算。
@@ -721,6 +753,22 @@ Frame {
         return v.toFixed(1) + qsTr("秒");
     }
 
+    // 单场最快字耗时显示（Phase 125-part1）：记录自带单场 fastestCharTime
+    // 原值（秒，本场打得最快的那一个单字的平均耗时，见
+    // SessionStat.fastest_char_time、ADR-397），网关 _normalize_record 以
+    // _safe_float 归一，缺失 / 非法归 0.0，负值落库保留、显示侧兜底（与
+    // 首字耗时列同款，见 ADR-395；显示侧仍以 "-" 兜底，只防快照外注入
+    // 的脏记录，见 Phase 58 收口）；数值 2 位小数、单位“秒”——最快字值
+    // 落在 0.0–0.5 秒区间，1 位小数会把真实 0.04 秒抹成 0.0 与“未测得”
+    // 哨兵重合，故 toFixed(2)，见 ADR-397；0.0 是“未测得”哨兵，显示 "-"
+    // （与首字耗时列同款，见 ADR-395），与最慢字耗时列 0.0 可直显不同。
+    function _formatFastestCharTime(value) {
+        if (value === undefined || value === null || value <= 0) return "-";
+        var v = Number(value);
+        if (isNaN(v) || v <= 0) return "-";
+        return v.toFixed(2) + qsTr("秒");
+    }
+
     ColumnLayout {
         anchors.fill: parent
         spacing: __sm
@@ -999,6 +1047,15 @@ Frame {
                 color: Theme.currentTheme.colors.textSecondaryColor
                 text: qsTr("首字耗时")
             }
+            Text {
+                id: hFastestCharTime
+                Layout.fillWidth: true
+                Layout.preferredWidth: 70
+                horizontalAlignment: Text.AlignRight
+                typography: Typography.Caption
+                color: Theme.currentTheme.colors.textSecondaryColor
+                text: qsTr("最快字耗时")
+            }
         }
 
         ListView {
@@ -1266,6 +1323,14 @@ Frame {
                         typography: Typography.Caption
                         color: Theme.currentTheme.colors.primaryColor
                         text: rowData ? _formatFirstCharTime(rowData.firstCharTime) : "-"
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        Layout.preferredWidth: 70
+                        horizontalAlignment: Text.AlignRight
+                        typography: Typography.Caption
+                        color: Theme.currentTheme.colors.primaryColor
+                        text: rowData ? _formatFastestCharTime(rowData.fastestCharTime) : "-"
                     }
                 }
 

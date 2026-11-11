@@ -93,6 +93,7 @@ EXPECTED_LABELS = [
     "慢字个数",
     "慢字总耗时",
     "首字耗时",
+    "最快字耗时",
 ]
 
 METRIC_LABELS = [

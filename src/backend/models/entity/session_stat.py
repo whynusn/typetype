@@ -49,6 +49,11 @@ class SessionStat:
     # 「开始」直接提交），见 ADR-395。
     first_char_time: float = 0.0
 
+    # 最快字耗时（秒）：本场打得最快的那一个单字的平均耗时（会话级单字
+    # 平均耗时 avg_ms 的最小值，2 位小数）；默认 0.0 为“未测得”哨兵（本场
+    # 未打字），见 ADR-397。
+    fastest_char_time: float = 0.0
+
     def __post_init__(self):
         if self.time < 0:
             self.time = 0.0
@@ -64,6 +69,8 @@ class SessionStat:
             self.correction_count = 0
         if self.first_char_time < 0:
             self.first_char_time = 0.0
+        if self.fastest_char_time < 0:
+            self.fastest_char_time = 0.0
         if not self.date:
             self.date = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 

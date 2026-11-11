@@ -143,6 +143,14 @@ class SlowCharsCaptured:
     entries: tuple[tuple[str, float], ...] = ()
 
 
+@dataclass(frozen=True)
+class FastestCharCaptured:
+    # 本场最快字耗时已捕获：会话级单字平均耗时最小值（秒，2 位小数）。
+    # 由 TypingService.capture_slow_chars 同调用点随慢字条目一并捕获，
+    # 见 ADR-397。
+    time_seconds: float = 0.0
+
+
 TypingEvent = (
     SessionStarted
     | SessionStopped
@@ -164,6 +172,7 @@ TypingEvent = (
     | PeaksUpdated
     | PeaksSnapshotted
     | SlowCharsCaptured
+    | FastestCharCaptured
 )
 
 
@@ -203,6 +212,7 @@ def apply_event(
         s.slow_chars = []
         s.biao_ding_count = 0
         s.first_char_time = 0.0
+        s.fastest_char_time = 0.0
         s.peak_speed = 0.0
         s.peak_key_stroke = 0.0
         s.peak_code_length = 0.0
@@ -221,6 +231,7 @@ def apply_event(
         s.char_count = 0
         s.wrong_char_count = 0
         s.first_char_time = 0.0
+        s.fastest_char_time = 0.0
         state.wrong_char_prefix_sum = {}
         state.peak_speed = 0.0
         state.peak_key_stroke = 0.0
@@ -275,6 +286,9 @@ def apply_event(
         return [], False
     if isinstance(event, SlowCharsCaptured):
         s.slow_chars = list(event.entries)
+        return [], False
+    if isinstance(event, FastestCharCaptured):
+        s.fastest_char_time = event.time_seconds
         return [], False
     if isinstance(event, PeaksSnapshotted):
         s.peak_speed = event.speed
@@ -440,6 +454,7 @@ def states_equal(a: TypingState, b: TypingState) -> bool:
         "peak_code_length",
         "biao_ding_count",
         "first_char_time",
+        "fastest_char_time",
         "slow_chars",
         "penalized_speed_enabled",
     )
