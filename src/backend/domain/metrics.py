@@ -210,6 +210,13 @@ METRICS: tuple[Metric, ...] = (
         history_precision=None,
         value=lambda ctx: ctx.stat.penalized_char_count,
     ),
+    Metric(
+        history_key="correctionRate",
+        slice_key="correction_rate",
+        label="回改率",
+        unit="%",
+        value=lambda ctx: ctx.stat.correction_rate,
+    ),
 )
 
 

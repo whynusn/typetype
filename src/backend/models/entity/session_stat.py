@@ -100,6 +100,17 @@ class SessionStat:
         return self.speed * (self.accuracy / 100)
 
     @property
+    def correction_rate(self) -> float:
+        """回改率：回改次数占已打字数的百分比；无字场记 0.0（无字则无回改，
+
+        与 accuracy 空字场记 100.0 不同是定义不同，见 ADR-383）。回改
+        次数理论上可超过字数（同一字反复回改），比值不钳制上限。
+        """
+        if self.char_count == 0:
+            return 0.0
+        return self.correction_count / self.char_count * 100
+
+    @property
     def keyAccuracy(self) -> float:
         if self.key_stroke_count == 0:
             return 100.0

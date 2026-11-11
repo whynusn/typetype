@@ -55,6 +55,7 @@ def test_history_record_matches_legacy_dict():
         "wordTypingRate": 42.5,
         "biaoDingCount": 3,
         "penalizedCharCount": 75,
+        "correctionRate": 2.0,
     }
     # 键顺序与旧手工 dict 一致（历史文件可读性）
     assert list(record) == [
@@ -78,6 +79,7 @@ def test_history_record_matches_legacy_dict():
         "wordTypingRate",
         "biaoDingCount",
         "penalizedCharCount",
+        "correctionRate",
     ]
 
 
@@ -100,6 +102,7 @@ def test_slice_stats_matches_legacy_dict():
         "peakKeyStroke": 6.25,
         "peakCodeLength": 0.0,
         "penalized_char_count": 75,
+        "correction_rate": 2.0,
         "slowChars": [("测", 1.5)],
     }
 
@@ -152,6 +155,7 @@ def test_registry_covers_all_legacy_keys():
         "wordTypingRate",
         "biaoDingCount",
         "penalizedCharCount",
+        "correctionRate",
     }
     assert slice_keys == {
         "speed",
@@ -170,4 +174,5 @@ def test_registry_covers_all_legacy_keys():
         "peakKeyStroke",
         "peakCodeLength",
         "penalized_char_count",
+        "correction_rate",
     }

@@ -54,6 +54,7 @@ def test_all_other_labels_unchanged_and_unique():
         "打词率",
         "标顶",
         "有效字数",
+        "回改率",
     ]
     assert len({m.label for m in METRICS}) == len(METRICS)
 
