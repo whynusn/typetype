@@ -144,6 +144,16 @@ class SessionStat:
         return max((seconds for _, seconds in self.slow_chars), default=0.0)
 
     @property
+    def slow_char_count(self) -> int:
+        """慢字个数：单场慢字条目数；无慢字场记 0。
+
+        慢字条目由 CharStatsService.get_slow_entries 产出（单字平均耗时
+        >= 500ms、按耗时降序、至多 10 条，见 char_stats_service.py），
+        故个数上限为 10；连续慢字成词时合并为一条，计 1 条，见 ADR-391。
+        """
+        return len(self.slow_chars)
+
+    @property
     def keyAccuracy(self) -> float:
         if self.key_stroke_count == 0:
             return 100.0

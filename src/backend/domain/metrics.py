@@ -238,6 +238,14 @@ METRICS: tuple[Metric, ...] = (
         unit="秒",
         value=lambda ctx: ctx.stat.slowest_char_time,
     ),
+    Metric(
+        history_key="slowCharCount",
+        slice_key="slow_char_count",
+        label="慢字个数",
+        unit="个",
+        history_precision=None,
+        value=lambda ctx: ctx.stat.slow_char_count,
+    ),
 )
 
 

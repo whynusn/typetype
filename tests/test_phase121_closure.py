@@ -477,8 +477,9 @@ class TestGatewayRecordsCarrySlowestCharTime:
     ) -> None:
         # 单场最慢字耗时由历史记录直接落库的 slowestCharTime 原值直读：
         # 注册表 history_key 为 slowestCharTime，build_history_record 的
-        # 键集里有 slowestCharTime（注册表末位、历史记录末键）；单场最慢字
-        # 耗时的 slice_key 为 slowest_char_time（与打词率列的 slice_key
+        # 键集里有 slowestCharTime（Phase 122-part1 演进：注册表末位为
+        # slowCharCount，slowestCharTime 为其前一位、历史记录倒数第二键）；
+        # 单场最慢字耗时的 slice_key 为 slowest_char_time（与打词率列的 slice_key
         # 为 None 不同，见 ADR-389），故 build_slice_stats 同样含
         # slowest_char_time（在 slowChars 之前）。
         # 注：最慢字耗时注册项 label 为“最慢字耗时”、unit 为 "秒"、
@@ -521,7 +522,10 @@ class TestGatewayRecordsCarrySlowestCharTime:
         assert record["wrongNum"] == 5
         assert "avgSlowestCharTime" not in record
         assert "peakSlowestCharTime" not in record
-        assert list(record.keys())[-1] == "slowestCharTime"
+        # Phase 122-part1 演进：注册表末位新增 slowCharCount，历史记录
+        # 末键随之变为 slowCharCount，slowestCharTime 为其前一位。
+        assert list(record.keys())[-1] == "slowCharCount"
+        assert list(record.keys())[-2] == "slowestCharTime"
         slice_stats = build_slice_stats(ctx)
         # 分片快照取未取整原值：max(1.5, 3.5) 恰为 3.5；slowest_char_time
         # 在 slowChars 之前（见 ADR-389 键顺序）。
@@ -636,11 +640,11 @@ class TestRecentResultsSlowestCharTimeColumnGate:
             "_formatSlowestCharTime(rowData.slowestCharTime)"
         )
 
-    def test_header_comment_lists_twenty_six_columns(self) -> None:
+    def test_header_comment_lists_twenty_seven_columns(self) -> None:
         code = _read(RECENT)
         assert (
             "表头行（日期 / 段 / 速度 / 键准 / 字数 / 耗时 / 错字 / 正确字 / "
-            "峰值速度 / 正确率 / 击键总数 / 回改 / 退格 / 打词率 / 标顶 / 峰值击键 / 最短码长 / 平均码长 / 击键 / 有效速度 / 字准 / 有效字数 / 回改率 / 退格率 / 标顶率 / 最慢字耗时）"
+            "峰值速度 / 正确率 / 击键总数 / 回改 / 退格 / 打词率 / 标顶 / 峰值击键 / 最短码长 / 平均码长 / 击键 / 有效速度 / 字准 / 有效字数 / 回改率 / 退格率 / 标顶率 / 最慢字耗时 / 慢字个数）"
         ) in code
 
     def test_format_function_defined_once_and_called_once(self) -> None:
