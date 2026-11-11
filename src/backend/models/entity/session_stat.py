@@ -134,6 +134,16 @@ class SessionStat:
         return self.biao_ding_count / self.char_count * 100
 
     @property
+    def slowest_char_time(self) -> float:
+        """最慢字耗时：单场慢字条目中的最大单字平均耗时（秒）；无慢字场记 0.0。
+
+        慢字条目由 CharStatsService.get_slow_entries 产出（单字平均耗时
+        >= 500ms、按耗时降序、至多 10 条，见 char_stats_service.py），
+        最大值即本场最卡的单字耗时；不钳制上限，见 ADR-389。
+        """
+        return max((seconds for _, seconds in self.slow_chars), default=0.0)
+
+    @property
     def keyAccuracy(self) -> float:
         if self.key_stroke_count == 0:
             return 100.0

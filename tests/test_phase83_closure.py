@@ -89,6 +89,7 @@ EXPECTED_LABELS = [
     "回改率",
     "退格率",
     "标顶率",
+    "最慢字耗时",
 ]
 
 METRIC_LABELS = [

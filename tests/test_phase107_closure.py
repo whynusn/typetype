@@ -380,13 +380,13 @@ class TestRecentResultsCorrectionCountColumnGate:
             "_formatCorrectionCount(rowData.correctionCount)"
         )
 
-    # Phase 120-part1 既有断言同步演进：表头注释随第二十五列标顶率演进为
-    # 二十五列列举（退格率列仍在回改率之后、标顶率之前，顺序不变）。
-    def test_header_comment_lists_twenty_five_columns(self) -> None:
+    # Phase 121-part1 既有断言同步演进：表头注释随第二十六列最慢字耗时演进为
+    # 二十六列列举（标顶率列仍在退格率之后、最慢字耗时之前，顺序不变）。
+    def test_header_comment_lists_twenty_six_columns(self) -> None:
         code = _read(RECENT)
         assert (
             "表头行（日期 / 段 / 速度 / 键准 / 字数 / 耗时 / 错字 / 正确字 / "
-            "峰值速度 / 正确率 / 击键总数 / 回改 / 退格 / 打词率 / 标顶 / 峰值击键 / 最短码长 / 平均码长 / 击键 / 有效速度 / 字准 / 有效字数 / 回改率 / 退格率 / 标顶率）"
+            "峰值速度 / 正确率 / 击键总数 / 回改 / 退格 / 打词率 / 标顶 / 峰值击键 / 最短码长 / 平均码长 / 击键 / 有效速度 / 字准 / 有效字数 / 回改率 / 退格率 / 标顶率 / 最慢字耗时）"
         ) in code
 
     def test_format_function_defined_once_and_called_once(self) -> None:

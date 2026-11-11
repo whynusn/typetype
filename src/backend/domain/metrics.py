@@ -231,6 +231,13 @@ METRICS: tuple[Metric, ...] = (
         unit="%",
         value=lambda ctx: ctx.stat.biao_ding_rate,
     ),
+    Metric(
+        history_key="slowestCharTime",
+        slice_key="slowest_char_time",
+        label="最慢字耗时",
+        unit="秒",
+        value=lambda ctx: ctx.stat.slowest_char_time,
+    ),
 )
 
 

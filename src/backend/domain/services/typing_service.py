@@ -471,6 +471,10 @@ class TypingService:
                 self._state.plain_doc,
                 phrase_positions=self._state.phrase_positions,
             )
+        # 最慢字耗时与记录 slowChars 同源：回退路径现算出的慢字条目也在此
+        # 回写进 score_data，注册表取值（ctx.stat.slowest_char_time）与
+        # 记录 slowChars 读同一份慢字条目，见 ADR-389。
+        self._state.score_data.slow_chars = slow_chars
         return build_history_record(
             MetricContext(
                 stat=self._state.score_data,
