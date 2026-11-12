@@ -1122,3 +1122,133 @@ def test_first_fetch_with_snapshot_hash_establishes_chain(tmp_path):
     result = cache.get_manifest(repo)
     assert result is not None
     assert repo.last_snapshot_hash == manifest_hash(manifest)
+
+
+# ---------------------------------------------------------------------------
+# D2 tag 钉扎（ADR-416）：钉扎地址拉取 + 槽位隔离 + 回滚作用域
+# ---------------------------------------------------------------------------
+
+_RAW_URL = "https://raw.githubusercontent.com/whynusn/ott-source-hub/main/manifest.json"
+_PINNED_URL = (
+    "https://raw.githubusercontent.com/whynusn/ott-source-hub/v1.2.3/manifest.json"
+)
+
+
+def _pinned_repo(**kwargs):
+    kwargs.setdefault("url", _RAW_URL)
+    kwargs.setdefault("pinned_ref", "v1.2.3")
+    return SourceRepoEntry(**kwargs)
+
+
+def test_pinned_fetch_requests_pinned_url(tmp_path):
+    """钉扎订阅拉取钉扎后的 manifest URL，而非订阅原地址。"""
+    manifest = _valid_manifest()
+    client = MagicMock(spec=httpx.Client)
+    client.get.return_value = _mock_response(manifest)
+    cache = RepoManifestCache(tmp_path / "repos", client, None)
+
+    result = cache.refresh_manifest(_pinned_repo())
+    assert result is not None
+    urls = [call.args[0] for call in client.get.call_args_list]
+    assert urls == [_PINNED_URL]
+    # 缓存落在钉扎槽（按钉扎地址派生键），原地址槽为空
+    assert cache.cache_path(repo_cache_key(_PINNED_URL)).exists()
+    assert not cache.cache_path(repo_cache_key(_RAW_URL)).exists()
+
+
+def test_pinned_and_unpinned_caches_are_separate_slots(tmp_path):
+    """同一订阅钉扎与不钉扎各占一个缓存槽，互不污染。"""
+    unpinned = _valid_manifest()
+    unpinned["repo_id"] = "unpinned"
+    pinned = _valid_manifest()
+    pinned["repo_id"] = "pinned"
+    client = MagicMock(spec=httpx.Client)
+    client.get.side_effect = [
+        _mock_response(unpinned),
+        _mock_response(pinned),
+    ]
+    cache = RepoManifestCache(tmp_path / "repos", client, None)
+
+    repo_plain = SourceRepoEntry(url=_RAW_URL, refresh_ttl_seconds=3600)
+    assert cache.refresh_manifest(repo_plain)["repo_id"] == "unpinned"
+    assert (
+        cache.refresh_manifest(_pinned_repo(refresh_ttl_seconds=3600))["repo_id"]
+        == "pinned"
+    )
+    # 两槽都在；此后 fresh 命中不再发网络，各读各的槽
+    client.get.reset_mock()
+    assert cache.get_manifest(repo_plain)["repo_id"] == "unpinned"
+    assert (
+        cache.get_manifest(_pinned_repo(refresh_ttl_seconds=3600))["repo_id"]
+        == "pinned"
+    )
+    client.get.assert_not_called()
+
+
+def test_pinned_fetch_does_not_write_global_snapshot_or_etag(tmp_path):
+    """钉扎接受不写订阅全局 last_snapshot_hash / etag（属于钉扎地址）。"""
+    raw_url = _RAW_URL
+    config, repo = _config_with_repo(tmp_path, url=raw_url, pinned_ref="v1.2.3")
+    manifest = _valid_manifest()
+    manifest.pop("trust", None)  # 无签名仓库，unverified 接受
+    client = MagicMock(spec=httpx.Client)
+    ok_resp = _mock_response(manifest)
+    ok_resp.headers = {"etag": '"pinned-etag"'}
+    client.get.return_value = ok_resp
+    cache = RepoManifestCache(tmp_path / "repos", client, None, runtime_config=config)
+
+    assert cache.refresh_manifest(repo) is not None
+    assert repo.last_snapshot_hash == ""
+    assert repo.etag == ""
+
+
+def test_pinned_rollback_scoped_to_pin_slot(tmp_path):
+    """钉扎槽的防回滚只看本槽缓存：旧 tag 钉扎不被全局链误判。"""
+    first = _valid_manifest()
+    first.pop("trust", None)
+    first["repo_id"] = "pinned-v1"
+    first["snapshot_hash"] = "sha256:" + "a" * 64
+    second = _valid_manifest()
+    second.pop("trust", None)
+    second["repo_id"] = "pinned-v1-newer"
+    second["snapshot_hash"] = "sha256:" + "b" * 64  # 与已接受内容链不上
+    client = MagicMock(spec=httpx.Client)
+    client.get.side_effect = [_mock_response(first), _mock_response(second)]
+    cache = RepoManifestCache(tmp_path / "repos", client, None)
+    repo = _pinned_repo(refresh_ttl_seconds=3600)
+
+    assert cache.refresh_manifest(repo)["repo_id"] == "pinned-v1"
+    # 第二份 snapshot_hash 与本槽已接受内容不符 → 拒绝，服务旧缓存
+    assert cache.refresh_manifest(repo)["repo_id"] == "pinned-v1"
+
+
+def test_pinned_fetch_jsdelivr_fallback_keeps_pin(tmp_path):
+    """主地址失败时 jsDelivr 降级同样带钉扎 ref（@v1.2.3）。"""
+    manifest = _valid_manifest()
+    client = MagicMock(spec=httpx.Client)
+    fail_resp = _mock_response(None, status_code=500)
+    ok_resp = _mock_response(manifest)
+    client.get.side_effect = [fail_resp, ok_resp]
+    cache = RepoManifestCache(tmp_path / "repos", client, None)
+
+    assert cache.refresh_manifest(_pinned_repo()) is not None
+    urls = [call.args[0] for call in client.get.call_args_list]
+    assert urls == [
+        _PINNED_URL,
+        "https://cdn.jsdelivr.net/gh/whynusn/ott-source-hub@v1.2.3/manifest.json",
+    ]
+
+
+def test_pinned_clear_cache_removes_pin_slot(tmp_path):
+    """clear_cache(url, pinned_ref=...) 连同钉扎槽一并清除。"""
+    client = MagicMock(spec=httpx.Client)
+    client.get.return_value = _mock_response(_valid_manifest())
+    cache = RepoManifestCache(tmp_path / "repos", client, None)
+    cache.get_manifest(SourceRepoEntry(url=_RAW_URL))
+    cache.get_manifest(_pinned_repo())
+    assert cache.cache_path(repo_cache_key(_RAW_URL)).exists()
+    assert cache.cache_path(repo_cache_key(_PINNED_URL)).exists()
+
+    cache.clear_cache(_RAW_URL, pinned_ref="v1.2.3")
+    assert not cache.cache_path(repo_cache_key(_RAW_URL)).exists()
+    assert not cache.cache_path(repo_cache_key(_PINNED_URL)).exists()

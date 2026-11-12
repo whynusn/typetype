@@ -995,6 +995,7 @@ class OttFederationProvider:
                     repo.trust_state,
                     repo.added_at,
                     manifest,
+                    pinned_ref=repo.pinned_ref,
                 )
             )
         return result

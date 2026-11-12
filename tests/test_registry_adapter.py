@@ -452,3 +452,63 @@ def test_refresh_all_sources_all_failed_reports_error():
     _run_first_worker(pool)
 
     assert failed and "缓存快照" in failed[0]
+
+
+# ----------------------------------------------------------------------
+# D2 tag 钉扎（ADR-416）：setRepoPinnedRef + 删除时清钉扎槽
+# ----------------------------------------------------------------------
+
+
+def test_set_repo_pinned_ref_success_refreshes_and_materializes():
+    """钉扎设置成功 → 刷新订阅列表并后台物化该订阅。"""
+    adapter, pool = _build_adapter(catalog=MagicMock())
+    adapter._runtime_config = MagicMock()
+    adapter._runtime_config.set_source_repo_pinned_ref.return_value = True
+    started = []
+    adapter._materialize_repo_async = lambda url: started.append(url)
+    refreshed = []
+    adapter.refreshRepos = lambda: refreshed.append(True)
+
+    adapter.setRepoPinnedRef(
+        "https://raw.githubusercontent.com/a/b/main/m.json", "v1.2.3"
+    )
+    adapter._runtime_config.set_source_repo_pinned_ref.assert_called_once_with(
+        "https://raw.githubusercontent.com/a/b/main/m.json", "v1.2.3"
+    )
+    assert refreshed == [True]
+    assert started == ["https://raw.githubusercontent.com/a/b/main/m.json"]
+
+
+def test_set_repo_pinned_ref_failure_emits_error():
+    """钉扎被拒（非法值 / 不支持的地址）→ 报失败，不刷新不物化。"""
+    adapter, pool = _build_adapter(catalog=MagicMock())
+    adapter._runtime_config = MagicMock()
+    adapter._runtime_config.set_source_repo_pinned_ref.return_value = False
+    started = []
+    adapter._materialize_repo_async = lambda url: started.append(url)
+    failed: list[str] = []
+    adapter.reposLoadFailed.connect(failed.append)
+
+    adapter.setRepoPinnedRef("https://example.com/ott-repo.json", "bad/ref")
+    assert len(failed) == 1
+    assert started == []
+
+
+def test_remove_repo_clears_pinned_cache_slot():
+    """删除钉扎订阅时，clear_cache 连同钉扎槽一并清除。"""
+    adapter, _ = _build_adapter(catalog=MagicMock())
+    federation = adapter._federation
+    federation.repo_id_of_url.return_value = "repo-1"
+    config = MagicMock()
+    repo = MagicMock()
+    repo.url = "https://raw.githubusercontent.com/a/b/main/m.json"
+    repo.pinned_ref = "v1.2.3"
+    config.source_repos.repos = [repo]
+    config.remove_source_repo.return_value = True
+    adapter._runtime_config = config
+
+    adapter.removeRepo("https://raw.githubusercontent.com/a/b/main/m.json")
+    adapter._manifest_cache.clear_cache.assert_called_once_with(
+        "https://raw.githubusercontent.com/a/b/main/m.json",
+        pinned_ref="v1.2.3",
+    )

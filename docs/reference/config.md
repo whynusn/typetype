@@ -78,6 +78,7 @@
 | `source_repos[].refresh_ttl_seconds` | `int` | `86400` | manifest 刷新 TTL（秒） |
 | `source_repos[].etag` | `str` | `""` | HTTP ETag（缓存优化，自动管理） |
 | `source_repos[].added_at` | `str` | `""` | 订阅添加时间（ISO 8601） |
+| `source_repos[].pinned_ref` | `str` | `""` | D2 钉扎的 git ref（tag / 分支 / commit SHA，单段）；空串 = 跟随订阅 URL 自带的 ref；仅 raw.githubusercontent.com 地址可钉扎（ADR-416） |
 | `source_repos[].last_snapshot_hash` | `str` | `""` | 上一版已接受 manifest 的 sha256（TUF-lite 链式快照，3.6 落地，自动管理） |
 
 > 协议细节见 open-typing-texts 仓 `docs/repo-manifest-spec.md`（OTT Repo v1）。

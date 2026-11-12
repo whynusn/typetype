@@ -10,6 +10,7 @@ try:
 except ImportError:
     fcntl = None  # Windows 无 fcntl，lockf 在 _save_to_file 中静默降级
 
+from ..ott_sdk.pinning import is_valid_repo_ref, pinned_manifest_url
 from ..ott_sdk.trust import (
     TRUST_STATES,
     decide_user_confirm,
@@ -206,6 +207,10 @@ class SourceRepoEntry:
     refresh_ttl_seconds: int = 86400
     etag: str = ""
     added_at: str = ""
+    # D2 订阅 tag 钉扎（ADR-416）：钉扎的 git ref（tag / 分支 / commit
+    # SHA，单段）。空串 = 不钉扎，跟随订阅 URL 自带的 ref。仅
+    # raw.githubusercontent.com 形态的 URL 可钉扎（见 ott_sdk.pinning）。
+    pinned_ref: str = ""
     # TUF-lite（ADR-011 Phase 3.6）防回滚链参照：最近一次已接受 manifest 的
     # sha256（canonical JSON）。空串 = 未建立链（首次拉取/旧配置升级）。
     last_snapshot_hash: str = ""
@@ -233,6 +238,12 @@ class SourceRepoEntry:
             self.added_at = ""
         if not isinstance(self.last_snapshot_hash, str):
             self.last_snapshot_hash = ""
+        # 钉扎值只做语法校验（非法 → 空串 = 不钉扎）：URL 形态是否可钉扎
+        # 由 set_source_repo_pinned_ref 在写入时判定，配置加载不丢弃。
+        if not isinstance(self.pinned_ref, str) or not is_valid_repo_ref(
+            self.pinned_ref
+        ):
+            self.pinned_ref = ""
 
 
 @dataclass
@@ -1051,6 +1062,7 @@ class RuntimeConfig:
                     ),
                     etag=cls._safe_str(item.get("etag"), ""),
                     added_at=cls._safe_str(item.get("added_at"), ""),
+                    pinned_ref=cls._safe_str(item.get("pinned_ref"), ""),
                     last_snapshot_hash=cls._safe_str(
                         item.get("last_snapshot_hash"), ""
                     ),
@@ -1242,6 +1254,34 @@ class RuntimeConfig:
                 repo.enabled = enabled
                 self._save_to_file()
                 return
+
+    def set_source_repo_pinned_ref(self, url: str, ref: str) -> bool:
+        """设置/清除一条订阅的 tag 钉扎并持久化（D2，ADR-416）。
+
+        - ref 为空串 → 清除钉扎（恢复跟随订阅 URL 自带的 ref）；
+        - ref 非法（见 ott_sdk.pinning.is_valid_repo_ref）→ 拒绝，不写盘；
+        - URL 不是 raw.githubusercontent.com 形态（钉扎不可改写其 ref
+          段，见 ott_sdk.pinning.pinned_manifest_url）→ 拒绝，不写盘；
+        - 订阅不存在 → 拒绝。
+        成功返回 True。钉扎变更即换拉取地址：旧 etag 属于旧地址的
+        响应，清除以防对新地址误发条件请求；钉扎后的快照链按钉扎
+        地址独立计算（见 RepoManifestCache），不碰 last_snapshot_hash。
+        """
+        url = url.strip().rstrip("/") if url else ""
+        ref = ref.strip() if isinstance(ref, str) else ""
+        if ref and not is_valid_repo_ref(ref):
+            return False
+        for repo in self.source_repos.repos:
+            if repo.url == url:
+                if ref and pinned_manifest_url(url, ref) is None:
+                    return False
+                if repo.pinned_ref == ref:
+                    return True
+                repo.pinned_ref = ref
+                repo.etag = ""
+                self._save_to_file()
+                return True
+        return False
 
     def set_source_refresh_override(
         self, authority: str, mode: str, interval_seconds: int = 0
@@ -1489,6 +1529,7 @@ class RuntimeConfig:
                     "refresh_ttl_seconds": repo.refresh_ttl_seconds,
                     **({"etag": repo.etag} if repo.etag else {}),
                     **({"added_at": repo.added_at} if repo.added_at else {}),
+                    **({"pinned_ref": repo.pinned_ref} if repo.pinned_ref else {}),
                     **(
                         {"last_snapshot_hash": repo.last_snapshot_hash}
                         if repo.last_snapshot_hash

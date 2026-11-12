@@ -174,6 +174,35 @@ class RegistryAdapter(QObject):
                 f"添加订阅失败：{GlobalExceptionHandler.handle(e)}"
             )
 
+    @Slot(str, str)
+    def setRepoPinnedRef(self, url: str, ref: str) -> None:
+        """设置/清除一条订阅的 tag 钉扎（D2，ADR-416）并刷新列表。
+
+        空 ref = 清除钉扎；非法 ref 或 URL 形态不支持钉扎时
+        set_source_repo_pinned_ref 返回 False，报失败不刷新。
+        钉扎变更后强制重拉该订阅（新地址即新缓存槽）。
+        """
+        url = (url or "").strip().rstrip("/")
+        try:
+            ok = (
+                self._runtime_config.set_source_repo_pinned_ref(url, ref or "")
+                if self._runtime_config is not None
+                else False
+            )
+            if not ok:
+                self.reposLoadFailed.emit(
+                    "无法设置钉扎：订阅不存在、钉扎值非法，或该订阅地址不支持钉扎"
+                    "（仅 raw.githubusercontent.com 地址可钉扎）"
+                )
+                return
+            log_info(f"[RegistryAdapter] 设置订阅钉扎: {url} -> {ref or '（清除）'}")
+            self.refreshRepos()
+            self._materialize_repo_async(url)
+        except Exception as e:
+            self.reposLoadFailed.emit(
+                f"设置钉扎失败：{GlobalExceptionHandler.handle(e)}"
+            )
+
     @Slot(str)
     def removeRepo(self, url: str) -> None:
         """移除一条订阅（连带清理其快照残留）并刷新列表。"""
@@ -186,13 +215,19 @@ class RegistryAdapter(QObject):
                 if self._catalog is not None
                 else ""
             )
+            pinned_ref = ""
+            if self._runtime_config is not None:
+                for repo in self._runtime_config.source_repos.repos:
+                    if repo.url == url:
+                        pinned_ref = repo.pinned_ref
+                        break
             removed = (
                 self._runtime_config.remove_source_repo(url)
                 if self._runtime_config is not None
                 else False
             )
             if removed:
-                self._manifest_cache.clear_cache(url)
+                self._manifest_cache.clear_cache(url, pinned_ref=pinned_ref)
                 if self._catalog is not None:
                     # 按快照归属清理（禁用后再删除时 repo_id 反查为空也能清干净）
                     self._catalog.remove_repo(repo_id, url)

@@ -605,6 +605,7 @@ def repo_summary(
     trust_state: str,
     added_at: str,
     manifest: dict | None,
+    pinned_ref: str = "",
 ) -> dict:
     """单个订阅源的 list_repos 摘要 dict（供 UI 订阅管理使用）。
 
@@ -626,6 +627,7 @@ def repo_summary(
             "enabled": False,
             "trust_state": trust_state,
             "added_at": added_at,
+            "pinned_ref": pinned_ref,
             "loaded": False,
             "name": "",
             "description": "",
@@ -646,6 +648,7 @@ def repo_summary(
             "enabled": enabled,
             "trust_state": trust_state,
             "added_at": added_at,
+            "pinned_ref": pinned_ref,
             "loaded": True,
             "name": manifest.get("name", ""),
             "description": manifest.get("description", ""),
@@ -666,6 +669,7 @@ def repo_summary(
         "enabled": enabled,
         "trust_state": trust_state,
         "added_at": added_at,
+        "pinned_ref": pinned_ref,
         "loaded": manifest is not None,
         "name": manifest.get("name", "") if manifest else "",
         "description": manifest.get("description", "") if manifest else "",

@@ -19,6 +19,7 @@ def test_repo_summary_disabled_branch_ignores_manifest():
         "enabled": False,
         "trust_state": "pending",
         "added_at": "2026-10-01",
+        "pinned_ref": "",
         "loaded": False,
         "name": "",
         "description": "",
@@ -49,6 +50,7 @@ def test_repo_summary_incompatible_branch_key_set():
         "enabled": True,
         "trust_state": "verified",
         "added_at": "2026-10-01",
+        "pinned_ref": "",
         "loaded": True,
         "name": "N",
         "description": "d",
@@ -89,6 +91,7 @@ def test_repo_summary_normal_branch_fields_and_counts():
         "enabled": True,
         "trust_state": "verified",
         "added_at": "2026-10-01",
+        "pinned_ref": "",
         "loaded": True,
         "name": "N",
         "description": "d",
@@ -120,6 +123,7 @@ def test_repo_summary_failed_load_branch():
         "enabled": True,
         "trust_state": "pending",
         "added_at": "2026-10-01",
+        "pinned_ref": "",
         "loaded": False,
         "name": "",
         "description": "",
@@ -144,3 +148,26 @@ def test_repo_summary_defaults_and_does_not_mutate_input():
     assert result["authorities"] == ["a"]
     assert result["instance_count"] == 1
     assert manifest == {"sources": sources}
+
+
+def test_repo_summary_carries_pinned_ref():
+    """D2 钉扎（ADR-416）：摘要透传 pinned_ref，供订阅管理 UI 展示。"""
+    manifest = {"name": "N", "repo_id": "r1"}
+    result = repo_summary(
+        "https://a.example/repo",
+        True,
+        "verified",
+        "",
+        manifest,
+        pinned_ref="v1.2.3",
+    )
+    assert result["pinned_ref"] == "v1.2.3"
+    disabled = repo_summary(
+        "https://a.example/repo",
+        False,
+        "verified",
+        "",
+        manifest,
+        pinned_ref="v1.2.3",
+    )
+    assert disabled["pinned_ref"] == "v1.2.3"

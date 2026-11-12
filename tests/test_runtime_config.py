@@ -1624,3 +1624,72 @@ class TestSourceRefreshOverrides:
             "mode": "interval",
             "interval_seconds": 3600,
         }
+
+
+def test_source_repo_pinned_ref_roundtrip(tmp_path):
+    """D2 订阅 tag 钉扎（ADR-416）：pinned_ref 持久化往返。"""
+    path = tmp_path / "config.json"
+    config = RuntimeConfig.load_from_file(str(path))
+    raw_url = (
+        "https://raw.githubusercontent.com/whynusn/ott-source-hub/main/manifest.json"
+    )
+    config.add_source_repo(raw_url)
+    assert config.set_source_repo_pinned_ref(raw_url, "v1.2.3") is True
+
+    config2 = RuntimeConfig.load_from_file(str(path))
+    repo2 = next(r for r in config2.source_repos.repos if r.url == raw_url)
+    assert repo2.pinned_ref == "v1.2.3"
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    saved_repo = next(r for r in saved["source_repos"] if r["url"] == raw_url)
+    assert saved_repo["pinned_ref"] == "v1.2.3"
+
+    # 清除钉扎：字段从 JSON 消失
+    assert config2.set_source_repo_pinned_ref(raw_url, "") is True
+    saved2 = json.loads(path.read_text(encoding="utf-8"))
+    saved_repo2 = next(r for r in saved2["source_repos"] if r["url"] == raw_url)
+    assert "pinned_ref" not in saved_repo2
+
+
+def test_source_repo_pinned_ref_validation(tmp_path):
+    """钉扎值非法 / URL 形态不支持钉扎 / 订阅不存在 → 拒绝，不写盘。"""
+    path = tmp_path / "config.json"
+    config = RuntimeConfig.load_from_file(str(path))
+    raw_url = (
+        "https://raw.githubusercontent.com/whynusn/ott-source-hub/main/manifest.json"
+    )
+    pages_url = "https://whynusn.github.io/ott-source-hub/manifest.json"
+    config.add_source_repo(raw_url)
+    config.add_source_repo(pages_url)
+
+    assert config.set_source_repo_pinned_ref(raw_url, "feature/x") is False
+    assert config.set_source_repo_pinned_ref(raw_url, "a..b") is False
+    assert config.set_source_repo_pinned_ref(pages_url, "v1.2.3") is False
+    assert config.set_source_repo_pinned_ref("https://nope.org/r.json", "v1") is False
+    repo = next(r for r in config.source_repos.repos if r.url == raw_url)
+    assert repo.pinned_ref == ""
+
+    # 钉扎变更清除旧 etag（属于旧地址的响应）
+    repo.etag = '"old-etag"'
+    assert config.set_source_repo_pinned_ref(raw_url, "v1.2.3") is True
+    assert repo.etag == ""
+
+
+def test_source_repo_pinned_ref_invalid_in_config_file_is_dropped(tmp_path):
+    """配置文件里手写的非法钉扎值加载时丢弃（不钉扎）。"""
+    path = tmp_path / "config.json"
+    path.write_text(
+        json.dumps(
+            {
+                "source_repos": [
+                    {
+                        "url": "https://raw.githubusercontent.com/a/b/main/m.json",
+                        "pinned_ref": "bad/ref",
+                    }
+                ]
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    config = RuntimeConfig.load_from_file(str(path))
+    assert config.source_repos.repos[0].pinned_ref == ""

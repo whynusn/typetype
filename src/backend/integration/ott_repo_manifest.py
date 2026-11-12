@@ -41,6 +41,7 @@ from ..ott_sdk.manifest import (
     validate_repo_manifest,
     verify_manifest_signature,
 )
+from ..ott_sdk.pinning import effective_manifest_url
 from ..ott_sdk.trust import decide_manifest_trust
 
 __all__ = [
@@ -78,10 +79,15 @@ class RepoManifestCache:
         self._refresh_locks_lock = threading.Lock()
 
     def get_manifest(self, repo: SourceRepoEntry) -> dict | None:
-        """获取 manifest：fresh 命中直接返回；stale 命中返回缓存并触发后台刷新。"""
+        """获取 manifest：fresh 命中直接返回；stale 命中返回缓存并触发后台刷新。
+
+        D2 钉扎（ADR-416）：拉取地址与缓存键均按钉扎后的 effective URL
+        派生——同一订阅的不同钉扎各占一个缓存槽，互不污染；钉扎的
+        回滚参照只看本钉扎槽的缓存（见 _snapshot_reference_hash）。
+        """
         if not repo.url:
             return None
-        cache_key = repo_cache_key(repo.url)
+        cache_key = repo_cache_key(self._effective_url(repo))
         cached = self._read_validated_cache(cache_key)
         if cached is not None:
             # TTL 过期或 manifest 自身 expires_at 过期（TUF-lite）都算 stale：
@@ -108,8 +114,18 @@ class RepoManifestCache:
         """强制刷新 manifest（忽略缓存）。"""
         if not repo.url:
             return None
-        cache_key = repo_cache_key(repo.url)
+        cache_key = repo_cache_key(self._effective_url(repo))
         return self._fetch_and_cache(cache_key, repo)
+
+    @staticmethod
+    def _effective_url(repo: SourceRepoEntry) -> str:
+        """订阅实际拉取的 manifest URL（钉扎后地址，否则原地址）。"""
+        return effective_manifest_url(repo.url, repo.pinned_ref)
+
+    @staticmethod
+    def _effective_etag(repo: SourceRepoEntry) -> str:
+        """条件请求用的 etag：钉扎时 etag 属于旧地址的响应，不得复用。"""
+        return "" if repo.pinned_ref else repo.etag
 
     def _fetch_and_cache(self, cache_key: str, repo: SourceRepoEntry) -> dict | None:
         data, etag = self._fetch_manifest_with_mirrors(repo, cache_key)
@@ -167,9 +183,11 @@ class RepoManifestCache:
                 f"{redact_url(repo.url)}"
             )
             return False, self._read_validated_cache(cache_key)
-        # 接受：缓存网络原始内容（字节口径与生产方一致），推进链参照
+        # 接受：缓存网络原始内容（字节口径与生产方一致），推进链参照。
+        # D2 钉扎：钉扎槽的 etag / 快照参照属于钉扎地址，不写入订阅的
+        # 全局字段（否则解钉后 etag 误发给原地址、快照链串槽）。
         self._write_cache(cache_key, data)
-        if self._runtime_config is not None:
+        if self._runtime_config is not None and not repo.pinned_ref:
             self._runtime_config.update_source_repo_refresh(
                 repo.url,
                 etag=etag,
@@ -182,18 +200,21 @@ class RepoManifestCache:
     def _fetch_manifest_with_mirrors(
         self, repo: SourceRepoEntry, cache_key: str
     ) -> tuple[dict | None, str]:
+        effective_url = self._effective_url(repo)
+        effective_etag = self._effective_etag(repo)
         if self._router is not None:
             return self._fetch_manifest_routed(repo, cache_key)
-        data, etag = self._fetch_manifest(repo.url, cache_key, repo.etag)
+        data, etag = self._fetch_manifest(effective_url, cache_key, effective_etag)
         if data is not None:
             return data, etag
         cached = self._read_validated_cache(cache_key)
         if not cached:
             # 首次拉取失败（无缓存可镜像）：尝试 jsDelivr CDN 降级，
-            # 兜底 GitHub raw 直连超时（2026-08-13 实测）。
-            fallback = to_jsdelivr_url(repo.url)
+            # 兜底 GitHub raw 直连超时（2026-08-13 实测）。钉扎地址的
+            # jsDelivr 映射自带钉扎 ref（cdn.jsdelivr.net/gh/...@ref/...）。
+            fallback = to_jsdelivr_url(effective_url)
             if fallback:
-                data, etag = self._fetch_manifest(fallback, cache_key, repo.etag)
+                data, etag = self._fetch_manifest(fallback, cache_key, effective_etag)
                 if data is not None:
                     log_info(
                         f"[RepoManifest] 主地址失败，jsDelivr CDN 命中: "
@@ -205,9 +226,13 @@ class RepoManifestCache:
             if not isinstance(mirror, dict):
                 continue
             url = str(mirror.get("url") or "")
-            if not url.startswith(("http://", "https://")) or url == repo.url:
+            if (
+                not url.startswith(("http://", "https://"))
+                or url == repo.url
+                or url == effective_url
+            ):
                 continue
-            data, etag = self._fetch_manifest(url, cache_key, repo.etag)
+            data, etag = self._fetch_manifest(url, cache_key, effective_etag)
             if data is not None:
                 log_info(f"[RepoManifest] 主地址失败，镜像命中: {redact_url(url)}")
                 return data, etag
@@ -217,9 +242,12 @@ class RepoManifestCache:
         self, repo: SourceRepoEntry, cache_key: str
     ) -> tuple[dict | None, str]:
         """智能路由版 manifest 拉取：候选 = 原始 + jsDelivr + 已缓存镜像，
-        按实时延迟/连通性排序逐个尝试（记录回写统计）。file:// 直读本地。"""
+        按实时延迟/连通性排序逐个尝试（记录回写统计）。file:// 直读本地。
+        钉扎时候选以钉扎后的 effective URL 派生。"""
         if repo.url.startswith("file://"):
             return self._fetch_manifest(repo.url, cache_key, repo.etag)
+        effective_url = self._effective_url(repo)
+        effective_etag = self._effective_etag(repo)
         cached = self._read_validated_cache(cache_key)
         mirrors: list[str] = []
         if cached:
@@ -229,15 +257,21 @@ class RepoManifestCache:
                 url = str(mirror.get("url") or "")
                 if url.startswith(("http://", "https://")) and url != repo.url:
                     mirrors.append(url)
-        candidates = self._router.ordered_candidates(repo.url, mirrors=mirrors or None)
+        candidates = self._router.ordered_candidates(
+            effective_url, mirrors=mirrors or None
+        )
         for url in candidates:
             t0 = time.monotonic()
-            data, etag = self._fetch_manifest(url, cache_key, repo.etag)
+            data, etag = self._fetch_manifest(url, cache_key, effective_etag)
             self._router.record(url, ok=data is not None, latency=time.monotonic() - t0)
             if data is not None:
                 log_info(
                     f"[RepoManifest] 智能路由命中: {redact_url(url)}"
-                    + (f"（主地址 {redact_url(repo.url)}）" if url != repo.url else "")
+                    + (
+                        f"（主地址 {redact_url(effective_url)}）"
+                        if url != effective_url
+                        else ""
+                    )
                 )
                 return data, etag
         return None, ""
@@ -439,7 +473,15 @@ class RepoManifestCache:
 
         优先 repo.last_snapshot_hash（持久化，跨缓存清空存活）；为空且缓存
         存在时从缓存回填计算（升级兼容：老缓存无该字段）。两者皆空 → 无参照。
+        D2 钉扎：钉扎槽的链参照只看本钉扎槽的缓存——全局
+        last_snapshot_hash 属于未钉扎地址，钉扎后沿用它会把“钉回旧
+        tag”误判为回滚；钉扎时 _accept_manifest 也不写该字段。
         """
+        if repo.pinned_ref:
+            cached = self._read_cache(cache_key)
+            if cached is not None:
+                return manifest_hash(cached)
+            return ""
         if repo.last_snapshot_hash:
             return repo.last_snapshot_hash
         cached = self._read_cache(cache_key)
@@ -472,8 +514,12 @@ class RepoManifestCache:
                 return True
         return False
 
-    def clear_cache(self, url: str | None = None) -> None:
-        """清除缓存。url 为 None 全部清除，否则只清除指定 repo。"""
+    def clear_cache(self, url: str | None = None, pinned_ref: str = "") -> None:
+        """清除缓存。url 为 None 全部清除，否则只清除指定 repo。
+
+        钉扎订阅的缓存键按钉扎后地址派生：传 pinned_ref 时连同钉扎槽
+        一并清除（删除订阅时 adapter 负责传入当前钉扎值）。
+        """
         import shutil
 
         try:
@@ -482,9 +528,13 @@ class RepoManifestCache:
                     shutil.rmtree(self._cache_dir)
                     self._cache_dir.mkdir(parents=True, exist_ok=True)
             else:
-                path = self.cache_path(repo_cache_key(url))
-                if path.exists():
-                    path.unlink()
+                keys = {repo_cache_key(url)}
+                if pinned_ref:
+                    keys.add(repo_cache_key(effective_manifest_url(url, pinned_ref)))
+                for key in keys:
+                    path = self.cache_path(key)
+                    if path.exists():
+                        path.unlink()
         except OSError:
             log_warning("[RepoManifest] 清除缓存失败")
 
