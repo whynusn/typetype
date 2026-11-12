@@ -1,7 +1,9 @@
 // HubRegistryDiscoveryDialog.qml — 联邦注册表发现页对话框（D1-part2）
 // 客户端发现页只读展示：打开时经 bridge.refreshRegistryIndex() 拉取
 // 注册表索引（ott_sdk.registry 校验 + 验签口径），列出 hub（名称 /
-// 状态 / 描述 / 标签 / 背书数 / manifest 地址），不自动订阅任何东西。
+// 状态 / 描述 / 标签 / 背书数 / 背书人 / 无效背书提示 / manifest 地址），
+// 不自动订阅任何东西。背书数与背书人只取验签通过的（D3-part1 后端已验，
+// D3-part2 本页展示）；无效背书只显示计数、不列名单。
 //
 // 约定与 HubAddRepoDialog 一致：对话框自身的拉取与订阅调用走 bridge
 // 属性（本职操作）；订阅只把 manifest_url 交给既有 bridge.addRepo，
@@ -196,6 +198,26 @@ Dialog {
                     elide: Text.ElideRight
                     text: (modelData.tags || []).join(" · ")
                     visible: (modelData.tags || []).length > 0
+                }
+
+                // D3-part2：背书人明细（只列验签通过的背书人 repo_id）与无效提示。
+                // 无效背书只有计数、没有名单——不给伪造者曝光位，也不让它抬高展示数。
+                Text {
+                    Layout.fillWidth: true
+                    typography: Typography.Caption
+                    color: Theme.currentTheme.colors.textSecondaryColor
+                    elide: Text.ElideRight
+                    text: qsTr("由 %1 背书").arg((modelData.endorsed_by || []).join("、"))
+                    visible: (modelData.endorsed_by || []).length > 0
+                }
+
+                Text {
+                    Layout.fillWidth: true
+                    typography: Typography.Caption
+                    color: Theme.currentTheme.colors.systemCriticalColor
+                    wrapMode: Text.Wrap
+                    text: qsTr("%1 条背书未通过验证，已忽略").arg(modelData.endorsements_invalid || 0)
+                    visible: (modelData.endorsements_invalid || 0) > 0
                 }
 
                 Text {

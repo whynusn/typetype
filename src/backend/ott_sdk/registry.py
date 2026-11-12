@@ -16,7 +16,9 @@
 - 背书数（D3-part1，见 ``ott_sdk.endorsements``）：``RegistryHub.endorsements``
   是**验签通过**的背书数——背书人须为已列 hub、不许自背书、去重、目标指纹
   须与登记一致、签名须验过背书消息。伪造背书只记入
-  ``endorsements_invalid``，不拒绝整份索引、不抬高展示数。
+  ``endorsements_invalid``，不拒绝整份索引、不抬高展示数。背书人名单
+  （D3-part2）：``RegistryHub.endorsed_by`` 是验签通过的背书人 repo_id
+  （已排序），供发现页展示“由谁背书”；无效背书只有计数、没有名单。
 - 抓取：默认标准库 urllib（10 秒超时、1 MB 上限），调用方可注入自己
   的抓取函数；任何抓取/解析失败一律返回 None，不向上传播。
 
@@ -88,9 +90,12 @@ class RegistryHub:
     # 伪造/未知背书人/自背书/重复/指纹过期一律不计入，只留在
     # endorsements_raw / endorsements_invalid 里供复核。客户端展示用
     # 这个数——“被 N 个 hub 背书”里的 N 必须是验过的 N。
+    # endorsed_by（D3-part2）：验签通过的背书人 repo_id（已排序），供发现页
+    # 展示“由谁背书”；无效背书只有计数，没有名单（不给伪造者曝光位）。
     endorsements: int = 0
     endorsements_raw: int = 0
     endorsements_invalid: int = 0
+    endorsed_by: tuple[str, ...] = ()
     maintainer_name: str = ""
 
 
@@ -249,6 +254,7 @@ def parse_registry_index(data: object) -> RegistryIndex:
                 endorsements=summary.verified_count,
                 endorsements_raw=len(raw),
                 endorsements_invalid=summary.invalid,
+                endorsed_by=summary.verified_endorsers,
                 maintainer_name=entry.maintainer_name,
             )
         )
@@ -307,6 +313,7 @@ def registry_hub_to_dict(hub: RegistryHub) -> dict:
         "endorsements": hub.endorsements,
         "endorsements_raw": hub.endorsements_raw,
         "endorsements_invalid": hub.endorsements_invalid,
+        "endorsed_by": list(hub.endorsed_by),
         "maintainer": hub.maintainer_name,
     }
 

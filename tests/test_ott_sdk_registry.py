@@ -196,6 +196,43 @@ def test_index_to_dict_is_qml_ready():
     json.dumps(payload)  # must be JSON-serialisable for the QML bridge
 
 
+def test_index_to_dict_exposes_verified_endorsers_and_invalid_hint():
+    """D3-part2：dict 透传已验背书人名单与无效计数，伪造的只计无效。
+
+    hub-b 带两条背书：hub-a 的真签（用 hub-a 的私钥签背书消息）与
+    hub-c 的伪造签（形状合法但验不过）。展示只能看到 hub-a；伪造的
+    只留 endorsements_invalid 计数，没有名单。
+    """
+    from src.backend.ott_sdk.endorsements import endorsement_message_bytes
+
+    data = _sample_index()
+    key_a = Ed25519PrivateKey.generate()
+    pub_a = key_a.public_key().public_bytes_raw().hex()
+    data["hubs"][0]["pubkey_fingerprint"] = pub_a
+    target = data["hubs"][1]
+    valid_sig = key_a.sign(
+        endorsement_message_bytes(target["repo_id"], target["pubkey_fingerprint"])
+    ).hex()
+    target["endorsements"] = [
+        {"endorser_repo_id": "io.example.hub-a", "signature": valid_sig},
+        {"endorser_repo_id": "io.example.hub-c", "signature": "a" * 128},
+    ]
+    index = parse_registry_index(data)
+    hub_b = [h for h in index.hubs if h.repo_id == "io.example.hub-b"][0]
+    assert hub_b.endorsements == 1
+    assert hub_b.endorsed_by == ("io.example.hub-a",)
+    assert hub_b.endorsements_raw == 2
+    assert hub_b.endorsements_invalid == 1
+    payload = registry_index_to_dict(index)
+    dict_b = [h for h in payload["hubs"] if h["repo_id"] == "io.example.hub-b"][0]
+    assert dict_b["endorsements"] == 1
+    assert dict_b["endorsed_by"] == ["io.example.hub-a"]
+    assert dict_b["endorsements_raw"] == 2
+    assert dict_b["endorsements_invalid"] == 1
+    assert payload["hubs"][0]["endorsed_by"] == []
+    json.dumps(payload)  # must be JSON-serialisable for the QML bridge
+
+
 def test_default_registry_url_points_at_official_hub_repo():
     assert DEFAULT_REGISTRY_URL.startswith(
         "https://raw.githubusercontent.com/whynusn/ott-source-hub/"

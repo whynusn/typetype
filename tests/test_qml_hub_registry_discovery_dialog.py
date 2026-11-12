@@ -2,7 +2,7 @@
 
 无需 Qt 的静态接口交叉检查：HubRegistryDiscoveryDialog 必须是只读
 展示组件——打开时经 bridge 拉取注册表索引、按 hub 列出名称/状态/
-描述/标签/背书数，订阅只把 manifest_url 交给既有 bridge.addRepo
+描述/标签/背书数/背书人/无效背书提示，订阅只把 manifest_url 交给既有 bridge.addRepo
 （仍走 manifest 验签 + TOFU + 显式确认），不自动订阅、不调任何
 写操作（removeRepo / setRepoEnabled / confirmRepoTrust）；入口为
 HubAddRepoDialog 的「浏览注册表」按钮信号，页面只做实例化与接线。
@@ -73,6 +73,11 @@ def test_component_is_read_only_dialog_with_own_state_and_bridge():
     assert "只做发现" in code
     assert "signed-valid" in code and "unsigned" in code
     assert "背书" in code
+    # D3-part2：背书人明细与无效背书提示（只读展示，不新增写操作）。
+    assert "modelData.endorsed_by" in code
+    assert "modelData.endorsements_invalid" in code
+    assert "由 %1 背书" in code
+    assert "未通过验证，已忽略" in code
 
 
 def test_add_repo_dialog_offers_discovery_entry():
