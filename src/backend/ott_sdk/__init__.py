@@ -152,4 +152,9 @@ subscribe / HubSubscription / InstanceClient，把此前各批纯核心组装
 TOFU 信任判定、源枚举、ott-instance 的 Service / Static 双 profile
 条目 / 详情 / 分段；默认传输为标准库 urllib，可注入抓取函数；
 动态源只枚举不执行；至此 Phase 3b 宣告完成，见 ADR-071）。
+及 ott_sdk.registry（D1-part2：联邦注册表索引只读客户端——
+parse_registry_index / signature_status / list_hubs /
+fetch_registry_index / registry_index_to_dict：只读解析、校验、验签、
+列出，不订阅、不写盘、不改信任状态；trust.required=true 且签名无效/
+缺失时整份拒绝；抓取默认标准库 urllib，可注入抓取函数；见 ADR-415）。
 """

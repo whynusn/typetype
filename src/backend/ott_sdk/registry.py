@@ -1,0 +1,312 @@
+"""OTT SDK：联邦注册表索引只读客户端（D1-part2）。
+
+解析并列出注册表索引（``registry.json``）里的 hub，供客户端发现页
+只读展示。本模块是“发现”层，不是“信任”层：
+
+- 只读：解析、校验、排序、列出；不订阅、不写盘、不改任何信任状态。
+  订阅仍走既有流程（``hub_client.subscribe`` + TOFU + 用户显式确认）。
+- 签名判定：索引自带的 ``trust`` 签名按 manifest 同口径验签（去掉
+  trust 后的 canonical JSON，见 ``ott_sdk.manifest``）；``trust.required``
+  为 true 且签名无效/缺失时，整份索引拒绝（``fetch_registry_index``
+  返回 None）。为 false 时照常展示，调用方凭 ``signature_status``
+  标注“未签名”。
+- 排序：active 在前，unmaintained 在后（降级展示）；suspended 默认
+  不列出（除名只改索引、不删对方仓库，见 hub 仓 TAKEDOWN.md），调用
+  方显式要求时才返回。
+- 抓取：默认标准库 urllib（10 秒超时、1 MB 上限），调用方可注入自己
+  的抓取函数；任何抓取/解析失败一律返回 None，不向上传播。
+
+校验口径与 hub 仓 ``tools/registry_check.py`` 一一对应（必填字段、
+https manifest_url、64 位 hex 公钥指纹、128 位 hex 签名、状态枚举、
+repo_id 去重），索引在发布时已过同一道门，客户端再验一遍是纵深防御。
+"""
+
+from __future__ import annotations
+
+import json
+import urllib.error
+import urllib.request
+from collections.abc import Callable
+from dataclasses import dataclass
+
+from .manifest import verify_manifest_signature
+
+REGISTRY_PROTOCOL = "ott-registry"
+REGISTRY_VERSION = "1.0"
+DEFAULT_REGISTRY_URL = "https://raw.githubusercontent.com/whynusn/ott-source-hub/main/registry/registry.json"
+MAX_REGISTRY_BYTES = 1_000_000
+
+REGISTRY_STATUSES: frozenset[str] = frozenset({"active", "suspended", "unmaintained"})
+
+# 签名状态取值（RegistryIndex.signature_status 的全部合法值）。
+SIGNATURE_STATUSES: frozenset[str] = frozenset(
+    {"signed-valid", "signed-invalid", "unsigned"}
+)
+
+FetchJson = Callable[[str], dict | None]
+
+
+class RegistryError(ValueError):
+    """注册表索引形状非法（字段缺失、格式错误、repo_id 重复等）。"""
+
+
+def _is_https_url(value: object) -> bool:
+    return (
+        isinstance(value, str)
+        and value.startswith("https://")
+        and len(value) > len("https://")
+    )
+
+
+def _is_hex(value: object, length: int) -> bool:
+    return (
+        isinstance(value, str)
+        and len(value) == length
+        and all(c in "0123456789abcdef" for c in value)
+    )
+
+
+@dataclass(frozen=True)
+class RegistryHub:
+    """注册表里的一条 hub（只读快照，不含任何信任判定）。"""
+
+    repo_id: str
+    name: str
+    manifest_url: str
+    pubkey_fingerprint: str
+    status: str
+    description: str = ""
+    tags: tuple[str, ...] = ()
+    languages: tuple[str, ...] = ()
+    mirrors: tuple[str, ...] = ()
+    endorsements: int = 0
+    maintainer_name: str = ""
+
+
+@dataclass(frozen=True)
+class RegistryIndex:
+    """一份解析通过的注册表索引。"""
+
+    registry_id: str
+    name: str
+    updated_at: str
+    hubs: tuple[RegistryHub, ...]
+    trust_required: bool
+    signature_status: str
+
+
+def _parse_hub(data: object, index: int) -> RegistryHub:
+    if not isinstance(data, dict):
+        raise RegistryError(f"hubs[{index}]: not an object")
+    for field in ("repo_id", "name", "manifest_url", "pubkey_fingerprint", "status"):
+        if field not in data:
+            raise RegistryError(f"hubs[{index}]: missing required field {field!r}")
+    if not _is_https_url(data.get("manifest_url")):
+        raise RegistryError(f"hubs[{index}]: manifest_url must be an https URL")
+    if not _is_hex(data.get("pubkey_fingerprint"), 64):
+        raise RegistryError(
+            f"hubs[{index}]: pubkey_fingerprint must be 64 lowercase hex chars"
+        )
+    status = data.get("status")
+    if status not in REGISTRY_STATUSES:
+        raise RegistryError(
+            f"hubs[{index}]: status must be one of {sorted(REGISTRY_STATUSES)}"
+        )
+    mirrors = data.get("mirrors", [])
+    if not isinstance(mirrors, list) or any(not _is_https_url(m) for m in mirrors):
+        raise RegistryError(f"hubs[{index}]: mirrors must be https URLs")
+    endorsements = data.get("endorsements", [])
+    if not isinstance(endorsements, list):
+        raise RegistryError(f"hubs[{index}]: endorsements must be a list")
+    for j, end in enumerate(endorsements):
+        if (
+            not isinstance(end, dict)
+            or "endorser_repo_id" not in end
+            or "signature" not in end
+        ):
+            raise RegistryError(
+                f"hubs[{index}] endorsements[{j}]: needs endorser_repo_id and signature"
+            )
+        if not _is_hex(end["signature"], 128):
+            raise RegistryError(
+                f"hubs[{index}] endorsements[{j}]: signature must be 128 lowercase hex chars"
+            )
+    maintainer = data.get("maintainer", {})
+    if not isinstance(maintainer, dict):
+        raise RegistryError(f"hubs[{index}]: maintainer must be an object")
+    return RegistryHub(
+        repo_id=str(data["repo_id"]),
+        name=str(data["name"]),
+        manifest_url=str(data["manifest_url"]),
+        pubkey_fingerprint=str(data["pubkey_fingerprint"]),
+        status=str(status),
+        description=str(data.get("description", "") or ""),
+        tags=tuple(str(t) for t in data.get("tags", []) if isinstance(t, str)),
+        languages=tuple(
+            str(t) for t in data.get("languages", []) if isinstance(t, str)
+        ),
+        mirrors=tuple(str(m) for m in mirrors),
+        endorsements=len(endorsements),
+        maintainer_name=str(maintainer.get("name", "") or ""),
+    )
+
+
+def signature_status(data: dict) -> str:
+    """判定一份索引字典的签名状态（不抛异常，形状错误也只返回状态）。
+
+    ``signed-valid`` / ``signed-invalid`` / ``unsigned``。验签口径与
+    manifest 一致：去掉 trust 后的 canonical JSON。
+    """
+    trust = data.get("trust")
+    if not isinstance(trust, dict):
+        return "unsigned"
+    pubkey = trust.get("pubkey")
+    sig = trust.get("signature")
+    if not pubkey or not sig:
+        return "unsigned"
+    try:
+        valid = verify_manifest_signature(data, str(pubkey), str(sig))
+    except Exception:
+        return "signed-invalid"
+    return "signed-valid" if valid else "signed-invalid"
+
+
+def parse_registry_index(data: object) -> RegistryIndex:
+    """解析并校验一份注册表索引字典；非法时 raise RegistryError。"""
+    if not isinstance(data, dict):
+        raise RegistryError("registry root: not an object")
+    for field in (
+        "protocol",
+        "version",
+        "type",
+        "registry_id",
+        "name",
+        "updated_at",
+        "hubs",
+    ):
+        if field not in data:
+            raise RegistryError(f"missing required field {field!r}")
+    if data.get("protocol") != REGISTRY_PROTOCOL:
+        raise RegistryError("protocol must be 'ott-registry'")
+    if data.get("version") != REGISTRY_VERSION:
+        raise RegistryError("version must be '1.0'")
+    if data.get("type") != "registry":
+        raise RegistryError("type must be 'registry'")
+    hubs = data.get("hubs")
+    if not isinstance(hubs, list) or not hubs:
+        raise RegistryError("hubs must be a non-empty list")
+    seen: set[str] = set()
+    parsed: list[RegistryHub] = []
+    for i, hub in enumerate(hubs):
+        entry = _parse_hub(hub, i)
+        if entry.repo_id in seen:
+            raise RegistryError(f"hubs[{i}]: duplicate repo_id {entry.repo_id!r}")
+        seen.add(entry.repo_id)
+        parsed.append(entry)
+    trust = data.get("trust")
+    trust_required = False
+    if trust is not None:
+        if not isinstance(trust, dict):
+            raise RegistryError("trust must be an object")
+        pubkey = trust.get("pubkey")
+        if pubkey is not None and not _is_hex(pubkey, 64):
+            raise RegistryError("trust.pubkey must be 64 lowercase hex chars")
+        sig = trust.get("signature")
+        if sig is not None and not _is_hex(sig, 128):
+            raise RegistryError("trust.signature must be 128 lowercase hex chars")
+        if trust.get("required") is True and not (pubkey and sig):
+            raise RegistryError(
+                "trust.required is true but pubkey/signature is missing"
+            )
+        trust_required = bool(trust.get("required", False))
+    return RegistryIndex(
+        registry_id=str(data["registry_id"]),
+        name=str(data["name"]),
+        updated_at=str(data["updated_at"]),
+        hubs=tuple(parsed),
+        trust_required=trust_required,
+        signature_status=signature_status(data),
+    )
+
+
+def list_hubs(
+    index: RegistryIndex, *, include_suspended: bool = False
+) -> list[RegistryHub]:
+    """列出可展示的 hub：active 在前，unmaintained 在后。
+
+    suspended 默认不列出（除名只改索引，客户端隐藏并提示已订阅用户复核）；
+    ``include_suspended=True`` 时排在最后，仅供复核/审计用。
+    """
+    rank = {"active": 0, "unmaintained": 1, "suspended": 2}
+    hubs = [h for h in index.hubs if include_suspended or h.status != "suspended"]
+    return sorted(hubs, key=lambda h: (rank[h.status], h.repo_id))
+
+
+def registry_hub_to_dict(hub: RegistryHub) -> dict:
+    """hub → QML/JSON 可用的 plain dict（只读快照，不含信任判定）。"""
+    return {
+        "repo_id": hub.repo_id,
+        "name": hub.name,
+        "manifest_url": hub.manifest_url,
+        "pubkey_fingerprint": hub.pubkey_fingerprint,
+        "status": hub.status,
+        "description": hub.description,
+        "tags": list(hub.tags),
+        "languages": list(hub.languages),
+        "mirrors": list(hub.mirrors),
+        "endorsements": hub.endorsements,
+        "maintainer": hub.maintainer_name,
+    }
+
+
+def registry_index_to_dict(index: RegistryIndex) -> dict:
+    """索引 → QML/JSON 可用的 plain dict（含签名状态与 hub 列表）。"""
+    return {
+        "registry_id": index.registry_id,
+        "name": index.name,
+        "updated_at": index.updated_at,
+        "trust_required": index.trust_required,
+        "signature_status": index.signature_status,
+        "hubs": [registry_hub_to_dict(h) for h in list_hubs(index)],
+    }
+
+
+def default_fetch_registry_json(url: str) -> dict | None:
+    """默认抓取：标准库 urllib，10 秒超时、1 MB 上限；失败返回 None。"""
+    try:
+        with urllib.request.urlopen(url, timeout=10) as response:
+            raw = response.read()
+    except (OSError, ValueError, urllib.error.URLError):
+        return None
+    if len(raw) > MAX_REGISTRY_BYTES:
+        return None
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def fetch_registry_index(
+    url: str = DEFAULT_REGISTRY_URL,
+    fetch_json: FetchJson | None = None,
+) -> RegistryIndex | None:
+    """拉取并解析一份注册表索引；任何失败返回 None。
+
+    ``trust.required`` 为 true 且签名无效/缺失时整份拒绝（返回 None）；
+    为 false 时接受并由 ``signature_status`` 标注签名状态，调用方展示。
+    """
+    fetch = fetch_json or default_fetch_registry_json
+    try:
+        data = fetch(url)
+    except Exception:
+        return None
+    if not isinstance(data, dict):
+        return None
+    try:
+        index = parse_registry_index(data)
+    except RegistryError:
+        return None
+    if index.trust_required and index.signature_status != "signed-valid":
+        return None
+    return index

@@ -5,6 +5,7 @@
 - 暴露订阅列表（含 manifest 摘要）供 UI 展示
 - 管理订阅的增删改、启用/禁用、手动刷新
 - 加载联邦聚合的全部条目（ OttTextProvider 的入口点）
+- 拉取联邦注册表索引供发现页只读展示（D1-part2：只列出、不订阅）
 
 所有耗时操作（manifest 拉取、订阅列表含加载态）均走后台 Worker。
 """
@@ -17,11 +18,18 @@ from typing import TYPE_CHECKING
 from PySide6.QtCore import QObject, QThreadPool, QTimer, Signal, Slot
 
 from ...application.exception_handler import GlobalExceptionHandler
+from ...ott_sdk.registry import (
+    DEFAULT_REGISTRY_URL,
+    MAX_REGISTRY_BYTES,
+    fetch_registry_index,
+    registry_index_to_dict,
+)
 from ...utils.logger import log_info, log_warning
 from ...workers.base_worker import WorkerReleaseProxy, retain_worker
 
 if TYPE_CHECKING:
     from ...config.runtime_config import RuntimeConfig
+    from ...integration.ott_cached_fetcher import OttCachedFetcher
     from ...integration.ott_federation_provider import OttFederationProvider
     from ...integration.ott_repo_manifest import RepoManifestCache
     from ...application.services.snapshot_catalog_service import SnapshotCatalogService
@@ -46,6 +54,11 @@ class RegistryAdapter(QObject):
     entriesLoaded = Signal(list)  # list of entry dicts
     entriesLoadFailed = Signal(str)
     entriesLoadingChanged = Signal()
+    # 联邦注册表索引（发现页只读展示，D1-part2）：payload 为
+    # ott_sdk.registry.registry_index_to_dict() 的 plain dict。
+    registryIndexLoaded = Signal(object)
+    registryIndexFailed = Signal(str)
+    registryIndexLoadingChanged = Signal()
     refreshingRepoChanged = Signal()  # 订阅源（repo）级刷新进行中（组头动画）
     refreshingAuthorityChanged = Signal()  # 源（authority）级刷新进行中（组头动画）
     refreshingAuthoritiesChanged = Signal()  # 并发源级刷新集合变化
@@ -57,6 +70,8 @@ class RegistryAdapter(QObject):
         manifest_cache: "RepoManifestCache",
         runtime_config: "RuntimeConfig | None" = None,
         catalog: "SnapshotCatalogService | None" = None,
+        registry_url: str | None = None,
+        registry_fetcher: "OttCachedFetcher | None" = None,
     ) -> None:
         super().__init__()
         self._federation = federation
@@ -64,6 +79,13 @@ class RegistryAdapter(QObject):
         # 订阅配置由 container.py 直接注入本适配器持有，
         # 不穿透 federation 的私有字段（ott_federation_provider 禁改）。
         self._runtime_config = runtime_config
+        # 联邦注册表索引（发现页只读展示，D1-part2）：URL 固定为官方注册表，
+        # 抓取默认走注入的 OttCachedFetcher（缓存层，不直打网络）；未注入时
+        # 回退 ott_sdk.registry 的标准库抓取（测试/CLI 环境）。
+        self._registry_url = (registry_url or DEFAULT_REGISTRY_URL).strip()
+        self._registry_fetcher = registry_fetcher
+        self._registry_loading = False
+        self._registry_cache: dict | None = None
         # 动态源快照目录（SnapshotCatalogService）：快照优先载入 + 单源刷新
         self._catalog = catalog
         self._thread_pool = QThreadPool.globalInstance()
@@ -319,6 +341,70 @@ class RegistryAdapter(QObject):
     @property
     def repos_loading(self) -> bool:
         return self._repos_loading
+
+    # ------------------------------------------------------------------
+    # 注册表发现页（D1-part2：只读展示，不订阅）
+    # ------------------------------------------------------------------
+    # 发现页只读拉取注册表索引（ott_sdk.registry 校验 + 验签口径）：
+    # 抓取走注入的 OttCachedFetcher（缓存层：命中直接返回、过期先给旧值
+    # 后台刷新、force 才绕过缓存读），未注入时回退标准库直抓（测试用）。
+    # 索引 trust.required=true 且签名无效/缺失时整份拒绝（加载失败）；
+    # 未签名时照常展示，payload 的 signature_status 标注 "unsigned"。
+    # 本节不写任何订阅：用户在发现页点“订阅”仍走既有 addRepo 流程
+    # （manifest 验签 + TOFU + 显式确认）。
+
+    @Slot(result=object)
+    def getRegistryIndex(self) -> dict:
+        """返回最近一次加载的注册表索引 payload，未加载过为空 dict。"""
+        return dict(self._registry_cache) if self._registry_cache else {}
+
+    @Slot(bool)
+    def refreshRegistryIndex(self, force: bool = False) -> None:
+        """后台拉取注册表索引（发现页打开 / 手动刷新时调用）。"""
+        if self._registry_loading:
+            return
+        self._set_registry_loading(True)
+        fetcher = self._registry_fetcher
+        url = self._registry_url
+
+        def _load() -> dict:
+            if fetcher is not None:
+                fetch_json = lambda u: fetcher.fetch_json_with_cache(  # noqa: E731
+                    "registry-index", u, max_bytes=MAX_REGISTRY_BYTES, force=force
+                )
+            else:
+                fetch_json = None
+            index = fetch_registry_index(url, fetch_json=fetch_json)
+            if index is None:
+                raise ValueError(
+                    "注册表索引加载失败（网络不可达、索引无效或签名不通过）"
+                )
+            return registry_index_to_dict(index)
+
+        from ...workers.base_worker import BaseWorker
+
+        worker = BaseWorker(task=_load, error_prefix="加载注册表索引失败")
+        worker.signals.succeeded.connect(self._on_registry_index_loaded)
+        worker.signals.failed.connect(self._on_registry_index_failed)
+        self._start_worker(worker)
+
+    def _on_registry_index_loaded(self, payload: dict) -> None:
+        self._set_registry_loading(False)
+        self._registry_cache = dict(payload)
+        self.registryIndexLoaded.emit(payload)
+
+    def _on_registry_index_failed(self, message: str) -> None:
+        self._set_registry_loading(False)
+        self.registryIndexFailed.emit(message)
+
+    def _set_registry_loading(self, loading: bool) -> None:
+        if self._registry_loading != loading:
+            self._registry_loading = loading
+            self.registryIndexLoadingChanged.emit()
+
+    @property
+    def registry_loading(self) -> bool:
+        return self._registry_loading
 
     # ------------------------------------------------------------------
     # 条目加载（进入开源文库：视图永远 = 当前快照存储，零网络）

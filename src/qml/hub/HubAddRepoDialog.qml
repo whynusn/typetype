@@ -39,6 +39,8 @@ Dialog {
 
     // 订阅添加成功（原写页面 statusMessage 并发成功通知，页面接线执行）。
     signal subscriptionAddedRequested()
+    // 浏览注册表（页面接线打开 HubRegistryDiscoveryDialog）。
+    signal discoveryRequested()
     // 预览请求发出 / 预览结果到达（原置页面 repoManifestPreviewLoading
     // 真 / 假，页面接线执行；本组件内只维护 _error / _preview /
     // _directoryRepos 三项自身状态）。
@@ -117,6 +119,12 @@ Dialog {
                     root.previewStartedRequested()
                     root.bridge.previewRepoManifest(addRepoUrlField.text.trim())
                 }
+            }
+
+            Button {
+                text: qsTr("浏览注册表")
+                flat: true
+                onClicked: root.discoveryRequested()
             }
 
             Text {

@@ -3,6 +3,7 @@ HubLaunchHandler 254.0 HubLaunchHandler.qml
 HubBridgeSync 254.0 HubBridgeSync.qml
 HubFederatedSync 254.0 HubFederatedSync.qml
 HubAddRepoDialog 254.0 HubAddRepoDialog.qml
+HubRegistryDiscoveryDialog 254.0 HubRegistryDiscoveryDialog.qml
 HubDeleteArticleDialog 254.0 HubDeleteArticleDialog.qml
 HubRenameArticleDialog 254.0 HubRenameArticleDialog.qml
 HubProgressRestoreDialog 254.0 HubProgressRestoreDialog.qml

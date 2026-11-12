@@ -455,6 +455,15 @@ FluentPage {
         }
         onPreviewStartedRequested: root.repoManifestPreviewLoading = true
         onPreviewFinishedRequested: root.repoManifestPreviewLoading = false
+        onDiscoveryRequested: registryDiscoveryDialog.open()
+    }
+
+    // 发现 Hub（联邦注册表只读展示，见 HubRegistryDiscoveryDialog.qml，
+    // D1-part2）：对话框本体（含索引 Connections）整体迁入组件；页面只做
+    // 实例化、桥接供给与打开接线，不自动订阅。
+    HubRegistryDiscoveryDialog {
+        id: registryDiscoveryDialog
+        bridge: appBridge
     }
 
     // 本地文章管理对话框（见 HubDeleteArticleDialog.qml /

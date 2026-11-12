@@ -198,6 +198,9 @@ class Bridge(QObject):
     reposLoadFailed = Signal(str)
     reposLoadingChanged = Signal()
     repoManifestPreviewed = Signal(object)
+    registryIndexLoaded = Signal(object)  # 注册表索引 payload（发现页只读展示）
+    registryIndexFailed = Signal(str)
+    registryIndexLoadingChanged = Signal()
     registryFederatedEntriesLoaded = Signal(list)  # list of entry dicts
     registryFederatedEntriesLoadFailed = Signal(str)
     registryFederatedEntriesLoadingChanged = Signal()
@@ -700,6 +703,18 @@ class Bridge(QObject):
             if hasattr(self._registry_adapter, "repoManifestPreviewed"):
                 self._registry_adapter.repoManifestPreviewed.connect(
                     self.repoManifestPreviewed.emit
+                )
+            if hasattr(self._registry_adapter, "registryIndexLoaded"):
+                self._registry_adapter.registryIndexLoaded.connect(
+                    self.registryIndexLoaded.emit
+                )
+            if hasattr(self._registry_adapter, "registryIndexFailed"):
+                self._registry_adapter.registryIndexFailed.connect(
+                    self.registryIndexFailed.emit
+                )
+            if hasattr(self._registry_adapter, "registryIndexLoadingChanged"):
+                self._registry_adapter.registryIndexLoadingChanged.connect(
+                    self.registryIndexLoadingChanged.emit
                 )
             self._registry_adapter.reposLoadingChanged.connect(
                 self.reposLoadingChanged.emit
@@ -3686,6 +3701,19 @@ class Bridge(QObject):
         """添加一条源仓库订阅。"""
         if self._registry_adapter:
             self._registry_adapter.addRepo(url)
+
+    @Slot(bool)
+    def refreshRegistryIndex(self, force: bool = False) -> None:
+        """刷新联邦注册表索引（发现页只读展示；force 才绕过缓存读）。"""
+        if self._registry_adapter:
+            self._registry_adapter.refreshRegistryIndex(force)
+
+    @Slot(result=object)
+    def getRegistryIndex(self) -> dict:
+        """返回最近一次加载的注册表索引 payload，未加载过为空 dict。"""
+        if self._registry_adapter:
+            return self._registry_adapter.getRegistryIndex()
+        return {}
 
     @Slot(str)
     def removeRepo(self, url: str) -> None:

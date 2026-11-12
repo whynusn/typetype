@@ -369,6 +369,26 @@ def create_services(infra: Infra, runtime_config: RuntimeConfig) -> Services:
     )
 
 
+def _build_registry_index_fetcher(runtime_config, providers):
+    """发现页注册表索引的缓存抓取器（D1-part2）。
+
+    走 OttCachedFetcher 缓存层（命中直接返回、过期先给旧值、force 才绕过
+    缓存读），缓存目录与订阅 manifest 缓存并列在 registry_cache_dir() 下；
+    路由复用 OTT 与 OTA 共用的 SmartRouteSelector（原始 → jsDelivr 等）。
+    """
+    from ..integration.ott_cached_fetcher import OttCachedFetcher
+    from .app_paths import registry_cache_dir
+    import httpx
+
+    return OttCachedFetcher(
+        config=runtime_config.ott,
+        cache_dir=registry_cache_dir() / "registry-index",
+        http_client=httpx.Client(timeout=10.0, trust_env=False, follow_redirects=False),
+        async_executor=None,
+        router=providers.router,
+    )
+
+
 def create_adapters(
     services: Services,
     gateways: Gateways,
@@ -481,6 +501,7 @@ def create_adapters(
         manifest_cache=providers.manifest_cache,
         runtime_config=runtime_config,
         catalog=snapshot_service,
+        registry_fetcher=_build_registry_index_fetcher(runtime_config, providers),
     )
 
     # Upload text

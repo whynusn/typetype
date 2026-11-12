@@ -160,6 +160,8 @@
 | `rejectRepoTrust` | `(str url)` | 拒绝信任订阅（pending → unverified） |
 | `refreshRepos` | 无 | 重新加载所有订阅的 manifest 摘要（后台 Worker） |
 | `refreshRepo` | `(str url)` | 强制刷新单条订阅的 manifest（后台 Worker） |
+| `refreshRegistryIndex` | `(bool force=False)` | 拉取联邦注册表索引供发现页只读展示（后台 Worker；D1-part2，见 ADR-415） |
+| `getRegistryIndex` | → `dict` | 返回最近一次加载的注册表索引 payload，未加载过为空 dict（D1-part2） |
 | `loadFederatedEntries` | 无 | 加载联邦聚合的全部条目（后台 Worker） |
 | `loadFederatedEntrySegment` | `(str authority, str entryId, str revisionId, int segmentIndex, int segmentSize, int totalChars, int sourceSegmentSize, str title)` | 从联邦聚合加载 OTT 分段文本 |
 | `loadFederatedInlineEntry` | `(str authority, str entryId, str revisionId, str title, dict sliceOptions={})` | 从联邦聚合加载 inline 内容（规则/脚本/桥接源）；`sliceOptions.slice_size > 0` 时按本地分片设置切分，支持 `start_slice` / `restored_progress`，进度 key 为 `ott:{authority}:{entryId}@{revisionId}`；缺省为全文 |
