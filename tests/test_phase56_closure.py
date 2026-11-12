@@ -336,6 +336,8 @@ class TestTrendSpeedCarrierInvariants:
             # totalKeyStrokeCount（周期内各场 keyStrokeCount 原值之和，取整 1 位小数）。
             # Phase 127 演进：趋势项键集自 ADR-401 起恰四十八项，新增逐周期
             # avgSlowestCharTime（周期内各场 slowestCharTime 原值的均值，取整 1 位小数）。
+            # Phase 131 演进：趋势项键集自 ADR-409 起恰四十九项，新增逐周期
+            # avgLongestCorrectStreak（周期内各场 longestCorrectStreak 原值的均值，取整 1 位小数）。
             assert all(
                 set(item)
                 == {
@@ -371,6 +373,7 @@ class TestTrendSpeedCarrierInvariants:
                     "peakKeyStrokeCount",
                     "totalKeyStrokeCount",
                     "avgSlowestCharTime",
+                    "avgLongestCorrectStreak",
                     "avgCodeLength",
                     "avgWordTypingRate",
                     "peakCodeLength",
@@ -464,7 +467,7 @@ class TestTrendChartSpeedMetricToggle:
         # 耗时刻度、正确率刻度与速度刻度一位小数，字数、错误字与正确字
         # 均为整数 "%d"。
         assert (
-            'property string axisLabelFormat: (metricIndex === 16 || metricIndex === 18 || metricIndex === 19) ? "%.2f" : (metricIndex === 1 || metricIndex === 4 || metricIndex === 5 || metricIndex === 7 || metricIndex === 8 || metricIndex === 9 || metricIndex === 10 || metricIndex === 11 || metricIndex === 17 || metricIndex === 20 || metricIndex === 21 || metricIndex === 22 || metricIndex === 23 || metricIndex === 24 || metricIndex === 25 || metricIndex === 26 || metricIndex === 27 || metricIndex === 28 || metricIndex === 29 || metricIndex === 30 || metricIndex === 31 || metricIndex === 32 || metricIndex === 33 || metricIndex === 34 || metricIndex === 35 || metricIndex === 36 || metricIndex === 37 || metricIndex === 38 || metricIndex === 39 || metricIndex === 40 || metricIndex === 41 || metricIndex === 42 || metricIndex === 43 || metricIndex === 44 || metricIndex === 45) ? "%.1f" : "%d"'
+            'property string axisLabelFormat: (metricIndex === 16 || metricIndex === 18 || metricIndex === 19) ? "%.2f" : (metricIndex === 1 || metricIndex === 4 || metricIndex === 5 || metricIndex === 7 || metricIndex === 8 || metricIndex === 9 || metricIndex === 10 || metricIndex === 11 || metricIndex === 17 || metricIndex === 20 || metricIndex === 21 || metricIndex === 22 || metricIndex === 23 || metricIndex === 24 || metricIndex === 25 || metricIndex === 26 || metricIndex === 27 || metricIndex === 28 || metricIndex === 29 || metricIndex === 30 || metricIndex === 31 || metricIndex === 32 || metricIndex === 33 || metricIndex === 34 || metricIndex === 35 || metricIndex === 36 || metricIndex === 37 || metricIndex === 38 || metricIndex === 39 || metricIndex === 40 || metricIndex === 41 || metricIndex === 42 || metricIndex === 43 || metricIndex === 44 || metricIndex === 45 || metricIndex === 46) ? "%.1f" : "%d"'
             in code
         )
         assert "labelFormat: trendChart.axisLabelFormat" in code
@@ -551,7 +554,9 @@ class TestTrendChartSpeedMetricToggle:
             '                            ? qsTr("峰值击键总数")\n'
             "                            : trendChart.metricIndex === 44\n"
             '                            ? qsTr("总击键总数")\n'
-            '                            : qsTr("平均最慢字耗时")' in code
+            "                            : trendChart.metricIndex === 45\n"
+            '                            ? qsTr("平均最慢字耗时")\n'
+            '                            : qsTr("平均最长连对")' in code
         )
         # 速度分支读逐周期 speed 原值，缺失以 0 兜底。
         assert "values.push(item && item.speed ? Number(item.speed) : 0)" in code

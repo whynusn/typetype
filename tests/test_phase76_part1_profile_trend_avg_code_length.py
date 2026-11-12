@@ -183,6 +183,8 @@ class TestGatewayTrendCarriesAvgCodeLength:
             # totalKeyStrokeCount（周期内各场 keyStrokeCount 原值之和，取整 1 位小数）。
             # Phase 127 演进：趋势项键集自 ADR-401 起恰四十八项，新增逐周期
             # avgSlowestCharTime（周期内各场 slowestCharTime 原值的均值，取整 1 位小数）。
+            # Phase 131 演进：趋势项键集自 ADR-409 起恰四十九项，新增逐周期
+            # avgLongestCorrectStreak（周期内各场 longestCorrectStreak 原值的均值，取整 1 位小数）。
             assert all(
                 set(item)
                 == {
@@ -218,6 +220,7 @@ class TestGatewayTrendCarriesAvgCodeLength:
                     "peakKeyStrokeCount",
                     "totalKeyStrokeCount",
                     "avgSlowestCharTime",
+                    "avgLongestCorrectStreak",
                     "avgCodeLength",
                     "avgWordTypingRate",
                     "peakCodeLength",
@@ -448,7 +451,7 @@ class TestTrendChartAvgCodeLengthMetricToggle:
         # 平均码长刻度为两位小数 "%.2f"：metricIndex === 16 走 "%.2f" 分支；
         # 一位小数指标仍为 "%.1f"，计数指标仍为整数 "%d"。
         assert (
-            'property string axisLabelFormat: (metricIndex === 16 || metricIndex === 18 || metricIndex === 19) ? "%.2f" : (metricIndex === 1 || metricIndex === 4 || metricIndex === 5 || metricIndex === 7 || metricIndex === 8 || metricIndex === 9 || metricIndex === 10 || metricIndex === 11 || metricIndex === 17 || metricIndex === 20 || metricIndex === 21 || metricIndex === 22 || metricIndex === 23 || metricIndex === 24 || metricIndex === 25 || metricIndex === 26 || metricIndex === 27 || metricIndex === 28 || metricIndex === 29 || metricIndex === 30 || metricIndex === 31 || metricIndex === 32 || metricIndex === 33 || metricIndex === 34 || metricIndex === 35 || metricIndex === 36 || metricIndex === 37 || metricIndex === 38 || metricIndex === 39 || metricIndex === 40 || metricIndex === 41 || metricIndex === 42 || metricIndex === 43 || metricIndex === 44 || metricIndex === 45) ? "%.1f" : "%d"'
+            'property string axisLabelFormat: (metricIndex === 16 || metricIndex === 18 || metricIndex === 19) ? "%.2f" : (metricIndex === 1 || metricIndex === 4 || metricIndex === 5 || metricIndex === 7 || metricIndex === 8 || metricIndex === 9 || metricIndex === 10 || metricIndex === 11 || metricIndex === 17 || metricIndex === 20 || metricIndex === 21 || metricIndex === 22 || metricIndex === 23 || metricIndex === 24 || metricIndex === 25 || metricIndex === 26 || metricIndex === 27 || metricIndex === 28 || metricIndex === 29 || metricIndex === 30 || metricIndex === 31 || metricIndex === 32 || metricIndex === 33 || metricIndex === 34 || metricIndex === 35 || metricIndex === 36 || metricIndex === 37 || metricIndex === 38 || metricIndex === 39 || metricIndex === 40 || metricIndex === 41 || metricIndex === 42 || metricIndex === 43 || metricIndex === 44 || metricIndex === 45 || metricIndex === 46) ? "%.1f" : "%d"'
             in code
         )
         assert "labelFormat: trendChart.axisLabelFormat" in code
@@ -522,11 +525,13 @@ class TestTrendChartAvgCodeLengthMetricToggle:
             '                            ? qsTr("峰值击键总数")\n'
             "                            : trendChart.metricIndex === 44\n"
             '                            ? qsTr("总击键总数")\n'
-            '                            : qsTr("平均最慢字耗时")' in code
+            "                            : trendChart.metricIndex === 45\n"
+            '                            ? qsTr("平均最慢字耗时")\n'
+            '                            : qsTr("平均最长连对")' in code
         )
         # 绘图值：总修正次数为 metricIndex === 13 显式分支、总退格次数为
         # metricIndex === 14 显式分支、总标顶次数为 metricIndex === 15 显式分支、
-        # 平均码长为 metricIndex === 16 显式分支、平均打词率为 metricIndex === 17 显式分支、峰值码长为 metricIndex === 18 显式分支、平均峰值码长为 metricIndex === 19 显式分支、峰值击键为 metricIndex === 20 显式分支、平均峰值击键为 metricIndex === 21 显式分支、平均击键为 metricIndex === 22 显式分支、平均有效速度为 metricIndex === 23 显式分支、峰值有效速度为 metricIndex === 24 显式分支、峰值正确率为 metricIndex === 25 显式分支、峰值打词率为 metricIndex === 26 显式分支、峰值键准为 metricIndex === 27 显式分支、平均错字为 metricIndex === 28 显式分支、平均修正为 metricIndex === 30 显式分支、峰值修正为 metricIndex === 31 显式分支、平均退格为 metricIndex === 32 显式分支、峰值退格为 metricIndex === 33 显式分支、平均标顶为 metricIndex === 34 显式分支、峰值标顶为 metricIndex === 35 显式分支、平均耗时为 metricIndex === 36 显式分支、峰值耗时为 metricIndex === 37 显式分支、平均字数为 metricIndex === 38 显式分支、峰值字数为 metricIndex === 39 显式分支、平均正确字数为 metricIndex === 40 显式分支、峰值正确字数为 metricIndex === 41 显式分支、平均击键总数为 metricIndex === 42 显式分支、峰值击键总数为 metricIndex === 43 显式分支、总击键总数为 metricIndex === 44 显式分支、末位 else 读逐周期 avgSlowestCharTime 原值，缺失以 0 兜底。
+        # 平均码长为 metricIndex === 16 显式分支、平均打词率为 metricIndex === 17 显式分支、峰值码长为 metricIndex === 18 显式分支、平均峰值码长为 metricIndex === 19 显式分支、峰值击键为 metricIndex === 20 显式分支、平均峰值击键为 metricIndex === 21 显式分支、平均击键为 metricIndex === 22 显式分支、平均有效速度为 metricIndex === 23 显式分支、峰值有效速度为 metricIndex === 24 显式分支、峰值正确率为 metricIndex === 25 显式分支、峰值打词率为 metricIndex === 26 显式分支、峰值键准为 metricIndex === 27 显式分支、平均错字为 metricIndex === 28 显式分支、平均修正为 metricIndex === 30 显式分支、峰值修正为 metricIndex === 31 显式分支、平均退格为 metricIndex === 32 显式分支、峰值退格为 metricIndex === 33 显式分支、平均标顶为 metricIndex === 34 显式分支、峰值标顶为 metricIndex === 35 显式分支、平均耗时为 metricIndex === 36 显式分支、峰值耗时为 metricIndex === 37 显式分支、平均字数为 metricIndex === 38 显式分支、峰值字数为 metricIndex === 39 显式分支、平均正确字数为 metricIndex === 40 显式分支、峰值正确字数为 metricIndex === 41 显式分支、平均击键总数为 metricIndex === 42 显式分支、峰值击键总数为 metricIndex === 43 显式分支、总击键总数为 metricIndex === 44 显式分支、平均最慢字耗时为 metricIndex === 45 显式分支、末位 else 读逐周期 avgLongestCorrectStreak 原值，缺失以 0 兜底。
         assert "else if (metricIndex === 13)" in code
         assert "else if (metricIndex === 14)" in code
         assert "else if (metricIndex === 15)" in code

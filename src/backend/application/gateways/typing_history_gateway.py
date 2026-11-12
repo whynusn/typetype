@@ -149,7 +149,7 @@ class TypingHistoryGateway:
         }
 
     def get_trend(self, period: str = "day") -> list[dict[str, Any]]:
-        """返回指定粒度的趋势（字数 / 总耗时 / 错误字数 / 正确字数 / 正确率 / 速度 / 最高速度 / 场次 / 平均键准 / 场内峰值速度 / 平均峰值速度 / 平均正确率 / 总击键数 / 总修正次数 / 总退格次数 / 总标顶次数 / 平均码长 / 平均打词率 / 峰值码长 / 平均峰值码长 / 峰值击键 / 平均峰值击键 / 平均击键 / 平均有效速度 / 峰值有效速度 / 峰值正确率 / 峰值打词率 / 峰值键准 / 平均错误字数 / 峰值错误字数 / 平均修正次数 / 峰值修正次数 / 平均退格次数 / 峰值退格次数 / 平均标顶次数 / 峰值标顶次数 / 平均耗时 / 峰值耗时 / 平均字数 / 峰值字数 / 平均正确字数 / 峰值正确字数 / 平均击键总数 / 峰值击键总数 / 总击键总数 / 平均最慢字耗时，按时间升序）。"""
+        """返回指定粒度的趋势（字数 / 总耗时 / 错误字数 / 正确字数 / 正确率 / 速度 / 最高速度 / 场次 / 平均键准 / 场内峰值速度 / 平均峰值速度 / 平均正确率 / 总击键数 / 总修正次数 / 总退格次数 / 总标顶次数 / 平均码长 / 平均打词率 / 峰值码长 / 平均峰值码长 / 峰值击键 / 平均峰值击键 / 平均击键 / 平均有效速度 / 峰值有效速度 / 峰值正确率 / 峰值打词率 / 峰值键准 / 平均错误字数 / 峰值错误字数 / 平均修正次数 / 峰值修正次数 / 平均退格次数 / 峰值退格次数 / 平均标顶次数 / 峰值标顶次数 / 平均耗时 / 峰值耗时 / 平均字数 / 峰值字数 / 平均正确字数 / 峰值正确字数 / 平均击键总数 / 峰值击键总数 / 总击键总数 / 平均最慢字耗时 / 平均最长连对，按时间升序）。"""
         if period == "hour":
             return self._get_hourly_trend()
         if period == "week":
@@ -261,6 +261,13 @@ class TypingHistoryGateway:
         # 与平均耗时同款口径，见 ADR-341；旧记录（Phase 121 前落库）无此键，归一为 0.0 计入均值，
         # 故含旧记录的周期均值会被拉低，见 ADR-401；均值在出项时取整 1 位小数。
         daily_slowest_char_times: dict[str, list[float]] = defaultdict(list)
+        # Phase 131-part1：逐周期平均最长连对——落入该周期的各场 longestCorrectStreak
+        # 原值（字，单场最长连对，见 metrics.py「最长连对」，Phase 126 起进历史记录；
+        # 缺失 / 非法 / 负值由 _safe_int 钳制为 0 计入均值，与逐周期 avgCorrectChars 同款守卫，见 ADR-257；
+        # 0 计入均值——longestCorrectStreak 记 0 是落库值本身（全错场）与旧记录缺失的归一值，
+        # 与平均击键总数同款口径，见 ADR-353；旧记录（Phase 126 前落库）无此键，归一为 0 计入均值，
+        # 故含旧记录的周期均值会被拉低，见 ADR-409；均值在出项时取整 1 位小数。
+        daily_longest_correct_streaks: dict[str, list[float]] = defaultdict(list)
         # Phase 76-part1：逐周期平均码长——落入该周期的各场 codeLength
         # 原值（键/字，单场击键总数 / 单场字数，见 metrics.py「码长」；
         # 缺失 / 非法 / 负值不计入，与速度同款守卫；字数为 0 的场不计入，
@@ -350,6 +357,13 @@ class TypingHistoryGateway:
                 # 与总量同款，见 ADR-253；均值在出项时取整 1 位小数。
                 daily_slowest_char_times[date_key].append(
                     self._safe_time_seconds(r.get("slowestCharTime"))
+                )
+                # Phase 131-part1：逐周期平均最长连对——各场 longestCorrectStreak 原值
+                # 收集（字，单场最长连对；缺失 / 非法 / 负值由 _safe_int 钳制为 0 计入均值，
+                # 与平均正确字数同款守卫，见 ADR-257；0 计入均值——longestCorrectStreak 记 0 是落库值本身，
+                # 与总量同款，见 ADR-253；均值在出项时取整 1 位小数。
+                daily_longest_correct_streaks[date_key].append(
+                    float(self._safe_int(r.get("longestCorrectStreak")))
                 )
                 daily_sessions[date_key] += 1
                 daily_time[date_key] += self._safe_time_seconds(r.get("time"))
@@ -785,6 +799,17 @@ class TypingHistoryGateway:
                     "avgSlowestCharTime": self._mean_slowest_char_time(
                         daily_slowest_char_times.get(key, [])
                     ),
+                    # Phase 131-part1：逐周期平均最长连对（字）——周期内各场
+                    # longestCorrectStreak 原值的均值，取整 1 位小数；无有效场的周期
+                    # 为 0.0，不由总耗时、总击键数、总修正次数、总退格次数、总标顶次数或平均耗时反推，不是逐周期
+                    # 总耗时 timeSeconds（各场 time 原值的和，见 ADR-251）——
+                    # timeSeconds 是周期耗时总量，avgLongestCorrectStreak 是各场最长连对的
+                    # 典型水平；与逐周期 avgCorrectChars 同款均值口径（见 ADR-257），仅字段不同；
+                    # 缺失 / 非法 / 负值由 _safe_int 钳制为 0 计入均值，与平均正确字数同款守卫，见 ADR-257；
+                    # 均值 × 场次恒等于单场最长连对之和（取整 1 位小数后至多差 0.05 × 场次，见 ADR-409）。
+                    "avgLongestCorrectStreak": self._mean_longest_correct_streak(
+                        daily_longest_correct_streaks.get(key, [])
+                    ),
                     # Phase 76-part1：逐周期平均码长（键/字）——周期内各场
                     # codeLength 原值的均值，取整 2 位小数；无有效码长的周期
                     # 为 0.0，不由字数或总击键数反推，不是逐周期总击键数
@@ -1045,6 +1070,13 @@ class TypingHistoryGateway:
         # 与平均耗时同款口径，见 ADR-341；旧记录（Phase 121 前落库）无此键，归一为 0.0 计入均值，
         # 故含旧记录的周期均值会被拉低，见 ADR-401；均值在出项时取整 1 位小数。
         hourly_slowest_char_times: dict[str, list[float]] = defaultdict(list)
+        # Phase 131-part1：逐周期平均最长连对——落入该周期的各场 longestCorrectStreak
+        # 原值（字，单场最长连对，见 metrics.py「最长连对」，Phase 126 起进历史记录；
+        # 缺失 / 非法 / 负值由 _safe_int 钳制为 0 计入均值，与逐周期 avgCorrectChars 同款守卫，见 ADR-257；
+        # 0 计入均值——longestCorrectStreak 记 0 是落库值本身（全错场）与旧记录缺失的归一值，
+        # 与平均击键总数同款口径，见 ADR-353；旧记录（Phase 126 前落库）无此键，归一为 0 计入均值，
+        # 故含旧记录的周期均值会被拉低，见 ADR-409；均值在出项时取整 1 位小数。
+        hourly_longest_correct_streaks: dict[str, list[float]] = defaultdict(list)
         # Phase 76-part1：逐周期平均码长——落入该周期的各场 codeLength
         # 原值（键/字，单场击键总数 / 单场字数，见 metrics.py「码长」；
         # 缺失 / 非法 / 负值不计入，与速度同款守卫；字数为 0 的场不计入，
@@ -1130,6 +1162,13 @@ class TypingHistoryGateway:
                 # 与总量同款，见 ADR-253；均值在出项时取整 1 位小数。
                 hourly_slowest_char_times[key].append(
                     self._safe_time_seconds(r.get("slowestCharTime"))
+                )
+                # Phase 131-part1：逐周期平均最长连对——各场 longestCorrectStreak 原值
+                # 收集（字，单场最长连对；缺失 / 非法 / 负值由 _safe_int 钳制为 0 计入均值，
+                # 与平均正确字数同款守卫，见 ADR-257；0 计入均值——longestCorrectStreak 记 0 是落库值本身，
+                # 与总量同款，见 ADR-253；均值在出项时取整 1 位小数。
+                hourly_longest_correct_streaks[key].append(
+                    float(self._safe_int(r.get("longestCorrectStreak")))
                 )
                 hourly_sessions[key] += 1
                 hourly_time[key] += self._safe_time_seconds(r.get("time"))
@@ -1549,6 +1588,17 @@ class TypingHistoryGateway:
                     "avgSlowestCharTime": self._mean_slowest_char_time(
                         hourly_slowest_char_times.get(key, [])
                     ),
+                    # Phase 131-part1：逐周期平均最长连对（字）——周期内各场
+                    # longestCorrectStreak 原值的均值，取整 1 位小数；无有效场的周期
+                    # 为 0.0，不由总耗时、总击键数、总修正次数、总退格次数、总标顶次数或平均耗时反推，不是逐周期
+                    # 总耗时 timeSeconds（各场 time 原值的和，见 ADR-251）——
+                    # timeSeconds 是周期耗时总量，avgLongestCorrectStreak 是各场最长连对的
+                    # 典型水平；与逐周期 avgCorrectChars 同款均值口径（见 ADR-257），仅字段不同；
+                    # 缺失 / 非法 / 负值由 _safe_int 钳制为 0 计入均值，与平均正确字数同款守卫，见 ADR-257；
+                    # 均值 × 场次恒等于单场最长连对之和（取整 1 位小数后至多差 0.05 × 场次，见 ADR-409）。
+                    "avgLongestCorrectStreak": self._mean_longest_correct_streak(
+                        hourly_longest_correct_streaks.get(key, [])
+                    ),
                     # Phase 76-part1：逐周期平均码长（键/字）——周期内各场
                     # codeLength 原值的均值，取整 2 位小数；无有效码长的周期
                     # 为 0.0，不由字数或总击键数反推，不是逐周期总击键数
@@ -1807,6 +1857,13 @@ class TypingHistoryGateway:
         # 与平均耗时同款口径，见 ADR-341；旧记录（Phase 121 前落库）无此键，归一为 0.0 计入均值，
         # 故含旧记录的周期均值会被拉低，见 ADR-401；均值在出项时取整 1 位小数。
         weekly_slowest_char_times: dict[str, list[float]] = defaultdict(list)
+        # Phase 131-part1：逐周期平均最长连对——落入该周期的各场 longestCorrectStreak
+        # 原值（字，单场最长连对，见 metrics.py「最长连对」，Phase 126 起进历史记录；
+        # 缺失 / 非法 / 负值由 _safe_int 钳制为 0 计入均值，与逐周期 avgCorrectChars 同款守卫，见 ADR-257；
+        # 0 计入均值——longestCorrectStreak 记 0 是落库值本身（全错场）与旧记录缺失的归一值，
+        # 与平均击键总数同款口径，见 ADR-353；旧记录（Phase 126 前落库）无此键，归一为 0 计入均值，
+        # 故含旧记录的周期均值会被拉低，见 ADR-409；均值在出项时取整 1 位小数。
+        weekly_longest_correct_streaks: dict[str, list[float]] = defaultdict(list)
         # Phase 76-part1：逐周期平均码长——落入该周期的各场 codeLength
         # 原值（键/字，单场击键总数 / 单场字数，见 metrics.py「码长」；
         # 缺失 / 非法 / 负值不计入，与速度同款守卫；字数为 0 的场不计入，
@@ -1892,6 +1949,13 @@ class TypingHistoryGateway:
                 # 与总量同款，见 ADR-253；均值在出项时取整 1 位小数。
                 weekly_slowest_char_times[key].append(
                     self._safe_time_seconds(r.get("slowestCharTime"))
+                )
+                # Phase 131-part1：逐周期平均最长连对——各场 longestCorrectStreak 原值
+                # 收集（字，单场最长连对；缺失 / 非法 / 负值由 _safe_int 钳制为 0 计入均值，
+                # 与平均正确字数同款守卫，见 ADR-257；0 计入均值——longestCorrectStreak 记 0 是落库值本身，
+                # 与总量同款，见 ADR-253；均值在出项时取整 1 位小数。
+                weekly_longest_correct_streaks[key].append(
+                    float(self._safe_int(r.get("longestCorrectStreak")))
                 )
                 weekly_sessions[key] += 1
                 weekly_time[key] += self._safe_time_seconds(r.get("time"))
@@ -2313,6 +2377,17 @@ class TypingHistoryGateway:
                     "avgSlowestCharTime": self._mean_slowest_char_time(
                         weekly_slowest_char_times.get(key, [])
                     ),
+                    # Phase 131-part1：逐周期平均最长连对（字）——周期内各场
+                    # longestCorrectStreak 原值的均值，取整 1 位小数；无有效场的周期
+                    # 为 0.0，不由总耗时、总击键数、总修正次数、总退格次数、总标顶次数或平均耗时反推，不是逐周期
+                    # 总耗时 timeSeconds（各场 time 原值的和，见 ADR-251）——
+                    # timeSeconds 是周期耗时总量，avgLongestCorrectStreak 是各场最长连对的
+                    # 典型水平；与逐周期 avgCorrectChars 同款均值口径（见 ADR-257），仅字段不同；
+                    # 缺失 / 非法 / 负值由 _safe_int 钳制为 0 计入均值，与平均正确字数同款守卫，见 ADR-257；
+                    # 均值 × 场次恒等于单场最长连对之和（取整 1 位小数后至多差 0.05 × 场次，见 ADR-409）。
+                    "avgLongestCorrectStreak": self._mean_longest_correct_streak(
+                        weekly_longest_correct_streaks.get(key, [])
+                    ),
                     # Phase 76-part1：逐周期平均码长（键/字）——周期内各场
                     # codeLength 原值的均值，取整 2 位小数；无有效码长的周期
                     # 为 0.0，不由字数或总击键数反推，不是逐周期总击键数
@@ -2571,6 +2646,13 @@ class TypingHistoryGateway:
         # 与平均耗时同款口径，见 ADR-341；旧记录（Phase 121 前落库）无此键，归一为 0.0 计入均值，
         # 故含旧记录的周期均值会被拉低，见 ADR-401；均值在出项时取整 1 位小数。
         monthly_slowest_char_times: dict[str, list[float]] = defaultdict(list)
+        # Phase 131-part1：逐周期平均最长连对——落入该周期的各场 longestCorrectStreak
+        # 原值（字，单场最长连对，见 metrics.py「最长连对」，Phase 126 起进历史记录；
+        # 缺失 / 非法 / 负值由 _safe_int 钳制为 0 计入均值，与逐周期 avgCorrectChars 同款守卫，见 ADR-257；
+        # 0 计入均值——longestCorrectStreak 记 0 是落库值本身（全错场）与旧记录缺失的归一值，
+        # 与平均击键总数同款口径，见 ADR-353；旧记录（Phase 126 前落库）无此键，归一为 0 计入均值，
+        # 故含旧记录的周期均值会被拉低，见 ADR-409；均值在出项时取整 1 位小数。
+        monthly_longest_correct_streaks: dict[str, list[float]] = defaultdict(list)
         # Phase 76-part1：逐周期平均码长——落入该周期的各场 codeLength
         # 原值（键/字，单场击键总数 / 单场字数，见 metrics.py「码长」；
         # 缺失 / 非法 / 负值不计入，与速度同款守卫；字数为 0 的场不计入，
@@ -2656,6 +2738,13 @@ class TypingHistoryGateway:
                 # 与总量同款，见 ADR-253；均值在出项时取整 1 位小数。
                 monthly_slowest_char_times[key].append(
                     self._safe_time_seconds(r.get("slowestCharTime"))
+                )
+                # Phase 131-part1：逐周期平均最长连对——各场 longestCorrectStreak 原值
+                # 收集（字，单场最长连对；缺失 / 非法 / 负值由 _safe_int 钳制为 0 计入均值，
+                # 与平均正确字数同款守卫，见 ADR-257；0 计入均值——longestCorrectStreak 记 0 是落库值本身，
+                # 与总量同款，见 ADR-253；均值在出项时取整 1 位小数。
+                monthly_longest_correct_streaks[key].append(
+                    float(self._safe_int(r.get("longestCorrectStreak")))
                 )
                 monthly_sessions[key] += 1
                 monthly_time[key] += self._safe_time_seconds(r.get("time"))
@@ -3074,6 +3163,17 @@ class TypingHistoryGateway:
                     # 均值 × 场次恒等于单场最慢字耗时之和（取整 1 位小数后至多差 0.05 × 场次，见 ADR-401）。
                     "avgSlowestCharTime": self._mean_slowest_char_time(
                         monthly_slowest_char_times.get(key, [])
+                    ),
+                    # Phase 131-part1：逐周期平均最长连对（字）——周期内各场
+                    # longestCorrectStreak 原值的均值，取整 1 位小数；无有效场的周期
+                    # 为 0.0，不由总耗时、总击键数、总修正次数、总退格次数、总标顶次数或平均耗时反推，不是逐周期
+                    # 总耗时 timeSeconds（各场 time 原值的和，见 ADR-251）——
+                    # timeSeconds 是周期耗时总量，avgLongestCorrectStreak 是各场最长连对的
+                    # 典型水平；与逐周期 avgCorrectChars 同款均值口径（见 ADR-257），仅字段不同；
+                    # 缺失 / 非法 / 负值由 _safe_int 钳制为 0 计入均值，与平均正确字数同款守卫，见 ADR-257；
+                    # 均值 × 场次恒等于单场最长连对之和（取整 1 位小数后至多差 0.05 × 场次，见 ADR-409）。
+                    "avgLongestCorrectStreak": self._mean_longest_correct_streak(
+                        monthly_longest_correct_streaks.get(key, [])
                     ),
                     # Phase 76-part1：逐周期平均码长（键/字）——周期内各场
                     # codeLength 原值的均值，取整 2 位小数；无有效码长的周期
@@ -3921,6 +4021,25 @@ class TypingHistoryGateway:
         if not slowest_char_times:
             return 0.0
         return round(sum(slowest_char_times) / len(slowest_char_times), 1)
+
+    @staticmethod
+    def _mean_longest_correct_streak(longest_correct_streaks: list[float]) -> float:
+        """逐周期平均最长连对（字）：周期内各场 longestCorrectStreak 原值的均值，取整 1 位小数。
+
+        与 _mean_time 同口径（各场原值均值，仅字段不同）；无有效
+        场的周期为 0.0，不由总耗时、总击键数、总修正次数、总退格次数、总标顶次数或平均耗时反推；不是逐周期
+        总耗时 timeSeconds（各场 time 原值的和，见 ADR-251）——
+        timeSeconds 是周期耗时总量，avgLongestCorrectStreak 是各场最长连对的
+        典型水平；0 计入均值——longestCorrectStreak 记 0 是落库值本身
+        （全错场，与总量同款，见 ADR-253），与 _mean_time 同款
+        守卫（各粒度 longest_correct_streaks 列表，单场最长连对 =
+        r.get("longestCorrectStreak")，缺失 / 非法 / 负值由 _safe_int
+        钳制为 0，见 ADR-257；旧记录无此键亦归一为 0 计入均值，见 ADR-409）；均值 × 场次恒等于单场最长连对之和
+        （取整 1 位小数后至多差 0.05 × 场次，见 ADR-409）（Phase 131-part1）。
+        """
+        if not longest_correct_streaks:
+            return 0.0
+        return round(sum(longest_correct_streaks) / len(longest_correct_streaks), 1)
 
     @staticmethod
     def _extract_date_key(date_str: Any) -> str | None:
