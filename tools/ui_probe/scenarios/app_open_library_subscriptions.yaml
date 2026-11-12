@@ -60,6 +60,24 @@ steps:
       prop_contains: {statusText: "个源"}
       prop_equals: {statusLevel: "ok"}
 
+  - name: 打开已禁用订阅的管理弹窗
+    action: click
+    find: {objectName: subscriptionManageButton, index: 1}
+
+  - name: file:// 订阅显示不支持钉扎（D2-part2）
+    action: wait
+    until:
+      find: {text: "不支持 tag 钉扎"}
+    timeout_ms: 5000
+
+  - name: Escape 关闭管理弹窗
+    action: key
+    key: Escape
+
+  - name: 等待关闭动画收尾
+    action: wait
+    ms: 400
+
   - name: 全程无新增 QML 噪声
     action: assert
     find: {context: appBridge}

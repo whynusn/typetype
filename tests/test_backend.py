@@ -1814,6 +1814,9 @@ class _FakeRegistryAdapter(QObject):
     def setRepoEnabled(self, url: str, enabled: bool) -> None:
         self._runtime_config.set_source_repo_enabled(url, enabled)
 
+    def setRepoPinnedRef(self, url: str, ref: str) -> None:
+        self._runtime_config.set_source_repo_pinned_ref(url, ref)
+
 
 class TestBridgeRegistryRepoSignals:
     """Bridge 订阅槽经 registry_adapter 转发并持久化到 source_repos。"""
@@ -1872,6 +1875,27 @@ class TestBridgeRegistryRepoSignals:
 
         bridge.removeRepo("https://a.org/repo.json")
         assert runtime_config.source_repos.repos == []
+
+    def test_set_repo_pinned_ref_slot_forwards_and_persists(self, tmp_path):
+        """D2-part2：Bridge.setRepoPinnedRef 经适配器持久化 pinned_ref。
+
+        钉扎 → 写盘；非法 ref → 不写盘（保持旧值）；空 ref → 清除钉扎。
+        """
+        bridge, runtime_config = self._make_bridge(tmp_path)
+        url = (
+            "https://raw.githubusercontent.com/whynusn/ott-source-hub/"
+            "main/ott-repo.json"
+        )
+        bridge.addRepo(url)
+
+        bridge.setRepoPinnedRef(url, "v1.2.3")
+        assert runtime_config.source_repos.repos[0].pinned_ref == "v1.2.3"
+
+        bridge.setRepoPinnedRef(url, "bad/ref")
+        assert runtime_config.source_repos.repos[0].pinned_ref == "v1.2.3"
+
+        bridge.setRepoPinnedRef(url, "")
+        assert runtime_config.source_repos.repos[0].pinned_ref == ""
 
     def test_set_registry_urls_noop_does_not_revive_subscription(self, tmp_path):
         """P2 场景：setRegistryUrls 是兼容占位，不复活已禁用订阅。"""

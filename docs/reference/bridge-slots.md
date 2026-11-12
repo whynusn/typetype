@@ -156,7 +156,7 @@
 | `addRepo` | `(str url)` | 添加源仓库订阅（ott-repo.json URL） |
 | `removeRepo` | `(str url)` | 移除订阅并清除其 manifest 缓存 |
 | `setRepoEnabled` | `(str url, bool enabled)` | 启用/禁用订阅 |
-| `setRepoPinnedRef` | `(str url, str ref)` | 设置/清除订阅的 tag 钉扎（空 ref = 清除；D2-part1，见 ADR-416） |
+| `setRepoPinnedRef` | `(str url, str ref)` | 设置/清除订阅的 tag 钉扎（空 ref = 清除；后端 D2-part1 见 ADR-416，Bridge 槽位与 UI 入口 D2-part2 见 ADR-417） |
 | `confirmRepoTrust` | `(str url)` | 确认信任订阅（TOFU pending → verified） |
 | `rejectRepoTrust` | `(str url)` | 拒绝信任订阅（pending → unverified） |
 | `refreshRepos` | 无 | 重新加载所有订阅的 manifest 摘要（后台 Worker） |

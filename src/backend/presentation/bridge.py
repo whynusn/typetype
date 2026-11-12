@@ -3727,6 +3727,16 @@ class Bridge(QObject):
         if self._registry_adapter:
             self._registry_adapter.setRepoEnabled(url, enabled)
 
+    @Slot(str, str)
+    def setRepoPinnedRef(self, url: str, ref: str) -> None:
+        """设置/清除一条源仓库订阅的 tag 钉扎（D2-part2，见 ADR-417）。
+
+        空 ref = 清除钉扎；非法 ref 或地址不支持钉扎时适配器经
+        reposLoadFailed 报错，QML 在 RepoConfigDialog 内展示。
+        """
+        if self._registry_adapter:
+            self._registry_adapter.setRepoPinnedRef(url, ref)
+
     @Slot(str)
     def confirmRepoTrust(self, url: str) -> None:
         """用户确认信任一条源仓库订阅（TOFU pending → verified）。"""

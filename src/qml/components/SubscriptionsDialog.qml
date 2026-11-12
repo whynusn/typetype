@@ -105,6 +105,7 @@ Dialog {
                 objectName: "subscriptionRow"
                 required property var modelData
                 readonly property string url: modelData.url || ""
+                readonly property string pinnedRef: modelData.pinned_ref || ""
                 readonly property string statusText: root.statusText(modelData)
                 readonly property string statusLevel: root.statusLevel(modelData)
                 width: repoList.width
@@ -152,6 +153,24 @@ Dialog {
                                     text: Badges.trustLabel(row.modelData.trust_state || "")
                                     typography: Typography.Caption
                                     color: parent.badgeColor
+                                }
+                            }
+                            // 钉扎徽章（D2，ADR-417）：摘要 pinned_ref 透传，
+                            // 钉扎的订阅在列表里一眼可见；改钉走「管理」弹窗。
+                            Rectangle {
+                                objectName: "subscriptionPinBadge"
+                                visible: row.pinnedRef !== ""
+                                Layout.preferredWidth: pinText.implicitWidth + 10
+                                Layout.preferredHeight: 18
+                                radius: Utils.radiusCard
+                                color: Theme.currentTheme.colors.cardColor
+                                border.color: Theme.currentTheme.colors.cardBorderColor
+                                Text {
+                                    id: pinText
+                                    anchors.centerIn: parent
+                                    text: qsTr("钉扎 @%1").arg(row.pinnedRef)
+                                    typography: Typography.Caption
+                                    color: Theme.currentTheme.colors.textSecondaryColor
                                 }
                             }
                         }
