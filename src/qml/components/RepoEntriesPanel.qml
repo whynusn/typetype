@@ -403,6 +403,24 @@ Frame {
                                                     color: parent.trustColor
                                                 }
                                             }
+
+                                            // 权利争议徽章（D6）：disputed 源继续服务，但组头明确提醒
+                                            Rectangle {
+                                                visible: model.rightsStatus === "disputed"
+                                                Layout.preferredWidth: rightsBadgeText.implicitWidth + 8
+                                                Layout.preferredHeight: 16
+                                                radius: 8
+                                                readonly property color rightsColor:
+                                                    Badges.rightsStatusColor(model.rightsStatus, Theme.currentTheme.colors)
+                                                color: Qt.rgba(rightsColor.r, rightsColor.g, rightsColor.b, 0.16)
+                                                Text {
+                                                    id: rightsBadgeText
+                                                    anchors.centerIn: parent
+                                                    text: Badges.rightsStatusLabel(model.rightsStatus)
+                                                    typography: Typography.Caption
+                                                    color: parent.rightsColor
+                                                }
+                                            }
                                         }
 
                                         RowLayout {

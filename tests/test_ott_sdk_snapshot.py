@@ -111,6 +111,23 @@ def test_visibility_script_source_requires_verified_trust():
     assert is_snapshot_visible(rule_snap, set(), {REPO: (True, "pending")}) is True
 
 
+def test_visibility_taken_down_hidden_but_kept():
+    """D6：taken-down 源的快照不在目录视图出现（本地保留，不删除）。"""
+    snap = _snap(_repo_url=REPO, _authority="rule:hub:gone")
+    assert (
+        is_snapshot_visible(snap, set(), {REPO: (True, "verified")}, {"rule:hub:gone"})
+        is False
+    )
+    # 其他源不受影响；空集 / None = 不过滤
+    other = _snap(_repo_url=REPO, _authority="rule:hub:live")
+    assert (
+        is_snapshot_visible(other, set(), {REPO: (True, "verified")}, {"rule:hub:gone"})
+        is True
+    )
+    assert is_snapshot_visible(snap, set(), {REPO: (True, "verified")}, set()) is True
+    assert is_snapshot_visible(snap, set(), {REPO: (True, "verified")}) is True
+
+
 # ---------------------------------------------------------------------------
 # freshness 装饰
 # ---------------------------------------------------------------------------

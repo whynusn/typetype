@@ -17,10 +17,11 @@
 //   openRepoConfig(repoId, url)：源组头「管理该源」与上述两路
 //     管理入口的统一打开路径（字段赋值顺序与原接线一致：
 //     先 repoId 后 repoUrl，再 open()）；
-//   openSourceInfo(authority, sourceLabel, sourceType, repoId, repoUrl)：
+//   openSourceInfo(authority, sourceLabel, sourceType, repoId, repoUrl,
+//     rightsLicense, rightsProvenance, rightsStatus)：
 //     开源文库条目来源信息入口（页面仍在左栏处理器里按 authority
-//     查条目、取 _source_label / _source_type / _repo_id / _repo_url
-//     回退，查不到条目时各字段回退 authority / ""，与原内联一致，
+//     查条目、取 _source_label / _source_type / _repo_id / _repo_url /
+//     _rights_* 回退，查不到条目时各字段回退 authority / ""，与原内联一致，
 //     查条目本身不是对话框本职，故留在页面）；
 //   openSubscriptions()：我的订阅列表入口（原 subscriptionsDialog.open()）。
 //
@@ -44,13 +45,17 @@ Item {
         repoConfigDialog.open()
     }
 
-    // 源详情入口：五字段一次写齐再打开（页面供给已回退后的取值）。
-    function openSourceInfo(authority, sourceLabel, sourceType, repoId, repoUrl) {
+    // 源详情入口：八字段一次写齐再打开（页面供给已回退后的取值）。
+    function openSourceInfo(authority, sourceLabel, sourceType, repoId, repoUrl,
+                            rightsLicense, rightsProvenance, rightsStatus) {
         sourceInfoDialog.authority = authority
         sourceInfoDialog.sourceLabel = sourceLabel
         sourceInfoDialog.sourceType = sourceType
         sourceInfoDialog.repoId = repoId
         sourceInfoDialog.repoUrl = repoUrl
+        sourceInfoDialog.rightsLicense = rightsLicense || ""
+        sourceInfoDialog.rightsProvenance = rightsProvenance || ""
+        sourceInfoDialog.rightsStatus = rightsStatus || ""
         sourceInfoDialog.open()
     }
 

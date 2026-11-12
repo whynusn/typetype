@@ -54,6 +54,9 @@ class _Group:
     trust_state: str
     on_demand: bool
     max_entries: int
+    # D6：组内首条条目的源级 rights 状态（disputed 时组头亮警告徽章；
+    # taken-down 的源无条目，不会成组）
+    rights_status: str = "active"
     entries: list[CatalogEntry] = field(default_factory=list)
 
 
@@ -81,6 +84,7 @@ _ROLE_NAMES = (
     "entryId",
     "historyCount",
     "historyExpanded",
+    "rightsStatus",
 )
 _ROLES = {Qt.ItemDataRole.UserRole + 1 + i: n for i, n in enumerate(_ROLE_NAMES)}
 _ROLE_OF = {n: r for r, n in _ROLES.items()}
@@ -162,6 +166,8 @@ class OpenLibraryListModel(QAbstractListModel):
             return max(0, len(g.entries) - 1)
         if name == "historyExpanded":
             return g.key in self._show_history
+        if name == "rightsStatus":
+            return g.rights_status
         return None
 
     # ------------------------------------------------------------------
@@ -319,6 +325,7 @@ class OpenLibraryListModel(QAbstractListModel):
                     trust_state=e.repo.trust_state,
                     on_demand=e.on_demand,
                     max_entries=e.repo.max_entries,
+                    rights_status=e.rights_status,
                 )
                 by_key[e.authority] = g
                 groups.append(g)

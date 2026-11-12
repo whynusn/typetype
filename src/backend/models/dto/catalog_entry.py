@@ -56,6 +56,11 @@ class CatalogEntry:
     category: str = ""
     tags: tuple[str, ...] = ()
     char_count: int = 0
+    # D6 源级 rights（manifest 归一化后经 apply_repo_meta 注入）：
+    # status 缺省 active（旧快照无该字段时按正常服务计）
+    rights_license: str = "unknown"
+    rights_provenance: str = ""
+    rights_status: str = "active"
     repo: RepoRef = field(default_factory=RepoRef)
     raw: dict[str, Any] = field(default_factory=dict, compare=False, repr=False)
 
@@ -81,6 +86,9 @@ class CatalogEntry:
             if isinstance(tags, list)
             else (),
             char_count=_int(data.get("char_count")) or _int(data.get("charCount")),
+            rights_license=_str(data.get("_rights_license")) or "unknown",
+            rights_provenance=_str(data.get("_rights_provenance")),
+            rights_status=_str(data.get("_rights_status")) or "active",
             repo=RepoRef(
                 repo_id=_str(data.get("_repo_id")),
                 name=_str(data.get("_repo_name")),

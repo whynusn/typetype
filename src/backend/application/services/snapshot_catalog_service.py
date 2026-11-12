@@ -143,8 +143,25 @@ class SnapshotCatalogService:
 
     def _is_visible(self, snap: dict) -> bool:
         # 薄壳：可见性纯决策见 ott_sdk.snapshot.is_snapshot_visible
-        # （屏蔽清单 / 订阅禁用 / L3 脚本源仅 verified 可见）。
-        return is_snapshot_visible(snap, self._blocked_hashes(), self._repo_states())
+        # （屏蔽清单 / 订阅禁用 / L3 脚本源仅 verified 可见 /
+        # D6 taken-down 隐藏但保留）。
+        return is_snapshot_visible(
+            snap,
+            self._blocked_hashes(),
+            self._repo_states(),
+            self._taken_down_authorities(),
+        )
+
+    def _taken_down_authorities(self) -> set[str]:
+        """联邦层当前标记 taken-down 的源 authority 集。
+
+        联邦替身（测试）未实现该方法时返回空集（不过滤），与旧
+        _FakeFederation 契约兼容。
+        """
+        getter = getattr(self._federation, "taken_down_authorities", None)
+        if not callable(getter):
+            return set()
+        return set(getter() or set())
 
     def _purge_unsubscribed(self, snaps: list[dict]) -> None:
         """清理已不在配置中的订阅留下的快照（删订阅时漏清 / 旧版本残留）。"""
@@ -227,9 +244,10 @@ class SnapshotCatalogService:
         """清理上游 manifest 已移除的源的快照。
 
         只在该订阅本次确实解析出了其他源时判定（manifest 拉取失败时订阅下
-        一个源都没有，不能据此误删）。
+        一个源都没有，不能据此误删）。D6：taken-down 的源不算掉线——其快照
+        本地保留备审计，只在视图隐藏，不清理。
         """
-        current = set(authorities)
+        current = set(authorities) | self._taken_down_authorities()
         live_repo_urls = {
             str(u).rstrip("/")
             for u in self._federation.authority_repo_urls().values()

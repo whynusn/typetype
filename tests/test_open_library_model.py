@@ -103,6 +103,30 @@ def test_catalog_entry_prefers_injected_fields_and_inline_content():
     assert e.matches("全文") and e.matches("注入") and not e.matches("没有")
 
 
+def test_catalog_entry_rights_defaults_and_injected():
+    """D6：无 _rights_* 时 status active / license unknown；有则原样收。"""
+    e = CatalogEntry.from_dict({"entry_id": "x", "authority": "a"})
+    assert (e.rights_license, e.rights_provenance, e.rights_status) == (
+        "unknown",
+        "",
+        "active",
+    )
+    e2 = CatalogEntry.from_dict(
+        {
+            "entry_id": "y",
+            "authority": "a",
+            "_rights_license": "CC-BY",
+            "_rights_provenance": "上游 API",
+            "_rights_status": "disputed",
+        }
+    )
+    assert (e2.rights_license, e2.rights_provenance, e2.rights_status) == (
+        "CC-BY",
+        "上游 API",
+        "disputed",
+    )
+
+
 # ---------------------------------------------------------------- 分组 / 默认展开
 
 
@@ -223,6 +247,20 @@ def test_single_on_demand_entry_has_no_history_row():
     m = OpenLibraryListModel()
     m.set_entries([_e("r", "0", stype="ott-script")])
     assert _shape(m) == ["H:r", "E:0"]
+
+
+def test_group_header_rights_status_role():
+    """D6：组头 rightsStatus 取组内首条条目的源级 rights 状态。"""
+    m = OpenLibraryListModel()
+    role = {v.data().decode(): k for k, v in m.roleNames().items()}
+    assert "rightsStatus" in role
+    disputed = _e("r", "0", stype="ott-rule")
+    disputed["_rights_status"] = "disputed"
+    disputed["_rights_license"] = "CC-BY"
+    m.set_entries([disputed, _e("s", "1")])
+    assert m.data(m.index(0), role["rightsStatus"]) == "disputed"
+    # 第二组无 rights 字段 → 缺省 active（两组默认收起，组头在 index 1）
+    assert m.data(m.index(1), role["rightsStatus"]) == "active"
 
 
 # ---------------------------------------------------------------- 组头降噪

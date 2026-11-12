@@ -89,7 +89,9 @@ def _mock_http(json_data):
     return client
 
 
-def _federation_with_hub(tmp_path, trust_state="verified", script_data=None):
+def _federation_with_hub(
+    tmp_path, trust_state="verified", script_data=None, manifest=None
+):
     """创建一个订阅 hub 的 OttFederationProvider（manifest 预写缓存跳过网络）。"""
     config = MagicMock(spec=RuntimeConfig)
     config.ott = OttConfig(cache_ttl_seconds=3600, max_content_bytes=1_048_576)
@@ -104,7 +106,9 @@ def _federation_with_hub(tmp_path, trust_state="verified", script_data=None):
     cache_dir.mkdir(parents=True, exist_ok=True)
     manifest_cache = RepoManifestCache(
         cache_dir=cache_dir,
-        http_client=_mock_http(_load_hub_manifest()),
+        http_client=_mock_http(
+            manifest if manifest is not None else _load_hub_manifest()
+        ),
         async_executor=None,
     )
     provider = OttFederationProvider(
@@ -239,3 +243,32 @@ def test_hub_script_source_requires_verified_trust(tmp_path) -> None:
     provider_pending = _federation_with_hub(tmp_path, trust_state="pending")
     pending_clients = provider_pending._build_clients()
     assert script_auth not in pending_clients
+
+
+def test_taken_down_source_not_served_and_disputed_decorated(tmp_path) -> None:
+    """D6 下架标记演练：taken-down 源不建客户端、不服务条目；
+    disputed 源正常服务、条目带 _rights_status 警告标记。"""
+    manifest = _load_hub_manifest()
+    for src in manifest["sources"]:
+        if src.get("rule_id") == "hitokoto":
+            src["rights"]["status"] = "taken-down"
+        if src.get("rule_id") == "jisubei":
+            src["rights"]["status"] = "disputed"
+    provider = _federation_with_hub(tmp_path, manifest=manifest)
+    repo_id = manifest["repo_id"]
+    taken = f"rule:{repo_id}:hitokoto"
+    disputed = f"rule:{repo_id}:jisubei"
+
+    assert taken not in provider.list_authorities()
+    assert provider.taken_down_authorities() == {taken}
+    assert provider.materialize(taken) is None
+    assert provider.get_entry(taken, "whatever") is None
+
+    assert disputed in provider.list_authorities()
+    # disputed 源条目经 _decorate_with_repo_meta 带警告标记（不走网络）
+    client = provider._build_clients()[disputed]
+    entries = [{"entry_id": "e1", "title": "t"}]
+    provider._decorate_with_repo_meta(client, disputed, entries)
+    assert entries[0]["_rights_status"] == "disputed"
+    assert entries[0]["_rights_license"] == "unknown"
+    assert entries[0]["_rights_provenance"]

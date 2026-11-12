@@ -293,7 +293,8 @@ def test_validate_strips_invalid_script_permissions_and_rights():
     assert src["permissions"]["network"] == ["good.com"]
     assert src["permissions"]["secrets"] == ["k"]
     assert "bogus" not in src["permissions"]
-    assert src["rights"] == {}
+    # D6：非法 min_api_level 丢弃、未知键丢弃，但 license/status 缺省仍补
+    assert src["rights"] == {"license": "unknown", "status": "active"}
 
 
 def test_validate_skips_invalid_source_entries():
@@ -312,6 +313,87 @@ def test_validate_skips_invalid_source_entries():
     v = validate_repo_manifest(m)
     assert v is not None
     assert len(v["sources"]) == 1
+
+
+# ---------------------------------------------------------------------------
+# D6 源级 rights 归一化
+# ---------------------------------------------------------------------------
+
+
+def test_validate_rights_defaults_when_absent():
+    """缺 rights 即 license unknown + status active（D6-part1 语义）。"""
+    v = validate_repo_manifest(_valid_manifest())
+    assert v is not None
+    assert v["sources"][0]["rights"] == {"license": "unknown", "status": "active"}
+
+
+def test_validate_rights_preserved_for_all_source_kinds():
+    """五种源类型均保留归一化后的 rights。"""
+    m = _valid_manifest()
+    rights = {"license": "CC-BY", "provenance": "上游 API", "status": "disputed"}
+    m["sources"] = [
+        {
+            "type": "ott-instance",
+            "authority": "a1",
+            "endpoints": [
+                {"url": "https://a1.org/", "profile": "static", "priority": 1}
+            ],
+            "rights": rights,
+        },
+        {"type": "ott-rule", "rule_id": "r1", "rule": {}, "rights": rights},
+        {
+            "type": "ott-bridge",
+            "bridge_kind": "api",
+            "endpoint": "https://b1.org/",
+            "rights": rights,
+        },
+        {"type": "repository-ref", "url": "https://c1.org/repo.json", "rights": rights},
+    ]
+    v = validate_repo_manifest(m)
+    assert v is not None
+    assert len(v["sources"]) == 4
+    for src in v["sources"]:
+        assert src["rights"] == rights
+
+
+def test_validate_rights_invalid_values_fall_back():
+    """非法 license/status 回退缺省，不丢整条源；provenance 超 200 字截断。"""
+    m = _valid_manifest()
+    m["sources"][0]["rights"] = {
+        "license": "GPL-3.0",
+        "provenance": "x" * 250,
+        "status": "removed",
+    }
+    v = validate_repo_manifest(m)
+    src = v["sources"][0]
+    assert src["rights"]["license"] == "unknown"
+    assert src["rights"]["status"] == "active"
+    assert src["rights"]["provenance"] == "x" * 200
+
+
+def test_validate_script_rights_merges_api_level_and_governance():
+    """ott-script 的 rights 同时承载 min_api_level 与治理三字段。"""
+    m = _valid_manifest()
+    m["sources"] = [
+        {
+            "type": "ott-script",
+            "url": "https://example.com/scripts/fetch.py",
+            "label": "S",
+            "rights": {
+                "min_api_level": 2,
+                "license": "CC0",
+                "provenance": "ZenQuotes",
+                "status": "disputed",
+            },
+        }
+    ]
+    v = validate_repo_manifest(m)
+    assert v["sources"][0]["rights"] == {
+        "min_api_level": 2,
+        "license": "CC0",
+        "provenance": "ZenQuotes",
+        "status": "disputed",
+    }
 
 
 def test_validate_endpoints_sorted_by_priority():

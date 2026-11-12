@@ -1,10 +1,11 @@
 .pragma library
 
 /**
- * SourceBadges — 开源文库源的 trust/tier 徽章文案与配色单一事实源。
+ * SourceBadges — 开源文库源的 trust/tier/rights 徽章文案与配色单一事实源。
  *
  * 使用方：RepoEntriesPanel（组头徽章）、RepoConfigDialog（信任状态行）、
- * SourceInfoDialog（tier 标签）。新增 trust_state / source_type 时只改这里。
+ * SourceInfoDialog（tier 标签 / 权利信息）。新增 trust_state / source_type /
+ * rights_status 时只改这里。
  *
  * 注意：.pragma library 无法访问 RinUI Theme 单例，配色函数由调用方
  * 传入 Theme.currentTheme.colors。
@@ -46,4 +47,27 @@ function tierLabel(type) {
     if (type === "ott-bridge") return qsTr("L2 桥接")
     if (type === "ott-script") return qsTr("L3 签名脚本")
     return qsTr("未知类型")
+}
+
+// ---- 源级权利状态（D6） ----
+
+// active / 未知 / 空返回 ""（调用方据此隐藏徽章）；只有 disputed /
+// taken-down 需要提醒用户
+function rightsStatusLabel(status) {
+    if (status === "disputed") return qsTr("权利争议")
+    if (status === "taken-down") return qsTr("已下架")
+    return ""
+}
+
+function rightsStatusColor(status, colors) {
+    if (status === "disputed") return colors.systemCautionColor
+    if (status === "taken-down") return colors.systemCriticalColor
+    return colors.textSecondaryColor
+}
+
+// 详情弹窗里的状态长文案（active 返回 ""，调用方据此隐藏该行）
+function rightsStatusText(status) {
+    if (status === "disputed") return qsTr("存在权利争议，内容继续提供，请注意甄别")
+    if (status === "taken-down") return qsTr("已被下架，不再提供新内容")
+    return ""
 }

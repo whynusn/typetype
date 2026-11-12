@@ -25,14 +25,23 @@ class _FakeFederation:
         self.last_fetch = None
         self.materialize_calls: list[str] = []
         self.failing: set[str] = set()
+        # D6：被标记 taken-down 的源（不在 list_authorities 中，不再物化）
+        self.taken_down: set[str] = set()
 
     def list_authorities(self):
         seen: list[str] = []
         for e in self._entries:
             a = e.get("_authority", "")
-            if a and a not in seen:
+            if a and a not in seen and a not in self.taken_down:
                 seen.append(a)
-        return seen + [a for a in sorted(self.failing) if a not in seen]
+        return seen + [
+            a
+            for a in sorted(self.failing)
+            if a not in seen and a not in self.taken_down
+        ]
+
+    def taken_down_authorities(self):
+        return set(self.taken_down)
 
     def materialize(self, authority):
         self.materialize_calls.append(authority)
@@ -735,3 +744,31 @@ def test_unknown_authority_failure_message(tmp_path) -> None:
     )
     svc.refresh_source("gone")
     assert "不在启用的订阅中" in status.get("gone")["message"]
+
+
+# ---------------------------------------------------------------------------
+# D6 taken-down：视图隐藏、快照保留、不被当作掉线源清理
+# ---------------------------------------------------------------------------
+
+
+def test_list_cached_hides_taken_down_snapshots(tmp_path) -> None:
+    svc, federation = _svc(tmp_path, [_entry("auth-live"), _entry("auth-down", "e2")])
+    svc.refresh_and_list_all()
+    federation.taken_down = {"auth-down"}
+    result = svc.list_cached()
+    assert [e["entry_id"] for e in result] == ["e1"]
+    # 本地保留备审计：存储层仍有该快照
+    assert any(s.get("_authority") == "auth-down" for s in svc._store.list_all())
+
+
+def test_refresh_does_not_purge_taken_down_snapshots(tmp_path) -> None:
+    svc, federation = _svc(tmp_path, [_entry("auth-live"), _entry("auth-down", "e2")])
+    svc.refresh_and_list_all()
+    federation.taken_down = {"auth-down"}
+    # 再次刷新：taken-down 源不在物化集，但快照不被当作掉线源清理
+    result = svc.refresh_and_list_all(force=True)
+    assert [e["entry_id"] for e in result] == ["e1"]
+    assert any(s.get("_authority") == "auth-down" for s in svc._store.list_all())
+    # 恢复 active 后快照重新可见（无需重新物化；按 captured_at 倒序）
+    federation.taken_down = set()
+    assert sorted(e["entry_id"] for e in svc.list_cached()) == ["e1", "e2"]

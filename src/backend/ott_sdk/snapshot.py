@@ -125,6 +125,7 @@ def is_snapshot_visible(
     snap: dict,
     blocked_hashes: set[str] | frozenset[str],
     repo_states: dict[str, tuple[bool, str]] | None,
+    taken_down_authorities: set[str] | frozenset[str] | None = None,
 ) -> bool:
     """快照是否应出现在目录视图中。
 
@@ -133,8 +134,12 @@ def is_snapshot_visible(
     归一化，调用方传原始配置字典亦可。``repo_states`` 为 None（无配置）
     或快照无归属 url 时不过滤订阅段（旧快照缺归属时保守显示）；
     订阅段已知但快照归属 url 不在其中时按 (False, "") 计，即隐藏。
+    ``taken_down_authorities``（D6）：源被标记 taken-down 时其快照
+    不再提供（本地保留备审计，不删除），与订阅禁用段无关。
     """
     if snap.get("content_hash") and snap.get("content_hash") in blocked_hashes:
+        return False
+    if taken_down_authorities and snap.get("_authority") in taken_down_authorities:
         return False
     if repo_states is None:
         return True

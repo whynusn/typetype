@@ -20,6 +20,21 @@ from typing import Any
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
+# D6 源级 rights 取值（与 open-typing-texts spec/schemas/ott-repo.schema.json
+# $defs.sourceRights 同源；客户端侧宽容归一化，非法值回退缺省而非丢源）
+RIGHTS_LICENSES = frozenset(
+    {
+        "CC0",
+        "public-domain",
+        "CC-BY",
+        "CC-BY-SA",
+        "original",
+        "mixed",
+        "unknown",
+    }
+)
+RIGHTS_STATUSES = frozenset({"active", "disputed", "taken-down"})
+
 
 def repo_cache_key(url: str) -> str:
     """派生 repo URL 对应的缓存文件名键。"""
@@ -193,8 +208,36 @@ def _normalize_script_permissions(value: Any) -> dict:
     return result
 
 
+def _normalize_source_rights(value: Any) -> dict:
+    """归一化源级 rights（D6）：license / provenance / status 治理元数据。
+
+    客户端侧宽容口径（与 hub build 的严格报错不同）：rights 不是 dict
+    时按缺失计；非法 license/status 回退缺省，不丢整条源；
+    provenance 非空字符串保留、超 200 字截断（schema maxLength）。
+    缺 rights 即 license ``"unknown"`` + status ``"active"``
+    （D6-part1 语义：许可未确立、正常服务）。
+    """
+    rights: dict = {"license": "unknown", "status": "active"}
+    if not isinstance(value, dict):
+        return rights
+    license_ = value.get("license")
+    if isinstance(license_, str) and license_ in RIGHTS_LICENSES:
+        rights["license"] = license_
+    provenance = value.get("provenance")
+    if isinstance(provenance, str) and provenance.strip():
+        rights["provenance"] = provenance.strip()[:200]
+    status = value.get("status")
+    if isinstance(status, str) and status in RIGHTS_STATUSES:
+        rights["status"] = status
+    return rights
+
+
 def _normalize_script_rights(value: Any) -> dict:
-    """归一化脚本源 rights：仅保留正整数 min_api_level。"""
+    """归一化脚本源 rights：仅保留正整数 min_api_level。
+
+    license / provenance / status 见 ``_normalize_source_rights``，
+    调用方合并两者（ott-script 的 rights 同时承载两者）。
+    """
     if not isinstance(value, dict):
         return {}
     result: dict = {}
@@ -225,6 +268,8 @@ def _normalize_source(source: dict) -> dict | None:
             "url": url.strip().rstrip("/"),
             "label": str(source.get("label") or ""),
             "tags": _normalize_tags(source.get("tags")),
+            # D6：directory 引用也可声明 rights（展示用，不参与门禁）
+            "rights": _normalize_source_rights(source.get("rights")),
         }
 
     if kind == "ott-script":
@@ -241,7 +286,11 @@ def _normalize_source(source: dict) -> dict | None:
             "default_enabled": bool(source.get("default_enabled", True)),
             # ADR-011 Phase 2.2/2.6：脚本源权限与 API level（运行时强制）
             "permissions": _normalize_script_permissions(source.get("permissions")),
-            "rights": _normalize_script_rights(source.get("rights")),
+            # D6：min_api_level 与源级治理 rights 合并在同一 rights 对象
+            "rights": {
+                **_normalize_source_rights(source.get("rights")),
+                **_normalize_script_rights(source.get("rights")),
+            },
         }
 
     if kind == "ott-instance":
@@ -260,6 +309,7 @@ def _normalize_source(source: dict) -> dict | None:
             "endpoints": norm_endpoints,
             "tags": _normalize_tags(source.get("tags")),
             "default_enabled": bool(source.get("default_enabled", True)),
+            "rights": _normalize_source_rights(source.get("rights")),
         }
 
     if kind == "ott-rule":
@@ -273,6 +323,7 @@ def _normalize_source(source: dict) -> dict | None:
             "rule": source.get("rule") if isinstance(source.get("rule"), dict) else {},
             "tags": _normalize_tags(source.get("tags")),
             "default_enabled": bool(source.get("default_enabled", True)),
+            "rights": _normalize_source_rights(source.get("rights")),
         }
 
     if kind == "ott-bridge":
@@ -290,6 +341,7 @@ def _normalize_source(source: dict) -> dict | None:
             "requires_credentials": bool(source.get("requires_credentials", False)),
             "tags": _normalize_tags(source.get("tags")),
             "default_enabled": bool(source.get("default_enabled", True)),
+            "rights": _normalize_source_rights(source.get("rights")),
         }
 
     return None

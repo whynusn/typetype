@@ -19,6 +19,10 @@ Dialog {
     property string sourceType: ""
     property string repoId: ""
     property string repoUrl: ""
+    // D6 源级 rights（由 openSourceInfo 从条目 _rights_* 字段传入）
+    property string rightsLicense: ""
+    property string rightsProvenance: ""
+    property string rightsStatus: ""
     property var _status: null
     property var _repo: null
     property var _overrides: ({})
@@ -168,6 +172,51 @@ Dialog {
         }
 
         Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.currentTheme.colors.cardBorderColor }
+
+        // 权利信息（D6）：源级 rights；disputed / taken-down 显示警告文案
+        GridLayout {
+            Layout.fillWidth: true
+            columns: 2
+            rowSpacing: 4
+            columnSpacing: 12
+
+            Text { typography: Typography.Caption; color: Theme.currentTheme.colors.textSecondaryColor; text: qsTr("内容许可") }
+            Text {
+                typography: Typography.Caption
+                color: Theme.currentTheme.colors.textColor
+                text: root.rightsLicense.length > 0 ? root.rightsLicense : qsTr("未知")
+            }
+
+            Text {
+                visible: root.rightsProvenance.length > 0
+                typography: Typography.Caption
+                color: Theme.currentTheme.colors.textSecondaryColor
+                text: qsTr("内容来源")
+            }
+            Text {
+                visible: root.rightsProvenance.length > 0
+                Layout.fillWidth: true
+                typography: Typography.Caption
+                color: Theme.currentTheme.colors.textColor
+                wrapMode: Text.Wrap
+                text: root.rightsProvenance
+            }
+
+            Text {
+                visible: Badges.rightsStatusText(root.rightsStatus).length > 0
+                typography: Typography.Caption
+                color: Theme.currentTheme.colors.textSecondaryColor
+                text: qsTr("权利状态")
+            }
+            Text {
+                visible: Badges.rightsStatusText(root.rightsStatus).length > 0
+                Layout.fillWidth: true
+                typography: Typography.Caption
+                color: Badges.rightsStatusColor(root.rightsStatus, Theme.currentTheme.colors)
+                wrapMode: Text.Wrap
+                text: Badges.rightsStatusText(root.rightsStatus)
+            }
+        }
 
         // 健康状态
         GridLayout {

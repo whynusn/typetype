@@ -390,7 +390,10 @@ FluentPage {
                 entry ? (entry._source_label || entry.source_label || authority) : authority,
                 entry ? (entry._source_type || "") : "",
                 entry ? (entry._repo_id || "") : "",
-                entry ? (entry._repo_url || "") : "")
+                entry ? (entry._repo_url || "") : "",
+                entry ? (entry._rights_license || "") : "",
+                entry ? (entry._rights_provenance || "") : "",
+                entry ? (entry._rights_status || "") : "")
         }
         onReposManageRepoRequested: function(repoId, url) {
             hubRepoDialogs.openRepoConfig(repoId, url)

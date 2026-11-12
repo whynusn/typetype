@@ -513,6 +513,10 @@ class OttFederationProvider:
         # authority → 所属订阅源元信息（随 clients 缓存一起重建/失效）：
         # 动态分组键 —— 条目属于哪个订阅源就归入哪个源组（不硬编码）
         self._authority_meta: dict[str, dict] = {}
+        # D6：当前 manifest 中被标记 taken-down 的源 authority（随 clients
+        # 缓存一起重建/失效；不含仍有活跃客户端的 authority，见
+        # taken_down_authorities()）
+        self._taken_down_authorities: set[str] = set()
         self._shared_client: httpx.Client | None = None
 
     # ------------------------------------------------------------------
@@ -533,6 +537,7 @@ class OttFederationProvider:
             str, _InstanceClient | _RuleClient | _ScriptClient | _BridgeClient
         ] = {}
         self._authority_meta = {}
+        self._taken_down_authorities = set()
         # 复用同一个解释器/沙箱实例（内部无状态）
         interpreter = OttRuleInterpreter(
             http_client=self._shared_http_client(),
@@ -581,6 +586,41 @@ class OttFederationProvider:
                     "source_type": source_type or "",
                     "refresh_policy": _declared_refresh_policy(source),
                 }
+                # D6：源级 rights（manifest 已由 RepoManifestCache 归一化；
+                # 此处只做防御性取值，非法 status 一律按 active 计）
+                raw_rights = source.get("rights")
+                rights = raw_rights if isinstance(raw_rights, dict) else {}
+                license_ = rights.get("license")
+                status = rights.get("status")
+                provenance = rights.get("provenance")
+                source_meta["rights"] = {
+                    "license": (
+                        license_
+                        if isinstance(license_, str) and license_
+                        else "unknown"
+                    ),
+                    "provenance": (
+                        provenance if isinstance(provenance, str) and provenance else ""
+                    ),
+                    "status": (
+                        status
+                        if status in ("active", "disputed", "taken-down")
+                        else "active"
+                    ),
+                }
+                if source_meta["rights"]["status"] == "taken-down":
+                    # D6：已下架源不建客户端、不服务条目（get_entry /
+                    # get_segment 随客户端缺失返回 None）；快照本地保留
+                    # 备审计，隐藏逻辑在 catalog 侧（不删除）。
+                    key = self._taken_down_key(source, repo_id)
+                    if key:
+                        self._taken_down_authorities.add(key)
+                    log_warning(
+                        f"[Federation] 源已下架，跳过: "
+                        f"{source.get('label') or source_type} "
+                        f"({redact_url(repo.url)})"
+                    )
+                    continue
                 if source_type == "ott-instance":
                     authority = self._build_instance_client(clients, source)
                 elif source_type == "ott-rule":
@@ -707,6 +747,37 @@ class OttFederationProvider:
         return authority
 
     @staticmethod
+    def _taken_down_key(source: dict, repo_id: str) -> str:
+        """推导一条 taken-down 源的 authority 键（不建客户端）。
+
+        命名口径与各 _build_*_client 一致（instance 用 authority、
+        rule 用 rule:{repo_id}:{rule_id}、script/bridge 用 URL/endpoint
+        指纹）；repository-ref 无 authority，返回 ""。
+        """
+        source_type = source.get("type")
+        if source_type == "ott-instance":
+            authority = source.get("authority", "")
+            return authority if isinstance(authority, str) else ""
+        if source_type == "ott-rule":
+            rule_id = source.get("rule_id", "")
+            return (
+                rule_authority(repo_id, rule_id)
+                if isinstance(rule_id, str) and rule_id
+                else ""
+            )
+        if source_type == "ott-script":
+            url = source.get("url", "")
+            return _script_authority(url) if isinstance(url, str) and url else ""
+        if source_type == "ott-bridge":
+            endpoint = source.get("endpoint", "")
+            return (
+                _bridge_authority(endpoint)
+                if isinstance(endpoint, str) and endpoint
+                else ""
+            )
+        return ""
+
+    @staticmethod
     def _build_rule_client(
         clients: dict[str, _InstanceClient | _RuleClient | _ScriptClient],
         source: dict,
@@ -798,8 +869,21 @@ class OttFederationProvider:
     # ------------------------------------------------------------------
 
     def list_authorities(self) -> list[str]:
-        """当前全部已启用源的 authority（按构建顺序）。"""
+        """当前全部已启用源的 authority（按构建顺序）。
+
+        taken-down 的源不在其中（不建客户端、不服务）。
+        """
         return list(self._build_clients().keys())
+
+    def taken_down_authorities(self) -> set[str]:
+        """当前 manifest 中被标记 taken-down 的源 authority 集。
+
+        供 catalog 隐藏其已落盘快照（保留本地备审计，不删除）。
+        同 authority 跨仓冲突时活跃源优先：已有活跃客户端的
+        authority 不计入（该源仍在另一订阅下正常服务）。
+        """
+        self._build_clients()
+        return set(self._taken_down_authorities) - set(self._clients_cache or {})
 
     def materialize(self, authority: str) -> list[dict] | None:
         """物化单个源：直连抓取 / 执行一次，返回装饰后的条目。

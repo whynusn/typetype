@@ -58,10 +58,13 @@ def test_component_root_open_methods_and_signal():
     assert "id: root" in code
     assert "signal addRepoRequested()" in code
     assert "function openRepoConfig(repoId, url) {" in code
+    # D6：源详情入口扩展为八字段（新增 rightsLicense / rightsProvenance /
+    # rightsStatus），函数体跨两行声明。
     assert (
-        "function openSourceInfo(authority, sourceLabel, sourceType, repoId, repoUrl) {"
+        "function openSourceInfo(authority, sourceLabel, sourceType, repoId, repoUrl,"
         in code
     )
+    assert "rightsLicense, rightsProvenance, rightsStatus) {" in code
     assert "function openSubscriptions() {" in code
 
 
@@ -79,12 +82,15 @@ def test_component_holds_all_three_dialogs_and_internal_wiring():
     assert code.count("root.openRepoConfig(repoId, url)") == 2
     assert "onManageRepoRequested: function(repoId, url) {" in code
     assert "onManageRequested: function(repoId, url) {" in code
-    # 源详情五字段一次写齐再打开。
+    # 源详情八字段一次写齐再打开（D6 增加 rights 三字段）。
     assert "sourceInfoDialog.authority = authority" in code
     assert "sourceInfoDialog.sourceLabel = sourceLabel" in code
     assert "sourceInfoDialog.sourceType = sourceType" in code
     assert "sourceInfoDialog.repoId = repoId" in code
     assert "sourceInfoDialog.repoUrl = repoUrl" in code
+    assert 'sourceInfoDialog.rightsLicense = rightsLicense || ""' in code
+    assert 'sourceInfoDialog.rightsProvenance = rightsProvenance || ""' in code
+    assert 'sourceInfoDialog.rightsStatus = rightsStatus || ""' in code
     assert "sourceInfoDialog.open()" in code
     assert "subscriptionsDialog.open()" in code
     # 我的订阅「添加订阅」只发信号，不直开添加订阅对话框。

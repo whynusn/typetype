@@ -405,7 +405,10 @@ def apply_repo_meta(entries: list[dict], meta: dict) -> None:
     条目 ``source_key`` → ``""`` 回退；``_source_type`` 按 meta
     ``source_type`` → 条目已有 ``_source_type`` → ``""`` 回退；
     ``_refresh_policy`` 仅当 meta 值为非 None 时写入（None 时保留
-    条目已有值，不清除）。
+    条目已有值，不清除）；``_rights_license`` / ``_rights_provenance`` /
+    ``_rights_status`` 仅当 meta 含 ``rights`` dict 时写入（D6，缺失键按
+    license ``"unknown"`` / provenance ``""`` / status ``"active"`` 回退；
+    meta 无 rights 时条目原值不动，保持旧调用兼容）。
     """
     if not meta:
         return
@@ -425,6 +428,20 @@ def apply_repo_meta(entries: list[dict], meta: dict) -> None:
             e["_source_type"] = meta.get("source_type") or e.get("_source_type", "")
             if meta.get("refresh_policy") is not None:
                 e["_refresh_policy"] = meta.get("refresh_policy")
+            rights = meta.get("rights")
+            if isinstance(rights, dict):
+                license_ = rights.get("license")
+                e["_rights_license"] = (
+                    license_ if isinstance(license_, str) and license_ else "unknown"
+                )
+                provenance = rights.get("provenance")
+                e["_rights_provenance"] = (
+                    provenance if isinstance(provenance, str) and provenance else ""
+                )
+                status = rights.get("status")
+                e["_rights_status"] = (
+                    status if isinstance(status, str) and status else "active"
+                )
 
 
 def decorate_source_entries(

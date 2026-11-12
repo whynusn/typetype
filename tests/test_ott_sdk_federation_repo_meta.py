@@ -90,3 +90,38 @@ def test_apply_repo_meta_empty_meta_is_noop():
     entries = [{"entry_id": "e1", "_repo_id": "keep"}]
     apply_repo_meta(entries, {})
     assert entries[0] == {"entry_id": "e1", "_repo_id": "keep"}
+
+
+# ---------------------------------------------------------------------------
+# D6 源级 rights 注入
+# ---------------------------------------------------------------------------
+
+
+def test_apply_repo_meta_injects_rights():
+    entries = [{"entry_id": "e1"}]
+    meta = _meta(
+        rights={
+            "license": "CC-BY",
+            "provenance": "上游 API",
+            "status": "disputed",
+        }
+    )
+    apply_repo_meta(entries, meta)
+    assert entries[0]["_rights_license"] == "CC-BY"
+    assert entries[0]["_rights_provenance"] == "上游 API"
+    assert entries[0]["_rights_status"] == "disputed"
+
+
+def test_apply_repo_meta_rights_defaults_missing_keys():
+    entries = [{"entry_id": "e1"}]
+    apply_repo_meta(entries, _meta(rights={"status": "taken-down"}))
+    assert entries[0]["_rights_license"] == "unknown"
+    assert entries[0]["_rights_provenance"] == ""
+    assert entries[0]["_rights_status"] == "taken-down"
+
+
+def test_apply_repo_meta_without_rights_leaves_entries_untouched():
+    entries = [{"entry_id": "e1", "_rights_status": "disputed"}]
+    apply_repo_meta(entries, _meta())
+    assert entries[0]["_rights_status"] == "disputed"
+    assert "_rights_license" not in entries[0]
