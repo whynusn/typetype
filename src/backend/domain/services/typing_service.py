@@ -95,6 +95,11 @@ class TypingState:
     # 事件折叠；正确字打断清零，删除 / 替换后按已打文本末尾重算；是 longest_wrong_streak
     # 的计算中间态，不直接落库，见 ADR-403。
     current_wrong_streak: int = 0
+    # 已闭合连续正确段的累计字数（字）与段数（段）：随 TextCommitted
+    # 事件折叠；正确段被错字打断时闭合计数，删除 / 替换后按已打文本全量
+    # 重算；是 avg_correct_streak 的计算中间态，不直接落库，见 ADR-405。
+    closed_correct_streak_chars: int = 0
+    closed_correct_streak_runs: int = 0
 
 
 class TypingService:

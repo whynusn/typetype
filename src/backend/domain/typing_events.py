@@ -217,6 +217,9 @@ def apply_event(
         state.current_correct_streak = 0
         s.longest_wrong_streak = 0
         state.current_wrong_streak = 0
+        s.avg_correct_streak = 0.0
+        state.closed_correct_streak_chars = 0
+        state.closed_correct_streak_runs = 0
         s.peak_speed = 0.0
         s.peak_key_stroke = 0.0
         s.peak_code_length = 0.0
@@ -240,6 +243,9 @@ def apply_event(
         state.current_correct_streak = 0
         s.longest_wrong_streak = 0
         state.current_wrong_streak = 0
+        s.avg_correct_streak = 0.0
+        state.closed_correct_streak_chars = 0
+        state.closed_correct_streak_runs = 0
         state.wrong_char_prefix_sum = {}
         state.peak_speed = 0.0
         state.peak_key_stroke = 0.0
@@ -308,15 +314,34 @@ def apply_event(
     raise TypeError(f"未知事件类型：{type(event)!r}")
 
 
+def _sync_avg_correct_streak(state: TypingState) -> None:
+    """由已闭合正确段累计与当前正确段同步平均连对（ADR-405）。
+
+    平均连对 = 已打文本各段连续正确字的长度均值（1 位小数）；无正确字
+    场记 0.0（合法值，不是哨兵）。它是当前已打文本的函数，无“历史最
+    大值不回退”语义——删除 / 覆盖后按新文本重算，与最长连对的峰值语
+    义不同；纯追加路径由闭合累计逐字维护，覆盖 / 替换 / 删除路径由
+    _recompute_correct_streak 全量重算后同步。
+    """
+    s = state.score_data
+    total = state.closed_correct_streak_chars + state.current_correct_streak
+    runs = state.closed_correct_streak_runs + (
+        1 if state.current_correct_streak > 0 else 0
+    )
+    s.avg_correct_streak = round(total / runs, 1) if runs > 0 else 0.0
+
+
 def _recompute_correct_streak(state: TypingState) -> None:
     """从 wrong_char_prefix_sum 全量重算当前连续与本场最长连续正确字数，
-    同时重算当前连续错误字数与本场最长连续错误字数（最长连错，见 ADR-403）。
+    同时重算当前连续错误字数与本场最长连续错误字数（最长连错，见 ADR-403），
+    以及已闭合正确段累计与平均连对（见 ADR-405）。
 
     用于覆盖 / 替换 / 删除路径：已提交位置的正确性被改写或已打文本缩短后，
     增量维护的当前连续不再可信，按已打文本逐位重算。无前缀和条目的位置
     （未实际对文提交，如超打越过 total_chars 的位置）按打断计，不计入
     连续；历史最大值不回退（max(旧最长, 现算最大)，与峰值速度“峰值不
-    回退”同款语义，见 ADR-399）。
+    回退”同款语义，见 ADR-399）。平均连对无不回退语义：它是当前已打
+    文本的函数，重算即按新文本取值（见 _sync_avg_correct_streak）。
     """
     s = state.score_data
     prefix = state.wrong_char_prefix_sum
@@ -324,13 +349,21 @@ def _recompute_correct_streak(state: TypingState) -> None:
     best = 0
     current_wrong = 0
     best_wrong = 0
+    closed_chars = 0
+    closed_runs = 0
     for pos in range(s.char_count):
         if pos not in prefix:
+            if current > 0:
+                closed_chars += current
+                closed_runs += 1
             current = 0
             current_wrong = 0
             continue
         prev = prefix.get(pos - 1, 0) if pos > 0 else 0
         if prefix[pos] > prev:
+            if current > 0:
+                closed_chars += current
+                closed_runs += 1
             current = 0
             current_wrong += 1
             best_wrong = max(best_wrong, current_wrong)
@@ -344,6 +377,9 @@ def _recompute_correct_streak(state: TypingState) -> None:
         s.longest_correct_streak = best
     state.current_wrong_streak = current_wrong
     s.longest_wrong_streak = max(s.longest_wrong_streak, best_wrong)
+    state.closed_correct_streak_chars = closed_chars
+    state.closed_correct_streak_runs = closed_runs
+    _sync_avg_correct_streak(state)
 
 
 def _apply_text_committed(
@@ -401,7 +437,14 @@ def _apply_text_committed(
             if is_pure_append:
                 # 最长连对（ADR-399）：纯追加路径逐字增量更新——正确字延
                 # 续当前连续，错字打断清零；历史最大值不回退。
+                # 平均连对（ADR-405）：错字闭合当前正确段（计入已闭合累计），
+                # 正确字延续当前连续；同步在本次提交循环后，见下 _sync_avg_correct_streak。
                 if is_error:
+                    if state.current_correct_streak > 0:
+                        state.closed_correct_streak_chars += (
+                            state.current_correct_streak
+                        )
+                        state.closed_correct_streak_runs += 1
                     state.current_correct_streak = 0
                 else:
                     state.current_correct_streak += 1
@@ -442,7 +485,12 @@ def _apply_text_committed(
         if not is_pure_append:
             # 覆盖路径：已提交位置的正确性被改写，增量维护的当前连续不再
             # 可信，按已打文本全量重算（历史最大值不回退），见 ADR-399。
+            # 平均连对由重算内同步，见 _recompute_correct_streak。
             _recompute_correct_streak(state)
+        else:
+            # 平均连对（ADR-405）：纯追加路径的闭合累计已在循环内逐字
+            # 维护，提交结束时同步一次。
+            _sync_avg_correct_streak(state)
 
         if text and state.last_punct_key_time_ms > 0:
             key_ms = state.last_punct_key_time_ms
@@ -533,6 +581,7 @@ def states_equal(a: TypingState, b: TypingState) -> bool:
         "fastest_char_time",
         "longest_correct_streak",
         "longest_wrong_streak",
+        "avg_correct_streak",
         "slow_chars",
         "penalized_speed_enabled",
     )
@@ -555,6 +604,8 @@ def states_equal(a: TypingState, b: TypingState) -> bool:
         "phrase_positions",
         "current_correct_streak",
         "current_wrong_streak",
+        "closed_correct_streak_chars",
+        "closed_correct_streak_runs",
         "last_punct_key_time_ms",
         "last_punct_key_code",
     )

@@ -65,6 +65,7 @@ def test_history_record_matches_legacy_dict():
         "fastestCharTime": 0.0,
         "longestCorrectStreak": 0,
         "longestWrongStreak": 0,
+        "avgCorrectStreak": 0.0,
     }
     # 键顺序与旧手工 dict 一致（历史文件可读性）
     assert list(record) == [
@@ -98,6 +99,7 @@ def test_history_record_matches_legacy_dict():
         "fastestCharTime",
         "longestCorrectStreak",
         "longestWrongStreak",
+        "avgCorrectStreak",
     ]
 
 
@@ -130,6 +132,7 @@ def test_slice_stats_matches_legacy_dict():
         "fastest_char_time": 0.0,
         "longest_correct_streak": 0,
         "longest_wrong_streak": 0,
+        "avg_correct_streak": 0.0,
         "slowChars": [("测", 1.5)],
     }
 
@@ -192,6 +195,7 @@ def test_registry_covers_all_legacy_keys():
         "fastestCharTime",
         "longestCorrectStreak",
         "longestWrongStreak",
+        "avgCorrectStreak",
     }
     assert slice_keys == {
         "speed",
@@ -220,4 +224,5 @@ def test_registry_covers_all_legacy_keys():
         "fastest_char_time",
         "longest_correct_streak",
         "longest_wrong_streak",
+        "avg_correct_streak",
     }

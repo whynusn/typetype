@@ -64,6 +64,7 @@ def test_all_other_labels_unchanged_and_unique():
         "最快字耗时",
         "最长连对",
         "最长连错",
+        "平均连对",
     ]
     assert len({m.label for m in METRICS}) == len(METRICS)
 

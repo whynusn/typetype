@@ -284,6 +284,14 @@ METRICS: tuple[Metric, ...] = (
         history_precision=None,
         value=lambda ctx: ctx.stat.longest_wrong_streak,
     ),
+    Metric(
+        history_key="avgCorrectStreak",
+        slice_key="avg_correct_streak",
+        label="平均连对",
+        unit="字",
+        history_precision=1,
+        value=lambda ctx: ctx.stat.avg_correct_streak,
+    ),
 )
 
 
