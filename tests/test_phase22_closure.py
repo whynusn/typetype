@@ -106,7 +106,7 @@ def test_authoritative_schema_is_spec_path_and_legacy_is_gone() -> None:
 )
 def test_fixture_passes_official_schema_and_validator() -> None:
     """vendored fixture 通过权威 schema 与 validate_repo_manifest，
-    版本 1.1、源类型恰为 ott-rule / ott-bridge / ott-script。"""
+    版本 1.1、源类型恰为 ott-rule / ott-bridge / ott-script / ott-instance。"""
     schema = _load_schema()
     manifest = _load_fixture()
     jsonschema.validate(manifest, schema)
@@ -117,6 +117,7 @@ def test_fixture_passes_official_schema_and_validator() -> None:
         "ott-rule",
         "ott-bridge",
         "ott-script",
+        "ott-instance",
     }
 
 
@@ -145,6 +146,7 @@ def test_live_equals_fixture_and_passes_official_schema() -> None:
         "ott-rule",
         "ott-bridge",
         "ott-script",
+        "ott-instance",
     }
 
 

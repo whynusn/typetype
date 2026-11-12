@@ -10,7 +10,7 @@
     "homepage": "https://github.com/whynusn"
   },
   "license": "CC-BY-SA-4.0",
-  "updated_at": "2026-08-12T23:30:00+08:00",
+  "updated_at": "2026-11-12T16:53:28+00:00",
   "mirrors": [
     {
       "url": "https://raw.githubusercontent.com/whynusn/ott-source-hub/main/ott-repo.json",
@@ -190,11 +190,39 @@
         "dynamic"
       ],
       "default_enabled": true
+    },
+    {
+      "type": "ott-instance",
+      "authority": "texts.ott-source-hub",
+      "default_enabled": true,
+      "endpoints": [
+        {
+          "priority": 1,
+          "profile": "static",
+          "url": "https://whynusn.github.io/ott-source-hub/texts/"
+        },
+        {
+          "priority": 2,
+          "profile": "static",
+          "url": "https://cdn.jsdelivr.net/gh/whynusn/ott-source-hub@main/texts/"
+        },
+        {
+          "priority": 3,
+          "profile": "static",
+          "url": "https://raw.githubusercontent.com/whynusn/ott-source-hub/main/texts/"
+        }
+      ],
+      "label": "社区文本库（静态）",
+      "tags": [
+        "community",
+        "static",
+        "chinese",
+        "poetry"
+      ]
     }
   ],
   "trust": {
     "pubkey": "8b8392d551ddb45173db18ceb076d8cbb0eb46990b91a33a60b51edb45900335",
-    "signature": "82b0580faa082824668eb23472137cb5fa7f438006147a25312e84311de3ce0e605e68867e7cd308da88e12b5a133928709001fda5e7cdbf93d67d0d70bec403",
     "required": false
   }
 }

@@ -128,7 +128,7 @@ def test_hub_manifest_passes_repo_schema() -> None:
     assert result is not None, "hub manifest 未通过 validate_repo_manifest"
     assert result["version"] == "1.1"
     types = {s["type"] for s in result["sources"]}
-    assert types == {"ott-rule", "ott-bridge", "ott-script"}
+    assert types == {"ott-rule", "ott-bridge", "ott-script", "ott-instance"}
 
 
 def test_official_schema_path_resolves_when_brother_repo_present() -> None:
@@ -172,7 +172,7 @@ def test_live_hub_manifest_matches_vendored_fixture() -> None:
     assert result is not None, "live hub manifest 未通过 validate_repo_manifest"
     assert result["version"] == "1.1"
     types = {s["type"] for s in result["sources"]}
-    assert types == {"ott-rule", "ott-bridge", "ott-script"}
+    assert types == {"ott-rule", "ott-bridge", "ott-script", "ott-instance"}
 
 
 def test_live_hub_manifest_passes_official_schema() -> None:
@@ -191,8 +191,8 @@ def test_live_hub_manifest_passes_official_schema() -> None:
     jsonschema.validate(live, schema)
 
 
-def test_hub_all_four_sources_build_clients(tmp_path) -> None:
-    """hub 的 rule（hitokoto/jisubei）+ bridge（jinrishici）+ script（zenquotes）全部构建客户端。"""
+def test_hub_all_sources_build_clients(tmp_path) -> None:
+    """hub 的 rule（hitokoto/jisubei）+ bridge（jinrishici）+ script（zenquotes）+ instance（texts-library）全部构建客户端。"""
     provider = _federation_with_hub(tmp_path)
     clients = provider._build_clients()
     authorities = set(clients.keys())
@@ -209,6 +209,8 @@ def test_hub_all_four_sources_build_clients(tmp_path) -> None:
         "https://raw.githubusercontent.com/whynusn/ott-source-hub/main/adapters/zenquotes/code/script.py"
     )
     assert script_auth in authorities
+    # L1 文本库 instance 源（D4-part1：texts/ 静态 profile）
+    assert "texts.ott-source-hub" in authorities
 
 
 def test_hub_bridge_source_aggregates_entries(tmp_path) -> None:
