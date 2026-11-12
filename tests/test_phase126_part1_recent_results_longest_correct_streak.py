@@ -43,6 +43,10 @@ keyStrokeCount 旧记录口径同款，见 ADR-353）；本轮无趋势均值交
 Phase 131 演进（见 ADR-409）：趋势自此读落库 longestCorrectStreak 派生
 avgLongestCorrectStreak，本文件 test_trend_does_not_read_longest_correct_streak
 已随之改为 test_trend_reads_longest_correct_streak_as_avg；其余断言不变。
+Phase 133 演进（见 ADR-413）：趋势逐周期新增 peakLongestCorrectStreak
+（两场 19 与 95 字，峰值 95.0），本文件 test_trend_reads_longest_correct_streak_as_avg
+键表随之补峰值一项并断言峰值 95.0；其余断言不变。
+
 """
 
 from datetime import date
@@ -325,8 +329,10 @@ class TestGatewayRecordsCarryLongestCorrectStreak:
         # Phase 131-part1 起最长连对进趋势聚合（见 ADR-409，本测试由
         # test_trend_does_not_read_longest_correct_streak 随之改名）：趋势逐周期
         # 新增 avgLongestCorrectStreak——周期内各场 longestCorrectStreak 原值的均值
-        # （两场 19 与 95 字，均值 57.0），且是趋势项里唯一含 longestCorrectStreak
-        # 的键；周期字数均值仍由 charNum 派生（两场各 100 字，avgChars 为
+        # （两场 19 与 95 字，均值 57.0）；Phase 133-part1 起趋势逐周期
+        # 新增 peakLongestCorrectStreak——周期内各场 longestCorrectStreak 原值的最大值
+        # （两场 19 与 95 字，峰值 95.0），两键是趋势项里含 longestCorrectStreak
+        # 的全部键；周期字数均值仍由 charNum 派生（两场各 100 字，avgChars 为
         # 100.0），周期平均标顶次数仍由 biaoDingCount 原值派生（3 与 12 次，
         # avgBiaoDings 为 7.5，见 ADR-337）；旧记录无此键、归一为 0，若含旧场会把
         # 周期均值拉低（与 Phase 103 keyStrokeCount 旧记录口径同款，见 ADR-353）。
@@ -366,9 +372,11 @@ class TestGatewayRecordsCarryLongestCorrectStreak:
         )
         trend = gateway.get_trend("day")
         assert [k for k in trend[-1] if "longestcorrectstreak" in k.lower()] == [
-            "avgLongestCorrectStreak"
+            "avgLongestCorrectStreak",
+            "peakLongestCorrectStreak",
         ]
         assert trend[-1]["avgLongestCorrectStreak"] == 57.0
+        assert trend[-1]["peakLongestCorrectStreak"] == 95.0
         assert trend[-1]["avgChars"] == 100.0
         assert trend[-1]["avgBiaoDings"] == 7.5
         records = gateway.get_records(50)
