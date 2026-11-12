@@ -100,7 +100,11 @@ def test_parse_valid_index_and_listing_order():
     hubs = list_hubs(index)
     assert [h.repo_id for h in hubs] == ["io.example.hub-a", "io.example.hub-b"]
     assert hubs[0].endorsements == 0
-    assert hubs[1].endorsements == 1
+    # hub-b 的一条背书是伪造签名（"a"*128）：形状合法但验签不过，
+    # D3-part1 起不计入展示数，只留原始/无效计数。
+    assert hubs[1].endorsements == 0
+    assert hubs[1].endorsements_raw == 1
+    assert hubs[1].endorsements_invalid == 1
     assert hubs[1].maintainer_name == ""
     # suspended 默认隐藏，显式要求时排最后。
     assert [h.repo_id for h in list_hubs(index, include_suspended=True)] == [
@@ -186,6 +190,9 @@ def test_index_to_dict_is_qml_ready():
     ]
     assert payload["hubs"][0]["manifest_url"].startswith("https://")
     assert payload["hubs"][0]["endorsements"] == 0
+    assert payload["hubs"][1]["endorsements"] == 0  # 伪造背书不计入
+    assert payload["hubs"][1]["endorsements_raw"] == 1
+    assert payload["hubs"][1]["endorsements_invalid"] == 1
     json.dumps(payload)  # must be JSON-serialisable for the QML bridge
 
 

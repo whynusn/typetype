@@ -13,6 +13,10 @@
 - 排序：active 在前，unmaintained 在后（降级展示）；suspended 默认
   不列出（除名只改索引、不删对方仓库，见 hub 仓 TAKEDOWN.md），调用
   方显式要求时才返回。
+- 背书数（D3-part1，见 ``ott_sdk.endorsements``）：``RegistryHub.endorsements``
+  是**验签通过**的背书数——背书人须为已列 hub、不许自背书、去重、目标指纹
+  须与登记一致、签名须验过背书消息。伪造背书只记入
+  ``endorsements_invalid``，不拒绝整份索引、不抬高展示数。
 - 抓取：默认标准库 urllib（10 秒超时、1 MB 上限），调用方可注入自己
   的抓取函数；任何抓取/解析失败一律返回 None，不向上传播。
 
@@ -29,6 +33,7 @@ import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass
 
+from .endorsements import summarize_endorsements
 from .manifest import verify_manifest_signature
 
 REGISTRY_PROTOCOL = "ott-registry"
@@ -79,7 +84,13 @@ class RegistryHub:
     tags: tuple[str, ...] = ()
     languages: tuple[str, ...] = ()
     mirrors: tuple[str, ...] = ()
+    # endorsements = 验签通过的背书数（D3-part1，见 ott_sdk.endorsements）：
+    # 伪造/未知背书人/自背书/重复/指纹过期一律不计入，只留在
+    # endorsements_raw / endorsements_invalid 里供复核。客户端展示用
+    # 这个数——“被 N 个 hub 背书”里的 N 必须是验过的 N。
     endorsements: int = 0
+    endorsements_raw: int = 0
+    endorsements_invalid: int = 0
     maintainer_name: str = ""
 
 
@@ -95,7 +106,13 @@ class RegistryIndex:
     signature_status: str
 
 
-def _parse_hub(data: object, index: int) -> RegistryHub:
+def _parse_hub(data: object, index: int) -> tuple[RegistryHub, list[dict]]:
+    """解析一条 hub：形状校验 + 原始背书列表（验签在第二遍做）。
+
+    背书验签需要全索引的指纹表（背书人必须是已列 hub），所以本函数只做
+    形状校验并原样带回背书列表；``parse_registry_index`` 建好指纹表后
+    再调 ``summarize_endorsements`` 填 ``endorsements`` 三字段。
+    """
     if not isinstance(data, dict):
         raise RegistryError(f"hubs[{index}]: not an object")
     for field in ("repo_id", "name", "manifest_url", "pubkey_fingerprint", "status"):
@@ -134,20 +151,22 @@ def _parse_hub(data: object, index: int) -> RegistryHub:
     maintainer = data.get("maintainer", {})
     if not isinstance(maintainer, dict):
         raise RegistryError(f"hubs[{index}]: maintainer must be an object")
-    return RegistryHub(
-        repo_id=str(data["repo_id"]),
-        name=str(data["name"]),
-        manifest_url=str(data["manifest_url"]),
-        pubkey_fingerprint=str(data["pubkey_fingerprint"]),
-        status=str(status),
-        description=str(data.get("description", "") or ""),
-        tags=tuple(str(t) for t in data.get("tags", []) if isinstance(t, str)),
-        languages=tuple(
-            str(t) for t in data.get("languages", []) if isinstance(t, str)
+    return (
+        RegistryHub(
+            repo_id=str(data["repo_id"]),
+            name=str(data["name"]),
+            manifest_url=str(data["manifest_url"]),
+            pubkey_fingerprint=str(data["pubkey_fingerprint"]),
+            status=str(status),
+            description=str(data.get("description", "") or ""),
+            tags=tuple(str(t) for t in data.get("tags", []) if isinstance(t, str)),
+            languages=tuple(
+                str(t) for t in data.get("languages", []) if isinstance(t, str)
+            ),
+            mirrors=tuple(str(m) for m in mirrors),
+            maintainer_name=str(maintainer.get("name", "") or ""),
         ),
-        mirrors=tuple(str(m) for m in mirrors),
-        endorsements=len(endorsements),
-        maintainer_name=str(maintainer.get("name", "") or ""),
+        [dict(end) for end in endorsements],
     )
 
 
@@ -197,12 +216,43 @@ def parse_registry_index(data: object) -> RegistryIndex:
         raise RegistryError("hubs must be a non-empty list")
     seen: set[str] = set()
     parsed: list[RegistryHub] = []
+    raw_endorsements: list[list[dict]] = []
     for i, hub in enumerate(hubs):
-        entry = _parse_hub(hub, i)
+        entry, raw = _parse_hub(hub, i)
         if entry.repo_id in seen:
             raise RegistryError(f"hubs[{i}]: duplicate repo_id {entry.repo_id!r}")
         seen.add(entry.repo_id)
         parsed.append(entry)
+        raw_endorsements.append(raw)
+    # 第二遍：背书验签（D3-part1）。背书人必须是已列 hub，验签要全索引
+    # 的指纹表；验不过的只记无效数，不拒绝整份索引。
+    fingerprints = {h.repo_id: h.pubkey_fingerprint for h in parsed}
+    verified: list[RegistryHub] = []
+    for entry, raw in zip(parsed, raw_endorsements):
+        summary = summarize_endorsements(
+            raw,
+            target_repo_id=entry.repo_id,
+            target_pubkey_fingerprint=entry.pubkey_fingerprint,
+            fingerprints_by_repo_id=fingerprints,
+        )
+        verified.append(
+            RegistryHub(
+                repo_id=entry.repo_id,
+                name=entry.name,
+                manifest_url=entry.manifest_url,
+                pubkey_fingerprint=entry.pubkey_fingerprint,
+                status=entry.status,
+                description=entry.description,
+                tags=entry.tags,
+                languages=entry.languages,
+                mirrors=entry.mirrors,
+                endorsements=summary.verified_count,
+                endorsements_raw=len(raw),
+                endorsements_invalid=summary.invalid,
+                maintainer_name=entry.maintainer_name,
+            )
+        )
+    parsed = verified
     trust = data.get("trust")
     trust_required = False
     if trust is not None:
@@ -255,6 +305,8 @@ def registry_hub_to_dict(hub: RegistryHub) -> dict:
         "languages": list(hub.languages),
         "mirrors": list(hub.mirrors),
         "endorsements": hub.endorsements,
+        "endorsements_raw": hub.endorsements_raw,
+        "endorsements_invalid": hub.endorsements_invalid,
         "maintainer": hub.maintainer_name,
     }
 

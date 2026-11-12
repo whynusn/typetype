@@ -157,4 +157,10 @@ parse_registry_index / signature_status / list_hubs /
 fetch_registry_index / registry_index_to_dict：只读解析、校验、验签、
 列出，不订阅、不写盘、不改信任状态；trust.required=true 且签名无效/
 缺失时整份拒绝；抓取默认标准库 urllib，可注入抓取函数；见 ADR-415）。
+及 ott_sdk.endorsements（D3-part1：注册表背书验签纯核心——
+endorsement_message_bytes / verify_endorsement_signature /
+verify_endorsement / summarize_endorsements：背书消息为 (repo_id, 指纹)
+二元组 canonical JSON，与 hub 仓 registry_endorse 同口径逐字节钉死；
+背书人须为已列 hub、不许自背书、去重、目标指纹须与登记一致、签名须验过；
+只计验签通过的，伪造的只留计数与原因、不拒绝整份索引；见 ADR-418）。
 """
