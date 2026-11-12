@@ -572,24 +572,26 @@ class TestGatewayRecordsCarryFastestCharTime:
         assert record["wrongNum"] == 5
         assert "avgFastestCharTime" not in record
         assert "peakFastestCharTime" not in record
-        # 注册表末位即 avgCorrectStreak，历史记录末键为 avgCorrectStreak，
-        # longestWrongStreak 为其前一位、longestCorrectStreak 为其前两位、
-        # fastestCharTime 为倒数第四键、firstCharTime 为倒数第五键、
-        # slowCharTotalTime 为倒数第六键、slowCharCount 为倒数第七键、
-        # slowestCharTime 为倒数第八键。
-        assert list(record.keys())[-1] == "avgCorrectStreak"
-        assert list(record.keys())[-2] == "longestWrongStreak"
-        assert list(record.keys())[-3] == "longestCorrectStreak"
-        assert list(record.keys())[-4] == "fastestCharTime"
-        assert list(record.keys())[-5] == "firstCharTime"
-        assert list(record.keys())[-6] == "slowCharTotalTime"
-        assert list(record.keys())[-7] == "slowCharCount"
-        assert list(record.keys())[-8] == "slowestCharTime"
+        # 注册表末位即 avgWrongStreak，历史记录末键为 avgWrongStreak，
+        # avgCorrectStreak 为其前一位、longestWrongStreak 为其前两位、
+        # longestCorrectStreak 为其前三位、fastestCharTime 为倒数第五键、
+        # firstCharTime 为倒数第六键、slowCharTotalTime 为倒数第七键、
+        # slowCharCount 为倒数第八键、slowestCharTime 为倒数第九键。
+        assert list(record.keys())[-1] == "avgWrongStreak"
+        assert list(record.keys())[-2] == "avgCorrectStreak"
+        assert list(record.keys())[-3] == "longestWrongStreak"
+        assert list(record.keys())[-4] == "longestCorrectStreak"
+        assert list(record.keys())[-5] == "fastestCharTime"
+        assert list(record.keys())[-6] == "firstCharTime"
+        assert list(record.keys())[-7] == "slowCharTotalTime"
+        assert list(record.keys())[-8] == "slowCharCount"
+        assert list(record.keys())[-9] == "slowestCharTime"
         slice_stats = build_slice_stats(ctx)
         # 分片快照取未取整原值：最快字耗时 0.04 秒直通；fastest_char_time 在
         # first_char_time 之后、longest_correct_streak 之前（见 ADR-397 键顺序），
-        # 分片快照末键为 slowChars，avg_correct_streak 为其前一位、
-        # longest_wrong_streak 为其前两位、longest_correct_streak 为其前三位。
+        # 分片快照末键为 slowChars，avg_wrong_streak 为其前一位、
+        # avg_correct_streak 为其前两位、longest_wrong_streak 为其前三位、
+        # longest_correct_streak 为其前四位。
         assert slice_stats["fastest_char_time"] == 0.04
         assert list(slice_stats.keys()).index("fastest_char_time") > list(
             slice_stats.keys()
@@ -597,10 +599,11 @@ class TestGatewayRecordsCarryFastestCharTime:
         assert list(slice_stats.keys()).index("fastest_char_time") < list(
             slice_stats.keys()
         ).index("slowChars")
-        assert list(slice_stats.keys())[-2] == "avg_correct_streak"
-        assert list(slice_stats.keys())[-3] == "longest_wrong_streak"
-        assert list(slice_stats.keys())[-4] == "longest_correct_streak"
-        assert list(slice_stats.keys())[-5] == "fastest_char_time"
+        assert list(slice_stats.keys())[-2] == "avg_wrong_streak"
+        assert list(slice_stats.keys())[-3] == "avg_correct_streak"
+        assert list(slice_stats.keys())[-4] == "longest_wrong_streak"
+        assert list(slice_stats.keys())[-5] == "longest_correct_streak"
+        assert list(slice_stats.keys())[-6] == "fastest_char_time"
         # 标顶次数本身不进分片快照（biaoDingCount 的 slice_key 为 None，
         # 见 ADR-367），只有标顶率进分片快照。
         assert "biao_ding_count" not in slice_stats
@@ -783,11 +786,11 @@ class TestRecentResultsFastestCharTimeColumnGate:
             "_formatFastestCharTime(rowData.fastestCharTime)"
         )
 
-    def test_header_comment_lists_thirty_three_columns(self) -> None:
+    def test_header_comment_lists_thirty_four_columns(self) -> None:
         code = _read(RECENT)
         assert (
             "表头行（日期 / 段 / 速度 / 键准 / 字数 / 耗时 / 错字 / 正确字 / "
-            "峰值速度 / 正确率 / 击键总数 / 回改 / 退格 / 打词率 / 标顶 / 峰值击键 / 最短码长 / 平均码长 / 击键 / 有效速度 / 字准 / 有效字数 / 回改率 / 退格率 / 标顶率 / 最慢字耗时 / 慢字个数 / 慢字总耗时 / 首字耗时 / 最快字耗时 / 最长连对 / 最长连错 / 平均连对）"
+            "峰值速度 / 正确率 / 击键总数 / 回改 / 退格 / 打词率 / 标顶 / 峰值击键 / 最短码长 / 平均码长 / 击键 / 有效速度 / 字准 / 有效字数 / 回改率 / 退格率 / 标顶率 / 最慢字耗时 / 慢字个数 / 慢字总耗时 / 首字耗时 / 最快字耗时 / 最长连对 / 最长连错 / 平均连对 / 平均连错）"
         ) in code
 
     def test_format_function_defined_once_and_called_once(self) -> None:

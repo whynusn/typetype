@@ -308,15 +308,16 @@ class TestGatewayRecordsCarryFastestCharTime:
         assert metric.label == "最快字耗时"
         assert metric.unit == "秒"
         assert metric.history_precision == 2
-        # Phase 129-part1 演进：注册表末位新增 avgCorrectStreak，历史记录
-        # 末键随之变为 avgCorrectStreak，longestWrongStreak 为其前一位、
-        # longestCorrectStreak 为其前两位。
-        assert list(build_history_record(ctx).keys())[-1] == "avgCorrectStreak"
-        assert list(build_history_record(ctx).keys())[-2] == "longestWrongStreak"
-        assert list(build_history_record(ctx).keys())[-3] == "longestCorrectStreak"
-        assert list(build_slice_stats(ctx).keys())[-2] == "avg_correct_streak"
-        assert list(build_slice_stats(ctx).keys())[-3] == "longest_wrong_streak"
-        assert list(build_slice_stats(ctx).keys())[-4] == "longest_correct_streak"
+        # Phase 130-part1 演进：注册表末位新增 avgWrongStreak，历史记录
+        # 末键随之变为 avgWrongStreak，avgCorrectStreak 为其前一位、
+        # longestWrongStreak 为其前两位。
+        assert list(build_history_record(ctx).keys())[-1] == "avgWrongStreak"
+        assert list(build_history_record(ctx).keys())[-2] == "avgCorrectStreak"
+        assert list(build_history_record(ctx).keys())[-3] == "longestWrongStreak"
+        assert list(build_slice_stats(ctx).keys())[-2] == "avg_wrong_streak"
+        assert list(build_slice_stats(ctx).keys())[-3] == "avg_correct_streak"
+        assert list(build_slice_stats(ctx).keys())[-4] == "longest_wrong_streak"
+        assert list(build_slice_stats(ctx).keys())[-5] == "longest_correct_streak"
         assert "avgFastestCharTime" not in build_history_record(ctx)
         assert "peakFastestCharTime" not in build_history_record(ctx)
 

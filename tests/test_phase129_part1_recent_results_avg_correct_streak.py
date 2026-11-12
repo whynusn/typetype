@@ -329,12 +329,13 @@ class TestGatewayRecordsCarryAvgCorrectStreak:
         assert metric.label == "平均连对"
         assert metric.unit == "字"
         assert metric.history_precision == 1
-        assert list(build_history_record(ctx).keys())[-1] == "avgCorrectStreak"
-        assert list(build_history_record(ctx).keys())[-2] == "longestWrongStreak"
-        assert list(build_history_record(ctx).keys())[-3] == "longestCorrectStreak"
-        assert list(build_slice_stats(ctx).keys())[-2] == "avg_correct_streak"
-        assert list(build_slice_stats(ctx).keys())[-3] == "longest_wrong_streak"
-        assert list(build_slice_stats(ctx).keys())[-4] == "longest_correct_streak"
+        assert list(build_history_record(ctx).keys())[-1] == "avgWrongStreak"
+        assert list(build_history_record(ctx).keys())[-2] == "avgCorrectStreak"
+        assert list(build_history_record(ctx).keys())[-3] == "longestWrongStreak"
+        assert list(build_slice_stats(ctx).keys())[-2] == "avg_wrong_streak"
+        assert list(build_slice_stats(ctx).keys())[-3] == "avg_correct_streak"
+        assert list(build_slice_stats(ctx).keys())[-4] == "longest_wrong_streak"
+        assert list(build_slice_stats(ctx).keys())[-5] == "longest_correct_streak"
         assert "avgAvgCorrectStreak" not in build_history_record(ctx)
         assert "peakAvgCorrectStreak" not in build_history_record(ctx)
 

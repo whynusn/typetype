@@ -492,7 +492,7 @@ class TestGatewayRecordsCarryFirstCharTime:
         # 单场首字耗时由历史记录直接落库的 firstCharTime 原值直读：
         # 注册表 history_key 为 firstCharTime，build_history_record 的
         # 键集里有 firstCharTime（Phase 126-part1 演进：注册表末位为
-        # avgCorrectStreak，firstCharTime 为其前四位、历史记录倒数第五键）；单场首字耗时
+        # avgWrongStreak，firstCharTime 为其前五位、历史记录倒数第六键）；单场首字耗时
         # 的 slice_key 为 first_char_time（与打词率列的 slice_key 为 None
         # 不同，见 ADR-395），故 build_slice_stats 同样含 first_char_time
         # （在 slow_char_total_time 之后、slowChars 之前）。
@@ -540,12 +540,12 @@ class TestGatewayRecordsCarryFirstCharTime:
         assert record["wrongNum"] == 5
         assert "avgFirstCharTime" not in record
         assert "peakFirstCharTime" not in record
-        # Phase 129-part1 演进：注册表末位新增 avgCorrectStreak，历史记录
-        # 末键随之变为 avgCorrectStreak，longestWrongStreak 为其前一位、
-        # longestCorrectStreak 为其前两位。
-        assert list(record.keys())[-1] == "avgCorrectStreak"
-        assert list(record.keys())[-2] == "longestWrongStreak"
-        assert list(record.keys())[-3] == "longestCorrectStreak"
+        # Phase 130-part1 演进：注册表末位新增 avgWrongStreak，历史记录
+        # 末键随之变为 avgWrongStreak，avgCorrectStreak 为其前一位、
+        # longestWrongStreak 为其前两位。
+        assert list(record.keys())[-1] == "avgWrongStreak"
+        assert list(record.keys())[-2] == "avgCorrectStreak"
+        assert list(record.keys())[-3] == "longestWrongStreak"
         slice_stats = build_slice_stats(ctx)
         # 分片快照取未取整原值：首字耗时 1.8 秒直通；first_char_time 在
         # slow_char_total_time 之后、slowChars 之前（见 ADR-395 键顺序）。
@@ -735,11 +735,11 @@ class TestRecentResultsFirstCharTimeColumnGate:
             "_formatSlowCharTotalTime(rowData.slowCharTotalTime)"
         ) < code.index("_formatFirstCharTime(rowData.firstCharTime)")
 
-    def test_header_comment_lists_thirty_three_columns(self) -> None:
+    def test_header_comment_lists_thirty_four_columns(self) -> None:
         code = _read(RECENT)
         assert (
             "表头行（日期 / 段 / 速度 / 键准 / 字数 / 耗时 / 错字 / 正确字 / "
-            "峰值速度 / 正确率 / 击键总数 / 回改 / 退格 / 打词率 / 标顶 / 峰值击键 / 最短码长 / 平均码长 / 击键 / 有效速度 / 字准 / 有效字数 / 回改率 / 退格率 / 标顶率 / 最慢字耗时 / 慢字个数 / 慢字总耗时 / 首字耗时 / 最快字耗时 / 最长连对 / 最长连错 / 平均连对）"
+            "峰值速度 / 正确率 / 击键总数 / 回改 / 退格 / 打词率 / 标顶 / 峰值击键 / 最短码长 / 平均码长 / 击键 / 有效速度 / 字准 / 有效字数 / 回改率 / 退格率 / 标顶率 / 最慢字耗时 / 慢字个数 / 慢字总耗时 / 首字耗时 / 最快字耗时 / 最长连对 / 最长连错 / 平均连对 / 平均连错）"
         ) in code
 
     def test_format_function_defined_once_and_called_once(self) -> None:

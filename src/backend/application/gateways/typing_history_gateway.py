@@ -3263,6 +3263,7 @@ class TypingHistoryGateway:
             "longestCorrectStreak": self._safe_int(record.get("longestCorrectStreak")),
             "longestWrongStreak": self._safe_int(record.get("longestWrongStreak")),
             "avgCorrectStreak": self._safe_float(record.get("avgCorrectStreak")),
+            "avgWrongStreak": self._safe_float(record.get("avgWrongStreak")),
             "penalizedCharCount": self._safe_int(record.get("penalizedCharCount")),
             "charNum": self._safe_int(record.get("charNum")),
             "keyStrokeCount": self._safe_int(record.get("keyStrokeCount")),

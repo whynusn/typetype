@@ -78,6 +78,16 @@ class SessionStat:
     # 语义不同，见 ADR-405。
     avg_correct_streak: float = 0.0
 
+    # 平均连续错误字数（字）：本场已打文本中各段连续错误字（maximal
+    # wrong runs）的长度均值，1 位小数；由 typing_events._sync_avg_
+    # wrong_streak 在每次 TextCommitted 折叠后同步（纯追加路径由已闭合
+    # 段累计逐字维护，覆盖 / 替换 / 删除路径由 _recompute_correct_streak
+    # 全量重算后同步）；默认 0.0 为合法值（无错误字场：全对或未打字），
+    # 显示侧直接显示 0.0，不设“-”哨兵；无“历史最大值不回退”语义——它
+    # 是当前已打文本的函数，删除 / 覆盖后按新文本重算，与最长连错的峰值
+    # 语义不同，见 ADR-407。
+    avg_wrong_streak: float = 0.0
+
     def __post_init__(self):
         if self.time < 0:
             self.time = 0.0
@@ -99,6 +109,7 @@ class SessionStat:
             self.longest_correct_streak = 0
         self.longest_wrong_streak = max(self.longest_wrong_streak, 0)
         self.avg_correct_streak = max(self.avg_correct_streak, 0.0)
+        self.avg_wrong_streak = max(self.avg_wrong_streak, 0.0)
         if not self.date:
             self.date = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 

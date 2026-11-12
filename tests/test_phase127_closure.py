@@ -974,8 +974,8 @@ class TestAvgSlowestCharTimeMeanSemantics:
     ) -> None:
         # 单场最慢字耗时由历史记录直接落库的 slowestCharTime 原值直读：
         # 注册表 history_key 为 slowestCharTime，build_history_record 的
-        # 键集里有 slowestCharTime（注册表末位为 avgCorrectStreak，
-        # slowestCharTime 为倒数第八键）；单场最慢字耗时的 slice_key 为
+        # 键集里有 slowestCharTime（注册表末位为 avgWrongStreak，
+        # slowestCharTime 为倒数第九键）；单场最慢字耗时的 slice_key 为
         # slowest_char_time（与打词率列的 slice_key 为 None 不同，见 ADR-389），
         # 故 build_slice_stats 同样含 slowest_char_time（在 slowChars 之前）。
         # 注：最慢字耗时注册项 label 为“最慢字耗时”、unit 为 "秒"、
@@ -1020,19 +1020,20 @@ class TestAvgSlowestCharTimeMeanSemantics:
         assert record["wrongNum"] == 5
         assert "avgSlowestCharTime" not in record
         assert "peakSlowestCharTime" not in record
-        # 注册表末位为 avgCorrectStreak，历史记录末键为 avgCorrectStreak，
-        # longestWrongStreak 为其前一位、longestCorrectStreak 为其前两位、
-        # fastestCharTime 为倒数第四键、firstCharTime 为倒数第五键、
-        # slowCharTotalTime 为倒数第六键、slowCharCount 为倒数第七键、
-        # slowestCharTime 为倒数第八键。
-        assert list(record.keys())[-1] == "avgCorrectStreak"
-        assert list(record.keys())[-2] == "longestWrongStreak"
-        assert list(record.keys())[-3] == "longestCorrectStreak"
-        assert list(record.keys())[-4] == "fastestCharTime"
-        assert list(record.keys())[-5] == "firstCharTime"
-        assert list(record.keys())[-6] == "slowCharTotalTime"
-        assert list(record.keys())[-7] == "slowCharCount"
-        assert list(record.keys())[-8] == "slowestCharTime"
+        # 注册表末位为 avgWrongStreak，历史记录末键为 avgWrongStreak，
+        # avgCorrectStreak 为其前一位、longestWrongStreak 为其前两位、
+        # longestCorrectStreak 为其前三位、fastestCharTime 为倒数第五键、
+        # firstCharTime 为倒数第六键、slowCharTotalTime 为倒数第七键、
+        # slowCharCount 为倒数第八键、slowestCharTime 为倒数第九键。
+        assert list(record.keys())[-1] == "avgWrongStreak"
+        assert list(record.keys())[-2] == "avgCorrectStreak"
+        assert list(record.keys())[-3] == "longestWrongStreak"
+        assert list(record.keys())[-4] == "longestCorrectStreak"
+        assert list(record.keys())[-5] == "fastestCharTime"
+        assert list(record.keys())[-6] == "firstCharTime"
+        assert list(record.keys())[-7] == "slowCharTotalTime"
+        assert list(record.keys())[-8] == "slowCharCount"
+        assert list(record.keys())[-9] == "slowestCharTime"
         slice_stats = build_slice_stats(ctx)
         # 分片快照取未取整原值：max(1.5, 3.5) 恰为 3.5；slowest_char_time
         # 在 slowChars 之前（见 ADR-389 键顺序）。
