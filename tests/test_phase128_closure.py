@@ -69,6 +69,10 @@ history_key 为 longestWrongStreak、slice_key 为 longest_wrong_streak（单场
 与慢字个数列同款，见 ADR-391）。
 
 编号说明：Phase 128 的 ADR 是连续的——403（part1），本收口为 404。
+Phase 132 演进（见 ADR-411）：趋势自此读落库 longestWrongStreak 派生
+avgLongestWrongStreak，本文件 test_trend_does_not_read_longest_wrong_streak
+已随之改为 test_trend_reads_longest_wrong_streak_as_avg；其余断言不变。
+
 """
 
 import re
@@ -154,6 +158,7 @@ METRIC_LABELS = [
     "总击键总数",
     "平均最慢字耗时",
     "平均最长连对",
+    "平均最长连错",
 ]
 
 CARD_LABELS = [
@@ -471,14 +476,15 @@ class TestGatewayRecordsCarryLongestWrongStreak:
         assert [r["time"] for r in records] == [60.0, 60.0]
         assert [r["peakSpeed"] for r in records] == [70.0, 70.0]
 
-    def test_trend_does_not_read_longest_wrong_streak(self) -> None:
-        # 最长连错不进趋势聚合（见 ADR-403）：趋势逐周期桶里没有任何含
-        # longestWrongStreak 的键，周期字数均值仍由 charNum 派生（两场各 100 字，
-        # avgChars 为 100.0），周期平均标顶次数仍由 biaoDingCount 原值
-        # 派生（3 与 12 次，avgBiaoDings 为 7.5，见 ADR-337），不读落库
-        # longestWrongStreak；旧记录无此键、归一为 0，若读落库值会把旧场计 0
-        # 拉低周期均值（与 Phase 103 keyStrokeCount 旧记录口径同款，
-        # 见 ADR-353）。
+    def test_trend_reads_longest_wrong_streak_as_avg(self) -> None:
+        # Phase 132-part1 起最长连错进趋势聚合（见 ADR-411，本测试由
+        # test_trend_does_not_read_longest_wrong_streak 随之改名）：趋势逐周期
+        # 新增 avgLongestWrongStreak——周期内各场 longestWrongStreak 原值的均值
+        # （两场 1 与 2 字，均值 1.5），且是趋势项里唯一含 longestWrongStreak
+        # 的键；周期字数均值仍由 charNum 派生（两场各 100 字，avgChars 为
+        # 100.0），周期平均标顶次数仍由 biaoDingCount 原值派生（3 与 12 次，
+        # avgBiaoDings 为 7.5，见 ADR-337）；旧记录无此键、归一为 0，若含旧场会把
+        # 周期均值拉低（与 Phase 103 keyStrokeCount 旧记录口径同款，见 ADR-353）。
         gateway = _gateway(
             [
                 _record(
@@ -516,7 +522,10 @@ class TestGatewayRecordsCarryLongestWrongStreak:
             ]
         )
         trend = gateway.get_trend("day")
-        assert not any("longestwrongstreak" in key.lower() for key in trend[-1])
+        assert [k for k in trend[-1] if "longestwrongstreak" in k.lower()] == [
+            "avgLongestWrongStreak"
+        ]
+        assert trend[-1]["avgLongestWrongStreak"] == 1.5
         assert trend[-1]["avgChars"] == 100.0
         assert trend[-1]["avgBiaoDings"] == 7.5
         records = gateway.get_records(50)
@@ -1057,9 +1066,9 @@ class TestNeighbouringSurfacesUntouched:
             for label in METRIC_LABELS
         ]
         assert positions == sorted(positions), (
-            "四十七指标顺序必须为字数 / 耗时 / 错误字 / 正确字 / 正确率 / "
+            "四十八指标顺序必须为字数 / 耗时 / 错误字 / 正确字 / 正确率 / "
             "速度 / 场次 / 最高速度 / 键准 / 峰值速度 / 平均峰值速度 / "
-            "平均正确率 / 总击键数 / 总修正次数 / 总退格次数 / 总标顶次数 / 平均码长 / 平均打词率 / 峰值码长 / 平均峰值码长 / 峰值击键 / 平均峰值击键 / 平均击键 / 平均有效速度 / 峰值有效速度 / 峰值正确率 / 峰值打词率 / 峰值键准 / 平均错字 / 峰值错字 / 平均修正 / 峰值修正 / 平均退格 / 峰值退格 / 平均标顶 / 峰值标顶 / 平均耗时 / 峰值耗时 / 平均字数 / 峰值字数 / 平均正确字数 / 峰值正确字数 / 平均击键总数 / 峰值击键总数 / 总击键总数 / 平均最慢字耗时 / 平均最长连对，总击键总数为第四十五项、峰值击键总数仍为第四十四项、平均击键总数仍为第四十三项"
+            "平均正确率 / 总击键数 / 总修正次数 / 总退格次数 / 总标顶次数 / 平均码长 / 平均打词率 / 峰值码长 / 平均峰值码长 / 峰值击键 / 平均峰值击键 / 平均击键 / 平均有效速度 / 峰值有效速度 / 峰值正确率 / 峰值打词率 / 峰值键准 / 平均错字 / 峰值错字 / 平均修正 / 峰值修正 / 平均退格 / 峰值退格 / 平均标顶 / 峰值标顶 / 平均耗时 / 峰值耗时 / 平均字数 / 峰值字数 / 平均正确字数 / 峰值正确字数 / 平均击键总数 / 峰值击键总数 / 总击键总数 / 平均最慢字耗时 / 平均最长连对 / 平均最长连错，总击键总数为第四十五项、峰值击键总数仍为第四十四项、平均击键总数仍为第四十三项"
         )
         assert "property int metricIndex: trendMetricSelector.currentIndex" in code
 

@@ -30,8 +30,8 @@ ADR-307 已言明峰值击键是另一统计量（周期内各场 `peakKeyStroke
 inf 转 0.0 的“无峰值”哨兵（见 ADR-305），与 `avgPeakSpeed` 同款（含 0.0 的场取均值，见 ADR-285）；
 复用 Phase 80 已收集的各粒度 `peak_key_strokes` 列表，不新增遍历；
 趋势项键集自此恰为
-`{date, period, chars, timeSeconds, errorChars, correctChars, accuracy, speed, maxSpeed, sessions, keyAccuracy, peakSpeed, avgPeakSpeed, avgAccuracy, keyStrokes, corrections, backspaces, biaoDings, avgCodeLength, avgWordTypingRate, peakCodeLength, avgPeakCodeLength, peakKeyStroke, avgPeakKeyStroke, avgKeyStroke, avgEffectiveSpeed, peakEffectiveSpeed, peakAccuracy, peakWordTypingRate, peakKeyAccuracy, avgErrorChars, peakErrorChars, avgCorrections, peakCorrections, avgBackspaces, peakBackspaces, avgBiaoDings, peakBiaoDings, avgTime, peakTime, avgChars, peakChars, avgCorrectChars, peakCorrectChars, avgKeyStrokeCount, peakKeyStrokeCount, totalKeyStrokeCount, avgSlowestCharTime, avgLongestCorrectStreak}`
-四十九项；`ProfileTrendChart` 指标切换补第二十二项“平均峰值击键”（字数 /
+`{date, period, chars, timeSeconds, errorChars, correctChars, accuracy, speed, maxSpeed, sessions, keyAccuracy, peakSpeed, avgPeakSpeed, avgAccuracy, keyStrokes, corrections, backspaces, biaoDings, avgCodeLength, avgWordTypingRate, peakCodeLength, avgPeakCodeLength, peakKeyStroke, avgPeakKeyStroke, avgKeyStroke, avgEffectiveSpeed, peakEffectiveSpeed, peakAccuracy, peakWordTypingRate, peakKeyAccuracy, avgErrorChars, peakErrorChars, avgCorrections, peakCorrections, avgBackspaces, peakBackspaces, avgBiaoDings, peakBiaoDings, avgTime, peakTime, avgChars, peakChars, avgCorrectChars, peakCorrectChars, avgKeyStrokeCount, peakKeyStrokeCount, totalKeyStrokeCount, avgSlowestCharTime, avgLongestCorrectStreak, avgLongestWrongStreak}`
+五十项；`ProfileTrendChart` 指标切换补第二十二项“平均峰值击键”（字数 /
 耗时 / 错误字 / 正确字 / 正确率 / 速度 / 场次 / 最高速度 / 键准 /
 峰值速度 / 平均峰值速度 / 平均正确率 / 总击键数 / 总修正次数 / 总退格次数 /
 总标顶次数 / 平均码长 / 平均打词率 / 峰值码长 / 平均峰值码长 / 峰值击键 / 平均峰值击键，缺省字数，纯展示切换、不调桥接）→ 同一柱状图按指标切换：
@@ -126,6 +126,7 @@ METRIC_LABELS = [
     "总击键总数",
     "平均最慢字耗时",
     "平均最长连对",
+    "平均最长连错",
 ]
 CARD_LABELS = [
     "今日字数",
@@ -187,6 +188,7 @@ TREND_KEY_SET = {
     "totalKeyStrokeCount",
     "avgSlowestCharTime",
     "avgLongestCorrectStreak",
+    "avgLongestWrongStreak",
     "avgCodeLength",
     "avgWordTypingRate",
     "peakCodeLength",
@@ -556,7 +558,7 @@ class TestGatewayAvgPeakKeyStrokeCaliber:
         assert isinstance(trend[-1]["avgPeakKeyStroke"], float)
         assert all(isinstance(item["avgPeakKeyStroke"], float) for item in trend)
 
-    def test_all_four_granularities_carry_forty_nine_key_set(self) -> None:
+    def test_all_four_granularities_carry_fifty_key_set(self) -> None:
         gateway = self._gateway(
             [
                 {
@@ -607,7 +609,7 @@ class TestGatewayAvgPeakKeyStrokeCaliber:
 
 
 class TestTrendChartAvgPeakKeyStrokeMetric:
-    def test_metric_selector_has_forty_seven_items_in_order_defaults_to_chars(
+    def test_metric_selector_has_forty_eight_items_in_order_defaults_to_chars(
         self,
     ) -> None:
         code = _code(_read(TREND))
@@ -618,9 +620,9 @@ class TestTrendChartAvgPeakKeyStrokeMetric:
             for label in METRIC_LABELS
         ]
         assert positions == sorted(positions), (
-            "四十七指标顺序必须为字数 / 耗时 / 错误字 / 正确字 / 正确率 / "
+            "四十八指标顺序必须为字数 / 耗时 / 错误字 / 正确字 / 正确率 / "
             "速度 / 场次 / 最高速度 / 键准 / 峰值速度 / 平均峰值速度 / "
-            "平均正确率 / 总击键数 / 总修正次数 / 总退格次数 / 总标顶次数 / 平均码长 / 平均打词率 / 峰值码长 / 平均峰值码长 / 峰值击键 / 平均峰值击键 / 平均击键 / 平均有效速度 / 峰值有效速度 / 峰值正确率 / 峰值打词率 / 峰值键准 / 平均错字 / 峰值错字 / 平均修正 / 峰值修正 / 平均退格 / 峰值退格 / 平均标顶 / 峰值标顶 / 平均耗时 / 峰值耗时 / 平均字数 / 峰值字数 / 平均正确字数 / 峰值正确字数 / 平均击键总数 / 峰值击键总数 / 总击键总数 / 平均最慢字耗时 / 平均最长连对，平均最长连对末位"
+            "平均正确率 / 总击键数 / 总修正次数 / 总退格次数 / 总标顶次数 / 平均码长 / 平均打词率 / 峰值码长 / 平均峰值码长 / 峰值击键 / 平均峰值击键 / 平均击键 / 平均有效速度 / 峰值有效速度 / 峰值正确率 / 峰值打词率 / 峰值键准 / 平均错字 / 峰值错字 / 平均修正 / 峰值修正 / 平均退格 / 峰值退格 / 平均标顶 / 峰值标顶 / 平均耗时 / 峰值耗时 / 平均字数 / 峰值字数 / 平均正确字数 / 峰值正确字数 / 平均击键总数 / 峰值击键总数 / 总击键总数 / 平均最慢字耗时 / 平均最长连对 / 平均最长连错，平均最长连错末位"
         )
         # 指标切换是纯展示切换，不调桥接、不改范围。
         assert "property int metricIndex: trendMetricSelector.currentIndex" in code
@@ -726,7 +728,9 @@ class TestTrendChartAvgPeakKeyStrokeMetric:
             "                ? Math.max(5, Math.ceil(maxTotalKeyStrokeCount * 1.15))\n"
             "                : metricIndex === 45\n"
             "                ? Math.max(5, Math.ceil(maxAvgSlowestCharTime * 1.15))\n"
-            "                : Math.max(5, Math.ceil(maxAvgLongestCorrectStreak * 1.15))"
+            "                : metricIndex === 46\n"
+            "                ? Math.max(5, Math.ceil(maxAvgLongestCorrectStreak * 1.15))\n"
+            "                : Math.max(5, Math.ceil(maxAvgLongestWrongStreak * 1.15))"
             in code
         )
         assert (
@@ -754,7 +758,7 @@ class TestTrendChartAvgPeakKeyStrokeMetric:
         # 平均打词率仍为 metricIndex === 17 走 "%.1f" 分支；
         # 一位小数指标仍为 "%.1f"，计数指标仍为整数 "%d"。
         assert (
-            'property string axisLabelFormat: (metricIndex === 16 || metricIndex === 18 || metricIndex === 19) ? "%.2f" : (metricIndex === 1 || metricIndex === 4 || metricIndex === 5 || metricIndex === 7 || metricIndex === 8 || metricIndex === 9 || metricIndex === 10 || metricIndex === 11 || metricIndex === 17 || metricIndex === 20 || metricIndex === 21 || metricIndex === 22 || metricIndex === 23 || metricIndex === 24 || metricIndex === 25 || metricIndex === 26 || metricIndex === 27 || metricIndex === 28 || metricIndex === 29 || metricIndex === 30 || metricIndex === 31 || metricIndex === 32 || metricIndex === 33 || metricIndex === 34 || metricIndex === 35 || metricIndex === 36 || metricIndex === 37 || metricIndex === 38 || metricIndex === 39 || metricIndex === 40 || metricIndex === 41 || metricIndex === 42 || metricIndex === 43 || metricIndex === 44 || metricIndex === 45 || metricIndex === 46) ? "%.1f" : "%d"'
+            'property string axisLabelFormat: (metricIndex === 16 || metricIndex === 18 || metricIndex === 19) ? "%.2f" : (metricIndex === 1 || metricIndex === 4 || metricIndex === 5 || metricIndex === 7 || metricIndex === 8 || metricIndex === 9 || metricIndex === 10 || metricIndex === 11 || metricIndex === 17 || metricIndex === 20 || metricIndex === 21 || metricIndex === 22 || metricIndex === 23 || metricIndex === 24 || metricIndex === 25 || metricIndex === 26 || metricIndex === 27 || metricIndex === 28 || metricIndex === 29 || metricIndex === 30 || metricIndex === 31 || metricIndex === 32 || metricIndex === 33 || metricIndex === 34 || metricIndex === 35 || metricIndex === 36 || metricIndex === 37 || metricIndex === 38 || metricIndex === 39 || metricIndex === 40 || metricIndex === 41 || metricIndex === 42 || metricIndex === 43 || metricIndex === 44 || metricIndex === 45 || metricIndex === 46 || metricIndex === 47) ? "%.1f" : "%d"'
             in code
         )
         assert "labelFormat: trendChart.axisLabelFormat" in code
@@ -836,7 +840,9 @@ class TestTrendChartAvgPeakKeyStrokeMetric:
             '                            ? qsTr("总击键总数")\n'
             "                            : trendChart.metricIndex === 45\n"
             '                            ? qsTr("平均最慢字耗时")\n'
-            '                            : qsTr("平均最长连对")' in code
+            "                            : trendChart.metricIndex === 46\n"
+            '                            ? qsTr("平均最长连对")\n'
+            '                            : qsTr("平均最长连错")' in code
         )
         # 绘图值：总击键数为 metricIndex === 12 显式分支、总修正次数为 metricIndex === 13 显式分支、总退格次数为 metricIndex === 14 显式分支、总标顶次数为 metricIndex === 15 显式分支、平均码长为 metricIndex === 16 显式分支、平均打词率为 metricIndex === 17 显式分支、峰值码长为 metricIndex === 18 显式分支、平均峰值码长为 metricIndex === 19 显式分支、峰值击键为 metricIndex === 20 显式分支、末位 else 读
         # 逐周期 avgPeakKeyStroke 原值，缺失以 0 兜底。
@@ -963,7 +969,7 @@ class TestTrendChartAvgPeakKeyStrokeMetric:
             < color.index("primaryColor")
         )
 
-    def test_other_forty_six_metric_branches_unchanged(self) -> None:
+    def test_other_forty_seven_metric_branches_unchanged(self) -> None:
         code = _code(_read(TREND))
         assert "property real maxChars" in code
         assert "Math.ceil(maxChars * 1.15)" in code

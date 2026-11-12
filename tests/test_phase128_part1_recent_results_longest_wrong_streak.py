@@ -39,6 +39,10 @@ keyStrokeCount 旧记录口径同款，见 ADR-353）；本轮无趋势均值交
 回改 / 退格等计数列同款，见 ADR-363。既有三十一列顺序、取值、行高、
 斑马纹、键准着色、右键复制、无记录占位均不动；趋势图、统计卡片、导出、
 快照与明细载体均不动。不联网、不启动 UI。
+Phase 132 演进（见 ADR-411）：趋势自此读落库 longestWrongStreak 派生
+avgLongestWrongStreak，本文件 test_trend_does_not_read_longest_wrong_streak
+已随之改为 test_trend_reads_longest_wrong_streak_as_avg；其余断言不变。
+
 """
 
 from datetime import date
@@ -329,14 +333,15 @@ class TestGatewayRecordsCarryLongestWrongStreak:
         assert [r["longestWrongStreak"] for r in records] == [0, 2, 1]
         assert sum(r["longestWrongStreak"] for r in records) == 3
 
-    def test_trend_does_not_read_longest_wrong_streak(self) -> None:
-        # 最长连错不进趋势聚合（见 ADR-403）：趋势逐周期桶里没有任何含
-        # longestwrongstreak 的键，周期字数均值仍由 charNum 派生（两场各
-        # 100 字，avgChars 为 100.0），周期平均标顶次数仍由 biaoDingCount
-        # 原值派生（3 与 12 次，avgBiaoDings 为 7.5，见 ADR-337），不读落
-        # 库 longestWrongStreak；旧记录无此键、归一为 0，若读落库值会把
-        # 旧场计 0 拉低周期均值（与 Phase 103 keyStrokeCount 旧记录口径同
-        # 款，见 ADR-353）。
+    def test_trend_reads_longest_wrong_streak_as_avg(self) -> None:
+        # Phase 132-part1 起最长连错进趋势聚合（见 ADR-411，本测试由
+        # test_trend_does_not_read_longest_wrong_streak 随之改名）：趋势逐周期
+        # 新增 avgLongestWrongStreak——周期内各场 longestWrongStreak 原值的均值
+        # （两场 1 与 2 字，均值 1.5），且是趋势项里唯一含 longestWrongStreak
+        # 的键；周期字数均值仍由 charNum 派生（两场各 100 字，avgChars 为
+        # 100.0），周期平均标顶次数仍由 biaoDingCount 原值派生（3 与 12 次，
+        # avgBiaoDings 为 7.5，见 ADR-337）；旧记录无此键、归一为 0，若含旧场会把
+        # 周期均值拉低（与 Phase 103 keyStrokeCount 旧记录口径同款，见 ADR-353）。
         gateway = _gateway(
             [
                 _record(
@@ -374,7 +379,10 @@ class TestGatewayRecordsCarryLongestWrongStreak:
             ]
         )
         trend = gateway.get_trend("day")
-        assert not any("longestwrongstreak" in key.lower() for key in trend[-1])
+        assert [k for k in trend[-1] if "longestwrongstreak" in k.lower()] == [
+            "avgLongestWrongStreak"
+        ]
+        assert trend[-1]["avgLongestWrongStreak"] == 1.5
         assert trend[-1]["avgChars"] == 100.0
         assert trend[-1]["avgBiaoDings"] == 7.5
         records = gateway.get_records(50)
