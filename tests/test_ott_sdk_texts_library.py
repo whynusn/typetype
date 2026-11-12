@@ -102,9 +102,10 @@ def test_texts_library_lists_pilot_texts():
     entries = client.list_entries()
     assert entries is not None
     by_id = {e["entry_id"]: e for e in entries}
-    assert set(by_id) == {"jingyesi", "dengguangquelou"}
+    assert set(by_id) == {"jingyesi", "dengguangquelou", "chunxiao"}
     assert by_id["jingyesi"]["title"] == "静夜思"
     assert by_id["dengguangquelou"]["title"] == "登鹳雀楼"
+    assert by_id["chunxiao"]["title"] == "春晓"
     assert by_id["jingyesi"]["char_count"] == 25
     assert by_id["jingyesi"]["content_mode"] == "inline"
     # revision 与本地生成的 entries.json 一致（内容派生）
@@ -113,6 +114,16 @@ def test_texts_library_lists_pilot_texts():
         for e in _load_json(TEXTS_DIR / "entries.json")["entries"]
     }
     assert by_id["jingyesi"]["current_revision_id"] == expected["jingyesi"]
+    # D4-part2：摘要透传权利字段（ADR-420 §4 未决项收口），与 entries.json 一致。
+    for entry_id, author in (
+        ("jingyesi", "李白"),
+        ("dengguangquelou", "王之涣"),
+        ("chunxiao", "孟浩然"),
+    ):
+        assert by_id[entry_id]["author"] == author
+        assert by_id[entry_id]["license"] == "public-domain"
+        assert by_id[entry_id]["source"]
+        assert by_id[entry_id]["source"].startswith("《")
 
 
 def test_texts_library_entry_detail_matches_body_and_hash():
@@ -132,6 +143,23 @@ def test_texts_library_entry_detail_matches_body_and_hash():
     assert client.get_entry("不存在的id") is None
 
 
+def test_texts_library_rehearsal_text_detail_matches_body_and_hash():
+    """D4-part2 收口演练文本（春晓）同样可消费：详情与正文、哈希一致。"""
+    sub = _subscribe_with_texts()
+    client = sub.instances()[0]
+    detail = client.get_entry("chunxiao")
+    assert detail is not None
+    assert detail["title"] == "春晓"
+    assert detail["content"] == "春眠不觉晓，处处闻啼鸟。\n夜来风雨声，花落知多少。"
+    assert (
+        detail["content_hash"]
+        == "sha256:" + hashlib.sha256(detail["content"].encode("utf-8")).hexdigest()
+    )
+    assert detail["author"] == "孟浩然"
+    assert detail["license"] == "public-domain"
+    assert detail["source"].startswith("《孟浩然集》")
+
+
 def test_texts_library_mirror_fallback_first_endpoint_down():
     fetch_json, fetch_text = _fake_fetchers(fail_first_base=ENDPOINT_BASES[0])
     sub = subscribe(
@@ -140,7 +168,11 @@ def test_texts_library_mirror_fallback_first_endpoint_down():
     assert sub is not None
     entries = sub.instances()[0].list_entries()
     assert entries is not None
-    assert {e["entry_id"] for e in entries} == {"jingyesi", "dengguangquelou"}
+    assert {e["entry_id"] for e in entries} == {
+        "jingyesi",
+        "dengguangquelou",
+        "chunxiao",
+    }
 
 
 def test_texts_library_unsigned_manifest_still_subscribes_unverified():

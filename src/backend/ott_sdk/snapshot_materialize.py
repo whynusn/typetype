@@ -70,6 +70,11 @@ def content_fingerprint(entry: dict) -> str:
         "segment_size_hint": entry.get("segment_size_hint", ""),
         "source_label": entry.get("source_label", ""),
         "category": entry.get("category", ""),
+        # 权利字段进指纹（D4-part2，ADR-421）：展示相关，许可/作者一改
+        # 快照即视为已变、重写；旧快照无此三字段，首次比对即触发一次补写。
+        "author": entry.get("author", ""),
+        "license": entry.get("license", ""),
+        "source": entry.get("source", ""),
         "tags": sorted(entry.get("tags", []) or [], key=str),
     }
     canonical = json.dumps(parts, ensure_ascii=False, sort_keys=True, default=str)

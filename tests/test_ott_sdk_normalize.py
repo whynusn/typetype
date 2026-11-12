@@ -95,6 +95,26 @@ class TestNormalizeShapes:
         out = normalize_summary({"authority": "script:abc"}, "rule:r1")
         assert out["authority"] == "script:abc"
 
+    def test_summary_passes_rights_fields_and_defaults_empty(self) -> None:
+        # D4-part2：hub texts/ 摘要自带的 author / license / source 透传；
+        # 旧源缺失时回空串，不影响既有形状。
+        out = normalize_summary(
+            {
+                "entry_id": "e1",
+                "author": "李白",
+                "license": "public-domain",
+                "source": "《李白集》",
+            },
+            "texts.ott-source-hub",
+        )
+        assert out["author"] == "李白"
+        assert out["license"] == "public-domain"
+        assert out["source"] == "《李白集》"
+        out2 = normalize_summary({"entry_id": "e2"}, "rule:r1")
+        assert out2["author"] == ""
+        assert out2["license"] == ""
+        assert out2["source"] == ""
+
     def test_source_label_falls_back_to_source_key(self) -> None:
         out = normalize_source({"source_key": "k1", "entry_count": "3"})
         assert out["label"] == "k1"

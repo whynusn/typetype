@@ -22,6 +22,9 @@ ott_script_client / smart_router / update_checker）行为零改动。
   str 经 ``int()`` 直转，抛错回 default；其余类型回 default。
 - ``normalize_summary`` / ``normalize_source``：字段形状固定，char_count
   与 charCount 双写同值，tags 非 list 时回 []，缺失字段回空串/0。
+  摘要另透传 ``author`` / ``license`` / ``source``（D4-part2，ADR-421）：
+  hub texts/ 的静态 profile 摘要自带三字段，旧源缺失时回空串，不影响
+  既有形状；权利展示只读，不参与信任判定。
 """
 
 from __future__ import annotations
@@ -118,6 +121,10 @@ def normalize_summary(entry: dict, authority: str) -> dict:
         "segment_count": safe_int(entry.get("segment_count")),
         "segment_size_hint": safe_int(entry.get("segment_size_hint")),
         "authority": str(entry.get("authority", authority) or authority),
+        # 权利字段透传（D4-part2，ADR-421）：hub texts/ 摘要自带，旧源缺失回空串。
+        "author": str(entry.get("author", "") or ""),
+        "license": str(entry.get("license", "") or ""),
+        "source": str(entry.get("source", "") or ""),
     }
 
 

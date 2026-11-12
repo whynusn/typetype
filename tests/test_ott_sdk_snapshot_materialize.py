@@ -41,6 +41,10 @@ def test_content_fingerprint_ignores_decoration_and_sorts_tags():
     b = _entry(captured_at=9999.0, freshness="stale", tags=["a", "b"])
     assert content_fingerprint(a) == content_fingerprint(b)
     assert content_fingerprint(_entry(title="other")) != content_fingerprint(a)
+    # 权利字段进指纹（D4-part2）：作者/许可一改即视为内容已变。
+    assert content_fingerprint(_entry(author="李白")) != content_fingerprint(a)
+    assert content_fingerprint(_entry(license="CC-BY")) != content_fingerprint(a)
+    assert content_fingerprint(_entry(source="某集")) != content_fingerprint(a)
     # charCount 回退口径与原实现一致。
     assert content_fingerprint(_entry(charCount=5)) == content_fingerprint(
         _entry(char_count=5)
@@ -57,6 +61,9 @@ def test_content_fingerprint_ignores_decoration_and_sorts_tags():
         "segment_size_hint": "",
         "source_label": "",
         "category": "",
+        "author": "",
+        "license": "",
+        "source": "",
         "tags": ["a", "b"],
     }
     expected = hashlib.sha256(

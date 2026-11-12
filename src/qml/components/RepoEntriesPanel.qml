@@ -69,6 +69,19 @@ Frame {
         return entry.content || entry.preview || ""
     }
 
+    // 权利行（D4-part2，ADR-421）：摘要透传的 author / license 只读展示，
+    // 如“李白 · 公有领域”；缺失任一字段即不显示该行。source（出处说明）
+    // 较长，只在详情 JSON 里，不进列表行。
+    function _rightsCaption(entry) {
+        var author = entry.author || ""
+        var license = entry.license || ""
+        if (!author && !license) return ""
+        var label = license === "public-domain" ? qsTr("公有领域")
+            : license === "original" ? qsTr("作者原创") : license
+        if (author && label) return author + " · " + label
+        return author || label
+    }
+
     function _charCount(entry) {
         return entry.char_count || entry.charCount || 0
     }
@@ -569,6 +582,16 @@ Frame {
                                         text: root.entryPreview(rowRoot.entry)
                                         wrapMode: Text.Wrap
                                         maximumLineCount: 2
+                                        elide: Text.ElideRight
+                                        visible: text.length > 0
+                                    }
+
+                                    Text {
+                                        Layout.fillWidth: true
+                                        typography: Typography.Caption
+                                        color: Theme.currentTheme.colors.textSecondaryColor
+                                        text: root._rightsCaption(rowRoot.entry)
+                                        wrapMode: Text.NoWrap
                                         elide: Text.ElideRight
                                         visible: text.length > 0
                                     }
