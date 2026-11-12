@@ -10,7 +10,7 @@
     "homepage": "https://github.com/whynusn"
   },
   "license": "CC-BY-SA-4.0",
-  "updated_at": "2026-11-12T16:53:28+00:00",
+  "updated_at": "2026-11-12T20:58:26+00:00",
   "mirrors": [
     {
       "url": "https://raw.githubusercontent.com/whynusn/ott-source-hub/main/ott-repo.json",
@@ -52,7 +52,12 @@
         "chinese",
         "dynamic"
       ],
-      "default_enabled": true
+      "default_enabled": true,
+      "rights": {
+        "license": "unknown",
+        "provenance": "一言 API（v1.hitokoto.cn）；句子由用户投稿，版权归原作者，上游未声明许可",
+        "status": "active"
+      }
     },
     {
       "type": "ott-rule",
@@ -156,7 +161,12 @@
         "chinese",
         "daily"
       ],
-      "default_enabled": true
+      "default_enabled": true,
+      "rights": {
+        "license": "unknown",
+        "provenance": "极速杯赛文 API（jsxiaoshi.com）；比赛文本版权归上游所有，上游未声明许可",
+        "status": "active"
+      }
     },
     {
       "type": "ott-bridge",
@@ -169,7 +179,12 @@
         "chinese",
         "dynamic"
       ],
-      "default_enabled": true
+      "default_enabled": true,
+      "rights": {
+        "license": "unknown",
+        "provenance": "今日诗词 API（v1.jinrishici.com）；古诗词版权归原作者，上游未声明许可",
+        "status": "active"
+      }
     },
     {
       "type": "ott-script",
@@ -182,7 +197,10 @@
         ]
       },
       "rights": {
-        "min_api_level": 2
+        "min_api_level": 2,
+        "license": "unknown",
+        "provenance": "ZenQuotes API（zenquotes.io）；名言版权归原作者，上游未声明许可",
+        "status": "active"
       },
       "tags": [
         "quotes",
@@ -218,7 +236,53 @@
         "static",
         "chinese",
         "poetry"
-      ]
+      ],
+      "rights": {
+        "license": "mixed",
+        "provenance": "本仓 texts/；每篇正文见 front-matter license",
+        "status": "active"
+      }
+    },
+    {
+      "type": "ott-rule",
+      "rule_id": "jokeapi",
+      "label": "英文笑话",
+      "rule": {
+        "kind": "json-api",
+        "request": {
+          "url": "https://v2.jokeapi.dev/joke/Programming,Misc,Pun?type=single&safe-mode",
+          "method": "GET",
+          "headers": {
+            "Accept": "application/json"
+          }
+        },
+        "extract": {
+          "title": "$.category",
+          "content": "$.joke"
+        },
+        "transform": [
+          "trim",
+          "truncate"
+        ],
+        "permissions": {
+          "network": [
+            "v2.jokeapi.dev"
+          ]
+        },
+        "rights": {
+          "min_api_level": 1
+        }
+      },
+      "tags": [
+        "joke",
+        "english"
+      ],
+      "default_enabled": true,
+      "rights": {
+        "license": "unknown",
+        "provenance": "v2.jokeapi.dev（公开 JSON API；内容版权归原作者）",
+        "status": "active"
+      }
     }
   ],
   "trust": {
