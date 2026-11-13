@@ -498,7 +498,7 @@ fetch_text_by_key(key)
 - `EntrySnapshotStore`（integration）：`registry_cache_dir()/snapshots/{authority_hash}/{entry_id}.json`，列表物化内容落盘，原子写，保留最近 N 条
 - `RefreshPolicy`：static / interval / on_demand 三模式；用户覆盖（`config.source_refresh_overrides`）> manifest 声明（未来）> 推断（instance→static、rule/script/bridge→on_demand）
 - `SnapshotCatalogService`（application）：物化→写快照→prune；`load_entry` 快照优先（不重抽）；`scheduled_tick` 仅刷新 interval 到期源
-- D6 权利门禁：`rights.status == "taken-down"` 的源不在联邦建客户端、不服务条目（ADR-423）；其已落盘快照在目录视图隐藏、本地保留备审计，不当作掉线源清理；`disputed` 的源继续服务，组头亮「权利争议」徽章、源详情弹窗展示许可/来源/状态
+- D6 权利门禁：`rights.status == "taken-down"` 的源不在联邦建客户端、不服务条目（ADR-423）；其已落盘快照在目录视图隐藏、本地保留备审计，不当作掉线源清理；`disputed` 的源继续服务，组头亮「权利争议」徽章、源详情弹窗展示许可/来源/状态；「我的订阅」行内亮「已下架」红徽章 + 状态行报已下架数（摘要 `taken_down_sources` 透传，ADR-424）
 - `RefreshScheduler`：QTimer 60s tick，Qt 环境可用，非 Qt 降级手动
 
 ## OTT Repo 控制面（Phase 1-3，多 authority 联邦聚合 + 规则/脚本源）
@@ -545,12 +545,12 @@ Directory（可选，发现层）                ← 未来 Phase 2+
 | 联邦 endpoint 排序与 profile 声明纯核心 | `ott_sdk/federation.py`（`integration/ott_federation_provider.py` 的 `_InstanceClient` 构造与 `_ordered_urls` 为薄转发，合并分支 profile 归一化同源） | priority 升序（缺省 1）、profile 声明首现胜出且非法归 None、健康度排序（失败次数优先、同次数按 priority、空 url 跳过、重复 url 保留）；失败计数累积/清零、网络请求与缓存读写仍在调用方（ADR-044） |
 | 联邦条目装饰与终态过滤纯核心 | `ott_sdk/federation.py`（`integration/ott_federation_provider.py` 的 `_decorate_entries` 与 `_finalize` 为薄转发） | 原地补 `_authority`（恒覆盖）/ `_source_type` / `authority`（仅未声明时补写）、屏蔽 content_hash 过滤 + `_authority:entry_id` 首次胜出去重（顺序不变）；client 类型查表、屏蔽集读取仍在调用方，`_repo_*` 归属注入见下行（ADR-048 / ADR-049） |
 | 联邦订阅归属注入纯核心 | `ott_sdk/federation.py`（`integration/ott_federation_provider.py` 的 `_decorate_with_repo_meta` 为薄转发） | 原地补 `_repo_*`（恒按缺省值覆盖）/ `_source_label`（meta → 条目 source_label → source_key → ""）/ `_source_type`（meta → 已有 → ""）/ `_refresh_policy`（仅非 None 时写入）/ `_rights_license` / `_rights_provenance` / `_rights_status`（仅 meta 含 rights 时写入，D6，ADR-423）；`_authority_meta` 读取仍在调用方（ADR-049） |
-| manifest 源 authority 收集纯核心 | `ott_sdk/federation.py`（`integration/ott_federation_provider.py` 的 `list_repos` 收集循环与三处 rule authority 拼装为薄转发） | 按 sources 顺序收四类源 authority：instance 非空才收、rule 经 `rule_authority`（repo_id 为空回退 `rule:{rule_id}`）、script / bridge 指纹（空值回退 `"script"` / `"bridge"`）、未知类型跳过；manifest 读取与客户端构造仍在调用方（ADR-050） |
+| manifest 源 authority 收集纯核心 | `ott_sdk/federation.py`（`integration/ott_federation_provider.py` 的 `list_repos` 收集循环与三处 rule authority 拼装为薄转发） | 按 sources 顺序收四类源 authority：instance 非空才收、rule 经 `rule_authority`（repo_id 为空回退 `rule:{rule_id}`）、script / bridge 指纹（空值回退 `"script"` / `"bridge"`）、未知类型跳过；单源推导收敛为 `_manifest_source_authority`（与 `taken_down_sources` 共用，ADR-424）；manifest 读取与客户端构造仍在调用方（ADR-050） |
 | authority 元信息查询纯核心 | `ott_sdk/federation.py`（`integration/ott_federation_provider.py` 的 `authorities_of_repo` / `authority_repo_urls` / `repo_id_of_url` 为薄转发） | 按 repo_id 过滤 authority（顺序不变）、authority → 所属订阅 url 映射（缺省空串）、订阅 url → 首个匹配 repo_id 反查（无匹配空串）；客户端构建与 `_authority_meta` 缓存失效仍在调用方（ADR-051） |
 | 屏蔽 content_hash 集纯核心 | `ott_sdk/federation.py`（`integration/ott_federation_provider.py` 的 `_blocked_content_hashes` 为薄转发） | 配置值非 list 时为空集，只收非空字符串（重复去重）；`_finalize` / `get_entry` / `get_segment` 的屏蔽口径共用此函数，配置读取仍在调用方（ADR-052） |
 | 预览 repository-ref 提取纯核心 | `ott_sdk/federation.py`（`integration/ott_federation_provider.py` 的 `preview_manifest` refs 推导为薄转发） | 只收 `repository-ref` dict 源；url 经 `str()` 转换、label 为空回退 url、tags 按原 `list(... or [])` 口径；manifest 读取仍在调用方（ADR-053） |
 | 预览摘要组装纯核心 | `ott_sdk/federation.py`（`integration/ott_federation_provider.py` 的 `preview_manifest` 返回组装为薄转发） | error 恒为空串（失败路径仍在调用方）、type 缺省 `repository`、source_count 只计 dict 源、repositories 按传入原样贴回；URL 清洗与 manifest 拉取仍在调用方（ADR-054） |
-| 订阅摘要组装纯核心 | `ott_sdk/federation.py`（`integration/ott_federation_provider.py` 的 `list_repos` 逐订阅组装为薄转发） | 禁用 / 不兼容 / 正常三分支（不兼容分支键集不含 maintainer / license / updated_at / unsupported_sources）、loaded 标志 manifest 是否非空、拉取失败 error 为“加载失败”、unsupported_sources 只收非 generic-http 的 ott-bridge 源；订阅遍历、空 url 跳过与 manifest 拉取仍在调用方（ADR-055） |
+| 订阅摘要组装纯核心 | `ott_sdk/federation.py`（`integration/ott_federation_provider.py` 的 `list_repos` 逐订阅组装为薄转发） | 禁用 / 不兼容 / 正常三分支（不兼容分支键集不含 maintainer / license / updated_at / unsupported_sources）、loaded 标志 manifest 是否非空、拉取失败 error 为“加载失败”、unsupported_sources 只收非 generic-http 的 ott-bridge 源；四分支恒含 `taken_down_sources`（正常分支按 `taken_down_sources(manifest)` 计已下架源 label + authority，供「我的订阅」展示，见 ADR-424）；订阅遍历、空 url 跳过与 manifest 拉取仍在调用方（ADR-055） |
 | 本地分段切片纯核心 | `ott_sdk/federation.py`（`integration/ott_federation_provider.py` 的 `_SourceClientBase.get_segment` 切片段为薄转发） | 按字符数切片（segment_size 小于 1 按 1 计）、空内容 / 空分段返回 None、分段哈希为分段内容 sha256、total_chars 为全文字符数；按 entry_id 取条目仍在调用方（ADR-056） |
 | 动态源条目装饰纯核心 | `ott_sdk/federation.py`（`integration/ott_federation_provider.py` 的 `_ScriptClient.list_entries` 与 `_BridgeClient.list_entries` 装饰循环为薄转发） | `authority` / `_authority` 恒覆盖、`source_label` 按 label → 条目已有值 → 缺省回退（脚本源“脚本源”/ 桥接源“桥接源”）；与仅未声明时补写的 `decorate_entries` 不得互替；下载 / 执行 / 网络仍在调用方（ADR-057） |
 | 实例端点合并纯核心 | `ott_sdk/federation.py`（`integration/ott_federation_provider.py` 的 `_build_instance_client` 同 authority 合并分支为薄转发） | 已有 url 跳过（其 priority 与 profile 声明不被覆盖）、新 url 追加并补 profile 声明（非法归 None）、合并后按 priority 升序（缺省 1）重排；incoming 内重复的新 url 两次追加、profile 以后一次为准；客户端构造与缓存读写仍在调用方（ADR-058） |
@@ -584,7 +584,7 @@ Directory（可选，发现层）                ← 未来 Phase 2+
 | `RegistryAdapter` | `presentation/adapters/registry_adapter.py` | 订阅管理 + 条目聚合 + 源级刷新/健康状态的 Qt 适配层（Worker 异步） |
 | `RepoEntriesPanel` | `components/RepoEntriesPanel.qml` | 载文中心「开源文库」标签的联邦条目列表面板（源组卡片 + 选中即载入） |
 | `RepoConfigDialog` | `components/RepoConfigDialog.qml` | 订阅源管理弹窗（启用/信任/删除 + 元数据/不兼容原因 + 版本钉扎：钉扎输入/更新到新 tag/清除钉扎，见 ADR-417） |
-| `SubscriptionsDialog` | `components/SubscriptionsDialog.qml` | 「我的订阅」订阅级列表（含无条目组的订阅；每行钉扎徽章展示 pinned_ref，见 ADR-417） |
+| `SubscriptionsDialog` | `components/SubscriptionsDialog.qml` | 「我的订阅」订阅级列表（含无条目组的订阅；每行钉扎徽章展示 pinned_ref，见 ADR-417；有源被下架时亮「已下架」红徽章 + 状态行报已下架数，见 ADR-424） |
 | `SourceInfoDialog` | `components/SourceInfoDialog.qml` | 源详情弹窗（tier/健康/刷新频率覆盖） |
 
 ### 订阅数据流

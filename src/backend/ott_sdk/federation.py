@@ -479,6 +479,32 @@ def rule_authority(repo_id: str, rule_id: str) -> str:
     return f"rule:{repo_id}:{rule_id}" if repo_id else f"rule:{rule_id}"
 
 
+def _manifest_source_authority(source: dict, repo_id: str) -> str:
+    """单个 manifest 源的 authority（与 manifest_source_authorities 同口径）。
+
+    ott-instance 取非空 authority；ott-rule 经 ``rule_authority`` 拼装；
+    ott-script 按 URL 指纹（空 URL 回退 ``"script"``）；ott-bridge 按
+    endpoint 指纹（空 endpoint 回退 ``"bridge"``）；未知类型与
+    repository-ref 等无 authority 的源返回 ``""``（调用方据此跳过或
+    仅用 label 展示）。供 ``manifest_source_authorities`` 与
+    ``taken_down_sources`` 共用，口径改动只改这里。
+    """
+    source_type = source.get("type")
+    if source_type == "ott-instance":
+        auth = source.get("authority", "")
+        return auth if isinstance(auth, str) else ""
+    if source_type == "ott-rule":
+        rule_id = source.get("rule_id", "")
+        return rule_authority(repo_id, rule_id) if rule_id else ""
+    if source_type == "ott-script":
+        url = source.get("url", "")
+        return _script_authority(url) if url else "script"
+    if source_type == "ott-bridge":
+        endpoint = source.get("endpoint", "")
+        return _bridge_authority(endpoint) if endpoint else "bridge"
+    return ""
+
+
 def manifest_source_authorities(manifest: dict | None) -> list[str]:
     """manifest 中所有源的 authority 列表（按 sources 顺序）。
 
@@ -488,28 +514,49 @@ def manifest_source_authorities(manifest: dict | None) -> list[str]:
     ott-script 按 URL 指纹（空 URL 时回退 ``"script"``）；
     ott-bridge 按 endpoint 指纹（空 endpoint 时回退 ``"bridge"``）；
     未知类型跳过。调用方传入的 manifest 须为已校验的 dict
-    （与原调用点一致，sources 元素按 dict 计）。
+    （与原调用点一致，sources 元素按 dict 计）。单源推导见
+    ``_manifest_source_authority``（与 ``taken_down_sources`` 共用）。
     """
     if not manifest:
         return []
     authorities: list[str] = []
     repo_id = manifest.get("repo_id", "")
     for source in manifest.get("sources", []):
-        if source.get("type") == "ott-instance":
-            auth = source.get("authority", "")
-            if auth:
-                authorities.append(auth)
-        elif source.get("type") == "ott-rule":
-            rule_id = source.get("rule_id", "")
-            if rule_id:
-                authorities.append(rule_authority(repo_id, rule_id))
-        elif source.get("type") == "ott-script":
-            url = source.get("url", "")
-            authorities.append(_script_authority(url) if url else "script")
-        elif source.get("type") == "ott-bridge":
-            endpoint = source.get("endpoint", "")
-            authorities.append(_bridge_authority(endpoint) if endpoint else "bridge")
+        if not isinstance(source, dict):
+            continue
+        auth = _manifest_source_authority(source, repo_id)
+        if auth:
+            authorities.append(auth)
     return authorities
+
+
+def taken_down_sources(manifest: dict | None) -> list[dict]:
+    """manifest 中被标记 taken-down 的源（按 sources 顺序，供订阅摘要展示）。
+
+    D6 后续（ADR-424）：已下架源不建客户端、不服务条目，但订阅摘要
+    的 ``authorities`` 仍按 manifest 全量计数——订阅行若无此字段，
+    用户只看到条目组消失、看不到原因。每项 ``{"label", "authority"}``：
+    只收 ``rights`` 为 dict 且 ``rights.status == "taken-down"`` 的源
+    （缺 rights / 非 dict / 非法 status 一律按 active 计，与
+    ``_build_clients`` 的防御口径一致）；label 回退链为 manifest
+    ``label`` → authority → type；无 authority 的源（repository-ref /
+    未知类型）仍列出，authority 为 ``""``。manifest 为空时返回 []；
+    本函数不改动入参 manifest。
+    """
+    if not manifest:
+        return []
+    repo_id = manifest.get("repo_id", "")
+    result: list[dict] = []
+    for source in manifest.get("sources", []):
+        if not isinstance(source, dict):
+            continue
+        rights = source.get("rights")
+        if not isinstance(rights, dict) or rights.get("status") != "taken-down":
+            continue
+        authority = _manifest_source_authority(source, repo_id)
+        label = source.get("label") or authority or source.get("type") or ""
+        result.append({"label": str(label), "authority": authority})
+    return result
 
 
 def authorities_of_repo(authority_meta: dict[str, dict], repo_id: str) -> list[str]:
@@ -636,7 +683,10 @@ def repo_summary(
     其余走正常分支（loaded 标志 manifest 是否非空、拉取失败时
     error 为“加载失败”、unsupported_sources 只收非 generic-http
     的 ott-bridge 源的 label / bridge_kind 回退、instance_count
-    只计 ott-instance 源）。本函数不改动入参 manifest。
+    只计 ott-instance 源）。``taken_down_sources`` 四分支恒在
+    （禁用 / 不兼容 / 拉取失败分支为空 list；正常分支按
+    ``taken_down_sources(manifest)`` 计，供「我的订阅」展示已下架
+    源，见 ADR-424）。本函数不改动入参 manifest。
     """
     if not enabled:
         return {
@@ -653,6 +703,7 @@ def repo_summary(
             "updated_at": "",
             "repo_id": "",
             "authorities": [],
+            "taken_down_sources": [],
             "instance_count": 0,
             "error": None,
             "incompatible_reason": None,
@@ -671,6 +722,7 @@ def repo_summary(
             "description": manifest.get("description", ""),
             "repo_id": manifest.get("repo_id", ""),
             "authorities": [],
+            "taken_down_sources": [],
             "instance_count": 0,
             "error": None,
             "incompatible_reason": reason,
@@ -695,6 +747,7 @@ def repo_summary(
         "updated_at": manifest.get("updated_at", "") if manifest else "",
         "repo_id": manifest.get("repo_id", "") if manifest else "",
         "authorities": manifest_source_authorities(manifest),
+        "taken_down_sources": taken_down_sources(manifest),
         "instance_count": (
             sum(
                 1
@@ -885,4 +938,5 @@ __all__ = [
     "satisfies_ott_core",
     "slice_local_segment",
     "sort_endpoints_by_priority",
+    "taken_down_sources",
 ]

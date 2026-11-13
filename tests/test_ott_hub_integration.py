@@ -272,3 +272,24 @@ def test_taken_down_source_not_served_and_disputed_decorated(tmp_path) -> None:
     assert entries[0]["_rights_status"] == "disputed"
     assert entries[0]["_rights_license"] == "unknown"
     assert entries[0]["_rights_provenance"]
+
+
+def test_list_repos_reports_taken_down_sources(tmp_path) -> None:
+    """D6 后续（ADR-424）：订阅摘要带 taken_down_sources（label +
+    authority），「我的订阅」据此展示已下架提示；其余源不受影响。"""
+    manifest = _load_hub_manifest()
+    for src in manifest["sources"]:
+        if src.get("rule_id") == "hitokoto":
+            src["rights"]["status"] = "taken-down"
+    provider = _federation_with_hub(tmp_path, manifest=manifest)
+    repo_id = manifest["repo_id"]
+    taken = f"rule:{repo_id}:hitokoto"
+
+    repos = provider.list_repos()
+    assert len(repos) == 1
+    assert repos[0]["taken_down_sources"] == [
+        {"label": "一言（中文句子）", "authority": taken}
+    ]
+    # authorities 仍含已下架源（manifest 全量计数），服务集不含它。
+    assert taken in repos[0]["authorities"]
+    assert taken not in provider.list_authorities()

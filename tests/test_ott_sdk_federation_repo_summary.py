@@ -7,7 +7,7 @@ authority 收集、instance_count、unsupported_sources 口径）、
 OttFederationProvider.list_repos 的逐订阅组装。
 """
 
-from src.backend.ott_sdk.federation import repo_summary
+from src.backend.ott_sdk.federation import repo_summary, taken_down_sources
 
 
 def test_repo_summary_disabled_branch_ignores_manifest():
@@ -28,6 +28,7 @@ def test_repo_summary_disabled_branch_ignores_manifest():
         "updated_at": "",
         "repo_id": "",
         "authorities": [],
+        "taken_down_sources": [],
         "instance_count": 0,
         "error": None,
         "incompatible_reason": None,
@@ -56,14 +57,17 @@ def test_repo_summary_incompatible_branch_key_set():
         "description": "d",
         "repo_id": "r1",
         "authorities": [],
+        "taken_down_sources": [],
         "instance_count": 0,
         "error": None,
         "incompatible_reason": "缺少客户端能力: some-missing-feature-xyz",
     }
     # 不兼容分支不含 maintainer / license / updated_at /
-    # unsupported_sources 键，与原分支键集一致。
+    # unsupported_sources 键，与原分支键集一致；taken_down_sources
+    # 恒在（空 list），与禁用 / 拉取失败分支同形（ADR-424）。
     assert "maintainer" not in result
     assert "unsupported_sources" not in result
+    assert result["taken_down_sources"] == []
 
 
 def test_repo_summary_normal_branch_fields_and_counts():
@@ -108,6 +112,7 @@ def test_repo_summary_normal_branch_fields_and_counts():
             "bridge",
             "bridge",
         ],
+        "taken_down_sources": [],
         "instance_count": 2,
         "error": None,
         "incompatible_reason": None,
@@ -132,6 +137,7 @@ def test_repo_summary_failed_load_branch():
         "updated_at": "",
         "repo_id": "",
         "authorities": [],
+        "taken_down_sources": [],
         "instance_count": 0,
         "error": "加载失败",
         "incompatible_reason": None,
@@ -171,3 +177,75 @@ def test_repo_summary_carries_pinned_ref():
         pinned_ref="v1.2.3",
     )
     assert disabled["pinned_ref"] == "v1.2.3"
+
+
+def test_taken_down_sources_mixed_manifest():
+    """D6 后续（ADR-424）：正常分支只列 taken-down 源，label 回退
+    label → authority → type；缺 rights / 非 dict rights / 非法
+    status 一律按 active 计，不列入。"""
+    manifest = {
+        "repo_id": "repo1",
+        "sources": [
+            {
+                "type": "ott-instance",
+                "authority": "inst-down",
+                "label": "下架实例",
+                "rights": {"status": "taken-down"},
+            },
+            {
+                "type": "ott-rule",
+                "rule_id": "r-down",
+                "rights": {"status": "taken-down"},
+            },
+            {
+                "type": "ott-instance",
+                "authority": "inst-ok",
+                "rights": {"status": "active"},
+            },
+            {
+                "type": "ott-rule",
+                "rule_id": "r-disputed",
+                "rights": {"status": "disputed"},
+            },
+            {"type": "ott-instance", "authority": "inst-norights"},
+            {
+                "type": "ott-instance",
+                "authority": "inst-badrights",
+                "rights": "taken-down",
+            },
+            {
+                "type": "ott-instance",
+                "authority": "inst-badstatus",
+                "rights": {"status": "bogus"},
+            },
+            {
+                "type": "repository-ref",
+                "label": "下架引用",
+                "rights": {"status": "taken-down"},
+            },
+            {"type": "mystery-kind", "rights": {"status": "taken-down"}},
+        ],
+    }
+    result = repo_summary(
+        "https://a.example/repo", True, "verified", "2026-10-01", manifest
+    )
+    assert result["taken_down_sources"] == [
+        {"label": "下架实例", "authority": "inst-down"},
+        {"label": "rule:repo1:r-down", "authority": "rule:repo1:r-down"},
+        {"label": "下架引用", "authority": ""},
+        {"label": "mystery-kind", "authority": ""},
+    ]
+    # authorities 仍按 manifest 全量计数（已下架源也在其中，见 ADR-424）；
+    # 入参 manifest 不被改动。
+    assert "inst-down" in result["authorities"]
+    assert "rule:repo1:r-down" in result["authorities"]
+    assert manifest["sources"][0]["rights"] == {"status": "taken-down"}
+
+
+def test_taken_down_sources_empty_manifest_and_none():
+    assert taken_down_sources(None) == []
+    assert taken_down_sources({}) == []
+    assert taken_down_sources({"sources": []}) == []
+    assert taken_down_sources({"sources": [{"type": "ott-instance"}]}) == []
+    # 非 dict 源跳过，不抛错。
+    assert taken_down_sources({"sources": ["oops", None]}) == []

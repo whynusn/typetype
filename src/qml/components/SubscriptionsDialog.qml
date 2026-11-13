@@ -14,6 +14,8 @@ import "../helpers/SourceBadges.js" as Badges
  *
  * 数据源：appBridge.getRepos()（后台加载的摘要）+ reposChanged 信号；
  * 状态文案由 statusText() 统一给出（单一事实源，ui-probe 断言同一属性）。
+ * 已下架源由摘要 taken_down_sources 透传（D6 后续，ADR-424）：状态行
+ * 报已下架数，行内亮红徽章；订阅行本身仍在，只是不再有对应条目组。
  */
 Dialog {
     id: root
@@ -39,6 +41,12 @@ Dialog {
         if ((repo.trust_state || "") === "pending") return qsTr("待确认信任（脚本源暂不启用）")
         var n = repo.authorities ? repo.authorities.length : 0
         if (n === 0) return qsTr("清单里没有可用的源")
+        // D6 后续（ADR-424）：authorities 按 manifest 全量计数（含已下架
+        // 源），这里把已下架数单独报出来，否则用户只看到条目组消失、
+        // 看不到原因；全部下架时直接报“全部已下架”。
+        var td = repo.taken_down_sources ? repo.taken_down_sources.length : 0
+        if (td >= n) return qsTr("全部 %1 个源已下架").arg(n)
+        if (td > 0) return qsTr("%1 个源 · %2 个已下架").arg(n).arg(td)
         return qsTr("%1 个源").arg(n)
     }
 
@@ -47,6 +55,8 @@ Dialog {
         if (repo.incompatible_reason || repo.error) return "critical"
         if ((repo.trust_state || "") === "pending"
                 || !repo.authorities || repo.authorities.length === 0) return "caution"
+        var td = repo.taken_down_sources ? repo.taken_down_sources.length : 0
+        if (td > 0) return td >= repo.authorities.length ? "critical" : "caution"
         return "ok"
     }
 
@@ -108,6 +118,8 @@ Dialog {
                 readonly property string pinnedRef: modelData.pinned_ref || ""
                 readonly property string statusText: root.statusText(modelData)
                 readonly property string statusLevel: root.statusLevel(modelData)
+                readonly property int takenDownCount:
+                    modelData.taken_down_sources ? modelData.taken_down_sources.length : 0
                 width: repoList.width
                 height: 56
                 radius: Utils.radiusCard
@@ -171,6 +183,28 @@ Dialog {
                                     text: qsTr("钉扎 @%1").arg(row.pinnedRef)
                                     typography: Typography.Caption
                                     color: Theme.currentTheme.colors.textSecondaryColor
+                                }
+                            }
+                            // 已下架徽章（D6 后续，ADR-424）：订阅里有源被
+                            // 下架时亮红徽章；1 个只显示「已下架」，多个
+                            // 显示个数。文案/配色走 SourceBadges.js。
+                            Rectangle {
+                                objectName: "subscriptionTakenDownBadge"
+                                visible: row.takenDownCount > 0
+                                Layout.preferredWidth: takenDownText.implicitWidth + 10
+                                Layout.preferredHeight: 18
+                                radius: Utils.radiusCard
+                                readonly property color badgeColor:
+                                    Badges.rightsStatusColor("taken-down", Theme.currentTheme.colors)
+                                color: Qt.rgba(badgeColor.r, badgeColor.g, badgeColor.b, 0.18)
+                                Text {
+                                    id: takenDownText
+                                    anchors.centerIn: parent
+                                    text: row.takenDownCount > 1
+                                          ? qsTr("已下架 ×%1").arg(row.takenDownCount)
+                                          : Badges.rightsStatusLabel("taken-down")
+                                    typography: Typography.Caption
+                                    color: parent.badgeColor
                                 }
                             }
                         }
