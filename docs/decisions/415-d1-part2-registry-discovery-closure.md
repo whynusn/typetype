@@ -1,5 +1,7 @@
 # ADR-415: D1-part2 注册表发布签名流程与客户端发现页只读展示（D1 收口）
 
+<!-- 状态: accepted | 决策日期: 2026-11-12 | 最后验证: 2026-11-12 -->
+
 > 日期：2026-11-12 ｜ 状态：已接受 ｜ 范围：ott-source-hub 发布签名流程 + typetype `ott_sdk.registry` / `RegistryAdapter` / Bridge / `HubRegistryDiscoveryDialog`
 
 ## 背景

@@ -1,5 +1,7 @@
 # ADR-421: D4-part2 L1 文本投稿收口（摘要权利透传 + 列表行许可展示）
 
+<!-- 状态: accepted | 决策日期: 2026-11-13 | 最后验证: 2026-11-13 -->
+
 > 日期：2026-11-13 ｜ 状态：已接受 ｜ 范围：`src/backend/ott_sdk/normalize.py` / `src/backend/ott_sdk/snapshot_materialize.py` / `src/qml/components/RepoEntriesPanel.qml` / `tests/test_ott_sdk_texts_library.py` / `tests/test_ott_sdk_normalize.py` / `tests/test_ott_sdk_snapshot_materialize.py` / `tests/test_qml_repo_entries_rights_caption.py` / `docs/ARCHITECTURE.md`
 
 ## 背景

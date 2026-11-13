@@ -1,5 +1,7 @@
 # ADR-419: D3-part2 发现页背书展示收口（背书人明细 + 无效背书提示）
 
+<!-- 状态: accepted | 决策日期: 2026-11-12 | 最后验证: 2026-11-12 -->
+
 > 日期：2026-11-12 ｜ 状态：已接受 ｜ 范围：`ott_sdk/registry.py` / `HubRegistryDiscoveryDialog.qml` / 发现页对话框契约测试
 
 ## 背景

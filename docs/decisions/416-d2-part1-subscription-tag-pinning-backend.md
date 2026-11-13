@@ -1,5 +1,7 @@
 # ADR-416: D2-part1 订阅 tag 钉扎后端（D2 进行中）
 
+<!-- 状态: accepted | 决策日期: 2026-11-12 | 最后验证: 2026-11-12 -->
+
 > 日期：2026-11-12 ｜ 状态：已接受 ｜ 范围：typetype `ott_sdk.pinning` / `SourceRepoEntry.pinned_ref` / `RepoManifestCache` / 联邦摘要 / `RegistryAdapter`
 
 ## 背景

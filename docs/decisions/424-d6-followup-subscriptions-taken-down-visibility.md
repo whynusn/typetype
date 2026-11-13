@@ -1,5 +1,7 @@
 # ADR-424: D6 后续——「我的订阅」展示已下架源（taken-down 可见性）
 
+<!-- 状态: accepted | 决策日期: 2026-11-13 | 最后验证: 2026-11-13 -->
+
 > 日期：2026-11-13 ｜ 状态：已接受 ｜ 范围：typetype 客户端（`ott_sdk` 摘要 + `SubscriptionsDialog`）
 > 前置：ADR-423（D6-part2，源级 rights 落地）未决项
 

@@ -1,5 +1,7 @@
 # ADR-418: D3-part1 背书验签客户端（已验背书数进发现页数据）
 
+<!-- 状态: accepted | 决策日期: 2026-11-12 | 最后验证: 2026-11-12 -->
+
 > 日期：2026-11-12 ｜ 状态：已接受 ｜ 范围：`ott_sdk/endorsements.py` / `ott_sdk/registry.py` / `tests/test_ott_sdk_endorsements.py` / 发现页数据透传
 
 ## 背景

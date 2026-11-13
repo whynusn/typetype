@@ -1,5 +1,7 @@
 # ADR-420: D4-part1 L1 文本投稿客户端接入（零生产代码改动）
 
+<!-- 状态: accepted | 决策日期: 2026-11-13 | 最后验证: 2026-11-13 -->
+
 > 日期：2026-11-13 ｜ 状态：已接受 ｜ 范围：`tests/test_ott_sdk_texts_library.py` / `tests/fixtures/hub/ott-repo.json` / `tests/test_ott_hub_integration.py` / `tests/test_phase22_closure.py` / `docs/ARCHITECTURE.md`
 
 ## 背景

@@ -1,5 +1,7 @@
 # ADR-417: D2-part2 订阅管理 UI 钉扎控件（D2 收口）
 
+<!-- 状态: accepted | 决策日期: 2026-11-12 | 最后验证: 2026-11-12 -->
+
 > 日期：2026-11-12 ｜ 状态：已接受 ｜ 范围：typetype `Bridge.setRepoPinnedRef` / `RepoConfigDialog` / `SubscriptionsDialog` / ui-probe 场景
 
 ## 背景

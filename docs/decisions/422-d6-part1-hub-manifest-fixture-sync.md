@@ -1,5 +1,7 @@
 # ADR-422: D6-part1 客户端侧：vendored hub manifest 同步（源级 rights 暂丢弃）
 
+<!-- 状态: accepted | 决策日期: 2026-11-13 | 最后验证: 2026-11-13 -->
+
 > 日期：2026-11-13 ｜ 状态：已接受 ｜ 范围：`tests/fixtures/hub/ott-repo.json`（测试固件）
 
 ## 背景
