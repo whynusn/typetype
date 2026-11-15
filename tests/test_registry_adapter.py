@@ -512,3 +512,75 @@ def test_remove_repo_clears_pinned_cache_slot():
         "https://raw.githubusercontent.com/a/b/main/m.json",
         pinned_ref="v1.2.3",
     )
+
+
+# ----------------------------------------------------------------------
+# HCI H1 订阅反馈闭环：物化失败发带 URL 的失败信号（ADR-425）
+# ----------------------------------------------------------------------
+
+
+def test_materialize_failure_emits_repo_materialize_failed_with_url():
+    """物化失败：除记日志外另发 repoMaterializeFailed(url, message)。
+
+    发现页/目录直加行内据此展示“订阅失败 + 重试”；URL 必须带上，
+    否则多行并发订阅时无法归属到行。
+    """
+    catalog = MagicMock()
+    catalog.refresh_repo_url.side_effect = RuntimeError("网络不可达")
+    adapter, pool = _build_adapter(catalog=catalog)
+
+    failed: list[tuple[str, str]] = []
+    adapter.repoMaterializeFailed.connect(lambda url, msg: failed.append((url, msg)))
+    loaded: list[list[dict]] = []
+    adapter.entriesLoaded.connect(loaded.append)
+
+    adapter._materialize_repo_async("https://example.com/ott-repo.json")
+    assert len(pool.started_workers) == 1
+    _run_first_worker(pool)
+
+    assert len(failed) == 1
+    assert failed[0][0] == "https://example.com/ott-repo.json"
+    assert "网络不可达" in failed[0][1]
+    assert loaded == []  # 失败不发 entriesLoaded
+
+
+def test_materialize_success_emits_no_failure_signal():
+    """物化成功：只发 entriesLoaded，不发 repoMaterializeFailed。"""
+    catalog = MagicMock()
+    catalog.refresh_repo_url.return_value = [{"entry_id": "e1"}]
+    adapter, pool = _build_adapter(catalog=catalog)
+
+    failed: list[tuple[str, str]] = []
+    adapter.repoMaterializeFailed.connect(lambda url, msg: failed.append((url, msg)))
+    loaded: list[list[dict]] = []
+    adapter.entriesLoaded.connect(loaded.append)
+
+    adapter._materialize_repo_async("https://example.com/ott-repo.json")
+    _run_first_worker(pool)
+
+    assert failed == []
+    assert loaded == [[{"entry_id": "e1"}]]
+
+
+def test_materialize_failure_of_one_url_does_not_blame_another():
+    """两个订阅并发物化：失败信号只带失败的那个 URL。"""
+    catalog = MagicMock()
+
+    def _refresh(url):
+        if "bad" in url:
+            raise RuntimeError("boom")
+        return []
+
+    catalog.refresh_repo_url.side_effect = _refresh
+    adapter, pool = _build_adapter(catalog=catalog)
+
+    failed: list[tuple[str, str]] = []
+    adapter.repoMaterializeFailed.connect(lambda url, msg: failed.append((url, msg)))
+
+    adapter._materialize_repo_async("https://good.example.com/ott-repo.json")
+    adapter._materialize_repo_async("https://bad.example.com/ott-repo.json")
+    assert len(pool.started_workers) == 2
+    _run_first_worker(pool)
+    pool.started_workers[1].run()
+
+    assert [url for url, _ in failed] == ["https://bad.example.com/ott-repo.json"]

@@ -463,10 +463,18 @@ FluentPage {
 
     // 发现 Hub（联邦注册表只读展示，见 HubRegistryDiscoveryDialog.qml，
     // D1-part2）：对话框本体（含索引 Connections）整体迁入组件；页面只做
-    // 实例化、桥接供给与打开接线，不自动订阅。
+    // 实例化、桥接供给与打开接线，不自动订阅。HCI H1（ADR-425）：订阅
+    // 成功经 subscriptionAddedRequested 发 4 秒成功 toast（「已订阅 X，
+    // 正在拉取文本，稍后在开源文库列表里出现」）。
     HubRegistryDiscoveryDialog {
         id: registryDiscoveryDialog
         bridge: appBridge
+        onSubscriptionAddedRequested: function(url, name) {
+            root.statusMessage = qsTr("已订阅%1").arg(name)
+            hubActivation.notifySuccess(
+                qsTr("已订阅%1，正在拉取文本，稍后在开源文库列表里出现").arg(name),
+                4000)
+        }
     }
 
     // 本地文章管理对话框（见 HubDeleteArticleDialog.qml /

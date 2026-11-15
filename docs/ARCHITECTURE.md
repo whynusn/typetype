@@ -498,7 +498,7 @@ fetch_text_by_key(key)
 - `EntrySnapshotStore`（integration）：`registry_cache_dir()/snapshots/{authority_hash}/{entry_id}.json`，列表物化内容落盘，原子写，保留最近 N 条
 - `RefreshPolicy`：static / interval / on_demand 三模式；用户覆盖（`config.source_refresh_overrides`）> manifest 声明（未来）> 推断（instance→static、rule/script/bridge→on_demand）
 - `SnapshotCatalogService`（application）：物化→写快照→prune；`load_entry` 快照优先（不重抽）；`scheduled_tick` 仅刷新 interval 到期源
-- D6 权利门禁：`rights.status == "taken-down"` 的源不在联邦建客户端、不服务条目（ADR-423）；其已落盘快照在目录视图隐藏、本地保留备审计，不当作掉线源清理；`disputed` 的源继续服务，组头亮「权利争议」徽章、源详情弹窗展示许可/来源/状态；「我的订阅」行内亮「已下架」红徽章 + 状态行报已下架数（摘要 `taken_down_sources` 透传，ADR-424）
+- D6 权利门禁：`rights.status == "taken-down"` 的源不在联邦建客户端、不服务条目（ADR-423）；其已落盘快照在目录视图隐藏、本地保留备审计，不当作掉线源清理；`disputed` 的源继续服务，组头亮「权利争议」徽章、源详情弹窗展示许可/来源/状态；「我的订阅」行内亮「已下架」红徽章 + 状态行报已下架数（摘要 `taken_down_sources` 透传，ADR-424）；HCI H1 订阅反馈闭环已落地（发现页 / 目录直加行内「正在订阅…」→「已订阅 ✓」/ 失败红字 + 「重试」，物化失败信号 `repoMaterializeFailed`，成功 toast 4 秒，见 ADR-425）
 - `RefreshScheduler`：QTimer 60s tick，Qt 环境可用，非 Qt 降级手动
 
 ## OTT Repo 控制面（Phase 1-3，多 authority 联邦聚合 + 规则/脚本源）

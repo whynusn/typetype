@@ -6,7 +6,9 @@
 直调页面函数（接口契约：对话框自身状态与桥接调用在组件内，页面级
 副作用由信号接线执行，见 ADR-087 至 089 惯例）。
 
-关键语义：目录直加不置 _awaitingAdd，故不发成功信号；_awaitingAdd
+关键语义：目录直加不置 _awaitingAdd（URL 输入路径的守卫仍属输入框），
+目录行自 HCI H1 起走自己的行内状态机（_dirSubStates）并经
+subscriptionAddedRequested 发成功信号（见 ADR-425）；_awaitingAdd
 守卫与失败重开（root.open()）仍在组件内；预览结果到达的信号先于
 _error / _preview 回写发射，与原先置页面预览加载标志的顺序一致。
 
@@ -97,11 +99,18 @@ def test_component_declares_three_signals_and_no_page_writes():
 
 def test_component_preserves_directory_add_without_awaiting_flag():
     code = _code(_read(COMPONENT))
-    # 目录 Repeater 直加：不置 _awaitingAdd（故不发成功信号），随即关闭。
+    # 目录 Repeater 直加（HCI H1，ADR-425）：走行内状态机
+    # _subscribeDirRepo（转圈 → 已订阅 / 失败重试，不再静默关对话框），
+    # 不置 _awaitingAdd（该守卫只属于 URL 输入路径）；成功经
+    # _markDirSubscribed 发 subscriptionAddedRequested。
     repeater_at = code.index("model: root._directoryRepos")
-    repeater_body = code[repeater_at : code.index("root.close()", repeater_at)]
-    assert "root.bridge.addRepo(modelData.url)" in repeater_body
+    repeater_body = code[repeater_at:]
+    assert "root._subscribeDirRepo(modelData.url)" in repeater_body
     assert "_awaitingAdd = true" not in repeater_body
+    assert "root.close()" not in code
+    # _awaitingAdd = true 全文件只出现一次（onAccepted 的 URL 输入路径）。
+    assert code.count("_awaitingAdd = true") == 1
+    assert "root._markDirSubscribed(" in code
     # 预览结果到达的信号先于 _error / _preview 回写（与原先置标志顺序一致）。
     previewed_at = code.index("function onRepoManifestPreviewed(result)")
     previewed_body = code[previewed_at:]

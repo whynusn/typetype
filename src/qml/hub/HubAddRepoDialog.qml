@@ -8,8 +8,8 @@
 //
 // 信号与原内联实现一一对应（页面接线同步执行）：
 //   subscriptionAddedRequested：订阅添加成功（原写页面 statusMessage
-//     并发成功通知；_awaitingAdd 守卫仍在组件内，目录直加不置
-//     _awaitingAdd、故不发成功信号的原语义保留）。
+//     并发成功通知；_awaitingAdd 守卫仍在组件内；目录直加行自 HCI H1
+//     起经 _markDirSubscribed 同样发此信号，见 ADR-425）。
 //   previewStartedRequested / previewFinishedRequested：预览请求发出 /
 //     结果到达（原置页面 repoManifestPreviewLoading 真 / 假；结果到达
 //     的信号先于 _error / _preview 回写发射，与原先置标志的顺序一致）。
@@ -47,11 +47,65 @@ Dialog {
     signal previewStartedRequested()
     signal previewFinishedRequested()
 
+    // 目录行订阅状态机（HCI H1，见 ADR-425）：url → "subscribing" |
+    // "subscribed" | "failed"；_dirSubErrors 存失败行展示文案；var 对象
+    // 改写时整体克隆重赋（见 HubRegistryDiscoveryDialog 同款约定）。
+    property var _dirSubStates: ({})
+    property var _dirSubErrors: ({})
+
+    function _dirSubState(url) {
+        return (url && root._dirSubStates[url]) || ""
+    }
+
+    function _dirSubError(url) {
+        return (url && root._dirSubErrors[url]) || ""
+    }
+
+    function _setDirSubState(url, state) {
+        if (!url) return
+        var m = JSON.parse(JSON.stringify(root._dirSubStates))
+        if (state === "") delete m[url]
+        else m[url] = state
+        root._dirSubStates = m
+    }
+
+    function _setDirSubError(url, message) {
+        if (!url) return
+        var m = JSON.parse(JSON.stringify(root._dirSubErrors))
+        if (message === "") delete m[url]
+        else m[url] = message
+        root._dirSubErrors = m
+    }
+
+    function _dirSubscribeButtonText(entry) {
+        var label = (entry && (entry.label || entry.url)) || ""
+        var s = root._dirSubState(entry && entry.url)
+        if (s === "subscribing") return label + qsTr("（正在订阅…）")
+        if (s === "subscribed") return label + qsTr("（已订阅）")
+        return label
+    }
+
+    function _subscribeDirRepo(url) {
+        if (!root.bridge || !url) return
+        root._setDirSubError(url, "")
+        root._setDirSubState(url, "subscribing")
+        root.bridge.addRepo(url)
+    }
+
+    function _markDirSubscribed(url) {
+        if (root._dirSubState(url) === "subscribing") {
+            root._setDirSubState(url, "subscribed")
+            root.subscriptionAddedRequested()
+        }
+    }
+
     onOpened: {
         addRepoUrlField.text = ""
         root._error = ""
         root._preview = null
         root._directoryRepos = []
+        root._dirSubStates = ({})
+        root._dirSubErrors = ({})
         addRepoUrlField.forceActiveFocus()
     }
     onAccepted: {
@@ -63,17 +117,44 @@ Dialog {
     }
 
     // 添加失败（网络/校验）→ 弹窗内提示，不关闭
+    // 目录直加反馈闭环（HCI H1，ADR-425）：reposChanged 含某目录 URL →
+    // 该行已订阅并请页面发成功通知；reposLoadFailed → 正在订阅的目录行
+    // 转失败（同时保留原 _error 弹窗内提示与重开）；物化失败 →
+    // 对应行转失败；物化成功（registryFederatedEntriesLoaded 带该 URL
+    // 的 _repo_url）→ 正在订阅的行转已订阅（并发刷新顶掉 reposChanged
+    // 时的补位）。
     Connections {
         target: root.bridge
         function onReposLoadFailed(message) {
             root._awaitingAdd = false
             root._error = message
+            var urls = Object.keys(root._dirSubStates)
+            for (var i = 0; i < urls.length; i++) {
+                if (root._dirSubState(urls[i]) === "subscribing") {
+                    root._setDirSubError(urls[i], message || qsTr("订阅失败"))
+                    root._setDirSubState(urls[i], "failed")
+                }
+            }
             root.open()
         }
         function onReposChanged(repos) {
+            for (var i = 0; i < (repos || []).length; i++)
+                root._markDirSubscribed(repos[i].url || "")
             if (!root._awaitingAdd) return
             root._awaitingAdd = false
             root.subscriptionAddedRequested()
+        }
+        function onRepoMaterializeFailed(url, message) {
+            var s = root._dirSubState(url)
+            if (s !== "subscribing" && s !== "subscribed") return
+            root._setDirSubError(
+                url,
+                qsTr("订阅失败：未能拉取到该源的文本，请检查网络后点「重试」"))
+            root._setDirSubState(url, "failed")
+        }
+        function onRegistryFederatedEntriesLoaded(entries) {
+            for (var i = 0; i < (entries || []).length; i++)
+                root._markDirSubscribed(entries[i]._repo_url || "")
         }
         function onRepoManifestPreviewed(result) {
             root.previewFinishedRequested()
@@ -81,8 +162,11 @@ Dialog {
                 root._error = result.error
             } else {
                 root._preview = result
-                if (result && result.type === "directory" && result.repositories)
+                if (result && result.type === "directory" && result.repositories) {
                     root._directoryRepos = result.repositories
+                    root._dirSubStates = ({})
+                    root._dirSubErrors = ({})
+                }
             }
         }
     }
@@ -100,6 +184,7 @@ Dialog {
 
         TextField {
             id: addRepoUrlField
+            objectName: "addRepoUrlField"
             Layout.fillWidth: true
             placeholderText: "https://example.com/ott-repo.json"
         }
@@ -151,15 +236,63 @@ Dialog {
                 text: qsTr("该地址是一个目录，选择要添加的仓库：")
             }
 
+            // 目录 manifest：列出可添加的仓库引用（不自动订阅）。
+            // 每行订阅状态机（H1）：点后行内转圈、不关对话框，成功变
+            // 「已订阅」、失败行内恢复按钮 + 行下红字 + 「重试」。
             Repeater {
                 model: root._directoryRepos
-                delegate: Button {
+                delegate: ColumnLayout {
                     Layout.fillWidth: true
-                    text: modelData.label || modelData.url
-                    flat: true
-                    onClicked: {
-                        if (root.bridge) root.bridge.addRepo(modelData.url)
-                        root.close()
+                    spacing: 2
+                    property string repoUrl: modelData.url || ""
+                    objectName: "directoryRepoRow"
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 8
+
+                        Button {
+                            Layout.fillWidth: true
+                            objectName: "directorySubscribeButton"
+                            property string repoUrl: modelData.url || ""
+                            text: root._dirSubscribeButtonText(modelData)
+                            flat: true
+                            enabled: root.bridge !== null
+                                     && root._dirSubState(modelData.url) !== "subscribing"
+                                     && root._dirSubState(modelData.url) !== "subscribed"
+                            onClicked: root._subscribeDirRepo(modelData.url)
+                        }
+
+                        BusyIndicator {
+                            Layout.preferredWidth: 20
+                            Layout.preferredHeight: 20
+                            running: root._dirSubState(modelData.url) === "subscribing"
+                            visible: running
+                        }
+                    }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 8
+                        visible: root._dirSubState(modelData.url) === "failed"
+
+                        Text {
+                            Layout.fillWidth: true
+                            objectName: "directorySubscribeError"
+                            property string repoUrl: modelData.url || ""
+                            typography: Typography.Caption
+                            color: Theme.currentTheme.colors.systemCriticalColor
+                            wrapMode: Text.Wrap
+                            text: root._dirSubError(modelData.url)
+                        }
+
+                        Button {
+                            objectName: "directorySubscribeRetryButton"
+                            property string repoUrl: modelData.url || ""
+                            text: qsTr("重试")
+                            flat: true
+                            onClicked: root._subscribeDirRepo(modelData.url)
+                        }
                     }
                 }
             }

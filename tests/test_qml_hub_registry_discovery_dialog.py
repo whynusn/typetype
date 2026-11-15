@@ -68,7 +68,8 @@ def test_component_is_read_only_dialog_with_own_state_and_bridge():
         "rejectRepoTrust(",
     ):
         assert forbidden not in code, f"discovery dialog must not call {forbidden}"
-    assert "root.bridge.addRepo(modelData.manifest_url)" in code
+    assert "root.bridge.addRepo(url)" in code
+    assert "root._subscribeHub(modelData.manifest_url)" in code
     # 发现不是信任：页内必须明示，且展示签名状态与背书数。
     assert "只做发现" in code
     assert "signed-valid" in code and "unsigned" in code
@@ -85,6 +86,81 @@ def test_add_repo_dialog_offers_discovery_entry():
     assert "signal discoveryRequested()" in code
     assert "浏览注册表" in code
     assert "root.discoveryRequested()" in code
+
+
+def test_discovery_subscribe_feedback_loop_h1():
+    """HCI H1（ADR-425）：发现页订阅反馈闭环。
+
+    点「订阅」后不静默关对话框：行内转圈（正在订阅… + BusyIndicator，
+    按钮禁用防重复点）→ 成功变「已订阅 ✓」并经 subscriptionAddedRequested
+    请页面发成功 toast；失败行内恢复按钮 + 行下红字 + 「重试」。
+    """
+    code = _code(_read(COMPONENT))
+    # 成功信号（页面接线发 4 秒 toast）与每行状态机。
+    assert "signal subscriptionAddedRequested(string url, string name)" in code
+    assert "property var _subStates" in code
+    assert "property var _subErrors" in code
+    # 点订阅不再静默关闭对话框。
+    assert "root.close()" not in code
+    assert "root.bridge.addRepo(url)" in code
+    assert "root._subscribeHub(modelData.manifest_url)" in code
+    # 三态按钮文案与转圈。
+    assert "正在订阅…" in code
+    assert "已订阅 ✓" in code
+    assert "重试" in code
+    assert "BusyIndicator" in code
+    # 成功/失败归属：reposChanged 含 URL → 已订阅；物化失败带 URL → 行内失败；
+    # 订阅确认失败 → 正在订阅的行转失败；物化成功（条目 _repo_url）→ 补位已订阅。
+    assert "onReposChanged" in code
+    assert "onReposLoadFailed" in code
+    assert "onRepoMaterializeFailed" in code
+    assert "onRegistryFederatedEntriesLoaded" in code
+    assert "_repo_url" in code
+    assert "订阅失败：未能拉取到该源的文本" in code
+    # 仍是只读展示：不调任何订阅写操作（除既有的 addRepo 订阅入口）。
+    for forbidden in (
+        "removeRepo(",
+        "setRepoEnabled(",
+        "confirmRepoTrust(",
+        "rejectRepoTrust(",
+    ):
+        assert forbidden not in code, f"discovery dialog must not call {forbidden}"
+
+
+def test_directory_direct_add_feedback_loop_h1():
+    """HCI H1（ADR-425）：目录直加同款反馈闭环。
+
+    目录行点后不再静默关对话框：行内转圈 → 成功变「已订阅」并经
+    subscriptionAddedRequested 请页面发成功通知；失败行内恢复按钮 +
+    行下红字 + 「重试」。
+    """
+    code = _code(_read(ADD_REPO_DIALOG))
+    assert "property var _dirSubStates" in code
+    assert "property var _dirSubErrors" in code
+    assert "onRepoMaterializeFailed" in code
+    assert "onRegistryFederatedEntriesLoaded" in code
+    assert "（正在订阅…）" in code
+    assert "（已订阅）" in code
+    assert "重试" in code
+    assert "BusyIndicator" in code
+    # 目录行点击不再关闭对话框；订阅仍走既有 addRepo。
+    assert "root.close()" not in code
+    assert "root._subscribeDirRepo(modelData.url)" in code
+    # URL 输入路径的原有语义保留：_awaitingAdd 守卫与失败重开。
+    assert "root._awaitingAdd" in code
+    assert "root.open()" in code
+
+
+def test_page_wires_discovery_success_toast_h1():
+    """HCI H1（ADR-425）：页面把发现页订阅成功接成 4 秒成功 toast。"""
+    code = _code(_read(PAGE))
+    assert re.search(
+        r"HubRegistryDiscoveryDialog \{\s+id: registryDiscoveryDialog\s+bridge: appBridge",
+        code,
+    )
+    assert "onSubscriptionAddedRequested: function(url, name)" in code
+    assert "正在拉取文本，稍后在开源文库列表里出现" in code
+    assert "4000" in code
 
 
 def test_page_instantiates_dialog_and_wires_discovery_signal():

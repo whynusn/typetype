@@ -198,6 +198,8 @@ class Bridge(QObject):
     reposLoadFailed = Signal(str)
     reposLoadingChanged = Signal()
     repoManifestPreviewed = Signal(object)
+    # HCI H1（ADR-425）：订阅物化失败（url, message），供发现页/目录直加行内展示。
+    repoMaterializeFailed = Signal(str, str)
     registryIndexLoaded = Signal(object)  # 注册表索引 payload（发现页只读展示）
     registryIndexFailed = Signal(str)
     registryIndexLoadingChanged = Signal()
@@ -700,6 +702,10 @@ class Bridge(QObject):
         if self._registry_adapter:
             self._registry_adapter.reposChanged.connect(self.reposChanged.emit)
             self._registry_adapter.reposLoadFailed.connect(self.reposLoadFailed.emit)
+            if hasattr(self._registry_adapter, "repoMaterializeFailed"):
+                self._registry_adapter.repoMaterializeFailed.connect(
+                    self.repoMaterializeFailed.emit
+                )
             if hasattr(self._registry_adapter, "repoManifestPreviewed"):
                 self._registry_adapter.repoManifestPreviewed.connect(
                     self.repoManifestPreviewed.emit

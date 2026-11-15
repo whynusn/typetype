@@ -79,10 +79,18 @@ def invoke_callable(obj: QObject, name: str, args: list):
       声明为 ``QVariant``——必须走 ``QMetaObject.invokeMethod``。PySide6 里
       ``Q_ARG``/``Q_RETURN_ARG`` 只吃**一个**参数（类型名），且没有 ``QVariant``
       类型对象，只能传字符串 ``"QVariant"``；返回值由 invokeMethod 直接给出。
+    - Qt 信号（QML signal / Python Signal）不是可调用对象：PySide6 里
+      ``callable(signal)`` 恒为真，但真调会抛 ``TypeError: native Qt signal
+      instance ... is not callable``——须先判 ``.emit`` 走发射（HCI H1
+      场景用 call 驱动 mock bridge 信号时实测）。
     """
     py_attr = getattr(obj, name, None)
-    if py_attr is not None and callable(py_attr):
-        return py_attr(*args)
+    if py_attr is not None:
+        emit = getattr(py_attr, "emit", None)
+        if callable(emit):
+            return emit(*args)
+        if callable(py_attr):
+            return py_attr(*args)
 
     def method_name(candidate) -> str:
         raw = candidate.name()

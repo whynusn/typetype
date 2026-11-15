@@ -50,6 +50,11 @@ class RegistryAdapter(QObject):
     reposLoadFailed = Signal(str)
     reposLoadingChanged = Signal()
     repoManifestPreviewed = Signal(object)
+    # 订阅物化失败（HCI H1，ADR-425）：_materialize_repo_async 的失败
+    # 分支除记日志外另发此信号，带订阅 URL 供发现页/目录直加行内展示
+    # “订阅失败 + 重试”；成功不另发信号（reposChanged / entriesLoaded
+    # 已覆盖），口径不改。
+    repoMaterializeFailed = Signal(str, str)  # (url, message)
 
     entriesLoaded = Signal(list)  # list of entry dicts
     entriesLoadFailed = Signal(str)
@@ -312,8 +317,14 @@ class RegistryAdapter(QObject):
             error_prefix="物化订阅失败",
         )
         worker.signals.succeeded.connect(self.entriesLoaded.emit)
+        # HCI H1（ADR-425）：物化失败除记日志外另发带 URL 的失败信号，
+        # 供订阅发起方行内展示“订阅失败 + 重试”；单连接内完成（不拆
+        # 第二个 succeeded/failed 连接，防跨线程信号分发丢槽）。
         worker.signals.failed.connect(
-            lambda message: log_warning(f"[RegistryAdapter] {message}")
+            lambda message, url=url: (
+                log_warning(f"[RegistryAdapter] {message}"),
+                self.repoMaterializeFailed.emit(url, message),
+            )
         )
         self._start_worker(worker)
 

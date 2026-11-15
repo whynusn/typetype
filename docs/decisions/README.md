@@ -439,6 +439,7 @@
 | 422 | [D6-part1 客户端侧：vendored hub manifest 同步（源级 rights 暂丢弃）](./422-d6-part1-hub-manifest-fixture-sync.md) | 2026-11-13 | accepted |
 | 423 | [D6-part2 客户端侧：源级 rights 落地（taken-down 停用 / disputed 警告）与收口](./423-d6-part2-client-rights-enforcement.md) | 2026-11-13 | accepted |
 | 424 | [D6 后续——「我的订阅」展示已下架源（taken-down 可见性）](./424-d6-followup-subscriptions-taken-down-visibility.md) | 2026-11-13 | accepted |
+| 425 | [HCI H1——订阅反馈闭环（发现页 / 目录直加）](./425-hci-h1-subscription-feedback-loop.md) | 2026-11-16 | accepted |
 
 ---
 

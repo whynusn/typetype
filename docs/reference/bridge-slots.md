@@ -170,7 +170,7 @@
 
 对应 Properties：`reposLoading`（bool）、`federatedEntriesLoading`（bool）、`scriptsEnabled`（bool）。
 
-对应 Signals：`reposChanged(list)`、`reposLoadFailed(str)`、`registryFederatedEntriesLoaded(list)`、`registryFederatedEntriesLoadFailed(str)`。
+对应 Signals：`reposChanged(list)`、`reposLoadFailed(str)`、`repoMaterializeFailed(str, str)`（订阅物化失败，带 URL，HCI H1，ADR-425）、`registryFederatedEntriesLoaded(list)`、`registryFederatedEntriesLoadFailed(str)`。
 
 ## 载文模式 Properties
 
