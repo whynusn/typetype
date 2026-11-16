@@ -7,9 +7,12 @@
 // HubRepoDialogs 转发的 SubscriptionsDialog onAddRequested 入口不变）。
 //
 // 信号与原内联实现一一对应（页面接线同步执行）：
-//   subscriptionAddedRequested：订阅添加成功（原写页面 statusMessage
-//     并发成功通知；_awaitingAdd 守卫仍在组件内；目录直加行自 HCI H1
-//     起经 _markDirSubscribed 同样发此信号，见 ADR-425）。
+//   subscriptionAddedRequested(url, name)：订阅添加成功（原写页面
+//     statusMessage 并发成功通知；_awaitingAdd 守卫仍在组件内；目录直加行
+//     自 HCI H1 起经 _markDirSubscribed 同样发此信号，见 ADR-425；
+//     HCI H2（ADR-426）起带 url/name：页面据此查新订阅 trust_state，
+//     pending 时改发信任引导 toast。URL 输入路径的 name 为 ""，页面
+//     以 getRepos() 摘要的 name 回退）。
 //   previewStartedRequested / previewFinishedRequested：预览请求发出 /
 //     结果到达（原置页面 repoManifestPreviewLoading 真 / 假；结果到达
 //     的信号先于 _error / _preview 回写发射，与原先置标志的顺序一致）。
@@ -30,15 +33,18 @@ Dialog {
     standardButtons: Dialog.Ok | Dialog.Cancel
     property string _error: ""
     property bool _awaitingAdd: false
+    property string _awaitingUrl: ""  // HCI H2：URL 输入路径待确认的订阅地址
     property var _preview: null
     property var _directoryRepos: []
 
-    // 桥接（页面以 bridge: appBridge 供给；订阅 Connections 的 target，
-    // 也是对话框自身 addRepo / previewRepoManifest 调用的接收方）。
+    // 桥接（页面以 bridge: appBridge 供给；对话框自身 addRepo /
+    // previewRepoManifest 调用的接收方；订阅 Connections 的 target
+    // 直接走 appBridge，见下）。
     property var bridge: null
 
-    // 订阅添加成功（原写页面 statusMessage 并发成功通知，页面接线执行）。
-    signal subscriptionAddedRequested()
+    // 订阅添加成功（原写页面 statusMessage 并发成功通知，页面接线执行；
+    // HCI H2 起带 url/name，见文件头信号说明）。
+    signal subscriptionAddedRequested(string url, string name)
     // 浏览注册表（页面接线打开 HubRegistryDiscoveryDialog）。
     signal discoveryRequested()
     // 预览请求发出 / 预览结果到达（原置页面 repoManifestPreviewLoading
@@ -95,8 +101,17 @@ Dialog {
     function _markDirSubscribed(url) {
         if (root._dirSubState(url) === "subscribing") {
             root._setDirSubState(url, "subscribed")
-            root.subscriptionAddedRequested()
+            root.subscriptionAddedRequested(url, root._dirRepoName(url))
         }
+    }
+
+    // 目录行展示名（HCI H2）：按 URL 在预览目录里找 label，找不到回 ""。
+    function _dirRepoName(url) {
+        for (var i = 0; i < root._directoryRepos.length; i++) {
+            if ((root._directoryRepos[i].url || "") === url)
+                return root._directoryRepos[i].label || ""
+        }
+        return ""
     }
 
     onOpened: {
@@ -112,6 +127,7 @@ Dialog {
         var u = addRepoUrlField.text.trim()
         if (u.length > 0 && root.bridge) {
             root._awaitingAdd = true
+            root._awaitingUrl = u
             root.bridge.addRepo(u)
         }
     }
@@ -123,10 +139,18 @@ Dialog {
     // 对应行转失败；物化成功（registryFederatedEntriesLoaded 带该 URL
     // 的 _repo_url）→ 正在订阅的行转已订阅（并发刷新顶掉 reposChanged
     // 时的补位）。
+    // 订阅 Connections 的 target 直接走 appBridge 上下文属性（与
+    // RepoConfigDialog / SubscriptionsDialog 的惯例一致）。不要写
+    // target: root.bridge：离屏真机验证（HCI H2）表明，经 bridge var
+    // 属性间接指向的 Connections 收不到任何桥接信号（预览结果、
+    // reposLoadFailed、reposChanged 均不到达），而直接指向 appBridge
+    // 的同款 Connections 正常触发；bridge 属性只留给对话框自身的
+    // addRepo / previewRepoManifest 调用。
     Connections {
-        target: root.bridge
+        target: appBridge
         function onReposLoadFailed(message) {
             root._awaitingAdd = false
+            root._awaitingUrl = ""
             root._error = message
             var urls = Object.keys(root._dirSubStates)
             for (var i = 0; i < urls.length; i++) {
@@ -142,7 +166,9 @@ Dialog {
                 root._markDirSubscribed(repos[i].url || "")
             if (!root._awaitingAdd) return
             root._awaitingAdd = false
-            root.subscriptionAddedRequested()
+            var u = root._awaitingUrl
+            root._awaitingUrl = ""
+            root.subscriptionAddedRequested(u, "")
         }
         function onRepoMaterializeFailed(url, message) {
             var s = root._dirSubState(url)
@@ -194,6 +220,7 @@ Dialog {
             spacing: 8
 
             Button {
+                objectName: "previewRepoButton"
                 text: qsTr("预览")
                 flat: true
                 enabled: addRepoUrlField.text.trim().length > 0 && root.bridge !== null

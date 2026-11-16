@@ -16,6 +16,7 @@ Dialog {
 
     property string repoId: ""    // 由入口设置（组头 key）
     property string repoUrl: ""   // 由入口设置（组头 url）
+    property bool focusTrust: false  // HCI H2：为真时打开后定位到信任行
     property var _repo: null      // getRepos() 匹配到的摘要
     property bool _syncingSwitch: false  // 摘要回写时抑制 Switch 的 onCheckedChanged
     property string _pinError: ""  // 钉扎失败文案（reposLoadFailed 回写）
@@ -72,11 +73,23 @@ Dialog {
         if (appBridge) appBridge.refreshRepos()
     }
 
+    // HCI H2：引导落点只对本次打开有效，关窗即清，下次普通打开不残留。
+    onClosed: {
+        root.focusTrust = false
+    }
+
     Connections {
         target: appBridge
         function onReposChanged(repos) {
             for (var i = 0; i < repos.length; i++) {
-                if ((repos[i].url || "") === root.repoUrl) { root._setRepo(repos[i]); break }
+                if ((repos[i].url || "") === root.repoUrl) {
+                    root._setRepo(repos[i])
+                    // HCI H2：信任引导落点——摘要到达且 pending 时，
+                    // 把键盘焦点送到信任行的「信任」按钮。
+                    if (root.focusTrust && (repos[i].trust_state || "") === "pending")
+                        trustConfirmButton.forceActiveFocus()
+                    break
+                }
             }
         }
         // 钉扎失败（非法 ref / 地址不支持钉扎）经此信号回写本弹窗展示；
@@ -186,9 +199,31 @@ Dialog {
         }
 
         // ---- 信任状态 ----
-        RowLayout {
+        // HCI H2（ADR-426）：focusTrust 且 pending 时信任行亮起警示边框
+        // （引导落点）；其余时候透明、无边框，布局尺寸不变。
+        Rectangle {
+            id: trustRowHighlight
+            objectName: "trustRowHighlight"
             Layout.fillWidth: true
-            spacing: 8
+            Layout.preferredHeight: trustRow.implicitHeight + 8
+            radius: Utils.radiusCard
+            readonly property color _caution:
+                Theme.currentTheme.colors.systemCautionColor
+            readonly property bool _highlight:
+                root.focusTrust && root._repo
+                && (root._repo.trust_state || "") === "pending"
+            color: _highlight
+                   ? Qt.rgba(_caution.r, _caution.g, _caution.b, 0.12)
+                   : "transparent"
+            border.color: _highlight ? _caution : "transparent"
+            border.width: _highlight ? 1 : 0
+
+            RowLayout {
+                id: trustRow
+                anchors.fill: parent
+                anchors.leftMargin: 6
+                anchors.rightMargin: 6
+                spacing: 8
 
             Text {
                 typography: Typography.Body
@@ -220,6 +255,8 @@ Dialog {
                 spacing: 6
 
                 Button {
+                    id: trustConfirmButton
+                    objectName: "trustConfirmButton"
                     text: qsTr("信任")
                     highlighted: true
                     onClicked: {
@@ -232,6 +269,7 @@ Dialog {
                         if (appBridge) appBridge.rejectRepoTrust(root.repoUrl)
                     }
                 }
+            }
             }
         }
 

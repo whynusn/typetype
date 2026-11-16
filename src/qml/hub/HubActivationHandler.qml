@@ -11,6 +11,8 @@
 //   active / initialSource / currentSource：激活编排输入（页面属性
 //     原样绑定；组件只读其值，页面属性的写回一律经信号回页面，
 //     组件内不出现页面属性赋值，避免绑定被组件内写断）。
+//   bridge：H2 订阅成功通知分流读 getRepos() 摘要用（页面绑定
+//     appBridge；不直引对话框，信任动作经信号回页面）。
 //
 // 激活编排（原 TextLoadHubPage.onActiveChanged /
 // onCurrentSourceChanged，逐字搬运，唯动作信号化；时序逐字保留）：
@@ -33,7 +35,9 @@
 //     不是 Item，附加属性无从解析，但 Item 作用域内可直接解析，
 //     见 AGENTS.md 陷阱「QML 的 Connections 里不能引用
 //     Window.window 等 Item 附加属性」）；页面各调用点直接调组件
-//     函数，不再保留页面级同名函数。
+//     函数，不再保留页面级同名函数。HCI H2（ADR-426）起订阅成功
+//     通知分流（pending 改发信任引导 toast）也在此组件：调用方供
+//     bridge 读 getRepos() 摘要，信任动作经信号回页面开对话框。
 import QtQuick 2.15
 import RinUI
 
@@ -74,6 +78,70 @@ Item {
         if (Window.window && Window.window.appNotificationManager)
             Window.window.appNotificationManager.show(
                 Severity.Success, "", message, duration)
+    }
+
+    // ---- 带动作的通知（HCI H2，ADR-426）----
+    // actions：[{id, label}]；onAction(id)：调用方回调（点动作后触发，
+    // 通知随动作点击关闭）。severity 由调用方定（信任引导用 Warning）。
+    function notifyWithActions(severity, message, duration, actions, onAction) {
+        if (Window.window && Window.window.appNotificationManager)
+            Window.window.appNotificationManager.show(
+                severity, "", message, duration, {
+                    actions: actions || [],
+                    onAction: onAction
+                })
+    }
+
+    // ---- 订阅成功通知分流（HCI H2，ADR-426；原页面根函数，Phase 4
+    // 页面瘦身规则要求页面零根级具名函数且行数守预算，故迁入本组件；
+    // 页面只做实例化、输入供给（bridge）与信号接线，见 ADR-426）----
+    // 调用方供给：bridge（页面绑定 appBridge，供 _pendingTrustRepo 读摘要）。
+    // 信任动作信号（页面接线开对话框，组件不直引对话框）：
+    //   confirmTrustRequested(repoId, url)：打开该订阅的配置弹窗并定位信任行；
+    //   viewSubscriptionsRequested()：打开「我的订阅」。
+    property var bridge: null
+
+    signal confirmTrustRequested(string repoId, string url)
+    signal viewSubscriptionsRequested()
+
+    // 新订阅 trust_state 为 pending 时改发信任引导 toast（Warning，4 秒，
+    // 带「去确认信任」/「稍后在「我的订阅」里确认」两个动作）；其余情况
+    // 走调用方给的普通成功通知。pending 判定读 getRepos() 摘要
+    // （reposChanged 先于本信号到达，见 RegistryAdapter.refreshRepos：
+    // 先写 _repos_cache 再发信号），查不到或非 pending 一律回落普通通知，
+    // 不阻塞订阅成功反馈。
+    function notifySubscriptionAdded(url, name, plainMessage, plainDuration) {
+        var pending = root._pendingTrustRepo(url)
+        if (!pending) {
+            root.notifySuccess(plainMessage, plainDuration)
+            return
+        }
+        var displayName = pending.name || name || url
+        root.notifyWithActions(
+            Severity.Warning,
+            qsTr("已订阅%1。脚本类文本源需你确认信任后才启用。").arg(displayName),
+            4000,
+            [{id: "confirm-trust", label: qsTr("去确认信任")},
+             {id: "view-subscriptions", label: qsTr("稍后在「我的订阅」里确认")}],
+            function(actionId) {
+                if (actionId === "confirm-trust")
+                    root.confirmTrustRequested(pending.repoId, url)
+                else if (actionId === "view-subscriptions")
+                    root.viewSubscriptionsRequested()
+            })
+    }
+
+    // 新订阅 trust_state 查表（HCI H2）：getRepos() 摘要按 URL 匹配；
+    // pending 才返回 {repoId, name}，其余返回 null。
+    function _pendingTrustRepo(url) {
+        if (!root.bridge || !url) return null
+        var repos = root.bridge.getRepos() || []
+        for (var i = 0; i < repos.length; i++) {
+            if ((repos[i].url || "") === url
+                    && (repos[i].trust_state || "") === "pending")
+                return {repoId: repos[i].repo_id || "", name: repos[i].name || ""}
+        }
+        return null
     }
 
     // ---- 跟打页跳转（原 navigateToTyping；Qt.resolvedUrl 以本文件

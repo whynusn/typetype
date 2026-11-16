@@ -14,9 +14,10 @@
 //   故只发 addRepoRequested 信号，由页面接线打开 addRepoDialog。
 //
 // 打开入口（页面 / 左栏以方法调用，不再直写对话框 id 与字段）：
-//   openRepoConfig(repoId, url)：源组头「管理该源」与上述两路
+//   openRepoConfig(repoId, url, focusTrust)：源组头「管理该源」与上述两路
 //     管理入口的统一打开路径（字段赋值顺序与原接线一致：
-//     先 repoId 后 repoUrl，再 open()）；
+//     先 repoId 后 repoUrl，再 open()；focusTrust 为真时打开后定位到
+//     信任行，见 HCI H2，缺省为假）；
 //   openSourceInfo(authority, sourceLabel, sourceType, repoId, repoUrl,
 //     rightsLicense, rightsProvenance, rightsStatus)：
 //     开源文库条目来源信息入口（页面仍在左栏处理器里按 authority
@@ -39,9 +40,12 @@ Item {
     signal addRepoRequested()
 
     // 统一管理入口：先写 repoId / repoUrl，再打开订阅源配置对话框。
-    function openRepoConfig(repoId, url) {
+    // HCI H2（ADR-426）：focusTrust 为真时配置弹窗打开后定位到信任行
+    // （高亮 + 聚焦「信任」按钮）；缺省为假，保持原行为。
+    function openRepoConfig(repoId, url, focusTrust) {
         repoConfigDialog.repoId = repoId
         repoConfigDialog.repoUrl = url
+        repoConfigDialog.focusTrust = focusTrust === true
         repoConfigDialog.open()
     }
 
@@ -80,8 +84,8 @@ Item {
     // 我的订阅：订阅级列表（含无条目组的订阅），每行进 RepoConfigDialog。
     SubscriptionsDialog {
         id: subscriptionsDialog
-        onManageRequested: function(repoId, url) {
-            root.openRepoConfig(repoId, url)
+        onManageRequested: function(repoId, url, focusTrust) {
+            root.openRepoConfig(repoId, url, focusTrust)
         }
         onAddRequested: root.addRepoRequested()
     }

@@ -11,6 +11,9 @@
 subscriptionAddedRequested 发成功信号（见 ADR-425）；_awaitingAdd
 守卫与失败重开（root.open()）仍在组件内；预览结果到达的信号先于
 _error / _preview 回写发射，与原先置页面预览加载标志的顺序一致。
+HCI H2（ADR-426）起成功信号带 (url, name)，页面据此查新订阅
+trust_state，pending 时改发信任引导 toast；URL 输入路径的 name
+为空，页面以 getRepos() 摘要的 name 回退。
 
 注意：这只是接口契约测试，不能替代冒烟/真机验收；QML 真实加载
 由 tests/ui_probe 冒烟覆盖。
@@ -58,13 +61,16 @@ def test_component_is_dialog_with_own_state_and_bridge():
     for prop in (
         'property string _error: ""',
         "property bool _awaitingAdd: false",
+        'property string _awaitingUrl: ""',
         "property var _preview: null",
         "property var _directoryRepos: []",
         "property var bridge: null",
     ):
         assert prop in code, f"missing {prop}"
     assert "id: addRepoUrlField" in code
-    assert "target: root.bridge" in code
+    # HCI H2：订阅 Connections 的 target 直接走 appBridge（离屏真机验证：
+    # target: root.bridge 时预览/失败/变更信号均不到达对话框）。
+    assert "target: appBridge" in code
 
 
 def test_component_owns_all_three_subscription_handlers():
@@ -83,7 +89,7 @@ def test_component_owns_all_three_subscription_handlers():
 def test_component_declares_three_signals_and_no_page_writes():
     code = _code(_read(COMPONENT))
     for signal in (
-        "signal subscriptionAddedRequested()",
+        "signal subscriptionAddedRequested(string url, string name)",
         "signal previewStartedRequested()",
         "signal previewFinishedRequested()",
     ):
@@ -95,6 +101,9 @@ def test_component_declares_three_signals_and_no_page_writes():
     # 对话框本职的桥接调用走 bridge 属性（与 RepoConfigDialog 惯例一致）。
     assert "root.bridge.addRepo(" in code
     assert "root.bridge.previewRepoManifest(" in code
+    # HCI H2：预览按钮给 objectName 验收锚点（离屏真机按文本点会误中
+    # 主窗口同名「预览」节点，见 screenshots/h2/capture_h2.py）。
+    assert 'objectName: "previewRepoButton"' in code
 
 
 def test_component_preserves_directory_add_without_awaiting_flag():
@@ -130,11 +139,14 @@ def test_page_only_instantiates_and_wires_signals():
         "onPreviewFinishedRequested:",
     ):
         assert handler in page, f"missing {handler}"
-    # 成功接线写状态消息并发通知；预览接线置页面预览加载标志。
+    # 成功接线写状态消息后走 H2 通知分流（pending 改发信任引导 toast，
+    # 其余回落原 1.8 秒成功通知；分流本体在 HubActivationHandler，见
+    # test_qml_hub_activation_handler.py）。
     sub_at = page.index("onSubscriptionAddedRequested:")
     sub_body = page[sub_at : page.index("\n        }", sub_at)]
     assert 'root.statusMessage = qsTr("订阅添加成功")' in sub_body
-    assert 'hubActivation.notifySuccess(qsTr("订阅添加成功"), 1800)' in sub_body
+    assert "hubActivation.notifySubscriptionAdded(" in sub_body
+    assert 'qsTr("订阅添加成功"), 1800' in sub_body
     assert "root.repoManifestPreviewLoading = true" in page
     assert "root.repoManifestPreviewLoading = false" in page
     # Dialog 本体与订阅处理器已不在页面；两处打开入口仍用原 id。
@@ -155,3 +167,19 @@ def test_page_only_instantiates_and_wires_signals():
         encoding="utf-8"
     )
     assert "onAddRequested: root.addRepoRequested()" in repo_dialogs
+
+
+def test_success_signal_carries_url_and_name_h2():
+    """HCI H2（ADR-426）：成功信号带 (url, name)，供页面查 trust_state。
+
+    目录直加行经 _markDirSubscribed 发 (url, 目录 label)；URL 输入
+    路径经 _awaitingUrl 发 (url, "")，name 由页面以摘要回退。
+    """
+    code = _code(_read(COMPONENT))
+    assert "function _dirRepoName(url) {" in code
+    assert "root.subscriptionAddedRequested(url, root._dirRepoName(url))" in code
+    # URL 输入路径：onAccepted 记下地址，成功时带出，失败时清空。
+    assert "root._awaitingUrl = u" in code
+    assert "var u = root._awaitingUrl" in code
+    assert 'root.subscriptionAddedRequested(u, "")' in code
+    assert 'root._awaitingUrl = ""' in code

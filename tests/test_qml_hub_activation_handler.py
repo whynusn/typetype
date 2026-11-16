@@ -118,6 +118,67 @@ def test_component_notify_and_navigate_body():
     assert 'Qt.resolvedUrl("../pages/TypingPage.qml")' in code
 
 
+def test_component_notify_with_actions_h2():
+    """HCI H2（ADR-426）：带动作的通知辅助（信任引导 toast 用）。
+
+    severity / actions / onAction 一律由调用方传入，组件只做
+    Window.window 作用域内的转发（AGENTS.md 陷阱：Connections 里
+    不能引用 Window.window），不解释动作语义、不碰 appBridge。
+    """
+    code = _code(_read(COMPONENT))
+    assert (
+        "function notifyWithActions(severity, message, duration, actions, onAction) {"
+        in code
+    )
+    assert "actions: actions || []" in code
+    assert "onAction: onAction" in code
+
+
+def test_component_subscription_added_split_h2():
+    """HCI H2（ADR-426）：订阅成功通知分流位于本组件（页面零根级具名函数）。
+
+    分流函数初版落在页面根，被页面瘦身门禁（根级具名函数清零 +
+    行数预算 650）抓出后迁入本组件；页面只做实例化、输入供给
+    （bridge）与信号接线。分流语义逐字保留：pending 改发信任引导
+    toast，其余回落普通成功通知；信任动作经信号回页面，组件不直
+    引对话框、不直引 appBridge（只读页面绑定的 bridge 属性）。
+    """
+    code = _code(_read(COMPONENT))
+    assert "property var bridge: null" in code
+    assert "signal confirmTrustRequested(string repoId, string url)" in code
+    assert "signal viewSubscriptionsRequested()" in code
+    assert (
+        "function notifySubscriptionAdded(url, name, plainMessage, plainDuration) {"
+        in code
+    )
+    assert "function _pendingTrustRepo(url) {" in code
+    assert "root._pendingTrustRepo(url)" in code
+    assert "root.notifySuccess(plainMessage, plainDuration)" in code
+    assert "root.notifyWithActions(" in code
+    assert "Severity.Warning" in code
+    assert 'qsTr("已订阅%1。脚本类文本源需你确认信任后才启用。")' in code
+    assert '{id: "confirm-trust", label: qsTr("去确认信任")}' in code
+    assert '{id: "view-subscriptions", label: qsTr("稍后在「我的订阅」里确认")}' in code
+    assert "root.confirmTrustRequested(pending.repoId, url)" in code
+    assert "root.viewSubscriptionsRequested()" in code
+    # pending 查表读 bridge 摘要（页面绑定的 appBridge）。
+    assert "root.bridge.getRepos()" in code
+    assert '(repos[i].trust_state || "") === "pending"' in code
+
+
+def test_page_wires_subscription_added_split_h2():
+    page = _code(_read(PAGE))
+    assert "bridge: appBridge" in page
+    assert "onConfirmTrustRequested:" in page
+    assert "hubRepoDialogs.openRepoConfig(repoId, url, true)" in page
+    assert "onViewSubscriptionsRequested:" in page
+    # 两条订阅路径（发现页 / 目录直加）都调组件分流函数。
+    assert page.count("hubActivation.notifySubscriptionAdded(") == 2
+    # 页面不再持有分流本体（Phase 4 页面零根级具名函数）。
+    assert "function _notifySubscriptionAdded" not in page
+    assert "function _pendingTrustRepo" not in page
+
+
 def test_component_has_no_page_refs():
     code = _code(_read(COMPONENT))
     # 激活动作与页面写回一律经信号回页面，组件内不直引页面对象、
@@ -184,6 +245,9 @@ def test_page_only_instantiates_and_wires():
     assert "function _notifySuccess" not in page
     assert "function navigateToTyping" not in page
     assert page.count("hubActivation.navigateToTyping()") == 3
-    assert "hubActivation.notifySuccess(" in page
+    # 页面不再直接调 notifySuccess：订阅成功通知一律走分流函数，
+    # 非 pending 回落才在组件内调 notifySuccess（见 H2 分流测试）。
+    assert "hubActivation.notifySuccess(" not in page
+    assert page.count("hubActivation.notifySubscriptionAdded(") == 2
     assert "root.navigateToTyping()" not in page
     assert "root._notifySuccess(" not in page

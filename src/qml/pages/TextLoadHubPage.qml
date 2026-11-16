@@ -66,18 +66,19 @@ FluentPage {
     property bool repoManifestPreviewLoading: false
 
     // ---- 初始化 / 激活与导航（见 HubActivationHandler.qml，Phase 4-part29）----
-    // 激活编排（onActiveChanged / onCurrentSourceChanged 的判定本体）、
-    // 成功通知（_notifySuccess）与跟打页跳转（navigateToTyping）整体
-    // 迁入组件；页面只做实例化、输入供给与信号接线（复位八项、
-    // 来源应用、加载与偏好分发），不再持有激活与导航本体。
-    // 通知与跳转仍走组件函数：调用点直接调 hubActivation.notifySuccess /
-    // hubActivation.navigateToTyping（组件自身是 Item，Window.window
-    // 在组件作用域内解析，与 TypingNotifier 惯例一致）。
+    // 激活编排、成功通知与跟打页跳转整体迁入组件；页面只做实例化、
+    // 输入供给与信号接线，不再持有激活与导航本体。HCI H2（ADR-426）
+    // 起订阅成功通知分流也在此组件，信任动作经信号回页面开对话框。
+    // 调用点直接调 hubActivation.notifySubscriptionAdded / navigateToTyping
+    // （组件自身是 Item，Window.window 在组件作用域内解析）。
     HubActivationHandler {
         id: hubActivation
         active: root.active
         initialSource: root.initialSource
         currentSource: root.currentSource
+        bridge: appBridge
+        onConfirmTrustRequested: function(repoId, url) { hubRepoDialogs.openRepoConfig(repoId, url, true) }
+        onViewSubscriptionsRequested: hubRepoDialogs.openSubscriptions()
         onApplyInitialSourceRequested: {
             root.currentSource = source
             root.initialSource = ""
@@ -452,9 +453,10 @@ FluentPage {
     HubAddRepoDialog {
         id: addRepoDialog
         bridge: appBridge
-        onSubscriptionAddedRequested: {
+        onSubscriptionAddedRequested: function(url, name) {
             root.statusMessage = qsTr("订阅添加成功")
-            hubActivation.notifySuccess(qsTr("订阅添加成功"), 1800)
+            hubActivation.notifySubscriptionAdded(
+                url, name, qsTr("订阅添加成功"), 1800)
         }
         onPreviewStartedRequested: root.repoManifestPreviewLoading = true
         onPreviewFinishedRequested: root.repoManifestPreviewLoading = false
@@ -465,13 +467,15 @@ FluentPage {
     // D1-part2）：对话框本体（含索引 Connections）整体迁入组件；页面只做
     // 实例化、桥接供给与打开接线，不自动订阅。HCI H1（ADR-425）：订阅
     // 成功经 subscriptionAddedRequested 发 4 秒成功 toast（「已订阅 X，
-    // 正在拉取文本，稍后在开源文库列表里出现」）。
+    // 正在拉取文本，稍后在开源文库列表里出现」）；HCI H2（ADR-426）：
+    // 新订阅 pending 时改发信任引导 toast（见 HubActivationHandler.notifySubscriptionAdded，HCI H2）。
     HubRegistryDiscoveryDialog {
         id: registryDiscoveryDialog
         bridge: appBridge
         onSubscriptionAddedRequested: function(url, name) {
             root.statusMessage = qsTr("已订阅%1").arg(name)
-            hubActivation.notifySuccess(
+            hubActivation.notifySubscriptionAdded(
+                url, name,
                 qsTr("已订阅%1，正在拉取文本，稍后在开源文库列表里出现").arg(name),
                 4000)
         }

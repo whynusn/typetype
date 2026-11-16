@@ -152,7 +152,11 @@ def test_directory_direct_add_feedback_loop_h1():
 
 
 def test_page_wires_discovery_success_toast_h1():
-    """HCI H1（ADR-425）：页面把发现页订阅成功接成 4 秒成功 toast。"""
+    """HCI H1（ADR-425）：页面把发现页订阅成功接成 4 秒成功 toast。
+
+    HCI H2（ADR-426）起该 toast 只在新订阅非 pending 时发；pending
+    时改发信任引导 toast，分流见 _notifySubscriptionAdded（下则）。
+    """
     code = _code(_read(PAGE))
     assert re.search(
         r"HubRegistryDiscoveryDialog \{\s+id: registryDiscoveryDialog\s+bridge: appBridge",
@@ -160,6 +164,26 @@ def test_page_wires_discovery_success_toast_h1():
     )
     assert "onSubscriptionAddedRequested: function(url, name)" in code
     assert "正在拉取文本，稍后在开源文库列表里出现" in code
+    assert "4000" in code
+
+
+def test_page_wires_discovery_success_trust_toast_h2():
+    """HCI H2（ADR-426）：发现页订阅成功经组件分流函数发通知。
+
+    分流本体（pending 改发信任引导 toast）在 HubActivationHandler
+    （见 test_qml_hub_activation_handler.py）；页面只做实例化与
+    信号接线：两条订阅路径（发现页 / 目录直加）都调
+    hubActivation.notifySubscriptionAdded。初版分流函数曾落在页面根，
+    被页面瘦身门禁（根级具名函数清零 + 行数预算 650）抓出后迁入组件。
+    """
+    code = _code(_read(PAGE))
+    assert re.search(
+        r"HubRegistryDiscoveryDialog \{\s+id: registryDiscoveryDialog\s+bridge: appBridge",
+        code,
+    )
+    assert 'root.statusMessage = qsTr("已订阅%1").arg(name)' in code
+    assert "hubActivation.notifySubscriptionAdded(" in code
+    assert 'qsTr("已订阅%1，正在拉取文本，稍后在开源文库列表里出现").arg(name)' in code
     assert "4000" in code
 
 

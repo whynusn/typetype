@@ -19,8 +19,9 @@ import "../helpers/SourceBadges.js" as Badges
  */
 Dialog {
     id: root
+    objectName: "subscriptionsDialog"
 
-    signal manageRequested(string repoId, string url)
+    signal manageRequested(string repoId, string url, bool focusTrust)
     signal addRequested()
 
     property var _repos: []
@@ -38,7 +39,7 @@ Dialog {
         if (repo.enabled !== true) return qsTr("已禁用")
         if (repo.incompatible_reason) return qsTr("不兼容：%1").arg(repo.incompatible_reason)
         if (repo.error) return qsTr("清单拉取失败，请检查网络或地址")
-        if ((repo.trust_state || "") === "pending") return qsTr("待确认信任（脚本源暂不启用）")
+        if ((repo.trust_state || "") === "pending") return qsTr("还没确认信任：这个订阅里的脚本类文本暂时打不开，确认后就能用")
         var n = repo.authorities ? repo.authorities.length : 0
         if (n === 0) return qsTr("清单里没有可用的源")
         // D6 后续（ADR-424）：authorities 按 manifest 全量计数（含已下架
@@ -118,10 +119,15 @@ Dialog {
                 readonly property string pinnedRef: modelData.pinned_ref || ""
                 readonly property string statusText: root.statusText(modelData)
                 readonly property string statusLevel: root.statusLevel(modelData)
+                // HCI H2（ADR-426）：pending 行加引导小字 + 「去确认」
+                // 快捷按钮，行高随之加高；非 pending 行保持原高。
+                readonly property bool isPending: (modelData.trust_state || "") === "pending"
                 readonly property int takenDownCount:
                     modelData.taken_down_sources ? modelData.taken_down_sources.length : 0
                 width: repoList.width
-                height: 56
+                // HCI H2：pending 行状态长句可换两行 + 引导小字可换两行，
+                // 最窄 300 px 时也需 96 px 才不裁切；其余行保持 56。
+                height: row.isPending ? 96 : 56
                 radius: Utils.radiusCard
                 color: Theme.currentTheme.colors.cardColor
                 border.color: Theme.currentTheme.colors.cardBorderColor
@@ -219,8 +225,26 @@ Dialog {
                                    : row.statusLevel === "caution"
                                      ? Theme.currentTheme.colors.systemCautionColor
                                      : Theme.currentTheme.colors.textSecondaryColor
+                            // HCI H2：pending 状态文案是大白话长句，允许换两行；
+                            // 其余状态仍是短句，单行截断。
+                            wrapMode: row.isPending ? Text.Wrap : Text.NoWrap
+                            maximumLineCount: row.isPending ? 2 : 1
                             elide: Text.ElideRight
-                            wrapMode: Text.NoWrap
+                        }
+
+                        // HCI H2（ADR-426）：pending 行引导小字——告诉用户
+                        // 去哪确认（「管理」→「信任」），不用自己找。
+                        Text {
+                            objectName: "subscriptionTrustGuideText"
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            visible: row.isPending
+                            text: qsTr("脚本源暂不启用，点「管理」→「信任」后启用")
+                            typography: Typography.Caption
+                            color: Theme.currentTheme.colors.systemCautionColor
+                            wrapMode: Text.Wrap
+                            maximumLineCount: 2
+                            elide: Text.ElideRight
                         }
                     }
 
@@ -234,11 +258,20 @@ Dialog {
                         }
                     }
 
+                    // HCI H2（ADR-426）：pending 行「去确认」快捷按钮，
+                    // 直达该订阅的信任行（经 manageRequested 带 focusTrust）。
+                    Button {
+                        objectName: "subscriptionConfirmTrustButton"
+                        visible: row.isPending
+                        text: qsTr("去确认")
+                        onClicked: root.manageRequested(row.modelData.repo_id || "", row.url, true)
+                    }
+
                     Button {
                         objectName: "subscriptionManageButton"
                         text: qsTr("管理")
                         flat: true
-                        onClicked: root.manageRequested(row.modelData.repo_id || "", row.url)
+                        onClicked: root.manageRequested(row.modelData.repo_id || "", row.url, false)
                     }
                 }
             }

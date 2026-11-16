@@ -1,0 +1,73 @@
+schema: ui-probe/scenario@1
+name: component-subscriptions-trust-guide
+description: >
+  HCI H2 「我的订阅」信任确认引导（ADR-426）：pending 行状态文案为
+  大白话长句、行下有引导小字与「去确认」快捷按钮，行高随之加高；
+  非 pending 行保持原状。注意：离屏组件模式下 Dialog 打不开，
+  行数据经 _setRepos 直接注入；对话框打开行为由静态契约测试覆盖。
+mode: component
+target: src/qml/components/SubscriptionsDialog.qml
+root_width: 520
+root_height: 480
+wait_ms: 200
+# 无 fixtures：本对话框直接用全局 appBridge（harness 已在根上下文挂
+# mock），没有 bridge 属性可注入（注入不存在的属性会报警告）。
+steps:
+  - name: 注入一个 pending 与一个已验证订阅
+    action: call
+    find: {objectName: subscriptionsDialog}
+    method: _setRepos
+    args:
+      - - url: "https://example.test/pending/ott-repo.json"
+          repo_id: "pending-hub"
+          name: "待确认 Hub"
+          enabled: true
+          trust_state: "pending"
+          authorities: ["static:pending"]
+          taken_down_sources: []
+        - url: "https://example.test/ok/ott-repo.json"
+          repo_id: "ok-hub"
+          name: "正常 Hub"
+          enabled: true
+          trust_state: "verified"
+          authorities: ["static:ok"]
+          taken_down_sources: []
+
+  - name: pending 行加高并标 pending
+    action: assert
+    find: {objectName: subscriptionRow, props: {url: "https://example.test/pending/ott-repo.json"}}
+    expect:
+      prop_equals: {height: 96, isPending: true}
+
+  - name: pending 行状态文案是大白话
+    action: assert
+    find: {objectName: subscriptionRow, props: {url: "https://example.test/pending/ott-repo.json"}}
+    expect:
+      prop_equals: {statusText: "还没确认信任：这个订阅里的脚本类文本暂时打不开，确认后就能用"}
+
+  # 引导小字与「去确认」按钮按 objectName + index 定位：ListView 在
+  # 不可见祖先下重建 delegate 时旧实例延迟销毁，文本全局计数不稳定；
+  # 各副本内容相同，取 index 0 断言文案即可（行级断言见上两步）。
+  - name: pending 行有引导小字
+    action: assert
+    find: {objectName: subscriptionTrustGuideText, index: 0}
+    expect:
+      prop_equals: {text: "脚本源暂不启用，点「管理」→「信任」后启用"}
+
+  - name: pending 行有「去确认」快捷按钮
+    action: assert
+    find: {objectName: subscriptionConfirmTrustButton, index: 0}
+    expect:
+      prop_equals: {text: "去确认"}
+
+  - name: 已验证行保持原高
+    action: assert
+    find: {objectName: subscriptionRow, props: {url: "https://example.test/ok/ott-repo.json"}}
+    expect:
+      prop_equals: {height: 56, isPending: false}
+
+  - name: 全程无新增 QML 噪声
+    action: assert
+    find: {context: appBridge}
+    expect:
+      no_new_messages: true
