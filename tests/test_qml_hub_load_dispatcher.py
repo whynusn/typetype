@@ -187,7 +187,7 @@ def test_page_only_instantiates_delegates_and_wires():
     assert "if (root.federatedContentLoading) {" in page
     assert "root.federatedContentLoading = false" in page
     assert (
-        'qsTr("载入超过 45 秒没回来，可能是网络慢或源没响应。已回到列表，你可以点组头「刷新该源」再试")'
+        'qsTr("载入超过 45 秒没回来，可能是网络慢或源没响应。已回到列表，你可以点组头「只刷新这个源」再试")'
         in page
     )
     # 启停接线走组件方法，定时器本体已迁出页面。

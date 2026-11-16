@@ -65,7 +65,12 @@ def test_pending_row_has_confirm_shortcut_next_to_manage():
 
 def test_manage_signal_carries_focus_trust_flag():
     code = _code(_read(DIALOG))
-    assert "signal manageRequested(string repoId, string url, bool focusTrust)" in code
+    # HCI H10（ADR-434）：信号加第四参 focusTakenDown（已下架徽章
+    # 直达「已下架的源」清单）；旧的三参调用仍合法（缺省 undefined）。
+    assert (
+        "signal manageRequested(string repoId, string url, bool focusTrust, bool focusTakenDown)"
+        in code
+    )
 
 
 def test_dialog_root_has_object_name_for_scenarios():

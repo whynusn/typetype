@@ -243,6 +243,21 @@ function _notify(level, text, duration) {
 **历史**：2026-10-15 由 ui_probe 场景验收发现，规则已固化为静态门禁
 （`tools/ui_probe/lint.py` + `tests/ui_probe/test_scenario.py`）。
 
+### ⚠️ ToolTip 挂在 MouseArea 下面会吞掉点击
+
+**问题**：条目行悬停提示 `ToolTip` 挂在 `MouseArea` 下面、`visible` 绑
+`rowMouse.containsMouse`，结果条目点不中——`onClicked` 拿不到松开事件
+（实测 `app-open-library` 场景「该行高亮」失败；去掉 ToolTip 即恢复）。
+
+**原因**：`MouseArea.containsMouse` 在按下时也会置真，提示弹窗在按下与松开
+之间弹出来，吞掉松开事件。
+
+**正确做法**：提示挂在行根 Rectangle 上，可见条件改走 `HoverHandler`
+（只跟鼠标移动，合成点击不触发它；标题/新鲜度徽章的悬停提示同款）。
+静态测试锁死：`ToolTip` 不在 `rowMouse` 块内，可见条件含 `rowHover.hovered`。
+
+**历史**：2026-11-16 HCI H10（ADR-434）由 ui_probe 场景验收发现。
+
 ### ⚠️ 「隔离标记存在」不等于「环境已改写」
 
 **问题**：`tools/ui_probe/env.py` 用 `UI_PROBE_HOME` 标记"本进程已在沙箱内"。

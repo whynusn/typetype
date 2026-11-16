@@ -57,8 +57,9 @@ def test_component_root_open_methods_and_signal():
     assert "Item {" in code
     assert "id: root" in code
     assert "signal addRepoRequested()" in code
-    assert "function openRepoConfig(repoId, url, focusTrust) {" in code
+    assert "function openRepoConfig(repoId, url, focusTrust, focusTakenDown) {" in code
     # HCI H2：focusTrust 缺省为假，引导打开时才定位信任行。
+    # HCI H10：focusTakenDown 缺省为假，徽章打开时才高亮已下架一节。
     assert "repoConfigDialog.focusTrust = focusTrust === true" in code
     # D6：源详情入口扩展为八字段（新增 rightsLicense / rightsProvenance /
     # rightsStatus），函数体跨两行声明。
@@ -83,10 +84,16 @@ def test_component_holds_all_three_dialogs_and_internal_wiring():
     assert "repoConfigDialog.repoUrl = url" in code
     # HCI H2：源详情「管理」不带引导标志（focusTrust 缺省），「我的订阅」
     # 每行「管理」/「去确认」透传 focusTrust。
+    # HCI H10：manageRequested 加第四参 focusTakenDown，已下架徽章点进
+    # 来时一路透传到配置弹窗的高亮节。
     assert "root.openRepoConfig(repoId, url)\n" in code
-    assert code.count("root.openRepoConfig(repoId, url, focusTrust)") == 1
+    assert (
+        code.count("root.openRepoConfig(repoId, url, focusTrust, focusTakenDown)") == 1
+    )
     assert "onManageRepoRequested: function(repoId, url) {" in code
-    assert "onManageRequested: function(repoId, url, focusTrust) {" in code
+    assert (
+        "onManageRequested: function(repoId, url, focusTrust, focusTakenDown) {" in code
+    )
     # 源详情八字段一次写齐再打开（D6 增加 rights 三字段）。
     assert "sourceInfoDialog.authority = authority" in code
     assert "sourceInfoDialog.sourceLabel = sourceLabel" in code

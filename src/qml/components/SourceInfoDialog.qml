@@ -104,7 +104,7 @@ Dialog {
                 if ((repos[i].url || "") === root.repoUrl) { root._repo = repos[i]; break }
             }
         }
-        // 「立即刷新该源」完成后健康状态经此信号回流，弹窗实时更新
+        // 「立即刷新这个源」完成后健康状态经此信号回流，弹窗实时更新
         // （Bridge 信号名为 federatedSourceStatusChanged）
         function onFederatedSourceStatusChanged(authority, status) {
             if (authority === root.authority) root._status = status
@@ -362,7 +362,7 @@ Dialog {
             spacing: 8
 
             Button {
-                text: qsTr("立即刷新该源")
+                text: qsTr("立即刷新这个源")
                 icon.name: "ic_fluent_arrow_sync_20_regular"
                 flat: true
                 onClicked: {

@@ -40,8 +40,9 @@ def test_trust_row_highlights_only_when_focus_trust_and_pending():
     assert "root.focusTrust && root._repo" in code
     assert '(root._repo.trust_state || "") === "pending"' in code
     # 高亮只改边框与底色，不改布局尺寸（非引导打开时透明无边框）。
+    # HCI H10：信任行改 ColumnLayout（行 + 拒绝小字），高亮改包整列。
     assert "border.width: _highlight ? 1 : 0" in code
-    assert "Layout.preferredHeight: trustRow.implicitHeight + 8" in code
+    assert "Layout.preferredHeight: trustColumn.implicitHeight + 8" in code
 
 
 def test_trust_confirm_button_focused_on_pending_summary():

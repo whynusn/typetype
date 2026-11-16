@@ -107,6 +107,19 @@ ColumnLayout {
         visible: text.length > 0
     }
 
+    // HCI H10（ADR-434）：双击载入是隐藏手势（H-12），条目行悬停
+    // 有提示；选中后这里再补一句，键盘用户（H9 的 Enter 二次载入）
+    // 与鼠标用户都能在载入前看到。只在开源文库已选中时出现，其余
+    // 来源不占这行。
+    Text {
+        objectName: "actionBarDoubleClickHint"
+        Layout.fillWidth: true
+        typography: Typography.Caption
+        color: Theme.currentTheme.colors.textSecondaryColor
+        text: qsTr("双击条目可直接载入")
+        visible: root.readyForLoad && root.currentSource === "repos"
+    }
+
     RowLayout {
         Layout.fillWidth: true
         Layout.preferredHeight: 36
@@ -117,7 +130,7 @@ ColumnLayout {
         Button {
             Layout.preferredHeight: 34
             text: qsTr("刷新")
-            // 开源文库左栏自带「刷新全部」与源级刷新，右栏不再重复。
+            // 开源文库左栏自带「刷新全部源」与源级刷新，右栏不再重复。
             visible: root.supportsRefresh && root.currentSource !== "repos"
             enabled: !root.currentSourceLoading
             onClicked: root.refreshRequested()

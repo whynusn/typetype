@@ -1,0 +1,125 @@
+schema: ui-probe/scenario@1
+name: app-open-library-h10-polish
+description: >
+  HCI H10 P2 polish 上（ADR-434）：搜索清除、双击提示。
+  播种只订阅内置离线仓库（file://），不走网络 hub；定位全部用
+  objectName，不依赖文案。搜索去抖 200ms，断言前各留 600ms。
+mode: app
+wait_ms: 800
+seed:
+  config:
+    source_repos:
+      - {url: "{{builtin_repo_url}}", enabled: true}
+steps:
+  - name: 切到载文页
+    action: click
+    find: {text: "载文", index: 0}
+
+  - name: 切到「开源文库」
+    action: click
+    find: {text_equals: "开源文库"}
+
+  - name: 内置源分组出现
+    action: wait
+    until:
+      find: {objectName: repoGroupHeader, props: {groupKey: typetype-builtin-static}}
+    timeout_ms: 10000
+
+  - name: 组内三条内置条目
+    action: assert
+    find: {objectName: repoEntryRow, props: {groupKey: typetype-builtin-static}}
+    timeout_ms: 2000
+    expect:
+      count: 3
+
+  - name: 搜索框初始无清除按钮
+    action: assert
+    find: {objectName: repoSearchClearButton}
+    expect:
+      prop_false: [visible]
+
+  - name: 搜索「唐诗」
+    action: type
+    find: {objectName: repoSearchField}
+    text: "唐诗"
+
+  - name: 去抖后只剩 1 条
+    action: wait
+    timeout_ms: 3000
+    until:
+      find: {objectName: repoEntryRow, props: {groupKey: typetype-builtin-static}}
+      expect:
+        count: 1
+
+  - name: 有词时清除按钮出现
+    action: assert
+    find: {objectName: repoSearchClearButton}
+    expect:
+      prop_true: [visible]
+
+  - name: 点 ✕ 清除搜索
+    action: click
+    find: {objectName: repoSearchClearButton}
+
+  - name: 去抖后恢复 3 条
+    action: wait
+    timeout_ms: 3000
+    until:
+      find: {objectName: repoEntryRow, props: {groupKey: typetype-builtin-static}}
+      expect:
+        count: 3
+
+  - name: 搜一个不存在的词
+    action: type
+    find: {objectName: repoSearchField}
+    text: "不存在的词xyz"
+
+  - name: 无匹配文案出现
+    action: wait
+    timeout_ms: 3000
+    until:
+      find: {text_equals: "无匹配条目"}
+      expect:
+        prop_true: [visible]
+
+  - name: 无匹配态有「清除搜索」按钮
+    action: assert
+    find: {objectName: repoClearSearchButton}
+    expect:
+      prop_true: [visible]
+
+  - name: 点「清除搜索」
+    action: click
+    find: {objectName: repoClearSearchButton}
+
+  - name: 恢复 3 条
+    action: wait
+    timeout_ms: 3000
+    until:
+      find: {objectName: repoEntryRow, props: {groupKey: typetype-builtin-static}}
+      expect:
+        count: 3
+
+  - name: 选中一条
+    action: click
+    find: {objectName: repoEntryRow, props: {entryId: classic_sentences}}
+
+  - name: 该行高亮
+    action: assert
+    find: {objectName: repoEntryRow, props: {entryId: classic_sentences}}
+    timeout_ms: 3000
+    expect:
+      prop_true: [rowSelected]
+
+  - name: 选中后右栏出现双击提示
+    action: assert
+    find: {objectName: actionBarDoubleClickHint}
+    expect:
+      prop_true: [visible]
+      prop_equals: {text: "双击条目可直接载入"}
+
+  # 无 no_new_messages 断言：app 模式下 TextLoadHubPage / HubMainLayout /
+  # TypingPage 的旧式信号处理器有 12 条既有「Parameter ... is not declared」
+  # 警告（stash 对照：不带 H10 改动跑既有 app-open-library 同样在最后一步
+  # 报 6 条同类新消息，见 ADR-434）；H9 的键盘场景同款省略，H10 自身的
+  # 无新增噪声由组件场景（component-repo-config-h10，0 警告）覆盖。

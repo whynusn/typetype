@@ -99,9 +99,11 @@ def test_plain_language_replacements_present():
         in discovery
     )
     # 载文超时 → 讲清等了多久、可能原因、现在状态、下一步。
+    # HCI H10（ADR-434）：组头刷新改名「只刷新这个源」，超时文案
+    # 同步改名，否则指着一个不存在的按钮名。
     assert (
         'qsTr("载入超过 45 秒没回来，可能是网络慢或源没响应。'
-        '已回到列表，你可以点组头「刷新该源」再试")'
+        '已回到列表，你可以点组头「只刷新这个源」再试")'
     ) in code["TextLoadHubPage.qml"]
     # 刷新失败 · 显示缓存 → chip 短句 + 悬停完整解释。
     panel = code["RepoEntriesPanel.qml"]

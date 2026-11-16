@@ -131,7 +131,7 @@ FluentPage {
         onFederatedLoadTimedOut: {
             if (root.federatedContentLoading) {
                 root.federatedContentLoading = false
-                root.errorMessage = qsTr("载入超过 45 秒没回来，可能是网络慢或源没响应。已回到列表，你可以点组头「刷新该源」再试")
+                root.errorMessage = qsTr("载入超过 45 秒没回来，可能是网络慢或源没响应。已回到列表，你可以点组头「只刷新这个源」再试")
                 root.statusMessage = ""
             }
         }

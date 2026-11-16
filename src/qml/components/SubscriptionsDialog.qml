@@ -21,7 +21,7 @@ Dialog {
     id: root
     objectName: "subscriptionsDialog"
 
-    signal manageRequested(string repoId, string url, bool focusTrust)
+    signal manageRequested(string repoId, string url, bool focusTrust, bool focusTakenDown)
     signal addRequested()
 
     property var _repos: []
@@ -139,8 +139,22 @@ Dialog {
                 // 最窄 300 px 时也需 96 px 才不裁切；其余行保持 56。
                 height: row.isPending ? 96 : 56
                 radius: Utils.radiusCard
-                color: Theme.currentTheme.colors.cardColor
+                // HCI H10（ADR-434）：整行可点——点行空白处与点「管理」
+                // 同一入口（打开 RepoConfigDialog）。MouseArea 垫在最
+                // 底层（RowLayout 的子项开关/按钮在上层，优先响应），
+                // 悬停时行底色微变，提示“这行能点”。
+                color: rowMouse.containsMouse
+                       ? Theme.currentTheme.colors.subtleSecondaryColor
+                       : Theme.currentTheme.colors.cardColor
                 border.color: Theme.currentTheme.colors.cardBorderColor
+
+                MouseArea {
+                    id: rowMouse
+                    anchors.fill: parent
+                    cursorShape: Qt.PointingHandCursor
+                    hoverEnabled: true
+                    onClicked: root.manageRequested(row.modelData.repo_id || "", row.url, false)
+                }
 
                 RowLayout {
                     anchors.fill: parent
@@ -204,6 +218,9 @@ Dialog {
                             // 已下架徽章（D6 后续，ADR-424）：订阅里有源被
                             // 下架时亮红徽章；1 个只显示「已下架」，多个
                             // 显示个数。文案/配色走 SourceBadges.js。
+                            // HCI H10（ADR-434）：徽章本身可点，点开直达
+                            // 管理弹窗里的「已下架的源」清单（带
+                            // focusTakenDown，见 RepoConfigDialog）。
                             Rectangle {
                                 objectName: "subscriptionTakenDownBadge"
                                 visible: row.takenDownCount > 0
@@ -221,6 +238,11 @@ Dialog {
                                           : Badges.rightsStatusLabel("taken-down")
                                     typography: Typography.Caption
                                     color: parent.badgeColor
+                                }
+                                MouseArea {
+                                    anchors.fill: parent
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: root.manageRequested(row.modelData.repo_id || "", row.url, false, true)
                                 }
                             }
                         }

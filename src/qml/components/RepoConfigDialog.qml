@@ -18,8 +18,14 @@ Dialog {
     property string repoId: ""    // 由入口设置（组头 key）
     property string repoUrl: ""   // 由入口设置（组头 url）
     property bool focusTrust: false  // HCI H2：为真时打开后定位到信任行
+    property bool focusTakenDown: false  // HCI H10：为真时打开后高亮「已下架的源」一节
     property var _repo: null      // getRepos() 匹配到的摘要
     property bool _syncingSwitch: false  // 摘要回写时抑制 Switch 的 onCheckedChanged
+    // HCI H10（ADR-434）：本次打开内用户点过「拒绝」且状态仍是
+    // unverified——拒绝说明小字的显示条件。unverified 同时也是无
+    // 签名订阅的常态（与“刚拒绝”无法从摘要区分），故只用会话内
+    // 标志，不靠状态本身判断；关窗或状态回到 pending/verified 即清。
+    property bool _trustRejected: false
     property string _pinError: ""  // 钉扎失败文案（reposLoadFailed 回写）
     property string _pinFormatError: ""  // 钉扎格式即时校验文案（输入时重算）
     // Releases 页：raw.githubusercontent.com/<owner>/<repo>/<ref>/…
@@ -55,6 +61,11 @@ Dialog {
         root._syncingSwitch = true
         root._repo = repo
         root._syncingSwitch = false
+        // HCI H10：信任回到 pending/verified/failed，说明拒绝已是过去
+        // 的事（下次刷新重新评估又回到待确认），拒绝小字随之消失；
+        // 仍是 unverified 时保留本次会话的拒绝标志，小字继续显示。
+        if (repo && (repo.trust_state || "") !== "unverified")
+            root._trustRejected = false
         if (pinRefInput && !pinRefInput.activeFocus)
             pinRefInput.text = repo ? (repo.pinned_ref || "") : ""
         root._pinError = ""
@@ -115,8 +126,11 @@ Dialog {
     }
 
     // HCI H2：引导落点只对本次打开有效，关窗即清，下次普通打开不残留。
+    // HCI H10：focusTakenDown 与 _trustRejected 同款处理。
     onClosed: {
         root.focusTrust = false
+        root.focusTakenDown = false
+        root._trustRejected = false
     }
 
     Connections {
@@ -246,7 +260,7 @@ Dialog {
             id: trustRowHighlight
             objectName: "trustRowHighlight"
             Layout.fillWidth: true
-            Layout.preferredHeight: trustRow.implicitHeight + 8
+            Layout.preferredHeight: trustColumn.implicitHeight + 8
             radius: Utils.radiusCard
             readonly property color _caution:
                 Theme.currentTheme.colors.systemCautionColor
@@ -259,11 +273,20 @@ Dialog {
             border.color: _highlight ? _caution : "transparent"
             border.width: _highlight ? 1 : 0
 
-            RowLayout {
-                id: trustRow
+            // HCI H10（ADR-434）：信任行改 ColumnLayout——拒绝说明
+            // 小字挂在按钮行下方，与信任行同框；无小字时高度与原来一致。
+            ColumnLayout {
+                id: trustColumn
                 anchors.fill: parent
                 anchors.leftMargin: 6
                 anchors.rightMargin: 6
+                anchors.topMargin: 4
+                anchors.bottomMargin: 4
+                spacing: 2
+
+            RowLayout {
+                id: trustRow
+                Layout.fillWidth: true
                 spacing: 8
 
             Text {
@@ -303,14 +326,127 @@ Dialog {
                     onClicked: {
                         if (appBridge) appBridge.confirmRepoTrust(root.repoUrl)
                     }
+                    // HCI H10（ADR-434）：按钮后果说明——点之前就
+                    // 知道点了会怎样（H-19 的另一半）。
+                    ToolTip {
+                        text: qsTr("确认后，这个订阅里的脚本类文本就能启用")
+                        visible: parent.hovered
+                    }
                 }
                 Button {
+                    objectName: "trustRejectButton"
                     text: qsTr("拒绝")
                     onClicked: {
+                        // HCI H10：先立拒绝标志再调后端——拒绝说明
+                        // 小字不依赖后端回包的时序。
+                        root._trustRejected = true
                         if (appBridge) appBridge.rejectRepoTrust(root.repoUrl)
+                    }
+                    ToolTip {
+                        text: qsTr("拒绝后，脚本类文本保持不启用；下次刷新时会重新问你")
+                        visible: parent.hovered
                     }
                 }
             }
+            }
+
+            // HCI H10（ADR-434）：拒绝后果说明（H-19）。只在本次
+            // 打开内刚拒绝、状态仍是 unverified 时出现；文案按设计
+            // 文档 S-10 原文。回头路是真实存在的：拒绝只清固定公钥，
+            // 下次刷新重新评估又回到待确认，到时再点「信任」即可
+            // （见 ott_sdk.trust：拒绝仅对 pending 生效）。
+            Text {
+                objectName: "trustRejectedNote"
+                Layout.fillWidth: true
+                visible: root._trustRejected && root._repo
+                         && (root._repo.trust_state || "") === "unverified"
+                text: qsTr("已拒绝信任：脚本类文本不会启用，想改主意可随时点「信任」")
+                typography: Typography.Caption
+                color: Theme.currentTheme.colors.systemCautionColor
+                wrapMode: Text.Wrap
+            }
+            }
+        }
+
+        // ---- 已下架的源（HCI H10，ADR-434；H-15）----
+        // 数据源：摘要 taken_down_sources（federation.taken_down_sources，
+        // 每项只有 {label, authority}）。下架原因取不到——manifest 源级
+        // rights 只含 license / provenance / status 三个字段
+        // （ott_sdk.manifest._normalize_source_rights），没有原因字段，
+        // 故清单只列源名 + 「已下架」状态，不编造原因（附录项 6 闭环）。
+        // focusTakenDown 打开时本节亮起临界色边框（与 H2 的信任引导同款）。
+        Rectangle {
+            id: takenDownHighlight
+            objectName: "takenDownSection"
+            // 测试锚点（与 SubscriptionsDialog 行的 takenDownCount 同款）：
+            // 组件模式下 Dialog 未打开，有效可见性恒为假，场景改断言它。
+            readonly property int takenDownCount:
+                root._repo && root._repo.taken_down_sources
+                ? root._repo.taken_down_sources.length : 0
+            Layout.fillWidth: true
+            Layout.preferredHeight: takenDownColumn.implicitHeight + 8
+            radius: Utils.radiusCard
+            readonly property color _critical:
+                Theme.currentTheme.colors.systemCriticalColor
+            readonly property bool _highlight: root.focusTakenDown
+            color: _highlight
+                   ? Qt.rgba(_critical.r, _critical.g, _critical.b, 0.08)
+                   : "transparent"
+            border.color: _highlight ? _critical : "transparent"
+            border.width: _highlight ? 1 : 0
+            visible: root._repo && root._repo.taken_down_sources
+                     && root._repo.taken_down_sources.length > 0
+
+            ColumnLayout {
+                id: takenDownColumn
+                anchors.fill: parent
+                anchors.leftMargin: 6
+                anchors.rightMargin: 6
+                anchors.topMargin: 4
+                anchors.bottomMargin: 4
+                spacing: 2
+
+                Text {
+                    Layout.fillWidth: true
+                    typography: Typography.Body
+                    color: Theme.currentTheme.colors.textColor
+                    text: qsTr("已下架的源（%1）").arg(
+                        root._repo && root._repo.taken_down_sources
+                        ? root._repo.taken_down_sources.length : 0)
+                }
+
+                Repeater {
+                    model: root._repo && root._repo.taken_down_sources
+                           ? root._repo.taken_down_sources : []
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 8
+
+                        Text {
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            text: modelData.label || modelData.authority || ""
+                            typography: Typography.Body
+                            color: Theme.currentTheme.colors.textColor
+                            wrapMode: Text.NoWrap
+                            elide: Text.ElideRight
+                        }
+
+                        Text {
+                            text: Badges.rightsStatusLabel("taken-down")
+                            typography: Typography.Caption
+                            color: Theme.currentTheme.colors.systemCriticalColor
+                        }
+                    }
+                }
+
+                Text {
+                    Layout.fillWidth: true
+                    typography: Typography.Caption
+                    color: Theme.currentTheme.colors.textSecondaryColor
+                    wrapMode: Text.Wrap
+                    text: qsTr("这些源已被下架，不再提供新内容；订阅本身保留，其余源不受影响。")
+                }
             }
         }
 

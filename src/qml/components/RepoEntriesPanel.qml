@@ -256,7 +256,7 @@ Frame {
                 flat: true
                 enabled: !root.loading
                 onClicked: root.refreshRequested()
-                ToolTip { text: qsTr("刷新全部"); visible: parent.hovered }
+                ToolTip { text: qsTr("刷新全部源"); visible: parent.hovered }
                 // HCI H9（ADR-433）：Tab 链按设计 S-09 走——搜索框 →
                 // 来源筛选 → 列表 → 组头按钮 → 底部操作；表头按钮的
                 // 下一站是搜索框（不是默认的来源筛选，见下）。
@@ -302,6 +302,15 @@ Frame {
                 Layout.fillWidth: true
                 Layout.preferredHeight: 30
                 placeholderText: qsTr("搜索标题或预览")
+                // HCI H10（ADR-434）：RinUI TextField 自带清除按钮
+                // （clearBtn），但只在获焦时才显示——输完词点进列表后 ✕
+                // 就消失，用户想清空得先点回输入框。附录项 7 已核实：
+                // 现成能力有，但焦点门控不符合“有词才显示”。故关掉内置
+                // （clearEnabled: false），改用行内覆盖的 ✕ 按钮：有词
+                // 就显示，点后清空并经去抖恢复全表；右内边距同步留出
+                // 30 px，免得文字跑到按钮底下。
+                clearEnabled: false
+                rightPadding: 30
                 // HCI H9（ADR-433）：Tab 链——表头按钮 → 本框 → 来源
                 // 筛选 → 列表；Down 直接把焦点送进列表（焦点行从首行起），
                 // Tab 到搜索框后不用再 Tab 一次就能方向键浏览条目。
@@ -322,6 +331,25 @@ Frame {
                     id: searchDebounce
                     interval: 200
                     onTriggered: if (root.olModel) root.olModel.setSearch(searchField.text)
+                }
+
+                // HCI H10（ADR-434）：搜索清除按钮（见上 clearEnabled
+                // 注释）。覆盖在输入框右端，不进 Tab 链（NoFocus，H9
+                // 的 Tab 链不变）；点后清空文本，去抖随后把全表恢复。
+                ToolButton {
+                    id: searchClearButton
+                    objectName: "repoSearchClearButton"
+                    anchors.right: parent.right
+                    anchors.rightMargin: 4
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: 22
+                    height: 22
+                    icon.name: "ic_fluent_dismiss_20_regular"
+                    flat: true
+                    focusPolicy: Qt.NoFocus
+                    visible: searchField.text.length > 0
+                    onClicked: searchField.text = ""
+                    ToolTip { text: qsTr("清除搜索"); visible: parent.hovered }
                 }
             }
         }
@@ -643,8 +671,8 @@ Frame {
                                             onClicked: root.refreshSourceRequested(model.groupKey)
                                             ToolTip {
                                                 text: model.sourceType === "ott-instance"
-                                                      ? qsTr("检查更新（内容未变不刷新时间）")
-                                                      : qsTr("刷新该源")
+                                                      ? qsTr("只刷新这个源（内容未变不刷新时间）")
+                                                      : qsTr("只刷新这个源")
                                                 visible: parent.hovered
                                             }
                                         }
@@ -860,6 +888,23 @@ Frame {
                                 onDoubleClicked: root.entryActivated(rowRoot.entry)
                             }
 
+                            // HCI H10（ADR-434）：双击是隐藏手势，悬停时
+                            // 告诉用户。标题与新鲜度徽章各有自己的悬停说明，
+                            // 悬停在它们上面时不抢——只在行内其余位置显示
+                            // 本提示。注意：提示的可见条件必须挂 HoverHandler
+                            // （rowHover），不能用 rowMouse.containsMouse——
+                            // MouseArea 的 containsMouse 在按下时也会置真，
+                            // 提示弹窗会在按下与松开之间弹出来吞掉松开事件，
+                            // 条目就点不中了（H10 首轮实测）；HoverHandler
+                            // 只跟鼠标移动，合成点击不触发它，标题提示同款。
+                            HoverHandler { id: rowHover }
+                            ToolTip {
+                                text: qsTr("双击直接载入跟打")
+                                visible: rowHover.hovered
+                                         && !entryTitleHover.hovered
+                                         && !freshHover.hovered
+                            }
+
                             // 选中指示条（左竖条，仿本地文库 Indicator）
                             Rectangle {
                                 anchors.left: parent.left
@@ -1062,15 +1107,32 @@ Frame {
             }
 
             // 无匹配（过滤后为空）
-            Text {
+            ColumnLayout {
                 anchors.centerIn: parent
                 width: parent.width - 24
-                typography: Typography.Body
-                color: Theme.currentTheme.colors.textSecondaryColor
-                text: qsTr("无匹配条目")
-                horizontalAlignment: Text.AlignHCenter
+                spacing: 10
                 visible: !root.loading && root.errorText.length === 0
                          && groupList.count === 0 && root.entries.length > 0
+
+                Text {
+                    Layout.fillWidth: true
+                    typography: Typography.Body
+                    color: Theme.currentTheme.colors.textSecondaryColor
+                    text: qsTr("无匹配条目")
+                    horizontalAlignment: Text.AlignHCenter
+                }
+
+                // HCI H10（ADR-434）：无匹配时给一键清除搜索——搜完
+                // 不必手动全选删除；只在搜索框有词时出现（源筛选导致
+                // 的无匹配与此无关）。
+                Button {
+                    objectName: "repoClearSearchButton"
+                    Layout.alignment: Qt.AlignHCenter
+                    text: qsTr("清除搜索")
+                    flat: true
+                    visible: searchField.text.length > 0
+                    onClicked: searchField.text = ""
+                }
             }
         }
     }
