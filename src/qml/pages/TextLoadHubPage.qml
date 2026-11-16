@@ -176,22 +176,23 @@ FluentPage {
         customSourceLabel: hubSourceStack.customSelectedSourceLabel
         customTextLength: hubSourceStack.customContentLength
         onSelectionApplied: {
-            selectedItem = selected
-            previewContent = ""
-            errorMessage = ""
+            // HCI H4 前置修复：接线在组件实例块内，裸名会命中组件同名属性（见 ADR-428），页面赋值一律写 root. 限定。
+            root.selectedItem = selected
+            root.previewContent = ""
+            root.errorMessage = ""
             root.statusMessage = statusMessage
-            hasProgress = false
+            root.hasProgress = false
             if (needsPreview) {
                 if (previewId) {
                     SrcBehav.startPreview(appBridge, source, previewId)
                 } else {
-                    hasProgress = hubSelection.checkProgress()
+                    root.hasProgress = hubSelection.checkProgress()
                 }
             } else {
-                hasProgress = hubSelection.checkProgress()
+                root.hasProgress = hubSelection.checkProgress()
             }
         }
-        onSelectionCleared: selectedItem = null
+        onSelectionCleared: root.selectedItem = null
         onContinueError: root.errorMessage = message
         onContinueLaunchRequested: hubLaunchHandler.launch()
         onContinueRestoreRequested: progressRestoreDialog.openRestore(source, restoreId, restoreTitle, progressInfo)

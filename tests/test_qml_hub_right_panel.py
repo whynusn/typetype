@@ -138,6 +138,19 @@ def test_component_panel_aliases_and_slice_mode_mirror():
     assert "startSlice: 1" in code
 
 
+def test_action_bar_receives_validation_message():
+    # HCI H4（ADR-428）：分片达标校验文案经右栏别名原样转发给操作区，
+    # 供 HubActionBar 派生「载入跟打」未就绪原因 loadHint；右栏本身
+    # 不新增属性（validationMessage 别名早已存在，供页面 readyForLoad
+    # 判定用），只在 HubActionBar 实例块里加一行供给。
+    code = _code(_read(COMPONENT))
+    assert code.count("HubActionBar {") == 1
+    action_bar_block = code.split("HubActionBar {", 1)[1]
+    assert "validationMessage: root.validationMessage" in action_bar_block
+    assert "errorMessage: root.errorMessage" in action_bar_block
+    assert "statusMessage: root.statusMessage" in action_bar_block
+
+
 def test_component_has_no_page_refs():
     code = _code(_read(COMPONENT))
     # 分发与桥接调用一律走信号回页面，组件内不直引。

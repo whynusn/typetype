@@ -16,10 +16,12 @@
 //   infoVisible：信息卡可见性（页面按原内联条件供给：
 //     supportsPreview 且 custom 靠自定义字数、其余靠是否选中）；
 //   supportsEdit / hasSelected / selectedIsBundled：标题行编辑能力；
-//   errorMessage / statusMessage / currentSource / supportsRefresh /
-//     supportsProgress / currentSourceLoading / canContinue /
-//     federatedContentLoading / readyForLoad：操作区输入（与 part22
-//     的 HubActionBar 输入一一对应，原样转发）。
+//   errorMessage / statusMessage / validationMessage / currentSource /
+//     supportsRefresh / supportsProgress / currentSourceLoading /
+//     canContinue / federatedContentLoading / readyForLoad：操作区输入
+//     （与 part22 的 HubActionBar 输入一一对应，原样转发；
+//     validationMessage 是 HCI H4 新增：分片达标校验文案，供操作区
+//     派生「载入跟打」未就绪原因 loadHint）。
 //
 // 输出（页面原先直读的面板属性，面板迁入组件后 id 不再对外可见，
 //   故以属性别名转发，绑定链仍为直接 QML 属性读取，不经 JS 库
@@ -173,6 +175,7 @@ Frame {
             Layout.fillWidth: true
             errorMessage: root.errorMessage
             statusMessage: root.statusMessage
+            validationMessage: root.validationMessage
             currentSource: root.currentSource
             supportsRefresh: root.supportsRefresh
             supportsProgress: root.supportsProgress

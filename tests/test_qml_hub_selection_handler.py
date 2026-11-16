@@ -181,7 +181,20 @@ def test_page_only_instantiates_delegates_and_wires():
     assert "onSelectionApplied:" in page
     assert "root.statusMessage = statusMessage" in page
     assert "SrcBehav.startPreview(appBridge, source, previewId)" in page
-    assert "onSelectionCleared: selectedItem = null" in page
+    # HCI H4 前置修复（ADR-428）：onSelectionApplied 写在
+    # HubSelectionHandler 实例块内，裸名 selectedItem / previewContent
+    # 会命中组件自身的同名属性——赋值只改组件属性并打断其绑定，
+    # 页面的 selectedItem 永远是 null，本地/练单器点选后「载入跟打」
+    # 永灰（Phase 4-part45 引入，2026-10-31）。页面赋值一律写
+    # root. 限定；裸名赋值按行断言不得出现（子串断言会误伤
+    # root.selectedItem，故按整行比对）。
+    assert "onSelectionCleared: root.selectedItem = null" in page
+    assert "root.selectedItem = selected" in page
+    assert 'root.previewContent = ""' in page
+    page_lines = [line.strip() for line in page.splitlines()]
+    assert "selectedItem = selected" not in page_lines
+    assert 'previewContent = ""' not in page_lines
+    assert "selectedItem = null" not in page_lines
     for delegation in (
         "hubSelection.syncToCurrentList(",
         "hubSelection.cardTitle()",

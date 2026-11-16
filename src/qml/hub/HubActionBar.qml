@@ -7,8 +7,12 @@
 // 不读 TextSourceBehaviors、不调页面函数、不直引桥接与启动器）：
 //   errorMessage / statusMessage：状态文案两路（有错误时显示错误，
 //     否则显示状态，与原内联 Text 的三元逻辑一致）；
+//   validationMessage：分片达标校验文案（页面经 HubRightPanel 别名
+//     从 SliceCriteriaPanel 透传；非空即校验不通过，是 readyForLoad
+//     为假的原因之一，见下 loadHint）；
 //   currentSource：当前来源（仅用于刷新按钮的 repos 排除，与原
-//     visible 条件一致：开源文库左栏自带刷新，右栏不再重复）；
+//     visible 条件一致：开源文库左栏自带刷新，右栏不再重复；
+//     以及 loadHint 在 custom 来源时换一句“输入框”说法）；
 //   supportsRefresh / supportsProgress：当前来源的能力位（页面从
 //     SrcBehav.capabilities[currentSource] 转发）；
 //   currentSourceLoading：当前来源加载中（页面以
@@ -20,6 +24,21 @@
 //   readyForLoad：统一就绪表达（页面以 root.readyForLoad 供给，
 //     载入跟打按钮的高亮与 enabled 同取 readyForLoad &&
 //     !federatedContentLoading）。
+//
+// 未就绪原因文案 loadHint（HCI H4，S-04 判定表，组件内由上述输入
+//   直接派生，不读页面函数）：按钮灰掉时状态文案区显示它，优先级为
+//   错误 > 原因 > 状态——错误仍最优先；成功状态（如「已订阅 X」）
+//   另有 toast 承载（H1/H2），故未就绪时原因优先于状态，否则订阅
+//   完刚好没选中的旅程里按钮灰着却无原因，H-04 等于没修。
+//   判定：联邦载文进行中 →「正在载入文本，请稍候…」；校验不通过 →
+//   校验文案本身；来源加载中 →「正在加载条目，请稍候」；其余未就绪
+//   即未选中（custom 来源是自定义文本为空）→ 按来源一句人话；
+//   就绪时为空。单行截断的展开是 H11（H-21）的事，本阶段不改。
+//
+// 「载入跟打」按钮的悬停说明（HCI H4，S-04）：禁用态的按钮收不到
+//   hover（Qt：禁用控件不产 hover 事件），故 tooltip 不挂在按钮上，
+//   改由覆盖在按钮上的 MouseArea 提供（仅按钮禁用时可见，启用时
+//   隐藏，按钮正常收点击）；文案即 loadHint，与状态文案区同一句话。
 //
 // 信号（页面接线执行原内联 onClicked 本体，时序与守卫不变）：
 //   refreshRequested：刷新（页面接线：无桥接直接返回；repos 走
@@ -35,11 +54,31 @@ import RinUI
 
 ColumnLayout {
     id: root
+    objectName: "hubActionBar"
     spacing: 10
 
     // 状态文案输入（页面以 root.errorMessage / root.statusMessage 供给）。
     property string errorMessage: ""
     property string statusMessage: ""
+    // 分片达标校验文案（页面经 HubRightPanel 别名从 SliceCriteriaPanel
+    // 透传；非空即校验不通过，见下 loadHint）。
+    property string validationMessage: ""
+    // 未就绪原因文案（HCI H4，S-04 判定表）：联邦载文进行中 → 载入中；
+    // 校验不通过 → 校验文案本身；来源加载中 → 加载中；其余未就绪即
+    // 未选中（custom 来源是自定义文本为空）；就绪时为空。注意派生关系：
+    // !readyForLoad 且三路进行态/校验皆无时必为 !canLoad()，故最后一支
+    // 用 !readyForLoad 兜底即可，无需再传 canLoad。
+    readonly property string loadHint: root.federatedContentLoading
+            ? qsTr("正在载入文本，请稍候…")
+            : root.validationMessage.length > 0
+            ? root.validationMessage
+            : root.currentSourceLoading
+            ? qsTr("正在加载条目，请稍候")
+            : !root.readyForLoad
+            ? (root.currentSource === "custom"
+                ? qsTr("先在左侧输入框里输入或粘贴文本，再点「载入跟打」。")
+                : qsTr("先在左侧列表里点一条文本，再点「载入跟打」。"))
+            : ""
     // 当前来源与能力位（页面查 SrcBehav 后以布尔值供给）。
     property string currentSource: ""
     property bool supportsRefresh: false
@@ -56,11 +95,14 @@ ColumnLayout {
     signal launchRequested()
 
     Text {
+        objectName: "actionBarStatusText"
         Layout.fillWidth: true
         Layout.preferredHeight: 24
         typography: Typography.Caption
         color: root.errorMessage.length > 0 ? Theme.currentTheme.colors.systemCriticalColor : Theme.currentTheme.colors.textSecondaryColor
-        text: root.errorMessage.length > 0 ? root.errorMessage : root.statusMessage
+        // HCI H4：错误 > 未就绪原因 > 状态。按钮灰掉时这里永远有一句
+        // 人话（loadHint），不再留空白；成功状态另有 toast 承载。
+        text: root.errorMessage.length > 0 ? root.errorMessage : root.loadHint.length > 0 ? root.loadHint : root.statusMessage
         elide: Text.ElideRight
         visible: text.length > 0
     }
@@ -96,12 +138,33 @@ ColumnLayout {
             visible: running
         }
 
-        Button {
+        Item {
+            Layout.preferredWidth: loadButton.implicitWidth
             Layout.preferredHeight: 34
-            text: qsTr("载入跟打")
-            highlighted: root.readyForLoad && !root.federatedContentLoading
-            enabled: root.readyForLoad && !root.federatedContentLoading
-            onClicked: root.launchRequested()
+
+            Button {
+                id: loadButton
+                objectName: "actionBarLoadButton"
+                anchors.fill: parent
+                text: qsTr("载入跟打")
+                highlighted: root.readyForLoad && !root.federatedContentLoading
+                enabled: root.readyForLoad && !root.federatedContentLoading
+                onClicked: root.launchRequested()
+            }
+
+            // HCI H4：禁用态的按钮收不到 hover，悬停说明改由覆盖层提供。
+            // 仅按钮禁用时可见（此时 loadHint 非空，见上），启用时隐藏。
+            MouseArea {
+                objectName: "loadButtonHoverArea"
+                anchors.fill: parent
+                visible: !loadButton.enabled
+                hoverEnabled: true
+                ToolTip {
+                    objectName: "loadButtonToolTip"
+                    text: root.loadHint
+                    visible: parent.containsMouse
+                }
+            }
         }
     }
 }

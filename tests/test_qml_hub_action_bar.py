@@ -21,6 +21,14 @@
   调 hubLaunchHandler.launch()。
 - 组件内不得直引桥接、启动器、页面函数与来源能力表：能力位由
   页面查 SrcBehav 后以布尔值供给。
+- HCI H4（ADR-428）：未就绪原因 loadHint（组件内由上述输入直接
+  派生）：联邦载文进行中 →「正在载入文本，请稍候…」；校验不通过
+  → 校验文案本身；来源加载中 →「正在加载条目，请稍候」；其余未
+  就绪即未选中（custom 来源是自定义文本为空）→ 按来源一句人话；
+  就绪时为空。状态文案优先级为错误 > 原因 > 状态，按钮灰掉时
+  状态文案区永远有一句人话，不再留空白。禁用态按钮收不到 hover，
+  悬停说明由覆盖在按钮上的 MouseArea 提供（仅禁用时可见），文案
+  即 loadHint。
 
 注意：这只是接口契约测试，不能替代冒烟 / 真机验收；QML 真实加载
 由 tests/ui_probe 冒烟覆盖。
@@ -63,8 +71,11 @@ def test_component_root_props_and_signals():
     code = _code(_read(COMPONENT))
     assert "ColumnLayout {" in code
     assert "id: root" in code
+    assert 'objectName: "hubActionBar"' in code
     assert 'property string errorMessage: ""' in code
     assert 'property string statusMessage: ""' in code
+    assert 'property string validationMessage: ""' in code
+    assert "readonly property string loadHint:" in code
     assert 'property string currentSource: ""' in code
     assert "property bool supportsRefresh: false" in code
     assert "property bool supportsProgress: false" in code
@@ -79,8 +90,11 @@ def test_component_root_props_and_signals():
 
 def test_status_text_logic():
     code = _code(_read(COMPONENT))
+    # HCI H4：错误 > 未就绪原因 > 状态。按钮灰掉时状态文案区显示
+    # loadHint，不再留空白；成功状态另有 toast 承载。
+    assert 'objectName: "actionBarStatusText"' in code
     assert (
-        "text: root.errorMessage.length > 0 ? root.errorMessage : root.statusMessage"
+        "text: root.errorMessage.length > 0 ? root.errorMessage : root.loadHint.length > 0 ? root.loadHint : root.statusMessage"
         in code
     )
     assert "visible: text.length > 0" in code
@@ -88,6 +102,29 @@ def test_status_text_logic():
         "color: root.errorMessage.length > 0 ? Theme.currentTheme.colors.systemCriticalColor"
         in code
     )
+
+
+def test_load_hint_logic():
+    code = _code(_read(COMPONENT))
+    # S-04 判定表：联邦载文进行中 / 校验不通过 / 来源加载中 / 未选中。
+    assert 'qsTr("正在载入文本，请稍候…")' in code
+    assert "root.validationMessage.length > 0" in code
+    # 校验不通过时透传校验文案本身（SliceCriteriaPanel 的 plain 文案）。
+    assert "? root.validationMessage" in code
+    assert 'qsTr("正在加载条目，请稍候")' in code
+    assert "!root.readyForLoad" in code
+    # 未选中按来源分两句：custom 是输入框为空，其余是列表未选。
+    assert 'root.currentSource === "custom"' in code
+    assert 'qsTr("先在左侧输入框里输入或粘贴文本，再点「载入跟打」。")' in code
+    assert 'qsTr("先在左侧列表里点一条文本，再点「载入跟打」。")' in code
+    # 就绪时为空；派生只读页面已供给的输入，不读页面函数与桥接。
+    assert code.count("readonly property string loadHint:") == 1
+    load_hint_block = code.split("readonly property string loadHint:", 1)[1].split(
+        "property string currentSource", 1
+    )[0]
+    assert "appBridge" not in load_hint_block
+    assert "hubLoadDispatcher" not in load_hint_block
+    assert "hubRightPanel" not in load_hint_block
 
 
 def test_buttons_and_busy_logic():
@@ -106,10 +143,20 @@ def test_buttons_and_busy_logic():
     assert "running: root.federatedContentLoading" in code
     assert "visible: running" in code
     # 载入跟打：高亮与启用同取 readyForLoad 且 !federatedContentLoading。
+    assert 'objectName: "actionBarLoadButton"' in code
     assert 'text: qsTr("载入跟打")' in code
     assert "highlighted: root.readyForLoad && !root.federatedContentLoading" in code
     assert "enabled: root.readyForLoad && !root.federatedContentLoading" in code
     assert "onClicked: root.launchRequested()" in code
+    # HCI H4：禁用态按钮收不到 hover，悬停说明由覆盖层 MouseArea 提供
+    # （仅按钮禁用时可见，文案即 loadHint）；按钮包在 Item 里定宽。
+    assert "Layout.preferredWidth: loadButton.implicitWidth" in code
+    assert 'objectName: "loadButtonHoverArea"' in code
+    assert "visible: !loadButton.enabled" in code
+    assert "hoverEnabled: true" in code
+    assert 'objectName: "loadButtonToolTip"' in code
+    assert "text: root.loadHint" in code
+    assert "visible: parent.containsMouse" in code
 
 
 def test_component_has_no_page_refs():
@@ -161,6 +208,10 @@ def test_page_only_instantiates_and_wires():
     assert "panelCanContinue: hubLoadDispatcher.canContinue()" in page
     assert "panelFederatedContentLoading: root.federatedContentLoading" in page
     assert "panelReadyForLoad: root.readyForLoad" in page
+    # HCI H4：校验文案经 HubRightPanel 别名透传给操作区（页面以
+    # hubRightPanel.validationMessage 供给 readyForLoad 判定，同一
+    # 串再由右栏原样转发给 HubActionBar 派生 loadHint）。
+    assert "validationMessage: root.validationMessage" in panel
     # 信号接线体即原内联 onClicked 本体。
     assert "onRefreshRequested:" in page
     assert 'if (root.currentSource === "repos") appBridge.refreshFederatedAll()' in page
