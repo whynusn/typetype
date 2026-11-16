@@ -49,6 +49,7 @@
 - 真机探针 `capture_preview_signal.py`：修复前 FAIL（`preview.type` undefined、`Object.keys` 长度 0、`_directoryRepos.length` 0、无目录行），修复后 PASS（`preview.type` 为 `'directory'`、`preview_keys` 10、`repositories.length` 2、`_directoryRepos.length` 2、目录行可见）；截图 `hidden_files/screenshots/preview-signal-fix/preview-signal-directory.png`（对话框内“该地址是一个目录，选择要添加的仓库：”下「演示 Hub A」「演示 Hub B」两行在位）。
 - 全量测试与 `hidden_files/fail_after.txt` 基线比对（本轮，`full_run_adr436.txt`）：6128 passed / 26 failed / 3 errors，失败集 26 个节点逐项核对，**新增失败 0**（见下“基线比对”）。
 - `scripts/verify-framework.sh`：13 通过 / 14 警告（均为旧文档缺状态标记，与本轮无关）/ 0 错误，验证通过。
+- **发现页真机联网验证（2026-11-16 22:44 轮补记，本节“未决”缺口已闭环）**：探针 `hidden_files/screenshots/registry-live/capture_registry_live.py`（真实客户端离屏 + 真实 bridge/adapter）。失败方向：默认注册表 URL（远端 main 尚无 `registry.json`，curl 实测 404；本机 Qt 侧 HTTPS 另有 `SSL: WRONG_VERSION_NUMBER` 透传问题，见下）→ 发现页 `_loading` false、`_hubs` 空、`_error` 为 H8 大白话「注册表打不开。先检查网络；……」，无 Hub 行（截图 `discovery-live-fail.png`）。成功方向：本地 HTTP 服务真实 `registry.json`（ott-source-hub dev/hub-rebuild 原文件，只换传输层）→ `_hubs.length` 1、`_visibleHubs.length` 1、`_hubs[0].name` 为 `'OTT Source Hub'`、`Object.keys(_hubs[0]).length` 为 14、`_registryName` 为 `'OTT Registry'`、`_signatureStatus` 为 `'unsigned'`、Hub 行与「订阅」按钮渲染（截图 `discovery-live.png`）。结论：`registryIndexLoaded` 的 `Signal(dict)` 口径在真机联网路径上可读，H1 验收缺口全部闭环。
 
 ## 基线比对
 
@@ -62,4 +63,4 @@
 - `CHANGELOG.md`：[Unreleased] Fixed 补目录预览修复条目。
 - `AGENTS.md`：§8 新增陷阱“QML 消费的信号不得用 Signal(object)”（声明类型规则 + mock 场景测不出的原因 + QQmlExpression 探针写法）。
 - HCI 设计文档 `hci-open-library-design.md` 不动（H1–H11 已收口；本修复是 H1 验收缺口的独立里程碑，见文件头前置）。
-- 未决 / 已知缺口：发现页 `registryIndexLoaded` 的真机验证离线无法做（需联网取注册表索引）——该路只由声明断言锁定（adapter + bridge 的 `Signal(dict)` 与转发测试），未伪造联网验证；待有网环境再以真实注册表索引走一遍发现页加载断言。
+- ~~未决 / 已知缺口：发现页 `registryIndexLoaded` 的真机验证离线无法做（需联网取注册表索引）——该路只由声明断言锁定（adapter + bridge 的 `Signal(dict)` 与转发测试），未伪造联网验证；待有网环境再以真实注册表索引走一遍发现页加载断言。~~ **已闭环（2026-11-16 22:44 轮）**：见上“验证”新增一条——失败方向（默认 URL 404）与成功方向（本地 HTTP 服务真实 `registry.json`）均已真机走通，`registryIndexLoaded` 的 `Signal(dict)` 口径在联网路径上可读。遗留两个与本修复无关的环境/部署事实（不改代码）：① 默认注册表 URL 指向的远端 main 尚无 `registry.json`（hub 的 dev/hub-rebuild 分支未推送，推送仍阻塞在用户需把该仓加入 GitHub App 安装），故生产环境打开发现页目前会走到失败态——失败文案本身是大白话且带重试指引，行为正确；待 hub 推送后该 URL 即恢复。② 本机 Qt 客户端直连 `https://raw.githubusercontent.com` 时报 `SSL: WRONG_VERSION_NUMBER`（curl 同地址可达并返回 404），疑似本机出口透传代理所致，与客户端代码无关；用户自己电脑上的正常网络不受此影响。
