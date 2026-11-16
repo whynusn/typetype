@@ -380,6 +380,7 @@ FluentPage {
         onReposRefreshSourceRequested: function(authority) { if (appBridge) appBridge.refreshFederatedSource(authority) }
         onReposAddRepoRequested: addRepoDialog.open()
         onReposSubscriptionsRequested: hubRepoDialogs.openSubscriptions()
+        onReposDiscoveryRequested: registryDiscoveryDialog.open()
         onReposSourceInfoRequested: function(authority) {
             var entry = null
             for (var i = 0; i < root.federatedEntries.length; i++) {

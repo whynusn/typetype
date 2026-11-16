@@ -290,9 +290,11 @@ Dialog {
                 }
             }
 
+            // HCI H6：发现入口是新用户主旅程第一步，改成主按钮样式
+            //（highlighted），与「预览」（flat）拉开主次。
             Button {
                 text: qsTr("浏览注册表")
-                flat: true
+                highlighted: true
                 onClicked: root.discoveryRequested()
             }
 

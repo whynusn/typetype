@@ -10,8 +10,9 @@ _expanded 字典 + _innerVersion 版本号）收到 Python：
   beginInsertRows，其余行与 delegate 不动；条目集合 / 筛选 / 搜索变化才整表
   reset。
 - **展开状态**：用户显式切换的组持久化（OpenLibraryViewStateStore）；
-  没切换过的组走智能默认——只有一个源时展开，多个源时收起。搜索时命中组
-  一律展开（用户仍可在搜索态逐组收起，搜索词变化即恢复）。
+  没切换过的组走智能默认——第一组展开，其余收起（HCI H6，ADR-430：
+  首屏永远至少有一组文本可见）。搜索时命中组一律展开（用户仍可在搜索
+  态逐组收起，搜索词变化即恢复）。
 """
 
 from __future__ import annotations
@@ -217,14 +218,18 @@ class OpenLibraryListModel(QAbstractListModel):
     # 展开 / 历史
     # ------------------------------------------------------------------
 
-    def default_expanded(self) -> bool:
-        """没被用户切换过的组：只有一个源时展开，多个源时收起。"""
-        return len(self._groups) == 1
+    def default_expanded(self, key: str) -> bool:
+        """没被用户切换过的组：第一组展开，其余收起（HCI H6，ADR-430）。
+
+        第一组 = ``_groups`` 顺序的首位（条目首次出现顺序）；组为空时
+        False。单源时第一组即唯一组，旧行为（单源展开）保持不变。
+        """
+        return bool(self._groups) and self._groups[0].key == key
 
     def is_expanded(self, key: str) -> bool:
         if self._search:
             return key not in self._search_collapsed
-        return self._explicit.get(key, self.default_expanded())
+        return self._explicit.get(key, self.default_expanded(key))
 
     @Slot(str, result=bool)
     def isExpanded(self, key: str) -> bool:  # noqa: N802

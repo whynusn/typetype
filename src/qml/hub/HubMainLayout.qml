@@ -48,9 +48,10 @@
 //   localItemClicked / localRefreshRequested / importRequested /
 //     reposEntryClicked / reposEntryActivated / reposRefreshRequested /
 //     reposRefreshSourceRequested / reposAddRepoRequested /
-//     reposSubscriptionsRequested / reposSourceInfoRequested /
+//     reposSubscriptionsRequested / reposDiscoveryRequested /
+//     reposSourceInfoRequested /
 //     reposManageRepoRequested / trainerItemClicked / trainerRefreshRequested /
-//     wenlaiLoadRequested / aiLoadRequested：左栏十五路分发（与 part25
+//     wenlaiLoadRequested / aiLoadRequested：左栏十六路分发（与 part25
 //     的 HubSourceStack 信号一一对应，原样转发）；
 //   sliceModeCheckedMirrored(bool checked)：右栏分片开关镜像——
 //     分片开关仍是 HubRightPanel 自有属性（不用别名，见其文件头陷阱
@@ -117,6 +118,7 @@ Item {
     signal reposRefreshSourceRequested(string authority)
     signal reposAddRepoRequested()
     signal reposSubscriptionsRequested()
+    signal reposDiscoveryRequested()  // 空态「浏览注册表」直达发现页（HCI H6）
     signal reposSourceInfoRequested(string authority)
     signal reposManageRepoRequested(string repoId, string url)
     signal trainerItemClicked(int originalIndex)
@@ -179,6 +181,7 @@ Item {
                 onReposRefreshSourceRequested: function(authority) { hubLayout.reposRefreshSourceRequested(authority) }
                 onReposAddRepoRequested: hubLayout.reposAddRepoRequested()
                 onReposSubscriptionsRequested: hubLayout.reposSubscriptionsRequested()
+                onReposDiscoveryRequested: hubLayout.reposDiscoveryRequested()
                 onReposSourceInfoRequested: function(authority) { hubLayout.reposSourceInfoRequested(authority) }
                 onReposManageRepoRequested: function(repoId, url) { hubLayout.reposManageRepoRequested(repoId, url) }
                 onTrainerItemClicked: function(originalIndex) { hubLayout.trainerItemClicked(originalIndex) }

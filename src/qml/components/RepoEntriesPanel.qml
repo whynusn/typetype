@@ -14,8 +14,8 @@ import "../helpers/SourceBadges.js" as Badges
  * - 虚拟化：只实例化可视区内的行。旧结构「Column + Repeater 全量实例化每组
  *   每条」在条目多时首屏成本线性增长（2026-10-18 review P2）。
  * - 增量：展开/收起、历史切换由模型对该组做行插入/删除，其余 delegate 不动。
- * - 展开状态：用户切换过的组会记住（持久化）；没切换过的组——只有一个源
- *   时展开，多个源时收起；搜索时命中组自动展开，仍可逐组收起。
+ * - 展开状态：用户切换过的组会记住（持久化）；没切换过的组——第一组
+ *   展开，其余收起（HCI H6，ADR-430）；搜索时命中组自动展开，仍可逐组收起。
  * - 组头精简：源名 + 条目数 + 刷新 + 详情；订阅名只在多个订阅并存时显示，
  *   信任徽章只在待确认/验证失败时显示，tier 与上限细节进源详情弹窗。
  * - 随机源（rule/script/bridge）默认只显示最新一条，组尾「显示更早 N 条」。
@@ -27,6 +27,7 @@ import "../helpers/SourceBadges.js" as Badges
  */
 Frame {
     id: root
+    objectName: "repoEntriesPanel"  // ui-probe 场景定位锚点
 
     // ---- 输入 ----
     property var entries: []            // 联邦聚合的原始条目 dict
@@ -48,6 +49,7 @@ Frame {
     signal refreshRequested()           // 顶部刷新 / 错误态重试
     signal addRepoRequested()           // 「添加订阅」按钮（空态）
     signal subscriptionsRequested()     // 「我的订阅」：订阅级列表（含无条目的订阅）
+    signal discoveryRequested()         // 空态「浏览注册表」：直达发现页（HCI H6）
     signal refreshSourceRequested(string authority)  // 源（authority）级刷新请求
     signal sourceInfoRequested(string authority)    // 打开源详情弹窗
     signal manageRepoRequested(string repoId, string url)  // 进入该源所属订阅源管理
@@ -845,7 +847,7 @@ Frame {
                     Layout.alignment: Qt.AlignHCenter
                     typography: Typography.Caption
                     color: Theme.currentTheme.colors.textSecondaryColor
-                    text: qsTr("可在「添加订阅」中加入源仓库")
+                    text: qsTr("还没有订阅，不知道订什么？先去注册表里看看大家推荐的 Hub")
                     wrapMode: Text.Wrap
                     horizontalAlignment: Text.AlignHCenter
                 }
@@ -854,11 +856,21 @@ Frame {
                     Layout.alignment: Qt.AlignHCenter
                     spacing: 8
                     Button {
+                        objectName: "emptyAddRepoButton"
                         text: qsTr("添加订阅")
                         onClicked: root.addRepoRequested()
                     }
+                    // HCI H6：空态直达发现页——不会粘贴 URL 的新用户
+                    // 不必先经过「添加订阅」对话框。
+                    Button {
+                        objectName: "emptyBrowseRegistryButton"
+                        text: qsTr("浏览注册表")
+                        flat: true
+                        onClicked: root.discoveryRequested()
+                    }
                     // 有订阅但全部禁用 / 待信任 / 拉取失败时，空态也要能进管理
                     Button {
+                        objectName: "emptySubscriptionsButton"
                         text: qsTr("我的订阅")
                         flat: true
                         onClicked: root.subscriptionsRequested()

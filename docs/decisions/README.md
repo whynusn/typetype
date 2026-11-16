@@ -444,6 +444,7 @@
 | 427 | [HCI H3——添加订阅输入校验（空/非法 URL 前端拦截，对话框不再静默关闭）](./427-hci-h3-add-repo-input-validation.md) | 2026-11-16 | accepted |
 | 428 | [HCI H4——「载入跟打」禁用原因（状态文案常驻未就绪原因 + 按钮悬停说明）](./428-hci-h4-load-button-disabled-reason.md) | 2026-11-16 | accepted |
 | 429 | [HCI H5——发现页可找（搜索 + tag 筛选 + 背书排序 + 「已订阅」态，Repeater 换 ListView）](./429-hci-h5-discovery-findable.md) | 2026-11-16 | accepted |
+| 430 | [HCI H6——首屏与入口（首次打开展开第一组 + 空态加「浏览注册表」直达）](./430-hci-h6-first-group-and-discovery-entry.md) | 2026-11-16 | accepted |
 
 ---
 

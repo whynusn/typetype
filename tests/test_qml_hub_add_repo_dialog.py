@@ -229,7 +229,7 @@ def test_h3_submit_path_validates_before_add_repo():
     submit_body = code[submit_at : code.index("onOpened:", submit_at)]
     assert "if (root._awaitingAdd) return true" in submit_body
     assert "root._urlValidationError(u)" in submit_body
-    assert 'root._error = err' in submit_body
+    assert "root._error = err" in submit_body
     assert "return false" in submit_body
     assert "root._awaitingAdd = true" in submit_body
     assert "root._awaitingUrl = u" in submit_body
@@ -260,10 +260,14 @@ def test_h3_custom_footer_gates_accept():
     footer_body = code[footer_at:]
     assert 'objectName: "addRepoCancelButton"' in footer_body
     assert 'text: qsTr("取消")' in footer_body
-    assert "QQC.DialogButtonBox.buttonRole: QQC.DialogButtonBox.RejectRole" in footer_body
+    assert (
+        "QQC.DialogButtonBox.buttonRole: QQC.DialogButtonBox.RejectRole" in footer_body
+    )
     assert 'objectName: "addRepoOkButton"' in footer_body
     assert 'text: qsTr("确定")' in footer_body
-    assert "QQC.DialogButtonBox.buttonRole: QQC.DialogButtonBox.ActionRole" in footer_body
+    assert (
+        "QQC.DialogButtonBox.buttonRole: QQC.DialogButtonBox.ActionRole" in footer_body
+    )
     assert "AcceptRole" not in footer_body
     ok_at = footer_body.index('objectName: "addRepoOkButton"')
     ok_body = footer_body[ok_at:]
@@ -275,3 +279,17 @@ def test_h3_custom_footer_gates_accept():
     # 说明文字改 S-03 线框口径（人话 + 例子），超长换行不溢出。
     assert "粘贴源仓库订阅地址（以 https:// 开头，结尾是 ott-repo.json" in code
     assert "wrapMode: Text.Wrap" in code
+
+
+def test_h6_browse_registry_is_highlighted_primary():
+    """HCI H6（ADR-430）：「浏览注册表」是新用户主旅程第一步，在
+    「添加订阅」对话框里改成主按钮样式（highlighted），与 flat 的
+    「预览」拉开主次；文案与 discoveryRequested 接线不变。"""
+    code = _code(_read(COMPONENT))
+    btn_at = code.index('text: qsTr("浏览注册表")')
+    # 只取按钮本体向后一段：highlighted 与接线都在文案行之后；
+    # 向前取会误含「预览」按钮的 flat: true。
+    btn_body = code[btn_at : btn_at + 200]
+    assert "highlighted: true" in btn_body
+    assert "flat: true" not in btn_body
+    assert "onClicked: root.discoveryRequested()" in btn_body

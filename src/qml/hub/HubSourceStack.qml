@@ -36,7 +36,7 @@
 //   reposEntryClicked(entry) / reposEntryActivated(entry) /
 //     reposRefreshRequested() / reposRefreshSourceRequested(authority) /
 //     reposAddRepoRequested() / reposSubscriptionsRequested() /
-//     reposSourceInfoRequested(authority) /
+//     reposDiscoveryRequested() / reposSourceInfoRequested(authority) /
 //     reposManageRepoRequested(repoId, url)；
 //   trainerItemClicked(originalIndex) / trainerRefreshRequested()；
 //   wenlaiLoadRequested() / aiLoadRequested()。
@@ -82,6 +82,7 @@ StackLayout {
     signal reposRefreshSourceRequested(string authority)
     signal reposAddRepoRequested()
     signal reposSubscriptionsRequested()
+    signal reposDiscoveryRequested()  // 空态「浏览注册表」直达发现页（HCI H6）
     signal reposSourceInfoRequested(string authority)
     signal reposManageRepoRequested(string repoId, string url)
     signal trainerItemClicked(int originalIndex)
@@ -139,6 +140,7 @@ StackLayout {
         onRefreshSourceRequested: function(authority) { root.reposRefreshSourceRequested(authority) }
         onAddRepoRequested: root.reposAddRepoRequested()
         onSubscriptionsRequested: root.reposSubscriptionsRequested()
+        onDiscoveryRequested: root.reposDiscoveryRequested()
         onSourceInfoRequested: function(authority) { root.reposSourceInfoRequested(authority) }
         onManageRepoRequested: function(repoId, url) { root.reposManageRepoRequested(repoId, url) }
     }

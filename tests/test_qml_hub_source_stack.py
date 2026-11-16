@@ -106,6 +106,7 @@ def test_component_holds_all_six_panels_and_forwards_signals():
         "signal reposRefreshSourceRequested(string authority)",
         "signal reposAddRepoRequested()",
         "signal reposSubscriptionsRequested()",
+        "signal reposDiscoveryRequested()",
         "signal reposSourceInfoRequested(string authority)",
         "signal reposManageRepoRequested(string repoId, string url)",
         "signal trainerItemClicked(int originalIndex)",
@@ -173,7 +174,7 @@ def test_component_has_no_page_or_bridge_calls():
 
 def test_page_only_instantiates_and_wires():
     # Phase 4-part42 起左栏来源栈已随主布局整体迁入 HubMainLayout：
-    # 页面只实例化 HubMainLayout 并供给左栏输入、转发十五路信号；
+    # 页面只实例化 HubMainLayout 并供给左栏输入、转发十六路信号；
     # HubSourceStack 的唯一实例在 HubMainLayout 内，页面以同名别名
     # 承接，页面其余引用仍以原名直引。
     page = _code(_read(PAGE))
@@ -213,6 +214,7 @@ def test_page_only_instantiates_and_wires():
         "onReposEntryActivated: function(entry) {",
         "onReposRefreshRequested: { if (appBridge) appBridge.refreshFederatedAll() }",
         "onReposSubscriptionsRequested: hubRepoDialogs.openSubscriptions()",
+        "onReposDiscoveryRequested: registryDiscoveryDialog.open()",
         "onReposSourceInfoRequested: function(authority) {",
         "onReposManageRepoRequested: function(repoId, url) {",
         "onTrainerItemClicked: function(originalIndex) { hubSelection.applySelection(",

@@ -136,13 +136,36 @@ def test_single_source_expanded_by_default():
     assert _shape(m) == ["H:a", "E:1", "E:2"]
 
 
-def test_multiple_sources_collapsed_by_default_and_not_cross_grouped():
+def test_first_group_expanded_by_default_others_collapsed():
+    """HCI H6（ADR-430）：多源默认只展开第一组，其余收起——首屏永远
+    至少有一组文本可见；同组条目不连续时不得串组。"""
     m = OpenLibraryListModel()
     # 同组条目不连续：不得串组
     m.set_entries([_e("a", "1"), _e("b", "2"), _e("a", "3")])
-    assert _shape(m) == ["H:a", "H:b"]
-    m.toggleGroup("a")
     assert _shape(m) == ["H:a", "E:1", "E:3", "H:b"]
+    m.toggleGroup("a")  # 首组收起
+    assert _shape(m) == ["H:a", "H:b"]
+    m.toggleGroup("b")  # 第二组展开
+    assert _shape(m) == ["H:a", "H:b", "E:2"]
+
+
+def test_first_group_explicit_collapse_persists_across_rebuild():
+    """HCI H6：用户显式收起首组后，重建仍以显式状态为准，不被
+    “第一组展开”的默认抢回。"""
+    m = OpenLibraryListModel()
+    m.set_entries([_e("a", "1"), _e("b", "2")])
+    assert _shape(m) == ["H:a", "E:1", "H:b"]
+    m.toggleGroup("a")
+    assert _shape(m) == ["H:a", "H:b"]
+    m.set_entries([_e("a", "1"), _e("b", "2")])
+    assert _shape(m) == ["H:a", "H:b"]
+
+
+def test_first_group_follows_entry_order():
+    """HCI H6：第一组 = 条目首次出现顺序的首位，不是固定的组名。"""
+    m = OpenLibraryListModel()
+    m.set_entries([_e("b", "2"), _e("a", "1")])
+    assert _shape(m) == ["H:b", "E:2", "H:a"]
 
 
 def test_toggle_is_incremental_not_reset():
@@ -207,13 +230,15 @@ def test_search_auto_expands_hits_and_restores_after_clear():
     m.set_entries(
         [_e("a", "1", title="唐诗"), _e("a", "2"), _e("b", "3", title="唐诗二")]
     )
-    assert _shape(m) == ["H:a", "H:b"]
+    # HCI H6：非搜索态默认只展开第一组。
+    assert _shape(m) == ["H:a", "E:1", "E:2", "H:b"]
     m.setSearch("唐诗")
     assert _shape(m) == ["H:a", "E:1", "H:b", "E:3"]
     m.toggleGroup("a")  # 搜索态手动收起
     assert _shape(m) == ["H:a", "H:b", "E:3"]
     m.setSearch("")
-    assert _shape(m) == ["H:a", "H:b"]
+    # 搜索态的收起不记入显式状态：清词后回到首组展开的默认。
+    assert _shape(m) == ["H:a", "E:1", "E:2", "H:b"]
 
 
 def test_source_filter_and_labels():
@@ -259,8 +284,9 @@ def test_group_header_rights_status_role():
     disputed["_rights_license"] = "CC-BY"
     m.set_entries([disputed, _e("s", "1")])
     assert m.data(m.index(0), role["rightsStatus"]) == "disputed"
-    # 第二组无 rights 字段 → 缺省 active（两组默认收起，组头在 index 1）
-    assert m.data(m.index(1), role["rightsStatus"]) == "active"
+    # 第二组无 rights 字段 → 缺省 active（HCI H6：首组默认展开，
+    # 第二组组头在 index 2，不再是 index 1）
+    assert m.data(m.index(2), role["rightsStatus"]) == "active"
 
 
 # ---------------------------------------------------------------- 组头降噪
