@@ -72,8 +72,8 @@ def test_repo_config_dialog_has_pinning_controls():
     assert "请输入要钉扎的 tag" in code
     # 输入框与摘要回写互不打断：用户正在输入时不覆盖。
     assert "!pinRefInput.activeFocus" in code
-    # 不可钉扎地址只提示，不给输入框。
-    assert "不支持 tag 钉扎" in code
+    # 不可钉扎地址只提示，不给输入框（HCI H8：提示换成人话）。
+    assert "只有地址是 raw.githubusercontent.com 开头的订阅才能钉版本" in code
     assert "visible: root._pinnable" in code
     assert "visible: !root._pinnable" in code
 

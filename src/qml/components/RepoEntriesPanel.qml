@@ -107,6 +107,18 @@ Frame {
         return (key in root.sourceStatuses) ? root.sourceStatuses[key] : null
     }
 
+    // HCI H8（ADR-432）：源级刷新失败的悬停说明换成人话。后端信号原文
+    // （registry_adapter.py 的“刷新失败（网络不可达或源不可用），当前显示
+    // 的是缓存快照”）保持不动，只在展示层转述；按子串匹配（worker 失败
+    // 路径可能带 error_prefix 前缀）；未知文案原样透传。
+    function _plainSourceStatusMessage(message) {
+        if ((message || "").indexOf("刷新失败（网络不可达或源不可用），当前显示的是缓存快照") !== -1)
+            return qsTr("这次没刷到新内容，下面是上次缓存的旧内容")
+        if ((message || "") === "")
+            return qsTr("这次没刷到新内容，下面是上次缓存的旧内容")
+        return message
+    }
+
     // 先落地尚在去抖中的搜索词：否则「清空搜索后立刻点组头」会把切换记到
     // 搜索态里，随后去抖触发、搜索态清空，这次点击就丢了
     function _flushSearch() {
@@ -456,13 +468,15 @@ Frame {
                                                     id: failText
                                                     objectName: "repoGroupFailed"
                                                     anchors.centerIn: parent
-                                                    text: qsTr("刷新失败 · 显示缓存")
+                                                    // HCI H8（ADR-432）：“刷新失败 · 显示缓存”是
+                                                    // 行话；chip 只留短句，完整解释放悬停提示。
+                                                    text: qsTr("这次没刷到新内容")
                                                     typography: Typography.Caption
                                                     color: Theme.currentTheme.colors.systemCautionColor
                                                 }
                                                 ToolTip {
-                                                    text: (headerRect.status && headerRect.status.message)
-                                                          ? headerRect.status.message : qsTr("上次刷新失败，正在显示缓存快照")
+                                                    text: root._plainSourceStatusMessage(
+                                                              headerRect.status ? headerRect.status.message : "")
                                                     visible: failHover.hovered
                                                 }
                                                 HoverHandler { id: failHover }

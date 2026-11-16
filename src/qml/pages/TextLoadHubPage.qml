@@ -131,7 +131,7 @@ FluentPage {
         onFederatedLoadTimedOut: {
             if (root.federatedContentLoading) {
                 root.federatedContentLoading = false
-                root.errorMessage = qsTr("载文超时，请检查网络后重试")
+                root.errorMessage = qsTr("载入超过 45 秒没回来，可能是网络慢或源没响应。已回到列表，你可以点组头「刷新该源」再试")
                 root.statusMessage = ""
             }
         }
@@ -633,7 +633,7 @@ FluentPage {
             next[authority] = status
             root.federatedSourceStatuses = next
             if (root.currentSource === "repos" && status && status.state === "failed") {
-                root.statusMessage = qsTr("源刷新失败，正在显示缓存快照：%1").arg(authority)
+                root.statusMessage = qsTr("这次没刷到新内容，正在显示上次缓存的旧内容：%1").arg(authority)
             }
         }
         onFederatedEntriesLoadedRequested: {

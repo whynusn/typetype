@@ -228,12 +228,27 @@ Dialog {
         return qsTr("注册表签名：未知")
     }
 
+    // HCI H8（ADR-432）：“未维护”是行话。行内状态只留短句“很久没更新”，
+    // 完整解释（内容还能用、但可能过时）放悬停提示，不挤占行内空间。
     function _statusText(status) {
         if (status === "unmaintained")
-            return qsTr("未维护")
+            return qsTr("很久没更新")
         if (status === "suspended")
             return qsTr("已下架")
         return qsTr("正常")
+    }
+
+    // 注册表加载失败：后端信号原文（registry_adapter.py）保持不动，
+    // 只在展示层转述成人话（S-08 约束：后端信号原文不动，断言见
+    // tests/test_qml_hci_h8_plain_language.py）。注意生产路径的消息带
+    // BaseWorker 的 error_prefix 前缀（“加载注册表索引失败：<原文>”），
+    // 故按子串匹配原文、不按全等匹配；未知文案原样透传，不把未来的
+    // 后端消息吞掉。
+    function _plainRegistryError(message) {
+        if ((message || "").indexOf("注册表索引加载失败（网络不可达、索引无效或签名不通过）") !== -1
+                || (message || "") === "")
+            return qsTr("注册表打不开。先检查网络；网络没问题就点「刷新」再试一次；反复失败可能是注册表本身有问题，稍后再试")
+        return message
     }
 
     onOpened: {
@@ -270,7 +285,7 @@ Dialog {
         }
         function onRegistryIndexFailed(message) {
             root._loading = false
-            root._error = message || qsTr("注册表索引加载失败")
+            root._error = root._plainRegistryError(message)
         }
         function onReposChanged(repos) {
             root._refreshSubscribed()
@@ -409,7 +424,7 @@ Dialog {
                 id: sortCombo
                 objectName: "discoverySortCombo"
                 Layout.preferredWidth: 120
-                model: [qsTr("背书最多"), qsTr("名称")]
+                model: [qsTr("推荐最多"), qsTr("名称")]
                 onCurrentIndexChanged: {
                     root._sortMode = currentIndex === 1 ? "name" : "endorsements"
                 }
@@ -504,12 +519,21 @@ Dialog {
                         typography: Typography.Caption
                         color: Theme.currentTheme.colors.textSecondaryColor
                         text: root._statusText(modelData.status)
+
+                        // HCI H8（ADR-432）：状态短句“很久没更新”的完整解释
+                        // 放悬停提示（RepoEntriesPanel 失败 chip 同款写法）。
+                        ToolTip {
+                            text: qsTr("内容还能用，但可能过时")
+                            visible: statusHover.hovered && modelData.status === "unmaintained"
+                        }
+                        HoverHandler { id: statusHover }
                     }
 
                     Text {
                         typography: Typography.Caption
                         color: Theme.currentTheme.colors.textSecondaryColor
-                        text: qsTr("背书 %1 个").arg(modelData.endorsements || 0)
+                        // HCI H8（ADR-432）：“背书”是行话，换成人话。
+                        text: qsTr("被 %1 个 Hub 推荐").arg(modelData.endorsements || 0)
                     }
 
                     BusyIndicator {
@@ -583,7 +607,9 @@ Dialog {
                     typography: Typography.Caption
                     color: Theme.currentTheme.colors.textSecondaryColor
                     elide: Text.ElideRight
-                    text: qsTr("由 %1 背书").arg((modelData.endorsed_by || []).join("、"))
+                    // HCI H8（ADR-432）：“背书”换成“推荐”，与页头说明
+                    // “有人推荐这个 Hub”统一措辞。
+                    text: qsTr("由 %1 推荐").arg((modelData.endorsed_by || []).join("、"))
                     visible: (modelData.endorsed_by || []).length > 0
                 }
 
@@ -592,7 +618,7 @@ Dialog {
                     typography: Typography.Caption
                     color: Theme.currentTheme.colors.systemCriticalColor
                     wrapMode: Text.Wrap
-                    text: qsTr("%1 条背书未通过验证，已忽略").arg(modelData.endorsements_invalid || 0)
+                    text: qsTr("%1 条推荐未通过验证，已忽略").arg(modelData.endorsements_invalid || 0)
                     visible: (modelData.endorsements_invalid || 0) > 0
                 }
 

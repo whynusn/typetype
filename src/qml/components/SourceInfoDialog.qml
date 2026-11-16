@@ -274,7 +274,9 @@ Dialog {
                 id: refreshModeCombo
                 Layout.preferredWidth: 150
                 model: [
-                    qsTr("跟随来源声明"),
+                    // HCI H8（ADR-432）：“跟随来源声明”是行话，换成人话；
+                    // 下方说明文字仍解释每小时/每天/每周的具体含义。
+                    qsTr("按这个源自己定的频率"),
                     qsTr("仅手动"),
                     qsTr("每小时"),
                     qsTr("每天"),

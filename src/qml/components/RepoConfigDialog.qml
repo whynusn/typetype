@@ -474,7 +474,9 @@ Dialog {
                 typography: Typography.Caption
                 color: Theme.currentTheme.colors.textSecondaryColor
                 wrapMode: Text.Wrap
-                text: qsTr("该订阅地址不支持 tag 钉扎（仅 raw.githubusercontent.com 地址可钉扎）。")
+                // HCI H8（ADR-432）：“仅 raw.githubusercontent.com 地址可钉扎”
+                // 是行话，换成人话：讲清“什么地址能钉、你这个为什么不能”。
+                text: qsTr("只有地址是 raw.githubusercontent.com 开头的订阅才能钉版本，你这个订阅的地址不是这种，所以钉不了。")
             }
         }
 

@@ -145,7 +145,7 @@ def test_page_instances_and_wires_all_federated_sync_signals():
         "root.reposEntriesError = message",
         "root.federatedEntries = entries || []",
         'SrcBehav.syncItems("repos", root.federatedEntries)',
-        'qsTr("源刷新失败，正在显示缓存快照：%1").arg(authority)',
+        'qsTr("这次没刷到新内容，正在显示上次缓存的旧内容：%1").arg(authority)',
     ):
         assert action in page, f"missing wired action {action}"
     # 第二组处理器已不在页面（addRepoDialog 内的订阅 Connections

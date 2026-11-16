@@ -70,14 +70,14 @@ def test_component_is_read_only_dialog_with_own_state_and_bridge():
         assert forbidden not in code, f"discovery dialog must not call {forbidden}"
     assert "root.bridge.addRepo(url)" in code
     assert "root._subscribeHub(modelData.manifest_url)" in code
-    # 发现不是信任：页内必须明示，且展示签名状态与背书数。
+    # 发现不是信任：页内必须明示，且展示签名状态与推荐数。
     assert "只做发现" in code
     assert "signed-valid" in code and "unsigned" in code
-    assert "背书" in code
-    # D3-part2：背书人明细与无效背书提示（只读展示，不新增写操作）。
+    assert "推荐" in code
+    # D3-part2：推荐人明细与无效推荐提示（只读展示，不新增写操作）。
     assert "modelData.endorsed_by" in code
     assert "modelData.endorsements_invalid" in code
-    assert "由 %1 背书" in code
+    assert "由 %1 推荐" in code
     assert "未通过验证，已忽略" in code
 
 
@@ -188,7 +188,7 @@ def test_page_wires_discovery_success_trust_toast_h2():
 
 
 def test_discovery_findable_h5():
-    """HCI H5（ADR-429）：发现页可找——搜索 + tag 筛选 + 背书排序 +
+    """HCI H5（ADR-429）：发现页可找——搜索 + tag 筛选 + 推荐排序 +
     「已订阅」态，Repeater 换 ListView。
 
     过滤与排序只在展示层做（_visibleHubs 派生自 _hubs），不动后端
@@ -206,7 +206,7 @@ def test_discovery_findable_h5():
     assert "discoveryTagFilter" in code
     assert "全部标签" in code
     assert "discoverySortCombo" in code
-    assert "背书最多" in code
+    assert "推荐最多" in code
     assert "共 %1 个 Hub" in code
     assert "共 %1 个 Hub（全部 %2 个）" in code
     # 过滤/排序/已订阅态的函数与状态。

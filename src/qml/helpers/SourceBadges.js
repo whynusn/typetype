@@ -41,11 +41,13 @@ function tierShort(type) {
 }
 
 // 长标签（详情弹窗）
+// HCI H8（ADR-432）：行话换成人话——L0/L1/L2/L3 是内部层级代号，
+// 用户只关心“这是什么样的文本来源”，故只留人话标签。
 function tierLabel(type) {
-    if (type === "ott-instance") return qsTr("L0 静态实例")
-    if (type === "ott-rule") return qsTr("L1 声明式规则")
-    if (type === "ott-bridge") return qsTr("L2 桥接")
-    if (type === "ott-script") return qsTr("L3 签名脚本")
+    if (type === "ott-instance") return qsTr("静态文本")
+    if (type === "ott-rule") return qsTr("规则抓取")
+    if (type === "ott-bridge") return qsTr("在线接口")
+    if (type === "ott-script") return qsTr("脚本（需签名）")
     return qsTr("未知类型")
 }
 
