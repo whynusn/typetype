@@ -40,6 +40,14 @@ Dialog {
     // 信号里再 open() 也无用；见 ADR-427「已核实」）。改用自定义 footer：
     // 「确定」是 ActionRole 按钮，校验通过才显式 accept()。
     standardButtons: Dialog.NoButton
+    // HCI H9（ADR-433）：打开即获焦点——键盘用户不用先点框内控件
+    // 就能 Tab 进对话框、Esc 关对话框（见下 closePolicy）。
+    focus: true
+    // HCI H9（ADR-433）：RinUI Dialog 默认 closePolicy 是 NoAutoClose，
+    // Esc 不关窗（附录项 5 已核实，见 ADR-433）。注意 Dialog 是 Popup
+    // 不是 Item，不能直接挂 Keys（会报 "Could not attach Keys property
+    // ... is not an Item"）；Esc 只靠 closePolicy + 内容根的 Keys 兜底。
+    closePolicy: QQC.Popup.CloseOnEscape
     property string _error: ""
     property bool _awaitingAdd: false
     property string _awaitingUrl: ""  // HCI H2：URL 输入路径待确认的订阅地址
@@ -246,6 +254,8 @@ Dialog {
     ColumnLayout {
         width: 420
         spacing: 8
+        // HCI H9（ADR-433）：Esc 关窗兜底（见发现页同款注释）。
+        Keys.onEscapePressed: function(event) { root.close(); event.accepted = true }
 
         Text {
             Layout.fillWidth: true
@@ -293,6 +303,7 @@ Dialog {
             // HCI H6：发现入口是新用户主旅程第一步，改成主按钮样式
             //（highlighted），与「预览」（flat）拉开主次。
             Button {
+                objectName: "addRepoBrowseRegistryButton"
                 text: qsTr("浏览注册表")
                 highlighted: true
                 onClicked: root.discoveryRequested()

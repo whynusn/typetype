@@ -100,8 +100,10 @@ def test_discovery_subscribe_feedback_loop_h1():
     assert "signal subscriptionAddedRequested(string url, string name)" in code
     assert "property var _subStates" in code
     assert "property var _subErrors" in code
-    # 点订阅不再静默关闭对话框。
-    assert "root.close()" not in code
+    # 点订阅不再静默关闭对话框。HCI H9（ADR-433）：root.close() 只允许出现
+    # 在 Esc 处理器里（用户主动按键关窗），订阅路径仍不得关窗。
+    assert code.count("root.close()") == 1
+    assert code.index("root.close()") > code.index("Keys.onEscapePressed")
     assert "root.bridge.addRepo(url)" in code
     assert "root._subscribeHub(modelData.manifest_url)" in code
     # 三态按钮文案与转圈。
@@ -143,8 +145,10 @@ def test_directory_direct_add_feedback_loop_h1():
     assert "（已订阅）" in code
     assert "重试" in code
     assert "BusyIndicator" in code
-    # 目录行点击不再关闭对话框；订阅仍走既有 addRepo。
-    assert "root.close()" not in code
+    # 目录行点击不再关闭对话框；订阅仍走既有 addRepo。HCI H9（ADR-433）：
+    # root.close() 只允许出现在 Esc 处理器里（用户主动按键关窗）。
+    assert code.count("root.close()") == 1
+    assert code.index("root.close()") > code.index("Keys.onEscapePressed")
     assert "root._subscribeDirRepo(modelData.url)" in code
     # URL 输入路径的原有语义保留：_awaitingAdd 守卫与失败重开。
     assert "root._awaitingAdd" in code

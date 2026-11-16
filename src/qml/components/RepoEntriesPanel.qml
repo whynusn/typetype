@@ -134,6 +134,44 @@ Frame {
     }
     function toggleHistory(key) { if (root.olModel) root.olModel.toggleHistory(key) }
 
+    // HCI H9（ADR-433）：键盘操作当前行。焦点行状态只在 QML 层维护，
+    // 不改 OpenLibraryListModel 的行结构；model.expanded 角色对全部
+    // 行（组头/条目/历史）都返回所属组的展开态（见模型 data()）。
+    function _currentRowInfo() {
+        var item = groupList.currentItem
+        if (!item) return null
+        return { kind: item.rowKind || "", entry: item.rowEntry || null,
+                 groupKey: item.rowGroupKey || "",
+                 expanded: !!item.rowGroupExpanded,
+                 historyExpanded: !!item.rowHistoryExpanded }
+    }
+
+    // Enter：条目行——未选中先选中、已选中再按一次直接载入（双击的
+    // 键盘等价）；Ctrl+Enter：条目行直接载入；组头行——展开/收起；
+    // 历史行——展开/收起历史。Space 与 Enter 同义。
+    function _activateCurrentRow(loadDirect) {
+        var info = root._currentRowInfo()
+        if (!info) return
+        if (info.kind === "entry" && info.entry) {
+            if (loadDirect || root._isSelected(info.entry))
+                root.entryActivated(info.entry)
+            else
+                root.entryClicked(info.entry)
+        } else if (info.kind === "header" && info.groupKey) {
+            root.toggleGroup(info.groupKey)
+        } else if (info.kind === "history" && info.groupKey) {
+            root.toggleHistory(info.groupKey)
+        }
+    }
+
+    // 左/右方向键：只在当前态与目标不一致时切换（已收起时按左不做事，
+    // 避免误触把组翻个面）。
+    function _setCurrentGroupExpanded(want) {
+        var info = root._currentRowInfo()
+        if (!info || !info.groupKey) return
+        if (info.expanded !== want) root.toggleGroup(info.groupKey)
+    }
+
     // 来源筛选模型跟随 olModel.sourceLabels；保留之前选中的 label
     function rebuildSourceFilter() {
         var prev = (sourceFilterCombo.currentIndex > 0 && sourceFilterCombo.currentIndex < sourceFilterModel.count)
@@ -210,6 +248,7 @@ Frame {
             }
 
             ToolButton {
+                id: repoRefreshAll
                 objectName: "repoRefreshAll"
                 Layout.preferredWidth: 28
                 Layout.preferredHeight: 28
@@ -218,6 +257,10 @@ Frame {
                 enabled: !root.loading
                 onClicked: root.refreshRequested()
                 ToolTip { text: qsTr("刷新全部"); visible: parent.hovered }
+                // HCI H9（ADR-433）：Tab 链按设计 S-09 走——搜索框 →
+                // 来源筛选 → 列表 → 组头按钮 → 底部操作；表头按钮的
+                // 下一站是搜索框（不是默认的来源筛选，见下）。
+                KeyNavigation.tab: searchField
             }
         }
 
@@ -240,6 +283,9 @@ Frame {
                 Layout.preferredWidth: 150
                 model: sourceFilterModel
                 textRole: "label"
+                // HCI H9（ADR-433）：Tab 链——搜索框 → 本筛选 → 列表。
+                KeyNavigation.tab: groupList
+                KeyNavigation.backtab: searchField
                 onCurrentIndexChanged: {
                     // textRole/valueRole 下 onActivated 不触发，统一走 currentIndex；
                     // 模型重建期间（_filterSyncing）不响应，防止重复重建
@@ -256,6 +302,17 @@ Frame {
                 Layout.fillWidth: true
                 Layout.preferredHeight: 30
                 placeholderText: qsTr("搜索标题或预览")
+                // HCI H9（ADR-433）：Tab 链——表头按钮 → 本框 → 来源
+                // 筛选 → 列表；Down 直接把焦点送进列表（焦点行从首行起），
+                // Tab 到搜索框后不用再 Tab 一次就能方向键浏览条目。
+                KeyNavigation.tab: sourceFilterCombo
+                KeyNavigation.backtab: repoRefreshAll
+                Keys.onDownPressed: function(event) {
+                    groupList.forceActiveFocus()
+                    if (groupList.currentIndex < 0 && groupList.count > 0)
+                        groupList.currentIndex = 0
+                    event.accepted = true
+                }
                 // 去抖：搜索变化 = 模型整表 reset，200ms 合并连续输入
                 onTextChanged: {
                     searchDebounce.restart()
@@ -291,6 +348,46 @@ Frame {
                 visible: !root.loading && root.errorText.length === 0 && count > 0
                 QQC.ScrollBar.vertical: QQC.ScrollBar { policy: QQC.ScrollBar.AsNeeded }
 
+                // HCI H9（ADR-433）：键盘可达。keyNavigationEnabled 只
+                // 接管上下方向键（纵向列表），左右/回车/空格由下方 Keys
+                // 处理；焦点行（currentIndex）与选中态（selectedEntry）
+                // 是两回事——焦点行只画描边环，选中行是底色 + 左指示条。
+                keyNavigationEnabled: true
+                activeFocusOnTab: true
+                KeyNavigation.backtab: sourceFilterCombo
+                // Tab 进列表时焦点行从首行起（currentIndex 为 -1 时
+                // 下方向键也会落到首行，这里只是让焦点环立刻可见）。
+                onActiveFocusChanged: {
+                    if (activeFocus && currentIndex < 0 && count > 0)
+                        currentIndex = 0
+                }
+                // Enter/Space：选中 / 二次载入 / 组头展开收起（见
+                // _activateCurrentRow）；Ctrl+Enter：条目直接载入。
+                // 注意：这里不接 Up/Down——纵向列表的上下导航由
+                // keyNavigationEnabled 负责，接了反而会吞掉原生移动。
+                Keys.onReturnPressed: function(event) {
+                    root._activateCurrentRow(
+                        (event.modifiers & Qt.ControlModifier) !== 0)
+                    event.accepted = true
+                }
+                Keys.onEnterPressed: function(event) {
+                    root._activateCurrentRow(
+                        (event.modifiers & Qt.ControlModifier) !== 0)
+                    event.accepted = true
+                }
+                Keys.onSpacePressed: function(event) {
+                    root._activateCurrentRow(false)
+                    event.accepted = true
+                }
+                Keys.onLeftPressed: function(event) {
+                    root._setCurrentGroupExpanded(false)
+                    event.accepted = true
+                }
+                Keys.onRightPressed: function(event) {
+                    root._setCurrentGroupExpanded(true)
+                    event.accepted = true
+                }
+
                 // 展开/收起：后续行位移平滑（插入行不做 opacity 入场——
                 // 动画未跑完前行 opacity=0，被 ui-probe 与辅助功能视为不可见）
                 displaced: Transition {
@@ -304,6 +401,17 @@ Frame {
                     // header 行之间留组间距（第一组除外）
                     readonly property real topGap: (model.kind === "header" && index > 0) ? 8 : 0
                     height: item ? item.height : 0
+                    // HCI H9（ADR-433）：键盘操作的行身份——model 角色只
+                    // 在 delegate 上下文里可读，这里一次性读出来供
+                    // _currentRowInfo() 与焦点环使用；rowFocused 是焦点行
+                    // （currentIndex）且列表正持有键盘焦点，与选中态无关。
+                    readonly property string rowKind: model.kind || ""
+                    readonly property var rowEntry: model.kind === "entry" ? model.entry : null
+                    readonly property string rowGroupKey: model.groupKey || ""
+                    readonly property bool rowGroupExpanded: !!model.expanded
+                    readonly property bool rowHistoryExpanded: !!model.historyExpanded
+                    readonly property bool rowFocused:
+                        ListView.isCurrentItem && groupList.activeFocus
                     sourceComponent: model.kind === "header" ? headerComp
                                    : model.kind === "entry" ? entryComp
                                    : historyComp
@@ -324,6 +432,8 @@ Frame {
                                 readonly property bool groupExpanded: model.expanded
                                 readonly property var status: root._statusOf(model.groupKey)
                                 readonly property bool refreshing: root._isRefreshingKey(model.groupKey)
+                                // HCI H9（ADR-433）：键盘焦点态（供焦点环与场景断言）。
+                                readonly property bool rowFocused: rowLoader.rowFocused
                                 y: rowLoader.topGap
                                 width: parent.width
                                 height: model.subtitle.length > 0 || (status !== null && status.state === "failed") ? 46 : 38
@@ -346,7 +456,13 @@ Frame {
                                     anchors.fill: parent
                                     cursorShape: Qt.PointingHandCursor
                                     hoverEnabled: true
-                                    onClicked: root.toggleGroup(model.groupKey)
+                                    // HCI H9：鼠标点行也同步键盘焦点行，
+                                    // 点后方向键从该行继续走。
+                                    onClicked: {
+                                        groupList.currentIndex = index
+                                        groupList.forceActiveFocus()
+                                        root.toggleGroup(model.groupKey)
+                                    }
                                 }
 
                                 RowLayout {
@@ -552,6 +668,19 @@ Frame {
                                         ToolTip { text: qsTr("源详情与订阅管理"); visible: parent.hovered }
                                     }
                                 }
+
+                                // HCI H9（ADR-433）：键盘焦点环——焦点行描边，
+                                // 与选中态（底色）区分；只在列表持有键盘焦点时显示。
+                                // 纯 Rectangle 不拦截鼠标，点按仍落在下方 MouseArea。
+                                Rectangle {
+                                    anchors.fill: parent
+                                    anchors.margins: 1
+                                    color: "transparent"
+                                    border.width: 2
+                                    border.color: Theme.currentTheme.colors.primaryColor
+                                    radius: 6
+                                    visible: headerRect.rowFocused
+                                }
                             }
                         }
                     }
@@ -567,6 +696,8 @@ Frame {
                             readonly property string entryId: model.entryId
                             readonly property string groupKey: model.groupKey
                             readonly property bool rowSelected: root._isSelected(rowRoot.entry)
+                            // HCI H9（ADR-433）：键盘焦点态（供焦点环与场景断言）。
+                            readonly property bool rowFocused: rowLoader.rowFocused
                             width: rowLoader.width
                             height: rowLayout.implicitHeight + 12
                             color: (rowMouse.containsMouse && !rowRoot.rowSelected)
@@ -719,7 +850,13 @@ Frame {
                                 anchors.fill: parent
                                 cursorShape: Qt.PointingHandCursor
                                 hoverEnabled: true
-                                onClicked: root.entryClicked(rowRoot.entry)
+                                // HCI H9：鼠标点行也同步键盘焦点行，
+                                // 点后方向键从该行继续走。
+                                onClicked: {
+                                    groupList.currentIndex = index
+                                    groupList.forceActiveFocus()
+                                    root.entryClicked(rowRoot.entry)
+                                }
                                 onDoubleClicked: root.entryActivated(rowRoot.entry)
                             }
 
@@ -733,6 +870,19 @@ Frame {
                                 color: Theme.currentTheme.colors.primaryColor
                                 visible: rowRoot.rowSelected
                             }
+
+                            // HCI H9（ADR-433）：键盘焦点环——焦点行描边，
+                            // 与选中态（底色 + 左指示条）区分；只在列表持有
+                            // 键盘焦点时显示。
+                            Rectangle {
+                                anchors.fill: parent
+                                anchors.margins: 1
+                                color: "transparent"
+                                border.width: 2
+                                border.color: Theme.currentTheme.colors.primaryColor
+                                radius: 6
+                                visible: rowRoot.rowFocused
+                            }
                         }
                     }
 
@@ -745,6 +895,8 @@ Frame {
                             objectName: "repoHistoryToggle"
                             readonly property string groupKey: model.groupKey
                             readonly property bool collapseMode: model.historyExpanded
+                            // HCI H9（ADR-433）：键盘焦点态（供焦点环与场景断言）。
+                            readonly property bool rowFocused: rowLoader.rowFocused
                             width: rowLoader.width
                             height: 36
                             color: historyMouse.containsMouse
@@ -788,7 +940,24 @@ Frame {
                                 anchors.fill: parent
                                 cursorShape: Qt.PointingHandCursor
                                 hoverEnabled: true
-                                onClicked: root.toggleHistory(model.groupKey)
+                                // HCI H9：鼠标点行也同步键盘焦点行，
+                                // 点后方向键从该行继续走。
+                                onClicked: {
+                                    groupList.currentIndex = index
+                                    groupList.forceActiveFocus()
+                                    root.toggleHistory(model.groupKey)
+                                }
+                            }
+
+                            // HCI H9（ADR-433）：键盘焦点环（见条目行同款注释）。
+                            Rectangle {
+                                anchors.fill: parent
+                                anchors.margins: 1
+                                color: "transparent"
+                                border.width: 2
+                                border.color: Theme.currentTheme.colors.primaryColor
+                                radius: 6
+                                visible: historyRow.rowFocused
                             }
                         }
                     }

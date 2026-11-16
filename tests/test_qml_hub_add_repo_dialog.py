@@ -127,7 +127,10 @@ def test_component_preserves_directory_add_without_awaiting_flag():
     repeater_body = code[repeater_at:]
     assert "root._subscribeDirRepo(modelData.url)" in repeater_body
     assert "_awaitingAdd = true" not in repeater_body
-    assert "root.close()" not in code
+    # HCI H9（ADR-433）：root.close() 只允许出现在 Esc 处理器里（用户主动
+    # 按键关窗），订阅路径仍不得关窗——H1 闭环不被静默关闭破坏。
+    assert code.count("root.close()") == 1
+    assert code.index("root.close()") > code.index("Keys.onEscapePressed")
     # _awaitingAdd = true 全文件只出现一次（_submitUrl 的 URL 输入路径，
     # onAccepted 只作兜底重入同一函数，守卫防重复提交）。
     assert code.count("_awaitingAdd = true") == 1
