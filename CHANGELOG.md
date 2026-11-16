@@ -13,6 +13,7 @@
 ## [Unreleased] - In Development
 
 ### Fixed
+- 开源文库：目录预览在真机上不渲染（`repoManifestPreviewed` / `registryIndexLoaded` / `sourceStatusChanged` 与 bridge 转发三路的 dict payload 由 `Signal(object)` 改 `Signal(dict)` / `Signal(str, dict)`，否则 QML 读不到 dict 的键：目录行、发现页 hub 列表与源状态刷新后的健康文案均为空；另修非目录预览到达时不清上一次目录行残留的问题）
 - 开源文库：离屏截图里 hub 弹窗背景透明、与下层列表重叠（RinUI Dialog 的 background 矩形挂了 `layer.effect: DropShadow`，离屏渲染画不出这一层，背景整体消失；真机不受影响）：阴影改成背景矩形后面的独立兄弟项（`Shadow { style: "dialog"; source: backgroundRect }`，z 在下），背景矩形不再挂 `layer.effect`，颜色/边框/圆角不动；改动记入 `RinUI/LOCAL_MODIFICATIONS.md` 修改 8
 - Windows：启动时 stdout/stderr 切 UTF-8，修复 RinUI emoji 日志在 cp1252/GBK 控制台下抛 `UnicodeEncodeError` 导致启动失败
 - Windows：自选阅读字体 URL 拼接错误（`file://D:\...`），改为规范的 `file:///` 形式

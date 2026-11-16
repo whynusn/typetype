@@ -49,7 +49,12 @@ class RegistryAdapter(QObject):
     reposChanged = Signal(list)  # list of repo summary dicts
     reposLoadFailed = Signal(str)
     reposLoadingChanged = Signal()
-    repoManifestPreviewed = Signal(object)
+    # 预览 manifest 的返回摘要 dict（见 preview_manifest_summary）。
+    # 必须是 Signal(dict)：Signal(object) 发出的 dict 在 QML 侧读不到
+    # 任何键（_preview.type / .repositories 均为 undefined，
+    # Object.keys 为空，目录行永不渲染；ADR-436）。QVariantMap 到 QML
+    # 是原生 JS 对象，与 reposChanged = Signal(list) 的口径一致。
+    repoManifestPreviewed = Signal(dict)
     # 订阅物化失败（HCI H1，ADR-425）：_materialize_repo_async 的失败
     # 分支除记日志外另发此信号，带订阅 URL 供发现页/目录直加行内展示
     # “订阅失败 + 重试”；成功不另发信号（reposChanged / entriesLoaded
@@ -61,13 +66,18 @@ class RegistryAdapter(QObject):
     entriesLoadingChanged = Signal()
     # 联邦注册表索引（发现页只读展示，D1-part2）：payload 为
     # ott_sdk.registry.registry_index_to_dict() 的 plain dict。
-    registryIndexLoaded = Signal(object)
+    # 必须是 Signal(dict)：Signal(object) 的 dict 在 QML 侧不可读
+    # （payload.name / .hubs 均为 undefined，发现页空列表；ADR-436）。
+    registryIndexLoaded = Signal(dict)
     registryIndexFailed = Signal(str)
     registryIndexLoadingChanged = Signal()
     refreshingRepoChanged = Signal()  # 订阅源（repo）级刷新进行中（组头动画）
     refreshingAuthorityChanged = Signal()  # 源（authority）级刷新进行中（组头动画）
     refreshingAuthoritiesChanged = Signal()  # 并发源级刷新集合变化
-    sourceStatusChanged = Signal(str, object)  # (authority, status dict)
+    # (authority, status dict)：必须是 Signal(str, dict)——object 参数
+    # 的 dict 在 QML 侧不可读，源详情的 _status.state / .last_error 与
+    # 载文页的 status.state === "failed" 判定会恒为 undefined（ADR-436）。
+    sourceStatusChanged = Signal(str, dict)  # (authority, status dict)
 
     def __init__(
         self,

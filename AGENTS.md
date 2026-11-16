@@ -771,6 +771,18 @@ onActiveChanged: {
 
 **历史**：2026-08-18 SettingsPage 拆分（1335 → ~500 行）。
 
+### ⚠️ QML 消费的信号不得用 Signal(object)——dict payload 必须声明 Signal(dict)
+
+**问题**：`Signal(object)` 发出的 dict 到 QML 侧是不透明的 `PyObject` QVariant：JS 里 `typeof` 是 `'object'`，但读任何键都是 undefined，`Object.keys()` 为空。`RegistryAdapter.repoManifestPreviewed = Signal(object)` 因此让目录预览在真机上永不渲染（`_preview.type` / `.repositories` 均为 undefined，`_directoryRepos` 恒为 `[]`）；同机制影响发现页（`registryIndexLoaded`）与源状态（`sourceStatusChanged` → bridge `federatedSourceStatusChanged`，`status.state` 不可读）。mock bridge 场景测不出：mock 发的是原生 JS 对象，H1 的目录直加场景通过、真机失败，正是这个缺口。
+
+**正确做法**：
+- QML 消费的信号：dict payload 一律 `Signal(dict)`（QVariantMap → QML 原生 JS 对象）、list payload 一律 `Signal(list)`；adapter 与 bridge 两端的转发声明都要改，只改一端仍不可读。
+- 锁死：声明类型用 `staticMetaObject.indexOfSignal("…(QVariantMap)")` 断言（不用实例、不用 QApplication），见 `tests/test_bridge_registry_signals.py`；真机口径用 `capture_preview_signal.py` 同款 QQmlExpression 在 JS 侧求值验证——Python 侧读 QML `var` 属性会把原 dict 原样还回，测不出这个缺陷。
+- `BaseWorker.succeeded` 等 Python→Python 的 `Signal(object)` 不走 QML，不动；`getRegistryIndex` 的 `Slot(result=object)` 无 QML 调用方，不动。
+- 探针写法：外部 `QQmlExpression` 里 `root` 这个 id 不会解析到对话框（会绑到别的 root），求值须用裸属性名；PySide6 6.10 的 `evaluate()` 返回 `(value, isUndefined)` 二元组，须解包。
+
+**历史**：2026-11-16 修复（ADR-436；H1 验收缺口，H2/H3 摘要已记录）。
+
 ---
 
 ## 文档编写规范

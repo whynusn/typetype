@@ -197,10 +197,14 @@ class Bridge(QObject):
     reposChanged = Signal(list)  # list of repo summary dicts
     reposLoadFailed = Signal(str)
     reposLoadingChanged = Signal()
-    repoManifestPreviewed = Signal(object)
+    # 预览 manifest 摘要 dict。必须是 Signal(dict)：Signal(object) 的
+    # dict 在 QML 侧读不到任何键（见 registry_adapter.py，ADR-436）。
+    repoManifestPreviewed = Signal(dict)
     # HCI H1（ADR-425）：订阅物化失败（url, message），供发现页/目录直加行内展示。
     repoMaterializeFailed = Signal(str, str)
-    registryIndexLoaded = Signal(object)  # 注册表索引 payload（发现页只读展示）
+    # 注册表索引 payload（发现页只读展示）。必须是 Signal(dict)：
+    # Signal(object) 的 dict 在 QML 侧不可读（ADR-436）。
+    registryIndexLoaded = Signal(dict)  # 注册表索引 payload（发现页只读展示）
     registryIndexFailed = Signal(str)
     registryIndexLoadingChanged = Signal()
     registryFederatedEntriesLoaded = Signal(list)  # list of entry dicts
@@ -209,7 +213,9 @@ class Bridge(QObject):
     refreshingFederatedRepoChanged = Signal()  # 订阅源（repo）级刷新组头动画
     refreshingFederatedSourceChanged = Signal()  # 源（authority）级刷新组头动画
     refreshingFederatedSourcesChanged = Signal()  # 并发源级刷新集合变化
-    federatedSourceStatusChanged = Signal(str, object)  # (authority, status dict)
+    # (authority, status dict)：必须是 Signal(str, dict)——object 参数
+    # 的 dict 在 QML 侧不可读（源详情 _status 与载文页失败判定，ADR-436）。
+    federatedSourceStatusChanged = Signal(str, dict)  # (authority, status dict)
     # 会话状态机信号
     scriptsEnabledChanged = Signal()
     chordModeChanged = Signal()

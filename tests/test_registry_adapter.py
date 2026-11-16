@@ -584,3 +584,49 @@ def test_materialize_failure_of_one_url_does_not_blame_another():
     pool.started_workers[1].run()
 
     assert [url for url, _ in failed] == ["https://bad.example.com/ott-repo.json"]
+
+
+class TestRegistrySignalQmlTypes:
+    """ADR-436：QML 消费的 dict payload 信号必须声明为 Signal(dict)。
+
+    Signal(object) 发出的 dict 在 QML 侧读不到任何键（_preview.type /
+    .repositories 均为 undefined，Object.keys 为空，目录行永不渲染；
+    发现页 payload.name / .hubs 同理；源状态 status.state 同理）。
+    QVariantMap 到 QML 是原生 JS 对象，与 reposChanged = Signal(list)
+    的可读口径一致。用 staticMetaObject 断言声明类型，不用实例、
+    不用 QApplication；回归时先在声明层拦住，不必等到真机截图。
+    """
+
+    def test_preview_index_status_signals_declared_as_qvariantmap(self):
+        mo = RegistryAdapter.staticMetaObject
+        assert mo.indexOfSignal("repoManifestPreviewed(QVariantMap)") >= 0
+        assert mo.indexOfSignal("registryIndexLoaded(QVariantMap)") >= 0
+        assert mo.indexOfSignal("sourceStatusChanged(QString,QVariantMap)") >= 0
+
+    def test_no_pyobject_dict_payload_signal_remains(self):
+        mo = RegistryAdapter.staticMetaObject
+        assert mo.indexOfSignal("repoManifestPreviewed(PyObject)") < 0
+        assert mo.indexOfSignal("registryIndexLoaded(PyObject)") < 0
+        assert mo.indexOfSignal("sourceStatusChanged(QString,PyObject)") < 0
+
+    def test_registry_index_loaded_emits_plain_dict(self):
+        adapter, _ = _build_adapter()
+        received: list[dict] = []
+        adapter.registryIndexLoaded.connect(received.append)
+
+        adapter._on_registry_index_loaded({"name": "测试注册表", "hubs": []})
+
+        assert received == [{"name": "测试注册表", "hubs": []}]
+
+    def test_source_status_changed_emits_dict_payload(self):
+        adapter, _ = _build_adapter()
+        received: list[tuple[str, dict]] = []
+        adapter.sourceStatusChanged.connect(
+            lambda authority, status: received.append((authority, status))
+        )
+
+        adapter.sourceStatusChanged.emit(
+            "a1", {"state": "failed", "message": "网络不可达"}
+        )
+
+        assert received == [("a1", {"state": "failed", "message": "网络不可达"})]

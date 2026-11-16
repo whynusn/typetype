@@ -246,6 +246,12 @@ Dialog {
                     root._directoryRepos = result.repositories
                     root._dirSubStates = ({})
                     root._dirSubErrors = ({})
+                } else {
+                    // 非目录预览：清掉上一次目录预览残留的行，否则旧目录
+                    // 行会一直留在对话框里（点旧行还会订阅旧地址）。
+                    // ADR-436 新增场景 component-add-repo-directory-preview
+                    // 发现：此前只在点「预览」按钮时清空，不在结果到达时清。
+                    root._directoryRepos = []
                 }
             }
         }

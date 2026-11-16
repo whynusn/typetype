@@ -450,6 +450,7 @@
 | 433 | [HCI H9——键盘可达性（列表方向键浏览 + Enter 选中/载入 + 对话框 Esc 与焦点可见）](./433-hci-h9-keyboard-accessibility.md) | 2026-11-16 | accepted |
 | 434 | [HCI H10——P2 polish 上（搜索清除、双击提示、订阅行可点、拒绝说明、刷新改名）](./434-hci-h10-polish-upper.md) | 2026-11-16 | accepted |
 | 435 | [HCI H11——P2 polish 下（目标放大、加载骨架、状态展开、Toast 加去向）](./435-hci-h11-polish-lower.md) | 2026-11-16 | accepted |
+| 436 | [目录预览 / 发现页 / 源状态信号改 Signal(dict)（QML 读不到 Signal(object) 的 dict）](./436-preview-index-status-signals-dict.md) | 2026-11-16 | accepted |
 
 ---
 
