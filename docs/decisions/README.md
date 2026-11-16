@@ -445,6 +445,7 @@
 | 428 | [HCI H4——「载入跟打」禁用原因（状态文案常驻未就绪原因 + 按钮悬停说明）](./428-hci-h4-load-button-disabled-reason.md) | 2026-11-16 | accepted |
 | 429 | [HCI H5——发现页可找（搜索 + tag 筛选 + 背书排序 + 「已订阅」态，Repeater 换 ListView）](./429-hci-h5-discovery-findable.md) | 2026-11-16 | accepted |
 | 430 | [HCI H6——首屏与入口（首次打开展开第一组 + 空态加「浏览注册表」直达）](./430-hci-h6-first-group-and-discovery-entry.md) | 2026-11-16 | accepted |
+| 431 | [HCI H7——钉扎可用性（即时格式校验 + Releases 指引，退化方案）](./431-hci-h7-pinning-format-validation.md) | 2026-11-16 | accepted |
 
 ---
 

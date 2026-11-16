@@ -13,6 +13,7 @@ import "../helpers/SourceBadges.js" as Badges
  */
 Dialog {
     id: root
+    objectName: "repoConfigDialog"
 
     property string repoId: ""    // 由入口设置（组头 key）
     property string repoUrl: ""   // 由入口设置（组头 url）
@@ -20,6 +21,15 @@ Dialog {
     property var _repo: null      // getRepos() 匹配到的摘要
     property bool _syncingSwitch: false  // 摘要回写时抑制 Switch 的 onCheckedChanged
     property string _pinError: ""  // 钉扎失败文案（reposLoadFailed 回写）
+    property string _pinFormatError: ""  // 钉扎格式即时校验文案（输入时重算）
+    // Releases 页：raw.githubusercontent.com/<owner>/<repo>/<ref>/…
+    // → https://github.com/<owner>/<repo>/releases（不知道 tag 时去看）。
+    readonly property string _releasesUrl: {
+        var parts = (root.repoUrl || "").split("/")
+        if (parts.length >= 5 && parts[2] === "raw.githubusercontent.com")
+            return "https://github.com/" + parts[3] + "/" + parts[4] + "/releases"
+        return ""
+    }
     // 可钉扎地址：只有 raw.githubusercontent.com 的 URL 才有可替换的 ref 段
     // （D2，ADR-416：Pages / 其它 http(s) / file:// 均不支持钉扎）。
     readonly property bool _pinnable:
@@ -50,11 +60,42 @@ Dialog {
         root._pinError = ""
     }
 
+    // 钉扎格式即时校验（HCI H7，ADR-431）：与后端 ott_sdk.pinning
+    // is_valid_repo_ref 同口径（单段 git ref），只在前端提前拦住、
+    // 给人话提示；控制字符一类输不进来的检查仍留给后端。
+    // 返回 "" = 格式通过；否则返回人话错误文案。
+    function _pinFormatErrorFor(ref) {
+        ref = (ref || "").trim()
+        if (ref === "")
+            return ""
+        if (ref.length > 128)
+            return qsTr("tag 太长了，最多 128 个字符")
+        if (ref[0] === "-" || ref[0] === "." || ref[0] === "/")
+            return qsTr("tag 不能以 - 或 . 开头")
+        if (ref[ref.length - 1] === "." || ref.slice(-5) === ".lock")
+            return qsTr("tag 不能以 . 或 .lock 结尾")
+        if (ref.indexOf("/") !== -1)
+            return qsTr("tag 是一段名字，不能含 /；分支名里有 / 的，请直接用完整地址订阅")
+        if (/\s/.test(ref))
+            return qsTr("tag 里不能有空格")
+        var bad = ["..", "~", "^", ":", "?", "*", "[", "\\", "@{"]
+        for (var i = 0; i < bad.length; i++)
+            if (ref.indexOf(bad[i]) !== -1)
+                return qsTr("tag 里不能含 .. ~ ^ : ? * [ \\ @{ 这些字符")
+        return ""
+    }
+
     // 钉扎到输入框的 tag（“更新到新 tag”入口：已钉扎时改钉即更新）。
+    // 格式先在前端拦：非法格式写红字、不调后端（HCI H7）。
     function _applyPin() {
         var ref = pinRefInput.text.trim()
         if (!ref) {
             root._pinError = qsTr("请输入要钉扎的 tag（如 v1.2.3）")
+            return
+        }
+        root._pinFormatError = root._pinFormatErrorFor(ref)
+        if (root._pinFormatError !== "") {
+            root._pinError = root._pinFormatError
             return
         }
         root._pinError = ""
@@ -346,6 +387,13 @@ Dialog {
                     Layout.preferredHeight: 30
                     placeholderText: qsTr("输入 tag，如 v1.2.3")
                     onAccepted: root._applyPin()
+                    // 输入即校验：格式红字立刻出现/消失；换了输入，
+                    // 上次的后端失败红字即失效（与 H3 同款“改到合法即清”）。
+                    onTextChanged: {
+                        root._pinFormatError = root._pinFormatErrorFor(pinRefInput.text.trim())
+                        if (root._pinError !== "")
+                            root._pinError = ""
+                    }
                 }
 
                 Button {
@@ -353,6 +401,30 @@ Dialog {
                     text: root._pinnedRef !== "" ? qsTr("更新到该 tag") : qsTr("钉扎到该 tag")
                     onClicked: root._applyPin()
                 }
+            }
+
+            // 即时格式红字：输入框下方，非法立刻出现、改对立刻消失。
+            Text {
+                objectName: "pinRefFormatErrorText"
+                Layout.fillWidth: true
+                visible: root._pinnable && root._pinFormatError !== ""
+                typography: Typography.Caption
+                color: Theme.currentTheme.colors.systemCriticalColor
+                wrapMode: Text.Wrap
+                text: root._pinFormatError
+            }
+
+            // 不知道 tag：去仓库 Releases 页看已发布的版本号。
+            Text {
+                objectName: "pinRefReleasesHint"
+                Layout.fillWidth: true
+                visible: root._pinnable && root._releasesUrl !== ""
+                typography: Typography.Caption
+                color: Theme.currentTheme.colors.textSecondaryColor
+                wrapMode: Text.Wrap
+                textFormat: Text.RichText
+                text: qsTr("不知道该填哪个 tag？<a href=\"%1\">打开这个仓库的 Releases 页面看看</a>，里面列出了可用的版本号").arg(root._releasesUrl)
+                onLinkActivated: function(link) { Qt.openUrlExternally(link) }
             }
 
             RowLayout {
@@ -382,7 +454,7 @@ Dialog {
                 typography: Typography.Caption
                 color: Theme.currentTheme.colors.textSecondaryColor
                 wrapMode: Text.Wrap
-                text: qsTr("钉扎后该订阅只拉取指定 tag 的内容，hub 发新 tag 不会静默生效；可随时改钉新 tag 或清除钉扎。")
+                text: qsTr("钉住后，这个订阅只用你钉住的版本的内容；对方发了新版也不会自己变，想换版再来这里改。")
             }
 
             Text {
