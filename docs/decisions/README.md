@@ -449,6 +449,7 @@
 | 432 | [HCI H8——文案大白话（术语对照表全仓统一替换 + 错误文案重写）](./432-hci-h8-plain-language-copy.md) | 2026-11-16 | accepted |
 | 433 | [HCI H9——键盘可达性（列表方向键浏览 + Enter 选中/载入 + 对话框 Esc 与焦点可见）](./433-hci-h9-keyboard-accessibility.md) | 2026-11-16 | accepted |
 | 434 | [HCI H10——P2 polish 上（搜索清除、双击提示、订阅行可点、拒绝说明、刷新改名）](./434-hci-h10-polish-upper.md) | 2026-11-16 | accepted |
+| 435 | [HCI H11——P2 polish 下（目标放大、加载骨架、状态展开、Toast 加去向）](./435-hci-h11-polish-lower.md) | 2026-11-16 | accepted |
 
 ---
 

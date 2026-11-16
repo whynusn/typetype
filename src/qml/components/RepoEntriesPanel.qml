@@ -207,9 +207,10 @@ Frame {
         spacing: 8
 
         // ---- 头部：标题 + 添加订阅 + 刷新 ----
+        // HCI H11（ADR-435）：行高 28 → 32 px，容纳 32 px 的刷新按钮。
         RowLayout {
             Layout.fillWidth: true
-            Layout.preferredHeight: 28
+            Layout.preferredHeight: 32
             spacing: 8
 
             IconWidget {
@@ -247,11 +248,13 @@ Frame {
                 onClicked: root.subscriptionsRequested()
             }
 
+            // HCI H11（ADR-435）：列表头目标放大到 32 px（RinUI
+            // Button 下限，Fitts 定律），与组头按钮同尺寸。
             ToolButton {
                 id: repoRefreshAll
                 objectName: "repoRefreshAll"
-                Layout.preferredWidth: 28
-                Layout.preferredHeight: 28
+                Layout.preferredWidth: 32
+                Layout.preferredHeight: 32
                 icon.name: "ic_fluent_arrow_sync_20_regular"
                 flat: true
                 enabled: !root.loading
@@ -464,7 +467,10 @@ Frame {
                                 readonly property bool rowFocused: rowLoader.rowFocused
                                 y: rowLoader.topGap
                                 width: parent.width
-                                height: model.subtitle.length > 0 || (status !== null && status.state === "failed") ? 46 : 38
+                                // HCI H11（ADR-435）：组头高 38 → 40 px
+                                //（副行版 46 → 48 px，保持 8 px 差），
+                                //给 32 px 目标留出上下各 4 px 呼吸。
+                                height: model.subtitle.length > 0 || (status !== null && status.state === "failed") ? 48 : 40
                                 radius: 6
                                 color: headerHover.containsMouse
                                        ? Theme.currentTheme.colors.subtleSecondaryColor
@@ -651,9 +657,10 @@ Frame {
                                     }
 
                                     // 源级刷新：按钮与 BusyIndicator 叠放（opacity 切换），不闪跳
+                                    // HCI H11（ADR-435）：目标放大到 32 px。
                                     Item {
-                                        Layout.preferredWidth: 28
-                                        Layout.preferredHeight: 28
+                                        Layout.preferredWidth: 32
+                                        Layout.preferredHeight: 32
 
                                         ToolButton {
                                             objectName: "repoGroupRefresh"
@@ -686,10 +693,11 @@ Frame {
                                     }
 
                                     // 源详情（类型/健康/调度覆盖 + 所属订阅管理）
+                                    // HCI H11（ADR-435）：目标放大到 32 px。
                                     ToolButton {
                                         objectName: "repoGroupInfoButton"
-                                        Layout.preferredWidth: 28
-                                        Layout.preferredHeight: 28
+                                        Layout.preferredWidth: 32
+                                        Layout.preferredHeight: 32
                                         icon.name: "ic_fluent_info_20_regular"
                                         flat: true
                                         onClicked: root.sourceInfoRequested(model.groupKey)

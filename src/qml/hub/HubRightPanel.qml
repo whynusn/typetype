@@ -122,6 +122,9 @@ Frame {
     signal refreshRequested()
     signal continueRequested()
     signal launchRequested()
+    // 状态文案复制（HCI H11，ADR-435，H-21）：HubActionBar 的
+    // copyStatusRequested 原样转发，页面接线调 appBridge.copyToClipboard。
+    signal copyStatusRequested(string text)
 
     ColumnLayout {
         anchors.fill: parent
@@ -186,6 +189,7 @@ Frame {
             onRefreshRequested: root.refreshRequested()
             onContinueRequested: root.continueRequested()
             onLaunchRequested: root.launchRequested()
+            onCopyStatusRequested: function(text) { root.copyStatusRequested(text) }
         }
     }
 }

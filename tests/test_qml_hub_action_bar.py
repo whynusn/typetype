@@ -92,12 +92,14 @@ def test_status_text_logic():
     code = _code(_read(COMPONENT))
     # HCI H4：错误 > 未就绪原因 > 状态。按钮灰掉时状态文案区显示
     # loadHint，不再留空白；成功状态另有 toast 承载。
+    # HCI H11（ADR-435，H-21）：状态文案区改 RowLayout（文案 + 复制
+    # 按钮），显隐改挂行上——文案本身不再自带 visible 绑定。
     assert 'objectName: "actionBarStatusText"' in code
     assert (
         "text: root.errorMessage.length > 0 ? root.errorMessage : root.loadHint.length > 0 ? root.loadHint : root.statusMessage"
         in code
     )
-    assert "visible: text.length > 0" in code
+    assert "visible: statusText.text.length > 0" in code
     assert (
         "color: root.errorMessage.length > 0 ? Theme.currentTheme.colors.systemCriticalColor"
         in code

@@ -258,6 +258,31 @@ function _notify(level, text, duration) {
 
 **历史**：2026-11-16 HCI H10（ADR-434）由 ui_probe 场景验收发现。
 
+### ⚠️ RinUI Dialog 的内容在对象树里出现 3 份，`count` 断言会数出 3 倍
+
+**问题**：`HubRegistryDiscoveryDialog` 的内容在 ui_probe 对象树里有 3 个
+副本（popup 内一份 + 两个布局容器），骨架 `Repeater model: 3` 的灰条
+`count` 数出 9 而不是 3。
+
+**正确做法**：对话框内的条目个数不断言 `count`，改取第 n 个（`index: 2`
+证明 3 根在位）；个数本身由静态契约测试锁死（`Repeater model: 3`）。
+数据类断言仍可走对话框根的数据属性（H5 的 `_visibleHubs` 同款）。
+
+**历史**：2026-11-16 HCI H11（ADR-435）由 ui_probe 快照核实。
+
+### ⚠️ 对话框对象挂在 QQuickWindow 下，不在 contentItem 树里
+
+**问题**：真机离屏下 `Driver.find` 从 `window.contentItem()` 出发，定位
+不到闭合对话框的对象本身（`discoveryDialog` 的 `QObject` 父级是窗口，
+不是页面）；只能定位到其内容（标题文本等可达）。
+
+**正确做法**：开对话框走真实点击链（H10 对话框截图同款）；需要直接操作
+对话框对象时（如定格 `_loading` 抓骨架），用
+`topLevelWindow.findChildren(QObject, "discoveryDialog")` 取对象再
+`setProperty`，不要指望 `Driver.find` / `set_prop` 能定位到它。
+
+**历史**：2026-11-16 HCI H11（ADR-435）由截图流程核实。
+
 ### ⚠️ 「隔离标记存在」不等于「环境已改写」
 
 **问题**：`tools/ui_probe/env.py` 用 `UI_PROBE_HOME` 标记"本进程已在沙箱内"。

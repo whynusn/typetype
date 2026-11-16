@@ -33,7 +33,14 @@
 //   判定：联邦载文进行中 →「正在载入文本，请稍候…」；校验不通过 →
 //   校验文案本身；来源加载中 →「正在加载条目，请稍候」；其余未就绪
 //   即未选中（custom 来源是自定义文本为空）→ 按来源一句人话；
-//   就绪时为空。单行截断的展开是 H11（H-21）的事，本阶段不改。
+//   就绪时为空。HCI H11（ADR-435，H-21）：状态文案从单行截断改为
+//   最多 2 行（wrap + maximumLineCount），超长时悬停提示看全文，
+//   错误文案旁加「复制」按钮（调页面 appBridge.copyToClipboard，
+//   见 copyStatusRequested 信号链）。
+//
+// 联邦载文等待计时（HCI H11，ADR-435，H-20）：Busy 旁加「已等 N 秒」
+//   文案——45 秒超时前用户知道在等什么。计时只在 federatedContentLoading
+//   为真时走（1 秒 Timer），结束即清零归位，不留陈旧秒数。
 //
 // 「载入跟打」按钮的悬停说明（HCI H4，S-04）：禁用态的按钮收不到
 //   hover（Qt：禁用控件不产 hover 事件），故 tooltip 不挂在按钮上，
@@ -93,18 +100,63 @@ ColumnLayout {
     signal refreshRequested()
     signal continueRequested()
     signal launchRequested()
+    // 状态文案复制（HCI H11，H-21）：组件不直引桥接，页面接线调
+    // appBridge.copyToClipboard(text)；链路见 HubRightPanel /
+    // HubMainLayout 的同名信号转发。
+    signal copyStatusRequested(string text)
 
-    Text {
-        objectName: "actionBarStatusText"
+    // 联邦载文等待秒数（HCI H11，H-20）：只在载入进行中累计。
+    property int _federatedWaitSeconds: 0
+    Timer {
+        id: federatedWaitTimer
+        interval: 1000
+        repeat: true
+        running: root.federatedContentLoading
+        onTriggered: root._federatedWaitSeconds += 1
+    }
+    onFederatedContentLoadingChanged: {
+        if (!root.federatedContentLoading) root._federatedWaitSeconds = 0
+    }
+
+    // HCI H11（ADR-435，H-21）：状态文案区——单行截断改最多 2 行
+    //（wrap + maximumLineCount，固定高 24 px 随之取消）；超长截断时
+    //悬停提示看全文（Text.truncated 判定，只在被截断时弹）；错误文案
+    //旁加「复制」按钮（只在有错误时出现，平时不占位）。
+    RowLayout {
         Layout.fillWidth: true
-        Layout.preferredHeight: 24
-        typography: Typography.Caption
-        color: root.errorMessage.length > 0 ? Theme.currentTheme.colors.systemCriticalColor : Theme.currentTheme.colors.textSecondaryColor
-        // HCI H4：错误 > 未就绪原因 > 状态。按钮灰掉时这里永远有一句
-        // 人话（loadHint），不再留空白；成功状态另有 toast 承载。
-        text: root.errorMessage.length > 0 ? root.errorMessage : root.loadHint.length > 0 ? root.loadHint : root.statusMessage
-        elide: Text.ElideRight
-        visible: text.length > 0
+        spacing: 8
+        visible: statusText.text.length > 0
+
+        Text {
+            id: statusText
+            objectName: "actionBarStatusText"
+            Layout.fillWidth: true
+            typography: Typography.Caption
+            color: root.errorMessage.length > 0 ? Theme.currentTheme.colors.systemCriticalColor : Theme.currentTheme.colors.textSecondaryColor
+            // HCI H4：错误 > 未就绪原因 > 状态。按钮灰掉时这里永远有一句
+            // 人话（loadHint），不再留空白；成功状态另有 toast 承载。
+            text: root.errorMessage.length > 0 ? root.errorMessage : root.loadHint.length > 0 ? root.loadHint : root.statusMessage
+            wrapMode: Text.Wrap
+            maximumLineCount: 2
+            elide: Text.ElideRight
+            // ToolTip 挂在行 MouseArea 下会吞点击（AGENTS.md 陷阱）——
+            // 这里挂在 Text 本身，可见条件走 HoverHandler（只跟鼠标
+            // 移动），与组头标题提示同款。
+            HoverHandler { id: statusHover }
+            ToolTip {
+                text: statusText.text
+                visible: statusHover.hovered && statusText.truncated
+            }
+        }
+
+        ToolButton {
+            objectName: "actionBarCopyStatusButton"
+            icon.name: "ic_fluent_copy_20_regular"
+            flat: true
+            visible: root.errorMessage.length > 0
+            onClicked: root.copyStatusRequested(statusText.text)
+            ToolTip { text: qsTr("复制"); visible: parent.hovered }
+        }
     }
 
     // HCI H10（ADR-434）：双击载入是隐藏手势（H-12），条目行悬停
@@ -149,6 +201,16 @@ ColumnLayout {
             Layout.preferredHeight: 18
             running: root.federatedContentLoading
             visible: running
+        }
+
+        // HCI H11（ADR-435，H-20）：联邦载文进行中，Busy 旁报已等秒数
+        //（45 秒超时前用户知道在等什么）；平时隐藏，不占位。
+        Text {
+            objectName: "federatedWaitText"
+            typography: Typography.Caption
+            color: Theme.currentTheme.colors.textSecondaryColor
+            text: qsTr("已等 %1 秒").arg(root._federatedWaitSeconds)
+            visible: root.federatedContentLoading
         }
 
         Item {

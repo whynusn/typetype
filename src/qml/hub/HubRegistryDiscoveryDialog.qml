@@ -367,12 +367,48 @@ Dialog {
             }
         }
 
-        Text {
+        // HCI H11（ADR-435）：加载骨架（H-20）——加载态不再只有一行小字，
+        // 改为 3 行灰条占位 + 提示文案，用户一眼看出“正在加载一个列表”，
+        // 而不是“页面空了”。骨架只占位、不进 Tab 链。
+        ColumnLayout {
+            objectName: "discoveryLoadingSkeleton"
             Layout.fillWidth: true
-            typography: Typography.Caption
-            color: Theme.currentTheme.colors.textSecondaryColor
-            text: qsTr("正在加载注册表…")
+            spacing: 8
             visible: root._loading
+
+            // 三根不等长灰条，像列表行的标题 + 副行，免得看起来像实线。
+            // H5 的「Repeater 换 ListView」断言禁对话框内再出现 Repeater，
+            // 故三根灰条显式写出，不用 Repeater 循环。
+            Rectangle {
+                objectName: "discoverySkeletonBar"
+                Layout.fillWidth: true
+                Layout.preferredHeight: 14
+                radius: 4
+                color: Theme.currentTheme.colors.subtleSecondaryColor
+            }
+            Rectangle {
+                objectName: "discoverySkeletonBar"
+                Layout.fillWidth: true
+                Layout.preferredHeight: 14
+                Layout.rightMargin: 48
+                radius: 4
+                color: Theme.currentTheme.colors.subtleSecondaryColor
+            }
+            Rectangle {
+                objectName: "discoverySkeletonBar"
+                Layout.fillWidth: true
+                Layout.preferredHeight: 14
+                Layout.rightMargin: 96
+                radius: 4
+                color: Theme.currentTheme.colors.subtleSecondaryColor
+            }
+
+            Text {
+                Layout.fillWidth: true
+                typography: Typography.Caption
+                color: Theme.currentTheme.colors.textSecondaryColor
+                text: qsTr("正在加载注册表…")
+            }
         }
 
         // 发现可找（H5）：搜索 + tag 筛选 + 排序 + 计数；过滤与排序

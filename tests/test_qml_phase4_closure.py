@@ -33,8 +33,9 @@ DECISIONS_DIR = REPO_ROOT / "docs/decisions"
 # TextLoadHubPage 625 行是六来源状态与接线的编排规模，余量 25 行；
 # 其余页面余量 10–25 行不等，Main.qml 余量 9 行。
 PAGE_BUDGETS = {
-    PAGES_DIR / "TextLoadHubPage.qml": 651,  # ADR-430：H6 信号链接线 +1 行，
-    # 预算 650 → 651（H1–H4 的接线已占满原 25 行余量）
+    PAGES_DIR / "TextLoadHubPage.qml": 661,  # ADR-435：H11 复制信号接线
+    # （+6 行）+ toast 统一注释（+4 行），预算 651 → 661；仍是接线，
+    # 无布局本体写回页面（H1–H4 的接线已占满原 25 行余量）
     PAGES_DIR / "TypingPage.qml": 450,
     PAGES_DIR / "UploadTextPage.qml": 160,
     PAGES_DIR / "WeakCharsPage.qml": 100,

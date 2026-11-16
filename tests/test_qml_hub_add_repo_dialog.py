@@ -155,13 +155,16 @@ def test_page_only_instantiates_and_wires_signals():
     ):
         assert handler in page, f"missing {handler}"
     # 成功接线写状态消息后走 H2 通知分流（pending 改发信任引导 toast，
-    # 其余回落原 1.8 秒成功通知；分流本体在 HubActivationHandler，见
-    # test_qml_hub_activation_handler.py）。
+    # 其余回落普通成功通知；分流本体在 HubActivationHandler，见
+    # test_qml_hub_activation_handler.py）。HCI H11（ADR-435，H-23）：
+    # 普通成功通知与发现页统一为 4 秒 + 去向文案。
     sub_at = page.index("onSubscriptionAddedRequested:")
     sub_body = page[sub_at : page.index("\n        }", sub_at)]
     assert 'root.statusMessage = qsTr("订阅添加成功")' in sub_body
     assert "hubActivation.notifySubscriptionAdded(" in sub_body
-    assert 'qsTr("订阅添加成功"), 1800' in sub_body
+    assert (
+        'qsTr("订阅添加成功，正在拉取文本，稍后在开源文库列表里出现"), 4000' in sub_body
+    )
     assert "root.repoManifestPreviewLoading = true" in page
     assert "root.repoManifestPreviewLoading = false" in page
     # Dialog 本体与订阅处理器已不在页面；两处打开入口仍用原 id。

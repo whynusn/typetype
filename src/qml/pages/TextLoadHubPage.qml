@@ -437,6 +437,11 @@ FluentPage {
         }
         onContinueRequested: hubSelection.continueLastProgress()
         onLaunchRequested: hubLaunchHandler.launch()
+        // HCI H11（ADR-435，H-21）：状态文案复制——右栏错误文案旁的
+        // 「复制」按钮经信号链到此，调桥接复制到剪贴板（TextInfoCard 同款）。
+        onCopyStatusRequested: function(text) {
+            if (appBridge) appBridge.copyToClipboard(text)
+        }
     }
 
     // ---- 对话框 ----
@@ -455,10 +460,15 @@ FluentPage {
     HubAddRepoDialog {
         id: addRepoDialog
         bridge: appBridge
+        // HCI H11（ADR-435，H-23）：添加订阅的成功 toast 与发现页同款——
+        // 4 秒 + 去向文案「正在拉取文本，稍后在开源文库列表里出现」。
+        // pending 订阅仍走 notifySubscriptionAdded 内的信任引导分流（H2），
+        // 不走这句普通成功文案。失败没有 toast（H1 设计：行内红字 + 重试），
+        // 故“失败 toast 同款”无处可改，见 ADR-435。
         onSubscriptionAddedRequested: function(url, name) {
             root.statusMessage = qsTr("订阅添加成功")
             hubActivation.notifySubscriptionAdded(
-                url, name, qsTr("订阅添加成功"), 1800)
+                url, name, qsTr("订阅添加成功，正在拉取文本，稍后在开源文库列表里出现"), 4000)
         }
         onPreviewStartedRequested: root.repoManifestPreviewLoading = true
         onPreviewFinishedRequested: root.repoManifestPreviewLoading = false

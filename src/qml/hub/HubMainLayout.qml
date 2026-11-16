@@ -131,6 +131,8 @@ Item {
     signal refreshRequested()
     signal continueRequested()
     signal launchRequested()
+    // 状态文案复制（HCI H11，ADR-435，H-21）：右栏信号原样转发。
+    signal copyStatusRequested(string text)
 
     ColumnLayout {
         id: mainColumn
@@ -219,6 +221,7 @@ Item {
                 onRefreshRequested: hubLayout.refreshRequested()
                 onContinueRequested: hubLayout.continueRequested()
                 onLaunchRequested: hubLayout.launchRequested()
+                onCopyStatusRequested: function(text) { hubLayout.copyStatusRequested(text) }
             }
         }
     }
