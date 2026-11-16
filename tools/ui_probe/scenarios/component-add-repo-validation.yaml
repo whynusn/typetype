@@ -1,0 +1,114 @@
+schema: ui-probe/scenario@1
+name: component-add-repo-validation
+description: >
+  HCI H3 添加订阅输入校验（ADR-427）：空输入 / 非法 URL 点「确定」
+  不再静默关窗——_submitUrl() 写红字、不调 bridge.addRepo（以
+  _awaitingAdd/_awaitingUrl 为提交记录）；合法 https:// 与 file://
+  才提交。注意：离屏组件模式下 Dialog 打不开（无窗口附着），「确定」
+  点后对话框仍在的断言由真机截图覆盖；本场景断言校验函数与提交守卫
+  的同一状态表。file:// 是后端实支持的本地订阅形态（见 ADR-427），
+  不误拦。
+mode: component
+target: src/qml/hub/HubAddRepoDialog.qml
+root_width: 600
+root_height: 800
+wait_ms: 200
+fixtures:
+  bridge:
+    $qml: appBridge
+steps:
+  - name: 空输入提交：红字、不提交
+    action: set
+    find: {objectName: addRepoUrlField}
+    props: {text: ""}
+  - action: call
+    find: {objectName: addRepoDialog}
+    method: _submitUrl
+    expect:
+      prop_equals: {_error: "请先粘贴订阅地址", _awaitingAdd: false, _awaitingUrl: ""}
+  - name: 仓库主页地址提交：格式红字、不提交
+    action: set
+    find: {objectName: addRepoUrlField}
+    props: {text: "https://github.com/xxx/yyy"}
+  - action: call
+    find: {objectName: addRepoDialog}
+    method: _submitUrl
+    expect:
+      prop_equals:
+        _error: "地址格式不对：订阅地址一般以 https:// 开头、以 ott-repo.json 结尾，你粘贴的是不是仓库主页地址？"
+        _awaitingAdd: false
+  - name: http 地址提交：格式红字、不提交
+    action: set
+    find: {objectName: addRepoUrlField}
+    props: {text: "http://example.com/ott-repo.json"}
+  - action: call
+    find: {objectName: addRepoDialog}
+    method: _submitUrl
+    expect:
+      prop_equals:
+        _error: "地址格式不对：订阅地址一般以 https:// 开头、以 ott-repo.json 结尾，你粘贴的是不是仓库主页地址？"
+        _awaitingAdd: false
+  - name: 改到合法地址：红字即清
+    action: set
+    find: {objectName: addRepoUrlField}
+    props: {text: "https://example.com/ott-repo.json"}
+  - action: assert
+    find: {objectName: addRepoDialog}
+    expect:
+      prop_equals: {_error: ""}
+  - name: 合法 https 提交：记下地址与守卫
+    action: call
+    find: {objectName: addRepoDialog}
+    method: _submitUrl
+    expect:
+      prop_equals:
+        _error: ""
+        _awaitingAdd: true
+        _awaitingUrl: "https://example.com/ott-repo.json"
+  - name: 重置提交守卫，验下一路
+    action: set
+    find: {objectName: addRepoDialog}
+    props: {_awaitingAdd: false, _awaitingUrl: ""}
+  - name: 末尾斜杠的合法地址提交
+    action: set
+    find: {objectName: addRepoUrlField}
+    props: {text: "https://example.com/ott-repo.json/"}
+  - action: call
+    find: {objectName: addRepoDialog}
+    method: _submitUrl
+    expect:
+      prop_equals:
+        _awaitingAdd: true
+        _awaitingUrl: "https://example.com/ott-repo.json/"
+  - name: 重置提交守卫，验 file:// 路
+    action: set
+    find: {objectName: addRepoDialog}
+    props: {_awaitingAdd: false, _awaitingUrl: ""}
+  - name: file:// 本地订阅提交：不误拦
+    action: set
+    find: {objectName: addRepoUrlField}
+    props: {text: "file:///tmp/demo/ott-repo.json"}
+  - action: call
+    find: {objectName: addRepoDialog}
+    method: _submitUrl
+    expect:
+      prop_equals:
+        _awaitingAdd: true
+        _awaitingUrl: "file:///tmp/demo/ott-repo.json"
+  - name: 「确定」按钮文案与「取消」按钮在位
+    # 注意：不 assert count——Dialog 的 footer 在对象树里经 contentItem
+    # 与 popup 铬两条路径到达，同一按钮会被遍历到两次（harness 既有
+    # 现象，非两个按钮）；文案断言本身已锚定唯一 objectName。
+    action: assert
+    find: {objectName: addRepoOkButton}
+    expect:
+      text_equals: "确定"
+  - action: assert
+    find: {objectName: addRepoCancelButton}
+    expect:
+      text_equals: "取消"
+  - name: 全程无新增 QML 噪声
+    action: assert
+    find: {context: appBridge}
+    expect:
+      no_new_messages: true

@@ -13,6 +13,10 @@
 //     HCI H2（ADR-426）起带 url/name：页面据此查新订阅 trust_state，
 //     pending 时改发信任引导 toast。URL 输入路径的 name 为 ""，页面
 //     以 getRepos() 摘要的 name 回退）。
+//   HCI H3（ADR-427）：URL 输入提交改走 _submitUrl()——先校验再提交；
+//     对话框的「确定」按钮是自定义 footer 里的 ActionRole 按钮（见文件尾），
+//     校验不通过时不调 accept()，对话框不关闭；onAccepted 只作兜底，
+//     同样经 _submitUrl() 且有 _awaitingAdd 幂等守卫防重复提交。
 //   previewStartedRequested / previewFinishedRequested：预览请求发出 /
 //     结果到达（原置页面 repoManifestPreviewLoading 真 / 假；结果到达
 //     的信号先于 _error / _preview 回写发射，与原先置标志的顺序一致）。
@@ -28,9 +32,14 @@ import RinUI
 
 Dialog {
     id: root
+    objectName: "addRepoDialog"
     title: qsTr("添加订阅")
     modal: true
-    standardButtons: Dialog.Ok | Dialog.Cancel
+    // HCI H3（ADR-427）：不用标准按钮——标准「确定」点下即 accept()，
+    // onAccepted 里拦不住关闭（实测：accept() 在发 accepted 信号后才关窗，
+    // 信号里再 open() 也无用；见 ADR-427「已核实」）。改用自定义 footer：
+    // 「确定」是 ActionRole 按钮，校验通过才显式 accept()。
+    standardButtons: Dialog.NoButton
     property string _error: ""
     property bool _awaitingAdd: false
     property string _awaitingUrl: ""  // HCI H2：URL 输入路径待确认的订阅地址
@@ -114,6 +123,45 @@ Dialog {
         return ""
     }
 
+    // HCI H3（ADR-427）：订阅地址前端校验——空输入与格式非法在提交前拦住，
+    // 不再静默关窗。规则（见设计文档 S-03）：以 https:// 开头且以
+    // ott-repo.json 结尾（末尾斜杠先去掉，与后端 addRepo 的 rstrip("/")
+    // 同口径）。file:// 是后端实支持的本地订阅形态（见
+    // ott_repo_manifest.file:// 直读；H2 截图流程即经本对话框重订
+    // file:// 演示仓库），与 https:// 同列合法，不因“不是 https”误拦。
+    // 后端 addRepo 不做格式校验（任意非空串都入库），格式门禁只在展示层。
+    // 返回 "" 表示通过，否则返回要显示的红字文案。
+    function _urlValidationError(u) {
+        var s = (u || "").trim().replace(/\/+$/, "")
+        if (s.length === 0)
+            return qsTr("请先粘贴订阅地址")
+        if ((s.indexOf("https://") === 0 || s.indexOf("file://") === 0)
+                && s.endsWith("ott-repo.json"))
+            return ""
+        return qsTr("地址格式不对：订阅地址一般以 https:// 开头、以 ott-repo.json 结尾，你粘贴的是不是仓库主页地址？")
+    }
+
+    // HCI H3：URL 输入的唯一提交入口（「确定」按钮与输入框回车共用；
+    // onAccepted 只作兜底）。校验不过写 _error 返回 false，对话框不关闭；
+    // 通过则记 _awaitingAdd/_awaitingUrl、调 bridge.addRepo，返回 true。
+    // _awaitingAdd 为真时直接返回 true：accept() 触发的 onAccepted 会重入
+    // 本函数，守卫保证 addRepo 只发一次。
+    function _submitUrl() {
+        if (root._awaitingAdd) return true
+        var u = addRepoUrlField.text.trim()
+        var err = root._urlValidationError(u)
+        if (err !== "") {
+            root._error = err
+            return false
+        }
+        root._error = ""
+        if (!root.bridge) return false
+        root._awaitingAdd = true
+        root._awaitingUrl = u
+        root.bridge.addRepo(u)
+        return true
+    }
+
     onOpened: {
         addRepoUrlField.text = ""
         root._error = ""
@@ -123,13 +171,11 @@ Dialog {
         root._dirSubErrors = ({})
         addRepoUrlField.forceActiveFocus()
     }
+    // HCI H3：accept 的唯一入口是自定义 footer 的「确定」按钮（已校验），
+    // 此处只作兜底——其他路径触发 accept 时同样先校验再提交；对话框已在
+    // 关闭，校验失败也只写 _error，不重开（重开是失败信号的职责，见下）。
     onAccepted: {
-        var u = addRepoUrlField.text.trim()
-        if (u.length > 0 && root.bridge) {
-            root._awaitingAdd = true
-            root._awaitingUrl = u
-            root.bridge.addRepo(u)
-        }
+        root._submitUrl()
     }
 
     // 添加失败（网络/校验）→ 弹窗内提示，不关闭
@@ -205,7 +251,8 @@ Dialog {
             Layout.fillWidth: true
             typography: Typography.Body
             color: Theme.currentTheme.colors.textColor
-            text: qsTr("粘贴源仓库订阅 URL（ott-repo.json）：")
+            wrapMode: Text.Wrap
+            text: qsTr("粘贴源仓库订阅地址（以 https:// 开头，结尾是 ott-repo.json，例如 https://example.com/ott-repo.json）：")
         }
 
         TextField {
@@ -213,6 +260,16 @@ Dialog {
             objectName: "addRepoUrlField"
             Layout.fillWidth: true
             placeholderText: "https://example.com/ott-repo.json"
+            // HCI H3：回车与「确定」同一提交入口；输入改到合法后，
+            // 上次的校验红字即清（后端失败红字同理：换了地址即旧文案失效）。
+            onAccepted: {
+                if (root._submitUrl()) root.accept()
+            }
+            onTextChanged: {
+                if (root._error !== ""
+                        && root._urlValidationError(text.trim()) === "")
+                    root._error = ""
+            }
         }
 
         RowLayout {
@@ -332,6 +389,36 @@ Dialog {
             text: root._error
             wrapMode: Text.Wrap
             visible: text.length > 0
+        }
+    }
+
+    // HCI H3（ADR-427）：自定义 footer——标准按钮的「确定」点下即
+    // accept()，校验拦不住（见 Dialog 头注释）。「确定」用 ActionRole：
+    // DialogButtonBox 不会对 ActionRole 按钮自动 accept，对话框只在
+    // _submitUrl() 通过后才显式 accept()；校验不过只写 _error、不关闭。
+    // 「取消」保持 RejectRole（点下即 reject 关窗）。两按钮沿用标准
+    // delegate 的版式（各占 footer 一半宽、右对齐），「确定」保持高亮。
+    footer: DialogButtonBox {
+        id: footerBox
+
+        Button {
+            objectName: "addRepoCancelButton"
+            text: qsTr("取消")
+            Layout.alignment: Qt.AlignRight
+            Layout.preferredWidth: footerBox.availableWidth / 2
+            QQC.DialogButtonBox.buttonRole: QQC.DialogButtonBox.RejectRole
+        }
+
+        Button {
+            objectName: "addRepoOkButton"
+            text: qsTr("确定")
+            highlighted: true
+            Layout.alignment: Qt.AlignRight
+            Layout.preferredWidth: footerBox.availableWidth / 2
+            QQC.DialogButtonBox.buttonRole: QQC.DialogButtonBox.ActionRole
+            onClicked: {
+                if (root._submitUrl()) root.accept()
+            }
         }
     }
 }

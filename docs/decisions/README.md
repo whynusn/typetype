@@ -441,6 +441,7 @@
 | 424 | [D6 后续——「我的订阅」展示已下架源（taken-down 可见性）](./424-d6-followup-subscriptions-taken-down-visibility.md) | 2026-11-13 | accepted |
 | 425 | [HCI H1——订阅反馈闭环（发现页 / 目录直加）](./425-hci-h1-subscription-feedback-loop.md) | 2026-11-16 | accepted |
 | 426 | [HCI H2——信任确认引导（订阅成功后 pending 时 toast 带动作 + 「我的订阅」行内引导）](./426-hci-h2-trust-confirmation-guidance.md) | 2026-11-16 | accepted |
+| 427 | [HCI H3——添加订阅输入校验（空/非法 URL 前端拦截，对话框不再静默关闭）](./427-hci-h3-add-repo-input-validation.md) | 2026-11-16 | accepted |
 
 ---
 

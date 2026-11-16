@@ -14,6 +14,13 @@ _error / _preview 回写发射，与原先置页面预览加载标志的顺序�
 HCI H2（ADR-426）起成功信号带 (url, name)，页面据此查新订阅
 trust_state，pending 时改发信任引导 toast；URL 输入路径的 name
 为空，页面以 getRepos() 摘要的 name 回退。
+HCI H3（ADR-427）：URL 输入提交改走 _submitUrl()（先校验再提交）；
+对话框不用标准按钮——标准「确定」点下即 accept()，onAccepted 里
+拦不住关闭（实测，见 ADR-427），改用自定义 footer：ActionRole 的
+「确定」按钮校验通过才显式 accept()；校验规则：空 →「请先粘贴订阅
+地址」，非 https:///file:// 开头或不以 ott-repo.json 结尾 → 格式红字；
+file:// 是后端实支持的本地订阅形态，不误拦；末尾斜杠先去掉（与后端
+addRepo 的 rstrip("/") 同口径）。
 
 注意：这只是接口契约测试，不能替代冒烟/真机验收；QML 真实加载
 由 tests/ui_probe 冒烟覆盖。
@@ -57,7 +64,11 @@ def test_component_is_dialog_with_own_state_and_bridge():
     assert "Dialog {" in code
     assert "id: root" in code
     assert 'title: qsTr("添加订阅")' in code
-    assert "standardButtons: Dialog.Ok | Dialog.Cancel" in code
+    # HCI H3：不用标准按钮（标准「确定」点下即 accept，校验拦不住），
+    # 改用自定义 footer；对话框根给 objectName 供 ui_probe 场景锚定。
+    assert "standardButtons: Dialog.NoButton" in code
+    assert "standardButtons: Dialog.Ok | Dialog.Cancel" not in code
+    assert 'objectName: "addRepoDialog"' in code
     for prop in (
         'property string _error: ""',
         "property bool _awaitingAdd: false",
@@ -117,7 +128,8 @@ def test_component_preserves_directory_add_without_awaiting_flag():
     assert "root._subscribeDirRepo(modelData.url)" in repeater_body
     assert "_awaitingAdd = true" not in repeater_body
     assert "root.close()" not in code
-    # _awaitingAdd = true 全文件只出现一次（onAccepted 的 URL 输入路径）。
+    # _awaitingAdd = true 全文件只出现一次（_submitUrl 的 URL 输入路径，
+    # onAccepted 只作兜底重入同一函数，守卫防重复提交）。
     assert code.count("_awaitingAdd = true") == 1
     assert "root._markDirSubscribed(" in code
     # 预览结果到达的信号先于 _error / _preview 回写（与原先置标志顺序一致）。
@@ -178,8 +190,88 @@ def test_success_signal_carries_url_and_name_h2():
     code = _code(_read(COMPONENT))
     assert "function _dirRepoName(url) {" in code
     assert "root.subscriptionAddedRequested(url, root._dirRepoName(url))" in code
-    # URL 输入路径：onAccepted 记下地址，成功时带出，失败时清空。
+    # URL 输入路径：_submitUrl 记下地址，成功时带出，失败时清空。
     assert "root._awaitingUrl = u" in code
     assert "var u = root._awaitingUrl" in code
     assert 'root.subscriptionAddedRequested(u, "")' in code
     assert 'root._awaitingUrl = ""' in code
+
+
+def test_h3_url_validation_rules():
+    """HCI H3（ADR-427）：_urlValidationError 的规则——空、格式错各一则
+    人话红字；https:// + ott-repo.json 结尾通过；file:// 同列合法；
+    末尾斜杠先去掉再判（与后端 addRepo 的 rstrip("/") 同口径）。"""
+    code = _code(_read(COMPONENT))
+    assert "function _urlValidationError(u) {" in code
+    # 空输入。
+    assert 'return qsTr("请先粘贴订阅地址")' in code
+    # 格式非法：人话红字，点出“是不是仓库主页地址”并指往注册表备选
+    # （「浏览注册表」按钮本就常驻对话框内，见下）。
+    assert "地址格式不对：订阅地址一般以 https:// 开头、以 ott-repo.json 结尾" in code
+    assert "你粘贴的是不是仓库主页地址？" in code
+    # 合法形态：https:// 与 file:// 开头、ott-repo.json 结尾。
+    assert 's.indexOf("https://") === 0' in code
+    assert 's.indexOf("file://") === 0' in code
+    assert 's.endsWith("ott-repo.json")' in code
+    # 末尾斜杠先去掉。
+    assert '.replace(/\\/+$/, "")' in code
+    # 「浏览注册表」备选按钮仍在（格式错时用户可走注册表直达）。
+    assert 'text: qsTr("浏览注册表")' in code
+
+
+def test_h3_submit_path_validates_before_add_repo():
+    """HCI H3：提交唯一入口 _submitUrl()——先校验、不过写 _error 返回
+    false；通过才记守卫并调 bridge.addRepo；_awaitingAdd 幂等防重入
+    （accept() 触发的 onAccepted 会重入本函数）。"""
+    code = _code(_read(COMPONENT))
+    assert "function _submitUrl() {" in code
+    submit_at = code.index("function _submitUrl() {")
+    submit_body = code[submit_at : code.index("onOpened:", submit_at)]
+    assert "if (root._awaitingAdd) return true" in submit_body
+    assert "root._urlValidationError(u)" in submit_body
+    assert 'root._error = err' in submit_body
+    assert "return false" in submit_body
+    assert "root._awaitingAdd = true" in submit_body
+    assert "root._awaitingUrl = u" in submit_body
+    assert "root.bridge.addRepo(u)" in submit_body
+    assert "return true" in submit_body
+    # onAccepted 只作兜底：经同一函数，不再直写提交逻辑。
+    accepted_at = code.index("onAccepted: {")
+    accepted_body = code[accepted_at : code.index("}", accepted_at)]
+    assert "root._submitUrl()" in accepted_body
+    assert "addRepo(" not in accepted_body
+    # 输入框回车与「确定」同一入口。
+    field_at = code.index("id: addRepoUrlField")
+    field_body = code[field_at : code.index("RowLayout {", field_at)]
+    assert "if (root._submitUrl()) root.accept()" in field_body
+    # 输入改到合法后上次的校验红字即清。
+    assert 'root._urlValidationError(text.trim()) === ""' in field_body
+    assert 'root._error = ""' in field_body
+
+
+def test_h3_custom_footer_gates_accept():
+    """HCI H3：自定义 footer——「确定」必须是 ActionRole（Box 不会对其
+    自动 accept），校验通过才显式 accept()；「取消」保持 RejectRole；
+    两按钮文案与 objectName 供场景/截图锚定；footer 内不得出现
+    AcceptRole（否则点「确定」会绕过校验直接关窗）。"""
+    code = _code(_read(COMPONENT))
+    assert "footer: DialogButtonBox {" in code
+    footer_at = code.index("footer: DialogButtonBox {")
+    footer_body = code[footer_at:]
+    assert 'objectName: "addRepoCancelButton"' in footer_body
+    assert 'text: qsTr("取消")' in footer_body
+    assert "QQC.DialogButtonBox.buttonRole: QQC.DialogButtonBox.RejectRole" in footer_body
+    assert 'objectName: "addRepoOkButton"' in footer_body
+    assert 'text: qsTr("确定")' in footer_body
+    assert "QQC.DialogButtonBox.buttonRole: QQC.DialogButtonBox.ActionRole" in footer_body
+    assert "AcceptRole" not in footer_body
+    ok_at = footer_body.index('objectName: "addRepoOkButton"')
+    ok_body = footer_body[ok_at:]
+    assert "if (root._submitUrl()) root.accept()" in ok_body
+    # 「确定」保持高亮（沿用标准 delegate 对 AcceptRole 的强调）。
+    assert "highlighted: true" in ok_body
+    # 两按钮各占 footer 一半宽（沿用标准 delegate 版式）。
+    assert footer_body.count("Layout.preferredWidth: footerBox.availableWidth / 2") == 2
+    # 说明文字改 S-03 线框口径（人话 + 例子），超长换行不溢出。
+    assert "粘贴源仓库订阅地址（以 https:// 开头，结尾是 ott-repo.json" in code
+    assert "wrapMode: Text.Wrap" in code
