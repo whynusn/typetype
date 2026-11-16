@@ -16,6 +16,14 @@
 // bridge.addRepo（拉 manifest → 验该 hub 自己的签名 → TOFU → 用户
 // 显式确认），与目录 manifest 直加按钮的语义相同。
 //
+// 发现可找（H5，ADR-429）：搜索框 + tag 筛选 + 排序 + 「已订阅」态。
+// 过滤与排序只在展示层做（_visibleHubs 派生自 _hubs），不动
+// ott_sdk.registry.list_hubs 的后端排序口径（active 在前、
+// unmaintained 在后、按 repo_id）；「已订阅」态取自 bridge.getRepos()
+// 的 URL 集合（去重口径与 runtime_config.add_source_repo 一致：
+// 同 URL 即已订阅），按钮变禁用态「已订阅 ✓」，不再静默重订。
+// Repeater 换 ListView（H-17）：注册表 hub 数增长后只实例化可见行。
+//
 // 只读保证：本组件不调用 removeRepo / setRepoEnabled / confirmRepoTrust
 // 等任何写操作；suspended 的 hub 由后端 list_hubs 默认过滤，不到本页。
 import QtQuick 2.15
@@ -39,6 +47,13 @@ Dialog {
     // var 对象原地改写不触发绑定，改写时整体克隆重赋。
     property var _subStates: ({})
     property var _subErrors: ({})
+    // 发现可找（H5）：搜索 / tag 筛选 / 排序 / 已订阅态。
+    property string _searchText: ""
+    property string _tagFilter: ""  // "" = 全部标签
+    property string _sortMode: "endorsements"  // "endorsements" 背书最多 | "name" 名称
+    property var _subscribedUrls: ({})  // 已订阅 manifest_url 集合（bridge.getRepos）
+    property bool _filterSyncing: false  // tag 模型重建期间抑制 ComboBox 回调
+    property var _visibleHubs: root._computeVisibleHubs()
 
     // 桥接（页面以 bridge: appBridge 供给；拉取与订阅调用的接收方）。
     property var bridge: null
@@ -81,8 +96,112 @@ Dialog {
     function _subscribeButtonText(url) {
         var s = root._subState(url)
         if (s === "subscribing") return qsTr("正在订阅…")
-        if (s === "subscribed") return qsTr("已订阅 ✓")
+        if (s === "subscribed" || root._isSubscribed(url)) return qsTr("已订阅 ✓")
         return qsTr("订阅")
+    }
+
+    // ---- 发现可找（H5） ----
+    // 已订阅集合取自 bridge.getRepos() 的 url 字段（订阅摘要与
+    // reposChanged 同形）；打开时与每次订阅列表变化时刷新。getRepos
+    // 是只读快照调用，不走网络。
+    function _refreshSubscribed() {
+        var urls = ({})
+        if (root.bridge && root.bridge.getRepos) {
+            var repos = root.bridge.getRepos() || []
+            for (var i = 0; i < repos.length; i++) {
+                var u = repos[i] && repos[i].url
+                if (u) urls[u] = true
+            }
+        }
+        root._subscribedUrls = urls
+    }
+
+    // 已订阅 = 打开前就订过（_subscribedUrls）或本轮刚订成（_subState）。
+    function _isSubscribed(url) {
+        return !!((url && root._subscribedUrls[url])
+                  || root._subState(url) === "subscribed")
+    }
+
+    function _allTags() {
+        var seen = ({}), out = []
+        for (var i = 0; i < root._hubs.length; i++) {
+            var tags = root._hubs[i].tags || []
+            for (var j = 0; j < tags.length; j++) {
+                if (tags[j] && !seen[tags[j]]) { seen[tags[j]] = true; out.push(tags[j]) }
+            }
+        }
+        out.sort()
+        return out
+    }
+
+    // tag 下拉模型重建（RepoEntriesPanel 来源筛选同款）：重建期间
+    // _filterSyncing 抑制 onCurrentIndexChanged；重建后恢复当前选中
+    // 的 tag（不存在则回「全部标签」）。
+    function _rebuildTagModel() {
+        root._filterSyncing = true
+        tagFilterModel.clear()
+        tagFilterModel.append({"label": qsTr("全部标签")})
+        var tags = root._allTags()
+        var sel = 0
+        for (var i = 0; i < tags.length; i++) {
+            tagFilterModel.append({"label": tags[i]})
+            if (tags[i] === root._tagFilter) sel = i + 1
+        }
+        tagFilterCombo.currentIndex = sel
+        root._filterSyncing = false
+    }
+
+    function _matchesSearch(hub) {
+        var q = (root._searchText || "").trim().toLowerCase()
+        if (!q) return true
+        var hay = [(hub.name || ""), (hub.repo_id || ""), (hub.description || ""),
+                   (hub.maintainer || ""), (hub.tags || []).join(" "),
+                   (hub.endorsed_by || []).join(" ")]
+            .join(" ").toLowerCase()
+        return hay.indexOf(q) !== -1
+    }
+
+    // 展示层排序：字符串比较用码点序（不依赖 localeCompare 的引擎
+    // 差异，行为确定、可测）；背书并列时按名称，名称并列时按背书数。
+    function _compareHubs(a, b) {
+        var an = a.name || a.repo_id || ""
+        var bn = b.name || b.repo_id || ""
+        if (root._sortMode === "name") {
+            if (an !== bn) return an < bn ? -1 : 1
+            return (b.endorsements || 0) - (a.endorsements || 0)
+        }
+        var e = (b.endorsements || 0) - (a.endorsements || 0)
+        if (e !== 0) return e
+        if (an !== bn) return an < bn ? -1 : 1
+        return 0
+    }
+
+    // 过滤 + 排序后的可见 hub：绑定依赖 _hubs / _searchText /
+    // _tagFilter / _sortMode，任一变化即重算；返回新数组再排序，
+    // 不改 _hubs 本身。
+    function _computeVisibleHubs() {
+        var out = []
+        for (var i = 0; i < root._hubs.length; i++) {
+            var h = root._hubs[i]
+            if (root._tagFilter && (h.tags || []).indexOf(root._tagFilter) < 0) continue
+            if (!root._matchesSearch(h)) continue
+            out.push(h)
+        }
+        out.sort(root._compareHubs)
+        return out
+    }
+
+    function _isFiltering() {
+        return (root._searchText || "").trim().length > 0 || root._tagFilter.length > 0
+    }
+
+    function _clearFilters() {
+        searchField.text = ""
+        root._searchText = ""
+        root._tagFilter = ""
+        root._sortMode = "endorsements"
+        sortCombo.currentIndex = 0
+        root._rebuildTagModel()
     }
 
     function _subscribeHub(url) {
@@ -123,6 +242,8 @@ Dialog {
         root._loading = true
         root._subStates = ({})
         root._subErrors = ({})
+        root._refreshSubscribed()
+        root._rebuildTagModel()
         if (root.bridge)
             root.bridge.refreshRegistryIndex(false)
         else
@@ -145,12 +266,14 @@ Dialog {
             root._registryName = (payload && payload.name) || ""
             root._signatureStatus = (payload && payload.signature_status) || ""
             root._hubs = (payload && payload.hubs) || []
+            root._rebuildTagModel()
         }
         function onRegistryIndexFailed(message) {
             root._loading = false
             root._error = message || qsTr("注册表索引加载失败")
         }
         function onReposChanged(repos) {
+            root._refreshSubscribed()
             for (var i = 0; i < (repos || []).length; i++)
                 root._markSubscribed(repos[i].url || "")
         }
@@ -224,6 +347,85 @@ Dialog {
             visible: root._loading
         }
 
+        // 发现可找（H5）：搜索 + tag 筛选 + 排序 + 计数；过滤与排序
+        // 只在展示层做（_visibleHubs），后端 list_hubs 口径不动。
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 8
+
+            TextField {
+                id: searchField
+                objectName: "discoverySearchField"
+                Layout.fillWidth: true
+                Layout.preferredHeight: 30
+                placeholderText: qsTr("搜索名字、标签或维护者…")
+                // 去抖：发现页过滤是纯 QML 计算，200ms 合并连续输入，
+                // 与 RepoEntriesPanel 搜索同款节奏。
+                onTextChanged: searchDebounce.restart()
+
+                Timer {
+                    id: searchDebounce
+                    interval: 200
+                    onTriggered: root._searchText = searchField.text
+                }
+            }
+
+            ToolButton {
+                objectName: "discoverySearchClearButton"
+                text: qsTr("✕")
+                flat: true
+                visible: searchField.text.length > 0
+                onClicked: {
+                    searchField.text = ""
+                    root._searchText = ""
+                }
+            }
+        }
+
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 8
+
+            ListModel { id: tagFilterModel }
+
+            ComboBox {
+                id: tagFilterCombo
+                objectName: "discoveryTagFilter"
+                Layout.preferredWidth: 150
+                model: tagFilterModel
+                textRole: "label"
+                onCurrentIndexChanged: {
+                    // textRole 下 onActivated 不触发，统一走 currentIndex；
+                    // 模型重建期间（_filterSyncing）不响应（RepoEntriesPanel 同款）。
+                    if (root._filterSyncing) return
+                    if (currentIndex > 0 && currentIndex < tagFilterModel.count)
+                        root._tagFilter = tagFilterModel.get(currentIndex).label
+                    else
+                        root._tagFilter = ""
+                }
+            }
+
+            ComboBox {
+                id: sortCombo
+                objectName: "discoverySortCombo"
+                Layout.preferredWidth: 120
+                model: [qsTr("背书最多"), qsTr("名称")]
+                onCurrentIndexChanged: {
+                    root._sortMode = currentIndex === 1 ? "name" : "endorsements"
+                }
+            }
+
+            Text {
+                Layout.fillWidth: true
+                typography: Typography.Caption
+                color: Theme.currentTheme.colors.textSecondaryColor
+                elide: Text.ElideRight
+                text: root._isFiltering()
+                      ? qsTr("共 %1 个 Hub（全部 %2 个）").arg(root._visibleHubs.length).arg(root._hubs.length)
+                      : qsTr("共 %1 个 Hub").arg(root._hubs.length)
+            }
+        }
+
         Text {
             Layout.fillWidth: true
             typography: Typography.Caption
@@ -241,13 +443,47 @@ Dialog {
             visible: !root._loading && root._error.length === 0 && root._hubs.length === 0
         }
 
+        // 无匹配态（H5）：有 hub 但搜索/筛选后一条不剩，给清除筛选回头路。
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 8
+            visible: !root._loading && root._error.length === 0
+                     && root._hubs.length > 0 && root._visibleHubs.length === 0
+
+            Text {
+                Layout.fillWidth: true
+                typography: Typography.Caption
+                color: Theme.currentTheme.colors.textSecondaryColor
+                wrapMode: Text.Wrap
+                text: qsTr("没有找到符合条件的 Hub，换个关键词或清除筛选再试。")
+            }
+
+            Button {
+                objectName: "discoveryClearFiltersButton"
+                text: qsTr("清除筛选")
+                flat: true
+                onClicked: root._clearFilters()
+            }
+        }
+
         // 只读列表：每行订阅按钮只交 manifest_url 给既有订阅流程；
         // 订阅状态机（H1）：点「订阅」后行内转圈、不关对话框，成功变
         // 「已订阅 ✓」，失败行内恢复按钮 + 行下红字 + 「重试」。
-        Repeater {
-            model: root._hubs
+        // H5：Repeater 换 ListView（H-17，只实例化可见行）+ 已订阅态
+        // （H-06，_isSubscribed：打开前订过的也显示「已订阅 ✓」且不可重复点）。
+        ListView {
+            id: discoveryList
+            objectName: "discoveryHubList"
+            Layout.fillWidth: true
+            Layout.preferredHeight: Math.min(360, Math.max(120, root._visibleHubs.length * 120))
+            visible: root._visibleHubs.length > 0
+            clip: true
+            spacing: 4
+            model: root._visibleHubs
+            QQC.ScrollBar.vertical: QQC.ScrollBar { policy: QQC.ScrollBar.AsNeeded }
+
             delegate: ColumnLayout {
-                Layout.fillWidth: true
+                width: ListView.view.width
                 spacing: 2
                 property string hubUrl: modelData.manifest_url || ""
                 objectName: "discoveryHubRow"
@@ -291,7 +527,7 @@ Dialog {
                         enabled: root.bridge !== null
                                  && modelData.status !== "suspended"
                                  && root._subState(modelData.manifest_url) !== "subscribing"
-                                 && root._subState(modelData.manifest_url) !== "subscribed"
+                                 && !root._isSubscribed(modelData.manifest_url)
                         onClicked: root._subscribeHub(modelData.manifest_url)
                     }
                 }

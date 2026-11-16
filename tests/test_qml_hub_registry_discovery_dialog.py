@@ -187,6 +187,74 @@ def test_page_wires_discovery_success_trust_toast_h2():
     assert "4000" in code
 
 
+def test_discovery_findable_h5():
+    """HCI H5（ADR-429）：发现页可找——搜索 + tag 筛选 + 背书排序 +
+    「已订阅」态，Repeater 换 ListView。
+
+    过滤与排序只在展示层做（_visibleHubs 派生自 _hubs），不动后端
+    list_hubs 口径；「已订阅」态取自 bridge.getRepos() 的 URL 集合
+    （与 runtime_config.add_source_repo 的去重口径一致：同 URL 即
+    已订阅），按钮变禁用态「已订阅 ✓」，不再静默重订。
+    """
+    code = _code(_read(COMPONENT))
+    # 搜索：名字/标签/维护者 + 200ms 去抖 + 清除按钮。
+    assert "discoverySearchField" in code
+    assert "搜索名字、标签或维护者…" in code
+    assert "searchDebounce" in code and "interval: 200" in code
+    assert "discoverySearchClearButton" in code
+    # tag 筛选 + 排序 + 计数。
+    assert "discoveryTagFilter" in code
+    assert "全部标签" in code
+    assert "discoverySortCombo" in code
+    assert "背书最多" in code
+    assert "共 %1 个 Hub" in code
+    assert "共 %1 个 Hub（全部 %2 个）" in code
+    # 过滤/排序/已订阅态的函数与状态。
+    for fragment in (
+        "property string _searchText",
+        "property string _tagFilter",
+        "property string _sortMode",
+        "property var _subscribedUrls",
+        "property var _visibleHubs",
+        "_computeVisibleHubs",
+        "_matchesSearch",
+        "_compareHubs",
+        "_allTags",
+        "_rebuildTagModel",
+        "_refreshSubscribed",
+        "_isSubscribed",
+        "_clearFilters",
+        "root.bridge.getRepos()",
+    ):
+        assert fragment in code, f"missing {fragment}"
+    # 默认背书最多在前；字符串比较用码点序（不依赖 localeCompare）。
+    assert '"endorsements"' in code
+    assert "localeCompare" not in code
+    # 无匹配态 + 清除筛选回头路。
+    assert "没有找到符合条件的 Hub" in code
+    assert "discoveryClearFiltersButton" in code
+    assert "清除筛选" in code
+    # Repeater 换 ListView（H-17）：只实例化可见行；模型走 _visibleHubs。
+    assert "Repeater" not in code
+    assert 'objectName: "discoveryHubList"' in code
+    assert "model: root._visibleHubs" in code
+    assert "width: ListView.view.width" in code
+    # 已订阅态：按钮文案与禁用都以 _isSubscribed 为准（含本轮刚订成与
+    # 打开前已订两种来源）；_subState 的 "subscribed" 分支不再单列。
+    assert "root._isSubscribed(modelData.manifest_url)" in code
+    assert '_subState(modelData.manifest_url) !== "subscribed"' not in code
+    # 仍是只读展示：不调任何订阅写操作（除既有的 addRepo 订阅入口）；
+    # 排序只在展示层，后端 list_hubs 不动（本文件不引用它）。
+    for forbidden in (
+        "removeRepo(",
+        "setRepoEnabled(",
+        "confirmRepoTrust(",
+        "rejectRepoTrust(",
+        "list_hubs",
+    ):
+        assert forbidden not in code, f"discovery dialog must not use {forbidden}"
+
+
 def test_page_instantiates_dialog_and_wires_discovery_signal():
     code = _code(_read(PAGE))
     assert re.search(
