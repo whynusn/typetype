@@ -13,6 +13,7 @@ import "../helpers/SourceBadges.js" as Badges
  */
 Dialog {
     id: root
+    objectName: "sourceInfoDialog"
 
     property string authority: ""
     property string sourceLabel: ""
@@ -275,7 +276,8 @@ Dialog {
                 Layout.preferredWidth: 150
                 model: [
                     // HCI H8（ADR-432）：“跟随来源声明”是行话，换成人话；
-                    // 下方说明文字仍解释每小时/每天/每周的具体含义。
+                    // ADR-441：下方说明文字已删，选项文案自明（“仅手动”
+                    // “每小时”即含义），作用范围由单源弹窗上下文表达。
                     qsTr("按这个源自己定的频率"),
                     qsTr("仅手动"),
                     qsTr("每小时"),
@@ -289,14 +291,9 @@ Dialog {
             }
         }
 
-        Text {
-            Layout.fillWidth: true
-            typography: Typography.Caption
-            color: Theme.currentTheme.colors.textSecondaryColor
-            wrapMode: Text.Wrap
-            text: qsTr("仅手动 = 只在组头点刷新；每小时/每天/每周会在到期时后台自动检查。该设置仅对本源生效。")
-        }
-
+        // ADR-441：刷新频率说明句已删——选项文案自明（“仅手动”
+        // “每小时”即含义）；作用范围由单源弹窗上下文（标题“源详情”
+        // + 单源数据）表达。
         // 所属订阅源
         ColumnLayout {
             Layout.fillWidth: true

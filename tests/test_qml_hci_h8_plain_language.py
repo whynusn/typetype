@@ -83,11 +83,13 @@ def test_plain_language_replacements_present():
         "还没确认信任：这个订阅里的脚本类文本暂时打不开，确认后就能用"
         not in code["SubscriptionsDialog.qml"]
     )
-    # 仅 raw 地址可钉扎 → 讲清“什么地址能钉、你这个为什么不能”。
+    # 仅 raw 地址可钉扎 → ADR-441（E27）已删 H8 人话说明句：状态词
+    # 「跟随默认分支」+ 无钉扎入口即说明不可钉，截图复核。
     assert (
         "只有地址是 raw.githubusercontent.com 开头的订阅才能钉版本，"
         "你这个订阅的地址不是这种，所以钉不了。"
-    ) in code["RepoConfigDialog.qml"]
+    ) not in code["RepoConfigDialog.qml"]
+    assert 'qsTr("跟随默认分支")' in code["RepoConfigDialog.qml"]
     # L0–L3 → 静态文本 / 规则抓取 / 在线接口 / 脚本（需签名）。
     badges = code["SourceBadges.js"]
     for plain in ("静态文本", "规则抓取", "在线接口", "脚本（需签名）"):

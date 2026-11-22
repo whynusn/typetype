@@ -1,14 +1,17 @@
-"""“布局自己会说话”新主线 R4 第一遍（功能确认）+ 两下钻弹窗盘点（ADR-440）。
+"""“布局自己会说话”新主线 R4 第二遍（UI：删文字 + 改布局表达）+ 两下钻弹窗（ADR-441）。
 
-无需 Qt 的静态契约测试，分两组断言：
+沿用 ADR-440 的盘点测试文件（改名未改文件，ADR-438 同款做法）：
+盘点 pin 由 before-state 翻为消项断言，状态机断言同步到第二遍后的
+布局。无需 Qt 的静态契约测试，分两组断言：
 
 1. 状态机不断言文案：两弹窗（RepoConfigDialog 订阅源配置 /
    SourceInfoDialog 源详情）的加载 / 空 / 错 / 焦点条件仍由状态
-   属性驱动——第二遍删文字时这些条件必须原样保留；删掉的说明小
-   字由“状态词 + 按钮 / 徽章”表达，不再有文字锚点。
-2. 盘点 pin（before-state）：盘点表中 verdict 为“删”或“改布局表达”
-   的 10 条原文当前仍在代码体里（_code：去注释）；第二遍删文字时
-   逐条把 pin 翻成“不在代码体”，不许静默漏删或误删。
+   属性驱动——删掉的说明小字由“状态词 + 按钮 / 徽章”表达，不再有
+   文字锚点；拒绝态信任行只留「信任」按钮（E11），不可钉地址只剩
+   状态词「跟随默认分支」+ 无钉扎入口（E27）。
+2. 盘点消项 pin：ADR-440 表中 verdict 为“删”或“改布局表达”的
+   10 条原文已不在代码体里（_code：去注释）；例外保留 10 条与内容 /
+   状态词 / 动作按钮均未动。
 """
 
 import re
@@ -53,26 +56,41 @@ def test_repo_config_states_are_driven_by_state_properties():
         assert prop in code, f"missing {prop}"
     assert "readonly property bool _pinnable" in code
     assert "readonly property string _pinnedRef" in code
-    # 信任行：信任 / 拒绝按钮只在 pending 时出现；拒绝小字只在本次
-    # 打开内刚拒绝且状态仍是 unverified 时出现。
+    # 信任行：徽章本身就是状态表达（E8 标签已删）；信任 / 拒绝按钮
+    # 只在 pending 时成对出现，拒绝态（本次打开内刚拒绝且仍是
+    # unverified）只留「信任」按钮，拒绝按钮只在 pending 时出现。
+    assert 'objectName: "trustConfirmButton"' in code
+    assert 'objectName: "trustRejectButton"' in code
+    assert (
+        '(root._trustRejected && (root._repo.trust_state || "") === "unverified")'
+        in code
+    )
     assert 'visible: root._repo && (root._repo.trust_state || "") === "pending"' in code
-    assert "visible: root._trustRejected && root._repo" in code
     # 已下架一节只在有下架源时出现；条数由 takenDownCount 锚定。
     assert "takenDownCount" in code
     assert "visible: root._repo && root._repo.taken_down_sources" in code
     # 钉扎：输入行只在可钉扎地址出现；格式红字 / 失败红字各挂自己的
-    # 错误状态；不可钉扎说明只在不可钉时出现。
+    # 错误状态；不可钉地址不再有说明句（E27），只剩状态词
+    # 「跟随默认分支」+ 无钉扎入口。
     assert "visible: root._pinnable" in code
     assert 'visible: root._pinnable && root._pinFormatError !== ""' in code
     assert 'visible: root._pinError !== ""' in code
-    assert "visible: !root._pinnable" in code
+    assert "visible: !root._pinnable" not in code
+    assert "跟随默认分支" in code
+    # Releases 指引：问句与说明已删（E22），链接本身做成独立行内按钮。
+    assert 'objectName: "pinRefReleasesButton"' in code
+    assert "pinRefReleasesHint" not in code
+    assert 'qsTr("查看 Releases 里的可用版本")' in code
+    assert "Qt.openUrlExternally(root._releasesUrl)" in code
     # 启用开关：摘要回写时抑制 onCheckedChanged（_syncingSwitch 守卫），
     # 用户拨动才调后端。
     assert "if (!root._syncingSwitch && appBridge && root._repo)" in code
     assert "appBridge.setRepoEnabled(root.repoUrl, checked)" in code
-    # 删除：行内按钮只开确认弹窗，确认后才调后端删除并关窗。
+    # 删除：行内按钮只开确认弹窗，确认后才调后端删除并关窗；行内
+    # 后果小字已删（E28），按钮右对齐。
     assert "id: removeConfirmDialog" in code
     assert "appBridge.removeRepo(root.repoUrl)" in code
+    assert 'qsTr("删除订阅")' in code
     # 钉扎入口：格式先在前端拦（_pinFormatErrorFor），非法不调后端。
     assert "function _pinFormatErrorFor(ref)" in code
     assert "function _applyPin()" in code
@@ -90,6 +108,9 @@ def test_source_info_states_are_driven_by_state_properties():
         "property string rightsStatus",
     ):
         assert prop in code, f"missing {prop}"
+    # 对话框根 objectName（ADR-441 新增，ui_probe / 截图锚点，
+    # 与 RepoConfigDialog 的 repoConfigDialog 同款）。
+    assert 'objectName: "sourceInfoDialog"' in code
     # 权利行：来源 / 状态行只在有值时出现；许可行恒在（未知兜底）。
     assert "visible: root.rightsProvenance.length > 0" in code
     assert "visible: Badges.rightsStatusText(root.rightsStatus).length > 0" in code
@@ -97,7 +118,8 @@ def test_source_info_states_are_driven_by_state_properties():
     assert "last_checked_at" in code
     assert "last_success_at" in code
     assert "last_error" in code
-    # 刷新频率：下拉框改动经 _applyOverride 落后端；同步期间守卫。
+    # 刷新频率：下拉框改动经 _applyOverride 落后端；同步期间守卫；
+    # 频率说明句已删（F11），选项文案自明。
     assert "id: refreshModeCombo" in code
     assert "function _applyOverride(index)" in code
     assert "root._syncingOverride" in code
@@ -111,8 +133,8 @@ def test_source_info_states_are_driven_by_state_properties():
 
 
 # ---------------------------------------------------------------------------
-# 2. 盘点 pin（before-state）：ADR-440 表中“删 / 改布局表达”的原文
-#    当前仍在代码体里（第二遍收口条件；注释里的历史引用不计入）。
+# 2. 盘点消项 pin：ADR-440 表中“删 / 改布局表达”的 10 条原文
+#    已不在代码体里（第二遍收口条件；注释里的历史引用不计入）。
 # ---------------------------------------------------------------------------
 
 # (盘点编号, 文件, 原文针)——针取自 ADR-440 盘点表原文。
@@ -155,10 +177,10 @@ INVENTORY_PINS = [
 
 
 @pytest.mark.parametrize("item_id,path,needle", INVENTORY_PINS)
-def test_inventory_pin_present(item_id, path, needle):
-    """ADR-440 盘点 pin（before-state）：原文仍在代码体（第二遍再删）。"""
-    assert needle in _code(_read(path)), (
-        f"pin {item_id} 不在 {path.name}（盘点针与代码对不上？）"
+def test_inventory_pin_removed(item_id, path, needle):
+    """ADR-441 盘点消项 pin：原文已不在代码体（第二遍已删）。"""
+    assert needle not in _code(_read(path)), (
+        f"pin {item_id} 仍在 {path.name}（第二遍漏删？）"
     )
 
 

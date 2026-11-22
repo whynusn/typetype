@@ -22,9 +22,10 @@ Dialog {
     property var _repo: null      // getRepos() 匹配到的摘要
     property bool _syncingSwitch: false  // 摘要回写时抑制 Switch 的 onCheckedChanged
     // HCI H10（ADR-434）：本次打开内用户点过「拒绝」且状态仍是
-    // unverified——拒绝说明小字的显示条件。unverified 同时也是无
-    // 签名订阅的常态（与“刚拒绝”无法从摘要区分），故只用会话内
-    // 标志，不靠状态本身判断；关窗或状态回到 pending/verified 即清。
+    // unverified——ADR-441 拒绝态信任行只留「信任」按钮的显示条件。
+    // unverified 同时也是无签名订阅的常态（与“刚拒绝”无法从摘要
+    // 区分），故只用会话内标志，不靠状态本身判断；关窗或状态回到
+    // pending/verified 即清。
     property bool _trustRejected: false
     property string _pinError: ""  // 钉扎失败文案（reposLoadFailed 回写）
     property string _pinFormatError: ""  // 钉扎格式即时校验文案（输入时重算）
@@ -62,8 +63,8 @@ Dialog {
         root._repo = repo
         root._syncingSwitch = false
         // HCI H10：信任回到 pending/verified/failed，说明拒绝已是过去
-        // 的事（下次刷新重新评估又回到待确认），拒绝小字随之消失；
-        // 仍是 unverified 时保留本次会话的拒绝标志，小字继续显示。
+        // 的事（下次刷新重新评估又回到待确认），拒绝态的「信任」按钮
+        // 随之收起；仍是 unverified 时保留本次会话的拒绝标志，按钮继续显示。
         if (repo && (repo.trust_state || "") !== "unverified")
             root._trustRejected = false
         if (pinRefInput && !pinRefInput.activeFocus)
@@ -273,8 +274,9 @@ Dialog {
             border.color: _highlight ? _caution : "transparent"
             border.width: _highlight ? 1 : 0
 
-            // HCI H10（ADR-434）：信任行改 ColumnLayout——拒绝说明
-            // 小字挂在按钮行下方，与信任行同框；无小字时高度与原来一致。
+            // HCI H10（ADR-434）：信任行包一层 ColumnLayout 供高亮
+            // 矩形量高；ADR-441 删「信任状态」标签与拒绝说明小字后，
+            // 徽章与按钮本身即是状态表达，行高与原来一致。
             ColumnLayout {
                 id: trustColumn
                 anchors.fill: parent
@@ -288,12 +290,6 @@ Dialog {
                 id: trustRow
                 Layout.fillWidth: true
                 spacing: 8
-
-            Text {
-                typography: Typography.Body
-                color: Theme.currentTheme.colors.textColor
-                text: qsTr("信任状态")
-            }
 
             Rectangle {
                 Layout.preferredWidth: badgeText.implicitWidth + 12
@@ -313,9 +309,14 @@ Dialog {
 
             Item { Layout.fillWidth: true }
 
-            // TOFU pending：信任 / 拒绝
+            // TOFU pending：信任 / 拒绝；本次打开内刚拒绝且状态仍是
+            // unverified 时只留「信任」按钮（ADR-441，替代 H10 的拒绝
+            // 说明小字）：点「信任」触发刷新重评估回 pending，再点一次
+            // 即确认；拒绝只清固定公钥，下次刷新重新评估又回到待确认，
+            // 回头路由按钮本身表达，不再靠小字。
             RowLayout {
-                visible: root._repo && (root._repo.trust_state || "") === "pending"
+                visible: root._repo && (((root._repo.trust_state || "") === "pending")
+                            || (root._trustRejected && (root._repo.trust_state || "") === "unverified"))
                 spacing: 6
 
                 Button {
@@ -335,10 +336,11 @@ Dialog {
                 }
                 Button {
                     objectName: "trustRejectButton"
+                    visible: root._repo && (root._repo.trust_state || "") === "pending"
                     text: qsTr("拒绝")
                     onClicked: {
-                        // HCI H10：先立拒绝标志再调后端——拒绝说明
-                        // 小字不依赖后端回包的时序。
+                        // HCI H10：先立拒绝标志再调后端——拒绝态的
+                        // 「信任」按钮不依赖后端回包的时序。
                         root._trustRejected = true
                         if (appBridge) appBridge.rejectRepoTrust(root.repoUrl)
                     }
@@ -350,21 +352,6 @@ Dialog {
             }
             }
 
-            // HCI H10（ADR-434）：拒绝后果说明（H-19）。只在本次
-            // 打开内刚拒绝、状态仍是 unverified 时出现；文案按设计
-            // 文档 S-10 原文。回头路是真实存在的：拒绝只清固定公钥，
-            // 下次刷新重新评估又回到待确认，到时再点「信任」即可
-            // （见 ott_sdk.trust：拒绝仅对 pending 生效）。
-            Text {
-                objectName: "trustRejectedNote"
-                Layout.fillWidth: true
-                visible: root._trustRejected && root._repo
-                         && (root._repo.trust_state || "") === "unverified"
-                text: qsTr("已拒绝信任：脚本类文本不会启用，想改主意可随时点「信任」")
-                typography: Typography.Caption
-                color: Theme.currentTheme.colors.systemCautionColor
-                wrapMode: Text.Wrap
-            }
             }
         }
 
@@ -440,13 +427,8 @@ Dialog {
                     }
                 }
 
-                Text {
-                    Layout.fillWidth: true
-                    typography: Typography.Caption
-                    color: Theme.currentTheme.colors.textSecondaryColor
-                    wrapMode: Text.Wrap
-                    text: qsTr("这些源已被下架，不再提供新内容；订阅本身保留，其余源不受影响。")
-                }
+                // ADR-441：下架说明句已删——标题 + 徽章已说明“已下架”；
+                // 订阅保留由弹窗其余各节（启用 / 钉扎 / 删除仍在）表达。
             }
         }
 
@@ -471,14 +453,8 @@ Dialog {
             }
         }
 
-        Text {
-            Layout.fillWidth: true
-            typography: Typography.Caption
-            color: Theme.currentTheme.colors.textSecondaryColor
-            wrapMode: Text.Wrap
-            text: qsTr("禁用后该源不再参与聚合（已缓存文本保留，可重新启用）。")
-        }
-
+        // ADR-441：禁用后果小字已删——开关本身就是动作；禁用后果由
+        // 列表状态变化表达（截图复核：禁用后面板组态一眼可辨）。
         Rectangle {
             Layout.fillWidth: true
             Layout.preferredHeight: 1
@@ -550,17 +526,16 @@ Dialog {
                 text: root._pinFormatError
             }
 
-            // 不知道 tag：去仓库 Releases 页看已发布的版本号。
-            Text {
-                objectName: "pinRefReleasesHint"
-                Layout.fillWidth: true
+            // ADR-441：不知道 tag 时去仓库 Releases 页看已发布的版本号——
+            // 问句与说明已删，链接本身做成独立行内按钮（文字只剩动作本身）；
+            // 按钮可键盘聚焦，比富文本链接更易到达（R3）。
+            Button {
+                objectName: "pinRefReleasesButton"
+                Layout.alignment: Qt.AlignLeft
                 visible: root._pinnable && root._releasesUrl !== ""
-                typography: Typography.Caption
-                color: Theme.currentTheme.colors.textSecondaryColor
-                wrapMode: Text.Wrap
-                textFormat: Text.RichText
-                text: qsTr("不知道该填哪个 tag？<a href=\"%1\">打开这个仓库的 Releases 页面看看</a>，里面列出了可用的版本号").arg(root._releasesUrl)
-                onLinkActivated: function(link) { Qt.openUrlExternally(link) }
+                text: qsTr("查看 Releases 里的可用版本")
+                flat: true
+                onClicked: Qt.openUrlExternally(root._releasesUrl)
             }
 
             RowLayout {
@@ -575,24 +550,12 @@ Dialog {
                     onClicked: root._clearPin()
                 }
 
-                Text {
-                    Layout.fillWidth: true
-                    typography: Typography.Caption
-                    color: Theme.currentTheme.colors.textSecondaryColor
-                    wrapMode: Text.Wrap
-                    text: qsTr("清除后回到跟随订阅地址自带的分支。")
-                }
+                // ADR-441：清除说明小字已删——清除后状态词回落为
+                // 「跟随默认分支」即说明。
             }
 
-            Text {
-                Layout.fillWidth: true
-                visible: root._pinnable
-                typography: Typography.Caption
-                color: Theme.currentTheme.colors.textSecondaryColor
-                wrapMode: Text.Wrap
-                text: qsTr("钉住后，这个订阅只用你钉住的版本的内容；对方发了新版也不会自己变，想换版再来这里改。")
-            }
-
+            // ADR-441：钉扎语义小字已删——语义由「已钉扎 @x」状态词 +
+            // 钉扎 / 更新 / 清除三按钮并存表达（截图复核状态行是否读得出“冻结”含义）。
             Text {
                 Layout.fillWidth: true
                 visible: root._pinError !== ""
@@ -602,18 +565,10 @@ Dialog {
                 text: root._pinError
             }
 
-            // 不可钉扎地址：只说明原因，不给输入框（非法钉扎不在此拦，
-            // 后端 setRepoPinnedRef 同样拒绝，见 ADR-416）。
-            Text {
-                Layout.fillWidth: true
-                visible: !root._pinnable
-                typography: Typography.Caption
-                color: Theme.currentTheme.colors.textSecondaryColor
-                wrapMode: Text.Wrap
-                // HCI H8（ADR-432）：“仅 raw.githubusercontent.com 地址可钉扎”
-                // 是行话，换成人话：讲清“什么地址能钉、你这个为什么不能”。
-                text: qsTr("只有地址是 raw.githubusercontent.com 开头的订阅才能钉版本，你这个订阅的地址不是这种，所以钉不了。")
-            }
+            // 不可钉扎地址：不给输入框，钉扎入口不出现即说明不可钉；
+            // 状态词「跟随默认分支」说明结果（ADR-441 删 H8 人话说明句，
+            // 截图复核：状态行 + 无入口一眼可辨）。
+            // 非法钉扎不在此拦，后端 setRepoPinnedRef 同样拒绝，见 ADR-416。
         }
 
         Item { Layout.fillHeight: true }
@@ -629,13 +584,9 @@ Dialog {
             Layout.fillWidth: true
             spacing: 8
 
-            Text {
-                Layout.fillWidth: true
-                typography: Typography.Caption
-                color: Theme.currentTheme.colors.textSecondaryColor
-                wrapMode: Text.Wrap
-                text: qsTr("删除订阅将同时清除该源的全部已缓存文本。")
-            }
+            // ADR-441：删除行内后果小字已删（确认弹窗已完整说明同一后果，
+            // 见 E30）；按钮右对齐，危险区由位置与删除确认表达。
+            Item { Layout.fillWidth: true }
 
             Button {
                 text: qsTr("删除订阅")

@@ -163,20 +163,34 @@ def test_repo_config_taken_down_section():
     assert "root.focusTakenDown = false" in code
 
 
-def test_reject_note_and_button_tooltips():
-    """H-19：点「拒绝」后行内小字 + 信任/拒绝按钮悬停后果说明。"""
+def test_reject_state_keeps_trust_button():
+    """H-19（ADR-441 替代 H10 的拒绝说明小字）：点「拒绝」后信任行
+    只留「信任」按钮，回头路由按钮本身表达。
+
+    ADR-440 E11：拒绝说明小字已删；拒绝态（本次打开内刚拒绝且状态
+    仍是 unverified）信任行保留「信任」按钮，拒绝按钮只在 pending
+    时出现。点「信任」触发刷新重评估回 pending，再点一次即确认
+    （ott_sdk.trust：拒绝只清固定公钥，有签名 manifest 刷新即重新
+    固定回 pending；无签名源信任本无意义）。
+    """
     code = _read(REPO_CONFIG)
-    # 小字文案按设计文档 S-10 原文；只在本次打开内刚拒绝、状态仍是
-    # unverified 时出现。
-    assert 'objectName: "trustRejectedNote"' in code
-    assert 'qsTr("已拒绝信任：脚本类文本不会启用，想改主意可随时点「信任」")' in code
+    # 拒绝说明小字与锚点已删。
+    assert 'objectName: "trustRejectedNote"' not in code
+    assert (
+        'qsTr("已拒绝信任：脚本类文本不会启用，想改主意可随时点「信任」")' not in code
+    )
+    # 拒绝标志仍是会话内标志：先立标志再调后端，不依赖回包时序。
     assert "root._trustRejected" in code
-    assert "visible: root._trustRejected && root._repo" in code
-    assert '(root._repo.trust_state || "") === "unverified"' in code
-    # 拒绝按钮有测试锚点；先立标志再调后端，小字不依赖回包时序。
-    assert 'objectName: "trustRejectButton"' in code
     assert "root._trustRejected = true" in code
-    # 信任/拒绝按钮悬停说明后果。
+    # 按钮行：pending 成对出现，拒绝态只留「信任」；拒绝按钮 pending 门控。
+    assert 'objectName: "trustConfirmButton"' in code
+    assert 'objectName: "trustRejectButton"' in code
+    assert (
+        '(root._trustRejected && (root._repo.trust_state || "") === "unverified")'
+        in code
+    )
+    assert 'visible: root._repo && (root._repo.trust_state || "") === "pending"' in code
+    # 信任/拒绝按钮悬停说明后果（E10 保留，悬停提示不占版面）。
     assert 'qsTr("确认后，这个订阅里的脚本类文本就能启用")' in code
     assert 'qsTr("拒绝后，脚本类文本保持不启用；下次刷新时会重新问你")' in code
     # 关窗清标志；状态回到非 unverified 也清（下次刷新重新评估又回待确认）。

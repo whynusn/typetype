@@ -2,13 +2,15 @@ schema: ui-probe/scenario@1
 name: component-repo-config-h10
 description: >
   HCI H10 「管理订阅源」弹窗（ADR-434）：拒绝说明小字与「已下架的源」清单。
-  注意：离屏组件模式下 Dialog 打不开，摘要经 _setRepo 直接注入；对话框
-  打开行为由静态契约测试覆盖。另：组件模式下有效可见性恒为假（QQuickItem
-  的 visible 属性读的是有效可见性），场景不断言 visible，改断言数据属性
-  （_trustRejected 标志、takenDownCount 锚点、文案本身）；小字的可见绑定
-  由静态契约测试锁死。流程模拟真实时序：pending 行点「拒绝」（mock 桥接
-  是空操作，只验证 QML 侧先立标志）→ 摘要刷新回 unverified → 拒绝小字
-  的显示条件成立；状态回到 pending 后标志清掉。
+  ADR-441：拒绝说明小字已删，拒绝态信任行只留「信任」按钮，回头路
+  由按钮本身表达。注意：离屏组件模式下 Dialog 打不开，摘要经 _setRepo
+  直接注入；对话框打开行为由静态契约测试覆盖。另：组件模式下有效可见性
+  恒为假（QQuickItem 的 visible 属性读的是有效可见性），场景不断言
+  visible，改断言数据属性（_trustRejected 标志、takenDownCount 锚点、
+  按钮文案）；按钮行的可见绑定由静态契约测试锁死。流程模拟真实时序：
+  pending 行点「拒绝」（mock 桥接是空操作，只验证 QML 侧先立标志）→
+  摘要刷新回 unverified → 拒绝态只剩「信任」按钮；状态回到 pending
+  后标志清掉。
 mode: component
 target: src/qml/components/RepoConfigDialog.qml
 root_width: 420
@@ -81,17 +83,17 @@ steps:
         taken_down_sources:
           - {label: "旧诗集", authority: "static:old"}
 
-  - name: 拒绝标志仍在，拒绝小字文案按设计文档原文
+  - name: 拒绝标志仍在，拒绝态只剩「信任」按钮（ADR-441：小字已删，回头路由按钮表达）
     action: assert
     find: {objectName: repoConfigDialog}
     expect:
       prop_true: [_trustRejected]
 
-  - name: 拒绝小字文案
+  - name: 拒绝态「信任」按钮在位
     action: assert
-    find: {objectName: trustRejectedNote}
+    find: {objectName: trustConfirmButton}
     expect:
-      prop_equals: {text: "已拒绝信任：脚本类文本不会启用，想改主意可随时点「信任」"}
+      prop_equals: {text: "信任"}
 
   - name: 已下架清单在拒绝后仍在
     action: assert

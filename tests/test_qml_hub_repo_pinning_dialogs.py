@@ -3,7 +3,8 @@
 无需 Qt 的静态接口交叉检查：Bridge 必须把 ``setRepoPinnedRef`` 槽位
 暴露给 QML（D2-part1 只落了 RegistryAdapter 槽位，QML 调不到）；
 RepoConfigDialog 是钉扎的唯一写入口——展示当前钉扎值、输入新 tag、
-“更新到新 tag”/清除钉扎、失败文案、不可钉扎地址只提示不给输入框；
+“更新到新 tag”/清除钉扎、失败文案、不可钉扎地址不给输入框
+（ADR-441：状态词「跟随默认分支」+ 无钉扎入口即说明）；
 SubscriptionsDialog 每行展示 pinned_ref 徽章（改钉仍走「管理」弹窗）。
 
 注意：这只是接口契约测试，不能替代冒烟/真机验收；QML 真实加载
@@ -72,10 +73,11 @@ def test_repo_config_dialog_has_pinning_controls():
     assert "请输入要钉扎的 tag" in code
     # 输入框与摘要回写互不打断：用户正在输入时不覆盖。
     assert "!pinRefInput.activeFocus" in code
-    # 不可钉扎地址只提示，不给输入框（HCI H8：提示换成人话）。
-    assert "只有地址是 raw.githubusercontent.com 开头的订阅才能钉版本" in code
+    # 不可钉扎地址不给输入框（ADR-441：H8 人话说明句已删，状态词
+    # 「跟随默认分支」+ 无钉扎入口即说明不可钉，截图复核）。
+    assert "只有地址是 raw.githubusercontent.com 开头的订阅才能钉版本" not in code
     assert "visible: root._pinnable" in code
-    assert "visible: !root._pinnable" in code
+    assert "visible: !root._pinnable" not in code
 
 
 def test_subscriptions_dialog_shows_pinned_ref_badge():
@@ -138,15 +140,18 @@ def test_repo_config_dialog_pinning_format_validation_h7():
     )
     assert "_pinError = root._pinFormatError" in apply_body
     # Releases 指引：由订阅地址派生 github.com/<owner>/<repo>/releases，
-    # 点链接走系统浏览器打开（与 WenlaiSection 同款 Qt.openUrlExternally）。
+    # 点按钮走系统浏览器打开（与 WenlaiSection 同款 Qt.openUrlExternally）。
+    # ADR-441：问句与说明已删，链接本身做成独立行内按钮（文字只剩动作本身）。
     assert "_releasesUrl" in code
     assert "github.com" in code and "/releases" in code
     assert "Qt.openUrlExternally" in code
-    assert 'objectName: "pinRefReleasesHint"' in code
-    assert "不知道该填哪个 tag" in code
-    assert "打开这个仓库的 Releases 页面看看" in code
-    # 钉扎说明改 S-07 线框口径（钉住后只用钉住的版本，对方发新版不自变）。
-    assert "钉住后，这个订阅只用你钉住的版本的内容" in code
+    assert 'objectName: "pinRefReleasesButton"' in code
+    assert "pinRefReleasesHint" not in code
+    assert "不知道该填哪个 tag" not in code
+    assert 'qsTr("查看 Releases 里的可用版本")' in code
+    # 钉扎语义小字已删（ADR-441 E25）：语义由「已钉扎 @x」状态词 +
+    # 钉扎 / 更新 / 清除三按钮并存表达。
+    assert "钉住后，这个订阅只用你钉住的版本的内容" not in code
 
 
 def test_pinning_format_forbidden_list_matches_backend():

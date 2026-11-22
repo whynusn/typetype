@@ -27,12 +27,12 @@ steps:
         _pinnable: true
         _releasesUrl: "https://github.com/owner/repo/releases"
 
-  - name: Releases 指引在位
+  - name: Releases 指引在位（ADR-441：问句与说明已删，链接本身做成独立行内按钮）
     action: assert
-    find: {objectName: pinRefReleasesHint}
+    find: {objectName: pinRefReleasesButton}
     expect:
       prop_equals:
-        text: '不知道该填哪个 tag？<a href="https://github.com/owner/repo/releases">打开这个仓库的 Releases 页面看看</a>，里面列出了可用的版本号'
+        text: '查看 Releases 里的可用版本'
 
   - name: 含斜杠的输入：即时红字
     action: set
