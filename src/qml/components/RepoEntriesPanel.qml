@@ -57,6 +57,39 @@ Frame {
     // ---- 内部 ----
     readonly property var olModel: appBridge ? appBridge.openLibraryModel : null
     property bool _filterSyncing: false  // ComboBox 模型重建去重守卫
+    // ADR-439（R4 第三遍）：加载后焦点回归目标（"" | "refreshAll" |
+    // "errorRetry"）——刷新/重试点下后按钮禁用或隐藏，焦点会滑走；
+    // 加载结束时焦点若已不在面板内则回落到发起处。
+    property string _focusReturnTarget: ""
+
+    // ADR-439（R4 第三遍）：焦点是否还在面板的可获焦控件上——在，说
+    // 明用户加载期间已自行走开，不抢焦点；不在（滑到了面板根），才按
+    // _focusReturnTarget 回落。
+    function _panelFocusInside() {
+        return repoRefreshAll.activeFocus || searchField.activeFocus
+            || sourceFilterCombo.activeFocus || groupList.activeFocus
+            || errorRetryButton.activeFocus
+    }
+
+    // ADR-439（R4 第三遍）：加载结束后的焦点回落——刷新全部回刷新按钮；
+    // 错误重试：错还在回重试按钮，错没了回列表首行，列表也空了回空态
+    // 「添加订阅」按钮；焦点已在面板内时不做任何事。
+    function _maybeRestoreFocus() {
+        if (root._focusReturnTarget === "") return
+        var target = root._focusReturnTarget
+        root._focusReturnTarget = ""
+        if (root._panelFocusInside()) return
+        if (target === "refreshAll") {
+            repoRefreshAll.forceActiveFocus()
+        } else if (target === "errorRetry") {
+            if (errorRetryButton.visible) errorRetryButton.forceActiveFocus()
+            else if (groupList.visible && groupList.count > 0) groupList.forceActiveFocus()
+            else if (emptyAddRepoButton.visible) emptyAddRepoButton.forceActiveFocus()
+        }
+    }
+
+    // ADR-439（R4 第三遍）：加载结束 → 按 _focusReturnTarget 回落焦点。
+    onLoadingChanged: if (!root.loading) root._maybeRestoreFocus()
 
 
     Layout.fillHeight: true
@@ -258,7 +291,12 @@ Frame {
                 icon.name: "ic_fluent_arrow_sync_20_regular"
                 flat: true
                 enabled: !root.loading
-                onClicked: root.refreshRequested()
+                onClicked: {
+                    // ADR-439（R4 第三遍）：记下焦点回归目标——加载期按钮
+                    // 禁用、焦点滑走，加载结束时回落到本按钮。
+                    root._focusReturnTarget = "refreshAll"
+                    root.refreshRequested()
+                }
                 ToolTip { text: qsTr("刷新全部源"); visible: parent.hovered }
                 // HCI H9（ADR-433）：Tab 链按设计 S-09 走——搜索框 →
                 // 来源筛选 → 列表 → 组头按钮 → 底部操作；表头按钮的
@@ -1034,9 +1072,17 @@ Frame {
                 }
 
                 Button {
+                    id: errorRetryButton
+                    objectName: "repoErrorRetryButton"
                     Layout.alignment: Qt.AlignHCenter
                     text: qsTr("重试")
-                    onClicked: root.refreshRequested()
+                    onClicked: {
+                        // ADR-439（R4 第三遍）：记下焦点回归目标——错态
+                        // 按钮随加载隐藏、焦点滑走，加载结束时按结果回落
+                        // （错还在回本按钮，错没了回列表/空态按钮）。
+                        root._focusReturnTarget = "errorRetry"
+                        root.refreshRequested()
+                    }
                 }
             }
 
@@ -1065,6 +1111,7 @@ Frame {
                     Layout.alignment: Qt.AlignHCenter
                     spacing: 8
                     Button {
+                        id: emptyAddRepoButton
                         objectName: "emptyAddRepoButton"
                         text: qsTr("添加订阅")
                         onClicked: root.addRepoRequested()
@@ -1112,7 +1159,12 @@ Frame {
                     text: qsTr("清除搜索")
                     flat: true
                     visible: searchField.text.length > 0
-                    onClicked: searchField.text = ""
+                    onClicked: {
+                        searchField.text = ""
+                        // ADR-439（R4 第三遍）：按钮随清空隐藏，焦点回
+                        // 搜索框（自然的下一步是重输关键词），不让它滑走。
+                        searchField.forceActiveFocus()
+                    }
                 }
             }
         }

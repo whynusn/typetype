@@ -62,6 +62,10 @@ Dialog {
     property var _subscribedUrls: ({})  // 已订阅 manifest_url 集合（bridge.getRepos）
     property bool _filterSyncing: false  // tag 模型重建期间抑制 ComboBox 回调
     property var _visibleHubs: root._computeVisibleHubs()
+    // ADR-439（R4 第三遍）：刷新点下后焦点回归目标（"" | "refresh"）——
+    // 刷新按钮在加载期禁用，焦点会滑走；加载结束时焦点若已不在对话框
+    // 内则回落到它。
+    property string _focusReturnTarget: ""
 
     // 桥接（页面以 bridge: appBridge 供给；拉取与订阅调用的接收方）。
     property var bridge: null
@@ -219,6 +223,32 @@ Dialog {
         root.bridge.addRepo(url)
     }
 
+    // ADR-439（R4 第三遍）：键盘订阅当前行——Enter/Space 等价于点该行
+    // 「订阅」按钮；已订阅 / 正在订阅的行不做事；失败行再按一次即重试
+    // （_subscribeHub 会清掉旧错重发）。
+    function _subscribeCurrentRow() {
+        var idx = discoveryList.currentIndex
+        if (idx < 0 || idx >= root._visibleHubs.length) return
+        var hub = root._visibleHubs[idx]
+        var url = hub && hub.manifest_url
+        if (!url) return
+        if (root._subState(url) === "subscribing" || root._isSubscribed(url)) return
+        root._subscribeHub(url)
+    }
+
+    // ADR-439（R4 第三遍）：刷新结束后的焦点回归——刷新按钮在加载期
+    // 禁用，焦点会滑走；加载结束时若焦点已不在对话框的任何可获焦控件
+    // 上（滑到了对话框根），把它送回刷新按钮；焦点若在搜索框等处，
+    // 说明用户加载期间已自行走开，不抢。
+    function _maybeRestoreFocus() {
+        if (root._focusReturnTarget === "") return
+        var target = root._focusReturnTarget
+        root._focusReturnTarget = ""
+        if (searchField.activeFocus || tagFilterCombo.activeFocus
+                || sortCombo.activeFocus || discoveryList.activeFocus) return
+        if (target === "refresh") refreshButton.forceActiveFocus()
+    }
+
     function _markSubscribed(url) {
         if (root._subState(url) === "subscribing") {
             root._setSubState(url, "subscribed")
@@ -292,10 +322,14 @@ Dialog {
             root._signatureStatus = (payload && payload.signature_status) || ""
             root._hubs = (payload && payload.hubs) || []
             root._rebuildTagModel()
+            // ADR-439（R4 第三遍）：加载结束，焦点若已滑走则回落到刷新按钮。
+            root._maybeRestoreFocus()
         }
         function onRegistryIndexFailed(message) {
             root._loading = false
             root._error = root._plainRegistryError(message)
+            // ADR-439（R4 第三遍）：同上（失败态同样回落焦点）。
+            root._maybeRestoreFocus()
         }
         function onReposChanged(repos) {
             root._refreshSubscribed()
@@ -354,10 +388,15 @@ Dialog {
             }
 
             Button {
+                id: refreshButton
+                objectName: "discoveryRefreshButton"
                 text: qsTr("刷新")
                 flat: true
                 enabled: root.bridge !== null && !root._loading
                 onClicked: {
+                    // ADR-439（R4 第三遍）：记下焦点回归目标，加载结束
+                    // 时焦点若滑走则回落到本按钮。
+                    root._focusReturnTarget = "refresh"
                     root._loading = true
                     root._error = ""
                     root.bridge.refreshRegistryIndex(true)
@@ -417,6 +456,14 @@ Dialog {
                 Layout.preferredHeight: 30
                 // ADR-438（R4 第二遍，A4）：搜索框 placeholder 删了——
                 // 搜索框在筛选行首位，上下文自明。
+                // ADR-439（R4 第三遍）：Down 直接把焦点送进列表（焦点行
+                // 从首行起），与 RepoEntriesPanel 搜索框同款。
+                Keys.onDownPressed: function(event) {
+                    discoveryList.forceActiveFocus()
+                    if (discoveryList.currentIndex < 0 && discoveryList.count > 0)
+                        discoveryList.currentIndex = 0
+                    event.accepted = true
+                }
                 // 去抖：发现页过滤是纯 QML 计算，200ms 合并连续输入，
                 // 与 RepoEntriesPanel 搜索同款节奏。
                 onTextChanged: searchDebounce.restart()
@@ -436,6 +483,9 @@ Dialog {
                 onClicked: {
                     searchField.text = ""
                     root._searchText = ""
+                    // ADR-439（R4 第三遍）：按钮随清空隐藏，焦点回搜索框，
+                    // 不让它滑到对话框根。
+                    searchField.forceActiveFocus()
                 }
             }
         }
@@ -452,6 +502,9 @@ Dialog {
                 Layout.preferredWidth: 150
                 model: tagFilterModel
                 textRole: "label"
+                // ADR-439（R4 第三遍）：Tab 链 pin 住——搜索框 → 标签筛选
+                // → 排序 → 列表（默认顺序本就如此，显式写死防后续改版滑走）。
+                KeyNavigation.tab: sortCombo
                 onCurrentIndexChanged: {
                     // textRole 下 onActivated 不触发，统一走 currentIndex；
                     // 模型重建期间（_filterSyncing）不响应（RepoEntriesPanel 同款）。
@@ -468,6 +521,10 @@ Dialog {
                 objectName: "discoverySortCombo"
                 Layout.preferredWidth: 120
                 model: [qsTr("推荐最多"), qsTr("名称")]
+                // ADR-439（R4 第三遍）：排序的下一站是列表（Tab 进列表
+                // 后方向键浏览、Enter 订阅）。
+                KeyNavigation.tab: discoveryList
+                KeyNavigation.backtab: tagFilterCombo
                 onCurrentIndexChanged: {
                     root._sortMode = currentIndex === 1 ? "name" : "endorsements"
                 }
@@ -511,7 +568,12 @@ Dialog {
                 objectName: "discoveryClearFiltersButton"
                 text: qsTr("清除筛选")
                 flat: true
-                onClicked: root._clearFilters()
+                onClicked: {
+                    root._clearFilters()
+                    // ADR-439（R4 第三遍）：按钮随无匹配态消失，焦点回
+                    // 搜索框（自然的下一步是重输关键词），不让它滑走。
+                    searchField.forceActiveFocus()
+                }
             }
         }
 
@@ -531,137 +593,184 @@ Dialog {
             model: root._visibleHubs
             QQC.ScrollBar.vertical: QQC.ScrollBar { policy: QQC.ScrollBar.AsNeeded }
 
-            delegate: ColumnLayout {
+            // ADR-439（R4 第三遍）：列表键盘可达——方向键浏览（H9 只做
+            // 了面板列表，发现页列表此前只能鼠标点「订阅」）；Tab 链
+            // 排序 → 列表；焦点行从首行起。
+            keyNavigationEnabled: true
+            activeFocusOnTab: true
+            KeyNavigation.backtab: sortCombo
+            onActiveFocusChanged: {
+                if (activeFocus && currentIndex < 0 && count > 0)
+                    currentIndex = 0
+            }
+            // Enter/Space：订阅当前行（失败行再按即重试）；上下键留给
+            // keyNavigationEnabled，不另接 onUp/onDown。
+            Keys.onReturnPressed: function(event) {
+                root._subscribeCurrentRow()
+                event.accepted = true
+            }
+            Keys.onEnterPressed: function(event) {
+                root._subscribeCurrentRow()
+                event.accepted = true
+            }
+            Keys.onSpacePressed: function(event) {
+                root._subscribeCurrentRow()
+                event.accepted = true
+            }
+
+            delegate: Item {
                 width: ListView.view.width
-                spacing: 2
+                height: rowCol.implicitHeight
                 property string hubUrl: modelData.manifest_url || ""
                 objectName: "discoveryHubRow"
+                // ADR-439（R4 第三遍）：键盘焦点态（H9 面板列表同款）。
+                readonly property bool rowFocused:
+                    ListView.isCurrentItem && discoveryList.activeFocus
 
-                RowLayout {
-                    Layout.fillWidth: true
-                    spacing: 8
+                ColumnLayout {
+                    id: rowCol
+                        anchors.fill: parent
+                        spacing: 2
 
-                    Text {
+                    RowLayout {
                         Layout.fillWidth: true
-                        typography: Typography.Body
-                        color: Theme.currentTheme.colors.textColor
-                        elide: Text.ElideRight
-                        text: modelData.name || modelData.repo_id
-                    }
+                        spacing: 8
 
-                    Text {
-                        typography: Typography.Caption
-                        color: Theme.currentTheme.colors.textSecondaryColor
-                        text: root._statusText(modelData.status)
-
-                        // HCI H8（ADR-432）：状态短句“很久没更新”的完整解释
-                        // 放悬停提示（RepoEntriesPanel 失败 chip 同款写法）。
-                        ToolTip {
-                            text: qsTr("内容还能用，但可能过时")
-                            visible: statusHover.hovered && modelData.status === "unmaintained"
+                        Text {
+                            Layout.fillWidth: true
+                            typography: Typography.Body
+                            color: Theme.currentTheme.colors.textColor
+                            elide: Text.ElideRight
+                            text: modelData.name || modelData.repo_id
                         }
-                        HoverHandler { id: statusHover }
+
+                        Text {
+                            typography: Typography.Caption
+                            color: Theme.currentTheme.colors.textSecondaryColor
+                            text: root._statusText(modelData.status)
+
+                            // HCI H8（ADR-432）：状态短句“很久没更新”的完整解释
+                            // 放悬停提示（RepoEntriesPanel 失败 chip 同款写法）。
+                            ToolTip {
+                                text: qsTr("内容还能用，但可能过时")
+                                visible: statusHover.hovered && modelData.status === "unmaintained"
+                            }
+                            HoverHandler { id: statusHover }
+                        }
+
+                        Text {
+                            typography: Typography.Caption
+                            color: Theme.currentTheme.colors.textSecondaryColor
+                            // HCI H8（ADR-432）：“背书”是行话，换成人话。
+                            text: qsTr("被 %1 个 Hub 推荐").arg(modelData.endorsements || 0)
+                        }
+
+                        BusyIndicator {
+                            Layout.preferredWidth: 20
+                            Layout.preferredHeight: 20
+                            running: root._subState(modelData.manifest_url) === "subscribing"
+                            visible: running
+                        }
+
+                        Button {
+                            objectName: "discoverySubscribeButton"
+                            property string hubUrl: modelData.manifest_url || ""
+                            text: root._subscribeButtonText(modelData.manifest_url)
+                            flat: true
+                            enabled: root.bridge !== null
+                                     && modelData.status !== "suspended"
+                                     && root._subState(modelData.manifest_url) !== "subscribing"
+                                     && !root._isSubscribed(modelData.manifest_url)
+                            onClicked: root._subscribeHub(modelData.manifest_url)
+                        }
                     }
 
-                    Text {
-                        typography: Typography.Caption
-                        color: Theme.currentTheme.colors.textSecondaryColor
-                        // HCI H8（ADR-432）：“背书”是行话，换成人话。
-                        text: qsTr("被 %1 个 Hub 推荐").arg(modelData.endorsements || 0)
-                    }
+                    // 订阅失败行（H1）：红字 + 「重试」，不再把用户拽回
+                    // 「添加订阅」对话框；重试走同一 _subscribeHub。
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 8
+                        visible: root._subState(modelData.manifest_url) === "failed"
 
-                    BusyIndicator {
-                        Layout.preferredWidth: 20
-                        Layout.preferredHeight: 20
-                        running: root._subState(modelData.manifest_url) === "subscribing"
-                        visible: running
-                    }
+                        Text {
+                            Layout.fillWidth: true
+                            objectName: "discoverySubscribeError"
+                            property string hubUrl: modelData.manifest_url || ""
+                            typography: Typography.Caption
+                            color: Theme.currentTheme.colors.systemCriticalColor
+                            wrapMode: Text.Wrap
+                            text: root._subError(modelData.manifest_url)
+                        }
 
-                    Button {
-                        objectName: "discoverySubscribeButton"
-                        property string hubUrl: modelData.manifest_url || ""
-                        text: root._subscribeButtonText(modelData.manifest_url)
-                        flat: true
-                        enabled: root.bridge !== null
-                                 && modelData.status !== "suspended"
-                                 && root._subState(modelData.manifest_url) !== "subscribing"
-                                 && !root._isSubscribed(modelData.manifest_url)
-                        onClicked: root._subscribeHub(modelData.manifest_url)
+                        Button {
+                            objectName: "discoverySubscribeRetryButton"
+                            property string hubUrl: modelData.manifest_url || ""
+                            text: qsTr("重试")
+                            flat: true
+                            onClicked: root._subscribeHub(modelData.manifest_url)
+                        }
                     }
-                }
-
-                // 订阅失败行（H1）：红字 + 「重试」，不再把用户拽回
-                // 「添加订阅」对话框；重试走同一 _subscribeHub。
-                RowLayout {
-                    Layout.fillWidth: true
-                    spacing: 8
-                    visible: root._subState(modelData.manifest_url) === "failed"
 
                     Text {
                         Layout.fillWidth: true
-                        objectName: "discoverySubscribeError"
-                        property string hubUrl: modelData.manifest_url || ""
+                        typography: Typography.Caption
+                        color: Theme.currentTheme.colors.textSecondaryColor
+                        elide: Text.ElideRight
+                        text: modelData.description || ""
+                        visible: (modelData.description || "").length > 0
+                    }
+
+                    Text {
+                        Layout.fillWidth: true
+                        typography: Typography.Caption
+                        color: Theme.currentTheme.colors.textSecondaryColor
+                        elide: Text.ElideRight
+                        text: (modelData.tags || []).join(" · ")
+                        visible: (modelData.tags || []).length > 0
+                    }
+
+                    // D3-part2：背书人明细（只列验签通过的背书人 repo_id）与无效提示。
+                    // 无效背书只有计数、没有名单——不给伪造者曝光位，也不让它抬高展示数。
+                    Text {
+                        Layout.fillWidth: true
+                        typography: Typography.Caption
+                        color: Theme.currentTheme.colors.textSecondaryColor
+                        elide: Text.ElideRight
+                        // HCI H8（ADR-432）：“背书”换成“推荐”，与页头说明
+                        // “有人推荐这个 Hub”统一措辞。
+                        text: qsTr("由 %1 推荐").arg((modelData.endorsed_by || []).join("、"))
+                        visible: (modelData.endorsed_by || []).length > 0
+                    }
+
+                    Text {
+                        Layout.fillWidth: true
                         typography: Typography.Caption
                         color: Theme.currentTheme.colors.systemCriticalColor
                         wrapMode: Text.Wrap
-                        text: root._subError(modelData.manifest_url)
+                        text: qsTr("%1 条推荐未通过验证，已忽略").arg(modelData.endorsements_invalid || 0)
+                        visible: (modelData.endorsements_invalid || 0) > 0
                     }
 
-                    Button {
-                        objectName: "discoverySubscribeRetryButton"
-                        property string hubUrl: modelData.manifest_url || ""
-                        text: qsTr("重试")
-                        flat: true
-                        onClicked: root._subscribeHub(modelData.manifest_url)
+                    Text {
+                        Layout.fillWidth: true
+                        typography: Typography.Caption
+                        color: Theme.currentTheme.colors.textSecondaryColor
+                        elide: Text.ElideRight
+                        text: modelData.manifest_url || ""
                     }
                 }
 
-                Text {
-                    Layout.fillWidth: true
-                    typography: Typography.Caption
-                    color: Theme.currentTheme.colors.textSecondaryColor
-                    elide: Text.ElideRight
-                    text: modelData.description || ""
-                    visible: (modelData.description || "").length > 0
-                }
-
-                Text {
-                    Layout.fillWidth: true
-                    typography: Typography.Caption
-                    color: Theme.currentTheme.colors.textSecondaryColor
-                    elide: Text.ElideRight
-                    text: (modelData.tags || []).join(" · ")
-                    visible: (modelData.tags || []).length > 0
-                }
-
-                // D3-part2：背书人明细（只列验签通过的背书人 repo_id）与无效提示。
-                // 无效背书只有计数、没有名单——不给伪造者曝光位，也不让它抬高展示数。
-                Text {
-                    Layout.fillWidth: true
-                    typography: Typography.Caption
-                    color: Theme.currentTheme.colors.textSecondaryColor
-                    elide: Text.ElideRight
-                    // HCI H8（ADR-432）：“背书”换成“推荐”，与页头说明
-                    // “有人推荐这个 Hub”统一措辞。
-                    text: qsTr("由 %1 推荐").arg((modelData.endorsed_by || []).join("、"))
-                    visible: (modelData.endorsed_by || []).length > 0
-                }
-
-                Text {
-                    Layout.fillWidth: true
-                    typography: Typography.Caption
-                    color: Theme.currentTheme.colors.systemCriticalColor
-                    wrapMode: Text.Wrap
-                    text: qsTr("%1 条推荐未通过验证，已忽略").arg(modelData.endorsements_invalid || 0)
-                    visible: (modelData.endorsements_invalid || 0) > 0
-                }
-
-                Text {
-                    Layout.fillWidth: true
-                    typography: Typography.Caption
-                    color: Theme.currentTheme.colors.textSecondaryColor
-                    elide: Text.ElideRight
-                    text: modelData.manifest_url || ""
+                // ADR-439（R4 第三遍）：键盘焦点环——焦点行描边，与
+                // 「已订阅」禁用态区分；焦点在列表不在行内按钮上，订阅
+                // 按钮禁用时焦点不丢。
+                Rectangle {
+                    anchors.fill: parent
+                    anchors.margins: 1
+                    color: "transparent"
+                    border.width: 2
+                    border.color: Theme.currentTheme.colors.primaryColor
+                    radius: 6
+                    visible: rowFocused
                 }
             }
         }

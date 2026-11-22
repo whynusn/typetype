@@ -228,12 +228,15 @@ def test_h3_url_validation_rules():
 def test_h3_submit_path_validates_before_add_repo():
     """HCI H3：提交唯一入口 _submitUrl()——先校验、不过写 _error 返回
     false；通过才记守卫并调 bridge.addRepo；_awaitingAdd 幂等防重入
-    （accept() 触发的 onAccepted 会重入本函数）。"""
+    （accept() 触发的 onAccepted 会重入本函数）。ADR-439（R4 第三遍）：
+    等待中返回 false——提交中的回车/确定不再触发 accept()，对话框
+    不会在提交未决时被二次 accept 关掉；防重入语义不变（仍只发一次
+    addRepo）。"""
     code = _code(_read(COMPONENT))
     assert "function _submitUrl() {" in code
     submit_at = code.index("function _submitUrl() {")
     submit_body = code[submit_at : code.index("onOpened:", submit_at)]
-    assert "if (root._awaitingAdd) return true" in submit_body
+    assert "if (root._awaitingAdd) return false" in submit_body
     assert "root._urlValidationError(u)" in submit_body
     assert "root._error = err" in submit_body
     assert "return false" in submit_body

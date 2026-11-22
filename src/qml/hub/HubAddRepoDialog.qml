@@ -50,6 +50,8 @@ Dialog {
     closePolicy: QQC.Popup.CloseOnEscape
     property string _error: ""
     property bool _awaitingAdd: false
+    // ADR-439（R4 第三遍）：预览进行中——预览按钮禁用防重复点，转圈占位。
+    property bool _previewing: false
     property string _awaitingUrl: ""  // HCI H2：URL 输入路径待确认的订阅地址
     property var _preview: null
     property var _directoryRepos: []
@@ -152,10 +154,11 @@ Dialog {
     // HCI H3：URL 输入的唯一提交入口（「确定」按钮与输入框回车共用；
     // onAccepted 只作兜底）。校验不过写 _error 返回 false，对话框不关闭；
     // 通过则记 _awaitingAdd/_awaitingUrl、调 bridge.addRepo，返回 true。
-    // _awaitingAdd 为真时直接返回 true：accept() 触发的 onAccepted 会重入
-    // 本函数，守卫保证 addRepo 只发一次。
+    // _awaitingAdd 为真时直接返回 false：accept() 触发的 onAccepted 会重入
+    // 本函数，守卫保证 addRepo 只发一次；同时提交中的回车/确定不再触发
+    // accept()（ADR-439：提交中锁定，见下「确定」按钮与输入框）。
     function _submitUrl() {
-        if (root._awaitingAdd) return true
+        if (root._awaitingAdd) return false
         var u = addRepoUrlField.text.trim()
         var err = root._urlValidationError(u)
         if (err !== "") {
@@ -177,6 +180,8 @@ Dialog {
         root._directoryRepos = []
         root._dirSubStates = ({})
         root._dirSubErrors = ({})
+        // ADR-439（R4 第三遍）：每次打开都是全新提交/预览态。
+        root._previewing = false
         addRepoUrlField.forceActiveFocus()
     }
     // HCI H3：accept 的唯一入口是自定义 footer 的「确定」按钮（已校验），
@@ -237,6 +242,9 @@ Dialog {
                 root._markDirSubscribed(entries[i]._repo_url || "")
         }
         function onRepoManifestPreviewed(result) {
+            // ADR-439（R4 第三遍）：预览结果到达（成功或失败）即结束
+            // 进行中反馈，预览按钮恢复可点。
+            root._previewing = false
             root.previewFinishedRequested()
             if (result && result.error) {
                 root._error = result.error
@@ -270,6 +278,10 @@ Dialog {
             objectName: "addRepoUrlField"
             Layout.fillWidth: true
             placeholderText: "https://example.com/ott-repo.json"
+            // ADR-439（R4 第三遍）：提交中锁定输入——地址已发出，改了也
+            // 只是改个不会被提交的文本；只读仍可获焦，焦点不丢；失败重开
+            // 时 _awaitingAdd 已清零，自动恢复可编辑。
+            readOnly: root._awaitingAdd
             // HCI H3：回车与「确定」同一提交入口；输入改到合法后，
             // 上次的校验红字即清（后端失败红字同理：换了地址即旧文案失效）。
             onAccepted: {
@@ -290,13 +302,32 @@ Dialog {
                 objectName: "previewRepoButton"
                 text: qsTr("预览")
                 flat: true
+                // ADR-439（R4 第三遍）：预览进行中禁用，防重复点（H1 订阅
+                // 按钮同款防重入）；结果到达即恢复（见 onRepoManifestPreviewed）。
                 enabled: addRepoUrlField.text.trim().length > 0 && root.bridge !== null
+                         && !root._previewing
                 onClicked: {
                     root._error = ""
                     root._preview = null
                     root._directoryRepos = []
+                    root._previewing = true
                     root.previewStartedRequested()
                     root.bridge.previewRepoManifest(addRepoUrlField.text.trim())
+                }
+            }
+
+            // ADR-439（R4 第三遍）：预览进行中的转圈——占位固定 20 px，
+            // 出现/消失不推挤后面的按钮（面板组头刷新叠放同款思路）。
+            Item {
+                Layout.preferredWidth: 20
+                Layout.preferredHeight: 20
+
+                BusyIndicator {
+                    anchors.centerIn: parent
+                    width: 16
+                    height: 16
+                    running: root._previewing
+                    visible: running
                 }
             }
 
@@ -422,6 +453,10 @@ Dialog {
             objectName: "addRepoOkButton"
             text: qsTr("确定")
             highlighted: true
+            // ADR-439（R4 第三遍）：提交中禁用——防重复提交，也防提交未决
+            // 时二次 accept 把对话框关掉；失败重开时 _awaitingAdd 已清零，
+            // 自动恢复可点。
+            enabled: !root._awaitingAdd
             Layout.alignment: Qt.AlignRight
             Layout.preferredWidth: footerBox.availableWidth / 2
             QQC.DialogButtonBox.buttonRole: QQC.DialogButtonBox.ActionRole

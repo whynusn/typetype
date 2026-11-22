@@ -77,6 +77,24 @@ Dialog {
         root._syncing = false
     }
 
+    // ADR-439（R4 第三遍）：键盘操作当前行——Enter 打开管理；pending 行
+    // 直达信任确认（即行内「去确认」按钮的键盘等价）；其余行打开管理。
+    function _activateCurrentRow() {
+        var row = root._repos[repoList.currentIndex]
+        if (!row) return
+        root.manageRequested(row.repo_id || "", row.url || "",
+                             (row.trust_state || "") === "pending")
+    }
+
+    // ADR-439（R4 第三遍）：Space 切换当前行的启用开关——Switch 本身
+    // 不在 Tab 链里，键盘用户否则够不到它；调用与 Switch 同款
+    // setRepoEnabled（_syncing 守卫在 Switch 侧，本函数只读当前态）。
+    function _toggleCurrentRowEnabled() {
+        var row = root._repos[repoList.currentIndex]
+        if (!row || !appBridge) return
+        appBridge.setRepoEnabled(row.url || "", row.enabled !== true)
+    }
+
     onOpened: {
         if (!appBridge) return
         root._setRepos(appBridge.getRepos() || [])
@@ -104,10 +122,14 @@ Dialog {
                 text: qsTr("共 %1 个订阅").arg(root._repos.length)
             }
             Button {
+                id: subscriptionAddButton
                 objectName: "subscriptionAddButton"
                 text: qsTr("添加订阅")
                 icon.name: "ic_fluent_add_20_regular"
                 flat: true
+                // ADR-439（R4 第三遍）：Tab 链 pin 住——添加订阅 → 列表 →
+                // 关闭（默认顺序本就如此，显式写死防后续改版滑走）。
+                KeyNavigation.tab: repoList
                 onClicked: root.addRequested()
             }
         }
@@ -123,6 +145,31 @@ Dialog {
             model: root._repos
             QQC.ScrollBar.vertical: QQC.ScrollBar { policy: QQC.ScrollBar.AsNeeded }
 
+            // ADR-439（R4 第三遍）：列表键盘可达——方向键浏览（此前列表
+            // 只能鼠标点行内开关/按钮）；Tab 链添加订阅 → 列表；焦点行
+            // 从首行起。
+            keyNavigationEnabled: true
+            activeFocusOnTab: true
+            KeyNavigation.backtab: subscriptionAddButton
+            onActiveFocusChanged: {
+                if (activeFocus && repoList.currentIndex < 0 && repoList.count > 0)
+                    repoList.currentIndex = 0
+            }
+            // Enter：打开管理（pending 行直达信任确认）；Space：切换启用
+            // 开关；上下键留给 keyNavigationEnabled，不另接 onUp/onDown。
+            Keys.onReturnPressed: function(event) {
+                root._activateCurrentRow()
+                event.accepted = true
+            }
+            Keys.onEnterPressed: function(event) {
+                root._activateCurrentRow()
+                event.accepted = true
+            }
+            Keys.onSpacePressed: function(event) {
+                root._toggleCurrentRowEnabled()
+                event.accepted = true
+            }
+
             delegate: Rectangle {
                 id: row
                 objectName: "subscriptionRow"
@@ -134,6 +181,9 @@ Dialog {
                 // HCI H2：pending 行是状态短句，单行截断；「去哪确认」
                 // 由行内「去确认」按钮表达（ADR-438 删引导小字）。
                 readonly property bool isPending: (modelData.trust_state || "") === "pending"
+                // ADR-439（R4 第三遍）：键盘焦点态（H9 面板列表同款）。
+                readonly property bool rowFocused:
+                    ListView.isCurrentItem && repoList.activeFocus
                 readonly property int takenDownCount:
                     modelData.taken_down_sources ? modelData.taken_down_sources.length : 0
                 width: repoList.width
@@ -153,7 +203,13 @@ Dialog {
                     anchors.fill: parent
                     cursorShape: Qt.PointingHandCursor
                     hoverEnabled: true
-                    onClicked: root.manageRequested(row.modelData.repo_id || "", row.url, false)
+                    // ADR-439（R4 第三遍）：鼠标点行同步键盘焦点行，点后
+                    // 方向键从该行继续走（H9 面板列表同款）。
+                    onClicked: {
+                        repoList.currentIndex = index
+                        repoList.forceActiveFocus()
+                        root.manageRequested(row.modelData.repo_id || "", row.url, false)
+                    }
                 }
 
                 RowLayout {
@@ -288,6 +344,18 @@ Dialog {
                         flat: true
                         onClicked: root.manageRequested(row.modelData.repo_id || "", row.url, false)
                     }
+                }
+
+                // ADR-439（R4 第三遍）：键盘焦点环——焦点行描边（H9 面板
+                // 列表同款）；纯 Rectangle 不拦截鼠标，点按仍落在下方 MouseArea。
+                Rectangle {
+                    anchors.fill: parent
+                    anchors.margins: 1
+                    color: "transparent"
+                    border.width: 2
+                    border.color: Theme.currentTheme.colors.primaryColor
+                    radius: 6
+                    visible: row.rowFocused
                 }
             }
 
