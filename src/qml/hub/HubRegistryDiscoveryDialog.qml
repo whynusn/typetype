@@ -226,14 +226,16 @@ Dialog {
         }
     }
 
+    // ADR-438（R4 第二遍，A2）：状态词即内容，“注册表签名：”前缀是
+    // 次要标签，删掉；状态词 + 颜色表达信任状态，见页头签名行。
     function _signatureText() {
         if (root._signatureStatus === "signed-valid")
-            return qsTr("注册表签名：已验证")
+            return qsTr("已验证")
         if (root._signatureStatus === "signed-invalid")
-            return qsTr("注册表签名：无效（内容不可信，仅作参考）")
+            return qsTr("无效（内容不可信，仅作参考）")
         if (root._signatureStatus === "unsigned")
-            return qsTr("注册表签名：未签名（仅作发现参考）")
-        return qsTr("注册表签名：未知")
+            return qsTr("未签名（仅作发现参考）")
+        return qsTr("未知")
     }
 
     // HCI H8（ADR-432）：“未维护”是行话。行内状态只留短句“很久没更新”，
@@ -334,22 +336,18 @@ Dialog {
         // 下一层，再按 Esc 同样从这里关。
         Keys.onEscapePressed: function(event) { root.close(); event.accepted = true }
 
-        Text {
-            Layout.fillWidth: true
-            typography: Typography.Body
-            color: Theme.currentTheme.colors.textColor
-            wrapMode: Text.Wrap
-            text: qsTr("注册表只做发现，不做信任：列入这里只表示有人推荐这个 Hub，订阅时仍要验该 Hub 自己的签名并由你确认。")
-        }
-
+        // ADR-438（R4 第二遍，A1）：删掉页头“注册表只做发现，不做
+        // 信任”长句——信任关系由布局说：签名状态行置顶（本列第一项）
+        // 加视觉权重（Body + 主文字色），订阅确认流程本身即“验签 +
+        // 确认”。
         RowLayout {
             Layout.fillWidth: true
             spacing: 8
 
             Text {
                 Layout.fillWidth: true
-                typography: Typography.Caption
-                color: Theme.currentTheme.colors.textSecondaryColor
+                typography: Typography.Body
+                color: Theme.currentTheme.colors.textColor
                 elide: Text.ElideRight
                 text: root._registryName + " · " + root._signatureText()
                 visible: root._registryName.length > 0
@@ -368,8 +366,10 @@ Dialog {
         }
 
         // HCI H11（ADR-435）：加载骨架（H-20）——加载态不再只有一行小字，
-        // 改为 3 行灰条占位 + 提示文案，用户一眼看出“正在加载一个列表”，
-        // 而不是“页面空了”。骨架只占位、不进 Tab 链。
+        // 改为 3 行灰条占位，用户一眼看出“正在加载一个列表”，而不是
+        // “页面空了”。ADR-438（R4 第二遍，A3）：骨架下的小字
+        // “正在加载注册表…”也删了——三根灰条已说明正在加载一个列表。
+        // 骨架只占位、不进 Tab 链。
         ColumnLayout {
             objectName: "discoveryLoadingSkeleton"
             Layout.fillWidth: true
@@ -402,13 +402,6 @@ Dialog {
                 radius: 4
                 color: Theme.currentTheme.colors.subtleSecondaryColor
             }
-
-            Text {
-                Layout.fillWidth: true
-                typography: Typography.Caption
-                color: Theme.currentTheme.colors.textSecondaryColor
-                text: qsTr("正在加载注册表…")
-            }
         }
 
         // 发现可找（H5）：搜索 + tag 筛选 + 排序 + 计数；过滤与排序
@@ -422,7 +415,8 @@ Dialog {
                 objectName: "discoverySearchField"
                 Layout.fillWidth: true
                 Layout.preferredHeight: 30
-                placeholderText: qsTr("搜索名字、标签或维护者…")
+                // ADR-438（R4 第二遍，A4）：搜索框 placeholder 删了——
+                // 搜索框在筛选行首位，上下文自明。
                 // 去抖：发现页过滤是纯 QML 计算，200ms 合并连续输入，
                 // 与 RepoEntriesPanel 搜索同款节奏。
                 onTextChanged: searchDebounce.restart()
@@ -499,28 +493,19 @@ Dialog {
             visible: text.length > 0
         }
 
-        Text {
-            Layout.fillWidth: true
-            typography: Typography.Caption
-            color: Theme.currentTheme.colors.textSecondaryColor
-            text: qsTr("注册表里暂无可展示的 Hub。")
-            visible: !root._loading && root._error.length === 0 && root._hubs.length === 0
-        }
-
+        // ADR-438（R4 第二遍，A7）：空态说明句删了——空列表 + 头行
+        // 「刷新」按钮已说明；空态本身由列表为空表达（_hubs 为空时
+        // 列表不显示，见 discoveryList 的 visible 条件）。
         // 无匹配态（H5）：有 hub 但搜索/筛选后一条不剩，给清除筛选回头路。
+        // ADR-438（R4 第二遍，A8）：解释句删了——「清除筛选」按钮本身
+        // 就是回头路；无匹配态由列表为空 + 该按钮表达。
         RowLayout {
             Layout.fillWidth: true
             spacing: 8
             visible: !root._loading && root._error.length === 0
                      && root._hubs.length > 0 && root._visibleHubs.length === 0
 
-            Text {
-                Layout.fillWidth: true
-                typography: Typography.Caption
-                color: Theme.currentTheme.colors.textSecondaryColor
-                wrapMode: Text.Wrap
-                text: qsTr("没有找到符合条件的 Hub，换个关键词或清除筛选再试。")
-            }
+            Item { Layout.fillWidth: true }
 
             Button {
                 objectName: "discoveryClearFiltersButton"

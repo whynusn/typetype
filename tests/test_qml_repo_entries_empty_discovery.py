@@ -61,12 +61,14 @@ def test_empty_state_has_three_buttons_with_discovery():
     assert "registryDiscoveryDialog" not in code
 
 
-def test_empty_state_subtitle_points_to_registry():
-    """HCI H6：空态副文案按 S-06 线框改写——不知道订什么就先去
-    注册表看看大家推荐的 Hub；旧文案不再出现。"""
+def test_empty_state_subtitle_removed_buttons_carry_the_way():
+    """HCI H6 空态：副文案已删（ADR-438 R4 第二遍，B17）——不知道订
+    什么就去注册表看看，改由三按钮本身说明去向（添加订阅 / 浏览注册表
+    / 我的订阅）；标题「暂无可用条目」是状态锚点，保留。"""
     code = _code(_read(COMPONENT))
-    assert "还没有订阅，不知道订什么？先去注册表里看看大家推荐的 Hub" in code
+    assert "还没有订阅，不知道订什么？先去注册表里看看大家推荐的 Hub" not in code
     assert 'qsTr("可在「添加订阅」中加入源仓库")' not in code
+    assert 'text: qsTr("暂无可用条目")' in code
 
 
 def test_discovery_signal_chain_to_page():

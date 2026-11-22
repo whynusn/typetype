@@ -268,16 +268,11 @@ Frame {
         }
 
         // ---- 筛选行：来源 + 搜索 ----
+        // ADR-438（R4 第二遍，B9）：「来源筛选」标签删了——下拉框位置 +
+        // 选项自明；Tab 链不变（搜索框 → 来源筛选下拉框 → 列表）。
         RowLayout {
             Layout.fillWidth: true
             spacing: 8
-
-            Text {
-                Layout.alignment: Qt.AlignVCenter
-                typography: Typography.Caption
-                color: Theme.currentTheme.colors.textSecondaryColor
-                text: qsTr("来源筛选")
-            }
 
             ListModel { id: sourceFilterModel }
 
@@ -304,7 +299,8 @@ Frame {
                 objectName: "repoSearchField"
                 Layout.fillWidth: true
                 Layout.preferredHeight: 30
-                placeholderText: qsTr("搜索标题或预览")
+                // ADR-438（R4 第二遍，B8）：搜索框 placeholder 删了——
+                // 搜索框在筛选行内，上下文自明；同发现页 A4。
                 // HCI H10（ADR-434）：RinUI TextField 自带清除按钮
                 // （clearBtn），但只在获焦时才显示——输完词点进列表后 ✕
                 // 就消失，用户想清空得先点回输入框。附录项 7 已核实：
@@ -896,22 +892,11 @@ Frame {
                                 onDoubleClicked: root.entryActivated(rowRoot.entry)
                             }
 
-                            // HCI H10（ADR-434）：双击是隐藏手势，悬停时
-                            // 告诉用户。标题与新鲜度徽章各有自己的悬停说明，
-                            // 悬停在它们上面时不抢——只在行内其余位置显示
-                            // 本提示。注意：提示的可见条件必须挂 HoverHandler
-                            // （rowHover），不能用 rowMouse.containsMouse——
-                            // MouseArea 的 containsMouse 在按下时也会置真，
-                            // 提示弹窗会在按下与松开之间弹出来吞掉松开事件，
-                            // 条目就点不中了（H10 首轮实测）；HoverHandler
-                            // 只跟鼠标移动，合成点击不触发它，标题提示同款。
-                            HoverHandler { id: rowHover }
-                            ToolTip {
-                                text: qsTr("双击直接载入跟打")
-                                visible: rowHover.hovered
-                                         && !entryTitleHover.hovered
-                                         && !freshHover.hovered
-                            }
+                            // ADR-438（R4 第二遍，B13）：行悬停“双击直接
+                            // 载入跟打”提示删了——双击行为由交互本身 + 选中
+                            // 高亮表达；双击可载入仍由右栏提示区在选中后
+                            // 补一句（见 ActionBar actionBarDoubleClickHint），
+                            // 双击手势本身不动。
 
                             // 选中指示条（左竖条，仿本地文库 Indicator）
                             Rectangle {
@@ -1017,7 +1002,8 @@ Frame {
                 }
             }
 
-            // 加载中
+            // 加载中：只有转圈——BusyIndicator 已说明加载态
+            //（ADR-438 R4 第二遍 B15：删“正在聚合开源文本...”小字）。
             ColumnLayout {
                 anchors.centerIn: parent
                 spacing: 10
@@ -1028,13 +1014,6 @@ Frame {
                     Layout.preferredWidth: 24
                     Layout.preferredHeight: 24
                     running: root.loading
-                }
-
-                Text {
-                    Layout.alignment: Qt.AlignHCenter
-                    typography: Typography.Body
-                    color: Theme.currentTheme.colors.textSecondaryColor
-                    text: qsTr("正在聚合开源文本...")
                 }
             }
 
@@ -1078,15 +1057,9 @@ Frame {
                     horizontalAlignment: Text.AlignHCenter
                 }
 
-                Text {
-                    Layout.fillWidth: true
-                    Layout.alignment: Qt.AlignHCenter
-                    typography: Typography.Caption
-                    color: Theme.currentTheme.colors.textSecondaryColor
-                    text: qsTr("还没有订阅，不知道订什么？先去注册表里看看大家推荐的 Hub")
-                    wrapMode: Text.Wrap
-                    horizontalAlignment: Text.AlignHCenter
-                }
+                // ADR-438（R4 第二遍，B17）：空态第二句提示文字删了——
+                // 标题是状态锚点，保留；三按钮本身说明去向（添加订阅 /
+                // 浏览注册表 / 我的订阅），保留。
 
                 RowLayout {
                     Layout.alignment: Qt.AlignHCenter

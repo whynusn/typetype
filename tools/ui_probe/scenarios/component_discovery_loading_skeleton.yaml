@@ -1,12 +1,11 @@
 schema: ui-probe/scenario@1
 name: component-discovery-loading-skeleton
 description: >
-  HCI H11 加载骨架（ADR-435，H-20）：发现页加载态是 3 行灰条占位 +
-  「正在加载注册表…」，不再只有一行小字。组件模式下 Dialog 打不开
-  （无窗口附着），整树有效 visible 恒假，故不断言 visible，改断言
-  骨架结构（3 根灰条在位）与加载开关（_loading 置真后骨架绑定取真
-  的那一侧仍由静态契约测试锁死 visible: root._loading）；全程无
-  QML 噪声。
+  HCI H11 加载骨架（ADR-435，H-20；ADR-438 A3）：发现页加载态是 3 行
+  灰条占位，骨架下的加载小字已删。组件模式下 Dialog 打不开（无窗口
+  附着），整树有效 visible 恒假，故不断言 visible，改断言骨架结构
+  （3 根灰条在位）与加载开关（_loading 置真后骨架绑定取真的那一侧
+  仍由静态契约测试锁死 visible: root._loading）；全程无 QML 噪声。
 mode: component
 target: src/qml/hub/HubRegistryDiscoveryDialog.qml
 root_width: 600

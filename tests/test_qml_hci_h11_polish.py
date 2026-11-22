@@ -9,7 +9,9 @@ ui-probe 场景覆盖：目标尺寸与等待文案见 app-open-library-h11-poli
 - 目标放大：开源文库列表头与组头的 28 px 按钮改 32 px（RinUI Button 下限），
   组头高 38 → 40 px（副行版 46 → 48 px），表头行高 28 → 32 px 容纳按钮；
   间距保持 8 px；本地文库的「导入文本」按钮不在本次审计范围内，不动。
-- 加载骨架：发现页加载态从一行小字改为 3 行灰条占位 + 「正在加载注册表…」；
+- 加载骨架：发现页加载态从一行小字改为 3 行灰条占位；ADR-438（R4
+  第二遍，A3）又删了骨架下的「正在加载注册表…」小字，三根灰条已
+  说明正在加载一个列表；
   联邦载文 Busy 旁加「已等 N 秒」（1 秒计时，结束清零）。
 - 状态展开：右栏状态文案从单行截断改为最多 2 行，超长截断时悬停看全文，
   错误文案旁加「复制」按钮（经信号链调 appBridge.copyToClipboard）。
@@ -74,7 +76,9 @@ def test_local_library_add_button_out_of_scope():
 
 
 def test_discovery_loading_skeleton():
-    """H-20：发现页加载态是 3 行骨架 + 提示文案，不再只有一行小字。"""
+    """H-20：发现页加载态是 3 行骨架，不再只有一行小字；ADR-438（R4
+    第二遍，A3）：骨架下的「正在加载注册表…」小字也删了，三根灰条
+    已说明正在加载一个列表。"""
     dialog = _read(DISCOVERY)
     assert 'objectName: "discoveryLoadingSkeleton"' in dialog
     assert "visible: root._loading" in dialog
@@ -83,11 +87,10 @@ def test_discovery_loading_skeleton():
     assert dialog.count('objectName: "discoverySkeletonBar"') == 3
     # 注释里提 Repeater 不算；组件实例化（Repeater {）不得出现。
     assert "Repeater {" not in dialog
-    # 提示文案仍在骨架块内（不是删掉小字只留灰条）。
+    # 加载小字已删：骨架块内只有三根灰条，不再有提示文案。
     skeleton = dialog[dialog.index('objectName: "discoveryLoadingSkeleton"') :]
-    assert 'qsTr("正在加载注册表…")' in skeleton
-    # 旧的独立加载小字不得残留（否则加载时小字与骨架叠在一起）。
-    assert dialog.count('qsTr("正在加载注册表…")') == 1
+    assert 'qsTr("正在加载注册表…")' not in skeleton
+    assert dialog.count('qsTr("正在加载注册表…")') == 0
 
 
 def test_federated_wait_seconds():

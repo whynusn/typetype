@@ -282,9 +282,10 @@ def test_h3_custom_footer_gates_accept():
     assert "highlighted: true" in ok_body
     # 两按钮各占 footer 一半宽（沿用标准 delegate 版式）。
     assert footer_body.count("Layout.preferredWidth: footerBox.availableWidth / 2") == 2
-    # 说明文字改 S-03 线框口径（人话 + 例子），超长换行不溢出。
-    assert "粘贴源仓库订阅地址（以 https:// 开头，结尾是 ott-repo.json" in code
-    assert "wrapMode: Text.Wrap" in code
+    # 说明文字已删（ADR-438 R4 第二遍，C1）：输入框上方的长句说明
+    # 不再出现，格式示例由输入框 placeholder 承载。
+    assert "粘贴源仓库订阅地址（以 https:// 开头，结尾是 ott-repo.json" not in code
+    assert 'placeholderText: "https://example.com/ott-repo.json"' in code
 
 
 def test_h6_browse_registry_is_highlighted_primary():

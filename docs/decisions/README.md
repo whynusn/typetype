@@ -452,6 +452,7 @@
 | 435 | [HCI H11——P2 polish 下（目标放大、加载骨架、状态展开、Toast 加去向）](./435-hci-h11-polish-lower.md) | 2026-11-16 | accepted |
 | 436 | [目录预览 / 发现页 / 源状态信号改 Signal(dict)（QML 读不到 Signal(object) 的 dict）](./436-preview-index-status-signals-dict.md) | 2026-11-16 | accepted |
 | 437 | [“布局自己会说话”新主线——开源文库四页盘点 + R4 第一遍（功能确认）](./437-no-labels-inventory-pass1.md) | 2026-11-23 | accepted |
+| 438 | [“布局自己会说话”新主线——R4 第二遍（删 13 条文字 + 3 条改布局表达）](./438-no-labels-pass2-ui.md) | 2026-11-23 | accepted |
 
 ---
 

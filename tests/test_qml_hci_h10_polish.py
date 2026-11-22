@@ -83,18 +83,18 @@ def test_search_clear_button_shows_whenever_text_present():
 
 
 def test_entry_row_double_click_hint():
-    """H-12：条目行悬停提示双击可载入；标题与新鲜度徽章各有自己的说明，不抢。"""
+    """H-12：条目行悬停“双击直接载入跟打”提示已删（ADR-438 R4 第二遍，
+    B13）——双击行为由交互本身 + 选中高亮表达；双击可载入仍由右栏
+    提示区在选中后补一句（见下则 actionBarDoubleClickHint），双击
+    手势本身不动。"""
     panel = _read(PANEL)
-    assert 'qsTr("双击直接载入跟打")' in panel
-    assert "!entryTitleHover.hovered" in panel
-    assert "!freshHover.hovered" in panel
+    assert 'qsTr("双击直接载入跟打")' not in panel
+    assert "HoverHandler { id: rowHover }" not in panel
     # 双击手势本身不动（仍是选中 + 直接载入）。
     assert "onDoubleClicked: root.entryActivated(rowRoot.entry)" in panel
-    # 回归锁：ToolTip 绝不能是行 MouseArea 的子项——实测 QQC2 ToolTip
-    # 挂在 MouseArea 下面会吞掉点击（条目点不中，选中失效；H10 首轮
-    # app-open-library 场景因此失败）。提示挂行根 Rectangle，且可见条件
-    # 必须走 HoverHandler（rowHover）而非 rowMouse.containsMouse——后者
-    # 在按下时也会置真，弹窗在按下与松开之间弹出来吞掉松开事件。
+    # 回归锁：行内其余 ToolTip（标题/新鲜度徽章）绝不能是行 MouseArea
+    # 的子项——实测 QQC2 ToolTip 挂在 MouseArea 下面会吞掉点击
+    # （条目点不中，选中失效；H10 首轮 app-open-library 场景因此失败）。
     mouse_area = panel[
         panel.index("id: rowMouse") : panel.index(
             "onDoubleClicked: root.entryActivated(rowRoot.entry)"
@@ -102,15 +102,6 @@ def test_entry_row_double_click_hint():
         + 60
     ]
     assert "ToolTip {" not in mouse_area
-    assert "HoverHandler { id: rowHover }" in panel
-    tip = panel[
-        panel.index('qsTr("双击直接载入跟打")') : panel.index(
-            'qsTr("双击直接载入跟打")'
-        )
-        + 200
-    ]
-    assert "rowHover.hovered" in tip
-    assert "rowMouse.containsMouse" not in tip
 
 
 def test_action_bar_double_click_hint_after_selection():

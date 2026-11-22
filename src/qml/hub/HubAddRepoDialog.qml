@@ -263,14 +263,8 @@ Dialog {
         // HCI H9（ADR-433）：Esc 关窗兜底（见发现页同款注释）。
         Keys.onEscapePressed: function(event) { root.close(); event.accepted = true }
 
-        Text {
-            Layout.fillWidth: true
-            typography: Typography.Body
-            color: Theme.currentTheme.colors.textColor
-            wrapMode: Text.Wrap
-            text: qsTr("粘贴源仓库订阅地址（以 https:// 开头，结尾是 ott-repo.json，例如 https://example.com/ott-repo.json）：")
-        }
-
+        // ADR-438（R4 第二遍，C1）：输入框上方的长句说明删了——输入框
+        // placeholder 已有格式示例（https://example.com/ott-repo.json）。
         TextField {
             id: addRepoUrlField
             objectName: "addRepoUrlField"
@@ -328,16 +322,12 @@ Dialog {
         }
 
         // 目录 manifest：列出可添加的仓库引用（不自动订阅）
+        // ADR-438（R4 第二遍，C4/D2）：目录说明句删了——目录行按钮列表
+        // 在对话框内分组出现即说明；每行按钮文案即仓库名。
         ColumnLayout {
             visible: root._directoryRepos.length > 0
             Layout.fillWidth: true
             spacing: 4
-
-            Text {
-                typography: Typography.Caption
-                color: Theme.currentTheme.colors.textSecondaryColor
-                text: qsTr("该地址是一个目录，选择要添加的仓库：")
-            }
 
             // 目录 manifest：列出可添加的仓库引用（不自动订阅）。
             // 每行订阅状态机（H1）：点后行内转圈、不关对话框，成功变

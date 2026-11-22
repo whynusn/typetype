@@ -47,7 +47,9 @@ Dialog {
         if (repo.enabled !== true) return qsTr("已禁用")
         if (repo.incompatible_reason) return qsTr("不兼容：%1").arg(repo.incompatible_reason)
         if (repo.error) return qsTr("清单拉取失败，请检查网络或地址")
-        if ((repo.trust_state || "") === "pending") return qsTr("还没确认信任：这个订阅里的脚本类文本暂时打不开，确认后就能用")
+        // ADR-438（R4 第二遍，B2）：pending 长句缩短为状态短句——
+        // “去哪确认”由行内「去确认」按钮表达，不靠文字。
+        if ((repo.trust_state || "") === "pending") return qsTr("还没确认信任")
         var n = repo.authorities ? repo.authorities.length : 0
         if (n === 0) return qsTr("清单里没有可用的源")
         // D6 后续（ADR-424）：authorities 按 manifest 全量计数（含已下架
@@ -129,15 +131,13 @@ Dialog {
                 readonly property string pinnedRef: modelData.pinned_ref || ""
                 readonly property string statusText: root.statusText(modelData)
                 readonly property string statusLevel: root.statusLevel(modelData)
-                // HCI H2（ADR-426）：pending 行加引导小字 + 「去确认」
-                // 快捷按钮，行高随之加高；非 pending 行保持原高。
+                // HCI H2：pending 行是状态短句，单行截断；「去哪确认」
+                // 由行内「去确认」按钮表达（ADR-438 删引导小字）。
                 readonly property bool isPending: (modelData.trust_state || "") === "pending"
                 readonly property int takenDownCount:
                     modelData.taken_down_sources ? modelData.taken_down_sources.length : 0
                 width: repoList.width
-                // HCI H2：pending 行状态长句可换两行 + 引导小字可换两行，
-                // 最窄 300 px 时也需 96 px 才不裁切；其余行保持 56。
-                height: row.isPending ? 96 : 56
+                height: 56
                 radius: Utils.radiusCard
                 // HCI H10（ADR-434）：整行可点——点行空白处与点「管理」
                 // 同一入口（打开 RepoConfigDialog）。MouseArea 垫在最
@@ -257,25 +257,8 @@ Dialog {
                                    : row.statusLevel === "caution"
                                      ? Theme.currentTheme.colors.systemCautionColor
                                      : Theme.currentTheme.colors.textSecondaryColor
-                            // HCI H2：pending 状态文案是大白话长句，允许换两行；
-                            // 其余状态仍是短句，单行截断。
-                            wrapMode: row.isPending ? Text.Wrap : Text.NoWrap
-                            maximumLineCount: row.isPending ? 2 : 1
-                            elide: Text.ElideRight
-                        }
-
-                        // HCI H2（ADR-426）：pending 行引导小字——告诉用户
-                        // 去哪确认（「管理」→「信任」），不用自己找。
-                        Text {
-                            objectName: "subscriptionTrustGuideText"
-                            Layout.fillWidth: true
-                            Layout.minimumWidth: 0
-                            visible: row.isPending
-                            text: qsTr("脚本源暂不启用，点「管理」→「信任」后启用")
-                            typography: Typography.Caption
-                            color: Theme.currentTheme.colors.systemCautionColor
-                            wrapMode: Text.Wrap
-                            maximumLineCount: 2
+                            wrapMode: Text.NoWrap
+                            maximumLineCount: 1
                             elide: Text.ElideRight
                         }
                     }
@@ -308,13 +291,9 @@ Dialog {
                 }
             }
 
-            Text {
-                anchors.centerIn: parent
-                visible: repoList.count === 0
-                text: qsTr("还没有订阅，点「添加订阅」加入源仓库")
-                typography: Typography.Body
-                color: Theme.currentTheme.colors.textSecondaryColor
-            }
+            // ADR-438（R4 第二遍，B5）：空态说明句删了——头行「添加订阅」
+            // 按钮已在；空态本身由列表为空表达（repoList.count === 0
+            // 时无行可显示）。
         }
     }
 }

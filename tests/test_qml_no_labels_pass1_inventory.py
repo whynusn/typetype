@@ -1,14 +1,14 @@
-"""“布局自己会说话”新主线 R4 第一遍（功能确认）+ 盘点 pin（ADR-437）。
+"""“布局自己会说话”新主线 R4 第二遍（UI：删文字 + 改布局表达，ADR-438）。
 
 无需 Qt 的静态契约测试，分两组断言：
 
 1. 状态机不断言文案：四页（发现页 / 订阅管理 / 添加订阅弹窗 /
-   目录预览）的加载 / 空 / 错三种状态由状态属性驱动，可见性条件
-   挂在状态上——第二遍删文字时这些条件必须原样保留。
-2. 盘点 pin（before-state）：ADR-437 盘点表中 verdict 为“删”或
-   “改布局表达”的每条原文当前仍在文件里。第二遍每删一条，就在
-   此表里消一项（删 pin）；pin 全部消完即第二遍收口。不许静默漏删
-   或误删——删文字必须经过这张表。
+   目录预览）的加载 / 空 / 错三种状态仍由状态属性驱动——第二遍
+   删文字时这些条件必须原样保留；删掉的空态文字由“列表为空 +
+   头行按钮”表达，不再有文字锚点。
+2. 盘点消项（ADR-437 pin 的反面）：盘点表中 verdict 为“删”或
+   “改布局表达”的 16 条原文在代码体（_code：去注释）里必须全部
+   消失；注释里引用旧文案只作历史说明，不计入。任一条残留即失败。
 """
 
 import re
@@ -39,6 +39,8 @@ def _code(source: str) -> str:
 
 # ---------------------------------------------------------------------------
 # 1. 状态机：加载 / 空 / 错由状态属性驱动（断言状态，不断言文案）
+#    （第二遍删掉的空态文字不再有文字锚点；空态由列表为空 + 头行
+#    按钮表达，故此处改断列表的可见条件与按钮在位。）
 # ---------------------------------------------------------------------------
 
 
@@ -52,17 +54,21 @@ def test_discovery_states_are_driven_by_state_properties():
         "property string _signatureStatus",
     ):
         assert prop in code, f"missing {prop}"
-    # 加载骨架只在加载态出现；空态只在“不加载、无错、零 hub”时出现；
-    # 无匹配态只在“有 hub 但可见为零”时出现；错误行只在有错时出现。
+    # 加载骨架只在加载态出现；错误行只在有错时出现；无匹配行只在
+    # “有 hub 但可见为零”时出现；空态（A7 删文字后）由列表为空表达。
     assert "visible: root._loading" in code
-    assert (
-        "visible: !root._loading && root._error.length === 0 && root._hubs.length === 0"
-        in code
-    )
     assert "root._visibleHubs.length === 0" in code
     assert "visible: text.length > 0" in code
+    assert "visible: root._visibleHubs.length > 0" in code
     # 订阅状态机三态：subscribing / subscribed / failed，失败行挂状态。
     assert 'visible: root._subState(modelData.manifest_url) === "failed"' in code
+    # A1/A2：签名状态行置顶（本列第一项，在搜索框之前）加视觉权重，
+    # 信任关系由它表达，不再由长句说明。
+    assert "注册表签名：" not in code
+    sig_at = code.index('text: root._registryName + " · " + root._signatureText()')
+    assert sig_at < code.index('objectName: "discoverySearchField"')
+    sig_block = code[code.rindex("RowLayout {", 0, sig_at) : sig_at + 100]
+    assert "typography: Typography.Body" in sig_block
 
 
 def test_add_repo_states_are_driven_by_state_properties():
@@ -89,13 +95,17 @@ def test_subscriptions_states_are_driven_by_state_properties():
     assert "property var _repos" in code
     assert "function statusText(repo)" in code
     assert "function statusLevel(repo)" in code
-    # 空态只在零订阅时出现；pending 行引导与「去确认」按钮挂信任态。
-    assert "visible: repoList.count === 0" in code
+    # 空态（B5 删文字后）由列表为空 + 头行「添加订阅」按钮表达，
+    # 不再有空态文字锚点。
+    assert "还没有订阅" not in code
+    assert 'objectName: "subscriptionAddButton"' in code
+    # pending 行状态短句 + 「去确认」按钮挂信任态（引导小字已删）。
     assert "visible: row.isPending" in code
     assert (
         'readonly property bool isPending: (modelData.trust_state || "") === "pending"'
         in code
     )
+    assert "subscriptionTrustGuideText" not in code
 
 
 def test_panel_states_are_driven_by_state_properties():
@@ -110,8 +120,8 @@ def test_panel_states_are_driven_by_state_properties():
 
 
 # ---------------------------------------------------------------------------
-# 2. 盘点 pin：ADR-437 表中“删 / 改布局表达”的原文当前仍在位
-#    （第二遍每删一条即消一项 pin；pin 全部消完 = 第二遍收口）
+# 2. 盘点消项：ADR-437 表中“删 / 改布局表达”的原文在代码体里必须
+#    全部消失（第二遍收口条件；注释里的历史引用不计入）。
 # ---------------------------------------------------------------------------
 
 # (盘点编号, 文件, 原文针)——针取自 ADR-437 盘点表原文。
@@ -140,10 +150,10 @@ INVENTORY_PINS = [
 
 
 @pytest.mark.parametrize("item_id,path,needle", INVENTORY_PINS)
-def test_inventory_pin_still_present(item_id, path, needle):
-    """ADR-437 盘点 pin：原文仍在位；第二遍删文时逐条消 pin。"""
-    assert needle in _read(path), (
-        f"pin {item_id} 已不在 {path.name}（是否已删却未消 pin？）"
+def test_inventory_pin_removed(item_id, path, needle):
+    """ADR-438 盘点消项：原文已从代码体删掉（注释里的历史引用不计）。"""
+    assert needle not in _code(_read(path)), (
+        f"pin {item_id} 仍在 {path.name}（第二遍漏删？）"
     )
 
 

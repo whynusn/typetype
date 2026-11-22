@@ -75,10 +75,13 @@ def test_no_blacklisted_term_in_visible_copy():
 def test_plain_language_replacements_present():
     """对照表右列（人话）逐项在位。"""
     code = {p.name: p.read_text(encoding="utf-8") for p in SCOPE_FILES}
-    # H2 已落地（本阶段确认不重复改）：待确认信任 → 长句。
+    # H2 已落地（本阶段确认不重复改）：待确认信任 → 长句；ADR-438
+    # （R4 第二遍，B2）又把长句缩短为状态短句，引导靠行内「去确认」
+    # 按钮，不靠文字。
+    assert 'qsTr("还没确认信任")' in code["SubscriptionsDialog.qml"]
     assert (
         "还没确认信任：这个订阅里的脚本类文本暂时打不开，确认后就能用"
-        in code["SubscriptionsDialog.qml"]
+        not in code["SubscriptionsDialog.qml"]
     )
     # 仅 raw 地址可钉扎 → 讲清“什么地址能钉、你这个为什么不能”。
     assert (

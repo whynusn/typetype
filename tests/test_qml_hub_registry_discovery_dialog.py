@@ -70,8 +70,11 @@ def test_component_is_read_only_dialog_with_own_state_and_bridge():
         assert forbidden not in code, f"discovery dialog must not call {forbidden}"
     assert "root.bridge.addRepo(url)" in code
     assert "root._subscribeHub(modelData.manifest_url)" in code
-    # 发现不是信任：页内必须明示，且展示签名状态与推荐数。
-    assert "只做发现" in code
+    # 发现不是信任：页内不再靠长句说明（ADR-438 A1 删“注册表只做发现，
+    # 不做信任”），改由布局表达——签名状态行置顶加视觉权重（见
+    # test_qml_no_labels_pass1_inventory 的 A1/A2 断言），订阅仍走
+    # manifest 验签 + TOFU + 显式确认；展示签名状态与推荐数。
+    assert "只做发现" not in code
     assert "signed-valid" in code and "unsigned" in code
     assert "推荐" in code
     # D3-part2：推荐人明细与无效推荐提示（只读展示，不新增写操作）。
@@ -202,8 +205,11 @@ def test_discovery_findable_h5():
     """
     code = _code(_read(COMPONENT))
     # 搜索：名字/标签/维护者 + 200ms 去抖 + 清除按钮。
+    # ADR-438（R4 第二遍，A4）：搜索框 placeholder 删了，搜索框在
+    # 筛选行首位、上下文自明；搜索功能与去抖不动。
     assert "discoverySearchField" in code
-    assert "搜索名字、标签或维护者…" in code
+    assert "搜索名字、标签或维护者…" not in code
+    assert "placeholderText" not in code
     assert "searchDebounce" in code and "interval: 200" in code
     assert "discoverySearchClearButton" in code
     # tag 筛选 + 排序 + 计数。
@@ -235,7 +241,9 @@ def test_discovery_findable_h5():
     assert '"endorsements"' in code
     assert "localeCompare" not in code
     # 无匹配态 + 清除筛选回头路。
-    assert "没有找到符合条件的 Hub" in code
+    # ADR-438（R4 第二遍，A8）：解释句删了，「清除筛选」按钮本身就是
+    # 回头路；无匹配态由列表为空 + 该按钮表达。
+    assert "没有找到符合条件的 Hub" not in code
     assert "discoveryClearFiltersButton" in code
     assert "清除筛选" in code
     # Repeater 换 ListView（H-17）：只实例化可见行；模型走 _visibleHubs。
