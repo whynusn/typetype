@@ -451,6 +451,7 @@
 | 434 | [HCI H10——P2 polish 上（搜索清除、双击提示、订阅行可点、拒绝说明、刷新改名）](./434-hci-h10-polish-upper.md) | 2026-11-16 | accepted |
 | 435 | [HCI H11——P2 polish 下（目标放大、加载骨架、状态展开、Toast 加去向）](./435-hci-h11-polish-lower.md) | 2026-11-16 | accepted |
 | 436 | [目录预览 / 发现页 / 源状态信号改 Signal(dict)（QML 读不到 Signal(object) 的 dict）](./436-preview-index-status-signals-dict.md) | 2026-11-16 | accepted |
+| 437 | [“布局自己会说话”新主线——开源文库四页盘点 + R4 第一遍（功能确认）](./437-no-labels-inventory-pass1.md) | 2026-11-23 | accepted |
 
 ---
 
