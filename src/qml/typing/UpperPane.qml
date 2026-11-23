@@ -88,6 +88,10 @@ QQC.Pane {
             // 同 LowerPane：命名上屏区，供自动化验收稳定指认
             objectName: "typingReader"
             readOnly: true
+            // ADR-449（R4 第三遍，I18a）：只读展示区不进 Tab 链——此前停在
+            // 上面打字无事发生，Enter 还会冒泡到页面根触发暂停（误触）；
+            // 鼠标点选文本仍可聚焦（activeFocusOnTab 只去 Tab 停靠）。
+            activeFocusOnTab: false
             wrapMode: QQC.TextArea.Wrap
             textFormat: TextEdit.PlainText   // PlainText 避免 RichText 转换导致 toPlainText() 异常
             font.pixelSize: 14

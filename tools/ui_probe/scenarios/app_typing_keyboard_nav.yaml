@@ -1,0 +1,167 @@
+schema: ui-probe/scenario@1
+name: app-typing-keyboard-nav
+description: >-
+  ADR-449（R4 第三遍）：打字页键盘导航收口——历史表上下键移焦点行、
+  Enter 复制当前行；本地文本列表方向键浏览、Enter 选中进右栏；信息卡
+  Space 展开。定位全部用 objectName，不依赖文案（除断言复制 toast 与
+  展开后提示消失两处行为反馈）。
+mode: app
+wait_ms: 800
+steps:
+  - name: 打完默认范文，历史表产生一行记录
+    action: type
+    find: {objectName: typingInput}
+    text: "你好，世界。"
+    mode: ime
+
+  - name: 打完锁定输入区
+    action: assert
+    find: {context: appBridge}
+    expect:
+      prop_true: [textReadOnly]
+
+  - name: F3 重打，再打一遍范文（历史表得两行，才能验上下移动）
+    action: key
+    key: F3
+
+  - name: 第二遍打完
+    action: type
+    find: {objectName: typingInput}
+    text: "你好，世界。"
+    mode: ime
+
+  - name: 第二遍打完锁定
+    action: assert
+    find: {context: appBridge}
+    expect:
+      prop_true: [textReadOnly]
+
+  - name: 历史表获焦
+    action: call
+    find: {objectName: historyTableView}
+    method: forceActiveFocus
+
+  - name: 历史表持有键盘焦点
+    action: assert
+    find: {objectName: historyTableView}
+    expect:
+      prop_true: [activeFocus]
+
+  - name: 获焦时焦点行从首行起
+    action: assert
+    find: {objectName: historyArea}
+    expect:
+      prop_equals: {_currentRow: 0}
+
+  - name: Down → 焦点行移到第 2 行
+    action: key
+    key: Down
+
+  - action: assert
+    find: {objectName: historyArea}
+    expect:
+      prop_equals: {_currentRow: 1}
+
+  - name: Up → 焦点行回首行
+    action: key
+    key: Up
+
+  - action: assert
+    find: {objectName: historyArea}
+    expect:
+      prop_equals: {_currentRow: 0}
+
+  - name: Enter → 复制当前行成绩（toast 反馈）
+    action: key
+    key: Return
+
+  - action: assert
+    find: {text_equals: "已复制到剪贴板"}
+    expect:
+      visible: true
+
+  - name: 切到载文页
+    action: click
+    find: {text: "载文", index: 0}
+
+  - name: 本地文章列表出现
+    action: wait
+    until:
+      find: {text_equals: "文章"}
+    timeout_ms: 10000
+
+  - name: 本地列表获焦
+    action: call
+    find: {objectName: textSourceListView, index: 0}
+    method: forceActiveFocus
+
+  - name: 列表持有键盘焦点，焦点行从首行起
+    action: assert
+    find: {objectName: textSourceListView, index: 0}
+    expect:
+      prop_true: [activeFocus]
+      prop_equals: {currentIndex: 0}
+
+  - name: 首行焦点环亮（与选中态分离：只描边、不选中）
+    action: assert
+    find: {objectName: listPanelRow, index: 0}
+    expect:
+      prop_true: [rowFocused]
+
+  - name: Down → 焦点行移到第二行
+    action: key
+    key: Down
+
+  - action: assert
+    find: {objectName: textSourceListView, index: 0}
+    expect:
+      prop_equals: {currentIndex: 1}
+
+  - action: assert
+    find: {objectName: listPanelRow, index: 1}
+    expect:
+      prop_true: [rowFocused]
+
+  - action: assert
+    find: {objectName: listPanelRow, index: 0}
+    expect:
+      prop_false: [rowFocused]
+
+  - name: Enter → 选中第二行「中五百」，右栏信息卡出现
+    action: key
+    key: Return
+
+  - action: assert
+    find: {objectName: textInfoCard}
+    expect:
+      prop_equals: {title: "中五百"}
+
+  - name: 信息卡获焦
+    action: call
+    find: {objectName: textInfoCard}
+    method: forceActiveFocus
+
+  - action: assert
+    find: {objectName: textInfoCard}
+    expect:
+      prop_true: [activeFocus]
+
+  - name: Space → 信息卡展开，折叠提示消失
+    action: key
+    key: Space
+
+  - action: assert
+    find: {objectName: textInfoCard}
+    expect:
+      prop_true: [_expanded]
+
+  - action: assert
+    find: {text_equals: "点击展开查看全文"}
+    expect:
+      visible: false
+
+  - name: 全程无新增 QML 噪声
+    action: assert
+    find: {context: appBridge}
+    expect:
+      no_new_messages: true
