@@ -20,6 +20,7 @@ from src.backend.integration.sqlite_char_stats_repository import (
     SqliteCharStatsRepository,
 )
 from src.backend.presentation.adapters.char_stats_adapter import CharStatsAdapter
+from tests.sync_thread_pool import SyncThreadPool
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SECTION = REPO_ROOT / "src/qml/settings/CharStatsSyncSection.qml"
@@ -99,6 +100,7 @@ class TestGuardedToLedgerLoop:
         service = _service(tmp_path, "a.db")
         _seed_today(service)
         adapter = CharStatsAdapter(char_stats_service=service)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
 
         out = tmp_path / "guarded.json"
@@ -148,6 +150,7 @@ class TestGuardedToLedgerLoop:
 class TestLedgerFailureIsolation:
     def test_no_service_fails_without_loaded(self) -> None:
         adapter = CharStatsAdapter(char_stats_service=None)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
         adapter.loadDailyExportLedger()
         assert captured["loaded"] == []
@@ -156,6 +159,7 @@ class TestLedgerFailureIsolation:
     def test_corrupt_row_fails_without_loaded(self, tmp_path: Path) -> None:
         service = _service(tmp_path, "a.db")
         adapter = CharStatsAdapter(char_stats_service=service)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
         service.list_daily_export_ledger = lambda: {  # type: ignore[method-assign]
             "ledger_supported": True,

@@ -28,6 +28,7 @@ from src.backend.integration.sqlite_char_stats_repository import (
 )
 from src.backend.models.entity.char_daily_stat import DailyCharStat
 from src.backend.presentation.adapters.char_stats_adapter import CharStatsAdapter
+from tests.sync_thread_pool import SyncThreadPool
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SECTION = REPO_ROOT / "src/qml/settings/CharStatsSyncSection.qml"
@@ -91,6 +92,7 @@ class TestAdapterExportDailyDetail:
             ]
         )
         adapter = CharStatsAdapter(char_stats_service=service)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
         out = tmp_path / "detail.json"
 
@@ -114,6 +116,7 @@ class TestAdapterExportDailyDetail:
     def test_export_empty_range_is_empty_payload_not_failure(self, tmp_path: Path):
         service = _service(tmp_path, "b.db")
         adapter = CharStatsAdapter(char_stats_service=service)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
         out = tmp_path / "empty.json"
 
@@ -125,6 +128,7 @@ class TestAdapterExportDailyDetail:
 
     def test_no_service_and_bad_days_fail_without_export(self, tmp_path: Path):
         adapter = CharStatsAdapter(char_stats_service=None)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
         adapter.exportDailyDetail(str(tmp_path / "x.json"), 30)
         assert captured["exported"] == []
@@ -132,6 +136,7 @@ class TestAdapterExportDailyDetail:
 
         service = _service(tmp_path, "c.db")
         adapter = CharStatsAdapter(char_stats_service=service)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
         for bad in (0, 366, True, "30"):
             adapter.exportDailyDetail(str(tmp_path / "x.json"), bad)  # type: ignore[arg-type]
@@ -144,6 +149,7 @@ class TestAdapterPreviewAndImportDailyDetail:
         service = _service(tmp_path, f"src-{name}.db")
         _seed(service)
         adapter = CharStatsAdapter(char_stats_service=service)
+        adapter._thread_pool = SyncThreadPool()
         out = tmp_path / f"detail-{name}.json"
         adapter.exportDailyDetail(str(out), 30)
         return out
@@ -152,6 +158,7 @@ class TestAdapterPreviewAndImportDailyDetail:
         out = self._export_file(tmp_path, "p")
         target = _service(tmp_path, "tgt.db")
         adapter = CharStatsAdapter(char_stats_service=target)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
         today = date.today().isoformat()
 
@@ -186,6 +193,7 @@ class TestAdapterPreviewAndImportDailyDetail:
         target = _service(tmp_path, "tgt2.db")
         _seed(target)
         adapter = CharStatsAdapter(char_stats_service=target)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
         today = date.today().isoformat()
         before = {(r.char, r.char_count) for r in _rows_of(target, today)}

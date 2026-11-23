@@ -27,6 +27,7 @@ from src.backend.integration.sqlite_char_stats_repository import (
 )
 from src.backend.models.entity.char_daily_stat import DailyCharStat
 from src.backend.presentation.adapters.char_stats_adapter import CharStatsAdapter
+from tests.sync_thread_pool import SyncThreadPool
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SECTION = REPO_ROOT / "src/qml/settings/CharStatsSyncSection.qml"
@@ -189,6 +190,7 @@ class TestAdapterGuardedLoop:
         service = _service(tmp_path, "a.db")
         _seed_today(service)
         adapter = CharStatsAdapter(char_stats_service=service)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture_guarded(adapter)
 
         out = tmp_path / "guarded.json"
@@ -214,6 +216,7 @@ class TestAdapterGuardedLoop:
         fresh = _service(tmp_path, "b.db")
         _seed_today(fresh)
         fresh_adapter = CharStatsAdapter(char_stats_service=fresh)
+        fresh_adapter._thread_pool = SyncThreadPool()
         fresh_captured = _capture_guarded(fresh_adapter)
         fresh_adapter.exportDailyDetailGuarded(
             str(tmp_path / "no-such-dir" / "x.json"), 30

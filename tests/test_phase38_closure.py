@@ -25,6 +25,7 @@ from src.backend.integration.sqlite_char_stats_repository import (
 )
 from src.backend.models.entity.char_daily_stat import DailyCharStat
 from src.backend.presentation.adapters.char_stats_adapter import CharStatsAdapter
+from tests.sync_thread_pool import SyncThreadPool
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 CHART = REPO_ROOT / "src/qml/settings/DailyTrendMetricChart.qml"
@@ -147,6 +148,7 @@ class TestTotalTimeInvariants:
         service.accumulate("是", 250.0, False)
         service.flush()
         adapter = CharStatsAdapter(char_stats_service=service)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
         adapter.buildDailyTrend()
         assert captured["failed"] == []
@@ -174,6 +176,7 @@ class TestTotalTimeInvariants:
         repo = SqliteCharStatsRepository(db_path=str(tmp_path / "b.db"))
         service = CharStatsService(repository=repo)
         adapter = CharStatsAdapter(char_stats_service=service)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
         adapter.buildDailyTrend()
         # 空区间不是错误：发 loaded、days 为空，对应五图的

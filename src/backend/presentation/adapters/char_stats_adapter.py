@@ -16,20 +16,40 @@ from ...domain.services.char_daily_export_ledger import (
 from ...domain.services.char_daily_report import check_day
 from ...domain.services.char_stats_service import CharStatsService
 from ...utils.logger import log_info
-from ...workers.base_worker import start_worker
+from ...workers.base_worker import (
+    BaseWorker,
+    WorkerReleaseProxy,
+    retain_worker,
+)
 from ...workers.weak_chars_query_worker import WeakCharsQueryWorker
 from ...workers.weak_practice_worker import WeakPracticeWorker
 
 
+class _CharStatsFailure(Exception):
+    """Worker 内业务失败的信封：str 即发给 QML 的原样失败文案。
+
+    BaseWorker 的 failed 通道会加 error_prefix，业务文案须原样
+    到达信号，故任务内业务失败以本异常为信封经 succeeded 通道
+    回传，由 _dispatch 按原样发失败信号；BaseWorker 的 failed
+    只留给任务本身的意外异常（bug），前缀兜底。
+    """
+
+
 class CharStatsAdapter(QObject):
+    # ADR-459（I15a）：除 loadWeakChars / generateWeakPractice
+    # （早已走 worker）外，本类全部同步入口自本轮起走 QThreadPool：
+    # 调用在 GUI 线程只做无服务守卫与派发，服务调用 + 文件读写
+    # 全在 worker 线程；成功 / 失败信号一律在主线程发出，QML
+    # 侧 busy 标志由信号清（对话框取消由桥接返回 False 清）。
+    # 同名方法在飞时新调用直接发失败信号，不排队（见 _dispatch）。
     weakestCharsLoaded = Signal(list)
     weakPracticeGenerated = Signal(dict)
     weakPracticeFailed = Signal(str)
     # 字符统计快照同步 QML 入口（Phase 7-part1，见 ADR-135）：
-    # 导出成功 / 导入成功（含干跑）/ 任一步失败。导出与导入的
-    # 文件读写在本方法内同步完成：快照是本地小文件操作，不走
-    # Worker；导入先经服务层 preview_import 干跑再真实导入，
-    # 故 imported 信号总能带上 changed_chars（新增或字段变化的字）。
+    # 导出成功 / 导入成功（含干跑）/ 任一步失败。自 ADR-459
+    # （I15a）起文件读写与服务调用走 worker（GUI 线程只派发）；
+    # 导入先经服务层 preview_import 干跑再真实导入，故
+    # imported 信号总能带上 changed_chars（新增或字段变化的字）。
     charStatsSyncExported = Signal(dict)
     charStatsSyncImported = Signal(dict)
     charStatsSyncFailed = Signal(str)
@@ -78,10 +98,10 @@ class CharStatsAdapter(QObject):
     # 按日明细传输 QML 入口（Phase 11-part2，见 ADR-163）：导出
     # 成功 / 导出失败（专用信号，不清空导入预览状态）、导入预览
     # 成功 / 导入成功 / 预览或导入失败（共用 failed 信号，与恢复
-    # 入口同款：预览与真实导入是同一确认流程的两步）。导出与
-    # 导入的文件读写在本方法内同步完成：明细是本地小文件操作，
-    # 不走 Worker；导入先经服务层 preview_daily_import 干跑，
-    # QML 确认对话框确认后才调 import_daily_detail 真实合并。
+    # 入口同款：预览与真实导入是同一确认流程的两步）。自
+    # ADR-459（I15a）起文件读写与服务调用走 worker（GUI 线程
+    # 只派发）；导入先经服务层 preview_daily_import 干跑，QML
+    # 确认对话框确认后才调 import_daily_detail 真实合并。
     charStatsDailyDetailExported = Signal(dict)
     charStatsDailyDetailExportFailed = Signal(str)
     charStatsDailyDetailImportPreviewed = Signal(dict)
@@ -226,6 +246,13 @@ class CharStatsAdapter(QObject):
     def __init__(self, char_stats_service: CharStatsService | None = None):
         super().__init__()
         self._char_stats_service = char_stats_service
+        # ADR-459：可注入线程池（测试注入同步池；生产走全局池）。
+        self._thread_pool = QThreadPool.globalInstance()
+        self._active_workers: set[BaseWorker] = set()
+        self._release_proxies: dict[int, WorkerReleaseProxy] = {}
+        # 在飞的同名方法名（_dispatch 守卫用；注意与弱字查询的
+        # bool 型 self._inflight 不同名）。
+        self._inflight_methods: set[str] = set()
         self._debounce_timer = QTimer(self)
         self._debounce_timer.setSingleShot(True)
         self._debounce_timer.setInterval(150)
@@ -236,6 +263,76 @@ class CharStatsAdapter(QObject):
         ) = None
         self._inflight = False
         self._rerun_after_inflight = False
+
+    def _start_worker(self, worker: BaseWorker) -> None:
+        """持有引用地启动 worker；finished 后释放（RegistryAdapter 同款）。
+
+        QThreadPool 提交后必须持有 Python wrapper 直到 finished，
+        否则跨线程排队的 succeeded/failed 会随机丢失（见 AGENTS.md
+        已知陷阱）。BaseWorker 已 setAutoDelete(False)，这里再加
+        适配器级持有 + 全局 retain 双保险。
+        """
+        worker.setAutoDelete(False)
+        self._active_workers.add(worker)
+        proxy = WorkerReleaseProxy(self, worker, self._release_worker)
+        self._release_proxies[id(worker)] = proxy
+        worker.signals.finished.connect(proxy.release)
+        retain_worker(worker)
+        self._thread_pool.start(worker)
+
+    def _release_worker(self, worker: BaseWorker) -> None:
+        self._active_workers.discard(worker)
+        self._release_proxies.pop(id(worker), None)
+
+    def _dispatch(
+        self,
+        method_name: str,
+        task,
+        on_success,
+        on_failed,
+    ) -> None:
+        """把一次字符统计同步入口交给 worker（ADR-459，I15a）。
+
+        task 返回成功 payload，或 raise _CharStatsFailure(原样文案)；
+        任务内意外异常走 BaseWorker failed，前缀兜底。成功 / 失败
+        信号一律经主线程发出（跨线程排队），QML 的 busy 标志由
+        信号清。同名方法已有 worker 在飞时新调用直接发失败信号
+        （“已有相同操作进行中”），不排队、不并发：快照导入是 max
+        合并、恢复是整表替换、守卫导出是查账→写盘→记账，并发同名
+        操作会互相踩状态；QML 侧 busy 标志是第一道守卫，这里是
+        第二道。finished 恒发（BaseWorker finally），守卫不卡死。
+        """
+        if method_name in self._inflight_methods:
+            on_failed("已有相同操作进行中，请稍候")
+            return
+        self._inflight_methods.add(method_name)
+
+        def _guarded():
+            try:
+                return task()
+            except _CharStatsFailure as exc:
+                return exc
+
+        worker = BaseWorker(task=_guarded, error_prefix="字符统计任务失败")
+        worker.signals.succeeded.connect(
+            lambda result: (
+                on_failed(str(result))
+                if isinstance(result, _CharStatsFailure)
+                else on_success(result)
+            )
+        )
+        worker.signals.failed.connect(on_failed)
+        worker.signals.finished.connect(
+            lambda: self._inflight_methods.discard(method_name)
+        )
+        self._start_worker(worker)
+
+    def _on_daily_detail_guarded_result(self, result) -> None:
+        kind, payload = result
+        if kind == "blocked":
+            self.charStatsDailyDetailGuardBlocked.emit(payload)
+        else:
+            self.charStatsDailyDetailGuardedExported.emit(payload)
 
     def _normalized_weights(
         self, weights: dict | None
@@ -299,7 +396,7 @@ class CharStatsAdapter(QObject):
         worker.signals.failed.connect(
             lambda msg, sig=signature: self._on_weak_chars_failed(msg, sig)
         )
-        start_worker(QThreadPool.globalInstance(), worker)
+        self._start_worker(worker)
 
     def _on_weak_practice_generated(self, data: dict) -> None:
         self.weakPracticeGenerated.emit(data)
@@ -345,7 +442,7 @@ class CharStatsAdapter(QObject):
         )
         worker.signals.succeeded.connect(self._on_weak_practice_generated)
         worker.signals.failed.connect(self._on_weak_practice_failed)
-        start_worker(QThreadPool.globalInstance(), worker)
+        self._start_worker(worker)
 
     @Slot()
     def loadWeakChars(
@@ -382,26 +479,33 @@ class CharStatsAdapter(QObject):
         if not self._char_stats_service:
             self.charStatsSyncFailed.emit("字符统计服务不可用，无法导出快照")
             return
-        try:
-            if delta:
-                payload = self._char_stats_service.prepare_delta_snapshot()
-            else:
-                payload = self._char_stats_service.export_snapshot()
-            Path(path).write_text(
-                json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
-                encoding="utf-8",
-            )
-            if delta:
-                self._char_stats_service.confirm_delta_export(payload)
-        except (OSError, ValueError) as exc:
-            self.charStatsSyncFailed.emit(f"导出快照失败：{exc}")
-            return
-        self.charStatsSyncExported.emit(
-            {
+        service = self._char_stats_service
+
+        def _task():
+            try:
+                if delta:
+                    payload = service.prepare_delta_snapshot()
+                else:
+                    payload = service.export_snapshot()
+                Path(path).write_text(
+                    json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
+                    encoding="utf-8",
+                )
+                if delta:
+                    service.confirm_delta_export(payload)
+            except (OSError, ValueError) as exc:
+                raise _CharStatsFailure(f"导出快照失败：{exc}")
+            return {
                 "kind": "delta" if delta else "full",
                 "path": path,
                 "entries": len(payload.get("entries", [])),
             }
+
+        self._dispatch(
+            "exportSnapshot",
+            _task,
+            self.charStatsSyncExported.emit,
+            self.charStatsSyncFailed.emit,
         )
 
     def importSnapshot(self, path: str, dry_run: bool = False) -> None:
@@ -418,29 +522,33 @@ class CharStatsAdapter(QObject):
         if not self._char_stats_service:
             self.charStatsSyncFailed.emit("字符统计服务不可用，无法导入快照")
             return
-        try:
-            raw = json.loads(Path(path).read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as exc:
-            self.charStatsSyncFailed.emit(f"无法读取快照文件：{exc}")
-            return
-        try:
-            preview = self._char_stats_service.preview_import(raw)
-            if dry_run:
-                self.charStatsSyncImported.emit(
-                    {**preview, "dry_run": True, "path": path}
-                )
-                return
-            report = self._char_stats_service.import_snapshot(raw)
-        except ValueError as exc:
-            self.charStatsSyncFailed.emit(f"快照校验失败：{exc}")
-            return
-        self.charStatsSyncImported.emit(
-            {
+        service = self._char_stats_service
+
+        def _task():
+            try:
+                raw = json.loads(Path(path).read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError) as exc:
+                raise _CharStatsFailure(f"无法读取快照文件：{exc}")
+            try:
+                preview = service.preview_import(raw)
+                if dry_run:
+                    return {**preview, "dry_run": True, "path": path}
+
+                report = service.import_snapshot(raw)
+            except ValueError as exc:
+                raise _CharStatsFailure(f"快照校验失败：{exc}")
+            return {
                 **report,
                 "changed_chars": preview.get("changed_chars", []),
                 "dry_run": False,
                 "path": path,
             }
+
+        self._dispatch(
+            "importSnapshot",
+            _task,
+            self.charStatsSyncImported.emit,
+            self.charStatsSyncFailed.emit,
         )
 
     def previewRestoreSnapshot(self, path: str) -> None:
@@ -453,17 +561,25 @@ class CharStatsAdapter(QObject):
         if not self._char_stats_service:
             self.charStatsSyncFailed.emit("字符统计服务不可用，无法预览恢复")
             return
-        try:
-            raw = json.loads(Path(path).read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as exc:
-            self.charStatsSyncFailed.emit(f"无法读取快照文件：{exc}")
-            return
-        try:
-            preview = self._char_stats_service.preview_restore(raw)
-        except ValueError as exc:
-            self.charStatsSyncFailed.emit(f"快照校验失败：{exc}")
-            return
-        self.charStatsSyncRestorePreviewed.emit({**preview, "path": path})
+        service = self._char_stats_service
+
+        def _task():
+            try:
+                raw = json.loads(Path(path).read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError) as exc:
+                raise _CharStatsFailure(f"无法读取快照文件：{exc}")
+            try:
+                preview = service.preview_restore(raw)
+            except ValueError as exc:
+                raise _CharStatsFailure(f"快照校验失败：{exc}")
+            return {**preview, "path": path}
+
+        self._dispatch(
+            "previewRestoreSnapshot",
+            _task,
+            self.charStatsSyncRestorePreviewed.emit,
+            self.charStatsSyncFailed.emit,
+        )
 
     def restoreSnapshot(self, path: str, backup_path: str = "") -> None:
         """从文件恢复字符统计整库（Phase 7-part3，见 ADR-137）。
@@ -480,39 +596,43 @@ class CharStatsAdapter(QObject):
         if not self._char_stats_service:
             self.charStatsSyncFailed.emit("字符统计服务不可用，无法恢复快照")
             return
-        try:
-            raw = json.loads(Path(path).read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as exc:
-            self.charStatsSyncFailed.emit(f"无法读取快照文件：{exc}")
-            return
-        try:
-            preview = self._char_stats_service.preview_restore(raw)
-        except ValueError as exc:
-            self.charStatsSyncFailed.emit(f"快照校验失败：{exc}")
-            return
-        if backup_path:
+        service = self._char_stats_service
+
+        def _task():
             try:
-                backup = self._char_stats_service.export_snapshot()
-                Path(backup_path).write_text(
-                    json.dumps(backup, ensure_ascii=False, indent=2) + "\n",
-                    encoding="utf-8",
-                )
-            except OSError as exc:
-                self.charStatsSyncFailed.emit(f"恢复前备份失败，库未改动：{exc}")
-                return
-        try:
-            report = self._char_stats_service.restore_snapshot(raw)
-        except ValueError as exc:
-            self.charStatsSyncFailed.emit(f"快照校验失败：{exc}")
-            return
-        self.charStatsSyncRestored.emit(
-            {
+                raw = json.loads(Path(path).read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError) as exc:
+                raise _CharStatsFailure(f"无法读取快照文件：{exc}")
+            try:
+                preview = service.preview_restore(raw)
+            except ValueError as exc:
+                raise _CharStatsFailure(f"快照校验失败：{exc}")
+            if backup_path:
+                try:
+                    backup = service.export_snapshot()
+                    Path(backup_path).write_text(
+                        json.dumps(backup, ensure_ascii=False, indent=2) + "\n",
+                        encoding="utf-8",
+                    )
+                except OSError as exc:
+                    raise _CharStatsFailure(f"恢复前备份失败，库未改动：{exc}")
+            try:
+                report = service.restore_snapshot(raw)
+            except ValueError as exc:
+                raise _CharStatsFailure(f"快照校验失败：{exc}")
+            return {
                 **report,
                 "deleted": preview["deleted"],
                 "deleted_chars": preview["deleted_chars"],
                 "path": path,
                 "backup_path": backup_path,
             }
+
+        self._dispatch(
+            "restoreSnapshot",
+            _task,
+            self.charStatsSyncRestored.emit,
+            self.charStatsSyncFailed.emit,
         )
 
     def buildReport(self, top_n: int = 10, min_count: int = 5) -> None:
@@ -526,14 +646,21 @@ class CharStatsAdapter(QObject):
         if not self._char_stats_service:
             self.charStatsReportFailed.emit("字符统计服务不可用，无法生成学习报告")
             return
-        try:
-            report = self._char_stats_service.build_report(
-                top_n=top_n, min_count=min_count
-            )
-        except (ValueError, TypeError) as exc:
-            self.charStatsReportFailed.emit(f"学习报告参数非法：{exc}")
-            return
-        self.charStatsReportLoaded.emit(report)
+        service = self._char_stats_service
+
+        def _task():
+            try:
+                report = service.build_report(top_n=top_n, min_count=min_count)
+            except (ValueError, TypeError) as exc:
+                raise _CharStatsFailure(f"学习报告参数非法：{exc}")
+            return report
+
+        self._dispatch(
+            "buildReport",
+            _task,
+            self.charStatsReportLoaded.emit,
+            self.charStatsReportFailed.emit,
+        )
 
     def exportReport(self, path: str, top_n: int = 10, min_count: int = 5) -> None:
         """把本地学习分析报告导出为 JSON 文件（Phase 8-part4，见 ADR-151）。
@@ -551,48 +678,51 @@ class CharStatsAdapter(QObject):
                 "字符统计服务不可用，无法导出学习报告"
             )
             return
-        try:
-            report = self._char_stats_service.build_report(
-                top_n=top_n, min_count=min_count
-            )
-        except (ValueError, TypeError) as exc:
-            self.charStatsReportExportFailed.emit(f"学习报告参数非法：{exc}")
-            return
-        try:
-            # Phase 42-part1（见 ADR-231）：报告 totals 缺 total_ms 的
-            # 损坏报告走 exportFailed、零写盘，与按日榜单同款。
-            _ = float(report["totals"]["total_ms"])
-            # Phase 45-part1（见 ADR-237）：三榜条目缺 totalMs 的
-            # 损坏报告同样走 exportFailed、零写盘——条目总耗时既已
-            # 成为报告公开字段，缺失即视为损坏载体；正常 Service
-            # 载体恒含该字段，故正常导出不受影响。
-            for _entries in (
-                report["weakest_by_error_rate"],
-                report["slowest_by_avg_ms"],
-                report["most_practiced"],
-            ):
-                for _entry in _entries:
-                    _ = float(_entry["totalMs"])
-        except (KeyError, TypeError, ValueError) as exc:
-            self.charStatsReportExportFailed.emit(f"学习报告损坏，无法导出：{exc}")
-            return
-        try:
-            Path(path).write_text(
-                json.dumps(report, ensure_ascii=False, indent=2) + "\n",
-                encoding="utf-8",
-            )
-        except OSError as exc:
-            self.charStatsReportExportFailed.emit(f"无法写入报告文件：{exc}")
-            return
-        totals = report.get("totals", {})
-        self.charStatsReportExported.emit(
-            {
+        service = self._char_stats_service
+
+        def _task():
+            try:
+                report = service.build_report(top_n=top_n, min_count=min_count)
+            except (ValueError, TypeError) as exc:
+                raise _CharStatsFailure(f"学习报告参数非法：{exc}")
+            try:
+                # Phase 42-part1（见 ADR-231）：报告 totals 缺 total_ms 的
+                # 损坏报告走 exportFailed、零写盘，与按日榜单同款。
+                _ = float(report["totals"]["total_ms"])
+                # Phase 45-part1（见 ADR-237）：三榜条目缺 totalMs 的
+                # 损坏报告同样走 exportFailed、零写盘——条目总耗时既已
+                # 成为报告公开字段，缺失即视为损坏载体；正常 Service
+                # 载体恒含该字段，故正常导出不受影响。
+                for _entries in (
+                    report["weakest_by_error_rate"],
+                    report["slowest_by_avg_ms"],
+                    report["most_practiced"],
+                ):
+                    for _entry in _entries:
+                        _ = float(_entry["totalMs"])
+            except (KeyError, TypeError, ValueError) as exc:
+                raise _CharStatsFailure(f"学习报告损坏，无法导出：{exc}")
+            try:
+                Path(path).write_text(
+                    json.dumps(report, ensure_ascii=False, indent=2) + "\n",
+                    encoding="utf-8",
+                )
+            except OSError as exc:
+                raise _CharStatsFailure(f"无法写入报告文件：{exc}")
+            totals = report.get("totals", {})
+            return {
                 "path": path,
                 "top_n": top_n,
                 "min_count": min_count,
                 "distinct_chars": totals.get("distinct_chars", 0),
                 "total_keystrokes": totals.get("total_keystrokes", 0),
             }
+
+        self._dispatch(
+            "exportReport",
+            _task,
+            self.charStatsReportExported.emit,
+            self.charStatsReportExportFailed.emit,
         )
 
     def buildDailyTrend(self, days: int = 30, end_day: str = "") -> None:
@@ -612,31 +742,42 @@ class CharStatsAdapter(QObject):
         if not self._char_stats_service:
             self.charStatsDailyTrendFailed.emit("字符统计服务不可用，无法生成按日趋势")
             return
-        if isinstance(days, bool) or not isinstance(days, int) or not 1 <= days <= 365:
-            self.charStatsDailyTrendFailed.emit(
-                f"按日趋势天数非法：{days!r}（须为 1–365 的整数）"
-            )
-            return
-        try:
-            end = date.fromisoformat(check_day(end_day)) if end_day else date.today()
-        except ValueError as exc:
-            self.charStatsDailyTrendFailed.emit(f"按日趋势参数非法：{exc}")
-            return
-        try:
-            start = end - timedelta(days=days - 1)
-            start_day = start.isoformat()
-            end_day_out = end.isoformat()
-            trend = self._char_stats_service.daily_totals(start_day, end_day_out)
-        except (ValueError, TypeError) as exc:
-            self.charStatsDailyTrendFailed.emit(f"按日趋势参数非法：{exc}")
-            return
-        self.charStatsDailyTrendLoaded.emit(
-            {
+        service = self._char_stats_service
+
+        def _task():
+            if (
+                isinstance(days, bool)
+                or not isinstance(days, int)
+                or not 1 <= days <= 365
+            ):
+                raise _CharStatsFailure(
+                    f"按日趋势天数非法：{days!r}（须为 1–365 的整数）"
+                )
+            try:
+                end = (
+                    date.fromisoformat(check_day(end_day)) if end_day else date.today()
+                )
+            except ValueError as exc:
+                raise _CharStatsFailure(f"按日趋势参数非法：{exc}")
+            try:
+                start = end - timedelta(days=days - 1)
+                start_day = start.isoformat()
+                end_day_out = end.isoformat()
+                trend = service.daily_totals(start_day, end_day_out)
+            except (ValueError, TypeError) as exc:
+                raise _CharStatsFailure(f"按日趋势参数非法：{exc}")
+            return {
                 "days": trend,
                 "start_day": start_day,
                 "end_day": end_day_out,
                 "day_count": len(trend),
             }
+
+        self._dispatch(
+            "buildDailyTrend",
+            _task,
+            self.charStatsDailyTrendLoaded.emit,
+            self.charStatsDailyTrendFailed.emit,
         )
 
     def buildDailyCharRanking(
@@ -657,15 +798,24 @@ class CharStatsAdapter(QObject):
                 "字符统计服务不可用，无法生成按日单字榜单"
             )
             return
-        target_day = day or date.today().isoformat()
-        try:
-            ranking = self._char_stats_service.daily_char_ranking(
-                target_day, top_n=top_n, min_count=min_count
-            )
-        except (ValueError, TypeError) as exc:
-            self.charStatsDailyRankingFailed.emit(f"按日单字榜单参数非法：{exc}")
-            return
-        self.charStatsDailyRankingLoaded.emit(ranking)
+        service = self._char_stats_service
+
+        def _task():
+            target_day = day or date.today().isoformat()
+            try:
+                ranking = service.daily_char_ranking(
+                    target_day, top_n=top_n, min_count=min_count
+                )
+            except (ValueError, TypeError) as exc:
+                raise _CharStatsFailure(f"按日单字榜单参数非法：{exc}")
+            return ranking
+
+        self._dispatch(
+            "buildDailyCharRanking",
+            _task,
+            self.charStatsDailyRankingLoaded.emit,
+            self.charStatsDailyRankingFailed.emit,
+        )
 
     def exportDailyTrend(self, path: str, days: int = 30, end_day: str = "") -> None:
         """把最近 days 天的按日趋势导出为 JSON 文件（Phase 9-part4，见 ADR-156）。
@@ -689,46 +839,56 @@ class CharStatsAdapter(QObject):
                 "字符统计服务不可用，无法导出按日趋势"
             )
             return
-        if isinstance(days, bool) or not isinstance(days, int) or not 1 <= days <= 365:
-            self.charStatsDailyTrendExportFailed.emit(
-                f"按日趋势天数非法：{days!r}（须为 1–365 的整数）"
-            )
-            return
-        try:
-            end = date.fromisoformat(check_day(end_day)) if end_day else date.today()
-        except ValueError as exc:
-            self.charStatsDailyTrendExportFailed.emit(f"按日趋势参数非法：{exc}")
-            return
-        try:
-            start = end - timedelta(days=days - 1)
-            start_day = start.isoformat()
-            end_day_out = end.isoformat()
-            trend = self._char_stats_service.daily_totals(start_day, end_day_out)
-        except (ValueError, TypeError) as exc:
-            self.charStatsDailyTrendExportFailed.emit(f"按日趋势参数非法：{exc}")
-            return
-        payload = {
-            "days": trend,
-            "start_day": start_day,
-            "end_day": end_day_out,
-            "day_count": len(trend),
-        }
-        try:
-            Path(path).write_text(
-                json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
-                encoding="utf-8",
-            )
-        except OSError as exc:
-            self.charStatsDailyTrendExportFailed.emit(f"无法写入趋势文件：{exc}")
-            return
-        self.charStatsDailyTrendExported.emit(
-            {
+        service = self._char_stats_service
+
+        def _task():
+            if (
+                isinstance(days, bool)
+                or not isinstance(days, int)
+                or not 1 <= days <= 365
+            ):
+                raise _CharStatsFailure(
+                    f"按日趋势天数非法：{days!r}（须为 1–365 的整数）"
+                )
+            try:
+                end = (
+                    date.fromisoformat(check_day(end_day)) if end_day else date.today()
+                )
+            except ValueError as exc:
+                raise _CharStatsFailure(f"按日趋势参数非法：{exc}")
+            try:
+                start = end - timedelta(days=days - 1)
+                start_day = start.isoformat()
+                end_day_out = end.isoformat()
+                trend = service.daily_totals(start_day, end_day_out)
+            except (ValueError, TypeError) as exc:
+                raise _CharStatsFailure(f"按日趋势参数非法：{exc}")
+            payload = {
+                "days": trend,
+                "start_day": start_day,
+                "end_day": end_day_out,
+                "day_count": len(trend),
+            }
+            try:
+                Path(path).write_text(
+                    json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
+                    encoding="utf-8",
+                )
+            except OSError as exc:
+                raise _CharStatsFailure(f"无法写入趋势文件：{exc}")
+            return {
                 "path": path,
                 "days": days,
                 "start_day": start_day,
                 "end_day": end_day_out,
                 "day_count": len(trend),
             }
+
+        self._dispatch(
+            "exportDailyTrend",
+            _task,
+            self.charStatsDailyTrendExported.emit,
+            self.charStatsDailyTrendExportFailed.emit,
         )
 
     def exportDailyCharRanking(
@@ -752,45 +912,42 @@ class CharStatsAdapter(QObject):
                 "字符统计服务不可用，无法导出按日单字榜单"
             )
             return
-        target_day = day or date.today().isoformat()
-        try:
-            ranking = self._char_stats_service.daily_char_ranking(
-                target_day, top_n=top_n, min_count=min_count
-            )
-        except (ValueError, TypeError) as exc:
-            self.charStatsDailyRankingExportFailed.emit(f"按日单字榜单参数非法：{exc}")
-            return
-        try:
-            # Phase 41-part1（见 ADR-229）：榜单 totals 缺 total_ms 的
-            # 损坏榜单走 exportFailed、零写盘，与区间榜单同款。
-            _ = float(ranking["totals"]["total_ms"])
-            # Phase 45-part1（见 ADR-237）：三榜条目缺 totalMs 的
-            # 损坏榜单同样走 exportFailed、零写盘——条目总耗时既已
-            # 成为榜单公开字段，缺失即视为损坏载体；正常 Service
-            # 载体恒含该字段，故正常导出不受影响。
-            for _entries in (
-                ranking["weakest_by_error_rate"],
-                ranking["slowest_by_avg_ms"],
-                ranking["most_practiced"],
-            ):
-                for _entry in _entries:
-                    _ = float(_entry["totalMs"])
-        except (KeyError, TypeError, ValueError) as exc:
-            self.charStatsDailyRankingExportFailed.emit(
-                f"按日单字榜单损坏，无法导出：{exc}"
-            )
-            return
-        try:
-            Path(path).write_text(
-                json.dumps(ranking, ensure_ascii=False, indent=2) + "\n",
-                encoding="utf-8",
-            )
-        except OSError as exc:
-            self.charStatsDailyRankingExportFailed.emit(f"无法写入榜单文件：{exc}")
-            return
-        totals = ranking.get("totals", {})
-        self.charStatsDailyRankingExported.emit(
-            {
+        service = self._char_stats_service
+
+        def _task():
+            target_day = day or date.today().isoformat()
+            try:
+                ranking = service.daily_char_ranking(
+                    target_day, top_n=top_n, min_count=min_count
+                )
+            except (ValueError, TypeError) as exc:
+                raise _CharStatsFailure(f"按日单字榜单参数非法：{exc}")
+            try:
+                # Phase 41-part1（见 ADR-229）：榜单 totals 缺 total_ms 的
+                # 损坏榜单走 exportFailed、零写盘，与区间榜单同款。
+                _ = float(ranking["totals"]["total_ms"])
+                # Phase 45-part1（见 ADR-237）：三榜条目缺 totalMs 的
+                # 损坏榜单同样走 exportFailed、零写盘——条目总耗时既已
+                # 成为榜单公开字段，缺失即视为损坏载体；正常 Service
+                # 载体恒含该字段，故正常导出不受影响。
+                for _entries in (
+                    ranking["weakest_by_error_rate"],
+                    ranking["slowest_by_avg_ms"],
+                    ranking["most_practiced"],
+                ):
+                    for _entry in _entries:
+                        _ = float(_entry["totalMs"])
+            except (KeyError, TypeError, ValueError) as exc:
+                raise _CharStatsFailure(f"按日单字榜单损坏，无法导出：{exc}")
+            try:
+                Path(path).write_text(
+                    json.dumps(ranking, ensure_ascii=False, indent=2) + "\n",
+                    encoding="utf-8",
+                )
+            except OSError as exc:
+                raise _CharStatsFailure(f"无法写入榜单文件：{exc}")
+            totals = ranking.get("totals", {})
+            return {
                 "path": path,
                 "day": target_day,
                 "top_n": top_n,
@@ -798,6 +955,12 @@ class CharStatsAdapter(QObject):
                 "distinct_chars": totals.get("distinct_chars", 0),
                 "total_keystrokes": totals.get("total_keystrokes", 0),
             }
+
+        self._dispatch(
+            "exportDailyCharRanking",
+            _task,
+            self.charStatsDailyRankingExported.emit,
+            self.charStatsDailyRankingExportFailed.emit,
         )
 
     def exportDailyDetail(self, path: str, days: int = 30) -> None:
@@ -817,36 +980,45 @@ class CharStatsAdapter(QObject):
                 "字符统计服务不可用，无法导出按日明细"
             )
             return
-        if isinstance(days, bool) or not isinstance(days, int) or not 1 <= days <= 365:
-            self.charStatsDailyDetailExportFailed.emit(
-                f"按日明细天数非法：{days!r}（须为 1–365 的整数）"
-            )
-            return
-        try:
-            end = date.today()
-            start = end - timedelta(days=days - 1)
-            start_day = start.isoformat()
-            end_day = end.isoformat()
-            payload = self._char_stats_service.export_daily_detail(start_day, end_day)
-        except (ValueError, TypeError) as exc:
-            self.charStatsDailyDetailExportFailed.emit(f"按日明细参数非法：{exc}")
-            return
-        try:
-            Path(path).write_text(
-                json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
-                encoding="utf-8",
-            )
-        except OSError as exc:
-            self.charStatsDailyDetailExportFailed.emit(f"无法写入明细文件：{exc}")
-            return
-        self.charStatsDailyDetailExported.emit(
-            {
+        service = self._char_stats_service
+
+        def _task():
+            if (
+                isinstance(days, bool)
+                or not isinstance(days, int)
+                or not 1 <= days <= 365
+            ):
+                raise _CharStatsFailure(
+                    f"按日明细天数非法：{days!r}（须为 1–365 的整数）"
+                )
+            try:
+                end = date.today()
+                start = end - timedelta(days=days - 1)
+                start_day = start.isoformat()
+                end_day = end.isoformat()
+                payload = service.export_daily_detail(start_day, end_day)
+            except (ValueError, TypeError) as exc:
+                raise _CharStatsFailure(f"按日明细参数非法：{exc}")
+            try:
+                Path(path).write_text(
+                    json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
+                    encoding="utf-8",
+                )
+            except OSError as exc:
+                raise _CharStatsFailure(f"无法写入明细文件：{exc}")
+            return {
                 "path": path,
                 "days": days,
                 "start_day": start_day,
                 "end_day": end_day,
                 "entry_count": len(payload.get("entries", [])),
             }
+
+        self._dispatch(
+            "exportDailyDetail",
+            _task,
+            self.charStatsDailyDetailExported.emit,
+            self.charStatsDailyDetailExportFailed.emit,
         )
 
     def exportDailyDetailGuarded(
@@ -867,89 +1039,96 @@ class CharStatsAdapter(QObject):
                 "字符统计服务不可用，无法守卫导出按日明细"
             )
             return
-        if isinstance(days, bool) or not isinstance(days, int) or not 1 <= days <= 365:
-            self.charStatsDailyDetailGuardedExportFailed.emit(
-                f"按日明细天数非法：{days!r}（须为 1–365 的整数）"
-            )
-            return
-        try:
-            end = date.today()
-            start = end - timedelta(days=days - 1)
-            start_day = start.isoformat()
-            end_day = end.isoformat()
-            payload = self._char_stats_service.export_daily_detail(start_day, end_day)
-        except (ValueError, TypeError) as exc:
-            self.charStatsDailyDetailGuardedExportFailed.emit(
-                f"按日明细参数非法：{exc}"
-            )
-            return
-        entries = payload.get("entries", [])
-        if entries:
-            ledger = self._char_stats_service.list_daily_export_ledger()
-            if ledger.get("ledger_supported"):
-                try:
-                    stored = [
-                        DailyExportLedgerEntry(
-                            fingerprint=str(row["fingerprint"]),
-                            start_day=str(row["start_day"]),
-                            end_day=str(row["end_day"]),
-                            row_count=int(row["row_count"]),
-                            exported_at=str(row["exported_at"]),
-                        )
-                        for row in ledger.get("entries", [])
-                    ]
-                    overlapping = [
-                        ledger_entry_to_dict(entry)
-                        for entry in find_overlapping_ranges(stored, start_day, end_day)
-                    ]
-                except (ValueError, TypeError, KeyError) as exc:
-                    self.charStatsDailyDetailGuardedExportFailed.emit(
-                        f"按日明细账本损坏，无法守卫导出：{exc}"
-                    )
-                    return
-                if overlapping and not allow_overlap:
-                    self.charStatsDailyDetailGuardBlocked.emit(
-                        {
-                            "path": path,
-                            "days": days,
-                            "start_day": start_day,
-                            "end_day": end_day,
-                            "overlapping": overlapping,
-                        }
-                    )
-                    return
-        try:
-            Path(path).write_text(
-                json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
-                encoding="utf-8",
-            )
-        except OSError as exc:
-            self.charStatsDailyDetailGuardedExportFailed.emit(
-                f"无法写入明细文件：{exc}"
-            )
-            return
-        recorded = False
-        ledger_supported = False
-        if entries:
-            record = self._char_stats_service.record_daily_export(start_day, end_day)
-            recorded = bool(record.get("recorded"))
-            ledger_supported = bool(record.get("ledger_supported"))
-        else:
-            ledger_supported = bool(
-                self._char_stats_service.list_daily_export_ledger().get(
-                    "ledger_supported"
+        service = self._char_stats_service
+
+        def _task():
+            if (
+                isinstance(days, bool)
+                or not isinstance(days, int)
+                or not 1 <= days <= 365
+            ):
+                raise _CharStatsFailure(
+                    f"按日明细天数非法：{days!r}（须为 1–365 的整数）"
                 )
+            try:
+                end = date.today()
+                start = end - timedelta(days=days - 1)
+                start_day = start.isoformat()
+                end_day = end.isoformat()
+                payload = service.export_daily_detail(start_day, end_day)
+            except (ValueError, TypeError) as exc:
+                raise _CharStatsFailure(f"按日明细参数非法：{exc}")
+            entries = payload.get("entries", [])
+            if entries:
+                ledger = service.list_daily_export_ledger()
+                if ledger.get("ledger_supported"):
+                    try:
+                        stored = [
+                            DailyExportLedgerEntry(
+                                fingerprint=str(row["fingerprint"]),
+                                start_day=str(row["start_day"]),
+                                end_day=str(row["end_day"]),
+                                row_count=int(row["row_count"]),
+                                exported_at=str(row["exported_at"]),
+                            )
+                            for row in ledger.get("entries", [])
+                        ]
+                        overlapping = [
+                            ledger_entry_to_dict(entry)
+                            for entry in find_overlapping_ranges(
+                                stored, start_day, end_day
+                            )
+                        ]
+                    except (ValueError, TypeError, KeyError) as exc:
+                        raise _CharStatsFailure(
+                            f"按日明细账本损坏，无法守卫导出：{exc}"
+                        )
+                    if overlapping and not allow_overlap:
+                        return (
+                            "blocked",
+                            {
+                                "path": path,
+                                "days": days,
+                                "start_day": start_day,
+                                "end_day": end_day,
+                                "overlapping": overlapping,
+                            },
+                        )
+            try:
+                Path(path).write_text(
+                    json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
+                    encoding="utf-8",
+                )
+            except OSError as exc:
+                raise _CharStatsFailure(f"无法写入明细文件：{exc}")
+            recorded = False
+            ledger_supported = False
+            if entries:
+                record = service.record_daily_export(start_day, end_day)
+                recorded = bool(record.get("recorded"))
+                ledger_supported = bool(record.get("ledger_supported"))
+            else:
+                ledger_supported = bool(
+                    service.list_daily_export_ledger().get("ledger_supported")
+                )
+            return (
+                "exported",
+                {
+                    "path": path,
+                    "days": days,
+                    "start_day": start_day,
+                    "end_day": end_day,
+                    "entry_count": len(entries),
+                    "recorded": recorded,
+                    "ledger_supported": ledger_supported,
+                },
             )
-        self.charStatsDailyDetailGuardedExported.emit(
-            {
-                "path": path,
-                "days": days,
-                "start_day": start_day,
-                "end_day": end_day,
-                "entry_count": len(entries),
-                "recorded": recorded,
-                "ledger_supported": ledger_supported,
-            }
+
+        self._dispatch(
+            "exportDailyDetailGuarded",
+            _task,
+            self._on_daily_detail_guarded_result,
+            self.charStatsDailyDetailGuardedExportFailed.emit,
         )
 
     @Slot()
@@ -967,23 +1146,30 @@ class CharStatsAdapter(QObject):
                 "字符统计服务不可用，无法查看导出区间账本"
             )
             return
-        try:
-            ledger = self._char_stats_service.list_daily_export_ledger()
-            entries = ledger.get("entries", [])
-            for row in entries:
-                _ = (
-                    str(row["fingerprint"]),
-                    str(row["start_day"]),
-                    str(row["end_day"]),
-                    int(row["row_count"]),
-                    str(row["exported_at"]),
-                )
-        except (ValueError, TypeError, KeyError, AttributeError) as exc:
-            self.charStatsDailyExportLedgerFailed.emit(
-                f"导出区间账本损坏，无法查看：{exc}"
-            )
-            return
-        self.charStatsDailyExportLedgerLoaded.emit(ledger)
+        service = self._char_stats_service
+
+        def _task():
+            try:
+                ledger = service.list_daily_export_ledger()
+                entries = ledger.get("entries", [])
+                for row in entries:
+                    _ = (
+                        str(row["fingerprint"]),
+                        str(row["start_day"]),
+                        str(row["end_day"]),
+                        int(row["row_count"]),
+                        str(row["exported_at"]),
+                    )
+            except (ValueError, TypeError, KeyError, AttributeError) as exc:
+                raise _CharStatsFailure(f"导出区间账本损坏，无法查看：{exc}")
+            return ledger
+
+        self._dispatch(
+            "loadDailyExportLedger",
+            _task,
+            self.charStatsDailyExportLedgerLoaded.emit,
+            self.charStatsDailyExportLedgerFailed.emit,
+        )
 
     def exportDailyExportLedger(self, path: str) -> None:
         """把本机按日明细导出区间账本导出为 JSON 文件（Phase 15-part1，见 ADR-173）。
@@ -1006,36 +1192,40 @@ class CharStatsAdapter(QObject):
                 "字符统计服务不可用，无法导出区间账本"
             )
             return
-        try:
-            ledger = self._char_stats_service.list_daily_export_ledger()
-            entries = ledger.get("entries", [])
-            for row in entries:
-                _ = (
-                    str(row["fingerprint"]),
-                    str(row["start_day"]),
-                    str(row["end_day"]),
-                    int(row["row_count"]),
-                    str(row["exported_at"]),
+        service = self._char_stats_service
+
+        def _task():
+            try:
+                ledger = service.list_daily_export_ledger()
+                entries = ledger.get("entries", [])
+                for row in entries:
+                    _ = (
+                        str(row["fingerprint"]),
+                        str(row["start_day"]),
+                        str(row["end_day"]),
+                        int(row["row_count"]),
+                        str(row["exported_at"]),
+                    )
+            except (ValueError, TypeError, KeyError, AttributeError) as exc:
+                raise _CharStatsFailure(f"导出区间账本损坏，无法导出：{exc}")
+            try:
+                Path(path).write_text(
+                    json.dumps(ledger, ensure_ascii=False, indent=2) + "\n",
+                    encoding="utf-8",
                 )
-        except (ValueError, TypeError, KeyError, AttributeError) as exc:
-            self.charStatsDailyExportLedgerExportFailed.emit(
-                f"导出区间账本损坏，无法导出：{exc}"
-            )
-            return
-        try:
-            Path(path).write_text(
-                json.dumps(ledger, ensure_ascii=False, indent=2) + "\n",
-                encoding="utf-8",
-            )
-        except OSError as exc:
-            self.charStatsDailyExportLedgerExportFailed.emit(f"无法写入账本文件：{exc}")
-            return
-        self.charStatsDailyExportLedgerExported.emit(
-            {
+            except OSError as exc:
+                raise _CharStatsFailure(f"无法写入账本文件：{exc}")
+            return {
                 "path": path,
                 "entry_count": len(entries),
                 "ledger_supported": bool(ledger.get("ledger_supported")),
             }
+
+        self._dispatch(
+            "exportDailyExportLedger",
+            _task,
+            self.charStatsDailyExportLedgerExported.emit,
+            self.charStatsDailyExportLedgerExportFailed.emit,
         )
 
     @Slot()
@@ -1053,21 +1243,28 @@ class CharStatsAdapter(QObject):
                 "字符统计服务不可用，无法查看导入回执"
             )
             return
-        try:
-            receipts = self._char_stats_service.list_daily_import_receipts()
-            entries = receipts.get("entries", [])
-            for row in entries:
-                _ = (
-                    str(row["fingerprint"]),
-                    str(row["imported_at"]),
-                    int(row["row_count"]),
-                )
-        except (ValueError, TypeError, KeyError, AttributeError) as exc:
-            self.charStatsDailyImportReceiptsFailed.emit(
-                f"导入回执损坏，无法查看：{exc}"
-            )
-            return
-        self.charStatsDailyImportReceiptsLoaded.emit(receipts)
+        service = self._char_stats_service
+
+        def _task():
+            try:
+                receipts = service.list_daily_import_receipts()
+                entries = receipts.get("entries", [])
+                for row in entries:
+                    _ = (
+                        str(row["fingerprint"]),
+                        str(row["imported_at"]),
+                        int(row["row_count"]),
+                    )
+            except (ValueError, TypeError, KeyError, AttributeError) as exc:
+                raise _CharStatsFailure(f"导入回执损坏，无法查看：{exc}")
+            return receipts
+
+        self._dispatch(
+            "loadDailyImportReceipts",
+            _task,
+            self.charStatsDailyImportReceiptsLoaded.emit,
+            self.charStatsDailyImportReceiptsFailed.emit,
+        )
 
     def exportDailyImportReceipts(self, path: str) -> None:
         """把本机按日明细导入回执导出为 JSON 文件（Phase 17-part1，见 ADR-177）。
@@ -1090,36 +1287,38 @@ class CharStatsAdapter(QObject):
                 "字符统计服务不可用，无法导出导入回执"
             )
             return
-        try:
-            receipts = self._char_stats_service.list_daily_import_receipts()
-            entries = receipts.get("entries", [])
-            for row in entries:
-                _ = (
-                    str(row["fingerprint"]),
-                    str(row["imported_at"]),
-                    int(row["row_count"]),
+        service = self._char_stats_service
+
+        def _task():
+            try:
+                receipts = service.list_daily_import_receipts()
+                entries = receipts.get("entries", [])
+                for row in entries:
+                    _ = (
+                        str(row["fingerprint"]),
+                        str(row["imported_at"]),
+                        int(row["row_count"]),
+                    )
+            except (ValueError, TypeError, KeyError, AttributeError) as exc:
+                raise _CharStatsFailure(f"导入回执损坏，无法导出：{exc}")
+            try:
+                Path(path).write_text(
+                    json.dumps(receipts, ensure_ascii=False, indent=2) + "\n",
+                    encoding="utf-8",
                 )
-        except (ValueError, TypeError, KeyError, AttributeError) as exc:
-            self.charStatsDailyImportReceiptsExportFailed.emit(
-                f"导入回执损坏，无法导出：{exc}"
-            )
-            return
-        try:
-            Path(path).write_text(
-                json.dumps(receipts, ensure_ascii=False, indent=2) + "\n",
-                encoding="utf-8",
-            )
-        except OSError as exc:
-            self.charStatsDailyImportReceiptsExportFailed.emit(
-                f"无法写入回执文件：{exc}"
-            )
-            return
-        self.charStatsDailyImportReceiptsExported.emit(
-            {
+            except OSError as exc:
+                raise _CharStatsFailure(f"无法写入回执文件：{exc}")
+            return {
                 "path": path,
                 "entry_count": len(entries),
                 "receipt_supported": bool(receipts.get("receipt_supported")),
             }
+
+        self._dispatch(
+            "exportDailyImportReceipts",
+            _task,
+            self.charStatsDailyImportReceiptsExported.emit,
+            self.charStatsDailyImportReceiptsExportFailed.emit,
         )
 
     def previewDailyDetailImport(self, path: str) -> None:
@@ -1139,17 +1338,25 @@ class CharStatsAdapter(QObject):
                 "字符统计服务不可用，无法预览按日明细导入"
             )
             return
-        try:
-            raw = json.loads(Path(path).read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as exc:
-            self.charStatsDailyDetailFailed.emit(f"无法读取按日明细文件：{exc}")
-            return
-        try:
-            preview = self._char_stats_service.preview_daily_import(raw)
-        except ValueError as exc:
-            self.charStatsDailyDetailFailed.emit(f"按日明细校验失败：{exc}")
-            return
-        self.charStatsDailyDetailImportPreviewed.emit({**preview, "path": path})
+        service = self._char_stats_service
+
+        def _task():
+            try:
+                raw = json.loads(Path(path).read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError) as exc:
+                raise _CharStatsFailure(f"无法读取按日明细文件：{exc}")
+            try:
+                preview = service.preview_daily_import(raw)
+            except ValueError as exc:
+                raise _CharStatsFailure(f"按日明细校验失败：{exc}")
+            return {**preview, "path": path}
+
+        self._dispatch(
+            "previewDailyDetailImport",
+            _task,
+            self.charStatsDailyDetailImportPreviewed.emit,
+            self.charStatsDailyDetailFailed.emit,
+        )
 
     def importDailyDetail(self, path: str) -> None:
         """从文件导入按日明细并加法合并（Phase 11-part2，见 ADR-163）。
@@ -1167,17 +1374,25 @@ class CharStatsAdapter(QObject):
         if not self._char_stats_service:
             self.charStatsDailyDetailFailed.emit("字符统计服务不可用，无法导入按日明细")
             return
-        try:
-            raw = json.loads(Path(path).read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as exc:
-            self.charStatsDailyDetailFailed.emit(f"无法读取按日明细文件：{exc}")
-            return
-        try:
-            report = self._char_stats_service.import_daily_detail(raw)
-        except ValueError as exc:
-            self.charStatsDailyDetailFailed.emit(f"按日明细校验失败：{exc}")
-            return
-        self.charStatsDailyDetailImported.emit({**report, "path": path})
+        service = self._char_stats_service
+
+        def _task():
+            try:
+                raw = json.loads(Path(path).read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError) as exc:
+                raise _CharStatsFailure(f"无法读取按日明细文件：{exc}")
+            try:
+                report = service.import_daily_detail(raw)
+            except ValueError as exc:
+                raise _CharStatsFailure(f"按日明细校验失败：{exc}")
+            return {**report, "path": path}
+
+        self._dispatch(
+            "importDailyDetail",
+            _task,
+            self.charStatsDailyDetailImported.emit,
+            self.charStatsDailyDetailFailed.emit,
+        )
 
     def previewDailyDetailRestore(self, path: str) -> None:
         """干跑按日明细恢复：只算载体声明区间与本机现有行数，不写盘
@@ -1196,17 +1411,25 @@ class CharStatsAdapter(QObject):
                 "字符统计服务不可用，无法预览按日明细恢复"
             )
             return
-        try:
-            raw = json.loads(Path(path).read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as exc:
-            self.charStatsDailyDetailRestoreFailed.emit(f"无法读取按日明细文件：{exc}")
-            return
-        try:
-            preview = self._char_stats_service.preview_daily_restore(raw)
-        except ValueError as exc:
-            self.charStatsDailyDetailRestoreFailed.emit(f"按日明细校验失败：{exc}")
-            return
-        self.charStatsDailyDetailRestorePreviewed.emit({**preview, "path": path})
+        service = self._char_stats_service
+
+        def _task():
+            try:
+                raw = json.loads(Path(path).read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError) as exc:
+                raise _CharStatsFailure(f"无法读取按日明细文件：{exc}")
+            try:
+                preview = service.preview_daily_restore(raw)
+            except ValueError as exc:
+                raise _CharStatsFailure(f"按日明细校验失败：{exc}")
+            return {**preview, "path": path}
+
+        self._dispatch(
+            "previewDailyDetailRestore",
+            _task,
+            self.charStatsDailyDetailRestorePreviewed.emit,
+            self.charStatsDailyDetailRestoreFailed.emit,
+        )
 
     def restoreDailyDetail(self, path: str) -> None:
         """从文件恢复按日明细并原子替换其声明区间的日行
@@ -1224,17 +1447,25 @@ class CharStatsAdapter(QObject):
                 "字符统计服务不可用，无法恢复按日明细"
             )
             return
-        try:
-            raw = json.loads(Path(path).read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as exc:
-            self.charStatsDailyDetailRestoreFailed.emit(f"无法读取按日明细文件：{exc}")
-            return
-        try:
-            report = self._char_stats_service.restore_daily_detail(raw)
-        except ValueError as exc:
-            self.charStatsDailyDetailRestoreFailed.emit(f"按日明细校验失败：{exc}")
-            return
-        self.charStatsDailyDetailRestored.emit({**report, "path": path})
+        service = self._char_stats_service
+
+        def _task():
+            try:
+                raw = json.loads(Path(path).read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError) as exc:
+                raise _CharStatsFailure(f"无法读取按日明细文件：{exc}")
+            try:
+                report = service.restore_daily_detail(raw)
+            except ValueError as exc:
+                raise _CharStatsFailure(f"按日明细校验失败：{exc}")
+            return {**report, "path": path}
+
+        self._dispatch(
+            "restoreDailyDetail",
+            _task,
+            self.charStatsDailyDetailRestored.emit,
+            self.charStatsDailyDetailRestoreFailed.emit,
+        )
 
     def previewDailyDetailDelete(self, start_day: str, end_day: str) -> None:
         """干跑按日明细区间删除：只算区间内本机现有行数，不写盘
@@ -1255,12 +1486,21 @@ class CharStatsAdapter(QObject):
                 "字符统计服务不可用，无法预览按日明细删除"
             )
             return
-        try:
-            preview = self._char_stats_service.preview_daily_delete(start_day, end_day)
-        except ValueError as exc:
-            self.charStatsDailyDetailDeleteFailed.emit(f"按日明细删除校验失败：{exc}")
-            return
-        self.charStatsDailyDetailDeletePreviewed.emit(preview)
+        service = self._char_stats_service
+
+        def _task():
+            try:
+                preview = service.preview_daily_delete(start_day, end_day)
+            except ValueError as exc:
+                raise _CharStatsFailure(f"按日明细删除校验失败：{exc}")
+            return preview
+
+        self._dispatch(
+            "previewDailyDetailDelete",
+            _task,
+            self.charStatsDailyDetailDeletePreviewed.emit,
+            self.charStatsDailyDetailDeleteFailed.emit,
+        )
 
     def deleteDailyDetail(self, start_day: str, end_day: str) -> None:
         """原子删除 [start_day, end_day] 闭区间的按日明细日行
@@ -1281,14 +1521,21 @@ class CharStatsAdapter(QObject):
                 "字符统计服务不可用，无法删除按日明细"
             )
             return
-        try:
-            report = self._char_stats_service.delete_daily_detail_range(
-                start_day, end_day
-            )
-        except ValueError as exc:
-            self.charStatsDailyDetailDeleteFailed.emit(f"按日明细删除校验失败：{exc}")
-            return
-        self.charStatsDailyDetailDeleted.emit(report)
+        service = self._char_stats_service
+
+        def _task():
+            try:
+                report = service.delete_daily_detail_range(start_day, end_day)
+            except ValueError as exc:
+                raise _CharStatsFailure(f"按日明细删除校验失败：{exc}")
+            return report
+
+        self._dispatch(
+            "deleteDailyDetail",
+            _task,
+            self.charStatsDailyDetailDeleted.emit,
+            self.charStatsDailyDetailDeleteFailed.emit,
+        )
 
     def loadDailyRangeSummary(self, start_day: str, end_day: str) -> None:
         """只读查看 [start_day, end_day] 闭区间的按日明细区间汇总
@@ -1308,12 +1555,21 @@ class CharStatsAdapter(QObject):
                 "字符统计服务不可用，无法查看区间汇总"
             )
             return
-        try:
-            summary = self._char_stats_service.daily_range_summary(start_day, end_day)
-        except ValueError as exc:
-            self.charStatsDailyRangeSummaryFailed.emit(f"区间汇总校验失败：{exc}")
-            return
-        self.charStatsDailyRangeSummaryLoaded.emit(summary)
+        service = self._char_stats_service
+
+        def _task():
+            try:
+                summary = service.daily_range_summary(start_day, end_day)
+            except ValueError as exc:
+                raise _CharStatsFailure(f"区间汇总校验失败：{exc}")
+            return summary
+
+        self._dispatch(
+            "loadDailyRangeSummary",
+            _task,
+            self.charStatsDailyRangeSummaryLoaded.emit,
+            self.charStatsDailyRangeSummaryFailed.emit,
+        )
 
     def exportDailyRangeSummary(self, start_day: str, end_day: str, path: str) -> None:
         """把 [start_day, end_day] 闭区间的按日明细区间汇总导出为
@@ -1335,45 +1591,46 @@ class CharStatsAdapter(QObject):
                 "字符统计服务不可用，无法导出区间汇总"
             )
             return
-        try:
-            summary = self._char_stats_service.daily_range_summary(start_day, end_day)
-            _ = (
-                str(summary["start_day"]),
-                str(summary["end_day"]),
-                int(summary["days_in_range"]),
-                int(summary["days_with_records"]),
-                int(summary["days_without_records"]),
-                int(summary["distinct_chars"]),
-                int(summary["total_keystrokes"]),
-                int(summary["total_errors"]),
-                float(summary["error_rate"]),
-                float(summary["avg_ms"]),
-                float(summary["total_ms"]),
-            )
-        except ValueError as exc:
-            self.charStatsDailyRangeSummaryExportFailed.emit(f"区间汇总校验失败：{exc}")
-            return
-        except (TypeError, KeyError, AttributeError) as exc:
-            self.charStatsDailyRangeSummaryExportFailed.emit(
-                f"区间汇总损坏，无法导出：{exc}"
-            )
-            return
-        try:
-            Path(path).write_text(
-                json.dumps(summary, ensure_ascii=False, indent=2) + "\n",
-                encoding="utf-8",
-            )
-        except OSError as exc:
-            self.charStatsDailyRangeSummaryExportFailed.emit(
-                f"无法写入区间汇总文件：{exc}"
-            )
-            return
-        self.charStatsDailyRangeSummaryExported.emit(
-            {
+        service = self._char_stats_service
+
+        def _task():
+            try:
+                summary = service.daily_range_summary(start_day, end_day)
+                _ = (
+                    str(summary["start_day"]),
+                    str(summary["end_day"]),
+                    int(summary["days_in_range"]),
+                    int(summary["days_with_records"]),
+                    int(summary["days_without_records"]),
+                    int(summary["distinct_chars"]),
+                    int(summary["total_keystrokes"]),
+                    int(summary["total_errors"]),
+                    float(summary["error_rate"]),
+                    float(summary["avg_ms"]),
+                    float(summary["total_ms"]),
+                )
+            except ValueError as exc:
+                raise _CharStatsFailure(f"区间汇总校验失败：{exc}")
+            except (TypeError, KeyError, AttributeError) as exc:
+                raise _CharStatsFailure(f"区间汇总损坏，无法导出：{exc}")
+            try:
+                Path(path).write_text(
+                    json.dumps(summary, ensure_ascii=False, indent=2) + "\n",
+                    encoding="utf-8",
+                )
+            except OSError as exc:
+                raise _CharStatsFailure(f"无法写入区间汇总文件：{exc}")
+            return {
                 "path": path,
                 "start_day": summary["start_day"],
                 "end_day": summary["end_day"],
             }
+
+        self._dispatch(
+            "exportDailyRangeSummary",
+            _task,
+            self.charStatsDailyRangeSummaryExported.emit,
+            self.charStatsDailyRangeSummaryExportFailed.emit,
         )
 
     def loadDailyRangeRanking(
@@ -1401,14 +1658,23 @@ class CharStatsAdapter(QObject):
                 "字符统计服务不可用，无法查看区间单字榜单"
             )
             return
-        try:
-            ranking = self._char_stats_service.daily_range_ranking(
-                start_day, end_day, top_n=top_n, min_count=min_count
-            )
-        except (ValueError, TypeError) as exc:
-            self.charStatsDailyRangeRankingFailed.emit(f"区间单字榜单校验失败：{exc}")
-            return
-        self.charStatsDailyRangeRankingLoaded.emit(ranking)
+        service = self._char_stats_service
+
+        def _task():
+            try:
+                ranking = service.daily_range_ranking(
+                    start_day, end_day, top_n=top_n, min_count=min_count
+                )
+            except (ValueError, TypeError) as exc:
+                raise _CharStatsFailure(f"区间单字榜单校验失败：{exc}")
+            return ranking
+
+        self._dispatch(
+            "loadDailyRangeRanking",
+            _task,
+            self.charStatsDailyRangeRankingLoaded.emit,
+            self.charStatsDailyRangeRankingFailed.emit,
+        )
 
     def exportDailyRangeRanking(
         self,
@@ -1438,58 +1704,51 @@ class CharStatsAdapter(QObject):
                 "字符统计服务不可用，无法导出区间单字榜单"
             )
             return
-        try:
-            ranking = self._char_stats_service.daily_range_ranking(
-                start_day, end_day, top_n=top_n, min_count=min_count
-            )
-            totals = ranking["totals"]
-            _ = (
-                str(ranking["start_day"]),
-                str(ranking["end_day"]),
-                int(totals["distinct_chars"]),
-                int(totals["total_keystrokes"]),
-                # Phase 40-part1（见 ADR-227）：榜单 totals 缺 total_ms
-                # 的损坏榜单走 exportFailed、零写盘，与区间汇总同款。
-                float(totals["total_ms"]),
-                list(ranking["weakest_by_error_rate"]),
-                list(ranking["slowest_by_avg_ms"]),
-                list(ranking["most_practiced"]),
-                dict(ranking["error_rate_buckets"]),
-            )
-            # Phase 43-part1（见 ADR-233）：三榜条目缺 totalMs 的
-            # 损坏榜单同样走 exportFailed、零写盘——条目总耗时既已
-            # 成为榜单公开字段，缺失即视为损坏载体，不静默导出
-            # 旧口径条目；正常 Service 载体恒含该字段，故正常
-            # 导出不受影响。
-            for _entries in (
-                ranking["weakest_by_error_rate"],
-                ranking["slowest_by_avg_ms"],
-                ranking["most_practiced"],
-            ):
-                for _entry in _entries:
-                    _ = float(_entry["totalMs"])
-        except (ValueError, TypeError) as exc:
-            self.charStatsDailyRangeRankingExportFailed.emit(
-                f"区间单字榜单校验失败：{exc}"
-            )
-            return
-        except (KeyError, AttributeError) as exc:
-            self.charStatsDailyRangeRankingExportFailed.emit(
-                f"区间单字榜单损坏，无法导出：{exc}"
-            )
-            return
-        try:
-            Path(path).write_text(
-                json.dumps(ranking, ensure_ascii=False, indent=2) + "\n",
-                encoding="utf-8",
-            )
-        except OSError as exc:
-            self.charStatsDailyRangeRankingExportFailed.emit(
-                f"无法写入区间单字榜单文件：{exc}"
-            )
-            return
-        self.charStatsDailyRangeRankingExported.emit(
-            {
+        service = self._char_stats_service
+
+        def _task():
+            try:
+                ranking = service.daily_range_ranking(
+                    start_day, end_day, top_n=top_n, min_count=min_count
+                )
+                totals = ranking["totals"]
+                _ = (
+                    str(ranking["start_day"]),
+                    str(ranking["end_day"]),
+                    int(totals["distinct_chars"]),
+                    int(totals["total_keystrokes"]),
+                    # Phase 40-part1（见 ADR-227）：榜单 totals 缺 total_ms
+                    # 的损坏榜单走 exportFailed、零写盘，与区间汇总同款。
+                    float(totals["total_ms"]),
+                    list(ranking["weakest_by_error_rate"]),
+                    list(ranking["slowest_by_avg_ms"]),
+                    list(ranking["most_practiced"]),
+                    dict(ranking["error_rate_buckets"]),
+                )
+                # Phase 43-part1（见 ADR-233）：三榜条目缺 totalMs 的
+                # 损坏榜单同样走 exportFailed、零写盘——条目总耗时既已
+                # 成为榜单公开字段，缺失即视为损坏载体，不静默导出
+                # 旧口径条目；正常 Service 载体恒含该字段，故正常
+                # 导出不受影响。
+                for _entries in (
+                    ranking["weakest_by_error_rate"],
+                    ranking["slowest_by_avg_ms"],
+                    ranking["most_practiced"],
+                ):
+                    for _entry in _entries:
+                        _ = float(_entry["totalMs"])
+            except (ValueError, TypeError) as exc:
+                raise _CharStatsFailure(f"区间单字榜单校验失败：{exc}")
+            except (KeyError, AttributeError) as exc:
+                raise _CharStatsFailure(f"区间单字榜单损坏，无法导出：{exc}")
+            try:
+                Path(path).write_text(
+                    json.dumps(ranking, ensure_ascii=False, indent=2) + "\n",
+                    encoding="utf-8",
+                )
+            except OSError as exc:
+                raise _CharStatsFailure(f"无法写入区间单字榜单文件：{exc}")
+            return {
                 "path": path,
                 "start_day": ranking["start_day"],
                 "end_day": ranking["end_day"],
@@ -1498,6 +1757,12 @@ class CharStatsAdapter(QObject):
                 "distinct_chars": totals["distinct_chars"],
                 "total_keystrokes": totals["total_keystrokes"],
             }
+
+        self._dispatch(
+            "exportDailyRangeRanking",
+            _task,
+            self.charStatsDailyRangeRankingExported.emit,
+            self.charStatsDailyRangeRankingExportFailed.emit,
         )
 
     def loadDailyRangeComparison(
@@ -1528,19 +1793,28 @@ class CharStatsAdapter(QObject):
                 "字符统计服务不可用，无法查看区间对比"
             )
             return
-        try:
-            comparison = self._char_stats_service.daily_range_comparison(
-                base_start_day,
-                base_end_day,
-                compare_start_day,
-                compare_end_day,
-                top_n=top_n,
-                min_count=min_count,
-            )
-        except (ValueError, TypeError) as exc:
-            self.charStatsDailyRangeComparisonFailed.emit(f"区间对比校验失败：{exc}")
-            return
-        self.charStatsDailyRangeComparisonLoaded.emit(comparison)
+        service = self._char_stats_service
+
+        def _task():
+            try:
+                comparison = service.daily_range_comparison(
+                    base_start_day,
+                    base_end_day,
+                    compare_start_day,
+                    compare_end_day,
+                    top_n=top_n,
+                    min_count=min_count,
+                )
+            except (ValueError, TypeError) as exc:
+                raise _CharStatsFailure(f"区间对比校验失败：{exc}")
+            return comparison
+
+        self._dispatch(
+            "loadDailyRangeComparison",
+            _task,
+            self.charStatsDailyRangeComparisonLoaded.emit,
+            self.charStatsDailyRangeComparisonFailed.emit,
+        )
 
     def exportDailyRangeComparison(
         self,
@@ -1572,60 +1846,57 @@ class CharStatsAdapter(QObject):
                 "字符统计服务不可用，无法导出区间对比"
             )
             return
-        try:
-            comparison = self._char_stats_service.daily_range_comparison(
-                base_start_day,
-                base_end_day,
-                compare_start_day,
-                compare_end_day,
-                top_n=top_n,
-                min_count=min_count,
-            )
-            base = comparison["base"]
-            compare = comparison["compare"]
-            _ = (
-                str(base["start_day"]),
-                str(base["end_day"]),
-                str(compare["start_day"]),
-                str(compare["end_day"]),
-                int(base["total_keystrokes"]),
-                int(compare["total_keystrokes"]),
-                dict(comparison["totals_delta"]),
-                # Phase 40-part1（见 ADR-227）：对比 totals_delta 缺
-                # total_ms 的损坏对比走 exportFailed、零写盘。
-                float(comparison["totals_delta"]["total_ms"]),
-                list(comparison["most_improved"]),
-                list(comparison["most_worsened"]),
-                # Phase 44-part1（见 ADR-235）：两榜条目缺
-                # baseTotalMs / compareTotalMs 的损坏对比走
-                # exportFailed、零写盘，与 totals total_ms 同款。
-                tuple(float(e["baseTotalMs"]) for e in comparison["most_improved"]),
-                tuple(float(e["compareTotalMs"]) for e in comparison["most_improved"]),
-                tuple(float(e["baseTotalMs"]) for e in comparison["most_worsened"]),
-                tuple(float(e["compareTotalMs"]) for e in comparison["most_worsened"]),
-            )
-        except (ValueError, TypeError) as exc:
-            self.charStatsDailyRangeComparisonExportFailed.emit(
-                f"区间对比校验失败：{exc}"
-            )
-            return
-        except (KeyError, AttributeError) as exc:
-            self.charStatsDailyRangeComparisonExportFailed.emit(
-                f"区间对比损坏，无法导出：{exc}"
-            )
-            return
-        try:
-            Path(path).write_text(
-                json.dumps(comparison, ensure_ascii=False, indent=2) + "\n",
-                encoding="utf-8",
-            )
-        except OSError as exc:
-            self.charStatsDailyRangeComparisonExportFailed.emit(
-                f"无法写入区间对比文件：{exc}"
-            )
-            return
-        self.charStatsDailyRangeComparisonExported.emit(
-            {
+        service = self._char_stats_service
+
+        def _task():
+            try:
+                comparison = service.daily_range_comparison(
+                    base_start_day,
+                    base_end_day,
+                    compare_start_day,
+                    compare_end_day,
+                    top_n=top_n,
+                    min_count=min_count,
+                )
+                base = comparison["base"]
+                compare = comparison["compare"]
+                _ = (
+                    str(base["start_day"]),
+                    str(base["end_day"]),
+                    str(compare["start_day"]),
+                    str(compare["end_day"]),
+                    int(base["total_keystrokes"]),
+                    int(compare["total_keystrokes"]),
+                    dict(comparison["totals_delta"]),
+                    # Phase 40-part1（见 ADR-227）：对比 totals_delta 缺
+                    # total_ms 的损坏对比走 exportFailed、零写盘。
+                    float(comparison["totals_delta"]["total_ms"]),
+                    list(comparison["most_improved"]),
+                    list(comparison["most_worsened"]),
+                    # Phase 44-part1（见 ADR-235）：两榜条目缺
+                    # baseTotalMs / compareTotalMs 的损坏对比走
+                    # exportFailed、零写盘，与 totals total_ms 同款。
+                    tuple(float(e["baseTotalMs"]) for e in comparison["most_improved"]),
+                    tuple(
+                        float(e["compareTotalMs"]) for e in comparison["most_improved"]
+                    ),
+                    tuple(float(e["baseTotalMs"]) for e in comparison["most_worsened"]),
+                    tuple(
+                        float(e["compareTotalMs"]) for e in comparison["most_worsened"]
+                    ),
+                )
+            except (ValueError, TypeError) as exc:
+                raise _CharStatsFailure(f"区间对比校验失败：{exc}")
+            except (KeyError, AttributeError) as exc:
+                raise _CharStatsFailure(f"区间对比损坏，无法导出：{exc}")
+            try:
+                Path(path).write_text(
+                    json.dumps(comparison, ensure_ascii=False, indent=2) + "\n",
+                    encoding="utf-8",
+                )
+            except OSError as exc:
+                raise _CharStatsFailure(f"无法写入区间对比文件：{exc}")
+            return {
                 "path": path,
                 "base_start_day": base["start_day"],
                 "base_end_day": base["end_day"],
@@ -1637,6 +1908,12 @@ class CharStatsAdapter(QObject):
                     "total_keystrokes"
                 ],
             }
+
+        self._dispatch(
+            "exportDailyRangeComparison",
+            _task,
+            self.charStatsDailyRangeComparisonExported.emit,
+            self.charStatsDailyRangeComparisonExportFailed.emit,
         )
 
     def loadDailyCharHistory(
@@ -1664,16 +1941,25 @@ class CharStatsAdapter(QObject):
                 "字符统计服务不可用，无法查看单字历史轨迹"
             )
             return
-        try:
-            history = self._char_stats_service.daily_char_history(
-                char,
-                start_day,
-                end_day,
-            )
-        except (ValueError, TypeError) as exc:
-            self.charStatsDailyCharHistoryFailed.emit(f"单字轨迹校验失败：{exc}")
-            return
-        self.charStatsDailyCharHistoryLoaded.emit(history)
+        service = self._char_stats_service
+
+        def _task():
+            try:
+                history = service.daily_char_history(
+                    char,
+                    start_day,
+                    end_day,
+                )
+            except (ValueError, TypeError) as exc:
+                raise _CharStatsFailure(f"单字轨迹校验失败：{exc}")
+            return history
+
+        self._dispatch(
+            "loadDailyCharHistory",
+            _task,
+            self.charStatsDailyCharHistoryLoaded.emit,
+            self.charStatsDailyCharHistoryFailed.emit,
+        )
 
     def exportDailyCharHistory(
         self,
@@ -1702,40 +1988,35 @@ class CharStatsAdapter(QObject):
                 "字符统计服务不可用，无法导出单字历史轨迹"
             )
             return
-        try:
-            history = self._char_stats_service.daily_char_history(
-                char,
-                start_day,
-                end_day,
-            )
-            _ = (
-                str(history["char"]),
-                str(history["start_day"]),
-                str(history["end_day"]),
-                int(history["days_in_range"]),
-                list(history["series"]),
-                dict(history["totals"]),
-            )
-        except (ValueError, TypeError) as exc:
-            self.charStatsDailyCharHistoryExportFailed.emit(f"单字轨迹校验失败：{exc}")
-            return
-        except (KeyError, AttributeError) as exc:
-            self.charStatsDailyCharHistoryExportFailed.emit(
-                f"单字轨迹损坏，无法导出：{exc}"
-            )
-            return
-        try:
-            Path(path).write_text(
-                json.dumps(history, ensure_ascii=False, indent=2) + "\n",
-                encoding="utf-8",
-            )
-        except OSError as exc:
-            self.charStatsDailyCharHistoryExportFailed.emit(
-                f"无法写入单字轨迹文件：{exc}"
-            )
-            return
-        self.charStatsDailyCharHistoryExported.emit(
-            {
+        service = self._char_stats_service
+
+        def _task():
+            try:
+                history = service.daily_char_history(
+                    char,
+                    start_day,
+                    end_day,
+                )
+                _ = (
+                    str(history["char"]),
+                    str(history["start_day"]),
+                    str(history["end_day"]),
+                    int(history["days_in_range"]),
+                    list(history["series"]),
+                    dict(history["totals"]),
+                )
+            except (ValueError, TypeError) as exc:
+                raise _CharStatsFailure(f"单字轨迹校验失败：{exc}")
+            except (KeyError, AttributeError) as exc:
+                raise _CharStatsFailure(f"单字轨迹损坏，无法导出：{exc}")
+            try:
+                Path(path).write_text(
+                    json.dumps(history, ensure_ascii=False, indent=2) + "\n",
+                    encoding="utf-8",
+                )
+            except OSError as exc:
+                raise _CharStatsFailure(f"无法写入单字轨迹文件：{exc}")
+            return {
                 "path": path,
                 "char": history["char"],
                 "start_day": history["start_day"],
@@ -1744,4 +2025,10 @@ class CharStatsAdapter(QObject):
                 "days_with_records": history["days_with_records"],
                 "total_keystrokes": history["totals"]["total_keystrokes"],
             }
+
+        self._dispatch(
+            "exportDailyCharHistory",
+            _task,
+            self.charStatsDailyCharHistoryExported.emit,
+            self.charStatsDailyCharHistoryExportFailed.emit,
         )

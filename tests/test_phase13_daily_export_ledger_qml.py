@@ -25,6 +25,7 @@ from src.backend.integration.sqlite_char_stats_repository import (
     SqliteCharStatsRepository,
 )
 from src.backend.presentation.adapters.char_stats_adapter import CharStatsAdapter
+from tests.sync_thread_pool import SyncThreadPool
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SECTION = REPO_ROOT / "src/qml/settings/CharStatsSyncSection.qml"
@@ -59,6 +60,7 @@ def _capture(adapter: CharStatsAdapter) -> dict[str, list]:
 class TestAdapterLedgerLoad:
     def test_no_service_fails(self, tmp_path: Path) -> None:
         adapter = CharStatsAdapter(char_stats_service=None)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
         adapter.loadDailyExportLedger()
         assert len(captured["loaded"]) == 0
@@ -68,6 +70,7 @@ class TestAdapterLedgerLoad:
     def test_empty_ledger_loads_supported_and_empty(self, tmp_path: Path) -> None:
         service = _service(tmp_path, "a.db")
         adapter = CharStatsAdapter(char_stats_service=service)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
         adapter.loadDailyExportLedger()
         assert captured["failed"] == []
@@ -82,6 +85,7 @@ class TestAdapterLedgerLoad:
         service = _service(tmp_path, "a.db")
         _seed(service)
         adapter = CharStatsAdapter(char_stats_service=service)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
         out = tmp_path / "guarded.json"
         adapter.exportDailyDetailGuarded(str(out), 30)
@@ -108,6 +112,7 @@ class TestAdapterLedgerLoad:
     def test_corrupt_ledger_row_fails_without_loaded(self, tmp_path: Path) -> None:
         service = _service(tmp_path, "a.db")
         adapter = CharStatsAdapter(char_stats_service=service)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
         service.list_daily_export_ledger = lambda: {  # type: ignore[method-assign]
             "ledger_supported": True,

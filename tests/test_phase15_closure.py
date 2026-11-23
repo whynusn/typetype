@@ -23,6 +23,7 @@ from src.backend.integration.sqlite_char_stats_repository import (
     SqliteCharStatsRepository,
 )
 from src.backend.presentation.adapters.char_stats_adapter import CharStatsAdapter
+from tests.sync_thread_pool import SyncThreadPool
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SECTION = REPO_ROOT / "src/qml/settings/CharStatsSyncSection.qml"
@@ -109,6 +110,7 @@ class TestGuardedViewExportLoop:
         service = _service(tmp_path, "a.db")
         _seed_today(service)
         adapter = CharStatsAdapter(char_stats_service=service)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
 
         # 守卫导出记账 1 行（Phase 12/13 闭环的起点，本轮只复用不重测）。
@@ -168,6 +170,7 @@ class TestExportFailureIsolation:
         service = _service(tmp_path, "a.db")
         _seed_today(service)
         adapter = CharStatsAdapter(char_stats_service=service)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
         guarded = tmp_path / "guarded.json"
         adapter.exportDailyDetailGuarded(str(guarded), 30)
@@ -198,6 +201,7 @@ class TestExportFailureIsolation:
         self, tmp_path: Path
     ) -> None:
         adapter = CharStatsAdapter(char_stats_service=None)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
         out = tmp_path / "ledger.json"
         adapter.exportDailyExportLedger(str(out))
@@ -210,6 +214,7 @@ class TestExportFailureIsolation:
     def test_corrupt_row_export_failure_without_file(self, tmp_path: Path) -> None:
         service = _service(tmp_path, "a.db")
         adapter = CharStatsAdapter(char_stats_service=service)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
         service.list_daily_export_ledger = lambda: {  # type: ignore[method-assign]
             "ledger_supported": True,
@@ -233,6 +238,7 @@ class TestUnsupportedLedgerHonestView:
             "entries": [],
         }
         adapter = CharStatsAdapter(char_stats_service=service)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
         adapter.loadDailyExportLedger()
         assert len(captured["loaded"]) == 1

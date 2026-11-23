@@ -29,6 +29,7 @@ from src.backend.integration.sqlite_char_stats_repository import (
     SqliteCharStatsRepository,
 )
 from src.backend.presentation.adapters.char_stats_adapter import CharStatsAdapter
+from tests.sync_thread_pool import SyncThreadPool
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SECTION = REPO_ROOT / "src/qml/settings/CharStatsSyncSection.qml"
@@ -72,6 +73,7 @@ def _capture(adapter: CharStatsAdapter) -> dict[str, list]:
 class TestAdapterLedgerExport:
     def test_no_service_fails_without_file(self, tmp_path: Path) -> None:
         adapter = CharStatsAdapter(char_stats_service=None)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
         out = tmp_path / "ledger.json"
         adapter.exportDailyExportLedger(str(out))
@@ -85,6 +87,7 @@ class TestAdapterLedgerExport:
     def test_empty_ledger_exports_supported_empty(self, tmp_path: Path) -> None:
         service = _service(tmp_path, "a.db")
         adapter = CharStatsAdapter(char_stats_service=service)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
         out = tmp_path / "ledger.json"
         adapter.exportDailyExportLedger(str(out))
@@ -104,6 +107,7 @@ class TestAdapterLedgerExport:
         service = _service(tmp_path, "a.db")
         _seed(service)
         adapter = CharStatsAdapter(char_stats_service=service)
+        adapter._thread_pool = SyncThreadPool()
         guarded = tmp_path / "guarded.json"
         adapter.exportDailyDetailGuarded(str(guarded), 30)
         assert guarded.exists()
@@ -137,6 +141,7 @@ class TestAdapterLedgerExport:
             "entries": [],
         }
         adapter = CharStatsAdapter(char_stats_service=service)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
         out = tmp_path / "ledger.json"
         adapter.exportDailyExportLedger(str(out))
@@ -150,6 +155,7 @@ class TestAdapterLedgerExport:
     def test_corrupt_ledger_row_fails_without_file(self, tmp_path: Path) -> None:
         service = _service(tmp_path, "a.db")
         adapter = CharStatsAdapter(char_stats_service=service)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
         service.list_daily_export_ledger = lambda: {  # type: ignore[method-assign]
             "ledger_supported": True,
@@ -165,6 +171,7 @@ class TestAdapterLedgerExport:
     def test_write_failure_fails_without_exported(self, tmp_path: Path) -> None:
         service = _service(tmp_path, "a.db")
         adapter = CharStatsAdapter(char_stats_service=service)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
         adapter.exportDailyExportLedger(str(tmp_path))
         assert captured["exported"] == []

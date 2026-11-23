@@ -30,6 +30,7 @@ from src.backend.integration.sqlite_char_stats_repository import (
 )
 from src.backend.models.entity.char_daily_stat import DailyCharStat
 from src.backend.presentation.adapters.char_stats_adapter import CharStatsAdapter
+from tests.sync_thread_pool import SyncThreadPool
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SECTION = REPO_ROOT / "src/qml/settings/CharStatsSyncSection.qml"
@@ -142,6 +143,7 @@ class TestSettingsRestoreLoop:
         )
         service = _service(tmp_path, "a.db")
         adapter = CharStatsAdapter(char_stats_service=service)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
 
         # 导入前先守卫导出本机明细：既产出备份载体，也留下一条账本。
@@ -213,6 +215,7 @@ class TestSettingsRestoreLoop:
         _seed_repo(tmp_path, "a.db", [_row("2026-10-01", "的")])
         service = _service(tmp_path, "a.db")
         adapter = CharStatsAdapter(char_stats_service=service)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
         path = _write(
             tmp_path,
@@ -246,6 +249,7 @@ class TestSettingsRestoreLoop:
         _seed_repo(tmp_path, "a.db", [_row("2026-10-01", "的")])
         service = _service(tmp_path, "a.db")
         adapter = CharStatsAdapter(char_stats_service=service)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
         bad_json = tmp_path / "bad.json"
         bad_json.write_text("{not json", encoding="utf-8")
@@ -271,6 +275,7 @@ class TestSettingsRestoreLoop:
         )
         service = _service(tmp_path, "a.db")
         adapter = CharStatsAdapter(char_stats_service=service)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
         path = _write(
             tmp_path,
@@ -309,6 +314,7 @@ class TestCliParity:
         cli_service.import_daily_detail(wrong)
 
         adapter = CharStatsAdapter(char_stats_service=settings_service)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
         adapter.restoreDailyDetail(backup_path)
         assert captured["restored"][0]["restored"] == 1

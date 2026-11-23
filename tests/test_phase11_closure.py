@@ -27,6 +27,7 @@ from src.backend.integration.sqlite_char_stats_repository import (
 )
 from src.backend.models.entity.char_daily_stat import DailyCharStat
 from src.backend.presentation.adapters.char_stats_adapter import CharStatsAdapter
+from tests.sync_thread_pool import SyncThreadPool
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SECTION = REPO_ROOT / "src/qml/settings/CharStatsSyncSection.qml"
@@ -122,6 +123,7 @@ class TestDetailChainThroughAdapter:
         target_before = _rows_of(target, today)
 
         src_adapter = CharStatsAdapter(char_stats_service=source)
+        src_adapter._thread_pool = SyncThreadPool()
         src_captured = _capture(src_adapter)
         out = tmp_path / "detail.json"
         src_adapter.exportDailyDetail(str(out), 30)
@@ -137,6 +139,7 @@ class TestDetailChainThroughAdapter:
         )
 
         adapter = CharStatsAdapter(char_stats_service=target)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
         adapter.previewDailyDetailImport(str(out))
         assert captured["failed"] == []
@@ -186,6 +189,7 @@ class TestDetailChainThroughAdapter:
     def test_empty_range_exports_empty_payload_not_failure(self, tmp_path: Path):
         service = _service(tmp_path, "empty.db")
         adapter = CharStatsAdapter(char_stats_service=service)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
         out = tmp_path / "empty.json"
         adapter.exportDailyDetail(str(out), 30)
@@ -197,9 +201,12 @@ class TestDetailChainThroughAdapter:
         source = _service(tmp_path, "s2.db")
         _seed_source(source)
         out = tmp_path / "detail2.json"
-        CharStatsAdapter(char_stats_service=source).exportDailyDetail(str(out), 30)
+        _adapter = CharStatsAdapter(char_stats_service=source)
+        _adapter._thread_pool = SyncThreadPool()
+        _adapter.exportDailyDetail(str(out), 30)
         target = _service(tmp_path, "t2.db")
         adapter = CharStatsAdapter(char_stats_service=target)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
         adapter.previewDailyDetailImport(str(out))
         assert len(captured["previewed"]) == 1
@@ -219,6 +226,7 @@ class TestDetailChainThroughAdapter:
         today = date.today().isoformat()
         before = _rows_of(target, today)
         adapter = CharStatsAdapter(char_stats_service=target)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
         bad = tmp_path / "bad.json"
         bad.write_text(

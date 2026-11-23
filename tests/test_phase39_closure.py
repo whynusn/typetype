@@ -27,6 +27,7 @@ from src.backend.integration.sqlite_char_stats_repository import (
 )
 from src.backend.models.entity.char_daily_stat import DailyCharStat
 from src.backend.presentation.adapters.char_stats_adapter import CharStatsAdapter
+from tests.sync_thread_pool import SyncThreadPool
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SECTION = REPO_ROOT / "src/qml/settings/CharStatsSyncSection.qml"
@@ -78,7 +79,9 @@ def _handler_body(qml: str, handler: str) -> str:
 def _adapter(tmp_path: Path, rows: list[DailyCharStat]) -> CharStatsAdapter:
     _seed_repo(tmp_path, "s.db", rows)
     repo = SqliteCharStatsRepository(db_path=str(tmp_path / "s.db"))
-    return CharStatsAdapter(char_stats_service=CharStatsService(repository=repo))
+    _adapter = CharStatsAdapter(char_stats_service=CharStatsService(repository=repo))
+    _adapter._thread_pool = SyncThreadPool()
+    return _adapter
 
 
 class TestPhase39Adrs:
@@ -204,6 +207,7 @@ class TestRangeTotalMsInvariants:
                 }
 
         adapter = CharStatsAdapter(char_stats_service=_DamagedService())  # type: ignore[arg-type]
+        adapter._thread_pool = SyncThreadPool()
         captured: dict[str, list] = {"exported": [], "failed": []}
         adapter.charStatsDailyRangeSummaryExported.connect(captured["exported"].append)
         adapter.charStatsDailyRangeSummaryExportFailed.connect(

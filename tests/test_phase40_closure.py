@@ -27,6 +27,7 @@ from src.backend.integration.sqlite_char_stats_repository import (
 )
 from src.backend.models.entity.char_daily_stat import DailyCharStat
 from src.backend.presentation.adapters.char_stats_adapter import CharStatsAdapter
+from tests.sync_thread_pool import SyncThreadPool
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SECTION = REPO_ROOT / "src/qml/settings/CharStatsSyncSection.qml"
@@ -78,7 +79,9 @@ def _handler_body(qml: str, handler: str) -> str:
 def _adapter(tmp_path: Path, rows: list[DailyCharStat]) -> CharStatsAdapter:
     _seed_repo(tmp_path, "s.db", rows)
     repo = SqliteCharStatsRepository(db_path=str(tmp_path / "s.db"))
-    return CharStatsAdapter(char_stats_service=CharStatsService(repository=repo))
+    _adapter = CharStatsAdapter(char_stats_service=CharStatsService(repository=repo))
+    _adapter._thread_pool = SyncThreadPool()
+    return _adapter
 
 
 class TestPhase40Adrs:
@@ -308,6 +311,7 @@ class TestRankingComparisonTotalMsInvariants:
         adapter = CharStatsAdapter(
             char_stats_service=_DamagedRankingService()  # type: ignore[arg-type]
         )
+        adapter._thread_pool = SyncThreadPool()
         captured: dict[str, list] = {"exported": [], "failed": []}
         adapter.charStatsDailyRangeRankingExported.connect(captured["exported"].append)
         adapter.charStatsDailyRangeRankingExportFailed.connect(
@@ -352,6 +356,7 @@ class TestRankingComparisonTotalMsInvariants:
         adapter = CharStatsAdapter(
             char_stats_service=_DamagedComparisonService()  # type: ignore[arg-type]
         )
+        adapter._thread_pool = SyncThreadPool()
         captured = {"exported": [], "failed": []}
         adapter.charStatsDailyRangeComparisonExported.connect(
             captured["exported"].append

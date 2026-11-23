@@ -22,6 +22,7 @@ from src.backend.integration.sqlite_char_stats_repository import (
 )
 from src.backend.models.entity.char_daily_stat import DailyCharStat
 from src.backend.presentation.adapters.char_stats_adapter import CharStatsAdapter
+from tests.sync_thread_pool import SyncThreadPool
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SECTION = REPO_ROOT / "src/qml/settings/CharStatsSyncSection.qml"
@@ -128,6 +129,7 @@ class TestTrendRoundTrip:
         before_daily = _daily_rows(service)
         before_cumulative = _cumulative_rows(service)
         adapter = CharStatsAdapter(char_stats_service=service)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
 
         adapter.buildDailyTrend()
@@ -194,6 +196,7 @@ class TestTrendRoundTrip:
             ]
         )
         adapter = CharStatsAdapter(char_stats_service=service)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
         adapter.buildDailyTrend(30)
         assert [d["day"] for d in captured["trend_loaded"][0]["days"]] == [
@@ -207,6 +210,7 @@ class TestRankingRoundTrip:
         _seed(service)
         before_daily = _daily_rows(service)
         adapter = CharStatsAdapter(char_stats_service=service)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
 
         adapter.buildDailyCharRanking("")
@@ -258,6 +262,7 @@ class TestRankingRoundTrip:
         service = _service(tmp_path, "a.db")
         _seed(service)
         adapter = CharStatsAdapter(char_stats_service=service)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
         adapter.buildDailyCharRanking("", 10, 100)
         ranking = captured["ranking_loaded"][0]
@@ -276,6 +281,7 @@ class TestRankingRoundTrip:
         service = _service(tmp_path, "a.db")
         _seed(service)
         adapter = CharStatsAdapter(char_stats_service=service)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
         empty_day = (date.today() - timedelta(days=10)).isoformat()
         adapter.buildDailyCharRanking(empty_day)
@@ -294,6 +300,7 @@ class TestExportFailureIsolation:
         service = _service(tmp_path, "a.db")
         _seed(service)
         adapter = CharStatsAdapter(char_stats_service=service)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
         bad = tmp_path / "no-such-dir" / "trend.json"
         adapter.exportDailyTrend(str(bad), 30)
@@ -307,6 +314,7 @@ class TestExportFailureIsolation:
 
     def test_no_service_emits_failed_not_exception(self):
         adapter = CharStatsAdapter(char_stats_service=None)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
         adapter.buildDailyTrend()
         adapter.buildDailyCharRanking("")

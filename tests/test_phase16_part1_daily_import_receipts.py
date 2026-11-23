@@ -29,6 +29,7 @@ from src.backend.integration.sqlite_char_stats_repository import (
     SqliteCharStatsRepository,
 )
 from src.backend.presentation.adapters.char_stats_adapter import CharStatsAdapter
+from tests.sync_thread_pool import SyncThreadPool
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SECTION = REPO_ROOT / "src/qml/settings/CharStatsSyncSection.qml"
@@ -65,6 +66,7 @@ def _capture(adapter: CharStatsAdapter) -> dict[str, list]:
 class TestAdapterReceiptsLoad:
     def test_no_service_fails(self) -> None:
         adapter = CharStatsAdapter(char_stats_service=None)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
         adapter.loadDailyImportReceipts()
         assert len(captured["loaded"]) == 0
@@ -74,6 +76,7 @@ class TestAdapterReceiptsLoad:
     def test_empty_receipts_load_supported_and_empty(self, tmp_path: Path) -> None:
         service = _service(tmp_path, "a.db")
         adapter = CharStatsAdapter(char_stats_service=service)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
         adapter.loadDailyImportReceipts()
         assert captured["failed"] == []
@@ -91,6 +94,7 @@ class TestAdapterReceiptsLoad:
         report = target.import_daily_detail(payload)
         assert report["already_imported"] is False
         adapter = CharStatsAdapter(char_stats_service=target)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
         before = target.list_daily_import_receipts()["entries"]
         assert len(before) == 1
@@ -116,6 +120,7 @@ class TestAdapterReceiptsLoad:
         report = target.import_daily_detail(payload)
         assert report["already_imported"] is True
         adapter = CharStatsAdapter(char_stats_service=target)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
         adapter.loadDailyImportReceipts()
         assert captured["failed"] == []
@@ -124,6 +129,7 @@ class TestAdapterReceiptsLoad:
     def test_corrupt_receipt_row_fails_without_loaded(self, tmp_path: Path) -> None:
         service = _service(tmp_path, "a.db")
         adapter = CharStatsAdapter(char_stats_service=service)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
         service.list_daily_import_receipts = lambda: {  # type: ignore[method-assign]
             "receipt_supported": True,
@@ -140,6 +146,7 @@ class TestAdapterReceiptsLoad:
             "entries": [],
         }
         adapter = CharStatsAdapter(char_stats_service=service)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
         adapter.loadDailyImportReceipts()
         assert captured["failed"] == []

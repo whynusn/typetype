@@ -38,6 +38,7 @@ from src.backend.integration.ott_normalization import _bridge_authority
 from src.backend.integration.ott_repo_manifest import RepoManifestCache
 from src.backend.models.dto.fetched_text import FetchedText
 from src.backend.presentation.adapters.char_stats_adapter import CharStatsAdapter
+from tests.sync_thread_pool import SyncThreadPool
 from src.backend.presentation.adapters.text_adapter import TextAdapter
 from src.backend.presentation.adapters.typing_adapter import TypingAdapter
 from src.backend.presentation.bridge import Bridge, _compute_progress_key
@@ -372,6 +373,7 @@ def _make_inline_bridge(tmp_path, detail: dict) -> Bridge:
         local_text_loader=MagicMock(),
     )
     char_stats_adapter = CharStatsAdapter(char_stats_service=char_stats_service)
+    char_stats_adapter._thread_pool = SyncThreadPool()
     return Bridge(
         typing_adapter=typing_adapter,
         text_adapter=text_adapter,

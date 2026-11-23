@@ -35,6 +35,7 @@ from src.backend.integration.sqlite_char_stats_repository import (
 )
 from src.backend.models.entity.char_daily_stat import DailyCharStat
 from src.backend.presentation.adapters.char_stats_adapter import CharStatsAdapter
+from tests.sync_thread_pool import SyncThreadPool
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = REPO_ROOT / "scripts" / "char_stats_sync.py"
@@ -271,6 +272,7 @@ class TestAdapterExportEntryTotalMs:
         )
         repo = SqliteCharStatsRepository(db_path=str(tmp_path / "s.db"))
         adapter = CharStatsAdapter(char_stats_service=CharStatsService(repository=repo))
+        adapter._thread_pool = SyncThreadPool()
         captured = self._capture(adapter)
         out = tmp_path / "comparison.json"
         adapter.exportDailyRangeComparison(
@@ -302,6 +304,7 @@ class TestAdapterExportEntryTotalMs:
                 return comparison
 
         adapter = CharStatsAdapter(char_stats_service=_DamagedService())  # type: ignore[arg-type]
+        adapter._thread_pool = SyncThreadPool()
         captured = self._capture(adapter)
         out = tmp_path / "comparison.json"
         adapter.exportDailyRangeComparison(

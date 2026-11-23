@@ -24,6 +24,7 @@ from src.backend.integration.sqlite_char_stats_repository import (
     SqliteCharStatsRepository,
 )
 from src.backend.presentation.adapters.char_stats_adapter import CharStatsAdapter
+from tests.sync_thread_pool import SyncThreadPool
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SECTION = REPO_ROOT / "src/qml/settings/CharStatsSyncSection.qml"
@@ -117,6 +118,7 @@ class TestViewExportLoop:
         assert len(entries[0]["fingerprint"]) == 64
 
         adapter = CharStatsAdapter(char_stats_service=target)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
         out = tmp_path / "receipts.json"
         adapter.loadDailyImportReceipts()
@@ -144,6 +146,7 @@ class TestViewExportLoop:
     def test_empty_receipts_view_and_export_honest_empty(self, tmp_path: Path) -> None:
         service = _service(tmp_path, "a.db")
         adapter = CharStatsAdapter(char_stats_service=service)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
         out = tmp_path / "receipts.json"
         adapter.loadDailyImportReceipts()
@@ -162,6 +165,7 @@ class TestExportFailureIsolation:
     ) -> None:
         service = _service(tmp_path, "a.db")
         adapter = CharStatsAdapter(char_stats_service=service)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
         service.list_daily_import_receipts = lambda: {  # type: ignore[method-assign]
             "receipt_supported": True,
@@ -177,6 +181,7 @@ class TestExportFailureIsolation:
 
     def test_no_service_export_fails_without_file(self, tmp_path: Path) -> None:
         adapter = CharStatsAdapter(char_stats_service=None)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
         out = tmp_path / "receipts.json"
         adapter.exportDailyImportReceipts(str(out))
@@ -187,6 +192,7 @@ class TestExportFailureIsolation:
     def test_write_failure_fails_without_exported(self, tmp_path: Path) -> None:
         service = _service(tmp_path, "a.db")
         adapter = CharStatsAdapter(char_stats_service=service)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
         adapter.exportDailyImportReceipts(str(tmp_path))
         assert captured["exported"] == []
@@ -214,6 +220,7 @@ class TestUnsupportedReceiptsHonestView:
             "entries": [],
         }
         adapter = CharStatsAdapter(char_stats_service=service)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
         out = tmp_path / "receipts.json"
         adapter.exportDailyImportReceipts(str(out))

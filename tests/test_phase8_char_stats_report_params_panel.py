@@ -20,6 +20,7 @@ from src.backend.integration.sqlite_char_stats_repository import (
     SqliteCharStatsRepository,
 )
 from src.backend.presentation.adapters.char_stats_adapter import CharStatsAdapter
+from tests.sync_thread_pool import SyncThreadPool
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SECTION = REPO_ROOT / "src/qml/settings/CharStatsSyncSection.qml"
@@ -58,6 +59,7 @@ def _report(tmp_path: Path, name: str, **kwargs) -> dict:
     service = _service(tmp_path, name)
     _seed(service)
     adapter = CharStatsAdapter(char_stats_service=service)
+    adapter._thread_pool = SyncThreadPool()
     captured = _capture(adapter)
     adapter.buildReport(**kwargs)
     assert captured["failed"] == []

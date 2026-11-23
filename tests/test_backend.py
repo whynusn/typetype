@@ -20,6 +20,7 @@ from src.backend.models.dto.wenlai_dto import WenlaiText
 from src.backend.presentation.adapters.typing_adapter import TypingAdapter
 from src.backend.presentation.adapters.text_adapter import TextAdapter
 from src.backend.presentation.adapters.char_stats_adapter import CharStatsAdapter
+from tests.sync_thread_pool import SyncThreadPool
 from src.backend.integration.global_key_listener import GlobalKeyListener
 from src.backend.application.session_context import TypingSessionContext
 from unittest.mock import MagicMock
@@ -341,6 +342,7 @@ class TestBridgeSpecialPlatform:
         text_adapter._thread_pool = DeferredThreadPool()
 
         char_stats_adapter = CharStatsAdapter(char_stats_service=char_stats_service)
+        char_stats_adapter._thread_pool = SyncThreadPool()
 
         return typing_adapter, text_adapter, char_stats_adapter
 
@@ -1853,6 +1855,7 @@ class TestBridgeRegistryRepoSignals:
         )
         text_adapter._thread_pool = DeferredThreadPool()
         char_stats_adapter = CharStatsAdapter(char_stats_service=char_stats_service)
+        char_stats_adapter._thread_pool = SyncThreadPool()
         bridge = Bridge(
             typing_adapter=typing_adapter,
             text_adapter=text_adapter,

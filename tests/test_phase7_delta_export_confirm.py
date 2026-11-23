@@ -28,6 +28,7 @@ from src.backend.integration.sqlite_char_stats_repository import (
     SqliteCharStatsRepository,
 )
 from src.backend.presentation.adapters.char_stats_adapter import CharStatsAdapter
+from tests.sync_thread_pool import SyncThreadPool
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = REPO_ROOT / "scripts" / "char_stats_sync.py"
@@ -129,6 +130,7 @@ class TestAdapterTwoPhase:
         service = _service(tmp_path, "a.db")
         _seed(service)
         adapter = CharStatsAdapter(char_stats_service=service)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
 
         # 写到不存在的目录：失败信号、水位不动、无导出信号。

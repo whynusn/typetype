@@ -1,12 +1,13 @@
 schema: ui-probe/scenario@1
 name: component-char-stats-sync-busy
 description: >-
-  ADR-452（R4 第三遍，I15）：字符统计同步 15 张卡进行中守卫——每卡标志
-  禁用本卡按钮 + 行内转圈；以导出快照卡为代表验接线：置标志时两按钮
-  失能、转圈运转；点按后调用经 callLater 递延、返回即清标志（mock 桥
-  接不发信号，点按后失能解除即证明清标志路径不依赖信号——对话框取消
-  不发信号，信号清会留标志卡死）。组件模式离屏无窗口；其余 14 卡接线
-  由静态契约测试全量锁死。
+  ADR-452（R4 第三遍，I15）+ ADR-459（I15a）：字符统计同步 15 张卡
+  进行中守卫——每卡标志禁用本卡按钮 + 行内转圈；以导出快照卡为代表
+  验接线：置标志时两按钮失能、转圈运转；点按后调用经 callLater 递延，
+  真实桥接派发后标志由结果信号清，对话框取消时桥接返回 False、标志
+  在 callLater 内立即清（mock 桥接返回 undefined 即未派发，点按后
+  失能解除即证明该兜底清标志路径）。组件模式离屏无窗口；其余 14 卡
+  接线由静态契约测试全量锁死。
 mode: component
 target: src/qml/settings/CharStatsSyncSection.qml
 root_width: 800
@@ -73,7 +74,7 @@ steps:
     expect:
       prop_false: [running, visible]
 
-  - name: 可点时点按导出（mock 桥接空操作，callLater 返回即清标志）
+  - name: 可点时点按导出（mock 桥接返回 undefined 即未派发，callLater 内立即清标志）
     action: click
     find: {objectName: exportSnapshotFullButton}
 

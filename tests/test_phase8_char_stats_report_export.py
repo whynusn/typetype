@@ -27,6 +27,7 @@ from src.backend.integration.sqlite_char_stats_repository import (
     SqliteCharStatsRepository,
 )
 from src.backend.presentation.adapters.char_stats_adapter import CharStatsAdapter
+from tests.sync_thread_pool import SyncThreadPool
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SECTION = REPO_ROOT / "src/qml/settings/CharStatsSyncSection.qml"
@@ -74,6 +75,7 @@ class TestAdapterReportExport:
         service = _service(tmp_path, "export.db")
         _seed(service)
         adapter = CharStatsAdapter(char_stats_service=service)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
         out = tmp_path / "char-stats-report.json"
         adapter.exportReport(str(out))
@@ -98,6 +100,7 @@ class TestAdapterReportExport:
         service = _service(tmp_path, "params.db")
         _seed(service)
         adapter = CharStatsAdapter(char_stats_service=service)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
         out = tmp_path / "truncated.json"
         adapter.exportReport(str(out), top_n=2, min_count=10)
@@ -114,6 +117,7 @@ class TestAdapterReportExport:
         service = _service(tmp_path, "illegal.db")
         _seed(service)
         adapter = CharStatsAdapter(char_stats_service=service)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
         out = tmp_path / "illegal.json"
         adapter.exportReport(str(out), top_n=0)
@@ -128,6 +132,7 @@ class TestAdapterReportExport:
         service = _service(tmp_path, "writefail.db")
         _seed(service)
         adapter = CharStatsAdapter(char_stats_service=service)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
         adapter.exportReport(str(tmp_path / "no-such-dir" / "r.json"))
         assert len(captured["export_failed"]) == 1
@@ -137,6 +142,7 @@ class TestAdapterReportExport:
 
     def test_no_service_emit_export_failed(self, tmp_path: Path):
         adapter = CharStatsAdapter(char_stats_service=None)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
         adapter.exportReport(str(tmp_path / "noservice.json"))
         assert len(captured["export_failed"]) == 1

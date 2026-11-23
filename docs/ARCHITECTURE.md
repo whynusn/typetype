@@ -223,6 +223,8 @@ QML 输入事件
   -> SqliteCharStatsRepository.save_batch()
 ```
 
+字符统计同步入口（设置页 15 张卡，见 ADR-459）自 I15a 起全部走 worker，不再在 GUI 线程做文件 I/O：`CharStatsAdapter` 的 30 个同步入口经 `_dispatch` 交给 `QThreadPool`（`_start_worker`，RegistryAdapter 同款持引用），成功 / 失败信号在主线程发出，QML 的 busy 标志由结果信号清；对话框槽返回 bool（派发 True、取消 / 未选 False），QML 按 dispatched 分流；同名方法在飞时新调用直接发失败信号“已有相同操作进行中，请稍候”，不排队。`CharStatsService` 缓存读写受 `threading.RLock`（`_with_state_lock`）保护，锁顺序固定为服务 → 仓库——GUI 线程 `accumulate` 与 worker 线程 `flush()` 并发不再撕裂缓存。
+
 ### 薄弱字查询链路
 
 ```

@@ -31,6 +31,7 @@ from src.backend.integration.sqlite_char_stats_repository import (
 )
 from src.backend.models.entity.char_daily_stat import DailyCharStat
 from src.backend.presentation.adapters.char_stats_adapter import CharStatsAdapter
+from tests.sync_thread_pool import SyncThreadPool
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = REPO_ROOT / "scripts" / "char_stats_sync.py"
@@ -193,6 +194,7 @@ class TestComparisonDeltaInvariants:
         _seed_repo(tmp_path, "c.db", _SEED)
         service = _service(tmp_path, "c.db")
         adapter = CharStatsAdapter(char_stats_service=service)
+        adapter._thread_pool = SyncThreadPool()
         out = tmp_path / "comparison.json"
         adapter.exportDailyRangeComparison(
             "2026-10-01", "2026-10-01", "2026-10-02", "2026-10-02", str(out)
@@ -216,6 +218,7 @@ class TestComparisonDeltaInvariants:
             repo.close()
         service = _service(tmp_path, "e.db")
         adapter = CharStatsAdapter(char_stats_service=service)
+        adapter._thread_pool = SyncThreadPool()
         captured: list[dict] = []
         adapter.charStatsDailyRangeComparisonLoaded.connect(captured.append)
         adapter.loadDailyRangeComparison(

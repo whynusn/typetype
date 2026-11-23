@@ -33,6 +33,7 @@ from src.backend.integration.sqlite_char_stats_repository import (
 )
 from src.backend.models.entity.char_daily_stat import DailyCharStat
 from src.backend.presentation.adapters.char_stats_adapter import CharStatsAdapter
+from tests.sync_thread_pool import SyncThreadPool
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 CHART = REPO_ROOT / "src/qml/settings/DailyRankingBarChart.qml"
@@ -117,6 +118,7 @@ class TestRankingInputContract:
             service.accumulate("是", 100.0, False)
         service.flush()
         adapter = CharStatsAdapter(char_stats_service=service)
+        adapter._thread_pool = SyncThreadPool()
         captured: dict[str, list] = {"loaded": [], "failed": []}
         adapter.charStatsDailyRankingLoaded.connect(captured["loaded"].append)
         adapter.charStatsDailyRankingFailed.connect(captured["failed"].append)

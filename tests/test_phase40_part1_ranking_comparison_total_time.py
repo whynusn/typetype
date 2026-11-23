@@ -40,6 +40,7 @@ from src.backend.integration.sqlite_char_stats_repository import (
 )
 from src.backend.models.entity.char_daily_stat import DailyCharStat
 from src.backend.presentation.adapters.char_stats_adapter import CharStatsAdapter
+from tests.sync_thread_pool import SyncThreadPool
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = REPO_ROOT / "scripts" / "char_stats_sync.py"
@@ -256,6 +257,7 @@ class TestAdapterExportAndQml:
             [_row("2026-10-01", "的", count=10, errors=1, total_ms=2500.0)],
         )
         adapter = CharStatsAdapter(char_stats_service=_service(tmp_path, "s.db"))
+        adapter._thread_pool = SyncThreadPool()
         captured: dict[str, list] = {"exported": [], "failed": []}
         adapter.charStatsDailyRangeRankingExported.connect(captured["exported"].append)
         adapter.charStatsDailyRangeRankingExportFailed.connect(
@@ -317,6 +319,7 @@ class TestAdapterExportAndQml:
         adapter = CharStatsAdapter(
             char_stats_service=_DamagedRankingService()  # type: ignore[arg-type]
         )
+        adapter._thread_pool = SyncThreadPool()
         captured: dict[str, list] = {"exported": [], "failed": []}
         adapter.charStatsDailyRangeRankingExported.connect(captured["exported"].append)
         adapter.charStatsDailyRangeRankingExportFailed.connect(
@@ -361,6 +364,7 @@ class TestAdapterExportAndQml:
         adapter = CharStatsAdapter(
             char_stats_service=_DamagedComparisonService()  # type: ignore[arg-type]
         )
+        adapter._thread_pool = SyncThreadPool()
         captured = {"exported": [], "failed": []}
         adapter.charStatsDailyRangeComparisonExported.connect(
             captured["exported"].append

@@ -6,6 +6,7 @@ from src.backend.application.usecases.generate_weak_practice_usecase import (
 from src.backend.domain.services.weak_practice_service import WeakPracticeMaterial
 from src.backend.models.entity.char_stat import CharStat
 from src.backend.presentation.adapters.char_stats_adapter import CharStatsAdapter
+from tests.sync_thread_pool import SyncThreadPool
 from src.backend.workers.weak_practice_worker import WeakPracticeWorker
 
 
@@ -65,6 +66,7 @@ class TestWorker:
 class TestAdapter:
     def test_no_service_emits_empty_material(self):
         adapter = CharStatsAdapter(char_stats_service=None)
+        adapter._thread_pool = SyncThreadPool()
         emitted: list[dict] = []
         adapter.weakPracticeGenerated.connect(emitted.append)
         adapter.generateWeakPractice()
@@ -83,6 +85,7 @@ class TestAdapter:
 
     def test_generated_handler_forwards_payload(self):
         adapter = CharStatsAdapter(char_stats_service=MagicMock())
+        adapter._thread_pool = SyncThreadPool()
         emitted: list[dict] = []
         adapter.weakPracticeGenerated.connect(emitted.append)
         adapter._on_weak_practice_generated({"text": "错字"})
@@ -91,6 +94,7 @@ class TestAdapter:
     def test_failed_handler_emits_failure_signal(self):
         # Phase 5-part4：失败此前只写日志，QML generating 永不复位。
         adapter = CharStatsAdapter(char_stats_service=MagicMock())
+        adapter._thread_pool = SyncThreadPool()
         emitted: list[str] = []
         adapter.weakPracticeFailed.connect(emitted.append)
         adapter._on_weak_practice_failed("生成薄弱字练习失败：数据库不可用")

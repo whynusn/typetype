@@ -26,6 +26,7 @@ from src.backend.integration.sqlite_char_stats_repository import (
     SqliteCharStatsRepository,
 )
 from src.backend.presentation.adapters.char_stats_adapter import CharStatsAdapter
+from tests.sync_thread_pool import SyncThreadPool
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SECTION = REPO_ROOT / "src/qml/settings/CharStatsSyncSection.qml"
@@ -80,6 +81,7 @@ class TestAdapterPreviewRestore:
         _seed(target, "的是我")
         snap = _snapshot_file(tmp_path, "的他")
         adapter = CharStatsAdapter(char_stats_service=target)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
 
         adapter.previewRestoreSnapshot(str(snap))
@@ -99,6 +101,7 @@ class TestAdapterPreviewRestore:
         snap = _snapshot_file(tmp_path, "的他")
         backup = tmp_path / "before.json"
         adapter = CharStatsAdapter(char_stats_service=target)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
 
         adapter.restoreSnapshot(str(snap), str(backup))
@@ -125,6 +128,7 @@ class TestAdapterPreviewRestore:
         _seed(target, "的是我")
         snap = _snapshot_file(tmp_path, "的他")
         adapter = CharStatsAdapter(char_stats_service=target)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
 
         adapter.restoreSnapshot(str(snap))
@@ -148,6 +152,7 @@ class TestAdapterPreviewRestore:
             encoding="utf-8",
         )
         adapter = CharStatsAdapter(char_stats_service=target)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
 
         adapter.previewRestoreSnapshot(str(delta))
@@ -161,6 +166,7 @@ class TestAdapterPreviewRestore:
         _seed(target, "的是我")
         snap = _snapshot_file(tmp_path, "的他")
         adapter = CharStatsAdapter(char_stats_service=target)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
 
         adapter.restoreSnapshot(str(snap), str(tmp_path / "no-dir" / "b.json"))
@@ -173,6 +179,7 @@ class TestAdapterPreviewRestore:
         target = _service(tmp_path, "a.db")
         _seed(target, "的是我")
         adapter = CharStatsAdapter(char_stats_service=target)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
 
         adapter.previewRestoreSnapshot(str(tmp_path / "missing.json"))
@@ -184,6 +191,7 @@ class TestAdapterPreviewRestore:
 
     def test_no_service_emits_failed(self, tmp_path: Path):
         adapter = CharStatsAdapter(char_stats_service=None)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
         adapter.previewRestoreSnapshot(str(tmp_path / "x.json"))
         adapter.restoreSnapshot(str(tmp_path / "x.json"))

@@ -24,6 +24,7 @@ from src.backend.integration.sqlite_char_stats_repository import (
     SqliteCharStatsRepository,
 )
 from src.backend.presentation.adapters.char_stats_adapter import CharStatsAdapter
+from tests.sync_thread_pool import SyncThreadPool
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SECTION = REPO_ROOT / "src/qml/settings/CharStatsSyncSection.qml"
@@ -103,6 +104,7 @@ class TestReportChain:
         _seed(service)
         before = _rows(service)
         adapter = CharStatsAdapter(char_stats_service=service)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
         adapter.buildReport()
         assert captured["failed"] == []
@@ -134,6 +136,7 @@ class TestReportChain:
         service = _service(tmp_path, "repeat.db")
         _seed(service)
         adapter = CharStatsAdapter(char_stats_service=service)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
         adapter.buildReport(top_n=2, min_count=10)
         adapter.buildReport(top_n=2, min_count=10)
@@ -149,6 +152,7 @@ class TestReportChain:
         service = _service(tmp_path, "empty.db")
         _seed(service)
         adapter = CharStatsAdapter(char_stats_service=service)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
         adapter.buildReport(min_count=11)
         report = captured["loaded"][0]
@@ -161,6 +165,7 @@ class TestReportChain:
         service = _service(tmp_path, "fail.db")
         _seed(service)
         adapter = CharStatsAdapter(char_stats_service=service)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
         adapter.buildReport()
         assert len(captured["loaded"]) == 1

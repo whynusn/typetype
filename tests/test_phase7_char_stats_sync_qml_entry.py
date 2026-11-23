@@ -26,6 +26,7 @@ from src.backend.integration.sqlite_char_stats_repository import (
     SqliteCharStatsRepository,
 )
 from src.backend.presentation.adapters.char_stats_adapter import CharStatsAdapter
+from tests.sync_thread_pool import SyncThreadPool
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SECTION = REPO_ROOT / "src/qml/settings/CharStatsSyncSection.qml"
@@ -66,6 +67,7 @@ class TestAdapterExportImport:
         source = _service(tmp_path, "a.db")
         _seed(source)
         adapter = CharStatsAdapter(char_stats_service=source)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
         out = tmp_path / "snapshot.json"
 
@@ -80,6 +82,7 @@ class TestAdapterExportImport:
 
         target = _service(tmp_path, "b.db")
         target_adapter = CharStatsAdapter(char_stats_service=target)
+        target_adapter._thread_pool = SyncThreadPool()
         target_captured = _capture(target_adapter)
         target_adapter.importSnapshot(str(out))
         assert target_captured["failed"] == []
@@ -99,6 +102,7 @@ class TestAdapterExportImport:
         service = _service(tmp_path, "a.db")
         _seed(service)
         adapter = CharStatsAdapter(char_stats_service=service)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
         delta = tmp_path / "delta.json"
 
@@ -114,13 +118,16 @@ class TestAdapterExportImport:
         source = _service(tmp_path, "a.db")
         _seed(source)
         out = tmp_path / "snapshot.json"
-        CharStatsAdapter(char_stats_service=source).exportSnapshot(str(out))
+        _adapter = CharStatsAdapter(char_stats_service=source)
+        _adapter._thread_pool = SyncThreadPool()
+        _adapter.exportSnapshot(str(out))
 
         target = _service(tmp_path, "b.db")
         target.accumulate("的", 100.0, False)
         target.flush()
         before = _rows(target)["的"].char_count
         adapter = CharStatsAdapter(char_stats_service=target)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
 
         adapter.importSnapshot(str(out), dry_run=True)
@@ -131,6 +138,7 @@ class TestAdapterExportImport:
     def test_illegal_file_fails_without_writes(self, tmp_path: Path):
         target = _service(tmp_path, "b.db")
         adapter = CharStatsAdapter(char_stats_service=target)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
         bad = tmp_path / "bad.json"
         bad.write_text("{not json", encoding="utf-8")
@@ -146,6 +154,7 @@ class TestAdapterExportImport:
 
     def test_no_service_emits_failed(self, tmp_path: Path):
         adapter = CharStatsAdapter(char_stats_service=None)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
         adapter.exportSnapshot(str(tmp_path / "x.json"))
         adapter.importSnapshot(str(tmp_path / "x.json"))

@@ -1,4 +1,6 @@
+import functools
 import heapq
+import threading
 from datetime import datetime
 
 from ...models.entity.char_daily_stat import DailyCharStat
@@ -31,6 +33,24 @@ from .char_daily_transfer import (
 )
 from .char_stats_report import build_char_stats_report
 from .char_stats_sync import merge_stats, snapshot_from_dict, snapshot_to_dict
+
+
+def _with_state_lock(method):
+    """以 CharStatsService._state_lock 串行化内存会话态访问（ADR-459）。
+
+    打字路径在 GUI 线程 accumulate，字符统计同步入口自 ADR-459
+    起在 QThreadPool 线程 flush / 读库；被装饰的方法整段持锁，
+    flush 的快照→写盘→清脏与 accumulate 的整段记入互斥，杜绝
+    flush 遍历 _dirty 时击键 add 抛错与清脏丢计数两类竞态。
+    RLock：flush 内调 _flush_daily、export/import 内调 flush 均重入。
+    """
+
+    @functools.wraps(method)
+    def wrapper(self, *args, **kwargs):
+        with self._state_lock:
+            return method(self, *args, **kwargs)
+
+    return wrapper
 
 
 def _is_cjk(char: str) -> bool:
@@ -102,8 +122,21 @@ class CharStatsService:
         # 清空——重复传入已落库行会 double-count，故清空是语义
         # 的一部分，不是缓存清理。
         self._daily_pending: dict[tuple[str, str], DailyCharStat] = {}
+        # ADR-459（I15a）：内存会话态（_cache / _dirty /
+        # _session_cache / _session_dirty / _daily_pending）的并发
+        # 锁。打字路径在 GUI 线程 accumulate，字符统计同步入口
+        # 自本轮起在 QThreadPool 线程 flush / 读库；无锁时 worker
+        # flush 遍历 _dirty 的同时 GUI 线程击键 add 会抛
+        # RuntimeError（set changed size during iteration），且
+        # flush_async 的快照与击键计数会撕裂。RLock：flush 内调
+        # _flush_daily 与 flush_async 内调 _flush_daily 均重入。
+        # 锁序固定为服务锁 → 仓库锁（仓库自带 threading.Lock），
+        # 仓库不回调服务，无环。锁只护内存态，不护纯仓库读
+        # （get_weakest_chars 等直读仓库，已有仓库锁）。
+        self._state_lock = threading.RLock()
         self._repo.init_db()
 
+    @_with_state_lock
     def accumulate(self, char: str, keystroke_ms: float, is_error: bool) -> None:
         # 全局缓存（持久化，弱字分析）
         if char not in self._cache:
@@ -137,6 +170,7 @@ class CharStatsService:
                 f"→ session_count={session_stat.char_count} session_avg={session_stat.avg_ms:.0f}ms"
             )
 
+    @_with_state_lock
     def warm_chars(self, chars: list[str]) -> None:
         if not chars:
             return
@@ -147,6 +181,7 @@ class CharStatsService:
             if char not in self._cache:
                 self._cache[char] = CharStat(char)
 
+    @_with_state_lock
     def _flush_daily(self) -> None:
         """把待落库日行加法合并进库并清空（Phase 9-part1）。
 
@@ -161,6 +196,7 @@ class CharStatsService:
         self._daily_pending.clear()
         self._daily_repo.add_daily_batch(entries)
 
+    @_with_state_lock
     def flush(self) -> None:
         if not self._dirty and not self._daily_pending:
             return
@@ -170,6 +206,7 @@ class CharStatsService:
             self._dirty.clear()
         self._flush_daily()
 
+    @_with_state_lock
     def flush_async(self) -> None:
         if not self._dirty and not self._daily_pending:
             return
@@ -200,6 +237,7 @@ class CharStatsService:
     ) -> list[CharStat]:
         return self._repo.get_chars_by_sort(sort_mode, weights, n)
 
+    @_with_state_lock
     def get_all(self) -> dict[str, CharStat]:
         return dict(self._cache)
 
@@ -909,6 +947,7 @@ class CharStatsService:
             self.confirm_delta_export(payload)
         return payload
 
+    @_with_state_lock
     def import_snapshot(self, payload: object) -> dict[str, int]:
         """导入快照并合并，返回 merge_stats 报告（Phase 6-part1）。
 
@@ -949,6 +988,7 @@ class CharStatsService:
         )
         return {**report, "changed_chars": changed_chars}
 
+    @_with_state_lock
     def preview_restore(self, payload: object) -> dict:
         """干跑恢复：只算删除清单，不写盘（Phase 7-part3）。
 
@@ -975,6 +1015,7 @@ class CharStatsService:
             "deleted_chars": deleted_chars,
         }
 
+    @_with_state_lock
     def restore_snapshot(self, payload: object) -> dict[str, int]:
         """从全量快照恢复整库：整表替换，不是合并（Phase 6-part3）。
 
@@ -999,6 +1040,7 @@ class CharStatsService:
         self._dirty.clear()
         return {"restored": len(incoming)}
 
+    @_with_state_lock
     def get_slow_chars(
         self, threshold_ms: float = 500.0, limit: int = 10
     ) -> list[tuple[str, float]]:
@@ -1014,6 +1056,7 @@ class CharStatsService:
                         heapq.heapreplace(heap, (time_s, char))
         return [(char, time) for time, char in sorted(heap, reverse=True)]
 
+    @_with_state_lock
     def get_fastest_char_time(self) -> float:
         """本场最快字耗时（秒）：会话级单字平均耗时（avg_ms）的最小值。
 
@@ -1034,6 +1077,7 @@ class CharStatsService:
                     fastest = time_s
         return fastest if fastest is not None else 0.0
 
+    @_with_state_lock
     def get_slow_entries(
         self,
         text: str,
@@ -1133,6 +1177,7 @@ class CharStatsService:
         log_debug(f"[CharStatsService] get_slow_entries result: {top}")
         return top
 
+    @_with_state_lock
     def clear(self) -> None:
         """清空会话级数据（慢字统计），保留全局数据（弱字分析）。"""
         self._session_cache.clear()

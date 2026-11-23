@@ -28,6 +28,7 @@ from src.backend.integration.sqlite_char_stats_repository import (
 )
 from src.backend.models.entity.char_daily_stat import DailyCharStat
 from src.backend.presentation.adapters.char_stats_adapter import CharStatsAdapter
+from tests.sync_thread_pool import SyncThreadPool
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SECTION = REPO_ROOT / "src/qml/settings/CharStatsSyncSection.qml"
@@ -65,7 +66,9 @@ def _adapter(tmp_path: Path, name: str = "a.db") -> CharStatsAdapter:
     repo.init_db()
     service = CharStatsService(repository=repo)
     repo.add_daily_batch(_seed_rows())
-    return CharStatsAdapter(char_stats_service=service)
+    _adapter = CharStatsAdapter(char_stats_service=service)
+    _adapter._thread_pool = SyncThreadPool()
+    return _adapter
 
 
 def _capture(adapter: CharStatsAdapter) -> dict[str, list]:

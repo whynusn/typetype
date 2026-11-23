@@ -20,6 +20,7 @@ from src.backend.integration.sqlite_char_stats_repository import (
     SqliteCharStatsRepository,
 )
 from src.backend.presentation.adapters.char_stats_adapter import CharStatsAdapter
+from tests.sync_thread_pool import SyncThreadPool
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SECTION = REPO_ROOT / "src/qml/settings/CharStatsSyncSection.qml"
@@ -163,6 +164,7 @@ class TestFullChainLoop:
         source = _service(tmp_path, "src.db")
         _seed(source)
         src = CharStatsAdapter(char_stats_service=source)
+        src._thread_pool = SyncThreadPool()
         cap = _capture(src)
 
         # 趋势与榜单查看：同源总量（15 次击键、1 次错误、2 字）。
@@ -234,6 +236,7 @@ class TestFullChainLoop:
         # 跨库传输：预览不写盘，导入加法合并，导入方趋势与源方一致。
         target = _service(tmp_path, "dst.db")
         dst = CharStatsAdapter(char_stats_service=target)
+        dst._thread_pool = SyncThreadPool()
         dcap = _capture(dst)
         dst.previewDailyDetailImport(str(guarded_file))
         assert dcap["detail_failed"] == []
@@ -281,6 +284,7 @@ class TestEmptyChainHonestViews:
     def test_empty_source_chain_is_honest_not_error(self, tmp_path: Path) -> None:
         service = _service(tmp_path, "a.db")
         adapter = CharStatsAdapter(char_stats_service=service)
+        adapter._thread_pool = SyncThreadPool()
         cap = _capture(adapter)
         adapter.buildDailyTrend(days=1)
         assert cap["trend_loaded"][0]["day_count"] == 0
@@ -305,6 +309,7 @@ class TestChainFailureIsolation:
     def test_corrupt_import_fails_without_writing(self, tmp_path: Path) -> None:
         service = _service(tmp_path, "a.db")
         adapter = CharStatsAdapter(char_stats_service=service)
+        adapter._thread_pool = SyncThreadPool()
         cap = _capture(adapter)
         bad = tmp_path / "bad.json"
         bad.write_text("{not json", encoding="utf-8")
@@ -319,6 +324,7 @@ class TestChainFailureIsolation:
         service = _service(tmp_path, "a.db")
         _seed(service)
         adapter = CharStatsAdapter(char_stats_service=service)
+        adapter._thread_pool = SyncThreadPool()
         cap = _capture(adapter)
         adapter.exportDailyTrend(str(tmp_path), days=1)
         adapter.exportDailyCharRanking(str(tmp_path))
@@ -338,6 +344,7 @@ class TestChainFailureIsolation:
 
     def test_no_service_chain_fails_without_files(self, tmp_path: Path) -> None:
         adapter = CharStatsAdapter(char_stats_service=None)
+        adapter._thread_pool = SyncThreadPool()
         cap = _capture(adapter)
         adapter.buildDailyTrend(days=1)
         adapter.buildDailyCharRanking()

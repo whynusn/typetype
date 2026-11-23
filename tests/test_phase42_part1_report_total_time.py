@@ -34,6 +34,7 @@ from src.backend.integration.sqlite_char_stats_repository import (
 )
 from src.backend.models.entity.char_stat import CharStat
 from src.backend.presentation.adapters.char_stats_adapter import CharStatsAdapter
+from tests.sync_thread_pool import SyncThreadPool
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = REPO_ROOT / "scripts" / "char_stats_sync.py"
@@ -148,6 +149,7 @@ class TestAdapterExportAndQml:
     def test_adapter_view_then_export_share_total_ms(self, tmp_path: Path) -> None:
         service = _seeded_service(tmp_path, "s.db", [_stat("的", 10, 1, 2500.0)])
         adapter = CharStatsAdapter(char_stats_service=service)
+        adapter._thread_pool = SyncThreadPool()
         captured: dict[str, list] = {
             "loaded": [],
             "exported": [],
@@ -188,6 +190,7 @@ class TestAdapterExportAndQml:
         adapter = CharStatsAdapter(
             char_stats_service=_DamagedReportService()  # type: ignore[arg-type]
         )
+        adapter._thread_pool = SyncThreadPool()
         captured: dict[str, list] = {"exported": [], "failed": []}
         adapter.charStatsReportExported.connect(captured["exported"].append)
         adapter.charStatsReportExportFailed.connect(captured["failed"].append)

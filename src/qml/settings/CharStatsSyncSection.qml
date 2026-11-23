@@ -243,9 +243,13 @@ ColumnLayout {
     // 全无进行中守卫，桥接调用全是 GUI 线程同步（文件对话框 + 同步文件
     // I/O，信号在调用内同步发出），操作期间无即时反馈、快速双击可重复
     // 触发导出 / 导入。改：每卡一个标志，按钮禁用 + 行内 20px 固定占位
-    // 转圈（ADR-451 I14 同款）；调用经 Qt.callLater 递延一帧，调用返回
-    // 即清标志——成功 / 失败 / 对话框取消三路都在调用返回内收口，不另
-    // 走信号清标志（对话框取消不发信号，信号清会留标志卡死）。
+    // 转圈（ADR-451 I14 同款）；调用经 Qt.callLater 递延一帧。
+    // ADR-459（I15a，改 ADR-452 的清标志契约）：入口走 worker 后信号
+    // 不再在调用内同步发出，标志改由结果信号清——成功 / 失败信号首行
+    // 即清本卡标志。对话框槽返回是否派发：取消 / 未选 / 无桥接时不发
+    // 信号，callLater 内见 dispatched 为假才立即清标志；直通槽恒派发，
+    // callLater 内只在无桥接时清标志。共用失败信号 charStatsSyncFailed
+    // 同时清快照三卡（导出 / 导入 / 恢复共用该信号，见 ADR-459）。
     // ADR-458（R4 第三遍，I15b）：同卡参数输入（SpinBox / TextField，
     // 共 25 个）绑同一标志禁用——调用已在 callLater 内取值，一帧窗口
     // 内改值不影响本次调用，但进行中可编辑会误导用户以为能改本次
@@ -430,8 +434,8 @@ ColumnLayout {
                     if (root.snapshotBusy) return
                     root.snapshotBusy = true
                     Qt.callLater(function() {
-                        if (appBridge) appBridge.exportCharStatsSnapshot(false)
-                        root.snapshotBusy = false
+                        var dispatched = appBridge ? appBridge.exportCharStatsSnapshot(false) : false
+                        if (!dispatched) root.snapshotBusy = false
                     })
                 }
             }
@@ -444,8 +448,8 @@ ColumnLayout {
                     if (root.snapshotBusy) return
                     root.snapshotBusy = true
                     Qt.callLater(function() {
-                        if (appBridge) appBridge.exportCharStatsSnapshot(true)
-                        root.snapshotBusy = false
+                        var dispatched = appBridge ? appBridge.exportCharStatsSnapshot(true) : false
+                        if (!dispatched) root.snapshotBusy = false
                     })
                 }
             }
@@ -483,8 +487,8 @@ ColumnLayout {
                     if (root.snapshotImportBusy) return
                     root.snapshotImportBusy = true
                     Qt.callLater(function() {
-                        if (appBridge) appBridge.importCharStatsSnapshot(true)
-                        root.snapshotImportBusy = false
+                        var dispatched = appBridge ? appBridge.importCharStatsSnapshot(true) : false
+                        if (!dispatched) root.snapshotImportBusy = false
                     })
                 }
             }
@@ -497,8 +501,8 @@ ColumnLayout {
                     if (root.snapshotImportBusy) return
                     root.snapshotImportBusy = true
                     Qt.callLater(function() {
-                        if (appBridge) appBridge.importCharStatsSnapshot(false)
-                        root.snapshotImportBusy = false
+                        var dispatched = appBridge ? appBridge.importCharStatsSnapshot(false) : false
+                        if (!dispatched) root.snapshotImportBusy = false
                     })
                 }
             }
@@ -537,8 +541,8 @@ ColumnLayout {
                     if (root.snapshotRestoreBusy) return
                     root.snapshotRestoreBusy = true
                     Qt.callLater(function() {
-                        if (appBridge) appBridge.restoreCharStatsSnapshot()
-                        root.snapshotRestoreBusy = false
+                        var dispatched = appBridge ? appBridge.restoreCharStatsSnapshot() : false
+                        if (!dispatched) root.snapshotRestoreBusy = false
                     })
                 }
             }
@@ -603,8 +607,8 @@ ColumnLayout {
                         if (root.dailyDetailBusy) return
                         root.dailyDetailBusy = true
                         Qt.callLater(function() {
-                            if (appBridge) appBridge.exportCharStatsDailyDetail(dailyDetailDaysSpinBox.value)
-                            root.dailyDetailBusy = false
+                            var dispatched = appBridge ? appBridge.exportCharStatsDailyDetail(dailyDetailDaysSpinBox.value) : false
+                            if (!dispatched) root.dailyDetailBusy = false
                         })
                     }
                 }
@@ -616,8 +620,8 @@ ColumnLayout {
                         if (root.dailyDetailBusy) return
                         root.dailyDetailBusy = true
                         Qt.callLater(function() {
-                            if (appBridge) appBridge.exportCharStatsDailyDetailGuarded(dailyDetailDaysSpinBox.value)
-                            root.dailyDetailBusy = false
+                            var dispatched = appBridge ? appBridge.exportCharStatsDailyDetailGuarded(dailyDetailDaysSpinBox.value) : false
+                            if (!dispatched) root.dailyDetailBusy = false
                         })
                     }
                 }
@@ -631,7 +635,7 @@ ColumnLayout {
                         root.dailyDetailBusy = true
                         Qt.callLater(function() {
                             if (appBridge) appBridge.exportCharStatsDailyDetailGuardedTo(pendingGuardedDailyDetailPath, pendingGuardedDailyDetailDays, true)
-                            root.dailyDetailBusy = false
+                            else root.dailyDetailBusy = false
                         })
                     }
                 }
@@ -643,8 +647,8 @@ ColumnLayout {
                         if (root.dailyDetailBusy) return
                         root.dailyDetailBusy = true
                         Qt.callLater(function() {
-                            if (appBridge) appBridge.previewCharStatsDailyDetailImport()
-                            root.dailyDetailBusy = false
+                            var dispatched = appBridge ? appBridge.previewCharStatsDailyDetailImport() : false
+                            if (!dispatched) root.dailyDetailBusy = false
                         })
                     }
                 }
@@ -696,8 +700,8 @@ ColumnLayout {
                         if (root.dailyDetailRestoreBusy) return
                         root.dailyDetailRestoreBusy = true
                         Qt.callLater(function() {
-                            if (appBridge) appBridge.restoreCharStatsDailyDetail()
-                            root.dailyDetailRestoreBusy = false
+                            var dispatched = appBridge ? appBridge.restoreCharStatsDailyDetail() : false
+                            if (!dispatched) root.dailyDetailRestoreBusy = false
                         })
                     }
                 }
@@ -780,7 +784,7 @@ ColumnLayout {
                         root.dailyDetailDeleteBusy = true
                         Qt.callLater(function() {
                             if (appBridge) appBridge.previewCharStatsDailyDetailDelete(dailyDetailDeleteStartDayTextField.text.trim(), dailyDetailDeleteEndDayTextField.text.trim())
-                            root.dailyDetailDeleteBusy = false
+                            else root.dailyDetailDeleteBusy = false
                         })
                     }
                 }
@@ -862,7 +866,7 @@ ColumnLayout {
                         root.dailyRangeSummaryBusy = true
                         Qt.callLater(function() {
                             if (appBridge) appBridge.loadCharStatsDailyRangeSummary(dailyRangeSummaryStartDayTextField.text.trim(), dailyRangeSummaryEndDayTextField.text.trim())
-                            root.dailyRangeSummaryBusy = false
+                            else root.dailyRangeSummaryBusy = false
                         })
                     }
                 }
@@ -874,8 +878,8 @@ ColumnLayout {
                         if (root.dailyRangeSummaryBusy) return
                         root.dailyRangeSummaryBusy = true
                         Qt.callLater(function() {
-                            if (appBridge) appBridge.exportCharStatsDailyRangeSummary(dailyRangeSummaryStartDayTextField.text.trim(), dailyRangeSummaryEndDayTextField.text.trim())
-                            root.dailyRangeSummaryBusy = false
+                            var dispatched = appBridge ? appBridge.exportCharStatsDailyRangeSummary(dailyRangeSummaryStartDayTextField.text.trim(), dailyRangeSummaryEndDayTextField.text.trim()) : false
+                            if (!dispatched) root.dailyRangeSummaryBusy = false
                         })
                     }
                 }
@@ -998,7 +1002,7 @@ ColumnLayout {
                         root.dailyRangeRankingBusy = true
                         Qt.callLater(function() {
                             if (appBridge) appBridge.loadCharStatsDailyRangeRanking(dailyRangeRankingStartDayTextField.text.trim(), dailyRangeRankingEndDayTextField.text.trim(), dailyRangeRankingTopNSpinBox.value, dailyRangeRankingMinCountSpinBox.value)
-                            root.dailyRangeRankingBusy = false
+                            else root.dailyRangeRankingBusy = false
                         })
                     }
                 }
@@ -1010,8 +1014,8 @@ ColumnLayout {
                         if (root.dailyRangeRankingBusy) return
                         root.dailyRangeRankingBusy = true
                         Qt.callLater(function() {
-                            if (appBridge) appBridge.exportCharStatsDailyRangeRanking(dailyRangeRankingStartDayTextField.text.trim(), dailyRangeRankingEndDayTextField.text.trim(), dailyRangeRankingTopNSpinBox.value, dailyRangeRankingMinCountSpinBox.value)
-                            root.dailyRangeRankingBusy = false
+                            var dispatched = appBridge ? appBridge.exportCharStatsDailyRangeRanking(dailyRangeRankingStartDayTextField.text.trim(), dailyRangeRankingEndDayTextField.text.trim(), dailyRangeRankingTopNSpinBox.value, dailyRangeRankingMinCountSpinBox.value) : false
+                            if (!dispatched) root.dailyRangeRankingBusy = false
                         })
                     }
                 }
@@ -1235,7 +1239,7 @@ ColumnLayout {
                         root.dailyRangeComparisonBusy = true
                         Qt.callLater(function() {
                             if (appBridge) appBridge.loadCharStatsDailyRangeComparison(dailyRangeComparisonBaseStartDayTextField.text.trim(), dailyRangeComparisonBaseEndDayTextField.text.trim(), dailyRangeComparisonCompareStartDayTextField.text.trim(), dailyRangeComparisonCompareEndDayTextField.text.trim(), dailyRangeComparisonTopNSpinBox.value, dailyRangeComparisonMinCountSpinBox.value)
-                            root.dailyRangeComparisonBusy = false
+                            else root.dailyRangeComparisonBusy = false
                         })
                     }
                 }
@@ -1247,8 +1251,8 @@ ColumnLayout {
                         if (root.dailyRangeComparisonBusy) return
                         root.dailyRangeComparisonBusy = true
                         Qt.callLater(function() {
-                            if (appBridge) appBridge.exportCharStatsDailyRangeComparison(dailyRangeComparisonBaseStartDayTextField.text.trim(), dailyRangeComparisonBaseEndDayTextField.text.trim(), dailyRangeComparisonCompareStartDayTextField.text.trim(), dailyRangeComparisonCompareEndDayTextField.text.trim(), dailyRangeComparisonTopNSpinBox.value, dailyRangeComparisonMinCountSpinBox.value)
-                            root.dailyRangeComparisonBusy = false
+                            var dispatched = appBridge ? appBridge.exportCharStatsDailyRangeComparison(dailyRangeComparisonBaseStartDayTextField.text.trim(), dailyRangeComparisonBaseEndDayTextField.text.trim(), dailyRangeComparisonCompareStartDayTextField.text.trim(), dailyRangeComparisonCompareEndDayTextField.text.trim(), dailyRangeComparisonTopNSpinBox.value, dailyRangeComparisonMinCountSpinBox.value) : false
+                            if (!dispatched) root.dailyRangeComparisonBusy = false
                         })
                     }
                 }
@@ -1414,7 +1418,7 @@ ColumnLayout {
                         root.dailyCharHistoryBusy = true
                         Qt.callLater(function() {
                             if (appBridge) appBridge.loadCharStatsDailyCharHistory(dailyCharHistoryCharTextField.text.trim(), dailyCharHistoryStartDayTextField.text.trim(), dailyCharHistoryEndDayTextField.text.trim())
-                            root.dailyCharHistoryBusy = false
+                            else root.dailyCharHistoryBusy = false
                         })
                     }
                 }
@@ -1426,8 +1430,8 @@ ColumnLayout {
                         if (root.dailyCharHistoryBusy) return
                         root.dailyCharHistoryBusy = true
                         Qt.callLater(function() {
-                            if (appBridge) appBridge.exportCharStatsDailyCharHistory(dailyCharHistoryCharTextField.text.trim(), dailyCharHistoryStartDayTextField.text.trim(), dailyCharHistoryEndDayTextField.text.trim())
-                            root.dailyCharHistoryBusy = false
+                            var dispatched = appBridge ? appBridge.exportCharStatsDailyCharHistory(dailyCharHistoryCharTextField.text.trim(), dailyCharHistoryStartDayTextField.text.trim(), dailyCharHistoryEndDayTextField.text.trim()) : false
+                            if (!dispatched) root.dailyCharHistoryBusy = false
                         })
                     }
                 }
@@ -1595,7 +1599,7 @@ ColumnLayout {
                         root.dailyExportLedgerBusy = true
                         Qt.callLater(function() {
                             if (appBridge) appBridge.loadCharStatsDailyExportLedger()
-                            root.dailyExportLedgerBusy = false
+                            else root.dailyExportLedgerBusy = false
                         })
                     }
                 }
@@ -1614,8 +1618,8 @@ ColumnLayout {
                         if (root.dailyExportLedgerBusy) return
                         root.dailyExportLedgerBusy = true
                         Qt.callLater(function() {
-                            if (appBridge) appBridge.exportCharStatsDailyExportLedger()
-                            root.dailyExportLedgerBusy = false
+                            var dispatched = appBridge ? appBridge.exportCharStatsDailyExportLedger() : false
+                            if (!dispatched) root.dailyExportLedgerBusy = false
                         })
                     }
                 }
@@ -1676,7 +1680,7 @@ ColumnLayout {
                         root.dailyImportReceiptsBusy = true
                         Qt.callLater(function() {
                             if (appBridge) appBridge.loadCharStatsDailyImportReceipts()
-                            root.dailyImportReceiptsBusy = false
+                            else root.dailyImportReceiptsBusy = false
                         })
                     }
                 }
@@ -1695,8 +1699,8 @@ ColumnLayout {
                         if (root.dailyImportReceiptsBusy) return
                         root.dailyImportReceiptsBusy = true
                         Qt.callLater(function() {
-                            if (appBridge) appBridge.exportCharStatsDailyImportReceipts()
-                            root.dailyImportReceiptsBusy = false
+                            var dispatched = appBridge ? appBridge.exportCharStatsDailyImportReceipts() : false
+                            if (!dispatched) root.dailyImportReceiptsBusy = false
                         })
                     }
                 }
@@ -1800,7 +1804,7 @@ ColumnLayout {
                         root.reportBusy = true
                         Qt.callLater(function() {
                             if (appBridge) appBridge.buildCharStatsReport(reportTopNSpinBox.value, reportMinCountSpinBox.value)
-                            root.reportBusy = false
+                            else root.reportBusy = false
                         })
                     }
                 }
@@ -1812,8 +1816,8 @@ ColumnLayout {
                         if (root.reportBusy) return
                         root.reportBusy = true
                         Qt.callLater(function() {
-                            if (appBridge) appBridge.exportCharStatsReport(reportTopNSpinBox.value, reportMinCountSpinBox.value)
-                            root.reportBusy = false
+                            var dispatched = appBridge ? appBridge.exportCharStatsReport(reportTopNSpinBox.value, reportMinCountSpinBox.value) : false
+                            if (!dispatched) root.reportBusy = false
                         })
                     }
                 }
@@ -1960,7 +1964,7 @@ ColumnLayout {
                         root.dailyTrendBusy = true
                         Qt.callLater(function() {
                             if (appBridge) appBridge.buildCharStatsDailyTrend(dailyTrendDaysSpinBox.value)
-                            root.dailyTrendBusy = false
+                            else root.dailyTrendBusy = false
                         })
                     }
                 }
@@ -1972,8 +1976,8 @@ ColumnLayout {
                         if (root.dailyTrendBusy) return
                         root.dailyTrendBusy = true
                         Qt.callLater(function() {
-                            if (appBridge) appBridge.exportCharStatsDailyTrend(dailyTrendDaysSpinBox.value)
-                            root.dailyTrendBusy = false
+                            var dispatched = appBridge ? appBridge.exportCharStatsDailyTrend(dailyTrendDaysSpinBox.value) : false
+                            if (!dispatched) root.dailyTrendBusy = false
                         })
                     }
                 }
@@ -2006,7 +2010,7 @@ ColumnLayout {
                         root.dailyTrendBusy = true
                         Qt.callLater(function() {
                             if (appBridge) appBridge.buildCharStatsDailyTrend(dailyTrendDaysSpinBox.value, dailyTrendEndDayTextField.text.trim())
-                            root.dailyTrendBusy = false
+                            else root.dailyTrendBusy = false
                         })
                     }
                 }
@@ -2018,8 +2022,8 @@ ColumnLayout {
                         if (root.dailyTrendBusy) return
                         root.dailyTrendBusy = true
                         Qt.callLater(function() {
-                            if (appBridge) appBridge.exportCharStatsDailyTrend(dailyTrendDaysSpinBox.value, dailyTrendEndDayTextField.text.trim())
-                            root.dailyTrendBusy = false
+                            var dispatched = appBridge ? appBridge.exportCharStatsDailyTrend(dailyTrendDaysSpinBox.value, dailyTrendEndDayTextField.text.trim()) : false
+                            if (!dispatched) root.dailyTrendBusy = false
                         })
                     }
                 }
@@ -2179,7 +2183,7 @@ ColumnLayout {
                         root.dailyRankingBusy = true
                         Qt.callLater(function() {
                             if (appBridge) appBridge.buildCharStatsDailyRanking("", dailyRankingTopNSpinBox.value, dailyRankingMinCountSpinBox.value)
-                            root.dailyRankingBusy = false
+                            else root.dailyRankingBusy = false
                         })
                     }
                 }
@@ -2191,8 +2195,8 @@ ColumnLayout {
                         if (root.dailyRankingBusy) return
                         root.dailyRankingBusy = true
                         Qt.callLater(function() {
-                            if (appBridge) appBridge.exportCharStatsDailyRanking("", dailyRankingTopNSpinBox.value, dailyRankingMinCountSpinBox.value)
-                            root.dailyRankingBusy = false
+                            var dispatched = appBridge ? appBridge.exportCharStatsDailyRanking("", dailyRankingTopNSpinBox.value, dailyRankingMinCountSpinBox.value) : false
+                            if (!dispatched) root.dailyRankingBusy = false
                         })
                     }
                 }
@@ -2225,7 +2229,7 @@ ColumnLayout {
                         root.dailyRankingBusy = true
                         Qt.callLater(function() {
                             if (appBridge) appBridge.buildCharStatsDailyRanking(dailyRankingDayTextField.text.trim(), dailyRankingTopNSpinBox.value, dailyRankingMinCountSpinBox.value)
-                            root.dailyRankingBusy = false
+                            else root.dailyRankingBusy = false
                         })
                     }
                 }
@@ -2237,8 +2241,8 @@ ColumnLayout {
                         if (root.dailyRankingBusy) return
                         root.dailyRankingBusy = true
                         Qt.callLater(function() {
-                            if (appBridge) appBridge.exportCharStatsDailyRanking(dailyRankingDayTextField.text.trim(), dailyRankingTopNSpinBox.value, dailyRankingMinCountSpinBox.value)
-                            root.dailyRankingBusy = false
+                            var dispatched = appBridge ? appBridge.exportCharStatsDailyRanking(dailyRankingDayTextField.text.trim(), dailyRankingTopNSpinBox.value, dailyRankingMinCountSpinBox.value) : false
+                            if (!dispatched) root.dailyRankingBusy = false
                         })
                     }
                 }
@@ -2400,7 +2404,7 @@ ColumnLayout {
                         root.snapshotRestoreBusy = true
                         Qt.callLater(function() {
                             if (appBridge) appBridge.restoreCharStatsSnapshotFrom(pendingRestorePath, pendingRestorePath + ".before-restore.json")
-                            root.snapshotRestoreBusy = false
+                            else root.snapshotRestoreBusy = false
                         })
                         restoreConfirmDialog.close()
                     }
@@ -2476,7 +2480,7 @@ ColumnLayout {
                         root.dailyDetailBusy = true
                         Qt.callLater(function() {
                             if (appBridge) appBridge.importCharStatsDailyDetailImportFrom(pendingDailyDetailPath)
-                            root.dailyDetailBusy = false
+                            else root.dailyDetailBusy = false
                         })
                         dailyDetailConfirmDialog.close()
                     }
@@ -2535,7 +2539,7 @@ ColumnLayout {
                         root.dailyDetailRestoreBusy = true
                         Qt.callLater(function() {
                             if (appBridge) appBridge.restoreCharStatsDailyDetailFrom(pendingDailyDetailRestorePath)
-                            root.dailyDetailRestoreBusy = false
+                            else root.dailyDetailRestoreBusy = false
                         })
                         dailyDetailRestoreConfirmDialog.close()
                     }
@@ -2594,7 +2598,7 @@ ColumnLayout {
                         root.dailyDetailDeleteBusy = true
                         Qt.callLater(function() {
                             if (appBridge) appBridge.deleteCharStatsDailyDetailFrom(pendingDailyDetailDeleteStartDay, pendingDailyDetailDeleteEndDay)
-                            root.dailyDetailDeleteBusy = false
+                            else root.dailyDetailDeleteBusy = false
                         })
                         dailyDetailDeleteConfirmDialog.close()
                     }
@@ -2616,12 +2620,14 @@ ColumnLayout {
     Connections {
         target: appBridge
         function onCharStatsSyncExported(data) {
+            root.snapshotBusy = false
             statusText = qsTr("导出成功：%1快照，%2 字 → %3")
                 .arg(data.kind === "delta" ? qsTr("增量") : qsTr("全量"))
                 .arg(data.entries)
                 .arg(data.path)
         }
         function onCharStatsSyncImported(data) {
+            root.snapshotImportBusy = false
             var prefix = data.dry_run ? qsTr("预览（未写盘）：") : qsTr("导入成功：")
             statusText = prefix + qsTr("共 %1 字，新增 %2 字，变化 %3 字")
                 .arg(data.imported)
@@ -2629,9 +2635,13 @@ ColumnLayout {
                 .arg(data.changed)
         }
         function onCharStatsSyncFailed(message) {
+            root.snapshotBusy = false
+            root.snapshotImportBusy = false
+            root.snapshotRestoreBusy = false
             statusText = qsTr("同步失败：%1").arg(message)
         }
         function onCharStatsSyncRestorePreviewed(data) {
+            root.snapshotRestoreBusy = false
             pendingRestorePath = data.path
             pendingRestoreDeleted = data.deleted
             pendingRestoreRestored = data.restored
@@ -2646,12 +2656,14 @@ ColumnLayout {
             restoreConfirmDialog.open()
         }
         function onCharStatsSyncRestored(data) {
+            root.snapshotRestoreBusy = false
             statusText = qsTr("恢复成功：共 %1 字，删除 %2 字，恢复前备份 → %3")
                 .arg(data.restored)
                 .arg(data.deleted)
                 .arg(data.backup_path)
         }
         function onCharStatsReportLoaded(data) {
+            root.reportBusy = false
             reportMinCountShown = reportMinCountSpinBox.value
             var totals = data.totals || {}
             reportTotalsText = qsTr("共 %1 字，%2 次击键，%3 次错误，错误率 %4%，平均耗时 %5ms，总耗时 %6ms")
@@ -2671,19 +2683,23 @@ ColumnLayout {
             reportStatusText = qsTr("报告已生成（只读，未改库）")
         }
         function onCharStatsReportFailed(message) {
+            root.reportBusy = false
             reportLoaded = false
             reportStatusText = qsTr("报告生成失败：%1").arg(message)
         }
         function onCharStatsReportExported(data) {
+            root.reportBusy = false
             reportStatusText = qsTr("报告已导出：%1（榜单 %2 条，最低 %3 次）")
                 .arg(data.path)
                 .arg(data.top_n)
                 .arg(data.min_count)
         }
         function onCharStatsReportExportFailed(message) {
+            root.reportBusy = false
             reportStatusText = qsTr("报告导出失败：%1").arg(message)
         }
         function onCharStatsDailyTrendLoaded(data) {
+            root.dailyTrendBusy = false
             dailyTrendDaysShown = dailyTrendDaysSpinBox.value
             dailyTrendDays = data.days || []
             dailyTrendText = _formatDailyTrend(data.days)
@@ -2694,11 +2710,13 @@ ColumnLayout {
                 .arg(data.day_count)
         }
         function onCharStatsDailyTrendFailed(message) {
+            root.dailyTrendBusy = false
             dailyTrendLoaded = false
             dailyTrendDays = []
             dailyTrendStatusText = qsTr("按日趋势生成失败：%1").arg(message)
         }
         function onCharStatsDailyTrendExported(data) {
+            root.dailyTrendBusy = false
             dailyTrendStatusText = qsTr("按日趋势已导出：%1（%2 至 %3，共 %4 天有记录）")
                 .arg(data.path)
                 .arg(data.start_day)
@@ -2706,9 +2724,11 @@ ColumnLayout {
                 .arg(data.day_count)
         }
         function onCharStatsDailyTrendExportFailed(message) {
+            root.dailyTrendBusy = false
             dailyTrendStatusText = qsTr("按日趋势导出失败：%1").arg(message)
         }
         function onCharStatsDailyRankingLoaded(data) {
+            root.dailyRankingBusy = false
             dailyRankingMinCountShown = dailyRankingMinCountSpinBox.value
             var totals = data.totals || {}
             dailyRankingTotalsText = qsTr("%1：共 %2 字，%3 次击键，%4 次错误，错误率 %5%，平均耗时 %6ms，总耗时 %7ms")
@@ -2732,6 +2752,7 @@ ColumnLayout {
             dailyRankingStatusText = qsTr("今日单字榜单已生成（只读，未改库）")
         }
         function onCharStatsDailyRankingFailed(message) {
+            root.dailyRankingBusy = false
             dailyRankingLoaded = false
             dailyRankingWeakestEntries = []
             dailyRankingSlowestEntries = []
@@ -2739,6 +2760,7 @@ ColumnLayout {
             dailyRankingStatusText = qsTr("今日单字榜单生成失败：%1").arg(message)
         }
         function onCharStatsDailyRankingExported(data) {
+            root.dailyRankingBusy = false
             dailyRankingStatusText = qsTr("今日单字榜单已导出：%1（%2，榜单 %3 条，最低 %4 次）")
                 .arg(data.path)
                 .arg(data.day)
@@ -2746,9 +2768,11 @@ ColumnLayout {
                 .arg(data.min_count)
         }
         function onCharStatsDailyRankingExportFailed(message) {
+            root.dailyRankingBusy = false
             dailyRankingStatusText = qsTr("今日单字榜单导出失败：%1").arg(message)
         }
         function onCharStatsDailyDetailExported(data) {
+            root.dailyDetailBusy = false
             dailyDetailDaysShown = dailyDetailDaysSpinBox.value
             dailyDetailStatusText = qsTr("按日明细已导出：%1（%2 至 %3，共 %4 行）")
                 .arg(data.path)
@@ -2757,9 +2781,11 @@ ColumnLayout {
                 .arg(data.entry_count)
         }
         function onCharStatsDailyDetailExportFailed(message) {
+            root.dailyDetailBusy = false
             dailyDetailStatusText = qsTr("按日明细导出失败：%1").arg(message)
         }
         function onCharStatsDailyDetailGuardedExported(data) {
+            root.dailyDetailBusy = false
             dailyDetailGuardBlocked = false
             pendingGuardedDailyDetailPath = ""
             dailyDetailDaysShown = dailyDetailDaysSpinBox.value
@@ -2790,6 +2816,7 @@ ColumnLayout {
             }
         }
         function onCharStatsDailyDetailGuardBlocked(data) {
+            root.dailyDetailBusy = false
             dailyDetailGuardBlocked = true
             pendingGuardedDailyDetailPath = data.path
             pendingGuardedDailyDetailDays = data.days
@@ -2804,11 +2831,13 @@ ColumnLayout {
             dailyDetailStatusText = qsTr("守卫导出已拒绝写盘：区间与已导出区间重叠（%1），对方导入会重复加法；确认补导请点“仍要导出”放行").arg(text)
         }
         function onCharStatsDailyDetailGuardedExportFailed(message) {
+            root.dailyDetailBusy = false
             dailyDetailGuardBlocked = false
             pendingGuardedDailyDetailPath = ""
             dailyDetailStatusText = qsTr("守卫导出失败：%1").arg(message)
         }
         function onCharStatsDailyExportLedgerLoaded(data) {
+            root.dailyExportLedgerBusy = false
             if (!data.ledger_supported) {
                 dailyExportLedgerLoaded = false
                 dailyExportLedgerEntries = []
@@ -2823,20 +2852,24 @@ ColumnLayout {
                 dailyExportLedgerStatusText = qsTr("导出区间账本已加载：共 %1 条").arg(data.entries.length)
         }
         function onCharStatsDailyExportLedgerFailed(message) {
+            root.dailyExportLedgerBusy = false
             dailyExportLedgerLoaded = false
             dailyExportLedgerEntries = []
             dailyExportLedgerStatusText = qsTr("导出区间账本查看失败：%1").arg(message)
         }
         function onCharStatsDailyExportLedgerExported(data) {
+            root.dailyExportLedgerBusy = false
             if (!data.ledger_supported)
                 dailyExportLedgerStatusText = qsTr("导出区间账本已导出（本机无账本能力，文件为空账本视图）：%1").arg(data.path)
             else
                 dailyExportLedgerStatusText = qsTr("导出区间账本已导出：%1（共 %2 条，含完整指纹）").arg(data.path).arg(data.entry_count)
         }
         function onCharStatsDailyExportLedgerExportFailed(message) {
+            root.dailyExportLedgerBusy = false
             dailyExportLedgerStatusText = qsTr("导出区间账本导出失败：%1").arg(message)
         }
         function onCharStatsDailyImportReceiptsLoaded(data) {
+            root.dailyImportReceiptsBusy = false
             if (!data.receipt_supported) {
                 dailyImportReceiptsLoaded = false
                 dailyImportReceiptsEntries = []
@@ -2851,20 +2884,24 @@ ColumnLayout {
                 dailyImportReceiptsStatusText = qsTr("导入回执已加载：共 %1 条").arg(data.entries.length)
         }
         function onCharStatsDailyImportReceiptsFailed(message) {
+            root.dailyImportReceiptsBusy = false
             dailyImportReceiptsLoaded = false
             dailyImportReceiptsEntries = []
             dailyImportReceiptsStatusText = qsTr("导入回执查看失败：%1").arg(message)
         }
         function onCharStatsDailyImportReceiptsExported(data) {
+            root.dailyImportReceiptsBusy = false
             if (!data.receipt_supported)
                 dailyImportReceiptsStatusText = qsTr("导入回执已导出（本机无回执能力，文件为空回执视图）：%1").arg(data.path)
             else
                 dailyImportReceiptsStatusText = qsTr("导入回执已导出：%1（共 %2 条，含完整指纹）").arg(data.path).arg(data.entry_count)
         }
         function onCharStatsDailyImportReceiptsExportFailed(message) {
+            root.dailyImportReceiptsBusy = false
             dailyImportReceiptsStatusText = qsTr("导入回执导出失败：%1").arg(message)
         }
         function onCharStatsDailyDetailImportPreviewed(data) {
+            root.dailyDetailBusy = false
             if (data.already_imported) {
                 dailyDetailStatusText = qsTr("该文件已导入过，真实导入将是 no-op，未重复合并")
                 pendingDailyDetailOverlapText = ""
@@ -2897,6 +2934,7 @@ ColumnLayout {
             dailyDetailConfirmDialog.open()
         }
         function onCharStatsDailyDetailImported(data) {
+            root.dailyDetailBusy = false
             if (data.already_imported) {
                 dailyDetailStatusText = qsTr("该文件已导入过，未重复合并")
             } else {
@@ -2907,9 +2945,11 @@ ColumnLayout {
             }
         }
         function onCharStatsDailyDetailFailed(message) {
+            root.dailyDetailBusy = false
             dailyDetailStatusText = qsTr("按日明细导入失败：%1").arg(message)
         }
         function onCharStatsDailyDetailRestorePreviewed(data) {
+            root.dailyDetailRestoreBusy = false
             if (!data.daily_repository) {
                 dailyDetailRestoreStatusText = qsTr("按日明细恢复不可用：本机无日仓，无法恢复区间日行")
                 return
@@ -2922,15 +2962,18 @@ ColumnLayout {
             dailyDetailRestoreConfirmDialog.open()
         }
         function onCharStatsDailyDetailRestored(data) {
+            root.dailyDetailRestoreBusy = false
             dailyDetailRestoreStatusText = qsTr("按日明细恢复成功：%1 至 %2 已写回 %3 行（回执与账本未动）")
                 .arg(data.start_day)
                 .arg(data.end_day)
                 .arg(data.restored)
         }
         function onCharStatsDailyDetailRestoreFailed(message) {
+            root.dailyDetailRestoreBusy = false
             dailyDetailRestoreStatusText = qsTr("按日明细恢复失败：%1").arg(message)
         }
         function onCharStatsDailyDetailDeletePreviewed(data) {
+            root.dailyDetailDeleteBusy = false
             if (!data.daily_repository) {
                 dailyDetailDeleteStatusText = qsTr("按日明细删除不可用：本机无日仓，无法删除区间日行")
                 return
@@ -2949,15 +2992,18 @@ ColumnLayout {
             dailyDetailDeleteConfirmDialog.open()
         }
         function onCharStatsDailyDetailDeleted(data) {
+            root.dailyDetailDeleteBusy = false
             dailyDetailDeleteStatusText = qsTr("按日明细删除成功：%1 至 %2 已删除 %3 行（回执与账本未动，删后重导仍会被回执挡住）")
                 .arg(data.start_day)
                 .arg(data.end_day)
                 .arg(data.deleted)
         }
         function onCharStatsDailyDetailDeleteFailed(message) {
+            root.dailyDetailDeleteBusy = false
             dailyDetailDeleteStatusText = qsTr("按日明细删除失败：%1").arg(message)
         }
         function onCharStatsDailyRangeSummaryLoaded(data) {
+            root.dailyRangeSummaryBusy = false
             dailyRangeSummaryLoaded = true
             dailyRangeSummaryText = qsTr("%1 至 %2：共 %3 天，有记录 %4 天，无记录 %5 天，去重 %6 字，击键 %7 次，错误 %8 次，错误率 %9%，平均耗时 %10ms，总耗时 %11ms")
                 .arg(data.start_day)
@@ -2974,17 +3020,21 @@ ColumnLayout {
             dailyRangeSummaryStatusText = qsTr("区间汇总已更新（只读聚合，不写库、不记账、不记回执）")
         }
         function onCharStatsDailyRangeSummaryFailed(message) {
+            root.dailyRangeSummaryBusy = false
             dailyRangeSummaryLoaded = false
             dailyRangeSummaryText = ""
             dailyRangeSummaryStatusText = qsTr("区间汇总失败：%1").arg(message)
         }
         function onCharStatsDailyRangeSummaryExported(data) {
+            root.dailyRangeSummaryBusy = false
             dailyRangeSummaryStatusText = qsTr("区间汇总已导出：%1（%2 至 %3，只读聚合，不写库、不记账、不记回执）").arg(data.path).arg(data.start_day).arg(data.end_day)
         }
         function onCharStatsDailyRangeSummaryExportFailed(message) {
+            root.dailyRangeSummaryBusy = false
             dailyRangeSummaryStatusText = qsTr("区间汇总导出失败：%1").arg(message)
         }
         function onCharStatsDailyRangeRankingLoaded(data) {
+            root.dailyRangeRankingBusy = false
             dailyRangeRankingMinCountShown = dailyRangeRankingMinCountSpinBox.value
             var totals = data.totals || {}
             dailyRangeRankingTotalsText = qsTr("%1 至 %2：共 %3 字，%4 次击键，%5 次错误，错误率 %6%，平均耗时 %7ms（有记录 %8 天），总耗时 %9ms")
@@ -3010,6 +3060,7 @@ ColumnLayout {
             dailyRangeRankingStatusText = qsTr("区间单字榜单已生成（只读，未改库）")
         }
         function onCharStatsDailyRangeRankingFailed(message) {
+            root.dailyRangeRankingBusy = false
             dailyRangeRankingLoaded = false
             dailyRangeRankingWeakestEntries = []
             dailyRangeRankingSlowestEntries = []
@@ -3017,6 +3068,7 @@ ColumnLayout {
             dailyRangeRankingStatusText = qsTr("区间单字榜单生成失败：%1").arg(message)
         }
         function onCharStatsDailyRangeRankingExported(data) {
+            root.dailyRangeRankingBusy = false
             dailyRangeRankingStatusText = qsTr("区间单字榜单已导出：%1（%2 至 %3，榜单 %4 条，最低 %5 次）")
                 .arg(data.path)
                 .arg(data.start_day)
@@ -3025,9 +3077,11 @@ ColumnLayout {
                 .arg(data.min_count)
         }
         function onCharStatsDailyRangeRankingExportFailed(message) {
+            root.dailyRangeRankingBusy = false
             dailyRangeRankingStatusText = qsTr("区间单字榜单导出失败：%1").arg(message)
         }
         function onCharStatsDailyRangeComparisonLoaded(data) {
+            root.dailyRangeComparisonBusy = false
             dailyRangeComparisonMinCountShown = dailyRangeComparisonMinCountSpinBox.value
             var base = data.base || {}
             var compare = data.compare || {}
@@ -3075,6 +3129,7 @@ ColumnLayout {
             dailyRangeComparisonStatusText = qsTr("区间对比已生成（只读，未改库）")
         }
         function onCharStatsDailyRangeComparisonFailed(message) {
+            root.dailyRangeComparisonBusy = false
             dailyRangeComparisonLoaded = false
             dailyRangeComparisonBaseText = ""
             dailyRangeComparisonCompareText = ""
@@ -3086,6 +3141,7 @@ ColumnLayout {
             dailyRangeComparisonStatusText = qsTr("区间对比失败：%1").arg(message)
         }
         function onCharStatsDailyRangeComparisonExported(data) {
+            root.dailyRangeComparisonBusy = false
             dailyRangeComparisonStatusText = qsTr("区间对比已导出：%1（基准 %2 至 %3，对比 %4 至 %5，榜单 %6 条，最低 %7 次）")
                 .arg(data.path)
                 .arg(data.base_start_day)
@@ -3096,9 +3152,11 @@ ColumnLayout {
                 .arg(data.min_count)
         }
         function onCharStatsDailyRangeComparisonExportFailed(message) {
+            root.dailyRangeComparisonBusy = false
             dailyRangeComparisonStatusText = qsTr("区间对比导出失败：%1").arg(message)
         }
         function onCharStatsDailyCharHistoryLoaded(data) {
+            root.dailyCharHistoryBusy = false
             var totals = data.totals || {}
             dailyCharHistoryTotalsText = qsTr("“%1” %2 至 %3：共 %4 天，有记录 %5 天，无记录 %6 天，首记 %7，末记 %8，击键 %9 次，错误 %10 次，错误率 %11%，平均耗时 %12ms，总耗时 %13ms")
                 .arg(data.char || "")
@@ -3120,6 +3178,7 @@ ColumnLayout {
             dailyCharHistoryStatusText = qsTr("单字轨迹已生成（只读，未改库）")
         }
         function onCharStatsDailyCharHistoryFailed(message) {
+            root.dailyCharHistoryBusy = false
             dailyCharHistoryLoaded = false
             dailyCharHistoryTotalsText = ""
             dailyCharHistorySeriesText = ""
@@ -3127,6 +3186,7 @@ ColumnLayout {
             dailyCharHistoryStatusText = qsTr("单字轨迹失败：%1").arg(message)
         }
         function onCharStatsDailyCharHistoryExported(data) {
+            root.dailyCharHistoryBusy = false
             dailyCharHistoryStatusText = qsTr("单字轨迹已导出：%1（“%2” %3 至 %4，共 %5 天，有记录 %6 天，击键 %7 次）")
                 .arg(data.path)
                 .arg(data.char)
@@ -3137,6 +3197,7 @@ ColumnLayout {
                 .arg(data.total_keystrokes)
         }
         function onCharStatsDailyCharHistoryExportFailed(message) {
+            root.dailyCharHistoryBusy = false
             dailyCharHistoryStatusText = qsTr("单字轨迹导出失败：%1").arg(message)
         }
     }

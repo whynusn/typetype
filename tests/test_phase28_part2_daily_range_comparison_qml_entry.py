@@ -32,6 +32,7 @@ from src.backend.integration.sqlite_char_stats_repository import (
 )
 from src.backend.models.entity.char_daily_stat import DailyCharStat
 from src.backend.presentation.adapters.char_stats_adapter import CharStatsAdapter
+from tests.sync_thread_pool import SyncThreadPool
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SECTION = REPO_ROOT / "src/qml/settings/CharStatsSyncSection.qml"
@@ -114,6 +115,7 @@ _SEED = [
 class TestAdapterComparison:
     def test_no_service_fails(self, tmp_path: Path) -> None:
         adapter = CharStatsAdapter(char_stats_service=None)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
         adapter.loadDailyRangeComparison(
             "2026-10-01", "2026-10-01", "2026-10-02", "2026-10-02"
@@ -137,6 +139,7 @@ class TestAdapterComparison:
         _seed_repo(tmp_path, "a.db", _SEED)
         service = _service(tmp_path, "a.db")
         adapter = CharStatsAdapter(char_stats_service=service)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
         adapter.loadDailyRangeComparison(
             "2026-10-01", "2026-10-01", "2026-10-02", "2026-10-02"
@@ -187,6 +190,7 @@ class TestAdapterComparison:
         _seed_repo(tmp_path, "a.db", _SEED)
         service = _service(tmp_path, "a.db")
         adapter = CharStatsAdapter(char_stats_service=service)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
         adapter.loadDailyRangeComparison(
             "2026-10-01",
@@ -213,6 +217,7 @@ class TestAdapterComparison:
         service.accumulate("的", 200.0, False)
         assert service._daily_pending, "accumulate 应产生待落库日行"
         adapter = CharStatsAdapter(char_stats_service=service)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
         adapter.loadDailyRangeComparison(today, today, today, today)
         assert captured["failed"] == []
@@ -224,6 +229,7 @@ class TestAdapterComparison:
         _seed_repo(tmp_path, "a.db", [_row("2026-10-01", "的")])
         service = _service(tmp_path, "a.db")
         adapter = CharStatsAdapter(char_stats_service=service)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
         adapter.loadDailyRangeComparison(
             "2026-10-02", "2026-10-01", "2026-10-03", "2026-10-03"
@@ -258,6 +264,7 @@ class TestAdapterComparison:
     def test_no_daily_repo_degrades_to_empty_comparison(self) -> None:
         service = CharStatsService(repository=NoopCharStatsRepository())
         adapter = CharStatsAdapter(char_stats_service=service)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
         adapter.loadDailyRangeComparison(
             "2026-10-01", "2026-10-01", "2026-10-02", "2026-10-02"
@@ -278,6 +285,7 @@ class TestAdapterExport:
         _seed_repo(tmp_path, "a.db", _SEED)
         service = _service(tmp_path, "a.db")
         adapter = CharStatsAdapter(char_stats_service=service)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
         out = tmp_path / "range-comparison.json"
         adapter.exportDailyRangeComparison(
@@ -314,6 +322,7 @@ class TestAdapterExport:
     def test_export_empty_comparison_succeeds(self, tmp_path: Path) -> None:
         service = CharStatsService(repository=NoopCharStatsRepository())
         adapter = CharStatsAdapter(char_stats_service=service)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
         out = tmp_path / "empty.json"
         adapter.exportDailyRangeComparison(
@@ -329,6 +338,7 @@ class TestAdapterExport:
         _seed_repo(tmp_path, "a.db", _SEED)
         service = _service(tmp_path, "a.db")
         adapter = CharStatsAdapter(char_stats_service=service)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
         adapter.exportDailyRangeComparison(
             "2026-10-01",

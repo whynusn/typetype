@@ -28,6 +28,7 @@ from src.backend.integration.sqlite_char_stats_repository import (
 )
 from src.backend.models.entity.char_daily_stat import DailyCharStat
 from src.backend.presentation.adapters.char_stats_adapter import CharStatsAdapter
+from tests.sync_thread_pool import SyncThreadPool
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SECTION = REPO_ROOT / "src/qml/settings/CharStatsSyncSection.qml"
@@ -90,6 +91,7 @@ def _capture(adapter: CharStatsAdapter) -> dict[str, list]:
 class TestAdapterDelete:
     def test_no_service_fails(self) -> None:
         adapter = CharStatsAdapter(char_stats_service=None)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
         adapter.previewDailyDetailDelete("2026-10-01", "2026-10-01")
         adapter.deleteDailyDetail("2026-10-01", "2026-10-01")
@@ -106,6 +108,7 @@ class TestAdapterDelete:
         )
         service = _service(tmp_path, "a.db")
         adapter = CharStatsAdapter(char_stats_service=service)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
         adapter.previewDailyDetailDelete("2026-10-01", "2026-10-01")
         assert captured["failed"] == []
@@ -136,6 +139,7 @@ class TestAdapterDelete:
         )
         service.import_daily_detail(incoming)
         adapter = CharStatsAdapter(char_stats_service=service)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
         adapter.deleteDailyDetail("2026-10-01", "2026-10-01")
         assert captured["failed"] == []
@@ -152,6 +156,7 @@ class TestAdapterDelete:
         _seed_repo(tmp_path, "a.db", [_row("2026-10-01", "的")])
         service = _service(tmp_path, "a.db")
         adapter = CharStatsAdapter(char_stats_service=service)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
         adapter.previewDailyDetailDelete("2026-10-02", "2026-10-01")
         adapter.deleteDailyDetail("2026-10-02", "2026-10-01")
@@ -169,6 +174,7 @@ class TestAdapterDelete:
         service = _service(tmp_path, "a.db")
         service._daily_repo = None  # type: ignore[assignment]
         adapter = CharStatsAdapter(char_stats_service=service)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
         adapter.previewDailyDetailDelete("2026-10-01", "2026-10-01")
         adapter.deleteDailyDetail("2026-10-01", "2026-10-01")
@@ -182,6 +188,7 @@ class TestAdapterDelete:
         # 但无 replace_daily_range：删除走 failed 且零写盘。
         service = CharStatsService(repository=NoopCharStatsRepository())
         adapter = CharStatsAdapter(char_stats_service=service)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
         adapter.previewDailyDetailDelete("2026-10-01", "2026-10-01")
         adapter.deleteDailyDetail("2026-10-01", "2026-10-01")

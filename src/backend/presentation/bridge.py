@@ -1583,13 +1583,14 @@ class Bridge(QObject):
             weighted_repetitions=bool(weighted_repetitions),
         )
 
-    @Slot()
-    @Slot(bool)
-    def exportCharStatsSnapshot(self, delta: bool = False) -> None:
+    @Slot(result=bool)
+    @Slot(bool, result=bool)
+    def exportCharStatsSnapshot(self, delta: bool = False) -> bool:
         """打开保存对话框，导出字符统计快照（Phase 7-part1，见 ADR-135）。
 
         对话框样式与 openTextFileDialog / openFontFileDialog 一致：
         用户取消时不调用 Adapter、不发信号。增量导出即推进同步水位。
+        自 ADR-459（I15a）起返回 bool：选中文件派发即 True，取消 / 未选即 False，QML 据此决定 busy 标志由信号清还是立即清。
         """
         from PySide6.QtWidgets import QFileDialog
 
@@ -1603,6 +1604,8 @@ class Bridge(QObject):
             files = dialog.selectedFiles()
             if files:
                 self.exportCharStatsSnapshotTo(files[0], delta)
+                return True
+        return False
 
     @Slot(str)
     @Slot(str, bool)
@@ -1610,12 +1613,13 @@ class Bridge(QObject):
         """不经对话框导出快照到指定路径（供测试与程序化调用）。"""
         self._char_stats_adapter.exportSnapshot(path, delta)
 
-    @Slot()
-    @Slot(bool)
-    def importCharStatsSnapshot(self, dry_run: bool = False) -> None:
+    @Slot(result=bool)
+    @Slot(bool, result=bool)
+    def importCharStatsSnapshot(self, dry_run: bool = False) -> bool:
         """打开文件对话框，导入字符统计快照（Phase 7-part1，见 ADR-135）。
 
         dry_run 为真时只干跑预览、不写盘；用户取消时不调用 Adapter。
+        自 ADR-459（I15a）起返回 bool：选中文件派发即 True，取消 / 未选即 False，QML 据此决定 busy 标志由信号清还是立即清。
         """
         from PySide6.QtWidgets import QFileDialog
 
@@ -1627,6 +1631,8 @@ class Bridge(QObject):
             files = dialog.selectedFiles()
             if files:
                 self.importCharStatsSnapshotFrom(files[0], dry_run)
+                return True
+        return False
 
     @Slot(str)
     @Slot(str, bool)
@@ -1634,14 +1640,15 @@ class Bridge(QObject):
         """不经对话框从指定路径导入快照（供测试与程序化调用）。"""
         self._char_stats_adapter.importSnapshot(path, dry_run)
 
-    @Slot()
-    def restoreCharStatsSnapshot(self) -> None:
+    @Slot(result=bool)
+    def restoreCharStatsSnapshot(self) -> bool:
         """打开文件对话框，预览恢复（Phase 7-part3，见 ADR-137）。
 
         对话框只选文件、不恢复：选中后走预览，删除清单经
         charStatsSyncRestorePreviewed 发给 QML 确认对话框，用户确认
         后 QML 再调 restoreCharStatsSnapshotFrom 真正恢复。用户取消
         时不调用 Adapter、不发信号。
+        自 ADR-459（I15a）起返回 bool：选中文件派发即 True，取消 / 未选即 False，QML 据此决定 busy 标志由信号清还是立即清。
         """
         from PySide6.QtWidgets import QFileDialog
 
@@ -1653,6 +1660,8 @@ class Bridge(QObject):
             files = dialog.selectedFiles()
             if files:
                 self.previewRestoreCharStatsSnapshotFrom(files[0])
+                return True
+        return False
 
     @Slot(str)
     def previewRestoreCharStatsSnapshotFrom(self, path: str) -> None:
@@ -1682,15 +1691,16 @@ class Bridge(QObject):
         """
         self._char_stats_adapter.buildReport(top_n, min_count)
 
-    @Slot()
-    @Slot(int)
-    @Slot(int, int)
-    def exportCharStatsReport(self, top_n: int = 10, min_count: int = 5) -> None:
+    @Slot(result=bool)
+    @Slot(int, result=bool)
+    @Slot(int, int, result=bool)
+    def exportCharStatsReport(self, top_n: int = 10, min_count: int = 5) -> bool:
         """打开保存对话框，导出学习分析报告（Phase 8-part4，见 ADR-151）。
 
         对话框样式与 exportCharStatsSnapshot 一致：用户取消时不调用
         Adapter、不发信号。导出参数取调用方传入的面板值，与本次
         查看用的参数同一口径；不改库、不推进快照水位。
+        自 ADR-459（I15a）起返回 bool：选中文件派发即 True，取消 / 未选即 False，QML 据此决定 busy 标志由信号清还是立即清。
         """
         from PySide6.QtWidgets import QFileDialog
 
@@ -1704,6 +1714,8 @@ class Bridge(QObject):
             files = dialog.selectedFiles()
             if files:
                 self.exportCharStatsReportTo(files[0], top_n, min_count)
+                return True
+        return False
 
     @Slot(str)
     @Slot(str, int)
@@ -1745,10 +1757,10 @@ class Bridge(QObject):
         """
         self._char_stats_adapter.buildDailyCharRanking(day, top_n, min_count)
 
-    @Slot()
-    @Slot(int)
-    @Slot(int, str)
-    def exportCharStatsDailyTrend(self, days: int = 30, end_day: str = "") -> None:
+    @Slot(result=bool)
+    @Slot(int, result=bool)
+    @Slot(int, str, result=bool)
+    def exportCharStatsDailyTrend(self, days: int = 30, end_day: str = "") -> bool:
         """打开保存对话框，导出按日趋势（Phase 9-part4，见 ADR-156）。
 
         对话框样式与 exportCharStatsReport 一致：用户取消时不调用
@@ -1756,6 +1768,7 @@ class Bridge(QObject):
         查看用的天数同一口径；不改库、不推进快照水位。Phase
         14-part2（见 ADR-171）起接受显式截止日 end_day：空串即
         今天，非空须为 YYYY-MM-DD，非法发 exportFailed 信号。
+        自 ADR-459（I15a）起返回 bool：选中文件派发即 True，取消 / 未选即 False，QML 据此决定 busy 标志由信号清还是立即清。
         """
         from PySide6.QtWidgets import QFileDialog
 
@@ -1769,6 +1782,8 @@ class Bridge(QObject):
             files = dialog.selectedFiles()
             if files:
                 self.exportCharStatsDailyTrendTo(files[0], days, end_day)
+                return True
+        return False
 
     @Slot(str)
     @Slot(str, int)
@@ -1779,17 +1794,18 @@ class Bridge(QObject):
         """不经对话框导出按日趋势到指定路径（供测试与程序化调用）。"""
         self._char_stats_adapter.exportDailyTrend(path, days, end_day)
 
-    @Slot()
-    @Slot(str, int, int)
+    @Slot(result=bool)
+    @Slot(str, int, int, result=bool)
     def exportCharStatsDailyRanking(
         self, day: str = "", top_n: int = 10, min_count: int = 5
-    ) -> None:
+    ) -> bool:
         """打开保存对话框，导出按日单字榜单（Phase 9-part4，见 ADR-156）。
 
         对话框样式与 exportCharStatsReport 一致：用户取消时不调用
         Adapter、不发信号。day 为空串即今天，与 QML 今日榜单卡片
         的调用一致；导出参数取面板值，与本次查看同一口径；不改库、
         不推进快照水位。
+        自 ADR-459（I15a）起返回 bool：选中文件派发即 True，取消 / 未选即 False，QML 据此决定 busy 标志由信号清还是立即清。
         """
         from PySide6.QtWidgets import QFileDialog
 
@@ -1803,6 +1819,8 @@ class Bridge(QObject):
             files = dialog.selectedFiles()
             if files:
                 self.exportCharStatsDailyRankingTo(files[0], day, top_n, min_count)
+                return True
+        return False
 
     @Slot(str)
     @Slot(str, str, int, int)
@@ -1812,15 +1830,16 @@ class Bridge(QObject):
         """不经对话框导出按日单字榜单到指定路径（供测试与程序化调用）。"""
         self._char_stats_adapter.exportDailyCharRanking(path, day, top_n, min_count)
 
-    @Slot()
-    @Slot(int)
-    def exportCharStatsDailyDetail(self, days: int = 30) -> None:
+    @Slot(result=bool)
+    @Slot(int, result=bool)
+    def exportCharStatsDailyDetail(self, days: int = 30) -> bool:
         """打开保存对话框，导出按日明细（Phase 11-part2，见 ADR-163）。
 
         对话框样式与 exportCharStatsDailyTrend 一致：用户取消时不调用
         Adapter、不发信号。导出参数取调用方传入的面板天数，与按日
         趋势卡片的“最近 N 天”同一口径；不改库、不推进任何水位、
         不记回执。
+        自 ADR-459（I15a）起返回 bool：选中文件派发即 True，取消 / 未选即 False，QML 据此决定 busy 标志由信号清还是立即清。
         """
         from PySide6.QtWidgets import QFileDialog
 
@@ -1834,6 +1853,8 @@ class Bridge(QObject):
             files = dialog.selectedFiles()
             if files:
                 self.exportCharStatsDailyDetailTo(files[0], days)
+                return True
+        return False
 
     @Slot(str)
     @Slot(str, int)
@@ -1841,15 +1862,16 @@ class Bridge(QObject):
         """不经对话框导出按日明细到指定路径（供测试与程序化调用）。"""
         self._char_stats_adapter.exportDailyDetail(path, days)
 
-    @Slot()
-    @Slot(int)
-    def exportCharStatsDailyDetailGuarded(self, days: int = 30) -> None:
+    @Slot(result=bool)
+    @Slot(int, result=bool)
+    def exportCharStatsDailyDetailGuarded(self, days: int = 30) -> bool:
         """打开保存对话框，守卫导出按日明细（Phase 12-part2，见 ADR-166）。
 
         对话框样式与 exportCharStatsDailyDetail 一致：用户取消时不调用
         Adapter、不发信号。被账本拒绝时不写文件，QML 收到 blocked
         信号后在卡片内提示重叠区间，用户点“仍要导出”放行时走
         exportCharStatsDailyDetailGuardedTo（不再弹一次对话框）。
+        自 ADR-459（I15a）起返回 bool：选中文件派发即 True，取消 / 未选即 False，QML 据此决定 busy 标志由信号清还是立即清。
         """
         from PySide6.QtWidgets import QFileDialog
 
@@ -1863,6 +1885,8 @@ class Bridge(QObject):
             files = dialog.selectedFiles()
             if files:
                 self.exportCharStatsDailyDetailGuardedTo(files[0], days)
+                return True
+        return False
 
     @Slot(str)
     @Slot(str, int)
@@ -1882,14 +1906,15 @@ class Bridge(QObject):
         """
         self._char_stats_adapter.loadDailyImportReceipts()
 
-    @Slot()
-    def exportCharStatsDailyImportReceipts(self) -> None:
+    @Slot(result=bool)
+    def exportCharStatsDailyImportReceipts(self) -> bool:
         """打开保存对话框，导出按日明细导入回执（Phase 17-part1，见 ADR-177）。
 
         对话框样式与 exportCharStatsDailyExportLedger 一致：用户取消时
         不调用 Adapter、不发信号。导出文件即回执审计视图
         （receipt_supported / entries，每行含完整指纹），与查看同口径；
         导出只读，不记账、不改库。
+        自 ADR-459（I15a）起返回 bool：选中文件派发即 True，取消 / 未选即 False，QML 据此决定 busy 标志由信号清还是立即清。
         """
         from PySide6.QtWidgets import QFileDialog
 
@@ -1903,6 +1928,8 @@ class Bridge(QObject):
             files = dialog.selectedFiles()
             if files:
                 self.exportCharStatsDailyImportReceiptsTo(files[0])
+                return True
+        return False
 
     @Slot(str)
     def exportCharStatsDailyImportReceiptsTo(self, path: str) -> None:
@@ -1918,14 +1945,15 @@ class Bridge(QObject):
         """
         self._char_stats_adapter.loadDailyExportLedger()
 
-    @Slot()
-    def exportCharStatsDailyExportLedger(self) -> None:
+    @Slot(result=bool)
+    def exportCharStatsDailyExportLedger(self) -> bool:
         """打开保存对话框，导出区间账本（Phase 15-part1，见 ADR-173）。
 
         对话框样式与 exportCharStatsDailyTrend 一致：用户取消时
         不调用 Adapter、不发信号。导出文件即账本审计视图
         （ledger_supported / entries，每行含完整指纹），与 CLI
         daily-export-ledger 同口径；导出只读，不记账、不改库。
+        自 ADR-459（I15a）起返回 bool：选中文件派发即 True，取消 / 未选即 False，QML 据此决定 busy 标志由信号清还是立即清。
         """
         from PySide6.QtWidgets import QFileDialog
 
@@ -1939,14 +1967,16 @@ class Bridge(QObject):
             files = dialog.selectedFiles()
             if files:
                 self.exportCharStatsDailyExportLedgerTo(files[0])
+                return True
+        return False
 
     @Slot(str)
     def exportCharStatsDailyExportLedgerTo(self, path: str) -> None:
         """不经对话框导出区间账本到指定路径（供测试与程序化调用）。"""
         self._char_stats_adapter.exportDailyExportLedger(path)
 
-    @Slot()
-    def previewCharStatsDailyDetailImport(self) -> None:
+    @Slot(result=bool)
+    def previewCharStatsDailyDetailImport(self) -> bool:
         """打开文件对话框，预览按日明细导入（Phase 11-part2，见 ADR-163）。
 
         对话框只选文件、不导入：选中后走预览，合并报告经
@@ -1957,6 +1987,7 @@ class Bridge(QObject):
         明示“导入后无法撤销”；导错后的补救是恢复卡（导入前先
         导出本机明细作备份，再用按日明细恢复写回该区间，见
         ADR-184）。
+        自 ADR-459（I15a）起返回 bool：选中文件派发即 True，取消 / 未选即 False，QML 据此决定 busy 标志由信号清还是立即清。
         """
         from PySide6.QtWidgets import QFileDialog
 
@@ -1968,6 +1999,8 @@ class Bridge(QObject):
             files = dialog.selectedFiles()
             if files:
                 self.previewCharStatsDailyDetailImportFrom(files[0])
+                return True
+        return False
 
     @Slot(str)
     def previewCharStatsDailyDetailImportFrom(self, path: str) -> None:
@@ -1983,8 +2016,8 @@ class Bridge(QObject):
         """
         self._char_stats_adapter.importDailyDetail(path)
 
-    @Slot()
-    def restoreCharStatsDailyDetail(self) -> None:
+    @Slot(result=bool)
+    def restoreCharStatsDailyDetail(self) -> bool:
         """打开文件对话框，预览按日明细恢复（Phase 21-part1，见 ADR-184）。
 
         对话框只选文件、不恢复：选中后走预览，区间与行数经
@@ -1993,6 +2026,7 @@ class Bridge(QObject):
         恢复。用户取消时不调用 Adapter、不发信号。注意与快照恢复
         的区别：按日恢复不写恢复前备份——恢复的输入文件本身就是
         导入前导出的备份，恢复前如需留档应先用传输卡导出当前区间。
+        自 ADR-459（I15a）起返回 bool：选中文件派发即 True，取消 / 未选即 False，QML 据此决定 busy 标志由信号清还是立即清。
         """
         from PySide6.QtWidgets import QFileDialog
 
@@ -2004,6 +2038,8 @@ class Bridge(QObject):
             files = dialog.selectedFiles()
             if files:
                 self.previewRestoreCharStatsDailyDetailFrom(files[0])
+                return True
+        return False
 
     @Slot(str)
     def previewRestoreCharStatsDailyDetailFrom(self, path: str) -> None:
@@ -2044,8 +2080,8 @@ class Bridge(QObject):
         """
         self._char_stats_adapter.loadDailyRangeSummary(start_day, end_day)
 
-    @Slot(str, str)
-    def exportCharStatsDailyRangeSummary(self, start_day: str, end_day: str) -> None:
+    @Slot(str, str, result=bool)
+    def exportCharStatsDailyRangeSummary(self, start_day: str, end_day: str) -> bool:
         """打开保存对话框，导出指定闭区间的按日明细区间汇总
         （Phase 26-part1，见 ADR-196）。
 
@@ -2055,6 +2091,7 @@ class Bridge(QObject):
         再聚合，不是上次查看的缓存）；导出只读，不写库、不记账、
         不记回执。结果经 charStatsDailyRangeSummaryExported /
         ExportFailed 回到 QML，失败不清空已展示的汇总。
+        自 ADR-459（I15a）起返回 bool：选中文件派发即 True，取消 / 未选即 False，QML 据此决定 busy 标志由信号清还是立即清。
         """
         from PySide6.QtWidgets import QFileDialog
 
@@ -2068,6 +2105,8 @@ class Bridge(QObject):
             files = dialog.selectedFiles()
             if files:
                 self.exportCharStatsDailyRangeSummaryTo(start_day, end_day, files[0])
+                return True
+        return False
 
     @Slot(str, str, str)
     def exportCharStatsDailyRangeSummaryTo(
@@ -2098,15 +2137,15 @@ class Bridge(QObject):
             start_day, end_day, top_n, min_count
         )
 
-    @Slot(str, str)
-    @Slot(str, str, int, int)
+    @Slot(str, str, result=bool)
+    @Slot(str, str, int, int, result=bool)
     def exportCharStatsDailyRangeRanking(
         self,
         start_day: str,
         end_day: str,
         top_n: int = 10,
         min_count: int = 5,
-    ) -> None:
+    ) -> bool:
         """打开保存对话框，导出指定闭区间的按日明细区间单字榜单
         （Phase 27-part2，见 ADR-199）。
 
@@ -2116,6 +2155,7 @@ class Bridge(QObject):
         再聚合，不是上次查看的缓存）；导出只读，不写库、不记账、
         不记回执。结果经 charStatsDailyRangeRankingExported /
         ExportFailed 回到 QML，失败不清空已展示的榜单。
+        自 ADR-459（I15a）起返回 bool：选中文件派发即 True，取消 / 未选即 False，QML 据此决定 busy 标志由信号清还是立即清。
         """
         from PySide6.QtWidgets import QFileDialog
 
@@ -2131,6 +2171,8 @@ class Bridge(QObject):
                 self.exportCharStatsDailyRangeRankingTo(
                     start_day, end_day, files[0], top_n, min_count
                 )
+                return True
+        return False
 
     @Slot(str, str, str)
     @Slot(str, str, str, int, int)
@@ -2176,8 +2218,8 @@ class Bridge(QObject):
             min_count,
         )
 
-    @Slot(str, str, str, str)
-    @Slot(str, str, str, str, int, int)
+    @Slot(str, str, str, str, result=bool)
+    @Slot(str, str, str, str, int, int, result=bool)
     def exportCharStatsDailyRangeComparison(
         self,
         base_start_day: str,
@@ -2186,7 +2228,7 @@ class Bridge(QObject):
         compare_end_day: str,
         top_n: int = 10,
         min_count: int = 5,
-    ) -> None:
+    ) -> bool:
         """打开保存对话框，导出基准区间与对比区间的按日明细双区间
         对比（Phase 28-part2，见 ADR-202）。
 
@@ -2196,6 +2238,7 @@ class Bridge(QObject):
         再聚合，不是上次查看的缓存）；导出只读，不写库、不记账、
         不记回执。结果经 charStatsDailyRangeComparisonExported /
         ExportFailed 回到 QML，失败不清空已展示的对比。
+        自 ADR-459（I15a）起返回 bool：选中文件派发即 True，取消 / 未选即 False，QML 据此决定 busy 标志由信号清还是立即清。
         """
         from PySide6.QtWidgets import QFileDialog
 
@@ -2217,6 +2260,8 @@ class Bridge(QObject):
                     top_n,
                     min_count,
                 )
+                return True
+        return False
 
     @Slot(str, str, str, str, str)
     @Slot(str, str, str, str, str, int, int)
@@ -2264,13 +2309,13 @@ class Bridge(QObject):
             end_day,
         )
 
-    @Slot(str, str, str)
+    @Slot(str, str, str, result=bool)
     def exportCharStatsDailyCharHistory(
         self,
         char: str,
         start_day: str,
         end_day: str,
-    ) -> None:
+    ) -> bool:
         """打开保存对话框，导出某字在 [start_day, end_day] 的逐日
         轨迹（Phase 29-part2，见 ADR-205）。
 
@@ -2280,6 +2325,7 @@ class Bridge(QObject):
         再聚合，不是上次查看的缓存）；导出只读，不写库、不记账、
         不记回执。结果经 charStatsDailyCharHistoryExported /
         ExportFailed 回到 QML，失败不清空已展示的轨迹。
+        自 ADR-459（I15a）起返回 bool：选中文件派发即 True，取消 / 未选即 False，QML 据此决定 busy 标志由信号清还是立即清。
         """
         from PySide6.QtWidgets import QFileDialog
 
@@ -2298,6 +2344,8 @@ class Bridge(QObject):
                     end_day,
                     files[0],
                 )
+                return True
+        return False
 
     @Slot(str, str, str, str)
     def exportCharStatsDailyCharHistoryTo(

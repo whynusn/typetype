@@ -24,6 +24,7 @@ from src.backend.integration.sqlite_char_stats_repository import (
     SqliteCharStatsRepository,
 )
 from src.backend.presentation.adapters.char_stats_adapter import CharStatsAdapter
+from tests.sync_thread_pool import SyncThreadPool
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SECTION = REPO_ROOT / "src/qml/settings/CharStatsSyncSection.qml"
@@ -114,6 +115,7 @@ class TestChartedPayloadRoundTrip:
         service = _service(tmp_path, "a.db")
         _seed(service)
         adapter = CharStatsAdapter(char_stats_service=service)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
         adapter.buildDailyTrend()
         assert captured["trend_failed"] == []
@@ -141,6 +143,7 @@ class TestChartedPayloadRoundTrip:
         service = _service(tmp_path, "a.db")
         _seed(service)
         adapter = CharStatsAdapter(char_stats_service=service)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
         adapter.buildDailyCharRanking("", top_n=10, min_count=5)
         assert captured["ranking_failed"] == []
@@ -172,6 +175,7 @@ class TestChartedPayloadRoundTrip:
     def test_empty_day_charts_have_empty_payload_not_error(self, tmp_path: Path):
         service = _service(tmp_path, "a.db")
         adapter = CharStatsAdapter(char_stats_service=service)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
         adapter.buildDailyCharRanking("2999-01-01", top_n=10, min_count=5)
         assert captured["ranking_failed"] == []

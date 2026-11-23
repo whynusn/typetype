@@ -24,6 +24,7 @@ from src.backend.integration.sqlite_char_stats_repository import (
     SqliteCharStatsRepository,
 )
 from src.backend.presentation.adapters.char_stats_adapter import CharStatsAdapter
+from tests.sync_thread_pool import SyncThreadPool
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SECTION = REPO_ROOT / "src/qml/settings/CharStatsSyncSection.qml"
@@ -111,6 +112,7 @@ class TestImportViewLoop:
         assert entries[0]["imported_at"]
 
         adapter = CharStatsAdapter(char_stats_service=target)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
         adapter.loadDailyImportReceipts()
         assert captured["failed"] == []
@@ -132,6 +134,7 @@ class TestImportViewLoop:
         assert second["already_imported"] is True
         assert second["fingerprint"] == report["fingerprint"]
         adapter = CharStatsAdapter(char_stats_service=target)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
         adapter.loadDailyImportReceipts()
         assert captured["failed"] == []
@@ -144,6 +147,7 @@ class TestImportViewLoop:
     def test_empty_receipts_load_supported_and_empty(self, tmp_path: Path) -> None:
         service = _service(tmp_path, "a.db")
         adapter = CharStatsAdapter(char_stats_service=service)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
         adapter.loadDailyImportReceipts()
         assert captured["failed"] == []
@@ -158,6 +162,7 @@ class TestViewFailureIsolation:
     ) -> None:
         service = _service(tmp_path, "a.db")
         adapter = CharStatsAdapter(char_stats_service=service)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
         service.list_daily_import_receipts = lambda: {  # type: ignore[method-assign]
             "receipt_supported": True,
@@ -177,6 +182,7 @@ class TestViewFailureIsolation:
 
     def test_no_service_fails_without_loaded(self) -> None:
         adapter = CharStatsAdapter(char_stats_service=None)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
         adapter.loadDailyImportReceipts()
         assert captured["loaded"] == []
@@ -187,6 +193,7 @@ class TestUnsupportedReceiptsHonestView:
     def test_unsupported_loads_empty_not_never_imported(self) -> None:
         service = CharStatsService(repository=NoopCharStatsRepository())  # type: ignore[arg-type]
         adapter = CharStatsAdapter(char_stats_service=service)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
         adapter.loadDailyImportReceipts()
         assert captured["failed"] == []

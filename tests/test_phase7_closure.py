@@ -16,6 +16,7 @@ from src.backend.integration.sqlite_char_stats_repository import (
     SqliteCharStatsRepository,
 )
 from src.backend.presentation.adapters.char_stats_adapter import CharStatsAdapter
+from tests.sync_thread_pool import SyncThreadPool
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SECTION = REPO_ROOT / "src/qml/settings/CharStatsSyncSection.qml"
@@ -101,6 +102,7 @@ class TestInterfaceSurface:
 
     def test_no_service_adapter_fails_without_exception(self, tmp_path: Path):
         adapter = CharStatsAdapter(char_stats_service=None)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
         adapter.exportSnapshot(str(tmp_path / "x.json"))
         adapter.importSnapshot(str(tmp_path / "x.json"))
@@ -143,6 +145,7 @@ class TestClosedLoopViaAdapter:
         _seed(target, "的他")
         snap = tmp_path / "full.json"
         src_adapter = CharStatsAdapter(char_stats_service=source)
+        src_adapter._thread_pool = SyncThreadPool()
         src_cap = _capture(src_adapter)
         src_adapter.exportSnapshot(str(snap))
         assert src_cap["failed"] == []
@@ -150,6 +153,7 @@ class TestClosedLoopViaAdapter:
         assert src_cap["exported"][0]["entries"] == 3
 
         adapter = CharStatsAdapter(char_stats_service=target)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
         adapter.importSnapshot(str(snap), dry_run=True)
         assert captured["failed"] == []
@@ -173,6 +177,7 @@ class TestClosedLoopViaAdapter:
         service = _service(tmp_path, "a.db")
         _seed(service, "的是")
         adapter = CharStatsAdapter(char_stats_service=service)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
         adapter.exportSnapshot(str(tmp_path / "delta.json"), delta=True)
         assert captured["failed"] == []
@@ -189,6 +194,7 @@ class TestClosedLoopViaAdapter:
         _seed(target, "的是我文")
         backup = tmp_path / "before.json"
         adapter = CharStatsAdapter(char_stats_service=target)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
 
         adapter.previewRestoreSnapshot(str(snap))
@@ -222,6 +228,7 @@ class TestClosedLoopViaAdapter:
         _seed(target, "的是我文")
         backup = tmp_path / "before.json"
         adapter = CharStatsAdapter(char_stats_service=target)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
         adapter.restoreSnapshot(str(snap), str(backup))
         assert captured["failed"] == []
@@ -242,6 +249,7 @@ class TestClosedLoopViaAdapter:
             tmp_path, {"schema_version": 99, "entries": []}, "bad.json"
         )
         adapter = CharStatsAdapter(char_stats_service=service)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
 
         adapter.restoreSnapshot(str(delta))

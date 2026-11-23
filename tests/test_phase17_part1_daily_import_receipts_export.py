@@ -24,6 +24,7 @@ from src.backend.integration.sqlite_char_stats_repository import (
     SqliteCharStatsRepository,
 )
 from src.backend.presentation.adapters.char_stats_adapter import CharStatsAdapter
+from tests.sync_thread_pool import SyncThreadPool
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SECTION = REPO_ROOT / "src/qml/settings/CharStatsSyncSection.qml"
@@ -72,6 +73,7 @@ def _capture(adapter: CharStatsAdapter) -> dict[str, list]:
 class TestAdapterReceiptsExport:
     def test_no_service_fails_without_file(self, tmp_path: Path) -> None:
         adapter = CharStatsAdapter(char_stats_service=None)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
         out = tmp_path / "receipts.json"
         adapter.exportDailyImportReceipts(str(out))
@@ -85,6 +87,7 @@ class TestAdapterReceiptsExport:
     def test_empty_receipts_export_supported_empty(self, tmp_path: Path) -> None:
         service = _service(tmp_path, "a.db")
         adapter = CharStatsAdapter(char_stats_service=service)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
         out = tmp_path / "receipts.json"
         adapter.exportDailyImportReceipts(str(out))
@@ -109,6 +112,7 @@ class TestAdapterReceiptsExport:
         report = target.import_daily_detail(payload)
         assert report["already_imported"] is False
         adapter = CharStatsAdapter(char_stats_service=target)
+        adapter._thread_pool = SyncThreadPool()
         before = target.list_daily_import_receipts()["entries"]
         assert len(before) == 1
         assert before[0]["fingerprint"] == report["fingerprint"]
@@ -141,6 +145,7 @@ class TestAdapterReceiptsExport:
             "entries": [],
         }
         adapter = CharStatsAdapter(char_stats_service=service)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
         out = tmp_path / "receipts.json"
         adapter.exportDailyImportReceipts(str(out))
@@ -154,6 +159,7 @@ class TestAdapterReceiptsExport:
     def test_corrupt_receipt_row_fails_without_file(self, tmp_path: Path) -> None:
         service = _service(tmp_path, "a.db")
         adapter = CharStatsAdapter(char_stats_service=service)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
         service.list_daily_import_receipts = lambda: {  # type: ignore[method-assign]
             "receipt_supported": True,
@@ -169,6 +175,7 @@ class TestAdapterReceiptsExport:
     def test_write_failure_fails_without_exported(self, tmp_path: Path) -> None:
         service = _service(tmp_path, "a.db")
         adapter = CharStatsAdapter(char_stats_service=service)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
         adapter.exportDailyImportReceipts(str(tmp_path))
         assert captured["exported"] == []

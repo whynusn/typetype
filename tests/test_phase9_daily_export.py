@@ -30,6 +30,7 @@ from src.backend.integration.sqlite_char_stats_repository import (
 )
 from src.backend.models.entity.char_daily_stat import DailyCharStat
 from src.backend.presentation.adapters.char_stats_adapter import CharStatsAdapter
+from tests.sync_thread_pool import SyncThreadPool
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SECTION = REPO_ROOT / "src/qml/settings/CharStatsSyncSection.qml"
@@ -90,6 +91,7 @@ class TestAdapterTrendExport:
         service = _service(tmp_path, "trend.db")
         _seed(service)
         adapter = CharStatsAdapter(char_stats_service=service)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
         out = tmp_path / "char-stats-daily-trend.json"
         adapter.exportDailyTrend(str(out))
@@ -135,6 +137,7 @@ class TestAdapterTrendExport:
             ]
         )
         adapter = CharStatsAdapter(char_stats_service=service)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
         out = tmp_path / "window.json"
         adapter.exportDailyTrend(str(out), days=30)
@@ -146,6 +149,7 @@ class TestAdapterTrendExport:
         service = _service(tmp_path, "illegal.db")
         _seed(service)
         adapter = CharStatsAdapter(char_stats_service=service)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
         out = tmp_path / "illegal.json"
         adapter.exportDailyTrend(str(out), days=0)
@@ -160,6 +164,7 @@ class TestAdapterTrendExport:
         service = _service(tmp_path, "writefail.db")
         _seed(service)
         adapter = CharStatsAdapter(char_stats_service=service)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
         adapter.exportDailyTrend(str(tmp_path / "no-such-dir" / "t.json"))
         assert len(captured["trend_export_failed"]) == 1
@@ -168,6 +173,7 @@ class TestAdapterTrendExport:
         assert captured["trend_failed"] == []
 
         adapter2 = CharStatsAdapter(char_stats_service=None)
+        adapter2._thread_pool = SyncThreadPool()
         captured2 = _capture(adapter2)
         adapter2.exportDailyTrend(str(tmp_path / "noservice.json"))
         assert len(captured2["trend_export_failed"]) == 1
@@ -180,6 +186,7 @@ class TestAdapterRankingExport:
         service = _service(tmp_path, "ranking.db")
         _seed(service)
         adapter = CharStatsAdapter(char_stats_service=service)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
         out = tmp_path / "char-stats-daily-ranking.json"
         adapter.exportDailyCharRanking(str(out))
@@ -208,6 +215,7 @@ class TestAdapterRankingExport:
         service = _service(tmp_path, "params.db")
         _seed(service)
         adapter = CharStatsAdapter(char_stats_service=service)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
         out = tmp_path / "truncated.json"
         adapter.exportDailyCharRanking(
@@ -225,6 +233,7 @@ class TestAdapterRankingExport:
     def test_empty_day_exports_empty_ranking(self, tmp_path: Path):
         service = _service(tmp_path, "empty.db")
         adapter = CharStatsAdapter(char_stats_service=service)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
         out = tmp_path / "empty.json"
         adapter.exportDailyCharRanking(str(out), day="2020-01-01")
@@ -239,6 +248,7 @@ class TestAdapterRankingExport:
         service = _service(tmp_path, "illegal2.db")
         _seed(service)
         adapter = CharStatsAdapter(char_stats_service=service)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
         out = tmp_path / "illegal.json"
         adapter.exportDailyCharRanking(str(out), day="2026-13-01")
@@ -254,6 +264,7 @@ class TestAdapterRankingExport:
         assert "无法写入榜单文件" in captured["ranking_export_failed"][3]
 
         adapter2 = CharStatsAdapter(char_stats_service=None)
+        adapter2._thread_pool = SyncThreadPool()
         captured2 = _capture(adapter2)
         adapter2.exportDailyCharRanking(str(tmp_path / "noservice.json"))
         assert len(captured2["ranking_export_failed"]) == 1

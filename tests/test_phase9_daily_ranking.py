@@ -37,6 +37,7 @@ from src.backend.integration.sqlite_char_stats_repository import (
 )
 from src.backend.models.entity.char_daily_stat import DailyCharStat
 from src.backend.presentation.adapters.char_stats_adapter import CharStatsAdapter
+from tests.sync_thread_pool import SyncThreadPool
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = REPO_ROOT / "scripts" / "char_stats_sync.py"
@@ -271,6 +272,7 @@ class TestAdapterRanking:
         )
         before = repo.get_daily_range(today, today)
         adapter = CharStatsAdapter(char_stats_service=service)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
         adapter.buildDailyCharRanking()
         assert captured["failed"] == []
@@ -292,6 +294,7 @@ class TestAdapterRanking:
         service = CharStatsService(repository=repo)
         repo.add_daily_batch(_seed_rows())
         adapter = CharStatsAdapter(char_stats_service=service)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
         adapter.buildDailyCharRanking(D1, 1, 5)
         assert captured["failed"] == []
@@ -301,12 +304,14 @@ class TestAdapterRanking:
 
     def test_no_service_and_illegal_params_emit_failed(self, tmp_path: Path):
         adapter = CharStatsAdapter(char_stats_service=None)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
         adapter.buildDailyCharRanking()
         assert len(captured["failed"]) == 1 and captured["loaded"] == []
 
         service = _service(tmp_path, "a.db")
         adapter = CharStatsAdapter(char_stats_service=service)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
         adapter.buildDailyCharRanking("2026-13-01")
         adapter.buildDailyCharRanking("", 0, 5)
@@ -317,6 +322,7 @@ class TestAdapterRanking:
     def test_empty_day_emits_loaded_not_failed(self, tmp_path: Path):
         service = _service(tmp_path, "a.db")
         adapter = CharStatsAdapter(char_stats_service=service)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
         adapter.buildDailyCharRanking("2026-11-03")
         assert captured["failed"] == []

@@ -452,6 +452,14 @@ onActiveChanged: {
 
 **历史**：2026-08-15 修复开源文库源级刷新「文本已更新但动画永转」。
 
+### ⚠️ 测试里建 QCoreApplication 会毒化全量进程的剪贴板
+
+**问题**：测试文件里 `_ensure_app()` 建了纯 `QCoreApplication`，全量按字母序它最先跑，单例一旦建成 core 应用，后继所有测试共用它——`QGuiApplication.clipboard()` 此时返回非空 `QClipboard`，但 `setText()` 直接段错误（offscreen 平台没有 core 应用的剪贴板集成，Qt 不设防）。实测：全量两次都在 `test_backend.py::TestBridgeSpecialPlatform::test_wenlai_load_preserves_active_state_for_adjacent_segments` 的 `bridge._copy_text_to_clipboard` 里崩（exit 139），该测试单跑通过；最小复现：`QCoreApplication` + `clipboard().setText()` 即崩，`QGuiApplication` 下正常。
+
+**正确做法**：测试里需要应用实例时建 `QGuiApplication`（QCoreApplication 的超集，offscreen 下剪贴板可用），已有实例时沿用不重建。不要建裸 `QCoreApplication`——它静默地让 `QGuiApplication.instance()` 非空（返回 core 实例本身），守卫 `if QGuiApplication.instance() is None` 拦不住，`if clipboard:` 也拦不住（非空但不可用）。
+
+**历史**：2026-11-24 ADR-459 新测试触发，修为 QGuiApplication 后全量恢复。
+
 ### ⚠️ rule/script 源的「网络失败」必须返回 None，不能返回 []
 
 **问题**：`_RuleClient`/`_ScriptClient` 曾把解释器/沙箱的任何失败折叠成 `[]`，federation 据此把断网源记为「成功但 0 条」——刷新全部时明明所有动态源都抓取失败，`last_refresh_failed` 却只统计到异常路径，UI 不会给出「刷新失败，当前是缓存快照」的明确反馈。

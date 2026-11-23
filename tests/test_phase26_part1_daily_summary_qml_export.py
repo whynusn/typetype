@@ -25,6 +25,7 @@ from src.backend.integration.sqlite_char_stats_repository import (
 )
 from src.backend.models.entity.char_daily_stat import DailyCharStat
 from src.backend.presentation.adapters.char_stats_adapter import CharStatsAdapter
+from tests.sync_thread_pool import SyncThreadPool
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SECTION = REPO_ROOT / "src/qml/settings/CharStatsSyncSection.qml"
@@ -78,6 +79,7 @@ class TestAdapterSummaryExport:
     def test_no_service_fails_without_writing(self, tmp_path: Path) -> None:
         out = tmp_path / "summary.json"
         adapter = CharStatsAdapter(char_stats_service=None)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
         adapter.exportDailyRangeSummary("2026-10-01", "2026-10-03", str(out))
         assert captured["exported"] == []
@@ -98,6 +100,7 @@ class TestAdapterSummaryExport:
         )
         service = _service(tmp_path, "a.db")
         adapter = CharStatsAdapter(char_stats_service=service)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
         out = tmp_path / "summary.json"
         adapter.exportDailyRangeSummary("2026-10-01", "2026-10-03", str(out))
@@ -127,6 +130,7 @@ class TestAdapterSummaryExport:
         service.accumulate("的", 200.0, False)
         assert service._daily_pending, "accumulate 应产生待落库日行"
         adapter = CharStatsAdapter(char_stats_service=service)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
         out = tmp_path / "summary.json"
         # 先查看一次旧值（此时 flush 已把当日行落库），再累积一行、
@@ -143,6 +147,7 @@ class TestAdapterSummaryExport:
         _seed_repo(tmp_path, "a.db", [_row("2026-10-01", "的")])
         service = _service(tmp_path, "a.db")
         adapter = CharStatsAdapter(char_stats_service=service)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
         out = tmp_path / "summary.json"
         adapter.exportDailyRangeSummary("2026-10-02", "2026-10-01", str(out))
@@ -155,6 +160,7 @@ class TestAdapterSummaryExport:
         _seed_repo(tmp_path, "a.db", [_row("2026-10-01", "的")])
         service = _service(tmp_path, "a.db")
         adapter = CharStatsAdapter(char_stats_service=service)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
         # 以目录作输出路径，写盘必失败。
         adapter.exportDailyRangeSummary("2026-10-01", "2026-10-01", str(tmp_path))
@@ -164,6 +170,7 @@ class TestAdapterSummaryExport:
     def test_no_daily_repo_degrades_to_zero_export(self, tmp_path: Path) -> None:
         service = CharStatsService(repository=NoopCharStatsRepository())
         adapter = CharStatsAdapter(char_stats_service=service)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
         out = tmp_path / "summary.json"
         adapter.exportDailyRangeSummary("2026-10-01", "2026-10-03", str(out))
@@ -183,6 +190,7 @@ class TestAdapterSummaryExport:
         )
         service = _service(tmp_path, "a.db")
         adapter = CharStatsAdapter(char_stats_service=service)
+        adapter._thread_pool = SyncThreadPool()
         out = tmp_path / "summary.json"
         adapter.exportDailyRangeSummary("2026-10-01", "2026-10-02", str(out))
         adapter.exportDailyRangeSummary("2026-10-01", "2026-10-02", str(out))

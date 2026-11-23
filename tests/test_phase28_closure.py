@@ -36,6 +36,7 @@ from src.backend.integration.sqlite_char_stats_repository import (
 )
 from src.backend.models.entity.char_daily_stat import DailyCharStat
 from src.backend.presentation.adapters.char_stats_adapter import CharStatsAdapter
+from tests.sync_thread_pool import SyncThreadPool
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = REPO_ROOT / "scripts" / "char_stats_sync.py"
@@ -196,6 +197,7 @@ class TestComparisonChainInvariants:
         _seed_repo(tmp_path, "s.db", _SEED)
         service = _service(tmp_path, "s.db")
         adapter = CharStatsAdapter(char_stats_service=service)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
         out = tmp_path / "comparison.json"
         adapter.exportDailyRangeComparison(
@@ -237,6 +239,7 @@ class TestComparisonChainInvariants:
         service.accumulate("的", 200.0, False)
         assert service._daily_pending, "accumulate 应产生待落库日行"
         adapter = CharStatsAdapter(char_stats_service=service)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
         out = tmp_path / "comparison.json"
         # 不先查看直接导出：导出必须先 flush 再聚合，含待落库行。
@@ -251,6 +254,7 @@ class TestComparisonChainInvariants:
     ) -> None:
         service = CharStatsService(repository=NoopCharStatsRepository())
         adapter = CharStatsAdapter(char_stats_service=service)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
         out = tmp_path / "comparison.json"
         adapter.exportDailyRangeComparison(
@@ -271,6 +275,7 @@ class TestComparisonChainInvariants:
         _seed_repo(tmp_path, "s.db", [_row("2026-10-01", "的")])
         service = _service(tmp_path, "s.db")
         adapter = CharStatsAdapter(char_stats_service=service)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
         out = tmp_path / "comparison.json"
         adapter.exportDailyRangeComparison(

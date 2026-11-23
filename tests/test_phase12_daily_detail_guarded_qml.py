@@ -28,6 +28,7 @@ from src.backend.integration.sqlite_char_stats_repository import (
 )
 from src.backend.models.entity.char_daily_stat import DailyCharStat
 from src.backend.presentation.adapters.char_stats_adapter import CharStatsAdapter
+from tests.sync_thread_pool import SyncThreadPool
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SECTION = REPO_ROOT / "src/qml/settings/CharStatsSyncSection.qml"
@@ -75,6 +76,7 @@ class TestAdapterGuardedExport:
         service = _service(tmp_path, "a.db")
         _seed(service)
         adapter = CharStatsAdapter(char_stats_service=service)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
         out = tmp_path / "guarded.json"
 
@@ -104,6 +106,7 @@ class TestAdapterGuardedExport:
         service = _service(tmp_path, "b.db")
         _seed(service)
         adapter = CharStatsAdapter(char_stats_service=service)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
 
         adapter.exportDailyDetailGuarded(str(tmp_path / "one.json"), 30)
@@ -119,6 +122,7 @@ class TestAdapterGuardedExport:
     def test_empty_export_writes_file_without_recording(self, tmp_path: Path):
         service = _service(tmp_path, "c.db")
         adapter = CharStatsAdapter(char_stats_service=service)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
         out = tmp_path / "empty.json"
 
@@ -141,6 +145,7 @@ class TestAdapterGuardedExport:
         service = _service(tmp_path, "d.db")
         _seed(service)
         adapter = CharStatsAdapter(char_stats_service=service)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
 
         adapter.exportDailyDetailGuarded(str(tmp_path / "no-such-dir" / "x.json"), 30)
@@ -158,6 +163,7 @@ class TestAdapterGuardedExport:
         self, tmp_path: Path
     ):
         adapter = CharStatsAdapter(char_stats_service=None)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
         adapter.exportDailyDetailGuarded(str(tmp_path / "x.json"), 30)
         assert captured["exported"] == [] and captured["blocked"] == []
@@ -167,6 +173,7 @@ class TestAdapterGuardedExport:
         service = _service(tmp_path, "e.db")
         _seed(service)
         adapter = CharStatsAdapter(char_stats_service=service)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
         for bad in (0, 366, True, "30"):
             adapter.exportDailyDetailGuarded(str(tmp_path / "x.json"), bad)  # type: ignore[arg-type]
@@ -196,6 +203,7 @@ class TestAdapterGuardedExport:
 
         fake = _NoLedgerService()
         adapter = CharStatsAdapter(char_stats_service=fake)  # type: ignore[arg-type]
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
         out = tmp_path / "plain.json"
 

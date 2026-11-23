@@ -24,6 +24,7 @@ from src.backend.integration.sqlite_char_stats_repository import (
 )
 from src.backend.models.entity.char_daily_stat import DailyCharStat
 from src.backend.presentation.adapters.char_stats_adapter import CharStatsAdapter
+from tests.sync_thread_pool import SyncThreadPool
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SECTION = REPO_ROOT / "src/qml/settings/CharStatsSyncSection.qml"
@@ -85,6 +86,7 @@ def _capture(adapter: CharStatsAdapter) -> dict[str, list]:
 class TestAdapterSummary:
     def test_no_service_fails(self) -> None:
         adapter = CharStatsAdapter(char_stats_service=None)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
         adapter.loadDailyRangeSummary("2026-10-01", "2026-10-03")
         assert captured["loaded"] == []
@@ -106,6 +108,7 @@ class TestAdapterSummary:
         )
         service = _service(tmp_path, "a.db")
         adapter = CharStatsAdapter(char_stats_service=service)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
         adapter.loadDailyRangeSummary("2026-10-01", "2026-10-03")
         assert captured["failed"] == []
@@ -141,6 +144,7 @@ class TestAdapterSummary:
         service.accumulate("的", 200.0, False)
         assert service._daily_pending, "accumulate 应产生待落库日行"
         adapter = CharStatsAdapter(char_stats_service=service)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
         adapter.loadDailyRangeSummary(today, today)
         assert captured["failed"] == []
@@ -151,6 +155,7 @@ class TestAdapterSummary:
         _seed_repo(tmp_path, "a.db", [_row("2026-10-01", "的")])
         service = _service(tmp_path, "a.db")
         adapter = CharStatsAdapter(char_stats_service=service)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
         adapter.loadDailyRangeSummary("2026-10-02", "2026-10-01")
         adapter.loadDailyRangeSummary("2026-13-01", "2026-10-02")
@@ -161,6 +166,7 @@ class TestAdapterSummary:
     def test_no_daily_repo_degrades_to_zero_loaded(self) -> None:
         service = CharStatsService(repository=NoopCharStatsRepository())
         adapter = CharStatsAdapter(char_stats_service=service)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
         adapter.loadDailyRangeSummary("2026-10-01", "2026-10-03")
         # 无日仓不是失败：仍发 loaded 零汇总，QML 展示零值。

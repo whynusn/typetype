@@ -28,6 +28,7 @@ from src.backend.integration.sqlite_char_stats_repository import (
 )
 from src.backend.models.entity.char_daily_stat import DailyCharStat
 from src.backend.presentation.adapters.char_stats_adapter import CharStatsAdapter
+from tests.sync_thread_pool import SyncThreadPool
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SECTION = REPO_ROOT / "src/qml/settings/CharStatsSyncSection.qml"
@@ -202,6 +203,7 @@ class TestAdapterRestore:
 
     def test_no_service_fails(self) -> None:
         adapter = CharStatsAdapter(char_stats_service=None)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
         adapter.previewDailyDetailRestore("/nonexistent.json")
         adapter.restoreDailyDetail("/nonexistent.json")
@@ -216,6 +218,7 @@ class TestAdapterRestore:
         )
         service = _service(tmp_path, "a.db")
         adapter = CharStatsAdapter(char_stats_service=service)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
         backup = daily_detail_to_dict(
             [_row("2026-10-01", "的", count=7)], "2026-10-01", "2026-10-01"
@@ -242,6 +245,7 @@ class TestAdapterRestore:
         _seed_repo(tmp_path, "a.db", [_row("2026-10-01", "的")])
         service = _service(tmp_path, "a.db")
         adapter = CharStatsAdapter(char_stats_service=service)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
         bad_json = tmp_path / "bad.json"
         bad_json.write_text("{not json", encoding="utf-8")

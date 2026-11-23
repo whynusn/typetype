@@ -29,6 +29,7 @@ from src.backend.integration.sqlite_char_stats_repository import (
 )
 from src.backend.models.entity.char_daily_stat import DailyCharStat
 from src.backend.presentation.adapters.char_stats_adapter import CharStatsAdapter
+from tests.sync_thread_pool import SyncThreadPool
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SECTION = REPO_ROOT / "src/qml/settings/CharStatsSyncSection.qml"
@@ -71,6 +72,7 @@ class TestAdapterBuildDailyTrend:
         service = _service(tmp_path, "a.db")
         _seed(service)
         adapter = CharStatsAdapter(char_stats_service=service)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
 
         adapter.buildDailyTrend()
@@ -113,6 +115,7 @@ class TestAdapterBuildDailyTrend:
             ]
         )
         adapter = CharStatsAdapter(char_stats_service=service)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
 
         adapter.buildDailyTrend(30)
@@ -134,6 +137,7 @@ class TestAdapterBuildDailyTrend:
             for row in repo.get_daily_range("2000-01-01", "9999-12-31")
         }
         adapter = CharStatsAdapter(char_stats_service=service)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
 
         adapter.buildDailyTrend()
@@ -149,6 +153,7 @@ class TestAdapterBuildDailyTrend:
     def test_empty_db_emits_empty_days(self, tmp_path: Path):
         service = _service(tmp_path, "a.db")
         adapter = CharStatsAdapter(char_stats_service=service)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
 
         adapter.buildDailyTrend()
@@ -158,6 +163,7 @@ class TestAdapterBuildDailyTrend:
 
     def test_no_service_emits_failed(self):
         adapter = CharStatsAdapter(char_stats_service=None)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
         adapter.buildDailyTrend()
         assert len(captured["failed"]) == 1
@@ -167,6 +173,7 @@ class TestAdapterBuildDailyTrend:
         service = _service(tmp_path, "a.db")
         _seed(service)
         adapter = CharStatsAdapter(char_stats_service=service)
+        adapter._thread_pool = SyncThreadPool()
         captured = _capture(adapter)
         adapter.buildDailyTrend(0)
         adapter.buildDailyTrend(-1)
