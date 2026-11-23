@@ -119,7 +119,6 @@ Frame {
             Layout.fillWidth: true
             Layout.preferredHeight: 30
             visible: root.searchable
-            placeholderText: qsTr("搜索...")
             onTextChanged: root.rebuild()
         }
 
@@ -200,9 +199,9 @@ Frame {
                 width: parent.width - 24
                 typography: Typography.Body
                 color: Theme.currentTheme.colors.textSecondaryColor
-                text: root.loading ? qsTr("加载中...") : root.emptyText
+                text: root.emptyText
                 horizontalAlignment: Text.AlignHCenter
-                visible: listModel.count === 0 && root.errorText.length === 0
+                visible: listModel.count === 0 && root.errorText.length === 0 && !root.loading
                 wrapMode: Text.WordWrap
             }
         }

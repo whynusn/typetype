@@ -5,9 +5,10 @@
 1. 状态机不断言文案：设置页（SettingsPage + settings/ 11 个区块）
    与打字页（TypingPage + typing/ 可见组件）的加载 / 空 / 错三种状态
    仍由状态属性驱动——第二遍删文字时这些条件必须原样保留。
-2. 盘点 before-state pin：盘点表中 verdict 为“删”或“改布局表达”的
-   53 条原文此刻仍在代码体（_code：去注释）里；第二遍删文字时逐条
-   把 pin 翻为消项断言，不许静默漏删或误删。
+2. 盘点 pin：盘点表中 verdict 为“删”或“改布局表达”的 53 条原文——
+   设置页 43 条此刻仍在代码体（第二遍收口时逐条翻为消项断言），
+   打字页 10 条 ADR-446 已删（消项断言在
+   INVENTORY_PINS_REMOVED_TYPING）。
 """
 
 import re
@@ -244,11 +245,16 @@ def test_list_panel_states_are_driven_by_state_properties():
     ):
         assert prop in code, f"missing {prop}"
     # BusyIndicator 只在加载时转圈（T15 的布局承接点）；错误行 +
-    # 「重试」只在 errorText 非空时出现；空态行由 loading 三元切换。
+    # 「重试」只在 errorText 非空时出现；空态行只在非加载时显示空文本。
     assert "running: root.loading" in code
     assert "visible: running" in code
     assert 'text: qsTr("重试")' in code
-    assert 'text: root.loading ? qsTr("加载中...") : root.emptyText' in code
+    # T15（ADR-446 已删）：加载态只剩标题行转圈，居中空态行加载时隐藏。
+    assert "text: root.emptyText" in code
+    assert (
+        "visible: listModel.count === 0 && root.errorText.length === 0 && !root.loading"
+        in code
+    )
 
 
 def test_slice_criteria_states_are_driven_by_state_properties():
@@ -269,6 +275,9 @@ def test_slice_criteria_states_are_driven_by_state_properties():
         "键准降低值必须在 0 到 100 之间",
     ):
         assert msg in code, f"missing {msg}"
+    # T19（ADR-446 已改布局表达）：「无错字」收进「连达标」行旁短标记，
+    # 整句已删；推进模式下拉与未达标下拉仍在位。
+    assert 'qsTr("无错字")' in code
     # 达标条件区只在「开启」时出现；未达标下拉三选项在位。
     assert "id: onFailActionCombo" in code
     assert 'qsTr("乱序重打")' in code
@@ -288,9 +297,10 @@ def test_slice_status_states_are_driven_by_state_properties():
         "property bool sliceMode: false",
     ):
         assert prop in code, f"missing {prop}"
-    # 副文本为空时回退到默认句（T23 第二遍删）；达标次数只在分片
+    # 副文本只在有值时出现（T23 默认句 ADR-446 已删）；达标次数只在分片
     # 模式出现；上一段 / 下一段按钮各有自己的使能条件。
-    assert "分段模式下的成绩仅本地记录，不提交排行榜" in code
+    assert "text: root.secondaryText" in code
+    assert "visible: root.secondaryText.length > 0" in code
     assert 'text: "达标次数: " + root.passCount' in code
     assert "visible: root.sliceMode" in code
     assert "enabled: root.sliceIndex > 1" in code
@@ -308,9 +318,10 @@ def test_slice_restore_dialog_states():
 
 def test_ai_loading_and_history_states():
     ai = _code(_read(AI_LOADING))
-    # BusyIndicator 在位（T28 的布局承接点）。
+    # BusyIndicator 在位（T28 的布局承接点）；文字已删，条内只剩转圈。
     assert "BusyIndicator" in ai
     assert "running: parent.parent.visible" in ai
+    assert "Text {" not in ai
     history = _code(_read(HISTORY))
     assert "QQC.HorizontalHeaderView" in history
     assert '"segmentNo"' in history
@@ -327,8 +338,9 @@ def test_ai_loading_and_history_states():
 
 
 # ---------------------------------------------------------------------------
-# 2. 盘点 before-state pin：ADR-445 表中“删 / 改布局表达”的 53 条原文
-#    此刻仍在代码体里（第二遍收口时逐条翻为消项断言）。
+# 2. 盘点 pin：ADR-445 表中“删 / 改布局表达”的 53 条原文。
+#    设置页 43 条此刻仍在代码体里（第二遍收口时逐条翻为消项断言）；
+#    打字页 10 条 ADR-446 已删，见 INVENTORY_PINS_REMOVED_TYPING。
 # ---------------------------------------------------------------------------
 
 # (盘点编号, 文件, 原文针)——针取自 ADR-445 盘点表原文。
@@ -434,18 +446,6 @@ INVENTORY_PINS = [
     ("S11-12", CHAR_STATS, "只读列出本机按日明细导入回执"),
     ("S11-14", CHAR_STATS, "只读聚合最近 N 天的每日总量"),
     ("S11-15", CHAR_STATS, "只读聚合今日单字三榜"),
-    # -- 打字页：删（9 条）--
-    ("T7", TEXT_LOAD, 'qsTr("文本内容")'),
-    ("T9", TEXT_LOAD, "在此输入或粘贴文本..."),
-    ("T12", LIST_PANEL, "搜索..."),
-    ("T15", LIST_PANEL, "加载中..."),
-    ("T17", SLICE_CRITERIA, "每段达标后自动跳转下一段，达标条件与未达标行为如下："),
-    ("T23", SLICE_STATUS, "分段模式下的成绩仅本地记录，不提交排行榜"),
-    ("T28", AI_LOADING, "AI 正在生成文本"),
-    ("T33a", SLICE_CRITERIA, 'qsTr("推进模式")'),
-    ("T33b", SLICE_CRITERIA, 'qsTr("达标条件")'),
-    # -- 打字页：改布局表达（1 条）--
-    ("T19", SLICE_CRITERIA, "击键、速度、键准均达标且无错字算一次合格"),
 ]
 
 
@@ -457,6 +457,31 @@ def test_inventory_pin_present(item_id, path, needle):
     )
 
 
+# 打字页 10 条：ADR-446（R4 第二遍）已删，原文已不在代码体里。
+INVENTORY_PINS_REMOVED_TYPING = [
+    ("T7", TEXT_LOAD, 'qsTr("文本内容")'),
+    ("T9", TEXT_LOAD, "在此输入或粘贴文本..."),
+    ("T12", LIST_PANEL, "搜索..."),
+    ("T15", LIST_PANEL, "加载中..."),
+    ("T17", SLICE_CRITERIA, "每段达标后自动跳转下一段，达标条件与未达标行为如下："),
+    ("T23", SLICE_STATUS, "分段模式下的成绩仅本地记录，不提交排行榜"),
+    ("T28", AI_LOADING, "AI 正在生成文本"),
+    ("T33a", SLICE_CRITERIA, 'qsTr("推进模式")'),
+    ("T33b", SLICE_CRITERIA, 'qsTr("达标条件")'),
+    ("T19", SLICE_CRITERIA, "击键、速度、键准均达标且无错字算一次合格"),
+]
+
+
+@pytest.mark.parametrize("item_id,path,needle", INVENTORY_PINS_REMOVED_TYPING)
+def test_inventory_pin_removed_typing(item_id, path, needle):
+    """ADR-446 盘点消项 pin：打字页 10 条原文已不在代码体（第二遍已删）。"""
+    assert needle not in _code(_read(path)), (
+        f"pin {item_id} 仍在 {path.name}（第二遍漏删？）"
+    )
+
+
 def test_inventory_pin_count_matches_adr445():
-    """pin 数与 ADR-445 盘点表一致：删 38 条 + 改 15 条 = 53 条。"""
-    assert len(INVENTORY_PINS) == 53
+    """pin 数与 ADR-445 盘点表一致：设置页在位 43 条 + 打字页已删 10 条 = 53 条。"""
+    assert len(INVENTORY_PINS) == 43
+    assert len(INVENTORY_PINS_REMOVED_TYPING) == 10
+    assert len(INVENTORY_PINS) + len(INVENTORY_PINS_REMOVED_TYPING) == 53

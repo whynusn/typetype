@@ -23,13 +23,5 @@ Rectangle {
             Layout.preferredHeight: 16
             running: parent.parent.visible
         }
-
-        Text {
-            text: qsTr("AI 正在生成文本")
-            typography: Typography.Body
-            color: Theme.currentTheme
-                ? Theme.currentTheme.colors.textSecondaryColor
-                : Utils.fallbackSecondaryTextColor
-        }
     }
 }

@@ -62,9 +62,10 @@ Rectangle {
             }
 
             Text {
-                text: root.secondaryText.length > 0 ? root.secondaryText : "分段模式下的成绩仅本地记录，不提交排行榜"
+                text: root.secondaryText
                 typography: Typography.Caption
                 color: Theme.currentTheme ? Theme.currentTheme.colors.textSecondaryColor : Utils.fallbackSecondaryTextColor
+                visible: root.secondaryText.length > 0
             }
         }
 
