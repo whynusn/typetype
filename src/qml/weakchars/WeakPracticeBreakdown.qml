@@ -50,13 +50,6 @@ ColumnLayout {
         Layout.fillWidth: true
         typography: Typography.Caption
         color: Theme.currentTheme.colors.textSecondaryColor
-        text: qsTr("逐字明细")
-    }
-
-    Text {
-        Layout.fillWidth: true
-        typography: Typography.Caption
-        color: Theme.currentTheme.colors.textSecondaryColor
         text: root.breakdownText()
         wrapMode: Text.Wrap
     }

@@ -76,9 +76,11 @@ def test_title_card_forwards_title_text():
     assert "property alias titleText: titleField.text" in code
     assert "id: titleField" in code
     assert "Layout.preferredWidth: 260" in code
-    assert 'placeholderText: qsTr("请输入文本标题")' in code
+    # U1/U2（ADR-454 已删）：卡片标题「标题」+ 标题输入框自明，
+    # description 与 placeholder 均已去掉。
     assert 'title: qsTr("标题")' in code
-    assert 'description: qsTr("文本的显示名称")' in code
+    assert "description:" not in code
+    assert "placeholderText" not in code
     assert 'icon.name: "ic_fluent_text_font_20_regular"' in code
     for forbidden in ("appBridge", "uploadText", "contentArea", "previewArea"):
         assert forbidden not in code, f"title card must not reference {forbidden}"
@@ -91,6 +93,8 @@ def test_content_card_emits_import_request():
     assert "signal importRequested()" in code
     assert 'title: qsTr("内容")' in code
     assert 'icon.name: "ic_fluent_document_text_20_regular"' in code
+    # U3（ADR-454 已删）：内容卡 description 整体去掉，上限由计数行表达。
+    assert "description:" not in code
     assert "onClicked: importRequested()" in code
     assert 'icon.name: "ic_fluent_folder_open_20_regular"' in code
     for forbidden in ("appBridge", "openTextFileDialog", "TextArea"):
@@ -110,7 +114,11 @@ def test_content_area_holds_preview_and_manual_input():
     assert "id: previewArea" in code
     assert "readOnly: true" in code
     assert "id: contentArea" in code
-    assert 'placeholderText: qsTr("请输入文本内容")' in code
+    # U6（ADR-454 已删）：手动输入 placeholder 去掉，卡片标题「内容」+
+    # 大文本区自明。
+    assert "placeholderText" not in code
+    # U5（ADR-454 改布局表达）：文件提示行改只放文件名（basename）。
+    assert "filePath.split(/[/\\\\]/).pop()" in code
     assert "text = text.substring(0, maxContentLength)" in code
     assert "cursorPosition = Math.min(cursorPos, maxContentLength)" in code
     assert "limitReached()" in code

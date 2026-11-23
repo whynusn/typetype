@@ -189,4 +189,4 @@ class TestPageSurface:
         assert "weakCharsModel.append(data[i])" in code
         assert "WeakPracticeGenerator" in code
         assert "function onWeakPracticeGenerated(data)" in code
-        assert 'qsTr("暂无薄弱字记录，开始打字练习吧！")' in code
+        assert 'qsTr("暂无薄弱字记录")' in code

@@ -12,7 +12,6 @@ SettingCard {
 
     Layout.fillWidth: true
     title: qsTr("内容")
-    description: qsTr("文件导入无大小限制，手动输入限 " + maxContentLength + " 字")
     icon.name: "ic_fluent_document_text_20_regular"
 
     Button {

@@ -127,7 +127,8 @@ FluentPage {
         onTextFileLoadedReceived: {
             if (preview) {
                 contentArea.previewText = preview;
-                uploadNotifier.show(Severity.Info, qsTr("文件已导入"), qsTr("已显示前 20 行预览，上传时直接传输文件"));
+                // ADR-454（R4 第二遍）：正文删，只留标题——预览框本身在页面上可见。
+                uploadNotifier.show(Severity.Info, qsTr("文件已导入"), "");
             } else {
                 uploadNotifier.show(Severity.Error, qsTr("导入失败"), qsTr("无法读取文件内容"));
             }

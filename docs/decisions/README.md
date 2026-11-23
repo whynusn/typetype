@@ -468,6 +468,7 @@
 | 451 | [“布局自己会说话”新主线——R4 第三遍（剩余交互缺口收口）](./451-no-labels-pass3-remaining.md) | 2026-11-23 | accepted |
 | 452 | [“布局自己会说话”新主线——R4 第三遍（字符统计同步进行中守卫 + 上 pane 拖动柄键盘等价）](./452-no-labels-pass3-char-stats-handle.md) | 2026-11-23 | accepted |
 | 453 | [“布局自己会说话”新主线——导入文本页 / 薄弱字页盘点 + R4 第一遍（功能确认）](./453-no-labels-inventory-upload-weakchars-pass1.md) | 2026-11-23 | accepted |
+| 454 | [“布局自己会说话”新主线——导入文本页 / 薄弱字页 R4 第二遍（UI：删文字 + 改布局表达）](./454-no-labels-pass2-ui-upload-weakchars.md) | 2026-11-23 | accepted |
 
 ---
 

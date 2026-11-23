@@ -405,7 +405,9 @@ ColumnLayout {
         Text {
             typography: Typography.Caption
             color: Theme.currentTheme.colors.textSecondaryColor
-            text: root.practiceSeed >= 0 ? qsTr("固定种子 %1：同一种子生成顺序相同").arg(root.practiceSeed) : qsTr("每次随机顺序")
+            // ADR-454（R4 第二遍）：定义句删，只留短状态词；当前模式由
+            // 短状态词 + 种子框数值表达，按钮仍显示切换目标动作。
+            text: root.practiceSeed >= 0 ? qsTr("固定种子 %1").arg(root.practiceSeed) : qsTr("每次随机顺序")
             elide: Text.ElideRight
         }
     }
@@ -430,7 +432,9 @@ ColumnLayout {
         Text {
             typography: Typography.Caption
             color: Theme.currentTheme.colors.textSecondaryColor
-            text: qsTr("开启后错得越多的字练得越多，遍数在基准的一半到一倍间缩放")
+            // ADR-454（R4 第二遍）：说明缩成短公式行，同 S48；区间与方向
+            // 两点保留，其余通用行为删。
+            text: qsTr("遍数 = 基准 × 0.5～1，错得越多越接近 1 倍")
             elide: Text.ElideRight
         }
     }
@@ -471,13 +475,15 @@ ColumnLayout {
         }
     }
 
+    // 状态行（ADR-454，R4 第二遍）：生成中与无材料时空着（生成态由
+    // 生成按钮旁的 BusyIndicator 表达，无材料时参数行已展示全部设置，
+    // 同 S12）；有材料时展示落地快照摘要。
     Text {
+        visible: root.hasMaterial && !root.generating
         Layout.fillWidth: true
         typography: Typography.Caption
         color: Theme.currentTheme.colors.textSecondaryColor
-        text: root.generating ? qsTr("正在生成…")
-            : root.hasMaterial ? qsTr("共 %1 字 · %2 个薄弱字").arg(root.totalChars).arg(root.practiceChars.length) + (root.usedSeed >= 0 ? qsTr(" · 固定种子 %1").arg(root.usedSeed) : qsTr(" · 随机顺序")) + (root.usedWeighted ? qsTr(" · 加权遍数") : qsTr(" · 等遍数"))
-            : qsTr("按当前排序取前 %1 个薄弱字，每字练 %2 遍").arg(root.practiceCharCount).arg(root.repetitionsPerChar) + (root.practiceSeed >= 0 ? qsTr(" · 固定种子 %1").arg(root.practiceSeed) : qsTr(" · 每次随机")) + (root.weightedRepetitions ? qsTr(" · 按错误率加权") : qsTr(" · 每字等遍"))
+        text: qsTr("共 %1 字 · %2 个薄弱字").arg(root.totalChars).arg(root.practiceChars.length) + (root.usedSeed >= 0 ? qsTr(" · 固定种子 %1").arg(root.usedSeed) : qsTr(" · 随机顺序")) + (root.usedWeighted ? qsTr(" · 加权遍数") : qsTr(" · 等遍数"))
         elide: Text.ElideRight
     }
 

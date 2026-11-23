@@ -72,7 +72,7 @@ FluentPage {
     EmptyState {
         Layout.fillWidth: true
         Layout.topMargin: 40
-        text: qsTr("暂无薄弱字记录，开始打字练习吧！")
+        text: qsTr("暂无薄弱字记录")
         visible: weakCharsModel.count === 0
     }
 

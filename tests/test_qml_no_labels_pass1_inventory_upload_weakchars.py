@@ -6,8 +6,9 @@
    与薄弱字页（WeakCharsPage + weakchars/ 全部组件）的加载 / 空 / 错三种状态
    仍由状态属性驱动——第二遍删文字时这些条件必须原样保留。
 2. 盘点 pin：盘点表中 verdict 为“删”或“改布局表达”的原文——
-   导入文本页 8 条、薄弱字页 6 条，共 14 条；第二遍删文字时逐条把
-   pin 从“在位”翻成“已删”，不许静默漏删或误删。
+   导入文本页 8 条、薄弱字页 6 条，共 14 条；ADR-454（R4 第二遍）
+   已全部删 / 改，消项断言在 INVENTORY_PINS_REMOVED_UPLOAD 与
+   INVENTORY_PINS_REMOVED_WEAKCHARS。
 """
 
 import re
@@ -97,9 +98,19 @@ def test_upload_content_area_states():
     # 文件提示 + 预览框只在有文件时出现；手动输入区只在无文件时出现。
     assert 'visible: filePath !== ""' in code
     assert 'visible: filePath === ""' in code
-    # 字数统计 N/上限常驻；超限提示行 90% 起显、100% 变文案。
+    # 字数统计 N/上限常驻；上限由计数行自身变色承接（ADR-454：≥90%
+    # 警告色、100% critical 色；两句上限提示已删）。
     assert 'text: contentArea.text.length + "/" + maxContentLength' in code
-    assert "visible: contentArea.text.length >= maxContentLength * 0.9" in code
+    assert (
+        "contentArea.text.length >= maxContentLength * 0.9 ? Theme.currentTheme.colors.systemCautionColor"
+        in code
+    )
+    assert (
+        "contentArea.text.length >= maxContentLength ? Theme.currentTheme.colors.systemCriticalColor"
+        in code
+    )
+    assert "已达字数上限" not in code
+    assert "即将达到字数上限" not in code
     # 截断只发信号，页面负责弹提示；截断后光标取 min(原光标, 上限）。
     assert "signal limitReached()" in code
     assert "cursorPosition = Math.min(cursorPos, maxContentLength);" in code
@@ -288,12 +299,13 @@ def test_weakchars_pages_keyboard_reachability_default():
 
 
 # ---------------------------------------------------------------------------
-# 2. 盘点 pin（在位）：第二遍把每条翻成“已删”时逐条消项
+# 2. 盘点 pin（已删）：ADR-454 第二遍把 14 条原文逐条删 / 改，第二遍
+#    收口时翻为消项断言——原文不得再出现在代码体里。
 # ---------------------------------------------------------------------------
 
 
 # 导入文本页 8 条：删 4（U1/U2/U6/U12 正文）+ 改布局表达 4（U3/U5/U8a/U8b）。
-INVENTORY_PINS_UPLOAD = [
+INVENTORY_PINS_REMOVED_UPLOAD = [
     ("U1", TITLE_CARD, "文本的显示名称"),
     ("U2", TITLE_CARD, "请输入文本标题"),
     ("U3", CONTENT_CARD, "文件导入无大小限制，手动输入限 "),
@@ -305,16 +317,16 @@ INVENTORY_PINS_UPLOAD = [
 ]
 
 
-@pytest.mark.parametrize("item_id,path,needle", INVENTORY_PINS_UPLOAD)
-def test_inventory_pin_present_upload(item_id, path, needle):
-    """ADR-453 盘点 pin（在位）：导入文本页 8 条原文仍在代码体，第二遍逐条删。"""
-    assert needle in _code(_read(path)), (
-        f"pin {item_id} 不在 {path.name}（盘点原文已变？先核对 ADR-453 表）"
+@pytest.mark.parametrize("item_id,path,needle", INVENTORY_PINS_REMOVED_UPLOAD)
+def test_inventory_pin_removed_upload(item_id, path, needle):
+    """ADR-454 盘点 pin（已删）：导入文本页 8 条原文已不在代码体。"""
+    assert needle not in _code(_read(path)), (
+        f"pin {item_id} 仍在 {path.name}（ADR-454 应已删）"
     )
 
 
 # 薄弱字页 6 条：删 4（W1 后半句/W6/W14a/W14c）+ 改布局表达 2（W9 定义句/W11）。
-INVENTORY_PINS_WEAKCHARS = [
+INVENTORY_PINS_REMOVED_WEAKCHARS = [
     ("W1", WEAKCHARS_PAGE, "开始打字练习吧！"),
     ("W6", BREAKDOWN, "逐字明细"),
     ("W9", GENERATOR, "同一种子生成顺序相同"),
@@ -324,16 +336,36 @@ INVENTORY_PINS_WEAKCHARS = [
 ]
 
 
-@pytest.mark.parametrize("item_id,path,needle", INVENTORY_PINS_WEAKCHARS)
-def test_inventory_pin_present_weakchars(item_id, path, needle):
-    """ADR-453 盘点 pin（在位）：薄弱字页 6 条原文仍在代码体，第二遍逐条删。"""
-    assert needle in _code(_read(path)), (
-        f"pin {item_id} 不在 {path.name}（盘点原文已变？先核对 ADR-453 表）"
+@pytest.mark.parametrize("item_id,path,needle", INVENTORY_PINS_REMOVED_WEAKCHARS)
+def test_inventory_pin_removed_weakchars(item_id, path, needle):
+    """ADR-454 盘点 pin（已删）：薄弱字页 6 条原文已不在代码体。"""
+    assert needle not in _code(_read(path)), (
+        f"pin {item_id} 仍在 {path.name}（ADR-454 应已删）"
     )
 
 
 def test_inventory_pin_count_matches_adr453():
     """pin 数与 ADR-453 盘点表一致：导入文本页 8 条 + 薄弱字页 6 条 = 14 条。"""
-    assert len(INVENTORY_PINS_UPLOAD) == 8
-    assert len(INVENTORY_PINS_WEAKCHARS) == 6
-    assert len(INVENTORY_PINS_UPLOAD) + len(INVENTORY_PINS_WEAKCHARS) == 14
+    assert len(INVENTORY_PINS_REMOVED_UPLOAD) == 8
+    assert len(INVENTORY_PINS_REMOVED_WEAKCHARS) == 6
+    assert (
+        len(INVENTORY_PINS_REMOVED_UPLOAD) + len(INVENTORY_PINS_REMOVED_WEAKCHARS) == 14
+    )
+
+
+def test_pass2_layout_expressions_carry_information():
+    """ADR-454 改布局表达的承接点：删掉的文字由布局本身接住。"""
+    content_area = _code(_read(CONTENT_AREA))
+    # U5：文件提示行改只放文件名（basename，组件内取，不新增桥接）。
+    assert "filePath.split(/[/\\\\]/).pop()" in content_area
+    # U3：内容卡 description 整体删，上限由计数行表达。
+    assert "description:" not in _code(_read(CONTENT_CARD))
+    # W1：空态只剩前半句状态词。
+    assert 'text: qsTr("暂无薄弱字记录")' in _code(_read(WEAKCHARS_PAGE))
+    generator = _code(_read(GENERATOR))
+    # W9：定义句删，只留短状态词。
+    assert 'qsTr("固定种子 %1").arg(root.practiceSeed)' in generator
+    # W11：说明缩成短公式行（同 S48）。
+    assert 'qsTr("遍数 = 基准 × 0.5～1，错得越多越接近 1 倍")' in generator
+    # W14a/W14c：状态行只在有材料且不在生成时出现，其余时间空着。
+    assert "visible: root.hasMaterial && !root.generating" in generator

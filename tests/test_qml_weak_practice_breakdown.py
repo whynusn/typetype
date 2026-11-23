@@ -68,7 +68,8 @@ def test_breakdown_sorts_by_error_rate_and_formats_items():
     assert '.join(" · ")' in code
     assert "text: root.breakdownText()" in code
     assert "wrapMode: Text.Wrap" in code
-    assert 'qsTr("逐字明细")' in code
+    # W6（ADR-454 已删）：「逐字明细」小标题去掉，明细行格式 + 位置自明。
+    assert 'qsTr("逐字明细")' not in code
     # 明细本体在组件内：不引用页面与桥接，不直接调后端槽。
     for forbidden in ("appBridge", "weakCharsPage", "generateWeakPractice"):
         assert forbidden not in code, f"breakdown must not reference {forbidden}"

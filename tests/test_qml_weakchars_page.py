@@ -184,5 +184,6 @@ def test_page_keeps_state_and_bridge_wiring():
     assert "function onWeakestCharsLoaded(data)" in code
     assert "weakCharsModel.append(data[i])" in code
     assert "function onTypingEnded()" in code
-    assert 'text: qsTr("暂无薄弱字记录，开始打字练习吧！")' in code
+    # W1（ADR-454）：空态后半句指令删，只留前半句状态词。
+    assert 'text: qsTr("暂无薄弱字记录")' in code
     assert "visible: weakCharsModel.count === 0" in code

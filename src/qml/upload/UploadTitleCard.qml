@@ -10,12 +10,10 @@ SettingCard {
 
     Layout.fillWidth: true
     title: qsTr("标题")
-    description: qsTr("文本的显示名称")
     icon.name: "ic_fluent_text_font_20_regular"
 
     TextField {
         id: titleField
         Layout.preferredWidth: 260
-        placeholderText: qsTr("请输入文本标题")
     }
 }

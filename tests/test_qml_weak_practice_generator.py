@@ -141,7 +141,10 @@ def test_generator_parameter_panel():
     page_code = _code(_read(PAGE))
     for prop in ("practiceCharCount", "repetitionsPerChar", "lineLength"):
         assert prop not in page_code, "参数属性只属于生成器组件，不上浮到页面"
-    assert 'qsTr("按当前排序取前 %1 个薄弱字，每字练 %2 遍")' in code
+    # W14c（ADR-454 已删）：无材料状态行删，状态行无材料时空着；
+    # 状态行只在有材料且不在生成时出现（同 S12）。
+    assert 'qsTr("按当前排序取前 %1 个薄弱字，每字练 %2 遍")' not in code
+    assert "visible: root.hasMaterial && !root.generating" in code
 
 
 def test_page_only_wires_generator():
@@ -272,11 +275,14 @@ def test_generator_seed_control():
         "onClicked: root.practiceSeed = root.practiceSeed >= 0 ? -1 : root.seedDraft"
         in code
     )
-    assert 'qsTr("固定种子 %1：同一种子生成顺序相同")' in code
+    # W9（ADR-454）：定义句删，只留短状态词「固定种子 N」。
+    assert 'qsTr("固定种子 %1").arg(root.practiceSeed)' in code
+    assert "同一种子生成顺序相同" not in code
     assert 'qsTr("每次随机顺序")' in code
     assert 'qsTr(" · 固定种子 %1")' in code
     assert 'qsTr(" · 随机顺序")' in code
-    assert 'qsTr(" · 每次随机")' in code
+    # W14c 的无材料分支已删，「· 每次随机」只在该分支出现，随之消失。
+    assert 'qsTr(" · 每次随机")' not in code
 
 
 def test_generator_material_stale_marking():
@@ -400,12 +406,15 @@ def test_generator_weighted_repetitions():
     assert "checked: root.weightedRepetitions" in code
     assert "onCheckedChanged: root.weightedRepetitions = checked" in code
     assert 'qsTr("按错误率加权遍数")' in code
-    assert 'qsTr("开启后错得越多的字练得越多，遍数在基准的一半到一倍间缩放")' in code
-    # 状态行：有材料时展示落地快照的加权模式，无材料时展示当前开关。
+    # W11（ADR-454）：说明缩成短公式行，同 S48。
+    assert 'qsTr("遍数 = 基准 × 0.5～1，错得越多越接近 1 倍")' in code
+    assert "开启后错得越多的字练得越多" not in code
+    # 状态行：有材料时展示落地快照的加权模式；无材料分支已删（W14c），
+    # 其「· 按错误率加权 / · 每字等遍」随之消失。
     assert 'qsTr(" · 加权遍数")' in code
     assert 'qsTr(" · 等遍数")' in code
-    assert 'qsTr(" · 按错误率加权")' in code
-    assert 'qsTr(" · 每字等遍")' in code
+    assert 'qsTr(" · 按错误率加权")' not in code
+    assert 'qsTr(" · 每字等遍")' not in code
     # 加权开关变更不碰复制 / 失败语义：复制体与失败体均无该属性。
     copy_body = code.split("function copyMaterial() {")[1].split("\n    }", 1)[0]
     assert "weightedRepetitions" not in copy_body

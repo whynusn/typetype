@@ -53,10 +53,11 @@ steps:
       visible: true
 
   # 起步门槛：库里得真有数据。否则下面每一条断言都能在空列表上通过。
+  # W1（ADR-454）：空态句后半句已删，锚点改新句。
   - name: 不是空态
     action: assert
     timeout_ms: 6000
-    find: {text_equals: "暂无薄弱字记录，开始打字练习吧！"}
+    find: {text_equals: "暂无薄弱字记录"}
     expect:
       visible: false
 

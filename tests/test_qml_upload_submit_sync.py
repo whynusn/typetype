@@ -171,10 +171,8 @@ def test_page_only_instantiates_and_wires():
     assert 'uploadNotifier.show(Severity.Error, qsTr("导入失败"), message);' in page
     assert "onTextFileLoadedReceived: {" in page
     assert "contentArea.previewText = preview;" in page
-    assert (
-        'uploadNotifier.show(Severity.Info, qsTr("文件已导入"), qsTr("已显示前 20 行预览，上传时直接传输文件"));'
-        in page
-    )
+    # U12（ADR-454 已删正文）：通知只留标题「文件已导入」，正文为空串。
+    assert 'uploadNotifier.show(Severity.Info, qsTr("文件已导入"), "");' in page
     assert (
         'uploadNotifier.show(Severity.Error, qsTr("导入失败"), qsTr("无法读取文件内容"));'
         in page
