@@ -205,6 +205,28 @@ Frame {
         if (info.expanded !== want) root.toggleGroup(info.groupKey)
     }
 
+    // ADR-444（I5 收口）：组头刷新/详情按钮的键盘等价——行内快捷键。
+    // R：刷新当前行所属源（与组头刷新按钮同一入口 + 同一使能守卫）；
+    // I：打开当前行所属源的详情（与组头详情按钮同一入口）。
+    // 三种行（组头/条目/历史）都带 rowGroupKey，故焦点落在哪一行都能
+    // 对所属源操作，不必先把焦点移到组头。只在列表持有键盘焦点时生
+    // 效——搜索框里敲字母不受影响；Tab 链不动（H9“列表整体进出”模型），
+    // delegate 里的两个按钮本身不进 Tab 链；零文案改动（R2：不补提示文字，
+    // 快捷键只记在 ADR 与测试里，与 ADR-439 的 Enter/Space 同款处理）。
+    function _refreshCurrentRowGroup() {
+        var info = root._currentRowInfo()
+        if (!info || !info.groupKey) return
+        // 与组头刷新按钮 enabled 绑定同款守卫：列表级加载中、该源正在
+        // 刷新时不发请求（重复按 R 不重复刷新）。
+        if (root.loading || root._isRefreshingKey(info.groupKey)) return
+        root.refreshSourceRequested(info.groupKey)
+    }
+    function _openCurrentRowSourceInfo() {
+        var info = root._currentRowInfo()
+        if (!info || !info.groupKey) return
+        root.sourceInfoRequested(info.groupKey)
+    }
+
     // 来源筛选模型跟随 olModel.sourceLabels；保留之前选中的 label
     function rebuildSourceFilter() {
         var prev = (sourceFilterCombo.currentIndex > 0 && sourceFilterCombo.currentIndex < sourceFilterModel.count)
@@ -451,6 +473,20 @@ Frame {
                 Keys.onRightPressed: function(event) {
                     root._setCurrentGroupExpanded(true)
                     event.accepted = true
+                }
+                // R / I：组头刷新 / 详情按钮的键盘等价（ADR-444，I5 收口）。
+                // 只接无修饰键（Shift 除外：Shift+R 仍是 R）；Ctrl/Alt/Meta
+                // 组合不吞，留给以后。Return/Space/方向键走各自的专用处理
+                // 器，不进这里（专用处理先接、接了就不再进 onPressed）。
+                Keys.onPressed: function(event) {
+                    if ((event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)) !== 0) return
+                    if (event.key === Qt.Key_R) {
+                        root._refreshCurrentRowGroup()
+                        event.accepted = true
+                    } else if (event.key === Qt.Key_I) {
+                        root._openCurrentRowSourceInfo()
+                        event.accepted = true
+                    }
                 }
 
                 // 展开/收起：后续行位移平滑（插入行不做 opacity 入场——
