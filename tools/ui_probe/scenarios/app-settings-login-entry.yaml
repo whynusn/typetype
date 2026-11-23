@@ -1,0 +1,124 @@
+schema: ui-probe/scenario@1
+name: app-settings-login-entry
+description: >
+  设置页键盘入口（ADR-450，R4 第三遍 I6/I16/I17a）：晴发文登录对话框
+  用户名 Enter 进密码框、密码框 Enter 提交（空用户名时同步报错并回焦点）、
+  Tab 走到注册链接（Hyperlink 可聚焦）、AI 服务配置字段 Enter 即应用。
+
+  为什么盯这几处：此前登录框 Enter 全无效（必须 Tab 到「登录」按钮）、
+  注册链接是不可聚焦的 Text（键盘够不到唯一注册入口）、AI 地址/模型
+  字段 Enter 无效——都是 I6/I16/I17 审计出的漏网。密码框 Enter 提交只
+  验空用户名同步分支（确定性），真登录走网络异步，不在此场景断言。
+
+  销毁性操作一律不碰：不点「登录」真提交、不点注册链接（会调外部浏览器）。
+mode: app
+wait_ms: 1500
+steps:
+  - name: 进设置页
+    action: click
+    find: {text: "设置", index: 0}
+
+  - name: 打开晴发文登录对话框
+    action: click
+    find: {text_equals: "登录", index: 0}
+
+  - name: 对话框打开（标题在位）
+    action: wait
+    until:
+      find: {text_equals: "晴发文登录"}
+      expect: {visible: true}
+    timeout_ms: 8000
+
+  - name: I6：打开即焦点在用户名框（ADR-448 I1）
+    action: wait
+    until:
+      find: {objectName: wenlaiUsernameField}
+      expect:
+        prop_true: [activeFocus]
+    timeout_ms: 5000
+
+  - name: I6a：用户名空着，点进密码框输密码
+    action: click
+    find: {objectName: wenlaiPasswordField}
+
+  - name: 密码框输入密码
+    action: type
+    find: {objectName: wenlaiPasswordField}
+    text: "secret123"
+
+  - name: I6a：密码框 Enter 提交（空用户名 → 同步报错）
+    action: key
+    key: Return
+
+  - name: 空用户名报错行出现
+    action: wait
+    until:
+      find: {objectName: wenlaiLoginErrorText}
+      expect: {visible: true}
+    timeout_ms: 5000
+
+  - name: I6a：报错后焦点回用户名框
+    action: assert
+    find: {objectName: wenlaiUsernameField}
+    expect:
+      prop_true: [activeFocus]
+      no_new_messages: true
+
+  - name: 用户名框输入用户名
+    action: type
+    find: {objectName: wenlaiUsernameField}
+    text: "testuser"
+
+  - name: I6a：用户名框 Enter 进密码框
+    action: key
+    key: Return
+
+  - name: 焦点落在密码框
+    action: assert
+    find: {objectName: wenlaiPasswordField}
+    expect:
+      prop_true: [activeFocus]
+      no_new_messages: true
+
+  - name: I17a：Tab 从密码框走到注册链接
+    action: key
+    key: Tab
+
+  - name: 注册链接可获焦（Hyperlink，不是 Text）
+    action: assert
+    find: {objectName: wenlaiRegisterLink}
+    expect:
+      prop_true: [activeFocus]
+      no_new_messages: true
+
+  - name: Esc 关闭登录对话框（ADR-448 I1 三件套）
+    action: key
+    key: Escape
+
+  - name: 对话框已关（登录按钮回到可见）
+    action: wait
+    until:
+      find: {text_equals: "登录", index: 0}
+      expect: {visible: true}
+    timeout_ms: 5000
+
+  - name: I16：点进 AI 地址字段（set 模式不聚焦点，先点一下）
+    action: click
+    find: {objectName: aiBaseUrlField}
+
+  - name: I16：AI 地址字段设值（set 模式直接赋值，不追加旧值）
+    action: type
+    find: {objectName: aiBaseUrlField}
+    text: "https://example.com/api"
+    mode: set
+
+  - name: I16：AI 地址字段 Enter 即应用
+    action: key
+    key: Return
+
+  - name: Bridge 已收到新地址（Enter 不是自嗨）
+    action: assert
+    find: {context: appBridge}
+    expect:
+      prop_equals: {aiBaseUrl: "https://example.com/api"}
+      no_new_messages: true

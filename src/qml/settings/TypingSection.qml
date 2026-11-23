@@ -29,6 +29,9 @@ ColumnLayout {
 
             Switch {
                 id: chordModeSwitch
+                // ADR-450（R4 第三遍，I17b）：开关标签收进
+                // Accessible.name，视觉零变化，不补文字。
+                Accessible.name: qsTr("和弦模式")
                 checked: appBridge ? appBridge.chordModeEnabled : false
                 onCheckedChanged: {
                     // 等值守卫：绑定回写与后端 notify 会形成反馈环
@@ -68,6 +71,9 @@ ColumnLayout {
 
             Switch {
                 id: penalizedSpeedSwitch
+                // ADR-450（R4 第三遍，I17b）：开关标签收进
+                // Accessible.name，视觉零变化，不补文字。
+                Accessible.name: qsTr("错一罚五")
                 checked: appBridge ? appBridge.penalizedSpeedEnabled : false
                 onCheckedChanged: {
                     if (appBridge && checked !== appBridge.penalizedSpeedEnabled)

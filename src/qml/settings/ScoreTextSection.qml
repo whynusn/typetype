@@ -67,6 +67,10 @@ ColumnLayout {
                     }
 
                     Switch {
+                        // ADR-450（R4 第三遍，I17b）：动态开关标签收进
+                        // Accessible.name（锁定开启的三项 disabled，Tab
+                        // 跳过，不另加；此处只覆盖可聚焦的动态项）。
+                        Accessible.name: modelData.label
                         checked: appBridge ? appBridge.isScoreTextItemEnabled(modelData.key) : false
                         onCheckedChanged: {
                             if (appBridge && checked !== appBridge.isScoreTextItemEnabled(modelData.key))

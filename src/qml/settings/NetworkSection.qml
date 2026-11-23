@@ -68,6 +68,9 @@ ColumnLayout {
 
                 Switch {
                     id: ottScriptsSwitch
+                    // ADR-450（R4 第三遍，I17b）：开关标签收进
+                    // Accessible.name，视觉零变化，不补文字。
+                    Accessible.name: qsTr("远程脚本")
                     checked: appBridge ? appBridge.scriptsEnabled : false
                     onCheckedChanged: {
                         // 等值守卫：绑定回写与后端 notify 会形成反馈环

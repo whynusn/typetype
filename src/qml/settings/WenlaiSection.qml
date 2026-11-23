@@ -204,6 +204,9 @@ ColumnLayout {
 
             Switch {
                 id: wenlaiAutoSegmentSwitch
+                // ADR-450（R4 第三遍，I17b）：开关标签收进 Accessible.name——
+                // 键盘 Tab 到开关时读屏/探针能拿到标签；视觉零变化，不补文字。
+                Accessible.name: qsTr("自动换段")
                 checked: appBridge ? appBridge.wenlaiSegmentMode === "auto" : false
                 onCheckedChanged: applyWenlaiConfig()
             }
@@ -215,6 +218,8 @@ ColumnLayout {
 
             Switch {
                 id: wenlaiStrictLengthSwitch
+                // ADR-450（R4 第三遍，I17b）：同上，标签进 Accessible.name。
+                Accessible.name: qsTr("精确")
                 checked: appBridge ? appBridge.wenlaiStrictLength : false
                 onCheckedChanged: applyWenlaiConfig()
             }
@@ -223,8 +228,12 @@ ColumnLayout {
 
     Dialog {
         id: wenlaiLoginDialog
+        objectName: "wenlaiLoginDialog"
         title: qsTr("晴发文登录")
         modal: true
+        // ADR-450（R4 第三遍，I6b）：登录进行中标志——驱动按钮禁用 +
+        // 行内转圈，回包两路清（成功关窗 / 失败回焦点，见 Connections）。
+        property bool _loggingIn: false
         // HCI H9（ADR-433）：打开即获焦点——键盘用户不用先点框内控件
         // 就能 Tab 进对话框、Esc 关对话框（见下 closePolicy；ADR-448 补三件套）。
         focus: true
@@ -232,6 +241,31 @@ ColumnLayout {
         // Esc 不关窗；Dialog 是 Popup 不是 Item，不能直接挂 Keys；
         // Esc 只靠 closePolicy + 内容根的 Keys 兜底。
         closePolicy: QQC.Popup.CloseOnEscape
+
+        // ADR-450（R4 第三遍，I6a）：登录提交唯一入口——「登录」按钮
+        // 与密码框 Enter 共用；空字段报错并把焦点送回对应输入框。
+        function _submitWenlaiLogin() {
+            if (wenlaiLoginDialog._loggingIn)
+                return
+            var username = wenlaiUsernameField.text.trim()
+            var password = wenlaiPasswordField.text
+            if (!username) {
+                wenlaiLoginErrorText.text = qsTr("请输入用户名和密码")
+                wenlaiLoginErrorText.visible = true
+                wenlaiUsernameField.forceActiveFocus()
+                return
+            }
+            if (!password) {
+                wenlaiLoginErrorText.text = qsTr("请输入用户名和密码")
+                wenlaiLoginErrorText.visible = true
+                wenlaiPasswordField.forceActiveFocus()
+                return
+            }
+            wenlaiLoginErrorText.visible = false
+            wenlaiLoginDialog._loggingIn = true
+            wenlaiLoginButton.enabled = false
+            appBridge.loginWenlai(username, password)
+        }
 
         // ADR-448（R4 第三遍，I1）：打开即把焦点给用户名输入框。
         onOpened: wenlaiUsernameField.forceActiveFocus()
@@ -245,28 +279,40 @@ ColumnLayout {
 
             TextField {
                 id: wenlaiUsernameField
+                objectName: "wenlaiUsernameField"
                 placeholderText: qsTr("用户名")
                 Layout.fillWidth: true
+                // ADR-450（R4 第三遍，I6a）：用户名框 Enter 进密码框，
+                // 与同文件 wenlaiBaseUrlField / wenlaiLengthField 的
+                // onAccepted 惯例一致（此前两框漏网）。
+                onAccepted: wenlaiPasswordField.forceActiveFocus()
             }
 
             TextField {
                 id: wenlaiPasswordField
+                objectName: "wenlaiPasswordField"
                 placeholderText: qsTr("密码")
                 echoMode: TextInput.Password
                 Layout.fillWidth: true
+                // ADR-450（R4 第三遍，I6a）：密码框 Enter 即提交登录，
+                // 与「登录」按钮同入口，不必 Tab 到按钮。
+                onAccepted: wenlaiLoginDialog._submitWenlaiLogin()
             }
 
-            Text {
+            // ADR-450（R4 第三遍，I17a）：注册链接改用可聚焦的
+            // Hyperlink（flat Button）——此前是不可聚焦的 Text 内嵌
+            // onLinkActivated，键盘用户够不到这个唯一注册入口。
+            // Button 文本居中，与旧居中 Text 视觉一致。
+            Hyperlink {
+                objectName: "wenlaiRegisterLink"
                 Layout.fillWidth: true
-                horizontalAlignment: Qt.AlignCenter
-                typography: Typography.Body
-                color: Theme.currentTheme ? Theme.currentTheme.colors.textColor : "#666"
-                text: qsTr("没有账号？请先在<a href='https://github.com/a810439322/TypeSunny'>「晴跟打」</a>注册")
-                onLinkActivated: function(link) { Qt.openUrlExternally(link) }
+                text: qsTr("没有账号？请先在「晴跟打」注册")
+                url: "https://github.com/a810439322/TypeSunny"
             }
 
             Text {
                 id: wenlaiLoginErrorText
+                objectName: "wenlaiLoginErrorText"
                 visible: false
                 color: Theme.currentTheme.colors.systemCriticalColor
                 typography: Typography.Caption
@@ -284,23 +330,28 @@ ColumnLayout {
                     onClicked: wenlaiLoginDialog.close()
                 }
 
+                // ADR-450（R4 第三遍，I6b）：登录进行中的转圈——占位固定
+                // 20 px，出现/消失不推挤两边按钮（ADR-439 C 同款）。
+                Item {
+                    Layout.preferredWidth: 20
+                    Layout.preferredHeight: 20
+
+                    BusyIndicator {
+                        anchors.centerIn: parent
+                        width: 16
+                        height: 16
+                        running: wenlaiLoginDialog._loggingIn
+                        visible: running
+                    }
+                }
+
                 Button {
                     id: wenlaiLoginButton
+                    objectName: "wenlaiLoginButton"
                     text: qsTr("登录")
                     highlighted: true
                     Layout.fillWidth: true
-                    onClicked: {
-                        var username = wenlaiUsernameField.text.trim()
-                        var password = wenlaiPasswordField.text
-                        if (!username || !password) {
-                            wenlaiLoginErrorText.text = qsTr("请输入用户名和密码")
-                            wenlaiLoginErrorText.visible = true
-                            return
-                        }
-                        wenlaiLoginErrorText.visible = false
-                        wenlaiLoginButton.enabled = false
-                        appBridge.loginWenlai(username, password)
-                    }
+                    onClicked: wenlaiLoginDialog._submitWenlaiLogin()
                 }
             }
         }
@@ -311,12 +362,16 @@ ColumnLayout {
         enabled: appBridge !== null
 
         function onWenlaiLoginResult(success, message) {
+            // ADR-450（R4 第三遍，I6b/c）：回包两路清进行中标志；失败时
+            // 焦点回用户名输入框（成功关窗走 Qt 焦点恢复）。
+            wenlaiLoginDialog._loggingIn = false
             wenlaiLoginButton.enabled = true
             if (success) {
                 wenlaiLoginDialog.close()
             } else {
                 wenlaiLoginErrorText.text = message
                 wenlaiLoginErrorText.visible = true
+                wenlaiUsernameField.forceActiveFocus()
             }
         }
 

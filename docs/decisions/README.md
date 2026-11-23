@@ -464,6 +464,7 @@
 | 447 | [“布局自己会说话”新主线——R4 第二遍（设置页：删 29 条文字 + 14 条改布局表达）](./447-no-labels-pass2-ui-settings.md) | 2026-11-23 | accepted |
 | 448 | [“布局自己会说话”新主线——R4 第三遍（设置页/打字页交互收口）+ S16 图表空态句收口](./448-no-labels-pass3-settings-typing.md) | 2026-11-23 | accepted |
 | 449 | [“布局自己会说话”新主线——R4 第三遍（打字页键盘导航收口）](./449-no-labels-pass3-typing-nav.md) | 2026-11-23 | accepted |
+| 450 | [“布局自己会说话”新主线——R4 第三遍（设置页键盘入口收口）](./450-no-labels-pass3-settings-entry.md) | 2026-11-23 | accepted |
 
 ---
 

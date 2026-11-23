@@ -52,16 +52,23 @@ ColumnLayout {
 
             TextField {
                 id: aiBaseUrlField
+                objectName: "aiBaseUrlField"
                 implicitWidth: 220
                 text: appBridge ? appBridge.aiBaseUrl : ""
                 placeholderText: qsTr("API Base URL")
+                // ADR-450（R4 第三遍，I16）：Enter 即应用，与同文件
+                // aiMaxCharsField 的 onAccepted 惯例一致（此前漏网）。
+                onAccepted: applyAiConfig()
             }
 
             TextField {
                 id: aiModelField
+                objectName: "aiModelField"
                 implicitWidth: 140
                 text: appBridge ? appBridge.aiModel : ""
                 placeholderText: qsTr("模型名称")
+                // ADR-450（R4 第三遍，I16）：同上。
+                onAccepted: applyAiConfig()
             }
 
             ComboBox {
