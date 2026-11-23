@@ -4,14 +4,16 @@ import RinUI
 import "../components"
 
 // 晴发文设置区块：服务地址与登录、载文参数（字数/难度/分类/换段模式/精确长度），
-// 以及登录对话框与手动换段说明对话框。syncingWenlaiControls 锁 + syncXxxModel
+// 以及登录对话框。syncingWenlaiControls 锁 + syncXxxModel
 // 填充 + 选中回写模式自洽于本组件，主页不含任何晴发文状态。
+// S32（ADR-447）：手动换段说明弹窗已删——换段快捷键改由打字页分段导航
+// 按钮后缀（上一段[C^O] / 随机段[C^R] / 下一段[C^P]）表达，开关本身
+// 即当前模式；切到手动不再弹窗。
 ColumnLayout {
     spacing: 4
 
     property int selectedWenlaiDifficultyLevel: appBridge ? appBridge.wenlaiDifficultyLevel : 0
     property string selectedWenlaiCategory: appBridge ? appBridge.wenlaiCategory : ""
-    property string lastWenlaiSegmentMode: appBridge ? appBridge.wenlaiSegmentMode : "manual"
     property bool syncingWenlaiControls: false
 
     ListModel {
@@ -156,7 +158,6 @@ ColumnLayout {
         Layout.fillWidth: true
         title: qsTr("晴发文载文")
         icon.name: "ic_fluent_document_text_20_regular"
-        description: qsTr("字数、难度、分类和换段模式")
 
         RowLayout {
             spacing: 8
@@ -203,16 +204,7 @@ ColumnLayout {
             Switch {
                 id: wenlaiAutoSegmentSwitch
                 checked: appBridge ? appBridge.wenlaiSegmentMode === "auto" : false
-                onCheckedChanged: {
-                    var nextMode = checked ? "auto" : "manual"
-                    if (!syncingWenlaiControls && nextMode === "manual" && lastWenlaiSegmentMode !== "manual") {
-                        wenlaiManualModeDialog.open()
-                    }
-                    applyWenlaiConfig()
-                    if (!syncingWenlaiControls) {
-                        lastWenlaiSegmentMode = nextMode
-                    }
-                }
+                onCheckedChanged: applyWenlaiConfig()
             }
 
             Text {
@@ -225,20 +217,6 @@ ColumnLayout {
                 checked: appBridge ? appBridge.wenlaiStrictLength : false
                 onCheckedChanged: applyWenlaiConfig()
             }
-        }
-    }
-
-    Dialog {
-        id: wenlaiManualModeDialog
-        title: qsTr("晴发文换段模式")
-        modal: true
-        standardButtons: Dialog.Ok
-
-        Text {
-            width: 300
-            text: qsTr("手动换段模式：\n\n打完后不会自动发下一段\n需要按 Ctrl+P 发下一段\n或按 Ctrl+O 发上一段\n按 Ctrl+R 继续随机一段")
-            wrapMode: Text.WordWrap
-            lineHeight: 1.15
         }
     }
 
@@ -343,7 +321,6 @@ ColumnLayout {
             selectedWenlaiDifficultyLevel = appBridge.wenlaiDifficultyLevel
             selectedWenlaiCategory = appBridge.wenlaiCategory
             wenlaiAutoSegmentSwitch.checked = appBridge.wenlaiSegmentMode === "auto"
-            lastWenlaiSegmentMode = appBridge.wenlaiSegmentMode
             wenlaiStrictLengthSwitch.checked = appBridge.wenlaiStrictLength
             syncingWenlaiControls = false
         }

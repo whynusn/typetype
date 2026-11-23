@@ -19,10 +19,39 @@ ColumnLayout {
         Layout.fillWidth: true
         title: qsTr("成绩文本可选项")
         icon.name: "ic_fluent_clipboard_20_regular"
-        description: qsTr("复制或分享成绩时包含的可选项；速度、击键、码长始终包含")
 
         ColumnLayout {
             spacing: 8
+
+            // S49（ADR-447）：始终包含的三项做成锁定开启的选项行——
+            // 开关选中且禁用即“不可关”，与下方可选项同形、同列对齐；
+            // 三项 key 见 SCORE_TEXT_REQUIRED_KEYS（speed / key_stroke /
+            // code_length），描述已删。
+            Repeater {
+                model: [
+                    { "label": qsTr("速度") },
+                    { "label": qsTr("击键") },
+                    { "label": qsTr("码长") },
+                ]
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 8
+
+                    Text {
+                        typography: Typography.Body
+                        text: modelData.label
+                        Layout.preferredWidth: 72
+                    }
+
+                    Switch {
+                        checked: true
+                        enabled: false
+                    }
+
+                    Item { Layout.fillWidth: true }
+                }
+            }
 
             Repeater {
                 model: appBridge ? appBridge.getScoreTextOptions() : []

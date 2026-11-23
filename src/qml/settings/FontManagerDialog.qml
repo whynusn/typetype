@@ -22,13 +22,15 @@ Dialog {
         Layout.fillWidth: true
         spacing: 12
 
+        // S57（ADR-447）：删「当前字体：」前缀——当前字体由下方选中行
+        // 的 3px 主色条 + 加粗标签表达；未选时本行只显示「未选择」。
         Text {
             text: {
                 if (root.selectedFontIndex >= 0 && root.selectedFontIndex < root.fontModel.count) {
                     var item = root.fontModel.get(root.selectedFontIndex);
-                    return item ? qsTr("当前字体：") + item.label : qsTr("当前字体：") + qsTr("未选择");
+                    return item ? item.label : qsTr("未选择");
                 }
-                return qsTr("当前字体：") + qsTr("未选择");
+                return qsTr("未选择");
             }
             typography: Typography.Body
             color: Theme.currentTheme.colors.textSecondaryColor
@@ -103,6 +105,7 @@ Dialog {
                             Text {
                                 text: fontDlgDelegate.fontLabel
                                 typography: Typography.Body
+                                font.bold: fontDlgDelegate.fontIndex === root.selectedFontIndex
                                 elide: Text.ElideRight
                                 Layout.fillWidth: true
                             }

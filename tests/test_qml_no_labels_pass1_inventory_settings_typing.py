@@ -1,4 +1,4 @@
-"""“布局自己会说话”新主线 R4 第一遍（功能确认）+ 设置页 / 打字页盘点（ADR-445）。
+"""“布局自己会说话”新主线 R4 第二遍（设置页 UI，ADR-447）+ R4 第一遍（功能确认，ADR-445）。
 
 无需 Qt 的静态契约测试，分两组断言：
 
@@ -6,9 +6,9 @@
    与打字页（TypingPage + typing/ 可见组件）的加载 / 空 / 错三种状态
    仍由状态属性驱动——第二遍删文字时这些条件必须原样保留。
 2. 盘点 pin：盘点表中 verdict 为“删”或“改布局表达”的 53 条原文——
-   设置页 43 条此刻仍在代码体（第二遍收口时逐条翻为消项断言），
-   打字页 10 条 ADR-446 已删（消项断言在
-   INVENTORY_PINS_REMOVED_TYPING）。
+   设置页 43 条 ADR-447 已删（消项断言在
+   INVENTORY_PINS_REMOVED_SETTINGS），打字页 10 条 ADR-446 已删
+   （消项断言在 INVENTORY_PINS_REMOVED_TYPING）。
 """
 
 import re
@@ -105,9 +105,10 @@ def test_update_states_are_driven_by_state_properties():
     assert "visible: updateChecked && !updateChecking && !updateAvailable" in code
     assert "visible: updateAvailable && !updateDownloading" in code
     assert "visible: updateErrorText.length > 0" in code
-    # S52：检查中行目前只有文字、没有 BusyIndicator——第二遍加转圈。
-    assert "正在检查更新…" in code
-    assert "BusyIndicator" not in code
+    # S52（ADR-447 已改布局表达）：检查中行只剩转圈，文字已删。
+    assert "正在检查更新…" not in code
+    assert "BusyIndicator" in code
+    assert "running: updateChecking" in code
 
 
 def test_char_stats_states_are_driven_by_state_properties():
@@ -146,6 +147,50 @@ def test_char_stats_states_are_driven_by_state_properties():
     # 失败只改状态行（不断言文案内容，只断言失败分支存在）。
     assert 'statusText = qsTr("同步失败：%1")' in code
     assert 'reportStatusText = qsTr("报告生成失败：%1")' in code
+    # S12（ADR-447 已删 12 条）：初始状态行平时空着，有动作后才显示
+    # 真实状态；删除卡那条含“删前备份”警告，例外保留（S12-7）。
+    for prop in (
+        'property string statusText: ""',
+        'property string reportStatusText: ""',
+        'property string dailyTrendStatusText: ""',
+        'property string dailyRankingStatusText: ""',
+        'property string dailyDetailStatusText: ""',
+        'property string dailyDetailRestoreStatusText: ""',
+        'property string dailyRangeSummaryStatusText: ""',
+        'property string dailyRangeRankingStatusText: ""',
+        'property string dailyRangeComparisonStatusText: ""',
+        'property string dailyCharHistoryStatusText: ""',
+        'property string dailyExportLedgerStatusText: ""',
+        'property string dailyImportReceiptsStatusText: ""',
+    ):
+        assert prop in code, f"missing {prop}"
+    assert 'qsTr("尚未删除：填起止日期' in code
+    # 状态行只在有文本时可见（空着时塌陷，不留空行）。
+    for prop in (
+        "statusText",
+        "reportStatusText",
+        "dailyTrendStatusText",
+        "dailyRankingStatusText",
+        "dailyDetailStatusText",
+        "dailyDetailRestoreStatusText",
+        "dailyDetailDeleteStatusText",
+        "dailyRangeSummaryStatusText",
+        "dailyRangeRankingStatusText",
+        "dailyRangeComparisonStatusText",
+        "dailyCharHistoryStatusText",
+        "dailyExportLedgerStatusText",
+        "dailyImportReceiptsStatusText",
+    ):
+        assert f"visible: {prop}.length > 0" in code, f"missing visible {prop}"
+    # S11（ADR-447 已删 11 条 description）：例外保留 4 条（破坏性操作）
+    # 的描述仍在，卡片级警告先行说明后果。
+    for keep in (
+        "用全量快照整表替换本机统计",
+        "导出最近 N 天的单字明细",
+        "用按日明细文件原子替换其声明区间的日行",
+        "原子删除起止日期闭区间内的日行",
+    ):
+        assert keep in code, f"missing kept description {keep}"
 
 
 def test_ai_section_states_are_driven_by_state_properties():
@@ -156,6 +201,9 @@ def test_ai_section_states_are_driven_by_state_properties():
     assert 'aiApiKeyStatus.text = qsTr("已保存")' in code
     assert 'aiApiKeyStatus.text = qsTr("保存失败")' in code
     assert 'text: qsTr("保存")' in code
+    # S36（ADR-447 已删）：API Key 字段 placeholder 已删，卡片标题
+    # 「AI API Key」即字段说明。
+    assert 'placeholderText: qsTr("输入 API Key")' not in code
 
 
 def test_wenlai_section_states_are_driven_by_state_properties():
@@ -166,14 +214,17 @@ def test_wenlai_section_states_are_driven_by_state_properties():
     assert "wenlaiLoginDialog.open()" in code
     assert 'placeholderText: qsTr("用户名")' in code
     assert 'placeholderText: qsTr("密码")' in code
-    # 换段模式说明段在位（S32 第二遍删，快捷键由工具栏按钮后缀承接）。
-    assert "打完后不会自动发下一段" in code
+    # S32（ADR-447 已改布局表达）：手动换段说明弹窗整体已删，快捷键
+    # 由打字页分段导航按钮后缀表达（见 test_slice_status_states 的断言）。
+    assert "wenlaiManualModeDialog" not in code
+    assert "打完后不会自动发下一段" not in code
 
 
 def test_ziti_keyboard_sections_states():
     ziti = _code(_read(ZITI))
-    # 未加载 / 已加载两路 description 在位（S41 只删未加载句）。
-    assert 'qsTr("在跟打页显示当前字的编码提示")' in ziti
+    # S41（ADR-447 已删未加载句）：description 未加载时为空，已加载句
+    # 仍是数据（方案名 + 字数）。
+    assert "在跟打页显示当前字的编码提示" not in ziti
     assert "appBridge.zitiCurrentScheme" in ziti
     assert 'text: qsTr("刷新")' in ziti
     assert 'text: qsTr("导入方案")' in ziti
@@ -182,8 +233,8 @@ def test_ziti_keyboard_sections_states():
     assert "title: appBridge && appBridge.hasManualKeyboardDevices" in kb
     assert "id: keyboardManagerDialog" in kb
     assert 'text: qsTr("恢复自动发现")' in kb
-    # S45：对话框内重复标题目前在位，第二遍删。
-    assert "text: keyboardManagerDialog.title" in kb
+    # S45（ADR-447 已删）：对话框内重复标题已删，只剩标题栏。
+    assert "text: keyboardManagerDialog.title" not in kb
 
 
 def test_typing_score_sections_states():
@@ -192,20 +243,34 @@ def test_typing_score_sections_states():
     assert 'title: qsTr("错一罚五")' in typing
     assert 'text: qsTr("和弦模式")' in typing
     assert 'text: qsTr("错一罚五")' in typing
+    # S47（ADR-447 已删）：和弦模式 description 整段已删，计数规则由
+    # 开关下短规则行承载；S47b 缩成一行短规则。
+    assert "多个物理按键组成的和弦只计一次逻辑击键" not in typing
+    assert 'qsTr("一次提交按提交字符数计逻辑击键，退格单独计一次")' in typing
+    # S48（ADR-447 已改布局表达）：公式缩成短公式行；S48b 缩成短警告行。
+    assert 'qsTr("有效字数 = 已打字数 - 错字数 × 5（最低 0）")' in typing
+    assert 'qsTr("速度、峰值与历史均按有效字数换算；旧分数不可比")' in typing
     score = _code(_read(SCORE_TEXT))
     # 可选项列表由桥接供给（S49：始终包含三项不在列表里，第二遍先补
     # 锁定行再删描述）；慢字词上限 SpinBox 在位。
     assert "appBridge.getScoreTextOptions()" in score
     assert 'text: qsTr("慢字词上限")' in score
+    # S49（ADR-447 已改布局表达）：三项锁定行在位——标签 + 选中禁用开关。
+    for label in ('qsTr("速度")', 'qsTr("击键")', 'qsTr("码长")'):
+        assert label in score, f"missing locked row {label}"
+    assert "checked: true" in score
+    assert "enabled: false" in score
 
 
 def test_font_manager_dialog_states():
     code = _code(_read(FONT_MANAGER))
     assert 'title: qsTr("管理阅读字体")' in code
     assert "standardButtons: Dialog.Close" in code
-    # S57：当前字体目前由「当前字体：」前缀 + 选中行表达，第二遍删前缀。
-    assert 'qsTr("当前字体：")' in code
+    # S57（ADR-447 已改布局表达）：「当前字体：」前缀已删，当前字体由
+    # 选中行的 3px 主色条 + 加粗标签表达；未选时只显示「未选择」。
+    assert 'qsTr("当前字体：")' not in code
     assert 'qsTr("未选择")' in code
+    assert "font.bold: fontDlgDelegate.fontIndex === root.selectedFontIndex" in code
 
 
 def test_typing_page_totals_and_tool_line():
@@ -305,6 +370,11 @@ def test_slice_status_states_are_driven_by_state_properties():
     assert "visible: root.sliceMode" in code
     assert "enabled: root.sliceIndex > 1" in code
     assert "enabled: root.sliceIndex < root.totalSliceCount" in code
+    # S32（ADR-447 已改布局表达）：换段快捷键由三个导航按钮的后缀表达
+    # （手动换段说明弹窗已删，见 WenlaiSection）。
+    assert 'qsTr("上一段[C^O]")' in code
+    assert 'qsTr("随机段[C^R]")' in code
+    assert 'qsTr("下一段[C^P]")' in code
 
 
 def test_slice_restore_dialog_states():
@@ -339,12 +409,12 @@ def test_ai_loading_and_history_states():
 
 # ---------------------------------------------------------------------------
 # 2. 盘点 pin：ADR-445 表中“删 / 改布局表达”的 53 条原文。
-#    设置页 43 条此刻仍在代码体里（第二遍收口时逐条翻为消项断言）；
-#    打字页 10 条 ADR-446 已删，见 INVENTORY_PINS_REMOVED_TYPING。
+#    设置页 43 条 ADR-447 已删，打字页 10 条 ADR-446 已删，原文均已
+#    不在代码体里（第二遍消项断言）。
 # ---------------------------------------------------------------------------
 
 # (盘点编号, 文件, 原文针)——针取自 ADR-445 盘点表原文。
-INVENTORY_PINS = [
+INVENTORY_PINS_REMOVED_SETTINGS = [
     # -- 设置页：删（29 条）--
     ("S1", APPEARANCE, "在亮色和暗色主题之间切换，或跟随系统设置"),
     ("S2", APPEARANCE, "选择打字练习区域使用的字体，可添加自定义字体文件"),
@@ -449,11 +519,11 @@ INVENTORY_PINS = [
 ]
 
 
-@pytest.mark.parametrize("item_id,path,needle", INVENTORY_PINS)
-def test_inventory_pin_present(item_id, path, needle):
-    """ADR-445 盘点 before-state pin：原文此刻仍在代码体（第二遍消项）。"""
-    assert needle in _code(_read(path)), (
-        f"pin {item_id} 不在 {path.name}（盘点表与代码不一致？）"
+@pytest.mark.parametrize("item_id,path,needle", INVENTORY_PINS_REMOVED_SETTINGS)
+def test_inventory_pin_removed_settings(item_id, path, needle):
+    """ADR-447 盘点消项 pin：设置页 43 条原文已不在代码体（第二遍已删）。"""
+    assert needle not in _code(_read(path)), (
+        f"pin {item_id} 仍在 {path.name}（第二遍漏删？）"
     )
 
 
@@ -481,7 +551,19 @@ def test_inventory_pin_removed_typing(item_id, path, needle):
 
 
 def test_inventory_pin_count_matches_adr445():
-    """pin 数与 ADR-445 盘点表一致：设置页在位 43 条 + 打字页已删 10 条 = 53 条。"""
-    assert len(INVENTORY_PINS) == 43
+    """pin 数与 ADR-445 盘点表一致：设置页已删 43 条 + 打字页已删 10 条 = 53 条。"""
+    assert len(INVENTORY_PINS_REMOVED_SETTINGS) == 43
     assert len(INVENTORY_PINS_REMOVED_TYPING) == 10
-    assert len(INVENTORY_PINS) + len(INVENTORY_PINS_REMOVED_TYPING) == 53
+    assert (
+        len(INVENTORY_PINS_REMOVED_SETTINGS) + len(INVENTORY_PINS_REMOVED_TYPING) == 53
+    )
+
+
+def test_network_history_limit_layout():
+    """S5（ADR-447 已改布局表达）：上限值并进「当前 N / 上限 M 条」一行，
+    SpinBox 的数值即上限；原长句与独立「条」字已删。"""
+    code = _code(_read(NETWORK))
+    assert 'qsTr("当前 %1 / 上限 %2 条")' in code
+    assert "appBridge.typingHistoryCount" in code
+    assert "historyMaxSpinBox.value" in code
+    assert "最多保留的历史记录条数" not in code

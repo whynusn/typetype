@@ -64,9 +64,11 @@ ColumnLayout {
         Layout.fillWidth: true
         title: qsTr("字提示方案")
         icon.name: "ic_fluent_text_grammar_wand_20_regular"
+        // S41（ADR-447）：未加载时 description 为空（开关 + 方案下拉 +
+        // 打字页提示条自明）；已加载时仍显示“方案名，N 字”数据句。
         description: appBridge && appBridge.zitiLoadedCount > 0
             ? appBridge.zitiCurrentScheme + qsTr("，") + appBridge.zitiLoadedCount + qsTr(" 字")
-            : qsTr("在跟打页显示当前字的编码提示")
+            : ""
 
         RowLayout {
             spacing: 8

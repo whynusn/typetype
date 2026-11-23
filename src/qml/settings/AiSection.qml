@@ -46,7 +46,6 @@ ColumnLayout {
         Layout.fillWidth: true
         title: qsTr("AI 服务配置")
         icon.name: "ic_fluent_lightbulb_20_regular"
-        description: qsTr("API 地址、模型和请求格式")
 
         RowLayout {
             spacing: 8
@@ -102,7 +101,6 @@ ColumnLayout {
             TextField {
                 id: aiApiKeyField
                 implicitWidth: 300
-                placeholderText: qsTr("输入 API Key")
                 echoMode: TextInput.Password
             }
 
@@ -137,7 +135,6 @@ ColumnLayout {
         Layout.fillWidth: true
         title: qsTr("生成参数")
         icon.name: "ic_fluent_options_20_regular"
-        description: qsTr("生成文本的目标字数")
 
         RowLayout {
             spacing: 8

@@ -461,6 +461,7 @@
 | 444 | [“布局自己会说话”新主线——R4 第三遍收尾：组头刷新 / 详情按钮的键盘等价（行内快捷键 R / I）](./444-no-labels-pass3-group-shortcuts.md) | 2026-11-23 | accepted |
 | 445 | [“布局自己会说话”新主线——设置页 / 打字页盘点 + R4 第一遍（功能确认）](./445-no-labels-inventory-settings-typing-pass1.md) | 2026-11-23 | accepted |
 | 446 | [“布局自己会说话”新主线——R4 第二遍（打字页：删 9 条文字 + 1 条改布局表达）](./446-no-labels-pass2-ui-typing.md) | 2026-11-23 | accepted |
+| 447 | [“布局自己会说话”新主线——R4 第二遍（设置页：删 29 条文字 + 14 条改布局表达）](./447-no-labels-pass2-ui-settings.md) | 2026-11-23 | accepted |
 
 ---
 

@@ -34,7 +34,6 @@ ColumnLayout {
         Layout.fillWidth: true
         title: qsTr("主题模式")
         icon.name: "ic_fluent_dark_theme_20_regular"
-        description: qsTr("在亮色和暗色主题之间切换，或跟随系统设置")
 
         ComboBox {
             id: themeComboBox
@@ -60,7 +59,6 @@ ColumnLayout {
         Layout.fillWidth: true
         title: qsTr("阅读字体")
         icon.name: "ic_fluent_text_font_20_regular"
-        description: qsTr("选择打字练习区域使用的字体，可添加自定义字体文件")
 
         RowLayout {
             spacing: 8

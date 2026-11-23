@@ -15,7 +15,7 @@ import "../components"
 ColumnLayout {
     spacing: 4
 
-    property string statusText: qsTr("尚未同步：导出快照后拿到另一台设备导入即可合并")
+    property string statusText: ""
     property string pendingRestorePath: ""
     property int pendingRestoreDeleted: 0
     property int pendingRestoreRestored: 0
@@ -27,7 +27,7 @@ ColumnLayout {
     // Phase 8-part4，见 ADR-151：报告导出按钮（同一参数面板取值，
     // 经 Bridge 系统保存对话框导出 JSON）；查看本身仍不写盘，
     // 只有点导出才写所选路径那一份文件，导出失败不清空已展示报告。
-    property string reportStatusText: qsTr("尚未生成：点“查看学习报告”即可只读聚合本机统计")
+    property string reportStatusText: ""
     property int reportMinCountShown: 5
     property bool reportLoaded: false
     property string reportTotalsText: ""
@@ -42,7 +42,8 @@ ColumnLayout {
     // 折线图（击键 / 错误双线，同一 days 列表，不补 0）。
     // Phase 10-part2，见 ADR-159：展示区再加两张质量分图
     // （错误率 / 平均耗时各一线，分图不共轴，同一 days 列表）。
-    property string dailyTrendStatusText: qsTr("尚未生成：点“查看按日趋势”即可只读聚合最近 30 天")
+    // 每日总量：击键、错误、错误率、平均耗时与当日字数；逐日文本明细每行末尾追加总耗时（Phase 49-part1，见 ADR-245）；无记录的天不进列表。
+    property string dailyTrendStatusText: ""
     property int dailyTrendDaysShown: 30
     property bool dailyTrendLoaded: false
     property string dailyTrendText: ""
@@ -62,7 +63,7 @@ ColumnLayout {
     // 指定日复用同一 Adapter / Bridge / 处理器与展示区，不新增
     // 后端口径）；失败只改状态行并清空榜单展示区（与既有
     // Failed 处理器一致），不碰趋势区与报告区。
-    property string dailyRankingStatusText: qsTr("尚未生成：点“查看今日单字榜单”即可只读聚合今日单字三榜")
+    property string dailyRankingStatusText: ""
     property int dailyRankingMinCountShown: 5
     property bool dailyRankingLoaded: false
     property string dailyRankingTotalsText: ""
@@ -84,7 +85,7 @@ ColumnLayout {
     // 真实导入将是 no-op。导出失败走专用 exportFailed 信号，
     // 不碰导入预览状态；预览 / 导入失败共用 failed 信号，只改
     // 本卡状态行。
-    property string dailyDetailStatusText: qsTr("尚未传输：导出按日明细后拿到另一台设备导入即可加法合并单字明细")
+    property string dailyDetailStatusText: ""
     property int dailyDetailDaysShown: 30
     // 守卫导出（Phase 12-part2，见 ADR-166）：blocked 时才记下
     // 待放行的路径与天数，“仍要导出”按钮用同一路径直接放行，
@@ -105,7 +106,7 @@ ColumnLayout {
     // 行数，确认对话框确认后才原子替换该区间日行；回执与账本
     // 一律不动，恢复后重导同一文件仍被回执挡住。失败复用导入
     // 侧 failed 信号，只改本卡状态行，不碰传输卡的预览状态。
-    property string dailyDetailRestoreStatusText: qsTr("尚未恢复：选一个按日明细文件（通常是导入前导出的备份），可把其声明区间的日行写回文件值")
+    property string dailyDetailRestoreStatusText: ""
     property string pendingDailyDetailRestorePath: ""
     property string pendingDailyDetailRestoreStartDay: ""
     property string pendingDailyDetailRestoreEndDay: ""
@@ -129,7 +130,7 @@ ColumnLayout {
     // 也计入，汇总值即当前权威值，不是预览值。无日仓时仍展示
     // 零汇总，不得把零汇总读成“无日仓”；失败时清空展示区，
     // 只改本卡状态行，不碰删除卡与传输卡的状态。
-    property string dailyRangeSummaryStatusText: qsTr("尚未查看：填起止日期（YYYY-MM-DD，闭区间），点“查看区间汇总”即可只读聚合该区间的总量与覆盖天数")
+    property string dailyRangeSummaryStatusText: ""
     property bool dailyRangeSummaryLoaded: false
     property string dailyRangeSummaryText: ""
     // 按日明细区间单字榜单（Phase 27-part2，见 ADR-199）：只读查看
@@ -142,7 +143,7 @@ ColumnLayout {
     // DailyRankingBarChart（三榜各一图，分图不合图），放卡片外
     // 与今日榜单展示区同款全宽布局；导出失败走专用
     // ExportFailed 处理器，只改状态行、不碰已展示榜单。
-    property string dailyRangeRankingStatusText: qsTr("尚未查看：填起止日期（YYYY-MM-DD，闭区间），点“查看区间单字榜单”即可只读聚合该区间的弱字三榜")
+    property string dailyRangeRankingStatusText: ""
     property int dailyRangeRankingMinCountShown: 5
     property bool dailyRangeRankingLoaded: false
     property string dailyRangeRankingTotalsText: ""
@@ -171,7 +172,8 @@ ColumnLayout {
     // 文本明细共享 dailyRangeComparisonLoaded 门控与同一 Loaded
     // payload 的两榜列表。导出失败走专用 ExportFailed 处理器，
     // 只改状态行、不碰已展示对比。
-    property string dailyRangeComparisonStatusText: qsTr("尚未查看：填基准区间与对比区间（各为 YYYY-MM-DD 闭区间），点“查看区间对比”即可只读聚合两区间总量差与逐字错误率变化榜")
+    // 区间对比卡原描述（ADR-447 删文案后移入注释）：变化榜另有发散图（进步向左、退步向右，零线居中，单行同时给出两端错误率与差值）。
+    property string dailyRangeComparisonStatusText: ""
     property int dailyRangeComparisonMinCountShown: 5
     property bool dailyRangeComparisonLoaded: false
     property string dailyRangeComparisonBaseText: ""
@@ -193,7 +195,11 @@ ColumnLayout {
     // 不记账、不记回执。
     // 导出失败走专用 ExportFailed 处理器，只改状态行、不碰已
     // 展示轨迹与折线图。
-    property string dailyCharHistoryStatusText: qsTr("尚未查看：填一个字与起止日期（各为 YYYY-MM-DD 闭区间），点“查看单字轨迹”即可只读聚合该字逐日击键与错误率")
+    // 单字历史轨迹卡原描述（ADR-447 删文案后移入注释）：展示区为正确字数折线图、错误字数折线图、错误率折线图、平均耗时折线图、击键数折线图加逐日文本明细，另有耗时区间图与当日总耗时图。
+    // 各图量纲各异、分图不合图，折线图按断点语义画，无记录天不画点、不连线、不补零，孤立单日只画点，耗时区间图的最快线在 minMs 为 0 的天断开（0 表示当日无正确击键，不是 0ms）。
+    // 文本明细里无记录天明示“无记录”，与练了但全对 / 全错可区分，有记录天行末追加总耗时（Phase 47-part1，见 ADR-241）；汇总行末尾追加总耗时（Phase 48-part1，见 ADR-243）。
+    // 错误字数图在错误率图之前，先看绝对错误量、再看错误率，以免百分比掩盖量级；正确字数图在错误字数图之前，先看练对量、再看错误量；当日总耗时图在耗时区间图之后，先看单次快慢与波动、再看当日总投入。
+    property string dailyCharHistoryStatusText: ""
     property bool dailyCharHistoryLoaded: false
     property string dailyCharHistoryTotalsText: ""
     property string dailyCharHistorySeriesText: ""
@@ -214,7 +220,7 @@ ColumnLayout {
     property var dailyExportLedgerEntries: []
     property bool dailyExportLedgerLoaded: false
     property bool dailyExportLedgerFullFingerprint: false
-    property string dailyExportLedgerStatusText: qsTr("尚未查看：点“查看导出区间账本”列出本机已记账的守卫导出区间")
+    property string dailyExportLedgerStatusText: ""
     // 按日明细导入回执列表（Phase 16-part1，见 ADR-175）：只读查看
     // 本机回执（Service.list_daily_import_receipts 同口径）；查看不
     // 写盘、不记账、不改库。无回执能力时 loaded 仍为假，状态行明示
@@ -224,10 +230,11 @@ ColumnLayout {
     // （dailyImportReceiptsFullFingerprint，缺省关）与回执导出按钮；
     // 导出失败走专用 ExportFailed 处理器，只改状态行、不碰已展示
     // 的回执列表。
+    // 导入回执卡原描述（ADR-447 删文案后移入注释）：回执只防同一文件重复导入，不防区间重叠的不同文件。
     property var dailyImportReceiptsEntries: []
     property bool dailyImportReceiptsLoaded: false
     property bool dailyImportReceiptsFullFingerprint: false
-    property string dailyImportReceiptsStatusText: qsTr("尚未查看：点“查看导入回执”列出本机已记下的按日明细导入回执")
+    property string dailyImportReceiptsStatusText: ""
 
     // Phase 45-part1，见 ADR-237：每项末尾追加条目总耗时（累计
     // total_ms 原值取整 1 位），既有三档文案顺序不动；与区间榜单
@@ -379,7 +386,6 @@ ColumnLayout {
         Layout.fillWidth: true
         title: qsTr("导出快照")
         icon.name: "ic_fluent_arrow_upload_20_regular"
-        description: qsTr("把本机字符统计导出为快照 JSON；增量导出只含上次同步后变化的字，并推进同步水位")
 
         RowLayout {
             spacing: 8
@@ -404,7 +410,6 @@ ColumnLayout {
         Layout.fillWidth: true
         title: qsTr("导入快照")
         icon.name: "ic_fluent_arrow_download_20_regular"
-        description: qsTr("从另一台设备导出的快照合并进本机（同字取极值、重复导入幂等）；先预览可只看变化不写盘")
 
         RowLayout {
             spacing: 8
@@ -511,6 +516,7 @@ ColumnLayout {
                 Layout.fillWidth: true
                 wrapMode: Text.WordWrap
                 text: dailyDetailStatusText
+                visible: dailyDetailStatusText.length > 0
                 typography: Typography.Caption
                 color: Theme.currentTheme.colors.textSecondaryColor
             }
@@ -541,6 +547,7 @@ ColumnLayout {
                 Layout.fillWidth: true
                 wrapMode: Text.WordWrap
                 text: dailyDetailRestoreStatusText
+                visible: dailyDetailRestoreStatusText.length > 0
                 typography: Typography.Caption
                 color: Theme.currentTheme.colors.textSecondaryColor
             }
@@ -597,6 +604,7 @@ ColumnLayout {
                 Layout.fillWidth: true
                 wrapMode: Text.WordWrap
                 text: dailyDetailDeleteStatusText
+                visible: dailyDetailDeleteStatusText.length > 0
                 typography: Typography.Caption
                 color: Theme.currentTheme.colors.textSecondaryColor
             }
@@ -607,7 +615,6 @@ ColumnLayout {
         Layout.fillWidth: true
         title: qsTr("区间汇总")
         icon.name: "ic_fluent_calendar_20_regular"
-        description: qsTr("只读聚合起止日期闭区间内的按日明细：区间天数、有记录 / 无记录天数、跨日去重字数、击键总量、错误数、错误率与平均耗时；与 CLI daily-summary 同口径。查看先 flush 再读日表，会话内未落库的当日击键也计入；查看不写库、不记账、不记回执")
 
         ColumnLayout {
             spacing: 8
@@ -669,6 +676,7 @@ ColumnLayout {
                 Layout.fillWidth: true
                 wrapMode: Text.WordWrap
                 text: dailyRangeSummaryStatusText
+                visible: dailyRangeSummaryStatusText.length > 0
                 typography: Typography.Caption
                 color: Theme.currentTheme.colors.textSecondaryColor
             }
@@ -679,7 +687,6 @@ ColumnLayout {
         Layout.fillWidth: true
         title: qsTr("区间单字榜单")
         icon.name: "ic_fluent_calendar_20_regular"
-        description: qsTr("只读聚合起止日期闭区间内的单字三榜：最弱（错误率最高）、最慢（平均耗时最高）、练得最多，及错误率分桶；与 CLI daily-range-ranking 同口径，同一字跨日先加法聚合再出榜，条目不含单日极值。查看先 flush 再读日表，会话内未落库的当日击键也计入；查看与导出均不写库、不记账、不记回执；无记录的区间只显示空榜")
 
         ColumnLayout {
             spacing: 8
@@ -842,6 +849,7 @@ ColumnLayout {
         Layout.leftMargin: 16
         wrapMode: Text.WordWrap
         text: dailyRangeRankingStatusText
+        visible: dailyRangeRankingStatusText.length > 0
         typography: Typography.Caption
         color: Theme.currentTheme.colors.textSecondaryColor
     }
@@ -850,7 +858,6 @@ ColumnLayout {
         Layout.fillWidth: true
         title: qsTr("区间对比")
         icon.name: "ic_fluent_calendar_20_regular"
-        description: qsTr("只读对比基准区间与对比区间的按日明细：两区间汇总同口径、总量差为对比区间减基准区间、逐字错误率变化榜只收两区间均达标且错误率有变化的字；与 CLI daily-range-comparison 同口径。查看先 flush 再读日表，会话内未落库的当日击键也计入；查看与导出均不写库、不记账、不记回执；两区间重叠合法（如本月 vs 本周），无记录的区间只显示空对比；变化榜另有发散图（进步向左、退步向右，零线居中，单行同时给出两端错误率与差值）")
 
         ColumnLayout {
             spacing: 8
@@ -1029,6 +1036,7 @@ ColumnLayout {
         Layout.leftMargin: 16
         wrapMode: Text.WordWrap
         text: dailyRangeComparisonStatusText
+        visible: dailyRangeComparisonStatusText.length > 0
         typography: Typography.Caption
         color: Theme.currentTheme.colors.textSecondaryColor
     }
@@ -1037,7 +1045,6 @@ ColumnLayout {
         Layout.fillWidth: true
         title: qsTr("单字历史轨迹")
         icon.name: "ic_fluent_calendar_20_regular"
-        description: qsTr("只读查看某字在闭区间内的逐日轨迹：同日多行加法聚合、按自然日历逐日展开含无记录占位天、区间聚合不受最低次数门槛影响；与 CLI daily-char-history 同口径。查看先 flush 再读日表，会话内未落库的当日击键也计入；查看与导出均不写库、不记账、不记回执；无记录的区间只显示占位轨迹。展示区为正确字数折线图、错误字数折线图、错误率折线图、平均耗时折线图、击键数折线图加逐日文本明细，另有耗时区间图与当日总耗时图：各图量纲各异、分图不合图，折线图按断点语义画，无记录天不画点、不连线、不补零，孤立单日只画点，耗时区间图的最快线在 minMs 为 0 的天断开（0 表示当日无正确击键，不是 0ms）；文本明细里无记录天明示“无记录”，与练了但全对 / 全错可区分，有记录天行末追加总耗时（Phase 47-part1，见 ADR-241）；汇总行末尾追加总耗时（Phase 48-part1，见 ADR-243）；错误字数图在错误率图之前，先看绝对错误量、再看错误率，以免百分比掩盖量级；正确字数图在错误字数图之前，先看练对量、再看错误量；当日总耗时图在耗时区间图之后，先看单次快慢与波动、再看当日总投入")
 
         ColumnLayout {
             spacing: 8
@@ -1220,6 +1227,7 @@ ColumnLayout {
         Layout.leftMargin: 16
         wrapMode: Text.WordWrap
         text: dailyCharHistoryStatusText
+        visible: dailyCharHistoryStatusText.length > 0
         typography: Typography.Caption
         color: Theme.currentTheme.colors.textSecondaryColor
     }
@@ -1228,7 +1236,6 @@ ColumnLayout {
         Layout.fillWidth: true
         title: qsTr("导出区间账本")
         icon.name: "ic_fluent_document_text_20_regular"
-        description: qsTr("只读列出本机守卫导出账本：每次记账的守卫导出的声明区间、行数与导出时间；查看与导出均不写库、不记账。缺省只显示指纹前 12 位，点“显示完整指纹”切换完整指纹，点“导出账本”把含完整指纹的账本写为 JSON 文件")
 
         ColumnLayout {
             spacing: 8
@@ -1271,6 +1278,7 @@ ColumnLayout {
                 Layout.fillWidth: true
                 wrapMode: Text.WordWrap
                 text: dailyExportLedgerStatusText
+                visible: dailyExportLedgerStatusText.length > 0
                 typography: Typography.Caption
                 color: Theme.currentTheme.colors.textSecondaryColor
             }
@@ -1281,7 +1289,6 @@ ColumnLayout {
         Layout.fillWidth: true
         title: qsTr("导入回执")
         icon.name: "ic_fluent_document_text_20_regular"
-        description: qsTr("只读列出本机按日明细导入回执：每次成功导入的传输指纹、行数与导入时间；查看与导出均不写库、不记账。缺省只显示指纹前 12 位，点“显示完整指纹”切换完整指纹，点“导出回执”把含完整指纹的回执写为 JSON 文件。回执只防同一文件重复导入，不防区间重叠的不同文件")
 
         ColumnLayout {
             spacing: 8
@@ -1324,6 +1331,7 @@ ColumnLayout {
                 Layout.fillWidth: true
                 wrapMode: Text.WordWrap
                 text: dailyImportReceiptsStatusText
+                visible: dailyImportReceiptsStatusText.length > 0
                 typography: Typography.Caption
                 color: Theme.currentTheme.colors.textSecondaryColor
             }
@@ -1334,7 +1342,6 @@ ColumnLayout {
         Layout.fillWidth: true
         title: qsTr("学习分析报告")
         icon.name: "ic_fluent_document_text_20_regular"
-        description: qsTr("只读聚合本机统计：总量 + 三榜 + 错误率分桶；查看不改库，导出才按当前参数写一份 JSON；改参数后点按钮重新生成或导出")
 
         ColumnLayout {
             spacing: 8
@@ -1456,6 +1463,7 @@ ColumnLayout {
         Layout.leftMargin: 16
         wrapMode: Text.WordWrap
         text: reportStatusText
+        visible: reportStatusText.length > 0
         typography: Typography.Caption
         color: Theme.currentTheme.colors.textSecondaryColor
     }
@@ -1464,7 +1472,6 @@ ColumnLayout {
         Layout.fillWidth: true
         title: qsTr("按日趋势")
         icon.name: "ic_fluent_calendar_20_regular"
-        description: qsTr("只读聚合最近 N 天的每日总量：击键、错误、错误率、平均耗时与当日字数；截止日期留空为今天，填日期则聚合截至该日的 N 天；查看不改库，无记录的天不进列表；逐日文本明细每行末尾追加总耗时（Phase 49-part1，见 ADR-245）")
 
         ColumnLayout {
             spacing: 8
@@ -1622,6 +1629,7 @@ ColumnLayout {
         Layout.leftMargin: 16
         wrapMode: Text.WordWrap
         text: dailyTrendStatusText
+        visible: dailyTrendStatusText.length > 0
         typography: Typography.Caption
         color: Theme.currentTheme.colors.textSecondaryColor
     }
@@ -1630,7 +1638,6 @@ ColumnLayout {
         Layout.fillWidth: true
         title: qsTr("今日单字榜单")
         icon.name: "ic_fluent_calendar_20_regular"
-        description: qsTr("只读聚合今日单字三榜：最弱（错误率最高）、最慢（平均耗时最高）、练得最多，及错误率分桶；查看不改库，无记录的今日只显示空榜；指定日：在日期框填 YYYY-MM-DD 后点指定日按钮，留空即今天，非法日期只发失败信号、不改库")
 
         ColumnLayout {
             spacing: 8
@@ -1802,6 +1809,7 @@ ColumnLayout {
         Layout.leftMargin: 16
         wrapMode: Text.WordWrap
         text: dailyRankingStatusText
+        visible: dailyRankingStatusText.length > 0
         typography: Typography.Caption
         color: Theme.currentTheme.colors.textSecondaryColor
     }
@@ -2010,6 +2018,7 @@ ColumnLayout {
         Layout.leftMargin: 16
         wrapMode: Text.WordWrap
         text: statusText
+        visible: statusText.length > 0
         typography: Typography.Caption
         color: Theme.currentTheme.colors.textSecondaryColor
     }

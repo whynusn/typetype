@@ -109,11 +109,10 @@ def test_linux_preedit_backspace_counts_as_backspace():
 
     assert "function isPreeditBackspace(preedit, growLength)" in source
     assert "root.lastPreeditText.indexOf(preedit) === 0" in source
-    assert "var preeditBackspace = isPreeditBackspace(preeditText, growLength)" in source
     assert (
-        "if (preeditBackspace && !root.preeditBackspaceCountedOnPressed)"
-        in source
+        "var preeditBackspace = isPreeditBackspace(preeditText, growLength)" in source
     )
+    assert "if (preeditBackspace && !root.preeditBackspaceCountedOnPressed)" in source
 
 
 def test_committed_text_backspace_does_not_count_as_backspace():
@@ -137,20 +136,32 @@ def test_main_window_auto_pauses_when_deactivated():
     assert "pauseTypingFromWindowDeactivate" in BRIDGE_SLOTS
 
 
-def test_settings_manual_wenlai_mode_prompt_matches_typesunny():
+def test_settings_manual_wenlai_mode_shortcuts_live_on_slice_buttons():
+    """S32（ADR-447）：手动换段说明弹窗已删，换段快捷键改由打字页分段
+    导航按钮后缀表达（上一段[C^O] / 随机段[C^R] / 下一段[C^P]）；
+    切到手动不再弹窗，开关本身即当前模式。
+
+    旧契约（test_settings_manual_wenlai_mode_prompt_matches_typesunny）
+    钉住弹窗文案；ADR-445 盘点时误以为快捷键已在按钮后缀上，实测
+    按钮并无后缀——本轮先把后缀补上、再删弹窗，契约随之迁移。
+    """
     settings_page = QML_DIR / "pages/SettingsPage.qml"
     wenlai_section = QML_DIR / "settings/WenlaiSection.qml"
-    # 晴发文区块已拆到 settings/ 子组件，提示文案契约随组件迁移
+    slice_status = QML_DIR / "typing/SliceStatusBar.qml"
+    shortcuts = QML_DIR / "typing/TypingShortcuts.qml"
     source = settings_page.read_text(encoding="utf-8")
     source += "\n" + wenlai_section.read_text(encoding="utf-8")
-    assert 'title: qsTr("晴发文换段模式")' in source
-    assert "手动换段模式：" in source
-    assert "打完后不会自动发下一段" in source
-    assert "Ctrl+P" in source
-    assert "Ctrl+O" in source
-    assert "Ctrl+R" in source
-    assert "继续随机一段" in source
-    assert "wenlaiManualModeDialog.open()" in source
+    assert "wenlaiManualModeDialog" not in source
+    assert "打完后不会自动发下一段" not in source
+    status = slice_status.read_text(encoding="utf-8")
+    assert 'qsTr("上一段[C^O]")' in status
+    assert 'qsTr("随机段[C^R]")' in status
+    assert 'qsTr("下一段[C^P]")' in status
+    # 快捷键本身仍由 TypingShortcuts 接管（WindowShortcut 上下文）。
+    sc_source = shortcuts.read_text(encoding="utf-8")
+    assert 'sequence: "Ctrl+P"' in sc_source
+    assert 'sequence: "Ctrl+O"' in sc_source
+    assert 'sequence: "Ctrl+R"' in sc_source
 
 
 def test_window_level_shortcuts_drive_wenlai_actions_without_text_focus():

@@ -88,21 +88,23 @@ Rectangle {
             Layout.fillWidth: true
         }
 
+        // S32（ADR-447）：快捷键后缀即发现机制——手动换段说明弹窗已删，
+        // Ctrl+O/P/R 的去向改由这三个按钮表达（同工具栏 [C^D] 等）。
         Button {
-            text: "\u2190 " + qsTr("上一段")
+            text: "\u2190 " + qsTr("上一段[C^O]")
             enabled: root.sliceIndex > 1
             visible: enabled
             onClicked: root.prevSliceRequested()
         }
 
         Button {
-            text: qsTr("随机段")
+            text: qsTr("随机段[C^R]")
             enabled: root.sliceMode
             onClicked: root.randomSliceRequested()
         }
 
         Button {
-            text: qsTr("下一段") + " \u2192"
+            text: qsTr("下一段[C^P]") + " \u2192"
             enabled: root.sliceIndex < root.totalSliceCount
             visible: enabled
             onClicked: root.nextSliceRequested()

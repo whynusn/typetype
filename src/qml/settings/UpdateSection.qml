@@ -31,7 +31,6 @@ ColumnLayout {
         Layout.fillWidth: true
         title: qsTr("当前版本")
         icon.name: "ic_fluent_info_20_regular"
-        description: qsTr("检查并安装新版本（自动检查默认开启，可随时手动检查）")
 
         RowLayout {
             spacing: 8
@@ -75,12 +74,17 @@ ColumnLayout {
         ColumnLayout {
             spacing: 8
 
-            // 检查中
-            Text {
+            // 检查中：只有转圈——BusyIndicator 已说明加载态（S52，
+            // ADR-447；A3/B15 的反向情形——那两处已有转圈，本处没有）。
+            RowLayout {
                 visible: updateChecking
-                typography: Typography.Caption
-                text: qsTr("正在检查更新…")
-                color: Theme.currentTheme.colors.textSecondaryColor
+                spacing: 8
+
+                BusyIndicator {
+                    Layout.preferredWidth: 18
+                    Layout.preferredHeight: 18
+                    running: updateChecking
+                }
             }
 
             // 无新版（仅在完成过一次手动检查后可见——卡片 visible 靠 updateChecked 撑起）

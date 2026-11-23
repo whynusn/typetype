@@ -17,7 +17,6 @@ ColumnLayout {
         Layout.fillWidth: true
         title: qsTr("和弦模式")
         icon.name: "ic_fluent_keyboard_20_regular"
-        description: qsTr("多个物理按键组成的和弦只计一次逻辑击键，不再随物理按键数重复累加；关闭保持普通统计")
 
         RowLayout {
             spacing: 8
@@ -40,11 +39,13 @@ ColumnLayout {
                 }
             }
 
+            // S47b（ADR-447）：计数规则缩成一行短规则——“开关实时生效，
+            // 已完成会话不重新换算”是开关的通用行为，不再逐卡复述。
             Text {
                 typography: Typography.Caption
                 Layout.fillWidth: true
                 wrapMode: Text.WordWrap
-                text: qsTr("开启后一次提交按实际提交字符数计逻辑击键，退格单独计一次；开关实时生效，已完成会话不重新换算")
+                text: qsTr("一次提交按提交字符数计逻辑击键，退格单独计一次")
             }
         }
     }
@@ -53,7 +54,8 @@ ColumnLayout {
         Layout.fillWidth: true
         title: qsTr("错一罚五")
         icon.name: "ic_fluent_calculator_20_regular"
-        description: qsTr("速度改用有效字数计算：已打字数 - 错字数 × 5，最低为 0；关闭保持原速度口径")
+        // S48（ADR-447）：定义缩成短公式行。
+        description: qsTr("有效字数 = 已打字数 - 错字数 × 5（最低 0）")
 
         RowLayout {
             spacing: 8
@@ -73,11 +75,13 @@ ColumnLayout {
                 }
             }
 
+            // S48b（ADR-447）：缩成短警告行，只留布局推不出的两点——
+            // 换算范围与旧分数不可比；其余通用行为删。
             Text {
                 typography: Typography.Caption
                 Layout.fillWidth: true
                 wrapMode: Text.WordWrap
-                text: qsTr("开启后速度、峰值与历史记录均按有效字数换算；开关实时生效，已完成会话不重新换算，旧分数与开启后不可比")
+                text: qsTr("速度、峰值与历史均按有效字数换算；旧分数不可比")
             }
         }
     }

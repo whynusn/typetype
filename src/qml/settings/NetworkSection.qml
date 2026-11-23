@@ -21,7 +21,6 @@ ColumnLayout {
         Layout.fillWidth: true
         title: qsTr("打字历史")
         icon.name: "ic_fluent_history_20_regular"
-        description: qsTr("最多保留的历史记录条数，超出后自动截断旧记录")
 
         RowLayout {
             spacing: 8
@@ -37,16 +36,12 @@ ColumnLayout {
                 }
             }
 
-            Text {
-                text: qsTr("条")
-                typography: Typography.Body
-                color: Theme.currentTheme.colors.textSecondaryColor
-            }
-
             Item { Layout.fillWidth: true }
 
+            // S5（ADR-447）：上限值并进本行——“当前 N / 上限 M 条”，
+            // SpinBox 的数值即上限，不再用长句解释截断规则。
             Text {
-                text: qsTr("当前: %1 条").arg(appBridge ? appBridge.typingHistoryCount : 0)
+                text: qsTr("当前 %1 / 上限 %2 条").arg(appBridge ? appBridge.typingHistoryCount : 0).arg(historyMaxSpinBox.value)
                 typography: Typography.Caption
                 color: Theme.currentTheme.colors.textSecondaryColor
             }
@@ -58,7 +53,6 @@ ColumnLayout {
         Layout.fillWidth: true
         title: qsTr("开源文库")
         icon.name: "ic_fluent_text_bullet_list_20_regular"
-        description: qsTr("开源文库远程脚本开关")
 
         ColumnLayout {
             spacing: 6

@@ -88,7 +88,6 @@ ColumnLayout {
             ? qsTr("键盘设备（手动选择）")
             : qsTr("键盘设备（自动发现）")
         icon.name: "ic_fluent_keyboard_20_regular"
-        description: qsTr("勾选要监听的输入设备")
 
         Button {
             text: qsTr("管理")
@@ -104,12 +103,6 @@ ColumnLayout {
 
         contentItem: ColumnLayout {
             spacing: 12
-
-            Text {
-                Layout.fillWidth: true
-                typography: Typography.Subtitle
-                text: keyboardManagerDialog.title
-            }
 
             RowLayout {
                 spacing: 8

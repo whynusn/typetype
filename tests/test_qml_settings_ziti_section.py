@@ -67,7 +67,9 @@ def test_component_holds_ziti_card_model_and_sync():
     assert "ic_fluent_text_grammar_wand_20_regular" in code
     assert "appBridge.zitiLoadedCount" in code
     assert "appBridge.zitiCurrentScheme" in code
-    assert "在跟打页显示当前字的编码提示" in code
+    # S41（ADR-447）：未加载句已删——description 未加载时为空，已加载句
+    # 仍是数据（方案名 + 字数）。
+    assert "在跟打页显示当前字的编码提示" not in code
     # 启用开关（objectName 必须保留，供 ui_probe 场景按名查找）
     assert "id: zitiEnabledSwitch" in code
     assert 'objectName: "zitiEnabledSwitch"' in code
