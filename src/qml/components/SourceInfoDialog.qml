@@ -126,6 +126,8 @@ Dialog {
     }
 
     ColumnLayout {
+        id: contentColumn
+        objectName: "sourceInfoContentColumn"
         Layout.fillWidth: true
         Layout.fillHeight: true
         Layout.margins: 4
@@ -191,186 +193,200 @@ Dialog {
 
         Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.currentTheme.colors.cardBorderColor }
 
-        // 权利信息（D6）：源级 rights；disputed / taken-down 显示警告文案
-        GridLayout {
+        // ADR-443：中间信息区进滚动区——内容超高时在区内滚，
+        // 操作行钉在底部、永远可见；460 px 高度上限不动。
+        QQC.ScrollView {
+            id: bodyScrollView
+            objectName: "sourceInfoBodyScrollView"
             Layout.fillWidth: true
-            columns: 2
-            rowSpacing: 4
-            columnSpacing: 12
+            Layout.fillHeight: true
+            clip: true
 
-            Text { typography: Typography.Caption; color: Theme.currentTheme.colors.textSecondaryColor; text: qsTr("内容许可") }
-            Text {
-                typography: Typography.Caption
-                color: Theme.currentTheme.colors.textColor
-                text: root.rightsLicense.length > 0 ? root.rightsLicense : qsTr("未知")
-            }
+            ColumnLayout {
+                width: parent.width
+                spacing: 10
 
-            Text {
-                visible: root.rightsProvenance.length > 0
-                typography: Typography.Caption
-                color: Theme.currentTheme.colors.textSecondaryColor
-                text: qsTr("内容来源")
-            }
-            Text {
-                visible: root.rightsProvenance.length > 0
-                Layout.fillWidth: true
-                typography: Typography.Caption
-                color: Theme.currentTheme.colors.textColor
-                wrapMode: Text.Wrap
-                text: root.rightsProvenance
-            }
+                // 权利信息（D6）：源级 rights；disputed / taken-down 显示警告文案
+                GridLayout {
+                    Layout.fillWidth: true
+                    columns: 2
+                    rowSpacing: 4
+                    columnSpacing: 12
 
-            Text {
-                visible: Badges.rightsStatusText(root.rightsStatus).length > 0
-                typography: Typography.Caption
-                color: Theme.currentTheme.colors.textSecondaryColor
-                text: qsTr("权利状态")
-            }
-            Text {
-                visible: Badges.rightsStatusText(root.rightsStatus).length > 0
-                Layout.fillWidth: true
-                typography: Typography.Caption
-                color: Badges.rightsStatusColor(root.rightsStatus, Theme.currentTheme.colors)
-                wrapMode: Text.Wrap
-                text: Badges.rightsStatusText(root.rightsStatus)
-            }
-        }
+                    Text { typography: Typography.Caption; color: Theme.currentTheme.colors.textSecondaryColor; text: qsTr("内容许可") }
+                    Text {
+                        typography: Typography.Caption
+                        color: Theme.currentTheme.colors.textColor
+                        text: root.rightsLicense.length > 0 ? root.rightsLicense : qsTr("未知")
+                    }
 
-        // 健康状态
-        GridLayout {
-            Layout.fillWidth: true
-            columns: 2
-            rowSpacing: 4
-            columnSpacing: 12
+                    Text {
+                        visible: root.rightsProvenance.length > 0
+                        typography: Typography.Caption
+                        color: Theme.currentTheme.colors.textSecondaryColor
+                        text: qsTr("内容来源")
+                    }
+                    Text {
+                        visible: root.rightsProvenance.length > 0
+                        Layout.fillWidth: true
+                        typography: Typography.Caption
+                        color: Theme.currentTheme.colors.textColor
+                        wrapMode: Text.Wrap
+                        text: root.rightsProvenance
+                    }
 
-            Text { typography: Typography.Caption; color: Theme.currentTheme.colors.textSecondaryColor; text: qsTr("最近检查") }
-            Text {
-                typography: Typography.Caption
-                color: Theme.currentTheme.colors.textColor
-                text: root._status && root._status.last_checked_at
-                      ? new Date(root._status.last_checked_at * 1000).toLocaleString(Qt.locale())
-                      : qsTr("尚未检查")
-            }
-
-            Text { typography: Typography.Caption; color: Theme.currentTheme.colors.textSecondaryColor; text: qsTr("最近成功") }
-            Text {
-                typography: Typography.Caption
-                color: Theme.currentTheme.colors.textColor
-                text: root._status && root._status.last_success_at
-                      ? new Date(root._status.last_success_at * 1000).toLocaleString(Qt.locale())
-                      : qsTr("无记录")
-            }
-
-            Text { typography: Typography.Caption; color: Theme.currentTheme.colors.textSecondaryColor; text: qsTr("最近错误") }
-            Text {
-                typography: Typography.Caption
-                color: root._status && root._status.state === "failed"
-                      ? Theme.currentTheme.colors.systemCautionColor
-                      : Theme.currentTheme.colors.textColor
-                wrapMode: Text.Wrap
-                Layout.fillWidth: true
-                text: root._status && root._status.last_error
-                      ? (root._status.last_error + (root._status.last_error_at ? " · " + new Date(root._status.last_error_at * 1000).toLocaleString(Qt.locale()) : ""))
-                      : qsTr("无")
-            }
-        }
-
-        // 刷新频率覆盖
-        RowLayout {
-            Layout.fillWidth: true
-            spacing: 8
-
-            Text {
-                Layout.fillWidth: true
-                Layout.minimumWidth: 0
-                typography: Typography.Body
-                color: Theme.currentTheme.colors.textColor
-                text: qsTr("刷新频率")
-            }
-
-            ComboBox {
-                id: refreshModeCombo
-                objectName: "sourceInfoRefreshModeCombo"
-                Layout.preferredWidth: 150
-                model: [
-                    // HCI H8（ADR-432）：“跟随来源声明”是行话，换成人话；
-                    // ADR-441：下方说明文字已删，选项文案自明（“仅手动”
-                    // “每小时”即含义），作用范围由单源弹窗上下文表达。
-                    qsTr("按这个源自己定的频率"),
-                    qsTr("仅手动"),
-                    qsTr("每小时"),
-                    qsTr("每天"),
-                    qsTr("每周")
-                ]
-                onCurrentIndexChanged: {
-                    if (root._syncingOverride) return
-                    root._applyOverride(currentIndex)
+                    Text {
+                        visible: Badges.rightsStatusText(root.rightsStatus).length > 0
+                        typography: Typography.Caption
+                        color: Theme.currentTheme.colors.textSecondaryColor
+                        text: qsTr("权利状态")
+                    }
+                    Text {
+                        visible: Badges.rightsStatusText(root.rightsStatus).length > 0
+                        Layout.fillWidth: true
+                        typography: Typography.Caption
+                        color: Badges.rightsStatusColor(root.rightsStatus, Theme.currentTheme.colors)
+                        wrapMode: Text.Wrap
+                        text: Badges.rightsStatusText(root.rightsStatus)
+                    }
                 }
-            }
-        }
 
-        // ADR-441：刷新频率说明句已删——选项文案自明（“仅手动”
-        // “每小时”即含义）；作用范围由单源弹窗上下文（标题“源详情”
-        // + 单源数据）表达。
-        // 所属订阅源
-        ColumnLayout {
-            Layout.fillWidth: true
-            spacing: 2
-            visible: root._repo !== null
+                // 健康状态
+                GridLayout {
+                    Layout.fillWidth: true
+                    columns: 2
+                    rowSpacing: 4
+                    columnSpacing: 12
 
-            Text {
-                typography: Typography.Caption
-                color: Theme.currentTheme.colors.textSecondaryColor
-                text: qsTr("所属订阅源")
-            }
+                    Text { typography: Typography.Caption; color: Theme.currentTheme.colors.textSecondaryColor; text: qsTr("最近检查") }
+                    Text {
+                        typography: Typography.Caption
+                        color: Theme.currentTheme.colors.textColor
+                        text: root._status && root._status.last_checked_at
+                              ? new Date(root._status.last_checked_at * 1000).toLocaleString(Qt.locale())
+                              : qsTr("尚未检查")
+                    }
 
-            Text {
-                Layout.fillWidth: true
-                typography: Typography.Body
-                color: Theme.currentTheme.colors.textColor
-                text: root._repo && root._repo.name ? root._repo.name : root.repoUrl
-                wrapMode: Text.NoWrap
-                elide: Text.ElideRight
-                HoverHandler { id: repoNameHover }
-                ToolTip {
-                    text: root._repo && root._repo.name ? root._repo.name : root.repoUrl
-                    visible: repoNameHover.hovered
+                    Text { typography: Typography.Caption; color: Theme.currentTheme.colors.textSecondaryColor; text: qsTr("最近成功") }
+                    Text {
+                        typography: Typography.Caption
+                        color: Theme.currentTheme.colors.textColor
+                        text: root._status && root._status.last_success_at
+                              ? new Date(root._status.last_success_at * 1000).toLocaleString(Qt.locale())
+                              : qsTr("无记录")
+                    }
+
+                    Text { typography: Typography.Caption; color: Theme.currentTheme.colors.textSecondaryColor; text: qsTr("最近错误") }
+                    Text {
+                        typography: Typography.Caption
+                        color: root._status && root._status.state === "failed"
+                              ? Theme.currentTheme.colors.systemCautionColor
+                              : Theme.currentTheme.colors.textColor
+                        wrapMode: Text.Wrap
+                        Layout.fillWidth: true
+                        text: root._status && root._status.last_error
+                              ? (root._status.last_error + (root._status.last_error_at ? " · " + new Date(root._status.last_error_at * 1000).toLocaleString(Qt.locale()) : ""))
+                              : qsTr("无")
+                    }
                 }
-            }
 
-            Text {
-                Layout.fillWidth: true
-                Layout.minimumWidth: 0
-                visible: text.length > 0
-                text: root._repo && root._repo.description ? root._repo.description : ""
-                typography: Typography.Caption
-                color: Theme.currentTheme.colors.textSecondaryColor
-                wrapMode: Text.Wrap
-            }
+                // 刷新频率覆盖
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 8
 
-            Text {
-                Layout.fillWidth: true
-                visible: text.length > 0
-                text: root._repo && root._repo.license
-                      ? qsTr("License：%1").arg(root._repo.license) : ""
-                typography: Typography.Caption
-                color: Theme.currentTheme.colors.textSecondaryColor
-                wrapMode: Text.NoWrap
-                elide: Text.ElideRight
-            }
+                    Text {
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                        typography: Typography.Body
+                        color: Theme.currentTheme.colors.textColor
+                        text: qsTr("刷新频率")
+                    }
 
-            Text {
-                Layout.fillWidth: true
-                visible: text.length > 0
-                text: root._repo && root._repo.incompatible_reason
-                      ? qsTr("不兼容：%1").arg(root._repo.incompatible_reason) : ""
-                typography: Typography.Caption
-                color: Theme.currentTheme.colors.systemCriticalColor
-                wrapMode: Text.Wrap
+                    ComboBox {
+                        id: refreshModeCombo
+                        objectName: "sourceInfoRefreshModeCombo"
+                        Layout.preferredWidth: 150
+                        model: [
+                            // HCI H8（ADR-432）：“跟随来源声明”是行话，换成人话；
+                            // ADR-441：下方说明文字已删，选项文案自明（“仅手动”
+                            // “每小时”即含义），作用范围由单源弹窗上下文表达。
+                            qsTr("按这个源自己定的频率"),
+                            qsTr("仅手动"),
+                            qsTr("每小时"),
+                            qsTr("每天"),
+                            qsTr("每周")
+                        ]
+                        onCurrentIndexChanged: {
+                            if (root._syncingOverride) return
+                            root._applyOverride(currentIndex)
+                        }
+                    }
+                }
+
+                // ADR-441：刷新频率说明句已删——选项文案自明（“仅手动”
+                // “每小时”即含义）；作用范围由单源弹窗上下文（标题“源详情”
+                // + 单源数据）表达。
+                // 所属订阅源
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 2
+                    visible: root._repo !== null
+
+                    Text {
+                        typography: Typography.Caption
+                        color: Theme.currentTheme.colors.textSecondaryColor
+                        text: qsTr("所属订阅源")
+                    }
+
+                    Text {
+                        Layout.fillWidth: true
+                        typography: Typography.Body
+                        color: Theme.currentTheme.colors.textColor
+                        text: root._repo && root._repo.name ? root._repo.name : root.repoUrl
+                        wrapMode: Text.NoWrap
+                        elide: Text.ElideRight
+                        HoverHandler { id: repoNameHover }
+                        ToolTip {
+                            text: root._repo && root._repo.name ? root._repo.name : root.repoUrl
+                            visible: repoNameHover.hovered
+                        }
+                    }
+
+                    Text {
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                        visible: text.length > 0
+                        text: root._repo && root._repo.description ? root._repo.description : ""
+                        typography: Typography.Caption
+                        color: Theme.currentTheme.colors.textSecondaryColor
+                        wrapMode: Text.Wrap
+                    }
+
+                    Text {
+                        Layout.fillWidth: true
+                        visible: text.length > 0
+                        text: root._repo && root._repo.license
+                              ? qsTr("License：%1").arg(root._repo.license) : ""
+                        typography: Typography.Caption
+                        color: Theme.currentTheme.colors.textSecondaryColor
+                        wrapMode: Text.NoWrap
+                        elide: Text.ElideRight
+                    }
+
+                    Text {
+                        Layout.fillWidth: true
+                        visible: text.length > 0
+                        text: root._repo && root._repo.incompatible_reason
+                              ? qsTr("不兼容：%1").arg(root._repo.incompatible_reason) : ""
+                        typography: Typography.Caption
+                        color: Theme.currentTheme.colors.systemCriticalColor
+                        wrapMode: Text.Wrap
+                    }
+                }
+
             }
         }
-
-        Item { Layout.fillHeight: true }
 
         RowLayout {
             Layout.alignment: Qt.AlignHCenter

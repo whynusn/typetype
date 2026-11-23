@@ -270,6 +270,31 @@ function _notify(level, text, duration) {
 
 **历史**：2026-11-16 HCI H11（ADR-435）由 ui_probe 快照核实。
 
+### ⚠️ QQC.ScrollView 没有 `contentY` 属性，`setProperty` 会静默造一个假属性
+
+**问题**：想用代码把 `QQC.ScrollView` 滚到底，对它 `setProperty("contentY", 49)`——
+不报错，读回也是 49，但内容坐标一动不动（实测 License 行场景 y 恒为 559）。
+Qt 对不存在的属性 `setProperty` 会静默创建一个不起作用的动态属性。
+
+**正确做法**：滚动走 ScrollView 内部的 Flickable——按 `contentY` / `contentHeight`
+找 Flickable 祖先再设它的 `contentY`，`Driver.scroll_into_view()` 同款做法
+（滚到底后 License 行 y 559 → 510，截图随之变化）。
+
+**历史**：2026-11-23 ADR-443 由真机离屏探针核实。
+
+### ⚠️ 组件模式下 Dialog 打不开，内容布局不解算
+
+**问题**：离屏组件模式加载 `SourceInfoDialog.qml` 时，对话框从未打开——
+滚动区内层列 effective `visible` 恒 False、`contentHeight` 恒为默认值
+132，注入 `_repo` / `_status` / 权利字段后也不增长。组件场景里断言
+`contentHeight` 增长恒失败，看着像“滚动区没接线”，其实是布局根本没跑。
+
+**正确做法**：几何增长只由真机离屏探针（开真实对话框）的 before/after 对照
+证明；组件场景只断言滚动区结构接线（在位、`clip` 真、内容已接线）与按钮使能，
+`visible` 不断言（ADR-442 同款处理）。
+
+**历史**：2026-11-23 ADR-443 由组件模式探针核实。
+
 ### ⚠️ 对话框对象挂在 QQuickWindow 下，不在 contentItem 树里
 
 **问题**：真机离屏下 `Driver.find` 从 `window.contentItem()` 出发，定位
