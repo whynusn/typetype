@@ -29,6 +29,11 @@ Dialog {
     property bool _trustRejected: false
     property string _pinError: ""  // 钉扎失败文案（reposLoadFailed 回写）
     property string _pinFormatError: ""  // 钉扎格式即时校验文案（输入时重算）
+    // ADR-442（R4 第三遍）：钉扎提交进行中——钉扎/清除按钮禁用 +
+    // 输入框只读（防重复提交）；信任确认点下后按钮组消失，焦点回落
+    // 到启用开关（_trustFocusReturn 标志，见 _setRepo）。
+    property bool _pinApplying: false
+    property bool _trustFocusReturn: false
     // Releases 页：raw.githubusercontent.com/<owner>/<repo>/<ref>/…
     // → https://github.com/<owner>/<repo>/releases（不知道 tag 时去看）。
     readonly property string _releasesUrl: {
@@ -47,6 +52,11 @@ Dialog {
     title: qsTr("管理订阅源")
     modal: true
     standardButtons: Dialog.Close
+    // ADR-442（R4 第三遍，J7）：H9 同款 Esc 关窗——RinUI Dialog 默认
+    // closePolicy 是 NoAutoClose，Esc 不关窗；Dialog 是 Popup 不是
+    // Item，不能直接挂 Keys；Esc 只靠 closePolicy + 内容根的 Keys 兜底。
+    focus: true
+    closePolicy: QQC.Popup.CloseOnEscape
     // Popup 非 Item 派生，Window.window 附加属性不可用；Overlay.overlay 支持附加到
     // Popup 且尺寸等于窗口内容区（RinUI Dialog 的 Overlay.modal 同款机制）
     width: Math.min(420, Math.max(280, (QQC.Overlay.overlay ? QQC.Overlay.overlay.width : 444) - 24))
@@ -70,6 +80,23 @@ Dialog {
         if (pinRefInput && !pinRefInput.activeFocus)
             pinRefInput.text = repo ? (repo.pinned_ref || "") : ""
         root._pinError = ""
+        // ADR-442：钉扎提交的回包（成功）到此——摘要回写即提交完成，
+        // 进行中标志清掉（失败一路见 onReposLoadFailed；并发刷新的
+        // 摘要回包先到也无害：钉扎值已同步写盘，再点是幂等重设）。
+        root._pinApplying = false
+        // ADR-442：信任确认点下后按钮组消失，焦点回落到启用开关
+        // （下一节首个控件）。两点击回路中回到 pending / 拒绝态时
+        // 按钮仍在、焦点不动，标志保留到终态；关窗即清（见 onClosed）。
+        if (root._trustFocusReturn) {
+            var trustState = repo ? (repo.trust_state || "") : ""
+            var buttonsGone = !(trustState === "pending"
+                || (root._trustRejected && trustState === "unverified"))
+            if (buttonsGone) {
+                root._trustFocusReturn = false
+                if (trustConfirmButton.activeFocus)
+                    enableRepoSwitch.forceActiveFocus()
+            }
+        }
     }
 
     // 钉扎格式即时校验（HCI H7，ADR-431）：与后端 ott_sdk.pinning
@@ -111,12 +138,18 @@ Dialog {
             return
         }
         root._pinError = ""
+        // ADR-442：格式通过才置进行中——非法输入不调后端，标志不置
+        // （H7 守卫顺序不变）；回包两路清标志：成功见 _setRepo，
+        // 失败见 onReposLoadFailed。
+        root._pinApplying = true
         if (appBridge) appBridge.setRepoPinnedRef(root.repoUrl, ref)
     }
 
     // 清除钉扎：回到跟随订阅 URL 自带的 ref。
     function _clearPin() {
         root._pinError = ""
+        // ADR-442：与钉扎同一后端路径，进行中标志同款处理。
+        root._pinApplying = true
         if (appBridge) appBridge.setRepoPinnedRef(root.repoUrl, "")
     }
 
@@ -132,6 +165,7 @@ Dialog {
         root.focusTrust = false
         root.focusTakenDown = false
         root._trustRejected = false
+        root._trustFocusReturn = false
     }
 
     Connections {
@@ -150,7 +184,11 @@ Dialog {
         }
         // 钉扎失败（非法 ref / 地址不支持钉扎）经此信号回写本弹窗展示；
         // 成功时适配器刷新摘要，_setRepo 随之清除失败文案。
-        function onReposLoadFailed(message) { root._pinError = message }
+        // ADR-442：失败也是钉扎提交的回包，进行中标志随之清掉。
+        function onReposLoadFailed(message) {
+            root._pinError = message
+            root._pinApplying = false
+        }
     }
 
     ColumnLayout {
@@ -158,6 +196,10 @@ Dialog {
         Layout.fillHeight: true
         Layout.margins: 4
         spacing: 10
+        // ADR-442（R4 第三遍，J7）：Esc 关窗兜底——closePolicy 只在
+        // 对话框本身获焦时生效；框内控件获焦时按 Esc，事件经冒泡到达
+        // 内容根（Item，可挂 Keys），在这里关窗（H9 同款）。
+        Keys.onEscapePressed: function(event) { root.close(); event.accepted = true }
 
         // ---- 基本信息 ----
         ColumnLayout {
@@ -325,6 +367,9 @@ Dialog {
                     text: qsTr("信任")
                     highlighted: true
                     onClicked: {
+                        // ADR-442：点下即记焦点回落——确认后按钮组消失，
+                        // 摘要回包到 _setRepo 时焦点回落到启用开关。
+                        root._trustFocusReturn = true
                         if (appBridge) appBridge.confirmRepoTrust(root.repoUrl)
                     }
                     // HCI H10（ADR-434）：按钮后果说明——点之前就
@@ -342,6 +387,10 @@ Dialog {
                         // HCI H10：先立拒绝标志再调后端——拒绝态的
                         // 「信任」按钮不依赖后端回包的时序。
                         root._trustRejected = true
+                        // ADR-442：拒绝按钮点下后即消失（只在 pending
+                        // 时出现），焦点直接落到信任行剩下的「信任」
+                        // 按钮——回头路本身就是焦点去向。
+                        trustConfirmButton.forceActiveFocus()
                         if (appBridge) appBridge.rejectRepoTrust(root.repoUrl)
                     }
                     ToolTip {
@@ -445,6 +494,8 @@ Dialog {
             }
 
             Switch {
+                id: enableRepoSwitch
+                objectName: "repoConfigEnableSwitch"
                 checked: root._repo ? root._repo.enabled === true : false
                 onCheckedChanged: {
                     if (!root._syncingSwitch && appBridge && root._repo)
@@ -498,6 +549,9 @@ Dialog {
                     Layout.fillWidth: true
                     Layout.preferredHeight: 30
                     placeholderText: qsTr("输入 tag，如 v1.2.3")
+                    // ADR-442：钉扎提交中只读（仍可获焦，焦点不丢；
+                    // 失败重开时 _pinApplying 已清，自动恢复可编辑）。
+                    readOnly: root._pinApplying
                     onAccepted: root._applyPin()
                     // 输入即校验：格式红字立刻出现/消失；换了输入，
                     // 上次的后端失败红字即失效（与 H3 同款“改到合法即清”）。
@@ -511,6 +565,8 @@ Dialog {
                 Button {
                     objectName: "pinRefApplyButton"
                     text: root._pinnedRef !== "" ? qsTr("更新到该 tag") : qsTr("钉扎到该 tag")
+                    // ADR-442：钉扎提交中禁用，防重复点（回包两路清标志）。
+                    enabled: !root._pinApplying
                     onClicked: root._applyPin()
                 }
             }
@@ -547,6 +603,8 @@ Dialog {
                     objectName: "pinRefClearButton"
                     text: qsTr("清除钉扎")
                     flat: true
+                    // ADR-442：清除与钉扎同一后端路径，提交中同款禁用。
+                    enabled: !root._pinApplying
                     onClicked: root._clearPin()
                 }
 
@@ -589,6 +647,8 @@ Dialog {
             Item { Layout.fillWidth: true }
 
             Button {
+                id: deleteRepoButton
+                objectName: "repoConfigDeleteButton"
                 text: qsTr("删除订阅")
                 icon.name: "ic_fluent_delete_20_regular"
                 onClicked: removeConfirmDialog.open()
@@ -599,9 +659,15 @@ Dialog {
     // ---- 删除确认 ----
     Dialog {
         id: removeConfirmDialog
+        objectName: "removeConfirmDialog"
         title: qsTr("确认删除订阅")
         modal: true
         standardButtons: Dialog.Ok | Dialog.Cancel
+        // ADR-442（J7）：嵌套确认弹窗同款 Esc 关窗——RinUI 默认
+        // NoAutoClose 时 Esc 按下毫无反应；closePolicy 只在弹窗本身
+        // 获焦时生效（打开即获焦点，见探针），层叠逐层关。
+        focus: true
+        closePolicy: QQC.Popup.CloseOnEscape
 
         Text {
             text: qsTr("确定删除订阅源「%1」吗？该源的全部已缓存文本将一并清除，此操作不可撤销。")
@@ -614,5 +680,9 @@ Dialog {
             if (appBridge) appBridge.removeRepo(root.repoUrl)
             root.close()
         }
+
+        // ADR-442：取消 / Esc 后焦点回到打开确认弹窗的删除按钮
+        // （确认弹窗关掉后焦点无默认去向，不锁死会滑到对话框根）。
+        onRejected: deleteRepoButton.forceActiveFocus()
     }
 }

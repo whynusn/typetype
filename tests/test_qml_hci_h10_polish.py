@@ -121,11 +121,22 @@ def test_subscription_row_clickable_with_same_entry_as_manage():
     )
     # 行级 MouseArea 垫在最底层（RowLayout 之前声明），点行空白处进管理。
     assert "id: rowMouse" in code
-    assert 'root.manageRequested(row.modelData.repo_id || "", row.url, false)' in code
+    # ADR-442 J8：Qt 6 里 delegate 声明 required property 后隐式 index
+    # 即被收回，须显式声明——否则行点按抛 ReferenceError（ui_probe 实测）。
+    assert "required property int index" in code
+    assert (
+        'root.manageRequested(row.modelData.repo_id || "", row.url, false, false)'
+        in code
+    )
     # 悬停底色微变，提示“这行能点”。
     assert "rowMouse.containsMouse" in code
-    # 「去确认」与「管理」仍走旧的三参调用（第四参缺省 undefined）。
-    assert 'root.manageRequested(row.modelData.repo_id || "", row.url, true)' in code
+    # 「去确认」与「管理」同为 4 参调用（ADR-442 J6：三参调用时 QML 报
+    # "Insufficient arguments"、信号根本不发，行点按/「去确认」/「管理」
+    # 自 H10 起全断，只有已下架徽章的 4 参调用能进管理）。
+    assert (
+        'root.manageRequested(row.modelData.repo_id || "", row.url, true, false)'
+        in code
+    )
 
 
 def test_taken_down_badge_opens_taken_down_section():

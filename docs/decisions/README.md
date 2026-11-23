@@ -456,6 +456,7 @@
 | 439 | [“布局自己会说话”新主线——R4 第三遍（交互收口：键盘可达 + 反馈时序 + 焦点回归）](./439-no-labels-pass3-interaction.md) | 2026-11-23 | accepted |
 | 440 | [“布局自己会说话”新主线——两下钻弹窗盘点 + R4 第一遍（功能确认）](./440-no-labels-inventory-dialogs-pass1.md) | 2026-11-23 | accepted |
 | 441 | [“布局自己会说话”新主线——R4 第二遍（两下钻弹窗：删 8 条文字 + 2 条改布局表达）](./441-no-labels-pass2-ui-dialogs.md) | 2026-11-23 | accepted |
+| 442 | [“布局自己会说话”新主线——R4 第三遍（两下钻弹窗交互收口 + J6/J8 附带修复）](./442-no-labels-pass3-interaction-dialogs.md) | 2026-11-23 | accepted |
 
 ---
 

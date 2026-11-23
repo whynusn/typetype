@@ -1,0 +1,88 @@
+schema: ui-probe/scenario@1
+name: component-source-info-pass3-interaction
+description: >
+  ADR-442（R4 第三遍：两下钻弹窗交互）SourceInfoDialog 部分——「立即
+  刷新这个源」进行中（按钮禁用 + 行内转圈）由后端既有
+  refreshingFederatedSources 派生。注意：离屏组件模式下 Dialog 打不开，
+  visible 不断言，只断言派生属性与按钮使能/转圈状态；mock bridge 由
+  bridge API 面自动生成，含 refreshingFederatedSources 属性。
+mode: component
+target: src/qml/components/SourceInfoDialog.qml
+root_width: 440
+root_height: 460
+wait_ms: 200
+# 无 fixtures：本对话框直接用全局 appBridge（harness 已在根上下文挂
+# mock），没有 bridge 属性可注入（注入不存在的属性会报警告）。
+steps:
+  - name: 设对话框所属源 authority
+    action: set
+    find: {objectName: sourceInfoDialog}
+    props: {authority: "static:example"}
+
+  - name: 初始未刷新：按钮可用、转圈停
+    action: assert
+    find: {objectName: sourceInfoDialog}
+    expect:
+      prop_false: [_refreshing]
+  - action: assert
+    find: {objectName: sourceInfoRefreshButton}
+    expect:
+      enabled: true
+  - action: assert
+    find: {objectName: sourceInfoRefreshSpinner}
+    expect:
+      prop_false: [running]
+
+  - name: 后端报本源正在刷新
+    action: set
+    find: {context: appBridge}
+    props: {refreshingFederatedSources: ["static:example"]}
+
+  - name: 派生进行中：按钮禁用、转圈转
+    action: assert
+    find: {objectName: sourceInfoDialog}
+    expect:
+      prop_true: [_refreshing]
+  - action: assert
+    find: {objectName: sourceInfoRefreshButton}
+    expect:
+      enabled: false
+  - action: assert
+    find: {objectName: sourceInfoRefreshSpinner}
+    expect:
+      prop_true: [running]
+
+  - name: 别的源在刷新不影响本弹窗
+    action: set
+    find: {context: appBridge}
+    props: {refreshingFederatedSources: ["static:other"]}
+  - action: assert
+    find: {objectName: sourceInfoDialog}
+    expect:
+      prop_false: [_refreshing]
+  - action: assert
+    find: {objectName: sourceInfoRefreshButton}
+    expect:
+      enabled: true
+
+  - name: 刷新结束恢复可用
+    action: set
+    find: {context: appBridge}
+    props: {refreshingFederatedSources: ["static:example"]}
+  - action: set
+    find: {context: appBridge}
+    props: {refreshingFederatedSources: []}
+  - action: assert
+    find: {objectName: sourceInfoDialog}
+    expect:
+      prop_false: [_refreshing]
+  - action: assert
+    find: {objectName: sourceInfoRefreshSpinner}
+    expect:
+      prop_false: [running]
+
+  - name: 全程无新增 QML 噪声
+    action: assert
+    find: {context: appBridge}
+    expect:
+      no_new_messages: true

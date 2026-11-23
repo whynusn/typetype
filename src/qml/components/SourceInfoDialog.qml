@@ -28,12 +28,25 @@ Dialog {
     property var _repo: null
     property var _overrides: ({})
     property bool _syncingOverride: false
+    // ADR-442（R4 第三遍）：刷新进行中由后端既有状态派生——
+    // appBridge.refreshingFederatedSources（组头刷新动画同款口径，
+    // 适配器在完成/失败/超时三路都清状态，按钮不会卡死在禁用态）；
+    // mock bridge 未定义该属性时守卫回落为 false。
+    readonly property bool _refreshing:
+        appBridge && appBridge.refreshingFederatedSources
+        ? appBridge.refreshingFederatedSources.indexOf(root.authority) !== -1
+        : false
 
     signal manageRepoRequested(string repoId, string url)
 
     title: qsTr("源详情")
     modal: true
     standardButtons: Dialog.Close
+    // ADR-442（R4 第三遍，J7）：H9 同款 Esc 关窗——RinUI Dialog 默认
+    // closePolicy 是 NoAutoClose，Esc 不关窗；Dialog 是 Popup 不是
+    // Item，不能直接挂 Keys；Esc 只靠 closePolicy + 内容根的 Keys 兜底。
+    focus: true
+    closePolicy: QQC.Popup.CloseOnEscape
     // Popup 非 Item 派生，Window.window 附加属性不可用；Overlay.overlay 支持附加到
     // Popup 且尺寸等于窗口内容区（RinUI Dialog 的 Overlay.modal 同款机制）
     width: Math.min(440, Math.max(280, (QQC.Overlay.overlay ? QQC.Overlay.overlay.width : 464) - 24))
@@ -117,6 +130,10 @@ Dialog {
         Layout.fillHeight: true
         Layout.margins: 4
         spacing: 10
+        // ADR-442（R4 第三遍，J7）：Esc 关窗兜底——closePolicy 只在
+        // 对话框本身获焦时生效；框内控件获焦时按 Esc，事件经冒泡到达
+        // 内容根（Item，可挂 Keys），在这里关窗（H9 同款）。
+        Keys.onEscapePressed: function(event) { root.close(); event.accepted = true }
 
         ColumnLayout {
             Layout.fillWidth: true
@@ -273,6 +290,7 @@ Dialog {
 
             ComboBox {
                 id: refreshModeCombo
+                objectName: "sourceInfoRefreshModeCombo"
                 Layout.preferredWidth: 150
                 model: [
                     // HCI H8（ADR-432）：“跟随来源声明”是行话，换成人话；
@@ -358,10 +376,30 @@ Dialog {
             Layout.alignment: Qt.AlignHCenter
             spacing: 8
 
+            // ADR-442：刷新进行中转圈占位 20 px（出现/消失不推挤
+            // 后面的按钮，ADR-439 添加订阅预览转圈同款）。
+            Item {
+                Layout.preferredWidth: 20
+                Layout.preferredHeight: 20
+                BusyIndicator {
+                    objectName: "sourceInfoRefreshSpinner"
+                    anchors.centerIn: parent
+                    width: 16
+                    height: 16
+                    running: root._refreshing
+                    visible: running
+                }
+            }
+
             Button {
+                id: refreshSourceButton
+                objectName: "sourceInfoRefreshButton"
                 text: qsTr("立即刷新这个源")
                 icon.name: "ic_fluent_arrow_sync_20_regular"
                 flat: true
+                // ADR-442：刷新进行中禁用，防重复点（状态由后端
+                // refreshingFederatedSources 派生，完成即恢复）。
+                enabled: !root._refreshing
                 onClicked: {
                     if (appBridge) appBridge.refreshFederatedSource(root.authority)
                 }

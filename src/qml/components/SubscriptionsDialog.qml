@@ -82,8 +82,11 @@ Dialog {
     function _activateCurrentRow() {
         var row = root._repos[repoList.currentIndex]
         if (!row) return
+        // ADR-442：manageRequested 是 4 参信号（H10 加 focusTakenDown），
+        // 少传一参 QML 报 "Insufficient arguments"、信号根本不发——
+        // 键盘 Enter 进管理自 H10 起就是断的，此处补齐第 4 参。
         root.manageRequested(row.repo_id || "", row.url || "",
-                             (row.trust_state || "") === "pending")
+                             (row.trust_state || "") === "pending", false)
     }
 
     // ADR-439（R4 第三遍）：Space 切换当前行的启用开关——Switch 本身
@@ -174,6 +177,12 @@ Dialog {
                 id: row
                 objectName: "subscriptionRow"
                 required property var modelData
+                // ADR-442（J8）：Qt 6 里 delegate 一旦声明 required
+                // property，隐式的 index 上下文属性即被收回、必须显式
+                // 声明——否则行点按 onClicked 里的 `index` 抛
+                // ReferenceError、整行点按自 ADR-439 起就是断的（ui_probe
+                // 实测：点行只报 212 行错、管理弹窗打不开）。
+                required property int index
                 readonly property string url: modelData.url || ""
                 readonly property string pinnedRef: modelData.pinned_ref || ""
                 readonly property string statusText: root.statusText(modelData)
@@ -208,7 +217,9 @@ Dialog {
                     onClicked: {
                         repoList.currentIndex = index
                         repoList.forceActiveFocus()
-                        root.manageRequested(row.modelData.repo_id || "", row.url, false)
+                        // ADR-442：补齐 manageRequested 第 4 参（见
+                        // _activateCurrentRow），否则行点按打不开管理弹窗。
+                        root.manageRequested(row.modelData.repo_id || "", row.url, false, false)
                     }
                 }
 
@@ -335,14 +346,18 @@ Dialog {
                         objectName: "subscriptionConfirmTrustButton"
                         visible: row.isPending
                         text: qsTr("去确认")
-                        onClicked: root.manageRequested(row.modelData.repo_id || "", row.url, true)
+                        // ADR-442：补齐 manageRequested 第 4 参（见
+                        // _activateCurrentRow），否则「去确认」点按无反应。
+                        onClicked: root.manageRequested(row.modelData.repo_id || "", row.url, true, false)
                     }
 
                     Button {
                         objectName: "subscriptionManageButton"
                         text: qsTr("管理")
                         flat: true
-                        onClicked: root.manageRequested(row.modelData.repo_id || "", row.url, false)
+                        // ADR-442：补齐 manageRequested 第 4 参（见
+                        // _activateCurrentRow），否则「管理」点按无反应。
+                        onClicked: root.manageRequested(row.modelData.repo_id || "", row.url, false, false)
                     }
                 }
 
