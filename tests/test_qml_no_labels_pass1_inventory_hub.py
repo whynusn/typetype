@@ -232,11 +232,19 @@ def test_hub_main_layout_breakpoint_and_right_panel_visibility():
 
 def test_hub_header_bar_edit_buttons():
     code = _code(_read(HEADER_BAR))
-    # 重命名 / 删除行只在可编辑来源且有选中时出现；内置项禁用。
-    assert "visible: root.supportsEdit && root.hasSelected" in code
+    # ADR-457 H6：重命名 / 删除行只禁用不消失——行只在可编辑来源出现
+    # （visible 只取 supportsEdit），未选中时按钮置灰；内置项禁用。
+    assert "visible: root.supportsEdit" in code
+    assert "visible: root.supportsEdit && root.hasSelected" not in code
     assert "enabled: root.hasSelected && !root.selectedIsBundled" in code
-    assert 'ToolTip { text: qsTr("重命名"); visible: parent.hovered }' in code
-    assert 'ToolTip { text: qsTr("删除"); visible: parent.hovered }' in code
+    assert (
+        'ToolTip { text: qsTr("重命名"); visible: parent.hovered || parent.activeFocus }'
+        in code
+    )
+    assert (
+        'ToolTip { text: qsTr("删除"); visible: parent.hovered || parent.activeFocus }'
+        in code
+    )
 
 
 def test_hub_right_panel_wiring():
@@ -296,10 +304,12 @@ def test_hub_action_bar_load_hint_priority():
     # 禁用按钮悬停层：loadHint 为空时 tooltip 隐藏，不留空 tooltip。
     assert "visible: parent.containsMouse && root.loadHint.length > 0" in code
     # 三按钮使能 / 可见：刷新加载中禁用（开源文库右栏不重复刷新）；
-    # 继续只在可继续时出现；载入跟打就绪 + 非联邦载入中才可点。
+    # 继续只禁用不消失（ADR-457 H4）；载入跟打就绪 + 非联邦载入中才可点。
     assert "enabled: !root.currentSourceLoading" in code
     assert 'visible: root.supportsRefresh && root.currentSource !== "repos"' in code
-    assert "visible: root.supportsProgress && root.canContinue" in code
+    assert "visible: root.supportsProgress" in code
+    assert "visible: root.supportsProgress && root.canContinue" not in code
+    assert "enabled: root.canContinue" in code
     assert "enabled: root.readyForLoad && !root.federatedContentLoading" in code
     assert "highlighted: root.readyForLoad && !root.federatedContentLoading" in code
     # 联邦载入等待计时：Busy 只在载入中出现，1 秒计时，结束清零。

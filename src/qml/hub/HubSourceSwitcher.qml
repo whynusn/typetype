@@ -21,6 +21,7 @@ import RinUI
 //     下标，不构成绑定环（与原内联 Segmented 的回路结构相同）。
 Segmented {
     id: root
+    objectName: "hubSourceSwitcher"
 
     // 六来源键的唯一定义（顺序与原页面 sourceKeys 一一对应；
     // HubSourceStack 的 StackLayout 顺序与此一致，见 ADR-098 注释）。
@@ -28,12 +29,22 @@ Segmented {
 
     signal sourceSelected(string key)
 
-    SegmentedItem { text: qsTr("本地文库"); icon.name: "ic_fluent_library_20_regular" }
-    SegmentedItem { text: qsTr("开源文库"); icon.name: "ic_fluent_cloud_arrow_down_20_regular" }
-    SegmentedItem { text: qsTr("练单器"); icon.name: "ic_fluent_apps_list_detail_20_regular" }
-    SegmentedItem { text: qsTr("晴发文"); icon.name: "ic_fluent_book_20_regular" }
-    SegmentedItem { text: qsTr("AI 推荐"); icon.name: "ic_fluent_sparkle_20_regular" }
-    SegmentedItem { text: qsTr("自定义"); icon.name: "ic_fluent_edit_20_regular" }
+    // ADR-457（R4 第三遍，H7）：把键盘焦点交给当前 tab 项——页面激活
+    // 时的焦点锚点（经 HubMainLayout.focusCurrentSourceItem 转发）。
+    // Container.itemAt 取当前下标的 SegmentedItem；QQC2 TabBar 原生
+    // 支持方向键切 tab（ADR-457 审计探针实测），此处只做获焦，不另接
+    // 方向键。SegmentedItem 无焦点环绘制，当前 tab 的选中态即视觉锚点。
+    function focusCurrentItem() {
+        var item = root.itemAt(root.currentIndex)
+        if (item) item.forceActiveFocus()
+    }
+
+    SegmentedItem { objectName: "hubSourceTab-local"; text: qsTr("本地文库"); icon.name: "ic_fluent_library_20_regular" }
+    SegmentedItem { objectName: "hubSourceTab-repos"; text: qsTr("开源文库"); icon.name: "ic_fluent_cloud_arrow_down_20_regular" }
+    SegmentedItem { objectName: "hubSourceTab-trainer"; text: qsTr("练单器"); icon.name: "ic_fluent_apps_list_detail_20_regular" }
+    SegmentedItem { objectName: "hubSourceTab-wenlai"; text: qsTr("晴发文"); icon.name: "ic_fluent_book_20_regular" }
+    SegmentedItem { objectName: "hubSourceTab-ai"; text: qsTr("AI 推荐"); icon.name: "ic_fluent_sparkle_20_regular" }
+    SegmentedItem { objectName: "hubSourceTab-custom"; text: qsTr("自定义"); icon.name: "ic_fluent_edit_20_regular" }
 
     onCurrentIndexChanged: {
         if (currentIndex >= 0 && currentIndex < root.sourceKeys.length)

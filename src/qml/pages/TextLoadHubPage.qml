@@ -112,6 +112,10 @@ FluentPage {
             hubRightPanel.speedDecreaseValue = prefs.speedDecrease
             hubRightPanel.accuracyDecreaseValue = prefs.accuracyDecrease
         }
+        // ADR-457（R4 第三遍，H7）：激活焦点锚点——递延一帧再把焦点交
+        // 给顶部切换器的当前 tab 项（页面刚激活时切换器可能还没完成
+        // 布局/启用，TypingActivationHandler 同款 callLater）。
+        onFocusSwitcherRequested: Qt.callLater(function() { hubMainLayout.focusCurrentSourceItem() })
     }
 
     // ---- 加载分派与就绪判定（见 HubLoadDispatcher.qml，Phase 4-part28）----

@@ -57,6 +57,7 @@
 // 的 spacing 一致，状态文案与按钮行的间距与抽取前相同。
 import QtQuick 2.15
 import QtQuick.Layouts 1.15
+import QtQuick.Window 2.15
 import RinUI
 
 ColumnLayout {
@@ -111,6 +112,53 @@ ColumnLayout {
     }
     onFederatedContentLoadingChanged: {
         if (!root.federatedContentLoading) root._federatedWaitSeconds = 0
+        if (!root.federatedContentLoading) root._maybeRestoreFocus()
+    }
+
+    onCurrentSourceLoadingChanged: {
+        if (!root.currentSourceLoading) root._maybeRestoreFocus()
+    }
+
+    // ADR-457（R4 第三遍，H4）：刷新 / 载入跟打失能的焦点回落目标
+    // （"" | "refresh" | "load"）——点下按钮即记目标；加载结束时焦点
+    // 若仍无家可归（滑到页面根），才回落到发起处；用户其间已走开 /
+    // 载文成功跳打字页时不抢焦点（ADR-451 I12 同款）。
+    property string _focusReturnTarget: ""
+
+    // ADR-457（R4 第三遍，H4）：焦点是否无家可归——activeFocusItem
+    // 为空，或落在操作区祖先链上（页面根 / 窗口内容根等容器，不是可交互
+    // 控件）。SliceStatusBar._focusIsHomeless 同款（ADR-448 I5）。
+    function _focusIsHomeless() {
+        var win = Window.window
+        if (!win) return false
+        var item = win.activeFocusItem
+        if (!item) return true
+        var node = root.parent
+        while (node) {
+            if (node === item) return true
+            node = node.parent
+        }
+        return false
+    }
+
+    // ADR-457（R4 第三遍，H4）：加载结束后的焦点回落——回发起处
+    // （在位且已恢复可用时），否则回另一路按钮；焦点已有去处时不做
+    // 任何事。两个 onXxxLoadingChanged 都调本函数：刷新结束与联邦
+    // 载入结束各清各的目标，目标为空时直接返回，不互相干扰。
+    function _maybeRestoreFocus() {
+        if (root._focusReturnTarget === "") return
+        var target = root._focusReturnTarget
+        root._focusReturnTarget = ""
+        if (!root._focusIsHomeless()) return
+        if (target === "refresh" && refreshButton.visible && refreshButton.enabled) {
+            refreshButton.forceActiveFocus()
+        } else if (target === "load" && loadButton.enabled) {
+            loadButton.forceActiveFocus()
+        } else if (refreshButton.visible && refreshButton.enabled) {
+            refreshButton.forceActiveFocus()
+        } else if (loadButton.enabled) {
+            loadButton.forceActiveFocus()
+        }
     }
 
     // HCI H11（ADR-435，H-21）：状态文案区——单行截断改最多 2 行
@@ -153,7 +201,9 @@ ColumnLayout {
             flat: true
             visible: root.errorMessage.length > 0
             onClicked: root.copyStatusRequested(statusText.text)
-            ToolTip { text: qsTr("复制"); visible: parent.hovered }
+            // ADR-457（R4 第三遍，H6）：悬停提示获焦时也显示（ADR-451
+            // I12c 同款）——图标按钮无文字，提示是其唯一名称。
+            ToolTip { text: qsTr("复制"); visible: parent.hovered || parent.activeFocus }
         }
     }
 
@@ -165,18 +215,30 @@ ColumnLayout {
         Item { Layout.fillWidth: true }
 
         Button {
+            id: refreshButton
+            objectName: "actionBarRefreshButton"
             Layout.preferredHeight: 34
             text: qsTr("刷新")
             // 开源文库左栏自带「刷新全部源」与源级刷新，右栏不再重复。
             visible: root.supportsRefresh && root.currentSource !== "repos"
             enabled: !root.currentSourceLoading
-            onClicked: root.refreshRequested()
+            onClicked: {
+                // ADR-457（R4 第三遍，H4）：点下即记焦点回落目标；
+                // 加载结束时焦点仍无家可归才回此按钮（见上）。
+                root._focusReturnTarget = "refresh"
+                root.refreshRequested()
+            }
         }
 
         Button {
+            id: continueButton
+            objectName: "actionBarContinueButton"
             Layout.preferredHeight: 34
             text: qsTr("继续上次进度")
-            visible: root.supportsProgress && root.canContinue
+            // ADR-457（R4 第三遍，H4）：只禁用不消失（ADR-448 I5 同款）——
+            // 此前 visible 与 enabled 同绑 canContinue，可继续态消失时
+            // 整钮消失，焦点若在上面即滑走；现未继续态由置灰表达。
+            visible: root.supportsProgress
             enabled: root.canContinue
             onClicked: root.continueRequested()
         }
@@ -209,7 +271,12 @@ ColumnLayout {
                 text: qsTr("载入跟打")
                 highlighted: root.readyForLoad && !root.federatedContentLoading
                 enabled: root.readyForLoad && !root.federatedContentLoading
-                onClicked: root.launchRequested()
+                onClicked: {
+                    // ADR-457（R4 第三遍，H4）：点下即记焦点回落目标；
+                    // 联邦载入结束时焦点仍无家可归才回此按钮（见上）。
+                    root._focusReturnTarget = "load"
+                    root.launchRequested()
+                }
             }
 
             // HCI H4：禁用态的按钮收不到 hover，悬停说明改由覆盖层提供。

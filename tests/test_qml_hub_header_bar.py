@@ -8,7 +8,8 @@
 关键语义（逐字保留原内联实现）：
 - 标题文案：Text 的 text 取页面供给的 title（即 itemDisplayTitle()），
   BodyStrong、ElideRight；
-- 编辑按钮行：visible 为 supportsEdit 且 hasSelected；
+- 编辑按钮行：visible 只取 supportsEdit（ADR-457 H6：只禁用不消失，
+  未选中态由置灰图标表达）；行在不支持编辑的来源下仍整体隐藏；
 - 重命名 / 删除：enabled 为 hasSelected 且 !selectedIsBundled；
   点击只发 renameRequested / deleteRequested，页面接线分别打开
   renameArticleDialog / deleteArticleDialog；
@@ -70,7 +71,10 @@ def test_title_and_edit_row_logic():
     assert "typography: Typography.BodyStrong" in code
     assert "text: root.title" in code
     assert "elide: Text.ElideRight" in code
-    assert "visible: root.supportsEdit && root.hasSelected" in code
+    # ADR-457 H6：只禁用不消失——行 visible 只取 supportsEdit，未选中
+    # 态由按钮置灰表达，不再随 hasSelected 消失。
+    assert "visible: root.supportsEdit" in code
+    assert "visible: root.supportsEdit && root.hasSelected" not in code
     assert 'icon.name: "ic_fluent_rename_20_regular"' in code
     assert 'icon.name: "ic_fluent_delete_20_regular"' in code
     assert code.count("enabled: root.hasSelected && !root.selectedIsBundled") == 2

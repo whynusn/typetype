@@ -53,25 +53,37 @@ RowLayout {
     }
 
     // 来源专属操作（当前仅 local 有「重命名/删除」）。
+    // ADR-457（R4 第三遍，H6）：只禁用不消失（ADR-448 I5 同款）——
+    // 此前行 visible 绑 hasSelected，删除文章成功后选中清空、整行
+    // 消失，焦点若在重命名 / 删除按钮上（删完对话框关闭、焦点按 Qt
+    // 恢复回发起按钮），发起按钮已不存在，焦点滑到页面根；现未选中
+    // 态由置灰图标表达，与 K3/K4 按钮置灰一致。行在不支持编辑的来源
+    // 下仍整体隐藏。
     Row {
         spacing: 4
-        visible: root.supportsEdit && root.hasSelected
+        visible: root.supportsEdit
 
         ToolButton {
+            objectName: "hubHeaderRenameButton"
             icon.name: "ic_fluent_rename_20_regular"
             size: 16
             flat: true
             enabled: root.hasSelected && !root.selectedIsBundled
             onClicked: root.renameRequested()
-            ToolTip { text: qsTr("重命名"); visible: parent.hovered }
+            // ADR-457（R4 第三遍，H6）：悬停提示获焦时也显示（ADR-451
+            // I12c 同款）——图标按钮无文字，提示是其唯一名称；此前只在
+            // hovered 时出现，键盘 Tab 到它时没有任何标签可见。
+            ToolTip { text: qsTr("重命名"); visible: parent.hovered || parent.activeFocus }
         }
         ToolButton {
+            objectName: "hubHeaderDeleteButton"
             icon.name: "ic_fluent_delete_20_regular"
             size: 16
             flat: true
             enabled: root.hasSelected && !root.selectedIsBundled
             onClicked: root.deleteRequested()
-            ToolTip { text: qsTr("删除"); visible: parent.hovered }
+            // ADR-457（R4 第三遍，H6）：同上，获焦时也显示提示。
+            ToolTip { text: qsTr("删除"); visible: parent.hovered || parent.activeFocus }
         }
     }
 }

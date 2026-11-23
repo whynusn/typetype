@@ -70,8 +70,8 @@ def test_component_source_definition_and_items():
     assert "signal sourceSelected(string key)" in code
     for label, icon in SOURCE_ITEMS:
         assert re.search(
-            rf'SegmentedItem \{{ text: qsTr\("{label}"\); '
-            rf'icon\.name: "{re.escape(icon)}" \}}',
+            rf'SegmentedItem \{{ (?:objectName: "hubSourceTab-[a-z]+"; )?text: '
+            rf'qsTr\("{label}"\); icon\.name: "{re.escape(icon)}" \}}',
             code,
         ), f"missing SegmentedItem {label}"
 

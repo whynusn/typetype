@@ -13,7 +13,8 @@
   !currentSourceLoading；点击只发 refreshRequested，刷新分发
   （repos 走 refreshFederatedAll、其余走 loadCurrentSource）由
   页面接线执行；
-- 继续上次进度：visible 与 enabled 同取 canContinue；点击只发
+- 继续上次进度：visible 只取 supportsProgress、enabled 取 canContinue
+  （ADR-457 H4：只禁用不消失，未继续态由置灰表达）；点击只发
   continueRequested，页面接线调 continueLastProgress；
 - 联邦载文 Busy：running 与 visible 同取 federatedContentLoading；
 - 载入跟打：highlighted 与 enabled 同取 readyForLoad 且
@@ -137,25 +138,32 @@ def test_load_hint_logic():
 
 def test_buttons_and_busy_logic():
     code = _code(_read(COMPONENT))
-    # 刷新：repos 排除 + 加载中禁用 + 点击只发信号。
+    # 刷新：repos 排除 + 加载中禁用 + 点击只发信号（ADR-457 H4：点下
+    # 即记焦点回落目标，加载结束焦点仍无家可归才回此按钮）。
     assert 'text: qsTr("刷新")' in code
     assert 'visible: root.supportsRefresh && root.currentSource !== "repos"' in code
     assert "enabled: !root.currentSourceLoading" in code
-    assert "onClicked: root.refreshRequested()" in code
-    # 继续上次进度：visible 与 enabled 同取 canContinue。
+    assert 'root._focusReturnTarget = "refresh"' in code
+    assert "root.refreshRequested()" in code
+    # 继续上次进度：ADR-457 H4 只禁用不消失——visible 只取
+    # supportsProgress，未继续态由置灰表达，不再随 canContinue 消失。
     assert 'text: qsTr("继续上次进度")' in code
-    assert "visible: root.supportsProgress && root.canContinue" in code
+    assert "visible: root.supportsProgress" in code
+    assert "visible: root.supportsProgress && root.canContinue" not in code
     assert "enabled: root.canContinue" in code
     assert "onClicked: root.continueRequested()" in code
     # 联邦载文 Busy：running 与 visible 同取 federatedContentLoading。
     assert "running: root.federatedContentLoading" in code
     assert "visible: running" in code
-    # 载入跟打：高亮与启用同取 readyForLoad 且 !federatedContentLoading。
+    # 载入跟打：高亮与启用同取 readyForLoad 且 !federatedContentLoading；
+    # ADR-457 H4：点下即记焦点回落目标，联邦载入结束焦点仍无家可归
+    # 才回此按钮。
     assert 'objectName: "actionBarLoadButton"' in code
     assert 'text: qsTr("载入跟打")' in code
     assert "highlighted: root.readyForLoad && !root.federatedContentLoading" in code
     assert "enabled: root.readyForLoad && !root.federatedContentLoading" in code
-    assert "onClicked: root.launchRequested()" in code
+    assert 'root._focusReturnTarget = "load"' in code
+    assert "root.launchRequested()" in code
     # HCI H4：禁用态按钮收不到 hover，悬停说明由覆盖层 MouseArea 提供
     # （仅按钮禁用时可见，文案即 loadHint）；ADR-456：loadHint 为空时
     # 悬停提示隐藏，不留空 tooltip；按钮包在 Item 里定宽。

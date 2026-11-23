@@ -68,6 +68,8 @@ def test_component_inputs_and_activation_signals():
         "signal sourceResetRequested()",
         "signal loadCurrentRequested()",
         "signal loadSlicePrefsRequested()",
+        # ADR-457 H7：激活焦点锚点。
+        "signal focusSwitcherRequested()",
     ):
         assert signal in code, f"missing {signal}"
 
@@ -83,9 +85,14 @@ def test_component_activation_body():
     assert "root.applyInitialSourceRequested(root.initialSource)" in code
     assert "root.loadCurrentRequested()" in code
     assert "root.loadSlicePrefsRequested()" in code
-    # 来源未变才直接加载：应用信号分支与直接加载分支互斥，
-    # 切片偏好在两种情形下都在激活处理末尾发出。
+    # ADR-457 H7：激活末尾发焦点锚点信号（页面以 callLater 接到切换器）；
+    # 来源未变才直接加载：应用信号分支与直接加载分支互斥，切片偏好在
+    # 两种情形下都在激活处理末尾发出，焦点信号在其后。
+    assert "root.focusSwitcherRequested()" in code
     active_body = code[code.index("onActiveChanged: {") :]
+    assert active_body.index("loadSlicePrefsRequested") < active_body.index(
+        "focusSwitcherRequested"
+    )
     assert active_body.index("applyInitialSourceRequested") < active_body.index(
         "loadSlicePrefsRequested"
     )

@@ -15,17 +15,32 @@ import "../helpers/TextSourceBehaviors.js" as SrcBehav
 
 Dialog {
     id: root
+    objectName: "deleteArticleDialog"
     title: qsTr("确认删除")
     modal: true
     standardButtons: Dialog.Ok | Dialog.Cancel
+    // HCI H9（ADR-433）：打开即获焦点——键盘用户不用先点框内控件
+    // 就能 Tab 进对话框、Esc 关对话框（见下 closePolicy）。
+    // ADR-457（R4 第三遍，H1）：此前三件套全缺，Esc 按下毫无反应。
+    focus: true
+    // HCI H9（ADR-433）：RinUI Dialog 默认 closePolicy 是 NoAutoClose，
+    // Esc 不关窗（见 ADR-433）。注意 Dialog 是 Popup 不是 Item，
+    // 不能直接挂 Keys；Esc 只靠 closePolicy + 内容根的 Keys 兜底。
+    closePolicy: QQC.Popup.CloseOnEscape
 
     // 桥接（页面以 bridge: appBridge 供给）。
     property var bridge: null
     // 当前选中文章（页面以 selectedItem: root.selectedItem 供给）。
     property var selectedItem: null
 
-    Text {
-        text: qsTr("确定要删除文章「%1」吗？此操作不可撤销。").arg(SrcBehav.articleTitle(root.selectedItem))
+    ColumnLayout {
+        // HCI H9（ADR-433）：Esc 关窗兜底——closePolicy 只在对话框本身
+        // 获焦时生效，内容根的 Keys 是 Tab 进内容后的第二道关。
+        Keys.onEscapePressed: function(event) { root.close(); event.accepted = true }
+
+        Text {
+            text: qsTr("确定要删除文章「%1」吗？此操作不可撤销。").arg(SrcBehav.articleTitle(root.selectedItem))
+        }
     }
 
     onAccepted: {

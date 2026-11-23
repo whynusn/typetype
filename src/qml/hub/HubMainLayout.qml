@@ -107,6 +107,14 @@ Item {
     property alias hubSourceStack: sourceStack
     property alias hubRightPanel: rightPanel
 
+    // ADR-457（R4 第三遍，H7）：把键盘焦点交给顶部切换器的当前 tab
+    // 项——页面激活时的焦点锚点（HubActivationHandler.focusSwitcherRequested
+    // 经页面接线调本函数；调用方以 Qt.callLater 递延一帧，页面刚激活时
+    // 切换器可能还没完成布局/启用，TypingActivationHandler 同款）。
+    function focusCurrentSourceItem() {
+        sourceSwitcher.focusCurrentItem()
+    }
+
     // ---- 分发信号 ----
     signal sourceSelected(string key)
     signal localItemClicked(int originalIndex)

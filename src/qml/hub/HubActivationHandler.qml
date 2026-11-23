@@ -55,6 +55,12 @@ Item {
     signal loadCurrentRequested()
     signal loadSlicePrefsRequested()
 
+    // ADR-457（R4 第三遍，H7）：页面激活时的焦点锚点——激活末尾发，
+    // 页面接线以 Qt.callLater 把焦点交给顶部切换器的当前 tab 项
+    // （TypingActivationHandler.focusInputRequested 同款；键盘用户进页
+    // 后 Tab 起点确定，不再从窗口根开始）。
+    signal focusSwitcherRequested()
+
     // ---- 页面激活（原 onActiveChanged）----
     onActiveChanged: {
         if (!root.active) return
@@ -65,6 +71,7 @@ Item {
             root.loadCurrentRequested()
         }
         root.loadSlicePrefsRequested()
+        root.focusSwitcherRequested()
     }
 
     // ---- 来源切换（原 onCurrentSourceChanged）----

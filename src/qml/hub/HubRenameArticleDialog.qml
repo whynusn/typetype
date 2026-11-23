@@ -16,9 +16,19 @@ import "../helpers/TextSourceBehaviors.js" as SrcBehav
 
 Dialog {
     id: root
+    objectName: "renameArticleDialog"
     title: qsTr("重命名")
     modal: true
     standardButtons: Dialog.Ok | Dialog.Cancel
+    // HCI H9（ADR-433）：打开即获焦点——键盘用户不用先点框内控件
+    // 就能 Tab 进对话框、Esc 关对话框（见下 closePolicy）。
+    // ADR-457（R4 第三遍，H2）：此前 closePolicy 与 Keys 兜底全缺，
+    // Esc 按下毫无反应；onOpened 已把焦点给输入框，本轮不另动。
+    focus: true
+    // HCI H9（ADR-433）：RinUI Dialog 默认 closePolicy 是 NoAutoClose，
+    // Esc 不关窗（见 ADR-433）。注意 Dialog 是 Popup 不是 Item，
+    // 不能直接挂 Keys；Esc 只靠 closePolicy + 内容根的 Keys 兜底。
+    closePolicy: QQC.Popup.CloseOnEscape
 
     // 桥接（页面以 bridge: appBridge 供给）。
     property var bridge: null
@@ -29,10 +39,19 @@ Dialog {
     // 预填现名的输入框自明，输入框独占一行。
     RowLayout {
         Layout.fillWidth: true
+        // HCI H9（ADR-433）：Esc 关窗兜底——closePolicy 只在对话框本身
+        // 获焦时生效，内容根的 Keys 是 Tab 进内容后的第二道关。
+        Keys.onEscapePressed: function(event) { root.close(); event.accepted = true }
+
         TextField {
             id: renameTextField
+            objectName: "renameTextField"
             Layout.fillWidth: true
             selectByMouse: true
+            // ADR-457（R4 第三遍，H2）：输入框里 Enter 直接提交，与
+            // 标准「确定」同一入口（root.accept）；此前 Enter 无事发生，
+            // 必须 Tab 到「确定」按钮（ADR-450 I6 同款漏网）。
+            onAccepted: root.accept()
         }
     }
 
