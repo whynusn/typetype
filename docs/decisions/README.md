@@ -459,6 +459,7 @@
 | 442 | [“布局自己会说话”新主线——R4 第三遍（两下钻弹窗交互收口 + J6/J8 附带修复）](./442-no-labels-pass3-interaction-dialogs.md) | 2026-11-23 | accepted |
 | 443 | [“布局自己会说话”新主线——源详情弹窗溢出布局修复（滚动区 + 操作行钉底）](./443-no-labels-source-info-overflow.md) | 2026-11-23 | accepted |
 | 444 | [“布局自己会说话”新主线——R4 第三遍收尾：组头刷新 / 详情按钮的键盘等价（行内快捷键 R / I）](./444-no-labels-pass3-group-shortcuts.md) | 2026-11-23 | accepted |
+| 445 | [“布局自己会说话”新主线——设置页 / 打字页盘点 + R4 第一遍（功能确认）](./445-no-labels-inventory-settings-typing-pass1.md) | 2026-11-23 | accepted |
 
 ---
 
