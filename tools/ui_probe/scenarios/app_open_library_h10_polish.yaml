@@ -1,7 +1,8 @@
 schema: ui-probe/scenario@1
 name: app-open-library-h10-polish
 description: >
-  HCI H10 P2 polish 上（ADR-434）：搜索清除、双击提示。
+  HCI H10 P2 polish 上（ADR-434；ADR-456 删 K5 后双击提示行改为缺席
+  断言）：搜索清除、双击提示已删。
   播种只订阅内置离线仓库（file://），不走网络 hub；定位全部用
   objectName，不依赖文案。搜索去抖 200ms，断言前各留 600ms。
 mode: app
@@ -111,12 +112,11 @@ steps:
     expect:
       prop_true: [rowSelected]
 
-  - name: 选中后右栏出现双击提示
+  - name: 选中后右栏不再出现双击提示（ADR-456 删 K5）
     action: assert
     find: {objectName: actionBarDoubleClickHint}
     expect:
-      prop_true: [visible]
-      prop_equals: {text: "双击条目可直接载入"}
+      exists: false
 
   # 无 no_new_messages 断言：app 模式下 TextLoadHubPage / HubMainLayout /
   # TypingPage 的旧式信号处理器有 12 条既有「Parameter ... is not declared」

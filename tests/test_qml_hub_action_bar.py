@@ -21,14 +21,15 @@
   调 hubLaunchHandler.launch()。
 - 组件内不得直引桥接、启动器、页面函数与来源能力表：能力位由
   页面查 SrcBehav 后以布尔值供给。
-- HCI H4（ADR-428）：未就绪原因 loadHint（组件内由上述输入直接
-  派生）：联邦载文进行中 →「正在载入文本，请稍候…」；校验不通过
-  → 校验文案本身；来源加载中 →「正在加载条目，请稍候」；其余未
-  就绪即未选中（custom 来源是自定义文本为空）→ 按来源一句人话；
-  就绪时为空。状态文案优先级为错误 > 原因 > 状态，按钮灰掉时
-  状态文案区永远有一句人话，不再留空白。禁用态按钮收不到 hover，
-  悬停说明由覆盖在按钮上的 MouseArea 提供（仅禁用时可见），文案
-  即 loadHint。
+- HCI H4（ADR-428，ADR-456 精简后）：未就绪原因 loadHint（组件内由
+  上述输入直接派生）只剩校验不通过一支——校验文案本身；加载态
+  （联邦载入中 / 来源加载中）与未选中态不再写句子，改由布局表达
+  （同行 Busy + 已等秒数 / 左栏列表头 Busy / 左栏未选中态 + 信息
+  卡缺席 + 按钮置灰）。状态文案优先级为错误 > 原因 > 状态，原因与
+  状态皆空时状态文案区收起；按钮灰掉时原因不再保证有一句人话。
+  禁用态按钮收不到 hover，悬停说明由覆盖在按钮上的 MouseArea 提供
+  （仅禁用时可见），文案即 loadHint；loadHint 为空时悬停提示隐藏，
+  不留空 tooltip。
 
 注意：这只是接口契约测试，不能替代冒烟 / 真机验收；QML 真实加载
 由 tests/ui_probe 冒烟覆盖。
@@ -90,8 +91,9 @@ def test_component_root_props_and_signals():
 
 def test_status_text_logic():
     code = _code(_read(COMPONENT))
-    # HCI H4：错误 > 未就绪原因 > 状态。按钮灰掉时状态文案区显示
-    # loadHint，不再留空白；成功状态另有 toast 承载。
+    # HCI H4：错误 > 未就绪原因 > 状态。ADR-456 之后 loadHint 只剩
+    # 校验文案一支，加载 / 未选中态下状态文案区留空（行整体隐藏）；
+    # 成功状态另有 toast 承载。
     # HCI H11（ADR-435，H-21）：状态文案区改 RowLayout（文案 + 复制
     # 按钮），显隐改挂行上——文案本身不再自带 visible 绑定。
     assert 'objectName: "actionBarStatusText"' in code
@@ -108,18 +110,19 @@ def test_status_text_logic():
 
 def test_load_hint_logic():
     code = _code(_read(COMPONENT))
-    # S-04 判定表：联邦载文进行中 / 校验不通过 / 来源加载中 / 未选中。
-    assert 'qsTr("正在载入文本，请稍候…")' in code
+    # ADR-456（R2）：S-04 判定表只剩校验不通过一支——校验文案本身；
+    # 联邦载入中 / 来源加载中 / 未选中三句人话已删，改由布局表达。
+    # 就绪时为空；派生只读页面已供给的输入，不读页面函数与桥接。
+    for gone in (
+        'qsTr("正在载入文本，请稍候…")',
+        'qsTr("正在加载条目，请稍候")',
+        'qsTr("先在左侧输入框里输入或粘贴文本，再点「载入跟打」。")',
+        'qsTr("先在左侧列表里点一条文本，再点「载入跟打」。")',
+    ):
+        assert gone not in code, f"ADR-456 已删文字仍在：{gone}"
     assert "root.validationMessage.length > 0" in code
     # 校验不通过时透传校验文案本身（SliceCriteriaPanel 的 plain 文案）。
     assert "? root.validationMessage" in code
-    assert 'qsTr("正在加载条目，请稍候")' in code
-    assert "!root.readyForLoad" in code
-    # 未选中按来源分两句：custom 是输入框为空，其余是列表未选。
-    assert 'root.currentSource === "custom"' in code
-    assert 'qsTr("先在左侧输入框里输入或粘贴文本，再点「载入跟打」。")' in code
-    assert 'qsTr("先在左侧列表里点一条文本，再点「载入跟打」。")' in code
-    # 就绪时为空；派生只读页面已供给的输入，不读页面函数与桥接。
     assert code.count("readonly property string loadHint:") == 1
     load_hint_block = code.split("readonly property string loadHint:", 1)[1].split(
         "property string currentSource", 1
@@ -127,6 +130,9 @@ def test_load_hint_logic():
     assert "appBridge" not in load_hint_block
     assert "hubLoadDispatcher" not in load_hint_block
     assert "hubRightPanel" not in load_hint_block
+    assert "federatedContentLoading" not in load_hint_block
+    assert "currentSourceLoading" not in load_hint_block
+    assert "readyForLoad" not in load_hint_block
 
 
 def test_buttons_and_busy_logic():
@@ -151,14 +157,15 @@ def test_buttons_and_busy_logic():
     assert "enabled: root.readyForLoad && !root.federatedContentLoading" in code
     assert "onClicked: root.launchRequested()" in code
     # HCI H4：禁用态按钮收不到 hover，悬停说明由覆盖层 MouseArea 提供
-    # （仅按钮禁用时可见，文案即 loadHint）；按钮包在 Item 里定宽。
+    # （仅按钮禁用时可见，文案即 loadHint）；ADR-456：loadHint 为空时
+    # 悬停提示隐藏，不留空 tooltip；按钮包在 Item 里定宽。
     assert "Layout.preferredWidth: loadButton.implicitWidth" in code
     assert 'objectName: "loadButtonHoverArea"' in code
     assert "visible: !loadButton.enabled" in code
     assert "hoverEnabled: true" in code
     assert 'objectName: "loadButtonToolTip"' in code
     assert "text: root.loadHint" in code
-    assert "visible: parent.containsMouse" in code
+    assert "visible: parent.containsMouse && root.loadHint.length > 0" in code
 
 
 def test_component_has_no_page_refs():

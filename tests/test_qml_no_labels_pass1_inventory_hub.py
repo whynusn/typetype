@@ -1,15 +1,15 @@
-"""“布局自己会说话”新主线 R4 第一遍（功能确认，ADR-455）：载文中心六 tab 盘点。
+"""“布局自己会说话”新主线 R4 第二遍（UI，ADR-456）：载文中心六 tab 删文字。
 
 无需 Qt 的静态契约测试，分两组断言：
 
 1. 状态机不断言文案：载文中心（TextLoadHubPage + hub/ 全部子系统 +
    InstantSourcePanel / WenlaiSourcePanel / AiSourcePanel + 本地文章管理
-   两对话框）的加载 / 空 / 错三种状态仍由状态属性驱动——第二遍删文字时
-   这些条件必须原样保留。
-2. 盘点 pin：盘点表中 verdict 为“删”或“改布局表达”的原文——
-   删 6 条（H3/K1/K2/K5/M2/N2）+ 改布局表达 4 条（K3/K4/M4b/P4），
-   共 10 条；ADR-456（R4 第二遍）已全部删 / 改后，消项断言在
-   INVENTORY_PINS_REMOVED_HUB。
+   两对话框）的加载 / 空 / 错三种状态仍由状态属性驱动——删文字后
+   这些条件必须原样保留（加载态改由 BusyIndicator / 布局承接）。
+2. 盘点消项：ADR-455 盘点表中 verdict 为“删”或“改布局表达”的
+   10 条原文——删 6 条（H3/K1/K2/K5/M2/N2）+ 改布局表达 4 条
+   （K3/K4/M4b/P4）——ADR-456 已全部删 / 改，INVENTORY_PINS_REMOVED_HUB
+   逐条断言原文已不在代码体里（注释提及不计，_code() 去注释）。
 """
 
 import re
@@ -114,6 +114,19 @@ def test_hub_federated_timeout_45s_single_shot():
     assert "root.federatedContentLoading = false" in page
     assert "载入超过 45 秒没回来" in page
     assert "只刷新这个源" in page
+
+
+def test_hub_federated_entries_loading_writes_no_status():
+    # ADR-456（R2，H3）：联邦条目加载中不再写「正在加载条目…」状态；
+    # 加载态由左栏 RepoEntriesPanel 的 BusyIndicator 表达（加载守卫见
+    # test_hub_source_stack_list_states）；页面接线与组件内信号转发
+    # 一路整体移除（其唯一消费就是 H3 的状态写入），不是留空接线。
+    page = _code(_read(HUB_PAGE))
+    assert "正在加载条目…" not in page
+    assert "onFederatedEntriesLoadingChangedRequested" not in page
+    sync = _code(_read(HUB_DIR / "HubFederatedSync.qml"))
+    assert "federatedEntriesLoadingChangedRequested" not in sync
+    assert "onRegistryFederatedEntriesLoadingChanged" not in sync
 
 
 def test_hub_dispatcher_ready_and_continue():
@@ -249,22 +262,39 @@ def test_hub_right_panel_wiring():
 
 def test_hub_action_bar_load_hint_priority():
     code = _code(_read(ACTION_BAR))
-    # loadHint 优先级：联邦载入中 > 校验不通过 > 来源加载中 >
-    # 未选中（custom 是自定义文本为空）；就绪时为空。
-    federated_pos = code.index("正在载入文本，请稍候…")
-    validation_pos = code.index("root.validationMessage.length > 0")
-    loading_pos = code.index("正在加载条目，请稍候")
-    custom_pos = code.index("先在左侧输入框里输入或粘贴文本")
-    unselected_pos = code.index("先在左侧列表里点一条文本")
-    assert federated_pos < validation_pos < loading_pos < custom_pos < unselected_pos
-    assert "? root.validationMessage" in code
-    # 状态文案优先级：错误 > 未就绪原因 > 状态；错误旁「复制」按钮
-    # 只在有错误时出现。
+    # ADR-456（R2）：loadHint 只剩校验不通过一支——校验文案本身；
+    # 联邦载入中 / 来源加载中 / 未选中三句人话已删，改由布局表达
+    # （同行 Busy + 已等秒数 / 左栏列表头 Busy / 左栏未选中态 +
+    # 信息卡缺席 + 按钮置灰）。状态文案优先级仍为错误 > 原因 > 状态；
+    # 原因与状态皆空时状态行收起（visible 挂行上）。
+    assert "readonly property string loadHint:" in code
+    load_hint_block = code.split("readonly property string loadHint:", 1)[1].split(
+        "property string currentSource", 1
+    )[0]
+    assert "? root.validationMessage" in load_hint_block
+    assert load_hint_block.rstrip().endswith(': ""')
+    for gone in (
+        "正在载入文本，请稍候…",
+        "正在加载条目，请稍候",
+        "先在左侧输入框里输入或粘贴文本",
+        "先在左侧列表里点一条文本",
+    ):
+        assert gone not in code, f"ADR-456 已删文字仍在：{gone}"
+    assert "root.federatedContentLoading" not in load_hint_block
+    assert "root.currentSourceLoading" not in load_hint_block
+    assert "!root.readyForLoad" not in load_hint_block
+    assert 'root.currentSource === "custom"' not in load_hint_block
     assert (
         "text: root.errorMessage.length > 0 ? root.errorMessage : root.loadHint.length > 0 ? root.loadHint : root.statusMessage"
         in code
     )
     assert "visible: root.errorMessage.length > 0" in code
+    # K5 双击提示行整体已删（ADR-456；双击行为本身仍在，见
+    # test_hub_source_stack_list_states 的 onEntryActivated 接线）。
+    assert "actionBarDoubleClickHint" not in code
+    assert "双击条目可直接载入" not in code
+    # 禁用按钮悬停层：loadHint 为空时 tooltip 隐藏，不留空 tooltip。
+    assert "visible: parent.containsMouse && root.loadHint.length > 0" in code
     # 三按钮使能 / 可见：刷新加载中禁用（开源文库右栏不重复刷新）；
     # 继续只在可继续时出现；载入跟打就绪 + 非联邦载入中才可点。
     assert "enabled: !root.currentSourceLoading" in code
@@ -301,9 +331,17 @@ def test_instant_source_panel_skeleton_states():
 
 def test_wenlai_panel_login_and_config_card():
     code = _code(_read(WENLAI_PANEL))
-    # 登录状态行：已登录显用户名，未登录显受限提示；按钮随登录态切换。
+    # ADR-456（R2）：M2 描述句已删（骨架描述行随之收起，见
+    # test_instant_source_panel_description_collapses）；M4b 缩为
+    # 「未登录」，受限由锁形图标表达（未登录才出现）。
+    assert "每次从晴发文随机获取一篇文章" not in code
+    assert "description:" not in code
+    # 登录状态行：已登录显用户名，未登录显「未登录」+ 锁图标；按钮随登录态切换。
     assert '? qsTr("已登录：%1").arg(appBridge.wenlaiCurrentUser)' in code
-    assert ': qsTr("未登录（部分书库受限）")' in code
+    assert ': qsTr("未登录")' in code
+    assert "未登录（部分书库受限）" not in code
+    assert 'icon: "ic_fluent_lock_closed_20_regular"' in code
+    assert "visible: !(appBridge && appBridge.wenlaiLoggedIn)" in code
     assert (
         'text: (appBridge && appBridge.wenlaiLoggedIn) ? qsTr("账号设置") : qsTr("去登录")'
         in code
@@ -318,6 +356,9 @@ def test_wenlai_panel_login_and_config_card():
 
 def test_ai_panel_unconfigured_guide_and_config_card():
     code = _code(_read(AI_PANEL))
+    # ADR-456（R2）：N2 描述句已删（骨架描述行随之收起）。
+    assert "由大模型即时生成一篇练习文本。" not in code
+    assert "description:" not in code
     # 未配置 API Key：只显引导（短句 + 「去配置」），主操作行整体隐藏；
     # 已配置：显模型 / 长度上限摘要卡。
     assert "visible: !(appBridge && appBridge.hasAiApiKey)" in code
@@ -328,6 +369,14 @@ def test_ai_panel_unconfigured_guide_and_config_card():
     for label in ('qsTr("模型")', 'qsTr("长度上限")'):
         assert label in code, f"missing {label}"
     assert 'actionText: qsTr("生成一篇")' in code
+
+
+def test_instant_source_panel_description_collapses():
+    code = _code(_read(INSTANT_PANEL))
+    # ADR-456（R2）：M2/N2 两处描述已删后，骨架 description 默认为空；
+    # 描述行只在 description 非空时出现，不留空行占位。
+    assert 'property string description: ""' in code
+    assert "visible: root.description.length > 0" in code
 
 
 # ---------------------------------------------------------------------------
@@ -347,6 +396,10 @@ def test_delete_article_dialog_confirmation():
 def test_rename_article_dialog_prefill_and_submit():
     code = _code(_read(RENAME_DIALOG))
     assert 'title: qsTr("重命名")' in code
+    # ADR-456（R2，P4）：「新名称：」标签已删；对话框标题「重命名」+
+    # 预填现名的输入框自明，输入框独占一行。
+    assert "新名称：" not in code
+    assert "renameTextField" in code
     # 打开时预填现名 + 全选 + 聚焦；确认取 trim 后新名经桥接重命名。
     assert "renameTextField.text = SrcBehav.articleTitle(root.selectedItem)" in code
     assert "renameTextField.selectAll()" in code
@@ -363,12 +416,12 @@ def test_hub_pages_keyboard_reachability_default():
 
 
 # ---------------------------------------------------------------------------
-# 2. 盘点 pin（在位）：ADR-455 表中“删 / 改布局表达”的 10 条原文
-#    仍在代码体里；第二遍（ADR-456）删 / 改后翻为消项断言。
+# 2. 盘点消项（已删 / 已改）：ADR-455 表中“删 / 改布局表达”的 10 条原文
+#    已不在代码体里（注释提及不计）；删 6 条 + 改布局表达 4 条 = 10 条。
 # ---------------------------------------------------------------------------
 
 # (盘点编号, 文件, 原文针)——针取自 ADR-455 盘点表原文。
-INVENTORY_PINS = [
+INVENTORY_PINS_REMOVED_HUB = [
     ("H3", HUB_PAGE, "正在加载条目…"),
     ("K1", ACTION_BAR, "正在载入文本，请稍候…"),
     ("K2", ACTION_BAR, "正在加载条目，请稍候"),
@@ -382,14 +435,14 @@ INVENTORY_PINS = [
 ]
 
 
-@pytest.mark.parametrize("item_id,path,needle", INVENTORY_PINS)
-def test_inventory_pin_present(item_id, path, needle):
-    """ADR-455 盘点 pin（在位）：原文仍在代码体，第二遍删 / 改时消项。"""
-    assert needle in _code(_read(path)), (
-        f"pin {item_id} 不在 {path.name}（盘点表与代码不一致？）"
+@pytest.mark.parametrize("item_id,path,needle", INVENTORY_PINS_REMOVED_HUB)
+def test_inventory_pin_removed(item_id, path, needle):
+    """ADR-456 盘点消项：原文已不在代码体，第二遍逐条消项完成。"""
+    assert needle not in _code(_read(path)), (
+        f"pin {item_id} 仍在 {path.name}（ADR-456 应已删 / 改）"
     )
 
 
 def test_inventory_pin_count_matches_adr455():
     """pin 数与 ADR-455 盘点表一致：删 6 条 + 改 4 条 = 10 条。"""
-    assert len(INVENTORY_PINS) == 10
+    assert len(INVENTORY_PINS_REMOVED_HUB) == 10

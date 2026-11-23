@@ -75,6 +75,9 @@ Frame {
             typography: Typography.Caption
             color: Theme.currentTheme.colors.textSecondaryColor
             text: root.description
+            // ADR-456（R2）：描述句已删（M2/N2），描述为空时整行收起，
+            // 不留空行占位；标题 + 动作按钮 + 配置卡自明来源行为。
+            visible: root.description.length > 0
             wrapMode: Text.Wrap
             horizontalAlignment: Text.AlignHCenter
         }

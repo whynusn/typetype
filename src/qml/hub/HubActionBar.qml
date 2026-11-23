@@ -26,14 +26,14 @@
 //     !federatedContentLoading）。
 //
 // 未就绪原因文案 loadHint（HCI H4，S-04 判定表，组件内由上述输入
-//   直接派生，不读页面函数）：按钮灰掉时状态文案区显示它，优先级为
+//   直接派生，不读页面函数）：校验不通过时状态文案区显示它，优先级为
 //   错误 > 原因 > 状态——错误仍最优先；成功状态（如「已订阅 X」）
-//   另有 toast 承载（H1/H2），故未就绪时原因优先于状态，否则订阅
-//   完刚好没选中的旅程里按钮灰着却无原因，H-04 等于没修。
-//   判定：联邦载文进行中 →「正在载入文本，请稍候…」；校验不通过 →
-//   校验文案本身；来源加载中 →「正在加载条目，请稍候」；其余未就绪
-//   即未选中（custom 来源是自定义文本为空）→ 按来源一句人话；
-//   就绪时为空。HCI H11（ADR-435，H-21）：状态文案从单行截断改为
+//   另有 toast 承载（H1/H2）。ADR-456（R2）：加载态与未选中态不再写
+//   原因句，改由布局表达（同行 Busy + 已等秒数 / 左栏列表头 Busy /
+//   左栏未选中态 + 信息卡缺席 + 按钮置灰），状态文案区在这些态下留空。
+//   判定：校验不通过 → 校验文案本身；其余未就绪原因（联邦载入中 /
+//   来源加载中 / 未选中）不再写句子，改由布局表达（见 loadHint 处
+//   ADR-456 注释）；就绪时为空。HCI H11（ADR-435，H-21）：状态文案从单行截断改为
 //   最多 2 行（wrap + maximumLineCount），超长时悬停提示看全文，
 //   错误文案旁加「复制」按钮（调页面 appBridge.copyToClipboard，
 //   见 copyStatusRequested 信号链）。
@@ -70,21 +70,16 @@ ColumnLayout {
     // 分片达标校验文案（页面经 HubRightPanel 别名从 SliceCriteriaPanel
     // 透传；非空即校验不通过，见下 loadHint）。
     property string validationMessage: ""
-    // 未就绪原因文案（HCI H4，S-04 判定表）：联邦载文进行中 → 载入中；
-    // 校验不通过 → 校验文案本身；来源加载中 → 加载中；其余未就绪即
-    // 未选中（custom 来源是自定义文本为空）；就绪时为空。注意派生关系：
-    // !readyForLoad 且三路进行态/校验皆无时必为 !canLoad()，故最后一支
-    // 用 !readyForLoad 兜底即可，无需再传 canLoad。
-    readonly property string loadHint: root.federatedContentLoading
-            ? qsTr("正在载入文本，请稍候…")
-            : root.validationMessage.length > 0
+    // 未就绪原因文案 loadHint（HCI H4，S-04 判定表；ADR-456 R2 精简后）：
+    //   只剩校验不通过一支——校验文案本身。加载态（联邦载入中 / 来源加载
+    //   中）与未选中态不再写句子，改由布局表达：联邦载入中是同行
+    //   BusyIndicator +「已等 N 秒」（H-20），来源加载中是左栏列表头
+    //   BusyIndicator，未选中是左栏无高亮行 + 右栏信息卡缺席 + 按钮置灰
+    //   （ADR-455 决定 3 的承接点，删后截图复核）。就绪时为空。
+    // 注意：loadHint 为空时禁用按钮上的悬停层须隐藏，不留空 tooltip
+    //   （见下 loadButtonToolTip 的可见条件）。
+    readonly property string loadHint: root.validationMessage.length > 0
             ? root.validationMessage
-            : root.currentSourceLoading
-            ? qsTr("正在加载条目，请稍候")
-            : !root.readyForLoad
-            ? (root.currentSource === "custom"
-                ? qsTr("先在左侧输入框里输入或粘贴文本，再点「载入跟打」。")
-                : qsTr("先在左侧列表里点一条文本，再点「载入跟打」。"))
             : ""
     // 当前来源与能力位（页面查 SrcBehav 后以布尔值供给）。
     property string currentSource: ""
@@ -133,8 +128,11 @@ ColumnLayout {
             Layout.fillWidth: true
             typography: Typography.Caption
             color: root.errorMessage.length > 0 ? Theme.currentTheme.colors.systemCriticalColor : Theme.currentTheme.colors.textSecondaryColor
-            // HCI H4：错误 > 未就绪原因 > 状态。按钮灰掉时这里永远有一句
-            // 人话（loadHint），不再留空白；成功状态另有 toast 承载。
+            // HCI H4：错误 > 未就绪原因 > 状态。ADR-456（R2）之后
+            // loadHint 只剩校验文案一支，加载 / 未选中态下这里留空——
+            // 原因由布局承接（同行 Busy + 已等秒数 / 左栏列表头 Busy /
+            // 左栏未选中态 + 信息卡缺席 + 按钮置灰），不再留一句人话；
+            // 成功状态另有 toast 承载。
             text: root.errorMessage.length > 0 ? root.errorMessage : root.loadHint.length > 0 ? root.loadHint : root.statusMessage
             wrapMode: Text.Wrap
             maximumLineCount: 2
@@ -157,19 +155,6 @@ ColumnLayout {
             onClicked: root.copyStatusRequested(statusText.text)
             ToolTip { text: qsTr("复制"); visible: parent.hovered }
         }
-    }
-
-    // HCI H10（ADR-434）：双击载入是隐藏手势（H-12），条目行悬停
-    // 有提示；选中后这里再补一句，键盘用户（H9 的 Enter 二次载入）
-    // 与鼠标用户都能在载入前看到。只在开源文库已选中时出现，其余
-    // 来源不占这行。
-    Text {
-        objectName: "actionBarDoubleClickHint"
-        Layout.fillWidth: true
-        typography: Typography.Caption
-        color: Theme.currentTheme.colors.textSecondaryColor
-        text: qsTr("双击条目可直接载入")
-        visible: root.readyForLoad && root.currentSource === "repos"
     }
 
     RowLayout {
@@ -228,7 +213,8 @@ ColumnLayout {
             }
 
             // HCI H4：禁用态的按钮收不到 hover，悬停说明改由覆盖层提供。
-            // 仅按钮禁用时可见（此时 loadHint 非空，见上），启用时隐藏。
+            // 仅按钮禁用时可见，启用时隐藏。ADR-456：loadHint 只剩校验
+            // 文案一支，为空时悬停提示须隐藏，不留空 tooltip。
             MouseArea {
                 objectName: "loadButtonHoverArea"
                 anchors.fill: parent
@@ -237,7 +223,7 @@ ColumnLayout {
                 ToolTip {
                     objectName: "loadButtonToolTip"
                     text: root.loadHint
-                    visible: parent.containsMouse
+                    visible: parent.containsMouse && root.loadHint.length > 0
                 }
             }
         }

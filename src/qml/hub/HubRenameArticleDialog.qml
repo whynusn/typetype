@@ -25,9 +25,10 @@ Dialog {
     // 当前选中文章（页面以 selectedItem: root.selectedItem 供给）。
     property var selectedItem: null
 
+    // ADR-456（R2，P4）：删「新名称：」标签；对话框标题「重命名」+
+    // 预填现名的输入框自明，输入框独占一行。
     RowLayout {
         Layout.fillWidth: true
-        Text { text: qsTr("新名称：") }
         TextField {
             id: renameTextField
             Layout.fillWidth: true

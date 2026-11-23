@@ -105,11 +105,13 @@ def test_entry_row_double_click_hint():
 
 
 def test_action_bar_double_click_hint_after_selection():
-    """H-12：右栏提示区选中后补一句「双击条目可直接载入」；只在开源文库已选中时出现。"""
+    """H-12（ADR-434）→ ADR-456 已取代：右栏「双击条目可直接载入」
+    提示行已删（K5，R2）；双击行为本身仍在——条目行 onEntryActivated
+    接线见 test_qml_no_labels_pass1_inventory_hub 的左栏断言，选中高亮
+    仍由行自身表达。"""
     bar = _read(ACTION_BAR)
-    assert 'objectName: "actionBarDoubleClickHint"' in bar
-    assert 'qsTr("双击条目可直接载入")' in bar
-    assert 'visible: root.readyForLoad && root.currentSource === "repos"' in bar
+    assert 'objectName: "actionBarDoubleClickHint"' not in bar
+    assert 'qsTr("双击条目可直接载入")' not in bar
 
 
 def test_subscription_row_clickable_with_same_entry_as_manage():

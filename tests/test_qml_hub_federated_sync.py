@@ -1,7 +1,8 @@
 """载文中心常驻联邦接线组件化接口测试（Phase 4-part18）。
 
 无需 Qt 的静态接口交叉检查：TextLoadHubPage 的第二组 AppBridge
-Connections（不依赖 root.active 的常驻联邦接线，8 个处理器）必须
+Connections（不依赖 root.active 的常驻联邦接线，7 个处理器；
+ADR-456 删 H3 后联邦条目加载状态变化一路不再转发）必须
 整体位于 HubFederatedSync 内，页面只做实例化、输入供给与信号动作
 执行；组件不得直写页面属性 / 直调桥接方法 / 碰超时定时器与面板
 （接口契约：转发在组件内，动作由信号接线执行，见 ADR-088 惯例）。
@@ -47,12 +48,11 @@ def test_component_and_qmldir_registration_exist():
     )
 
 
-def test_component_owns_all_eight_handlers_and_has_no_enabled_gate():
+def test_component_owns_all_seven_handlers_and_has_no_enabled_gate():
     code = _code(_read(COMPONENT))
     for fn in (
         "function onTextLoaded(text, textId, sourceLabel)",
         "function onTextLoadFailed(message)",
-        "function onRegistryFederatedEntriesLoadingChanged()",
         "function onWenlaiLoadFailed(message)",
         "function onAiTextFailed(message)",
         "function onRegistryFederatedEntriesLoadFailed(message)",
@@ -60,6 +60,10 @@ def test_component_owns_all_eight_handlers_and_has_no_enabled_gate():
         "function onRegistryFederatedEntriesLoaded(entries)",
     ):
         assert fn in code, f"missing {fn}"
+    # ADR-456（R2，H3）：联邦条目加载状态变化一路已整体移除（其唯一
+    # 消费就是 H3 的状态写入），不得再出现。
+    assert "onRegistryFederatedEntriesLoadingChanged" not in code
+    assert "federatedEntriesLoadingChangedRequested" not in code
     # 常驻接线：Connections 不带 enabled 开关（与 HubBridgeSync 的
     # enabled: root.active 形成对照，绝不能把 active 守卫抄过来）。
     assert "target: root.bridge" in code
@@ -67,12 +71,11 @@ def test_component_owns_all_eight_handlers_and_has_no_enabled_gate():
     assert "root.active" not in code
 
 
-def test_component_declares_eight_signals():
+def test_component_declares_seven_signals():
     code = _code(_read(COMPONENT))
     for signal in (
         "signal textLoadedRequested()",
         "signal textLoadFailedRequested(string message)",
-        "signal federatedEntriesLoadingChangedRequested()",
         "signal wenlaiLoadFailedRequested(string message)",
         "signal aiTextFailedRequested(string message)",
         "signal federatedEntriesLoadFailedRequested(string message)",
@@ -107,7 +110,6 @@ def test_component_forwards_without_touching_page_or_bridge_methods():
     # 每个处理器只转发一路信号，不做页面动作。
     assert code.count("root.textLoadedRequested();") == 1
     assert code.count("root.textLoadFailedRequested(message);") == 1
-    assert code.count("root.federatedEntriesLoadingChangedRequested();") == 1
     assert code.count("root.wenlaiLoadFailedRequested(message);") == 1
     assert code.count("root.aiTextFailedRequested(message);") == 1
     assert code.count("root.federatedEntriesLoadFailedRequested(message);") == 1
@@ -127,7 +129,6 @@ def test_page_instances_and_wires_all_federated_sync_signals():
     for handler in (
         "onTextLoadedRequested:",
         "onTextLoadFailedRequested:",
-        "onFederatedEntriesLoadingChangedRequested:",
         "onWenlaiLoadFailedRequested:",
         "onAiTextFailedRequested:",
         "onFederatedEntriesLoadFailedRequested:",
@@ -135,6 +136,8 @@ def test_page_instances_and_wires_all_federated_sync_signals():
         "onFederatedEntriesLoadedRequested:",
     ):
         assert handler in page, f"missing handler {handler}"
+    # ADR-456（R2，H3）：联邦条目加载状态变化接线已随信号一路移除。
+    assert "onFederatedEntriesLoadingChangedRequested:" not in page
     # 接线执行原处理器体（页面仍是唯一停定时器 / 经组件方法写即时源错误 /
     # 写属性的地方；左栏面板已迁入 HubSourceStack，面板 id 不再对外可见）。
     for action in (

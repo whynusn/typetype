@@ -616,11 +616,6 @@ FluentPage {
                 root.statusMessage = ""
             }
         }
-        onFederatedEntriesLoadingChangedRequested: {
-            if (appBridge && appBridge.federatedEntriesLoading) {
-                root.statusMessage = qsTr("正在加载条目…")
-            }
-        }
         // 即时源失败回流：载文落在 TypingPage，失败原因要留存在来源面板上，
         // 用户回到 hub 时能看到（再次发起时由面板自行清空）。
         onWenlaiLoadFailedRequested: {

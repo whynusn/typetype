@@ -1,25 +1,27 @@
 schema: ui-probe/scenario@1
 name: component-load-button-hint
 description: >
-  HCI H4 「载入跟打」禁用原因（ADR-428）：未就绪原因 loadHint 按 S-04
-  判定表派生——联邦载文进行中 / 校验不通过 / 来源加载中 / 未选中
-  （custom 来源是输入框为空）各一句人话；状态文案区优先级错误 >
-  原因 > 状态；未选中时状态文案出现、选中后消失；按钮 enabled 随
-  readyForLoad 翻转。注意：组件模式下 ToolTip 悬停不驱动，覆盖层
-  MouseArea 的文案绑定由静态契约测试覆盖；本场景断言驱动 tooltip
-  文案的同一状态表 loadHint 与覆盖层可见性。
+  HCI H4 「载入跟打」禁用原因（ADR-428；ADR-456 精简后 loadHint 只剩
+  校验文案一支）：校验不通过时透传校验文案本身；联邦载入中 /
+  来源加载中 / 未选中三态不再写句子，loadHint 为空，改由布局表达
+  （同行 Busy + 已等秒数 / 左栏列表头 Busy / 左栏未选中态 + 信息卡
+  缺席 + 按钮置灰），状态文案区随之收起。状态文案区优先级错误 >
+  原因 > 状态；按钮 enabled 随 readyForLoad 翻转。注意：组件模式下
+  ToolTip 悬停不驱动，覆盖层 MouseArea 的文案绑定由静态契约测试
+  覆盖；本场景断言驱动 tooltip 文案的同一状态表 loadHint 与覆盖层
+  可见性。
 mode: component
 target: src/qml/hub/HubActionBar.qml
 root_width: 500
 root_height: 120
 wait_ms: 200
 steps:
-  - name: 默认未选中（repos）：列表句 + 按钮灰 + 状态文案现身
+  - name: 默认未选中（repos）：原因留空、按钮灰、状态文案收起
     action: assert
     find: {objectName: hubActionBar}
     expect:
       prop_equals:
-        loadHint: "先在左侧列表里点一条文本，再点「载入跟打」。"
+        loadHint: ""
         readyForLoad: false
   - action: assert
     find: {objectName: actionBarLoadButton}
@@ -28,23 +30,23 @@ steps:
   - action: assert
     find: {objectName: actionBarStatusText}
     expect:
-      text_equals: "先在左侧列表里点一条文本，再点「载入跟打」。"
-      visible: true
+      visible: false
   - name: 悬停覆盖层可见（tooltip 本体是 Popup，不在可视树里，
       场景定位不到；其文案绑定由静态契约测试覆盖，这里断言驱动它
-      的同一状态表：覆盖层可见即 tooltip 可出）
+      的同一状态表：覆盖层可见即 tooltip 可出——但 loadHint 为空时
+      tooltip 本身隐藏，不留空 tooltip）
     action: assert
     find: {objectName: loadButtonHoverArea}
     expect:
       prop_equals: {visible: true}
-  - name: custom 来源未选中：输入框句
+  - name: custom 来源未选中：原因同样留空（输入框句已删）
     action: set
     find: {objectName: hubActionBar}
     props: {currentSource: "custom"}
   - action: assert
     find: {objectName: hubActionBar}
     expect:
-      prop_equals: {loadHint: "先在左侧输入框里输入或粘贴文本，再点「载入跟打」。"}
+      prop_equals: {loadHint: ""}
   - name: 选中后就绪：原因消失、按钮亮、状态文案隐藏、覆盖层隐藏
     action: set
     find: {objectName: hubActionBar}
@@ -65,22 +67,22 @@ steps:
     find: {objectName: loadButtonHoverArea}
     expect:
       prop_equals: {visible: false}
-  - name: 联邦载文进行中：载入中句、按钮灰（就绪也不例外）
+  - name: 联邦载文进行中：原因留空、按钮灰（就绪也不例外），Busy + 已等秒数承接
     action: set
     find: {objectName: hubActionBar}
     props: {federatedContentLoading: true}
   - action: assert
     find: {objectName: hubActionBar}
     expect:
-      prop_equals: {loadHint: "正在载入文本，请稍候…"}
+      prop_equals: {loadHint: ""}
   - action: assert
     find: {objectName: actionBarLoadButton}
     expect:
       prop_equals: {enabled: false}
   - action: assert
-    find: {objectName: actionBarStatusText}
+    find: {objectName: federatedWaitText}
     expect:
-      text_equals: "正在载入文本，请稍候…"
+      visible: true
   - name: 校验不通过：透传校验文案本身
     action: set
     find: {objectName: hubActionBar}
@@ -96,14 +98,14 @@ steps:
     find: {objectName: actionBarStatusText}
     expect:
       text_equals: "击键阈值必须在 0 到 999 之间"
-  - name: 来源加载中：加载中句
+  - name: 来源加载中：原因留空（加载中句已删，左栏列表头 Busy 承接）
     action: set
     find: {objectName: hubActionBar}
     props: {validationMessage: "", currentSourceLoading: true}
   - action: assert
     find: {objectName: hubActionBar}
     expect:
-      prop_equals: {loadHint: "正在加载条目，请稍候"}
+      prop_equals: {loadHint: ""}
   - name: 校验与加载同在：校验优先（用户先修可修的）
     action: set
     find: {objectName: hubActionBar}

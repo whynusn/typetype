@@ -14,7 +14,6 @@ InstantSourcePanel {
 
     icon: "ic_fluent_sparkle_20_regular"
     title: qsTr("AI 推荐")
-    description: qsTr("由大模型即时生成一篇练习文本。")
     loading: appBridge ? appBridge.aiTextLoading : false
     actionText: qsTr("生成一篇")
     actionEnabled: !!(appBridge && appBridge.hasAiApiKey)

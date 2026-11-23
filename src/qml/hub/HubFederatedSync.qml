@@ -1,6 +1,7 @@
 // HubFederatedSync.qml — 载文中心常驻联邦接线子系统（Phase 4-part18）
 // 从 TextLoadHubPage.qml 抽出：页面第二组 AppBridge Connections（不依赖
-// root.active 的常驻联邦接线，8 个处理器）整体迁入，行为逐字保留。
+// root.active 的常驻联邦接线，7 个处理器；ADR-456 删 H3 后联邦条目加载
+// 状态变化一路不再转发，见下）整体迁入，行为逐字保留。
 // 与 HubBridgeSync 的区别：本组没有 enabled 开关——联邦条目载文后 hub
 // 可能已被 push 到 TypingPage，root.active 为 false，若加开关，
 // textLoaded 落地信号会被守卫丢弃，载入跟打按钮的 busy 状态无法清除。
@@ -21,7 +22,10 @@
 //     federatedContentLoading 为真时停超时定时器、清 busy、写
 //     errorMessage 并清 statusMessage（busy 为假时原体不动作）。
 //   federatedEntriesLoadingChangedRequested()：联邦条目加载状态变化
-//     ——接线在桥接 federatedEntriesLoading 为真时写“正在加载条目…”。
+//     ——ADR-456（R2）删 H3：接线不再写“正在加载条目…”状态，加载态由
+//     左栏 RepoEntriesPanel 的 BusyIndicator 表达；该信号唯一的消费
+//     就是 H3 的状态写入，故信号与转发一路整体移除（不是留空接线），
+//     处理器由 8 个减为 7 个。
 //   wenlaiLoadFailedRequested(message)：晴发文即时源失败回流——接线
 //     经 HubSourceStack.setWenlaiError 写面板 errorText（Phase 4-part25
 //     起左栏面板迁入该组件，面板 id 不再对外可见；载文落在 TypingPage，
@@ -58,9 +62,6 @@ Item {
     signal textLoadedRequested()
     signal textLoadFailedRequested(string message)
 
-    // 联邦条目加载状态变化（调用方按桥接 loading 属性写状态消息）。
-    signal federatedEntriesLoadingChangedRequested()
-
     // 即时源失败回流（调用方写对应面板的 errorText）。
     signal wenlaiLoadFailedRequested(string message)
     signal aiTextFailedRequested(string message)
@@ -84,9 +85,6 @@ Item {
         function onTextLoadFailed(message) {
             /* 联邦载文失败：清除 busy 状态 */
             root.textLoadFailedRequested(message);
-        }
-        function onRegistryFederatedEntriesLoadingChanged() {
-            root.federatedEntriesLoadingChangedRequested();
         }
         // 即时源失败回流：载文落在 TypingPage，失败原因要留存在来源面板上，
         // 用户回到 hub 时能看到（再次发起时由面板自行清空）。
