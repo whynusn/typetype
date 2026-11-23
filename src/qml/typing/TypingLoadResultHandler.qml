@@ -28,9 +28,11 @@ Item {
     // Bridge textLoaded(str, int, str) 一致）
     signal loaded(string text, int textId, string sourceLabel)
 
-    // 载文失败动作（调用方执行 loadErrorMessage 回写、
-    // handleTextLoadFailed 与 notifyError）
-    signal failed(string title, string message)
+    // 载文失败动作（调用方执行 loadErrorMessage / loadErrorKind 回写、
+    // handleTextLoadFailed 与 notifyError；kind 供调用方重试分发——
+    // ADR-451 I10：wenlai 重抽、ai 重生成、local 分片重打当前片、
+    // 其余走上次标准载文入口）。
+    signal failed(string title, string message, string kind)
 
     // AI 局部文本动作（调用方执行 typingPaneTextHandler.setUpperTextSafe）
     signal aiPartial(string text)
@@ -52,7 +54,7 @@ Item {
         } else {
             title = qsTr("载文失败");
         }
-        root.failed(title, message);
+        root.failed(title, message, kind);
     }
 
     function handleAiPartial(text, aiTextLoading) {

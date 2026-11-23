@@ -30,9 +30,16 @@ Item {
     signal nextWenlaiRequested
     signal nextSliceRequested
 
+    // ADR-451（R4 第三遍，I19）：加载中按导航键的瞬时反馈——此前
+    // wenlaiLoading 时三路请求直接 return，快捷键与工具栏按钮共用
+    // 同一静默丢弃，键盘用户分不清“键没按到”还是“加载中”。调用方
+    // 接本信号给瞬时反馈（toast），不改丢弃本身。
+    signal navigationBlockedWhileLoading
+
     // 由 TypingPage 的快捷键接线与工具栏载文入口调用。
     function requestRandom(wenlaiLoading) {
         if (wenlaiLoading) {
+            root.navigationBlockedWhileLoading();
             return;
         }
         root.randomRequested();
@@ -40,6 +47,7 @@ Item {
 
     function requestPrev(wenlaiLoading, isWenlaiActive, sliceMode) {
         if (wenlaiLoading) {
+            root.navigationBlockedWhileLoading();
             return;
         }
         if (isWenlaiActive && !sliceMode) {
@@ -51,6 +59,7 @@ Item {
 
     function requestNext(wenlaiLoading, isWenlaiActive, sliceMode) {
         if (wenlaiLoading) {
+            root.navigationBlockedWhileLoading();
             return;
         }
         if (isWenlaiActive && !sliceMode) {

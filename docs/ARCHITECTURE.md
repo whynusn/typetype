@@ -719,11 +719,11 @@ src/qml/typing/ZitiHintBar.qml              # 跟打页字帖提示条（Phase 4
 src/qml/typing/TypingTotalsBar.qml          # 跟打页底部合计条（Phase 4-part2：展示属性 titleText/statsText，见 ADR-073）
 src/qml/typing/TypingShortcuts.qml          # 跟打页键盘快捷键子系统（Phase 4-part3：11 个 WindowShortcut + 按键分发函数，信号转发，不直引 appBridge；页面根保留一行 Keys 分发，见 ADR-074）
 src/qml/typing/TypingFontConfig.qml         # 跟打页字体配置（Phase 4-part4：内置/用户 FontLoader + FontMetrics，属性 sharedFontSize/readerFontPath，派生 fontFamily/lineHeight，不直引 appBridge；缩放钳制仍在调用方，见 ADR-075）
-src/qml/typing/TypingNotifier.qml           # 跟打页通知子系统（Phase 4-part5：notifyError / notifySuccess，Item 作用域内解析 Window.window，不直引 appBridge；页面 Connections 只调组件函数，见 ADR-076）
+src/qml/typing/TypingNotifier.qml           # 跟打页通知子系统（Phase 4-part5：notifyError / notifySuccess，Item 作用域内解析 Window.window，不直引 appBridge；页面 Connections 只调组件函数，见 ADR-076；ADR-451 I19 起新增 notifyInfo 瞬时信息通知）
 src/qml/typing/TypingShareFormatter.qml     # 跟打页发文格式构建（Phase 4-part5：纯函数 buildSendText，标题回退/后缀去重/段号三路判定/首行段尾，不直引 appBridge；复制与通知仍在调用方，见 ADR-076）
 src/qml/typing/TypingEndedHandler.qml       # 跟打页结束处理（Phase 4-part6：handleEnded 纯判定 + 六路信号，分片 fail/pass/推进/重打、晴发文自动推进、正常复制成绩，不直引 appBridge；分片结果收集与动作执行仍在调用方，见 ADR-077）
-src/qml/typing/TypingSegmentNavigator.qml   # 跟打页分片导航触发（Phase 4-part7：requestRandom/requestPrev/requestNext 纯判定 + 五路信号，wenlaiLoading 守卫与晴发文段/分片段二选一，不直引 appBridge；页面 trigger 函数已删除，判定输入供给与动作执行在调用方，见 ADR-078）
-src/qml/typing/TypingLoadResultHandler.qml  # 跟打页载文结果处理（Phase 4-part8：handleLoaded/handleLoadFailed/handleAiPartial 分发 + loaded/failed/aiPartial 三路信号，四类失败标题映射收敛一处，AI 局部文本加载中守卫，不直引 appBridge；页面只做接线组件的信号接线（载文接线见 TypingSignalConnections，part40），动作执行在信号接线，见 ADR-079）
+src/qml/typing/TypingSegmentNavigator.qml   # 跟打页分片导航触发（Phase 4-part7：requestRandom/requestPrev/requestNext 纯判定 + 五路信号，wenlaiLoading 守卫与晴发文段/分片段二选一，不直引 appBridge；页面 trigger 函数已删除，判定输入供给与动作执行在调用方，见 ADR-078；ADR-451 I19 起加载中三路改发 navigationBlockedWhileLoading 信号再返回，丢弃本身不变）
+src/qml/typing/TypingLoadResultHandler.qml  # 跟打页载文结果处理（Phase 4-part8：handleLoaded/handleLoadFailed/handleAiPartial 分发 + loaded/failed/aiPartial 三路信号，四类失败标题映射收敛一处，AI 局部文本加载中守卫，不直引 appBridge；页面只做接线组件的信号接线（载文接线见 TypingSignalConnections，part40），动作执行在信号接线，见 ADR-079；ADR-451 I10 起 failed 信号多带 kind 供页面重试分发）
 src/qml/typing/TypingActivationHandler.qml  # 跟打页页面激活恢复（Phase 4-part9：handleActivated/handleReadOnlyRecovery 两步判定 + 五路信号，首次标记迁入组件，恢复分支读首次载文后新鲜 textReadOnly，不直引 appBridge；页面 onActiveChanged 只做两步转发，动作执行在信号接线，见 ADR-080）
 src/qml/typing/TypingHistoryHandler.qml     # 跟打页历史记录（Phase 4-part10：handleRecord 判定 + 两路信号，segmentNo 缺失补空后插入第 0 行、再按 maxRows 截断，插入在前截断在后，上限常量迁入组件，不直引 appBridge/historyArea；页面只做接线组件的信号接线，后台定时器守卫随接线迁入 TypingSignalConnections（part40），见 ADR-081）
 src/qml/typing/TypingPaneTextHandler.qml     # 跟打页 pane 文本生命周期（Phase 4-part11：applyLoadedText / handleRetypeRequest / clearTypingPanes / setUpperTextSafe 四路编排 + 六路信号，载文落地六步顺序与清下 pane suppress 守卫逐字保留，不直引 appBridge/upperPane/lowerPane；页面只做 pane 原语执行，见 ADR-082）
@@ -734,7 +734,8 @@ src/qml/typing/TypingToolRequests.qml        # 跟打页工具栏请求转发（
 src/qml/typing/TypingBridgeSync.qml          # 跟打页桥接同步接线（Phase 4-part14：LowerPane 焦点同步与分片状态同步两处 Connections，守卫各不相同不可合并——焦点同步守卫 active，分片状态同步只守卫 bridge 非空；三路 *Requested 信号，不直引 appBridge；页面只做信号动作执行，见 ADR-085）
 src/qml/typing/TypingCursorSync.qml          # 跟打页光标/字帖同步（Phase 4-part15：光标位置变化与字帖状态变化两路原体逐字相同，合并为一路 zitiRefreshRequested 信号，守卫 active，刷新输入由页面接线现取，不直引 appBridge；页面刷新调用点 3 → 2，见 ADR-086）
 src/qml/typing/TypingSignalConnections.qml   # 跟打页信号接线收尾（Phase 4-part40：页面最后两处内联 Connections 整体迁入，载文六路无开关始终处理、结束/历史两路守卫 active，两块守卫不可合并，八路只发转发信号，不直引 appBridge；至此页面不再持有 Connections 本体，见 ADR-111）
-src/qml/typing/TypingMainLayout.qml          # 跟打页主布局（Phase 4-part41：页面最后的内联 ColumnLayout 整体迁入，根为 Item、内层 ColumnLayout 撑满父项；字体/状态/字帖/分片/合计输入由页面供给，四路动作只发信号，toolLine/upperPane/lowerPane/historyArea 以别名转发供页面其余接线原名直引；同名实例绑定须显写布局实例以避自命名绑定环；至此页面不再持有布局本体，516 行 → 425 行只留实例与接线，见 ADR-112）
+src/qml/typing/TypingMainLayout.qml          # 跟打页主布局（Phase 4-part41：页面最后的内联 ColumnLayout 整体迁入，根为 Item、内层 ColumnLayout 撑满父项；字体/状态/字帖/分片/合计输入由页面供给，四路动作只发信号，toolLine/upperPane/lowerPane/historyArea 以别名转发供页面其余接线原名直引；同名实例绑定须显写布局实例以避自命名绑定环；至此页面不再持有布局本体，516 行 → 425 行只留实例与接线，见 ADR-112；ADR-451 I10 起新增 loadErrorText 输入与 loadErrorRetryRequested 信号，工具栏下接 TypingLoadErrorBar 持久错误行）
+src/qml/typing/TypingLoadErrorBar.qml        # 跟打页载文失败持久错误行（ADR-451 I10：红字错误信息 +「重试」按钮的卡片行，errorText 为空时不占位；只负责展示与发 retryRequested 信号，不直引 appBridge；重试按失败 kind 分发在页面接线）
 ```
 
 ### 配置字段

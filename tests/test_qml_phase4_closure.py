@@ -36,7 +36,11 @@ PAGE_BUDGETS = {
     PAGES_DIR / "TextLoadHubPage.qml": 661,  # ADR-435：H11 复制信号接线
     # （+6 行）+ toast 统一注释（+4 行），预算 651 → 661；仍是接线，
     # 无布局本体写回页面（H1–H4 的接线已占满原 25 行余量）
-    PAGES_DIR / "TypingPage.qml": 450,
+    PAGES_DIR / "TypingPage.qml": 480,  # ADR-451：I10 重试分发接线
+    # （+18 行）+ loadErrorKind / _lastLoadSourceKey（+7 行）+ I19 阻
+    # 塞 toast 接线（+1 行）+ 清错误成对化与入口记录（+8 行），预算
+    # 450 → 480；仍是接线与状态，无布局本体写回页面（错误行本体在
+    # TypingLoadErrorBar）
     PAGES_DIR / "UploadTextPage.qml": 160,
     PAGES_DIR / "WeakCharsPage.qml": 100,
     PAGES_DIR / "ProfilePage.qml": 60,

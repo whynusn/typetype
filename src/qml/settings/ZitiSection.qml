@@ -16,9 +16,21 @@ import "../components"
 // 交互节点，迁移时必须保留，见 tools/ui_probe/scenarios/
 // app_settings_interactions.yaml。
 ColumnLayout {
+    id: root
     spacing: 4
 
     property bool syncingZitiControls: false
+
+    // ADR-451（R4 第三遍，I14b）：刷新进行中标志——刷新走 worker 异步
+    // （ZitiAdapter.loadSchemes），此前按钮无禁用、无转圈、可重复点。
+    // 本轮按钮禁用 + 行内转圈，回包两路清（loaded / loadFailed）。
+    property bool _refreshingSchemes: false
+
+    function _requestZitiSchemes() {
+        if (!appBridge || root._refreshingSchemes) return
+        root._refreshingSchemes = true
+        appBridge.loadZitiSchemes()
+    }
 
     ListModel {
         id: zitiSchemeModel
@@ -51,9 +63,7 @@ ColumnLayout {
     }
 
     Component.onCompleted: {
-        if (appBridge) {
-            appBridge.loadZitiSchemes()
-        }
+        root._requestZitiSchemes()
     }
 
     SettingSectionHeader {
@@ -101,9 +111,22 @@ ColumnLayout {
 
             Button {
                 text: qsTr("刷新")
-                onClicked: {
-                    if (appBridge)
-                        appBridge.loadZitiSchemes()
+                enabled: !root._refreshingSchemes
+                onClicked: root._requestZitiSchemes()
+            }
+
+            // ADR-451（R4 第三遍，I14b）：刷新进行中的转圈——占位固定
+            // 20 px，出现/消失不推挤两边按钮（ADR-439 C / ADR-450 I6b 同款）。
+            Item {
+                Layout.preferredWidth: 20
+                Layout.preferredHeight: 20
+
+                BusyIndicator {
+                    anchors.centerIn: parent
+                    width: 16
+                    height: 16
+                    running: root._refreshingSchemes
+                    visible: running
                 }
             }
 
@@ -123,6 +146,14 @@ ColumnLayout {
 
         function onZitiSchemesLoaded(items) {
             syncZitiSchemeModel(items)
+            // ADR-451（R4 第三遍，I14b）：刷新回包清进行中标志。
+            root._refreshingSchemes = false
+        }
+
+        function onZitiSchemesLoadFailed(message) {
+            // ADR-451（R4 第三遍，I14b）：刷新失败同样清标志——否则按钮
+            // 永久禁用（loadSchemes 失败只发本信号，不发 loaded）。
+            root._refreshingSchemes = false
         }
 
         function onZitiStateChanged() {

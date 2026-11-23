@@ -108,6 +108,13 @@ ColumnLayout {
         closePolicy: QQC.Popup.CloseOnEscape
         width: 420
 
+        // ADR-451（R4 第三遍，I14a）：刷新进行中标志——刷新调 GUI 线程
+        // 同步 evdev 扫描（bridge.refreshInputDevices，docstring 自认
+        // “可能阻塞”），此前按钮无禁用、无转圈、无状态，扫描期间可重复
+        // 点。本轮按钮禁用 + 行内转圈；调用经 Qt.callLater 递延一帧，
+        // 让禁用态先画出来再进同步扫描，回包（调用返回）即清标志。
+        property bool _refreshingDevices: false
+
         contentItem: ColumnLayout {
             spacing: 12
             // ADR-448（R4 第三遍，I1）：Esc 关窗兜底——closePolicy 只在
@@ -121,9 +128,30 @@ ColumnLayout {
 
                 Button {
                     text: qsTr("刷新")
+                    enabled: !keyboardManagerDialog._refreshingDevices
                     onClicked: {
-                        if (appBridge)
-                            appBridge.refreshInputDevices()
+                        if (keyboardManagerDialog._refreshingDevices) return
+                        keyboardManagerDialog._refreshingDevices = true
+                        Qt.callLater(function() {
+                            if (appBridge)
+                                appBridge.refreshInputDevices()
+                            keyboardManagerDialog._refreshingDevices = false
+                        })
+                    }
+                }
+
+                // ADR-451（R4 第三遍，I14a）：刷新进行中的转圈——占位固定
+                // 20 px，出现/消失不推挤两边按钮（ADR-439 C / ADR-450 I6b 同款）。
+                Item {
+                    Layout.preferredWidth: 20
+                    Layout.preferredHeight: 20
+
+                    BusyIndicator {
+                        anchors.centerIn: parent
+                        width: 16
+                        height: 16
+                        running: keyboardManagerDialog._refreshingDevices
+                        visible: running
                     }
                 }
 

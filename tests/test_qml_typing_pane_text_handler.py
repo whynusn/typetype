@@ -113,8 +113,11 @@ def test_page_wires_all_six_signals_with_pane_primitives():
     block = re.search(r"TypingPaneTextHandler \{(.*?)\n    \}", page, re.DOTALL)
     assert block, "page has no TypingPaneTextHandler instance"
     body = block.group(1)
-    # 清载文错误
-    assert "onClearLoadErrorRequested: typingPage.loadErrorMessage = " in body
+    # 清载文错误：错误信息与失败 kind 成对清掉（ADR-451 I10：kind 供
+    # 错误行「重试」分发；此前只有单行赋值）。
+    assert "onClearLoadErrorRequested:" in body
+    assert 'typingPage.loadErrorMessage = ""' in body
+    assert 'typingPage.loadErrorKind = ""' in body
     # 清下 pane：suppress 守卫下的 text 清空（防 onTextChanged 计入统计）
     assert "onClearLowerPaneRequested:" in body
     assert "lowerPane.suppressTextChanged = true;" in body

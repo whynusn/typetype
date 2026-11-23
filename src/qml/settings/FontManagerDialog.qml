@@ -24,6 +24,25 @@ Dialog {
     property var fontModel
     property int selectedFontIndex: -1
 
+    // ADR-451（R4 第三遍，I13）：进行中的删除（字体名）——此前标志挂在
+    // delegate 自身的 _deleting 上，点下置真后全仓无人清回 false：删除
+    // 失败时（onFontRemoved(success=false) 只触发 loadFonts，模型不变、
+    // delegate 不销毁）按钮永久禁用，只能关对话框重开。标志改挂对话框
+    // 级，删除回包（成功 / 失败两路）由 AppearanceSection 调
+    // notifyFontRemoved() 清掉；成功时 delegate 随模型重建销毁、焦点
+    // 滑到对话框根，焦点回列表。
+    property string _deletingFontName: ""
+
+    // ADR-451（R4 第三遍，I13）：删除回包处理——成功 / 失败两路清进行
+    // 中标志；对话框还开着时焦点回字体列表（删除按钮失能瞬间焦点已滑
+    // 走；失败时按钮恢复可用，成功时 delegate 已销毁）。
+    function notifyFontRemoved() {
+        root._deletingFontName = ""
+        if (!root.visible) return
+        if (fontListView.count > 0)
+            fontListView.forceActiveFocus()
+    }
+
     signal fontSelected(int index, string filePath)
 
     ColumnLayout {
@@ -95,7 +114,7 @@ Dialog {
                 var item = currentItem
                 if (!item || item.fontIsBundled) return
                 if (!appBridge) return
-                item._deleting = true
+                root._deletingFontName = item.fontName
                 appBridge.removeFont(item.fontName)
             }
 
@@ -107,7 +126,6 @@ Dialog {
                 property string fontLabel: model.label
                 property bool fontIsBundled: model.isBundled
                 property bool _highlighted: false
-                property bool _deleting: false
                 // ADR-448（R4 第三遍，I2）：键盘焦点态（ADR-439 同款）。
                 readonly property bool rowFocused:
                     ListView.isCurrentItem && fontListView.activeFocus
@@ -166,13 +184,13 @@ Dialog {
                         flat: true
                         icon.name: "ic_fluent_delete_20_regular"
                         visible: !fontDlgDelegate.fontIsBundled
-                        enabled: !fontDlgDelegate._deleting
+                        enabled: root._deletingFontName !== fontDlgDelegate.fontName
                         // ADR-448（R4 第三遍，I2）：行内删除按钮不进 Tab 链，
                         // 键盘删字体走焦点行的 Delete 键（_deleteCurrentRow）。
                         activeFocusOnTab: false
                         onClicked: {
                             if (!appBridge) return;
-                            fontDlgDelegate._deleting = true;
+                            root._deletingFontName = fontDlgDelegate.fontName;
                             appBridge.removeFont(fontDlgDelegate.fontName);
                         }
                         ToolTip {

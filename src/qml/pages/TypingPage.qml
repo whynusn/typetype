@@ -9,6 +9,13 @@ Item {
     id: typingPage
     property bool active: false  // 由 NavigationView 注入
     property string loadErrorMessage: ""
+    // ADR-451（R4 第三遍，I10）：上次载文失败的 kind（text / wenlai /
+    // ai / local，见 TypingLoadResultHandler）——错误行「重试」按 kind
+    // 分发到上次载文入口；与 loadErrorMessage 成对清掉。
+    property string loadErrorKind: ""
+    // ADR-451（R4 第三遍，I10）：上次标准载文入口的 source key（页面
+    // 激活 / 恢复载文时记录）——「重试」走 requestLoadText(key)。
+    property string _lastLoadSourceKey: ""
 
     // 主布局内对象转发（见 TypingMainLayout.qml）：页面同名别名
     // 承接布局组件的别名，绑定链为直接属性读取；实例在文件尾，
@@ -65,6 +72,7 @@ Item {
     // 整体迁入组件，页面只做判定输入供给与信号动作执行。
     TypingSegmentNavigator {
         id: typingSegmentNavigator
+        onNavigationBlockedWhileLoading: typingNotifier.notifyInfo(qsTr("正在加载，请稍候"), 1600)
         onRandomRequested: {
             if (appBridge)
                 appBridge.loadRandomWenlaiText();
@@ -104,6 +112,7 @@ Item {
         }
         onFailed: {
             typingPage.loadErrorMessage = message
+            typingPage.loadErrorKind = kind
             if (appBridge) appBridge.handleTextLoadFailed()
             typingNotifier.notifyError(title, message)
         }
@@ -265,6 +274,9 @@ Item {
             }
         }
         onLoadTextRequested: {
+            // ADR-451（R4 第三遍，I10）：记下本次标准载文入口，错误行
+            // 「重试」走它（requestLoadText(key)）。
+            typingPage._lastLoadSourceKey = key
             if (appBridge)
                 appBridge.requestLoadText(key);
         }
@@ -292,7 +304,10 @@ Item {
     // pane 原语执行；信号按发出顺序同步执行，顺序即语义。
     TypingPaneTextHandler {
         id: typingPaneTextHandler
-        onClearLoadErrorRequested: typingPage.loadErrorMessage = ""
+        onClearLoadErrorRequested: {
+            typingPage.loadErrorMessage = ""
+            typingPage.loadErrorKind = ""
+        }
         onClearLowerPaneRequested: {
             lowerPane.suppressTextChanged = true;
             lowerPane.text = "";
@@ -415,9 +430,28 @@ Item {
         totalsStatsText: appBridge
             ? qsTr("今日字数: ") + appBridge.todayTypedChars + qsTr("  总字数: ") + appBridge.totalTypedChars
             : ""
+        loadErrorText: typingPage.loadErrorMessage
         onAiTextRequested: {
             if (appBridge)
                 appBridge.requestAiText();
+        }
+        onLoadErrorRetryRequested: {
+            // ADR-451（R4 第三遍，I10）：重试走上次载文入口——晴发文重抽
+            // 一段、AI 重新生成、本地分片重打当前片（handleSliceRetype-
+            // NoDecrease：on_fail_action 为 retype 时重载当前片；shuffle
+            // 时换一段；advance/none 时无动作——该角无现成重载入口，见
+            // ADR-451 已知局限）、其余走上次标准载文入口；入口 key 都
+            // 没有时不发请求（剪贴板载文失败不走本信号链）。
+            if (typingPage.loadErrorKind === "wenlai") {
+                if (appBridge) appBridge.loadRandomWenlaiText();
+            } else if (typingPage.loadErrorKind === "ai") {
+                if (appBridge) appBridge.requestAiText();
+            } else if (typingPage.loadErrorKind === "local" && appBridge && appBridge.sliceMode) {
+                appBridge.handleSliceRetypeNoDecrease();
+            } else if (appBridge) {
+                var key = typingPage._lastLoadSourceKey || appBridge.startupTextSourceKey;
+                if (key) appBridge.requestLoadText(key);
+            }
         }
         onPrevSliceRequested: {
             if (appBridge)

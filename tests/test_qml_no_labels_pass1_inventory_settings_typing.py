@@ -114,7 +114,11 @@ def test_update_states_are_driven_by_state_properties():
     )
     assert "visible: updateChecking" in code
     assert "visible: updateChecked && !updateChecking && !updateAvailable" in code
-    assert "visible: updateAvailable && !updateDownloading" in code
+    # ADR-451（R4 第三遍，I12b）：下载行只禁用不消失——此前行
+    # visible 绑 updateAvailable && !updateDownloading，一点下载整行
+    # 消失、焦点滑走；本轮行常驻（visible: updateAvailable），按钮失能。
+    assert "visible: updateAvailable\n" in code
+    assert "enabled: !updateDownloading" in code
     assert "visible: updateErrorText.length > 0" in code
     # S52（ADR-447 已改布局表达）：检查中行只剩转圈，文字已删。
     assert "正在检查更新…" not in code

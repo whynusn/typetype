@@ -63,13 +63,14 @@ def test_component_declares_signals_functions_and_title_mapping():
     # 多参信号必须带类型（qmllint 语法要求；loaded 参数类型与
     # Bridge textLoaded(str, int, str) 一致）
     assert "signal loaded(string text, int textId, string sourceLabel)" in source
-    assert "signal failed(string title, string message)" in source
+    # ADR-451 I10：failed 信号多带 kind，供页面重试分发。
+    assert "signal failed(string title, string message, string kind)" in source
     assert "signal aiPartial(string text)" in source
     assert "function handleLoaded(text, textId, sourceLabel)" in source
     assert "function handleLoadFailed(kind, message)" in source
     assert "function handleAiPartial(text, aiTextLoading)" in source
     assert "root.loaded(text, textId, sourceLabel);" in source
-    assert "root.failed(title, message);" in source
+    assert "root.failed(title, message, kind);" in source
     assert "root.aiPartial(text);" in source
     # 四类失败标题映射齐全，AI 局部文本只在加载中转发
     for kind, title in EXPECTED_TITLES.items():

@@ -26,6 +26,8 @@
 //     桥接分片字段与 typingSliceStatus 派生文本供给）；
 //   totalsTitleText / totalsStatsText：底部合计条文案（页面以
 //     桥接 windowTitle 与今日 / 总字数拼好后传入）。
+//   loadErrorText：载文失败持久错误行文案（页面以 loadErrorMessage
+//     供给；为空时错误行不占位，见 TypingLoadErrorBar.qml）。
 //
 // 输出（页面原先直引的布局内对象，id 不再对外可见，
 //   故以属性别名转发，绑定链仍为直接 QML 属性读取，
@@ -44,6 +46,8 @@
 //   prevSliceRequested / randomSliceRequested / nextSliceRequested：
 //     分片状态条的段间导航请求（页面接线守卫桥接非空后调
 //     对应 load*Slice）。
+//   loadErrorRetryRequested：错误行「重试」请求（页面接线按失败 kind
+//     分发到上次载文入口，见 TypingPage.qml）。
 // 注意：ScoreArea / HistoryArea / UpperPane / LowerPane 各自
 //   内部仍经上下文直读桥接，那是各组件既有的实现，不在本轮
 //   改动范围；本组件自身不新增任何桥接直引。
@@ -76,6 +80,7 @@ Item {
     property int totalSliceCount: 0
     property string totalsTitleText: "TypeType"
     property string totalsStatsText: ""
+    property string loadErrorText: ""
 
     // 跟打区高度拖动（ADR-146 子部分 2，fork 3679751 拖动部分重实现）：
     // 上 pane 高度默认 4 倍行高，拖动后显式赋值会断开该初始绑定，
@@ -101,6 +106,7 @@ Item {
     signal prevSliceRequested()
     signal randomSliceRequested()
     signal nextSliceRequested()
+    signal loadErrorRetryRequested()
 
     ColumnLayout {
         anchors.fill: parent
@@ -116,6 +122,17 @@ Item {
             onRequestAiText: {
                 root.aiTextRequested();
             }
+        }
+
+        // ADR-451（R4 第三遍，I10）：载文失败持久错误行——此前失败只存
+        // loadErrorMessage + 瞬时 toast，toast 一过无迹可寻；本行在工具
+        // 栏下常驻错误信息 +「重试」按钮，下次成功载文时清掉。
+        TypingLoadErrorBar {
+            Layout.fillWidth: true
+            Layout.topMargin: 4
+            Layout.bottomMargin: 4
+            errorText: root.loadErrorText
+            onRetryRequested: root.loadErrorRetryRequested()
         }
 
         AiLoadingBar {

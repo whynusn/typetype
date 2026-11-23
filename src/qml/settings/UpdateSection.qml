@@ -1,5 +1,6 @@
 import QtQuick 2.15
 import QtQuick.Layouts 1.15
+import QtQuick.Window 2.15
 import RinUI
 import "../components"
 
@@ -12,6 +13,7 @@ import "../components"
 // 约定与 WenlaiSection / AiSection 一致：根为 ColumnLayout，标题行
 // 在组件内，桥接经上下文 appBridge 直引，不另设 bridge 属性。
 ColumnLayout {
+    id: root
     spacing: 4
 
     property bool updateChecking: false
@@ -22,6 +24,43 @@ ColumnLayout {
     property int updateProgress: 0
     // 本次会话内完成过一次手动检查（让「已是最新版本」反馈态可见）
     property bool updateChecked: false
+
+    // ADR-451（R4 第三遍，I12）：检查 / 下载结束后的焦点回归目标
+    // （"" | "check" | "download"）——检查按钮点下即禁用、下载行点下
+    // 即消失（本轮改为只禁用不消失），焦点会滑走；结束时焦点若已无家
+    // 可归（滑到页面根），才回落到发起处；用户其间已走开时不抢焦点。
+    property string _focusReturnTarget: ""
+
+    // ADR-451（R4 第三遍，I12）：焦点是否无家可归——activeFocusItem
+    // 为空，或落在区块祖先链上（页面根 / 窗口内容根等容器，不是可交互
+    // 控件）。SliceStatusBar._focusIsHomeless 同款（ADR-448 I5）。
+    function _focusIsHomeless() {
+        var win = Window.window
+        if (!win) return false
+        var item = win.activeFocusItem
+        if (!item) return true
+        var node = root.parent
+        while (node) {
+            if (node === item) return true
+            node = node.parent
+        }
+        return false
+    }
+
+    // ADR-451（R4 第三遍，I12）：检查 / 下载结束后的焦点回落——
+    // 检查回检查按钮；下载回下载按钮（行还在且按钮已恢复可用时），
+    // 否则回检查按钮；焦点已有去处时不做任何事。
+    function _maybeRestoreFocus() {
+        if (root._focusReturnTarget === "") return
+        var target = root._focusReturnTarget
+        root._focusReturnTarget = ""
+        if (!root._focusIsHomeless()) return
+        if (target === "download" && updateDownloadButton.visible && updateDownloadButton.enabled) {
+            updateDownloadButton.forceActiveFocus()
+        } else {
+            updateCheckButton.forceActiveFocus()
+        }
+    }
 
     SettingSectionHeader {
         text: qsTr("关于与更新")
@@ -48,6 +87,9 @@ ColumnLayout {
                 icon.name: "ic_fluent_arrow_sync_20_regular"
                 enabled: !updateChecking && !updateDownloading
                 onClicked: {
+                    // ADR-451（R4 第三遍，I12a）：点下即禁用，焦点当场滑走；
+                    // 记下回归目标，检查结束时焦点若无家可归才回落。
+                    root._focusReturnTarget = "check"
                     updateChecking = true
                     updateChecked = false
                     updateErrorText = ""
@@ -96,8 +138,11 @@ ColumnLayout {
             }
 
             // 有新版
+            // ADR-451（R4 第三遍，I12b）：下载行只禁用不消失——此前
+            // visible 绑 updateAvailable && !updateDownloading，一点
+            // 下载整行消失、焦点滑走；本轮行常驻，按钮失能，结束回落。
             RowLayout {
-                visible: updateAvailable && !updateDownloading
+                visible: updateAvailable
                 spacing: 8
 
                 Text {
@@ -109,9 +154,14 @@ ColumnLayout {
                 }
 
                 Button {
+                    id: updateDownloadButton
                     text: qsTr("下载并安装")
                     highlighted: true
+                    enabled: !updateDownloading
                     onClicked: {
+                        // ADR-451（R4 第三遍，I12b）：记下回归目标，下载
+                        // 结束（done / error）时焦点若无家可归才回落。
+                        root._focusReturnTarget = "download"
                         updateDownloading = true
                         updateProgress = 0
                         if (appBridge) appBridge.downloadAndInstallUpdate(updateVersion)
@@ -128,7 +178,9 @@ ColumnLayout {
                         // hovered），并非按钮本身；组件根为 ColumnLayout，
                         // 无 ambient hovered 可解析（冒烟会报 undefined），
                         // 故显式绑定到按钮自身的 hovered——即提示的本意。
-                        visible: dismissButton.hovered
+                        // ADR-451（R4 第三遍，I12c）：键盘 Tab 到按钮时也
+                        // 显示提示——此前只认 hovered，键盘用户看不到标签。
+                        visible: dismissButton.hovered || dismissButton.activeFocus
                     }
                     onClicked: {
                         if (appBridge) appBridge.dismissUpdate()
@@ -179,15 +231,18 @@ ColumnLayout {
                 updateErrorText = error
                 updateAvailable = false
                 updateVersion = ""
-                return
+            } else {
+                updateErrorText = ""
+                updateAvailable = available
+                updateVersion = available ? version : ""
+                // 仅手动检查落地「已是最新」反馈；自动检查（无 updateChecking 前置）静默，
+                // 避免后台检查失败被吞后误显示「已是最新版本」
+                if (wasManual && !available)
+                    updateChecked = true
             }
-            updateErrorText = ""
-            updateAvailable = available
-            updateVersion = available ? version : ""
-            // 仅手动检查落地「已是最新」反馈；自动检查（无 updateChecking 前置）静默，
-            // 避免后台检查失败被吞后误显示「已是最新版本」
-            if (wasManual && !available)
-                updateChecked = true
+            // ADR-451（R4 第三遍，I12a）：检查结束焦点回落（单出口——
+            // 此前错误分支提前 return，焦点回落只走了成功路）。
+            root._maybeRestoreFocus()
         }
 
         function onUpdateDownloadProgress(percent) {
@@ -198,10 +253,14 @@ ColumnLayout {
             if (status && status.indexOf("error:") === 0) {
                 updateDownloading = false
                 updateErrorText = status.substring(6)
+                // ADR-451（R4 第三遍，I12b）：下载失败，焦点回落。
+                root._maybeRestoreFocus()
             } else if (status === "downloading") {
                 updateDownloading = true
             } else if (status === "done") {
                 updateDownloading = false
+                // ADR-451（R4 第三遍，I12b）：下载结束，焦点回落。
+                root._maybeRestoreFocus()
             }
         }
     }

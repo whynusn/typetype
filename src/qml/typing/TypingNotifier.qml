@@ -27,4 +27,11 @@ Item {
         if (Window.window && Window.window.appNotificationManager)
             Window.window.appNotificationManager.show(Severity.Success, "", message, duration);
     }
+
+    // 提示通知：瞬时信息（Severity.Info），时长由调用方传入——
+    // ADR-451（R4 第三遍，I19）：分片导航加载中被吞键时的反馈。
+    function notifyInfo(message, duration) {
+        if (Window.window && Window.window.appNotificationManager)
+            Window.window.appNotificationManager.show(Severity.Info, "", message, duration);
+    }
 }

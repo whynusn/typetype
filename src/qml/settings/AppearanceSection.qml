@@ -118,6 +118,9 @@ ColumnLayout {
 
             function onFontRemoved(success, message) {
                 // loadFonts() is already triggered by FontAdapter on success
+                // ADR-451（R4 第三遍，I13）：删除回包两路清对话框级进行中
+                // 标志 + 焦点回列表（失败时按钮恢复可用）。
+                fontManagerDialog.notifyFontRemoved()
             }
         }
     }
