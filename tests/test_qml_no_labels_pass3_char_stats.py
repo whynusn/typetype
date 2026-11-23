@@ -17,6 +17,19 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SECTION = REPO_ROOT / "src/qml/settings/CharStatsSyncSection.qml"
 
+# 每卡标志 → 该卡参数输入数（ADR-458 I15b：SpinBox / TextField 绑同一标志
+# 禁用）。无参数的卡（快照 / 恢复 / 账本 / 回执）为 0；合计 25 个输入。
+INPUTS_PER_FLAG = {
+    "dailyDetailBusy": 1,
+    "dailyDetailDeleteBusy": 2,
+    "dailyRangeSummaryBusy": 2,
+    "dailyRangeRankingBusy": 4,
+    "dailyRangeComparisonBusy": 6,
+    "dailyCharHistoryBusy": 3,
+    "reportBusy": 2,
+    "dailyTrendBusy": 2,
+    "dailyRankingBusy": 3,
+}
 # 每卡标志 → 该卡调桥接的按钮数（含确认对话框按钮）与转圈数。
 # 合计 37 个按钮（33 卡内 + 4 确认）与 15 个转圈；两处纯本地指纹开关
 # 不调桥接，不进守卫（见 test_fingerprint_toggles_stay_unguarded）。
@@ -68,11 +81,15 @@ def test_every_bridge_button_disabled_while_busy_and_guarded():
     code = _code(_read(SECTION))
     # 37 个调桥接按钮各恰一个禁用绑定、一次置标志、一次 callLater 内清标志；
     # 清标志只在 callLater 内（信号处理器里不碰标志——对话框取消不发信号，
-    # 信号清会留标志卡死）。
+    # 信号清会留标志卡死）。ADR-458 I15b：25 个参数输入各绑本卡标志禁用，
+    # enabled 绑定总数 62（37 按钮 + 25 输入）；置标志 / 清标志计数不变。
     assert code.count("Qt.callLater(function() {") == 37
-    assert code.count("enabled: !root.") == 37
+    assert code.count("enabled: !root.") == 37 + sum(INPUTS_PER_FLAG.values())
+    assert sum(INPUTS_PER_FLAG.values()) == 25
     for flag, buttons in BUTTONS_PER_FLAG.items():
-        assert code.count(f"enabled: !root.{flag}") == buttons
+        assert code.count(f"enabled: !root.{flag}") == buttons + INPUTS_PER_FLAG.get(
+            flag, 0
+        )
         assert code.count(f"if (root.{flag}) return") == buttons
         assert code.count(f"root.{flag} = true") == buttons
         assert code.count(f"root.{flag} = false") == buttons
@@ -103,8 +120,8 @@ def test_confirm_buttons_share_card_flag_and_close_after_call():
 
 def test_fingerprint_toggles_stay_unguarded():
     code = _code(_read(SECTION))
-    # 两处指纹开关只翻本地展示位、不调桥接，不进守卫；按钮总数 37 已在
-    # 上一测试中锁死（多一个 enabled 绑定即失败），此处再锁开关本体未动。
+    # 两处指纹开关只翻本地展示位、不调桥接，不进守卫；enabled 绑定总数 62
+    # 已在上一测试中锁死（多一个 enabled 绑定即失败），此处再锁开关本体未动。
     assert (
         "dailyExportLedgerFullFingerprint = !dailyExportLedgerFullFingerprint" in code
     )

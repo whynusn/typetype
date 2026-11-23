@@ -70,7 +70,8 @@ def test_upload_page_composes_all_components():
     ):
         assert component in code, f"missing {component}"
     assert 'title: qsTr("导入文本")' in code
-    # 手动输入字数上限 10000 由页面持有、三处组件以绑定传入。
+    # 手动输入字数上限 10000 由页面持有、两处组件以绑定传入（内容显示区 +
+    # 提交校验；内容卡 ADR-458 起不再接收，见 test_content_card_emits_import_request）。
     assert "property int maxContentLength: 10000" in code
 
 

@@ -130,8 +130,14 @@ class TestQmlParamsPanel:
 
     def test_spinbox_ranges_and_defaults(self):
         source = _code(SECTION)
+        # id 与 from 之间允许插行：ADR-458 I15b 起每输入带同名 objectName
+        # 与本卡标志禁用绑定（objectName / enabled 各一行）；范围与缺省值
+        # 的断言本身不变。
         top = re.search(
-            r"id: reportTopNSpinBox\s+from: (\d+)\s+to: (\d+)\s+value: (\d+)",
+            r"id: reportTopNSpinBox\s+"
+            r"(?:objectName: \"reportTopNSpinBox\"\s+)?"
+            r"(?:enabled: !root\.reportBusy\s+)?"
+            r"from: (\d+)\s+to: (\d+)\s+value: (\d+)",
             source,
         )
         assert top is not None
@@ -141,7 +147,10 @@ class TestQmlParamsPanel:
             10,
         )
         min_count = re.search(
-            r"id: reportMinCountSpinBox\s+from: (\d+)\s+to: (\d+)\s+value: (\d+)",
+            r"id: reportMinCountSpinBox\s+"
+            r"(?:objectName: \"reportMinCountSpinBox\"\s+)?"
+            r"(?:enabled: !root\.reportBusy\s+)?"
+            r"from: (\d+)\s+to: (\d+)\s+value: (\d+)",
             source,
         )
         assert min_count is not None

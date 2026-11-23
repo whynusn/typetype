@@ -36,10 +36,9 @@ FluentPage {
     }
 
     // 内容（见 upload/UploadContentCard.qml，Phase 4-part38）：
-    // 内容卡片整体迁入组件；字数上限由页面传入，导入点击走信号，
-    // 页面负责调文件选择对话框。
+    // 内容卡片整体迁入组件；导入点击走信号，页面负责调文件选择对话框。
+    // 字数上限不在本卡（ADR-458），由内容显示区与提交校验持有。
     UploadContentCard {
-        maxContentLength: uploadPage.maxContentLength
         onImportRequested: {
             if (appBridge) appBridge.openTextFileDialog();
         }

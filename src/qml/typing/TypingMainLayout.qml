@@ -229,16 +229,21 @@ Item {
                             // ADR-452（R4 第三遍，I18b）：拖动柄进 Tab 链——
                             // 此前纯鼠标拖动，键盘用户够不到高度调节；现上 /
                             // 下键按一行行高调高度（行高为 0 时退 10px），
-                            // 鼠标点柄同步键盘焦点（ADR-449 I4 同款）。
+                            // Shift 按住时步长 ×5（ADR-458 I18b 加速：从默认
+                            // 4 行调到上限不再需要按几十次，拖动仍是连续
+                            // 调节的快路）；鼠标点柄同步键盘焦点（ADR-449
+                            // I4 同款）。
                             activeFocusOnTab: true
                             Keys.onUpPressed: function(event) {
-                                root.setUpperPaneHeight(root.upperPaneHeight
-                                    - (root.lineHeight > 0 ? root.lineHeight : 10))
+                                var step = (root.lineHeight > 0 ? root.lineHeight : 10)
+                                    * (event.modifiers & Qt.ShiftModifier ? 5 : 1)
+                                root.setUpperPaneHeight(root.upperPaneHeight - step)
                                 event.accepted = true
                             }
                             Keys.onDownPressed: function(event) {
-                                root.setUpperPaneHeight(root.upperPaneHeight
-                                    + (root.lineHeight > 0 ? root.lineHeight : 10))
+                                var step = (root.lineHeight > 0 ? root.lineHeight : 10)
+                                    * (event.modifiers & Qt.ShiftModifier ? 5 : 1)
+                                root.setUpperPaneHeight(root.upperPaneHeight + step)
                                 event.accepted = true
                             }
 

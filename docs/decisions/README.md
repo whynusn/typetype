@@ -472,6 +472,7 @@
 | 455 | [“布局自己会说话”新主线——载文中心六 tab 盘点 + R4 第一遍（功能确认）](./455-no-labels-inventory-hub-pass1.md) | 2026-11-24 | accepted |
 | 456 | [“布局自己会说话”新主线——载文中心六 tab R4 第二遍（删文字 + 改布局表达）](./456-no-labels-pass2-ui-hub.md) | 2026-11-24 | accepted |
 | 457 | [“布局自己会说话”新主线——载文中心 R4 第三遍（交互收口）](./457-no-labels-pass3-interaction-hub.md) | 2026-11-24 | accepted |
+| 458 | [“布局自己会说话”新主线——R4 第三遍剩余遗留收口（I15b 参数输入禁用 + I18(b) Shift 加速 + 内容卡死属性清理）](./458-no-labels-pass3-leftover-closeout.md) | 2026-11-24 | accepted |
 
 ---
 

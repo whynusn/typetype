@@ -246,6 +246,12 @@ ColumnLayout {
     // 转圈（ADR-451 I14 同款）；调用经 Qt.callLater 递延一帧，调用返回
     // 即清标志——成功 / 失败 / 对话框取消三路都在调用返回内收口，不另
     // 走信号清标志（对话框取消不发信号，信号清会留标志卡死）。
+    // ADR-458（R4 第三遍，I15b）：同卡参数输入（SpinBox / TextField，
+    // 共 25 个）绑同一标志禁用——调用已在 callLater 内取值，一帧窗口
+    // 内改值不影响本次调用，但进行中可编辑会误导用户以为能改本次
+    // 参数；禁用只跟标志走，不另加状态。无参数的卡（快照 / 恢复 /
+    // 账本 / 回执）无输入可绑；两处纯本地指纹开关同 ADR-452 一样
+    // 不进守卫。
     property bool snapshotBusy: false
     property bool snapshotImportBusy: false
     property bool snapshotRestoreBusy: false
@@ -574,6 +580,8 @@ ColumnLayout {
 
                 SpinBox {
                     id: dailyDetailDaysSpinBox
+                    objectName: "dailyDetailDaysSpinBox"
+                    enabled: !root.dailyDetailBusy
                     from: 1
                     to: 365
                     value: 30
@@ -741,6 +749,8 @@ ColumnLayout {
 
                 TextField {
                     id: dailyDetailDeleteStartDayTextField
+                    objectName: "dailyDetailDeleteStartDayTextField"
+                    enabled: !root.dailyDetailDeleteBusy
                     implicitWidth: 160
                     placeholderText: qsTr("YYYY-MM-DD")
                 }
@@ -752,6 +762,8 @@ ColumnLayout {
 
                 TextField {
                     id: dailyDetailDeleteEndDayTextField
+                    objectName: "dailyDetailDeleteEndDayTextField"
+                    enabled: !root.dailyDetailDeleteBusy
                     implicitWidth: 160
                     placeholderText: qsTr("YYYY-MM-DD")
                 }
@@ -819,6 +831,8 @@ ColumnLayout {
 
                 TextField {
                     id: dailyRangeSummaryStartDayTextField
+                    objectName: "dailyRangeSummaryStartDayTextField"
+                    enabled: !root.dailyRangeSummaryBusy
                     implicitWidth: 160
                     placeholderText: qsTr("YYYY-MM-DD")
                 }
@@ -830,6 +844,8 @@ ColumnLayout {
 
                 TextField {
                     id: dailyRangeSummaryEndDayTextField
+                    objectName: "dailyRangeSummaryEndDayTextField"
+                    enabled: !root.dailyRangeSummaryBusy
                     implicitWidth: 160
                     placeholderText: qsTr("YYYY-MM-DD")
                 }
@@ -919,6 +935,8 @@ ColumnLayout {
 
                 TextField {
                     id: dailyRangeRankingStartDayTextField
+                    objectName: "dailyRangeRankingStartDayTextField"
+                    enabled: !root.dailyRangeRankingBusy
                     implicitWidth: 160
                     placeholderText: qsTr("YYYY-MM-DD")
                 }
@@ -930,6 +948,8 @@ ColumnLayout {
 
                 TextField {
                     id: dailyRangeRankingEndDayTextField
+                    objectName: "dailyRangeRankingEndDayTextField"
+                    enabled: !root.dailyRangeRankingBusy
                     implicitWidth: 160
                     placeholderText: qsTr("YYYY-MM-DD")
                 }
@@ -945,6 +965,8 @@ ColumnLayout {
 
                 SpinBox {
                     id: dailyRangeRankingTopNSpinBox
+                    objectName: "dailyRangeRankingTopNSpinBox"
+                    enabled: !root.dailyRangeRankingBusy
                     from: 1
                     to: 50
                     value: 10
@@ -957,6 +979,8 @@ ColumnLayout {
 
                 SpinBox {
                     id: dailyRangeRankingMinCountSpinBox
+                    objectName: "dailyRangeRankingMinCountSpinBox"
+                    enabled: !root.dailyRangeRankingBusy
                     from: 1
                     to: 100
                     value: 5
@@ -1118,6 +1142,8 @@ ColumnLayout {
 
                 TextField {
                     id: dailyRangeComparisonBaseStartDayTextField
+                    objectName: "dailyRangeComparisonBaseStartDayTextField"
+                    enabled: !root.dailyRangeComparisonBusy
                     implicitWidth: 160
                     placeholderText: qsTr("YYYY-MM-DD")
                 }
@@ -1129,6 +1155,8 @@ ColumnLayout {
 
                 TextField {
                     id: dailyRangeComparisonBaseEndDayTextField
+                    objectName: "dailyRangeComparisonBaseEndDayTextField"
+                    enabled: !root.dailyRangeComparisonBusy
                     implicitWidth: 160
                     placeholderText: qsTr("YYYY-MM-DD")
                 }
@@ -1144,6 +1172,8 @@ ColumnLayout {
 
                 TextField {
                     id: dailyRangeComparisonCompareStartDayTextField
+                    objectName: "dailyRangeComparisonCompareStartDayTextField"
+                    enabled: !root.dailyRangeComparisonBusy
                     implicitWidth: 160
                     placeholderText: qsTr("YYYY-MM-DD")
                 }
@@ -1155,6 +1185,8 @@ ColumnLayout {
 
                 TextField {
                     id: dailyRangeComparisonCompareEndDayTextField
+                    objectName: "dailyRangeComparisonCompareEndDayTextField"
+                    enabled: !root.dailyRangeComparisonBusy
                     implicitWidth: 160
                     placeholderText: qsTr("YYYY-MM-DD")
                 }
@@ -1170,6 +1202,8 @@ ColumnLayout {
 
                 SpinBox {
                     id: dailyRangeComparisonTopNSpinBox
+                    objectName: "dailyRangeComparisonTopNSpinBox"
+                    enabled: !root.dailyRangeComparisonBusy
                     from: 1
                     to: 50
                     value: 10
@@ -1182,6 +1216,8 @@ ColumnLayout {
 
                 SpinBox {
                     id: dailyRangeComparisonMinCountSpinBox
+                    objectName: "dailyRangeComparisonMinCountSpinBox"
+                    enabled: !root.dailyRangeComparisonBusy
                     from: 1
                     to: 100
                     value: 5
@@ -1333,6 +1369,8 @@ ColumnLayout {
 
                 TextField {
                     id: dailyCharHistoryCharTextField
+                    objectName: "dailyCharHistoryCharTextField"
+                    enabled: !root.dailyCharHistoryBusy
                     implicitWidth: 80
                     maximumLength: 1
                     placeholderText: qsTr("单个字")
@@ -1345,6 +1383,8 @@ ColumnLayout {
 
                 TextField {
                     id: dailyCharHistoryStartDayTextField
+                    objectName: "dailyCharHistoryStartDayTextField"
+                    enabled: !root.dailyCharHistoryBusy
                     implicitWidth: 160
                     placeholderText: qsTr("YYYY-MM-DD")
                 }
@@ -1356,6 +1396,8 @@ ColumnLayout {
 
                 TextField {
                     id: dailyCharHistoryEndDayTextField
+                    objectName: "dailyCharHistoryEndDayTextField"
+                    enabled: !root.dailyCharHistoryBusy
                     implicitWidth: 160
                     placeholderText: qsTr("YYYY-MM-DD")
                 }
@@ -1714,6 +1756,8 @@ ColumnLayout {
 
                 SpinBox {
                     id: reportTopNSpinBox
+                    objectName: "reportTopNSpinBox"
+                    enabled: !root.reportBusy
                     from: 1
                     to: 50
                     value: 10
@@ -1731,6 +1775,8 @@ ColumnLayout {
 
                 SpinBox {
                     id: reportMinCountSpinBox
+                    objectName: "reportMinCountSpinBox"
+                    enabled: !root.reportBusy
                     from: 1
                     to: 100
                     value: 5
@@ -1872,6 +1918,8 @@ ColumnLayout {
 
                 SpinBox {
                     id: dailyTrendDaysSpinBox
+                    objectName: "dailyTrendDaysSpinBox"
+                    enabled: !root.dailyTrendBusy
                     from: 1
                     to: 90
                     value: 30
@@ -1893,6 +1941,8 @@ ColumnLayout {
 
                 TextField {
                     id: dailyTrendEndDayTextField
+                    objectName: "dailyTrendEndDayTextField"
+                    enabled: !root.dailyTrendBusy
                     implicitWidth: 160
                     placeholderText: qsTr("YYYY-MM-DD，留空为今天")
                 }
@@ -2078,6 +2128,8 @@ ColumnLayout {
 
                 SpinBox {
                     id: dailyRankingTopNSpinBox
+                    objectName: "dailyRankingTopNSpinBox"
+                    enabled: !root.dailyRankingBusy
                     from: 1
                     to: 50
                     value: 10
@@ -2090,6 +2142,8 @@ ColumnLayout {
 
                 SpinBox {
                     id: dailyRankingMinCountSpinBox
+                    objectName: "dailyRankingMinCountSpinBox"
+                    enabled: !root.dailyRankingBusy
                     from: 1
                     to: 100
                     value: 5
@@ -2106,6 +2160,8 @@ ColumnLayout {
 
                 TextField {
                     id: dailyRankingDayTextField
+                    objectName: "dailyRankingDayTextField"
+                    enabled: !root.dailyRankingBusy
                     implicitWidth: 160
                     placeholderText: qsTr("YYYY-MM-DD，留空为今天")
                 }

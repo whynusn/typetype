@@ -2,11 +2,11 @@ schema: ui-probe/scenario@1
 name: app-typing-resize-handle-keyboard
 description: >-
   ADR-452（R4 第三遍，I18b）：上 pane 高度拖动柄键盘等价——柄进 Tab 链，
-  上 / 下键按一行行高调高度；焦点环是分隔线上 3px 主色带。柄先经
-  forceActiveFocus 获焦（真实 Tab 顺序由静态契约锁死 activeFocusOnTab；
-  离屏组件模式 activeFocus 恒 false 的同款限制，见
-  component-list-panel-keyboard）。高度先置 200（缺省行高约 60，上限
-  600、下限约 120，200 上下一步都不触钳制）。
+  上 / 下键按一行行高调高度；焦点环是分隔线上 3px 主色带。ADR-458
+  I18b 加速：Shift 按住时步长 ×5。柄先经 forceActiveFocus 获焦（真实
+  Tab 顺序由静态契约锁死 activeFocusOnTab；离屏组件模式 activeFocus
+  恒 false 的同款限制，见 component-list-panel-keyboard）。高度先置
+  200（缺省行高约 60，上限 600、下限约 120，200 上下一步都不触钳制）。
 mode: app
 wait_ms: 800
 steps:
@@ -44,6 +44,28 @@ steps:
   - name: Up → 高度回到 200
     action: key
     key: Up
+
+  - action: assert
+    find: {objectName: typingMainLayout}
+    expect:
+      prop_equals: {upperPaneHeight: 200}
+
+  - name: Shift+Down → 高度增加五行（ADR-458 I18b 加速）
+    action: key
+    key: Down
+    modifiers: [Shift]
+
+  - action: assert
+    find: {objectName: typingMainLayout}
+    expect:
+      # 200 + 5 行高；行高约 70（ADR-452 实测 Down 一步 200 → 269.78），
+      # 5 步约 349，取 400 为下界（行高 > 40 即成立），上限 600 不触钳制。
+      prop_gt: {upperPaneHeight: 400}
+
+  - name: Shift+Up → 高度回到 200
+    action: key
+    key: Up
+    modifiers: [Shift]
 
   - action: assert
     find: {objectName: typingMainLayout}

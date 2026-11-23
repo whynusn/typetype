@@ -89,7 +89,9 @@ def test_title_card_forwards_title_text():
 def test_content_card_emits_import_request():
     code = _code(_read(CONTENT_CARD))
     assert "SettingCard {" in code
-    assert "property int maxContentLength: 10000" in code
+    # ADR-458：本卡自始不使用 maxContentLength（上限由内容显示区与提交
+    # 校验持有），属性已删、页面不再传入；只剩注释里一句权属说明。
+    assert "property int maxContentLength" not in code
     assert "signal importRequested()" in code
     assert 'title: qsTr("内容")' in code
     assert 'icon.name: "ic_fluent_document_text_20_regular"' in code
