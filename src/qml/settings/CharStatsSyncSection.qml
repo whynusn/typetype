@@ -1,4 +1,5 @@
 import QtQuick 2.15
+import QtQuick.Controls 2.15 as QQC
 import QtQuick.Layouts 1.15
 import RinUI
 import "../components"
@@ -1818,9 +1819,20 @@ ColumnLayout {
         id: restoreConfirmDialog
         title: qsTr("确认恢复字符统计？")
         modal: true
+        // HCI H9（ADR-433）：打开即获焦点——键盘用户不用先点框内控件
+        // 就能 Tab 进对话框、Esc 关对话框（见下 closePolicy；ADR-448 补三件套）。
+        focus: true
+        // HCI H9（ADR-433）：RinUI Dialog 默认 closePolicy 是 NoAutoClose，
+        // Esc 不关窗；Dialog 是 Popup 不是 Item，不能直接挂 Keys；
+        // Esc 只靠 closePolicy + 内容根的 Keys 兜底。
+        closePolicy: QQC.Popup.CloseOnEscape
         width: 420
 
         contentItem: ColumnLayout {
+            // ADR-448（R4 第三遍，I1）：Esc 关窗兜底——closePolicy 只在
+            // 对话框本身获焦时生效；框内控件获焦时按 Esc，事件经冒泡到达
+            // 内容根（Item，可挂 Keys），在这里关窗（H9 同款）。
+            Keys.onEscapePressed: function(event) { restoreConfirmDialog.close(); event.accepted = true }
             spacing: 12
 
             Text {
@@ -1874,9 +1886,20 @@ ColumnLayout {
         id: dailyDetailConfirmDialog
         title: qsTr("确认导入按日明细？")
         modal: true
+        // HCI H9（ADR-433）：打开即获焦点——键盘用户不用先点框内控件
+        // 就能 Tab 进对话框、Esc 关对话框（见下 closePolicy；ADR-448 补三件套）。
+        focus: true
+        // HCI H9（ADR-433）：RinUI Dialog 默认 closePolicy 是 NoAutoClose，
+        // Esc 不关窗；Dialog 是 Popup 不是 Item，不能直接挂 Keys；
+        // Esc 只靠 closePolicy + 内容根的 Keys 兜底。
+        closePolicy: QQC.Popup.CloseOnEscape
         width: 420
 
         contentItem: ColumnLayout {
+            // ADR-448（R4 第三遍，I1）：Esc 关窗兜底——closePolicy 只在
+            // 对话框本身获焦时生效；框内控件获焦时按 Esc，事件经冒泡到达
+            // 内容根（Item，可挂 Keys），在这里关窗（H9 同款）。
+            Keys.onEscapePressed: function(event) { dailyDetailConfirmDialog.close(); event.accepted = true }
             spacing: 12
 
             Text {
@@ -1933,9 +1956,20 @@ ColumnLayout {
         id: dailyDetailRestoreConfirmDialog
         title: qsTr("确认恢复按日明细？")
         modal: true
+        // HCI H9（ADR-433）：打开即获焦点——键盘用户不用先点框内控件
+        // 就能 Tab 进对话框、Esc 关对话框（见下 closePolicy；ADR-448 补三件套）。
+        focus: true
+        // HCI H9（ADR-433）：RinUI Dialog 默认 closePolicy 是 NoAutoClose，
+        // Esc 不关窗；Dialog 是 Popup 不是 Item，不能直接挂 Keys；
+        // Esc 只靠 closePolicy + 内容根的 Keys 兜底。
+        closePolicy: QQC.Popup.CloseOnEscape
         width: 420
 
         contentItem: ColumnLayout {
+            // ADR-448（R4 第三遍，I1）：Esc 关窗兜底——closePolicy 只在
+            // 对话框本身获焦时生效；框内控件获焦时按 Esc，事件经冒泡到达
+            // 内容根（Item，可挂 Keys），在这里关窗（H9 同款）。
+            Keys.onEscapePressed: function(event) { dailyDetailRestoreConfirmDialog.close(); event.accepted = true }
             spacing: 12
 
             Text {
@@ -1975,9 +2009,20 @@ ColumnLayout {
         id: dailyDetailDeleteConfirmDialog
         title: qsTr("确认删除按日明细？")
         modal: true
+        // HCI H9（ADR-433）：打开即获焦点——键盘用户不用先点框内控件
+        // 就能 Tab 进对话框、Esc 关对话框（见下 closePolicy；ADR-448 补三件套）。
+        focus: true
+        // HCI H9（ADR-433）：RinUI Dialog 默认 closePolicy 是 NoAutoClose，
+        // Esc 不关窗；Dialog 是 Popup 不是 Item，不能直接挂 Keys；
+        // Esc 只靠 closePolicy + 内容根的 Keys 兜底。
+        closePolicy: QQC.Popup.CloseOnEscape
         width: 420
 
         contentItem: ColumnLayout {
+            // ADR-448（R4 第三遍，I1）：Esc 关窗兜底——closePolicy 只在
+            // 对话框本身获焦时生效；框内控件获焦时按 Esc，事件经冒泡到达
+            // 内容根（Item，可挂 Keys），在这里关窗（H9 同款）。
+            Keys.onEscapePressed: function(event) { dailyDetailDeleteConfirmDialog.close(); event.accepted = true }
             spacing: 12
 
             Text {

@@ -14,6 +14,7 @@ import RinUI
  */
 Frame {
     id: root
+    objectName: "textSourceListPanel"
 
     // ---- 输入 ----
     property string title: qsTr("列表")
@@ -130,6 +131,7 @@ Frame {
 
         ListView {
             id: listView
+            objectName: "textSourceListView"
             Layout.fillWidth: true
             Layout.fillHeight: true
             clip: true
@@ -170,12 +172,31 @@ Frame {
                 }
             }
 
-            // 错误态（非空时盖掉列表内容：错误文案 + 重试）
+            Text {
+                anchors.centerIn: parent
+                width: parent.width - 24
+                typography: Typography.Body
+                color: Theme.currentTheme.colors.textSecondaryColor
+                text: root.emptyText
+                horizontalAlignment: Text.AlignHCenter
+                visible: listModel.count === 0 && root.errorText.length === 0 && !root.loading
+                wrapMode: Text.WordWrap
+            }
+        }
+
+        // ADR-448（R4 第三遍，I7）：错误块移出 ListView——此前它是 ListView
+        // 的子项，而 ListView 在 errorText 非空时整体隐藏，错态 + 重试按钮
+        // 永不渲染（ADR-445 T14 例外保留的「错误行 + 重试」在 UI 上不存在）；
+        // 现与列表平级：错时列表隐藏、错误块居中显示，重试按钮在 Tab 链内。
+        Item {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            visible: root.errorText.length > 0
+
             ColumnLayout {
                 anchors.centerIn: parent
                 width: parent.width - 24
                 spacing: 10
-                visible: root.errorText.length > 0
 
                 Text {
                     Layout.fillWidth: true
@@ -187,22 +208,13 @@ Frame {
                 }
 
                 Button {
+                    id: errorRetryButton
+                    objectName: "listErrorRetryButton"
                     Layout.alignment: Qt.AlignHCenter
                     text: qsTr("重试")
                     icon.name: "ic_fluent_arrow_sync_20_regular"
                     onClicked: root.refreshRequested()
                 }
-            }
-
-            Text {
-                anchors.centerIn: parent
-                width: parent.width - 24
-                typography: Typography.Body
-                color: Theme.currentTheme.colors.textSecondaryColor
-                text: root.emptyText
-                horizontalAlignment: Text.AlignHCenter
-                visible: listModel.count === 0 && root.errorText.length === 0 && !root.loading
-                wrapMode: Text.WordWrap
             }
         }
     }

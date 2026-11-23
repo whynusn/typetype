@@ -182,7 +182,7 @@ class TestComparisonDeltaInvariants:
         assert [e["ch"] for e in merged] == ["的", "他"]
         max_abs = max(abs(e["deltaErrorRate"]) for e in merged)
         # 对称轴与高度公式与组件同款：轴底 5、1.15 裕度；高度
-        # 30 + 行数 * 26，空榜 44，不固定 212。
+        # 30 + 行数 * 26，空榜 0，不固定 212（S16，ADR-448）。
         assert max(5, math.ceil(max_abs * 1.15)) == 69
         assert 30 + len(merged) * 26 == 82
         assert max(5, math.ceil(0.0 * 1.15)) == 5
@@ -315,13 +315,14 @@ class TestQmlDeltaClosureWiring:
         )
         assert "Math.min(100" not in text
         assert (
-            "property int preferredChartHeight: hasData ? 30 + displayEntries.length * rowHeight : 44"
+            "property int preferredChartHeight: hasData ? 30 + displayEntries.length * rowHeight : 0"
             in text
         )
-        # 单行同时给出两端点与差值；空榜只显示占位文案，不画空轴。
+        # 单行同时给出两端点与差值；空榜不画空轴、不显示占位文案，
+        # 组件整体不占位（S16，ADR-448）；原空态句已移入组件根部注释。
         assert "Number(modelData.baseErrorRate).toFixed(1)" in text
         assert "Number(modelData.compareErrorRate).toFixed(1)" in text
-        assert "visible: !hasData" in text
+        assert "visible: hasData" in text
         qmldir = QMLDIR.read_text(encoding="utf-8")
         assert (
             "DailyRangeComparisonDeltaChart 254.0 DailyRangeComparisonDeltaChart.qml"

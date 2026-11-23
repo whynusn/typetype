@@ -29,9 +29,15 @@ import RinUI
 //     错误率图的轴底同款，1.15 裕度与各图同款；百分点差值没有
 //     100 上限（差值本身不超 100，但裕度可超 100，那只是留白，
 //     不是声称差值能超 100）；
-//   - 空榜（两榜皆空）时不画空轴，显示与文本区同款“暂无达标字”
-//     占位，明确“无变化字”而不是“差值为 0”。
+//   - 空榜（两榜皆空）时不画空轴、不显示占位文案（S16，ADR-448），
+//     组件整体不占位；下方变化榜文本明细仍有“暂无达标字”短句，
+//     明确“无变化字”而不是“差值为 0”。
 Item {
+    // 空态塌陷（S16，ADR-448）：两榜皆空时不画空轴；原空态句
+    // 「暂无达标字（需两区间均达标且错误率有变化）」已删，本组件
+    // 整体不占位；空态由下方变化榜文本明细承接；delta 为 0 的字
+    // 本就不进两榜。
+    visible: hasData
     // 输入：Adapter charStatsDailyRangeComparisonLoaded 的两榜列表，
     // 每项含 ch / baseErrorRate / compareErrorRate / deltaErrorRate
     // （与 build_daily_range_comparison 榜单条目同口径）。本组件只读
@@ -69,8 +75,8 @@ Item {
     // 对称轴：正负同量程，零线居中；轴底 5 百分点，1.15 裕度。
     property real axisMax: Math.max(5, Math.ceil(maxAbsDelta * 1.15))
     // 调用方绑定的高度：图例行约 30（含间距）+ 每行 rowHeight；空榜
-    // 只留一行占位高度，不画空轴。
-    property int preferredChartHeight: hasData ? 30 + displayEntries.length * rowHeight : 44
+    // 0 高，不占位，不画空轴（S16，ADR-448）。
+    property int preferredChartHeight: hasData ? 30 + displayEntries.length * rowHeight : 0
 
     Column {
         anchors.fill: parent
@@ -169,14 +175,5 @@ Item {
             }
         }
 
-        // 无数据占位（已加载但两榜皆空时）：不画空轴。
-        Text {
-            width: parent.width
-            horizontalAlignment: Text.AlignHCenter
-            typography: Typography.Caption
-            color: Theme.currentTheme.colors.textSecondaryColor
-            visible: !hasData
-            text: qsTr("暂无达标字（需两区间均达标且错误率有变化）")
-        }
     }
 }

@@ -26,6 +26,10 @@ import "../components"
 //   - 全是占位天（无有记录天）时不画空轴，显示与文本区同款占位
 //     文案，明确“无点可画”而不是“错误率为 0”。
 Item {
+    // 空态塌陷（S16，ADR-448）：无有记录天时不画空轴；原空态句
+    // 「暂无有记录天，折线图无点可画（无记录天不画成 0%）」已删，本组件整体不占位；空态由下方逐日文本
+    // 明细的「暂无轨迹」短句承接（S15 保留）。
+    visible: hasData
     // 输入：Adapter charStatsDailyCharHistoryLoaded 的 series 列表，
     // 每项含 day / errorRate / hasRecord（与 build_daily_char_history
     // 单日项同口径）。本组件只读 errorRate 与 hasRecord，不碰
@@ -207,14 +211,5 @@ Item {
             }
         }
 
-        Text {
-            Layout.fillWidth: true
-            Layout.leftMargin: 16
-            wrapMode: Text.WordWrap
-            visible: !hasData
-            typography: Typography.Caption
-            color: Theme.currentTheme.colors.textSecondaryColor
-            text: qsTr("暂无有记录天，折线图无点可画（无记录天不画成 0%）")
-        }
     }
 }

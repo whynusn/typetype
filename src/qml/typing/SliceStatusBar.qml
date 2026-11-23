@@ -5,10 +5,12 @@
 import QtQuick 2.15
 import QtQuick.Controls 2.15 as QQC
 import QtQuick.Layouts 1.15
+import QtQuick.Window 2.15
 import RinUI
 
 Rectangle {
     id: root
+    objectName: "sliceStatusBar"
 
     // 展示属性（调用方从 TypingSliceStatus 派生后传入）
     property string primaryText: ""
@@ -23,6 +25,53 @@ Rectangle {
     signal prevSliceRequested
     signal randomSliceRequested
     signal nextSliceRequested
+
+    // ADR-448（R4 第三遍，I5）：导航按钮禁用时焦点回落——焦点正落在其上
+    // 的按钮被禁用时，把焦点交给仍可用的导航按钮（顺序：下一段 → 上一段
+    // → 随机段；都不行时不抢焦点，由调用方决定去向）。
+    function _focusNextNavButton(fromButton) {
+        if (fromButton !== nextSliceButton && nextSliceButton.enabled) {
+            nextSliceButton.forceActiveFocus()
+            return
+        }
+        if (fromButton !== prevSliceButton && prevSliceButton.enabled) {
+            prevSliceButton.forceActiveFocus()
+            return
+        }
+        if (fromButton !== randomSliceButton && randomSliceButton.enabled)
+            randomSliceButton.forceActiveFocus()
+    }
+
+    // ADR-448（R4 第三遍，I5 修正）：失能瞬间 Qt 已先清掉按钮焦点——
+    // onEnabledChanged 里 live 的 activeFocus 恒为 false（实测探针：
+    // 点「上一段」回第 1 段，焦点先于 onEnabledChanged 被清掉），所以
+    // 交接不能在失能当下看 activeFocus。改成下一帧再判：焦点若仍落在
+    // 状态条的祖先上（含页面根 QQuickRootItem "Main"，即无家可归），
+    // 才回落到仍可用的导航按钮；焦点已有去处（用户已走开 / 在输入区 /
+    // 在对话框里）时不抢；按钮其间又恢复可用时焦点回它。
+    function _refocusAfterDisable(fromButton) {
+        if (fromButton.enabled) {
+            fromButton.forceActiveFocus()
+            return
+        }
+        if (!root._focusIsHomeless()) return
+        root._focusNextNavButton(fromButton)
+    }
+
+    // 焦点是否无家可归：activeFocusItem 为空，或落在状态条的祖先链上
+    // （页面根 / 窗口内容根等容器，不是可交互控件）。
+    function _focusIsHomeless() {
+        var win = Window.window
+        if (!win) return false
+        var item = win.activeFocusItem
+        if (!item) return true
+        var node = root.parent
+        while (node) {
+            if (node === item) return true
+            node = node.parent
+        }
+        return false
+    }
 
     radius: 8
     color: Theme.currentTheme ? Theme.currentTheme.colors.cardColor : Utils.fallbackSurfaceColor
@@ -90,23 +139,36 @@ Rectangle {
 
         // S32（ADR-447）：快捷键后缀即发现机制——手动换段说明弹窗已删，
         // Ctrl+O/P/R 的去向改由这三个按钮表达（同工具栏 [C^D] 等）。
+        // ADR-448（R4 第三遍，I5）：只禁用不消失——到首段 / 末段按钮直接
+        // 消失时焦点滑到页面根（ADR-439 I4 同款）；禁用态仍占位，焦点在
+        // 其上的按钮被禁用时回落到仍可用的导航按钮（见 _focusNextNavButton）。
         Button {
+            id: prevSliceButton
             text: "\u2190 " + qsTr("上一段[C^O]")
             enabled: root.sliceIndex > 1
-            visible: enabled
+            onEnabledChanged: {
+                if (!enabled) Qt.callLater(function() { root._refocusAfterDisable(prevSliceButton) })
+            }
             onClicked: root.prevSliceRequested()
         }
 
         Button {
+            id: randomSliceButton
             text: qsTr("随机段[C^R]")
             enabled: root.sliceMode
+            onEnabledChanged: {
+                if (!enabled) Qt.callLater(function() { root._refocusAfterDisable(randomSliceButton) })
+            }
             onClicked: root.randomSliceRequested()
         }
 
         Button {
+            id: nextSliceButton
             text: qsTr("下一段[C^P]") + " \u2192"
             enabled: root.sliceIndex < root.totalSliceCount
-            visible: enabled
+            onEnabledChanged: {
+                if (!enabled) Qt.callLater(function() { root._refocusAfterDisable(nextSliceButton) })
+            }
             onClicked: root.nextSliceRequested()
         }
     }

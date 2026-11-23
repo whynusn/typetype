@@ -51,6 +51,12 @@ Item {
     signal historyRecordUpdated(var newRecord)
     signal typingEnded
 
+    // ADR-448（R4 第三遍，I9）：AI 生成结束转发（调用方做焦点回归）——
+    // 生成一开始下 pane 整个禁用，焦点当场滑走；生成结束时页面接信号
+    // 把焦点送回下 pane 输入区。只在页面活跃时转发（与结束 / 历史同款
+    // active 守卫），生成在别的页面结束时不抢焦点。
+    signal aiTextLoadingFinished
+
     // 载文结果接线：无开关，始终处理（见文件头 readOnly 原因）。
     Connections {
         target: root.bridge
@@ -91,6 +97,13 @@ Item {
 
         function onTypingEnded() {
             root.typingEnded();
+        }
+
+        // ADR-448（R4 第三遍，I9）：AI 生成结束只转发“结束”一刻（由真变
+        // 假）；生成开始不转发，页面不做任何事。
+        function onAiTextLoadingChanged() {
+            if (root.bridge && !root.bridge.aiTextLoading)
+                root.aiTextLoadingFinished();
         }
     }
 }

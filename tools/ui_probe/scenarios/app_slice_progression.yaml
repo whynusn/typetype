@@ -133,6 +133,36 @@ steps:
     expect:
       prop_equals: {charNum: "0/10"}
 
+  # ADR-448 I5：点「上一段」回到第 1 段时上一段按钮失能，焦点不应掉到
+  # 页面根——回落到下一段按钮。这里是真实窗口（app 模式），onEnabledChanged
+  # 里的 activeFocus 条件才能被验证；组件模式离屏无窗口测不了（见
+  # component-slice-status-focus.yaml 说明）。点击本身先给按钮焦点
+  # （Driver.click 调 forceActiveFocus），再触发段切换失能。
+  - name: 点上一段回第 1 段
+    action: click
+    find: {text_equals: "← 上一段[C^O]"}
+
+  - name: 段号回到 1
+    action: assert
+    timeout_ms: 3000
+    find: {context: appBridge}
+    expect:
+      prop_equals: {sliceIndex: 1}
+
+  - name: 上一段按钮失能但仍在
+    action: assert
+    find: {text_equals: "← 上一段[C^O]"}
+    expect:
+      visible: true
+      enabled: false
+
+  - name: 焦点已落到下一段（未掉到页面根）
+    action: assert
+    timeout_ms: 5000
+    find: {text_equals: "下一段[C^P] →"}
+    expect:
+      prop_true: [activeFocus]
+
   - name: 全程无 QML 噪声
     action: assert
     find: {context: appBridge}

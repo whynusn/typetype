@@ -19,8 +19,8 @@ ADR-202 有意不给变化榜画柱状图：差值量纲为带符号百分点（
   1.15 裕度与各图同款；百分点差值无 100 上限（裕度可超 100，那
   只是留白，不是声称差值能超 100）；
 - 高度随行数算出：preferredChartHeight = 30 + 行数 * 26，空榜为
-  44，不固定 212（榜单字数 1–50，两榜合计行数不定，固定高度会
-  截断）；空榜不画空轴，只显示“暂无达标字”占位；
+  0，不占位，不固定 212（榜单字数 1–50，两榜合计行数不定，固定高度会
+  截断）；空榜不画空轴、不显示占位文案，组件整体不占位（S16，ADR-448）；
 - 设置页接线与既有榜单卡同款：Loaded 赋值两榜列表 / Failed 清空，
   导出失败只改状态行、不碰已展示图；发散图在总量差之后、变化榜
   文本明细之前，共享 dailyRangeComparisonLoaded 门控与同一
@@ -165,13 +165,14 @@ class TestDeltaChartComponent:
         assert "Number(modelData.baseErrorRate).toFixed(1)" in text
         assert "Number(modelData.compareErrorRate).toFixed(1)" in text
         assert "deltaText" in text
-        # 空榜不画空轴，只显示占位文案。
+        # 空榜不画空轴、不显示占位文案，组件整体不占位（S16，ADR-448）；
+        # 原空态句已移入组件根部注释，in-text 断言仍在位。
         assert "暂无达标字（需两区间均达标且错误率有变化）" in text
-        assert "visible: !hasData" in text
+        assert "visible: hasData" in text
         # 高度随行数算出，不固定 212。
         assert "property int rowHeight: 26" in text
         assert (
-            "property int preferredChartHeight: hasData ? 30 + displayEntries.length * rowHeight : 44"
+            "property int preferredChartHeight: hasData ? 30 + displayEntries.length * rowHeight : 0"
             in text
         )
 

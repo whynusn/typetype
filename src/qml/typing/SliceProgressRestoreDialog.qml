@@ -7,6 +7,13 @@ Dialog {
     id: root
     modal: true
     title: qsTr("发现历史进度")
+    // HCI H9（ADR-433）：打开即获焦点——键盘用户不用先点框内控件
+    // 就能 Tab 进对话框、Esc 关对话框（见下 closePolicy；ADR-448 补三件套）。
+    focus: true
+    // HCI H9（ADR-433）：RinUI Dialog 默认 closePolicy 是 NoAutoClose，
+    // Esc 不关窗；Dialog 是 Popup 不是 Item，不能直接挂 Keys；
+    // Esc 只靠 closePolicy + 内容根的 Keys 兜底。
+    closePolicy: QQC.Popup.CloseOnEscape
     width: 380
 
     property var progressInfo: ({})
@@ -31,6 +38,10 @@ Dialog {
 
     contentItem: ColumnLayout {
         spacing: 12
+        // ADR-448（R4 第三遍，I1）：Esc 关窗兜底——closePolicy 只在
+        // 对话框本身获焦时生效；框内控件获焦时按 Esc，事件经冒泡到达
+        // 内容根（Item，可挂 Keys），在这里关窗（H9 同款）。
+        Keys.onEscapePressed: function(event) { root.close(); event.accepted = true }
 
         GridLayout {
             columns: 2

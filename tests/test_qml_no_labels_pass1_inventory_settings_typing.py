@@ -1,14 +1,18 @@
-"""“布局自己会说话”新主线 R4 第二遍（设置页 UI，ADR-447）+ R4 第一遍（功能确认，ADR-445）。
+"""“布局自己会说话”新主线 R4 第二遍（设置页 UI，ADR-447）+ R4 第一遍（功能确认，ADR-445）
++ S16 图表空态句收口（ADR-448）。
 
 无需 Qt 的静态契约测试，分两组断言：
 
 1. 状态机不断言文案：设置页（SettingsPage + settings/ 11 个区块）
    与打字页（TypingPage + typing/ 可见组件）的加载 / 空 / 错三种状态
    仍由状态属性驱动——第二遍删文字时这些条件必须原样保留。
-2. 盘点 pin：盘点表中 verdict 为“删”或“改布局表达”的 53 条原文——
+2. 盘点 pin：盘点表中 verdict 为“删”或“改布局表达”的原文——
    设置页 43 条 ADR-447 已删（消项断言在
    INVENTORY_PINS_REMOVED_SETTINGS），打字页 10 条 ADR-446 已删
-   （消项断言在 INVENTORY_PINS_REMOVED_TYPING）。
+   （消项断言在 INVENTORY_PINS_REMOVED_TYPING），图表空态 7 条
+   S16 由 ADR-448 收口（消项断言在 INVENTORY_PINS_REMOVED_CHARTS_S16；
+   ADR-445 表中 S16 未计入 53 条 pin——它住在 7 个图表文件里，不在
+   11 个区块文件范围内，按表计应为 54 条，见 ADR-447“遗留”）。
 """
 
 import re
@@ -35,6 +39,13 @@ TYPING_SECTION = SETTINGS_DIR / "TypingSection.qml"
 SCORE_TEXT = SETTINGS_DIR / "ScoreTextSection.qml"
 UPDATE = SETTINGS_DIR / "UpdateSection.qml"
 FONT_MANAGER = SETTINGS_DIR / "FontManagerDialog.qml"
+CHART_ERROR_RATE = SETTINGS_DIR / "DailyCharHistoryChart.qml"
+CHART_METRIC = SETTINGS_DIR / "DailyCharHistoryMetricChart.qml"
+CHART_RANGE = SETTINGS_DIR / "DailyCharHistoryRangeChart.qml"
+CHART_ERROR_COUNT = SETTINGS_DIR / "DailyCharHistoryErrorCountChart.qml"
+CHART_CORRECT_COUNT = SETTINGS_DIR / "DailyCharHistoryCorrectCountChart.qml"
+CHART_TOTAL_TIME = SETTINGS_DIR / "DailyCharHistoryTotalTimeChart.qml"
+CHART_DELTA = SETTINGS_DIR / "DailyRangeComparisonDeltaChart.qml"
 TOOL_LINE = TYPING_DIR / "ToolLine.qml"
 SCORE_AREA = TYPING_DIR / "ScoreArea.qml"
 TEXT_LOAD = TYPING_DIR / "TextLoadPanel.qml"
@@ -551,12 +562,83 @@ def test_inventory_pin_removed_typing(item_id, path, needle):
 
 
 def test_inventory_pin_count_matches_adr445():
-    """pin 数与 ADR-445 盘点表一致：设置页已删 43 条 + 打字页已删 10 条 = 53 条。"""
+    """pin 数与 ADR-445 盘点表一致：设置页已删 43 条 + 打字页已删 10 条
+    + 图表空态 S16 7 条（ADR-448）= 60 条。S16 是 ADR-445 表的第 54 条
+    删项（见 ADR-447“遗留”），当时未计入 53 条 pin。"""
     assert len(INVENTORY_PINS_REMOVED_SETTINGS) == 43
     assert len(INVENTORY_PINS_REMOVED_TYPING) == 10
+    assert len(INVENTORY_PINS_REMOVED_CHARTS_S16) == 7
     assert (
-        len(INVENTORY_PINS_REMOVED_SETTINGS) + len(INVENTORY_PINS_REMOVED_TYPING) == 53
+        len(INVENTORY_PINS_REMOVED_SETTINGS)
+        + len(INVENTORY_PINS_REMOVED_TYPING)
+        + len(INVENTORY_PINS_REMOVED_CHARTS_S16)
+        == 60
     )
+
+
+# 图表空态 7 条：S16（ADR-448）已删，原文已不在代码体里（原句原样移入
+# 各图表文件根部注释，Phase 30–36 的 in-text 断言仍在位）。
+INVENTORY_PINS_REMOVED_CHARTS_S16 = [
+    (
+        "S16-1",
+        CHART_ERROR_RATE,
+        "暂无有记录天，折线图无点可画（无记录天不画成 0%）",
+    ),
+    ("S16-2", CHART_METRIC, "暂无有记录天，折线图无点可画（无记录天不画成 0）"),
+    ("S16-3", CHART_RANGE, "暂无有记录天，折线图无点可画（无记录天不画成 0）"),
+    (
+        "S16-4",
+        CHART_ERROR_COUNT,
+        "暂无有记录天，折线图无点可画（无记录天不画成 0）",
+    ),
+    (
+        "S16-5",
+        CHART_CORRECT_COUNT,
+        "暂无有记录天，折线图无点可画（无记录天不画成 0）",
+    ),
+    (
+        "S16-6",
+        CHART_TOTAL_TIME,
+        "暂无有记录天，折线图无点可画（无记录天不画成 0）",
+    ),
+    (
+        "S16-7",
+        CHART_DELTA,
+        "暂无达标字（需两区间均达标且错误率有变化）",
+    ),
+]
+
+
+@pytest.mark.parametrize("item_id,path,needle", INVENTORY_PINS_REMOVED_CHARTS_S16)
+def test_inventory_pin_removed_charts_s16(item_id, path, needle):
+    """S16 盘点消项 pin：图表空态 7 条原文已不在代码体（ADR-448 已删）。"""
+    assert needle not in _code(_read(path)), (
+        f"pin {item_id} 仍在 {path.name}（S16 漏删？）"
+    )
+
+
+def test_chart_empty_state_collapses():
+    """S16（ADR-448）：无数据时图表整体不占位——不画空轴、不留空槽；
+    空态由下方保留的短句承接（单字历史轨迹的 S15「暂无轨迹」、
+    区间对比变化榜的「暂无达标字」）。"""
+    for path in (
+        CHART_ERROR_RATE,
+        CHART_METRIC,
+        CHART_RANGE,
+        CHART_ERROR_COUNT,
+        CHART_CORRECT_COUNT,
+        CHART_TOTAL_TIME,
+    ):
+        code = _code(_read(path))
+        assert "\n    visible: hasData\n" in code, f"{path.name} 根 Item 未塌陷"
+        assert "visible: !hasData" not in code, f"{path.name} 仍有空态占位"
+    delta = _code(_read(CHART_DELTA))
+    assert "\n    visible: hasData\n" in delta, "发散图根 Item 未塌陷"
+    assert "visible: !hasData" not in delta, "发散图仍有空态占位"
+    assert (
+        "property int preferredChartHeight: hasData ? 30 + displayEntries.length * rowHeight : 0"
+        in delta
+    ), "发散图空榜高度未归零"
 
 
 def test_network_history_limit_layout():

@@ -153,6 +153,16 @@ Item {
         onAiTextFailed: typingLoadResultHandler.handleLoadFailed("ai", message)
         onLocalSegmentLoadFailed: typingLoadResultHandler.handleLoadFailed("local", message)
         onHistoryRecordUpdated: typingHistoryHandler.handleRecord(newRecord)
+        onAiTextLoadingFinished: {
+            // ADR-448（R4 第三遍，I9）：AI 生成结束焦点回归——生成一开始
+            // 下 pane 整个禁用，正在输入区打字的用户焦点当场滑走；生成结束
+            // pane 恢复可用，但焦点不回来。生成结束时若焦点已不在本页任何
+            // 控件上（滑到了页面根），回落到下 pane 输入区；用户生成期间
+            // 已自行走开时不抢焦点（ADR-439 D 同款条件）。callLater 是为
+            // 等 lowerPaneEnabled 绑定先生效（与页面激活恢复同款）。
+            if (!typingMainLayout.activeFocus)
+                Qt.callLater(lowerPane.focusInput)
+        }
         onTypingEnded: {
             // 分片结果收集仍在页面（appBridge 编排调用）；分支判定见
             // TypingEndedHandler.handleEnded，动作由组件信号接线执行。
