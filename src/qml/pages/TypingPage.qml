@@ -431,6 +431,8 @@ Item {
             ? qsTr("今日字数: ") + appBridge.todayTypedChars + qsTr("  总字数: ") + appBridge.totalTypedChars
             : ""
         loadErrorText: typingPage.loadErrorMessage
+        // ADR-452（R4 第三遍，I18b）：拖动柄键盘焦点环用主题主色。
+        focusAccentColor: Theme.currentTheme ? Theme.currentTheme.colors.primaryColor : "#0078d4"
         onAiTextRequested: {
             if (appBridge)
                 appBridge.requestAiText();

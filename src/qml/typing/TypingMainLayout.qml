@@ -28,6 +28,8 @@
 //     桥接 windowTitle 与今日 / 总字数拼好后传入）。
 //   loadErrorText：载文失败持久错误行文案（页面以 loadErrorMessage
 //     供给；为空时错误行不占位，见 TypingLoadErrorBar.qml）。
+//   focusAccentColor：拖动柄键盘焦点环颜色（页面以主题主色供给，
+//     缺省 Fluent 蓝 #0078d4）。
 //
 // 输出（页面原先直引的布局内对象，id 不再对外可见，
 //   故以属性别名转发，绑定链仍为直接 QML 属性读取，
@@ -56,6 +58,7 @@ import QtQuick.Layouts 1.15
 
 Item {
     id: root
+    objectName: "typingMainLayout"
 
     // ---- 字体与状态输入 ----
     property int fontSize: 40
@@ -81,6 +84,9 @@ Item {
     property string totalsTitleText: "TypeType"
     property string totalsStatsText: ""
     property string loadErrorText: ""
+    // focusAccentColor：拖动柄键盘焦点环颜色（页面以主题主色供给，缺省
+    // Fluent 蓝；本文件不直读主题，见分隔线回退灰同款约定）。
+    property color focusAccentColor: "#0078d4"
 
     // 跟打区高度拖动（ADR-146 子部分 2，fork 3679751 拖动部分重实现）：
     // 上 pane 高度默认 4 倍行高，拖动后显式赋值会断开该初始绑定，
@@ -193,8 +199,22 @@ Item {
                         // fork 的回退灰，避免新增主题依赖。
                         color: "#c8c8c8"
 
+                        // ADR-452（R4 第三遍，I18b）：键盘焦点环——获焦时在
+                        // 分隔线上叠一条 3px 主色带（子项溢出绘制，不改布局
+                        // 高度、不推挤上下内容）；颜色由页面以主题主色供给。
+                        Rectangle {
+                            objectName: "upperPaneResizeFocusRing"
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.verticalCenter: parent.verticalCenter
+                            height: 3
+                            color: root.focusAccentColor
+                            visible: resizeArea.activeFocus
+                        }
+
                         MouseArea {
                             id: resizeArea
+                            objectName: "upperPaneResizeHandle"
                             anchors.left: parent.left
                             anchors.right: parent.right
                             anchors.verticalCenter: parent.verticalCenter
@@ -206,7 +226,24 @@ Item {
                             property real dragStartPageY: 0
                             property real dragStartHeight: 0
 
+                            // ADR-452（R4 第三遍，I18b）：拖动柄进 Tab 链——
+                            // 此前纯鼠标拖动，键盘用户够不到高度调节；现上 /
+                            // 下键按一行行高调高度（行高为 0 时退 10px），
+                            // 鼠标点柄同步键盘焦点（ADR-449 I4 同款）。
+                            activeFocusOnTab: true
+                            Keys.onUpPressed: function(event) {
+                                root.setUpperPaneHeight(root.upperPaneHeight
+                                    - (root.lineHeight > 0 ? root.lineHeight : 10))
+                                event.accepted = true
+                            }
+                            Keys.onDownPressed: function(event) {
+                                root.setUpperPaneHeight(root.upperPaneHeight
+                                    + (root.lineHeight > 0 ? root.lineHeight : 10))
+                                event.accepted = true
+                            }
+
                             onPressed: function(mouse) {
+                                resizeArea.forceActiveFocus()
                                 dragStartPageY = resizeArea.mapToItem(
                                     root, mouse.x, mouse.y).y;
                                 dragStartHeight = root.upperPaneHeight;

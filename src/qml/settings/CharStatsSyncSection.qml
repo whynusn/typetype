@@ -14,6 +14,8 @@ import "../components"
 // 约定与 NetworkSection 一致：根为 ColumnLayout，标题行在组件内，
 // 桥接经上下文 appBridge 直引，不另设 bridge 属性。
 ColumnLayout {
+    id: root
+    objectName: "charStatsSyncSection"
     spacing: 4
 
     property string statusText: ""
@@ -237,6 +239,29 @@ ColumnLayout {
     property bool dailyImportReceiptsFullFingerprint: false
     property string dailyImportReceiptsStatusText: ""
 
+    // ADR-452（R4 第三遍，I15）：每卡进行中标志——此前 15 张卡 43 个按钮
+    // 全无进行中守卫，桥接调用全是 GUI 线程同步（文件对话框 + 同步文件
+    // I/O，信号在调用内同步发出），操作期间无即时反馈、快速双击可重复
+    // 触发导出 / 导入。改：每卡一个标志，按钮禁用 + 行内 20px 固定占位
+    // 转圈（ADR-451 I14 同款）；调用经 Qt.callLater 递延一帧，调用返回
+    // 即清标志——成功 / 失败 / 对话框取消三路都在调用返回内收口，不另
+    // 走信号清标志（对话框取消不发信号，信号清会留标志卡死）。
+    property bool snapshotBusy: false
+    property bool snapshotImportBusy: false
+    property bool snapshotRestoreBusy: false
+    property bool dailyDetailBusy: false
+    property bool dailyDetailRestoreBusy: false
+    property bool dailyDetailDeleteBusy: false
+    property bool dailyRangeSummaryBusy: false
+    property bool dailyRangeRankingBusy: false
+    property bool dailyRangeComparisonBusy: false
+    property bool dailyCharHistoryBusy: false
+    property bool dailyExportLedgerBusy: false
+    property bool dailyImportReceiptsBusy: false
+    property bool reportBusy: false
+    property bool dailyTrendBusy: false
+    property bool dailyRankingBusy: false
+
     // Phase 45-part1，见 ADR-237：每项末尾追加条目总耗时（累计
     // total_ms 原值取整 1 位），既有三档文案顺序不动；与区间榜单
     // _formatDailyRangeRankingEntries 同款追加口径。
@@ -392,16 +417,46 @@ ColumnLayout {
             spacing: 8
 
             Button {
+                objectName: "exportSnapshotFullButton"
                 text: qsTr("导出全量快照")
+                enabled: !root.snapshotBusy
                 onClicked: {
-                    if (appBridge) appBridge.exportCharStatsSnapshot(false)
+                    if (root.snapshotBusy) return
+                    root.snapshotBusy = true
+                    Qt.callLater(function() {
+                        if (appBridge) appBridge.exportCharStatsSnapshot(false)
+                        root.snapshotBusy = false
+                    })
                 }
             }
 
             Button {
+                objectName: "exportSnapshotDeltaButton"
                 text: qsTr("导出增量快照")
+                enabled: !root.snapshotBusy
                 onClicked: {
-                    if (appBridge) appBridge.exportCharStatsSnapshot(true)
+                    if (root.snapshotBusy) return
+                    root.snapshotBusy = true
+                    Qt.callLater(function() {
+                        if (appBridge) appBridge.exportCharStatsSnapshot(true)
+                        root.snapshotBusy = false
+                    })
+                }
+            }
+
+            // ADR-452（R4 第三遍，I15）：进行中转圈——占位固定 20 px，
+            // 出现 / 消失不推挤两边按钮（ADR-451 I14 同款）。
+            Item {
+                Layout.preferredWidth: 20
+                Layout.preferredHeight: 20
+
+                BusyIndicator {
+                    objectName: "snapshotBusyIndicator"
+                    anchors.centerIn: parent
+                    width: 16
+                    height: 16
+                    running: root.snapshotBusy
+                    visible: running
                 }
             }
         }
@@ -417,16 +472,44 @@ ColumnLayout {
 
             Button {
                 text: qsTr("预览导入")
+                enabled: !root.snapshotImportBusy
                 onClicked: {
-                    if (appBridge) appBridge.importCharStatsSnapshot(true)
+                    if (root.snapshotImportBusy) return
+                    root.snapshotImportBusy = true
+                    Qt.callLater(function() {
+                        if (appBridge) appBridge.importCharStatsSnapshot(true)
+                        root.snapshotImportBusy = false
+                    })
                 }
             }
 
             Button {
                 text: qsTr("导入合并")
+                enabled: !root.snapshotImportBusy
                 highlighted: true
                 onClicked: {
-                    if (appBridge) appBridge.importCharStatsSnapshot(false)
+                    if (root.snapshotImportBusy) return
+                    root.snapshotImportBusy = true
+                    Qt.callLater(function() {
+                        if (appBridge) appBridge.importCharStatsSnapshot(false)
+                        root.snapshotImportBusy = false
+                    })
+                }
+            }
+
+            // ADR-452（R4 第三遍，I15）：进行中转圈——占位固定 20 px，
+            // 出现 / 消失不推挤两边按钮（ADR-451 I14 同款）。
+            Item {
+                Layout.preferredWidth: 20
+                Layout.preferredHeight: 20
+
+                BusyIndicator {
+                    objectName: "snapshotImportBusyIndicator"
+                    anchors.centerIn: parent
+                    width: 16
+                    height: 16
+                    running: root.snapshotImportBusy
+                    visible: running
                 }
             }
         }
@@ -443,8 +526,30 @@ ColumnLayout {
 
             Button {
                 text: qsTr("预览恢复")
+                enabled: !root.snapshotRestoreBusy
                 onClicked: {
-                    if (appBridge) appBridge.restoreCharStatsSnapshot()
+                    if (root.snapshotRestoreBusy) return
+                    root.snapshotRestoreBusy = true
+                    Qt.callLater(function() {
+                        if (appBridge) appBridge.restoreCharStatsSnapshot()
+                        root.snapshotRestoreBusy = false
+                    })
+                }
+            }
+
+            // ADR-452（R4 第三遍，I15）：进行中转圈——占位固定 20 px，
+            // 出现 / 消失不推挤两边按钮（ADR-451 I14 同款）。
+            Item {
+                Layout.preferredWidth: 20
+                Layout.preferredHeight: 20
+
+                BusyIndicator {
+                    objectName: "snapshotRestoreBusyIndicator"
+                    anchors.centerIn: parent
+                    width: 16
+                    height: 16
+                    running: root.snapshotRestoreBusy
+                    visible: running
                 }
             }
         }
@@ -485,30 +590,70 @@ ColumnLayout {
 
                 Button {
                     text: qsTr("导出按日明细")
+                    enabled: !root.dailyDetailBusy
                     onClicked: {
-                        if (appBridge) appBridge.exportCharStatsDailyDetail(dailyDetailDaysSpinBox.value)
+                        if (root.dailyDetailBusy) return
+                        root.dailyDetailBusy = true
+                        Qt.callLater(function() {
+                            if (appBridge) appBridge.exportCharStatsDailyDetail(dailyDetailDaysSpinBox.value)
+                            root.dailyDetailBusy = false
+                        })
                     }
                 }
 
                 Button {
                     text: qsTr("守卫导出按日明细")
+                    enabled: !root.dailyDetailBusy
                     onClicked: {
-                        if (appBridge) appBridge.exportCharStatsDailyDetailGuarded(dailyDetailDaysSpinBox.value)
+                        if (root.dailyDetailBusy) return
+                        root.dailyDetailBusy = true
+                        Qt.callLater(function() {
+                            if (appBridge) appBridge.exportCharStatsDailyDetailGuarded(dailyDetailDaysSpinBox.value)
+                            root.dailyDetailBusy = false
+                        })
                     }
                 }
 
                 Button {
                     visible: dailyDetailGuardBlocked
                     text: qsTr("仍要导出（放行重叠）")
+                    enabled: !root.dailyDetailBusy
                     onClicked: {
-                        if (appBridge) appBridge.exportCharStatsDailyDetailGuardedTo(pendingGuardedDailyDetailPath, pendingGuardedDailyDetailDays, true)
+                        if (root.dailyDetailBusy) return
+                        root.dailyDetailBusy = true
+                        Qt.callLater(function() {
+                            if (appBridge) appBridge.exportCharStatsDailyDetailGuardedTo(pendingGuardedDailyDetailPath, pendingGuardedDailyDetailDays, true)
+                            root.dailyDetailBusy = false
+                        })
                     }
                 }
 
                 Button {
                     text: qsTr("预览明细导入")
+                    enabled: !root.dailyDetailBusy
                     onClicked: {
-                        if (appBridge) appBridge.previewCharStatsDailyDetailImport()
+                        if (root.dailyDetailBusy) return
+                        root.dailyDetailBusy = true
+                        Qt.callLater(function() {
+                            if (appBridge) appBridge.previewCharStatsDailyDetailImport()
+                            root.dailyDetailBusy = false
+                        })
+                    }
+                }
+
+                // ADR-452（R4 第三遍，I15）：进行中转圈——占位固定 20 px，
+                // 出现 / 消失不推挤两边按钮（ADR-451 I14 同款）。
+                Item {
+                    Layout.preferredWidth: 20
+                    Layout.preferredHeight: 20
+
+                    BusyIndicator {
+                        objectName: "dailyDetailBusyIndicator"
+                        anchors.centerIn: parent
+                        width: 16
+                        height: 16
+                        running: root.dailyDetailBusy
+                        visible: running
                     }
                 }
             }
@@ -538,8 +683,30 @@ ColumnLayout {
 
                 Button {
                     text: qsTr("预览明细恢复")
+                    enabled: !root.dailyDetailRestoreBusy
                     onClicked: {
-                        if (appBridge) appBridge.restoreCharStatsDailyDetail()
+                        if (root.dailyDetailRestoreBusy) return
+                        root.dailyDetailRestoreBusy = true
+                        Qt.callLater(function() {
+                            if (appBridge) appBridge.restoreCharStatsDailyDetail()
+                            root.dailyDetailRestoreBusy = false
+                        })
+                    }
+                }
+
+                // ADR-452（R4 第三遍，I15）：进行中转圈——占位固定 20 px，
+                // 出现 / 消失不推挤两边按钮（ADR-451 I14 同款）。
+                Item {
+                    Layout.preferredWidth: 20
+                    Layout.preferredHeight: 20
+
+                    BusyIndicator {
+                        objectName: "dailyDetailRestoreBusyIndicator"
+                        anchors.centerIn: parent
+                        width: 16
+                        height: 16
+                        running: root.dailyDetailRestoreBusy
+                        visible: running
                     }
                 }
             }
@@ -595,8 +762,30 @@ ColumnLayout {
 
                 Button {
                     text: qsTr("预览明细删除")
+                    enabled: !root.dailyDetailDeleteBusy
                     onClicked: {
-                        if (appBridge) appBridge.previewCharStatsDailyDetailDelete(dailyDetailDeleteStartDayTextField.text.trim(), dailyDetailDeleteEndDayTextField.text.trim())
+                        if (root.dailyDetailDeleteBusy) return
+                        root.dailyDetailDeleteBusy = true
+                        Qt.callLater(function() {
+                            if (appBridge) appBridge.previewCharStatsDailyDetailDelete(dailyDetailDeleteStartDayTextField.text.trim(), dailyDetailDeleteEndDayTextField.text.trim())
+                            root.dailyDetailDeleteBusy = false
+                        })
+                    }
+                }
+
+                // ADR-452（R4 第三遍，I15）：进行中转圈——占位固定 20 px，
+                // 出现 / 消失不推挤两边按钮（ADR-451 I14 同款）。
+                Item {
+                    Layout.preferredWidth: 20
+                    Layout.preferredHeight: 20
+
+                    BusyIndicator {
+                        objectName: "dailyDetailDeleteBusyIndicator"
+                        anchors.centerIn: parent
+                        width: 16
+                        height: 16
+                        running: root.dailyDetailDeleteBusy
+                        visible: running
                     }
                 }
             }
@@ -651,15 +840,43 @@ ColumnLayout {
 
                 Button {
                     text: qsTr("查看区间汇总")
+                    enabled: !root.dailyRangeSummaryBusy
                     onClicked: {
-                        if (appBridge) appBridge.loadCharStatsDailyRangeSummary(dailyRangeSummaryStartDayTextField.text.trim(), dailyRangeSummaryEndDayTextField.text.trim())
+                        if (root.dailyRangeSummaryBusy) return
+                        root.dailyRangeSummaryBusy = true
+                        Qt.callLater(function() {
+                            if (appBridge) appBridge.loadCharStatsDailyRangeSummary(dailyRangeSummaryStartDayTextField.text.trim(), dailyRangeSummaryEndDayTextField.text.trim())
+                            root.dailyRangeSummaryBusy = false
+                        })
                     }
                 }
 
                 Button {
                     text: qsTr("导出区间汇总")
+                    enabled: !root.dailyRangeSummaryBusy
                     onClicked: {
-                        if (appBridge) appBridge.exportCharStatsDailyRangeSummary(dailyRangeSummaryStartDayTextField.text.trim(), dailyRangeSummaryEndDayTextField.text.trim())
+                        if (root.dailyRangeSummaryBusy) return
+                        root.dailyRangeSummaryBusy = true
+                        Qt.callLater(function() {
+                            if (appBridge) appBridge.exportCharStatsDailyRangeSummary(dailyRangeSummaryStartDayTextField.text.trim(), dailyRangeSummaryEndDayTextField.text.trim())
+                            root.dailyRangeSummaryBusy = false
+                        })
+                    }
+                }
+
+                // ADR-452（R4 第三遍，I15）：进行中转圈——占位固定 20 px，
+                // 出现 / 消失不推挤两边按钮（ADR-451 I14 同款）。
+                Item {
+                    Layout.preferredWidth: 20
+                    Layout.preferredHeight: 20
+
+                    BusyIndicator {
+                        objectName: "dailyRangeSummaryBusyIndicator"
+                        anchors.centerIn: parent
+                        width: 16
+                        height: 16
+                        running: root.dailyRangeSummaryBusy
+                        visible: running
                     }
                 }
             }
@@ -751,15 +968,43 @@ ColumnLayout {
 
                 Button {
                     text: qsTr("查看区间单字榜单")
+                    enabled: !root.dailyRangeRankingBusy
                     onClicked: {
-                        if (appBridge) appBridge.loadCharStatsDailyRangeRanking(dailyRangeRankingStartDayTextField.text.trim(), dailyRangeRankingEndDayTextField.text.trim(), dailyRangeRankingTopNSpinBox.value, dailyRangeRankingMinCountSpinBox.value)
+                        if (root.dailyRangeRankingBusy) return
+                        root.dailyRangeRankingBusy = true
+                        Qt.callLater(function() {
+                            if (appBridge) appBridge.loadCharStatsDailyRangeRanking(dailyRangeRankingStartDayTextField.text.trim(), dailyRangeRankingEndDayTextField.text.trim(), dailyRangeRankingTopNSpinBox.value, dailyRangeRankingMinCountSpinBox.value)
+                            root.dailyRangeRankingBusy = false
+                        })
                     }
                 }
 
                 Button {
                     text: qsTr("导出区间单字榜单")
+                    enabled: !root.dailyRangeRankingBusy
                     onClicked: {
-                        if (appBridge) appBridge.exportCharStatsDailyRangeRanking(dailyRangeRankingStartDayTextField.text.trim(), dailyRangeRankingEndDayTextField.text.trim(), dailyRangeRankingTopNSpinBox.value, dailyRangeRankingMinCountSpinBox.value)
+                        if (root.dailyRangeRankingBusy) return
+                        root.dailyRangeRankingBusy = true
+                        Qt.callLater(function() {
+                            if (appBridge) appBridge.exportCharStatsDailyRangeRanking(dailyRangeRankingStartDayTextField.text.trim(), dailyRangeRankingEndDayTextField.text.trim(), dailyRangeRankingTopNSpinBox.value, dailyRangeRankingMinCountSpinBox.value)
+                            root.dailyRangeRankingBusy = false
+                        })
+                    }
+                }
+
+                // ADR-452（R4 第三遍，I15）：进行中转圈——占位固定 20 px，
+                // 出现 / 消失不推挤两边按钮（ADR-451 I14 同款）。
+                Item {
+                    Layout.preferredWidth: 20
+                    Layout.preferredHeight: 20
+
+                    BusyIndicator {
+                        objectName: "dailyRangeRankingBusyIndicator"
+                        anchors.centerIn: parent
+                        width: 16
+                        height: 16
+                        running: root.dailyRangeRankingBusy
+                        visible: running
                     }
                 }
             }
@@ -948,15 +1193,43 @@ ColumnLayout {
 
                 Button {
                     text: qsTr("查看区间对比")
+                    enabled: !root.dailyRangeComparisonBusy
                     onClicked: {
-                        if (appBridge) appBridge.loadCharStatsDailyRangeComparison(dailyRangeComparisonBaseStartDayTextField.text.trim(), dailyRangeComparisonBaseEndDayTextField.text.trim(), dailyRangeComparisonCompareStartDayTextField.text.trim(), dailyRangeComparisonCompareEndDayTextField.text.trim(), dailyRangeComparisonTopNSpinBox.value, dailyRangeComparisonMinCountSpinBox.value)
+                        if (root.dailyRangeComparisonBusy) return
+                        root.dailyRangeComparisonBusy = true
+                        Qt.callLater(function() {
+                            if (appBridge) appBridge.loadCharStatsDailyRangeComparison(dailyRangeComparisonBaseStartDayTextField.text.trim(), dailyRangeComparisonBaseEndDayTextField.text.trim(), dailyRangeComparisonCompareStartDayTextField.text.trim(), dailyRangeComparisonCompareEndDayTextField.text.trim(), dailyRangeComparisonTopNSpinBox.value, dailyRangeComparisonMinCountSpinBox.value)
+                            root.dailyRangeComparisonBusy = false
+                        })
                     }
                 }
 
                 Button {
                     text: qsTr("导出区间对比")
+                    enabled: !root.dailyRangeComparisonBusy
                     onClicked: {
-                        if (appBridge) appBridge.exportCharStatsDailyRangeComparison(dailyRangeComparisonBaseStartDayTextField.text.trim(), dailyRangeComparisonBaseEndDayTextField.text.trim(), dailyRangeComparisonCompareStartDayTextField.text.trim(), dailyRangeComparisonCompareEndDayTextField.text.trim(), dailyRangeComparisonTopNSpinBox.value, dailyRangeComparisonMinCountSpinBox.value)
+                        if (root.dailyRangeComparisonBusy) return
+                        root.dailyRangeComparisonBusy = true
+                        Qt.callLater(function() {
+                            if (appBridge) appBridge.exportCharStatsDailyRangeComparison(dailyRangeComparisonBaseStartDayTextField.text.trim(), dailyRangeComparisonBaseEndDayTextField.text.trim(), dailyRangeComparisonCompareStartDayTextField.text.trim(), dailyRangeComparisonCompareEndDayTextField.text.trim(), dailyRangeComparisonTopNSpinBox.value, dailyRangeComparisonMinCountSpinBox.value)
+                            root.dailyRangeComparisonBusy = false
+                        })
+                    }
+                }
+
+                // ADR-452（R4 第三遍，I15）：进行中转圈——占位固定 20 px，
+                // 出现 / 消失不推挤两边按钮（ADR-451 I14 同款）。
+                Item {
+                    Layout.preferredWidth: 20
+                    Layout.preferredHeight: 20
+
+                    BusyIndicator {
+                        objectName: "dailyRangeComparisonBusyIndicator"
+                        anchors.centerIn: parent
+                        width: 16
+                        height: 16
+                        running: root.dailyRangeComparisonBusy
+                        visible: running
                     }
                 }
             }
@@ -1093,15 +1366,43 @@ ColumnLayout {
 
                 Button {
                     text: qsTr("查看单字轨迹")
+                    enabled: !root.dailyCharHistoryBusy
                     onClicked: {
-                        if (appBridge) appBridge.loadCharStatsDailyCharHistory(dailyCharHistoryCharTextField.text.trim(), dailyCharHistoryStartDayTextField.text.trim(), dailyCharHistoryEndDayTextField.text.trim())
+                        if (root.dailyCharHistoryBusy) return
+                        root.dailyCharHistoryBusy = true
+                        Qt.callLater(function() {
+                            if (appBridge) appBridge.loadCharStatsDailyCharHistory(dailyCharHistoryCharTextField.text.trim(), dailyCharHistoryStartDayTextField.text.trim(), dailyCharHistoryEndDayTextField.text.trim())
+                            root.dailyCharHistoryBusy = false
+                        })
                     }
                 }
 
                 Button {
                     text: qsTr("导出单字轨迹")
+                    enabled: !root.dailyCharHistoryBusy
                     onClicked: {
-                        if (appBridge) appBridge.exportCharStatsDailyCharHistory(dailyCharHistoryCharTextField.text.trim(), dailyCharHistoryStartDayTextField.text.trim(), dailyCharHistoryEndDayTextField.text.trim())
+                        if (root.dailyCharHistoryBusy) return
+                        root.dailyCharHistoryBusy = true
+                        Qt.callLater(function() {
+                            if (appBridge) appBridge.exportCharStatsDailyCharHistory(dailyCharHistoryCharTextField.text.trim(), dailyCharHistoryStartDayTextField.text.trim(), dailyCharHistoryEndDayTextField.text.trim())
+                            root.dailyCharHistoryBusy = false
+                        })
+                    }
+                }
+
+                // ADR-452（R4 第三遍，I15）：进行中转圈——占位固定 20 px，
+                // 出现 / 消失不推挤两边按钮（ADR-451 I14 同款）。
+                Item {
+                    Layout.preferredWidth: 20
+                    Layout.preferredHeight: 20
+
+                    BusyIndicator {
+                        objectName: "dailyCharHistoryBusyIndicator"
+                        anchors.centerIn: parent
+                        width: 16
+                        height: 16
+                        running: root.dailyCharHistoryBusy
+                        visible: running
                     }
                 }
             }
@@ -1246,8 +1547,14 @@ ColumnLayout {
 
                 Button {
                     text: qsTr("查看导出区间账本")
+                    enabled: !root.dailyExportLedgerBusy
                     onClicked: {
-                        if (appBridge) appBridge.loadCharStatsDailyExportLedger()
+                        if (root.dailyExportLedgerBusy) return
+                        root.dailyExportLedgerBusy = true
+                        Qt.callLater(function() {
+                            if (appBridge) appBridge.loadCharStatsDailyExportLedger()
+                            root.dailyExportLedgerBusy = false
+                        })
                     }
                 }
 
@@ -1260,8 +1567,30 @@ ColumnLayout {
 
                 Button {
                     text: qsTr("导出账本")
+                    enabled: !root.dailyExportLedgerBusy
                     onClicked: {
-                        if (appBridge) appBridge.exportCharStatsDailyExportLedger()
+                        if (root.dailyExportLedgerBusy) return
+                        root.dailyExportLedgerBusy = true
+                        Qt.callLater(function() {
+                            if (appBridge) appBridge.exportCharStatsDailyExportLedger()
+                            root.dailyExportLedgerBusy = false
+                        })
+                    }
+                }
+
+                // ADR-452（R4 第三遍，I15）：进行中转圈——占位固定 20 px，
+                // 出现 / 消失不推挤两边按钮（ADR-451 I14 同款）。
+                Item {
+                    Layout.preferredWidth: 20
+                    Layout.preferredHeight: 20
+
+                    BusyIndicator {
+                        objectName: "dailyExportLedgerBusyIndicator"
+                        anchors.centerIn: parent
+                        width: 16
+                        height: 16
+                        running: root.dailyExportLedgerBusy
+                        visible: running
                     }
                 }
             }
@@ -1299,8 +1628,14 @@ ColumnLayout {
 
                 Button {
                     text: qsTr("查看导入回执")
+                    enabled: !root.dailyImportReceiptsBusy
                     onClicked: {
-                        if (appBridge) appBridge.loadCharStatsDailyImportReceipts()
+                        if (root.dailyImportReceiptsBusy) return
+                        root.dailyImportReceiptsBusy = true
+                        Qt.callLater(function() {
+                            if (appBridge) appBridge.loadCharStatsDailyImportReceipts()
+                            root.dailyImportReceiptsBusy = false
+                        })
                     }
                 }
 
@@ -1313,8 +1648,30 @@ ColumnLayout {
 
                 Button {
                     text: qsTr("导出回执")
+                    enabled: !root.dailyImportReceiptsBusy
                     onClicked: {
-                        if (appBridge) appBridge.exportCharStatsDailyImportReceipts()
+                        if (root.dailyImportReceiptsBusy) return
+                        root.dailyImportReceiptsBusy = true
+                        Qt.callLater(function() {
+                            if (appBridge) appBridge.exportCharStatsDailyImportReceipts()
+                            root.dailyImportReceiptsBusy = false
+                        })
+                    }
+                }
+
+                // ADR-452（R4 第三遍，I15）：进行中转圈——占位固定 20 px，
+                // 出现 / 消失不推挤两边按钮（ADR-451 I14 同款）。
+                Item {
+                    Layout.preferredWidth: 20
+                    Layout.preferredHeight: 20
+
+                    BusyIndicator {
+                        objectName: "dailyImportReceiptsBusyIndicator"
+                        anchors.centerIn: parent
+                        width: 16
+                        height: 16
+                        running: root.dailyImportReceiptsBusy
+                        visible: running
                     }
                 }
             }
@@ -1390,16 +1747,44 @@ ColumnLayout {
 
                 Button {
                     text: qsTr("查看学习报告")
+                    enabled: !root.reportBusy
                     highlighted: true
                     onClicked: {
-                        if (appBridge) appBridge.buildCharStatsReport(reportTopNSpinBox.value, reportMinCountSpinBox.value)
+                        if (root.reportBusy) return
+                        root.reportBusy = true
+                        Qt.callLater(function() {
+                            if (appBridge) appBridge.buildCharStatsReport(reportTopNSpinBox.value, reportMinCountSpinBox.value)
+                            root.reportBusy = false
+                        })
                     }
                 }
 
                 Button {
                     text: qsTr("导出报告 JSON")
+                    enabled: !root.reportBusy
                     onClicked: {
-                        if (appBridge) appBridge.exportCharStatsReport(reportTopNSpinBox.value, reportMinCountSpinBox.value)
+                        if (root.reportBusy) return
+                        root.reportBusy = true
+                        Qt.callLater(function() {
+                            if (appBridge) appBridge.exportCharStatsReport(reportTopNSpinBox.value, reportMinCountSpinBox.value)
+                            root.reportBusy = false
+                        })
+                    }
+                }
+
+                // ADR-452（R4 第三遍，I15）：进行中转圈——占位固定 20 px，
+                // 出现 / 消失不推挤两边按钮（ADR-451 I14 同款）。
+                Item {
+                    Layout.preferredWidth: 20
+                    Layout.preferredHeight: 20
+
+                    BusyIndicator {
+                        objectName: "reportBusyIndicator"
+                        anchors.centerIn: parent
+                        width: 16
+                        height: 16
+                        running: root.reportBusy
+                        visible: running
                     }
                 }
             }
@@ -1518,16 +1903,44 @@ ColumnLayout {
 
                 Button {
                     text: qsTr("查看按日趋势")
+                    enabled: !root.dailyTrendBusy
                     highlighted: true
                     onClicked: {
-                        if (appBridge) appBridge.buildCharStatsDailyTrend(dailyTrendDaysSpinBox.value)
+                        if (root.dailyTrendBusy) return
+                        root.dailyTrendBusy = true
+                        Qt.callLater(function() {
+                            if (appBridge) appBridge.buildCharStatsDailyTrend(dailyTrendDaysSpinBox.value)
+                            root.dailyTrendBusy = false
+                        })
                     }
                 }
 
                 Button {
                     text: qsTr("导出按日趋势 JSON")
+                    enabled: !root.dailyTrendBusy
                     onClicked: {
-                        if (appBridge) appBridge.exportCharStatsDailyTrend(dailyTrendDaysSpinBox.value)
+                        if (root.dailyTrendBusy) return
+                        root.dailyTrendBusy = true
+                        Qt.callLater(function() {
+                            if (appBridge) appBridge.exportCharStatsDailyTrend(dailyTrendDaysSpinBox.value)
+                            root.dailyTrendBusy = false
+                        })
+                    }
+                }
+
+                // ADR-452（R4 第三遍，I15）：进行中转圈——占位固定 20 px，
+                // 出现 / 消失不推挤两边按钮（ADR-451 I14 同款）。
+                Item {
+                    Layout.preferredWidth: 20
+                    Layout.preferredHeight: 20
+
+                    BusyIndicator {
+                        objectName: "dailyTrendBusyIndicator"
+                        anchors.centerIn: parent
+                        width: 16
+                        height: 16
+                        running: root.dailyTrendBusy
+                        visible: running
                     }
                 }
             }
@@ -1537,15 +1950,27 @@ ColumnLayout {
 
                 Button {
                     text: qsTr("查看截止日趋势")
+                    enabled: !root.dailyTrendBusy
                     onClicked: {
-                        if (appBridge) appBridge.buildCharStatsDailyTrend(dailyTrendDaysSpinBox.value, dailyTrendEndDayTextField.text.trim())
+                        if (root.dailyTrendBusy) return
+                        root.dailyTrendBusy = true
+                        Qt.callLater(function() {
+                            if (appBridge) appBridge.buildCharStatsDailyTrend(dailyTrendDaysSpinBox.value, dailyTrendEndDayTextField.text.trim())
+                            root.dailyTrendBusy = false
+                        })
                     }
                 }
 
                 Button {
                     text: qsTr("导出截止日趋势 JSON")
+                    enabled: !root.dailyTrendBusy
                     onClicked: {
-                        if (appBridge) appBridge.exportCharStatsDailyTrend(dailyTrendDaysSpinBox.value, dailyTrendEndDayTextField.text.trim())
+                        if (root.dailyTrendBusy) return
+                        root.dailyTrendBusy = true
+                        Qt.callLater(function() {
+                            if (appBridge) appBridge.exportCharStatsDailyTrend(dailyTrendDaysSpinBox.value, dailyTrendEndDayTextField.text.trim())
+                            root.dailyTrendBusy = false
+                        })
                     }
                 }
             }
@@ -1691,16 +2116,44 @@ ColumnLayout {
 
                 Button {
                     text: qsTr("查看今日单字榜单")
+                    enabled: !root.dailyRankingBusy
                     highlighted: true
                     onClicked: {
-                        if (appBridge) appBridge.buildCharStatsDailyRanking("", dailyRankingTopNSpinBox.value, dailyRankingMinCountSpinBox.value)
+                        if (root.dailyRankingBusy) return
+                        root.dailyRankingBusy = true
+                        Qt.callLater(function() {
+                            if (appBridge) appBridge.buildCharStatsDailyRanking("", dailyRankingTopNSpinBox.value, dailyRankingMinCountSpinBox.value)
+                            root.dailyRankingBusy = false
+                        })
                     }
                 }
 
                 Button {
                     text: qsTr("导出今日单字榜单 JSON")
+                    enabled: !root.dailyRankingBusy
                     onClicked: {
-                        if (appBridge) appBridge.exportCharStatsDailyRanking("", dailyRankingTopNSpinBox.value, dailyRankingMinCountSpinBox.value)
+                        if (root.dailyRankingBusy) return
+                        root.dailyRankingBusy = true
+                        Qt.callLater(function() {
+                            if (appBridge) appBridge.exportCharStatsDailyRanking("", dailyRankingTopNSpinBox.value, dailyRankingMinCountSpinBox.value)
+                            root.dailyRankingBusy = false
+                        })
+                    }
+                }
+
+                // ADR-452（R4 第三遍，I15）：进行中转圈——占位固定 20 px，
+                // 出现 / 消失不推挤两边按钮（ADR-451 I14 同款）。
+                Item {
+                    Layout.preferredWidth: 20
+                    Layout.preferredHeight: 20
+
+                    BusyIndicator {
+                        objectName: "dailyRankingBusyIndicator"
+                        anchors.centerIn: parent
+                        width: 16
+                        height: 16
+                        running: root.dailyRankingBusy
+                        visible: running
                     }
                 }
             }
@@ -1710,15 +2163,27 @@ ColumnLayout {
 
                 Button {
                     text: qsTr("查看指定日单字榜单")
+                    enabled: !root.dailyRankingBusy
                     onClicked: {
-                        if (appBridge) appBridge.buildCharStatsDailyRanking(dailyRankingDayTextField.text.trim(), dailyRankingTopNSpinBox.value, dailyRankingMinCountSpinBox.value)
+                        if (root.dailyRankingBusy) return
+                        root.dailyRankingBusy = true
+                        Qt.callLater(function() {
+                            if (appBridge) appBridge.buildCharStatsDailyRanking(dailyRankingDayTextField.text.trim(), dailyRankingTopNSpinBox.value, dailyRankingMinCountSpinBox.value)
+                            root.dailyRankingBusy = false
+                        })
                     }
                 }
 
                 Button {
                     text: qsTr("导出指定日单字榜单 JSON")
+                    enabled: !root.dailyRankingBusy
                     onClicked: {
-                        if (appBridge) appBridge.exportCharStatsDailyRanking(dailyRankingDayTextField.text.trim(), dailyRankingTopNSpinBox.value, dailyRankingMinCountSpinBox.value)
+                        if (root.dailyRankingBusy) return
+                        root.dailyRankingBusy = true
+                        Qt.callLater(function() {
+                            if (appBridge) appBridge.exportCharStatsDailyRanking(dailyRankingDayTextField.text.trim(), dailyRankingTopNSpinBox.value, dailyRankingMinCountSpinBox.value)
+                            root.dailyRankingBusy = false
+                        })
                     }
                 }
             }
@@ -1873,8 +2338,14 @@ ColumnLayout {
 
                 Button {
                     text: qsTr("确认恢复")
+                    enabled: !root.snapshotRestoreBusy
                     onClicked: {
-                        if (appBridge) appBridge.restoreCharStatsSnapshotFrom(pendingRestorePath, pendingRestorePath + ".before-restore.json")
+                        if (root.snapshotRestoreBusy) return
+                        root.snapshotRestoreBusy = true
+                        Qt.callLater(function() {
+                            if (appBridge) appBridge.restoreCharStatsSnapshotFrom(pendingRestorePath, pendingRestorePath + ".before-restore.json")
+                            root.snapshotRestoreBusy = false
+                        })
                         restoreConfirmDialog.close()
                     }
                 }
@@ -1942,9 +2413,15 @@ ColumnLayout {
 
                 Button {
                     text: qsTr("确认导入")
+                    enabled: !root.dailyDetailBusy
                     highlighted: true
                     onClicked: {
-                        if (appBridge) appBridge.importCharStatsDailyDetailImportFrom(pendingDailyDetailPath)
+                        if (root.dailyDetailBusy) return
+                        root.dailyDetailBusy = true
+                        Qt.callLater(function() {
+                            if (appBridge) appBridge.importCharStatsDailyDetailImportFrom(pendingDailyDetailPath)
+                            root.dailyDetailBusy = false
+                        })
                         dailyDetailConfirmDialog.close()
                     }
                 }
@@ -1995,9 +2472,15 @@ ColumnLayout {
 
                 Button {
                     text: qsTr("确认恢复")
+                    enabled: !root.dailyDetailRestoreBusy
                     highlighted: true
                     onClicked: {
-                        if (appBridge) appBridge.restoreCharStatsDailyDetailFrom(pendingDailyDetailRestorePath)
+                        if (root.dailyDetailRestoreBusy) return
+                        root.dailyDetailRestoreBusy = true
+                        Qt.callLater(function() {
+                            if (appBridge) appBridge.restoreCharStatsDailyDetailFrom(pendingDailyDetailRestorePath)
+                            root.dailyDetailRestoreBusy = false
+                        })
                         dailyDetailRestoreConfirmDialog.close()
                     }
                 }
@@ -2048,9 +2531,15 @@ ColumnLayout {
 
                 Button {
                     text: qsTr("确认删除")
+                    enabled: !root.dailyDetailDeleteBusy
                     highlighted: true
                     onClicked: {
-                        if (appBridge) appBridge.deleteCharStatsDailyDetailFrom(pendingDailyDetailDeleteStartDay, pendingDailyDetailDeleteEndDay)
+                        if (root.dailyDetailDeleteBusy) return
+                        root.dailyDetailDeleteBusy = true
+                        Qt.callLater(function() {
+                            if (appBridge) appBridge.deleteCharStatsDailyDetailFrom(pendingDailyDetailDeleteStartDay, pendingDailyDetailDeleteEndDay)
+                            root.dailyDetailDeleteBusy = false
+                        })
                         dailyDetailDeleteConfirmDialog.close()
                     }
                 }
