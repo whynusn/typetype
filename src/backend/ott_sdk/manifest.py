@@ -20,6 +20,8 @@ from typing import Any
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
+from .normalize import is_valid_ipfs_cid
+
 # D6 源级 rights 取值（与 open-typing-texts spec/schemas/ott-repo.schema.json
 # $defs.sourceRights 同源；客户端侧宽容归一化，非法值回退缺省而非丢源）
 # ADR-462（ADR-009 part2）：加 "unmaintained"——无人认领的源继续服务、
@@ -126,6 +128,18 @@ def validate_repo_manifest(data: Any) -> dict | None:
     if not normalized_mirrors:
         return None
 
+    # ADR-463：IPFS 第四镜像通道——仓库树目录 CID（可选）。非法 CID 只丢弃
+    # 该字段（防御性回退，与 rights.status 非法回 active 同款口径），不拒
+    # 绝整个 manifest：坏 CID 只是通道不可用，不是信任违规。缺失/非法时
+    # 键本身不出现——归一化输出必须符合 open-typing-texts 正式 schema，
+    # 其 ipfs_cid pattern 不接受空串（跨仓对齐测试锁死）。
+    raw_cid = data.get("ipfs_cid")
+    ipfs_cid = (
+        raw_cid.strip()
+        if isinstance(raw_cid, str) and is_valid_ipfs_cid(raw_cid.strip())
+        else ""
+    )
+
     sources = data.get("sources")
     if not isinstance(sources, list):
         sources = []
@@ -156,7 +170,7 @@ def validate_repo_manifest(data: Any) -> dict | None:
                 f for f in feats if isinstance(f, str)
             ]
 
-    return {
+    normalized = {
         "protocol": "ott-repo",
         "version": str(data["version"]),
         "type": data["type"],
@@ -181,6 +195,11 @@ def validate_repo_manifest(data: Any) -> dict | None:
         "expires_at": str(data.get("expires_at") or ""),
         "snapshot_hash": str(data.get("snapshot_hash") or ""),
     }
+    # ADR-463：IPFS 目录 CID 只在合法时出现（缺失/非法 = 该仓无第四通道，
+    # 键不出现；空串通不过正式 schema 的 pattern）。
+    if ipfs_cid:
+        normalized["ipfs_cid"] = ipfs_cid
+    return normalized
 
 
 def _normalize_maintainer(value: Any) -> dict:

@@ -26,7 +26,13 @@ import httpx
 
 from ..config.runtime_config import RuntimeConfig, SourceRepoEntry
 from ..utils.logger import log_info, log_warning
-from .ott_normalization import local_path_from_file_uri, redact_url, to_jsdelivr_url
+from .ott_normalization import (
+    ipfs_gateway_urls,
+    ipfs_path_from_github_url,
+    local_path_from_file_uri,
+    redact_url,
+    to_jsdelivr_url,
+)
 
 if TYPE_CHECKING:
     from ..ports.async_executor import AsyncExecutor
@@ -236,14 +242,34 @@ class RepoManifestCache:
             if data is not None:
                 log_info(f"[RepoManifest] 主地址失败，镜像命中: {redact_url(url)}")
                 return data, etag
+        # ADR-463：IPFS 网关最后降级——CID 只来自已缓存 manifest（首
+        # 次拉取时 CID 尚未知，无 IPFS 候选，这是先有鸡还是先有蛋的诚实
+        # 边界；后续刷新与条目拉取均可用）。仓内路径由 effective URL 派生。
+        cached_cid = cached.get("ipfs_cid") or ""
+        if cached_cid:
+            path = ipfs_path_from_github_url(effective_url)
+            if path is not None:
+                for gateway_url in ipfs_gateway_urls(cached_cid, path):
+                    if gateway_url in (repo.url, effective_url):
+                        continue
+                    data, etag = self._fetch_manifest(
+                        gateway_url, cache_key, effective_etag
+                    )
+                    if data is not None:
+                        log_info(
+                            "[RepoManifest] 主地址失败，IPFS 网关命中: "
+                            f"{redact_url(gateway_url)}"
+                        )
+                        return data, etag
         return None, ""
 
     def _fetch_manifest_routed(
         self, repo: SourceRepoEntry, cache_key: str
     ) -> tuple[dict | None, str]:
-        """智能路由版 manifest 拉取：候选 = 原始 + jsDelivr + 已缓存镜像，
-        按实时延迟/连通性排序逐个尝试（记录回写统计）。file:// 直读本地。
-        钉扎时候选以钉扎后的 effective URL 派生。"""
+        """智能路由版 manifest 拉取：候选 = 原始 + jsDelivr + 已缓存镜像 +
+        IPFS 网关（已缓存 manifest 声明 ipfs_cid 时），按实时延迟/连通性
+        排序逐个尝试（记录回写统计）。file:// 直读本地。钉扎时候选以钉扎后
+        的 effective URL 派生。"""
         if repo.url.startswith("file://"):
             return self._fetch_manifest(repo.url, cache_key, repo.etag)
         effective_url = self._effective_url(repo)
@@ -258,7 +284,10 @@ class RepoManifestCache:
                 if url.startswith(("http://", "https://")) and url != repo.url:
                     mirrors.append(url)
         candidates = self._router.ordered_candidates(
-            effective_url, mirrors=mirrors or None
+            effective_url,
+            mirrors=mirrors or None,
+            # ADR-463：CID 只来自已缓存 manifest（首次拉取尚无 CID）。
+            ipfs_cid=(cached.get("ipfs_cid") or None) if cached else None,
         )
         for url in candidates:
             t0 = time.monotonic()

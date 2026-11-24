@@ -86,11 +86,16 @@ class _InstanceClient:
         endpoints: list[dict],
         cache: OttCachedFetcher,
         max_content_bytes: int,
+        # ADR-463：所属仓库 manifest 声明的仓库树目录 CID（无声明为 None）；
+        # 有值时 OttClient 把公开网关 base 追加为最后的候选 base URL，
+        # 条目抓取的 fetch 回调也把 CID 传给 fetcher 做网关降级。
+        ipfs_cid: str | None = None,
     ) -> None:
         self.authority = authority
         self._endpoints = sort_endpoints_by_priority(endpoints)
         self._cache = cache
         self._max_content_bytes = max_content_bytes
+        self._ipfs_cid = ipfs_cid
         self._failure_counts: dict[str, int] = {}
         self._lock = threading.Lock()
         # endpoint 声明 profile（service/static）：OttClient 只探测声明 profile，
@@ -121,7 +126,12 @@ class _InstanceClient:
             cache_key: str, fetch_url: str, mirror_url: str | None, max_bytes: int
         ) -> dict | None:
             return self._cache.fetch_json_with_cache(
-                cache_key, fetch_url, mirror_url, max_bytes, force=force
+                cache_key,
+                fetch_url,
+                mirror_url,
+                max_bytes,
+                force=force,
+                ipfs_cid=self._ipfs_cid,
             )
 
         return fetch
@@ -131,7 +141,12 @@ class _InstanceClient:
             cache_key: str, fetch_url: str, mirror_url: str | None, max_bytes: int
         ) -> str | None:
             return self._cache.fetch_text_with_cache(
-                cache_key, fetch_url, mirror_url, max_bytes, force=force
+                cache_key,
+                fetch_url,
+                mirror_url,
+                max_bytes,
+                force=force,
+                ipfs_cid=self._ipfs_cid,
             )
 
         return fetch
@@ -145,6 +160,7 @@ class _InstanceClient:
             fetch_text=self._make_fetch_text(force=force),
             max_content_bytes=self._max_content_bytes,
             endpoint_profile=self._profiles.get(url),
+            ipfs_cid=self._ipfs_cid,
         )
 
     def list_entries(self) -> list[dict] | None:
@@ -623,7 +639,12 @@ class OttFederationProvider:
                     )
                     continue
                 if source_type == "ott-instance":
-                    authority = self._build_instance_client(clients, source)
+                    authority = self._build_instance_client(
+                        clients,
+                        source,
+                        # ADR-463：manifest 归一化后的 ipfs_cid（无声明时键不出现）。
+                        ipfs_cid=manifest.get("ipfs_cid") or None,
+                    )
                 elif source_type == "ott-rule":
                     authority = self._build_rule_client(
                         clients, source, interpreter, repo_id
@@ -713,6 +734,7 @@ class OttFederationProvider:
         self,
         clients: dict[str, _InstanceClient | _RuleClient | _ScriptClient],
         source: dict,
+        ipfs_cid: str | None = None,
     ) -> str | None:
         authority = source.get("authority", "")
         endpoints = source.get("endpoints", [])
@@ -744,6 +766,7 @@ class OttFederationProvider:
             endpoints=endpoints,
             cache=cache,
             max_content_bytes=self._max_content_bytes,
+            ipfs_cid=ipfs_cid,
         )
         return authority
 

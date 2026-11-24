@@ -534,10 +534,10 @@ Directory（可选，发现层）                ← 未来 Phase 2+
 | DNS 结果校验与 HTTP pin 纯核心 | `ott_sdk/url.py`（`integration/ott_rule_interpreter.py` 的 `validate_url` 域名分支与 `_pin_url` 为薄壳，只剩 DNS 解析本身） | 解析结果逐一拦截（validate_url 与 _pin_url 共用循环）、pin 前置判定与 pin URL/Host 头构造（ADR-029） |
 | extract_spec 分派判定纯核心 | `ott_sdk/extract.py`（`integration/ott_rule_interpreter.py` 的 `extract_field` 为薄壳，只剩正则子进程/bs4 执行与抓取循环） | spec 形态分派（JSON path / 正则 / CSS / stringify）、正则 pattern 去斜杠、正则首值选取（ADR-030） |
 | DNS 失败归因纯核心 | `ott_sdk/url.py`（`integration/ott_rule_interpreter.py` 的 `_url_dns_failed` 为薄壳，只剩对候选 host 的 DNS 解析本身） | 判定 URL 是否属于“域名暂时解析失败”候选并返回待解析 host，非候选（配置非法/字面量 IP）返回 None（ADR-031） |
-| 通用归一化 / 脱敏纯核心 | `ott_sdk/normalize.py`（`integration/ott_normalization.py` 为薄转发） | script/bridge authority 指纹、file URI 转本地路径、GitHub raw → jsDelivr 映射、日志脱敏、safe_int 与 summary/source 固定形状归一化；网络与缓存读写仍在调用方（ADR-032） |
+| 通用归一化 / 脱敏纯核心 | `ott_sdk/normalize.py`（`integration/ott_normalization.py` 为薄转发） | script/bridge authority 指纹、file URI 转本地路径、GitHub raw → jsDelivr 映射、IPFS CID 真解析校验 + 公开网关 URL 派生 + GitHub 形 URL 仓内路径提取（ADR-463）、日志脱敏、safe_int 与 summary/source 固定形状归一化；网络与缓存读写仍在调用方（ADR-032） |
 | ott-script AST 安全检查纯核心 | `ott_sdk/script_safety.py`（`integration/ott_script_safety.py` 为薄转发，`ott_script_client.py` 直接导入 ott_sdk） | 黑名单 import/call、对象模型逃逸属性、动态导入检测与赋值/导入别名解析；子进程沙箱执行与下载缓存仍在调用方（ADR-034） |
 | 联邦层纯决策核心 | `ott_sdk/federation.py`（`integration/ott_federation_provider.py` 的版本协商、声明提取与刷新策略段为薄转发，旧私有名为兼容别名） | OTT Core 版本约束满足判定、repo requires 不兼容原因、脚本 permissions/rights 声明提取、source 刷新策略映射（公共 refresh 优先、rule.schedule 兼容）；endpoint 排序计算已抽至 ott_sdk（ADR-044），失败计数状态、网络与缓存读写仍在调用方（ADR-036） |
-| OTT Core v1 客户端路由纯核心 | `ott_sdk/client.py`（`integration/ott_client.py` 的路由三段为薄转发，常量由 ott_sdk 重导出） | profile 试探顺序、primary + mirror 候选 URL 列表、静态分段拼装（偏移/字符数/sha256 哈希）；分页循环、归一化与抓取回调仍在调用方（ADR-037） |
+| OTT Core v1 客户端路由纯核心 | `ott_sdk/client.py`（`integration/ott_client.py` 的路由三段为薄转发，常量由 ott_sdk 重导出） | profile 试探顺序、primary + mirror + IPFS 网关 base 候选 URL 列表（ADR-463：网关追加在最后，仓内路径只从 GitHub raw / jsDelivr 形 URL 派生）、静态分段拼装（偏移/字符数/sha256 哈希）；分页循环、归一化与抓取回调仍在调用方（ADR-037） |
 | ott-script 下载校验纯核心 | `ott_sdk/script_download.py`（`integration/ott_script_client.py` 的缓存键 / URL 最小校验 / checksum 比对为薄转发，旧私有名为导入别名） | 脚本缓存键、下载 URL 最小校验（仅 http/https、非内网 IP 字面量、域名放行）、期望 checksum 归一化与比对（空期望放行）；流式下载、缓存读写、AST 检查与沙箱执行仍在调用方（ADR-038） |
 | ott-script 执行结果整形纯核心 | `ott_sdk/script_entries.py`（`integration/ott_script_client.py` 的 `ScriptSandbox._normalize_entries` 为薄转发，超限日志经 on_oversize 回调保留） | 字符串条目包 dict、非法条目丢弃、单条内容 UTF-8 字节上限、entry_id 回退、字段缺省值与条目数上限，最终形状由 normalize_summary 定型后贴回 content；子进程执行、凭据注入与 stdout JSON 解析仍在调用方（ADR-039） |
 | ott-script 执行前 API level 门控纯核心 | `ott_sdk/script_gate.py`（`integration/ott_script_client.py` 的 `ScriptSandbox.execute_strict` 开头门控为薄转发，按返回原因记原口径日志） | None 放行、int() 高于客户端跳过、int() 抛 TypeError / ValueError 跳过；子进程执行、凭据注入与 stdout JSON 解析仍在调用方（ADR-040） |
@@ -579,7 +579,7 @@ Directory（可选，发现层）                ← 未来 Phase 2+
 | `ScriptCache` | `integration/ott_script_client.py` | 脚本下载缓存（TTL + AST 校验 + 原子写 + 离线回退） |
 | `ott_script_runner.py` | `integration/ott_script_runner.py` | 子进程沙箱入口（资源限制 + 受限 builtins + 白名单模块 + stdout JSON） |
 | `validate_script_source()` | `ott_sdk/script_safety.py`（`integration/ott_script_safety.py` 为薄转发） | 脚本 AST 安全检查（黑名单 import/call + 动态导入检测） |
-| `SmartRouteSelector` | `integration/smart_router.py` | 网络选路：按实时延迟/连通性在原始地址、jsDelivr、`ott.route_mirrors` 前缀镜像、调用方显式 mirrors 间选路（短超时并发探测 + TTL 缓存 + 失败冷却 + 真实请求回写；供 OTT 与 OTA 复用） |
+| `SmartRouteSelector` | `integration/smart_router.py` | 网络选路：按实时延迟/连通性在原始地址、jsDelivr、`ott.route_mirrors` 前缀镜像、调用方显式 mirrors、IPFS 网关（ADR-463：调用方传 `ipfs_cid` 时由主 URL 派生，追加在派生末尾）间选路（短超时并发探测 + TTL 缓存 + 失败冷却 + 真实请求回写；供 OTT 与 OTA 复用） |
 | `EntrySnapshotStore` | `integration/entry_snapshot_store.py`（写路径纯核心见 `ott_sdk/snapshot_store.py`） | 条目内容快照落盘（`captured_at`=内容变化时间 + `last_checked_at`=检查时间，原子写） |
 | `SourceStatusStore` | `integration/source_status_store.py` | per-authority 源健康状态持久化（last check/success/error + 连续失败计数） |
 | `SnapshotCatalogService` | `application/services/snapshot_catalog_service.py`（读取模型纯核心见 `ott_sdk/snapshot.py`，物化判定纯核心见 `ott_sdk/snapshot_materialize.py`，调度纯核心见 `ott_sdk/snapshot_schedule.py`） | 物化 → 快照/prune → 刷新策略/源状态 → 列表装饰 |

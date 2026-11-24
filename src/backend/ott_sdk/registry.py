@@ -37,6 +37,7 @@ from dataclasses import dataclass
 
 from .endorsements import summarize_endorsements
 from .manifest import verify_manifest_signature
+from .normalize import is_valid_ipfs_cid
 
 REGISTRY_PROTOCOL = "ott-registry"
 REGISTRY_VERSION = "1.0"
@@ -86,6 +87,10 @@ class RegistryHub:
     tags: tuple[str, ...] = ()
     languages: tuple[str, ...] = ()
     mirrors: tuple[str, ...] = ()
+    # ADR-463：IPFS 第四镜像通道——该 hub 仓库树的目录 CID（可选，None =
+    # 未声明）。客户端据此经公开网关取 manifest 与条目；CID 由维护者
+    # pin 后写入，客户端只读、不 mint、不验证 pin 状态。
+    ipfs_cid: str | None = None
     # endorsements = 验签通过的背书数（D3-part1，见 ott_sdk.endorsements）：
     # 伪造/未知背书人/自背书/重复/指纹过期一律不计入，只留在
     # endorsements_raw / endorsements_invalid 里供复核。客户端展示用
@@ -137,6 +142,13 @@ def _parse_hub(data: object, index: int) -> tuple[RegistryHub, list[dict]]:
     mirrors = data.get("mirrors", [])
     if not isinstance(mirrors, list) or any(not _is_https_url(m) for m in mirrors):
         raise RegistryError(f"hubs[{index}]: mirrors must be https URLs")
+    # ADR-463：ipfs_cid 可选；一旦声明必须是合法 CID（注册表解析是严格
+    # 口径，与 mirrors/status 一致，坏值拒绝整份索引）。
+    ipfs_cid = data.get("ipfs_cid")
+    if ipfs_cid is not None and (
+        not isinstance(ipfs_cid, str) or not is_valid_ipfs_cid(ipfs_cid)
+    ):
+        raise RegistryError(f"hubs[{index}]: ipfs_cid is not a valid IPFS CID")
     endorsements = data.get("endorsements", [])
     if not isinstance(endorsements, list):
         raise RegistryError(f"hubs[{index}]: endorsements must be a list")
@@ -169,6 +181,7 @@ def _parse_hub(data: object, index: int) -> tuple[RegistryHub, list[dict]]:
                 str(t) for t in data.get("languages", []) if isinstance(t, str)
             ),
             mirrors=tuple(str(m) for m in mirrors),
+            ipfs_cid=str(ipfs_cid) if isinstance(ipfs_cid, str) else None,
             maintainer_name=str(maintainer.get("name", "") or ""),
         ),
         [dict(end) for end in endorsements],
@@ -251,6 +264,7 @@ def parse_registry_index(data: object) -> RegistryIndex:
                 tags=entry.tags,
                 languages=entry.languages,
                 mirrors=entry.mirrors,
+                ipfs_cid=entry.ipfs_cid,
                 endorsements=summary.verified_count,
                 endorsements_raw=len(raw),
                 endorsements_invalid=summary.invalid,
@@ -310,6 +324,7 @@ def registry_hub_to_dict(hub: RegistryHub) -> dict:
         "tags": list(hub.tags),
         "languages": list(hub.languages),
         "mirrors": list(hub.mirrors),
+        "ipfs_cid": hub.ipfs_cid,
         "endorsements": hub.endorsements,
         "endorsements_raw": hub.endorsements_raw,
         "endorsements_invalid": hub.endorsements_invalid,

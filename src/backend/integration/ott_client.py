@@ -36,10 +36,14 @@ class OttClient:
         fetch_text: FetchText,
         max_content_bytes: int,
         endpoint_profile: str | None = None,
+        # ADR-463：仓库树目录 CID（manifest 声明）；有值时公开网关 base
+        # 追加为最后的候选 base URL（见 ott_sdk.client.profile_base_urls）。
+        ipfs_cid: str | None = None,
     ) -> None:
         self._primary_url = primary_url.rstrip("/")
         self._mirror_url = mirror_url.rstrip("/")
         self._authority = authority
+        self._ipfs_cid = ipfs_cid
         self._fetch_json = fetch_json
         self._fetch_text = fetch_text
         self._max_content_bytes = max_content_bytes
@@ -116,7 +120,7 @@ class OttClient:
         return None
 
     def _profile_base_urls(self) -> list[str]:
-        return profile_base_urls(self._primary_url, self._mirror_url)
+        return profile_base_urls(self._primary_url, self._mirror_url, self._ipfs_cid)
 
     def _list_service_entries(self, base_url: str) -> list[dict] | None:
         result: list[dict] = []

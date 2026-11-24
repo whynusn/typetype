@@ -7,8 +7,9 @@
   ``endpoints[].profile`` 声明只探测对应 profile，未声明/
   非法声明两者都试）；
 - 候选 base URL 列表：``profile_base_urls``（primary 在前，
-  mirror 去重追加；调用方已做 ``rstrip("/")``，本函数不
-  再改写 URL 形态）；
+  mirror 去重追加；ADR-463 起可选 ``ipfs_cid``：该 CID 为仓库树
+  目录 CID 时，公开网关 base 去重追加在最后；调用方已做
+  ``rstrip("/")``，本函数不再改写 URL 形态）；
 - 静态分段拼装：``build_static_segment``（``start_char`` /
   ``end_char`` / ``char_count`` / ``sha256:`` 内容哈希）。
 
@@ -20,6 +21,8 @@
 from __future__ import annotations
 
 import hashlib
+
+from .normalize import ipfs_gateway_urls, ipfs_path_from_github_url
 
 DEFAULT_STATIC_SEGMENT_SIZE = 1000
 
@@ -37,14 +40,26 @@ def profiles_to_try(endpoint_profile: str | None) -> tuple[str, ...]:
     return ("service", "static")
 
 
-def profile_base_urls(primary_url: str, mirror_url: str) -> list[str]:
+def profile_base_urls(
+    primary_url: str, mirror_url: str, ipfs_cid: str | None = None
+) -> list[str]:
     """候选 base URL 列表：primary 在前，mirror 去重追加。
 
     空 primary 不入列；mirror 为空或与 primary 重复时不追加。
+    ADR-463：``ipfs_cid`` 为仓库树目录 CID 时，公开网关 base
+    （``https://<网关>/ipfs/<cid>/<仓内相对路径>``）去重追加在最后——
+    primary 不是 GitHub raw / jsDelivr 形 URL 时无法派生仓内路径，
+    不追加（不猜映射）；非法 CID 同样不追加。
     """
     urls = [primary_url] if primary_url else []
     if mirror_url and mirror_url not in urls:
         urls.append(mirror_url)
+    if ipfs_cid and primary_url:
+        path = ipfs_path_from_github_url(primary_url)
+        if path is not None:
+            for gateway_url in ipfs_gateway_urls(ipfs_cid, path):
+                if gateway_url not in urls:
+                    urls.append(gateway_url)
     return urls
 
 
