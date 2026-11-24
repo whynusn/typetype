@@ -248,8 +248,11 @@ ColumnLayout {
     // 不再在调用内同步发出，标志改由结果信号清——成功 / 失败信号首行
     // 即清本卡标志。对话框槽返回是否派发：取消 / 未选 / 无桥接时不发
     // 信号，callLater 内见 dispatched 为假才立即清标志；直通槽恒派发，
-    // callLater 内只在无桥接时清标志。共用失败信号 charStatsSyncFailed
-    // 同时清快照三卡（导出 / 导入 / 恢复共用该信号，见 ADR-459）。
+    // callLater 内只在无桥接时清标志。ADR-461：失败信号按卡拆分
+    // （ExportFailed / ImportFailed / RestoreFailed），各清本卡标志——
+    // 此前共用 charStatsSyncFailed 时其一失败会提前清掉另一在飞卡的
+    // 标志（见 ADR-459 已知局限）；预览与真实恢复共用 RestoreFailed，
+    // 两步同属恢复卡同一确认流程。
     // ADR-458（R4 第三遍，I15b）：同卡参数输入（SpinBox / TextField，
     // 共 25 个）绑同一标志禁用——调用已在 callLater 内取值，一帧窗口
     // 内改值不影响本次调用，但进行中可编辑会误导用户以为能改本次
@@ -2634,9 +2637,15 @@ ColumnLayout {
                 .arg(data.new)
                 .arg(data.changed)
         }
-        function onCharStatsSyncFailed(message) {
+        function onCharStatsSyncExportFailed(message) {
             root.snapshotBusy = false
+            statusText = qsTr("同步失败：%1").arg(message)
+        }
+        function onCharStatsSyncImportFailed(message) {
             root.snapshotImportBusy = false
+            statusText = qsTr("同步失败：%1").arg(message)
+        }
+        function onCharStatsSyncRestoreFailed(message) {
             root.snapshotRestoreBusy = false
             statusText = qsTr("同步失败：%1").arg(message)
         }

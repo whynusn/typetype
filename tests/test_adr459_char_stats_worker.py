@@ -157,7 +157,7 @@ def test_second_same_method_call_fails_immediately_while_inflight(
     exported: list[dict] = []
     failed: list[str] = []
     adapter.charStatsSyncExported.connect(exported.append)
-    adapter.charStatsSyncFailed.connect(failed.append)
+    adapter.charStatsSyncExportFailed.connect(failed.append)
     out = tmp_path / "snapshot.json"
     adapter.exportSnapshot(str(out))
     assert entered.wait(timeout=5.0), "worker 未在 5 秒内开始执行"
@@ -324,7 +324,7 @@ def test_bridge_dialog_slot_returns_false_when_cancelled(
     exported: list[dict] = []
     failed: list[str] = []
     bridge._char_stats_adapter.charStatsSyncExported.connect(exported.append)
-    bridge._char_stats_adapter.charStatsSyncFailed.connect(failed.append)
+    bridge._char_stats_adapter.charStatsSyncExportFailed.connect(failed.append)
     assert bridge.exportCharStatsSnapshot(False) is False
     assert not out.exists()
     assert exported == []

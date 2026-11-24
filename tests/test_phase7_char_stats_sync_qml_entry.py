@@ -2,7 +2,9 @@
 
 把 Phase 6 的离线快照 CLI 闭环接到设置页：CharStatsAdapter 新增
 exportSnapshot / importSnapshot（信号 charStatsSyncExported /
-charStatsSyncImported / charStatsSyncFailed），Bridge 转发信号并
+charStatsSyncImported / charStatsSyncExportFailed /
+charStatsSyncImportFailed / charStatsSyncRestoreFailed，失败信号
+自 ADR-461 起按卡拆分），Bridge 转发信号并
 提供对话框槽与直写路径槽，settings/CharStatsSyncSection.qml 为
 设置页区块，SettingsPage 只做实例化。
 
@@ -58,7 +60,11 @@ def _capture(adapter: CharStatsAdapter) -> dict[str, list]:
     captured: dict[str, list] = {"exported": [], "imported": [], "failed": []}
     adapter.charStatsSyncExported.connect(captured["exported"].append)
     adapter.charStatsSyncImported.connect(captured["imported"].append)
-    adapter.charStatsSyncFailed.connect(captured["failed"].append)
+    # ADR-461：失败信号按卡拆分，三卡失败信号都接到同一 failed 表，
+    # 本文件的断言只关心“失败过 / 没失败过”，不区分卡。
+    adapter.charStatsSyncExportFailed.connect(captured["failed"].append)
+    adapter.charStatsSyncImportFailed.connect(captured["failed"].append)
+    adapter.charStatsSyncRestoreFailed.connect(captured["failed"].append)
     return captured
 
 
@@ -176,7 +182,9 @@ class TestBridgeContract:
         for name in (
             "charStatsSyncExported",
             "charStatsSyncImported",
-            "charStatsSyncFailed",
+            "charStatsSyncExportFailed",
+            "charStatsSyncImportFailed",
+            "charStatsSyncRestoreFailed",
         ):
             assert f"{name} = Signal(dict)" in source or (
                 f"{name} = Signal(str)" in source
@@ -196,7 +204,9 @@ class TestBridgeContract:
         source = _code(ADAPTER)
         assert "charStatsSyncExported = Signal(dict)" in source
         assert "charStatsSyncImported = Signal(dict)" in source
-        assert "charStatsSyncFailed = Signal(str)" in source
+        assert "charStatsSyncExportFailed = Signal(str)" in source
+        assert "charStatsSyncImportFailed = Signal(str)" in source
+        assert "charStatsSyncRestoreFailed = Signal(str)" in source
         assert "def exportSnapshot(self, path: str, delta: bool = False)" in source
         assert "def importSnapshot(self, path: str, dry_run: bool = False)" in source
 
@@ -211,7 +221,9 @@ class TestQmlContract:
         assert "appBridge.importCharStatsSnapshot(false)" in source
         assert "function onCharStatsSyncExported(data)" in source
         assert "function onCharStatsSyncImported(data)" in source
-        assert "function onCharStatsSyncFailed(message)" in source
+        assert "function onCharStatsSyncExportFailed(message)" in source
+        assert "function onCharStatsSyncImportFailed(message)" in source
+        assert "function onCharStatsSyncRestoreFailed(message)" in source
         assert "statusText" in source
         # 恢复已进界面（Phase 7-part3，ADR-137 取代 ADR-135 的排除）：
         # 区块须有恢复卡与确认对话框，且确认路径恒带备份后缀。

@@ -46,13 +46,21 @@ class CharStatsAdapter(QObject):
     weakPracticeGenerated = Signal(dict)
     weakPracticeFailed = Signal(str)
     # 字符统计快照同步 QML 入口（Phase 7-part1，见 ADR-135）：
-    # 导出成功 / 导入成功（含干跑）/ 任一步失败。自 ADR-459
-    # （I15a）起文件读写与服务调用走 worker（GUI 线程只派发）；
-    # 导入先经服务层 preview_import 干跑再真实导入，故
+    # 导出成功 / 导入成功（含干跑）/ 恢复预览成功 / 恢复成功。
+    # 自 ADR-459（I15a）起文件读写与服务调用走 worker（GUI 线程
+    # 只派发）；导入先经服务层 preview_import 干跑再真实导入，故
     # imported 信号总能带上 changed_chars（新增或字段变化的字）。
+    # ADR-461：失败信号按卡拆分——导出 / 导入 / 恢复各走专用失败
+    # 信号，不再共用一个 charStatsSyncFailed：三卡在飞守卫只拦同名
+    # 方法，导出与导入可同时在飞，共用信号时其一失败会提前清掉另
+    # 一卡的 busy 标志（另一卡仍在跑，按钮却恢复可点，见 ADR-459
+    # 已知局限）。预览与真实恢复共用 restoreFailed：两步同属恢复
+    # 卡同一确认流程，与按日明细导入预览 / 导入共用 failed 同款。
     charStatsSyncExported = Signal(dict)
     charStatsSyncImported = Signal(dict)
-    charStatsSyncFailed = Signal(str)
+    charStatsSyncExportFailed = Signal(str)
+    charStatsSyncImportFailed = Signal(str)
+    charStatsSyncRestoreFailed = Signal(str)
     # 恢复 QML 入口（Phase 7-part3，见 ADR-137）：预览成功 / 恢复成功。
     # 恢复是整表替换（备份里没有的字删除），故分两步：先预览拿删除
     # 清单，QML 确认对话框确认后才真正恢复；两步共用 failed 信号。
@@ -477,7 +485,7 @@ class CharStatsAdapter(QObject):
         （QML 路径无 try 接应）。
         """
         if not self._char_stats_service:
-            self.charStatsSyncFailed.emit("字符统计服务不可用，无法导出快照")
+            self.charStatsSyncExportFailed.emit("字符统计服务不可用，无法导出快照")
             return
         service = self._char_stats_service
 
@@ -505,7 +513,7 @@ class CharStatsAdapter(QObject):
             "exportSnapshot",
             _task,
             self.charStatsSyncExported.emit,
-            self.charStatsSyncFailed.emit,
+            self.charStatsSyncExportFailed.emit,
         )
 
     def importSnapshot(self, path: str, dry_run: bool = False) -> None:
@@ -520,7 +528,7 @@ class CharStatsAdapter(QObject):
         preview_import 的既有说明一致，CLI 路径无此偏差）。
         """
         if not self._char_stats_service:
-            self.charStatsSyncFailed.emit("字符统计服务不可用，无法导入快照")
+            self.charStatsSyncImportFailed.emit("字符统计服务不可用，无法导入快照")
             return
         service = self._char_stats_service
 
@@ -548,7 +556,7 @@ class CharStatsAdapter(QObject):
             "importSnapshot",
             _task,
             self.charStatsSyncImported.emit,
-            self.charStatsSyncFailed.emit,
+            self.charStatsSyncImportFailed.emit,
         )
 
     def previewRestoreSnapshot(self, path: str) -> None:
@@ -559,7 +567,7 @@ class CharStatsAdapter(QObject):
         供 QML 确认对话框展示。无服务时同样发 failed，不抛异常。
         """
         if not self._char_stats_service:
-            self.charStatsSyncFailed.emit("字符统计服务不可用，无法预览恢复")
+            self.charStatsSyncRestoreFailed.emit("字符统计服务不可用，无法预览恢复")
             return
         service = self._char_stats_service
 
@@ -578,7 +586,7 @@ class CharStatsAdapter(QObject):
             "previewRestoreSnapshot",
             _task,
             self.charStatsSyncRestorePreviewed.emit,
-            self.charStatsSyncFailed.emit,
+            self.charStatsSyncRestoreFailed.emit,
         )
 
     def restoreSnapshot(self, path: str, backup_path: str = "") -> None:
@@ -594,7 +602,7 @@ class CharStatsAdapter(QObject):
         恰为恢复即将替换掉的状态，可直接作下一次 restore 的输入。
         """
         if not self._char_stats_service:
-            self.charStatsSyncFailed.emit("字符统计服务不可用，无法恢复快照")
+            self.charStatsSyncRestoreFailed.emit("字符统计服务不可用，无法恢复快照")
             return
         service = self._char_stats_service
 
@@ -632,7 +640,7 @@ class CharStatsAdapter(QObject):
             "restoreSnapshot",
             _task,
             self.charStatsSyncRestored.emit,
-            self.charStatsSyncFailed.emit,
+            self.charStatsSyncRestoreFailed.emit,
         )
 
     def buildReport(self, top_n: int = 10, min_count: int = 5) -> None:

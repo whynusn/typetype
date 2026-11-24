@@ -59,7 +59,7 @@ def _dirty_chars(service: CharStatsService) -> set[str]:
 def _capture(adapter: CharStatsAdapter) -> dict[str, list]:
     captured: dict[str, list] = {"exported": [], "failed": []}
     adapter.charStatsSyncExported.connect(captured["exported"].append)
-    adapter.charStatsSyncFailed.connect(captured["failed"].append)
+    adapter.charStatsSyncExportFailed.connect(captured["failed"].append)
     return captured
 
 

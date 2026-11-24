@@ -475,6 +475,7 @@
 | 458 | [“布局自己会说话”新主线——R4 第三遍剩余遗留收口（I15b 参数输入禁用 + I18(b) Shift 加速 + 内容卡死属性清理）](./458-no-labels-pass3-leftover-closeout.md) | 2026-11-24 | accepted |
 | 459 | [“布局自己会说话”新主线——I15a 字符统计同步入口走 worker（服务锁 + 桥接 bool + QML 忙标志改由信号清）](./459-no-labels-i15a-char-stats-worker.md) | 2026-11-24 | accepted |
 | 460 | [UpdateChecker 自建 httpx.Client 忽略环境代理（trust_env=False，畸形 no_proxy 不再炸启动）](./460-update-checker-proxy-env.md) | 2026-11-24 | accepted |
+| 461 | [快照三卡失败信号按卡拆分（收口 ADR-459 已知局限，其一失败不再提前清另一在飞卡的标志）](./461-no-labels-snapshot-failed-isolation.md) | 2026-11-24 | accepted |
 
 ---
 

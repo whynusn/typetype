@@ -11,8 +11,10 @@
   标志改由结果信号清——成功 / 失败信号处理器首行即清本卡标志。
   对话框槽返回是否派发（取消 / 未选 / 无桥接不发信号）：callLater
   内见 dispatched 为假才立即清标志；直通槽恒派发，callLater 内只
-  在无桥接时清标志（否则无信号可清，标志卡死）。共用失败信号
-  charStatsSyncFailed 同时清快照三卡。
+  在无桥接时清标志（否则无信号可清，标志卡死）。ADR-461：失败信号
+  按卡拆分（ExportFailed / ImportFailed / RestoreFailed），各处理
+  器只清本卡标志——此前共用 charStatsSyncFailed 时其一失败会提前
+  清掉另一在飞卡的标志。
 """
 
 import re
@@ -92,12 +94,12 @@ DIRECT_BUTTONS_PER_FLAG = {
     "dailyTrendBusy": 2,
     "dailyRankingBusy": 2,
 }
-# ADR-459：每卡标志 → 结果处理器里清它的次数。共用失败信号
-# charStatsSyncFailed 同时清快照三卡，故三卡各多一次。
+# ADR-459：每卡标志 → 结果处理器里清它的次数。ADR-461：失败信号
+# 按卡拆分后每卡仍各多一次（各走本卡专用失败信号），次数不变。
 HANDLER_CLEARS_PER_FLAG = {
-    "snapshotBusy": 2,  # Exported + SyncFailed
-    "snapshotImportBusy": 2,  # Imported + SyncFailed
-    "snapshotRestoreBusy": 3,  # RestorePreviewed + Restored + SyncFailed
+    "snapshotBusy": 2,  # Exported + ExportFailed
+    "snapshotImportBusy": 2,  # Imported + ImportFailed
+    "snapshotRestoreBusy": 3,  # RestorePreviewed + Restored + RestoreFailed
     "dailyDetailBusy": 8,
     "dailyDetailRestoreBusy": 3,
     "dailyDetailDeleteBusy": 3,
@@ -111,15 +113,15 @@ HANDLER_CLEARS_PER_FLAG = {
     "dailyTrendBusy": 4,
     "dailyRankingBusy": 4,
 }
-# ADR-459：结果处理器 → 该处理器首行清的标志。
+# ADR-459：结果处理器 → 该处理器首行清的标志。ADR-461：失败信号
+# 按卡拆分，每卡失败处理器只清本卡标志（此前共用
+# onCharStatsSyncFailed 一次清三卡）。
 HANDLER_FLAGS = {
     "onCharStatsSyncExported": ["snapshotBusy"],
     "onCharStatsSyncImported": ["snapshotImportBusy"],
-    "onCharStatsSyncFailed": [
-        "snapshotBusy",
-        "snapshotImportBusy",
-        "snapshotRestoreBusy",
-    ],
+    "onCharStatsSyncExportFailed": ["snapshotBusy"],
+    "onCharStatsSyncImportFailed": ["snapshotImportBusy"],
+    "onCharStatsSyncRestoreFailed": ["snapshotRestoreBusy"],
     "onCharStatsSyncRestorePreviewed": ["snapshotRestoreBusy"],
     "onCharStatsSyncRestored": ["snapshotRestoreBusy"],
     "onCharStatsReportLoaded": ["reportBusy"],
@@ -280,7 +282,7 @@ def test_signal_handlers_clear_own_card_flag_first():
     # ADR-459：每个结果处理器首行即清本卡标志（成功 / 失败都清）；
     # callLater 内只剩“未派发 / 无桥接”两条兜底清标志。
     connections = code.split("Connections {", 1)[1]
-    assert len(HANDLER_FLAGS) == 55
+    assert len(HANDLER_FLAGS) == 57
     for handler, flags in HANDLER_FLAGS.items():
         m = re.search(
             rf"function {handler}\((?:data|message)\) {{\n((?:.|\n)*?)\n        }}",
@@ -288,7 +290,8 @@ def test_signal_handlers_clear_own_card_flag_first():
         )
         assert m, handler
         body = m.group(1)
-        # 首行（组）即清标志：共用失败信号清三卡，故首三行。
+        # 首行即清标志：每处理器只清本卡标志（ADR-461 拆分后无一
+        # 处理器清多卡，旧共用失败信号首三行已不存在）。
         first_lines = [ln.strip() for ln in body.strip().splitlines()[: len(flags)]]
         assert first_lines == [f"root.{f} = false" for f in flags], (
             handler,

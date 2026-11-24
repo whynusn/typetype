@@ -116,7 +116,9 @@ class Bridge(QObject):
     weakPracticeFailed = Signal(str)
     charStatsSyncExported = Signal(dict)
     charStatsSyncImported = Signal(dict)
-    charStatsSyncFailed = Signal(str)
+    charStatsSyncExportFailed = Signal(str)
+    charStatsSyncImportFailed = Signal(str)
+    charStatsSyncRestoreFailed = Signal(str)
     charStatsSyncRestorePreviewed = Signal(dict)
     charStatsSyncRestored = Signal(dict)
     charStatsReportLoaded = Signal(dict)
@@ -534,8 +536,14 @@ class Bridge(QObject):
         self._char_stats_adapter.charStatsSyncImported.connect(
             self.charStatsSyncImported.emit
         )
-        self._char_stats_adapter.charStatsSyncFailed.connect(
-            self.charStatsSyncFailed.emit
+        self._char_stats_adapter.charStatsSyncExportFailed.connect(
+            self.charStatsSyncExportFailed.emit
+        )
+        self._char_stats_adapter.charStatsSyncImportFailed.connect(
+            self.charStatsSyncImportFailed.emit
+        )
+        self._char_stats_adapter.charStatsSyncRestoreFailed.connect(
+            self.charStatsSyncRestoreFailed.emit
         )
         self._char_stats_adapter.charStatsSyncRestorePreviewed.connect(
             self.charStatsSyncRestorePreviewed.emit

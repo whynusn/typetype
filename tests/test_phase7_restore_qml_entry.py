@@ -71,7 +71,7 @@ def _capture(adapter: CharStatsAdapter) -> dict[str, list]:
     }
     adapter.charStatsSyncRestorePreviewed.connect(captured["previewed"].append)
     adapter.charStatsSyncRestored.connect(captured["restored"].append)
-    adapter.charStatsSyncFailed.connect(captured["failed"].append)
+    adapter.charStatsSyncRestoreFailed.connect(captured["failed"].append)
     return captured
 
 

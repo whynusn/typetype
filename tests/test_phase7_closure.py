@@ -59,7 +59,11 @@ def _capture(adapter: CharStatsAdapter) -> dict[str, list]:
     adapter.charStatsSyncImported.connect(captured["imported"].append)
     adapter.charStatsSyncRestorePreviewed.connect(captured["previewed"].append)
     adapter.charStatsSyncRestored.connect(captured["restored"].append)
-    adapter.charStatsSyncFailed.connect(captured["failed"].append)
+    # ADR-461：失败信号按卡拆分，三卡失败信号都接到同一 failed 表，
+    # 本文件的断言只关心失败条数，不区分卡。
+    adapter.charStatsSyncExportFailed.connect(captured["failed"].append)
+    adapter.charStatsSyncImportFailed.connect(captured["failed"].append)
+    adapter.charStatsSyncRestoreFailed.connect(captured["failed"].append)
     return captured
 
 
@@ -94,7 +98,9 @@ class TestInterfaceSurface:
         for signal in (
             "charStatsSyncExported",
             "charStatsSyncImported",
-            "charStatsSyncFailed",
+            "charStatsSyncExportFailed",
+            "charStatsSyncImportFailed",
+            "charStatsSyncRestoreFailed",
             "charStatsSyncRestorePreviewed",
             "charStatsSyncRestored",
         ):
