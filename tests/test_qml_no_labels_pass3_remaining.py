@@ -10,7 +10,8 @@
   焦点回列表。
 - I14：刷新类操作进行中反馈——键盘设备刷新（ADR-470 起走 worker 异步，
   两路回包信号清标志；首次填表亦派发异步首扫）与字提示刷新（worker
-  异步，两路回包清标志）各加禁用 + 转圈。
+  异步，两路回包清标志）各加禁用 + 转圈；ADR-471 起失败文案进错误行
+  展示（成功 / 新一轮刷新时清掉）。
 - I19：分片导航加载中不再静默吞键——发 blocked 信号，调用方 toast
   瞬时反馈；通知器新增 Info 级瞬时通知。
 """
@@ -182,6 +183,25 @@ def test_keyboard_first_load_dispatches_async_refresh():
     assert "if (!_deviceListLoaded)" in code
     assert "_deviceListLoaded = true" in code
     assert "appBridge.refreshInputDevices()" in code
+
+
+def test_keyboard_refresh_failure_shows_error_row():
+    code = _code(_read(KEYBOARD))
+    # ADR-471：扫描失败文案进错误行展示（R2 例外：错误行动项，文案
+    # 本身就是反馈，不可删；InstantSourcePanel / UpdateSection 同款：
+    # Caption + systemCriticalColor + 可见条件绑文案长度）。
+    assert 'property string _refreshErrorMessage: ""' in code
+    assert 'objectName: "keyboardRefreshErrorText"' in code
+    assert "visible: keyboardManagerDialog._refreshErrorMessage.length > 0" in code
+    assert "text: keyboardManagerDialog._refreshErrorMessage" in code
+    assert "color: Theme.currentTheme.colors.systemCriticalColor" in code
+    assert "wrapMode: Text.Wrap" in code
+    # 失败置文案、成功清文案、新一轮刷新清文案（各一处）。
+    assert "keyboardManagerDialog._refreshErrorMessage = message" in code
+    assert code.count('keyboardManagerDialog._refreshErrorMessage = ""') == 2
+    # 错误行在按钮行之后、设备列表之前。
+    assert code.index("refreshErrorText") > code.index("恢复自动发现")
+    assert code.index("refreshErrorText") < code.index("QQC.ScrollView")
 
 
 def test_ziti_refresh_disables_button_and_spins_until_reply():

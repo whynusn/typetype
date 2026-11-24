@@ -127,6 +127,12 @@ ColumnLayout {
         // 未派发（无 key listener）时无信号可等，立即清标志。
         property bool _refreshingDevices: false
 
+        // ADR-471：刷新失败文案——keyboardDevicesRefreshFailed 带文案
+        // （BaseWorker “操作失败”前缀），接错误行展示；成功或新一轮
+        // 刷新时清掉；对话框重开不主动清（文案反映上一次刷新结果，
+        // 列表同时保持上一次缓存，两者一致）。
+        property string _refreshErrorMessage: ""
+
         contentItem: ColumnLayout {
             spacing: 12
             // ADR-448（R4 第三遍，I1）：Esc 关窗兜底——closePolicy 只在
@@ -144,6 +150,8 @@ ColumnLayout {
                     onClicked: {
                         if (keyboardManagerDialog._refreshingDevices) return
                         keyboardManagerDialog._refreshingDevices = true
+                        // ADR-471：新一轮刷新先清掉上一次失败文案。
+                        keyboardManagerDialog._refreshErrorMessage = ""
                         // ADR-470：调用即返回（扫描在 worker 线程跑），
                         // 不再需要 Qt.callLater 递延；未派发时立即清标志。
                         var dispatched = appBridge
@@ -177,6 +185,21 @@ ColumnLayout {
                             appBridge.resetKeyboardAutoDetect()
                     }
                 }
+            }
+
+            // ADR-471：刷新失败反馈——失败信号带文案，接一个错误行；
+            // 无错误时整行收起，不占位（InstantSourcePanel / UpdateSection
+            // 同款：Caption + systemCriticalColor + 可见条件绑文案长度）。
+            // R2 例外：错误行动项，文案本身就是反馈，不可删。
+            Text {
+                id: refreshErrorText
+                objectName: "keyboardRefreshErrorText"
+                Layout.fillWidth: true
+                visible: keyboardManagerDialog._refreshErrorMessage.length > 0
+                text: keyboardManagerDialog._refreshErrorMessage
+                typography: Typography.Caption
+                color: Theme.currentTheme.colors.systemCriticalColor
+                wrapMode: Text.Wrap
             }
 
             QQC.ScrollView {
@@ -282,13 +305,16 @@ ColumnLayout {
             // 可点，再点时在飞守卫返回 True、标志重新置位，自愈。
             _deviceListLoaded = true
             keyboardManagerDialog._refreshingDevices = false
+            // ADR-471：成功清掉失败文案。
+            keyboardManagerDialog._refreshErrorMessage = ""
             _refreshDeviceList()
         }
 
         function onKeyboardDevicesRefreshFailed(message) {
-            // ADR-470：扫描失败也清标志，不卡死；失败文案暂不展示，
+            // ADR-471：扫描失败也清标志，不卡死；失败文案进错误行展示，
             // 列表保持上一次缓存（见 bridge 失败处理）。
             keyboardManagerDialog._refreshingDevices = false
+            keyboardManagerDialog._refreshErrorMessage = message
         }
     }
 }
