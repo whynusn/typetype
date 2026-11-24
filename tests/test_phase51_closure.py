@@ -202,7 +202,7 @@ class TestRecentResultsBehaviourUntouched:
     def test_right_click_copy_and_empty_state_untouched(self) -> None:
         code = _read(RECENT)
         assert "copyToClipboard(data.scoreText)" in code
-        assert "暂无历史记录，打完一局后会自动记录" in code
+        assert "暂无历史记录" in code
         assert "visible: typingHistoryRecords.length === 0" in code
 
     def test_records_come_from_snapshot_not_direct_bridge(self) -> None:

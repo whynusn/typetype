@@ -371,7 +371,7 @@ class TestExistingEightColumnsUntouched:
         code = _read(RECENT)
         assert "acceptedButtons: Qt.RightButton" in code
         assert "copyToClipboard(data.scoreText)" in code
-        assert "暂无历史记录，打完一局后会自动记录" in code
+        assert "暂无历史记录" in code
         assert "Layout.minimumHeight: 60" in code
 
 

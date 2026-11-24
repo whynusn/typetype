@@ -488,6 +488,7 @@
 | 471 | [键盘设备刷新失败展示文案 + `_resolve_cache` 加锁（收口 ADR-470 已知局限两项）](./471-keyboard-refresh-failure-display.md) | 2026-11-24 | accepted |
 | 472 | [已知局限收口——ruff 全仓清零 + 测试 httpx.Client 代理 + 趋势图分组行纵向成本决议（收口 ADR-458/460/469 遗留）](./472-known-limitations-closeout.md) | 2026-11-24 | accepted |
 | 473 | [“布局自己会说话”新主线——个人中心页盘点 + R4 第一遍功能确认（头区块副标题与空态后半句待删，趋势图除外）](./473-no-labels-inventory-profile-pass1.md) | 2026-11-25 | accepted |
+| 474 | [“布局自己会说话”新主线——个人中心页 R4 第二遍（删 P2 + P20 后半句）+ 第三遍合并收口](./474-no-labels-pass2-profile.md) | 2026-11-25 | accepted |
 
 ---
 

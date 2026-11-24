@@ -238,7 +238,7 @@ class TestRecentResultsRenderSessionWordTypingRate:
         assert 'text: qsTr("退格")' in code
         assert "Math.min(count * 36, 240)" in code
         assert "copyToClipboard(data.scoreText)" in code
-        assert "暂无历史记录，打完一局后会自动记录" in code
+        assert "暂无历史记录" in code
         # 打词率列不直绑桥接，记录仍走页面下发的快照。
         assert "appBridge.typingHistoryRecords" not in code
         assert "property var typingHistoryRecords: []" in code

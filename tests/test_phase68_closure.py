@@ -404,7 +404,7 @@ class TestExistingColumnsUntouched:
         assert "Math.min(count * 36, 240)" in code
         assert "index % 2 === 0" in code
         assert "copyToClipboard(data.scoreText)" in code
-        assert "暂无历史记录，打完一局后会自动记录" in code
+        assert "暂无历史记录" in code
 
     def test_accuracy_column_does_not_bind_bridge_directly(self) -> None:
         # 正确率列不直绑桥接属性，记录仍走页面下发的快照。

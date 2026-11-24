@@ -1,4 +1,5 @@
-"""“布局自己会说话”新主线 R4 第一遍（功能确认，ADR-473）：个人中心页盘点。
+"""“布局自己会说话”新主线 R4 第一遍（功能确认，ADR-473）+ 第二遍（删文字，
+ADR-474）：个人中心页盘点。
 
 无需 Qt 的静态契约测试，分两组断言：
 
@@ -7,12 +8,14 @@
    第二遍删文字时这些条件必须原样保留。趋势图（ProfileTrendChart.qml）
    已由 ADR-466–469 收口，不在本轮范围内。
 2. 盘点 pin：盘点表中 verdict 为“删”的原文——头区块副标题 1 条、
-   空态后半句 1 条，共 2 条；ADR-474（R4 第二遍）删后把 pin 从
-   “在位”翻成“已删”，不许静默漏删或误删。
+   空态后半句 1 条，共 2 条；ADR-474（R4 第二遍）已删，pin 从“在位”
+   翻成“已删”，不许静默漏删或误删。
 """
 
 import re
 from pathlib import Path
+
+import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 PAGES_DIR = REPO_ROOT / "src/qml/pages"
@@ -24,7 +27,8 @@ CARDS = PROFILE_DIR / "ProfileStatsCards.qml"
 RECENT = PROFILE_DIR / "ProfileRecentResults.qml"
 SNAPSHOT = PROFILE_DIR / "ProfileSnapshot.qml"
 
-# 盘点 pin（verdict 为“删”的原文，第二遍逐条翻成“已删”）。
+# 盘点 pin（verdict 为“删”的原文，ADR-474 第二遍已删；断言“已删”，
+# 即原文不得再出现在代码里）。
 INVENTORY_PINS = (
     # P2：头区块副标题「打字历史与统计保存在本地」（整句删）。
     (HEADER, 'text: qsTr("打字历史与统计保存在本地")'),
@@ -133,8 +137,8 @@ def test_header_layout_and_count():
     assert 'text: qsTr("%1 场").arg(typingHistoryCount)' in code
     # 计数只在有场次时出现，0 场不占位。
     assert "visible: typingHistoryCount > 0" in code
-    # 副标题在位（P2，第二遍删整句）。
-    assert 'text: qsTr("打字历史与统计保存在本地")' in code
+    # 副标题已删（P2，ADR-474 第二遍删整句）；「本地」仍在标题里。
+    assert 'text: qsTr("打字历史与统计保存在本地")' not in code
 
 
 def test_cards_twelve_model_and_units():
@@ -241,8 +245,9 @@ def test_recent_table_and_empty_state_visibility():
     assert "Layout.minimumHeight: 60" in code
     assert "height: 36" in code
     assert "color: index % 2 === 0" in code
-    # 空态全文在位（P20，第二遍只删后半句）。
-    assert 'text: qsTr("暂无历史记录，打完一局后会自动记录")' in code
+    # 空态只剩前半句（P20，ADR-474 第二遍只删后半句）；后半句不得残留。
+    assert 'text: qsTr("暂无历史记录")' in code
+    assert 'text: qsTr("暂无历史记录，打完一局后会自动记录")' not in code
 
 
 def test_recent_key_accuracy_threshold_colors():
@@ -322,9 +327,9 @@ def test_profile_pages_have_no_loading_state():
 # ---------------------------------------------------------------------------
 
 
-def test_inventory_pins_present():
-    for path, pin in INVENTORY_PINS:
-        assert pin in _code(_read(path)), f"pin missing in {path.name}: {pin}"
+@pytest.mark.parametrize("path,pin", INVENTORY_PINS)
+def test_inventory_pin_removed(path, pin):
+    assert pin not in _code(_read(path)), f"pin still present in {path.name}: {pin}"
 
 
 def test_inventory_pin_count():

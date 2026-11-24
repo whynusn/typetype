@@ -1582,7 +1582,7 @@ Frame {
             Layout.fillWidth: true
             Layout.preferredHeight: 60
             verticalAlignment: Text.AlignVCenter
-            text: qsTr("暂无历史记录，打完一局后会自动记录")
+            text: qsTr("暂无历史记录")
             visible: typingHistoryRecords.length === 0
         }
     }

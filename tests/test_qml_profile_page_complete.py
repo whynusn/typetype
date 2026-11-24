@@ -5,15 +5,18 @@
 四区块编排；此前 part35 已抽成的打字趋势区块保持不变。
 
 关键语义（逐字保留原页面实现，仅一处等价改动）：
-- 本地统计信息：Logo + “本地打字统计”/“打字历史与统计保存在本地”
-  + “%1 场”计数（appBridge.typingHistoryCount，>0 才可见）；
+- 本地统计信息：Logo + “本地打字统计” + “%1 场”计数
+  （appBridge.typingHistoryCount，>0 才可见）；头区块副标题
+  “打字历史与统计保存在本地”已由 ADR-474（R4 第二遍）删去，存储位置
+  信息由标题里的“本地”承接；
 - 统计卡片：七卡片模型与取值公式不变（今日字数 / 总字数 /
   平均速度 toFixed(0) / 最高速度 toFixed(0) / 平均键准 toFixed(1) /
   总场次 / 总耗时分档显示，见 ADR-247），列数判定由原页面根宽
   改为组件自身宽（布局分配宽等价）；
 - 最近成绩：表头行（日期 / 段 / 速度 / 键准 / 字数 / 耗时）+ historyList
   （行高 36、上限 240、斑马纹、键准 >=98 成功色 / >=95 注意色、
-  右键复制 scoreText）+ 无记录 EmptyState 文案不变；耗时列分档
+  右键复制 scoreText）+ 无记录 EmptyState 只剩“暂无历史记录”
+  （ADR-474 第二遍删后半句“，打完一局后会自动记录”）；耗时列分档
   显示单场 time（<60 秒按秒、<3600 秒按分钟、其余按小时，见 ADR-249）；
 - 间距常量：原页面根属性 __xs=4、__sm=8、__md=16 在各组件内自给，
   页面只留编排用 __lg=24；桥接经上下文 appBridge 直引。
@@ -69,7 +72,8 @@ def test_header_holds_local_stats():
     assert "Frame {" in code
     assert "radius: 12" in code
     assert 'text: qsTr("本地打字统计")' in code
-    assert 'text: qsTr("打字历史与统计保存在本地")' in code
+    # ADR-474（R4 第二遍）：头区块副标题整句删，标题里的“本地”承接信息。
+    assert 'text: qsTr("打字历史与统计保存在本地")' not in code
     assert 'text: qsTr("%1 场")' in code
     # ADR-146 子部分 3：场次改走页面下发的快照，不再直绑桥接
     assert "property int typingHistoryCount: 0" in code
@@ -141,7 +145,9 @@ def test_recent_holds_history_list():
     assert "Math.min(count * 36, 240)" in code
     assert "copyToClipboard(data.scoreText)" in code
     assert "已复制到剪贴板" in code
-    assert "暂无历史记录，打完一局后会自动记录" in code
+    # ADR-474（R4 第二遍）：空态只剩前半句“暂无历史记录”，后半句已删。
+    assert 'text: qsTr("暂无历史记录")' in code
+    assert "暂无历史记录，打完一局后会自动记录" not in code
     assert "ka >= 98" in code
     assert "ka >= 95" in code
     for header_id in (

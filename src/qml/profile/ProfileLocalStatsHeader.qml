@@ -39,13 +39,6 @@ Frame {
                 elide: Text.ElideRight
                 Layout.fillWidth: true
             }
-            Text {
-                typography: Typography.Caption
-                color: Theme.currentTheme.colors.textSecondaryColor
-                text: qsTr("打字历史与统计保存在本地")
-                elide: Text.ElideRight
-                Layout.fillWidth: true
-            }
         }
 
         Text {
