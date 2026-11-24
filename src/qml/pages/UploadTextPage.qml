@@ -68,12 +68,12 @@ FluentPage {
         contentText: contentArea.contentText
         filePath: uploadPage.filePath
         maxContentLength: uploadPage.maxContentLength
-        onValidationFailed: uploadNotifier.show(Severity.Error, title, text)
-        onUploadFromFileRequested: {
+        onValidationFailed: function(title, text) { uploadNotifier.show(Severity.Error, title, text) }
+        onUploadFromFileRequested: function(title, filePath) {
             uploadPage.uploading = true;
             if (appBridge) appBridge.uploadTextFromFile(title, filePath, "custom", true, false);
         }
-        onUploadFromTextRequested: {
+        onUploadFromTextRequested: function(title, text) {
             uploadPage.uploading = true;
             if (appBridge) appBridge.uploadText(title, text, "custom", true, false);
         }
@@ -112,7 +112,7 @@ FluentPage {
     UploadBridgeSync {
         id: uploadBridgeSync
         bridge: appBridge
-        onUploadResultReceived: {
+        onUploadResultReceived: function(success, message) {
             uploadPage.uploading = false;
             if (success) {
                 titleCard.titleText = "";
@@ -123,7 +123,7 @@ FluentPage {
                 uploadNotifier.show(Severity.Error, qsTr("导入失败"), message);
             }
         }
-        onTextFileLoadedReceived: {
+        onTextFileLoadedReceived: function(preview) {
             if (preview) {
                 contentArea.previewText = preview;
                 // ADR-454（R4 第二遍）：正文删，只留标题——预览框本身在页面上可见。
@@ -132,7 +132,7 @@ FluentPage {
                 uploadNotifier.show(Severity.Error, qsTr("导入失败"), qsTr("无法读取文件内容"));
             }
         }
-        onTextFilePathLoadedReceived: {
+        onTextFilePathLoadedReceived: function(path) {
             uploadPage.filePath = path;
         }
     }

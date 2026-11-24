@@ -198,7 +198,10 @@ def test_page_only_instantiates_and_wires():
     # 分片开关只镜像，不绑定供给：实例块内在镜像处理器之前
     # 不得出现 sliceModeChecked 绑定（HubLaunchHandler 处的同名
     # 绑定不在实例块内，不受此断言影响）。
-    assert "onSliceModeCheckedMirrored: root.sliceModeChecked = checked" in page
+    assert (
+        "onSliceModeCheckedMirrored: function(checked) { root.sliceModeChecked = checked }"
+        in page
+    )
     panel_block = page.split("HubMainLayout {", 1)[1].split(
         "onSliceModeCheckedMirrored", 1
     )[0]

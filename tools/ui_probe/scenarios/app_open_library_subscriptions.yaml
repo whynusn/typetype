@@ -64,11 +64,15 @@ steps:
     action: click
     find: {objectName: subscriptionManageButton, index: 1}
 
-  - name: file:// 订阅显示不支持钉扎（D2-part2）
-    action: wait
-    until:
-      find: {text: "不支持 tag 钉扎"}
-    timeout_ms: 5000
+  - name: file:// 订阅不可钉扎（D2-part2，ADR-441 后说明文案已删）
+    action: assert
+    find: {objectName: pinRefField}
+    expect: {visible: false}
+
+  - name: 不可钉扎时状态词为「跟随默认分支」
+    action: assert
+    find: {text: "跟随默认分支"}
+    expect: {visible: true}
 
   - name: Escape 关闭管理弹窗
     action: key

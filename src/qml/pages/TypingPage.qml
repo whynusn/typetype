@@ -100,7 +100,7 @@ Item {
     // 只做信号动作执行与接线组件的信号接线，不直写六路处理分支。
     TypingLoadResultHandler {
         id: typingLoadResultHandler
-        onLoaded: {
+        onLoaded: function(text, textId, sourceLabel) {
             typingPaneTextHandler.applyLoadedText(text)
             typingZitiHint.refresh(
                 appBridge ? appBridge.zitiEnabled : false,
@@ -110,13 +110,13 @@ Item {
             if (appBridge && textId > 0) appBridge.setTextId(textId)
             if (appBridge && sourceLabel) appBridge.setTextTitle(sourceLabel)
         }
-        onFailed: {
+        onFailed: function(title, message, kind) {
             typingPage.loadErrorMessage = message
             typingPage.loadErrorKind = kind
             if (appBridge) appBridge.handleTextLoadFailed()
             typingNotifier.notifyError(title, message)
         }
-        onAiPartial: {
+        onAiPartial: function(text) {
             typingPaneTextHandler.setUpperTextSafe(text)
         }
     }
@@ -155,13 +155,13 @@ Item {
         id: typingSignalConnections
         bridge: appBridge
         active: typingPage.active
-        onTextLoaded: typingLoadResultHandler.handleLoaded(text, textId, sourceLabel)
-        onTextLoadFailed: typingLoadResultHandler.handleLoadFailed("text", message)
-        onWenlaiLoadFailed: typingLoadResultHandler.handleLoadFailed("wenlai", message)
-        onAiTextPartial: typingLoadResultHandler.handleAiPartial(text, appBridge ? appBridge.aiTextLoading : false)
-        onAiTextFailed: typingLoadResultHandler.handleLoadFailed("ai", message)
-        onLocalSegmentLoadFailed: typingLoadResultHandler.handleLoadFailed("local", message)
-        onHistoryRecordUpdated: typingHistoryHandler.handleRecord(newRecord)
+        onTextLoaded: function(text, textId, sourceLabel) { typingLoadResultHandler.handleLoaded(text, textId, sourceLabel) }
+        onTextLoadFailed: function(message) { typingLoadResultHandler.handleLoadFailed("text", message) }
+        onWenlaiLoadFailed: function(message) { typingLoadResultHandler.handleLoadFailed("wenlai", message) }
+        onAiTextPartial: function(text) { typingLoadResultHandler.handleAiPartial(text, appBridge ? appBridge.aiTextLoading : false) }
+        onAiTextFailed: function(message) { typingLoadResultHandler.handleLoadFailed("ai", message) }
+        onLocalSegmentLoadFailed: function(message) { typingLoadResultHandler.handleLoadFailed("local", message) }
+        onHistoryRecordUpdated: function(newRecord) { typingHistoryHandler.handleRecord(newRecord) }
         onAiTextLoadingFinished: {
             // ADR-448（R4 第三遍，I9）：AI 生成结束焦点回归——生成一开始
             // 下 pane 整个禁用，正在输入区打字的用户焦点当场滑走；生成结束
@@ -218,8 +218,8 @@ Item {
         bridge: appBridge
         lowerPane: typingMainLayout.lowerPane
         active: typingPage.active
-        onLowerPaneFocusRequested: appBridge.setLowerPaneFocused(hasFocus)
-        onSliceStatusRequested: {
+        onLowerPaneFocusRequested: function(hasFocus) { appBridge.setLowerPaneFocused(hasFocus) }
+        onSliceStatusRequested: function(status) {
             typingSliceStatus.sliceStatusText = status;
         }
         onSliceModeRequested: {
@@ -273,7 +273,7 @@ Item {
                 appBridge.setTextId(0);
             }
         }
-        onLoadTextRequested: {
+        onLoadTextRequested: function(key) {
             // ADR-451（R4 第三遍，I10）：记下本次标准载文入口，错误行
             // 「重试」走它（requestLoadText(key)）。
             typingPage._lastLoadSourceKey = key
@@ -289,10 +289,10 @@ Item {
     // 仍守卫 active，转发入口见上方组件实例的 onHistoryRecordUpdated。
     TypingHistoryHandler {
         id: typingHistoryHandler
-        onInsertRecordRequested: {
+        onInsertRecordRequested: function(record) {
             historyArea.tableModel.insertRow(0, record);
         }
-        onTrimRecordsRequested: {
+        onTrimRecordsRequested: function(maxRows) {
             while (historyArea.tableModel.rows.length > maxRows) {
                 historyArea.tableModel.removeRow(historyArea.tableModel.rows.length - 1);
             }
@@ -313,11 +313,11 @@ Item {
             lowerPane.text = "";
             lowerPane.suppressTextChanged = false;
         }
-        onSetUpperTextRequested: {
+        onSetUpperTextRequested: function(text) {
             upperPane.setCursorAndScroll(0, false);
             upperPane.text = text;
         }
-        onLoadedTextRequested: {
+        onLoadedTextRequested: function(text) {
             if (appBridge)
                 appBridge.handleLoadedText(upperPane.textDocument, text);
         }

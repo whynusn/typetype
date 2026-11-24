@@ -84,7 +84,7 @@ def test_component_contains_single_instances_and_forwards():
     assert code.count("HubSourceSwitcher {") == 1
     assert "id: sourceSwitcher" in code
     assert "currentIndex: hubLayout.currentSourceIndex" in code
-    assert "onSourceSelected: hubLayout.sourceSelected(key)" in code
+    assert "onSourceSelected: function(key) { hubLayout.sourceSelected(key) }" in code
     assert code.count("HubSourceStack {") == 1
     assert "id: sourceStack" in code
     assert "Layout.fillWidth: !hubLayout.wideMode || !hubLayout.isListSource" in code
@@ -261,7 +261,7 @@ def test_page_only_instantiates_and_wires():
         "panelInfoContent: hubSelection.cardContent()",
         "panelSupportsEdit: SrcBehav.capabilities[root.currentSource].supportsEdit",
         "panelHasSelected: root.selectedItem !== null",
-        "panelSelectedIsBundled: root.selectedItem ? root.selectedItem.isBundled : false",
+        "panelSelectedIsBundled: root.selectedItem ? !!root.selectedItem.isBundled : false",
         "panelErrorMessage: root.errorMessage",
         "panelStatusMessage: root.statusMessage",
         "panelSupportsRefresh: SrcBehav.capabilities[root.currentSource].supportsRefresh",
@@ -274,7 +274,7 @@ def test_page_only_instantiates_and_wires():
         assert binding in page, f"missing layout input {binding}"
     # 信号接线体即原内联处理器体。
     for handler in (
-        "onSourceSelected: root.currentSource = key",
+        "onSourceSelected: function(key) { root.currentSource = key }",
         "onLocalItemClicked: function(originalIndex) { hubSelection.applySelection(",
         "onLocalRefreshRequested:",
         "onImportRequested:",
@@ -289,7 +289,7 @@ def test_page_only_instantiates_and_wires():
         "onTrainerRefreshRequested:",
         "onWenlaiLoadRequested: {",
         "onAiLoadRequested: {",
-        "onSliceModeCheckedMirrored: root.sliceModeChecked = checked",
+        "onSliceModeCheckedMirrored: function(checked) { root.sliceModeChecked = checked }",
         "onRenameRequested: renameArticleDialog.open()",
         "onDeleteRequested: deleteArticleDialog.open()",
         "onContinueRequested: hubSelection.continueLastProgress()",

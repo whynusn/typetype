@@ -115,7 +115,7 @@ def test_page_only_instantiates_and_wires():
     )
     assert "panelHasSelected: root.selectedItem !== null" in page
     assert (
-        "panelSelectedIsBundled: root.selectedItem ? root.selectedItem.isBundled : false"
+        "panelSelectedIsBundled: root.selectedItem ? !!root.selectedItem.isBundled : false"
         in page
     )
     # 信号接线体即原内联 onClicked 本体。

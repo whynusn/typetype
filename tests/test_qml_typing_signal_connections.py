@@ -41,6 +41,18 @@ EXPECTED_WIRINGS = {
     "onHistoryRecordUpdated": "typingHistoryHandler.handleRecord(newRecord)",
 }
 
+# ADR-466：页面接线已改写为 function(形参) 形式（Qt 6 废弃隐式参数注入）；
+# 断言按新形式逐字匹配，形参与转发调用一一对应。
+EXPECTED_WIRING_PARAMS = {
+    "onTextLoaded": "text, textId, sourceLabel",
+    "onTextLoadFailed": "message",
+    "onWenlaiLoadFailed": "message",
+    "onAiTextPartial": "text",
+    "onAiTextFailed": "message",
+    "onLocalSegmentLoadFailed": "message",
+    "onHistoryRecordUpdated": "newRecord",
+}
+
 
 def _read(path: Path) -> str:
     return path.read_text(encoding="utf-8")
@@ -116,7 +128,10 @@ def test_page_instances_and_no_residual_connections():
     assert "bridge: appBridge" in page
     assert "active: typingPage.active" in page
     for handler, wiring in EXPECTED_WIRINGS.items():
-        assert f"{handler}: {wiring}" in page, f"missing wiring {handler}"
+        assert (
+            f"{handler}: function({EXPECTED_WIRING_PARAMS[handler]}) {{ {wiring} }}"
+            in page
+        ), f"missing wiring {handler}"
     # 结束接线只剩分片结果收集与判定委托，不再含分支判定。
     assert "onTypingEnded:" in page
     assert "appBridge.collectSliceResult();" in page

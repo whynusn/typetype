@@ -144,20 +144,21 @@ def test_page_only_instantiates_and_wires():
     ):
         assert binding in page, f"missing submit input {binding}"
     assert (
-        "onValidationFailed: uploadNotifier.show(Severity.Error, title, text)" in page
+        "onValidationFailed: function(title, text) { uploadNotifier.show(Severity.Error, title, text) }"
+        in page
     )
-    assert "onUploadFromFileRequested: {" in page
+    assert "onUploadFromFileRequested: function(title, filePath) {" in page
     assert "uploadPage.uploading = true;" in page
     assert (
         'appBridge.uploadTextFromFile(title, filePath, "custom", true, false)' in page
     )
-    assert "onUploadFromTextRequested: {" in page
+    assert "onUploadFromTextRequested: function(title, text) {" in page
     assert 'appBridge.uploadText(title, text, "custom", true, false)' in page
     assert "onUploadRequested: uploadSubmitHandler.submit()" in page
     assert "UploadBridgeSync {" in page
     assert "id: uploadBridgeSync" in page
     assert "bridge: appBridge" in page
-    assert "onUploadResultReceived: {" in page
+    assert "onUploadResultReceived: function(success, message) {" in page
     assert "uploadPage.uploading = false;" in page
     # Phase 4-part46：上传成功分支直写三赋值，不再经 clearForm。
     assert 'titleCard.titleText = ""' in page
@@ -169,7 +170,7 @@ def test_page_only_instantiates_and_wires():
         in page
     )
     assert 'uploadNotifier.show(Severity.Error, qsTr("导入失败"), message);' in page
-    assert "onTextFileLoadedReceived: {" in page
+    assert "onTextFileLoadedReceived: function(preview) {" in page
     assert "contentArea.previewText = preview;" in page
     # U12（ADR-454 已删正文）：通知只留标题「文件已导入」，正文为空串。
     assert 'uploadNotifier.show(Severity.Info, qsTr("文件已导入"), "");' in page
@@ -177,7 +178,7 @@ def test_page_only_instantiates_and_wires():
         'uploadNotifier.show(Severity.Error, qsTr("导入失败"), qsTr("无法读取文件内容"));'
         in page
     )
-    assert "onTextFilePathLoadedReceived: {" in page
+    assert "onTextFilePathLoadedReceived: function(path) {" in page
     assert "uploadPage.filePath = path;" in page
     # 提交本体与 Connections 处理体已迁出页面。
     for forbidden in (

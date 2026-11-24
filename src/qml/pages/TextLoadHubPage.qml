@@ -79,7 +79,7 @@ FluentPage {
         bridge: appBridge
         onConfirmTrustRequested: function(repoId, url) { hubRepoDialogs.openRepoConfig(repoId, url, true) }
         onViewSubscriptionsRequested: hubRepoDialogs.openSubscriptions()
-        onApplyInitialSourceRequested: {
+        onApplyInitialSourceRequested: function(source) {
             root.currentSource = source
             root.initialSource = ""
         }
@@ -179,7 +179,7 @@ FluentPage {
         customText: hubSourceStack.customContentText
         customSourceLabel: hubSourceStack.customSelectedSourceLabel
         customTextLength: hubSourceStack.customContentLength
-        onSelectionApplied: {
+        onSelectionApplied: function(source, selected, statusMessage, needsPreview, previewId) {
             // HCI H4 前置修复：接线在组件实例块内，裸名会命中组件同名属性（见 ADR-428），页面赋值一律写 root. 限定。
             root.selectedItem = selected
             root.previewContent = ""
@@ -197,9 +197,9 @@ FluentPage {
             }
         }
         onSelectionCleared: root.selectedItem = null
-        onContinueError: root.errorMessage = message
+        onContinueError: function(message) { root.errorMessage = message }
         onContinueLaunchRequested: hubLaunchHandler.launch()
-        onContinueRestoreRequested: progressRestoreDialog.openRestore(source, restoreId, restoreTitle, progressInfo)
+        onContinueRestoreRequested: function(source, restoreId, restoreTitle, progressInfo) { progressRestoreDialog.openRestore(source, restoreId, restoreTitle, progressInfo) }
     }
 
     // ---- 载文启动编排（见 HubLaunchHandler.qml，Phase 4-part16）----
@@ -234,7 +234,7 @@ FluentPage {
         advanceMode: hubRightPanel.advanceModeValue
         fullShuffleChecked: hubRightPanel.fullShuffleChecked
 
-        onLaunchError: root.errorMessage = message
+        onLaunchError: function(message) { root.errorMessage = message }
         onClearPendingRestoreRequested: { if (appBridge) appBridge.clearPendingRestore() }
         onSliceCriteriaRequested: function(saveCriteria, setCriteria) {
             if (!appBridge) return
@@ -347,7 +347,7 @@ FluentPage {
                     : root.selectedItem !== null)
         panelSupportsEdit: SrcBehav.capabilities[root.currentSource].supportsEdit
         panelHasSelected: root.selectedItem !== null
-        panelSelectedIsBundled: root.selectedItem ? root.selectedItem.isBundled : false
+        panelSelectedIsBundled: root.selectedItem ? !!root.selectedItem.isBundled : false
         panelErrorMessage: root.errorMessage
         panelStatusMessage: root.statusMessage
         panelSupportsRefresh: SrcBehav.capabilities[root.currentSource].supportsRefresh
@@ -356,7 +356,7 @@ FluentPage {
         panelCanContinue: hubLoadDispatcher.canContinue()
         panelFederatedContentLoading: root.federatedContentLoading
         panelReadyForLoad: root.readyForLoad
-        onSourceSelected: root.currentSource = key
+        onSourceSelected: function(key) { root.currentSource = key }
         onLocalItemClicked: function(originalIndex) { hubSelection.applySelection("local", originalIndex) }
         onLocalRefreshRequested: {
             root.localListError = ""
@@ -423,7 +423,7 @@ FluentPage {
                 if (appBridge) appBridge.requestAiText()
             })
         }
-        onSliceModeCheckedMirrored: root.sliceModeChecked = checked
+        onSliceModeCheckedMirrored: function(checked) { root.sliceModeChecked = checked }
         onRenameRequested: renameArticleDialog.open()
         onDeleteRequested: deleteArticleDialog.open()
         onRefreshRequested: {
@@ -529,8 +529,8 @@ FluentPage {
         customText: hubSourceStack.customContentText
         customSourceLabel: hubSourceStack.customSelectedSourceLabel || ""
         progressKeyType: hubSelection.progressKey()
-        onLaunchCustomRequested: hubLaunchHandler.launchCustom(rp)
-        onStartFromRequestRequested: hubLaunchHandler.startTypingFromRequest(hubLaunchHandler.buildLaunchRequest(), settings)
+        onLaunchCustomRequested: function(rp) { hubLaunchHandler.launchCustom(rp) }
+        onStartFromRequestRequested: function(settings) { hubLaunchHandler.startTypingFromRequest(hubLaunchHandler.buildLaunchRequest(), settings) }
         onLaunchRequested: hubLaunchHandler.launch()
     }
 
@@ -548,7 +548,7 @@ FluentPage {
         active: root.active
         currentSource: root.currentSource
         selectedItem: root.selectedItem
-        onLocalArticlesLoadedRequested: {
+        onLocalArticlesLoadedRequested: function(articles) {
             var localSync = hubSelection.syncToCurrentList(articles)
             if (localSync.propName) {
                 root[localSync.propName] = localSync.items
@@ -557,12 +557,12 @@ FluentPage {
             root.errorMessage = ""
             root.localListError = ""
         }
-        onLocalArticlesFailedRequested: {
+        onLocalArticlesFailedRequested: function(message) {
             root.errorMessage = message
             root.statusMessage = ""
             root.localListError = message
         }
-        onTrainersLoadedRequested: {
+        onTrainersLoadedRequested: function(trainers) {
             var trainerSync = hubSelection.syncToCurrentList(trainers)
             if (trainerSync.propName) {
                 root[trainerSync.propName] = trainerSync.items
@@ -570,22 +570,22 @@ FluentPage {
             }
             root.trainerListError = ""
         }
-        onTrainersFailedRequested: {
+        onTrainersFailedRequested: function(message) {
             root.trainerItems = []
             root.trainerListError = message
         }
-        onSegmentLoadedRequested: {
+        onSegmentLoadedRequested: function(title) {
             root.statusMessage = qsTr("已载入：%1").arg(title)
             root.errorMessage = ""
         }
-        onSegmentFailedRequested: {
+        onSegmentFailedRequested: function(message) {
             root.errorMessage = message
         }
-        onPreviewLoadedRequested: {
+        onPreviewLoadedRequested: function(content) {
             root.previewContent = content
             root.hasProgress = hubSelection.checkProgress()
         }
-        onLocalArticleMutationRequested: {
+        onLocalArticleMutationRequested: function(success, message) {
             if (success) {
                 root.statusMessage = message
                 root.errorMessage = ""
@@ -612,7 +612,7 @@ FluentPage {
             hubLoadDispatcher.stopFederatedTimeout()
             root.federatedContentLoading = false
         }
-        onTextLoadFailedRequested: {
+        onTextLoadFailedRequested: function(message) {
             /* 联邦载文失败：清除 busy 状态 */
             if (root.federatedContentLoading) {
                 hubLoadDispatcher.stopFederatedTimeout()
@@ -623,19 +623,19 @@ FluentPage {
         }
         // 即时源失败回流：载文落在 TypingPage，失败原因要留存在来源面板上，
         // 用户回到 hub 时能看到（再次发起时由面板自行清空）。
-        onWenlaiLoadFailedRequested: {
+        onWenlaiLoadFailedRequested: function(message) {
             hubSourceStack.setWenlaiError(message)
         }
-        onAiTextFailedRequested: {
+        onAiTextFailedRequested: function(message) {
             hubSourceStack.setAiError(message)
         }
-        onFederatedEntriesLoadFailedRequested: {
+        onFederatedEntriesLoadFailedRequested: function(message) {
             root.reposEntriesError = message
             root.statusMessage = ""
             hubLoadDispatcher.stopFederatedTimeout()
             root.federatedContentLoading = false
         }
-        onFederatedSourceStatusChangedRequested: {
+        onFederatedSourceStatusChangedRequested: function(authority, status) {
             /* 源级刷新结果：只更新该源组健康状态，绝不写 reposEntriesError
                （否则单源失败会用错误页盖掉整个开源文库列表） */
             var next = {}
@@ -646,7 +646,7 @@ FluentPage {
                 root.statusMessage = qsTr("这次没刷到新内容，正在显示上次缓存的旧内容：%1").arg(authority)
             }
         }
-        onFederatedEntriesLoadedRequested: {
+        onFederatedEntriesLoadedRequested: function(entries) {
             /* 同步快照显示 + 后台 revalidate 完成都走这里。数据总是更新
                （保持最新存储），状态消息仅在当前处于开源文库时写入，
                避免后台刷新结果覆盖其他 tab 的状态消息 */

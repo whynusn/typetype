@@ -151,7 +151,7 @@ Item {
         HubSourceSwitcher {
             id: sourceSwitcher
             currentIndex: hubLayout.currentSourceIndex
-            onSourceSelected: hubLayout.sourceSelected(key)
+            onSourceSelected: function(key) { hubLayout.sourceSelected(key) }
         }
 
         // ---- 主体 ----

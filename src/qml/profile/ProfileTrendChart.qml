@@ -79,7 +79,6 @@ Frame {
                 text: qsTr("打字趋势")
             }
 
-            Item { Layout.fillWidth: true }
 
             // Phase 52-part1：指标切换（字数 / 耗时），缺省字数；
             // Phase 53-part1：补第三指标“错误字”，仍缺省字数；
@@ -130,59 +129,71 @@ Frame {
             // Phase 132-part1：补第四十八指标“平均最长连错”，仍缺省字数；
             // Phase 133-part1：补第四十九指标“峰值最长连对”，仍缺省字数；
             // 只切换本组件的绘图指标，不调 appBridge、不改范围切换。
-            Segmented {
-                id: trendMetricSelector
-                currentIndex: 0  // 默认"字数"
+            // ADR-466：49 项指标条约 4400px，裸放在标题行会把范围切换
+            // 挤出 1024px 视口（「按月」点不到，真机同款）；包一层横向
+            // Flickable，条内横向滚动，范围切换固定在行尾可达。
+            Flickable {
+                Layout.fillWidth: true
+                Layout.preferredHeight: trendMetricSelector.implicitHeight
+                contentWidth: trendMetricSelector.implicitWidth
+                contentHeight: trendMetricSelector.implicitHeight
+                flickableDirection: Flickable.HorizontalFlick
+                clip: true
 
-                SegmentedItem { text: qsTr("字数") }
-                SegmentedItem { text: qsTr("耗时") }
-                SegmentedItem { text: qsTr("错误字") }
-                SegmentedItem { text: qsTr("正确字") }
-                SegmentedItem { text: qsTr("正确率") }
-                SegmentedItem { text: qsTr("速度") }
-                SegmentedItem { text: qsTr("场次") }
-                SegmentedItem { text: qsTr("最高速度") }
-                SegmentedItem { text: qsTr("键准") }
-                SegmentedItem { text: qsTr("峰值速度") }
-                SegmentedItem { text: qsTr("平均峰值速度") }
-                SegmentedItem { text: qsTr("平均正确率") }
-                SegmentedItem { text: qsTr("总击键数") }
-                SegmentedItem { text: qsTr("总修正次数") }
-                SegmentedItem { text: qsTr("总退格次数") }
-                SegmentedItem { text: qsTr("总标顶次数") }
-                SegmentedItem { text: qsTr("平均码长") }
-                SegmentedItem { text: qsTr("平均打词率") }
-                SegmentedItem { text: qsTr("峰值码长") }
-                SegmentedItem { text: qsTr("平均峰值码长") }
-                SegmentedItem { text: qsTr("峰值击键") }
-                SegmentedItem { text: qsTr("平均峰值击键") }
-                SegmentedItem { text: qsTr("平均击键") }
-                SegmentedItem { text: qsTr("平均有效速度") }
-                SegmentedItem { text: qsTr("峰值有效速度") }
-                SegmentedItem { text: qsTr("峰值正确率") }
-                SegmentedItem { text: qsTr("峰值打词率") }
-                SegmentedItem { text: qsTr("峰值键准") }
-                SegmentedItem { text: qsTr("平均错字") }
-                SegmentedItem { text: qsTr("峰值错字") }
-                SegmentedItem { text: qsTr("平均修正") }
-                SegmentedItem { text: qsTr("峰值修正") }
-                SegmentedItem { text: qsTr("平均退格") }
-                SegmentedItem { text: qsTr("峰值退格") }
-                SegmentedItem { text: qsTr("平均标顶") }
-                SegmentedItem { text: qsTr("峰值标顶") }
-                SegmentedItem { text: qsTr("平均耗时") }
-                SegmentedItem { text: qsTr("峰值耗时") }
-                SegmentedItem { text: qsTr("平均字数") }
-                SegmentedItem { text: qsTr("峰值字数") }
-                SegmentedItem { text: qsTr("平均正确字数") }
-                SegmentedItem { text: qsTr("峰值正确字数") }
-                SegmentedItem { text: qsTr("平均击键总数") }
-                SegmentedItem { text: qsTr("峰值击键总数") }
-                SegmentedItem { text: qsTr("总击键总数") }
-                SegmentedItem { text: qsTr("平均最慢字耗时") }
-                SegmentedItem { text: qsTr("平均最长连对") }
-                SegmentedItem { text: qsTr("平均最长连错") }
-                SegmentedItem { text: qsTr("峰值最长连对") }
+                Segmented {
+                    id: trendMetricSelector
+                    currentIndex: 0  // 默认"字数"
+
+                    SegmentedItem { text: qsTr("字数") }
+                    SegmentedItem { text: qsTr("耗时") }
+                    SegmentedItem { text: qsTr("错误字") }
+                    SegmentedItem { text: qsTr("正确字") }
+                    SegmentedItem { text: qsTr("正确率") }
+                    SegmentedItem { text: qsTr("速度") }
+                    SegmentedItem { text: qsTr("场次") }
+                    SegmentedItem { text: qsTr("最高速度") }
+                    SegmentedItem { text: qsTr("键准") }
+                    SegmentedItem { text: qsTr("峰值速度") }
+                    SegmentedItem { text: qsTr("平均峰值速度") }
+                    SegmentedItem { text: qsTr("平均正确率") }
+                    SegmentedItem { text: qsTr("总击键数") }
+                    SegmentedItem { text: qsTr("总修正次数") }
+                    SegmentedItem { text: qsTr("总退格次数") }
+                    SegmentedItem { text: qsTr("总标顶次数") }
+                    SegmentedItem { text: qsTr("平均码长") }
+                    SegmentedItem { text: qsTr("平均打词率") }
+                    SegmentedItem { text: qsTr("峰值码长") }
+                    SegmentedItem { text: qsTr("平均峰值码长") }
+                    SegmentedItem { text: qsTr("峰值击键") }
+                    SegmentedItem { text: qsTr("平均峰值击键") }
+                    SegmentedItem { text: qsTr("平均击键") }
+                    SegmentedItem { text: qsTr("平均有效速度") }
+                    SegmentedItem { text: qsTr("峰值有效速度") }
+                    SegmentedItem { text: qsTr("峰值正确率") }
+                    SegmentedItem { text: qsTr("峰值打词率") }
+                    SegmentedItem { text: qsTr("峰值键准") }
+                    SegmentedItem { text: qsTr("平均错字") }
+                    SegmentedItem { text: qsTr("峰值错字") }
+                    SegmentedItem { text: qsTr("平均修正") }
+                    SegmentedItem { text: qsTr("峰值修正") }
+                    SegmentedItem { text: qsTr("平均退格") }
+                    SegmentedItem { text: qsTr("峰值退格") }
+                    SegmentedItem { text: qsTr("平均标顶") }
+                    SegmentedItem { text: qsTr("峰值标顶") }
+                    SegmentedItem { text: qsTr("平均耗时") }
+                    SegmentedItem { text: qsTr("峰值耗时") }
+                    SegmentedItem { text: qsTr("平均字数") }
+                    SegmentedItem { text: qsTr("峰值字数") }
+                    SegmentedItem { text: qsTr("平均正确字数") }
+                    SegmentedItem { text: qsTr("峰值正确字数") }
+                    SegmentedItem { text: qsTr("平均击键总数") }
+                    SegmentedItem { text: qsTr("峰值击键总数") }
+                    SegmentedItem { text: qsTr("总击键总数") }
+                    SegmentedItem { text: qsTr("平均最慢字耗时") }
+                    SegmentedItem { text: qsTr("平均最长连对") }
+                    SegmentedItem { text: qsTr("平均最长连错") }
+                    SegmentedItem { text: qsTr("峰值最长连对") }
+                }
             }
 
             Segmented {

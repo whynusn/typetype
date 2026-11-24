@@ -39,6 +39,17 @@ EXPECTED_FORWARDS = {
     "onLocalArticleSegmentLoadFailed": 'typingLoadResultHandler.handleLoadFailed("local", message)',
 }
 
+# ADR-466：页面接线已改写为 function(形参) 形式（Qt 6 废弃隐式参数注入）；
+# 断言按新形式逐字匹配，形参与转发调用一一对应。
+EXPECTED_FORWARD_PARAMS = {
+    "onTextLoaded": "text, textId, sourceLabel",
+    "onTextLoadFailed": "message",
+    "onWenlaiLoadFailed": "message",
+    "onAiTextPartial": "text",
+    "onAiTextFailed": "message",
+    "onLocalArticleSegmentLoadFailed": "message",
+}
+
 
 def _read(path: Path) -> str:
     return path.read_text(encoding="utf-8")
@@ -124,7 +135,10 @@ def test_page_wires_signals_and_forwards_all_six_handlers():
             if handler == "onLocalArticleSegmentLoadFailed"
             else handler
         )
-        assert f"{wiring}: {forward}" in page, f"missing forward call for {handler}"
+        assert (
+            f"{wiring}: function({EXPECTED_FORWARD_PARAMS[handler]}) {{ {forward} }}"
+            in page
+        ), f"missing forward call for {handler}"
         assert f"function {handler}" not in page, f"residual {handler} in page"
     assert page.count("typingLoadResultHandler.handleLoadFailed(") == 4
     # 页面不再残留四类失败的逐字标题直写（标题判定已入组件）

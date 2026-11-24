@@ -100,7 +100,7 @@ def test_page_only_instantiates_and_wires():
     assert "HubMainLayout {" in code
     assert "id: hubMainLayout" in code
     assert "currentSourceIndex: root.currentSourceIndex" in code
-    assert "onSourceSelected: root.currentSource = key" in code
+    assert "onSourceSelected: function(key) { root.currentSource = key }" in code
     assert (
         "readonly property int currentSourceIndex: "
         "hubMainLayout.sourceKeys.indexOf(currentSource)"
@@ -108,7 +108,7 @@ def test_page_only_instantiates_and_wires():
     assert layout.count("HubSourceSwitcher {") == 1
     assert "id: sourceSwitcher" in layout
     assert "currentIndex: hubLayout.currentSourceIndex" in layout
-    assert "onSourceSelected: hubLayout.sourceSelected(key)" in layout
+    assert "onSourceSelected: function(key) { hubLayout.sourceSelected(key) }" in layout
     assert "id: sourceSegmented" not in code
     assert "readonly property var sourceKeys" not in code
     assert "readonly property var sourceLabels" not in code

@@ -79,7 +79,10 @@ def test_page_instances_and_no_residual_sync_connections():
     assert "active: typingPage.active" in page
     # 三路动作接线与原内联体逐一对应：焦点同步原体、状态信号只改
     # 状态文本、模式变化成对同步（状态在前、条件在后）。
-    assert "onLowerPaneFocusRequested: appBridge.setLowerPaneFocused(hasFocus)" in page
+    assert (
+        "onLowerPaneFocusRequested: function(hasFocus) { appBridge.setLowerPaneFocused(hasFocus) }"
+        in page
+    )
     assert "onSliceStatusRequested:" in page
     assert "onSliceModeRequested:" in page
     assert page.count("typingSliceStatus.sliceStatusText = status;") == 1

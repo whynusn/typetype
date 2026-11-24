@@ -27,7 +27,7 @@ FluentPage {
     // 排序下拉整体迁入组件；页面只做排序值持有、切换与重载。
     WeakCharsSortBar {
         sortBy: weakCharsPage.sortBy
-        onSortChanged: {
+        onSortChanged: function(newSort) {
             weakCharsPage.sortBy = newSort;
             weakCharsReloader.reload();
         }

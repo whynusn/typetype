@@ -96,10 +96,14 @@ def test_subscriptions_dialog_shows_pinned_ref_badge():
 
 def test_scenario_covers_unpinnable_subscription():
     scenario = _read(SCENARIO)
-    # 真机场景：打开 file:// 订阅的管理弹窗，断言不可钉扎提示出现，
-    # Escape 关闭后继续跑原有“无新增 QML 噪声”断言。
+    # 真机场景：打开 file:// 订阅的管理弹窗，断言不可钉扎状态——
+    # 钉扎输入框不可见 + 状态词「跟随默认分支」（ADR-441 已删说明文案，
+    # R5：断言状态不断言文案），Escape 关闭后继续跑原有“无新增 QML
+    # 噪声”断言。
     assert "subscriptionManageButton" in scenario
-    assert "不支持 tag 钉扎" in scenario
+    assert "pinRefField" in scenario
+    assert "跟随默认分支" in scenario
+    assert "不支持 tag 钉扎" not in scenario
     assert "key: Escape" in scenario
 
 

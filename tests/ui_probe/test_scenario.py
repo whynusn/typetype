@@ -111,3 +111,19 @@ def test_no_window_attached_property_inside_connections():
     assert not findings, "Connections 内引用了 Item 附加属性：\n" + "\n".join(
         f"{f['file']}:{f['line']} {f['snippet']}" for f in findings
     )
+
+
+def test_no_undeclared_signal_params():
+    """静态规则：信号处理函数不得引用未声明的信号参数（ADR-466）。
+
+    Qt 6 废弃了处理函数里的隐式参数注入，运行时每次信号分发报一次
+    "Parameter ... is not declared" 警告，场景噪声门禁因此长期飘红。
+    正确写法是 `onX: function(p1, p2) { ... }`（仓内惯例，93 处在先）。
+    """
+    sys.path.insert(0, str(REPO_ROOT / "tools"))
+    from ui_probe.lint import scan_undeclared_signal_params_tree
+
+    findings = scan_undeclared_signal_params_tree(REPO_ROOT)
+    assert not findings, "处理函数引用了未声明的信号参数：\n" + "\n".join(
+        f"{f['file']}:{f['line']} {f['message']}" for f in findings
+    )

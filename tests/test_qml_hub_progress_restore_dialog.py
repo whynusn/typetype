@@ -132,10 +132,13 @@ def test_page_only_instantiates_wires_and_opens():
     assert "customText: hubSourceStack.customContentText" in body
     assert "customSourceLabel: hubSourceStack.customSelectedSourceLabel" in body
     assert "progressKeyType: hubSelection.progressKey()" in body
-    assert "onLaunchCustomRequested: hubLaunchHandler.launchCustom(rp)" in body
     assert (
-        "onStartFromRequestRequested: hubLaunchHandler.startTypingFromRequest"
-        "(hubLaunchHandler.buildLaunchRequest(), settings)" in body
+        "onLaunchCustomRequested: function(rp) { hubLaunchHandler.launchCustom(rp) }"
+        in body
+    )
+    assert (
+        "onStartFromRequestRequested: function(settings) { hubLaunchHandler.startTypingFromRequest"
+        "(hubLaunchHandler.buildLaunchRequest(), settings) }" in body
     )
     assert "onLaunchRequested: hubLaunchHandler.launch()" in body
     # 打开入口收敛为一处 openRestore 调用：继续上次进度的两分支
@@ -143,8 +146,8 @@ def test_page_only_instantiates_wires_and_opens():
     # 页面只在继续信号接线里调一次 openRestore。
     assert page.count("progressRestoreDialog.openRestore(") == 1
     assert (
-        "onContinueRestoreRequested: progressRestoreDialog.openRestore("
-        "source, restoreId, restoreTitle, progressInfo)" in page
+        "onContinueRestoreRequested: function(source, restoreId, restoreTitle, progressInfo) { progressRestoreDialog.openRestore("
+        "source, restoreId, restoreTitle, progressInfo) }" in page
     )
     assert (
         "progressRestoreDialog.openRestore(currentSource, text, "
