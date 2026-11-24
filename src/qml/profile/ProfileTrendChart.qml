@@ -67,9 +67,49 @@ Frame {
     radius: 8
     padding: __md
 
+    // ADR-468：指标分组模型——每组是扁平下标数组（组内顺序与旧扁平条一致）；
+    // 五组下标合起来恰好是 0..48 的一个划分（总量 10 / 速率 3 / 平均 16 /
+    // 峰值 17 / 平均峰值 3）；图表只认扁平下标，组只是导航。分组依据是
+    // 指标名自带的前缀（总量无前缀、速率是周期率值、平均/峰值/平均峰值
+    // 按前缀归组），不新发明分类。
+    readonly property var metricGroupFlatIndices: [
+        [0, 1, 2, 3, 6, 12, 13, 14, 15, 44],
+        [4, 5, 8],
+        [11, 16, 17, 22, 23, 28, 30, 32, 34, 36, 38, 40, 42, 45, 46, 47],
+        [7, 9, 18, 20, 24, 25, 26, 27, 29, 31, 33, 35, 37, 39, 41, 43, 48],
+        [10, 19, 21]
+    ]
+    // 每组内记住的上次位置（切组回来不丢选中项）；初始各组第 0 项。
+    property var metricGroupPositions: [0, 0, 0, 0, 0]
+    // 当前组（0 总量 / 1 速率 / 2 平均 / 3 峰值 / 4 平均峰值）。
+    property int metricGroupIndex: 0
+    // 五组条的 id，顺序与分组模型同序，供 Flickable 与切组逻辑取当前条。
+    readonly property var metricGroupSelectors: [
+        trendMetricSelectorTotals,
+        trendMetricSelectorRates,
+        trendMetricSelectorAverages,
+        trendMetricSelectorPeaks,
+        trendMetricSelectorAvgPeaks
+    ]
+
     ColumnLayout {
         anchors.fill: parent
         spacing: __sm
+
+        // ADR-468：扁平下标的唯一持有者（非可视 Item，选型模型）：五组条
+        // 只写它的 currentIndex，图表只读它的 currentIndex（`metricIndex`
+        // 绑定行保持原样，121 个按字面钉死该行的 Phase 静态测试不用动）。
+        // 必须放在 ColumnLayout 内、且 visible: false（布局忽略不可见项，
+        // 不占高度、不吃 spacing）。教训：它一开始是 Frame 的直接子项
+        // （放在 ColumnLayout 之前），结果 Frame 的 implicitHeight 从
+        // 252 塌到 32（只剩 padding），Frame 的 clip: true 把标题行下半
+        // 与整张趋势图都裁掉——截图复核抓到，见 ADR-468。
+        Item {
+            id: trendMetricSelector
+            objectName: "trendMetricSelector"
+            visible: false
+            property int currentIndex: 0  // 默认"字数"（扁平下标 0）
+        }
 
         RowLayout {
             Layout.fillWidth: true
@@ -134,22 +174,55 @@ Frame {
             // Flickable，条内横向滚动，范围切换固定在行尾可达。
             // ADR-467：键盘跟随滚动——Tab/方向键走到视口外的指标项时，
             // Flickable 把该项滚回视口内（只跟当前项，不动鼠标滚轮行为）。
+            // ADR-468：分组切换（总量 / 速率 / 平均 / 峰值 / 平均峰值）；
+            // 切组即把该组记住的位置写回对应条并同步扁平下标（条的
+            // currentIndex 不变时不触发其 onCurrentIndexChanged，故这里
+            // 直接同步，不依赖条的处理器）。
+            Segmented {
+                id: trendMetricGroupSelector
+                objectName: "trendMetricGroupSelector"
+                currentIndex: 0  // 默认"总量"
+
+                SegmentedItem { text: qsTr("总量") }
+                SegmentedItem { text: qsTr("速率") }
+                SegmentedItem { text: qsTr("平均") }
+                SegmentedItem { text: qsTr("峰值") }
+                SegmentedItem { text: qsTr("平均峰值") }
+
+                onCurrentIndexChanged: {
+                    metricGroupIndex = currentIndex
+                    var pos = metricGroupPositions[currentIndex]
+                    var sel = metricGroupSelectors[currentIndex]
+                    if (sel)
+                        sel.currentIndex = pos
+                    trendMetricSelector.currentIndex
+                            = metricGroupFlatIndices[currentIndex][pos]
+                    trendMetricFlickable.ensureMetricVisible(pos)
+                }
+            }
+
             Flickable {
                 id: trendMetricFlickable
                 objectName: "trendMetricFlickable"
                 Layout.fillWidth: true
-                Layout.preferredHeight: trendMetricSelector.implicitHeight
-                contentWidth: trendMetricSelector.implicitWidth
-                contentHeight: trendMetricSelector.implicitHeight
+                Layout.preferredHeight: activeMetricSelector ? activeMetricSelector.implicitHeight : 0
+                contentWidth: activeMetricSelector ? activeMetricSelector.implicitWidth : 0
+                contentHeight: activeMetricSelector ? activeMetricSelector.implicitHeight : 0
                 flickableDirection: Flickable.HorizontalFlick
                 clip: true
 
+                readonly property var activeMetricSelector: metricGroupSelectors[metricGroupIndex]
+
                 // 把第 index 项完整滚进视口：已在视口内不动；左侧出界贴左沿，
                 // 右侧出界贴右沿；两端钳制在 [0, contentWidth - width]。
+                // ADR-468：index 是当前组内的位置，项取自当前组条。
                 function ensureMetricVisible(index) {
                     if (index < 0 || width <= 0 || contentWidth <= width)
                         return
-                    var item = trendMetricSelector.itemAt(index)
+                    var sel = activeMetricSelector
+                    if (!sel)
+                        return
+                    var item = sel.itemAt(index)
                     if (!item || item.width <= 0)
                         return
                     var p = item.mapToItem(contentItem, 0, 0)
@@ -160,14 +233,21 @@ Frame {
                         contentX = Math.min(maxX, p.x + item.width - width)
                 }
 
+                // ADR-468：总量组（10 项，扁平下标 0/1/2/3/6/12/13/14/15/44）。
                 Segmented {
-                    id: trendMetricSelector
-                    objectName: "trendMetricSelector"
+                    id: trendMetricSelectorTotals
+                    objectName: "trendMetricSelectorTotals"
+                    visible: metricGroupIndex === 0
                     currentIndex: 0  // 默认"字数"
 
-                    // ADR-467：选中项变化（方向键/鼠标点击）与 Tab 进入指标条时，
-                    // 把当前项滚回视口内。
-                    onCurrentIndexChanged: trendMetricFlickable.ensureMetricVisible(currentIndex)
+                    // ADR-467 同款：选中项变化与 Tab 进入时把当前项滚回视口内。
+                    onCurrentIndexChanged: {
+                        if (metricGroupIndex !== 0)
+                            return
+                        metricGroupPositions[0] = currentIndex
+                        trendMetricSelector.currentIndex = metricGroupFlatIndices[0][currentIndex]
+                        trendMetricFlickable.ensureMetricVisible(currentIndex)
+                    }
                     onActiveFocusChanged: {
                         if (activeFocus)
                             trendMetricFlickable.ensureMetricVisible(currentIndex)
@@ -177,51 +257,139 @@ Frame {
                     SegmentedItem { text: qsTr("耗时") }
                     SegmentedItem { text: qsTr("错误字") }
                     SegmentedItem { text: qsTr("正确字") }
-                    SegmentedItem { text: qsTr("正确率") }
-                    SegmentedItem { text: qsTr("速度") }
                     SegmentedItem { text: qsTr("场次") }
-                    SegmentedItem { text: qsTr("最高速度") }
-                    SegmentedItem { text: qsTr("键准") }
-                    SegmentedItem { text: qsTr("峰值速度") }
-                    SegmentedItem { text: qsTr("平均峰值速度") }
-                    SegmentedItem { text: qsTr("平均正确率") }
                     SegmentedItem { text: qsTr("总击键数") }
                     SegmentedItem { text: qsTr("总修正次数") }
                     SegmentedItem { text: qsTr("总退格次数") }
                     SegmentedItem { text: qsTr("总标顶次数") }
+                    SegmentedItem { text: qsTr("总击键总数") }
+                }
+
+                // ADR-468：速率组（3 项，扁平下标 4/5/8）。
+                Segmented {
+                    id: trendMetricSelectorRates
+                    objectName: "trendMetricSelectorRates"
+                    visible: metricGroupIndex === 1
+                    currentIndex: 0  // 默认"正确率"
+
+                    // ADR-467 同款：选中项变化与 Tab 进入时把当前项滚回视口内。
+                    onCurrentIndexChanged: {
+                        if (metricGroupIndex !== 1)
+                            return
+                        metricGroupPositions[1] = currentIndex
+                        trendMetricSelector.currentIndex = metricGroupFlatIndices[1][currentIndex]
+                        trendMetricFlickable.ensureMetricVisible(currentIndex)
+                    }
+                    onActiveFocusChanged: {
+                        if (activeFocus)
+                            trendMetricFlickable.ensureMetricVisible(currentIndex)
+                    }
+
+                    SegmentedItem { text: qsTr("正确率") }
+                    SegmentedItem { text: qsTr("速度") }
+                    SegmentedItem { text: qsTr("键准") }
+                }
+
+                // ADR-468：平均组（16 项，扁平下标 11/16/17/22/23/28/30/32/34/36/38/40/42/45/46/47）。
+                Segmented {
+                    id: trendMetricSelectorAverages
+                    objectName: "trendMetricSelectorAverages"
+                    visible: metricGroupIndex === 2
+                    currentIndex: 0  // 默认"平均正确率"
+
+                    // ADR-467 同款：选中项变化与 Tab 进入时把当前项滚回视口内。
+                    onCurrentIndexChanged: {
+                        if (metricGroupIndex !== 2)
+                            return
+                        metricGroupPositions[2] = currentIndex
+                        trendMetricSelector.currentIndex = metricGroupFlatIndices[2][currentIndex]
+                        trendMetricFlickable.ensureMetricVisible(currentIndex)
+                    }
+                    onActiveFocusChanged: {
+                        if (activeFocus)
+                            trendMetricFlickable.ensureMetricVisible(currentIndex)
+                    }
+
+                    SegmentedItem { text: qsTr("平均正确率") }
                     SegmentedItem { text: qsTr("平均码长") }
                     SegmentedItem { text: qsTr("平均打词率") }
-                    SegmentedItem { text: qsTr("峰值码长") }
-                    SegmentedItem { text: qsTr("平均峰值码长") }
-                    SegmentedItem { text: qsTr("峰值击键") }
-                    SegmentedItem { text: qsTr("平均峰值击键") }
                     SegmentedItem { text: qsTr("平均击键") }
                     SegmentedItem { text: qsTr("平均有效速度") }
+                    SegmentedItem { text: qsTr("平均错字") }
+                    SegmentedItem { text: qsTr("平均修正") }
+                    SegmentedItem { text: qsTr("平均退格") }
+                    SegmentedItem { text: qsTr("平均标顶") }
+                    SegmentedItem { text: qsTr("平均耗时") }
+                    SegmentedItem { text: qsTr("平均字数") }
+                    SegmentedItem { text: qsTr("平均正确字数") }
+                    SegmentedItem { text: qsTr("平均击键总数") }
+                    SegmentedItem { text: qsTr("平均最慢字耗时") }
+                    SegmentedItem { text: qsTr("平均最长连对") }
+                    SegmentedItem { text: qsTr("平均最长连错") }
+                }
+
+                // ADR-468：峰值组（17 项，扁平下标 7/9/18/20/24/25/26/27/29/31/33/35/37/39/41/43/48）。
+                Segmented {
+                    id: trendMetricSelectorPeaks
+                    objectName: "trendMetricSelectorPeaks"
+                    visible: metricGroupIndex === 3
+                    currentIndex: 0  // 默认"最高速度"
+
+                    // ADR-467 同款：选中项变化与 Tab 进入时把当前项滚回视口内。
+                    onCurrentIndexChanged: {
+                        if (metricGroupIndex !== 3)
+                            return
+                        metricGroupPositions[3] = currentIndex
+                        trendMetricSelector.currentIndex = metricGroupFlatIndices[3][currentIndex]
+                        trendMetricFlickable.ensureMetricVisible(currentIndex)
+                    }
+                    onActiveFocusChanged: {
+                        if (activeFocus)
+                            trendMetricFlickable.ensureMetricVisible(currentIndex)
+                    }
+
+                    SegmentedItem { text: qsTr("最高速度") }
+                    SegmentedItem { text: qsTr("峰值速度") }
+                    SegmentedItem { text: qsTr("峰值码长") }
+                    SegmentedItem { text: qsTr("峰值击键") }
                     SegmentedItem { text: qsTr("峰值有效速度") }
                     SegmentedItem { text: qsTr("峰值正确率") }
                     SegmentedItem { text: qsTr("峰值打词率") }
                     SegmentedItem { text: qsTr("峰值键准") }
-                    SegmentedItem { text: qsTr("平均错字") }
                     SegmentedItem { text: qsTr("峰值错字") }
-                    SegmentedItem { text: qsTr("平均修正") }
                     SegmentedItem { text: qsTr("峰值修正") }
-                    SegmentedItem { text: qsTr("平均退格") }
                     SegmentedItem { text: qsTr("峰值退格") }
-                    SegmentedItem { text: qsTr("平均标顶") }
                     SegmentedItem { text: qsTr("峰值标顶") }
-                    SegmentedItem { text: qsTr("平均耗时") }
                     SegmentedItem { text: qsTr("峰值耗时") }
-                    SegmentedItem { text: qsTr("平均字数") }
                     SegmentedItem { text: qsTr("峰值字数") }
-                    SegmentedItem { text: qsTr("平均正确字数") }
                     SegmentedItem { text: qsTr("峰值正确字数") }
-                    SegmentedItem { text: qsTr("平均击键总数") }
                     SegmentedItem { text: qsTr("峰值击键总数") }
-                    SegmentedItem { text: qsTr("总击键总数") }
-                    SegmentedItem { text: qsTr("平均最慢字耗时") }
-                    SegmentedItem { text: qsTr("平均最长连对") }
-                    SegmentedItem { text: qsTr("平均最长连错") }
                     SegmentedItem { text: qsTr("峰值最长连对") }
+                }
+
+                // ADR-468：平均峰值组（3 项，扁平下标 10/19/21）。
+                Segmented {
+                    id: trendMetricSelectorAvgPeaks
+                    objectName: "trendMetricSelectorAvgPeaks"
+                    visible: metricGroupIndex === 4
+                    currentIndex: 0  // 默认"平均峰值速度"
+
+                    // ADR-467 同款：选中项变化与 Tab 进入时把当前项滚回视口内。
+                    onCurrentIndexChanged: {
+                        if (metricGroupIndex !== 4)
+                            return
+                        metricGroupPositions[4] = currentIndex
+                        trendMetricSelector.currentIndex = metricGroupFlatIndices[4][currentIndex]
+                        trendMetricFlickable.ensureMetricVisible(currentIndex)
+                    }
+                    onActiveFocusChanged: {
+                        if (activeFocus)
+                            trendMetricFlickable.ensureMetricVisible(currentIndex)
+                    }
+
+                    SegmentedItem { text: qsTr("平均峰值速度") }
+                    SegmentedItem { text: qsTr("平均峰值码长") }
+                    SegmentedItem { text: qsTr("平均峰值击键") }
                 }
             }
 

@@ -169,17 +169,30 @@ class Driver:
         踩坑：设置页这类内容是 Flickable，目标在折叠区外时 `mapToScene` 给出的
         坐标落在窗口之外（或被裁掉），鼠标事件根本到不了它——开关点了没反应，
         看起来像"功能坏了"，其实是"没点到"。真机用户会先滚一下，自动化也得会。
+
+        ADR-468：只取第一个带 contentY 的祖先不够——目标可能包在横向
+        Flickable 里（如趋势图指标条：纵向不可滚，contentHeight == height），
+        它对纵向越界无能为力，却把真正能滚的页面 Flickable 挡在身后，
+        导致 800px 高窗口下标题行滚不出折叠区、合成点击落空。改为沿祖先
+        链逐个判断：跳过纵向不可滚的，只滚第一个纵向可滚且目标在其视口
+        外的；目标已在某层视口内时继续往上找外层（外层仍可能裁掉它）。
         """
-        flickable = None
         node = obj.parentItem()
         while node is not None:
             if has_prop(node, "contentY") and has_prop(node, "contentHeight"):
-                flickable = node
-                break
+                if self._scroll_flickable_into_view(node, obj, margin):
+                    return True
             node = node.parentItem()
-        if flickable is None or not isinstance(flickable, QQuickItem):
-            return False
+        return False
 
+    def _scroll_flickable_into_view(
+        self, flickable: QQuickItem, obj: QQuickItem, margin: float
+    ) -> bool:
+        """若 flickable 纵向可滚且目标在其视口外，滚进去并返回 True；
+        纵向不可滚（contentHeight <= height）或目标已在视口内时返回
+        False（调用方继续往上找外层可滚祖先）。"""
+        if not isinstance(flickable, QQuickItem):
+            return False
         content_item = flickable.property("contentItem")
         if not isinstance(content_item, QQuickItem):
             return False
@@ -187,9 +200,11 @@ class Driver:
         view_h = float(flickable.height() or 0)
         if view_h <= 0:
             return False
+        content_h = float(flickable.property("contentHeight") or 0)
+        if content_h <= view_h:
+            return False  # 纵向不可滚（如横向指标条），交给外层
         top = obj.mapToItem(content_item, QPointF(0, 0)).y()
         content_y = float(flickable.property("contentY") or 0)
-        content_h = float(flickable.property("contentHeight") or 0)
 
         if top >= content_y and top + obj.height() <= content_y + view_h:
             return False  # 本来就在视口里

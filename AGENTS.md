@@ -282,6 +282,28 @@ Qt 对不存在的属性 `setProperty` 会静默创建一个不起作用的动�
 
 **历史**：2026-11-23 ADR-443 由真机离屏探针核实。
 
+### ⚠️ 零尺寸 Item 做 Frame（Control）的直接子项会塌掉 implicitHeight
+
+**问题**：在 `Frame` 内、ColumnLayout 之前放一个 0 尺寸非可视 `Item`
+（只持有一个 `currentIndex` 的选型模型），结果 Frame 的 `implicitHeight`
+从 252 塌到 32（只剩上下 padding 各 16），RinUI Frame 的 `clip: true`
+把标题行文字下半与整张 180px 高的趋势图全部裁掉——标题行只剩上半截
+字、图表区空白、卡片变矮。对象树几何全对（条目间距、宽度、高度、
+contentX 全部正常），静态测试与场景断言全过，只有截图能抓到。
+
+**原因**：Control 的 implicit 内容尺寸由其内容子项推导，0 尺寸子项排在
+布局之前会把推导值带偏；塌掉的高度再经 `clip: true` 静默裁剪，不报
+任何警告与绑定环。
+
+**正确做法**：非可视持有者放进 ColumnLayout 做第一个子项、加
+`visible: false`（布局按文档行为忽略不可见项，不占高度、不吃 spacing）；
+静态测试锁死该放法（持有者在 ColumnLayout 内、RowLayout 之前，且
+`visible: false`）。不要把它做成 Control 的直接子项，也不要依赖
+“0 尺寸就不占布局”的直觉。
+
+**历史**：2026-11-24 ADR-468 由 ui_probe 截图复核发现并修复（探针实测：
+塌后 ColumnLayout 高 0、Frame 高 32；去掉该 Item 后恢复 220/252）。
+
 ### ⚠️ 组件模式下 Dialog 打不开，内容布局不解算
 
 **问题**：离屏组件模式加载 `SourceInfoDialog.qml` 时，对话框从未打开——

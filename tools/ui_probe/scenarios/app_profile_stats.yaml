@@ -76,182 +76,133 @@ steps:
     action: click
     find: {text_equals: "按月"}
 
-  # ADR-467：指标条键盘跟随滚动——方向键右移两段，断言 currentIndex
-  # 与 Flickable contentX 双双跟进（改前方向键只改选中项，条不滚动，
-  # 视口外的当前项看不见也 Tab 不到）。
-  # 焦点路径（探针实测）：TabBar 的方向键导航走其内部 ListView，焦点
-  # 必须落在 TabButton 上；forceActiveFocus（TabBar 本体）与点条目文本
-  # （焦点落在内部 Text 上，Text 会吞掉方向键）都走不通。真实键盘路径
-  # 是点首项（选中第 0 项）再 Tab 一次进按钮，之后 Right 逐项右移。
-  - name: ADR-467：点首项「字数」（选中第 0 项）
+  # ADR-468：指标分组后键盘跟随滚动——切到「峰值」组（17 项），方向键
+  # 右移 16 次走到组末，断言组内 currentIndex、扁平下标与 Flickable
+  # contentX 三者跟进（改前 49 项扁平条只改选中项、条不滚动；分组后
+  # 最长组仍超宽，仍靠 ADR-467 的跟随滚动把当前项带回视口）。
+  # 焦点路径（ADR-467 探针实测）：TabBar 的方向键导航走其内部 ListView，
+  # 焦点必须落在 TabButton 上；forceActiveFocus（TabBar 本体）与点条目
+  # 文本（焦点落在内部 Text 上，Text 会吞掉方向键）都走不通。真实键盘
+  # 路径是点首项再 Tab 一次进按钮，之后 Right 逐项右移。
+  - name: ADR-468：切到「峰值」组
     action: click
-    find: {text_equals: "字数"}
+    find: {text_equals: "峰值"}
 
-  - name: ADR-467：Tab 进首项按钮
+  - name: ADR-468：分组切换已生效
+    action: assert
+    find: {objectName: trendMetricGroupSelector}
+    expect:
+      prop_equals: {currentIndex: 3}
+
+  - name: ADR-468：扁平下标跟到「最高速度」（峰值组第 0 项）
+    action: assert
+    find: {objectName: trendMetricSelector}
+    expect:
+      prop_equals: {currentIndex: 7}
+
+  # 焦点路径（探针实测）：点分组项时焦点直接落在分组按钮上（不是其内
+  # 层 Text），Tab 一次走到「平均峰值」、再一次进峰值组条首项；点条目
+  # 文本时焦点落在内部 Text 上，Tab 会先绕到导航栏（须 12 次才回条），
+  # 故此处不点条目文本、只 Tab 两次进条。
+  - name: ADR-468：Tab 一次（走到「平均峰值」）
     action: key
     key: Tab
 
-  - name: ADR-467：指标条已聚焦
+  - name: ADR-468：Tab 第二次（进峰值组条首项按钮）
+    action: key
+    key: Tab
+
+  - name: ADR-468：峰值组条已聚焦
     action: wait
     until:
-      find: {objectName: trendMetricSelector}
+      find: {objectName: trendMetricSelectorPeaks}
       expect:
         prop_true: [activeFocus]
     timeout_ms: 5000
 
-  - name: ADR-467：起点为第 0 项
+  - name: ADR-468：起点为组内第 0 项
     action: assert
-    find: {objectName: trendMetricSelector}
+    find: {objectName: trendMetricSelectorPeaks}
     expect:
       prop_equals: {currentIndex: 0}
 
-  - name: ADR-467：方向键右移指标（1/32）
+  - name: ADR-468：方向键右移指标（1/16）
     action: key
     key: Right
 
-  - name: ADR-467：方向键右移指标（2/32）
+  - name: ADR-468：方向键右移指标（2/16）
     action: key
     key: Right
 
-  - name: ADR-467：方向键右移指标（3/32）
+  - name: ADR-468：方向键右移指标（3/16）
     action: key
     key: Right
 
-  - name: ADR-467：方向键右移指标（4/32）
+  - name: ADR-468：方向键右移指标（4/16）
     action: key
     key: Right
 
-  - name: ADR-467：方向键右移指标（5/32）
+  - name: ADR-468：方向键右移指标（5/16）
     action: key
     key: Right
 
-  - name: ADR-467：方向键右移指标（6/32）
+  - name: ADR-468：方向键右移指标（6/16）
     action: key
     key: Right
 
-  - name: ADR-467：方向键右移指标（7/32）
+  - name: ADR-468：方向键右移指标（7/16）
     action: key
     key: Right
 
-  - name: ADR-467：方向键右移指标（8/32）
+  - name: ADR-468：方向键右移指标（8/16）
     action: key
     key: Right
 
-  - name: ADR-467：方向键右移指标（9/32）
+  - name: ADR-468：方向键右移指标（9/16）
     action: key
     key: Right
 
-  - name: ADR-467：方向键右移指标（10/32）
+  - name: ADR-468：方向键右移指标（10/16）
     action: key
     key: Right
 
-  - name: ADR-467：方向键右移指标（11/32）
+  - name: ADR-468：方向键右移指标（11/16）
     action: key
     key: Right
 
-  - name: ADR-467：方向键右移指标（12/32）
+  - name: ADR-468：方向键右移指标（12/16）
     action: key
     key: Right
 
-  - name: ADR-467：方向键右移指标（13/32）
+  - name: ADR-468：方向键右移指标（13/16）
     action: key
     key: Right
 
-  - name: ADR-467：方向键右移指标（14/32）
+  - name: ADR-468：方向键右移指标（14/16）
     action: key
     key: Right
 
-  - name: ADR-467：方向键右移指标（15/32）
+  - name: ADR-468：方向键右移指标（15/16）
     action: key
     key: Right
 
-  - name: ADR-467：方向键右移指标（16/32）
+  - name: ADR-468：方向键右移指标（16/16）
     action: key
     key: Right
 
-  - name: ADR-467：方向键走到第 17 项
+  - name: ADR-468：方向键走到组内第 17 项
     action: assert
-    find: {objectName: trendMetricSelector}
+    find: {objectName: trendMetricSelectorPeaks}
     expect:
       prop_equals: {currentIndex: 16}
 
-  - name: ADR-467：Flickable 已右滚（当前项进视口）
-    action: assert
-    find: {objectName: trendMetricFlickable}
-    expect:
-      prop_gt: {contentX: 0}
-
-  - name: ADR-467：方向键右移指标（17/32）
-    action: key
-    key: Right
-
-  - name: ADR-467：方向键右移指标（18/32）
-    action: key
-    key: Right
-
-  - name: ADR-467：方向键右移指标（19/32）
-    action: key
-    key: Right
-
-  - name: ADR-467：方向键右移指标（20/32）
-    action: key
-    key: Right
-
-  - name: ADR-467：方向键右移指标（21/32）
-    action: key
-    key: Right
-
-  - name: ADR-467：方向键右移指标（22/32）
-    action: key
-    key: Right
-
-  - name: ADR-467：方向键右移指标（23/32）
-    action: key
-    key: Right
-
-  - name: ADR-467：方向键右移指标（24/32）
-    action: key
-    key: Right
-
-  - name: ADR-467：方向键右移指标（25/32）
-    action: key
-    key: Right
-
-  - name: ADR-467：方向键右移指标（26/32）
-    action: key
-    key: Right
-
-  - name: ADR-467：方向键右移指标（27/32）
-    action: key
-    key: Right
-
-  - name: ADR-467：方向键右移指标（28/32）
-    action: key
-    key: Right
-
-  - name: ADR-467：方向键右移指标（29/32）
-    action: key
-    key: Right
-
-  - name: ADR-467：方向键右移指标（30/32）
-    action: key
-    key: Right
-
-  - name: ADR-467：方向键右移指标（31/32）
-    action: key
-    key: Right
-
-  - name: ADR-467：方向键右移指标（32/32）
-    action: key
-    key: Right
-
-  - name: ADR-467：方向键走到第 33 项
+  - name: ADR-468：扁平下标跟到「峰值最长连对」（48）
     action: assert
     find: {objectName: trendMetricSelector}
     expect:
-      prop_equals: {currentIndex: 32}
+      prop_equals: {currentIndex: 48}
 
-  - name: ADR-467：Flickable 继续右滚
+  - name: ADR-468：Flickable 已右滚（当前项进视口）
     action: assert
     find: {objectName: trendMetricFlickable}
     expect:
