@@ -24,6 +24,13 @@ Dialog {
     property string rightsLicense: ""
     property string rightsProvenance: ""
     property string rightsStatus: ""
+    // ADR-465：认领人（由 openSourceInfo 从条目 _claimed_by 传入；空串 = 未认领）
+    property string claimedBy: ""
+    // ADR-465：unmaintained 且已认领时显示认领文案（中间态），否则权利状态文案。
+    readonly property string _rightsStatusText:
+        (root.rightsStatus === "unmaintained" && root.claimedBy.length > 0)
+        ? Badges.claimedStatusText(root.claimedBy)
+        : Badges.rightsStatusText(root.rightsStatus)
     property var _status: null
     property var _repo: null
     property var _overrides: ({})
@@ -237,19 +244,19 @@ Dialog {
                     }
 
                     Text {
-                        visible: Badges.rightsStatusText(root.rightsStatus).length > 0
+                        visible: root._rightsStatusText.length > 0
                         typography: Typography.Caption
                         color: Theme.currentTheme.colors.textSecondaryColor
                         text: qsTr("权利状态")
                     }
                     Text {
                         objectName: "sourceInfoRightsStatusText"
-                        visible: Badges.rightsStatusText(root.rightsStatus).length > 0
+                        visible: root._rightsStatusText.length > 0
                         Layout.fillWidth: true
                         typography: Typography.Caption
                         color: Badges.rightsStatusColor(root.rightsStatus, Theme.currentTheme.colors)
                         wrapMode: Text.Wrap
-                        text: Badges.rightsStatusText(root.rightsStatus)
+                        text: root._rightsStatusText
                     }
                 }
 

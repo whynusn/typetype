@@ -408,7 +408,9 @@ def apply_repo_meta(entries: list[dict], meta: dict) -> None:
     条目已有值，不清除）；``_rights_license`` / ``_rights_provenance`` /
     ``_rights_status`` 仅当 meta 含 ``rights`` dict 时写入（D6，缺失键按
     license ``"unknown"`` / provenance ``""`` / status ``"active"`` 回退；
-    meta 无 rights 时条目原值不动，保持旧调用兼容）。
+    meta 无 rights 时条目原值不动，保持旧调用兼容）。``_source_id`` 按 meta
+    ``source_id`` → ``""`` 回退（ADR-465：hub 内源稳定 id，认领匹配键；
+    旧快照无该字段时按无认领计）。
     """
     if not meta:
         return
@@ -426,6 +428,8 @@ def apply_repo_meta(entries: list[dict], meta: dict) -> None:
                 or ""
             )
             e["_source_type"] = meta.get("source_type") or e.get("_source_type", "")
+            # ADR-465：hub 内源稳定 id（认领匹配键），缺失即 ""（无认领）。
+            e["_source_id"] = meta.get("source_id") or ""
             if meta.get("refresh_policy") is not None:
                 e["_refresh_policy"] = meta.get("refresh_policy")
             rights = meta.get("rights")

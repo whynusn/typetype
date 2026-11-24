@@ -479,6 +479,7 @@
 | 462 | [客户端接受并展示源级 rights.status=unmaintained（ADR-009 part2：继续服务、降级展示）](./462-adr009-part2-unmaintained-client-display.md) | 2026-11-24 | accepted |
 | 463 | [IPFS 作为第四镜像通道（客户端读取侧：CID 校验 + 网关降级最后）](./463-ipfs-fourth-mirror-channel.md) | 2026-11-24 | accepted |
 | 464 | [订阅携带注册表 hub 的 ipfs_cid，首次 manifest 拉取即可用 IPFS（收口 ADR-463 遗留首项）](./464-ipfs-subscribe-carries-cid.md) | 2026-11-24 | accepted |
+| 465 | [认领中间态客户端展示（注册表 claims → 组头「已认领」+ 详情认领文案，收口 ADR-462/463/464 遗留）](./465-claims-in-registry-client-display.md) | 2026-11-24 | accepted |
 
 ---
 

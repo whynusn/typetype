@@ -21,6 +21,14 @@
   （已排序），供发现页展示“由谁背书”；无效背书只有计数、没有名单。
 - 抓取：默认标准库 urllib（10 秒超时、1 MB 上限），调用方可注入自己
   的抓取函数；任何抓取/解析失败一律返回 None，不向上传播。
+- 认领（ADR-465）：索引顶层可选 ``claims``——注册表把 hub 的认领登记
+  再发布为 ``(repo_id, source_id, claimed_by, since)``，客户端据此显示
+  认领中间态（源被认领、但 manifest 的 ``rights.status`` 还没从
+  ``unmaintained`` 改回 ``active`` 时显示“已认领”）。解析是严格口径
+  （与 ipfs_cid 同款）：形状错、handle 非法、日期非法、repo_id 不是
+  已列 hub、重复认领一律拒绝整份索引。``since`` 只验格式（合法日期），
+  不验“不晚于今天”（客户端时钟可能有偏差，不晚于今天由 hub 发布时
+  把关）。
 
 校验口径与 hub 仓 ``tools/registry_check.py`` 一一对应（必填字段、
 https manifest_url、64 位 hex 公钥指纹、128 位 hex 签名、状态枚举、
@@ -30,10 +38,12 @@ repo_id 去重），索引在发布时已过同一道门，客户端再验一遍
 from __future__ import annotations
 
 import json
+import re
 import urllib.error
 import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import date as _date
 
 from .endorsements import summarize_endorsements
 from .manifest import verify_manifest_signature
@@ -105,6 +115,22 @@ class RegistryHub:
 
 
 @dataclass(frozen=True)
+class RegistryClaim:
+    """注册表里的一条源认领（ADR-465：认领中间态发布通道）。
+
+    ``(repo_id, source_id)`` 定位 manifest 里的一条源；``claimed_by`` 是
+    认领人的 GitHub handle；``since`` 是认领日期（YYYY-MM-DD）。单一事实
+    源是 hub 仓的 ``claims.json``，注册表只是再发布；``note``（内部备注）
+    不进注册表。
+    """
+
+    repo_id: str
+    source_id: str
+    claimed_by: str
+    since: str
+
+
+@dataclass(frozen=True)
 class RegistryIndex:
     """一份解析通过的注册表索引。"""
 
@@ -114,6 +140,8 @@ class RegistryIndex:
     hubs: tuple[RegistryHub, ...]
     trust_required: bool
     signature_status: str
+    # ADR-465：源认领（可选，缺失 = 该注册表不发布认领，旧索引保持兼容）。
+    claims: tuple[RegistryClaim, ...] = ()
 
 
 def _parse_hub(data: object, index: int) -> tuple[RegistryHub, list[dict]]:
@@ -208,6 +236,80 @@ def signature_status(data: dict) -> str:
     return "signed-valid" if valid else "signed-invalid"
 
 
+_CLAIM_HANDLE_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$")
+
+
+def _parse_claims(data: object, repo_ids: set[str]) -> tuple[RegistryClaim, ...]:
+    """解析顶层 claims（ADR-465，严格口径）。
+
+    claims 缺失 = 不发布认领（旧索引兼容）；一旦出现就全量校验：每条须
+    为对象、四字段齐全且为非空字符串、无多余键；claimed_by 须为合法
+    GitHub handle；since 须为合法 YYYY-MM-DD 日期（只验格式，不验未来，
+    见模块 docstring）；repo_id 必须是已列 hub；同一 (repo_id, source_id)
+    只许一条。任一非法即 raise RegistryError（整份索引拒绝，与
+    ipfs_cid 同款严格口径）。
+    """
+    claims = data.get("claims") if isinstance(data, dict) else None
+    if claims is None:
+        return ()
+    if not isinstance(claims, list):
+        raise RegistryError("claims must be a list")
+    seen: set[tuple[str, str]] = set()
+    parsed: list[RegistryClaim] = []
+    for i, claim in enumerate(claims):
+        prefix = f"claims[{i}]"
+        if not isinstance(claim, dict):
+            raise RegistryError(f"{prefix}: not an object")
+        extra = sorted(set(claim) - {"repo_id", "source_id", "claimed_by", "since"})
+        if extra:
+            raise RegistryError(f"{prefix}: unknown fields {extra}")
+        for field in ("repo_id", "source_id", "claimed_by", "since"):
+            if field not in claim:
+                raise RegistryError(f"{prefix}: missing required field {field!r}")
+            if not isinstance(claim[field], str) or not claim[field]:
+                raise RegistryError(f"{prefix}: {field} must be a non-empty string")
+        if claim["repo_id"] not in repo_ids:
+            raise RegistryError(
+                f"{prefix}: repo_id {claim['repo_id']!r} is not a listed hub"
+            )
+        key = (claim["repo_id"], claim["source_id"])
+        if key in seen:
+            raise RegistryError(f"{prefix}: duplicate claim for {key}")
+        seen.add(key)
+        if not _CLAIM_HANDLE_RE.match(claim["claimed_by"]):
+            raise RegistryError(
+                f"{prefix}: claimed_by {claim['claimed_by']!r} is not a valid GitHub handle"
+            )
+        since = claim["since"]
+        try:
+            parsed_date = _date.fromisoformat(since)
+        except ValueError:
+            raise RegistryError(
+                f"{prefix}: since {since!r} is not a valid date"
+            ) from None
+        if since != parsed_date.isoformat():
+            raise RegistryError(f"{prefix}: since must be YYYY-MM-DD: {since!r}")
+        parsed.append(
+            RegistryClaim(
+                repo_id=claim["repo_id"],
+                source_id=claim["source_id"],
+                claimed_by=claim["claimed_by"],
+                since=since,
+            )
+        )
+    return tuple(parsed)
+
+
+def find_claim(
+    index: RegistryIndex, repo_id: str, source_id: str
+) -> RegistryClaim | None:
+    """查一条源的认领（ADR-465）：按 (repo_id, source_id) 匹配，未认领返回 None。"""
+    for claim in index.claims:
+        if claim.repo_id == repo_id and claim.source_id == source_id:
+            return claim
+    return None
+
+
 def parse_registry_index(data: object) -> RegistryIndex:
     """解析并校验一份注册表索引字典；非法时 raise RegistryError。"""
     if not isinstance(data, dict):
@@ -296,6 +398,8 @@ def parse_registry_index(data: object) -> RegistryIndex:
         hubs=tuple(parsed),
         trust_required=trust_required,
         signature_status=signature_status(data),
+        # ADR-465：claims 在 hub 列表解析之后验（repo_id 须是已列 hub）。
+        claims=_parse_claims(data, {h.repo_id for h in parsed}),
     )
 
 
@@ -310,6 +414,16 @@ def list_hubs(
     rank = {"active": 0, "unmaintained": 1, "suspended": 2}
     hubs = [h for h in index.hubs if include_suspended or h.status != "suspended"]
     return sorted(hubs, key=lambda h: (rank[h.status], h.repo_id))
+
+
+def registry_claim_to_dict(claim: RegistryClaim) -> dict:
+    """一条认领 → QML/JSON 可用的 plain dict（只读快照）。"""
+    return {
+        "repo_id": claim.repo_id,
+        "source_id": claim.source_id,
+        "claimed_by": claim.claimed_by,
+        "since": claim.since,
+    }
 
 
 def registry_hub_to_dict(hub: RegistryHub) -> dict:
@@ -334,7 +448,7 @@ def registry_hub_to_dict(hub: RegistryHub) -> dict:
 
 
 def registry_index_to_dict(index: RegistryIndex) -> dict:
-    """索引 → QML/JSON 可用的 plain dict（含签名状态与 hub 列表）。"""
+    """索引 → QML/JSON 可用的 plain dict（含签名状态、hub 列表与认领）。"""
     return {
         "registry_id": index.registry_id,
         "name": index.name,
@@ -342,6 +456,7 @@ def registry_index_to_dict(index: RegistryIndex) -> dict:
         "trust_required": index.trust_required,
         "signature_status": index.signature_status,
         "hubs": [registry_hub_to_dict(h) for h in list_hubs(index)],
+        "claims": [registry_claim_to_dict(c) for c in index.claims],
     }
 
 

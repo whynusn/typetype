@@ -298,21 +298,24 @@ def _normalize_source(source: dict) -> dict | None:
         if not isinstance(url, str) or not url.strip():
             return None
         checksum = source.get("checksum")
-        return {
-            "type": kind,
-            "url": url.strip(),
-            "label": str(source.get("label") or ""),
-            "checksum": str(checksum) if isinstance(checksum, str) else "",
-            "tags": _normalize_tags(source.get("tags")),
-            "default_enabled": bool(source.get("default_enabled", True)),
-            # ADR-011 Phase 2.2/2.6：脚本源权限与 API level（运行时强制）
-            "permissions": _normalize_script_permissions(source.get("permissions")),
-            # D6：min_api_level 与源级治理 rights 合并在同一 rights 对象
-            "rights": {
-                **_normalize_source_rights(source.get("rights")),
-                **_normalize_script_rights(source.get("rights")),
+        return _with_source_id(
+            {
+                "type": kind,
+                "url": url.strip(),
+                "label": str(source.get("label") or ""),
+                "checksum": str(checksum) if isinstance(checksum, str) else "",
+                "tags": _normalize_tags(source.get("tags")),
+                "default_enabled": bool(source.get("default_enabled", True)),
+                # ADR-011 Phase 2.2/2.6：脚本源权限与 API level（运行时强制）
+                "permissions": _normalize_script_permissions(source.get("permissions")),
+                # D6：min_api_level 与源级治理 rights 合并在同一 rights 对象
+                "rights": {
+                    **_normalize_source_rights(source.get("rights")),
+                    **_normalize_script_rights(source.get("rights")),
+                },
             },
-        }
+            source,
+        )
 
     if kind == "ott-instance":
         authority = source.get("authority")
@@ -323,29 +326,37 @@ def _normalize_source(source: dict) -> dict | None:
         if not norm_endpoints:
             # 无有效端点时，用 source 内声明的 mirrors 不可用；标记空
             return None
-        return {
-            "type": kind,
-            "authority": authority.strip(),
-            "label": str(source.get("label") or authority),
-            "endpoints": norm_endpoints,
-            "tags": _normalize_tags(source.get("tags")),
-            "default_enabled": bool(source.get("default_enabled", True)),
-            "rights": _normalize_source_rights(source.get("rights")),
-        }
+        return _with_source_id(
+            {
+                "type": kind,
+                "authority": authority.strip(),
+                "label": str(source.get("label") or authority),
+                "endpoints": norm_endpoints,
+                "tags": _normalize_tags(source.get("tags")),
+                "default_enabled": bool(source.get("default_enabled", True)),
+                "rights": _normalize_source_rights(source.get("rights")),
+            },
+            source,
+        )
 
     if kind == "ott-rule":
         rule_id = source.get("rule_id")
         if not isinstance(rule_id, str) or not rule_id.strip():
             return None
-        return {
-            "type": kind,
-            "rule_id": rule_id.strip(),
-            "label": str(source.get("label") or rule_id),
-            "rule": source.get("rule") if isinstance(source.get("rule"), dict) else {},
-            "tags": _normalize_tags(source.get("tags")),
-            "default_enabled": bool(source.get("default_enabled", True)),
-            "rights": _normalize_source_rights(source.get("rights")),
-        }
+        return _with_source_id(
+            {
+                "type": kind,
+                "rule_id": rule_id.strip(),
+                "label": str(source.get("label") or rule_id),
+                "rule": source.get("rule")
+                if isinstance(source.get("rule"), dict)
+                else {},
+                "tags": _normalize_tags(source.get("tags")),
+                "default_enabled": bool(source.get("default_enabled", True)),
+                "rights": _normalize_source_rights(source.get("rights")),
+            },
+            source,
+        )
 
     if kind == "ott-bridge":
         bridge_kind = source.get("bridge_kind")
@@ -354,16 +365,19 @@ def _normalize_source(source: dict) -> dict | None:
         endpoint = source.get("endpoint")
         if not isinstance(endpoint, str) or not endpoint.strip():
             return None
-        return {
-            "type": kind,
-            "bridge_kind": bridge_kind.strip(),
-            "endpoint": endpoint.strip().rstrip("/"),
-            "label": str(source.get("label") or bridge_kind),
-            "requires_credentials": bool(source.get("requires_credentials", False)),
-            "tags": _normalize_tags(source.get("tags")),
-            "default_enabled": bool(source.get("default_enabled", True)),
-            "rights": _normalize_source_rights(source.get("rights")),
-        }
+        return _with_source_id(
+            {
+                "type": kind,
+                "bridge_kind": bridge_kind.strip(),
+                "endpoint": endpoint.strip().rstrip("/"),
+                "label": str(source.get("label") or bridge_kind),
+                "requires_credentials": bool(source.get("requires_credentials", False)),
+                "tags": _normalize_tags(source.get("tags")),
+                "default_enabled": bool(source.get("default_enabled", True)),
+                "rights": _normalize_source_rights(source.get("rights")),
+            },
+            source,
+        )
 
     return None
 
@@ -400,6 +414,19 @@ def _normalize_tags(tags: Any) -> list[str]:
     if not isinstance(tags, list):
         return []
     return [str(t) for t in tags if isinstance(t, str) and str(t).strip()]
+
+
+def _with_source_id(result: dict, source: dict) -> dict:
+    """归一化结果带上源的 hub 内稳定 id（ADR-465：认领键）。
+
+    只在 `source_id` 为非空字符串时出现该键（空串通不过正式 schema 的
+    minLength，与顶层 `ipfs_cid` 的条件出现同款口径）；非法/缺失即该源
+    无法匹配任何认领，不拒整条源。
+    """
+    sid = source.get("source_id")
+    if isinstance(sid, str) and sid.strip():
+        result["source_id"] = sid.strip()
+    return result
 
 
 def verify_manifest_signature(manifest: dict, pubkey_str: str, signature: str) -> bool:

@@ -293,6 +293,24 @@ def test_group_header_rights_status_role():
     assert m.data(m.index(3), role["rightsStatus"]) == "unmaintained"
 
 
+def test_group_header_claimed_by_role():
+    """ADR-465：组头 claimedBy 取组内首条条目的认领人；未认领为空串。"""
+    m = OpenLibraryListModel()
+    role = {v.data().decode(): k for k, v in m.roleNames().items()}
+    assert "claimedBy" in role
+    claimed = _e("u", "0", stype="ott-instance")
+    claimed["_rights_status"] = "unmaintained"
+    claimed["_claimed_by"] = "whynusn"
+    plain = _e("s", "1")
+    plain["_rights_status"] = "unmaintained"
+    m.set_entries([claimed, plain])
+    assert m.data(m.index(0), role["claimedBy"]) == "whynusn"
+    assert m.data(m.index(0), role["rightsStatus"]) == "unmaintained"
+    # 第二组未认领：claimedBy 为空串（QML 据此仍显示「无人维护」）。
+    assert m.data(m.index(2), role["claimedBy"]) == ""
+    assert m.data(m.index(2), role["rightsStatus"]) == "unmaintained"
+
+
 # ---------------------------------------------------------------- 组头降噪
 
 

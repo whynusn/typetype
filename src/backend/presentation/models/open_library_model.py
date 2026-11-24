@@ -59,6 +59,9 @@ class _Group:
     # unmaintained 时组头亮弱化徽章（ADR-462）；taken-down 的源无条目，
     # 不会成组）
     rights_status: str = "active"
+    # ADR-465：组内首条条目的认领人（注册表 claims 注入；空串 = 未认领）。
+    # 只在 rights_status == unmaintained 时改变组头显示（“已认领”）。
+    claimed_by: str = ""
     entries: list[CatalogEntry] = field(default_factory=list)
 
 
@@ -87,6 +90,7 @@ _ROLE_NAMES = (
     "historyCount",
     "historyExpanded",
     "rightsStatus",
+    "claimedBy",
 )
 _ROLES = {Qt.ItemDataRole.UserRole + 1 + i: n for i, n in enumerate(_ROLE_NAMES)}
 _ROLE_OF = {n: r for r, n in _ROLES.items()}
@@ -170,6 +174,8 @@ class OpenLibraryListModel(QAbstractListModel):
             return g.key in self._show_history
         if name == "rightsStatus":
             return g.rights_status
+        if name == "claimedBy":
+            return g.claimed_by
         return None
 
     # ------------------------------------------------------------------
@@ -332,6 +338,7 @@ class OpenLibraryListModel(QAbstractListModel):
                     on_demand=e.on_demand,
                     max_entries=e.repo.max_entries,
                     rights_status=e.rights_status,
+                    claimed_by=e.claimed_by,
                 )
                 by_key[e.authority] = g
                 groups.append(g)

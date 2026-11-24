@@ -345,7 +345,7 @@ class RegistryAdapter(QObject):
         if self._catalog is None:
             return
         try:
-            self.entriesLoaded.emit(self._catalog.list_cached())
+            self.entriesLoaded.emit(self._annotate_claims(self._catalog.list_cached()))
         except Exception as e:
             log_warning(f"[RegistryAdapter] 读取快照失败: {e}")
 
@@ -489,6 +489,63 @@ class RegistryAdapter(QObject):
         # 只更新“已订阅且 CID 变了”的条目；hub 未声明 CID 时不清除已存
         # 值（pin 可能仍在，只是注册表暂未声明）。
         self._sync_subscribed_ipfs_cids(payload)
+        # ADR-465：索引带来认领信息，已显示的条目须重发一次（带上
+        # _claimed_by），否则“已认领”徽章要等下次刷新才出现。_emit_cached_entries
+        # 自带 catalog 为空守卫；发现页打开时即触发，订阅→发现→文库是主流程。
+        self._emit_cached_entries()
+
+    def _claims_lookup(self) -> dict[tuple[str, str], str]:
+        """(repo_id, source_id) → claimed_by（ADR-465）。
+
+        取自最近一次加载的注册表索引缓存；未加载过索引、claims 缺失或
+        形状非法时为空——条目按无认领显示（机会性边界，与 ADR-464 的 CID
+        同步同款：只在发现页加载索引后生效，不引入新的后台拉取）。
+        """
+        cache = self._registry_cache
+        if not isinstance(cache, dict):
+            return {}
+        claims = cache.get("claims")
+        if not isinstance(claims, list):
+            return {}
+        lookup: dict[tuple[str, str], str] = {}
+        for claim in claims:
+            if not isinstance(claim, dict):
+                continue
+            repo_id = claim.get("repo_id")
+            source_id = claim.get("source_id")
+            claimed_by = claim.get("claimed_by")
+            if not all(
+                isinstance(v, str) and v for v in (repo_id, source_id, claimed_by)
+            ):
+                continue
+            lookup.setdefault((repo_id, source_id), claimed_by)
+        return lookup
+
+    def _annotate_claims(self, entries: list[dict]) -> list[dict]:
+        """为条目注上认领人（ADR-465）。
+
+        返回浅拷贝后的新列表（不改 federation / catalog 持有的原 dict，
+        避免派生字段污染快照存储）；匹配 (repo_id, source_id) 的条目多一
+        个 ``_claimed_by``。QML 只在 rights.status == unmaintained 时改
+        显示“已认领”，其余状态不受影响；未匹配到的条目不写该键（旧快照
+        无该字段时按无认领计）。
+        """
+        lookup = self._claims_lookup()
+        if not lookup:
+            return entries
+        annotated: list[dict] = []
+        for entry in entries:
+            if not isinstance(entry, dict):
+                annotated.append(entry)
+                continue
+            claimed_by = lookup.get(
+                (entry.get("_repo_id", ""), entry.get("_source_id", ""))
+            )
+            if claimed_by:
+                entry = dict(entry)
+                entry["_claimed_by"] = claimed_by
+            annotated.append(entry)
+        return annotated
 
     def _sync_subscribed_ipfs_cids(self, payload: dict) -> None:
         """按注册表索引同步已订阅 hub 的 ipfs_cid（ADR-464）。"""
@@ -572,7 +629,7 @@ class RegistryAdapter(QObject):
     def _on_entries_revalidated(self, entries: list[dict]) -> None:
         self._entries_revalidating = False
         # 原地更新为最新存储（快照视图已显示，不置 loading、不白屏）
-        self.entriesLoaded.emit(entries)
+        self.entriesLoaded.emit(self._annotate_claims(entries))
         self._stop_revalidate_timeout_if_idle()
 
     def _on_entries_revalidate_failed(self, message: str) -> None:
@@ -583,7 +640,7 @@ class RegistryAdapter(QObject):
 
     def _on_entries_loaded(self, entries: list[dict]) -> None:
         self._set_entries_loading(False)
-        self.entriesLoaded.emit(entries)
+        self.entriesLoaded.emit(self._annotate_claims(entries))
         self._stop_refresh_timeout_if_idle()
 
     def _on_entries_load_failed(self, message: str) -> None:

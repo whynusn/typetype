@@ -10,7 +10,7 @@
     "homepage": "https://github.com/whynusn"
   },
   "license": "CC-BY-SA-4.0",
-  "updated_at": "2026-11-12T20:58:26+00:00",
+  "updated_at": "2026-11-24T07:57:18+00:00",
   "mirrors": [
     {
       "url": "https://raw.githubusercontent.com/whynusn/ott-source-hub/main/ott-repo.json",
@@ -21,6 +21,7 @@
     {
       "type": "ott-rule",
       "rule_id": "hitokoto",
+      "source_id": "hitokoto",
       "label": "一言（中文句子）",
       "rule": {
         "kind": "json-api",
@@ -62,6 +63,7 @@
     {
       "type": "ott-rule",
       "rule_id": "jisubei",
+      "source_id": "jisubei",
       "label": "极速杯（赛文 API）",
       "rule": {
         "kind": "json-api",
@@ -172,6 +174,7 @@
       "type": "ott-bridge",
       "bridge_kind": "generic-http",
       "endpoint": "https://v1.jinrishici.com/all.json",
+      "source_id": "jinrishici",
       "label": "今日诗词（古诗）",
       "requires_credentials": false,
       "tags": [
@@ -189,6 +192,7 @@
     {
       "type": "ott-script",
       "url": "https://raw.githubusercontent.com/whynusn/ott-source-hub/main/adapters/zenquotes/code/script.py",
+      "source_id": "zenquotes",
       "label": "英文名言（zenquotes）",
       "checksum": "sha256:a022f406c796ac54084a98fd2b870314cd8a006870b7f7ffdc46c0b8dad602e1",
       "permissions": {
@@ -237,6 +241,7 @@
         "chinese",
         "poetry"
       ],
+      "source_id": "texts-library",
       "rights": {
         "license": "mixed",
         "provenance": "本仓 texts/；每篇正文见 front-matter license",
@@ -246,6 +251,7 @@
     {
       "type": "ott-rule",
       "rule_id": "jokeapi",
+      "source_id": "jokeapi",
       "label": "英文笑话",
       "rule": {
         "kind": "json-api",

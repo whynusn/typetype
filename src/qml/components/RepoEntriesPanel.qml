@@ -640,7 +640,9 @@ Frame {
 
                                             // 权利争议 / 无人维护徽章（D6 / ADR-462）：
                                             // disputed 与 unmaintained 的源继续服务，
-                                            // 但组头明确提醒（unmaintained 为次要色弱化展示）
+                                            // 但组头明确提醒（unmaintained 为次要色弱化展示）。
+                                            // ADR-465：unmaintained 且已认领时显示「已认领」
+                                            // （认领中间态：有人接手、状态待改回），颜色不变。
                                             Rectangle {
                                                 visible: model.rightsStatus === "disputed" || model.rightsStatus === "unmaintained"
                                                 Layout.preferredWidth: rightsBadgeText.implicitWidth + 8
@@ -652,7 +654,9 @@ Frame {
                                                 Text {
                                                     id: rightsBadgeText
                                                     anchors.centerIn: parent
-                                                    text: Badges.rightsStatusLabel(model.rightsStatus)
+                                                    text: (model.rightsStatus === "unmaintained" && model.claimedBy && model.claimedBy.length > 0)
+                                                          ? Badges.claimedBadgeLabel()
+                                                          : Badges.rightsStatusLabel(model.rightsStatus)
                                                     typography: Typography.Caption
                                                     color: parent.rightsColor
                                                 }

@@ -78,3 +78,20 @@ function rightsStatusText(status) {
     if (status === "unmaintained") return qsTr("无人维护，内容继续提供，但可能过时")
     return ""
 }
+
+// ---- 认领中间态（ADR-465） ----
+
+// 组头徽章短标签：只在 rights.status == unmaintained 且已认领时用，
+// 替代「无人维护」——有人接手了，只是 manifest 状态还没改回。
+function claimedBadgeLabel() {
+    return qsTr("已认领")
+}
+
+// 详情弹窗里的认领长文案（claimedBy 为空时不带 handle）。
+// 颜色沿用 unmaintained 的次要色（内容仍在服务、可能过时，认领只说明
+// 有人盯着了，不代表已更新）。
+function claimedStatusText(claimedBy) {
+    if (claimedBy && claimedBy.length > 0)
+        return qsTr("已由 @%1 认领，源信息待更新").arg(claimedBy)
+    return qsTr("已有人认领，源信息待更新")
+}

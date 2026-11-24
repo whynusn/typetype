@@ -38,6 +38,7 @@ def test_apply_repo_meta_fills_and_overwrites():
         "_repo_trust_state": "verified",
         "_source_label": "源显示名",
         "_source_type": "ott-instance",
+        "_source_id": "",  # ADR-465：meta 无 source_id 即 ""（无认领）
         "_refresh_policy": {"mode": "interval", "seconds": 3600},
     }
     assert entries[1] == "not-a-dict"

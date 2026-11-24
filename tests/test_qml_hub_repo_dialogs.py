@@ -63,11 +63,14 @@ def test_component_root_open_methods_and_signal():
     assert "repoConfigDialog.focusTrust = focusTrust === true" in code
     # D6：源详情入口扩展为八字段（新增 rightsLicense / rightsProvenance /
     # rightsStatus），函数体跨两行声明。
+    # ADR-465：认领中间态加第九字段 claimedBy（空串 = 未认领），透传给
+    # SourceInfoDialog.claimedBy，详情弹窗据此出认领文案。
     assert (
         "function openSourceInfo(authority, sourceLabel, sourceType, repoId, repoUrl,"
         in code
     )
-    assert "rightsLicense, rightsProvenance, rightsStatus) {" in code
+    assert "rightsLicense, rightsProvenance, rightsStatus, claimedBy) {" in code
+    assert 'sourceInfoDialog.claimedBy = claimedBy || ""' in code
     assert "function openSubscriptions() {" in code
 
 

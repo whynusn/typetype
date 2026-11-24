@@ -61,6 +61,9 @@ class CatalogEntry:
     rights_license: str = "unknown"
     rights_provenance: str = ""
     rights_status: str = "active"
+    # ADR-465：认领人（注册表 claims 经适配器注在条目 _claimed_by 上）；
+    # 空串 = 未认领。只在 rights_status == unmaintained 时改变显示。
+    claimed_by: str = ""
     repo: RepoRef = field(default_factory=RepoRef)
     raw: dict[str, Any] = field(default_factory=dict, compare=False, repr=False)
 
@@ -89,6 +92,7 @@ class CatalogEntry:
             rights_license=_str(data.get("_rights_license")) or "unknown",
             rights_provenance=_str(data.get("_rights_provenance")),
             rights_status=_str(data.get("_rights_status")) or "active",
+            claimed_by=_str(data.get("_claimed_by")),
             repo=RepoRef(
                 repo_id=_str(data.get("_repo_id")),
                 name=_str(data.get("_repo_name")),

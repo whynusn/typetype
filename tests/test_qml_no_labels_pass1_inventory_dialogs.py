@@ -106,6 +106,10 @@ def test_source_info_states_are_driven_by_state_properties():
         "property string rightsLicense",
         "property string rightsProvenance",
         "property string rightsStatus",
+        # ADR-465：认领人（空串 = 未认领）；状态行文案改由 _rightsStatusText
+        # 只读属性派生（unmaintained 且已认领时出认领文案，否则沿用旧口径）。
+        "property string claimedBy",
+        "readonly property string _rightsStatusText",
     ):
         assert prop in code, f"missing {prop}"
     # 对话框根 objectName（ADR-441 新增，ui_probe / 截图锚点，
@@ -113,7 +117,9 @@ def test_source_info_states_are_driven_by_state_properties():
     assert 'objectName: "sourceInfoDialog"' in code
     # 权利行：来源 / 状态行只在有值时出现；许可行恒在（未知兜底）。
     assert "visible: root.rightsProvenance.length > 0" in code
-    assert "visible: Badges.rightsStatusText(root.rightsStatus).length > 0" in code
+    assert "visible: root._rightsStatusText.length > 0" in code
+    assert "Badges.claimedStatusText(root.claimedBy)" in code
+    assert "text: root._rightsStatusText" in code
     # 健康行：三值均由 _status 派生，无记录时各有空值兜底。
     assert "last_checked_at" in code
     assert "last_success_at" in code

@@ -601,6 +601,17 @@ class OttFederationProvider:
                     "source_label": str(source.get("label", "") or ""),
                     "source_type": source_type or "",
                     "refresh_policy": _declared_refresh_policy(source),
+                    # ADR-465：hub 内源稳定 id（认领匹配键）。rule 源无
+                    # source_id 时回退 rule_id（同一命名空间）；其余类型无
+                    # 回退——manifest 未声明即无法匹配认领。
+                    "source_id": (
+                        str(source.get("source_id") or "")
+                        or (
+                            str(source.get("rule_id") or "")
+                            if source_type == "ott-rule"
+                            else ""
+                        )
+                    ),
                 }
                 # D6：源级 rights（manifest 已由 RepoManifestCache 归一化；
                 # 此处只做防御性取值，非法 status 一律按 active 计）

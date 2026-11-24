@@ -20,10 +20,10 @@
 //     信任行，见 HCI H2，缺省为假；focusTakenDown 为真时高亮「已下架
 //     的源」一节，见 HCI H10，缺省为假）；
 //   openSourceInfo(authority, sourceLabel, sourceType, repoId, repoUrl,
-//     rightsLicense, rightsProvenance, rightsStatus)：
+//     rightsLicense, rightsProvenance, rightsStatus, claimedBy)：
 //     开源文库条目来源信息入口（页面仍在左栏处理器里按 authority
 //     查条目、取 _source_label / _source_type / _repo_id / _repo_url /
-//     _rights_* 回退，查不到条目时各字段回退 authority / ""，与原内联一致，
+//     _rights_* / _claimed_by 回退，查不到条目时各字段回退 authority / ""，与原内联一致，
 //     查条目本身不是对话框本职，故留在页面）；
 //   openSubscriptions()：我的订阅列表入口（原 subscriptionsDialog.open()）。
 //
@@ -53,9 +53,9 @@ Item {
         repoConfigDialog.open()
     }
 
-    // 源详情入口：八字段一次写齐再打开（页面供给已回退后的取值）。
+    // 源详情入口：九字段一次写齐再打开（页面供给已回退后的取值）。
     function openSourceInfo(authority, sourceLabel, sourceType, repoId, repoUrl,
-                            rightsLicense, rightsProvenance, rightsStatus) {
+                            rightsLicense, rightsProvenance, rightsStatus, claimedBy) {
         sourceInfoDialog.authority = authority
         sourceInfoDialog.sourceLabel = sourceLabel
         sourceInfoDialog.sourceType = sourceType
@@ -64,6 +64,7 @@ Item {
         sourceInfoDialog.rightsLicense = rightsLicense || ""
         sourceInfoDialog.rightsProvenance = rightsProvenance || ""
         sourceInfoDialog.rightsStatus = rightsStatus || ""
+        sourceInfoDialog.claimedBy = claimedBy || ""
         sourceInfoDialog.open()
     }
 
