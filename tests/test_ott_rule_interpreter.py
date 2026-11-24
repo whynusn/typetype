@@ -137,12 +137,12 @@ class TestJsonDepthGuard:
         assert _json_depth_exceeds('"[{[{"', 256) is False
 
     def test_deep_bomb_parse_returns_empty_without_recursion(self) -> None:
-        interp = OttRuleInterpreter(httpx.Client())
+        interp = OttRuleInterpreter(httpx.Client(trust_env=False))
         bomb = "[" * 100_000 + "]" * 100_000
         assert interp._parse_response(bomb) == []
 
     def test_normal_json_still_parses(self) -> None:
-        interp = OttRuleInterpreter(httpx.Client())
+        interp = OttRuleInterpreter(httpx.Client(trust_env=False))
         entries = interp._parse_response(
             '{"entries": [{"title": "a"}, {"title": "b"}]}'
         )

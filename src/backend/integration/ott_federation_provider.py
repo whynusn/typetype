@@ -21,6 +21,12 @@ from typing import TYPE_CHECKING, Any
 import httpx
 
 from ..config.runtime_config import RuntimeConfig, SourceRepoEntry
+from ..ott_sdk.federation import (
+    declared_refresh_policy,
+    declared_script_api_level,
+    declared_script_network,
+    declared_script_secrets,
+)
 from ..utils.logger import log_info, log_warning
 from .ott_cached_fetcher import OttCachedFetcher
 from .ott_normalization import _bridge_authority, _script_authority, redact_url
@@ -466,14 +472,7 @@ class _BridgeClient(_SourceClientBase):
 
 
 # 脚本声明提取与刷新策略映射已抽至 ott_sdk.federation
-# （Phase 3b-part15）：本模块只留旧私有名的薄转发。
-from ..ott_sdk.federation import (
-    declared_refresh_policy,
-    declared_script_api_level,
-    declared_script_network,
-    declared_script_secrets,
-)
-
+# （Phase 3b-part15）：本模块只留旧私有名的薄转发（导入见文件顶部）。
 _declared_script_secrets = declared_script_secrets
 _declared_script_network = declared_script_network
 _declared_script_api_level = declared_script_api_level

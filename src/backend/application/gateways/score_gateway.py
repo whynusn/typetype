@@ -69,9 +69,7 @@ class ScoreGateway:
         else:
             current.discard(key)
         self.update_score_text_config(
-            enabled_optional_items=[
-                k for k in SCORE_TEXT_OPTIONAL_KEYS if k in current
-            ]
+            enabled_optional_items=[k for k in SCORE_TEXT_OPTIONAL_KEYS if k in current]
         )
 
     def update_score_text_config(

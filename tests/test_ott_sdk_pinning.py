@@ -81,8 +81,7 @@ def test_pinned_manifest_url_rejects_non_raw_urls():
     assert pinned_manifest_url("file:///tmp/manifest.json", "v1.2.3") is None
     # 路径段不足（无 ref 段可替换）
     assert (
-        pinned_manifest_url("https://raw.githubusercontent.com/a/b/main", "v1")
-        is None
+        pinned_manifest_url("https://raw.githubusercontent.com/a/b/main", "v1") is None
     )
 
 

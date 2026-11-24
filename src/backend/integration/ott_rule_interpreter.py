@@ -57,15 +57,15 @@ from ..ott_sdk.url import (
     prepare_pin,
 )
 from ..utils.logger import log_warning
-
-# 兼容别名：tests/test_ott_rule_interpreter.py 仍从本模块导入
-# _json_depth_exceeds；其余私有实现已改用 ott_sdk.rule 公共名。
-_json_depth_exceeds = json_depth_exceeds
 from .ott_dsl import DslError, _run_regex, run_steps
 from .regex_worker import (
     REGEX_WORKER_MAX_INPUT_CHARS as REGEX_MAX_INPUT_CHARS,
     _has_nested_quantifier,
 )
+
+# 兼容别名：tests/test_ott_rule_interpreter.py 仍从本模块导入
+# _json_depth_exceeds；其余私有实现已改用 ott_sdk.rule 公共名。
+_json_depth_exceeds = json_depth_exceeds
 
 # ---------------------------------------------------------------------------
 # URL 校验

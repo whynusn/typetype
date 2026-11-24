@@ -17,7 +17,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO_ROOT))
 
-from src.backend.ott_sdk.hub_client import (
+from src.backend.ott_sdk.hub_client import (  # noqa: E402 - sys.path 须先插 REPO_ROOT
     InstanceClient,
     default_fetch_json,
     default_fetch_text,
