@@ -10,6 +10,7 @@ try:
 except ImportError:
     fcntl = None  # Windows 无 fcntl，lockf 在 _save_to_file 中静默降级
 
+from ..ott_sdk.normalize import is_valid_ipfs_cid
 from ..ott_sdk.pinning import is_valid_repo_ref, pinned_manifest_url
 from ..ott_sdk.trust import (
     TRUST_STATES,
@@ -214,6 +215,11 @@ class SourceRepoEntry:
     # TUF-lite（ADR-011 Phase 3.6）防回滚链参照：最近一次已接受 manifest 的
     # sha256（canonical JSON）。空串 = 未建立链（首次拉取/旧配置升级）。
     last_snapshot_hash: str = ""
+    # ADR-464：订阅时从注册表 hub 携带的 IPFS 目录 CID（注册表声明的
+    # 该 hub 仓库树 CID）。空串 = 未声明。只用于首次 manifest 拉取（拉取
+    # 前尚无已缓存 manifest 可取 CID）；一旦拉到 manifest，即以 manifest
+    # 自身声明的 CID 为准，条目拉取不走本字段（防旧树内容串味）。
+    ipfs_cid: str = ""
 
     def __post_init__(self) -> None:
         if not isinstance(self.url, str) or not self.url.strip():
@@ -238,6 +244,10 @@ class SourceRepoEntry:
             self.added_at = ""
         if not isinstance(self.last_snapshot_hash, str):
             self.last_snapshot_hash = ""
+        # ADR-464：非法 CID 一律落空串 = 未声明（防御口径，与 manifest
+        # 归一化一致；注册表解析是严格口径，非法直接拒整份索引）。
+        if not isinstance(self.ipfs_cid, str) or not is_valid_ipfs_cid(self.ipfs_cid):
+            self.ipfs_cid = ""
         # 钉扎值只做语法校验（非法 → 空串 = 不钉扎）：URL 形态是否可钉扎
         # 由 set_source_repo_pinned_ref 在写入时判定，配置加载不丢弃。
         if not isinstance(self.pinned_ref, str) or not is_valid_repo_ref(
@@ -978,9 +988,7 @@ class RuntimeConfig:
             enabled_optional_items=score_text_data.get(
                 "enabled_optional_items", list(SCORE_TEXT_OPTIONAL_KEYS)
             ),
-            slow_chars_limit=cls._safe_int(
-                score_text_data.get("slow_chars_limit"), 10
-            ),
+            slow_chars_limit=cls._safe_int(score_text_data.get("slow_chars_limit"), 10),
         )
 
         wp_data = data.get("weak_practice", {})
@@ -1066,6 +1074,7 @@ class RuntimeConfig:
                     last_snapshot_hash=cls._safe_str(
                         item.get("last_snapshot_hash"), ""
                     ),
+                    ipfs_cid=cls._safe_str(item.get("ipfs_cid"), ""),
                 )
             )
         return SourceReposConfig(repos=repos)
@@ -1215,13 +1224,23 @@ class RuntimeConfig:
         self._save_to_file()
         return True
 
-    def add_source_repo(self, url: str, *, added_at: str = "") -> SourceRepoEntry:
-        """添加一条源仓库订阅并持久化。"""
+    def add_source_repo(
+        self, url: str, *, added_at: str = "", ipfs_cid: str = ""
+    ) -> SourceRepoEntry:
+        """添加一条源仓库订阅并持久化。
+
+        ADR-464：``ipfs_cid`` 为订阅时从注册表 hub 携带的目录 CID（发现页
+        适配器从注册表缓存查得）；非法值由 ``SourceRepoEntry`` 校验落空串。
+        去重路径：同 url 已存在时改为启用，且传入合法 CID 与已存不同时
+        更新已存 CID（发现页重订阅即刷新 CID）。
+        """
         url = url.strip().rstrip("/") if url else ""
         # 去重：同 url 不重复添加，改为启用
         for repo in self.source_repos.repos:
             if repo.url == url:
                 repo.enabled = True
+                if ipfs_cid and is_valid_ipfs_cid(ipfs_cid):
+                    repo.ipfs_cid = ipfs_cid
                 self._save_to_file()
                 return repo
         from datetime import datetime, timezone
@@ -1231,10 +1250,34 @@ class RuntimeConfig:
             enabled=True,
             trust_state="unverified",
             added_at=added_at or datetime.now(timezone.utc).isoformat(),
+            ipfs_cid=ipfs_cid,
         )
         self.source_repos.repos.append(entry)
         self._save_to_file()
         return entry
+
+    def set_source_repo_ipfs_cid(self, url: str, cid: str) -> bool:
+        """设置/清除一条订阅携带的注册表 IPFS CID 并持久化（ADR-464）。
+
+        - ``cid`` 为空串 → 清除已存 CID；
+        - ``cid`` 非法（见 ``ott_sdk.normalize.is_valid_ipfs_cid``）→ 拒绝，
+          不写盘，返回 False；
+        - 订阅不存在 → 拒绝，返回 False；
+        - 与已存相同 → 不写盘，返回 True。
+        调用方：注册表索引刷新后，订阅的 hub 声明了更新的 CID 时同步。
+        """
+        url = url.strip().rstrip("/") if url else ""
+        cid = cid.strip() if isinstance(cid, str) else ""
+        if cid and not is_valid_ipfs_cid(cid):
+            return False
+        for repo in self.source_repos.repos:
+            if repo.url == url:
+                if repo.ipfs_cid == cid:
+                    return True
+                repo.ipfs_cid = cid
+                self._save_to_file()
+                return True
+        return False
 
     def remove_source_repo(self, url: str) -> bool:
         """移除一条源仓库订阅并持久化。"""
@@ -1535,6 +1578,7 @@ class RuntimeConfig:
                         if repo.last_snapshot_hash
                         else {}
                     ),
+                    **({"ipfs_cid": repo.ipfs_cid} if repo.ipfs_cid else {}),
                 }
                 for repo in self.source_repos.repos
             ],

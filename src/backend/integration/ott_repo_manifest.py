@@ -227,7 +227,12 @@ class RepoManifestCache:
                         f"{redact_url(fallback)}"
                     )
                     return data, etag
-            return None, ""
+            # ADR-464：首次拉取的最后降级——订阅携带的注册表 CID（订阅时
+            # 从注册表 hub 带进客户端；无 CID 时不碰网关）。仓内路径由
+            # effective URL 派生，网关永远在最后。
+            return self._try_ipfs_gateways(
+                repo, cache_key, effective_url, effective_etag, repo.ipfs_cid
+            )
         for mirror in cached.get("mirrors", []):
             if not isinstance(mirror, dict):
                 continue
@@ -242,34 +247,51 @@ class RepoManifestCache:
             if data is not None:
                 log_info(f"[RepoManifest] 主地址失败，镜像命中: {redact_url(url)}")
                 return data, etag
-        # ADR-463：IPFS 网关最后降级——CID 只来自已缓存 manifest（首
-        # 次拉取时 CID 尚未知，无 IPFS 候选，这是先有鸡还是先有蛋的诚实
-        # 边界；后续刷新与条目拉取均可用）。仓内路径由 effective URL 派生。
-        cached_cid = cached.get("ipfs_cid") or ""
-        if cached_cid:
-            path = ipfs_path_from_github_url(effective_url)
-            if path is not None:
-                for gateway_url in ipfs_gateway_urls(cached_cid, path):
-                    if gateway_url in (repo.url, effective_url):
-                        continue
-                    data, etag = self._fetch_manifest(
-                        gateway_url, cache_key, effective_etag
-                    )
-                    if data is not None:
-                        log_info(
-                            "[RepoManifest] 主地址失败，IPFS 网关命中: "
-                            f"{redact_url(gateway_url)}"
-                        )
-                        return data, etag
+        # ADR-463/464：IPFS 网关最后降级——CID 优先用已缓存 manifest 声明
+        # 的（最新鲜，与该 manifest 内容同一棵树）；manifest 未声明时退
+        # 到订阅携带的注册表 CID。仓内路径由 effective URL 派生。
+        cached_cid = (cached.get("ipfs_cid") or "") or repo.ipfs_cid
+        return self._try_ipfs_gateways(
+            repo, cache_key, effective_url, effective_etag, cached_cid
+        )
+
+    def _try_ipfs_gateways(
+        self,
+        repo: SourceRepoEntry,
+        cache_key: str,
+        effective_url: str,
+        effective_etag: str,
+        cid: str,
+    ) -> tuple[dict | None, str]:
+        """按网关顺序逐个尝试 IPFS 拉取（ADR-463/464 共用）。
+
+        ``cid`` 为空或仓内路径不可派生（非 GitHub 形 URL）时不发任何请求，
+        返回 ``(None, "")``。首个成功即止。
+        """
+        if not cid:
+            return None, ""
+        path = ipfs_path_from_github_url(effective_url)
+        if path is None:
+            return None, ""
+        for gateway_url in ipfs_gateway_urls(cid, path):
+            if gateway_url in (repo.url, effective_url):
+                continue
+            data, etag = self._fetch_manifest(gateway_url, cache_key, effective_etag)
+            if data is not None:
+                log_info(
+                    "[RepoManifest] 主地址失败，IPFS 网关命中: "
+                    f"{redact_url(gateway_url)}"
+                )
+                return data, etag
         return None, ""
 
     def _fetch_manifest_routed(
         self, repo: SourceRepoEntry, cache_key: str
     ) -> tuple[dict | None, str]:
         """智能路由版 manifest 拉取：候选 = 原始 + jsDelivr + 已缓存镜像 +
-        IPFS 网关（已缓存 manifest 声明 ipfs_cid 时），按实时延迟/连通性
-        排序逐个尝试（记录回写统计）。file:// 直读本地。钉扎时候选以钉扎后
-        的 effective URL 派生。"""
+        IPFS 网关（已缓存 manifest 声明 ipfs_cid，或订阅携带的注册表 CID），
+        按实时延迟/连通性排序逐个尝试（记录回写统计）。file:// 直读本地。
+        钉扎时候选以钉扎后的 effective URL 派生。"""
         if repo.url.startswith("file://"):
             return self._fetch_manifest(repo.url, cache_key, repo.etag)
         effective_url = self._effective_url(repo)
@@ -286,8 +308,11 @@ class RepoManifestCache:
         candidates = self._router.ordered_candidates(
             effective_url,
             mirrors=mirrors or None,
-            # ADR-463：CID 只来自已缓存 manifest（首次拉取尚无 CID）。
-            ipfs_cid=(cached.get("ipfs_cid") or None) if cached else None,
+            # ADR-463/464：CID 优先用已缓存 manifest 声明的；首次拉取
+            # （尚无缓存）或 manifest 未声明时退到订阅携带的注册表 CID。
+            ipfs_cid=(cached.get("ipfs_cid") if cached else None)
+            or repo.ipfs_cid
+            or None,
         )
         for url in candidates:
             t0 = time.monotonic()

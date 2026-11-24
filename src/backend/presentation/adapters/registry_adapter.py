@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING
 from PySide6.QtCore import QObject, QThreadPool, QTimer, Signal, Slot
 
 from ...application.exception_handler import GlobalExceptionHandler
+from ...ott_sdk.normalize import is_valid_ipfs_cid
 from ...ott_sdk.registry import (
     DEFAULT_REGISTRY_URL,
     MAX_REGISTRY_BYTES,
@@ -168,7 +169,13 @@ class RegistryAdapter(QObject):
 
     @Slot(str)
     def addRepo(self, url: str) -> None:
-        """添加一条订阅并刷新列表。"""
+        """添加一条订阅并刷新列表。
+
+        ADR-464：订阅时把注册表 hub 的 ``ipfs_cid`` 随订阅带进客户端——
+        从最近一次加载的注册表索引缓存中按 manifest_url 查该 hub 声明的
+        CID（未加载过索引 / 该 hub 未声明 / 手动输入地址时为空串，首次
+        manifest 拉取即无 IPFS 候选，与 ADR-463 之前一致）。
+        """
         url = (url or "").strip().rstrip("/")
         if not url:
             self.reposLoadFailed.emit("订阅地址不能为空")
@@ -179,7 +186,9 @@ class RegistryAdapter(QObject):
             log_warning("[RegistryAdapter] addRepo 失败：runtime_config 未注入")
             return
         try:
-            self._runtime_config.add_source_repo(url)
+            self._runtime_config.add_source_repo(
+                url, ipfs_cid=self._registry_hub_ipfs_cid(url)
+            )
             log_info(f"[RegistryAdapter] 添加订阅: {url}")
             self.refreshRepos()
             # 添加即物化：不让用户看到「添加成功」却找不到新源
@@ -188,6 +197,32 @@ class RegistryAdapter(QObject):
             self.reposLoadFailed.emit(
                 f"添加订阅失败：{GlobalExceptionHandler.handle(e)}"
             )
+
+    def _registry_hub_ipfs_cid(self, url: str) -> str:
+        """从注册表索引缓存中查某 hub 声明的 IPFS CID（ADR-464）。
+
+        按 ``manifest_url`` 精确匹配（末尾斜杠已规整）；缓存缺失、hub
+        未声明、CID 非法时一律返回空串（调用方按“无 CID”处理）。
+        """
+        cache = self._registry_cache
+        if not isinstance(cache, dict):
+            return ""
+        hubs = cache.get("hubs")
+        if not isinstance(hubs, list):
+            return ""
+        for hub in hubs:
+            if not isinstance(hub, dict):
+                continue
+            manifest_url = hub.get("manifest_url")
+            if not isinstance(manifest_url, str):
+                continue
+            if manifest_url.strip().rstrip("/") != url:
+                continue
+            cid = hub.get("ipfs_cid")
+            if isinstance(cid, str) and is_valid_ipfs_cid(cid):
+                return cid
+            return ""
+        return ""
 
     @Slot(str, str)
     def setRepoPinnedRef(self, url: str, ref: str) -> None:
@@ -448,6 +483,32 @@ class RegistryAdapter(QObject):
         self._set_registry_loading(False)
         self._registry_cache = dict(payload)
         self.registryIndexLoaded.emit(payload)
+        # ADR-464：索引刷新后，把已订阅 hub 声明的更新 CID 同步进订阅
+        # （订阅时携带的 CID 会随上游 re-pin 变旧；注册表是 CID 的权威
+        # 来源，索引本身已过 ott_sdk.registry 的严格校验 + 签名口径）。
+        # 只更新“已订阅且 CID 变了”的条目；hub 未声明 CID 时不清除已存
+        # 值（pin 可能仍在，只是注册表暂未声明）。
+        self._sync_subscribed_ipfs_cids(payload)
+
+    def _sync_subscribed_ipfs_cids(self, payload: dict) -> None:
+        """按注册表索引同步已订阅 hub 的 ipfs_cid（ADR-464）。"""
+        if self._runtime_config is None:
+            return
+        hubs = payload.get("hubs") if isinstance(payload, dict) else None
+        if not isinstance(hubs, list):
+            return
+        for hub in hubs:
+            if not isinstance(hub, dict):
+                continue
+            manifest_url = hub.get("manifest_url")
+            cid = hub.get("ipfs_cid")
+            if not isinstance(manifest_url, str) or not manifest_url.strip():
+                continue
+            if not isinstance(cid, str) or not is_valid_ipfs_cid(cid):
+                continue
+            self._runtime_config.set_source_repo_ipfs_cid(
+                manifest_url.strip().rstrip("/"), cid
+            )
 
     def _on_registry_index_failed(self, message: str) -> None:
         self._set_registry_loading(False)
