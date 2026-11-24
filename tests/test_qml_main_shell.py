@@ -98,9 +98,21 @@ def test_notifier_holds_manager_and_update_wiring():
     assert "appNotificationManager.show(" in code
     assert "Severity.Info" in code
     assert 'qsTr("发现新版本")' in code
-    assert 'qsTr("v%1 可用，前往「设置 → 关于与更新」下载安装").arg(version)' in code
+    # S7（ADR-476，R4 第二遍）：正文缩为短句，寻路提示改由「去更新」动作
+    # 按钮承接，点后推设置页；6000ms 保留（够点与否第三遍复核）。
+    assert 'qsTr("v%1 可用").arg(version)' in code
+    assert (
+        'qsTr("v%1 可用，前往「设置 → 关于与更新」下载安装").arg(version)' not in code
+    )
+    assert '{id: "go-update", label: qsTr("去更新")}' in code
+    assert "onAction: root._onUpdateAction" in code
     assert "6000" in code
-    assert "Window.window" not in code, "Connections must not use Window.window"
+    # Window.window 只许出现在根 Item 的 _onUpdateAction 回调里，
+    # Connections 块内不得出现（AGENTS.md 陷阱）。
+    connections = re.search(r"Connections\s*\{(.*?)\n    \}", code, flags=re.DOTALL)
+    assert connections is not None, "Connections block not found"
+    assert "Window.window" not in connections.group(1)
+    assert "function _onUpdateAction(actionId) {" in code
     for forbidden in (
         "pauseTypingFromWindowDeactivate",
         "navigationItems",

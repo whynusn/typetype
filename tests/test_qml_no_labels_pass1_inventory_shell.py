@@ -8,10 +8,9 @@
    失活暂停、通知队列与更新守卫仍由状态属性驱动——第二遍改布局
    时这些条件必须原样保留。六个页面已由 ADR-437–474 收口，
    不在本轮范围内。
-2. 盘点 pin：盘点表中 verdict 为“改布局表达”的 1 条原文——更新
-   通知正文里的寻路提示；ADR-476（R4 第二遍）改布局时把 pin 从
-   “在位”翻成“已删”，同时断言新短正文 + 「去更新」动作按钮在位，
-   不许静默漏改或误改。
+2. 盘点 pin（已翻面，ADR-476 第二遍）：盘点表中 verdict 为“改布局表达”
+   的 1 条原文——更新通知正文里的寻路提示——已删；同时断言新短正文
+   + 「去更新」动作按钮在位，不许静默漏改或误改。
 """
 
 import re
@@ -31,12 +30,11 @@ NOTIFICATION = QML_DIR / "components" / "AppNotification.qml"
 
 SHELL_FILES = (MAIN, NAVIGATION, NOTIFIER, MANAGER, NOTIFICATION)
 
-# 盘点 pin（verdict 为“改布局表达”的原文，ADR-476 第二遍改布局时
-# 正文缩为「v%1 可用」+ 动作按钮「去更新」；断言“在位”，即原文现
-# 在代码里，第二遍翻成“已删”）。
-INVENTORY_PINS = (
+# 盘点 pin（已翻面，ADR-476 第二遍改布局已落地：正文缩为「v%1 可用」
+# + 动作按钮「去更新」；断言“已删”，即原文已不在代码里）。
+INVENTORY_REMOVED_PINS = (
     # S7：更新通知正文「v%1 可用，前往「设置 → 关于与更新」下载安装」
-    # （后半句是寻路提示文字，改布局表达）。
+    # （后半句是寻路提示文字，改布局表达）——已删。
     (
         NOTIFIER,
         'qsTr("v%1 可用，前往「设置 → 关于与更新」下载安装").arg(version)',
@@ -137,17 +135,32 @@ def test_notifier_update_guard_and_duration():
     assert "if (available && version) {" in code
     assert "appNotificationManager.show(" in code
     assert "Severity.Info" in code
-    # 标题是事件本身（S6，保留）；正文含寻路提示（S7，改布局表达）。
+    # 标题是事件本身（S6，保留）；正文已缩为短句（S7，改布局表达已落地，
+    # ADR-476）：寻路提示改由「去更新」动作按钮承接，点后推设置页。
     assert 'qsTr("发现新版本")' in code
-    assert 'qsTr("v%1 可用，前往「设置 → 关于与更新」下载安装").arg(version)' in code
+    assert 'qsTr("v%1 可用").arg(version)' in code
+    assert (
+        'qsTr("v%1 可用，前往「设置 → 关于与更新」下载安装").arg(version)' not in code
+    )
+    assert '{id: "go-update", label: qsTr("去更新")}' in code
+    assert "onAction: root._onUpdateAction" in code
     assert "6000" in code
 
 
 def test_notifier_no_window_reference_in_connections():
     # Connections 不是 Item，词法作用域里没有 Window 附加属性（AGENTS.md
-    # 陷阱）；S7 第二遍的 onAction 回调须定义在根 Item 上，不得写进
-    # Connections 处理函数里。
-    assert "Window.window" not in _code(_read(NOTIFIER))
+    # 陷阱）；S7 的 onAction 回调定义在根 Item 上（_onUpdateAction），
+    # 不得写进 Connections 处理函数里——只查 Connections 块内，根回调
+    # 用 Window.window 推设置页是合法的。
+    code = _code(_read(NOTIFIER))
+    connections = re.search(r"Connections\s*\{(.*?)\n    \}", code, flags=re.DOTALL)
+    assert connections is not None, "Connections block not found"
+    assert "Window.window" not in connections.group(1)
+    assert "function _onUpdateAction(actionId) {" in code
+    assert (
+        'Window.window.navigationView.push(Qt.resolvedUrl("../pages/SettingsPage.qml"))'
+        in code
+    )
 
 
 def test_notification_manager_queue_and_actions():
@@ -206,10 +219,10 @@ def test_shell_files_have_no_loading_state():
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("path,pin", INVENTORY_PINS)
-def test_inventory_pin_present(path, pin):
-    assert pin in _code(_read(path)), f"pin missing in {path.name}: {pin}"
+@pytest.mark.parametrize("path,pin", INVENTORY_REMOVED_PINS)
+def test_inventory_pin_removed(path, pin):
+    assert pin not in _code(_read(path)), f"pin still present in {path.name}: {pin}"
 
 
 def test_inventory_pin_count():
-    assert len(INVENTORY_PINS) == 1
+    assert len(INVENTORY_REMOVED_PINS) == 1
