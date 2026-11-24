@@ -489,6 +489,7 @@
 | 472 | [已知局限收口——ruff 全仓清零 + 测试 httpx.Client 代理 + 趋势图分组行纵向成本决议（收口 ADR-458/460/469 遗留）](./472-known-limitations-closeout.md) | 2026-11-24 | accepted |
 | 473 | [“布局自己会说话”新主线——个人中心页盘点 + R4 第一遍功能确认（头区块副标题与空态后半句待删，趋势图除外）](./473-no-labels-inventory-profile-pass1.md) | 2026-11-25 | accepted |
 | 474 | [“布局自己会说话”新主线——个人中心页 R4 第二遍（删 P2 + P20 后半句）+ 第三遍合并收口](./474-no-labels-pass2-profile.md) | 2026-11-25 | accepted |
+| 475 | [“布局自己会说话”新主线——主壳（窗口 + 导航 + 全局通知）盘点 + R4 第一遍功能确认（更新通知正文寻路提示待改布局表达）](./475-no-labels-inventory-shell-pass1.md) | 2026-11-25 | accepted |
 
 ---
 
