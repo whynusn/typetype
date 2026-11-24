@@ -123,6 +123,21 @@ QQC.Pane {
         Keys.onReturnPressed: function(event) { root._copyRow(root._currentRow); event.accepted = true }
         Keys.onEnterPressed: function(event) { root._copyRow(root._currentRow); event.accepted = true }
         Keys.onSpacePressed: function(event) { root._copyRow(root._currentRow); event.accepted = true }
+        // ADR-477（R4 第三遍）：TableView 会吞 Tab——焦点进表后 Tab
+        // 再也走不出去（实测 40 次 Tab 仍停在表上，_currentRow 不变），
+        // 链上下一位的「去更新」按钮够不着。表内键盘模型是行式（上下
+        // 键 + Enter/Space/Ctrl+C，ADR-449），没有单元格间 Tab 移动，
+        // 故 Tab/Shift+Tab 显式交棒给链上下一/上一项，不与既有模型冲突。
+        Keys.onTabPressed: function(event) {
+            var next = tableView.nextItemInFocusChain(true)
+            if (next) next.forceActiveFocus()
+            event.accepted = true
+        }
+        Keys.onBacktabPressed: function(event) {
+            var prev = tableView.nextItemInFocusChain(false)
+            if (prev) prev.forceActiveFocus()
+            event.accepted = true
+        }
         Keys.onPressed: function(event) {
             if ((event.modifiers & Qt.ControlModifier) !== 0 && event.key === Qt.Key_C) {
                 root._copyRow(root._currentRow)
