@@ -484,6 +484,7 @@
 | 467 | [个人中心趋势图指标条键盘跟随滚动（收口 ADR-466 已知局限：方向键/Tab 走到视口外时条滚回当前项）](./467-trend-metric-keyboard-follow-scroll.md) | 2026-11-24 | accepted |
 | 468 | [个人中心趋势图指标条按统计口径分组（总量/速率/平均/峰值/平均峰值，收口 ADR-466/467 已知局限：49 项扁平条过长）](./468-trend-metric-grouping.md) | 2026-11-24 | accepted |
 | 469 | [个人中心趋势图分组切换移出标题行单独成行（收口 ADR-468 已知局限：指标条视口过窄；KeyNavigation.tab 直跳当前组条按钮）](./469-trend-group-selector-own-row.md) | 2026-11-24 | accepted |
+| 470 | [键盘设备扫描走 worker（收口 ADR-451 I14a 已知局限：刷新同步 evdev 扫描冻结界面；返回 bool + 失败信号）](./470-keyboard-device-scan-worker.md) | 2026-11-24 | accepted |
 
 ---
 

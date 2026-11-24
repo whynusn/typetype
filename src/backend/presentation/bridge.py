@@ -342,6 +342,7 @@ class Bridge(QObject):
         self._progress_key_text: str = ""  # 全文乱序前的原文，用于进度存储 key
         self._progress_key_override: str = ""  # 显式覆盖进度 key（如本地文库全文乱序）
         self._cached_devices: list[dict] | None = None
+        self._refreshing_devices = False  # ADR-470：键盘设备扫描在飞标志
         self._reader_font_path = self._load_reader_font_path()
 
         # 载文协调器
@@ -4133,24 +4134,54 @@ class Bridge(QObject):
     # ==========================================
 
     keyboardDevicesChanged = Signal()
+    keyboardDevicesRefreshFailed = Signal(str)
 
     @Slot(result="QVariantList")
     def listAvailableInputDevices(self) -> list[dict]:
-        """返回设备列表（使用缓存，不触发设备扫描）。"""
-        if not self._key_listener:
-            return []
+        """返回设备列表（只读缓存，不触发设备扫描）。
+
+        ADR-470：缓存未建时返回 []，不做首次同步扫描——首扫改由
+        refreshInputDevices() 走 worker 派发（QML 首次填表时调它），
+        GUI 线程不再有同步 evdev 扫描。
+        """
         if self._cached_devices is None:
-            # 首次访问时执行一次扫描
-            self._cached_devices = self._key_listener.get_all_devices()
+            return []
         return self._apply_device_markers(list(self._cached_devices))
 
-    @Slot()
-    def refreshInputDevices(self) -> None:
-        """强制重新扫描所有输入设备（用户主动触发，可能阻塞）。"""
+    @Slot(result=bool)
+    def refreshInputDevices(self) -> bool:
+        """异步重新扫描所有输入设备（ADR-470，收口 ADR-451 I14a）。
+
+        evdev 扫描（逐个打开 /dev/input/event* 读名字/能力）在 worker
+        线程跑，GUI 线程只派发；完成后在主线程更新缓存并发
+        keyboardDevicesChanged，失败发 keyboardDevicesRefreshFailed。
+        返回 True 表示一次刷新已在飞（本次派发或已有在飞扫描），完成
+        信号随后到达，QML 据此保持进行中标志；返回 False 表示未派发
+        （无 key listener），无信号可等，QML 应立即清标志。
+        """
         if not self._key_listener:
-            return
-        self._cached_devices = self._key_listener.get_all_devices()
+            return False
+        if self._refreshing_devices:
+            return True
+        self._refreshing_devices = True
+        listener = self._key_listener
+        self._submit_to_thread_pool(
+            fn=listener.get_all_devices,
+            on_result=self._on_input_devices_refreshed,
+            on_error=self._on_input_devices_refresh_failed,
+        )
+        return True
+
+    def _on_input_devices_refreshed(self, devices: list[dict]) -> None:
+        """扫描完成（主线程）：更新缓存并通知 QML 填表。"""
+        self._refreshing_devices = False
+        self._cached_devices = devices
         self.keyboardDevicesChanged.emit()
+
+    def _on_input_devices_refresh_failed(self, message: str) -> None:
+        """扫描失败（主线程）：清在飞标志，发失败信号清 QML 标志。"""
+        self._refreshing_devices = False
+        self.keyboardDevicesRefreshFailed.emit(message)
 
     def _apply_device_markers(self, devices: list[dict]) -> list[dict]:
         """给设备列表添加 selected/active 标记（纯内存操作，不触 I/O）。"""

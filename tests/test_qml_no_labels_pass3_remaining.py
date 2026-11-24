@@ -8,8 +8,9 @@
   不消失、忽略按钮 ToolTip 键盘获焦时也显示。
 - I13：字体删除按钮状态机——进行中标志改挂对话框级，回包两路清、
   焦点回列表。
-- I14：刷新类操作进行中反馈——键盘设备刷新（同步扫描，callLater
-  递延）与字提示刷新（worker 异步，两路回包清标志）各加禁用 + 转圈。
+- I14：刷新类操作进行中反馈——键盘设备刷新（ADR-470 起走 worker 异步，
+  两路回包信号清标志；首次填表亦派发异步首扫）与字提示刷新（worker
+  异步，两路回包清标志）各加禁用 + 转圈。
 - I19：分片导航加载中不再静默吞键——发 blocked 信号，调用方 toast
   瞬时反馈；通知器新增 Info 级瞬时通知。
 """
@@ -155,15 +156,32 @@ def test_appearance_section_clears_delete_flag_on_reply():
 # ---------------------------------------------------------------------------
 
 
-def test_keyboard_refresh_disables_button_and_spins():
+def test_keyboard_refresh_disables_button_and_spins_until_reply():
     code = _code(_read(KEYBOARD))
     assert "property bool _refreshingDevices: false" in code
     assert "enabled: !keyboardManagerDialog._refreshingDevices" in code
-    # 同步扫描经 callLater 递延一帧，禁用态先画出来再进扫描。
-    assert "Qt.callLater(function() {" in code
+    # ADR-470：扫描已走 worker，调用即返回，不再需要 callLater 递延一帧。
+    assert "Qt.callLater(function() {" not in code
+    # 派发返回 bool：未派发（无 key listener）时无信号可等，立即清标志。
+    assert "var dispatched = appBridge" in code
     assert "appBridge.refreshInputDevices()" in code
+    assert "if (!dispatched)" in code
     assert "keyboardManagerDialog._refreshingDevices = false" in code
     assert "running: keyboardManagerDialog._refreshingDevices" in code
+    # 标志由回包信号清：成功与失败各一路。
+    assert "function onKeyboardDevicesChanged()" in code
+    assert "function onKeyboardDevicesRefreshFailed(message)" in code
+    assert code.count("keyboardManagerDialog._refreshingDevices = false") == 3
+
+
+def test_keyboard_first_load_dispatches_async_refresh():
+    code = _code(_read(KEYBOARD))
+    # ADR-470：首次填表不再同步首扫——缓存未建时派发异步刷新，
+    # 等 keyboardDevicesChanged 回包再填表。
+    assert "property bool _deviceListLoaded: false" in code
+    assert "if (!_deviceListLoaded)" in code
+    assert "_deviceListLoaded = true" in code
+    assert "appBridge.refreshInputDevices()" in code
 
 
 def test_ziti_refresh_disables_button_and_spins_until_reply():

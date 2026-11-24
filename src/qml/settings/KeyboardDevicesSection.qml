@@ -10,6 +10,9 @@ ColumnLayout {
     spacing: 4
 
     property bool _populatingDeviceList: false
+    // ADR-470：首扫完成标志——首次填表时缓存未建，派发异步刷新、
+    // 等 keyboardDevicesChanged 回包再填表（回包处理里置 true）。
+    property bool _deviceListLoaded: false
 
     ListModel {
         id: deviceListModel
@@ -31,6 +34,15 @@ ColumnLayout {
         _populatingDeviceList = true
         deviceListModel.clear()
         if (!appBridge) {
+            _populatingDeviceList = false
+            return
+        }
+        if (!_deviceListLoaded) {
+            // ADR-470：首次填表不再同步首扫——缓存未建时派发异步刷新，
+            // 等 keyboardDevicesChanged 回包再填表（回包处理置
+            // _deviceListLoaded 并重调本函数）；未派发（无 key listener）
+            // 时列表保持空态，与今天一致。
+            appBridge.refreshInputDevices()
             _populatingDeviceList = false
             return
         }
@@ -108,11 +120,11 @@ ColumnLayout {
         closePolicy: QQC.Popup.CloseOnEscape
         width: 420
 
-        // ADR-451（R4 第三遍，I14a）：刷新进行中标志——刷新调 GUI 线程
-        // 同步 evdev 扫描（bridge.refreshInputDevices，docstring 自认
-        // “可能阻塞”），此前按钮无禁用、无转圈、无状态，扫描期间可重复
-        // 点。本轮按钮禁用 + 行内转圈；调用经 Qt.callLater 递延一帧，
-        // 让禁用态先画出来再进同步扫描，回包（调用返回）即清标志。
+        // ADR-470（收口 ADR-451 I14a）：刷新进行中标志——扫描已走 worker
+        // （bridge.refreshInputDevices 异步派发，完成后发
+        // keyboardDevicesChanged / keyboardDevicesRefreshFailed），
+        // 标志改由回包信号清（见文末 Connections）；调用返回 bool：
+        // 未派发（无 key listener）时无信号可等，立即清标志。
         property bool _refreshingDevices: false
 
         contentItem: ColumnLayout {
@@ -132,11 +144,13 @@ ColumnLayout {
                     onClicked: {
                         if (keyboardManagerDialog._refreshingDevices) return
                         keyboardManagerDialog._refreshingDevices = true
-                        Qt.callLater(function() {
-                            if (appBridge)
-                                appBridge.refreshInputDevices()
+                        // ADR-470：调用即返回（扫描在 worker 线程跑），
+                        // 不再需要 Qt.callLater 递延；未派发时立即清标志。
+                        var dispatched = appBridge
+                            ? appBridge.refreshInputDevices()
+                            : false
+                        if (!dispatched)
                             keyboardManagerDialog._refreshingDevices = false
-                        })
                     }
                 }
 
@@ -262,7 +276,19 @@ ColumnLayout {
         enabled: appBridge !== null
 
         function onKeyboardDevicesChanged() {
+            // ADR-470：回包即首扫完成，置标志、清刷新进行中标志、填表。
+            // set/reset 选择也发本信号，彼时刷新标志本就为 false，清之无害；
+            // 刷新在飞时若用户改勾选（也发本信号），标志会提前清、按钮恢复
+            // 可点，再点时在飞守卫返回 True、标志重新置位，自愈。
+            _deviceListLoaded = true
+            keyboardManagerDialog._refreshingDevices = false
             _refreshDeviceList()
+        }
+
+        function onKeyboardDevicesRefreshFailed(message) {
+            // ADR-470：扫描失败也清标志，不卡死；失败文案暂不展示，
+            // 列表保持上一次缓存（见 bridge 失败处理）。
+            keyboardManagerDialog._refreshingDevices = false
         }
     }
 }
