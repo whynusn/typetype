@@ -234,8 +234,13 @@ class UpdateChecker:
         """
         if client is None:
             timeout = httpx.Timeout(15.0, connect=5.0)
+            # trust_env=False：与全仓其他生产 Client 一致，不读环境代理。
+            # httpx 0.28.1 在构造期解析 no_proxy，方括号 IPv6 条目（如 [::1]）
+            # 即抛 InvalidURL；容器 build_adapters 只捕获 ImportError，构造
+            # 失败会直接炸掉应用启动（ADR-457 实测，ADR-460）。
             client = httpx.Client(
                 timeout=timeout,
+                trust_env=False,
                 follow_redirects=True,
                 headers={"User-Agent": f"typetype-update-checker/{APP_VERSION}"},
             )

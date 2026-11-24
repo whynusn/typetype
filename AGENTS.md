@@ -816,6 +816,14 @@ onActiveChanged: {
 
 **历史**：2026-11-16 修复（ADR-436；H1 验收缺口，H2/H3 摘要已记录）。
 
+### ⚠️ httpx.Client 默认读环境代理，畸形 no_proxy 会在构造期炸掉启动
+
+**问题**：`httpx.Client()` 默认 `trust_env=True`，构造期即解析环境代理；`no_proxy` / `NO_PROXY` 里有方括号 IPv6 条目（如 `[::1]`，桌面会话常见）时直接抛 `httpx.InvalidURL: Invalid port: ':1]'`——不是请求期失败，是构造期就炸。`UpdateChecker.__init__` 曾是生产代码里唯一自建 Client 未传 `trust_env=False` 的位置，而容器 `build_adapters` 只捕获 `ImportError`，于是畸形代理环境直接杀死应用启动（更新检查本是非关键能力，构造失败却能杀启动，severity 倒挂）。
+
+**正确做法**：全仓生产 Client 一律 `trust_env=False`（容器 ×2、api_client、smart_router 探测、federation 共享 client、script runner 门控 Client 均已如此；UpdateChecker ADR-460 补齐）。新加 `httpx.Client` 自建处必须传 `trust_env=False`，否则沙箱/桌面环境的代理变量随时让启动回归失败。测试代码里的裸 `httpx.Client()` 不随产品启动，全量走 clean-env 口径，不必跟改。
+
+**历史**：2026-11-24 ADR-460 修复（ADR-457 遗留：app 场景曾须清掉 no_proxy/NO_PROXY 才能 bootstrap）。
+
 ---
 
 ## 文档编写规范
