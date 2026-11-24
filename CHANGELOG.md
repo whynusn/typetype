@@ -13,6 +13,7 @@
 ## [Unreleased] - In Development
 
 ### Fixed
+- 个人中心：趋势图分组切换移出标题行、单独成行（ADR-469，收口 ADR-468 已知局限）：指标条视口从约 276px 放宽到约 575px（1280px 窗口实测），1024px 下一次约见 7 项；五组仍全可见；分组按钮 Tab 一次直跳当前组条首项（KeyNavigation.tab 到 currentItem）
 - 个人中心：趋势图指标条键盘跟随滚动——方向键/Tab 走到视口外的指标项时，指标条把当前项滚回视口内（收口 ADR-466 已知局限）
 - 个人中心：趋势图 49 项指标条把「按月」等范围切换挤出 1024px 视口、鼠标点不到——指标条改横向滚动，范围切换固定在行尾可达
 - 开源文库：目录预览在真机上不渲染（`repoManifestPreviewed` / `registryIndexLoaded` / `sourceStatusChanged` 与 bridge 转发三路的 dict payload 由 `Signal(object)` 改 `Signal(dict)` / `Signal(str, dict)`，否则 QML 读不到 dict 的键：目录行、发现页 hub 列表与源状态刷新后的健康文案均为空；另修非目录预览到达时不清上一次目录行残留的问题）

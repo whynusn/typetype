@@ -174,33 +174,6 @@ Frame {
             // Flickable，条内横向滚动，范围切换固定在行尾可达。
             // ADR-467：键盘跟随滚动——Tab/方向键走到视口外的指标项时，
             // Flickable 把该项滚回视口内（只跟当前项，不动鼠标滚轮行为）。
-            // ADR-468：分组切换（总量 / 速率 / 平均 / 峰值 / 平均峰值）；
-            // 切组即把该组记住的位置写回对应条并同步扁平下标（条的
-            // currentIndex 不变时不触发其 onCurrentIndexChanged，故这里
-            // 直接同步，不依赖条的处理器）。
-            Segmented {
-                id: trendMetricGroupSelector
-                objectName: "trendMetricGroupSelector"
-                currentIndex: 0  // 默认"总量"
-
-                SegmentedItem { text: qsTr("总量") }
-                SegmentedItem { text: qsTr("速率") }
-                SegmentedItem { text: qsTr("平均") }
-                SegmentedItem { text: qsTr("峰值") }
-                SegmentedItem { text: qsTr("平均峰值") }
-
-                onCurrentIndexChanged: {
-                    metricGroupIndex = currentIndex
-                    var pos = metricGroupPositions[currentIndex]
-                    var sel = metricGroupSelectors[currentIndex]
-                    if (sel)
-                        sel.currentIndex = pos
-                    trendMetricSelector.currentIndex
-                            = metricGroupFlatIndices[currentIndex][pos]
-                    trendMetricFlickable.ensureMetricVisible(pos)
-                }
-            }
-
             Flickable {
                 id: trendMetricFlickable
                 objectName: "trendMetricFlickable"
@@ -405,6 +378,66 @@ Frame {
                 onCurrentIndexChanged: {
                     var range = ["hour", "day", "week", "month"][currentIndex]
                     if (appBridge) appBridge.setTrendRange(range)
+                }
+            }
+        }
+
+        // ADR-469：分组切换移出标题行，单独成行——ADR-468 把它放在标题
+        // 行，约 294px，指标条视口被压到约 276px（1024px 下一次只见约
+        // 3 项）；单独成行后指标条独占标题行整宽（标题 + 范围切换之外），
+        // 1024px 下一次约见 7 项。五组仍全可见（不是下拉），布局自己说
+        // 明分组，不靠隐藏状态；卡片只多一行高（约 32px + 8px 间距），
+        // 趋势图高度不动。
+        // ADR-468：分组切换（总量 / 速率 / 平均 / 峰值 / 平均峰值）；
+        // 切组即把该组记住的位置写回对应条并同步扁平下标（条的
+        // currentIndex 不变时不触发其 onCurrentIndexChanged，故这里
+        // 直接同步，不依赖条的处理器）。
+        // ADR-469：Tab 链按树顺序走（指标条 → 范围切换 → 分组切换 →
+        // 图表），分组按钮在链上位于指标条之后；为保住 ADR-468 的键盘
+        // 短路（点分组 → Tab 进条），每颗分组按钮另挂 KeyNavigation.tab
+        // 直跳当前组条的当前按钮。目标必须是 currentItem（按钮本身）：
+        // 探针实测 Tab 到 TabBar 本体时焦点落在 Segmented 根上，方向键
+        // 不走（ADR-467 同款：forceActiveFocus 打 TabBar 本体无效）；
+        // TabBar 本体不接焦点，挂根上也无效。Shift+Tab 从条回分组走
+        // 默认链（条 → 范围 → 分组），不另接线。
+        RowLayout {
+            Layout.fillWidth: true
+
+            Segmented {
+                id: trendMetricGroupSelector
+                objectName: "trendMetricGroupSelector"
+                currentIndex: 0  // 默认"总量"
+
+                SegmentedItem {
+                    text: qsTr("总量")
+                    KeyNavigation.tab: metricGroupSelectors[metricGroupIndex].currentItem
+                }
+                SegmentedItem {
+                    text: qsTr("速率")
+                    KeyNavigation.tab: metricGroupSelectors[metricGroupIndex].currentItem
+                }
+                SegmentedItem {
+                    text: qsTr("平均")
+                    KeyNavigation.tab: metricGroupSelectors[metricGroupIndex].currentItem
+                }
+                SegmentedItem {
+                    text: qsTr("峰值")
+                    KeyNavigation.tab: metricGroupSelectors[metricGroupIndex].currentItem
+                }
+                SegmentedItem {
+                    text: qsTr("平均峰值")
+                    KeyNavigation.tab: metricGroupSelectors[metricGroupIndex].currentItem
+                }
+
+                onCurrentIndexChanged: {
+                    metricGroupIndex = currentIndex
+                    var pos = metricGroupPositions[currentIndex]
+                    var sel = metricGroupSelectors[currentIndex]
+                    if (sel)
+                        sel.currentIndex = pos
+                    trendMetricSelector.currentIndex
+                            = metricGroupFlatIndices[currentIndex][pos]
+                    trendMetricFlickable.ensureMetricVisible(pos)
                 }
             }
         }

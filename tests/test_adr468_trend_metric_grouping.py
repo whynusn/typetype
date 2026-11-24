@@ -131,7 +131,9 @@ def _segmented_block(code: str, item_id: str) -> str:
 
 
 def _labels(block: str) -> list:
-    return re.findall(r'SegmentedItem \{ text: qsTr\("([^"]+)"\) \}', block)
+    # ADR-469：分组切换的 SegmentedItem 是多行写法（text 行 +
+    # KeyNavigation.tab 行），组条仍是单行；两种都匹配。
+    return re.findall(r'SegmentedItem \{\s+text: qsTr\("([^"]+)"\)', block)
 
 
 def test_group_model_partitions_flat_indices():

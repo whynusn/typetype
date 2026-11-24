@@ -100,19 +100,16 @@ steps:
     expect:
       prop_equals: {currentIndex: 7}
 
-  # 焦点路径（探针实测）：点分组项时焦点直接落在分组按钮上（不是其内
-  # 层 Text），Tab 一次走到「平均峰值」、再一次进峰值组条首项；点条目
-  # 文本时焦点落在内部 Text 上，Tab 会先绕到导航栏（须 12 次才回条），
-  # 故此处不点条目文本、只 Tab 两次进条。
-  - name: ADR-468：Tab 一次（走到「平均峰值」）
+  # 焦点路径（ADR-469 探针实测）：点分组项时焦点直接落在分组按钮上
+  # （不是其内层 Text），Tab 一次经 KeyNavigation.tab 直跳当前组条首项
+  # 按钮（目标是组条的 currentItem；Tab 到 TabBar 本体时焦点落在根上、
+  # 方向键不走，ADR-467 同款）；点条目文本时焦点落在内部 Text 上，Tab
+  # 会先绕到导航栏（须 12 次才回条），故此处不点条目文本、只 Tab 一次进条。
+  - name: ADR-469：Tab 一次（直跳峰值组条首项按钮）
     action: key
     key: Tab
 
-  - name: ADR-468：Tab 第二次（进峰值组条首项按钮）
-    action: key
-    key: Tab
-
-  - name: ADR-468：峰值组条已聚焦
+  - name: ADR-469：峰值组条已聚焦
     action: wait
     until:
       find: {objectName: trendMetricSelectorPeaks}
@@ -202,6 +199,9 @@ steps:
     expect:
       prop_equals: {currentIndex: 48}
 
+  # ADR-469：分组切换移出行后指标条视口 276→575px，16 次 Right 后
+  # contentX 实测 941.78（= contentWidth - width，已滚到最右沿；改前
+  # 1240.78），阈值 800 仍成立（余量约 140）。
   - name: ADR-468：Flickable 已右滚（当前项进视口）
     action: assert
     find: {objectName: trendMetricFlickable}
