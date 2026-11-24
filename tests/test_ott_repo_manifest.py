@@ -356,6 +356,35 @@ def test_validate_rights_preserved_for_all_source_kinds():
         assert src["rights"] == rights
 
 
+def test_validate_rights_unmaintained_preserved_for_all_source_kinds():
+    """ADR-009 part2：unmaintained 归一化保留，不再回退为 active。"""
+    m = _valid_manifest()
+    rights = {"license": "CC-BY-SA", "provenance": "上游 API", "status": "unmaintained"}
+    m["sources"] = [
+        {
+            "type": "ott-instance",
+            "authority": "a1",
+            "endpoints": [
+                {"url": "https://a1.org/", "profile": "static", "priority": 1}
+            ],
+            "rights": rights,
+        },
+        {"type": "ott-rule", "rule_id": "r1", "rule": {}, "rights": rights},
+        {
+            "type": "ott-bridge",
+            "bridge_kind": "api",
+            "endpoint": "https://b1.org/",
+            "rights": rights,
+        },
+        {"type": "repository-ref", "url": "https://c1.org/repo.json", "rights": rights},
+    ]
+    v = validate_repo_manifest(m)
+    assert v is not None
+    assert len(v["sources"]) == 4
+    for src in v["sources"]:
+        assert src["rights"] == rights
+
+
 def test_validate_rights_invalid_values_fall_back():
     """非法 license/status 回退缺省，不丢整条源；provenance 超 200 字截断。"""
     m = _valid_manifest()

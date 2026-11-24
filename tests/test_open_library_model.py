@@ -282,11 +282,15 @@ def test_group_header_rights_status_role():
     disputed = _e("r", "0", stype="ott-rule")
     disputed["_rights_status"] = "disputed"
     disputed["_rights_license"] = "CC-BY"
-    m.set_entries([disputed, _e("s", "1")])
+    unmaintained = _e("u", "2", stype="ott-instance")
+    unmaintained["_rights_status"] = "unmaintained"
+    m.set_entries([disputed, _e("s", "1"), unmaintained])
     assert m.data(m.index(0), role["rightsStatus"]) == "disputed"
     # 第二组无 rights 字段 → 缺省 active（HCI H6：首组默认展开，
     # 第二组组头在 index 2，不再是 index 1）
     assert m.data(m.index(2), role["rightsStatus"]) == "active"
+    # 第三组 unmaintained：组头原样透传（ADR-462，展示层据此亮徽章）
+    assert m.data(m.index(3), role["rightsStatus"]) == "unmaintained"
 
 
 # ---------------------------------------------------------------- 组头降噪

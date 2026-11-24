@@ -476,6 +476,7 @@
 | 459 | [“布局自己会说话”新主线——I15a 字符统计同步入口走 worker（服务锁 + 桥接 bool + QML 忙标志改由信号清）](./459-no-labels-i15a-char-stats-worker.md) | 2026-11-24 | accepted |
 | 460 | [UpdateChecker 自建 httpx.Client 忽略环境代理（trust_env=False，畸形 no_proxy 不再炸启动）](./460-update-checker-proxy-env.md) | 2026-11-24 | accepted |
 | 461 | [快照三卡失败信号按卡拆分（收口 ADR-459 已知局限，其一失败不再提前清另一在飞卡的标志）](./461-no-labels-snapshot-failed-isolation.md) | 2026-11-24 | accepted |
+| 462 | [客户端接受并展示源级 rights.status=unmaintained（ADR-009 part2：继续服务、降级展示）](./462-adr009-part2-unmaintained-client-display.md) | 2026-11-24 | accepted |
 
 ---
 

@@ -42,11 +42,15 @@ def test_badges_rights_status_labels_and_colors():
     assert re.search(r"function rightsStatusColor\(status, colors\)", code)
     assert re.search(r"function rightsStatusText\(status\)", code)
     # disputed → 权利争议（琥珀警告）；taken-down → 已下架（红）；
+    # unmaintained → 无人维护（次要色弱化展示，继续服务、降级展示）；
     # active / 未知返回 ""（调用方据此隐藏徽章/状态行）。
     assert "权利争议" in code
     assert "已下架" in code
+    assert "无人维护" in code
+    assert "无人维护，内容继续提供，但可能过时" in code
     assert "systemCautionColor" in code
     assert "systemCriticalColor" in code
+    assert "textSecondaryColor" in code
 
 
 def test_source_info_dialog_rights_props_and_section():
@@ -69,8 +73,11 @@ def test_group_header_disputed_badge():
     assert "model.rightsStatus" in code
     assert "Badges.rightsStatusLabel(model.rightsStatus)" in code
     assert "Badges.rightsStatusColor(model.rightsStatus" in code
-    # 只在 disputed 时出现；taken-down 的源无条目、不会成组。
-    assert 'visible: model.rightsStatus === "disputed"' in code
+    # disputed 与 unmaintained 时出现；taken-down 的源无条目、不会成组。
+    assert (
+        'visible: model.rightsStatus === "disputed"'
+        ' || model.rightsStatus === "unmaintained"' in code
+    )
 
 
 def test_page_passes_rights_fields_to_source_info():

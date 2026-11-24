@@ -54,16 +54,20 @@ function tierLabel(type) {
 // ---- 源级权利状态（D6） ----
 
 // active / 未知 / 空返回 ""（调用方据此隐藏徽章）；只有 disputed /
-// taken-down 需要提醒用户
+// taken-down / unmaintained 需要提醒用户
 function rightsStatusLabel(status) {
     if (status === "disputed") return qsTr("权利争议")
     if (status === "taken-down") return qsTr("已下架")
+    if (status === "unmaintained") return qsTr("无人维护")
     return ""
 }
 
 function rightsStatusColor(status, colors) {
     if (status === "disputed") return colors.systemCautionColor
     if (status === "taken-down") return colors.systemCriticalColor
+    // ADR-462：unmaintained 降级展示——次要色弱化，不用警告色（继续服务，
+    // 只是没人盯着上游变化）；与发现页「很久没更新」行同款弱化处理。
+    if (status === "unmaintained") return colors.textSecondaryColor
     return colors.textSecondaryColor
 }
 
@@ -71,5 +75,6 @@ function rightsStatusColor(status, colors) {
 function rightsStatusText(status) {
     if (status === "disputed") return qsTr("存在权利争议，内容继续提供，请注意甄别")
     if (status === "taken-down") return qsTr("已被下架，不再提供新内容")
+    if (status === "unmaintained") return qsTr("无人维护，内容继续提供，但可能过时")
     return ""
 }

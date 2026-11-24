@@ -22,6 +22,8 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 # D6 源级 rights 取值（与 open-typing-texts spec/schemas/ott-repo.schema.json
 # $defs.sourceRights 同源；客户端侧宽容归一化，非法值回退缺省而非丢源）
+# ADR-462（ADR-009 part2）：加 "unmaintained"——无人认领的源继续服务、
+# 降级展示（hub 仓 tools/hub.py 的 RIGHTS_STATUSES 同款）。
 RIGHTS_LICENSES = frozenset(
     {
         "CC0",
@@ -33,7 +35,7 @@ RIGHTS_LICENSES = frozenset(
         "unknown",
     }
 )
-RIGHTS_STATUSES = frozenset({"active", "disputed", "taken-down"})
+RIGHTS_STATUSES = frozenset({"active", "disputed", "taken-down", "unmaintained"})
 
 
 def repo_cache_key(url: str) -> str:

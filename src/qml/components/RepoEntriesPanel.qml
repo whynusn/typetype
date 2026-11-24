@@ -638,9 +638,11 @@ Frame {
                                                 }
                                             }
 
-                                            // 权利争议徽章（D6）：disputed 源继续服务，但组头明确提醒
+                                            // 权利争议 / 无人维护徽章（D6 / ADR-462）：
+                                            // disputed 与 unmaintained 的源继续服务，
+                                            // 但组头明确提醒（unmaintained 为次要色弱化展示）
                                             Rectangle {
-                                                visible: model.rightsStatus === "disputed"
+                                                visible: model.rightsStatus === "disputed" || model.rightsStatus === "unmaintained"
                                                 Layout.preferredWidth: rightsBadgeText.implicitWidth + 8
                                                 Layout.preferredHeight: 16
                                                 radius: 8

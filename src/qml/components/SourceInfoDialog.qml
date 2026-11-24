@@ -206,7 +206,8 @@ Dialog {
                 width: parent.width
                 spacing: 10
 
-                // 权利信息（D6）：源级 rights；disputed / taken-down 显示警告文案
+                // 权利信息（D6）：源级 rights；disputed / taken-down /
+                // unmaintained 显示状态文案（active 时该行隐藏）
                 GridLayout {
                     Layout.fillWidth: true
                     columns: 2
@@ -242,6 +243,7 @@ Dialog {
                         text: qsTr("权利状态")
                     }
                     Text {
+                        objectName: "sourceInfoRightsStatusText"
                         visible: Badges.rightsStatusText(root.rightsStatus).length > 0
                         Layout.fillWidth: true
                         typography: Typography.Caption

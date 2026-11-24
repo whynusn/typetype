@@ -604,7 +604,8 @@ class OttFederationProvider:
                     ),
                     "status": (
                         status
-                        if status in ("active", "disputed", "taken-down")
+                        if status
+                        in ("active", "disputed", "taken-down", "unmaintained")
                         else "active"
                     ),
                 }

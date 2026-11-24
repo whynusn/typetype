@@ -56,7 +56,8 @@ class _Group:
     on_demand: bool
     max_entries: int
     # D6：组内首条条目的源级 rights 状态（disputed 时组头亮警告徽章；
-    # taken-down 的源无条目，不会成组）
+    # unmaintained 时组头亮弱化徽章（ADR-462）；taken-down 的源无条目，
+    # 不会成组）
     rights_status: str = "active"
     entries: list[CatalogEntry] = field(default_factory=list)
 

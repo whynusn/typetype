@@ -1,0 +1,59 @@
+schema: ui-probe/scenario@1
+name: app-open-library-unmaintained
+description: >
+  ADR-462（ADR-009 part2）：源级 rights.status=unmaintained 的客户端降级
+  展示——组头亮「无人维护」弱化徽章、源详情弹窗权利状态行出
+  「无人维护，内容继续提供，但可能过时」；源继续服务、条目可载入。
+  播种只订阅夹具仓库（file://，与内置源共用静态条目），不走网络。
+mode: app
+wait_ms: 800
+seed:
+  config:
+    source_repos:
+      - {url: "file://{{repo_root}}/resources/ott-repo/ott-repo-unmaintained.json", enabled: true}
+steps:
+  - name: 切到载文页
+    action: click
+    find: {text: "载文", index: 0}
+
+  - name: 切到「开源文库」
+    action: click
+    find: {text_equals: "开源文库"}
+
+  - name: 无人维护源分组出现
+    action: wait
+    until:
+      find: {objectName: repoGroupHeader, props: {groupKey: typetype-fixture-unmaintained}}
+    timeout_ms: 10000
+
+  - name: 组头亮「无人维护」徽章（弱化展示，源继续服务）
+    action: assert
+    find: {text_equals: "无人维护"}
+    timeout_ms: 3000
+    expect:
+      visible: true
+
+  - name: 组内三条条目，源继续服务（不因无人维护而丢条目）
+    action: assert
+    find: {objectName: repoEntryRow, props: {groupKey: typetype-fixture-unmaintained}}
+    timeout_ms: 2000
+    expect:
+      count: 3
+
+  - name: 打开源详情（组头「源详情」按钮）
+    action: click
+    find: {objectName: repoGroupInfoButton, index: 0}
+  - name: 源详情弹窗打开（框内刷新按钮可见为准）
+    action: wait
+    until:
+      find: {objectName: sourceInfoRefreshButton}
+      expect: {visible: true}
+    timeout_ms: 8000
+
+  - name: 详情弹窗权利状态行出无人维护长文案
+    action: assert
+    find: {objectName: sourceInfoRightsStatusText}
+    timeout_ms: 3000
+    expect:
+      visible: true
+      text_equals: "无人维护，内容继续提供，但可能过时"
