@@ -481,6 +481,7 @@
 | 464 | [订阅携带注册表 hub 的 ipfs_cid，首次 manifest 拉取即可用 IPFS（收口 ADR-463 遗留首项）](./464-ipfs-subscribe-carries-cid.md) | 2026-11-24 | accepted |
 | 465 | [认领中间态客户端展示（注册表 claims → 组头「已认领」+ 详情认领文案，收口 ADR-462/463/464 遗留）](./465-claims-in-registry-client-display.md) | 2026-11-24 | accepted |
 | 466 | [场景噪声门禁收口——QML 信号处理函数声明形参 + 两处 stale 场景修复](./466-scenario-noise-gate-undeclared-signal-params.md) | 2026-11-24 | accepted |
+| 467 | [个人中心趋势图指标条键盘跟随滚动（收口 ADR-466 已知局限：方向键/Tab 走到视口外时条滚回当前项）](./467-trend-metric-keyboard-follow-scroll.md) | 2026-11-24 | accepted |
 
 ---
 

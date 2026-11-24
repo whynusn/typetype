@@ -76,6 +76,187 @@ steps:
     action: click
     find: {text_equals: "按月"}
 
+  # ADR-467：指标条键盘跟随滚动——方向键右移两段，断言 currentIndex
+  # 与 Flickable contentX 双双跟进（改前方向键只改选中项，条不滚动，
+  # 视口外的当前项看不见也 Tab 不到）。
+  # 焦点路径（探针实测）：TabBar 的方向键导航走其内部 ListView，焦点
+  # 必须落在 TabButton 上；forceActiveFocus（TabBar 本体）与点条目文本
+  # （焦点落在内部 Text 上，Text 会吞掉方向键）都走不通。真实键盘路径
+  # 是点首项（选中第 0 项）再 Tab 一次进按钮，之后 Right 逐项右移。
+  - name: ADR-467：点首项「字数」（选中第 0 项）
+    action: click
+    find: {text_equals: "字数"}
+
+  - name: ADR-467：Tab 进首项按钮
+    action: key
+    key: Tab
+
+  - name: ADR-467：指标条已聚焦
+    action: wait
+    until:
+      find: {objectName: trendMetricSelector}
+      expect:
+        prop_true: [activeFocus]
+    timeout_ms: 5000
+
+  - name: ADR-467：起点为第 0 项
+    action: assert
+    find: {objectName: trendMetricSelector}
+    expect:
+      prop_equals: {currentIndex: 0}
+
+  - name: ADR-467：方向键右移指标（1/32）
+    action: key
+    key: Right
+
+  - name: ADR-467：方向键右移指标（2/32）
+    action: key
+    key: Right
+
+  - name: ADR-467：方向键右移指标（3/32）
+    action: key
+    key: Right
+
+  - name: ADR-467：方向键右移指标（4/32）
+    action: key
+    key: Right
+
+  - name: ADR-467：方向键右移指标（5/32）
+    action: key
+    key: Right
+
+  - name: ADR-467：方向键右移指标（6/32）
+    action: key
+    key: Right
+
+  - name: ADR-467：方向键右移指标（7/32）
+    action: key
+    key: Right
+
+  - name: ADR-467：方向键右移指标（8/32）
+    action: key
+    key: Right
+
+  - name: ADR-467：方向键右移指标（9/32）
+    action: key
+    key: Right
+
+  - name: ADR-467：方向键右移指标（10/32）
+    action: key
+    key: Right
+
+  - name: ADR-467：方向键右移指标（11/32）
+    action: key
+    key: Right
+
+  - name: ADR-467：方向键右移指标（12/32）
+    action: key
+    key: Right
+
+  - name: ADR-467：方向键右移指标（13/32）
+    action: key
+    key: Right
+
+  - name: ADR-467：方向键右移指标（14/32）
+    action: key
+    key: Right
+
+  - name: ADR-467：方向键右移指标（15/32）
+    action: key
+    key: Right
+
+  - name: ADR-467：方向键右移指标（16/32）
+    action: key
+    key: Right
+
+  - name: ADR-467：方向键走到第 17 项
+    action: assert
+    find: {objectName: trendMetricSelector}
+    expect:
+      prop_equals: {currentIndex: 16}
+
+  - name: ADR-467：Flickable 已右滚（当前项进视口）
+    action: assert
+    find: {objectName: trendMetricFlickable}
+    expect:
+      prop_gt: {contentX: 0}
+
+  - name: ADR-467：方向键右移指标（17/32）
+    action: key
+    key: Right
+
+  - name: ADR-467：方向键右移指标（18/32）
+    action: key
+    key: Right
+
+  - name: ADR-467：方向键右移指标（19/32）
+    action: key
+    key: Right
+
+  - name: ADR-467：方向键右移指标（20/32）
+    action: key
+    key: Right
+
+  - name: ADR-467：方向键右移指标（21/32）
+    action: key
+    key: Right
+
+  - name: ADR-467：方向键右移指标（22/32）
+    action: key
+    key: Right
+
+  - name: ADR-467：方向键右移指标（23/32）
+    action: key
+    key: Right
+
+  - name: ADR-467：方向键右移指标（24/32）
+    action: key
+    key: Right
+
+  - name: ADR-467：方向键右移指标（25/32）
+    action: key
+    key: Right
+
+  - name: ADR-467：方向键右移指标（26/32）
+    action: key
+    key: Right
+
+  - name: ADR-467：方向键右移指标（27/32）
+    action: key
+    key: Right
+
+  - name: ADR-467：方向键右移指标（28/32）
+    action: key
+    key: Right
+
+  - name: ADR-467：方向键右移指标（29/32）
+    action: key
+    key: Right
+
+  - name: ADR-467：方向键右移指标（30/32）
+    action: key
+    key: Right
+
+  - name: ADR-467：方向键右移指标（31/32）
+    action: key
+    key: Right
+
+  - name: ADR-467：方向键右移指标（32/32）
+    action: key
+    key: Right
+
+  - name: ADR-467：方向键走到第 33 项
+    action: assert
+    find: {objectName: trendMetricSelector}
+    expect:
+      prop_equals: {currentIndex: 32}
+
+  - name: ADR-467：Flickable 继续右滚
+    action: assert
+    find: {objectName: trendMetricFlickable}
+    expect:
+      prop_gt: {contentX: 800}
+
   - name: 最近成绩列表有行
     action: assert
     timeout_ms: 3000

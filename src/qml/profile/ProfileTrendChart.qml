@@ -132,7 +132,11 @@ Frame {
             // ADR-466：49 项指标条约 4400px，裸放在标题行会把范围切换
             // 挤出 1024px 视口（「按月」点不到，真机同款）；包一层横向
             // Flickable，条内横向滚动，范围切换固定在行尾可达。
+            // ADR-467：键盘跟随滚动——Tab/方向键走到视口外的指标项时，
+            // Flickable 把该项滚回视口内（只跟当前项，不动鼠标滚轮行为）。
             Flickable {
+                id: trendMetricFlickable
+                objectName: "trendMetricFlickable"
                 Layout.fillWidth: true
                 Layout.preferredHeight: trendMetricSelector.implicitHeight
                 contentWidth: trendMetricSelector.implicitWidth
@@ -140,9 +144,34 @@ Frame {
                 flickableDirection: Flickable.HorizontalFlick
                 clip: true
 
+                // 把第 index 项完整滚进视口：已在视口内不动；左侧出界贴左沿，
+                // 右侧出界贴右沿；两端钳制在 [0, contentWidth - width]。
+                function ensureMetricVisible(index) {
+                    if (index < 0 || width <= 0 || contentWidth <= width)
+                        return
+                    var item = trendMetricSelector.itemAt(index)
+                    if (!item || item.width <= 0)
+                        return
+                    var p = item.mapToItem(contentItem, 0, 0)
+                    var maxX = Math.max(0, contentWidth - width)
+                    if (p.x < contentX)
+                        contentX = Math.max(0, p.x)
+                    else if (p.x + item.width > contentX + width)
+                        contentX = Math.min(maxX, p.x + item.width - width)
+                }
+
                 Segmented {
                     id: trendMetricSelector
+                    objectName: "trendMetricSelector"
                     currentIndex: 0  // 默认"字数"
+
+                    // ADR-467：选中项变化（方向键/鼠标点击）与 Tab 进入指标条时，
+                    // 把当前项滚回视口内。
+                    onCurrentIndexChanged: trendMetricFlickable.ensureMetricVisible(currentIndex)
+                    onActiveFocusChanged: {
+                        if (activeFocus)
+                            trendMetricFlickable.ensureMetricVisible(currentIndex)
+                    }
 
                     SegmentedItem { text: qsTr("字数") }
                     SegmentedItem { text: qsTr("耗时") }
