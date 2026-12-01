@@ -708,13 +708,13 @@ onActiveChanged: {
 
 **历史**：2026-08-12 边界审计修复。
 
-### ⚠️ 进度持久化编排残留：Bridge 直持 TextSliceProgressStore（待下沉）
+### ⚠️ 进度持久化编排残留：Bridge 直持 TextSliceProgressStore（已下沉，见 ADR-020）
 
 **问题**：进度序列化/恢复/存储编排仍散落在 Bridge（`collectSliceResult`/`_update_progress_current_slice`/`applySliceMode`），Bridge 构造直持 `TextSliceProgressStore`（integration 对象），违反 ARCHITECTURE.md "Bridge 直接持有 Integration 对象 ❌"。2026-08-12 已消除 Bridge 直取 `_session_context` 的 4 处穿透（统一经 `TypingAdapter` 代理：`restore_slice_progress()`/`get_slice_progress_snapshot()`/`get_slice_criteria_text()`/`slice_text`，`SessionContext.slice_progress_state()` 为状态拥有者自序列化），但 store 编排仍在 Bridge。
 
 **正确做法**：下沉到 Application 层（方案 B）：`TextSliceProgressStore` 经 Port 协议注入 UseCase，Bridge 收敛为纯 Slot 转发。`SessionContext` 的自序列化接口（`slice_progress_state()`/`apply_metrics_dict()`/`slice_text`）已就位，是下沉的前置。
 
-**历史**：2026-08-12 边界审计发现，同日消除 bridge 穿透（方案 A）；store 下沉留待后续批次。
+**历史**：2026-08-12 边界审计发现，同日消除 bridge 穿透（方案 A）；**2026-10-24 由 Phase 3a 落地（ADR-020，提交 43ffd01）**：端口 `ports/slice_progress_store.py`（`SliceProgressStore` Protocol）+ 用例 `application/usecases/slice_progress_usecase.py`（`SliceProgressUseCase`），Bridge 构造参数改为 `slice_progress_usecase`，全仓 grep 确认 Bridge 再无存储直引。本条保留为“已解决的坑位”备查：新增存储编排仍走 Port + UseCase，不要把 Integration 对象直接挂回 Bridge。例外：`slice_metrics_prefs_store` 仍由 Bridge 直持（纯 Slot 透传、无编排逻辑），ADR-020 明确不在下沉范围，留待后续批次评估。
 
 ### ⚠️ OTA 版本一致性：`APP_VERSION` / `pyproject.toml` / 发布 tag 三处必须同步
 
