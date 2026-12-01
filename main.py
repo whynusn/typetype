@@ -84,6 +84,9 @@ def bootstrap(argv: list[str] | None = None) -> AppRuntime:
         services, gateways, use_cases, providers, infra, runtime_config
     )
 
+    from src.backend.application.usecases.slice_metrics_prefs_usecase import (
+        SliceMetricsPrefsUseCase,
+    )
     from src.backend.application.usecases.slice_progress_usecase import (
         SliceProgressUseCase,
     )
@@ -119,7 +122,7 @@ def bootstrap(argv: list[str] | None = None) -> AppRuntime:
         typing_totals_gateway=gateways.typing_totals,
         typing_history_gateway=gateways.typing_history,
         key_listener=adapters.key_listener,
-        slice_metrics_prefs_store=slice_metrics_store,
+        slice_metrics_prefs_usecase=SliceMetricsPrefsUseCase(slice_metrics_store),
         slice_progress_usecase=SliceProgressUseCase(text_slice_progress_store),
         ott_segment_provider_cls=adapters.ott_segment_provider_cls,
         update_adapter=adapters.update,

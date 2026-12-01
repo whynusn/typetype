@@ -714,7 +714,7 @@ onActiveChanged: {
 
 **正确做法**：下沉到 Application 层（方案 B）：`TextSliceProgressStore` 经 Port 协议注入 UseCase，Bridge 收敛为纯 Slot 转发。`SessionContext` 的自序列化接口（`slice_progress_state()`/`apply_metrics_dict()`/`slice_text`）已就位，是下沉的前置。
 
-**历史**：2026-08-12 边界审计发现，同日消除 bridge 穿透（方案 A）；**2026-10-24 由 Phase 3a 落地（ADR-020，提交 43ffd01）**：端口 `ports/slice_progress_store.py`（`SliceProgressStore` Protocol）+ 用例 `application/usecases/slice_progress_usecase.py`（`SliceProgressUseCase`），Bridge 构造参数改为 `slice_progress_usecase`，全仓 grep 确认 Bridge 再无存储直引。本条保留为“已解决的坑位”备查：新增存储编排仍走 Port + UseCase，不要把 Integration 对象直接挂回 Bridge。例外：`slice_metrics_prefs_store` 仍由 Bridge 直持（纯 Slot 透传、无编排逻辑），ADR-020 明确不在下沉范围，留待后续批次评估。
+**历史**：2026-08-12 边界审计发现，同日消除 bridge 穿透（方案 A）；**2026-10-24 由 Phase 3a 落地（ADR-020，提交 43ffd01）**：端口 `ports/slice_progress_store.py`（`SliceProgressStore` Protocol）+ 用例 `application/usecases/slice_progress_usecase.py`（`SliceProgressUseCase`），Bridge 构造参数改为 `slice_progress_usecase`，全仓 grep 确认 Bridge 再无存储直引。本条保留为“已解决的坑位”备查：新增存储编排仍走 Port + UseCase，不要把 Integration 对象直接挂回 Bridge。例外已收口：**`slice_metrics_prefs_store` 于 2026-12-02 由 ADR-482 下沉**（端口 `ports/slice_metrics_prefs_store.py` + 用例 `application/usecases/slice_metrics_prefs_usecase.py`，Bridge 构造参数改为 `slice_metrics_prefs_usecase`，9 参数组装收进 UseCase；实现类一字未改，QML Slot 签名不变）。
 
 ### ⚠️ OTA 版本一致性：`APP_VERSION` / `pyproject.toml` / 发布 tag 三处必须同步
 

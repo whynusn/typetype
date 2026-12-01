@@ -26,7 +26,9 @@ if TYPE_CHECKING:
     from ..ports.key_listener import KeyListener
     from ..application.gateways.typing_totals_gateway import TypingTotalsGateway
     from ..application.gateways.typing_history_gateway import TypingHistoryGateway
-    from ..integration.slice_metrics_prefs_store import SliceMetricsPrefsStore
+    from ..application.usecases.slice_metrics_prefs_usecase import (
+        SliceMetricsPrefsUseCase,
+    )
     from ..application.usecases.slice_progress_usecase import SliceProgressUseCase
     from .adapters.char_stats_adapter import CharStatsAdapter
     from .adapters.local_article_adapter import LocalArticleAdapter
@@ -298,7 +300,7 @@ class Bridge(QObject):
         typing_totals_gateway: TypingTotalsGateway | None = None,
         typing_history_gateway: "TypingHistoryGateway | None" = None,
         key_listener: KeyListener | None = None,
-        slice_metrics_prefs_store: "SliceMetricsPrefsStore | None" = None,
+        slice_metrics_prefs_usecase: "SliceMetricsPrefsUseCase | None" = None,
         slice_progress_usecase: "SliceProgressUseCase | None" = None,
         ott_segment_provider_cls: "type | None" = None,
         update_adapter: "UpdateAdapter | None" = None,
@@ -324,7 +326,7 @@ class Bridge(QObject):
         self._typing_history_gateway = typing_history_gateway
         self._trend_period = "day"
         self._key_listener = key_listener
-        self._slice_metrics_prefs_store = slice_metrics_prefs_store
+        self._slice_metrics_prefs_usecase = slice_metrics_prefs_usecase
         self._slice_progress_usecase = slice_progress_usecase
         # OttSegmentProvider 类由 container.py 装配注入（复用同一实现，参数每次实例化）
         self._ott_segment_provider_cls = ott_segment_provider_cls
@@ -3626,8 +3628,8 @@ class Bridge(QObject):
 
     @Slot(result="QVariantMap")
     def loadSliceMetricsPrefs(self) -> dict:
-        if self._slice_metrics_prefs_store:
-            return self._slice_metrics_prefs_store.load()
+        if self._slice_metrics_prefs_usecase:
+            return self._slice_metrics_prefs_usecase.load_prefs()
         return {}
 
     @Slot(float, int, int, int, str, bool, float, int, int)
@@ -3643,19 +3645,17 @@ class Bridge(QObject):
         speedDecrease: int,
         accuracyDecrease: int,
     ) -> None:
-        if self._slice_metrics_prefs_store:
-            self._slice_metrics_prefs_store.save(
-                {
-                    "key_stroke_min": keyStrokeMin,
-                    "speed_min": speedMin,
-                    "accuracy_min": accuracyMin,
-                    "pass_count_min": passCountMin,
-                    "on_fail_action": onFailAction,
-                    "auto_decrease_enabled": autoDecreaseEnabled,
-                    "key_stroke_decrease": keyStrokeDecrease,
-                    "speed_decrease": speedDecrease,
-                    "accuracy_decrease": accuracyDecrease,
-                }
+        if self._slice_metrics_prefs_usecase:
+            self._slice_metrics_prefs_usecase.save_prefs(
+                key_stroke_min=keyStrokeMin,
+                speed_min=speedMin,
+                accuracy_min=accuracyMin,
+                pass_count_min=passCountMin,
+                on_fail_action=onFailAction,
+                auto_decrease_enabled=autoDecreaseEnabled,
+                key_stroke_decrease=keyStrokeDecrease,
+                speed_decrease=speedDecrease,
+                accuracy_decrease=accuracyDecrease,
             )
 
     @Slot(str, result="QVariantMap")
