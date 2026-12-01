@@ -1,4 +1,4 @@
-<!-- 状态: active | 最后验证: 2026-11-14 -->
+<!-- 状态: active | 最后验证: 2026-12-02 -->
 # 架构决策记录
 
 > 记录重要的架构决策及其上下文。每个 ADR 包含：背景、选项、决策、影响。
@@ -12,6 +12,8 @@
 ---
 
 ## 索引
+
+索引行由生成器从各 ADR 文件头机械生成（标题逐字取文件 H1，含反引号代码段；编号/日期/状态与文件头一致），不要手改；改标题请改 ADR 文件本身，改后重跑生成器。
 
 | 编号 | 标题 | 日期 | 状态 |
 |:---|:---|:---|:---|
@@ -443,7 +445,7 @@
 | 426 | [HCI H2——信任确认引导（订阅成功后 pending 时 toast 带动作 + 「我的订阅」行内引导）](./426-hci-h2-trust-confirmation-guidance.md) | 2026-11-16 | accepted |
 | 427 | [HCI H3——添加订阅输入校验（空/非法 URL 前端拦截，对话框不再静默关闭）](./427-hci-h3-add-repo-input-validation.md) | 2026-11-16 | accepted |
 | 428 | [HCI H4——「载入跟打」禁用原因（状态文案常驻未就绪原因 + 按钮悬停说明）](./428-hci-h4-load-button-disabled-reason.md) | 2026-11-16 | accepted |
-| 429 | [HCI H5——发现页可找（搜索 + tag 筛选 + 背书排序 + 「已订阅」态，Repeater 换 ListView）](./429-hci-h5-discovery-findable.md) | 2026-11-16 | accepted |
+| 429 | [HCI H5——发现页可找（搜索 + tag 筛选 + 背书排序 + 「已订阅」态，`Repeater` 换 `ListView`）](./429-hci-h5-discovery-findable.md) | 2026-11-16 | accepted |
 | 430 | [HCI H6——首屏与入口（首次打开展开第一组 + 空态加「浏览注册表」直达）](./430-hci-h6-first-group-and-discovery-entry.md) | 2026-11-16 | accepted |
 | 431 | [HCI H7——钉扎可用性（即时格式校验 + Releases 指引，退化方案）](./431-hci-h7-pinning-format-validation.md) | 2026-11-16 | accepted |
 | 432 | [HCI H8——文案大白话（术语对照表全仓统一替换 + 错误文案重写）](./432-hci-h8-plain-language-copy.md) | 2026-11-16 | accepted |
@@ -474,25 +476,26 @@
 | 457 | [“布局自己会说话”新主线——载文中心 R4 第三遍（交互收口）](./457-no-labels-pass3-interaction-hub.md) | 2026-11-24 | accepted |
 | 458 | [“布局自己会说话”新主线——R4 第三遍剩余遗留收口（I15b 参数输入禁用 + I18(b) Shift 加速 + 内容卡死属性清理）](./458-no-labels-pass3-leftover-closeout.md) | 2026-11-24 | accepted |
 | 459 | [“布局自己会说话”新主线——I15a 字符统计同步入口走 worker（服务锁 + 桥接 bool + QML 忙标志改由信号清）](./459-no-labels-i15a-char-stats-worker.md) | 2026-11-24 | accepted |
-| 460 | [UpdateChecker 自建 httpx.Client 忽略环境代理（trust_env=False，畸形 no_proxy 不再炸启动）](./460-update-checker-proxy-env.md) | 2026-11-24 | accepted |
-| 461 | [快照三卡失败信号按卡拆分（收口 ADR-459 已知局限，其一失败不再提前清另一在飞卡的标志）](./461-no-labels-snapshot-failed-isolation.md) | 2026-11-24 | accepted |
-| 462 | [客户端接受并展示源级 rights.status=unmaintained（ADR-009 part2：继续服务、降级展示）](./462-adr009-part2-unmaintained-client-display.md) | 2026-11-24 | accepted |
-| 463 | [IPFS 作为第四镜像通道（客户端读取侧：CID 校验 + 网关降级最后）](./463-ipfs-fourth-mirror-channel.md) | 2026-11-24 | accepted |
-| 464 | [订阅携带注册表 hub 的 ipfs_cid，首次 manifest 拉取即可用 IPFS（收口 ADR-463 遗留首项）](./464-ipfs-subscribe-carries-cid.md) | 2026-11-24 | accepted |
-| 465 | [认领中间态客户端展示（注册表 claims → 组头「已认领」+ 详情认领文案，收口 ADR-462/463/464 遗留）](./465-claims-in-registry-client-display.md) | 2026-11-24 | accepted |
+| 460 | [UpdateChecker 自建 httpx.Client 忽略环境代理（trust_env=False）](./460-update-checker-proxy-env.md) | 2026-11-24 | accepted |
+| 461 | [快照三卡失败信号按卡拆分（收口 ADR-459 已知局限）](./461-no-labels-snapshot-failed-isolation.md) | 2026-11-24 | accepted |
+| 462 | [客户端接受并展示源级 rights.status=unmaintained（ADR-009 part2）](./462-adr009-part2-unmaintained-client-display.md) | 2026-11-24 | accepted |
+| 463 | [IPFS 作为第四镜像通道（客户端读取侧）](./463-ipfs-fourth-mirror-channel.md) | 2026-11-24 | accepted |
+| 464 | [订阅携带注册表 hub 的 ipfs_cid，首次 manifest 拉取即可用 IPFS](./464-ipfs-subscribe-carries-cid.md) | 2026-11-24 | accepted |
+| 465 | [认领中间态客户端展示（注册表 claims → 组头「已认领」+ 详情认领文案）](./465-claims-in-registry-client-display.md) | 2026-11-24 | accepted |
 | 466 | [场景噪声门禁收口——QML 信号处理函数声明形参 + 两处 stale 场景修复](./466-scenario-noise-gate-undeclared-signal-params.md) | 2026-11-24 | accepted |
-| 467 | [个人中心趋势图指标条键盘跟随滚动（收口 ADR-466 已知局限：方向键/Tab 走到视口外时条滚回当前项）](./467-trend-metric-keyboard-follow-scroll.md) | 2026-11-24 | accepted |
-| 468 | [个人中心趋势图指标条按统计口径分组（总量/速率/平均/峰值/平均峰值，收口 ADR-466/467 已知局限：49 项扁平条过长）](./468-trend-metric-grouping.md) | 2026-11-24 | accepted |
-| 469 | [个人中心趋势图分组切换移出标题行单独成行（收口 ADR-468 已知局限：指标条视口过窄；KeyNavigation.tab 直跳当前组条按钮）](./469-trend-group-selector-own-row.md) | 2026-11-24 | accepted |
-| 470 | [键盘设备扫描走 worker（收口 ADR-451 I14a 已知局限：刷新同步 evdev 扫描冻结界面；返回 bool + 失败信号）](./470-keyboard-device-scan-worker.md) | 2026-11-24 | accepted |
+| 467 | [个人中心趋势图指标条键盘跟随滚动](./467-trend-metric-keyboard-follow-scroll.md) | 2026-11-24 | accepted |
+| 468 | [个人中心趋势图指标条按统计口径分组](./468-trend-metric-grouping.md) | 2026-11-24 | accepted |
+| 469 | [个人中心趋势图分组切换移出标题行，单独成行](./469-trend-group-selector-own-row.md) | 2026-11-24 | accepted |
+| 470 | [键盘设备扫描走 worker（收口 ADR-451 I14a 已知局限：刷新同步 evdev 扫描冻结界面）](./470-keyboard-device-scan-worker.md) | 2026-11-24 | accepted |
 | 471 | [键盘设备刷新失败展示文案 + `_resolve_cache` 加锁（收口 ADR-470 已知局限两项）](./471-keyboard-refresh-failure-display.md) | 2026-11-24 | accepted |
 | 472 | [已知局限收口——ruff 全仓清零 + 测试 httpx.Client 代理 + 趋势图分组行纵向成本决议（收口 ADR-458/460/469 遗留）](./472-known-limitations-closeout.md) | 2026-11-24 | accepted |
-| 473 | [“布局自己会说话”新主线——个人中心页盘点 + R4 第一遍功能确认（头区块副标题与空态后半句待删，趋势图除外）](./473-no-labels-inventory-profile-pass1.md) | 2026-11-25 | accepted |
+| 473 | [“布局自己会说话”新主线——个人中心页盘点 + R4 第一遍（功能确认）](./473-no-labels-inventory-profile-pass1.md) | 2026-11-25 | accepted |
 | 474 | [“布局自己会说话”新主线——个人中心页 R4 第二遍（删 P2 + P20 后半句）+ 第三遍合并收口](./474-no-labels-pass2-profile.md) | 2026-11-25 | accepted |
-| 475 | [“布局自己会说话”新主线——主壳（窗口 + 导航 + 全局通知）盘点 + R4 第一遍功能确认（更新通知正文寻路提示待改布局表达）](./475-no-labels-inventory-shell-pass1.md) | 2026-11-25 | accepted |
-| 476 | [“布局自己会说话”新主线——主壳 R4 第二遍（S7 更新通知正文缩短 + 「去更新」动作按钮，第三遍 Tab 可达与 6000ms 复核待 ADR-477）](./476-no-labels-pass2-shell.md) | 2026-11-25 | accepted |
-| 477 | [“布局自己会说话”新主线——主壳 R4 第三遍（通知内「去更新」按钮 Tab 可达实测 + 6000ms 复核：历史表吞 Tab 修复）](./477-no-labels-pass3-shell.md) | 2026-11-25 | accepted |
+| 475 | [“布局自己会说话”新主线——主壳（窗口 + 导航 + 全局通知）盘点 + R4 第一遍（功能确认）](./475-no-labels-inventory-shell-pass1.md) | 2026-11-25 | accepted |
+| 476 | [“布局自己会说话”新主线——主壳 R4 第二遍（S7 更新通知正文缩短 + 「去更新」动作按钮）](./476-no-labels-pass2-shell.md) | 2026-11-25 | accepted |
+| 477 | [“布局自己会说话”新主线——主壳 R4 第三遍（通知内「去更新」按钮 Tab 可达实测 + 6000ms 复核）](./477-no-labels-pass3-shell.md) | 2026-11-25 | accepted |
 | 478 | [ui_probe `scroll_into_view` 横向收口 + 嵌套纵向收口](./478-scroll-into-view-horizontal-nested.md) | 2026-12-02 | accepted |
+| 479 | [ADR 索引生成器口径收口——索引行逐字取文件 H1](./479-adr-index-generator-canonical-form.md) | 2026-12-02 | accepted |
 
 ---
 
