@@ -176,47 +176,64 @@ class Driver:
         导致 800px 高窗口下标题行滚不出折叠区、合成点击落空。改为沿祖先
         链逐个判断：跳过纵向不可滚的，只滚第一个纵向可滚且目标在其视口
         外的；目标已在某层视口内时继续往上找外层（外层仍可能裁掉它）。
+
+        ADR-478：滚完一层不立即返回——内层滚完、内层整体仍在外层折叠
+        区下时外层也要滚，否则点击仍落空；横向与纵向同款处理（见
+        `_scroll_flickable_into_view`）。“内层已含目标、外层仍裁掉”
+        一项实测本就由逐层上找覆盖（ADR-478 回归测试锁定）。
         """
+        scrolled = False
         node = obj.parentItem()
         while node is not None:
             if has_prop(node, "contentY") and has_prop(node, "contentHeight"):
                 if self._scroll_flickable_into_view(node, obj, margin):
-                    return True
+                    scrolled = True
             node = node.parentItem()
-        return False
+        return scrolled
 
     def _scroll_flickable_into_view(
         self, flickable: QQuickItem, obj: QQuickItem, margin: float
     ) -> bool:
-        """若 flickable 纵向可滚且目标在其视口外，滚进去并返回 True；
-        纵向不可滚（contentHeight <= height）或目标已在视口内时返回
-        False（调用方继续往上找外层可滚祖先）。"""
+        """若 flickable 在某轴可滚且目标在该轴视口外，滚进去并返回 True；
+        两轴都不可滚或目标已在视口内时返回 False（调用方继续往上找外层可滚祖先）。
+
+        ADR-478：横向与纵向同款处理——横向条（如趋势图指标条）此前因
+        contentHeight == height 被当成“不可滚”直接跳过，远端条目点不到；
+        双轴可滚时两轴各算各的，一次调用可同时滚两轴。
+        """
         if not isinstance(flickable, QQuickItem):
             return False
         content_item = flickable.property("contentItem")
         if not isinstance(content_item, QQuickItem):
             return False
 
-        view_h = float(flickable.height() or 0)
-        if view_h <= 0:
-            return False
-        content_h = float(flickable.property("contentHeight") or 0)
-        if content_h <= view_h:
-            return False  # 纵向不可滚（如横向指标条），交给外层
-        top = obj.mapToItem(content_item, QPointF(0, 0)).y()
-        content_y = float(flickable.property("contentY") or 0)
-
-        if top >= content_y and top + obj.height() <= content_y + view_h:
-            return False  # 本来就在视口里
-
-        if top < content_y:
-            target = top - margin
-        else:
-            target = top + obj.height() - view_h + margin
-        target = max(0.0, min(target, max(0.0, content_h - view_h)))
-        flickable.setProperty("contentY", target)
-        self.pump(80)  # 让惯性/动画落地后再取坐标
-        return True
+        origin = obj.mapToItem(content_item, QPointF(0, 0))
+        moved = False
+        for axis, view_size, content_size, content_pos in (
+            ("x", flickable.width(), "contentWidth", "contentX"),
+            ("y", flickable.height(), "contentHeight", "contentY"),
+        ):
+            view = float(view_size or 0)
+            if view <= 0:
+                continue
+            content = float(flickable.property(content_size) or 0)
+            if content <= view:
+                continue  # 该轴不可滚，交给外层
+            start = origin.x() if axis == "x" else origin.y()
+            span = float(obj.width() if axis == "x" else obj.height())
+            pos = float(flickable.property(content_pos) or 0)
+            if start >= pos and start + span <= pos + view:
+                continue  # 该轴已在视口内
+            if start < pos:
+                target = start - margin
+            else:
+                target = start + span - view + margin
+            target = max(0.0, min(target, max(0.0, content - view)))
+            flickable.setProperty(content_pos, target)
+            moved = True
+        if moved:
+            self.pump(80)  # 让惯性/动画落地后再取坐标
+        return moved
 
     def click(self, selector: Selector) -> dict:
         obj, info = self.locate(selector)

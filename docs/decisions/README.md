@@ -492,6 +492,7 @@
 | 475 | [“布局自己会说话”新主线——主壳（窗口 + 导航 + 全局通知）盘点 + R4 第一遍功能确认（更新通知正文寻路提示待改布局表达）](./475-no-labels-inventory-shell-pass1.md) | 2026-11-25 | accepted |
 | 476 | [“布局自己会说话”新主线——主壳 R4 第二遍（S7 更新通知正文缩短 + 「去更新」动作按钮，第三遍 Tab 可达与 6000ms 复核待 ADR-477）](./476-no-labels-pass2-shell.md) | 2026-11-25 | accepted |
 | 477 | [“布局自己会说话”新主线——主壳 R4 第三遍（通知内「去更新」按钮 Tab 可达实测 + 6000ms 复核：历史表吞 Tab 修复）](./477-no-labels-pass3-shell.md) | 2026-11-25 | accepted |
+| 478 | [ui_probe `scroll_into_view` 横向收口 + 嵌套纵向收口](./478-scroll-into-view-horizontal-nested.md) | 2026-12-02 | accepted |
 
 ---
 
