@@ -205,7 +205,7 @@ typetype-server 已随 [ADR-013](./docs/decisions/013-converge-to-three-repo-mod
 
 | 流程 | 内容 |
 |:--- |:--- |
-| `ci.yml` | ruff check / format check |
+| `ci.yml` | ruff check / format check / ADR 索引 `--check`（`docs-index` job，见 ADR-480） |
 | `multi-platform-tests.yml` | Linux/Windows pytest |
 | `build-release.yml` | Linux/Windows Nuitka 打包与 release；`assert-version` job 断言发布 tag / `pyproject.toml` / `src/backend/version.py` `APP_VERSION` 三者一致，并运行 `scripts/gen_version_manifest.py` 生成签名 `version.json` |
 

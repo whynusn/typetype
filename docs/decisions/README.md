@@ -496,6 +496,7 @@
 | 477 | [“布局自己会说话”新主线——主壳 R4 第三遍（通知内「去更新」按钮 Tab 可达实测 + 6000ms 复核）](./477-no-labels-pass3-shell.md) | 2026-11-25 | accepted |
 | 478 | [ui_probe `scroll_into_view` 横向收口 + 嵌套纵向收口](./478-scroll-into-view-horizontal-nested.md) | 2026-12-02 | accepted |
 | 479 | [ADR 索引生成器口径收口——索引行逐字取文件 H1](./479-adr-index-generator-canonical-form.md) | 2026-12-02 | accepted |
+| 480 | [ADR 索引生成器入仓——`scripts/regen_adr_index.py` + CI `docs-index` 门禁](./480-adr-index-generator-in-repo.md) | 2026-12-02 | accepted |
 
 ---
 

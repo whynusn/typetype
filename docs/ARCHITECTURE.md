@@ -817,6 +817,24 @@ src/qml/typing/TypingLoadErrorBar.qml        # 跟打页载文失败持久错误
 
 ---
 
+## ADR 索引生成器（ADR-479/480）
+
+> 决策依据：ADR-479（索引行逐字取文件 H1 的口径）与 ADR-480（生成器入仓 + 门禁）。
+
+| 项目 | 位置 / 做法 |
+|:---|:---|
+| 生成器 | `scripts/regen_adr_index.py`（纯标准库）：从各 ADR 文件头机械生成 `docs/decisions/README.md` 索引表 |
+| 口径 | 索引行 = 文件 H1 逐字（含反引号代码段），不做摘要、不手改；编号/日期/状态与文件头一致；编号须连续 001..N |
+| 仓根推导 | 脚本从自身位置推导（`scripts/` 的父目录），不依赖 cwd；`--repo` 可显式覆盖（测试合成仓用） |
+| 新鲜度标记 | `--apply` 重写 README 顶部的 `最后验证` 为当天日期（UTC+8，与项目 CST 记日期惯例一致） |
+| CI 门禁 | `.github/workflows/ci.yml` 的 `docs-index` job：`python3 scripts/regen_adr_index.py --check`（push 到 main/develop、PR 到 main/develop 时跑） |
+| 本地门禁 | `scripts/verify-framework.sh` 阶段 6：同一条 `--check`，失败记 1 错误 |
+| 契约测试 | `tests/test_adr480_adr_index_generator.py`：三种状态口径解析、漂移检出与修复、编号连续性、CI/本地门禁在位 |
+
+注意：`dev/overhaul` 等开发分支上的提交不触发 CI，门禁在开发分支上靠本地 `verify-framework.sh` 与提交前的 `--check`；改标题只改 ADR 文件本身，改后重跑生成器 `--apply`，不要手改索引行。
+
+---
+
 ## 后续方向
 
 | 优先级 | 方向 |
