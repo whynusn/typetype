@@ -2,7 +2,8 @@
 
 职责：
 - 封装联邦聚合端口（RegistryFederationProvider，ADR-487）+
-  RepoManifestCache，提供订阅管理接口
+  manifest 缓存端口（RepoManifestCache，ADR-488）+
+  注册表抓取端口（RegistryFetcher，ADR-488），提供订阅管理接口
 - 暴露订阅列表（含 manifest 摘要）供 UI 展示
 - 管理订阅的增删改、启用/禁用、手动刷新
 - 加载联邦聚合的全部条目（ OttTextProvider 的入口点）
@@ -31,9 +32,9 @@ from ...workers.base_worker import WorkerReleaseProxy, retain_worker
 
 if TYPE_CHECKING:
     from ...config.runtime_config import RuntimeConfig
-    from ...integration.ott_cached_fetcher import OttCachedFetcher
-    from ...integration.ott_repo_manifest import RepoManifestCache
     from ...ports.registry_federation_provider import RegistryFederationProvider
+    from ...ports.registry_fetcher import RegistryFetcher
+    from ...ports.repo_manifest_cache import RepoManifestCache
     from ...application.services.snapshot_catalog_service import SnapshotCatalogService
     from ...workers.base_worker import BaseWorker
 
@@ -88,7 +89,7 @@ class RegistryAdapter(QObject):
         runtime_config: "RuntimeConfig | None" = None,
         catalog: "SnapshotCatalogService | None" = None,
         registry_url: str | None = None,
-        registry_fetcher: "OttCachedFetcher | None" = None,
+        registry_fetcher: "RegistryFetcher | None" = None,
     ) -> None:
         super().__init__()
         self._federation = federation
@@ -97,7 +98,7 @@ class RegistryAdapter(QObject):
         # 不穿透 federation 的私有字段（ott_federation_provider 禁改）。
         self._runtime_config = runtime_config
         # 联邦注册表索引（发现页只读展示，D1-part2）：URL 固定为官方注册表，
-        # 抓取默认走注入的 OttCachedFetcher（缓存层，不直打网络）；未注入时
+        # 抓取默认走注入的 RegistryFetcher（缓存层，不直打网络）；未注入时
         # 回退 ott_sdk.registry 的标准库抓取（测试/CLI 环境）。
         self._registry_url = (registry_url or DEFAULT_REGISTRY_URL).strip()
         self._registry_fetcher = registry_fetcher
@@ -438,7 +439,7 @@ class RegistryAdapter(QObject):
     # 注册表发现页（D1-part2：只读展示，不订阅）
     # ------------------------------------------------------------------
     # 发现页只读拉取注册表索引（ott_sdk.registry 校验 + 验签口径）：
-    # 抓取走注入的 OttCachedFetcher（缓存层：命中直接返回、过期先给旧值
+    # 抓取走注入的 RegistryFetcher（缓存层：命中直接返回、过期先给旧值
     # 后台刷新、force 才绕过缓存读），未注入时回退标准库直抓（测试用）。
     # 索引 trust.required=true 且签名无效/缺失时整份拒绝（加载失败）；
     # 未签名时照常展示，payload 的 signature_status 标注 "unsigned"。

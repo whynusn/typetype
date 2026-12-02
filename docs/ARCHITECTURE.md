@@ -520,7 +520,7 @@ Directory（可选，发现层）                ← 未来 Phase 2+
 | 组件 | 位置 | 职责 |
 |:---|:---|:---|
 | `SourceRepoEntry` / `SourceReposConfig` | `runtime_config.py` | 订阅列表数据模型（v2：纯订阅，`registry.primary_url` 已删除）；`ipfs_cid` 为订阅时从注册表 hub 携带的目录 CID（ADR-464：只用于首次 manifest 拉取，非法落空串） |
-| `RepoManifestCache` | `integration/ott_repo_manifest.py` | 单订阅 manifest 拉取与缓存（TTL/stale/原子写/后台刷新）；首次拉取主 + jsDelivr 失败后走订阅携带的注册表 CID 的 IPFS 网关（ADR-464），已缓存 manifest 的 CID 优先于订阅 CID |
+| `RepoManifestCache` | `integration/ott_repo_manifest.py`（Presentation 层只依赖 `ports/repo_manifest_cache.py` 协议，ADR-488） | 单订阅 manifest 拉取与缓存（TTL/stale/原子写/后台刷新）；首次拉取主 + jsDelivr 失败后走订阅携带的注册表 CID 的 IPFS 网关（ADR-464），已缓存 manifest 的 CID 优先于订阅 CID |
 | `validate_repo_manifest()` | `ott_sdk/manifest.py`（`integration/ott_repo_manifest.py` 薄转发） | manifest 校验与归一化（遵循 OTT Repo v1 草案）；源级 `rights`（license / provenance / status）归一化保留（D6，ADR-423）：非法值回退缺省、provenance 超 200 字截断、缺 rights 即 `unknown` + `active`；ott-script 的 `rights` 合并 `min_api_level` 与治理三字段 |
 | `decide_manifest_trust()` / `decide_user_confirm()` / `decide_user_reject()` | `ott_sdk/trust.py`（`integration/ott_repo_manifest.py` 的 `_verify_trust` 与 `runtime_config.py` 的确认/拒绝方法为薄壳） | TOFU 信任状态机纯决策（ADR-023）：无签名 → unverified、无效签名 → failed、首次/变更/撤销 → pending（粘性不写盘）、用户确认仅 pending + 已固定公钥 → verified |
 | L1 规则纯核心 | `ott_sdk/rule.py`（`integration/ott_rule_interpreter.py` 为薄壳，只剩 DNS/网络/子进程/bs4 集成与执行管线） | 字面量 IP 拦截、permissions 白名单、分页整数、Content-Type 声明、JSON path 提取、变换管道、JSON 深度守卫（ADR-024） |
@@ -583,7 +583,7 @@ Directory（可选，发现层）                ← 未来 Phase 2+
 | `EntrySnapshotStore` | `integration/entry_snapshot_store.py`（写路径纯核心见 `ott_sdk/snapshot_store.py`；服务层只依赖 `ports/entry_snapshot_store.py` 协议，ADR-485） | 条目内容快照落盘（`captured_at`=内容变化时间 + `last_checked_at`=检查时间，原子写） |
 | `SourceStatusStore` | `integration/source_status_store.py`（服务层只依赖 `ports/source_status_store.py` 协议，ADR-485） | per-authority 源健康状态持久化（last check/success/error + 连续失败计数） |
 | `SnapshotCatalogService` | `application/services/snapshot_catalog_service.py`（读取模型纯核心见 `ott_sdk/snapshot.py`，物化判定纯核心见 `ott_sdk/snapshot_materialize.py`，调度纯核心见 `ott_sdk/snapshot_schedule.py`，刷新策略纯核心见 `ott_sdk/refresh_policy.py`；存储与联邦只依赖 Port 协议，ADR-485/486） | 物化 → 快照/prune → 刷新策略/源状态 → 列表装饰 |
-| `RegistryAdapter` | `presentation/adapters/registry_adapter.py` | 订阅管理 + 条目聚合 + 源级刷新/健康状态的 Qt 适配层（Worker 异步）；联邦依赖只走 `ports/registry_federation_provider.py` 协议（ADR-487）；订阅时从注册表索引缓存查 hub 的 `ipfs_cid` 随订阅带进配置，索引刷新后同步已订阅 hub 的更新 CID（ADR-464），并重发已缓存条目带上认领标注（ADR-465） |
+| `RegistryAdapter` | `presentation/adapters/registry_adapter.py` | 订阅管理 + 条目聚合 + 源级刷新/健康状态的 Qt 适配层（Worker 异步）；联邦依赖只走 `ports/registry_federation_provider.py` 协议（ADR-487），manifest 缓存与注册表抓取依赖只走 `ports/repo_manifest_cache.py` / `ports/registry_fetcher.py` 协议（ADR-488）；订阅时从注册表索引缓存查 hub 的 `ipfs_cid` 随订阅带进配置，索引刷新后同步已订阅 hub 的更新 CID（ADR-464），并重发已缓存条目带上认领标注（ADR-465） |
 | `RepoEntriesPanel` | `components/RepoEntriesPanel.qml` | 载文中心「开源文库」标签的联邦条目列表面板（源组卡片 + 选中即载入） |
 | `RepoConfigDialog` | `components/RepoConfigDialog.qml` | 订阅源管理弹窗（启用/信任/删除 + 元数据/不兼容原因 + 版本钉扎：钉扎输入/更新到新 tag/清除钉扎，见 ADR-417） |
 | `SubscriptionsDialog` | `components/SubscriptionsDialog.qml` | 「我的订阅」订阅级列表（含无条目组的订阅；每行钉扎徽章展示 pinned_ref，见 ADR-417；有源被下架时亮「已下架」红徽章 + 状态行报已下架数，见 ADR-424） |
