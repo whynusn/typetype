@@ -575,7 +575,7 @@ Directory（可选，发现层）                ← 未来 Phase 2+
 | `_RuleClient` | `integration/ott_federation_provider.py` | ott-rule 客户端封装，调用 L1 解释器执行声明式规则 |
 | `OttRuleInterpreter` | `integration/ott_rule_interpreter.py`（纯核心见 `ott_sdk/rule.py`、`ott_sdk/pipeline.py`、`ott_sdk/execution.py`、`ott_sdk/url.py`、`ott_sdk/extract.py` 与 `ott_sdk/normalize.py`） | L1 声明式规则解释器（JSON path / 正则 / CSS 选择器 + transform 管道） |
 | `_ScriptClient` | `integration/ott_federation_provider.py` | ott-script 客户端封装（下载 + AST 检查 + 沙箱执行） |
-| `ScriptSandbox` | `integration/ott_script_client.py` | ott-script 沙箱调度（写临时文件 + 启动子进程 + 解析结果） |
+| `ScriptSandbox` | `integration/ott_script_client.py` | ott-script 沙箱调度（写临时文件 + 启动子进程 + 解析结果）；凭据存储只由构造注入 `ports/token_store.py` 的 `TokenStore` 协议，缺省装配只在 `container.py` 组合根，未注入时声明凭据即整体失败（ADR-490） |
 | `ScriptCache` | `integration/ott_script_client.py` | 脚本下载缓存（TTL + AST 校验 + 原子写 + 离线回退） |
 | `ott_script_runner.py` | `integration/ott_script_runner.py` | 子进程沙箱入口（资源限制 + 受限 builtins + 白名单模块 + stdout JSON） |
 | `validate_script_source()` | `ott_sdk/script_safety.py`（`integration/ott_script_safety.py` 为薄转发） | 脚本 AST 安全检查（黑名单 import/call + 动态导入检测） |

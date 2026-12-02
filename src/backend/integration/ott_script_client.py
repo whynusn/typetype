@@ -298,6 +298,8 @@ class ScriptSandbox:
     从 token store 取值，经一次性 os.pipe() + pass_fds 传给子进程 ——
     不走环境变量（/proc/<pid>/environ 不可见）、不写入沙箱文件系统
     （Landlock 白名单之外）；子进程读取一次后 fd 即关闭。
+    token store 只由构造注入（ADR-490：缺省装配在 container.py 组合根，
+    本层不再懒构造 SecureTokenStore；未注入时声明凭据即整体失败）。
     """
 
     def __init__(
@@ -397,7 +399,12 @@ class ScriptSandbox:
             shutil.rmtree(tmp_dir, ignore_errors=True)
 
     def _resolve_secrets(self, secret_names: list[str] | None) -> dict[str, str] | None:
-        """按声明解析凭据；任一缺失/非法 → 返回 None（整体失败）。"""
+        """按声明解析凭据；任一缺失/非法 → 返回 None（整体失败）。
+
+        token store 必须由构造注入（ADR-490：本层不再懒构造
+        SecureTokenStore——缺省装配只在 container.py 组合根做；
+        未注入时凭据不可解析，整体失败，不静默继续）。
+        """
         if not secret_names:
             return {}
         if sys.platform == "win32":
@@ -405,9 +412,8 @@ class ScriptSandbox:
             return None
         store = self._token_store
         if store is None:
-            from .secure_token_store import SecureTokenStore
-
-            store = SecureTokenStore()
+            log_warning("[ScriptSandbox] 未注入 token store，无法解析凭据，拒绝执行")
+            return None
         resolved: dict[str, str] = {}
         for name in dict.fromkeys(secret_names):  # 去重且保序
             if not isinstance(name, str) or not name:
