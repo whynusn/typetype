@@ -9,9 +9,10 @@ SnapshotCatalogService 不再直接持有 OttFederationProvider（integration）
 - list_authorities / taken_down_authorities / authority_repo_urls /
   materialize / get_entry / authorities_of_repo。
 RegistryAdapter 用的 preview_manifest / list_repos / list_all_entries /
-refresh_source / repo_id_of_url 不在服务路径上，不进本协议
-（Presentation 层直持联邦类是另一量级的工作，涉及 Worker 与缓存
-装配，记为已知局限，留待后续轮次单独处理）。
+refresh_source / repo_id_of_url + 最近一次物化统计已于 ADR-487 下沉到
+ports/registry_federation_provider.py（RegistryFederationProvider 协议，
+适配器视角；实现类为此补了 last_list_ok / last_list_failed 两个只读
+属性，见该 ADR）。
 """
 
 from __future__ import annotations

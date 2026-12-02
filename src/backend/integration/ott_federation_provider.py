@@ -534,6 +534,17 @@ class OttFederationProvider:
         self._taken_down_authorities: set[str] = set()
         self._shared_client: httpx.Client | None = None
 
+    @property
+    def last_list_ok(self) -> list[str]:
+        """最近一次物化成功的 authority（ADR-487：供 RegistryAdapter 的
+        无 catalog 兜底分支读物化统计，不再直读私有属性；返回副本）。"""
+        return list(self._last_list_ok)
+
+    @property
+    def last_list_failed(self) -> list[str]:
+        """最近一次物化失败的 authority（ADR-487，同上）。"""
+        return list(self._last_list_failed)
+
     # ------------------------------------------------------------------
     # 内部：从 manifest 构建 authority → _InstanceClient 映射
     # ------------------------------------------------------------------

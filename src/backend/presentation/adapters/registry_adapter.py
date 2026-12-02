@@ -1,7 +1,8 @@
 """OTT Repo 联邦目录适配层（OTT Repo 控制面）。
 
 职责：
-- 封装 OttFederationProvider + RepoManifestCache，提供订阅管理接口
+- 封装联邦聚合端口（RegistryFederationProvider，ADR-487）+
+  RepoManifestCache，提供订阅管理接口
 - 暴露订阅列表（含 manifest 摘要）供 UI 展示
 - 管理订阅的增删改、启用/禁用、手动刷新
 - 加载联邦聚合的全部条目（ OttTextProvider 的入口点）
@@ -31,8 +32,8 @@ from ...workers.base_worker import WorkerReleaseProxy, retain_worker
 if TYPE_CHECKING:
     from ...config.runtime_config import RuntimeConfig
     from ...integration.ott_cached_fetcher import OttCachedFetcher
-    from ...integration.ott_federation_provider import OttFederationProvider
     from ...integration.ott_repo_manifest import RepoManifestCache
+    from ...ports.registry_federation_provider import RegistryFederationProvider
     from ...application.services.snapshot_catalog_service import SnapshotCatalogService
     from ...workers.base_worker import BaseWorker
 
@@ -82,7 +83,7 @@ class RegistryAdapter(QObject):
 
     def __init__(
         self,
-        federation: "OttFederationProvider",
+        federation: "RegistryFederationProvider",
         manifest_cache: "RepoManifestCache",
         runtime_config: "RuntimeConfig | None" = None,
         catalog: "SnapshotCatalogService | None" = None,
@@ -1000,8 +1001,8 @@ class RegistryAdapter(QObject):
                 }
             return {
                 "entries": self._federation.list_all_entries(),
-                "ok": list(self._federation._last_list_ok),
-                "failed": list(self._federation._last_list_failed),
+                "ok": list(self._federation.last_list_ok),
+                "failed": list(self._federation.last_list_failed),
             }
 
         from ...workers.base_worker import BaseWorker
