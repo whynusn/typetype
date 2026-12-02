@@ -1,4 +1,4 @@
-"""AI 智能推荐文本生成用例。"""
+"""AI 智能推荐文本生成用例（LLM 依赖只走 ports/llm_text_provider.py 协议，ADR-489）。"""
 
 import random
 from collections.abc import Callable
@@ -6,8 +6,8 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from ...integration.llm_text_provider import LlmTextProvider
     from ...ports.char_stats_repository import CharStatsRepository
+    from ...ports.llm_text_provider import LlmTextProvider
 
 
 @dataclass(frozen=True)

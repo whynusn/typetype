@@ -505,6 +505,7 @@
 | 486 | [快照目录服务的联邦依赖下沉到 Port](./486-federation-provider-port.md) | 2026-12-02 | accepted |
 | 487 | [RegistryAdapter 的联邦依赖下沉到 Port](./487-registry-federation-port.md) | 2026-12-02 | accepted |
 | 488 | [RegistryAdapter 的 manifest 缓存与注册表抓取依赖下沉到 Port](./488-registry-adapter-manifest-cache-ports.md) | 2026-12-02 | accepted |
+| 489 | [AiTextAdapter / GenerateAiTextUseCase 的 LLM 依赖下沉到 Port](./489-ai-text-llm-dependencies-to-port.md) | 2026-12-02 | accepted |
 
 ---
 

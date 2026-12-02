@@ -1,4 +1,4 @@
-"""AI 智能推荐 Qt 适配层（流式）。"""
+"""AI 智能推荐 Qt 适配层（流式；LLM 与 token 存储依赖只走 Port 协议，ADR-489）。"""
 
 from typing import TYPE_CHECKING
 
@@ -13,8 +13,8 @@ if TYPE_CHECKING:
         GenerateAiTextUseCase,
     )
     from ...config.runtime_config import RuntimeConfig
-    from ...integration.llm_text_provider import LlmTextProvider
-    from ...integration.secure_token_store import SecureTokenStore
+    from ...ports.llm_text_provider import LlmTextProvider
+    from ...ports.token_store import TokenStore
 
 
 class AiTextAdapter(QObject):
@@ -33,7 +33,7 @@ class AiTextAdapter(QObject):
         usecase: "GenerateAiTextUseCase",
         llm_provider: "LlmTextProvider",
         runtime_config: "RuntimeConfig",
-        token_store: "SecureTokenStore",
+        token_store: "TokenStore",
     ) -> None:
         super().__init__()
         self._usecase = usecase
