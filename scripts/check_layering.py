@@ -37,6 +37,17 @@ TYPE_CHECKING 直引再落 Port 的，类型期直引一样是耦合）。
   integration / config 以“纯函数 + 调用方注入 I/O”的方式使用它
   （如 ``registry_index_to_dict`` 配注入的 ``fetch_json``），
   domain / workers / infrastructure / security 今天不用它，门禁也不放行。
+- 动态导入同样计入（ADR-492）：``importlib.import_module("...")`` /
+  ``__import__("...")`` 首参为字符串字面量时，按字面量指向的模块走
+  与静态导入同一条判定；相对字面量（``"..integration.x"``）按调用方
+  所在包解析。变量名参数不拦截——沙箱 runner 的受限
+  ``__import__(name, ...)``（``integration/ott_script_runner.py``）
+  只接受变量名、只放行白名单模块，那是用户脚本的执行入口，不是
+  backend 层间直引；``importlib.metadata.version(...)`` 等非导入
+  调用也不在规则内。
+- 门禁同时是 CI 的 ``layering`` job（``.github/workflows/ci.yml``，
+  ADR-492）：无依赖、只跑本脚本，push / PR 到 main、develop、
+  dev/overhaul 时先于重型测试跑。
 """
 
 from __future__ import annotations
@@ -141,6 +152,101 @@ def _source_layer(file: Path, backend_root: Path, repo_root: Path) -> str | None
     return rel.parts[0]
 
 
+def _edge_violation(
+    src_layer: str,
+    file: Path,
+    target: str,
+    short: str,
+    lineno: int,
+    verb: str,
+) -> Violation | None:
+    """一条“源层 -> 目标层”边是否违规；None = 合法边。
+
+    ``verb`` 说明边的来源（“导入”/“动态导入”），拼进违规信息。
+    叶子与组合根/入口的豁免与静态导入同一口径。
+    """
+    module = f"src.backend.{short}"
+    if _is_leaf(module):
+        return None  # 叶子模块：任何层可导入
+    if short in ENTRY_ONLY_MODULES and src_layer != "entry":
+        return Violation(
+            str(file),
+            lineno,
+            f"{src_layer} -> {short}（组合根/启动装配只允许 main.py 导入）",
+        )
+    if src_layer == "entry":
+        return None  # 入口可导入任何层
+    if src_layer == "config":
+        # container.py 是组合根；其余 config 文件按 config 行规则。
+        if file.name != "container.py" and target == "config":
+            return None
+        if file.name == "container.py":
+            return None
+    if target == src_layer:
+        return None
+    if src_layer == "ott_sdk":
+        # 纯核心零依赖：连 models/utils 叶子也不得导入。
+        return Violation(
+            str(file),
+            lineno,
+            f"ott_sdk -> {target}（纯核心不得{verb} backend 层：{short}）",
+        )
+    if target in OPEN_LAYERS:
+        return None
+    if target in ALLOWED.get(src_layer, frozenset()):
+        return None
+    return Violation(
+        str(file),
+        lineno,
+        f"{src_layer} -> {target}（{verb} {short}）",
+    )
+
+
+def _dynamic_import_literal(node: ast.Call) -> str | None:
+    """动态导入调用的首个字符串字面量参数；非动态导入 / 非字面量返回 None。
+
+    覆盖 ``importlib.import_module("...")``、裸 ``import_module("...")``、
+    内置 ``__import__("...")``。变量名参数不拦截：沙箱 runner 的受限
+    ``__import__(name, ...)`` 只接受变量名、只放行白名单模块。
+    """
+    func = node.func
+    is_import_module = (
+        isinstance(func, ast.Attribute)
+        and func.attr == "import_module"
+        and isinstance(func.value, ast.Name)
+        and func.value.id == "importlib"
+    ) or (isinstance(func, ast.Name) and func.id == "import_module")
+    is_dunder_import = isinstance(func, ast.Name) and func.id == "__import__"
+    if not (is_import_module or is_dunder_import):
+        return None
+    if not node.args:
+        return None
+    first = node.args[0]
+    if not isinstance(first, ast.Constant) or not isinstance(first.value, str):
+        return None
+    return first.value
+
+
+def _resolve_dynamic_literal(file: Path, backend_root: Path, literal: str) -> str:
+    """动态导入字面量 -> 相对 src/backend 的虚模块路径。
+
+    绝对字面量（``backend.…`` / ``src.backend.…``）去前缀；相对字面量
+    （``"..integration.x"``）按调用方所在包解析，与 ImportFrom 同口径。
+    """
+    if not literal.startswith("."):
+        return literal.removeprefix("src.backend.").removeprefix("backend.")
+    level = len(literal) - len(literal.lstrip("."))
+    rest = literal.lstrip(".")
+    rel = file.relative_to(backend_root)
+    parts = list(rel.parts[:-1])
+    for _ in range(level - 1):
+        if parts:
+            parts.pop()
+    if rest:
+        parts.extend(rest.split("."))
+    return ".".join(parts)
+
+
 def check_file(file: Path, backend_root: Path, repo_root: Path) -> list[Violation]:
     """检查单个文件，返回违规列表。"""
     src_layer = _source_layer(file, backend_root, repo_root)
@@ -163,49 +269,25 @@ def check_file(file: Path, backend_root: Path, repo_root: Path) -> list[Violatio
             target = _target_layer(module)
             if target is None:
                 continue  # 第三方 / 标准库：不管
-            if _is_leaf(module):
-                continue  # 叶子模块：任何层可导入
             short = module.removeprefix("src.backend.")
-            if short in ENTRY_ONLY_MODULES and src_layer != "entry":
-                violations.append(
-                    Violation(
-                        str(file),
-                        node.lineno,
-                        f"{src_layer} -> {short}（组合根/启动装配只允许 main.py 导入）",
-                    )
-                )
-                continue
-            if src_layer == "entry":
-                continue  # 入口可导入任何层
-            if src_layer == "config":
-                # container.py 是组合根；其余 config 文件按 config 行规则。
-                if file.name != "container.py" and target == "config":
-                    continue
-                if file.name == "container.py":
-                    continue
-            if target == src_layer:
-                continue
-            if src_layer == "ott_sdk":
-                # 纯核心零依赖：连 models/utils 叶子也不得导入。
-                violations.append(
-                    Violation(
-                        str(file),
-                        node.lineno,
-                        f"ott_sdk -> {target}（纯核心不得导入 backend 层：{short}）",
-                    )
-                )
-                continue
-            if target in OPEN_LAYERS:
-                continue
-            if target in ALLOWED.get(src_layer, frozenset()):
-                continue
-            violations.append(
-                Violation(
-                    str(file),
-                    node.lineno,
-                    f"{src_layer} -> {target}（导入 {short}）",
-                )
+            violation = _edge_violation(
+                src_layer, file, target, short, node.lineno, "导入"
             )
+            if violation is not None:
+                violations.append(violation)
+        if isinstance(node, ast.Call):
+            literal = _dynamic_import_literal(node)
+            if literal is None:
+                continue
+            module = _resolve_dynamic_literal(file, backend_root, literal)
+            target = _target_layer(module)
+            if target is None:
+                continue  # 第三方 / 标准库：不管
+            violation = _edge_violation(
+                src_layer, file, target, module, node.lineno, "动态导入"
+            )
+            if violation is not None:
+                violations.append(violation)
     return violations
 
 

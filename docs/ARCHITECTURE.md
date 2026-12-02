@@ -358,8 +358,14 @@ Adapter 做业务来源路由
 
 上述规则由 `scripts/check_layering.py` 以 AST 静态扫描锁死（`TYPE_CHECKING`
 导入同样计入；`python3 scripts/check_layering.py`，exit 0 = 无违规），
-`tests/test_adr491_layering_conformance.py` 对真实树做全量断言。例外清单
-（规则集中在脚本顶部注释，改规则先改脚本 + 测试）：
+`tests/test_adr491_layering_conformance.py` 对真实树做全量断言。门禁同时是
+CI 的 `layering` job（`.github/workflows/ci.yml`，无依赖、只跑本脚本），
+push / PR 到 main、develop、dev/overhaul 时先于重型测试跑。动态导入同样
+计入（ADR-492）：`importlib.import_module("backend.…")` /
+`__import__("backend.…")` 字面量与相对动态导入按同一规则判定；变量名参数
+不拦截（沙箱 runner 的受限 `__import__(name, …)` 只放行白名单模块，是用户
+脚本执行入口，不是层间直引）。例外清单（规则集中在脚本顶部注释，改规则
+先改脚本 + 测试）：
 
 - 叶子模块（纯数据 / 纯异常 / 纯路径，无 I/O）可被任何层导入：
   `config.runtime_config`、`config.app_paths`、`config.text_source_config`、

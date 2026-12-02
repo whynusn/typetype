@@ -113,17 +113,25 @@ def test_pr_to_dev_overhaul_triggers(workflow):
 def test_ci_jobs_intact_and_docs_index_runs_check():
     data = _load_workflow(CI_YML)
     jobs = data["jobs"]
+    # ADR-492 在 ci.yml 新增 layering job（分层门禁进 CI）：job 集合
+    # 的增减必须是有意的，改集合时同步改本断言，不得悄悄加 job。
     assert set(jobs) == {
         "config-python314",
         "lint",
         "format-check",
         "docs-index",
+        "layering",
     }, f"ci.yml job 集合不应增减，实为 {sorted(jobs)}"
     steps = jobs["docs-index"]["steps"]
     assert any(
         "scripts/regen_adr_index.py --check" in str(step.get("run", ""))
         for step in steps
     ), "docs-index job 必须仍跑 regen_adr_index.py --check"
+    layering_steps = jobs["layering"]["steps"]
+    assert any(
+        "python3 scripts/check_layering.py" in str(step.get("run", ""))
+        for step in layering_steps
+    ), "layering job 必须仍跑 python3 scripts/check_layering.py"
 
 
 def test_multi_platform_jobs_intact():
