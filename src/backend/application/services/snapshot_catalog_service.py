@@ -12,6 +12,10 @@
     * on_demand → 只在手动刷新时抓（进入文库不换新随机源）
     * interval → 上次检查 + interval 到期
     * static → 上次检查 + ``ott.cache_ttl_seconds`` 到期（后台复查上游变化）
+- 联邦依赖只走 ports/federation_provider.py 协议（ADR-486）：服务构造
+  持 OttFederationProvider 协议（materialize / get_entry /
+  list_authorities / taken_down_authorities / authority_repo_urls /
+  authorities_of_repo），联邦实现类由 container.py 装配（配置层，不改）。
 """
 
 from __future__ import annotations
@@ -42,9 +46,9 @@ from ...ott_sdk.snapshot_schedule import (
 
 if TYPE_CHECKING:
     from ...config.runtime_config import RuntimeConfig
-    from ...integration.ott_federation_provider import OttFederationProvider
     from ...ports.async_executor import AsyncExecutor
     from ...ports.entry_snapshot_store import EntrySnapshotStore
+    from ...ports.federation_provider import OttFederationProvider
     from ...ports.source_status_store import SourceStatusStore
 
 
