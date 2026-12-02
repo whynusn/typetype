@@ -125,6 +125,25 @@ TYPE_CHECKING 直引再落 Port 的，类型期直引一样是耦合）。
   口径内）；解包 / ``for`` / ``with`` / 海象目标同样记别名，``del``
   同样清别名。运行时门禁同样不受影响（新形态在目标首次导入时都走
   ``find_spec``，ADR-503 以子进程测试锁死）。
+- 字符串常量传播（ADR-504，ADR-501 同款设计搬到分层门禁）：简单
+  赋值 ``k = "import_module"`` 把 ``k`` 记为字符串常量，下标键 /
+  getattr 成员名是该名字时按记录值判定（``getattr(importlib, k)(…)``
+  / ``getattr(self, k)(…)``（``k`` 是属性绑定名）/ ``d[k](…)`` /
+  ``d[k] = …`` / ``b[k](…)``（模块别名下标形）与字面量同款；成员名
+  是常量但不是导入函数名时不管，如 ``getattr(importlib, k)``，
+  ``k = "metadata"``——旧门禁按“目标 importlib + 成员名不可见”报
+  站点，本轮放行；未绑定的下标形 ``d[k](…)``，``k = "import_module"``
+  时按未解析下标形收口为站点）；重绑语义与名字绑定一致：重绑为别
+  的字符串 / 非字符串 / ``del`` 时清除该名字的常量记录（``k`` 重绑
+  为 ``"metadata"`` 后 ``getattr(importlib, k)(…)`` 不报，``k`` 重绑
+  为 ``5`` 后仍按成员名不可见报站点）。常量只认直接字面量赋值
+  （``k = "import_module"``），名字链（``j = k``）不传播、解包 /
+  ``for`` / ``with`` / 海象 / 带注解赋值目标同样记常量（走同一条
+  ``_bind_assignment`` / ``_clear_target``  funnel）。动态导入首参
+  （目标模块名）仍不走常量传播（``import_module(mod)``，
+  ``mod = "backend.integration.x"``，仍按非字面量站点收口）。运行
+  时门禁同样不受影响（新形态在目标首次导入时都走 ``find_spec``，
+  ADR-504 以子进程测试锁死）。
 - 运行时门禁同样计入（ADR-493）：``scripts/layering_runtime_guard.py``
   以 ``sys.meta_path`` 首位的守卫 finder 在测试会话里拦截运行时导入
   （``import`` 语句 / ``__import__`` / ``importlib.import_module``
@@ -334,6 +353,21 @@ def _resolve_base(name: str, base_aliases: dict[str, str] | None) -> str:
         current = target
 
 
+def _resolve_const_key(
+    node: ast.AST, const_strings: dict[str, str] | None
+) -> str | None:
+    """下标键 / getattr 成员名表达式解析为字符串常量值（ADR-504，ADR-501 同款）。
+
+    字符串字面量直接取值；名字在 ``const_strings`` 表内时取其记录值；
+    其余返回 None（键 / 成员名不可见）。
+    """
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    if isinstance(node, ast.Name):
+        return (const_strings or {}).get(node.id)
+    return None
+
+
 def _arg_names(arguments: ast.arguments) -> set[str]:
     """``ast.arguments`` 里的全部参数名（位置 / kwonly / *args / **kwargs）。"""
     names = {
@@ -355,6 +389,7 @@ def _is_getattr_func(
     attr_bindings: dict[tuple[str, str], tuple[str, ...]] | None = None,
     base_aliases: dict[str, str] | None = None,
     sub_bindings: dict[tuple[str, str], tuple[str, ...]] | None = None,
+    const_strings: dict[str, str] | None = None,
 ) -> bool:
     """调用的 func 是否为 ``getattr``（原名 / 别名 / 属性形 / 下标形）。
 
@@ -367,7 +402,8 @@ def _is_getattr_func(
     ``("builtins", "getattr")`` 时）。基名先经基别名表还原为规范基
     （ADR-503：``h = self`` 后 ``h.g(…)`` 与 ``b.getattr``（``b`` 为
     builtins 基别名）同款）。下标绑定形态（ADR-503，ADR-500 同款）：
-    ``d["g"] = getattr`` 后 ``d["g"](…)`` 同样认。
+    ``d["g"] = getattr`` 后 ``d["g"](…)`` 同样认。下标键可经字符串常量表
+    解析（ADR-504）：``d[k]``，``k = "g"``，同款。
     """
     if isinstance(func, ast.Name):
         return func.id == "getattr" or aliases.get(func.id) == (
@@ -397,17 +433,16 @@ def _is_getattr_func(
     if isinstance(func, ast.Subscript):
         # 下标绑定形态（ADR-503）：``d["g"]`` 绑定为 getattr 本身时认；
         # 否则 ``d["g"](…)`` 不是 getattr 调用（ADR-498 的遗留盲区：
-        # 旧门禁连站点都不报，本轮补上）。
-        if (
-            isinstance(func.value, ast.Name)
-            and isinstance(func.slice, ast.Constant)
-            and isinstance(func.slice.value, str)
-        ):
-            base = _resolve_base(func.value.id, base_aliases)
-            return (sub_bindings or {}).get((base, func.slice.value)) == (
-                "builtins",
-                "getattr",
-            )
+        # 旧门禁连站点都不报，本轮补上）。下标键可经字符串常量表解析
+        # （ADR-504）：``d[k]``，``k = "g"``，同款；键不可解析时不认。
+        if isinstance(func.value, ast.Name):
+            key = _resolve_const_key(func.slice, const_strings)
+            if key is not None:
+                base = _resolve_base(func.value.id, base_aliases)
+                return (sub_bindings or {}).get((base, key)) == (
+                    "builtins",
+                    "getattr",
+                )
         return False
     return False
 
@@ -418,6 +453,7 @@ def _resolve_getattr_dynamic(
     attr_bindings: dict[tuple[str, str], tuple[str, ...]] | None = None,
     base_aliases: dict[str, str] | None = None,
     sub_bindings: dict[tuple[str, str], tuple[str, ...]] | None = None,
+    const_strings: dict[str, str] | None = None,
 ) -> str | None:
     """``getattr(<模块>, "<成员>")`` 表达式 -> 动态导入种类；非该形态返回 None。
 
@@ -432,12 +468,13 @@ def _resolve_getattr_dynamic(
     基名先经基别名表还原为规范基（ADR-503：``getattr(h, "im")``，
     ``h = self``，与 ``getattr(self, "im")`` 同款）。下标绑定形态
     （ADR-503，ADR-500 同款）：``d["g"] = getattr`` 后 ``d["g"](…)``
-    同样认。
+    同样认。成员名可经字符串常量表解析（ADR-504）：``getattr(importlib, k)``，
+    ``k = "import_module"``，与字面量同款；成员名不可解析时不认。
     """
     if not isinstance(node, ast.Call):
         return None
     if not _is_getattr_func(
-        node.func, aliases, attr_bindings, base_aliases, sub_bindings
+        node.func, aliases, attr_bindings, base_aliases, sub_bindings, const_strings
     ):
         return None
     if len(node.args) < 2:
@@ -445,25 +482,24 @@ def _resolve_getattr_dynamic(
     target, member = node.args[0], node.args[1]
     if not isinstance(target, ast.Name):
         return None
-    if not isinstance(member, ast.Constant) or not isinstance(member.value, str):
+    key = _resolve_const_key(member, const_strings)
+    if key is None:
         return None
-    hit = (attr_bindings or {}).get(
-        (_resolve_base(target.id, base_aliases), member.value)
-    )
+    hit = (attr_bindings or {}).get((_resolve_base(target.id, base_aliases), key))
     if hit is not None:
         if len(hit) == 2 and hit[1] in ("import_module", "__import__"):
             return hit[1]
         if hit == ("builtins", "getattr"):
             return "getattr"
         return None
-    if member.value not in ("import_module", "__import__"):
+    if key not in ("import_module", "__import__"):
         return None
     base = _resolve_base(target.id, base_aliases)
     if base in ("importlib", "builtins"):
-        return member.value
+        return key
     resolved = aliases.get(base)
     if resolved is not None and len(resolved) == 1:
-        return member.value
+        return key
     return None
 
 
@@ -473,6 +509,7 @@ def _resolve_dynamic_expr(
     attr_bindings: dict[tuple[str, str], tuple[str, ...]] | None = None,
     sub_bindings: dict[tuple[str, str], tuple[str, ...]] | None = None,
     base_aliases: dict[str, str] | None = None,
+    const_strings: dict[str, str] | None = None,
 ) -> tuple[str, ...] | None:
     """表达式 -> 其指代的动态导入绑定；不指代动态导入返回 None。
 
@@ -496,6 +533,9 @@ def _resolve_dynamic_expr(
     为规范基（``h = self`` 后 ``h.im`` / ``d2 = d`` 后 ``d2["im"]``
     与本体同款）；模块别名下标形（``b = builtins`` 后 ``b["__import__"]`` /
     ``il = importlib`` 后 ``il["import_module"]``）按模块属性形判定。
+    字符串常量传播（ADR-504）：下标键是已记录的字符串常量名时按
+    记录值查表（``d[k]``，``k = "im"``，与 ``d["im"]`` 同款；模块别名
+    下标形 ``b[k]``，``k = "__import__"``，同款）；键不可解析时不认。
     """
     attr_bindings = attr_bindings or {}
     sub_bindings = sub_bindings or {}
@@ -537,41 +577,33 @@ def _resolve_dynamic_expr(
             return (module, node.attr)
         return None
     if isinstance(node, ast.Subscript):
-        if (
-            isinstance(node.value, ast.Name)
-            and isinstance(node.slice, ast.Constant)
-            and isinstance(node.slice.value, str)
-        ):
+        if isinstance(node.value, ast.Name):
+            key = _resolve_const_key(node.slice, const_strings)
+            if key is None:
+                return None
             base = _resolve_base(node.value.id, base_aliases)
-            hit = sub_bindings.get((base, node.slice.value))
+            hit = sub_bindings.get((base, key))
             if hit is not None:
                 return hit
             # 模块别名下标形（ADR-503）：基名还原后是 importlib /
             # builtins 原名或其一元组模块别名，且键是对应的导入函数
-            # 名时，按模块属性形判定（边规则，旧为站点违规）。
-            if node.slice.value in ("import_module", "__import__"):
+            # 名时，按模块属性形判定（边规则，旧为站点违规）。键可经
+            # 字符串常量表解析（ADR-504）：``b[k]``，``k = "__import__"``，同款。
+            if key in ("import_module", "__import__"):
                 module: str | None = None
                 if base in ("importlib", "builtins"):
-                    module = (
-                        "importlib"
-                        if node.slice.value == "import_module"
-                        else "builtins"
-                    )
+                    module = "importlib" if key == "import_module" else "builtins"
                 else:
                     resolved = aliases.get(base)
                     if resolved is not None and len(resolved) == 1:
-                        module = (
-                            "importlib"
-                            if node.slice.value == "import_module"
-                            else "builtins"
-                        )
+                        module = "importlib" if key == "import_module" else "builtins"
                 if module is not None:
-                    return (module, node.slice.value)
+                    return (module, key)
             return None
         return None
     if isinstance(node, ast.Call):
         kind = _resolve_getattr_dynamic(
-            node, aliases, attr_bindings, base_aliases, sub_bindings
+            node, aliases, attr_bindings, base_aliases, sub_bindings, const_strings
         )
         if kind is None:
             return None
@@ -581,7 +613,7 @@ def _resolve_dynamic_expr(
 
 
 class _DynamicImportAliasCollector(ast.NodeVisitor):
-    """按源码顺序收集文件内 importlib / builtins 的绑定（ADR-495/496/497/498/503）。
+    """按源码顺序收集文件内 importlib / builtins 的绑定（ADR-495/496/497/498/503/504）。
 
     导入绑定与赋值绑定走同一趟顺序遍历：导入在前、赋值在后是常见
     形状，后绑覆盖先绑；赋值右值不是动态导入时清除同名绑定（重绑
@@ -611,6 +643,12 @@ class _DynamicImportAliasCollector(ast.NodeVisitor):
     名下无含义时指向它的别名是先登记的正向引用、保留；函数 / 类名
     与函数 / Lambda 参数进 ``bound_names``（方法内 ``self`` 被重绑
     即按“已有含义”处理）。
+    字符串常量传播（ADR-504，ADR-501 同款）：简单赋值字符串字面量
+    （``k = "import_module"``）把 ``k`` 记入 ``const_strings``，下标键 /
+    getattr 成员名是该名字时按记录值判定；重绑为别的字符串 / 非字符串
+    / ``del`` 时清除记录。常量只认直接字面量赋值，名字链（``j = k``）
+    不传播；解包 / ``for`` / ``with`` / 海象 / 带注解赋值目标走同一条
+    ``_bind_assignment`` / ``_clear_target`` funnel，同样记 / 清常量。
     """
 
     def __init__(self) -> None:
@@ -623,6 +661,8 @@ class _DynamicImportAliasCollector(ast.NodeVisitor):
         self.base_aliases: dict[str, str] = {}
         # 本文件内曾被绑定过的名字（ADR-503）。
         self.bound_names: set[str] = set()
+        # 字符串常量：名字 -> 简单赋值绑定的字符串常量值（ADR-504）。
+        self.const_strings: dict[str, str] = {}
 
     def visit_Import(self, node: ast.Import) -> None:
         for name in node.names:
@@ -702,10 +742,11 @@ class _DynamicImportAliasCollector(ast.NodeVisitor):
 
         名字绑定清除 + 基别名清除 + 基名重绑语义（清掉该基的全部
         属性 / 下标绑定；重绑前已有含义时清掉指向该名的别名）+ 记入
-        ``bound_names``。
+        ``bound_names``。字符串常量记录同样清除（ADR-504）。
         """
         had = self._had_binding(name)
         self.aliases.pop(name, None)
+        self.const_strings.pop(name, None)
         self.base_aliases.pop(name, None)
         self._drop_base_bindings(name)
         if had:
@@ -721,7 +762,16 @@ class _DynamicImportAliasCollector(ast.NodeVisitor):
             self.attr_bindings,
             self.sub_bindings,
             self.base_aliases,
+            self.const_strings,
         )
+        # 字符串常量传播（ADR-504，ADR-501 同款）：简单赋值字符串字面量时记录，
+        # 其余右值（非字符串常量 / 不可解析）清除该名字的常量记录。右值
+        # 解析在前、常量登记在后——右值里的 ``d[k]`` 按旧表解析，不受
+        # 本次赋值影响。
+        if isinstance(value, ast.Constant) and isinstance(value.value, str):
+            self.const_strings[name] = value.value
+        else:
+            self.const_strings.pop(name, None)
         if binding is not None:
             self.aliases[name] = binding
             self.base_aliases.pop(name, None)
@@ -766,6 +816,7 @@ class _DynamicImportAliasCollector(ast.NodeVisitor):
             self.attr_bindings,
             self.sub_bindings,
             self.base_aliases,
+            self.const_strings,
         )
         if binding is not None:
             self.attr_bindings[key] = binding
@@ -775,7 +826,9 @@ class _DynamicImportAliasCollector(ast.NodeVisitor):
     def _bind_subscript_target(self, target: ast.Subscript, value: ast.AST) -> None:
         """下标目标 ``<基名>["<键>"] = <右值>`` 的绑定（ADR-498）。
 
-        基须是单名、键须是字符串常量；键非常量时该基的下标绑定全部
+        基须是单名、键须是字符串常量（或已记录的字符串常量名，
+        ADR-504：``k = "im"`` 后 ``d[k] = importlib.import_module`` 按
+        ``d["im"]`` 登记）；键非常量且不可解析时该基的下标绑定全部
         失效（键不可见，沿用重绑清除口径）。基名先经基别名表还原为
         规范基（ADR-503：``d2 = d`` 后 ``d2["im"] = …`` 落在 ``d``
         名下）。右值可还原为动态导入时登记（规范基名，键），否则只清该键。
@@ -783,19 +836,18 @@ class _DynamicImportAliasCollector(ast.NodeVisitor):
         if not isinstance(target.value, ast.Name):
             return
         base = _resolve_base(target.value.id, self.base_aliases)
-        if not (
-            isinstance(target.slice, ast.Constant)
-            and isinstance(target.slice.value, str)
-        ):
+        key_value = _resolve_const_key(target.slice, self.const_strings)
+        if key_value is None:
             self._drop_sub_bindings(base)
             return
-        key = (base, target.slice.value)
+        key = (base, key_value)
         binding = _resolve_dynamic_expr(
             value,
             self.aliases,
             self.attr_bindings,
             self.sub_bindings,
             self.base_aliases,
+            self.const_strings,
         )
         if binding is not None:
             self.sub_bindings[key] = binding
@@ -821,10 +873,9 @@ class _DynamicImportAliasCollector(ast.NodeVisitor):
         elif isinstance(target, ast.Subscript):
             if isinstance(target.value, ast.Name):
                 base = _resolve_base(target.value.id, self.base_aliases)
-                if isinstance(target.slice, ast.Constant) and isinstance(
-                    target.slice.value, str
-                ):
-                    self.sub_bindings.pop((base, target.slice.value), None)
+                key = _resolve_const_key(target.slice, self.const_strings)
+                if key is not None:
+                    self.sub_bindings.pop((base, key), None)
                 else:
                     self._drop_sub_bindings(base)
         elif isinstance(target, (ast.Tuple, ast.List)):
@@ -983,7 +1034,7 @@ class _DynamicImportAliasCollector(ast.NodeVisitor):
 
 @dataclass
 class _Bindings:
-    """一次收集的全部动态导入绑定（ADR-495/496/497/498/503）。
+    """一次收集的全部动态导入绑定（ADR-495/496/497/498/503/504）。
 
     ``aliases``：名字 -> 规范形态（模块别名一元组 / 成员别名二元组）；
     ``attr_bindings``：（基名，属性名）-> 绑定（ADR-498）；
@@ -995,6 +1046,10 @@ class _Bindings:
     with / 海象目标、函数 / 类名、导入绑定、函数 / Lambda 参数，
     ADR-503）：重绑前据此判断该名是否已有含义——已有含义时清掉
     指向它的别名，首次绑定时保留先登记的正向引用。
+    ``const_strings``：名字 -> 简单赋值绑定的字符串常量值（ADR-504，
+    ADR-501 同款）：``k = "import_module"`` 后 ``d[k]`` /
+    ``getattr(importlib, k)`` 按 ``"import_module"`` 判定；重绑为别的
+    字符串 / 非字符串 / ``del`` 时清除。
     """
 
     aliases: dict[str, tuple[str, ...]]
@@ -1002,10 +1057,11 @@ class _Bindings:
     sub_bindings: dict[tuple[str, str], tuple[str, ...]]
     base_aliases: dict[str, str]
     bound_names: set[str]
+    const_strings: dict[str, str]
 
 
 def _collect_bindings(tree: ast.AST) -> _Bindings:
-    """收集文件内 importlib / builtins 的全部绑定（ADR-495/496/497/498/503）。
+    """收集文件内 importlib / builtins 的全部绑定（ADR-495/496/497/498/503/504）。
 
     名字绑定口径：模块别名记一元组（``("importlib",)``），成员别名记
     二元组（``("importlib", "import_module")``），无 ``as`` 的导入也
@@ -1016,7 +1072,8 @@ def _collect_bindings(tree: ast.AST) -> _Bindings:
     属性绑定（``self.im = …``，基名 + 属性名）与下标绑定
     （``d["im"] = …``，基名 + 常量键），ADR-498；另加基别名
     （``h = self``，别名 -> 规范基名）与 ``bound_names``（曾被绑定
-    过的名字），ADR-503。收集按源码顺序进行，同名后绑覆盖先绑、
+    过的名字），ADR-503；另加字符串常量（``k = "import_module"``，
+    名字 -> 字符串常量值），ADR-504。收集按源码顺序进行，同名后绑覆盖先绑、
     重绑非导入值清除绑定；基名本身被重绑时清掉该基的全部属性 /
     下标绑定。``getattr`` 本身也登记为
     ``("builtins", "getattr")``（导入 / 赋值 / 属性形
@@ -1035,6 +1092,7 @@ def _collect_bindings(tree: ast.AST) -> _Bindings:
         sub_bindings=collector.sub_bindings,
         base_aliases=collector.base_aliases,
         bound_names=collector.bound_names,
+        const_strings=collector.const_strings,
     )
 
 
@@ -1044,6 +1102,7 @@ def _resolve_dynamic_call(
     attr_bindings: dict[tuple[str, str], tuple[str, ...]] | None = None,
     sub_bindings: dict[tuple[str, str], tuple[str, ...]] | None = None,
     base_aliases: dict[str, str] | None = None,
+    const_strings: dict[str, str] | None = None,
 ) -> str | None:
     """调用节点 -> 动态导入种类（``"import_module"`` / ``"__import__"``），非动态导入返回 None。
 
@@ -1059,14 +1118,17 @@ def _resolve_dynamic_call(
     ``self.g(importlib, "import_module")(...)``，ADR-498），以及跨基
     名别名还原后的调用（``h = self`` 后 ``h.im(...)`` /
     ``d2 = d`` 后 ``d2["im"](...)`` / ``getattr(h, "im")(...)`` /
-    ``h.g(importlib, "import_module")(...)``，ADR-503）。未解析的
+    ``h.g(importlib, "import_module")(...)``，ADR-503），以及字符串常量
+    传播后的调用（``k = "import_module"`` 后 ``getattr(importlib, k)(...)`` /
+    ``d[k](...)``（``d["im"]`` 已绑）/ ``b[k](...)``（模块别名下标形），
+    ADR-504）。未解析的
     属性形（``foo.import_module(...)``，``foo`` 不是 importlib /
     builtins 及其别名）返回 None——目标不可判定，由站点检查按
     “未解析形态”收口，不由边规则判定。``getattr`` 本身的绑定
     （``("builtins", "getattr")``）绝不充当边种类。
     """
     binding = _resolve_dynamic_expr(
-        node.func, aliases, attr_bindings, sub_bindings, base_aliases
+        node.func, aliases, attr_bindings, sub_bindings, base_aliases, const_strings
     )
     if (
         binding is not None
@@ -1083,6 +1145,7 @@ def _dynamic_import_literal(
     attr_bindings: dict[tuple[str, str], tuple[str, ...]] | None = None,
     sub_bindings: dict[tuple[str, str], tuple[str, ...]] | None = None,
     base_aliases: dict[str, str] | None = None,
+    const_strings: dict[str, str] | None = None,
 ) -> str | None:
     """动态导入调用的首个字符串字面量参数；非动态导入 / 非字面量返回 None。
 
@@ -1095,13 +1158,17 @@ def _dynamic_import_literal(
     （``self.im("...")`` / ``d["im"]("...")`` /
     ``getattr(self, "im")("...")``，ADR-498），以及跨基名别名还原
     后的调用（``h = self`` 后 ``h.im("...")`` / ``d2 = d`` 后
-    ``d2["im"]("...")`` / ``getattr(h, "im")("...")``，ADR-503）。
+    ``d2["im"]("...")`` / ``getattr(h, "im")("...")``，ADR-503），以及
+    字符串常量传播后的调用（``k = "import_module"`` 后
+    ``getattr(importlib, k)("...")`` / ``d[k]("...")``，ADR-504）。
     变量名参数不拦截：沙箱 runner 的受限 ``__import__(name, ...)`` 只
     接受变量名、只放行白名单模块——那是用户脚本的执行入口，不是
     backend 层间直引；变量名形态由站点白名单收口（ADR-494）。
     """
     if (
-        _resolve_dynamic_call(node, aliases, attr_bindings, sub_bindings, base_aliases)
+        _resolve_dynamic_call(
+            node, aliases, attr_bindings, sub_bindings, base_aliases, const_strings
+        )
         is None
     ):
         return None
@@ -1139,6 +1206,7 @@ def _is_dynamic_import_call(
     attr_bindings: dict[tuple[str, str], tuple[str, ...]] | None = None,
     sub_bindings: dict[tuple[str, str], tuple[str, ...]] | None = None,
     base_aliases: dict[str, str] | None = None,
+    const_strings: dict[str, str] | None = None,
 ) -> bool:
     """调用形态是否为动态导入。
 
@@ -1151,15 +1219,21 @@ def _is_dynamic_import_call(
     "import_module")(...)``，ADR-498）/ 跨基名别名还原后的调用
     （``h = self`` 后 ``h.im(...)`` / ``d2 = d`` 后 ``d2["im"](...)`` /
     ``getattr(h, "im")(...)`` / ``h.g(importlib,
-    "import_module")(...)``，ADR-503）/ 任意属性形
+    "import_module")(...)``，ADR-503）/ 字符串常量传播后的调用
+    （``k = "import_module"`` 后 ``getattr(importlib, k)(...)`` /
+    ``d[k](...)``（``d["im"]`` 已绑）/ ``b[k](...)``（模块别名下标形），
+    ADR-504）/ 任意属性形
     ``*.import_module`` / ``*.​__import__`` / 未解析的下标形
     ``d["import_module"]`` / ``d["__import__"]``（ADR-498，与未解析
-    属性形同款），以及两类 getattr 未解析形态：
+    属性形同款；键可经字符串常量表解析时同款，ADR-504：``d[k]``，
+    ``k = "import_module"``），以及两类 getattr 未解析形态：
     ``getattr(<任意>, "import_module" | "__import__")(...)``
     （成员名是导入函数字面量，目标模块不可判定）与
     ``getattr(importlib | builtins | 其别名, <非常量>) (...)``（成员名
     不可见，可能是导入函数）。``getattr(importlib, "metadata")`` 等
-    成员名是字面量但不是导入函数的，不管。``getattr`` 本身被别名时
+    成员名是字面量但不是导入函数的，不管——成员名是已记录的字符串
+    常量时同款（ADR-504：``k = "metadata"`` 后 ``getattr(importlib, k)(...)``
+    不管）。``getattr`` 本身被别名时
     （``g(...)`` / ``b.getattr(...)`` / ``self.g(...)``）按同一规则
     判定（ADR-497/498）。
     比 ``_dynamic_import_literal`` 的口径宽一档：未解析的属性形
@@ -1169,7 +1243,9 @@ def _is_dynamic_import_call(
     ``importlib.metadata.version(...)`` 等非导入调用不在此列。
     """
     if (
-        _resolve_dynamic_call(node, aliases, attr_bindings, sub_bindings, base_aliases)
+        _resolve_dynamic_call(
+            node, aliases, attr_bindings, sub_bindings, base_aliases, const_strings
+        )
         is not None
     ):
         return True
@@ -1179,20 +1255,19 @@ def _is_dynamic_import_call(
         "__import__",
     ):
         return True
-    if (
-        isinstance(func, ast.Subscript)
-        and isinstance(func.slice, ast.Constant)
-        and func.slice.value in ("import_module", "__import__")
-    ):
-        return True
+    if isinstance(func, ast.Subscript):
+        key = _resolve_const_key(func.slice, const_strings)
+        if key is not None and key in ("import_module", "__import__"):
+            return True
     if isinstance(func, ast.Call) and _is_getattr_func(
-        func.func, aliases, attr_bindings, base_aliases, sub_bindings
+        func.func, aliases, attr_bindings, base_aliases, sub_bindings, const_strings
     ):
         if len(func.args) < 2:
             return False
         target, member = func.args[0], func.args[1]
-        if isinstance(member, ast.Constant) and isinstance(member.value, str):
-            return member.value in ("import_module", "__import__")
+        key = _resolve_const_key(member, const_strings)
+        if key is not None:
+            return key in ("import_module", "__import__")
         if isinstance(target, ast.Name):
             base = _resolve_base(target.id, base_aliases)
             if base in ("importlib", "builtins"):
@@ -1210,7 +1285,8 @@ class _DynamicImportSiteVisitor(ast.NodeVisitor):
     包围的函数 / 异步函数 / 类名点号连接；模块顶层调用限定名为空串。
     “可判定字面量” = 调用可解析为动态导入（原名、别名、赋值别名、
     解包 / ``for`` / ``with`` / 海象绑定、getattr 形态或属性 / 下标
-    绑定形态或跨基名别名还原形态，ADR-495/496/497/498/503）且首参是字符串字面量——只有这种
+    绑定形态或跨基名别名还原形态或字符串常量传播形态，
+    ADR-495/496/497/498/503/504）且首参是字符串字面量——只有这种
     调用点走边规则判定，不计入站点；未解析的属性形、未解析的下标形
     与未解析的 getattr 形即使首参是字面量也不豁免（边规则判不了目标，
     须登记）。
@@ -1222,11 +1298,13 @@ class _DynamicImportSiteVisitor(ast.NodeVisitor):
         attr_bindings: dict[tuple[str, str], tuple[str, ...]] | None = None,
         sub_bindings: dict[tuple[str, str], tuple[str, ...]] | None = None,
         base_aliases: dict[str, str] | None = None,
+        const_strings: dict[str, str] | None = None,
     ) -> None:
         self._aliases = aliases
         self._attr_bindings = attr_bindings or {}
         self._sub_bindings = sub_bindings or {}
         self._base_aliases = base_aliases or {}
+        self._const_strings = const_strings or {}
         self.stack: list[str] = []
         self.sites: list[tuple[int, str, bool]] = []
 
@@ -1251,6 +1329,7 @@ class _DynamicImportSiteVisitor(ast.NodeVisitor):
             self._attr_bindings,
             self._sub_bindings,
             self._base_aliases,
+            self._const_strings,
         ):
             first = node.args[0] if node.args else None
             literal = (
@@ -1260,6 +1339,7 @@ class _DynamicImportSiteVisitor(ast.NodeVisitor):
                     self._attr_bindings,
                     self._sub_bindings,
                     self._base_aliases,
+                    self._const_strings,
                 )
                 is not None
                 and isinstance(first, ast.Constant)
@@ -1296,6 +1376,7 @@ def list_dynamic_import_sites(
             bindings.attr_bindings,
             bindings.sub_bindings,
             bindings.base_aliases,
+            bindings.const_strings,
         )
         visitor.visit(tree)
         rel = str(file.relative_to(repo_root))
@@ -1311,7 +1392,7 @@ def check_dynamic_import_sites(repo_root: Path) -> list[Violation]:
     调用点——非字面量、别名非字面量、赋值别名非字面量、解包 / ``for`` /
     ``with`` / 海象绑定别名非字面量、getattr 别名非字面量、属性 / 下标
     绑定别名非字面量、跨基名别名非字面量、未解析的属性形、未解析的下标
-    形与未解析的 getattr 形（字面量也不豁免，ADR-495/496/497/498/503）——必须登记在
+    形与未解析的 getattr 形（字面量也不豁免，ADR-495/496/497/498/503/504）——必须登记在
     ``DYNAMIC_IMPORT_ALLOWLIST``，否则即违规。
     登记键含包围函数限定名——同一文件换个函数写动态导入同样报违规。
     """
@@ -1369,6 +1450,7 @@ def check_file(file: Path, backend_root: Path, repo_root: Path) -> list[Violatio
                 bindings.attr_bindings,
                 bindings.sub_bindings,
                 bindings.base_aliases,
+                bindings.const_strings,
             )
             if literal is None:
                 continue
@@ -1389,7 +1471,7 @@ def check_tree(repo_root: Path) -> list[Violation]:
 
     含静态导入 / 字面量动态导入（含别名还原与赋值别名、getattr 形态、
     解包 / ``for`` / ``with`` / 海象绑定、getattr 别名、属性 / 下标
-    绑定与跨基名别名还原，ADR-495/496/497/498/503）的边违规（ADR-491/492）
+    绑定与跨基名别名还原，ADR-495/496/497/498/503/504）的边违规（ADR-491/492）
     与非字面量动态导入站点白名单违规（ADR-494/495/496/497/498/503）。
     """
     backend_root = repo_root / BACKEND_ROOT
@@ -1408,7 +1490,7 @@ def check_tree(repo_root: Path) -> list[Violation]:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="检查 src/backend 分层依赖规则（ADR-491/503）。"
+        description="检查 src/backend 分层依赖规则（ADR-491/504）。"
     )
     parser.add_argument("--root", default=".", help="仓库根目录（默认当前目录）")
     args = parser.parse_args(argv)
@@ -1417,9 +1499,9 @@ def main(argv: list[str] | None = None) -> int:
     for violation in violations:
         print(violation)
     if violations:
-        print(f"分层违规 {len(violations)} 条（ADR-491/503）")
+        print(f"分层违规 {len(violations)} 条（ADR-491/504）")
         return 1
-    print("分层规则通过（ADR-491/503）")
+    print("分层规则通过（ADR-491/504）")
     return 0
 
 

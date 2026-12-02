@@ -520,6 +520,7 @@
 | 501 | [生产代码动态执行面门禁剩余盲区收口 — 推导式目标遮蔽 + 双重嵌套 getattr + 字符串常量传播](./501-dynamic-exec-remaining.md) | 2026-12-03 | accepted |
 | 502 | [生产代码动态执行面门禁跨基名别名还原](./502-cross-base-alias.md) | 2026-12-03 | accepted |
 | 503 | [分层门禁跨基名别名还原](./503-layering-cross-base-alias.md) | 2026-12-03 | accepted |
+| 504 | [分层门禁字符串常量传播](./504-layering-const-strings.md) | 2026-12-03 | accepted |
 
 ---
 

@@ -422,6 +422,14 @@ importlib.import_module` / `holder.im = importlib.import_module` 按
 getattr 经下标绑定取得（`d["g"] = getattr` 后 `d["g"] (importlib,
 "import_module") (...)`）同样还原。函数 / 类名与函数 / Lambda 参数
 进 `bound_names`（方法内 `self` 被重绑即按“已有含义”处理）。
+字符串常量传播（ADR-504，ADR-501 同款设计搬到分层门禁）：简单赋值
+`k = "import_module"` 把 `k` 记为字符串常量，下标键 / getattr 成员名是
+该名字时按记录值判定（`getattr(importlib, k)(...)` / `getattr(self, k)(...)`
+（`k` 是属性绑定名）/ `d[k] (...)` / `d[k] = …` / `b[k] (...)`（模块别名
+下标形）与字面量同款；成员名是常量但不是导入函数名时不管，如
+`getattr(importlib, k)`，`k = "metadata"`）；重绑为别的字符串 / 非字符串 /
+`del` 时清除该名字的常量记录；常量只认直接字面量赋值，名字链（`j = k`）
+不传播；动态导入首参（目标模块名）仍不走常量传播。
 动态执行面门禁（ADR-499，口径扩展 ADR-500、ADR-501、ADR-502）与分层门禁并列、规则各自独立：
 `scripts/check_dynamic_exec.py` 以 AST 静态扫描锁死生产代码里的
 `eval` / `exec` / `compile` 三形态执行调用（裸名、``builtins`` 属性形、
