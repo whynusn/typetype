@@ -20,7 +20,7 @@ from ..utils.logger import log_info, log_warning
 from .base_worker import BaseWorker
 
 if TYPE_CHECKING:
-    from ..integration.update_checker import UpdateInfo
+    from ..models.dto.update_info import UpdateInfo
 
 
 class UpdateWorkerSignals(QObject):

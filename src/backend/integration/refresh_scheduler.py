@@ -10,12 +10,12 @@ from typing import TYPE_CHECKING
 from ..utils.logger import log_warning
 
 if TYPE_CHECKING:
-    from ..application.services.snapshot_catalog_service import SnapshotCatalogService
+    from ..ports.scheduled_refresh_sink import ScheduledRefreshSink
 
 
 class RefreshScheduler:
     def __init__(
-        self, service: "SnapshotCatalogService", interval_ms: int = 60_000
+        self, service: "ScheduledRefreshSink", interval_ms: int = 60_000
     ) -> None:
         self._service = service
         self._interval_ms = max(1000, interval_ms)

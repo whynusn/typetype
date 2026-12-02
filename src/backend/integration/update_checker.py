@@ -23,7 +23,6 @@ import hashlib
 import json
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -31,6 +30,7 @@ import httpx
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
+from ..models.dto.update_info import UpdateInfo
 from ..utils.logger import log_info, log_warning
 from ..version import APP_VERSION
 from .ott_normalization import redact_url
@@ -88,21 +88,6 @@ UPDATE_PUBKEY = "6ec026104d99919fdb050537d69ea4a6b71993ce124906437aeb4abc1335d16
 
 # 单次下载默认 chunk 大小（流式写盘 + 增量 sha256）。
 _DOWNLOAD_CHUNK_SIZE = 65536
-
-
-@dataclass
-class UpdateInfo:
-    """更新检查结果。
-
-    ``assets`` 为 dict 列表，每条含 ``name`` / ``url`` / ``sha256``。
-    GitHub API 不返回资产 sha256 时该字段为空串，调用方需从已验签
-    manifest 补全后再下载（下载强制校验 sha256）。
-    """
-
-    version: str
-    assets: list[dict]
-    source: str  # "github_api" | "manifest"
-    release_notes: str = ""
 
 
 def _parse_version(value: str) -> tuple[tuple[int, int, int], list[str] | None]:
