@@ -412,7 +412,7 @@ importlib.import_module` / `holder.im = importlib.import_module` 按
 （`d["import_module"] ("backend.integration.x")`，未绑定）与未解析的
 属性形同款按站点收口。嵌套属性基（`self.obj.im`）与非常量下标键
 （`d[k] ("backend.integration.x")`）不在口径内，运行时门禁兜底。
-动态执行面门禁（ADR-499）与分层门禁并列、规则各自独立：
+动态执行面门禁（ADR-499，口径扩展 ADR-500）与分层门禁并列、规则各自独立：
 `scripts/check_dynamic_exec.py` 以 AST 静态扫描锁死生产代码里的
 `eval` / `exec` / `compile` 三形态执行调用（裸名、``builtins`` 属性形、
 别名还原、`getattr(builtins, "eval" | "exec" | "compile")` 即时调用形、
@@ -422,6 +422,19 @@ importlib.import_module` / `holder.im = importlib.import_module` 按
 包围函数限定名 + 调用种类），未登记即违规；今天全仓只有沙箱 runner
 的 `run_script` 内 `compile` + `exec` 两处（用户脚本执行入口，先经
 `script_safety` AST 检查、再进独立子进程受限 globals 执行）。
+属性 / 下标绑定（ADR-500，ADR-498 同款）同样按绑定还原后判定：
+`self.ev = eval` 后 `self.ev(...)`、`d["ev"] = eval` 后
+`d["ev"] (...)`、链式 `ev2 = self.ev` / `ev2 = d["ev"]`、
+`getattr(self, "ev") (...)`（成员名是属性绑定名）与
+`self.g(builtins, "eval") (...)`（`self.g` 绑定为 getattr 本身）均与
+名字别名同一规则判定；未绑定的下标字面量形
+（`d["eval"] (...)`，未绑定）按站点收口，未绑定的属性形
+（`obj.eval(...)`，属性名是方法名）不管；Lambda / 函数定义的参数名
+在各自作用域内遮蔽同名 builtin（裸名调用才遮蔽，属性 / 下标绑定
+不受 `self` 参数影响）。基名本身被重绑时清掉该基的全部属性 / 下标
+绑定，属性 / 下标重绑为非执行值时只清该键，下标键非常量时清掉该基的
+全部下标绑定。跨基名不还原（`self.ev` 的绑定不用在 `h.ev` 上）、
+嵌套属性基（`self.obj.ev`）与双重嵌套 getattr 即时调用形不在口径内。
 `__import__` / `import_module` 仍归分层门禁，本门禁不重复判定。执行调用
 不走 `find_spec`，没有运行时兜底——静态门禁是执行面的唯一防线。CI 的
 `layering` job 同步跑本脚本。裸包导入

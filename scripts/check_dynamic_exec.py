@@ -1,18 +1,20 @@
-"""生产代码动态执行面静态门禁（ADR-499）。
+"""生产代码动态执行面静态门禁（ADR-499，口径扩展 ADR-500）。
 
 对 ``src/backend`` + 仓根 ``main.py`` 做 AST 静态扫描，断言生产代码里
 不存在未登记的动态代码执行调用——``eval`` / ``exec`` / ``compile``
 三形态（裸名、``builtins`` 属性形、别名还原、``getattr(builtins,
 \"eval\" | \"exec\" | \"compile\")`` 即时调用形、``__builtins__``
-下标 / 属性形）。只判定“执行调用”，不判定“取得引用”：``x = eval``
+下标 / 属性形、属性 / 下标绑定还原、``getattr`` 经属性取得）。
+只判定“执行调用”，不判定“取得引用”：``x = eval``
 （不调用）、``ev = builtins.exec``（只绑定）不管，调用时才报。
 
 用法：
   python3 scripts/check_dynamic_exec.py [--root DIR]
 
 退出码：0 = 无违规；1 = 有违规（逐条打印 ``文件:行: 动态执行调用``）。
-``tests/test_adr499_dynamic_exec_gate.py`` 以合成小树单测本规则，
-并对真实 ``src/backend`` 树跑一次全量断言。
+``tests/test_adr499_dynamic_exec_gate.py`` 与
+``tests/test_adr500_dynamic_exec_attr_subscript.py`` 以合成小树单测
+本规则，并对真实 ``src/backend`` 树跑一次全量断言。
 
 判定口径（与分层门禁 ADR-491/498 的三分法同源，但只管执行面、不管
 导入面；``__import__`` / ``import_module`` 仍归
@@ -34,11 +36,30 @@
   静态不可见，不报（已知局限，见下）。
 - 下标形：``__builtins__[\"eval\"](...)``（键须是字符串字面量且属于
   三形态；键非常量不报）。
+- 属性 / 下标绑定还原（ADR-500，ADR-498 同款）：``self.ev = eval``
+  后 ``self.ev(...)``、``d[\"ev\"] = eval`` 后 ``d[\"ev\"](...)`` 与
+  名字别名同一规则判定；链式 ``ev2 = self.ev`` / ``ev2 = d[\"ev\"]``
+  经名字绑定还原；``getattr(self, \"ev\")(...)``（成员名是属性绑定名）
+  与 ``self.g(builtins, \"eval\")(...)``（``self.g = getattr``，getattr
+  经属性取得）同样还原；未绑定的下标字面量形 ``d[\"eval\"](...)``
+  按站点收口（报违规，须登记）。未绑定的属性形 ``obj.eval(...)``
+  不管——属性名是方法名（``dialog.exec()`` 同款），只有绑定过的
+  属性名才按执行面判定，与分层门禁 ADR-498 的未解析属性形处理不同。
+- 参数遮蔽（ADR-500）：Lambda / 函数定义的参数名在各自作用域内
+  遮蔽同名 builtin（``lambda eval: eval(...)`` / ``def f(eval):
+  return eval(...)`` 调的是参数，不报）；遮蔽只作用于裸名调用，
+  属性 / 下标绑定仍按全文件收集判定（ADR-495 同款近似口径——方法内
+  ``self.ev(...)`` 的基名 ``self`` 本身就是参数，参数遮蔽若作用于
+  属性基会使该形态整体失效，故不作用）。
 - 绑定收集按源码顺序进行：后绑覆盖先绑，重绑为非执行值时清除绑定
   （``ev = print`` 之后 ``ev(...)`` 不再是动态执行；``def eval(): ...``
   定义同名函数后同文件内的 ``eval(...)`` 调用的是本地函数，不报）。
   ``for`` / ``with`` / 海象目标：可迭代对象 / 上下文表达式是元组 /
-  列表字面量时逐项对齐绑定，否则清空目标内名字（ADR-497 同款）。
+  列表字面量时逐项对齐绑定，否则清空目标内名字（ADR-497 同款；
+  ``for`` 目标按 ADR-498 同款 ``_bind_for_target``：元组目标取首个
+  元素逐项绑定）。基名本身被重绑时清掉该基的全部属性 / 下标绑定；
+  属性 / 下标被重绑为非执行值时只清该键；下标键非常量时清掉该基的
+  全部下标绑定（ADR-498 同款）。
 - 与三形态无关的调用不管：``dialog.exec()``（Qt 对话框方法）、
   ``re.compile(...)`` / ``obj.compile(...)``（属性基名不是 builtins）、
   ``getattr(obj, \"eval\")``（基名不是 builtins）、
@@ -51,16 +72,22 @@
 ``compile`` + ``exec``）：那是用户脚本的执行入口，脚本源码先经
 ``ott_sdk/script_safety.py`` 的 AST 检查（``ott_script_client.py``
 调用 ``validate_script_source``），再进独立子进程、受限 globals
-执行——不是生产代码的任意动态执行。
+执行——不是生产代码的任意动态执行。调用种类按形态编码：裸名 / 别名
+还原后是 "eval" | "exec" | "compile"；builtins 属性形是
+"builtins.eval" 等；属性绑定形是 "attr:eval" 等；下标绑定 / 未绑定
+下标字面量形是 "subscript:eval" 等；getattr 即时调用形是
+"getattr-builtins:eval"（经 builtins 解析）或 "getattr-attr:eval"
+（经属性绑定解析）；``__builtins__`` 下标形是
+"__builtins__['eval']" 等（repr 形式）。
 
-不在口径内（已知局限，见 ADR-499）：
-- 属性 / 下标目标绑定（``self.ev = eval`` 后 ``self.ev(...)``）：
-  沿用 ADR-498 之前的名字绑定口径，不建属性 / 下标表。
-- ``getattr(<基>, <非常量>)(...)``、``getattr`` 经属性取得
-  （``self.g(builtins, \"eval\")``）、经其他模块属性取得的执行函数
-  （``mod.holder.ev``）。
-- Lambda 参数遮蔽（``lambda eval: eval(...)``）：收集是全文件单趟，
-  不区分同名局部变量（ADR-495 同款近似口径）。
+不在口径内（已知局限，见 ADR-500）：
+- ``getattr(<基>, <非常量>)(...)``（成员名不可见）、经其他模块属性
+  取得的执行函数（``mod.holder.ev``）、嵌套属性基（``self.obj.ev``）、
+  非常量下标键（``d[k](...)``）、双重嵌套 getattr 即时调用形
+  （``getattr(self, \"g\")(builtins, \"eval\")(...)``，ADR-498 同款
+  未覆盖的组合形态）。
+- 推导式 / ``for`` / ``with`` 目标内的同名局部变量遮蔽（只处理
+  Lambda / 函数定义的参数遮蔽）。
 - ``tests/`` 与 ``tools/`` 不在门禁内（ADR-491 同款口径）；QML 侧
   的 ``eval`` 不在门禁内，仍靠 ``ui_probe`` 静态规则。
 """
@@ -77,8 +104,10 @@ DANGEROUS: frozenset[str] = frozenset({"eval", "exec", "compile"})
 
 # 登记制白名单：键 =（仓库根相对路径，包围函数限定名，调用种类）。
 # 调用种类：裸名 / 别名还原后是 "eval" | "exec" | "compile"；
-# builtins 属性形是 "builtins.eval" 等；getattr 即时调用形是
-# "getattr-builtins:eval" 等；__builtins__ 下标形是
+# builtins 属性形是 "builtins.eval" 等；属性绑定形是 "attr:eval" 等；
+# 下标绑定 / 未绑定下标字面量形是 "subscript:eval" 等；getattr 即时
+# 调用形是 "getattr-builtins:eval"（经 builtins 解析）或
+# "getattr-attr:eval"（经属性绑定解析）；__builtins__ 下标形是
 # "__builtins__['eval']" 等（repr 形式）。
 DYNAMIC_EXEC_ALLOWLIST: dict[tuple[str, str, str], str] = {
     (
@@ -118,6 +147,9 @@ class _Bindings:
     "__builtins__"，含 import 别名）。
     getattr_names：解析到 builtin getattr 的名字（默认 "getattr"，含
     别名）。
+    attr_bindings：（基名，属性名）-> 解析到的值（危险种类 /
+    "builtins" / "getattr"，ADR-500，ADR-498 同款）。
+    sub_bindings：（基名，常量键）-> 解析到的值（同上，ADR-500）。
     """
 
     exec_names: dict[str, str] = field(
@@ -127,6 +159,8 @@ class _Bindings:
         default_factory=lambda: {"builtins", "__builtins__"}
     )
     getattr_names: set[str] = field(default_factory=lambda: {"getattr"})
+    attr_bindings: dict[tuple[str, str], str] = field(default_factory=dict)
+    sub_bindings: dict[tuple[str, str], str] = field(default_factory=dict)
 
 
 def _is_builtins_name(node: ast.AST, bindings: _Bindings) -> bool:
@@ -145,46 +179,129 @@ def _resolve_value(node: ast.AST, bindings: _Bindings) -> str | None:
             return "getattr"
         return None
     if isinstance(node, ast.Attribute):
+        if isinstance(node.value, ast.Name):
+            hit = bindings.attr_bindings.get((node.value.id, node.attr))
+            if hit is not None:
+                return hit
         if _is_builtins_name(node.value, bindings):
             if node.attr in DANGEROUS:
                 return node.attr
             if node.attr == "getattr":
                 return "getattr"
         return None
+    if isinstance(node, ast.Subscript):
+        if (
+            isinstance(node.value, ast.Name)
+            and isinstance(node.slice, ast.Constant)
+            and isinstance(node.slice.value, str)
+        ):
+            hit = bindings.sub_bindings.get((node.value.id, node.slice.value))
+            if hit is not None:
+                return hit
+            if node.value.id == "__builtins__" and node.slice.value in DANGEROUS:
+                return str(node.slice.value)
+        return None
     if isinstance(node, ast.Call):
-        # getattr(builtins, "<危险名>") 的返回值就是该危险可调用对象。
-        return _resolve_getattr_call(node, bindings)
+        # getattr(builtins, "<危险名>") 的返回值就是该危险可调用对象；
+        # getattr(self, "<属性绑定名>") 同款（ADR-500）。
+        resolved = _resolve_getattr_call(node, bindings)
+        if resolved is None:
+            return None
+        return resolved[0]
     return None
 
 
-def _resolve_getattr_call(node: ast.Call, bindings: _Bindings) -> str | None:
-    """``getattr(<builtins>, \"<危险名>\")`` -> 危险种类；其余 None。"""
-    func = node.func
+def _is_getattr_expr(func: ast.AST, bindings: _Bindings) -> bool:
+    """调用的 func 是否为 ``getattr``（原名 / 别名 / 属性形 / 下标形）。
+
+    覆盖裸 ``getattr``、``from builtins import getattr as g`` /
+    ``g = getattr`` / ``g = builtins.getattr`` 后的别名 ``g``、
+    ``builtins.getattr`` / ``b.getattr``（``b`` 为 builtins 模块别名）
+    属性形，以及属性 / 下标绑定形态（ADR-500）：``self.g = getattr``
+    后 ``self.g(…)``、``d["g"] = getattr`` 后 ``d["g"](…)`` 同样认。
+    """
     if isinstance(func, ast.Name):
-        if func.id not in bindings.getattr_names:
-            return None
-    elif isinstance(func, ast.Attribute):
-        if not (_is_builtins_name(func.value, bindings) and func.attr == "getattr"):
-            return None
-    else:
+        return func.id in bindings.getattr_names
+    if isinstance(func, ast.Attribute):
+        if _is_builtins_name(func.value, bindings) and func.attr == "getattr":
+            return True
+        if isinstance(func.value, ast.Name):
+            return bindings.attr_bindings.get((func.value.id, func.attr)) == "getattr"
+        return False
+    if isinstance(func, ast.Subscript):
+        if (
+            isinstance(func.value, ast.Name)
+            and isinstance(func.slice, ast.Constant)
+            and isinstance(func.slice.value, str)
+        ):
+            return (
+                bindings.sub_bindings.get((func.value.id, func.slice.value))
+                == "getattr"
+            )
+        return False
+    return False
+
+
+def _resolve_getattr_call(
+    node: ast.Call, bindings: _Bindings
+) -> tuple[str, str] | None:
+    """``getattr(<基>, \"<成员>\")`` -> （危险种类 / "getattr"，解析路径）。
+
+    解析路径 "builtins"：基是 builtins 模块名、成员是危险名字面量
+    （或 "getattr" 本身）；"attr"：成员名是属性绑定名（``self.ev``
+    绑定为危险函数 / ``self.g`` 绑定为 getattr，ADR-500）。成员名
+    非常量、基不是名字、两者皆不命中时返回 None。
+    """
+    if not _is_getattr_expr(node.func, bindings):
         return None
     if len(node.args) < 2:
         return None
-    if not _is_builtins_name(node.args[0], bindings):
+    target, member = node.args[0], node.args[1]
+    if not isinstance(target, ast.Name):
         return None
-    member = node.args[1]
-    if isinstance(member, ast.Constant) and member.value in DANGEROUS:
-        return str(member.value)
+    if not (isinstance(member, ast.Constant) and isinstance(member.value, str)):
+        return None
+    hit = bindings.attr_bindings.get((target.id, member.value))
+    if hit is not None:
+        if hit in DANGEROUS:
+            return (hit, "attr")
+        if hit == "getattr":
+            return ("getattr", "attr")
+        return None
+    if not _is_builtins_name(target, bindings):
+        return None
+    if member.value in DANGEROUS:
+        return (str(member.value), "builtins")
+    if member.value == "getattr":
+        return ("getattr", "builtins")
     return None
 
 
 class _DynamicExecAliasCollector(ast.NodeVisitor):
-    """收集名字 -> 危险种类 / builtins / getattr 的绑定（单名目标）。"""
+    """收集名字 / 属性 / 下标 -> 危险种类 / builtins / getattr 的绑定。
+
+    名字绑定（单名目标 + 解包 / for / with / 海象）与属性绑定
+    （（基名，属性名），ADR-500）/ 下标绑定（（基名，常量键），ADR-500）
+    走同一趟源码顺序遍历，后绑覆盖先绑，重绑为非执行值时清除绑定；
+    基名本身被重绑时清掉该基的全部属性 / 下标绑定。
+    """
 
     def __init__(self) -> None:
         self.bindings = _Bindings()
 
     # -- 绑定目标 ----------------------------------------------------
+
+    def _drop_base_bindings(self, name: str) -> None:
+        """清掉以 ``name`` 为基的全部属性 / 下标绑定（基名本身被重绑）。"""
+        for key in [k for k in self.bindings.attr_bindings if k[0] == name]:
+            del self.bindings.attr_bindings[key]
+        for key in [k for k in self.bindings.sub_bindings if k[0] == name]:
+            del self.bindings.sub_bindings[key]
+
+    def _drop_sub_bindings(self, name: str) -> None:
+        """清掉以 ``name`` 为基的全部下标绑定（下标键非常量，键不可见）。"""
+        for key in [k for k in self.bindings.sub_bindings if k[0] == name]:
+            del self.bindings.sub_bindings[key]
 
     def _bind_name(self, name: str, value: ast.AST | None) -> None:
         resolved = _resolve_value(value, self.bindings) if value is not None else None
@@ -204,6 +321,8 @@ class _DynamicExecAliasCollector(ast.NodeVisitor):
             self.bindings.getattr_names.add(name)
         elif name in self.bindings.getattr_names and name != "getattr":
             self.bindings.getattr_names.discard(name)
+        # 基名本身被重绑：旧对象上的属性 / 下标绑定全部失效。
+        self._drop_base_bindings(name)
 
     def _clear_name(self, name: str) -> None:
         self.bindings.exec_names.pop(name, None)
@@ -211,10 +330,53 @@ class _DynamicExecAliasCollector(ast.NodeVisitor):
             self.bindings.builtins_names.discard(name)
         if name != "getattr":
             self.bindings.getattr_names.discard(name)
+        self._drop_base_bindings(name)
+
+    def _bind_attribute_target(self, target: ast.Attribute, value: ast.AST) -> None:
+        """属性目标 ``<基名>.<属性> = <右值>`` 的绑定（ADR-500，ADR-498 同款）。
+
+        基须是单名（``self`` / ``holder``）；嵌套属性基
+        （``self.obj.ev``）不在口径内。右值可还原为危险种类 /
+        builtins / getattr 时登记（基名，属性名），否则只清该键。
+        """
+        if not isinstance(target.value, ast.Name):
+            return
+        key = (target.value.id, target.attr)
+        resolved = _resolve_value(value, self.bindings)
+        if resolved is not None:
+            self.bindings.attr_bindings[key] = resolved
+        else:
+            self.bindings.attr_bindings.pop(key, None)
+
+    def _bind_subscript_target(self, target: ast.Subscript, value: ast.AST) -> None:
+        """下标目标 ``<基名>[\"<键>\"] = <右值>`` 的绑定（ADR-500，ADR-498 同款）。
+
+        基须是单名、键须是字符串常量；键非常量时该基的下标绑定全部
+        失效（键不可见，沿用重绑清除口径）。右值可还原为危险种类 /
+        builtins / getattr 时登记（基名，键），否则只清该键。
+        """
+        if not isinstance(target.value, ast.Name):
+            return
+        if not (
+            isinstance(target.slice, ast.Constant)
+            and isinstance(target.slice.value, str)
+        ):
+            self._drop_sub_bindings(target.value.id)
+            return
+        key = (target.value.id, target.slice.value)
+        resolved = _resolve_value(value, self.bindings)
+        if resolved is not None:
+            self.bindings.sub_bindings[key] = resolved
+        else:
+            self.bindings.sub_bindings.pop(key, None)
 
     def _bind_target(self, target: ast.AST, value: ast.AST | None) -> None:
         if isinstance(target, ast.Name):
             self._bind_name(target.id, value)
+        elif isinstance(target, ast.Attribute):
+            self._bind_attribute_target(target, value)
+        elif isinstance(target, ast.Subscript):
+            self._bind_subscript_target(target, value)
         elif isinstance(target, (ast.Tuple, ast.List)):
             # 解包：右值是元组 / 列表字面量时逐项对齐，否则清空。
             if isinstance(value, (ast.Tuple, ast.List)) and len(value.elts) == len(
@@ -227,11 +389,24 @@ class _DynamicExecAliasCollector(ast.NodeVisitor):
                     self._bind_target(elt_target, None)
         elif isinstance(target, ast.Starred):
             self._bind_target(target.value, None)
-        # 属性 / 下标目标不在口径内（ADR-499 已知局限）：不建表、不清除。
+        # 其余目标形态：不在口径内。
 
     def _clear_target(self, target: ast.AST) -> None:
         if isinstance(target, ast.Name):
             self._clear_name(target.id)
+        elif isinstance(target, ast.Attribute):
+            if isinstance(target.value, ast.Name):
+                self.bindings.attr_bindings.pop((target.value.id, target.attr), None)
+        elif isinstance(target, ast.Subscript):
+            if isinstance(target.value, ast.Name):
+                if isinstance(target.slice, ast.Constant) and isinstance(
+                    target.slice.value, str
+                ):
+                    self.bindings.sub_bindings.pop(
+                        (target.value.id, target.slice.value), None
+                    )
+                else:
+                    self._drop_sub_bindings(target.value.id)
         elif isinstance(target, (ast.Tuple, ast.List)):
             for elt in target.elts:
                 self._clear_target(elt)
@@ -278,14 +453,37 @@ class _DynamicExecAliasCollector(ast.NodeVisitor):
         self._bind_target(node.target, node.value)
         self.generic_visit(node)
 
-    def visit_For(self, node: ast.For) -> None:
-        if isinstance(node.iter, (ast.Tuple, ast.List)):
-            if len(node.iter.elts) == 1 and isinstance(node.target, ast.Name):
-                self._bind_name(node.target.id, node.iter.elts[0])
-            else:
-                self._bind_target(node.target, node.iter)
+    def _bind_for_target(self, target: ast.AST, iter_node: ast.AST) -> None:
+        """``for <目标> in <可迭代对象>`` 的绑定（ADR-500，ADR-498 同款）。
+
+        可迭代对象是元组 / 列表字面量时按位置绑定：单名 / 属性 /
+        下标目标只认单元素可迭代对象（元素即一次迭代值）；元组 /
+        列表目标在每个元素都是等长元组 / 列表字面量时按首个元素逐项
+        绑定（复用 ``_bind_target`` 的解包规则）；其余形态清空目标
+        内全部名字（元素不可见，沿用重绑清除口径）。
+        """
+        if (
+            isinstance(target, (ast.Name, ast.Attribute, ast.Subscript))
+            and isinstance(iter_node, (ast.Tuple, ast.List))
+            and len(iter_node.elts) == 1
+        ):
+            self._bind_target(target, iter_node.elts[0])
+        elif (
+            isinstance(target, (ast.Tuple, ast.List))
+            and isinstance(iter_node, (ast.Tuple, ast.List))
+            and iter_node.elts
+            and all(
+                isinstance(elt, (ast.Tuple, ast.List))
+                and len(elt.elts) == len(target.elts)
+                for elt in iter_node.elts
+            )
+        ):
+            self._bind_target(target, iter_node.elts[0])
         else:
-            self._clear_target(node.target)
+            self._clear_target(target)
+
+    def visit_For(self, node: ast.For) -> None:
+        self._bind_for_target(node.target, node.iter)
         self.generic_visit(node)
 
     def visit_AsyncFor(self, node: ast.AsyncFor) -> None:
@@ -327,6 +525,21 @@ def _collect_bindings(tree: ast.AST) -> _Bindings:
     return collector.bindings
 
 
+def _arg_names(arguments: ast.arguments) -> set[str]:
+    """``ast.arguments`` 里的全部参数名（位置 / kwonly / *args / **kwargs）。"""
+    names = {
+        arg.arg
+        for arg in list(arguments.posonlyargs)
+        + list(arguments.args)
+        + list(arguments.kwonlyargs)
+    }
+    if arguments.vararg is not None:
+        names.add(arguments.vararg.arg)
+    if arguments.kwarg is not None:
+        names.add(arguments.kwarg.arg)
+    return names
+
+
 class _DynamicExecVisitor(ast.NodeVisitor):
     """扫描调用点：三形态执行调用未登记即违规。"""
 
@@ -334,48 +547,95 @@ class _DynamicExecVisitor(ast.NodeVisitor):
         self.rel = rel
         self.bindings = bindings
         self.scope: list[str] = []
+        self._shadows: list[set[str]] = []
         self.violations: list[Violation] = []
 
-    def _visit_scoped(self, node: ast.AST, name: str) -> None:
+    def _is_shadowed(self, name: str) -> bool:
+        """名字是否被某层 Lambda / 函数定义的参数遮蔽（ADR-500）。
+
+        只作用于裸名调用：参数在各自作用域内遮蔽同名 builtin。
+        属性 / 下标绑定不走这条——方法内 ``self.ev(...)`` 的基名
+        ``self`` 本身就是参数，遮蔽若作用于属性基会使该形态整体
+        失效（ADR-495 同款近似口径，见模块 docstring）。
+        """
+        return any(name in shadow for shadow in self._shadows)
+
+    def _visit_scoped(
+        self, node: ast.AST, name: str, shadow_names: set[str] | None = None
+    ) -> None:
         self.scope.append(name)
+        if shadow_names:
+            self._shadows.append(shadow_names)
         self.generic_visit(node)
+        if shadow_names:
+            self._shadows.pop()
         self.scope.pop()
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self._visit_scoped(node, node.name)
+        self._visit_scoped(node, node.name, _arg_names(node.args))
 
     def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
-        self._visit_scoped(node, node.name)
+        self._visit_scoped(node, node.name, _arg_names(node.args))
 
     def visit_ClassDef(self, node: ast.ClassDef) -> None:
         self._visit_scoped(node, node.name)
+
+    def visit_Lambda(self, node: ast.Lambda) -> None:
+        self._shadows.append(_arg_names(node.args))
+        self.generic_visit(node)
+        self._shadows.pop()
 
     def _call_kind(self, node: ast.Call) -> str | None:
         """调用点的危险种类；与执行面无关返回 None。"""
         func = node.func
         if isinstance(func, ast.Name):
+            if self._is_shadowed(func.id):
+                return None
             return self.bindings.exec_names.get(func.id)
         if isinstance(func, ast.Attribute):
+            if isinstance(func.value, ast.Name):
+                hit = self.bindings.attr_bindings.get((func.value.id, func.attr))
+                if hit is not None:
+                    if hit in DANGEROUS:
+                        return f"attr:{hit}"
+                    return None
             if _is_builtins_name(func.value, self.bindings):
                 if func.attr in DANGEROUS:
                     return f"builtins.{func.attr}"
             return None
         if isinstance(func, ast.Subscript):
-            # __builtins__["eval"](...)：下标键须是字符串字面量。
+            # 下标调用形：已绑定的下标名按表还原；__builtins__ 下标形
+            # 按原规则；未绑定的下标字面量形（键是危险名）按站点收口。
             if (
                 isinstance(func.value, ast.Name)
-                and func.value.id == "__builtins__"
                 and isinstance(func.slice, ast.Constant)
-                and func.slice.value in DANGEROUS
+                and isinstance(func.slice.value, str)
             ):
-                return f"__builtins__[{func.slice.value!r}]"
+                hit = self.bindings.sub_bindings.get((func.value.id, func.slice.value))
+                if hit is not None:
+                    if hit in DANGEROUS:
+                        return f"subscript:{hit}"
+                    return None
+                if func.value.id == "__builtins__" and func.slice.value in DANGEROUS:
+                    return f"__builtins__[{func.slice.value!r}]"
+                if func.slice.value in DANGEROUS:
+                    return f"subscript:{func.slice.value}"
             return None
         if isinstance(func, ast.Call):
-            # getattr(builtins, "<危险名>")(...) 即时调用形。
-            kind = _resolve_getattr_call(func, self.bindings)
-            if kind is not None:
-                return f"getattr-builtins:{kind}"
-            return None
+            # getattr 即时调用形：经 builtins 解析为
+            # "getattr-builtins:<种类>"，经属性绑定解析为
+            # "getattr-attr:<种类>"；解析为 getattr 本身的调用
+            # （如 getattr(builtins, "getattr")(...)）只是取 getattr，
+            # 不是执行调用。
+            resolved = _resolve_getattr_call(func, self.bindings)
+            if resolved is None:
+                return None
+            kind, form = resolved
+            if kind == "getattr":
+                return None
+            if form == "attr":
+                return f"getattr-attr:{kind}"
+            return f"getattr-builtins:{kind}"
         return None
 
     def visit_Call(self, node: ast.Call) -> None:
@@ -391,7 +651,7 @@ class _DynamicExecVisitor(ast.NodeVisitor):
                             f"动态执行调用 {kind}（{qualname or '<模块级>'}）："
                             "生产代码禁止 eval/exec/compile；如确需执行用户"
                             "脚本，登记 DYNAMIC_EXEC_ALLOWLIST 并说明理由"
-                            "（ADR-499）"
+                            "（ADR-500）"
                         ),
                     )
                 )
@@ -430,7 +690,7 @@ def check_tree(repo_root: Path) -> list[Violation]:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="检查 src/backend 动态执行面规则（ADR-499）。"
+        description="检查 src/backend 动态执行面规则（ADR-500）。"
     )
     parser.add_argument("--root", default=".", help="仓库根目录（默认当前目录）")
     args = parser.parse_args(argv)
@@ -439,9 +699,9 @@ def main(argv: list[str] | None = None) -> int:
     for violation in violations:
         print(violation)
     if violations:
-        print(f"动态执行面违规 {len(violations)} 条（ADR-499）")
+        print(f"动态执行面违规 {len(violations)} 条（ADR-500）")
         return 1
-    print("动态执行面规则通过（ADR-499）")
+    print("动态执行面规则通过（ADR-500）")
     return 0
 
 

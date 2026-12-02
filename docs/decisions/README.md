@@ -516,6 +516,7 @@
 | 497 | [剩余绑定形态动态导入口径扩展 — 分层门禁绑定盲区收口](./497-layering-remaining-binding-forms.md) | 2026-12-02 | accepted |
 | 498 | [属性/下标目标动态导入口径扩展 — 分层门禁属性/下标盲区收口](./498-layering-attribute-subscript-imports.md) | 2026-12-02 | accepted |
 | 499 | [生产代码动态执行面（eval/exec/compile）静态门禁 — 分层门禁链的执行面收口](./499-dynamic-exec-gate.md) | 2026-12-03 | accepted |
+| 500 | [生产代码动态执行面门禁口径扩展 — 属性/下标目标与 getattr 经属性取得盲区收口 + 参数遮蔽误报修正](./500-dynamic-exec-attr-subscript.md) | 2026-12-03 | accepted |
 
 ---
 
