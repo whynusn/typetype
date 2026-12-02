@@ -1,7 +1,8 @@
 """Bridge 架构修复后的注入与代理行为单测。
 
 - _restore_pending_progress 委托 TypingAdapter.restore_slice_progress 并清理自身瞬态
-- _make_ott_segment_provider 使用 container 注入的 OttSegmentProvider 实现类
+- _make_ott_segment_provider 使用 container 注入的 OttSegmentProviderFactory 实例
+- 未注入工厂时返回 None（ADR-483：懒加载默认实现兜底已删除）
 """
 
 from unittest.mock import MagicMock
@@ -53,35 +54,30 @@ class TestRestorePendingProgressDelegation:
         assert bridge._pending_restore_key == ""
 
 
-class TestMakeOttSegmentProviderInjection:
-    def test_uses_injected_class(self):
+class TestMakeOttSegmentProviderFactory:
+    def test_uses_injected_factory(self):
         calls = []
 
-        class FakeProvider:
-            def __init__(
+        class FakeFactory:
+            def create(
                 self, adapter, entry_id, revision_id, total_chars, source_segment_size
             ):
                 calls.append(
                     (adapter, entry_id, revision_id, total_chars, source_segment_size)
                 )
+                return object()
 
         bridge = Bridge.__new__(Bridge)
-        bridge._ott_segment_provider_cls = FakeProvider
+        bridge._ott_segment_provider_factory = FakeFactory()
         adapter = object()
 
         provider = bridge._make_ott_segment_provider(adapter, "e1", "r1", 123, 1000)
 
-        assert isinstance(provider, FakeProvider)
+        assert provider is not None
         assert calls == [(adapter, "e1", "r1", 123, 1000)]
 
-    def test_falls_back_to_default_class(self):
-        from src.backend.integration.ott_segment_provider import OttSegmentProvider
-
+    def test_no_factory_returns_none(self):
         bridge = Bridge.__new__(Bridge)
-        bridge._ott_segment_provider_cls = None
-        adapter = object()
+        bridge._ott_segment_provider_factory = None
 
-        provider = bridge._make_ott_segment_provider(adapter, "e1", "r1", 10, 5)
-
-        assert isinstance(provider, OttSegmentProvider)
-        assert provider.get_total_chars() == 10
+        assert bridge._make_ott_segment_provider(object(), "e1", "r1", 10, 5) is None

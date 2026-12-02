@@ -124,7 +124,7 @@ def bootstrap(argv: list[str] | None = None) -> AppRuntime:
         key_listener=adapters.key_listener,
         slice_metrics_prefs_usecase=SliceMetricsPrefsUseCase(slice_metrics_store),
         slice_progress_usecase=SliceProgressUseCase(text_slice_progress_store),
-        ott_segment_provider_cls=adapters.ott_segment_provider_cls,
+        ott_segment_provider_factory=adapters.ott_segment_provider_factory,
         update_adapter=adapters.update,
         open_library_view_state_store=open_library_view_state_store,
     )

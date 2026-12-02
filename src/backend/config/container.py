@@ -60,6 +60,7 @@ if TYPE_CHECKING:
     from ..integration.wenlai_provider import WenlaiProvider
     from ..integration.llm_text_provider import LlmTextProvider
     from ..ports.key_listener import KeyListener
+    from ..ports.ott_segment_provider_factory import OttSegmentProviderFactory
     from ..presentation.adapters.char_stats_adapter import CharStatsAdapter
     from ..presentation.adapters.font_adapter import FontAdapter
     from ..presentation.adapters.local_article_adapter import LocalArticleAdapter
@@ -144,8 +145,8 @@ class Adapters:
     registry: RegistryAdapter
     upload_text: UploadTextAdapter
     key_listener: KeyListener | None
-    # OttSegmentProvider 类（Bridge 分片会话用），container 装配一次、两处复用
-    ott_segment_provider_cls: type | None = None
+    # OttSegmentProvider 工厂（Bridge 分片会话用），container 装配一次、复用同一实现
+    ott_segment_provider_factory: "OttSegmentProviderFactory | None" = None
     # OTA 更新适配层（ADR-014）；并行 lane 未提供 update_checker 时为空
     update: "UpdateAdapter | None" = None
     # 常驻到期调度器（生命周期跟随 container，防 GC 后自动刷新失效）
@@ -401,7 +402,7 @@ def create_adapters(
     from ..integration.file_font_repository import FileFontRepository
     from ..integration.file_segment_provider import FileSegmentProvider
     from ..integration.in_memory_segment_provider import InMemorySegmentProvider
-    from ..integration.ott_segment_provider import OttSegmentProvider
+    from ..integration.ott_segment_provider_factory import OttSegmentProviderFactory
     from ..integration.system_identifier import SystemIdentifier
     from ..integration.key_listener_factory import create_key_listener
     from ..integration.global_key_listener import GlobalKeyListener
@@ -553,7 +554,7 @@ def create_adapters(
         registry=registry_adapter,
         upload_text=upload_text_adapter,
         key_listener=key_listener,
-        ott_segment_provider_cls=OttSegmentProvider,
+        ott_segment_provider_factory=OttSegmentProviderFactory(),
         update=update_adapter,
         scheduler=refresh_scheduler,
     )

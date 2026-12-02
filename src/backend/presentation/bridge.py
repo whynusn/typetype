@@ -24,6 +24,8 @@ from ..application.usecases.slice_progress_usecase import (
 
 if TYPE_CHECKING:
     from ..ports.key_listener import KeyListener
+    from ..ports.ott_segment_provider_factory import OttSegmentProviderFactory
+    from ..ports.text_segment_provider import TextSegmentProvider
     from ..application.gateways.typing_totals_gateway import TypingTotalsGateway
     from ..application.gateways.typing_history_gateway import TypingHistoryGateway
     from ..application.usecases.slice_metrics_prefs_usecase import (
@@ -302,7 +304,7 @@ class Bridge(QObject):
         key_listener: KeyListener | None = None,
         slice_metrics_prefs_usecase: "SliceMetricsPrefsUseCase | None" = None,
         slice_progress_usecase: "SliceProgressUseCase | None" = None,
-        ott_segment_provider_cls: "type | None" = None,
+        ott_segment_provider_factory: "OttSegmentProviderFactory | None" = None,
         update_adapter: "UpdateAdapter | None" = None,
         open_library_view_state_store: "ExpandedStateStore | None" = None,
     ):
@@ -328,8 +330,8 @@ class Bridge(QObject):
         self._key_listener = key_listener
         self._slice_metrics_prefs_usecase = slice_metrics_prefs_usecase
         self._slice_progress_usecase = slice_progress_usecase
-        # OttSegmentProvider 类由 container.py 装配注入（复用同一实现，参数每次实例化）
-        self._ott_segment_provider_cls = ott_segment_provider_cls
+        # OttSegmentProvider 工厂由 container.py 装配注入（复用同一实现，参数每次实例化）
+        self._ott_segment_provider_factory = ott_segment_provider_factory
         self._update_adapter = update_adapter
         self._update_available = False
         self._update_version = ""
@@ -2618,18 +2620,17 @@ class Bridge(QObject):
         revision_id: str,
         total_chars: int,
         source_segment_size: int,
-    ):
+    ) -> "TextSegmentProvider | None":
         """创建 OttSegmentProvider 实例。
 
-        实现类由 container.py 装配注入（`ott_segment_provider_cls`）；
-        直接构造（测试/独立使用）时懒加载默认实现兜底。
+        工厂由 container.py 装配注入（`ott_segment_provider_factory`）；
+        未注入时返回 None，调用方按“无法加载”处理——Bridge 不再直引
+        Integration 实现类（ADR-483），旧的懒加载兜底随之删除。
         """
-        provider_cls = self._ott_segment_provider_cls
-        if provider_cls is None:
-            from src.backend.integration.ott_segment_provider import OttSegmentProvider
-
-            provider_cls = OttSegmentProvider
-        return provider_cls(
+        factory = self._ott_segment_provider_factory
+        if factory is None:
+            return None
+        return factory.create(
             adapter,
             entry_id,
             revision_id,

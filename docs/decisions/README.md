@@ -499,6 +499,7 @@
 | 480 | [ADR 索引生成器入仓——`scripts/regen_adr_index.py` + CI `docs-index` 门禁](./480-adr-index-generator-in-repo.md) | 2026-12-02 | accepted |
 | 481 | [CI 触发分支扩展到 dev/overhaul](./481-ci-trigger-branches-dev-overhaul.md) | 2026-12-02 | accepted |
 | 482 | [分片指标偏好存储下沉到 Port + UseCase](./482-slice-metrics-prefs-sink.md) | 2026-12-02 | accepted |
+| 483 | [OttSegmentProvider 工厂下沉到 Port](./483-ott-segment-provider-factory.md) | 2026-12-02 | accepted |
 
 ---
 
