@@ -521,6 +521,7 @@
 | 502 | [生产代码动态执行面门禁跨基名别名还原](./502-cross-base-alias.md) | 2026-12-03 | accepted |
 | 503 | [分层门禁跨基名别名还原](./503-layering-cross-base-alias.md) | 2026-12-03 | accepted |
 | 504 | [分层门禁字符串常量传播](./504-layering-const-strings.md) | 2026-12-03 | accepted |
+| 505 | [分层门禁双重嵌套 getattr 即时调用形收口](./505-layering-nested-getattr.md) | 2026-12-03 | accepted |
 
 ---
 

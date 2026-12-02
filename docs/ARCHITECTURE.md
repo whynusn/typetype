@@ -430,6 +430,16 @@ getattr 经下标绑定取得（`d["g"] = getattr` 后 `d["g"] (importlib,
 `getattr(importlib, k)`，`k = "metadata"`）；重绑为别的字符串 / 非字符串 /
 `del` 时清除该名字的常量记录；常量只认直接字面量赋值，名字链（`j = k`）
 不传播；动态导入首参（目标模块名）仍不走常量传播。
+双重嵌套 getattr 即时调用形（ADR-505，ADR-501 同款 Call 形递归搬到分层
+门禁）：`getattr(self, "g")(importlib, "import_module")(...)`（`self.g =
+getattr`）/ `getattr(builtins, "getattr")(importlib, "import_module")(...)`
+与单层即时调用形同一规则判定（可判定字面量走边规则、其余走站点白名单）；
+getattr 别名 `g` / 属性形 `self.g` / 下标形 `d["g"]` / 常量形（内层成员名 /
+外层模块别名 / 外层成员名经常量）/ 三重嵌套（递归自带）同款；只取到 getattr
+本身的调用（`getattr(self, "g")(builtins, "getattr")`）不是动态导入，不管；
+赋值链（`im = getattr(self, "g")(importlib, "import_module")` 后 `im(...)`）
+同样还原。`getattr(f(), "g")(...)(...)` 的三重嵌套目标形（外层调用的目标
+不是名字）与 `self.g` 未绑定为 getattr 时的嵌套形不在口径内，运行时门禁兜底。
 动态执行面门禁（ADR-499，口径扩展 ADR-500、ADR-501、ADR-502）与分层门禁并列、规则各自独立：
 `scripts/check_dynamic_exec.py` 以 AST 静态扫描锁死生产代码里的
 `eval` / `exec` / `compile` 三形态执行调用（裸名、``builtins`` 属性形、

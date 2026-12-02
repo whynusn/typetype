@@ -29,7 +29,8 @@
 - 不在口径内（已知局限，见 ADR-504）：双重嵌套 getattr 即时调用形
   （``getattr(self, "g")(importlib, "import_module") (...)``，字面量与
   常量形同款 0 条——``_is_getattr_func`` 无 Call 分支，执行面 ADR-501
-  已收口，分层门禁待后续轮次）；嵌套属性基、经其他模块属性取得、
+  已收口，分层门禁待后续轮次）——已由 ADR-505 收口，本文件两则对照测试
+  已同步改为断言边违规；嵌套属性基、经其他模块属性取得、
   ``__builtins__`` 下标 / 属性形、常量名字链、函数参数同名遮蔽常量名
   （与门禁其余名字口径一致的全文件单趟近似）。
 
@@ -527,9 +528,9 @@ def test_subscript_bind_const_key_rebound_non_string_clean(tmp_path: Path) -> No
 # ── 不在口径内 / 不管 ───────────────────────────────────────────────
 
 
-def test_double_nested_getattr_const_clean(tmp_path: Path) -> None:
-    """双重嵌套 getattr 即时调用形不在口径内：``getattr(self, k)(importlib, "import_module")(...)``
-    （``k = "g"``，``self.g = getattr``）0 条——与字面量同款，见 ADR-504 已知局限。"""
+def test_double_nested_getattr_const_flagged(tmp_path: Path) -> None:
+    """双重嵌套 getattr 即时调用形已收口（ADR-505）：``getattr(self, k)(importlib, "import_module")(...)``
+    （``k = "g"``，``self.g = getattr``）报边违规——ADR-504 时不在口径内（0 条），本轮改为边 1 条。"""
     root = _write_tree(
         tmp_path,
         {
@@ -544,12 +545,12 @@ def test_double_nested_getattr_const_clean(tmp_path: Path) -> None:
                 """,
         },
     )
-    _clean(root)
+    _one_edge(root)
 
 
-def test_double_nested_getattr_literal_clean(tmp_path: Path) -> None:
-    """对照：字面量双重嵌套 getattr 即时调用形 ``getattr(self, "g")(...)(...)`` 同样 0 条
-    （``_is_getattr_func`` 无 Call 分支；常量形与字面量形口径一致）。"""
+def test_double_nested_getattr_literal_flagged(tmp_path: Path) -> None:
+    """对照：字面量双重嵌套 getattr 即时调用形 ``getattr(self, "g")(...)(...)`` 同样报边违规
+    （ADR-505 收口 ADR-504 的已知局限；常量形与字面量形口径一致）。"""
     root = _write_tree(
         tmp_path,
         {
@@ -563,7 +564,7 @@ def test_double_nested_getattr_literal_clean(tmp_path: Path) -> None:
                 """,
         },
     )
-    _clean(root)
+    _one_edge(root)
 
 
 def test_getattr_assignment_chain_flagged(tmp_path: Path) -> None:
@@ -720,7 +721,7 @@ def test_checker_cli_exit_codes_with_const_dirty_tree(tmp_path: Path) -> None:
         timeout=60,
     )
     assert good.returncode == 0, good.stdout + good.stderr
-    assert "分层规则通过（ADR-491/504）" in good.stdout
+    assert "分层规则通过（ADR-491/505）" in good.stdout
     root = _write_tree(
         tmp_path,
         {

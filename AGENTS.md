@@ -417,6 +417,36 @@ ADR-501 同款常量传播搬到分层门禁）——简单赋值字符串字面
 下标键经常量 4 处旧 0 新边、未绑定下标常量键 1 处旧 0 新站点；真实树新形态 0 处，
 登记表不用动）。
 
+### ⚠️ 双重嵌套 getattr 即时调用形动态导入须按递归还原判定
+
+**问题**：写 `self.g = getattr` 再调
+`getattr(self, "g")(importlib, "import_module")("backend.integration.x")`，
+静态门禁不报——外层调用的 func 本身是一次 getattr 调用，既不是裸名也不是
+属性形，边规则与站点检查双双够不着；
+`getattr(builtins, "getattr")(importlib, "import_module")("...")` 也一样：
+内层 `getattr(builtins, "getattr")` 的返回值就是 getattr 本身，但门禁只在
+成员名是导入函数名时才认种类。赋值链形态（`g2 = getattr(self, "g")` 后
+`g2(...)(...)`）早已在口径内，即时调用形只是少了中间赋值这一步。
+
+**正确做法**：动态导入三分法（`scripts/check_layering.py`，ADR-505，
+ADR-501 同款 Call 形递归搬到分层门禁）——`_is_getattr_func` 认 func 本身
+是一次返回 getattr 的 getattr 调用的形态（每层剥掉一层 Call，AST 严格变小，
+递归必终止），`_resolve_getattr_dynamic` 在成员名是 `"getattr"` 本身且基是
+builtins 原名或其一元组模块别名时返回 `"getattr"`；双重嵌套即时调用形与
+单层同规则判定（可判定字面量走边规则、成员名 / 目标不可解析与首参非常量
+走站点白名单；只取到 getattr 本身的调用不管；三重嵌套由递归自带）。getattr
+别名 `g` / 属性形 `self.g` / 下标形 `d["g"]` / 常量形（内层成员名 / 外层
+模块别名 / 外层成员名经常量）同款。`getattr(f(), "g")(...)(...)` 的三重
+嵌套目标形（外层调用的目标不是名字）与 `self.g` 未绑定为 getattr 时的嵌套形
+不在口径内，运行时门禁兜底（任何形态的动态导入在目标首次导入时都走
+`find_spec`）。
+
+**历史**：2026-12-03 ADR-505 收口 ADR-504 的已知局限（探针：双重嵌套
+9 处旧 0 新边、赋值链 2 处旧 0 新边、未解析嵌套形 3 处旧 0 新站点、
+合法层 / 成员名非导入 / 只取 getattr 本身各 1 处旧新均为 0 条、
+三重嵌套目标形等 3 处不在口径内新旧一致、builtins 别名 1 处旧 0 新边；
+真实树新形态 0 处，登记表不用动）。
+
 ### ⚠️ 生产代码动态执行调用（eval/exec/compile）须登记白名单
 
 **问题**：在生产代码里顺手写 `eval(...)` / `exec(...)` /

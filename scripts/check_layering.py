@@ -404,6 +404,10 @@ def _is_getattr_func(
     builtins 基别名）同款）。下标绑定形态（ADR-503，ADR-500 同款）：
     ``d["g"] = getattr`` 后 ``d["g"](…)`` 同样认。下标键可经字符串常量表
     解析（ADR-504）：``d[k]``，``k = "g"``，同款。
+    双重嵌套（ADR-505，ADR-501 同款 Call 形递归）：func 本身是一次返回
+    getattr 的 getattr 调用（``getattr(self, "g")`` /
+    ``getattr(builtins, "getattr")``）时同样认——每层剥掉一层 Call，
+    AST 严格变小，递归必终止。
     """
     if isinstance(func, ast.Name):
         return func.id == "getattr" or aliases.get(func.id) == (
@@ -444,6 +448,17 @@ def _is_getattr_func(
                     "getattr",
                 )
         return False
+    if isinstance(func, ast.Call):
+        # 双重嵌套（ADR-505）：func 本身是一次返回 getattr 的 getattr
+        # 调用，剥掉一层 Call 后仍是 getattr 调用即认；``_resolve_getattr_dynamic``
+        # 只在成员名是导入函数名时返回种类，成员名是 ``"getattr"`` 本身时
+        # 同样返回 ``"getattr"``（见该函数），故此处直接比对返回值。
+        return (
+            _resolve_getattr_dynamic(
+                func, aliases, attr_bindings, base_aliases, sub_bindings, const_strings
+            )
+            == "getattr"
+        )
     return False
 
 
@@ -461,7 +476,10 @@ def _resolve_getattr_dynamic(
     与 ``builtins.getattr`` / ``b.getattr`` 属性形。模块须是
     ``importlib`` / ``builtins`` 原名或其一元组别名（``il``），成员须是
     ``"import_module"`` / ``"__import__"`` 字符串字面量。返回成员名本身
-    （``"import_module"`` / ``"__import__"``）。
+    （``"import_module"`` / ``"__import__"``）。成员名是 ``"getattr"``
+    本身且基是 builtins 原名或其一元组模块别名时返回 ``"getattr"``
+    （ADR-505：``getattr(builtins, "getattr")`` 的返回值就是 getattr
+    本身，供双重嵌套的 Call 形递归判定；基不是 builtins 时不认）。
     属性绑定形态（ADR-498）：``getattr(self, "im")``（``self.im`` 绑定
     为动态导入）与 ``getattr(self, "g")``（``self.g`` 绑定为 getattr
     本身）同样还原——成员名是属性绑定名时按绑定表判定，不认模块名。
@@ -470,6 +488,10 @@ def _resolve_getattr_dynamic(
     （ADR-503，ADR-500 同款）：``d["g"] = getattr`` 后 ``d["g"](…)``
     同样认。成员名可经字符串常量表解析（ADR-504）：``getattr(importlib, k)``，
     ``k = "import_module"``，与字面量同款；成员名不可解析时不认。
+    双重嵌套（ADR-505）：``getattr(self, "g")`` / ``getattr(builtins,
+    "getattr")`` 返回 getattr 本身后立即调用（``…(importlib,
+    "import_module") (…)``），外层经 ``_is_getattr_func`` 的 Call 分支
+    还原为 getattr 调用，与单层即时调用形同一规则判定。
     """
     if not isinstance(node, ast.Call):
         return None
@@ -490,6 +512,18 @@ def _resolve_getattr_dynamic(
         if len(hit) == 2 and hit[1] in ("import_module", "__import__"):
             return hit[1]
         if hit == ("builtins", "getattr"):
+            return "getattr"
+        return None
+    if key == "getattr":
+        # 成员名是 getattr 本身（ADR-505）：基是 builtins 原名或其一元组
+        # 模块别名时返回 "getattr"——``getattr(builtins, "getattr")`` 的
+        # 返回值就是 getattr 本身，供双重嵌套的 Call 形递归判定；基不是
+        # builtins（如 ``getattr(importlib, "getattr")``，运行时即
+        # AttributeError）不认。
+        base = _resolve_base(target.id, base_aliases)
+        if base == "builtins":
+            return "getattr"
+        if aliases.get(base) == ("builtins",):
             return "getattr"
         return None
     if key not in ("import_module", "__import__"):
@@ -521,6 +555,11 @@ def _resolve_dynamic_expr(
     （``("builtins", "getattr")``，ADR-497）：裸名、已收集的 getattr
     别名、``builtins.getattr`` / ``b.getattr`` 属性形——供
     ``_resolve_getattr_dynamic`` 与赋值绑定（``g = getattr``）还原；
+    双重嵌套即时调用形（ADR-505）：``getattr(self, "g")(importlib,
+    "import_module")`` / ``getattr(builtins, "getattr")(importlib,
+    "import_module")`` 经 Call 分支递归还原为二元组；只取到 getattr
+    本身的调用（``getattr(self, "g")(builtins, "getattr")``）返回
+    ``("builtins", "getattr")``，不是动态导入。
     ``_resolve_dynamic_call`` 只把 ``import_module`` / ``__import__``
     当动态导入种类，``"getattr"`` 绝不充当边种类。返回元组与
     ``_collect_bindings`` 的绑定格式一致。
@@ -1121,7 +1160,9 @@ def _resolve_dynamic_call(
     ``h.g(importlib, "import_module")(...)``，ADR-503），以及字符串常量
     传播后的调用（``k = "import_module"`` 后 ``getattr(importlib, k)(...)`` /
     ``d[k](...)``（``d["im"]`` 已绑）/ ``b[k](...)``（模块别名下标形），
-    ADR-504）。未解析的
+    ADR-504），以及双重嵌套 getattr 即时调用形（``getattr(self, "g")
+    (importlib, "import_module")(...)`` / ``getattr(builtins, "getattr")
+    (importlib, "import_module")(...)``，ADR-505，ADR-501 同款 Call 形递归）。未解析的
     属性形（``foo.import_module(...)``，``foo`` 不是 importlib /
     builtins 及其别名）返回 None——目标不可判定，由站点检查按
     “未解析形态”收口，不由边规则判定。``getattr`` 本身的绑定
@@ -1160,7 +1201,10 @@ def _dynamic_import_literal(
     后的调用（``h = self`` 后 ``h.im("...")`` / ``d2 = d`` 后
     ``d2["im"]("...")`` / ``getattr(h, "im")("...")``，ADR-503），以及
     字符串常量传播后的调用（``k = "import_module"`` 后
-    ``getattr(importlib, k)("...")`` / ``d[k]("...")``，ADR-504）。
+    ``getattr(importlib, k)("...")`` / ``d[k]("...")``，ADR-504），以及
+    双重嵌套 getattr 即时调用形（``getattr(self, "g")(importlib,
+    "import_module")("...")`` / ``getattr(builtins, "getattr")(importlib,
+    "import_module")("...")``，ADR-505）。
     变量名参数不拦截：沙箱 runner 的受限 ``__import__(name, ...)`` 只
     接受变量名、只放行白名单模块——那是用户脚本的执行入口，不是
     backend 层间直引；变量名形态由站点白名单收口（ADR-494）。
@@ -1222,7 +1266,9 @@ def _is_dynamic_import_call(
     "import_module")(...)``，ADR-503）/ 字符串常量传播后的调用
     （``k = "import_module"`` 后 ``getattr(importlib, k)(...)`` /
     ``d[k](...)``（``d["im"]`` 已绑）/ ``b[k](...)``（模块别名下标形），
-    ADR-504）/ 任意属性形
+    ADR-504）/ 双重嵌套 getattr 即时调用形（``getattr(self, "g")
+    (importlib, "import_module")(...)`` / ``getattr(builtins, "getattr")
+    (importlib, "import_module")(...)``，ADR-505）/ 任意属性形
     ``*.import_module`` / ``*.​__import__`` / 未解析的下标形
     ``d["import_module"]`` / ``d["__import__"]``（ADR-498，与未解析
     属性形同款；键可经字符串常量表解析时同款，ADR-504：``d[k]``，
@@ -1285,8 +1331,9 @@ class _DynamicImportSiteVisitor(ast.NodeVisitor):
     包围的函数 / 异步函数 / 类名点号连接；模块顶层调用限定名为空串。
     “可判定字面量” = 调用可解析为动态导入（原名、别名、赋值别名、
     解包 / ``for`` / ``with`` / 海象绑定、getattr 形态或属性 / 下标
-    绑定形态或跨基名别名还原形态或字符串常量传播形态，
-    ADR-495/496/497/498/503/504）且首参是字符串字面量——只有这种
+    绑定形态或跨基名别名还原形态或字符串常量传播形态或双重嵌套 getattr
+    即时调用形，
+    ADR-495/496/497/498/503/504/505）且首参是字符串字面量——只有这种
     调用点走边规则判定，不计入站点；未解析的属性形、未解析的下标形
     与未解析的 getattr 形即使首参是字面量也不豁免（边规则判不了目标，
     须登记）。
@@ -1386,12 +1433,13 @@ def list_dynamic_import_sites(
 
 
 def check_dynamic_import_sites(repo_root: Path) -> list[Violation]:
-    """非字面量动态导入站点白名单检查（ADR-494/495/496/497/498/503）。
+    """非字面量动态导入站点白名单检查（ADR-494/495/496/497/498/503/504/505）。
 
     可判定字面量调用点不计入（目标可见，走边规则判定）；其余动态导入
     调用点——非字面量、别名非字面量、赋值别名非字面量、解包 / ``for`` /
     ``with`` / 海象绑定别名非字面量、getattr 别名非字面量、属性 / 下标
-    绑定别名非字面量、跨基名别名非字面量、未解析的属性形、未解析的下标
+    绑定别名非字面量、跨基名别名非字面量、双重嵌套 getattr 即时调用形
+    非字面量（ADR-505）、未解析的属性形、未解析的下标
     形与未解析的 getattr 形（字面量也不豁免，ADR-495/496/497/498/503/504）——必须登记在
     ``DYNAMIC_IMPORT_ALLOWLIST``，否则即违规。
     登记键含包围函数限定名——同一文件换个函数写动态导入同样报违规。
@@ -1471,8 +1519,8 @@ def check_tree(repo_root: Path) -> list[Violation]:
 
     含静态导入 / 字面量动态导入（含别名还原与赋值别名、getattr 形态、
     解包 / ``for`` / ``with`` / 海象绑定、getattr 别名、属性 / 下标
-    绑定与跨基名别名还原，ADR-495/496/497/498/503/504）的边违规（ADR-491/492）
-    与非字面量动态导入站点白名单违规（ADR-494/495/496/497/498/503）。
+    绑定与跨基名别名还原与双重嵌套 getattr 即时调用形，ADR-495/496/497/498/503/504/505）的边违规（ADR-491/492）
+    与非字面量动态导入站点白名单违规（ADR-494/495/496/497/498/503/504/505）。
     """
     backend_root = repo_root / BACKEND_ROOT
     violations: list[Violation] = []
@@ -1490,7 +1538,7 @@ def check_tree(repo_root: Path) -> list[Violation]:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="检查 src/backend 分层依赖规则（ADR-491/504）。"
+        description="检查 src/backend 分层依赖规则（ADR-491/505）。"
     )
     parser.add_argument("--root", default=".", help="仓库根目录（默认当前目录）")
     args = parser.parse_args(argv)
@@ -1499,9 +1547,9 @@ def main(argv: list[str] | None = None) -> int:
     for violation in violations:
         print(violation)
     if violations:
-        print(f"分层违规 {len(violations)} 条（ADR-491/504）")
+        print(f"分层违规 {len(violations)} 条（ADR-491/505）")
         return 1
-    print("分层规则通过（ADR-491/504）")
+    print("分层规则通过（ADR-491/505）")
     return 0
 
 
