@@ -112,3 +112,6 @@ jobs:
 
       - name: 检查架构分层规则
         run: python3 scripts/check_layering.py
+
+      - name: 检查动态执行面规则
+        run: python3 scripts/check_dynamic_exec.py

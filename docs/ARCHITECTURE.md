@@ -411,7 +411,20 @@ importlib.import_module` / `holder.im = importlib.import_module` 按
 键非常量时清掉该基的全部下标绑定。未解析的下标形
 （`d["import_module"] ("backend.integration.x")`，未绑定）与未解析的
 属性形同款按站点收口。嵌套属性基（`self.obj.im`）与非常量下标键
-（`d[k] ("backend.integration.x")`）不在口径内，运行时门禁兜底。裸包导入
+（`d[k] ("backend.integration.x")`）不在口径内，运行时门禁兜底。
+动态执行面门禁（ADR-499）与分层门禁并列、规则各自独立：
+`scripts/check_dynamic_exec.py` 以 AST 静态扫描锁死生产代码里的
+`eval` / `exec` / `compile` 三形态执行调用（裸名、``builtins`` 属性形、
+别名还原、`getattr(builtins, "eval" | "exec" | "compile")` 即时调用形、
+`__builtins__` 下标 / 属性形；只判定“执行调用”，不判定“取得引用”；
+`dialog.exec()` / `re.compile(...)` 等与执行面无关的调用不管），
+调用点必须逐个登记在 `DYNAMIC_EXEC_ALLOWLIST`（键：仓库根相对路径 +
+包围函数限定名 + 调用种类），未登记即违规；今天全仓只有沙箱 runner
+的 `run_script` 内 `compile` + `exec` 两处（用户脚本执行入口，先经
+`script_safety` AST 检查、再进独立子进程受限 globals 执行）。
+`__import__` / `import_module` 仍归分层门禁，本门禁不重复判定。执行调用
+不走 `find_spec`，没有运行时兜底——静态门禁是执行面的唯一防线。CI 的
+`layering` job 同步跑本脚本。裸包导入
 （`from ..config import X`）是静态与运行时唯一分歧：静态判违规、运行时因
 父包导入不判定而跳过，以分歧契约测试锁死（`tests/test_adr494_layering_dynamic_sites.py`）。
 注意：不要改用

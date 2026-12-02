@@ -205,7 +205,7 @@ typetype-server 已随 [ADR-013](./docs/decisions/013-converge-to-three-repo-mod
 
 | 流程 | 内容 |
 |:--- |:--- |
-| `ci.yml` | ruff check / format check / ADR 索引 `--check`（`docs-index` job，见 ADR-480）/ 分层规则检查（`layering` job，无依赖只跑 `scripts/check_layering.py`，见 ADR-492）；运行时分层门禁（见 ADR-493）由多平台测试 job 的全量测试覆盖（`tests/conftest.py` 在收集前安装 `scripts/layering_runtime_guard.py` 的守卫 finder）；push / PR 到 main、develop、dev/overhaul 时跑（见 ADR-481） |
+| `ci.yml` | ruff check / format check / ADR 索引 `--check`（`docs-index` job，见 ADR-480）/ 分层规则检查（`layering` job，无依赖，先后跑 `scripts/check_layering.py` 与 `scripts/check_dynamic_exec.py`，见 ADR-492/499）；运行时分层门禁（见 ADR-493）由多平台测试 job 的全量测试覆盖（`tests/conftest.py` 在收集前安装 `scripts/layering_runtime_guard.py` 的守卫 finder）；push / PR 到 main、develop、dev/overhaul 时跑（见 ADR-481） |
 | `multi-platform-tests.yml` | Linux/Windows pytest；push / PR 到 main、develop、dev/overhaul 时跑（见 ADR-481） |
 | `build-release.yml` | Linux/Windows Nuitka 打包与 release；`assert-version` job 断言发布 tag / `pyproject.toml` / `src/backend/version.py` `APP_VERSION` 三者一致，并运行 `scripts/gen_version_manifest.py` 生成签名 `version.json` |
 
@@ -359,6 +359,30 @@ uv run ruff format --check .
 **历史**：2026-12-02 ADR-498 收口 ADR-497 的已知局限（探针：8 种
 属性 / 下标形态改前全部 0 违规，改后逐一报且仅报 1 条；真实树无属性 /
 下标动态导入绑定调用点）。
+
+### ⚠️ 生产代码动态执行调用（eval/exec/compile）须登记白名单
+
+**问题**：在生产代码里顺手写 `eval(...)` / `exec(...)` /
+`compile(...)`，分层门禁与运行时门禁都看不见——执行调用既不经过
+import 路径（边规则与站点白名单都判不了），也不走 `find_spec`（运行时
+守卫 finder 拦不到）；`getattr(builtins, "eval")(...)` 与
+`__builtins__["exec"] (...)` 同理。CI 全绿但执行面已破。
+
+**正确做法**：动态执行面门禁（`scripts/check_dynamic_exec.py`，ADR-499）——
+裸名、``builtins`` 属性形、别名还原（`ev = eval` /
+`from builtins import eval as ev`）、`getattr(builtins, "eval")`
+即时调用形、`__builtins__` 下标 / 属性形一律报违规，调用点必须逐个
+登记在 `DYNAMIC_EXEC_ALLOWLIST`（键：仓库根相对路径 + 包围函数限定名
++ 调用种类），未登记即违规。今天全仓只有沙箱 runner 的 `run_script`
+内 `compile` + `exec` 两处（用户脚本执行入口，先经 script_safety AST
+检查、再进独立子进程受限 globals 执行）。只判定“执行调用”，不判定
+“取得引用”（`x = eval` 不调用不管）；`dialog.exec()`（Qt 方法）与
+`re.compile(...)` 不管。改名 / 移位会使登记键失效而报违规，是有意的。
+`__import__` / `import_module` 仍归分层门禁，两表登记键各自独立。
+
+**历史**：2026-12-03 ADR-499 收口分层门禁链的执行面缺口（探针：7 种
+执行形态改前全部 0 违规，改后逐一报且仅报 1 条；真实树恰好 2 处，
+均为已登记的 runner 调用）。
 
 ### ⚠️ QML 的 Connections 里不能引用 Window.window 等 Item 附加属性
 
