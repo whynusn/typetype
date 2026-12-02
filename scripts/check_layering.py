@@ -77,6 +77,19 @@ TYPE_CHECKING 直引再落 Port 的，类型期直引一样是耦合）。
   “可判定”的范围扩到赋值绑定与 getattr 形态。运行时门禁同样不受
   影响（三种新形态在目标首次导入时都走 ``find_spec``，ADR-496 以
   子进程测试锁死）。
+- 剩余绑定形态（ADR-497）：解包赋值（``im, _ = importlib.import_module,
+  x`` / ``[im] = […]`` / 嵌套解包，含星号目标一律清空）、``for`` 目标
+  （``for im in [importlib.import_module]:``）、``with … as`` 目标
+  （``with importlib.import_module as im:``）与海象绑定（``(im :=
+  importlib.import_module)``）按同一规则判定——绑定只认可还原的值
+  （右值 / 可迭代对象 / 上下文表达式是元组 / 列表字面量时逐项对齐，
+  否则清空目标内名字）；``getattr`` 本身被别名时（``from builtins
+  import getattr as g`` / ``g = getattr`` / ``g = builtins.getattr``
+  / ``b.getattr(…)``）同样按别名还原判定（``g(importlib,
+  "import_module")(…)`` 与裸 ``getattr`` 同款）。属性 / 下标目标
+  （``self.im = …``）仍不在口径内：调用形 ``self.im(…)`` 不是名字
+  可还原的调用。运行时门禁同样不受影响（新形态在目标首次导入时
+  都走 ``find_spec``，ADR-497 以子进程测试锁死）。
 - 运行时门禁同样计入（ADR-493）：``scripts/layering_runtime_guard.py``
   以 ``sys.meta_path`` 首位的守卫 finder 在测试会话里拦截运行时导入
   （``import`` 语句 / ``__import__`` / ``importlib.import_module``
@@ -269,20 +282,43 @@ def _edge_violation(
     return Violation(str(file), lineno, message)
 
 
+def _is_getattr_func(func: ast.AST, aliases: dict[str, tuple[str, ...]]) -> bool:
+    """调用的 func 是否为 ``getattr``（原名 / 别名 / 属性形）。
+
+    覆盖裸 ``getattr``、``from builtins import getattr as g`` /
+    ``g = getattr`` / ``g = builtins.getattr`` 后的别名 ``g``，以及
+    ``builtins.getattr`` / ``b.getattr``（``b`` 为 builtins 模块别名）
+    属性形（ADR-497）。``getattr`` 本身被别名时曾不在口径内，见
+    ADR-496 已知局限。
+    """
+    if isinstance(func, ast.Name):
+        return func.id == "getattr" or aliases.get(func.id) == (
+            "builtins",
+            "getattr",
+        )
+    if isinstance(func, ast.Attribute) and func.attr == "getattr":
+        if not isinstance(func.value, ast.Name):
+            return False
+        if func.value.id == "builtins":
+            return True
+        return aliases.get(func.value.id) == ("builtins",)
+    return False
+
+
 def _resolve_getattr_dynamic(
     node: ast.AST, aliases: dict[str, tuple[str, ...]]
 ) -> str | None:
     """``getattr(<模块>, "<成员>")`` 表达式 -> 动态导入种类；非该形态返回 None。
 
-    只认裸 ``getattr``（``getattr`` 本身被别名时不在口径内，见 ADR-496
-    已知局限）。模块须是 ``importlib`` / ``builtins`` 原名或其一元组
-    别名（``il``），成员须是 ``"import_module"`` / ``"__import__"``
-    字符串字面量。返回成员名本身（``"import_module"`` /
-    ``"__import__"``）。
+    认裸 ``getattr``、getattr 别名（``g``，见 ``_is_getattr_func``）
+    与 ``builtins.getattr`` / ``b.getattr`` 属性形。模块须是
+    ``importlib`` / ``builtins`` 原名或其一元组别名（``il``），成员须是
+    ``"import_module"`` / ``"__import__"`` 字符串字面量。返回成员名本身
+    （``"import_module"`` / ``"__import__"``）。
     """
     if not isinstance(node, ast.Call):
         return None
-    if not isinstance(node.func, ast.Name) or node.func.id != "getattr":
+    if not _is_getattr_func(node.func, aliases):
         return None
     if len(node.args) < 2:
         return None
@@ -310,7 +346,12 @@ def _resolve_dynamic_expr(
     别名（原样返回一元组模块别名或二元组成员别名，如链式赋值
     ``im2 = im``）；``importlib.import_module`` / ``il.import_module``
     等属性形（二元组）；``getattr(importlib, "import_module")``
-    调用形（二元组，ADR-496）。返回元组与
+    调用形（二元组，ADR-496）。``getattr`` 本身也按绑定返回
+    （``("builtins", "getattr")``，ADR-497）：裸名、已收集的 getattr
+    别名、``builtins.getattr`` / ``b.getattr`` 属性形——供
+    ``_resolve_getattr_dynamic`` 与赋值绑定（``g = getattr``）还原；
+    ``_resolve_dynamic_call`` 只把 ``import_module`` / ``__import__``
+    当动态导入种类，``"getattr"`` 绝不充当边种类。返回元组与
     ``_collect_dynamic_import_aliases`` 的绑定格式一致。
     """
     if isinstance(node, ast.Name):
@@ -318,8 +359,19 @@ def _resolve_dynamic_expr(
             return ("importlib", "import_module")
         if node.id == "__import__":
             return ("builtins", "__import__")
+        if node.id == "getattr":
+            return ("builtins", "getattr")
         return aliases.get(node.id)
     if isinstance(node, ast.Attribute):
+        if node.attr == "getattr":
+            if not isinstance(node.value, ast.Name):
+                return None
+            if node.value.id == "builtins":
+                return ("builtins", "getattr")
+            resolved = aliases.get(node.value.id)
+            if resolved == ("builtins",):
+                return ("builtins", "getattr")
+            return None
         if node.attr not in ("import_module", "__import__"):
             return None
         if not isinstance(node.value, ast.Name):
@@ -342,13 +394,23 @@ def _resolve_dynamic_expr(
 
 
 class _DynamicImportAliasCollector(ast.NodeVisitor):
-    """按源码顺序收集文件内 importlib / builtins 的绑定（ADR-495/496）。
+    """按源码顺序收集文件内 importlib / builtins 的绑定（ADR-495/496/497）。
 
     导入绑定与赋值绑定走同一趟顺序遍历：导入在前、赋值在后是常见
     形状，后绑覆盖先绑；赋值右值不是动态导入时清除同名绑定（重绑
     为非导入值后不再按动态导入判定，如 ``im = lambda s: None``）。
     赋值只认单名目标（``x = ...`` / ``x: T = ...`` / 多目标
     ``a = b = ...`` 逐个登记）；解包、属性、下标目标不在口径内。
+    赋值目标除单名外还认解包（元组 / 列表目标按右值元组 / 列表逐项
+    绑定，长度不等时清空目标内全部名字；含一个星号时前段从左对齐、
+    后段从右对齐、星号本身清空，ADR-497）、``for``
+    目标（可迭代对象是元组 / 列表字面量时按位置绑定，否则清空）、
+    ``with … as`` 目标（上下文表达式可还原时绑定，否则清空）与海象
+    绑定（``(im := importlib.import_module)``，ADR-497）。属性 /
+    下标目标（``self.im = …``）仍不在口径内：调用形 ``self.im(…)``
+    不是名字可还原的调用，见 ADR-497 已知局限。``getattr`` 本身也
+    按绑定收集（``("builtins", "getattr")``，导入 / 赋值同款），供
+    getattr 形态还原（ADR-497）。
     """
 
     def __init__(self) -> None:
@@ -375,6 +437,11 @@ class _DynamicImportAliasCollector(ast.NodeVisitor):
                         "builtins",
                         "__import__",
                     )
+                elif node.module == "builtins" and name.name == "getattr":
+                    self.aliases[name.asname or name.name] = (
+                        "builtins",
+                        "getattr",
+                    )
         self.generic_visit(node)
 
     def _bind_assignment(self, name: str, value: ast.AST) -> None:
@@ -384,10 +451,54 @@ class _DynamicImportAliasCollector(ast.NodeVisitor):
         else:
             self.aliases.pop(name, None)
 
+    def _clear_target(self, target: ast.AST) -> None:
+        """清空目标内全部名字绑定（重绑为不可判定值，同款 _bind_assignment 的清除分支）。"""
+        for child in ast.walk(target):
+            if isinstance(child, ast.Name):
+                self.aliases.pop(child.id, None)
+
+    def _bind_target(self, target: ast.AST, value: ast.AST) -> None:
+        """赋值目标 <- 右值表达式的绑定（ADR-497）。
+
+        单名目标按右值还原绑定；元组 / 列表目标在右值是等长元组 /
+        列表字面量时逐项递归绑定（嵌套解包同款），否则清空目标内
+        全部名字；含一个星号目标时前段从左对齐、后段从右对齐、星号
+        本身清空（星号绑到中间一段列表，不可还原为动态导入）；属性 /
+        下标目标不在口径内（不动绑定，调用形本身也不可还原，见类
+        docstring）。
+        """
+        if isinstance(target, ast.Name):
+            self._bind_assignment(target.id, value)
+        elif isinstance(target, (ast.Tuple, ast.List)):
+            starred = [
+                i for i, elt in enumerate(target.elts) if isinstance(elt, ast.Starred)
+            ]
+            if not isinstance(value, (ast.Tuple, ast.List)):
+                self._clear_target(target)
+            elif len(starred) == 1:
+                s = starred[0]
+                n_after = len(target.elts) - s - 1
+                if len(value.elts) < len(target.elts) - 1:
+                    self._clear_target(target)
+                else:
+                    for elt_t, elt_v in zip(target.elts[:s], value.elts[:s]):
+                        self._bind_target(elt_t, elt_v)
+                    self._clear_target(target.elts[s])
+                    tail = value.elts[len(value.elts) - n_after :] if n_after else []
+                    for elt_t, elt_v in zip(target.elts[s + 1 :], tail):
+                        self._bind_target(elt_t, elt_v)
+            elif not starred and len(value.elts) == len(target.elts):
+                for elt_target, elt_value in zip(target.elts, value.elts):
+                    self._bind_target(elt_target, elt_value)
+            else:
+                self._clear_target(target)
+        elif isinstance(target, ast.Starred):
+            self._clear_target(target)
+        # Attribute / Subscript：不在口径内。
+
     def visit_Assign(self, node: ast.Assign) -> None:
         for target in node.targets:
-            if isinstance(target, ast.Name):
-                self._bind_assignment(target.id, node.value)
+            self._bind_target(target, node.value)
         self.generic_visit(node)
 
     def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
@@ -395,20 +506,93 @@ class _DynamicImportAliasCollector(ast.NodeVisitor):
             self._bind_assignment(node.target.id, node.value)
         self.generic_visit(node)
 
+    def _bind_for_target(self, target: ast.AST, iter_node: ast.AST) -> None:
+        """``for <目标> in <可迭代对象>`` 的绑定（ADR-497）。
+
+        可迭代对象是元组 / 列表字面量时按位置绑定：单名目标只认
+        单元素可迭代对象（元素即一次迭代值）；元组 / 列表目标在
+        每个元素都是等长元组 / 列表字面量时按首个元素逐项绑定（复用
+        ``_bind_target`` 的解包规则，含星号对齐）；其余形态清空目标
+        内全部名字（元素不可见，沿用重绑清除口径）。
+        """
+        if (
+            isinstance(target, ast.Name)
+            and isinstance(iter_node, (ast.Tuple, ast.List))
+            and len(iter_node.elts) == 1
+        ):
+            self._bind_assignment(target.id, iter_node.elts[0])
+        elif (
+            isinstance(target, (ast.Tuple, ast.List))
+            and isinstance(iter_node, (ast.Tuple, ast.List))
+            and iter_node.elts
+        ):
+            if all(
+                isinstance(elt, (ast.Tuple, ast.List))
+                and len(elt.elts) == len(target.elts)
+                for elt in iter_node.elts
+            ):
+                self._bind_target(target, iter_node.elts[0])
+            else:
+                self._clear_target(target)
+        else:
+            self._clear_target(target)
+
+    def visit_For(self, node: ast.For) -> None:
+        self._bind_for_target(node.target, node.iter)
+        self.generic_visit(node)
+
+    def visit_AsyncFor(self, node: ast.AsyncFor) -> None:
+        self._bind_for_target(node.target, node.iter)
+        self.generic_visit(node)
+
+    def _bind_with_item(self, item: ast.withitem) -> None:
+        """``with <上下文> as <目标>`` 的绑定（ADR-497）。
+
+        目标是单名时按上下文表达式还原绑定；元组 / 列表目标在上下
+        文是等长元组 / 列表字面量时逐项绑定；其余形态清空目标内
+        全部名字。无 ``as`` 目标时无绑定。
+        """
+        if item.optional_vars is None:
+            return
+        target = item.optional_vars
+        if isinstance(target, ast.Name):
+            self._bind_assignment(target.id, item.context_expr)
+        elif isinstance(target, (ast.Tuple, ast.List)):
+            self._bind_target(target, item.context_expr)
+        else:
+            self._clear_target(target)
+
+    def visit_With(self, node: ast.With) -> None:
+        for item in node.items:
+            self._bind_with_item(item)
+        self.generic_visit(node)
+
+    def visit_AsyncWith(self, node: ast.AsyncWith) -> None:
+        for item in node.items:
+            self._bind_with_item(item)
+        self.generic_visit(node)
+
+    def visit_NamedExpr(self, node: ast.NamedExpr) -> None:
+        self._bind_assignment(node.target.id, node.value)
+        self.generic_visit(node)
+
 
 def _collect_dynamic_import_aliases(tree: ast.AST) -> dict[str, tuple[str, ...]]:
-    """收集文件内 importlib / builtins 的别名绑定（ADR-495/496）。
+    """收集文件内 importlib / builtins 的别名绑定（ADR-495/496/497）。
 
     返回：本地名 -> 规范形态。模块别名记一元组（``("importlib",)``），
     成员别名记二元组（``("importlib", "import_module")``）。无 ``as``
     的导入也登记（名字即模块/成员本身）。除导入别名外，赋值绑定也
     登记（``im = importlib.import_module`` / 链式 ``im2 = im`` /
-    ``im = getattr(importlib, "import_module")``，ADR-496）；收集按
-    源码顺序进行，同名后绑覆盖先绑、重绑非导入值清除绑定。局部同名
-    变量遮蔽别名时仍按别名判定——与门禁其余名字口径一致（裸
-    ``import_module`` 同样不区分局部定义），见 ADR-495 已知局限。
-    只收 ``importlib`` 与 ``builtins``：其余模块的同名方法不在
-    动态导入口径内（``foo.import_module`` 见下）。
+    ``im = getattr(importlib, "import_module")``，ADR-496；解包赋值 /
+    ``for`` 目标 / ``with … as`` 目标 / 海象绑定，ADR-497）；收集按
+    源码顺序进行，同名后绑覆盖先绑、重绑非导入值清除绑定。``getattr``
+    本身也登记为 ``("builtins", "getattr")``（导入 / 赋值 / 属性形
+    ``builtins.getattr``，ADR-497），仅供 getattr 形态还原，不充当
+    动态导入边种类。局部同名变量遮蔽别名时仍按别名判定——与门禁其余
+    名字口径一致（裸 ``import_module`` 同样不区分局部定义），见
+    ADR-495 已知局限。只收 ``importlib`` 与 ``builtins``：其余模块的
+    同名方法不在动态导入口径内（``foo.import_module`` 见下）。
     """
     collector = _DynamicImportAliasCollector()
     collector.visit(tree)
@@ -425,12 +609,19 @@ def _resolve_dynamic_call(
     ``bi(...)``，ADR-495），以及赋值别名调用（``im(...)``，其中
     ``im = importlib.import_module``，ADR-496）与
     ``getattr(importlib, "import_module")(...)`` 直接调用形
-    （ADR-496）。未解析的属性形（``foo.import_module(...)``，``foo``
+    （ADR-496），以及解包 / ``for`` / ``with`` / 海象绑定后的别名调用
+    与 getattr 别名调用形（``g(importlib, "import_module")(...)``，
+    ADR-497）。未解析的属性形（``foo.import_module(...)``，``foo``
     不是 importlib / builtins 及其别名）返回 None——目标不可判定，
-    由站点检查按“未解析形态”收口，不由边规则判定。
+    由站点检查按“未解析形态”收口，不由边规则判定。``getattr`` 本身
+    的绑定（``("builtins", "getattr")``）绝不充当边种类。
     """
     binding = _resolve_dynamic_expr(node.func, aliases)
-    if binding is not None and len(binding) == 2:
+    if (
+        binding is not None
+        and len(binding) == 2
+        and binding[1] in ("import_module", "__import__")
+    ):
         return binding[1]
     return None
 
@@ -444,7 +635,8 @@ def _dynamic_import_literal(
     内置 ``__import__("...")``，以及别名还原后的同款调用（ADR-495）、
     赋值别名调用（``im = importlib.import_module`` 后 ``im("...")``，
     ADR-496）与 ``getattr(importlib, "import_module")("...")``
-    （ADR-496）。
+    （ADR-496），以及解包 / ``for`` / ``with`` / 海象绑定后的别名调用
+    与 getattr 别名调用形（ADR-497）。
     变量名参数不拦截：沙箱 runner 的受限 ``__import__(name, ...)`` 只
     接受变量名、只放行白名单模块——那是用户脚本的执行入口，不是
     backend 层间直引；变量名形态由站点白名单收口（ADR-494）。
@@ -486,13 +678,15 @@ def _is_dynamic_import_call(
 
     覆盖裸 ``__import__`` / 裸 ``import_module`` / 别名还原后的同款调用
     （ADR-495）/ 赋值别名调用（ADR-496）/ ``getattr(importlib,
-    "import_module")(...)`` 直接调用形（ADR-496）/ 任意属性形
-    ``*.import_module`` / ``*.​__import__``，以及两类 getattr 未解析
-    形态：``getattr(<任意>, "import_module" | "__import__")(...)``
+    "import_module")(...)`` 直接调用形（ADR-496）/ 解包 / ``for`` /
+    ``with`` / 海象绑定后的别名调用与 getattr 别名调用形（ADR-497）/
+    任意属性形 ``*.import_module`` / ``*.​__import__``，以及两类
+    getattr 未解析形态：``getattr(<任意>, "import_module" | "__import__")(...)``
     （成员名是导入函数字面量，目标模块不可判定）与
     ``getattr(importlib | builtins | 其别名, <非常量>) (...)``（成员名
     不可见，可能是导入函数）。``getattr(importlib, "metadata")`` 等
-    成员名是字面量但不是导入函数的，不管。
+    成员名是字面量但不是导入函数的，不管。``getattr`` 本身被别名时
+    （``g(...)`` / ``b.getattr(...)``）按同一规则判定（ADR-497）。
     比 ``_dynamic_import_literal`` 的口径宽一档：未解析的属性形
     （``foo.import_module``）边规则判不了目标，站点检查宁可多报——
     多报的调用点要么登记白名单、要么改写，绝不静默漏过。
@@ -506,12 +700,9 @@ def _is_dynamic_import_call(
         "__import__",
     ):
         return True
-    if (
-        isinstance(func, ast.Call)
-        and isinstance(func.func, ast.Name)
-        and func.func.id == "getattr"
-        and len(func.args) >= 2
-    ):
+    if isinstance(func, ast.Call) and _is_getattr_func(func.func, aliases):
+        if len(func.args) < 2:
+            return False
         target, member = func.args[0], func.args[1]
         if isinstance(member, ast.Constant) and isinstance(member.value, str):
             return member.value in ("import_module", "__import__")
@@ -529,10 +720,11 @@ class _DynamicImportSiteVisitor(ast.NodeVisitor):
 
     sites 条目：（行号，限定名，首参是否为“可判定字面量”）。限定名由
     包围的函数 / 异步函数 / 类名点号连接；模块顶层调用限定名为空串。
-    “可判定字面量” = 调用可解析为动态导入（原名、别名、赋值别名或
-    getattr 形态，ADR-495/496）且首参是字符串字面量——只有这种调用
-    点走边规则判定，不计入站点；未解析的属性形与未解析的 getattr
-    形即使首参是字面量也不豁免（边规则判不了目标，须登记）。
+    “可判定字面量” = 调用可解析为动态导入（原名、别名、赋值别名、
+    解包 / ``for`` / ``with`` / 海象绑定或 getattr 形态，ADR-495/496/497）
+    且首参是字符串字面量——只有这种调用点走边规则判定，不计入站点；
+    未解析的属性形与未解析的 getattr 形即使首参是字面量也不豁免
+    （边规则判不了目标，须登记）。
     """
 
     def __init__(self, aliases: dict[str, tuple[str, ...]]) -> None:
@@ -596,11 +788,12 @@ def list_dynamic_import_sites(
 
 
 def check_dynamic_import_sites(repo_root: Path) -> list[Violation]:
-    """非字面量动态导入站点白名单检查（ADR-494/495/496）。
+    """非字面量动态导入站点白名单检查（ADR-494/495/496/497）。
 
     可判定字面量调用点不计入（目标可见，走边规则判定）；其余动态导入
-    调用点——非字面量、别名非字面量、赋值别名非字面量、未解析的属性形
-    与未解析的 getattr 形（字面量也不豁免，ADR-495/496）——必须登记在
+    调用点——非字面量、别名非字面量、赋值别名非字面量、解包 / ``for`` /
+    ``with`` / 海象绑定别名非字面量、getattr 别名非字面量、未解析的属性形
+    与未解析的 getattr 形（字面量也不豁免，ADR-495/496/497）——必须登记在
     ``DYNAMIC_IMPORT_ALLOWLIST``，否则即违规。
     登记键含包围函数限定名——同一文件换个函数写动态导入同样报违规。
     """
@@ -670,9 +863,10 @@ def check_file(file: Path, backend_root: Path, repo_root: Path) -> list[Violatio
 def check_tree(repo_root: Path) -> list[Violation]:
     """扫描整仓 src/backend + 仓根 main.py，返回全部违规。
 
-    含静态导入 / 字面量动态导入（含别名还原与赋值别名、getattr 形态，
-    ADR-495/496）的边违规（ADR-491/492）与非字面量动态导入站点白名单
-    违规（ADR-494/495/496）。
+    含静态导入 / 字面量动态导入（含别名还原与赋值别名、getattr 形态、
+    解包 / ``for`` / ``with`` / 海象绑定、getattr 别名，
+    ADR-495/496/497）的边违规（ADR-491/492）与非字面量动态导入站点白名单
+    违规（ADR-494/495/496/497）。
     """
     backend_root = repo_root / BACKEND_ROOT
     violations: list[Violation] = []
@@ -690,7 +884,7 @@ def check_tree(repo_root: Path) -> list[Violation]:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="检查 src/backend 分层依赖规则（ADR-491/496）。"
+        description="检查 src/backend 分层依赖规则（ADR-491/497）。"
     )
     parser.add_argument("--root", default=".", help="仓库根目录（默认当前目录）")
     args = parser.parse_args(argv)
@@ -699,9 +893,9 @@ def main(argv: list[str] | None = None) -> int:
     for violation in violations:
         print(violation)
     if violations:
-        print(f"分层违规 {len(violations)} 条（ADR-491/496）")
+        print(f"分层违规 {len(violations)} 条（ADR-491/497）")
         return 1
-    print("分层规则通过（ADR-491/496）")
+    print("分层规则通过（ADR-491/497）")
     return 0
 
 

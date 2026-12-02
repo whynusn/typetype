@@ -513,6 +513,7 @@
 | 494 | [非字面量动态导入站点白名单 + 裸包导入分歧契约 — 分层门禁最后一公里](./494-layering-dynamic-import-site-allowlist.md) | 2026-12-02 | accepted |
 | 495 | [别名动态导入口径扩展 + 动态导入三分法 — 分层门禁别名盲区收口](./495-layering-alias-dynamic-imports.md) | 2026-12-02 | accepted |
 | 496 | [赋值别名与 getattr 形态动态导入口径扩展 — 分层门禁赋值盲区收口](./496-layering-assignment-getattr-imports.md) | 2026-12-02 | accepted |
+| 497 | [剩余绑定形态动态导入口径扩展 — 分层门禁绑定盲区收口](./497-layering-remaining-binding-forms.md) | 2026-12-02 | accepted |
 
 ---
 

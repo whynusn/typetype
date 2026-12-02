@@ -387,7 +387,19 @@ builtins 及其别名）字面量也不豁免，一律按站点收口。赋值�
 未解析的 getattr 形（`getattr(foo, "import_module")` / `getattr(importlib,
 name)`）字面量也不豁免，一律按站点收口；`getattr(importlib, "metadata")`
 等成员名是字面量但不是导入函数的不管。绑定收集按源码顺序进行，后绑
-覆盖先绑，重绑为非导入值时清除绑定。裸包导入
+覆盖先绑，重绑为非导入值时清除绑定。剩余绑定形态（ADR-497）同样按绑定
+还原后判定：解包赋值（`im, _ = importlib.import_module, x` / `[im] = […]`
+/ 嵌套解包 / 星号解包，前段从左对齐、后段从右对齐、星号本身清空）、
+`for` 目标（`for im in [importlib.import_module]:`，可迭代对象是元组 /
+列表字面量时按位置绑定）、`with … as` 目标
+（`with importlib.import_module as im:`）、海象绑定
+（`(im := importlib.import_module)`），以及 `getattr` 本身被别名时
+（`from builtins import getattr as g` / `g = getattr` /
+`g = builtins.getattr` / `b.getattr(…)`）——`getattr` 以
+`("builtins", "getattr")` 登记进同一张别名表，但绝不充当边种类
+（`g(obj, "attr")` / `g(importlib, "metadata")` 等普通调用不管）。
+属性 / 下标目标（`self.im = …`）仍不在口径内：调用形 `self.im(…)`
+不是名字可还原的调用。裸包导入
 （`from ..config import X`）是静态与运行时唯一分歧：静态判违规、运行时因
 父包导入不判定而跳过，以分歧契约测试锁死（`tests/test_adr494_layering_dynamic_sites.py`）。
 注意：不要改用

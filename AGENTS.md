@@ -300,6 +300,39 @@ uv run ruff format --check .
 赋值 / getattr 形态改前全部 0 违规，改后逐一报且仅报 1 条；真实树无
 赋值别名 / getattr 动态导入调用点）。
 
+### ⚠️ 解包 / for / with / 海象绑定与 getattr 别名形态动态导入须按绑定还原判定
+
+**问题**：写 `im, _ = importlib.import_module, None` 再调
+`im("backend.integration.x")`，静态门禁不报——绑定收集只认单名赋值
+目标，解包目标不在口径内；`for im in [importlib.import_module]:`、
+`with importlib.import_module as im:`、`(im := importlib.import_module)`
+三种绑定形态也不经过赋值收集。`getattr` 本身被别名时也一样：
+`from builtins import getattr as g` 再调
+`g(importlib, "import_module")("...")`——`_resolve_getattr_dynamic`
+只认裸 `getattr` 名；`g = getattr` / `g = builtins.getattr` /
+`builtins.getattr(...)` / `b.getattr(...)` 同理。
+
+**正确做法**：动态导入三分法（`scripts/check_layering.py`，ADR-497）——
+可判定字面量（原名、导入别名、赋值别名、解包 / `for` / `with` / 海象
+绑定后的别名或 getattr 别名形态还原后是 `import_module` /
+`__import__`，且首参是字符串字面量）走边规则；其余一切动态导入形态
+（非字面量、绑定别名非字面量、未解析的属性形、未解析的 getattr 形——
+字面量也不豁免）走站点白名单，必须登记；与两者无关的调用
+（`getattr(importlib, "metadata")`、`g(obj, "attr")` 等）不管。绑定
+收集按源码顺序进行，后绑覆盖先绑，重绑为非导入值时清除绑定
+（解包右值不是等长元组 / 列表字面量、`for` 可迭代对象不可见、
+`with` 上下文不可还原时同样清空目标内名字；星号解包前段从左对齐、
+后段从右对齐、星号本身清空）。`getattr` 以
+`("builtins", "getattr")` 登记进同一张别名表，但绝不充当边种类。
+属性 / 下标目标（`self.im = …`）仍不在口径内：调用形 `self.im(…)`
+不是名字可还原的调用。运行时门禁不受剩余绑定形态影响（任何形态的
+动态导入在目标首次导入时都走 `find_spec`；`with … as` 形态在运行时
+无法以导入函数作上下文管理器执行，只由静态门禁覆盖）。
+
+**历史**：2026-12-02 ADR-497 收口 ADR-496 的已知局限（探针：13 种
+剩余绑定形态改前全部 0 违规，改后逐一报且仅报 1 条；真实树无解包 /
+`for` / `with` / 海象动态导入绑定与 getattr 别名调用点）。
+
 ### ⚠️ QML 的 Connections 里不能引用 Window.window 等 Item 附加属性
 
 **问题**：`Connections { onXxx: { if (Window.window && Window.window.appNotificationManager) ... } }`
