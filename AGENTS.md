@@ -368,7 +368,7 @@ import 路径（边规则与站点白名单都判不了），也不走 `find_spe
 守卫 finder 拦不到）；`getattr(builtins, "eval")(...)` 与
 `__builtins__["exec"] (...)` 同理。CI 全绿但执行面已破。
 
-**正确做法**：动态执行面门禁（`scripts/check_dynamic_exec.py`，ADR-499，口径扩展 ADR-500、ADR-501）——
+**正确做法**：动态执行面门禁（`scripts/check_dynamic_exec.py`，ADR-499，口径扩展 ADR-500、ADR-501、ADR-502）——
 裸名、``builtins`` 属性形、别名还原（`ev = eval` /
 `from builtins import eval as ev`）、`getattr(builtins, "eval")`
 即时调用形、`__builtins__` 下标 / 属性形一律报违规，调用点必须逐个
@@ -377,7 +377,10 @@ import 路径（边规则与站点白名单都判不了），也不走 `find_spe
 （`self.ev = eval` 后 `self.ev(...)`、`d["ev"] = eval` 后 `d["ev"] (...)`、
 链式 `ev2 = self.ev`、`getattr(self, "ev") (...)` 与
 `self.g(builtins, "eval") (...)`；未绑定的下标字面量形 `d["eval"] (...)`
-按站点收口，未绑定的属性形 `obj.eval(...)` 不管）；Lambda / 函数定义
+按站点收口，未绑定的属性形 `obj.eval(...)` 不管）；跨基名别名同样还原
+（`h = self` 后 `h.ev(...)` / `h.ev = eval` / `d2 = d` 后 `d2["ev"] (...)` /
+`getattr(h, "ev") (...)` 与本体同一规则判定，别名链传递还原；基名被重绑
+时清掉该基的全部绑定与指向它的别名，正向引用保留）；Lambda / 函数定义
 的参数名在各自作用域内遮蔽同名 builtin（裸名调用才遮蔽）。推导式目标名
 同样遮蔽（`[eval(x) for eval in funcs]` 里的 `eval` 是循环变量，不报；
 可迭代对象部分在外层作用域求值，照报）；双重嵌套 getattr 即时调用形
@@ -399,7 +402,11 @@ import 路径（边规则与站点白名单都判不了），也不走 `find_spe
 ADR-501 收口 ADR-500 的已知局限（探针：推导式目标遮蔽 8 处误报改后
 放行、双重嵌套 getattr 3 处盲区改后逐一报 1 条、字符串常量传播 3 处
 盲区改后逐一报 1 条；`for` / `with` / 海象目标遮蔽已由绑定收集覆盖；
-真实树新形态 0 处，登记表不用动）。
+真实树新形态 0 处，登记表不用动）；同日 ADR-502 收口 ADR-501 的已知
+局限——跨基名别名还原（探针：12 处跨基名盲区改前全部 0 违规、改后逐一
+报且仅报 1 条，`b = __builtins__` 后直接下标调用形的种类由
+`subscript:eval` 精化为 `__builtins__['eval']`；重绑语义与正向引用
+6 处新旧一致；真实树新形态 0 处，登记表不用动）。
 
 ### ⚠️ QML 的 Connections 里不能引用 Window.window 等 Item 附加属性
 

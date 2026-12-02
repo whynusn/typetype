@@ -518,6 +518,7 @@
 | 499 | [生产代码动态执行面（eval/exec/compile）静态门禁 — 分层门禁链的执行面收口](./499-dynamic-exec-gate.md) | 2026-12-03 | accepted |
 | 500 | [生产代码动态执行面门禁口径扩展 — 属性/下标目标与 getattr 经属性取得盲区收口 + 参数遮蔽误报修正](./500-dynamic-exec-attr-subscript.md) | 2026-12-03 | accepted |
 | 501 | [生产代码动态执行面门禁剩余盲区收口 — 推导式目标遮蔽 + 双重嵌套 getattr + 字符串常量传播](./501-dynamic-exec-remaining.md) | 2026-12-03 | accepted |
+| 502 | [生产代码动态执行面门禁跨基名别名还原](./502-cross-base-alias.md) | 2026-12-03 | accepted |
 
 ---
 

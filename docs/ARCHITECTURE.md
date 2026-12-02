@@ -412,7 +412,7 @@ importlib.import_module` / `holder.im = importlib.import_module` 按
 （`d["import_module"] ("backend.integration.x")`，未绑定）与未解析的
 属性形同款按站点收口。嵌套属性基（`self.obj.im`）与非常量下标键
 （`d[k] ("backend.integration.x")`）不在口径内，运行时门禁兜底。
-动态执行面门禁（ADR-499，口径扩展 ADR-500、ADR-501）与分层门禁并列、规则各自独立：
+动态执行面门禁（ADR-499，口径扩展 ADR-500、ADR-501、ADR-502）与分层门禁并列、规则各自独立：
 `scripts/check_dynamic_exec.py` 以 AST 静态扫描锁死生产代码里的
 `eval` / `exec` / `compile` 三形态执行调用（裸名、``builtins`` 属性形、
 别名还原、`getattr(builtins, "eval" | "exec" | "compile")` 即时调用形、
@@ -440,9 +440,13 @@ importlib.import_module` / `holder.im = importlib.import_module` 按
 传播（ADR-501）：简单赋值 `k = "eval"` 后下标键 / getattr 成员名是
 该名字时按其常量值判定，重绑为非常量或别的字符串时清除。基名本身被重绑时清掉该基的全部属性 / 下标
 绑定，属性 / 下标重绑为非执行值时只清该键，下标键非常量且不可解析时清掉该基的
-全部下标绑定。跨基名不还原（`self.ev` 的绑定不用在 `h.ev` 上）、
+全部下标绑定。跨基名别名还原（ADR-502）：`h = self` 后 `h.ev(...)` /
+`h.ev = eval`、`d2 = d` 后 `d2["ev"] (...)`、`getattr(h, "ev") (...)`
+与本体同一规则判定，别名链传递还原；基名本身被重绑时清掉该基的
+全部绑定，重绑前已有含义时清掉指向该名的别名（正向引用保留）；
+`b = __builtins__` 后 `b["eval"]` 按 `__builtins__` 下标形判定。
 嵌套属性基（`self.obj.ev`）与 `getattr` 成员名不可见（既非字面量也非
-已记录的字符串常量名）不在口径内。
+已记录的字符串常量名）仍不在口径内。
 `__import__` / `import_module` 仍归分层门禁，本门禁不重复判定。执行调用
 不走 `find_spec`，没有运行时兜底——静态门禁是执行面的唯一防线。CI 的
 `layering` job 同步跑本脚本。裸包导入
