@@ -364,8 +364,16 @@ push / PR 到 main、develop、dev/overhaul 时先于重型测试跑。动态导
 计入（ADR-492）：`importlib.import_module("backend.…")` /
 `__import__("backend.…")` 字面量与相对动态导入按同一规则判定；变量名参数
 不拦截（沙箱 runner 的受限 `__import__(name, …)` 只放行白名单模块，是用户
-脚本执行入口，不是层间直引）。例外清单（规则集中在脚本顶部注释，改规则
-先改脚本 + 测试）：
+脚本执行入口，不是层间直引）。运行时门禁（ADR-493）补静态门禁看不见的
+非字面量动态导入：`scripts/layering_runtime_guard.py` 以 `sys.meta_path`
+首位的守卫 finder 在测试会话里拦截（`tests/conftest.py` 在收集前安装；
+`python3 scripts/layering_runtime_guard.py` 在全新进程里导入整棵树检查）；
+判定与静态门禁共用 `check_layering.py` 的 `_edge_violation_names`，同一份
+规则。覆盖口径：只在目标模块首次导入时触发（已缓存目标的边不重复判定），
+找不到调用方帧时不拦截；生产启动（`main.py`）不装本门禁。注意：不要改用
+`sys.addaudithook("import", …)` 拦截动态导入——CPython 3.12.3 实测
+`importlib.import_module(...)` 不触发 `"import"` 审计事件（见 AGENTS.md
+§8 同名陷阱）。例外清单（规则集中在脚本顶部注释，改规则先改脚本 + 测试）：
 
 - 叶子模块（纯数据 / 纯异常 / 纯路径，无 I/O）可被任何层导入：
   `config.runtime_config`、`config.app_paths`、`config.text_source_config`、

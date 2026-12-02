@@ -509,6 +509,7 @@
 | 490 | [ScriptSandbox 凭据存储缺省装配收口 — 移除 integration 内部的 SecureTokenStore 懒构造](./490-script-sandbox-token-store-default-assembly.md) | 2026-12-02 | accepted |
 | 491 | [架构分层规则自动化门禁 — 锁死 ADR-478–490 的分层不变量](./491-layering-conformance-gate.md) | 2026-12-02 | accepted |
 | 492 | [分层门禁进 CI + 动态导入封口 — 让门禁在提交链路上不可绕过](./492-layering-gate-ci-dynamic-imports.md) | 2026-12-02 | accepted |
+| 493 | [运行时分层门禁（meta_path 守卫 finder）— 封死非字面量动态导入的盲区](./493-layering-runtime-guard.md) | 2026-12-02 | accepted |
 
 ---
 

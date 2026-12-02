@@ -205,7 +205,7 @@ typetype-server 已随 [ADR-013](./docs/decisions/013-converge-to-three-repo-mod
 
 | 流程 | 内容 |
 |:--- |:--- |
-| `ci.yml` | ruff check / format check / ADR 索引 `--check`（`docs-index` job，见 ADR-480）/ 分层规则检查（`layering` job，无依赖只跑 `scripts/check_layering.py`，见 ADR-492）；push / PR 到 main、develop、dev/overhaul 时跑（见 ADR-481） |
+| `ci.yml` | ruff check / format check / ADR 索引 `--check`（`docs-index` job，见 ADR-480）/ 分层规则检查（`layering` job，无依赖只跑 `scripts/check_layering.py`，见 ADR-492）；运行时分层门禁（见 ADR-493）由多平台测试 job 的全量测试覆盖（`tests/conftest.py` 在收集前安装 `scripts/layering_runtime_guard.py` 的守卫 finder）；push / PR 到 main、develop、dev/overhaul 时跑（见 ADR-481） |
 | `multi-platform-tests.yml` | Linux/Windows pytest；push / PR 到 main、develop、dev/overhaul 时跑（见 ADR-481） |
 | `build-release.yml` | Linux/Windows Nuitka 打包与 release；`assert-version` job 断言发布 tag / `pyproject.toml` / `src/backend/version.py` `APP_VERSION` 三者一致，并运行 `scripts/gen_version_manifest.py` 生成签名 `version.json` |
 
@@ -221,6 +221,22 @@ uv run ruff format --check .
 ## 8. 已知陷阱（编码实践类）
 
 > **分类说明**：架构设计类陷阱见 [ARCHITECTURE.md § 已知陷阱](./docs/ARCHITECTURE.md#已知陷阱)。新增陷阱时：编码实践类写在这里，架构设计类写在 ARCHITECTURE.md。
+
+### ⚠️ `importlib.import_module()` 不触发 `import` 审计事件，别用 audit hook 拦截动态导入
+
+**问题**：想用 `sys.addaudithook("import", …)` 在运行时拦截跨层动态导入，
+结果 `importlib.import_module("backend.integration.x")` 照常导入、hook
+一次也不触发——审计事件只由 `import` 语句与内置 `__import__` 的 C
+入口 raise，`import_module` 直接走 Python 层 `_gcd_import`，绕过了它。
+
+**正确做法**：用 `sys.meta_path` 首位的守卫 finder 拦截——`find_spec`
+是 `import` 语句 / `__import__` / `import_module` 三形态在目标首次导入时
+共同的必经点；finder 只判定、恒返回 None（不接管加载），违规边抛异常
+中止本次导入。见 ADR-493（`scripts/layering_runtime_guard.py`）。
+
+**历史**：2026-12-02 ADR-493 探针实测（CPython 3.12.3：语句与
+`__import__` 各触发 3 条事件，`import_module` 0 条；改走 finder 后
+变量名 `import_module` 被拦截）。
 
 ### ⚠️ QML 的 Connections 里不能引用 Window.window 等 Item 附加属性
 

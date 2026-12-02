@@ -45,6 +45,14 @@ TYPE_CHECKING 直引再落 Port 的，类型期直引一样是耦合）。
   只接受变量名、只放行白名单模块，那是用户脚本的执行入口，不是
   backend 层间直引；``importlib.metadata.version(...)`` 等非导入
   调用也不在规则内。
+- 运行时门禁同样计入（ADR-493）：``scripts/layering_runtime_guard.py``
+  以 ``sys.meta_path`` 首位的守卫 finder 在测试会话里拦截运行时导入
+  （``import`` 语句 / ``__import__`` / ``importlib.import_module``
+  三形态在目标首次导入时都会走 ``find_spec``）；判定函数是本模块的
+  ``_edge_violation_names``（纯模块名口径，静态扫描与运行时门禁共用
+  同一份规则，不各写一份）。运行时检查只在目标模块首次导入时触发
+  （已缓存的 ``import`` 语句不走 ``find_spec``），故运行时门禁是静态
+  门禁的纵深补充——主攻非字面量动态导入，不替代静态扫描。
 - 门禁同时是 CI 的 ``layering`` job（``.github/workflows/ci.yml``，
   ADR-492）：无依赖、只跑本脚本，push / PR 到 main、develop、
   dev/overhaul 时先于重型测试跑。
@@ -137,10 +145,6 @@ def _target_layer(module: str) -> str | None:
     return None
 
 
-def _is_leaf(module: str) -> bool:
-    return module.removeprefix("src.backend.") in LEAF_MODULES
-
-
 def _source_layer(file: Path, backend_root: Path, repo_root: Path) -> str | None:
     """文件 -> 源层；仓根 main.py 为 entry；其余非 backend 文件返回 None。"""
     if file == repo_root / "main.py":
@@ -150,6 +154,45 @@ def _source_layer(file: Path, backend_root: Path, repo_root: Path) -> str | None
     except ValueError:
         return None
     return rel.parts[0]
+
+
+def _edge_violation_names(
+    src_layer: str,
+    src_short: str,
+    target: str,
+    short: str,
+    verb: str,
+) -> str | None:
+    """一条“源层 -> 目标层”边是否违规（纯模块名口径）；None = 合法边。
+
+    静态扫描（``_edge_violation``）与运行时门禁
+    （``scripts/layering_runtime_guard.py`` 的 ``check_import``）共用
+    同一份判定，规则只在此处写一份。``src_short`` / ``short`` 均为
+    相对 src/backend 的虚模块路径（如 ``config.container`` /
+    ``integration.update_checker``）。
+    """
+    if short in LEAF_MODULES:
+        return None  # 叶子模块：任何层可导入
+    if short in ENTRY_ONLY_MODULES and src_layer != "entry":
+        return f"{src_layer} -> {short}（组合根/启动装配只允许 main.py 导入）"
+    if src_layer == "entry":
+        return None  # 入口可导入任何层
+    if src_layer == "config":
+        # container.py 是组合根；其余 config 文件按 config 行规则。
+        if src_short != "config.container" and target == "config":
+            return None
+        if src_short == "config.container":
+            return None
+    if target == src_layer:
+        return None
+    if src_layer == "ott_sdk":
+        # 纯核心零依赖：连 models/utils 叶子也不得导入。
+        return f"ott_sdk -> {target}（纯核心不得{verb} backend 层：{short}）"
+    if target in OPEN_LAYERS:
+        return None
+    if target in ALLOWED.get(src_layer, frozenset()):
+        return None
+    return f"{src_layer} -> {target}（{verb} {short}）"
 
 
 def _edge_violation(
@@ -165,41 +208,12 @@ def _edge_violation(
     ``verb`` 说明边的来源（“导入”/“动态导入”），拼进违规信息。
     叶子与组合根/入口的豁免与静态导入同一口径。
     """
-    module = f"src.backend.{short}"
-    if _is_leaf(module):
-        return None  # 叶子模块：任何层可导入
-    if short in ENTRY_ONLY_MODULES and src_layer != "entry":
-        return Violation(
-            str(file),
-            lineno,
-            f"{src_layer} -> {short}（组合根/启动装配只允许 main.py 导入）",
-        )
-    if src_layer == "entry":
-        return None  # 入口可导入任何层
-    if src_layer == "config":
-        # container.py 是组合根；其余 config 文件按 config 行规则。
-        if file.name != "container.py" and target == "config":
-            return None
-        if file.name == "container.py":
-            return None
-    if target == src_layer:
-        return None
-    if src_layer == "ott_sdk":
-        # 纯核心零依赖：连 models/utils 叶子也不得导入。
-        return Violation(
-            str(file),
-            lineno,
-            f"ott_sdk -> {target}（纯核心不得{verb} backend 层：{short}）",
-        )
-    if target in OPEN_LAYERS:
-        return None
-    if target in ALLOWED.get(src_layer, frozenset()):
-        return None
-    return Violation(
-        str(file),
-        lineno,
-        f"{src_layer} -> {target}（{verb} {short}）",
+    message = _edge_violation_names(
+        src_layer, f"{src_layer}.{file.stem}", target, short, verb
     )
+    if message is None:
+        return None
+    return Violation(str(file), lineno, message)
 
 
 def _dynamic_import_literal(node: ast.Call) -> str | None:
