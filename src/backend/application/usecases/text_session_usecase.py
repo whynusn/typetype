@@ -7,7 +7,7 @@ from ...models.dto.text_session import SegmentResult, TextHandle
 from ...ports.text_segment_provider import TextSegmentProvider
 
 if TYPE_CHECKING:
-    pass
+    from ...ports.segment_provider_factory import SegmentProviderFactory
 
 
 class _FeistelPermutation:
@@ -100,17 +100,18 @@ class TextSessionUseCase:
         provider: TextSegmentProvider,
         handle: TextHandle,
         full_shuffle_threshold: int = 1_000_000,
-        in_memory_provider_cls: "type | None" = None,
+        segment_provider_factory: "SegmentProviderFactory | None" = None,
     ) -> None:
         # NOTE: full_shuffle_threshold 的默认值由 RuntimeConfig.text_session.full_shuffle_threshold
         # 覆盖，text_adapter.startFileTextSession 显式传入。此处默认值仅作 fallback。
-        # in_memory_provider_cls 由 container.py 装配注入（use case 只依赖 TextSegmentProvider 协议）；
-        # None 时 _shuffle_full 懒加载默认实现，仅兼容直接构造（测试/独立使用）。
+        # segment_provider_factory 由 container.py 装配注入（use case 只依赖 Port 协议）；
+        # None 时 _shuffle_full 无法新建内存 provider，返回未乱序的自身（ADR-484：
+        # 懒加载默认实现兜底已删除，直接构造不再自动获得默认实现；生产装配恒注入）。
         self._provider = provider
         self._handle = handle
         self._total_chars = provider.get_total_chars()
         self._full_shuffle_threshold = full_shuffle_threshold
-        self._in_memory_provider_cls = in_memory_provider_cls
+        self._segment_provider_factory = segment_provider_factory
 
     @property
     def handle(self) -> TextHandle:
@@ -143,15 +144,11 @@ class TextSessionUseCase:
 
     def _shuffle_full(self, seed: int) -> "TextSessionUseCase":
         """小文本：全量读入内存 shuffle，创建新的 InMemory provider。"""
-        provider_cls = self._in_memory_provider_cls
-        if provider_cls is None:
-            # 兼容直接构造（测试/独立使用）：懒加载默认实现；
-            # 生产装配路径由 container 注入，不依赖具体实现。
-            from ...integration.in_memory_segment_provider import (
-                InMemorySegmentProvider,
-            )
-
-            provider_cls = InMemorySegmentProvider
+        factory = self._segment_provider_factory
+        if factory is None:
+            # 无工厂时无法新建内存 provider：返回未乱序的自身，会话本身仍可用
+            # （生产装配恒注入，此分支只出现在直接构造时）。
+            return self
         text = self._provider.get_segment(0, self._total_chars)
         chars = list(text)
         import random
@@ -159,7 +156,7 @@ class TextSessionUseCase:
         rng = random.Random(seed)
         rng.shuffle(chars)
         shuffled = "".join(chars)
-        new_provider = provider_cls(shuffled)
+        new_provider = factory.create_in_memory(shuffled)
         new_handle = TextHandle(
             kind=self._handle.kind,
             identifier=self._handle.identifier,
@@ -173,7 +170,7 @@ class TextSessionUseCase:
             new_provider,
             new_handle,
             self._full_shuffle_threshold,
-            in_memory_provider_cls=self._in_memory_provider_cls,
+            segment_provider_factory=self._segment_provider_factory,
         )
 
     def _shuffle_feistel(self, seed: int) -> "TextSessionUseCase":
@@ -193,5 +190,5 @@ class TextSessionUseCase:
             new_provider,
             new_handle,
             self._full_shuffle_threshold,
-            in_memory_provider_cls=self._in_memory_provider_cls,
+            segment_provider_factory=self._segment_provider_factory,
         )

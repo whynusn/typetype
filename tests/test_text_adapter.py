@@ -354,9 +354,11 @@ def test_local_text_preview_failure_is_reported_and_worker_released():
     assert adapter._active_workers == set()
 
 
-def test_start_file_text_session_uses_injected_provider_cls(tmp_path):
+def test_start_file_text_session_uses_injected_factory(tmp_path):
     from src.backend.config.runtime_config import RuntimeConfig
-    from src.backend.integration.file_segment_provider import FileSegmentProvider
+    from src.backend.integration.segment_provider_factory import (
+        SegmentProviderFactory,
+    )
     from src.backend.models.dto.text_session import TextKind
 
     runtime_config = RuntimeConfig()
@@ -364,7 +366,7 @@ def test_start_file_text_session_uses_injected_provider_cls(tmp_path):
         runtime_config=runtime_config,
         load_text_usecase=MagicMock(),
         local_text_loader=MagicMock(),
-        file_segment_provider_cls=FileSegmentProvider,
+        segment_provider_factory=SegmentProviderFactory(),
     )
     p = tmp_path / "sample.txt"
     p.write_text("你好世界", encoding="utf-8")
@@ -385,14 +387,16 @@ def test_start_file_text_session_uses_injected_provider_cls(tmp_path):
 
 def test_build_file_text_session_does_not_replace_active_session(tmp_path):
     from src.backend.config.runtime_config import RuntimeConfig
-    from src.backend.integration.file_segment_provider import FileSegmentProvider
+    from src.backend.integration.segment_provider_factory import (
+        SegmentProviderFactory,
+    )
     from src.backend.models.dto.text_session import TextKind
 
     adapter = TextAdapter(
         runtime_config=RuntimeConfig(),
         load_text_usecase=MagicMock(),
         local_text_loader=MagicMock(),
-        file_segment_provider_cls=FileSegmentProvider,
+        segment_provider_factory=SegmentProviderFactory(),
     )
     adapter._text_session_usecase = sentinel = object()
     p = tmp_path / "sample.txt"
@@ -413,8 +417,8 @@ def test_build_file_text_session_does_not_replace_active_session(tmp_path):
     assert adapter.text_session_usecase is sentinel
 
 
-def test_start_file_text_session_falls_back_to_default_provider(tmp_path):
-    """未注入 file_segment_provider_cls 时懒加载默认实现兜底（兼容直接构造）。"""
+def test_start_file_text_session_without_factory_returns_none(tmp_path):
+    """未注入工厂时返回 None（既有失败路径），不再懒加载默认实现兜底。"""
     from src.backend.config.runtime_config import RuntimeConfig
     from src.backend.models.dto.text_session import TextKind
 
@@ -436,8 +440,8 @@ def test_start_file_text_session_falls_back_to_default_provider(tmp_path):
         slice_size=2,
     )
 
-    assert result is not None
-    assert result.content == "你好"
+    assert result is None
+    assert adapter.text_session_usecase is None
 
 
 def test_runtime_config_public_accessor():

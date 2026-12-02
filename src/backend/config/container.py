@@ -400,9 +400,8 @@ def create_adapters(
 ) -> Adapters:
     from ..application.session_context import TypingSessionContext
     from ..integration.file_font_repository import FileFontRepository
-    from ..integration.file_segment_provider import FileSegmentProvider
-    from ..integration.in_memory_segment_provider import InMemorySegmentProvider
     from ..integration.ott_segment_provider_factory import OttSegmentProviderFactory
+    from ..integration.segment_provider_factory import SegmentProviderFactory
     from ..integration.system_identifier import SystemIdentifier
     from ..integration.key_listener_factory import create_key_listener
     from ..integration.global_key_listener import GlobalKeyListener
@@ -441,10 +440,8 @@ def create_adapters(
         runtime_config=runtime_config,
         load_text_usecase=use_cases.load_text,
         local_text_loader=infra.local_text_loader,
-        # TextSessionUseCase 只依赖 TextSegmentProvider 端口协议，
-        # 具体实现类经此处装配注入
-        file_segment_provider_cls=FileSegmentProvider,
-        in_memory_provider_cls=InMemorySegmentProvider,
+        # TextSessionUseCase 只依赖 Port 协议，具体 provider 由工厂创建
+        segment_provider_factory=SegmentProviderFactory(),
     )
     char_stats_adapter = CharStatsAdapter(char_stats_service=services.char_stats)
     wenlai_adapter = WenlaiAdapter(

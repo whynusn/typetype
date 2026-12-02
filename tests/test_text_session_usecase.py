@@ -22,9 +22,18 @@ def _make_handle(char_count: int = 0) -> TextHandle:
 def _make_usecase(
     text: str, full_shuffle_threshold: int = 1_000_000
 ) -> TextSessionUseCase:
+    from src.backend.integration.segment_provider_factory import (
+        SegmentProviderFactory,
+    )
+
     provider = InMemorySegmentProvider(text)
     handle = _make_handle(len(text))
-    return TextSessionUseCase(provider, handle, full_shuffle_threshold)
+    return TextSessionUseCase(
+        provider,
+        handle,
+        full_shuffle_threshold,
+        segment_provider_factory=SegmentProviderFactory(),
+    )
 
 
 class TestFeistelPermutation:
@@ -101,21 +110,24 @@ class TestShuffleAllVirtual:
         result = shuffled.get_segment(1, len(text))
         assert sorted(result.content) == sorted(text)
 
-    def test_shuffle_full_uses_injected_provider_cls(self):
-        """container 注入的 InMemory provider 实现类应被 _shuffle_full 使用。"""
+    def test_shuffle_full_uses_injected_factory(self):
+        """container 注入的工厂应被 _shuffle_full 使用（新建内存 provider）。"""
         created: list[str] = []
 
-        class TrackingProvider(InMemorySegmentProvider):
-            def __init__(self, text: str) -> None:
-                super().__init__(text)
+        class TrackingFactory:
+            def create_file(self, file_path, *, small_file_threshold=100_000):
+                raise AssertionError("本测试不应创建文件 provider")
+
+            def create_in_memory(self, text: str):
                 created.append(text)
+                return InMemorySegmentProvider(text)
 
         handle = _make_handle(len("Hello"))
         usecase = TextSessionUseCase(
             InMemorySegmentProvider("Hello"),
             handle,
             1_000_000,
-            in_memory_provider_cls=TrackingProvider,
+            segment_provider_factory=TrackingFactory(),
         )
 
         shuffled = usecase.shuffle_all_virtual(seed=1)
@@ -123,6 +135,19 @@ class TestShuffleAllVirtual:
         assert len(created) == 1
         assert sorted(created[0]) == sorted("Hello")
         assert shuffled is not usecase
+
+    def test_shuffle_full_without_factory_returns_self(self):
+        """未注入工厂时 _shuffle_full 无法新建 provider，返回未乱序的自身。"""
+        usecase = TextSessionUseCase(
+            InMemorySegmentProvider("Hello"),
+            _make_handle(len("Hello")),
+            1_000_000,
+        )
+
+        shuffled = usecase.shuffle_all_virtual(seed=1)
+
+        assert shuffled is usecase
+        assert shuffled.get_segment(1, 5).content == "Hello"
 
     def test_returns_new_usecase(self):
         usecase = _make_usecase("abc")
