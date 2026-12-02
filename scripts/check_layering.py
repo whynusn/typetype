@@ -53,6 +53,16 @@ TYPE_CHECKING 直引再落 Port 的，类型期直引一样是耦合）。
   受限 ``__import__``（都只放行 ``ALLOWED_MODULES`` 白名单的标准库 /
   第三方模块，不可能指向 backend 层）。字面量调用点不计入本站点
   检查（目标可见，走边规则判定）。
+- 别名动态导入（ADR-495）：``from importlib import import_module as
+  im`` / ``import importlib as il`` / ``import builtins as b`` /
+  ``from builtins import __import__ as bi`` 等别名写法，按别名还原后
+  与原名同一规则判定（字面量走边规则、非字面量走站点白名单）；未解
+  析的属性形（``foo.import_module(...)``，``foo`` 不是 importlib /
+  builtins 及其别名）目标不可判定，字面量也不豁免，一律按站点收口
+  （必须登记，未登记即违规）。三者合起来是动态导入的三分法：可判定
+  字面量 → 边规则；其余一切动态导入形态 → 站点白名单；与两者无关
+  的调用 → 不管。运行时门禁不受别名影响（见 ADR-493：任何形态的动
+  态导入在目标首次导入时都走 ``find_spec``），本轮只改静态门禁。
 - 运行时门禁同样计入（ADR-493）：``scripts/layering_runtime_guard.py``
   以 ``sys.meta_path`` 首位的守卫 finder 在测试会话里拦截运行时导入
   （``import`` 语句 / ``__import__`` / ``importlib.import_module``
@@ -245,22 +255,81 @@ def _edge_violation(
     return Violation(str(file), lineno, message)
 
 
-def _dynamic_import_literal(node: ast.Call) -> str | None:
+def _collect_dynamic_import_aliases(tree: ast.AST) -> dict[str, tuple[str, ...]]:
+    """收集文件内 importlib / builtins 的别名绑定（ADR-495）。
+
+    返回：本地名 -> 规范形态。模块别名记一元组（``("importlib",)``），
+    成员别名记二元组（``("importlib", "import_module")``）。无 ``as``
+    的导入也登记（名字即模块/成员本身）。同名后绑覆盖先绑；局部同名
+    变量遮蔽别名时仍按别名判定——与门禁其余名字口径一致（裸
+    ``import_module`` 同样不区分局部定义），见 ADR-495 已知局限。
+    只收 ``importlib`` 与 ``builtins``：其余模块的同名方法不在
+    动态导入口径内（``foo.import_module`` 见下）。
+    """
+    aliases: dict[str, tuple[str, ...]] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for name in node.names:
+                if name.name in ("importlib", "builtins"):
+                    aliases[name.asname or name.name] = (name.name,)
+        elif isinstance(node, ast.ImportFrom):
+            if node.module not in ("importlib", "builtins"):
+                continue
+            for name in node.names:
+                if name.name == "*":
+                    continue
+                if node.module == "importlib" and name.name == "import_module":
+                    aliases[name.asname or name.name] = ("importlib", "import_module")
+                elif node.module == "builtins" and name.name == "__import__":
+                    aliases[name.asname or name.name] = ("builtins", "__import__")
+    return aliases
+
+
+def _resolve_dynamic_call(
+    node: ast.Call, aliases: dict[str, tuple[str, ...]]
+) -> str | None:
+    """调用节点 -> 动态导入种类（``"import_module"`` / ``"__import__"``），非动态导入返回 None。
+
+    覆盖裸调用、``importlib`` / ``builtins`` 原名调用、以及别名还原后
+    的调用（``im(...)`` / ``il.import_module(...)`` / ``b.__import__(...)`` /
+    ``bi(...)``）。未解析的属性形（``foo.import_module(...)``，``foo``
+    不是 importlib / builtins 及其别名）返回 None——目标不可判定，
+    由站点检查按“未解析形态”收口，不由边规则判定。
+    """
+    func = node.func
+    if isinstance(func, ast.Name):
+        if func.id in ("__import__", "import_module"):
+            return func.id
+        resolved = aliases.get(func.id)
+        if resolved is not None and len(resolved) == 2:
+            return resolved[1]
+        return None
+    if isinstance(func, ast.Attribute):
+        if func.attr not in ("import_module", "__import__"):
+            return None
+        if not isinstance(func.value, ast.Name):
+            return None
+        if func.value.id in ("importlib", "builtins"):
+            return func.attr
+        resolved = aliases.get(func.value.id)
+        if resolved is not None and len(resolved) == 1:
+            return func.attr
+        return None
+    return None
+
+
+def _dynamic_import_literal(
+    node: ast.Call, aliases: dict[str, tuple[str, ...]]
+) -> str | None:
     """动态导入调用的首个字符串字面量参数；非动态导入 / 非字面量返回 None。
 
     覆盖 ``importlib.import_module("...")``、裸 ``import_module("...")``、
-    内置 ``__import__("...")``。变量名参数不拦截：沙箱 runner 的受限
-    ``__import__(name, ...)`` 只接受变量名、只放行白名单模块。
+    内置 ``__import__("...")``，以及别名还原后的同款调用（ADR-495）。
+    变量名参数不拦截：沙箱 runner 的受限 ``__import__(name, ...)`` 只
+    接受变量名、只放行白名单模块——那是用户脚本的执行入口，不是
+    backend 层间直引；变量名形态由站点白名单收口（ADR-494）。
     """
-    func = node.func
-    is_import_module = (
-        isinstance(func, ast.Attribute)
-        and func.attr == "import_module"
-        and isinstance(func.value, ast.Name)
-        and func.value.id == "importlib"
-    ) or (isinstance(func, ast.Name) and func.id == "import_module")
-    is_dunder_import = isinstance(func, ast.Name) and func.id == "__import__"
-    if not (is_import_module or is_dunder_import):
+    if _resolve_dynamic_call(node, aliases) is None:
         return None
     if not node.args:
         return None
@@ -290,18 +359,21 @@ def _resolve_dynamic_literal(file: Path, backend_root: Path, literal: str) -> st
     return ".".join(parts)
 
 
-def _is_dynamic_import_call(node: ast.Call) -> bool:
+def _is_dynamic_import_call(
+    node: ast.Call, aliases: dict[str, tuple[str, ...]]
+) -> bool:
     """调用形态是否为动态导入。
 
-    覆盖裸 ``__import__`` / 裸 ``import_module`` / 任意属性形
-    ``*.import_module`` / ``*.​__import__``。比 ``_dynamic_import_literal``
-    的口径宽一档（后者只认 ``importlib.import_module`` 与裸调用）：
-    站点检查宁可多报——多报的调用点要么登记白名单、要么改写，绝不
-    静默漏过。``importlib.metadata.version(...)`` 等非导入调用不在此列。
+    覆盖裸 ``__import__`` / 裸 ``import_module`` / 别名还原后的同款调用
+    （ADR-495）/ 任意属性形 ``*.import_module`` / ``*.​__import__``。
+    比 ``_dynamic_import_literal`` 的口径宽一档：未解析的属性形
+    （``foo.import_module``）边规则判不了目标，站点检查宁可多报——
+    多报的调用点要么登记白名单、要么改写，绝不静默漏过。
+    ``importlib.metadata.version(...)`` 等非导入调用不在此列。
     """
-    func = node.func
-    if isinstance(func, ast.Name) and func.id in ("__import__", "import_module"):
+    if _resolve_dynamic_call(node, aliases) is not None:
         return True
+    func = node.func
     return isinstance(func, ast.Attribute) and func.attr in (
         "import_module",
         "__import__",
@@ -311,11 +383,15 @@ def _is_dynamic_import_call(node: ast.Call) -> bool:
 class _DynamicImportSiteVisitor(ast.NodeVisitor):
     """收集单个文件内全部动态导入调用点（带包围作用域限定名）。
 
-    sites 条目：（行号，限定名，首参是否为字符串字面量）。限定名由
+    sites 条目：（行号，限定名，首参是否为“可判定字面量”）。限定名由
     包围的函数 / 异步函数 / 类名点号连接；模块顶层调用限定名为空串。
+    “可判定字面量” = 调用可解析为动态导入（原名或别名，ADR-495）且
+    首参是字符串字面量——只有这种调用点走边规则判定，不计入站点；
+    未解析的属性形即使首参是字面量也不豁免（边规则判不了目标，须登记）。
     """
 
-    def __init__(self) -> None:
+    def __init__(self, aliases: dict[str, tuple[str, ...]]) -> None:
+        self._aliases = aliases
         self.stack: list[str] = []
         self.sites: list[tuple[int, str, bool]] = []
 
@@ -334,9 +410,13 @@ class _DynamicImportSiteVisitor(ast.NodeVisitor):
         self._visit_scoped(node, node.name)
 
     def visit_Call(self, node: ast.Call) -> None:
-        if _is_dynamic_import_call(node):
+        if _is_dynamic_import_call(node, self._aliases):
             first = node.args[0] if node.args else None
-            literal = isinstance(first, ast.Constant) and isinstance(first.value, str)
+            literal = (
+                _resolve_dynamic_call(node, self._aliases) is not None
+                and isinstance(first, ast.Constant)
+                and isinstance(first.value, str)
+            )
             self.sites.append((node.lineno, ".".join(self.stack), literal))
         self.generic_visit(node)
 
@@ -362,7 +442,7 @@ def list_dynamic_import_sites(
             tree = ast.parse(file.read_text(encoding="utf-8"))
         except (OSError, SyntaxError):
             continue
-        visitor = _DynamicImportSiteVisitor()
+        visitor = _DynamicImportSiteVisitor(_collect_dynamic_import_aliases(tree))
         visitor.visit(tree)
         rel = str(file.relative_to(repo_root))
         for lineno, qualname, literal in visitor.sites:
@@ -371,11 +451,12 @@ def list_dynamic_import_sites(
 
 
 def check_dynamic_import_sites(repo_root: Path) -> list[Violation]:
-    """非字面量动态导入站点白名单检查（ADR-494）。
+    """非字面量动态导入站点白名单检查（ADR-494/495）。
 
-    字面量调用点不计入（目标可见，走边规则判定）；非字面量调用点必须
-    登记在 ``DYNAMIC_IMPORT_ALLOWLIST``，否则即违规。登记键含包围函数
-    限定名——同一文件换个函数写动态导入同样报违规。
+    可判定字面量调用点不计入（目标可见，走边规则判定）；其余动态导入
+    调用点——非字面量、别名非字面量、未解析的属性形（字面量也不豁免，
+    ADR-495）——必须登记在 ``DYNAMIC_IMPORT_ALLOWLIST``，否则即违规。
+    登记键含包围函数限定名——同一文件换个函数写动态导入同样报违规。
     """
     violations: list[Violation] = []
     for rel, qualname, lineno, literal in list_dynamic_import_sites(repo_root):
@@ -404,6 +485,7 @@ def check_file(file: Path, backend_root: Path, repo_root: Path) -> list[Violatio
         tree = ast.parse(file.read_text(encoding="utf-8"))
     except (OSError, SyntaxError):
         return []
+    aliases = _collect_dynamic_import_aliases(tree)
     violations: list[Violation] = []
     for node in ast.walk(tree):
         imported: list[str] = []
@@ -424,7 +506,7 @@ def check_file(file: Path, backend_root: Path, repo_root: Path) -> list[Violatio
             if violation is not None:
                 violations.append(violation)
         if isinstance(node, ast.Call):
-            literal = _dynamic_import_literal(node)
+            literal = _dynamic_import_literal(node, aliases)
             if literal is None:
                 continue
             module = _resolve_dynamic_literal(file, backend_root, literal)
@@ -442,8 +524,8 @@ def check_file(file: Path, backend_root: Path, repo_root: Path) -> list[Violatio
 def check_tree(repo_root: Path) -> list[Violation]:
     """扫描整仓 src/backend + 仓根 main.py，返回全部违规。
 
-    含静态导入 / 字面量动态导入的边违规（ADR-491/492）与非字面量
-    动态导入站点白名单违规（ADR-494）。
+    含静态导入 / 字面量动态导入（含别名还原，ADR-495）的边违规
+    （ADR-491/492）与非字面量动态导入站点白名单违规（ADR-494/495）。
     """
     backend_root = repo_root / BACKEND_ROOT
     violations: list[Violation] = []
@@ -461,7 +543,7 @@ def check_tree(repo_root: Path) -> list[Violation]:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="检查 src/backend 分层依赖规则（ADR-491/494）。"
+        description="检查 src/backend 分层依赖规则（ADR-491/495）。"
     )
     parser.add_argument("--root", default=".", help="仓库根目录（默认当前目录）")
     args = parser.parse_args(argv)
@@ -470,9 +552,9 @@ def main(argv: list[str] | None = None) -> int:
     for violation in violations:
         print(violation)
     if violations:
-        print(f"分层违规 {len(violations)} 条（ADR-491/494）")
+        print(f"分层违规 {len(violations)} 条（ADR-491/495）")
         return 1
-    print("分层规则通过（ADR-491/494）")
+    print("分层规则通过（ADR-491/495）")
     return 0
 
 

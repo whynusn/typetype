@@ -256,6 +256,27 @@ uv run ruff format --check .
 **历史**：2026-12-02 ADR-494 收口 ADR-493 的已知局限（探针：真实树
 非字面量站点恰好 2 处，字面量动态导入调用点 0 处）。
 
+### ⚠️ 别名动态导入须按别名还原判定，未解析属性形字面量也不豁免
+
+**问题**：写 `from importlib import import_module as im` 再调
+`im("backend.integration.x")`，静态门禁不报——边规则只认原名
+`import_module`，站点检查只认裸名与属性形，别名同时躲过两边；
+`import importlib as il` / `import builtins as b` /
+`from builtins import __import__ as bi` 同理。`loader.import_module("...")`
+（`loader` 不是 importlib）也一样：字面量被站点检查当作“目标可见”
+豁免，边规则又判不了目标。
+
+**正确做法**：动态导入三分法（`scripts/check_layering.py`，ADR-495）——
+可判定字面量（原名或别名还原后是 `import_module` / `__import__`，且首参
+是字符串字面量）走边规则；其余一切动态导入形态（非字面量、别名非字面量、
+未解析的属性形——字面量也不豁免）走站点白名单，必须登记；与两者无关的
+调用（`importlib.metadata.version(...)`）不管。运行时门禁不受别名影响
+（任何形态的动态导入在目标首次导入时都走 `find_spec`）。
+
+**历史**：2026-12-02 ADR-495 收口 ADR-492/494 的已知局限（探针：5 种
+别名/未解析形态改前全部 0 违规，改后逐一报且仅报 1 条；真实树无别名
+动态导入调用点）。
+
 ### ⚠️ QML 的 Connections 里不能引用 Window.window 等 Item 附加属性
 
 **问题**：`Connections { onXxx: { if (Window.window && Window.window.appNotificationManager) ... } }`
