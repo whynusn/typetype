@@ -45,6 +45,14 @@ TYPE_CHECKING 直引再落 Port 的，类型期直引一样是耦合）。
   只接受变量名、只放行白名单模块，那是用户脚本的执行入口，不是
   backend 层间直引；``importlib.metadata.version(...)`` 等非导入
   调用也不在规则内。
+- 非字面量动态导入站点白名单（ADR-494）：首参不是字符串字面量的
+  动态导入调用（``import_module(name)`` / ``__import__(name)`` /
+  任意 ``*.​__import__(name)``），目标模块静态不可见——此类调用点
+  必须逐个登记在 ``DYNAMIC_IMPORT_ALLOWLIST``（键：仓库根相对路径
+  + 包围函数限定名），未登记即违规。今天全仓只有沙箱 runner 的两处
+  受限 ``__import__``（都只放行 ``ALLOWED_MODULES`` 白名单的标准库 /
+  第三方模块，不可能指向 backend 层）。字面量调用点不计入本站点
+  检查（目标可见，走边规则判定）。
 - 运行时门禁同样计入（ADR-493）：``scripts/layering_runtime_guard.py``
   以 ``sys.meta_path`` 首位的守卫 finder 在测试会话里拦截运行时导入
   （``import`` 语句 / ``__import__`` / ``importlib.import_module``
@@ -52,7 +60,11 @@ TYPE_CHECKING 直引再落 Port 的，类型期直引一样是耦合）。
   ``_edge_violation_names``（纯模块名口径，静态扫描与运行时门禁共用
   同一份规则，不各写一份）。运行时检查只在目标模块首次导入时触发
   （已缓存的 ``import`` 语句不走 ``find_spec``），故运行时门禁是静态
-  门禁的纵深补充——主攻非字面量动态导入，不替代静态扫描。
+  门禁的纵深补充——主攻非字面量动态导入，不替代静态扫描。裸包导入
+  （``from ..config import X``，名字由包 ``__init__`` 重导出）是静态
+  与运行时唯一分歧：静态判违规、运行时因父包导入不判定而跳过——
+  生产代码无此写法，静态门禁是该形态的后盾（ADR-494 以分歧契约测试
+  锁死该行为）。
 - 门禁同时是 CI 的 ``layering`` job（``.github/workflows/ci.yml``，
   ADR-492）：无依赖、只跑本脚本，push / PR 到 main、develop、
   dev/overhaul 时先于重型测试跑。
@@ -102,6 +114,23 @@ ENTRY_ONLY_MODULES = frozenset(
         "config.font_setup",
     }
 )
+
+# 非字面量动态导入站点白名单（ADR-494）。
+# 键：（仓库根相对路径，包围函数限定名——含嵌套函数与类，点号连接）；
+# 值：登记理由。首参不是字符串字面量的动态导入调用（import_module /
+# __import__ / 任意 *.​__import__），目标模块静态不可见，此类调用点
+# 必须逐个登记，未登记即违规。改名/移位会使键失效而报违规（有意为之：
+# 宁可误报，不可让受限入口悄悄换地方）。
+DYNAMIC_IMPORT_ALLOWLIST: dict[tuple[str, str], str] = {
+    (
+        "src/backend/integration/ott_script_runner.py",
+        "_make_safe_import._safe_import",
+    ): "沙箱受限 __import__：仅放行 ALLOWED_MODULES 白名单模块，用户脚本执行入口",
+    (
+        "src/backend/integration/ott_script_runner.py",
+        "_import_allowed_module",
+    ): "白名单模块预热：同上，只导入 ALLOWED_MODULES 成员",
+}
 
 BACKEND_ROOT = Path("src") / "backend"
 
@@ -261,6 +290,111 @@ def _resolve_dynamic_literal(file: Path, backend_root: Path, literal: str) -> st
     return ".".join(parts)
 
 
+def _is_dynamic_import_call(node: ast.Call) -> bool:
+    """调用形态是否为动态导入。
+
+    覆盖裸 ``__import__`` / 裸 ``import_module`` / 任意属性形
+    ``*.import_module`` / ``*.​__import__``。比 ``_dynamic_import_literal``
+    的口径宽一档（后者只认 ``importlib.import_module`` 与裸调用）：
+    站点检查宁可多报——多报的调用点要么登记白名单、要么改写，绝不
+    静默漏过。``importlib.metadata.version(...)`` 等非导入调用不在此列。
+    """
+    func = node.func
+    if isinstance(func, ast.Name) and func.id in ("__import__", "import_module"):
+        return True
+    return isinstance(func, ast.Attribute) and func.attr in (
+        "import_module",
+        "__import__",
+    )
+
+
+class _DynamicImportSiteVisitor(ast.NodeVisitor):
+    """收集单个文件内全部动态导入调用点（带包围作用域限定名）。
+
+    sites 条目：（行号，限定名，首参是否为字符串字面量）。限定名由
+    包围的函数 / 异步函数 / 类名点号连接；模块顶层调用限定名为空串。
+    """
+
+    def __init__(self) -> None:
+        self.stack: list[str] = []
+        self.sites: list[tuple[int, str, bool]] = []
+
+    def _visit_scoped(self, node: ast.AST, name: str) -> None:
+        self.stack.append(name)
+        self.generic_visit(node)
+        self.stack.pop()
+
+    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+        self._visit_scoped(node, node.name)
+
+    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
+        self._visit_scoped(node, node.name)
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> None:
+        self._visit_scoped(node, node.name)
+
+    def visit_Call(self, node: ast.Call) -> None:
+        if _is_dynamic_import_call(node):
+            first = node.args[0] if node.args else None
+            literal = isinstance(first, ast.Constant) and isinstance(first.value, str)
+            self.sites.append((node.lineno, ".".join(self.stack), literal))
+        self.generic_visit(node)
+
+
+def list_dynamic_import_sites(
+    repo_root: Path,
+) -> list[tuple[str, str, int, bool]]:
+    """全部动态导入调用点（仓库根相对路径，限定名，行号，是否字面量）。
+
+    扫描范围与 ``check_tree`` 相同（src/backend + 仓根 main.py）。
+    供测试断言真实树的非字面量站点集合与白名单精确相等。
+    """
+    backend_root = repo_root / BACKEND_ROOT
+    files = sorted(backend_root.rglob("*.py"))
+    entry = repo_root / "main.py"
+    if entry.exists():
+        files.append(entry)
+    sites: list[tuple[str, str, int, bool]] = []
+    for file in files:
+        if "__pycache__" in file.parts:
+            continue
+        try:
+            tree = ast.parse(file.read_text(encoding="utf-8"))
+        except (OSError, SyntaxError):
+            continue
+        visitor = _DynamicImportSiteVisitor()
+        visitor.visit(tree)
+        rel = str(file.relative_to(repo_root))
+        for lineno, qualname, literal in visitor.sites:
+            sites.append((rel, qualname, lineno, literal))
+    return sites
+
+
+def check_dynamic_import_sites(repo_root: Path) -> list[Violation]:
+    """非字面量动态导入站点白名单检查（ADR-494）。
+
+    字面量调用点不计入（目标可见，走边规则判定）；非字面量调用点必须
+    登记在 ``DYNAMIC_IMPORT_ALLOWLIST``，否则即违规。登记键含包围函数
+    限定名——同一文件换个函数写动态导入同样报违规。
+    """
+    violations: list[Violation] = []
+    for rel, qualname, lineno, literal in list_dynamic_import_sites(repo_root):
+        if literal:
+            continue
+        if (rel, qualname) in DYNAMIC_IMPORT_ALLOWLIST:
+            continue
+        violations.append(
+            Violation(
+                str(repo_root / rel),
+                lineno,
+                f"非字面量动态导入站点未登记（{qualname}）：首参不是字符串"
+                "字面量，静态门禁无法判定目标模块；确需动态导入请在 "
+                "DYNAMIC_IMPORT_ALLOWLIST 登记并说明理由",
+            )
+        )
+    return violations
+
+
 def check_file(file: Path, backend_root: Path, repo_root: Path) -> list[Violation]:
     """检查单个文件，返回违规列表。"""
     src_layer = _source_layer(file, backend_root, repo_root)
@@ -306,7 +440,11 @@ def check_file(file: Path, backend_root: Path, repo_root: Path) -> list[Violatio
 
 
 def check_tree(repo_root: Path) -> list[Violation]:
-    """扫描整仓 src/backend + 仓根 main.py，返回全部违规。"""
+    """扫描整仓 src/backend + 仓根 main.py，返回全部违规。
+
+    含静态导入 / 字面量动态导入的边违规（ADR-491/492）与非字面量
+    动态导入站点白名单违规（ADR-494）。
+    """
     backend_root = repo_root / BACKEND_ROOT
     violations: list[Violation] = []
     files = sorted(backend_root.rglob("*.py"))
@@ -317,12 +455,13 @@ def check_tree(repo_root: Path) -> list[Violation]:
         if "__pycache__" in file.parts:
             continue
         violations.extend(check_file(file, backend_root, repo_root))
+    violations.extend(check_dynamic_import_sites(repo_root))
     return violations
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="检查 src/backend 分层依赖规则（ADR-491）。"
+        description="检查 src/backend 分层依赖规则（ADR-491/494）。"
     )
     parser.add_argument("--root", default=".", help="仓库根目录（默认当前目录）")
     args = parser.parse_args(argv)
@@ -331,9 +470,9 @@ def main(argv: list[str] | None = None) -> int:
     for violation in violations:
         print(violation)
     if violations:
-        print(f"分层违规 {len(violations)} 条（ADR-491）")
+        print(f"分层违规 {len(violations)} 条（ADR-491/494）")
         return 1
-    print("分层规则通过（ADR-491）")
+    print("分层规则通过（ADR-491/494）")
     return 0
 
 

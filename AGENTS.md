@@ -238,6 +238,24 @@ uv run ruff format --check .
 `__import__` 各触发 3 条事件，`import_module` 0 条；改走 finder 后
 变量名 `import_module` 被拦截）。
 
+### ⚠️ 非字面量动态导入必须登记白名单，改名/移位会使登记失效
+
+**问题**：在某个模块里顺手写 `importlib.import_module(name)`（变量名
+参数），静态门禁不报（目标不可见）、运行时门禁也只在目标首次导入时
+才拦——已缓存目标的懒执行动态导入两边都看不见，CI 全绿但分层已破。
+
+**正确做法**：所有首参不是字符串字面量的动态导入调用点，必须逐个
+登记在 `scripts/check_layering.py` 的 `DYNAMIC_IMPORT_ALLOWLIST`
+（键：仓库根相对路径 + 包围函数限定名），未登记即违规。今天全仓
+只有沙箱 runner 的两处受限 `__import__`（`_make_safe_import._safe_import`
+与 `_import_allowed_module`，都只放行 `ALLOWED_MODULES` 白名单模块）。
+新写动态导入前先想清楚：能不能改成静态导入或字面量动态导入；确需
+变量名形态时，在白名单登记并说明理由、补测试。改名 / 移位会使键
+失效而报违规，是有意的。
+
+**历史**：2026-12-02 ADR-494 收口 ADR-493 的已知局限（探针：真实树
+非字面量站点恰好 2 处，字面量动态导入调用点 0 处）。
+
 ### ⚠️ QML 的 Connections 里不能引用 Window.window 等 Item 附加属性
 
 **问题**：`Connections { onXxx: { if (Window.window && Window.window.appNotificationManager) ... } }`

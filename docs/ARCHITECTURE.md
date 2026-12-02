@@ -370,7 +370,14 @@ push / PR 到 main、develop、dev/overhaul 时先于重型测试跑。动态导
 `python3 scripts/layering_runtime_guard.py` 在全新进程里导入整棵树检查）；
 判定与静态门禁共用 `check_layering.py` 的 `_edge_violation_names`，同一份
 规则。覆盖口径：只在目标模块首次导入时触发（已缓存目标的边不重复判定），
-找不到调用方帧时不拦截；生产启动（`main.py`）不装本门禁。注意：不要改用
+找不到调用方帧时不拦截；生产启动（`main.py`）不装本门禁。非字面量动态
+导入站点白名单（ADR-494）：首参不是字符串字面量的动态导入调用点必须逐个
+登记在 `check_layering.py` 的 `DYNAMIC_IMPORT_ALLOWLIST`（键：仓库根相对
+路径 + 包围函数限定名），未登记即违规；今天全仓只有沙箱 runner 的两处受限
+`__import__`（都只放行 `ALLOWED_MODULES` 白名单模块）。裸包导入
+（`from ..config import X`）是静态与运行时唯一分歧：静态判违规、运行时因
+父包导入不判定而跳过，以分歧契约测试锁死（`tests/test_adr494_layering_dynamic_sites.py`）。
+注意：不要改用
 `sys.addaudithook("import", …)` 拦截动态导入——CPython 3.12.3 实测
 `importlib.import_module(...)` 不触发 `"import"` 审计事件（见 AGENTS.md
 §8 同名陷阱）。例外清单（规则集中在脚本顶部注释，改规则先改脚本 + 测试）：
