@@ -412,6 +412,16 @@ importlib.import_module` / `holder.im = importlib.import_module` 按
 （`d["import_module"] ("backend.integration.x")`，未绑定）与未解析的
 属性形同款按站点收口。嵌套属性基（`self.obj.im`）与非常量下标键
 （`d[k] ("backend.integration.x")`）不在口径内，运行时门禁兜底。
+跨基名别名还原（ADR-503，ADR-502 同款设计搬到分层门禁）：简单赋值
+`h = self` 把 `h` 记为 `self` 的基别名，属性 / 下标绑定与调用一律按
+规范基名判定（`h.im(...)` / `h.im = …` / `d2 = d` 后 `d2["im"] (...)` /
+`getattr(h, "im") (...)` / `h.g(importlib, "import_module") (...)` 与本体
+同一规则判定；别名链传递还原，正向引用保留）；基名被重绑时清掉该基的
+全部绑定，重绑前已有含义时清掉指向该名的别名；模块别名下标形
+（`b = builtins` 后 `b["__import__"] (...)`）按模块属性形判定（边规则）；
+getattr 经下标绑定取得（`d["g"] = getattr` 后 `d["g"] (importlib,
+"import_module") (...)`）同样还原。函数 / 类名与函数 / Lambda 参数
+进 `bound_names`（方法内 `self` 被重绑即按“已有含义”处理）。
 动态执行面门禁（ADR-499，口径扩展 ADR-500、ADR-501、ADR-502）与分层门禁并列、规则各自独立：
 `scripts/check_dynamic_exec.py` 以 AST 静态扫描锁死生产代码里的
 `eval` / `exec` / `compile` 三形态执行调用（裸名、``builtins`` 属性形、
