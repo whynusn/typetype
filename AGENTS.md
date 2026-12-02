@@ -368,7 +368,7 @@ import 路径（边规则与站点白名单都判不了），也不走 `find_spe
 守卫 finder 拦不到）；`getattr(builtins, "eval")(...)` 与
 `__builtins__["exec"] (...)` 同理。CI 全绿但执行面已破。
 
-**正确做法**：动态执行面门禁（`scripts/check_dynamic_exec.py`，ADR-499，口径扩展 ADR-500）——
+**正确做法**：动态执行面门禁（`scripts/check_dynamic_exec.py`，ADR-499，口径扩展 ADR-500、ADR-501）——
 裸名、``builtins`` 属性形、别名还原（`ev = eval` /
 `from builtins import eval as ev`）、`getattr(builtins, "eval")`
 即时调用形、`__builtins__` 下标 / 属性形一律报违规，调用点必须逐个
@@ -378,7 +378,12 @@ import 路径（边规则与站点白名单都判不了），也不走 `find_spe
 链式 `ev2 = self.ev`、`getattr(self, "ev") (...)` 与
 `self.g(builtins, "eval") (...)`；未绑定的下标字面量形 `d["eval"] (...)`
 按站点收口，未绑定的属性形 `obj.eval(...)` 不管）；Lambda / 函数定义
-的参数名在各自作用域内遮蔽同名 builtin（裸名调用才遮蔽）。今天全仓只有沙箱 runner 的 `run_script`
+的参数名在各自作用域内遮蔽同名 builtin（裸名调用才遮蔽）。推导式目标名
+同样遮蔽（`[eval(x) for eval in funcs]` 里的 `eval` 是循环变量，不报；
+可迭代对象部分在外层作用域求值，照报）；双重嵌套 getattr 即时调用形
+两层还原后同规则判定（`getattr(self, "g")(builtins, "eval") (...)`）；
+字符串常量传播（`k = "eval"` 后 `d[k] (...)` / `getattr(builtins, k) (...)`
+按 `"eval"` 判定，重绑清除）。今天全仓只有沙箱 runner 的 `run_script`
 内 `compile` + `exec` 两处（用户脚本执行入口，先经 script_safety AST
 检查、再进独立子进程受限 globals 执行）。只判定“执行调用”，不判定
 “取得引用”（`x = eval` 不调用不管）；`dialog.exec()`（Qt 方法）与
@@ -390,7 +395,11 @@ import 路径（边规则与站点白名单都判不了），也不走 `find_spe
 均为已登记的 runner 调用）；同日 ADR-500 收口 ADR-499 的已知局限
 （探针：11 种属性 / 下标形态改前全部 0 违规、改后报 9 条，链式
 `ev2 = h.ev` 与 `getattr(h, "ev") (...)` 两处跨基名不在口径内；
-参数遮蔽 2 处误报改后放行；真实树新形态 0 处，登记表不用动）。
+参数遮蔽 2 处误报改后放行；真实树新形态 0 处，登记表不用动）；同日
+ADR-501 收口 ADR-500 的已知局限（探针：推导式目标遮蔽 8 处误报改后
+放行、双重嵌套 getattr 3 处盲区改后逐一报 1 条、字符串常量传播 3 处
+盲区改后逐一报 1 条；`for` / `with` / 海象目标遮蔽已由绑定收集覆盖；
+真实树新形态 0 处，登记表不用动）。
 
 ### ⚠️ QML 的 Connections 里不能引用 Window.window 等 Item 附加属性
 
