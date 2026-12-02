@@ -1,4 +1,4 @@
-<!-- 状态: active | 最后验证: 2026-12-02 -->
+<!-- 状态: active | 最后验证: 2026-12-03 -->
 # 架构决策记录
 
 > 记录重要的架构决策及其上下文。每个 ADR 包含：背景、选项、决策、影响。
@@ -514,6 +514,7 @@
 | 495 | [别名动态导入口径扩展 + 动态导入三分法 — 分层门禁别名盲区收口](./495-layering-alias-dynamic-imports.md) | 2026-12-02 | accepted |
 | 496 | [赋值别名与 getattr 形态动态导入口径扩展 — 分层门禁赋值盲区收口](./496-layering-assignment-getattr-imports.md) | 2026-12-02 | accepted |
 | 497 | [剩余绑定形态动态导入口径扩展 — 分层门禁绑定盲区收口](./497-layering-remaining-binding-forms.md) | 2026-12-02 | accepted |
+| 498 | [属性/下标目标动态导入口径扩展 — 分层门禁属性/下标盲区收口](./498-layering-attribute-subscript-imports.md) | 2026-12-02 | accepted |
 
 ---
 

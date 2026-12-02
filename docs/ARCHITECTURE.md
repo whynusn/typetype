@@ -398,8 +398,20 @@ name)`）字面量也不豁免，一律按站点收口；`getattr(importlib, "me
 `g = builtins.getattr` / `b.getattr(…)`）——`getattr` 以
 `("builtins", "getattr")` 登记进同一张别名表，但绝不充当边种类
 （`g(obj, "attr")` / `g(importlib, "metadata")` 等普通调用不管）。
-属性 / 下标目标（`self.im = …`）仍不在口径内：调用形 `self.im(…)`
-不是名字可还原的调用。裸包导入
+属性 / 下标目标（ADR-498）同样按绑定还原后判定：`self.im =
+importlib.import_module` / `holder.im = importlib.import_module` 按
+（基名，属性名）建表，`d["im"] = importlib.import_module` 按（基名，
+常量键）建表；调用形 `self.im("backend.integration.x")` /
+`d["im"] ("backend.integration.x")`、链式 `im2 = self.im` 后
+`im2("backend.integration.x")`、`getattr(self,
+"im")("backend.integration.x")`（成员名是属性绑定名）与
+`self.g(importlib, "import_module")("backend.integration.x")`（`self.g`
+绑定为 getattr 本身）均与名字别名同一规则判定；基名本身被重绑时清掉
+该基的全部属性 / 下标绑定，属性 / 下标重绑为非导入值时只清该键，下标
+键非常量时清掉该基的全部下标绑定。未解析的下标形
+（`d["import_module"] ("backend.integration.x")`，未绑定）与未解析的
+属性形同款按站点收口。嵌套属性基（`self.obj.im`）与非常量下标键
+（`d[k] ("backend.integration.x")`）不在口径内，运行时门禁兜底。裸包导入
 （`from ..config import X`）是静态与运行时唯一分歧：静态判违规、运行时因
 父包导入不判定而跳过，以分歧契约测试锁死（`tests/test_adr494_layering_dynamic_sites.py`）。
 注意：不要改用

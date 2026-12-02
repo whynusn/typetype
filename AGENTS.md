@@ -333,6 +333,33 @@ uv run ruff format --check .
 剩余绑定形态改前全部 0 违规，改后逐一报且仅报 1 条；真实树无解包 /
 `for` / `with` / 海象动态导入绑定与 getattr 别名调用点）。
 
+### ⚠️ 属性/下标目标动态导入须按绑定还原判定
+
+**问题**：写 `self.im = importlib.import_module` 再调
+`self.im("backend.integration.x")`，静态门禁不报——绑定收集只认名字
+目标，属性目标不在口径内；`d["im"] = importlib.import_module` 再调
+`d["im"] ("backend.integration.x")` 也一样：调用 func 是下标形，既不是名字也不是属性形。
+`getattr(self, "im")("backend.integration.x")`（成员名是属性绑定名、不是导入函数名）与
+`self.g = getattr` 后 `self.g(importlib, "import_module")("backend.integration.x")`
+（属性名 `g` 不是 `getattr`）同理。
+
+**正确做法**：动态导入三分法（`scripts/check_layering.py`，ADR-498）——
+属性绑定按（基名，属性名）建表、下标绑定按（基名，常量键）建表，
+调用形 `self.im(...)` / `d["im"] (...)`、链式 `im2 = self.im` 后
+`im2(...)`、`getattr(self, "im")(...)` 与
+`self.g(importlib, "import_module")(...)` 均与名字别名同一规则判定
+（可判定字面量走边规则、其余走站点白名单）。重绑语义与名字绑定一致：
+基名本身被重绑时清掉该基的全部属性 / 下标绑定，属性 / 下标重绑为
+非导入值时只清该键，下标键非常量时清掉该基的全部下标绑定。未解析的
+下标形 `d["import_module"] (...)`（未绑定）与未解析的属性形同款按站点
+收口。嵌套属性基（`self.obj.im`）与非常量下标键（`d[k] (...)`）不在
+口径内，运行时门禁兜底（任何形态的动态导入在目标首次导入时都走
+`find_spec`）。
+
+**历史**：2026-12-02 ADR-498 收口 ADR-497 的已知局限（探针：8 种
+属性 / 下标形态改前全部 0 违规，改后逐一报且仅报 1 条；真实树无属性 /
+下标动态导入绑定调用点）。
+
 ### ⚠️ QML 的 Connections 里不能引用 Window.window 等 Item 附加属性
 
 **问题**：`Connections { onXxx: { if (Window.window && Window.window.appNotificationManager) ... } }`
