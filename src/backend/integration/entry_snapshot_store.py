@@ -26,7 +26,7 @@ from ..ott_sdk.snapshot_store import (
     select_stale_prune_victims,
     snapshot_file_name,
 )
-from .refresh_policy import RefreshPolicy
+from ..ott_sdk.refresh_policy import RefreshPolicy
 
 # 兼容别名：tests/test_entry_snapshot_store.py 仍从本模块导入
 # _authority_hash；实现已抽至 ott_sdk.snapshot_store。

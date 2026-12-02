@@ -479,7 +479,7 @@ _declared_script_api_level = declared_script_api_level
 _declared_refresh_policy = declared_refresh_policy
 
 
-# 联邦客户端类型 → 条目私有 _source_type（refresh_policy.source_type_of 消费，
+# 联邦客户端类型 → 条目私有 _source_type（ott_sdk.refresh_policy.source_type_of 消费，
 # ott-instance → static，rule/script/bridge → on_demand）。客户端/上游可在条目中
 # 自行注入 _source_type（尊重其值），此表仅作聚合时的兜底补全。
 _SOURCE_TYPE_OF_CLIENT: dict[type, str] = {

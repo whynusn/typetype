@@ -501,6 +501,7 @@
 | 482 | [分片指标偏好存储下沉到 Port + UseCase](./482-slice-metrics-prefs-sink.md) | 2026-12-02 | accepted |
 | 483 | [OttSegmentProvider 工厂下沉到 Port](./483-ott-segment-provider-factory.md) | 2026-12-02 | accepted |
 | 484 | [分片 Provider 类兜底下沉到 Port 工厂](./484-segment-provider-factory.md) | 2026-12-02 | accepted |
+| 485 | [快照目录服务存储与刷新策略下沉到 Port + ott_sdk](./485-snapshot-catalog-ports.md) | 2026-12-02 | accepted |
 
 ---
 

@@ -6,7 +6,7 @@ from src.backend.application.services.snapshot_catalog_service import (
     SnapshotCatalogService,
 )
 from src.backend.integration.entry_snapshot_store import EntrySnapshotStore
-from src.backend.integration.refresh_policy import (
+from src.backend.ott_sdk.refresh_policy import (
     MODE_INTERVAL,
     MODE_ON_DEMAND,
     RefreshPolicy,

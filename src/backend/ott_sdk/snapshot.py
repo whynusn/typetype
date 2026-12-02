@@ -25,7 +25,7 @@
 不在本模块内：刷新策略的用户覆盖与推断（配置层）、策略到期
 判定中的状态存储读（``_is_due``）、物化与指纹（写路径）、
 磁盘遍历与原子写（存储层 IO）。策略模式与到期时间的取值口径
-与 ``integration/refresh_policy.RefreshPolicy`` 一致（非法模式 →
+与 ``ott_sdk/refresh_policy.RefreshPolicy`` 一致（非法模式 →
 ``on_demand``、非整数或负 interval → ``0``、static 永不过期 →
 ``next_refresh_at`` 为 ``None``），但本模块不 import 该类，
 保持 ott_sdk 仅标准库、可独立引用。

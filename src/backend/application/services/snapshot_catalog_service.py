@@ -19,13 +19,11 @@ from __future__ import annotations
 import time
 from typing import TYPE_CHECKING
 
-from ...integration.entry_snapshot_store import EntrySnapshotStore
-from ...integration.refresh_policy import (
+from ...ott_sdk.refresh_policy import (
     RefreshPolicy,
     infer_policy,
     source_type_of,
 )
-from ...integration.source_status_store import SourceStatusStore
 from ...ott_sdk.snapshot import (
     decorate_snapshot,
     is_snapshot_visible,
@@ -46,6 +44,8 @@ if TYPE_CHECKING:
     from ...config.runtime_config import RuntimeConfig
     from ...integration.ott_federation_provider import OttFederationProvider
     from ...ports.async_executor import AsyncExecutor
+    from ...ports.entry_snapshot_store import EntrySnapshotStore
+    from ...ports.source_status_store import SourceStatusStore
 
 
 # 兼容别名：物化指纹实现已抽至 ott_sdk.snapshot_materialize

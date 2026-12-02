@@ -163,4 +163,9 @@ verify_endorsement / summarize_endorsements：背书消息为 (repo_id, 指纹)
 二元组 canonical JSON，与 hub 仓 registry_endorse 同口径逐字节钉死；
 背书人须为已列 hub、不许自背书、去重、目标指纹须与登记一致、签名须验过；
 只计验签通过的，伪造的只留计数与原因、不拒绝整份索引；见 ADR-418）。
+及 ott_sdk.refresh_policy（ADR-485：刷新策略纯核心——RefreshPolicy
+（static / interval / on_demand 三模式 + next_refresh_at / to_dict /
+from_dict）、infer_policy（ott-instance → static、其余 → on_demand）
+与 source_type_of（条目 _source_type 提取）；磁盘快照读写、策略用户
+覆盖与联邦物化仍在调用方）。
 """
