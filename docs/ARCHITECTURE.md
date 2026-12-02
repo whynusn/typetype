@@ -379,7 +379,15 @@ push / PR 到 main、develop、dev/overhaul 时先于重型测试跑。动态导
 import_module as im` / `import importlib as il` / `import builtins as b` /
 `from builtins import __import__ as bi` 的字面量走边规则、非字面量走站点
 白名单；未解析的属性形（`foo.import_module(...)`，`foo` 不是 importlib /
-builtins 及其别名）字面量也不豁免，一律按站点收口。裸包导入
+builtins 及其别名）字面量也不豁免，一律按站点收口。赋值别名与 getattr
+形态（ADR-496）同样按绑定还原后判定：`im = importlib.import_module` /
+`im = builtins.__import__` / 链式 `im2 = im` / `im = il.import_module` /
+`im = getattr(importlib, "import_module")` 的字面量走边规则、非字面量走
+站点白名单；`getattr(importlib, "import_module")("...")` 直接调用形同款；
+未解析的 getattr 形（`getattr(foo, "import_module")` / `getattr(importlib,
+name)`）字面量也不豁免，一律按站点收口；`getattr(importlib, "metadata")`
+等成员名是字面量但不是导入函数的不管。绑定收集按源码顺序进行，后绑
+覆盖先绑，重绑为非导入值时清除绑定。裸包导入
 （`from ..config import X`）是静态与运行时唯一分歧：静态判违规、运行时因
 父包导入不判定而跳过，以分歧契约测试锁死（`tests/test_adr494_layering_dynamic_sites.py`）。
 注意：不要改用

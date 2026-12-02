@@ -277,6 +277,29 @@ uv run ruff format --check .
 别名/未解析形态改前全部 0 违规，改后逐一报且仅报 1 条；真实树无别名
 动态导入调用点）。
 
+### ⚠️ 赋值别名 / getattr 形态动态导入须按绑定还原判定
+
+**问题**：写 `im = importlib.import_module` 再调 `im("backend.integration.x")`，
+静态门禁不报——别名收集只扫 `import` 节点，赋值绑定不在口径内；
+`getattr(importlib, "import_module")("...")` 也一样：调用 func 是
+`getattr(...)` 返回的函数对象，既不是裸名也不是属性形。链式赋值
+`im2 = im`、`im = il.import_module`、`im = getattr(importlib,
+"import_module")`、`getattr(importlib, name)(...)` 同理。
+
+**正确做法**：动态导入三分法（`scripts/check_layering.py`，ADR-496）——
+可判定字面量（原名、导入别名、赋值别名或 getattr 形态还原后是
+`import_module` / `__import__`，且首参是字符串字面量）走边规则；其余
+一切动态导入形态（非字面量、赋值别名非字面量、未解析的属性形、未解析
+的 getattr 形——字面量也不豁免）走站点白名单，必须登记；与两者无关的
+调用（`getattr(importlib, "metadata")` 等）不管。绑定收集按源码顺序
+进行，后绑覆盖先绑，重绑为非导入值时清除绑定（`im = lambda s: None`
+之后 `im("...")` 不再是动态导入）。运行时门禁不受赋值 / getattr 影响
+（任何形态的动态导入在目标首次导入时都走 `find_spec`）。
+
+**历史**：2026-12-02 ADR-496 收口 ADR-495 的已知局限（探针：10 种
+赋值 / getattr 形态改前全部 0 违规，改后逐一报且仅报 1 条；真实树无
+赋值别名 / getattr 动态导入调用点）。
+
 ### ⚠️ QML 的 Connections 里不能引用 Window.window 等 Item 附加属性
 
 **问题**：`Connections { onXxx: { if (Window.window && Window.window.appNotificationManager) ... } }`

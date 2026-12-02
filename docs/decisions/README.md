@@ -512,6 +512,7 @@
 | 493 | [运行时分层门禁（meta_path 守卫 finder）— 封死非字面量动态导入的盲区](./493-layering-runtime-guard.md) | 2026-12-02 | accepted |
 | 494 | [非字面量动态导入站点白名单 + 裸包导入分歧契约 — 分层门禁最后一公里](./494-layering-dynamic-import-site-allowlist.md) | 2026-12-02 | accepted |
 | 495 | [别名动态导入口径扩展 + 动态导入三分法 — 分层门禁别名盲区收口](./495-layering-alias-dynamic-imports.md) | 2026-12-02 | accepted |
+| 496 | [赋值别名与 getattr 形态动态导入口径扩展 — 分层门禁赋值盲区收口](./496-layering-assignment-getattr-imports.md) | 2026-12-02 | accepted |
 
 ---
 
