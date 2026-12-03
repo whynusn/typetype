@@ -538,6 +538,7 @@
 | 519 | [更新签名链生成侧目标测试收口 + UPDATE_OUT 环境回退修复](./519-update-manifest-generator-tests.md) | 2026-12-03 | accepted |
 | 520 | [验签侧镜像降级链目标测试收口 + 空清单禁用修复](./520-manifest-fallback-chain-tests.md) | 2026-12-03 | accepted |
 | 521 | [下载侧目标测试收口 + 候选构造容错锁定](./521-download-side-target-tests.md) | 2026-12-03 | accepted |
+| 522 | [检查侧目标测试收口](./522-check-side-target-tests.md) | 2026-12-03 | accepted |
 
 ---
 

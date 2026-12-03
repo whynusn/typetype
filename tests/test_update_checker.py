@@ -1061,3 +1061,334 @@ def test_build_download_candidates_uses_instance_default_mirrors():
         "https://a.example/" + DIRECT_URL,
         "https://b.example/" + DIRECT_URL,
     ]
+
+
+# ---- 检查侧收口（ADR-522）----
+
+
+def _router_with_api_mirror() -> MagicMock:
+    """API 候选按 [主站, 镜像] 固定顺序，manifest 链保持固定顺序。"""
+    router = MagicMock()
+
+    def ordered(primary, mirrors=None):
+        if primary == GITHUB_API_URL:
+            return [GITHUB_API_URL, GITHUB_API_MIRRORS[0]]
+        return [primary, *(mirrors or [])]
+
+    router.ordered_candidates.side_effect = ordered
+    return router
+
+
+def _mock_client_response(json_value=None, json_error=None, status_error=None):
+    """构造 get() 返回指定 JSON / 抛指定错误的 MagicMock 客户端。"""
+    response = MagicMock()
+    if json_error is not None:
+        response.json.side_effect = json_error
+    else:
+        response.json.return_value = json_value
+    if status_error is not None:
+        response.raise_for_status.side_effect = status_error
+    client = MagicMock()
+    client.get.return_value = response
+    return client
+
+
+def test_get_json_client_connect_error_returns_none():
+    client = MagicMock()
+    client.get.side_effect = httpx.ConnectError("network down")
+    checker = UpdateChecker(client=client, current_version="0.1.0")
+
+    assert checker.check_for_update() is None
+    # API 主站 + 5 条 manifest 候选逐一尝试，均走真实 httpx 路径
+    assert client.get.call_count == 1 + len(VERSION_MANIFEST_PATHS)
+
+
+def test_get_json_client_http_status_error_returns_none():
+    client = _mock_client_response(
+        json_value={"tag_name": "v9.9.9", "assets": []},
+        status_error=httpx.HTTPStatusError(
+            "403", request=MagicMock(), response=MagicMock(status_code=403)
+        ),
+    )
+    checker = UpdateChecker(client=client, current_version="0.1.0")
+
+    assert checker.check_for_update() is None
+    assert client.get.call_count == 1 + len(VERSION_MANIFEST_PATHS)
+
+
+def test_get_json_client_invalid_json_returns_none():
+    client = _mock_client_response(json_error=ValueError("not json"))
+    checker = UpdateChecker(client=client, current_version="0.1.0")
+
+    assert checker.check_for_update() is None
+    assert client.get.call_count == 1 + len(VERSION_MANIFEST_PATHS)
+
+
+def test_get_json_client_non_dict_json_returns_none():
+    client = _mock_client_response(json_value=["not", "a", "dict"])
+    checker = UpdateChecker(client=client, current_version="0.1.0")
+
+    assert checker.check_for_update() is None
+    assert client.get.call_count == 1 + len(VERSION_MANIFEST_PATHS)
+
+
+def test_get_json_client_happy_path_returns_release():
+    release = {
+        "tag_name": "v9.9.9",
+        "body": "notes",
+        "assets": [
+            {"name": ASSET_NAME, "browser_download_url": DIRECT_URL},
+        ],
+    }
+    client = _mock_client_response(json_value=release)
+    checker = UpdateChecker(client=client, current_version="0.1.0")
+
+    info = checker.check_for_update()
+
+    assert info is not None
+    assert info.version == "9.9.9"
+    assert info.source == "github_api"
+    assert info.release_notes == "notes"
+    assert client.get.call_args_list[0].args[0] == GITHUB_API_URL
+
+
+def test_api_missing_tag_continues_to_next_candidate():
+    mirror_url = GITHUB_API_MIRRORS[0]
+    release = {"tag_name": "v0.5.0", "assets": []}
+
+    def fetch_json(url):
+        if url == GITHUB_API_URL:
+            return {"assets": []}  # 无 tag_name
+        if url == mirror_url:
+            return release
+        return None
+
+    checker = UpdateChecker(
+        fetch_json=fetch_json,
+        current_version="0.1.0",
+        router=_router_with_api_mirror(),
+    )
+
+    info = checker.check_for_update()
+
+    assert info is not None
+    assert info.version == "0.5.0"
+    assert info.source == "github_api"
+
+
+def test_api_non_string_tag_continues_to_next_candidate():
+    mirror_url = GITHUB_API_MIRRORS[0]
+    release = {"tag_name": "v0.5.0", "assets": []}
+
+    def fetch_json(url):
+        if url == GITHUB_API_URL:
+            return {"tag_name": 123, "assets": []}
+        if url == mirror_url:
+            return release
+        return None
+
+    checker = UpdateChecker(
+        fetch_json=fetch_json,
+        current_version="0.1.0",
+        router=_router_with_api_mirror(),
+    )
+
+    info = checker.check_for_update()
+
+    assert info is not None
+    assert info.version == "0.5.0"
+
+
+def test_api_blank_tag_continues_to_next_candidate():
+    mirror_url = GITHUB_API_MIRRORS[0]
+    release = {"tag_name": "v0.5.0", "assets": []}
+
+    def fetch_json(url):
+        if url == GITHUB_API_URL:
+            return {"tag_name": "   ", "assets": []}
+        if url == mirror_url:
+            return release
+        return None
+
+    checker = UpdateChecker(
+        fetch_json=fetch_json,
+        current_version="0.1.0",
+        router=_router_with_api_mirror(),
+    )
+
+    info = checker.check_for_update()
+
+    assert info is not None
+    assert info.version == "0.5.0"
+
+
+def test_api_all_candidates_missing_tag_returns_none():
+    checker = UpdateChecker(
+        fetch_json=lambda url: {"assets": []},
+        current_version="0.1.0",
+        manifest_urls=[],
+        router=_router_with_api_mirror(),
+    )
+
+    assert checker._check_github_api() is None
+    assert checker.check_for_update() is None
+
+
+def test_api_uppercase_v_prefix_accepted():
+    release = {"tag_name": "V0.6.0", "assets": []}
+    checker = UpdateChecker(fetch_json=lambda url: release, current_version="0.1.0")
+
+    info = checker.check_for_update()
+
+    assert info is not None
+    assert info.version == "0.6.0"
+
+
+def test_api_not_newer_returns_none_and_falls_back_to_manifest():
+    private_key, pubkey = _make_keypair()
+    manifest = _make_manifest(
+        "0.6.0",
+        [{"name": ASSET_NAME, "url": DIRECT_URL, "sha256": "aa" * 32}],
+        private_key,
+    )
+    mirror_url = GITHUB_API_MIRRORS[0]
+    calls = []
+
+    def fetch_json(url):
+        calls.append(url)
+        if url == GITHUB_API_URL:
+            return {"tag_name": "v0.1.0", "assets": []}  # 与当前版相同，不新
+        if url == mirror_url:
+            return {"tag_name": "v0.7.0", "assets": []}  # 绝不该被续试
+        if url == VERSION_MANIFEST_PATHS[0]:
+            return manifest
+        return None
+
+    checker = UpdateChecker(
+        fetch_json=fetch_json,
+        current_version="0.1.0",
+        update_pubkey=pubkey,
+        router=_router_with_api_mirror(),
+    )
+
+    # API 首候选报“不新”即返回 None，不续试下一候选
+    assert checker._check_github_api() is None
+    assert mirror_url not in calls
+
+    info = checker.check_for_update()
+
+    # 降级 manifest 链接手，版本取 manifest 的 0.6.0 而非镜像的 0.7.0
+    assert info is not None
+    assert info.source == "manifest"
+    assert info.version == "0.6.0"
+
+
+def test_api_assets_url_key_fallback():
+    release = {
+        "tag_name": "v0.5.0",
+        "assets": [
+            {"name": "a.tar.gz", "url": "https://m.example/a.tar.gz"},
+            {
+                "name": "b.tar.gz",
+                "browser_download_url": DIRECT_URL,
+                "url": "https://m.example/b.tar.gz",
+            },
+            {"name": "c.tar.gz"},
+        ],
+    }
+    checker = UpdateChecker(fetch_json=lambda url: release, current_version="0.1.0")
+
+    info = checker.check_for_update()
+
+    assert info is not None
+    assert info.assets[0]["url"] == "https://m.example/a.tar.gz"
+    # 两键并存时 browser_download_url 优先
+    assert info.assets[1]["url"] == DIRECT_URL
+    # 两键皆无时为空串，不抛异常
+    assert info.assets[2]["url"] == ""
+
+
+def test_api_assets_non_list_and_invalid_items_skipped():
+    assert UpdateChecker._parse_api_assets("not-a-list") == []
+    assert UpdateChecker._parse_api_assets({"name": ASSET_NAME}) == []
+    assert UpdateChecker._parse_api_assets(None) == []
+
+    assets = UpdateChecker._parse_api_assets(
+        [
+            "not-a-dict",
+            {"url": DIRECT_URL},  # 无 name
+            {"name": "   ", "url": DIRECT_URL},  # 空白 name
+            {
+                "name": ASSET_NAME,
+                "browser_download_url": DIRECT_URL,
+                "sha256": f"SHA256:{'AB' * 32}",
+            },
+        ]
+    )
+
+    assert len(assets) == 1
+    assert assets[0] == {
+        "name": ASSET_NAME,
+        "url": DIRECT_URL,
+        "sha256": "ab" * 32,
+    }
+
+
+def test_verify_manifest_signature_rejects_bad_keys_and_signatures():
+    private_key, pubkey = _make_keypair()
+    manifest = _make_manifest("0.6.0", [], private_key)
+    signature = manifest["signature"]
+    good = UpdateChecker(update_pubkey=pubkey)
+
+    assert good._verify_manifest_signature(manifest, signature) is True
+    assert good._verify_manifest_signature(manifest, "ed25519:" + signature) is True
+    assert (
+        UpdateChecker(update_pubkey="ed25519:" + pubkey)._verify_manifest_signature(
+            manifest, signature
+        )
+        is True
+    )
+    # 空公钥 / 畸形公钥 hex / 长度不足的公钥一律拒绝
+    assert (
+        UpdateChecker(update_pubkey="")._verify_manifest_signature(manifest, signature)
+        is False
+    )
+    assert (
+        UpdateChecker(update_pubkey="zzzz")._verify_manifest_signature(
+            manifest, signature
+        )
+        is False
+    )
+    assert (
+        UpdateChecker(update_pubkey="ab" * 16)._verify_manifest_signature(
+            manifest, signature
+        )
+        is False
+    )
+    # 畸形签名 hex / 空签名 / 合法 hex 但错 key 的签名一律拒绝
+    assert good._verify_manifest_signature(manifest, "zzzz") is False
+    assert good._verify_manifest_signature(manifest, "") is False
+    assert good._verify_manifest_signature(manifest, "00" * 64) is False
+
+
+def test_manifest_malformed_pubkey_hex_rejected():
+    private_key, _ = _make_keypair()
+    manifest = _make_manifest("0.6.0", [], private_key)
+    checker = UpdateChecker(
+        fetch_json=lambda url: None if url == GITHUB_API_URL else manifest,
+        update_pubkey="zzzz",
+    )
+
+    assert checker.check_for_update() is None
+
+
+def test_manifest_malformed_signature_hex_rejected():
+    private_key, pubkey = _make_keypair()
+    manifest = _make_manifest("0.6.0", [], private_key)
+    manifest["signature"] = "zzzz"
+    checker = UpdateChecker(
+        fetch_json=lambda url: None if url == GITHUB_API_URL else manifest,
+        update_pubkey=pubkey,
+    )
+
+    assert checker.check_for_update() is None
