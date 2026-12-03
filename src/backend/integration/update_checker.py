@@ -210,7 +210,8 @@ class UpdateChecker:
             fetch_json: 注入的 JSON 拉取函数（测试用）；未传则走 client。
             fetch_bytes: 注入的字节拉取函数（测试用）；未传则走 client 流式。
             current_version: 当前运行版本（默认 APP_VERSION）。
-            manifest_urls: version.json 降级链 URL（默认 VERSION_MANIFEST_PATHS）。
+            manifest_urls: version.json 降级链 URL（默认 VERSION_MANIFEST_PATHS；
+                显式空列表表示禁用 manifest 链）。
             download_mirrors: 下载镜像前缀列表（默认 DEFAULT_DOWNLOAD_MIRRORS，
                 可注入/可配置，见 ADR-014 决策 6 ``update.mirrors``）。
             update_pubkey: 清单验签公钥（默认 UPDATE_PUBKEY）。
@@ -233,7 +234,11 @@ class UpdateChecker:
         self._fetch_json = fetch_json
         self._fetch_bytes = fetch_bytes
         self._current_version = str(current_version)
-        self._manifest_urls = list(manifest_urls or VERSION_MANIFEST_PATHS)
+        self._manifest_urls = (
+            list(manifest_urls)
+            if manifest_urls is not None
+            else list(VERSION_MANIFEST_PATHS)
+        )
         self._download_mirrors = list(download_mirrors or DEFAULT_DOWNLOAD_MIRRORS)
         self._update_pubkey = str(update_pubkey or "")
         self._router = router

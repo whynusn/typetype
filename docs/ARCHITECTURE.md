@@ -1033,7 +1033,7 @@ src/qml/typing/TypingLoadErrorBar.qml        # 跟打页载文失败持久错误
 | 组件 | 位置 | 职责 |
 |:---|:---|:---|
 | `APP_VERSION` | `src/backend/version.py` | 运行时版本单一事实源（Nuitka 产物内不可读 pyproject.toml） |
-| `UpdateChecker` | `integration/update_checker.py` | 使用共享 `SmartRouteSelector` 的 GitHub API → 已验签 `version.json` 降级链 + 镜像下载 + sha256 校验；无路由器时兼容固定候选顺序；结果 DTO `UpdateInfo` 在 `models/dto/update_info.py`（本模块重导出，ADR-491） |
+| `UpdateChecker` | `integration/update_checker.py` | 使用共享 `SmartRouteSelector` 的 GitHub API → 已验签 `version.json` 降级链 + 镜像下载 + sha256 校验；无路由器时兼容固定候选顺序；降级链目标测试 `tests/test_update_checker.py`（ADR-520，19 则：逐级回退×10、路由器容错×3、API→manifest sha256 补齐×4、资产过滤×2）；`manifest_urls=[]` 显式禁用 manifest 链（`None` 才用默认链，ADR-520 修掉 `or` 掩盖）；结果 DTO `UpdateInfo` 在 `models/dto/update_info.py`（本模块重导出，ADR-491） |
 | `UpdateWorker` | `workers/update_worker.py` | 后台异步检查（节流 + 静默失败） |
 | `UpdateAdapter` | `presentation/adapters/update_adapter.py` | 平台资产匹配、下载解压、调用 updater 脚本；Bridge 信号代理 |
 | `updater.sh` / `updater.bat` | `resources/updater/` | 平台替换/重启小工具 |

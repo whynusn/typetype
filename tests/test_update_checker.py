@@ -391,3 +391,426 @@ def test_build_download_candidates_uses_router_order():
 
 def test_direct_download_url_adds_v_prefix():
     assert _direct_download_url("0.5.0", ASSET_NAME) == DIRECT_URL
+
+
+# ---- version.json 降级链逐级回退（ADR-520） ----
+
+M1_URL = "https://m1.example/version.json"
+M2_URL = "https://m2.example/version.json"
+
+
+def _make_manifest_raw(payload: dict, private_key: Ed25519PrivateKey) -> dict:
+    """对任意 payload（不强制含 version）签名，返回带 signature 的清单。"""
+    canonical = json.dumps(
+        payload, sort_keys=True, ensure_ascii=False, separators=(",", ":")
+    ).encode("utf-8")
+    manifest = dict(payload)
+    manifest["signature"] = private_key.sign(canonical).hex()
+    return manifest
+
+
+def _manifest_fetch(mapping: dict):
+    """按 URL 分发表的 fetch：未列出的 URL 返回 None（不可达）。"""
+
+    def fetch_json(url):
+        return mapping.get(url)
+
+    return fetch_json
+
+
+def test_manifest_primary_unreachable_falls_to_next_mirror():
+    private_key, pubkey = _make_keypair()
+    manifest = _make_manifest(
+        "0.6.0",
+        [{"name": ASSET_NAME, "url": DIRECT_URL, "sha256": "aa" * 32}],
+        private_key,
+    )
+    calls = []
+
+    def fetch_json(url):
+        calls.append(url)
+        return {M2_URL: manifest}.get(url)
+
+    checker = UpdateChecker(
+        fetch_json=fetch_json,
+        update_pubkey=pubkey,
+        current_version="0.1.0",
+        manifest_urls=[M1_URL, M2_URL],
+    )
+    info = checker.check_for_update()
+
+    assert info is not None
+    assert info.source == "manifest"
+    assert info.version == "0.6.0"
+    # 主清单先试、不可达后才走下一镜像；API 权威路径在最前
+    assert calls == [GITHUB_API_URL, M1_URL, M2_URL]
+
+
+def test_manifest_bad_signature_on_primary_falls_to_next_mirror():
+    private_key, pubkey = _make_keypair()
+    bad = _make_manifest("0.6.0", [], private_key)
+    bad["signature"] = "00" * 64
+    good = _make_manifest("0.6.0", [], private_key)
+    checker = UpdateChecker(
+        fetch_json=_manifest_fetch({M1_URL: bad, M2_URL: good}),
+        update_pubkey=pubkey,
+        current_version="0.1.0",
+        manifest_urls=[M1_URL, M2_URL],
+    )
+
+    info = checker._check_version_manifest()
+
+    # 单个镜像被投毒（坏签名）不得毒化整条链：下一镜像的合法清单仍接受
+    assert info is not None
+    assert info.version == "0.6.0"
+
+
+def test_manifest_stale_version_on_primary_falls_to_next_mirror():
+    private_key, pubkey = _make_keypair()
+    stale = _make_manifest("0.6.0", [], private_key)
+    fresh = _make_manifest("0.7.0", [], private_key)
+    checker = UpdateChecker(
+        fetch_json=_manifest_fetch({M1_URL: stale, M2_URL: fresh}),
+        update_pubkey=pubkey,
+        current_version="0.6.0",
+        manifest_urls=[M1_URL, M2_URL],
+    )
+
+    info = checker._check_version_manifest()
+
+    # 主清单版本不新于当前版本时不直接判“无更新”，继续试下一镜像
+    assert info is not None
+    assert info.version == "0.7.0"
+
+
+def test_manifest_missing_version_on_primary_falls_to_next_mirror():
+    private_key, pubkey = _make_keypair()
+    no_version = _make_manifest_raw({"assets": []}, private_key)
+    good = _make_manifest("0.6.0", [], private_key)
+    checker = UpdateChecker(
+        fetch_json=_manifest_fetch({M1_URL: no_version, M2_URL: good}),
+        update_pubkey=pubkey,
+        current_version="0.1.0",
+        manifest_urls=[M1_URL, M2_URL],
+    )
+
+    info = checker._check_version_manifest()
+
+    assert info is not None
+    assert info.version == "0.6.0"
+
+
+def test_manifest_non_dict_response_falls_to_next_mirror():
+    private_key, pubkey = _make_keypair()
+    good = _make_manifest("0.6.0", [], private_key)
+    checker = UpdateChecker(
+        fetch_json=_manifest_fetch({M1_URL: ["not", "a", "dict"], M2_URL: good}),
+        update_pubkey=pubkey,
+        current_version="0.1.0",
+        manifest_urls=[M1_URL, M2_URL],
+    )
+
+    info = checker._check_version_manifest()
+
+    assert info is not None
+    assert info.version == "0.6.0"
+
+
+def test_manifest_fetch_raises_falls_to_next_mirror():
+    private_key, pubkey = _make_keypair()
+    good = _make_manifest("0.6.0", [], private_key)
+
+    def fetch_json(url):
+        if url == M1_URL:
+            raise httpx.ConnectError("mirror down")
+        return {M2_URL: good}.get(url)
+
+    checker = UpdateChecker(
+        fetch_json=fetch_json,
+        update_pubkey=pubkey,
+        current_version="0.1.0",
+        manifest_urls=[M1_URL, M2_URL],
+    )
+
+    info = checker._check_version_manifest()
+
+    assert info is not None
+    assert info.version == "0.6.0"
+
+
+def test_manifest_all_mirrors_fail_returns_none():
+    checker = UpdateChecker(
+        fetch_json=lambda url: None,
+        update_pubkey="00" * 32,
+        current_version="0.1.0",
+        manifest_urls=[M1_URL, M2_URL],
+    )
+
+    assert checker._check_version_manifest() is None
+    assert checker.check_for_update() is None
+
+
+def test_manifest_same_version_on_all_mirrors_returns_none():
+    private_key, pubkey = _make_keypair()
+    same = _make_manifest("0.6.0", [], private_key)
+    checker = UpdateChecker(
+        fetch_json=_manifest_fetch({M1_URL: same, M2_URL: same}),
+        update_pubkey=pubkey,
+        current_version="0.6.0",
+        manifest_urls=[M1_URL, M2_URL],
+    )
+
+    assert checker._check_version_manifest() is None
+    assert checker.check_for_update() is None
+
+
+def test_manifest_empty_urls_disables_chain():
+    private_key, pubkey = _make_keypair()
+    manifest = _make_manifest("0.9.0", [], private_key)
+    checker = UpdateChecker(
+        fetch_json=lambda url: manifest,
+        update_pubkey=pubkey,
+        current_version="0.1.0",
+        manifest_urls=[],
+    )
+
+    # 显式空清单 = 禁用 manifest 链：_check_version_manifest 的空守卫须可达，
+    # 构造器不得用 `or` 把 [] 悄悄换成默认链
+    assert checker._manifest_urls == []
+    assert checker._check_version_manifest() is None
+    assert checker.check_for_update() is None
+
+
+def test_manifest_urls_none_uses_defaults():
+    private_key, pubkey = _make_keypair()
+    manifest = _make_manifest("0.9.0", [], private_key)
+    calls = []
+
+    def fetch_json(url):
+        calls.append(url)
+        return manifest if url == VERSION_MANIFEST_PATHS[0] else None
+
+    checker = UpdateChecker(
+        fetch_json=fetch_json,
+        update_pubkey=pubkey,
+        current_version="0.1.0",
+        manifest_urls=None,
+    )
+
+    assert checker._manifest_urls == VERSION_MANIFEST_PATHS
+    info = checker.check_for_update()
+    assert info is not None
+    assert info.version == "0.9.0"
+    assert calls == [GITHUB_API_URL, VERSION_MANIFEST_PATHS[0]]
+
+
+# ---- 候选排序与路由器容错（ADR-520） ----
+
+
+def test_ordered_candidates_without_router_preserves_fixed_order():
+    checker = UpdateChecker(fetch_json=lambda url: None)
+
+    assert checker._ordered_candidates("a", ["b", "c"]) == ["a", "b", "c"]
+    assert checker._ordered_candidates("a", []) == ["a"]
+
+
+def test_ordered_candidates_router_exception_falls_back_to_fixed_order():
+    private_key, pubkey = _make_keypair()
+    manifest = _make_manifest("0.6.0", [], private_key)
+    router = MagicMock()
+    router.ordered_candidates.side_effect = RuntimeError("router down")
+    checker = UpdateChecker(
+        fetch_json=_manifest_fetch({M1_URL: manifest}),
+        update_pubkey=pubkey,
+        current_version="0.1.0",
+        manifest_urls=[M1_URL, M2_URL],
+        router=router,
+    )
+
+    info = checker._check_version_manifest()
+
+    # 路由异常不得阻断 OTA 检查：退回固定顺序，主清单仍被接受
+    assert info is not None
+    assert info.version == "0.6.0"
+    assert router.ordered_candidates.called
+
+
+def test_router_record_exception_does_not_break_check():
+    private_key, pubkey = _make_keypair()
+    manifest = _make_manifest("0.6.0", [], private_key)
+    router = MagicMock()
+    router.ordered_candidates.return_value = [M1_URL, M2_URL]
+    router.record.side_effect = RuntimeError("stats down")
+    checker = UpdateChecker(
+        fetch_json=_manifest_fetch({M1_URL: manifest}),
+        update_pubkey=pubkey,
+        current_version="0.1.0",
+        manifest_urls=[M1_URL, M2_URL],
+        router=router,
+    )
+
+    info = checker.check_for_update()
+
+    assert info is not None
+    assert info.version == "0.6.0"
+
+
+# ---- API→manifest 的 sha256 补齐（ADR-520） ----
+
+
+def test_api_without_sha256_completed_from_same_version_manifest():
+    private_key, pubkey = _make_keypair()
+    release = {
+        "tag_name": "v0.6.0",
+        "body": "release notes",
+        "assets": [{"name": ASSET_NAME, "browser_download_url": DIRECT_URL}],
+    }
+    manifest = _make_manifest(
+        "0.6.0",
+        [{"name": ASSET_NAME, "url": DIRECT_URL, "sha256": "cc" * 32}],
+        private_key,
+    )
+
+    def fetch_json(url):
+        if url == GITHUB_API_URL:
+            return release
+        return manifest
+
+    checker = UpdateChecker(
+        fetch_json=fetch_json, update_pubkey=pubkey, current_version="0.1.0"
+    )
+    info = checker.check_for_update()
+
+    assert info is not None
+    assert info.source == "github_api"
+    assert info.version == "0.6.0"
+    assert info.release_notes == "release notes"
+    assert info.assets[0]["sha256"] == "cc" * 32
+
+
+def test_api_without_sha256_manifest_version_mismatch_keeps_empty():
+    private_key, pubkey = _make_keypair()
+    release = {
+        "tag_name": "v0.6.0",
+        "assets": [{"name": ASSET_NAME, "browser_download_url": DIRECT_URL}],
+    }
+    manifest = _make_manifest(
+        "0.7.0",
+        [{"name": ASSET_NAME, "url": DIRECT_URL, "sha256": "cc" * 32}],
+        private_key,
+    )
+
+    def fetch_json(url):
+        if url == GITHUB_API_URL:
+            return release
+        return manifest
+
+    checker = UpdateChecker(
+        fetch_json=fetch_json, update_pubkey=pubkey, current_version="0.1.0"
+    )
+    info = checker.check_for_update()
+
+    # 清单版本与 API 版本不一致时不补 hash（不同版本的资产集合不可混用）
+    assert info is not None
+    assert info.assets[0]["sha256"] == ""
+
+
+def test_api_with_sha256_does_not_consult_manifest():
+    digest = "dd" * 32
+    release = {
+        "tag_name": "v0.6.0",
+        "assets": [
+            {
+                "name": ASSET_NAME,
+                "browser_download_url": DIRECT_URL,
+                "sha256": digest,
+            }
+        ],
+    }
+    calls = []
+
+    def fetch_json(url):
+        calls.append(url)
+        return release if url == GITHUB_API_URL else None
+
+    checker = UpdateChecker(fetch_json=fetch_json, current_version="0.1.0")
+    info = checker.check_for_update()
+
+    assert info is not None
+    assert info.assets[0]["sha256"] == digest
+    assert all(url not in VERSION_MANIFEST_PATHS for url in calls)
+
+
+def test_api_newer_manifest_check_fails_keeps_api_info():
+    release = {
+        "tag_name": "v0.6.0",
+        "assets": [{"name": ASSET_NAME, "browser_download_url": DIRECT_URL}],
+    }
+
+    def fetch_json(url):
+        return release if url == GITHUB_API_URL else None
+
+    checker = UpdateChecker(
+        fetch_json=fetch_json, update_pubkey="00" * 32, current_version="0.1.0"
+    )
+    info = checker.check_for_update()
+
+    # 清单链全灭时 API 的发现结果仍返回（hash 为空，下载时再校验拒绝）
+    assert info is not None
+    assert info.source == "github_api"
+    assert info.assets[0]["sha256"] == ""
+
+
+# ---- 清单资产结构过滤（ADR-520） ----
+
+
+def test_manifest_assets_non_list_accepted_empty():
+    private_key, pubkey = _make_keypair()
+    manifest = _make_manifest_raw(
+        {"version": "0.9.0", "assets": {"name": ASSET_NAME}}, private_key
+    )
+    checker = UpdateChecker(
+        fetch_json=lambda url: manifest,
+        update_pubkey=pubkey,
+        current_version="0.1.0",
+        manifest_urls=[M1_URL],
+    )
+
+    info = checker._check_version_manifest()
+
+    assert info is not None
+    assert info.version == "0.9.0"
+    assert info.assets == []
+
+
+def test_manifest_asset_items_without_name_skipped():
+    private_key, pubkey = _make_keypair()
+    manifest = _make_manifest(
+        "0.9.0",
+        [
+            "not-a-dict",
+            {"url": "https://x/no-name.tar.gz"},
+            {"name": "  ", "url": "https://x/blank.tar.gz"},
+            {
+                "name": "a.tar.gz",
+                "url": "https://x/a.tar.gz",
+                "sha256": "SHA256:" + "EE" * 32,
+            },
+            {"name": "b.tar.gz", "url": "", "sha256": None},
+        ],
+        private_key,
+    )
+    checker = UpdateChecker(
+        fetch_json=lambda url: manifest,
+        update_pubkey=pubkey,
+        current_version="0.1.0",
+        manifest_urls=[M1_URL],
+    )
+
+    info = checker._check_version_manifest()
+
+    assert info is not None
+    assert info.assets == [
+        {"name": "a.tar.gz", "url": "https://x/a.tar.gz", "sha256": "ee" * 32},
+        {"name": "b.tar.gz", "url": "", "sha256": ""},
+    ]
