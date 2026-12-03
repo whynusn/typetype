@@ -1,11 +1,12 @@
-"""生产代码动态执行面静态门禁（ADR-499，口径扩展 ADR-500、ADR-501、ADR-502）。
+"""生产代码动态执行面静态门禁（ADR-499，口径扩展 ADR-500、ADR-501、ADR-502、ADR-508）。
 
 对 ``src/backend`` + 仓根 ``main.py`` 做 AST 静态扫描，断言生产代码里
 不存在未登记的动态代码执行调用——``eval`` / ``exec`` / ``compile``
 三形态（裸名、``builtins`` 属性形、别名还原、``getattr(builtins,
 \"eval\" | \"exec\" | \"compile\")`` 即时调用形、``__builtins__``
 下标 / 属性形、属性 / 下标绑定还原、``getattr`` 经属性取得、
-双重嵌套 ``getattr`` 即时调用形、字符串常量传播后的非常量键）。
+双重嵌套 ``getattr`` 即时调用形、字符串常量传播后的非常量键、
+字符串常量名字链传播）。
 只判定“执行调用”，不判定“取得引用”：``x = eval``
 （不调用）、``ev = builtins.exec``（只绑定）不管，调用时才报。
 
@@ -14,8 +15,10 @@
 
 退出码：0 = 无违规；1 = 有违规（逐条打印 ``文件:行: 动态执行调用``）。
 ``tests/test_adr499_dynamic_exec_gate.py``、
-``tests/test_adr500_dynamic_exec_attr_subscript.py`` 与
-``tests/test_adr501_dynamic_exec_remaining.py`` 以合成小树单测
+``tests/test_adr500_dynamic_exec_attr_subscript.py``、
+``tests/test_adr501_dynamic_exec_remaining.py``、
+``tests/test_adr502_cross_base_alias.py`` 与
+``tests/test_adr508_dynamic_exec_const_name_chain.py`` 以合成小树单测
 本规则，并对真实 ``src/backend`` 树跑一次全量断言。
 
 判定口径（与分层门禁 ADR-491/498 的三分法同源，但只管执行面、不管
@@ -77,6 +80,12 @@
   "open"`` / ``k = other`` 之后 ``d[k] (...)`` 不报）。常量表与
   绑定表同款全文件单趟、后绑覆盖先绑（ADR-495 同款近似口径——
   函数内局部常量在文件别处同名使用时同样按常量解析）。
+- 字符串常量名字链传播（ADR-508，ADR-507 同款抄录搬到执行面）：
+  右值是已记录的字符串常量名时按快照语义抄录当前值（``j = k``，
+  ``k = "eval"``：``j`` 同样记为常量；多级链逐级抄录；源名后续重绑
+  / ``del`` 不影响已抄录的值；先用后定不传播——全文件单趟近似）；
+  抄录后的名字与字面量同款参与下标键 / getattr 成员名判定；自赋值
+  ``k = k`` 保留常量记录（旧口径下自赋值会把记录清掉）。
 - 跨基名别名还原（ADR-502）：简单赋值 ``h = self`` 把 ``h`` 记为
   ``self`` 的基别名，属性 / 下标绑定与调用一律按规范基名判定
   （``h = self`` 后 ``h.ev(...)`` / ``h.ev = eval`` / ``d2 = d`` 后
@@ -122,7 +131,7 @@
 （经属性绑定解析）；``__builtins__`` 下标形是
 "__builtins__['eval']" 等（repr 形式）。
 
-不在口径内（已知局限，见 ADR-502）：
+不在口径内（已知局限，见 ADR-508）：
 - ``getattr(<基>, <非常量>)``（成员名不可见——既不是字符串字面量
   也不是已记录的字符串常量）、经其他模块属性取得的执行函数
   （``mod.holder.ev``）、嵌套属性基（``self.obj.ev``）、
@@ -132,6 +141,9 @@
   重绑后旧别名对象上的绑定不追踪（名字口径的既定近似，与 ADR-498
   的属性 / 下标绑定同款）。分层门禁（``scripts/check_layering.py``）
   的跨基名已由 ADR-503 收口（ADR-502 同款基别名还原搬到分层门禁）。
+- 名字链只认单名右值：属性 / 下标右值（``j = d["k"]`` /
+  ``j = obj.k``）不传播；字符串拼接 / 格式化产生的键不在口径内
+  （ADR-507 同款）；先用后定不传播（全文件单趟近似，见 ADR-501）。
 - ``tests/`` 与 ``tools/`` 不在门禁内（ADR-491 同款口径）；QML 侧
   的 ``eval`` 不在门禁内，仍靠 ``ui_probe`` 静态规则。
 """
@@ -196,7 +208,9 @@ class _Bindings:
     sub_bindings：（基名，常量键）-> 解析到的值（同上，ADR-500）。
     const_strings：名字 -> 简单赋值绑定的字符串常量值（ADR-501：
     ``k = "eval"`` 后 ``d[k]`` / ``getattr(builtins, k)`` 按 "eval"
-    判定；重绑为非常量或别的字符串时清除）。
+    判定；重绑为非常量或别的字符串时清除；ADR-508：右值是已记录
+    的字符串常量名时按快照语义抄录当前值，``j = k`` 后 ``j`` 同样
+    记为常量）。
     base_aliases：基别名 -> 规范基名（ADR-502：``h = self`` 后
     ``h`` 的规范基是 ``self``；属性 / 下标绑定与调用一律按规范基
     名查表；重绑时清除以该名为键与以该名为目标的别名）。
@@ -241,7 +255,8 @@ def _resolve_const_key(node: ast.AST, bindings: _Bindings) -> str | None:
     """下标键 / getattr 成员名表达式解析为字符串常量值。
 
     字符串字面量直接取值；名字在 ``const_strings`` 表内时取其记录值
-    （ADR-501）；其余返回 None（成员名 / 键不可见）。
+    （ADR-501；ADR-508：名字链抄录后的名字同样在表内）；其余返回
+    None（成员名 / 键不可见）。
     """
     if isinstance(node, ast.Constant) and isinstance(node.value, str):
         return node.value
@@ -434,10 +449,18 @@ class _DynamicExecAliasCollector(ast.NodeVisitor):
         # 重绑前先记该名是否已有含义（更新会改写各表，之后再判就晚了）。
         had = self._had_binding(name)
         resolved = _resolve_value(value, self.bindings) if value is not None else None
-        # 字符串常量传播（ADR-501）：简单赋值字符串字面量时记录，
+        # 字符串常量传播（ADR-501，ADR-508 补名字链，ADR-507 同款）：
+        # 简单赋值字符串字面量时记录；右值是已记录的字符串常量名时
+        # 按快照语义抄录当前值（``j = k``，``k = "eval"``：``j`` 同样
+        # 记为常量；多级链逐级抄录；源名后续重绑 / ``del`` 不影响已
+        # 抄录的值；先用后定不传播——全文件单趟近似，见 ADR-501）。
         # 其余右值（非字符串常量 / 不可解析）清除该名字的常量记录。
+        # 右值解析在前、常量登记在后——右值里的 ``d[k]`` 按旧表解析，
+        # 不受本次赋值影响。
         if isinstance(value, ast.Constant) and isinstance(value.value, str):
             self.bindings.const_strings[name] = value.value
+        elif isinstance(value, ast.Name) and value.id in self.bindings.const_strings:
+            self.bindings.const_strings[name] = self.bindings.const_strings[value.id]
         else:
             self.bindings.const_strings.pop(name, None)
         if resolved in DANGEROUS:
@@ -886,7 +909,7 @@ class _DynamicExecVisitor(ast.NodeVisitor):
                             f"动态执行调用 {kind}（{qualname or '<模块级>'}）："
                             "生产代码禁止 eval/exec/compile；如确需执行用户"
                             "脚本，登记 DYNAMIC_EXEC_ALLOWLIST 并说明理由"
-                            "（ADR-502）"
+                            "（ADR-508）"
                         ),
                     )
                 )
@@ -925,7 +948,7 @@ def check_tree(repo_root: Path) -> list[Violation]:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="检查 src/backend 动态执行面规则（ADR-502）。"
+        description="检查 src/backend 动态执行面规则（ADR-508）。"
     )
     parser.add_argument("--root", default=".", help="仓库根目录（默认当前目录）")
     args = parser.parse_args(argv)
@@ -934,9 +957,9 @@ def main(argv: list[str] | None = None) -> int:
     for violation in violations:
         print(violation)
     if violations:
-        print(f"动态执行面违规 {len(violations)} 条（ADR-502）")
+        print(f"动态执行面违规 {len(violations)} 条（ADR-508）")
         return 1
-    print("动态执行面规则通过（ADR-502）")
+    print("动态执行面规则通过（ADR-508）")
     return 0
 
 
