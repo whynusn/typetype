@@ -47,10 +47,10 @@
   属性形报站点）→ 不管。
 - 不在口径内（已知局限，见 ADR-516）：下标在属性路径中间
   （``d["k"].b.import_module``）、三重嵌套目标形
-  （``getattr(f(), "g")(...)(...)``）、模块别名经 ``getattr`` 取得
+  （``getattr(f(), "g")(...)(...)``）。模块别名经 ``getattr`` 取得
   （``getattr(self, "b").import_module(...)``）、下标形的基本身是下标形
   （``d["b"]["import_module"] (...)`` 与名字形 ``im = d["b"]["import_module"]``）、
-  下标形 getattr（``self.b["getattr"](...)``）。
+  下标形 getattr（``self.b["getattr"](...)``）已由 ADR-517 收口，不再列入本轮局限。
 
 静态契约在改前 HEAD 上必红：模块别名还原缺失时，本文件的
 行为测试失败（``git stash push scripts/check_layering.py`` 后复核，
@@ -893,7 +893,7 @@ def test_triple_nested_target_out_of_scope(tmp_path: Path) -> None:
 
 
 def test_getattr_self_member_out_of_scope(tmp_path: Path) -> None:
-    """模块别名经 ``getattr`` 取得（``getattr(self, "b").import_module(...)``）不在口径内：仍按未解析属性形报站点 1 条。"""
+    """模块别名经 ``getattr`` 取得（``getattr(self, "b").import_module(...)``）已入 ADR-517 口径：报 1 条边违规。"""
     root = _write_tree(
         tmp_path,
         {
@@ -907,11 +907,11 @@ def test_getattr_self_member_out_of_scope(tmp_path: Path) -> None:
                 """,
         },
     )
-    _one_site(root)
+    _one_edge(root)
 
 
 def test_subscript_base_subscript_call_out_of_scope(tmp_path: Path) -> None:
-    """下标形的基本身是下标形（``d["b"]["import_module"] (...)``）不在口径内：仍按未解析下标形报站点 1 条。"""
+    """下标形的基本身是下标形（``d["b"]["import_module"] (...)``）已入 ADR-517 口径：报 1 条边违规。"""
     root = _write_tree(
         tmp_path,
         {
@@ -925,11 +925,11 @@ def test_subscript_base_subscript_call_out_of_scope(tmp_path: Path) -> None:
                 """,
         },
     )
-    _one_site(root)
+    _one_edge(root)
 
 
 def test_subscript_base_subscript_name_out_of_scope(tmp_path: Path) -> None:
-    """下标形名字形（``im = d["b"]["import_module"]`` 后 ``im(...)``）不在口径内：静态门禁放行。"""
+    """下标形名字形（``im = d["b"]["import_module"]`` 后 ``im(...)``）已入 ADR-517 口径：报 1 条边违规。"""
     root = _write_tree(
         tmp_path,
         {
@@ -944,12 +944,11 @@ def test_subscript_base_subscript_name_out_of_scope(tmp_path: Path) -> None:
                 """,
         },
     )
-    assert check_tree(root) == []
-    assert check_dynamic_import_sites(root) == []
+    _one_edge(root)
 
 
 def test_subscript_getattr_out_of_scope(tmp_path: Path) -> None:
-    """下标形 getattr（``self.b["getattr"](importlib, "import_module")(...)``）不在口径内：静态门禁放行。"""
+    """下标形 getattr（``self.b["getattr"](importlib, "import_module")(...)``）已入 ADR-517 口径：报 1 条边违规。"""
     root = _write_tree(
         tmp_path,
         {
@@ -964,8 +963,7 @@ def test_subscript_getattr_out_of_scope(tmp_path: Path) -> None:
                 """,
         },
     )
-    assert check_tree(root) == []
-    assert check_dynamic_import_sites(root) == []
+    _one_edge(root)
 
 
 # ── 真实树 ──────────────────────────────────────────────────────────
@@ -989,7 +987,7 @@ def test_real_tree_nonliteral_sites_equal_allowlist() -> None:
 
 
 def test_checker_cli_exit_codes_with_module_alias_dirty_tree(tmp_path: Path) -> None:
-    """脚本入口：真实树 exit 0（“分层规则通过（ADR-491/516）”）；含模块别名字面量禁层的合成树 exit 1 且点名动态导入。"""
+    """脚本入口：真实树 exit 0（“分层规则通过（ADR-491/517）”）；含模块别名字面量禁层的合成树 exit 1 且点名动态导入。"""
     good = subprocess.run(
         [sys.executable, str(_SCRIPT), "--root", str(_REPO_ROOT)],
         capture_output=True,
@@ -997,7 +995,7 @@ def test_checker_cli_exit_codes_with_module_alias_dirty_tree(tmp_path: Path) -> 
         timeout=60,
     )
     assert good.returncode == 0, good.stdout + good.stderr
-    assert "分层规则通过（ADR-491/516）" in good.stdout
+    assert "分层规则通过（ADR-491/517）" in good.stdout
     root = _write_tree(
         tmp_path,
         {

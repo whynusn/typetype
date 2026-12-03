@@ -502,6 +502,20 @@ getattr 别名 `g` / 属性形 `self.g` / 下标形 `d["g"]` / 常量形（内�
 `im = d["b"]["import_module"]`）、下标形 getattr（`self.b["getattr"] (...)`）、
 模块别名经 `getattr` 取得（`getattr(self, "b").import_module(...)`）与下标在
 属性路径中间（`d["k"].b.import_module(...)`）不在口径内，运行时门禁兜底。
+模块别名经 getattr / 下标间接取得（ADR-517）：`getattr(self, "b")`（`self.b`
+是模块别名；嵌套属性基 `getattr(self.obj, "b")`、根别名 `getattr(h, "b")`、
+成员名经常量 `getattr(self, k)` 同款）返回模块本身，`_resolve_getattr_module`
+按属性绑定表一元组命中还原，`getattr(self, "b").import_module(...)` /
+`getattr(getattr(self, "b"), "import_module") (...)` /
+`getattr(self, "b")["import_module"] (...)` / `g = getattr(self, "b")` 后
+`g.import_module(...)` / 双重嵌套 `getattr(getattr(self, "b"), "getattr")
+(importlib, "import_module") (...)` 均按模块属性形判定；下标调用形的基本身
+放宽为下标形（`d["b"]["import_module"] (...)` / `im = d["b"]["import_module"]`）
+与调用形（`getattr(self, "b")["import_module"]`）；下标形 getattr
+（`self.b["getattr"]` / `d["b"]["getattr"]` / `builtins["getattr"]` /
+`b["getattr"]`）里基解析为 builtins 模块时认；`getattr(d, "b")` 不在口径内
+（getattr 读属性、不是 dict 项）；下标在属性路径中间（`d["k"].b.import_module(...)`）
+仍不在口径内，运行时门禁兜底。
 动态执行面门禁（ADR-499，口径扩展 ADR-500、ADR-501、ADR-502、ADR-508、ADR-510、ADR-512、ADR-513、ADR-515）与分层门禁并列、规则各自独立：
 `scripts/check_dynamic_exec.py` 以 AST 静态扫描锁死生产代码里的
 `eval` / `exec` / `compile` 三形态执行调用（裸名、``builtins`` 属性形、
@@ -564,7 +578,12 @@ getattr 别名 `g` / 属性形 `self.g` / 下标形 `d["g"]` / 常量形（内�
 `getattr` 成员名不可见（既非字面量也非已记录的字符串常量名）、别名经属性
 取得后跨基调用（`self.obj.ev = eval` 后 `h = self.obj` 再 `h.ev(...)`）、模块别名经 `getattr` 取得后调用（`getattr(self, "b").eval(...)`）、下标在属性路径中间（`d["k"].ev`）与三重嵌套目标形
 （`getattr(f(), "g")(...)(...)`）仍不在口径内；分层门禁的嵌套属性基同款形态
-已由 ADR-514 收口，分层门禁的模块别名持有同款形态已由 ADR-516 收口。
+已由 ADR-514 收口，分层门禁的模块别名持有同款形态已由 ADR-516 收口，
+分层门禁的模块别名间接取得同款形态已由 ADR-517 收口
+（`getattr(self, "b").import_module(...)` / `d["b"]["import_module"]` /
+`self.b["getattr"] (...)`），执行面同款间接取得形态
+（`getattr(self, "b").eval(...)` / `d["b"]["eval"]` /
+`self.b["getattr"] (...)`）是下一轮候选。
 `__import__` / `import_module` 仍归分层门禁，本门禁不重复判定。执行调用
 不走 `find_spec`，没有运行时兜底——静态门禁是执行面的唯一防线。CI 的
 `layering` job 同步跑本脚本。裸包导入
