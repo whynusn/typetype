@@ -535,6 +535,7 @@
 | 516 | [分层门禁模块别名经属性/下标持有收口](./516-layering-module-alias-attr.md) | 2026-12-03 | accepted |
 | 517 | [分层门禁模块别名经 getattr/下标间接取得收口](./517-layering-module-alias-indirect.md) | 2026-12-03 | accepted |
 | 518 | [执行面门禁模块别名经 getattr/下标间接取得收口](./518-dynamic-exec-module-alias-indirect.md) | 2026-12-03 | accepted |
+| 519 | [更新签名链生成侧目标测试收口 + UPDATE_OUT 环境回退修复](./519-update-manifest-generator-tests.md) | 2026-12-03 | accepted |
 
 ---
 

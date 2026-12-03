@@ -1037,7 +1037,7 @@ src/qml/typing/TypingLoadErrorBar.qml        # 跟打页载文失败持久错误
 | `UpdateWorker` | `workers/update_worker.py` | 后台异步检查（节流 + 静默失败） |
 | `UpdateAdapter` | `presentation/adapters/update_adapter.py` | 平台资产匹配、下载解压、调用 updater 脚本；Bridge 信号代理 |
 | `updater.sh` / `updater.bat` | `resources/updater/` | 平台替换/重启小工具 |
-| `scripts/gen_version_manifest.py` | `scripts/` | CI 生成并签名 `version.json`（tag / assets / sha256 / Ed25519） |
+| `scripts/gen_version_manifest.py` | `scripts/` | CI 生成并签名 `version.json`（tag / assets / sha256 / Ed25519）；目标测试 `tests/test_gen_version_manifest.py`（ADR-519，35 则：生成侧 + 子进程生成→真实 UpdateChecker 验签端到端 + CI 接线锁定）；`--out` 默认 `None`，`UPDATE_OUT` 环境回退才生效（ADR-519 修掉 argparse 默认值掩盖） |
 | `build-release.yml` `assert-version` | `.github/workflows/` | 发布 tag / pyproject / `APP_VERSION` 一致性断言 |
 
 ### 配置字段
