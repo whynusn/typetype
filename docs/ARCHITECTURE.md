@@ -411,8 +411,16 @@ importlib.import_module` / `holder.im = importlib.import_module` 按
 该基的全部属性 / 下标绑定，属性 / 下标重绑为非导入值时只清该键，下标
 键非常量时清掉该基的全部下标绑定。未解析的下标形
 （`d["import_module"] ("backend.integration.x")`，未绑定）与未解析的
-属性形同款按站点收口。嵌套属性基（`self.obj.im`）与非常量下标键
-（`d[k] ("backend.integration.x")`）不在口径内，运行时门禁兜底。
+属性形同款按站点收口。嵌套属性基（ADR-514，ADR-513 同款设计搬到分层
+门禁）：绑定键是（规范基路径，属性名 / 常量键），`self.obj.im =
+importlib.import_module` 后 `self.obj.im("backend.integration.x")`、
+`mod.holder.im = importlib.import_module` 后 `mod.holder.im(...)`（经其他
+模块属性取得）、`self.obj["im"] = importlib.import_module` 后
+`self.obj["im"] (...)` 与单层同规则判定（根名经基别名还原，`h = self` 后
+`h.obj.im` 落在 `self.obj` 名下）；路径上的对象被重绑时其路径之下的深层
+绑定全部失效（`self.obj` 重绑清掉 `self.obj.im`，`self.obj.im` 重绑清掉
+`self.obj.im.sub`），根名本身被重绑清掉以该名为根的全部路径。非常量下标键
+（`d[k] ("backend.integration.x")`）仍不在口径内，运行时门禁兜底。
 跨基名别名还原（ADR-503，ADR-502 同款设计搬到分层门禁）：简单赋值
 `h = self` 把 `h` 记为 `self` 的基别名，属性 / 下标绑定与调用一律按
 规范基名判定（`h.im(...)` / `h.im = …` / `d2 = d` 后 `d2["im"] (...)` /
@@ -536,7 +544,7 @@ getattr 别名 `g` / 属性形 `self.g` / 下标形 `d["g"]` / 常量形（内�
 `getattr` 成员名不可见（既非字面量也非已记录的字符串常量名）、别名经属性
 取得（`h = self.obj`）、下标在属性路径中间（`d["k"].ev`）与三重嵌套目标形
 （`getattr(f(), "g")(...)(...)`）仍不在口径内；分层门禁的嵌套属性基同款形态
-待后续轮次（分层门禁有运行时门禁兜底）。
+已由 ADR-514 收口，分层与执行面两条门禁链至此全部闭合。
 `__import__` / `import_module` 仍归分层门禁，本门禁不重复判定。执行调用
 不走 `find_spec`，没有运行时兜底——静态门禁是执行面的唯一防线。CI 的
 `layering` job 同步跑本脚本。裸包导入

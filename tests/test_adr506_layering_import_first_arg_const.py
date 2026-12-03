@@ -446,7 +446,7 @@ def test_checker_cli_exit_codes_with_first_arg_const_dirty_tree(
         timeout=60,
     )
     assert good.returncode == 0, good.stdout + good.stderr
-    assert "分层规则通过（ADR-491/511）" in good.stdout
+    assert "分层规则通过（ADR-491/514）" in good.stdout
     root = _write_tree(
         tmp_path,
         _load_mod(

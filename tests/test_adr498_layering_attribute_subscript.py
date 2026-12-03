@@ -27,10 +27,10 @@
   链式 ``im2 = self.im`` 经名字绑定还原；``getattr(self, "im")``
   （成员名是属性绑定名）与 ``self.g(importlib, "import_module")``
   （``self.g`` 绑定为 getattr 本身）同样还原。
-- 不在口径内（已知局限，见 ADR-498）：嵌套属性基
-  （``self.obj.im = …``）、下标调用键非常量（``d[k](…)``）、
+- 不在口径内（已知局限，见 ADR-498）：下标调用键非常量（``d[k](…)``）、
   ``getattr(<基>, <非常量>)(…)``、经其他模块属性取得的导入函数
-  （``mod.holder.im``）。
+  （``mod.holder.im``，ADR-514 已收口）；嵌套属性基
+  （``self.obj.im = …``）已由 ADR-514 收口，不再列入本轮局限。
 
 静态契约在改前 HEAD 上必红：属性 / 下标形态解析缺失时，本文件的
 行为测试失败（``git stash push scripts/check_layering.py`` 后复核，
@@ -490,7 +490,7 @@ def test_unbound_getattr_via_attr_is_clean(tmp_path: Path) -> None:
 
 
 def test_nested_attr_base_out_of_scope(tmp_path: Path) -> None:
-    """嵌套属性基（``self.obj.im = …``）不在口径内：已知局限，静态门禁放行（运行时门禁仍拦截，见运行时测试）。"""
+    """嵌套属性基 ``self.obj.im = …`` 后 ``self.obj.im(...)`` 已入 ADR-514 口径：报 1 条边违规（字面量禁层），且不计站点。"""
     root = _write_tree(
         tmp_path,
         {
@@ -506,7 +506,10 @@ def test_nested_attr_base_out_of_scope(tmp_path: Path) -> None:
                 """,
         },
     )
-    assert check_tree(root) == []
+    violations = check_tree(root)
+    assert len(violations) == 1
+    assert "presentation -> integration" in str(violations[0])
+    assert "动态导入" in str(violations[0])
     assert check_dynamic_import_sites(root) == []
 
 
@@ -766,7 +769,7 @@ def test_runtime_guard_blocks_getattr_bound_attr(tmp_path: Path) -> None:
 
 
 def test_runtime_guard_blocks_nested_attr_base(tmp_path: Path) -> None:
-    """子进程：嵌套属性基 ``self.obj.im("synth.integration.secret")``（静态口径外）同样被运行时门禁拦截——运行时是静态的纵深补充。"""
+    """子进程：嵌套属性基 ``self.obj.im("synth.integration.secret")``（静态自 ADR-514 起同样报边违规）同样被运行时门禁拦截——运行时是静态的纵深补充。"""
     proc = _run_binding_guard_driver(
         tmp_path,
         "import importlib\n"
