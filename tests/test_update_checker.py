@@ -13,6 +13,7 @@ import httpx
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from src.backend.integration.update_checker import (
+    DEFAULT_DOWNLOAD_MIRRORS,
     GITHUB_API_MIRRORS,
     GITHUB_API_URL,
     VERSION_MANIFEST_PATHS,
@@ -813,4 +814,250 @@ def test_manifest_asset_items_without_name_skipped():
     assert info.assets == [
         {"name": "a.tar.gz", "url": "https://x/a.tar.gz", "sha256": "ee" * 32},
         {"name": "b.tar.gz", "url": "", "sha256": ""},
+    ]
+
+
+# ---- 下载侧目标测试收口（ADR-521） ----
+
+
+def test_download_fetch_bytes_http_error_cleans_up(tmp_path):
+    router = MagicMock()
+    calls = []
+
+    def fetch_bytes(url):
+        calls.append(url)
+        raise httpx.ConnectError("mirror down")
+
+    checker = UpdateChecker(fetch_bytes=fetch_bytes, router=router)
+    dest = tmp_path / "update.tar.gz"
+
+    assert checker.download("https://x/update.tar.gz", "aa" * 32, dest) is False
+    assert calls == ["https://x/update.tar.gz"]
+    assert not dest.exists()
+    assert not dest.with_name(dest.name + ".part").exists()
+    router.record.assert_called_once()
+    assert router.record.call_args.kwargs["ok"] is False
+
+
+def test_download_fetch_bytes_os_error_cleans_up(tmp_path):
+    def fetch_bytes(url):
+        raise OSError("disk error")
+
+    checker = UpdateChecker(fetch_bytes=fetch_bytes)
+    dest = tmp_path / "update.tar.gz"
+
+    assert checker.download("https://x/update.tar.gz", "aa" * 32, dest) is False
+    assert not dest.exists()
+    assert not dest.with_name(dest.name + ".part").exists()
+
+
+def test_download_parent_mkdir_failure_rejected(tmp_path):
+    blocker = tmp_path / "blocker"
+    blocker.write_text("not a directory")
+    checker = UpdateChecker(fetch_bytes=lambda url: b"data")
+    dest = blocker / "update.tar.gz"
+
+    assert checker.download("https://x/update.tar.gz", "aa" * 32, dest) is False
+    assert not dest.exists()
+
+
+def test_download_replace_failure_cleans_up(tmp_path):
+    content = b"hello update archive"
+    expected = hashlib.sha256(content).hexdigest()
+    checker = UpdateChecker(fetch_bytes=lambda url: content)
+    dest = tmp_path / "update.tar.gz"
+    dest.mkdir()  # 目标已是目录：os.replace 临时文件到目录上抛 OSError
+    part = dest.with_name(dest.name + ".part")
+
+    assert checker.download("https://x/update.tar.gz", expected, dest) is False
+    assert dest.is_dir()
+    assert not part.exists()
+
+
+def test_download_sha256_prefix_and_case_normalized(tmp_path):
+    content = b"hello update archive"
+    expected = "SHA256:" + hashlib.sha256(content).hexdigest().upper()
+    checker = UpdateChecker(fetch_bytes=lambda url: content)
+    dest = tmp_path / "update.tar.gz"
+
+    assert checker.download("https://x/update.tar.gz", expected, dest) is True
+    assert dest.read_bytes() == content
+
+
+def test_download_invalid_sha256_rejected_without_fetch(tmp_path):
+    calls = []
+    checker = UpdateChecker(fetch_bytes=lambda url: calls.append(url) or b"data")
+    dest = tmp_path / "update.tar.gz"
+
+    for bad in ("zz" * 32, "aa" * 16, 1234, "  "):
+        assert checker.download("https://x/update.tar.gz", bad, dest) is False
+    assert calls == []
+    assert not dest.exists()
+    assert not dest.with_name(dest.name + ".part").exists()
+
+
+def test_download_success_records_route_ok(tmp_path):
+    content = b"hello update archive"
+    expected = hashlib.sha256(content).hexdigest()
+    router = MagicMock()
+    checker = UpdateChecker(fetch_bytes=lambda url: content, router=router)
+    dest = tmp_path / "update.tar.gz"
+
+    assert checker.download("https://x/update.tar.gz", expected, dest) is True
+    router.record.assert_called_once()
+    assert router.record.call_args.args[0] == "https://x/update.tar.gz"
+    assert router.record.call_args.kwargs["ok"] is True
+
+
+def test_download_router_record_exception_does_not_break_download(tmp_path):
+    content = b"hello update archive"
+    expected = hashlib.sha256(content).hexdigest()
+    router = MagicMock()
+    router.record.side_effect = RuntimeError("stats down")
+    checker = UpdateChecker(fetch_bytes=lambda url: content, router=router)
+    dest = tmp_path / "update.tar.gz"
+
+    assert checker.download("https://x/update.tar.gz", expected, dest) is True
+    assert dest.read_bytes() == content
+
+
+def test_download_creates_nested_parent_dirs(tmp_path):
+    content = b"hello update archive"
+    expected = hashlib.sha256(content).hexdigest()
+    checker = UpdateChecker(fetch_bytes=lambda url: content)
+    dest = tmp_path / "a" / "b" / "update.tar.gz"
+
+    assert checker.download("https://x/update.tar.gz", expected, dest) is True
+    assert dest.read_bytes() == content
+
+
+def test_download_empty_payload_accepted_when_hash_matches(tmp_path):
+    expected = hashlib.sha256(b"").hexdigest()
+    checker = UpdateChecker(fetch_bytes=lambda url: b"")
+    dest = tmp_path / "update.tar.gz"
+
+    # 空载荷不是失败：fetch_bytes 返回 None 才表示拉取失败，b"" 是合法内容
+    assert checker.download("https://x/update.tar.gz", expected, dest) is True
+    assert dest.read_bytes() == b""
+
+
+def test_download_replaces_stale_part_file(tmp_path):
+    content = b"hello update archive"
+    expected = hashlib.sha256(content).hexdigest()
+    checker = UpdateChecker(fetch_bytes=lambda url: content)
+    dest = tmp_path / "update.tar.gz"
+    part = dest.with_name(dest.name + ".part")
+    part.write_bytes(b"stale garbage from a crashed run")
+
+    assert checker.download("https://x/update.tar.gz", expected, dest) is True
+    assert dest.read_bytes() == content
+    assert not part.exists()
+
+
+def test_download_streaming_multi_chunk_hash(tmp_path):
+    chunks = [b"hello ", b"update", b" archive"]
+    expected = hashlib.sha256(b"".join(chunks)).hexdigest()
+    mock_response = MagicMock()
+    mock_response.iter_bytes.return_value = iter(chunks)
+    mock_client = MagicMock()
+    mock_client.stream.return_value.__enter__.return_value = mock_response
+
+    checker = UpdateChecker(client=mock_client)
+    dest = tmp_path / "u.tar.gz"
+    assert checker.download("https://x/u.tar.gz", expected, dest) is True
+    assert dest.read_bytes() == b"hello update archive"
+
+
+def test_download_streaming_write_os_error_cleans_up(tmp_path):
+    mock_response = MagicMock()
+    mock_response.iter_bytes.side_effect = OSError("disk full")
+    mock_client = MagicMock()
+    mock_client.stream.return_value.__enter__.return_value = mock_response
+
+    checker = UpdateChecker(client=mock_client)
+    dest = tmp_path / "u.tar.gz"
+    assert checker.download("https://x/u.tar.gz", "aa" * 32, dest) is False
+    assert not dest.exists()
+    assert not dest.with_name(dest.name + ".part").exists()
+
+
+def test_download_stream_connect_error_cleans_up(tmp_path):
+    mock_client = MagicMock()
+    mock_client.stream.side_effect = httpx.ConnectError("connection refused")
+    checker = UpdateChecker(client=mock_client)
+    dest = tmp_path / "u.tar.gz"
+
+    assert checker.download("https://x/u.tar.gz", "aa" * 32, dest) is False
+    assert not dest.exists()
+    assert not dest.with_name(dest.name + ".part").exists()
+
+
+# ---- 下载候选构造（ADR-521） ----
+
+
+def test_build_download_candidates_router_exception_falls_back():
+    router = MagicMock()
+    router.ordered_candidates.side_effect = RuntimeError("router down")
+    checker = UpdateChecker(
+        router=router,
+        download_mirrors=["https://ghproxy.example/"],
+    )
+
+    candidates = checker.build_download_candidates("v0.5.0", ASSET_NAME)
+
+    # 路由异常不得阻断下载候选构造：退回固定顺序（直链 + 镜像）
+    assert candidates == [
+        DIRECT_URL,
+        "https://ghproxy.example/" + DIRECT_URL,
+    ]
+
+
+def test_build_download_candidates_empty_mirrors_only_direct():
+    checker = UpdateChecker()
+
+    assert checker.build_download_candidates("v0.5.0", ASSET_NAME, []) == [DIRECT_URL]
+
+
+def test_build_download_candidates_blank_mirrors_skipped():
+    checker = UpdateChecker()
+
+    candidates = checker.build_download_candidates(
+        "v0.5.0", ASSET_NAME, ["", "   ", "https://m.example/"]
+    )
+
+    assert candidates == [DIRECT_URL, "https://m.example/" + DIRECT_URL]
+
+
+def test_build_download_candidates_router_called_with_none_when_no_mirrors():
+    router = MagicMock()
+    direct = _direct_download_url("v0.5.0", ASSET_NAME)
+    router.ordered_candidates.return_value = [direct]
+    checker = UpdateChecker(router=router)
+
+    assert checker.build_download_candidates("v0.5.0", ASSET_NAME, []) == [direct]
+    router.ordered_candidates.assert_called_once_with(direct, mirrors=None)
+
+
+def test_download_mirrors_empty_list_uses_defaults():
+    checker = UpdateChecker(download_mirrors=[])
+
+    # 与 manifest_urls=[] 的禁用语义不同：update.mirrors 默认 [] 在配置层即
+    # 表示“用内置链”（ADR-520 已知局限），构造器 `or` 在此是有意的
+    assert checker._download_mirrors == DEFAULT_DOWNLOAD_MIRRORS
+    candidates = checker.build_download_candidates("v0.5.0", ASSET_NAME)
+    assert candidates[0] == DIRECT_URL
+    assert candidates[1] == DEFAULT_DOWNLOAD_MIRRORS[0] + DIRECT_URL
+    assert len(candidates) == 1 + len(DEFAULT_DOWNLOAD_MIRRORS)
+
+
+def test_build_download_candidates_uses_instance_default_mirrors():
+    mirrors = ["https://a.example/", "https://b.example/"]
+    checker = UpdateChecker(download_mirrors=mirrors)
+
+    candidates = checker.build_download_candidates("v0.5.0", ASSET_NAME)
+
+    assert candidates == [
+        DIRECT_URL,
+        "https://a.example/" + DIRECT_URL,
+        "https://b.example/" + DIRECT_URL,
     ]
