@@ -23,7 +23,8 @@
 - 重绑语义：重绑为别的字符串 / 非字符串 / ``del`` 时清除该名字的常量
   记录（``k`` 重绑为 ``"metadata"`` 后 ``getattr(importlib, k) (...)``
   不报，``k`` 重绑为 ``5`` 后仍按成员名不可见报站点）；
-- 常量只认直接字面量赋值，名字链（``j = k``）不传播；动态导入首参
+- 常量认直接字面量赋值与名字链（ADR-507：``j = k`` 时按快照语义抄录源名的
+  当前值，多级链逐级抄录）；动态导入首参
   （目标模块名）自 ADR-506 起同样走常量传播（``import_module(mod)``，
   ``mod = "backend.integration.x"``，按解析值走边规则）；
 - 不在口径内（已知局限，见 ADR-504）：双重嵌套 getattr 即时调用形
@@ -31,8 +32,9 @@
   常量形同款 0 条——``_is_getattr_func`` 无 Call 分支，执行面 ADR-501
   已收口，分层门禁待后续轮次）——已由 ADR-505 收口，本文件两则对照测试
   已同步改为断言边违规；嵌套属性基、经其他模块属性取得、
-  ``__builtins__`` 下标 / 属性形、常量名字链、函数参数同名遮蔽常量名
-  （与门禁其余名字口径一致的全文件单趟近似）。
+  ``__builtins__`` 下标 / 属性形、函数参数同名遮蔽常量名
+  （与门禁其余名字口径一致的全文件单趟近似）。常量名字链已由 ADR-507
+  收口，本文件一则对照测试已同步改为断言边违规。
 
 静态契约在改前 HEAD 上必红：探针（hidden_files/probe_adr504_const.py，
 结果见 hidden_files/probe_adr504_const.out）实测：getattr 成员名经常量
@@ -368,8 +370,8 @@ def test_getattr_member_const_deleted_is_site(tmp_path: Path) -> None:
     _one_site(root)
 
 
-def test_getattr_member_const_chain_not_propagated_is_site(tmp_path: Path) -> None:
-    """常量名字链不传播：``j = k``（``k = "import_module"``）后 ``getattr(importlib, j)`` 报站点。"""
+def test_getattr_member_const_chain_propagated_flagged(tmp_path: Path) -> None:
+    """常量名字链传播：``j = k``（``k = "import_module"``）后 ``getattr(importlib, j)`` 报边违规（ADR-504 时不在口径内，ADR-507 已收口）。"""
     root = _write_tree(
         tmp_path,
         {
@@ -382,7 +384,7 @@ def test_getattr_member_const_chain_not_propagated_is_site(tmp_path: Path) -> No
                 """,
         },
     )
-    _one_site(root)
+    _one_edge(root)
 
 
 # ── 下标键经常量 ────────────────────────────────────────────────────
@@ -721,7 +723,7 @@ def test_checker_cli_exit_codes_with_const_dirty_tree(tmp_path: Path) -> None:
         timeout=60,
     )
     assert good.returncode == 0, good.stdout + good.stderr
-    assert "分层规则通过（ADR-491/506）" in good.stdout
+    assert "分层规则通过（ADR-491/507）" in good.stdout
     root = _write_tree(
         tmp_path,
         {

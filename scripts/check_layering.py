@@ -139,8 +139,10 @@ TYPE_CHECKING 直引再落 Port 的，类型期直引一样是耦合）。
   时按未解析下标形收口为站点）；重绑语义与名字绑定一致：重绑为别
   的字符串 / 非字符串 / ``del`` 时清除该名字的常量记录（``k`` 重绑
   为 ``"metadata"`` 后 ``getattr(importlib, k)(…)`` 不报，``k`` 重绑
-  为 ``5`` 后仍按成员名不可见报站点）。常量只认直接字面量赋值
-  （``k = "import_module"``），名字链（``j = k``）不传播、解包 /
+  为 ``5`` 后仍按成员名不可见报站点）。常量认直接字面量赋值
+  （``k = "import_module"``）与名字链（ADR-507：``j = k`` 时按快照
+  语义抄录 ``k`` 的当前值，多级链逐级抄录；源名后续重绑 / ``del``
+  不影响已抄录的值，先用后定不传播）、解包 /
   ``for`` / ``with`` / 海象 / 带注解赋值目标同样记常量（走同一条
   ``_bind_assignment`` / ``_clear_target``  funnel）。动态导入首参
   （目标模块名）自 ADR-506 起同样走常量传播（``import_module(mod)``，
@@ -689,8 +691,10 @@ class _DynamicImportAliasCollector(ast.NodeVisitor):
     字符串常量传播（ADR-504，ADR-501 同款）：简单赋值字符串字面量
     （``k = "import_module"``）把 ``k`` 记入 ``const_strings``，下标键 /
     getattr 成员名是该名字时按记录值判定；重绑为别的字符串 / 非字符串
-    / ``del`` 时清除记录。常量只认直接字面量赋值，名字链（``j = k``）
-    不传播；解包 / ``for`` / ``with`` / 海象 / 带注解赋值目标走同一条
+    / ``del`` 时清除记录。名字链（ADR-507）：右值是已记录的字符串
+    常量名时按快照语义抄录当前值（``j = k``；多级链逐级抄录；源名
+    后续重绑 / ``del`` 不影响已抄录的值；先用后定不传播）；解包 /
+    ``for`` / ``with`` / 海象 / 带注解赋值目标走同一条
     ``_bind_assignment`` / ``_clear_target`` funnel，同样记 / 清常量。
     """
 
@@ -807,12 +811,18 @@ class _DynamicImportAliasCollector(ast.NodeVisitor):
             self.base_aliases,
             self.const_strings,
         )
-        # 字符串常量传播（ADR-504，ADR-501 同款）：简单赋值字符串字面量时记录，
-        # 其余右值（非字符串常量 / 不可解析）清除该名字的常量记录。右值
-        # 解析在前、常量登记在后——右值里的 ``d[k]`` 按旧表解析，不受
-        # 本次赋值影响。
+        # 字符串常量传播（ADR-504，ADR-501 同款；ADR-507 补名字链）：
+        # 简单赋值字符串字面量时记录；右值是已记录的字符串常量名时按
+        # 快照语义抄录当前值（``j = k``，``k = "import_module"``：``j``
+        # 同样记为常量；多级链逐级抄录；源名后续重绑 / ``del`` 不影响
+        # 已抄录的值；先用后定不传播——全文件单趟近似，见 ADR-504）。
+        # 其余右值（非字符串常量 / 不可解析）清除该名字的常量记录。
+        # 右值解析在前、常量登记在后——右值里的 ``d[k]`` 按旧表解析，
+        # 不受本次赋值影响。
         if isinstance(value, ast.Constant) and isinstance(value.value, str):
             self.const_strings[name] = value.value
+        elif isinstance(value, ast.Name) and value.id in self.const_strings:
+            self.const_strings[name] = self.const_strings[value.id]
         else:
             self.const_strings.pop(name, None)
         if binding is not None:
@@ -1528,8 +1538,8 @@ def check_tree(repo_root: Path) -> list[Violation]:
     含静态导入 / 字面量动态导入（含别名还原与赋值别名、getattr 形态、
     解包 / ``for`` / ``with`` / 海象绑定、getattr 别名、属性 / 下标
     绑定与跨基名别名还原与双重嵌套 getattr 即时调用形与首参经常量传播
-    形，ADR-495/496/497/498/503/504/505/506）的边违规（ADR-491/492）
-    与非字面量动态导入站点白名单违规（ADR-494/495/496/497/498/503/504/505/506）。
+    形，ADR-495/496/497/498/503/504/505/506/507）的边违规（ADR-491/492）
+    与非字面量动态导入站点白名单违规（ADR-494/495/496/497/498/503/504/505/506/507）。
     """
     backend_root = repo_root / BACKEND_ROOT
     violations: list[Violation] = []
@@ -1547,7 +1557,7 @@ def check_tree(repo_root: Path) -> list[Violation]:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="检查 src/backend 分层依赖规则（ADR-491/506）。"
+        description="检查 src/backend 分层依赖规则（ADR-491/507）。"
     )
     parser.add_argument("--root", default=".", help="仓库根目录（默认当前目录）")
     args = parser.parse_args(argv)
@@ -1556,9 +1566,9 @@ def main(argv: list[str] | None = None) -> int:
     for violation in violations:
         print(violation)
     if violations:
-        print(f"分层违规 {len(violations)} 条（ADR-491/506）")
+        print(f"分层违规 {len(violations)} 条（ADR-491/507）")
         return 1
-    print("分层规则通过（ADR-491/506）")
+    print("分层规则通过（ADR-491/507）")
     return 0
 
 

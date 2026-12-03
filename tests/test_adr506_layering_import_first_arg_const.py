@@ -17,8 +17,8 @@
   （全文件单趟近似，见 ADR-504 已知局限）；
 - 不在口径内（已知局限，见 ADR-506）：首参名字不在常量表内（参数、
   调用结果、重绑为非常量）仍按非字面量站点收口；关键字形
-  （``import_module(name=mod)``）不解析首参；常量名字链（``j = k``）
-  不传播；``__builtins__`` 下标 / 属性形。
+  （``import_module(name=mod)``）不解析首参；``__builtins__`` 下标 /
+  属性形。常量名字链（``j = k``）已由 ADR-507 收口。
 
 静态契约在改前 HEAD 上必红：探针（hidden_files/probe_adr506_first_arg_const.py，
 旧口径结果见 hidden_files/probe_adr506_first_arg_const_old.out，新口径结果见
@@ -446,7 +446,7 @@ def test_checker_cli_exit_codes_with_first_arg_const_dirty_tree(
         timeout=60,
     )
     assert good.returncode == 0, good.stdout + good.stderr
-    assert "分层规则通过（ADR-491/506）" in good.stdout
+    assert "分层规则通过（ADR-491/507）" in good.stdout
     root = _write_tree(
         tmp_path,
         _load_mod(

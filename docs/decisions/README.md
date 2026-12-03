@@ -523,6 +523,7 @@
 | 504 | [分层门禁字符串常量传播](./504-layering-const-strings.md) | 2026-12-03 | accepted |
 | 505 | [分层门禁双重嵌套 getattr 即时调用形收口](./505-layering-nested-getattr.md) | 2026-12-03 | accepted |
 | 506 | [分层门禁动态导入首参经常量传播收口](./506-layering-import-first-arg-const.md) | 2026-12-03 | accepted |
+| 507 | [分层门禁字符串常量名字链传播收口](./507-layering-const-name-chain.md) | 2026-12-03 | accepted |
 
 ---
 
