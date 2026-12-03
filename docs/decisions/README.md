@@ -529,6 +529,7 @@
 | 510 | [执行面门禁字符串常量拼接 / 格式化传播收口](./510-dynamic-exec-const-fold.md) | 2026-12-03 | accepted |
 | 511 | [分层门禁字符串常量折叠扩展形态收口](./511-layering-const-fold-extended.md) | 2026-12-03 | accepted |
 | 512 | [执行面门禁字符串常量折叠扩展形态收口](./512-dynamic-exec-const-fold-extended.md) | 2026-12-03 | accepted |
+| 513 | [执行面门禁嵌套属性基收口](./513-dynamic-exec-nested-attr-base.md) | 2026-12-03 | accepted |
 
 ---
 

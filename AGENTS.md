@@ -534,7 +534,7 @@ import 路径（边规则与站点白名单都判不了），也不走 `find_spe
 守卫 finder 拦不到）；`getattr(builtins, "eval")(...)` 与
 `__builtins__["exec"] (...)` 同理。CI 全绿但执行面已破。
 
-**正确做法**：动态执行面门禁（`scripts/check_dynamic_exec.py`，ADR-499，口径扩展 ADR-500、ADR-501、ADR-502）——
+**正确做法**：动态执行面门禁（`scripts/check_dynamic_exec.py`，ADR-499，口径扩展 ADR-500、ADR-501、ADR-502、ADR-508、ADR-510、ADR-512、ADR-513）——
 裸名、``builtins`` 属性形、别名还原（`ev = eval` /
 `from builtins import eval as ev`）、`getattr(builtins, "eval")`
 即时调用形、`__builtins__` 下标 / 属性形一律报违规，调用点必须逐个
@@ -542,7 +542,11 @@ import 路径（边规则与站点白名单都判不了），也不走 `find_spe
 + 调用种类），未登记即违规。属性 / 下标绑定同样按绑定还原判定
 （`self.ev = eval` 后 `self.ev(...)`、`d["ev"] = eval` 后 `d["ev"] (...)`、
 链式 `ev2 = self.ev`、`getattr(self, "ev") (...)` 与
-`self.g(builtins, "eval") (...)`；未绑定的下标字面量形 `d["eval"] (...)`
+`self.g(builtins, "eval") (...)`；嵌套属性基同款（ADR-513：
+`self.obj.ev = eval` 后 `self.obj.ev(...)`、`mod.holder.ev = eval` 后
+`mod.holder.ev(...)`、`self.obj["ev"] = eval` 后 `self.obj["ev"] (...)`，
+绑定键是（规范基路径，属性名 / 常量键）；路径上的对象被重绑时其路径之下的
+深层绑定全部失效）；未绑定的下标字面量形 `d["eval"] (...)`
 按站点收口，未绑定的属性形 `obj.eval(...)` 不管）；跨基名别名同样还原
 （`h = self` 后 `h.ev(...)` / `h.ev = eval` / `d2 = d` 后 `d2["ev"] (...)` /
 `getattr(h, "ev") (...)` 与本体同一规则判定，别名链传递还原；基名被重绑
@@ -587,7 +591,10 @@ ADR-507 的已知局限——执行面字符串常量名字链传播（探针：
 登记表不用动）；同日 ADR-512 收口 ADR-510/511 的已知局限——执行面字符串常量
 折叠扩展形态（探针：扩展形态经常量 21 处旧 0 条新 1 条、新形态后非危险名 10 处
 与不在口径内 11 处旧新均为 0 条；真实树新形态 0 处，登记表不用动；分层与执行面
-两条常量传播链至此全部闭合）。
+两条常量传播链至此全部闭合）；同日 ADR-513 收口 ADR-498/500/501/502/503/505/
+506/507/508/510/511/512 的已知局限——执行面嵌套属性基（探针：嵌套属性基经常量
+16 处旧 0 条新 1 条、重绑清除 7 处与非危险名 / 未绑定 2 处旧新均为 0 条、不在口径内
+4 处旧新均为 0 条；真实树新形态 0 处，登记表不用动；分层门禁同款形态待后续轮次）。
 
 ### ⚠️ QML 的 Connections 里不能引用 Window.window 等 Item 附加属性
 

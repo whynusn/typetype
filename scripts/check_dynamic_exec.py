@@ -1,4 +1,4 @@
-"""生产代码动态执行面静态门禁（ADR-499，口径扩展 ADR-500、ADR-501、ADR-502、ADR-508、ADR-510、ADR-512）。
+"""生产代码动态执行面静态门禁（ADR-499，口径扩展 ADR-500、ADR-501、ADR-502、ADR-508、ADR-510、ADR-512、ADR-513）。
 
 对 ``src/backend`` + 仓根 ``main.py`` 做 AST 静态扫描，断言生产代码里
 不存在未登记的动态代码执行调用——``eval`` / ``exec`` / ``compile``
@@ -41,15 +41,21 @@
   静态不可见，不报（已知局限，见下）。
 - 下标形：``__builtins__[\"eval\"](...)``（键须是字符串字面量且属于
   三形态；键非常量不报）。
-- 属性 / 下标绑定还原（ADR-500，ADR-498 同款）：``self.ev = eval``
-  后 ``self.ev(...)``、``d[\"ev\"] = eval`` 后 ``d[\"ev\"](...)`` 与
-  名字别名同一规则判定；链式 ``ev2 = self.ev`` / ``ev2 = d[\"ev\"]``
-  经名字绑定还原；``getattr(self, \"ev\")(...)``（成员名是属性绑定名）
-  与 ``self.g(builtins, \"eval\")(...)``（``self.g = getattr``，getattr
-  经属性取得）同样还原；未绑定的下标字面量形 ``d[\"eval\"](...)``
-  按站点收口（报违规，须登记）。未绑定的属性形 ``obj.eval(...)``
-  不管——属性名是方法名（``dialog.exec()`` 同款），只有绑定过的
-  属性名才按执行面判定，与分层门禁 ADR-498 的未解析属性形处理不同。
+- 属性 / 下标绑定还原（ADR-500，ADR-498 同款；嵌套属性基 ADR-513）：
+  ``self.ev = eval`` 后 ``self.ev(...)``、``d[\"ev\"] = eval`` 后 ``d[\"ev\"](...)`` 与
+  名字别名同一规则判定；嵌套属性基同样还原——
+  ``self.obj.ev = eval`` 后 ``self.obj.ev(...)``、
+  ``mod.holder.ev = eval`` 后 ``mod.holder.ev(...)``（经其他模块属性
+  取得）、``self.obj[\"ev\"] = eval`` 后 ``self.obj[\"ev\"](...)`` 与
+  单层同规则判定（绑定键是（规范基路径，属性名 / 常量键），基路径
+  是根名经基别名还原后的点分链）；链式 ``ev2 = self.ev`` /
+  ``ev2 = d[\"ev\"]`` 经名字绑定还原；``getattr(self, \"ev\")(...)``
+  （成员名是属性绑定名）与 ``self.g(builtins, \"eval\")(...)``
+  （``self.g = getattr``，getattr 经属性取得）同样还原；未绑定的
+  下标字面量形 ``d[\"eval\"](...)`` 按站点收口（报违规，须登记）。
+  未绑定的属性形 ``obj.eval(...)`` 不管——属性名是方法名
+  （``dialog.exec()`` 同款），只有绑定过的属性名才按执行面判定，
+  与分层门禁 ADR-498 的未解析属性形处理不同。
 - 参数遮蔽（ADR-500）：Lambda / 函数定义的参数名在各自作用域内
   遮蔽同名 builtin（``lambda eval: eval(...)`` / ``def f(eval):
   return eval(...)`` 调的是参数，不报）；遮蔽只作用于裸名调用，
@@ -144,16 +150,18 @@
 （经属性绑定解析）；``__builtins__`` 下标形是
 "__builtins__['eval']" 等（repr 形式）。
 
-不在口径内（已知局限，见 ADR-512）：
+不在口径内（已知局限，见 ADR-513）：
 - ``getattr(<基>, <非常量>)``（成员名不可见——既不是字符串字面量
-  也不是已记录的字符串常量）、经其他模块属性取得的执行函数
-  （``mod.holder.ev``）、嵌套属性基（``self.obj.ev``）、
+  也不是已记录的字符串常量）、
   ``getattr`` 外层调用的目标不是名字（``getattr(f(), "g")(builtins,
   "eval") (...)`` 的三重嵌套目标形）。跨基名只还原单名别名链：
-  别名经属性 / 下标取得（``h = self.holder``）不在口径内；基名被
-  重绑后旧别名对象上的绑定不追踪（名字口径的既定近似，与 ADR-498
-  的属性 / 下标绑定同款）。分层门禁（``scripts/check_layering.py``）
-  的跨基名已由 ADR-503 收口（ADR-502 同款基别名还原搬到分层门禁）。
+  别名经属性 / 下标取得（``h = self.holder`` / ``h = self.obj``）
+  不在口径内；下标在属性路径中间（``d["k"].ev``）不在口径内；
+  基名被重绑后旧别名对象上的绑定不追踪（名字口径的既定近似，
+  与 ADR-498 的属性 / 下标绑定同款）。分层门禁
+  （``scripts/check_layering.py``）的嵌套属性基仍不在口径内
+  （ADR-498 同款），待后续轮次按本轮同款收口；分层门禁的跨基名
+  已由 ADR-503 收口（ADR-502 同款基别名还原搬到分层门禁）。
 - 名字链只认单名右值：属性 / 下标右值（``j = d["k"]`` /
   ``j = obj.k``）不传播；折叠只认扩展后的形态：超限重复（结果超 4096 字符）、
   ``%`` 字典缺键 / 非字符串键 / ``**`` 解包、``.format()`` 关键字实参非常量 /
@@ -220,9 +228,12 @@ class _Bindings:
     "__builtins__"，含 import 别名）。
     getattr_names：解析到 builtin getattr 的名字（默认 "getattr"，含
     别名）。
-    attr_bindings：（基名，属性名）-> 解析到的值（危险种类 /
-    "builtins" / "getattr"，ADR-500，ADR-498 同款）。
-    sub_bindings：（基名，常量键）-> 解析到的值（同上，ADR-500）。
+    attr_bindings：（规范基路径，属性名）-> 解析到的值（危险种类 /
+    "builtins" / "getattr"，ADR-500，ADR-498 同款；ADR-513：基路径
+    是根名经基别名还原后的点分链，``self.obj.ev`` 的键是
+    (("self", "obj"), "ev")，单层仍是 (("self",), "ev")）。
+    sub_bindings：（规范基路径，常量键）-> 解析到的值（同上，ADR-500；
+    ADR-513 同款基路径）。
     const_strings：名字 -> 简单赋值绑定的字符串常量值（ADR-501：
     ``k = "eval"`` 后 ``d[k]`` / ``getattr(builtins, k)`` 按 "eval"
     判定；重绑为非常量或别的字符串时清除；ADR-508：右值是已记录
@@ -245,8 +256,8 @@ class _Bindings:
         default_factory=lambda: {"builtins", "__builtins__"}
     )
     getattr_names: set[str] = field(default_factory=lambda: {"getattr"})
-    attr_bindings: dict[tuple[str, str], str] = field(default_factory=dict)
-    sub_bindings: dict[tuple[str, str], str] = field(default_factory=dict)
+    attr_bindings: dict[tuple[tuple[str, ...], str], str] = field(default_factory=dict)
+    sub_bindings: dict[tuple[tuple[str, ...], str], str] = field(default_factory=dict)
     const_strings: dict[str, str] = field(default_factory=dict)
     base_aliases: dict[str, str] = field(default_factory=dict)
     bound_names: set[str] = field(default_factory=set)
@@ -267,6 +278,26 @@ def _resolve_base(name: str, bindings: _Bindings) -> str:
             return current
         seen.add(target)
         current = target
+
+
+def _resolve_attr_path(node: ast.AST, bindings: _Bindings) -> tuple[str, ...] | None:
+    """属性链解析为规范基路径（ADR-513）。
+
+    ``Name`` → （规范基名，）；``Attribute`` → 递归解析其 value
+    后追加本属性名（``self.obj`` → ``("self", "obj")``，
+    ``a.b.c`` → ``("a", "b", "c")``）；根名经基别名表还原
+    （``h = self`` 后 ``h.obj`` 落在 ``("self", "obj")``）。
+    value 是下标 / 调用等其余形态时返回 None（下标在路径中间
+    ``d["k"].ev`` 不在口径内，见 ADR-513 已知局限）。
+    """
+    if isinstance(node, ast.Name):
+        return (_resolve_base(node.id, bindings),)
+    if isinstance(node, ast.Attribute):
+        base = _resolve_attr_path(node.value, bindings)
+        if base is None:
+            return None
+        return base + (node.attr,)
+    return None
 
 
 _MAX_FOLDED_STR_LEN = 4096
@@ -471,11 +502,12 @@ def _resolve_value(node: ast.AST, bindings: _Bindings) -> str | None:
             return "getattr"
         return None
     if isinstance(node, ast.Attribute):
-        if isinstance(node.value, ast.Name):
-            base = _resolve_base(node.value.id, bindings)
-            hit = bindings.attr_bindings.get((base, node.attr))
-            if hit is not None:
-                return hit
+        if isinstance(node.value, (ast.Name, ast.Attribute)):
+            path = _resolve_attr_path(node.value, bindings)
+            if path is not None:
+                hit = bindings.attr_bindings.get((path, node.attr))
+                if hit is not None:
+                    return hit
         if _is_builtins_name(node.value, bindings):
             if node.attr in DANGEROUS:
                 return node.attr
@@ -483,15 +515,16 @@ def _resolve_value(node: ast.AST, bindings: _Bindings) -> str | None:
                 return "getattr"
         return None
     if isinstance(node, ast.Subscript):
-        if isinstance(node.value, ast.Name):
-            base = _resolve_base(node.value.id, bindings)
-            key = _resolve_const_key(node.slice, bindings)
-            if key is not None:
-                hit = bindings.sub_bindings.get((base, key))
-                if hit is not None:
-                    return hit
-                if base == "__builtins__" and key in DANGEROUS:
-                    return str(key)
+        if isinstance(node.value, (ast.Name, ast.Attribute)):
+            path = _resolve_attr_path(node.value, bindings)
+            if path is not None:
+                key = _resolve_const_key(node.slice, bindings)
+                if key is not None:
+                    hit = bindings.sub_bindings.get((path, key))
+                    if hit is not None:
+                        return hit
+                    if path == ("__builtins__",) and key in DANGEROUS:
+                        return str(key)
         return None
     if isinstance(node, ast.Call):
         # getattr(builtins, "<危险名>") 的返回值就是该危险可调用对象；
@@ -521,16 +554,18 @@ def _is_getattr_expr(func: ast.AST, bindings: _Bindings) -> bool:
     if isinstance(func, ast.Attribute):
         if _is_builtins_name(func.value, bindings) and func.attr == "getattr":
             return True
-        if isinstance(func.value, ast.Name):
-            base = _resolve_base(func.value.id, bindings)
-            return bindings.attr_bindings.get((base, func.attr)) == "getattr"
+        if isinstance(func.value, (ast.Name, ast.Attribute)):
+            path = _resolve_attr_path(func.value, bindings)
+            if path is not None:
+                return bindings.attr_bindings.get((path, func.attr)) == "getattr"
         return False
     if isinstance(func, ast.Subscript):
-        if isinstance(func.value, ast.Name):
-            base = _resolve_base(func.value.id, bindings)
-            key = _resolve_const_key(func.slice, bindings)
-            if key is not None:
-                return bindings.sub_bindings.get((base, key)) == "getattr"
+        if isinstance(func.value, (ast.Name, ast.Attribute)):
+            path = _resolve_attr_path(func.value, bindings)
+            if path is not None:
+                key = _resolve_const_key(func.slice, bindings)
+                if key is not None:
+                    return bindings.sub_bindings.get((path, key)) == "getattr"
         return False
     if isinstance(func, ast.Call):
         resolved = _resolve_getattr_call(func, bindings)
@@ -555,13 +590,15 @@ def _resolve_getattr_call(
     if len(node.args) < 2:
         return None
     target, member = node.args[0], node.args[1]
-    if not isinstance(target, ast.Name):
+    if not isinstance(target, (ast.Name, ast.Attribute)):
         return None
     member_value = _resolve_const_key(member, bindings)
     if member_value is None:
         return None
-    base = _resolve_base(target.id, bindings)
-    hit = bindings.attr_bindings.get((base, member_value))
+    path = _resolve_attr_path(target, bindings)
+    if path is None:
+        return None
+    hit = bindings.attr_bindings.get((path, member_value))
     if hit is not None:
         if hit in DANGEROUS:
             return (hit, "attr")
@@ -592,15 +629,39 @@ class _DynamicExecAliasCollector(ast.NodeVisitor):
     # -- 绑定目标 ----------------------------------------------------
 
     def _drop_base_bindings(self, name: str) -> None:
-        """清掉以 ``name`` 为基的全部属性 / 下标绑定（基名本身被重绑）。"""
-        for key in [k for k in self.bindings.attr_bindings if k[0] == name]:
+        """清掉以 ``name`` 为根的全部属性 / 下标绑定（基名本身被重绑）。
+
+        根名是基路径的首段：``self`` 被重绑时 ``self.obj.ev`` 等嵌套
+        路径下的绑定同样失效（ADR-513）。
+        """
+        for key in [k for k in self.bindings.attr_bindings if k[0][0] == name]:
             del self.bindings.attr_bindings[key]
-        for key in [k for k in self.bindings.sub_bindings if k[0] == name]:
+        for key in [k for k in self.bindings.sub_bindings if k[0][0] == name]:
             del self.bindings.sub_bindings[key]
 
-    def _drop_sub_bindings(self, name: str) -> None:
-        """清掉以 ``name`` 为基的全部下标绑定（下标键非常量，键不可见）。"""
-        for key in [k for k in self.bindings.sub_bindings if k[0] == name]:
+    def _drop_nested_bindings(self, path: tuple[str, ...]) -> None:
+        """清掉基路径在 ``path`` 之下（含 ``path`` 本身）的全部属性 /
+        下标绑定（ADR-513：路径上的对象被重绑）。
+
+        ``self.obj`` 被重绑时 ``self.obj.ev``（基路径 ``("self",
+        "obj")``）与更深的 ``self.obj.ev.sub``（基路径 ``("self",
+        "obj", "ev")``）全部失效；调用方在绑定（``path`` 去掉末段，
+        末段属性名）之后调本方法。
+        """
+        for key in [
+            k for k in self.bindings.attr_bindings if k[0][: len(path)] == path
+        ]:
+            del self.bindings.attr_bindings[key]
+        for key in [k for k in self.bindings.sub_bindings if k[0][: len(path)] == path]:
+            del self.bindings.sub_bindings[key]
+
+    def _drop_sub_bindings(self, path: tuple[str, ...]) -> None:
+        """清掉基路径恰为 ``path`` 的全部下标绑定（下标键非常量，键不可见）。
+
+        只清该路径本身：``self.obj[k] = ...``（``k`` 非常量）不影响
+        ``self.obj.ev`` 等属性绑定与更深路径下的下标绑定。
+        """
+        for key in [k for k in self.bindings.sub_bindings if k[0] == path]:
             del self.bindings.sub_bindings[key]
 
     def _had_binding(self, name: str) -> bool:
@@ -621,8 +682,8 @@ class _DynamicExecAliasCollector(ast.NodeVisitor):
             or name in bindings.exec_names
             or name in bindings.builtins_names
             or name in bindings.getattr_names
-            or any(k[0] == name for k in bindings.attr_bindings)
-            or any(k[0] == name for k in bindings.sub_bindings)
+            or any(k[0][0] == name for k in bindings.attr_bindings)
+            or any(k[0][0] == name for k in bindings.sub_bindings)
         )
 
     def _drop_aliases_to(self, name: str) -> None:
@@ -717,42 +778,50 @@ class _DynamicExecAliasCollector(ast.NodeVisitor):
         self.bindings.bound_names.add(name)
 
     def _bind_attribute_target(self, target: ast.Attribute, value: ast.AST) -> None:
-        """属性目标 ``<基名>.<属性> = <右值>`` 的绑定（ADR-500，ADR-498 同款）。
+        """属性目标 ``<基>.<属性> = <右值>`` 的绑定（ADR-500，ADR-498 同款；
+        嵌套属性基 ADR-513）。
 
-        基须是单名（``self`` / ``holder``）；嵌套属性基
-        （``self.obj.ev``）不在口径内。基名先经基别名表还原为规范基
-        （ADR-502：``h = self`` 后 ``h.ev = eval`` 落在 ``self`` 名
-        下）。右值可还原为危险种类 / builtins / getattr 时登记
-        （规范基名，属性名），否则只清该键。
+        基是单名（``self`` / ``holder``）或点分属性链（``self.obj`` /
+        ``mod.holder``，根名先经基别名表还原为规范基，ADR-502 同款）；
+        下标 / 调用等其余形态的基不在口径内。右值可还原为危险种类 /
+        builtins / getattr 时登记（规范基路径，属性名），否则只清该键；
+        该属性被重绑后，其路径之下的深层绑定全部失效（ADR-513：
+        ``self.obj.ev = print`` 之后 ``self.obj.ev.sub`` 不再指旧对象）。
         """
-        if not isinstance(target.value, ast.Name):
+        if not isinstance(target.value, (ast.Name, ast.Attribute)):
             return
-        key = (_resolve_base(target.value.id, self.bindings), target.attr)
+        path = _resolve_attr_path(target.value, self.bindings)
+        if path is None:
+            return
+        key = (path, target.attr)
         resolved = _resolve_value(value, self.bindings)
         if resolved is not None:
             self.bindings.attr_bindings[key] = resolved
         else:
             self.bindings.attr_bindings.pop(key, None)
+        self._drop_nested_bindings(path + (target.attr,))
 
     def _bind_subscript_target(self, target: ast.Subscript, value: ast.AST) -> None:
-        """下标目标 ``<基名>[\"<键>\"] = <右值>`` 的绑定（ADR-500，ADR-498 同款）。
+        """下标目标 ``<基>["<键>"] = <右值>`` 的绑定（ADR-500，ADR-498 同款；
+        嵌套属性基 ADR-513）。
 
-        基须是单名、键须是字符串常量（或已记录的字符串常量名，
-        ADR-501：``k = "ev"`` 后 ``d[k] = eval`` 按 ``d["ev"]`` 登记）；
-        键非常量且不可解析时该基的下标绑定全部失效（键不可见，沿用
-        重绑清除口径）。基名先经基别名表还原为规范基（ADR-502：
-        ``d2 = d`` 后 ``d2["ev"] = eval`` 落在 ``d`` 名下）。右值可
-        还原为危险种类 / builtins / getattr 时登记（规范基名，键），
-        否则只清该键。
+        基是单名或点分属性链（``self.obj``，根名先经基别名表还原为
+        规范基，ADR-502 同款）、键须是字符串常量（或已记录的字符串
+        常量名，ADR-501：``k = "ev"`` 后 ``d[k] = eval`` 按 ``d["ev"]``
+        登记）；键非常量且不可解析时该基路径的下标绑定全部失效（键
+        不可见，沿用重绑清除口径）。右值可还原为危险种类 / builtins /
+        getattr 时登记（规范基路径，键），否则只清该键。
         """
-        if not isinstance(target.value, ast.Name):
+        if not isinstance(target.value, (ast.Name, ast.Attribute)):
             return
-        base = _resolve_base(target.value.id, self.bindings)
+        path = _resolve_attr_path(target.value, self.bindings)
+        if path is None:
+            return
         key = _resolve_const_key(target.slice, self.bindings)
         if key is None:
-            self._drop_sub_bindings(base)
+            self._drop_sub_bindings(path)
             return
-        key = (base, key)
+        key = (path, key)
         resolved = _resolve_value(value, self.bindings)
         if resolved is not None:
             self.bindings.sub_bindings[key] = resolved
@@ -784,17 +853,21 @@ class _DynamicExecAliasCollector(ast.NodeVisitor):
         if isinstance(target, ast.Name):
             self._clear_name(target.id)
         elif isinstance(target, ast.Attribute):
-            if isinstance(target.value, ast.Name):
-                base = _resolve_base(target.value.id, self.bindings)
-                self.bindings.attr_bindings.pop((base, target.attr), None)
+            if isinstance(target.value, (ast.Name, ast.Attribute)):
+                path = _resolve_attr_path(target.value, self.bindings)
+                if path is not None:
+                    self.bindings.attr_bindings.pop((path, target.attr), None)
+                    self._drop_nested_bindings(path + (target.attr,))
         elif isinstance(target, ast.Subscript):
-            if isinstance(target.value, ast.Name):
-                base = _resolve_base(target.value.id, self.bindings)
+            if isinstance(target.value, (ast.Name, ast.Attribute)):
+                path = _resolve_attr_path(target.value, self.bindings)
+                if path is None:
+                    return
                 key = _resolve_const_key(target.slice, self.bindings)
                 if key is not None:
-                    self.bindings.sub_bindings.pop((base, key), None)
+                    self.bindings.sub_bindings.pop((path, key), None)
                 else:
-                    self._drop_sub_bindings(base)
+                    self._drop_sub_bindings(path)
         elif isinstance(target, (ast.Tuple, ast.List)):
             for elt in target.elts:
                 self._clear_target(elt)
@@ -1040,13 +1113,14 @@ class _DynamicExecVisitor(ast.NodeVisitor):
                 return None
             return self.bindings.exec_names.get(func.id)
         if isinstance(func, ast.Attribute):
-            if isinstance(func.value, ast.Name):
-                base = _resolve_base(func.value.id, self.bindings)
-                hit = self.bindings.attr_bindings.get((base, func.attr))
-                if hit is not None:
-                    if hit in DANGEROUS:
-                        return f"attr:{hit}"
-                    return None
+            if isinstance(func.value, (ast.Name, ast.Attribute)):
+                path = _resolve_attr_path(func.value, self.bindings)
+                if path is not None:
+                    hit = self.bindings.attr_bindings.get((path, func.attr))
+                    if hit is not None:
+                        if hit in DANGEROUS:
+                            return f"attr:{hit}"
+                        return None
             if _is_builtins_name(func.value, self.bindings):
                 if func.attr in DANGEROUS:
                     return f"builtins.{func.attr}"
@@ -1058,17 +1132,21 @@ class _DynamicExecVisitor(ast.NodeVisitor):
             # 基名先经基别名表还原为规范基（ADR-502：``d2 = d`` 后
             # ``d2["ev"] (...)`` 与 ``d["ev"] (...)`` 同规则判定，
             # ``b = __builtins__`` 后 ``b["eval"] (...)`` 按
-            # ``__builtins__`` 下标形判定）。
-            if isinstance(func.value, ast.Name):
-                base = _resolve_base(func.value.id, self.bindings)
+            # ``__builtins__`` 下标形判定）；基是点分属性链时同款
+            # （ADR-513：``self.obj["ev"] (...)`` 按 ``self.obj``
+            # 路径下的绑定判定）。
+            if isinstance(func.value, (ast.Name, ast.Attribute)):
+                path = _resolve_attr_path(func.value, self.bindings)
+                if path is None:
+                    return None
                 key = _resolve_const_key(func.slice, self.bindings)
                 if key is not None:
-                    hit = self.bindings.sub_bindings.get((base, key))
+                    hit = self.bindings.sub_bindings.get((path, key))
                     if hit is not None:
                         if hit in DANGEROUS:
                             return f"subscript:{hit}"
                         return None
-                    if base == "__builtins__" and key in DANGEROUS:
+                    if path == ("__builtins__",) and key in DANGEROUS:
                         return f"__builtins__[{key!r}]"
                     if key in DANGEROUS:
                         return f"subscript:{key}"
@@ -1103,7 +1181,7 @@ class _DynamicExecVisitor(ast.NodeVisitor):
                             f"动态执行调用 {kind}（{qualname or '<模块级>'}）："
                             "生产代码禁止 eval/exec/compile；如确需执行用户"
                             "脚本，登记 DYNAMIC_EXEC_ALLOWLIST 并说明理由"
-                            "（ADR-512）"
+                            "（ADR-513）"
                         ),
                     )
                 )
@@ -1142,7 +1220,7 @@ def check_tree(repo_root: Path) -> list[Violation]:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="检查 src/backend 动态执行面规则（ADR-512）。"
+        description="检查 src/backend 动态执行面规则（ADR-513）。"
     )
     parser.add_argument("--root", default=".", help="仓库根目录（默认当前目录）")
     args = parser.parse_args(argv)
@@ -1151,9 +1229,9 @@ def main(argv: list[str] | None = None) -> int:
     for violation in violations:
         print(violation)
     if violations:
-        print(f"动态执行面违规 {len(violations)} 条（ADR-512）")
+        print(f"动态执行面违规 {len(violations)} 条（ADR-513）")
         return 1
-    print("动态执行面规则通过（ADR-512）")
+    print("动态执行面规则通过（ADR-513）")
     return 0
 
 
