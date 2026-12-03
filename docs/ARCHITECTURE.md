@@ -483,7 +483,7 @@ getattr 别名 `g` / 属性形 `self.g` / 下标形 `d["g"]` / 常量形（内�
 `_bind_name` 常量登记分支与 `_resolve_const_key` 同款改调折叠器），执行面
 同款扩展形态已由 ADR-512 收口（`_fold_const_int` / `_MAX_FOLDED_STR_LEN` /
 扩展形态折叠器同款搬到执行面）。
-动态执行面门禁（ADR-499，口径扩展 ADR-500、ADR-501、ADR-502、ADR-508、ADR-510、ADR-512、ADR-513）与分层门禁并列、规则各自独立：
+动态执行面门禁（ADR-499，口径扩展 ADR-500、ADR-501、ADR-502、ADR-508、ADR-510、ADR-512、ADR-513、ADR-515）与分层门禁并列、规则各自独立：
 `scripts/check_dynamic_exec.py` 以 AST 静态扫描锁死生产代码里的
 `eval` / `exec` / `compile` 三形态执行调用（裸名、``builtins`` 属性形、
 别名还原、`getattr(builtins, "eval" | "exec" | "compile")` 即时调用形、
@@ -536,15 +536,16 @@ getattr 别名 `g` / 属性形 `self.g` / 下标形 `d["g"]` / 常量形（内�
 `h.obj.ev` 落在 `self.obj` 名下）；路径上的对象被重绑时其路径之下的深层绑定
 全部失效（`self.obj` 重绑清掉 `self.obj.ev`，`self.obj.ev` 重绑清掉
 `self.obj.ev.sub`），根名本身被重绑清掉以该名为根的全部路径。
+模块别名经属性 / 下标持有（ADR-515）：`self.b = builtins` 后 `self.b.eval(...)`、`d["b"] = builtins` 后 `d["b"].eval(...)` 与单名 `b = builtins` 后 `b.eval(...)` 同规则判定（种类 `builtins.eval`）；嵌套属性基（`self.obj.b` / `mod.holder.b`）、根别名处绑定并调用（`h = self.obj` 后 `h.b = builtins` 再 `h.b.eval(...)`）、链式 `ev = self.b.eval` 后 `ev(...)`、`getattr(self.b, "eval") (...)` 与 `self.b.getattr(builtins, "eval") (...)` 同款；下标调用形 `self.b["eval"] (...)` 仍按站点收口（种类 `subscript:eval` 不变）。重绑语义与嵌套属性基一致：根名重绑清掉以该名为根的全部模块别名绑定，下标键非常量只清该基路径的下标模块别名绑定。
 跨基名别名还原（ADR-502）：`h = self` 后 `h.ev(...)` /
 `h.ev = eval`、`d2 = d` 后 `d2["ev"] (...)`、`getattr(h, "ev") (...)`
 与本体同一规则判定，别名链传递还原；基名本身被重绑时清掉该基的
 全部绑定，重绑前已有含义时清掉指向该名的别名（正向引用保留）；
 `b = __builtins__` 后 `b["eval"]` 按 `__builtins__` 下标形判定。
 `getattr` 成员名不可见（既非字面量也非已记录的字符串常量名）、别名经属性
-取得（`h = self.obj`）、下标在属性路径中间（`d["k"].ev`）与三重嵌套目标形
+取得后跨基调用（`self.obj.ev = eval` 后 `h = self.obj` 再 `h.ev(...)`）、模块别名经 `getattr` 取得后调用（`getattr(self, "b").eval(...)`）、下标在属性路径中间（`d["k"].ev`）与三重嵌套目标形
 （`getattr(f(), "g")(...)(...)`）仍不在口径内；分层门禁的嵌套属性基同款形态
-已由 ADR-514 收口，分层与执行面两条门禁链至此全部闭合。
+已由 ADR-514 收口，分层门禁的模块别名持有同款形态待 ADR-516 收口。
 `__import__` / `import_module` 仍归分层门禁，本门禁不重复判定。执行调用
 不走 `find_spec`，没有运行时兜底——静态门禁是执行面的唯一防线。CI 的
 `layering` job 同步跑本脚本。裸包导入

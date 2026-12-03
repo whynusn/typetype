@@ -28,12 +28,13 @@ ADR-498 的属性 / 下标口径同款。
   调的是参数，不报）；遮蔽只作用于裸名调用，属性 / 下标绑定仍按
   全文件收集判定（方法内 ``self.ev(...)`` 不受 ``self`` 参数影响）；
 - 不在口径内（已知局限，见 ADR-500）：跨基名不还原（``self.ev`` 的
-  绑定不用在 ``h.ev`` 上，名字口径的既定近似）、builtins 模块经属性
-  取得（``self.b = builtins`` 后 ``self.b.eval(...)``）、
+  绑定不用在 ``h.ev`` 上，名字口径的既定近似）、
   ``getattr(<基>, <非常量>)``、双重嵌套 getattr 即时调用形、推导式 /
   ``for`` / ``with`` 目标内的同名局部变量遮蔽；未绑定的属性形
   ``obj.eval(...)`` 不管（属性名是方法名，``dialog.exec()`` 同款）。
-  嵌套属性基（``self.obj.ev``）已由 ADR-513 收口，不再列入本轮局限。
+  嵌套属性基（``self.obj.ev``）已由 ADR-513 收口，builtins 模块经
+  属性取得（``self.b = builtins`` 后 ``self.b.eval(...)``）已由
+  ADR-515 收口，不再列入本轮局限。
 
 静态契约在改前 HEAD 上必红：新形态的判定测试在旧脚本上 0 违规
 （探针 /tmp/adr500_probe，已删），新脚本逐一报且仅报 1 条；
@@ -214,7 +215,7 @@ def test_attr_other_key_untouched(tmp_path: Path) -> None:
 
 
 def test_attr_builtins_via_attr_out_of_scope(tmp_path: Path) -> None:
-    """``self.b = builtins`` 后 ``self.b.eval(...)``（builtins 模块经属性取得）→ 不在口径内。"""
+    """``self.b = builtins`` 后 ``self.b.eval(...)`` 已入 ADR-515 口径：报 1 条 builtins.eval。"""
     root = _write_tree(
         tmp_path,
         {
@@ -228,7 +229,9 @@ def test_attr_builtins_via_attr_out_of_scope(tmp_path: Path) -> None:
             """
         },
     )
-    assert _violations(root) == []
+    violations = _violations(root)
+    assert len(violations) == 1
+    assert "动态执行调用 builtins.eval" in str(violations[0])
 
 
 def test_unbound_attr_call_is_clean(tmp_path: Path) -> None:

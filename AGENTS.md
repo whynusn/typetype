@@ -537,7 +537,7 @@ import 路径（边规则与站点白名单都判不了），也不走 `find_spe
 守卫 finder 拦不到）；`getattr(builtins, "eval")(...)` 与
 `__builtins__["exec"] (...)` 同理。CI 全绿但执行面已破。
 
-**正确做法**：动态执行面门禁（`scripts/check_dynamic_exec.py`，ADR-499，口径扩展 ADR-500、ADR-501、ADR-502、ADR-508、ADR-510、ADR-512、ADR-513）——
+**正确做法**：动态执行面门禁（`scripts/check_dynamic_exec.py`，ADR-499，口径扩展 ADR-500、ADR-501、ADR-502、ADR-508、ADR-510、ADR-512、ADR-513、ADR-515）——
 裸名、``builtins`` 属性形、别名还原（`ev = eval` /
 `from builtins import eval as ev`）、`getattr(builtins, "eval")`
 即时调用形、`__builtins__` 下标 / 属性形一律报违规，调用点必须逐个
@@ -549,7 +549,11 @@ import 路径（边规则与站点白名单都判不了），也不走 `find_spe
 `self.obj.ev = eval` 后 `self.obj.ev(...)`、`mod.holder.ev = eval` 后
 `mod.holder.ev(...)`、`self.obj["ev"] = eval` 后 `self.obj["ev"] (...)`，
 绑定键是（规范基路径，属性名 / 常量键）；路径上的对象被重绑时其路径之下的
-深层绑定全部失效）；未绑定的下标字面量形 `d["eval"] (...)`
+深层绑定全部失效）；模块别名经属性 / 下标持有同款（ADR-515：
+`self.b = builtins` 后 `self.b.eval(...)`、`d["b"] = builtins` 后
+`d["b"].eval(...)` 按 `builtins.eval` 判定，链式 `ev = self.b.eval` 与
+`getattr(self.b, "eval") (...)` 同款；下标调用形 `self.b["eval"] (...)`
+仍按站点收口，种类 `subscript:eval` 不变）；未绑定的下标字面量形 `d["eval"] (...)`
 按站点收口，未绑定的属性形 `obj.eval(...)` 不管）；跨基名别名同样还原
 （`h = self` 后 `h.ev(...)` / `h.ev = eval` / `d2 = d` 后 `d2["ev"] (...)` /
 `getattr(h, "ev") (...)` 与本体同一规则判定，别名链传递还原；基名被重绑
@@ -602,7 +606,11 @@ ADR-498/500/501/502/503/505/506/507/508/509/510/511/512/513 的已知局限—�
 门禁嵌套属性基（探针：嵌套属性基经常量 16 处旧 0 条新 1 条边违规、重绑清除 7 处
 与非导入名 / 未绑定 2 处旧新均为 0 条、不在口径内 4 处旧新均为 0 条、非字面量首参
 1 处旧 0 新站点、未解析嵌套下标形 1 处旧新均为站点 1 条；真实树新形态 0 处，登记表
-不用动；分层与执行面两条门禁链至此全部闭合）。
+不用动；分层与执行面两条门禁链至此全部闭合）；同日 ADR-515 收口
+ADR-513 的已知局限——执行面模块别名经属性 / 下标持有（探针：模块别名经常量
+18 处旧 0 条新 1 条、属性→名字链 1 处旧新均为 1 条、重绑清除 / 放行 9 处与
+不在口径内 4 处旧新均为 0 条、下标调用形 1 处旧新均为 1 条且种类不变；
+真实树新形态 0 处，登记表不用动；分层门禁同款形态待 ADR-516）。
 
 ### ⚠️ QML 的 Connections 里不能引用 Window.window 等 Item 附加属性
 

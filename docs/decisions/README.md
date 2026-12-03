@@ -531,6 +531,7 @@
 | 512 | [执行面门禁字符串常量折叠扩展形态收口](./512-dynamic-exec-const-fold-extended.md) | 2026-12-03 | accepted |
 | 513 | [执行面门禁嵌套属性基收口](./513-dynamic-exec-nested-attr-base.md) | 2026-12-03 | accepted |
 | 514 | [分层门禁嵌套属性基收口](./514-layering-nested-attr-base.md) | 2026-12-03 | accepted |
+| 515 | [执行面门禁经属性/下标持有的模块别名收口](./515-dynamic-exec-module-alias-attr.md) | 2026-12-03 | accepted |
 
 ---
 
