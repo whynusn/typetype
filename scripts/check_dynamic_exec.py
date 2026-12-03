@@ -1,4 +1,4 @@
-"""生产代码动态执行面静态门禁（ADR-499，口径扩展 ADR-500、ADR-501、ADR-502、ADR-508）。
+"""生产代码动态执行面静态门禁（ADR-499，口径扩展 ADR-500、ADR-501、ADR-502、ADR-508、ADR-510）。
 
 对 ``src/backend`` + 仓根 ``main.py`` 做 AST 静态扫描，断言生产代码里
 不存在未登记的动态代码执行调用——``eval`` / ``exec`` / ``compile``
@@ -86,6 +86,18 @@
   / ``del`` 不影响已抄录的值；先用后定不传播——全文件单趟近似）；
   抄录后的名字与字面量同款参与下标键 / getattr 成员名判定；自赋值
   ``k = k`` 保留常量记录（旧口径下自赋值会把记录清掉）。
+- 字符串常量拼接 / 格式化折叠传播（ADR-510，ADR-509 同款折叠搬到
+  执行面）：右值是静态可折叠字符串表达式时记折叠值（``+`` 拼接两边
+  都可折叠、``%`` 格式化模板与全部实参都可折叠、无关键字实参的
+  ``.format()`` 占位只允许 ``{}`` / ``{N}`` 且无转换与格式规约、
+  f-string 全部段可折叠且无转换与格式规约）；内联在下标键 /
+  getattr 成员名处的同款表达式同样按折叠值判定；折叠只取折叠时刻
+  源名的当前值（快照语义同款：源名后续重绑 / ``del`` 不影响已折叠
+  的值，先用后定不传播）；折叠失败即不可见（字符串重复 / ``%`` 字
+  典映射 / ``.format()`` 关键字实参 / 带格式规约的占位 / 非常量实
+  参 / 拼接非字符串 / ``%`` 实参数量不匹配），按不可见收口，不抛
+  异常、不静默漏过（执行面无站点概念，不可见即不报，靠 code review
+  补位）。
 - 跨基名别名还原（ADR-502）：简单赋值 ``h = self`` 把 ``h`` 记为
   ``self`` 的基别名，属性 / 下标绑定与调用一律按规范基名判定
   （``h = self`` 后 ``h.ev(...)`` / ``h.ev = eval`` / ``d2 = d`` 后
@@ -131,7 +143,7 @@
 （经属性绑定解析）；``__builtins__`` 下标形是
 "__builtins__['eval']" 等（repr 形式）。
 
-不在口径内（已知局限，见 ADR-508）：
+不在口径内（已知局限，见 ADR-510）：
 - ``getattr(<基>, <非常量>)``（成员名不可见——既不是字符串字面量
   也不是已记录的字符串常量）、经其他模块属性取得的执行函数
   （``mod.holder.ev``）、嵌套属性基（``self.obj.ev``）、
@@ -142,8 +154,12 @@
   的属性 / 下标绑定同款）。分层门禁（``scripts/check_layering.py``）
   的跨基名已由 ADR-503 收口（ADR-502 同款基别名还原搬到分层门禁）。
 - 名字链只认单名右值：属性 / 下标右值（``j = d["k"]`` /
-  ``j = obj.k``）不传播；字符串拼接 / 格式化产生的键不在口径内
-  （ADR-507 同款）；先用后定不传播（全文件单趟近似，见 ADR-501）。
+  ``j = obj.k``）不传播；折叠只认四形态：字符串重复（``"ab" * 2``）、
+  ``%`` 字典映射（``"%(m)s" % {...}``）、``.format()`` 关键字实参
+  （``"{name}".format(name=...)``）、带转换 / 格式规约的占位
+  （``"{0!r}"`` / ``"{:>10}"`` / ``f"{base:>10}"``）不在口径内；
+  折叠失败即不可见，不抛异常。先用后定不传播（全文件单趟近似，
+  见 ADR-501）。
 - ``tests/`` 与 ``tools/`` 不在门禁内（ADR-491 同款口径）；QML 侧
   的 ``eval`` 不在门禁内，仍靠 ``ui_probe`` 静态规则。
 """
@@ -152,6 +168,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import string
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -210,7 +227,8 @@ class _Bindings:
     ``k = "eval"`` 后 ``d[k]`` / ``getattr(builtins, k)`` 按 "eval"
     判定；重绑为非常量或别的字符串时清除；ADR-508：右值是已记录
     的字符串常量名时按快照语义抄录当前值，``j = k`` 后 ``j`` 同样
-    记为常量）。
+    记为常量；ADR-510：右值是静态可折叠字符串表达式时记折叠值，
+    ``k = "ev" + "al"`` 后 ``k`` 同样记为常量）。
     base_aliases：基别名 -> 规范基名（ADR-502：``h = self`` 后
     ``h`` 的规范基是 ``self``；属性 / 下标绑定与调用一律按规范基
     名查表；重绑时清除以该名为键与以该名为目标的别名）。
@@ -251,18 +269,97 @@ def _resolve_base(name: str, bindings: _Bindings) -> str:
         current = target
 
 
-def _resolve_const_key(node: ast.AST, bindings: _Bindings) -> str | None:
-    """下标键 / getattr 成员名表达式解析为字符串常量值。
+def _fold_const_str(node: ast.AST, const_strings: dict[str, str] | None) -> str | None:
+    """静态可折叠字符串表达式求值（ADR-510，ADR-509 同款折叠搬到执行面）。
 
-    字符串字面量直接取值；名字在 ``const_strings`` 表内时取其记录值
-    （ADR-501；ADR-508：名字链抄录后的名字同样在表内）；其余返回
-    None（成员名 / 键不可见）。
+    字面量 / 已记录的常量名直接取值；``+`` 拼接（两边都折叠为字符串时）、
+    ``%`` 格式化（模板与全部实参都可折叠时）、无关键字实参的 ``.format()``
+    （模板与全部位置实参都可折叠，且占位只允许 ``{}`` / ``{N}``，无转换
+    与格式规约时）、f-string（全部段是字面量或可折叠名字、无转换与格式
+    规约时）按 Python 语义折叠。任一部分不可折叠或求值报错（实参数量
+    不匹配、类型不对等）时返回 None——折叠失败即不可见，不抛异常。
     """
     if isinstance(node, ast.Constant) and isinstance(node.value, str):
         return node.value
     if isinstance(node, ast.Name):
-        return bindings.const_strings.get(node.id)
+        return (const_strings or {}).get(node.id)
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        left = _fold_const_str(node.left, const_strings)
+        right = _fold_const_str(node.right, const_strings)
+        if left is None or right is None:
+            return None
+        return left + right
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mod):
+        template = _fold_const_str(node.left, const_strings)
+        if template is None:
+            return None
+        args = node.right
+        if isinstance(args, ast.Tuple):
+            values = [_fold_const_str(elt, const_strings) for elt in args.elts]
+            if any(value is None for value in values):
+                return None
+            try:
+                return template % tuple(values)
+            except (TypeError, ValueError):
+                return None
+        value = _fold_const_str(args, const_strings)
+        if value is None:
+            return None
+        try:
+            return template % value
+        except (TypeError, ValueError):
+            return None
+    if (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "format"
+        and not node.keywords
+    ):
+        template = _fold_const_str(node.func.value, const_strings)
+        if template is None:
+            return None
+        values = [_fold_const_str(arg, const_strings) for arg in node.args]
+        if any(value is None for value in values):
+            return None
+        for _, field_name, format_spec, conversion in string.Formatter().parse(
+            template
+        ):
+            if field_name is None:
+                continue
+            if conversion is not None or format_spec:
+                return None
+            if field_name != "" and not field_name.isdigit():
+                return None
+        try:
+            return template.format(*values)
+        except (IndexError, KeyError, ValueError):
+            return None
+    if isinstance(node, ast.JoinedStr):
+        parts: list[str] = []
+        for value in node.values:
+            if isinstance(value, ast.Constant) and isinstance(value.value, str):
+                parts.append(value.value)
+            elif isinstance(value, ast.FormattedValue):
+                if value.conversion != -1 or value.format_spec is not None:
+                    return None
+                folded = _fold_const_str(value.value, const_strings)
+                if folded is None:
+                    return None
+                parts.append(folded)
+            else:
+                return None
+        return "".join(parts)
     return None
+
+
+def _resolve_const_key(node: ast.AST, bindings: _Bindings) -> str | None:
+    """下标键 / getattr 成员名表达式解析为字符串常量值。
+
+    委托给 ``_fold_const_str``（ADR-510）：字面量 / 名字直接取值，
+    拼接 / ``%`` / ``.format()`` / f-string 四形态按折叠值判定
+    （ADR-509 同款）；其余返回 None（成员名 / 键不可见）。
+    """
+    return _fold_const_str(node, bindings.const_strings)
 
 
 def _is_builtins_name(node: ast.AST, bindings: _Bindings) -> bool:
@@ -449,18 +546,22 @@ class _DynamicExecAliasCollector(ast.NodeVisitor):
         # 重绑前先记该名是否已有含义（更新会改写各表，之后再判就晚了）。
         had = self._had_binding(name)
         resolved = _resolve_value(value, self.bindings) if value is not None else None
-        # 字符串常量传播（ADR-501，ADR-508 补名字链，ADR-507 同款）：
-        # 简单赋值字符串字面量时记录；右值是已记录的字符串常量名时
-        # 按快照语义抄录当前值（``j = k``，``k = "eval"``：``j`` 同样
-        # 记为常量；多级链逐级抄录；源名后续重绑 / ``del`` 不影响已
-        # 抄录的值；先用后定不传播——全文件单趟近似，见 ADR-501）。
-        # 其余右值（非字符串常量 / 不可解析）清除该名字的常量记录。
-        # 右值解析在前、常量登记在后——右值里的 ``d[k]`` 按旧表解析，
-        # 不受本次赋值影响。
-        if isinstance(value, ast.Constant) and isinstance(value.value, str):
-            self.bindings.const_strings[name] = value.value
-        elif isinstance(value, ast.Name) and value.id in self.bindings.const_strings:
-            self.bindings.const_strings[name] = self.bindings.const_strings[value.id]
+        # 字符串常量传播（ADR-501，ADR-508 补名字链，ADR-507 同款，
+        # ADR-510 补拼接 / 格式化折叠，ADR-509 同款）：右值静态可折叠
+        # 为字符串时记折叠值（字面量直接记；名字链 ``j = k`` 仍按快照
+        # 语义抄录源名的当前值——折叠器的名字分支读表时值即当前值；
+        # 拼接 / 格式化右值记折叠时刻的表值；多级链逐级折叠；源名后续
+        # 重绑 / ``del`` 不影响已折叠的值；先用后定不传播——全文件单趟
+        # 近似，见 ADR-501）。其余右值（非字符串常量 / 不可折叠）清除
+        # 该名字的常量记录。右值解析在前、常量登记在后——右值里的
+        # ``d[k]`` 按旧表解析，不受本次赋值影响。
+        folded = (
+            _fold_const_str(value, self.bindings.const_strings)
+            if value is not None
+            else None
+        )
+        if folded is not None:
+            self.bindings.const_strings[name] = folded
         else:
             self.bindings.const_strings.pop(name, None)
         if resolved in DANGEROUS:
@@ -909,7 +1010,7 @@ class _DynamicExecVisitor(ast.NodeVisitor):
                             f"动态执行调用 {kind}（{qualname or '<模块级>'}）："
                             "生产代码禁止 eval/exec/compile；如确需执行用户"
                             "脚本，登记 DYNAMIC_EXEC_ALLOWLIST 并说明理由"
-                            "（ADR-508）"
+                            "（ADR-510）"
                         ),
                     )
                 )
@@ -948,7 +1049,7 @@ def check_tree(repo_root: Path) -> list[Violation]:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="检查 src/backend 动态执行面规则（ADR-508）。"
+        description="检查 src/backend 动态执行面规则（ADR-510）。"
     )
     parser.add_argument("--root", default=".", help="仓库根目录（默认当前目录）")
     args = parser.parse_args(argv)
@@ -957,9 +1058,9 @@ def main(argv: list[str] | None = None) -> int:
     for violation in violations:
         print(violation)
     if violations:
-        print(f"动态执行面违规 {len(violations)} 条（ADR-508）")
+        print(f"动态执行面违规 {len(violations)} 条（ADR-510）")
         return 1
-    print("动态执行面规则通过（ADR-508）")
+    print("动态执行面规则通过（ADR-510）")
     return 0
 
 

@@ -526,6 +526,7 @@
 | 507 | [分层门禁字符串常量名字链传播收口](./507-layering-const-name-chain.md) | 2026-12-03 | accepted |
 | 508 | [执行面门禁字符串常量名字链传播收口](./508-dynamic-exec-const-name-chain.md) | 2026-12-03 | accepted |
 | 509 | [分层门禁字符串常量拼接 / 格式化传播收口](./509-layering-const-fold.md) | 2026-12-03 | accepted |
+| 510 | [执行面门禁字符串常量拼接 / 格式化传播收口](./510-dynamic-exec-const-fold.md) | 2026-12-03 | accepted |
 
 ---
 
