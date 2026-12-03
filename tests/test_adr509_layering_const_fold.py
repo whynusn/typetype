@@ -17,11 +17,13 @@
   值与字面量同款参与首参 / 下标键 / 成员名判定；绑定时按折叠时刻的表值
   登记（快照语义同款：源名后续重绑 / ``del`` 不影响已折叠的值；先用后定
   不传播——全文件单趟近似，见 ADR-504 已知局限）；
-- 不在口径内（已知局限，见 ADR-509）：字符串重复（``"ab" * 2``）、``%``
-  字典映射（``"%(m)s" % {...}``）、``.format()`` 关键字实参（``"{name}".format(name=...)``）、
-  带格式规约的 f-string（``f"{base:>10}"``）、非常量实参、拼接非字符串、
+- 不在口径内（已知局限，见 ADR-509）：非常量实参、拼接非字符串、
   f-string 名字非常量、``%`` 实参数量不匹配（折叠失败即不可见，不抛异常）；
   执行面（``check_dynamic_exec.py``）同款拼接 / 格式化仍不传播，待后续轮次。
+  ADR-511 续：字符串重复（``"ab" * 2``）、``%`` 字典映射（``"%(m)s" % {...}``）、
+  ``.format()`` 关键字实参（``"{name}".format(name=...)``）、带转换 / 格式规约的
+  占位（``"{0!r}"`` / ``"{:>10}"`` / ``f"{base:>10}"``）自 ADR-511 起折叠传播，
+  下方四则原“不在口径内”测试已随之翻转为边违规断言；执行面同款扩展形态待 ADR-512。
 
 静态契约在改前 HEAD 上必红：探针（hidden_files/probe_adr509_const_fold.py，
 旧口径结果见 hidden_files/probe_adr509_const_fold_old.out，新口径结果见
@@ -382,8 +384,8 @@ def test_getattr_member_percent_flagged(tmp_path: Path) -> None:
 # ── 不在口径内：折叠失败仍按非字面量站点收口 ────────────────────────
 
 
-def test_concat_repetition_not_folded_is_site(tmp_path: Path) -> None:
-    """字符串重复（``"..." * 1``）不在口径内：仍为站点 1 条。"""
+def test_concat_repetition_folded_flagged(tmp_path: Path) -> None:
+    """字符串重复（``"..." * 1``）自 ADR-511 起折叠：报边违规。"""
     root = _write_tree(
         tmp_path,
         _load_mod(
@@ -391,11 +393,11 @@ def test_concat_repetition_not_folded_is_site(tmp_path: Path) -> None:
             "                return importlib.import_module(k)"
         ),
     )
-    _one_site(root)
+    _one_edge(root)
 
 
-def test_percent_dict_mapping_not_folded_is_site(tmp_path: Path) -> None:
-    """``%`` 字典映射（``"%(m)s" % {...}``）不在口径内：仍为站点 1 条。"""
+def test_percent_dict_mapping_folded_flagged(tmp_path: Path) -> None:
+    """``%`` 字典映射（``"%(m)s" % {...}``）自 ADR-511 起折叠：报边违规。"""
     root = _write_tree(
         tmp_path,
         _load_mod(
@@ -403,11 +405,11 @@ def test_percent_dict_mapping_not_folded_is_site(tmp_path: Path) -> None:
             "                return importlib.import_module(k)"
         ),
     )
-    _one_site(root)
+    _one_edge(root)
 
 
-def test_format_kwargs_not_folded_is_site(tmp_path: Path) -> None:
-    """``.format()`` 关键字实参不在口径内：仍为站点 1 条。"""
+def test_format_kwargs_folded_flagged(tmp_path: Path) -> None:
+    """``.format()`` 关键字实参自 ADR-511 起折叠：报边违规。"""
     root = _write_tree(
         tmp_path,
         _load_mod(
@@ -415,11 +417,11 @@ def test_format_kwargs_not_folded_is_site(tmp_path: Path) -> None:
             "                return importlib.import_module(k)"
         ),
     )
-    _one_site(root)
+    _one_edge(root)
 
 
-def test_fstring_format_spec_not_folded_is_site(tmp_path: Path) -> None:
-    """带格式规约的 f-string（``f"{base:>10}"``）不在口径内：仍为站点 1 条。"""
+def test_fstring_format_spec_folded_flagged(tmp_path: Path) -> None:
+    """带格式规约的 f-string（``f"{base:>10}"``）自 ADR-511 起折叠：报边违规。"""
     root = _write_tree(
         tmp_path,
         _load_mod(
@@ -428,7 +430,7 @@ def test_fstring_format_spec_not_folded_is_site(tmp_path: Path) -> None:
             "                return importlib.import_module(k)"
         ),
     )
-    _one_site(root)
+    _one_edge(root)
 
 
 def test_format_nonconst_arg_not_folded_is_site(tmp_path: Path) -> None:
@@ -599,7 +601,7 @@ def test_checker_cli_exit_codes_with_const_fold_dirty_tree(
         timeout=60,
     )
     assert good.returncode == 0, good.stdout + good.stderr
-    assert "分层规则通过（ADR-491/509）" in good.stdout
+    assert "分层规则通过（ADR-491/511）" in good.stdout
     root = _write_tree(
         tmp_path,
         _load_mod(
