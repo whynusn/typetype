@@ -824,6 +824,7 @@ Directory（可选，发现层）                ← 未来 Phase 2+
 | `OttFederationProvider` | `integration/ott_federation_provider.py`（服务层只依赖 `ports/federation_provider.py` 协议，ADR-486；适配器层只依赖 `ports/registry_federation_provider.py` 协议，ADR-487） | 多 repo 联邦聚合（ott-instance + ott-rule）、authority 命名空间隔离、priority + 健康度 failover |
 | `_RuleClient` | `integration/ott_federation_provider.py` | ott-rule 客户端封装，调用 L1 解释器执行声明式规则 |
 | `OttRuleInterpreter` | `integration/ott_rule_interpreter.py`（纯核心见 `ott_sdk/rule.py`、`ott_sdk/pipeline.py`、`ott_sdk/execution.py`、`ott_sdk/url.py`、`ott_sdk/extract.py` 与 `ott_sdk/normalize.py`） | L1 声明式规则解释器（JSON path / 正则 / CSS 选择器 + transform 管道） |
+| `scripts/debug_rule.py` | `scripts/` | L1 规则手动调试入口（`--rule-file` / `--rule-json` 加载 rule，实例化 `OttRuleInterpreter` 执行 `list_entries`，打印每条 entry 的 entry_id / title / char_count / authority / content 前 80 字；无条目打印四条可能原因并退出 0）；目标测试 `tests/test_debug_rule.py`（ADR-524，26 则：加载文件侧×8、加载 CLI 侧×7、main()×9、子进程冒烟×2）；非 dict 规则由 `load_rule` 顶层守卫以退出 1 干净拒绝（ADR-524 修掉 `AttributeError` / `TypeError`） |
 | `_ScriptClient` | `integration/ott_federation_provider.py` | ott-script 客户端封装（下载 + AST 检查 + 沙箱执行） |
 | `ScriptSandbox` | `integration/ott_script_client.py` | ott-script 沙箱调度（写临时文件 + 启动子进程 + 解析结果）；凭据存储只由构造注入 `ports/token_store.py` 的 `TokenStore` 协议，缺省装配只在 `container.py` 组合根，未注入时声明凭据即整体失败（ADR-490） |
 | `ScriptCache` | `integration/ott_script_client.py` | 脚本下载缓存（TTL + AST 校验 + 原子写 + 离线回退） |

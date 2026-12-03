@@ -35,6 +35,9 @@ def load_rule(args: argparse.Namespace) -> tuple[dict, str]:
             sys.exit(1)
         with path.open(encoding="utf-8") as f:
             data = json.load(f)
+        if not isinstance(data, dict):
+            print(f"错误：{path} 的规则必须是 JSON 对象", file=sys.stderr)
+            sys.exit(1)
         # 支持两种格式：直接 rule 对象，或包含 rule + rule_id 的 source 对象
         if "rule" in data and isinstance(data["rule"], dict):
             rule = data["rule"]
@@ -46,6 +49,9 @@ def load_rule(args: argparse.Namespace) -> tuple[dict, str]:
 
     if args.rule_json:
         data = json.loads(args.rule_json)
+        if not isinstance(data, dict):
+            print("错误：--rule-json 的规则必须是 JSON 对象", file=sys.stderr)
+            sys.exit(1)
         if "rule" in data and isinstance(data["rule"], dict):
             return data["rule"], data.get("rule_id", "cli-rule")
         return data, "cli-rule"
