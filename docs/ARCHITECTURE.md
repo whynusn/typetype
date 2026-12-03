@@ -483,6 +483,25 @@ getattr 别名 `g` / 属性形 `self.g` / 下标形 `d["g"]` / 常量形（内�
 `_bind_name` 常量登记分支与 `_resolve_const_key` 同款改调折叠器），执行面
 同款扩展形态已由 ADR-512 收口（`_fold_const_int` / `_MAX_FOLDED_STR_LEN` /
 扩展形态折叠器同款搬到执行面）。
+模块别名经属性 / 下标持有（ADR-516，ADR-515 同款设计搬到分层门禁）：
+`self.b = importlib` 后 `self.b.import_module(...)`、`d["b"] = importlib`
+后 `d["b"].import_module(...)`、`self.obj.b = importlib` 后
+`self.obj.b.import_module(...)`（嵌套属性基）、`self.b = builtins` 后
+`self.b.__import__(...)` 与单段模块属性形同规则判定（可判定字面量走边规则、
+其余走站点白名单）；链式 `im = self.b.import_module` 后 `im(...)`、下标成员形
+`self.b["import_module"] (...)` / `im = self.b["import_module"]`、
+`getattr(self.b, "import_module") (...)` / `getattr(d["b"], "import_module") (...)` /
+`self.b.getattr(importlib, "import_module") (...)`（`self.b` 是 builtins 别名）/
+双重嵌套 `getattr(self.b, "getattr")(importlib, "import_module") (...)` 同款；
+模块由成员名定（`import_module` → importlib、`__import__` → builtins），与单段
+分支同口径。绑定侧自 ADR-498 起即把模块别名记为属性 / 下标绑定表里的一元组值，
+本轮只补读取侧（新增 `_resolve_module_alias`）。重绑语义复用既有清表函数：
+属性 / 下标目标重绑只清该键、路径上的对象被重绑时其路径之下的深层绑定全部失效、
+根名被重绑时清掉以该名为根的全部路径、下标键非常量只清该基路径的下标绑定。
+下标形的基本身是下标形（`d["b"]["import_module"] (...)` 与名字形
+`im = d["b"]["import_module"]`）、下标形 getattr（`self.b["getattr"] (...)`）、
+模块别名经 `getattr` 取得（`getattr(self, "b").import_module(...)`）与下标在
+属性路径中间（`d["k"].b.import_module(...)`）不在口径内，运行时门禁兜底。
 动态执行面门禁（ADR-499，口径扩展 ADR-500、ADR-501、ADR-502、ADR-508、ADR-510、ADR-512、ADR-513、ADR-515）与分层门禁并列、规则各自独立：
 `scripts/check_dynamic_exec.py` 以 AST 静态扫描锁死生产代码里的
 `eval` / `exec` / `compile` 三形态执行调用（裸名、``builtins`` 属性形、
@@ -545,7 +564,7 @@ getattr 别名 `g` / 属性形 `self.g` / 下标形 `d["g"]` / 常量形（内�
 `getattr` 成员名不可见（既非字面量也非已记录的字符串常量名）、别名经属性
 取得后跨基调用（`self.obj.ev = eval` 后 `h = self.obj` 再 `h.ev(...)`）、模块别名经 `getattr` 取得后调用（`getattr(self, "b").eval(...)`）、下标在属性路径中间（`d["k"].ev`）与三重嵌套目标形
 （`getattr(f(), "g")(...)(...)`）仍不在口径内；分层门禁的嵌套属性基同款形态
-已由 ADR-514 收口，分层门禁的模块别名持有同款形态待 ADR-516 收口。
+已由 ADR-514 收口，分层门禁的模块别名持有同款形态已由 ADR-516 收口。
 `__import__` / `import_module` 仍归分层门禁，本门禁不重复判定。执行调用
 不走 `find_spec`，没有运行时兜底——静态门禁是执行面的唯一防线。CI 的
 `layering` job 同步跑本脚本。裸包导入

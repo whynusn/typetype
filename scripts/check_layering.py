@@ -177,6 +177,37 @@ TYPE_CHECKING 直引再落 Port 的，类型期直引一样是耦合）。
   ``builtins.getattr`` / ``b["__import__"]``）只认单段基路径。运行时门禁
   同样不受影响（新形态在目标首次导入时都走 ``find_spec``，ADR-498 已以
   子进程测试锁死嵌套属性基的运行时拦截）。
+- 模块别名经属性 / 下标持有（ADR-516，ADR-515 同款设计搬到分层门禁）：
+  ``self.b = importlib`` 后 ``self.b.import_module(...)`` /
+  ``d["b"] = importlib`` 后 ``d["b"].import_module(...)`` /
+  ``self.obj.b = importlib`` 后 ``self.obj.b.import_module(...)`` /
+  ``self.b = builtins`` 后 ``self.b.__import__(...)`` 等，基解析为
+  importlib / builtins 模块时按模块属性形判定（可判定字面量走边规则、
+  其余走站点白名单）；链式 ``im = self.b.import_module`` 后 ``im(...)``、
+  下标成员形 ``self.b["import_module"] (...)`` / ``im =
+  self.b["import_module"]``、``getattr`` 经模块别名
+  （``getattr(self.b, "import_module") (...)`` /
+  ``getattr(d["b"], "import_module") (...)`` /
+  ``self.b.getattr(importlib, "import_module") (...)``（``self.b`` 是
+  builtins 别名）/ 双重嵌套 ``getattr(self.b, "getattr")(importlib,
+  "import_module") (...)``）同款。绑定侧自 ADR-498 起即把模块别名记
+  为属性 / 下标绑定表里的一元组值（``self.b = importlib`` 的键是
+  ``(("self",), "b")``，值是 ``("importlib",)``；解包 / ``for`` /
+  ``with`` / 海象目标经同一条 ``_bind_target`` funnel，同款登记），
+  本轮只补读取侧：新增 ``_resolve_module_alias``（名字 / 属性 / 下标
+  表达式是否解析为 importlib / builtins 模块），``_resolve_dynamic_expr``
+  / ``_is_getattr_func`` / ``_resolve_getattr_dynamic`` 同款经它判定。
+  模块由成员名定（``import_module`` → importlib、``__import__`` →
+  builtins），与单段模块属性形分支同口径，不按基模块校验。重绑语义
+  复用既有清表函数（属性 / 下标目标重绑只清该键、路径上的对象被重绑
+  时其路径之下的深层绑定全部失效、根名被重绑时清掉以该名为根的全部
+  路径、下标键非常量只清该基路径的下标绑定）。下标形的基本身是下标形
+  （``d["b"]["import_module"] (...)`` 与名字形 ``im =
+  d["b"]["import_module"]``）与下标形 getattr（``self.b["getattr"](...)``）
+  不在口径内；模块别名经 ``getattr`` 取得（``getattr(self,
+  "b").import_module(...)``）与下标在属性路径中间（``d["k"].b.import_module(...)``）
+  同样不在口径内。运行时门禁同样不受影响（新形态在目标首次导入时都走
+  ``find_spec``，ADR-498 已以子进程测试锁死嵌套属性基的运行时拦截）。
 - 运行时门禁同样计入（ADR-493）：``scripts/layering_runtime_guard.py``
   以 ``sys.meta_path`` 首位的守卫 finder 在测试会话里拦截运行时导入
   （``import`` 语句 / ``__import__`` / ``importlib.import_module``
@@ -405,6 +436,42 @@ def _resolve_attr_path(
         if base is None:
             return None
         return base + (node.attr,)
+    return None
+
+
+def _resolve_module_alias(
+    node: ast.AST,
+    aliases: dict[str, tuple[str, ...]],
+    attr_bindings: dict[tuple[tuple[str, ...], str], tuple[str, ...]] | None = None,
+    sub_bindings: dict[tuple[tuple[str, ...], str], tuple[str, ...]] | None = None,
+    base_aliases: dict[str, str] | None = None,
+    const_strings: dict[str, str] | None = None,
+) -> str | None:
+    """表达式是否解析为 importlib / builtins 模块（ADR-516，ADR-515 同款搬到分层门禁）。
+
+    名字：``aliases`` 表内一元组（原名 / import 别名，含
+    ``_bind_assignment`` 登记的属性 / 下标→名字链，如 ``h = self.b``
+    后 ``h``）；属性 / 下标：其（规范基路径，属性名 / 常量键）在
+    ``attr_bindings`` / ``sub_bindings`` 里的值是一元组模块别名
+    （``self.b = importlib`` / ``d["b"] = importlib`` /
+    ``self.obj.b = builtins`` 后，绑定侧自 ADR-498 起即按此登记，与
+    二元组成员别名同表；解包 / ``for`` / ``with`` / 海象目标经同一条
+    ``_bind_target`` funnel，同款登记）。其余返回 None。属性 / 下标
+    节点本身经 ``_resolve_dynamic_expr`` 解析——该函数只在更小的子
+    表达式上再调本函数，递归必终止。
+    """
+    if isinstance(node, ast.Name):
+        resolved = aliases.get(node.id)
+        if resolved is not None and len(resolved) == 1:
+            return resolved[0]
+        return None
+    if isinstance(node, (ast.Attribute, ast.Subscript)):
+        resolved = _resolve_dynamic_expr(
+            node, aliases, attr_bindings, sub_bindings, base_aliases, const_strings
+        )
+        if resolved is not None and len(resolved) == 1:
+            return resolved[0]
+        return None
     return None
 
 
@@ -638,6 +705,10 @@ def _is_getattr_func(
     常量键），``self.obj.g`` 的键是 ``(("self", "obj"), "g")``；
     模块属性形（``builtins.getattr`` / ``b.getattr``）只认单段基路径
     （``self.obj.getattr`` 不是 builtins 属性，除非绑定表命中）。
+    模块别名经属性 / 下标持有（ADR-516，ADR-515 同款）：``self.b.getattr``
+    / ``d["b"].getattr`` 里基解析为 builtins 模块时认（``self.b =
+    builtins`` 后 ``self.b.getattr(...)`` 与裸 ``builtins.getattr`` 同款）；
+    基解析为 importlib 时不认。
     双重嵌套（ADR-505，ADR-501 同款 Call 形递归）：func 本身是一次返回
     getattr 的 getattr 调用（``getattr(self, "g")`` /
     ``getattr(builtins, "getattr")``）时同样认——每层剥掉一层 Call，
@@ -650,16 +721,30 @@ def _is_getattr_func(
         )
     if isinstance(func, ast.Attribute) and func.attr == "getattr":
         path = _resolve_attr_path(func.value, base_aliases)
-        if path is None:
-            return False
-        if len(path) == 1:
-            if path[0] == "builtins":
+        if path is not None:
+            if len(path) == 1:
+                if path[0] == "builtins":
+                    return True
+                if aliases.get(path[0]) == ("builtins",):
+                    return True
+            if (attr_bindings or {}).get((path, "getattr")) == (
+                "builtins",
+                "getattr",
+            ):
                 return True
-            if aliases.get(path[0]) == ("builtins",):
-                return True
-        return (attr_bindings or {}).get((path, "getattr")) == (
-            "builtins",
-            "getattr",
+        # 模块经属性 / 下标持有（ADR-516）：``self.b.getattr`` /
+        # ``d["b"].getattr`` 里基解析为 builtins 模块时认；基是
+        # importlib 时不认（``importlib.getattr`` 运行时即 AttributeError）。
+        return (
+            _resolve_module_alias(
+                func.value,
+                aliases,
+                attr_bindings,
+                sub_bindings,
+                base_aliases,
+                const_strings,
+            )
+            == "builtins"
         )
     if isinstance(func, ast.Attribute):
         # 属性绑定形态（ADR-498）：``self.g`` 本身绑定为 getattr
@@ -733,6 +818,13 @@ def _resolve_getattr_dynamic(
     （``self.obj.g`` 绑定为 getattr 本身）按基路径查表还原；模块名 /
     builtins 分支只认单段基路径（``getattr(self.obj, "getattr")``
     不是 builtins 属性，除非绑定表命中）。
+    模块别名经属性 / 下标持有（ADR-516，ADR-515 同款）：
+    ``getattr(self.b, "import_module")`` / ``getattr(d["b"],
+    "import_module")`` / ``getattr(self.obj.b, "import_module")``
+    里基解析为 importlib / builtins 模块时按成员名返回种类；
+    ``getattr(self.b, "getattr")``（``self.b`` 是 builtins 别名）返回
+    ``"getattr"``，供双重嵌套的 Call 形递归判定；目标是下标形时
+    （``getattr(d["b"], ...)``）基路径不可取，只走模块别名分支。
     双重嵌套（ADR-505）：``getattr(self, "g")`` / ``getattr(builtins,
     "getattr")`` 返回 getattr 本身后立即调用（``…(importlib,
     "import_module") (…)``），外层经 ``_is_getattr_func`` 的 Call 分支
@@ -747,37 +839,44 @@ def _resolve_getattr_dynamic(
     if len(node.args) < 2:
         return None
     target, member = node.args[0], node.args[1]
-    if not isinstance(target, (ast.Name, ast.Attribute)):
+    if not isinstance(target, (ast.Name, ast.Attribute, ast.Subscript)):
         return None
     key = _resolve_const_key(member, const_strings)
     if key is None:
         return None
     path = _resolve_attr_path(target, base_aliases)
-    if path is None:
-        return None
-    hit = (attr_bindings or {}).get((path, key))
-    if hit is not None:
-        if len(hit) == 2 and hit[1] in ("import_module", "__import__"):
-            return hit[1]
-        if hit == ("builtins", "getattr"):
-            return "getattr"
-        return None
+    if path is not None:
+        hit = (attr_bindings or {}).get((path, key))
+        if hit is not None:
+            if len(hit) == 2 and hit[1] in ("import_module", "__import__"):
+                return hit[1]
+            if hit == ("builtins", "getattr"):
+                return "getattr"
+            return None
+    module = _resolve_module_alias(
+        target, aliases, attr_bindings, sub_bindings, base_aliases, const_strings
+    )
     if key == "getattr":
         # 成员名是 getattr 本身（ADR-505）：基是 builtins 原名或其一元组
         # 模块别名时返回 "getattr"——``getattr(builtins, "getattr")`` 的
         # 返回值就是 getattr 本身，供双重嵌套的 Call 形递归判定；基不是
         # builtins（如 ``getattr(importlib, "getattr")``，运行时即
         # AttributeError）不认。嵌套基路径（ADR-514）不在此分支。
-        if len(path) != 1:
-            return None
-        if path[0] == "builtins":
+        # 模块经属性 / 下标持有（ADR-516）：``getattr(self.b, "getattr")``
+        # 里 ``self.b`` 解析为 builtins 模块时同款返回 "getattr"。
+        if module == "builtins":
             return "getattr"
-        if aliases.get(path[0]) == ("builtins",):
-            return "getattr"
+        if path is not None and len(path) == 1:
+            if path[0] == "builtins":
+                return "getattr"
+            if aliases.get(path[0]) == ("builtins",):
+                return "getattr"
         return None
     if key not in ("import_module", "__import__"):
         return None
-    if len(path) != 1:
+    if module is not None:
+        return key
+    if path is None or len(path) != 1:
         return None
     if path[0] in ("importlib", "builtins"):
         return key
@@ -829,6 +928,14 @@ def _resolve_dynamic_expr(
     字符串常量传播（ADR-504）：下标键是已记录的字符串常量名时按
     记录值查表（``d[k]``，``k = "im"``，与 ``d["im"]`` 同款；模块别名
     下标形 ``b[k]``，``k = "__import__"``，同款）；键不可解析时不认。
+    模块别名经属性 / 下标持有（ADR-516，ADR-515 同款）：
+    ``self.b.import_module`` / ``d["b"].import_module`` /
+    ``self.obj.b.import_module`` / ``self.b.__import__`` 里基解析为
+    importlib / builtins 模块时按模块属性形判定（模块由成员名定，与
+    单段分支同口径）；``self.b.getattr`` / ``d["b"].getattr`` 里基解析
+    为 builtins 模块时返回 ``("builtins", "getattr")``；下标成员形
+    ``self.b["import_module"]`` 里基是属性形时同款按模块属性形判定；
+    基是下标形（``d["b"]["import_module"]``）不在口径内。
     """
     attr_bindings = attr_bindings or {}
     sub_bindings = sub_bindings or {}
@@ -848,6 +955,20 @@ def _resolve_dynamic_expr(
                 return hit
         if node.attr == "getattr":
             if path is None or len(path) != 1:
+                # 模块经属性 / 下标持有（ADR-516）：``self.b.getattr`` /
+                # ``d["b"].getattr`` 里基解析为 builtins 模块时认。
+                if (
+                    _resolve_module_alias(
+                        node.value,
+                        aliases,
+                        attr_bindings,
+                        sub_bindings,
+                        base_aliases,
+                        const_strings,
+                    )
+                    == "builtins"
+                ):
+                    return ("builtins", "getattr")
                 return None
             if path[0] == "builtins":
                 return ("builtins", "getattr")
@@ -857,6 +978,23 @@ def _resolve_dynamic_expr(
             return None
         if node.attr not in ("import_module", "__import__"):
             return None
+        # 模块经属性 / 下标持有（ADR-516）：``self.b.import_module`` /
+        # ``d["b"].import_module`` / ``self.obj.b.import_module`` 里基解析
+        # 为 importlib / builtins 模块时按模块属性形判定（模块由成员名定，
+        # 与单段分支同口径）。
+        module = _resolve_module_alias(
+            node.value,
+            aliases,
+            attr_bindings,
+            sub_bindings,
+            base_aliases,
+            const_strings,
+        )
+        if module is not None:
+            return (
+                "importlib" if node.attr == "import_module" else "builtins",
+                node.attr,
+            )
         if path is None or len(path) != 1:
             return None
         if path[0] in ("importlib", "builtins"):
@@ -877,6 +1015,26 @@ def _resolve_dynamic_expr(
         hit = sub_bindings.get((path, key))
         if hit is not None:
             return hit
+        # 模块经属性 / 下标持有（ADR-516）：``self.b["import_module"]``
+        # 里基是属性形且解析为 importlib / builtins 模块时按模块属性形
+        # 判定；基是下标形（``d["b"]["import_module"]``）不在口径内
+        # （ADR-515 同款）。
+        if key in ("import_module", "__import__") and isinstance(
+            node.value, ast.Attribute
+        ):
+            module = _resolve_module_alias(
+                node.value,
+                aliases,
+                attr_bindings,
+                sub_bindings,
+                base_aliases,
+                const_strings,
+            )
+            if module is not None:
+                return (
+                    "importlib" if key == "import_module" else "builtins",
+                    key,
+                )
         # 模块别名下标形（ADR-503）：基名还原后是 importlib /
         # builtins 原名或其一元组模块别名，且键是对应的导入函数
         # 名时，按模块属性形判定（边规则，旧为站点违规）。键可经
@@ -1389,9 +1547,11 @@ class _Bindings:
     ``aliases``：名字 -> 规范形态（模块别名一元组 / 成员别名二元组）；
     ``attr_bindings``：（规范基路径，属性名）-> 绑定（ADR-498；
     ADR-514：``self.obj.im`` 的键是 ``(("self", "obj"), "im")``，
-    单层仍是 ``(("self",), "im")``）；
+    单层仍是 ``(("self",), "im")``）；值为一元组的条目即经属性持有
+    的模块别名（ADR-516：``self.b = importlib`` 的值是
+    ``("importlib",)``，读取侧经 ``_resolve_module_alias`` 还原为模块）；
     ``sub_bindings``：（规范基路径，常量键）-> 绑定（ADR-498；
-    ADR-514 同款基路径）。
+    ADR-514 同款基路径；ADR-516 同款一元组模块别名值）。
     ``base_aliases``：基别名 -> 规范基名（ADR-503：``h = self`` 后
     ``h`` 的规范基是 ``self``；属性 / 下标绑定与调用一律按规范基
     名查表；重绑时清除以该名为键与以该名为目标的别名）。
@@ -1480,7 +1640,11 @@ def _resolve_dynamic_call(
     ``d[k](...)``（``d["im"]`` 已绑）/ ``b[k](...)``（模块别名下标形），
     ADR-504），以及双重嵌套 getattr 即时调用形（``getattr(self, "g")
     (importlib, "import_module")(...)`` / ``getattr(builtins, "getattr")
-    (importlib, "import_module")(...)``，ADR-505，ADR-501 同款 Call 形递归）。未解析的
+    (importlib, "import_module")(...)``，ADR-505，ADR-501 同款 Call 形递归），以及模块别名经属性 /
+    下标持有后的调用（``self.b = importlib`` 后 ``self.b.import_module(...)`` /
+    ``d["b"] = importlib`` 后 ``d["b"].import_module(...)`` /
+    ``self.b["import_module"] (...)`` / ``getattr(self.b, "import_module")(...)`` /
+    ``self.b.getattr(importlib, "import_module")(...)``，ADR-516）。未解析的
     属性形（``foo.import_module(...)``，``foo`` 不是 importlib /
     builtins 及其别名）返回 None——目标不可判定，由站点检查按
     “未解析形态”收口，不由边规则判定。``getattr`` 本身的绑定
@@ -1528,7 +1692,11 @@ def _dynamic_import_literal(
     "import_module")("...")`` / ``getattr(builtins, "getattr")(importlib,
     "import_module")("...")``，ADR-505），以及首参经常量传播后的调用
     （``mod = "backend.integration.x"`` 后 ``import_module(mod)`` /
-    ``__import__(mod)`` / 别名 / getattr / 下标 / 双重嵌套形，ADR-506）。
+    ``__import__(mod)`` / 别名 / getattr / 下标 / 双重嵌套形，ADR-506），以及模块别名经属性 /
+    下标持有后的调用（``self.b = importlib`` 后 ``self.b.import_module("...")`` /
+    ``d["b"] = importlib`` 后 ``d["b"].import_module("...")`` /
+    ``self.b["import_module"]("...")`` / ``getattr(self.b, "import_module")("...")`` /
+    ``self.b.getattr(importlib, "import_module")("...")``，ADR-516）。
     不在常量表内的变量名参数不拦截：沙箱 runner 的受限 ``__import__(name, ...)`` 只
     接受变量名、只放行白名单模块——那是用户脚本的执行入口，不是
     backend 层间直引；变量名形态由站点白名单收口（ADR-494）。
@@ -1589,7 +1757,11 @@ def _is_dynamic_import_call(
     ``d[k](...)``（``d["im"]`` 已绑）/ ``b[k](...)``（模块别名下标形），
     ADR-504）/ 双重嵌套 getattr 即时调用形（``getattr(self, "g")
     (importlib, "import_module")(...)`` / ``getattr(builtins, "getattr")
-    (importlib, "import_module")(...)``，ADR-505）/ 任意属性形
+    (importlib, "import_module")(...)``，ADR-505）/ 模块别名经属性 /
+    下标持有后的调用（``self.b.import_module(...)`` /
+    ``d["b"].import_module(...)`` / ``self.b["import_module"] (...)`` /
+    ``getattr(self.b, "import_module")(...)`` /
+    ``self.b.getattr(importlib, "import_module")(...)``，ADR-516）/ 任意属性形
     ``*.import_module`` / ``*.​__import__`` / 未解析的下标形
     ``d["import_module"]`` / ``d["__import__"]``（ADR-498，与未解析
     属性形同款；键可经字符串常量表解析时同款，ADR-504：``d[k]``，
@@ -1653,8 +1825,8 @@ class _DynamicImportSiteVisitor(ast.NodeVisitor):
     “可判定字面量” = 调用可解析为动态导入（原名、别名、赋值别名、
     解包 / ``for`` / ``with`` / 海象绑定、getattr 形态或属性 / 下标
     绑定形态或跨基名别名还原形态或字符串常量传播形态或双重嵌套 getattr
-    即时调用形或首参经常量传播形态，
-    ADR-495/496/497/498/503/504/505/506）且首参是字符串字面量或常量表内
+    即时调用形或首参经常量传播形态或模块别名经属性 / 下标持有形态，
+    ADR-495/496/497/498/503/504/505/506/516）且首参是字符串字面量或常量表内
     的名字（ADR-506）——只有这种
     调用点走边规则判定，不计入站点；未解析的属性形、未解析的下标形
     与未解析的 getattr 形即使首参是字面量也不豁免（边规则判不了目标，
@@ -1754,14 +1926,14 @@ def list_dynamic_import_sites(
 
 
 def check_dynamic_import_sites(repo_root: Path) -> list[Violation]:
-    """非字面量动态导入站点白名单检查（ADR-494/495/496/497/498/503/504/505/506）。
+    """非字面量动态导入站点白名单检查（ADR-494/495/496/497/498/503/504/505/506/516）。
 
     可判定字面量调用点不计入（目标可见，走边规则判定）；其余动态导入
     调用点——非字面量、别名非字面量、赋值别名非字面量、解包 / ``for`` /
     ``with`` / 海象绑定别名非字面量、getattr 别名非字面量、属性 / 下标
     绑定别名非字面量、跨基名别名非字面量、双重嵌套 getattr 即时调用形
     非字面量（ADR-505）、首参经常量传播形非字面量（首参名字不在常量表
-    内，ADR-506）、未解析的属性形、未解析的下标
+    内，ADR-506）、模块别名经属性 / 下标持有非字面量（ADR-516）、未解析的属性形、未解析的下标
     形与未解析的 getattr 形（字面量也不豁免，ADR-495/496/497/498/503/504）——必须登记在
     ``DYNAMIC_IMPORT_ALLOWLIST``，否则即违规。
     登记键含包围函数限定名——同一文件换个函数写动态导入同样报违规。
@@ -1842,8 +2014,9 @@ def check_tree(repo_root: Path) -> list[Violation]:
     含静态导入 / 字面量动态导入（含别名还原与赋值别名、getattr 形态、
     解包 / ``for`` / ``with`` / 海象绑定、getattr 别名、属性 / 下标
     绑定与跨基名别名还原与双重嵌套 getattr 即时调用形与首参经常量传播
-    形，ADR-495/496/497/498/503/504/505/506/507/509/511）的边违规（ADR-491/492）
-    与非字面量动态导入站点白名单违规（ADR-494/495/496/497/498/503/504/505/506/507/509/511）。
+    形与模块别名经属性 / 下标持有形，
+    ADR-495/496/497/498/503/504/505/506/507/509/511/516）的边违规（ADR-491/492）
+    与非字面量动态导入站点白名单违规（ADR-494/495/496/497/498/503/504/505/506/507/509/511/516）。
     """
     backend_root = repo_root / BACKEND_ROOT
     violations: list[Violation] = []
@@ -1861,7 +2034,7 @@ def check_tree(repo_root: Path) -> list[Violation]:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="检查 src/backend 分层依赖规则（ADR-491/514）。"
+        description="检查 src/backend 分层依赖规则（ADR-491/516）。"
     )
     parser.add_argument("--root", default=".", help="仓库根目录（默认当前目录）")
     args = parser.parse_args(argv)
@@ -1870,9 +2043,9 @@ def main(argv: list[str] | None = None) -> int:
     for violation in violations:
         print(violation)
     if violations:
-        print(f"分层违规 {len(violations)} 条（ADR-491/514）")
+        print(f"分层违规 {len(violations)} 条（ADR-491/516）")
         return 1
-    print("分层规则通过（ADR-491/514）")
+    print("分层规则通过（ADR-491/516）")
     return 0
 
 

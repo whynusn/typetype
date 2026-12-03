@@ -917,7 +917,7 @@ def test_real_tree_nonliteral_sites_equal_allowlist() -> None:
 
 
 def test_checker_cli_exit_codes_with_nested_dirty_tree(tmp_path: Path) -> None:
-    """脚本入口：真实树 exit 0（“分层规则通过（ADR-491/514）”）；含嵌套属性基别名字面量禁层的合成树 exit 1 且点名动态导入。"""
+    """脚本入口：真实树 exit 0（“分层规则通过（ADR-491/516）”）；含嵌套属性基别名字面量禁层的合成树 exit 1 且点名动态导入。"""
     good = subprocess.run(
         [sys.executable, str(_SCRIPT), "--root", str(_REPO_ROOT)],
         capture_output=True,
@@ -925,7 +925,7 @@ def test_checker_cli_exit_codes_with_nested_dirty_tree(tmp_path: Path) -> None:
         timeout=60,
     )
     assert good.returncode == 0, good.stdout + good.stderr
-    assert "分层规则通过（ADR-491/514）" in good.stdout
+    assert "分层规则通过（ADR-491/516）" in good.stdout
     root = _write_tree(
         tmp_path,
         {
