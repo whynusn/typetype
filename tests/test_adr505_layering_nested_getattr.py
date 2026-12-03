@@ -27,7 +27,8 @@
   三重嵌套目标形（外层调用的目标不是名字）；``self.g`` 未绑定为 getattr
   时的嵌套形（属性绑定表查无此键，不认）；``getattr(il, "getattr")``
   （``il`` 是 importlib 别名，基不是 builtins）；动态导入首参（目标模块名）
-  仍不走常量传播；嵌套属性基、``__builtins__`` 下标 / 属性形。
+  已由 ADR-506 收口（本文件一则对照测试已同步改为断言边违规）；嵌套属性基、
+  ``__builtins__`` 下标 / 属性形。
 
 静态契约在改前 HEAD 上必红：探针（hidden_files/probe_adr505_nested.py，
 旧口径结果见 hidden_files/probe_adr505_nested_old.out，新口径结果见
@@ -373,8 +374,9 @@ def test_nested_getattr_unresolved_target_is_site(tmp_path: Path) -> None:
     _one_site(root)
 
 
-def test_nested_getattr_nonliteral_first_arg_is_site(tmp_path: Path) -> None:
-    """首参非常量：``getattr(self, "g")(...)(mod)``（``mod`` 变量名）→ 站点违规 1 条。"""
+def test_nested_getattr_const_first_arg_flagged(tmp_path: Path) -> None:
+    """首参是常量字符串：``getattr(self, "g")(...)(mod)``（``mod = "backend.integration.x"``）
+    按解析值走边规则（ADR-506 收口 ADR-505 的已知局限）。"""
     root = _write_tree(
         tmp_path,
         {
@@ -389,7 +391,7 @@ def test_nested_getattr_nonliteral_first_arg_is_site(tmp_path: Path) -> None:
                 """,
         },
     )
-    _one_site(root)
+    _one_edge(root)
 
 
 # ── 不在口径内 / 不管 ───────────────────────────────────────────────
@@ -591,7 +593,7 @@ def test_checker_cli_exit_codes_with_nested_dirty_tree(tmp_path: Path) -> None:
         timeout=60,
     )
     assert good.returncode == 0, good.stdout + good.stderr
-    assert "分层规则通过（ADR-491/505）" in good.stdout
+    assert "分层规则通过（ADR-491/506）" in good.stdout
     root = _write_tree(
         tmp_path,
         _loader_self_g(

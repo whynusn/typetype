@@ -371,7 +371,8 @@ push / PR 到 main、develop、dev/overhaul 时先于重型测试跑。动态导
 判定与静态门禁共用 `check_layering.py` 的 `_edge_violation_names`，同一份
 规则。覆盖口径：只在目标模块首次导入时触发（已缓存目标的边不重复判定），
 找不到调用方帧时不拦截；生产启动（`main.py`）不装本门禁。非字面量动态
-导入站点白名单（ADR-494）：首参不是字符串字面量的动态导入调用点必须逐个
+导入站点白名单（ADR-494）：首参既不是字符串字面量、也不在常量表内
+（ADR-506）的动态导入调用点必须逐个
 登记在 `check_layering.py` 的 `DYNAMIC_IMPORT_ALLOWLIST`（键：仓库根相对
 路径 + 包围函数限定名），未登记即违规；今天全仓只有沙箱 runner 的两处受限
 `__import__`（都只放行 `ALLOWED_MODULES` 白名单模块）。别名动态导入
@@ -429,7 +430,9 @@ getattr 经下标绑定取得（`d["g"] = getattr` 后 `d["g"] (importlib,
 下标形）与字面量同款；成员名是常量但不是导入函数名时不管，如
 `getattr(importlib, k)`，`k = "metadata"`）；重绑为别的字符串 / 非字符串 /
 `del` 时清除该名字的常量记录；常量只认直接字面量赋值，名字链（`j = k`）
-不传播；动态导入首参（目标模块名）仍不走常量传播。
+不传播；动态导入首参（目标模块名）自 ADR-506 起同样走常量传播
+（`mod = "backend.integration.x"` 后 `import_module(mod)` 按解析值走边规则；
+首参名字不在常量表内时仍按非字面量站点收口）。
 双重嵌套 getattr 即时调用形（ADR-505，ADR-501 同款 Call 形递归搬到分层
 门禁）：`getattr(self, "g")(importlib, "import_module")(...)`（`self.g =
 getattr`）/ `getattr(builtins, "getattr")(importlib, "import_module")(...)`
@@ -440,6 +443,15 @@ getattr 别名 `g` / 属性形 `self.g` / 下标形 `d["g"]` / 常量形（内�
 赋值链（`im = getattr(self, "g")(importlib, "import_module")` 后 `im(...)`）
 同样还原。`getattr(f(), "g")(...)(...)` 的三重嵌套目标形（外层调用的目标
 不是名字）与 `self.g` 未绑定为 getattr 时的嵌套形不在口径内，运行时门禁兜底。
+动态导入首参经常量传播（ADR-506，ADR-504 同款常量表搬到首参）：简单赋值
+`mod = "backend.integration.x"` 把 `mod` 记为字符串常量，首参是该名字时按
+记录值走边规则（`import_module(mod)` / `__import__(mod)` / 别名 `im(mod)` /
+`getattr(importlib, "import_module")(mod)` / 下标 `d["im"] (mod)` / 双重嵌套
+`getattr(self, "g")(importlib, "import_module")(mod)` 与字面量同款；合法层与
+第三方目标 0 条，不再占登记位；相对形按调用方所在包解析）；重绑为别的字符串 /
+非字符串 / `del` 时清除记录，先用后定同样解析（全文件单趟近似）；首参名字不在
+常量表内（参数、调用结果、重绑为非常量）与关键字形（`import_module(name=mod)`）
+仍按非字面量站点收口。
 动态执行面门禁（ADR-499，口径扩展 ADR-500、ADR-501、ADR-502）与分层门禁并列、规则各自独立：
 `scripts/check_dynamic_exec.py` 以 AST 静态扫描锁死生产代码里的
 `eval` / `exec` / `compile` 三形态执行调用（裸名、``builtins`` 属性形、

@@ -24,8 +24,8 @@
   记录（``k`` 重绑为 ``"metadata"`` 后 ``getattr(importlib, k) (...)``
   不报，``k`` 重绑为 ``5`` 后仍按成员名不可见报站点）；
 - 常量只认直接字面量赋值，名字链（``j = k``）不传播；动态导入首参
-  （目标模块名）仍不走常量传播（``import_module(mod)``，
-  ``mod = "backend.integration.x"``，仍按非字面量站点收口）；
+  （目标模块名）自 ADR-506 起同样走常量传播（``import_module(mod)``，
+  ``mod = "backend.integration.x"``，按解析值走边规则）；
 - 不在口径内（已知局限，见 ADR-504）：双重嵌套 getattr 即时调用形
   （``getattr(self, "g")(importlib, "import_module") (...)``，字面量与
   常量形同款 0 条——``_is_getattr_func`` 无 Call 分支，执行面 ADR-501
@@ -587,9 +587,9 @@ def test_getattr_assignment_chain_flagged(tmp_path: Path) -> None:
     _one_edge(root)
 
 
-def test_dynamic_import_first_arg_const_not_propagated(tmp_path: Path) -> None:
-    """动态导入首参（目标模块名）不走常量传播：``im(mod)``（``mod = "backend.integration.x"``）
-    仍按非字面量站点收口。"""
+def test_dynamic_import_first_arg_const_propagated(tmp_path: Path) -> None:
+    """动态导入首参（目标模块名）走常量传播：``im(mod)``（``mod = "backend.integration.x"``）
+    按解析值走边规则（ADR-506 收口 ADR-504 的已知局限）。"""
     root = _write_tree(
         tmp_path,
         {
@@ -601,7 +601,7 @@ def test_dynamic_import_first_arg_const_not_propagated(tmp_path: Path) -> None:
                 """,
         },
     )
-    _one_site(root)
+    _one_edge(root)
 
 
 # ── 真实树 ──────────────────────────────────────────────────────────
@@ -721,7 +721,7 @@ def test_checker_cli_exit_codes_with_const_dirty_tree(tmp_path: Path) -> None:
         timeout=60,
     )
     assert good.returncode == 0, good.stdout + good.stderr
-    assert "分层规则通过（ADR-491/505）" in good.stdout
+    assert "分层规则通过（ADR-491/506）" in good.stdout
     root = _write_tree(
         tmp_path,
         {

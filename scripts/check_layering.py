@@ -38,16 +38,19 @@ TYPE_CHECKING 直引再落 Port 的，类型期直引一样是耦合）。
   （如 ``registry_index_to_dict`` 配注入的 ``fetch_json``），
   domain / workers / infrastructure / security 今天不用它，门禁也不放行。
 - 动态导入同样计入（ADR-492）：``importlib.import_module("...")`` /
-  ``__import__("...")`` 首参为字符串字面量时，按字面量指向的模块走
+  ``__import__("...")`` 首参为字符串字面量或常量表内的名字时（ADR-506：
+  ``mod = "backend.integration.x"`` 后 ``import_module(mod)`` 按解析值
+  判定），按字面量指向的模块走
   与静态导入同一条判定；相对字面量（``"..integration.x"``）按调用方
   所在包解析。变量名参数不拦截——沙箱 runner 的受限
   ``__import__(name, ...)``（``integration/ott_script_runner.py``）
   只接受变量名、只放行白名单模块，那是用户脚本的执行入口，不是
   backend 层间直引；``importlib.metadata.version(...)`` 等非导入
   调用也不在规则内。
-- 非字面量动态导入站点白名单（ADR-494）：首参不是字符串字面量的
-  动态导入调用（``import_module(name)`` / ``__import__(name)`` /
-  任意 ``*.​__import__(name)``），目标模块静态不可见——此类调用点
+- 非字面量动态导入站点白名单（ADR-494）：首参既不是字符串字面量、
+  也不在常量表内（ADR-506）的动态导入调用（``import_module(name)`` /
+  ``__import__(name)`` / 任意 ``*.​__import__(name)``），目标模块静态
+  不可见——此类调用点
   必须逐个登记在 ``DYNAMIC_IMPORT_ALLOWLIST``（键：仓库根相对路径
   + 包围函数限定名），未登记即违规。今天全仓只有沙箱 runner 的两处
   受限 ``__import__``（都只放行 ``ALLOWED_MODULES`` 白名单的标准库 /
@@ -140,8 +143,9 @@ TYPE_CHECKING 直引再落 Port 的，类型期直引一样是耦合）。
   （``k = "import_module"``），名字链（``j = k``）不传播、解包 /
   ``for`` / ``with`` / 海象 / 带注解赋值目标同样记常量（走同一条
   ``_bind_assignment`` / ``_clear_target``  funnel）。动态导入首参
-  （目标模块名）仍不走常量传播（``import_module(mod)``，
-  ``mod = "backend.integration.x"``，仍按非字面量站点收口）。运行
+  （目标模块名）自 ADR-506 起同样走常量传播（``import_module(mod)``，
+  ``mod = "backend.integration.x"``，按解析值走边规则；首参名字不在
+  常量表内时仍按非字面量站点收口）。运行
   时门禁同样不受影响（新形态在目标首次导入时都走 ``find_spec``，
   ADR-504 以子进程测试锁死）。
 - 运行时门禁同样计入（ADR-493）：``scripts/layering_runtime_guard.py``
@@ -208,7 +212,7 @@ ENTRY_ONLY_MODULES = frozenset(
 
 # 非字面量动态导入站点白名单（ADR-494）。
 # 键：（仓库根相对路径，包围函数限定名——含嵌套函数与类，点号连接）；
-# 值：登记理由。首参不是字符串字面量的动态导入调用（import_module /
+# 值：登记理由。首参既不是字符串字面量、也不在常量表内（ADR-506）的动态导入调用（import_module /
 # __import__ / 任意 *.​__import__），目标模块静态不可见，此类调用点
 # 必须逐个登记，未登记即违规。改名/移位会使键失效而报违规（有意为之：
 # 宁可误报，不可让受限入口悄悄换地方）。
@@ -1188,7 +1192,11 @@ def _dynamic_import_literal(
     base_aliases: dict[str, str] | None = None,
     const_strings: dict[str, str] | None = None,
 ) -> str | None:
-    """动态导入调用的首个字符串字面量参数；非动态导入 / 非字面量返回 None。
+    """动态导入调用的首参字符串常量值；非动态导入 / 首参不可见返回 None。
+
+    首参是字符串字面量直接取值，是常量表内的名字时取其记录值
+    （ADR-506：``mod = "backend.integration.x"`` 后 ``import_module(mod)``
+    按解析值走边规则）；其余（参数、调用结果、关键字形）返回 None。
 
     覆盖 ``importlib.import_module("...")``、裸 ``import_module("...")``、
     内置 ``__import__("...")``，以及别名还原后的同款调用（ADR-495）、
@@ -1204,8 +1212,10 @@ def _dynamic_import_literal(
     ``getattr(importlib, k)("...")`` / ``d[k]("...")``，ADR-504），以及
     双重嵌套 getattr 即时调用形（``getattr(self, "g")(importlib,
     "import_module")("...")`` / ``getattr(builtins, "getattr")(importlib,
-    "import_module")("...")``，ADR-505）。
-    变量名参数不拦截：沙箱 runner 的受限 ``__import__(name, ...)`` 只
+    "import_module")("...")``，ADR-505），以及首参经常量传播后的调用
+    （``mod = "backend.integration.x"`` 后 ``import_module(mod)`` /
+    ``__import__(mod)`` / 别名 / getattr / 下标 / 双重嵌套形，ADR-506）。
+    不在常量表内的变量名参数不拦截：沙箱 runner 的受限 ``__import__(name, ...)`` 只
     接受变量名、只放行白名单模块——那是用户脚本的执行入口，不是
     backend 层间直引；变量名形态由站点白名单收口（ADR-494）。
     """
@@ -1218,10 +1228,7 @@ def _dynamic_import_literal(
         return None
     if not node.args:
         return None
-    first = node.args[0]
-    if not isinstance(first, ast.Constant) or not isinstance(first.value, str):
-        return None
-    return first.value
+    return _resolve_const_key(node.args[0], const_strings)
 
 
 def _resolve_dynamic_literal(file: Path, backend_root: Path, literal: str) -> str:
@@ -1332,8 +1339,9 @@ class _DynamicImportSiteVisitor(ast.NodeVisitor):
     “可判定字面量” = 调用可解析为动态导入（原名、别名、赋值别名、
     解包 / ``for`` / ``with`` / 海象绑定、getattr 形态或属性 / 下标
     绑定形态或跨基名别名还原形态或字符串常量传播形态或双重嵌套 getattr
-    即时调用形，
-    ADR-495/496/497/498/503/504/505）且首参是字符串字面量——只有这种
+    即时调用形或首参经常量传播形态，
+    ADR-495/496/497/498/503/504/505/506）且首参是字符串字面量或常量表内
+    的名字（ADR-506）——只有这种
     调用点走边规则判定，不计入站点；未解析的属性形、未解析的下标形
     与未解析的 getattr 形即使首参是字面量也不豁免（边规则判不了目标，
     须登记）。
@@ -1389,8 +1397,7 @@ class _DynamicImportSiteVisitor(ast.NodeVisitor):
                     self._const_strings,
                 )
                 is not None
-                and isinstance(first, ast.Constant)
-                and isinstance(first.value, str)
+                and _resolve_const_key(first, self._const_strings) is not None
             )
             self.sites.append((node.lineno, ".".join(self.stack), literal))
         self.generic_visit(node)
@@ -1433,13 +1440,14 @@ def list_dynamic_import_sites(
 
 
 def check_dynamic_import_sites(repo_root: Path) -> list[Violation]:
-    """非字面量动态导入站点白名单检查（ADR-494/495/496/497/498/503/504/505）。
+    """非字面量动态导入站点白名单检查（ADR-494/495/496/497/498/503/504/505/506）。
 
     可判定字面量调用点不计入（目标可见，走边规则判定）；其余动态导入
     调用点——非字面量、别名非字面量、赋值别名非字面量、解包 / ``for`` /
     ``with`` / 海象绑定别名非字面量、getattr 别名非字面量、属性 / 下标
     绑定别名非字面量、跨基名别名非字面量、双重嵌套 getattr 即时调用形
-    非字面量（ADR-505）、未解析的属性形、未解析的下标
+    非字面量（ADR-505）、首参经常量传播形非字面量（首参名字不在常量表
+    内，ADR-506）、未解析的属性形、未解析的下标
     形与未解析的 getattr 形（字面量也不豁免，ADR-495/496/497/498/503/504）——必须登记在
     ``DYNAMIC_IMPORT_ALLOWLIST``，否则即违规。
     登记键含包围函数限定名——同一文件换个函数写动态导入同样报违规。
@@ -1519,8 +1527,9 @@ def check_tree(repo_root: Path) -> list[Violation]:
 
     含静态导入 / 字面量动态导入（含别名还原与赋值别名、getattr 形态、
     解包 / ``for`` / ``with`` / 海象绑定、getattr 别名、属性 / 下标
-    绑定与跨基名别名还原与双重嵌套 getattr 即时调用形，ADR-495/496/497/498/503/504/505）的边违规（ADR-491/492）
-    与非字面量动态导入站点白名单违规（ADR-494/495/496/497/498/503/504/505）。
+    绑定与跨基名别名还原与双重嵌套 getattr 即时调用形与首参经常量传播
+    形，ADR-495/496/497/498/503/504/505/506）的边违规（ADR-491/492）
+    与非字面量动态导入站点白名单违规（ADR-494/495/496/497/498/503/504/505/506）。
     """
     backend_root = repo_root / BACKEND_ROOT
     violations: list[Violation] = []
@@ -1538,7 +1547,7 @@ def check_tree(repo_root: Path) -> list[Violation]:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="检查 src/backend 分层依赖规则（ADR-491/505）。"
+        description="检查 src/backend 分层依赖规则（ADR-491/506）。"
     )
     parser.add_argument("--root", default=".", help="仓库根目录（默认当前目录）")
     args = parser.parse_args(argv)
@@ -1547,9 +1556,9 @@ def main(argv: list[str] | None = None) -> int:
     for violation in violations:
         print(violation)
     if violations:
-        print(f"分层违规 {len(violations)} 条（ADR-491/505）")
+        print(f"分层违规 {len(violations)} 条（ADR-491/506）")
         return 1
-    print("分层规则通过（ADR-491/505）")
+    print("分层规则通过（ADR-491/506）")
     return 0
 
 
