@@ -1004,7 +1004,7 @@ def test_checker_cli_exit_codes_with_alias_dirty_tree(tmp_path: Path) -> None:
         timeout=60,
     )
     assert good.returncode == 0, good.stdout + good.stderr
-    assert "分层规则通过（ADR-491/507）" in good.stdout
+    assert "分层规则通过（ADR-491/509）" in good.stdout
     root = _write_tree(
         tmp_path,
         {

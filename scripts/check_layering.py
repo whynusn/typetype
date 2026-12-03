@@ -144,7 +144,12 @@ TYPE_CHECKING 直引再落 Port 的，类型期直引一样是耦合）。
   语义抄录 ``k`` 的当前值，多级链逐级抄录；源名后续重绑 / ``del``
   不影响已抄录的值，先用后定不传播）、解包 /
   ``for`` / ``with`` / 海象 / 带注解赋值目标同样记常量（走同一条
-  ``_bind_assignment`` / ``_clear_target``  funnel）。动态导入首参
+  ``_bind_assignment`` / ``_clear_target``  funnel）。拼接 / 格式化
+  折叠（ADR-509）：右值是静态可折叠字符串表达式时记折叠值——``+``
+  拼接（两边都可折叠）、``%`` 格式化（模板与全部实参都可折叠）、无
+  关键字实参的 ``.format()``（占位只允许 ``{}`` / ``{N}``，无转换与
+  格式规约）、f-string（全部段可折叠，无转换与格式规约）；内联在首参 /
+  下标键 / 成员名处的同款表达式同样按折叠值判定。动态导入首参
   （目标模块名）自 ADR-506 起同样走常量传播（``import_module(mod)``，
   ``mod = "backend.integration.x"``，按解析值走边规则；首参名字不在
   常量表内时仍按非字面量站点收口）。运行
@@ -171,6 +176,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import string
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -359,19 +365,99 @@ def _resolve_base(name: str, base_aliases: dict[str, str] | None) -> str:
         current = target
 
 
+def _fold_const_str(node: ast.AST, const_strings: dict[str, str] | None) -> str | None:
+    """静态可折叠字符串表达式求值（ADR-509）。
+
+    字面量 / 已记录的常量名直接取值；``+`` 拼接（两边都折叠为字符串时）、
+    ``%`` 格式化（模板与全部实参都可折叠时）、无关键字实参的 ``.format()``
+    （模板与全部位置实参都可折叠，且占位只允许 ``{}`` / ``{N}``，无转换
+    与格式规约时）、f-string（全部段是字面量或可折叠名字、无转换与格式
+    规约时）按 Python 语义折叠。任一部分不可折叠或求值报错（实参数量
+    不匹配、类型不对等）时返回 None——折叠失败即不可见，不抛异常。
+    """
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    if isinstance(node, ast.Name):
+        return (const_strings or {}).get(node.id)
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        left = _fold_const_str(node.left, const_strings)
+        right = _fold_const_str(node.right, const_strings)
+        if left is None or right is None:
+            return None
+        return left + right
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mod):
+        template = _fold_const_str(node.left, const_strings)
+        if template is None:
+            return None
+        args = node.right
+        if isinstance(args, ast.Tuple):
+            values = [_fold_const_str(elt, const_strings) for elt in args.elts]
+            if any(value is None for value in values):
+                return None
+            try:
+                return template % tuple(values)
+            except (TypeError, ValueError):
+                return None
+        value = _fold_const_str(args, const_strings)
+        if value is None:
+            return None
+        try:
+            return template % value
+        except (TypeError, ValueError):
+            return None
+    if (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "format"
+        and not node.keywords
+    ):
+        template = _fold_const_str(node.func.value, const_strings)
+        if template is None:
+            return None
+        values = [_fold_const_str(arg, const_strings) for arg in node.args]
+        if any(value is None for value in values):
+            return None
+        for _, field_name, format_spec, conversion in string.Formatter().parse(
+            template
+        ):
+            if field_name is None:
+                continue
+            if conversion is not None or format_spec:
+                return None
+            if field_name != "" and not field_name.isdigit():
+                return None
+        try:
+            return template.format(*values)
+        except (IndexError, KeyError, ValueError):
+            return None
+    if isinstance(node, ast.JoinedStr):
+        parts: list[str] = []
+        for value in node.values:
+            if isinstance(value, ast.Constant) and isinstance(value.value, str):
+                parts.append(value.value)
+            elif isinstance(value, ast.FormattedValue):
+                if value.conversion != -1 or value.format_spec is not None:
+                    return None
+                folded = _fold_const_str(value.value, const_strings)
+                if folded is None:
+                    return None
+                parts.append(folded)
+            else:
+                return None
+        return "".join(parts)
+    return None
+
+
 def _resolve_const_key(
     node: ast.AST, const_strings: dict[str, str] | None
 ) -> str | None:
     """下标键 / getattr 成员名表达式解析为字符串常量值（ADR-504，ADR-501 同款）。
 
     字符串字面量直接取值；名字在 ``const_strings`` 表内时取其记录值；
-    其余返回 None（键 / 成员名不可见）。
+    静态可折叠的拼接 / 格式化表达式（ADR-509：``+`` / ``%`` /
+    ``.format()`` / f-string）按折叠值取值；其余返回 None（键 / 成员名不可见）。
     """
-    if isinstance(node, ast.Constant) and isinstance(node.value, str):
-        return node.value
-    if isinstance(node, ast.Name):
-        return (const_strings or {}).get(node.id)
-    return None
+    return _fold_const_str(node, const_strings)
 
 
 def _arg_names(arguments: ast.arguments) -> set[str]:
@@ -693,7 +779,10 @@ class _DynamicImportAliasCollector(ast.NodeVisitor):
     getattr 成员名是该名字时按记录值判定；重绑为别的字符串 / 非字符串
     / ``del`` 时清除记录。名字链（ADR-507）：右值是已记录的字符串
     常量名时按快照语义抄录当前值（``j = k``；多级链逐级抄录；源名
-    后续重绑 / ``del`` 不影响已抄录的值；先用后定不传播）；解包 /
+    后续重绑 / ``del`` 不影响已抄录的值；先用后定不传播）；拼接 /
+    格式化折叠（ADR-509）：右值是静态可折叠字符串表达式（``+`` /
+    ``%`` / ``.format()`` / f-string）时记折叠值，内联在首参 / 下标键 /
+    成员名处的同款表达式同样按折叠值判定。解包 /
     ``for`` / ``with`` / 海象 / 带注解赋值目标走同一条
     ``_bind_assignment`` / ``_clear_target`` funnel，同样记 / 清常量。
     """
@@ -811,18 +900,19 @@ class _DynamicImportAliasCollector(ast.NodeVisitor):
             self.base_aliases,
             self.const_strings,
         )
-        # 字符串常量传播（ADR-504，ADR-501 同款；ADR-507 补名字链）：
-        # 简单赋值字符串字面量时记录；右值是已记录的字符串常量名时按
-        # 快照语义抄录当前值（``j = k``，``k = "import_module"``：``j``
-        # 同样记为常量；多级链逐级抄录；源名后续重绑 / ``del`` 不影响
-        # 已抄录的值；先用后定不传播——全文件单趟近似，见 ADR-504）。
-        # 其余右值（非字符串常量 / 不可解析）清除该名字的常量记录。
-        # 右值解析在前、常量登记在后——右值里的 ``d[k]`` 按旧表解析，
-        # 不受本次赋值影响。
-        if isinstance(value, ast.Constant) and isinstance(value.value, str):
-            self.const_strings[name] = value.value
-        elif isinstance(value, ast.Name) and value.id in self.const_strings:
-            self.const_strings[name] = self.const_strings[value.id]
+        # 字符串常量传播（ADR-504，ADR-501 同款；ADR-507 补名字链；ADR-509
+        # 补拼接 / 格式化折叠）：右值静态可折叠为字符串时记录折叠值
+        # （字面量直接记；名字链 ``j = k`` 按快照语义抄录源名的当前值，
+        # 多级链逐级抄录；拼接 / 格式化 ``k = "a" + "b"`` /
+        # ``k = "%s" % "x"`` / ``k = "{}.{}".format("a", "b")`` /
+        # ``k = f"{base}.x"`` 同款记折叠值；源名后续重绑 / ``del`` 不影响
+        # 已抄录 / 已折叠的值；先用后定不传播——全文件单趟近似，见
+        # ADR-504）。其余右值（非字符串常量 / 不可折叠）清除该名字的
+        # 常量记录。右值解析在前、常量登记在后——右值里的 ``d[k]`` 按旧
+        # 表解析，不受本次赋值影响。
+        folded = _fold_const_str(value, self.const_strings)
+        if folded is not None:
+            self.const_strings[name] = folded
         else:
             self.const_strings.pop(name, None)
         if binding is not None:
@@ -1101,7 +1191,8 @@ class _Bindings:
     指向它的别名，首次绑定时保留先登记的正向引用。
     ``const_strings``：名字 -> 简单赋值绑定的字符串常量值（ADR-504，
     ADR-501 同款）：``k = "import_module"`` 后 ``d[k]`` /
-    ``getattr(importlib, k)`` 按 ``"import_module"`` 判定；重绑为别的
+    ``getattr(importlib, k)`` 按 ``"import_module"`` 判定；名字链
+    （ADR-507）与拼接 / 格式化折叠（ADR-509）同款登记；重绑为别的
     字符串 / 非字符串 / ``del`` 时清除。
     """
 
@@ -1538,8 +1629,8 @@ def check_tree(repo_root: Path) -> list[Violation]:
     含静态导入 / 字面量动态导入（含别名还原与赋值别名、getattr 形态、
     解包 / ``for`` / ``with`` / 海象绑定、getattr 别名、属性 / 下标
     绑定与跨基名别名还原与双重嵌套 getattr 即时调用形与首参经常量传播
-    形，ADR-495/496/497/498/503/504/505/506/507）的边违规（ADR-491/492）
-    与非字面量动态导入站点白名单违规（ADR-494/495/496/497/498/503/504/505/506/507）。
+    形，ADR-495/496/497/498/503/504/505/506/507/509）的边违规（ADR-491/492）
+    与非字面量动态导入站点白名单违规（ADR-494/495/496/497/498/503/504/505/506/507/509）。
     """
     backend_root = repo_root / BACKEND_ROOT
     violations: list[Violation] = []
@@ -1557,7 +1648,7 @@ def check_tree(repo_root: Path) -> list[Violation]:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="检查 src/backend 分层依赖规则（ADR-491/507）。"
+        description="检查 src/backend 分层依赖规则（ADR-491/509）。"
     )
     parser.add_argument("--root", default=".", help="仓库根目录（默认当前目录）")
     args = parser.parse_args(argv)
@@ -1566,9 +1657,9 @@ def main(argv: list[str] | None = None) -> int:
     for violation in violations:
         print(violation)
     if violations:
-        print(f"分层违规 {len(violations)} 条（ADR-491/507）")
+        print(f"分层违规 {len(violations)} 条（ADR-491/509）")
         return 1
-    print("分层规则通过（ADR-491/507）")
+    print("分层规则通过（ADR-491/509）")
     return 0
 
 
