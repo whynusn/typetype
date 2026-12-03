@@ -1,4 +1,4 @@
-"""生产代码动态执行面静态门禁（ADR-499，口径扩展 ADR-500、ADR-501、ADR-502、ADR-508、ADR-510）。
+"""生产代码动态执行面静态门禁（ADR-499，口径扩展 ADR-500、ADR-501、ADR-502、ADR-508、ADR-510、ADR-512）。
 
 对 ``src/backend`` + 仓根 ``main.py`` 做 AST 静态扫描，断言生产代码里
 不存在未登记的动态代码执行调用——``eval`` / ``exec`` / ``compile``
@@ -87,15 +87,16 @@
   抄录后的名字与字面量同款参与下标键 / getattr 成员名判定；自赋值
   ``k = k`` 保留常量记录（旧口径下自赋值会把记录清掉）。
 - 字符串常量拼接 / 格式化折叠传播（ADR-510，ADR-509 同款折叠搬到
-  执行面）：右值是静态可折叠字符串表达式时记折叠值（``+`` 拼接两边
-  都可折叠、``%`` 格式化模板与全部实参都可折叠、无关键字实参的
-  ``.format()`` 占位只允许 ``{}`` / ``{N}`` 且无转换与格式规约、
-  f-string 全部段可折叠且无转换与格式规约）；内联在下标键 /
+  执行面；扩展形态 ADR-512，ADR-511 同款折叠搬到执行面）：右值是静态可折叠字符串表达式时记折叠值（``+`` 拼接两边
+  都可折叠、``%`` 格式化模板与全部实参都可折叠（元组 / 单实参 / 字典映射同款）、
+  ``.format()`` 位置 / 关键字实参都可折叠且转换 ``!s`` / ``!r`` / ``!a`` 与格式规约同款按 Python 语义求值、
+  f-string 全部段可折叠且转换与格式规约同款（嵌套规约递归折叠）、字符串重复
+  ``"ab" * 2`` / ``2 * "ab"`` 一边折叠为字符串、一边是整数字面量时）；内联在下标键 /
   getattr 成员名处的同款表达式同样按折叠值判定；折叠只取折叠时刻
   源名的当前值（快照语义同款：源名后续重绑 / ``del`` 不影响已折叠
-  的值，先用后定不传播）；折叠失败即不可见（字符串重复 / ``%`` 字
-  典映射 / ``.format()`` 关键字实参 / 带格式规约的占位 / 非常量实
-  参 / 拼接非字符串 / ``%`` 实参数量不匹配），按不可见收口，不抛
+  的值，先用后定不传播）；单次折叠结果超过 4096 字符即不可折叠；折叠失败即不可见（超限重复 /
+  ``%`` 字典缺键 / 非字符串键 / ``**`` 解包 / 关键字实参非常量 / 非法规约 /
+  重复次数非整数字面量 / 非常量实参 / 拼接非字符串 / ``%`` 实参数量不匹配），按不可见收口，不抛
   异常、不静默漏过（执行面无站点概念，不可见即不报，靠 code review
   补位）。
 - 跨基名别名还原（ADR-502）：简单赋值 ``h = self`` 把 ``h`` 记为
@@ -143,7 +144,7 @@
 （经属性绑定解析）；``__builtins__`` 下标形是
 "__builtins__['eval']" 等（repr 形式）。
 
-不在口径内（已知局限，见 ADR-510）：
+不在口径内（已知局限，见 ADR-512）：
 - ``getattr(<基>, <非常量>)``（成员名不可见——既不是字符串字面量
   也不是已记录的字符串常量）、经其他模块属性取得的执行函数
   （``mod.holder.ev``）、嵌套属性基（``self.obj.ev``）、
@@ -154,10 +155,10 @@
   的属性 / 下标绑定同款）。分层门禁（``scripts/check_layering.py``）
   的跨基名已由 ADR-503 收口（ADR-502 同款基别名还原搬到分层门禁）。
 - 名字链只认单名右值：属性 / 下标右值（``j = d["k"]`` /
-  ``j = obj.k``）不传播；折叠只认四形态：字符串重复（``"ab" * 2``）、
-  ``%`` 字典映射（``"%(m)s" % {...}``）、``.format()`` 关键字实参
-  （``"{name}".format(name=...)``）、带转换 / 格式规约的占位
-  （``"{0!r}"`` / ``"{:>10}"`` / ``f"{base:>10}"``）不在口径内；
+  ``j = obj.k``）不传播；折叠只认扩展后的形态：超限重复（结果超 4096 字符）、
+  ``%`` 字典缺键 / 非字符串键 / ``**`` 解包、``.format()`` 关键字实参非常量 /
+  ``**`` 解包 / 非法规约、f-string 非法规约、重复次数非整数字面量（名字 /
+  调用结果 / ``bool``）不在口径内；
   折叠失败即不可见，不抛异常。先用后定不传播（全文件单趟近似，
   见 ADR-501）。
 - ``tests/`` 与 ``tools/`` 不在门禁内（ADR-491 同款口径）；QML 侧
@@ -168,7 +169,6 @@ from __future__ import annotations
 
 import argparse
 import ast
-import string
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -269,15 +269,63 @@ def _resolve_base(name: str, bindings: _Bindings) -> str:
         current = target
 
 
+_MAX_FOLDED_STR_LEN = 4096
+"""单次折叠结果的长度上限（ADR-512，ADR-511 同款）：成员名 / 键都是短字符串，
+超限即不可折叠——既防 ``"a" * 100000`` 式超大分配，也防 ``%`` / ``.format()`` /
+f-string 里 ``{:>100000}`` 式宽度规约撑出的超大串。"""
+
+
+def _fold_const_int(node: ast.AST) -> int | None:
+    """整数字面量求值（ADR-512，ADR-511 同款）：``int`` 常量与一元 ``+`` / ``-``，``bool`` 除外。
+
+    只认字面量——常量表只记字符串，名字不产出整数。任一部分不是整数字
+    面量时返回 None（调用方按不可折叠处理，不抛异常）。
+    """
+    if (
+        isinstance(node, ast.Constant)
+        and isinstance(node.value, int)
+        and not isinstance(node.value, bool)
+    ):
+        return node.value
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.USub, ast.UAdd)):
+        value = _fold_const_int(node.operand)
+        if value is None:
+            return None
+        return -value if isinstance(node.op, ast.USub) else value
+    return None
+
+
+def _format_width_too_large(text: str) -> bool:
+    """格式文本里的数字段是否超过折叠上限（ADR-512，ADR-511 同款）。
+
+    ``%`` 宽度（``"%100000s"``）、``.format()`` / f-string 宽度规约
+    （``"{:>100000}"``）会按宽度分配结果串——数字段超过上限时直接判不
+    可折叠，不求值。精度段（``".100"``）不撑大结果，但同款数字段一并
+    拒掉：宁可保守回落为不可见，也不冒险求值。
+    """
+    number = ""
+    for char in text:
+        if char.isdigit():
+            number += char
+        elif number:
+            if int(number) > _MAX_FOLDED_STR_LEN:
+                return True
+            number = ""
+    return bool(number) and int(number) > _MAX_FOLDED_STR_LEN
+
+
 def _fold_const_str(node: ast.AST, const_strings: dict[str, str] | None) -> str | None:
-    """静态可折叠字符串表达式求值（ADR-510，ADR-509 同款折叠搬到执行面）。
+    """静态可折叠字符串表达式求值（ADR-510，扩展形态 ADR-512，ADR-511 同款折叠搬到执行面）。
 
     字面量 / 已记录的常量名直接取值；``+`` 拼接（两边都折叠为字符串时）、
-    ``%`` 格式化（模板与全部实参都可折叠时）、无关键字实参的 ``.format()``
-    （模板与全部位置实参都可折叠，且占位只允许 ``{}`` / ``{N}``，无转换
-    与格式规约时）、f-string（全部段是字面量或可折叠名字、无转换与格式
-    规约时）按 Python 语义折叠。任一部分不可折叠或求值报错（实参数量
-    不匹配、类型不对等）时返回 None——折叠失败即不可见，不抛异常。
+    ``%`` 格式化（模板与全部实参都可折叠时，元组 / 单实参 / 字典映射同款）、
+    ``.format()``（模板与全部位置 / 关键字实参都可折叠时，转换 ``!s`` /
+    ``!r`` / ``!a`` 与格式规约同款按 Python 语义求值）、f-string（全部段
+    是字面量或可折叠名字，转换与格式规约同款，嵌套规约递归折叠）、字符串
+    重复（``"ab" * 2`` / ``2 * "ab"``，一边折叠为字符串、一边是整数字面量
+    时）按 Python 语义折叠。任一部分不可折叠或求值报错（实参数量不匹配、
+    类型不对、规约非法等）时返回 None——折叠失败即不可见，不抛异常。
+    单次折叠结果超过 ``_MAX_FOLDED_STR_LEN`` 即不可折叠。
     """
     if isinstance(node, ast.Constant) and isinstance(node.value, str):
         return node.value
@@ -289,9 +337,25 @@ def _fold_const_str(node: ast.AST, const_strings: dict[str, str] | None) -> str 
         if left is None or right is None:
             return None
         return left + right
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mult):
+        left_str = _fold_const_str(node.left, const_strings)
+        right_str = _fold_const_str(node.right, const_strings)
+        left_int = _fold_const_int(node.left)
+        right_int = _fold_const_int(node.right)
+        if left_str is not None and right_int is not None:
+            string, count = left_str, right_int
+        elif right_str is not None and left_int is not None:
+            string, count = right_str, left_int
+        else:
+            return None
+        if not string or count <= 0:
+            return ""
+        if len(string) * count > _MAX_FOLDED_STR_LEN:
+            return None
+        return string * count
     if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mod):
         template = _fold_const_str(node.left, const_strings)
-        if template is None:
+        if template is None or _format_width_too_large(template):
             return None
         args = node.right
         if isinstance(args, ast.Tuple):
@@ -301,6 +365,20 @@ def _fold_const_str(node: ast.AST, const_strings: dict[str, str] | None) -> str 
             try:
                 return template % tuple(values)
             except (TypeError, ValueError):
+                return None
+        if isinstance(args, ast.Dict):
+            mapping: dict[str, str] = {}
+            for key_node, value_node in zip(args.keys, args.values):
+                if key_node is None:  # {**other} 解包不在口径内
+                    return None
+                key = _fold_const_str(key_node, const_strings)
+                value = _fold_const_str(value_node, const_strings)
+                if key is None or value is None:
+                    return None
+                mapping[key] = value
+            try:
+                return template % mapping
+            except (TypeError, ValueError, KeyError):
                 return None
         value = _fold_const_str(args, const_strings)
         if value is None:
@@ -313,26 +391,24 @@ def _fold_const_str(node: ast.AST, const_strings: dict[str, str] | None) -> str 
         isinstance(node, ast.Call)
         and isinstance(node.func, ast.Attribute)
         and node.func.attr == "format"
-        and not node.keywords
     ):
         template = _fold_const_str(node.func.value, const_strings)
-        if template is None:
+        if template is None or _format_width_too_large(template):
             return None
         values = [_fold_const_str(arg, const_strings) for arg in node.args]
         if any(value is None for value in values):
             return None
-        for _, field_name, format_spec, conversion in string.Formatter().parse(
-            template
-        ):
-            if field_name is None:
-                continue
-            if conversion is not None or format_spec:
+        kwargs: dict[str, str] = {}
+        for keyword in node.keywords:
+            if keyword.arg is None:  # **kwargs 解包不在口径内
                 return None
-            if field_name != "" and not field_name.isdigit():
+            kw_value = _fold_const_str(keyword.value, const_strings)
+            if kw_value is None:
                 return None
+            kwargs[keyword.arg] = kw_value
         try:
-            return template.format(*values)
-        except (IndexError, KeyError, ValueError):
+            return template.format(*values, **kwargs)
+        except (IndexError, KeyError, ValueError, TypeError, AttributeError):
             return None
     if isinstance(node, ast.JoinedStr):
         parts: list[str] = []
@@ -340,12 +416,29 @@ def _fold_const_str(node: ast.AST, const_strings: dict[str, str] | None) -> str 
             if isinstance(value, ast.Constant) and isinstance(value.value, str):
                 parts.append(value.value)
             elif isinstance(value, ast.FormattedValue):
-                if value.conversion != -1 or value.format_spec is not None:
-                    return None
                 folded = _fold_const_str(value.value, const_strings)
                 if folded is None:
                     return None
-                parts.append(folded)
+                if value.format_spec is not None:
+                    spec = _fold_const_str(value.format_spec, const_strings)
+                    if spec is None or _format_width_too_large(spec):
+                        return None
+                else:
+                    spec = ""
+                if value.conversion == 115:  # !s
+                    converted = str(folded)
+                elif value.conversion == 114:  # !r
+                    converted = repr(folded)
+                elif value.conversion == 97:  # !a
+                    converted = ascii(folded)
+                elif value.conversion == -1:
+                    converted = folded
+                else:
+                    return None
+                try:
+                    parts.append(format(converted, spec))
+                except (ValueError, TypeError):
+                    return None
             else:
                 return None
         return "".join(parts)
@@ -355,9 +448,9 @@ def _fold_const_str(node: ast.AST, const_strings: dict[str, str] | None) -> str 
 def _resolve_const_key(node: ast.AST, bindings: _Bindings) -> str | None:
     """下标键 / getattr 成员名表达式解析为字符串常量值。
 
-    委托给 ``_fold_const_str``（ADR-510）：字面量 / 名字直接取值，
-    拼接 / ``%`` / ``.format()`` / f-string 四形态按折叠值判定
-    （ADR-509 同款）；其余返回 None（成员名 / 键不可见）。
+    委托给 ``_fold_const_str``（ADR-512）：字面量 / 名字直接取值，
+    拼接 / ``%`` / ``.format()`` / f-string / 重复五形态按折叠值判定
+    （ADR-511 同款）；其余返回 None（成员名 / 键不可见）。
     """
     return _fold_const_str(node, bindings.const_strings)
 
@@ -547,7 +640,7 @@ class _DynamicExecAliasCollector(ast.NodeVisitor):
         had = self._had_binding(name)
         resolved = _resolve_value(value, self.bindings) if value is not None else None
         # 字符串常量传播（ADR-501，ADR-508 补名字链，ADR-507 同款，
-        # ADR-510 补拼接 / 格式化折叠，ADR-509 同款）：右值静态可折叠
+        # ADR-510 补拼接 / 格式化折叠，ADR-512 补扩展形态，ADR-511 同款）：右值静态可折叠
         # 为字符串时记折叠值（字面量直接记；名字链 ``j = k`` 仍按快照
         # 语义抄录源名的当前值——折叠器的名字分支读表时值即当前值；
         # 拼接 / 格式化右值记折叠时刻的表值；多级链逐级折叠；源名后续
@@ -1010,7 +1103,7 @@ class _DynamicExecVisitor(ast.NodeVisitor):
                             f"动态执行调用 {kind}（{qualname or '<模块级>'}）："
                             "生产代码禁止 eval/exec/compile；如确需执行用户"
                             "脚本，登记 DYNAMIC_EXEC_ALLOWLIST 并说明理由"
-                            "（ADR-510）"
+                            "（ADR-512）"
                         ),
                     )
                 )
@@ -1049,7 +1142,7 @@ def check_tree(repo_root: Path) -> list[Violation]:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="检查 src/backend 动态执行面规则（ADR-510）。"
+        description="检查 src/backend 动态执行面规则（ADR-512）。"
     )
     parser.add_argument("--root", default=".", help="仓库根目录（默认当前目录）")
     args = parser.parse_args(argv)
@@ -1058,9 +1151,9 @@ def main(argv: list[str] | None = None) -> int:
     for violation in violations:
         print(violation)
     if violations:
-        print(f"动态执行面违规 {len(violations)} 条（ADR-510）")
+        print(f"动态执行面违规 {len(violations)} 条（ADR-512）")
         return 1
-    print("动态执行面规则通过（ADR-510）")
+    print("动态执行面规则通过（ADR-512）")
     return 0
 
 

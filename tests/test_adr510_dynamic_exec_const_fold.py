@@ -20,8 +20,10 @@ ADR-509 的共享折叠器 ``_fold_const_str`` 搬到执行面：``_bind_name``
   经拼接）；名字链经拼接同样传播（``j = k``，``k = "ev" + "al"``）；
   快照语义：源名后续重绑 / ``del`` 不影响已折叠的值，先用后定不
   传播；自赋值 ``k = k`` 保留常量记录；
-- 不在口径内（已知局限，见 ADR-510）：字符串重复、``%`` 字典映射、
-  ``.format()`` 关键字实参、带转换 / 格式规约的占位、非常量实参、
+- 不在口径内（已知局限，见 ADR-510；其中字符串重复、``%`` 字典映射、
+  ``.format()`` 关键字实参、带转换 / 格式规约的占位已由 ADR-512 收口，
+  对应四则测试已翻转——前三则改为报 1 条断言，f-string 格式规约一则
+  改为“折叠为补空格后的非危险名”断言）：非常量实参、
   拼接非字符串、``%`` 实参数量不匹配——折叠失败即不可见，按不可见
   收口（执行面无站点概念，不可见即不报，靠 code review 补位）；
   名字链只认单名右值（属性 / 下标右值不传播）；嵌套属性基、经其他
@@ -420,8 +422,8 @@ def test_builtins_subscript_concat_flagged(tmp_path: Path) -> None:
 # ── 不在口径内 ──────────────────────────────────────────────────────
 
 
-def test_fold_repeat_out_of_scope_clean(tmp_path: Path) -> None:
-    """字符串重复不在口径内：``k = "ev" * 1 + "al"`` 后 ``d[k]`` 不报。"""
+def test_fold_repeat_flagged(tmp_path: Path) -> None:
+    """字符串重复已入 ADR-512 口径：``k = "ev" * 1 + "al"`` 后 ``d[k]`` 报 1 条。"""
     root = _write_tree(
         tmp_path,
         {
@@ -432,11 +434,11 @@ def test_fold_repeat_out_of_scope_clean(tmp_path: Path) -> None:
             """
         },
     )
-    _no_violations(root)
+    _one_violation(root, "subscript:eval")
 
 
-def test_fold_mod_dict_out_of_scope_clean(tmp_path: Path) -> None:
-    """``%`` 字典映射不在口径内：``k = "%(m)s" % {"m": "eval"}`` 后 ``d[k]`` 不报。"""
+def test_fold_mod_dict_flagged(tmp_path: Path) -> None:
+    """``%`` 字典映射已入 ADR-512 口径：``k = "%(m)s" % {"m": "eval"}`` 后 ``d[k]`` 报 1 条。"""
     root = _write_tree(
         tmp_path,
         {
@@ -447,11 +449,11 @@ def test_fold_mod_dict_out_of_scope_clean(tmp_path: Path) -> None:
             """
         },
     )
-    _no_violations(root)
+    _one_violation(root, "subscript:eval")
 
 
-def test_fold_format_kwargs_out_of_scope_clean(tmp_path: Path) -> None:
-    """``.format()`` 关键字实参不在口径内：``k = "{name}".format(name="eval")`` 不报。"""
+def test_fold_format_kwargs_flagged(tmp_path: Path) -> None:
+    """``.format()`` 关键字实参已入 ADR-512 口径：``k = "{name}".format(name="eval")`` 报 1 条。"""
     root = _write_tree(
         tmp_path,
         {
@@ -462,11 +464,12 @@ def test_fold_format_kwargs_out_of_scope_clean(tmp_path: Path) -> None:
             """
         },
     )
-    _no_violations(root)
+    _one_violation(root, "subscript:eval")
 
 
-def test_fold_fstring_spec_out_of_scope_clean(tmp_path: Path) -> None:
-    """带格式规约的 f-string 不在口径内：``k = f"{base:>10}"`` 后 ``d[k]`` 不报。"""
+def test_fold_fstring_spec_folds_to_padded_name_clean(tmp_path: Path) -> None:
+    """带格式规约的 f-string 已入 ADR-512 口径：``k = f"{base:>10}"``（``base = "eval"``）
+    折叠为 ``"      eval"``——是可见的非危险名，不报（旧口径下因不可见而不报）。"""
     root = _write_tree(
         tmp_path,
         {
@@ -613,7 +616,7 @@ def test_checker_cli_const_fold_form(tmp_path: Path) -> None:
         check=False,
     )
     assert ok.returncode == 0
-    assert "动态执行面规则通过（ADR-510）" in ok.stdout
+    assert "动态执行面规则通过（ADR-512）" in ok.stdout
 
     dirty = _write_tree(
         tmp_path / "dirty",
@@ -633,4 +636,4 @@ def test_checker_cli_const_fold_form(tmp_path: Path) -> None:
     )
     assert bad.returncode == 1
     assert "动态执行调用 subscript:eval" in bad.stdout
-    assert "（ADR-510）" in bad.stdout
+    assert "（ADR-512）" in bad.stdout
