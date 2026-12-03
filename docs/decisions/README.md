@@ -534,6 +534,7 @@
 | 515 | [执行面门禁经属性/下标持有的模块别名收口](./515-dynamic-exec-module-alias-attr.md) | 2026-12-03 | accepted |
 | 516 | [分层门禁模块别名经属性/下标持有收口](./516-layering-module-alias-attr.md) | 2026-12-03 | accepted |
 | 517 | [分层门禁模块别名经 getattr/下标间接取得收口](./517-layering-module-alias-indirect.md) | 2026-12-03 | accepted |
+| 518 | [执行面门禁模块别名经 getattr/下标间接取得收口](./518-dynamic-exec-module-alias-indirect.md) | 2026-12-03 | accepted |
 
 ---
 

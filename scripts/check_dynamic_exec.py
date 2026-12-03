@@ -1,4 +1,4 @@
-"""生产代码动态执行面静态门禁（ADR-499，口径扩展 ADR-500、ADR-501、ADR-502、ADR-508、ADR-510、ADR-512、ADR-513、ADR-515）。
+"""生产代码动态执行面静态门禁（ADR-499，口径扩展 ADR-500、ADR-501、ADR-502、ADR-508、ADR-510、ADR-512、ADR-513、ADR-515、ADR-518）。
 
 对 ``src/backend`` + 仓根 ``main.py`` 做 AST 静态扫描，断言生产代码里
 不存在未登记的动态代码执行调用——``eval`` / ``exec`` / ``compile``
@@ -56,7 +56,7 @@
   未绑定的属性形 ``obj.eval(...)`` 不管——属性名是方法名
   （``dialog.exec()`` 同款），只有绑定过的属性名才按执行面判定，
   与分层门禁 ADR-498 的未解析属性形处理不同。
-- 模块别名经属性 / 下标持有（ADR-515）：``self.b = builtins`` 后
+- 模块别名经属性 / 下标持有（ADR-518）：``self.b = builtins`` 后
   ``self.b.eval(...)``、``d["b"] = builtins`` 后 ``d["b"].eval(...)``
   与单名 ``b = builtins`` 后 ``b.eval(...)`` 同规则判定（种类
   "builtins.eval" 等）；嵌套属性基（``self.obj.b`` / ``mod.holder.b``）
@@ -74,6 +74,29 @@
   的属性 / 下标分支同款经它判定。下标调用形 ``self.b["eval"] (...)``
   仍按站点收口（种类 "subscript:eval" 不变）；名字绑定形
   ``ev = self.b["eval"]`` 经下标右值还原（种类 "eval"）。
+- 模块别名经 getattr / 下标间接取得（ADR-518，ADR-517 同款设计搬到
+  执行面）：``getattr`` 调用返回模块时（``getattr(self, "b")``，
+  ``self.b = builtins``；嵌套属性基 ``getattr(self.obj, "b")`` 与根别名
+  ``getattr(h, "b")``（``h = self``）同款；成员名可经常量，``getattr(self, k)``，
+  ``k = "b"``，同款），``_resolve_getattr_module`` 按属性绑定表一元组
+  命中还原为模块，``_resolve_module`` 的 Call 分支与
+  ``_resolve_value`` 的 Call 分支（名字链 ``g = getattr(self, "b")``
+  后 ``g`` 即 builtins 别名）承接——``getattr(self, "b").eval(...)`` /
+  ``getattr(getattr(self, "b"), "eval")(...)`` /
+  ``getattr(self, "b")["eval"] (...)`` /
+  ``ev = getattr(self, "b").eval`` 后 ``ev(...)`` /
+  双重嵌套 ``getattr(getattr(self, "b"), "getattr")(builtins,
+  "eval") (...)`` 均按危险调用判定（种类 "builtins.eval" /
+  "getattr-builtins:eval"）；下标调用形的基本身放宽为下标形
+  （``d["b"]["eval"] (...)`` / ``ev = d["b"]["eval"]``，基经
+  ``_resolve_module`` 还原，种类 "subscript:eval" / "eval"）与调用形
+  （``getattr(self, "b")["eval"]``）；下标形 getattr
+  （``self.b["getattr"]`` / ``d["b"]["getattr"]`` /
+  ``builtins["getattr"]`` / ``b["getattr"]``，``b`` 为 builtins 别名）
+  里基解析为 builtins 模块时认，与属性形 ``self.b.getattr`` 同款。
+  ``getattr(d, "b")`` 不在口径内——getattr 读的是属性、不是 dict 项，
+  ``d["b"] = builtins`` 后运行时取不到该模块；下标在属性路径中间
+  （``d["k"].b.eval``）仍不在口径内。绑定侧一字不动。
 - 参数遮蔽（ADR-500）：Lambda / 函数定义的参数名在各自作用域内
   遮蔽同名 builtin（``lambda eval: eval(...)`` / ``def f(eval):
   return eval(...)`` 调的是参数，不报）；遮蔽只作用于裸名调用，
@@ -168,17 +191,18 @@
 （经属性绑定解析）；``__builtins__`` 下标形是
 "__builtins__['eval']" 等（repr 形式）。
 
-不在口径内（已知局限，见 ADR-515）：
+不在口径内（已知局限，见 ADR-518）：
 - ``getattr(<基>, <非常量>)``（成员名不可见——既不是字符串字面量
   也不是已记录的字符串常量）、
   ``getattr`` 外层调用的目标不是名字（``getattr(f(), "g")(builtins,
   "eval") (...)`` 的三重嵌套目标形）。跨基名只还原单名别名链：
   别名经属性 / 下标取得后跨基调用（``self.obj.ev = eval`` 后
   ``h = self.obj`` 再 ``h.ev(...)``，ADR-502 同款）不在口径内；
-  下标在属性路径中间（``d["k"].ev``）不在口径内；下标调用形的基
-  本身是下标形（``d["b"]["eval"] (...)``）不在口径内；模块别名经
-  ``getattr`` 取得后调用（``getattr(self, "b").eval(...)``）不在
-  口径内；
+  下标在属性路径中间（``d["k"].ev``）不在口径内；模块别名经
+  ``getattr`` 取得后调用（``getattr(d, "b").eval(...)``，getattr 读
+  属性、不是 dict 项）不在口径内；下标调用形的基本身是下标形
+  （``d["b"]["eval"] (...)``）与下标形 getattr
+  （``self.b["getattr"] (...)``）已由 ADR-518 收口，不再列入本段；
   基名被重绑后旧别名对象上的绑定不追踪（名字口径的既定近似，
   与 ADR-498 的属性 / 下标绑定同款）。分层门禁
   （``scripts/check_layering.py``）的嵌套属性基已由 ADR-514 收口
@@ -306,7 +330,7 @@ def _resolve_base(name: str, bindings: _Bindings) -> str:
 
 
 def _resolve_module(node: ast.AST, bindings: _Bindings) -> str | None:
-    """表达式是否解析为 builtins 模块（ADR-515）。
+    """表达式是否解析为 builtins 模块（ADR-515，调用分支 ADR-518）。
 
     名字：``builtins_names`` 表内（原名 / ``__builtins__`` / import
     别名，含 ``_bind_name`` 登记的属性 / 下标→名字链）；属性 /
@@ -314,13 +338,51 @@ def _resolve_module(node: ast.AST, bindings: _Bindings) -> str | None:
     ``sub_bindings`` 里的值是 ``"builtins"``（``self.b = builtins`` /
     ``d["b"] = builtins`` 后，绑定侧自 ADR-500 起即按此登记，与危险
     种类 / ``"getattr"`` 同表；解包 / ``for`` / ``with`` / 海象目标
-    经同一条 ``_bind_target`` funnel，同款登记）。其余返回 None。
-    属性 / 下标节点本身的解析是严格变小的 AST，递归必终止。
+    经同一条 ``_bind_target`` funnel，同款登记）；调用：``getattr``
+    调用返回模块别名时（ADR-518：``getattr(self, "b")``，``self.b =
+    builtins``，经 ``_resolve_getattr_module`` 还原）。其余返回 None。
+    属性 / 下标 / 调用节点本身的解析是严格变小的 AST，递归必终止。
     """
     if isinstance(node, ast.Name):
         return "builtins" if node.id in bindings.builtins_names else None
     if isinstance(node, (ast.Attribute, ast.Subscript)):
         return "builtins" if _resolve_value(node, bindings) == "builtins" else None
+    if isinstance(node, ast.Call):
+        return _resolve_getattr_module(node, bindings)
+    return None
+
+
+def _resolve_getattr_module(node: ast.Call, bindings: _Bindings) -> str | None:
+    """``getattr(<基>, "<成员>")`` 调用是否返回 builtins 模块（ADR-518）。
+
+    只认属性绑定命中模块别名（``getattr(self, "b")``，``self.b =
+    builtins``；嵌套属性基 ``getattr(self.obj, "b")`` 与根别名
+    ``getattr(h, "b")``（``h = self``）经规范基路径查表同款；成员名
+    可经字符串常量表解析，``getattr(self, k)``，``k = "b"``，同款）。
+    下标绑定不参与：``getattr(d, "b")`` 读的是属性、不是 dict 项
+    （``d["b"] = builtins`` 后 ``getattr(d, "b")`` 运行时取不到该模块），
+    仍按未解析属性形收口。目标本身是模块别名时
+    （``getattr(builtins, "b")``）成员不可见，返回 None。
+    本函数只在更小的子表达式（func / 目标 / 成员名）上再调
+    ``_is_getattr_expr`` / ``_resolve_attr_path`` /
+    ``_resolve_const_key``，递归必终止。
+    """
+    if not _is_getattr_expr(node.func, bindings):
+        return None
+    if len(node.args) < 2:
+        return None
+    target, member = node.args[0], node.args[1]
+    if not isinstance(target, (ast.Name, ast.Attribute)):
+        return None
+    member_value = _resolve_const_key(member, bindings)
+    if member_value is None:
+        return None
+    path = _resolve_attr_path(target, bindings)
+    if path is None:
+        return None
+    hit = bindings.attr_bindings.get((path, member_value))
+    if hit == "builtins":
+        return "builtins"
     return None
 
 
@@ -558,7 +620,7 @@ def _resolve_value(node: ast.AST, bindings: _Bindings) -> str | None:
             if node.attr == "getattr":
                 return "getattr"
         if _resolve_module(node.value, bindings) == "builtins":
-            # 模块经属性 / 下标持有（ADR-515）：``self.b.eval`` /
+            # 模块经属性 / 下标持有（ADR-518）：``self.b.eval`` /
             # ``d["b"].eval`` 里 ``self.b`` / ``d["b"]`` 本身解析为
             # builtins 模块，成员名是危险名 / getattr 时同款还原。
             if node.attr in DANGEROUS:
@@ -567,7 +629,7 @@ def _resolve_value(node: ast.AST, bindings: _Bindings) -> str | None:
                 return "getattr"
         return None
     if isinstance(node, ast.Subscript):
-        if isinstance(node.value, (ast.Name, ast.Attribute, ast.Subscript)):
+        if isinstance(node.value, (ast.Name, ast.Attribute, ast.Subscript, ast.Call)):
             key = _resolve_const_key(node.slice, bindings)
             if key is None:
                 return None
@@ -579,12 +641,26 @@ def _resolve_value(node: ast.AST, bindings: _Bindings) -> str | None:
                 if path == ("__builtins__",) and key in DANGEROUS:
                     return str(key)
             if key in DANGEROUS and _resolve_module(node.value, bindings) == "builtins":
-                # 模块经属性 / 下标持有（ADR-515）：``self.b["eval"]`` /
+                # 模块经属性 / 下标持有（ADR-518）：``self.b["eval"]`` /
                 # ``d["b"]["eval"]`` 的基解析为 builtins 模块时，名字
                 # 绑定形按危险名还原（调用形仍按站点收口，见 _call_kind）。
+                # 调用形的基本身是调用形（ADR-518）：
+                # ``getattr(self, "b")["eval"]`` 同款。
                 return str(key)
+            if key == "getattr" and _resolve_module(node.value, bindings) == "builtins":
+                # 下标形 getattr 经模块别名（ADR-518）：``self.b["getattr"]`` /
+                # ``d["b"]["getattr"]`` / ``builtins["getattr"]`` /
+                # ``b["getattr"]`` 里基解析为 builtins 模块时，名字绑定形
+                # 按 getattr 还原（调用形见 _is_getattr_expr）。
+                return "getattr"
         return None
     if isinstance(node, ast.Call):
+        # 模块别名经 getattr 间接取得（ADR-518）：``getattr(self, "b")``
+        # 返回 builtins 模块本身时，名字链按模块别名还原（``g =
+        # getattr(self, "b")`` 后 ``g`` 即 builtins 别名）；返回危险
+        # 函数 / getattr 时仍走下方的 _resolve_getattr_call。
+        if _resolve_getattr_module(node, bindings) == "builtins":
+            return "builtins"
         # getattr(builtins, "<危险名>") 的返回值就是该危险可调用对象；
         # getattr(self, "<属性绑定名>") 同款（ADR-500）。
         resolved = _resolve_getattr_call(node, bindings)
@@ -602,6 +678,9 @@ def _is_getattr_expr(func: ast.AST, bindings: _Bindings) -> bool:
     ``builtins.getattr`` / ``b.getattr``（``b`` 为 builtins 模块别名）
     属性形，以及属性 / 下标绑定形态（ADR-500）：``self.g = getattr``
     后 ``self.g(…)``、``d["g"] = getattr`` 后 ``d["g"](…)`` 同样认；
+    下标形 getattr 经模块别名（ADR-518）：``self.b["getattr"]`` /
+    ``d["b"]["getattr"]`` / ``builtins["getattr"]`` /
+    ``b["getattr"]`` 里基解析为 builtins 模块时认（绑定表命中优先）；
     func 本身是一次返回 getattr 的 getattr 调用时（双重嵌套，
     ADR-501：``getattr(self, "g")`` / ``getattr(builtins,
     "getattr")``）同样认——每层剥掉一层 Call，AST 严格变小，
@@ -621,18 +700,27 @@ def _is_getattr_expr(func: ast.AST, bindings: _Bindings) -> bool:
             func.attr == "getattr"
             and _resolve_module(func.value, bindings) == "builtins"
         ):
-            # getattr 经属性 / 下标持有的模块别名取得（ADR-515）：
+            # getattr 经属性 / 下标持有的模块别名取得（ADR-518）：
             # ``self.b.getattr`` / ``d["b"].getattr`` 里 ``self.b`` /
             # ``d["b"]`` 本身解析为 builtins 模块。
             return True
         return False
     if isinstance(func, ast.Subscript):
+        # 下标形 getattr 经模块别名（ADR-518）：``self.b["getattr"]`` /
+        # ``d["b"]["getattr"]`` / ``builtins["getattr"]`` /
+        # ``b["getattr"]``（``b`` 为 builtins 别名）里基解析为 builtins
+        # 模块时认——与属性形 ``self.b.getattr`` / ``builtins.getattr``
+        # 同款；绑定表命中优先（``self.b["getattr"] = getattr`` 绑的是
+        # 下标槽，与模块属性形是不同槽，查表在前）。
+        key = _resolve_const_key(func.slice, bindings)
         if isinstance(func.value, (ast.Name, ast.Attribute)):
             path = _resolve_attr_path(func.value, bindings)
-            if path is not None:
-                key = _resolve_const_key(func.slice, bindings)
-                if key is not None:
-                    return bindings.sub_bindings.get((path, key)) == "getattr"
+            if path is not None and key is not None:
+                hit = bindings.sub_bindings.get((path, key))
+                if hit is not None:
+                    return hit == "getattr"
+        if key == "getattr" and _resolve_module(func.value, bindings) == "builtins":
+            return True
         return False
     if isinstance(func, ast.Call):
         resolved = _resolve_getattr_call(func, bindings)
@@ -650,14 +738,18 @@ def _resolve_getattr_call(
     绑定为危险函数 / ``self.g`` 绑定为 getattr，ADR-500）。成员名
     是字符串字面量或已记录的字符串常量名时解析（ADR-501：``k =
     "eval"`` 后 ``getattr(builtins, k)`` 按 "eval" 判定）；成员名
-    非常量、基不是名字、两者皆不命中时返回 None。
+    非常量、基不是名字、两者皆不命中时返回 None。目标本身是一次
+    返回模块的 getattr 调用时（ADR-518：``getattr(getattr(self,
+    "b"), "eval")`` / ``getattr(getattr(self, "b"), "getattr")``，
+    ``self.b`` 是模块别名），经 ``_resolve_module`` 的 Call 分支
+    还原为模块再按成员名返回种类。
     """
     if not _is_getattr_expr(node.func, bindings):
         return None
     if len(node.args) < 2:
         return None
     target, member = node.args[0], node.args[1]
-    if not isinstance(target, (ast.Name, ast.Attribute, ast.Subscript)):
+    if not isinstance(target, (ast.Name, ast.Attribute, ast.Subscript, ast.Call)):
         return None
     member_value = _resolve_const_key(member, bindings)
     if member_value is None:
@@ -1196,7 +1288,10 @@ class _DynamicExecVisitor(ast.NodeVisitor):
             if _resolve_module(func.value, self.bindings) == "builtins":
                 # 模块经属性 / 下标持有（ADR-515）：``self.b.eval`` /
                 # ``d["b"].eval`` / ``self.obj.b.eval`` 里基本身解析为
-                # builtins 模块，成员名是危险名时按 builtins 属性形判定。
+                # builtins 模块，成员名是危险名时按 builtins 属性形判定；
+                # 模块别名经 getattr 间接取得（ADR-518）：
+                # ``getattr(self, "b").eval`` 里基是返回模块的 getattr
+                # 调用，同款经 _resolve_module 的 Call 分支判定。
                 if func.attr in DANGEROUS:
                     return f"builtins.{func.attr}"
             if _is_builtins_name(func.value, self.bindings):
@@ -1228,6 +1323,19 @@ class _DynamicExecVisitor(ast.NodeVisitor):
                         return f"__builtins__[{key!r}]"
                     if key in DANGEROUS:
                         return f"subscript:{key}"
+            if isinstance(func.value, (ast.Subscript, ast.Call)):
+                # 下标调用形的基本身是下标 / 调用形（ADR-518）：
+                # ``d["b"]["eval"] (...)`` / ``getattr(self, "b")["eval"] (...)``
+                # 里基解析为 builtins 模块时按下标调用形收口（种类
+                # "subscript:eval" 不变，与 ADR-515 的 ``self.b["eval"]``
+                # 同款）；基解析不到模块时不在口径内。
+                key = _resolve_const_key(func.slice, self.bindings)
+                if (
+                    key is not None
+                    and key in DANGEROUS
+                    and _resolve_module(func.value, self.bindings) == "builtins"
+                ):
+                    return f"subscript:{key}"
             return None
         if isinstance(func, ast.Call):
             # getattr 即时调用形：经 builtins 解析为
@@ -1259,7 +1367,7 @@ class _DynamicExecVisitor(ast.NodeVisitor):
                             f"动态执行调用 {kind}（{qualname or '<模块级>'}）："
                             "生产代码禁止 eval/exec/compile；如确需执行用户"
                             "脚本，登记 DYNAMIC_EXEC_ALLOWLIST 并说明理由"
-                            "（ADR-515）"
+                            "（ADR-518）"
                         ),
                     )
                 )
@@ -1298,7 +1406,7 @@ def check_tree(repo_root: Path) -> list[Violation]:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="检查 src/backend 动态执行面规则（ADR-515）。"
+        description="检查 src/backend 动态执行面规则（ADR-518）。"
     )
     parser.add_argument("--root", default=".", help="仓库根目录（默认当前目录）")
     args = parser.parse_args(argv)
@@ -1307,9 +1415,9 @@ def main(argv: list[str] | None = None) -> int:
     for violation in violations:
         print(violation)
     if violations:
-        print(f"动态执行面违规 {len(violations)} 条（ADR-515）")
+        print(f"动态执行面违规 {len(violations)} 条（ADR-518）")
         return 1
-    print("动态执行面规则通过（ADR-515）")
+    print("动态执行面规则通过（ADR-518）")
     return 0
 
 

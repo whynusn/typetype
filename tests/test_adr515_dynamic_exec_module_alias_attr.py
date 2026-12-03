@@ -52,12 +52,12 @@ funnel，右值解析为 builtins 模块（或已记录的模块别名名）时�
   "subscript:eval" 不变）；
 - 不在口径内（已知局限，见 ADR-515）：下标在属性路径中间
   （``d["k"].b.eval``）；``getattr(f(), "g")(...)(...)`` 的三重嵌套
-  目标形；``self.b`` 经 ``getattr(self, "b")`` 取得后调用
+  目标形；``getattr(<基>, <非常量>)``（成员名
+  不可见）。模块别名经 ``getattr`` 取得后调用
   （``getattr(self, "b").eval(...)`` 与 ``ev = getattr(self, "b")``
-  后 ``ev.eval(...)``）；下标调用形的基本身是下标形
-  （``d["b"]["eval"] (...)``）；``getattr(<基>, <非常量>)``（成员名
-  不可见）。分层门禁（``check_layering.py``）同款形态待 ADR-516
-  按本轮同款收口。
+  后 ``ev.eval(...)``）与下标调用形的基本身是下标形
+  （``d["b"]["eval"] (...)``）已由 ADR-518 收口，不再列入本轮局限。
+  分层门禁（``check_layering.py``）同款形态已由 ADR-517 收口。
 
 静态契约在改前 HEAD 上必红：探针（hidden_files/probe_adr515_exec_module_alias_attr.py，
 旧口径结果见 hidden_files/probe_adr515_exec_module_alias_attr_old.out，新口径结果见
@@ -975,7 +975,7 @@ def test_triple_nested_target_out_of_scope(tmp_path: Path) -> None:
 
 
 def test_getattr_self_member_out_of_scope(tmp_path: Path) -> None:
-    """``self.b`` 经 ``getattr(self, "b")`` 取得后调用不在口径内，不报。"""
+    """``self.b`` 经 ``getattr(self, "b")`` 取得后调用已由 ADR-518 收口：报 1 条 builtins.eval。"""
     root = _write_tree(
         tmp_path,
         {
@@ -991,11 +991,11 @@ def test_getattr_self_member_out_of_scope(tmp_path: Path) -> None:
             """
         },
     )
-    _no_violations(root)
+    _one_violation(root, "builtins.eval")
 
 
 def test_getattr_self_member_name_out_of_scope(tmp_path: Path) -> None:
-    """``ev = getattr(self, "b")`` 后 ``ev.eval(...)`` 不在口径内，不报。"""
+    """``ev = getattr(self, "b")`` 后 ``ev.eval(...)`` 已由 ADR-518 收口：报 1 条 builtins.eval。"""
     root = _write_tree(
         tmp_path,
         {
@@ -1012,11 +1012,11 @@ def test_getattr_self_member_name_out_of_scope(tmp_path: Path) -> None:
             """
         },
     )
-    _no_violations(root)
+    _one_violation(root, "builtins.eval")
 
 
 def test_subscript_base_subscript_call_out_of_scope(tmp_path: Path) -> None:
-    """下标调用形的基本身是下标形 ``d["b"]["eval"] (...)`` 不在口径内，不报。"""
+    """下标调用形的基本身是下标形 ``d["b"]["eval"] (...)`` 已由 ADR-518 收口：报 1 条 subscript:eval。"""
     root = _write_tree(
         tmp_path,
         {
@@ -1032,7 +1032,7 @@ def test_subscript_base_subscript_call_out_of_scope(tmp_path: Path) -> None:
             """
         },
     )
-    _no_violations(root)
+    _one_violation(root, "subscript:eval")
 
 
 # ── 真实树 / 登记表 ─────────────────────────────────────────────────
@@ -1075,7 +1075,7 @@ def test_checker_cli_module_alias_attr_form(tmp_path: Path) -> None:
         check=False,
     )
     assert ok.returncode == 0
-    assert "动态执行面规则通过（ADR-515）" in ok.stdout
+    assert "动态执行面规则通过（ADR-518）" in ok.stdout
 
     dirty = _write_tree(
         tmp_path / "dirty",
@@ -1100,4 +1100,4 @@ def test_checker_cli_module_alias_attr_form(tmp_path: Path) -> None:
     )
     assert bad.returncode == 1
     assert "动态执行调用 builtins.eval" in bad.stdout
-    assert "（ADR-515）" in bad.stdout
+    assert "（ADR-518）" in bad.stdout

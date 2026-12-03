@@ -552,7 +552,7 @@ import 路径（边规则与站点白名单都判不了），也不走 `find_spe
 守卫 finder 拦不到）；`getattr(builtins, "eval")(...)` 与
 `__builtins__["exec"] (...)` 同理。CI 全绿但执行面已破。
 
-**正确做法**：动态执行面门禁（`scripts/check_dynamic_exec.py`，ADR-499，口径扩展 ADR-500、ADR-501、ADR-502、ADR-508、ADR-510、ADR-512、ADR-513、ADR-515）——
+**正确做法**：动态执行面门禁（`scripts/check_dynamic_exec.py`，ADR-499，口径扩展 ADR-500、ADR-501、ADR-502、ADR-508、ADR-510、ADR-512、ADR-513、ADR-515、ADR-518）——
 裸名、``builtins`` 属性形、别名还原（`ev = eval` /
 `from builtins import eval as ev`）、`getattr(builtins, "eval")`
 即时调用形、`__builtins__` 下标 / 属性形一律报违规，调用点必须逐个
@@ -568,7 +568,15 @@ import 路径（边规则与站点白名单都判不了），也不走 `find_spe
 `self.b = builtins` 后 `self.b.eval(...)`、`d["b"] = builtins` 后
 `d["b"].eval(...)` 按 `builtins.eval` 判定，链式 `ev = self.b.eval` 与
 `getattr(self.b, "eval") (...)` 同款；下标调用形 `self.b["eval"] (...)`
-仍按站点收口，种类 `subscript:eval` 不变）；未绑定的下标字面量形 `d["eval"] (...)`
+仍按站点收口，种类 `subscript:eval` 不变）；模块别名经 getattr / 下标
+间接取得同款（ADR-518：`getattr(self, "b").eval(...)` /
+`getattr(getattr(self, "b"), "eval") (...)` /
+`d["b"]["eval"] (...)` / `im = d["b"]["eval"]` /
+`self.b["getattr"] (builtins, "eval") (...)` /
+`d["b"]["getattr"] (...)` / `g = getattr(self, "b")` 后 `g.eval(...)`
+同款按危险调用判定；`getattr(d, "b")` 不在口径内——getattr 读属性、
+不是 dict 项；下标形的基本身是下标形自 ADR-518 起已收口，不再列入
+不在口径内）；未绑定的下标字面量形 `d["eval"] (...)`
 按站点收口，未绑定的属性形 `obj.eval(...)` 不管）；跨基名别名同样还原
 （`h = self` 后 `h.ev(...)` / `h.ev = eval` / `d2 = d` 后 `d2["ev"] (...)` /
 `getattr(h, "ev") (...)` 与本体同一规则判定，别名链传递还原；基名被重绑
@@ -638,7 +646,13 @@ ADR-516 的已知局限——分层门禁模块别名经 getattr / 下标间接�
 非字面量首参 2 处旧新均为边 0 条、站点 1 条；不在口径内 6 处新旧一致；先用后定
 1 处旧 0 条边 + 1 条站点、新 1 条边违规——与既有属性 / 名字绑定同款文件内可见；
 真实树新形态 0 处，登记表不用动；执行面同款间接取得形态是下一轮候选；
-遗留链收口：478→…→516→517）。
+遗留链收口：478→…→516→517）；同日 ADR-518 收口 ADR-517 的已知局限——
+执行面模块别名经 getattr / 下标间接取得（探针：模块别名经 getattr 取得
+9 处旧 0 条新 1 条、下标基下标形 5 处旧 0 条（名字形旧 1 条）新 1 条、
+下标形 getattr 5 处旧 0 条新 1 条；非危险成员 3 处与重绑清除 7 处旧新均为
+0 条；不在口径内 6 处新旧一致；先用后定 1 处旧 0 条新 1 条；回归锁定 2 处
+（危险函数本身旧新均为 1 条、import 别名旧 0 条新 1 条）；真实树新形态
+0 处，登记表不用动；两条门禁链至此全部闭合；遗留链收口：478→…→517→518）。
 
 ### ⚠️ QML 的 Connections 里不能引用 Window.window 等 Item 附加属性
 

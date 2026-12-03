@@ -797,7 +797,7 @@ def test_checker_cli_const_fold_extended_form(tmp_path: Path) -> None:
         check=False,
     )
     assert ok.returncode == 0
-    assert "动态执行面规则通过（ADR-515）" in ok.stdout
+    assert "动态执行面规则通过（ADR-518）" in ok.stdout
 
     dirty = _write_tree(
         tmp_path / "dirty",
@@ -817,4 +817,4 @@ def test_checker_cli_const_fold_extended_form(tmp_path: Path) -> None:
     )
     assert bad.returncode == 1
     assert "动态执行调用 subscript:eval" in bad.stdout
-    assert "（ADR-515）" in bad.stdout
+    assert "（ADR-518）" in bad.stdout
