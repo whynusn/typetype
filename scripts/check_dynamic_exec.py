@@ -217,6 +217,13 @@
   见 ADR-501）。
 - ``tests/`` 与 ``tools/`` 不在门禁内（ADR-491 同款口径）；QML 侧
   的 ``eval`` 不在门禁内，仍靠 ``ui_probe`` 静态规则。
+- 剩余分支收口（ADR-526，口径不变）：9 个门禁测试文件合跑后脚本分支
+  覆盖率 91%，本轮以目标测试逐项收口折叠器 / 解析器 / 绑定清除 /
+  ``del`` / ``for`` 清除 / 导入 / 异步 / 推导式 / 调用判定 / 文件 /
+  入口的剩余盲区到 99%，仅剩 ``__main__`` 接线 1 行在 pytest 进程内
+  统计缺失（子进程冒烟已锁行为）；``_call_kind`` 属性分支的第二重
+  ``_is_builtins_name`` 检查已删——与 ``_resolve_module`` 对名字节点的
+  判定条件完全相同，恒不可达，删除前后行为一致。
 """
 
 from __future__ import annotations
@@ -1292,9 +1299,9 @@ class _DynamicExecVisitor(ast.NodeVisitor):
                 # 模块别名经 getattr 间接取得（ADR-518）：
                 # ``getattr(self, "b").eval`` 里基是返回模块的 getattr
                 # 调用，同款经 _resolve_module 的 Call 分支判定。
-                if func.attr in DANGEROUS:
-                    return f"builtins.{func.attr}"
-            if _is_builtins_name(func.value, self.bindings):
+                # 注（ADR-526）：旧第二重 ``_is_builtins_name`` 检查已删——
+                # 它与 ``_resolve_module`` 对名字节点的判定条件完全相同，
+                # 恒不可达；``builtins.eval`` 等仍由本分支返回。
                 if func.attr in DANGEROUS:
                     return f"builtins.{func.attr}"
             return None
