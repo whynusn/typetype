@@ -545,6 +545,7 @@
 | 526 | [动态执行面门禁剩余分支盲区目标测试收口](./526-dynamic-exec-coverage-gaps-target-tests.md) | 2026-12-04 | accepted |
 | 527 | [分层门禁剩余分支盲区目标测试收口](./527-layering-coverage-gaps-target-tests.md) | 2026-12-04 | accepted |
 | 528 | [无路由器时 API 镜像候选固定顺序启用](./528-no-router-api-mirror-fixed-order.md) | 2026-12-04 | accepted |
+| 529 | [运行时分层门禁剩余分支盲区目标测试收口](./529-runtime-guard-coverage-gaps.md) | 2026-12-04 | accepted |
 
 ---
 
