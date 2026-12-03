@@ -541,6 +541,7 @@
 | 522 | [检查侧目标测试收口](./522-check-side-target-tests.md) | 2026-12-03 | accepted |
 | 523 | [下载编排侧目标测试收口](./523-download-orchestration-target-tests.md) | 2026-12-04 | accepted |
 | 524 | [L1 规则调试脚本目标测试收口](./524-debug-rule-target-tests.md) | 2026-12-04 | accepted |
+| 525 | [字符统计同步 CLI 剩余盲区目标测试收口](./525-char-stats-sync-cli-gaps-target-tests.md) | 2026-12-04 | accepted |
 
 ---
 

@@ -286,6 +286,15 @@ def _cmd_daily(args: argparse.Namespace) -> int:
             all_rows = repo.get_daily_range("0000-01-01", "9999-12-31")
             days = sorted({row.day for row in all_rows})
             if not days:
+                # 空库也不得绕过单端日期的校验（与双端齐给分支同款理由）：
+                # 先校验给定的那一端，非法即拒绝，不静默出空汇总。
+                for given in (args.start, args.end):
+                    if given is not None:
+                        try:
+                            check_day_range(given, given)
+                        except ValueError as exc:
+                            print(f"错误：日期参数非法：{exc}", file=sys.stderr)
+                            return 2
                 rows = []
             else:
                 start = args.start or days[0]
@@ -522,6 +531,15 @@ def _resolve_daily_range(repo, start, end):
     all_rows = repo.get_daily_range("0000-01-01", "9999-12-31")
     days = sorted({row.day for row in all_rows})
     if not days:
+        # 空库也不得绕过单端日期的校验（与双端齐给分支同款理由）：
+        # 先校验给定的那一端，非法即拒绝，不静默出空载体。
+        for given in (start, end):
+            if given is not None:
+                try:
+                    check_day_range(given, given)
+                except ValueError as exc:
+                    print(f"错误：日期参数非法：{exc}", file=sys.stderr)
+                    return None
         today = _date.today().isoformat()
         return [], today, today
     start = start or days[0]
