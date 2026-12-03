@@ -1,4 +1,4 @@
-<!-- 状态: active | 最后验证: 2026-12-03 -->
+<!-- 状态: active | 最后验证: 2026-12-04 -->
 # 架构决策记录
 
 > 记录重要的架构决策及其上下文。每个 ADR 包含：背景、选项、决策、影响。
@@ -539,6 +539,7 @@
 | 520 | [验签侧镜像降级链目标测试收口 + 空清单禁用修复](./520-manifest-fallback-chain-tests.md) | 2026-12-03 | accepted |
 | 521 | [下载侧目标测试收口 + 候选构造容错锁定](./521-download-side-target-tests.md) | 2026-12-03 | accepted |
 | 522 | [检查侧目标测试收口](./522-check-side-target-tests.md) | 2026-12-03 | accepted |
+| 523 | [下载编排侧目标测试收口](./523-download-orchestration-target-tests.md) | 2026-12-04 | accepted |
 
 ---
 
