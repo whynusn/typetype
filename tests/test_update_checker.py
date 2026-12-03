@@ -179,7 +179,8 @@ def test_api_failure_falls_back_to_manifest():
     assert info.source == "manifest"
     assert info.version == "0.6.0"
     assert calls[0] == GITHUB_API_URL
-    assert calls[1] == VERSION_MANIFEST_PATHS[0]
+    assert calls[1] == GITHUB_API_MIRRORS[0]  # ADR-528：无路由器时 API 镜像也被试
+    assert calls[2] == VERSION_MANIFEST_PATHS[0]
 
 
 def test_router_orders_manifest_candidates_and_records_result():
@@ -444,7 +445,13 @@ def test_manifest_primary_unreachable_falls_to_next_mirror():
     assert info.source == "manifest"
     assert info.version == "0.6.0"
     # 主清单先试、不可达后才走下一镜像；API 权威路径在最前
-    assert calls == [GITHUB_API_URL, M1_URL, M2_URL]
+    # （ADR-528：无路由器时 API 镜像在主站之后、manifest 之前被试）
+    assert calls == [
+        GITHUB_API_URL,
+        GITHUB_API_MIRRORS[0],
+        M1_URL,
+        M2_URL,
+    ]
 
 
 def test_manifest_bad_signature_on_primary_falls_to_next_mirror():
@@ -602,7 +609,11 @@ def test_manifest_urls_none_uses_defaults():
     info = checker.check_for_update()
     assert info is not None
     assert info.version == "0.9.0"
-    assert calls == [GITHUB_API_URL, VERSION_MANIFEST_PATHS[0]]
+    assert calls == [
+        GITHUB_API_URL,
+        GITHUB_API_MIRRORS[0],  # ADR-528：无路由器时 API 镜像也被试
+        VERSION_MANIFEST_PATHS[0],
+    ]
 
 
 # ---- 候选排序与路由器容错（ADR-520） ----
@@ -1099,8 +1110,8 @@ def test_get_json_client_connect_error_returns_none():
     checker = UpdateChecker(client=client, current_version="0.1.0")
 
     assert checker.check_for_update() is None
-    # API 主站 + 5 条 manifest 候选逐一尝试，均走真实 httpx 路径
-    assert client.get.call_count == 1 + len(VERSION_MANIFEST_PATHS)
+    # ADR-528：无路由器时 API 主站 + 镜像 + 5 条 manifest 候选逐一尝试，均走真实 httpx 路径
+    assert client.get.call_count == 2 + len(VERSION_MANIFEST_PATHS)
 
 
 def test_get_json_client_http_status_error_returns_none():
@@ -1113,7 +1124,7 @@ def test_get_json_client_http_status_error_returns_none():
     checker = UpdateChecker(client=client, current_version="0.1.0")
 
     assert checker.check_for_update() is None
-    assert client.get.call_count == 1 + len(VERSION_MANIFEST_PATHS)
+    assert client.get.call_count == 2 + len(VERSION_MANIFEST_PATHS)
 
 
 def test_get_json_client_invalid_json_returns_none():
@@ -1121,7 +1132,7 @@ def test_get_json_client_invalid_json_returns_none():
     checker = UpdateChecker(client=client, current_version="0.1.0")
 
     assert checker.check_for_update() is None
-    assert client.get.call_count == 1 + len(VERSION_MANIFEST_PATHS)
+    assert client.get.call_count == 2 + len(VERSION_MANIFEST_PATHS)
 
 
 def test_get_json_client_non_dict_json_returns_none():
@@ -1129,7 +1140,7 @@ def test_get_json_client_non_dict_json_returns_none():
     checker = UpdateChecker(client=client, current_version="0.1.0")
 
     assert checker.check_for_update() is None
-    assert client.get.call_count == 1 + len(VERSION_MANIFEST_PATHS)
+    assert client.get.call_count == 2 + len(VERSION_MANIFEST_PATHS)
 
 
 def test_get_json_client_happy_path_returns_release():
@@ -1391,4 +1402,145 @@ def test_manifest_malformed_signature_hex_rejected():
         update_pubkey=pubkey,
     )
 
+    assert checker.check_for_update() is None
+
+
+# ---- 无路由器 API 镜像收口（ADR-528）----
+
+
+def test_api_mirror_tried_without_router_when_main_unreachable():
+    """无路由器时主站无响应，镜像按声明顺序被试且采纳。"""
+    mirror_url = GITHUB_API_MIRRORS[0]
+    release = {"tag_name": "v0.5.0", "body": "notes", "assets": []}
+    calls = []
+
+    def fetch_json(url):
+        calls.append(url)
+        if url == mirror_url:
+            return release
+        return None
+
+    checker = UpdateChecker(fetch_json=fetch_json, current_version="0.1.0")
+
+    info = checker.check_for_update()
+
+    assert info is not None
+    assert info.version == "0.5.0"
+    assert info.source == "github_api"
+    assert info.release_notes == "notes"
+    assert calls == [GITHUB_API_URL, mirror_url]
+
+
+def test_api_mirror_tried_without_router_when_main_tag_missing():
+    """无路由器时主站返回无 tag 响应，续试镜像。"""
+    mirror_url = GITHUB_API_MIRRORS[0]
+    release = {"tag_name": "v0.5.0", "assets": []}
+    calls = []
+
+    def fetch_json(url):
+        calls.append(url)
+        if url == GITHUB_API_URL:
+            return {"assets": []}  # 无 tag_name
+        if url == mirror_url:
+            return release
+        return None
+
+    checker = UpdateChecker(fetch_json=fetch_json, current_version="0.1.0")
+
+    info = checker.check_for_update()
+
+    assert info is not None
+    assert info.version == "0.5.0"
+    assert calls == [GITHUB_API_URL, mirror_url]
+
+
+def test_api_mirror_not_tried_without_router_when_main_succeeds():
+    """无路由器时主站成功，镜像零额外请求。"""
+    release = {"tag_name": "v0.5.0", "assets": []}
+    calls = []
+
+    def fetch_json(url):
+        calls.append(url)
+        return release if url == GITHUB_API_URL else None
+
+    checker = UpdateChecker(fetch_json=fetch_json, current_version="0.1.0")
+
+    info = checker.check_for_update()
+
+    assert info is not None
+    assert info.version == "0.5.0"
+    assert calls == [GITHUB_API_URL]
+
+
+def test_api_not_newer_without_router_falls_back_to_manifest():
+    """无路由器时首候选报“不新”仍短路，镜像绝不被续试，降级 manifest 链。"""
+    private_key, pubkey = _make_keypair()
+    manifest = _make_manifest(
+        "0.6.0",
+        [{"name": ASSET_NAME, "url": DIRECT_URL, "sha256": "aa" * 32}],
+        private_key,
+    )
+    mirror_url = GITHUB_API_MIRRORS[0]
+    calls = []
+
+    def fetch_json(url):
+        calls.append(url)
+        if url == GITHUB_API_URL:
+            return {"tag_name": "v0.1.0", "assets": []}  # 与当前版相同，不新
+        if url == mirror_url:
+            return {"tag_name": "v0.7.0", "assets": []}  # 绝不该被续试
+        if url == VERSION_MANIFEST_PATHS[0]:
+            return manifest
+        return None
+
+    checker = UpdateChecker(
+        fetch_json=fetch_json,
+        current_version="0.1.0",
+        update_pubkey=pubkey,
+    )
+
+    # API 首候选报“不新”即返回 None，不续试下一候选
+    assert checker._check_github_api() is None
+    assert mirror_url not in calls
+
+    info = checker.check_for_update()
+
+    # 降级 manifest 链取 0.6.0 而非镜像的 0.7.0
+    assert info is not None
+    assert info.source == "manifest"
+    assert info.version == "0.6.0"
+
+
+def test_api_non_string_body_release_notes_empty():
+    """非字符串 body（数字 / dict / list / 缺失）一律 release_notes 为空串。"""
+    for body in (123, {"text": "x"}, ["notes"], None):
+        release = {"tag_name": "v0.5.0", "assets": []}
+        if body is not None:
+            release["body"] = body
+        checker = UpdateChecker(
+            fetch_json=lambda url, r=release: r, current_version="0.1.0"
+        )
+
+        info = checker.check_for_update()
+
+        assert info is not None
+        assert info.release_notes == ""
+
+
+def test_api_all_candidates_fail_without_router_returns_none():
+    """无路由器且主站与镜像均失败时 API 侧返回 None（manifest 显式禁用）。"""
+    calls = []
+
+    def fetch_json(url):
+        calls.append(url)
+        return None
+
+    checker = UpdateChecker(
+        fetch_json=fetch_json,
+        current_version="0.1.0",
+        manifest_urls=[],
+    )
+
+    assert checker._check_github_api() is None
+    assert calls == [GITHUB_API_URL, GITHUB_API_MIRRORS[0]]
     assert checker.check_for_update() is None

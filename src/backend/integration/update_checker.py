@@ -42,8 +42,9 @@ if TYPE_CHECKING:
 # 手动检查 + 自动检查（默认 24h）远在额度内。
 GITHUB_API_URL = "https://api.github.com/repos/whynusn/typetype/releases/latest"
 
-# GitHub API 前置镜像。该地址已在当前网络环境实测可返回 API JSON；仅作为
-# SmartRouteSelector 的显式候选，路由器仍会先按实时探测结果排序。
+# GitHub API 前置镜像。该地址已在当前网络环境实测可返回 API JSON；有路由器时
+# 作为 SmartRouteSelector 的显式候选（仍按实时探测结果排序），无路由器时按
+# 声明顺序固定启用（ADR-528：与 manifest 链 / 下载候选的无路由器回退口径一致）。
 GITHUB_API_MIRRORS = [
     (
         "https://gh-proxy.com/https://api.github.com/"
@@ -270,9 +271,12 @@ class UpdateChecker:
         return self._check_version_manifest()
 
     def _check_github_api(self) -> UpdateInfo | None:
+        # ADR-528：无路由器时 API 镜像同样按声明顺序启用（固定顺序），不再只留主站。
+        # 与 _check_version_manifest / build_download_candidates 的无路由器回退口径一致；
+        # 镜像只在主站无响应或 tag 不可用时才被试，主站成功时零额外请求。
         candidates = self._ordered_candidates(
             GITHUB_API_URL,
-            GITHUB_API_MIRRORS if self._router is not None else [],
+            GITHUB_API_MIRRORS,
         )
         for url in candidates:
             data = self._get_json_routed(url)
