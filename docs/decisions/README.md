@@ -543,6 +543,7 @@
 | 524 | [L1 规则调试脚本目标测试收口](./524-debug-rule-target-tests.md) | 2026-12-04 | accepted |
 | 525 | [字符统计同步 CLI 剩余盲区目标测试收口](./525-char-stats-sync-cli-gaps-target-tests.md) | 2026-12-04 | accepted |
 | 526 | [动态执行面门禁剩余分支盲区目标测试收口](./526-dynamic-exec-coverage-gaps-target-tests.md) | 2026-12-04 | accepted |
+| 527 | [分层门禁剩余分支盲区目标测试收口](./527-layering-coverage-gaps-target-tests.md) | 2026-12-04 | accepted |
 
 ---
 
