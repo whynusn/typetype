@@ -567,6 +567,7 @@
 | 548 | [integration/ott_rule_interpreter.py 剩余单点盲区目标测试收口（+ 三处不可达分支定性）](./548-rule-interpreter-coverage-gaps.md) | 2026-12-05 | accepted |
 | 549 | [三处近失叶模块剩余单点盲区目标测试收口](./549-src-gaps-network-gateway-dsl.md) | 2026-12-05 | accepted |
 | 550 | [两处近失模块剩余单点盲区目标测试收口](./550-src-gaps-char-stats-registry.md) | 2026-12-05 | accepted |
+| 551 | [两处近失模块剩余单点盲区目标测试收口](./551-src-gaps-session-open-library.md) | 2026-12-05 | accepted |
 
 ---
 
