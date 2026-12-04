@@ -551,6 +551,7 @@
 | 532 | [五脚本 `__main__` 接线目标测试收口](./532-main-entry-coverage.md) | 2026-12-04 | accepted |
 | 533 | [OTT 联邦纯核心剩余分支盲区目标测试收口](./533-federation-coverage-gaps.md) | 2026-12-04 | accepted |
 | 534 | [`src/` 三处 99% 模块剩余分支盲区目标测试收口](./534-src-coverage-gaps.md) | 2026-12-04 | accepted |
+| 535 | [`src/` 七处 90%+ 模块剩余单点盲区目标测试收口](./535-src-coverage-gaps2.md) | 2026-12-04 | accepted |
 
 ---
 
