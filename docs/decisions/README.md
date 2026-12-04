@@ -547,6 +547,7 @@
 | 528 | [无路由器时 API 镜像候选固定顺序启用](./528-no-router-api-mirror-fixed-order.md) | 2026-12-04 | accepted |
 | 529 | [运行时分层门禁剩余分支盲区目标测试收口](./529-runtime-guard-coverage-gaps.md) | 2026-12-04 | accepted |
 | 530 | [分发包数据清单清查剩余分支盲区目标测试收口](./530-packaging-inventory-coverage-gaps.md) | 2026-12-04 | accepted |
+| 531 | [ADR 索引生成器剩余分支盲区目标测试收口](./531-regen-index-coverage-gaps.md) | 2026-12-04 | accepted |
 
 ---
 
