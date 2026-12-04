@@ -556,6 +556,7 @@
 | 537 | [`update_checker.py` 剩余单点盲区目标测试收口（97% → 100%）](./537-update-checker-coverage-gaps.md) | 2026-12-04 | accepted |
 | 538 | [`script_safety.py` 剩余盲区目标测试收口（96% → 100%）](./538-script-safety-coverage-gaps.md) | 2026-12-04 | accepted |
 | 539 | [`typing_events.py` 剩余盲区目标测试收口（94% → 100%）](./539-typing-events-coverage-gaps.md) | 2026-12-04 | accepted |
+| 540 | [`src/` 六处 90%+ 叶模块剩余单点盲区目标测试收口](./540-src-coverage-gaps4.md) | 2026-12-04 | accepted |
 
 ---
 
