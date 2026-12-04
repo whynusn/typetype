@@ -559,6 +559,7 @@
 | 540 | [`src/` 六处 90%+ 叶模块剩余单点盲区目标测试收口](./540-src-coverage-gaps4.md) | 2026-12-04 | accepted |
 | 541 | [`src/` 五处 90%+ 叶模块剩余单点盲区目标测试收口](./541-src-coverage-gaps5.md) | 2026-12-04 | accepted |
 | 542 | [ott_sdk 四处 90%+ 叶模块剩余单点盲区目标测试收口](./542-ott-sdk-coverage-gaps.md) | 2026-12-04 | accepted |
+| 543 | [src/ 五处 90%+ 叶模块剩余单点盲区目标测试收口](./543-src-coverage-gaps5.md) | 2026-12-04 | accepted |
 
 ---
 
