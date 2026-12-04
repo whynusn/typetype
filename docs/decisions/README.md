@@ -565,6 +565,7 @@
 | 546 | [src/ 三处 90%+ 叶模块剩余单点盲区目标测试收口（+ 两处不可达分支定性）](./546-src-coverage-gaps8.md) | 2026-12-04 | accepted |
 | 547 | [src/ 五处 88%+ 近失叶模块剩余单点盲区目标测试收口（+ 两处不可达分支定性）](./547-src-coverage-gaps9.md) | 2026-12-05 | accepted |
 | 548 | [integration/ott_rule_interpreter.py 剩余单点盲区目标测试收口（+ 三处不可达分支定性）](./548-rule-interpreter-coverage-gaps.md) | 2026-12-05 | accepted |
+| 549 | [三处近失叶模块剩余单点盲区目标测试收口](./549-src-gaps-network-gateway-dsl.md) | 2026-12-05 | accepted |
 
 ---
 
