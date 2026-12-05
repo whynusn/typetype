@@ -573,6 +573,7 @@
 | 554 | [三处近失网关剩余单点盲区目标测试收口](./554-three-gateways-coverage-gaps.md) | 2026-12-05 | accepted |
 | 555 | [两处近失模块剩余单点盲区目标测试收口](./555-two-modules-coverage-gaps.md) | 2026-12-05 | accepted |
 | 556 | [两处近失模块剩余单点盲区目标测试收口](./556-container-font-setup-coverage-gaps.md) | 2026-12-05 | accepted |
+| 557 | [三处近失模块剩余单点盲区目标测试收口](./557-three-modules-coverage-gaps.md) | 2026-12-05 | accepted |
 
 ---
 
