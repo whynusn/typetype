@@ -571,6 +571,7 @@
 | 552 | [两处近失适配器剩余单点盲区目标测试收口](./552-two-adapters-coverage-gaps.md) | 2026-12-05 | accepted |
 | 553 | [两处近失适配器剩余单点盲区目标测试收口](./553-two-adapters-coverage-gaps.md) | 2026-12-05 | accepted |
 | 554 | [三处近失网关剩余单点盲区目标测试收口](./554-three-gateways-coverage-gaps.md) | 2026-12-05 | accepted |
+| 555 | [两处近失模块剩余单点盲区目标测试收口](./555-two-modules-coverage-gaps.md) | 2026-12-05 | accepted |
 
 ---
 
