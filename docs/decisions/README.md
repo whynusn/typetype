@@ -582,6 +582,7 @@
 | 563 | [score_gateway 剩余单点盲区目标测试收口](./563-score-gateway-coverage-gaps.md) | 2026-12-05 | accepted |
 | 564 | [typing_adapter 代理/属性段剩余单点盲区目标测试收口（Part 1）](./564-typing-adapter-proxy-coverage-gaps-part1.md) | 2026-12-05 | accepted |
 | 565 | [typing_adapter Qt 着色与输入处理段剩余单点盲区目标测试收口（Part 2a）](./565-typing-adapter-coloring-input-coverage-gaps-part2a.md) | 2026-12-05 | accepted |
+| 566 | [typing_adapter 完成态与载文段剩余单点盲区目标测试收口（Part 2b）](./566-typing-adapter-completion-loading-coverage-gaps-part2b.md) | 2026-12-05 | accepted |
 
 ---
 
