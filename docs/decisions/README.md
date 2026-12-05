@@ -579,6 +579,7 @@
 | 560 | [runtime_config 第三段 Part 1 剩余单点盲区目标测试收口](./560-runtime-config-segment3-part1-coverage-gaps.md) | 2026-12-05 | accepted |
 | 561 | [runtime_config 第三段 Part 2 剩余单点盲区目标测试收口](./561-runtime-config-segment3-part2-coverage-gaps.md) | 2026-12-05 | accepted |
 | 562 | [runtime_config 第三段 Part 3 剩余单点盲区目标测试收口](./562-runtime-config-segment3-part3-coverage-gaps.md) | 2026-12-05 | accepted |
+| 563 | [score_gateway 剩余单点盲区目标测试收口](./563-score-gateway-coverage-gaps.md) | 2026-12-05 | accepted |
 
 ---
 
