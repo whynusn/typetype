@@ -918,9 +918,21 @@ def _make_gated_client_cls(gate: _NetworkGate):
             self, request: real_httpx.Request, **kwargs: Any
         ) -> real_httpx.Response:
             gate.check(str(request.url))
-            # 重定向递归（_send_handling_redirects → self.send）同样经过本
-            # 覆盖点，每个跳转 hop 都重新校验 Location URL。
+            # 注意：重定向 hop 不经过本方法（见 _send_single_request
+            # 覆盖点），此处只校验首跳。
             return super().send(request, **kwargs)
+
+        def _send_single_request(
+            self, request: real_httpx.Request
+        ) -> real_httpx.Response:
+            # 每一次真实发包都在此经过（含重定向/auth 重试的每一跳）：
+            # httpx 0.28.1 的 _send_handling_redirects 直接调
+            # _send_single_request，不经过 self.send——只在 send 设卡会
+            # 漏掉跳转 hop（ADR-570 实测：follow_redirects=True 时白
+            # 名单外 Location 会被跟随）。在此再设一道卡；send 的卡
+            # 保留作快失败，两道检查幂等。
+            gate.check(str(request.url))
+            return super()._send_single_request(request)
 
     return _GatedClient
 

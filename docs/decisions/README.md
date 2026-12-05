@@ -1,4 +1,4 @@
-<!-- 状态: active | 最后验证: 2026-12-05 -->
+<!-- 状态: active | 最后验证: 2026-12-06 -->
 # 架构决策记录
 
 > 记录重要的架构决策及其上下文。每个 ADR 包含：背景、选项、决策、影响。
@@ -586,6 +586,7 @@
 | 567 | [ott_script_runner 资源限制与 Landlock 段剩余单点盲区目标测试收口（Part 1）](./567-ott-script-runner-resource-landlock-coverage-gaps-part1.md) | 2026-12-05 | accepted |
 | 568 | [ott_script_runner seccomp 段剩余单点盲区目标测试收口（Part 2）](./568-ott-script-runner-seccomp-coverage-gaps-part2.md) | 2026-12-05 | accepted |
 | 569 | [ott_script_runner 受限 builtins 与白名单导入段剩余单点盲区目标测试收口（Part 3）](./569-ott-script-runner-builtins-import-coverage-gaps-part3.md) | 2026-12-06 | accepted |
+| 570 | [ott_script_runner 凭据/配置解析与网络门控段剩余单点盲区目标测试收口（Part 4）](./570-ott-script-runner-credentials-network-gate-coverage-gaps-part4.md) | 2026-12-06 | accepted |
 
 ---
 
