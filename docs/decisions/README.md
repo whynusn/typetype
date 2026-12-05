@@ -591,6 +591,7 @@
 | 572 | [registry_adapter 剩余单点盲区目标测试收口（82%→100%）](./572-registry-adapter-coverage-gaps.md) | 2026-12-06 | accepted |
 | 573 | [bridge.py 分段一目标测试收口（构造辅助 + 联邦分段适配器 + 打字信号与成绩文本）](./573-bridge-segment1-coverage-gaps.md) | 2026-12-06 | accepted |
 | 574 | [bridge.py 分段二目标测试收口（信号连接段与各 _on_* 回调）](./574-bridge-segment2-coverage-gaps.md) | 2026-12-06 | accepted |
+| 575 | [bridge.py 分段三属性代理段目标测试收口](./575-bridge-segment3-property-proxies-coverage-gaps.md) | 2026-12-06 | accepted |
 
 ---
 
