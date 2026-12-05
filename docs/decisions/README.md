@@ -589,6 +589,7 @@
 | 570 | [ott_script_runner 凭据/配置解析与网络门控段剩余单点盲区目标测试收口（Part 4）](./570-ott-script-runner-credentials-network-gate-coverage-gaps-part4.md) | 2026-12-06 | accepted |
 | 571 | [ott_script_runner run_script/main 段剩余单点盲区目标测试收口（Part 5）](./571-ott-script-runner-run-script-main-coverage-gaps-part5.md) | 2026-12-06 | accepted |
 | 572 | [registry_adapter 剩余单点盲区目标测试收口（82%→100%）](./572-registry-adapter-coverage-gaps.md) | 2026-12-06 | accepted |
+| 573 | [bridge.py 分段一目标测试收口（构造辅助 + 联邦分段适配器 + 打字信号与成绩文本）](./573-bridge-segment1-coverage-gaps.md) | 2026-12-06 | accepted |
 
 ---
 
