@@ -574,6 +574,7 @@
 | 555 | [两处近失模块剩余单点盲区目标测试收口](./555-two-modules-coverage-gaps.md) | 2026-12-05 | accepted |
 | 556 | [两处近失模块剩余单点盲区目标测试收口](./556-container-font-setup-coverage-gaps.md) | 2026-12-05 | accepted |
 | 557 | [三处近失模块剩余单点盲区目标测试收口](./557-three-modules-coverage-gaps.md) | 2026-12-05 | accepted |
+| 558 | [runtime_config 第一段剩余单点盲区目标测试收口](./558-runtime-config-segment1-coverage-gaps.md) | 2026-12-05 | accepted |
 
 ---
 
