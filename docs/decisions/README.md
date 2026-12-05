@@ -580,6 +580,7 @@
 | 561 | [runtime_config 第三段 Part 2 剩余单点盲区目标测试收口](./561-runtime-config-segment3-part2-coverage-gaps.md) | 2026-12-05 | accepted |
 | 562 | [runtime_config 第三段 Part 3 剩余单点盲区目标测试收口](./562-runtime-config-segment3-part3-coverage-gaps.md) | 2026-12-05 | accepted |
 | 563 | [score_gateway 剩余单点盲区目标测试收口](./563-score-gateway-coverage-gaps.md) | 2026-12-05 | accepted |
+| 564 | [typing_adapter 代理/属性段剩余单点盲区目标测试收口（Part 1）](./564-typing-adapter-proxy-coverage-gaps-part1.md) | 2026-12-05 | accepted |
 
 ---
 
