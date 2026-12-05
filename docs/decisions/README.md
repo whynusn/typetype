@@ -584,6 +584,7 @@
 | 565 | [typing_adapter Qt 着色与输入处理段剩余单点盲区目标测试收口（Part 2a）](./565-typing-adapter-coloring-input-coverage-gaps-part2a.md) | 2026-12-05 | accepted |
 | 566 | [typing_adapter 完成态与载文段剩余单点盲区目标测试收口（Part 2b）](./566-typing-adapter-completion-loading-coverage-gaps-part2b.md) | 2026-12-05 | accepted |
 | 567 | [ott_script_runner 资源限制与 Landlock 段剩余单点盲区目标测试收口（Part 1）](./567-ott-script-runner-resource-landlock-coverage-gaps-part1.md) | 2026-12-05 | accepted |
+| 568 | [ott_script_runner seccomp 段剩余单点盲区目标测试收口（Part 2）](./568-ott-script-runner-seccomp-coverage-gaps-part2.md) | 2026-12-05 | accepted |
 
 ---
 
