@@ -1,4 +1,4 @@
-<!-- 状态: active | 最后验证: 2026-12-06 -->
+<!-- 状态: active | 最后验证: 2026-12-07 -->
 # 架构决策记录
 
 > 记录重要的架构决策及其上下文。每个 ADR 包含：背景、选项、决策、影响。
@@ -608,6 +608,7 @@
 | 589 | [ott_repo_manifest.py 剩余单点盲区目标测试收口](./589-ott-repo-manifest-coverage-gaps.md) | 2026-12-06 | accepted |
 | 590 | [local_article_adapter.py 剩余单点盲区目标测试收口](./590-local-article-adapter-coverage-gaps.md) | 2026-12-06 | accepted |
 | 591 | [ott_script_client.py 剩余单点盲区目标测试收口](./591-ott-script-client-coverage-gaps.md) | 2026-12-06 | accepted |
+| 592 | [hub_client.py 剩余单点盲区目标测试收口](./592-hub-client-coverage-gaps.md) | 2026-12-06 | accepted |
 
 ---
 
