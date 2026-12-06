@@ -609,6 +609,7 @@
 | 590 | [local_article_adapter.py 剩余单点盲区目标测试收口](./590-local-article-adapter-coverage-gaps.md) | 2026-12-06 | accepted |
 | 591 | [ott_script_client.py 剩余单点盲区目标测试收口](./591-ott-script-client-coverage-gaps.md) | 2026-12-06 | accepted |
 | 592 | [hub_client.py 剩余单点盲区目标测试收口](./592-hub-client-coverage-gaps.md) | 2026-12-06 | accepted |
+| 593 | [trainer_adapter.py 剩余单点盲区目标测试收口](./593-trainer-adapter-coverage-gaps.md) | 2026-12-07 | accepted |
 
 ---
 
