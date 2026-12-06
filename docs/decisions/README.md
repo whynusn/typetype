@@ -605,6 +605,7 @@
 | 586 | [ott_cached_fetcher.py 剩余单点盲区目标测试收口](./586-ott-cached-fetcher-coverage-gaps.md) | 2026-12-06 | accepted |
 | 587 | [global_key_listener.py 剩余单点盲区目标测试收口](./587-global-key-listener-coverage-gaps.md) | 2026-12-06 | accepted |
 | 588 | [ott_federation_provider.py 剩余单点盲区目标测试收口](./588-ott-federation-provider-coverage-gaps.md) | 2026-12-06 | accepted |
+| 589 | [ott_repo_manifest.py 剩余单点盲区目标测试收口](./589-ott-repo-manifest-coverage-gaps.md) | 2026-12-06 | accepted |
 
 ---
 
