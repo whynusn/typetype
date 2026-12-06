@@ -610,6 +610,7 @@
 | 591 | [ott_script_client.py 剩余单点盲区目标测试收口](./591-ott-script-client-coverage-gaps.md) | 2026-12-06 | accepted |
 | 592 | [hub_client.py 剩余单点盲区目标测试收口](./592-hub-client-coverage-gaps.md) | 2026-12-06 | accepted |
 | 593 | [trainer_adapter.py 剩余单点盲区目标测试收口](./593-trainer-adapter-coverage-gaps.md) | 2026-12-07 | accepted |
+| 594 | [mac_key_listener.py 剩余单点盲区目标测试收口](./594-mac-key-listener-coverage-gaps.md) | 2026-12-07 | accepted |
 
 ---
 
