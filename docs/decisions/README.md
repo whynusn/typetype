@@ -601,6 +601,7 @@
 | 582 | [bridge.py 分段十字提示 / 随机 / 剪贴板 Slot 段目标测试收口](./582-bridge-segment10-ziti-shuffle-clipboard-coverage-gaps.md) | 2026-12-06 | accepted |
 | 583 | [bridge.py 分段十一分片执行 / 进度 Slot 段目标测试收口](./583-bridge-segment11-slice-execution-progress-coverage-gaps.md) | 2026-12-06 | accepted |
 | 584 | [bridge.py 分段十二上分片条件 / 开关 / 联邦订阅 Slot 段目标测试收口](./584-bridge-segment12a-slice-criteria-switches-federation-coverage-gaps.md) | 2026-12-06 | accepted |
+| 585 | [bridge.py 分段十二下（文件末尾）剩余单点盲区目标测试收口](./585-bridge-segment12b-tail-coverage-gaps.md) | 2026-12-06 | accepted |
 
 ---
 
