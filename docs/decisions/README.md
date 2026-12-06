@@ -594,6 +594,7 @@
 | 575 | [bridge.py 分段三属性代理段目标测试收口](./575-bridge-segment3-property-proxies-coverage-gaps.md) | 2026-12-06 | accepted |
 | 576 | [bridge.py 分段四 Slot 段目标测试收口](./576-bridge-segment4-slot-coverage-gaps.md) | 2026-12-06 | accepted |
 | 577 | [bridge.py 分段五薄弱字 + 快照 Slot 段目标测试收口](./577-bridge-segment5-weakchars-snapshot-coverage-gaps.md) | 2026-12-06 | accepted |
+| 578 | [bridge.py 分段六字符统计报告 / 按日 Slot 段目标测试收口](./578-bridge-segment6-report-daily-coverage-gaps.md) | 2026-12-06 | accepted |
 
 ---
 
