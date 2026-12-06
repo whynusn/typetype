@@ -612,6 +612,7 @@
 | 593 | [trainer_adapter.py 剩余单点盲区目标测试收口](./593-trainer-adapter-coverage-gaps.md) | 2026-12-07 | accepted |
 | 594 | [mac_key_listener.py 剩余单点盲区目标测试收口](./594-mac-key-listener-coverage-gaps.md) | 2026-12-07 | accepted |
 | 595 | [file_local_article_repository.py 剩余单点盲区目标测试收口](./595-file-local-article-repository-coverage-gaps.md) | 2026-12-07 | accepted |
+| 596 | [regex_worker.py 剩余单点盲区目标测试收口](./596-regex-worker-coverage-gaps.md) | 2026-12-07 | accepted |
 
 ---
 
