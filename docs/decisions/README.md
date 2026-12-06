@@ -599,6 +599,7 @@
 | 580 | [bridge.py 分段八本地 / 联邦载文 Slot 段目标测试收口](./580-bridge-segment8-local-federated-text-loading-coverage-gaps.md) | 2026-12-06 | accepted |
 | 581 | [bridge.py 分段九本地长文 / 练单器 Slot 段目标测试收口](./581-bridge-segment9-local-article-trainer-coverage-gaps.md) | 2026-12-06 | accepted |
 | 582 | [bridge.py 分段十字提示 / 随机 / 剪贴板 Slot 段目标测试收口](./582-bridge-segment10-ziti-shuffle-clipboard-coverage-gaps.md) | 2026-12-06 | accepted |
+| 583 | [bridge.py 分段十一分片执行 / 进度 Slot 段目标测试收口](./583-bridge-segment11-slice-execution-progress-coverage-gaps.md) | 2026-12-06 | accepted |
 
 ---
 
