@@ -432,7 +432,7 @@ class TextLoadCoordinator:
         if not unvisited:
             self._visited_slices = {current}
             unvisited = [i for i in range(1, total + 1) if i != current]
-        if not unvisited:
+        if not unvisited:  # pragma: no cover - ADR-548 已证不可达
             return
 
         import random

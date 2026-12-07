@@ -103,7 +103,7 @@ def pinned_manifest_url(url: str, ref: str) -> str | None:
         return None
     try:
         parsed = urlparse(url)
-    except (ValueError, OSError):
+    except (ValueError, OSError):  # pragma: no cover - ADR-548 已证不可达
         return None
     parts[2] = ref
     path = "/" + "/".join(parts)

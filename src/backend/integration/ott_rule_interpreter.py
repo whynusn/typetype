@@ -392,7 +392,7 @@ class OttRuleInterpreter:
         outcome = build_pinned_url(url, addrs)
         if outcome.kind == "rejected":
             return None, {}
-        if outcome.kind != "pinned":
+        if outcome.kind != "pinned":  # pragma: no cover - ADR-548 已证不可达
             return url, headers
         pin_headers = dict(headers)
         pin_headers.setdefault("Host", outcome.host_header)

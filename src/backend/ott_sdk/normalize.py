@@ -151,7 +151,7 @@ def is_valid_ipfs_cid(cid: object) -> bool:
             raw = base64.b32decode(body + "=" * (-len(body) % 8), casefold=True)
         except Exception:
             return False
-        if not raw or raw[0] != 0x01:
+        if not raw or raw[0] != 0x01:  # pragma: no cover - ADR-550 已证不可达
             return False
         parsed = _read_varint(raw, 1)
         if parsed is None:

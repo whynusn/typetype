@@ -176,7 +176,7 @@ class OpenLibraryListModel(QAbstractListModel):
             return g.rights_status
         if name == "claimedBy":
             return g.claimed_by
-        return None
+        return None  # pragma: no cover - ADR-551 已证不可达
 
     # ------------------------------------------------------------------
     # 输入

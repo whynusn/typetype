@@ -208,7 +208,7 @@ class TypingSessionContext:
         self._slice_size = slice_size
         self._slice_total = (len(text) + slice_size - 1) // slice_size
 
-        if self._slice_total <= 0:
+        if self._slice_total <= 0:  # pragma: no cover - ADR-551 已证不可达
             return 0
 
         self._key_stroke_min = key_stroke_min

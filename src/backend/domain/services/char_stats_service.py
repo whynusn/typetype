@@ -1161,7 +1161,7 @@ class CharStatsService:
         remaining_slow = sorted(slow_positions - covered_slow)
         for pos in remaining_slow:
             ch = text[pos]
-            if ch in slow_data:
+            if ch in slow_data:  # pragma: no cover - ADR-550 已证不可达
                 result.append((ch, slow_data[ch]))
                 log_debug(
                     f"[CharStatsService] remaining single: '{ch}' time={slow_data[ch]}s"

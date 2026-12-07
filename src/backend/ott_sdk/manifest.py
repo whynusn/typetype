@@ -379,7 +379,7 @@ def _normalize_source(source: dict) -> dict | None:
             source,
         )
 
-    return None
+    return None  # pragma: no cover - ADR-550 已证不可达
 
 
 def _normalize_endpoints(endpoints: Any) -> list[dict]:

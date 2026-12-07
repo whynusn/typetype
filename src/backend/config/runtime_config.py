@@ -7,7 +7,7 @@ from typing import Any, ClassVar
 
 try:
     import fcntl
-except ImportError:
+except ImportError:  # pragma: no cover - Windows 平台分支，见 ADR-558
     fcntl = None  # Windows 无 fcntl，lockf 在 _save_to_file 中静默降级
 
 from ..ott_sdk.normalize import is_valid_ipfs_cid
