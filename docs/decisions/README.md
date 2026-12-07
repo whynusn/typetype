@@ -626,6 +626,7 @@
 | 607 | [ott_client.py 剩余单点盲区目标测试收口](./607-ott-client-coverage-gaps.md) | 2026-12-07 | accepted |
 | 608 | [ziti_adapter.py 剩余单点盲区目标测试收口](./608-ziti-adapter-coverage-gaps.md) | 2026-12-07 | accepted |
 | 609 | [logger.py 剩余单点盲区目标测试收口](./609-logger-coverage-gaps.md) | 2026-12-07 | accepted |
+| 610 | [char_stat.py 与 char_daily_stat.py 剩余单点盲区目标测试收口](./610-char-stats-entities-coverage-gaps.md) | 2026-12-07 | accepted |
 
 ---
 
