@@ -618,6 +618,7 @@
 | 599 | [source_status_store.py 剩余单点盲区目标测试收口](./599-source-status-store-coverage-gaps.md) | 2026-12-07 | accepted |
 | 600 | [secure_storage.py 剩余单点盲区目标测试收口](./600-secure-storage-coverage-gaps.md) | 2026-12-07 | accepted |
 | 601 | [api_client.py 剩余单点盲区目标测试收口](./601-api-client-coverage-gaps.md) | 2026-12-07 | accepted |
+| 602 | [smart_router.py 剩余单点盲区目标测试收口](./602-smart-router-coverage-gaps.md) | 2026-12-07 | accepted |
 
 ---
 
