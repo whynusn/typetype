@@ -616,6 +616,7 @@
 | 597 | [wenlai_provider.py 剩余单点盲区目标测试收口](./597-wenlai-provider-coverage-gaps.md) | 2026-12-07 | accepted |
 | 598 | [file_font_repository.py 剩余单点盲区目标测试收口](./598-file-font-repository-coverage-gaps.md) | 2026-12-07 | accepted |
 | 599 | [source_status_store.py 剩余单点盲区目标测试收口](./599-source-status-store-coverage-gaps.md) | 2026-12-07 | accepted |
+| 600 | [secure_storage.py 剩余单点盲区目标测试收口](./600-secure-storage-coverage-gaps.md) | 2026-12-07 | accepted |
 
 ---
 
