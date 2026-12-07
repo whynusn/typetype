@@ -1,4 +1,4 @@
-<!-- 状态: active | 最后验证: 2026-12-07 -->
+<!-- 状态: active | 最后验证: 2026-12-08 -->
 # 架构决策记录
 
 > 记录重要的架构决策及其上下文。每个 ADR 包含：背景、选项、决策、影响。
@@ -632,6 +632,7 @@
 | 613 | [src/ 剩余 9 处已证不可达/平台分支 pragma 收口 + 行为锁定测试](./613-src-pragma-unreachable-coverage-gaps.md) | 2026-12-07 | accepted |
 | 614 | [mock bridge 生成链目标测试收口](./614-mock-bridge-chain-coverage-gaps.md) | 2026-12-07 | accepted |
 | 615 | [ui_probe 四小文件目标测试收口](./615-ui-probe-small-files-coverage-gaps.md) | 2026-12-07 | accepted |
+| 616 | [fixtures.py + message_capture.py 目标测试收口](./616-fixtures-message-capture-coverage-gaps.md) | 2026-12-07 | accepted |
 
 ---
 
