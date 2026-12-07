@@ -145,7 +145,10 @@ def test_utf16_index_points_exact(tmp_path):
     """U1：UTF-16 文件——建索引精确（含 BOM 扣除；不走取片）。
 
     检测器判为 utf_16；_read_segment_from_file 另有中途 seek 的 BOM 崩溃
-    （既有局限，见 ADR），本轮只锁建索引一侧：(10000, 20000)。
+    （既有局限，见 ADR），本轮只锁建索引一侧：(10000, 20002)。
+    ADR-605 纠正：ADR-604 本轮初版断言 (10000, 20000) 为错值——首块解码
+    文本的字节跨度自流首 BOM（2 字节）之后起，旧公式漏补该偏移；
+    正确值 = 2（BOM）+ 10000 字 × 2 字节 = 20002。
     """
     text = _SENT * 500
     p = tmp_path / "u16.txt"
@@ -153,15 +156,16 @@ def test_utf16_index_points_exact(tmp_path):
     provider = FileSegmentProvider(str(p), small_file_threshold=100)
     assert provider._detect_encoding() == "utf_16"
     provider._ensure_loaded()
-    assert provider._index == [(0, 0), (10000, 20000)]
+    assert provider._index == [(0, 0), (10000, 20002)]
 
 
 # ------------------------------------------------------------ V：索引缓存版本
-def test_save_index_cache_writes_version_2(tmp_path, monkeypatch):
-    """V1：新缓存带 version=2。"""
+def test_save_index_cache_writes_version_3(tmp_path, monkeypatch):
+    """V1：新缓存带 version=3（ADR-605 升版：v2 存的首块 BOM 文件索引点
+    偏小 bom_len 字节，见 ADR-605；旧版一律拒载重建）。"""
     _, _, cache_file = _seed_cache_v2(tmp_path, monkeypatch)
     data = json.loads(cache_file.read_text(encoding="utf-8"))
-    assert data["version"] == 2
+    assert data["version"] == 3
 
 
 def test_load_index_cache_rejects_legacy_format(tmp_path, monkeypatch):

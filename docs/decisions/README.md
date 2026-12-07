@@ -621,6 +621,7 @@
 | 602 | [smart_router.py 剩余单点盲区目标测试收口](./602-smart-router-coverage-gaps.md) | 2026-12-07 | accepted |
 | 603 | [file_segment_provider.py 剩余单点盲区目标测试收口](./603-file-segment-provider-coverage-gaps.md) | 2026-12-07 | accepted |
 | 604 | [修复 file_segment_provider.py 混合宽度索引估计漂移](./604-file-segment-provider-mixed-width-drift.md) | 2026-12-07 | accepted |
+| 605 | [修复 file_segment_provider.py UTF-16/32 大文件取片崩溃与首块 BOM 索引偏移](./605-file-segment-provider-utf16-midstream-decode.md) | 2026-12-07 | accepted |
 
 ---
 
