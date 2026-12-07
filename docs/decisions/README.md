@@ -630,6 +630,7 @@
 | 611 | [qt_async_executor.py / noop_char_stats_repository.py / load_trainer_segment_usecase.py 剩余单点盲区目标测试收口](./611-three-files-coverage-gaps.md) | 2026-12-07 | accepted |
 | 612 | [exception_handler.py 死分支修复 + text_load_worker.py 剩余单点盲区目标测试收口](./612-exception-handler-text-load-worker-coverage-gaps.md) | 2026-12-07 | accepted |
 | 613 | [src/ 剩余 9 处已证不可达/平台分支 pragma 收口 + 行为锁定测试](./613-src-pragma-unreachable-coverage-gaps.md) | 2026-12-07 | accepted |
+| 614 | [mock bridge 生成链目标测试收口](./614-mock-bridge-chain-coverage-gaps.md) | 2026-12-07 | accepted |
 
 ---
 
