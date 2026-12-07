@@ -638,6 +638,7 @@
 | 619 | [loader.py 目标测试收口](./619-loader-coverage-gaps.md) | 2026-12-08 | accepted |
 | 620 | [snapshot.py 目标测试收口](./620-snapshot-coverage-gaps.md) | 2026-12-08 | accepted |
 | 621 | [smoke.py 目标测试收口](./621-smoke-coverage-gaps.md) | 2026-12-08 | accepted |
+| 622 | [suite.py 目标测试收口](./622-suite-coverage-gaps.md) | 2026-12-08 | accepted |
 
 ---
 
