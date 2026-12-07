@@ -34,9 +34,9 @@ class GlobalExceptionHandler:
     @staticmethod
     def handle(exc: Exception) -> str:
         """将异常转换为用户可读消息。"""
+        if isinstance(exc, NetworkHttpStatusError):
+            return f"服务器状态异常({exc.status_code})"
         msg = _EXCEPTION_MESSAGE_MAP.get(type(exc))
         if msg is not None:
-            if isinstance(exc, NetworkHttpStatusError):
-                return f"服务器状态异常({exc.status_code})"
             return msg
         return str(exc)
