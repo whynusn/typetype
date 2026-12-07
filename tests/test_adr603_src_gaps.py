@@ -125,17 +125,17 @@ def test_build_index_records_interval_points_across_chunks(tmp_path):
 def test_build_index_mixed_width_records_interval_point(tmp_path):
     # 自然混合文本：两 venv 下 charset_normalizer 均判为 UTF-8（“a”*10000 +
     # “测”*2000 的合成文本在新版检测器下会被误判为 cp869，见 ADR 已知局限）。
-    # 估计式按块内均匀密度换算字节偏移：12000 字/26000 字节，10000 字处
-    # 估计 21666，真实字节偏移 21674——混合宽度下估计值恒有漂移（ADR
-    # 已知局限，另立修复轮次）；此处只锁定估计式当前输出与取片路径。
+    # ADR-604 起索引点字节偏移精确换算：12000 字/26000 字节，10000 字处
+    # 真实字节偏移 21670（= len(text[:10000].encode("utf-8"))；ADR-603
+    # 正文误写的 21674 已由 ADR-604 纠正），索引点之后取片内容精确。
     sent = "这是中文句子，带数字123和English单词。"
     text = sent * 500  # 12000 字
     p = _write(tmp_path, "mix.txt", text)
     provider = FileSegmentProvider(str(p), small_file_threshold=100)
     assert provider.get_segment(0, 5) == text[:5]
-    assert provider._index == [(0, 0), (10000, 21666)]
+    assert provider._index == [(0, 0), (10000, 21670)]
     # start 恰在索引点上时二分用 1 元组键取到前一点，从文件头跳过，
-    # 内容正确；严格大于索引点的 start 会受估计漂移影响（见 ADR）。
+    # 内容正确；严格大于索引点的 start 亦精确（ADR-604 修复估计漂移）。
     assert provider.get_segment(10000, 5) == text[10000:10005]
 
 
