@@ -631,6 +631,7 @@
 | 612 | [exception_handler.py 死分支修复 + text_load_worker.py 剩余单点盲区目标测试收口](./612-exception-handler-text-load-worker-coverage-gaps.md) | 2026-12-07 | accepted |
 | 613 | [src/ 剩余 9 处已证不可达/平台分支 pragma 收口 + 行为锁定测试](./613-src-pragma-unreachable-coverage-gaps.md) | 2026-12-07 | accepted |
 | 614 | [mock bridge 生成链目标测试收口](./614-mock-bridge-chain-coverage-gaps.md) | 2026-12-07 | accepted |
+| 615 | [ui_probe 四小文件目标测试收口](./615-ui-probe-small-files-coverage-gaps.md) | 2026-12-07 | accepted |
 
 ---
 
