@@ -635,6 +635,7 @@
 | 616 | [fixtures.py + message_capture.py 目标测试收口](./616-fixtures-message-capture-coverage-gaps.md) | 2026-12-07 | accepted |
 | 617 | [selector.py 目标测试收口](./617-selector-coverage-gaps.md) | 2026-12-08 | accepted |
 | 618 | [interact.py 目标测试收口](./618-interact-coverage-gaps.md) | 2026-12-08 | accepted |
+| 619 | [loader.py 目标测试收口](./619-loader-coverage-gaps.md) | 2026-12-08 | accepted |
 
 ---
 
