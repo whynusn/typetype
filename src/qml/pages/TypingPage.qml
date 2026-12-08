@@ -354,7 +354,7 @@ Item {
     }
 
     // 工具栏请求转发（见 TypingToolRequests.qml）：以 ToolLine 为
-    // target 的六路请求转发整体迁入组件，页面只做信号动作执行，
+    // target 的五路请求转发整体迁入组件，页面只做信号动作执行，
     // 不直写转发接线；转发开关以 typingPage.active 供给（页面非
     // 活跃时不转发，与原 Connections 的 enabled 守卫等价）。
     // ToolLine 的 requestAiText 从未进过原 Connections，仍由实例
@@ -370,7 +370,6 @@ Item {
         }
         onWenlaiRequested: typingSegmentNavigator.requestRandom(appBridge ? appBridge.wenlaiLoading : false)
         onRetypeRequested: typingPaneTextHandler.handleRetypeRequest(upperPane.text)
-        onSliceConfigRequested: typingHubNavigator.openSliceConfig()
         onSendTextRequested: {
             if (!appBridge || !upperPane) return;
             var text = upperPane.text;

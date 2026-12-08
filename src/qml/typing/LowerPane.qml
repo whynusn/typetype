@@ -8,8 +8,6 @@ QQC.Pane {
     property alias text: textArea.text
     property alias fontSize: textArea.font.pixelSize
     property alias fontFamily: textArea.font.family
-    property alias isFocus: textArea.activeFocus
-    //property alias textReadOnly: textArea.readOnly
 
     // 记录上一次的文本长度，用于计算增量
     property string lastText: ""

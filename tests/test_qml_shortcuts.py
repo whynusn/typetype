@@ -263,7 +263,7 @@ def test_tool_line_has_no_load_text_button():
     tool_line = PROJECT_ROOT / "src/qml/typing/ToolLine.qml"
     tl = tool_line.read_text(encoding="utf-8")
     assert "载文[F2]" not in tl
-    assert "requestOpenSliceConfig" in tl  # signal still kept
+    assert "requestOpenSliceConfig" not in tl  # ADR-645: 发射按钮已删，死信号移除
 
 
 def test_typing_end_copies_score_without_opening_end_dialog():

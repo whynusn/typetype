@@ -103,8 +103,8 @@ def test_page_instances_call_sites_and_no_residual_functions():
     assert "id: typingHubNavigator" in page
     assert "TypingSliceStatus {" in page
     assert "id: typingSliceStatus" in page
-    # 分片配置跳转调用点：工具栏请求 1、快捷键请求 1
-    assert page.count("typingHubNavigator.openSliceConfig()") == 2
+    # 分片配置跳转调用点：只剩快捷键请求 1（工具栏一路从未发射，ADR-645 移除）
+    assert page.count("typingHubNavigator.openSliceConfig()") == 1
     # 成对同步调用点：分片模式变化 1、页面激活恢复 1；两处均从
     # appBridge 取值后传入，状态信号到达时只改状态文本
     assert page.count("typingSliceStatus.sync(") == 2

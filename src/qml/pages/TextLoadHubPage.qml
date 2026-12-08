@@ -56,7 +56,6 @@ FluentPage {
     property string errorMessage: ""
     property bool sliceModeChecked: true
     property bool hasProgress: false
-    property bool catalogLoading: false  // 目录加载状态
     property var federatedEntries: []    // 联邦聚合的条目（所有 repo 的条目）
     property string reposEntriesError: ""  // 开源文库条目加载错误（喂给 RepoEntriesPanel.errorText）
     property string localListError: ""     // 本地文库列表加载错误（喂给 TextSourceListPanel.errorText）

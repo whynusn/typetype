@@ -1,7 +1,7 @@
 """跟打页字帖提示与工具栏请求转发组件化接口测试（Phase 4-part13）。
 
 无需 Qt 的静态接口交叉检查：TypingZitiHint 的字帖刷新与
-TypingToolRequests 的六路工具栏请求转发，必须与 TypingPage.qml
+TypingToolRequests 的五路工具栏请求转发，必须与 TypingPage.qml
 的实例与全部调用点一一对应；两组件不得直引 appBridge /
 upperPane / typingPage（接口契约：刷新输入与转发动作一律由
 调用方供给，见 ADR-072 至 083 惯例）。
@@ -71,7 +71,7 @@ def test_ziti_hint_keeps_refresh_guard_and_char_extraction():
         assert forbidden not in code, f"component references {forbidden}"
 
 
-def test_tool_requests_forwards_all_six_tool_line_signals():
+def test_tool_requests_forwards_all_five_tool_line_signals():
     source = _read(TOOL)
     assert "property Item toolLine: null" in source
     assert "property bool active: false" in source
@@ -80,7 +80,6 @@ def test_tool_requests_forwards_all_six_tool_line_signals():
         "clipboardLoadRequested",
         "wenlaiRequested",
         "retypeRequested",
-        "sliceConfigRequested",
         "sendTextRequested",
     ):
         assert f"signal {signal}" in source
@@ -92,7 +91,6 @@ def test_tool_requests_forwards_all_six_tool_line_signals():
         ("onRequestLoadTextFromClipboard", "clipboardLoadRequested"),
         ("onRequestLoadWenlai", "wenlaiRequested"),
         ("onRequestRetype", "retypeRequested"),
-        ("onRequestOpenSliceConfig", "sliceConfigRequested"),
         ("onRequestSendText", "sendTextRequested"),
     ):
         assert f"function {handler}()" in source
@@ -136,14 +134,13 @@ def test_page_instances_call_sites_and_no_residual_logic():
     # 布局内再以 hintText 转给 ZitiHintBar（见主布局测试）。
     assert "zitiHintText: typingZitiHint.currentHint" in page
     assert "typingZitiHint.currentHint.length > 0" in page
-    # 工具栏六路动作接线一一对应（原 Connections 体逐字搬运）
+    # 工具栏五路动作接线一一对应（原 Connections 体逐字搬运）
     for handler in (
         "onShuffleRequested: appBridge.requestShuffle()",
         "onClipboardLoadRequested:",
         "appBridge.loadTextFromClipboard();",
         "onWenlaiRequested: typingSegmentNavigator.requestRandom(",
         "onRetypeRequested: typingPaneTextHandler.handleRetypeRequest(upperPane.text)",
-        "onSliceConfigRequested: typingHubNavigator.openSliceConfig()",
         "onSendTextRequested:",
         "typingShareFormatter.buildSendText(",
         "appBridge.copyToClipboard(output)",

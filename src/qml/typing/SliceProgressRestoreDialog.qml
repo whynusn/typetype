@@ -19,7 +19,6 @@ Dialog {
     property var progressInfo: ({})
     signal startFresh()
     signal restoreAccepted()
-    signal restoreRejected()
 
     function advanceModeText(mode) {
         if (mode === "random") return qsTr("随机下一段");
@@ -199,7 +198,6 @@ Dialog {
         }
         onRejected: {
             root.close();
-            root.restoreRejected();
         }
     }
 }

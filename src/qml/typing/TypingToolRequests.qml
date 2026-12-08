@@ -1,18 +1,18 @@
 // TypingToolRequests.qml — 跟打页工具栏请求转发子系统（Phase 4-part13）
 // 从 TypingPage.qml 抽出：页面最后一处以 ToolLine 为 target 的
-// Connections（六路工具栏请求转发）整体迁入，行为逐字保留。组件
+// Connections（工具栏请求转发）整体迁入，行为逐字保留。组件
 // 不直接碰 appBridge / upperPane / typingPage，一律发信号，由
 // TypingPage 接信号后执行（与 TypingSegmentNavigator 等 typing 组件
 // 不直引业务对象的惯例一致）。
 //
-// 转发与原内联实现一一对应（六路信号，顺序与原 Connections 内一致）：
+// 转发与原内联实现一一对应（五路信号，顺序与原 Connections 内一致；
+// 原 requestOpenSliceConfig 一路的发射按钮已删、信号从未发射，ADR-645 移除）：
 //   requestShuffle -> shuffleRequested（原体无守卫，接线原样执行）；
 //   requestLoadTextFromClipboard -> clipboardLoadRequested（原体无守卫）；
 //   requestLoadWenlai -> wenlaiRequested（接线调分片导航触发，
 //     wenlaiLoading 判定输入仍由接线方从 appBridge 供给）；
 //   requestRetype -> retypeRequested（接线调 pane 文本重打，文本仍由
 //     接线方从 upperPane 供给）；
-//   requestOpenSliceConfig -> sliceConfigRequested（接线调分片配置跳转）；
 //   requestSendText -> sendTextRequested（接线仍走 TypingShareFormatter
 //     组装、复制到剪贴板与成功通知，原空文本守卫与复制通知不变）。
 // 守卫与原 Connections 一致：内部 Connections 的 enabled 绑组件的
@@ -33,12 +33,11 @@ Item {
     // 转发开关：页面以 typingPage.active 供给，页面非活跃时不转发。
     property bool active: false
 
-    // 六路转发信号（见文件头与原 Connections 的对应关系）。
+    // 五路转发信号（见文件头与原 Connections 的对应关系）。
     signal shuffleRequested
     signal clipboardLoadRequested
     signal wenlaiRequested
     signal retypeRequested
-    signal sliceConfigRequested
     signal sendTextRequested
 
     Connections {
@@ -59,10 +58,6 @@ Item {
 
         function onRequestRetype() {
             root.retypeRequested();
-        }
-
-        function onRequestOpenSliceConfig() {
-            root.sliceConfigRequested();
         }
 
         function onRequestSendText() {

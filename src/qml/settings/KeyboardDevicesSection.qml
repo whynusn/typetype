@@ -230,10 +230,8 @@ ColumnLayout {
                         delegate: Rectangle {
                             id: devDlgDelegate
                             property int devIndex: index
-                            property string devPath: model.path
                             property string devName: model.name
                             property string devType: model.type
-                            property bool devIsKeyboard: model.is_keyboard
                             property bool devSelected: model.selected
                             property bool devActive: model.active
 
