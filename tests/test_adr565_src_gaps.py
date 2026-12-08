@@ -363,60 +363,24 @@ def test_sync_penalized_speed_without_service_sync_still_emits_signals():
 
 
 # ---------------------------------------------------------------------------
-# F. _emit_typing_signals 变化分支
+# F. _emit_typing_signals 活信号（ADR-642：backspace/correction
+#    死信号已删，计数本身仍进 score_data）
 # ---------------------------------------------------------------------------
 
 
-def test_emit_typing_signals_backspace_change_emits_once():
+def test_emit_typing_signals_after_backspace_correction_still_emits_live():
     adapter, service = _make_started_adapter()
-    fired: list[int] = []
-    adapter.backspaceChanged.connect(lambda: fired.append(1))
-
-    service.accumulate_backspace()
-    adapter._emit_typing_signals()
-    assert fired == [1]
-    adapter._emit_typing_signals()  # 缓存已同步，不再发射
-    assert fired == [1]
-
-
-def test_emit_typing_signals_correction_change_emits_once():
-    adapter, service = _make_started_adapter()
-    fired: list[int] = []
-    adapter.correctionChanged.connect(lambda: fired.append(1))
-
-    service.accumulate_correction()
-    adapter._emit_typing_signals()
-    assert fired == [1]
-    adapter._emit_typing_signals()
-    assert fired == [1]
-
-
-def test_emit_typing_signals_no_change_emits_neither():
-    adapter, _service = _make_started_adapter()
-    backspace_fired: list[int] = []
-    correction_fired: list[int] = []
-    adapter.backspaceChanged.connect(lambda: backspace_fired.append(1))
-    adapter.correctionChanged.connect(lambda: correction_fired.append(1))
-
-    adapter._emit_typing_signals()
-
-    assert backspace_fired == []
-    assert correction_fired == []
-
-
-def test_emit_typing_signals_both_changed_emits_both():
-    adapter, service = _make_started_adapter()
-    backspace_fired: list[int] = []
-    correction_fired: list[int] = []
-    adapter.backspaceChanged.connect(lambda: backspace_fired.append(1))
-    adapter.correctionChanged.connect(lambda: correction_fired.append(1))
+    fired: list[str] = []
+    adapter.charNumChanged.connect(lambda: fired.append("charNum"))
+    adapter.keyAccuracyChanged.connect(lambda: fired.append("keyAccuracy"))
 
     service.accumulate_backspace()
     service.accumulate_correction()
     adapter._emit_typing_signals()
 
-    assert backspace_fired == [1]
-    assert correction_fired == [1]
+    assert service.score_data.backspace_count == 1
+    assert service.score_data.correction_count == 1
+    assert fired == ["charNum", "keyAccuracy"]
 
 
 # ---------------------------------------------------------------------------
@@ -539,7 +503,7 @@ def test_handle_correction_not_started_is_noop():
 def test_handle_correction_started_counts_and_emits():
     adapter, service = _make_started_adapter()
     fired: list[int] = []
-    adapter.correctionChanged.connect(lambda: fired.append(1))
+    adapter.keyStrokeChanged.connect(lambda: fired.append(1))
 
     adapter.handleCorrection()
 

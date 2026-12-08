@@ -185,9 +185,6 @@ def test_stale_worker_finished_is_ignored_while_new_request_loading():
     """
     adapter, _, load_text_usecase = _build_text_adapter()
     _plan(load_text_usecase)
-    states: list[bool] = []
-    adapter.textLoadingChanged.connect(lambda: states.append(adapter.text_loading))
-
     adapter.requestLoadText("local")
     stale_worker = adapter._thread_pool.started_workers[0]
     adapter.clear_active()
@@ -196,7 +193,6 @@ def test_stale_worker_finished_is_ignored_while_new_request_loading():
     stale_worker.signals.finished.emit()
 
     assert adapter.text_loading is True
-    assert states == [True, False, True]
 
 
 def test_load_text_from_clipboard_success_and_failure():

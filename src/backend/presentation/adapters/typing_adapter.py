@@ -37,8 +37,6 @@ class TypingAdapter(QObject):
     typingEnded = Signal()
     readOnlyChanged = Signal()
     historyRecordUpdated = Signal(dict)
-    backspaceChanged = Signal()
-    correctionChanged = Signal()
     keyAccuracyChanged = Signal()
     pauseChanged = Signal()
 
@@ -79,10 +77,6 @@ class TypingAdapter(QObject):
         # 分片完成时的 score_data 快照（在 _check_typing_complete 中捕获）
         self._last_slice_stats: dict | None = None
         self._is_paused = False
-
-        # 信号发射缓存（避免无变化时重复触发 QML 重新评估）
-        self._last_backspace_count = 0
-        self._last_correction_count = 0
 
     def _match_color_format(self) -> None:
         self._no_fmt.setBackground(QColor("transparent"))
@@ -178,11 +172,6 @@ class TypingAdapter(QObject):
             return False
         return bool(self._runtime_config.typing.chord_mode_enabled)
 
-    def _reset_signal_cache(self) -> None:
-        """同步 backspace/correction 缓存，避免 clear() 后重复发射信号。"""
-        self._last_backspace_count = self._typing_service.score_data.backspace_count
-        self._last_correction_count = self._typing_service.score_data.correction_count
-
     def _emit_typing_signals(self) -> None:
         self._typing_service.update_peaks()
         self.charNumChanged.emit()
@@ -190,14 +179,6 @@ class TypingAdapter(QObject):
         self.typeSpeedChanged.emit()
         self.keyStrokeChanged.emit()
         self.keyAccuracyChanged.emit()
-        backspace_count = self._typing_service.score_data.backspace_count
-        if backspace_count != self._last_backspace_count:
-            self._last_backspace_count = backspace_count
-            self.backspaceChanged.emit()
-        correction_count = self._typing_service.score_data.correction_count
-        if correction_count != self._last_correction_count:
-            self._last_correction_count = correction_count
-            self.correctionChanged.emit()
 
     def _set_paused(self, paused: bool) -> None:
         if self._is_paused != paused:
@@ -334,14 +315,12 @@ class TypingAdapter(QObject):
             # 计入，和弦模式下 handlePressed 被抑制，故在此补计一次）。
             if self.chord_mode_enabled:
                 self._typing_service.accumulate_logical_key()
-            self.backspaceChanged.emit()
             self.keyStrokeChanged.emit()
             self.keyAccuracyChanged.emit()
 
     def handleCorrection(self) -> None:
         if self._typing_service.state.is_started:
             self._typing_service.accumulate_correction()
-            self.correctionChanged.emit()
             self.keyStrokeChanged.emit()
             self.keyAccuracyChanged.emit()
 
@@ -419,7 +398,6 @@ class TypingAdapter(QObject):
         self._typing_service.set_total_chars(len(plain_doc))
         self._typing_service.set_plain_doc(plain_doc)
         self._typing_service.clear()
-        self._reset_signal_cache()
         self._typing_service.stop()
         self._set_paused(False)
         self._emit_typing_signals()
@@ -452,27 +430,18 @@ class TypingAdapter(QObject):
                 # 从暂停恢复时不应清空已有成绩；只有全新开始才归零
                 if not was_paused:
                     self._typing_service.clear()
-                    self._reset_signal_cache()
                 self._typing_service.start()
                 self._second_timer.start()
                 if self._session_context:
                     self._session_context.start_typing()
-                self.backspaceChanged.emit()
-                self.correctionChanged.emit()
             else:
                 self._second_timer.stop()
                 self._typing_service.stop()
                 # 不清除 is_paused：保留暂停状态以便 QML 检测恢复路径
                 self._typing_service.clear()
-                self._reset_signal_cache()
-                self.backspaceChanged.emit()
-                self.correctionChanged.emit()
         elif not status:
             # is_started 已为 False 时再次调用（如清空输入区）：保留 is_paused
             self._typing_service.clear()
-            self._reset_signal_cache()
-            self.backspaceChanged.emit()
-            self.correctionChanged.emit()
         changed = self._typing_service.set_read_only(False)
         if changed:
             self.readOnlyChanged.emit()

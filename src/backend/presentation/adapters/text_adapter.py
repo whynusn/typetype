@@ -34,7 +34,6 @@ class TextAdapter(QObject):
     # 信号定义
     textLoaded = Signal(str, int, str)  # (text_content, text_id, source_label)
     textLoadFailed = Signal(str)
-    textLoadingChanged = Signal()
 
     def __init__(
         self,
@@ -57,9 +56,7 @@ class TextAdapter(QObject):
         self._release_proxies: dict[int, WorkerReleaseProxy] = {}
 
     def _set_text_loading(self, loading: bool) -> None:
-        if self._text_loading != loading:
-            self._text_loading = loading
-            self.textLoadingChanged.emit()
+        self._text_loading = loading
 
     def clear_active(self) -> None:
         """失效当前普通载文 worker。"""

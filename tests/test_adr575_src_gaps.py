@@ -54,18 +54,6 @@ class TestTypingTextScalarProxies:
 
         assert bridge.textReadOnly is True
 
-    def test_text_loading(self):
-        bridge = _build_bridge()
-        bridge._text_adapter.text_loading = True
-
-        assert bridge.textLoading is True
-
-    def test_default_text_source_key(self):
-        bridge = _build_bridge()
-        bridge._text_adapter.get_default_source_key.return_value = "local"
-
-        assert bridge.defaultTextSourceKey == "local"
-
     def test_startup_text_source_key(self):
         bridge = _build_bridge()
         bridge._text_adapter.get_startup_source_key.return_value = "ott"
@@ -83,12 +71,6 @@ class TestTypingTextScalarProxies:
         bridge._typing_adapter.text_title = "标题"
 
         assert bridge.textTitle == "标题"
-
-    def test_text_source_options(self):
-        bridge = _build_bridge()
-        bridge._text_adapter.get_source_options.return_value = [{"key": "a"}]
-
-        assert bridge.textSourceOptions == [{"key": "a"}]
 
     def test_total_time(self):
         bridge = _build_bridge()
@@ -120,18 +102,6 @@ class TestTypingTextScalarProxies:
 
         assert bridge.wrongNum == 3
 
-    def test_backspace(self):
-        bridge = _build_bridge()
-        bridge._typing_adapter.backspace_count = 5
-
-        assert bridge.backspace == 5
-
-    def test_correction(self):
-        bridge = _build_bridge()
-        bridge._typing_adapter.correction_count = 2
-
-        assert bridge.correction == 2
-
     def test_key_accuracy(self):
         bridge = _build_bridge()
         bridge._typing_adapter.key_accuracy = 0.97
@@ -152,17 +122,6 @@ class TestTypingTextScalarProxies:
 
 
 class TestRegistryGuardedProxies:
-    def test_repos_loading_present(self):
-        bridge = _build_bridge(_registry_adapter=MagicMock())
-        bridge._registry_adapter.repos_loading = True
-
-        assert bridge.reposLoading is True
-
-    def test_repos_loading_absent(self):
-        bridge = _build_bridge(_registry_adapter=None)
-
-        assert bridge.reposLoading is False
-
     def test_federated_entries_loading_present(self):
         bridge = _build_bridge(_registry_adapter=MagicMock())
         bridge._registry_adapter.entries_loading = True
@@ -173,17 +132,6 @@ class TestRegistryGuardedProxies:
         bridge = _build_bridge(_registry_adapter=None)
 
         assert bridge.federatedEntriesLoading is False
-
-    def test_refreshing_federated_repo_present(self):
-        bridge = _build_bridge(_registry_adapter=MagicMock())
-        bridge._registry_adapter.refreshing_repo = "repo-x"
-
-        assert bridge.refreshingFederatedRepo == "repo-x"
-
-    def test_refreshing_federated_repo_absent(self):
-        bridge = _build_bridge(_registry_adapter=None)
-
-        assert bridge.refreshingFederatedRepo == ""
 
     def test_refreshing_federated_source_present(self):
         bridge = _build_bridge(_registry_adapter=MagicMock())

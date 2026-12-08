@@ -51,7 +51,6 @@ class RegistryAdapter(QObject):
     # 信号
     reposChanged = Signal(list)  # list of repo summary dicts
     reposLoadFailed = Signal(str)
-    reposLoadingChanged = Signal()
     # 预览 manifest 的返回摘要 dict（见 preview_manifest_summary）。
     # 必须是 Signal(dict)：Signal(object) 发出的 dict 在 QML 侧读不到
     # 任何键（_preview.type / .repositories 均为 undefined，
@@ -73,7 +72,6 @@ class RegistryAdapter(QObject):
     # （payload.name / .hubs 均为 undefined，发现页空列表；ADR-436）。
     registryIndexLoaded = Signal(dict)
     registryIndexFailed = Signal(str)
-    refreshingRepoChanged = Signal()  # 订阅源（repo）级刷新进行中（组头动画）
     refreshingAuthorityChanged = Signal()  # 源（authority）级刷新进行中（组头动画）
     refreshingAuthoritiesChanged = Signal()  # 并发源级刷新集合变化
     # (authority, status dict)：必须是 Signal(str, dict)——object 参数
@@ -446,9 +444,7 @@ class RegistryAdapter(QObject):
         self.reposLoadFailed.emit(message)
 
     def _set_repos_loading(self, loading: bool) -> None:
-        if self._repos_loading != loading:
-            self._repos_loading = loading
-            self.reposLoadingChanged.emit()
+        self._repos_loading = loading
 
     @property
     def repos_loading(self) -> bool:
@@ -766,14 +762,13 @@ class RegistryAdapter(QObject):
         return self._entries_loading
 
     def _set_refreshing_repo(self, repo_id: str) -> None:
-        """标记正在刷新的订阅源（repo_id；空串 = 无）——源组头动画驱动。
+        """标记正在刷新的订阅源（repo_id；空串 = 无）——刷新防重入/超时守卫读它。
 
         单值即可：并发刷新时后点者覆盖前者标记（前者的 worker 仍会
-        完成并重发列表，只是动画提前结束），不做集合管理。
+        完成并重发列表），不做集合管理。组头动画由源级
+        refreshing_authorities 驱动，repo 级不再发信号（ADR-642）。
         """
-        if self._refreshing_repo != repo_id:
-            self._refreshing_repo = repo_id
-            self.refreshingRepoChanged.emit()
+        self._refreshing_repo = repo_id
 
     @property
     def refreshing_repo(self) -> str:

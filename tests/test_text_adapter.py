@@ -59,16 +59,13 @@ def test_request_load_text_local_source_enqueues_worker():
     thread_pool = DummyThreadPool()
     adapter._thread_pool = thread_pool
     loaded_texts: list[tuple[str, int]] = []
-    loading_states: list[bool] = []
 
     adapter.textLoaded.connect(
         lambda text, text_id, source_label: loaded_texts.append((text, text_id))
     )
-    adapter.textLoadingChanged.connect(
-        lambda: loading_states.append(adapter.text_loading)
-    )
 
     adapter.requestLoadText("local")
+    assert adapter.text_loading is True
 
     # 本地来源不再走同步路径，而是走 Worker
     assert len(thread_pool.started_workers) == 1
@@ -78,7 +75,6 @@ def test_request_load_text_local_source_enqueues_worker():
     worker.signals.finished.emit()
 
     assert loaded_texts == [("sync text", 123)]
-    assert loading_states == [True, False]
     assert adapter.text_loading is False
     load_text_usecase.plan_load.assert_called_once_with("local")
     load_text_usecase.load.assert_not_called()  # worker will call it
@@ -94,16 +90,13 @@ def test_request_load_text_async_enqueues_worker_from_usecase_plan():
     thread_pool = DummyThreadPool()
     adapter._thread_pool = thread_pool
     loaded_texts: list[tuple[str, int]] = []
-    loading_states: list[bool] = []
 
     adapter.textLoaded.connect(
         lambda text, text_id, source_label: loaded_texts.append((text, text_id))
     )
-    adapter.textLoadingChanged.connect(
-        lambda: loading_states.append(adapter.text_loading)
-    )
 
     adapter.requestLoadText("remote")
+    assert adapter.text_loading is True
 
     assert len(thread_pool.started_workers) == 1
     worker = thread_pool.started_workers[0]
@@ -112,7 +105,6 @@ def test_request_load_text_async_enqueues_worker_from_usecase_plan():
     worker.signals.finished.emit()
 
     assert loaded_texts == [("async text", 456)]
-    assert loading_states == [True, False]
     assert adapter.text_loading is False
     load_text_usecase.plan_load.assert_called_once_with("remote")
     load_text_usecase.load.assert_not_called()  # worker will call it

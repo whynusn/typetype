@@ -896,13 +896,6 @@ def test_x04_typing_history_average_key_accuracy():
     assert bridge.typingHistoryAverageKeyAccuracy == 0.98
 
 
-def test_x05_typing_history_total_chars():
-    assert _build_bridge().typingHistoryTotalChars == 0
-    bridge = _build_bridge()
-    bridge._typing_history_gateway = _summary_gateway()
-    assert bridge.typingHistoryTotalChars == 100
-
-
 def test_x06_typing_history_total_time_seconds():
     assert _build_bridge().typingHistoryTotalTimeSeconds == 0.0
     bridge = _build_bridge()

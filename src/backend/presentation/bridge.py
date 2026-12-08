@@ -107,11 +107,8 @@ class Bridge(QObject):
     typingEnded = Signal()
     textLoaded = Signal(str, int, str)  # (text_content, text_id, source_label)
     textLoadFailed = Signal(str)
-    textLoadingChanged = Signal()
     cursorPosChanged = Signal(int)
     specialPlatformConfirmed = Signal(bool)
-    backspaceChanged = Signal()
-    correctionChanged = Signal()
     keyAccuracyChanged = Signal()
     typingPausedChanged = Signal()
     weakestCharsLoaded = Signal(list)
@@ -202,7 +199,6 @@ class Bridge(QObject):
     # OTT Repo 联邦目录信号
     reposChanged = Signal(list)  # list of repo summary dicts
     reposLoadFailed = Signal(str)
-    reposLoadingChanged = Signal()
     # 预览 manifest 摘要 dict。必须是 Signal(dict)：Signal(object) 的
     # dict 在 QML 侧读不到任何键（见 registry_adapter.py，ADR-436）。
     repoManifestPreviewed = Signal(dict)
@@ -215,7 +211,6 @@ class Bridge(QObject):
     registryFederatedEntriesLoaded = Signal(list)  # list of entry dicts
     registryFederatedEntriesLoadFailed = Signal(str)
     registryFederatedEntriesLoadingChanged = Signal()
-    refreshingFederatedRepoChanged = Signal()  # 订阅源（repo）级刷新组头动画
     refreshingFederatedSourceChanged = Signal()  # 源（authority）级刷新组头动画
     refreshingFederatedSourcesChanged = Signal()  # 并发源级刷新集合变化
     # (authority, status dict)：必须是 Signal(str, dict)——object 参数
@@ -229,7 +224,6 @@ class Bridge(QObject):
     scoreTextConfigChanged = Signal()
     windowTitleChanged = Signal()
     textTitleChanged = Signal()
-    textSourceOptionsChanged = Signal()
     defaultTextSourceKeyChanged = Signal()
     typingTotalsChanged = Signal()
     # 打字历史记录信号
@@ -412,8 +406,6 @@ class Bridge(QObject):
         self._typing_adapter.readOnlyChanged.connect(self.readOnlyChanged.emit)
         self._typing_adapter.typingEnded.connect(self._on_typing_ended)
         self._typing_adapter.historyRecordUpdated.connect(self._on_history_record)
-        self._typing_adapter.backspaceChanged.connect(self.backspaceChanged.emit)
-        self._typing_adapter.correctionChanged.connect(self.correctionChanged.emit)
         self._typing_adapter.keyAccuracyChanged.connect(self.keyAccuracyChanged.emit)
         self._typing_adapter.pauseChanged.connect(self._on_typing_pause_changed)
 
@@ -514,7 +506,6 @@ class Bridge(QObject):
     def _connect_text_load_signals(self) -> None:
         self._text_adapter.textLoaded.connect(self._on_standard_text_loaded)
         self._text_adapter.textLoadFailed.connect(self._on_standard_text_load_failed)
-        self._text_adapter.textLoadingChanged.connect(self.textLoadingChanged.emit)
 
     def _on_standard_text_loaded(
         self, text: str, text_id: int, source_label: str
@@ -716,7 +707,6 @@ class Bridge(QObject):
 
     def _on_config_updated(self) -> None:
         self._text_adapter.refresh_runtime_config()
-        self.textSourceOptionsChanged.emit()
         self.defaultTextSourceKeyChanged.emit()
 
     def _connect_registry_signals(self) -> None:
@@ -739,9 +729,6 @@ class Bridge(QObject):
                 self._registry_adapter.registryIndexFailed.connect(
                     self.registryIndexFailed.emit
                 )
-            self._registry_adapter.reposLoadingChanged.connect(
-                self.reposLoadingChanged.emit
-            )
             self._registry_adapter.entriesLoaded.connect(
                 self.registryFederatedEntriesLoaded.emit
             )
@@ -750,9 +737,6 @@ class Bridge(QObject):
             )
             self._registry_adapter.entriesLoadingChanged.connect(
                 self.registryFederatedEntriesLoadingChanged.emit
-            )
-            self._registry_adapter.refreshingRepoChanged.connect(
-                self.refreshingFederatedRepoChanged.emit
             )
             self._registry_adapter.refreshingAuthorityChanged.connect(
                 self.refreshingFederatedSourceChanged.emit
@@ -1057,14 +1041,6 @@ class Bridge(QObject):
     def textReadOnly(self) -> bool:
         return self._typing_adapter.text_read_only
 
-    @Property(bool, notify=textLoadingChanged)
-    def textLoading(self) -> bool:
-        return self._text_adapter.text_loading
-
-    @Property(str, notify=defaultTextSourceKeyChanged)
-    def defaultTextSourceKey(self) -> str:
-        return self._text_adapter.get_default_source_key()
-
     @Property(str, notify=defaultTextSourceKeyChanged)
     def startupTextSourceKey(self) -> str:
         return self._text_adapter.get_startup_source_key()
@@ -1076,10 +1052,6 @@ class Bridge(QObject):
     @Property(str, notify=textTitleChanged)
     def textTitle(self) -> str:
         return self._typing_adapter.text_title
-
-    @Property(list, notify=textSourceOptionsChanged)
-    def textSourceOptions(self) -> list:
-        return self._text_adapter.get_source_options()
 
     @Property(float, notify=totalTimeChanged)
     def totalTime(self) -> float:
@@ -1101,14 +1073,6 @@ class Bridge(QObject):
     def wrongNum(self) -> int:
         return self._typing_adapter.wrong_num
 
-    @Property(int, notify=backspaceChanged)
-    def backspace(self) -> int:
-        return self._typing_adapter.backspace_count
-
-    @Property(int, notify=correctionChanged)
-    def correction(self) -> int:
-        return self._typing_adapter.correction_count
-
     @Property(float, notify=keyAccuracyChanged)
     def keyAccuracy(self) -> float:
         return self._typing_adapter.key_accuracy
@@ -1129,24 +1093,11 @@ class Bridge(QObject):
     def isSpecialPlatform(self) -> bool:
         return self._is_special_platform
 
-    @Property(bool, notify=reposLoadingChanged)
-    def reposLoading(self) -> bool:
-        if self._registry_adapter:
-            return self._registry_adapter.repos_loading
-        return False
-
     @Property(bool, notify=registryFederatedEntriesLoadingChanged)
     def federatedEntriesLoading(self) -> bool:
         if self._registry_adapter:
             return self._registry_adapter.entries_loading
         return False
-
-    @Property(str, notify=refreshingFederatedRepoChanged)
-    def refreshingFederatedRepo(self) -> str:
-        """当前正在刷新的订阅源 repo_id（'' = 无；源组头刷新动画）。"""
-        if self._registry_adapter:
-            return self._registry_adapter.refreshing_repo
-        return ""
 
     @Property(str, notify=refreshingFederatedSourceChanged)
     def refreshingFederatedSource(self) -> str:
@@ -4364,12 +4315,6 @@ class Bridge(QObject):
         if self._typing_history_gateway:
             return self._typing_history_gateway.get_summary()["average_key_accuracy"]
         return 0.0
-
-    @Property(int, notify=typingHistorySummaryChanged)
-    def typingHistoryTotalChars(self) -> int:
-        if self._typing_history_gateway:
-            return self._typing_history_gateway.get_summary()["total_chars"]
-        return 0
 
     @Property(float, notify=typingHistorySummaryChanged)
     def typingHistoryTotalTimeSeconds(self) -> float:

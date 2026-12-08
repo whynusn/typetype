@@ -459,18 +459,16 @@ def test_on_repos_load_failed_emits_and_clears_loading():
     assert failed == ["list boom"]
 
 
-def test_set_repos_loading_same_value_emits_nothing():
-    """_set_repos_loading 设为当前值：不发 reposLoadingChanged。"""
+def test_set_repos_loading_idempotent():
+    """_set_repos_loading 同值重复设：状态如实（ADR-642 信号已删）。"""
     adapter, _ = _build_adapter()
-    changed: list[None] = []
-    adapter.reposLoadingChanged.connect(lambda: changed.append(None))
 
     adapter._set_repos_loading(False)
-    assert changed == []
+    assert adapter.repos_loading is False
     adapter._set_repos_loading(True)
-    assert len(changed) == 1
+    assert adapter.repos_loading is True
     adapter._set_repos_loading(True)
-    assert len(changed) == 1
+    assert adapter.repos_loading is True
 
 
 def test_repos_loading_property_reflects_state():

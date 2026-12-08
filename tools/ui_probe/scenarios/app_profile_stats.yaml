@@ -41,8 +41,7 @@ steps:
     timeout_ms: 6000
     find: {context: appBridge}
     expect:
-      prop_gt: {typingHistoryCount: 0}
-      prop_gt: {typingHistoryTotalChars: 0}
+      prop_gt: {typingHistoryCount: 0, typingHistoryTotalCorrectChars: 0}
 
   - name: 打开「个人中心」
     action: click

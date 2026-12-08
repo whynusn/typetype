@@ -1803,11 +1803,9 @@ class _FakeRegistryAdapter(QObject):
 
     reposChanged = Signal(list)
     reposLoadFailed = Signal(str)
-    reposLoadingChanged = Signal()
     entriesLoaded = Signal(list)
     entriesLoadFailed = Signal(str)
     entriesLoadingChanged = Signal()
-    refreshingRepoChanged = Signal()
     refreshingAuthorityChanged = Signal()
 
     def __init__(self, runtime_config: RuntimeConfig):

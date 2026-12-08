@@ -78,16 +78,14 @@ class TestConnectUploadSignals:
 
 class TestOnConfigUpdated:
     def test_refreshes_runtime_config_and_emits_both(self):
+        # ADR-642：textSourceOptionsChanged 死信号已删，只剩来源 key 信号
         bridge = _build_bridge()
-        options: list[None] = []
         keys: list[None] = []
-        bridge.textSourceOptionsChanged.connect(lambda: options.append(None))
         bridge.defaultTextSourceKeyChanged.connect(lambda: keys.append(None))
 
         bridge._on_config_updated()
 
         bridge._text_adapter.refresh_runtime_config.assert_called_once_with()
-        assert len(options) == 1
         assert len(keys) == 1
 
 

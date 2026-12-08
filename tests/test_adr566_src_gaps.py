@@ -402,17 +402,12 @@ def test_start_fresh_starts_timer_and_session():
     service = adapter._typing_service
     service.accumulate_key()
     service.accumulate_key()  # 全新开始时 clear() 归零
-    backspace_seen = _count(adapter.backspaceChanged)
-    correction_seen = _count(adapter.correctionChanged)
-
     adapter.handleStartStatus(True)
 
     assert service.state.is_started is True
     assert service.state.score_data.key_stroke_count == 0
     assert adapter._second_timer.isActive()
     ctx.start_typing.assert_called_once()
-    assert backspace_seen == [1]
-    assert correction_seen == [1]
 
 
 def test_start_from_paused_keeps_scores():
@@ -454,14 +449,12 @@ def test_stop_preserves_paused():
 
 def test_stop_twice_runs_elif_branch():
     adapter, service = _make_started_adapter()
-    backspace_seen = _count(adapter.backspaceChanged)
 
     adapter.handleStartStatus(False)
-    assert backspace_seen == [1]
+    assert service.state.is_started is False
 
     adapter.handleStartStatus(False)  # 已停止时再停：走 elif 分支
 
-    assert backspace_seen == [1, 1]
     assert service.state.is_started is False
 
 
@@ -469,13 +462,10 @@ def test_start_when_already_started_is_noop():
     adapter, service = _make_started_adapter()
     _prepare_text(adapter, service, "abcde")
     adapter.handleCommittedText("ab", 2)
-    backspace_seen = _count(adapter.backspaceChanged)
-
     adapter.handleStartStatus(True)
 
     assert service.state.is_started is True
     assert service.state.score_data.char_count == 2
-    assert backspace_seen == []
 
 
 def test_start_status_unlocks_read_only():

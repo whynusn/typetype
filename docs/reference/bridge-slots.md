@@ -13,15 +13,10 @@
 | `codeLength` | `float` | 码长（击/字） |
 | `charNum` | `str` | 已打字数（显示用） |
 | `wrongNum` | `int` | 错误字数 |
-| `backspace` | `int` | 退格键按下次数 |
-| `correction` | `int` | 回改次数 |
 | `totalTime` | `float` | 总用时（秒） |
 | `textReadOnly` | `bool` | 是否只读（未载文时禁止打字） |
-| `textLoading` | `bool` | 文本加载中 |
 | `textId` | `int` | 当前文本 ID（0=无；服务端 text_id 已移除，仅作本地段号/历史标识） |
-| `defaultTextSourceKey` | `str` | 默认来源 key |
 | `defaultTextTitle` | `str` | 默认来源标题 |
-| `textSourceOptions` | `list[dict]` | 来源选项列表 |
 | `isSpecialPlatform` | `bool` | 是否特殊平台（Wayland 下 evdev 监听可用） |
 | `keyAccuracy` | `float` | 键准（%） |
 | `wenlaiLoading` | `bool` | 晴发文加载中 |
@@ -44,7 +39,6 @@
 |------|------|---------|
 | `textLoaded` | `(str text, int textId, str sourceLabel)` | 文本加载完成 |
 | `textLoadFailed` | `(str message)` | 文本加载失败 |
-| `textLoadingChanged` | 无 | 加载状态变化 |
 | `typingEnded` | 无 | 打字结束 |
 | `historyRecordUpdated` | `(dict record)` | 历史记录更新 |
 | `weakestCharsLoaded` | `(list chars)` | 薄弱字加载完成 |
@@ -54,8 +48,6 @@
 | `cursorPosChanged` | `(int pos)` | 光标位置变化 |
 | `specialPlatformConfirmed` | `(bool confirmed)` | 特殊平台确认 |
 | `textIdChanged` | 无 | textId 变化 |
-| `backspaceChanged` | 无 | 退格次数变化 |
-| `correctionChanged` | 无 | 回改次数变化 |
 | `sliceModeChanged` | 无 | 进入/退出载文模式 |
 | `sliceStatusChanged` | `(str status)` | 片进度更新（如 "载文模式: 第 3/5 片"） |
 | `keyAccuracyChanged` | 无 | 键准变化 |
@@ -160,7 +152,7 @@
 | `loadFederatedInlineEntry` | `(str authority, str entryId, str revisionId, str title, dict sliceOptions={})` | 从联邦聚合加载 inline 内容（规则/脚本/桥接源）；`sliceOptions.slice_size > 0` 时按本地分片设置切分，支持 `start_slice` / `restored_progress`，进度 key 为 `ott:{authority}:{entryId}@{revisionId}`；缺省为全文 |
 | `setScriptsEnabled` | `(bool enabled)` | 更新 ott-script（L3）开关并持久化 |
 
-对应 Properties：`reposLoading`（bool）、`federatedEntriesLoading`（bool）、`scriptsEnabled`（bool）。
+对应 Properties：`federatedEntriesLoading`（bool）、`scriptsEnabled`（bool）。
 
 对应 Signals：`reposChanged(list)`、`reposLoadFailed(str)`、`repoMaterializeFailed(str, str)`（订阅物化失败，带 URL，HCI H1，ADR-425）、`registryFederatedEntriesLoaded(list)`、`registryFederatedEntriesLoadFailed(str)`。
 

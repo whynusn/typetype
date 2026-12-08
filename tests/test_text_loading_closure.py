@@ -88,15 +88,12 @@ def test_text_adapter_uses_usecase_plan_and_skips_runtime_strategy_lookup():
     )
     adapter._thread_pool = DummyThreadPool()
     loaded_texts: list[tuple[str, int]] = []
-    loading_states: list[bool] = []
     adapter.textLoaded.connect(
         lambda text, text_id, source_label: loaded_texts.append((text, text_id))
     )
-    adapter.textLoadingChanged.connect(
-        lambda: loading_states.append(adapter.text_loading)
-    )
 
     adapter.requestLoadText("local")
+    assert adapter.text_loading is True
 
     # 本地来源走 Worker，不再同步调用 load
     assert len(adapter._thread_pool.started_workers) == 1
@@ -106,7 +103,6 @@ def test_text_adapter_uses_usecase_plan_and_skips_runtime_strategy_lookup():
     worker.signals.finished.emit()
 
     assert loaded_texts == [("sync text", 123)]
-    assert loading_states == [True, False]
     assert adapter.text_loading is False
     load_text_usecase.plan_load.assert_called_once_with("local")
     # load is called by the Worker, not by the adapter directly
