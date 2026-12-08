@@ -561,7 +561,7 @@ def test_set_source_filter_same_value_is_noop():
     m = OpenLibraryListModel()
     m.set_entries([_e2("a", "1", label="甲"), _e2("b", "2", label="乙")])
     events = []
-    m.countsChanged.connect(lambda: events.append("counts"))
+    m.modelReset.connect(lambda: events.append("counts"))
     m.setSourceFilter("乙")
     assert m.rowCount() == 2  # [H:b, E:2]
     assert len(events) == 1
@@ -574,34 +574,38 @@ def test_set_search_same_value_is_noop():
     m = OpenLibraryListModel()
     m.set_entries([_e2("a", "1", title="唐诗"), _e2("a", "2")])
     events = []
-    m.countsChanged.connect(lambda: events.append("counts"))
+    m.modelReset.connect(lambda: events.append("counts"))
     m.setSearch("唐诗")
     assert len(events) == 1
     m.setSearch("唐诗")  # 216 行：相同值早退，不重建
     assert len(events) == 1
 
 
-def test_set_search_active_to_active_emits_no_signal():
-    """220->222 弧：搜索词由一个非空换成另一个非空时不发信号。"""
+def test_set_search_active_to_active_rebuilds():
+    """ADR-643：searchActive/searchActiveChanged 死面已删；活跃态内换词
+    仍重建（modelReset）且行集随新词收窄，清词恢复全集。"""
     m = OpenLibraryListModel()
     m.set_entries([_e2("a", "1", title="唐诗"), _e2("a", "2", title="宋词")])
     events = []
-    m.searchActiveChanged.connect(lambda: events.append("active"))
+    m.modelReset.connect(lambda: events.append("reset"))
     m.setSearch("唐诗")
     assert len(events) == 1
+    assert m.rowCount() == 2  # [H:a, E:1]
     m.setSearch("宋词")
-    assert len(events) == 1  # 活跃态未变，不发信号
+    assert len(events) == 2  # 换词仍重建
     assert m._search == "宋词"
     assert m.rowCount() == 2  # [H:a, E:2]：词确实换了
     m.setSearch("")
-    assert len(events) == 2
+    assert len(events) == 3
+    assert m.rowCount() == 3  # [H:a, E:1, E:2]
 
 
 def test_is_expanded_slot():
+    # ADR-643：isExpanded QML 槽无调用方已删，Python 侧 is_expanded 保留。
     m = _model_two_groups()
-    assert m.isExpanded("a") is True
-    assert m.isExpanded("b") is False
-    assert m.isExpanded("missing") is False
+    assert m.is_expanded("a") is True
+    assert m.is_expanded("b") is False
+    assert m.is_expanded("missing") is False
 
 
 def test_toggle_group_in_search_discard_path():
@@ -644,11 +648,9 @@ def test_toggle_history_discard_path():
 
 
 def test_readonly_property_getters():
+    # ADR-643：四个无 QML 读取方的计数/活跃属性已删，只剩 sourceLabels。
     m = OpenLibraryListModel()
-    assert m.totalEntryCount == 0
-    assert m.matchedEntryCount == 0
-    assert m.groupCount == 0
-    assert m.searchActive is False
+    assert m.sourceLabels == []
     m.set_entries(
         [
             _e2("a", "1", label="甲"),
@@ -656,11 +658,8 @@ def test_readonly_property_getters():
             _e2("b", "3", label="乙"),
         ]
     )
-    assert m.totalEntryCount == 3
-    assert m.matchedEntryCount == 3
-    assert m.groupCount == 2
+    assert m.sourceLabels == ["甲", "乙"]
     m.setSearch("1")
-    assert m.searchActive is True
-    assert m.matchedEntryCount == 1
+    assert m.rowCount() == 2  # [H:a, E:1]：搜索收窄行集
     m.setSearch("")
-    assert m.searchActive is False
+    assert m.rowCount() == 4  # [H:a, E:1, E:2, H:b, E:3] 之外组 b 收起

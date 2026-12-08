@@ -98,8 +98,6 @@ _ROLE_OF = {n: r for r, n in _ROLES.items()}
 
 class OpenLibraryListModel(QAbstractListModel):
     sourceLabelsChanged = Signal()
-    countsChanged = Signal()
-    searchActiveChanged = Signal()
 
     def __init__(
         self,
@@ -214,11 +212,8 @@ class OpenLibraryListModel(QAbstractListModel):
         text = (text or "").strip().lower()
         if text == self._search:
             return
-        was_active = bool(self._search)
         self._search = text
         self._search_collapsed.clear()
-        if was_active != bool(text):
-            self.searchActiveChanged.emit()
         self._rebuild()
 
     # ------------------------------------------------------------------
@@ -237,10 +232,6 @@ class OpenLibraryListModel(QAbstractListModel):
         if self._search:
             return key not in self._search_collapsed
         return self._explicit.get(key, self.default_expanded(key))
-
-    @Slot(str, result=bool)
-    def isExpanded(self, key: str) -> bool:  # noqa: N802
-        return self.is_expanded(key)
 
     @Slot(str)
     def toggleGroup(self, key: str) -> None:  # noqa: N802
@@ -278,26 +269,6 @@ class OpenLibraryListModel(QAbstractListModel):
     sourceLabels = Property(
         "QVariantList", _get_source_labels, notify=sourceLabelsChanged
     )
-
-    def _get_total(self) -> int:
-        return len(self._entries)
-
-    totalEntryCount = Property(int, _get_total, notify=countsChanged)
-
-    def _get_visible_entries(self) -> int:
-        return sum(len(g.entries) for g in self._groups)
-
-    matchedEntryCount = Property(int, _get_visible_entries, notify=countsChanged)
-
-    def _get_group_count(self) -> int:
-        return len(self._groups)
-
-    groupCount = Property(int, _get_group_count, notify=countsChanged)
-
-    def _get_search_active(self) -> bool:
-        return bool(self._search)
-
-    searchActive = Property(bool, _get_search_active, notify=searchActiveChanged)
 
     # ------------------------------------------------------------------
     # 内部
@@ -349,7 +320,6 @@ class OpenLibraryListModel(QAbstractListModel):
         self._repo_count = len(repos)
         self._rows = [r for g in groups for r in self._group_rows(g)]
         self.endResetModel()
-        self.countsChanged.emit()
 
     def _update_group_rows(self, key: str) -> None:
         start = next(
