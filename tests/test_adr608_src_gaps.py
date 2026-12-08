@@ -108,7 +108,7 @@ def test_adr608_import_scheme_failure_emits_prefixed_message() -> None:
     adapter.importScheme("/tmp/a.txt")
     pool.started_workers[0].run()
 
-    assert failed == ["导入字提示方案失败：boom"]
+    assert failed == ["导入字提示方案失败：操作未完成，请稍后重试"]  # ADR-638
     assert imported == []
     assert len(pool.started_workers) == 1
 

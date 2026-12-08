@@ -534,5 +534,5 @@ def test_ai_text_worker_task_failure_emits_failed_and_finished():
 
     worker.run()
 
-    assert failed == ["AI 生成文本失败：boom"]
+    assert failed == ["AI 生成文本失败：操作未完成，请稍后重试"]  # ADR-638
     assert finished == [1]

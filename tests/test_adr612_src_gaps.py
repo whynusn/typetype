@@ -108,11 +108,19 @@ class TestGlobalExceptionHandler:
     ) -> None:
         assert GlobalExceptionHandler.handle(exc) == expected
 
-    def test_unmapped_error_returns_str(self) -> None:
-        assert GlobalExceptionHandler.handle(ValueError("oops")) == "oops"
+    def test_unmapped_english_error_returns_fallback(self) -> None:
+        # ADR-638：纯英文原文不再直显，回退通用文案。
+        assert (
+            GlobalExceptionHandler.handle(ValueError("oops"))
+            == "操作未完成，请稍后重试"
+        )
 
-    def test_unmapped_network_base_returns_str(self) -> None:
-        assert GlobalExceptionHandler.handle(NetworkError("base")) == "base"
+    def test_unmapped_network_base_returns_network_message(self) -> None:
+        # ADR-638：NetworkError 基类按 isinstance 映射，不再直显原文。
+        assert (
+            GlobalExceptionHandler.handle(NetworkError("base"))
+            == "网络请求失败，请检查网络连接"
+        )
 
 
 class TestTextLoadWorker:

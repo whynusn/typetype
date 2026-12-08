@@ -219,7 +219,7 @@ def test_delete_article_failure_emits_false_with_prefix():
     adapter.deleteArticle("a1")
     pool.started_workers[0].run()
 
-    assert deleted == [(False, "删除文章失败：boom")]
+    assert deleted == [(False, "删除文章失败：操作未完成，请稍后重试")]  # ADR-638
 
 
 def test_delete_article_failure_when_gateway_returns_false():
@@ -263,7 +263,7 @@ def test_rename_article_failure_emits_false_with_prefix():
     adapter.renameArticle("a1", "新标题")
     pool.started_workers[0].run()
 
-    assert renamed == [(False, "重命名失败：boom")]
+    assert renamed == [(False, "重命名失败：操作未完成，请稍后重试")]  # ADR-638
 
 
 # ---------------------------------------------------------------- G 预览缓存

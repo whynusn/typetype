@@ -5,6 +5,7 @@ from typing import Any
 
 from PySide6.QtCore import QObject, QThreadPool, QTimer, Signal, Slot
 
+from ...application.exception_handler import GlobalExceptionHandler
 from ...application.usecases.generate_weak_practice_usecase import (
     GenerateWeakPracticeUseCase,
 )
@@ -509,7 +510,9 @@ class CharStatsAdapter(QObject):
                 if delta:
                     service.confirm_delta_export(payload)
             except (OSError, ValueError) as exc:
-                raise _CharStatsFailure(f"导出快照失败：{exc}")
+                raise _CharStatsFailure(
+                    f"导出快照失败：{GlobalExceptionHandler.handle(exc)}"
+                )
             return {
                 "kind": "delta" if delta else "full",
                 "path": path,
@@ -543,7 +546,9 @@ class CharStatsAdapter(QObject):
             try:
                 raw = json.loads(Path(path).read_text(encoding="utf-8"))
             except (OSError, json.JSONDecodeError) as exc:
-                raise _CharStatsFailure(f"无法读取快照文件：{exc}")
+                raise _CharStatsFailure(
+                    f"无法读取快照文件：{GlobalExceptionHandler.handle(exc)}"
+                )
             try:
                 preview = service.preview_import(raw)
                 if dry_run:
@@ -551,7 +556,9 @@ class CharStatsAdapter(QObject):
 
                 report = service.import_snapshot(raw)
             except ValueError as exc:
-                raise _CharStatsFailure(f"快照校验失败：{exc}")
+                raise _CharStatsFailure(
+                    f"快照校验失败：{GlobalExceptionHandler.handle(exc)}"
+                )
             return {
                 **report,
                 "changed_chars": preview.get("changed_chars", []),
@@ -582,11 +589,15 @@ class CharStatsAdapter(QObject):
             try:
                 raw = json.loads(Path(path).read_text(encoding="utf-8"))
             except (OSError, json.JSONDecodeError) as exc:
-                raise _CharStatsFailure(f"无法读取快照文件：{exc}")
+                raise _CharStatsFailure(
+                    f"无法读取快照文件：{GlobalExceptionHandler.handle(exc)}"
+                )
             try:
                 preview = service.preview_restore(raw)
             except ValueError as exc:
-                raise _CharStatsFailure(f"快照校验失败：{exc}")
+                raise _CharStatsFailure(
+                    f"快照校验失败：{GlobalExceptionHandler.handle(exc)}"
+                )
             return {**preview, "path": path}
 
         self._dispatch(
@@ -617,11 +628,15 @@ class CharStatsAdapter(QObject):
             try:
                 raw = json.loads(Path(path).read_text(encoding="utf-8"))
             except (OSError, json.JSONDecodeError) as exc:
-                raise _CharStatsFailure(f"无法读取快照文件：{exc}")
+                raise _CharStatsFailure(
+                    f"无法读取快照文件：{GlobalExceptionHandler.handle(exc)}"
+                )
             try:
                 preview = service.preview_restore(raw)
             except ValueError as exc:
-                raise _CharStatsFailure(f"快照校验失败：{exc}")
+                raise _CharStatsFailure(
+                    f"快照校验失败：{GlobalExceptionHandler.handle(exc)}"
+                )
             if backup_path:
                 try:
                     backup = service.export_snapshot()
@@ -630,11 +645,15 @@ class CharStatsAdapter(QObject):
                         encoding="utf-8",
                     )
                 except OSError as exc:
-                    raise _CharStatsFailure(f"恢复前备份失败，库未改动：{exc}")
+                    raise _CharStatsFailure(
+                        f"恢复前备份失败，库未改动：{GlobalExceptionHandler.handle(exc)}"
+                    )
             try:
                 report = service.restore_snapshot(raw)
             except ValueError as exc:
-                raise _CharStatsFailure(f"快照校验失败：{exc}")
+                raise _CharStatsFailure(
+                    f"快照校验失败：{GlobalExceptionHandler.handle(exc)}"
+                )
             return {
                 **report,
                 "deleted": preview["deleted"],
@@ -667,7 +686,9 @@ class CharStatsAdapter(QObject):
             try:
                 report = service.build_report(top_n=top_n, min_count=min_count)
             except (ValueError, TypeError) as exc:
-                raise _CharStatsFailure(f"学习报告参数非法：{exc}")
+                raise _CharStatsFailure(
+                    f"学习报告参数非法：{GlobalExceptionHandler.handle(exc)}"
+                )
             return report
 
         self._dispatch(
@@ -699,7 +720,9 @@ class CharStatsAdapter(QObject):
             try:
                 report = service.build_report(top_n=top_n, min_count=min_count)
             except (ValueError, TypeError) as exc:
-                raise _CharStatsFailure(f"学习报告参数非法：{exc}")
+                raise _CharStatsFailure(
+                    f"学习报告参数非法：{GlobalExceptionHandler.handle(exc)}"
+                )
             try:
                 # Phase 42-part1（见 ADR-231）：报告 totals 缺 total_ms 的
                 # 损坏报告走 exportFailed、零写盘，与按日榜单同款。
@@ -716,14 +739,18 @@ class CharStatsAdapter(QObject):
                     for _entry in _entries:
                         _ = float(_entry["totalMs"])
             except (KeyError, TypeError, ValueError) as exc:
-                raise _CharStatsFailure(f"学习报告损坏，无法导出：{exc}")
+                raise _CharStatsFailure(
+                    f"学习报告损坏，无法导出：{GlobalExceptionHandler.handle(exc)}"
+                )
             try:
                 Path(path).write_text(
                     json.dumps(report, ensure_ascii=False, indent=2) + "\n",
                     encoding="utf-8",
                 )
             except OSError as exc:
-                raise _CharStatsFailure(f"无法写入报告文件：{exc}")
+                raise _CharStatsFailure(
+                    f"无法写入报告文件：{GlobalExceptionHandler.handle(exc)}"
+                )
             totals = report.get("totals", {})
             return {
                 "path": path,
@@ -773,14 +800,18 @@ class CharStatsAdapter(QObject):
                     date.fromisoformat(check_day(end_day)) if end_day else date.today()
                 )
             except ValueError as exc:
-                raise _CharStatsFailure(f"按日趋势参数非法：{exc}")
+                raise _CharStatsFailure(
+                    f"按日趋势参数非法：{GlobalExceptionHandler.handle(exc)}"
+                )
             try:
                 start = end - timedelta(days=days - 1)
                 start_day = start.isoformat()
                 end_day_out = end.isoformat()
                 trend = service.daily_totals(start_day, end_day_out)
             except (ValueError, TypeError) as exc:
-                raise _CharStatsFailure(f"按日趋势参数非法：{exc}")
+                raise _CharStatsFailure(
+                    f"按日趋势参数非法：{GlobalExceptionHandler.handle(exc)}"
+                )
             return {
                 "days": trend,
                 "start_day": start_day,
@@ -822,7 +853,9 @@ class CharStatsAdapter(QObject):
                     target_day, top_n=top_n, min_count=min_count
                 )
             except (ValueError, TypeError) as exc:
-                raise _CharStatsFailure(f"按日单字榜单参数非法：{exc}")
+                raise _CharStatsFailure(
+                    f"按日单字榜单参数非法：{GlobalExceptionHandler.handle(exc)}"
+                )
             return ranking
 
         self._dispatch(
@@ -870,14 +903,18 @@ class CharStatsAdapter(QObject):
                     date.fromisoformat(check_day(end_day)) if end_day else date.today()
                 )
             except ValueError as exc:
-                raise _CharStatsFailure(f"按日趋势参数非法：{exc}")
+                raise _CharStatsFailure(
+                    f"按日趋势参数非法：{GlobalExceptionHandler.handle(exc)}"
+                )
             try:
                 start = end - timedelta(days=days - 1)
                 start_day = start.isoformat()
                 end_day_out = end.isoformat()
                 trend = service.daily_totals(start_day, end_day_out)
             except (ValueError, TypeError) as exc:
-                raise _CharStatsFailure(f"按日趋势参数非法：{exc}")
+                raise _CharStatsFailure(
+                    f"按日趋势参数非法：{GlobalExceptionHandler.handle(exc)}"
+                )
             payload = {
                 "days": trend,
                 "start_day": start_day,
@@ -890,7 +927,9 @@ class CharStatsAdapter(QObject):
                     encoding="utf-8",
                 )
             except OSError as exc:
-                raise _CharStatsFailure(f"无法写入趋势文件：{exc}")
+                raise _CharStatsFailure(
+                    f"无法写入趋势文件：{GlobalExceptionHandler.handle(exc)}"
+                )
             return {
                 "path": path,
                 "days": days,
@@ -936,7 +975,9 @@ class CharStatsAdapter(QObject):
                     target_day, top_n=top_n, min_count=min_count
                 )
             except (ValueError, TypeError) as exc:
-                raise _CharStatsFailure(f"按日单字榜单参数非法：{exc}")
+                raise _CharStatsFailure(
+                    f"按日单字榜单参数非法：{GlobalExceptionHandler.handle(exc)}"
+                )
             try:
                 # Phase 41-part1（见 ADR-229）：榜单 totals 缺 total_ms 的
                 # 损坏榜单走 exportFailed、零写盘，与区间榜单同款。
@@ -953,14 +994,18 @@ class CharStatsAdapter(QObject):
                     for _entry in _entries:
                         _ = float(_entry["totalMs"])
             except (KeyError, TypeError, ValueError) as exc:
-                raise _CharStatsFailure(f"按日单字榜单损坏，无法导出：{exc}")
+                raise _CharStatsFailure(
+                    f"按日单字榜单损坏，无法导出：{GlobalExceptionHandler.handle(exc)}"
+                )
             try:
                 Path(path).write_text(
                     json.dumps(ranking, ensure_ascii=False, indent=2) + "\n",
                     encoding="utf-8",
                 )
             except OSError as exc:
-                raise _CharStatsFailure(f"无法写入榜单文件：{exc}")
+                raise _CharStatsFailure(
+                    f"无法写入榜单文件：{GlobalExceptionHandler.handle(exc)}"
+                )
             totals = ranking.get("totals", {})
             return {
                 "path": path,
@@ -1013,14 +1058,18 @@ class CharStatsAdapter(QObject):
                 end_day = end.isoformat()
                 payload = service.export_daily_detail(start_day, end_day)
             except (ValueError, TypeError) as exc:
-                raise _CharStatsFailure(f"按日明细参数非法：{exc}")
+                raise _CharStatsFailure(
+                    f"按日明细参数非法：{GlobalExceptionHandler.handle(exc)}"
+                )
             try:
                 Path(path).write_text(
                     json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
                     encoding="utf-8",
                 )
             except OSError as exc:
-                raise _CharStatsFailure(f"无法写入明细文件：{exc}")
+                raise _CharStatsFailure(
+                    f"无法写入明细文件：{GlobalExceptionHandler.handle(exc)}"
+                )
             return {
                 "path": path,
                 "days": days,
@@ -1072,7 +1121,9 @@ class CharStatsAdapter(QObject):
                 end_day = end.isoformat()
                 payload = service.export_daily_detail(start_day, end_day)
             except (ValueError, TypeError) as exc:
-                raise _CharStatsFailure(f"按日明细参数非法：{exc}")
+                raise _CharStatsFailure(
+                    f"按日明细参数非法：{GlobalExceptionHandler.handle(exc)}"
+                )
             entries = payload.get("entries", [])
             if entries:
                 ledger = service.list_daily_export_ledger()
@@ -1096,7 +1147,7 @@ class CharStatsAdapter(QObject):
                         ]
                     except (ValueError, TypeError, KeyError) as exc:
                         raise _CharStatsFailure(
-                            f"按日明细账本损坏，无法守卫导出：{exc}"
+                            f"按日明细账本损坏，无法守卫导出：{GlobalExceptionHandler.handle(exc)}"
                         )
                     if overlapping and not allow_overlap:
                         return (
@@ -1115,7 +1166,9 @@ class CharStatsAdapter(QObject):
                     encoding="utf-8",
                 )
             except OSError as exc:
-                raise _CharStatsFailure(f"无法写入明细文件：{exc}")
+                raise _CharStatsFailure(
+                    f"无法写入明细文件：{GlobalExceptionHandler.handle(exc)}"
+                )
             recorded = False
             ledger_supported = False
             if entries:
@@ -1176,7 +1229,9 @@ class CharStatsAdapter(QObject):
                         str(row["exported_at"]),
                     )
             except (ValueError, TypeError, KeyError, AttributeError) as exc:
-                raise _CharStatsFailure(f"导出区间账本损坏，无法查看：{exc}")
+                raise _CharStatsFailure(
+                    f"导出区间账本损坏，无法查看：{GlobalExceptionHandler.handle(exc)}"
+                )
             return ledger
 
         self._dispatch(
@@ -1222,14 +1277,18 @@ class CharStatsAdapter(QObject):
                         str(row["exported_at"]),
                     )
             except (ValueError, TypeError, KeyError, AttributeError) as exc:
-                raise _CharStatsFailure(f"导出区间账本损坏，无法导出：{exc}")
+                raise _CharStatsFailure(
+                    f"导出区间账本损坏，无法导出：{GlobalExceptionHandler.handle(exc)}"
+                )
             try:
                 Path(path).write_text(
                     json.dumps(ledger, ensure_ascii=False, indent=2) + "\n",
                     encoding="utf-8",
                 )
             except OSError as exc:
-                raise _CharStatsFailure(f"无法写入账本文件：{exc}")
+                raise _CharStatsFailure(
+                    f"无法写入账本文件：{GlobalExceptionHandler.handle(exc)}"
+                )
             return {
                 "path": path,
                 "entry_count": len(entries),
@@ -1271,7 +1330,9 @@ class CharStatsAdapter(QObject):
                         int(row["row_count"]),
                     )
             except (ValueError, TypeError, KeyError, AttributeError) as exc:
-                raise _CharStatsFailure(f"导入回执损坏，无法查看：{exc}")
+                raise _CharStatsFailure(
+                    f"导入回执损坏，无法查看：{GlobalExceptionHandler.handle(exc)}"
+                )
             return receipts
 
         self._dispatch(
@@ -1315,14 +1376,18 @@ class CharStatsAdapter(QObject):
                         int(row["row_count"]),
                     )
             except (ValueError, TypeError, KeyError, AttributeError) as exc:
-                raise _CharStatsFailure(f"导入回执损坏，无法导出：{exc}")
+                raise _CharStatsFailure(
+                    f"导入回执损坏，无法导出：{GlobalExceptionHandler.handle(exc)}"
+                )
             try:
                 Path(path).write_text(
                     json.dumps(receipts, ensure_ascii=False, indent=2) + "\n",
                     encoding="utf-8",
                 )
             except OSError as exc:
-                raise _CharStatsFailure(f"无法写入回执文件：{exc}")
+                raise _CharStatsFailure(
+                    f"无法写入回执文件：{GlobalExceptionHandler.handle(exc)}"
+                )
             return {
                 "path": path,
                 "entry_count": len(entries),
@@ -1359,11 +1424,15 @@ class CharStatsAdapter(QObject):
             try:
                 raw = json.loads(Path(path).read_text(encoding="utf-8"))
             except (OSError, json.JSONDecodeError) as exc:
-                raise _CharStatsFailure(f"无法读取按日明细文件：{exc}")
+                raise _CharStatsFailure(
+                    f"无法读取按日明细文件：{GlobalExceptionHandler.handle(exc)}"
+                )
             try:
                 preview = service.preview_daily_import(raw)
             except ValueError as exc:
-                raise _CharStatsFailure(f"按日明细校验失败：{exc}")
+                raise _CharStatsFailure(
+                    f"按日明细校验失败：{GlobalExceptionHandler.handle(exc)}"
+                )
             return {**preview, "path": path}
 
         self._dispatch(
@@ -1395,11 +1464,15 @@ class CharStatsAdapter(QObject):
             try:
                 raw = json.loads(Path(path).read_text(encoding="utf-8"))
             except (OSError, json.JSONDecodeError) as exc:
-                raise _CharStatsFailure(f"无法读取按日明细文件：{exc}")
+                raise _CharStatsFailure(
+                    f"无法读取按日明细文件：{GlobalExceptionHandler.handle(exc)}"
+                )
             try:
                 report = service.import_daily_detail(raw)
             except ValueError as exc:
-                raise _CharStatsFailure(f"按日明细校验失败：{exc}")
+                raise _CharStatsFailure(
+                    f"按日明细校验失败：{GlobalExceptionHandler.handle(exc)}"
+                )
             return {**report, "path": path}
 
         self._dispatch(
@@ -1432,11 +1505,15 @@ class CharStatsAdapter(QObject):
             try:
                 raw = json.loads(Path(path).read_text(encoding="utf-8"))
             except (OSError, json.JSONDecodeError) as exc:
-                raise _CharStatsFailure(f"无法读取按日明细文件：{exc}")
+                raise _CharStatsFailure(
+                    f"无法读取按日明细文件：{GlobalExceptionHandler.handle(exc)}"
+                )
             try:
                 preview = service.preview_daily_restore(raw)
             except ValueError as exc:
-                raise _CharStatsFailure(f"按日明细校验失败：{exc}")
+                raise _CharStatsFailure(
+                    f"按日明细校验失败：{GlobalExceptionHandler.handle(exc)}"
+                )
             return {**preview, "path": path}
 
         self._dispatch(
@@ -1468,11 +1545,15 @@ class CharStatsAdapter(QObject):
             try:
                 raw = json.loads(Path(path).read_text(encoding="utf-8"))
             except (OSError, json.JSONDecodeError) as exc:
-                raise _CharStatsFailure(f"无法读取按日明细文件：{exc}")
+                raise _CharStatsFailure(
+                    f"无法读取按日明细文件：{GlobalExceptionHandler.handle(exc)}"
+                )
             try:
                 report = service.restore_daily_detail(raw)
             except ValueError as exc:
-                raise _CharStatsFailure(f"按日明细校验失败：{exc}")
+                raise _CharStatsFailure(
+                    f"按日明细校验失败：{GlobalExceptionHandler.handle(exc)}"
+                )
             return {**report, "path": path}
 
         self._dispatch(
@@ -1507,7 +1588,9 @@ class CharStatsAdapter(QObject):
             try:
                 preview = service.preview_daily_delete(start_day, end_day)
             except ValueError as exc:
-                raise _CharStatsFailure(f"按日明细删除校验失败：{exc}")
+                raise _CharStatsFailure(
+                    f"按日明细删除校验失败：{GlobalExceptionHandler.handle(exc)}"
+                )
             return preview
 
         self._dispatch(
@@ -1542,7 +1625,9 @@ class CharStatsAdapter(QObject):
             try:
                 report = service.delete_daily_detail_range(start_day, end_day)
             except ValueError as exc:
-                raise _CharStatsFailure(f"按日明细删除校验失败：{exc}")
+                raise _CharStatsFailure(
+                    f"按日明细删除校验失败：{GlobalExceptionHandler.handle(exc)}"
+                )
             return report
 
         self._dispatch(
@@ -1576,7 +1661,9 @@ class CharStatsAdapter(QObject):
             try:
                 summary = service.daily_range_summary(start_day, end_day)
             except ValueError as exc:
-                raise _CharStatsFailure(f"区间汇总校验失败：{exc}")
+                raise _CharStatsFailure(
+                    f"区间汇总校验失败：{GlobalExceptionHandler.handle(exc)}"
+                )
             return summary
 
         self._dispatch(
@@ -1625,16 +1712,22 @@ class CharStatsAdapter(QObject):
                     float(summary["total_ms"]),
                 )
             except ValueError as exc:
-                raise _CharStatsFailure(f"区间汇总校验失败：{exc}")
+                raise _CharStatsFailure(
+                    f"区间汇总校验失败：{GlobalExceptionHandler.handle(exc)}"
+                )
             except (TypeError, KeyError, AttributeError) as exc:
-                raise _CharStatsFailure(f"区间汇总损坏，无法导出：{exc}")
+                raise _CharStatsFailure(
+                    f"区间汇总损坏，无法导出：{GlobalExceptionHandler.handle(exc)}"
+                )
             try:
                 Path(path).write_text(
                     json.dumps(summary, ensure_ascii=False, indent=2) + "\n",
                     encoding="utf-8",
                 )
             except OSError as exc:
-                raise _CharStatsFailure(f"无法写入区间汇总文件：{exc}")
+                raise _CharStatsFailure(
+                    f"无法写入区间汇总文件：{GlobalExceptionHandler.handle(exc)}"
+                )
             return {
                 "path": path,
                 "start_day": summary["start_day"],
@@ -1681,7 +1774,9 @@ class CharStatsAdapter(QObject):
                     start_day, end_day, top_n=top_n, min_count=min_count
                 )
             except (ValueError, TypeError) as exc:
-                raise _CharStatsFailure(f"区间单字榜单校验失败：{exc}")
+                raise _CharStatsFailure(
+                    f"区间单字榜单校验失败：{GlobalExceptionHandler.handle(exc)}"
+                )
             return ranking
 
         self._dispatch(
@@ -1753,16 +1848,22 @@ class CharStatsAdapter(QObject):
                     for _entry in _entries:
                         _ = float(_entry["totalMs"])
             except (ValueError, TypeError) as exc:
-                raise _CharStatsFailure(f"区间单字榜单校验失败：{exc}")
+                raise _CharStatsFailure(
+                    f"区间单字榜单校验失败：{GlobalExceptionHandler.handle(exc)}"
+                )
             except (KeyError, AttributeError) as exc:
-                raise _CharStatsFailure(f"区间单字榜单损坏，无法导出：{exc}")
+                raise _CharStatsFailure(
+                    f"区间单字榜单损坏，无法导出：{GlobalExceptionHandler.handle(exc)}"
+                )
             try:
                 Path(path).write_text(
                     json.dumps(ranking, ensure_ascii=False, indent=2) + "\n",
                     encoding="utf-8",
                 )
             except OSError as exc:
-                raise _CharStatsFailure(f"无法写入区间单字榜单文件：{exc}")
+                raise _CharStatsFailure(
+                    f"无法写入区间单字榜单文件：{GlobalExceptionHandler.handle(exc)}"
+                )
             return {
                 "path": path,
                 "start_day": ranking["start_day"],
@@ -1821,7 +1922,9 @@ class CharStatsAdapter(QObject):
                     min_count=min_count,
                 )
             except (ValueError, TypeError) as exc:
-                raise _CharStatsFailure(f"区间对比校验失败：{exc}")
+                raise _CharStatsFailure(
+                    f"区间对比校验失败：{GlobalExceptionHandler.handle(exc)}"
+                )
             return comparison
 
         self._dispatch(
@@ -1901,16 +2004,22 @@ class CharStatsAdapter(QObject):
                     ),
                 )
             except (ValueError, TypeError) as exc:
-                raise _CharStatsFailure(f"区间对比校验失败：{exc}")
+                raise _CharStatsFailure(
+                    f"区间对比校验失败：{GlobalExceptionHandler.handle(exc)}"
+                )
             except (KeyError, AttributeError) as exc:
-                raise _CharStatsFailure(f"区间对比损坏，无法导出：{exc}")
+                raise _CharStatsFailure(
+                    f"区间对比损坏，无法导出：{GlobalExceptionHandler.handle(exc)}"
+                )
             try:
                 Path(path).write_text(
                     json.dumps(comparison, ensure_ascii=False, indent=2) + "\n",
                     encoding="utf-8",
                 )
             except OSError as exc:
-                raise _CharStatsFailure(f"无法写入区间对比文件：{exc}")
+                raise _CharStatsFailure(
+                    f"无法写入区间对比文件：{GlobalExceptionHandler.handle(exc)}"
+                )
             return {
                 "path": path,
                 "base_start_day": base["start_day"],
@@ -1966,7 +2075,9 @@ class CharStatsAdapter(QObject):
                     end_day,
                 )
             except (ValueError, TypeError) as exc:
-                raise _CharStatsFailure(f"单字轨迹校验失败：{exc}")
+                raise _CharStatsFailure(
+                    f"单字轨迹校验失败：{GlobalExceptionHandler.handle(exc)}"
+                )
             return history
 
         self._dispatch(
@@ -2021,16 +2132,22 @@ class CharStatsAdapter(QObject):
                     dict(history["totals"]),
                 )
             except (ValueError, TypeError) as exc:
-                raise _CharStatsFailure(f"单字轨迹校验失败：{exc}")
+                raise _CharStatsFailure(
+                    f"单字轨迹校验失败：{GlobalExceptionHandler.handle(exc)}"
+                )
             except (KeyError, AttributeError) as exc:
-                raise _CharStatsFailure(f"单字轨迹损坏，无法导出：{exc}")
+                raise _CharStatsFailure(
+                    f"单字轨迹损坏，无法导出：{GlobalExceptionHandler.handle(exc)}"
+                )
             try:
                 Path(path).write_text(
                     json.dumps(history, ensure_ascii=False, indent=2) + "\n",
                     encoding="utf-8",
                 )
             except OSError as exc:
-                raise _CharStatsFailure(f"无法写入单字轨迹文件：{exc}")
+                raise _CharStatsFailure(
+                    f"无法写入单字轨迹文件：{GlobalExceptionHandler.handle(exc)}"
+                )
             return {
                 "path": path,
                 "char": history["char"],

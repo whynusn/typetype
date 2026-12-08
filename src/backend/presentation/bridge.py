@@ -17,6 +17,7 @@ from PySide6.QtQuick import QQuickTextDocument
 
 from ..ports.key_codes import KeyCodes
 from ..utils.logger import log_info
+from ..application.exception_handler import GlobalExceptionHandler
 from ..application.usecases.slice_progress_usecase import (
     compute_progress_key as _compute_progress_key,
 )
@@ -2577,7 +2578,9 @@ class Bridge(QObject):
             else:
                 detail = federation.get_entry(authority, entryId)
         except Exception as e:
-            self.textLoadFailed.emit(f"加载联邦条目失败: {e}")
+            self.textLoadFailed.emit(
+                f"加载联邦条目失败: {GlobalExceptionHandler.handle(e)}"
+            )
             return
         if detail is None:
             self.textLoadFailed.emit("无法加载条目")

@@ -152,7 +152,7 @@ def test_adr593_c3_fresh_segment_failed_emits_failure() -> None:
     adapter.loadTrainerSegment("words", 1, 2)
     pool.started_workers[0].run()
 
-    assert failures == ["加载练单器段落失败：boom"]
+    assert failures == ["加载练单器段落失败：操作未完成，请稍后重试"]  # ADR-638
     assert adapter.trainer_loading is False
 
 

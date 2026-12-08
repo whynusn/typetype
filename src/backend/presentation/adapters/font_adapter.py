@@ -1,5 +1,6 @@
 from PySide6.QtCore import QObject, Signal, Slot
 
+from ...application.exception_handler import GlobalExceptionHandler
 from ...application.gateways.font_gateway import FontGateway
 from ...models.dto.font_entry import FontEntry
 
@@ -47,7 +48,7 @@ class FontAdapter(QObject):
             entries = self._gateway.list_fonts()
             self._on_fonts_scoped(entries)
         except Exception as e:
-            self.fontsLoadFailed.emit(str(e))
+            self.fontsLoadFailed.emit(GlobalExceptionHandler.handle(e))
 
     @Slot(str)
     def addFont(self, file_path: str) -> None:
@@ -56,7 +57,7 @@ class FontAdapter(QObject):
             self.fontAdded.emit(True, "字体添加成功")
             self.loadFonts()
         except Exception as e:
-            self.fontAdded.emit(False, str(e))
+            self.fontAdded.emit(False, GlobalExceptionHandler.handle(e))
 
     @Slot(str)
     def removeFont(self, name: str) -> None:
@@ -71,4 +72,4 @@ class FontAdapter(QObject):
             else:
                 self.fontRemoved.emit(False, f"字体不存在: {name}")
         except Exception as e:
-            self.fontRemoved.emit(False, str(e))
+            self.fontRemoved.emit(False, GlobalExceptionHandler.handle(e))

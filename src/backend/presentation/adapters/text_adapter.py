@@ -189,7 +189,9 @@ class TextAdapter(QObject):
             if result.success:
                 self._on_text_loaded(result)
             else:
-                self._on_text_load_failed(f"加载文本失败：{result.error_message}")
+                self._on_text_load_failed(
+                    f"加载文本失败：{GlobalExceptionHandler.sanitize_message(result.error_message)}"
+                )
         except Exception as e:
             self._on_text_load_failed(
                 f"加载文本失败：{GlobalExceptionHandler.handle(e)}"

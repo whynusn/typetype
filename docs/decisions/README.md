@@ -654,6 +654,7 @@
 | 635 | [设置页字提示/字体无适配器失败信号收口——刷新不再永久转圈、开关翻转回滚、增删不再静默](./635-settings-ziti-font-no-adapter.md) | 2026-12-08 | accepted |
 | 636 | [注册表簇无适配器/无配置失败信号收口——进行中标志必有回包、假成功不再刷新冒充](./636-registry-no-adapter.md) | 2026-12-08 | accepted |
 | 637 | [剩余无适配器静默写路径收口——写不进必回失败、控件先回滚再报错](./637-remaining-no-adapter-writes.md) | 2026-12-08 | accepted |
+| 638 | [错误文案统一治理——异常原文不再直显，中文人话保留、其余回退](./638-error-message-governance.md) | 2026-12-08 | accepted |
 
 ---
 

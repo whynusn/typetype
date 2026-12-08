@@ -4,6 +4,7 @@ from typing import TYPE_CHECKING
 
 from PySide6.QtCore import QObject, QThreadPool, Signal, Slot
 
+from ...application.exception_handler import GlobalExceptionHandler
 from ...workers.ai_text_worker import AiTextWorker
 from ...workers.base_worker import start_worker
 
@@ -108,7 +109,9 @@ class AiTextAdapter(QObject):
         if result.success:
             self.textGenerated.emit(result.text, result.title)
         else:
-            self.generationFailed.emit(result.error_message)
+            self.generationFailed.emit(
+                GlobalExceptionHandler.sanitize_message(result.error_message)
+            )
 
     def _on_failed(self, msg: str, generation: int) -> None:
         if generation != self._generation:

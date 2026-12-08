@@ -144,7 +144,7 @@ def test_upload_from_file_to_local_false_emits_success_without_copying(
 
 
 def test_upload_from_file_missing_source_emits_failure(tmp_path: Path):
-    """源文件不存在时 copy2 抛错，报本地上传失败并带缺失路径（62-64 行）。"""
+    """源文件不存在时 copy2 抛错，报本地上传失败（ADR-638：不带缺失路径）。"""
     adapter, texts_dir, _ = _make_upload_adapter(tmp_path)
     missing = tmp_path / "no-such-file.txt"
     results = _collect_upload_results(adapter)
@@ -156,7 +156,8 @@ def test_upload_from_file_missing_source_emits_failure(tmp_path: Path):
     assert success is False
     assert text_id == 0
     assert message.startswith("本地上传失败: ")
-    assert str(missing) in message
+    assert str(missing) not in message
+    assert "文件不存在" in message
     assert not list(texts_dir.rglob("*.txt"))
 
 
