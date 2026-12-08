@@ -163,16 +163,19 @@ def test_registry_hub_ipfs_cid_no_matching_hub_returns_empty():
 
 
 def test_remove_repo_without_runtime_config_skips_cleanup_but_refreshes():
-    """removeRepo 未注入配置：不清理缓存、不读钉扎，仍刷新列表。"""
+    """removeRepo 未注入配置：ADR-636 改报失败，不清理、不刷新冒充成功。"""
     catalog = MagicMock()
     adapter, pool = _build_adapter(catalog=catalog)
     adapter._runtime_config = None
+    failed: list[str] = []
+    adapter.reposLoadFailed.connect(failed.append)
 
     adapter.removeRepo(URL)
 
     adapter._manifest_cache.clear_cache.assert_not_called()
     catalog.remove_repo.assert_not_called()
-    assert len(pool.started_workers) == 1  # refreshRepos 已排队
+    assert len(failed) == 1 and failed[0] != ""
+    assert pool.started_workers == []
 
 
 def test_remove_repo_unmatched_repo_keeps_empty_pinned_ref():
@@ -194,7 +197,7 @@ def test_remove_repo_unmatched_repo_keeps_empty_pinned_ref():
 
 
 def test_remove_repo_not_removed_skips_cleanup():
-    """removeRepo 配置返回 False（订阅本不存在）：不清理、不重发，只刷新。"""
+    """removeRepo 配置返回 False：ADR-636 报失败，不清理、不重发、不刷新。"""
     cache = MagicMock()
     catalog = MagicMock()
     config = _config_with_repos(
@@ -206,12 +209,16 @@ def test_remove_repo_not_removed_skips_cleanup():
     loaded: list[list[dict]] = []
     adapter.entriesLoaded.connect(loaded.append)
 
+    failed: list[str] = []
+    adapter.reposLoadFailed.connect(failed.append)
+
     adapter.removeRepo(URL)
 
     cache.clear_cache.assert_not_called()
     catalog.remove_repo.assert_not_called()
     assert loaded == []
-    assert len(pool.started_workers) == 1  # 仅 refreshRepos
+    assert len(failed) == 1 and failed[0] != ""
+    assert pool.started_workers == []
 
 
 def test_remove_repo_reemit_failure_is_swallowed():
@@ -251,14 +258,17 @@ def test_remove_repo_repo_id_lookup_error_emits_failure():
 
 
 def test_set_repo_enabled_without_runtime_config_still_refreshes():
-    """setRepoEnabled 未注入配置：跳过写配置，仍刷新列表并物化。"""
+    """setRepoEnabled 未注入配置：ADR-636 报失败，不刷新/物化冒充成功。"""
     catalog = MagicMock()
     adapter, pool = _build_adapter(catalog=catalog)
     adapter._runtime_config = None
+    failed: list[str] = []
+    adapter.reposLoadFailed.connect(failed.append)
 
     adapter.setRepoEnabled(URL, True)
 
-    assert len(pool.started_workers) == 2  # refreshRepos + 物化
+    assert len(failed) == 1 and failed[0] != ""
+    assert pool.started_workers == []
 
 
 def test_set_repo_enabled_config_error_emits_failure():
@@ -291,13 +301,16 @@ def test_confirm_repo_trust_success_refreshes_and_materializes():
 
 
 def test_confirm_repo_trust_without_runtime_config_still_refreshes():
-    """confirmRepoTrust 未注入配置：跳过确认，仍刷新列表。"""
+    """confirmRepoTrust 未注入配置：ADR-636 报失败，不刷新冒充成功。"""
     adapter, pool = _build_adapter()
     adapter._runtime_config = None
+    failed: list[str] = []
+    adapter.reposLoadFailed.connect(failed.append)
 
     adapter.confirmRepoTrust(URL)  # 不抛异常
 
-    assert len(pool.started_workers) == 1  # 仅 refreshRepos（无 catalog 不物化）
+    assert len(failed) == 1 and failed[0] != ""
+    assert pool.started_workers == []
 
 
 def test_confirm_repo_trust_config_error_emits_failure():
@@ -334,13 +347,16 @@ def test_reject_repo_trust_success_refreshes_and_reemits_cached():
 
 
 def test_reject_repo_trust_without_runtime_config_still_refreshes():
-    """rejectRepoTrust 未注入配置：跳过拒绝，仍刷新列表。"""
+    """rejectRepoTrust 未注入配置：ADR-636 报失败，不刷新冒充成功。"""
     adapter, pool = _build_adapter()
     adapter._runtime_config = None
+    failed: list[str] = []
+    adapter.reposLoadFailed.connect(failed.append)
 
     adapter.rejectRepoTrust(URL)  # 不抛异常
 
-    assert len(pool.started_workers) == 1  # 仅 refreshRepos（无 catalog 不重发）
+    assert len(failed) == 1 and failed[0] != ""
+    assert pool.started_workers == []
 
 
 def test_reject_repo_trust_config_error_emits_failure():
@@ -383,12 +399,15 @@ def test_emit_cached_entries_read_error_is_swallowed():
 
 
 def test_refresh_repo_empty_url_returns_without_worker():
-    """refreshRepo("")：直接返回，不置 loading、不启动 worker。"""
+    """refreshRepo("")：ADR-636 报失败，不置 loading、不启动 worker。"""
     adapter, pool = _build_adapter()
+    failed: list[str] = []
+    adapter.reposLoadFailed.connect(failed.append)
 
     adapter.refreshRepo("   ")
 
     assert adapter.repos_loading is False
+    assert len(failed) == 1 and failed[0] != ""
     assert pool.started_workers == []
 
 

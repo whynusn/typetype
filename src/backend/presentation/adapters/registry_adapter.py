@@ -255,6 +255,14 @@ class RegistryAdapter(QObject):
                 f"设置钉扎失败：{GlobalExceptionHandler.handle(e)}"
             )
 
+    def _repo_missing(self, url: str) -> bool:
+        repos = getattr(
+            getattr(self._runtime_config, "source_repos", None), "repos", None
+        )
+        return isinstance(repos, list) and all(
+            getattr(repo, "url", None) != url for repo in repos
+        )
+
     @Slot(str)
     def removeRepo(self, url: str) -> None:
         """移除一条订阅（连带清理其快照残留）并刷新列表。"""
@@ -273,23 +281,26 @@ class RegistryAdapter(QObject):
                     if repo.url == url:
                         pinned_ref = repo.pinned_ref
                         break
-            removed = (
-                self._runtime_config.remove_source_repo(url)
-                if self._runtime_config is not None
-                else False
-            )
-            if removed:
-                self._manifest_cache.clear_cache(url, pinned_ref=pinned_ref)
-                if self._catalog is not None:
-                    # 按快照归属清理（禁用后再删除时 repo_id 反查为空也能清干净）
-                    self._catalog.remove_repo(repo_id, url)
-                # 条目视图同步：删除后立即重发当前快照列表（该源条目已清）
-                if self._catalog is not None:
-                    try:
-                        self.entriesLoaded.emit(self._catalog.list_cached())
-                    except Exception:
-                        pass
-                log_info(f"[RegistryAdapter] 移除订阅: {url}")
+            if self._runtime_config is None:
+                # ADR-636：配置未就绪显式失败，不刷新冒充删除成功。
+                self.reposLoadFailed.emit("配置系统未就绪，无法移除订阅")
+                return
+            removed = self._runtime_config.remove_source_repo(url)
+            if not removed:
+                # ADR-636：订阅不存在（返回 False）报失败，不刷新冒充成功。
+                self.reposLoadFailed.emit("移除订阅失败：订阅不存在")
+                return
+            self._manifest_cache.clear_cache(url, pinned_ref=pinned_ref)
+            if self._catalog is not None:
+                # 按快照归属清理（禁用后再删除时 repo_id 反查为空也能清干净）
+                self._catalog.remove_repo(repo_id, url)
+            # 条目视图同步：删除后立即重发当前快照列表（该源条目已清）
+            if self._catalog is not None:
+                try:
+                    self.entriesLoaded.emit(self._catalog.list_cached())
+                except Exception:
+                    pass
+            log_info(f"[RegistryAdapter] 移除订阅: {url}")
             self.refreshRepos()
         except Exception as e:
             self.reposLoadFailed.emit(
@@ -301,8 +312,12 @@ class RegistryAdapter(QObject):
         """启用/禁用一条订阅并刷新列表。"""
         url = (url or "").strip().rstrip("/")
         try:
-            if self._runtime_config is not None:
-                self._runtime_config.set_source_repo_enabled(url, enabled)
+            if self._runtime_config is None or self._repo_missing(url):
+                # ADR-636：写不进配置时报失败，开关由 QML 回滚，
+                # 不再刷新/物化冒充更新成功。
+                self.reposLoadFailed.emit("更新订阅失败：配置未就绪或订阅不存在")
+                return
+            self._runtime_config.set_source_repo_enabled(url, enabled)
             self.refreshRepos()
             if enabled:
                 self._materialize_repo_async(url)
@@ -318,8 +333,10 @@ class RegistryAdapter(QObject):
         """用户确认信任订阅（TOFU pending → verified）并刷新列表。"""
         url = (url or "").strip().rstrip("/")
         try:
-            if self._runtime_config is not None:
-                self._runtime_config.confirm_source_repo_trust(url)
+            if self._runtime_config is None or self._repo_missing(url):
+                self.reposLoadFailed.emit("确认信任失败：配置未就绪或订阅不存在")
+                return
+            self._runtime_config.confirm_source_repo_trust(url)
             log_info(f"[RegistryAdapter] 确认信任订阅: {url}")
             self.refreshRepos()
             self._materialize_repo_async(url)  # 信任后 L3 脚本源才参与聚合
@@ -333,8 +350,10 @@ class RegistryAdapter(QObject):
         """用户拒绝信任订阅（TOFU pending → unverified，清空固定公钥）并刷新列表。"""
         url = (url or "").strip().rstrip("/")
         try:
-            if self._runtime_config is not None:
-                self._runtime_config.reject_source_repo_trust(url)
+            if self._runtime_config is None or self._repo_missing(url):
+                self.reposLoadFailed.emit("拒绝信任失败：配置未就绪或订阅不存在")
+                return
+            self._runtime_config.reject_source_repo_trust(url)
             log_info(f"[RegistryAdapter] 拒绝信任订阅: {url}")
             self.refreshRepos()
             self._emit_cached_entries()  # 脚本源快照随信任撤销隐藏
@@ -380,6 +399,7 @@ class RegistryAdapter(QObject):
         """强制刷新单条订阅的 manifest 并刷新列表。"""
         url = (url or "").strip().rstrip("/")
         if not url:
+            self.reposLoadFailed.emit("订阅地址不能为空")
             return
         self._set_repos_loading(True)
 

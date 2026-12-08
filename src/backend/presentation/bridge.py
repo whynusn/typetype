@@ -2455,6 +2455,9 @@ class Bridge(QObject):
         规避共享 httpx client 并发使用导致的 double free（2026-08-14 实测闪退）。
         """
         if not self._registry_adapter or not self._text_adapter:
+            # ADR-636：无适配器回失败信号，否则载文 busy 永久停留
+            # （ADR-632 更新检查同款）。
+            self.textLoadFailed.emit("联邦文本源不可用")
             return
 
         federation = getattr(self._registry_adapter, "_federation", None)
@@ -2555,6 +2558,8 @@ class Bridge(QObject):
         ``ott:{authority}:{entry_id}@{revision_id}``；空/缺省为全文载入。
         """
         if not self._registry_adapter:
+            # ADR-636：无适配器回失败信号，清载文 busy（同上）。
+            self.textLoadFailed.emit("联邦文本源不可用")
             return
         federation = getattr(self._registry_adapter, "_federation", None)
         if federation is None:
@@ -3840,12 +3845,19 @@ class Bridge(QObject):
         """添加一条源仓库订阅。"""
         if self._registry_adapter:
             self._registry_adapter.addRepo(url)
+        else:
+            # ADR-636：无适配器回失败，否则添加弹窗 _awaitingAdd
+            # 永久停留、发现页订阅行卡在「订阅中」。
+            self.reposLoadFailed.emit("订阅管理不可用，无法添加订阅")
 
     @Slot(bool)
     def refreshRegistryIndex(self, force: bool = False) -> None:
         """刷新联邦注册表索引（发现页只读展示；force 才绕过缓存读）。"""
         if self._registry_adapter:
             self._registry_adapter.refreshRegistryIndex(force)
+        else:
+            # ADR-636：无适配器回失败，否则发现页 _loading 永久转圈。
+            self.registryIndexFailed.emit("注册表不可用")
 
     @Slot(result=object)
     def getRegistryIndex(self) -> dict:
@@ -3859,12 +3871,16 @@ class Bridge(QObject):
         """移除一条源仓库订阅。"""
         if self._registry_adapter:
             self._registry_adapter.removeRepo(url)
+        else:
+            self.reposLoadFailed.emit("订阅管理不可用，无法移除订阅")
 
     @Slot(str, bool)
     def setRepoEnabled(self, url: str, enabled: bool) -> None:
         """启用/禁用一条源仓库订阅。"""
         if self._registry_adapter:
             self._registry_adapter.setRepoEnabled(url, enabled)
+        else:
+            self.reposLoadFailed.emit("订阅管理不可用，无法更新订阅")
 
     @Slot(str, str)
     def setRepoPinnedRef(self, url: str, ref: str) -> None:
@@ -3875,54 +3891,84 @@ class Bridge(QObject):
         """
         if self._registry_adapter:
             self._registry_adapter.setRepoPinnedRef(url, ref)
+        else:
+            self.reposLoadFailed.emit("订阅管理不可用，无法设置钉扎")
 
     @Slot(str)
     def confirmRepoTrust(self, url: str) -> None:
         """用户确认信任一条源仓库订阅（TOFU pending → verified）。"""
         if self._registry_adapter:
             self._registry_adapter.confirmRepoTrust(url)
+        else:
+            self.reposLoadFailed.emit("订阅管理不可用，无法确认信任")
 
     @Slot(str)
     def rejectRepoTrust(self, url: str) -> None:
         """用户拒绝信任一条源仓库订阅（TOFU pending → unverified）。"""
         if self._registry_adapter:
             self._registry_adapter.rejectRepoTrust(url)
+        else:
+            self.reposLoadFailed.emit("订阅管理不可用，无法拒绝信任")
 
     @Slot()
     def refreshRepos(self) -> None:
         """重新加载所有订阅的 manifest 摘要。"""
         if self._registry_adapter:
             self._registry_adapter.refreshRepos()
+        else:
+            self.reposLoadFailed.emit("订阅管理不可用")
 
     @Slot(str)
     def refreshRepo(self, url: str) -> None:
         """强制刷新单条订阅的 manifest。"""
         if self._registry_adapter:
             self._registry_adapter.refreshRepo(url)
+        else:
+            self.reposLoadFailed.emit("订阅管理不可用")
 
     @Slot()
     def loadFederatedEntries(self) -> None:
         """加载联邦聚合条目（同步读已存快照，零网络）。"""
         if self._registry_adapter:
             self._registry_adapter.loadFederatedEntries()
+        else:
+            # ADR-636：无适配器回失败，空列表不再冒充「没有条目」。
+            self.registryFederatedEntriesLoadFailed.emit("开源文库不可用")
 
     @Slot(str)
     def refreshFederatedRepo(self, repo_id: str) -> None:
         """订阅源（repo）级强制刷新：只物化该 repo 下的全部源并重发条目列表。"""
         if self._registry_adapter:
             self._registry_adapter.refreshRepoEntries(repo_id)
+        else:
+            self.registryFederatedEntriesLoadFailed.emit("开源文库不可用")
 
     @Slot(str)
     def refreshFederatedSource(self, authority: str) -> None:
         """源（authority）级强制刷新：只物化该源并重发条目列表（组头刷新）。"""
         if self._registry_adapter:
             self._registry_adapter.refreshSourceEntries(authority)
+        else:
+            # ADR-636：源级失败只发源状态（与适配器内源级失败同口径），
+            # 不盖整列表；组头/源详情据此清刷新态并显示失败。
+            import time
+
+            self.federatedSourceStatusChanged.emit(
+                authority,
+                {
+                    "state": "failed",
+                    "message": "开源文库不可用",
+                    "checked_at": time.time(),
+                },
+            )
 
     @Slot()
     def refreshFederatedAll(self) -> None:
         """全部源强制刷新（随机源抽新 + 静态源换新）：重新物化并重发条目列表。"""
         if self._registry_adapter:
             self._registry_adapter.refreshAllSources()
+        else:
+            self.registryFederatedEntriesLoadFailed.emit("开源文库不可用")
 
     @Slot(str, str, int)
     def setSourceRefreshOverride(

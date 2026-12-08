@@ -26,6 +26,8 @@ Dialog {
 
     property var _repos: []
     property bool _syncing: false  // 摘要回写时抑制 Switch 的 onCheckedChanged
+    // ADR-636：订阅操作/刷新失败文案（reposLoadFailed 回写）；成功刷新即清。
+    property string _error: ""
 
     title: qsTr("我的订阅")
     modal: true
@@ -99,6 +101,7 @@ Dialog {
     }
 
     onOpened: {
+        root._error = ""
         if (!appBridge) return
         root._setRepos(appBridge.getRepos() || [])
         appBridge.refreshRepos()
@@ -106,7 +109,19 @@ Dialog {
 
     Connections {
         target: appBridge
-        function onReposChanged(repos) { root._setRepos(repos) }
+        function onReposChanged(repos) {
+            root._error = ""
+            root._setRepos(repos)
+        }
+        // ADR-636：失败进对话框内错误行（此前无承接，刷新/启停失败
+        // 静默，开关停在假状态）；只在对话框打开时承接，关窗后的
+        // 失败归当时打开的弹窗。开关回滚：重发当前摘要副本重建行，
+        // checked 回到实际值（_syncing 抑制回写触发）。
+        function onReposLoadFailed(message) {
+            if (!root.visible) return
+            root._error = message
+            root._setRepos(root._repos.slice())
+        }
     }
 
     ColumnLayout {
@@ -135,6 +150,18 @@ Dialog {
                 KeyNavigation.tab: repoList
                 onClicked: root.addRequested()
             }
+        }
+
+        // ADR-636：失败错误行——位置在计数行与列表之间，出现时不挤压
+        // 行内控件（列表高度让出这一行）。
+        Text {
+            objectName: "subscriptionsErrorText"
+            Layout.fillWidth: true
+            visible: root._error !== ""
+            typography: Typography.Caption
+            color: Theme.currentTheme.colors.systemCriticalColor
+            wrapMode: Text.Wrap
+            text: root._error
         }
 
         ListView {

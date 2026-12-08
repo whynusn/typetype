@@ -208,10 +208,18 @@ Dialog {
     Connections {
         target: appBridge
         function onReposLoadFailed(message) {
+            // ADR-636：只承接自己发起的添加——无等待中添加且无订阅中
+            // 目录行时，这是别的弹窗的操作失败（启停/钉扎/刷新），
+            // 不重开添加弹窗冒充添加失败。
+            var urls = Object.keys(root._dirSubStates)
+            var subscribing = false
+            for (var j = 0; j < urls.length; j++)
+                if (root._dirSubState(urls[j]) === "subscribing")
+                    subscribing = true
+            if (!root._awaitingAdd && !subscribing) return
             root._awaitingAdd = false
             root._awaitingUrl = ""
             root._error = message
-            var urls = Object.keys(root._dirSubStates)
             for (var i = 0; i < urls.length; i++) {
                 if (root._dirSubState(urls[i]) === "subscribing") {
                     root._setDirSubError(urls[i], message || qsTr("订阅失败"))

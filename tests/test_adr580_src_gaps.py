@@ -407,24 +407,26 @@ class TestLoadFederatedEntrySegment:
         bridge._typing_adapter.setTextTitle.assert_called_once_with("")
 
     def test_no_registry_adapter_returns_silently(self):
+        # ADR-636：无适配器回失败信号（不再静默），其余状态不动。
         bridge = _build_bridge()
         loaded, failures, titles, slices = _capture(bridge)
 
         bridge.loadFederatedEntrySegment("auth", "e1", "r1", 1, 500, 10000, 0, "标题")
 
-        assert failures == []
+        assert len(failures) == 1 and failures[0] != ""
         assert loaded == []
         assert titles == []
         assert slices == []
 
     def test_no_text_adapter_returns_silently(self):
+        # ADR-636：同上，文本适配器缺失也回失败信号。
         bridge, _federation, _registry, factory, _provider = _federated_bridge()
         bridge._text_adapter = None
         loaded, failures, _, _ = _capture(bridge)
 
         bridge.loadFederatedEntrySegment("auth", "e1", "r1", 1, 500, 10000, 0, "标题")
 
-        assert failures == []
+        assert len(failures) == 1 and failures[0] != ""
         assert loaded == []
         factory.create.assert_not_called()
 
@@ -478,7 +480,8 @@ class TestLoadFederatedInlineEntry:
 
         bridge.loadFederatedInlineEntry("auth", "e1", "r1", "标题")
 
-        assert failures == []
+        # ADR-636：无适配器回失败信号（不再静默）
+        assert len(failures) == 1 and failures[0] != ""
         assert loaded == []
 
     def test_no_federation_fails(self):

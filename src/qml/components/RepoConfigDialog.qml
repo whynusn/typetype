@@ -28,6 +28,9 @@ Dialog {
     // pending/verified 即清。
     property bool _trustRejected: false
     property string _pinError: ""  // 钉扎失败文案（reposLoadFailed 回写）
+    // ADR-636：非钉扎操作（启用/信任/刷新）失败文案，与钉扎错误分流，
+    // 不再一律写进钉扎节冒充钉扎失败。
+    property string _repoError: ""
     property string _pinFormatError: ""  // 钉扎格式即时校验文案（输入时重算）
     // ADR-442（R4 第三遍）：钉扎提交进行中——钉扎/清除按钮禁用 +
     // 输入框只读（防重复提交）；信任确认点下后按钮组消失，焦点回落
@@ -80,6 +83,7 @@ Dialog {
         if (pinRefInput && !pinRefInput.activeFocus)
             pinRefInput.text = repo ? (repo.pinned_ref || "") : ""
         root._pinError = ""
+        root._repoError = ""
         // ADR-442：钉扎提交的回包（成功）到此——摘要回写即提交完成，
         // 进行中标志清掉（失败一路见 onReposLoadFailed；并发刷新的
         // 摘要回包先到也无害：钉扎值已同步写盘，再点是幂等重设）。
@@ -185,9 +189,24 @@ Dialog {
         // 钉扎失败（非法 ref / 地址不支持钉扎）经此信号回写本弹窗展示；
         // 成功时适配器刷新摘要，_setRepo 随之清除失败文案。
         // ADR-442：失败也是钉扎提交的回包，进行中标志随之清掉。
+        // ADR-636：按进行中状态分流——钉扎提交中归钉扎错误行；其余
+        // （启用开关/信任/打开刷新）归通用错误行，开关回滚到实际值、
+        // 拒绝乐观标志与焦点回落标志一并撤销。不加 visible 守卫：
+        // 组件模式下对话框未 open 时 visible 为假，守卫会挡住钉扎
+        // 回包；关窗后的失败（如删除）写进错误行会在下次打开时被
+        // _setRepo 清掉，「我的订阅」错误行同步承接。
         function onReposLoadFailed(message) {
-            root._pinError = message
-            root._pinApplying = false
+            if (root._pinApplying) {
+                root._pinError = message
+                root._pinApplying = false
+                return
+            }
+            root._repoError = message
+            root._trustRejected = false
+            root._trustFocusReturn = false
+            root._syncingSwitch = true
+            enableRepoSwitch.checked = root._repo ? root._repo.enabled === true : false
+            root._syncingSwitch = false
         }
     }
 
@@ -506,6 +525,16 @@ Dialog {
 
         // ADR-441：禁用后果小字已删——开关本身就是动作；禁用后果由
         // 列表状态变化表达（截图复核：禁用后面板组态一眼可辨）。
+        // ADR-636：非钉扎操作失败错误行，紧贴启用开关下方。
+        Text {
+            objectName: "repoConfigErrorText"
+            Layout.fillWidth: true
+            visible: root._repoError !== ""
+            typography: Typography.Caption
+            color: Theme.currentTheme.colors.systemCriticalColor
+            wrapMode: Text.Wrap
+            text: root._repoError
+        }
         Rectangle {
             Layout.fillWidth: true
             Layout.preferredHeight: 1
