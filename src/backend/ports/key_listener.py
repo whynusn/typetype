@@ -16,7 +16,20 @@ handleBackspace / recordPunctKey），计量口径天然统一。
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any, Protocol
+
+
+class KeyPressedSignal(Protocol):
+    """按键信号的结构面（ADR-644）。
+
+    实现类以 Qt ``Signal(int, str)`` 满足本协议；ports 层不引 Qt，
+    只声明承接方（Bridge）实际用到的 ``connect`` 一面。
+    """
+
+    def connect(self, slot: Callable[[int, str], None]) -> None:
+        """连接按键槽：(按键码, 设备名)。"""
+        ...
 
 
 class KeyListener(Protocol):
@@ -24,7 +37,11 @@ class KeyListener(Protocol):
 
     实现类：
     - integration.global_key_listener.GlobalKeyListener: Wayland evdev 实现
+    - integration.mac_key_listener.MacKeyListener: macOS 实现
     """
+
+    #: 按键事件信号 (按键码, 设备名)；Bridge 经此承接两实现（工厂二选一）。
+    keyPressed: KeyPressedSignal
 
     def start(self) -> None:
         """启动监听。"""

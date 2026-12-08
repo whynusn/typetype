@@ -95,13 +95,18 @@ class _FakeDriver:
         self.find_calls.append(selector)
         return self.find_result
 
-    def click(self, selector: Selector):
+    def find_until(self, selector: Selector, timeout_ms: int = 0):
+        return self.find(selector)
+
+    def click(self, selector: Selector, timeout_ms: int = 0):
         self.click_calls.append(selector)
         if self.click_error is not None:
             raise self.click_error
         return {"node": "clicked"}
 
-    def type_text(self, selector: Selector, text: str, mode: str = "ime"):
+    def type_text(
+        self, selector: Selector, text: str, mode: str = "ime", timeout_ms: int = 0
+    ):
         self.type_calls.append((selector, text, mode))
         return {"node": "typed"}
 
@@ -987,8 +992,9 @@ def test_run_step_wait_and_pump(_step_runner):
     assert _step_runner.driver.pump_calls == [250, 100]  # pump 默认 100ms
 
 
-def test_run_step_assert_without_timeout(_step_runner, monkeypatch):
-    calls = _fake_outcome(monkeypatch, actual={"text": "hi"})
+def test_run_step_assert_without_timeout_defaults_to_polling(_step_runner, monkeypatch):
+    # ADR-644：assert 默认轮询 5s（异步落地晚到不误报），与交互定位同口径。
+    calls = _fake_until(monkeypatch, actual={"text": "hi"})
     result = _step_runner.run_step(
         {
             "action": "assert",
@@ -1000,6 +1006,21 @@ def test_run_step_assert_without_timeout(_step_runner, monkeypatch):
     assert result.detail == {"text": "hi"}
     assert calls[0][1] == {"text_contains": "hi"}
     assert calls[0][2] is ROOT
+    assert calls[0][3] == 5000
+
+
+def test_run_step_assert_zero_timeout_is_one_shot(_step_runner, monkeypatch):
+    calls = _fake_outcome(monkeypatch, actual={"text": "hi"})
+    result = _step_runner.run_step(
+        {
+            "action": "assert",
+            "find": {"objectName": "x"},
+            "timeout_ms": 0,
+            "expect": {"text_contains": "hi"},
+        }
+    )
+    assert result.status == "pass"
+    assert calls[0][1] == {"text_contains": "hi"}
 
 
 def test_run_step_assert_with_timeout_uses_until(_step_runner, monkeypatch):
@@ -1017,7 +1038,7 @@ def test_run_step_assert_with_timeout_uses_until(_step_runner, monkeypatch):
 
 
 def test_run_step_assert_failures_mark_fail(_step_runner, monkeypatch):
-    _fake_outcome(monkeypatch, failures=["count 期望 2，实际 1"])
+    _fake_until(monkeypatch, failures=["count 期望 2，实际 1"])
     result = _step_runner.run_step(
         {"action": "assert", "find": {"objectName": "x"}, "expect": {"count": 2}}
     )
@@ -1461,14 +1482,15 @@ def test_run_selfcheck_ok(monkeypatch, tmp_path):
                 "必然定位不到的节点",
                 "轮询等待必然超时（wait.until）",
                 "轮询断言必然超时（assert.timeout_ms）",
+                "轮询点击必然超时（click.timeout_ms）",
             ]
         ),
     )
     result = run_selfcheck(tmp_path)
     assert result["ok"] is True
-    assert result["expected_failures"] == 4
-    assert result["actual_failures"] == 4
-    assert len(result["detail"]) == 5
+    assert result["expected_failures"] == 5
+    assert result["actual_failures"] == 5
+    assert len(result["detail"]) == 6
 
 
 def test_run_selfcheck_wrong_failure_count(monkeypatch, tmp_path):
@@ -1483,6 +1505,7 @@ def test_run_selfcheck_polled_too_fast(monkeypatch, tmp_path):
             "必然定位不到的节点",
             "轮询等待必然超时（wait.until）",
             "轮询断言必然超时（assert.timeout_ms）",
+            "轮询点击必然超时（click.timeout_ms）",
         ]
     )
     report["steps"][2]["duration_ms"] = 100  # 轮询失败没等够 250ms
@@ -1499,6 +1522,7 @@ def test_run_selfcheck_must_pass_missing(monkeypatch, tmp_path):
                 "必然定位不到的节点",
                 "轮询等待必然超时（wait.until）",
                 "轮询断言必然超时（assert.timeout_ms）",
+                "轮询点击必然超时（click.timeout_ms）",
             ],
             must_pass_present=False,
         ),
@@ -1515,13 +1539,14 @@ def test_run_selfcheck_must_pass_failed(monkeypatch, tmp_path):
                 "必然定位不到的节点",
                 "轮询等待必然超时（wait.until）",
                 "轮询断言必然超时（assert.timeout_ms）",
+                "轮询点击必然超时（click.timeout_ms）",
             ],
             must_pass_status="fail",
         ),
     )
     result = run_selfcheck(tmp_path)
     assert result["ok"] is False
-    assert result["actual_failures"] == 5
+    assert result["actual_failures"] == 6
 
 
 # ---------------------------------------------------------------------------

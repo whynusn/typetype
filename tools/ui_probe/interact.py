@@ -174,6 +174,31 @@ class Driver:
         )
         return obj, describe_node(obj, path if path else "context")
 
+    def find_until(self, selector: Selector, timeout_ms: int = 0) -> QObject:
+        """定位节点，找不到时泵事件轮询到超时（ADR-644）。
+
+        异步列表（本地文库等）在全量负载下可能晚于上一步断言才落地；
+        交互动作一次性查找会把「还没到」误报成「不存在」。timeout_ms
+        为 0 时与 find 同义（直测口径不变）。
+        """
+        deadline = time.monotonic() + max(0, timeout_ms) / 1000.0
+        while True:
+            try:
+                return self.find(selector)
+            except LookupError:
+                if time.monotonic() >= deadline:
+                    raise
+                self.pump(50)
+
+    def locate_until(
+        self, selector: Selector, timeout_ms: int = 0
+    ) -> tuple[QObject, dict]:
+        obj = self.find_until(selector, timeout_ms)
+        _, path = (
+            resolve_one(self.root, selector) if not selector.context else (obj, "")
+        )
+        return obj, describe_node(obj, path if path else "context")
+
     # ---------- 交互 ----------
 
     def scroll_into_view(self, obj: QQuickItem, margin: float = 8.0) -> bool:
@@ -248,8 +273,8 @@ class Driver:
             self.pump(80)  # 让惯性/动画落地后再取坐标
         return moved
 
-    def click(self, selector: Selector) -> dict:
-        obj, info = self.locate(selector)
+    def click(self, selector: Selector, timeout_ms: int = 0) -> dict:
+        obj, info = self.locate_until(selector, timeout_ms)
         target: QObject = self.window if self.window is not None else obj
         if isinstance(obj, QQuickItem):
             obj.forceActiveFocus()
@@ -282,9 +307,11 @@ class Driver:
         self.pump(50)
         return info
 
-    def type_text(self, selector: Selector, text: str, mode: str = "ime") -> dict:
+    def type_text(
+        self, selector: Selector, text: str, mode: str = "ime", timeout_ms: int = 0
+    ) -> dict:
         """注入文本。ime=输入法提交 / key=按键事件 / set=直接赋值。"""
-        obj, info = self.locate(selector)
+        obj, info = self.locate_until(selector, timeout_ms)
         if mode == "set":
             obj.setProperty("text", text)
             self.pump(30)

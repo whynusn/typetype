@@ -660,6 +660,7 @@
 | 641 | [死槽收口——无调用方桥接槽删除、槽盘点断言锁死](./641-dead-slot-closure.md) | 2026-12-09 | accepted |
 | 642 | [死属性收口——无读取方桥接属性删除、属性盘点断言锁死](./642-dead-property-closure.md) | 2026-12-09 | accepted |
 | 643 | [适配器内部信号盘点锁死、开源文库模型死面收口](./643-dead-adapter-model-closure.md) | 2026-12-09 | accepted |
+| 644 | [worker 与键盘监听信号盘点锁死、全仓 Signal 声明面收口](./644-dead-worker-listener-closure.md) | 2026-12-09 | accepted |
 
 ---
 

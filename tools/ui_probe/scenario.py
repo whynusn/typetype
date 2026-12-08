@@ -467,13 +467,17 @@ class ScenarioRunner:
                 driver.pump(int(step.get("ms", 100)))
             elif action == "assert":
                 selector = Selector.from_dict(step.get("find"))
-                if step.get("timeout_ms"):
+                # 与交互定位同口径（ADR-644）：默认轮询 5s，异步落地晚到
+                # 不误报；timeout_ms: 0 显式一次性求值。成立即返回，
+                # 负断言（exists: false 等）口径不变。
+                timeout_ms = int(step.get("timeout_ms", 5000))
+                if timeout_ms:
                     outcome = evaluate_until(
                         self,
                         selector,
                         step.get("expect") or {},
                         root,
-                        int(step["timeout_ms"]),
+                        timeout_ms,
                     )
                 else:
                     outcome = evaluate_expect(
@@ -484,12 +488,20 @@ class ScenarioRunner:
                     result.status = "fail"
                     result.detail["failures"] = outcome["failures"]
             elif action == "click":
-                result.detail["node"] = driver.click(Selector.from_dict(step["find"]))
+                # 交互定位默认轮询 5s（ADR-644）：异步列表晚到不误报不存在；
+                # 步骤可用 timeout_ms 覆盖（0 = 一次性查找）。
+                result.detail["node"] = driver.click(
+                    Selector.from_dict(step["find"]),
+                    timeout_ms=int(step.get("timeout_ms", 5000)),
+                )
             elif action == "type":
                 selector = Selector.from_dict(step["find"])
                 text = step.get("text", "")
                 result.detail["node"] = driver.type_text(
-                    selector, text, mode=step.get("mode", "ime")
+                    selector,
+                    text,
+                    mode=step.get("mode", "ime"),
+                    timeout_ms=int(step.get("timeout_ms", 5000)),
                 )
                 result.detail["text"] = text
                 result.detail["mode"] = step.get("mode", "ime")
@@ -506,7 +518,9 @@ class ScenarioRunner:
             elif action == "call":
                 selector = Selector.from_dict(step["find"])
                 value = invoke_callable(
-                    driver.find(selector), step["method"], list(step.get("args") or [])
+                    driver.find_until(selector, int(step.get("timeout_ms", 5000))),
+                    step["method"],
+                    list(step.get("args") or []),
                 )
                 result.detail["returned"] = (
                     value if isinstance(value, (str, int, float, bool)) else str(value)
@@ -519,6 +533,7 @@ class ScenarioRunner:
                         result.detail["failures"] = outcome["failures"]
             elif action == "set":
                 selector = Selector.from_dict(step["find"])
+                driver.find_until(selector, int(step.get("timeout_ms", 5000)))
                 for prop, value in (step.get("props") or {}).items():
                     driver.set_prop(selector, prop, value)
                 result.detail["props"] = step.get("props") or {}
@@ -736,11 +751,13 @@ wait_ms: 100
 steps:
   - name: 必然失败的断言
     action: assert
+    timeout_ms: 0
     find: {objectName: typingInput}
     expect:
       text_equals: "这个文本绝对不存在"
   - name: 必然定位不到的节点
     action: assert
+    timeout_ms: 0
     find: {objectName: 不存在的节点}
     expect:
       exists: true
@@ -755,6 +772,10 @@ steps:
     timeout_ms: 300
     expect:
       text_equals: "这个文本绝对不存在"
+  - name: 轮询点击必然超时（click.timeout_ms）
+    action: click
+    find: {objectName: 不存在的节点}
+    timeout_ms: 300
   - name: 轮询等待应立即成立
     action: wait
     until:
@@ -763,7 +784,7 @@ steps:
 """
 
 #: 自检场景里必然失败的步骤数 / 必须通过的步骤名
-_SELFCHECK_EXPECTED_FAILURES = 4
+_SELFCHECK_EXPECTED_FAILURES = 5
 _SELFCHECK_MUST_PASS = "轮询等待应立即成立"
 
 
@@ -785,7 +806,7 @@ def run_selfcheck(repo_root: Path) -> dict:
     return {
         "ok": len(failed_steps) == expected
         and report["summary"]["failed"] == expected
-        and len(polled) == 2
+        and len(polled) == 3
         and bool(must_pass)
         and must_pass[0]["status"] == "pass",
         "expected_failures": expected,
