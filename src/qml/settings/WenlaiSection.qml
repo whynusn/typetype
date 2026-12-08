@@ -16,6 +16,10 @@ ColumnLayout {
     property int selectedWenlaiDifficultyLevel: appBridge ? appBridge.wenlaiDifficultyLevel : 0
     property string selectedWenlaiCategory: appBridge ? appBridge.wenlaiCategory : ""
     property bool syncingWenlaiControls: false
+    // ADR-633：难度/分类刷新失败的卡下错误行（分开记，成功只清自己那路；
+    // 此前失败串到载文错误、设置页下拉只剩占位项与未加载同貌）。
+    property string wenlaiDifficultiesErrorText: ""
+    property string wenlaiCategoriesErrorText: ""
 
     ListModel {
         id: wenlaiDifficultyModel
@@ -226,6 +230,19 @@ ColumnLayout {
         }
     }
 
+    Text {
+        id: wenlaiOptionsErrorText
+        objectName: "wenlaiOptionsErrorText"
+        Layout.fillWidth: true
+        visible: text.length > 0
+        text: wenlaiDifficultiesErrorText && wenlaiCategoriesErrorText
+            ? wenlaiDifficultiesErrorText + "\n" + wenlaiCategoriesErrorText
+            : (wenlaiDifficultiesErrorText || wenlaiCategoriesErrorText)
+        color: Theme.currentTheme.colors.systemCriticalColor
+        typography: Typography.Caption
+        wrapMode: Text.WordWrap
+    }
+
     Dialog {
         id: wenlaiLoginDialog
         objectName: "wenlaiLoginDialog"
@@ -369,18 +386,31 @@ ColumnLayout {
             if (success) {
                 wenlaiLoginDialog.close()
             } else {
-                wenlaiLoginErrorText.text = message
+                // ADR-633：空文案兜底，防失败只剩空白行（ADR-630 同款）。
+                wenlaiLoginErrorText.text = message ? message : qsTr("晴发文登录失败")
                 wenlaiLoginErrorText.visible = true
                 wenlaiUsernameField.forceActiveFocus()
             }
         }
 
         function onWenlaiDifficultiesLoaded(items) {
+            wenlaiDifficultiesErrorText = ""
             syncWenlaiDifficultyModel(items)
         }
 
         function onWenlaiCategoriesLoaded(items) {
+            wenlaiCategoriesErrorText = ""
             syncWenlaiCategoryModel(items)
+        }
+
+        function onWenlaiOptionsLoadFailed(kind, message) {
+            var text = message ? message
+                : (kind === "categories" ? qsTr("晴发文分类加载失败")
+                                         : qsTr("晴发文难度加载失败"))
+            if (kind === "categories")
+                wenlaiCategoriesErrorText = text
+            else
+                wenlaiDifficultiesErrorText = text
         }
 
         function onWenlaiConfigChanged() {

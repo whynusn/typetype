@@ -245,6 +245,7 @@ class Bridge(QObject):
     wenlaiSegmentLabelChanged = Signal()
     wenlaiDifficultiesLoaded = Signal(list)
     wenlaiCategoriesLoaded = Signal(list)
+    wenlaiOptionsLoadFailed = Signal(str, str)  # ADR-633: (kind, message)
     # AI 智能推荐信号
     aiTextGenerated = Signal(str, str)
     aiTextPartial = Signal(str)  # 流式：当前已累积的全部文本
@@ -787,6 +788,9 @@ class Bridge(QObject):
             self.wenlaiDifficultiesLoaded.emit
         )
         self._wenlai_adapter.categoriesLoaded.connect(self.wenlaiCategoriesLoaded.emit)
+        self._wenlai_adapter.optionsLoadFailed.connect(
+            self.wenlaiOptionsLoadFailed.emit
+        )
 
     def _connect_ai_text_signals(self) -> None:
         if not self._ai_text_adapter:
@@ -3902,8 +3906,12 @@ class Bridge(QObject):
 
     @Slot(str, str)
     def loginWenlai(self, username: str, password: str) -> None:
+        # ADR-633：无适配器回失败信号，否则登录对话框转圈/禁用永久停留
+        # （ADR-632 更新检查同款）。
         if self._wenlai_adapter:
             self._wenlai_adapter.login(username, password)
+        else:
+            self.wenlaiLoginResult.emit(False, "晴发文登录不可用")
 
     @Slot()
     def logoutWenlai(self) -> None:
@@ -3912,14 +3920,20 @@ class Bridge(QObject):
 
     @Slot()
     def loadRandomWenlaiText(self) -> None:
-        if not self._wenlai_adapter or self._wenlai_adapter.text_loading:
+        if not self._wenlai_adapter:
+            self._on_wenlai_load_failed("晴发文载文不可用")
+            return
+        if self._wenlai_adapter.text_loading:
             return
         self._prepare_for_wenlai_load()
         self._wenlai_adapter.loadRandomText()
 
     @Slot()
     def loadNextWenlaiSegment(self) -> None:
-        if not self._wenlai_adapter or self._wenlai_adapter.text_loading:
+        if not self._wenlai_adapter:
+            self._on_wenlai_load_failed("晴发文载文不可用")
+            return
+        if self._wenlai_adapter.text_loading:
             return
         self._prepare_for_wenlai_load()
         self._wenlai_adapter.loadNextSegment()
@@ -3936,7 +3950,10 @@ class Bridge(QObject):
 
     @Slot()
     def loadPrevWenlaiSegment(self) -> None:
-        if not self._wenlai_adapter or self._wenlai_adapter.text_loading:
+        if not self._wenlai_adapter:
+            self._on_wenlai_load_failed("晴发文载文不可用")
+            return
+        if self._wenlai_adapter.text_loading:
             return
         self._prepare_for_wenlai_load()
         self._wenlai_adapter.loadPrevSegment()
@@ -3948,11 +3965,15 @@ class Bridge(QObject):
     def refreshWenlaiDifficulties(self) -> None:
         if self._wenlai_adapter:
             self._wenlai_adapter.refreshDifficulties()
+        else:
+            self.wenlaiOptionsLoadFailed.emit("difficulties", "晴发文难度加载不可用")
 
     @Slot()
     def refreshWenlaiCategories(self) -> None:
         if self._wenlai_adapter:
             self._wenlai_adapter.refreshCategories()
+        else:
+            self.wenlaiOptionsLoadFailed.emit("categories", "晴发文分类加载不可用")
 
     @Slot(str, int, int, str, str, bool)
     def updateWenlaiConfig(

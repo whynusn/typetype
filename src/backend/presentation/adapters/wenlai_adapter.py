@@ -23,6 +23,9 @@ class WenlaiAdapter(QObject):
     configChanged = Signal()
     difficultiesLoaded = Signal(list)
     categoriesLoaded = Signal(list)
+    # ADR-633：难度/分类刷新失败单独路由到设置页，不再冒充载文失败
+    # （kind: "difficulties" / "categories"，供 QML 分别清/显错误行）。
+    optionsLoadFailed = Signal(str, str)
 
     def __init__(
         self,
@@ -125,18 +128,12 @@ class WenlaiAdapter(QObject):
         self._active_worker_count = max(0, self._active_worker_count - 1)
         self._set_loading(self._active_worker_count > 0)
 
-    def _run_worker(
-        self,
-        task,
-        error_prefix: str,
-        *,
-        connect_failed: bool = True,
-    ) -> BaseWorker:
+    def _run_worker(self, task, error_prefix: str) -> BaseWorker:
+        # ADR-633：失败信号一律由调用方按来源接（登录/选项/载文分流），
+        # 本函数不再默认接 _on_failed——此前默认接线正是双发与串报的根源。
         self._begin_worker()
         worker = BaseWorker(task=task, error_prefix=error_prefix)
         self._track_worker(worker)
-        if connect_failed:
-            worker.signals.failed.connect(self._on_failed)
         worker.signals.finished.connect(self._finish_worker)
         self._thread_pool.start(worker)
         return worker
@@ -164,7 +161,7 @@ class WenlaiAdapter(QObject):
                 generation
             ),
         )
-        worker = self._run_worker(task, error_prefix, connect_failed=False)
+        worker = self._run_worker(task, error_prefix)
         worker.signals.succeeded.connect(
             lambda result, generation=request_generation: (
                 self._on_text_loaded_for_request(generation, result)
@@ -250,6 +247,9 @@ class WenlaiAdapter(QObject):
 
     @Slot(str, str)
     def login(self, username: str, password: str) -> None:
+        # ADR-633：登录失败只走 loginResult（对话框内错误行）。此前还
+        # 会发 loadFailed——打字页/载文中心误报载文失败，且失败文案含
+        # 401/token 等标记时会误登出既有会话、清当前文本。
         worker = self._run_worker(
             lambda: self._gateway.login(username, password),
             "晴发文登录失败",
@@ -302,10 +302,19 @@ class WenlaiAdapter(QObject):
             "晴发文换段失败",
         )
 
+    def _on_options_failed(self, kind: str, message: str) -> None:
+        # ADR-633：选项刷新失败进设置页错误行；认证失效仍登出清态。
+        if self._is_auth_required_failure(message):
+            self._handle_auth_required_failure()
+        self.optionsLoadFailed.emit(kind, message)
+
     @Slot()
     def refreshDifficulties(self) -> None:
         worker = self._run_worker(self._gateway.get_difficulties, "晴发文难度加载失败")
         worker.signals.succeeded.connect(self._on_difficulties_loaded)
+        worker.signals.failed.connect(
+            lambda message: self._on_options_failed("difficulties", message)
+        )
 
     def _on_difficulties_loaded(self, items) -> None:
         self.difficultiesLoaded.emit(
@@ -316,6 +325,9 @@ class WenlaiAdapter(QObject):
     def refreshCategories(self) -> None:
         worker = self._run_worker(self._gateway.get_categories, "晴发文分类加载失败")
         worker.signals.succeeded.connect(self._on_categories_loaded)
+        worker.signals.failed.connect(
+            lambda message: self._on_options_failed("categories", message)
+        )
 
     def _on_categories_loaded(self, items) -> None:
         self.categoriesLoaded.emit(

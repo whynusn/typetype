@@ -50,6 +50,7 @@ class DummyWenlaiAdapter(QObject):
     configChanged = Signal()
     difficultiesLoaded = Signal(list)
     categoriesLoaded = Signal(list)
+    optionsLoadFailed = Signal(str, str)  # ADR-633
 
     def __init__(self):
         super().__init__()
