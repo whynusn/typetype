@@ -26,6 +26,7 @@ import time
 from PySide6.QtCore import (
     Q_ARG,
     Q_RETURN_ARG,
+    QByteArray,
     QEvent,
     QEventLoop,
     QMetaObject,
@@ -75,9 +76,15 @@ def invoke_callable(obj: QObject, name: str, args: list):
 
     - Python 侧 QObject（Bridge）的方法就是 Python 方法，``getattr`` 直接调，
       返回值是原生类型，便于断言。
-    - QML 定义的 JS 函数**没有 Python 属性**，只出现在 metaObject 上，且参数
-      声明为 ``QVariant``——必须走 ``QMetaObject.invokeMethod``。PySide6 里
-      ``Q_ARG``/``Q_RETURN_ARG`` 只吃**一个**参数（类型名），且没有 ``QVariant``
+    - QML 定义的 JS 函数在 PySide6 里以 MetaFunction 属性暴露，``getattr``
+      直接拿到，走上一条属性路径（ADR-618 探针实测；此前误以为只出现在
+      metaObject 上）。metaObject 路径是兜底：只在方法未暴露为 Python
+      属性时才走到——真实 QML 对象上探针未发现此类方法（ADR-625 探针 A3：
+      全部 60 个 meta 方法均可经 getattr 拿到），保留作防御性兜底。
+    - ``QMetaMethod.name()`` 返回 ``QByteArray``：``str()`` 得 ``"b'name'"``
+      形式，与真实方法名永不相等（ADR-618 已知局限；ADR-625 修复为按
+      ``bytes`` 解码，见 ``method_name``）。
+    - ``Q_ARG``/``Q_RETURN_ARG`` 只吃**一个**参数（类型名），且没有 ``QVariant``
       类型对象，只能传字符串 ``"QVariant"``；返回值由 invokeMethod 直接给出。
     - Qt 信号（QML signal / Python Signal）不是可调用对象：PySide6 里
       ``callable(signal)`` 恒为真，但真调会抛 ``TypeError: native Qt signal
@@ -93,7 +100,13 @@ def invoke_callable(obj: QObject, name: str, args: list):
             return py_attr(*args)
 
     def method_name(candidate) -> str:
+        # ADR-625：QMetaMethod.name() 在 PySide6 下返回 QByteArray——
+        # str(QByteArray(b"greet")) 得 "b'greet'"，与真实方法名永不相等；
+        # 旧写法只认 bytes（name() 从不返回 bytes），等于把 QByteArray
+        # 全推给 str() 分支。按字节解码才是归一化。
         raw = candidate.name()
+        if isinstance(raw, QByteArray):
+            return bytes(raw).decode()
         return raw.decode() if isinstance(raw, bytes) else str(raw)
 
     meta = obj.metaObject()

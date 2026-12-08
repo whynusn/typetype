@@ -26,6 +26,10 @@ press_key/call/set_prop、滚动守卫分支）的全部进程内可测分支。
   RuntimeError 拒掉不存在的方法名），并另立 ADR-618 已知局限：
   修正 method_name 的 QByteArray 归一化是行为变更，另立 ADR 评估，
   本轮只锁定、不改。
+- ADR-625 已收口该已知局限：method_name 按字节解码 QByteArray，
+  怪名 "b'greet'" 自此不再匹配任何方法（改报 AttributeError），
+  下方四则怪名测试随之改断言；metaObject 路径的真实名可达性由
+  tests/test_adr625_closeout.py 的假 metaObject 组锁定。
 """
 
 from __future__ import annotations
@@ -331,36 +335,32 @@ def test_invoke_callable_none_valued_property_scans_meta_then_raises() -> None:
 
 
 def test_invoke_callable_quirk_name_reaches_invoke_branch() -> None:
-    # PySide6 下 method_name 对 QByteArray 取 str 得 "b'greet'" 形式：
-    # 只有传入该怪名，candidates 才非空，105-112 行才可达；QML 引擎
-    # 对不存在的方法名报 RuntimeError。本则锁定这一可观测行为，
-    # 不是鼓励生产代码传怪名（见文件头说明与 ADR-618 已知局限）。
+    # ADR-625：method_name 修后按字节解码 QByteArray，怪名 "b'greet'"
+    # 不再匹配任何方法，改报 AttributeError（旧行为是 invokeMethod
+    # 被调起、QML 引擎以 RuntimeError 拒掉）。本则锁定修后行为。
     root = _qml_obj(_QML_FUNCS)
-    with pytest.raises(RuntimeError, match="invocation failed"):
+    with pytest.raises(AttributeError, match="上没有方法 b'greet'"):
         invoke_callable(root, "b'greet'", ["bob"])
 
 
 def test_invoke_callable_quirk_name_arity_fallback() -> None:
-    # 怪名 + 0 参数：无 parameterCount==0 的候选，走 candidates[0] 兜底，
-    # args 截断后仍调 invokeMethod，引擎同样拒掉。
+    # ADR-625：怪名 + 0 参数同样不再匹配，改报 AttributeError。
     root = _qml_obj(_QML_FUNCS)
-    with pytest.raises(RuntimeError, match="invocation failed"):
+    with pytest.raises(AttributeError, match="上没有方法 b'greet'"):
         invoke_callable(root, "b'greet'", [])
 
 
 def test_invoke_callable_quirk_name_multi_candidate_selection() -> None:
-    # mapFromItem 有两个重载（参数个数 2 与 5，探针实测）：怪名
-    # "b'mapFromItem'" 下 candidates 多条，参数个数 2 命中其中一个重载，
-    # 走 next() 的生成器匹配分支（非兜底）。
+    # ADR-625：怪名 "b'mapFromItem'" 不再匹配任何重载，改报 AttributeError。
     root = _qml_obj(_QML_FUNCS)
-    with pytest.raises(RuntimeError, match="invocation failed"):
+    with pytest.raises(AttributeError, match="上没有方法 b'mapFromItem'"):
         invoke_callable(root, "b'mapFromItem'", [0, 0])
 
 
 def test_invoke_callable_quirk_name_multi_candidate_fallback() -> None:
-    # 同一怪名 + 参数个数 3：无 parameterCount==3 的候选，走 candidates[0] 兜底。
+    # ADR-625：同一怪名 + 参数个数 3 同样不再匹配，改报 AttributeError。
     root = _qml_obj(_QML_FUNCS)
-    with pytest.raises(RuntimeError, match="invocation failed"):
+    with pytest.raises(AttributeError, match="上没有方法 b'mapFromItem'"):
         invoke_callable(root, "b'mapFromItem'", [0, 0, 0])
 
 
