@@ -15,7 +15,7 @@ class WaylandClipboardReader(ClipboardReader):
 
     def __init__(
         self,
-        qt_clipboard: Any,
+        qt_clipboard: Any | None,
         command_runner: Callable[
             ..., subprocess.CompletedProcess[str]
         ] = subprocess.run,
@@ -42,8 +42,14 @@ class WaylandClipboardReader(ClipboardReader):
                     errors="replace",
                     timeout=2,
                 )
-                return result.stdout
+                if result.stdout:
+                    return result.stdout
+                # wl-paste 成功但无文本（剪贴板为空或只有图片等非文本
+                # 类型）：Qt 侧可能还持有本应用刚复制的文本，回退读它，
+                # 而不是把空串当成剪贴板全文上报（ADR-647）。
             except (OSError, subprocess.SubprocessError):
                 pass
 
+        if self._qt_clipboard is None:
+            return ""
         return self._qt_clipboard.text()

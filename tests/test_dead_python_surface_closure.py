@@ -1,7 +1,7 @@
 """ADR-646：Python 死面收口——私有死函数/假参数/写-only 属性删除、盘点锁死。
 
 ADR-640–645 锁死了桥接/适配器/模型/worker/监听/QML 六面；
-Python 私有面此前没有盘点。本轮全仓盘点（src/tools/scripts）发现：
+Python 私有面此前没有盘点。本轮全仓盘点发现：
 6 个只有测试在调、生产无调用方的私有函数（bridge 三个分片 helper、
 char_stats 的 _cjk_run_segments/_is_cjk、registry_adapter 的兼容
 shim _set_refreshing_authority）、ScriptSandbox 一个从不生效的
@@ -20,19 +20,24 @@ from pathlib import Path
 import pytest
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
+# 生产面 = src/tools/scripts + 根目录入口 main.py。ADR-646 初版漏了
+# main.py，把已在 bootstrap 装配的 WaylandClipboardReader 误判为未装配
+# （ADR-647 修正）：入口文件是装配根，只扫包内目录必然误判入口独占
+# 引用的类/工厂为死面。
 PROD_FILES = [
     p for d in ("src", "tools", "scripts") for p in (PROJECT_ROOT / d).rglob("*.py")
-]
+] + [PROJECT_ROOT / "main.py"]
 TEXTS = {p: p.read_text(encoding="utf-8", errors="ignore") for p in PROD_FILES}
 TOKENS: collections.Counter[str] = collections.Counter()
 for text in TEXTS.values():
     TOKENS.update(re.findall(r"[A-Za-z_]\w*", text))
 
 # 生产无引用、明确保留的类（登记理由，防例外名单掩盖真死面）：
-# NoopCharStatsRepository 文件头已标注 test-only 占位实现；
-# WaylandClipboardReader 是未装配的 Wayland 剪贴板读取实现，
-# 装配与否是独立产品决策（下一轮候选），不在本轮删除。
-UNWIRED_CLASSES = {"NoopCharStatsRepository", "WaylandClipboardReader"}
+# NoopCharStatsRepository 文件头已标注 test-only 占位实现。
+# WaylandClipboardReader 已在 main.py bootstrap 装配（ADR-647 核实，
+# 装配链由 test_wayland_clipboard_reader_is_wired_in_bootstrap 锁死），
+# 不在例外名单。
+UNWIRED_CLASSES = {"NoopCharStatsRepository"}
 
 # 写-only 私有属性的保留例外（赋值即目的，读不在生产代码里）：
 # _active_worker 保活 worker 防 GC（local_article/trainer 两适配器）；
@@ -140,6 +145,20 @@ def test_no_write_only_private_attributes() -> None:
     assert orphans == [], f"写-only 私有属性：{orphans}"
     for name in WRITE_ONLY_ATTRS:
         assert name in assigned, f"{name} 已删除，应移出例外名单"
+
+
+def test_wayland_clipboard_reader_is_wired_in_bootstrap() -> None:
+    # ADR-647：词频盘点只能证明名字出现过；装配链须逐环锁死——
+    # main.py 以 Qt 剪贴板构造 reader 并传给 create_use_cases，
+    # container 再把它作为 clipboard_reader 注入 LoadTextUseCase。
+    # 任一环改回裸 Qt 剪贴板，Wayland 下 wl-paste 路径即静默失效。
+    main_text = (PROJECT_ROOT / "main.py").read_text(encoding="utf-8")
+    assert "clipboard_reader = WaylandClipboardReader(clipboard)" in main_text
+    assert "create_use_cases(gateways, repos, providers, clipboard_reader)" in main_text
+    container = (PROJECT_ROOT / "src/backend/config/container.py").read_text(
+        encoding="utf-8"
+    )
+    assert "clipboard_reader=clipboard," in container
 
 
 def test_dead_python_surface_stays_removed() -> None:

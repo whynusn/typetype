@@ -663,6 +663,7 @@
 | 644 | [worker 与键盘监听信号盘点锁死、全仓 Signal 声明面收口](./644-dead-worker-listener-closure.md) | 2026-12-09 | accepted |
 | 645 | [QML 死面收口——死属性/死信号链删除、全仓 QML 面盘点锁死](./645-dead-qml-surface-closure.md) | 2026-12-09 | accepted |
 | 646 | [Python 死面收口——私有死函数/假参数/写-only 属性删除、盘点锁死](./646-dead-python-surface-closure.md) | 2026-12-09 | accepted |
+| 647 | [入口面盘点修正——Wayland 剪贴板已装配核实、空结果回退](./647-entrypoint-inventory-wayland-clipboard.md) | 2026-12-09 | accepted |
 
 ---
 
