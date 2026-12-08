@@ -598,7 +598,7 @@ def test_o4_remove_font_current_without_fallback_removes_only():
 def test_p1_open_font_dialog_cancelled_no_add(monkeypatch):
     _patch_dialog(monkeypatch)
     _FakeFileDialog.exec_value = False
-    bridge = _build_bridge()
+    bridge = _build_bridge(_font_adapter=MagicMock())  # ADR-635
     bridge.addFont = MagicMock()
     bridge.openFontFileDialog()
     bridge.addFont.assert_not_called()
@@ -608,7 +608,7 @@ def test_p2_open_font_dialog_no_files_no_add(monkeypatch):
     _patch_dialog(monkeypatch)
     _FakeFileDialog.exec_value = True
     _FakeFileDialog.files_value = []
-    bridge = _build_bridge()
+    bridge = _build_bridge(_font_adapter=MagicMock())  # ADR-635
     bridge.addFont = MagicMock()
     bridge.openFontFileDialog()
     bridge.addFont.assert_not_called()
@@ -618,7 +618,8 @@ def test_p3_open_font_dialog_selected_adds_first(monkeypatch):
     _patch_dialog(monkeypatch)
     _FakeFileDialog.exec_value = True
     _FakeFileDialog.files_value = ["/x/y.ttf", "/x/z.ttf"]
-    bridge = _build_bridge()
+    # ADR-635：无适配器时对话框不开、直接报失败，故此处给适配器替身
+    bridge = _build_bridge(_font_adapter=MagicMock())
     bridge.addFont = MagicMock()
     bridge.openFontFileDialog()
     bridge.addFont.assert_called_once_with("/x/y.ttf")

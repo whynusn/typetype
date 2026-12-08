@@ -270,6 +270,7 @@ class Bridge(QObject):
     zitiSchemeImported = Signal(str)
     zitiSchemeImportFailed = Signal(str)
     zitiStateChanged = Signal()
+    zitiEnabledChangeFailed = Signal(str)  # ADR-635
     # 练单器信号
     trainersLoaded = Signal(list)
     trainersLoadFailed = Signal(str)
@@ -3017,24 +3018,37 @@ class Bridge(QObject):
     def _prepare_for_trainer_load(self) -> None:
         self._coordinator.prepare_for_trainer_load(self)
 
+    # ADR-635：无字提示适配器回失败信号——否则刷新标志永久停留
+    # （按钮禁用+转圈）、下拉显示未生效方案、导入像没点过（ADR-630
+    # 错误行已承接三路失败，缺的只是无适配器时发信号）。
     @Slot()
     def loadZitiSchemes(self) -> None:
         if self._ziti_adapter:
             self._ziti_adapter.loadSchemes()
+        else:
+            self.zitiSchemesLoadFailed.emit("字提示不可用")
 
     @Slot(str)
     def loadZitiScheme(self, name: str) -> None:
         if self._ziti_adapter:
             self._ziti_adapter.loadScheme(name)
+        else:
+            self.zitiSchemeLoadFailed.emit("字提示不可用")
 
     @Slot(str)
     def importZitiScheme(self, file_path: str) -> None:
         if self._ziti_adapter:
             self._ziti_adapter.importScheme(file_path)
+        else:
+            self.zitiSchemeImportFailed.emit("字提示不可用")
 
     @Slot()
     def openZitiFileDialog(self) -> None:
         """打开系统文件对话框导入字提示方案（对话框样式与快照导入一致）。"""
+        if not self._ziti_adapter:
+            # ADR-635：无适配器先报失败，不让用户选完文件才发现无事发生。
+            self.zitiSchemeImportFailed.emit("字提示不可用")
+            return
         from PySide6.QtWidgets import QFileDialog
 
         dialog = QFileDialog()
@@ -3050,6 +3064,11 @@ class Bridge(QObject):
     def setZitiEnabled(self, enabled: bool) -> None:
         if self._ziti_adapter:
             self._ziti_adapter.setEnabled(enabled)
+        else:
+            # ADR-635：开关已在 QML 侧翻转，先发状态变更让其回滚到
+            # 实际值（onZitiStateChanged 同步 checked），再报失败进错误行。
+            self.zitiStateChanged.emit()
+            self.zitiEnabledChangeFailed.emit("字提示不可用")
 
     @Slot(str, result=str)
     def getZitiHint(self, char: str) -> str:
@@ -4115,19 +4134,27 @@ class Bridge(QObject):
         font_url = QUrl.fromLocalFile(file_path).toString() if file_path else ""
         self.readerFontUrlChanged.emit(font_url)
 
+    # ADR-635：无字体适配器回失败信号——否则加载失败与「暂无字体」
+    # 同貌、增删静默、删除进行中标志永久停留（ADR-630 错误行与
+    # 对话框空态门控已承接，缺的只是无适配器时发信号）。
     @Slot()
     def loadFonts(self) -> None:
         if self._font_adapter:
             self._font_adapter.loadFonts()
+        else:
+            self.fontsLoadFailed.emit("字体管理不可用")
 
     @Slot(str)
     def addFont(self, file_path: str) -> None:
         if self._font_adapter:
             self._font_adapter.addFont(file_path)
+        else:
+            self.fontAdded.emit(False, "字体管理不可用")
 
     @Slot(str)
     def removeFont(self, name: str) -> None:
         if not self._font_adapter:
+            self.fontRemoved.emit(False, "字体管理不可用")
             return
 
         # 原子操作：若删除的是当前字体，先切换到其它可用字体再删除
@@ -4145,6 +4172,10 @@ class Bridge(QObject):
     @Slot()
     def openFontFileDialog(self) -> None:
         """打开系统文件对话框选择字体文件。"""
+        if not self._font_adapter:
+            # ADR-635：无适配器先报失败，不让用户选完文件才发现无事发生。
+            self.fontAdded.emit(False, "字体管理不可用")
+            return
         from PySide6.QtWidgets import QFileDialog
 
         dialog = QFileDialog()

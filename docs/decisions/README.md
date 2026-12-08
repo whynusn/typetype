@@ -651,6 +651,7 @@
 | 632 | [更新检查手动/自动竞速——手动请求不再被自动回包冒充、无适配器不再永久转圈](./632-update-check-manual-upgrade.md) | 2026-12-08 | accepted |
 | 633 | [晴发文失败路由分流——登录/选项失败不再冒充载文失败、无适配器不再永久转圈](./633-wenlai-failure-routing.md) | 2026-12-08 | accepted |
 | 634 | [本地长文/练单器/AI 失败信号收口——删除重命名认结果、预览失败不再冒充空内容、无适配器回失败](./634-local-trainer-ai-failure-routing.md) | 2026-12-08 | accepted |
+| 635 | [设置页字提示/字体无适配器失败信号收口——刷新不再永久转圈、开关翻转回滚、增删不再静默](./635-settings-ziti-font-no-adapter.md) | 2026-12-08 | accepted |
 
 ---
 

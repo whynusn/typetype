@@ -208,7 +208,7 @@ def test_a8_set_ziti_enabled_forwards_flag():
 
 
 def test_b1_dialog_rejected_does_not_import():
-    bridge = _build_bridge()
+    bridge = _build_bridge(_ziti_adapter=MagicMock())  # ADR-635
     bridge.importZitiScheme = MagicMock()
     _FakeFileDialog.accepted = False
     _FakeFileDialog.files = ["/tmp/ziti.txt"]
@@ -217,7 +217,7 @@ def test_b1_dialog_rejected_does_not_import():
 
 
 def test_b2_dialog_accepted_empty_selection_does_not_import():
-    bridge = _build_bridge()
+    bridge = _build_bridge(_ziti_adapter=MagicMock())  # ADR-635
     bridge.importZitiScheme = MagicMock()
     _FakeFileDialog.accepted = True
     _FakeFileDialog.files = []
@@ -226,7 +226,8 @@ def test_b2_dialog_accepted_empty_selection_does_not_import():
 
 
 def test_b3_dialog_accepted_imports_first_selected_file():
-    bridge = _build_bridge()
+    # ADR-635：无适配器时对话框不开、直接报失败，故此处给适配器替身
+    bridge = _build_bridge(_ziti_adapter=MagicMock())
     bridge.importZitiScheme = MagicMock()
     _FakeFileDialog.accepted = True
     _FakeFileDialog.files = ["/tmp/ziti.txt", "/tmp/other.txt"]

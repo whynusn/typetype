@@ -221,6 +221,12 @@ ColumnLayout {
             root._setZitiError(message, qsTr("字提示方案导入失败"))
         }
 
+        function onZitiEnabledChangeFailed(message) {
+            // ADR-635：无适配器时开关翻转不生效——状态变更已让开关
+            // 回滚到实际值，失败文案进错误行说明原因。
+            root._setZitiError(message, qsTr("字提示不可用"))
+        }
+
         function onZitiStateChanged() {
             syncingZitiControls = true
             zitiEnabledSwitch.checked = appBridge.zitiEnabled
