@@ -43,6 +43,10 @@ class CharStatsAdapter(QObject):
     # 侧 busy 标志由信号清（对话框取消由桥接返回 False 清）。
     # 同名方法在飞时新调用直接发失败信号，不排队（见 _dispatch）。
     weakestCharsLoaded = Signal(list)
+    # ADR-629：薄弱字查询失败信号。此前 _on_weak_chars_failed 只写
+    # log，QML 侧无从得知——首次加载失败与“无记录”同貌（空态），
+    # 重载失败则静默保留旧列表。与 weakPracticeFailed 同款拆分。
+    weakestCharsLoadFailed = Signal(str)
     weakPracticeGenerated = Signal(dict)
     weakPracticeFailed = Signal(str)
     # 字符统计快照同步 QML 入口（Phase 7-part1，见 ADR-135）：
@@ -375,6 +379,9 @@ class CharStatsAdapter(QObject):
         self._inflight = False
         if signature == self._latest_requested:
             log_info(f"[CharStatsAdapter] {message}")
+            # ADR-629：只报最新请求的失败——过期签名（用户已切排序）
+            # 的失败不打扰当前列表，与 _on_weak_chars_loaded 同口径。
+            self.weakestCharsLoadFailed.emit(message)
         if self._rerun_after_inflight:
             self._rerun_after_inflight = False
             self._dispatch_weak_chars_query()

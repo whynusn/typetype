@@ -9,7 +9,7 @@
 | 文件 | 导航标题 | 依赖信号 |
 |------|---------|---------|
 | `pages/TypingPage.qml` | 跟打 | `textLoaded`, `textLoadFailed`, `wenlaiLoadFailed`, `aiTextPartial`, `aiTextFailed` |
-| `pages/WeakCharsPage.qml` | 薄弱字 | `weakestCharsLoaded` |
+| `pages/WeakCharsPage.qml` | 薄弱字 | `weakestCharsLoaded`, `weakestCharsLoadFailed` |
 | `pages/ProfilePage.qml` | 个人中心 | `typingHistoryChanged`, `typingHistorySummaryChanged`（本地打字历史/统计；登录已移除） |
 | `pages/SettingsPage.qml` | 设置 | `updateCheckFinished`, `updateDownloadProgress`, `updateStatusChanged`, `zitiSchemesLoaded`（晴发文/AI/键盘信号由 `settings/` 子组件消费） |
 | `pages/TextLoadHubPage.qml` | 载文 | `registryFederatedEntriesLoaded`, `registryFederatedEntriesLoadFailed`, `registryFederatedEntriesLoadingChanged`, `federatedSourceStatusChanged`, `textLoaded`, `textLoadFailed`（统一载文中心，顶部 Segmented 切换本地文库/开源文库/练单器/晴发文/AI 推荐/自定义；开源文库 tab 直接浏览联邦条目，晴发文/AI 为即时拉取入口；导入文本从本地文库 tab 头部「+」push `UploadTextPage.qml`） |

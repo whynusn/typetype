@@ -116,6 +116,7 @@ class Bridge(QObject):
     keyAccuracyChanged = Signal()
     typingPausedChanged = Signal()
     weakestCharsLoaded = Signal(list)
+    weakestCharsLoadFailed = Signal(str)  # ADR-629：薄弱字查询失败转发
     weakPracticeGenerated = Signal(dict)
     weakPracticeFailed = Signal(str)
     charStatsSyncExported = Signal(dict)
@@ -528,6 +529,9 @@ class Bridge(QObject):
     def _connect_char_stats_signals(self) -> None:
         self._char_stats_adapter.weakestCharsLoaded.connect(
             self.weakestCharsLoaded.emit
+        )
+        self._char_stats_adapter.weakestCharsLoadFailed.connect(
+            self.weakestCharsLoadFailed.emit
         )
         self._char_stats_adapter.weakPracticeGenerated.connect(
             self.weakPracticeGenerated.emit

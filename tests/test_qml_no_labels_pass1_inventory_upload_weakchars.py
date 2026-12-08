@@ -188,8 +188,8 @@ def test_weakchars_page_composes_all_components():
     ):
         assert component in code, f"missing {component}"
     assert 'title: qsTr("薄弱字")' in code
-    # 空态只在模型为空时出现；激活时重载。
-    assert "visible: weakCharsModel.count === 0" in code
+    # 空态只在成功回包且模型为空时出现（ADR-629 三态门控）；激活时重载。
+    assert "visible: weakCharsLoadStatus.showEmptyState" in code
     assert "weakCharsReloader.reload();" in code
     # 打字结束自动重载薄弱字。
     assert "function onTypingEnded()" in code

@@ -50,6 +50,7 @@
 | `typingEnded` | 无 | 打字结束 |
 | `historyRecordUpdated` | `(dict record)` | 历史记录更新 |
 | `weakestCharsLoaded` | `(list chars)` | 薄弱字加载完成 |
+| `weakestCharsLoadFailed` | `(str message)` | 薄弱字加载失败（Worker 抛错且为最新请求时，见 ADR-629；无记录仍走 weakestCharsLoaded 空列表，不是失败） |
 | `weakPracticeGenerated` | `(dict material)` | 薄弱字练习材料生成完成，元素为 `{text, lines, chars, counts, totalChars, repetitionsPerChar, lineLength}` |
 | `weakPracticeFailed` | `(str message)` | 薄弱字练习材料生成失败（Worker 抛错时，见 ADR-123；无薄弱字的空材料仍走 weakPracticeGenerated 空 dict，不是失败） |
 | `cursorPosChanged` | `(int pos)` | 光标位置变化 |

@@ -645,6 +645,7 @@
 | 626 | [“布局自己会说话”重扫盘点 + R4 第一遍（处理器 toast / 输入区占位 / 趋势图空态）](./626-no-labels-rescan-inventory-pass1.md) | 2026-12-08 | accepted |
 | 627 | [“布局自己会说话”重扫盘点 R4 第二遍（删 Z2/Z3、删 Z1/Z4 后半句）+ 第三遍合并收口](./627-no-labels-rescan-pass2.md) | 2026-12-08 | accepted |
 | 628 | [趋势图 hasData 语义修正——“区间内有场次”，空态在真实数据路径下可达](./628-profile-trend-has-data-sessions.md) | 2026-12-08 | accepted |
+| 629 | [薄弱字页加载三态——失败有信号、空态只认成功回包](./629-weak-chars-load-states.md) | 2026-12-08 | accepted |
 
 ---
 

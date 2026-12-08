@@ -186,4 +186,8 @@ def test_page_keeps_state_and_bridge_wiring():
     assert "function onTypingEnded()" in code
     # W1（ADR-454）：空态后半句指令删，只留前半句状态词。
     assert 'text: qsTr("暂无薄弱字记录")' in code
-    assert "visible: weakCharsModel.count === 0" in code
+    # ADR-629：空态只认“成功回包且为空”，旧判据（模型为空即空态）
+    # 会让未回包与失败都冒充无记录，已拆三态。
+    assert "visible: weakCharsLoadStatus.showEmptyState" in code
+    assert "modelCount: weakCharsModel.count" in code
+    assert "visible: weakCharsModel.count === 0" not in code

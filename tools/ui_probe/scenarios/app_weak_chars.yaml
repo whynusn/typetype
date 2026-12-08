@@ -61,8 +61,11 @@ steps:
     expect:
       visible: false
 
+  # ADR-629：空态判据改“成功回包且为空”后，上一条“不是空态”在
+  # 回包前也为真，不再兼作同步点；条目断言自带轮询等异步回灌。
   - name: 渲染出薄弱字条目
     action: assert
+    timeout_ms: 6000
     find: {text: "已打"}
     expect:
       count_gte: 5

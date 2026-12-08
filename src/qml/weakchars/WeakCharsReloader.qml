@@ -26,8 +26,14 @@ Item {
     property string sortBy: "error_rate"
     property var sortWeights
 
+    // ADR-629：重载已派发通知，页面据此进入 loading 态并清旧错误。
+    // 必须在桥接调用之前发出：无服务时适配器同步回包空列表，
+    // 页面先置 loading、再被回包清掉，顺序反了会卡在转圈。
+    signal reloadRequested()
+
     function reload() {
         if (bridge) {
+            reloadRequested();
             var w = sortBy === "weighted" ? sortWeights : {};
             bridge.loadWeakChars(10, sortBy, w);
         }

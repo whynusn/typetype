@@ -279,7 +279,7 @@ def test_parse_real_bridge_counts():
     api = parse_bridge_file(REPO_ROOT / "src/backend/presentation/bridge.py")
     assert len(api.properties) == 78
     assert len(api.slots) == 191
-    assert len(api.signals) == 156
+    assert len(api.signals) == 157  # ADR-629 新增 weakestCharsLoadFailed
     assert set(api.properties.values()) <= {
         "bool",
         "int",
