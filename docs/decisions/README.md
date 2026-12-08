@@ -642,6 +642,7 @@
 | 623 | [app_run.py 目标测试收口](./623-app-run-coverage-gaps.md) | 2026-12-08 | accepted |
 | 624 | [scenario.py 目标测试收口](./624-scenario-coverage-gaps.md) | 2026-12-08 | accepted |
 | 625 | [ui_probe 收口线已知局限收口——method_name 解码修复 + 三项测试收口](./625-ui-probe-known-limitations-closeout.md) | 2026-12-08 | accepted |
+| 626 | [“布局自己会说话”重扫盘点 + R4 第一遍（处理器 toast / 输入区占位 / 趋势图空态）](./626-no-labels-rescan-inventory-pass1.md) | 2026-12-08 | accepted |
 
 ---
 
