@@ -23,6 +23,10 @@ Dialog {
 
     property var fontModel
     property int selectedFontIndex: -1
+    // ADR-630：字体失败文案由 AppearanceSection 供给（单一事实源）——
+    // 对话框模态时卡下错误行被遮，增删失败必须在框内可见；同时
+    // 门控空态：加载失败且模型为空时不显示「暂无字体」冒充真空。
+    property string fontErrorMessage: ""
 
     // ADR-451（R4 第三遍，I13）：进行中的删除（字体名）——此前标志挂在
     // delegate 自身的 _deleting 上，点下置真后全仓无人清回 false：删除
@@ -214,9 +218,22 @@ Dialog {
             }
         }
 
+        // ADR-630：框内错误行（ADR-471 同款）；无错误整行收起。
+        Text {
+            objectName: "fontDialogErrorText"
+            Layout.fillWidth: true
+            visible: root.fontErrorMessage.length > 0
+            text: root.fontErrorMessage
+            typography: Typography.Caption
+            color: Theme.currentTheme.colors.systemCriticalColor
+            wrapMode: Text.Wrap
+        }
+
         EmptyState {
             text: qsTr("暂无字体")
+            // ADR-630：空态只认无失败的真空，失败时由错误行说明。
             visible: root.fontModel.count === 0
+                && root.fontErrorMessage.length === 0
             Layout.fillWidth: true
         }
 

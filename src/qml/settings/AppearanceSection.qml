@@ -12,6 +12,7 @@ import "../components"
 // 约定与 UpdateSection 一致：根为 ColumnLayout，标题行在组件内，
 // 桥接经上下文 appBridge 直引，不另设 bridge 属性。
 ColumnLayout {
+    id: root
     spacing: 4
 
     ListModel {
@@ -19,6 +20,18 @@ ColumnLayout {
     }
 
     property int _selectedFontIndex: -1
+
+    // ADR-630：字体三路失败文案（加载 / 添加 / 删除）——此前
+    // fontsLoadFailed 无 QML 承接、fontAdded/fontRemoved 的失败
+    // message 被丢弃：加载失败与「暂无字体」同貌、增删失败静默。
+    // 文案进卡下错误行（对话框开着时经 fontErrorMessage 同步进
+    // 对话框内错误行）；成功回包清。字体操作同步执行，无转圈。
+    property string _fontErrorMessage: ""
+
+    function _setFontError(message, fallback) {
+        root._fontErrorMessage = message && message.length > 0
+            ? message : fallback
+    }
 
     Component.onCompleted: {
         if (appBridge) {
@@ -88,6 +101,8 @@ ColumnLayout {
             target: appBridge
 
             function onFontsLoaded(fonts) {
+                // ADR-630：成功回包清失败文案。
+                root._fontErrorMessage = ""
                 readerFontModel.clear();
                 var currentPath = appBridge ? appBridge.readerFontPath : "";
                 var idx = -1;
@@ -112,12 +127,29 @@ ColumnLayout {
                 }
             }
 
+            function onFontsLoadFailed(message) {
+                // ADR-630：加载失败进错误行，旧模型保留不清空；
+                // 文案为空时兜底，防错误行整行收起又与空态同貌。
+                root._setFontError(message, qsTr("字体加载失败"))
+            }
+
             function onFontAdded(success, message) {
                 // loadFonts() is already triggered by FontAdapter on success
+                // ADR-630：添加失败文案进错误行（此前空实现静默丢弃）；
+                // 成功清文案，随后同步 loadFonts 回包再定最终状态。
+                if (success)
+                    root._fontErrorMessage = ""
+                else
+                    root._setFontError(message, qsTr("字体添加失败"))
             }
 
             function onFontRemoved(success, message) {
                 // loadFonts() is already triggered by FontAdapter on success
+                // ADR-630：删除失败同上，文案进错误行不再丢弃。
+                if (success)
+                    root._fontErrorMessage = ""
+                else
+                    root._setFontError(message, qsTr("字体删除失败"))
                 // ADR-451（R4 第三遍，I13）：删除回包两路清对话框级进行中
                 // 标志 + 焦点回列表（失败时按钮恢复可用）。
                 fontManagerDialog.notifyFontRemoved()
@@ -125,10 +157,24 @@ ColumnLayout {
         }
     }
 
+    // ADR-630：字体失败反馈——错误行在卡下整行宽（SettingCard 内容
+    // 区是右侧 RowLayout，塞卡内会挤压控件）；无错误整行收起不占位
+    // （ADR-471 同款）。R2 例外：错误行动项，文案本身就是反馈。
+    Text {
+        objectName: "fontErrorText"
+        Layout.fillWidth: true
+        visible: root._fontErrorMessage.length > 0
+        text: root._fontErrorMessage
+        typography: Typography.Caption
+        color: Theme.currentTheme.colors.systemCriticalColor
+        wrapMode: Text.Wrap
+    }
+
     FontManagerDialog {
         id: fontManagerDialog
         fontModel: readerFontModel
         selectedFontIndex: _selectedFontIndex
+        fontErrorMessage: root._fontErrorMessage
         onFontSelected: function(index, filePath) {
             _selectedFontIndex = index
             if (appBridge) appBridge.setReaderFontPath(filePath)

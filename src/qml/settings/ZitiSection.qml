@@ -26,9 +26,37 @@ ColumnLayout {
     // 本轮按钮禁用 + 行内转圈，回包两路清（loaded / loadFailed）。
     property bool _refreshingSchemes: false
 
+    // ADR-630：字提示三路失败文案（列表刷新 / 方案加载 / 导入）——
+    // 此前刷新失败只清标志丢文案、加载与导入失败无 QML 承接：
+    // 导入失败静默、选方案失败时下拉显示新名而实际方案未换（界面
+    // 说谎）。文案进卡下错误行；新一轮派发清、方案加载成功清。
+    property string _zitiErrorMessage: ""
+
+    function _setZitiError(message, fallback) {
+        root._zitiErrorMessage = message && message.length > 0
+            ? message : fallback
+    }
+
+    // ADR-630：方案加载失败后下拉回滚到实际当前方案（同步锁内
+    // 改 index，不触发 onCurrentIndexChanged 误派发新加载）。
+    function _revertZitiComboToCurrent() {
+        if (!appBridge) return
+        syncingZitiControls = true
+        var selectedIndex = -1
+        for (var i = 0; i < zitiSchemeModel.count; i++) {
+            if (zitiSchemeModel.get(i).nameValue === appBridge.zitiCurrentScheme) {
+                selectedIndex = i
+                break
+            }
+        }
+        zitiSchemeCombo.currentIndex = selectedIndex
+        syncingZitiControls = false
+    }
+
     function _requestZitiSchemes() {
         if (!appBridge || root._refreshingSchemes) return
         root._refreshingSchemes = true
+        root._zitiErrorMessage = ""
         appBridge.loadZitiSchemes()
     }
 
@@ -104,6 +132,7 @@ ColumnLayout {
                     if (!appBridge || syncingZitiControls)
                         return
                     if (currentIndex >= 0 && currentIndex < zitiSchemeModel.count) {
+                        root._zitiErrorMessage = ""
                         appBridge.loadZitiScheme(zitiSchemeModel.get(currentIndex).nameValue)
                     }
                 }
@@ -133,11 +162,25 @@ ColumnLayout {
             Button {
                 text: qsTr("导入方案")
                 onClicked: {
-                    if (appBridge)
+                    if (appBridge) {
+                        root._zitiErrorMessage = ""
                         appBridge.openZitiFileDialog()
+                    }
                 }
             }
         }
+    }
+
+    // ADR-630：字提示失败反馈——卡下整行宽错误行，无错误整行收起
+    // 不占位（ADR-471 同款）。R2 例外：错误行动项不可删。
+    Text {
+        objectName: "zitiErrorText"
+        Layout.fillWidth: true
+        visible: root._zitiErrorMessage.length > 0
+        text: root._zitiErrorMessage
+        typography: Typography.Caption
+        color: Theme.currentTheme.colors.systemCriticalColor
+        wrapMode: Text.Wrap
     }
 
     Connections {
@@ -154,6 +197,28 @@ ColumnLayout {
             // ADR-451（R4 第三遍，I14b）：刷新失败同样清标志——否则按钮
             // 永久禁用（loadSchemes 失败只发本信号，不发 loaded）。
             root._refreshingSchemes = false
+            // ADR-630：失败文案进错误行，不再丢弃；旧列表保留。
+            root._setZitiError(message, qsTr("字提示方案加载失败"))
+        }
+
+        function onZitiSchemeLoaded(name, count) {
+            // ADR-630：方案加载成功清失败文案，并把下拉同步到实际
+            // 当前方案——导入后列表回包与方案回包竞速时，列表同步
+            // 可能先于 currentScheme 更新，下拉会停在旧方案。
+            root._zitiErrorMessage = ""
+            root._revertZitiComboToCurrent()
+        }
+
+        function onZitiSchemeLoadFailed(message) {
+            // ADR-630：加载失败进错误行 + 下拉回滚到实际方案，
+            // 不让下拉显示未生效的新名。
+            root._setZitiError(message, qsTr("字提示加载失败"))
+            root._revertZitiComboToCurrent()
+        }
+
+        function onZitiSchemeImportFailed(message) {
+            // ADR-630：导入失败进错误行（此前无承接、静默无事发生）。
+            root._setZitiError(message, qsTr("字提示方案导入失败"))
         }
 
         function onZitiStateChanged() {
