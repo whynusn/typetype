@@ -127,7 +127,6 @@ def _make_bridge(tmp_path: Path, key_listener=None) -> Bridge:
             text_gateway=text_gateway,
             clipboard_reader=MagicMock(),
         ),
-        local_text_loader=MagicMock(),
     )
     char_stats_adapter = CharStatsAdapter(char_stats_service=char_stats_service)
     char_stats_adapter._thread_pool = SyncThreadPool()

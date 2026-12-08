@@ -439,7 +439,6 @@ def create_adapters(
     text_adapter = TextAdapter(
         runtime_config=runtime_config,
         load_text_usecase=use_cases.load_text,
-        local_text_loader=infra.local_text_loader,
         # TextSessionUseCase 只依赖 Port 协议，具体 provider 由工厂创建
         segment_provider_factory=SegmentProviderFactory(),
     )

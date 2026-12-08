@@ -45,13 +45,11 @@ def test_adr608_import_scheme_passthrough_returns_gateway_name() -> None:
     gateway.import_scheme.assert_called_once_with("/tmp/a.txt")
 
 
-# B _on_scheme_imported（56-58 行）：发信号 + 连锁重载两路
-def test_adr608_on_scheme_imported_emits_and_reloads_both() -> None:
+# B _on_scheme_imported：连锁重载两路（ADR-640 起不另发导入信号）
+def test_adr608_on_scheme_imported_reloads_both() -> None:
     adapter, gateway, pool = _build_adapter()
     gateway.list_schemes.return_value = [ZitiScheme(name="小鹤", entry_count=2)]
     gateway.load_scheme.return_value = _scheme_data()
-    imported: list[str] = []
-    adapter.schemeImported.connect(imported.append)
     loaded_schemes: list[list[dict]] = []
     adapter.schemesLoaded.connect(loaded_schemes.append)
     loaded: list[tuple[str, int]] = []
@@ -59,7 +57,6 @@ def test_adr608_on_scheme_imported_emits_and_reloads_both() -> None:
 
     adapter._on_scheme_imported("小鹤")
 
-    assert imported == ["小鹤"]
     assert len(pool.started_workers) == 2
     pool.started_workers[0].run()
     pool.started_workers[1].run()
@@ -76,8 +73,6 @@ def test_adr608_import_scheme_success_chains_reload() -> None:
     gateway.import_scheme.return_value = "小鹤"
     gateway.list_schemes.return_value = [ZitiScheme(name="小鹤", entry_count=2)]
     gateway.load_scheme.return_value = _scheme_data()
-    imported: list[str] = []
-    adapter.schemeImported.connect(imported.append)
     loaded: list[tuple[str, int]] = []
     adapter.schemeLoaded.connect(lambda name, count: loaded.append((name, count)))
     failed: list[str] = []
@@ -87,7 +82,6 @@ def test_adr608_import_scheme_success_chains_reload() -> None:
     assert len(pool.started_workers) == 1
     pool.started_workers[0].run()
 
-    assert imported == ["小鹤"]
     assert failed == []
     assert len(pool.started_workers) == 3
     pool.started_workers[1].run()
@@ -102,14 +96,11 @@ def test_adr608_import_scheme_failure_emits_prefixed_message() -> None:
     gateway.import_scheme.side_effect = RuntimeError("boom")
     failed: list[str] = []
     adapter.schemeImportFailed.connect(failed.append)
-    imported: list[str] = []
-    adapter.schemeImported.connect(imported.append)
 
     adapter.importScheme("/tmp/a.txt")
     pool.started_workers[0].run()
 
     assert failed == ["导入字提示方案失败：操作未完成，请稍后重试"]  # ADR-638
-    assert imported == []
     assert len(pool.started_workers) == 1
 
 

@@ -108,8 +108,6 @@ class Bridge(QObject):
     textLoaded = Signal(str, int, str)  # (text_content, text_id, source_label)
     textLoadFailed = Signal(str)
     textLoadingChanged = Signal()
-    localTextContentsLoaded = Signal(list)
-    localTextContentsLoadFailed = Signal(str)
     cursorPosChanged = Signal(int)
     specialPlatformConfirmed = Signal(bool)
     backspaceChanged = Signal()
@@ -214,7 +212,6 @@ class Bridge(QObject):
     # Signal(object) 的 dict 在 QML 侧不可读（ADR-436）。
     registryIndexLoaded = Signal(dict)  # 注册表索引 payload（发现页只读展示）
     registryIndexFailed = Signal(str)
-    registryIndexLoadingChanged = Signal()
     registryFederatedEntriesLoaded = Signal(list)  # list of entry dicts
     registryFederatedEntriesLoadFailed = Signal(str)
     registryFederatedEntriesLoadingChanged = Signal()
@@ -252,7 +249,6 @@ class Bridge(QObject):
     # 再发本信号进错误行；ADR-635 字提示开关同款）。
     wenlaiSettingsChangeFailed = Signal(str)
     # AI 智能推荐信号
-    aiTextGenerated = Signal(str, str)
     aiTextPartial = Signal(str)  # 流式：当前已累积的全部文本
     aiTextFailed = Signal(str)
     aiTextLoadingChanged = Signal()
@@ -273,7 +269,6 @@ class Bridge(QObject):
     zitiSchemesLoadFailed = Signal(str)
     zitiSchemeLoaded = Signal(str, int)
     zitiSchemeLoadFailed = Signal(str)
-    zitiSchemeImported = Signal(str)
     zitiSchemeImportFailed = Signal(str)
     zitiStateChanged = Signal()
     zitiEnabledChangeFailed = Signal(str)  # ADR-635
@@ -291,7 +286,6 @@ class Bridge(QObject):
     fontAdded = Signal(bool, str)
     fontRemoved = Signal(bool, str)
     readerFontPathChanged = Signal()
-    readerFontUrlChanged = Signal(str)
     # OTA 更新信号（ADR-014）
     updateCheckFinished = Signal(bool, str, str)  # (available, version, error)
     updateDownloadProgress = Signal(int)  # 0-100
@@ -521,12 +515,6 @@ class Bridge(QObject):
         self._text_adapter.textLoaded.connect(self._on_standard_text_loaded)
         self._text_adapter.textLoadFailed.connect(self._on_standard_text_load_failed)
         self._text_adapter.textLoadingChanged.connect(self.textLoadingChanged.emit)
-        self._text_adapter.localTextContentsLoaded.connect(
-            self.localTextContentsLoaded.emit
-        )
-        self._text_adapter.localTextContentsLoadFailed.connect(
-            self.localTextContentsLoadFailed.emit
-        )
 
     def _on_standard_text_loaded(
         self, text: str, text_id: int, source_label: str
@@ -751,10 +739,6 @@ class Bridge(QObject):
                 self._registry_adapter.registryIndexFailed.connect(
                     self.registryIndexFailed.emit
                 )
-            if hasattr(self._registry_adapter, "registryIndexLoadingChanged"):
-                self._registry_adapter.registryIndexLoadingChanged.connect(
-                    self.registryIndexLoadingChanged.emit
-                )
             self._registry_adapter.reposLoadingChanged.connect(
                 self.reposLoadingChanged.emit
             )
@@ -862,7 +846,6 @@ class Bridge(QObject):
         self._ziti_adapter.schemesLoadFailed.connect(self.zitiSchemesLoadFailed.emit)
         self._ziti_adapter.schemeLoaded.connect(self.zitiSchemeLoaded.emit)
         self._ziti_adapter.schemeLoadFailed.connect(self.zitiSchemeLoadFailed.emit)
-        self._ziti_adapter.schemeImported.connect(self.zitiSchemeImported.emit)
         self._ziti_adapter.schemeImportFailed.connect(self.zitiSchemeImportFailed.emit)
         self._ziti_adapter.zitiStateChanged.connect(self.zitiStateChanged.emit)
 
@@ -2418,11 +2401,6 @@ class Bridge(QObject):
         卡写回”的风险。回执与账本一律不动。
         """
         self._char_stats_adapter.deleteDailyDetail(start_day, end_day)
-
-    @Slot(list)
-    def requestLocalTextContents(self, source_keys: list) -> None:
-        """异步批量读取本地文本预览内容。"""
-        self._text_adapter.requestLocalTextContents(source_keys)
 
     @Slot("QVariantMap")
     def queueTextSession(self, request: dict) -> None:
@@ -4236,10 +4214,6 @@ class Bridge(QObject):
         self._reader_font_path = file_path
         self._save_reader_font_path(file_path)
         self.readerFontPathChanged.emit()
-        from PySide6.QtCore import QUrl
-
-        font_url = QUrl.fromLocalFile(file_path).toString() if file_path else ""
-        self.readerFontUrlChanged.emit(font_url)
 
     # ADR-635：无字体适配器回失败信号——否则加载失败与「暂无字体」
     # 同貌、增删静默、删除进行中标志永久停留（ADR-630 错误行与

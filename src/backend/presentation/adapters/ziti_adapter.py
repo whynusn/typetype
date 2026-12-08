@@ -13,7 +13,6 @@ class ZitiAdapter(QObject):
     schemesLoadFailed = Signal(str)
     schemeLoaded = Signal(str, int)
     schemeLoadFailed = Signal(str)
-    schemeImported = Signal(str)
     schemeImportFailed = Signal(str)
     zitiStateChanged = Signal()
 
@@ -53,7 +52,8 @@ class ZitiAdapter(QObject):
         self.schemesLoaded.emit(schemes)
 
     def _on_scheme_imported(self, name: str) -> None:
-        self.schemeImported.emit(name)
+        # ADR-640：导入成功不另发信号——loadSchemes/loadScheme 的回包
+        # （zitiSchemesLoaded/zitiSchemeLoaded）即界面反馈。
         self.loadSchemes()
         self.loadScheme(name)
 

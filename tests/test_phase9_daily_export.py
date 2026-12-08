@@ -13,7 +13,7 @@ exportDailyCharRanking 写盘，参数取面板值。
   信号（已展示的趋势区与榜单区不会因此被清空）；
 - Bridge 静态契约：四路新信号与转发、对话框槽与直写路径槽、
   对话框样式（AcceptSave / .json 缺省后缀 / 过滤 / 缺省文件名）、
-  相邻 requestLocalTextContents 的 @Slot(list) 未被抢占；
+  相邻 queueTextSession 的 @Slot(list) 未被抢占；
 - QML 静态契约：两个导出按钮按面板参数调对话框槽、四路导出
   信号处理器存在、导出失败处理器不碰 Loaded 标志（与生成失败
   处理器区分：生成失败才清展示区）。
@@ -311,9 +311,9 @@ class TestBridgeContract:
         assert 'selectFile("char-stats-daily-ranking.json")' in source
         assert 'setWindowTitle("导出按日趋势")' in source
         assert 'setWindowTitle("导出按日单字榜单")' in source
-        # 本轮插入不得抢占相邻槽的装饰器：requestLocalTextContents
+        # 本轮插入不得抢占相邻槽的装饰器：queueTextSession
         # 仍须带 @Slot(list)。
-        assert "@Slot(list)\n    def requestLocalTextContents" in source
+        assert "@Slot(\"QVariantMap\")\n    def queueTextSession" in source  # ADR-640
 
     def test_adapter_surface(self):
         source = _code(ADAPTER)

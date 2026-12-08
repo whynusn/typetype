@@ -12,7 +12,7 @@ exportReport 写盘，参数取面板的 top_n / min_count。
   报告的语义由专用 exportFailed 信号保证（不复用 reportFailed）；
 - Bridge 静态契约：两路新信号与转发、对话框槽与直写路径槽、
   对话框样式（AcceptSave / .json 缺省后缀 / 报告过滤 / 缺省文件名）、
-  相邻 requestLocalTextContents 的 @Slot(list) 未被抢占；
+  相邻 queueTextSession 的 @Slot(list) 未被抢占；
 - QML 静态契约：导出按钮按面板参数调对话框槽、两路导出信号
   处理器存在、导出失败处理器不碰 reportLoaded（与生成失败处理器
   区分：生成失败才清展示区）。
@@ -176,9 +176,9 @@ class TestBridgeContract:
         assert 'setNameFilter("报告 JSON (*.json)")' in source
         assert 'selectFile("char-stats-report.json")' in source
         assert 'setWindowTitle("导出学习分析报告")' in source
-        # 本轮插入不得抢占相邻槽的装饰器：requestLocalTextContents
+        # 本轮插入不得抢占相邻槽的装饰器：queueTextSession
         # 仍须带 @Slot(list)。
-        assert "@Slot(list)\n    def requestLocalTextContents" in source
+        assert "@Slot(\"QVariantMap\")\n    def queueTextSession" in source  # ADR-640
 
     def test_adapter_surface(self):
         source = _code(ADAPTER)

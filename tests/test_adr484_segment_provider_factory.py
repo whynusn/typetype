@@ -98,7 +98,6 @@ def test_adapter_delegates_to_injected_factory(tmp_path):
     adapter = TextAdapter(
         runtime_config=runtime_config,
         load_text_usecase=MagicMock(),
-        local_text_loader=MagicMock(),
         segment_provider_factory=fake,
     )
     p = tmp_path / "sample.txt"
@@ -139,7 +138,6 @@ def test_adapter_without_factory_returns_none(tmp_path):
     adapter = TextAdapter(
         runtime_config=RuntimeConfig(),
         load_text_usecase=MagicMock(),
-        local_text_loader=MagicMock(),
     )
     p = tmp_path / "sample.txt"
     p.write_text("你好世界", encoding="utf-8")

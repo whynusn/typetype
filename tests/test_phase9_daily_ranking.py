@@ -354,9 +354,9 @@ class TestBridgeContract:
             "self._char_stats_adapter.buildDailyCharRanking(day, top_n, min_count)"
             in source
         )
-        # 本轮插入不得抢占相邻槽的装饰器：requestLocalTextContents
+        # 本轮插入不得抢占相邻槽的装饰器：queueTextSession
         # 仍须带 @Slot(list)。
-        assert "@Slot(list)\n    def requestLocalTextContents" in source
+        assert "@Slot(\"QVariantMap\")\n    def queueTextSession" in source  # ADR-640
 
     def test_adapter_surface(self):
         source = _code(ADAPTER)

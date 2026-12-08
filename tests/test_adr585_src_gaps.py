@@ -476,36 +476,32 @@ def test_l1_reader_font_path_returns_state():
 def test_m1_set_reader_font_path_same_value_early_return():
     bridge = _build_bridge(_reader_font_path="/a/b.ttf")
     changed = _capture(bridge, "readerFontPathChanged")
-    url_changed = _capture_str(bridge, "readerFontUrlChanged")
     bridge.setReaderFontPath("/a/b.ttf")
     assert bridge._reader_font_path == "/a/b.ttf"
     bridge._text_adapter.runtime_config.update_ui_config.assert_not_called()
     assert changed == []
-    assert url_changed == []
 
 
 def test_m2_set_reader_font_path_new_value_saves_and_emits():
     bridge = _build_bridge(_reader_font_path="")
     changed = _capture(bridge, "readerFontPathChanged")
-    url_changed = _capture_str(bridge, "readerFontUrlChanged")
     bridge.setReaderFontPath("/a/b.ttf")
     assert bridge._reader_font_path == "/a/b.ttf"
     bridge._text_adapter.runtime_config.update_ui_config.assert_called_once_with(
         reader_font_path="/a/b.ttf"
     )
     assert len(changed) == 1
-    assert url_changed == ["file:///a/b.ttf"]
 
 
-def test_m3_set_reader_font_path_empty_url_empty():
+def test_m3_set_reader_font_path_empty_clears_and_emits():
     bridge = _build_bridge(_reader_font_path="/old.ttf")
-    url_changed = _capture_str(bridge, "readerFontUrlChanged")
+    changed = _capture(bridge, "readerFontPathChanged")
     bridge.setReaderFontPath("")
     assert bridge._reader_font_path == ""
     bridge._text_adapter.runtime_config.update_ui_config.assert_called_once_with(
         reader_font_path=""
     )
-    assert url_changed == [""]
+    assert len(changed) == 1
 
 
 def test_m4_set_reader_font_path_same_empty_early_return():

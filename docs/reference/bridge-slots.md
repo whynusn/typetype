@@ -45,8 +45,6 @@
 | `textLoaded` | `(str text, int textId, str sourceLabel)` | 文本加载完成 |
 | `textLoadFailed` | `(str message)` | 文本加载失败 |
 | `textLoadingChanged` | 无 | 加载状态变化 |
-| `localTextContentsLoaded` | `(list items)` | 本地文本预览批量读取完成，元素为 `{sourceKey, content}` |
-| `localTextContentsLoadFailed` | `(str message)` | 本地文本预览读取失败 |
 | `typingEnded` | 无 | 打字结束 |
 | `historyRecordUpdated` | `(dict record)` | 历史记录更新 |
 | `weakestCharsLoaded` | `(list chars)` | 薄弱字加载完成 |
@@ -91,7 +89,6 @@
 | `setTextId` | `(int textId)` | 设置文本 ID |
 | `loadFullText` | `(str text, str source_key="")` | 全文载入（不分片） |
 | `requestLoadText` | `(str sourceKey)` | 请求加载文本 |
-| `requestLocalTextContents` | `(list sourceKeys)` | 后台批量读取本地来源预览 |
 | `queueTextSession` | `(dict request)` | 统一的分片载文意图入口；当前支持 `{source: "local"|"trainer", identifier, segmentIndex, segmentSize}` |
 | `loadTextFromClipboard` | 无 | 从剪贴板载文 |
 | `uploadText` | `(str title, str content, str sourceKey, bool toLocal, bool toCloud)` | 保存文本到本地（云端上传已移除，toCloud 参数保留兼容） |

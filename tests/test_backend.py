@@ -187,7 +187,6 @@ class DummyZitiAdapter(QObject):
     schemesLoadFailed = Signal(str)
     schemeLoaded = Signal(str, int)
     schemeLoadFailed = Signal(str)
-    schemeImported = Signal(str)
     schemeImportFailed = Signal(str)
     zitiStateChanged = Signal()
 
@@ -336,7 +335,6 @@ class TestBridgeSpecialPlatform:
             typing_service=typing_service,
             score_gateway=score_gateway,
         )
-        local_text_loader = MagicMock()
         from src.backend.integration.segment_provider_factory import (
             SegmentProviderFactory,
         )
@@ -344,7 +342,6 @@ class TestBridgeSpecialPlatform:
         text_adapter = TextAdapter(
             runtime_config=runtime_config,
             load_text_usecase=load_text_usecase,
-            local_text_loader=local_text_loader,
             # 与生产装配一致注入真实工厂：本地文件会话需要它建 provider
             # （ADR-484 起未注入时 buildFileTextSession 返回 None）
             segment_provider_factory=SegmentProviderFactory(),
@@ -1861,7 +1858,6 @@ class TestBridgeRegistryRepoSignals:
         text_adapter = TextAdapter(
             runtime_config=runtime_config,
             load_text_usecase=load_text_usecase,
-            local_text_loader=MagicMock(),
         )
         text_adapter._thread_pool = DeferredThreadPool()
         char_stats_adapter = CharStatsAdapter(char_stats_service=char_stats_service)

@@ -82,11 +82,9 @@ def test_text_adapter_uses_usecase_plan_and_skips_runtime_strategy_lookup():
         source_entry=source_entry,
     )
 
-    local_text_loader = MagicMock(spec=LocalTextLoader)
     adapter = TextAdapter(
         runtime_config=runtime_config,
         load_text_usecase=load_text_usecase,
-        local_text_loader=local_text_loader,
     )
     adapter._thread_pool = DummyThreadPool()
     loaded_texts: list[tuple[str, int]] = []
@@ -125,11 +123,9 @@ def test_text_adapter_enqueues_async_worker_from_application_plan():
         source_entry=source_entry,
     )
 
-    local_text_loader = MagicMock(spec=LocalTextLoader)
     adapter = TextAdapter(
         runtime_config=runtime_config,
         load_text_usecase=load_text_usecase,
-        local_text_loader=local_text_loader,
     )
     adapter._thread_pool = DummyThreadPool()
     loaded_texts: list[tuple[str, int]] = []

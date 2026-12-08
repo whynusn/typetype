@@ -53,7 +53,7 @@ def test_bridge_and_qml_expose_import():
     bridge = (PROJECT_ROOT / "src/backend/presentation/bridge.py").read_text(
         encoding="utf-8"
     )
-    assert "zitiSchemeImported" in bridge
+    assert "zitiSchemeImportFailed" in bridge  # ADR-640：成功不另发信号
     assert "importZitiScheme" in bridge
     assert "openZitiFileDialog" in bridge
     section = (PROJECT_ROOT / "src/qml/settings/ZitiSection.qml").read_text(

@@ -119,24 +119,6 @@ def _federated_bridge(**overrides):
     return bridge, federation, registry, factory, provider
 
 
-class TestRequestLocalTextContents:
-    def test_dispatches_with_keys(self):
-        bridge = _build_bridge()
-
-        bridge.requestLocalTextContents(["a", "b"])
-
-        bridge._text_adapter.requestLocalTextContents.assert_called_once_with(
-            ["a", "b"]
-        )
-
-    def test_dispatches_empty_list(self):
-        bridge = _build_bridge()
-
-        bridge.requestLocalTextContents([])
-
-        bridge._text_adapter.requestLocalTextContents.assert_called_once_with([])
-
-
 class TestQueueTextSession:
     def test_non_dict_returns_silently(self):
         bridge = _queue_bridge()

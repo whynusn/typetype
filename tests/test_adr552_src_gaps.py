@@ -76,11 +76,9 @@ def _build_text_adapter() -> tuple[TextAdapter, MagicMock, MagicMock]:
         runtime_config.text_source_config.sources.get(key)
     )
     load_text_usecase = MagicMock()
-    local_text_loader = MagicMock()
     adapter = TextAdapter(
         runtime_config=runtime_config,
         load_text_usecase=load_text_usecase,
-        local_text_loader=local_text_loader,
     )
     adapter._thread_pool = DummyThreadPool()
     return adapter, runtime_config, load_text_usecase
@@ -374,7 +372,6 @@ def _build_real_text_adapter(tmp_path):
     adapter = TextAdapter(
         runtime_config=runtime_config,
         load_text_usecase=MagicMock(),
-        local_text_loader=MagicMock(),
         segment_provider_factory=SegmentProviderFactory(),
     )
     adapter._thread_pool = DummyThreadPool()

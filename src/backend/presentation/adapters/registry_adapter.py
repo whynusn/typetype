@@ -73,7 +73,6 @@ class RegistryAdapter(QObject):
     # （payload.name / .hubs 均为 undefined，发现页空列表；ADR-436）。
     registryIndexLoaded = Signal(dict)
     registryIndexFailed = Signal(str)
-    registryIndexLoadingChanged = Signal()
     refreshingRepoChanged = Signal()  # 订阅源（repo）级刷新进行中（组头动画）
     refreshingAuthorityChanged = Signal()  # 源（authority）级刷新进行中（组头动画）
     refreshingAuthoritiesChanged = Signal()  # 并发源级刷新集合变化
@@ -594,9 +593,9 @@ class RegistryAdapter(QObject):
         self.registryIndexFailed.emit(message)
 
     def _set_registry_loading(self, loading: bool) -> None:
-        if self._registry_loading != loading:
-            self._registry_loading = loading
-            self.registryIndexLoadingChanged.emit()
+        # ADR-640：只作内部防重入标志，不再发信号——发现页自管
+        # _loading，成败由 registryIndexLoaded/Failed 回包落定。
+        self._registry_loading = loading
 
     @property
     def registry_loading(self) -> bool:

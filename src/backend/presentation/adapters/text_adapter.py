@@ -15,7 +15,6 @@ from ...workers.base_worker import BaseWorker, WorkerReleaseProxy, retain_worker
 from ...workers.text_load_worker import TextLoadWorker
 
 if TYPE_CHECKING:
-    from ...ports.local_text_loader import LocalTextLoader
     from ...ports.segment_provider_factory import SegmentProviderFactory
 
 
@@ -36,20 +35,16 @@ class TextAdapter(QObject):
     textLoaded = Signal(str, int, str)  # (text_content, text_id, source_label)
     textLoadFailed = Signal(str)
     textLoadingChanged = Signal()
-    localTextContentsLoaded = Signal(list)  # [{sourceKey, content}]
-    localTextContentsLoadFailed = Signal(str)
 
     def __init__(
         self,
         runtime_config: RuntimeConfig,
         load_text_usecase: LoadTextUseCase,
-        local_text_loader: "LocalTextLoader",
         segment_provider_factory: "SegmentProviderFactory | None" = None,
     ):
         super().__init__()
         self._runtime_config = runtime_config
         self._load_text_usecase = load_text_usecase
-        self._local_text_loader = local_text_loader
         # 由 container.py 装配注入的工厂（Adapter 只依赖 Port 协议，具体
         # provider 由工厂创建；None 时 buildFileTextSession 返回 None——
         # ADR-484：懒加载默认实现兜底已删除，直接构造不再自动获得默认实现）
@@ -58,7 +53,6 @@ class TextAdapter(QObject):
         self._segment_no = ""
         self._thread_pool = QThreadPool.globalInstance()
         self._load_generation = 0
-        self._preview_generation = 0
         self._active_workers: set[BaseWorker] = set()
         self._release_proxies: dict[int, WorkerReleaseProxy] = {}
 
@@ -68,9 +62,8 @@ class TextAdapter(QObject):
             self.textLoadingChanged.emit()
 
     def clear_active(self) -> None:
-        """失效当前普通载文和本地预览 worker。"""
+        """失效当前普通载文 worker。"""
         self._load_generation += 1
-        self._preview_generation += 1
         self._segment_no = ""
         self._set_text_loading(False)
 
@@ -241,44 +234,6 @@ class TextAdapter(QObject):
         if source:
             return source.label
         return ""
-
-    @Slot(list)
-    def requestLocalTextContents(self, source_keys: list[str]) -> None:
-        """在后台批量读取本地来源预览，避免 QML 调用同步文件 I/O。"""
-        self._preview_generation += 1
-        preview_generation = self._preview_generation
-        keys = list(dict.fromkeys(key for key in source_keys if isinstance(key, str)))
-        source_specs: list[tuple[str, str | None]] = []
-        for key in keys:
-            source = self._runtime_config.text_source_config.get_source(key)
-            source_specs.append((key, source.local_path if source else None))
-
-        def load_contents() -> list[dict[str, str]]:
-            contents: list[dict[str, str]] = []
-            for key, path in source_specs:
-                if not path:
-                    contents.append({"sourceKey": key, "content": ""})
-                    continue
-                content = self._local_text_loader.load_text(path)
-                contents.append({"sourceKey": key, "content": content or ""})
-            return contents
-
-        worker = BaseWorker(task=load_contents, error_prefix="读取本地文本失败")
-        worker.signals.succeeded.connect(
-            lambda contents, gen=preview_generation: (
-                self.localTextContentsLoaded.emit(contents)
-                if gen == self._preview_generation
-                else None
-            )
-        )
-        worker.signals.failed.connect(
-            lambda message, gen=preview_generation: (
-                self.localTextContentsLoadFailed.emit(message)
-                if gen == self._preview_generation
-                else None
-            )
-        )
-        self._start_worker(worker)
 
     def refresh_runtime_config(self) -> None:
         self._runtime_config.reload()
