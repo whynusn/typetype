@@ -1,0 +1,149 @@
+schema: ui-probe/scenario@1
+name: component-load-button-hint
+description: >
+  HCI H4 「载入跟打」禁用原因（ADR-428；ADR-456 精简后 loadHint 只剩
+  校验文案一支）：校验不通过时透传校验文案本身；联邦载入中 /
+  来源加载中 / 未选中三态不再写句子，loadHint 为空，改由布局表达
+  （同行 Busy + 已等秒数 / 左栏列表头 Busy / 左栏未选中态 + 信息卡
+  缺席 + 按钮置灰），状态文案区随之收起。状态文案区优先级错误 >
+  原因 > 状态；按钮 enabled 随 readyForLoad 翻转。注意：组件模式下
+  ToolTip 悬停不驱动，覆盖层 MouseArea 的文案绑定由静态契约测试
+  覆盖；本场景断言驱动 tooltip 文案的同一状态表 loadHint 与覆盖层
+  可见性。
+mode: component
+target: src/qml/hub/HubActionBar.qml
+root_width: 500
+root_height: 120
+wait_ms: 200
+steps:
+  - name: 默认未选中（repos）：原因留空、按钮灰、状态文案收起
+    action: assert
+    find: {objectName: hubActionBar}
+    expect:
+      prop_equals:
+        loadHint: ""
+        readyForLoad: false
+  - action: assert
+    find: {objectName: actionBarLoadButton}
+    expect:
+      prop_equals: {enabled: false}
+  - action: assert
+    find: {objectName: actionBarStatusText}
+    expect:
+      visible: false
+  - name: 悬停覆盖层可见（tooltip 本体是 Popup，不在可视树里，
+      场景定位不到；其文案绑定由静态契约测试覆盖，这里断言驱动它
+      的同一状态表：覆盖层可见即 tooltip 可出——但 loadHint 为空时
+      tooltip 本身隐藏，不留空 tooltip）
+    action: assert
+    find: {objectName: loadButtonHoverArea}
+    expect:
+      prop_equals: {visible: true}
+  - name: custom 来源未选中：原因同样留空（输入框句已删）
+    action: set
+    find: {objectName: hubActionBar}
+    props: {currentSource: "custom"}
+  - action: assert
+    find: {objectName: hubActionBar}
+    expect:
+      prop_equals: {loadHint: ""}
+  - name: 选中后就绪：原因消失、按钮亮、状态文案隐藏、覆盖层隐藏
+    action: set
+    find: {objectName: hubActionBar}
+    props: {currentSource: "repos", readyForLoad: true}
+  - action: assert
+    find: {objectName: hubActionBar}
+    expect:
+      prop_equals: {loadHint: ""}
+  - action: assert
+    find: {objectName: actionBarLoadButton}
+    expect:
+      prop_equals: {enabled: true}
+  - action: assert
+    find: {objectName: actionBarStatusText}
+    expect:
+      visible: false
+  - action: assert
+    find: {objectName: loadButtonHoverArea}
+    expect:
+      prop_equals: {visible: false}
+  - name: 联邦载文进行中：原因留空、按钮灰（就绪也不例外），Busy + 已等秒数承接
+    action: set
+    find: {objectName: hubActionBar}
+    props: {federatedContentLoading: true}
+  - action: assert
+    find: {objectName: hubActionBar}
+    expect:
+      prop_equals: {loadHint: ""}
+  - action: assert
+    find: {objectName: actionBarLoadButton}
+    expect:
+      prop_equals: {enabled: false}
+  - action: assert
+    find: {objectName: federatedWaitText}
+    expect:
+      visible: true
+  - name: 校验不通过：透传校验文案本身
+    action: set
+    find: {objectName: hubActionBar}
+    props:
+      federatedContentLoading: false
+      readyForLoad: false
+      validationMessage: "击键阈值必须在 0 到 999 之间"
+  - action: assert
+    find: {objectName: hubActionBar}
+    expect:
+      prop_equals: {loadHint: "击键阈值必须在 0 到 999 之间"}
+  - action: assert
+    find: {objectName: actionBarStatusText}
+    expect:
+      text_equals: "击键阈值必须在 0 到 999 之间"
+  - name: 来源加载中：原因留空（加载中句已删，左栏列表头 Busy 承接）
+    action: set
+    find: {objectName: hubActionBar}
+    props: {validationMessage: "", currentSourceLoading: true}
+  - action: assert
+    find: {objectName: hubActionBar}
+    expect:
+      prop_equals: {loadHint: ""}
+  - name: 校验与加载同在：校验优先（用户先修可修的）
+    action: set
+    find: {objectName: hubActionBar}
+    props: {validationMessage: "速度阈值必须在 0 到 999 之间"}
+  - action: assert
+    find: {objectName: hubActionBar}
+    expect:
+      prop_equals: {loadHint: "速度阈值必须在 0 到 999 之间"}
+  - name: 错误优先于原因
+    action: set
+    find: {objectName: hubActionBar}
+    props: {errorMessage: "载文超时，请检查网络后重试"}
+  - action: assert
+    find: {objectName: actionBarStatusText}
+    expect:
+      text_equals: "载文超时，请检查网络后重试"
+  - name: 原因优先于状态（订阅成功的状态不盖住未选中原因）
+    action: set
+    find: {objectName: hubActionBar}
+    props:
+      errorMessage: ""
+      currentSourceLoading: false
+      statusMessage: "已订阅古诗文网 Hub"
+  - action: assert
+    find: {objectName: actionBarStatusText}
+    expect:
+      text_equals: "速度阈值必须在 0 到 999 之间"
+  - name: 校验修好且选中：原因消失，状态文案回到状态本身
+    action: set
+    find: {objectName: hubActionBar}
+    props: {validationMessage: "", readyForLoad: true}
+  - action: assert
+    find: {objectName: actionBarStatusText}
+    expect:
+      text_equals: "已订阅古诗文网 Hub"
+      visible: true
+  - name: 全程无新增 QML 噪声
+    action: assert
+    find: {objectName: hubActionBar}
+    expect:
+      no_new_messages: true

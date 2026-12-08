@@ -1,0 +1,476 @@
+// HubAddRepoDialog.qml — 载文中心添加订阅对话框子系统（Phase 4-part19）
+// 从 TextLoadHubPage.qml 抽出：添加订阅 Dialog 本体整体迁入，含订阅
+// Connections 三路（reposLoadFailed / reposChanged /
+// repoManifestPreviewed）与 URL 输入、预览、目录仓库列表、错误提示
+// 全部 UI，行为逐字保留。页面只留实例与信号接线，仍以
+// addRepoDialog.open() 打开（RepoEntriesPanel 的 onAddRepoRequested 与
+// HubRepoDialogs 转发的 SubscriptionsDialog onAddRequested 入口不变）。
+//
+// 信号与原内联实现一一对应（页面接线同步执行）：
+//   subscriptionAddedRequested(url, name)：订阅添加成功（原写页面
+//     statusMessage 并发成功通知；_awaitingAdd 守卫仍在组件内；目录直加行
+//     自 HCI H1 起经 _markDirSubscribed 同样发此信号，见 ADR-425；
+//     HCI H2（ADR-426）起带 url/name：页面据此查新订阅 trust_state，
+//     pending 时改发信任引导 toast。URL 输入路径的 name 为 ""，页面
+//     以 getRepos() 摘要的 name 回退）。
+//   HCI H3（ADR-427）：URL 输入提交改走 _submitUrl()——先校验再提交；
+//     对话框的「确定」按钮是自定义 footer 里的 ActionRole 按钮（见文件尾），
+//     校验不通过时不调 accept()，对话框不关闭；onAccepted 只作兜底，
+//     同样经 _submitUrl() 且有 _awaitingAdd 幂等守卫防重复提交。
+//   previewStartedRequested / previewFinishedRequested：预览请求发出 /
+//     结果到达（原置页面 repoManifestPreviewLoading 真 / 假；结果到达
+//     的信号先于 _error / _preview 回写发射，与原先置标志的顺序一致）。
+// 约定说明：对话框自身的 addRepo / previewRepoManifest 调用走 bridge
+// 属性（页面供给 appBridge），这是对话框的本职操作，与 components/ 下
+// RepoConfigDialog 直接走 appBridge 的惯例一致；页面级副作用一律走
+// 信号，不直写页面属性、不调页面函数。失败重开（onReposLoadFailed 内
+// root.open()）是对话框自身行为，留在组件内。
+import QtQuick 2.15
+import QtQuick.Controls 2.15 as QQC
+import QtQuick.Layouts 1.15
+import RinUI
+
+Dialog {
+    id: root
+    objectName: "addRepoDialog"
+    title: qsTr("添加订阅")
+    modal: true
+    // HCI H3（ADR-427）：不用标准按钮——标准「确定」点下即 accept()，
+    // onAccepted 里拦不住关闭（实测：accept() 在发 accepted 信号后才关窗，
+    // 信号里再 open() 也无用；见 ADR-427「已核实」）。改用自定义 footer：
+    // 「确定」是 ActionRole 按钮，校验通过才显式 accept()。
+    standardButtons: Dialog.NoButton
+    // HCI H9（ADR-433）：打开即获焦点——键盘用户不用先点框内控件
+    // 就能 Tab 进对话框、Esc 关对话框（见下 closePolicy）。
+    focus: true
+    // HCI H9（ADR-433）：RinUI Dialog 默认 closePolicy 是 NoAutoClose，
+    // Esc 不关窗（附录项 5 已核实，见 ADR-433）。注意 Dialog 是 Popup
+    // 不是 Item，不能直接挂 Keys（会报 "Could not attach Keys property
+    // ... is not an Item"）；Esc 只靠 closePolicy + 内容根的 Keys 兜底。
+    closePolicy: QQC.Popup.CloseOnEscape
+    property string _error: ""
+    property bool _awaitingAdd: false
+    // ADR-439（R4 第三遍）：预览进行中——预览按钮禁用防重复点，转圈占位。
+    property bool _previewing: false
+    property string _awaitingUrl: ""  // HCI H2：URL 输入路径待确认的订阅地址
+    property var _preview: null
+    property var _directoryRepos: []
+
+    // 桥接（页面以 bridge: appBridge 供给；对话框自身 addRepo /
+    // previewRepoManifest 调用的接收方；订阅 Connections 的 target
+    // 直接走 appBridge，见下）。
+    property var bridge: null
+
+    // 订阅添加成功（原写页面 statusMessage 并发成功通知，页面接线执行；
+    // HCI H2 起带 url/name，见文件头信号说明）。
+    signal subscriptionAddedRequested(string url, string name)
+    // 浏览注册表（页面接线打开 HubRegistryDiscoveryDialog）。
+    signal discoveryRequested()
+    // 预览请求发出 / 预览结果到达（原置页面 repoManifestPreviewLoading
+    // 真 / 假，页面接线执行；本组件内只维护 _error / _preview /
+    // _directoryRepos 三项自身状态）。
+    signal previewStartedRequested()
+    signal previewFinishedRequested()
+
+    // 目录行订阅状态机（HCI H1，见 ADR-425）：url → "subscribing" |
+    // "subscribed" | "failed"；_dirSubErrors 存失败行展示文案；var 对象
+    // 改写时整体克隆重赋（见 HubRegistryDiscoveryDialog 同款约定）。
+    property var _dirSubStates: ({})
+    property var _dirSubErrors: ({})
+
+    function _dirSubState(url) {
+        return (url && root._dirSubStates[url]) || ""
+    }
+
+    function _dirSubError(url) {
+        return (url && root._dirSubErrors[url]) || ""
+    }
+
+    function _setDirSubState(url, state) {
+        if (!url) return
+        var m = JSON.parse(JSON.stringify(root._dirSubStates))
+        if (state === "") delete m[url]
+        else m[url] = state
+        root._dirSubStates = m
+    }
+
+    function _setDirSubError(url, message) {
+        if (!url) return
+        var m = JSON.parse(JSON.stringify(root._dirSubErrors))
+        if (message === "") delete m[url]
+        else m[url] = message
+        root._dirSubErrors = m
+    }
+
+    function _dirSubscribeButtonText(entry) {
+        var label = (entry && (entry.label || entry.url)) || ""
+        var s = root._dirSubState(entry && entry.url)
+        if (s === "subscribing") return label + qsTr("（正在订阅…）")
+        if (s === "subscribed") return label + qsTr("（已订阅）")
+        return label
+    }
+
+    function _subscribeDirRepo(url) {
+        if (!root.bridge || !url) return
+        root._setDirSubError(url, "")
+        root._setDirSubState(url, "subscribing")
+        root.bridge.addRepo(url)
+    }
+
+    function _markDirSubscribed(url) {
+        if (root._dirSubState(url) === "subscribing") {
+            root._setDirSubState(url, "subscribed")
+            root.subscriptionAddedRequested(url, root._dirRepoName(url))
+        }
+    }
+
+    // 目录行展示名（HCI H2）：按 URL 在预览目录里找 label，找不到回 ""。
+    function _dirRepoName(url) {
+        for (var i = 0; i < root._directoryRepos.length; i++) {
+            if ((root._directoryRepos[i].url || "") === url)
+                return root._directoryRepos[i].label || ""
+        }
+        return ""
+    }
+
+    // HCI H3（ADR-427）：订阅地址前端校验——空输入与格式非法在提交前拦住，
+    // 不再静默关窗。规则（见设计文档 S-03）：以 https:// 开头且以
+    // ott-repo.json 结尾（末尾斜杠先去掉，与后端 addRepo 的 rstrip("/")
+    // 同口径）。file:// 是后端实支持的本地订阅形态（见
+    // ott_repo_manifest.file:// 直读；H2 截图流程即经本对话框重订
+    // file:// 演示仓库），与 https:// 同列合法，不因“不是 https”误拦。
+    // 后端 addRepo 不做格式校验（任意非空串都入库），格式门禁只在展示层。
+    // 返回 "" 表示通过，否则返回要显示的红字文案。
+    function _urlValidationError(u) {
+        var s = (u || "").trim().replace(/\/+$/, "")
+        if (s.length === 0)
+            return qsTr("请先粘贴订阅地址")
+        if ((s.indexOf("https://") === 0 || s.indexOf("file://") === 0)
+                && s.endsWith("ott-repo.json"))
+            return ""
+        return qsTr("地址格式不对：订阅地址一般以 https:// 开头、以 ott-repo.json 结尾，你粘贴的是不是仓库主页地址？")
+    }
+
+    // HCI H3：URL 输入的唯一提交入口（「确定」按钮与输入框回车共用；
+    // onAccepted 只作兜底）。校验不过写 _error 返回 false，对话框不关闭；
+    // 通过则记 _awaitingAdd/_awaitingUrl、调 bridge.addRepo，返回 true。
+    // _awaitingAdd 为真时直接返回 false：accept() 触发的 onAccepted 会重入
+    // 本函数，守卫保证 addRepo 只发一次；同时提交中的回车/确定不再触发
+    // accept()（ADR-439：提交中锁定，见下「确定」按钮与输入框）。
+    function _submitUrl() {
+        if (root._awaitingAdd) return false
+        var u = addRepoUrlField.text.trim()
+        var err = root._urlValidationError(u)
+        if (err !== "") {
+            root._error = err
+            return false
+        }
+        root._error = ""
+        if (!root.bridge) return false
+        root._awaitingAdd = true
+        root._awaitingUrl = u
+        root.bridge.addRepo(u)
+        return true
+    }
+
+    onOpened: {
+        addRepoUrlField.text = ""
+        root._error = ""
+        root._preview = null
+        root._directoryRepos = []
+        root._dirSubStates = ({})
+        root._dirSubErrors = ({})
+        // ADR-439（R4 第三遍）：每次打开都是全新提交/预览态。
+        root._previewing = false
+        addRepoUrlField.forceActiveFocus()
+    }
+    // HCI H3：accept 的唯一入口是自定义 footer 的「确定」按钮（已校验），
+    // 此处只作兜底——其他路径触发 accept 时同样先校验再提交；对话框已在
+    // 关闭，校验失败也只写 _error，不重开（重开是失败信号的职责，见下）。
+    onAccepted: {
+        root._submitUrl()
+    }
+
+    // 添加失败（网络/校验）→ 弹窗内提示，不关闭
+    // 目录直加反馈闭环（HCI H1，ADR-425）：reposChanged 含某目录 URL →
+    // 该行已订阅并请页面发成功通知；reposLoadFailed → 正在订阅的目录行
+    // 转失败（同时保留原 _error 弹窗内提示与重开）；物化失败 →
+    // 对应行转失败；物化成功（registryFederatedEntriesLoaded 带该 URL
+    // 的 _repo_url）→ 正在订阅的行转已订阅（并发刷新顶掉 reposChanged
+    // 时的补位）。
+    // 订阅 Connections 的 target 直接走 appBridge 上下文属性（与
+    // RepoConfigDialog / SubscriptionsDialog 的惯例一致）。不要写
+    // target: root.bridge：离屏真机验证（HCI H2）表明，经 bridge var
+    // 属性间接指向的 Connections 收不到任何桥接信号（预览结果、
+    // reposLoadFailed、reposChanged 均不到达），而直接指向 appBridge
+    // 的同款 Connections 正常触发；bridge 属性只留给对话框自身的
+    // addRepo / previewRepoManifest 调用。
+    Connections {
+        target: appBridge
+        function onReposLoadFailed(message) {
+            // ADR-636：只承接自己发起的添加——无等待中添加且无订阅中
+            // 目录行时，这是别的弹窗的操作失败（启停/钉扎/刷新），
+            // 不重开添加弹窗冒充添加失败。
+            var urls = Object.keys(root._dirSubStates)
+            var subscribing = false
+            for (var j = 0; j < urls.length; j++)
+                if (root._dirSubState(urls[j]) === "subscribing")
+                    subscribing = true
+            if (!root._awaitingAdd && !subscribing) return
+            root._awaitingAdd = false
+            root._awaitingUrl = ""
+            root._error = message
+            for (var i = 0; i < urls.length; i++) {
+                if (root._dirSubState(urls[i]) === "subscribing") {
+                    root._setDirSubError(urls[i], message || qsTr("订阅失败"))
+                    root._setDirSubState(urls[i], "failed")
+                }
+            }
+            root.open()
+        }
+        function onReposChanged(repos) {
+            for (var i = 0; i < (repos || []).length; i++)
+                root._markDirSubscribed(repos[i].url || "")
+            if (!root._awaitingAdd) return
+            root._awaitingAdd = false
+            var u = root._awaitingUrl
+            root._awaitingUrl = ""
+            root.subscriptionAddedRequested(u, "")
+        }
+        function onRepoMaterializeFailed(url, message) {
+            var s = root._dirSubState(url)
+            if (s !== "subscribing" && s !== "subscribed") return
+            root._setDirSubError(
+                url,
+                qsTr("订阅失败：未能拉取到该源的文本，请检查网络后点「重试」"))
+            root._setDirSubState(url, "failed")
+        }
+        function onRegistryFederatedEntriesLoaded(entries) {
+            for (var i = 0; i < (entries || []).length; i++)
+                root._markDirSubscribed(entries[i]._repo_url || "")
+        }
+        function onRepoManifestPreviewed(result) {
+            // ADR-439（R4 第三遍）：预览结果到达（成功或失败）即结束
+            // 进行中反馈，预览按钮恢复可点。
+            root._previewing = false
+            root.previewFinishedRequested()
+            if (result && result.error) {
+                root._error = result.error
+            } else {
+                root._preview = result
+                if (result && result.type === "directory" && result.repositories) {
+                    root._directoryRepos = result.repositories
+                    root._dirSubStates = ({})
+                    root._dirSubErrors = ({})
+                } else {
+                    // 非目录预览：清掉上一次目录预览残留的行，否则旧目录
+                    // 行会一直留在对话框里（点旧行还会订阅旧地址）。
+                    // ADR-436 新增场景 component-add-repo-directory-preview
+                    // 发现：此前只在点「预览」按钮时清空，不在结果到达时清。
+                    root._directoryRepos = []
+                }
+            }
+        }
+    }
+
+    ColumnLayout {
+        width: 420
+        spacing: 8
+        // HCI H9（ADR-433）：Esc 关窗兜底（见发现页同款注释）。
+        Keys.onEscapePressed: function(event) { root.close(); event.accepted = true }
+
+        // ADR-438（R4 第二遍，C1）：输入框上方的长句说明删了——输入框
+        // placeholder 已有格式示例（https://example.com/ott-repo.json）。
+        TextField {
+            id: addRepoUrlField
+            objectName: "addRepoUrlField"
+            Layout.fillWidth: true
+            placeholderText: "https://example.com/ott-repo.json"
+            // ADR-439（R4 第三遍）：提交中锁定输入——地址已发出，改了也
+            // 只是改个不会被提交的文本；只读仍可获焦，焦点不丢；失败重开
+            // 时 _awaitingAdd 已清零，自动恢复可编辑。
+            readOnly: root._awaitingAdd
+            // HCI H3：回车与「确定」同一提交入口；输入改到合法后，
+            // 上次的校验红字即清（后端失败红字同理：换了地址即旧文案失效）。
+            onAccepted: {
+                if (root._submitUrl()) root.accept()
+            }
+            onTextChanged: {
+                if (root._error !== ""
+                        && root._urlValidationError(text.trim()) === "")
+                    root._error = ""
+            }
+        }
+
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 8
+
+            Button {
+                objectName: "previewRepoButton"
+                text: qsTr("预览")
+                flat: true
+                // ADR-439（R4 第三遍）：预览进行中禁用，防重复点（H1 订阅
+                // 按钮同款防重入）；结果到达即恢复（见 onRepoManifestPreviewed）。
+                enabled: addRepoUrlField.text.trim().length > 0 && root.bridge !== null
+                         && !root._previewing
+                onClicked: {
+                    root._error = ""
+                    root._preview = null
+                    root._directoryRepos = []
+                    root._previewing = true
+                    root.previewStartedRequested()
+                    root.bridge.previewRepoManifest(addRepoUrlField.text.trim())
+                }
+            }
+
+            // ADR-439（R4 第三遍）：预览进行中的转圈——占位固定 20 px，
+            // 出现/消失不推挤后面的按钮（面板组头刷新叠放同款思路）。
+            Item {
+                Layout.preferredWidth: 20
+                Layout.preferredHeight: 20
+
+                BusyIndicator {
+                    anchors.centerIn: parent
+                    width: 16
+                    height: 16
+                    running: root._previewing
+                    visible: running
+                }
+            }
+
+            // HCI H6：发现入口是新用户主旅程第一步，改成主按钮样式
+            //（highlighted），与「预览」（flat）拉开主次。
+            Button {
+                objectName: "addRepoBrowseRegistryButton"
+                text: qsTr("浏览注册表")
+                highlighted: true
+                onClicked: root.discoveryRequested()
+            }
+
+            Text {
+                Layout.fillWidth: true
+                visible: root._preview !== null
+                text: root._preview
+                      ? (root._preview.name + (root._preview.description ? " — " + root._preview.description : ""))
+                      : ""
+                typography: Typography.Caption
+                color: Theme.currentTheme.colors.textSecondaryColor
+                elide: Text.ElideRight
+            }
+        }
+
+        // 目录 manifest：列出可添加的仓库引用（不自动订阅）
+        // ADR-438（R4 第二遍，C4/D2）：目录说明句删了——目录行按钮列表
+        // 在对话框内分组出现即说明；每行按钮文案即仓库名。
+        ColumnLayout {
+            visible: root._directoryRepos.length > 0
+            Layout.fillWidth: true
+            spacing: 4
+
+            // 目录 manifest：列出可添加的仓库引用（不自动订阅）。
+            // 每行订阅状态机（H1）：点后行内转圈、不关对话框，成功变
+            // 「已订阅」、失败行内恢复按钮 + 行下红字 + 「重试」。
+            Repeater {
+                model: root._directoryRepos
+                delegate: ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 2
+                    property string repoUrl: modelData.url || ""
+                    objectName: "directoryRepoRow"
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 8
+
+                        Button {
+                            Layout.fillWidth: true
+                            objectName: "directorySubscribeButton"
+                            property string repoUrl: modelData.url || ""
+                            text: root._dirSubscribeButtonText(modelData)
+                            flat: true
+                            enabled: root.bridge !== null
+                                     && root._dirSubState(modelData.url) !== "subscribing"
+                                     && root._dirSubState(modelData.url) !== "subscribed"
+                            onClicked: root._subscribeDirRepo(modelData.url)
+                        }
+
+                        BusyIndicator {
+                            Layout.preferredWidth: 20
+                            Layout.preferredHeight: 20
+                            running: root._dirSubState(modelData.url) === "subscribing"
+                            visible: running
+                        }
+                    }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 8
+                        visible: root._dirSubState(modelData.url) === "failed"
+
+                        Text {
+                            Layout.fillWidth: true
+                            objectName: "directorySubscribeError"
+                            property string repoUrl: modelData.url || ""
+                            typography: Typography.Caption
+                            color: Theme.currentTheme.colors.systemCriticalColor
+                            wrapMode: Text.Wrap
+                            text: root._dirSubError(modelData.url)
+                        }
+
+                        Button {
+                            objectName: "directorySubscribeRetryButton"
+                            property string repoUrl: modelData.url || ""
+                            text: qsTr("重试")
+                            flat: true
+                            onClicked: root._subscribeDirRepo(modelData.url)
+                        }
+                    }
+                }
+            }
+        }
+
+        Text {
+            Layout.fillWidth: true
+            typography: Typography.Caption
+            color: Theme.currentTheme.colors.systemCriticalColor
+            text: root._error
+            wrapMode: Text.Wrap
+            visible: text.length > 0
+        }
+    }
+
+    // HCI H3（ADR-427）：自定义 footer——标准按钮的「确定」点下即
+    // accept()，校验拦不住（见 Dialog 头注释）。「确定」用 ActionRole：
+    // DialogButtonBox 不会对 ActionRole 按钮自动 accept，对话框只在
+    // _submitUrl() 通过后才显式 accept()；校验不过只写 _error、不关闭。
+    // 「取消」保持 RejectRole（点下即 reject 关窗）。两按钮沿用标准
+    // delegate 的版式（各占 footer 一半宽、右对齐），「确定」保持高亮。
+    footer: DialogButtonBox {
+        id: footerBox
+
+        Button {
+            objectName: "addRepoCancelButton"
+            text: qsTr("取消")
+            Layout.alignment: Qt.AlignRight
+            Layout.preferredWidth: footerBox.availableWidth / 2
+            QQC.DialogButtonBox.buttonRole: QQC.DialogButtonBox.RejectRole
+        }
+
+        Button {
+            objectName: "addRepoOkButton"
+            text: qsTr("确定")
+            highlighted: true
+            // ADR-439（R4 第三遍）：提交中禁用——防重复提交，也防提交未决
+            // 时二次 accept 把对话框关掉；失败重开时 _awaitingAdd 已清零，
+            // 自动恢复可点。
+            enabled: !root._awaitingAdd
+            Layout.alignment: Qt.AlignRight
+            Layout.preferredWidth: footerBox.availableWidth / 2
+            QQC.DialogButtonBox.buttonRole: QQC.DialogButtonBox.ActionRole
+            onClicked: {
+                if (root._submitUrl()) root.accept()
+            }
+        }
+    }
+}

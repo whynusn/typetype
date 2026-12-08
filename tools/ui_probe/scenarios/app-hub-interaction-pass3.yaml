@@ -1,0 +1,137 @@
+schema: ui-probe/scenario@1
+name: app-hub-interaction-pass3
+description: >-
+  ADR-457（R4 第三遍：载文中心交互）——本地文章管理两对话框与激活
+  焦点锚点的真实键盘走查。播种内置离线仓库（file://）+ 一个非内置
+  本地文章（data:texts/scenario-article.txt；内置示例是 bundled 项，
+  重命名/删除按钮对它禁用，走不到对话框）。
+
+  H7：进载文页后焦点落在当前 tab 项上（激活焦点锚点）。
+  H6：未选中时重命名/删除按钮置灰在位（只禁用不消失）。
+  H2：重命名输入框 Enter 提交（与标准「确定」同一入口）。
+  H1：删除对话框 Esc 关窗（H9 三件套）。
+
+  QQC2 按钮由 Space 激活，Return 只激活对话框默认按钮；重命名输入框
+  的 Enter 由 TextField.onAccepted 接（ADR-450 I6 同款）。对话框对象
+  挂在窗口下不在 contentItem 树里，定位一律用框内控件（ADR-442 同款）。
+  按钮激活一律用 Space（不用合成鼠标点击：离屏下标题行 ToolButton
+  的合成点击到不了 onClicked，见 ADR-457 探针；键盘 Space 激活正常，
+  真机鼠标亦然）。本场景不断言 no_new_messages（与 ADR-442 同款处理：
+  打开载文页即有既有旧式信号处理器警告，与本遍无关）。
+mode: app
+wait_ms: 1500
+seed:
+  config:
+    source_repos:
+      - {url: "{{builtin_repo_url}}", enabled: true}
+  files:
+    - path: "data:texts/scenario-article.txt"
+      text: "场景文章正文，用于重命名与删除对话框键盘走查。"
+steps:
+  - name: 切到载文页
+    action: click
+    find: {text: "载文", index: 0}
+
+  - name: H7：激活后焦点落在当前 tab 项上
+    action: assert
+    find: {objectName: hubSourceTab-local}
+    expect:
+      prop_true: [activeFocus]
+
+  - name: H6：未选中时重命名按钮可见但禁用
+    action: assert
+    find: {objectName: hubHeaderRenameButton}
+    expect:
+      visible: true
+      prop_equals: {enabled: false}
+
+  - name: H6：未选中时删除按钮可见但禁用
+    action: assert
+    find: {objectName: hubHeaderDeleteButton}
+    expect:
+      visible: true
+      prop_equals: {enabled: false}
+
+  - name: 等场景文章出现在本地列表
+    action: wait
+    until:
+      find: {text_equals: "scenario-article"}
+      expect: {visible: true}
+    timeout_ms: 10000
+
+  - name: 点选场景文章
+    action: click
+    find: {text_equals: "scenario-article"}
+
+  - name: 选中后重命名按钮可用
+    action: assert
+    find: {objectName: hubHeaderRenameButton}
+    expect:
+      prop_true: [enabled]
+
+  - name: 焦点进重命名按钮
+    action: call
+    find: {objectName: hubHeaderRenameButton}
+    method: forceActiveFocus
+
+  - name: Space 激活，打开重命名对话框
+    action: key
+    key: Space
+
+  - name: H2：重命名输入框已聚焦（打开即回填全选）
+    action: wait
+    until:
+      find: {objectName: renameTextField}
+      expect:
+        prop_true: [activeFocus]
+    timeout_ms: 5000
+
+  - name: 改名
+    action: type
+    find: {objectName: renameTextField}
+    text: "改名后文章"
+    mode: set
+
+  - name: H2：输入框 Enter 提交
+    action: key
+    key: Return
+
+  - name: 等对话框关闭与列表刷新
+    action: wait
+    until:
+      find: {text_equals: "改名后文章"}
+      expect: {visible: true}
+    timeout_ms: 8000
+
+  - name: 点选改名后文章
+    action: click
+    find: {text_equals: "改名后文章"}
+
+  - name: 焦点进删除按钮
+    action: call
+    find: {objectName: hubHeaderDeleteButton}
+    method: forceActiveFocus
+
+  - name: Space 激活，打开删除对话框
+    action: key
+    key: Space
+
+  - name: 删除对话框打开（确认文本可见）
+    action: assert
+    find: {text: "确定要删除文章"}
+    expect:
+      visible: true
+
+  - name: H1：Esc 关闭删除对话框
+    action: key
+    key: Escape
+
+  - name: 等关窗动画与遮罩落定
+    action: wait
+    ms: 1000
+
+  - name: H1：删除对话框已关闭（文章仍在列表，未删）
+    action: assert
+    find: {text_equals: "改名后文章"}
+    expect:
+      visible: true

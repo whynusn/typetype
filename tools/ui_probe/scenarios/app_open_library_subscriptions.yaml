@@ -60,6 +60,28 @@ steps:
       prop_contains: {statusText: "个源"}
       prop_equals: {statusLevel: "ok"}
 
+  - name: 打开已禁用订阅的管理弹窗
+    action: click
+    find: {objectName: subscriptionManageButton, index: 1}
+
+  - name: file:// 订阅不可钉扎（D2-part2，ADR-441 后说明文案已删）
+    action: assert
+    find: {objectName: pinRefField}
+    expect: {visible: false}
+
+  - name: 不可钉扎时状态词为「跟随默认分支」
+    action: assert
+    find: {text: "跟随默认分支"}
+    expect: {visible: true}
+
+  - name: Escape 关闭管理弹窗
+    action: key
+    key: Escape
+
+  - name: 等待关闭动画收尾
+    action: wait
+    ms: 400
+
   - name: 全程无新增 QML 噪声
     action: assert
     find: {context: appBridge}

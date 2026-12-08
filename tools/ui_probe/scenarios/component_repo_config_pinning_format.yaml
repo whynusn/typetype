@@ -1,0 +1,116 @@
+schema: ui-probe/scenario@1
+name: component-repo-config-pinning-format
+description: >
+  HCI H7 钉扎可用性（ADR-431，退化方案）：后端无“列出某订阅可用 tag”
+  的接口（附录项 3 已核实），故钉扎仍为自由文本 + 即时格式校验 +
+  Releases 指引。非法格式输入即红字、点「钉扎到该 tag」不调后端；
+  合法 tag（v1.2.3 / 分支名 / 短 SHA）放行；Releases 链接由订阅
+  地址派生。注意：离屏组件模式下 Dialog 打不开，对话框打开行为由
+  真机截图覆盖；「不调后端」以 _pinError 记下格式红字 + 静态契约
+  锁死守卫顺序证明（mock bridge 的槽位是无记录的 no-op）。
+mode: component
+target: src/qml/components/RepoConfigDialog.qml
+root_width: 600
+root_height: 800
+wait_ms: 200
+# 无 fixtures：本对话框直接用全局 appBridge（harness 已在根上下文挂
+# mock），没有 bridge 属性可注入（注入不存在的属性会报警告）。
+steps:
+  - name: 设一个可钉扎的 raw 订阅地址
+    action: set
+    find: {objectName: repoConfigDialog}
+    props: {repoUrl: "https://raw.githubusercontent.com/owner/repo/main/ott-repo.json"}
+  - action: assert
+    find: {objectName: repoConfigDialog}
+    expect:
+      prop_equals:
+        _pinnable: true
+        _releasesUrl: "https://github.com/owner/repo/releases"
+
+  - name: Releases 指引在位（ADR-441：问句与说明已删，链接本身做成独立行内按钮）
+    action: assert
+    find: {objectName: pinRefReleasesButton}
+    expect:
+      prop_equals:
+        text: '查看 Releases 里的可用版本'
+
+  - name: 含斜杠的输入：即时红字
+    action: set
+    find: {objectName: pinRefField}
+    props: {text: "feature/x"}
+  - action: assert
+    find: {objectName: repoConfigDialog}
+    expect:
+      prop_equals: {_pinFormatError: "tag 是一段名字，不能含 /；分支名里有 / 的，请直接用完整地址订阅"}
+  - action: assert
+    # 注意：组件模式下 Dialog 未打开，子树 effective visible 恒假，
+    # 故只断言 text（属性值），visible 绑定由静态契约测试锁死。
+    find: {objectName: pinRefFormatErrorText}
+    expect:
+      prop_equals:
+        text: "tag 是一段名字，不能含 /；分支名里有 / 的，请直接用完整地址订阅"
+
+  - name: 含斜杠的输入点「钉扎」：红字记下、不调后端
+    action: call
+    find: {objectName: repoConfigDialog}
+    method: _applyPin
+    expect:
+      prop_equals: {_pinError: "tag 是一段名字，不能含 /；分支名里有 / 的，请直接用完整地址订阅"}
+
+  - name: 含非法字符的输入：即时红字
+    action: set
+    find: {objectName: pinRefField}
+    props: {text: "v1..2"}
+  - action: assert
+    find: {objectName: repoConfigDialog}
+    expect:
+      prop_equals: {_pinFormatError: 'tag 里不能含 .. ~ ^ : ? * [ \ @{ 这些字符'}
+
+  - name: 末尾空格的合法 tag：去空白后放行
+    action: set
+    find: {objectName: pinRefField}
+    props: {text: "v1.2.3 "}
+  - action: assert
+    find: {objectName: repoConfigDialog}
+    expect:
+      prop_equals: {_pinFormatError: ""}
+
+  - name: 分支名 / 短 SHA 不误拦
+    action: set
+    find: {objectName: pinRefField}
+    props: {text: "abc"}
+  - action: assert
+    find: {objectName: repoConfigDialog}
+    expect:
+      prop_equals: {_pinFormatError: ""}
+
+  - name: 合法 tag 点「钉扎」：守卫放行、红字为空
+    action: set
+    find: {objectName: pinRefField}
+    props: {text: "v1.2.3"}
+  - action: call
+    find: {objectName: repoConfigDialog}
+    method: _applyPin
+    expect:
+      prop_equals: {_pinError: "", _pinFormatError: ""}
+  - action: assert
+    # 同上：visible 不断言，改断言 text 已清空（即 _pinFormatError 回空）。
+    find: {objectName: pinRefFormatErrorText}
+    expect:
+      prop_equals: {text: ""}
+
+  - name: 空输入点「钉扎」：原有空值拦截仍在
+    action: set
+    find: {objectName: pinRefField}
+    props: {text: ""}
+  - action: call
+    find: {objectName: repoConfigDialog}
+    method: _applyPin
+    expect:
+      prop_equals: {_pinError: "请输入要钉扎的 tag（如 v1.2.3）"}
+
+  - name: 全程无新增 QML 噪声
+    action: assert
+    find: {context: appBridge}
+    expect:
+      no_new_messages: true

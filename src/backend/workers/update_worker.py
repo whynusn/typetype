@@ -20,7 +20,7 @@ from ..utils.logger import log_info, log_warning
 from .base_worker import BaseWorker
 
 if TYPE_CHECKING:
-    from ..integration.update_checker import UpdateInfo
+    from ..models.dto.update_info import UpdateInfo
 
 
 class UpdateWorkerSignals(QObject):
@@ -69,8 +69,12 @@ class UpdateWorker(BaseWorker):
         except Exception as e:
             msg = GlobalExceptionHandler.handle(e)
             log_warning(f"[UpdateWorker] 检查更新失败: {msg}")
-            # 手动检查把错误抛给 UI；自动检查静默（error 传空串）
-            self.signals.checkFinished.emit(False, "", msg if self._force else "")
+            # 手动检查把错误抛给 UI；自动检查静默（error 传空串）。
+            # ADR-632：异常消息为空时兜底——空 error 与“无新版”同形，
+            # QML 会误显「已是最新版本」。
+            self.signals.checkFinished.emit(
+                False, "", (msg or "检查更新失败") if self._force else ""
+            )
         finally:
             self.signals.finished.emit()
 

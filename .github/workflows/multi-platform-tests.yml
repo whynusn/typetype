@@ -2,9 +2,9 @@ name: Multi-Platform Tests
 
 on:
   push:
-    branches: [ main, develop ]
+    branches: [ main, develop, dev/overhaul ]
   pull_request:
-    branches: [ main, develop ]
+    branches: [ main, develop, dev/overhaul ]
 
 jobs:
   test-linux:

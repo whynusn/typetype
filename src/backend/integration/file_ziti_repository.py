@@ -1,3 +1,4 @@
+import shutil
 from pathlib import Path
 
 from ..models.dto.ziti import ZitiScheme, ZitiSchemeData
@@ -16,6 +17,26 @@ class FileZitiRepository(ZitiRepository):
             hints = self._parse_hints(self._read_text(path))
             schemes.append(ZitiScheme(name=path.stem, entry_count=len(hints)))
         return schemes
+
+    def import_scheme(self, source_path: str) -> str:
+        """导入一个字提示方案到用户目录，并返回方案名称（ADR-149）。
+        校验：文件存在、后缀 .txt、至少一条有效提示（汉字<Tab>提示）；
+        同名已存在时覆盖；源文件已在方案目录时不重复复制。"""
+        source = Path(source_path).expanduser().resolve()
+        if not source.is_file():
+            raise FileNotFoundError("字提示文件不存在")
+        if source.suffix.lower() != ".txt":
+            raise ValueError("字提示方案必须是 .txt 文件")
+        hints = self._parse_hints(self._read_text(source))
+        if not hints:
+            raise ValueError(
+                "文件中没有找到有效的字提示数据（格式应为：汉字<Tab>提示）"
+            )
+        self._scheme_dir.mkdir(parents=True, exist_ok=True)
+        target = self._scheme_dir / source.name
+        if source != target:
+            shutil.copy2(source, target)
+        return target.stem
 
     def load_scheme(self, name: str) -> ZitiSchemeData:
         path = self._path_for_scheme(name)

@@ -23,6 +23,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from PySide6.QtCore import QObject
+from PySide6.QtQml import QJSValue
 from PySide6.QtQuick import QQuickItem
 
 from .snapshot import normalize_type
@@ -96,7 +97,14 @@ def read_prop(obj: QObject, name: str):
     try:
         if not has_prop(obj, name):
             return None
-        return obj.property(name)
+        value = obj.property(name)
+        # var 属性里装 JS 对象/数组时读到的是 QJSValue：断言比较前先展开，
+        # 否则 prop_equals 永远对不上 dict/list 期望值（HCI H1 场景断言
+        # 对话框 _subStates 状态表时实测）。原语属性本就返回 Python 值，
+        # 不受影响。
+        if isinstance(value, QJSValue):
+            return value.toVariant()
+        return value
     except Exception:
         return None
 

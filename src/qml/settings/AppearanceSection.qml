@@ -1,0 +1,183 @@
+import QtQuick 2.15
+import QtQuick.Layouts 1.15
+import RinUI
+import "../components"
+
+// 外观设置区块：主题模式卡片 + 阅读字体卡片（含字体模型、选中索引、
+// 字体加载/增删信号处理与字体管理对话框接线）。字体模型与选中索引
+// 自洽于本组件，主页不再持有任何外观状态与字体信号处理；页面
+// Component.onCompleted 只剩字提示加载，字体加载由本组件
+// Component.onCompleted 触发（子组件先于页面完成，时序等价，
+// 均为页面创建时一次性加载）。
+// 约定与 UpdateSection 一致：根为 ColumnLayout，标题行在组件内，
+// 桥接经上下文 appBridge 直引，不另设 bridge 属性。
+ColumnLayout {
+    id: root
+    spacing: 4
+
+    ListModel {
+        id: readerFontModel
+    }
+
+    property int _selectedFontIndex: -1
+
+    // ADR-630：字体三路失败文案（加载 / 添加 / 删除）——此前
+    // fontsLoadFailed 无 QML 承接、fontAdded/fontRemoved 的失败
+    // message 被丢弃：加载失败与「暂无字体」同貌、增删失败静默。
+    // 文案进卡下错误行（对话框开着时经 fontErrorMessage 同步进
+    // 对话框内错误行）；成功回包清。字体操作同步执行，无转圈。
+    property string _fontErrorMessage: ""
+
+    function _setFontError(message, fallback) {
+        root._fontErrorMessage = message && message.length > 0
+            ? message : fallback
+    }
+
+    Component.onCompleted: {
+        if (appBridge) {
+            appBridge.loadFonts()
+        }
+    }
+
+    SettingSectionHeader {
+        text: qsTr("外观")
+    }
+
+    SettingCard {
+        Layout.fillWidth: true
+        title: qsTr("主题模式")
+        icon.name: "ic_fluent_dark_theme_20_regular"
+
+        ComboBox {
+            id: themeComboBox
+            model: [qsTr("亮色"), qsTr("暗色"), qsTr("跟随系统")]
+            currentIndex: {
+                var themeName = Theme.getTheme()
+                if (themeName === "Light") return 0
+                if (themeName === "Dark") return 1
+                if (themeName === "Auto") return 2
+                return 0
+            }
+            onCurrentIndexChanged: {
+                var modes = ["Light", "Dark", "Auto"]
+                var selected = modes[currentIndex]
+                if (Theme.getTheme() !== selected) {
+                    Theme.setTheme(selected)
+                }
+            }
+        }
+    }
+
+    SettingCard {
+        Layout.fillWidth: true
+        title: qsTr("阅读字体")
+        icon.name: "ic_fluent_text_font_20_regular"
+
+        RowLayout {
+            spacing: 8
+
+            Text {
+                id: currentFontLabel
+                text: {
+                    if (_selectedFontIndex >= 0 && _selectedFontIndex < readerFontModel.count) {
+                        var item = readerFontModel.get(_selectedFontIndex);
+                        return item ? item.label : qsTr("未选择");
+                    }
+                    return qsTr("未选择");
+                }
+                typography: Typography.Body
+                elide: Text.ElideRight
+                Layout.fillWidth: true
+                color: Theme.currentTheme.colors.textColor
+            }
+
+            Button {
+                text: qsTr("管理")
+                onClicked: fontManagerDialog.open()
+            }
+        }
+
+        Connections {
+            target: appBridge
+
+            function onFontsLoaded(fonts) {
+                // ADR-630：成功回包清失败文案。
+                root._fontErrorMessage = ""
+                readerFontModel.clear();
+                var currentPath = appBridge ? appBridge.readerFontPath : "";
+                var idx = -1;
+                for (var i = 0; i < fonts.length; i++) {
+                    var f = fonts[i];
+                    readerFontModel.append({
+                        label: f.name + (f.isBundled ? qsTr(" (内置)") : ""),
+                        name: f.name,
+                        filePath: f.filePath,
+                        isBundled: f.isBundled
+                    });
+                    if (f.filePath === currentPath) {
+                        idx = i;
+                    }
+                }
+                _selectedFontIndex = idx;
+                if (idx < 0 && readerFontModel.count > 0 && currentPath === "") {
+                    _selectedFontIndex = 0;
+                    if (appBridge) {
+                        appBridge.setReaderFontPath(readerFontModel.get(0).filePath);
+                    }
+                }
+            }
+
+            function onFontsLoadFailed(message) {
+                // ADR-630：加载失败进错误行，旧模型保留不清空；
+                // 文案为空时兜底，防错误行整行收起又与空态同貌。
+                root._setFontError(message, qsTr("字体加载失败"))
+            }
+
+            function onFontAdded(success, message) {
+                // loadFonts() is already triggered by FontAdapter on success
+                // ADR-630：添加失败文案进错误行（此前空实现静默丢弃）；
+                // 成功清文案，随后同步 loadFonts 回包再定最终状态。
+                if (success)
+                    root._fontErrorMessage = ""
+                else
+                    root._setFontError(message, qsTr("字体添加失败"))
+            }
+
+            function onFontRemoved(success, message) {
+                // loadFonts() is already triggered by FontAdapter on success
+                // ADR-630：删除失败同上，文案进错误行不再丢弃。
+                if (success)
+                    root._fontErrorMessage = ""
+                else
+                    root._setFontError(message, qsTr("字体删除失败"))
+                // ADR-451（R4 第三遍，I13）：删除回包两路清对话框级进行中
+                // 标志 + 焦点回列表（失败时按钮恢复可用）。
+                fontManagerDialog.notifyFontRemoved()
+            }
+        }
+    }
+
+    // ADR-630：字体失败反馈——错误行在卡下整行宽（SettingCard 内容
+    // 区是右侧 RowLayout，塞卡内会挤压控件）；无错误整行收起不占位
+    // （ADR-471 同款）。R2 例外：错误行动项，文案本身就是反馈。
+    Text {
+        objectName: "fontErrorText"
+        Layout.fillWidth: true
+        visible: root._fontErrorMessage.length > 0
+        text: root._fontErrorMessage
+        typography: Typography.Caption
+        color: Theme.currentTheme.colors.systemCriticalColor
+        wrapMode: Text.Wrap
+    }
+
+    FontManagerDialog {
+        id: fontManagerDialog
+        fontModel: readerFontModel
+        selectedFontIndex: _selectedFontIndex
+        fontErrorMessage: root._fontErrorMessage
+        onFontSelected: function(index, filePath) {
+            _selectedFontIndex = index
+            if (appBridge) appBridge.setReaderFontPath(filePath)
+        }
+    }
+}

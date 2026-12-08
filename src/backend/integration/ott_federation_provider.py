@@ -14,16 +14,19 @@
 
 from __future__ import annotations
 
-import hashlib
-import re
 import threading
-from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import httpx
 
 from ..config.runtime_config import RuntimeConfig, SourceRepoEntry
+from ..ott_sdk.federation import (
+    declared_refresh_policy,
+    declared_script_api_level,
+    declared_script_network,
+    declared_script_secrets,
+)
 from ..utils.logger import log_info, log_warning
 from .ott_cached_fetcher import OttCachedFetcher
 from .ott_normalization import _bridge_authority, _script_authority, redact_url
@@ -38,58 +41,42 @@ if TYPE_CHECKING:
     from .smart_router import SmartRouteSelector
 
 
-CLIENT_OTT_CORE_VERSION = "1.0"
-CLIENT_FEATURES = frozenset({"entry_summary", "inline_content", "segmented_content"})
-_VERSION_CONSTRAINT_RE = re.compile(r"^(>=|<=|>|<|==|=)?\s*(\d+(?:\.\d+)*)$")
-_VERSION_OPERATIONS: dict[str, Callable[[int], bool]] = {
-    "": lambda c: c == 0,
-    "=": lambda c: c == 0,
-    "==": lambda c: c == 0,
-    ">": lambda c: c > 0,
-    ">=": lambda c: c >= 0,
-    "<": lambda c: c < 0,
-    "<=": lambda c: c <= 0,
-}
+# 客户端能力协商与 requires 判定已抽至 ott_sdk.federation
+# （Phase 3b-part15）：本模块只留旧私有名的薄转发，供旧测试与
+# 内部调用方直引；实现、常量与返回文案均以 ott_sdk 为准。
+from ..ott_sdk.federation import (
+    CLIENT_FEATURES,  # noqa: F401 - 从本模块重导出，供旧测试导入
+    CLIENT_OTT_CORE_VERSION,  # noqa: F401 - 从本模块重导出，供旧测试导入
+    aggregate_materialized,
+    apply_repo_meta,
+    authorities_of_repo as _sdk_authorities_of_repo,
+    blocked_content_hashes,
+    authority_repo_urls as _sdk_authority_repo_urls,
+    compare_versions,
+    decorate_entries,
+    decorate_source_entries,
+    endpoint_profiles,
+    finalize_entries,
+    find_entry_by_id,
+    instance_cache_suffix,
+    is_blocked_detail,
+    merge_instance_endpoints,
+    normalize_bridge_response,
+    order_endpoint_urls,
+    preview_manifest_summary,
+    preview_repository_refs,
+    repo_id_of_url as _sdk_repo_id_of_url,
+    repo_incompatibility,
+    repo_summary,
+    rule_authority,
+    satisfies_ott_core,
+    slice_local_segment,
+    sort_endpoints_by_priority,
+)
 
-
-def _compare_versions(a: str, b: str) -> int:
-    a_parts = tuple(int(p) for p in a.split("."))
-    b_parts = tuple(int(p) for p in b.split("."))
-    if a_parts > b_parts:
-        return 1
-    if a_parts < b_parts:
-        return -1
-    return 0
-
-
-def _satisfies_ott_core(constraint: str, version: str) -> bool:
-    match = _VERSION_CONSTRAINT_RE.match(constraint.strip())
-    if match is None:
-        return False
-    op, required = match.groups()
-    cmp_result = _compare_versions(version, required)
-    return _VERSION_OPERATIONS[op or ""](cmp_result)
-
-
-def _repo_incompatibility(manifest: dict) -> str | None:
-    requires = manifest.get("requires")
-    if not isinstance(requires, dict):
-        return None
-    ott_core = requires.get("ott_core")
-    if (
-        isinstance(ott_core, str)
-        and ott_core
-        and not _satisfies_ott_core(ott_core, CLIENT_OTT_CORE_VERSION)
-    ):
-        return f"需要 OTT Core {ott_core}，客户端为 {CLIENT_OTT_CORE_VERSION}"
-    features = requires.get("client_features")
-    if isinstance(features, list):
-        missing = sorted(
-            f for f in features if isinstance(f, str) and f and f not in CLIENT_FEATURES
-        )
-        if missing:
-            return f"缺少客户端能力: {', '.join(missing)}"
-    return None
+_compare_versions = compare_versions
+_satisfies_ott_core = satisfies_ott_core
+_repo_incompatibility = repo_incompatibility
 
 
 class _InstanceClient:
@@ -105,35 +92,32 @@ class _InstanceClient:
         endpoints: list[dict],
         cache: OttCachedFetcher,
         max_content_bytes: int,
+        # ADR-463：所属仓库 manifest 声明的仓库树目录 CID（无声明为 None）；
+        # 有值时 OttClient 把公开网关 base 追加为最后的候选 base URL，
+        # 条目抓取的 fetch 回调也把 CID 传给 fetcher 做网关降级。
+        ipfs_cid: str | None = None,
     ) -> None:
         self.authority = authority
-        self._endpoints = sorted(endpoints, key=lambda e: e.get("priority", 1))
+        self._endpoints = sort_endpoints_by_priority(endpoints)
         self._cache = cache
         self._max_content_bytes = max_content_bytes
+        self._ipfs_cid = ipfs_cid
         self._failure_counts: dict[str, int] = {}
         self._lock = threading.Lock()
         # endpoint 声明 profile（service/static）：OttClient 只探测声明 profile，
         # 不再对 static 端点先打 service 路径（ADR-009 边界语义）
-        self._profiles: dict[str, str | None] = {}
-        for ep in self._endpoints:
-            url = ep.get("url", "")
-            if not url or url in self._profiles:
-                continue
-            profile = ep.get("profile")
-            self._profiles[url] = profile if profile in ("service", "static") else None
+        # 排序与 profile 映射实现见 ott_sdk.federation（Phase 3b-part23）。
+        self._profiles = endpoint_profiles(self._endpoints)
 
     def _ordered_urls(self) -> list[str]:
-        """按健康度排序的端点 URL：健康端点优先，同健康度按 priority。"""
+        """按健康度排序的端点 URL：健康端点优先，同健康度按 priority。
+
+        排序计算见 ott_sdk.federation.order_endpoint_urls；失败计数
+        快照在锁内取，排序在锁外做（与原实现相同的锁语义）。
+        """
         with self._lock:
-            pairs = []
-            for ep in self._endpoints:
-                url = ep.get("url", "")
-                if not url:
-                    continue
-                fails = self._failure_counts.get(url, 0)
-                pairs.append((fails, ep.get("priority", 1), url))
-        pairs.sort(key=lambda x: (x[0], x[1]))
-        return [p[2] for p in pairs]
+            failure_counts = dict(self._failure_counts)
+        return order_endpoint_urls(self._endpoints, failure_counts)
 
     def _record_success(self, url: str) -> None:
         with self._lock:
@@ -148,7 +132,12 @@ class _InstanceClient:
             cache_key: str, fetch_url: str, mirror_url: str | None, max_bytes: int
         ) -> dict | None:
             return self._cache.fetch_json_with_cache(
-                cache_key, fetch_url, mirror_url, max_bytes, force=force
+                cache_key,
+                fetch_url,
+                mirror_url,
+                max_bytes,
+                force=force,
+                ipfs_cid=self._ipfs_cid,
             )
 
         return fetch
@@ -158,7 +147,12 @@ class _InstanceClient:
             cache_key: str, fetch_url: str, mirror_url: str | None, max_bytes: int
         ) -> str | None:
             return self._cache.fetch_text_with_cache(
-                cache_key, fetch_url, mirror_url, max_bytes, force=force
+                cache_key,
+                fetch_url,
+                mirror_url,
+                max_bytes,
+                force=force,
+                ipfs_cid=self._ipfs_cid,
             )
 
         return fetch
@@ -172,6 +166,7 @@ class _InstanceClient:
             fetch_text=self._make_fetch_text(force=force),
             max_content_bytes=self._max_content_bytes,
             endpoint_profile=self._profiles.get(url),
+            ipfs_cid=self._ipfs_cid,
         )
 
     def list_entries(self) -> list[dict] | None:
@@ -267,14 +262,14 @@ class _SourceClientBase:
     """
 
     def get_entry(self, entry_id: str) -> dict | None:
-        """按 entry_id 从客户端产出中查找单条。"""
-        entries = self.list_entries()
-        if entries is None:
-            return None
-        for e in entries:
-            if e.get("entry_id") == entry_id:
-                return e
-        return None
+        """按 entry_id 从客户端产出中查找单条。
+
+        薄壳：查找纯实现见 ott_sdk.federation.find_entry_by_id
+        （Phase 3b-part40）；本方法只剩 list_entries 调用，
+        None 产出（源不可用）与未命中均返回 None 的口径
+        由纯函数承载。
+        """
+        return find_entry_by_id(self.list_entries(), entry_id)
 
     def get_segment(
         self,
@@ -283,31 +278,22 @@ class _SourceClientBase:
         segment_index: int,
         segment_size: int = DEFAULT_STATIC_SEGMENT_SIZE,
     ) -> dict | None:
-        """获取单条 entry 的内容分段（客户端本地切片）。"""
+        """获取单条 entry 的内容分段（客户端本地切片）。
+
+        薄壳：切片纯实现见 ott_sdk.federation.slice_local_segment
+        （Phase 3b-part35）；本方法只剩按 entry_id 取条目与
+        content 字段读取，空条目 / 空内容 / 空分段均返回 None。
+        """
         entry = self.get_entry(entry_id)
         if entry is None:
             return None
-        content = entry.get("content", "")
-        if not content:
-            return None
-        seg_size = max(1, segment_size)
-        start = (segment_index - 1) * seg_size
-        end = start + seg_size
-        segment_content = content[start:end]
-        if not segment_content:
-            return None
-        return {
-            "entry_id": entry_id,
-            "revision_id": revision_id,
-            "index": segment_index,
-            "start_char": start,
-            "end_char": start + len(segment_content),
-            "char_count": len(segment_content),
-            "content_hash": "sha256:"
-            + hashlib.sha256(segment_content.encode("utf-8")).hexdigest(),
-            "content": segment_content,
-            "total_chars": len(content),
-        }
+        return slice_local_segment(
+            entry.get("content", ""),
+            entry_id,
+            revision_id,
+            segment_index,
+            segment_size,
+        )
 
 
 class _RuleClient(_SourceClientBase):
@@ -328,8 +314,9 @@ class _RuleClient(_SourceClientBase):
         self.rule_id = rule_id
         self._rule = rule
         self._interpreter = interpreter
-        # authority 格式：rule:{repo_id}:{rule_id}（上游规范）
-        self.authority = authority or f"rule:{rule_id}"
+        # authority 格式见 ott_sdk.federation.rule_authority
+        # （上游规范：rule:{repo_id}:{rule_id}，repo_id 为空回退 rule:{rule_id}）
+        self.authority = authority or rule_authority("", rule_id)
 
     def list_entries(self) -> list[dict] | None:
         try:
@@ -409,10 +396,9 @@ class _ScriptClient(_SourceClientBase):
             return None
         if not entries:
             return []
-        for e in entries:
-            e["authority"] = self.authority
-            e["_authority"] = self.authority
-            e["source_label"] = self.label or e.get("source_label", "脚本源")
+        # 装饰纯实现见 ott_sdk.federation.decorate_source_entries
+        # （Phase 3b-part36）；下载 / 沙箱执行仍在调用方。
+        decorate_source_entries(entries, self.authority, self.label, "脚本源")
         return entries
 
 
@@ -455,10 +441,10 @@ class _BridgeClient(_SourceClientBase):
         entries = self._normalize_bridge_response(data)
         if not entries:
             return []
-        for e in entries:
-            e["authority"] = self.authority
-            e["_authority"] = self.authority
-            e["source_label"] = self.label or e.get("source_label", "桥接源")
+        # 装饰纯实现见 ott_sdk.federation.decorate_source_entries
+        # （Phase 3b-part36，与 _ScriptClient 共用同一纯函数）；
+        # 网络请求与响应归一化仍在调用方。
+        decorate_source_entries(entries, self.authority, self.label, "桥接源")
         return entries
 
     def _fetch_generic_http(self) -> Any:
@@ -477,127 +463,23 @@ class _BridgeClient(_SourceClientBase):
         return data
 
     def _normalize_bridge_response(self, data: dict) -> list[dict]:
-        """按 generic-http 契约把响应归一化为 entry 列表。
+        """按 generic-http 契约把响应归一化为 entry 列表（薄转发）。
 
-        单条：{title, content, ...}；列表：{"entries": [{...}, ...]}。
-        entry_id 缺省时从 content hash 派生稳定 id（重复内容去重）。
+        实现见 ott_sdk.federation.normalize_bridge_response
+        （Phase 3b-part22）；网络与 authority 注入仍在调用方。
         """
-        if isinstance(data.get("entries"), list):
-            raw_items = data["entries"]
-        else:
-            raw_items = [data]
-        entries: list[dict] = []
-        for item in raw_items:
-            if not isinstance(item, dict):
-                continue
-            content = item.get("content")
-            if not isinstance(content, str) or not content.strip():
-                continue
-            content = content.strip()
-            if self._max_content_bytes:
-                # 按 UTF-8 字节数安全截断（避免切片落在多字节字符中间）
-                encoded = content.encode("utf-8")
-                if len(encoded) > self._max_content_bytes:
-                    content = encoded[: self._max_content_bytes].decode(
-                        "utf-8", errors="ignore"
-                    )
-            entry_id = str(item.get("entry_id") or "") or (
-                "bridge:" + hashlib.sha256(content.encode("utf-8")).hexdigest()[:16]
-            )
-            entries.append(
-                {
-                    "entry_id": entry_id,
-                    "title": str(item.get("title") or "") or "桥接文本",
-                    "content": content,
-                    "preview": str(item.get("preview") or "") or content[:80],
-                    "source_key": str(item.get("source_key") or "") or "bridge",
-                    "char_count": len(content),
-                    "content_mode": "inline",
-                    "current_revision_id": "v1",
-                    "tags": item.get("tags")
-                    if isinstance(item.get("tags"), list)
-                    else [],
-                    "category": str(item.get("category") or "") or "",
-                }
-            )
-        return entries
+        return normalize_bridge_response(data, self._max_content_bytes)
 
 
-def _declared_script_secrets(source: dict) -> list[str]:
-    """提取 manifest 脚本源声明的 permissions.secrets（容错，缺省为空）。
-
-    信任边界：仅 manifest 声明的凭据名会传给沙箱，脚本无法自行请求任意凭据。
-    """
-    permissions = source.get("permissions")
-    if not isinstance(permissions, dict):
-        return []
-    raw = permissions.get("secrets")
-    if not isinstance(raw, list):
-        return []
-    return [s for s in raw if isinstance(s, str) and s]
+# 脚本声明提取与刷新策略映射已抽至 ott_sdk.federation
+# （Phase 3b-part15）：本模块只留旧私有名的薄转发（导入见文件顶部）。
+_declared_script_secrets = declared_script_secrets
+_declared_script_network = declared_script_network
+_declared_script_api_level = declared_script_api_level
+_declared_refresh_policy = declared_refresh_policy
 
 
-def _declared_script_network(source: dict) -> list[str]:
-    """提取 manifest 脚本源声明的 permissions.network 域名白名单（容错，缺省为空）。
-
-    空 → 沙箱内一切 http(s) 请求被拒（deny-by-default）。
-    """
-    permissions = source.get("permissions")
-    if not isinstance(permissions, dict):
-        return []
-    raw = permissions.get("network")
-    if not isinstance(raw, list):
-        return []
-    return [h for h in raw if isinstance(h, str) and h.strip()]
-
-
-def _declared_script_api_level(source: dict) -> int | None:
-    """提取 manifest 脚本源声明的 rights.min_api_level（容错，缺省 None）。
-
-    None → 无版本门槛；高于客户端 CLIENT_API_LEVEL 的脚本被跳过。
-    """
-    rights = source.get("rights")
-    if not isinstance(rights, dict):
-        return None
-    level = rights.get("min_api_level")
-    if isinstance(level, int) and not isinstance(level, bool) and level > 0:
-        return level
-    return None
-
-
-# rule 的 schedule.mode → 客户端 RefreshPolicy（manual=on_demand；hourly/daily/
-# weekly 映射 interval_seconds）。v1.2 提案会把该字段提升为 source 公共 refresh。
-_REFRESH_MODE_INTERVALS = {
-    "manual": ("on_demand", 0),
-    "hourly": ("interval", 3600),
-    "daily": ("interval", 86400),
-    "weekly": ("interval", 604800),
-}
-
-
-def _declared_refresh_policy(source: dict) -> dict | None:
-    """提取 source 声明的刷新策略（公共 refresh 优先，rule.schedule 兼容）。
-
-    未知/非法 mode 返回 None（走客户端推断）；只接受正整数 interval 的
-    hourly/daily/weekly 与 manual。
-    """
-    raw = source.get("refresh")
-    if not isinstance(raw, dict):
-        rule = source.get("rule")
-        if isinstance(rule, dict):
-            raw = rule.get("schedule")
-    if not isinstance(raw, dict):
-        return None
-    mode = raw.get("mode")
-    if mode not in _REFRESH_MODE_INTERVALS:
-        return None
-    policy_mode, interval_seconds = _REFRESH_MODE_INTERVALS[mode]
-    # cache_ttl_seconds 不是源声明的刷新间隔：它是 catalog 对 static 源的后台
-    # 复查间隔（ADR-016 B1），不映射进 RefreshPolicy。
-    return {"mode": policy_mode, "interval_seconds": interval_seconds}
-
-
-# 联邦客户端类型 → 条目私有 _source_type（refresh_policy.source_type_of 消费，
+# 联邦客户端类型 → 条目私有 _source_type（ott_sdk.refresh_policy.source_type_of 消费，
 # ott-instance → static，rule/script/bridge → on_demand）。客户端/上游可在条目中
 # 自行注入 _source_type（尊重其值），此表仅作聚合时的兜底补全。
 _SOURCE_TYPE_OF_CLIENT: dict[type, str] = {
@@ -646,7 +528,22 @@ class OttFederationProvider:
         # authority → 所属订阅源元信息（随 clients 缓存一起重建/失效）：
         # 动态分组键 —— 条目属于哪个订阅源就归入哪个源组（不硬编码）
         self._authority_meta: dict[str, dict] = {}
+        # D6：当前 manifest 中被标记 taken-down 的源 authority（随 clients
+        # 缓存一起重建/失效；不含仍有活跃客户端的 authority，见
+        # taken_down_authorities()）
+        self._taken_down_authorities: set[str] = set()
         self._shared_client: httpx.Client | None = None
+
+    @property
+    def last_list_ok(self) -> list[str]:
+        """最近一次物化成功的 authority（ADR-487：供 RegistryAdapter 的
+        无 catalog 兜底分支读物化统计，不再直读私有属性；返回副本）。"""
+        return list(self._last_list_ok)
+
+    @property
+    def last_list_failed(self) -> list[str]:
+        """最近一次物化失败的 authority（ADR-487，同上）。"""
+        return list(self._last_list_failed)
 
     # ------------------------------------------------------------------
     # 内部：从 manifest 构建 authority → _InstanceClient 映射
@@ -666,6 +563,7 @@ class OttFederationProvider:
             str, _InstanceClient | _RuleClient | _ScriptClient | _BridgeClient
         ] = {}
         self._authority_meta = {}
+        self._taken_down_authorities = set()
         # 复用同一个解释器/沙箱实例（内部无状态）
         interpreter = OttRuleInterpreter(
             http_client=self._shared_http_client(),
@@ -713,9 +611,61 @@ class OttFederationProvider:
                     "source_label": str(source.get("label", "") or ""),
                     "source_type": source_type or "",
                     "refresh_policy": _declared_refresh_policy(source),
+                    # ADR-465：hub 内源稳定 id（认领匹配键）。rule 源无
+                    # source_id 时回退 rule_id（同一命名空间）；其余类型无
+                    # 回退——manifest 未声明即无法匹配认领。
+                    "source_id": (
+                        str(source.get("source_id") or "")
+                        or (
+                            str(source.get("rule_id") or "")
+                            if source_type == "ott-rule"
+                            else ""
+                        )
+                    ),
                 }
+                # D6：源级 rights（manifest 已由 RepoManifestCache 归一化；
+                # 此处只做防御性取值，非法 status 一律按 active 计）
+                raw_rights = source.get("rights")
+                rights = raw_rights if isinstance(raw_rights, dict) else {}
+                license_ = rights.get("license")
+                status = rights.get("status")
+                provenance = rights.get("provenance")
+                source_meta["rights"] = {
+                    "license": (
+                        license_
+                        if isinstance(license_, str) and license_
+                        else "unknown"
+                    ),
+                    "provenance": (
+                        provenance if isinstance(provenance, str) and provenance else ""
+                    ),
+                    "status": (
+                        status
+                        if status
+                        in ("active", "disputed", "taken-down", "unmaintained")
+                        else "active"
+                    ),
+                }
+                if source_meta["rights"]["status"] == "taken-down":
+                    # D6：已下架源不建客户端、不服务条目（get_entry /
+                    # get_segment 随客户端缺失返回 None）；快照本地保留
+                    # 备审计，隐藏逻辑在 catalog 侧（不删除）。
+                    key = self._taken_down_key(source, repo_id)
+                    if key:
+                        self._taken_down_authorities.add(key)
+                    log_warning(
+                        f"[Federation] 源已下架，跳过: "
+                        f"{source.get('label') or source_type} "
+                        f"({redact_url(repo.url)})"
+                    )
+                    continue
                 if source_type == "ott-instance":
-                    authority = self._build_instance_client(clients, source)
+                    authority = self._build_instance_client(
+                        clients,
+                        source,
+                        # ADR-463：manifest 归一化后的 ipfs_cid（无声明时键不出现）。
+                        ipfs_cid=manifest.get("ipfs_cid") or None,
+                    )
                 elif source_type == "ott-rule":
                     authority = self._build_rule_client(
                         clients, source, interpreter, repo_id
@@ -781,10 +731,14 @@ class OttFederationProvider:
         return tuple(signature)
 
     def _blocked_content_hashes(self) -> set[str]:
-        raw = getattr(self._runtime_config, "blocked_content_hashes", None)
-        if not isinstance(raw, list):
-            return set()
-        return {h for h in raw if isinstance(h, str) and h}
+        """屏蔽 content_hash 集（供 _finalize / get_entry / get_segment 共用）。
+
+        薄壳：过滤纯实现见 ott_sdk.federation.blocked_content_hashes
+        （Phase 3b-part31）；本方法只剩配置值读取。
+        """
+        return blocked_content_hashes(
+            getattr(self._runtime_config, "blocked_content_hashes", None)
+        )
 
     def _manifest_for(self, repo: SourceRepoEntry) -> dict | None:
         """本地内置订阅直读 manifest，远程订阅走缓存。"""
@@ -801,6 +755,7 @@ class OttFederationProvider:
         self,
         clients: dict[str, _InstanceClient | _RuleClient | _ScriptClient],
         source: dict,
+        ipfs_cid: str | None = None,
     ) -> str | None:
         authority = source.get("authority", "")
         endpoints = source.get("endpoints", [])
@@ -810,16 +765,13 @@ class OttFederationProvider:
         if existing:
             if not isinstance(existing, _InstanceClient):
                 return None  # authority 类型冲突，跳过
-            seen = {e.get("url") for e in existing._endpoints}
-            for ep in endpoints:
-                url = ep.get("url")
-                if url not in seen:
-                    existing._endpoints.append(ep)
-                    profile = ep.get("profile")
-                    existing._profiles[url] = (
-                        profile if profile in ("service", "static") else None
-                    )
-            existing._endpoints.sort(key=lambda e: e.get("priority", 1))
+            # 合并纯实现见 ott_sdk.federation.merge_instance_endpoints
+            # （Phase 3b-part37）；客户端构造与缓存读写仍在调用方。
+            merged_endpoints, new_profiles = merge_instance_endpoints(
+                existing._endpoints, endpoints
+            )
+            existing._endpoints[:] = merged_endpoints
+            existing._profiles.update(new_profiles)
             return authority
         cache_dir = self._instance_cache_dir(authority)
         cache_dir.mkdir(parents=True, exist_ok=True)
@@ -835,8 +787,40 @@ class OttFederationProvider:
             endpoints=endpoints,
             cache=cache,
             max_content_bytes=self._max_content_bytes,
+            ipfs_cid=ipfs_cid,
         )
         return authority
+
+    @staticmethod
+    def _taken_down_key(source: dict, repo_id: str) -> str:
+        """推导一条 taken-down 源的 authority 键（不建客户端）。
+
+        命名口径与各 _build_*_client 一致（instance 用 authority、
+        rule 用 rule:{repo_id}:{rule_id}、script/bridge 用 URL/endpoint
+        指纹）；repository-ref 无 authority，返回 ""。
+        """
+        source_type = source.get("type")
+        if source_type == "ott-instance":
+            authority = source.get("authority", "")
+            return authority if isinstance(authority, str) else ""
+        if source_type == "ott-rule":
+            rule_id = source.get("rule_id", "")
+            return (
+                rule_authority(repo_id, rule_id)
+                if isinstance(rule_id, str) and rule_id
+                else ""
+            )
+        if source_type == "ott-script":
+            url = source.get("url", "")
+            return _script_authority(url) if isinstance(url, str) and url else ""
+        if source_type == "ott-bridge":
+            endpoint = source.get("endpoint", "")
+            return (
+                _bridge_authority(endpoint)
+                if isinstance(endpoint, str) and endpoint
+                else ""
+            )
+        return ""
 
     @staticmethod
     def _build_rule_client(
@@ -849,8 +833,9 @@ class OttFederationProvider:
         rule = source.get("rule")
         if not rule_id or not isinstance(rule, dict):
             return None
-        # 上游规范：rule:{repo_id}:{rule_id}（含 repo_id 命名空间，防跨 repo 冲突）
-        authority = f"rule:{repo_id}:{rule_id}" if repo_id else f"rule:{rule_id}"
+        # 上游规范见 ott_sdk.federation.rule_authority
+        # （rule:{repo_id}:{rule_id}，含 repo_id 命名空间，防跨 repo 冲突）
+        authority = rule_authority(repo_id, rule_id)
         if authority in clients:
             return None  # 同名 rule 已存在
         clients[authority] = _RuleClient(
@@ -914,18 +899,36 @@ class OttFederationProvider:
         return key
 
     def _instance_cache_dir(self, authority: str) -> Path:
+        """实例缓存目录：registry_cache_dir()/instances/<指纹后缀>。
+
+        薄壳：指纹纯实现见 ott_sdk.federation.instance_cache_suffix
+        （Phase 3b-part41）；目录拼接与 registry_cache_dir 读取
+        仍在本方法。
+        """
         from ..config.app_paths import registry_cache_dir
 
-        suffix = hashlib.sha256(authority.encode("utf-8")).hexdigest()[:12]
-        return registry_cache_dir() / "instances" / suffix
+        return registry_cache_dir() / "instances" / instance_cache_suffix(authority)
 
     # ------------------------------------------------------------------
     # 公共查询接口
     # ------------------------------------------------------------------
 
     def list_authorities(self) -> list[str]:
-        """当前全部已启用源的 authority（按构建顺序）。"""
+        """当前全部已启用源的 authority（按构建顺序）。
+
+        taken-down 的源不在其中（不建客户端、不服务）。
+        """
         return list(self._build_clients().keys())
+
+    def taken_down_authorities(self) -> set[str]:
+        """当前 manifest 中被标记 taken-down 的源 authority 集。
+
+        供 catalog 隐藏其已落盘快照（保留本地备审计，不删除）。
+        同 authority 跨仓冲突时活跃源优先：已有活跃客户端的
+        authority 不计入（该源仍在另一订阅下正常服务）。
+        """
+        self._build_clients()
+        return set(self._taken_down_authorities) - set(self._clients_cache or {})
 
     def materialize(self, authority: str) -> list[dict] | None:
         """物化单个源：直连抓取 / 执行一次，返回装饰后的条目。
@@ -953,112 +956,92 @@ class OttFederationProvider:
         return self._finalize(entries)
 
     def refresh_source(self, authority: str) -> list[dict]:
-        """单源物化（兼容入口）：同 materialize，并更新 last_list_ok/failed。"""
-        entries = self.materialize(authority)
-        if entries is None:
-            self._last_list_ok, self._last_list_failed = [], [authority]
-            return []
-        self._last_list_ok, self._last_list_failed = [authority], []
+        """单源物化（兼容入口）：同 materialize，并更新 last_list_ok/failed。
+
+        薄壳：分类与聚合纯实现见 ott_sdk.federation.aggregate_materialized
+        （Phase 3b-part38）；本方法只剩 materialize 调用与结果记账。
+        单源时聚合结果即 materialize 的条目（None 时为空列表）。
+        """
+        ok, failed, entries = aggregate_materialized(
+            [(authority, self.materialize(authority))]
+        )
+        self._last_list_ok, self._last_list_failed = ok, failed
         return entries
 
     def list_all_entries(self) -> list[dict]:
         """物化全部源并聚合（无 catalog 装配时的兜底路径）。
 
         每次调用后更新 ``last_list_ok`` / ``last_list_failed``。
+
+        薄壳：分类与聚合纯实现见 ott_sdk.federation.aggregate_materialized
+        （Phase 3b-part38）；本方法只剩逐源 materialize 调用、聚合后
+        的 _finalize 与结果记账。
         """
-        ok_authorities: list[str] = []
-        failed_authorities: list[str] = []
-        all_entries: list[dict] = []
-        for authority in self.list_authorities():
-            entries = self.materialize(authority)
-            if entries is None:
-                failed_authorities.append(authority)
-                continue
-            ok_authorities.append(authority)
-            all_entries.extend(entries)
-        self._last_list_ok, self._last_list_failed = (
-            ok_authorities,
-            failed_authorities,
+        ok, failed, all_entries = aggregate_materialized(
+            (authority, self.materialize(authority))
+            for authority in self.list_authorities()
         )
+        self._last_list_ok, self._last_list_failed = ok, failed
         return self._finalize(all_entries)
 
     @staticmethod
     def _decorate_entries(client: object, authority: str, entries: list[dict]) -> None:
         """为单个 client 产出的条目补 authority / _source_type（原地修改）。
 
-        注意：_repo_* 归属字段由 _decorate_entries 的实例包装
+        薄壳：纯实现见 ott_sdk.federation.decorate_entries
+        （Phase 3b-part27）；_repo_* 归属字段由实例包装
         （_decorate_with_repo_meta）注入，本方法保持纯静态。
         """
-        source_type = _SOURCE_TYPE_OF_CLIENT.get(type(client))
-        for e in entries:
-            if isinstance(e, dict):
-                e["_authority"] = authority
-                if source_type and not e.get("_source_type"):
-                    e["_source_type"] = source_type
-                if not e.get("authority"):
-                    e["authority"] = authority
+        decorate_entries(entries, authority, _SOURCE_TYPE_OF_CLIENT.get(type(client)))
 
     def _decorate_with_repo_meta(
         self, client: object, authority: str, entries: list[dict]
     ) -> None:
         """_decorate_entries + 注入所属订阅源/源元信息（动态分组键，不硬编码）。
 
-        注入 _repo_*（订阅源级归属：分组标识/管理/上限）与 _source_label
-        （源级显示名，manifest source.label 声明；UI 按 authority 分组展示）。
+        薄壳：归属注入纯实现见 ott_sdk.federation.apply_repo_meta
+        （Phase 3b-part28）；本方法只剩 _decorate_entries 转发与
+        _authority_meta 读取。注入 _repo_*（订阅源级归属：分组标识/
+        管理/上限）与 _source_label（源级显示名，manifest source.label
+        声明；UI 按 authority 分组展示）。
         """
         self._decorate_entries(client, authority, entries)
-        meta = self._authority_meta.get(authority, {})
-        if not meta:
-            return
-        for e in entries:
-            if isinstance(e, dict):
-                e["_repo_id"] = meta.get("repo_id", "")
-                e["_repo_name"] = meta.get("repo_name", "")
-                e["_repo_url"] = meta.get("repo_url", "")
-                e["_repo_max_entries"] = meta.get("repo_max_entries", 0)
-                e["_repo_trust_state"] = meta.get("repo_trust_state", "")
-                e["_source_label"] = (
-                    meta.get("source_label")
-                    or e.get("source_label")
-                    or e.get("source_key")
-                    or ""
-                )
-                e["_source_type"] = meta.get("source_type") or e.get("_source_type", "")
-                if meta.get("refresh_policy") is not None:
-                    e["_refresh_policy"] = meta.get("refresh_policy")
+        apply_repo_meta(entries, self._authority_meta.get(authority, {}))
 
     def authorities_of_repo(self, repo_id: str) -> list[str]:
-        """该订阅源（repo_id）下的全部 authority（供 repo 级刷新/清理快照）。"""
+        """该订阅源（repo_id）下的全部 authority（供 repo 级刷新/清理快照）。
+
+        薄壳：过滤纯实现见 ott_sdk.federation.authorities_of_repo
+        （Phase 3b-part30）；本方法只剩客户端构建与快照传入。
+        """
         self._build_clients()
-        return [
-            a for a, m in self._authority_meta.items() if m.get("repo_id") == repo_id
-        ]
+        return _sdk_authorities_of_repo(self._authority_meta, repo_id)
 
     def authority_repo_urls(self) -> dict[str, str]:
-        """authority → 所属订阅 url（只含当前已启用、已成功解析的源）。"""
+        """authority → 所属订阅 url（只含当前已启用、已成功解析的源）。
+
+        薄壳：映射纯实现见 ott_sdk.federation.authority_repo_urls
+        （Phase 3b-part30）；本方法只剩客户端构建与快照传入。
+        """
         self._build_clients()
-        return {a: str(m.get("repo_url", "")) for a, m in self._authority_meta.items()}
+        return _sdk_authority_repo_urls(self._authority_meta)
 
     def repo_id_of_url(self, url: str) -> str:
-        """订阅 url → repo_id（删除订阅时定位其快照归属）。"""
+        """订阅 url → repo_id（删除订阅时定位其快照归属）。
+
+        薄壳：反查纯实现见 ott_sdk.federation.repo_id_of_url
+        （Phase 3b-part30）；本方法只剩客户端构建与快照传入。
+        """
         self._build_clients()
-        for m in self._authority_meta.values():
-            if m.get("repo_url") == url:
-                return m.get("repo_id", "")
-        return ""
+        return _sdk_repo_id_of_url(self._authority_meta, url)
 
     def _finalize(self, entries: list[dict]) -> list[dict]:
-        """去重 + 屏蔽 content_hash 过滤（list_all_entries / refresh_source 共用）。"""
-        seen: dict[str, dict] = {}
-        blocked = self._blocked_content_hashes()
-        for e in entries:
-            if e.get("content_hash") in blocked:
-                continue
-            key = f"{e.get('_authority', '')}:{e.get('entry_id', '')}"
-            if key in seen:
-                continue
-            seen[key] = e
-        return list(seen.values())
+        """去重 + 屏蔽 content_hash 过滤（list_all_entries / refresh_source 共用）。
+
+        薄壳：纯实现见 ott_sdk.federation.finalize_entries
+        （Phase 3b-part27）；本方法只剩屏蔽集读取。
+        """
+        return finalize_entries(entries, self._blocked_content_hashes())
 
     def get_entry(self, authority: str, entry_id: str) -> dict | None:
         clients = self._build_clients()
@@ -1068,7 +1051,9 @@ class OttFederationProvider:
         detail = client.get_entry(entry_id)
         if detail is None:
             return None
-        if detail.get("content_hash") in self._blocked_content_hashes():
+        # 屏蔽判定纯实现见 ott_sdk.federation.is_blocked_detail
+        # （Phase 3b-part39）；屏蔽集读取仍在本方法。
+        if is_blocked_detail(detail, self._blocked_content_hashes()):
             return None
         return detail
 
@@ -1087,8 +1072,10 @@ class OttFederationProvider:
         seg = client.get_segment(entry_id, revision_id, segment_index, segment_size)
         if seg is None:
             return None
-        # 对齐 get_entry：content_hash 在屏蔽清单 → 视为不存在
-        if seg.get("content_hash") in self._blocked_content_hashes():
+        # 对齐 get_entry：content_hash 在屏蔽清单 → 视为不存在；
+        # 屏蔽判定纯实现见 ott_sdk.federation.is_blocked_detail
+        # （Phase 3b-part39），屏蔽集读取仍在本方法。
+        if is_blocked_detail(seg, self._blocked_content_hashes()):
             return None
         return seg
 
@@ -1109,28 +1096,12 @@ class OttFederationProvider:
             manifest = None
         if manifest is None:
             return {"url": url, "error": "加载失败（网络不可达、校验失败或 URL 非法）"}
-        refs = [
-            {
-                "url": str(s.get("url", "")),
-                "label": str(s.get("label", "") or s.get("url", "")),
-                "tags": list(s.get("tags", []) or []),
-            }
-            for s in manifest.get("sources", [])
-            if isinstance(s, dict) and s.get("type") == "repository-ref"
-        ]
-        sources = [s for s in manifest.get("sources", []) if isinstance(s, dict)]
-        return {
-            "url": url,
-            "error": "",
-            "type": manifest.get("type", "repository"),
-            "name": manifest.get("name", ""),
-            "description": manifest.get("description", ""),
-            "license": manifest.get("license", ""),
-            "maintainer": manifest.get("maintainer", {}),
-            "repo_id": manifest.get("repo_id", ""),
-            "source_count": len(sources),
-            "repositories": refs,
-        }
+        # repository-ref 摘要提取与预览摘要组装纯实现见
+        # ott_sdk.federation.preview_repository_refs（Phase 3b-part32）
+        # 与 .preview_manifest_summary（Phase 3b-part33），本方法
+        # 只剩 URL 清洗与 manifest 拉取。
+        refs = preview_repository_refs(manifest)
+        return preview_manifest_summary(manifest, url, refs)
 
     def list_repos(self) -> list[dict]:
         """返回订阅及其 manifest 摘要（供 UI 订阅管理使用）。
@@ -1142,104 +1113,18 @@ class OttFederationProvider:
         for repo in self._runtime_config.source_repos.repos:
             if not repo.url:
                 continue
-            if not repo.enabled:
-                result.append(
-                    {
-                        "url": repo.url,
-                        "enabled": False,
-                        "trust_state": repo.trust_state,
-                        "added_at": repo.added_at,
-                        "loaded": False,
-                        "name": "",
-                        "description": "",
-                        "maintainer": {},
-                        "license": "",
-                        "updated_at": "",
-                        "repo_id": "",
-                        "authorities": [],
-                        "instance_count": 0,
-                        "error": None,
-                        "incompatible_reason": None,
-                        "unsupported_sources": [],
-                    }
+            # 摘要组装纯实现见 ott_sdk.federation.repo_summary
+            # （Phase 3b-part34），本方法只剩订阅遍历、空 url 跳过与
+            # manifest 拉取（disabled 订阅零网络，不拉取 manifest）。
+            manifest = self._manifest_for(repo) if repo.enabled else None
+            result.append(
+                repo_summary(
+                    repo.url,
+                    repo.enabled,
+                    repo.trust_state,
+                    repo.added_at,
+                    manifest,
+                    pinned_ref=repo.pinned_ref,
                 )
-                continue
-            manifest = self._manifest_for(repo)
-            reason = _repo_incompatibility(manifest) if manifest else None
-            if manifest is not None and reason is not None:
-                result.append(
-                    {
-                        "url": repo.url,
-                        "enabled": repo.enabled,
-                        "trust_state": repo.trust_state,
-                        "added_at": repo.added_at,
-                        "loaded": True,
-                        "name": manifest.get("name", ""),
-                        "description": manifest.get("description", ""),
-                        "repo_id": manifest.get("repo_id", ""),
-                        "authorities": [],
-                        "instance_count": 0,
-                        "error": None,
-                        "incompatible_reason": reason,
-                    }
-                )
-                continue
-            unsupported_sources = [
-                str(source.get("label") or source.get("bridge_kind") or "")
-                for source in (manifest or {}).get("sources", [])
-                if source.get("type") == "ott-bridge"
-                and source.get("bridge_kind") != "generic-http"
-            ]
-            # 收集 manifest 中所有源的 authority
-            authorities: list[str] = []
-            if manifest:
-                for source in manifest.get("sources", []):
-                    if source.get("type") == "ott-instance":
-                        auth = source.get("authority", "")
-                        if auth:
-                            authorities.append(auth)
-                    elif source.get("type") == "ott-rule":
-                        rule_id = source.get("rule_id", "")
-                        if rule_id:
-                            repo_id = manifest.get("repo_id", "")
-                            authorities.append(
-                                f"rule:{repo_id}:{rule_id}"
-                                if repo_id
-                                else f"rule:{rule_id}"
-                            )
-                    elif source.get("type") == "ott-script":
-                        url = source.get("url", "")
-                        authorities.append(_script_authority(url) if url else "script")
-                    elif source.get("type") == "ott-bridge":
-                        endpoint = source.get("endpoint", "")
-                        authorities.append(
-                            _bridge_authority(endpoint) if endpoint else "bridge"
-                        )
-            summary = {
-                "url": repo.url,
-                "enabled": repo.enabled,
-                "trust_state": repo.trust_state,
-                "added_at": repo.added_at,
-                "loaded": manifest is not None,
-                "name": manifest.get("name", "") if manifest else "",
-                "description": manifest.get("description", "") if manifest else "",
-                "maintainer": manifest.get("maintainer", {}) if manifest else {},
-                "license": manifest.get("license", "") if manifest else "",
-                "updated_at": manifest.get("updated_at", "") if manifest else "",
-                "repo_id": manifest.get("repo_id", "") if manifest else "",
-                "authorities": authorities,
-                "instance_count": (
-                    sum(
-                        1
-                        for s in manifest.get("sources", [])
-                        if s.get("type") == "ott-instance"
-                    )
-                    if manifest
-                    else 0
-                ),
-                "error": None if manifest else "加载失败",
-                "incompatible_reason": reason,
-                "unsupported_sources": unsupported_sources,
-            }
-            result.append(summary)
+            )
         return result

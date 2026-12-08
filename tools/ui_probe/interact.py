@@ -26,6 +26,7 @@ import time
 from PySide6.QtCore import (
     Q_ARG,
     Q_RETURN_ARG,
+    QByteArray,
     QEvent,
     QEventLoop,
     QMetaObject,
@@ -75,17 +76,37 @@ def invoke_callable(obj: QObject, name: str, args: list):
 
     - Python 侧 QObject（Bridge）的方法就是 Python 方法，``getattr`` 直接调，
       返回值是原生类型，便于断言。
-    - QML 定义的 JS 函数**没有 Python 属性**，只出现在 metaObject 上，且参数
-      声明为 ``QVariant``——必须走 ``QMetaObject.invokeMethod``。PySide6 里
-      ``Q_ARG``/``Q_RETURN_ARG`` 只吃**一个**参数（类型名），且没有 ``QVariant``
+    - QML 定义的 JS 函数在 PySide6 里以 MetaFunction 属性暴露，``getattr``
+      直接拿到，走上一条属性路径（ADR-618 探针实测；此前误以为只出现在
+      metaObject 上）。metaObject 路径是兜底：只在方法未暴露为 Python
+      属性时才走到——真实 QML 对象上探针未发现此类方法（ADR-625 探针 A3：
+      全部 60 个 meta 方法均可经 getattr 拿到），保留作防御性兜底。
+    - ``QMetaMethod.name()`` 返回 ``QByteArray``：``str()`` 得 ``"b'name'"``
+      形式，与真实方法名永不相等（ADR-618 已知局限；ADR-625 修复为按
+      ``bytes`` 解码，见 ``method_name``）。
+    - ``Q_ARG``/``Q_RETURN_ARG`` 只吃**一个**参数（类型名），且没有 ``QVariant``
       类型对象，只能传字符串 ``"QVariant"``；返回值由 invokeMethod 直接给出。
+    - Qt 信号（QML signal / Python Signal）不是可调用对象：PySide6 里
+      ``callable(signal)`` 恒为真，但真调会抛 ``TypeError: native Qt signal
+      instance ... is not callable``——须先判 ``.emit`` 走发射（HCI H1
+      场景用 call 驱动 mock bridge 信号时实测）。
     """
     py_attr = getattr(obj, name, None)
-    if py_attr is not None and callable(py_attr):
-        return py_attr(*args)
+    if py_attr is not None:
+        emit = getattr(py_attr, "emit", None)
+        if callable(emit):
+            return emit(*args)
+        if callable(py_attr):
+            return py_attr(*args)
 
     def method_name(candidate) -> str:
+        # ADR-625：QMetaMethod.name() 在 PySide6 下返回 QByteArray——
+        # str(QByteArray(b"greet")) 得 "b'greet'"，与真实方法名永不相等；
+        # 旧写法只认 bytes（name() 从不返回 bytes），等于把 QByteArray
+        # 全推给 str() 分支。按字节解码才是归一化。
         raw = candidate.name()
+        if isinstance(raw, QByteArray):
+            return bytes(raw).decode()
         return raw.decode() if isinstance(raw, bytes) else str(raw)
 
     meta = obj.metaObject()
@@ -161,39 +182,71 @@ class Driver:
         踩坑：设置页这类内容是 Flickable，目标在折叠区外时 `mapToScene` 给出的
         坐标落在窗口之外（或被裁掉），鼠标事件根本到不了它——开关点了没反应，
         看起来像"功能坏了"，其实是"没点到"。真机用户会先滚一下，自动化也得会。
+
+        ADR-468：只取第一个带 contentY 的祖先不够——目标可能包在横向
+        Flickable 里（如趋势图指标条：纵向不可滚，contentHeight == height），
+        它对纵向越界无能为力，却把真正能滚的页面 Flickable 挡在身后，
+        导致 800px 高窗口下标题行滚不出折叠区、合成点击落空。改为沿祖先
+        链逐个判断：跳过纵向不可滚的，只滚第一个纵向可滚且目标在其视口
+        外的；目标已在某层视口内时继续往上找外层（外层仍可能裁掉它）。
+
+        ADR-478：滚完一层不立即返回——内层滚完、内层整体仍在外层折叠
+        区下时外层也要滚，否则点击仍落空；横向与纵向同款处理（见
+        `_scroll_flickable_into_view`）。“内层已含目标、外层仍裁掉”
+        一项实测本就由逐层上找覆盖（ADR-478 回归测试锁定）。
         """
-        flickable = None
+        scrolled = False
         node = obj.parentItem()
         while node is not None:
             if has_prop(node, "contentY") and has_prop(node, "contentHeight"):
-                flickable = node
-                break
+                if self._scroll_flickable_into_view(node, obj, margin):
+                    scrolled = True
             node = node.parentItem()
-        if flickable is None or not isinstance(flickable, QQuickItem):
-            return False
+        return scrolled
 
+    def _scroll_flickable_into_view(
+        self, flickable: QQuickItem, obj: QQuickItem, margin: float
+    ) -> bool:
+        """若 flickable 在某轴可滚且目标在该轴视口外，滚进去并返回 True；
+        两轴都不可滚或目标已在视口内时返回 False（调用方继续往上找外层可滚祖先）。
+
+        ADR-478：横向与纵向同款处理——横向条（如趋势图指标条）此前因
+        contentHeight == height 被当成“不可滚”直接跳过，远端条目点不到；
+        双轴可滚时两轴各算各的，一次调用可同时滚两轴。
+        """
+        if not isinstance(flickable, QQuickItem):
+            return False
         content_item = flickable.property("contentItem")
         if not isinstance(content_item, QQuickItem):
             return False
 
-        view_h = float(flickable.height() or 0)
-        if view_h <= 0:
-            return False
-        top = obj.mapToItem(content_item, QPointF(0, 0)).y()
-        content_y = float(flickable.property("contentY") or 0)
-        content_h = float(flickable.property("contentHeight") or 0)
-
-        if top >= content_y and top + obj.height() <= content_y + view_h:
-            return False  # 本来就在视口里
-
-        if top < content_y:
-            target = top - margin
-        else:
-            target = top + obj.height() - view_h + margin
-        target = max(0.0, min(target, max(0.0, content_h - view_h)))
-        flickable.setProperty("contentY", target)
-        self.pump(80)  # 让惯性/动画落地后再取坐标
-        return True
+        origin = obj.mapToItem(content_item, QPointF(0, 0))
+        moved = False
+        for axis, view_size, content_size, content_pos in (
+            ("x", flickable.width(), "contentWidth", "contentX"),
+            ("y", flickable.height(), "contentHeight", "contentY"),
+        ):
+            view = float(view_size or 0)
+            if view <= 0:
+                continue
+            content = float(flickable.property(content_size) or 0)
+            if content <= view:
+                continue  # 该轴不可滚，交给外层
+            start = origin.x() if axis == "x" else origin.y()
+            span = float(obj.width() if axis == "x" else obj.height())
+            pos = float(flickable.property(content_pos) or 0)
+            if start >= pos and start + span <= pos + view:
+                continue  # 该轴已在视口内
+            if start < pos:
+                target = start - margin
+            else:
+                target = start + span - view + margin
+            target = max(0.0, min(target, max(0.0, content - view)))
+            flickable.setProperty(content_pos, target)
+            moved = True
+        if moved:
+            self.pump(80)  # 让惯性/动画落地后再取坐标
+        return moved
 
     def click(self, selector: Selector) -> dict:
         obj, info = self.locate(selector)

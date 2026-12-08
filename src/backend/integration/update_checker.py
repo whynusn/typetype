@@ -23,7 +23,6 @@ import hashlib
 import json
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -31,6 +30,7 @@ import httpx
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
+from ..models.dto.update_info import UpdateInfo
 from ..utils.logger import log_info, log_warning
 from ..version import APP_VERSION
 from .ott_normalization import redact_url
@@ -42,8 +42,9 @@ if TYPE_CHECKING:
 # 手动检查 + 自动检查（默认 24h）远在额度内。
 GITHUB_API_URL = "https://api.github.com/repos/whynusn/typetype/releases/latest"
 
-# GitHub API 前置镜像。该地址已在当前网络环境实测可返回 API JSON；仅作为
-# SmartRouteSelector 的显式候选，路由器仍会先按实时探测结果排序。
+# GitHub API 前置镜像。该地址已在当前网络环境实测可返回 API JSON；有路由器时
+# 作为 SmartRouteSelector 的显式候选（仍按实时探测结果排序），无路由器时按
+# 声明顺序固定启用（ADR-528：与 manifest 链 / 下载候选的无路由器回退口径一致）。
 GITHUB_API_MIRRORS = [
     (
         "https://gh-proxy.com/https://api.github.com/"
@@ -88,21 +89,6 @@ UPDATE_PUBKEY = "6ec026104d99919fdb050537d69ea4a6b71993ce124906437aeb4abc1335d16
 
 # 单次下载默认 chunk 大小（流式写盘 + 增量 sha256）。
 _DOWNLOAD_CHUNK_SIZE = 65536
-
-
-@dataclass
-class UpdateInfo:
-    """更新检查结果。
-
-    ``assets`` 为 dict 列表，每条含 ``name`` / ``url`` / ``sha256``。
-    GitHub API 不返回资产 sha256 时该字段为空串，调用方需从已验签
-    manifest 补全后再下载（下载强制校验 sha256）。
-    """
-
-    version: str
-    assets: list[dict]
-    source: str  # "github_api" | "manifest"
-    release_notes: str = ""
 
 
 def _parse_version(value: str) -> tuple[tuple[int, int, int], list[str] | None]:
@@ -225,7 +211,8 @@ class UpdateChecker:
             fetch_json: 注入的 JSON 拉取函数（测试用）；未传则走 client。
             fetch_bytes: 注入的字节拉取函数（测试用）；未传则走 client 流式。
             current_version: 当前运行版本（默认 APP_VERSION）。
-            manifest_urls: version.json 降级链 URL（默认 VERSION_MANIFEST_PATHS）。
+            manifest_urls: version.json 降级链 URL（默认 VERSION_MANIFEST_PATHS；
+                显式空列表表示禁用 manifest 链）。
             download_mirrors: 下载镜像前缀列表（默认 DEFAULT_DOWNLOAD_MIRRORS，
                 可注入/可配置，见 ADR-014 决策 6 ``update.mirrors``）。
             update_pubkey: 清单验签公钥（默认 UPDATE_PUBKEY）。
@@ -234,8 +221,13 @@ class UpdateChecker:
         """
         if client is None:
             timeout = httpx.Timeout(15.0, connect=5.0)
+            # trust_env=False：与全仓其他生产 Client 一致，不读环境代理。
+            # httpx 0.28.1 在构造期解析 no_proxy，方括号 IPv6 条目（如 [::1]）
+            # 即抛 InvalidURL；容器 build_adapters 只捕获 ImportError，构造
+            # 失败会直接炸掉应用启动（ADR-457 实测，ADR-460）。
             client = httpx.Client(
                 timeout=timeout,
+                trust_env=False,
                 follow_redirects=True,
                 headers={"User-Agent": f"typetype-update-checker/{APP_VERSION}"},
             )
@@ -243,7 +235,11 @@ class UpdateChecker:
         self._fetch_json = fetch_json
         self._fetch_bytes = fetch_bytes
         self._current_version = str(current_version)
-        self._manifest_urls = list(manifest_urls or VERSION_MANIFEST_PATHS)
+        self._manifest_urls = (
+            list(manifest_urls)
+            if manifest_urls is not None
+            else list(VERSION_MANIFEST_PATHS)
+        )
         self._download_mirrors = list(download_mirrors or DEFAULT_DOWNLOAD_MIRRORS)
         self._update_pubkey = str(update_pubkey or "")
         self._router = router
@@ -275,9 +271,12 @@ class UpdateChecker:
         return self._check_version_manifest()
 
     def _check_github_api(self) -> UpdateInfo | None:
+        # ADR-528：无路由器时 API 镜像同样按声明顺序启用（固定顺序），不再只留主站。
+        # 与 _check_version_manifest / build_download_candidates 的无路由器回退口径一致；
+        # 镜像只在主站无响应或 tag 不可用时才被试，主站成功时零额外请求。
         candidates = self._ordered_candidates(
             GITHUB_API_URL,
-            GITHUB_API_MIRRORS if self._router is not None else [],
+            GITHUB_API_MIRRORS,
         )
         for url in candidates:
             data = self._get_json_routed(url)

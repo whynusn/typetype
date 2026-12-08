@@ -1,0 +1,3 @@
+module shell
+MainNavigation 254.0 MainNavigation.qml
+MainGlobalNotifier 254.0 MainGlobalNotifier.qml

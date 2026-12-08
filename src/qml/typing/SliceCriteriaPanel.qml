@@ -147,23 +147,10 @@ Frame {
             }
         }
 
-        Text {
-            visible: conditionCheck.checked
-            Layout.fillWidth: true
-            typography: Typography.Caption
-            text: qsTr("每段达标后自动跳转下一段，达标条件与未达标行为如下：")
-            wrapMode: Text.Wrap
-        }
-
         RowLayout {
             visible: conditionCheck.checked
             Layout.fillWidth: true
             spacing: 8
-
-            Text {
-                typography: Typography.Body
-                text: qsTr("推进模式")
-            }
 
             ComboBox {
                 id: advanceModeCombo
@@ -176,12 +163,6 @@ Frame {
             }
 
             Item { Layout.fillWidth: true }
-        }
-
-        Text {
-            visible: conditionCheck.checked
-            typography: Typography.Body
-            text: qsTr("达标条件")
         }
 
         RowLayout {
@@ -319,15 +300,12 @@ Frame {
                 onValueChanged: root._syncFromControls()
             }
             Text { typography: Typography.Caption; text: qsTr("次") }
+            Text {
+                typography: Typography.Caption
+                color: Theme.currentTheme ? Theme.currentTheme.colors.textSecondaryColor : Utils.fallbackSecondaryTextColor
+                text: qsTr("无错字")
+            }
             Item { Layout.fillWidth: true }
-        }
-
-        Text {
-            visible: conditionCheck.checked
-            Layout.fillWidth: true
-            typography: Typography.Caption
-            text: qsTr("击键、速度、键准均达标且无错字算一次合格")
-            wrapMode: Text.Wrap
         }
 
         RowLayout {

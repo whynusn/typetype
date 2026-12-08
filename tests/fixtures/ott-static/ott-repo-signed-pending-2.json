@@ -1,0 +1,42 @@
+{
+  "protocol": "ott-repo",
+  "version": "1.1",
+  "type": "repository",
+  "repo_id": "pending-hub-2",
+  "name": "待确认示例 Hub 2",
+  "description": "带有效签名、已固定公钥的示例订阅（ADR-442 app 场景用：J2 确认路径，pending + pinned_pubkey）",
+  "maintainer": {
+    "name": "typetype"
+  },
+  "license": "CC-BY-SA-4.0",
+  "updated_at": "2026-08-16T22:50:00+08:00",
+  "mirrors": [
+    {
+      "url": "ott-repo-signed-pending-2.json",
+      "priority": 1
+    }
+  ],
+  "sources": [
+    {
+      "type": "ott-instance",
+      "authority": "pending-hub-2-static",
+      "label": "待确认示例 2",
+      "endpoints": [
+        {
+          "url": "./",
+          "profile": "static",
+          "priority": 1
+        }
+      ],
+      "tags": [
+        "chinese"
+      ],
+      "default_enabled": true
+    }
+  ],
+  "trust": {
+    "signature": "ed25519:d1353804e670b52d16ad3ec9f07c632aaf3a4e32e4de2000a746ddc9b3c205e3aed09ffd5e20c858855f03174df3e096f6512b2675ef91fd56296a5bb1e89803",
+    "pubkey": "ed25519:99c38ffa67ab4d81d7d55baccd3a746a29193d357967e8bea2f6c560da54c192",
+    "required": false
+  }
+}

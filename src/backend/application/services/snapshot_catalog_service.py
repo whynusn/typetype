@@ -12,54 +12,49 @@
     * on_demand → 只在手动刷新时抓（进入文库不换新随机源）
     * interval → 上次检查 + interval 到期
     * static → 上次检查 + ``ott.cache_ttl_seconds`` 到期（后台复查上游变化）
+- 联邦依赖只走 ports/federation_provider.py 协议（ADR-486）：服务构造
+  持 OttFederationProvider 协议（materialize / get_entry /
+  list_authorities / taken_down_authorities / authority_repo_urls /
+  authorities_of_repo），联邦实现类由 container.py 装配（配置层，不改）。
 """
 
 from __future__ import annotations
 
-import hashlib
-import json
 import time
 from typing import TYPE_CHECKING
 
-from ...integration.entry_snapshot_store import EntrySnapshotStore
-from ...integration.refresh_policy import (
-    MODE_INTERVAL,
-    MODE_ON_DEMAND,
-    MODE_STATIC,
+from ...ott_sdk.refresh_policy import (
     RefreshPolicy,
     infer_policy,
     source_type_of,
 )
-from ...integration.source_status_store import SourceStatusStore
+from ...ott_sdk.snapshot import (
+    decorate_snapshot,
+    is_snapshot_visible,
+    relative_time,
+    unsubscribed_authorities,
+)
+from ...ott_sdk.snapshot_materialize import (
+    content_fingerprint,
+    next_captured_at,
+    snapshot_unchanged,
+)
+from ...ott_sdk.snapshot_schedule import (
+    dropped_source_authorities,
+    is_catalog_due,
+)
 
 if TYPE_CHECKING:
     from ...config.runtime_config import RuntimeConfig
-    from ...integration.ott_federation_provider import OttFederationProvider
     from ...ports.async_executor import AsyncExecutor
+    from ...ports.entry_snapshot_store import EntrySnapshotStore
+    from ...ports.federation_provider import OttFederationProvider
+    from ...ports.source_status_store import SourceStatusStore
 
 
-def _content_fingerprint(entry: dict) -> str:
-    """物化条目的内容指纹（展示相关内容字段的规范化哈希）。
-
-    instance 摘要（normalize_summary）与 rule/script/bridge 条目没有统一
-    content_hash 字段，故按列表展示/载入相关的字段自算；与 captured_at、
-    freshness 等装饰/元数据字段无关（那些不进指纹）。
-    """
-    parts = {
-        "title": entry.get("title", ""),
-        "preview": entry.get("preview", ""),
-        "content": entry.get("content", ""),
-        "char_count": entry.get("char_count", entry.get("charCount", "")),
-        "content_mode": entry.get("content_mode", ""),
-        "current_revision_id": entry.get("current_revision_id", ""),
-        "segment_count": entry.get("segment_count", ""),
-        "segment_size_hint": entry.get("segment_size_hint", ""),
-        "source_label": entry.get("source_label", ""),
-        "category": entry.get("category", ""),
-        "tags": sorted(entry.get("tags", []) or [], key=str),
-    }
-    canonical = json.dumps(parts, ensure_ascii=False, sort_keys=True, default=str)
-    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+# 兼容别名：物化指纹实现已抽至 ott_sdk.snapshot_materialize
+# （Phase 3b-part25）；本模块只剩联邦物化与快照读写编排。
+_content_fingerprint = content_fingerprint
 
 
 class SnapshotCatalogService:
@@ -151,32 +146,33 @@ class SnapshotCatalogService:
         return {h for h in raw if isinstance(h, str) and h}
 
     def _is_visible(self, snap: dict) -> bool:
-        if snap.get("content_hash") and snap.get("content_hash") in (
-            self._blocked_hashes()
-        ):
-            return False
-        states = self._repo_states()
-        repo_url = str(snap.get("_repo_url") or "").rstrip("/")
-        if states is None or not repo_url:
-            return True  # 旧快照缺归属：保守显示
-        enabled, trust_state = states.get(repo_url, (False, ""))
-        if not enabled:
-            return False
-        # L3 脚本源只在仓库 verified 时参与聚合；撤销信任后其快照同样隐藏
-        if snap.get("_source_type") == "ott-script" and trust_state != "verified":
-            return False
-        return True
+        # 薄壳：可见性纯决策见 ott_sdk.snapshot.is_snapshot_visible
+        # （屏蔽清单 / 订阅禁用 / L3 脚本源仅 verified 可见 /
+        # D6 taken-down 隐藏但保留）。
+        return is_snapshot_visible(
+            snap,
+            self._blocked_hashes(),
+            self._repo_states(),
+            self._taken_down_authorities(),
+        )
+
+    def _taken_down_authorities(self) -> set[str]:
+        """联邦层当前标记 taken-down 的源 authority 集。
+
+        联邦替身（测试）未实现该方法时返回空集（不过滤），与旧
+        _FakeFederation 契约兼容。
+        """
+        getter = getattr(self._federation, "taken_down_authorities", None)
+        if not callable(getter):
+            return set()
+        return set(getter() or set())
 
     def _purge_unsubscribed(self, snaps: list[dict]) -> None:
         """清理已不在配置中的订阅留下的快照（删订阅时漏清 / 旧版本残留）。"""
         states = self._repo_states()
         if states is None:
             return
-        doomed = {
-            str(s.get("_authority", ""))
-            for s in snaps
-            if s.get("_repo_url") and str(s.get("_repo_url")).rstrip("/") not in states
-        }
+        doomed = unsubscribed_authorities(snaps, states)
         for authority in doomed - {""}:
             self._store.clear_authority(authority)
         if doomed:
@@ -252,22 +248,23 @@ class SnapshotCatalogService:
         """清理上游 manifest 已移除的源的快照。
 
         只在该订阅本次确实解析出了其他源时判定（manifest 拉取失败时订阅下
-        一个源都没有，不能据此误删）。
+        一个源都没有，不能据此误删）。D6：taken-down 的源不算掉线——其快照
+        本地保留备审计，只在视图隐藏，不清理。
         """
-        current = set(authorities)
+        current = set(authorities) | self._taken_down_authorities()
         live_repo_urls = {
             str(u).rstrip("/")
             for u in self._federation.authority_repo_urls().values()
             if u
         }
-        for authority, snaps in self._snapshots_by_authority().items():
-            if not authority or authority in current:
-                continue
-            repo_url = str(snaps[0].get("_repo_url") or "").rstrip("/")
-            if repo_url and repo_url in live_repo_urls:
-                self._store.clear_authority(authority)
-                if self._status_store is not None:
-                    self._status_store.remove(authority)
+        # 薄壳：掉线源判定纯决策见 ott_sdk.snapshot_schedule
+        # （Phase 3b-part26）；本方法只剩删快照与删状态的执行。
+        for authority in dropped_source_authorities(
+            self._snapshots_by_authority(), current, live_repo_urls
+        ):
+            self._store.clear_authority(authority)
+            if self._status_store is not None:
+                self._status_store.remove(authority)
 
     def _snapshots_by_authority(self) -> dict[str, list[dict]]:
         grouped: dict[str, list[dict]] = {}
@@ -278,33 +275,28 @@ class SnapshotCatalogService:
     def _is_due(
         self, authority: str, snapshots: dict[str, list[dict]], now: float
     ) -> bool:
-        """后台 revalidate 是否该物化该源（策略判定的唯一位置）。"""
+        """后台 revalidate 是否该物化该源（策略判定的唯一位置）。
+
+        薄壳：到期纯决策见 ott_sdk.snapshot_schedule.is_catalog_due
+        （Phase 3b-part26）；本方法只剩状态存储读与策略解析。
+        """
         snaps = snapshots.get(authority) or []
         if not snaps:
             return True
         status = (
             self._status_store.get(authority) if self._status_store is not None else {}
         )
-        if status.get("state") == "failed":
-            return True
         policy_entry = dict(snaps[0])
         policy_entry["_authority"] = authority
         policy = self._policy_for(policy_entry)
-        if policy.mode == MODE_ON_DEMAND:
-            return False
-        checked = status.get("last_checked_at")
-        if not isinstance(checked, (int, float)):
-            checked = max(
-                float(s.get("last_checked_at") or s.get("captured_at") or 0.0)
-                for s in snaps
-            )
-        if policy.mode == MODE_INTERVAL:
-            interval = policy.interval_seconds
-        elif policy.mode == MODE_STATIC:
-            interval = self._static_recheck_seconds()
-        else:  # pragma: no cover - RefreshPolicy 只有三种模式
-            return False
-        return checked + max(0, interval) <= now
+        return is_catalog_due(
+            snaps,
+            status,
+            policy.mode,
+            policy.interval_seconds,
+            self._static_recheck_seconds(),
+            now,
+        )
 
     def _static_recheck_seconds(self) -> int:
         if self._runtime_config is None:
@@ -361,14 +353,9 @@ class SnapshotCatalogService:
         （旧快照补 _repo_*/_source_* 字段）→ 同样保留；内容指纹变化或
         全新条目 → now。
         """
-        if existing is None:
-            return now
-        if self._snapshot_unchanged(entry, authority, existing):
-            return float(existing.get("captured_at", now))
-        if existing.get("snap_fingerprint") == fingerprint:
-            # 内容未变、仅归属元数据缺失/变化：本次只是补写字段
-            return float(existing.get("captured_at", now))
-        return now
+        # 薄壳：captured_at 推进判定见
+        # ott_sdk.snapshot_materialize.next_captured_at（Phase 3b-part25）。
+        return next_captured_at(entry, existing, fingerprint, now)
 
     def _snapshot_unchanged(
         self, entry: dict, authority: str, existing: dict | None = None
@@ -383,25 +370,11 @@ class SnapshotCatalogService:
         manifest 调整 max_entries 后同样需要补写，否则卡片上限展示不更新）。
         """
         if existing is None:
+            # 调用方补读分支保留：existing 未传入时从存储取旧快照。
             existing = self._store.get(authority, str(entry.get("entry_id", "")))
-        if existing is None:
-            return False
-        old = existing.get("snap_fingerprint")
-        if not old or old != _content_fingerprint(entry):
-            return False
-        for field in (
-            "_repo_id",
-            "_repo_name",
-            "_repo_url",
-            "_repo_max_entries",
-            "_repo_trust_state",
-            "_source_label",
-            "_source_type",
-            "_refresh_policy",
-        ):
-            if (existing.get(field) or "") != (entry.get(field) or ""):
-                return False
-        return True
+        # 薄壳：纯判定见 ott_sdk.snapshot_materialize.snapshot_unchanged
+        # （Phase 3b-part25）。
+        return snapshot_unchanged(entry, existing)
 
     def load_entry(self, authority: str, entry_id: str) -> dict | None:
         """快照命中且含正文直接返回（不重抽）；否则 federation.get_entry 兜底。
@@ -504,42 +477,13 @@ class SnapshotCatalogService:
 
     @staticmethod
     def _decorate(entry: dict, now: float) -> dict:
-        decorated = dict(entry)
-        policy = RefreshPolicy.from_dict(entry.get("refresh_policy"))
-        captured = entry.get("captured_at")
-        checked = entry.get("last_checked_at")
-        if isinstance(captured, (int, float)):
-            decorated["captured_at"] = captured
-            decorated["last_fetched_relative"] = _relative_time(now - captured)
-            nra = policy.next_refresh_at(float(captured))
-            decorated["next_refresh_at"] = nra
-            if policy.mode == MODE_INTERVAL:
-                decorated["freshness"] = (
-                    "fresh" if (nra is not None and nra > now) else "stale"
-                )
-            elif policy.mode == "on_demand":
-                decorated["freshness"] = "on_demand"
-            else:
-                decorated["freshness"] = "fresh"
-        if isinstance(checked, (int, float)):
-            decorated["last_checked_at"] = checked
-            decorated["last_checked_relative"] = _relative_time(now - checked)
-            # 检查时间明显晚于内容变化时间 → 最近一次刷新「内容无变化」
-            decorated["checked_without_change"] = bool(
-                isinstance(captured, (int, float)) and checked >= captured + 1.0
-            )
-        return decorated
+        # 薄壳：freshness 装饰纯变换见 ott_sdk.snapshot.decorate_snapshot。
+        return decorate_snapshot(entry, now)
 
 
 def _relative_time(seconds: float) -> str:
-    """秒差 → 「刚刚 / N 分钟前 / N 小时前 / N 天前」（UI 展示用，中英双语由 qsTr 在 QML 侧）。"""
-    seconds = max(0, seconds)
-    if seconds < 60:
-        return "刚刚"
-    minutes = int(seconds // 60)
-    if minutes < 60:
-        return f"{minutes} 分钟前"
-    hours = int(minutes // 60)
-    if hours < 24:
-        return f"{hours} 小时前"
-    return f"{int(hours // 24)} 天前"
+    """秒差 → 相对时间文案（UI 展示用，中英双语由 qsTr 在 QML 侧）。
+
+    薄壳转发：纯实现见 ott_sdk.snapshot.relative_time。
+    """
+    return relative_time(seconds)

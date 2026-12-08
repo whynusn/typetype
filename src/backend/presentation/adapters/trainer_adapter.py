@@ -20,6 +20,7 @@ class TrainerAdapter(QObject):
     trainerSegmentLoadFailed = Signal(str)
     trainerLoadingChanged = Signal()
     trainerPreviewLoaded = Signal(str)  # content text
+    trainerPreviewFailed = Signal(str)  # ADR-634
 
     def __init__(
         self,
@@ -266,15 +267,13 @@ class TrainerAdapter(QObject):
             self._preview_active_worker = None
 
         def _do_load() -> str:
-            try:
-                lexicon = self._gateway.load_lexicon(trainer_id, group_size=1)
-                if lexicon.mode == "variable":
-                    return "\n".join("".join(group) for group in lexicon.groups)
-                return "\n".join(
-                    "\n".join(item for item in group) for group in lexicon.groups
-                )
-            except Exception:
-                return ""
+            # ADR-634: 失败不再吞成空内容冒充空词库，走 failed 信号。
+            lexicon = self._gateway.load_lexicon(trainer_id, group_size=1)
+            if lexicon.mode == "variable":
+                return "\n".join("".join(group) for group in lexicon.groups)
+            return "\n".join(
+                "\n".join(item for item in group) for group in lexicon.groups
+            )
 
         worker = BaseWorker(task=_do_load, error_prefix="加载词库预览失败")
         worker.signals.succeeded.connect(
@@ -303,7 +302,7 @@ class TrainerAdapter(QObject):
     def _on_preview_failed(self, request_generation: int, message: str) -> None:
         if request_generation != self._preview_request_generation:
             return
-        self.trainerPreviewLoaded.emit("")
+        self.trainerPreviewFailed.emit(message or "加载词库预览失败")
 
     @Slot(int)
     def setTrainerSegment(self, index: int) -> None:

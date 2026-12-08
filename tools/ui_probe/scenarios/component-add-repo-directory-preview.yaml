@@ -1,0 +1,78 @@
+schema: ui-probe/scenario@1
+name: component-add-repo-directory-preview
+description: >
+  目录预览渲染（ADR-436）：repoManifestPreviewed 收到 type=directory
+  的摘要后，对话框把 repositories 填进 _directoryRepos 并渲染目录行
+  （每行一个订阅按钮）；type=repository 时不填目录行。
+  注意：本场景只能锁 QML 侧的消费分支——mock bridge 发的是原生 JS
+  对象；真实 Python 侧 Signal(object) 发出的 dict 在 QML 里不可读的
+  缺陷，由 tests/test_bridge_registry_signals.py 的声明断言 +
+  screenshots/preview-signal-fix/capture_preview_signal.py 的真机探针
+  覆盖（H1 的 mock 场景通过、真机失败，正是这个缺口）。
+mode: component
+target: src/qml/hub/HubAddRepoDialog.qml
+root_width: 600
+root_height: 800
+wait_ms: 200
+fixtures:
+  bridge:
+    $qml: appBridge
+steps:
+  - name: 注入目录预览（两个仓库引用）
+    action: call
+    find: {context: appBridge}
+    method: repoManifestPreviewed
+    args:
+      - url: "file:///tmp/preview-directory.json"
+        error: ""
+        type: "directory"
+        name: "预览演示目录"
+        description: ""
+        repositories:
+          - url: "https://example.test/hub-a/ott-repo.json"
+            label: "演示 Hub A"
+          - url: "https://example.test/hub-b/ott-repo.json"
+            label: "演示 Hub B"
+
+  - name: 目录行模型填进两个引用
+    action: assert
+    find: {objectName: addRepoDialog}
+    expect:
+      prop_equals:
+        _directoryRepos:
+          - url: "https://example.test/hub-a/ott-repo.json"
+            label: "演示 Hub A"
+          - url: "https://example.test/hub-b/ott-repo.json"
+            label: "演示 Hub B"
+
+  - name: 第一行订阅按钮显示仓库名
+    action: assert
+    find: {objectName: directorySubscribeButton, index: 0}
+    expect:
+      text_equals: "演示 Hub A"
+
+  - name: 单仓库预览不填目录行
+    action: call
+    find: {context: appBridge}
+    method: repoManifestPreviewed
+    args:
+      - url: "https://example.test/single/ott-repo.json"
+        error: ""
+        type: "repository"
+        name: "单个仓库"
+        description: ""
+        repositories: []
+
+  - name: 目录行已清空，预览摘要更新为单仓库
+    action: assert
+    find: {objectName: addRepoDialog}
+    expect:
+      prop_equals:
+        _directoryRepos: []
+        _preview:
+          url: "https://example.test/single/ott-repo.json"
+          error: ""
+          type: "repository"
+          name: "单个仓库"
+          description: ""
+          repositories: []

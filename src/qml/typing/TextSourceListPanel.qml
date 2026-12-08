@@ -1,6 +1,7 @@
 import QtQuick 2.15
 import QtQuick.Controls 2.15 as QQC
 import QtQuick.Layouts 1.15
+import QtQuick.Window 2.15
 import RinUI
 
 /**
@@ -14,6 +15,7 @@ import RinUI
  */
 Frame {
     id: root
+    objectName: "textSourceListPanel"
 
     // ---- 输入 ----
     property string title: qsTr("列表")
@@ -33,6 +35,25 @@ Frame {
 
     signal itemClicked(int originalIndex)
     signal refreshRequested()
+
+    // ADR-449（R4 第三遍，I11）：刷新按钮禁用时焦点回落——点下刷新即
+    // 开始加载、按钮失能，焦点当场滑到页面根；下一帧若焦点仍无家可归，
+    // 回落到搜索框（不可搜索时回列表）。加载结束不抢回焦点：异步加载
+    // 期间用户早已走开（与 ADR-448 I5 瞬时失能不同，故不做 enable 回落）。
+    // 焦点是否无家可归：activeFocusItem 为空，或落在面板的祖先链上
+    // （页面根 / 窗口内容根等容器，不是可交互控件）。
+    function _focusIsHomeless() {
+        var win = Window.window
+        if (!win) return false
+        var item = win.activeFocusItem
+        if (!item) return true
+        var node = root.parent
+        while (node) {
+            if (node === item) return true
+            node = node.parent
+        }
+        return false
+    }
 
     // ---- 内部 ----
     function _matches(item, text) {
@@ -104,11 +125,19 @@ Frame {
             }
 
             ToolButton {
+                id: refreshButton
                 Layout.preferredWidth: 28
                 Layout.preferredHeight: 28
                 icon.name: "ic_fluent_arrow_sync_20_regular"
                 flat: true
                 enabled: !root.loading
+                onEnabledChanged: {
+                    if (!enabled) Qt.callLater(function() {
+                        if (refreshButton.enabled || !root._focusIsHomeless()) return
+                        if (searchField.visible) searchField.forceActiveFocus()
+                        else if (listView.count > 0) listView.forceActiveFocus()
+                    })
+                }
                 onClicked: root.refreshRequested()
                 ToolTip { text: qsTr("刷新"); visible: parent.hovered }
             }
@@ -119,8 +148,15 @@ Frame {
             Layout.fillWidth: true
             Layout.preferredHeight: 30
             visible: root.searchable
-            placeholderText: qsTr("搜索...")
             onTextChanged: root.rebuild()
+            // ADR-449（R4 第三遍，I11）：搜索框 Down 进列表（此前搜索框
+            // Tab 下来无路进列表）。
+            Keys.onDownPressed: function(event) {
+                if (listView.count > 0) {
+                    listView.forceActiveFocus()
+                    event.accepted = true
+                }
+            }
         }
 
         Rectangle {
@@ -131,6 +167,7 @@ Frame {
 
         ListView {
             id: listView
+            objectName: "textSourceListView"
             Layout.fillWidth: true
             Layout.fillHeight: true
             clip: true
@@ -138,7 +175,39 @@ Frame {
             model: ListModel { id: listModel }
             boundsBehavior: Flickable.StopAtBounds
 
+            // ADR-449（R4 第三遍，I11）：列表键盘可达（ADR-439 同款）——
+            // 列表整体进 Tab 链，上下键移焦点行、Enter/Space 选中当前行；
+            // 焦点行从首行起；焦点环与选中态（highlighted 底色）分离。
+            keyNavigationEnabled: true
+            activeFocusOnTab: true
+            onActiveFocusChanged: {
+                if (activeFocus && listView.currentIndex < 0 && listView.count > 0)
+                    listView.currentIndex = 0
+            }
+            // Enter/Space：选中当前行（与鼠标点行同一入口）；上下键留给
+            // keyNavigationEnabled，不另接 onUp/onDown。
+            Keys.onReturnPressed: function(event) { _selectCurrentRow(); event.accepted = true }
+            Keys.onEnterPressed: function(event) { _selectCurrentRow(); event.accepted = true }
+            Keys.onSpacePressed: function(event) { _selectCurrentRow(); event.accepted = true }
+
+            function _selectCurrentRow() {
+                if (currentIndex < 0 || currentIndex >= count) return
+                var item = listModel.get(currentIndex)
+                if (item) root.itemClicked(item.originalIndex)
+            }
+
+            // ADR-449（R4 第三遍，I11，修正）：焦点环直接挂在 ListViewDelegate
+            // 实例上——初版把它包进外层 Rectangle，内层 delegate 不再是
+            // ListView 的直接子项，`ListView.view` 恒为 null，RinUI 内置
+            // onClicked（ListViewDelegate.qml:93）点行即报 TypeError；
+            // 且 `highlighted: ListView.isCurrentItem` 同样取不到。现恢复
+            // delegate 直挂 ListView，环是 delegate 的纯 Rectangle 子项。
             delegate: ListViewDelegate {
+                id: rowDelegate
+                objectName: "listPanelRow"
+                // ADR-449（R4 第三遍，I11）：键盘焦点态（ADR-439 同款）。
+                readonly property bool rowFocused:
+                    ListView.isCurrentItem && listView.activeFocus
                 width: listView.width
                 highlighted: listView.currentIndex === index
 
@@ -167,16 +236,51 @@ Frame {
 
                 onClicked: {
                     listView.currentIndex = index
+                    // ADR-449（R4 第三遍，I11）：鼠标点行同步键盘焦点行
+                    // （ADR-439 同款），点后方向键从该行继续走。
+                    listView.forceActiveFocus()
                     root.itemClicked(model.originalIndex)
+                }
+
+                // ADR-449（R4 第三遍，I11）：键盘焦点环（ADR-439 同款）——
+                // ListViewDelegate 自带的 FocusIndicator 只在行自身获焦时
+                // 显，键盘导航时焦点在列表上；纯 Rectangle 不拦截鼠标。
+                Rectangle {
+                    anchors.fill: parent
+                    anchors.margins: 1
+                    color: "transparent"
+                    border.width: 2
+                    border.color: Theme.currentTheme.colors.primaryColor
+                    radius: 6
+                    visible: rowDelegate.rowFocused
                 }
             }
 
-            // 错误态（非空时盖掉列表内容：错误文案 + 重试）
+            Text {
+                anchors.centerIn: parent
+                width: parent.width - 24
+                typography: Typography.Body
+                color: Theme.currentTheme.colors.textSecondaryColor
+                text: root.emptyText
+                horizontalAlignment: Text.AlignHCenter
+                visible: listModel.count === 0 && root.errorText.length === 0 && !root.loading
+                wrapMode: Text.WordWrap
+            }
+        }
+
+        // ADR-448（R4 第三遍，I7）：错误块移出 ListView——此前它是 ListView
+        // 的子项，而 ListView 在 errorText 非空时整体隐藏，错态 + 重试按钮
+        // 永不渲染（ADR-445 T14 例外保留的「错误行 + 重试」在 UI 上不存在）；
+        // 现与列表平级：错时列表隐藏、错误块居中显示，重试按钮在 Tab 链内。
+        Item {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            visible: root.errorText.length > 0
+
             ColumnLayout {
                 anchors.centerIn: parent
                 width: parent.width - 24
                 spacing: 10
-                visible: root.errorText.length > 0
 
                 Text {
                     Layout.fillWidth: true
@@ -188,22 +292,13 @@ Frame {
                 }
 
                 Button {
+                    id: errorRetryButton
+                    objectName: "listErrorRetryButton"
                     Layout.alignment: Qt.AlignHCenter
                     text: qsTr("重试")
                     icon.name: "ic_fluent_arrow_sync_20_regular"
                     onClicked: root.refreshRequested()
                 }
-            }
-
-            Text {
-                anchors.centerIn: parent
-                width: parent.width - 24
-                typography: Typography.Body
-                color: Theme.currentTheme.colors.textSecondaryColor
-                text: root.loading ? qsTr("加载中...") : root.emptyText
-                horizontalAlignment: Text.AlignHCenter
-                visible: listModel.count === 0 && root.errorText.length === 0
-                wrapMode: Text.WordWrap
             }
         }
     }

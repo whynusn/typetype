@@ -1,0 +1,95 @@
+schema: ui-probe/scenario@1
+name: app-profile-trend-empty-state
+description: >
+  趋势图空态在真实数据路径下可达（ADR-628）：新鲜沙箱（无打字历史）下
+  个人中心趋势图必须直接显示「暂无趋势数据」，而不是空网格。
+
+  旧的 hasData 只判列表非空，而网关四路趋势恒返回定长零填列表
+  （无记录的桶 sessions 为 0），空态在真实数据路径下永不出现
+  （ADR-627 已知局限）。本轮 hasData 改为“区间内有场次”
+  （任一桶 sessions > 0），本场景双向锁定：空历史时空态可见
+  （按天/按月/按小时三路零填都不应误判为有数据），打满一段后
+  空态消失、图表出现。
+mode: app
+wait_ms: 1500
+steps:
+  - name: 起步：历史为空（否则后面的“空态可见”断言失去意义）
+    action: assert
+    find: {context: appBridge}
+    expect:
+      prop_equals: {typingHistoryCount: 0}
+
+  - name: 打开「个人中心」
+    action: click
+    find: {text: "个人中心", index: 0}
+
+  - name: 空历史：趋势图空态可见（不是空网格）
+    action: assert
+    find: {text_equals: "暂无趋势数据"}
+    expect:
+      visible: true
+
+  - name: 趋势图区域在位
+    action: assert
+    find: {text_equals: "打字趋势"}
+    expect:
+      visible: true
+
+  - name: 切到「按月」（月路同样零填，不应误判为有数据）
+    action: click
+    find: {text_equals: "按月"}
+
+  - name: 按月下空态仍可见
+    action: assert
+    find: {text_equals: "暂无趋势数据"}
+    expect:
+      visible: true
+
+  - name: 切到「按小时」（小时路同样零填，不应误判为有数据）
+    action: click
+    find: {text_equals: "按小时"}
+
+  - name: 按小时下空态仍可见
+    action: assert
+    find: {text_equals: "暂无趋势数据"}
+    expect:
+      visible: true
+
+  - name: 回「跟打」页打满一段范文
+    action: click
+    find: {text: "跟打", index: 0}
+
+  - name: 打满整段范文
+    action: type
+    find: {objectName: typingInput}
+    text: "你好，世界。"
+    mode: ime
+
+  - name: 打满
+    action: assert
+    find: {context: appBridge}
+    expect:
+      prop_equals: {charNum: "6/6"}
+
+  - name: 成绩已入库
+    action: assert
+    timeout_ms: 6000
+    find: {context: appBridge}
+    expect:
+      prop_gt: {typingHistoryCount: 0}
+
+  - name: 再打开「个人中心」
+    action: click
+    find: {text: "个人中心", index: 0}
+
+  - name: 有数据后空态消失
+    action: assert
+    find: {text_equals: "暂无趋势数据"}
+    expect:
+      visible: false
+
+  - name: 有数据后趋势图区域仍在位
+    action: assert
+    find: {text_equals: "打字趋势"}
+    expect:
+      visible: true

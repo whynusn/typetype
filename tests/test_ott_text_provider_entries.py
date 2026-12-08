@@ -141,6 +141,10 @@ def test_list_entries_normalizes_summary():
             "segment_count": 2,
             "segment_size_hint": 1000,
             "authority": "cdn.example.com",
+            # 权利字段透传（D4-part2，ADR-421）：旧源无此三字段，回空串。
+            "author": "",
+            "license": "",
+            "source": "",
         }
     ]
 

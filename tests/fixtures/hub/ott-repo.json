@@ -10,7 +10,7 @@
     "homepage": "https://github.com/whynusn"
   },
   "license": "CC-BY-SA-4.0",
-  "updated_at": "2026-08-12T23:30:00+08:00",
+  "updated_at": "2026-11-24T07:57:18+00:00",
   "mirrors": [
     {
       "url": "https://raw.githubusercontent.com/whynusn/ott-source-hub/main/ott-repo.json",
@@ -21,6 +21,7 @@
     {
       "type": "ott-rule",
       "rule_id": "hitokoto",
+      "source_id": "hitokoto",
       "label": "一言（中文句子）",
       "rule": {
         "kind": "json-api",
@@ -52,11 +53,17 @@
         "chinese",
         "dynamic"
       ],
-      "default_enabled": true
+      "default_enabled": true,
+      "rights": {
+        "license": "unknown",
+        "provenance": "一言 API（v1.hitokoto.cn）；句子由用户投稿，版权归原作者，上游未声明许可",
+        "status": "active"
+      }
     },
     {
       "type": "ott-rule",
       "rule_id": "jisubei",
+      "source_id": "jisubei",
       "label": "极速杯（赛文 API）",
       "rule": {
         "kind": "json-api",
@@ -156,12 +163,18 @@
         "chinese",
         "daily"
       ],
-      "default_enabled": true
+      "default_enabled": true,
+      "rights": {
+        "license": "unknown",
+        "provenance": "极速杯赛文 API（jsxiaoshi.com）；比赛文本版权归上游所有，上游未声明许可",
+        "status": "active"
+      }
     },
     {
       "type": "ott-bridge",
       "bridge_kind": "generic-http",
       "endpoint": "https://v1.jinrishici.com/all.json",
+      "source_id": "jinrishici",
       "label": "今日诗词（古诗）",
       "requires_credentials": false,
       "tags": [
@@ -169,11 +182,17 @@
         "chinese",
         "dynamic"
       ],
-      "default_enabled": true
+      "default_enabled": true,
+      "rights": {
+        "license": "unknown",
+        "provenance": "今日诗词 API（v1.jinrishici.com）；古诗词版权归原作者，上游未声明许可",
+        "status": "active"
+      }
     },
     {
       "type": "ott-script",
       "url": "https://raw.githubusercontent.com/whynusn/ott-source-hub/main/adapters/zenquotes/code/script.py",
+      "source_id": "zenquotes",
       "label": "英文名言（zenquotes）",
       "checksum": "sha256:a022f406c796ac54084a98fd2b870314cd8a006870b7f7ffdc46c0b8dad602e1",
       "permissions": {
@@ -182,7 +201,10 @@
         ]
       },
       "rights": {
-        "min_api_level": 2
+        "min_api_level": 2,
+        "license": "unknown",
+        "provenance": "ZenQuotes API（zenquotes.io）；名言版权归原作者，上游未声明许可",
+        "status": "active"
       },
       "tags": [
         "quotes",
@@ -190,11 +212,87 @@
         "dynamic"
       ],
       "default_enabled": true
+    },
+    {
+      "type": "ott-instance",
+      "authority": "texts.ott-source-hub",
+      "default_enabled": true,
+      "endpoints": [
+        {
+          "priority": 1,
+          "profile": "static",
+          "url": "https://whynusn.github.io/ott-source-hub/texts/"
+        },
+        {
+          "priority": 2,
+          "profile": "static",
+          "url": "https://cdn.jsdelivr.net/gh/whynusn/ott-source-hub@main/texts/"
+        },
+        {
+          "priority": 3,
+          "profile": "static",
+          "url": "https://raw.githubusercontent.com/whynusn/ott-source-hub/main/texts/"
+        }
+      ],
+      "label": "社区文本库（静态）",
+      "tags": [
+        "community",
+        "static",
+        "chinese",
+        "poetry"
+      ],
+      "source_id": "texts-library",
+      "rights": {
+        "license": "mixed",
+        "provenance": "本仓 texts/；每篇正文见 front-matter license",
+        "status": "active"
+      }
+    },
+    {
+      "type": "ott-rule",
+      "rule_id": "jokeapi",
+      "source_id": "jokeapi",
+      "label": "英文笑话",
+      "rule": {
+        "kind": "json-api",
+        "request": {
+          "url": "https://v2.jokeapi.dev/joke/Programming,Misc,Pun?type=single&safe-mode",
+          "method": "GET",
+          "headers": {
+            "Accept": "application/json"
+          }
+        },
+        "extract": {
+          "title": "$.category",
+          "content": "$.joke"
+        },
+        "transform": [
+          "trim",
+          "truncate"
+        ],
+        "permissions": {
+          "network": [
+            "v2.jokeapi.dev"
+          ]
+        },
+        "rights": {
+          "min_api_level": 1
+        }
+      },
+      "tags": [
+        "joke",
+        "english"
+      ],
+      "default_enabled": true,
+      "rights": {
+        "license": "unknown",
+        "provenance": "v2.jokeapi.dev（公开 JSON API；内容版权归原作者）",
+        "status": "active"
+      }
     }
   ],
   "trust": {
     "pubkey": "8b8392d551ddb45173db18ceb076d8cbb0eb46990b91a33a60b51edb45900335",
-    "signature": "82b0580faa082824668eb23472137cb5fa7f438006147a25312e84311de3ce0e605e68867e7cd308da88e12b5a133928709001fda5e7cdbf93d67d0d70bec403",
     "required": false
   }
 }

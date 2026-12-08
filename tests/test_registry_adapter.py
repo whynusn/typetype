@@ -452,3 +452,181 @@ def test_refresh_all_sources_all_failed_reports_error():
     _run_first_worker(pool)
 
     assert failed and "缓存快照" in failed[0]
+
+
+# ----------------------------------------------------------------------
+# D2 tag 钉扎（ADR-416）：setRepoPinnedRef + 删除时清钉扎槽
+# ----------------------------------------------------------------------
+
+
+def test_set_repo_pinned_ref_success_refreshes_and_materializes():
+    """钉扎设置成功 → 刷新订阅列表并后台物化该订阅。"""
+    adapter, pool = _build_adapter(catalog=MagicMock())
+    adapter._runtime_config = MagicMock()
+    adapter._runtime_config.set_source_repo_pinned_ref.return_value = True
+    started = []
+    adapter._materialize_repo_async = lambda url: started.append(url)
+    refreshed = []
+    adapter.refreshRepos = lambda: refreshed.append(True)
+
+    adapter.setRepoPinnedRef(
+        "https://raw.githubusercontent.com/a/b/main/m.json", "v1.2.3"
+    )
+    adapter._runtime_config.set_source_repo_pinned_ref.assert_called_once_with(
+        "https://raw.githubusercontent.com/a/b/main/m.json", "v1.2.3"
+    )
+    assert refreshed == [True]
+    assert started == ["https://raw.githubusercontent.com/a/b/main/m.json"]
+
+
+def test_set_repo_pinned_ref_failure_emits_error():
+    """钉扎被拒（非法值 / 不支持的地址）→ 报失败，不刷新不物化。"""
+    adapter, pool = _build_adapter(catalog=MagicMock())
+    adapter._runtime_config = MagicMock()
+    adapter._runtime_config.set_source_repo_pinned_ref.return_value = False
+    started = []
+    adapter._materialize_repo_async = lambda url: started.append(url)
+    failed: list[str] = []
+    adapter.reposLoadFailed.connect(failed.append)
+
+    adapter.setRepoPinnedRef("https://example.com/ott-repo.json", "bad/ref")
+    assert len(failed) == 1
+    assert started == []
+
+
+def test_remove_repo_clears_pinned_cache_slot():
+    """删除钉扎订阅时，clear_cache 连同钉扎槽一并清除。"""
+    adapter, _ = _build_adapter(catalog=MagicMock())
+    federation = adapter._federation
+    federation.repo_id_of_url.return_value = "repo-1"
+    config = MagicMock()
+    repo = MagicMock()
+    repo.url = "https://raw.githubusercontent.com/a/b/main/m.json"
+    repo.pinned_ref = "v1.2.3"
+    config.source_repos.repos = [repo]
+    config.remove_source_repo.return_value = True
+    adapter._runtime_config = config
+
+    adapter.removeRepo("https://raw.githubusercontent.com/a/b/main/m.json")
+    adapter._manifest_cache.clear_cache.assert_called_once_with(
+        "https://raw.githubusercontent.com/a/b/main/m.json",
+        pinned_ref="v1.2.3",
+    )
+
+
+# ----------------------------------------------------------------------
+# HCI H1 订阅反馈闭环：物化失败发带 URL 的失败信号（ADR-425）
+# ----------------------------------------------------------------------
+
+
+def test_materialize_failure_emits_repo_materialize_failed_with_url():
+    """物化失败：除记日志外另发 repoMaterializeFailed(url, message)。
+
+    发现页/目录直加行内据此展示“订阅失败 + 重试”；URL 必须带上，
+    否则多行并发订阅时无法归属到行。
+    """
+    catalog = MagicMock()
+    catalog.refresh_repo_url.side_effect = RuntimeError("网络不可达")
+    adapter, pool = _build_adapter(catalog=catalog)
+
+    failed: list[tuple[str, str]] = []
+    adapter.repoMaterializeFailed.connect(lambda url, msg: failed.append((url, msg)))
+    loaded: list[list[dict]] = []
+    adapter.entriesLoaded.connect(loaded.append)
+
+    adapter._materialize_repo_async("https://example.com/ott-repo.json")
+    assert len(pool.started_workers) == 1
+    _run_first_worker(pool)
+
+    assert len(failed) == 1
+    assert failed[0][0] == "https://example.com/ott-repo.json"
+    assert "网络不可达" in failed[0][1]
+    assert loaded == []  # 失败不发 entriesLoaded
+
+
+def test_materialize_success_emits_no_failure_signal():
+    """物化成功：只发 entriesLoaded，不发 repoMaterializeFailed。"""
+    catalog = MagicMock()
+    catalog.refresh_repo_url.return_value = [{"entry_id": "e1"}]
+    adapter, pool = _build_adapter(catalog=catalog)
+
+    failed: list[tuple[str, str]] = []
+    adapter.repoMaterializeFailed.connect(lambda url, msg: failed.append((url, msg)))
+    loaded: list[list[dict]] = []
+    adapter.entriesLoaded.connect(loaded.append)
+
+    adapter._materialize_repo_async("https://example.com/ott-repo.json")
+    _run_first_worker(pool)
+
+    assert failed == []
+    assert loaded == [[{"entry_id": "e1"}]]
+
+
+def test_materialize_failure_of_one_url_does_not_blame_another():
+    """两个订阅并发物化：失败信号只带失败的那个 URL。"""
+    catalog = MagicMock()
+
+    def _refresh(url):
+        if "bad" in url:
+            raise RuntimeError("boom")
+        return []
+
+    catalog.refresh_repo_url.side_effect = _refresh
+    adapter, pool = _build_adapter(catalog=catalog)
+
+    failed: list[tuple[str, str]] = []
+    adapter.repoMaterializeFailed.connect(lambda url, msg: failed.append((url, msg)))
+
+    adapter._materialize_repo_async("https://good.example.com/ott-repo.json")
+    adapter._materialize_repo_async("https://bad.example.com/ott-repo.json")
+    assert len(pool.started_workers) == 2
+    _run_first_worker(pool)
+    pool.started_workers[1].run()
+
+    assert [url for url, _ in failed] == ["https://bad.example.com/ott-repo.json"]
+
+
+class TestRegistrySignalQmlTypes:
+    """ADR-436：QML 消费的 dict payload 信号必须声明为 Signal(dict)。
+
+    Signal(object) 发出的 dict 在 QML 侧读不到任何键（_preview.type /
+    .repositories 均为 undefined，Object.keys 为空，目录行永不渲染；
+    发现页 payload.name / .hubs 同理；源状态 status.state 同理）。
+    QVariantMap 到 QML 是原生 JS 对象，与 reposChanged = Signal(list)
+    的可读口径一致。用 staticMetaObject 断言声明类型，不用实例、
+    不用 QApplication；回归时先在声明层拦住，不必等到真机截图。
+    """
+
+    def test_preview_index_status_signals_declared_as_qvariantmap(self):
+        mo = RegistryAdapter.staticMetaObject
+        assert mo.indexOfSignal("repoManifestPreviewed(QVariantMap)") >= 0
+        assert mo.indexOfSignal("registryIndexLoaded(QVariantMap)") >= 0
+        assert mo.indexOfSignal("sourceStatusChanged(QString,QVariantMap)") >= 0
+
+    def test_no_pyobject_dict_payload_signal_remains(self):
+        mo = RegistryAdapter.staticMetaObject
+        assert mo.indexOfSignal("repoManifestPreviewed(PyObject)") < 0
+        assert mo.indexOfSignal("registryIndexLoaded(PyObject)") < 0
+        assert mo.indexOfSignal("sourceStatusChanged(QString,PyObject)") < 0
+
+    def test_registry_index_loaded_emits_plain_dict(self):
+        adapter, _ = _build_adapter()
+        received: list[dict] = []
+        adapter.registryIndexLoaded.connect(received.append)
+
+        adapter._on_registry_index_loaded({"name": "测试注册表", "hubs": []})
+
+        assert received == [{"name": "测试注册表", "hubs": []}]
+
+    def test_source_status_changed_emits_dict_payload(self):
+        adapter, _ = _build_adapter()
+        received: list[tuple[str, dict]] = []
+        adapter.sourceStatusChanged.connect(
+            lambda authority, status: received.append((authority, status))
+        )
+
+        adapter.sourceStatusChanged.emit(
+            "a1", {"state": "failed", "message": "网络不可达"}
+        )
+
+        assert received == [("a1", {"state": "failed", "message": "网络不可达"})]

@@ -20,6 +20,8 @@ from PySide6.QtQuick import QQuickTextDocument
 
 from ...application.gateways.score_gateway import ScoreGateway
 from ...application.session_context import SourceMode, TypingSessionContext
+from ...config.runtime_config import RuntimeConfig
+from ...domain.metrics import MetricContext, PeakValues, build_slice_stats
 from ...domain.services.typing_service import TypingService
 
 
@@ -46,11 +48,13 @@ class TypingAdapter(QObject):
         score_gateway: ScoreGateway,
         time_interval: float = 0.15,
         session_context: TypingSessionContext | None = None,
+        runtime_config: RuntimeConfig | None = None,
     ):
         super().__init__()
         self._typing_service = typing_service
         self._score_gateway = score_gateway
         self._session_context = session_context
+        self._runtime_config = runtime_config
         self.timeInterval = time_interval
 
         # Qt 相关
@@ -61,9 +65,10 @@ class TypingAdapter(QObject):
         self._error_fmt = QTextCharFormat()
         self._match_color_format()
 
-        # 计时器
+        # 刷新定时器：仅用于周期性刷新显示，用时由 TypingService 按单调
+        # 时钟实测（ADR-144），与 tick 频率无关，不在此处累加固定步长。
         self._second_timer = QTimer()
-        self._second_timer.timeout.connect(self._accumulate_time)
+        self._second_timer.timeout.connect(self._refresh_time)
         self._second_timer.setInterval(int(self.timeInterval * 1000))
 
         # 后台线程池
@@ -102,10 +107,46 @@ class TypingAdapter(QObject):
         if begin_pos + n > doc_len or begin_pos >= doc_len:
             return
         self._cursor.setPosition(begin_pos)
-        self._cursor.movePosition(
-            QTextCursor.MoveOperation.Right, QTextCursor.MoveMode.KeepAnchor, n
-        )
+        self._cursor.setPosition(begin_pos + n, QTextCursor.MoveMode.KeepAnchor)
         self._cursor.setCharFormat(fmt)
+
+    @staticmethod
+    def _utf16_len(text: str) -> int:
+        return len(text.encode("utf-16-le")) // 2
+
+    def _codepoint_delta_from_utf16_delta(self, s: str, grow_length: int) -> int:
+        if grow_length == 0:
+            return 0
+
+        if grow_length > 0:
+            units = 0
+            count = 0
+            for char in s:
+                units += self._utf16_len(char)
+                count += 1
+                if units >= grow_length:
+                    break
+            return count
+
+        target_units = abs(grow_length)
+        units = 0
+        count = 0
+        char_count = self._typing_service.score_data.char_count
+        text_before_cursor = self._typing_service.state.plain_doc[:char_count]
+        for char in reversed(text_before_cursor):
+            units += self._utf16_len(char)
+            count += 1
+            if units >= target_units:
+                break
+        return -count
+
+    def _color_char_at(self, char_pos: int, fmt: QTextCharFormat) -> None:
+        plain_doc = self._typing_service.state.plain_doc
+        if char_pos < 0 or char_pos >= len(plain_doc):
+            return
+        qt_pos = self._utf16_len(plain_doc[:char_pos])
+        qt_len = self._utf16_len(plain_doc[char_pos])
+        self._color_text(qt_pos, qt_len, fmt)
 
     def _clear_formatting(self) -> None:
         """清除 QTextDocument 上的所有字符格式（着色），不改文本内容。"""
@@ -115,12 +156,27 @@ class TypingAdapter(QObject):
         cursor.select(QTextCursor.SelectionType.Document)
         cursor.setCharFormat(QTextCharFormat())
 
-    def _accumulate_time(self) -> None:
-        self._typing_service.accumulate_time(self.timeInterval)
+    def _refresh_time(self) -> None:
+        """刷新用时显示。用时由 TypingService 按单调时钟实测，此处只负责取值与通知。"""
+        self._typing_service.update_elapsed()
         self.totalTimeChanged.emit()
         self.typeSpeedChanged.emit()
         self.keyStrokeChanged.emit()
         self.keyAccuracyChanged.emit()
+
+    def sync_penalized_speed(self) -> None:
+        """把错一罚五开关同步进当前会话（开关切换时立即生效）。"""
+        sync = getattr(self._typing_service, "sync_penalized_speed", None)
+        if sync is not None:
+            sync()
+        self._emit_typing_signals()
+
+    @property
+    def chord_mode_enabled(self) -> bool:
+        """当前是否开启和弦模式（实时读取配置，未注入配置时视为关闭）。"""
+        if self._runtime_config is None:
+            return False
+        return bool(self._runtime_config.typing.chord_mode_enabled)
 
     def _reset_signal_cache(self) -> None:
         """同步 backspace/correction 缓存，避免 clear() 后重复发射信号。"""
@@ -157,6 +213,13 @@ class TypingAdapter(QObject):
         ):
             self._typing_service.stop()
             self._second_timer.stop()
+            # stop() 已按单调时钟结算最终用时；补发时间信号，让上方实时
+            # 用时刷新到最终值，与随后写入历史记录的快照值一致（ADR-144，
+            # 否则完成瞬间上下两处对不上，分片模式每片重现）。
+            self.totalTimeChanged.emit()
+            self.typeSpeedChanged.emit()
+            self.keyStrokeChanged.emit()
+            self.keyAccuracyChanged.emit()
             self._set_paused(False)
             changed = self._typing_service.set_read_only(True)
             if changed:
@@ -164,9 +227,7 @@ class TypingAdapter(QObject):
             # 捕获慢字和峰值（必须在 flush_char_stats 之前，否则 _dirty 被清空）
             ts = self._typing_service
             ts.update_peaks()
-            ts.score_data.peak_speed = ts.peak_speed
-            ts.score_data.peak_key_stroke = ts.peak_key_stroke
-            ts.score_data.peak_code_length = ts.peak_code_length
+            ts.snapshot_peaks()
             ts.capture_slow_chars()
 
             self._typing_service.flush_char_stats()
@@ -174,26 +235,17 @@ class TypingAdapter(QObject):
             # 分片模式：在任何清理之前捕获 score_data 快照
             if self._slice_index is not None:
                 s = self._typing_service.score_data
-                self._last_slice_stats = {
-                    "speed": s.speed,
-                    "keyStroke": s.keyStroke,
-                    "codeLength": s.codeLength,
-                    "accuracy": s.accuracy,
-                    "keyAccuracy": s.keyAccuracy,
-                    "effectiveSpeed": s.effectiveSpeed,
-                    "wrong_char_count": s.wrong_char_count,
-                    "backspace_count": s.backspace_count,
-                    "correction_count": s.correction_count,
-                    "char_count": s.char_count,
-                    "key_stroke_count": s.key_stroke_count,
-                    "time": s.time,
-                    "peakSpeed": self._typing_service.peak_speed,
-                    "peakKeyStroke": self._typing_service.peak_key_stroke,
-                    "peakCodeLength": self._typing_service.peak_code_length
-                    if self._typing_service.peak_code_length != float("inf")
-                    else 0.0,
-                    "slowChars": s.slow_chars,
-                }
+                self._last_slice_stats = build_slice_stats(
+                    MetricContext(
+                        stat=s,
+                        peaks=PeakValues(
+                            speed=self._typing_service.peak_speed,
+                            key_stroke=self._typing_service.peak_key_stroke,
+                            code_length=self._typing_service.peak_code_length,
+                        ),
+                    ),
+                    slow_chars=s.slow_chars,
+                )
 
             # 通知状态机完成当前会话
             if self._session_context:
@@ -265,6 +317,10 @@ class TypingAdapter(QObject):
             if self._is_paused and not self._second_timer.isActive():
                 self._second_timer.start()
                 self._set_paused(False)
+            # 和弦模式：物理按键不在此处计数，正向逻辑击键由文本提交统一统计
+            # （避免 Wayland/macOS 全局监听器对和弦内每个物理键重复累加）。
+            if self.chord_mode_enabled:
+                return
             self._typing_service.accumulate_key()
             self._typing_service.update_peaks()
             self.keyStrokeChanged.emit()
@@ -274,6 +330,10 @@ class TypingAdapter(QObject):
     def handleBackspace(self) -> None:
         if self._typing_service.state.is_started:
             self._typing_service.accumulate_backspace()
+            # 和弦模式：退格作为一次独立逻辑击键（普通模式已由 handlePressed
+            # 计入，和弦模式下 handlePressed 被抑制，故在此补计一次）。
+            if self.chord_mode_enabled:
+                self._typing_service.accumulate_logical_key()
             self.backspaceChanged.emit()
             self.keyStrokeChanged.emit()
             self.keyAccuracyChanged.emit()
@@ -302,33 +362,38 @@ class TypingAdapter(QObject):
             if not self._second_timer.isActive():
                 self._second_timer.start()
             self._set_paused(False)
+        codepoint_grow_length = self._codepoint_delta_from_utf16_delta(s, grow_length)
         char_updates, is_completed = self._typing_service.handle_committed_text(
-            s, grow_length
+            s, codepoint_grow_length
         )
+
+        # 和弦模式：按本次实际提交的字符数计逻辑击键（和弦内多余物理按键
+        # 不重复累加）；删除/退格路径由 handleBackspace 单独计一次，避免
+        # 重复计数。计码点数而非 UTF-16 长度，与 char_count 口径一致。
+        if self.chord_mode_enabled and codepoint_grow_length > 0:
+            self._typing_service.accumulate_logical_key(codepoint_grow_length)
 
         if self._cursor and char_updates:
             self._cursor.beginEditBlock()
             try:
-                if grow_length > 0:
+                if codepoint_grow_length > 0:
                     # 新增字符：着色
                     for pos, char, is_error in char_updates:
                         if char:
-                            self._color_text(
+                            self._color_char_at(
                                 pos,
-                                1,
                                 self._correct_fmt if not is_error else self._error_fmt,
                             )
                 else:
                     # 删除/替换：着色
                     for pos, char, is_error in char_updates:
                         if char:
-                            self._color_text(
+                            self._color_char_at(
                                 pos,
-                                1,
                                 self._correct_fmt if not is_error else self._error_fmt,
                             )
                         else:
-                            self._color_text(pos, 1, self._no_fmt)
+                            self._color_char_at(pos, self._no_fmt)
             finally:
                 self._cursor.endEditBlock()
 
@@ -355,7 +420,7 @@ class TypingAdapter(QObject):
         self._typing_service.set_plain_doc(plain_doc)
         self._typing_service.clear()
         self._reset_signal_cache()
-        self._typing_service.state.is_started = False
+        self._typing_service.stop()
         self._set_paused(False)
         self._emit_typing_signals()
         changed = self._typing_service.set_read_only(False)
@@ -537,6 +602,21 @@ class TypingAdapter(QObject):
 
     def copy_score_message(self) -> None:
         self._score_gateway.copy_score_to_clipboard(self._typing_service.score_data)
+
+    def get_score_text_options(self) -> list[dict[str, str]]:
+        return self._score_gateway.get_score_text_options()
+
+    def is_score_text_item_enabled(self, key: str) -> bool:
+        return self._score_gateway.is_score_text_item_enabled(key)
+
+    def set_score_text_item_enabled(self, key: str, enabled: bool) -> None:
+        self._score_gateway.set_score_text_item_enabled(key, enabled)
+
+    def get_score_text_slow_chars_limit(self) -> int:
+        return self._score_gateway.slow_chars_limit
+
+    def set_score_text_slow_chars_limit(self, limit: int) -> None:
+        self._score_gateway.update_score_text_config(slow_chars_limit=limit)
 
     def set_slice_index(self, idx: int | None) -> None:
         """设置载文模式的片索引（None = 非分片模式）。"""

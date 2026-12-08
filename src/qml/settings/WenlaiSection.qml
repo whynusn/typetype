@@ -1,18 +1,27 @@
 import QtQuick 2.15
+import QtQuick.Controls 2.15 as QQC
 import QtQuick.Layouts 1.15
 import RinUI
 import "../components"
 
 // 晴发文设置区块：服务地址与登录、载文参数（字数/难度/分类/换段模式/精确长度），
-// 以及登录对话框与手动换段说明对话框。syncingWenlaiControls 锁 + syncXxxModel
+// 以及登录对话框。syncingWenlaiControls 锁 + syncXxxModel
 // 填充 + 选中回写模式自洽于本组件，主页不含任何晴发文状态。
+// S32（ADR-447）：手动换段说明弹窗已删——换段快捷键改由打字页分段导航
+// 按钮后缀（上一段[C^O] / 随机段[C^R] / 下一段[C^P]）表达，开关本身
+// 即当前模式；切到手动不再弹窗。
 ColumnLayout {
     spacing: 4
 
     property int selectedWenlaiDifficultyLevel: appBridge ? appBridge.wenlaiDifficultyLevel : 0
     property string selectedWenlaiCategory: appBridge ? appBridge.wenlaiCategory : ""
-    property string lastWenlaiSegmentMode: appBridge ? appBridge.wenlaiSegmentMode : "manual"
     property bool syncingWenlaiControls: false
+    // ADR-633：难度/分类刷新失败的卡下错误行（分开记，成功只清自己那路；
+    // 此前失败串到载文错误、设置页下拉只剩占位项与未加载同貌）。
+    property string wenlaiDifficultiesErrorText: ""
+    property string wenlaiCategoriesErrorText: ""
+    // ADR-637：设置/退出写失败错误行（成功回写时清；失败在回滚之后到）。
+    property string wenlaiSettingsErrorText: ""
 
     ListModel {
         id: wenlaiDifficultyModel
@@ -156,7 +165,6 @@ ColumnLayout {
         Layout.fillWidth: true
         title: qsTr("晴发文载文")
         icon.name: "ic_fluent_document_text_20_regular"
-        description: qsTr("字数、难度、分类和换段模式")
 
         RowLayout {
             spacing: 8
@@ -202,17 +210,11 @@ ColumnLayout {
 
             Switch {
                 id: wenlaiAutoSegmentSwitch
+                // ADR-450（R4 第三遍，I17b）：开关标签收进 Accessible.name——
+                // 键盘 Tab 到开关时读屏/探针能拿到标签；视觉零变化，不补文字。
+                Accessible.name: qsTr("自动换段")
                 checked: appBridge ? appBridge.wenlaiSegmentMode === "auto" : false
-                onCheckedChanged: {
-                    var nextMode = checked ? "auto" : "manual"
-                    if (!syncingWenlaiControls && nextMode === "manual" && lastWenlaiSegmentMode !== "manual") {
-                        wenlaiManualModeDialog.open()
-                    }
-                    applyWenlaiConfig()
-                    if (!syncingWenlaiControls) {
-                        lastWenlaiSegmentMode = nextMode
-                    }
-                }
+                onCheckedChanged: applyWenlaiConfig()
             }
 
             Text {
@@ -222,59 +224,124 @@ ColumnLayout {
 
             Switch {
                 id: wenlaiStrictLengthSwitch
+                // ADR-450（R4 第三遍，I17b）：同上，标签进 Accessible.name。
+                Accessible.name: qsTr("精确")
                 checked: appBridge ? appBridge.wenlaiStrictLength : false
                 onCheckedChanged: applyWenlaiConfig()
             }
         }
     }
 
-    Dialog {
-        id: wenlaiManualModeDialog
-        title: qsTr("晴发文换段模式")
-        modal: true
-        standardButtons: Dialog.Ok
+    Text {
+        id: wenlaiOptionsErrorText
+        objectName: "wenlaiOptionsErrorText"
+        Layout.fillWidth: true
+        visible: text.length > 0
+        text: wenlaiDifficultiesErrorText && wenlaiCategoriesErrorText
+            ? wenlaiDifficultiesErrorText + "\n" + wenlaiCategoriesErrorText
+            : (wenlaiDifficultiesErrorText || wenlaiCategoriesErrorText)
+        color: Theme.currentTheme.colors.systemCriticalColor
+        typography: Typography.Caption
+        wrapMode: Text.WordWrap
+    }
 
-        Text {
-            width: 300
-            text: qsTr("手动换段模式：\n\n打完后不会自动发下一段\n需要按 Ctrl+P 发下一段\n或按 Ctrl+O 发上一段\n按 Ctrl+R 继续随机一段")
-            wrapMode: Text.WordWrap
-            lineHeight: 1.15
-        }
+    Text {
+        objectName: "wenlaiSettingsErrorText"
+        Layout.fillWidth: true
+        visible: text.length > 0
+        text: wenlaiSettingsErrorText
+        color: Theme.currentTheme.colors.systemCriticalColor
+        typography: Typography.Caption
+        wrapMode: Text.WordWrap
     }
 
     Dialog {
         id: wenlaiLoginDialog
+        objectName: "wenlaiLoginDialog"
         title: qsTr("晴发文登录")
         modal: true
+        // ADR-450（R4 第三遍，I6b）：登录进行中标志——驱动按钮禁用 +
+        // 行内转圈，回包两路清（成功关窗 / 失败回焦点，见 Connections）。
+        property bool _loggingIn: false
+        // HCI H9（ADR-433）：打开即获焦点——键盘用户不用先点框内控件
+        // 就能 Tab 进对话框、Esc 关对话框（见下 closePolicy；ADR-448 补三件套）。
+        focus: true
+        // HCI H9（ADR-433）：RinUI Dialog 默认 closePolicy 是 NoAutoClose，
+        // Esc 不关窗；Dialog 是 Popup 不是 Item，不能直接挂 Keys；
+        // Esc 只靠 closePolicy + 内容根的 Keys 兜底。
+        closePolicy: QQC.Popup.CloseOnEscape
 
+        // ADR-450（R4 第三遍，I6a）：登录提交唯一入口——「登录」按钮
+        // 与密码框 Enter 共用；空字段报错并把焦点送回对应输入框。
+        function _submitWenlaiLogin() {
+            if (wenlaiLoginDialog._loggingIn)
+                return
+            var username = wenlaiUsernameField.text.trim()
+            var password = wenlaiPasswordField.text
+            if (!username) {
+                wenlaiLoginErrorText.text = qsTr("请输入用户名和密码")
+                wenlaiLoginErrorText.visible = true
+                wenlaiUsernameField.forceActiveFocus()
+                return
+            }
+            if (!password) {
+                wenlaiLoginErrorText.text = qsTr("请输入用户名和密码")
+                wenlaiLoginErrorText.visible = true
+                wenlaiPasswordField.forceActiveFocus()
+                return
+            }
+            wenlaiLoginErrorText.visible = false
+            wenlaiLoginDialog._loggingIn = true
+            wenlaiLoginButton.enabled = false
+            appBridge.loginWenlai(username, password)
+        }
+
+        // ADR-448（R4 第三遍，I1）：打开即把焦点给用户名输入框。
+        onOpened: wenlaiUsernameField.forceActiveFocus()
         ColumnLayout {
             width: 300
             spacing: 12
+            // ADR-448（R4 第三遍，I1）：Esc 关窗兜底——closePolicy 只在
+            // 对话框本身获焦时生效；框内控件获焦时按 Esc，事件经冒泡到达
+            // 内容根（Item，可挂 Keys），在这里关窗（H9 同款）。
+            Keys.onEscapePressed: function(event) { wenlaiLoginDialog.close(); event.accepted = true }
 
             TextField {
                 id: wenlaiUsernameField
+                objectName: "wenlaiUsernameField"
                 placeholderText: qsTr("用户名")
                 Layout.fillWidth: true
+                // ADR-450（R4 第三遍，I6a）：用户名框 Enter 进密码框，
+                // 与同文件 wenlaiBaseUrlField / wenlaiLengthField 的
+                // onAccepted 惯例一致（此前两框漏网）。
+                onAccepted: wenlaiPasswordField.forceActiveFocus()
             }
 
             TextField {
                 id: wenlaiPasswordField
+                objectName: "wenlaiPasswordField"
                 placeholderText: qsTr("密码")
                 echoMode: TextInput.Password
                 Layout.fillWidth: true
+                // ADR-450（R4 第三遍，I6a）：密码框 Enter 即提交登录，
+                // 与「登录」按钮同入口，不必 Tab 到按钮。
+                onAccepted: wenlaiLoginDialog._submitWenlaiLogin()
             }
 
-            Text {
+            // ADR-450（R4 第三遍，I17a）：注册链接改用可聚焦的
+            // Hyperlink（flat Button）——此前是不可聚焦的 Text 内嵌
+            // onLinkActivated，键盘用户够不到这个唯一注册入口。
+            // Button 文本居中，与旧居中 Text 视觉一致。
+            Hyperlink {
+                objectName: "wenlaiRegisterLink"
                 Layout.fillWidth: true
-                horizontalAlignment: Qt.AlignCenter
-                typography: Typography.Body
-                color: Theme.currentTheme ? Theme.currentTheme.colors.textColor : "#666"
-                text: qsTr("没有账号？请先在<a href='https://github.com/a810439322/TypeSunny'>「晴跟打」</a>注册")
-                onLinkActivated: function(link) { Qt.openUrlExternally(link) }
+                text: qsTr("没有账号？请先在「晴跟打」注册")
+                url: "https://github.com/a810439322/TypeSunny"
             }
 
             Text {
                 id: wenlaiLoginErrorText
+                objectName: "wenlaiLoginErrorText"
                 visible: false
                 color: Theme.currentTheme.colors.systemCriticalColor
                 typography: Typography.Caption
@@ -292,23 +359,28 @@ ColumnLayout {
                     onClicked: wenlaiLoginDialog.close()
                 }
 
+                // ADR-450（R4 第三遍，I6b）：登录进行中的转圈——占位固定
+                // 20 px，出现/消失不推挤两边按钮（ADR-439 C 同款）。
+                Item {
+                    Layout.preferredWidth: 20
+                    Layout.preferredHeight: 20
+
+                    BusyIndicator {
+                        anchors.centerIn: parent
+                        width: 16
+                        height: 16
+                        running: wenlaiLoginDialog._loggingIn
+                        visible: running
+                    }
+                }
+
                 Button {
                     id: wenlaiLoginButton
+                    objectName: "wenlaiLoginButton"
                     text: qsTr("登录")
                     highlighted: true
                     Layout.fillWidth: true
-                    onClicked: {
-                        var username = wenlaiUsernameField.text.trim()
-                        var password = wenlaiPasswordField.text
-                        if (!username || !password) {
-                            wenlaiLoginErrorText.text = qsTr("请输入用户名和密码")
-                            wenlaiLoginErrorText.visible = true
-                            return
-                        }
-                        wenlaiLoginErrorText.visible = false
-                        wenlaiLoginButton.enabled = false
-                        appBridge.loginWenlai(username, password)
-                    }
+                    onClicked: wenlaiLoginDialog._submitWenlaiLogin()
                 }
             }
         }
@@ -319,31 +391,57 @@ ColumnLayout {
         enabled: appBridge !== null
 
         function onWenlaiLoginResult(success, message) {
+            // ADR-450（R4 第三遍，I6b/c）：回包两路清进行中标志；失败时
+            // 焦点回用户名输入框（成功关窗走 Qt 焦点恢复）。
+            wenlaiLoginDialog._loggingIn = false
             wenlaiLoginButton.enabled = true
             if (success) {
                 wenlaiLoginDialog.close()
             } else {
-                wenlaiLoginErrorText.text = message
+                // ADR-633：空文案兜底，防失败只剩空白行（ADR-630 同款）。
+                wenlaiLoginErrorText.text = message ? message : qsTr("晴发文登录失败")
                 wenlaiLoginErrorText.visible = true
+                wenlaiUsernameField.forceActiveFocus()
             }
         }
 
         function onWenlaiDifficultiesLoaded(items) {
+            wenlaiDifficultiesErrorText = ""
             syncWenlaiDifficultyModel(items)
         }
 
         function onWenlaiCategoriesLoaded(items) {
+            wenlaiCategoriesErrorText = ""
             syncWenlaiCategoryModel(items)
         }
 
+        function onWenlaiOptionsLoadFailed(kind, message) {
+            var text = message ? message
+                : (kind === "categories" ? qsTr("晴发文分类加载失败")
+                                         : qsTr("晴发文难度加载失败"))
+            if (kind === "categories")
+                wenlaiCategoriesErrorText = text
+            else
+                wenlaiDifficultiesErrorText = text
+        }
+
+        function onWenlaiSettingsChangeFailed(message) {
+            wenlaiSettingsErrorText = message && message.length > 0
+                ? message : qsTr("晴发文设置保存失败")
+        }
+
+        function onWenlaiLoginStateChanged() {
+            wenlaiSettingsErrorText = ""
+        }
+
         function onWenlaiConfigChanged() {
+            wenlaiSettingsErrorText = ""
             syncingWenlaiControls = true
             wenlaiBaseUrlField.text = appBridge.wenlaiBaseUrl
             wenlaiLengthField.text = appBridge.wenlaiLength > 0 ? String(appBridge.wenlaiLength) : ""
             selectedWenlaiDifficultyLevel = appBridge.wenlaiDifficultyLevel
             selectedWenlaiCategory = appBridge.wenlaiCategory
             wenlaiAutoSegmentSwitch.checked = appBridge.wenlaiSegmentMode === "auto"
-            lastWenlaiSegmentMode = appBridge.wenlaiSegmentMode
             wenlaiStrictLengthSwitch.checked = appBridge.wenlaiStrictLength
             syncingWenlaiControls = false
         }

@@ -13,16 +13,25 @@ InstantSourcePanel {
 
     icon: "ic_fluent_book_20_regular"
     title: qsTr("晴发文")
-    description: qsTr("每次从晴发文随机获取一篇文章，分段连载，即点即打。")
     loading: appBridge ? appBridge.wenlaiLoading : false
     actionText: qsTr("随机一篇")
     actionEnabled: !!appBridge
 
     // ---- 登录状态行 ----
+    // ADR-456（R2，M4b）：「未登录（部分书库受限）」缩为「未登录」，
+    // 受限由锁形图标表达（未登录才出现）；「去登录」按钮不变。
     RowLayout {
         Layout.fillWidth: true
         Layout.preferredHeight: 32
         spacing: 8
+
+        IconWidget {
+            Layout.preferredWidth: 16
+            Layout.preferredHeight: 16
+            icon: "ic_fluent_lock_closed_20_regular"
+            color: Theme.currentTheme.colors.textSecondaryColor
+            visible: !(appBridge && appBridge.wenlaiLoggedIn)
+        }
 
         Text {
             Layout.fillWidth: true
@@ -30,7 +39,7 @@ InstantSourcePanel {
             color: Theme.currentTheme.colors.textColor
             text: (appBridge && appBridge.wenlaiLoggedIn)
                   ? qsTr("已登录：%1").arg(appBridge.wenlaiCurrentUser)
-                  : qsTr("未登录（部分书库受限）")
+                  : qsTr("未登录")
             elide: Text.ElideRight
         }
 

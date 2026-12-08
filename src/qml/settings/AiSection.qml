@@ -9,6 +9,8 @@ ColumnLayout {
     spacing: 4
 
     property bool syncingAiControls: false
+    // ADR-637：配置写失败错误行（成功回写时清；失败信号在回滚之后到）。
+    property string _aiConfigErrorText: ""
 
     function applyAiConfig() {
         if (!appBridge || syncingAiControls)
@@ -46,23 +48,29 @@ ColumnLayout {
         Layout.fillWidth: true
         title: qsTr("AI 服务配置")
         icon.name: "ic_fluent_lightbulb_20_regular"
-        description: qsTr("API 地址、模型和请求格式")
 
         RowLayout {
             spacing: 8
 
             TextField {
                 id: aiBaseUrlField
+                objectName: "aiBaseUrlField"
                 implicitWidth: 220
                 text: appBridge ? appBridge.aiBaseUrl : ""
                 placeholderText: qsTr("API Base URL")
+                // ADR-450（R4 第三遍，I16）：Enter 即应用，与同文件
+                // aiMaxCharsField 的 onAccepted 惯例一致（此前漏网）。
+                onAccepted: applyAiConfig()
             }
 
             TextField {
                 id: aiModelField
+                objectName: "aiModelField"
                 implicitWidth: 140
                 text: appBridge ? appBridge.aiModel : ""
                 placeholderText: qsTr("模型名称")
+                // ADR-450（R4 第三遍，I16）：同上。
+                onAccepted: applyAiConfig()
             }
 
             ComboBox {
@@ -102,7 +110,6 @@ ColumnLayout {
             TextField {
                 id: aiApiKeyField
                 implicitWidth: 300
-                placeholderText: qsTr("输入 API Key")
                 echoMode: TextInput.Password
             }
 
@@ -137,7 +144,6 @@ ColumnLayout {
         Layout.fillWidth: true
         title: qsTr("生成参数")
         icon.name: "ic_fluent_options_20_regular"
-        description: qsTr("生成文本的目标字数")
 
         RowLayout {
             spacing: 8
@@ -161,11 +167,27 @@ ColumnLayout {
         }
     }
 
+    Text {
+        objectName: "aiConfigErrorText"
+        Layout.fillWidth: true
+        visible: text.length > 0
+        text: _aiConfigErrorText
+        color: Theme.currentTheme.colors.systemCriticalColor
+        typography: Typography.Caption
+        wrapMode: Text.WordWrap
+    }
+
     Connections {
         target: appBridge
         enabled: appBridge !== null
 
+        function onAiConfigChangeFailed(message) {
+            _aiConfigErrorText = message && message.length > 0
+                ? message : qsTr("AI 设置保存失败")
+        }
+
         function onAiConfigChanged() {
+            _aiConfigErrorText = ""
             syncingAiControls = true
             aiBaseUrlField.text = appBridge.aiBaseUrl
             aiModelField.text = appBridge.aiModel

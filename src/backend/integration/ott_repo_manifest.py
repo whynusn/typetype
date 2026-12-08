@@ -13,7 +13,6 @@ refresh_ttl_seconds。后台刷新走 AsyncExecutor + threading.Lock 去重。
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import threading
@@ -21,328 +20,44 @@ import time
 from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 import httpx
 
-from cryptography.exceptions import InvalidSignature
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
-
 from ..config.runtime_config import RuntimeConfig, SourceRepoEntry
 from ..utils.logger import log_info, log_warning
-from .ott_normalization import local_path_from_file_uri, redact_url, to_jsdelivr_url
+from .ott_normalization import (
+    ipfs_gateway_urls,
+    ipfs_path_from_github_url,
+    local_path_from_file_uri,
+    redact_url,
+    to_jsdelivr_url,
+)
 
 if TYPE_CHECKING:
     from ..ports.async_executor import AsyncExecutor
     from .smart_router import SmartRouteSelector
 
 
-def repo_cache_key(url: str) -> str:
-    """派生 repo URL 对应的缓存文件名键。"""
-    digest = hashlib.sha256(url.encode("utf-8")).hexdigest()[:16]
-    return f"repo-{digest}"
+from ..ott_sdk.cache_expiry import is_cache_expired, manifest_expired
+from ..ott_sdk.manifest import (
+    _normalize_snapshot_hash,
+    manifest_hash,
+    repo_cache_key,
+    validate_repo_manifest,
+    verify_manifest_signature,
+)
+from ..ott_sdk.pinning import effective_manifest_url
+from ..ott_sdk.trust import decide_manifest_trust
 
-
-def manifest_hash(manifest: dict) -> str:
-    """manifest 的 sha256（canonical JSON），用作 TUF-lite snapshot 链参照。
-
-    canonical 形式与签名校验一致：sort_keys + ensure_ascii=False + compact
-    separators。链式设计（ADR-011 Phase 3.6）：下一版 manifest 的
-    ``snapshot_hash`` 必须等于当前已接受 manifest 的此 hash。
-    """
-    canonical = json.dumps(
-        manifest, sort_keys=True, ensure_ascii=False, separators=(",", ":")
-    )
-    return "sha256:" + hashlib.sha256(canonical.encode("utf-8")).hexdigest()
-
-
-def _normalize_snapshot_hash(value: str) -> str:
-    """归一化 snapshot_hash 用于比较：容忍可选 ``sha256:`` 前缀、大小写。
-
-    生产方与客户端前缀格式不一致时不应误判回滚，故比较前剥离前缀。
-    """
-    return value.removeprefix("sha256:").strip().lower()
-
-
-def _normalize_revocations(value: Any) -> list[dict]:
-    """归一化 revocations 列表（ADR-011 Phase 2.7）。
-
-    条目为 dict，可含 ``content_hash``（内容级撤销 → 本地屏蔽）与
-    ``pubkey``（key 级撤销 → 信任降级）字段；非法/空条目丢弃。
-    """
-    if not isinstance(value, list):
-        return []
-    result: list[dict] = []
-    for item in value:
-        if not isinstance(item, dict):
-            continue
-        entry: dict = {}
-        ch = item.get("content_hash")
-        if isinstance(ch, str) and ch.strip():
-            entry["content_hash"] = ch.strip()
-        pk = item.get("pubkey")
-        if isinstance(pk, str) and pk.strip():
-            entry["pubkey"] = pk.strip()
-        if entry:
-            result.append(entry)
-    return result
-
-
-def validate_repo_manifest(data: Any) -> dict | None:
-    """校验并归一化一份 Repo Manifest。
-
-    通过返回 dict（可能补全默认字段），失败返回 None。
-    校验规则遵循 repo-manifest-spec.md §Field rules。
-    """
-    if not isinstance(data, dict):
-        return None
-    for required in ("protocol", "version", "type", "repo_id", "name"):
-        if not isinstance(data.get(required), str) or not data[required].strip():
-            return None
-    if data["protocol"] != "ott-repo":
-        return None
-    if data["type"] not in ("repository", "directory"):
-        return None
-
-    mirrors = data.get("mirrors")
-    if not isinstance(mirrors, list) or not mirrors:
-        return None
-    normalized_mirrors = []
-    for m in mirrors:
-        if not isinstance(m, dict):
-            continue
-        m_url = m.get("url")
-        if not isinstance(m_url, str) or not m_url.strip():
-            continue
-        normalized_mirrors.append(
-            {
-                "url": m_url.strip().rstrip("/"),
-                "priority": int(m.get("priority", 1))
-                if str(m.get("priority", "1")).isdigit()
-                else 1,
-            }
-        )
-    if not normalized_mirrors:
-        return None
-
-    sources = data.get("sources")
-    if not isinstance(sources, list):
-        sources = []
-    normalized_sources = [_normalize_source(s) for s in sources if isinstance(s, dict)]
-    normalized_sources = [s for s in normalized_sources if s is not None]
-
-    trust = data.get("trust")
-    normalized_trust: dict = {}
-    if isinstance(trust, dict):
-        sig = trust.get("signature")
-        pubkey = trust.get("pubkey")
-        if isinstance(sig, str) and sig.strip():
-            normalized_trust["signature"] = sig.strip()
-        if isinstance(pubkey, str) and pubkey.strip():
-            normalized_trust["pubkey"] = pubkey.strip()
-        required = trust.get("required")
-        normalized_trust["required"] = bool(required)
-
-    requires = data.get("requires")
-    normalized_requires: dict = {}
-    if isinstance(requires, dict):
-        ott_core = requires.get("ott_core")
-        if isinstance(ott_core, str) and ott_core.strip():
-            normalized_requires["ott_core"] = ott_core.strip()
-        feats = requires.get("client_features")
-        if isinstance(feats, list):
-            normalized_requires["client_features"] = [
-                f for f in feats if isinstance(f, str)
-            ]
-
-    return {
-        "protocol": "ott-repo",
-        "version": str(data["version"]),
-        "type": data["type"],
-        "repo_id": str(data["repo_id"]).strip(),
-        "name": str(data["name"]).strip(),
-        "description": str(data.get("description") or ""),
-        "maintainer": _normalize_maintainer(data.get("maintainer")),
-        "license": str(data.get("license") or ""),
-        "updated_at": str(data.get("updated_at") or ""),
-        # 可选：该订阅源声明的文本条目上限（缺失/非正 = 0 = 无上限）
-        "max_entries": (
-            int(data["max_entries"])
-            if isinstance(data.get("max_entries"), int) and data["max_entries"] > 0
-            else 0
-        ),
-        "mirrors": normalized_mirrors,
-        "trust": normalized_trust,
-        "requires": normalized_requires,
-        "sources": normalized_sources,
-        # ADR-011 Phase 2.7/3.6：TUF-lite 与撤销字段（可选，缺失即旧行为）
-        "revocations": _normalize_revocations(data.get("revocations")),
-        "expires_at": str(data.get("expires_at") or ""),
-        "snapshot_hash": str(data.get("snapshot_hash") or ""),
-    }
-
-
-def _normalize_maintainer(value: Any) -> dict:
-    if not isinstance(value, dict):
-        return {}
-    name = value.get("name")
-    homepage = value.get("homepage")
-    result = {}
-    if isinstance(name, str) and name.strip():
-        result["name"] = name.strip()
-    if isinstance(homepage, str) and homepage.strip():
-        result["homepage"] = homepage.strip()
-    return result
-
-
-def _normalize_script_permissions(value: Any) -> dict:
-    """归一化脚本源 permissions：仅保留 network/secrets 的非空字符串列表。"""
-    if not isinstance(value, dict):
-        return {}
-    result: dict = {}
-    network = value.get("network")
-    if isinstance(network, list):
-        result["network"] = [h for h in network if isinstance(h, str) and h.strip()]
-    secrets = value.get("secrets")
-    if isinstance(secrets, list):
-        result["secrets"] = [s for s in secrets if isinstance(s, str) and s.strip()]
-    return result
-
-
-def _normalize_script_rights(value: Any) -> dict:
-    """归一化脚本源 rights：仅保留正整数 min_api_level。"""
-    if not isinstance(value, dict):
-        return {}
-    result: dict = {}
-    level = value.get("min_api_level")
-    if isinstance(level, int) and not isinstance(level, bool) and level > 0:
-        result["min_api_level"] = level
-    return result
-
-
-def _normalize_source(source: dict) -> dict | None:
-    """归一化 manifest 中的一条 source 条目。"""
-    kind = source.get("type")
-    if kind not in (
-        "ott-instance",
-        "ott-rule",
-        "ott-bridge",
-        "ott-script",
-        "repository-ref",
-    ):
-        return None
-
-    if kind == "repository-ref":
-        url = source.get("url")
-        if not isinstance(url, str) or not url.strip():
-            return None
-        return {
-            "type": kind,
-            "url": url.strip().rstrip("/"),
-            "label": str(source.get("label") or ""),
-            "tags": _normalize_tags(source.get("tags")),
-        }
-
-    if kind == "ott-script":
-        url = source.get("url")
-        if not isinstance(url, str) or not url.strip():
-            return None
-        checksum = source.get("checksum")
-        return {
-            "type": kind,
-            "url": url.strip(),
-            "label": str(source.get("label") or ""),
-            "checksum": str(checksum) if isinstance(checksum, str) else "",
-            "tags": _normalize_tags(source.get("tags")),
-            "default_enabled": bool(source.get("default_enabled", True)),
-            # ADR-011 Phase 2.2/2.6：脚本源权限与 API level（运行时强制）
-            "permissions": _normalize_script_permissions(source.get("permissions")),
-            "rights": _normalize_script_rights(source.get("rights")),
-        }
-
-    if kind == "ott-instance":
-        authority = source.get("authority")
-        if not isinstance(authority, str) or not authority.strip():
-            return None
-        endpoints = source.get("endpoints")
-        norm_endpoints = _normalize_endpoints(endpoints)
-        if not norm_endpoints:
-            # 无有效端点时，用 source 内声明的 mirrors 不可用；标记空
-            return None
-        return {
-            "type": kind,
-            "authority": authority.strip(),
-            "label": str(source.get("label") or authority),
-            "endpoints": norm_endpoints,
-            "tags": _normalize_tags(source.get("tags")),
-            "default_enabled": bool(source.get("default_enabled", True)),
-        }
-
-    if kind == "ott-rule":
-        rule_id = source.get("rule_id")
-        if not isinstance(rule_id, str) or not rule_id.strip():
-            return None
-        return {
-            "type": kind,
-            "rule_id": rule_id.strip(),
-            "label": str(source.get("label") or rule_id),
-            "rule": source.get("rule") if isinstance(source.get("rule"), dict) else {},
-            "tags": _normalize_tags(source.get("tags")),
-            "default_enabled": bool(source.get("default_enabled", True)),
-        }
-
-    if kind == "ott-bridge":
-        bridge_kind = source.get("bridge_kind")
-        if not isinstance(bridge_kind, str) or not bridge_kind.strip():
-            return None
-        endpoint = source.get("endpoint")
-        if not isinstance(endpoint, str) or not endpoint.strip():
-            return None
-        return {
-            "type": kind,
-            "bridge_kind": bridge_kind.strip(),
-            "endpoint": endpoint.strip().rstrip("/"),
-            "label": str(source.get("label") or bridge_kind),
-            "requires_credentials": bool(source.get("requires_credentials", False)),
-            "tags": _normalize_tags(source.get("tags")),
-            "default_enabled": bool(source.get("default_enabled", True)),
-        }
-
-    return None
-
-
-def _normalize_endpoints(endpoints: Any) -> list[dict]:
-    if not isinstance(endpoints, list):
-        return []
-    result = []
-    for ep in endpoints:
-        if not isinstance(ep, dict):
-            continue
-        url = ep.get("url")
-        if not isinstance(url, str) or not url.strip():
-            continue
-        profile = ep.get("profile")
-        if profile not in ("static", "service"):
-            profile = "static"
-        priority_raw = ep.get("priority", 1)
-        try:
-            priority = int(priority_raw)
-        except (TypeError, ValueError):
-            priority = 1
-        result.append(
-            {
-                "url": url.strip().rstrip("/"),
-                "profile": profile,
-                "priority": max(1, priority),
-            }
-        )
-    return sorted(result, key=lambda e: e["priority"])
-
-
-def _normalize_tags(tags: Any) -> list[str]:
-    if not isinstance(tags, list):
-        return []
-    return [str(t) for t in tags if isinstance(t, str) and str(t).strip()]
+__all__ = [
+    "RepoManifestCache",
+    "_normalize_snapshot_hash",
+    "manifest_hash",
+    "repo_cache_key",
+    "validate_repo_manifest",
+    "verify_manifest_signature",
+]
 
 
 class RepoManifestCache:
@@ -370,10 +85,15 @@ class RepoManifestCache:
         self._refresh_locks_lock = threading.Lock()
 
     def get_manifest(self, repo: SourceRepoEntry) -> dict | None:
-        """获取 manifest：fresh 命中直接返回；stale 命中返回缓存并触发后台刷新。"""
+        """获取 manifest：fresh 命中直接返回；stale 命中返回缓存并触发后台刷新。
+
+        D2 钉扎（ADR-416）：拉取地址与缓存键均按钉扎后的 effective URL
+        派生——同一订阅的不同钉扎各占一个缓存槽，互不污染；钉扎的
+        回滚参照只看本钉扎槽的缓存（见 _snapshot_reference_hash）。
+        """
         if not repo.url:
             return None
-        cache_key = repo_cache_key(repo.url)
+        cache_key = repo_cache_key(self._effective_url(repo))
         cached = self._read_validated_cache(cache_key)
         if cached is not None:
             # TTL 过期或 manifest 自身 expires_at 过期（TUF-lite）都算 stale：
@@ -400,8 +120,18 @@ class RepoManifestCache:
         """强制刷新 manifest（忽略缓存）。"""
         if not repo.url:
             return None
-        cache_key = repo_cache_key(repo.url)
+        cache_key = repo_cache_key(self._effective_url(repo))
         return self._fetch_and_cache(cache_key, repo)
+
+    @staticmethod
+    def _effective_url(repo: SourceRepoEntry) -> str:
+        """订阅实际拉取的 manifest URL（钉扎后地址，否则原地址）。"""
+        return effective_manifest_url(repo.url, repo.pinned_ref)
+
+    @staticmethod
+    def _effective_etag(repo: SourceRepoEntry) -> str:
+        """条件请求用的 etag：钉扎时 etag 属于旧地址的响应，不得复用。"""
+        return "" if repo.pinned_ref else repo.etag
 
     def _fetch_and_cache(self, cache_key: str, repo: SourceRepoEntry) -> dict | None:
         data, etag = self._fetch_manifest_with_mirrors(repo, cache_key)
@@ -459,9 +189,11 @@ class RepoManifestCache:
                 f"{redact_url(repo.url)}"
             )
             return False, self._read_validated_cache(cache_key)
-        # 接受：缓存网络原始内容（字节口径与生产方一致），推进链参照
+        # 接受：缓存网络原始内容（字节口径与生产方一致），推进链参照。
+        # D2 钉扎：钉扎槽的 etag / 快照参照属于钉扎地址，不写入订阅的
+        # 全局字段（否则解钉后 etag 误发给原地址、快照链串槽）。
         self._write_cache(cache_key, data)
-        if self._runtime_config is not None:
+        if self._runtime_config is not None and not repo.pinned_ref:
             self._runtime_config.update_source_repo_refresh(
                 repo.url,
                 etag=etag,
@@ -474,44 +206,96 @@ class RepoManifestCache:
     def _fetch_manifest_with_mirrors(
         self, repo: SourceRepoEntry, cache_key: str
     ) -> tuple[dict | None, str]:
+        effective_url = self._effective_url(repo)
+        effective_etag = self._effective_etag(repo)
         if self._router is not None:
             return self._fetch_manifest_routed(repo, cache_key)
-        data, etag = self._fetch_manifest(repo.url, cache_key, repo.etag)
+        data, etag = self._fetch_manifest(effective_url, cache_key, effective_etag)
         if data is not None:
             return data, etag
         cached = self._read_validated_cache(cache_key)
         if not cached:
             # 首次拉取失败（无缓存可镜像）：尝试 jsDelivr CDN 降级，
-            # 兜底 GitHub raw 直连超时（2026-08-13 实测）。
-            fallback = to_jsdelivr_url(repo.url)
+            # 兜底 GitHub raw 直连超时（2026-08-13 实测）。钉扎地址的
+            # jsDelivr 映射自带钉扎 ref（cdn.jsdelivr.net/gh/...@ref/...）。
+            fallback = to_jsdelivr_url(effective_url)
             if fallback:
-                data, etag = self._fetch_manifest(fallback, cache_key, repo.etag)
+                data, etag = self._fetch_manifest(fallback, cache_key, effective_etag)
                 if data is not None:
                     log_info(
                         f"[RepoManifest] 主地址失败，jsDelivr CDN 命中: "
                         f"{redact_url(fallback)}"
                     )
                     return data, etag
-            return None, ""
+            # ADR-464：首次拉取的最后降级——订阅携带的注册表 CID（订阅时
+            # 从注册表 hub 带进客户端；无 CID 时不碰网关）。仓内路径由
+            # effective URL 派生，网关永远在最后。
+            return self._try_ipfs_gateways(
+                repo, cache_key, effective_url, effective_etag, repo.ipfs_cid
+            )
         for mirror in cached.get("mirrors", []):
             if not isinstance(mirror, dict):
                 continue
             url = str(mirror.get("url") or "")
-            if not url.startswith(("http://", "https://")) or url == repo.url:
+            if (
+                not url.startswith(("http://", "https://"))
+                or url == repo.url
+                or url == effective_url
+            ):
                 continue
-            data, etag = self._fetch_manifest(url, cache_key, repo.etag)
+            data, etag = self._fetch_manifest(url, cache_key, effective_etag)
             if data is not None:
                 log_info(f"[RepoManifest] 主地址失败，镜像命中: {redact_url(url)}")
+                return data, etag
+        # ADR-463/464：IPFS 网关最后降级——CID 优先用已缓存 manifest 声明
+        # 的（最新鲜，与该 manifest 内容同一棵树）；manifest 未声明时退
+        # 到订阅携带的注册表 CID。仓内路径由 effective URL 派生。
+        cached_cid = (cached.get("ipfs_cid") or "") or repo.ipfs_cid
+        return self._try_ipfs_gateways(
+            repo, cache_key, effective_url, effective_etag, cached_cid
+        )
+
+    def _try_ipfs_gateways(
+        self,
+        repo: SourceRepoEntry,
+        cache_key: str,
+        effective_url: str,
+        effective_etag: str,
+        cid: str,
+    ) -> tuple[dict | None, str]:
+        """按网关顺序逐个尝试 IPFS 拉取（ADR-463/464 共用）。
+
+        ``cid`` 为空或仓内路径不可派生（非 GitHub 形 URL）时不发任何请求，
+        返回 ``(None, "")``。首个成功即止。
+        """
+        if not cid:
+            return None, ""
+        path = ipfs_path_from_github_url(effective_url)
+        if path is None:
+            return None, ""
+        for gateway_url in ipfs_gateway_urls(cid, path):
+            if gateway_url in (repo.url, effective_url):
+                continue
+            data, etag = self._fetch_manifest(gateway_url, cache_key, effective_etag)
+            if data is not None:
+                log_info(
+                    "[RepoManifest] 主地址失败，IPFS 网关命中: "
+                    f"{redact_url(gateway_url)}"
+                )
                 return data, etag
         return None, ""
 
     def _fetch_manifest_routed(
         self, repo: SourceRepoEntry, cache_key: str
     ) -> tuple[dict | None, str]:
-        """智能路由版 manifest 拉取：候选 = 原始 + jsDelivr + 已缓存镜像，
-        按实时延迟/连通性排序逐个尝试（记录回写统计）。file:// 直读本地。"""
+        """智能路由版 manifest 拉取：候选 = 原始 + jsDelivr + 已缓存镜像 +
+        IPFS 网关（已缓存 manifest 声明 ipfs_cid，或订阅携带的注册表 CID），
+        按实时延迟/连通性排序逐个尝试（记录回写统计）。file:// 直读本地。
+        钉扎时候选以钉扎后的 effective URL 派生。"""
         if repo.url.startswith("file://"):
             return self._fetch_manifest(repo.url, cache_key, repo.etag)
+        effective_url = self._effective_url(repo)
+        effective_etag = self._effective_etag(repo)
         cached = self._read_validated_cache(cache_key)
         mirrors: list[str] = []
         if cached:
@@ -521,15 +305,27 @@ class RepoManifestCache:
                 url = str(mirror.get("url") or "")
                 if url.startswith(("http://", "https://")) and url != repo.url:
                     mirrors.append(url)
-        candidates = self._router.ordered_candidates(repo.url, mirrors=mirrors or None)
+        candidates = self._router.ordered_candidates(
+            effective_url,
+            mirrors=mirrors or None,
+            # ADR-463/464：CID 优先用已缓存 manifest 声明的；首次拉取
+            # （尚无缓存）或 manifest 未声明时退到订阅携带的注册表 CID。
+            ipfs_cid=(cached.get("ipfs_cid") if cached else None)
+            or repo.ipfs_cid
+            or None,
+        )
         for url in candidates:
             t0 = time.monotonic()
-            data, etag = self._fetch_manifest(url, cache_key, repo.etag)
+            data, etag = self._fetch_manifest(url, cache_key, effective_etag)
             self._router.record(url, ok=data is not None, latency=time.monotonic() - t0)
             if data is not None:
                 log_info(
                     f"[RepoManifest] 智能路由命中: {redact_url(url)}"
-                    + (f"（主地址 {redact_url(repo.url)}）" if url != repo.url else "")
+                    + (
+                        f"（主地址 {redact_url(effective_url)}）"
+                        if url != effective_url
+                        else ""
+                    )
                 )
                 return data, etag
         return None, ""
@@ -693,25 +489,19 @@ class RepoManifestCache:
             mtime = path.stat().st_mtime
         except OSError:
             return True
-        return (time.time() - mtime) > ttl_seconds
+        # TTL 过期判定已抽至 ott_sdk.cache_expiry（Phase 3b-part48）：
+        # 本方法只剩缓存文件缺失 / stat 失败时视为过期的磁盘兜底。
+        return is_cache_expired(mtime, time.time(), ttl_seconds)
 
     @staticmethod
     def _manifest_expired(manifest: dict) -> bool:
         """TUF-lite（ADR-011 Phase 3.6）：manifest 自身 expires_at 是否已过。
 
-        语义：缺失 expires_at → 无过期（老 manifest 兼容）；ISO8601 解析失败
-        → 视为无过期（不崩溃、不硬失败）；无时区的时间按 UTC 解释。
+        判定已抽至 ott_sdk.cache_expiry.manifest_expired
+        （Phase 3b-part48）：缺失 → 无过期、解析失败 → 无过期、
+        无时区按 UTC 解释、恰到期不算过期；本方法只剩薄壳。
         """
-        raw = str(manifest.get("expires_at") or "").strip()
-        if not raw:
-            return False
-        try:
-            expires = datetime.fromisoformat(raw)
-        except ValueError:
-            return False
-        if expires.tzinfo is None:
-            expires = expires.replace(tzinfo=timezone.utc)
-        return datetime.now(timezone.utc) > expires
+        return manifest_expired(manifest, datetime.now(timezone.utc))
 
     def _check_snapshot_rollback(
         self, cache_key: str, repo: SourceRepoEntry, incoming: dict
@@ -737,7 +527,15 @@ class RepoManifestCache:
 
         优先 repo.last_snapshot_hash（持久化，跨缓存清空存活）；为空且缓存
         存在时从缓存回填计算（升级兼容：老缓存无该字段）。两者皆空 → 无参照。
+        D2 钉扎：钉扎槽的链参照只看本钉扎槽的缓存——全局
+        last_snapshot_hash 属于未钉扎地址，钉扎后沿用它会把“钉回旧
+        tag”误判为回滚；钉扎时 _accept_manifest 也不写该字段。
         """
+        if repo.pinned_ref:
+            cached = self._read_cache(cache_key)
+            if cached is not None:
+                return manifest_hash(cached)
+            return ""
         if repo.last_snapshot_hash:
             return repo.last_snapshot_hash
         cached = self._read_cache(cache_key)
@@ -770,8 +568,12 @@ class RepoManifestCache:
                 return True
         return False
 
-    def clear_cache(self, url: str | None = None) -> None:
-        """清除缓存。url 为 None 全部清除，否则只清除指定 repo。"""
+    def clear_cache(self, url: str | None = None, pinned_ref: str = "") -> None:
+        """清除缓存。url 为 None 全部清除，否则只清除指定 repo。
+
+        钉扎订阅的缓存键按钉扎后地址派生：传 pinned_ref 时连同钉扎槽
+        一并清除（删除订阅时 adapter 负责传入当前钉扎值）。
+        """
         import shutil
 
         try:
@@ -780,9 +582,13 @@ class RepoManifestCache:
                     shutil.rmtree(self._cache_dir)
                     self._cache_dir.mkdir(parents=True, exist_ok=True)
             else:
-                path = self.cache_path(repo_cache_key(url))
-                if path.exists():
-                    path.unlink()
+                keys = {repo_cache_key(url)}
+                if pinned_ref:
+                    keys.add(repo_cache_key(effective_manifest_url(url, pinned_ref)))
+                for key in keys:
+                    path = self.cache_path(key)
+                    if path.exists():
+                        path.unlink()
         except OSError:
             log_warning("[RepoManifest] 清除缓存失败")
 
@@ -809,85 +615,63 @@ class RepoManifestCache:
         signature = trust.get("signature", "")
         pubkey = trust.get("pubkey", "")
 
-        if not signature or not pubkey:
-            # 无签名信息 → 未验证
-            self._runtime_config.set_source_repo_trust(repo.url, "unverified")
-            return "unverified"
-
-        try:
-            valid = self._verify_ed25519_signature(manifest, pubkey, signature)
-        except Exception as e:
-            log_warning(f"[RepoManifest] 签名校验异常: {redact_url(repo.url)} — {e}")
-            self._runtime_config.set_source_repo_trust(repo.url, "failed")
-            return "failed"
-
-        if not valid:
-            self._runtime_config.set_source_repo_trust(repo.url, "failed")
-            return "failed"
-
+        # 转移决策委托 ott_sdk.trust（Phase 3b-part2）；本方法只剩
+        # 验签、撤销检查、持久化与日志薄壳，分支顺序与原实现一致。
+        has_signature = bool(signature and pubkey)
+        signature_valid = False
+        if has_signature:
+            try:
+                signature_valid = self._verify_ed25519_signature(
+                    manifest, pubkey, signature
+                )
+            except Exception as e:
+                log_warning(
+                    f"[RepoManifest] 签名校验异常: {redact_url(repo.url)} — {e}"
+                )
         # ADR-011 Phase 2.7：manifest 声明撤销自身公钥 → 信任降级 pending，
         # 用户重新确认/拒绝（决策 12）。签名仍须有效：撤销声明是已签名内容
         # 的一部分，防伪造降级攻击。固定公钥保留，仓库停发撤销声明后下一轮
-        # 刷新即恢复正常；key 实际轮换时走下方 pin 变更路径。
-        if self._manifest_revokes_pubkey(manifest, pubkey):
-            self._runtime_config.set_source_repo_trust(
-                repo.url, "pending", pinned_pubkey=pubkey
-            )
+        # 刷新即恢复正常；key 实际轮换时走 pin 变更路径。
+        pubkey_revoked = bool(
+            has_signature
+            and signature_valid
+            and self._manifest_revokes_pubkey(manifest, pubkey)
+        )
+        decision = decide_manifest_trust(
+            current_state=repo.trust_state,
+            pinned_pubkey=repo.pinned_pubkey,
+            has_signature=has_signature,
+            signature_valid=signature_valid,
+            pubkey=pubkey,
+            pubkey_revoked=pubkey_revoked,
+        )
+        if decision.changed:
+            # 固定公钥变化时才传 pinned_pubkey（无签名/失败/已验证时
+            # 原实现不传 pin，固定值原样保留）；pending 粘性时
+            # changed=False，本分支不执行、不写盘。
+            if decision.next_pinned_pubkey != repo.pinned_pubkey:
+                self._runtime_config.set_source_repo_trust(
+                    repo.url,
+                    decision.next_state,
+                    pinned_pubkey=decision.next_pinned_pubkey,
+                )
+            else:
+                self._runtime_config.set_source_repo_trust(
+                    repo.url, decision.next_state
+                )
+        if decision.verdict == "pending_revoked":
             log_warning(
                 f"[RepoManifest] 仓库公钥被自身撤销，信任降级待确认: "
                 f"{redact_url(repo.url)}"
             )
-            return "pending_revoked"
-
-        if not repo.pinned_pubkey:
-            # 首次有效签名：固定公钥，进入 pending，等待用户 UI 确认
-            self._runtime_config.set_source_repo_trust(
-                repo.url, "pending", pinned_pubkey=pubkey
-            )
+        elif decision.verdict == "pending_new_key":
             log_info(f"[RepoManifest] 首次有效签名，待用户确认: {redact_url(repo.url)}")
-            return "pending_new_key"
-        elif repo.pinned_pubkey != pubkey:
-            # 公钥变更 → 回到 pending（固定新公钥），需用户重新确认/拒绝
-            self._runtime_config.set_source_repo_trust(
-                repo.url, "pending", pinned_pubkey=pubkey
-            )
+        elif decision.verdict == "pending_changed_key":
             log_warning(f"[RepoManifest] 公钥变更，待用户确认: {redact_url(repo.url)}")
-            return "pending_changed_key"
-        elif repo.trust_state == "pending":
-            # pending 粘性：刷新保持 pending，等待用户操作后再转 verified
-            return "pending"
-        else:
-            self._runtime_config.set_source_repo_trust(repo.url, "verified")
-            return "verified"
+        return decision.verdict
 
-    @staticmethod
     def _verify_ed25519_signature(
-        manifest: dict, pubkey_str: str, signature: str
+        self, manifest: dict, pubkey_str: str, signature: str
     ) -> bool:
-        """验证 ed25519 签名。
-
-        pubkey 格式: "ed25519:<hex>" 或裸 hex；签名格式: "ed25519:<hex>" 或裸 hex。
-        签名对象为剔除 trust 字段的 manifest 的 canonical JSON。
-        """
-        # 解析公钥
-        pubkey_clean = pubkey_str.split(":", 1)[1] if ":" in pubkey_str else pubkey_str
-        sig_clean = signature.split(":", 1)[1] if ":" in signature else signature
-
-        try:
-            pubkey_bytes = bytes.fromhex(pubkey_clean.strip())
-            sig_bytes = bytes.fromhex(sig_clean.strip())
-        except ValueError:
-            return False
-
-        # 构建 canonical bytes：剔除 trust 字段后的 manifest
-        canonical = {k: v for k, v in manifest.items() if k != "trust"}
-        canonical_bytes = json.dumps(
-            canonical, sort_keys=True, ensure_ascii=False, separators=(",", ":")
-        ).encode("utf-8")
-
-        try:
-            key = Ed25519PublicKey.from_public_bytes(pubkey_bytes)
-            key.verify(sig_bytes, canonical_bytes)
-            return True
-        except (InvalidSignature, ValueError):
-            return False
+        """验证 ed25519 签名（委托 ott_sdk.manifest，语义不变）。"""
+        return verify_manifest_signature(manifest, pubkey_str, signature)

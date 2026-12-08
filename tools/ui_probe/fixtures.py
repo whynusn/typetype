@@ -88,6 +88,13 @@ def _evaluate_expression(engine: QQmlEngine, expression: str) -> object:
         raise RuntimeError(
             f"fixture 表达式求值失败: {expression!r}: {_error_text(expression_obj)}"
         )
+    # 本机 PySide6 的 QQmlExpression.evaluate() 返回 (value, ok) 二元组
+    # 而非裸 QJSValue：[0] 才是求值结果（原语直接是 Python 值，QObject
+    # 即对象本身）。不拆包会把整个二元组当属性值注入，QML 侧报
+    # "Unable to assign PySide::PyObjectWrapper to QObject*"（HCI H1
+    # 场景注入 mock bridge 时实测）。未来版本若返回裸值，本分支不触发。
+    if isinstance(value, tuple) and len(value) == 2:
+        value = value[0]
     if isinstance(value, QJSValue):
         value = value.toVariant()
     return value

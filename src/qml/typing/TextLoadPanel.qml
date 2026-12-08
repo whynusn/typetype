@@ -39,12 +39,6 @@ Item {
 
                 RowLayout {
                     Layout.fillWidth: true
-                    Text {
-                        text: qsTr("文本内容")
-                        font.bold: true
-                        typography: Typography.Body
-                        color: Theme.currentTheme ? Theme.currentTheme.colors.textColor : Utils.fallbackTextColor
-                    }
                     Item { Layout.fillWidth: true }
                     Button {
                         text: qsTr("乱序")
@@ -67,7 +61,6 @@ Item {
                     TextArea {
                         id: contentTextArea
                         objectName: "customTextInput"  // 验收场景与辅助技术稳定指认（同页有多个输入区）
-                        placeholderText: qsTr("在此输入或粘贴文本...")
                         wrapMode: TextArea.Wrap
                         selectByMouse: true
                         // RinUI TextArea 无 typography 属性（仅 Text/TextInput 有），直接设字号

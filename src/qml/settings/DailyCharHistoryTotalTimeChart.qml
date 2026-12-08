@@ -1,0 +1,232 @@
+import QtQuick 2.15
+import QtQuick.Layouts 1.15
+import QtCharts
+import RinUI
+import "../components"
+
+// 单字历史轨迹当日总耗时折线图（Phase 36-part1，见 ADR-219）：只读展示
+// CharStatsSyncSection 已加载的单字历史轨迹 payload（data.series）
+// 中的每日总耗时。本组件不拉取、不补 0、不写盘：后端
+// build_daily_char_history 自 ADR-204 起就在聚合当日总耗时，却只
+// 下发平均值——平均耗时图（ADR-209）只给单次快慢、区间图
+// （ADR-213）只给单次波动幅度，“那天为这个字总共花了多久”在图
+// 上是看不见的：练得多但每次都快的一天，与练得少但每次都慢的
+// 一天，平均耗时可能相近，总投入却完全不同。本轮把总耗时补齐为
+// 一张图：单日项新增 totalMs（当日原值加总，1 位小数），区间
+// totals 新增 total_ms（与各日 totalMs 加总一致），其余口径不动。
+// 总耗时是时长（ms），不是百分比也不是计数，故不合入错误率图，
+// 也不合入平均耗时图（平均与总量是两个量，合图会把“每次多快”
+// 与“总共多久”混成一条线）。
+//
+// 占位天画法与错误率图完全同款（ADR-207 断点语义）：
+//   - 横轴是自然日历下标：series 里的每一天（含无记录占位天）都占
+//     一个横坐标位置，日历间距不压缩，缺失天在图上就是一段空白；
+//   - 无记录天不画点、不连线、不补 0：连续有记录天构成一段，
+//     每段是独立的 LineSeries（QtCharts 单条 LineSeries 画不出缺口，
+//     故用 ChartView.createSeries 按段动态建线）；
+//   - 孤立单日也是一段：pointsVisible 保证单点仍可见，不因无邻点
+//     而消失；门控只能是 hasRecord，不能是数值是否为 0——把占位天
+//     画成 0 会谎称“那天练了且总耗时为 0”，故本组件绝不把
+//     hasRecord 为假的天画成点。
+//   - 只画总耗时一线（ms，主色，宽 2）：与 ADR-159 的分图立场一致，
+//     时长与百分比 / 计数 量纲不同，不共轴、不双轴；平均耗时仍在
+//     量纲分图里，本轮不顺手改它。
+//   - 全是占位天（无有记录天）时不画空轴，显示与文本区同款占位
+//     文案，明确“无点可画”而不是“总耗时为 0”。
+Item {
+    // 空态塌陷（S16，ADR-448）：无有记录天时不画空轴；原空态句
+    // 「暂无有记录天，折线图无点可画（无记录天不画成 0）」已删，本组件整体不占位；空态由下方逐日文本
+    // 明细的「暂无轨迹」短句承接（S15 保留）。
+    visible: hasData
+    // 输入：Adapter charStatsDailyCharHistoryLoaded 的 series 列表，
+    // 每项含 day / totalMs / hasRecord（与
+    // build_daily_char_history 单日项同口径）。本组件只读
+    // totalMs 与 hasRecord，不碰其余数值口径。
+    property var historySeries: []
+
+    property var displaySeries: historySeries || []
+    property var recordedSeries: {
+        var kept = []
+        var series = displaySeries || []
+        for (var i = 0; i < series.length; i++) {
+            if (series[i] && series[i].hasRecord)
+                kept.push(series[i])
+        }
+        return kept
+    }
+    property bool hasData: recordedSeries && recordedSeries.length > 0
+    // 当日总耗时即单日项原值：后端已按日加总下发，本组件不由
+    // 平均值反推（平均值已取整 1 位，反推会引入误差），不另算。
+    function totalTime(item) {
+        if (!item)
+            return 0
+        var v = Number(item.totalMs)
+        return isNaN(v) ? 0 : v
+    }
+    property real maxValue: {
+        var m = 0
+        var recorded = recordedSeries || []
+        for (var i = 0; i < recorded.length; i++) {
+            var v = totalTime(recorded[i])
+            if (!isNaN(v) && v > m) m = v
+        }
+        return m
+    }
+    // 总耗时是毫秒量，没有天然上限，故不设错误率图那样的
+    // 100 轴顶上限；轴底 10ms（与平均耗时分图同款取整底线，使
+    // 总耗时极小的天仍落在可见轴内），1.15 裕度，
+    // 刻度一位小数（总耗时保留 1 位，与后端口径一致）。
+    property real axisMax: Math.max(10, Math.ceil(maxValue * 1.15))
+    property int labelStride: displaySeries.length > 30 ? 6 : (displaySeries.length > 14 ? 3 : 1)
+    property real plotLeft: historyChartView.plotArea ? historyChartView.plotArea.x : 42
+    property real plotWidth: historyChartView.plotArea ? historyChartView.plotArea.width : Math.max(0, historyChartView.width - plotLeft - 8)
+    property real axisLabelWidth: displaySeries.length > 14 ? 42 : 56
+
+    // 折线点横坐标即日历下标：点 i 落在 plot 区的 i / (n - 1) 处，
+    // 单点居中；横轴标签与点对齐（与 DailyTrendChart 同款公式，
+    // 柱状图的 (i + 0.5) / n 居中公式不适用于折线，勿照搬）。
+    function _pointX(index) {
+        var n = (displaySeries || []).length
+        if (n <= 1)
+            return plotLeft + plotWidth / 2
+        return plotLeft + (index / (n - 1)) * plotWidth
+    }
+
+    function formatDayLabel(item, index) {
+        if (!item || !item.day) return String(index + 1)
+        if (labelStride > 1 && index % labelStride !== 0 && index !== displaySeries.length - 1)
+            return " "
+        var dayText = item.day
+        if (dayText.length >= 10)
+            return dayText.substring(5, 10)
+        return dayText
+    }
+
+    // 按 hasRecord 切段并逐段建线：无记录天只触发 flush，不 append；
+    // 段尾与 series 尾各 flush 一次，孤立单日成段后仍以单点画出。
+    function _refreshSeries() {
+        historyChartView.removeAllSeries()
+        if (!hasData)
+            return
+        var segment = []
+        function flushSegment() {
+            if (segment.length === 0)
+                return
+            var series = historyChartView.createSeries(ChartView.SeriesTypeLine, "", historyAxisX, historyAxisY)
+            if (!series)
+                return
+            series.color = Theme.currentTheme.colors.primaryColor
+            series.width = 2
+            series.pointsVisible = true
+            for (var i = 0; i < segment.length; i++) {
+                var point = segment[i]
+                var value = totalTime(point.item)
+                series.append(point.index, isNaN(value) ? 0 : value)
+            }
+            segment = []
+        }
+        var series = displaySeries || []
+        for (var i = 0; i < series.length; i++) {
+            var item = series[i]
+            if (!item || !item.hasRecord) {
+                flushSegment()
+                continue
+            }
+            segment.push({index: i, item: item})
+        }
+        flushSegment()
+    }
+
+    onHistorySeriesChanged: _refreshSeries()
+    Component.onCompleted: _refreshSeries()
+
+    ColumnLayout {
+        anchors.fill: parent
+        spacing: 4
+
+        // 图例（ChartView 自带 legend 居底会与自定义横轴标签
+        // 抢 28px 底边，故图例放图上、只做色块 + 文案，与
+        // DailyTrendMetricChart 同款处理）。
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 4
+            visible: hasData
+
+            Rectangle {
+                width: 10
+                height: 10
+                radius: 5
+                color: Theme.currentTheme.colors.primaryColor
+            }
+
+            Text {
+                typography: Typography.Caption
+                color: Theme.currentTheme.colors.textSecondaryColor
+                text: qsTr("当日总耗时（ms）")
+            }
+        }
+
+        Item {
+            id: historyChart
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+
+            ChartView {
+                id: historyChartView
+                anchors.fill: parent
+                anchors.bottomMargin: 28
+                visible: hasData
+                antialiasing: true
+                backgroundColor: "transparent"
+                dropShadowEnabled: false
+                legend.visible: false
+                animationOptions: ChartView.SeriesAnimations
+                plotAreaColor: "transparent"
+                margins.top: 0
+                margins.bottom: 0
+                margins.left: 0
+                margins.right: 0
+
+                ValueAxis {
+                    id: historyAxisX
+                    min: 0
+                    max: Math.max(0, displaySeries.length - 1)
+                    labelsColor: "transparent"
+                    lineVisible: false
+                }
+
+                ValueAxis {
+                    id: historyAxisY
+                    min: 0
+                    max: axisMax
+                    tickCount: 4
+                    labelFormat: "%.1f"
+                    labelsColor: Theme.currentTheme.colors.textSecondaryColor
+                    gridLineColor: Theme.currentTheme.colors.dividerBorderColor
+                    lineVisible: false
+                }
+            }
+
+            Item {
+                anchors.fill: parent
+                visible: hasData
+
+                Repeater {
+                    model: displaySeries
+
+                    Text {
+                        width: axisLabelWidth
+                        height: 24
+                        x: _pointX(index) - width / 2
+                        y: parent.height - height
+                        typography: Typography.Caption
+                        color: Theme.currentTheme.colors.textSecondaryColor
+                        horizontalAlignment: Text.AlignHCenter
+                        text: formatDayLabel(modelData, index)
+                    }
+                }
+            }
+        }
+
+    }
+}

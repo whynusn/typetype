@@ -1,8 +1,7 @@
 """QML page Bridge API introspection tests."""
 
-from pathlib import Path
 import re
-
+from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 BRIDGE_PATH = PROJECT_ROOT / "src/backend/presentation/bridge.py"
@@ -48,10 +47,15 @@ def _get_qml_refs(source):
 
 
 def test_main_window_includes_unified_text_load_hub():
-    main_qml = QML_DIR / "Main.qml"
-    source = main_qml.read_text(encoding="utf-8")
+    # Phase 4-part39：导航定义迁入 shell/MainNavigation，主壳只做
+    # navigationItems: mainNavigation.items 绑定；载文入口断言随组件迁移。
+    nav_qml = QML_DIR / "shell/MainNavigation.qml"
+    source = nav_qml.read_text(encoding="utf-8")
     assert 'title: qsTr("载文")' in source
-    assert 'page: Qt.resolvedUrl("pages/TextLoadHubPage.qml")' in source
+    assert 'page: Qt.resolvedUrl("../pages/TextLoadHubPage.qml")' in source
+    main_qml = QML_DIR / "Main.qml"
+    main_source = main_qml.read_text(encoding="utf-8")
+    assert "navigationItems: mainNavigation.items" in main_source
 
 
 def test_text_load_panel_does_not_read_local_preview_synchronously():
@@ -75,7 +79,19 @@ def test_text_load_hub_uses_expected_bridge_contract():
     js_source = (
         js_behaviors.read_text(encoding="utf-8") if js_behaviors.exists() else ""
     )
-    source = qml_source + js_source
+    # Phase 4-part25：左栏面板迁入 HubSourceStack 后，列表 loading 与
+    # 源级刷新动画状态经组件内 root.bridge 读取，桥接契约引用分布在
+    # 页面 + JS + 该组件三处，refs 需一并计入组件源码。
+    # Phase 4-part28：加载分派迁入 HubLoadDispatcher 后，来源健康状态
+    # 同步经组件内 root.bridge 读取，refs 需一并计入该组件源码。
+    hub_source_stack = QML_DIR / "hub/HubSourceStack.qml"
+    hub_load_dispatcher = QML_DIR / "hub/HubLoadDispatcher.qml"
+    source = (
+        qml_source
+        + js_source
+        + hub_source_stack.read_text(encoding="utf-8")
+        + hub_load_dispatcher.read_text(encoding="utf-8")
+    )
     refs = _get_qml_refs(source)
     assert "property bool active: false" in qml_source
     # textListLoading/loadTextList/loadCatalog 已随 typetype-server 耦合移除
@@ -124,8 +140,39 @@ def test_text_load_hub_uses_expected_bridge_contract():
     assert "requestAiText" in refs and "requestAiText" in BRIDGE_SLOTS
     # 订阅管理收敛到源组头弹窗（RepoConfigDialog，独立管理页已取消）：
     # 添加订阅入口在 hub，启用/信任/删除在弹窗
-    assert "addRepo" in refs and "addRepo" in BRIDGE_SLOTS
-    assert "previewRepoManifest" in refs and "previewRepoManifest" in BRIDGE_SLOTS
+    # Phase 4-part19：添加订阅 Dialog 本体已抽成 HubAddRepoDialog，
+    # addRepo / previewRepoManifest 引用随之移到组件内，页面只留实例。
+    assert "HubAddRepoDialog" in qml_source
+    # Phase 4-part20：删除确认与重命名 Dialog 本体已抽成
+    # HubDeleteArticleDialog / HubRenameArticleDialog，删除 / 重命名
+    # 调用随之移到组件内，页面只留实例与打开入口。
+    assert "HubDeleteArticleDialog" in qml_source
+    assert "HubRenameArticleDialog" in qml_source
+    delete_qml = QML_DIR / "hub/HubDeleteArticleDialog.qml"
+    delete_refs = _get_qml_refs(delete_qml.read_text(encoding="utf-8"))
+    assert "deleteLocalArticle" in delete_refs
+    assert "deleteLocalArticle" in BRIDGE_SLOTS
+    rename_qml = QML_DIR / "hub/HubRenameArticleDialog.qml"
+    rename_refs = _get_qml_refs(rename_qml.read_text(encoding="utf-8"))
+    assert "renameLocalArticle" in rename_refs
+    assert "renameLocalArticle" in BRIDGE_SLOTS
+    # Phase 4-part21：进度恢复对话框本体与恢复编排已抽成
+    # HubProgressRestoreDialog，恢复调用随之移到组件内，页面只留
+    # 实例、输入供给、信号接线与 openRestore 打开调用。
+    assert "HubProgressRestoreDialog" in qml_source
+    restore_qml = QML_DIR / "hub/HubProgressRestoreDialog.qml"
+    restore_refs = _get_qml_refs(restore_qml.read_text(encoding="utf-8"))
+    assert "applySliceProgressRestore" in restore_refs
+    assert "applySliceProgressRestore" in BRIDGE_SLOTS
+    assert "prepareSliceProgressRestore" in restore_refs
+    assert "prepareSliceProgressRestore" in BRIDGE_SLOTS
+    assert "getRestoredSliceSettings" in restore_refs
+    assert "getRestoredSliceSettings" in BRIDGE_SLOTS
+    dialog_qml = QML_DIR / "hub/HubAddRepoDialog.qml"
+    dialog_refs = _get_qml_refs(dialog_qml.read_text(encoding="utf-8"))
+    assert "addRepo" in dialog_refs and "addRepo" in BRIDGE_SLOTS
+    assert "previewRepoManifest" in dialog_refs
+    assert "previewRepoManifest" in BRIDGE_SLOTS
     config_qml = QML_DIR / "components/RepoConfigDialog.qml"
     config_refs = _get_qml_refs(config_qml.read_text(encoding="utf-8"))
     assert "removeRepo" in config_refs and "removeRepo" in BRIDGE_SLOTS
@@ -138,12 +185,34 @@ def test_text_load_hub_uses_expected_bridge_contract():
     subs_refs = _get_qml_refs(subs_qml.read_text(encoding="utf-8"))
     assert "getRepos" in subs_refs and "refreshRepos" in subs_refs
     assert "setRepoEnabled" in subs_refs
-    assert "SubscriptionsDialog" in qml_source
-    assert "SliceCriteriaPanel" in qml_source
-    assert "TextInfoCard" in qml_source
+    # Phase 4-part24：订阅管理三对话框已抽成 HubRepoDialogs，页面
+    # 只留实例与信号接线，SubscriptionsDialog 本体位于组件内。
+    assert "HubRepoDialogs" in qml_source
+    repo_dialogs_qml = QML_DIR / "hub/HubRepoDialogs.qml"
+    repo_dialogs_source = repo_dialogs_qml.read_text(encoding="utf-8")
+    assert "SubscriptionsDialog" in repo_dialogs_source
+    assert "SourceInfoDialog" in repo_dialogs_source
+    assert "RepoConfigDialog" in repo_dialogs_source
+    # Phase 4-part26：右栏整体已抽成 HubRightPanel，分片达标面板与
+    # 信息卡本体位于组件内；
+    # Phase 4-part42：右栏已随主布局整体迁入 HubMainLayout，页面
+    # 只留主布局实例与信号接线，右栏本体位于主布局内。
+    assert "HubMainLayout" in qml_source
+    main_layout_qml = QML_DIR / "hub/HubMainLayout.qml"
+    main_layout_source = main_layout_qml.read_text(encoding="utf-8")
+    assert "HubRightPanel" in main_layout_source
+    right_panel_qml = QML_DIR / "hub/HubRightPanel.qml"
+    right_panel_source = right_panel_qml.read_text(encoding="utf-8")
+    assert "SliceCriteriaPanel" in right_panel_source
+    assert "TextInfoCard" in right_panel_source
+    # Phase 4-part29：跟打页跳转已抽成 HubActivationHandler，页面
+    # 只调组件函数，跳转本体位于组件内（以 hub/ 目录为基准拼 URL）。
+    assert "hubActivation.navigateToTyping()" in qml_source
+    activation_qml = QML_DIR / "hub/HubActivationHandler.qml"
+    activation_source = activation_qml.read_text(encoding="utf-8")
     assert (
-        'Window.window.navigationView.push(Qt.resolvedUrl("TypingPage.qml"))'
-        in qml_source
+        'Window.window.navigationView.push(Qt.resolvedUrl("../pages/TypingPage.qml"))'
+        in activation_source
     )
     assert (
         "Qt.callLater(function() {" in source or "Qt.callLater(function () {" in source
@@ -155,23 +224,26 @@ def test_text_load_hub_routes_text_sources_through_slice_launcher():
     source = page_qml.read_text(encoding="utf-8")
     js_behaviors = QML_DIR / "helpers/TextSourceBehaviors.js"
     js_source = js_behaviors.read_text(encoding="utf-8")
+    component = QML_DIR / "hub/HubLaunchHandler.qml"
+    component_source = component.read_text(encoding="utf-8")
 
     assert 'launchKind: "segmented_source"' in js_source
     assert 'launchKind: "materialized_text"' in js_source
 
-    assert "function buildLaunchRequest()" in source
-    assert "function startTypingFromRequest(request, rp)" in source
-    assert "function startMaterializedText(request, rp)" in source
-    assert "function startSegmentedSource(request, rp)" in source
-    assert "startTypingFromRequest(buildLaunchRequest()" in source
-    assert "var fullText = !root.sliceModeChecked" in source
+    # Phase 4-part16：启动编排整体位于 HubLaunchHandler，页面只做
+    # 实例化与信号接线，不再持有启动函数。
+    assert "function buildLaunchRequest()" in component_source
+    assert "function startTypingFromRequest(request, rp)" in component_source
+    assert "function startMaterializedText(request, rp)" in component_source
+    assert "function startSegmentedSource(request, rp)" in component_source
+    assert "function startTypingFromRequest(buildLaunchRequest()" not in source
+    assert "hubLaunchHandler.launch()" in source
+    assert "var fullText = !root.sliceModeChecked" in component_source
 
-    custom_start = source.index("function startCustomTyping")
-    custom_end = source.index("function canLoad", custom_start)
-    custom_body = source[custom_start:custom_end]
-    assert "textLoadPanel.sliceModeChecked" not in custom_body
-    assert "textLoadPanel.sliceSize" not in custom_body
-    assert "textLoadPanel.startSlice" not in custom_body
+    # 组件不直读面板的分片属性（输入由页面以属性供给）。
+    assert "textLoadPanel.sliceModeChecked" not in component_source
+    assert "textLoadPanel.sliceSize" not in component_source
+    assert "textLoadPanel.startSlice" not in component_source
 
 
 def test_typing_page_handles_local_article_segment_load_failure():
@@ -189,7 +261,9 @@ def test_typing_page_handles_local_article_segment_load_failure():
 def test_typing_page_locks_ai_stream_and_exposes_pause_state():
     source = (QML_DIR / "pages/TypingPage.qml").read_text(encoding="utf-8")
     assert "appBridge.aiTextLoading" in source
-    assert "enabled: !(appBridge && appBridge.aiTextLoading)" in source
+    # Phase 4-part41 起下 pane 启用改由主布局输入供给：页面以
+    # lowerPaneEnabled 传入，布局内再以 enabled 转给 LowerPane。
+    assert "lowerPaneEnabled: !(appBridge && appBridge.aiTextLoading)" in source
     assert "appBridge.typingPaused" in source
 
 
@@ -199,7 +273,20 @@ def test_typing_page_renders_ziti_hint_from_bridge():
     refs = _get_qml_refs(source)
     assert "zitiEnabled" in refs and "zitiEnabled" in BRIDGE_PROPERTIES
     assert "getZitiHint" in refs and "getZitiHint" in BRIDGE_SLOTS
-    assert "zitiHintText" in source
+    # Phase 4-part2：字帖提示条已抽成 ZitiHintBar 组件（ADR-073），
+    # 页面不再持有 zitiHintText 内部 id；改为断言组件实例绑定与组件内渲染。
+    # Phase 4-part41 起字帖条迁入主布局：页面以布局输入供给，布局内
+    # 再以原属性名转给 ZitiHintBar。
+    assert "TypingMainLayout {" in source
+    assert "zitiHintText: typingZitiHint.currentHint" in source
+    assert "zitiSchemeText: appBridge ? appBridge.zitiCurrentScheme" in source
+    layout = (QML_DIR / "typing/TypingMainLayout.qml").read_text(encoding="utf-8")
+    assert "ZitiHintBar {" in layout
+    assert "hintText: root.zitiHintText" in layout
+    assert "schemeText: root.zitiSchemeText" in layout
+    component = (QML_DIR / "typing/ZitiHintBar.qml").read_text(encoding="utf-8")
+    assert "text: root.hintText" in component
+    assert "text: root.schemeText" in component
 
 
 def test_text_load_hub_clears_federated_busy_on_load_failure():
@@ -209,28 +296,38 @@ def test_text_load_hub_clears_federated_busy_on_load_failure():
     （镜像本地文库链路），不再经 textContentLoaded/_pendingFederatedContent
     间接回传；失败/成功统一在常驻联邦 Connections 里清 busy，避免
     规则源「一直显示加载动画」。
+    Phase 4-part18：常驻联邦 Connections 已抽成 HubFederatedSync，
+    处理器在组件内，接线（清 busy）在页面内；断言分两处查。
     """
     page_qml = QML_DIR / "pages/TextLoadHubPage.qml"
     source = page_qml.read_text(encoding="utf-8")
+    component = (QML_DIR / "hub/HubFederatedSync.qml").read_text(encoding="utf-8")
     assert "textLoadFailed" in BRIDGE_SIGNALS
-    assert "function onTextLoadFailed" in source
+    assert "function onTextLoadFailed" in component
     assert "textLoaded" in BRIDGE_SIGNALS
-    assert "function onTextLoaded" in source
-    # 失败 handler 清除 busy（组件外需 root. 前缀）
-    failed_at = source.index("function onTextLoadFailed")
+    assert "function onTextLoaded" in component
+    # 失败接线清除 busy（组件外需 root. 前缀）
+    failed_at = source.index("onTextLoadFailedRequested:")
     failed_body = source[failed_at : source.index("\n        }", failed_at)]
     assert "root.federatedContentLoading = false" in failed_body
-    # 成功 handler（textLoaded 落地）同样清除 busy
-    loaded_at = source.index("function onTextLoaded")
+    # 成功接线（textLoaded 落地）同样清除 busy
+    loaded_at = source.index("onTextLoadedRequested:")
     loaded_body = source[loaded_at : source.index("\n        }", loaded_at)]
     assert "root.federatedContentLoading = false" in loaded_body
     # 常驻联邦 Connections 不依赖 root.active（页面已被 push 到 TypingPage）
-    assert "// ---- 联邦跨页面信号（不依赖 root.active）----" in source
+    assert "// ---- 联邦跨页面信号（不依赖 root.active" in source
+    assert "enabled:" not in component
 
 
 def test_settings_page_exposes_ziti_controls():
+    # Phase 4-part34：字提示控件已迁入 settings/ZitiSection，
+    # 页面只做实例化；桥接引用改由组件面断言（页面面由
+    # test_qml_settings_ziti_section 覆盖实例化与无残留）。
     page_qml = QML_DIR / "pages/SettingsPage.qml"
-    source = page_qml.read_text(encoding="utf-8")
+    page_source = page_qml.read_text(encoding="utf-8")
+    assert "ZitiSection {" in page_source
+    component = QML_DIR / "settings/ZitiSection.qml"
+    source = component.read_text(encoding="utf-8")
     refs = _get_qml_refs(source)
     assert "loadZitiSchemes" in refs and "loadZitiSchemes" in BRIDGE_SLOTS
     assert "loadZitiScheme" in refs and "loadZitiScheme" in BRIDGE_SLOTS

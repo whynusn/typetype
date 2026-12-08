@@ -16,6 +16,9 @@ QQC.Pane {
     property bool isSpecialPlatform: appBridge ? appBridge.isSpecialPlatform : false
     // 程序化设置文本时为 true，抑制 onTextChanged 中的统计逻辑
     property bool suppressTextChanged: false
+    property string lastPreeditText: ""
+    // 预编辑退格可能同时触发 Keys.onPressed 与 onTextChanged，用于避免重复统计退格。
+    property bool preeditBackspaceCountedOnPressed: false
 
     // 信号：通知 Bridge 焦点变化
     signal lowerPaneFocusChanged(bool hasFocus)
@@ -43,6 +46,10 @@ QQC.Pane {
         clip: true // 确保文字不超出 Pane 的边界
 
         // 在 Qt 6 中，ScrollBar 应该附加给 ScrollView
+        QQC.ScrollBar.horizontal: QQC.ScrollBar {
+            policy: QQC.ScrollBar.AlwaysOff
+        }
+
         QQC.ScrollBar.vertical: QQC.ScrollBar {
             policy: QQC.ScrollBar.AsNeeded
         }
@@ -61,8 +68,6 @@ QQC.Pane {
             background: Rectangle {
                 color: "transparent"
             }
-            placeholderText: qsTr("请输入内容...")
-            placeholderTextColor: Rin.Theme.currentTheme ? Rin.Theme.currentTheme.colors.textSecondaryColor : Rin.Utils.fallbackTertiaryTextColor
 
             // AI 流式生成期间也锁定输入：chunk 会持续覆盖 UpperPane，
             // 此时打字既对着旧文档计分、又会在生成完成时被静默清空。
@@ -71,7 +76,42 @@ QQC.Pane {
             onReadOnlyChanged: {
                 if (!readOnly) {
                     root.lastText = text;
+                    root.lastPreeditText = "";
                 }
+            }
+
+            // Linux/Wayland 回退路径下 QML 可能收不到 Keys.onPressed。
+            // 预编辑串缩短表示用户在输入法候选/拼音中按了 Backspace：只计退格，不计回改。
+            // 已提交正文删除由 growLength < 0 处理：只计回改，不计退格。
+            function isPreeditBackspace(preedit, growLength) {
+                if (root.isSpecialPlatform || growLength !== 0)
+                    return false;
+                if (root.lastPreeditText.length === 0)
+                    return false;
+                if (preedit.length >= root.lastPreeditText.length)
+                    return false;
+                return root.lastPreeditText.indexOf(preedit) === 0;
+            }
+
+            function estimatedKeyCount(preedit, growLength) {
+                if (root.isSpecialPlatform)
+                    return 0;
+                if (isPreeditBackspace(preedit, growLength))
+                    return 1;
+                if (preedit.length > 0) {
+                    if (root.lastPreeditText.length === 0)
+                        return preedit.length;
+                    if (preedit.indexOf(root.lastPreeditText) === 0)
+                        return preedit.length - root.lastPreeditText.length;
+                    if (preedit !== root.lastPreeditText)
+                        return 1;
+                    return 0;
+                }
+                if (growLength > 0)
+                    return 1;
+                if (growLength < 0)
+                    return 1;
+                return 0;
             }
 
             Keys.onPressed: function(event) {
@@ -81,8 +121,9 @@ QQC.Pane {
                         appBridge.toggleTypingPause();
                     return;
                 }
-                if (event.key === Qt.Key_Backspace && appBridge && !appBridge.isSpecialPlatform) {
+                if (event.key === Qt.Key_Backspace && appBridge && !appBridge.isSpecialPlatform && preeditText.length > 0) {
                     appBridge.accumulateBackspace();
+                    root.preeditBackspaceCountedOnPressed = true;
                 }
                 // Ctrl+R/O/U/P 由 TypingPage 的 Shortcut（WindowShortcut）接管，此处只保留
                 // 未被 Shortcut 声明的 V/L；同名分支会被 shortcut-override 遮蔽成死代码。
@@ -137,6 +178,7 @@ QQC.Pane {
                 var currentText = text;
                 if (root.suppressTextChanged) {
                     root.lastText = currentText;
+                    root.lastPreeditText = preeditText;
                     return;
                 }
 
@@ -177,8 +219,15 @@ QQC.Pane {
 
                     //console.log("平台特殊性已暴露到qml中：" + root.isSpecialPlatform);
                     if (!root.isSpecialPlatform) {
-                        /* 如果不是wayland平台, 则在qml中统计按键事件 */
-                        appBridge.handlePressed();
+                        var keyCount = estimatedKeyCount(preeditText, growLength);
+                        var preeditBackspace = isPreeditBackspace(preeditText, growLength);
+                        if (keyCount > 0) {
+                            for (var i = 0; i < keyCount; i++)
+                                appBridge.handlePressed();
+                        }
+                        if (preeditBackspace && !root.preeditBackspaceCountedOnPressed) {
+                            appBridge.accumulateBackspace();
+                        }
                     }
                     //==============================================
 
@@ -195,6 +244,8 @@ QQC.Pane {
                 }
 
                 root.lastText = currentText;
+                root.lastPreeditText = preeditText;
+                root.preeditBackspaceCountedOnPressed = false;
             }
         }
     }

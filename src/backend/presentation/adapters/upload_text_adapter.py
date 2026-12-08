@@ -5,6 +5,7 @@ import re
 
 from PySide6.QtCore import QObject, Signal
 
+from ...application.exception_handler import GlobalExceptionHandler
 from ...config.app_paths import user_texts_dir
 from ...config.runtime_config import RuntimeConfig
 from ...utils.logger import log_info
@@ -43,7 +44,9 @@ class UploadTextAdapter(QObject):
             try:
                 self._do_upload_local(title, content, source_key)
             except Exception as e:
-                self.uploadFinished.emit(False, f"本地上传失败: {e}", 0)
+                self.uploadFinished.emit(
+                    False, f"本地上传失败: {GlobalExceptionHandler.handle(e)}", 0
+                )
                 return
         self.uploadFinished.emit(True, "上传成功", 0)
 
@@ -60,7 +63,9 @@ class UploadTextAdapter(QObject):
             try:
                 self._do_upload_local_from_file(title, file_path, source_key)
             except Exception as e:
-                self.uploadFinished.emit(False, f"本地上传失败: {e}", 0)
+                self.uploadFinished.emit(
+                    False, f"本地上传失败: {GlobalExceptionHandler.handle(e)}", 0
+                )
                 return
         self.uploadFinished.emit(True, "上传成功", 0)
 

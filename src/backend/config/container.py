@@ -60,6 +60,7 @@ if TYPE_CHECKING:
     from ..integration.wenlai_provider import WenlaiProvider
     from ..integration.llm_text_provider import LlmTextProvider
     from ..ports.key_listener import KeyListener
+    from ..ports.ott_segment_provider_factory import OttSegmentProviderFactory
     from ..presentation.adapters.char_stats_adapter import CharStatsAdapter
     from ..presentation.adapters.font_adapter import FontAdapter
     from ..presentation.adapters.local_article_adapter import LocalArticleAdapter
@@ -144,8 +145,8 @@ class Adapters:
     registry: RegistryAdapter
     upload_text: UploadTextAdapter
     key_listener: KeyListener | None
-    # OttSegmentProvider 类（Bridge 分片会话用），container 装配一次、两处复用
-    ott_segment_provider_cls: type | None = None
+    # OttSegmentProvider 工厂（Bridge 分片会话用），container 装配一次、复用同一实现
+    ott_segment_provider_factory: "OttSegmentProviderFactory | None" = None
     # OTA 更新适配层（ADR-014）；并行 lane 未提供 update_checker 时为空
     update: "UpdateAdapter | None" = None
     # 常驻到期调度器（生命周期跟随 container，防 GC 后自动刷新失效）
@@ -278,7 +279,7 @@ def create_gateways(
     from ..integration.json_typing_totals_store import JsonTypingTotalsStore
 
     return Gateways(
-        score=ScoreGateway(clipboard=clipboard),
+        score=ScoreGateway(clipboard=clipboard, runtime_config=runtime_config),
         text_source=TextSourceGateway(
             runtime_config=runtime_config,
             local_text_loader=infra.local_text_loader,
@@ -356,11 +357,36 @@ def create_services(infra: Infra, runtime_config: RuntimeConfig) -> Services:
     if common_chars:
         char_stats_service.warm_chars(common_chars)
 
-    typing_service = TypingService(char_stats_service=char_stats_service)
+    typing_service = TypingService(
+        char_stats_service=char_stats_service,
+        penalized_speed_provider=lambda: bool(
+            runtime_config.typing.penalized_speed_enabled
+        ),
+    )
 
     return Services(
         char_stats=char_stats_service,
         typing=typing_service,
+    )
+
+
+def _build_registry_index_fetcher(runtime_config, providers):
+    """发现页注册表索引的缓存抓取器（D1-part2）。
+
+    走 OttCachedFetcher 缓存层（命中直接返回、过期先给旧值、force 才绕过
+    缓存读），缓存目录与订阅 manifest 缓存并列在 registry_cache_dir() 下；
+    路由复用 OTT 与 OTA 共用的 SmartRouteSelector（原始 → jsDelivr 等）。
+    """
+    from ..integration.ott_cached_fetcher import OttCachedFetcher
+    from .app_paths import registry_cache_dir
+    import httpx
+
+    return OttCachedFetcher(
+        config=runtime_config.ott,
+        cache_dir=registry_cache_dir() / "registry-index",
+        http_client=httpx.Client(timeout=10.0, trust_env=False, follow_redirects=False),
+        async_executor=None,
+        router=providers.router,
     )
 
 
@@ -374,9 +400,8 @@ def create_adapters(
 ) -> Adapters:
     from ..application.session_context import TypingSessionContext
     from ..integration.file_font_repository import FileFontRepository
-    from ..integration.file_segment_provider import FileSegmentProvider
-    from ..integration.in_memory_segment_provider import InMemorySegmentProvider
-    from ..integration.ott_segment_provider import OttSegmentProvider
+    from ..integration.ott_segment_provider_factory import OttSegmentProviderFactory
+    from ..integration.segment_provider_factory import SegmentProviderFactory
     from ..integration.system_identifier import SystemIdentifier
     from ..integration.key_listener_factory import create_key_listener
     from ..integration.global_key_listener import GlobalKeyListener
@@ -409,15 +434,14 @@ def create_adapters(
         typing_service=services.typing,
         score_gateway=gateways.score,
         session_context=session_context,
+        runtime_config=runtime_config,
     )
     text_adapter = TextAdapter(
         runtime_config=runtime_config,
         load_text_usecase=use_cases.load_text,
         local_text_loader=infra.local_text_loader,
-        # TextSessionUseCase 只依赖 TextSegmentProvider 端口协议，
-        # 具体实现类经此处装配注入
-        file_segment_provider_cls=FileSegmentProvider,
-        in_memory_provider_cls=InMemorySegmentProvider,
+        # TextSessionUseCase 只依赖 Port 协议，具体 provider 由工厂创建
+        segment_provider_factory=SegmentProviderFactory(),
     )
     char_stats_adapter = CharStatsAdapter(char_stats_service=services.char_stats)
     wenlai_adapter = WenlaiAdapter(
@@ -475,6 +499,7 @@ def create_adapters(
         manifest_cache=providers.manifest_cache,
         runtime_config=runtime_config,
         catalog=snapshot_service,
+        registry_fetcher=_build_registry_index_fetcher(runtime_config, providers),
     )
 
     # Upload text
@@ -526,7 +551,7 @@ def create_adapters(
         registry=registry_adapter,
         upload_text=upload_text_adapter,
         key_listener=key_listener,
-        ott_segment_provider_cls=OttSegmentProvider,
+        ott_segment_provider_factory=OttSegmentProviderFactory(),
         update=update_adapter,
         scheduler=refresh_scheduler,
     )

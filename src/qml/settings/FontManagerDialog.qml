@@ -5,30 +5,68 @@ import RinUI
 import "../components"
 
 // 阅读字体管理对话框：列出已装字体、切换当前字体、删除/添加自定义字体。
-// 字体模型与选中索引由 SettingsPage 持有（单一事实源），选中经 fontSelected 信号回写。
+// 字体模型与选中索引由外观区块组件持有（单一事实源），选中经 fontSelected 信号回写。
 Dialog {
     id: root
+    objectName: "fontManagerDialog"
     title: qsTr("管理阅读字体")
     modal: true
     standardButtons: Dialog.Close
+    // HCI H9（ADR-433）：打开即获焦点——键盘用户不用先点框内控件
+    // 就能 Tab 进对话框、Esc 关对话框（见下 closePolicy；ADR-448 补三件套）。
+    focus: true
+    // HCI H9（ADR-433）：RinUI Dialog 默认 closePolicy 是 NoAutoClose，
+    // Esc 不关窗；Dialog 是 Popup 不是 Item，不能直接挂 Keys；
+    // Esc 只靠 closePolicy + 内容根的 Keys 兜底。
+    closePolicy: QQC.Popup.CloseOnEscape
     width: 420
 
     property var fontModel
     property int selectedFontIndex: -1
+    // ADR-630：字体失败文案由 AppearanceSection 供给（单一事实源）——
+    // 对话框模态时卡下错误行被遮，增删失败必须在框内可见；同时
+    // 门控空态：加载失败且模型为空时不显示「暂无字体」冒充真空。
+    property string fontErrorMessage: ""
+
+    // ADR-451（R4 第三遍，I13）：进行中的删除（字体名）——此前标志挂在
+    // delegate 自身的 _deleting 上，点下置真后全仓无人清回 false：删除
+    // 失败时（onFontRemoved(success=false) 只触发 loadFonts，模型不变、
+    // delegate 不销毁）按钮永久禁用，只能关对话框重开。标志改挂对话框
+    // 级，删除回包（成功 / 失败两路）由 AppearanceSection 调
+    // notifyFontRemoved() 清掉；成功时 delegate 随模型重建销毁、焦点
+    // 滑到对话框根，焦点回列表。
+    property string _deletingFontName: ""
+
+    // ADR-451（R4 第三遍，I13）：删除回包处理——成功 / 失败两路清进行
+    // 中标志；对话框还开着时焦点回字体列表（删除按钮失能瞬间焦点已滑
+    // 走；失败时按钮恢复可用，成功时 delegate 已销毁）。
+    function notifyFontRemoved() {
+        root._deletingFontName = ""
+        if (!root.visible) return
+        if (fontListView.count > 0)
+            fontListView.forceActiveFocus()
+    }
 
     signal fontSelected(int index, string filePath)
 
     ColumnLayout {
         Layout.fillWidth: true
         spacing: 12
+        // ADR-448（R4 第三遍，I1）：Esc 关窗兜底——closePolicy 只在
+        // 对话框本身获焦时生效；框内控件获焦时按 Esc，事件经冒泡到达
+        // 内容根（Item，可挂 Keys），在这里关窗（H9 同款）。
+        Keys.onEscapePressed: function(event) { root.close(); event.accepted = true }
 
+        // S57（ADR-447）：删「当前字体：」前缀——当前字体由下方选中行
+        // 的 3px 主色条 + 加粗标签表达；未选时本行只显示「未选择」。
         Text {
+            objectName: "selectedFontLabel"
             text: {
                 if (root.selectedFontIndex >= 0 && root.selectedFontIndex < root.fontModel.count) {
                     var item = root.fontModel.get(root.selectedFontIndex);
-                    return item ? qsTr("当前字体：") + item.label : qsTr("当前字体：") + qsTr("未选择");
+                    return item ? item.label : qsTr("未选择");
                 }
-                return qsTr("当前字体：") + qsTr("未选择");
+                return qsTr("未选择");
             }
             typography: Typography.Body
             color: Theme.currentTheme.colors.textSecondaryColor
@@ -41,96 +79,161 @@ Dialog {
             visible: root.fontModel.count > 0
         }
 
-        QQC.ScrollView {
+        // ADR-448（R4 第三遍，I2）：字体列表改 ListView——键盘用户不用鼠标
+        // 也能选字体：列表整体进 Tab 链（ADR-439 同款），上下键移焦点行、
+        // Enter/Space 选中当前行、Delete 删当前行（与行内删除按钮同入口）；
+        // 焦点环 2px 主色描边，只在列表获焦时显示，与「当前字体」选中态
+        // （3px 主色条 + 加粗）分离；行内删除按钮不进 Tab 链（键盘走 Delete 键）。
+        ListView {
+            id: fontListView
+            objectName: "fontListView"
             Layout.fillWidth: true
             Layout.preferredHeight: Math.min(root.fontModel.count * 40 + 4, 280)
             clip: true
+            spacing: 2
             visible: root.fontModel.count > 0
+            model: root.fontModel
+            QQC.ScrollBar.vertical: QQC.ScrollBar { policy: QQC.ScrollBar.AsNeeded }
 
-            ColumnLayout {
-                spacing: 2
-                width: parent.width
+            keyNavigationEnabled: true
+            activeFocusOnTab: true
+            onActiveFocusChanged: {
+                if (activeFocus && fontListView.currentIndex < 0 && fontListView.count > 0)
+                    fontListView.currentIndex = 0
+            }
+            // Enter/Space：选中当前行；Delete：删当前行（内置字体跳过）；
+            // 上下键留给 keyNavigationEnabled，不另接。
+            Keys.onReturnPressed: function(event) { _selectCurrentRow(); event.accepted = true }
+            Keys.onEnterPressed: function(event) { _selectCurrentRow(); event.accepted = true }
+            Keys.onSpacePressed: function(event) { _selectCurrentRow(); event.accepted = true }
+            Keys.onDeletePressed: function(event) { _deleteCurrentRow(); event.accepted = true }
 
-                Repeater {
-                    model: root.fontModel
+            function _selectCurrentRow() {
+                if (currentIndex < 0 || currentIndex >= count) return
+                var item = model.get(currentIndex)
+                if (item) root.fontSelected(currentIndex, item.filePath)
+            }
 
-                    delegate: Rectangle {
-                        id: fontDlgDelegate
-                        property int fontIndex: index
-                        property string fontName: model.name
-                        property string fontFilePath: model.filePath
-                        property string fontLabel: model.label
-                        property bool fontIsBundled: model.isBundled
-                        property bool _highlighted: false
-                        property bool _deleting: false
+            function _deleteCurrentRow() {
+                var item = currentItem
+                if (!item || item.fontIsBundled) return
+                if (!appBridge) return
+                root._deletingFontName = item.fontName
+                appBridge.removeFont(item.fontName)
+            }
 
+            delegate: Rectangle {
+                id: fontDlgDelegate
+                property int fontIndex: index
+                property string fontName: model.name
+                property string fontFilePath: model.filePath
+                property string fontLabel: model.label
+                property bool fontIsBundled: model.isBundled
+                property bool _highlighted: false
+                // ADR-448（R4 第三遍，I2）：键盘焦点态（ADR-439 同款）。
+                readonly property bool rowFocused:
+                    ListView.isCurrentItem && fontListView.activeFocus
+
+                width: fontListView.width
+                height: 40
+                radius: 4
+                color: _highlighted
+                    ? Theme.currentTheme.colors.subtleSecondaryColor
+                    : "transparent"
+
+                Behavior on color {
+                    ColorAnimation {
+                        duration: Utils.animationDuration(Utils.appearanceSpeed)
+                        easing.type: Easing.InOutQuart
+                    }
+                }
+
+                MouseArea {
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    // ADR-448（R4 第三遍，I2）：鼠标点行同步键盘焦点行，点后
+                    // 方向键从该行继续走（ADR-439 同款）。
+                    onClicked: {
+                        fontListView.currentIndex = fontDlgDelegate.fontIndex
+                        fontListView.forceActiveFocus()
+                        root.fontSelected(fontDlgDelegate.fontIndex, fontDlgDelegate.fontFilePath)
+                    }
+                    onEntered: fontDlgDelegate._highlighted = true
+                    onExited: fontDlgDelegate._highlighted = false
+                }
+
+                RowLayout {
+                    anchors.fill: parent
+                    anchors.leftMargin: 8
+                    anchors.rightMargin: 8
+                    spacing: 8
+
+                    Rectangle {
+                        width: 3
+                        height: 14
+                        radius: Utils.radiusSmall
+                        color: Theme.currentTheme.colors.primaryColor
+                        visible: fontDlgDelegate.fontIndex === root.selectedFontIndex
+                    }
+
+                    Text {
+                        text: fontDlgDelegate.fontLabel
+                        typography: Typography.Body
+                        font.bold: fontDlgDelegate.fontIndex === root.selectedFontIndex
+                        elide: Text.ElideRight
                         Layout.fillWidth: true
-                        Layout.preferredHeight: 40
-                        radius: 4
-                        color: _highlighted
-                            ? Theme.currentTheme.colors.subtleSecondaryColor
-                            : "transparent"
+                    }
 
-                        Behavior on color {
-                            ColorAnimation {
-                                duration: Utils.animationDuration(Utils.appearanceSpeed)
-                                easing.type: Easing.InOutQuart
-                            }
+                    ToolButton {
+                        flat: true
+                        icon.name: "ic_fluent_delete_20_regular"
+                        visible: !fontDlgDelegate.fontIsBundled
+                        enabled: root._deletingFontName !== fontDlgDelegate.fontName
+                        // ADR-448（R4 第三遍，I2）：行内删除按钮不进 Tab 链，
+                        // 键盘删字体走焦点行的 Delete 键（_deleteCurrentRow）。
+                        activeFocusOnTab: false
+                        onClicked: {
+                            if (!appBridge) return;
+                            root._deletingFontName = fontDlgDelegate.fontName;
+                            appBridge.removeFont(fontDlgDelegate.fontName);
                         }
-
-                        MouseArea {
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            onClicked: root.fontSelected(fontDlgDelegate.fontIndex, fontDlgDelegate.fontFilePath)
-                            onEntered: fontDlgDelegate._highlighted = true
-                            onExited: fontDlgDelegate._highlighted = false
-                        }
-
-                        RowLayout {
-                            anchors.fill: parent
-                            anchors.leftMargin: 8
-                            anchors.rightMargin: 8
-                            spacing: 8
-
-                            Rectangle {
-                                width: 3
-                                height: 14
-                                radius: Utils.radiusSmall
-                                color: Theme.currentTheme.colors.primaryColor
-                                visible: fontDlgDelegate.fontIndex === root.selectedFontIndex
-                            }
-
-                            Text {
-                                text: fontDlgDelegate.fontLabel
-                                typography: Typography.Body
-                                elide: Text.ElideRight
-                                Layout.fillWidth: true
-                            }
-
-                            ToolButton {
-                                flat: true
-                                icon.name: "ic_fluent_delete_20_regular"
-                                visible: !fontDlgDelegate.fontIsBundled
-                                enabled: !fontDlgDelegate._deleting
-                                onClicked: {
-                                    if (!appBridge) return;
-                                    fontDlgDelegate._deleting = true;
-                                    appBridge.removeFont(fontDlgDelegate.fontName);
-                                }
-                                ToolTip {
-                                    text: qsTr("删除此字体")
-                                    visible: hovered
-                                }
-                            }
+                        ToolTip {
+                            text: qsTr("删除此字体")
+                            visible: hovered
                         }
                     }
+                }
+
+                // ADR-448（R4 第三遍，I2）：键盘焦点环（ADR-439 同款）；
+                // 纯 Rectangle 不拦截鼠标，点按仍落在下方 MouseArea。
+                Rectangle {
+                    anchors.fill: parent
+                    anchors.margins: 1
+                    color: "transparent"
+                    border.width: 2
+                    border.color: Theme.currentTheme.colors.primaryColor
+                    radius: 4
+                    visible: fontDlgDelegate.rowFocused
                 }
             }
         }
 
+        // ADR-630：框内错误行（ADR-471 同款）；无错误整行收起。
+        Text {
+            objectName: "fontDialogErrorText"
+            Layout.fillWidth: true
+            visible: root.fontErrorMessage.length > 0
+            text: root.fontErrorMessage
+            typography: Typography.Caption
+            color: Theme.currentTheme.colors.systemCriticalColor
+            wrapMode: Text.Wrap
+        }
+
         EmptyState {
             text: qsTr("暂无字体")
+            // ADR-630：空态只认无失败的真空，失败时由错误行说明。
             visible: root.fontModel.count === 0
+                && root.fontErrorMessage.length === 0
             Layout.fillWidth: true
         }
 

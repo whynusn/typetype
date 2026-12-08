@@ -1,10 +1,14 @@
 """Bridge 模块测试。"""
 
 from PySide6.QtCore import QObject, Signal
+from PySide6.QtGui import QTextCursor, QTextDocument
 from dataclasses import dataclass
 
 from src.backend.ports.key_codes import KeyCodes
 from src.backend.presentation.bridge import Bridge
+from src.backend.application.usecases.slice_progress_usecase import (
+    SliceProgressUseCase,
+)
 from src.backend.domain.services.char_stats_service import CharStatsService
 from src.backend.domain.services.typing_service import TypingService
 from src.backend.integration.noop_char_stats_repository import NoopCharStatsRepository
@@ -16,6 +20,7 @@ from src.backend.models.dto.wenlai_dto import WenlaiText
 from src.backend.presentation.adapters.typing_adapter import TypingAdapter
 from src.backend.presentation.adapters.text_adapter import TextAdapter
 from src.backend.presentation.adapters.char_stats_adapter import CharStatsAdapter
+from tests.sync_thread_pool import SyncThreadPool
 from src.backend.integration.global_key_listener import GlobalKeyListener
 from src.backend.application.session_context import TypingSessionContext
 from unittest.mock import MagicMock
@@ -45,6 +50,7 @@ class DummyWenlaiAdapter(QObject):
     configChanged = Signal()
     difficultiesLoaded = Signal(list)
     categoriesLoaded = Signal(list)
+    optionsLoadFailed = Signal(str, str)  # ADR-633
 
     def __init__(self):
         super().__init__()
@@ -142,6 +148,7 @@ class DummyLocalArticleAdapter(QObject):
     localArticleDeleted = Signal(bool, str)
     localArticleRenamed = Signal(bool, str)
     localArticlePreviewLoaded = Signal(str)
+    localArticlePreviewFailed = Signal(str)
 
     def __init__(self):
         super().__init__()
@@ -180,12 +187,15 @@ class DummyZitiAdapter(QObject):
     schemesLoadFailed = Signal(str)
     schemeLoaded = Signal(str, int)
     schemeLoadFailed = Signal(str)
+    schemeImported = Signal(str)
+    schemeImportFailed = Signal(str)
     zitiStateChanged = Signal()
 
     def __init__(self):
         super().__init__()
         self.load_schemes_count = 0
         self.loaded_scheme_names: list[str] = []
+        self.imported_paths: list[str] = []
         self.enabled_values: list[bool] = []
         self._enabled = False
         self._current_scheme = ""
@@ -211,6 +221,9 @@ class DummyZitiAdapter(QObject):
         self.loaded_scheme_names.append(name)
         self._current_scheme = name
 
+    def importScheme(self, source_path: str) -> None:
+        self.imported_paths.append(source_path)
+
     def setEnabled(self, enabled: bool) -> None:
         self.enabled_values.append(enabled)
         self._enabled = enabled
@@ -227,6 +240,7 @@ class DummyTrainerAdapter(QObject):
     trainerSegmentLoadFailed = Signal(str)
     trainerLoadingChanged = Signal()
     trainerPreviewLoaded = Signal(str)
+    trainerPreviewFailed = Signal(str)
 
     def __init__(self):
         super().__init__()
@@ -323,14 +337,22 @@ class TestBridgeSpecialPlatform:
             score_gateway=score_gateway,
         )
         local_text_loader = MagicMock()
+        from src.backend.integration.segment_provider_factory import (
+            SegmentProviderFactory,
+        )
+
         text_adapter = TextAdapter(
             runtime_config=runtime_config,
             load_text_usecase=load_text_usecase,
             local_text_loader=local_text_loader,
+            # 与生产装配一致注入真实工厂：本地文件会话需要它建 provider
+            # （ADR-484 起未注入时 buildFileTextSession 返回 None）
+            segment_provider_factory=SegmentProviderFactory(),
         )
         text_adapter._thread_pool = DeferredThreadPool()
 
         char_stats_adapter = CharStatsAdapter(char_stats_service=char_stats_service)
+        char_stats_adapter._thread_pool = SyncThreadPool()
 
         return typing_adapter, text_adapter, char_stats_adapter
 
@@ -1169,6 +1191,7 @@ class TestBridgeSpecialPlatform:
 
         bridge.loadZitiSchemes()
         bridge.loadZitiScheme("小鹤")
+        bridge.importZitiScheme("/tmp/scheme.txt")
         bridge.setZitiEnabled(True)
         ziti_adapter.schemesLoaded.emit([{"name": "小鹤", "entryCount": 1}])
         ziti_adapter.schemeLoadFailed.emit("失败")
@@ -1176,6 +1199,7 @@ class TestBridgeSpecialPlatform:
 
         assert ziti_adapter.load_schemes_count == 1
         assert ziti_adapter.loaded_scheme_names == ["小鹤"]
+        assert ziti_adapter.imported_paths == ["/tmp/scheme.txt"]
         assert ziti_adapter.enabled_values == [True]
         assert bridge.zitiEnabled is True
         assert bridge.zitiCurrentScheme == "小鹤"
@@ -1320,6 +1344,44 @@ class TestBridgeSpecialPlatform:
 
         assert cursor_is_none_during_emit == [True]
 
+    def test_committed_text_converts_utf16_growth_for_surrogate_pair(self):
+        typing_adapter, _, _ = self._create_mock_services()
+        service = typing_adapter._typing_service
+        text = "𪸩耳，"
+        service.set_total_chars(len(text))
+        service.set_plain_doc(text)
+
+        typing_adapter.handleCommittedText("𪸩", 2)
+        typing_adapter.handleCommittedText("耳", 1)
+
+        assert service.score_data.char_count == 2
+        assert service.score_data.wrong_char_count == 0
+
+    def test_coloring_converts_character_index_to_qt_utf16_position(self):
+        typing_adapter, _, _ = self._create_mock_services()
+        service = typing_adapter._typing_service
+        text = "𪸩耳，"
+        doc = QTextDocument(text)
+        service.set_total_chars(len(text))
+        service.set_plain_doc(text)
+        typing_adapter._rich_doc = doc
+        typing_adapter._cursor = QTextCursor(doc)
+
+        typing_adapter.handleCommittedText("𪸩", 2)
+
+        html_after_first_char = doc.toHtml()
+        assert '<span style=" background-color:#808080;">𪸩</span>耳' in (
+            html_after_first_char
+        )
+
+        typing_adapter.handleCommittedText("耳", 1)
+
+        cursor = QTextCursor(doc)
+        cursor.setPosition(2)
+        ear_color = cursor.charFormat().background().color().name()
+
+        assert ear_color == "#808080"
+
     def test_bridge_forwards_trainer_navigation_slots(self):
         typing_adapter, text_adapter, char_stats_adapter = self._create_mock_services()
         trainer_adapter = DummyTrainerAdapter()
@@ -1428,7 +1490,7 @@ class TestBridgeSpecialPlatform:
             text_adapter=text_adapter,
             char_stats_adapter=char_stats_adapter,
             local_article_adapter=local_article_adapter,
-            text_slice_progress_store=store,
+            slice_progress_usecase=SliceProgressUseCase(store),
             key_listener=None,
         )
 
@@ -1491,7 +1553,7 @@ class TestBridgeSpecialPlatform:
             text_adapter=text_adapter,
             char_stats_adapter=char_stats_adapter,
             trainer_adapter=trainer_adapter,
-            text_slice_progress_store=store,
+            slice_progress_usecase=SliceProgressUseCase(store),
             key_listener=None,
         )
         key = _compute_progress_key("trainer", "t1")
@@ -1636,7 +1698,7 @@ def test_find_progress_title_scan_prefers_newest():
             char_stats_adapter=MagicMock(),
             key_listener=None,
         )
-        bridge._text_slice_progress_store = store
+        bridge._slice_progress_usecase = SliceProgressUseCase(store)
 
         # hash 查找一定失败（key 不存在于 JSON）
         entry, key = bridge._find_progress("__local_article__:999", "前五百")
@@ -1666,7 +1728,7 @@ def test_full_shuffle_save_restore_cycle():
             char_stats_adapter=MagicMock(),
             key_listener=None,
         )
-        bridge._text_slice_progress_store = store
+        bridge._slice_progress_usecase = SliceProgressUseCase(store)
 
         article_id = "前五百-abc123def456"
         article_title = "前五百"
@@ -1764,6 +1826,9 @@ class _FakeRegistryAdapter(QObject):
     def setRepoEnabled(self, url: str, enabled: bool) -> None:
         self._runtime_config.set_source_repo_enabled(url, enabled)
 
+    def setRepoPinnedRef(self, url: str, ref: str) -> None:
+        self._runtime_config.set_source_repo_pinned_ref(url, ref)
+
 
 class TestBridgeRegistryRepoSignals:
     """Bridge 订阅槽经 registry_adapter 转发并持久化到 source_repos。"""
@@ -1800,6 +1865,7 @@ class TestBridgeRegistryRepoSignals:
         )
         text_adapter._thread_pool = DeferredThreadPool()
         char_stats_adapter = CharStatsAdapter(char_stats_service=char_stats_service)
+        char_stats_adapter._thread_pool = SyncThreadPool()
         bridge = Bridge(
             typing_adapter=typing_adapter,
             text_adapter=text_adapter,
@@ -1822,6 +1888,27 @@ class TestBridgeRegistryRepoSignals:
 
         bridge.removeRepo("https://a.org/repo.json")
         assert runtime_config.source_repos.repos == []
+
+    def test_set_repo_pinned_ref_slot_forwards_and_persists(self, tmp_path):
+        """D2-part2：Bridge.setRepoPinnedRef 经适配器持久化 pinned_ref。
+
+        钉扎 → 写盘；非法 ref → 不写盘（保持旧值）；空 ref → 清除钉扎。
+        """
+        bridge, runtime_config = self._make_bridge(tmp_path)
+        url = (
+            "https://raw.githubusercontent.com/whynusn/ott-source-hub/"
+            "main/ott-repo.json"
+        )
+        bridge.addRepo(url)
+
+        bridge.setRepoPinnedRef(url, "v1.2.3")
+        assert runtime_config.source_repos.repos[0].pinned_ref == "v1.2.3"
+
+        bridge.setRepoPinnedRef(url, "bad/ref")
+        assert runtime_config.source_repos.repos[0].pinned_ref == "v1.2.3"
+
+        bridge.setRepoPinnedRef(url, "")
+        assert runtime_config.source_repos.repos[0].pinned_ref == ""
 
     def test_set_registry_urls_noop_does_not_revive_subscription(self, tmp_path):
         """P2 场景：setRegistryUrls 是兼容占位，不复活已禁用订阅。"""

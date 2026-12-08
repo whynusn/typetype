@@ -25,7 +25,7 @@
 | **修改文件** | 涉及改动的 RinUI 源文件数 | ContextMenu.qml, NavigationView.qml 等 = 5 个文件 |
 | **修改处数** | 代码级修改次数（行/块） | 单个文件内的多处改动 = ~12 处 |
 
-**说明**：本索引记录 **6 项修改**，涉及 **5 个文件**，共约 **50-100 行代码改动**（不含注释）。
+**说明**：本索引记录 **8 项修改**，涉及 **7 个文件**，共约 **80-140 行代码改动**（不含注释）。
 
 ---
 
@@ -416,13 +416,38 @@ def stop(self):
 
 ---
 
+## 8. Dialog 背景改独立阴影兄弟项（离屏截图背景透明修复，2026-11-16）
+
+**文件**: `RinUI/components/DialogsAndFlyouts/Dialog.qml`
+
+**问题**: hub 弹窗（发现 Hub、添加订阅等）在 ui_probe 离屏截图里背景透明，与下层列表
+内容重叠、文字挤在一起难读（H2/H3/H5 截图均有此伪影，用户 2026-11-16 指出）。
+
+**根本原因**:
+- Dialog 的 background 矩形本身颜色不透明（`backgroundAcrylicColor`，浅色 `#F9F9F9`），
+  但它挂了 `layer.enabled: true` + `layer.effect: Shadow`（`Qt5Compat.GraphicalEffects` 的
+  `DropShadow`）；离屏渲染（`-platform offscreen`）画不出这一层，背景矩形整体消失，
+  下层内容透出来。不是产品 bug，真机正常渲染时背景应不透明。
+- 同类先例：H3 已记录「确定」按钮离屏白字白底（OpacityMask 层离屏不渲染）。
+
+**修改**:
+- background 由单个带 layer 的 Rectangle 改为 `Item` 包裹：`Shadow { style: "dialog";
+  source: backgroundRect }` 作为背景矩形后面的独立兄弟项（z 在下，先声明），背景矩形
+  本身不再挂 `layer.effect`；颜色、边框、圆角、`Behavior on color` 均不动。
+- 真机阴影几何与改前一致（Shadow 与背景矩形同尺寸同源），只换了阴影的挂载方式。
+
+**验证**: 离屏重跑 H5/H3 的 capture 脚本，弹窗背景不透明、与下层无重叠；全量 pytest 与
+基线比对新增失败 0。
+
+---
+
 ## 📊 修改统计
 
 | 维度 | 数值 |
 | :--- | :--- |
-| 修改项数 | 7 大类（含复数修改） |
-| 涉及文件 | 6 个（ContextMenu, NavigationView, FluentPage, NavigationBar, Icon, core/theme） |
-| 修改行数 | ~70-130 行（不含注释） |
+| 修改项数 | 8 大类（含复数修改） |
+| 涉及文件 | 7 个（ContextMenu, NavigationView, FluentPage, NavigationBar, Icon, core/theme, DialogsAndFlyouts/Dialog） |
+| 修改行数 | ~80-140 行（不含注释） |
 | 性能改善 | 页面切换延迟 -150ms，ComboBox 首次打开 -100ms |
 | 首次整理日期 | 2026-04-27 |
 

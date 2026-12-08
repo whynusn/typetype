@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import errno as errno_constants
 import os
+import threading
 from typing import Any
 
 from PySide6.QtCore import QObject, QSettings, QSocketNotifier, Signal
@@ -214,33 +215,39 @@ class GlobalKeyListener(QObject):
         return paths
 
     _resolve_cache: dict[str, str] = {}
+    # ADR-471：类级解析缓存跨线程共享——worker 扫描（get_all_devices 经
+    # _resolve_stable_path 解析活动设备路径）与 GUI 线程
+    # get_selected_device_paths 同时读写该 dict；整段解析持同一把锁，
+    # get-then-set 原子化。锁只护缓存与解析本身，不护调用方的 QSettings。
+    _resolve_cache_lock = threading.Lock()
 
     @staticmethod
     def _resolve_stable_path(path: str) -> str:
         """将 /dev/input/eventN 解析为稳定的 /dev/input/by-id/... 路径。
         ponytail: 回退到原始路径，by-id 不可用时静默降级。
         """
-        cached = GlobalKeyListener._resolve_cache.get(path)
-        if cached is not None:
-            return cached
-        # ponytail: already by-id = already stable
-        if "/by-id/" in path:
+        with GlobalKeyListener._resolve_cache_lock:
+            cached = GlobalKeyListener._resolve_cache.get(path)
+            if cached is not None:
+                return cached
+            # ponytail: already by-id = already stable
+            if "/by-id/" in path:
+                GlobalKeyListener._resolve_cache[path] = path
+                return path
+            try:
+                by_id = "/dev/input/by-id"
+                if not os.path.isdir(by_id):
+                    return path
+                real = os.path.realpath(path)
+                for name in os.listdir(by_id):
+                    target = os.path.join(by_id, name)
+                    if os.path.islink(target) and os.path.realpath(target) == real:
+                        GlobalKeyListener._resolve_cache[path] = target
+                        return target
+            except OSError:
+                pass  # ponytail: by-id unavailable, fallback to original path
             GlobalKeyListener._resolve_cache[path] = path
             return path
-        try:
-            by_id = "/dev/input/by-id"
-            if not os.path.isdir(by_id):
-                return path
-            real = os.path.realpath(path)
-            for name in os.listdir(by_id):
-                target = os.path.join(by_id, name)
-                if os.path.islink(target) and os.path.realpath(target) == real:
-                    GlobalKeyListener._resolve_cache[path] = target
-                    return target
-        except OSError:
-            pass  # ponytail: by-id unavailable, fallback to original path
-        GlobalKeyListener._resolve_cache[path] = path
-        return path
 
     def set_selected_device_paths(self, paths: list[str]) -> None:
         """保存手动选择的设备路径到 QSettings。

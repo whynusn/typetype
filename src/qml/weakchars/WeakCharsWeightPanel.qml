@@ -1,0 +1,56 @@
+import QtQuick 2.15
+import QtQuick.Controls 2.15 as QQC
+import QtQuick.Layouts 1.15
+import RinUI
+
+// 薄弱字加权权重面板（见 WeakCharsPage.qml，Phase 4-part37）：
+// 错误率 / 出现频率 / 错误次数三组权重下拉。权重对象由页面持有并
+// 传入（共享同一 var 对象，字段赋值直接改页面对象）；任一权重变化
+// 只发 weightChanged 信号，页面负责重载——与原页面三组
+// onCurrentIndexChanged 分支逐字等价（模型 0~1 步进 0.1、初始索引
+// 6/2/2 不变）。可见性由页面按 sortBy === "weighted" 绑定，等价于
+// 原页面仅在排序切换分支内改 visible。
+RowLayout {
+    property var sortWeights
+    signal weightChanged()
+
+    Layout.fillWidth: true
+    spacing: 12
+
+    // 错误率 weight
+    RowLayout {
+        spacing: 4
+        Text { text: qsTr("错误率"); color: Theme.currentTheme.colors.textColor; typography: Typography.Body }
+        ComboBox {
+            id: errorRateWeight
+            Layout.preferredWidth: 56
+            model: ["0", "0.1", "0.2", "0.3", "0.4", "0.5", "0.6", "0.7", "0.8", "0.9", "1"]
+            currentIndex: 6
+            onCurrentIndexChanged: { sortWeights.error_rate = parseFloat(model[currentIndex]); weightChanged(); }
+        }
+    }
+    // 出现频率 weight
+    RowLayout {
+        spacing: 4
+        Text { text: qsTr("出现频率"); color: Theme.currentTheme.colors.textColor; typography: Typography.Body }
+        ComboBox {
+            id: totalCountWeight
+            Layout.preferredWidth: 56
+            model: ["0", "0.1", "0.2", "0.3", "0.4", "0.5", "0.6", "0.7", "0.8", "0.9", "1"]
+            currentIndex: 2
+            onCurrentIndexChanged: { sortWeights.total_count = parseFloat(model[currentIndex]); weightChanged(); }
+        }
+    }
+    // 错误次数 weight
+    RowLayout {
+        spacing: 4
+        Text { text: qsTr("错误次数"); color: Theme.currentTheme.colors.textColor; typography: Typography.Body }
+        ComboBox {
+            id: errorCountWeight
+            Layout.preferredWidth: 56
+            model: ["0", "0.1", "0.2", "0.3", "0.4", "0.5", "0.6", "0.7", "0.8", "0.9", "1"]
+            currentIndex: 2
+            onCurrentIndexChanged: { sortWeights.error_count = parseFloat(model[currentIndex]); weightChanged(); }
+        }
+    }
+}

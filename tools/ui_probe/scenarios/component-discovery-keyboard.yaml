@@ -1,0 +1,127 @@
+schema: ui-probe/scenario@1
+name: component-discovery-keyboard
+description: >-
+  ADR-439（R4 第三遍）：发现页列表键盘可达——方向键浏览由
+  keyNavigationEnabled 接管，Enter/Space 订阅当前行（_subscribeCurrentRow，
+  与点「订阅」按钮同一入口）；已订阅 / 正在订阅的行再按不做事，失败行
+  再按即重试。注意：离屏组件模式下 Dialog 打不开，行内按钮文本与焦点环
+  由静态契约测试覆盖；本场景断言键盘路径驱动的同一状态表 _subStates。
+  另注意 RinUI Dialog 内容在对象树里出现 3 份（见 ADR-433 陷阱），
+  currentIndex 须在 3 个 ListView 副本上都置，id 解析到的那一份才
+  一定被置到。
+mode: component
+target: src/qml/hub/HubRegistryDiscoveryDialog.qml
+root_width: 600
+root_height: 800
+wait_ms: 200
+fixtures:
+  bridge:
+    $qml: appBridge
+steps:
+  - name: 注入注册表索引（两个 hub）
+    action: call
+    find: {context: appBridge}
+    method: registryIndexLoaded
+    args:
+      - name: "测试注册表"
+        signature_status: "signed-valid"
+        hubs:
+          - repo_id: "h1"
+            name: "古诗文网 Hub"
+            status: "active"
+            description: "唐诗宋词"
+            tags: ["古诗"]
+            endorsements: 3
+            endorsed_by: ["a"]
+            endorsements_invalid: 0
+            manifest_url: "https://example.test/h1/ott-repo.json"
+          - repo_id: "h2"
+            name: "冷门 Hub"
+            status: "active"
+            description: ""
+            tags: []
+            endorsements: 0
+            endorsed_by: []
+            endorsements_invalid: 0
+            manifest_url: "https://example.test/h2/ott-repo.json"
+
+  - name: 焦点行置到第 2 行（h2，3 个 ListView 副本都置）
+    action: set
+    find: {objectName: discoveryHubList, index: 0}
+    props: {currentIndex: 1}
+  - action: set
+    find: {objectName: discoveryHubList, index: 1}
+    props: {currentIndex: 1}
+  - action: set
+    find: {objectName: discoveryHubList, index: 2}
+    props: {currentIndex: 1}
+
+  - name: 键盘订阅当前行（Enter/Space 的同一入口）
+    action: call
+    find: {objectName: discoveryDialog}
+    method: _subscribeCurrentRow
+    expect:
+      prop_equals: {_subStates: {"https://example.test/h2/ott-repo.json": "subscribing"}}
+
+  - name: 正在订阅的行再按不做事
+    action: call
+    find: {objectName: discoveryDialog}
+    method: _subscribeCurrentRow
+    expect:
+      prop_equals: {_subStates: {"https://example.test/h2/ott-repo.json": "subscribing"}}
+
+  - name: 后端确认 h2 已订阅
+    action: call
+    find: {context: appBridge}
+    method: reposChanged
+    args:
+      - - url: "https://example.test/h2/ott-repo.json"
+
+  - name: 已订阅的行再按不做事
+    action: call
+    find: {objectName: discoveryDialog}
+    method: _subscribeCurrentRow
+    expect:
+      prop_equals: {_subStates: {"https://example.test/h2/ott-repo.json": "subscribed"}}
+
+  - name: 订阅 h1：进入「正在订阅」
+    action: call
+    find: {objectName: discoveryDialog}
+    method: _subscribeHub
+    args: ["https://example.test/h1/ott-repo.json"]
+
+  - name: h1 物化失败
+    action: call
+    find: {context: appBridge}
+    method: repoMaterializeFailed
+    args: ["https://example.test/h1/ott-repo.json", "物化订阅失败：网络不可达"]
+
+  - name: h1 失败态
+    action: assert
+    find: {objectName: discoveryDialog}
+    expect:
+      prop_equals: {_subStates: {"https://example.test/h1/ott-repo.json": "failed", "https://example.test/h2/ott-repo.json": "subscribed"}}
+
+  - name: 焦点行置回第 1 行（h1，3 个副本都置）
+    action: set
+    find: {objectName: discoveryHubList, index: 0}
+    props: {currentIndex: 0}
+  - action: set
+    find: {objectName: discoveryHubList, index: 1}
+    props: {currentIndex: 0}
+  - action: set
+    find: {objectName: discoveryHubList, index: 2}
+    props: {currentIndex: 0}
+
+  - name: 失败行键盘再按即重试
+    action: call
+    find: {objectName: discoveryDialog}
+    method: _subscribeCurrentRow
+    expect:
+      prop_equals: {_subStates: {"https://example.test/h1/ott-repo.json": "subscribing", "https://example.test/h2/ott-repo.json": "subscribed"}}
+
+  - name: 全程无新增 QML 噪声
+    action: assert
+    find: {context: appBridge}
+    expect:
+      no_new_messages: true

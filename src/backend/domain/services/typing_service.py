@@ -11,12 +11,41 @@
 - 信号发射（由 TypingAdapter 负责）
 """
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
-from time import time
+from time import monotonic
 
 from ...models.entity.session_stat import SessionStat
-from ...utils.logger import log_debug
+from ...utils.logger import log_debug, log_debug_enabled
+from ..metrics import MetricContext, PeakValues, build_history_record
+from ..typing_events import (
+    BackspaceCounted,
+    CorrectionCounted,
+    CursorMoved,
+    FastestCharCaptured,
+    KeyCounted,
+    LogicalKeyCounted,
+    PeaksSnapshotted,
+    PeaksUpdated,
+    PlainDocSet,
+    PunctKeyRecorded,
+    ReadOnlySet,
+    SessionCleared,
+    SessionReset,
+    SessionStarted,
+    SessionStopped,
+    SlowCharsCaptured,
+    TextCommitted,
+    TextIdSet,
+    TextTitleSet,
+    TimeAdvanced,
+    TotalCharsSet,
+    TypingEvent,
+    apply_event,
+    replay,
+    states_equal,
+)
 from .char_stats_service import CharStatsService
 
 # 标顶排除标点集——输入法使用标点符号把首选字顶上屏时，
@@ -58,6 +87,24 @@ class TypingState:
     phrase_positions: set[int] = field(default_factory=set)
     last_punct_key_time_ms: float = 0.0
     last_punct_key_code: int = 0
+    # 当前连续正确字数（字）：已打文本末尾连续打对的字数，随 TextCommitted
+    # 事件折叠；错字打断清零，删除 / 替换后按已打文本末尾重算；是 longest_correct_streak
+    # 的计算中间态，不直接落库，见 ADR-399。
+    current_correct_streak: int = 0
+    # 当前连续错误字数（字）：已打文本末尾连续打错的字数，随 TextCommitted
+    # 事件折叠；正确字打断清零，删除 / 替换后按已打文本末尾重算；是 longest_wrong_streak
+    # 的计算中间态，不直接落库，见 ADR-403。
+    current_wrong_streak: int = 0
+    # 已闭合连续正确段的累计字数（字）与段数（段）：随 TextCommitted
+    # 事件折叠；正确段被错字打断时闭合计数，删除 / 替换后按已打文本全量
+    # 重算；是 avg_correct_streak 的计算中间态，不直接落库，见 ADR-405。
+    closed_correct_streak_chars: int = 0
+    closed_correct_streak_runs: int = 0
+    # 已闭合连续错误段的累计字数（字）与段数（段）：随 TextCommitted
+    # 事件折叠；错误段被正确字打断时闭合计数，删除 / 替换后按已打文本全量
+    # 重算；是 avg_wrong_streak 的计算中间态，不直接落库，见 ADR-407。
+    closed_wrong_streak_chars: int = 0
+    closed_wrong_streak_runs: int = 0
 
 
 class TypingService:
@@ -75,9 +122,90 @@ class TypingService:
     - 信号发射（由 TypingAdapter 负责）
     """
 
-    def __init__(self, char_stats_service: CharStatsService | None = None):
+    # 事件日志上限（ADR-141）：内存中只保留审计轨迹，不写盘。
+    # 实测约 242 字节/条，100000 条约 24 MB，约覆盖 1.5 小时持续打字；
+    # 超限丢最旧并置 events_truncated，生产代码不调用 verify_replay，
+    # 故超限后回放不再等价是可接受的审计损失，不是用户数据丢失
+    # （历史记录与字符统计另有持久化）。测试可临时改小该值验证。
+    MAX_EVENTS = 100000
+
+    def __init__(
+        self,
+        char_stats_service: CharStatsService | None = None,
+        clock: Callable[[], float] = monotonic,
+        penalized_speed_provider: Callable[[], bool] | None = None,
+    ):
         self._state = TypingState()
         self._char_stats_service = char_stats_service
+        self._events: list[TypingEvent] = []
+        self._events_truncated = False
+        self._rejected_commits = 0
+        # 单调时钟（ADR-144）：用时按真实经过时间实测，不受系统时钟调整影响。
+        # clock 只返回单调秒数，绝不用于日期；历史记录日期仍由 datetime.now()
+        # 单独打戳。_elapsed_base 为已结算秒数，_run_start 为本次连续运行起点
+        # （None 表示未在运行，暂停/停止区间不计入）。二者是服务侧算时间的
+        # 草稿，不进 TypingState，故回放比对时不看它们；用时本身仍经
+        # TimeAdvanced 事件落到状态，live 与回放一致。
+        self._clock = clock
+        self._penalized_speed_provider = penalized_speed_provider
+        self._sync_penalized_speed()
+        self._elapsed_base: float = 0.0
+        self._run_start: float | None = None
+
+    @property
+    def rejected_commits(self) -> int:
+        """因只读态被拒的提交次数（实例生命周期累计，仅诊断用）。"""
+        return self._rejected_commits
+
+    @property
+    def events(self) -> tuple[TypingEvent, ...]:
+        """本次服务实例的事件日志（审计轨迹；回放可复现 live 状态）。"""
+        return tuple(self._events)
+
+    @property
+    def events_truncated(self) -> bool:
+        """事件日志是否因超限丢过最旧事件（此时回放可能不再等价）。"""
+        return self._events_truncated
+
+    def _penalized_speed_enabled(self) -> bool:
+        if self._penalized_speed_provider is None:
+            return False
+        try:
+            return bool(self._penalized_speed_provider())
+        except Exception:
+            return False
+
+    def _sync_penalized_speed(self) -> None:
+        """把配置开关同步进当前 score_data（speed 的唯一口径，ADR-147）。
+        回放侧以同一参数重建，峰值才不会在罚五开/关时分叉。"""
+        self._state.score_data.penalized_speed_enabled = self._penalized_speed_enabled()
+
+    def sync_penalized_speed(self) -> None:
+        """供 Adapter 在开关切换时立即同步，无需等下一个事件。"""
+        self._sync_penalized_speed()
+
+    def verify_replay(self) -> bool:
+        """回放等价性：事件日志折叠出的状态与 live 状态逐项一致。"""
+        self._sync_penalized_speed()
+        return states_equal(
+            replay(
+                self._events,
+                penalized_speed_enabled=self._penalized_speed_enabled(),
+            ),
+            self._state,
+        )
+
+    def _append_event(self, event: TypingEvent) -> None:
+        self._events.append(event)
+        if len(self._events) > self.MAX_EVENTS:
+            excess = len(self._events) - self.MAX_EVENTS
+            del self._events[:excess]
+            self._events_truncated = True
+
+    def _record(self, event: TypingEvent) -> None:
+        self._append_event(event)
+        apply_event(self._state, event, self._char_stats_service)
+        self._sync_penalized_speed()
 
     @property
     def state(self) -> TypingState:
@@ -154,24 +282,51 @@ class TypingService:
         return self._state.peak_code_length
 
     def update_peaks(self) -> None:
-        s = self._state.score_data
-        if s.time <= 0:
-            return
-        if s.speed > self._state.peak_speed:
-            self._state.peak_speed = s.speed
-        if s.keyStroke > self._state.peak_key_stroke:
-            self._state.peak_key_stroke = s.keyStroke
-        if s.char_count > 0 and s.codeLength < self._state.peak_code_length:
-            self._state.peak_code_length = s.codeLength
+        self._record(PeaksUpdated())
+
+    def snapshot_peaks(self) -> None:
+        """完成时把运行时峰值回填到 SessionStat（供 ScoreDTO 读取）。"""
+        self._record(
+            PeaksSnapshotted(
+                speed=self._state.peak_speed,
+                key_stroke=self._state.peak_key_stroke,
+                code_length=self._state.peak_code_length,
+            )
+        )
 
     def start(self) -> None:
-        """开始打字。"""
-        self._state.last_commit_time_ms = time() * 1000
-        self._state.is_started = True
+        """开始打字。
+
+        timestamp_ms 从此是单调毫秒（clock()*1000），只看差值，绝对值
+        无意义；已在运行则不重锚起点，暂停恢复同样经此重锚。
+        """
+        self._record(SessionStarted(timestamp_ms=self._clock() * 1000))
+        if self._run_start is None:
+            self._run_start = self._clock()
+
+    def update_elapsed(self) -> None:
+        """按单调时钟刷新 score_data.time（ADR-144）。
+
+        用时 = 已结算秒数 + 本次连续运行区间。差值经 TimeAdvanced 事件
+        落到状态，绝不直接赋值 score_data.time，否则回放对不上。
+        差值 <= 0 时不记事件（已结算、时钟未前进、或此前混用
+        accumulate_time 把时间推前时，单调时钟追上前不重复计）。
+        """
+        if self._run_start is not None:
+            current = self._elapsed_base + (self._clock() - self._run_start)
+        else:
+            current = self._elapsed_base
+        delta = current - self._state.score_data.time
+        if delta > 0:
+            self._record(TimeAdvanced(interval=delta))
 
     def stop(self) -> None:
-        """停止打字。"""
-        self._state.is_started = False
+        """停止打字：先结算本次运行区间并冻结用时，再记停止事件。"""
+        if self._run_start is not None:
+            self._elapsed_base += self._clock() - self._run_start
+            self._run_start = None
+        self.update_elapsed()
+        self._record(SessionStopped())
 
     def clear(self) -> None:
         """清空统计数据。
@@ -180,81 +335,87 @@ class TypingService:
         它们由 handle_committed_text 触发更新对应方法隐式归零。
         若在此提前归零，QML 侧尚未完成的 onTextChanged 事件会以 char_count=0
         计算出负数 beginPos，导致 QTextCursor 越界。
+        单调时钟草稿同步归零：全新开始时 start() 会重新锚定。
         """
-        self._state.score_data.time = 0.0
-        self._state.score_data.key_stroke_count = 0
-        self._state.score_data.backspace_count = 0
-        self._state.score_data.correction_count = 0
-        self._state.score_data.date = ""
-        self._state.score_data.slow_chars = []
-        self._state.score_data.biao_ding_count = 0
-        self._state.score_data.peak_speed = 0.0
-        self._state.score_data.peak_key_stroke = 0.0
-        self._state.score_data.peak_code_length = 0.0
-        self._state.last_commit_time_ms = 0.0
-        self._state.char_commit_times.clear()
-        self._state.phrase_positions.clear()
-        self._state.last_punct_key_time_ms = 0.0
-        self._state.last_punct_key_code = 0
-        if self._char_stats_service:
-            self._char_stats_service.clear()
+        self._record(SessionCleared())
+        self._elapsed_base = 0.0
+        self._run_start = None
 
     def reset(self) -> None:
         """重置所有状态。"""
+        # 状态换新，旧事件不再是当前状态的审计轨迹，直接清空：
+        # 回放从 [SessionReset] 起仍与新状态一致，且不跨会话攒内存。
+        self._events = []
+        self._events_truncated = False
+        self._events.append(SessionReset())
         self._state = TypingState()
+        self._sync_penalized_speed()
+        self._elapsed_base = 0.0
+        self._run_start = None
 
     def set_total_chars(self, total: int) -> None:
         """设置总字符数。"""
-        self._state.total_chars = total
-        self._state.score_data.char_count = 0
-        self._state.score_data.wrong_char_count = 0
-        self._state.wrong_char_prefix_sum = {}
-        self._state.peak_speed = 0.0
-        self._state.peak_key_stroke = 0.0
-        self._state.peak_code_length = float("inf")
+        self._record(TotalCharsSet(total=total))
 
     def set_plain_doc(self, text: str) -> None:
         """设置目标文本。"""
-        self._state.plain_doc = text
+        self._record(PlainDocSet(text=text))
 
     def set_text_id(self, text_id: int | None) -> None:
         """设置当前文本ID。"""
-        self._state.text_id = text_id
+        self._record(TextIdSet(text_id=text_id))
 
     def set_text_title(self, title: str) -> None:
         """设置当前文本标题。"""
-        self._state.text_title = title
+        self._record(TextTitleSet(title=title))
 
     def set_read_only(self, read_only: bool) -> bool:
         """设置只读状态，返回是否发生变化。"""
         if self._state.is_read_only != read_only:
-            self._state.is_read_only = read_only
+            self._record(ReadOnlySet(read_only=read_only))
             return True
         return False
 
     def set_cursor_position(self, pos: int) -> None:
         """设置光标位置。"""
-        self._state.cursor_position = pos
+        self._record(CursorMoved(position=pos))
 
     def accumulate_key(self) -> None:
         """累积键数。"""
-        self._state.score_data.key_stroke_count += 1
+        self._record(KeyCounted())
+
+    def accumulate_logical_key(self, count: int = 1) -> None:
+        """和弦模式：按逻辑击键数累积（ADR-145）。
+
+        一个和弦（一次提交的若干字符）视为若干次逻辑击键；非正数忽略。
+        正向逻辑击键与退格击键均由 TypingAdapter 在明确的输入事件边界
+        调用，不在此处做时间窗口去重，避免把普通输入误判为和弦。
+        """
+        if count <= 0:
+            return
+        self._record(LogicalKeyCounted(count=count))
 
     def accumulate_backspace(self) -> None:
         """累积退格键按下次数。"""
-        self._state.score_data.backspace_count += 1
+        self._record(BackspaceCounted())
 
     def accumulate_correction(self) -> None:
         """累积回改次数（一次删除操作算一次）。"""
-        self._state.score_data.correction_count += 1
+        self._record(CorrectionCounted())
 
     def accumulate_time(self, interval: float) -> None:
-        """累积时间。"""
-        self._state.score_data.time += interval
+        """累积时间（遗留/测试用，生产路径改走 update_elapsed）。
+
+        保留以兼容只用固定步长推进时间的旧测试；生产适配器不再调用它。
+        注意：同一会话内不要与 update_elapsed 混用，否则单调时钟追上
+        accumulate_time 推前的时间之前，update_elapsed 的差值为负会被忽略。
+        """
+        self._record(TimeAdvanced(interval=interval))
 
     def record_punct_key(self, key_code: int) -> None:
-        self._state.last_punct_key_time_ms = time() * 1000
-        self._state.last_punct_key_code = key_code
+        self._record(
+            PunctKeyRecorded(key_code=key_code, timestamp_ms=self._clock() * 1000)
+        )
 
     @staticmethod
     def _count_non_punct(text: str) -> int:
@@ -275,123 +436,18 @@ class TypingService:
                 char_updates: [(pos, char, is_error), ...] 需要更新的字符列表
                 is_completed: 是否打字完成
         """
-        char_updates: list[tuple[int, str, bool]] = []
-        is_completed = False
-        begin_pos = self._state.score_data.char_count + grow_length - len(s)
-        if begin_pos < 0:
-            return char_updates, is_completed
-        now_ms = time() * 1000
-
-        if grow_length > 0:
-            # 新增字符
-            if self._state.last_commit_time_ms == 0.0:
-                self._state.last_commit_time_ms = now_ms
-            elapsed_ms = now_ms - self._state.last_commit_time_ms
-            per_char_ms = elapsed_ms / max(grow_length, 1)
-
-            # 标记词组位置：使用 TypeSunny 的 AddInputStack 逻辑——
-            # 当一次提交中包含 ≥2 个非标点字符时，所有非标点字符标记为"词组"
-            # 标点字符完全不参与打词率计算（排除标顶干扰）
-            non_punct_count = self._count_non_punct(s)
-            for i in range(len(s)):
-                pos = begin_pos + i
-                if pos >= self._state.total_chars:
-                    break
-                char = self._state.plain_doc[pos]
-                is_error = s[i] != char
-                char_updates.append((pos, char, is_error))
-
-                # 更新 prefix_sum
-                pre_sum = (
-                    self._state.wrong_char_prefix_sum.get(pos - 1, 0) if pos > 0 else 0
-                )
-                self._state.wrong_char_prefix_sum[pos] = pre_sum + (
-                    1 if is_error else 0
-                )
-                self._state.score_data.wrong_char_count = (
-                    self._state.wrong_char_prefix_sum.get(pos, 0)
-                )
-
-                # 记录每个字符的提交时间（毫秒时间戳）
-                self._state.char_commit_times[pos] = now_ms
-                is_phrase = (
-                    grow_length > 1
-                    and pos >= self._state.score_data.char_count
-                    and non_punct_count >= 2
-                    and s[i] not in EXCLUDE_PUNCTS
-                )
-                if is_phrase:
-                    self._state.phrase_positions.add(pos)
-                log_debug(
-                    f"[TypingService] handle_committed_text: "
-                    f"s='{s}' grow_length={grow_length} begin_pos={begin_pos} "
-                    f"pos={pos} char='{char}' char_count_before={self._state.score_data.char_count} "
-                    f"elapsed_ms={elapsed_ms:.0f} per_char_ms={per_char_ms:.0f} "
-                    f"is_phrase={is_phrase} phrase_positions={sorted(self._state.phrase_positions)}"
-                )
-                # 累积字符统计
-                if self._char_stats_service:
-                    self._char_stats_service.accumulate(char, per_char_ms, is_error)
-
-            self._state.last_commit_time_ms = now_ms
-            self._state.score_data.char_count += grow_length
-
-            # 检测标顶事件：复刻 TypeSunny 时序匹配逻辑
-            # 标点键按下 → 记录时间；文本提交 → 匹配 20ms 窗口内的标点键事件
-            if s and self._state.last_punct_key_time_ms > 0:
-                commit_ms = now_ms
-                key_ms = self._state.last_punct_key_time_ms
-                if commit_ms - key_ms <= 20 and s[-1] in EXCLUDE_PUNCTS:
-                    self._state.score_data.biao_ding_count += 1
-                    self._state.last_punct_key_time_ms = 0.0
-
-            # 检查是否完成
-            if (
-                self._state.total_chars > 0
-                and self._state.score_data.char_count >= self._state.total_chars
-                and self._state.is_started
-            ):
-                # 如果最后一个字正确则完成，否则允许回改（Issue #2）
-                last_pos = self._state.total_chars - 1
-                prev_wrong = self._state.wrong_char_prefix_sum.get(last_pos - 1, 0)
-                last_wrong = self._state.wrong_char_prefix_sum.get(last_pos, prev_wrong)
-                if last_wrong == prev_wrong:
-                    is_completed = True
-        else:
-            # 删除字符 / 纯替换
-            for i in range(len(s)):
-                if begin_pos + i >= self._state.total_chars:
-                    break
-                char = self._state.plain_doc[begin_pos + i]
-                is_error = s[i] != char
-                char_updates.append((begin_pos + i, char, is_error))
-
-                # 更新 prefix_sum
-                pre_sum = (
-                    self._state.wrong_char_prefix_sum.get(begin_pos + i - 1, 0)
-                    if begin_pos + i > 0
-                    else 0
-                )
-                self._state.wrong_char_prefix_sum[begin_pos + i] = pre_sum + (
-                    1 if is_error else 0
-                )
-                self._state.score_data.wrong_char_count = (
-                    self._state.wrong_char_prefix_sum.get(begin_pos + i, 0)
-                )
-
-            # 删除时清除被删除位置
-            if grow_length < 0:
-                char_count = self._state.score_data.char_count
-                for i in range(char_count + grow_length, char_count):
-                    char_updates.append((i, "", False))
-                    self._state.phrase_positions.discard(i)
-                self._state.last_commit_time_ms = now_ms
-
-            self._state.score_data.char_count += grow_length
-            # NOTE: grow_length=0（纯替换）时不更新 last_commit_time_ms，
-            # 避免输入法 preedit 变化等无意义事件重置时间基准
-
-        return char_updates, is_completed
+        if self._state.is_read_only:
+            # 完成态/载文锁定期的迟到 onTextChanged：状态所有者直接拒收，
+            # 不再只依赖 Adapter 的调用方守卫（防御纵深）。
+            self._rejected_commits += 1
+            if log_debug_enabled():
+                log_debug("[TypingService] handle_committed_text rejected: read-only")
+            return [], False
+        event = TextCommitted(
+            text=s, grow_length=grow_length, timestamp_ms=self._clock() * 1000
+        )
+        self._append_event(event)
+        return apply_event(self._state, event, self._char_stats_service)
 
     def flush_char_stats(self) -> None:
         """刷新字符统计。"""
@@ -399,9 +455,10 @@ class TypingService:
             self._char_stats_service.flush_async()
 
     def capture_slow_chars(self) -> None:
-        """捕获慢字条目到 score_data 中。
+        """捕获慢字条目与最快字耗时到 score_data 中。
 
         必须在 flush_char_stats() 之前调用，否则 _dirty 被清空后无法获取。
+        最快字耗时与慢字条目同调用点捕获（见 ADR-397）。
         """
         if self._char_stats_service:
             log_debug(
@@ -409,12 +466,16 @@ class TypingService:
                 f"plain_doc='{self._state.plain_doc}' "
                 f"phrase_positions={sorted(self._state.phrase_positions)}"
             )
-            self._state.score_data.slow_chars = (
-                self._char_stats_service.get_slow_entries(
-                    self._state.plain_doc,
-                    phrase_positions=self._state.phrase_positions,
-                )
+            entries = self._char_stats_service.get_slow_entries(
+                self._state.plain_doc,
+                phrase_positions=self._state.phrase_positions,
             )
+            self._record(SlowCharsCaptured(entries=tuple(entries)))
+            fastest_getter = getattr(
+                self._char_stats_service, "get_fastest_char_time", None
+            )
+            if callable(fastest_getter):
+                self._record(FastestCharCaptured(time_seconds=fastest_getter()))
             log_debug(
                 f"[TypingService] capture_slow_chars result: {self._state.score_data.slow_chars}"
             )
@@ -435,26 +496,33 @@ class TypingService:
                 self._state.plain_doc,
                 phrase_positions=self._state.phrase_positions,
             )
-        return {
-            "speed": round(self._state.score_data.speed, 2),
-            "keyStroke": round(self._state.score_data.keyStroke, 2),
-            "codeLength": round(self._state.score_data.codeLength, 2),
-            "wrongNum": self._state.score_data.wrong_char_count,
-            "correctionCount": self._state.score_data.correction_count,
-            "backspaceCount": self._state.score_data.backspace_count,
-            "keyAccuracy": round(self._state.score_data.keyAccuracy, 2),
-            "charNum": self._state.score_data.char_count,
-            "time": round(self._state.score_data.time, 2),
-            "date": self._state.score_data.date,
-            "peakSpeed": round(self._state.peak_speed, 2),
-            "peakKeyStroke": round(self._state.peak_key_stroke, 2),
-            "peakCodeLength": round(self._state.peak_code_length, 2)
-            if self._state.peak_code_length != float("inf")
-            else 0.0,
-            "slowChars": slow_chars,
-            "wordTypingRate": word_typing_rate,
-            "biaoDingCount": self._state.score_data.biao_ding_count,
-        }
+        # 最慢字耗时与记录 slowChars 同源：回退路径现算出的慢字条目也在此
+        # 回写进 score_data，注册表取值（ctx.stat.slowest_char_time）与
+        # 记录 slowChars 读同一份慢字条目，见 ADR-389。
+        self._state.score_data.slow_chars = slow_chars
+        # 最快字耗时与记录 fastestCharTime 同源：回退路径现算的最快字耗时
+        # 也在此回写进 score_data，注册表取值（ctx.stat.fastest_char_time）
+        # 与记录 fastestCharTime 读同一份会话缓存，见 ADR-397；已捕获场
+        # fastest_char_time 非 0 不重算（只计一次）。
+        if self._state.score_data.fastest_char_time == 0.0:
+            fastest_getter = getattr(
+                self._char_stats_service, "get_fastest_char_time", None
+            )
+            if callable(fastest_getter):
+                self._state.score_data.fastest_char_time = fastest_getter()
+        return build_history_record(
+            MetricContext(
+                stat=self._state.score_data,
+                peaks=PeakValues(
+                    speed=self._state.peak_speed,
+                    key_stroke=self._state.peak_key_stroke,
+                    code_length=self._state.peak_code_length,
+                ),
+                word_typing_rate=word_typing_rate,
+            ),
+            date=self._state.score_data.date,
+            slow_chars=slow_chars,
+        )
 
     def _compute_word_typing_rate(self) -> float:
         """计算打词率：词组字符数 / 总已输入字符数 × 100。
@@ -467,10 +535,11 @@ class TypingService:
         phrase = self._state.phrase_positions
         total_input = self._state.score_data.char_count
 
-        log_debug(
-            f"[TypingService] _compute_word_typing_rate: "
-            f"total_input={total_input} phrase_positions={sorted(phrase)}"
-        )
+        if log_debug_enabled():
+            log_debug(
+                f"[TypingService] _compute_word_typing_rate: "
+                f"total_input={total_input} phrase_positions={sorted(phrase)}"
+            )
 
         if total_input <= 0 or not phrase:
             log_debug(

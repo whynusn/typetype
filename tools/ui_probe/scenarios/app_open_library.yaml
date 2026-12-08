@@ -28,7 +28,7 @@ steps:
       find: {objectName: repoGroupHeader, props: {groupKey: typetype-builtin-static}}
     timeout_ms: 10000
 
-  - name: 只有一个源时默认展开（多源默认收起，见模型单测）
+  - name: 只有一个源时默认展开（HCI H6：首组默认展开，见模型单测）
     action: assert
     find: {objectName: repoGroupHeader, props: {groupKey: typetype-builtin-static}}
     expect:

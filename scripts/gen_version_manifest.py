@@ -105,7 +105,7 @@ def main() -> None:
     parser.add_argument("--version", help="发布版本（如 v0.5.0）")
     parser.add_argument("--assets", help="资产列表 name=url,name=url...")
     parser.add_argument("--sha256", help="资产 sha256 name=hash,name=hash...")
-    parser.add_argument("--out", default="version.json", help="输出路径")
+    parser.add_argument("--out", default=None, help="输出路径（默认 version.json）")
     args = parser.parse_args()
 
     version = args.version or os.environ.get("UPDATE_VERSION", "").strip()

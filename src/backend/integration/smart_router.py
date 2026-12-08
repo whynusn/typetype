@@ -8,7 +8,8 @@ failover——主地址失败才依次尝试 jsDelivr / mirrors，且每个候�
 本模块将「固定顺序」升级为「智能选路」：
 - 候选派生（纯动态，不硬编码）：原始 URL → jsDelivr 转换 → 配置的前缀镜像
   （`ott.route_mirrors`，前缀 + 完整 URL，如 ghproxy 形态）→ 调用方显式镜像
-  （manifest mirrors / instance mirror_url）
+  （manifest mirrors / instance mirror_url）→ IPFS 网关（ADR-463：
+  调用方传 ``ipfs_cid`` 时由主 URL 派生仓内路径，追加在最后）
 - 按 host 统计：延迟 EWMA + 连续失败次数 + 探测时间戳 + 冷却截止
 - 探测：短超时（默认 2s）并发 HEAD（任意 HTTP 状态码即视为可达，405 也算
   连通）→ HEAD 网络错误再 GET；结果缓存 TTL（默认 300s），TTL 内不重复探测
@@ -36,7 +37,12 @@ from urllib.parse import urlparse
 import httpx
 
 from ..utils.logger import log_warning
-from .ott_normalization import redact_url, to_jsdelivr_url
+from .ott_normalization import (
+    ipfs_gateway_urls,
+    ipfs_path_from_github_url,
+    redact_url,
+    to_jsdelivr_url,
+)
 
 if TYPE_CHECKING:
     from ..config.runtime_config import OttConfig
@@ -109,17 +115,22 @@ class SmartRouteSelector:
     # ------------------------------------------------------------------
 
     def ordered_candidates(
-        self, url: str, mirrors: list[str] | None = None
+        self,
+        url: str,
+        mirrors: list[str] | None = None,
+        # ADR-463：仓库树目录 CID；有值时 IPFS 公开网关候选追加在派生
+        # 末尾（原始 → jsDelivr → 前缀镜像 → 显式镜像 → IPFS 网关）。
+        ipfs_cid: str | None = None,
     ) -> list[str]:
         """返回按实时连通性/延迟排序的候选 URL 列表。
 
         调用方按序尝试、第一个成功即止。file:// 直接返回原值（本地文件
         不走网络路由）。探测失败/无统计时静默退化为派生顺序（原始 →
-        jsDelivr → 前缀镜像 → 显式镜像），永不抛异常。
+        jsDelivr → 前缀镜像 → 显式镜像 → IPFS 网关），永不抛异常。
         """
         if url.startswith("file://"):
             return [url]
-        candidates = self._derive(url, mirrors)
+        candidates = self._derive(url, mirrors, ipfs_cid)
         if len(candidates) <= 1:
             return candidates
         self._probe_if_stale(candidates)
@@ -160,7 +171,12 @@ class SmartRouteSelector:
     # 候选派生（纯动态，不硬编码）
     # ------------------------------------------------------------------
 
-    def _derive(self, url: str, mirrors: list[str] | None) -> list[str]:
+    def _derive(
+        self,
+        url: str,
+        mirrors: list[str] | None,
+        ipfs_cid: str | None = None,
+    ) -> list[str]:
         seen: set[str] = set()
         out: list[str] = []
 
@@ -176,6 +192,13 @@ class SmartRouteSelector:
             add(prefix.rstrip("/") + "/" + url)
         for mirror in mirrors or []:
             add(mirror)  # 调用方显式镜像（manifest mirrors / instance mirror_url）
+        if ipfs_cid:
+            # ADR-463：IPFS 网关放最后——网关最慢、最不可靠，只当主 +
+            # 镜像全灭时的兜底；仓内路径派生不出时不追加（不猜映射）。
+            path = ipfs_path_from_github_url(url)
+            if path is not None:
+                for gateway_url in ipfs_gateway_urls(ipfs_cid, path):
+                    add(gateway_url)
         return out
 
     # ------------------------------------------------------------------

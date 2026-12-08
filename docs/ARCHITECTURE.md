@@ -97,6 +97,7 @@ src/backend/
 ├── models/
 │   ├── dto/               # 数据传输对象
 │   └── entity/            # 领域实体
+├── ott_sdk/               # OTT 客户端纯核心（manifest 校验/哈希/验签 + 源级 rights 归一化（D6） + TOFU 信任状态机纯决策 + L1 规则纯核心 + 执行管线纯核心 + 统一执行门控 + 快照目录读取模型 + URL 纯语法校验 + DNS 结果校验与 HTTP pin 纯核心 + extract_spec 分派判定纯核心 + DNS 失败归因纯核心 + 通用归一化/脱敏纯核心 + entry 拼装纯核心 + ott-script AST 安全检查纯核心 + 流式响应截断纯核心 + 联邦层纯决策核心 + OTT Core v1 客户端路由纯核心 + ott-script 下载校验纯核心 + ott-script 执行结果整形纯核心 + ott-script 执行前 API level 门控纯核心 + ott-script 子进程输出整形纯核心 + ott-script 下载流式字节累计纯核心 + 桥接响应归一化纯核心 + 联邦 endpoint 排序与 profile 声明纯核心 + 快照存储写路径纯核心 + 快照物化判定纯核心 + 快照调度纯核心 + 联邦条目装饰与终态过滤纯核心 + 联邦订阅归属注入纯核心 + manifest 源 authority 收集纯核心 + authority 元信息查询纯核心 + 屏蔽 content_hash 集纯核心 + 预览 repository-ref 提取纯核心 + 预览摘要组装纯核心 + 订阅摘要组装纯核心 + 本地分段切片纯核心 + 动态源条目装饰纯核心 + 实例端点合并纯核心 + 物化结果聚合纯核心 + 详情屏蔽判定纯核心 + 按 entry_id 查找条目纯核心 + 实例缓存目录后缀纯核心 + DSL 值类型归一化与基础算术纯核心 + DSL 编解码原语纯核心 + DSL 哈希与异或原语纯核心 + DSL 容器与 URL 拼装原语纯核心 + DSL AES-CBC 原语纯核心 + DSL 求值引擎纯核心 + 缓存过期判定纯核心 + DSL 效应原语纯判定核心 + 组装订阅客户端（subscribe / HubSubscription / InstanceClient） + 订阅 tag 钉扎纯核心 + 背书验签纯核心，无 Qt、无网络，可独立引用）
 ├── ports/                 # 抽象协议
 ├── presentation/
 │   ├── bridge.py          # QML 门面
@@ -202,7 +203,7 @@ ToolLine.qml / TextLoadHubPage.qml
   -> LoadTextUseCase.load(plan)
   -> QtLocalTextLoader（本地文件）/ OttFederationProvider（OTT 联邦，Worker）
   -> Bridge 按 request identity 接受当前结果 -> textLoaded()
-  -> TypingPage.applyLoadedText()
+  -> TypingPaneTextHandler.applyLoadedText()
 ```
 
 ### 载文请求生命周期
@@ -222,6 +223,8 @@ QML 输入事件
   -> SqliteCharStatsRepository.save_batch()
 ```
 
+字符统计同步入口（设置页 15 张卡，见 ADR-459）自 I15a 起全部走 worker，不再在 GUI 线程做文件 I/O：`CharStatsAdapter` 的 30 个同步入口经 `_dispatch` 交给 `QThreadPool`（`_start_worker`，RegistryAdapter 同款持引用），成功 / 失败信号在主线程发出，QML 的 busy 标志由结果信号清；对话框槽返回 bool（派发 True、取消 / 未选 False），QML 按 dispatched 分流；同名方法在飞时新调用直接发失败信号“已有相同操作进行中，请稍候”，不排队。`CharStatsService` 缓存读写受 `threading.RLock`（`_with_state_lock`）保护，锁顺序固定为服务 → 仓库——GUI 线程 `accumulate` 与 worker 线程 `flush()` 并发不再撕裂缓存。
+
 ### 薄弱字查询链路
 
 ```
@@ -230,7 +233,88 @@ WeakCharsPage.qml
   -> CharStatsAdapter -> WeakCharsQueryWorker
   -> CharStatsService -> SqliteCharStatsRepository
   -> Adapter emit weakestCharsLoaded -> QML 渲染
+
+薄弱字练习材料生成（Phase 5-part1 后端链路见 ADR-120；Phase 5-part2
+QML 入口见 ADR-121；种子控制见 ADR-125；材料过期提示见 ADR-126；材料复制见 ADR-127；按错误率加权遍数见 ADR-128）：
+
 ```
+WeakCharsPage.qml -> WeakPracticeGenerator.generate()
+  -> appBridge.generateWeakPractice(n, sortMode, weights, repetitions, lineLength, seed)
+  -> CharStatsAdapter -> WeakPracticeWorker
+  -> GenerateWeakPracticeUseCase -> CharStatsService.get_weakest_chars()
+  -> WeakPracticeService.generate()（纯领域服务：每字恰好 repetitions 次、
+     按 lineLength 切行、堆式重排消除相邻重复、seed 确定性）
+  -> Adapter emit weakPracticeGenerated(dict)（失败则 weakPracticeFailed(str)）
+  -> WeakCharsPage Connections -> WeakPracticeGenerator.receiveMaterial() / receiveFailure()
+  -> 用户点“开始练习” -> 先跳跟打页，再 appBridge.loadFullText(text,
+     "weak_practice", "薄弱字练习")（复用既有全文载入路径，不新增后端槽）
+参数持久化：生成器创建时 appBridge.getWeakPracticeParams() 读回
+  config.json weak_practice 段，参数变更时 appBridge.setWeakPracticeParams()
+  写回（见 ADR-124）
+材料过期提示：参数 / 排序 / 种子变更后旧预览标 materialStale 并出黄字
+  横幅提示重新生成（生成途中的改动由落地 pending 快照比对判定，改回
+  原值不误标）；权重字段原地变异无信号，由页面 onWeightChanged 直调
+  markMaterialStale() 补标记；开始练习不拦截旧材料，失败不碰过期标志
+  （见 ADR-126）
+```
+
+
+### 字符统计离线快照同步链路（Phase 6-part1，见 ADR-131）
+
+```
+本机：CharStatsService.export_snapshot()（先 flush 再读库全集）
+  -> 快照 JSON（schema_version=1，原始累计字段 totalMs，按码点排序）
+  -> 用户自选通道搬运（文件拷贝 / 网盘 / U 盘，无服务端点）
+另一台：scripts/char_stats_sync.py import --file 快照.json
+  -> snapshot_from_dict() 整包校验（非法零写盘）
+  -> merge_stats() 复用 CharStat.merge() max 语义（幂等，不重复计数）
+  -> SqliteCharStatsRepository.save_batch()（只写受影响行）
+应用内同路：CharStatsService.import_snapshot()（先校验、flush、
+  按快照字集取现有行、合并、写回并刷新会话缓存；会话慢字缓存不动）
+```
+
+注意：合并取极值故跨设备合计是下限而非求和；不得把本轮载体说成
+“已求和”或“已远端同步”。
+
+### 字符统计增量快照同步链路（Phase 6-part2，见 ADR-132）
+
+```
+本机：CharStatsService.prepare_delta_snapshot()（先 flush 再读脏行）
+  -> 增量快照 JSON（schema_version=1，kind="delta"，仅含 is_dirty=1 的行）
+  -> 写盘成功后 confirm_delta_export() 才推进水位：
+     SqliteCharStatsRepository.mark_synced()（清脏并写
+     last_synced_at=本次 exported_at）；写盘失败不确认，脏行仍在，
+     下次增量仍会导出它们（两段提交，见 ADR-136；旧的先标水位、
+     后写盘顺序已废除）。CLI export --delta 与 QML 入口均走此两段
+     顺序；--no-mark-synced 只预览不推进。内存内直接转交 dict 的
+     调用方可沿用 export_delta_snapshot()（返回即视为已交付）。
+  -> 用户自选通道搬运（与全量快照同一通道，无服务端点）
+另一台：scripts/char_stats_sync.py import --file 增量.json
+  -> snapshot_from_dict() 校验 kind（缺失视为 full，非法值整包拒绝）
+  -> merge_stats() max 合并（与全量同一语义）-> save_batch()（只写
+     受影响行，且一律标脏，故可继续向第三台设备传播）
+```
+
+水位是“每行最后一次导出时间”，不是全局版本号；多设备往复传播的
+收敛性由 max 合并保证，不由水位保证。求和式合并（设备维度增量
+协议）与远端传输仍未立项。
+
+### 字符统计同步导入安全网（Phase 6-part3，见 ADR-133）
+
+```
+导入前：scripts/char_stats_sync.py import --dry-run --file 快照.json
+  -> 与真实导入同一校验与同一 merge_stats，只打印报告 +
+     changed_chars（新增字与字段确实变化的字），不 flush、不写盘
+导入时：import --backup-to 备份.json（顺序：校验快照 -> 写备份 ->
+  合并写盘；备份写失败则取消导入；--dry-run 与 --backup-to 同用拒绝）
+误导入后：scripts/char_stats_sync.py restore --file 备份.json
+  -> 只接受全量快照（kind="delta" 拒绝，防误删非增量行）
+  -> SqliteCharStatsRepository.replace_all()（DELETE + INSERT 同一事务）
+     整表替换：备份里没有的字删除、计数原样写回、恢复行一律标脏
+```
+
+注意：`changed` 只计已存在且字段确实变化的行（新增字计入 `new`），
+而 `changed_chars` 含新增字与变化字两类，两者口径不同是故意的。
 
 ### OTA 更新链路
 
@@ -269,6 +353,256 @@ Domain -> Qt / PySide / QML
 UseCase -> Qt 类型
 Adapter 做业务来源路由
 ```
+
+### 分层门禁（ADR-491）
+
+上述规则由 `scripts/check_layering.py` 以 AST 静态扫描锁死（`TYPE_CHECKING`
+导入同样计入；`python3 scripts/check_layering.py`，exit 0 = 无违规），
+`tests/test_adr491_layering_conformance.py` 对真实树做全量断言。门禁同时是
+CI 的 `layering` job（`.github/workflows/ci.yml`，无依赖、只跑本脚本），
+push / PR 到 main、develop、dev/overhaul 时先于重型测试跑。动态导入同样
+计入（ADR-492）：`importlib.import_module("backend.…")` /
+`__import__("backend.…")` 字面量与相对动态导入按同一规则判定；变量名参数
+不拦截（沙箱 runner 的受限 `__import__(name, …)` 只放行白名单模块，是用户
+脚本执行入口，不是层间直引）。运行时门禁（ADR-493）补静态门禁看不见的
+非字面量动态导入：`scripts/layering_runtime_guard.py` 以 `sys.meta_path`
+首位的守卫 finder 在测试会话里拦截（`tests/conftest.py` 在收集前安装；
+`python3 scripts/layering_runtime_guard.py` 在全新进程里导入整棵树检查）；
+判定与静态门禁共用 `check_layering.py` 的 `_edge_violation_names`，同一份
+规则。覆盖口径：只在目标模块首次导入时触发（已缓存目标的边不重复判定），
+找不到调用方帧时不拦截；生产启动（`main.py`）不装本门禁。非字面量动态
+导入站点白名单（ADR-494）：首参既不是字符串字面量、也不在常量表内
+（ADR-506）的动态导入调用点必须逐个
+登记在 `check_layering.py` 的 `DYNAMIC_IMPORT_ALLOWLIST`（键：仓库根相对
+路径 + 包围函数限定名），未登记即违规；今天全仓只有沙箱 runner 的两处受限
+`__import__`（都只放行 `ALLOWED_MODULES` 白名单模块）。别名动态导入
+（ADR-495）按别名还原后与原名同一规则判定：`from importlib import
+import_module as im` / `import importlib as il` / `import builtins as b` /
+`from builtins import __import__ as bi` 的字面量走边规则、非字面量走站点
+白名单；未解析的属性形（`foo.import_module(...)`，`foo` 不是 importlib /
+builtins 及其别名）字面量也不豁免，一律按站点收口。赋值别名与 getattr
+形态（ADR-496）同样按绑定还原后判定：`im = importlib.import_module` /
+`im = builtins.__import__` / 链式 `im2 = im` / `im = il.import_module` /
+`im = getattr(importlib, "import_module")` 的字面量走边规则、非字面量走
+站点白名单；`getattr(importlib, "import_module")("...")` 直接调用形同款；
+未解析的 getattr 形（`getattr(foo, "import_module")` / `getattr(importlib,
+name)`）字面量也不豁免，一律按站点收口；`getattr(importlib, "metadata")`
+等成员名是字面量但不是导入函数的不管。绑定收集按源码顺序进行，后绑
+覆盖先绑，重绑为非导入值时清除绑定。剩余绑定形态（ADR-497）同样按绑定
+还原后判定：解包赋值（`im, _ = importlib.import_module, x` / `[im] = […]`
+/ 嵌套解包 / 星号解包，前段从左对齐、后段从右对齐、星号本身清空）、
+`for` 目标（`for im in [importlib.import_module]:`，可迭代对象是元组 /
+列表字面量时按位置绑定）、`with … as` 目标
+（`with importlib.import_module as im:`）、海象绑定
+（`(im := importlib.import_module)`），以及 `getattr` 本身被别名时
+（`from builtins import getattr as g` / `g = getattr` /
+`g = builtins.getattr` / `b.getattr(…)`）——`getattr` 以
+`("builtins", "getattr")` 登记进同一张别名表，但绝不充当边种类
+（`g(obj, "attr")` / `g(importlib, "metadata")` 等普通调用不管）。
+属性 / 下标目标（ADR-498）同样按绑定还原后判定：`self.im =
+importlib.import_module` / `holder.im = importlib.import_module` 按
+（基名，属性名）建表，`d["im"] = importlib.import_module` 按（基名，
+常量键）建表；调用形 `self.im("backend.integration.x")` /
+`d["im"] ("backend.integration.x")`、链式 `im2 = self.im` 后
+`im2("backend.integration.x")`、`getattr(self,
+"im")("backend.integration.x")`（成员名是属性绑定名）与
+`self.g(importlib, "import_module")("backend.integration.x")`（`self.g`
+绑定为 getattr 本身）均与名字别名同一规则判定；基名本身被重绑时清掉
+该基的全部属性 / 下标绑定，属性 / 下标重绑为非导入值时只清该键，下标
+键非常量时清掉该基的全部下标绑定。未解析的下标形
+（`d["import_module"] ("backend.integration.x")`，未绑定）与未解析的
+属性形同款按站点收口。嵌套属性基（ADR-514，ADR-513 同款设计搬到分层
+门禁）：绑定键是（规范基路径，属性名 / 常量键），`self.obj.im =
+importlib.import_module` 后 `self.obj.im("backend.integration.x")`、
+`mod.holder.im = importlib.import_module` 后 `mod.holder.im(...)`（经其他
+模块属性取得）、`self.obj["im"] = importlib.import_module` 后
+`self.obj["im"] (...)` 与单层同规则判定（根名经基别名还原，`h = self` 后
+`h.obj.im` 落在 `self.obj` 名下）；路径上的对象被重绑时其路径之下的深层
+绑定全部失效（`self.obj` 重绑清掉 `self.obj.im`，`self.obj.im` 重绑清掉
+`self.obj.im.sub`），根名本身被重绑清掉以该名为根的全部路径。非常量下标键
+（`d[k] ("backend.integration.x")`）仍不在口径内，运行时门禁兜底。
+跨基名别名还原（ADR-503，ADR-502 同款设计搬到分层门禁）：简单赋值
+`h = self` 把 `h` 记为 `self` 的基别名，属性 / 下标绑定与调用一律按
+规范基名判定（`h.im(...)` / `h.im = …` / `d2 = d` 后 `d2["im"] (...)` /
+`getattr(h, "im") (...)` / `h.g(importlib, "import_module") (...)` 与本体
+同一规则判定；别名链传递还原，正向引用保留）；基名被重绑时清掉该基的
+全部绑定，重绑前已有含义时清掉指向该名的别名；模块别名下标形
+（`b = builtins` 后 `b["__import__"] (...)`）按模块属性形判定（边规则）；
+getattr 经下标绑定取得（`d["g"] = getattr` 后 `d["g"] (importlib,
+"import_module") (...)`）同样还原。函数 / 类名与函数 / Lambda 参数
+进 `bound_names`（方法内 `self` 被重绑即按“已有含义”处理）。
+字符串常量传播（ADR-504，ADR-501 同款设计搬到分层门禁）：简单赋值
+`k = "import_module"` 把 `k` 记为字符串常量，下标键 / getattr 成员名是
+该名字时按记录值判定（`getattr(importlib, k)(...)` / `getattr(self, k)(...)`
+（`k` 是属性绑定名）/ `d[k] (...)` / `d[k] = …` / `b[k] (...)`（模块别名
+下标形）与字面量同款；成员名是常量但不是导入函数名时不管，如
+`getattr(importlib, k)`，`k = "metadata"`）；重绑为别的字符串 / 非字符串 /
+`del` 时清除该名字的常量记录；常量认直接字面量赋值与名字链（ADR-507：
+`j = k` 时按快照语义抄录源名的当前值，多级链逐级抄录；源名后续重绑 /
+`del` 不影响已抄录的值，先用后定不传播）；动态导入首参（目标模块名）自 ADR-506 起同样走常量传播
+（`mod = "backend.integration.x"` 后 `import_module(mod)` 按解析值走边规则；
+首参名字不在常量表内时仍按非字面量站点收口）。
+双重嵌套 getattr 即时调用形（ADR-505，ADR-501 同款 Call 形递归搬到分层
+门禁）：`getattr(self, "g")(importlib, "import_module")(...)`（`self.g =
+getattr`）/ `getattr(builtins, "getattr")(importlib, "import_module")(...)`
+与单层即时调用形同一规则判定（可判定字面量走边规则、其余走站点白名单）；
+getattr 别名 `g` / 属性形 `self.g` / 下标形 `d["g"]` / 常量形（内层成员名 /
+外层模块别名 / 外层成员名经常量）/ 三重嵌套（递归自带）同款；只取到 getattr
+本身的调用（`getattr(self, "g")(builtins, "getattr")`）不是动态导入，不管；
+赋值链（`im = getattr(self, "g")(importlib, "import_module")` 后 `im(...)`）
+同样还原。`getattr(f(), "g")(...)(...)` 的三重嵌套目标形（外层调用的目标
+不是名字）与 `self.g` 未绑定为 getattr 时的嵌套形不在口径内，运行时门禁兜底。
+动态导入首参经常量传播（ADR-506，ADR-504 同款常量表搬到首参）：简单赋值
+`mod = "backend.integration.x"` 把 `mod` 记为字符串常量，首参是该名字时按
+记录值走边规则（`import_module(mod)` / `__import__(mod)` / 别名 `im(mod)` /
+`getattr(importlib, "import_module")(mod)` / 下标 `d["im"] (mod)` / 双重嵌套
+`getattr(self, "g")(importlib, "import_module")(mod)` 与字面量同款；合法层与
+第三方目标 0 条，不再占登记位；相对形按调用方所在包解析）；重绑为别的字符串 /
+非字符串 / `del` 时清除记录，先用后定同样解析（全文件单趟近似）；首参名字不在
+常量表内（参数、调用结果、重绑为非常量）与关键字形（`import_module(name=mod)`）
+仍按非字面量站点收口。
+字符串常量名字链传播（ADR-507，ADR-504 同款常量表补名字链）：右值是已记录的
+字符串常量名时按快照语义抄录当前值（`j = k`，`k = "backend.integration.x"`；
+多级链逐级抄录；解包 / `for` / `with` / 海象 / 带注解赋值目标走同一条
+`_bind_assignment` funnel，同样记 / 清链式常量），抄录后的名字与字面量同款
+（首参 / 下标键 / getattr 成员名按记录值判定：禁层目标走边规则、合法层与
+第三方目标 0 条、不再占登记位、相对形按调用方所在包解析）；源名后续重绑 /
+`del` 不影响已抄录的值，先用后定与链自非常量不传播。执行面同款名字链已由 ADR-508 收口（`check_dynamic_exec.py` 的 `_bind_name` 常量登记分支补名字链抄录，快照语义同款）。
+字符串常量拼接 / 格式化折叠传播（ADR-509，`_fold_const_str` 共享折叠器；
+扩展形态 ADR-511）：右值是静态可折叠字符串表达式时记折叠值——`+` 拼接
+（两边都可折叠）、`%` 格式化（模板与全部实参都可折叠，元组 / 单实参 /
+字典映射同款）、`.format()`（位置 / 关键字实参同款，转换 `!s` / `!r` /
+`!a` 与格式规约同款按 Python 语义求值）、f-string（全部段可折叠，转换与
+格式规约同款，嵌套规约递归折叠）、字符串重复（`"ab" * 2` / `2 * "ab"`，
+一边是字符串、一边是整数字面量时）；内联在首参 / 下标键 / 成员名处的同款
+表达式同样按折叠值判定；折叠只取折叠时刻源名的当前值（快照语义同款）。
+单次折叠结果超过 4096 字符即不可折叠（防超大分配）；超限重复 / `%` 字典
+缺键 / 非字符串键 / `**` 解包 / 关键字实参非常量 / 非法规约 / 重复次数非
+整数字面量不在口径内（折叠失败即不可见，按非字面量站点收口）；执行面同款
+拼接 / 格式化折叠传播已由 ADR-510 收口（`check_dynamic_exec.py` 的
+`_bind_name` 常量登记分支与 `_resolve_const_key` 同款改调折叠器），执行面
+同款扩展形态已由 ADR-512 收口（`_fold_const_int` / `_MAX_FOLDED_STR_LEN` /
+扩展形态折叠器同款搬到执行面）。
+模块别名经属性 / 下标持有（ADR-516，ADR-515 同款设计搬到分层门禁）：
+`self.b = importlib` 后 `self.b.import_module(...)`、`d["b"] = importlib`
+后 `d["b"].import_module(...)`、`self.obj.b = importlib` 后
+`self.obj.b.import_module(...)`（嵌套属性基）、`self.b = builtins` 后
+`self.b.__import__(...)` 与单段模块属性形同规则判定（可判定字面量走边规则、
+其余走站点白名单）；链式 `im = self.b.import_module` 后 `im(...)`、下标成员形
+`self.b["import_module"] (...)` / `im = self.b["import_module"]`、
+`getattr(self.b, "import_module") (...)` / `getattr(d["b"], "import_module") (...)` /
+`self.b.getattr(importlib, "import_module") (...)`（`self.b` 是 builtins 别名）/
+双重嵌套 `getattr(self.b, "getattr")(importlib, "import_module") (...)` 同款；
+模块由成员名定（`import_module` → importlib、`__import__` → builtins），与单段
+分支同口径。绑定侧自 ADR-498 起即把模块别名记为属性 / 下标绑定表里的一元组值，
+本轮只补读取侧（新增 `_resolve_module_alias`）。重绑语义复用既有清表函数：
+属性 / 下标目标重绑只清该键、路径上的对象被重绑时其路径之下的深层绑定全部失效、
+根名被重绑时清掉以该名为根的全部路径、下标键非常量只清该基路径的下标绑定。
+下标形的基本身是下标形（`d["b"]["import_module"] (...)` 与名字形
+`im = d["b"]["import_module"]`）、下标形 getattr（`self.b["getattr"] (...)`）、
+模块别名经 `getattr` 取得（`getattr(self, "b").import_module(...)`）与下标在
+属性路径中间（`d["k"].b.import_module(...)`）不在口径内，运行时门禁兜底。
+模块别名经 getattr / 下标间接取得（ADR-517）：`getattr(self, "b")`（`self.b`
+是模块别名；嵌套属性基 `getattr(self.obj, "b")`、根别名 `getattr(h, "b")`、
+成员名经常量 `getattr(self, k)` 同款）返回模块本身，`_resolve_getattr_module`
+按属性绑定表一元组命中还原，`getattr(self, "b").import_module(...)` /
+`getattr(getattr(self, "b"), "import_module") (...)` /
+`getattr(self, "b")["import_module"] (...)` / `g = getattr(self, "b")` 后
+`g.import_module(...)` / 双重嵌套 `getattr(getattr(self, "b"), "getattr")
+(importlib, "import_module") (...)` 均按模块属性形判定；下标调用形的基本身
+放宽为下标形（`d["b"]["import_module"] (...)` / `im = d["b"]["import_module"]`）
+与调用形（`getattr(self, "b")["import_module"]`）；下标形 getattr
+（`self.b["getattr"]` / `d["b"]["getattr"]` / `builtins["getattr"]` /
+`b["getattr"]`）里基解析为 builtins 模块时认；`getattr(d, "b")` 不在口径内
+（getattr 读属性、不是 dict 项）；下标在属性路径中间（`d["k"].b.import_module(...)`）
+仍不在口径内，运行时门禁兜底。
+动态执行面门禁（ADR-499，口径扩展 ADR-500、ADR-501、ADR-502、ADR-508、ADR-510、ADR-512、ADR-513、ADR-515、ADR-518）与分层门禁并列、规则各自独立：
+`scripts/check_dynamic_exec.py` 以 AST 静态扫描锁死生产代码里的
+`eval` / `exec` / `compile` 三形态执行调用（裸名、``builtins`` 属性形、
+别名还原、`getattr(builtins, "eval" | "exec" | "compile")` 即时调用形、
+`__builtins__` 下标 / 属性形；只判定“执行调用”，不判定“取得引用”；
+`dialog.exec()` / `re.compile(...)` 等与执行面无关的调用不管），
+调用点必须逐个登记在 `DYNAMIC_EXEC_ALLOWLIST`（键：仓库根相对路径 +
+包围函数限定名 + 调用种类），未登记即违规；今天全仓只有沙箱 runner
+的 `run_script` 内 `compile` + `exec` 两处（用户脚本执行入口，先经
+`script_safety` AST 检查、再进独立子进程受限 globals 执行）。
+属性 / 下标绑定（ADR-500，ADR-498 同款）同样按绑定还原后判定：
+`self.ev = eval` 后 `self.ev(...)`、`d["ev"] = eval` 后
+`d["ev"] (...)`、链式 `ev2 = self.ev` / `ev2 = d["ev"]`、
+`getattr(self, "ev") (...)`（成员名是属性绑定名）与
+`self.g(builtins, "eval") (...)`（`self.g` 绑定为 getattr 本身）均与
+名字别名同一规则判定；未绑定的下标字面量形
+（`d["eval"] (...)`，未绑定）按站点收口，未绑定的属性形
+（`obj.eval(...)`，属性名是方法名）不管；Lambda / 函数定义的参数名
+在各自作用域内遮蔽同名 builtin（裸名调用才遮蔽，属性 / 下标绑定
+不受 `self` 参数影响）。推导式目标名（ADR-501）在推导式作用域内
+同样遮蔽同名 builtin（可迭代对象部分在外层作用域求值，照报；目标
+名不进绑定收集，推导式之后同文件的 `eval(...)` 仍是 builtin 调用）。
+双重嵌套 getattr 即时调用形（ADR-501）两层还原后与单层同一规则判定
+（`getattr(self, "g")(builtins, "eval") (...)` /
+`getattr(builtins, "getattr")(builtins, "exec") (...)`）；字符串常量
+传播（ADR-501）：简单赋值 `k = "eval"` 后下标键 / getattr 成员名是
+该名字时按其常量值判定，重绑为非常量或别的字符串时清除；字符串常量
+名字链传播（ADR-508，ADR-507 同款抄录搬到执行面）：右值是已记录的
+字符串常量名时按快照语义抄录当前值（`j = k`，`k = "eval"`；多级链逐级
+抄录；解包 / `for` / `with` / 海象 / 带注解赋值目标走同一条
+`_bind_target` funnel，同样记 / 清链式常量），抄录后的名字与字面量同款
+（下标键 / getattr 成员名按记录值判定）；源名后续重绑 / `del` 不影响
+已抄录的值，先用后定与链自非常量不传播。字符串常量拼接 / 格式化折叠
+传播（ADR-510，ADR-509 同款折叠搬到执行面；扩展形态 ADR-512，ADR-511 同款
+折叠搬到执行面）：右值是静态可折叠字符串
+表达式时记折叠值（`+` 拼接两边都可折叠、`%` 格式化模板与全部实参都可
+折叠（元组 / 单实参 / 字典映射同款）、`.format()` 位置 / 关键字实参同款
+且转换 `!s` / `!r` / `!a` 与格式规约同款按 Python 语义求值、f-string 全部段
+可折叠且转换与格式规约同款（嵌套规约递归折叠）、字符串重复 `"ab" * 2` /
+`2 * "ab"` 一边是字符串、一边是整数字面量时）；内联在下标键 / getattr
+成员名处的同款表达式同样按折叠值判定；折叠只取折叠时刻源名的当前值
+（快照语义同款）；单次折叠结果超过 4096 字符即不可折叠；折叠失败即不可见（超限重复 /
+`%` 字典缺键 / 非字符串键 / `**` 解包 / 关键字实参非常量 / 非法规约 / 重复次数非
+整数字面量 / 非常量实参 / 拼接非字符串 /
+`%` 实参数量不匹配），执行面无站点概念，不可见即不报。基名本身被重绑时清掉该基的全部属性 / 下标
+绑定，属性 / 下标重绑为非执行值时只清该键，下标键非常量且不可解析时清掉该基的
+全部下标绑定。嵌套属性基（ADR-513）：绑定键是（规范基路径，属性名 / 常量键），
+`self.obj.ev = eval` 后 `self.obj.ev(...)`、`mod.holder.ev = eval` 后
+`mod.holder.ev(...)`（经其他模块属性取得）、`self.obj["ev"] = eval` 后
+`self.obj["ev"] (...)` 与单层同规则判定（根名经基别名还原，`h = self` 后
+`h.obj.ev` 落在 `self.obj` 名下）；路径上的对象被重绑时其路径之下的深层绑定
+全部失效（`self.obj` 重绑清掉 `self.obj.ev`，`self.obj.ev` 重绑清掉
+`self.obj.ev.sub`），根名本身被重绑清掉以该名为根的全部路径。
+模块别名经属性 / 下标持有（ADR-515）：`self.b = builtins` 后 `self.b.eval(...)`、`d["b"] = builtins` 后 `d["b"].eval(...)` 与单名 `b = builtins` 后 `b.eval(...)` 同规则判定（种类 `builtins.eval`）；嵌套属性基（`self.obj.b` / `mod.holder.b`）、根别名处绑定并调用（`h = self.obj` 后 `h.b = builtins` 再 `h.b.eval(...)`）、链式 `ev = self.b.eval` 后 `ev(...)`、`getattr(self.b, "eval") (...)` 与 `self.b.getattr(builtins, "eval") (...)` 同款；下标调用形 `self.b["eval"] (...)` 仍按站点收口（种类 `subscript:eval` 不变）。重绑语义与嵌套属性基一致：根名重绑清掉以该名为根的全部模块别名绑定，下标键非常量只清该基路径的下标模块别名绑定。
+模块别名经 getattr / 下标间接取得（ADR-518，ADR-517 同款设计搬到执行面）：`getattr(self, "b").eval(...)` / `getattr(getattr(self, "b"), "eval") (...)` / `getattr(self, "b")["eval"] (...)` / `ev = getattr(self, "b").eval` 后 `ev(...)` / 双重嵌套 `getattr(getattr(self, "b"), "getattr")(builtins, "eval") (...)` / `d["b"]["eval"] (...)` / `ev = d["b"]["eval"]` / `self.b["getattr"] (...)` / `d["b"]["getattr"] (...)` / `builtins["getattr"] (...)` / `b["getattr"] (...)` / `g = getattr(self, "b")` 后 `g.eval(...)` 均按危险调用判定，种类沿用既有编码（`builtins.eval` / `getattr-builtins:eval` / `subscript:eval` / `eval`）；`getattr(d, "b")` 不在口径内（getattr 读属性、不是 dict 项）。两条门禁链至此全部闭合（478→518）。
+跨基名别名还原（ADR-502）：`h = self` 后 `h.ev(...)` /
+`h.ev = eval`、`d2 = d` 后 `d2["ev"] (...)`、`getattr(h, "ev") (...)`
+与本体同一规则判定，别名链传递还原；基名本身被重绑时清掉该基的
+全部绑定，重绑前已有含义时清掉指向该名的别名（正向引用保留）；
+`b = __builtins__` 后 `b["eval"]` 按 `__builtins__` 下标形判定。
+`getattr` 成员名不可见（既非字面量也非已记录的字符串常量名）、别名经属性
+取得后跨基调用（`self.obj.ev = eval` 后 `h = self.obj` 再 `h.ev(...)`）、`getattr(d, "b")`（getattr 读属性、不是 dict 项）、下标在属性路径中间（`d["k"].ev`）与三重嵌套目标形
+（`getattr(f(), "g")(...)(...)`）仍不在口径内；分层门禁的嵌套属性基同款形态
+已由 ADR-514 收口，分层门禁的模块别名持有同款形态已由 ADR-516 收口，
+分层门禁的模块别名间接取得同款形态已由 ADR-517 收口
+（`getattr(self, "b").import_module(...)` / `d["b"]["import_module"]` /
+`self.b["getattr"] (...)`），执行面同款间接取得形态
+（`getattr(self, "b").eval(...)` / `d["b"]["eval"]` /
+`self.b["getattr"] (...)`）已由 ADR-518 收口，两条门禁链至此全部闭合（478→518）。
+`__import__` / `import_module` 仍归分层门禁，本门禁不重复判定。执行调用
+不走 `find_spec`，没有运行时兜底——静态门禁是执行面的唯一防线。CI 的
+`layering` job 同步跑本脚本。裸包导入
+（`from ..config import X`）是静态与运行时唯一分歧：静态判违规、运行时因
+父包导入不判定而跳过，以分歧契约测试锁死（`tests/test_adr494_layering_dynamic_sites.py`）。
+注意：不要改用
+`sys.addaudithook("import", …)` 拦截动态导入——CPython 3.12.3 实测
+`importlib.import_module(...)` 不触发 `"import"` 审计事件（见 AGENTS.md
+§8 同名陷阱）。例外清单（规则集中在脚本顶部注释，改规则先改脚本 + 测试）：
+
+- 叶子模块（纯数据 / 纯异常 / 纯路径，无 I/O）可被任何层导入：
+  `config.runtime_config`、`config.app_paths`、`config.text_source_config`、
+  `infrastructure.network_errors`、`version`，以及整个 `models`、`utils` 层。
+- `ott_sdk` 是零依赖纯核心：不得导入任何 backend 层（含 `models` / `utils`
+  叶子）；反过来 `application` / `ports` / `presentation` /
+  `integration` 可以“纯函数 + 调用方注入 I/O”的方式使用它。
+- `config/container.py` 是唯一组合根，可导入任何层；反过来它与
+  `config.font_setup` 只允许被仓根 `main.py` 导入。
 
 ### RuntimeConfig 的边界
 
@@ -413,10 +747,11 @@ fetch_text_by_key(key)
 
 ### 动态源快照目录（Content Snapshot + Freshness）
 
-- `EntrySnapshotStore`（integration）：`registry_cache_dir()/snapshots/{authority_hash}/{entry_id}.json`，列表物化内容落盘，原子写，保留最近 N 条
-- `RefreshPolicy`：static / interval / on_demand 三模式；用户覆盖（`config.source_refresh_overrides`）> manifest 声明（未来）> 推断（instance→static、rule/script/bridge→on_demand）
-- `SnapshotCatalogService`（application）：物化→写快照→prune；`load_entry` 快照优先（不重抽）；`scheduled_tick` 仅刷新 interval 到期源
-- `RefreshScheduler`：QTimer 60s tick，Qt 环境可用，非 Qt 降级手动
+- `EntrySnapshotStore`（integration，服务层只依赖 `ports/entry_snapshot_store.py` 协议）：`registry_cache_dir()/snapshots/{authority_hash}/{entry_id}.json`，列表物化内容落盘，原子写，保留最近 N 条
+- `RefreshPolicy`（`ott_sdk/refresh_policy.py`；`integration/refresh_policy.py` 只留兼容 re-export 薄垫片，ADR-485）：static / interval / on_demand 三模式；用户覆盖（`config.source_refresh_overrides`）> manifest 声明（未来）> 推断（instance→static、rule/script/bridge→on_demand）
+- `SnapshotCatalogService`（application）：物化→写快照→prune；`load_entry` 快照优先（不重抽）；`scheduled_tick` 仅刷新 interval 到期源；联邦依赖只走 `ports/federation_provider.py` 协议（ADR-486），存储只走两 Port 协议（ADR-485）
+- D6 权利门禁：`rights.status == "taken-down"` 的源不在联邦建客户端、不服务条目（ADR-423）；其已落盘快照在目录视图隐藏、本地保留备审计，不当作掉线源清理；`disputed` 的源继续服务，组头亮「权利争议」徽章、源详情弹窗展示许可/来源/状态；`unmaintained` 的源继续服务、降级展示——组头亮「无人维护」弱化徽章（次要色）、源详情弹窗权利状态行出「无人维护，内容继续提供，但可能过时」（ADR-462，ADR-009 part2；两处白名单 `ott_sdk/manifest.py` 的 `RIGHTS_STATUSES` 与联邦防御白名单均须放行该值）；注册表 claims 命中时组头徽章翻为「已认领」、详情弹窗权利状态行出「已由 @<handle> 认领，源信息待更新」（认领只改展示，不翻状态、不影响服务，见 ADR-465）；「我的订阅」行内亮「已下架」红徽章 + 状态行报已下架数（摘要 `taken_down_sources` 透传，ADR-424）；HCI H1 订阅反馈闭环已落地（发现页 / 目录直加行内「正在订阅…」→「已订阅 ✓」/ 失败红字 + 「重试」，物化失败信号 `repoMaterializeFailed`，成功 toast 4 秒，见 ADR-425）；HCI H2 信任确认引导已落地（新订阅 pending 时改发带「去确认信任」/「稍后在「我的订阅」里确认」两个动作的 Warning toast，点动作直达配置弹窗信任行；「我的订阅」pending 行状态短句「还没确认信任」+ 「去确认」快捷按钮（H2 的引导小字已删、行高统一 56，见 ADR-438）；分流函数在 `HubActivationHandler.notifySubscriptionAdded`，见 ADR-426）；HCI H3 添加订阅输入校验已落地（空/非法 URL 前端拦截：空输入红字「请先粘贴订阅地址」，非法地址红字格式提示，对话框不再静默关闭；「确定」为自定义 footer 的 ActionRole 按钮，校验通过才显式 accept()，因标准按钮的 onAccepted 拦不住关闭；`file://` 本地订阅不误拦；见 ADR-427）；HCI H4「载入跟打」禁用原因已落地（未就绪原因 `loadHint` 在 `HubActionBar` 内由已有输入派生；ADR-456 精简后只剩校验透传一支，加载态与未选中态改由布局表达——联邦载入中是同行 Busy +「已等 N 秒」、来源加载中是左栏列表头 Busy、未选中是左栏无高亮行 + 右栏信息卡缺席 + 按钮置灰，`loadHint` 为空时禁用按钮上的悬停提示隐藏；状态文案优先级错误 > 原因 > 状态；禁用态按钮的悬停说明由覆盖层 MouseArea 提供，因禁用控件收不到 hover；校验文案经 `HubRightPanel` 别名透传，页面零改动；见 ADR-428、ADR-456）；HCI H5 发现页可找已落地（搜索框 200ms 去抖 + tag 筛选 + 推荐最多/名称两档排序 + 「已订阅 ✓」态取自 `bridge.getRepos()` URL 集合，过滤与排序只在展示层 `_visibleHubs` 做，后端 `list_hubs` 口径不动；`Repeater` 换 `ListView`，无匹配态带「清除筛选」；见 ADR-429）；HCI H6 首屏与入口已落地（没切换过的组默认只展开第一组、其余收起，`OpenLibraryListModel.default_expanded(key)` 按组判定，显式切换仍优先；开源文库空态加「浏览注册表」直达发现页（信号链面板 → 来源栈 → 主布局 → 页面打开对话框），「添加订阅」对话框里的「浏览注册表」改主按钮样式；见 ADR-430）；HCI H7 钉扎可用性已落地（退化方案：后端无“列出可用 tag”接口，故不做 tag 下拉；钉扎输入框即时格式校验，与后端 `is_valid_repo_ref` 同口径，非法立刻出人话红字、点「钉扎」不调后端，改对即清；可钉扎地址下方给 Releases 指引，由订阅地址派生 `github.com/<owner>/<repo>/releases`，点链接走系统浏览器；见 ADR-431（ADR-441：问句与说明已删，指引改独立行内按钮「查看 Releases 里的可用版本」））；HCI H8 文案大白话已落地（术语对照表全仓统一替换：tier 长标签换成静态文本/规则抓取/在线接口/脚本（需签名），发现页「背书」统一换成「推荐」、「未维护」换成「很久没更新」+ 悬停解释，注册表加载失败与源级刷新失败只在展示层转述成人话，后端信号原文不动，页面行数仍守 651 预算；见 ADR-432）；HCI H9 键盘可达性已落地（列表方向键浏览 + Enter 选中、已选中行再按 Enter 或 Ctrl+Enter 直接载入、左右方向键收起/展开当前组、搜索框 Down 进列表、Tab 链搜索框 → 来源筛选 → 列表 → 组头按钮、鼠标点行同步键盘焦点行、焦点行 2px 主色描边环与选中态底色 + 左指示条区分、发现页/添加订阅/我的订阅三个对话框 Esc 可关；对话框是 Popup 不是 Item，不能直接挂 Keys，Esc 靠 closePolicy: CloseOnEscape + 打开即获焦点 + 内容根 Keys 兜底；模型行结构与后端均不动，见 ADR-433）；HCI H10 P2 polish 上已落地（刷新三处改名「刷新全部源」「只刷新这个源」「立即刷新这个源」（含超时报错指向与 ott-instance 的「内容未变不刷新时间」说明保留）；搜索框加 ✕ 一键清除（RinUI 内置 clearBtn 只获焦才显示，故自备覆盖按钮，`clearEnabled: false`）+ 无匹配态加「清除搜索」；条目行悬停「双击直接载入跟打」已删（ADR-438；双击手势不动）、右栏「双击条目可直接载入」提示行已删（ADR-456；双击手势不动）；订阅行可点（底层 MouseArea + 悬停底色）与徽章直达已下架清单；管理弹窗加「已下架的源（N）」一节（下架原因取不到，manifest 的 `rights` 只含 license/provenance/status，故不编造）与点「拒绝」后拒绝态信任行只留「信任」按钮（ADR-441 替代 H10 的说明小字，回头路由按钮本身表达）；信任模型、许可白名单与后端均不动，见 ADR-434）；HCI H11 P2 polish 下已落地（目标放大到 32 px：列表头与组头按钮 28 → 32 px，组头高 38 → 40 px；发现页加载骨架 3 行灰条（加载小字已删，见 ADR-438），联邦载文 Busy 旁「已等 N 秒」（1 秒计时，结束清零）；右栏状态文案最多 2 行，超长截断悬停看全文，错误文案旁「复制」按钮经信号链调 appBridge.copyToClipboard；添加订阅成功 toast 与发现页统一 4 秒 + 去向文案，失败无 toast（H1 行内红字 + 重试）；本地文库「导入文本」按钮不在 H-16 范围内，仍为 28 px；信任模型、许可白名单与后端均不动，见 ADR-435）；信号口径修复已落地（`repoManifestPreviewed` / `registryIndexLoaded` / `sourceStatusChanged` 与 bridge 转发三路的 dict payload 由 `Signal(object)` 改 `Signal(dict)` / `Signal(str, dict)`，否则 QML 读不到 dict 的键、目录预览与发现页不渲染；另修非目录预览不清旧目录行的残留；见 ADR-436）；“布局自己会说话”R4 第三遍交互收口已落地（发现页与订阅管理列表补方向键浏览 + Enter/Space 操作 + 焦点环：发现页 Enter 订阅、订阅管理 Enter 打开管理（pending 行直达信任确认）、Space 切换启用；添加订阅预览进行中按钮禁用 + 转圈、提交中「确定」禁用与 URL 输入只读；会消失/禁用的按钮点下后焦点有确定去向——清除筛选/清除搜索回搜索框、刷新/错误重试加载结束回落到发起处；组头刷新/详情按钮的键盘等价（I5）已收口为行内快捷键 R / I（列表持有键盘焦点时生效，三种行通用，Tab 链不动，见 ADR-444）；两下钻弹窗盘点已落地（RepoConfigDialog / SourceInfoDialog 共 47 条：删 8、改布局表达 2、例外保留 10，见 ADR-440）；R4 第二遍已落地（10 条全清 + 2 条改布局表达，删文字顺带修了弹窗内容超 540px 上限致危险区溢出框外，见 ADR-441）；R4 第三遍（两下钻弹窗）已落地（信任确认/拒绝后焦点有确定去向——拒绝后落到「信任」按钮、确认后摘要回包时回落到启用开关；钉扎提交进行中按钮禁用 + 输入框只读、回包两路清标志；源详情刷新进行中按钮禁用 + 行内转圈（状态由后端 refreshingFederatedSources 派生）；两弹窗 + 嵌套删除确认弹窗补 H9 同款 Esc 关窗；附带修 J6（manageRequested 四路发射点补齐第 4 参，四路进管理自 H10 起全断）与 J8（订阅行 delegate 显式声明 index，行点按自 ADR-439 起就断）；附带发现：源详情弹窗 460px 上限致内容溢出 59px、刷新行被页脚遮住（几何探针核实），见 ADR-442；溢出已修复（中间信息区进 QQC.ScrollView、操作行钉底，460px 上限不动；按钮底边 − 页脚顶边由 +31px 变 −28px，可滚 49px，见 ADR-443））
+- `RefreshScheduler`：QTimer 60s tick，Qt 环境可用，非 Qt 降级手动；依赖接收端只走 `ports/scheduled_refresh_sink.py` 的 `ScheduledRefreshSink` 协议（`scheduled_tick`，ADR-491）
 
 ## OTT Repo 控制面（Phase 1-3，多 authority 联邦聚合 + 规则/脚本源）
 
@@ -434,26 +769,78 @@ Directory（可选，发现层）                ← 未来 Phase 2+
 
 | 组件 | 位置 | 职责 |
 |:---|:---|:---|
-| `SourceRepoEntry` / `SourceReposConfig` | `runtime_config.py` | 订阅列表数据模型（v2：纯订阅，`registry.primary_url` 已删除） |
-| `RepoManifestCache` | `integration/ott_repo_manifest.py` | 单订阅 manifest 拉取与缓存（TTL/stale/原子写/后台刷新） |
-| `validate_repo_manifest()` | `integration/ott_repo_manifest.py` | manifest 校验与归一化（遵循 OTT Repo v1 草案） |
-| `OttFederationProvider` | `integration/ott_federation_provider.py` | 多 repo 联邦聚合（ott-instance + ott-rule）、authority 命名空间隔离、priority + 健康度 failover |
+| `SourceRepoEntry` / `SourceReposConfig` | `runtime_config.py` | 订阅列表数据模型（v2：纯订阅，`registry.primary_url` 已删除）；`ipfs_cid` 为订阅时从注册表 hub 携带的目录 CID（ADR-464：只用于首次 manifest 拉取，非法落空串） |
+| `RepoManifestCache` | `integration/ott_repo_manifest.py`（Presentation 层只依赖 `ports/repo_manifest_cache.py` 协议，ADR-488） | 单订阅 manifest 拉取与缓存（TTL/stale/原子写/后台刷新）；首次拉取主 + jsDelivr 失败后走订阅携带的注册表 CID 的 IPFS 网关（ADR-464），已缓存 manifest 的 CID 优先于订阅 CID |
+| `validate_repo_manifest()` | `ott_sdk/manifest.py`（`integration/ott_repo_manifest.py` 薄转发） | manifest 校验与归一化（遵循 OTT Repo v1 草案）；源级 `rights`（license / provenance / status）归一化保留（D6，ADR-423）：非法值回退缺省、provenance 超 200 字截断、缺 rights 即 `unknown` + `active`；ott-script 的 `rights` 合并 `min_api_level` 与治理三字段 |
+| `decide_manifest_trust()` / `decide_user_confirm()` / `decide_user_reject()` | `ott_sdk/trust.py`（`integration/ott_repo_manifest.py` 的 `_verify_trust` 与 `runtime_config.py` 的确认/拒绝方法为薄壳） | TOFU 信任状态机纯决策（ADR-023）：无签名 → unverified、无效签名 → failed、首次/变更/撤销 → pending（粘性不写盘）、用户确认仅 pending + 已固定公钥 → verified |
+| L1 规则纯核心 | `ott_sdk/rule.py`（`integration/ott_rule_interpreter.py` 为薄壳，只剩 DNS/网络/子进程/bs4 集成与执行管线） | 字面量 IP 拦截、permissions 白名单、分页整数、Content-Type 声明、JSON path 提取、变换管道、JSON 深度守卫（ADR-024） |
+| 执行管线纯核心 | `ott_sdk/pipeline.py`（`integration/ott_rule_interpreter.py` 为薄壳，只剩 DNS/httpx 抓取/DSL 求值/正则子进程/bs4 集成与分页抓取循环） | 规则形态校验、请求方法/请求头/请求体归一化、分页规划、响应解析、entry 纯构件（标题回退、确定性身份、authority 解析、来源元数据）（ADR-025）与 entry 拼装（时间戳由调用方注入，ADR-033）与流式响应截断（ADR-035） |
+| 统一执行门控 | `ott_sdk/execution.py`（`integration/ott_rule_interpreter.py` 按原顺序逐段消费其纯决策，URL/DNS 与 DSL 求值段仍在解释器） | 形态 → 权限 → Content-Type → 分页四段纯决策串成的 RuleExecutionPlan（ADR-026） |
+| 快照目录读取模型 | `ott_sdk/snapshot.py`（`application/services/snapshot_catalog_service.py` 的可见性/装饰/孤儿判定与 `integration/entry_snapshot_store.py` 的排序为薄壳，磁盘遍历/联邦物化/策略到期判定仍在调用方） | 快照排序、视图可见性、freshness 装饰、相对时间文案与孤儿快照判定（ADR-027）；D6：taken-down 源的快照视图隐藏但本地保留（ADR-423） |
+| 快照物化判定纯核心 | `ott_sdk/snapshot_materialize.py`（`application/services/snapshot_catalog_service.py` 的内容指纹、内容未变判定与 captured_at 推进为薄壳，联邦物化、快照读写、prune、源状态记录、策略解析与静态复查间隔的配置读取仍在调用方） | 内容指纹、内容未变判定（指纹 + 归属元数据比对）、captured_at 推进（未变保留、变化取 now）（ADR-046） |
+| 快照调度纯核心 | `ott_sdk/snapshot_schedule.py`（`application/services/snapshot_catalog_service.py` 的后台 revalidate 到期判定与掉线源清理判定为薄壳，联邦物化、快照读写、prune、源状态记录、策略解析与静态复查间隔的配置读取仍在调用方） | 无快照/上次失败到期、on_demand 不到期、interval/static 到期判定（状态检查时间回退与恰到期口径）、掉线源清理集（仅订阅仍存活时清理；D6：taken-down 的源不算掉线，快照保留备审计）（ADR-047） |
+| 快照存储写路径纯核心 | `ott_sdk/snapshot_store.py`（`integration/entry_snapshot_store.py` 的目录名/文件名、保留条数钳制、payload 组装与检查时间解析、prune 删除集、interval 到期判定为薄壳，磁盘遍历/原子写/目录清理仍在调用方） | authority 目录名、快照文件名、保留条数钳制、写盘 payload 组装与 last_checked_at 解析、prune 删除集、interval 到期判定（ADR-045） |
+| URL 纯语法校验 | `ott_sdk/url.py`（`integration/ott_rule_interpreter.py` 的 `validate_url` 为薄壳，只剩域名分支 DNS 解析本身） | scheme / 端口 / host 形态 / localhost / 字面量 IP 拦截，域名分支 DNS 段仍在解释器（ADR-028） |
+| DNS 结果校验与 HTTP pin 纯核心 | `ott_sdk/url.py`（`integration/ott_rule_interpreter.py` 的 `validate_url` 域名分支与 `_pin_url` 为薄壳，只剩 DNS 解析本身） | 解析结果逐一拦截（validate_url 与 _pin_url 共用循环）、pin 前置判定与 pin URL/Host 头构造（ADR-029） |
+| extract_spec 分派判定纯核心 | `ott_sdk/extract.py`（`integration/ott_rule_interpreter.py` 的 `extract_field` 为薄壳，只剩正则子进程/bs4 执行与抓取循环） | spec 形态分派（JSON path / 正则 / CSS / stringify）、正则 pattern 去斜杠、正则首值选取（ADR-030） |
+| DNS 失败归因纯核心 | `ott_sdk/url.py`（`integration/ott_rule_interpreter.py` 的 `_url_dns_failed` 为薄壳，只剩对候选 host 的 DNS 解析本身） | 判定 URL 是否属于“域名暂时解析失败”候选并返回待解析 host，非候选（配置非法/字面量 IP）返回 None（ADR-031） |
+| 通用归一化 / 脱敏纯核心 | `ott_sdk/normalize.py`（`integration/ott_normalization.py` 为薄转发） | script/bridge authority 指纹、file URI 转本地路径、GitHub raw → jsDelivr 映射、IPFS CID 真解析校验 + 公开网关 URL 派生 + GitHub 形 URL 仓内路径提取（ADR-463）、日志脱敏、safe_int 与 summary/source 固定形状归一化；网络与缓存读写仍在调用方（ADR-032） |
+| ott-script AST 安全检查纯核心 | `ott_sdk/script_safety.py`（`integration/ott_script_safety.py` 为薄转发，`ott_script_client.py` 直接导入 ott_sdk） | 黑名单 import/call、对象模型逃逸属性、动态导入检测与赋值/导入别名解析；子进程沙箱执行与下载缓存仍在调用方（ADR-034） |
+| 联邦层纯决策核心 | `ott_sdk/federation.py`（`integration/ott_federation_provider.py` 的版本协商、声明提取与刷新策略段为薄转发，旧私有名为兼容别名） | OTT Core 版本约束满足判定、repo requires 不兼容原因、脚本 permissions/rights 声明提取、source 刷新策略映射（公共 refresh 优先、rule.schedule 兼容）；endpoint 排序计算已抽至 ott_sdk（ADR-044），失败计数状态、网络与缓存读写仍在调用方（ADR-036） |
+| OTT Core v1 客户端路由纯核心 | `ott_sdk/client.py`（`integration/ott_client.py` 的路由三段为薄转发，常量由 ott_sdk 重导出） | profile 试探顺序、primary + mirror + IPFS 网关 base 候选 URL 列表（ADR-463：网关追加在最后，仓内路径只从 GitHub raw / jsDelivr 形 URL 派生）、静态分段拼装（偏移/字符数/sha256 哈希）；分页循环、归一化与抓取回调仍在调用方（ADR-037） |
+| ott-script 下载校验纯核心 | `ott_sdk/script_download.py`（`integration/ott_script_client.py` 的缓存键 / URL 最小校验 / checksum 比对为薄转发，旧私有名为导入别名） | 脚本缓存键、下载 URL 最小校验（仅 http/https、非内网 IP 字面量、域名放行）、期望 checksum 归一化与比对（空期望放行）；流式下载、缓存读写、AST 检查与沙箱执行仍在调用方（ADR-038） |
+| ott-script 执行结果整形纯核心 | `ott_sdk/script_entries.py`（`integration/ott_script_client.py` 的 `ScriptSandbox._normalize_entries` 为薄转发，超限日志经 on_oversize 回调保留） | 字符串条目包 dict、非法条目丢弃、单条内容 UTF-8 字节上限、entry_id 回退、字段缺省值与条目数上限，最终形状由 normalize_summary 定型后贴回 content；子进程执行、凭据注入与 stdout JSON 解析仍在调用方（ADR-039） |
+| ott-script 执行前 API level 门控纯核心 | `ott_sdk/script_gate.py`（`integration/ott_script_client.py` 的 `ScriptSandbox.execute_strict` 开头门控为薄转发，按返回原因记原口径日志） | None 放行、int() 高于客户端跳过、int() 抛 TypeError / ValueError 跳过；子进程执行、凭据注入与 stdout JSON 解析仍在调用方（ADR-040） |
+| ott-script 子进程输出整形纯核心 | `ott_sdk/script_output.py`（`integration/ott_script_client.py` 的 `ScriptSandbox._execute_in_subprocess` 输出处理段为薄转发，日志口径仍由调用方保留） | stderr 最后一行摘要与 400 字符截断、stdout UTF-8 字节上限判定、stdout JSON 解析三态（ok / bad_json / not_list）；子进程启动、凭据注入与超时/退出码判定仍在调用方（ADR-041） |
+| ott-script 下载流式字节累计纯核心 | `ott_sdk/script_download.py`（`integration/ott_script_client.py` 的 `ScriptCache._download_once` 累计循环为薄转发，超限异常为 ott_sdk 导入别名） | 逐块按 UTF-8 字节数累计、超限即抛 ScriptTooLargeError 拒绝整次下载（与 part14 截断语义相反）、恰等于上限放行；httpx 流式请求、缓存读写与日志口径仍在调用方（ADR-042） |
+| 桥接响应归一化纯核心 | `ott_sdk/federation.py`（`integration/ott_federation_provider.py` 的 `_BridgeClient._normalize_bridge_response` 为薄转发） | generic-http 单条 / entries 列表契约、非 dict 与空内容条目丢弃、content 先 strip 再按 UTF-8 字节截断、entry_id 缺省时 content hash 派生、字段缺省值与固定形状；网络请求与 authority 注入仍在调用方（ADR-043） |
+| 联邦 endpoint 排序与 profile 声明纯核心 | `ott_sdk/federation.py`（`integration/ott_federation_provider.py` 的 `_InstanceClient` 构造与 `_ordered_urls` 为薄转发，合并分支 profile 归一化同源） | priority 升序（缺省 1）、profile 声明首现胜出且非法归 None、健康度排序（失败次数优先、同次数按 priority、空 url 跳过、重复 url 保留）；失败计数累积/清零、网络请求与缓存读写仍在调用方（ADR-044） |
+| 联邦条目装饰与终态过滤纯核心 | `ott_sdk/federation.py`（`integration/ott_federation_provider.py` 的 `_decorate_entries` 与 `_finalize` 为薄转发） | 原地补 `_authority`（恒覆盖）/ `_source_type` / `authority`（仅未声明时补写）、屏蔽 content_hash 过滤 + `_authority:entry_id` 首次胜出去重（顺序不变）；client 类型查表、屏蔽集读取仍在调用方，`_repo_*` 归属注入见下行（ADR-048 / ADR-049） |
+| 联邦订阅归属注入纯核心 | `ott_sdk/federation.py`（`integration/ott_federation_provider.py` 的 `_decorate_with_repo_meta` 为薄转发） | 原地补 `_repo_*`（恒按缺省值覆盖）/ `_source_label`（meta → 条目 source_label → source_key → ""）/ `_source_type`（meta → 已有 → ""）/ `_refresh_policy`（仅非 None 时写入）/ `_rights_license` / `_rights_provenance` / `_rights_status`（仅 meta 含 rights 时写入，D6，ADR-423）；`_authority_meta` 读取仍在调用方（ADR-049） |
+| manifest 源 authority 收集纯核心 | `ott_sdk/federation.py`（`integration/ott_federation_provider.py` 的 `list_repos` 收集循环与三处 rule authority 拼装为薄转发） | 按 sources 顺序收四类源 authority：instance 非空才收、rule 经 `rule_authority`（repo_id 为空回退 `rule:{rule_id}`）、script / bridge 指纹（空值回退 `"script"` / `"bridge"`）、未知类型跳过；单源推导收敛为 `_manifest_source_authority`（与 `taken_down_sources` 共用，ADR-424）；manifest 读取与客户端构造仍在调用方（ADR-050） |
+| authority 元信息查询纯核心 | `ott_sdk/federation.py`（`integration/ott_federation_provider.py` 的 `authorities_of_repo` / `authority_repo_urls` / `repo_id_of_url` 为薄转发） | 按 repo_id 过滤 authority（顺序不变）、authority → 所属订阅 url 映射（缺省空串）、订阅 url → 首个匹配 repo_id 反查（无匹配空串）；客户端构建与 `_authority_meta` 缓存失效仍在调用方（ADR-051） |
+| 屏蔽 content_hash 集纯核心 | `ott_sdk/federation.py`（`integration/ott_federation_provider.py` 的 `_blocked_content_hashes` 为薄转发） | 配置值非 list 时为空集，只收非空字符串（重复去重）；`_finalize` / `get_entry` / `get_segment` 的屏蔽口径共用此函数，配置读取仍在调用方（ADR-052） |
+| 预览 repository-ref 提取纯核心 | `ott_sdk/federation.py`（`integration/ott_federation_provider.py` 的 `preview_manifest` refs 推导为薄转发） | 只收 `repository-ref` dict 源；url 经 `str()` 转换、label 为空回退 url、tags 按原 `list(... or [])` 口径；manifest 读取仍在调用方（ADR-053） |
+| 预览摘要组装纯核心 | `ott_sdk/federation.py`（`integration/ott_federation_provider.py` 的 `preview_manifest` 返回组装为薄转发） | error 恒为空串（失败路径仍在调用方）、type 缺省 `repository`、source_count 只计 dict 源、repositories 按传入原样贴回；URL 清洗与 manifest 拉取仍在调用方（ADR-054） |
+| 订阅摘要组装纯核心 | `ott_sdk/federation.py`（`integration/ott_federation_provider.py` 的 `list_repos` 逐订阅组装为薄转发） | 禁用 / 不兼容 / 正常三分支（不兼容分支键集不含 maintainer / license / updated_at / unsupported_sources）、loaded 标志 manifest 是否非空、拉取失败 error 为“加载失败”、unsupported_sources 只收非 generic-http 的 ott-bridge 源；四分支恒含 `taken_down_sources`（正常分支按 `taken_down_sources(manifest)` 计已下架源 label + authority，供「我的订阅」展示，见 ADR-424）；订阅遍历、空 url 跳过与 manifest 拉取仍在调用方（ADR-055） |
+| 本地分段切片纯核心 | `ott_sdk/federation.py`（`integration/ott_federation_provider.py` 的 `_SourceClientBase.get_segment` 切片段为薄转发） | 按字符数切片（segment_size 小于 1 按 1 计）、空内容 / 空分段返回 None、分段哈希为分段内容 sha256、total_chars 为全文字符数；按 entry_id 取条目仍在调用方（ADR-056） |
+| 动态源条目装饰纯核心 | `ott_sdk/federation.py`（`integration/ott_federation_provider.py` 的 `_ScriptClient.list_entries` 与 `_BridgeClient.list_entries` 装饰循环为薄转发） | `authority` / `_authority` 恒覆盖、`source_label` 按 label → 条目已有值 → 缺省回退（脚本源“脚本源”/ 桥接源“桥接源”）；与仅未声明时补写的 `decorate_entries` 不得互替；下载 / 执行 / 网络仍在调用方（ADR-057） |
+| 实例端点合并纯核心 | `ott_sdk/federation.py`（`integration/ott_federation_provider.py` 的 `_build_instance_client` 同 authority 合并分支为薄转发） | 已有 url 跳过（其 priority 与 profile 声明不被覆盖）、新 url 追加并补 profile 声明（非法归 None）、合并后按 priority 升序（缺省 1）重排；incoming 内重复的新 url 两次追加、profile 以后一次为准；客户端构造与缓存读写仍在调用方（ADR-058） |
+| 物化结果聚合纯核心 | `ott_sdk/federation.py`（`integration/ott_federation_provider.py` 的 `list_all_entries` 循环与 `refresh_source` 单源分支为薄转发） | None 计失败、空列表计成功、条目按结果顺序拼接；去重与屏蔽过滤仍由聚合后的 `_finalize` 统一做，聚合内不重复；逐源 materialize 调用与记账仍在调用方（ADR-059） |
+| 详情屏蔽判定纯核心 | `ott_sdk/federation.py`（`integration/ott_federation_provider.py` 的 `get_entry` 与 `get_segment` 屏蔽分支为薄转发） | 详情非空且其 content_hash 在屏蔽集中 → 视为不存在；None 详情不计屏蔽（调用方先判 None）、缺失 content_hash 不命中；屏蔽集读取仍在调用方，列表终态过滤仍由 `finalize_entries` 做（ADR-060） |
+| 按 entry_id 查找条目纯核心 | `ott_sdk/federation.py`（`integration/ott_federation_provider.py` 的 `_SourceClientBase.get_entry` 为薄转发） | None 产出 → None、首个 `entry_id` 命中胜出、未命中 → None；只读查找不改动入参；`list_entries` 调用仍在调用方，切片仍由 `slice_local_segment` 做（ADR-061） |
+| 实例缓存目录后缀纯核心 | `ott_sdk/federation.py`（`integration/ott_federation_provider.py` 的 `_instance_cache_dir` 为薄转发） | authority UTF-8 编码的 sha256 hexdigest 前 12 位；数值上与快照 `authority_dir_name` 相同但命名空间不同、不复用；目录拼接与 `registry_cache_dir()` 读取、目录创建仍在调用方（ADR-062） |
+| DSL 值类型归一化与基础算术纯核心 | `ott_sdk/dsl_value.py`（`integration/ott_dsl.py` 的 `_t_*` / `_p_*` 类型段与 `_value_bytes` 为薄转发别名，`_p_bit_shift` 只剩位移上限薄壳） | 严格守卫（bool 不是 int）、宽松归一化（bytes replace 解码、str 走 `int(v)`）、条件/比较/取反、地板除法与取模、位移上限（调用方传 `max_shift_bits`）与值字节估算；时间/随机/正则子进程/AES 原语仍在调用方，对外错误仍是 `DslError`（求值器转换）（ADR-063） |
+| DSL 编解码原语纯核心 | `ott_sdk/dsl_encode.py`（`integration/ott_dsl.py` 的 `_p_base64_*` / `_p_url_*` / `_p_hex_*` / `_p_utf8_*` / `_p_json_*` / `_p_concat` 为薄转发别名） | 严格守卫（base64/hex 编码只接受 bytes）、base64 默认口径（非法字符丢弃、填充错误报错）、URL 保留字符亦编码、JSON 中文不转义、UTF-8 严格解码；时间/随机/正则子进程/哈希/AES/XOR 原语仍在调用方，对外错误仍是 `DslError`（求值器转换）（ADR-064） |
+| DSL 哈希与异或原语纯核心 | `ott_sdk/dsl_hash.py`（`integration/ott_dsl.py` 的 `_p_md5` / `_p_sha1` / `_p_sha256` / `_p_hmac_sha256` / `_p_xor` 为薄转发别名） | 严格 bytes 守卫、哈希输出小写 hexdigest、hmac 首参 key 次参 msg、xor 按 zip 截断；时间/随机/正则子进程/AES 原语仍在调用方，对外错误仍是 `DslError`（求值器转换）（ADR-065） |
+| DSL 容器与 URL 拼装原语纯核心 | `ott_sdk/dsl_collection.py`（`integration/ott_dsl.py` 的 `_p_dict_get` / `_p_list_get` / `_p_list_len` / `_p_list_join` / `_p_url_join` / `_p_url_query` 为薄转发别名） | 严格守卫、缺省值直通、越界与负下标返回缺省值、拼接项严格 str、urljoin 原口径、查询多值取首个与空值返回空串；时间/随机/正则子进程原语仍在调用方，对外错误仍是 `DslError`（求值器转换）（ADR-066） |
+| DSL AES-CBC 原语纯核心 | `ott_sdk/dsl_crypto.py`（`integration/ott_dsl.py` 的 `_p_aes_cbc_encrypt` / `_p_aes_cbc_decrypt` 为薄转发别名，`cryptography` 导入随抽取删除） | AES-128-CBC 零填充（恰为倍数追加一整块零字节）、key/iv 均须 16 字节、解密剥离全部尾部零字节；本模块明确允许 cryptography（标准库无 AES，Phase 3c 收敛口径），时间/随机/正则子进程原语仍在调用方，对外错误仍是 `DslError`（求值器转换）（ADR-067） |
+| DSL 求值引擎纯核心 | `ott_sdk/dsl_engine.py`（`integration/ott_dsl.py` 的 `_Budget` / `_evaluate` / `_resolve_refs` / `run_steps` 为薄包装，`evaluate` 亦经引擎） | 深度/调用次数/步数/值大小/传输量上限、字面量不计调用、预算先于原语名校验、参数先于原语体求值、原语任何异常转统一错误、管道前置首参与 `{"ref": "body"}` 语义；原语表由调用方注入，上限取调用方常量（不得放松），时间/随机/正则子进程原语本身仍在调用方，对外错误仍是 `DslError`（引擎错误经包装层转换）（ADR-068） |
+| DSL 效应原语纯判定核心 | `ott_sdk/dsl_effects.py`（`integration/ott_dsl.py` 的时间/随机/正则原语只剩效应注入：时钟取值、随机源、子进程通道，`PRIMITIVES` 装配与求值器包装仍在调用方） | 时钟转换（epoch 取整 / datetime ISO 文本）、随机严格守卫（bool 排除）与上下界判定（随机源注入）、正则守卫（长度上限与嵌套量词由调用方传入，拒绝时不调执行器）与失败折叠（extract 失败为空串、replace 失败为原文本）；本模块自身不读时钟、不调随机源、不启动子进程，对外错误仍是 `DslError`（求值器转换）（ADR-070） |
+| 组装订阅客户端 | `ott_sdk/hub_client.py`（组装此前各批纯核心，不改 integration 调用方；mini-client 见 `docs/examples/ott-sdk-mini-client/`） | 订阅 Repo Manifest（file:// 直读、其余走可注入 fetch_json，失败返回 None）、原始 manifest 验签 + TOFU 信任判定、源枚举、ott-instance 的 Service / Static 双 profile 条目 / 详情 / 分段（分页中断不取半截列表、抓取异常按候选失败计）；动态源只枚举不执行，L3 脚本门仍在应用层（ADR-071） |
+| 联邦注册表索引只读客户端 | `ott_sdk/registry.py`（`presentation/adapters/registry_adapter.py` 的发现页拉取与 Bridge 转发为薄壳） | 注册表索引只读解析/校验/验签/列出（D1-part2，ADR-415）：形状口径与 hub 仓 registry_check.py 一致、签名状态 signed-valid / signed-invalid / unsigned、active 在前 / unmaintained 在后 / suspended 默认不列出、trust.required=true 且签名无效时整份拒绝；不订阅、不写盘、不改信任状态；背书验签（D3-part1，ADR-418）：`RegistryHub.endorsements` 为验签通过的背书数（`ott_sdk/endorsements.py`：背书人须为已列 hub、不许自背书、去重、目标指纹须与登记一致、签名须验过背书消息），伪造/未知背书人/自背书/重复/指纹过期只记 `endorsements_invalid`，不拒绝整份索引；背书展示（D3-part2，ADR-419）：`RegistryHub.endorsed_by` 透传已验背书人 repo_id（已排序），发现页每行展示“由 X、Y 推荐”，无效推荐只显示“N 条推荐未通过验证，已忽略”计数、不列名单；D3 至此收口；D4-part1 L1 文本投稿已落地（hub 仓 ADR-004：texts/ 投稿 + texts_check 门禁 + 静态 profile 生成 + texts-library instance 接入；客户端见 ADR-420，零生产代码改动，消费证明见 tests/test_ott_sdk_texts_library.py）；D4-part2 收口已落地（见 ADR-421：normalize_summary 透传 author / license / source，快照指纹感知权利变化，列表行展示“作者 · 许可”，第三篇试点《春晓》双侧复核通过；D4 已收口）；认领（ADR-465）：注册表顶层可选 `claims`（`{repo_id, source_id, claimed_by, since}`，严格解析、非法拒整份索引），manifest 源可选 `source_id`（四类源，rule 源可回退 `rule_id`），适配器按 `(repo_id, source_id)` 标注、索引加载后重发已缓存条目，`unmaintained` 的源命中认领时组头翻为「已认领」、详情出认领文案，只改展示不翻状态 |
+| 订阅 tag 钉扎纯核心 | `ott_sdk/pinning.py`（`config/runtime_config.py` 的 `SourceRepoEntry.pinned_ref` 校验与 `integration/ott_repo_manifest.py` 的钉扎拉取/缓存键为薄壳） | 钉扎 ref 单段校验（tag / 分支 / commit SHA，禁 `/` 与 git 非法字符）、raw.githubusercontent.com URL 的 ref 段替换、不可钉扎地址原样返回；钉扎只换拉取地址，验签与 TOFU 仍在拉到的 manifest 上走原口径（D2-part1，ADR-416） |
+| 缓存过期判定纯核心 | `ott_sdk/cache_expiry.py`（`integration/ott_cached_fetcher.py` 的 `is_cache_expired`、`integration/ott_repo_manifest.py` 的 `_is_expired` / `_manifest_expired`、`integration/ott_script_client.py` 的 `_is_expired` 为薄壳） | TTL 纯比较（mtime / now / ttl），脚本缓存保留 `>=` 口径（ttl=0 总是刷新）与其余 `>` 口径以 `inclusive` 显式区分、时钟回拨不过期；manifest `expires_at` 缺失/解析失败视为无过期、无时区按 UTC 解释、恰到期不算过期；文件缺失 / stat 失败的磁盘兜底仍在调用方（ADR-069） |
+| `OttFederationProvider` | `integration/ott_federation_provider.py`（服务层只依赖 `ports/federation_provider.py` 协议，ADR-486；适配器层只依赖 `ports/registry_federation_provider.py` 协议，ADR-487） | 多 repo 联邦聚合（ott-instance + ott-rule）、authority 命名空间隔离、priority + 健康度 failover |
 | `_RuleClient` | `integration/ott_federation_provider.py` | ott-rule 客户端封装，调用 L1 解释器执行声明式规则 |
-| `OttRuleInterpreter` | `integration/ott_rule_interpreter.py` | L1 声明式规则解释器（JSON path / 正则 / CSS 选择器 + transform 管道） |
+| `OttRuleInterpreter` | `integration/ott_rule_interpreter.py`（纯核心见 `ott_sdk/rule.py`、`ott_sdk/pipeline.py`、`ott_sdk/execution.py`、`ott_sdk/url.py`、`ott_sdk/extract.py` 与 `ott_sdk/normalize.py`） | L1 声明式规则解释器（JSON path / 正则 / CSS 选择器 + transform 管道） |
+| `scripts/debug_rule.py` | `scripts/` | L1 规则手动调试入口（`--rule-file` / `--rule-json` 加载 rule，实例化 `OttRuleInterpreter` 执行 `list_entries`，打印每条 entry 的 entry_id / title / char_count / authority / content 前 80 字；无条目打印四条可能原因并退出 0）；目标测试 `tests/test_debug_rule.py`（ADR-524，26 则：加载文件侧×8、加载 CLI 侧×7、main()×9、子进程冒烟×2）；非 dict 规则由 `load_rule` 顶层守卫以退出 1 干净拒绝（ADR-524 修掉 `AttributeError` / `TypeError`） |
 | `_ScriptClient` | `integration/ott_federation_provider.py` | ott-script 客户端封装（下载 + AST 检查 + 沙箱执行） |
-| `ScriptSandbox` | `integration/ott_script_client.py` | ott-script 沙箱调度（写临时文件 + 启动子进程 + 解析结果） |
+| `ScriptSandbox` | `integration/ott_script_client.py` | ott-script 沙箱调度（写临时文件 + 启动子进程 + 解析结果）；凭据存储只由构造注入 `ports/token_store.py` 的 `TokenStore` 协议，缺省装配只在 `container.py` 组合根，未注入时声明凭据即整体失败（ADR-490） |
 | `ScriptCache` | `integration/ott_script_client.py` | 脚本下载缓存（TTL + AST 校验 + 原子写 + 离线回退） |
 | `ott_script_runner.py` | `integration/ott_script_runner.py` | 子进程沙箱入口（资源限制 + 受限 builtins + 白名单模块 + stdout JSON） |
-| `validate_script_source()` | `integration/ott_script_safety.py` | 脚本 AST 安全检查（黑名单 import/call + 动态导入检测） |
-| `SmartRouteSelector` | `integration/smart_router.py` | 网络选路：按实时延迟/连通性在原始地址、jsDelivr、`ott.route_mirrors` 前缀镜像、调用方显式 mirrors 间选路（短超时并发探测 + TTL 缓存 + 失败冷却 + 真实请求回写；供 OTT 与 OTA 复用） |
-| `EntrySnapshotStore` | `integration/entry_snapshot_store.py` | 条目内容快照落盘（`captured_at`=内容变化时间 + `last_checked_at`=检查时间，原子写） |
-| `SourceStatusStore` | `integration/source_status_store.py` | per-authority 源健康状态持久化（last check/success/error + 连续失败计数） |
-| `SnapshotCatalogService` | `application/services/snapshot_catalog_service.py` | 物化 → 快照/prune → 刷新策略/源状态 → 列表装饰 |
-| `RegistryAdapter` | `presentation/adapters/registry_adapter.py` | 订阅管理 + 条目聚合 + 源级刷新/健康状态的 Qt 适配层（Worker 异步） |
+| `validate_script_source()` | `ott_sdk/script_safety.py`（`integration/ott_script_safety.py` 为薄转发） | 脚本 AST 安全检查（黑名单 import/call + 动态导入检测） |
+| `SmartRouteSelector` | `integration/smart_router.py` | 网络选路：按实时延迟/连通性在原始地址、jsDelivr、`ott.route_mirrors` 前缀镜像、调用方显式 mirrors、IPFS 网关（ADR-463：调用方传 `ipfs_cid` 时由主 URL 派生，追加在派生末尾）间选路（短超时并发探测 + TTL 缓存 + 失败冷却 + 真实请求回写；供 OTT 与 OTA 复用） |
+| `EntrySnapshotStore` | `integration/entry_snapshot_store.py`（写路径纯核心见 `ott_sdk/snapshot_store.py`；服务层只依赖 `ports/entry_snapshot_store.py` 协议，ADR-485） | 条目内容快照落盘（`captured_at`=内容变化时间 + `last_checked_at`=检查时间，原子写） |
+| `SourceStatusStore` | `integration/source_status_store.py`（服务层只依赖 `ports/source_status_store.py` 协议，ADR-485） | per-authority 源健康状态持久化（last check/success/error + 连续失败计数） |
+| `SnapshotCatalogService` | `application/services/snapshot_catalog_service.py`（读取模型纯核心见 `ott_sdk/snapshot.py`，物化判定纯核心见 `ott_sdk/snapshot_materialize.py`，调度纯核心见 `ott_sdk/snapshot_schedule.py`，刷新策略纯核心见 `ott_sdk/refresh_policy.py`；存储与联邦只依赖 Port 协议，ADR-485/486） | 物化 → 快照/prune → 刷新策略/源状态 → 列表装饰 |
+| `RegistryAdapter` | `presentation/adapters/registry_adapter.py` | 订阅管理 + 条目聚合 + 源级刷新/健康状态的 Qt 适配层（Worker 异步）；联邦依赖只走 `ports/registry_federation_provider.py` 协议（ADR-487），manifest 缓存与注册表抓取依赖只走 `ports/repo_manifest_cache.py` / `ports/registry_fetcher.py` 协议（ADR-488）；订阅时从注册表索引缓存查 hub 的 `ipfs_cid` 随订阅带进配置，索引刷新后同步已订阅 hub 的更新 CID（ADR-464），并重发已缓存条目带上认领标注（ADR-465） |
+| `LlmTextProvider` | `integration/llm_text_provider.py`（用例与适配器只依赖 `ports/llm_text_provider.py` 协议，ADR-489） | LLM 流式文本生成（OpenAI Chat Completions / Responses / Anthropic 三格式；无 API Key 时 raise `AiServiceError`） |
+| `AiTextAdapter` | `presentation/adapters/ai_text_adapter.py` | AI 智能推荐 Qt 适配层（Worker 流式）；LLM 依赖只走 `ports/llm_text_provider.py` 协议、token 存储只走 `ports/token_store.py` 协议（ADR-489）；用例为 `GenerateAiTextUseCase`（薄弱字 → 流式文本，超长在句末标点处截断到 `max_chars`） |
 | `RepoEntriesPanel` | `components/RepoEntriesPanel.qml` | 载文中心「开源文库」标签的联邦条目列表面板（源组卡片 + 选中即载入） |
-| `RepoConfigDialog` | `components/RepoConfigDialog.qml` | 订阅源管理弹窗（启用/信任/删除 + 元数据/不兼容原因） |
-| `SubscriptionsDialog` | `components/SubscriptionsDialog.qml` | 「我的订阅」订阅级列表（含无条目组的订阅） |
-| `SourceInfoDialog` | `components/SourceInfoDialog.qml` | 源详情弹窗（tier/健康/刷新频率覆盖） |
+| `RepoConfigDialog` | `components/RepoConfigDialog.qml` | 订阅源管理弹窗（启用/信任/删除 + 元数据/不兼容原因 + 版本钉扎：钉扎输入/更新到新 tag/清除钉扎，见 ADR-417） |
+| `SubscriptionsDialog` | `components/SubscriptionsDialog.qml` | 「我的订阅」订阅级列表（含无条目组的订阅；每行钉扎徽章展示 pinned_ref，见 ADR-417；有源被下架时亮「已下架」红徽章 + 状态行报已下架数，见 ADR-424） |
+| `SourceInfoDialog` | `components/SourceInfoDialog.qml` | 源详情弹窗（tier/健康/刷新频率覆盖；信息区可滚 + 操作行钉底，见 ADR-443） |
 
 ### 订阅数据流
 
@@ -489,10 +876,10 @@ config.json.source_repos[]
 src/backend/config/runtime_config.py        # + SourceRepoEntry, SourceReposConfig, _parse_source_repos, 迁移逻辑
 src/backend/integration/
   ├─ ott_repo_manifest.py                   # RepoManifestCache + validate_repo_manifest
-  ├─ ott_federation_provider.py             # OttFederationProvider + _InstanceClient + _RuleClient + _ScriptClient
+  ├─ ott_federation_provider.py             # OttFederationProvider + _InstanceClient + _RuleClient + _ScriptClient + _BridgeClient（桥接响应归一化、_InstanceClient endpoint 排序/profile 声明与条目装饰/终态过滤/订阅归属注入薄转发，实现见 ott_sdk/federation.py）
   ├─ ott_rule_interpreter.py                # OttRuleInterpreter（L1 声明式规则解释器）
-  ├─ ott_script_client.py                   # ScriptSandbox + ScriptCache（L3 脚本源调度）
-  ├─ ott_script_safety.py                   # validate_script_source（AST 安全检查）
+  ├─ ott_script_client.py                   # ScriptSandbox + ScriptCache（L3 脚本源调度；下载校验、下载流式字节累计、执行结果整形、执行前 API level 门控与子进程输出整形薄转发，实现见 ott_sdk/script_download.py、ott_sdk/script_entries.py、ott_sdk/script_gate.py 与 ott_sdk/script_output.py）
+  ├─ ott_script_safety.py                   # validate_script_source 薄转发（实现见 ott_sdk/script_safety.py）
   ├─ ott_script_runner.py                   # 子进程沙箱入口（资源限制 + 执行 + stdout JSON）
   └─ smart_router.py                        # SmartRouteSelector（按实时延迟/连通性在 CDN/镜像/代理前缀间选路）
 src/backend/presentation/adapters/
@@ -501,7 +888,7 @@ src/backend/config/container.py             # + manifest_cache, federation, regi
 src/qml/components/RepoEntriesPanel.qml      # 开源文库条目列表面板（组头卡片 + 手风琴 + 源级刷新）
 src/qml/components/RepoConfigDialog.qml      # 订阅源管理弹窗（启用/信任/删除，取代独立管理页）
 src/qml/components/SubscriptionsDialog.qml   # 「我的订阅」订阅级列表
-src/qml/components/SourceInfoDialog.qml      # 源详情弹窗（tier/健康状态/刷新频率覆盖）
+src/qml/components/SourceInfoDialog.qml      # 源详情弹窗（tier/健康状态/刷新频率覆盖；信息区可滚 + 操作行钉底，见 ADR-443）
 src/qml/components/InstantSourcePanel.qml    # 即时源面板骨架（晴发文/AI 共用）
 src/qml/components/WenlaiSourcePanel.qml     # 晴发文即时源面板（薄壳，继承 InstantSourcePanel）
 src/qml/components/AiSourcePanel.qml         # AI 推荐即时源面板（薄壳，继承 InstantSourcePanel）
@@ -509,8 +896,101 @@ src/qml/components/EmptyState.qml            # 空态占位组件
 src/qml/components/SettingSectionHeader.qml  # 设置页区块标题组件
 src/qml/helpers/TextSourceBehaviors.js      # + repos 来源分派
 src/qml/helpers/SourceBadges.js             # trust/tier 徽章文案与配色单一事实源
-src/qml/settings/                           # SettingsPage 拆分区块（WenlaiSection/AiSection/KeyboardDevicesSection/FontManagerDialog，各自包含模型/对话框/Connections）
+src/qml/settings/                           # SettingsPage 拆分区块（WenlaiSection/AiSection/KeyboardDevicesSection/FontManagerDialog/UpdateSection/AppearanceSection/NetworkSection/ZitiSection/CharStatsSyncSection，各自包含模型/对话框/Connections；八区块全部组件化后页面只做编排）
+src/qml/settings/UpdateSection.qml          # 设置页关于与更新区块（Phase 4-part31：当前版本卡片 + 更新状态卡片 + 三路更新信号处理 + 七项更新状态，根为 ColumnLayout，标题行在组件内，桥接经上下文 appBridge 直引；忽略按钮 ToolTip 显式绑按钮自身 hovered——原页面 ambient hovered 解析到 FluentPage，组件根 ColumnLayout 无此属性，见 ADR-102）
+src/qml/settings/AppearanceSection.qml      # 设置页外观区块（Phase 4-part32：主题模式卡片 + 阅读字体卡片 + 字体模型/选中索引/三路字体信号处理 + 字体管理对话框接线，根为 ColumnLayout，标题行在组件内，桥接经上下文 appBridge 直引；字体加载由组件 Component.onCompleted 触发，见 ADR-103）
+src/qml/settings/NetworkSection.qml            # 设置页网络区块（Phase 4-part33：打字历史卡片 + 开源文库卡片（远程脚本开关与免责说明），无信号处理/对话框/模型，根为 ColumnLayout，标题行在组件内，桥接经上下文 appBridge 直引，见 ADR-104）
+src/qml/settings/ZitiSection.qml               # 设置页字提示区块（Phase 4-part34：字提示方案卡片 + 方案模型/同步锁/同步函数 + 两路字提示信号处理，根为 ColumnLayout，标题行在组件内，桥接经上下文 appBridge 直引；启用开关 objectName 保留供 ui_probe 场景按名查找，字提示加载由组件 Component.onCompleted 触发，见 ADR-105；至此设置页七区块全部组件化）
+src/qml/settings/CharStatsSyncSection.qml      # 设置页字符统计同步区块（Phase 7-part1：导出卡（全量 / 增量）+ 导入卡（预览 / 合并）+ 状态行，文件选择由 Bridge 系统对话框完成，组件只做按钮、状态文案与三路信号接线；Phase 7-part3：恢复卡（预览恢复）+ 确认对话框（删除清单 + 恢复前备份路径），见 ADR-137，ADR-135 的“恢复仍只走 CLI”自此废止；Phase 8-part2：学习分析报告卡（查看按钮）+ 卡外展示区（总量行 + 三榜 + 分桶 + 状态行，SettingCard 内容槽为横向右区故展示区放卡外），见 ADR-140；Phase 8-part3：报告卡内参数行（榜单字数 / 最低次数 SpinBox，按钮按面板参数调双参槽，空榜文案跟随本次 min_count），见 ADR-150；Phase 8-part4：报告卡内导出按钮（按面板参数调 Bridge 系统保存对话框槽，导出成功与失败只改状态行、不碰展示区，导出失败走专用 exportFailed 信号），见 ADR-151；Phase 9-part4：趋势卡与榜单卡内各加导出按钮（按面板参数调 Bridge 系统保存对话框槽，缺省 char-stats-daily-trend.json / char-stats-daily-ranking.json，导出成功与失败只改状态行、不碰展示区，导出失败走专用 exportFailed 信号），见 ADR-156；至此设置页八区块全部组件化）；Phase 10-part1：趋势展示区新增 DailyTrendChart 折线图组件（见 ADR-158）；Phase 10-part2：趋势展示区再加错误率 / 平均耗时两张质量分图（见 ADR-159）；Phase 10-part3：榜单展示区新增三张榜单柱状图（见 ADR-160）；Phase 10-part4：收口门禁（见 ADR-161）；Phase 11-part2：按日明细传输卡（导出 / 预览导入 + 确认对话框，见 ADR-163）；Phase 11-part3：收口门禁（见 ADR-164）；Phase 12-part2：按日明细传输卡内新增守卫导出按钮与放行按钮（blocked 时状态行展示重叠区间，放行按钮用同一路径直接放行，见 ADR-166）；Phase 12-part3：收口门禁（见 ADR-167）；Phase 13-part1：按日明细传输卡后新增导出区间账本卡（查看按钮 + 账本行文本展示 + 状态行，指纹只展示前 12 位，见 ADR-168）；Phase 13-part2：收口门禁（见 ADR-169）；Phase 14-part1：榜单卡内新增日期框与指定日查看 / 导出按钮（日期框留空即今天，非法日期走既有 Failed 处理器，今日按钮原样保留，见 ADR-170）；Phase 14-part2：趋势卡内新增截止日期框与截止日查看 / 导出按钮（Adapter / Bridge 接受可选截止日 end_day，空串即今天，区间为 [end_day - (days - 1), end_day]，复用同一信号、处理器与三张趋势图，今日窗口按钮原样保留，见 ADR-171）；Phase 14-part3：收口门禁（见 ADR-172）；Phase 15-part1：账本卡内新增完整指纹开关（缺省截断前 12 位）与账本导出按钮（Adapter 新增 exportDailyExportLedger 与 exported / exportFailed 专用信号，文件含完整指纹、与 CLI daily-export-ledger 同口径，导出只读不记账，失败不清空已展示列表，见 ADR-173）；Phase 16-part1：账本卡后新增导入回执卡（查看按钮 + 回执行文本展示 + 状态行，指纹只展示前 12 位，见 ADR-175）；Phase 16-part2：收口门禁（见 ADR-176）；Phase 17-part1：回执卡内新增完整指纹开关（缺省截断前 12 位）与回执导出按钮（Adapter 新增 exportDailyImportReceipts 与 exported / exportFailed 专用信号，文件含完整指纹、与查看同口径，导出只读不记账，失败不清空已展示列表，见 ADR-177）；Phase 17-part2：收口门禁（见 ADR-178）；Phase 18：按日链路总收口门禁（见 ADR-179）；Phase 19-part1：CLI 按日审计视图补齐（新增 daily-import-receipts、daily-export-ledger 加 --out，见 ADR-180）；Phase 19-part2：收口门禁（见 ADR-181）；Phase 20-part1：CLI 导入/恢复前备份与按日区间恢复闭环（restore / daily-import 加 --backup-to、新增 daily-restore 与仓库 replace_daily_range，见 ADR-182）；Phase 20-part2：收口门禁（见 ADR-183）；Phase 21-part1：按日明细恢复设置页入口（见 ADR-184）；Phase 21-part2：收口门禁（见 ADR-185）；ADR-452 I15 起 15 张卡各加进行中标志（按钮禁用 + 行内 20px 固定占位转圈，调用经 Qt.callLater 递延一帧、调用返回即清标志，不走信号清）；ADR-458 I15b 起 25 个参数输入（SpinBox / TextField）绑同一标志禁用 + objectName（与 id 同名）供探针定位
+src/qml/profile/                            # ProfilePage 拆分区块（ProfileLocalStatsHeader/ProfileStatsCards/ProfileTrendChart/ProfileRecentResults，四区块全部组件化后页面只做编排，见 ADR-106/107）
+src/qml/profile/ProfileTrendChart.qml       # 个人中心打字趋势区块（Phase 4-part35：范围 Segmented 默认按天 + 趋势派生属性 + formatAxisLabel 按 period 分支 + ChartView/BarSeries + 无数据占位，根为 Frame，桥接经上下文 appBridge 直引；间距常量 __sm=8/__md=16 组件内自给，页面只做实例化；页面不再直接导入 QtCharts，见 ADR-106；Phase 52-part1：网关趋势四粒度逐周期 timeSeconds + 指标切换 Segmented（字数 / 耗时，缺省字数），同一柱状图按指标切换绘图值 / 轴上限 / 刻度格式，见 ADR-251；Phase 53-part1：网关趋势四粒度逐周期 errorChars + 指标切换补第三项错误字（缺省字数，错误字系列用警示色 systemCriticalColor），同一柱状图按指标切换绘图值 / 轴上限 / 刻度格式，见 ADR-253；Phase 54-part1：网关趋势四粒度逐周期 correctChars（字数减错误字数、下限钳制为 0）+ 指标切换补第四项正确字（缺省字数，正确字系列用成功色 systemSuccessColor），同一柱状图按指标切换绘图值 / 轴上限 / 刻度格式，见 ADR-255；Phase 55-part1：网关趋势四粒度逐周期 accuracy（正确字数 / 字数 × 100、取整 1 位小数，无字周期 0.0）+ 指标切换补第五项正确率（缺省字数，正确率轴上限 min(100, max(5, ceil(max × 1.15)))、刻度一位小数、柱色主色），同一柱状图按指标切换绘图值 / 轴上限 / 刻度格式，见 ADR-257；Phase 56-part1：网关趋势四粒度逐周期 speed（周期内各场 speed 原值的均值，取整 1 位小数，无有效速度的周期 0.0，不由字数或总耗时反推，与 get_summary() 的 average_speed 同口径）+ 指标切换补第六项速度（缺省字数，速度轴上限 max(10, ceil(max × 1.15))、刻度一位小数、柱色主色），同一柱状图按指标切换绘图值 / 轴上限 / 刻度格式，见 ADR-259；Phase 61-part1：网关趋势四粒度逐周期 sessions（落入该周期的记录条数，int，无记录的周期为 0，不由字数或总耗时反推，与 get_summary() 的 total_sessions 同口径）+ 指标切换补第七项场次（缺省字数，场次轴上限 max(5, ceil(max × 1.15))、刻度取整、柱色主色），同一柱状图按指标切换绘图值 / 轴上限 / 刻度格式，见 ADR-269；Phase 61 已收口完成，见 ADR-270；Phase 62-part1：网关趋势四粒度逐周期 maxSpeed（周期内各场 speed 原值的最大值，取整 1 位小数，无有效速度的周期 0.0，不由字数或总耗时反推，与 get_summary() 的 max_speed 同口径，不是记录 peakSpeed 场内峰值的最大值）+ 指标切换补第八项最高速度（缺省字数，最高速度轴上限 max(10, ceil(max × 1.15))、刻度一位小数、柱色主色），同一柱状图按指标切换绘图值 / 轴上限 / 刻度格式，见 ADR-271；Phase 62 已收口完成，见 ADR-272；Phase 63-part1：网关趋势四粒度逐周期 keyAccuracy（周期内各场 keyAccuracy 原值的均值，取整 1 位小数，无有效键准的周期 0.0，不由字数或正确率反推，与 get_summary() 的 average_key_accuracy 同口径，不是字符正确率 accuracy）+ 指标切换补第九项键准（缺省字数，键准轴上限 min(100, max(5, ceil(max × 1.15)))、刻度一位小数、柱色主色），同一柱状图按指标切换绘图值 / 轴上限 / 刻度格式，见 ADR-273；Phase 64-part1：网关趋势四粒度逐周期 peakSpeed（周期内各场 peakSpeed 原值的最大值，取整 1 位小数，无有效峰值的周期 0.0，不由字数或总耗时反推，不是最高速度 maxSpeed）+ 指标切换补第十项峰值速度（缺省字数，峰值速度轴上限 max(10, ceil(max × 1.15))、刻度一位小数、柱色主色），同一柱状图按指标切换绘图值 / 轴上限 / 刻度格式，见 ADR-275；Phase 64 已收口完成，见 ADR-276；Phase 69-part1：网关趋势四粒度逐周期 avgPeakSpeed（周期内各场 peakSpeed 原值的均值，取整 1 位小数，无有效峰值的周期 0.0，不由字数或总耗时反推，不是场内峰值速度 peakSpeed）+ 指标切换补第十一项平均峰值速度（缺省字数，平均峰值速度轴上限 max(10, ceil(max × 1.15))、刻度一位小数、柱色主色），同一柱状图按指标切换绘图值 / 轴上限 / 刻度格式，见 ADR-285；Phase 69 已收口完成，见 ADR-286；ADR-467：指标条键盘跟随滚动（49 项指标条包横向 Flickable 后，选中项变化与 Tab 进入时 ensureMetricVisible(index) 把当前项滚回视口内，左出界贴左沿、右出界贴右沿，两端钳制；方向键导航走 TabBar 内部 ListView，焦点须落在 TabButton 上）；ADR-468：指标条按统计口径分组（总量 10 / 速率 3 / 平均 16 / 峰值 17 / 平均峰值 3，分组切换 Segmented + 每组一条，组内顺序与旧扁平条一致；扁平下标仍为图表唯一键，由非可视 Item trendMetricSelector 持有，metricIndex 绑定行保持原样；切组记住各组上次位置；ensureMetricVisible 改按组内位置取当前组条的项；ADR-469：分组切换移出标题行单独成行（指标条视口 276→575px，1024px 下一次约见 7 项），分组按钮挂 KeyNavigation.tab 直跳当前组条的 currentItem（目标写 TabBar 本体时焦点落根上、方向键不走））；ADR-472：分组行纵向成本实测 40px（分组行 32 + 间距 8，卡片总高 292 = 16×2 padding + 标题行 32 + 间距 8 + 分组行 32 + 间距 8 + 图表 180）后决议保留（缩图表是拿内容换 chrome、改下拉违背 R1），图表 180 与间距 __sm 由 tests/test_adr472_closeout.py 锁死
+src/qml/profile/ProfileLocalStatsHeader.qml # 个人中心本地统计信息区块（Phase 4-part36：Logo + “本地打字统计”标题行 + “%1 场”计数，根为 Frame radius 12，桥接经上下文 appBridge 直引；间距常量 __xs=4/__md=16 组件内自给，见 ADR-107）
+src/qml/profile/ProfileStatsCards.qml       # 个人中心统计卡片区块（Phase 4-part36：今日字数/总字数/平均速度/最高速度/平均键准/总场次六卡片，根为 GridLayout，列数判定由页面根宽改为组件自身宽，断点 760 不变，桥接经上下文 appBridge 直引；间距常量 __xs=4/__sm=8/__md=16 组件内自给，见 ADR-107；Phase 50-part1：新增第七张卡片总耗时（分档秒/分钟/小时，见 ADR-247）；Phase 57-part1：新增第八张卡片总错误字数（摘要 total_error_chars 原值相加，整数字数，见 ADR-261）；Phase 59-part1：新增第九张卡片总正确字数（摘要 total_correct_chars 单场字数减错误字数下限钳制为 0 后相加，整数字数，见 ADR-265；Phase 59 已收口完成，见 ADR-266）；Phase 66-part1：新增第十张卡片最高峰值速度（摘要 max_peak_speed 各场 peakSpeed 原值的最大值，取整 1 位小数，不是最高速度 maxSpeed，见 ADR-279；Phase 66 已收口完成，见 ADR-280））；Phase 67-part1：新增第十一张卡片平均正确率（摘要 average_accuracy 各场正确率原值的均值，取整 2 位小数，不是平均键准，见 ADR-281；Phase 67 已收口完成，见 ADR-282）；Phase 70-part1：新增第十二张卡片平均峰值速度（摘要 average_peak_speed 各场 peakSpeed 原值的均值，取整 1 位小数，不是最高峰值速度 max_peak_speed，见 ADR-287；Phase 70 已收口完成，见 ADR-288）
+src/qml/profile/ProfileRecentResults.qml    # 个人中心最近成绩区块（Phase 4-part36：表头行 + historyList 斑马纹/键准着色/右键复制 + 无记录 EmptyState，根为 Frame radius 8，桥接经上下文 appBridge 直引；间距常量 __xs=4/__sm=8/__md=16 组件内自给，见 ADR-107；Phase 58-part1：新增第七列错字（单场 wrongNum 原值，整数字数，见 ADR-263；Phase 58 已收口完成，见 ADR-264）；Phase 60-part1：新增第八列正确字（单场正确字数由行内 charNum − wrongNum 派生、下限钳制为 0，整数字数，见 ADR-267；Phase 60 已收口完成，见 ADR-268）；Phase 65-part1：新增第九列峰值速度（单场 peakSpeed 原值，数值 1 位小数，与速度列同款无单位裸数显示、柱色主色，见 ADR-277；Phase 65 已收口完成，见 ADR-278）；Phase 68-part1：新增第十列正确率（单场正确率由行内 charNum − wrongNum 派生、下限钳制为 0，数值 1 位小数、单位“%”，与键准列同款百分数量纲、阈值着色，见 ADR-283；Phase 68 已收口完成，见 ADR-284）；Phase 106-part1：新增第十一列击键总数（单场 keyStrokeCount 原值，整数计数、单位“次”，见 ADR-359）；Phase 107-part1：新增第十二列回改（单场 correctionCount 原值，整数计数、单位“次”，见 ADR-361）；Phase 108-part1：新增第十三列退格（单场 backspaceCount 原值，整数计数、单位“键”，见 ADR-363）；Phase 109-part1：新增第十四列打词率（单场 wordTypingRate 原值，数值 1 位小数、单位“%”，见 ADR-365）；Phase 110-part1：新增第十五列标顶（单场 biaoDingCount 原值，整数计数、单位“次”，见 ADR-367）；Phase 111-part1：新增第十六列峰值击键（单场 peakKeyStroke 原值，数值 1 位小数、与峰值速度列同款无单位裸数显示，见 ADR-369）；Phase 112-part1：新增第十七列最短码长（单场 peakCodeLength 原值，数值 2 位小数、与峰值速度列同款无单位裸数显示，见 ADR-371）；Phase 113-part1：新增第十八列平均码长（单场 codeLength 原值，数值 2 位小数、与峰值速度列同款无单位裸数显示，见 ADR-373）；Phase 114-part1：新增第十九列击键（单场 keyStroke 原值，数值 1 位小数、与峰值速度列同款无单位裸数显示，见 ADR-375）；Phase 115-part1：新增第二十列有效速度（单场 effectiveSpeed 原值，数值 1 位小数、与速度列同款无单位裸数显示，见 ADR-377）；Phase 116-part1：新增第二十一列字准（单场 accuracy 原值，数值 1 位小数、单位“%”，见 ADR-379）；Phase 117-part1：新增第二十二列有效字数（单场 penalizedCharCount 原值，整数计数、单位“字”，见 ADR-381）；Phase 118-part1：新增第二十三列回改率（单场 correctionRate 原值，数值 1 位小数、单位“%”，见 ADR-383）；Phase 119-part1：新增第二十四列退格率（单场 backspaceRate 原值，数值 1 位小数、单位“%”，见 ADR-385）；Phase 120-part1：新增第二十五列标顶率（单场 biaoDingRate 原值，数值 1 位小数、单位“%”，见 ADR-387）；Phase 121-part1：新增第二十六列最慢字耗时（单场 slowestCharTime 原值，数值 1 位小数、单位“秒”，见 ADR-389）；Phase 122-part1：新增第二十七列慢字个数（单场 slowCharCount 原值，整数计数、单位“个”，见 ADR-391）；Phase 123-part1：新增第二十八列慢字总耗时（单场 slowCharTotalTime 原值，数值 1 位小数、单位“秒”，见 ADR-393）；Phase 124-part1：新增第二十九列首字耗时（单场 firstCharTime 原值，数值 1 位小数、单位“秒”，见 ADR-395）；Phase 125-part1：新增第三十列最快字耗时（单场 fastestCharTime 原值，数值 2 位小数、单位“秒”，见 ADR-397）；Phase 126-part1：新增第三十一列最长连对（单场 longestCorrectStreak 原值，整数计数、单位“字”，见 ADR-399）；Phase 128-part1：新增第三十二列最长连错（单场 longestWrongStreak 原值，整数计数、单位“字”，见 ADR-403）；Phase 129-part1：新增第三十三列平均连对（单场 avgCorrectStreak 原值，数值 1 位小数、单位“字”，见 ADR-405）；Phase 130-part1：新增第三十四列平均连错（单场 avgWrongStreak 原值，数值 1 位小数、单位“字”，见 ADR-407）；至此个人中心页四区块全部组件化，页面 45 行只做编排）
+src/qml/weakchars/                        # WeakCharsPage 拆分区块（WeakCharsSortBar/WeakCharsWeightPanel/WeakCharsCharCard/WeakCharsReloader/WeakPracticeGenerator/WeakPracticeBreakdown，六组全部组件化后页面只持有排序状态、薄弱字模型与桥接接线，见 ADR-108 / ADR-117 / ADR-121 / ADR-129）
+src/qml/weakchars/WeakCharsSortBar.qml      # 薄弱字排序条（Phase 4-part37：排序下拉 + 右侧填充，排序值由页面传入、索引由 sortBy 派生，切换只发 sortChanged 信号，页面负责改值与重载，见 ADR-108）
+src/qml/weakchars/WeakCharsWeightPanel.qml  # 薄弱字加权权重面板（Phase 4-part37：错误率/出现频率/错误次数三组权重下拉，模型 0~1 步进 0.1、初始索引 6/2/2，权重对象由页面传入共享，变化只发 weightChanged 信号，见 ADR-108）
+src/qml/weakchars/WeakCharsCharCard.qml     # 薄弱字单字卡片（Phase 4-part37：原 Repeater 委托 Frame 整体迁入，六个模型角色改为同名属性由页面委托供给，错误率阈值 >20 严重/>10 注意、高 72 不变，见 ADR-108）
+src/qml/weakchars/WeakCharsReloader.qml    # 薄弱字重载子系统（Phase 4-part46：原 reloadWeakChars() 整体迁入 reload()，根为 Item 处理器，桥接空守卫、取前 10 条、weighted 时传权重对象否则传空对象、参数顺序逐字保留，权重对象与权重面板共享同一 var 对象不复制，见 ADR-117；至此薄弱字页四组全部组件化，页面 88 行只留状态、重载实例与接线，根级具名函数清零）
+src/qml/weakchars/WeakPracticeGenerator.qml # 薄弱字练习材料生成器（Phase 5-part2：生成按钮 + 材料预览 + 开始练习整体落此组件，generate() 取前 10 字、每字 5 遍、每行 20 字，参数规则与 Reloader 一致；receiveMaterial() 落地后端结果，空材料清旧预览；startPractice() 先跳跟打页再调既有 loadFullText 全文载入，不新增后端槽，见 ADR-121；页面 100 行恰在预算内，根级具名函数仍清零；Phase 5-part3：三组 SpinBox 参数面板，字数 / 遍数 / 行长属性默认值 10 / 5 / 20、范围 1–50 / 1–20 / 5–100，generate() 现取属性传参，参数会话内有效不持久化，页面零改动，见 ADR-122；Phase 5-part4：失败路径补齐，Worker 失败经 Adapter weakPracticeFailed → Bridge 转发 → 页面 Connections → 生成器 receiveFailure，复位 generating 并显示 systemCriticalColor 错误行、不清旧预览，页面两处理器改单行后 99 行仍在预算内，见 ADR-123；Phase 5-part5：参数持久化，生成器创建时经 Bridge getWeakPracticeParams 读回 config.json weak_practice 段，参数变更经 setWeakPracticeParams 写回（越界钳制、无变化不写盘均在 RuntimeConfig 内），读回期间 _restoringParams 抑制写回，页面零改动，见 ADR-124；Phase 5-part6：种子控制，生成器新增 practiceSeed（-1 随机 / >= 0 固定）与 seedDraft 编辑缓冲、种子 SpinBox（0–999999）与随机 / 固定模式按钮、pendingSeed / usedSeed 落地快照与状态行种子说明，generate() 六参传种子，config.json weak_practice 段新增 seed 键，Bridge 在槽边界把 -1 翻译为后端 None、setWeakPracticeParams 新增四参重载，页面零改动，见 ADR-125；Phase 5-part7：材料过期提示，generate() 记 pending* 请求快照、receiveMaterial() 落地记 used* 并比对当前参数 / 排序 / 种子判定 materialStale，参数 / 排序变更经自有信号标过期、权重原地变异由页面 onWeightChanged 直调 markMaterialStale() 补标记（生成途中记 _weightsStalePending、落地并入判定），过期横幅 systemCautionColor 黄字提示重新生成、开始练习不拦截，失败不碰过期标志，页面 100 行恰在预算内，；Phase 5-part8：材料复制，copyMaterial() 经既有 Bridge copyToClipboard 槽写全文入剪贴板、不新增后端槽，复制按钮文案随 materialCopied 切换、只守 hasMaterial，生成与落地清零、失败不碰标志，页面零改动、仍为 100 行，见 ADR-127；Phase 5-part9：按错误率加权遍数开关（Switch 直写 weightedRepetitions 属性，generate() 七参透传、持久化五参写回、pendingWeighted / usedWeighted 过期快照、状态行明示加权模式，页面零改动、仍为 100 行，见 ADR-128）；Phase 5-part10：逐字明细，生成器落地时同步存 practiceCounts / practiceErrorRates（后端材料 counts / errorRates 原样透传，空材料清零），明细本体整体落新 WeakPracticeBreakdown.qml 组件（错误率降序、“字 错误率%×遍数遍”、无字不可见），页面零改动、仍为 100 行，见 ADR-129
+src/qml/weakchars/WeakPracticeBreakdown.qml # 薄弱字练习材料逐字明细（Phase 5-part10：错误率降序、并列码点升序，每项“字 错误率%×遍数遍”、项间“ · ”分隔、自动换行，缺失键按 0 兜底，无字时整体不可见；生成器只做实例化与输入供给，页面零改动，见 ADR-129）
+src/qml/upload/                            # UploadTextPage 拆分区块（UploadTitleCard/UploadContentCard/UploadContentArea/UploadActionBar/UploadSubmitHandler/UploadBridgeSync，六组全部组件化后页面只持有上传状态、通知与信号接线，见 ADR-109/ADR-114/ADR-117）
+src/qml/upload/UploadTitleCard.qml         # 导入文本标题卡片（Phase 4-part38：标题 SettingCard + 宽 260 标题输入框，标题文本以别名转发，页面以别名读写与清空，见 ADR-109）
+src/qml/upload/UploadContentCard.qml       # 导入文本内容卡片（Phase 4-part38：内容 SettingCard + 文件导入按钮，点击只发 importRequested 信号；字数上限不在本卡——ADR-458 删 maxContentLength 死属性，页面只传给内容显示区与提交校验，见 ADR-109）
+src/qml/upload/UploadContentArea.qml       # 导入文本内容显示区（Phase 4-part38：文件提示 / 只读文件预览（高 200）/ 手动输入与字数统计，文件路径与字数上限由页面传入，输入与预览文本以别名转发，截断时只发 limitReached 信号，见 ADR-109）
+src/qml/upload/UploadActionBar.qml         # 导入文本按钮行（Phase 4-part38：取消 / 高亮导入按钮行，上传中状态由页面传入、导入禁用与上传中绑定，点击只发信号，见 ADR-109；至此上传页四组视觉区块全部组件化，页面 143 行只留状态与接线）
+src/qml/upload/UploadSubmitHandler.qml     # 导入文本提交校验（Phase 4-part43：原 submitUpload() 三段校验与两路桥接分发整体迁入，根为 Item 处理器，校验顺序标题空 → 无内容 → 手动输入超限逐字保留，失败只发 validationFailed、通过按有无文件二选一分发，桥接调用与通知仍在页面接线，见 ADR-114）
+src/qml/upload/UploadBridgeSync.qml        # 导入文本桥接回流接线（Phase 4-part43：原 AppBridge Connections 三路处理器整体迁入，根为 Item 处理器，开关仍为 bridge 非空、不加 active 守卫，textId 在组件边界处丢弃，页面接线执行原处理体；至此上传页逻辑本体清零，见 ADR-114；Phase 4-part46 起页面 139 行只留状态、通知与信号接线，根级具名函数清零，见 ADR-117）
+src/qml/upload/UploadNotifier.qml          # 导入文本通知子系统（Phase 4-part44：原 showInfo() 整体迁入 show(severity, title, text)，Item 作用域内解析 Window.window，验证类错误 5000ms、其余 2500ms，无窗口或无管理器时静默丢弃，见 ADR-115）
+src/qml/upload/UploadProgressSection.qml   # 导入文本上传进度区（Phase 4-part44：原不确定进度条与撑满填充整体迁入，根为 Item、内层 ColumnLayout 撑满父项，进度条可见性绑定 uploading、填充把按钮行顶到底部，页面实例须同时给 Layout.fillWidth / fillHeight，见 ADR-115；Phase 4-part46 起页面 139 行只留状态与信号接线，根级具名函数清零，至此全部页面根级具名函数清零、Phase 4 页面层收口，见 ADR-117）
+src/qml/shell/                             # Main.qml 拆分主壳（MainNavigation/MainGlobalNotifier，两组全部组件化后主壳只持有窗口属性、失活暂停接线与两组件实例绑定，见 ADR-110）
+src/qml/shell/MainNavigation.qml           # 应用主壳导航定义（Phase 4-part39：五项标题 / 页面 / 图标 / 位置整体迁入，纯数据 QtObject，页面 URL 以 "../pages/..." 解析后绝对 URL 与原 Main.qml 一致，共用 NavigationView 单实例缓存，见 ADR-110）
+src/qml/shell/MainGlobalNotifier.qml       # 应用主壳全局通知子系统（Phase 4-part39：AppNotificationManager 实例 + 更新提示 Connections 整体迁入，锚定 / 边距 / 宽度 / z 逐字一致，管理器以别名转发供各页 Window.window.appNotificationManager 调用，见 ADR-110；至此主壳两组全部组件化，Main.qml 41 行只留窗口属性与接线）
+Phase 4 收口（part48，见 ADR-119）：页面层组件化、分发瘦身与跟打页重做全部落地——6 页 + 主壳行数 45 / 56 / 625 / 425 / 139 / 88 / 41，根级具名函数清零；src/qml 下共 96 个 QML 文件（hub 17、typing 35、settings 8、profile 4、weakchars 4、upload 8、shell 2、components 10、managers 1、pages 6、Main 1）；ADR 072–118 连续 47 篇；发版数据三任务各 265 文件、4.6 MiB、缺失 0 项。收口不变量由 tests/test_qml_phase4_closure.py 看守（页面行数预算、组件清单下限、qmldir 存在、ADR 序列连续），超预算改动须配 ADR 说明。
+
+Phase 5 首个里程碑（part1，见 ADR-120）：薄弱字练习材料生成后端链路落地——纯领域服务生成（每字恰好 repetitions 次、按行切分、堆式消相邻重复、seed 确定性）经 UseCase → Worker → Adapter → Bridge 全链路可达，QML 入口尚未接线（下一轮按 Phase 4 组件化约定做新 weakchars 组件，页面行数预算仍为 100 行）。
+Phase 5 第二个里程碑（part2，见 ADR-121）：薄弱字练习材料生成 QML 入口落地——新 weakchars/WeakPracticeGenerator.qml 组件承载生成按钮、材料预览与开始练习，页面只做实例化、输入供给与 weakPracticeGenerated 接线；开始练习复用既有 loadFullText 全文载入路径（先跳跟打页再载文），不新增后端槽；WeakCharsPage 100 行恰在 Phase 4 收口预算内，根级具名函数仍清零。
+Phase 5 第三个里程碑（part3，见 ADR-122）：薄弱字练习生成参数可调面板落地——生成器组件新增字数 / 遍数 / 行长三属性（默认值 10 / 5 / 20、范围 1–50 / 1–20 / 5–100），三组 SpinBox 直写属性、generate() 现取属性传参；后端槽本就接受三参数，本轮零后端改动；参数会话内有效、不持久化，WeakCharsPage 零改动、仍为 100 行预算内。
+Phase 5 第四个里程碑（part4，见 ADR-123）：薄弱字练习生成失败路径补齐——此前 Worker 失败只写日志，QML generating 永不复位（按钮永久禁用、转圈不止、无反馈）；本轮 Adapter 新增 weakPracticeFailed 信号、Bridge 薄转发、生成器 receiveFailure 复位并显示错误行且不清旧预览；页面两处理器改单行后 99 行，仍在 Phase 4 收口预算内。
+Phase 5 第五个里程碑（part5，见 ADR-124）：薄弱字练习生成参数持久化落地——config.json 新增独立 weak_practice 段（不复用 ui 字典，避开 RinUI 直写并发语义），Bridge 新增 get/setWeakPracticeParams 两槽（写法与分片偏好槽对齐，无属性通知，薄弱字页单实例）；生成器创建时读回一次、参数变更即写回，读回期间 _restoringParams 抑制写回、越界钳制与无变化不写盘均在 RuntimeConfig 内；WeakCharsPage 零改动、仍在预算内。
+Phase 5 第六个里程碑（part6，见 ADR-125）：薄弱字练习生成顺序种子控制落地——后端 part1 起就支持的 seed 首次暴露到界面：生成器新增 practiceSeed（-1 每次随机 / >= 0 固定种子，种子 SpinBox 0–999999 改值即选固定、模式按钮在随机 / 固定间切换、种子行状态明示）与 pendingSeed / usedSeed 落地快照（失败不覆盖旧预览的种子说明）；config.json weak_practice 段新增 seed 键（负值归一为 -1、上限不钳制、旧配置缺失回随机）；Bridge generateWeakPractice 在槽边界把 QML 的 -1 翻译为后端 None，setWeakPracticeParams 新增四参重载（三参旧调用保持现种子）；WeakCharsPage 零改动、仍在预算内，weakchars 目录仍为 4 个组件。
+Phase 5 第七个里程碑（part7，见 ADR-126）：薄弱字练习材料过期提示落地——生成器新增 materialStale 标志与 pending* / used* 快照：generate() 记请求时刻参数 / 排序，receiveMaterial() 落地比对当前值判定过期（生成途中改回原值不误标，空材料清过期标志）；参数 / 排序 / 种子变更经自有信号标过期，权重原地变异无信号、由页面 onWeightChanged 直调 markMaterialStale() 补标记（生成途中记待处理标志、落地并入判定）；过期横幅黄字提示重新生成、开始练习不拦截旧材料、失败不碰过期标志；页面 99 行 → 100 行恰在收口预算内，weakchars 目录仍为 4 个组件。
+Phase 5 第八个里程碑（part8，见 ADR-127）：薄弱字练习材料复制落地——生成器新增 copyMaterial()，经既有 Bridge copyToClipboard 槽把当前预览全文写入剪贴板，不新增后端槽；复制按钮落动作行、开始练习按钮之前，文案随 materialCopied 在“复制材料 / 已复制”间切换、只守 hasMaterial（生成途中仍可复制旧预览，过期材料亦可复制）；已复制状态随材料绑定，下一轮生成或新材料落地时清零、失败不碰；页面与后端零改动、页面仍为 100 行，weakchars 目录仍为 4 个组件。
+Phase 5 第九个里程碑（part9，见 ADR-128）：薄弱字练习按错误率加权遍数落地——默认每字等遍数不变，开启后遍数按错误率在基准的一半到一倍间线性缩放（错得最多练满基准遍数、错误率为零仍练半数取整遍、下限 1 遍不丢字，等错误率或全零时退化为等遍数）；领域服务新增 weighted_repetitions 选项与材料字段，UseCase / Worker / Adapter / Bridge 逐层透传（旧调用零改动），config.json weak_practice 段新增 weighted_repetitions 键，生成器新增 Switch 开关行与 pendingWeighted / usedWeighted 过期快照、状态行明示加权模式；WeakCharsPage 零改动、仍为 100 行，weakchars 目录仍为 4 个组件。
+Phase 5 第十个里程碑（part10，见 ADR-129）：薄弱字练习材料逐字明细落地——领域服务新增 WeakPracticeMaterial.error_rates（百分比单位、同字取最高、无统计按 0 计）与 to_dict() 的 errorRates 键，加权遍数计算复用同一 _rates_by_char 助手；Worker → Adapter → Bridge 的 dict 信号原样透传，不新增后端槽与配置键；新 weakchars/WeakPracticeBreakdown.qml 组件按错误率降序展示“字 错误率%×遍数遍”，生成器落地同步存 counts / errorRates、空材料清零；WeakCharsPage 零改动、仍为 100 行，weakchars 目录新增 1 个组件。
+Phase 5 第十一个里程碑（part11，见 ADR-130）：Phase 5 完成宣告与收口门禁——本轮不再抽取新子系统，实地审计 part1–part10 闭环（生成、参数、持久化、种子、过期、复制、加权、明细）与练后统计回流（跟打结束与页面重激活均触发薄弱字重载）后宣告 Phase 5 完成；新增 tests/test_qml_phase5_closure.py 门禁（薄弱字页面预算 100 行、weakchars 6 组件与 qmldir 注册齐全、QML 总数 ≥97、ADR 120–129 连续且 130 存在、弱练习链路文件与五组专项测试齐全）；WeakCharsPage 零改动、仍为 100 行。
+Phase 6 首个里程碑（part1，见 ADR-131）：字符统计离线快照同步落地——纯领域模块 char_stats_sync（快照序列化用原始累计字段 totalMs、整包严格校验、复用 CharStat.merge() max 语义且只返回受影响行）+ CharStatsService.export_snapshot() / import_snapshot()（导出先 flush 读库全集、导入先校验再合并并刷新会话缓存）+ 离线 CLI scripts/char_stats_sync.py（export / import，不 import Qt，非法快照返回码 2 且零写盘）；附带修正 CharStat.merge() 在自身 min_ms==0 时恒假的 min 合并缺陷；QML 与 Bridge 零改动、页面仍为 100 行。
+Phase 6 第二个里程碑（part2，见 ADR-132）：字符统计增量快照同步落地——快照新增 kind 键（full / delta，缺失视为 full、非法值整包拒绝，合并语义与 kind 无关）+ 仓库协议新增 get_dirty() / mark_synced()（is_dirty / last_synced_at 从只写不读变为增量水位）+ CharStatsService.export_delta_snapshot()（先 flush 再读脏行，缺省推进水位、空增量不写水位）+ CLI export --delta [--no-mark-synced]；导入行经 save_batch 自动标脏，可向第三台设备传播；QML 与 Bridge 零改动。
+Phase 6 第三个里程碑（part3，见 ADR-133）：字符统计同步导入安全网落地——仓库协议新增 replace_all()（DELETE + INSERT 同一事务整表替换）+ CharStatsService.preview_import()（干跑预览：同一校验与同一 merge_stats，报告 + changed_chars，不 flush、不写盘）/ restore_snapshot()（只接受全量快照，增量快照拒绝，缓存同步逐出）+ CLI import --dry-run / --backup-to（校验 -> 写备份 -> 合并，备份失败取消导入）/ restore；QML 与 Bridge 零改动。
+Phase 6 第四个里程碑（part4，见 ADR-134）：Phase 6 完成宣告与收口门禁——本轮不再抽取新子系统，实地审计 part1–part3 闭环（全量导出 / 导入合并、增量快照与水位、导入安全网干跑 / 备份 / 恢复）与双库端到端往返后宣告 Phase 6 完成；新增 tests/test_phase6_closure.py 门禁（ADR 131–133 连续且 134 存在、纯领域与服务与仓库协议与 CLI 的链路表面齐全、双库全量往返与幂等、增量脏行与水位与再传播、干跑与真实导入一致且零写盘、CLI 备份与恢复往返与增量恢复拒绝、快照格式不变量）；远端传输与求和式合并仍未立项，属下一阶段候选，非遗留缺口；QML 与 Bridge 全程零改动。
+Phase 7 首个里程碑（part1，见 ADR-135）：字符统计快照同步 QML 入口落地——CharStatsAdapter 新增 exportSnapshot / importSnapshot 与三路信号（导出 / 导入 / 失败，导入先干跑再真实导入故总带 changed_chars），Bridge 转发信号并提供对话框槽与直写路径槽，settings/CharStatsSyncSection.qml 为设置页第八区块（导出卡全量 / 增量、导入卡预览 / 合并、状态行），SettingsPage 只做实例化；同步语义与 CLI 完全一致（max 合并、幂等、增量导出写盘成功后推进水位——自 part2 起两段提交，见 ADR-136、非法快照零写盘）；恢复（整表替换）有意不进界面、仍只走 CLI，远端传输与求和式合并仍未立项；Phase 6 纯领域 / 服务 / 仓库 / CLI 一行未动。
+Phase 7 第二个里程碑（part2，见 ADR-136）：增量导出写盘确认两段提交落地——修复 ADR-135 已知取舍（先标水位、后写盘，写盘失败丢增量）：服务层新增 prepare_delta_snapshot() / confirm_delta_export()（确认只标准备时列出的字，空增量空操作，非增量确认拒绝），export_delta_snapshot() 收窄为内存内调用语义；CLI export --delta 与 QML 入口均改为写盘成功后才推进水位，写盘失败返回码 2 / 发 failed 信号且水位不动；快照格式与合并语义不变，Bridge 与 QML 区块零改动，恢复仍只走 CLI。
+Phase 7 第三个里程碑（part3，见 ADR-137）：字符统计恢复 QML 入口（安全网版）落地——取代 ADR-135 的“恢复仍只走 CLI”排除决定：服务层新增 preview_restore()（干跑删除清单，只接受全量快照，增量包拒绝），Adapter 新增 previewRestoreSnapshot() / restoreSnapshot() 两步入口（预览 → 确认对话框确认 → 恢复，确认时恒写恢复前备份，备份写失败取消恢复、库未改动），Bridge 转发两路新信号并提供对话框槽与直写路径槽，CharStatsSyncSection 新增恢复卡与确认对话框（删除清单前 20 字 + 备份路径）；快照格式与合并语义不变，SettingsPage 与 qmldir 零改动。
+Phase 7 第四个里程碑（part4，见 ADR-138）：Phase 7 完成宣告与收口门禁——本轮不再抽取新子系统，实地审计 part1–part3 闭环（导出 / 导入 / 恢复界面入口与增量两段提交）与经 Adapter 的双库端到端往返后宣告 Phase 7 完成；新增 tests/test_phase7_closure.py 门禁（ADR 135–137 连续且 138 存在、Adapter 与 Bridge 与 QML 的界面表面齐全、经 Adapter 的全量导出 → 干跑预览 → 真实导入 → 幂等重导往返、增量两段提交与水位、预览删除清单 + 备份 + 恢复往返与备份可作恢复输入、增量恢复拒绝与非法快照零写盘、快照格式不变量）；远端传输与求和式合并仍未立项，属下一阶段候选，非遗留缺口。
+Phase 8 首个里程碑（part1，见 ADR-139）：字符统计本地学习分析报告落地——纯领域模块 char_stats_report（只读聚合：全库 totals + 错误率 / 平均耗时 / 练习次数三榜 + 错误率四档分桶，榜单与分桶只统计 char_count >= min_count 缺省 5 的达标字、并列按码点断平、报告无时间戳以便存档比对）+ CharStatsService.build_report()（先 flush 再读库全集）+ CLI report 子命令（--db / --out / --top-n / --min-count，参数非法或写失败返回码 2 且不改库）；快照合并语义、远端传输、求和式合并均未动。Phase 8 第二个里程碑（part2，见 ADR-140）：报告 QML 入口落地——CharStatsAdapter 新增 buildReport 与 loaded / failed 两路信号（无服务或参数非法发 failed、不抛异常），Bridge 转发信号并提供三重载槽 buildCharStatsReport，CharStatsSyncSection 同一区块内新增报告卡（查看按钮，缺省 top_n=10 / min_count=5）与卡外展示区（总量 + 三榜 + 分桶 + 状态行）；QML 只展示、不写盘，报告导出 JSON 仍只走 CLI report --out；Phase 6/7 纯领域 / 服务 / 仓库 / CLI 一行未动，SettingsPage 与 qmldir 零改动。Phase 8 第三个里程碑（part3，见 ADR-150）：报告参数面板落地——同一报告卡内榜单字数（1–50，缺省 10）与最低次数（1–100，缺省 5）SpinBox，按钮按面板参数调 part2 已有的双参槽，空榜文案跟随本次 min_count；后端一行未动，导出对话框仍属后续候选，SettingsPage 与 qmldir 零改动。Phase 8 第四个里程碑（part4，见 ADR-151）：报告 QML 导出落地——Adapter 新增 exportReport 与 exported / exportFailed 两路信号（导出失败不用 reportFailed，以免清空已展示报告）、Bridge 转发信号并提供系统保存对话框槽与直写路径槽（AcceptSave / 缺省 char-stats-report.json）、设置页同一报告卡内新增导出按钮（按面板参数导出，成功与失败只改状态行、不碰展示区）；查看本身仍不写盘，导出不改库、不推进快照水位；纯领域 / 服务 / CLI 一行未动，SettingsPage 与 qmldir 零改动。Phase 8 第五个里程碑（part5，见 ADR-152）：Phase 8 完成宣告与收口门禁——本轮不再抽取新子系统，实地审计 part1–part4 闭环（领域聚合 + Service + CLI + 设置页查看 / 参数 / 导出）与经 Adapter 的查看 → 导出往返后宣告 Phase 8 完成；新增 tests/test_phase8_closure.py 门禁（四轮 ADR 存在且收口 ADR 存在、查看 → 导出往返与只读性、重复生成一致性、min_count 口径、导出失败隔离、界面表面齐全、导出失败处理器不碰 reportLoaded）；Phase 8 的 ADR 不连续（139 / 140 / 150 / 151 / 152，141–149 为并行 fork 重实现 ADR）；按日趋势（需先有日粒度记录）与远端传输、求和式合并仍未立项，属下一阶段候选。Phase 9 首个里程碑（part1，见 ADR-153）：日粒度字符统计记录落地——新实体 DailyCharStat（累积语义与 CharStat 逐字一致）+ 独立日协议 CharDailyStatsRepository + SQLite 新表 char_daily_stats（主键 (day, char)，加法合并：计数与总耗时相加、min 忽略 0 取最小、max 取最大）+ CharStatsService 跟随 flush 落库（生产装配零改动、无日仓旧替身静默降级）+ 纯领域按天汇总 build_daily_totals + CLI daily 子命令（--start / --end，非法返回码 2）；快照 / 增量 / 恢复 / 水位一律不动（日表不进快照、恢复不碰日表），QML 与 Bridge 零改动；按日趋势展示、Phase 11 首个里程碑（part1，见 ADR-162）：按日明细离线传输落地——纯领域载体 char_daily_transfer（kind="daily-detail"、原始日行字段、整包严格校验、条目集指纹）+ SQLite 回执表 daily_import_receipts（写库与记回执同一事务、重复文件整包 no-op）+ CharStatsService 导出 / 预览 / 导入三路入口 + CLI daily-export / daily-import（含 --dry-run）；合并用加法语义、与累计快照 max 语义不同；设置页 QML 入口与多设备水位同步仍属后续候选。Phase 9 第二个里程碑（part2，见 ADR-154）：按日趋势 QML 展示落地——Adapter buildDailyTrend（最近 N 天，缺省 30，天数 1–365 校验）+ Bridge 二重载槽 + 设置页同一区块内按日趋势卡片（天数 SpinBox 1–90）与卡外展示区（每日一行总量，无记录的天不补 0、不进列表）；Service 与纯领域汇总口径一行未动，快照 / 恢复 / 水位仍不动，趋势折线图、Phase 11 首个里程碑（part1，见 ADR-162）：按日明细离线传输落地——纯领域载体 char_daily_transfer（kind="daily-detail"、原始日行字段、整包严格校验、条目集指纹）+ SQLite 回执表 daily_import_receipts（写库与记回执同一事务、重复文件整包 no-op）+ CharStatsService 导出 / 预览 / 导入三路入口 + CLI daily-export / daily-import（含 --dry-run）；合并用加法语义、与累计快照 max 语义不同；设置页 QML 入口与多设备水位同步仍属后续候选。Phase 9 第三个里程碑（part3，见 ADR-155）：按日单字榜单落地——纯领域 build_daily_char_ranking（只取该日日行、他日行过滤，Phase 8 同款三榜 + 分桶口径、达标字与码点断平、空日非错误）+ CharStatsService.daily_char_ranking（先 flush 再读当日日表、无日仓返回空榜）+ CLI daily-ranking 子命令（--day 缺省今天，非法返回码 2）+ Adapter buildDailyCharRanking（空串即今天）与 Bridge 二重载槽 + 设置页同一区块内今日单字榜单卡片（榜单字数 / 最低次数 SpinBox）与卡外展示区（总量 + 三榜 + 分桶 + 独立状态行）；QML 不设日期文本框（指定日走 CLI），快照 / 恢复 / 水位仍不动，SettingsPage 与 qmldir 零改动，趋势折线图、Phase 11 首个里程碑（part1，见 ADR-162）：按日明细离线传输落地——纯领域载体 char_daily_transfer（kind="daily-detail"、原始日行字段、整包严格校验、条目集指纹）+ SQLite 回执表 daily_import_receipts（写库与记回执同一事务、重复文件整包 no-op）+ CharStatsService 导出 / 预览 / 导入三路入口 + CLI daily-export / daily-import（含 --dry-run）；合并用加法语义、与累计快照 max 语义不同；设置页 QML 入口与多设备水位同步仍属后续候选。Phase 9 第四个里程碑（part4，见 ADR-156）：按日趋势与按日榜单的设置页导出落地——Adapter 新增 exportDailyTrend / exportDailyCharRanking 与各一对 exported / exportFailed 专用信号（导出失败不复用趋势 / 榜单 Failed 信号，以免清空已展示区）、Bridge 转发信号并提供系统保存对话框槽与直写路径槽（AcceptSave / 缺省 char-stats-daily-trend.json / char-stats-daily-ranking.json）、设置页趋势卡与榜单卡内各新增导出按钮（按面板参数导出，成功与失败只改状态行、不碰展示区）；趋势导出文件为 QML 侧完整 payload（days 列表与 CLI daily 口径逐项一致），榜单导出文件与 CLI daily-ranking --out 逐项一致；纯领域 / 服务 / CLI 一行未动，导出不改库、不推进快照水位，SettingsPage 与 qmldir 零改动，趋势折线图、Phase 11 首个里程碑（part1，见 ADR-162）：按日明细离线传输落地——纯领域载体 char_daily_transfer（kind="daily-detail"、原始日行字段、整包严格校验、条目集指纹）+ SQLite 回执表 daily_import_receipts（写库与记回执同一事务、重复文件整包 no-op）+ CharStatsService 导出 / 预览 / 导入三路入口 + CLI daily-export / daily-import（含 --dry-run）；合并用加法语义、与累计快照 max 语义不同；设置页 QML 入口与多设备水位同步仍属后续候选。Phase 9 第五个里程碑（part5，见 ADR-157）：Phase 9 完成宣告与收口门禁——本轮不再抽取新子系统，实地审计 part1–part4 闭环（日粒度记录 + 按日趋势查看 + 按日单字榜单查看 + 两路设置页导出）与经 Adapter 的查看 → 导出往返后宣告 Phase 9 完成；新增 tests/test_phase9_closure.py 门禁（四轮 ADR 存在且收口 ADR 存在、趋势与榜单的查看 → 导出往返与只读性、趋势窗口、min_count 口径、空日非错误、导出失败隔离、界面表面齐全、导出失败处理器不碰 Loaded 与展示区）；Phase 9 的 ADR 连续（153–157）；趋势折线图、Phase 11 首个里程碑（part1，见 ADR-162）：按日明细离线传输落地——纯领域载体 char_daily_transfer（kind="daily-detail"、原始日行字段、整包严格校验、条目集指纹）+ SQLite 回执表 daily_import_receipts（写库与记回执同一事务、重复文件整包 no-op）+ CharStatsService 导出 / 预览 / 导入三路入口 + CLI daily-export / daily-import（含 --dry-run）；合并用加法语义、与累计快照 max 语义不同；设置页 QML 入口与多设备水位同步仍属后续候选。Phase 10 首个里程碑（part1，见 ADR-158）：按日趋势折线图落地——新增 settings/DailyTrendChart.qml 组件（击键 / 错误双线共享计数轴、Y 轴上限 max(10, ceil(max * 1.15))、单点 pointsVisible、X 轴只含 days 里有日行的天、不补 0、横轴标签 MM-DD 步长同 ProfileTrendChart、图例放图上、空区间占位）+ CharStatsSyncSection 趋势展示区实例化（折线图在前、逐日文本明细在后，共享 dailyTrendLoaded 门控，Loaded 赋值 / Failed 清空 dailyTrendDays）；纯领域 / Service / Adapter / Bridge / CLI 一行未动，SettingsPage 零改动。Phase 10 第二个里程碑（part2，见 ADR-159）：按日质量趋势分图落地——新增 settings/DailyTrendMetricChart.qml 通用单指标组件（一次一线、按 metricField 取 error_rate / avg_ms，不碰计数项），趋势展示区按指标各实例化一份（计数图 → 错误率图 → 平均耗时图 → 文本明细，共享 dailyTrendLoaded 门控与同一 dailyTrendDays 列表）；错误率轴底 5%、平均耗时轴底 10ms，各自 1.15 裕度，分图不共轴、不双轴；纯领域 / Service / Adapter / Bridge / CLI 一行未动，SettingsPage 零改动。Phase 10 第三个里程碑（part3，见 ADR-160）：按日单字榜单柱状图落地——新增 settings/DailyRankingBarChart.qml 通用单榜单柱状组件（一次一榜、按 metricField 取 errorRate / avgMs / charCount，柱用 (i + 0.5) / n 居中），榜单展示区按榜单各实例化一份（最弱图 → 最慢图 → 练得最多图 → 文本明细，共享 dailyRankingLoaded 门控与同一 Loaded payload，Loaded 赋值 / Failed 清空三榜属性）；轴底分量纲（错误率 5%、平均耗时 10ms、练习次数 10 次），各自 1.15 裕度，分图不合图、不双轴；纯领域 / Service / Adapter / Bridge / CLI 一行未动，SettingsPage 零改动。Phase 10 第四个里程碑（part4，见 ADR-161）：Phase 10 完成宣告与收口门禁——本轮不再新增组件与统计口径，实地审计 part1–part3 闭环（趋势折线图 + 质量分图 + 榜单柱状图）与经 Adapter 的查看 → 导出往返后宣告 Phase 10 完成；新增 tests/test_phase10_closure.py 门禁（四轮 ADR 存在、趋势与榜单查看 → 导出往返与同源性、空日非错误、三组件注册与轴规则、展示区顺序与门控、失败清空与导出失败隔离）；Phase 10 的 ADR 连续（158–161）；Phase 11 首个里程碑（part1，见 ADR-162）：按日明细离线传输落地——纯领域载体 char_daily_transfer（kind="daily-detail"、原始日行字段、整包严格校验、条目集指纹）+ SQLite 回执表 daily_import_receipts（写库与记回执同一事务、重复文件整包 no-op）+ CharStatsService 导出 / 预览 / 导入三路入口 + CLI daily-export / daily-import（含 --dry-run）；合并用加法语义、与累计快照 max 语义不同；设置页 QML 入口见 part2；多设备水位同步仍属后续候选。Phase 11 第二个里程碑（part2，见 ADR-163）：按日明细设置页 QML 入口落地——Adapter 新增 exportDailyDetail / previewDailyDetailImport / importDailyDetail 与五路信号、Bridge 转发信号并提供对话框槽与直写路径槽、设置页同一区块内新增按日明细传输卡片（天数 SpinBox 1–365、缺省 30）与确认对话框（预览报告 + 加法不可撤销明示、不设备份，已导入文件不弹对话框）；纯领域 / Service / CLI 一行未动，SettingsPage 与 qmldir 零改动；多设备水位同步仍属后续候选。Phase 11 第三个里程碑（part3，见 ADR-164）：Phase 11 完成宣告与收口门禁——本轮不再新增组件与统计口径，实地审计 part1–part2 闭环（领域载体 + 回执防重 + Service + CLI + 设置页 Adapter / Bridge / 传输卡片 / 确认对话框）与经 Adapter 的导出 → 预览 → 导入加法合并 → 重复导入 no-op 往返及 CLI 同载体往返后宣告 Phase 11 完成；新增 tests/test_phase11_closure.py 门禁（三轮 ADR 存在、Adapter 加法合并与重复导入 no-op、空区间空载体、导出失败隔离、非法文件零写盘、CLI 同载体往返、QML 卡片与对话框与失败隔离静态契约）；Phase 11 的 ADR 连续（162–164）；多设备水位同步仍属后续候选。Phase 12 首个里程碑（part1，见 ADR-165）：按日明细导出区间账本落地——纯领域 char_daily_export_ledger（账本行 + 闭区间重叠判定，相邻不重叠）+ SQLite 新表 daily_export_ledger（主键传输指纹、同一指纹只留首次记录）+ CharStatsService.export_daily_detail_guarded / list_daily_export_ledger（重叠默认拒绝且不记账、显式放行不重复记账、空导出不记账、无账本仓库退化为只读导出）+ CLI daily-export --guarded [--allow-overlap] 与 daily-export-ledger（拒绝返回码 2 且不写输出文件、写盘成功后才记账）；只读导出 export_daily_detail 与不带 --guarded 的 CLI 导出一行未动，载体格式 / 指纹 / 加法合并 / 回执一律不动，账本不是多设备水位同步，设置页 QML 入口属 part2 候选。Phase 12 第二个里程碑（part2，见 ADR-166）：按日明细守卫导出设置页入口落地——Service 新增 record_daily_export（只做写盘成功后的补记账，不做重叠判定）+ Adapter 新增 exportDailyDetailGuarded 与 guardedExported / guardBlocked / guardedExportFailed 三路信号（先查账、只读导出、写盘，写盘成功后才记账；不调写盘前记账版守卫方法，以免写盘失败留账本行）+ Bridge 转发信号并提供对话框槽与直写路径槽（含 allow_overlap 三参）+ 设置页同一区块内新增守卫导出按钮与放行按钮（blocked 时状态行展示重叠区间，放行用同一路径直接放行，成功文案区分已记账 / 无账本能力 / 空区间 / 已在账本中）；只读导出一行未动，SettingsPage 与 qmldir 零改动，账本不是多设备水位同步。Phase 12 第三个里程碑（part3，见 ADR-167）：Phase 12 完成宣告与收口门禁——本轮不再新增组件与统计口径，实地审计 part1–part2 闭环（账本 + Service 守卫 + CLI + 设置页守卫导出按钮与放行按钮）与 Service / Adapter / CLI 三路守卫往返后宣告 Phase 12 完成；新增 tests/test_phase12_closure.py 门禁（三轮 ADR 存在、Service / Adapter / CLI 守卫闭环与写盘失败隔离、QML 守卫按钮与待放行路径清理静态契约）；Phase 12 的 ADR 连续（165–167）；多设备水位同步仍属后续候选。
+
 src/qml/pages/TextLoadHubPage.qml           # 6 来源 tab（本地/开源/练单/晴发文/AI/自定义）+ Segmented 切换
+src/qml/hub/HubLaunchHandler.qml            # 载文中心启动编排（Phase 4-part16：请求组装 / 分发 / 分片源 / 联邦条目 / 物化文本三路启动 + 切片参数判定，十路信号，不直引 appBridge 与面板；页面只做实例、输入供给与信号动作执行，见 ADR-087）
+src/qml/hub/HubBridgeSync.qml               # 载文中心桥接同步接线（Phase 4-part17：以 active 为开关的本地/练单器同步 Connections，12 个处理器，八路信号，不直引 appBridge 与页面属性；页面只做信号动作执行，订阅对话框 Connections 见 HubAddRepoDialog，见 ADR-088）
+src/qml/hub/HubFederatedSync.qml            # 载文中心常驻联邦接线（Phase 4-part18：不依赖 active 的常驻联邦 Connections，8 个处理器，八路信号，绝无 enabled 开关，不直引 appBridge 与页面属性/面板/定时器；页面只做信号动作执行，见 ADR-089）
+src/qml/hub/HubAddRepoDialog.qml          # 载文中心添加订阅对话框（Phase 4-part19：Dialog 本体与订阅 Connections 三路整体迁入，三路信号，页面级副作用走信号接线，见 ADR-090）
+src/qml/hub/HubDeleteArticleDialog.qml    # 载文中心本地文章删除确认对话框（Phase 4-part20：Dialog 本体整体迁入，bridge/selectedItem 输入，删除调用走 bridge，成功重载由 HubBridgeSync 接线，见 ADR-091）
+src/qml/hub/HubRenameArticleDialog.qml    # 载文中心本地文章重命名对话框（Phase 4-part20：Dialog 本体整体迁入，bridge/selectedItem 输入，打开回填全选聚焦，确认守卫不变，见 ADR-091）
+src/qml/hub/HubProgressRestoreDialog.qml  # 载文中心进度恢复对话框（Phase 4-part21：SliceProgressRestoreDialog 本体与两路恢复编排整体迁入，bridge/customText/customSourceLabel/progressKeyType 输入，openRestore 打开入口，三路启动分发信号，页面只做实例、输入供给与信号接线，见 ADR-092）
+src/qml/hub/HubActionBar.qml              # 载文中心右栏操作区（Phase 4-part22：状态文案与刷新/继续上次进度/联邦载文 Busy/载入跟打按钮行整体迁入，能力位由页面查 SrcBehav 后以布尔值供给，三路分发信号，页面接线执行原 onClicked 本体，见 ADR-093）
+src/qml/hub/HubHeaderBar.qml              # 载文中心右栏标题行（Phase 4-part23：打开图标 + 标题文案 + 来源专属重命名 / 删除按钮行整体迁入，能力位与选中状态由页面查 SrcBehav / selectedItem 后以布尔值供给，两路分发信号，页面接线打开对应文章管理对话框，见 ADR-094）
+src/qml/hub/HubRepoDialogs.qml            # 载文中心订阅管理对话框组（Phase 4-part24：订阅源配置 / 源详情 / 我的订阅三对话框本体与两路管理接线整体迁入，三方法打开入口 + 一路添加订阅分发信号，页面只做实例与信号接线，对话框区至此全部组件化，见 ADR-095）
+src/qml/hub/HubSourceStack.qml            # 载文中心左栏来源栈（Phase 4-part25：本地 / 开源 / 练单器 / 晴发文 / AI / 自定义六面板整体迁入，根即 StackLayout，十五路分发信号，自定义面板属性以只读属性转发、即时源错误以方法转发，页面只做实例、输入供给与信号接线，不再持有左栏面板实例，见 ADR-096）
+src/qml/hub/HubRightPanel.qml             # 载文中心右侧面板（Phase 4-part26：标题行 + 信息卡 + 分片/达标设置 + 操作区整体迁入，根即原内联 Frame，五路分发信号，分片参数与校验文案以属性别名转发，分片开关为自有属性、页面只以 onSliceModeCheckedChanged 镜像，页面不再持有右栏面板实例，见 ADR-097）
+src/qml/hub/HubSelectionHandler.qml       # 载文中心选择与展示子系统（Phase 4-part27：列表同步 / 选择含去重守卫 / 信息卡展示 / 进度 key 与检查 / 继续上次进度编排整体迁入，根为 Item 处理器，选择与同步返回值化、继续动作三路信号；Phase 4-part45 起新增 applySelection() 信号入口（选中 / 越界 / 去重三路信号，selectListItem 返回值契约不变），页面薄转发函数清零、只做信号接线，见 ADR-098 / ADR-116）
+src/qml/hub/HubLoadDispatcher.qml         # 载文中心加载分派与就绪判定子系统（Phase 4-part28：来源列表加载分派 / 切片偏好加载 / 当前来源加载状态 / 就绪判定 / 联邦超时定时器整体迁入，根为 Item 处理器，分派与偏好返回值化、超时动作一路信号；Phase 4-part45 起页面薄转发函数清零，激活 / 刷新接线直调组件并按返回值赋值、判定由绑定点直调组件方法，见 ADR-099 / ADR-116）
+src/qml/hub/HubActivationHandler.qml        # 载文中心激活编排与导航子系统（Phase 4-part29：页面激活编排 / 成功通知 / 跟打页跳转整体迁入，根为 Item 处理器，激活动作四路信号、通知与跳转为组件函数，页面只做实例化、输入供给与信号接线，不再持有激活与导航本体，见 ADR-100）
+src/qml/hub/HubSourceSwitcher.qml           # 载文中心顶部来源切换（Phase 4-part30：六来源定义 + Segmented 本体 + 切源处理整体迁入，根即原内联 Segmented，来源键为只读属性、切源为一路信号，页面只做实例化、输入供给与信号接线，不再持有来源定义与切换本体，见 ADR-101）
+src/qml/hub/HubMainLayout.qml               # 载文中心主布局（Phase 4-part42：页面最后的内联 ColumnLayout 整体迁入，根为 Item、内层 ColumnLayout 撑满父项；顶部切换 + 主体 GridLayout（左栏来源栈 / 右栏面板）顺序、断点与尺寸逐字保留，共享与左栏十五件套 + 右栏十八件套输入由页面供给，二十二路动作只发信号，sourceKeys/hubSourceStack/hubRightPanel 以别名转发供页面其余接线原名直引；分片开关只以 sliceModeCheckedMirrored 信号镜像、不写绑定；至此页面不再持有布局本体，691 行 → 659 行只留实例、接线、薄转发与别名，见 ADR-113；Phase 4-part45 起薄转发函数清零，页面 659 行 → 625 行只留状态、实例、接线与别名，见 ADR-116）
+src/qml/typing/SliceStatusBar.qml           # 跟打页分段状态条组件（Phase 4-part1：展示属性 + 导航信号，不直引 appBridge；可见性与外层 Layout 由 TypingPage 控制，见 ADR-072）
+src/qml/typing/AiLoadingBar.qml             # 跟打页 AI 生成提示条（Phase 4-part2：纯静态展示条，见 ADR-073）
+src/qml/typing/PausedBar.qml                # 跟打页已暂停提示条（Phase 4-part2：纯静态展示条，见 ADR-073）
+src/qml/typing/ZitiHintBar.qml              # 跟打页字帖提示条（Phase 4-part2：展示属性 schemeText/hintText，见 ADR-073）
+src/qml/typing/TypingTotalsBar.qml          # 跟打页底部合计条（Phase 4-part2：展示属性 titleText/statsText，见 ADR-073）
+src/qml/typing/TypingShortcuts.qml          # 跟打页键盘快捷键子系统（Phase 4-part3：11 个 WindowShortcut + 按键分发函数，信号转发，不直引 appBridge；页面根保留一行 Keys 分发，见 ADR-074）
+src/qml/typing/TypingFontConfig.qml         # 跟打页字体配置（Phase 4-part4：内置/用户 FontLoader + FontMetrics，属性 sharedFontSize/readerFontPath，派生 fontFamily/lineHeight，不直引 appBridge；缩放钳制仍在调用方，见 ADR-075）
+src/qml/typing/TypingNotifier.qml           # 跟打页通知子系统（Phase 4-part5：notifyError / notifySuccess，Item 作用域内解析 Window.window，不直引 appBridge；页面 Connections 只调组件函数，见 ADR-076；ADR-451 I19 起新增 notifyInfo 瞬时信息通知）
+src/qml/typing/TypingShareFormatter.qml     # 跟打页发文格式构建（Phase 4-part5：纯函数 buildSendText，标题回退/后缀去重/段号三路判定/首行段尾，不直引 appBridge；复制与通知仍在调用方，见 ADR-076）
+src/qml/typing/TypingEndedHandler.qml       # 跟打页结束处理（Phase 4-part6：handleEnded 纯判定 + 六路信号，分片 fail/pass/推进/重打、晴发文自动推进、正常复制成绩，不直引 appBridge；分片结果收集与动作执行仍在调用方，见 ADR-077）
+src/qml/typing/TypingSegmentNavigator.qml   # 跟打页分片导航触发（Phase 4-part7：requestRandom/requestPrev/requestNext 纯判定 + 五路信号，wenlaiLoading 守卫与晴发文段/分片段二选一，不直引 appBridge；页面 trigger 函数已删除，判定输入供给与动作执行在调用方，见 ADR-078；ADR-451 I19 起加载中三路改发 navigationBlockedWhileLoading 信号再返回，丢弃本身不变）
+src/qml/typing/TypingLoadResultHandler.qml  # 跟打页载文结果处理（Phase 4-part8：handleLoaded/handleLoadFailed/handleAiPartial 分发 + loaded/failed/aiPartial 三路信号，四类失败标题映射收敛一处，AI 局部文本加载中守卫，不直引 appBridge；页面只做接线组件的信号接线（载文接线见 TypingSignalConnections，part40），动作执行在信号接线，见 ADR-079；ADR-451 I10 起 failed 信号多带 kind 供页面重试分发）
+src/qml/typing/TypingActivationHandler.qml  # 跟打页页面激活恢复（Phase 4-part9：handleActivated/handleReadOnlyRecovery 两步判定 + 五路信号，首次标记迁入组件，恢复分支读首次载文后新鲜 textReadOnly，不直引 appBridge；页面 onActiveChanged 只做两步转发，动作执行在信号接线，见 ADR-080）
+src/qml/typing/TypingHistoryHandler.qml     # 跟打页历史记录（Phase 4-part10：handleRecord 判定 + 两路信号，segmentNo 缺失补空后插入第 0 行、再按 maxRows 截断，插入在前截断在后，上限常量迁入组件，不直引 appBridge/historyArea；页面只做接线组件的信号接线，后台定时器守卫随接线迁入 TypingSignalConnections（part40），见 ADR-081）
+src/qml/typing/TypingPaneTextHandler.qml     # 跟打页 pane 文本生命周期（Phase 4-part11：applyLoadedText / handleRetypeRequest / clearTypingPanes / setUpperTextSafe 四路编排 + 六路信号，载文落地六步顺序与清下 pane suppress 守卫逐字保留，不直引 appBridge/upperPane/lowerPane；页面只做 pane 原语执行，见 ADR-082）
+src/qml/typing/TypingHubNavigator.qml        # 跟打页分片配置跳转（Phase 4-part12：openSliceConfig 两步跳转，写回缓存 hub 实例 initialSource 再 push 同一绝对 URL，Item 作用域内解析 Window.window，不直引 appBridge；页面只做调用点转发，见 ADR-083）
+src/qml/typing/TypingSliceStatus.qml         # 跟打页分片状态同步与切分（Phase 4-part12：sliceStatusText/sliceCriteriaText 属性 + sync 成对同步 + primaryText/secondaryText 派生切分，按 "  |  " 切分，不直引 appBridge；页面只做同步输入供给与派生属性绑定，见 ADR-083）
+src/qml/typing/TypingZitiHint.qml            # 跟打页字帖提示（Phase 4-part13：currentHint 属性 + refresh 字帖刷新，开关守卫/光标越界取字/查帖回调随调用以函数参数传入，不直引 appBridge；页面具名函数区清零，见 ADR-084）
+src/qml/typing/TypingToolRequests.qml        # 跟打页工具栏请求转发（Phase 4-part13：内部 Connections 以 toolLine 为 target、active 为开关，六路请求转发信号，不直引 appBridge；页面只做信号动作执行，requestAiText 仍由 ToolLine 实例直调，见 ADR-084）
+src/qml/typing/TypingBridgeSync.qml          # 跟打页桥接同步接线（Phase 4-part14：LowerPane 焦点同步与分片状态同步两处 Connections，守卫各不相同不可合并——焦点同步守卫 active，分片状态同步只守卫 bridge 非空；三路 *Requested 信号，不直引 appBridge；页面只做信号动作执行，见 ADR-085）
+src/qml/typing/TypingCursorSync.qml          # 跟打页光标/字帖同步（Phase 4-part15：光标位置变化与字帖状态变化两路原体逐字相同，合并为一路 zitiRefreshRequested 信号，守卫 active，刷新输入由页面接线现取，不直引 appBridge；页面刷新调用点 3 → 2，见 ADR-086）
+src/qml/typing/TypingSignalConnections.qml   # 跟打页信号接线收尾（Phase 4-part40：页面最后两处内联 Connections 整体迁入，载文六路无开关始终处理、结束/历史两路守卫 active，两块守卫不可合并，八路只发转发信号，不直引 appBridge；至此页面不再持有 Connections 本体，见 ADR-111）
+src/qml/typing/TypingMainLayout.qml          # 跟打页主布局（Phase 4-part41：页面最后的内联 ColumnLayout 整体迁入，根为 Item、内层 ColumnLayout 撑满父项；字体/状态/字帖/分片/合计输入由页面供给，四路动作只发信号，toolLine/upperPane/lowerPane/historyArea 以别名转发供页面其余接线原名直引；同名实例绑定须显写布局实例以避自命名绑定环；至此页面不再持有布局本体，516 行 → 425 行只留实例与接线，见 ADR-112；ADR-451 I10 起新增 loadErrorText 输入与 loadErrorRetryRequested 信号，工具栏下接 TypingLoadErrorBar 持久错误行；ADR-452 I18b 起新增 focusAccentColor 输入（页面以主题主色供给）与拖动柄键盘等价（进 Tab 链 + 上下键按行高调高度 + 3px 主色焦点环）；ADR-458 I18b 起 Shift 按住时步长 ×5）
+src/qml/typing/TypingLoadErrorBar.qml        # 跟打页载文失败持久错误行（ADR-451 I10：红字错误信息 +「重试」按钮的卡片行，errorText 为空时不占位；只负责展示与发 retryRequested 信号，不直引 appBridge；重试按失败 kind 分发在页面接线）
 ```
 
 ### 配置字段
@@ -554,11 +1034,11 @@ src/qml/pages/TextLoadHubPage.qml           # 6 来源 tab（本地/开源/练�
 | 组件 | 位置 | 职责 |
 |:---|:---|:---|
 | `APP_VERSION` | `src/backend/version.py` | 运行时版本单一事实源（Nuitka 产物内不可读 pyproject.toml） |
-| `UpdateChecker` | `integration/update_checker.py` | 使用共享 `SmartRouteSelector` 的 GitHub API → 已验签 `version.json` 降级链 + 镜像下载 + sha256 校验；无路由器时兼容固定候选顺序 |
+| `UpdateChecker` | `integration/update_checker.py` | 使用共享 `SmartRouteSelector` 的 GitHub API → 已验签 `version.json` 降级链 + 镜像下载 + sha256 校验；无路由器时兼容固定候选顺序；降级链目标测试 `tests/test_update_checker.py`（ADR-520，19 则：逐级回退×10、路由器容错×3、API→manifest sha256 补齐×4、资产过滤×2；ADR-521，20 则：下载失败分支与边界×14、下载候选构造×6；ADR-522，16 则：真实 httpx 路径×5、API tag 处理与版本判定×6、资产解析×2、验签拒绝分支×3）；ADR-528，6 则：无路由器 API 镜像按声明顺序固定启用×5、非字符串 body→`release_notes` 为空×1；3 则旧测试调用序按新语义更新；`manifest_urls=[]` 显式禁用 manifest 链（`None` 才用默认链，ADR-520 修掉 `or` 掩盖）；`download_mirrors=[]` 则用默认内置链（`or` 是有意的，与 manifest 侧禁用语义不同，ADR-521 锁定）；API 首候选报“版本不新”即返回、不续试下一候选，由 `check_for_update` 降级 manifest 链（ADR-522 锁定）；结果 DTO `UpdateInfo` 在 `models/dto/update_info.py`（本模块重导出，ADR-491） |
 | `UpdateWorker` | `workers/update_worker.py` | 后台异步检查（节流 + 静默失败） |
-| `UpdateAdapter` | `presentation/adapters/update_adapter.py` | 平台资产匹配、下载解压、调用 updater 脚本；Bridge 信号代理 |
+| `UpdateAdapter` | `presentation/adapters/update_adapter.py` | 平台资产匹配、下载解压、调用 updater 脚本；Bridge 信号代理；下载编排侧目标测试 `tests/test_update_adapter.py`（ADR-523，71 则：版本解析×8、sha256 取值×4、候选构造×3、重试编排×6、安装编排×9、进度回调×9、解压安全×13、updater 调用×10、版本回退与检查流×9） |
 | `updater.sh` / `updater.bat` | `resources/updater/` | 平台替换/重启小工具 |
-| `scripts/gen_version_manifest.py` | `scripts/` | CI 生成并签名 `version.json`（tag / assets / sha256 / Ed25519） |
+| `scripts/gen_version_manifest.py` | `scripts/` | CI 生成并签名 `version.json`（tag / assets / sha256 / Ed25519）；目标测试 `tests/test_gen_version_manifest.py`（ADR-519，35 则：生成侧 + 子进程生成→真实 UpdateChecker 验签端到端 + CI 接线锁定）；`--out` 默认 `None`，`UPDATE_OUT` 环境回退才生效（ADR-519 修掉 argparse 默认值掩盖） |
 | `build-release.yml` `assert-version` | `.github/workflows/` | 发布 tag / pyproject / `APP_VERSION` 一致性断言 |
 
 ### 配置字段
@@ -573,12 +1053,47 @@ src/qml/pages/TextLoadHubPage.qml           # 6 来源 tab（本地/开源/练�
 
 ---
 
+## 分发打包（ADR-118）
+
+> 决策依据：ADR-118（`docs/decisions/118-phase4-distribution-slimming-subset-fonts.md`）。
+
+| 项目 | 位置 / 做法 |
+|:---|:---|
+| 打包 workflow | `.github/workflows/build-release.yml` 三任务（Linux / Windows / macOS），Nuitka 数据包含项三任务一致，统一排除 Qt 翻译与 WebEngine |
+| 发版字体 | 只发子集字体 `resources/fonts/*-subset.ttf`（GB2312 + ASCII + 标点，合计约 1.3 MiB）；全量字体保留在仓库内作为子集源，不进包 |
+| 清单清查 | `scripts/packaging_inventory.py`（纯标准库）：展开 workflow 包含项求和、报告缺失项与跨任务漂移、列出 `resources/` 未进包文件 |
+| 清单门禁 | `tests/test_packaging_inventory.py`、`tests/test_packaging_fonts.py`：发版字体只能是子集、未进包文件只能是两份全量子集源、代码 / QML / workflow 不得引用全量字体文件名 |
+
+注意：子集文件虽然后缀是 `.ttf`，实际是 WOFF2 容器，Qt 实测可加载，
+族名与全量一致；练单词库与字提表中超出 GB2312 的字符在子集发版下
+走 Qt 回退字体，与 2026-03 至 05 发版行为一致。
+
+---
+
+## ADR 索引生成器（ADR-479/480）
+
+> 决策依据：ADR-479（索引行逐字取文件 H1 的口径）与 ADR-480（生成器入仓 + 门禁）。
+
+| 项目 | 位置 / 做法 |
+|:---|:---|
+| 生成器 | `scripts/regen_adr_index.py`（纯标准库）：从各 ADR 文件头机械生成 `docs/decisions/README.md` 索引表 |
+| 口径 | 索引行 = 文件 H1 逐字（含反引号代码段），不做摘要、不手改；编号/日期/状态与文件头一致；编号须连续 001..N |
+| 仓根推导 | 脚本从自身位置推导（`scripts/` 的父目录），不依赖 cwd；`--repo` 可显式覆盖（测试合成仓用） |
+| 新鲜度标记 | `--apply` 重写 README 顶部的 `最后验证` 为当天日期（UTC+8，与项目 CST 记日期惯例一致） |
+| CI 门禁 | `.github/workflows/ci.yml` 的 `docs-index` job：`python3 scripts/regen_adr_index.py --check`（push 到 main/develop/dev/overhaul、PR 到 main/develop/dev/overhaul 时跑；见 ADR-481） |
+| 本地门禁 | `scripts/verify-framework.sh` 阶段 6：同一条 `--check`，失败记 1 错误 |
+| 契约测试 | `tests/test_adr480_adr_index_generator.py`：三种状态口径解析、漂移检出与修复、编号连续性、CI/本地门禁在位 |
+
+注意：`dev/overhaul` 是唯一开发分支，CI（`ci.yml` 与 `multi-platform-tests.yml`）在 push / PR 到 main、develop、dev/overhaul 时都跑（见 ADR-481）；本地门禁仍靠 `verify-framework.sh` 与提交前的 `--check`。改标题只改 ADR 文件本身，改后重跑生成器 `--apply`，不要手改索引行。
+
+---
+
 ## 后续方向
 
 | 优先级 | 方向 |
 |:--- |:---|
-| 高 | 基于薄弱字自动生成练习材料 |
-| 中 | 远端同步字符统计 / AI Typing Coach |
+| 高 | 基于薄弱字自动生成练习材料（后端链路见 ADR-120，QML 入口与载入跟打见 ADR-121，已端到端落地；生成参数可调面板见 ADR-122；生成参数持久化见 ADR-124；按错误率加权遍数见 ADR-128；逐字明细见 ADR-129；Phase 5 已收口完成，见 ADR-130） |
+| 中 | 远端同步字符统计 / AI Typing Coach（离线快照载体见 ADR-131：导出 / 导入 / 合并已落地；增量快照见 ADR-132：脏行导出与水位推进已落地；导入安全网见 ADR-133：干跑预览 / 导入前备份 / 全量恢复已落地；Phase 6 已收口完成，见 ADR-134；QML 入口见 ADR-135：设置页快照导出 / 导入已落地；增量导出两段提交见 ADR-136：写盘成功后才推进水位，写盘失败增量不丢；恢复 QML 入口见 ADR-137：预览删除清单 + 确认对话框 + 恢复前备份，设置页快照同步至此完整；Phase 7 已收口完成，见 ADR-138；Phase 8-part1 本地学习分析报告已落地（领域 + Service + CLI，见 ADR-139）；Phase 8-part2 报告 QML 入口已落地（设置页展示，见 ADR-140，导出仍走 CLI）；Phase 8-part3 报告参数面板已落地（榜单字数 / 最低次数 SpinBox，见 ADR-150）；Phase 8-part4 报告 QML 导出已落地（设置页导出按钮 + 系统保存对话框，见 ADR-151）；Phase 8 已收口完成，见 ADR-152；Phase 9-part1 日粒度字符统计记录已落地（实体 + 日协议 + 加法合并日表 + Service 跟随 flush + 按天汇总 + CLI daily，见 ADR-153）；Phase 9-part2 按日趋势 QML 展示已落地（Adapter 最近 N 天 + Bridge 槽 + 设置页趋势卡片与展示区，见 ADR-154）；Phase 9-part3 按日单字榜单已落地（纯领域按日榜单 + Service + CLI daily-ranking + 设置页今日榜单卡片，见 ADR-155）；Phase 9-part4 按日趋势与按日榜单设置页导出已落地（Adapter 导出 + Bridge 对话框槽 + 设置页两卡导出按钮，见 ADR-156）；Phase 9 已收口完成，见 ADR-157；趋势折线图已落地（Phase 10-part1，见 ADR-158），按日质量趋势分图已落地（Phase 10-part2，见 ADR-159），按日单字榜单柱状图已落地（Phase 10-part3，见 ADR-160），Phase 10 已收口完成，见 ADR-161；按日明细离线传输已落地（Phase 11-part1，见 ADR-162）；按日明细设置页入口已落地（Phase 11-part2，见 ADR-163），Phase 11 已收口完成，见 ADR-164；按日明细导出区间账本已落地（Phase 12-part1，见 ADR-165：本机守卫，非水位同步）；按日明细守卫导出设置页入口已落地（Phase 12-part2，见 ADR-166），Phase 12 已收口完成，见 ADR-167；导出区间账本列表设置页入口已落地（Phase 13-part1，见 ADR-168：只读查看，完整指纹仍走 CLI）；Phase 13 已收口完成，见 ADR-169；指定日期按日单字榜单设置页入口已落地（Phase 14-part1，见 ADR-170：日期框 + 指定日查看 / 导出，今日按钮原样保留）；按日趋势截止日设置页入口已落地（Phase 14-part2，见 ADR-171）；Phase 14 已收口完成，见 ADR-172；账本完整指纹查看与账本导出已落地（Phase 15-part1，见 ADR-173）；Phase 15 已收口完成，见 ADR-174；按日明细导入回执设置页入口已落地（Phase 16-part1，见 ADR-175：只读查看）；Phase 16 已收口完成，见 ADR-176；按日明细导入回执完整指纹查看与回执导出已落地（Phase 17-part1，见 ADR-177）；Phase 17 已收口完成，见 ADR-178；按日链路已总收口完成，见 ADR-179；CLI 按日审计视图已补齐（新增 daily-import-receipts、daily-export-ledger 加 --out，见 ADR-180）；Phase 19 已收口完成，见 ADR-181；CLI 导入/恢复前备份与按日区间恢复已落地（Phase 20-part1，见 ADR-182：restore / daily-import 加 --backup-to、新增 daily-restore）；Phase 20 已收口完成，见 ADR-183；Phase 21-part1：按日明细恢复设置页入口已落地（见 ADR-184）；Phase 21 已收口完成（见 ADR-185）；Phase 22-part1：跨仓 schema 对齐恢复已落地（协议仓 spec/ 拆分后的 schema 路径修复 + hub 构建产物实测，见 ADR-186）；Phase 22 已收口完成（见 ADR-187）；Phase 23-part1：按日明细导入区间重叠预警已落地（回执同事务记实际行区间 + 旧库幂等迁移补列 + 预览/干跑非阻塞重叠提示 + 设置页确认框预警行，见 ADR-188；仍非多设备水位同步）；Phase 23 已收口完成（见 ADR-189）；Phase 24-part1：按日明细区间删除已落地（Service 预览 / 删除 + CLI daily-delete，见 ADR-190；删除只改日行、回执与账本不动）；Phase 24-part2：按日明细删除设置页入口已落地（见 ADR-191：删除卡起止日期框 + 预览 + 确认对话框，删前备份链经传输卡导出与恢复卡写回）；Phase 24 已收口完成（见 ADR-192）；Phase 25-part1：按日明细区间汇总已落地（纯领域 build_daily_range_summary + Service daily_range_summary + CLI daily-summary，见 ADR-193：区间总量 / 覆盖天数 / 跨日去重字数，只读不记账）；Phase 25-part2：按日明细区间汇总设置页入口已落地（见 ADR-194：删除卡后新增区间汇总卡，起止日期框 + 查看按钮 + 汇总展示行 + 状态行，只读不记账）；Phase 25 已收口完成（见 ADR-195）；Phase 26-part1：按日明细区间汇总设置页导出已落地（见 ADR-196：区间汇总卡新增导出按钮，导出时重新聚合，与 CLI daily-summary --out 同口径，只读不记账，失败不清空已展示汇总）；Phase 26 已收口完成（见 ADR-197：查看 + 导出双入口门禁锁死，导出即重新聚合）；Phase 27-part1：按日明细区间单字榜单已落地（见 ADR-198：跨日加法聚合 + 三榜分桶 + Service + CLI daily-range-ranking，只读不记账，QML 入口属 part2 候选）；Phase 27-part2：按日明细区间单字榜单设置页入口已落地（见 ADR-199：区间汇总卡后新增区间榜单卡，起止日期框 + 榜单字数 / 最低次数 SpinBox + 查看 / 导出按钮 + Phase 10 柱状图三张与文本明细，只读不记账，导出时重新聚合，失败不清空已展示榜单）；Phase 27 已收口完成（见 ADR-200：领域 + Service + CLI + QML 四路同口径门禁锁死，查看 + 导出双入口完整）；Phase 28-part1：按日明细双区间对比已落地（见 ADR-201：两区间汇总同口径 + 总量差 + 逐字错误率变化榜 + Service + CLI daily-range-comparison，只读不记账，QML 入口属 part2 候选）；Phase 28-part2：按日明细双区间对比设置页入口已落地（见 ADR-202：区间榜单卡后新增区间对比卡，基准 + 对比起止日期框 + 榜单字数 / 最低次数 SpinBox + 查看 / 导出按钮 + 两区间汇总与总量差及变化榜文本明细，变化榜不画柱状图——带符号百分点差值与 0 基线纵轴不兼容且单柱丢两端点，只读不记账，导出时重新聚合，失败不清空已展示对比）；Phase 28 已收口完成（见 ADR-203：领域 + Service + CLI + QML 四路同口径门禁锁死，查看 + 导出双入口完整）；Phase 29-part1：按日明细单字历史轨迹已落地（见 ADR-204：逐日连续展开含无记录占位天 + 区间聚合 + Service + CLI daily-char-history，只读不记账，QML 入口属 part2 候选）；Phase 29-part2：按日明细单字历史轨迹设置页入口已落地（见 ADR-205：区间对比卡后新增单字轨迹卡，单字输入框 + 起止日期框 + 查看 / 导出按钮 + 区间汇总行与逐日文本明细，展示区不画折线图——占位天画法未定，文本明细不丢 hasRecord 语义，只读不记账，导出时重新聚合，失败不清空已展示轨迹）；Phase 29 已收口完成（见 ADR-206：领域 + Service + CLI + QML 四路同口径门禁锁死，查看 + 导出双入口完整，占位天折线画法当时未定故当时不画图）；Phase 30-part1：单字历史轨迹错误率折线图已落地（见 ADR-207：断点语义，无记录天不画点、不连线、不补零，孤立单日只画点，错误率单线）；Phase 30 已收口完成（见 ADR-208：领域 + Service + CLI + QML 四路同口径门禁锁死，断点分段、错误率单线、轴顶不超 100%、横轴自然日历下标、Loaded 设 series / Failed 清空 / 导出不碰已展示图）；Phase 31-part1：单字历史轨迹平均耗时 / 击键数分图已落地（见 ADR-209：新增通用量纲分图组件，同断点语义，平均耗时主色轴底 10ms、击键数成功色轴底 10 次，各 1.15 裕度，分图不合图，错误率图之后、文本明细之前，同门控同一 series，后端一行未动）；Phase 31 已收口完成（见 ADR-210：领域 + Service + CLI + QML 四路同口径门禁锁死，三图断点分段、量纲各一轴、Loaded 设 series / Failed 清空 / 导出不碰已展示图）；Phase 32-part1：按日明细双区间对比变化发散图已落地（见 ADR-211：零线居中、进步向左成功色、退步向右警示色，单行文本同时给出两端错误率与差值，高度随行数算出，后端一行未动）；Phase 32 已收口完成（见 ADR-212：领域 + Service + CLI + QML 四路同口径门禁锁死，发散图合并排序、对称轴、随行数高度、Loaded 设两榜 / Failed 清空 / 导出不碰已展示图）；Phase 33-part1：单字历史轨迹耗时区间图已落地（见 ADR-213：新增三线同轴毫秒区间图组件，最快 / 平均 / 最慢三线，minMs 为 0 的天最快线断开（哨兵表示当日无正确击键，不是 0ms），轴底 10ms、1.15 裕度，文本明细之后、同门控同一 series，后端一行未动）；Phase 33 已收口完成（见 ADR-214：领域 + Service + CLI + QML 四路同口径门禁锁死，四图断点分段、区间三线同轴毫秒、min 哨兵断线、Loaded 设 series / Failed 清空 / 导出不碰已展示图）；Phase 34-part1：单字历史轨迹错误字数折线图已落地（见 ADR-215：新增错误字数单线组件，警示色，轴底 5 字、1.15 裕度、刻度取整、无 100 上限，同断点语义，展示区最前、错误率图之前，同门控同一 series，后端一行未动）；Phase 34 已收口完成（见 ADR-216：领域 + Service + CLI + QML 四路同口径门禁锁死，五图断点分段、同错误率不同错误量的两天在错误字数图上不再同高、错误字数轴底 5 字刻度取整无上限、Loaded 设 series / Failed 清空 / 导出不碰已展示图）；Phase 35-part1：单字历史轨迹正确字数折线图已落地（见 ADR-217：新增正确字数单线组件，成功色，轴底 5 字、1.15 裕度、刻度取整、无 100 上限，同断点语义，展示区最前、错误字数图之前，同门控同一 series，后端一行未动，正确字数由 QML 侧 charCount − errorCharCount 精确派生；Phase 34 两处五图全局计数快照因图集有意扩为六张而同步更新为 6）；Phase 35 已收口完成（见 ADR-218：领域 + Service + CLI + QML 四路同口径门禁锁死，六图断点分段、同击键数不同正确量的两天在正确字数图上不再同高、正确字数轴底 5 字刻度取整无上限、Loaded 设 series / Failed 清空 / 导出不碰已展示图）；Phase 36-part1：单字历史轨迹当日总耗时折线图已落地（见 ADR-219：单日项新增 totalMs（当日原值加总，1 位小数，非平均值反推）、区间 totals 新增 total_ms，新增总耗时单线组件，主色，轴底 10ms、1.15 裕度、刻度一位小数，同断点语义，耗时区间图之后、同门控同一 series，六图相对顺序与区块计数原样不动）；Phase 36 已收口完成（见 ADR-220：领域 + Service + CLI + QML 四路同口径门禁锁死，七图断点分段、同平均耗时不同总投入的两天在总耗时图上不再同高、总耗时轴底 10ms 刻度一位小数无上限、Loaded 设 series / Failed 清空 / 导出不碰已展示图）；Phase 37-part1：按日趋势不同字数分图已落地（见 ADR-221：通用单指标组件加 distinct_chars 分支，不同字数单线、成功色、轴底 5 字、1.15 裕度、刻度取整，平均耗时图之后、文本明细之前，同门控同一 days 列表，后端一行未动，Phase 10 两处两张分图计数快照因图集有意扩为三张而同步更新为 3）；Phase 37 已收口完成（见 ADR-222：领域 + Service + Adapter + QML 四路同口径门禁锁死，四图同门控同一 days 列表、同顺序、同高度，查看 → 导出往返同源，同击键总量不同广度的两天在不同字数图上不再同高、缺失天不进图不补 0、空区间只显示占位、Loaded 设 days / Failed 清空 / 导出不碰已展示图）；Phase 38-part1：按日趋势当日总耗时分图已落地（见 ADR-223：build_daily_totals 单日项新增 total_ms（当日原值加总，1 位小数，非平均值反推），通用单指标组件加 total_ms 分支（当日总耗时单线、主色、轴底 10ms、1.15 裕度、刻度一位小数），不同字数图之后、文本明细之前，同门控同一 days 列表，Phase 10 / Phase 37 四处三张分图计数快照因图集有意扩为四张而同步更新为 4）；Phase 38 已收口完成（见 ADR-224：领域 + Service + Adapter + QML 四路同口径门禁锁死，五图同门控同一 days 列表、同顺序、同高度，查看 → 导出往返同源，同均速不同总投入的两天在总耗时图上不再同高、缺失天不进图不补 0、空区间只显示占位、Loaded 设 days / Failed 清空 / 导出不碰已展示图）；Phase 39-part1：按日明细区间汇总总耗时字段已落地（见 ADR-225：build_daily_range_summary 新增 total_ms 原值加总 1 位小数、Adapter 导出校验纳管、设置页区间汇总展示行追加总耗时，CLI daily-summary 与查看 / 导出自动同口径；区间榜单 / 对比 totals 本轮不动，属后续候选）；Phase 39 已收口完成（见 ADR-226：领域 + Service + CLI + Adapter + QML 五路同口径门禁锁死，同均速不同总投入的两区间在总耗时上不再同高、原值加总 1 位小数非平均值反推、区间外行不计入、空区间 0.0、查看 → 导出往返同源、损坏汇总导出失败零写盘、展示行十一项顺序不动、榜单 / 对比 totals 原样不动——该“不动”属 Phase 39 收口时的状态，Phase 40-part1 起已跟随下发 total_ms，见 ADR-227）；Phase 40-part1：按日明细区间榜单与双区间对比总耗时字段已落地（见 ADR-227：榜单 totals 直取区间汇总已取整 1 位的原值加总，对比 totals_delta 为未舍入原值之差再取整 1 位、可为负，Adapter 两路导出校验纳管，设置页榜单行、对比基准 / 对比行与总量差行末尾追加总耗时，CLI daily-range-ranking / daily-range-comparison 自动同口径；Phase 27 / 28 / 39 收口断言同步演进为六项）；Phase 40 已收口完成（见 ADR-228：领域 + Service + CLI + Adapter + QML 五路同口径门禁锁死，同均速不同总投入的两区间在榜单总耗时上不再同高、在对比总耗时差上不再为 0 且带符号、未舍入差再取整、空区间 0.0、区间外行不计入、totals 不受 min_count 影响、查看 → 导出往返同源、损坏载体导出失败零写盘、展示行既有顺序不动只追加总耗时）；Phase 41-part1：按日单字榜单总耗时字段已落地（见 ADR-229：单日榜单 totals 新增 total_ms 原值加总 1 位小数、不由 avg_ms 反推，Adapter 单日榜单导出校验纳管，设置页单日榜单展示行末尾追加总耗时，CLI daily-ranking 自动同口径；Phase 9-part1 与 Phase 9 收口全等断言同步演进为六项；至此按日链路全部 totals 口径均已下发 total_ms）；Phase 41 已收口完成（见 ADR-230：领域 + Service + CLI + Adapter + QML 五路同口径门禁锁死，同均速不同总投入的两天在单日榜单总耗时上不再同高、原值加总 1 位小数非平均值反推、空日 0.0、他日行不计入、totals 不受 min_count 影响、查看 → 导出往返同源、损坏载体导出失败零写盘、展示行既有顺序不动只追加总耗时）；Phase 42-part1：累计学习分析报告总耗时字段已落地（见 ADR-231：报告 totals 新增 total_ms 原值加总 1 位小数、不由 avg_ms 反推，Adapter 报告导出校验纳管，设置页报告总量行末尾追加总耗时，CLI report 自动同口径；按日链路之外累计报告 totals 至此亦下发 total_ms）；Phase 42 已收口完成（见 ADR-232：领域 + Service + CLI + Adapter + QML 五路同口径门禁锁死，同均速不同总投入的两库在报告总耗时上不再同高、原值加总 1 位小数非平均值反推、空库 0.0、totals 不受 min_count 影响、查看 → 导出往返同源、损坏载体导出失败零写盘、展示行既有顺序不动只追加总耗时）；Phase 43-part1：区间单字榜单条目总耗时字段已落地（见 ADR-233：三榜条目新增 totalMs 原值加总 1 位小数、不由 avgMs 反推，Adapter 区间榜单导出校验纳管条目 totalMs，设置页区间榜单三档文本行末尾追加条目总耗时，CLI daily-range-ranking 自动同口径；区间榜单 totals 与条目至此均已下发总耗时）；Phase 43 已收口完成（见 ADR-234：领域 + Service + CLI + Adapter + QML 五路同口径门禁锁死，同均速不同总投入的两字在条目总耗时上不再同高、原值加总 1 位小数非平均值反推、三榜条目键集恰六项且不含单日极值、空区间三榜为空、totals 不受 min_count 影响、区间外行不计入、查看 → 导出往返同源、损坏条目导出失败零写盘、展示行既有顺序不动只追加总耗时）；Phase 44-part1：双区间对比条目两端总耗时字段已落地（见 ADR-235：两榜条目新增 baseTotalMs / compareTotalMs 原值加总 1 位小数、不由 avgMs 反推，Adapter 对比导出校验纳管两端总耗时，设置页变化榜文本行末尾追加两端总耗时，CLI daily-range-comparison 自动同口径，不新增 deltaTotalMs；对比 totals 与条目至此均已下发总耗时）；Phase 44 已收口完成（见 ADR-236：领域 + Service + CLI + Adapter + QML 五路同口径门禁锁死，同均速不同总投入的两端在条目总耗时上不再同高、原值加总 1 位小数非平均值反推、两榜条目键集恰十一项且不含条目总耗时差、空区间两榜为空、totals 不受 min_count 影响、区间外行不计入、单侧字不进榜、查看 → 导出往返同源、损坏条目导出失败零写盘、展示行既有顺序不动只追加两端总耗时、发散图只读错误率）；Phase 45-part1：实体级 to_dict() 总耗时字段已落地（见 ADR-237：CharStat / DailyCharStat.to_dict() 各新增 totalMs 原值取整 1 位、不由 avgMs 反推，累计报告与单日榜单三榜条目随之同口径，Adapter 两路导出校验纳管条目 totalMs，设置页两卡三档文本行末尾追加条目总耗时，CLI report / daily-ranking 自动同口径；快照与明细载体继续用原始字段往返，行为不动；薄弱字页本轮不动）；Phase 45 已收口完成（见 ADR-238：实体 + 报告 + 榜单 + Service + CLI + Adapter + QML 七路同口径门禁锁死，两实体键集各恰九项、原值取整 1 位非平均值反推、查看 → 导出往返同源、损坏条目导出失败零写盘、展示行既有顺序不动只追加条目总耗时、快照与明细载体仍用原始字段往返精确、报告卡与榜单卡失败语义如实区分）；Phase 46-part1：薄弱字卡片总耗时展示已落地（见 ADR-239：Worker 载体 Phase 45 已含 totalMs，本轮只补展示——卡片新增 totalMs 属性、第二行错误率之后显示“总耗时 %1 ms”（缺失以 0 兜底），页面委托补 model.totalMs 接线，后端零改动，卡片高 72 与首行、进度条、排序、权重均不动，页面注释合并一行后仍为 100 行预算内）；Phase 46 已收口完成（见 ADR-240：Worker 载体、卡片展示与页面接线三路同口径门禁锁死，九项载体键集与原值取整口径、卡片七属性与第二行位置、页面 100 行与委托接线顺序、模型载入与练习接线原样不动）；Phase 47-part1：单字逐日轨迹文本明细总耗时展示已落地（见 ADR-241：series 单日项 Phase 36 已含 totalMs，本轮只补文本明细——有记录天行末追加总耗时，缺失以 0 兜底，无记录天仍为“无记录”，后端零改动，折线图与区间图、汇总行、导出均不动）；Phase 47 已收口完成（见 ADR-242：载体、文本明细与卡片描述三路同口径门禁锁死，series 九项键集与原值取整口径、有记录天行末总耗时与缺失兜底、无记录天不画总耗时、文本函数不画图不导出、导出账本入口原样不动）；Phase 48-part1：单字逐日轨迹汇总行总耗时展示已落地（见 ADR-243：totals 区间 total_ms Phase 36 已下发，本轮只补汇总行——行末追加总耗时，缺失以 0 兜底，失败分支仍清空汇总行，后端零改动，折线图与文本明细、导出均不动）；Phase 48 已收口完成（见 ADR-244：载体、汇总行与卡片描述三路同口径门禁锁死，totals 五项键集与原值取整口径、汇总行十三项与缺失兜底、失败分支清空不画假汇总、文本明细原样不动、汇总行函数不画图不导出）；Phase 49-part1：每日趋势文本明细逐日行总耗时展示已落地（见 ADR-245：days 单日项 Phase 38 已含 total_ms，本轮只补文本明细——每行末追加总耗时，缺失以 0 兜底，空区间占位文案不动，后端零改动，折线图与分图、导出均不动）；Phase 49 已收口完成（见 ADR-246：载体、文本明细与卡片描述三路同口径门禁锁死，days 七项键集与原值取整口径、文本行五项顺序不动行末追加总耗时与缺失兜底、空区间占位不动、Loaded 设 days 与文本失败分支清空 days 不画假行、文本函数不画图不导出）；Phase 50-part1：个人中心统计卡片总耗时展示已落地（见 ADR-247：历史记录单场 time 原值加总 1 位小数、不由平均速度反推，Gateway get_summary() 新增 total_time_seconds、Bridge 新增 typingHistoryTotalTimeSeconds 属性、ProfileSnapshot 同步、ProfilePage 下发、ProfileStatsCards 新增第七张卡片分档显示秒 / 分钟 / 小时，既有六卡顺序与列数判定不动，趋势图与最近成绩、导出与快照均不动）；Phase 50 已收口完成（见 ADR-248：摘要、桥接、快照、页面与卡片五路同口径门禁锁死，摘要键集恰六项且总耗时末位、同均速不同总投入的两库在总耗时卡片上不再同高、原值加总 1 位小数非平均速度反推、空库 0.0、缺失非法负值不计入、跟打结束即发摘要信号卡片随之刷新、快照活动期同步、七卡顺序固定总耗时末位、分档秒分钟小时、趋势图与最近成绩原样不动）；Phase 51-part1：个人中心最近成绩表单场耗时列已落地（见 ADR-249：记录单场 time 原值分档显示秒 / 分钟 / 小时、数值 1 位小数、缺失非法负值以 "-" 兜底，表头与行末新增耗时列，既有五列顺序与取值、行高、斑马纹、键准着色、右键复制、空态均不动，后端零改动，统计卡片与趋势图、导出与快照均不动）；Phase 51 已收口完成（见 ADR-250：载体、表头六列与行末单元格、分档三档与 "-" 兜底、行高与斑马纹与键准着色与右键复制与空态、快照下发链路、统计卡片与趋势图原样不动六路同口径门禁锁死，同速度不同耗时的两场在耗时列上不再同高、缺失非法归一化为 0.0 且负值由显示侧兜底、表头六列顺序固定耗时末位宽 70 右对齐）；Phase 52-part1：个人中心趋势图总耗时系列已落地（见 ADR-251：网关趋势四粒度逐周期新增 timeSeconds（各记录 time 原值加总，1 位小数，不由字数或平均速度反推，缺失非法负值不计入，共用 _safe_time_seconds 守卫），趋势项键集恰四项；ProfileTrendChart 新增指标切换 Segmented（字数 / 耗时，缺省字数），同一柱状图按指标切换绘图值 / 轴上限 / 刻度格式，范围切换与横轴标签与无数据占位均不动；Bridge / 快照 / 页面零改动；Phase 50 收口两处断言同步演进）；Phase 52 已收口完成（见 ADR-252：载体、指标切换与范围切换、横轴标签与柱宽分档与图表高度与无数据占位、快照下发链路、统计卡片与最近成绩表与设置页按日趋势原样不动八路同口径门禁锁死，同字数不同耗时的两天在耗时指标下不再同高、缺失非法负值不计入、趋势项键集恰四项、指标切换缺省字数纯展示）；Phase 53-part1：个人中心趋势图错误字数系列已落地（见 ADR-253：网关趋势四粒度逐周期新增 errorChars（各记录 wrongNum 原值相加，int，不由字数或平均速度反推，缺失非法负值由 _safe_int 钳制为 0），趋势项键集恰五项；ProfileTrendChart 指标切换补第三项错误字（字数 / 耗时 / 错误字，缺省字数），同一柱状图按指标切换绘图值 / 轴上限 /刻度格式（错误字轴底 5、刻度取整）与柱色（错误字系列用警示色 systemCriticalColor），范围切换与横轴标签与无数据占位均不动；Bridge / 快照 / 页面零改动；Phase 52 收口断言同步演进）；Phase 53 已收口完成（见 ADR-254：载体、指标切换与范围切换、横轴标签与柱宽分档与图表高度与无数据占位、快照下发链路、统计卡片与最近成绩表与设置页按日趋势与单字轨迹错误字数图原样不动九路同口径门禁锁死，同字数同耗时不同错误量的两天在错误字指标下不再同高、缺失非法负值钳制为 0、趋势项键集恰五项、指标切换缺省字数纯展示、错误字轴底 5 刻度取整柱色警示色）；Phase 54-part1：个人中心趋势图正确字数系列已落地（见 ADR-255：网关趋势四粒度逐周期新增 correctChars（已归一的逐周期字数减错误字数，下限钳制为 0，防脏数据 wrongNum 大于 charNum，不由字数或平均速度反推，与 Phase 35 正确字数折线图同款派生口径），趋势项键集恰六项；ProfileTrendChart 指标切换补第四项正确字（字数 / 耗时 / 错误字 / 正确字，缺省字数），同一柱状图按指标切换绘图值 / 轴上限 / 刻度格式（正确字轴底 5、刻度取整）与柱色（正确字系列用成功色 systemSuccessColor），范围切换与横轴标签与无数据占位均不动；Bridge / 快照 / 页面零改动；Phase 52/53 收口断言同步演进）；Phase 54 已收口完成（见 ADR-256：载体、指标切换与范围切换、横轴标签与柱宽分档与图表高度与无数据占位、快照下发链路、统计卡片与最近成绩表与设置页按日趋势与单字轨迹正确字数图与错误字数图原样不动十路同口径门禁锁死，同字数同耗时不同正确量的两天在正确字指标下不再同高、脏数据错误字大于字数时正确字钳制为 0、趋势项键集恰六项、指标切换缺省字数纯展示、正确字轴底 5 刻度取整柱色成功色）；Phase 55-part1：个人中心趋势图正确率系列已落地（见 ADR-257：网关趋势四粒度逐周期新增 accuracy（正确字数 / 字数 × 100、取整 1 位小数，无字周期 0.0），趋势项键集恰七项；ProfileTrendChart 指标切换补第五项正确率（字数 / 耗时 / 错误字 / 正确字 / 正确率，缺省字数），同一柱状图按指标切换绘图值 / 轴上限（封顶 100）/ 刻度格式（一位小数）与柱色（正确率系列用主色），范围切换与横轴标签与无数据占位均不动；Bridge / 快照 / 页面零改动；Phase 52/53/54 收口断言同步演进）；Phase 55 已收口完成（见 ADR-258：载体、指标切换、范围切换、横轴标签、柱宽分档、图表高度、无数据占位、快照下发链路、统计卡片、最近成绩表、设置页按日趋势、单字轨迹错误率图与正确字数图原样不动十三路同口径门禁锁死，同字数不同正确率的两天在正确率指标下不再同高、脏数据错误字大于字数时正确率为 0.0、无字周期正确率为 0.0、趋势项键集恰七项、指标切换缺省字数纯展示、正确率轴封顶 100 刻度一位小数柱色主色）；Phase 56-part1：个人中心趋势图速度系列已落地（见 ADR-259：网关趋势四粒度逐周期新增 speed——周期内各场 speed 原值的均值、取整 1 位小数，无有效速度的周期 0.0，不由字数或总耗时反推，与 get_summary() 的 average_speed 同口径，趋势项键集恰八项；ProfileTrendChart 指标切换补第六项速度，缺省字数，速度轴上限 max(10, ceil(max × 1.15))、刻度一位小数、柱色主色；范围切换与横轴标签与无数据占位均不动；Bridge / 快照 / 页面零改动）；Phase 56 已收口完成（见 ADR-260：载体、指标切换、范围切换、横轴标签、柱宽分档、图表高度、无数据占位、快照下发链路、统计卡片、最近成绩表、设置页按日趋势、单字轨迹平均耗时图与正确字数图与错误率图原样不动十四路同口径门禁锁死，同字数同耗时不同速度的两天在速度指标下不再同高、速度为各场原值均值不由字数或总耗时反推、缺失非法负值不计入均值分母、无有效速度的周期速度为 0.0、趋势项键集恰八项、指标切换缺省字数纯展示、速度轴底 10 刻度一位小数柱色主色）；Phase 57-part1：个人中心统计卡片总错误字数展示已落地（见 ADR-261：Gateway get_summary() 新增 total_error_chars（各记录 wrongNum 原值相加，int，缺失非法负值由 _safe_int 钳制为 0，空库 0）、Bridge 新增 typingHistoryTotalErrorChars 属性、ProfileSnapshot 同步、ProfilePage 下发、ProfileStatsCards 新增第八张卡片总错误字数（总耗时之后、模型末位，整数字数、单位“字”、图标 ic_fluent_dismiss_20_regular），摘要键集恰七项且总错误字数末位，既有七卡顺序与列数判定不动；Phase 50 收口两处断言与整页卡片测试同步演进为八卡）；Phase 57 已收口完成（见 ADR-262：摘要、桥接、快照、页面与卡片五路同口径门禁锁死，摘要键集恰七项且总错误字数末位、同字数同键准不同错误总量的两库在总错误字数卡片上不再同高、原值相加 int 非字数减正确字数反推、空库 0、缺失非法负值钳制为 0、跟打结束即发摘要信号卡片随之刷新、快照活动期同步、八卡顺序固定总错误字数末位、整数字数单位“字”、趋势图与最近成绩原样不动）；Phase 58-part1：个人中心最近成绩表单场错误字数列已落地（见 ADR-263：记录单场 wrongNum 原值整数字数、单位“字”、缺失非法负值以 "-" 兜底，表头与行末新增错字列，既有六列顺序与取值、行高、斑马纹、键准着色、右键复制、空态均不动，后端零改动，统计卡片与趋势图、导出与快照均不动）；Phase 58 已收口完成（见 ADR-264：载体、表头七列与行末单元格、分档与 "-" 兜底、行高与斑马纹与键准着色与右键复制与空态、快照下发链路、统计卡片与趋势图原样不动七路同口径门禁锁死，同速度同字数同耗时不同错字数的两场在错字列上不再同高、缺失非法归一化为 0 且负值由显示侧兜底、表头七列顺序固定错字末位宽 50 右对齐）；Phase 59-part1：个人中心统计卡片总正确字数展示已落地（见 ADR-265：Gateway get_summary() 新增 total_correct_chars（各记录已归一的单场字数减错误字数，下限钳制为 0 后相加，int，空库 0）、Bridge 新增 typingHistoryTotalCorrectChars 属性、ProfileSnapshot 同步、ProfilePage 下发、ProfileStatsCards 新增第九张卡片总正确字数（总错误字数之后、模型末位，整数字数、单位“字”、图标 ic_fluent_checkmark_20_regular），摘要键集恰八项且总正确字数末位，既有八卡顺序与列数判定不动；Phase 50 / 57 收口断言与整页卡片测试同步演进为九卡）；Phase 59 已收口完成（见 ADR-266：摘要、桥接、快照、页面与卡片五路同口径门禁锁死，摘要键集恰八项且总正确字数末位、同总字数同错误总量不同正确总量的两库在总正确字数卡片上不再同高、逐场钳制相加 int 非总字数减总错误字数反推、空库 0、缺失非法负值钳制为 0、跟打结束即发摘要信号卡片随之刷新、快照活动期同步、九卡顺序固定总正确字数末位、整数字数单位“字”、趋势图与最近成绩原样不动）；Phase 60-part1：个人中心最近成绩表单场正确字数列已落地（见 ADR-267：单场正确字数由行内 charNum − wrongNum 派生、下限钳制为 0，整数字数、单位“字”、缺失非法负值以 "-" 兜底，表头与行末新增正确字列，既有七列顺序与取值、行高、斑马纹、键准着色、右键复制、空态均不动，后端零改动，统计卡片与趋势图、导出与快照均不动）；Phase 60 已收口完成（见 ADR-268：载体、表头八列与行末单元格、派生钳制与 "-" 兜底、行高与斑马纹与键准着色与右键复制与空态、快照下发链路、统计卡片与趋势图原样不动七路同口径门禁锁死，同字数不同错字数的两场在正确字列上不再同高、单场正确字数行内派生下限钳制为 0 非总字数减总错误字数反推、缺失非法归一化为 0 且负值由显示侧兜底、表头八列顺序固定正确字末位宽 50 右对齐）；Phase 61-part1：个人中心趋势图场次系列已落地（见 ADR-269：网关趋势四粒度逐周期新增 sessions——落入该周期的记录条数，int，无记录的周期为 0，不由字数或总耗时反推，与 get_summary() 的 total_sessions 同口径，趋势项键集恰九项；ProfileTrendChart 指标切换补第七项场次，缺省字数，场次轴上限 max(5, ceil(max × 1.15))、刻度取整、柱色主色；范围切换与横轴标签与无数据占位均不动；Bridge / 快照 / 页面零改动；Phase 52/53/54/55/56 收口断言同步演进）；Phase 61 已收口完成（见 ADR-270：载体、指标切换与范围切换、横轴标签与柱宽分档与图表高度与无数据占位、快照下发链路、统计卡片与最近成绩表与设置页按日趋势与单字轨迹错误字数图与正确字数图原样不动十五路同口径门禁锁死，同字数同耗时不同场次的两天在场次指标下不再同高、同一窗口内逐周期场次之和与摘要总场次同口径、场次只计记录条数、趋势项键集恰九项、指标切换缺省字数纯展示、场次轴底 5 刻度取整柱色主色）；Phase 62-part1：个人中心趋势图最高速度系列已落地（见 ADR-271：网关趋势四粒度逐周期新增 maxSpeed——周期内各场 speed 原值的最大值，取整 1 位小数，无有效速度的周期 0.0，不由字数或总耗时反推，与 get_summary() 的 max_speed 同口径，不是记录 peakSpeed 场内峰值的最大值，趋势项键集恰十项；ProfileTrendChart 指标切换补第八项最高速度，缺省字数，最高速度轴上限 max(10, ceil(max × 1.15))、刻度一位小数、柱色主色；范围切换与横轴标签与无数据占位均不动；Bridge / 快照 / 页面零改动；Phase 52/53/54/55/56/61 收口断言同步演进）；Phase 62 已收口完成（见 ADR-272：载体、指标切换与范围切换、横轴标签与柱宽分档与图表高度与无数据占位、快照下发链路、统计卡片与最近成绩表与设置页按日趋势与单字轨迹错误字数图与正确字数图原样不动十五路同口径门禁锁死，同字数同平均速度不同峰值的两天在最高速度指标下不再同高、同一窗口内逐周期最高速度的最大值与摘要最高速度同口径、最高速度只取各场 speed 原值的最大值不是 peakSpeed、趋势项键集恰十项、指标切换缺省字数纯展示、最高速度轴底 10 刻度一位小数柱色主色）；Phase 63-part1：个人中心趋势图平均键准系列已落地（见 ADR-273：网关趋势四粒度逐周期新增 keyAccuracy——周期内各场 keyAccuracy 原值的均值、取整 1 位小数，无有效键准的周期 0.0，不由字数或正确率反推，与 get_summary() 的 average_key_accuracy 同口径，不是字符正确率 accuracy，趋势项键集恰十一项；ProfileTrendChart 指标切换补第九项键准，缺省字数，键准轴上限 min(100, max(5, ceil(max × 1.15)))、刻度一位小数、柱色主色；范围切换与横轴标签与无数据占位均不动；Bridge / 快照 / 页面零改动；Phase 52/53/54/55/56/61/62 收口断言同步演进）；Phase 63 已收口完成，见 ADR-274；Phase 64-part1：个人中心趋势图场内峰值速度系列已落地（见 ADR-275：网关趋势四粒度逐周期新增 peakSpeed——周期内各场 peakSpeed 原值的最大值、取整 1 位小数，无有效峰值的周期 0.0，不由字数或总耗时反推，不是最高速度 maxSpeed，趋势项键集恰十二项；ProfileTrendChart 指标切换补第十项峰值速度，缺省字数，峰值速度轴上限 max(10, ceil(max × 1.15))、刻度一位小数、柱色主色；范围切换与横轴标签与无数据占位均不动；Bridge / 快照 / 页面零改动；Phase 52/53/54/55/56/61/62/63 收口断言同步演进）；Phase 64 已收口完成，见 ADR-276；Phase 65-part1：个人中心最近成绩表单场峰值速度列已落地（见 ADR-277：记录单场 peakSpeed 原值直读、数值 1 位小数，与速度列同款无单位裸数显示、柱色主色，缺失 / 非法 / 负值以 "-" 兜底，表头与行末新增峰值速度列，既有八列顺序与取值、行高、斑马纹、键准着色、右键复制、空态均不动，后端零改动；Phase 51/57/58/60/61/62/63/64 收口与整页断言同步演进为九列）；Phase 65 已收口完成，见 ADR-278；Phase 66-part1：个人中心统计卡片最高峰值速度展示已落地（见 ADR-279：Gateway get_summary() 新增 max_peak_speed、Bridge 新增 typingHistoryMaxPeakSpeed 属性、ProfileSnapshot 同步、ProfilePage 下发、ProfileStatsCards 新增第十张卡片最高峰值速度，取整 1 位小数，不是最高速度 maxSpeed）；Phase 66 已收口完成，见 ADR-280；Phase 67-part1：个人中心统计卡片平均正确率展示已落地（见 ADR-281：Gateway get_summary() 新增 average_accuracy、Bridge 新增 typingHistoryAverageAccuracy 属性、ProfileSnapshot 同步、ProfilePage 下发、ProfileStatsCards 新增第十一张卡片平均正确率，数值 1 位小数、单位“%”，不是平均键准）；Phase 67 已收口完成，见 ADR-282；Phase 68-part1：个人中心最近成绩表单场正确率列已落地（见 ADR-283：单场正确率由行内 charNum − wrongNum 派生、下限钳制为 0，数值 1 位小数、单位“%”，与键准列同款百分数量纲、阈值着色；Phase 51/57/58/60/61/62/63/64/65/66/67 收口与整页断言同步演进为十列；Phase 68 已收口完成，见 ADR-284；Phase 69-part1：个人中心趋势图平均峰值速度系列已落地（见 ADR-285：网关趋势四粒度逐周期 avgPeakSpeed——周期内各场 peakSpeed 原值的均值，取整 1 位小数，无有效峰值的周期 0.0，不由字数或总耗时反推，不是场内峰值速度 peakSpeed，+ 指标切换补第十一项平均峰值速度，缺省字数，平均峰值速度轴上限 max(10, ceil(max × 1.15))、刻度一位小数、柱色主色；Phase 52/53/54/55/56/61/62/63/64 收口与 part1 及 Phase 65/66/67/68 收口断言同步演进为十一指标 / 十三键；Phase 69 已收口完成，见 ADR-286；Phase 70-part1：个人中心统计卡片平均峰值速度展示已落地（见 ADR-287：Gateway get_summary() 新增 average_peak_speed、Bridge 新增 typingHistoryAveragePeakSpeed 属性、ProfileSnapshot 同步、ProfilePage 下发、ProfileStatsCards 新增第十二张卡片平均峰值速度，取整 1 位小数，不是最高峰值速度 max_peak_speed；Phase 50/57/59/60/65/66/67/68/69 收口与 part1 及整页断言同步演进为十一项 / 十二卡）；Phase 70 已收口完成，见 ADR-288；Phase 71-part1：个人中心趋势图平均正确率系列已落地（见 ADR-289：网关趋势四粒度逐周期新增 avgAccuracy——周期内各场正确率原值的均值，取整 1 位小数，无有效正确率的周期 0.0，不由字数或总耗时反推，不是逐周期正确率 accuracy；ProfileTrendChart 指标切换补第十二项平均正确率，缺省字数，平均正确率轴上限 min(100, max(5, ceil(max × 1.15)))、刻度一位小数、柱色主色；范围切换与横轴标签与无数据占位均不动；Bridge / 快照 / 页面零改动；Phase 52/53/54/55/56/61/62/63/64/69 收口与 part1 及 Phase 65/66/67/68/70 收口断言同步演进为十二指标 / 十四键）；Phase 71 已收口完成，见 ADR-290；Phase 72-part1：个人中心趋势图总击键数系列已落地（见 ADR-291：网关趋势四粒度逐周期新增 keyStrokes——周期内各场 keyStroke 原值的和，int，无有效击键的周期 0，不由字数或平均速度反推，不是逐周期字数 chars；ProfileTrendChart 指标切换补第十三项总击键数，缺省字数，总击键数轴上限 max(5, ceil(max × 1.15))、刻度取整、柱色主色；范围切换与横轴标签与无数据占位均不动；Bridge / 快照 / 页面零改动；Phase 52/53/54/55/56/61/62/63/64/69/71 收口与 part1 及 Phase 65/66/67/68/70 收口断言同步演进为十三指标 / 十五键）；Phase 72 已收口完成，见 ADR-292；Phase 73-part1：个人中心趋势图总修正次数系列已落地（见 ADR-293：网关趋势四粒度逐周期新增 corrections——周期内各场 correctionCount 原值的和，int，无有效修正的周期 0，不由字数、总击键数或平均速度反推，不是逐周期总击键数 keyStrokes；ProfileTrendChart 指标切换补第十四项总修正次数，缺省字数，总修正次数轴上限 max(5, ceil(max × 1.15))、刻度取整、柱色主色；范围切换与横轴标签与无数据占位均不动；Bridge / 快照 / 页面零改动；Phase 52/53/54/55/56/61/62/63/64/69/71/72 收口与 part1 及 Phase 65/66/67/68/70 收口断言同步演进为十四指标 / 十六键）；Phase 73 已收口完成，见 ADR-294；Phase 74-part1：个人中心趋势图总退格次数系列已落地（见 ADR-295：网关趋势四粒度逐周期新增 backspaces——周期内各场 backspaceCount 原值的和，int，无有效退格的周期 0，不由字数、总击键数、总修正次数或平均速度反推，不是逐周期总修正次数 corrections；ProfileTrendChart 指标切换补第十五项总退格次数，缺省字数，总退格次数轴上限 max(5, ceil(max × 1.15))、刻度取整、柱色主色；范围切换与横轴标签与无数据占位均不动；Bridge / 快照 / 页面零改动；Phase 52/53/54/55/56/61/62/63/64/69/71/72/73 收口与 part1 及 Phase 65/66/67/68/70 收口断言同步演进为十五指标 / 十七键）；Phase 74 已收口完成，见 ADR-296；Phase 75-part1：个人中心趋势图总标顶次数系列已落地（见 ADR-297：网关趋势四粒度逐周期新增 biaoDings——周期内各场 biaoDingCount 原值的和，int，无有效标顶的周期 0，不由字数、总击键数、总修正次数、总退格次数或平均速度反推，不是逐周期总退格次数 backspaces；ProfileTrendChart 指标切换补第十六项总标顶次数，缺省字数，总标顶次数轴上限 max(5, ceil(max × 1.15))、刻度取整、柱色主色；范围切换与横轴标签与无数据占位均不动；Bridge / 快照 / 页面零改动；Phase 52/53/54/55/56/61/62/63/64/69/71/72/73/74 收口与 part1 及 Phase 65/66/67/68/70 收口断言同步演进为十六指标 / 十八键）；Phase 75 已收口完成，见 ADR-298；Phase 76-part1：个人中心趋势图平均码长系列已落地（见 ADR-299：网关趋势四粒度逐周期新增 avgCodeLength——周期内各场 codeLength 原值的均值，取整 2 位小数，无有效码长的周期 0.0，不由字数或总击键数反推，不是逐周期总击键数 keyStrokes；ProfileTrendChart 指标切换补第十七项平均码长，缺省字数，平均码长轴上限 max(5, ceil(max × 1.15))、刻度两位小数、柱色主色；范围切换与横轴标签与无数据占位均不动；Bridge / 快照 / 页面零改动；Phase 52/53/54/55/56/61/62/63/64/69/71/72/73/74/75 收口与 part1 及 Phase 65/66/67/68/70 收口断言同步演进为十七指标 / 十九键）；Phase 76 已收口完成，见 ADR-300；Phase 77-part1：个人中心趋势图平均打词率系列已落地（见 ADR-301：网关趋势四粒度逐周期新增 avgWordTypingRate——周期内各场 wordTypingRate 原值的均值，取整 1 位小数，无有效打词率的周期 0.0，不由字数、总击键数或平均码长反推，不是逐周期平均码长 avgCodeLength；ProfileTrendChart 指标切换补第十八项平均打词率，缺省字数，平均打词率轴上限 min(100, max(5, ceil(max × 1.15)))、刻度一位小数、柱色主色；范围切换与横轴标签与无数据占位均不动；Bridge / 快照 / 页面零改动；Phase 52/53/54/55/56/61/62/63/64/69/71/72/73/74/75/76 收口与 part1 及 Phase 65/66/67/68/70 收口断言同步演进为十八指标 / 二十键）；Phase 77 已收口完成，见 ADR-302；Phase 78-part1：个人中心趋势图峰值码长系列已落地（见 ADR-303：网关趋势四粒度逐周期新增 peakCodeLength——周期内各场 peakCodeLength 原值的最小值，取整 2 位小数，无有效峰值的周期 0.0，不由字数、总击键数或平均码长反推，不是逐周期平均码长 avgCodeLength；ProfileTrendChart 指标切换补第十九项峰值码长，缺省字数，峰值码长轴上限 max(5, ceil(max × 1.15))、刻度两位小数、柱色主色；范围切换与横轴标签与无数据占位均不动；Bridge / 快照 / 页面零改动；Phase 52/53/54/55/56/61/62/63/64/69/71/72/73/74/75/76/77 收口与 part1 及 Phase 65/66/67/68/70 收口断言同步演进为十九指标 / 二十一键）；Phase 78 已收口完成，见 ADR-304；Phase 79-part1：个人中心趋势图平均峰值码长系列已落地（见 ADR-305：网关趋势四粒度逐周期新增 avgPeakCodeLength——周期内各场 peakCodeLength 原值的均值，取整 2 位小数，无有效峰值的周期 0.0，不由字数、总击键数或平均码长反推，不是逐周期峰值码长 peakCodeLength；ProfileTrendChart 指标切换补第二十项平均峰值码长，缺省字数，平均峰值码长轴上限 max(5, ceil(max × 1.15))、刻度两位小数、柱色主色；范围切换与横轴标签与无数据占位均不动；Bridge / 快照 / 页面零改动；Phase 52/53/54/55/56/61/62/63/64/69/71/72/73/74/75/76/77/78 收口与 part1 及 Phase 65/66/67/68/70 收口断言同步演进为二十指标 / 二十二键）；Phase 79 已收口完成，见 ADR-306；Phase 80-part1：个人中心趋势图峰值击键系列已落地（见 ADR-307：网关趋势四粒度逐周期新增 peakKeyStroke——周期内各场 peakKeyStroke 原值的最大值，取整 1 位小数，无有效峰值的周期 0.0，不由字数、总击键数或平均速度反推，不是逐周期峰值速度 peakSpeed，也不是逐周期总击键数 keyStrokes；ProfileTrendChart 指标切换补第二十一项峰值击键，缺省字数，峰值击键轴上限 max(10, ceil(max × 1.15))、刻度一位小数、柱色主色；范围切换与横轴标签与无数据占位均不动；Bridge / 快照 / 页面零改动；Phase 52/53/54/55/56/61/62/63/64/69/71/72/73/74/75/76/77/78/79 收口与 part1 及 Phase 65/66/67/68/70 收口断言同步演进为二十一指标 / 二十三键）；Phase 80 已收口完成，见 ADR-308；Phase 81-part1：个人中心趋势图平均峰值击键系列已落地（见 ADR-309：网关趋势四粒度逐周期新增 avgPeakKeyStroke——周期内各场 peakKeyStroke 原值的均值，取整 1 位小数，无有效峰值的周期 0.0，不由字数、总击键数或平均速度反推，不是逐周期峰值击键 peakKeyStroke，也不是逐周期总击键数 keyStrokes；ProfileTrendChart 指标切换补第二十二项平均峰值击键，缺省字数，平均峰值击键轴上限 max(10, ceil(max × 1.15))、刻度一位小数、柱色主色；范围切换与横轴标签与无数据占位均不动；Bridge / 快照 / 页面零改动；Phase 52/53/54/55/56/61/62/63/64/69/71/72/73/74/75/76/77/78/79/80 收口与 part1 及 Phase 65/66/67/68/70 收口断言同步演进为二十二指标 / 二十四键）；Phase 81 已收口完成，见 ADR-310；Phase 82-part1：个人中心趋势图平均击键系列已落地（见 ADR-311：网关趋势四粒度逐周期新增 avgKeyStroke——周期内各场 keyStroke 原值的均值，取整 1 位小数，无有效击键速率的周期 0.0，不由字数、总击键数或平均速度反推，不是逐周期总击键数 keyStrokes，也不是逐周期峰值击键 peakKeyStroke，也不是逐周期平均峰值击键 avgPeakKeyStroke；ProfileTrendChart 指标切换补第二十三项平均击键，缺省字数，平均击键轴上限 max(10, ceil(max × 1.15))、刻度一位小数、柱色主色；范围切换与横轴标签与无数据占位均不动；Bridge / 快照 / 页面零改动；Phase 52/53/54/55/56/61/62/63/64/69/71/72/73/74/75/76/77/78/79/80/81 收口与 part1 及 Phase 65/66/67/68/70 收口断言同步演进为二十三指标 / 二十五键）；Phase 82 已收口完成，见 ADR-312；Phase 83-part1：峰值码长注册表 label 正名已落地（见 ADR-313：peakCodeLength 的 label 由“最长码长”正名为“最短码长”，单场峰值码长是会话内逐次提交 codeLength 的最小值，键名 / 取值 / 精度 / 键顺序 / 成绩文本 / 趋势图指标名均不动）；Phase 83 已收口完成，见 ADR-314；Phase 84-part1：个人中心趋势图平均有效速度系列已落地（见 ADR-315：网关趋势四粒度逐周期新增 avgEffectiveSpeed——周期内各场有效速度派生值（单场 speed × 单场正确率 / 100，正确率同 Phase 71 派生口径）的均值，取整 1 位小数，无有效场的周期 0.0，不由字数、总耗时或平均速度反推，不是逐周期速度 speed、平均正确率 avgAccuracy 或周期速度 × 周期正确率 / 100；历史记录不落库 effectiveSpeed，网关内由 speed 与 charNum / wrongNum 派生；ProfileTrendChart 指标切换补第二十四项平均有效速度，缺省字数，平均有效速度轴上限 max(10, ceil(max × 1.15))、刻度一位小数、柱色主色；范围切换与横轴标签与无数据占位均不动；Bridge / 快照 / 页面零改动；Phase 52/53/54/55/56/61/62/63/64/69/71/72/73/74/75/76/77/78/79/80/81/82 收口与 part1 及 Phase 65/66/67/68/70/83 收口断言同步演进为二十四指标 / 二十六键；get_trend docstring 顺手补全平均击键与平均有效速度两项）；Phase 84 已收口完成，见 ADR-316；Phase 85-part1：个人中心趋势图峰值有效速度系列已落地（见 ADR-317：网关趋势四粒度逐周期新增 peakEffectiveSpeed——周期内各场有效速度派生值（单场 speed × 单场正确率 / 100，正确率同 Phase 71 派生口径）的最大值，取整 1 位小数，无有效场的周期 0.0，不由字数、总耗时或平均速度反推，不是逐周期速度 speed、平均有效速度 avgEffectiveSpeed 或最高速度 maxSpeed；历史记录不落库 effectiveSpeed，网关内由 speed 与 charNum / wrongNum 派生，复用 Phase 84 已收集的各粒度 effective_speeds 列表；ProfileTrendChart 指标切换补第二十五项峰值有效速度，缺省字数，峰值有效速度轴上限 max(10, ceil(max × 1.15))、刻度一位小数、柱色主色；范围切换与横轴标签与无数据占位均不动；Bridge / 快照 / 页面零改动；Phase 52/53/54/55/56/61/62/63/64/69/71/72/73/74/75/76/77/78/79/80/81/82 收口与 part1 及 Phase 65/66/67/68/70/83/84 收口断言同步演进为二十五指标 / 二十七键；get_trend docstring 顺手补全峰值有效速度一项）；Phase 85 已收口完成，见 ADR-318；Phase 86-part1：个人中心趋势图峰值正确率系列已落地（见 ADR-319：网关趋势四粒度逐周期新增 peakAccuracy——周期内各场正确率派生值的最大值，取整 1 位小数，无有效场的周期 0.0，不由字数、总耗时或平均速度反推，不是逐周期正确率 accuracy、平均正确率 avgAccuracy 或周期正确率与周期速度的乘积；历史记录不落库单场正确率，网关内由 charNum / wrongNum 派生，复用 Phase 71 已收集的各粒度 accuracies 列表；ProfileTrendChart 指标切换补第二十六项峰值正确率，缺省字数，峰值正确率轴上限 min(100, max(5, ceil(max × 1.15)))、刻度一位小数、柱色主色；范围切换与横轴标签与无数据占位均不动；Bridge / 快照 / 页面零改动；Phase 52/53/54/55/56/61/62/63/64/69/71/72/73/74/75/76/77/78/79/80/81/82 收口与 part1 及 Phase 65/66/67/68/70/83/84/85 收口断言同步演进为二十六指标 / 二十八键；get_trend docstring 顺手补全峰值正确率一项）；Phase 86 已收口完成，见 ADR-320；Phase 87-part1：个人中心趋势图峰值打词率系列已落地（见 ADR-321：网关趋势四粒度逐周期新增 peakWordTypingRate——周期内各场 wordTypingRate 原值的最大值，取整 1 位小数，无有效打词率的周期 0.0，不由字数、总击键数或平均速度反推，不是逐周期平均打词率 avgWordTypingRate；单场 wordTypingRate 由历史记录直接落库，复用 Phase 77 已收集的各粒度 word_typing_rates 列表；ProfileTrendChart 指标切换补第二十七项峰值打词率，缺省字数，峰值打词率轴上限 min(100, max(5, ceil(max × 1.15)))、刻度一位小数、柱色主色；范围切换与横轴标签与无数据占位均不动；Bridge / 快照 / 页面零改动；Phase 52/53/54/55/56/61/62/63/64/69/71/72/73/74/75/76/77/78/79/80/81/82 收口与 part1 及 Phase 65/66/67/68/70/83/84/85/86 收口断言同步演进为二十七指标 / 二十九键；get_trend docstring 顺手补全峰值打词率一项）；Phase 87 已收口完成，见 ADR-322；Phase 88-part1：个人中心趋势图峰值键准系列已落地（见 ADR-323：网关趋势四粒度逐周期新增 peakKeyAccuracy——周期内各场 keyAccuracy 原值的最大值，取整 1 位小数，无有效键准的周期 0.0，不由字数或正确率反推，不是逐周期平均键准 keyAccuracy；单场 keyAccuracy 由历史记录直接落库，复用 Phase 63 已收集的各粒度 key_accuracies 列表；ProfileTrendChart 指标切换补第二十八项峰值键准，缺省字数，峰值键准轴上限 min(100, max(5, ceil(max × 1.15)))、刻度一位小数、柱色主色；范围切换与横轴标签与无数据占位均不动；Bridge / 快照 / 页面零改动；Phase 52/53/54/55/56/61/62/63/64/69/71/72/73/74/75/76/77/78/79/80/81/82 收口与 part1 及 Phase 65/66/67/68/70/83/84/85/86/87 收口断言同步演进为二十八指标 / 三十键；get_trend docstring 顺手补全峰值键准一项）；Phase 88 已收口完成，见 ADR-324；Phase 89-part1：个人中心趋势图平均错误字数系列已落地（见 ADR-325：网关趋势四粒度逐周期新增 avgErrorChars——周期内各场 wrongNum 原值的均值，取整 1 位小数，无有效场的周期 0.0，不由字数或总错误字数反推，不是逐周期错误字 errorChars；单场 wrongNum 由历史记录直接落库，新增各粒度 error_counts 收集列表；ProfileTrendChart 指标切换补第二十九项平均错字，缺省字数，平均错字轴上限 max(5, ceil(max × 1.15))、刻度一位小数、柱色主色；范围切换与横轴标签与无数据占位均不动；Bridge / 快照 / 页面零改动；Phase 52/53/54/55/56/61/62/63/64/69/71/72/73/74/75/76/77/78/79/80/81/82 收口与 part1 及 Phase 65/66/67/68/70/83/84/85/86/87/88 收口断言同步演进为二十九指标 / 三十一键；get_trend docstring 顺手补全平均错误字数一项）；Phase 89 已收口完成，见 ADR-326；Phase 90-part1：个人中心趋势图峰值错误字数系列已落地（见 ADR-327：网关趋势四粒度逐周期新增 peakErrorChars——周期内各场 wrongNum 原值的最大值，取整 1 位小数，无有效场的周期 0.0，不由字数、总错误字数或平均错误字数反推，不是逐周期错误字 errorChars 或平均错误字数 avgErrorChars；单场 wrongNum 由历史记录直接落库，复用 Phase 89 已收集的各粒度 error_counts 列表，不新增收集、不新增 _safe_int 调用点；ProfileTrendChart 指标切换补第三十项峰值错字，缺省字数，峰值错字轴上限 max(5, ceil(max × 1.15))、刻度一位小数、柱色主色；范围切换与横轴标签与无数据占位均不动；Bridge / 快照 / 页面零改动；Phase 52/53/54/55/56/61/62/63/64/69/71/72/73/74/75/76/77/78/79/80/81/82 收口与 part1 及 Phase 65/66/67/68/70/83/84/85/86/87/88/89 收口断言同步演进为三十指标 / 三十二键；get_trend docstring 顺手补全峰值错误字数一项）；Phase 90 已收口完成，见 ADR-328；Phase 91-part1：个人中心趋势图平均修正次数系列已落地（见 ADR-329：网关趋势四粒度逐周期新增 avgCorrections——周期内各场 correctionCount 原值的均值，取整 1 位小数，无有效场的周期 0.0，不由字数、总击键数或总修正次数反推，不是逐周期总修正次数 corrections；单场 correctionCount 由历史记录直接落库，新增各粒度 correction_counts 收集列表（缺失 / 非法 / 负值由 _safe_int 钳制为 0 计入分母，与总量 corrections 的 isinstance ≥ 0 守卫不同，见 ADR-329）；ProfileTrendChart 指标切换补第三十一项平均修正，缺省字数，平均修正轴上限 max(5, ceil(max × 1.15))、刻度一位小数、柱色主色；范围切换与横轴标签与无数据占位均不动；Bridge / 快照 / 页面零改动；Phase 52/53/54/55/56/61/62/63/64/69/71/72/73/74/75/76/77/78/79/80/81/82 收口与 part1 及 Phase 65/66/67/68/70/83/84/85/86/87/88/89/90 收口断言同步演进为三十一指标 / 三十三键；get_trend docstring 顺手补全平均修正次数一项）；Phase 91 已收口完成，见 ADR-330；Phase 92-part1：个人中心趋势图峰值修正次数系列已落地（见 ADR-331：网关趋势四粒度逐周期新增 peakCorrections——周期内各场 correctionCount 原值的最大值，取整 1 位小数，无有效场的周期 0.0，不由字数、总击键数、总修正次数或平均修正次数反推，不是逐周期总修正次数 corrections 或平均修正次数 avgCorrections；单场 correctionCount 由历史记录直接落库，复用 Phase 91 已收集的各粒度 correction_counts 列表，不新增收集、不新增 _safe_int 调用点；ProfileTrendChart 指标切换补第三十二项峰值修正，缺省字数，峰值修正轴上限 max(5, ceil(max × 1.15))、刻度一位小数、柱色主色；范围切换与横轴标签与无数据占位均不动；Bridge / 快照 / 页面零改动；Phase 52/53/54/55/56/61/62/63/64/69/71/72/73/74/75/76/77/78/79/80/81/82 收口与 part1 及 Phase 65/66/67/68/70/83/84/85/86/87/88/89/90/91 收口断言同步演进为三十二指标 / 三十四键；get_trend docstring 顺手补全峰值修正次数一项）；Phase 92 已收口完成，见 ADR-332；Phase 93-part1：个人中心趋势图平均退格次数系列已落地（见 ADR-333：网关趋势四粒度逐周期新增 avgBackspaces——周期内各场 backspaceCount 原值的均值，取整 1 位小数，无有效场的周期 0.0，不由字数、总击键数、总修正次数或总退格次数反推，不是逐周期总退格次数 backspaces 或平均修正次数 avgCorrections；单场 backspaceCount 由历史记录直接落库，新增各粒度 backspace_counts 收集列表（缺失 / 非法 / 负值由 _safe_int 钳制为 0 计入分母，与总量 backspaces 的 isinstance ≥ 0 守卫不同，见 ADR-333）；ProfileTrendChart 指标切换补第三十三项平均退格，缺省字数，平均退格轴上限 max(5, ceil(max × 1.15))、刻度一位小数、柱色主色；范围切换与横轴标签与无数据占位均不动；Bridge / 快照 / 页面零改动；Phase 52/53/54/55/56/61/62/63/64/69/71/72/73/74/75/76/77/78/79/80/81/82 收口与 part1 及 Phase 65/66/67/68/70/83/84/85/86/87/88/89/90/91/92 收口断言同步演进为三十三指标 / 三十五键；get_trend docstring 顺手补全平均退格次数一项）；Phase 93 已收口完成，见 ADR-334；Phase 94-part1：个人中心趋势图峰值退格次数系列已落地（见 ADR-335：网关趋势四粒度逐周期新增 peakBackspaces——周期内各场 backspaceCount 原值的最大值，取整 1 位小数，无有效场的周期 0.0，不由字数、总击键数、总修正次数、总退格次数或平均退格次数反推，不是逐周期总退格次数 backspaces 或平均退格次数 avgBackspaces；单场 backspaceCount 由历史记录直接落库，复用 Phase 93 已收集的各粒度 backspace_counts 列表，不新增收集、不新增 _safe_int 调用点；ProfileTrendChart 指标切换补第三十四项峰值退格，缺省字数，峰值退格轴上限 max(5, ceil(max × 1.15))、刻度一位小数、柱色主色；范围切换与横轴标签与无数据占位均不动；Bridge / 快照 / 页面零改动；Phase 52/53/54/55/56/61/62/63/64/69/71/72/73/74/75/76/77/78/79/80/81/82 收口与 part1 及 Phase 65/66/67/68/70/83/84/85/86/87/88/89/90/91/92/93 收口断言同步演进为三十四指标 / 三十六键；get_trend docstring 顺手补全峰值退格次数一项）；Phase 94 已收口完成，见 ADR-336；Phase 95-part1：个人中心趋势图平均标顶次数系列已落地（见 ADR-337：网关趋势四粒度逐周期新增 avgBiaoDings——周期内各场 biaoDingCount 原值的均值，取整 1 位小数，无有效场的周期 0.0，不由字数、总击键数、总修正次数、总退格次数或总标顶次数反推，不是逐周期总标顶次数 biaoDings 或平均修正次数 avgCorrections；单场 biaoDingCount 由历史记录直接落库，新增各粒度 biao_ding_counts 收集列表（缺失 / 非法 / 负值由 _safe_int 钳制为 0 计入分母，与总量 biaoDings 的 isinstance ≥ 0 守卫不同，见 ADR-337）；ProfileTrendChart 指标切换补第三十五项平均标顶，缺省字数，平均标顶轴上限 max(5, ceil(max × 1.15))、刻度一位小数、柱色主色；范围切换与横轴标签与无数据占位均不动；Bridge / 快照 / 页面零改动；Phase 52/53/54/55/56/61/62/63/64/69/71/72/73/74/75/76/77/78/79/80/81/82 收口与 part1 及 Phase 65/66/67/68/70/83/84/85/86/87/88/89/90/91/92/93/94 收口断言同步演进为三十五指标 / 三十七键；get_trend docstring 顺手补全平均标顶次数一项）；Phase 96-part1：个人中心趋势图峰值标顶次数系列已落地（见 ADR-339：网关趋势四粒度逐周期新增 peakBiaoDings——周期内各场 biaoDingCount 原值的最大值，取整 1 位小数，无有效场的周期 0.0，不由字数、总击键数、总修正次数、总标顶次数或平均标顶次数反推，不是逐周期总标顶次数 biaoDings 或平均标顶次数 avgBiaoDings；单场 biaoDingCount 由历史记录直接落库，复用 Phase 95 已收集的各粒度 biao_ding_counts 列表（缺失 / 非法 / 负值由 _safe_int 钳制为 0 计入峰值，与总量 biaoDings 的 isinstance ≥ 0 守卫不同，见 ADR-339），新增 _max_biao_dings 辅助函数；ProfileTrendChart 指标切换补第三十六项峰值标顶，缺省字数，峰值标顶轴上限 max(5, ceil(max × 1.15))、刻度一位小数、柱色主色；范围切换与横轴标签与无数据占位均不动；Bridge / 快照 / 页面零改动；Phase 52/53/54/55/56/61/62/63/64/69/71/72/73/74/75/76/77/78/79/80/81/82 收口与 part1 及 Phase 65/66/67/68/70/83/84/85/86/87/88/89/90/91/92/93/94/95 收口断言同步演进为三十六指标 / 三十八键；get_trend docstring 顺手补全峰值标顶次数一项）；Phase 97-part1：个人中心趋势图平均耗时系列已落地（见 ADR-341：网关趋势四粒度逐周期新增 avgTime——周期内各场 time 原值的均值，取整 1 位小数，无有效场的周期 0.0，不由字数、总击键数、总修正次数、总标顶次数或平均标顶次数反推，不是逐周期总耗时 timeSeconds 或峰值标顶次数 peakBiaoDings；单场 time 由历史记录直接落库，新增各粒度 times 收集列表（缺失 / 非法 / 负值由 _safe_time_seconds 钳制为 0.0 计入均值，与总量 timeSeconds 同款守卫，见 ADR-251），新增 _mean_time 辅助函数；ProfileTrendChart 指标切换补第三十七项平均耗时，缺省字数，平均耗时轴上限 max(5, ceil(max × 1.15))、刻度一位小数、柱色主色；范围切换与横轴标签与无数据占位均不动；Bridge / 快照 / 页面零改动；Phase 52/53/54/55/56/61/62/63/64/69/71/72/73/74/75/76/77/78/79/80/81/82 收口与 part1 及 Phase 65/66/67/68/70/83/84/85/86/87/88/89/90/91/92/93/94/95/96 收口断言同步演进为三十七指标 / 三十九键；get_trend docstring 顺手补全平均耗时一项）；Phase 97 已收口完成，见 ADR-342；Phase 98-part1：个人中心趋势图峰值耗时系列已落地（见 ADR-343：网关趋势四粒度逐周期新增 peakTime——周期内各场 time 原值的最大值，取整 1 位小数，无有效场的周期 0.0，不由字数、总击键数、总修正次数、总退格次数、总标顶次数或平均标顶次数反推，不是逐周期总耗时 timeSeconds 或平均耗时 avgTime；单场 time 由历史记录直接落库，复用 Phase 97 已收集的各粒度 times 列表（缺失 / 非法 / 负值由 _safe_time_seconds 钳制为 0.0 计入峰值，与总量 timeSeconds 的守卫相同，见 ADR-251），新增 _max_time 辅助函数；ProfileTrendChart 指标切换补第三十八项峰值耗时，缺省字数，峰值耗时轴上限 max(5, ceil(max × 1.15))、刻度一位小数、柱色主色；范围切换与横轴标签与无数据占位均不动；Bridge / 快照 / 页面零改动；Phase 52/53/54/55/56/61/62/63/64/69/71/72/73/74/75/76/77/78/79/80/81/82 收口与 part1 及 Phase 65/66/67/68/70/83/84/85/86/87/88/89/90/91/92/93/94/95/96/97 收口断言同步演进为三十八指标 / 四十键；get_trend docstring 顺手补全峰值耗时一项）；Phase 99-part1：个人中心趋势图平均字数系列已落地（见 ADR-345：网关趋势四粒度逐周期新增 avgChars——周期内各场 charNum 原值的均值，取整 1 位小数，无有效场的周期 0.0，不由总耗时、总击键数、总修正次数、总退格次数、总标顶次数或平均耗时反推，不是逐周期字数 chars 或平均耗时 avgTime；单场 charNum 由历史记录直接落库，新增各粒度 char_counts 收集列表（缺失 / 非法 / 负值由 _safe_int 钳制为 0 计入均值，与总量 chars 的守卫相同，见 ADR-253），新增 _mean_chars 辅助函数；ProfileTrendChart 指标切换补第三十九项平均字数，缺省字数，平均字数轴上限 max(5, ceil(max × 1.15))、刻度一位小数、柱色主色；范围切换与横轴标签与无数据占位均不动；Bridge / 快照 / 页面零改动；Phase 52/53/54/55/56/61/62/63/64/69/71/72/73/74/75/76/77/78/79/80/81/82 收口与 part1 及 Phase 65/66/67/68/70/83/84/85/86/87/88/89/90/91/92/93/94/95/96/97/98 收口断言同步演进为三十九指标 / 四十一键；get_trend docstring 顺手补全平均字数一项）；Phase 100-part1：个人中心趋势图峰值字数系列已落地（见 ADR-347：网关趋势四粒度逐周期新增 peakChars——周期内各场 charNum 原值的最大值，取整 1 位小数，无有效场的周期 0.0，不由字数、总字数或平均字数反推，不是逐周期字数 chars 或平均字数 avgChars；单场 charNum 由历史记录直接落库，复用 Phase 99 已收集的各粒度 char_counts 列表（缺失 / 非法 / 负值由 _safe_int 钳制为 0 计入峰值，与总量 chars 的守卫相同，见 ADR-253），新增 _max_chars 辅助函数；ProfileTrendChart 指标切换补第四十项峰值字数，缺省字数，峰值字数轴上限 max(5, ceil(max × 1.15))、刻度一位小数、柱色主色；范围切换与横轴标签与无数据占位均不动；Bridge / 快照 / 页面零改动；Phase 52/53/54/55/56/61/62/63/64/69/71/72/73/74/75/76/77/78/79/80/81/82 收口与 part1 及 Phase 65/66/67/68/70/83/84/85/86/87/88/89/90/91/92/93/94/95/96/97/98/99 收口断言同步演进为四十指标 / 四十二键；get_trend docstring 顺手补全峰值字数一项）；Phase 101-part1：个人中心趋势图平均正确字数系列已落地（见 ADR-349：网关趋势四粒度逐周期新增 avgCorrectChars——周期内各场正确字数原值的均值，取整 1 位小数，无有效场的周期 0.0，不由总耗时、总击键数、总修正次数、总退格次数、总标顶次数或平均耗时反推，不是逐周期正确字数 correctChars 或平均字数 avgChars；单场正确字数 = max(charNum - wrongNum, 0)，与总量 correctChars 同款派生口径，见 ADR-257，新增各粒度 correct_char_counts 收集列表，新增 _mean_correct_chars 辅助函数；均值 × 场次恒等于单场正确字数之和，但不恒等于周期总量 correctChars（周期总量在周期级钳制一次，均值在单场级钳制后求均，脏数据下两者可以不同，见 ADR-349 钳制测试）；ProfileTrendChart 指标切换补第四十一项平均正确字数，缺省字数，平均正确字数轴上限 max(5, ceil(max × 1.15))、刻度一位小数、柱色主色；范围切换与横轴标签与无数据占位均不动；Bridge / 快照 / 页面零改动；Phase 52/53/54/55/56/61/62/63/64/69/71/72/73/74/75/76/77/78/79/80/81/82 收口与 part1 及 Phase 65/66/67/68/70/83/84/85/86/87/88/89/90/91/92/93/94/95/96/97/98/99/100 收口断言同步演进为四十一指标 / 四十三键；get_trend docstring 顺手补全平均正确字数一项）；Phase 102-part1：个人中心趋势图峰值正确字数系列已落地（见 ADR-351：网关趋势四粒度逐周期新增 peakCorrectChars——周期内各场正确字数原值的最大值，取整 1 位小数，无有效场的周期 0.0，不由总耗时、总击键数、总修正次数、总退格次数、总标顶次数或平均耗时反推，不是逐周期正确字数 correctChars 或平均正确字数 avgCorrectChars；单场正确字数 = max(charNum - wrongNum, 0)，与总量 correctChars 同款派生口径，见 ADR-257，复用 Phase 101 已收集的各粒度 correct_char_counts 列表，不新增收集、不新增 _safe_int 调用点，新增 _max_correct_chars 辅助函数；峰值恒 ≥ 均值、恒 ≤ 周期字数总量，脏数据下峰值可以大于周期总量 correctChars（周期总量在周期级钳制一次，峰值在单场级钳制后取最大，见 ADR-351 钳制测试）；ProfileTrendChart 指标切换补第四十二项峰值正确字数，缺省字数，峰值正确字数轴上限 max(5, ceil(max × 1.15))、刻度一位小数、柱色主色；范围切换与横轴标签与无数据占位均不动；Bridge / 快照 / 页面零改动；Phase 52/53/54/55/56/61/62/63/64/69/71/72/73/74/75/76/77/78/79/80/81/82 收口与 part1 及 Phase 65/66/67/68/70/83/84/85/86/87/88/89/90/91/92/93/94/95/96/97/98/99/100/101 收口断言同步演进为四十二指标 / 四十四键；get_trend docstring 顺手补全峰值正确字数一项）；Phase 103-part1：个人中心趋势图平均单场击键总数系列已落地（见 ADR-353：指标注册表“键数”指标 history_key 由 None 改为 keyStrokeCount（补单场击键总数落库缺口）+ _normalize_record 白名单补 keyStrokeCount；网关趋势四粒度逐周期新增 avgKeyStrokeCount——周期内各场击键总数原值的均值，取整 1 位小数，无有效场的周期 0.0，不由总耗时、总击键数、总修正次数、总退格次数、总标顶次数或平均耗时反推，不是逐周期总击键数 keyStrokes 或平均击键 avgKeyStroke；单场击键总数由历史记录 keyStrokeCount 原值直读，与总量 keyStrokes 同款来源，见 ADR-325，新增 _mean_key_stroke_count 辅助函数；缺失 / 非法 / 负值由 _safe_int 钳制为 0 计入均值，与平均修正次数同款守卫，见 ADR-329，旧记录缺键归一为 0 会拉低新旧混合周期均值；ProfileTrendChart 指标切换补第四十三项平均击键总数，缺省字数，平均击键总数轴上限 max(5, ceil(max × 1.15))、刻度一位小数、柱色主色；范围切换与横轴标签与无数据占位均不动；Bridge / 快照 / 页面零改动；Phase 52/53/54/55/56/61/62/63/64/69/71/72/73/74/75/76/77/78/79/80/81/82 收口与 part1 及 Phase 65/66/67/68/70/83/84/85/86/87/88/89/90/91/92/93/94/95/96/97/98/99/100/101/102 收口断言同步演进为四十三指标 / 四十五键；get_trend docstring 顺手补全平均击键总数一项）；Phase 104-part1：个人中心趋势图峰值单场击键总数系列已落地（见 ADR-355：网关趋势四粒度逐周期新增 peakKeyStrokeCount——周期内各场击键总数原值的最大值，取整 1 位小数，无有效场的周期 0.0，不由总耗时、总击键数、总修正次数、总退格次数、总标顶次数或平均耗时反推，不是逐周期总击键数 keyStrokes、平均击键 avgKeyStroke 或平均击键总数 avgKeyStrokeCount；单场击键总数由历史记录 keyStrokeCount 原值直读，复用 Phase 103 已收集的各粒度 key_stroke_counts 列表，不新增收集、不新增 _safe_int 调用点，新增 _max_key_stroke_count 辅助函数；峰值恒 ≥ 均值、恒 ≤ 单场击键总数之和；缺失 / 非法 / 负值由 _safe_int 钳制为 0 计入峰值，与总量 chars 同款守卫，见 ADR-253，钳制后 0.0 不影响最大值；ProfileTrendChart 指标切换补第四十四项峰值击键总数，缺省字数，峰值击键总数轴上限 max(5, ceil(max × 1.15))、刻度一位小数、柱色主色；范围切换与横轴标签与无数据占位均不动；Bridge / 快照 / 页面零改动；Phase 52/53/54/55/56/61/62/63/64/69/71/72/73/74/75/76/77/78/79/80/81/82 收口与 part1 及 Phase 65/66/67/68/70/83/84/85/86/87/88/89/90/91/92/93/94/95/96/97/98/99/100/101/102/103 收口断言同步演进为四十四指标 / 四十六键；get_trend docstring 顺手补全峰值击键总数一项）；Phase 105-part1：个人中心趋势图总击键总数系列已落地（见 ADR-357：网关趋势四粒度逐周期新增 totalKeyStrokeCount——周期内各场击键总数原值之和，取整 1 位小数，无有效场的周期 0.0，不由总耗时、总击键数、总修正次数、总退格次数、总标顶次数或平均耗时反推，不是逐周期总击键数 keyStrokes、平均击键 avgKeyStroke、平均击键总数 avgKeyStrokeCount 或峰值击键总数 peakKeyStrokeCount；单场击键总数由历史记录 keyStrokeCount 原值直读，复用 Phase 103 已收集的各粒度 key_stroke_counts 列表，不新增收集、不新增 _safe_int 调用点，新增 _total_key_stroke_count 辅助函数；总量恒 = 平均击键总数 × 场次（取整 1 位小数后至多差 0.05 × 场次）、恒 ≥ 峰值击键总数；缺失 / 非法 / 负值由 _safe_int 钳制为 0 计入总量，与总量 chars 同款守卫，见 ADR-253；ProfileTrendChart 指标切换补第四十五项总击键总数，缺省字数，总击键总数轴上限 max(5, ceil(max × 1.15))、刻度一位小数、柱色主色；范围切换与横轴标签与无数据占位均不动；Bridge / 快照 / 页面零改动；Phase 52/53/54/55/56/61/62/63/64/69/71/72/73/74/75/76/77/78/79/80/81/82 收口与 part1 及 Phase 65/66/67/68/70/83/84/85/86/87/88/89/90/91/92/93/94/95/96/97/98/99/100/101/102/103/104 收口断言同步演进为四十五指标 / 四十七键；get_trend docstring 顺手补全总击键总数一项）；Phase 101-part1 已落地，见 ADR-349；Phase 101 已收口完成，见 ADR-350；Phase 102-part1 已落地，见 ADR-351；Phase 102 已收口完成，见 ADR-352；Phase 103-part1 已落地，见 ADR-353；Phase 103 已收口完成，见 ADR-354；Phase 104-part1 已落地，见 ADR-355；Phase 104 已收口完成，见 ADR-356；Phase 105-part1 已落地，见 ADR-357；Phase 105 已收口完成，见 ADR-358；Phase 106-part1 已落地，见 ADR-359；Phase 106 已收口完成，见 ADR-360；Phase 107-part1 已落地，见 ADR-361；Phase 107 已收口完成，见 ADR-362；Phase 108-part1 已落地，见 ADR-363；Phase 109-part1 已落地，见 ADR-365；Phase 108 已收口完成，见 ADR-364；Phase 109 已收口完成，见 ADR-366；Phase 110-part1 已落地，见 ADR-367；Phase 110 已收口完成，见 ADR-368；Phase 111-part1 已落地，见 ADR-369；Phase 111 已收口完成，见 ADR-370；Phase 112-part1 已落地，见 ADR-371；Phase 112 已收口完成，见 ADR-372；Phase 113-part1 已落地，见 ADR-373；Phase 113 已收口完成，见 ADR-374；Phase 114-part1 已落地，见 ADR-375；Phase 114 已收口完成，见 ADR-376；Phase 115-part1 已落地，见 ADR-377；Phase 115 已收口完成，见 ADR-378；Phase 116-part1 已落地，见 ADR-379；Phase 116 已收口完成，见 ADR-380；Phase 117 已收口完成，见 ADR-382；Phase 118 已收口完成，见 ADR-384；Phase 119-part1 已落地，见 ADR-385；Phase 120-part1 已落地，见 ADR-387；Phase 121-part1 已落地，见 ADR-389；Phase 122-part1 已落地，见 ADR-391；Phase 123-part1 已落地，见 ADR-393；Phase 124-part1 已落地，见 ADR-395；Phase 125-part1 已落地，见 ADR-397；Phase 125 已收口完成，见 ADR-398；Phase 126-part1 已落地，见 ADR-399；Phase 126 已收口完成，见 ADR-400；Phase 127-part1 已落地，见 ADR-401；Phase 127 已收口完成，见 ADR-402；Phase 128-part1 已落地，见 ADR-403；Phase 128 已收口完成，见 ADR-404；Phase 129-part1 已落地，见 ADR-405；Phase 129 已收口完成，见 ADR-406；Phase 130-part1 已落地，见 ADR-407；Phase 130 已收口完成，见 ADR-408；Phase 131-part1 已落地，见 ADR-409；Phase 131 已收口完成，见 ADR-410；Phase 132-part1 已落地，见 ADR-411；Phase 132 已收口完成，见 ADR-412；Phase 133-part1 已落地，见 ADR-413；Phase 133 已收口完成，见 ADR-414；D1-part1 联邦注册表索引骨架已落地（ott-source-hub dev/hub-rebuild c437de2，见该仓 ADR-001：registry.json + schema + 治理/下架 + 零依赖校验；注册表只做发现、不做信任；个人中心系列止于 Phase 133，A/B/C 搁置，新主线为 OTT 去中心化 D1–D6，见设计文档）；D1-part2 注册表发布签名流程与客户端发现页只读展示已落地（ott-source-hub dev/hub-rebuild 94b3106，见该仓 ADR-002：registry_sign + registry_check --verify；客户端 ott_sdk.registry 只读解析/验签/列出 + RegistryAdapter/Bridge 发现页接线 + HubRegistryDiscoveryDialog 只读展示，不自动订阅，见 ADR-415；D1 已收口）；D2-part1 订阅 tag 钉扎后端已落地（ott_sdk.pinning + SourceRepoEntry.pinned_ref + RepoManifestCache 钉扎槽 + 联邦摘要透传 + RegistryAdapter.setRepoPinnedRef，见 ADR-416）；D2-part2 订阅管理 UI 钉扎控件已落地（Bridge.setRepoPinnedRef 槽位 + RepoConfigDialog 钉扎输入/更新到新 tag/清除钉扎 + SubscriptionsDialog 钉扎徽章，见 ADR-417；D2 已收口）；D3-part1 背书格式与验签后端已落地（ott-source-hub dev/hub-rebuild 94ef5c2，见该仓 ADR-003：registry_endorse sign/aggregate + registry_check --verify-endorsements + 背书文件格式；客户端 ott_sdk.endorsements 验签 + registry.py 已验背书数展示，见 ADR-418；D3-part2 发现页背书展示收口已落地（见 ADR-419；D3 已收口）；D4-part1 L1 文本投稿已落地（ott-source-hub dev/hub-rebuild：texts/ 社区文本库 + texts_check 门禁 + 静态 profile 生成 + texts-library instance 接入，见该仓 ADR-004；客户端零生产代码改动，消费证明见 tests/test_ott_sdk_texts_library.py，见 ADR-420；D4-part2 收口已落地（normalize_summary 透传 author / license / source + 快照指纹感知权利变化 + 列表行“作者 · 许可”展示，见 ADR-421；D4 已收口）；Phase 124 已收口完成，见 ADR-396；Phase 123 已收口完成，见 ADR-394；Phase 122 已收口完成，见 ADR-392；Phase 121 已收口完成，见 ADR-390；Phase 120 已收口完成，见 ADR-388；Phase 119 已收口完成，见 ADR-386；Phase 100-part1 已落地，见 ADR-347；Phase 100 已收口完成，见 ADR-348；Phase 99-part1 已落地，见 ADR-345；Phase 99 已收口完成，见 ADR-346；Phase 98 已收口完成，见 ADR-344；Phase 96 已收口完成，见 ADR-340；Phase 95 已收口完成，见 ADR-338；多设备水位同步与 52dazi 官方格式仍属后续候选） |
 | 低 | 更细粒度学习分析 |
 
 ---

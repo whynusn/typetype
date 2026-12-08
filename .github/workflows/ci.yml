@@ -2,9 +2,9 @@ name: CI
 
 on:
   push:
-    branches: [ main, develop ]
+    branches: [ main, develop, dev/overhaul ]
   pull_request:
-    branches: [ main, develop ]
+    branches: [ main, develop, dev/overhaul ]
 
 jobs:
   config-python314:
@@ -82,3 +82,36 @@ jobs:
         run: |
           uv pip install ruff
           uv run ruff format --check .
+
+  docs-index:
+    name: ADR 索引一致性
+    runs-on: ubuntu-latest
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 设置 Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: 检查 ADR 索引与文件头一致
+        run: python3 scripts/regen_adr_index.py --check
+
+  layering:
+    name: 分层规则检查
+    runs-on: ubuntu-latest
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 设置 Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: 检查架构分层规则
+        run: python3 scripts/check_layering.py
+
+      - name: 检查动态执行面规则
+        run: python3 scripts/check_dynamic_exec.py

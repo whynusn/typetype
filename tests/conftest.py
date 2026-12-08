@@ -12,7 +12,29 @@
 `app_paths.user_config_path()`，不受本 fixture 影响。
 """
 
+import importlib.util
+import sys
+from pathlib import Path
+
 import pytest
+
+# 运行时分层门禁（ADR-493）：在收集前装一次，之后整个全量都在门禁下跑。
+# 守卫 finder 只判定、不接管加载（恒返回 None）；判定函数与静态门禁
+# 共用 scripts/check_layering.py 的 _edge_violation_names。
+# 按文件位置加载（与 tests/test_adr491 加载 check_layering.py 同款），
+# 并以 "layering_runtime_guard" 之名注册进 sys.modules，供
+# tests/test_adr493_layering_runtime_guard.py 直接 import 同一对象。
+_GUARD_PATH = (
+    Path(__file__).resolve().parents[1] / "scripts" / "layering_runtime_guard.py"
+)
+_GUARD_SPEC = importlib.util.spec_from_file_location(
+    "layering_runtime_guard", _GUARD_PATH
+)
+assert _GUARD_SPEC is not None and _GUARD_SPEC.loader is not None
+_guard = importlib.util.module_from_spec(_GUARD_SPEC)
+sys.modules["layering_runtime_guard"] = _guard
+_GUARD_SPEC.loader.exec_module(_guard)
+_guard.install()  # root 默认为 "src.backend"
 
 
 @pytest.fixture(autouse=True)

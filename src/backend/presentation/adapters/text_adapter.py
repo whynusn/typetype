@@ -16,6 +16,7 @@ from ...workers.text_load_worker import TextLoadWorker
 
 if TYPE_CHECKING:
     from ...ports.local_text_loader import LocalTextLoader
+    from ...ports.segment_provider_factory import SegmentProviderFactory
 
 
 class TextAdapter(QObject):
@@ -43,18 +44,18 @@ class TextAdapter(QObject):
         runtime_config: RuntimeConfig,
         load_text_usecase: LoadTextUseCase,
         local_text_loader: "LocalTextLoader",
-        file_segment_provider_cls: "type | None" = None,
-        in_memory_provider_cls: "type | None" = None,
+        segment_provider_factory: "SegmentProviderFactory | None" = None,
     ):
         super().__init__()
         self._runtime_config = runtime_config
         self._load_text_usecase = load_text_usecase
         self._local_text_loader = local_text_loader
-        # 由 container.py 装配注入的实现类（TextSessionUseCase 依赖端口协议，
-        # 具体 provider 经此注入；None 时懒加载默认实现兜底）
-        self._file_segment_provider_cls = file_segment_provider_cls
-        self._in_memory_provider_cls = in_memory_provider_cls
+        # 由 container.py 装配注入的工厂（Adapter 只依赖 Port 协议，具体
+        # provider 由工厂创建；None 时 buildFileTextSession 返回 None——
+        # ADR-484：懒加载默认实现兜底已删除，直接构造不再自动获得默认实现）
+        self._segment_provider_factory = segment_provider_factory
         self._text_loading = False
+        self._segment_no = ""
         self._thread_pool = QThreadPool.globalInstance()
         self._load_generation = 0
         self._preview_generation = 0
@@ -70,6 +71,7 @@ class TextAdapter(QObject):
         """失效当前普通载文和本地预览 worker。"""
         self._load_generation += 1
         self._preview_generation += 1
+        self._segment_no = ""
         self._set_text_loading(False)
 
     def _next_load_generation(self) -> int:
@@ -86,6 +88,7 @@ class TextAdapter(QObject):
         text = result.text if hasattr(result, "text") else str(result)
         text_id = result.text_id if hasattr(result, "text_id") else None
         source_label = result.source_label if hasattr(result, "source_label") else ""
+        self._segment_no = getattr(result, "segment_no", "") or ""
         if not isinstance(text, str):
             self.textLoadFailed.emit("加载文本失败：返回数据格式错误")
             return
@@ -186,7 +189,9 @@ class TextAdapter(QObject):
             if result.success:
                 self._on_text_loaded(result)
             else:
-                self._on_text_load_failed(f"加载文本失败：{result.error_message}")
+                self._on_text_load_failed(
+                    f"加载文本失败：{GlobalExceptionHandler.sanitize_message(result.error_message)}"
+                )
         except Exception as e:
             self._on_text_load_failed(
                 f"加载文本失败：{GlobalExceptionHandler.handle(e)}"
@@ -197,6 +202,10 @@ class TextAdapter(QObject):
     @property
     def text_loading(self) -> bool:
         return self._text_loading
+
+    @property
+    def segment_no(self) -> str:
+        return self._segment_no
 
     def get_source_options(self) -> list[dict[str, str | bool]]:
         """获取 UI 可选的来源列表（全部来源，用于载文下拉框）。"""
@@ -320,17 +329,13 @@ class TextAdapter(QObject):
             return None
 
         small_threshold = self._runtime_config.text_session.small_file_threshold
-        provider_cls = self._file_segment_provider_cls
-        if provider_cls is None:
-            # 兼容直接构造（测试/独立使用）：懒加载默认实现
-            from ...integration.file_segment_provider import FileSegmentProvider
-
-            provider_cls = FileSegmentProvider
-        provider = provider_cls(file_path, small_file_threshold=small_threshold)
-        provider.load_index_cache()
+        factory = self._segment_provider_factory
+        if factory is None:
+            # 未注入工厂：返回 None（既有失败路径，调用方已处理 built is None）；
+            # 不再懒加载默认实现（ADR-484）。
+            return None
+        provider = factory.create_file(file_path, small_file_threshold=small_threshold)
         total_chars = provider.get_total_chars()
-        if provider._index and not provider._text:
-            provider.save_index_cache()
 
         handle = TextHandle(
             kind=kind,
@@ -343,7 +348,7 @@ class TextAdapter(QObject):
             provider,
             handle,
             full_shuffle_threshold=self._runtime_config.text_session.full_shuffle_threshold,
-            in_memory_provider_cls=self._in_memory_provider_cls,
+            segment_provider_factory=factory,
         )
         return usecase, usecase.get_segment(start_slice, slice_size)
 
@@ -402,7 +407,7 @@ class TextAdapter(QObject):
             provider,
             handle,
             full_shuffle_threshold=self._runtime_config.text_session.full_shuffle_threshold,
-            in_memory_provider_cls=self._in_memory_provider_cls,
+            segment_provider_factory=self._segment_provider_factory,
         )
         result = usecase.get_segment(start_slice, slice_size)
         return usecase, result

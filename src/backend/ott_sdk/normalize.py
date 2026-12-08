@@ -1,0 +1,285 @@
+"""OTT SDK：通用归一化 / 脱敏纯核心（Phase 3b-part11）。
+
+边界与 ott_sdk 其余模块相同：仅标准库（hashlib / pathlib /
+urllib.parse），无 Qt、无应用配置、无网络（含 DNS 解析）、无日志、
+无 httpx、无 bs4、无子进程。
+
+本机原先在 ``integration/ott_normalization.py``，语义现收敛于此，
+原文件只剩薄转发；调用方（ott_cached_fetcher / ott_client /
+ott_federation_provider / ott_repo_manifest / ott_rule_interpreter /
+ott_script_client / smart_router / update_checker）行为零改动。
+
+有意保留的边界口径（仅边缘输入，勿“修正”）：
+- ``_script_authority`` / ``_bridge_authority``：指纹取 sha256 前 12 hex，
+  命名空间前缀分别为 ``script:`` / ``bridge:``。
+- ``local_path_from_file_uri``：仅处理 ``/C:...`` 形 Windows 盘符前缀，
+  其余路径原样转 Path（含 ``file://host/path`` 时 host 被丢弃，与原实现一致）。
+- ``to_jsdelivr_url``：仅当 URL 以 ``https://raw.githubusercontent.com/``
+  开头且剩余段 ≥4 段（owner/repo/ref/path）时映射，否则返回 None。
+- ``is_valid_ipfs_cid`` / ``ipfs_gateway_urls`` / ``ipfs_path_from_github_url``
+  （ADR-463，第四镜像通道）：CIDv0 须为 46 字符 base58btc、解码后 34 字节
+  且为 sha2-256 multihash（``0x12 0x20`` + 32 字节摘要）；CIDv1 须为
+  multibase base32（``b`` 开头）、解码后首字节 ``0x01``、codec 仅接受
+  dag-pb（``0x70``）/ raw（``0x55``）、multihash 仅接受 sha2-256（``0x12``）/
+  sha2-512（``0x13``）且摘要长度与声明一致、全长恰好耗尽。网关只用公开只读
+  网关（ipfs.io / dweb.link / cf-ipfs.com），不引入账号与付费服务；
+  仓内路径只从 GitHub raw / jsDelivr 形 URL 派生，其余 URL 不映射。
+- ``redact_url``：仅保留 scheme://hostname，端口、路径、查询、片段一律
+  丢弃；无 scheme 或无 hostname 时返回 ``<invalid-url>``。
+- ``safe_int``：bool 一律回 default（``int(True)==1`` 属于意外接受）；
+  str 经 ``int()`` 直转，抛错回 default；其余类型回 default。
+- ``normalize_summary`` / ``normalize_source``：字段形状固定，char_count
+  与 charCount 双写同值，tags 非 list 时回 []，缺失字段回空串/0。
+  摘要另透传 ``author`` / ``license`` / ``source``（D4-part2，ADR-421）：
+  hub texts/ 的静态 profile 摘要自带三字段，旧源缺失时回空串，不影响
+  既有形状；权利展示只读，不参与信任判定。
+"""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+from pathlib import Path
+from urllib.parse import urlparse
+
+
+def _script_authority(url: str) -> str:
+    """脚本 authority：``script:{sha256(url)[:12]}``。
+
+    以脚本 URL 指纹做命名空间，防不同脚本产出同 entry_id 被 dedupe 吞掉。
+    与 ott-instance / ott-rule 命名空间隔离。
+    """
+    return f"script:{hashlib.sha256(url.encode('utf-8')).hexdigest()[:12]}"
+
+
+def _bridge_authority(endpoint: str) -> str:
+    """桥接 authority：``bridge:{sha256(endpoint)[:12]}``。
+
+    以 bridge endpoint 指纹做命名空间，防不同桥接源产出同 entry_id 被 dedupe
+    吞掉。与 ott-instance / ott-rule / ott-script 命名空间隔离。
+    """
+    return f"bridge:{hashlib.sha256(endpoint.encode('utf-8')).hexdigest()[:12]}"
+
+
+def local_path_from_file_uri(url: str) -> Path:
+    """将 file:// URI 转为本地路径（兼容 Windows 盘符）。"""
+    path = urlparse(url).path
+    if len(path) >= 3 and path[0] == "/" and path[1].isalpha() and path[2] == ":":
+        path = path[1:]
+    return Path(path)
+
+
+def to_jsdelivr_url(url: str) -> str | None:
+    """raw.githubusercontent.com/{owner}/{repo}/{ref}/{path} → cdn.jsdelivr.net/gh/{owner}/{repo}@{ref}/{path}。
+
+    用于主地址请求失败时的 CDN 降级：GitHub raw 直连在国内网络常超时
+    （2026-08-13 实测 HTTP 000），jsDelivr 实测稳定可达。非 GitHub raw URL
+    返回 None（不降级）。
+    """
+    prefix = "https://raw.githubusercontent.com/"
+    if not url.startswith(prefix):
+        return None
+    parts = url[len(prefix) :].split("/", 3)
+    if len(parts) < 4:
+        return None
+    owner, repo, ref, path = parts
+    return f"https://cdn.jsdelivr.net/gh/{owner}/{repo}@{ref}/{path}"
+
+
+# IPFS 第四镜像通道（ADR-463）：公开只读网关，不引入账号与付费服务。
+# CID 指向仓库树的目录快照；网关 URL 形如
+# ``https://<gateway>/ipfs/<cid>/<仓内相对路径>``，与 jsDelivr 映射同款
+# ——由 URL 派生、不走配置，遵循 to_jsdelivr_url 的先例。
+DEFAULT_IPFS_GATEWAYS: tuple[str, ...] = (
+    "https://ipfs.io",
+    "https://dweb.link",
+    "https://cf-ipfs.com",
+)
+
+_B58_ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+_B32_ALPHABET = set("abcdefghijklmnopqrstuvwxyz234567")
+
+
+def _b58_decode(value: str) -> bytes | None:
+    """base58btc 解码；非法字符返回 None（前导 '1' 计零字节）。"""
+    number = 0
+    for ch in value:
+        digit = _B58_ALPHABET.find(ch)
+        if digit < 0:
+            return None
+        number = number * 58 + digit
+    pad = len(value) - len(value.lstrip("1"))
+    raw = number.to_bytes((number.bit_length() + 7) // 8, "big") if number else b""
+    return b"\x00" * pad + raw
+
+
+def _read_varint(data: bytes, offset: int) -> tuple[int, int] | None:
+    """读一个 unsigned varint；截断/超长返回 None。"""
+    value = 0
+    shift = 0
+    while offset < len(data):
+        byte = data[offset]
+        offset += 1
+        value |= (byte & 0x7F) << shift
+        if not byte & 0x80:
+            return value, offset
+        shift += 7
+        if shift > 63:
+            return None
+    return None
+
+
+def is_valid_ipfs_cid(cid: object) -> bool:
+    """校验一个 IPFS CID（CIDv0 / CIDv1）。
+
+    CIDv0：46 字符 base58btc，解码后恰为 34 字节 sha2-256 multihash
+    （``0x12 0x20`` + 32 字节摘要）。CIDv1：multibase base32（``b`` 开头），
+    解码后首字节 ``0x01``、codec 仅 dag-pb（``0x70``）/ raw（``0x55``）、
+    multihash 仅 sha2-256（``0x12``）/ sha2-512（``0x13``），且摘要长度与
+    声明一致、全长恰好耗尽。非法输入一律返回 False，不抛异常。
+    """
+    if not isinstance(cid, str) or not cid:
+        return False
+    if cid.startswith("Qm") and len(cid) == 46:
+        raw = _b58_decode(cid)
+        return raw is not None and len(raw) == 34 and raw[0] == 0x12 and raw[1] == 0x20
+    if cid.startswith("baf"):
+        body = cid[1:]
+        if any(ch not in _B32_ALPHABET for ch in body):
+            return False
+        try:
+            raw = base64.b32decode(body + "=" * (-len(body) % 8), casefold=True)
+        except Exception:
+            return False
+        if not raw or raw[0] != 0x01:  # pragma: no cover - ADR-550 已证不可达
+            return False
+        parsed = _read_varint(raw, 1)
+        if parsed is None:
+            return False
+        codec, offset = parsed
+        if codec not in (0x70, 0x55):
+            return False
+        parsed = _read_varint(raw, offset)
+        if parsed is None:
+            return False
+        mh_code, offset = parsed
+        if mh_code not in (0x12, 0x13):
+            return False
+        parsed = _read_varint(raw, offset)
+        if parsed is None:
+            return False
+        mh_len, offset = parsed
+        digest_ok = (mh_code == 0x12 and mh_len == 32) or (
+            mh_code == 0x13 and mh_len == 64
+        )
+        return digest_ok and offset + mh_len == len(raw)
+    return False
+
+
+def ipfs_gateway_urls(cid: str, path: str = "") -> list[str]:
+    """CID + 仓内相对路径 → 各公开网关的候选 URL（非法 CID 返回 []）。
+
+    ``path`` 为空即仓库树根（目录 CID 本身）；非空时拼到 CID 之后。
+    顺序即 ``DEFAULT_IPFS_GATEWAYS`` 顺序，调用方按序尝试。
+    """
+    if not is_valid_ipfs_cid(cid):
+        return []
+    suffix = f"/ipfs/{cid}"
+    if path:
+        suffix += "/" + path.strip("/")
+    return [gateway + suffix for gateway in DEFAULT_IPFS_GATEWAYS]
+
+
+def ipfs_path_from_github_url(url: str) -> str | None:
+    """从 GitHub raw / jsDelivr 形 URL 取仓内相对路径。
+
+    ``https://raw.githubusercontent.com/{owner}/{repo}/{ref}/{path}`` 或
+    ``https://cdn.jsdelivr.net/gh/{owner}/{repo}@{ref}/{path}`` → ``{path}``；
+    恰到 ref 根（无 path 段）返回 ``""``；其余 URL 返回 None（无法映射到
+    仓库树，不走 IPFS 通道）。与 ``to_jsdelivr_url`` 同款前缀解析。
+    """
+    if not isinstance(url, str):
+        return None
+    raw_prefix = "https://raw.githubusercontent.com/"
+    if url.startswith(raw_prefix):
+        parts = url[len(raw_prefix) :].split("/", 3)
+        if len(parts) < 3:
+            return None
+        return parts[3] if len(parts) == 4 else ""
+    jsdelivr_prefix = "https://cdn.jsdelivr.net/gh/"
+    if url.startswith(jsdelivr_prefix):
+        parts = url[len(jsdelivr_prefix) :].split("/", 2)
+        if len(parts) < 2 or "@" not in parts[1]:
+            return None
+        return parts[2] if len(parts) == 3 else ""
+    return None
+
+
+def redact_url(url: str) -> str:
+    """日志脱敏：仅保留 scheme://host，丢弃路径与查询参数。"""
+    try:
+        parsed = urlparse(url)
+    except (ValueError, OSError):
+        return "<invalid-url>"
+    if not parsed.scheme or not parsed.hostname:
+        return "<invalid-url>"
+    return f"{parsed.scheme}://{parsed.hostname}"
+
+
+def safe_int(value: str | int | bool | None, default: int = 0) -> int:
+    if isinstance(value, bool):
+        return default
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str):
+        try:
+            return int(value)
+        except ValueError:
+            return default
+    return default
+
+
+def normalize_summary(entry: dict, authority: str) -> dict:
+    char_count = safe_int(entry.get("char_count", entry.get("charCount", 0)))
+    return {
+        "entry_id": str(entry.get("entry_id", "") or ""),
+        "title": str(entry.get("title", "") or ""),
+        "preview": str(entry.get("preview", "") or ""),
+        "source_key": str(entry.get("source_key", "") or ""),
+        "source_label": str(entry.get("source_label", "") or ""),
+        "charCount": char_count,
+        "char_count": char_count,
+        "fetched_at": str(entry.get("fetched_at", entry.get("updated_at", "")) or ""),
+        "category": str(entry.get("category", "") or ""),
+        "tags": entry.get("tags", [])
+        if isinstance(entry.get("tags", []), list)
+        else [],
+        "content_mode": str(entry.get("content_mode", "inline") or "inline"),
+        "current_revision_id": str(entry.get("current_revision_id", "") or ""),
+        "segment_count": safe_int(entry.get("segment_count")),
+        "segment_size_hint": safe_int(entry.get("segment_size_hint")),
+        "authority": str(entry.get("authority", authority) or authority),
+        # 权利字段透传（D4-part2，ADR-421）：hub texts/ 摘要自带，旧源缺失回空串。
+        "author": str(entry.get("author", "") or ""),
+        "license": str(entry.get("license", "") or ""),
+        "source": str(entry.get("source", "") or ""),
+    }
+
+
+def normalize_source(source: dict) -> dict:
+    char_count = safe_int(source.get("char_count", source.get("charCount", 0)))
+    return {
+        "id": safe_int(source.get("id")),
+        "source_key": str(source.get("source_key", "") or ""),
+        "label": str(source.get("label", source.get("source_key", "")) or ""),
+        "description": str(source.get("description", "") or ""),
+        "char_count": char_count,
+        "charCount": char_count,
+        "category": str(source.get("category", "") or ""),
+        "entry_count": safe_int(source.get("entry_count")),
+        "tags": source.get("tags", [])
+        if isinstance(source.get("tags", []), list)
+        else [],
+        "rights_summary": str(source.get("rights_summary", "") or ""),
+        "updated_at": str(source.get("updated_at", "") or ""),
+    }

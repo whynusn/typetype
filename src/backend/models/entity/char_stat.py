@@ -78,7 +78,11 @@ class CharStat:
         self.char_count = max(self.char_count, other.char_count)
         self.error_char_count = max(self.error_char_count, other.error_char_count)
         self.total_ms = max(self.total_ms, other.total_ms)
-        if other.min_ms > 0 and other.min_ms < self.min_ms:
+        # min_ms==0 表示“尚未有正确击键”（accumulate 只在正确时更新
+        # min），此时传入的真实最小值必须采纳；旧条件
+        # other.min_ms < self.min_ms 在 self.min_ms==0 时恒假，
+        # 会导致合并后 min 永远卡在 0（Phase 6-part1 激活 merge 时发现并修正）。
+        if other.min_ms > 0 and (self.min_ms == 0 or other.min_ms < self.min_ms):
             self.min_ms = other.min_ms
         self.max_ms = max(self.max_ms, other.max_ms)
         self.last_seen = max(self.last_seen, other.last_seen)
@@ -90,6 +94,12 @@ class CharStat:
             "errorCharCount": self.error_char_count,
             "errorRate": round(self.error_rate, 1),
             "avgMs": round(self.avg_ms, 1),
+            # Phase 45-part1（见 ADR-237）：累计 total_ms 原值取整
+            # 1 位下发，不由 avgMs × charCount 反推（avgMs 已取整
+            # 1 位，反推会引入误差，与区间榜单条目 totalMs 同款
+            # 立场）；展示用，非快照往返用——快照仍须用原始字段，
+            # 见 char_stats_sync.py（取整值往返会失真）。
+            "totalMs": round(self.total_ms, 1),
             "minMs": round(self.min_ms, 1),
             "maxMs": round(self.max_ms, 1),
             "lastSeen": self.last_seen,

@@ -1,10 +1,13 @@
 """OTT Repo 联邦目录适配层（OTT Repo 控制面）。
 
 职责：
-- 封装 OttFederationProvider + RepoManifestCache，提供订阅管理接口
+- 封装联邦聚合端口（RegistryFederationProvider，ADR-487）+
+  manifest 缓存端口（RepoManifestCache，ADR-488）+
+  注册表抓取端口（RegistryFetcher，ADR-488），提供订阅管理接口
 - 暴露订阅列表（含 manifest 摘要）供 UI 展示
 - 管理订阅的增删改、启用/禁用、手动刷新
 - 加载联邦聚合的全部条目（ OttTextProvider 的入口点）
+- 拉取联邦注册表索引供发现页只读展示（D1-part2：只列出、不订阅）
 
 所有耗时操作（manifest 拉取、订阅列表含加载态）均走后台 Worker。
 """
@@ -17,13 +20,21 @@ from typing import TYPE_CHECKING
 from PySide6.QtCore import QObject, QThreadPool, QTimer, Signal, Slot
 
 from ...application.exception_handler import GlobalExceptionHandler
+from ...ott_sdk.normalize import is_valid_ipfs_cid
+from ...ott_sdk.registry import (
+    DEFAULT_REGISTRY_URL,
+    MAX_REGISTRY_BYTES,
+    fetch_registry_index,
+    registry_index_to_dict,
+)
 from ...utils.logger import log_info, log_warning
 from ...workers.base_worker import WorkerReleaseProxy, retain_worker
 
 if TYPE_CHECKING:
     from ...config.runtime_config import RuntimeConfig
-    from ...integration.ott_federation_provider import OttFederationProvider
-    from ...integration.ott_repo_manifest import RepoManifestCache
+    from ...ports.registry_federation_provider import RegistryFederationProvider
+    from ...ports.registry_fetcher import RegistryFetcher
+    from ...ports.repo_manifest_cache import RepoManifestCache
     from ...application.services.snapshot_catalog_service import SnapshotCatalogService
     from ...workers.base_worker import BaseWorker
 
@@ -41,22 +52,44 @@ class RegistryAdapter(QObject):
     reposChanged = Signal(list)  # list of repo summary dicts
     reposLoadFailed = Signal(str)
     reposLoadingChanged = Signal()
-    repoManifestPreviewed = Signal(object)
+    # 预览 manifest 的返回摘要 dict（见 preview_manifest_summary）。
+    # 必须是 Signal(dict)：Signal(object) 发出的 dict 在 QML 侧读不到
+    # 任何键（_preview.type / .repositories 均为 undefined，
+    # Object.keys 为空，目录行永不渲染；ADR-436）。QVariantMap 到 QML
+    # 是原生 JS 对象，与 reposChanged = Signal(list) 的口径一致。
+    repoManifestPreviewed = Signal(dict)
+    # 订阅物化失败（HCI H1，ADR-425）：_materialize_repo_async 的失败
+    # 分支除记日志外另发此信号，带订阅 URL 供发现页/目录直加行内展示
+    # “订阅失败 + 重试”；成功不另发信号（reposChanged / entriesLoaded
+    # 已覆盖），口径不改。
+    repoMaterializeFailed = Signal(str, str)  # (url, message)
 
     entriesLoaded = Signal(list)  # list of entry dicts
     entriesLoadFailed = Signal(str)
     entriesLoadingChanged = Signal()
+    # 联邦注册表索引（发现页只读展示，D1-part2）：payload 为
+    # ott_sdk.registry.registry_index_to_dict() 的 plain dict。
+    # 必须是 Signal(dict)：Signal(object) 的 dict 在 QML 侧不可读
+    # （payload.name / .hubs 均为 undefined，发现页空列表；ADR-436）。
+    registryIndexLoaded = Signal(dict)
+    registryIndexFailed = Signal(str)
+    registryIndexLoadingChanged = Signal()
     refreshingRepoChanged = Signal()  # 订阅源（repo）级刷新进行中（组头动画）
     refreshingAuthorityChanged = Signal()  # 源（authority）级刷新进行中（组头动画）
     refreshingAuthoritiesChanged = Signal()  # 并发源级刷新集合变化
-    sourceStatusChanged = Signal(str, object)  # (authority, status dict)
+    # (authority, status dict)：必须是 Signal(str, dict)——object 参数
+    # 的 dict 在 QML 侧不可读，源详情的 _status.state / .last_error 与
+    # 载文页的 status.state === "failed" 判定会恒为 undefined（ADR-436）。
+    sourceStatusChanged = Signal(str, dict)  # (authority, status dict)
 
     def __init__(
         self,
-        federation: "OttFederationProvider",
+        federation: "RegistryFederationProvider",
         manifest_cache: "RepoManifestCache",
         runtime_config: "RuntimeConfig | None" = None,
         catalog: "SnapshotCatalogService | None" = None,
+        registry_url: str | None = None,
+        registry_fetcher: "RegistryFetcher | None" = None,
     ) -> None:
         super().__init__()
         self._federation = federation
@@ -64,6 +97,13 @@ class RegistryAdapter(QObject):
         # 订阅配置由 container.py 直接注入本适配器持有，
         # 不穿透 federation 的私有字段（ott_federation_provider 禁改）。
         self._runtime_config = runtime_config
+        # 联邦注册表索引（发现页只读展示，D1-part2）：URL 固定为官方注册表，
+        # 抓取默认走注入的 RegistryFetcher（缓存层，不直打网络）；未注入时
+        # 回退 ott_sdk.registry 的标准库抓取（测试/CLI 环境）。
+        self._registry_url = (registry_url or DEFAULT_REGISTRY_URL).strip()
+        self._registry_fetcher = registry_fetcher
+        self._registry_loading = False
+        self._registry_cache: dict | None = None
         # 动态源快照目录（SnapshotCatalogService）：快照优先载入 + 单源刷新
         self._catalog = catalog
         self._thread_pool = QThreadPool.globalInstance()
@@ -131,7 +171,13 @@ class RegistryAdapter(QObject):
 
     @Slot(str)
     def addRepo(self, url: str) -> None:
-        """添加一条订阅并刷新列表。"""
+        """添加一条订阅并刷新列表。
+
+        ADR-464：订阅时把注册表 hub 的 ``ipfs_cid`` 随订阅带进客户端——
+        从最近一次加载的注册表索引缓存中按 manifest_url 查该 hub 声明的
+        CID（未加载过索引 / 该 hub 未声明 / 手动输入地址时为空串，首次
+        manifest 拉取即无 IPFS 候选，与 ADR-463 之前一致）。
+        """
         url = (url or "").strip().rstrip("/")
         if not url:
             self.reposLoadFailed.emit("订阅地址不能为空")
@@ -142,7 +188,9 @@ class RegistryAdapter(QObject):
             log_warning("[RegistryAdapter] addRepo 失败：runtime_config 未注入")
             return
         try:
-            self._runtime_config.add_source_repo(url)
+            self._runtime_config.add_source_repo(
+                url, ipfs_cid=self._registry_hub_ipfs_cid(url)
+            )
             log_info(f"[RegistryAdapter] 添加订阅: {url}")
             self.refreshRepos()
             # 添加即物化：不让用户看到「添加成功」却找不到新源
@@ -151,6 +199,69 @@ class RegistryAdapter(QObject):
             self.reposLoadFailed.emit(
                 f"添加订阅失败：{GlobalExceptionHandler.handle(e)}"
             )
+
+    def _registry_hub_ipfs_cid(self, url: str) -> str:
+        """从注册表索引缓存中查某 hub 声明的 IPFS CID（ADR-464）。
+
+        按 ``manifest_url`` 精确匹配（末尾斜杠已规整）；缓存缺失、hub
+        未声明、CID 非法时一律返回空串（调用方按“无 CID”处理）。
+        """
+        cache = self._registry_cache
+        if not isinstance(cache, dict):
+            return ""
+        hubs = cache.get("hubs")
+        if not isinstance(hubs, list):
+            return ""
+        for hub in hubs:
+            if not isinstance(hub, dict):
+                continue
+            manifest_url = hub.get("manifest_url")
+            if not isinstance(manifest_url, str):
+                continue
+            if manifest_url.strip().rstrip("/") != url:
+                continue
+            cid = hub.get("ipfs_cid")
+            if isinstance(cid, str) and is_valid_ipfs_cid(cid):
+                return cid
+            return ""
+        return ""
+
+    @Slot(str, str)
+    def setRepoPinnedRef(self, url: str, ref: str) -> None:
+        """设置/清除一条订阅的 tag 钉扎（D2，ADR-416）并刷新列表。
+
+        空 ref = 清除钉扎；非法 ref 或 URL 形态不支持钉扎时
+        set_source_repo_pinned_ref 返回 False，报失败不刷新。
+        钉扎变更后强制重拉该订阅（新地址即新缓存槽）。
+        """
+        url = (url or "").strip().rstrip("/")
+        try:
+            ok = (
+                self._runtime_config.set_source_repo_pinned_ref(url, ref or "")
+                if self._runtime_config is not None
+                else False
+            )
+            if not ok:
+                self.reposLoadFailed.emit(
+                    "无法设置钉扎：订阅不存在、钉扎值非法，或该订阅地址不支持钉扎"
+                    "（仅 raw.githubusercontent.com 地址可钉扎）"
+                )
+                return
+            log_info(f"[RegistryAdapter] 设置订阅钉扎: {url} -> {ref or '（清除）'}")
+            self.refreshRepos()
+            self._materialize_repo_async(url)
+        except Exception as e:
+            self.reposLoadFailed.emit(
+                f"设置钉扎失败：{GlobalExceptionHandler.handle(e)}"
+            )
+
+    def _repo_missing(self, url: str) -> bool:
+        repos = getattr(
+            getattr(self._runtime_config, "source_repos", None), "repos", None
+        )
+        return isinstance(repos, list) and all(
+            getattr(repo, "url", None) != url for repo in repos
+        )
 
     @Slot(str)
     def removeRepo(self, url: str) -> None:
@@ -164,23 +275,32 @@ class RegistryAdapter(QObject):
                 if self._catalog is not None
                 else ""
             )
-            removed = (
-                self._runtime_config.remove_source_repo(url)
-                if self._runtime_config is not None
-                else False
-            )
-            if removed:
-                self._manifest_cache.clear_cache(url)
-                if self._catalog is not None:
-                    # 按快照归属清理（禁用后再删除时 repo_id 反查为空也能清干净）
-                    self._catalog.remove_repo(repo_id, url)
-                # 条目视图同步：删除后立即重发当前快照列表（该源条目已清）
-                if self._catalog is not None:
-                    try:
-                        self.entriesLoaded.emit(self._catalog.list_cached())
-                    except Exception:
-                        pass
-                log_info(f"[RegistryAdapter] 移除订阅: {url}")
+            pinned_ref = ""
+            if self._runtime_config is not None:
+                for repo in self._runtime_config.source_repos.repos:
+                    if repo.url == url:
+                        pinned_ref = repo.pinned_ref
+                        break
+            if self._runtime_config is None:
+                # ADR-636：配置未就绪显式失败，不刷新冒充删除成功。
+                self.reposLoadFailed.emit("配置系统未就绪，无法移除订阅")
+                return
+            removed = self._runtime_config.remove_source_repo(url)
+            if not removed:
+                # ADR-636：订阅不存在（返回 False）报失败，不刷新冒充成功。
+                self.reposLoadFailed.emit("移除订阅失败：订阅不存在")
+                return
+            self._manifest_cache.clear_cache(url, pinned_ref=pinned_ref)
+            if self._catalog is not None:
+                # 按快照归属清理（禁用后再删除时 repo_id 反查为空也能清干净）
+                self._catalog.remove_repo(repo_id, url)
+            # 条目视图同步：删除后立即重发当前快照列表（该源条目已清）
+            if self._catalog is not None:
+                try:
+                    self.entriesLoaded.emit(self._catalog.list_cached())
+                except Exception:
+                    pass
+            log_info(f"[RegistryAdapter] 移除订阅: {url}")
             self.refreshRepos()
         except Exception as e:
             self.reposLoadFailed.emit(
@@ -192,8 +312,12 @@ class RegistryAdapter(QObject):
         """启用/禁用一条订阅并刷新列表。"""
         url = (url or "").strip().rstrip("/")
         try:
-            if self._runtime_config is not None:
-                self._runtime_config.set_source_repo_enabled(url, enabled)
+            if self._runtime_config is None or self._repo_missing(url):
+                # ADR-636：写不进配置时报失败，开关由 QML 回滚，
+                # 不再刷新/物化冒充更新成功。
+                self.reposLoadFailed.emit("更新订阅失败：配置未就绪或订阅不存在")
+                return
+            self._runtime_config.set_source_repo_enabled(url, enabled)
             self.refreshRepos()
             if enabled:
                 self._materialize_repo_async(url)
@@ -209,8 +333,10 @@ class RegistryAdapter(QObject):
         """用户确认信任订阅（TOFU pending → verified）并刷新列表。"""
         url = (url or "").strip().rstrip("/")
         try:
-            if self._runtime_config is not None:
-                self._runtime_config.confirm_source_repo_trust(url)
+            if self._runtime_config is None or self._repo_missing(url):
+                self.reposLoadFailed.emit("确认信任失败：配置未就绪或订阅不存在")
+                return
+            self._runtime_config.confirm_source_repo_trust(url)
             log_info(f"[RegistryAdapter] 确认信任订阅: {url}")
             self.refreshRepos()
             self._materialize_repo_async(url)  # 信任后 L3 脚本源才参与聚合
@@ -224,8 +350,10 @@ class RegistryAdapter(QObject):
         """用户拒绝信任订阅（TOFU pending → unverified，清空固定公钥）并刷新列表。"""
         url = (url or "").strip().rstrip("/")
         try:
-            if self._runtime_config is not None:
-                self._runtime_config.reject_source_repo_trust(url)
+            if self._runtime_config is None or self._repo_missing(url):
+                self.reposLoadFailed.emit("拒绝信任失败：配置未就绪或订阅不存在")
+                return
+            self._runtime_config.reject_source_repo_trust(url)
             log_info(f"[RegistryAdapter] 拒绝信任订阅: {url}")
             self.refreshRepos()
             self._emit_cached_entries()  # 脚本源快照随信任撤销隐藏
@@ -238,7 +366,7 @@ class RegistryAdapter(QObject):
         if self._catalog is None:
             return
         try:
-            self.entriesLoaded.emit(self._catalog.list_cached())
+            self.entriesLoaded.emit(self._annotate_claims(self._catalog.list_cached()))
         except Exception as e:
             log_warning(f"[RegistryAdapter] 读取快照失败: {e}")
 
@@ -255,8 +383,14 @@ class RegistryAdapter(QObject):
             error_prefix="物化订阅失败",
         )
         worker.signals.succeeded.connect(self.entriesLoaded.emit)
+        # HCI H1（ADR-425）：物化失败除记日志外另发带 URL 的失败信号，
+        # 供订阅发起方行内展示“订阅失败 + 重试”；单连接内完成（不拆
+        # 第二个 succeeded/failed 连接，防跨线程信号分发丢槽）。
         worker.signals.failed.connect(
-            lambda message: log_warning(f"[RegistryAdapter] {message}")
+            lambda message, url=url: (
+                log_warning(f"[RegistryAdapter] {message}"),
+                self.repoMaterializeFailed.emit(url, message),
+            )
         )
         self._start_worker(worker)
 
@@ -265,6 +399,7 @@ class RegistryAdapter(QObject):
         """强制刷新单条订阅的 manifest 并刷新列表。"""
         url = (url or "").strip().rstrip("/")
         if not url:
+            self.reposLoadFailed.emit("订阅地址不能为空")
             return
         self._set_repos_loading(True)
 
@@ -321,6 +456,153 @@ class RegistryAdapter(QObject):
         return self._repos_loading
 
     # ------------------------------------------------------------------
+    # 注册表发现页（D1-part2：只读展示，不订阅）
+    # ------------------------------------------------------------------
+    # 发现页只读拉取注册表索引（ott_sdk.registry 校验 + 验签口径）：
+    # 抓取走注入的 RegistryFetcher（缓存层：命中直接返回、过期先给旧值
+    # 后台刷新、force 才绕过缓存读），未注入时回退标准库直抓（测试用）。
+    # 索引 trust.required=true 且签名无效/缺失时整份拒绝（加载失败）；
+    # 未签名时照常展示，payload 的 signature_status 标注 "unsigned"。
+    # 本节不写任何订阅：用户在发现页点“订阅”仍走既有 addRepo 流程
+    # （manifest 验签 + TOFU + 显式确认）。
+
+    @Slot(result=object)
+    def getRegistryIndex(self) -> dict:
+        """返回最近一次加载的注册表索引 payload，未加载过为空 dict。"""
+        return dict(self._registry_cache) if self._registry_cache else {}
+
+    @Slot(bool)
+    def refreshRegistryIndex(self, force: bool = False) -> None:
+        """后台拉取注册表索引（发现页打开 / 手动刷新时调用）。"""
+        if self._registry_loading:
+            return
+        self._set_registry_loading(True)
+        fetcher = self._registry_fetcher
+        url = self._registry_url
+
+        def _load() -> dict:
+            if fetcher is not None:
+                fetch_json = lambda u: fetcher.fetch_json_with_cache(  # noqa: E731
+                    "registry-index", u, max_bytes=MAX_REGISTRY_BYTES, force=force
+                )
+            else:
+                fetch_json = None
+            index = fetch_registry_index(url, fetch_json=fetch_json)
+            if index is None:
+                raise ValueError(
+                    "注册表索引加载失败（网络不可达、索引无效或签名不通过）"
+                )
+            return registry_index_to_dict(index)
+
+        from ...workers.base_worker import BaseWorker
+
+        worker = BaseWorker(task=_load, error_prefix="加载注册表索引失败")
+        worker.signals.succeeded.connect(self._on_registry_index_loaded)
+        worker.signals.failed.connect(self._on_registry_index_failed)
+        self._start_worker(worker)
+
+    def _on_registry_index_loaded(self, payload: dict) -> None:
+        self._set_registry_loading(False)
+        self._registry_cache = dict(payload)
+        self.registryIndexLoaded.emit(payload)
+        # ADR-464：索引刷新后，把已订阅 hub 声明的更新 CID 同步进订阅
+        # （订阅时携带的 CID 会随上游 re-pin 变旧；注册表是 CID 的权威
+        # 来源，索引本身已过 ott_sdk.registry 的严格校验 + 签名口径）。
+        # 只更新“已订阅且 CID 变了”的条目；hub 未声明 CID 时不清除已存
+        # 值（pin 可能仍在，只是注册表暂未声明）。
+        self._sync_subscribed_ipfs_cids(payload)
+        # ADR-465：索引带来认领信息，已显示的条目须重发一次（带上
+        # _claimed_by），否则“已认领”徽章要等下次刷新才出现。_emit_cached_entries
+        # 自带 catalog 为空守卫；发现页打开时即触发，订阅→发现→文库是主流程。
+        self._emit_cached_entries()
+
+    def _claims_lookup(self) -> dict[tuple[str, str], str]:
+        """(repo_id, source_id) → claimed_by（ADR-465）。
+
+        取自最近一次加载的注册表索引缓存；未加载过索引、claims 缺失或
+        形状非法时为空——条目按无认领显示（机会性边界，与 ADR-464 的 CID
+        同步同款：只在发现页加载索引后生效，不引入新的后台拉取）。
+        """
+        cache = self._registry_cache
+        if not isinstance(cache, dict):
+            return {}
+        claims = cache.get("claims")
+        if not isinstance(claims, list):
+            return {}
+        lookup: dict[tuple[str, str], str] = {}
+        for claim in claims:
+            if not isinstance(claim, dict):
+                continue
+            repo_id = claim.get("repo_id")
+            source_id = claim.get("source_id")
+            claimed_by = claim.get("claimed_by")
+            if not all(
+                isinstance(v, str) and v for v in (repo_id, source_id, claimed_by)
+            ):
+                continue
+            lookup.setdefault((repo_id, source_id), claimed_by)
+        return lookup
+
+    def _annotate_claims(self, entries: list[dict]) -> list[dict]:
+        """为条目注上认领人（ADR-465）。
+
+        返回浅拷贝后的新列表（不改 federation / catalog 持有的原 dict，
+        避免派生字段污染快照存储）；匹配 (repo_id, source_id) 的条目多一
+        个 ``_claimed_by``。QML 只在 rights.status == unmaintained 时改
+        显示“已认领”，其余状态不受影响；未匹配到的条目不写该键（旧快照
+        无该字段时按无认领计）。
+        """
+        lookup = self._claims_lookup()
+        if not lookup:
+            return entries
+        annotated: list[dict] = []
+        for entry in entries:
+            if not isinstance(entry, dict):
+                annotated.append(entry)
+                continue
+            claimed_by = lookup.get(
+                (entry.get("_repo_id", ""), entry.get("_source_id", ""))
+            )
+            if claimed_by:
+                entry = dict(entry)
+                entry["_claimed_by"] = claimed_by
+            annotated.append(entry)
+        return annotated
+
+    def _sync_subscribed_ipfs_cids(self, payload: dict) -> None:
+        """按注册表索引同步已订阅 hub 的 ipfs_cid（ADR-464）。"""
+        if self._runtime_config is None:
+            return
+        hubs = payload.get("hubs") if isinstance(payload, dict) else None
+        if not isinstance(hubs, list):
+            return
+        for hub in hubs:
+            if not isinstance(hub, dict):
+                continue
+            manifest_url = hub.get("manifest_url")
+            cid = hub.get("ipfs_cid")
+            if not isinstance(manifest_url, str) or not manifest_url.strip():
+                continue
+            if not isinstance(cid, str) or not is_valid_ipfs_cid(cid):
+                continue
+            self._runtime_config.set_source_repo_ipfs_cid(
+                manifest_url.strip().rstrip("/"), cid
+            )
+
+    def _on_registry_index_failed(self, message: str) -> None:
+        self._set_registry_loading(False)
+        self.registryIndexFailed.emit(message)
+
+    def _set_registry_loading(self, loading: bool) -> None:
+        if self._registry_loading != loading:
+            self._registry_loading = loading
+            self.registryIndexLoadingChanged.emit()
+
+    @property
+    def registry_loading(self) -> bool:
+        return self._registry_loading
+
+    # ------------------------------------------------------------------
     # 条目加载（进入开源文库：视图永远 = 当前快照存储，零网络）
     # ------------------------------------------------------------------
 
@@ -369,7 +651,7 @@ class RegistryAdapter(QObject):
     def _on_entries_revalidated(self, entries: list[dict]) -> None:
         self._entries_revalidating = False
         # 原地更新为最新存储（快照视图已显示，不置 loading、不白屏）
-        self.entriesLoaded.emit(entries)
+        self.entriesLoaded.emit(self._annotate_claims(entries))
         self._stop_revalidate_timeout_if_idle()
 
     def _on_entries_revalidate_failed(self, message: str) -> None:
@@ -380,7 +662,7 @@ class RegistryAdapter(QObject):
 
     def _on_entries_loaded(self, entries: list[dict]) -> None:
         self._set_entries_loading(False)
-        self.entriesLoaded.emit(entries)
+        self.entriesLoaded.emit(self._annotate_claims(entries))
         self._stop_refresh_timeout_if_idle()
 
     def _on_entries_load_failed(self, message: str) -> None:
@@ -740,8 +1022,8 @@ class RegistryAdapter(QObject):
                 }
             return {
                 "entries": self._federation.list_all_entries(),
-                "ok": list(self._federation._last_list_ok),
-                "failed": list(self._federation._last_list_failed),
+                "ok": list(self._federation.last_list_ok),
+                "failed": list(self._federation.last_list_failed),
             }
 
         from ...workers.base_worker import BaseWorker

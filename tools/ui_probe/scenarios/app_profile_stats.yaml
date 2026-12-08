@@ -76,6 +76,138 @@ steps:
     action: click
     find: {text_equals: "按月"}
 
+  # ADR-468：指标分组后键盘跟随滚动——切到「峰值」组（17 项），方向键
+  # 右移 16 次走到组末，断言组内 currentIndex、扁平下标与 Flickable
+  # contentX 三者跟进（改前 49 项扁平条只改选中项、条不滚动；分组后
+  # 最长组仍超宽，仍靠 ADR-467 的跟随滚动把当前项带回视口）。
+  # 焦点路径（ADR-467 探针实测）：TabBar 的方向键导航走其内部 ListView，
+  # 焦点必须落在 TabButton 上；forceActiveFocus（TabBar 本体）与点条目
+  # 文本（焦点落在内部 Text 上，Text 会吞掉方向键）都走不通。真实键盘
+  # 路径是点首项再 Tab 一次进按钮，之后 Right 逐项右移。
+  - name: ADR-468：切到「峰值」组
+    action: click
+    find: {text_equals: "峰值"}
+
+  - name: ADR-468：分组切换已生效
+    action: assert
+    find: {objectName: trendMetricGroupSelector}
+    expect:
+      prop_equals: {currentIndex: 3}
+
+  - name: ADR-468：扁平下标跟到「最高速度」（峰值组第 0 项）
+    action: assert
+    find: {objectName: trendMetricSelector}
+    expect:
+      prop_equals: {currentIndex: 7}
+
+  # 焦点路径（ADR-469 探针实测）：点分组项时焦点直接落在分组按钮上
+  # （不是其内层 Text），Tab 一次经 KeyNavigation.tab 直跳当前组条首项
+  # 按钮（目标是组条的 currentItem；Tab 到 TabBar 本体时焦点落在根上、
+  # 方向键不走，ADR-467 同款）；点条目文本时焦点落在内部 Text 上，Tab
+  # 会先绕到导航栏（须 12 次才回条），故此处不点条目文本、只 Tab 一次进条。
+  - name: ADR-469：Tab 一次（直跳峰值组条首项按钮）
+    action: key
+    key: Tab
+
+  - name: ADR-469：峰值组条已聚焦
+    action: wait
+    until:
+      find: {objectName: trendMetricSelectorPeaks}
+      expect:
+        prop_true: [activeFocus]
+    timeout_ms: 5000
+
+  - name: ADR-468：起点为组内第 0 项
+    action: assert
+    find: {objectName: trendMetricSelectorPeaks}
+    expect:
+      prop_equals: {currentIndex: 0}
+
+  - name: ADR-468：方向键右移指标（1/16）
+    action: key
+    key: Right
+
+  - name: ADR-468：方向键右移指标（2/16）
+    action: key
+    key: Right
+
+  - name: ADR-468：方向键右移指标（3/16）
+    action: key
+    key: Right
+
+  - name: ADR-468：方向键右移指标（4/16）
+    action: key
+    key: Right
+
+  - name: ADR-468：方向键右移指标（5/16）
+    action: key
+    key: Right
+
+  - name: ADR-468：方向键右移指标（6/16）
+    action: key
+    key: Right
+
+  - name: ADR-468：方向键右移指标（7/16）
+    action: key
+    key: Right
+
+  - name: ADR-468：方向键右移指标（8/16）
+    action: key
+    key: Right
+
+  - name: ADR-468：方向键右移指标（9/16）
+    action: key
+    key: Right
+
+  - name: ADR-468：方向键右移指标（10/16）
+    action: key
+    key: Right
+
+  - name: ADR-468：方向键右移指标（11/16）
+    action: key
+    key: Right
+
+  - name: ADR-468：方向键右移指标（12/16）
+    action: key
+    key: Right
+
+  - name: ADR-468：方向键右移指标（13/16）
+    action: key
+    key: Right
+
+  - name: ADR-468：方向键右移指标（14/16）
+    action: key
+    key: Right
+
+  - name: ADR-468：方向键右移指标（15/16）
+    action: key
+    key: Right
+
+  - name: ADR-468：方向键右移指标（16/16）
+    action: key
+    key: Right
+
+  - name: ADR-468：方向键走到组内第 17 项
+    action: assert
+    find: {objectName: trendMetricSelectorPeaks}
+    expect:
+      prop_equals: {currentIndex: 16}
+
+  - name: ADR-468：扁平下标跟到「峰值最长连对」（48）
+    action: assert
+    find: {objectName: trendMetricSelector}
+    expect:
+      prop_equals: {currentIndex: 48}
+
+  # ADR-469：分组切换移出行后指标条视口 276→575px，16 次 Right 后
+  # contentX 实测 941.78（= contentWidth - width，已滚到最右沿；改前
+  # 1240.78），阈值 800 仍成立（余量约 140）。
+  - name: ADR-468：Flickable 已右滚（当前项进视口）
+    action: assert
+    find: {objectName: trendMetricFlickable}
+    expect:
+      prop_gt: {contentX: 800}
+
   - name: 最近成绩列表有行
     action: assert
     timeout_ms: 3000

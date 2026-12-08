@@ -1,8 +1,8 @@
 import QtQuick 2.15
-import QtQuick.Controls 2.15 as QQC
 import QtQuick.Layouts 1.15
 import RinUI
 import "../components"
+import "../weakchars"
 
 FluentPage {
     id: weakCharsPage
@@ -11,210 +11,90 @@ FluentPage {
 
     property string sortBy: "error_rate"
     property var sortWeights: ({ "error_rate": 0.6, "total_count": 0.2, "error_count": 0.2 })
-
-    function reloadWeakChars() {
-        if (appBridge) {
-            var w = sortBy === "weighted" ? sortWeights : {};
-            appBridge.loadWeakChars(10, sortBy, w);
+    // 重载本体在 WeakCharsReloader（Phase 4-part46）；页面只做实例化、
+    // 输入供给与四处调用点。ADR-629：派发通知接三态组件 beginLoad。
+    WeakCharsReloader {
+        id: weakCharsReloader
+        bridge: appBridge
+        sortBy: weakCharsPage.sortBy
+        sortWeights: weakCharsPage.sortWeights
+        onReloadRequested: weakCharsLoadStatus.beginLoad()
+    }
+    // 排序条本体在 WeakCharsSortBar（Phase 4-part37）；页面持有排序值。
+    WeakCharsSortBar {
+        sortBy: weakCharsPage.sortBy
+        onSortChanged: function(newSort) {
+            weakCharsPage.sortBy = newSort;
+            weakCharsReloader.reload();
         }
     }
-
-    RowLayout {
+    // 权重面板本体在 WeakCharsWeightPanel；可见性绑 sortBy === "weighted"。
+    WeakCharsWeightPanel {
+        visible: weakCharsPage.sortBy === "weighted"
+        sortWeights: weakCharsPage.sortWeights
+        // Phase 5-part7：权重原地变异，页面直调 markMaterialStale() 补标记（ADR-126）。
+        onWeightChanged: { weakCharsReloader.reload(); weakPracticeGenerator.markMaterialStale(); }
+    }
+    // 练习材料生成器本体在 WeakPracticeGenerator（Phase 5-part2）。
+    WeakPracticeGenerator {
+        id: weakPracticeGenerator
+        bridge: appBridge
+        sortBy: weakCharsPage.sortBy
+        sortWeights: weakCharsPage.sortWeights
+    }
+    // 加载三态（ADR-629）：转圈 / 错误行 / 空态门控在 WeakCharsLoadStatus，
+    // 页面只供给模型条数并在回包时调 finishLoad / failLoad。
+    WeakCharsLoadStatus {
+        id: weakCharsLoadStatus
         Layout.fillWidth: true
-        spacing: 8
-        Text {
-            text: qsTr("排序方式")
-            typography: Typography.Body
-            color: Theme.currentTheme.colors.textSecondaryColor
-        }
-        ComboBox {
-            id: sortModeCombo
-            Layout.preferredWidth: 140
-            model: ListModel {
-                id: sortModeModel
-                ListElement { text: "按错误率"; value: "error_rate" }
-                ListElement { text: "按错误次数"; value: "error_count" }
-                ListElement { text: "加权评分"; value: "weighted" }
-            }
-            textRole: "text"
-            valueRole: "value"
-            currentIndex: 0
-            onCurrentIndexChanged: {
-                if (currentIndex >= 0 && currentIndex < sortModeModel.count) {
-                    var newSort = sortModeModel.get(currentIndex).value;
-                    if (newSort !== sortBy) {
-                        sortBy = newSort;
-                        weightPanel.visible = (sortBy === "weighted");
-                        reloadWeakChars();
-                    }
-                }
-            }
-        }
-        Item { Layout.fillWidth: true }
+        modelCount: weakCharsModel.count
     }
-
-    RowLayout {
-        id: weightPanel
-        visible: false
-        Layout.fillWidth: true
-        spacing: 12
-        // 错误率 weight
-        RowLayout {
-            spacing: 4
-            Text { text: qsTr("错误率"); color: Theme.currentTheme.colors.textColor; typography: Typography.Body }
-            ComboBox {
-                id: errorRateWeight
-                Layout.preferredWidth: 56
-                model: ["0", "0.1", "0.2", "0.3", "0.4", "0.5", "0.6", "0.7", "0.8", "0.9", "1"]
-                currentIndex: 6
-                onCurrentIndexChanged: { sortWeights.error_rate = parseFloat(model[currentIndex]); reloadWeakChars(); }
-            }
-        }
-        // 出现频率 weight
-        RowLayout {
-            spacing: 4
-            Text { text: qsTr("出现频率"); color: Theme.currentTheme.colors.textColor; typography: Typography.Body }
-            ComboBox {
-                id: totalCountWeight
-                Layout.preferredWidth: 56
-                model: ["0", "0.1", "0.2", "0.3", "0.4", "0.5", "0.6", "0.7", "0.8", "0.9", "1"]
-                currentIndex: 2
-                onCurrentIndexChanged: { sortWeights.total_count = parseFloat(model[currentIndex]); reloadWeakChars(); }
-            }
-        }
-        // 错误次数 weight
-        RowLayout {
-            spacing: 4
-            Text { text: qsTr("错误次数"); color: Theme.currentTheme.colors.textColor; typography: Typography.Body }
-            ComboBox {
-                id: errorCountWeight
-                Layout.preferredWidth: 56
-                model: ["0", "0.1", "0.2", "0.3", "0.4", "0.5", "0.6", "0.7", "0.8", "0.9", "1"]
-                currentIndex: 2
-                onCurrentIndexChanged: { sortWeights.error_count = parseFloat(model[currentIndex]); reloadWeakChars(); }
-            }
-        }
-    }
-
+    // 薄弱字列表（见 weakchars/WeakCharsCharCard.qml，Phase 4-part37，Phase 46-part1 补 totalMs 接线）：单字卡片整体迁入组件；页面只持有模型与桥接接线。
     Repeater {
         model: ListModel {
             id: weakCharsModel
         }
 
-        Frame {
-            Layout.fillWidth: true
-            radius: 8
-            hoverable: false
-            height: 72
-
-            RowLayout {
-                anchors.fill: parent
-                anchors.leftMargin: 16
-                anchors.rightMargin: 16
-                spacing: 16
-
-                Text {
-                    Layout.preferredWidth: 48
-                    Layout.preferredHeight: 48
-                    Layout.alignment: Qt.AlignVCenter
-                    horizontalAlignment: Qt.AlignHCenter
-                    verticalAlignment: Qt.AlignVCenter
-                    typography: Typography.Display
-                    font.weight: Font.DemiBold
-                    font.family: Utils.fontFamily
-                    color: errorRate > 20 ? Theme.currentTheme.colors.systemCriticalColor : (errorRate > 10 ? Theme.currentTheme.colors.systemCautionColor : Theme.currentTheme.colors.systemSuccessColor)
-                    text: ch
-                }
-
-                ColumnLayout {
-                    Layout.fillWidth: true
-                    Layout.fillHeight: true
-                    spacing: 6
-
-                    RowLayout {
-                        Layout.fillWidth: true
-                        spacing: 8
-
-                        InfoBadge {
-                            count: errorCharCount
-                            severity: errorRate > 20 ? Severity.Error : (errorRate > 10 ? Severity.Warning : Severity.Success)
-                            Layout.alignment: Qt.AlignVCenter
-                        }
-
-                        Text {
-                            Layout.fillWidth: true
-                            Layout.alignment: Qt.AlignVCenter
-                            typography: Typography.Caption
-                            color: Theme.currentTheme.colors.textSecondaryColor
-                            text: qsTr("已打 %1 次").arg(charCount)
-                        }
-
-                        Text {
-                            Layout.alignment: Qt.AlignVCenter
-                            typography: Typography.Caption
-                            color: Theme.currentTheme.colors.textSecondaryColor
-                            text: qsTr("平均 %1 ms").arg(avgMs)
-                        }
-                    }
-
-                    ProgressBar {
-                        Layout.fillWidth: true
-                        Layout.preferredHeight: 6
-                        from: 0
-                        to: 100
-                        value: errorRate
-                        primaryColor: errorRate > 20 ? Theme.currentTheme.colors.systemCriticalColor : (errorRate > 10 ? Theme.currentTheme.colors.systemCautionColor : Theme.currentTheme.colors.systemSuccessColor)
-                    }
-
-                    RowLayout {
-                        Layout.fillWidth: true
-
-                        Text {
-                            typography: Typography.Caption
-                            color: Theme.currentTheme.colors.textSecondaryColor
-                            text: qsTr("错误率: %1%").arg(errorRate)
-                        }
-
-                        Item {
-                            Layout.fillWidth: true
-                        }
-
-                        Text {
-                            typography: Typography.Caption
-                            color: Theme.currentTheme.colors.textSecondaryColor
-                            text: lastSeen
-                            visible: lastSeen.length > 0
-                        }
-                    }
-                }
-            }
+        WeakCharsCharCard {
+            ch: model.ch
+            errorCharCount: model.errorCharCount
+            charCount: model.charCount
+            avgMs: model.avgMs
+            totalMs: model.totalMs
+            errorRate: model.errorRate
+            lastSeen: model.lastSeen
         }
     }
 
     EmptyState {
         Layout.fillWidth: true
         Layout.topMargin: 40
-        text: qsTr("暂无薄弱字记录，开始打字练习吧！")
-        visible: weakCharsModel.count === 0
+        text: qsTr("暂无薄弱字记录")
+        // ADR-629：空态只认“成功回包且为空”，未回包与失败不冒充无记录。
+        visible: weakCharsLoadStatus.showEmptyState
     }
 
     Connections {
         target: appBridge
         enabled: weakCharsPage.active
         function onWeakestCharsLoaded(data) {
+            weakCharsLoadStatus.finishLoad();
             weakCharsModel.clear()
             for (var i = 0; i < data.length; i++) {
                 weakCharsModel.append(data[i])
             }
         }
+        function onWeakestCharsLoadFailed(message) { weakCharsLoadStatus.failLoad(message) }
+        function onWeakPracticeGenerated(data) { weakPracticeGenerator.receiveMaterial(data) }
+        function onWeakPracticeFailed(message) { weakPracticeGenerator.receiveFailure(message) }
         function onTypingEnded() {
-            reloadWeakChars();
+            weakCharsReloader.reload();
         }
     }
 
     onActiveChanged: {
         if (active && appBridge) {
-            reloadWeakChars();
+            weakCharsReloader.reload();
         }
     }
 }

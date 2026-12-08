@@ -1,4 +1,4 @@
-<!-- 状态: active | 最后验证: 2026-08-10 -->
+<!-- 状态: active | 最后验证: 2026-12-08 -->
 # 架构决策记录
 
 > 记录重要的架构决策及其上下文。每个 ADR 包含：背景、选项、决策、影响。
@@ -13,24 +13,649 @@
 
 ## 索引
 
+索引行由生成器从各 ADR 文件头机械生成（标题逐字取文件 H1，含反引号代码段；编号/日期/状态与文件头一致），不要手改；改标题请改 ADR 文件本身，改后重跑生成器。
+
 | 编号 | 标题 | 日期 | 状态 |
 |:---|:---|:---|:---|
 | 001 | [统一低内存载文管线](./001-unified-low-memory-text-loading.md) | 2026-05-30 | proposed |
 | 002 | [打字会话状态机（TypingSessionContext）](./002-typing-session-context.md) | 2026-06-04 | accepted |
 | 003 | [NavView 单实例页面切换](./003-single-instance-page-navigation.md) | 2026-06-04 | accepted |
 | 004 | [载文分片机制（Slice Typing）](./004-slice-typing-mechanism.md) | 2026-06-04 | accepted |
-| 005 | [文本加载统一走 Worker](./005-all-text-load-via-worker.md) | 2026-06-04 | accepted |
-| 006 | [成绩展示格式统一与 sliceStatusBar](./006-score-format-unification.md) | 2026-06-04 | accepted |
+| 005 | [文本加载统一走 Worker（禁止主线程同步加载）](./005-all-text-load-via-worker.md) | 2026-06-04 | accepted |
+| 006 | [成绩展示格式统一与 sliceStatusBar 导航](./006-score-format-unification.md) | 2026-06-04 | accepted |
 | 007 | [回改/退格统计指标](./007-backspace-correction-stats.md) | 2026-06-04 | accepted |
-| 008 | [文本源三层模型（本地/Registry/即时）](./008-text-source-three-layer-model.md) | 2026-07-05 | accepted |
+| 008 | [文本源三层模型（本地文件 / Registry 脚本 / 即时拉取）](./008-text-source-three-layer-model.md) | 2026-07-05 | accepted |
 | 009 | [OTT Core v1 与 typetype 客户端演进](./009-ott-adapter-v2-and-large-text-distribution.md) | 2026-07-09 | accepted |
 | 010 | [去中心化文本源生态（OTT Repo 控制面）](./010-decentralized-source-ecosystem.md) | 2026-07-26 | accepted |
 | 011 | [OTT 源生态加固与去中心化适配器执行方案](./011-ott-source-ecosystem-hardening-plan.md) | 2026-08-07 | proposed |
 | 012 | [去中心化排行榜（本地优先 + 可选联邦 board）](./012-decentralized-leaderboard.md) | 2026-08-07 | proposed |
 | 013 | [收敛到三仓模型并移除 typetype-server 耦合](./013-converge-to-three-repo-model.md) | 2026-08-13 | accepted |
 | 014 | [OTA 更新检查与镜像加速下载（GitHub Releases）](./014-ota-update-check-and-mirror-download.md) | 2026-08-13 | accepted |
-| 015 | [前端验收自动化工具（UI Acceptance Harness）](./015-ui-acceptance-harness.md) | 2026-10-14 | accepted |
+| 015 | [前端验收自动化工具（UI Acceptance Harness，AI-agent 亲和）](./015-ui-acceptance-harness.md) | 2026-10-14 | accepted |
 | 016 | [源仓库与前端验收机制的架构收敛](./016-source-repo-and-ui-probe-convergence.md) | 2026-10-18 | accepted |
+| 017 | [成绩指标注册表](./017-metrics-registry.md) | 2026-10-24 | accepted |
+| 018 | [打字引擎事件溯源（Phase 2a：绞杀式引入）](./018-typing-event-sourcing.md) | 2026-10-24 | accepted |
+| 019 | [按键计量单一来源与平台分工](./019-key-metering-single-source.md) | 2026-10-24 | accepted |
+| 020 | [分片进度存储下沉（Bridge 域拆分 3a，方案 B）](./020-slice-progress-sink.md) | 2026-10-24 | accepted |
+| 021 | [加密双库收敛——第一方代码统一用 cryptography（Phase 3c）](./021-crypto-convergence.md) | 2026-10-24 | accepted |
+| 022 | [OTT SDK 抽取首批——manifest 纯核心独立包（Phase 3b-part1）](./022-ott-sdk-manifest-core.md) | 2026-10-27 | accepted |
+| 023 | [OTT SDK 抽取第二批——TOFU 信任状态机纯核心（Phase 3b-part2）](./023-ott-sdk-trust-state-machine.md) | 2026-10-27 | accepted |
+| 024 | [OTT SDK 抽取第三批——L1 规则纯核心（Phase 3b-part3）](./024-ott-sdk-rule-pure-core.md) | 2026-10-27 | accepted |
+| 025 | [OTT SDK 抽取第四批——执行管线纯核心（Phase 3b-part4）](./025-ott-sdk-pipeline-pure-core.md) | 2026-10-27 | accepted |
+| 026 | [OTT SDK 抽取第五批——统一执行门控（Phase 3b-part5）](./026-ott-sdk-execution-gate.md) | 2026-10-27 | accepted |
+| 027 | [OTT SDK 抽取第六批——快照目录读取模型（Phase 3b-part6）](./027-ott-sdk-snapshot-read-model.md) | 2026-10-27 | accepted |
+| 028 | [OTT SDK 抽取第七批——规则请求 URL 纯语法校验（Phase 3b-part7）](./028-ott-sdk-url-syntax.md) | 2026-10-27 | accepted |
+| 029 | [OTT SDK 抽取第八批——DNS 结果校验与 HTTP pin 纯核心（Phase 3b-part8）](./029-ott-sdk-dns-pin-core.md) | 2026-10-27 | accepted |
+| 030 | [OTT SDK 抽取第九批——extract_spec 分派判定纯核心（Phase 3b-part9）](./030-ott-sdk-extract-dispatch-core.md) | 2026-10-27 | accepted |
+| 031 | [OTT SDK 抽取第十批——DNS 失败归因纯核心（Phase 3b-part10）](./031-ott-sdk-dns-failure-core.md) | 2026-10-27 | accepted |
+| 032 | [OTT SDK 抽取第十一批——通用归一化 / 脱敏纯核心（Phase 3b-part11）](./032-ott-sdk-normalize-core.md) | 2026-10-27 | accepted |
+| 033 | [OTT SDK 抽取第十二批——entry 拼装纯核心（Phase 3b-part12）](./033-ott-sdk-entry-build-core.md) | 2026-10-28 | accepted |
+| 034 | [OTT SDK 抽取第十三批——ott-script AST 安全检查纯核心（Phase 3b-part13）](./034-ott-sdk-script-safety-core.md) | 2026-10-28 | accepted |
+| 035 | [OTT SDK 抽取第十四批——流式响应截断纯核心（Phase 3b-part14）](./035-ott-sdk-stream-truncate-core.md) | 2026-10-28 | accepted |
+| 036 | [OTT SDK 抽取第十五批——联邦层纯决策核心（Phase 3b-part15）](./036-ott-sdk-federation-core.md) | 2026-10-28 | accepted |
+| 037 | [OTT SDK 抽取第十六批——OTT Core v1 客户端路由纯核心（Phase 3b-part16）](./037-ott-sdk-client-core.md) | 2026-10-28 | accepted |
+| 038 | [OTT SDK 抽取第十七批——ott-script 下载校验纯核心（Phase 3b-part17）](./038-ott-sdk-script-download-core.md) | 2026-10-28 | accepted |
+| 039 | [OTT SDK 抽取第十八批——ott-script 执行结果整形纯核心（Phase 3b-part18）](./039-ott-sdk-script-entries-core.md) | 2026-10-28 | accepted |
+| 040 | [OTT SDK 抽取第十九批——ott-script 执行前 API level 门控纯核心（Phase 3b-part19）](./040-ott-sdk-script-gate-core.md) | 2026-10-28 | accepted |
+| 041 | [OTT SDK 抽取第二十批——ott-script 子进程输出整形纯核心（Phase 3b-part20）](./041-ott-sdk-script-output-core.md) | 2026-10-28 | accepted |
+| 042 | [OTT SDK 抽取第二十一批——ott-script 下载流式字节累计纯核心（Phase 3b-part21）](./042-ott-sdk-script-stream-core.md) | 2026-10-28 | accepted |
+| 043 | [OTT SDK 抽取第二十二批——桥接 generic-http 响应归一化纯核心（Phase 3b-part22）](./043-ott-sdk-bridge-response-core.md) | 2026-10-28 | accepted |
+| 044 | [OTT SDK 抽取第二十三批——联邦 endpoint 排序与 profile 声明纯核心（Phase 3b-part23）](./044-ott-sdk-endpoint-order-core.md) | 2026-10-28 | accepted |
+| 045 | [OTT SDK 抽取第二十四批——快照存储写路径纯核心（Phase 3b-part24）](./045-ott-sdk-snapshot-store-core.md) | 2026-10-28 | accepted |
+| 046 | [OTT SDK 抽取第二十五批——快照物化判定纯核心（Phase 3b-part25）](./046-ott-sdk-snapshot-materialize-core.md) | 2026-10-28 | accepted |
+| 047 | [OTT SDK 抽取第二十六批——快照调度纯核心（Phase 3b-part26）](./047-ott-sdk-snapshot-schedule-core.md) | 2026-10-28 | accepted |
+| 048 | [OTT SDK 抽取第二十七批——联邦条目装饰与终态过滤纯核心（Phase 3b-part27）](./048-ott-sdk-federation-entries-core.md) | 2026-10-28 | accepted |
+| 049 | [OTT SDK 抽取第二十八批——联邦订阅归属注入纯核心（Phase 3b-part28）](./049-ott-sdk-federation-repo-meta-core.md) | 2026-10-28 | accepted |
+| 050 | [OTT SDK 抽取第二十九批——manifest 源 authority 收集纯核心（Phase 3b-part29）](./050-ott-sdk-manifest-authorities-core.md) | 2026-10-28 | accepted |
+| 051 | [OTT SDK 抽取第三十批——authority 元信息查询纯核心（Phase 3b-part30）](./051-ott-sdk-authority-meta-core.md) | 2026-10-28 | accepted |
+| 052 | [OTT SDK 抽取第三十一批——屏蔽 content_hash 集纯核心（Phase 3b-part31）](./052-ott-sdk-blocked-hashes-core.md) | 2026-10-28 | accepted |
+| 053 | [OTT SDK 抽取第三十二批——预览 repository-ref 提取纯核心（Phase 3b-part32）](./053-ott-sdk-preview-refs-core.md) | 2026-10-28 | accepted |
+| 054 | [OTT SDK 抽取第三十三批——预览摘要组装纯核心（Phase 3b-part33）](./054-ott-sdk-preview-summary-core.md) | 2026-10-28 | accepted |
+| 055 | [OTT SDK 抽取第三十四批——订阅摘要组装纯核心（Phase 3b-part34）](./055-ott-sdk-repo-summary-core.md) | 2026-10-28 | accepted |
+| 056 | [OTT SDK 抽取第三十五批——本地分段切片纯核心（Phase 3b-part35）](./056-ott-sdk-local-segment-core.md) | 2026-10-28 | accepted |
+| 057 | [OTT SDK 抽取第三十六批——动态源条目装饰纯核心（Phase 3b-part36）](./057-ott-sdk-source-entries-core.md) | 2026-10-28 | accepted |
+| 058 | [OTT SDK 抽取第三十七批——实例端点合并纯核心（Phase 3b-part37）](./058-ott-sdk-instance-endpoint-merge-core.md) | 2026-10-29 | accepted |
+| 059 | [OTT SDK 抽取第三十八批——物化结果聚合纯核心（Phase 3b-part38）](./059-ott-sdk-materialized-aggregate-core.md) | 2026-10-29 | accepted |
+| 060 | [OTT SDK 抽取第三十九批——详情屏蔽判定纯核心（Phase 3b-part39）](./060-ott-sdk-blocked-detail-core.md) | 2026-10-29 | accepted |
+| 061 | [OTT SDK 抽取第四十批——按 entry_id 查找条目纯核心（Phase 3b-part40）](./061-ott-sdk-find-entry-core.md) | 2026-10-29 | accepted |
+| 062 | [OTT SDK 抽取第四十一批——实例缓存目录后缀纯核心（Phase 3b-part41）](./062-ott-sdk-instance-cache-suffix-core.md) | 2026-10-29 | accepted |
+| 063 | [OTT SDK 抽取第四十二批——DSL 值类型归一化与基础算术纯核心（Phase 3b-part42）](./063-ott-sdk-dsl-value-core.md) | 2026-10-29 | accepted |
+| 064 | [OTT SDK 抽取第四十三批——DSL 编解码原语纯核心（Phase 3b-part43）](./064-ott-sdk-dsl-encode-core.md) | 2026-10-29 | accepted |
+| 065 | [OTT SDK 抽取第四十四批——DSL 哈希与异或原语纯核心（Phase 3b-part44）](./065-ott-sdk-dsl-hash-core.md) | 2026-10-29 | accepted |
+| 066 | [OTT SDK 抽取第四十五批——DSL 容器与 URL 拼装原语纯核心（Phase 3b-part45）](./066-ott-sdk-dsl-collection-core.md) | 2026-10-29 | accepted |
+| 067 | [OTT SDK 抽取第四十六批——DSL AES-CBC 原语纯核心（Phase 3b-part46）](./067-ott-sdk-dsl-crypto-core.md) | 2026-10-29 | accepted |
+| 068 | [OTT SDK 抽取第四十七批——DSL 求值引擎纯核心（Phase 3b-part47）](./068-ott-sdk-dsl-engine-core.md) | 2026-10-29 | accepted |
+| 069 | [OTT SDK 抽取第四十八批——缓存过期判定纯核心（Phase 3b-part48）](./069-ott-sdk-cache-expiry-core.md) | 2026-10-29 | accepted |
+| 070 | [OTT SDK 抽取第四十九批——DSL 效应原语纯判定核心，DSL 子系统收尾（Phase 3b-part49）](./070-ott-sdk-dsl-effects-core.md) | 2026-10-29 | accepted |
+| 071 | [OTT SDK 组装订阅客户端与 mini-client 验收，Phase 3b 宣告完成（Phase 3b-part50）](./071-ott-sdk-hub-client-acceptance.md) | 2026-10-29 | accepted |
+| 072 | [Phase 4 首个组件化——跟打页分段状态条抽成 SliceStatusBar（Phase 4-part1）](./072-phase4-slice-status-bar-component.md) | 2026-10-29 | accepted |
+| 073 | [Phase 4 剩余状态条组件化——跟打页四块内联条抽成组件（Phase 4-part2）](./073-phase4-typing-status-bars-component.md) | 2026-10-29 | accepted |
+| 074 | [Phase 4 键盘快捷键子系统组件化——跟打页 Shortcut 与按键分发抽成 TypingShortcuts（Phase 4-part3）](./074-phase4-typing-shortcuts-component.md) | 2026-10-29 | accepted |
+| 075 | [Phase 4 字体配置组件化——跟打页 FontLoader 与 FontMetrics 抽成 TypingFontConfig（Phase 4-part4）](./075-phase4-typing-font-config-component.md) | 2026-10-29 | accepted |
+| 076 | [Phase 4 通知与发文格式组件化——跟打页通知辅助与发文组装抽成 TypingNotifier / TypingShareFormatter（Phase 4-part5）](./076-phase4-typing-notifier-share-component.md) | 2026-10-29 | accepted |
+| 077 | [Phase 4 跟打结束处理组件化——onTypingEnded 分支判定抽成 TypingEndedHandler（Phase 4-part6）](./077-phase4-typing-ended-handler-component.md) | 2026-10-29 | accepted |
+| 078 | [Phase 4 分片导航触发组件化——trigger* 三函数抽成 TypingSegmentNavigator（Phase 4-part7）](./078-phase4-typing-segment-navigator-component.md) | 2026-10-29 | accepted |
+| 079 | [Phase 4 载文结果处理组件化——六路 Connections 抽成 TypingLoadResultHandler（Phase 4-part8）](./079-phase4-typing-load-result-handler-component.md) | 2026-10-29 | accepted |
+| 080 | [Phase 4 页面激活恢复组件化——onActiveChanged 抽成 TypingActivationHandler（Phase 4-part9）](./080-phase4-typing-activation-handler-component.md) | 2026-10-29 | accepted |
+| 081 | [Phase 4 历史记录组件化——onHistoryRecordUpdated 抽成 TypingHistoryHandler（Phase 4-part10）](./081-phase4-typing-history-handler-component.md) | 2026-10-30 | accepted |
+| 082 | [Phase 4 pane 文本生命周期组件化——四路 pane 操作抽成 TypingPaneTextHandler（Phase 4-part11）](./082-phase4-typing-pane-text-handler-component.md) | 2026-10-30 | accepted |
+| 083 | [Phase 4 分片配置跳转与分片状态同步组件化——抽成 TypingHubNavigator 与 TypingSliceStatus（Phase 4-part12）](./083-phase4-typing-hub-navigator-slice-status-component.md) | 2026-10-30 | accepted |
+| 084 | [Phase 4 字帖提示与工具栏请求转发组件化——抽成 TypingZitiHint 与 TypingToolRequests，TypingPage 具名函数区清零（Phase 4-part13）](./084-phase4-typing-ziti-hint-tool-requests-component.md) | 2026-10-30 | accepted |
+| 085 | [Phase 4 桥接同步接线组件化——抽成 TypingBridgeSync，跟打页同步型 Connections 清零（Phase 4-part14）](./085-phase4-typing-bridge-sync-component.md) | 2026-10-30 | accepted |
+| 086 | [Phase 4 光标/字帖同步组件化——抽成 TypingCursorSync，两路重复刷新体合并为一路信号（Phase 4-part15）](./086-phase4-typing-cursor-sync-component.md) | 2026-10-30 | accepted |
+| 087 | [Phase 4 载文中心启动编排组件化——抽成 HubLaunchHandler，页面只剩实例与信号接线（Phase 4-part16）](./087-phase4-hub-launch-handler-component.md) | 2026-10-30 | accepted |
+| 088 | [Phase 4 载文中心桥接同步接线组件化——抽成 HubBridgeSync，页面只剩实例与信号接线（Phase 4-part17）](./088-phase4-hub-bridge-sync-component.md) | 2026-10-30 | accepted |
+| 089 | [Phase 4 载文中心常驻联邦接线组件化——抽成 HubFederatedSync，页面只剩实例与信号接线（Phase 4-part18）](./089-phase4-hub-federated-sync-component.md) | 2026-10-30 | accepted |
+| 090 | [Phase 4 载文中心添加订阅对话框组件化——抽成 HubAddRepoDialog，页面只剩实例与信号接线（Phase 4-part19）](./090-phase4-hub-add-repo-dialog-component.md) | 2026-10-30 | accepted |
+| 091 | [Phase 4 载文中心本地文章管理对话框组件化——抽成 HubDeleteArticleDialog / HubRenameArticleDialog，页面只剩实例与打开入口（Phase 4-part20）](./091-phase4-hub-local-article-dialogs-component.md) | 2026-10-30 | accepted |
+| 092 | [Phase 4 载文中心进度恢复对话框组件化——抽成 HubProgressRestoreDialog，页面只剩实例、输入供给与信号接线（Phase 4-part21）](./092-phase4-hub-progress-restore-dialog-component.md) | 2026-10-30 | accepted |
+| 093 | [Phase 4 载文中心右栏操作区组件化——抽成 HubActionBar，页面只剩实例、输入供给与信号接线（Phase 4-part22）](./093-phase4-hub-action-bar-component.md) | 2026-10-30 | accepted |
+| 094 | [Phase 4 载文中心右栏标题行组件化——抽成 HubHeaderBar，页面只剩实例、输入供给与信号接线（Phase 4-part23）](./094-phase4-hub-header-bar-component.md) | 2026-10-30 | accepted |
+| 095 | [Phase 4 载文中心订阅管理对话框组组件化——抽成 HubRepoDialogs，页面对话框区全部组件化（Phase 4-part24）](./095-phase4-hub-repo-dialogs-component.md) | 2026-10-30 | accepted |
+| 096 | [Phase 4 载文中心左栏来源栈组件化——抽成 HubSourceStack，页面不再持有左栏面板（Phase 4-part25）](./096-phase4-hub-source-stack-component.md) | 2026-10-30 | accepted |
+| 097 | [Phase 4 载文中心右侧面板组件化——抽成 HubRightPanel，页面不再持有右栏内联块（Phase 4-part26）](./097-phase4-hub-right-panel-component.md) | 2026-10-30 | accepted |
+| 098 | [Phase 4 载文中心选择与展示子系统组件化——抽成 HubSelectionHandler，页面只留薄转发（Phase 4-part27）](./098-phase4-hub-selection-handler-component.md) | 2026-10-30 | accepted |
+| 099 | [Phase 4 载文中心加载分派与就绪判定子系统组件化——抽成 HubLoadDispatcher，页面只留薄转发（Phase 4-part28）](./099-phase4-hub-load-dispatcher-component.md) | 2026-10-30 | accepted |
+| 100 | [Phase 4 载文中心激活编排与导航子系统组件化——抽成 HubActivationHandler，页面只留实例与信号接线（Phase 4-part29）](./100-phase4-hub-activation-handler-component.md) | 2026-10-30 | accepted |
+| 101 | [Phase 4 载文中心顶部来源切换子系统组件化——抽成 HubSourceSwitcher，页面只留实例与信号接线（Phase 4-part30）](./101-phase4-hub-source-switcher-component.md) | 2026-10-30 | accepted |
+| 102 | [Phase 4 设置页关于与更新子系统组件化——抽成 UpdateSection，页面只留实例（Phase 4-part31）](./102-phase4-settings-update-section-component.md) | 2026-10-30 | accepted |
+| 103 | [Phase 4 设置页外观子系统组件化——抽成 AppearanceSection，页面只留实例（Phase 4-part32）](./103-phase4-settings-appearance-section-component.md) | 2026-10-30 | accepted |
+| 104 | [Phase 4 设置页网络子系统组件化——抽成 NetworkSection，页面只留实例（Phase 4-part33）](./104-phase4-settings-network-section-component.md) | 2026-10-30 | accepted |
+| 105 | [Phase 4 设置页字提示子系统组件化——抽成 ZitiSection，页面只留实例（Phase 4-part34）](./105-phase4-settings-ziti-section-component.md) | 2026-10-31 | accepted |
+| 106 | [Phase 4 个人中心打字趋势子系统组件化——抽成 ProfileTrendChart，页面只留实例（Phase 4-part35）](./106-phase4-profile-trend-chart-component.md) | 2026-10-31 | accepted |
+| 107 | [Phase 4 个人中心页整页组件化——剩余三区块抽成组件，页面只留编排（Phase 4-part36）](./107-phase4-profile-page-complete-component.md) | 2026-10-31 | accepted |
+| 108 | [Phase 4 薄弱字页整页组件化——排序/权重/卡片三组抽成组件，页面只留状态与接线（Phase 4-part37）](./108-phase4-weakchars-page-component.md) | 2026-10-31 | accepted |
+| 109 | [Phase 4 上传页整页组件化——标题/内容/显示区/按钮行四组抽成组件，页面只留状态与接线（Phase 4-part38）](./109-phase4-upload-page-component.md) | 2026-10-31 | accepted |
+| 110 | [Phase 4 主壳组件化——导航定义与全局通知抽成 shell/ 组件，Main.qml 只留窗口属性与接线（Phase 4-part39）](./110-phase4-main-shell-component.md) | 2026-10-31 | accepted |
+| 111 | [Phase 4 跟打页信号接线收尾——最后两处内联 Connections 抽成 typing/ 组件，页面不再持有接线本体（Phase 4-part40）](./111-phase4-typing-signal-connections-component.md) | 2026-10-31 | accepted |
+| 112 | [Phase 4 跟打页主布局组件化——最后的内联 ColumnLayout 抽成 typing/ 组件，页面不再持有布局本体（Phase 4-part41）](./112-phase4-typing-main-layout-component.md) | 2026-10-31 | accepted |
+| 113 | [Phase 4 载文中心主布局组件化——最后的内联布局壳抽成 hub/ 组件，页面不再持有布局本体（Phase 4-part42）](./113-phase4-hub-main-layout-component.md) | 2026-10-31 | accepted |
+| 114 | [Phase 4 上传页提交校验与桥接回流组件化——part38 剩余逻辑本体清零，页面只留状态、表单清空、通知与信号接线（Phase 4-part43）](./114-phase4-upload-submit-sync-component.md) | 2026-10-31 | accepted |
+| 115 | [Phase 4 上传页通知与上传进度组件化——页面具名函数只剩 clearForm，上传页组件化收口（Phase 4-part44）](./115-phase4-upload-notifier-progress-component.md) | 2026-10-31 | accepted |
+| 116 | [Phase 4 载文中心薄转发函数区收敛——页面具名函数清零（Phase 4-part45）](./116-phase4-hub-facade-convergence.md) | 2026-10-31 | accepted |
+| 117 | [Phase 4 全部页面根级具名函数清零（Phase 4-part46）](./117-phase4-pages-named-functions-zero.md) | 2026-10-31 | accepted |
+| 118 | [Phase 4 分发瘦身——子集字体发版 + 清单门禁（Phase 4-part47）](./118-phase4-distribution-slimming-subset-fonts.md) | 2026-10-31 | accepted |
+| 119 | [Phase 4 完成宣告——页面层组件化与分发瘦身收口（Phase 4-part48）](./119-phase4-completion-closure.md) | 2026-10-31 | accepted |
+| 120 | [Phase 5 首个里程碑——薄弱字练习材料生成（后端链路）](./120-phase5-weak-practice-generation.md) | 2026-10-31 | accepted |
+| 121 | [Phase 5 第二个里程碑——薄弱字练习材料生成 QML 入口](./121-phase5-weak-practice-qml-entry.md) | 2026-10-31 | accepted |
+| 122 | [Phase 5 第三个里程碑——薄弱字练习生成参数可调面板](./122-phase5-weak-practice-parameters.md) | 2026-10-31 | accepted |
+| 123 | [Phase 5 第四个里程碑——薄弱字练习生成失败路径](./123-phase5-weak-practice-failure-path.md) | 2026-10-31 | accepted |
+| 124 | [Phase 5 第五个里程碑——薄弱字练习生成参数持久化](./124-phase5-weak-practice-params-persistence.md) | 2026-10-31 | accepted |
+| 125 | [Phase 5 第六个里程碑——薄弱字练习生成顺序种子控制](./125-phase5-weak-practice-seed-control.md) | 2026-10-31 | accepted |
+| 126 | [Phase 5 第七个里程碑——薄弱字练习材料过期提示](./126-phase5-weak-practice-stale-marking.md) | 2026-10-31 | accepted |
+| 127 | [Phase 5 第八个里程碑——薄弱字练习材料复制](./127-phase5-weak-practice-material-copy.md) | 2026-10-31 | accepted |
+| 128 | [Phase 5 第九个里程碑——薄弱字练习按错误率加权遍数](./128-phase5-weak-practice-weighted-repetitions.md) | 2026-10-31 | accepted |
+| 129 | [Phase 5 第十个里程碑——薄弱字练习材料逐字明细](./129-phase5-weak-practice-breakdown.md) | 2026-11-01 | accepted |
+| 130 | [Phase 5 完成宣告——薄弱字练习材料生成收口（Phase 5-part11）](./130-phase5-completion-closure.md) | 2026-11-01 | accepted |
+| 131 | [Phase 6-part1——字符统计离线快照同步（无服务器载体）](./131-phase6-char-stats-offline-snapshot-sync.md) | 2026-11-01 | accepted |
+| 132 | [Phase 6-part2——字符统计增量快照同步（脏行 + 水位）](./132-phase6-char-stats-delta-snapshot-sync.md) | 2026-11-01 | accepted |
+| 133 | [Phase 6-part3——字符统计同步导入安全网（干跑 + 备份 + 恢复）](./133-phase6-char-stats-import-safety-net.md) | 2026-11-01 | accepted |
+| 134 | [Phase 6 完成宣告——字符统计离线快照同步收口（Phase 6-part4）](./134-phase6-completion-closure.md) | 2026-11-01 | accepted |
+| 135 | [Phase 7-part1——字符统计快照同步 QML 入口](./135-phase7-char-stats-sync-qml-entry.md) | 2026-11-01 | accepted |
+| 136 | [Phase 7-part2——增量导出写盘确认两段提交](./136-phase7-delta-export-confirm.md) | 2026-11-01 | accepted |
+| 137 | [Phase 7-part3——字符统计恢复 QML 入口（安全网版）](./137-phase7-restore-qml-entry.md) | 2026-11-01 | accepted |
+| 138 | [Phase 7 完成宣告——字符统计快照同步 QML 入口收口（Phase 7-part4）](./138-phase7-completion-closure.md) | 2026-11-01 | accepted |
+| 139 | [Phase 8-part1——字符统计本地学习分析报告](./139-phase8-char-stats-learning-report.md) | 2026-11-01 | accepted |
+| 140 | [Phase 8-part2——字符统计学习分析报告 QML 入口](./140-phase8-char-stats-report-qml-entry.md) | 2026-11-01 | accepted |
+| 141 | [事件日志加 limit](./141-event-log-limit.md) | 2026-11-01 | accepted |
+| 142 | [分片源历史分段恢复（重实现）](./142-segmented-source-history-restore.md) | 2026-11-01 | accepted |
+| 143 | [峰值回放守卫（重实现）](./143-peak-guard.md) | 2026-11-01 | accepted |
+| 144 | [单调时钟实测用时（重实现）](./144-monotonic-clock.md) | 2026-11-01 | accepted |
+| 145 | [和弦模式逻辑击键（重实现）](./145-chord-mode.md) | 2026-11-01 | accepted |
+| 146 | [跟打区布局优化 + 个人中心快照（立项，进行中）](./146-layout-and-profile-snapshot.md) | 2026-11-01 | accepted（立项） |
+| 147 | [错一罚五（默认关 + 设置开关）](./147-penalized-speed.md) | 2026-11-01 | accepted |
+| 148 | [自定义成绩文本](./148-custom-score-text.md) | 2026-11-01 | accepted |
+| 149 | [字提示方案导入](./149-ziti-scheme-import.md) | 2026-11-01 | accepted |
+| 150 | [Phase 8-part3——字符统计学习分析报告参数面板](./150-phase8-char-stats-report-params-panel.md) | 2026-11-01 | accepted |
+| 151 | [Phase 8-part4——字符统计学习分析报告 QML 导出](./151-phase8-char-stats-report-export.md) | 2026-11-01 | accepted |
+| 152 | [Phase 8 完成宣告——字符统计学习分析报告收口（Phase 8-part5）](./152-phase8-completion-closure.md) | 2026-11-01 | accepted |
+| 153 | [Phase 9 首个里程碑——日粒度字符统计记录（Phase 9-part1）](./153-phase9-daily-char-stats.md) | 2026-11-01 | accepted |
+| 154 | [Phase 9 第二个里程碑——按日趋势 QML 展示（Phase 9-part2）](./154-phase9-daily-trend-qml.md) | 2026-11-01 | accepted |
+| 155 | [Phase 9 第三个里程碑——按日单字榜单（Phase 9-part3）](./155-phase9-daily-char-ranking.md) | 2026-11-01 | accepted |
+| 156 | [Phase 9 第四个里程碑——按日趋势与按日单字榜单的设置页导出（Phase 9-part4）](./156-phase9-daily-export.md) | 2026-11-01 | accepted |
+| 157 | [Phase 9 完成宣告——按日字符统计收口（Phase 9-part5）](./157-phase9-completion-closure.md) | 2026-11-01 | accepted |
+| 158 | [Phase 10-part1——按日趋势折线图](./158-phase10-daily-trend-chart.md) | 2026-11-01 | accepted |
+| 159 | [Phase 10-part2——按日质量趋势分图](./159-phase10-daily-trend-metric-chart.md) | 2026-11-01 | accepted |
+| 160 | [Phase 10-part3——按日单字榜单柱状图](./160-phase10-daily-ranking-bar-chart.md) | 2026-11-01 | accepted |
+| 161 | [Phase 10 完成宣告——按日字符统计图表收口（Phase 10-part4）](./161-phase10-completion-closure.md) | 2026-11-02 | accepted |
+| 162 | [Phase 11-part1——按日明细离线传输（导出 + 求和式导入 + 重复文件回执）](./162-phase11-daily-detail-transfer.md) | 2026-11-02 | accepted |
+| 163 | [Phase 11-part2——按日明细设置页 QML 入口（导出 + 预览 + 确认后导入）](./163-phase11-daily-detail-qml-entry.md) | 2026-11-02 | accepted |
+| 164 | [Phase 11 完成宣告——按日明细离线传输收口（Phase 11-part3）](./164-phase11-completion-closure.md) | 2026-11-02 | accepted |
+| 165 | [Phase 12-part1——按日明细导出区间账本（本机守卫，非水位同步）](./165-phase12-daily-export-ledger.md) | 2026-11-02 | accepted |
+| 166 | [Phase 12-part2——按日明细守卫导出设置页入口（两段提交，不碰只读导出）](./166-phase12-daily-detail-guarded-qml-entry.md) | 2026-11-02 | accepted |
+| 167 | [Phase 12 完成宣告——按日明细导出区间账本收口（Phase 12-part3）](./167-phase12-completion-closure.md) | 2026-11-02 | accepted |
+| 168 | [Phase 13-part1——导出区间账本列表设置页入口](./168-phase13-daily-export-ledger-qml-entry.md) | 2026-11-02 | accepted |
+| 169 | [Phase 13 完成宣告——导出区间账本列表设置页入口收口（Phase 13-part2）](./169-phase13-completion-closure.md) | 2026-11-02 | accepted |
+| 170 | [Phase 14-part1——指定日期按日单字榜单设置页入口](./170-phase14-daily-ranking-day-qml-entry.md) | 2026-11-02 | accepted |
+| 171 | [Phase 14-part2——按日趋势截止日设置页入口](./171-phase14-daily-trend-end-day-qml-entry.md) | 2026-11-02 | accepted |
+| 172 | [Phase 14 完成宣告——指定日按日入口收口（Phase 14-part3）](./172-phase14-completion-closure.md) | 2026-11-02 | accepted |
+| 173 | [Phase 15-part1——导出区间账本完整指纹查看与账本导出](./173-phase15-daily-export-ledger-full.md) | 2026-11-02 | accepted |
+| 174 | [Phase 15-part2——Phase 15 完成宣告与收口门禁](./174-phase15-completion-closure.md) | 2026-11-02 | accepted |
+| 175 | [Phase 16-part1——按日明细导入回执设置页入口](./175-phase16-daily-import-receipts-qml-entry.md) | 2026-11-02 | accepted |
+| 176 | [Phase 16-part2——Phase 16 完成宣告与收口门禁](./176-phase16-completion-closure.md) | 2026-11-02 | accepted |
+| 177 | [Phase 17-part1——按日明细导入回执导出与完整指纹查看](./177-phase17-daily-import-receipts-export-full.md) | 2026-11-02 | accepted |
+| 178 | [Phase 17-part2——Phase 17 完成宣告与收口门禁](./178-phase17-completion-closure.md) | 2026-11-02 | accepted |
+| 179 | [Phase 18——按日链路总收口与完成宣告](./179-phase18-daily-chain-completion-closure.md) | 2026-11-02 | accepted |
+| 180 | [Phase 19-part1——CLI 按日审计视图补齐](./180-phase19-daily-audit-cli.md) | 2026-11-02 | accepted |
+| 181 | [Phase 19-part2——Phase 19 完成宣告与收口门禁](./181-phase19-completion-closure.md) | 2026-11-02 | accepted |
+| 182 | [Phase 20-part1——CLI 导入/恢复前备份与按日区间恢复闭环](./182-phase20-cli-backup-restore.md) | 2026-11-02 | accepted |
+| 183 | [Phase 20-part2——Phase 20 完成宣告与收口门禁](./183-phase20-completion-closure.md) | 2026-11-02 | accepted |
+| 184 | [Phase 21-part1——按日明细恢复设置页入口](./184-phase21-daily-restore-qml-entry.md) | 2026-11-02 | accepted |
+| 185 | [Phase 21-part2——Phase 21 完成宣告与收口门禁](./185-phase21-completion-closure.md) | 2026-11-03 | accepted |
+| 186 | [Phase 22-part1——跨仓 schema 对齐恢复（协议仓 spec/ 拆分后的路径漂移修复 + hub 构建产物实测）](./186-phase22-cross-repo-schema-alignment.md) | 2026-11-03 | accepted |
+| 187 | [Phase 22-part2——Phase 22 完成宣告与收口门禁](./187-phase22-completion-closure.md) | 2026-11-03 | accepted |
+| 188 | [Phase 23-part1——按日明细导入区间重叠预警（回执记区间 + 预览非阻塞提示）](./188-phase23-daily-import-overlap-warning.md) | 2026-11-03 | accepted |
+| 189 | [Phase 23-part2——Phase 23 完成宣告与收口门禁](./189-phase23-completion-closure.md) | 2026-11-03 | accepted |
+| 190 | [Phase 24-part1——按日明细区间删除（Service + CLI）](./190-phase24-daily-delete.md) | 2026-11-03 | accepted |
+| 191 | [Phase 24-part2——按日明细删除设置页入口](./191-phase24-daily-delete-qml-entry.md) | 2026-11-03 | accepted |
+| 192 | [Phase 24-part3——Phase 24 完成宣告与收口门禁](./192-phase24-completion-closure.md) | 2026-11-03 | accepted |
+| 193 | [Phase 25-part1——按日明细区间汇总](./193-phase25-daily-range-summary.md) | 2026-11-03 | accepted |
+| 194 | [Phase 25-part2——按日明细区间汇总设置页入口](./194-phase25-daily-summary-qml-entry.md) | 2026-11-03 | accepted |
+| 195 | [Phase 25-part3——Phase 25 完成宣告与收口门禁](./195-phase25-completion-closure.md) | 2026-11-03 | accepted |
+| 196 | [Phase 26-part1——按日明细区间汇总设置页导出](./196-phase26-daily-summary-qml-export.md) | 2026-11-03 | accepted |
+| 197 | [Phase 26-part2——Phase 26 完成宣告与收口门禁](./197-phase26-completion-closure.md) | 2026-11-03 | accepted |
+| 198 | [Phase 27-part1——按日明细区间单字榜单（领域 + Service + CLI）](./198-phase27-daily-range-ranking.md) | 2026-11-03 | accepted |
+| 199 | [Phase 27-part2——按日明细区间单字榜单设置页入口（查看 + 导出）](./199-phase27-daily-range-ranking-qml-entry.md) | 2026-11-03 | accepted |
+| 200 | [Phase 27-part3——Phase 27 完成宣告与收口门禁](./200-phase27-completion-closure.md) | 2026-11-03 | accepted |
+| 201 | [Phase 28-part1——按日明细双区间对比（领域 + Service + CLI）](./201-phase28-daily-range-comparison.md) | 2026-11-03 | accepted |
+| 202 | [Phase 28-part2——按日明细双区间对比设置页入口（查看 + 导出）](./202-phase28-daily-range-comparison-qml-entry.md) | 2026-11-03 | accepted |
+| 203 | [Phase 28-part3——Phase 28 完成宣告与收口门禁](./203-phase28-completion-closure.md) | 2026-11-03 | accepted |
+| 204 | [Phase 29-part1——按日明细单字历史轨迹](./204-phase29-daily-char-history.md) | 2026-11-03 | accepted |
+| 205 | [Phase 29-part2——按日明细单字历史轨迹设置页入口（查看 + 导出）](./205-phase29-daily-char-history-qml-entry.md) | 2026-11-03 | accepted |
+| 206 | [Phase 29-part3——Phase 29 完成宣告与收口门禁](./206-phase29-completion-closure.md) | 2026-11-03 | accepted |
+| 207 | [Phase 30-part1——按日明细单字历史轨迹错误率折线图（断点语义）](./207-phase30-daily-char-history-chart.md) | 2026-11-03 | accepted |
+| 208 | [Phase 30-part2——Phase 30 完成宣告与收口门禁](./208-phase30-completion-closure.md) | 2026-11-03 | accepted |
+| 209 | [Phase 31-part1——按日明细单字历史轨迹平均耗时 / 击键数分图（断点语义）](./209-phase31-daily-char-history-metric-charts.md) | 2026-11-04 | accepted |
+| 210 | [Phase 31-part2——Phase 31 完成宣告与收口门禁](./210-phase31-completion-closure.md) | 2026-11-04 | accepted |
+| 211 | [Phase 32-part1——按日明细双区间对比变化发散图](./211-phase32-daily-range-comparison-delta-chart.md) | 2026-11-04 | accepted |
+| 212 | [Phase 32-part2——Phase 32 完成宣告与收口门禁](./212-phase32-completion-closure.md) | 2026-11-04 | accepted |
+| 213 | [Phase 33-part1——按日明细单字历史轨迹耗时区间图](./213-phase33-daily-char-history-range-chart.md) | 2026-11-04 | accepted |
+| 214 | [Phase 33-part2——Phase 33 完成宣告与收口门禁](./214-phase33-completion-closure.md) | 2026-11-04 | accepted |
+| 215 | [Phase 34-part1——按日明细单字历史轨迹错误字数折线图](./215-phase34-daily-char-history-error-count-chart.md) | 2026-11-04 | accepted |
+| 216 | [Phase 34-part2——Phase 34 完成宣告与收口门禁](./216-phase34-completion-closure.md) | 2026-11-04 | accepted |
+| 217 | [Phase 35-part1——按日明细单字历史轨迹正确字数折线图](./217-phase35-daily-char-history-correct-count-chart.md) | 2026-11-04 | accepted |
+| 218 | [Phase 35-part2——Phase 35 完成宣告与收口门禁](./218-phase35-completion-closure.md) | 2026-11-04 | accepted |
+| 219 | [Phase 36-part1——按日明细单字历史轨迹当日总耗时折线图](./219-phase36-daily-char-history-total-time-chart.md) | 2026-11-04 | accepted |
+| 220 | [Phase 36-part2——Phase 36 完成宣告与收口门禁](./220-phase36-completion-closure.md) | 2026-11-04 | accepted |
+| 221 | [Phase 37-part1——按日趋势不同字数分图](./221-phase37-daily-trend-distinct-chart.md) | 2026-11-04 | accepted |
+| 222 | [Phase 37-part2——Phase 37 完成宣告与收口门禁](./222-phase37-completion-closure.md) | 2026-11-04 | accepted |
+| 223 | [Phase 38-part1——按日趋势当日总耗时分图](./223-phase38-daily-trend-total-time-chart.md) | 2026-11-04 | accepted |
+| 224 | [Phase 38-part2——Phase 38 完成宣告与收口门禁](./224-phase38-completion-closure.md) | 2026-11-04 | accepted |
+| 225 | [Phase 39-part1——按日明细区间汇总总耗时字段](./225-phase39-daily-range-total-time.md) | 2026-11-04 | accepted |
+| 226 | [Phase 39-part2——Phase 39 完成宣告与收口门禁](./226-phase39-completion-closure.md) | 2026-11-04 | accepted |
+| 227 | [Phase 40-part1——按日明细区间榜单与双区间对比总耗时字段](./227-phase40-ranking-comparison-total-time.md) | 2026-11-04 | accepted |
+| 228 | [Phase 40-part2——Phase 40 完成宣告与收口门禁](./228-phase40-completion-closure.md) | 2026-11-04 | accepted |
+| 229 | [Phase 41-part1——按日单字榜单总耗时字段](./229-phase41-daily-ranking-total-time.md) | 2026-11-04 | accepted |
+| 230 | [Phase 41-part2——Phase 41 完成宣告与收口门禁](./230-phase41-completion-closure.md) | 2026-11-04 | accepted |
+| 231 | [Phase 42-part1——累计学习分析报告总耗时字段](./231-phase42-report-total-time.md) | 2026-11-04 | accepted |
+| 232 | [Phase 42-part2——Phase 42 完成宣告与收口门禁](./232-phase42-completion-closure.md) | 2026-11-04 | accepted |
+| 233 | [Phase 43-part1——区间单字榜单条目总耗时字段](./233-phase43-range-ranking-entry-total-time.md) | 2026-11-05 | accepted |
+| 234 | [Phase 43-part2——Phase 43 完成宣告与收口门禁](./234-phase43-completion-closure.md) | 2026-11-05 | accepted |
+| 235 | [Phase 44-part1——双区间对比条目两端总耗时字段](./235-phase44-range-comparison-entry-total-time.md) | 2026-11-05 | accepted |
+| 236 | [Phase 44-part2——Phase 44 完成宣告与收口门禁](./236-phase44-completion-closure.md) | 2026-11-05 | accepted |
+| 237 | [Phase 45-part1——实体级 to_dict() 总耗时字段（累计报告与单日榜单条目）](./237-phase45-entity-total-time.md) | 2026-11-05 | accepted |
+| 238 | [Phase 45-part2——Phase 45 完成宣告与收口门禁](./238-phase45-completion-closure.md) | 2026-11-05 | accepted |
+| 239 | [Phase 46-part1——薄弱字卡片总耗时展示](./239-phase46-weak-total-time.md) | 2026-11-05 | accepted |
+| 240 | [Phase 46-part2——Phase 46 完成宣告与收口门禁](./240-phase46-completion-closure.md) | 2026-11-05 | accepted |
+| 241 | [Phase 47-part1——单字逐日轨迹文本明细总耗时展示](./241-phase47-history-text-total-time.md) | 2026-11-05 | accepted |
+| 242 | [Phase 47-part2——Phase 47 完成宣告与收口门禁](./242-phase47-completion-closure.md) | 2026-11-05 | accepted |
+| 243 | [Phase 48-part1——单字逐日轨迹汇总行总耗时展示](./243-phase48-history-totals-total-time.md) | 2026-11-05 | accepted |
+| 244 | [Phase 48-part2——Phase 48 完成宣告与收口门禁](./244-phase48-completion-closure.md) | 2026-11-05 | accepted |
+| 245 | [Phase 49-part1——每日趋势文本明细逐日行总耗时展示](./245-phase49-daily-trend-text-total-time.md) | 2026-11-05 | accepted |
+| 246 | [Phase 49-part2——Phase 49 完成宣告与收口门禁](./246-phase49-completion-closure.md) | 2026-11-05 | accepted |
+| 247 | [Phase 50-part1——个人中心统计卡片总耗时展示](./247-phase50-profile-total-time.md) | 2026-11-05 | accepted |
+| 248 | [Phase 50-part2——Phase 50 完成宣告与收口门禁](./248-phase50-completion-closure.md) | 2026-11-05 | accepted |
+| 249 | [Phase 51-part1——个人中心最近成绩表单场耗时列](./249-phase51-recent-results-time.md) | 2026-11-05 | accepted |
+| 250 | [Phase 51-part2——Phase 51 完成宣告与收口门禁](./250-phase51-completion-closure.md) | 2026-11-05 | accepted |
+| 251 | [Phase 52-part1——个人中心趋势图总耗时系列](./251-phase52-profile-trend-time.md) | 2026-11-05 | accepted |
+| 252 | [Phase 52-part2——Phase 52 完成宣告与收口门禁](./252-phase52-completion-closure.md) | 2026-11-05 | accepted |
+| 253 | [Phase 53-part1——个人中心趋势图错误字数系列](./253-phase53-profile-trend-error-chars.md) | 2026-11-05 | accepted |
+| 254 | [Phase 53-part2——Phase 53 完成宣告与收口门禁](./254-phase53-completion-closure.md) | 2026-11-05 | accepted |
+| 255 | [Phase 54-part1——个人中心趋势图正确字数系列](./255-phase54-profile-trend-correct-chars.md) | 2026-11-05 | accepted |
+| 256 | [Phase 54-part2——Phase 54 完成宣告与收口门禁](./256-phase54-completion-closure.md) | 2026-11-05 | accepted |
+| 257 | [Phase 55-part1——个人中心趋势图正确率系列](./257-phase55-profile-trend-accuracy.md) | 2026-11-05 | accepted |
+| 258 | [Phase 55-part2——Phase 55 完成宣告与收口门禁](./258-phase55-completion-closure.md) | 2026-11-06 | accepted |
+| 259 | [Phase 56-part1——个人中心趋势图速度系列](./259-phase56-profile-trend-speed.md) | 2026-11-06 | accepted |
+| 260 | [Phase 56-part2——Phase 56 完成宣告与收口门禁](./260-phase56-completion-closure.md) | 2026-11-06 | accepted |
+| 261 | [Phase 57-part1——个人中心统计卡片总错误字数展示](./261-phase57-profile-total-error-chars.md) | 2026-11-06 | accepted |
+| 262 | [Phase 57-part2——Phase 57 完成宣告与收口门禁](./262-phase57-completion-closure.md) | 2026-11-06 | accepted |
+| 263 | [Phase 58-part1——个人中心最近成绩表单场错误字数列](./263-phase58-recent-results-error-chars.md) | 2026-11-06 | accepted |
+| 264 | [Phase 58-part2——Phase 58 完成宣告与收口门禁](./264-phase58-completion-closure.md) | 2026-11-06 | accepted |
+| 265 | [Phase 59-part1——个人中心统计卡片总正确字数展示](./265-phase59-profile-total-correct-chars.md) | 2026-11-06 | accepted |
+| 266 | [Phase 59-part2——Phase 59 完成宣告与收口门禁](./266-phase59-completion-closure.md) | 2026-11-06 | accepted |
+| 267 | [Phase 60-part1——个人中心最近成绩表单场正确字数列](./267-phase60-recent-results-correct-chars.md) | 2026-11-06 | accepted |
+| 268 | [Phase 60-part2——Phase 60 完成宣告与收口门禁](./268-phase60-completion-closure.md) | 2026-11-06 | accepted |
+| 269 | [Phase 61-part1——个人中心趋势图场次系列](./269-phase61-profile-trend-sessions.md) | 2026-11-06 | accepted |
+| 270 | [Phase 61-part2——Phase 61 完成宣告与收口门禁](./270-phase61-completion-closure.md) | 2026-11-06 | accepted |
+| 271 | [Phase 62-part1——个人中心趋势图最高速度系列](./271-phase62-profile-trend-max-speed.md) | 2026-11-06 | accepted |
+| 272 | [Phase 62-part2——Phase 62 完成宣告与收口门禁](./272-phase62-completion-closure.md) | 2026-11-06 | accepted |
+| 273 | [Phase 63-part1——个人中心趋势图平均键准系列](./273-phase63-profile-trend-key-accuracy.md) | 2026-11-06 | accepted |
+| 274 | [Phase 63-part2——Phase 63 完成宣告与收口门禁](./274-phase63-completion-closure.md) | 2026-11-06 | accepted |
+| 275 | [Phase 64-part1——个人中心趋势图场内峰值速度系列](./275-phase64-profile-trend-peak-speed.md) | 2026-11-06 | accepted |
+| 276 | [Phase 64 完成宣告与收口门禁](./276-phase64-completion-closure.md) | 2026-11-06 | accepted |
+| 277 | [Phase 65-part1——个人中心最近成绩表单场峰值速度列](./277-phase65-recent-results-peak-speed.md) | 2026-11-06 | accepted |
+| 278 | [Phase 65 完成宣告与收口门禁](./278-phase65-completion-closure.md) | 2026-11-06 | accepted |
+| 279 | [Phase 66-part1——个人中心统计卡片最高峰值速度展示](./279-phase66-profile-max-peak-speed.md) | 2026-11-06 | accepted |
+| 280 | [Phase 66 完成宣告与收口门禁](./280-phase66-completion-closure.md) | 2026-11-06 | accepted |
+| 281 | [Phase 67-part1——个人中心统计卡片平均正确率展示](./281-phase67-profile-average-accuracy.md) | 2026-11-06 | accepted |
+| 282 | [Phase 67 完成宣告与收口门禁](./282-phase67-completion-closure.md) | 2026-11-06 | accepted |
+| 283 | [Phase 68-part1——个人中心最近成绩表单场正确率列](./283-phase68-recent-results-accuracy.md) | 2026-11-07 | accepted |
+| 284 | [Phase 68 完成宣告与收口门禁](./284-phase68-completion-closure.md) | 2026-11-07 | accepted |
+| 285 | [Phase 69-part1——个人中心趋势图平均峰值速度系列](./285-phase69-profile-trend-avg-peak-speed.md) | 2026-11-07 | accepted |
+| 286 | [Phase 69 完成宣告与收口门禁](./286-phase69-completion-closure.md) | 2026-11-07 | accepted |
+| 287 | [Phase 70-part1——个人中心统计卡片平均峰值速度展示](./287-phase70-profile-average-peak-speed.md) | 2026-11-07 | accepted |
+| 288 | [Phase 70 完成宣告与收口门禁](./288-phase70-completion-closure.md) | 2026-11-07 | accepted |
+| 289 | [Phase 71-part1——个人中心趋势图平均正确率系列](./289-phase71-profile-trend-avg-accuracy.md) | 2026-11-07 | accepted |
+| 290 | [Phase 71 完成宣告与收口门禁](./290-phase71-completion-closure.md) | 2026-11-07 | accepted |
+| 291 | [Phase 72-part1——个人中心趋势图总击键数系列](./291-phase72-profile-trend-key-strokes.md) | 2026-11-07 | accepted |
+| 292 | [Phase 72 完成宣告与收口门禁](./292-phase72-completion-closure.md) | 2026-11-07 | accepted |
+| 293 | [Phase 73-part1——个人中心趋势图总修正次数系列](./293-phase73-profile-trend-corrections.md) | 2026-11-07 | accepted |
+| 294 | [Phase 73 完成宣告与收口门禁](./294-phase73-completion-closure.md) | 2026-11-07 | accepted |
+| 295 | [Phase 74-part1——个人中心趋势图总退格次数系列](./295-phase74-profile-trend-backspaces.md) | 2026-11-07 | accepted |
+| 296 | [Phase 74 完成宣告与收口门禁](./296-phase74-completion-closure.md) | 2026-11-07 | accepted |
+| 297 | [Phase 75-part1——个人中心趋势图总标顶次数系列](./297-phase75-profile-trend-biao-dings.md) | 2026-11-07 | accepted |
+| 298 | [Phase 75 完成宣告与收口门禁](./298-phase75-completion-closure.md) | 2026-11-07 | accepted |
+| 299 | [Phase 76-part1——个人中心趋势图平均码长系列](./299-phase76-profile-trend-avg-code-length.md) | 2026-11-07 | accepted |
+| 300 | [Phase 76 完成宣告与收口门禁](./300-phase76-completion-closure.md) | 2026-11-07 | accepted |
+| 301 | [Phase 77-part1——个人中心趋势图平均打词率系列](./301-phase77-profile-trend-avg-word-typing-rate.md) | 2026-11-07 | accepted |
+| 302 | [Phase 77 完成宣告与收口门禁](./302-phase77-completion-closure.md) | 2026-11-07 | accepted |
+| 303 | [Phase 78-part1——个人中心趋势图峰值码长系列](./303-phase78-profile-trend-peak-code-length.md) | 2026-11-07 | accepted |
+| 304 | [Phase 78 完成宣告与收口门禁](./304-phase78-completion-closure.md) | 2026-11-07 | accepted |
+| 305 | [Phase 79-part1——个人中心趋势图平均峰值码长系列](./305-phase79-profile-trend-avg-peak-code-length.md) | 2026-11-07 | accepted |
+| 306 | [Phase 79 完成宣告与收口门禁](./306-phase79-completion-closure.md) | 2026-11-07 | accepted |
+| 307 | [Phase 80-part1——个人中心趋势图峰值击键系列](./307-phase80-profile-trend-peak-key-stroke.md) | 2026-11-07 | accepted |
+| 308 | [Phase 80 完成宣告与收口门禁](./308-phase80-completion-closure.md) | 2026-11-07 | accepted |
+| 309 | [Phase 81-part1——个人中心趋势图平均峰值击键系列](./309-phase81-profile-trend-avg-peak-key-stroke.md) | 2026-11-08 | accepted |
+| 310 | [Phase 81 完成宣告与收口门禁](./310-phase81-completion-closure.md) | 2026-11-08 | accepted |
+| 311 | [Phase 82-part1——个人中心趋势图平均击键系列](./311-phase82-profile-trend-avg-key-stroke.md) | 2026-11-08 | accepted |
+| 312 | [Phase 82 完成宣告与收口门禁](./312-phase82-completion-closure.md) | 2026-11-08 | accepted |
+| 313 | [Phase 83-part1——峰值码长注册表 label 正名](./313-phase83-part1-peak-code-length-label.md) | 2026-11-08 | accepted |
+| 314 | [Phase 83 完成宣告与收口门禁](./314-phase83-completion-closure.md) | 2026-11-08 | accepted |
+| 315 | [Phase 84-part1——个人中心趋势图平均有效速度系列](./315-phase84-profile-trend-avg-effective-speed.md) | 2026-11-08 | accepted |
+| 316 | [Phase 84 完成宣告与收口门禁](./316-phase84-completion-closure.md) | 2026-11-08 | accepted |
+| 317 | [Phase 85-part1——个人中心趋势图峰值有效速度系列](./317-phase85-profile-trend-peak-effective-speed.md) | 2026-11-08 | accepted |
+| 318 | [Phase 85 完成宣告与收口门禁](./318-phase85-completion-closure.md) | 2026-11-08 | accepted |
+| 319 | [Phase 86-part1——个人中心趋势图峰值正确率系列](./319-phase86-profile-trend-peak-accuracy.md) | 2026-11-08 | accepted |
+| 320 | [Phase 86 完成宣告与收口门禁](./320-phase86-completion-closure.md) | 2026-11-08 | accepted |
+| 321 | [Phase 87-part1——个人中心趋势图峰值打词率系列](./321-phase87-profile-trend-peak-word-typing-rate.md) | 2026-11-08 | accepted |
+| 322 | [Phase 87 完成宣告与收口门禁](./322-phase87-completion-closure.md) | 2026-11-08 | accepted |
+| 323 | [Phase 88-part1——个人中心趋势图峰值键准系列](./323-phase88-profile-trend-peak-key-accuracy.md) | 2026-11-08 | accepted |
+| 324 | [Phase 88 完成宣告与收口门禁](./324-phase88-completion-closure.md) | 2026-11-08 | accepted |
+| 325 | [Phase 89-part1——个人中心趋势图平均错误字数系列](./325-phase89-profile-trend-avg-error-chars.md) | 2026-11-08 | accepted |
+| 326 | [Phase 89 完成宣告与收口门禁](./326-phase89-completion-closure.md) | 2026-11-08 | accepted |
+| 327 | [Phase 90-part1——个人中心趋势图峰值错误字数系列](./327-phase90-profile-trend-peak-error-chars.md) | 2026-11-08 | accepted |
+| 328 | [Phase 90 完成宣告与收口门禁](./328-phase90-completion-closure.md) | 2026-11-08 | accepted |
+| 329 | [Phase 91-part1——个人中心趋势图平均修正次数系列](./329-phase91-profile-trend-avg-corrections.md) | 2026-11-08 | accepted |
+| 330 | [Phase 91 完成宣告与收口门禁](./330-phase91-completion-closure.md) | 2026-11-08 | accepted |
+| 331 | [Phase 92-part1——个人中心趋势图峰值修正次数系列](./331-phase92-profile-trend-peak-corrections.md) | 2026-11-08 | accepted |
+| 332 | [Phase 92 完成宣告与收口门禁](./332-phase92-completion-closure.md) | 2026-11-08 | accepted |
+| 333 | [Phase 93-part1——个人中心趋势图平均退格次数系列](./333-phase93-profile-trend-avg-backspaces.md) | 2026-11-09 | accepted |
+| 334 | [Phase 93 完成宣告与收口门禁](./334-phase93-completion-closure.md) | 2026-11-09 | accepted |
+| 335 | [Phase 94-part1——个人中心趋势图峰值退格次数系列](./335-phase94-profile-trend-peak-backspaces.md) | 2026-11-09 | accepted |
+| 336 | [Phase 94 完成宣告与收口门禁](./336-phase94-completion-closure.md) | 2026-11-09 | accepted |
+| 337 | [Phase 95-part1——个人中心趋势图平均标顶次数系列](./337-phase95-profile-trend-avg-biao-dings.md) | 2026-11-09 | accepted |
+| 338 | [Phase 95 完成宣告与收口门禁](./338-phase95-completion-closure.md) | 2026-11-09 | accepted |
+| 339 | [Phase 96-part1——个人中心趋势图峰值标顶次数系列](./339-phase96-profile-trend-peak-biao-dings.md) | 2026-11-09 | accepted |
+| 340 | [Phase 96 完成宣告与收口门禁](./340-phase96-completion-closure.md) | 2026-11-09 | accepted |
+| 341 | [Phase 97-part1——个人中心趋势图平均耗时系列](./341-phase97-profile-trend-avg-time.md) | 2026-11-09 | accepted |
+| 342 | [Phase 97 完成宣告与收口门禁](./342-phase97-completion-closure.md) | 2026-11-09 | accepted |
+| 343 | [Phase 98-part1——个人中心趋势图峰值耗时系列](./343-phase98-profile-trend-peak-time.md) | 2026-11-09 | accepted |
+| 344 | [Phase 98 完成宣告与收口门禁](./344-phase98-completion-closure.md) | 2026-11-09 | accepted |
+| 345 | [Phase 99-part1——个人中心趋势图平均字数系列](./345-phase99-profile-trend-avg-chars.md) | 2026-11-09 | accepted |
+| 346 | [Phase 99 完成宣告与收口门禁](./346-phase99-completion-closure.md) | 2026-11-09 | accepted |
+| 347 | [Phase 100-part1——个人中心趋势图峰值字数系列](./347-phase100-profile-trend-peak-chars.md) | 2026-11-09 | accepted |
+| 348 | [Phase 100 完成宣告与收口门禁](./348-phase100-completion-closure.md) | 2026-11-09 | accepted |
+| 349 | [Phase 101-part1——个人中心趋势图平均正确字数系列](./349-phase101-profile-trend-avg-correct-chars.md) | 2026-11-09 | accepted |
+| 350 | [Phase 101 完成宣告与收口门禁](./350-phase101-completion-closure.md) | 2026-11-09 | accepted |
+| 351 | [Phase 102-part1——个人中心趋势图峰值正确字数系列](./351-phase102-profile-trend-peak-correct-chars.md) | 2026-11-09 | accepted |
+| 352 | [Phase 102 完成宣告与收口门禁](./352-phase102-completion-closure.md) | 2026-11-09 | accepted |
+| 353 | [Phase 103-part1——个人中心趋势图平均单场击键总数系列](./353-phase103-part1-profile-trend-avg-key-stroke-count.md) | 2026-11-10 | accepted |
+| 354 | [Phase 103 完成宣告与收口门禁](./354-phase103-completion-closure.md) | 2026-11-10 | accepted |
+| 355 | [Phase 104-part1——个人中心趋势图峰值单场击键总数系列](./355-phase104-part1-profile-trend-peak-key-stroke-count.md) | 2026-11-10 | accepted |
+| 356 | [Phase 104 完成宣告与收口门禁](./356-phase104-completion-closure.md) | 2026-11-10 | accepted |
+| 357 | [Phase 105-part1——个人中心趋势图总击键总数系列](./357-phase105-part1-profile-trend-total-key-stroke-count.md) | 2026-11-10 | accepted |
+| 358 | [Phase 105 完成宣告与收口门禁](./358-phase105-completion-closure.md) | 2026-11-10 | accepted |
+| 359 | [Phase 106-part1——个人中心最近成绩表击键总数列](./359-phase106-part1-recent-results-key-stroke-count.md) | 2026-11-10 | accepted |
+| 360 | [Phase 106 完成宣告与收口门禁](./360-phase106-completion-closure.md) | 2026-11-10 | accepted |
+| 361 | [Phase 107-part1——个人中心最近成绩表回改列](./361-phase107-part1-recent-results-correction-count.md) | 2026-11-10 | accepted |
+| 362 | [Phase 107 完成宣告与收口门禁](./362-phase107-completion-closure.md) | 2026-11-10 | accepted |
+| 363 | [Phase 108-part1——个人中心最近成绩表退格列](./363-phase108-part1-recent-results-backspace-count.md) | 2026-11-10 | accepted |
+| 364 | [Phase 108 完成宣告与收口门禁](./364-phase108-completion-closure.md) | 2026-11-10 | accepted |
+| 365 | [Phase 109-part1——个人中心最近成绩表打词率列](./365-phase109-part1-recent-results-word-typing-rate.md) | 2026-11-10 | accepted |
+| 366 | [Phase 109 完成宣告与收口门禁](./366-phase109-completion-closure.md) | 2026-11-10 | accepted |
+| 367 | [Phase 110-part1——个人中心最近成绩表标顶列](./367-phase110-part1-recent-results-biao-ding-count.md) | 2026-11-10 | accepted |
+| 368 | [Phase 110 完成宣告与收口门禁](./368-phase110-completion-closure.md) | 2026-11-10 | accepted |
+| 369 | [Phase 111-part1——个人中心最近成绩表峰值击键列](./369-phase111-part1-recent-results-peak-key-stroke.md) | 2026-11-10 | accepted |
+| 370 | [Phase 111 完成宣告与收口门禁](./370-phase111-completion-closure.md) | 2026-11-10 | accepted |
+| 371 | [Phase 112-part1——个人中心最近成绩表最短码长列](./371-phase112-part1-recent-results-peak-code-length.md) | 2026-11-10 | accepted |
+| 372 | [Phase 112 完成宣告与收口门禁](./372-phase112-completion-closure.md) | 2026-11-10 | accepted |
+| 373 | [Phase 113-part1——个人中心最近成绩表平均码长列](./373-phase113-part1-recent-results-code-length.md) | 2026-11-10 | accepted |
+| 374 | [Phase 113 完成宣告与收口门禁](./374-phase113-completion-closure.md) | 2026-11-10 | accepted |
+| 375 | [Phase 114-part1——个人中心最近成绩表击键列](./375-phase114-part1-recent-results-key-stroke.md) | 2026-11-11 | accepted |
+| 376 | [Phase 114 完成宣告与收口门禁](./376-phase114-completion-closure.md) | 2026-11-11 | accepted |
+| 377 | [Phase 115-part1——个人中心最近成绩表有效速度列](./377-phase115-part1-recent-results-effective-speed.md) | 2026-11-11 | accepted |
+| 378 | [Phase 115 完成宣告与收口门禁](./378-phase115-completion-closure.md) | 2026-11-11 | accepted |
+| 379 | [Phase 116-part1——个人中心最近成绩表字准列](./379-phase116-part1-recent-results-char-accuracy.md) | 2026-11-11 | accepted |
+| 380 | [Phase 116 完成宣告与收口门禁](./380-phase116-completion-closure.md) | 2026-11-11 | accepted |
+| 381 | [Phase 117-part1——个人中心最近成绩表有效字数列](./381-phase117-part1-recent-results-penalized-char-count.md) | 2026-11-11 | accepted |
+| 382 | [Phase 117 完成宣告与收口门禁](./382-phase117-completion-closure.md) | 2026-11-11 | accepted |
+| 383 | [Phase 118-part1——个人中心最近成绩表回改率列](./383-phase118-part1-recent-results-correction-rate.md) | 2026-11-11 | accepted |
+| 384 | [Phase 118 完成宣告与收口门禁](./384-phase118-completion-closure.md) | 2026-11-11 | accepted |
+| 385 | [Phase 119-part1——个人中心最近成绩表退格率列](./385-phase119-part1-recent-results-backspace-rate.md) | 2026-11-11 | accepted |
+| 386 | [Phase 119 完成宣告与收口门禁](./386-phase119-completion-closure.md) | 2026-11-11 | accepted |
+| 387 | [Phase 120-part1——个人中心最近成绩表标顶率列](./387-phase120-part1-recent-results-biao-ding-rate.md) | 2026-11-11 | accepted |
+| 388 | [Phase 120 完成宣告与收口门禁](./388-phase120-completion-closure.md) | 2026-11-11 | accepted |
+| 389 | [Phase 121-part1——个人中心最近成绩表最慢字耗时列](./389-phase121-part1-recent-results-slowest-char-time.md) | 2026-11-11 | accepted |
+| 390 | [Phase 121 完成宣告与收口门禁](./390-phase121-completion-closure.md) | 2026-11-11 | accepted |
+| 391 | [Phase 122-part1——个人中心最近成绩表慢字个数列](./391-phase122-part1-recent-results-slow-char-count.md) | 2026-11-11 | accepted |
+| 392 | [Phase 122 完成宣告与收口门禁](./392-phase122-completion-closure.md) | 2026-11-11 | accepted |
+| 393 | [Phase 123-part1——个人中心最近成绩表慢字总耗时列](./393-phase123-part1-recent-results-slow-char-total-time.md) | 2026-11-11 | accepted |
+| 394 | [Phase 123 完成宣告与收口门禁](./394-phase123-completion-closure.md) | 2026-11-11 | accepted |
+| 395 | [Phase 124-part1——个人中心最近成绩表首字耗时列](./395-phase124-part1-recent-results-first-char-time.md) | 2026-11-11 | accepted |
+| 396 | [Phase 124 完成宣告与收口门禁](./396-phase124-completion-closure.md) | 2026-11-11 | accepted |
+| 397 | [Phase 125-part1——个人中心最近成绩表最快字耗时列](./397-phase125-part1-recent-results-fastest-char-time.md) | 2026-11-11 | accepted |
+| 398 | [Phase 125 完成宣告与收口门禁](./398-phase125-completion-closure.md) | 2026-11-11 | accepted |
+| 399 | [Phase 126-part1——个人中心最近成绩表最长连对列](./399-phase126-part1-recent-results-longest-correct-streak.md) | 2026-11-11 | accepted |
+| 400 | [Phase 126 完成宣告与收口门禁](./400-phase126-completion-closure.md) | 2026-11-12 | accepted |
+| 401 | [Phase 127-part1——个人中心趋势图平均最慢字耗时系列](./401-phase127-part1-profile-trend-avg-slowest-char-time.md) | 2026-11-12 | accepted |
+| 402 | [Phase 127 完成宣告与收口门禁](./402-phase127-completion-closure.md) | 2026-11-12 | accepted |
+| 403 | [Phase 128-part1——个人中心最近成绩表最长连错列](./403-phase128-part1-recent-results-longest-wrong-streak.md) | 2026-11-12 | accepted |
+| 404 | [Phase 128 完成宣告与收口门禁](./404-phase128-completion-closure.md) | 2026-11-12 | accepted |
+| 405 | [Phase 129-part1——个人中心最近成绩表平均连对列](./405-phase129-part1-recent-results-avg-correct-streak.md) | 2026-11-12 | accepted |
+| 406 | [Phase 129 完成宣告与收口门禁](./406-phase129-completion-closure.md) | 2026-11-12 | accepted |
+| 407 | [Phase 130-part1——个人中心最近成绩表平均连错列](./407-phase130-part1-recent-results-avg-wrong-streak.md) | 2026-11-12 | accepted |
+| 408 | [Phase 130 完成宣告与收口门禁](./408-phase130-completion-closure.md) | 2026-11-12 | accepted |
+| 409 | [Phase 131-part1——个人中心趋势图平均最长连对系列](./409-phase131-part1-profile-trend-avg-longest-correct-streak.md) | 2026-11-12 | accepted |
+| 410 | [Phase 131 完成宣告与收口门禁](./410-phase131-completion-closure.md) | 2026-11-12 | accepted |
+| 411 | [Phase 132-part1——个人中心趋势图平均最长连错系列](./411-phase132-part1-profile-trend-avg-longest-wrong-streak.md) | 2026-11-12 | accepted |
+| 412 | [Phase 132 完成宣告与收口门禁](./412-phase132-completion-closure.md) | 2026-11-12 | accepted |
+| 413 | [Phase 133-part1——个人中心趋势图峰值最长连对系列](./413-phase133-part1-profile-trend-peak-longest-correct-streak.md) | 2026-11-12 | accepted |
+| 414 | [Phase 133 完成宣告与收口门禁](./414-phase133-completion-closure.md) | 2026-11-12 | accepted |
+| 415 | [D1-part2 注册表发布签名流程与客户端发现页只读展示（D1 收口）](./415-d1-part2-registry-discovery-closure.md) | 2026-11-12 | accepted |
+| 416 | [D2-part1 订阅 tag 钉扎后端（D2 进行中）](./416-d2-part1-subscription-tag-pinning-backend.md) | 2026-11-12 | accepted |
+| 417 | [D2-part2 订阅管理 UI 钉扎控件（D2 收口）](./417-d2-part2-subscription-pinning-ui.md) | 2026-11-12 | accepted |
+| 418 | [D3-part1 背书验签客户端（已验背书数进发现页数据）](./418-d3-part1-endorsement-verification-client.md) | 2026-11-12 | accepted |
+| 419 | [D3-part2 发现页背书展示收口（背书人明细 + 无效背书提示）](./419-d3-part2-discovery-endorsement-display-closure.md) | 2026-11-12 | accepted |
+| 420 | [D4-part1 L1 文本投稿客户端接入（零生产代码改动）](./420-d4-part1-l1-text-submission.md) | 2026-11-13 | accepted |
+| 421 | [D4-part2 L1 文本投稿收口（摘要权利透传 + 列表行许可展示）](./421-d4-part2-l1-text-submission-closure.md) | 2026-11-13 | accepted |
+| 422 | [D6-part1 客户端侧：vendored hub manifest 同步（源级 rights 暂丢弃）](./422-d6-part1-hub-manifest-fixture-sync.md) | 2026-11-13 | accepted |
+| 423 | [D6-part2 客户端侧：源级 rights 落地（taken-down 停用 / disputed 警告）与收口](./423-d6-part2-client-rights-enforcement.md) | 2026-11-13 | accepted |
+| 424 | [D6 后续——「我的订阅」展示已下架源（taken-down 可见性）](./424-d6-followup-subscriptions-taken-down-visibility.md) | 2026-11-13 | accepted |
+| 425 | [HCI H1——订阅反馈闭环（发现页 / 目录直加）](./425-hci-h1-subscription-feedback-loop.md) | 2026-11-16 | accepted |
+| 426 | [HCI H2——信任确认引导（订阅成功后 pending 时 toast 带动作 + 「我的订阅」行内引导）](./426-hci-h2-trust-confirmation-guidance.md) | 2026-11-16 | accepted |
+| 427 | [HCI H3——添加订阅输入校验（空/非法 URL 前端拦截，对话框不再静默关闭）](./427-hci-h3-add-repo-input-validation.md) | 2026-11-16 | accepted |
+| 428 | [HCI H4——「载入跟打」禁用原因（状态文案常驻未就绪原因 + 按钮悬停说明）](./428-hci-h4-load-button-disabled-reason.md) | 2026-11-16 | accepted |
+| 429 | [HCI H5——发现页可找（搜索 + tag 筛选 + 背书排序 + 「已订阅」态，`Repeater` 换 `ListView`）](./429-hci-h5-discovery-findable.md) | 2026-11-16 | accepted |
+| 430 | [HCI H6——首屏与入口（首次打开展开第一组 + 空态加「浏览注册表」直达）](./430-hci-h6-first-group-and-discovery-entry.md) | 2026-11-16 | accepted |
+| 431 | [HCI H7——钉扎可用性（即时格式校验 + Releases 指引，退化方案）](./431-hci-h7-pinning-format-validation.md) | 2026-11-16 | accepted |
+| 432 | [HCI H8——文案大白话（术语对照表全仓统一替换 + 错误文案重写）](./432-hci-h8-plain-language-copy.md) | 2026-11-16 | accepted |
+| 433 | [HCI H9——键盘可达性（列表方向键浏览 + Enter 选中/载入 + 对话框 Esc 与焦点可见）](./433-hci-h9-keyboard-accessibility.md) | 2026-11-16 | accepted |
+| 434 | [HCI H10——P2 polish 上（搜索清除、双击提示、订阅行可点、拒绝说明、刷新改名）](./434-hci-h10-polish-upper.md) | 2026-11-16 | accepted |
+| 435 | [HCI H11——P2 polish 下（目标放大、加载骨架、状态展开、Toast 加去向）](./435-hci-h11-polish-lower.md) | 2026-11-16 | accepted |
+| 436 | [目录预览 / 发现页 / 源状态信号改 Signal(dict)（QML 读不到 Signal(object) 的 dict）](./436-preview-index-status-signals-dict.md) | 2026-11-16 | accepted |
+| 437 | [“布局自己会说话”新主线——开源文库四页盘点 + R4 第一遍（功能确认）](./437-no-labels-inventory-pass1.md) | 2026-11-23 | accepted |
+| 438 | [“布局自己会说话”新主线——R4 第二遍（删 13 条文字 + 3 条改布局表达）](./438-no-labels-pass2-ui.md) | 2026-11-23 | accepted |
+| 439 | [“布局自己会说话”新主线——R4 第三遍（交互收口：键盘可达 + 反馈时序 + 焦点回归）](./439-no-labels-pass3-interaction.md) | 2026-11-23 | accepted |
+| 440 | [“布局自己会说话”新主线——两下钻弹窗盘点 + R4 第一遍（功能确认）](./440-no-labels-inventory-dialogs-pass1.md) | 2026-11-23 | accepted |
+| 441 | [“布局自己会说话”新主线——R4 第二遍（两下钻弹窗：删 8 条文字 + 2 条改布局表达）](./441-no-labels-pass2-ui-dialogs.md) | 2026-11-23 | accepted |
+| 442 | [“布局自己会说话”新主线——R4 第三遍（两下钻弹窗交互收口 + J6/J8 附带修复）](./442-no-labels-pass3-interaction-dialogs.md) | 2026-11-23 | accepted |
+| 443 | [“布局自己会说话”新主线——源详情弹窗溢出布局修复（滚动区 + 操作行钉底）](./443-no-labels-source-info-overflow.md) | 2026-11-23 | accepted |
+| 444 | [“布局自己会说话”新主线——R4 第三遍收尾：组头刷新 / 详情按钮的键盘等价（行内快捷键 R / I）](./444-no-labels-pass3-group-shortcuts.md) | 2026-11-23 | accepted |
+| 445 | [“布局自己会说话”新主线——设置页 / 打字页盘点 + R4 第一遍（功能确认）](./445-no-labels-inventory-settings-typing-pass1.md) | 2026-11-23 | accepted |
+| 446 | [“布局自己会说话”新主线——R4 第二遍（打字页：删 9 条文字 + 1 条改布局表达）](./446-no-labels-pass2-ui-typing.md) | 2026-11-23 | accepted |
+| 447 | [“布局自己会说话”新主线——R4 第二遍（设置页：删 29 条文字 + 14 条改布局表达）](./447-no-labels-pass2-ui-settings.md) | 2026-11-23 | accepted |
+| 448 | [“布局自己会说话”新主线——R4 第三遍（设置页/打字页交互收口）+ S16 图表空态句收口](./448-no-labels-pass3-settings-typing.md) | 2026-11-23 | accepted |
+| 449 | [“布局自己会说话”新主线——R4 第三遍（打字页键盘导航收口）](./449-no-labels-pass3-typing-nav.md) | 2026-11-23 | accepted |
+| 450 | [“布局自己会说话”新主线——R4 第三遍（设置页键盘入口收口）](./450-no-labels-pass3-settings-entry.md) | 2026-11-23 | accepted |
+| 451 | [“布局自己会说话”新主线——R4 第三遍（剩余交互缺口收口）](./451-no-labels-pass3-remaining.md) | 2026-11-23 | accepted |
+| 452 | [“布局自己会说话”新主线——R4 第三遍（字符统计同步进行中守卫 + 上 pane 拖动柄键盘等价）](./452-no-labels-pass3-char-stats-handle.md) | 2026-11-23 | accepted |
+| 453 | [“布局自己会说话”新主线——导入文本页 / 薄弱字页盘点 + R4 第一遍（功能确认）](./453-no-labels-inventory-upload-weakchars-pass1.md) | 2026-11-23 | accepted |
+| 454 | [“布局自己会说话”新主线——导入文本页 / 薄弱字页 R4 第二遍（UI：删文字 + 改布局表达）](./454-no-labels-pass2-ui-upload-weakchars.md) | 2026-11-23 | accepted |
+| 455 | [“布局自己会说话”新主线——载文中心六 tab 盘点 + R4 第一遍（功能确认）](./455-no-labels-inventory-hub-pass1.md) | 2026-11-24 | accepted |
+| 456 | [“布局自己会说话”新主线——载文中心六 tab R4 第二遍（删文字 + 改布局表达）](./456-no-labels-pass2-ui-hub.md) | 2026-11-24 | accepted |
+| 457 | [“布局自己会说话”新主线——载文中心 R4 第三遍（交互收口）](./457-no-labels-pass3-interaction-hub.md) | 2026-11-24 | accepted |
+| 458 | [“布局自己会说话”新主线——R4 第三遍剩余遗留收口（I15b 参数输入禁用 + I18(b) Shift 加速 + 内容卡死属性清理）](./458-no-labels-pass3-leftover-closeout.md) | 2026-11-24 | accepted |
+| 459 | [“布局自己会说话”新主线——I15a 字符统计同步入口走 worker（服务锁 + 桥接 bool + QML 忙标志改由信号清）](./459-no-labels-i15a-char-stats-worker.md) | 2026-11-24 | accepted |
+| 460 | [UpdateChecker 自建 httpx.Client 忽略环境代理（trust_env=False）](./460-update-checker-proxy-env.md) | 2026-11-24 | accepted |
+| 461 | [快照三卡失败信号按卡拆分（收口 ADR-459 已知局限）](./461-no-labels-snapshot-failed-isolation.md) | 2026-11-24 | accepted |
+| 462 | [客户端接受并展示源级 rights.status=unmaintained（ADR-009 part2）](./462-adr009-part2-unmaintained-client-display.md) | 2026-11-24 | accepted |
+| 463 | [IPFS 作为第四镜像通道（客户端读取侧）](./463-ipfs-fourth-mirror-channel.md) | 2026-11-24 | accepted |
+| 464 | [订阅携带注册表 hub 的 ipfs_cid，首次 manifest 拉取即可用 IPFS](./464-ipfs-subscribe-carries-cid.md) | 2026-11-24 | accepted |
+| 465 | [认领中间态客户端展示（注册表 claims → 组头「已认领」+ 详情认领文案）](./465-claims-in-registry-client-display.md) | 2026-11-24 | accepted |
+| 466 | [场景噪声门禁收口——QML 信号处理函数声明形参 + 两处 stale 场景修复](./466-scenario-noise-gate-undeclared-signal-params.md) | 2026-11-24 | accepted |
+| 467 | [个人中心趋势图指标条键盘跟随滚动](./467-trend-metric-keyboard-follow-scroll.md) | 2026-11-24 | accepted |
+| 468 | [个人中心趋势图指标条按统计口径分组](./468-trend-metric-grouping.md) | 2026-11-24 | accepted |
+| 469 | [个人中心趋势图分组切换移出标题行，单独成行](./469-trend-group-selector-own-row.md) | 2026-11-24 | accepted |
+| 470 | [键盘设备扫描走 worker（收口 ADR-451 I14a 已知局限：刷新同步 evdev 扫描冻结界面）](./470-keyboard-device-scan-worker.md) | 2026-11-24 | accepted |
+| 471 | [键盘设备刷新失败展示文案 + `_resolve_cache` 加锁（收口 ADR-470 已知局限两项）](./471-keyboard-refresh-failure-display.md) | 2026-11-24 | accepted |
+| 472 | [已知局限收口——ruff 全仓清零 + 测试 httpx.Client 代理 + 趋势图分组行纵向成本决议（收口 ADR-458/460/469 遗留）](./472-known-limitations-closeout.md) | 2026-11-24 | accepted |
+| 473 | [“布局自己会说话”新主线——个人中心页盘点 + R4 第一遍（功能确认）](./473-no-labels-inventory-profile-pass1.md) | 2026-11-25 | accepted |
+| 474 | [“布局自己会说话”新主线——个人中心页 R4 第二遍（删 P2 + P20 后半句）+ 第三遍合并收口](./474-no-labels-pass2-profile.md) | 2026-11-25 | accepted |
+| 475 | [“布局自己会说话”新主线——主壳（窗口 + 导航 + 全局通知）盘点 + R4 第一遍（功能确认）](./475-no-labels-inventory-shell-pass1.md) | 2026-11-25 | accepted |
+| 476 | [“布局自己会说话”新主线——主壳 R4 第二遍（S7 更新通知正文缩短 + 「去更新」动作按钮）](./476-no-labels-pass2-shell.md) | 2026-11-25 | accepted |
+| 477 | [“布局自己会说话”新主线——主壳 R4 第三遍（通知内「去更新」按钮 Tab 可达实测 + 6000ms 复核）](./477-no-labels-pass3-shell.md) | 2026-11-25 | accepted |
+| 478 | [ui_probe `scroll_into_view` 横向收口 + 嵌套纵向收口](./478-scroll-into-view-horizontal-nested.md) | 2026-12-02 | accepted |
+| 479 | [ADR 索引生成器口径收口——索引行逐字取文件 H1](./479-adr-index-generator-canonical-form.md) | 2026-12-02 | accepted |
+| 480 | [ADR 索引生成器入仓——`scripts/regen_adr_index.py` + CI `docs-index` 门禁](./480-adr-index-generator-in-repo.md) | 2026-12-02 | accepted |
+| 481 | [CI 触发分支扩展到 dev/overhaul](./481-ci-trigger-branches-dev-overhaul.md) | 2026-12-02 | accepted |
+| 482 | [分片指标偏好存储下沉到 Port + UseCase](./482-slice-metrics-prefs-sink.md) | 2026-12-02 | accepted |
+| 483 | [OttSegmentProvider 工厂下沉到 Port](./483-ott-segment-provider-factory.md) | 2026-12-02 | accepted |
+| 484 | [分片 Provider 类兜底下沉到 Port 工厂](./484-segment-provider-factory.md) | 2026-12-02 | accepted |
+| 485 | [快照目录服务存储与刷新策略下沉到 Port + ott_sdk](./485-snapshot-catalog-ports.md) | 2026-12-02 | accepted |
+| 486 | [快照目录服务的联邦依赖下沉到 Port](./486-federation-provider-port.md) | 2026-12-02 | accepted |
+| 487 | [RegistryAdapter 的联邦依赖下沉到 Port](./487-registry-federation-port.md) | 2026-12-02 | accepted |
+| 488 | [RegistryAdapter 的 manifest 缓存与注册表抓取依赖下沉到 Port](./488-registry-adapter-manifest-cache-ports.md) | 2026-12-02 | accepted |
+| 489 | [AiTextAdapter / GenerateAiTextUseCase 的 LLM 依赖下沉到 Port](./489-ai-text-llm-dependencies-to-port.md) | 2026-12-02 | accepted |
+| 490 | [ScriptSandbox 凭据存储缺省装配收口 — 移除 integration 内部的 SecureTokenStore 懒构造](./490-script-sandbox-token-store-default-assembly.md) | 2026-12-02 | accepted |
+| 491 | [架构分层规则自动化门禁 — 锁死 ADR-478–490 的分层不变量](./491-layering-conformance-gate.md) | 2026-12-02 | accepted |
+| 492 | [分层门禁进 CI + 动态导入封口 — 让门禁在提交链路上不可绕过](./492-layering-gate-ci-dynamic-imports.md) | 2026-12-02 | accepted |
+| 493 | [运行时分层门禁（meta_path 守卫 finder）— 封死非字面量动态导入的盲区](./493-layering-runtime-guard.md) | 2026-12-02 | accepted |
+| 494 | [非字面量动态导入站点白名单 + 裸包导入分歧契约 — 分层门禁最后一公里](./494-layering-dynamic-import-site-allowlist.md) | 2026-12-02 | accepted |
+| 495 | [别名动态导入口径扩展 + 动态导入三分法 — 分层门禁别名盲区收口](./495-layering-alias-dynamic-imports.md) | 2026-12-02 | accepted |
+| 496 | [赋值别名与 getattr 形态动态导入口径扩展 — 分层门禁赋值盲区收口](./496-layering-assignment-getattr-imports.md) | 2026-12-02 | accepted |
+| 497 | [剩余绑定形态动态导入口径扩展 — 分层门禁绑定盲区收口](./497-layering-remaining-binding-forms.md) | 2026-12-02 | accepted |
+| 498 | [属性/下标目标动态导入口径扩展 — 分层门禁属性/下标盲区收口](./498-layering-attribute-subscript-imports.md) | 2026-12-02 | accepted |
+| 499 | [生产代码动态执行面（eval/exec/compile）静态门禁 — 分层门禁链的执行面收口](./499-dynamic-exec-gate.md) | 2026-12-03 | accepted |
+| 500 | [生产代码动态执行面门禁口径扩展 — 属性/下标目标与 getattr 经属性取得盲区收口 + 参数遮蔽误报修正](./500-dynamic-exec-attr-subscript.md) | 2026-12-03 | accepted |
+| 501 | [生产代码动态执行面门禁剩余盲区收口 — 推导式目标遮蔽 + 双重嵌套 getattr + 字符串常量传播](./501-dynamic-exec-remaining.md) | 2026-12-03 | accepted |
+| 502 | [生产代码动态执行面门禁跨基名别名还原](./502-cross-base-alias.md) | 2026-12-03 | accepted |
+| 503 | [分层门禁跨基名别名还原](./503-layering-cross-base-alias.md) | 2026-12-03 | accepted |
+| 504 | [分层门禁字符串常量传播](./504-layering-const-strings.md) | 2026-12-03 | accepted |
+| 505 | [分层门禁双重嵌套 getattr 即时调用形收口](./505-layering-nested-getattr.md) | 2026-12-03 | accepted |
+| 506 | [分层门禁动态导入首参经常量传播收口](./506-layering-import-first-arg-const.md) | 2026-12-03 | accepted |
+| 507 | [分层门禁字符串常量名字链传播收口](./507-layering-const-name-chain.md) | 2026-12-03 | accepted |
+| 508 | [执行面门禁字符串常量名字链传播收口](./508-dynamic-exec-const-name-chain.md) | 2026-12-03 | accepted |
+| 509 | [分层门禁字符串常量拼接 / 格式化传播收口](./509-layering-const-fold.md) | 2026-12-03 | accepted |
+| 510 | [执行面门禁字符串常量拼接 / 格式化传播收口](./510-dynamic-exec-const-fold.md) | 2026-12-03 | accepted |
+| 511 | [分层门禁字符串常量折叠扩展形态收口](./511-layering-const-fold-extended.md) | 2026-12-03 | accepted |
+| 512 | [执行面门禁字符串常量折叠扩展形态收口](./512-dynamic-exec-const-fold-extended.md) | 2026-12-03 | accepted |
+| 513 | [执行面门禁嵌套属性基收口](./513-dynamic-exec-nested-attr-base.md) | 2026-12-03 | accepted |
+| 514 | [分层门禁嵌套属性基收口](./514-layering-nested-attr-base.md) | 2026-12-03 | accepted |
+| 515 | [执行面门禁经属性/下标持有的模块别名收口](./515-dynamic-exec-module-alias-attr.md) | 2026-12-03 | accepted |
+| 516 | [分层门禁模块别名经属性/下标持有收口](./516-layering-module-alias-attr.md) | 2026-12-03 | accepted |
+| 517 | [分层门禁模块别名经 getattr/下标间接取得收口](./517-layering-module-alias-indirect.md) | 2026-12-03 | accepted |
+| 518 | [执行面门禁模块别名经 getattr/下标间接取得收口](./518-dynamic-exec-module-alias-indirect.md) | 2026-12-03 | accepted |
+| 519 | [更新签名链生成侧目标测试收口 + UPDATE_OUT 环境回退修复](./519-update-manifest-generator-tests.md) | 2026-12-03 | accepted |
+| 520 | [验签侧镜像降级链目标测试收口 + 空清单禁用修复](./520-manifest-fallback-chain-tests.md) | 2026-12-03 | accepted |
+| 521 | [下载侧目标测试收口 + 候选构造容错锁定](./521-download-side-target-tests.md) | 2026-12-03 | accepted |
+| 522 | [检查侧目标测试收口](./522-check-side-target-tests.md) | 2026-12-03 | accepted |
+| 523 | [下载编排侧目标测试收口](./523-download-orchestration-target-tests.md) | 2026-12-04 | accepted |
+| 524 | [L1 规则调试脚本目标测试收口](./524-debug-rule-target-tests.md) | 2026-12-04 | accepted |
+| 525 | [字符统计同步 CLI 剩余盲区目标测试收口](./525-char-stats-sync-cli-gaps-target-tests.md) | 2026-12-04 | accepted |
+| 526 | [动态执行面门禁剩余分支盲区目标测试收口](./526-dynamic-exec-coverage-gaps-target-tests.md) | 2026-12-04 | accepted |
+| 527 | [分层门禁剩余分支盲区目标测试收口](./527-layering-coverage-gaps-target-tests.md) | 2026-12-04 | accepted |
+| 528 | [无路由器时 API 镜像候选固定顺序启用](./528-no-router-api-mirror-fixed-order.md) | 2026-12-04 | accepted |
+| 529 | [运行时分层门禁剩余分支盲区目标测试收口](./529-runtime-guard-coverage-gaps.md) | 2026-12-04 | accepted |
+| 530 | [分发包数据清单清查剩余分支盲区目标测试收口](./530-packaging-inventory-coverage-gaps.md) | 2026-12-04 | accepted |
+| 531 | [ADR 索引生成器剩余分支盲区目标测试收口](./531-regen-index-coverage-gaps.md) | 2026-12-04 | accepted |
+| 532 | [五脚本 `__main__` 接线目标测试收口](./532-main-entry-coverage.md) | 2026-12-04 | accepted |
+| 533 | [OTT 联邦纯核心剩余分支盲区目标测试收口](./533-federation-coverage-gaps.md) | 2026-12-04 | accepted |
+| 534 | [`src/` 三处 99% 模块剩余分支盲区目标测试收口](./534-src-coverage-gaps.md) | 2026-12-04 | accepted |
+| 535 | [`src/` 七处 90%+ 模块剩余单点盲区目标测试收口](./535-src-coverage-gaps2.md) | 2026-12-04 | accepted |
+| 536 | [`src/` 四处 90%+ 模块剩余单点盲区目标测试收口](./536-src-coverage-gaps3.md) | 2026-12-04 | accepted |
+| 537 | [`update_checker.py` 剩余单点盲区目标测试收口（97% → 100%）](./537-update-checker-coverage-gaps.md) | 2026-12-04 | accepted |
+| 538 | [`script_safety.py` 剩余盲区目标测试收口（96% → 100%）](./538-script-safety-coverage-gaps.md) | 2026-12-04 | accepted |
+| 539 | [`typing_events.py` 剩余盲区目标测试收口（94% → 100%）](./539-typing-events-coverage-gaps.md) | 2026-12-04 | accepted |
+| 540 | [`src/` 六处 90%+ 叶模块剩余单点盲区目标测试收口](./540-src-coverage-gaps4.md) | 2026-12-04 | accepted |
+| 541 | [`src/` 五处 90%+ 叶模块剩余单点盲区目标测试收口](./541-src-coverage-gaps5.md) | 2026-12-04 | accepted |
+| 542 | [ott_sdk 四处 90%+ 叶模块剩余单点盲区目标测试收口](./542-ott-sdk-coverage-gaps.md) | 2026-12-04 | accepted |
+| 543 | [src/ 五处 90%+ 叶模块剩余单点盲区目标测试收口](./543-src-coverage-gaps5.md) | 2026-12-04 | accepted |
+| 544 | [src/ 五处 90%+ 叶模块剩余单点盲区目标测试收口](./544-src-coverage-gaps6.md) | 2026-12-04 | accepted |
+| 545 | [src/ 五处 90%+ 叶模块剩余单点盲区目标测试收口](./545-src-coverage-gaps7.md) | 2026-12-04 | accepted |
+| 546 | [src/ 三处 90%+ 叶模块剩余单点盲区目标测试收口（+ 两处不可达分支定性）](./546-src-coverage-gaps8.md) | 2026-12-04 | accepted |
+| 547 | [src/ 五处 88%+ 近失叶模块剩余单点盲区目标测试收口（+ 两处不可达分支定性）](./547-src-coverage-gaps9.md) | 2026-12-05 | accepted |
+| 548 | [integration/ott_rule_interpreter.py 剩余单点盲区目标测试收口（+ 三处不可达分支定性）](./548-rule-interpreter-coverage-gaps.md) | 2026-12-05 | accepted |
+| 549 | [三处近失叶模块剩余单点盲区目标测试收口](./549-src-gaps-network-gateway-dsl.md) | 2026-12-05 | accepted |
+| 550 | [两处近失模块剩余单点盲区目标测试收口](./550-src-gaps-char-stats-registry.md) | 2026-12-05 | accepted |
+| 551 | [两处近失模块剩余单点盲区目标测试收口](./551-src-gaps-session-open-library.md) | 2026-12-05 | accepted |
+| 552 | [两处近失适配器剩余单点盲区目标测试收口](./552-two-adapters-coverage-gaps.md) | 2026-12-05 | accepted |
+| 553 | [两处近失适配器剩余单点盲区目标测试收口](./553-two-adapters-coverage-gaps.md) | 2026-12-05 | accepted |
+| 554 | [三处近失网关剩余单点盲区目标测试收口](./554-three-gateways-coverage-gaps.md) | 2026-12-05 | accepted |
+| 555 | [两处近失模块剩余单点盲区目标测试收口](./555-two-modules-coverage-gaps.md) | 2026-12-05 | accepted |
+| 556 | [两处近失模块剩余单点盲区目标测试收口](./556-container-font-setup-coverage-gaps.md) | 2026-12-05 | accepted |
+| 557 | [三处近失模块剩余单点盲区目标测试收口](./557-three-modules-coverage-gaps.md) | 2026-12-05 | accepted |
+| 558 | [runtime_config 第一段剩余单点盲区目标测试收口](./558-runtime-config-segment1-coverage-gaps.md) | 2026-12-05 | accepted |
+| 559 | [runtime_config 第二段剩余单点盲区目标测试收口](./559-runtime-config-segment2-coverage-gaps.md) | 2026-12-05 | accepted |
+| 560 | [runtime_config 第三段 Part 1 剩余单点盲区目标测试收口](./560-runtime-config-segment3-part1-coverage-gaps.md) | 2026-12-05 | accepted |
+| 561 | [runtime_config 第三段 Part 2 剩余单点盲区目标测试收口](./561-runtime-config-segment3-part2-coverage-gaps.md) | 2026-12-05 | accepted |
+| 562 | [runtime_config 第三段 Part 3 剩余单点盲区目标测试收口](./562-runtime-config-segment3-part3-coverage-gaps.md) | 2026-12-05 | accepted |
+| 563 | [score_gateway 剩余单点盲区目标测试收口](./563-score-gateway-coverage-gaps.md) | 2026-12-05 | accepted |
+| 564 | [typing_adapter 代理/属性段剩余单点盲区目标测试收口（Part 1）](./564-typing-adapter-proxy-coverage-gaps-part1.md) | 2026-12-05 | accepted |
+| 565 | [typing_adapter Qt 着色与输入处理段剩余单点盲区目标测试收口（Part 2a）](./565-typing-adapter-coloring-input-coverage-gaps-part2a.md) | 2026-12-05 | accepted |
+| 566 | [typing_adapter 完成态与载文段剩余单点盲区目标测试收口（Part 2b）](./566-typing-adapter-completion-loading-coverage-gaps-part2b.md) | 2026-12-05 | accepted |
+| 567 | [ott_script_runner 资源限制与 Landlock 段剩余单点盲区目标测试收口（Part 1）](./567-ott-script-runner-resource-landlock-coverage-gaps-part1.md) | 2026-12-05 | accepted |
+| 568 | [ott_script_runner seccomp 段剩余单点盲区目标测试收口（Part 2）](./568-ott-script-runner-seccomp-coverage-gaps-part2.md) | 2026-12-05 | accepted |
+| 569 | [ott_script_runner 受限 builtins 与白名单导入段剩余单点盲区目标测试收口（Part 3）](./569-ott-script-runner-builtins-import-coverage-gaps-part3.md) | 2026-12-06 | accepted |
+| 570 | [ott_script_runner 凭据/配置解析与网络门控段剩余单点盲区目标测试收口（Part 4）](./570-ott-script-runner-credentials-network-gate-coverage-gaps-part4.md) | 2026-12-06 | accepted |
+| 571 | [ott_script_runner run_script/main 段剩余单点盲区目标测试收口（Part 5）](./571-ott-script-runner-run-script-main-coverage-gaps-part5.md) | 2026-12-06 | accepted |
+| 572 | [registry_adapter 剩余单点盲区目标测试收口（82%→100%）](./572-registry-adapter-coverage-gaps.md) | 2026-12-06 | accepted |
+| 573 | [bridge.py 分段一目标测试收口（构造辅助 + 联邦分段适配器 + 打字信号与成绩文本）](./573-bridge-segment1-coverage-gaps.md) | 2026-12-06 | accepted |
+| 574 | [bridge.py 分段二目标测试收口（信号连接段与各 _on_* 回调）](./574-bridge-segment2-coverage-gaps.md) | 2026-12-06 | accepted |
+| 575 | [bridge.py 分段三属性代理段目标测试收口](./575-bridge-segment3-property-proxies-coverage-gaps.md) | 2026-12-06 | accepted |
+| 576 | [bridge.py 分段四 Slot 段目标测试收口](./576-bridge-segment4-slot-coverage-gaps.md) | 2026-12-06 | accepted |
+| 577 | [bridge.py 分段五薄弱字 + 快照 Slot 段目标测试收口](./577-bridge-segment5-weakchars-snapshot-coverage-gaps.md) | 2026-12-06 | accepted |
+| 578 | [bridge.py 分段六字符统计报告 / 按日 Slot 段目标测试收口](./578-bridge-segment6-report-daily-coverage-gaps.md) | 2026-12-06 | accepted |
+| 579 | [bridge.py 分段七回执 / 账本 / 导入 / 恢复 / 按日区间 Slot 段目标测试收口](./579-bridge-segment7-receipts-ledger-import-restore-range-coverage-gaps.md) | 2026-12-06 | accepted |
+| 580 | [bridge.py 分段八本地 / 联邦载文 Slot 段目标测试收口](./580-bridge-segment8-local-federated-text-loading-coverage-gaps.md) | 2026-12-06 | accepted |
+| 581 | [bridge.py 分段九本地长文 / 练单器 Slot 段目标测试收口](./581-bridge-segment9-local-article-trainer-coverage-gaps.md) | 2026-12-06 | accepted |
+| 582 | [bridge.py 分段十字提示 / 随机 / 剪贴板 Slot 段目标测试收口](./582-bridge-segment10-ziti-shuffle-clipboard-coverage-gaps.md) | 2026-12-06 | accepted |
+| 583 | [bridge.py 分段十一分片执行 / 进度 Slot 段目标测试收口](./583-bridge-segment11-slice-execution-progress-coverage-gaps.md) | 2026-12-06 | accepted |
+| 584 | [bridge.py 分段十二上分片条件 / 开关 / 联邦订阅 Slot 段目标测试收口](./584-bridge-segment12a-slice-criteria-switches-federation-coverage-gaps.md) | 2026-12-06 | accepted |
+| 585 | [bridge.py 分段十二下（文件末尾）剩余单点盲区目标测试收口](./585-bridge-segment12b-tail-coverage-gaps.md) | 2026-12-06 | accepted |
+| 586 | [ott_cached_fetcher.py 剩余单点盲区目标测试收口](./586-ott-cached-fetcher-coverage-gaps.md) | 2026-12-06 | accepted |
+| 587 | [global_key_listener.py 剩余单点盲区目标测试收口](./587-global-key-listener-coverage-gaps.md) | 2026-12-06 | accepted |
+| 588 | [ott_federation_provider.py 剩余单点盲区目标测试收口](./588-ott-federation-provider-coverage-gaps.md) | 2026-12-06 | accepted |
+| 589 | [ott_repo_manifest.py 剩余单点盲区目标测试收口](./589-ott-repo-manifest-coverage-gaps.md) | 2026-12-06 | accepted |
+| 590 | [local_article_adapter.py 剩余单点盲区目标测试收口](./590-local-article-adapter-coverage-gaps.md) | 2026-12-06 | accepted |
+| 591 | [ott_script_client.py 剩余单点盲区目标测试收口](./591-ott-script-client-coverage-gaps.md) | 2026-12-06 | accepted |
+| 592 | [hub_client.py 剩余单点盲区目标测试收口](./592-hub-client-coverage-gaps.md) | 2026-12-06 | accepted |
+| 593 | [trainer_adapter.py 剩余单点盲区目标测试收口](./593-trainer-adapter-coverage-gaps.md) | 2026-12-07 | accepted |
+| 594 | [mac_key_listener.py 剩余单点盲区目标测试收口](./594-mac-key-listener-coverage-gaps.md) | 2026-12-07 | accepted |
+| 595 | [file_local_article_repository.py 剩余单点盲区目标测试收口](./595-file-local-article-repository-coverage-gaps.md) | 2026-12-07 | accepted |
+| 596 | [regex_worker.py 剩余单点盲区目标测试收口](./596-regex-worker-coverage-gaps.md) | 2026-12-07 | accepted |
+| 597 | [wenlai_provider.py 剩余单点盲区目标测试收口](./597-wenlai-provider-coverage-gaps.md) | 2026-12-07 | accepted |
+| 598 | [file_font_repository.py 剩余单点盲区目标测试收口](./598-file-font-repository-coverage-gaps.md) | 2026-12-07 | accepted |
+| 599 | [source_status_store.py 剩余单点盲区目标测试收口](./599-source-status-store-coverage-gaps.md) | 2026-12-07 | accepted |
+| 600 | [secure_storage.py 剩余单点盲区目标测试收口](./600-secure-storage-coverage-gaps.md) | 2026-12-07 | accepted |
+| 601 | [api_client.py 剩余单点盲区目标测试收口](./601-api-client-coverage-gaps.md) | 2026-12-07 | accepted |
+| 602 | [smart_router.py 剩余单点盲区目标测试收口](./602-smart-router-coverage-gaps.md) | 2026-12-07 | accepted |
+| 603 | [file_segment_provider.py 剩余单点盲区目标测试收口](./603-file-segment-provider-coverage-gaps.md) | 2026-12-07 | accepted |
+| 604 | [修复 file_segment_provider.py 混合宽度索引估计漂移](./604-file-segment-provider-mixed-width-drift.md) | 2026-12-07 | accepted |
+| 605 | [修复 file_segment_provider.py UTF-16/32 大文件取片崩溃与首块 BOM 索引偏移](./605-file-segment-provider-utf16-midstream-decode.md) | 2026-12-07 | accepted |
+| 606 | [wenlai_gateway.py 剩余单点盲区目标测试收口](./606-wenlai-gateway-coverage-gaps.md) | 2026-12-07 | accepted |
+| 607 | [ott_client.py 剩余单点盲区目标测试收口](./607-ott-client-coverage-gaps.md) | 2026-12-07 | accepted |
+| 608 | [ziti_adapter.py 剩余单点盲区目标测试收口](./608-ziti-adapter-coverage-gaps.md) | 2026-12-07 | accepted |
+| 609 | [logger.py 剩余单点盲区目标测试收口](./609-logger-coverage-gaps.md) | 2026-12-07 | accepted |
+| 610 | [char_stat.py 与 char_daily_stat.py 剩余单点盲区目标测试收口](./610-char-stats-entities-coverage-gaps.md) | 2026-12-07 | accepted |
+| 611 | [qt_async_executor.py / noop_char_stats_repository.py / load_trainer_segment_usecase.py 剩余单点盲区目标测试收口](./611-three-files-coverage-gaps.md) | 2026-12-07 | accepted |
+| 612 | [exception_handler.py 死分支修复 + text_load_worker.py 剩余单点盲区目标测试收口](./612-exception-handler-text-load-worker-coverage-gaps.md) | 2026-12-07 | accepted |
+| 613 | [src/ 剩余 9 处已证不可达/平台分支 pragma 收口 + 行为锁定测试](./613-src-pragma-unreachable-coverage-gaps.md) | 2026-12-07 | accepted |
+| 614 | [mock bridge 生成链目标测试收口](./614-mock-bridge-chain-coverage-gaps.md) | 2026-12-07 | accepted |
+| 615 | [ui_probe 四小文件目标测试收口](./615-ui-probe-small-files-coverage-gaps.md) | 2026-12-07 | accepted |
+| 616 | [fixtures.py + message_capture.py 目标测试收口](./616-fixtures-message-capture-coverage-gaps.md) | 2026-12-07 | accepted |
+| 617 | [selector.py 目标测试收口](./617-selector-coverage-gaps.md) | 2026-12-08 | accepted |
+| 618 | [interact.py 目标测试收口](./618-interact-coverage-gaps.md) | 2026-12-08 | accepted |
+| 619 | [loader.py 目标测试收口](./619-loader-coverage-gaps.md) | 2026-12-08 | accepted |
+| 620 | [snapshot.py 目标测试收口](./620-snapshot-coverage-gaps.md) | 2026-12-08 | accepted |
+| 621 | [smoke.py 目标测试收口](./621-smoke-coverage-gaps.md) | 2026-12-08 | accepted |
+| 622 | [suite.py 目标测试收口](./622-suite-coverage-gaps.md) | 2026-12-08 | accepted |
+| 623 | [app_run.py 目标测试收口](./623-app-run-coverage-gaps.md) | 2026-12-08 | accepted |
+| 624 | [scenario.py 目标测试收口](./624-scenario-coverage-gaps.md) | 2026-12-08 | accepted |
+| 625 | [ui_probe 收口线已知局限收口——method_name 解码修复 + 三项测试收口](./625-ui-probe-known-limitations-closeout.md) | 2026-12-08 | accepted |
+| 626 | [“布局自己会说话”重扫盘点 + R4 第一遍（处理器 toast / 输入区占位 / 趋势图空态）](./626-no-labels-rescan-inventory-pass1.md) | 2026-12-08 | accepted |
+| 627 | [“布局自己会说话”重扫盘点 R4 第二遍（删 Z2/Z3、删 Z1/Z4 后半句）+ 第三遍合并收口](./627-no-labels-rescan-pass2.md) | 2026-12-08 | accepted |
+| 628 | [趋势图 hasData 语义修正——“区间内有场次”，空态在真实数据路径下可达](./628-profile-trend-has-data-sessions.md) | 2026-12-08 | accepted |
+| 629 | [薄弱字页加载三态——失败有信号、空态只认成功回包](./629-weak-chars-load-states.md) | 2026-12-08 | accepted |
+| 630 | [设置页字体/字提示失败反馈收口——六路失败不再静默](./630-settings-font-ziti-failure-feedback.md) | 2026-12-08 | accepted |
+| 631 | [键盘设备对话框空态门控——加载/失败不再冒充「未发现输入设备」](./631-keyboard-devices-empty-state.md) | 2026-12-08 | accepted |
+| 632 | [更新检查手动/自动竞速——手动请求不再被自动回包冒充、无适配器不再永久转圈](./632-update-check-manual-upgrade.md) | 2026-12-08 | accepted |
+| 633 | [晴发文失败路由分流——登录/选项失败不再冒充载文失败、无适配器不再永久转圈](./633-wenlai-failure-routing.md) | 2026-12-08 | accepted |
+| 634 | [本地长文/练单器/AI 失败信号收口——删除重命名认结果、预览失败不再冒充空内容、无适配器回失败](./634-local-trainer-ai-failure-routing.md) | 2026-12-08 | accepted |
+| 635 | [设置页字提示/字体无适配器失败信号收口——刷新不再永久转圈、开关翻转回滚、增删不再静默](./635-settings-ziti-font-no-adapter.md) | 2026-12-08 | accepted |
+| 636 | [注册表簇无适配器/无配置失败信号收口——进行中标志必有回包、假成功不再刷新冒充](./636-registry-no-adapter.md) | 2026-12-08 | accepted |
+| 637 | [剩余无适配器静默写路径收口——写不进必回失败、控件先回滚再报错](./637-remaining-no-adapter-writes.md) | 2026-12-08 | accepted |
+| 638 | [错误文案统一治理——异常原文不再直显，中文人话保留、其余回退](./638-error-message-governance.md) | 2026-12-08 | accepted |
+| 639 | [假成功收口——剪贴板复制回 bool 并读回验证、薄弱字无服务回失败](./639-fake-success-closure.md) | 2026-12-08 | accepted |
 
 ---
 

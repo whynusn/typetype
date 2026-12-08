@@ -1,0 +1,91 @@
+schema: ui-probe/scenario@1
+name: component-char-stats-sync-busy
+description: >-
+  ADR-452（R4 第三遍，I15）+ ADR-459（I15a）：字符统计同步 15 张卡
+  进行中守卫——每卡标志禁用本卡按钮 + 行内转圈；以导出快照卡为代表
+  验接线：置标志时两按钮失能、转圈运转；点按后调用经 callLater 递延，
+  真实桥接派发后标志由结果信号清，对话框取消时桥接返回 False、标志
+  在 callLater 内立即清（mock 桥接返回 undefined 即未派发，点按后
+  失能解除即证明该兜底清标志路径）。组件模式离屏无窗口；其余 14 卡
+  接线由静态契约测试全量锁死。
+mode: component
+target: src/qml/settings/CharStatsSyncSection.qml
+root_width: 800
+root_height: 1200
+wait_ms: 200
+steps:
+  - name: 区块加载无新增 QML 噪声
+    action: assert
+    find: {context: appBridge}
+    expect:
+      no_new_messages: true
+
+  - name: 导出快照卡两按钮初始可点
+    action: assert
+    find: {objectName: exportSnapshotFullButton}
+    expect:
+      enabled: true
+
+  - name: 置进行中标志
+    action: set
+    find: {objectName: charStatsSyncSection}
+    props: {snapshotBusy: true}
+
+  - name: 进行中时全量按钮失能
+    action: assert
+    find: {objectName: exportSnapshotFullButton}
+    expect:
+      enabled: false
+
+  - name: 进行中时增量按钮也失能
+    action: assert
+    find: {objectName: exportSnapshotDeltaButton}
+    expect:
+      enabled: false
+
+  - name: 进行中时转圈运转且可见
+    action: assert
+    find: {objectName: snapshotBusyIndicator}
+    expect:
+      prop_true: [running, visible]
+
+  - name: 失能时点按无事发生（仍失能）
+    action: click
+    find: {objectName: exportSnapshotFullButton}
+
+  - action: assert
+    find: {objectName: exportSnapshotFullButton}
+    expect:
+      enabled: false
+
+  - name: 清标志
+    action: set
+    find: {objectName: charStatsSyncSection}
+    props: {snapshotBusy: false}
+
+  - name: 清标志后按钮恢复可点、转圈停转隐藏
+    action: assert
+    find: {objectName: exportSnapshotFullButton}
+    expect:
+      enabled: true
+
+  - action: assert
+    find: {objectName: snapshotBusyIndicator}
+    expect:
+      prop_false: [running, visible]
+
+  - name: 可点时点按导出（mock 桥接返回 undefined 即未派发，callLater 内立即清标志）
+    action: click
+    find: {objectName: exportSnapshotFullButton}
+
+  - name: 点按后按钮仍可点（标志未卡死）
+    action: assert
+    find: {objectName: exportSnapshotFullButton}
+    expect:
+      enabled: true
+
+  - name: 全程无新增 QML 噪声
+    action: assert
+    find: {context: appBridge}
+    expect:
+      no_new_messages: true

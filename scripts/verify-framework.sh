@@ -89,6 +89,19 @@ done < <(find "$PROJECT_ROOT" -name '*.md' -not -path '*/.git/*' -print0)
 $sok && pass "状态标记齐全"
 echo ""
 
+# 阶段6: ADR 索引一致性
+echo "阶段 6：ADR 索引一致性"
+if [[ -f "$PROJECT_ROOT/scripts/regen_adr_index.py" ]]; then
+  if idx_out=$(python3 "$PROJECT_ROOT/scripts/regen_adr_index.py" --check 2>&1); then
+    pass "ADR 索引与文件头一致"
+  else
+    fail "ADR 索引与文件头不一致（跑 python3 scripts/regen_adr_index.py --apply 重生成）"
+  fi
+else
+  warn "无 scripts/regen_adr_index.py，跳过 ADR 索引检查"
+fi
+echo ""
+
 echo "============================================="
 echo -e "  通过: ${GREEN}${passed}${NC}  警告: ${YELLOW}${warnings}${NC}  错误: ${RED}${errors}${NC}"
 echo "============================================="

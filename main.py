@@ -5,8 +5,8 @@ from dataclasses import dataclass
 from PySide6.QtCore import QUrl
 from PySide6.QtQml import QQmlEngine
 from PySide6.QtWidgets import QApplication
-from RinUI import RinUIWindow
 
+from RinUI import RinUIWindow
 from src.backend.config.container import (
     create_adapters,
     create_gateways,
@@ -24,6 +24,7 @@ from src.backend.config.font_setup import (
     setup_quick_controls_style,
 )
 from src.backend.config.runtime_config import RuntimeConfig
+from src.backend.integration.wayland_clipboard_reader import WaylandClipboardReader
 from src.backend.presentation.bridge import Bridge
 from src.backend.utils.logger import (
     install_qt_message_handler,
@@ -76,23 +77,29 @@ def bootstrap(argv: list[str] | None = None) -> AppRuntime:
     providers = create_providers(runtime_config, infra)
     clipboard = QApplication.clipboard()
     gateways = create_gateways(runtime_config, providers, infra, repos, clipboard)
-    use_cases = create_use_cases(gateways, repos, providers, clipboard)
+    clipboard_reader = WaylandClipboardReader(clipboard)
+    use_cases = create_use_cases(gateways, repos, providers, clipboard_reader)
     services = create_services(infra, runtime_config)
     adapters = create_adapters(
         services, gateways, use_cases, providers, infra, runtime_config
     )
 
+    from src.backend.application.usecases.slice_metrics_prefs_usecase import (
+        SliceMetricsPrefsUseCase,
+    )
+    from src.backend.application.usecases.slice_progress_usecase import (
+        SliceProgressUseCase,
+    )
     from src.backend.config.app_paths import (
         open_library_view_state_path,
         slice_metrics_prefs_path,
         text_slice_progress_path,
     )
-    from src.backend.integration.slice_metrics_prefs_store import SliceMetricsPrefsStore
-    from src.backend.integration.text_slice_progress_store import TextSliceProgressStore
-
     from src.backend.integration.open_library_view_state_store import (
         OpenLibraryViewStateStore,
     )
+    from src.backend.integration.slice_metrics_prefs_store import SliceMetricsPrefsStore
+    from src.backend.integration.text_slice_progress_store import TextSliceProgressStore
 
     slice_metrics_store = SliceMetricsPrefsStore(slice_metrics_prefs_path())
     open_library_view_state_store = OpenLibraryViewStateStore(
@@ -115,9 +122,9 @@ def bootstrap(argv: list[str] | None = None) -> AppRuntime:
         typing_totals_gateway=gateways.typing_totals,
         typing_history_gateway=gateways.typing_history,
         key_listener=adapters.key_listener,
-        slice_metrics_prefs_store=slice_metrics_store,
-        text_slice_progress_store=text_slice_progress_store,
-        ott_segment_provider_cls=adapters.ott_segment_provider_cls,
+        slice_metrics_prefs_usecase=SliceMetricsPrefsUseCase(slice_metrics_store),
+        slice_progress_usecase=SliceProgressUseCase(text_slice_progress_store),
+        ott_segment_provider_factory=adapters.ott_segment_provider_factory,
         update_adapter=adapters.update,
         open_library_view_state_store=open_library_view_state_store,
     )

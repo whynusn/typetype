@@ -7,16 +7,24 @@ from typing import Any, ClassVar
 
 try:
     import fcntl
-except ImportError:
+except ImportError:  # pragma: no cover - Windows 平台分支，见 ADR-558
     fcntl = None  # Windows 无 fcntl，lockf 在 _save_to_file 中静默降级
 
+from ..ott_sdk.normalize import is_valid_ipfs_cid
+from ..ott_sdk.pinning import is_valid_repo_ref, pinned_manifest_url
+from ..ott_sdk.trust import (
+    TRUST_STATES,
+    decide_user_confirm,
+    decide_user_reject,
+)
+from ..utils.logger import log_error, log_info
 from .app_paths import (
     builtin_ott_repo_url,
     default_ott_hub_url,
     user_config_dir,
     user_config_path,
 )
-from ..utils.logger import log_error, log_info
+from ..models.dto.score_dto import SCORE_TEXT_OPTIONAL_KEYS
 from .text_source_config import TextSourceConfig, TextSourceEntry
 
 
@@ -200,9 +208,18 @@ class SourceRepoEntry:
     refresh_ttl_seconds: int = 86400
     etag: str = ""
     added_at: str = ""
+    # D2 订阅 tag 钉扎（ADR-416）：钉扎的 git ref（tag / 分支 / commit
+    # SHA，单段）。空串 = 不钉扎，跟随订阅 URL 自带的 ref。仅
+    # raw.githubusercontent.com 形态的 URL 可钉扎（见 ott_sdk.pinning）。
+    pinned_ref: str = ""
     # TUF-lite（ADR-011 Phase 3.6）防回滚链参照：最近一次已接受 manifest 的
     # sha256（canonical JSON）。空串 = 未建立链（首次拉取/旧配置升级）。
     last_snapshot_hash: str = ""
+    # ADR-464：订阅时从注册表 hub 携带的 IPFS 目录 CID（注册表声明的
+    # 该 hub 仓库树 CID）。空串 = 未声明。只用于首次 manifest 拉取（拉取
+    # 前尚无已缓存 manifest 可取 CID）；一旦拉到 manifest，即以 manifest
+    # 自身声明的 CID 为准，条目拉取不走本字段（防旧树内容串味）。
+    ipfs_cid: str = ""
 
     def __post_init__(self) -> None:
         if not isinstance(self.url, str) or not self.url.strip():
@@ -211,7 +228,8 @@ class SourceRepoEntry:
             self.url = self.url.strip().rstrip("/")
         if not isinstance(self.enabled, bool):
             self.enabled = True
-        if self.trust_state not in {"verified", "pending", "unverified", "failed"}:
+        # 合法状态集以 ott_sdk.trust 为单一事实源（Phase 3b-part2）。
+        if self.trust_state not in TRUST_STATES:
             self.trust_state = "unverified"
         if not isinstance(self.pinned_pubkey, str):
             self.pinned_pubkey = ""
@@ -226,6 +244,16 @@ class SourceRepoEntry:
             self.added_at = ""
         if not isinstance(self.last_snapshot_hash, str):
             self.last_snapshot_hash = ""
+        # ADR-464：非法 CID 一律落空串 = 未声明（防御口径，与 manifest
+        # 归一化一致；注册表解析是严格口径，非法直接拒整份索引）。
+        if not isinstance(self.ipfs_cid, str) or not is_valid_ipfs_cid(self.ipfs_cid):
+            self.ipfs_cid = ""
+        # 钉扎值只做语法校验（非法 → 空串 = 不钉扎）：URL 形态是否可钉扎
+        # 由 set_source_repo_pinned_ref 在写入时判定，配置加载不丢弃。
+        if not isinstance(self.pinned_ref, str) or not is_valid_repo_ref(
+            self.pinned_ref
+        ):
+            self.pinned_ref = ""
 
 
 @dataclass
@@ -280,6 +308,89 @@ class TextSessionConfig:
 
 
 @dataclass
+class TypingConfig:
+    """打字统计配置（ADR-145）。
+
+    - chord_mode_enabled：和弦模式开关。开启后一次提交按实际提交字符数
+      计逻辑击键，多个物理按键组成的和弦不再逐个物理键累加。
+    - penalized_speed_enabled：错一罚五开关（ADR-147）。开启后速度
+      改用有效字数（已打字数 - 错字数 × 5，最低为 0）计算，默认关，
+      因开启会改变现有速度体验、旧分数不可比。
+    """
+
+    chord_mode_enabled: bool = False
+    penalized_speed_enabled: bool = False
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.chord_mode_enabled, bool):
+            self.chord_mode_enabled = False
+        if not isinstance(self.penalized_speed_enabled, bool):
+            self.penalized_speed_enabled = False
+
+
+@dataclass
+class ScoreTextConfig:
+    """可复制成绩文本配置（ADR-148，fork a732bb1）。
+
+    enabled_optional_items：成绩文本中开启的可选项键，默认全部开启；
+    非法/重复键在 __post_init__ 中清洗掉。
+    slow_chars_limit：慢字词最多显示条数，默认 10，钳制 1–10。
+    """
+
+    enabled_optional_items: list[str] = field(
+        default_factory=lambda: list(SCORE_TEXT_OPTIONAL_KEYS)
+    )
+    slow_chars_limit: int = 10
+
+    def __post_init__(self) -> None:
+        allowed = set(SCORE_TEXT_OPTIONAL_KEYS)
+        seen: set[str] = set()
+        cleaned: list[str] = []
+        if isinstance(self.enabled_optional_items, list):
+            for item in self.enabled_optional_items:
+                if isinstance(item, str) and item in allowed and item not in seen:
+                    cleaned.append(item)
+                    seen.add(item)
+        else:
+            cleaned = list(SCORE_TEXT_OPTIONAL_KEYS)
+        self.enabled_optional_items = cleaned
+        try:
+            limit = int(self.slow_chars_limit)
+        except (TypeError, ValueError):
+            limit = 10
+        self.slow_chars_limit = min(max(limit, 1), 10)
+
+
+@dataclass
+class WeakPracticeConfig:
+    """薄弱字练习生成参数（Phase 5-part5，见 ADR-124；种子见 ADR-125）。
+
+    与 QML 参数面板范围一致：字数 1–50、每字遍数 1–20、每行字数
+    5–100；__post_init__ 钳制到范围内，越界旧配置读回时不抛错、
+    不静默回默认值，而是贴到最近边界。种子 seed：-1 表示每次随机
+    （后端 Random(None)），>= 0 表示固定种子（同一种子同字集恒得
+    同一材料）；任何负值读回时统一归一为 -1，上限不钳制（Random
+    接受任意非负整数，QML 面板只开放 0–999999 的常用范围）。
+    加权遍数 weighted_repetitions（Phase 5-part9，见 ADR-128）：
+    False 为每字等遍数（默认），True 为按错误率加权遍数；非法类型
+    读回时回 False，不抛错。
+    """
+
+    char_count: int = 10
+    repetitions_per_char: int = 5
+    line_length: int = 20
+    seed: int = -1
+    weighted_repetitions: bool = False
+
+    def __post_init__(self) -> None:
+        self.char_count = min(50, max(1, self.char_count))
+        self.repetitions_per_char = min(20, max(1, self.repetitions_per_char))
+        self.line_length = min(100, max(5, self.line_length))
+        if self.seed < 0:
+            self.seed = -1
+
+
+@dataclass
 class RuntimeConfig:
     """运行时配置，从 JSON 文件加载（schema_version=2，ADR-013 决策 3/4）。"""
 
@@ -303,6 +414,9 @@ class RuntimeConfig:
     )
     ai: AiConfig = field(default_factory=AiConfig)
     text_session: TextSessionConfig = field(default_factory=TextSessionConfig)
+    typing: TypingConfig = field(default_factory=TypingConfig)
+    score_text: ScoreTextConfig = field(default_factory=ScoreTextConfig)
+    weak_practice: WeakPracticeConfig = field(default_factory=WeakPracticeConfig)
     ui: dict[str, Any] = field(
         default_factory=dict
     )  # UI 配置（主题/外观等），RinUI 通过桥写入
@@ -855,6 +969,43 @@ class RuntimeConfig:
             ),
         )
 
+        typing_data = data.get("typing", {})
+        if not isinstance(typing_data, dict):
+            typing_data = {}
+        typing_cfg = TypingConfig(
+            chord_mode_enabled=cls._safe_bool(
+                typing_data.get("chord_mode_enabled"), False
+            ),
+            penalized_speed_enabled=cls._safe_bool(
+                typing_data.get("penalized_speed_enabled"), False
+            ),
+        )
+
+        score_text_data = data.get("score_text", {})
+        if not isinstance(score_text_data, dict):
+            score_text_data = {}
+        score_text = ScoreTextConfig(
+            enabled_optional_items=score_text_data.get(
+                "enabled_optional_items", list(SCORE_TEXT_OPTIONAL_KEYS)
+            ),
+            slow_chars_limit=cls._safe_int(score_text_data.get("slow_chars_limit"), 10),
+        )
+
+        wp_data = data.get("weak_practice", {})
+        if not isinstance(wp_data, dict):
+            wp_data = {}
+        weak_practice = WeakPracticeConfig(
+            char_count=cls._safe_int(wp_data.get("char_count"), 10),
+            repetitions_per_char=cls._safe_int(wp_data.get("repetitions_per_char"), 5),
+            line_length=cls._safe_int(wp_data.get("line_length"), 20),
+            seed=cls._safe_int(wp_data.get("seed"), -1),
+            weighted_repetitions=(
+                wp_data.get("weighted_repetitions")
+                if isinstance(wp_data.get("weighted_repetitions"), bool)
+                else False
+            ),
+        )
+
         ai_data = data.get("ai", {})
         if not isinstance(ai_data, dict):
             ai_data = {}
@@ -890,6 +1041,9 @@ class RuntimeConfig:
             source_refresh_overrides=source_refresh_overrides,
             ai=ai,
             text_session=text_session,
+            typing=typing_cfg,
+            score_text=score_text,
+            weak_practice=weak_practice,
             ui=ui_data,
         )
 
@@ -916,9 +1070,11 @@ class RuntimeConfig:
                     ),
                     etag=cls._safe_str(item.get("etag"), ""),
                     added_at=cls._safe_str(item.get("added_at"), ""),
+                    pinned_ref=cls._safe_str(item.get("pinned_ref"), ""),
                     last_snapshot_hash=cls._safe_str(
                         item.get("last_snapshot_hash"), ""
                     ),
+                    ipfs_cid=cls._safe_str(item.get("ipfs_cid"), ""),
                 )
             )
         return SourceReposConfig(repos=repos)
@@ -1068,13 +1224,23 @@ class RuntimeConfig:
         self._save_to_file()
         return True
 
-    def add_source_repo(self, url: str, *, added_at: str = "") -> SourceRepoEntry:
-        """添加一条源仓库订阅并持久化。"""
+    def add_source_repo(
+        self, url: str, *, added_at: str = "", ipfs_cid: str = ""
+    ) -> SourceRepoEntry:
+        """添加一条源仓库订阅并持久化。
+
+        ADR-464：``ipfs_cid`` 为订阅时从注册表 hub 携带的目录 CID（发现页
+        适配器从注册表缓存查得）；非法值由 ``SourceRepoEntry`` 校验落空串。
+        去重路径：同 url 已存在时改为启用，且传入合法 CID 与已存不同时
+        更新已存 CID（发现页重订阅即刷新 CID）。
+        """
         url = url.strip().rstrip("/") if url else ""
         # 去重：同 url 不重复添加，改为启用
         for repo in self.source_repos.repos:
             if repo.url == url:
                 repo.enabled = True
+                if ipfs_cid and is_valid_ipfs_cid(ipfs_cid):
+                    repo.ipfs_cid = ipfs_cid
                 self._save_to_file()
                 return repo
         from datetime import datetime, timezone
@@ -1084,10 +1250,34 @@ class RuntimeConfig:
             enabled=True,
             trust_state="unverified",
             added_at=added_at or datetime.now(timezone.utc).isoformat(),
+            ipfs_cid=ipfs_cid,
         )
         self.source_repos.repos.append(entry)
         self._save_to_file()
         return entry
+
+    def set_source_repo_ipfs_cid(self, url: str, cid: str) -> bool:
+        """设置/清除一条订阅携带的注册表 IPFS CID 并持久化（ADR-464）。
+
+        - ``cid`` 为空串 → 清除已存 CID；
+        - ``cid`` 非法（见 ``ott_sdk.normalize.is_valid_ipfs_cid``）→ 拒绝，
+          不写盘，返回 False；
+        - 订阅不存在 → 拒绝，返回 False；
+        - 与已存相同 → 不写盘，返回 True。
+        调用方：注册表索引刷新后，订阅的 hub 声明了更新的 CID 时同步。
+        """
+        url = url.strip().rstrip("/") if url else ""
+        cid = cid.strip() if isinstance(cid, str) else ""
+        if cid and not is_valid_ipfs_cid(cid):
+            return False
+        for repo in self.source_repos.repos:
+            if repo.url == url:
+                if repo.ipfs_cid == cid:
+                    return True
+                repo.ipfs_cid = cid
+                self._save_to_file()
+                return True
+        return False
 
     def remove_source_repo(self, url: str) -> bool:
         """移除一条源仓库订阅并持久化。"""
@@ -1107,6 +1297,34 @@ class RuntimeConfig:
                 repo.enabled = enabled
                 self._save_to_file()
                 return
+
+    def set_source_repo_pinned_ref(self, url: str, ref: str) -> bool:
+        """设置/清除一条订阅的 tag 钉扎并持久化（D2，ADR-416）。
+
+        - ref 为空串 → 清除钉扎（恢复跟随订阅 URL 自带的 ref）；
+        - ref 非法（见 ott_sdk.pinning.is_valid_repo_ref）→ 拒绝，不写盘；
+        - URL 不是 raw.githubusercontent.com 形态（钉扎不可改写其 ref
+          段，见 ott_sdk.pinning.pinned_manifest_url）→ 拒绝，不写盘；
+        - 订阅不存在 → 拒绝。
+        成功返回 True。钉扎变更即换拉取地址：旧 etag 属于旧地址的
+        响应，清除以防对新地址误发条件请求；钉扎后的快照链按钉扎
+        地址独立计算（见 RepoManifestCache），不碰 last_snapshot_hash。
+        """
+        url = url.strip().rstrip("/") if url else ""
+        ref = ref.strip() if isinstance(ref, str) else ""
+        if ref and not is_valid_repo_ref(ref):
+            return False
+        for repo in self.source_repos.repos:
+            if repo.url == url:
+                if ref and pinned_manifest_url(url, ref) is None:
+                    return False
+                if repo.pinned_ref == ref:
+                    return True
+                repo.pinned_ref = ref
+                repo.etag = ""
+                self._save_to_file()
+                return True
+        return False
 
     def set_source_refresh_override(
         self, authority: str, mode: str, interval_seconds: int = 0
@@ -1153,14 +1371,20 @@ class RuntimeConfig:
     def confirm_source_repo_trust(self, url: str) -> None:
         """用户显式确认信任订阅（TOFU pending → verified）。
 
-        保留已固定的公钥；无固定公钥的订阅不改变状态（confirm 仅针对
-        pending 且有 pinned_pubkey 的条目生效）。
+        转移决策委托 ott_sdk.trust（Phase 3b-part2）；本方法只剩
+        持久化与日志薄壳。保留已固定的公钥；无固定公钥的订阅不
+        改变状态（confirm 仅针对 pending 且有 pinned_pubkey 的
+        条目生效）。
         """
         url = url.strip().rstrip("/") if url else ""
         for repo in self.source_repos.repos:
             if repo.url == url:
-                if repo.trust_state == "pending" and repo.pinned_pubkey:
-                    repo.trust_state = "verified"
+                decision = decide_user_confirm(
+                    current_state=repo.trust_state,
+                    pinned_pubkey=repo.pinned_pubkey,
+                )
+                if decision.changed:
+                    repo.trust_state = decision.next_state
                     self._save_to_file()
                     log_info(f"[RuntimeConfig] 用户确认信任订阅: {url}")
                 return
@@ -1168,15 +1392,20 @@ class RuntimeConfig:
     def reject_source_repo_trust(self, url: str) -> None:
         """用户显式拒绝信任订阅（pending → unverified，清空固定公钥）。
 
-        不删除订阅：清空 pinned_pubkey 后，下次刷新会重新评估并再次
-        进入 pending，等待用户重新决策。
+        转移决策委托 ott_sdk.trust（Phase 3b-part2）；本方法只剩
+        持久化与日志薄壳。不删除订阅：清空 pinned_pubkey 后，下次
+        刷新会重新评估并再次进入 pending，等待用户重新决策。
         """
         url = url.strip().rstrip("/") if url else ""
         for repo in self.source_repos.repos:
             if repo.url == url:
-                if repo.trust_state == "pending":
-                    repo.trust_state = "unverified"
-                    repo.pinned_pubkey = ""
+                decision = decide_user_reject(
+                    current_state=repo.trust_state,
+                    pinned_pubkey=repo.pinned_pubkey,
+                )
+                if decision.changed:
+                    repo.trust_state = decision.next_state
+                    repo.pinned_pubkey = decision.next_pinned_pubkey
                     self._save_to_file()
                     log_info(f"[RuntimeConfig] 用户拒绝信任订阅: {url}")
                 return
@@ -1290,6 +1519,8 @@ class RuntimeConfig:
             self.source_refresh_overrides = updated.source_refresh_overrides
             self.ai = updated.ai
             self.text_session = updated.text_session
+            self.typing = updated.typing
+            self.weak_practice = updated.weak_practice
             self.ui = updated.ui
 
     def update_ui_config(self, **kwargs: Any) -> None:
@@ -1341,11 +1572,13 @@ class RuntimeConfig:
                     "refresh_ttl_seconds": repo.refresh_ttl_seconds,
                     **({"etag": repo.etag} if repo.etag else {}),
                     **({"added_at": repo.added_at} if repo.added_at else {}),
+                    **({"pinned_ref": repo.pinned_ref} if repo.pinned_ref else {}),
                     **(
                         {"last_snapshot_hash": repo.last_snapshot_hash}
                         if repo.last_snapshot_hash
                         else {}
                     ),
+                    **({"ipfs_cid": repo.ipfs_cid} if repo.ipfs_cid else {}),
                 }
                 for repo in self.source_repos.repos
             ],
@@ -1372,6 +1605,21 @@ class RuntimeConfig:
             "text_session": {
                 "small_file_threshold": self.text_session.small_file_threshold,
                 "full_shuffle_threshold": self.text_session.full_shuffle_threshold,
+            },
+            "typing": {
+                "chord_mode_enabled": self.typing.chord_mode_enabled,
+                "penalized_speed_enabled": self.typing.penalized_speed_enabled,
+            },
+            "score_text": {
+                "enabled_optional_items": list(self.score_text.enabled_optional_items),
+                "slow_chars_limit": self.score_text.slow_chars_limit,
+            },
+            "weak_practice": {
+                "char_count": self.weak_practice.char_count,
+                "repetitions_per_char": self.weak_practice.repetitions_per_char,
+                "line_length": self.weak_practice.line_length,
+                "seed": self.weak_practice.seed,
+                "weighted_repetitions": self.weak_practice.weighted_repetitions,
             },
             "ui": self.ui,
         }
@@ -1444,4 +1692,84 @@ class RuntimeConfig:
     def update_typing_history_max_records(self, max_records: int) -> None:
         """更新打字历史最大保留条数并持久化。"""
         self.typing_history_max_records = max(100, min(int(max_records), 100000))
+        self._save_to_file()
+
+    def update_typing_config(
+        self,
+        *,
+        chord_mode_enabled: bool | None = None,
+        penalized_speed_enabled: bool | None = None,
+    ) -> None:
+        """更新打字统计配置并持久化到 config.json（typing 段，ADR-145/147）。"""
+        if chord_mode_enabled is not None:
+            self.typing.chord_mode_enabled = bool(chord_mode_enabled)
+        if penalized_speed_enabled is not None:
+            self.typing.penalized_speed_enabled = bool(penalized_speed_enabled)
+        self._save_to_file()
+
+    def update_score_text_config(
+        self,
+        *,
+        enabled_optional_items: list[str] | None = None,
+        slow_chars_limit: int | None = None,
+    ) -> None:
+        """更新成绩文本配置并持久化到 config.json（score_text 段，ADR-148）。"""
+        next_config = ScoreTextConfig(
+            enabled_optional_items=self.score_text.enabled_optional_items
+            if enabled_optional_items is None
+            else enabled_optional_items,
+            slow_chars_limit=self.score_text.slow_chars_limit
+            if slow_chars_limit is None
+            else slow_chars_limit,
+        )
+        self.score_text = next_config
+        self._save_to_file()
+
+    def update_weak_practice_config(
+        self,
+        *,
+        char_count: int | None = None,
+        repetitions_per_char: int | None = None,
+        line_length: int | None = None,
+        seed: int | None = None,
+        weighted_repetitions: bool | None = None,
+    ) -> None:
+        """更新薄弱字练习生成参数并持久化（Phase 5-part5，见 ADR-124；种子见 ADR-125）。
+
+        未传字段保持现值；越界值由 WeakPracticeConfig 钳制到 QML
+        面板范围；与现值相等时不写盘——QML 参数变更处理器在读回
+        与初始绑定时也会触发写调用，无变化不写可避免启动时多余写盘。
+        种子语义：None 表示不传（保持现值），-1 表示每次随机，
+        >= 0 表示固定种子；负值经 WeakPracticeConfig 归一为 -1。
+        加权语义与种子同款：None 保持现值，True / False 写回对应值。
+        """
+        current = self.weak_practice
+        updated = WeakPracticeConfig(
+            char_count=(
+                self._safe_int(char_count, current.char_count)
+                if char_count is not None
+                else current.char_count
+            ),
+            repetitions_per_char=(
+                self._safe_int(repetitions_per_char, current.repetitions_per_char)
+                if repetitions_per_char is not None
+                else current.repetitions_per_char
+            ),
+            line_length=(
+                self._safe_int(line_length, current.line_length)
+                if line_length is not None
+                else current.line_length
+            ),
+            seed=(
+                self._safe_int(seed, current.seed) if seed is not None else current.seed
+            ),
+            weighted_repetitions=(
+                weighted_repetitions
+                if weighted_repetitions is not None
+                else current.weighted_repetitions
+            ),
+        )
+        if updated == current:
+            return
+        self.weak_practice = updated
         self._save_to_file()

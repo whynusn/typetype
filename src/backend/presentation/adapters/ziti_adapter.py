@@ -13,6 +13,8 @@ class ZitiAdapter(QObject):
     schemesLoadFailed = Signal(str)
     schemeLoaded = Signal(str, int)
     schemeLoadFailed = Signal(str)
+    schemeImported = Signal(str)
+    schemeImportFailed = Signal(str)
     zitiStateChanged = Signal()
 
     def __init__(self, gateway: ZitiGateway) -> None:
@@ -44,8 +46,16 @@ class ZitiAdapter(QObject):
     def _load_scheme(self, name: str) -> ZitiSchemeData:
         return self._gateway.load_scheme(name)
 
+    def _import_scheme(self, source_path: str) -> str:
+        return self._gateway.import_scheme(source_path)
+
     def _on_schemes_loaded(self, schemes: list[dict]) -> None:
         self.schemesLoaded.emit(schemes)
+
+    def _on_scheme_imported(self, name: str) -> None:
+        self.schemeImported.emit(name)
+        self.loadSchemes()
+        self.loadScheme(name)
 
     def _on_scheme_loaded(self, data: ZitiSchemeData) -> None:
         self._current_scheme = data.scheme.name
@@ -68,6 +78,16 @@ class ZitiAdapter(QObject):
         )
         worker.signals.succeeded.connect(self._on_scheme_loaded)
         worker.signals.failed.connect(self.schemeLoadFailed.emit)
+        start_worker(self._thread_pool, worker)
+
+    @Slot(str)
+    def importScheme(self, source_path: str) -> None:
+        worker = ZitiWorker(
+            task=lambda: self._import_scheme(source_path),
+            error_prefix="导入字提示方案失败",
+        )
+        worker.signals.succeeded.connect(self._on_scheme_imported)
+        worker.signals.failed.connect(self.schemeImportFailed.emit)
         start_worker(self._thread_pool, worker)
 
     @Slot(bool)

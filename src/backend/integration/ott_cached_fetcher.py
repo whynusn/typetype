@@ -10,8 +10,15 @@ from typing import TYPE_CHECKING
 import httpx
 
 from ..config.runtime_config import OttConfig
+from ..ott_sdk.cache_expiry import is_cache_expired
 from ..utils.logger import log_info, log_warning
-from .ott_normalization import local_path_from_file_uri, redact_url, to_jsdelivr_url
+from .ott_normalization import (
+    ipfs_gateway_urls,
+    ipfs_path_from_github_url,
+    local_path_from_file_uri,
+    redact_url,
+    to_jsdelivr_url,
+)
 
 if TYPE_CHECKING:
     from ..ports.async_executor import AsyncExecutor
@@ -43,11 +50,16 @@ class OttCachedFetcher:
         mirror_url: str | None = None,
         max_bytes: int = 0,
         force: bool = False,
+        # ADR-463：仓库树目录 CID；有值时 IPFS 公开网关作为最后的候选
+        # （主 → jsDelivr → 显式镜像 → IPFS 网关）。
+        ipfs_cid: str | None = None,
     ) -> dict | None:
         mirrors = [mirror_url] if mirror_url else None
         if force:
             # 手动刷新：绕过缓存读，直接拉取并写回（失败不读旧缓存）
-            data = self._fetch_json(url, max_bytes=max_bytes, mirrors=mirrors)
+            data = self._fetch_json(
+                url, max_bytes=max_bytes, mirrors=mirrors, ipfs_cid=ipfs_cid
+            )
             if data is not None:
                 self.write_cache(cache_key, data)
             return data
@@ -55,10 +67,12 @@ class OttCachedFetcher:
         if cached is not None:
             if not self.is_cache_expired(cache_key):
                 return cached
-            self._maybe_refresh_json(cache_key, url, mirrors, max_bytes)
+            self._maybe_refresh_json(cache_key, url, mirrors, max_bytes, ipfs_cid)
             return cached
 
-        data = self._fetch_json(url, max_bytes=max_bytes, mirrors=mirrors)
+        data = self._fetch_json(
+            url, max_bytes=max_bytes, mirrors=mirrors, ipfs_cid=ipfs_cid
+        )
         if data is not None:
             self.write_cache(cache_key, data)
             return data
@@ -71,11 +85,15 @@ class OttCachedFetcher:
         mirror_url: str | None = None,
         max_bytes: int = 0,
         force: bool = False,
+        # ADR-463：仓库树目录 CID；有值时 IPFS 公开网关作为最后的候选。
+        ipfs_cid: str | None = None,
     ) -> str | None:
         mirrors = [mirror_url] if mirror_url else None
         if force:
             # 手动刷新：绕过缓存读，直接拉取并写回（失败不读旧缓存）
-            content = self._fetch_text(url, max_bytes=max_bytes, mirrors=mirrors)
+            content = self._fetch_text(
+                url, max_bytes=max_bytes, mirrors=mirrors, ipfs_cid=ipfs_cid
+            )
             if content is not None:
                 self.write_cache(cache_key, {"content": content})
             return content
@@ -83,10 +101,12 @@ class OttCachedFetcher:
         if cached is not None and isinstance(cached.get("content"), str):
             if not self.is_cache_expired(cache_key):
                 return str(cached["content"])
-            self._maybe_refresh_text(cache_key, url, mirrors, max_bytes)
+            self._maybe_refresh_text(cache_key, url, mirrors, max_bytes, ipfs_cid)
             return str(cached["content"])
 
-        content = self._fetch_text(url, max_bytes=max_bytes, mirrors=mirrors)
+        content = self._fetch_text(
+            url, max_bytes=max_bytes, mirrors=mirrors, ipfs_cid=ipfs_cid
+        )
         if content is not None:
             self.write_cache(cache_key, {"content": content})
             return content
@@ -98,6 +118,7 @@ class OttCachedFetcher:
         url: str,
         mirrors: list[str] | None,
         max_bytes: int,
+        ipfs_cid: str | None = None,
     ) -> None:
         lock = self._acquire_refresh_lock(cache_key)
         if lock is None:
@@ -105,7 +126,9 @@ class OttCachedFetcher:
 
         def refresh() -> None:
             try:
-                data = self._fetch_json(url, max_bytes=max_bytes, mirrors=mirrors)
+                data = self._fetch_json(
+                    url, max_bytes=max_bytes, mirrors=mirrors, ipfs_cid=ipfs_cid
+                )
                 if data is not None:
                     self.write_cache(cache_key, data)
                     log_info(f"[OttCachedFetcher] 后台刷新成功: {cache_key}")
@@ -122,6 +145,7 @@ class OttCachedFetcher:
         url: str,
         mirrors: list[str] | None,
         max_bytes: int,
+        ipfs_cid: str | None = None,
     ) -> None:
         lock = self._acquire_refresh_lock(cache_key)
         if lock is None:
@@ -129,7 +153,9 @@ class OttCachedFetcher:
 
         def refresh() -> None:
             try:
-                content = self._fetch_text(url, max_bytes=max_bytes, mirrors=mirrors)
+                content = self._fetch_text(
+                    url, max_bytes=max_bytes, mirrors=mirrors, ipfs_cid=ipfs_cid
+                )
                 if content is not None:
                     self.write_cache(cache_key, {"content": content})
                     log_info(f"[OttCachedFetcher] 后台刷新成功: {cache_key}")
@@ -162,16 +188,35 @@ class OttCachedFetcher:
         with self._refresh_locks_lock:
             self._refresh_locks.pop(cache_key, None)
 
+    def _ipfs_candidates(self, url: str, ipfs_cid: str | None) -> list[str]:
+        """ADR-463：主 URL 派生的 IPFS 网关候选（最后的降级）。
+
+        仓内路径只从 GitHub raw / jsDelivr 形主 URL 派生；派生不出
+        （Pages 等）或 CID 非法时返回 []，不猜映射。
+        """
+        if not ipfs_cid:
+            return []
+        path = ipfs_path_from_github_url(url)
+        if path is None:
+            return []
+        return ipfs_gateway_urls(ipfs_cid, path)
+
     def _fetch_json(
-        self, url: str, max_bytes: int = 0, mirrors: list[str] | None = None
+        self,
+        url: str,
+        max_bytes: int = 0,
+        mirrors: list[str] | None = None,
+        ipfs_cid: str | None = None,
     ) -> dict | None:
         """拉取 JSON。配置了智能路由时按实时延迟/连通性选路（原始/CDN/
-        前缀镜像/显式镜像），否则保持固定 failover（主地址 → jsDelivr）。"""
+        前缀镜像/显式镜像/IPFS 网关），否则保持固定 failover（主地址 →
+        jsDelivr → 显式镜像 → IPFS 网关）。"""
         if url.startswith("file://"):
             return self._read_local_json(url, max_bytes=max_bytes)
         if self._router is None:
             # 兼容路径（无智能路由）：主 → jsDelivr(主) → 显式镜像 →
-            # jsDelivr(镜像)，保持固定 failover 原语义
+            # jsDelivr(镜像) → IPFS 网关（主 URL 派生），保持固定 failover
+            # 原语义，IPFS 只追加在最后。
             for candidate in [url, *(mirrors or [])]:
                 data = self._fetch_json_once(candidate, max_bytes=max_bytes)
                 if data is not None:
@@ -185,8 +230,18 @@ class OttCachedFetcher:
                     data = self._fetch_json_once(fallback, max_bytes=max_bytes)
                     if data is not None:
                         return data
+            for gateway_url in self._ipfs_candidates(url, ipfs_cid):
+                log_warning(
+                    f"[OttCachedFetcher] 镜像均失败，IPFS 网关降级: "
+                    f"{redact_url(gateway_url)}"
+                )
+                data = self._fetch_json_once(gateway_url, max_bytes=max_bytes)
+                if data is not None:
+                    return data
             return None
-        candidates = self._router.ordered_candidates(url, mirrors=mirrors)
+        candidates = self._router.ordered_candidates(
+            url, mirrors=mirrors, ipfs_cid=ipfs_cid
+        )
         for candidate in candidates:
             t0 = time.monotonic()
             data = self._fetch_json_once(candidate, max_bytes=max_bytes)
@@ -227,14 +282,20 @@ class OttCachedFetcher:
         return data if isinstance(data, dict) else None
 
     def _fetch_text(
-        self, url: str, max_bytes: int = 0, mirrors: list[str] | None = None
+        self,
+        url: str,
+        max_bytes: int = 0,
+        mirrors: list[str] | None = None,
+        ipfs_cid: str | None = None,
     ) -> str | None:
-        """拉取文本，路由策略同 _fetch_json（智能选路 / 固定 jsDelivr 降级）。"""
+        """拉取文本，路由策略同 _fetch_json（智能选路 / 固定 jsDelivr 降级
+        / IPFS 网关最后降级）。"""
         if url.startswith("file://"):
             return self._read_local_text(url, max_bytes=max_bytes)
         if self._router is None:
             # 兼容路径（无智能路由）：主 → jsDelivr(主) → 显式镜像 →
-            # jsDelivr(镜像)，保持固定 failover 原语义
+            # jsDelivr(镜像) → IPFS 网关（主 URL 派生），保持固定 failover
+            # 原语义，IPFS 只追加在最后。
             for candidate in [url, *(mirrors or [])]:
                 content = self._fetch_text_once(candidate, max_bytes=max_bytes)
                 if content is not None:
@@ -248,8 +309,18 @@ class OttCachedFetcher:
                     content = self._fetch_text_once(fallback, max_bytes=max_bytes)
                     if content is not None:
                         return content
+            for gateway_url in self._ipfs_candidates(url, ipfs_cid):
+                log_warning(
+                    f"[OttCachedFetcher] 镜像均失败，IPFS 网关降级: "
+                    f"{redact_url(gateway_url)}"
+                )
+                content = self._fetch_text_once(gateway_url, max_bytes=max_bytes)
+                if content is not None:
+                    return content
             return None
-        candidates = self._router.ordered_candidates(url, mirrors=mirrors)
+        candidates = self._router.ordered_candidates(
+            url, mirrors=mirrors, ipfs_cid=ipfs_cid
+        )
         for candidate in candidates:
             t0 = time.monotonic()
             content = self._fetch_text_once(candidate, max_bytes=max_bytes)
@@ -355,4 +426,6 @@ class OttCachedFetcher:
             mtime = path.stat().st_mtime
         except OSError:
             return True
-        return (time.time() - mtime) > self._config.cache_ttl_seconds
+        # TTL 过期判定已抽至 ott_sdk.cache_expiry（Phase 3b-part48）：
+        # 本方法只剩缓存文件缺失 / stat 失败时视为过期的磁盘兜底。
+        return is_cache_expired(mtime, time.time(), self._config.cache_ttl_seconds)

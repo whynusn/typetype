@@ -1,8 +1,7 @@
 import QtQuick 2.15
-import QtQuick.Controls 2.15 as QQC
 import QtQuick.Layouts 1.15
-import QtQuick.Window 2.15
 import RinUI
+import "../upload"
 
 FluentPage {
     id: uploadPage
@@ -12,7 +11,9 @@ FluentPage {
 
     onActiveChanged: {
         if (active) {
-            clearForm();
+            titleCard.titleText = "";
+            contentArea.contentText = "";
+            uploadPage.filePath = "";
         }
     }
 
@@ -20,224 +21,118 @@ FluentPage {
     property string filePath: ""  // 导入的文件路径
     property int maxContentLength: 10000  // 手动输入字数上限
 
-    function clearForm() {
-        titleField.text = "";
-        contentArea.text = "";
-        filePath = "";
+    // 通知（见 upload/UploadNotifier.qml，Phase 4-part44）：
+    // 原 showInfo() 整体迁入组件；页面只做实例化，六处通知调用点
+    // 改调 uploadNotifier.show，时长规则（验证类错误 5000ms、其余
+    // 2500ms）收敛于组件内，页面不再持有通知本体。
+    UploadNotifier {
+        id: uploadNotifier
     }
 
-    function showInfo(severity, title, text) {
-        if (Window.window && Window.window.appNotificationManager) {
-            // 验证类错误停留较久，成功/提示类自动关闭
-            var duration = severity === Severity.Error ? 5000 : 2500
-            Window.window.appNotificationManager.show(severity, title, text, duration)
+    // 标题（见 upload/UploadTitleCard.qml，Phase 4-part38）：
+    // 标题卡片整体迁入组件；页面只以别名读写标题文本与清空。
+    UploadTitleCard {
+        id: titleCard
+    }
+
+    // 内容（见 upload/UploadContentCard.qml，Phase 4-part38）：
+    // 内容卡片整体迁入组件；导入点击走信号，页面负责调文件选择对话框。
+    // 字数上限不在本卡（ADR-458），由内容显示区与提交校验持有。
+    UploadContentCard {
+        onImportRequested: {
+            if (appBridge) appBridge.openTextFileDialog();
         }
     }
 
-    // 标题
-    SettingCard {
+    // 内容显示区（见 upload/UploadContentArea.qml，Phase 4-part38）：
+    // 文件提示 / 文件预览 / 手动输入与字数统计整体迁入组件；
+    // 文件路径与字数上限由页面传入，截断提示走信号由页面弹提示。
+    UploadContentArea {
+        id: contentArea
+        filePath: uploadPage.filePath
+        maxContentLength: uploadPage.maxContentLength
+        onLimitReached: {
+            uploadNotifier.show(Severity.Warning, qsTr("字数限制"), qsTr("已截断至 " + maxContentLength + " 字，请使用文件导入大文本"));
+        }
+    }
+
+    // 提交校验（见 upload/UploadSubmitHandler.qml，Phase 4-part43）：
+    // 原 submitUpload() 三段校验与两路桥接分发整体迁入组件；
+    // 页面只做实例化、输入供给（标题 / 内容 / 文件路径 / 字数上限
+    // 均以绑定供给，提交时现取）与信号接线（校验失败弹验证提示、
+    // 分发时先置 uploading 再调桥接，目标恒为本地），不再持有
+    // 提交校验本体。
+    UploadSubmitHandler {
+        id: uploadSubmitHandler
+        titleText: titleCard.titleText
+        contentText: contentArea.contentText
+        filePath: uploadPage.filePath
+        maxContentLength: uploadPage.maxContentLength
+        onValidationFailed: function(title, text) { uploadNotifier.show(Severity.Error, title, text) }
+        onUploadFromFileRequested: function(title, filePath) {
+            uploadPage.uploading = true;
+            if (appBridge) appBridge.uploadTextFromFile(title, filePath, "custom", true, false);
+        }
+        onUploadFromTextRequested: function(title, text) {
+            uploadPage.uploading = true;
+            if (appBridge) appBridge.uploadText(title, text, "custom", true, false);
+        }
+    }
+
+    // 上传进度区（见 upload/UploadProgressSection.qml，Phase 4-part44）：
+    // 原不确定进度条与撑满填充整体迁入组件；页面只做实例化与
+    // 上传中状态供给，按钮行位置（始终顶到底部）与原页面一致，
+    // 页面不再持有进度条与填充本体。
+    UploadProgressSection {
         Layout.fillWidth: true
-        title: qsTr("标题")
-        description: qsTr("文本的显示名称")
-        icon.name: "ic_fluent_text_font_20_regular"
-
-        TextField {
-            id: titleField
-            Layout.preferredWidth: 260
-            placeholderText: qsTr("请输入文本标题")
-        }
-    }
-
-    // 内容
-    SettingCard {
-        Layout.fillWidth: true
-        title: qsTr("内容")
-        description: qsTr("文件导入无大小限制，手动输入限 " + maxContentLength + " 字")
-        icon.name: "ic_fluent_document_text_20_regular"
-
-        Button {
-            text: qsTr("从文件导入")
-            icon.name: "ic_fluent_folder_open_20_regular"
-            onClicked: {
-                if (appBridge) appBridge.openTextFileDialog();
-            }
-        }
-    }
-
-    // 内容显示区
-    ColumnLayout {
-        Layout.fillWidth: true
-        spacing: 4
-
-        // 文件导入提示
-        Text {
-            visible: uploadPage.filePath !== ""
-            typography: Typography.Caption
-            color: Theme.currentTheme ? Theme.currentTheme.colors.textSecondaryColor : Utils.fallbackSecondaryTextColor
-            text: qsTr("已导入文件（仅显示前 20 行预览，上传时直接传输文件）")
-        }
-
-        // 文件预览（只读）
-        Frame {
-            visible: uploadPage.filePath !== ""
-            Layout.fillWidth: true
-            Layout.preferredHeight: 200
-            radius: 6
-            hoverable: false
-
-            QQC.ScrollView {
-                anchors.fill: parent
-
-                TextArea {
-                    id: previewArea
-                    readOnly: true
-                    wrapMode: TextArea.Wrap
-                    text: ""
-                    font.pixelSize: 14
-                }
-            }
-        }
-
-        // 手动输入区（无文件时显示）
-        ColumnLayout {
-            visible: uploadPage.filePath === ""
-            Layout.fillWidth: true
-            spacing: 4
-
-            Frame {
-                Layout.fillWidth: true
-                Layout.preferredHeight: 200
-                radius: 6
-                hoverable: false
-
-                QQC.ScrollView {
-                    anchors.fill: parent
-
-                    TextArea {
-                        id: contentArea
-                        placeholderText: qsTr("请输入文本内容")
-                        wrapMode: TextArea.Wrap
-                        font.pixelSize: 14
-                        onTextChanged: {
-                            if (text.length > maxContentLength) {
-                                var cursorPos = cursorPosition;
-                                text = text.substring(0, maxContentLength);
-                                cursorPosition = Math.min(cursorPos, maxContentLength);
-                                showInfo(Severity.Warning, qsTr("字数限制"), qsTr("已截断至 " + maxContentLength + " 字，请使用文件导入大文本"));
-                            }
-                        }
-                    }
-                }
-            }
-
-            // 字数统计
-            RowLayout {
-                Layout.fillWidth: true
-
-                Text {
-                    typography: Typography.Caption
-                    color: contentArea.text.length >= maxContentLength ? Theme.currentTheme.colors.systemCriticalColor : Theme.currentTheme.colors.textSecondaryColor
-                    text: contentArea.text.length + "/" + maxContentLength
-                }
-
-                Item { Layout.fillWidth: true }
-
-                Text {
-                    visible: contentArea.text.length >= maxContentLength * 0.9
-                    typography: Typography.Caption
-                    color: Theme.currentTheme.colors.systemCriticalColor
-                    text: contentArea.text.length >= maxContentLength
-                          ? qsTr("已达字数上限，请精简内容或使用文件导入")
-                          : qsTr("即将达到字数上限")
-                }
-            }
-        }
-    }
-
-    // 上传进度
-    ProgressBar {
-        Layout.fillWidth: true
-        visible: uploadPage.uploading
-        indeterminate: true
-    }
-
-    // 按钮区
-    Item {
         Layout.fillHeight: true
+        uploading: uploadPage.uploading
     }
 
-    RowLayout {
-        Layout.fillWidth: true
-        spacing: 8
-
-        Item { Layout.fillWidth: true }
-
-        Button {
-            text: qsTr("取消")
-            onClicked: clearForm()
+    // 取消 / 导入按钮行（见 upload/UploadActionBar.qml，Phase 4-part38）：
+    // 按钮行整体迁入组件；上传中状态由页面传入，取消与导入走信号，
+    // 页面负责清空（取消接线直写标题 / 内容 / 文件路径三赋值，
+    // Phase 4-part46 起不再经 clearForm 薄转发）与提交（提交走
+    // UploadSubmitHandler.submit()）。
+    UploadActionBar {
+        uploading: uploadPage.uploading
+        onCancelRequested: {
+            titleCard.titleText = "";
+            contentArea.contentText = "";
+            uploadPage.filePath = "";
         }
-
-        Button {
-            id: uploadBtn
-            text: qsTr("导入")
-            highlighted: true
-            enabled: !uploadPage.uploading
-            onClicked: {
-                var title = titleField.text.trim();
-                if (!title) {
-                    showInfo(Severity.Error, qsTr("验证失败"), qsTr("请输入标题"));
-                    return;
-                }
-
-                // 检查内容：文件路径或手动输入
-                var hasFile = uploadPage.filePath !== "";
-                var hasContent = contentArea.text.trim() !== "";
-                if (!hasFile && !hasContent) {
-                    showInfo(Severity.Error, qsTr("验证失败"), qsTr("请选择文件或输入内容"));
-                    return;
-                }
-
-                // 手动输入时检查字数
-                if (!hasFile && contentArea.text.length > maxContentLength) {
-                    showInfo(Severity.Error, qsTr("验证失败"), qsTr("内容超出字数限制，请精简内容或使用文件导入"));
-                    return;
-                }
-
-                uploadPage.uploading = true;
-                if (appBridge) {
-                    // 目标恒为本地文本库（云端上传已随 ADR-013 移除，参数保留兼容）
-                    if (hasFile) {
-                        appBridge.uploadTextFromFile(title, uploadPage.filePath, "custom", true, false);
-                    } else {
-                        appBridge.uploadText(title, contentArea.text.trim(), "custom", true, false);
-                    }
-                }
-            }
-        }
+        onUploadRequested: uploadSubmitHandler.submit()
     }
 
-    Connections {
-        target: appBridge
-        enabled: appBridge !== null
-
-        function onUploadResult(success, message, textId) {
+    // 桥接回流接线（见 upload/UploadBridgeSync.qml，Phase 4-part43）：
+    // 原 AppBridge Connections 三路处理器整体迁入组件；页面只做
+    // 实例化、桥接供给与信号接线（上传结果先清 uploading 再按成败
+    // 分支、文件内容按有无分支、文件路径写入 filePath），不再直写
+    // Connections 处理体。
+    UploadBridgeSync {
+        id: uploadBridgeSync
+        bridge: appBridge
+        onUploadResultReceived: function(success, message) {
             uploadPage.uploading = false;
             if (success) {
-                clearForm();
-                showInfo(Severity.Success, qsTr("导入成功"), message || qsTr("文本已成功导入"));
+                titleCard.titleText = "";
+                contentArea.contentText = "";
+                uploadPage.filePath = "";
+                uploadNotifier.show(Severity.Success, qsTr("导入成功"), message || qsTr("文本已成功导入"));
             } else {
-                showInfo(Severity.Error, qsTr("导入失败"), message);
+                uploadNotifier.show(Severity.Error, qsTr("导入失败"), message);
             }
         }
-        function onTextFileLoaded(preview) {
+        onTextFileLoadedReceived: function(preview) {
             if (preview) {
-                previewArea.text = preview;
-                showInfo(Severity.Info, qsTr("文件已导入"), qsTr("已显示前 20 行预览，上传时直接传输文件"));
+                contentArea.previewText = preview;
+                // ADR-454（R4 第二遍）：正文删，只留标题——预览框本身在页面上可见。
+                uploadNotifier.show(Severity.Info, qsTr("文件已导入"), "");
             } else {
-                showInfo(Severity.Error, qsTr("导入失败"), qsTr("无法读取文件内容"));
+                uploadNotifier.show(Severity.Error, qsTr("导入失败"), qsTr("无法读取文件内容"));
             }
         }
-        function onTextFilePathLoaded(path) {
+        onTextFilePathLoadedReceived: function(path) {
             uploadPage.filePath = path;
         }
     }
