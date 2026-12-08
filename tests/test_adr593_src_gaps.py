@@ -270,18 +270,20 @@ def test_adr593_e3_preview_fixed_mode_joins_items() -> None:
     assert previews == ["a\nb\nc\nd"]
 
 
-def test_adr593_e4_preview_lexicon_error_emits_empty() -> None:
+def test_adr593_e4_preview_lexicon_error_emits_failure() -> None:  # ADR-634
     adapter, gateway, _, pool = _build_adapter()
     gateway.load_lexicon.side_effect = RuntimeError("no such lexicon")
     previews: list[str] = []
+    failed: list[str] = []
     adapter.trainerPreviewLoaded.connect(previews.append)
+    adapter.trainerPreviewFailed.connect(failed.append)
 
     adapter.loadTrainerPreview("t1")
     pool.started_workers[0].run()
 
-    assert previews == [""]
-    # 异常回空同样写缓存
-    assert adapter._preview_cache["t1"] == ""
+    assert previews == []
+    assert len(failed) == 1 and failed[0] != ""
+    assert "t1" not in adapter._preview_cache  # ADR-634 失败不写缓存
 
 
 def test_adr593_e5_second_preview_disconnects_first_worker() -> None:
@@ -406,14 +408,17 @@ def test_adr593_g1_stale_preview_failed_emits_nothing() -> None:
     assert previews == []
 
 
-def test_adr593_g2_fresh_preview_failed_emits_empty() -> None:
+def test_adr593_g2_fresh_preview_failed_emits_failure() -> None:  # ADR-634
     adapter, _, _, _ = _build_adapter()
     previews: list[str] = []
+    failed: list[str] = []
     adapter.trainerPreviewLoaded.connect(previews.append)
+    adapter.trainerPreviewFailed.connect(failed.append)
 
     adapter._on_preview_failed(0, "boom")
 
-    assert previews == [""]
+    assert previews == []
+    assert failed == ["boom"]
 
 
 # H 设置段落/乱序槽（311、320）

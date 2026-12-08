@@ -223,7 +223,7 @@ def test_delete_article_failure_emits_false_with_prefix():
 
 
 def test_delete_article_failure_when_gateway_returns_false():
-    # gateway 返回 False（删除未成功但未抛错）仍走 succeeded 通路。
+    # ADR-634: gateway 返回 False 是删除未成功，发失败不再冒充成功。
     adapter, gateway, _, pool = _build_adapter()
     gateway.delete_article.return_value = False
     deleted: list[tuple[bool, str]] = []
@@ -232,7 +232,8 @@ def test_delete_article_failure_when_gateway_returns_false():
     adapter.deleteArticle("a1")
     pool.started_workers[0].run()
 
-    assert deleted == [(True, "文章已删除")]
+    assert len(deleted) == 1
+    assert deleted[0][0] is False and deleted[0][1] != ""
 
 
 # ---------------------------------------------------------------- F renameArticle
@@ -303,18 +304,21 @@ def test_preview_cache_hit_moves_entry_to_end_for_eviction():
     assert list(adapter._preview_cache) == ["a1", "a3"]
 
 
-def test_preview_load_exception_inside_task_emits_empty_string():
+def test_preview_load_exception_inside_task_emits_failure():  # ADR-634
     adapter, gateway, _, pool = _build_adapter()
     gateway.load_content.side_effect = RuntimeError("读盘失败")
     emitted: list[str] = []
+    failed: list[str] = []
     adapter.localArticlePreviewLoaded.connect(emitted.append)
+    adapter.localArticlePreviewFailed.connect(failed.append)
 
     adapter.loadLocalArticlePreview("a1")
     pool.started_workers[0].run()
 
-    # _do_load 吞掉异常返 ""，worker 走 succeeded，仍发射空内容。
-    assert emitted == [""]
-    assert adapter._preview_cache == {"a1": ""}
+    # ADR-634: 异常走 failed 信号，不再冒充空内容、不写缓存。
+    assert emitted == []
+    assert len(failed) == 1 and failed[0] != ""
+    assert adapter._preview_cache == {}
 
 
 # ---------------------------------------------------------------- H 预览断开旧 worker
@@ -425,22 +429,26 @@ def test_on_preview_failed_stale_generation_is_ignored():
     emitted: list[str] = []
     adapter.localArticlePreviewLoaded.connect(emitted.append)
 
+    failed: list[str] = []
+    adapter.localArticlePreviewFailed.connect(failed.append)
     adapter.loadLocalArticlePreview("a1")  # 代际变为 1
     adapter._on_preview_failed(999, "旧失败")
-    assert emitted == []
+    assert emitted == [] and failed == []
 
     adapter._on_preview_failed(1, "新失败")
-    assert emitted == [""]
+    assert emitted == []
+    assert failed == ["新失败"]  # ADR-634
 
 
-def test_preview_worker_failed_signal_emits_empty_string():
-    # _do_load 内部吞掉 Exception，真实任务走不到 failed；直接发射 worker
-    # 的 failed 信号，锁定 failed 接线仍路由到 _on_preview_failed并发空内容。
+def test_preview_worker_failed_signal_emits_failure():  # ADR-634
     adapter, _, _, pool = _build_adapter()
     emitted: list[str] = []
+    failed: list[str] = []
     adapter.localArticlePreviewLoaded.connect(emitted.append)
+    adapter.localArticlePreviewFailed.connect(failed.append)
 
     adapter.loadLocalArticlePreview("a1")
     worker = pool.started_workers[0]
     worker.signals.failed.emit("加载文章预览失败：boom")
-    assert emitted == [""]
+    assert emitted == []
+    assert failed == ["加载文章预览失败：boom"]

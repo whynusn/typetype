@@ -21,6 +21,7 @@ class LocalArticleAdapter(QObject):
     localArticleDeleted = Signal(bool, str)  # (success, message)
     localArticleRenamed = Signal(bool, str)  # (success, message)
     localArticlePreviewLoaded = Signal(str)  # content text
+    localArticlePreviewFailed = Signal(str)  # ADR-634
 
     def __init__(
         self,
@@ -203,7 +204,9 @@ class LocalArticleAdapter(QObject):
 
         worker = BaseWorker(task=_do_delete, error_prefix="删除文章失败")
         worker.signals.succeeded.connect(
-            lambda _: self.localArticleDeleted.emit(True, "文章已删除")
+            lambda ok: self.localArticleDeleted.emit(
+                bool(ok), "文章已删除" if ok else "删除失败：文章不存在或已被移除"
+            )
         )
         worker.signals.failed.connect(
             lambda msg: self.localArticleDeleted.emit(False, msg)
@@ -246,10 +249,8 @@ class LocalArticleAdapter(QObject):
             self._preview_active_worker = None
 
         def _do_load() -> str:
-            try:
-                return self.get_full_article_content(article_id)
-            except Exception:
-                return ""
+            # ADR-634: 失败不再吞成空内容冒充空文章，走 failed 信号。
+            return self.get_full_article_content(article_id)
 
         worker = BaseWorker(task=_do_load, error_prefix="加载文章预览失败")
         worker.signals.succeeded.connect(
@@ -278,8 +279,7 @@ class LocalArticleAdapter(QObject):
     def _on_preview_failed(self, request_generation: int, message: str) -> None:
         if request_generation != self._preview_request_generation:
             return
-        # 预览加载失败时发出空内容，让 QML 仍可更新状态
-        self.localArticlePreviewLoaded.emit("")
+        self.localArticlePreviewFailed.emit(message or "加载文章预览失败")
 
     @Slot(str, str)
     def renameArticle(self, article_id: str, new_title: str) -> None:
@@ -288,7 +288,10 @@ class LocalArticleAdapter(QObject):
 
         worker = BaseWorker(task=_do_rename, error_prefix="重命名失败")
         worker.signals.succeeded.connect(
-            lambda _: self.localArticleRenamed.emit(True, "重命名成功")
+            lambda ok: self.localArticleRenamed.emit(
+                bool(ok),
+                "重命名成功" if ok else "重命名失败：目标名称已存在或文章不存在",
+            )
         )
         worker.signals.failed.connect(
             lambda msg: self.localArticleRenamed.emit(False, msg)

@@ -148,6 +148,7 @@ class DummyLocalArticleAdapter(QObject):
     localArticleDeleted = Signal(bool, str)
     localArticleRenamed = Signal(bool, str)
     localArticlePreviewLoaded = Signal(str)
+    localArticlePreviewFailed = Signal(str)
 
     def __init__(self):
         super().__init__()
@@ -239,6 +240,7 @@ class DummyTrainerAdapter(QObject):
     trainerSegmentLoadFailed = Signal(str)
     trainerLoadingChanged = Signal()
     trainerPreviewLoaded = Signal(str)
+    trainerPreviewFailed = Signal(str)
 
     def __init__(self):
         super().__init__()

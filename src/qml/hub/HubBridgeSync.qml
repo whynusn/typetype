@@ -81,6 +81,7 @@ Item {
 
     // 内容预览到达（调用方写 previewContent 并写 hasProgress = hubSelection.checkProgress()）。
     signal previewLoadedRequested(string content)
+    signal previewFailedRequested(string message)  // ADR-634
 
     // 本地文章删除 / 重命名回流（调用方按 success 分支执行）。
     signal localArticleMutationRequested(bool success, string message)
@@ -127,6 +128,14 @@ Item {
         function onTrainerPreviewLoaded(content) {
             if (!root.active || root.currentSource !== "trainer") return;
             root.previewLoadedRequested(content || "");
+        }
+        function onLocalArticlePreviewFailed(message) {
+            if (!root.active || root.currentSource !== "local") return;
+            root.previewFailedRequested(message || qsTr("加载文章预览失败"));
+        }
+        function onTrainerPreviewFailed(message) {
+            if (!root.active || root.currentSource !== "trainer") return;
+            root.previewFailedRequested(message || qsTr("加载词库预览失败"));
         }
         function onLocalArticleDeleted(success, message) {
             if (root.active) {

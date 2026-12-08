@@ -261,6 +261,7 @@ class Bridge(QObject):
     localArticleDeleted = Signal(bool, str)
     localArticleRenamed = Signal(bool, str)
     localArticlePreviewLoaded = Signal(str)
+    localArticlePreviewFailed = Signal(str)  # ADR-634
     # 字提示信号
     zitiSchemesLoaded = Signal(list)
     zitiSchemesLoadFailed = Signal(str)
@@ -276,6 +277,7 @@ class Bridge(QObject):
     trainerSegmentLoadFailed = Signal(str)
     trainerLoadingChanged = Signal()
     trainerPreviewLoaded = Signal(str)
+    trainerPreviewFailed = Signal(str)  # ADR-634
     # 字体信号
     fontsLoaded = Signal(list)
     fontsLoadFailed = Signal(str)
@@ -813,7 +815,7 @@ class Bridge(QObject):
 
     def _on_ai_text_failed(self, message: str) -> None:
         self._ai_stream_text = ""
-        self.aiTextFailed.emit(message)
+        self.aiTextFailed.emit(message or "AI 生成失败")  # ADR-634 空文案兜底
 
     def _connect_local_article_signals(self) -> None:
         if not self._local_article_adapter:
@@ -841,6 +843,9 @@ class Bridge(QObject):
         )
         self._local_article_adapter.localArticlePreviewLoaded.connect(
             self.localArticlePreviewLoaded.emit
+        )
+        self._local_article_adapter.localArticlePreviewFailed.connect(
+            self.localArticlePreviewFailed.emit
         )
 
     def _connect_ziti_signals(self) -> None:
@@ -870,6 +875,9 @@ class Bridge(QObject):
         )
         self._trainer_adapter.trainerPreviewLoaded.connect(
             self.trainerPreviewLoaded.emit
+        )
+        self._trainer_adapter.trainerPreviewFailed.connect(
+            self.trainerPreviewFailed.emit
         )
 
     def _connect_font_signals(self) -> None:
@@ -2690,24 +2698,32 @@ class Bridge(QObject):
         """加载本地长文目录。"""
         if self._local_article_adapter:
             self._local_article_adapter.loadLocalArticles()
+        else:  # ADR-634: 无适配器回失败，不冒充空库
+            self.localArticlesLoadFailed.emit("本地长文不可用")
 
     @Slot(str)
     def loadLocalArticlePreview(self, article_id: str) -> None:
         """异步加载本地文章全文供预览。"""
         if self._local_article_adapter:
             self._local_article_adapter.loadLocalArticlePreview(article_id)
+        else:
+            self.localArticlePreviewFailed.emit("本地长文不可用")
 
     @Slot(str)
     def deleteLocalArticle(self, article_id: str) -> None:
         """删除本地长文。"""
         if self._local_article_adapter:
             self._local_article_adapter.deleteArticle(article_id)
+        else:
+            self.localArticleDeleted.emit(False, "本地长文不可用")
 
     @Slot(str, str)
     def renameLocalArticle(self, article_id: str, new_title: str) -> None:
         """重命名本地长文。"""
         if self._local_article_adapter:
             self._local_article_adapter.renameArticle(article_id, new_title)
+        else:
+            self.localArticleRenamed.emit(False, "本地长文不可用")
 
     @Slot(str, int, int)
     def loadLocalArticleSegment(
@@ -2718,6 +2734,7 @@ class Bridge(QObject):
     ) -> None:
         """加载本地长文片段。"""
         if not self._local_article_adapter:
+            self.localArticleSegmentLoadFailed.emit("本地长文不可用")
             return
 
         # 入口页已通过 prepareSliceProgressRestore 设置了待恢复进度，使用保存的分片索引
@@ -2873,12 +2890,16 @@ class Bridge(QObject):
         """加载练单器词库目录。"""
         if self._trainer_adapter:
             self._trainer_adapter.loadTrainers()
+        else:  # ADR-634: 无适配器回失败，不冒充空词库
+            self.trainersLoadFailed.emit("练单器不可用")
 
     @Slot(str)
     def loadTrainerPreview(self, trainer_id: str) -> None:
         """异步加载练单器词库原始文本供预览。"""
         if self._trainer_adapter:
             self._trainer_adapter.loadTrainerPreview(trainer_id)
+        else:
+            self.trainerPreviewFailed.emit("练单器不可用")
 
     @Slot(str, int, int)
     def loadTrainerSegment(
@@ -2889,6 +2910,7 @@ class Bridge(QObject):
     ) -> None:
         """加载练单器指定分组。"""
         if not self._trainer_adapter:
+            self.trainerSegmentLoadFailed.emit("练单器不可用")
             return
 
         # 入口页已通过 prepareSliceProgressRestore 设置了待恢复进度，使用保存的分片索引
@@ -2929,7 +2951,10 @@ class Bridge(QObject):
 
     @Slot()
     def loadCurrentTrainerSegment(self) -> None:
-        if not self._trainer_adapter or self._trainer_adapter.trainer_loading:
+        if not self._trainer_adapter:
+            self.trainerSegmentLoadFailed.emit("练单器不可用")
+            return
+        if self._trainer_adapter.trainer_loading:
             return
         if self._coordinator.source_slice_backend != "trainer":
             self._prepare_for_trainer_load()
@@ -2943,7 +2968,10 @@ class Bridge(QObject):
 
     @Slot()
     def loadNextTrainerSegment(self) -> None:
-        if not self._trainer_adapter or self._trainer_adapter.trainer_loading:
+        if not self._trainer_adapter:
+            self.trainerSegmentLoadFailed.emit("练单器不可用")
+            return
+        if self._trainer_adapter.trainer_loading:
             return
         if self._coordinator.source_slice_backend != "trainer":
             self._prepare_for_trainer_load()
@@ -2960,7 +2988,10 @@ class Bridge(QObject):
 
     @Slot()
     def loadPreviousTrainerSegment(self) -> None:
-        if not self._trainer_adapter or self._trainer_adapter.trainer_loading:
+        if not self._trainer_adapter:
+            self.trainerSegmentLoadFailed.emit("练单器不可用")
+            return
+        if self._trainer_adapter.trainer_loading:
             return
         if self._coordinator.source_slice_backend != "trainer":
             self._prepare_for_trainer_load()
@@ -2974,7 +3005,10 @@ class Bridge(QObject):
 
     @Slot()
     def shuffleCurrentTrainerGroup(self) -> None:
-        if not self._trainer_adapter or self._trainer_adapter.trainer_loading:
+        if not self._trainer_adapter:
+            self.trainerSegmentLoadFailed.emit("练单器不可用")
+            return
+        if self._trainer_adapter.trainer_loading:
             return
         if self._coordinator.source_slice_backend != "trainer":
             self._prepare_for_trainer_load()
@@ -4005,6 +4039,8 @@ class Bridge(QObject):
         if self._ai_text_adapter:
             self._typing_adapter.prepare_for_text_load()
             self._ai_text_adapter.requestAiText()
+        else:  # ADR-634: 无适配器回失败，不静默无事
+            self.aiTextFailed.emit("AI 生成不可用")
 
     @Property(bool, notify=aiTextLoadingChanged)
     def aiTextLoading(self) -> bool:

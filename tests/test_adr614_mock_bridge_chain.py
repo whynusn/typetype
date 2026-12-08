@@ -279,7 +279,7 @@ def test_parse_real_bridge_counts():
     api = parse_bridge_file(REPO_ROOT / "src/backend/presentation/bridge.py")
     assert len(api.properties) == 78
     assert len(api.slots) == 191
-    assert len(api.signals) == 158  # ADR-633 新增 wenlaiOptionsLoadFailed
+    assert len(api.signals) == 160  # ADR-634 新增 localArticle/trainerPreviewFailed
     assert set(api.properties.values()) <= {
         "bool",
         "int",

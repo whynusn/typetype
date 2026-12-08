@@ -578,13 +578,12 @@ FluentPage {
             root.statusMessage = qsTr("已载入：%1").arg(title)
             root.errorMessage = ""
         }
-        onSegmentFailedRequested: function(message) {
-            root.errorMessage = message
-        }
+        onSegmentFailedRequested: function(message) { root.errorMessage = message }
         onPreviewLoadedRequested: function(content) {
             root.previewContent = content
             root.hasProgress = hubSelection.checkProgress()
         }
+        onPreviewFailedRequested: function(message) { root.previewContent = ""; root.errorMessage = message }
         onLocalArticleMutationRequested: function(success, message) {
             if (success) {
                 root.statusMessage = message

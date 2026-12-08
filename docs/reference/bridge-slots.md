@@ -69,6 +69,8 @@
 | `wenlaiDifficultiesLoaded` | `(list items)` | 晴发文难度列表加载完成 |
 | `wenlaiCategoriesLoaded` | `(list items)` | 晴发文分类列表加载完成 |
 | `wenlaiOptionsLoadFailed` | `(str kind, str message)` | 晴发文难度/分类刷新失败（kind: difficulties/categories，ADR-633） |
+| `localArticlePreviewFailed` | `(str message)` | 本地长文预览加载失败（ADR-634） |
+| `trainerPreviewFailed` | `(str message)` | 练单器词库预览加载失败（ADR-634） |
 | `uploadResult` | `(bool success, str message, int textId)` | 本地文本保存结果（云端上传已移除） |
 | `updateCheckFinished` | `(bool available, str version, str error)` | 更新检查完成 |
 | `updateDownloadProgress` | `(int percent)` | 更新下载进度（0-100） |
