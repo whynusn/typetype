@@ -96,7 +96,10 @@ def test_component_update_signal_handlers():
     assert "updateProgress = percent" in code
     assert "function onUpdateStatusChanged(status)" in code
     assert 'status.indexOf("error:") === 0' in code
-    assert "updateErrorText = status.substring(6)" in code
+    # ADR-632：下载失败文案为空时兜底，旧直赋形态不在位
+    assert "var downloadError = status.substring(6)" in code
+    assert "downloadError.length > 0" in code
+    assert "updateErrorText = status.substring(6)" not in code
     for forbidden in (
         "zitiSchemeModel",
         "zitiEnabledSwitch",

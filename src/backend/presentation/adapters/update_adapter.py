@@ -94,6 +94,9 @@ class UpdateAdapter(QObject):
         self._checking = False
         self._downloading = False
         self._manual = False
+        # ADR-632：自动检查在飞时用户点「检查更新」——手动请求排队，
+        # 自动回包不冒充手动结果，落定后立即补一轮强制检查。
+        self._pending_manual_recheck = False
         self._available_version = ""
         self._available_info = None
         self._current_version = _resolve_app_version()
@@ -124,8 +127,17 @@ class UpdateAdapter(QObject):
     # ------------------------------------------------------------------
 
     def check_now(self) -> None:
-        """手动触发检查（强制，绕过节流）。"""
+        """手动触发检查（强制，绕过节流）。
+
+        ADR-632：自动检查在飞时不再静默丢弃手动请求——此前 QML 已置
+        检查中标志，自动回包（失败被静默/节流跳过均与“无新版”同形）
+        会被当成手动结果，误显「已是最新版本」。现排队补一轮强制
+        检查，自动回包不向 UI 发射；手动检查在飞时重复点击仍忽略
+        （按钮本就禁用）。
+        """
         if self._checking:
+            if not self._manual:
+                self._pending_manual_recheck = True
             return
         self._manual = True
         self._start_check(force=True)
@@ -157,6 +169,11 @@ class UpdateAdapter(QObject):
         start_worker(self._thread_pool, worker)
 
     def _on_check_finished(self, available: bool, version: str, error: str) -> None:
+        # ADR-632：手动复查已排队时，自动回包不向 UI 发射——它不是
+        # 用户这次点击的结果（失败已静默、节流跳过与无新版同形）；
+        # 强制复查的回包才是。可用版本信息保留，复查会重新确认。
+        if self._pending_manual_recheck:
+            return
         # 自动检查失败静默：不向 UI 抛错误（worker 已 log_warning）
         if error and not self._manual:
             self.checkFinished.emit(False, "", "")
@@ -172,6 +189,12 @@ class UpdateAdapter(QObject):
 
     def _on_check_worker_finished(self) -> None:
         self._checking = False
+        # ADR-632：排队的手动请求在自动检查落定后立即补跑（强制，
+        # 绕过节流、失败向 UI 抛错）。
+        if self._pending_manual_recheck:
+            self._pending_manual_recheck = False
+            self._manual = True
+            self._start_check(force=True)
 
     # ------------------------------------------------------------------
     # 下载与安装

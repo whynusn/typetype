@@ -252,7 +252,11 @@ ColumnLayout {
         function onUpdateStatusChanged(status) {
             if (status && status.indexOf("error:") === 0) {
                 updateDownloading = false
-                updateErrorText = status.substring(6)
+                // ADR-632：失败文案为空时兜底——空文案会让错误行收起、
+                // 下载失败与无事发生同貌（ADR-629/630/631 同款）。
+                var downloadError = status.substring(6)
+                updateErrorText = downloadError.length > 0
+                    ? downloadError : qsTr("下载更新失败")
                 // ADR-451（R4 第三遍，I12b）：下载失败，焦点回落。
                 root._maybeRestoreFocus()
             } else if (status === "downloading") {

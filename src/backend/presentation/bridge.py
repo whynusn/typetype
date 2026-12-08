@@ -970,15 +970,23 @@ class Bridge(QObject):
 
     @Slot()
     def checkForUpdate(self) -> None:
-        """手动检查更新（强制）。"""
+        """手动检查更新（强制）。
+
+        ADR-632：无更新适配器时回失败信号——QML 点下已置检查中标志，
+        静默返回会让转圈永久停留、按钮永久禁用。
+        """
         if self._update_adapter:
             self._update_adapter.check_now()
+        else:
+            self.updateCheckFinished.emit(False, "", "更新检查不可用")
 
     @Slot(str)
     def downloadAndInstallUpdate(self, version: str) -> None:
-        """下载并安装指定版本。"""
+        """下载并安装指定版本。无适配器时回失败状态（ADR-632 同款）。"""
         if self._update_adapter:
             self._update_adapter.download_and_install(version)
+        else:
+            self.updateStatusChanged.emit("error:更新下载不可用")
 
     @Slot()
     def dismissUpdate(self) -> None:
