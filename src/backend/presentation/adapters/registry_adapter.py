@@ -775,16 +775,6 @@ class RegistryAdapter(QObject):
         """当前正在刷新的订阅源 repo_id（'' = 无）。"""
         return self._refreshing_repo
 
-    def _set_refreshing_authority(self, authority: str) -> None:
-        """兼容旧调用：空串清空全部源级动画；非空按单值语义设置。
-
-        新代码请使用 ``_begin/_end_refreshing_authority`` 支持并发集合。
-        """
-        if authority:
-            self._begin_refreshing_authority(authority, self._next_refresh_seq())
-        else:
-            self._clear_all_refreshing_authorities()
-
     def _begin_refreshing_authority(self, authority: str, seq: int) -> None:
         """把一个 authority 加入并发刷新集合并设为 singular 最新值。"""
         if not authority:

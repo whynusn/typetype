@@ -689,31 +689,6 @@ def test_stop_revalidate_timeout_if_idle_keeps_timer_while_running(monkeypatch):
 # ----------------------------------------------------------------------
 
 
-def test_set_refreshing_authority_non_empty_begins_and_empty_clears_all():
-    """_set_refreshing_authority：非空进集合，空串清空全部。"""
-    adapter, _ = _build_adapter()
-    authority_changed: list[str] = []
-    authorities_changed: list[None] = []
-    adapter.refreshingAuthorityChanged.connect(
-        lambda: authority_changed.append(adapter.refreshing_authority)
-    )
-    adapter.refreshingAuthoritiesChanged.connect(
-        lambda: authorities_changed.append(None)
-    )
-
-    adapter._set_refreshing_authority("a1")
-    assert adapter.refreshing_authority == "a1"
-    assert adapter.refreshing_authorities == ["a1"]
-    assert authority_changed == ["a1"]
-    assert len(authorities_changed) == 1
-
-    adapter._set_refreshing_authority("")
-    assert adapter.refreshing_authority == ""
-    assert adapter.refreshing_authorities == []
-    assert authority_changed == ["a1", ""]
-    assert len(authorities_changed) == 2
-
-
 def test_begin_refreshing_authority_empty_returns():
     """_begin_refreshing_authority("")：直接返回，集合不变。"""
     adapter, _ = _build_adapter()

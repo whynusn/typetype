@@ -70,35 +70,6 @@ STDOUT_MAX_BYTES = 10 * 1024 * 1024
 # 单条 entry content 上限：超出拒绝该条
 ENTRY_CONTENT_MAX_BYTES = 10 * 1024 * 1024
 
-# 沙箱允许的模块白名单
-ALLOWED_MODULES = frozenset(
-    {
-        "json",
-        "re",
-        "time",
-        "datetime",
-        "hashlib",
-        "base64",
-        "urllib.parse",
-        "email",
-        "collections",
-        "itertools",
-        "functools",
-        "math",
-        "random",
-        "string",
-        "textwrap",
-        "unicodedata",
-        "httpx",
-        "Crypto",
-        "Crypto.Cipher",
-        "Crypto.Util",
-        "Crypto.Util.Padding",
-        "bs4",
-    }
-)
-
-
 # ── 缓存 ────────────────────────────────────────────────────────────────
 
 
@@ -304,11 +275,9 @@ class ScriptSandbox:
 
     def __init__(
         self,
-        allowed_modules: frozenset[str] = ALLOWED_MODULES,
         enabled: bool = True,
         token_store: TokenStore | None = None,
     ) -> None:
-        self._allowed = allowed_modules
         self._enabled = enabled
         self._token_store = token_store
 

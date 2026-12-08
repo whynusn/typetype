@@ -53,32 +53,6 @@ def _with_state_lock(method):
     return wrapper
 
 
-def _is_cjk(char: str) -> bool:
-    """Check if a character is a CJK Unified Ideograph."""
-    cp = ord(char)
-    return 0x4E00 <= cp <= 0x9FFF or 0x3400 <= cp <= 0x4DBF
-
-
-def _cjk_run_segments(text: str) -> list[tuple[str, int, int]]:
-    """Split text into segments where consecutive CJK chars form a segment.
-
-    Each segment is (text, start_pos, end_pos). Multi-char segments consist
-    of consecutive CJK chars; single-char segments are non-CJK characters.
-    """
-    segments: list[tuple[str, int, int]] = []
-    i = 0
-    while i < len(text):
-        if _is_cjk(text[i]):
-            start = i
-            while i < len(text) and _is_cjk(text[i]):
-                i += 1
-            segments.append((text[start:i], start, i))
-        else:
-            segments.append((text[i], i, i + 1))
-            i += 1
-    return segments
-
-
 class CharStatsService:
     """字符统计领域服务，纯业务逻辑。
 

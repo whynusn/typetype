@@ -143,6 +143,13 @@ class RegistryIndex:
     # ADR-465：源认领（可选，缺失 = 该注册表不发布认领，旧索引保持兼容）。
     claims: tuple[RegistryClaim, ...] = ()
 
+    def __post_init__(self) -> None:
+        # signature_status 取值集以 SIGNATURE_STATUSES 为单一事实源（ADR-646）。
+        if self.signature_status not in SIGNATURE_STATUSES:
+            raise RegistryError(
+                f"signature_status must be one of {sorted(SIGNATURE_STATUSES)}"
+            )
+
 
 def _parse_hub(data: object, index: int) -> tuple[RegistryHub, list[dict]]:
     """解析一条 hub：形状校验 + 原始背书列表（验签在第二遍做）。

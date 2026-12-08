@@ -66,7 +66,6 @@ def _build_bridge(**attrs):
     bridge._progress_key_override = ""
     bridge._current_shuffle_seed = None
     bridge._pending_restored_progress = None
-    bridge._pending_restore_key = ""
     bridge._slice_progress_usecase = None
     bridge._slice_metrics_prefs_usecase = None
     bridge._ott_segment_provider_factory = None

@@ -27,7 +27,6 @@ class _FeistelPermutation:
             total_bits += 1
         self._half_bits = total_bits // 2
         self._half_mask = (1 << self._half_bits) - 1
-        self._domain = 1 << total_bits
         self._round_keys = self._derive_round_keys(seed)
 
     @staticmethod

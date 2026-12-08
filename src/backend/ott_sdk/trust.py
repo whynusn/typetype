@@ -85,6 +85,15 @@ class TrustDecision:
     next_pinned_pubkey: str
     changed: bool
 
+    def __post_init__(self) -> None:
+        # verdict 取值集以 TRUST_VERDICTS 为单一事实源（ADR-646）：
+        # 用户决策的 verdict 是结果状态（TRUST_STATES 子集），
+        # manifest 决策另有四类 pending，合集即 TRUST_VERDICTS。
+        if self.verdict not in TRUST_VERDICTS:
+            raise ValueError(f"unknown trust verdict: {self.verdict!r}")
+        if self.next_state not in TRUST_STATES:
+            raise ValueError(f"unknown trust state: {self.next_state!r}")
+
 
 def decide_manifest_trust(
     *,

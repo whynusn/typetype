@@ -1761,11 +1761,9 @@ def test_full_shuffle_save_restore_cycle():
 
         # 4. 验证 prepareSliceProgressRestore 能正确恢复
         bridge._pending_restored_progress = None
-        bridge._pending_restore_key = ""
         bridge.prepareSliceProgressRestore(expected_key, article_title)
         assert bridge._pending_restored_progress is not None
         assert bridge._pending_restored_progress["shuffle_seed"] == 999999
-        assert bridge._pending_restore_key == hash_key
 
         # 5. 验证 applySliceProgressRestore 能返回进度且不删除
         store.save_progress(expected_key, article_title, progress)

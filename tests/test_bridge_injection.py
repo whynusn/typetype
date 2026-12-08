@@ -17,25 +17,21 @@ class TestRestorePendingProgressDelegation:
         bridge._typing_adapter = typing_adapter
         rp = {"slice_pass_counts": [1, 0]}
         bridge._pending_restored_progress = rp
-        bridge._pending_restore_key = "k"
 
         bridge._restore_pending_progress()
 
         typing_adapter.restore_slice_progress.assert_called_once_with(rp)
         assert bridge._pending_restored_progress is None
-        assert bridge._pending_restore_key == ""
 
     def test_empty_pending_is_noop(self):
         typing_adapter = MagicMock()
         bridge = Bridge.__new__(Bridge)
         bridge._typing_adapter = typing_adapter
         bridge._pending_restored_progress = None
-        bridge._pending_restore_key = "k"
 
         bridge._restore_pending_progress()
 
         typing_adapter.restore_slice_progress.assert_not_called()
-        assert bridge._pending_restore_key == "k"  # 未恢复，保留原值
 
     def test_adapter_without_session_context_still_clears_pending(self):
         """ctx 缺失时原实现会清空 pending；代理路径保持等价行为。"""
@@ -45,13 +41,11 @@ class TestRestorePendingProgressDelegation:
         bridge._typing_adapter = typing_adapter
         rp = {"slice_pass_counts": [1]}
         bridge._pending_restored_progress = rp
-        bridge._pending_restore_key = "k"
 
         bridge._restore_pending_progress()
 
         typing_adapter.restore_slice_progress.assert_called_once_with(rp)
         assert bridge._pending_restored_progress is None
-        assert bridge._pending_restore_key == ""
 
 
 class TestMakeOttSegmentProviderFactory:

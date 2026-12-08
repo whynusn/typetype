@@ -340,7 +340,6 @@ class Bridge(QObject):
         self._pending_history_segment_label = ""
         self._pending_history_score_text = ""
         self._pending_restored_progress: dict | None = None
-        self._pending_restore_key: str = ""
         self._current_shuffle_seed: int | None = None
         self._progress_key_text: str = ""  # 全文乱序前的原文，用于进度存储 key
         self._progress_key_override: str = ""  # 显式覆盖进度 key（如本地文库全文乱序）
@@ -920,7 +919,6 @@ class Bridge(QObject):
         if not self._pending_restored_progress:
             return
         self._typing_adapter.restore_slice_progress(self._pending_restored_progress)
-        self._pending_restore_key = ""
         self._pending_restored_progress = None
 
     def _on_wenlai_config_changed(self) -> None:
@@ -3356,11 +3354,6 @@ class Bridge(QObject):
             self._coordinator.load_random_slice(self)
             self._update_progress_current_slice()
 
-    def _load_random_slice(self) -> None:
-        self._save_current_slice_if_needed()
-        self._coordinator.load_random_slice(self)
-        self._update_progress_current_slice()
-
     @Slot()
     def loadPrevSlice(self) -> None:
         """载入上一片。"""
@@ -3390,17 +3383,6 @@ class Bridge(QObject):
     def getOnFailAction(self) -> str:
         """返回当前未达标处理动作（供 QML 查询）。"""
         return self._typing_adapter.on_fail_action
-
-    def _compute_resume_slice(
-        pass_counts: list[int],
-        pass_count_min: int,
-        fallback: int,
-    ) -> int:
-        """返回第一个未达标的切片索引（1-based）。全部达标时回退到 fallback。"""
-        for i, count in enumerate(pass_counts, start=1):
-            if count < pass_count_min:
-                return i
-        return fallback
 
     def _find_progress(
         self, progressKey: str, title: str = ""
@@ -3491,7 +3473,6 @@ class Bridge(QObject):
     def clearPendingRestore(self) -> None:
         """清除待恢复进度状态（非恢复流程开始时调用，防止旧数据残留）。"""
         self._pending_restored_progress = None
-        self._pending_restore_key = ""
 
     @Slot(str, bool, str, result=str)
     def applySliceProgressRestore(
@@ -3532,7 +3513,6 @@ class Bridge(QObject):
         )
         if progress:
             self._pending_restored_progress = progress
-            self._pending_restore_key = actual_key
             # 同时覆盖 pending_slice_params 中的指标为保存的值
             p = self._coordinator.pending_slice_params
             saved_metrics = progress.get("metrics", {})
@@ -3566,9 +3546,6 @@ class Bridge(QObject):
                 p["advance_mode"] = saved_advance
             if progress.get("shuffle_seed") is not None:
                 p["full_shuffle"] = True
-
-    def _reload_current_slice(self) -> None:
-        self._coordinator.load_current_slice(self)
 
     def _cache_current_content(self, content: str) -> None:
         self._typing_adapter.set_current_slice_content(content)

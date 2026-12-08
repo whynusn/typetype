@@ -49,7 +49,6 @@ def _build_bridge(**attrs):
     bridge._update_version = ""
     bridge._lower_pane_focused = False
     bridge._pending_restored_progress = None
-    bridge._pending_restore_key = ""
     bridge._slice_progress_usecase = None
     bridge._ai_stream_text = ""
     for key, value in attrs.items():

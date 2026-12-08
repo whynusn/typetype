@@ -2,12 +2,12 @@
 
 范围：_apply_slice_setup / _load_current_slice / collectSliceResult /
 isLastSlice / _save_current_slice_if_needed / _update_progress_current_slice /
-loadNextSlice / loadRandomSlice / _load_random_slice / loadPrevSlice /
+loadNextSlice / loadRandomSlice / loadPrevSlice /
 shouldRetype / handleSliceRetype / handleSliceRetypeNoDecrease /
-checkSliceResult / getOnFailAction / _compute_resume_slice / _find_progress /
+checkSliceResult / getOnFailAction / _find_progress /
 hasSliceProgress / getSliceProgressInfo / getProgressKey /
 getRestoredSliceSettings / clearPendingRestore / applySliceProgressRestore /
-prepareSliceProgressRestore / _reload_current_slice / _cache_current_content /
+prepareSliceProgressRestore / _cache_current_content /
 shuffleCurrentSlice / buildAggregateScore / copyAggregateScore / exitSliceMode
 （exitSliceMode 3593-3599 已有覆盖，不补；setSliceCriteria 起于 3600，属分段十二）。
 缺口来源：全量 coverage（ADR-582 轮，
@@ -72,7 +72,6 @@ def _build_bridge(**attrs):
     bridge._progress_key_override = ""
     bridge._current_shuffle_seed = None
     bridge._pending_restored_progress = None
-    bridge._pending_restore_key = ""
     bridge._slice_progress_usecase = None
     bridge._ott_segment_provider_factory = None
     for key, value in attrs.items():
@@ -410,7 +409,7 @@ def test_e4_empty_key_text_falls_back_to_slice_text():
 
 
 # ============================================================
-# F loadNextSlice / loadPrevSlice / loadRandomSlice / _load_random_slice ×5
+# F loadNextSlice / loadPrevSlice / loadRandomSlice ×4
 # ============================================================
 
 
@@ -456,17 +455,6 @@ def test_f4_load_random_slice_slice_mode_calls_all_three():
     bridge._update_progress_current_slice.assert_called_once_with()
 
 
-def test_f5_load_random_slice_helper_has_no_guard():
-    bridge = _build_bridge()
-    bridge._typing_adapter.is_slice_mode.return_value = False
-    bridge._save_current_slice_if_needed = MagicMock()
-    bridge._update_progress_current_slice = MagicMock()
-    bridge._load_random_slice()
-    bridge._save_current_slice_if_needed.assert_called_once_with()
-    bridge._coordinator.load_random_slice.assert_called_once_with(bridge)
-    bridge._update_progress_current_slice.assert_called_once_with()
-
-
 # ============================================================
 # G handleSliceRetype / handleSliceRetypeNoDecrease ×3
 # ============================================================
@@ -498,25 +486,6 @@ def test_g3_retype_no_decrease_never_decreases():
     bridge.handleSliceRetypeNoDecrease()
     bridge._typing_adapter.decrease_metrics_on_fail.assert_not_called()
     bridge._coordinator.handle_slice_retype.assert_called_once_with(bridge)
-
-
-# ============================================================
-# H _compute_resume_slice ×3
-# ============================================================
-# 无 @staticmethod、无 self：只能经类调用（Bridge._compute_resume_slice），
-# 经实例调用会把实例绑成第一个参数。
-
-
-def test_h1_first_unpassed_index_returned():
-    assert Bridge._compute_resume_slice([2, 0, 1], 2, 9) == 2
-
-
-def test_h2_all_passed_falls_back_to_fallback():
-    assert Bridge._compute_resume_slice([2, 2, 2], 2, 5) == 5
-
-
-def test_h3_empty_list_falls_back_to_fallback():
-    assert Bridge._compute_resume_slice([], 1, 3) == 3
 
 
 # ============================================================
@@ -759,10 +728,8 @@ def test_l5_missing_metrics_use_defaults():
 def test_m1_clear_pending_restore_resets_both():
     bridge = _build_bridge()
     bridge._pending_restored_progress = {"current_slice": 2}
-    bridge._pending_restore_key = "key-1"
     bridge.clearPendingRestore()
     assert bridge._pending_restored_progress is None
-    assert bridge._pending_restore_key == ""
 
 
 # ============================================================
@@ -813,7 +780,6 @@ def test_o1_no_progress_leaves_pending_unchanged():
     bridge._find_progress = MagicMock(return_value=(None, ""))
     bridge.prepareSliceProgressRestore("key-1", "标题")
     assert bridge._pending_restored_progress is None
-    assert bridge._pending_restore_key == ""
     assert bridge._coordinator.pending_slice_params == _PENDING
 
 
@@ -839,7 +805,6 @@ def test_o2_full_progress_sets_pending_and_overrides_params():
     bridge._find_progress = MagicMock(return_value=(progress, "hash-2"))
     bridge.prepareSliceProgressRestore("key-1", "标题")
     assert bridge._pending_restored_progress is progress
-    assert bridge._pending_restore_key == "hash-2"
     params = bridge._coordinator.pending_slice_params
     assert params["key_stroke_min"] == 50.0
     assert params["speed_min"] == 30
@@ -882,15 +847,9 @@ def test_o4_partial_metrics_override_only_present_keys():
 
 
 # ============================================================
-# P _reload_current_slice / _cache_current_content / shuffleCurrentSlice /
+# P _cache_current_content / shuffleCurrentSlice /
 # _load_current_slice ×4
 # ============================================================
-
-
-def test_p1_reload_current_slice_forwards_to_coordinator():
-    bridge = _build_bridge()
-    bridge._reload_current_slice()
-    bridge._coordinator.load_current_slice.assert_called_once_with(bridge)
 
 
 def test_p2_cache_current_content_forwards_to_adapter():
@@ -914,5 +873,3 @@ def test_p4_load_current_slice_forwards_to_coordinator():
 # ============================================================
 # Q buildAggregateScore / copyAggregateScore ×6
 # ============================================================
-
-
