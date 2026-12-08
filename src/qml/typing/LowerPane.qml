@@ -68,8 +68,6 @@ QQC.Pane {
             background: Rectangle {
                 color: "transparent"
             }
-            placeholderText: qsTr("请输入内容...")
-            placeholderTextColor: Rin.Theme.currentTheme ? Rin.Theme.currentTheme.colors.textSecondaryColor : Rin.Utils.fallbackTertiaryTextColor
 
             // AI 流式生成期间也锁定输入：chunk 会持续覆盖 UpperPane，
             // 此时打字既对着旧文档计分、又会在生成完成时被静默清空。

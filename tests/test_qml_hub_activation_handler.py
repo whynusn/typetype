@@ -163,7 +163,7 @@ def test_component_subscription_added_split_h2():
     assert "root.notifySuccess(plainMessage, plainDuration)" in code
     assert "root.notifyWithActions(" in code
     assert "Severity.Warning" in code
-    assert 'qsTr("已订阅%1。脚本类文本源需你确认信任后才启用。")' in code
+    assert 'qsTr("已订阅%1。")' in code
     assert '{id: "confirm-trust", label: qsTr("去确认信任")}' in code
     assert '{id: "view-subscriptions", label: qsTr("稍后在「我的订阅」里确认")}' in code
     assert "root.confirmTrustRequested(pending.repoId, url)" in code

@@ -3,8 +3,7 @@ name: app-typing-keyboard-nav
 description: >-
   ADR-449（R4 第三遍）：打字页键盘导航收口——历史表上下键移焦点行、
   Enter 复制当前行；本地文本列表方向键浏览、Enter 选中进右栏；信息卡
-  Space 展开。定位全部用 objectName，不依赖文案（除断言复制 toast 与
-  展开后提示消失两处行为反馈）。
+  Space 展开。定位全部用 objectName，不依赖文案（除断言复制 toast 一处行为反馈）。
 mode: app
 wait_ms: 800
 steps:
@@ -146,7 +145,7 @@ steps:
     expect:
       prop_true: [activeFocus]
 
-  - name: Space → 信息卡展开，折叠提示消失
+  - name: Space → 信息卡展开，展开内容区可见
     action: key
     key: Space
 
@@ -156,9 +155,9 @@ steps:
       prop_true: [_expanded]
 
   - action: assert
-    find: {text_equals: "点击展开查看全文"}
+    find: {objectName: textInfoContent}
     expect:
-      visible: false
+      visible: true
 
   - name: 全程无新增 QML 噪声
     action: assert

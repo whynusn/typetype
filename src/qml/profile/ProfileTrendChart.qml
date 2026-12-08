@@ -1771,7 +1771,7 @@ Frame {
             // 无数据占位
             EmptyState {
                 anchors.centerIn: parent
-                text: qsTr("暂无趋势数据，多打几局后自动生成")
+                text: qsTr("暂无趋势数据")
                 visible: !parent.hasData
             }
         }

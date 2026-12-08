@@ -126,7 +126,7 @@ Item {
         var displayName = pending.name || name || url
         root.notifyWithActions(
             Severity.Warning,
-            qsTr("已订阅%1。脚本类文本源需你确认信任后才启用。").arg(displayName),
+            qsTr("已订阅%1。").arg(displayName),
             4000,
             [{id: "confirm-trust", label: qsTr("去确认信任")},
              {id: "view-subscriptions", label: qsTr("稍后在「我的订阅」里确认")}],

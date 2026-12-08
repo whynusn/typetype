@@ -133,6 +133,9 @@ Frame {
 
         // 文本内容（展开时显示）
         Rectangle {
+            // 命名关键交互节点：自动化验收（tools/ui_probe）靠 objectName 稳定
+            // 指认展开内容区（ADR-627：折叠提示删后，场景断言展开态改走本节点）。
+            objectName: "textInfoContent"
             Layout.fillWidth: true
             Layout.preferredHeight: root._expanded && root.content.length > 0 ? Math.min(textContentText.implicitHeight + 16, 250) : 0
             color: Theme.currentTheme.colors.subtleColor
@@ -161,16 +164,6 @@ Frame {
             }
         }
 
-        // 提示文字（折叠时显示）
-        Text {
-            Layout.fillWidth: true
-            Layout.preferredHeight: 20
-            typography: Typography.Caption
-            color: Theme.currentTheme.colors.textSecondaryColor
-            text: qsTr("点击展开查看全文")
-            visible: !root._expanded && root.content.length > 0
-            verticalAlignment: Text.AlignVCenter
-        }
     }
 
     // ADR-449（R4 第三遍，I4）：键盘焦点环（ADR-439 同款）——纯 Rectangle

@@ -1,13 +1,12 @@
-"""“布局自己会说话”重扫盘点 + R4 第一遍（ADR-626）。
+"""“布局自己会说话”重扫盘点 + R4 第一遍（ADR-626）与第二遍（ADR-627）。
 
 无需 Qt 的静态契约测试，分三组断言：
 
 1. 状态机不断言文案：重扫三块（hub/ 处理器 toast、打字页遗漏组件、
    趋势图空态）的加载 / 空 / 错 / 焦点条件仍由状态属性驱动——第二遍
-   删文字时这些条件必须原样保留。
-2. 盘点消项前置 pin（before-state）：盘点表中 verdict 为“删 / 删后半句”
-   的 4 条原文（Z1–Z4）此刻仍在代码体里；第二遍删文字时逐条把 pin
-   翻成“不在代码体”，不许静默漏删或误删。
+   删文字后这些条件原样保留。
+2. 盘点消项 pin（ADR-627 已翻面）：盘点表中 verdict 为“删 / 删后半句”
+   的 4 条原文（Z1–Z4）已不在代码体；Z1/Z4 只剩前半句在位。
 3. 保留 pin：verdict 为“例外保留 / 保留”的 13 条原文此刻在位；
    第二遍不得误删，例外保留只改表达方式。
 """
@@ -58,7 +57,9 @@ def test_trend_chart_empty_state_driven_by_has_data():
     # 无数据占位只在无数据时出现；空态文案经 EmptyState 的 text 传入。
     assert "EmptyState {" in code
     assert "visible: !parent.hasData" in code
-    assert 'text: qsTr("暂无趋势数据，多打几局后自动生成")' in code
+    # ADR-627：后半句已删，只剩前半句「暂无趋势数据」。
+    assert 'text: qsTr("暂无趋势数据")' in code
+    assert "多打几局后自动生成" not in code
 
 
 def test_text_info_card_expand_affordance_is_layout_not_text():
@@ -71,17 +72,19 @@ def test_text_info_card_expand_affordance_is_layout_not_text():
     assert "Keys.onReturnPressed" in code
     assert "Keys.onSpacePressed" in code
     assert "function _toggleExpanded()" in code
-    # chevron 只在有内容时出现；折叠提示只在折叠且有内容时出现。
+    # chevron 只在有内容时出现；ADR-627：折叠提示整项已删（Z2），
+    # 展开 affordance 只剩 chevron + 整卡可点 + 键盘翻页。
     assert "visible: root.content.length > 0" in code
-    assert "visible: !root._expanded && root.content.length > 0" in code
+    assert "点击展开查看全文" not in code
 
 
 def test_lower_pane_input_is_the_typing_area():
     code = _code(_read(LOWER_PANE))
     assert 'objectName: "typingInput"' in code
-    assert 'placeholderText: qsTr("请输入内容...")' in code
-    # 输入区只读态绑桥接（有文可打才可编辑）；占位只在空输入时出现，
-    # 是 TextArea 自带行为，不另设可见条件。
+    # ADR-627：占位提示已删（Z3），连同无意义的占位色一并去掉；
+    # 输入区只读态绑桥接（有文可打才可编辑）。
+    assert "请输入内容..." not in code
+    assert "placeholderText" not in code
     assert "readOnly: appBridge ? (appBridge.textReadOnly" in code
 
 
@@ -102,6 +105,10 @@ def test_activation_trust_toast_has_two_actions():
     # 两动作各有接线信号：立即确认开配置弹窗、稍后打开「我的订阅」。
     assert "signal confirmTrustRequested(string repoId, string url)" in code
     assert "signal viewSubscriptionsRequested()" in code
+    # ADR-627：信任引导 toast 只剩前半句「已订阅%1。」（Z4 后半句已删），
+    # 两动作按钮仍在，信任去向与缓办入口由按钮表达。
+    assert 'qsTr("已订阅%1。")' in code
+    assert "脚本类文本源需你确认信任后才启用。" not in code
 
 
 def test_launch_errors_go_through_launch_error_signal():
@@ -132,12 +139,12 @@ def test_paused_bar_is_pure_state_display():
 
 
 # ---------------------------------------------------------------------------
-# 2. 盘点消项前置 pin（before-state）：Z1–Z4 此刻仍在代码体里，
-#    第二遍删文字时逐条翻成“不在代码体”。
+# 2. 盘点消项 pin（ADR-627 已翻面）：Z1–Z4 的原文已不在代码体；
+#    Z1/Z4 只剩前半句（见上面状态机测试），Z2/Z3 整句已删。
 # ---------------------------------------------------------------------------
 
-# (盘点编号, 文件, 原文针)——针取自 ADR-626 盘点表原文。
-BEFORE_PINS = [
+# (盘点编号, 文件, 已删原文针)——针取自 ADR-626 盘点表原文。
+REMOVED_PINS = [
     ("Z1", TREND, "暂无趋势数据，多打几局后自动生成"),
     ("Z2", INFO_CARD, "点击展开查看全文"),
     ("Z3", LOWER_PANE, "请输入内容..."),
@@ -145,16 +152,16 @@ BEFORE_PINS = [
 ]
 
 
-@pytest.mark.parametrize("item_id,path,needle", BEFORE_PINS)
-def test_inventory_pin_before_state(item_id, path, needle):
-    """ADR-626 盘点消项前置 pin：原文此刻仍在代码体（第二遍删）。"""
-    assert needle in _code(_read(path)), (
-        f"pin {item_id} 已不在 {path.name}（已被删？第二遍应翻 pin）"
+@pytest.mark.parametrize("item_id,path,needle", REMOVED_PINS)
+def test_inventory_pin_removed(item_id, path, needle):
+    """ADR-627 盘点消项 pin：原文已不在代码体（第二遍删完翻面）。"""
+    assert needle not in _code(_read(path)), (
+        f"pin {item_id} 仍在 {path.name}（第二遍漏删？）"
     )
 
 
-def test_inventory_before_pin_count_matches_adr626():
-    assert len(BEFORE_PINS) == 4
+def test_inventory_removed_pin_count_matches_adr626():
+    assert len(REMOVED_PINS) == 4
 
 
 # ---------------------------------------------------------------------------
