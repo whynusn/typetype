@@ -798,3 +798,46 @@ def test_hourly_weekly_monthly_trends_carry_error_chars():
     assert monthly[-1]["errorChars"] == 9
     assert monthly[-2]["chars"] == 3
     assert monthly[-2]["errorChars"] == 1
+
+
+def test_trend_zero_fills_carry_sessions_zero_when_no_history():
+    """ADR-628：空历史时四路趋势仍返回定长零填列表，每桶 sessions 均为 0。
+
+    这是 QML 侧 hasData 改为“区间内有场次”的数据契约：列表非空不等于
+    有数据，空态是否出现只看 sessions。
+    """
+    gateway = TypingHistoryGateway(
+        InMemoryTypingHistoryStore([]),
+        today_provider=lambda: date(2026, 7, 9),
+    )
+
+    expected_lengths = {"hour": 24, "day": 30, "week": 12, "month": 12}
+    for period, length in expected_lengths.items():
+        trend = gateway.get_trend(period)
+        assert len(trend) == length, period
+        assert all("sessions" in bucket for bucket in trend), period
+        assert all(bucket["sessions"] == 0 for bucket in trend), period
+
+
+def test_trend_sessions_positive_only_in_buckets_with_records():
+    """ADR-628：只有落入记录的桶 sessions > 0，其余桶仍为 0。
+
+    sessions > 0 是 hasData 的唯一判据：单条今日记录只点亮当日桶，
+    不应让整条定长列表被误判为有数据。
+    """
+    gateway = TypingHistoryGateway(
+        InMemoryTypingHistoryStore([_record("2026-07-09 10:00:00", 7)]),
+        today_provider=lambda: date(2026, 7, 9),
+    )
+
+    daily = gateway.get_trend("day")
+    assert len(daily) == 30
+    assert sum(1 for bucket in daily if bucket["sessions"] > 0) == 1
+    assert daily[-1]["sessions"] == 1
+    assert all(bucket["sessions"] == 0 for bucket in daily[:-1])
+
+    hourly = gateway.get_trend("hour")
+    assert len(hourly) == 24
+    assert sum(1 for bucket in hourly if bucket["sessions"] > 0) == 1
+    assert hourly[10]["sessions"] == 1
+    assert all(bucket["sessions"] == 0 for i, bucket in enumerate(hourly) if i != 10)

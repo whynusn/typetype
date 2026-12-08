@@ -451,7 +451,20 @@ Frame {
 
             property var displayData: trendData || []
 
-            property bool hasData: displayData && displayData.length > 0
+            // ADR-628：hasData 指“区间内有场次”，不是“列表非空”——
+            // 网关四路趋势（hour/day/week/month）恒返回定长零填列表
+            // （无记录的桶 sessions 为 0，见 typing_history_gateway），
+            // 旧的 length > 0 在真实数据路径下恒真，EmptyState 永不
+            // 出现（ADR-627 已知局限）。sessions 缺失 / 非法时
+            // Number() 得 NaN，> 0 为假，按无数据处理。
+            property bool hasData: {
+                var data = displayData || []
+                for (var i = 0; i < data.length; i++) {
+                    if (data[i] && Number(data[i].sessions) > 0)
+                        return true
+                }
+                return false
+            }
             // Phase 52-part1：绘图指标（0 字数 / 1 耗时），由指标
             // 切换供给；字数与耗时各走自己的最大值与轴上限，不共轴。
             // Phase 53-part1：补第三指标（2 错误字），三指标各走
