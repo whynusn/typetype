@@ -640,6 +640,7 @@
 | 621 | [smoke.py 目标测试收口](./621-smoke-coverage-gaps.md) | 2026-12-08 | accepted |
 | 622 | [suite.py 目标测试收口](./622-suite-coverage-gaps.md) | 2026-12-08 | accepted |
 | 623 | [app_run.py 目标测试收口](./623-app-run-coverage-gaps.md) | 2026-12-08 | accepted |
+| 624 | [scenario.py 目标测试收口](./624-scenario-coverage-gaps.md) | 2026-12-08 | accepted |
 
 ---
 
