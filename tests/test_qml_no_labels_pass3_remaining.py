@@ -197,7 +197,9 @@ def test_keyboard_refresh_failure_shows_error_row():
     assert "color: Theme.currentTheme.colors.systemCriticalColor" in code
     assert "wrapMode: Text.Wrap" in code
     # 失败置文案、成功清文案、新一轮刷新清文案（各一处）。
-    assert "keyboardManagerDialog._refreshErrorMessage = message" in code
+    # ADR-631：失败文案为空时兜底，赋值形态改为三元。
+    assert "message && message.length > 0" in code
+    assert "? message" in code
     assert code.count('keyboardManagerDialog._refreshErrorMessage = ""') == 2
     # 错误行在按钮行之后、设备列表之前。
     assert code.index("refreshErrorText") > code.index("恢复自动发现")

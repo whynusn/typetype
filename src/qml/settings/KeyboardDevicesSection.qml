@@ -34,15 +34,23 @@ ColumnLayout {
         _populatingDeviceList = true
         deviceListModel.clear()
         if (!appBridge) {
+            // ADR-631：无桥接即已落定，空态是真空、不是未加载。
+            _deviceListLoaded = true
             _populatingDeviceList = false
             return
         }
         if (!_deviceListLoaded) {
             // ADR-470：首次填表不再同步首扫——缓存未建时派发异步刷新，
             // 等 keyboardDevicesChanged 回包再填表（回包处理置
-            // _deviceListLoaded 并重调本函数）；未派发（无 key listener）
-            // 时列表保持空态，与今天一致。
-            appBridge.refreshInputDevices()
+            // _deviceListLoaded 并重调本函数）。
+            // ADR-631：派发成功同步置刷新标志——首扫在飞时打开对话框
+            // 应看到转圈，而不是空态冒充真空；未派发（无 key
+            // listener）无信号可等，直接落定，空态如实显示。
+            var dispatched = appBridge.refreshInputDevices()
+            if (dispatched)
+                keyboardManagerDialog._refreshingDevices = true
+            else
+                _deviceListLoaded = true
             _populatingDeviceList = false
             return
         }
@@ -157,8 +165,12 @@ ColumnLayout {
                         var dispatched = appBridge
                             ? appBridge.refreshInputDevices()
                             : false
-                        if (!dispatched)
+                        if (!dispatched) {
                             keyboardManagerDialog._refreshingDevices = false
+                            // ADR-631：未派发无信号可等，直接落定——
+                            // 首扫失败后监听器消失时空态不被永久门控。
+                            _deviceListLoaded = true
+                        }
                     }
                 }
 
@@ -280,9 +292,16 @@ ColumnLayout {
                 }
             }
 
+            // ADR-631：空态只认“已落定且无失败的真空”——首扫未回包、
+            // 刷新在飞或失败文案在位时不显示，免得加载/失败冒充
+            // “未发现输入设备”（ADR-629/630 同款门控）。
             EmptyState {
+                objectName: "keyboardDevicesEmptyState"
                 text: qsTr("未发现输入设备")
                 visible: deviceListModel.count === 0
+                    && _deviceListLoaded
+                    && !keyboardManagerDialog._refreshingDevices
+                    && keyboardManagerDialog._refreshErrorMessage.length === 0
                 Layout.fillWidth: true
             }
 
@@ -314,7 +333,12 @@ ColumnLayout {
             // ADR-471：扫描失败也清标志，不卡死；失败文案进错误行展示，
             // 列表保持上一次缓存（见 bridge 失败处理）。
             keyboardManagerDialog._refreshingDevices = false
-            keyboardManagerDialog._refreshErrorMessage = message
+            // ADR-631：文案为空时兜底，防错误行收起、空态又被门控，
+            // 对话框只剩一片空白（ADR-629/630 同款）。
+            keyboardManagerDialog._refreshErrorMessage =
+                message && message.length > 0
+                    ? message
+                    : qsTr("键盘设备扫描失败")
         }
     }
 }

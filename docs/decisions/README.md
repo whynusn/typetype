@@ -647,6 +647,7 @@
 | 628 | [趋势图 hasData 语义修正——“区间内有场次”，空态在真实数据路径下可达](./628-profile-trend-has-data-sessions.md) | 2026-12-08 | accepted |
 | 629 | [薄弱字页加载三态——失败有信号、空态只认成功回包](./629-weak-chars-load-states.md) | 2026-12-08 | accepted |
 | 630 | [设置页字体/字提示失败反馈收口——六路失败不再静默](./630-settings-font-ziti-failure-feedback.md) | 2026-12-08 | accepted |
+| 631 | [键盘设备对话框空态门控——加载/失败不再冒充「未发现输入设备」](./631-keyboard-devices-empty-state.md) | 2026-12-08 | accepted |
 
 ---
 
