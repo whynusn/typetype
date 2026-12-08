@@ -655,6 +655,7 @@
 | 636 | [注册表簇无适配器/无配置失败信号收口——进行中标志必有回包、假成功不再刷新冒充](./636-registry-no-adapter.md) | 2026-12-08 | accepted |
 | 637 | [剩余无适配器静默写路径收口——写不进必回失败、控件先回滚再报错](./637-remaining-no-adapter-writes.md) | 2026-12-08 | accepted |
 | 638 | [错误文案统一治理——异常原文不再直显，中文人话保留、其余回退](./638-error-message-governance.md) | 2026-12-08 | accepted |
+| 639 | [假成功收口——剪贴板复制回 bool 并读回验证、薄弱字无服务回失败](./639-fake-success-closure.md) | 2026-12-08 | accepted |
 
 ---
 

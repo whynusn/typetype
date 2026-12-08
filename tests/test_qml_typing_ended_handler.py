@@ -27,7 +27,7 @@ EXPECTED_SIGNALS = {
     "sliceAdvanceNext": "appBridge.loadNextSlice();",
     "sliceAdvanceReload": "typingPaneTextHandler.handleRetypeRequest(upperPane.text)",
     "wenlaiAutoNext": "appBridge.loadNextWenlaiSegmentWithScore()",
-    "normalFinish": "appBridge.copyScoreMessage();",
+    "normalFinish": "if (appBridge.copyScoreMessage())",  # ADR-639 门控成功通知
 }
 
 

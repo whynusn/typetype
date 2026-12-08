@@ -141,8 +141,11 @@ Item {
         onSliceAdvanceReload: typingPaneTextHandler.handleRetypeRequest(upperPane.text)
         onWenlaiAutoNext: appBridge.loadNextWenlaiSegmentWithScore()
         onNormalFinish: {
-            appBridge.copyScoreMessage();
-            typingNotifier.notifySuccess(qsTr("成绩已复制到剪贴板"), 1600);
+            // ADR-639：复制真落地才报成功，失败报失败不再假成功。
+            if (appBridge.copyScoreMessage())
+                typingNotifier.notifySuccess(qsTr("成绩已复制到剪贴板"), 1600);
+            else
+                typingNotifier.notifyInfo(qsTr("成绩复制失败"), 1600);
         }
     }
 
@@ -379,8 +382,10 @@ Item {
                 appBridge.isWenlaiActive, appBridge.sliceIndex,
                 appBridge.totalSliceCount, appBridge.wenlaiSegmentLabel,
                 appBridge.textId);
-            appBridge.copyToClipboard(output);
-            typingNotifier.notifySuccess(qsTr("发文格式已复制到剪贴板"), 1600)
+            if (appBridge.copyToClipboard(output))
+                typingNotifier.notifySuccess(qsTr("发文格式已复制到剪贴板"), 1600)
+            else
+                typingNotifier.notifyInfo(qsTr("发文格式复制失败"), 1600)
         }
     }
 

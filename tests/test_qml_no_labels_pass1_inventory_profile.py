@@ -294,9 +294,9 @@ def test_recent_right_click_copy():
     assert "acceptedButtons: Qt.RightButton" in code
     assert "if (mouse.button !== Qt.RightButton || !appBridge) return;" in code
     assert "if (data && data.scoreText) {" in code
-    assert "appBridge.copyToClipboard(data.scoreText);" in code
-    # 复制成功是瞬态状态反馈（P21，保留），停留 1600ms。
-    assert 'qsTr("已复制到剪贴板"), 1600' in code
+    # ADR-639：成功反馈只认复制真落地，失败报「复制失败」。
+    assert "var copied = appBridge.copyToClipboard(data.scoreText);" in code
+    assert 'copied ? qsTr("已复制到剪贴板") : qsTr("复制失败"), 1600' in code
 
 
 # ---------------------------------------------------------------------------

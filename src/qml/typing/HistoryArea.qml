@@ -22,10 +22,12 @@ QQC.Pane {
         if (row < 0 || row >= tableView.model.rows.length) return
         var rowData = tableView.model.rows[row]
         if (rowData && rowData.scoreText) {
-            appBridge.copyToClipboard(rowData.scoreText)
+            // ADR-639：复制真落地才报成功。
+            var copied = appBridge.copyToClipboard(rowData.scoreText)
             if (Window.window && Window.window.appNotificationManager) {
                 Window.window.appNotificationManager.show(
-                    Severity.Success, "", qsTr("已复制到剪贴板"), 1600)
+                    copied ? Severity.Success : Severity.Warning, "",
+                    copied ? qsTr("已复制到剪贴板") : qsTr("复制失败"), 1600)
             }
         }
     }

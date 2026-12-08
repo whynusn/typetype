@@ -64,24 +64,17 @@ class TestWorker:
 
 
 class TestAdapter:
-    def test_no_service_emits_empty_material(self):
+    def test_no_service_emits_failure_not_empty_material(self):
+        # ADR-639：无服务回失败，不再发空材料冒充生成成功。
         adapter = CharStatsAdapter(char_stats_service=None)
         adapter._thread_pool = SyncThreadPool()
         emitted: list[dict] = []
+        failed: list[str] = []
         adapter.weakPracticeGenerated.connect(emitted.append)
+        adapter.weakPracticeFailed.connect(failed.append)
         adapter.generateWeakPractice()
-        assert emitted == [
-            {
-                "text": "",
-                "lines": [],
-                "chars": [],
-                "counts": {},
-                "totalChars": 0,
-                "repetitionsPerChar": 5,
-                "lineLength": 20,
-                "weightedRepetitions": False,
-            }
-        ]
+        assert emitted == []
+        assert len(failed) == 1 and failed[0]
 
     def test_generated_handler_forwards_payload(self):
         adapter = CharStatsAdapter(char_stats_service=MagicMock())

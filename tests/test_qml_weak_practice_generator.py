@@ -362,8 +362,8 @@ def test_generator_material_copy():
     assert "function copyMaterial() {" in code
     copy_body = code.split("function copyMaterial() {")[1].split("\n    }", 1)[0]
     assert "if (bridge && practiceText.length > 0) {" in copy_body
-    assert "bridge.copyToClipboard(practiceText);" in copy_body
-    assert "materialCopied = true;" in copy_body
+    # ADR-639：已复制状态只认复制真落地，不再无条件置真。
+    assert "materialCopied = bridge.copyToClipboard(practiceText);" in copy_body
     # 复制按钮：文案随已复制状态切换，只守 hasMaterial（生成途中仍可
     # 复制旧预览），不守过期标志。
     assert 'text: root.materialCopied ? qsTr("已复制") : qsTr("复制材料")' in code

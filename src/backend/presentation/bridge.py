@@ -1519,9 +1519,10 @@ class Bridge(QObject):
         self._typing_adapter.set_score_text_slow_chars_limit(limit)
         self.scoreTextConfigChanged.emit()
 
-    @Slot()
-    def copyScoreMessage(self) -> None:
-        self._copy_text_to_clipboard(self._build_current_score_plain_text())
+    @Slot(result=bool)
+    def copyScoreMessage(self) -> bool:
+        # ADR-639：回复制结果，QML 据此决定成功/失败通知，不再假成功。
+        return self._copy_text_to_clipboard(self._build_current_score_plain_text())
 
     @Slot()
     @Slot(int)
@@ -3117,21 +3118,35 @@ class Bridge(QObject):
         # 发射 textLoaded 信号，QML 侧 applyLoadedText + handleLoadedText 重置打字状态
         self.textLoaded.emit(shuffled, -1, title)
 
-    @Slot(str)
-    def copyToClipboard(self, text: str) -> None:
-        """复制文本到剪贴板。"""
-        self._copy_text_to_clipboard(text)
+    @Slot(str, result=bool)
+    def copyToClipboard(self, text: str) -> bool:
+        """复制文本到剪贴板，回是否真写进去了（ADR-639）。"""
+        return self._copy_text_to_clipboard(text)
 
-    def _copy_text_to_clipboard(self, text: str) -> None:
+    def _copy_text_to_clipboard(self, text: str) -> bool:
+        """写剪贴板并读回验证；空文/无应用/无剪贴板/读回不一致回 False。
+
+        ADR-639：此前静默 no-op 且 QML 无条件报「已复制」——Wayland
+        焦点不在本窗口时 setText 可能不落地，用户粘贴到旧内容还以为
+        复制成功。自动回写（载文发文格式）失败只记日志，不打扰载文；
+        显式复制动作由调用方据返回值报成功/失败。
+        """
         if not text:
-            return
+            return False
         from PySide6.QtGui import QGuiApplication
 
         if QGuiApplication.instance() is None:
-            return
+            log_info("[Bridge] 剪贴板复制失败：无 GUI 应用实例")
+            return False
         clipboard = QGuiApplication.clipboard()
-        if clipboard:
-            clipboard.setText(text)
+        if clipboard is None:
+            log_info("[Bridge] 剪贴板复制失败：无可用剪贴板")
+            return False
+        clipboard.setText(text)
+        if clipboard.text() != text:
+            log_info("[Bridge] 剪贴板复制失败：读回内容不一致")
+            return False
+        return True
 
     # ==========================================
     # 载文模式
@@ -3660,16 +3675,17 @@ class Bridge(QObject):
         slice_stats, slice_count = data
         return self._typing_adapter.build_aggregate_score(slice_stats, slice_count)
 
-    @Slot()
-    def copyAggregateScore(self) -> None:
-        """复制聚合成绩到剪贴板。"""
+    @Slot(result=bool)
+    def copyAggregateScore(self) -> bool:
+        """复制聚合成绩到剪贴板，回是否真写进去了（ADR-639）。"""
         data = self._typing_adapter.get_aggregate_data()
         if not data:
-            return
+            return False
         slice_stats, slice_count = data
         text = self._typing_adapter.copy_aggregate_score(slice_stats, slice_count)
-        if text:
-            self.copyToClipboard(text)
+        if not text:
+            return False
+        return self.copyToClipboard(text)
 
     @Slot()
     def exitSliceMode(self) -> None:

@@ -433,18 +433,9 @@ class CharStatsAdapter(QObject):
         weighted_repetitions: bool = False,
     ) -> None:
         if not self._char_stats_service:
-            self.weakPracticeGenerated.emit(
-                {
-                    "text": "",
-                    "lines": [],
-                    "chars": [],
-                    "counts": {},
-                    "totalChars": 0,
-                    "repetitionsPerChar": repetitions,
-                    "lineLength": line_length,
-                    "weightedRepetitions": weighted_repetitions,
-                }
-            )
+            # ADR-639：无服务回失败，不再发空材料冒充生成成功（与本
+            # 适配器其余无服务路径同口径；ADR-629 已知局限收口）。
+            self.weakPracticeFailed.emit("字符统计服务不可用，无法生成薄弱字练习")
             return
         worker = WeakPracticeWorker(
             GenerateWeakPracticeUseCase(self._char_stats_service),
@@ -468,7 +459,8 @@ class CharStatsAdapter(QObject):
         weights: dict | None = None,
     ) -> None:
         if not self._char_stats_service:
-            self.weakestCharsLoaded.emit([])
+            # ADR-639：无服务回失败，页面进错误行而非空态冒充无记录。
+            self.weakestCharsLoadFailed.emit("字符统计服务不可用，无法加载薄弱字")
             return
 
         normalized = self._normalized_weights(weights)

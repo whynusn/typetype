@@ -113,13 +113,16 @@ Frame {
                 visible: root._expanded && root.content.length > 0
                 onClicked: {
                     if (root.content.length > 0 && appBridge) {
-                        appBridge.copyToClipboard(root.content)
+                        // ADR-639：复制真落地才报成功。
+                        var copied = appBridge.copyToClipboard(root.content)
                         if (Window.window && Window.window.appNotificationManager) {
-                            var msg = root.content.length >= 1000
+                            var msg = !copied ? qsTr("复制失败")
+                                : root.content.length >= 1000
                                 ? qsTr("已复制预览内容（前 1000 字），全文过长请在载文后直接跟打")
                                 : qsTr("已复制到剪贴板")
                             Window.window.appNotificationManager.show(
-                                Severity.Success, "", msg, 3000)
+                                copied ? Severity.Success : Severity.Warning,
+                                "", msg, 3000)
                         }
                     }
                 }

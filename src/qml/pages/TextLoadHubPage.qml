@@ -445,7 +445,12 @@ FluentPage {
         // HCI H11（ADR-435，H-21）：状态文案复制——右栏错误文案旁的
         // 「复制」按钮经信号链到此，调桥接复制到剪贴板（TextInfoCard 同款）。
         onCopyStatusRequested: function(text) {
-            if (appBridge) appBridge.copyToClipboard(text)
+            // ADR-639：成功保持静默（既有口径），失败不再静默——
+            // 否则用户粘贴到旧内容还以为状态文案已复制。
+            if (appBridge && !appBridge.copyToClipboard(text)
+                    && Window.window && Window.window.appNotificationManager)
+                Window.window.appNotificationManager.show(
+                    Severity.Warning, "", qsTr("复制失败"), 1600)
         }
     }
 

@@ -1566,9 +1566,10 @@ Frame {
                         if (mouse.button !== Qt.RightButton || !appBridge) return;
                         var data = modelData;
                         if (data && data.scoreText) {
-                            appBridge.copyToClipboard(data.scoreText);
+                            // ADR-639：复制真落地才报成功。
+                            var copied = appBridge.copyToClipboard(data.scoreText);
                             if (Window.window && Window.window.appNotificationManager)
-                                Window.window.appNotificationManager.show(Severity.Success, "", qsTr("已复制到剪贴板"), 1600);
+                                Window.window.appNotificationManager.show(copied ? Severity.Success : Severity.Warning, "", copied ? qsTr("已复制到剪贴板") : qsTr("复制失败"), 1600);
                         }
                     }
                 }

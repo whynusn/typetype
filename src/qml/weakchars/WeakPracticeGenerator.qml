@@ -304,8 +304,8 @@ ColumnLayout {
     // 后端槽；无桥接或无材料时静默不做，不改过期 / 错误标志）----
     function copyMaterial() {
         if (bridge && practiceText.length > 0) {
-            bridge.copyToClipboard(practiceText);
-            materialCopied = true;
+            // ADR-639：复制真落地才切「已复制」，失败保持可重试原样。
+            materialCopied = bridge.copyToClipboard(practiceText);
         }
     }
 

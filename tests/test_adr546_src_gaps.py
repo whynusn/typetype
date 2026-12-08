@@ -319,14 +319,18 @@ def test_generate_weak_practice_runs_worker_and_emits():
     assert emitted[0]["totalChars"] == 0
 
 
-def test_load_weak_chars_without_service_emits_empty():
+def test_load_weak_chars_without_service_emits_failure():
+    # ADR-639：无服务回失败，不再发空列表冒充无记录。
     adapter = _adapter_with_service(None)
     emitted = []
+    failed = []
     adapter.weakestCharsLoaded.connect(emitted.append)
+    adapter.weakestCharsLoadFailed.connect(failed.append)
 
     adapter.loadWeakChars()
 
-    assert emitted == [[]]
+    assert emitted == []
+    assert len(failed) == 1 and failed[0]
 
 
 def test_load_weak_chars_sets_pending_args_and_starts_timer():
