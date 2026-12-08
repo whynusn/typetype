@@ -329,6 +329,15 @@ ColumnLayout {
             _refreshDeviceList()
         }
 
+        function onKeyboardDevicesChangeFailed(message) {
+            // ADR-637：选择写失败进同一错误行（勾选已由先到的
+            // keyboardDevicesChanged 回滚到实际选择）。
+            keyboardManagerDialog._refreshErrorMessage =
+                message && message.length > 0
+                    ? message
+                    : qsTr("键盘设备设置失败")
+        }
+
         function onKeyboardDevicesRefreshFailed(message) {
             // ADR-471：扫描失败也清标志，不卡死；失败文案进错误行展示，
             // 列表保持上一次缓存（见 bridge 失败处理）。

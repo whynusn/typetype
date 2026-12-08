@@ -9,6 +9,8 @@ ColumnLayout {
     spacing: 4
 
     property bool syncingAiControls: false
+    // ADR-637：配置写失败错误行（成功回写时清；失败信号在回滚之后到）。
+    property string _aiConfigErrorText: ""
 
     function applyAiConfig() {
         if (!appBridge || syncingAiControls)
@@ -165,11 +167,27 @@ ColumnLayout {
         }
     }
 
+    Text {
+        objectName: "aiConfigErrorText"
+        Layout.fillWidth: true
+        visible: text.length > 0
+        text: _aiConfigErrorText
+        color: Theme.currentTheme.colors.systemCriticalColor
+        typography: Typography.Caption
+        wrapMode: Text.WordWrap
+    }
+
     Connections {
         target: appBridge
         enabled: appBridge !== null
 
+        function onAiConfigChangeFailed(message) {
+            _aiConfigErrorText = message && message.length > 0
+                ? message : qsTr("AI 设置保存失败")
+        }
+
         function onAiConfigChanged() {
+            _aiConfigErrorText = ""
             syncingAiControls = true
             aiBaseUrlField.text = appBridge.aiBaseUrl
             aiModelField.text = appBridge.aiModel

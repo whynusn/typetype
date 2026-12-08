@@ -20,6 +20,8 @@ ColumnLayout {
     // 此前失败串到载文错误、设置页下拉只剩占位项与未加载同貌）。
     property string wenlaiDifficultiesErrorText: ""
     property string wenlaiCategoriesErrorText: ""
+    // ADR-637：设置/退出写失败错误行（成功回写时清；失败在回滚之后到）。
+    property string wenlaiSettingsErrorText: ""
 
     ListModel {
         id: wenlaiDifficultyModel
@@ -243,6 +245,16 @@ ColumnLayout {
         wrapMode: Text.WordWrap
     }
 
+    Text {
+        objectName: "wenlaiSettingsErrorText"
+        Layout.fillWidth: true
+        visible: text.length > 0
+        text: wenlaiSettingsErrorText
+        color: Theme.currentTheme.colors.systemCriticalColor
+        typography: Typography.Caption
+        wrapMode: Text.WordWrap
+    }
+
     Dialog {
         id: wenlaiLoginDialog
         objectName: "wenlaiLoginDialog"
@@ -413,7 +425,17 @@ ColumnLayout {
                 wenlaiDifficultiesErrorText = text
         }
 
+        function onWenlaiSettingsChangeFailed(message) {
+            wenlaiSettingsErrorText = message && message.length > 0
+                ? message : qsTr("晴发文设置保存失败")
+        }
+
+        function onWenlaiLoginStateChanged() {
+            wenlaiSettingsErrorText = ""
+        }
+
         function onWenlaiConfigChanged() {
+            wenlaiSettingsErrorText = ""
             syncingWenlaiControls = true
             wenlaiBaseUrlField.text = appBridge.wenlaiBaseUrl
             wenlaiLengthField.text = appBridge.wenlaiLength > 0 ? String(appBridge.wenlaiLength) : ""

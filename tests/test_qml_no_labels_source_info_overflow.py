@@ -126,9 +126,12 @@ def test_fill_height_spacer_removed():
 
 
 def test_no_text_changes():
-    """本轮零文案改动：qsTr 数量与改前一致（24 处），关键文案原样在位。"""
+    """本轮零文案改动：qsTr 数量与改前一致（25 处），关键文案原样在位。
+
+    ADR-637 新增刷新覆盖写失败空文案兜底 1 处（错误行动项，R2 例外）。
+    """
     code = _read(SOURCE_INFO)
-    assert code.count("qsTr(") == 24
+    assert code.count("qsTr(") == 25
     for text in (
         "立即刷新这个源",
         "管理所属订阅",

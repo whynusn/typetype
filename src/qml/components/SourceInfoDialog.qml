@@ -35,6 +35,8 @@ Dialog {
     property var _repo: null
     property var _overrides: ({})
     property bool _syncingOverride: false
+    // ADR-637：刷新覆盖写失败错误行（下拉回滚到实际覆盖/策略）。
+    property string _overrideErrorText: ""
     // ADR-442（R4 第三遍）：刷新进行中由后端既有状态派生——
     // appBridge.refreshingFederatedSources（组头刷新动画同款口径，
     // 适配器在完成/失败/超时三路都清状态，按钮不会卡死在禁用态）；
@@ -87,6 +89,7 @@ Dialog {
     }
 
     onOpened: {
+        root._overrideErrorText = ""
         root._status = null
         root._repo = null
         root._overrides = {}
@@ -101,6 +104,13 @@ Dialog {
             }
             appBridge.refreshRepos()
         }
+        root._syncOverrideCombo()
+    }
+
+    // ADR-637：下拉按实际覆盖/来源策略定位（打开与写失败回滚共用；
+    // _syncingOverride 锁防回滚触发 _applyOverride 重写）。
+    function _syncOverrideCombo() {
+        root._syncingOverride = true
         var override = root._overrides[root.authority]
         if (override) {
             if (override.mode === "on_demand") refreshModeCombo.currentIndex = 1
@@ -129,6 +139,16 @@ Dialog {
         // （Bridge 信号名为 federatedSourceStatusChanged）
         function onFederatedSourceStatusChanged(authority, status) {
             if (authority === root.authority) root._status = status
+        }
+        // ADR-637：覆盖写失败——错误行 + 下拉回滚（只承接本弹窗打开时
+        // 自己发起的写；关窗后失败不写进已关弹窗）。
+        function onSourceRefreshOverrideChangeFailed(message) {
+            if (!root.opened) return
+            root._overrideErrorText = message && message.length > 0
+                ? message : qsTr("刷新频率设置失败")
+            if (appBridge)
+                root._overrides = appBridge.getSourceRefreshOverrides() || {}
+            root._syncOverrideCombo()
         }
     }
 
@@ -331,6 +351,17 @@ Dialog {
                             root._applyOverride(currentIndex)
                         }
                     }
+                }
+
+                // ADR-637：覆盖写失败错误行（无错误时收起不占位）。
+                Text {
+                    objectName: "sourceInfoOverrideErrorText"
+                    Layout.fillWidth: true
+                    visible: text.length > 0
+                    text: root._overrideErrorText
+                    color: Theme.currentTheme.colors.systemCriticalColor
+                    typography: Typography.Caption
+                    wrapMode: Text.WordWrap
                 }
 
                 // ADR-441：刷新频率说明句已删——选项文案自明（“仅手动”

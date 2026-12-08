@@ -223,6 +223,7 @@ class Bridge(QObject):
     # (authority, status dict)：必须是 Signal(str, dict)——object 参数
     # 的 dict 在 QML 侧不可读（源详情 _status 与载文页失败判定，ADR-436）。
     federatedSourceStatusChanged = Signal(str, dict)  # (authority, status dict)
+    sourceRefreshOverrideChangeFailed = Signal(str)  # ADR-637：刷新覆盖写失败
     # 会话状态机信号
     scriptsEnabledChanged = Signal()
     chordModeChanged = Signal()
@@ -246,12 +247,16 @@ class Bridge(QObject):
     wenlaiDifficultiesLoaded = Signal(list)
     wenlaiCategoriesLoaded = Signal(list)
     wenlaiOptionsLoadFailed = Signal(str, str)  # ADR-633: (kind, message)
+    # ADR-637：设置页写操作无适配器失败（先发配置/登录态变更回滚控件，
+    # 再发本信号进错误行；ADR-635 字提示开关同款）。
+    wenlaiSettingsChangeFailed = Signal(str)
     # AI 智能推荐信号
     aiTextGenerated = Signal(str, str)
     aiTextPartial = Signal(str)  # 流式：当前已累积的全部文本
     aiTextFailed = Signal(str)
     aiTextLoadingChanged = Signal()
     aiConfigChanged = Signal()
+    aiConfigChangeFailed = Signal(str)  # ADR-637：AI 配置写无适配器失败
     # 本地长文信号
     localArticlesLoaded = Signal(list)
     localArticlesLoadFailed = Signal(str)
@@ -3975,19 +3980,26 @@ class Bridge(QObject):
         self, authority: str, mode: str, interval_seconds: int
     ) -> None:
         """用户 per-source 刷新间隔覆盖。"""
-        if self._registry_adapter is None or self._registry_adapter.catalog is None:
+        # ADR-637：写不进配置必回失败——此前静默，下拉显示未生效值。
+        rc = self._source_override_config()
+        if rc is None:
+            self.sourceRefreshOverrideChangeFailed.emit("刷新频率设置不可用")
             return
-        rc = getattr(self._registry_adapter, "_runtime_config", None)
-        if rc is not None:
-            rc.set_source_refresh_override(authority, mode, interval_seconds)
+        rc.set_source_refresh_override(authority, mode, interval_seconds)
 
     @Slot(str)
     def clearSourceRefreshOverride(self, authority: str) -> None:
-        if self._registry_adapter is None or self._registry_adapter.catalog is None:
+        rc = self._source_override_config()
+        if rc is None:
+            self.sourceRefreshOverrideChangeFailed.emit("刷新频率设置不可用")
             return
-        rc = getattr(self._registry_adapter, "_runtime_config", None)
-        if rc is not None:
-            rc.clear_source_refresh_override(authority)
+        rc.clear_source_refresh_override(authority)
+
+    def _source_override_config(self):
+        """刷新覆盖写入口的配置就绪判定（无适配器/catalog/配置 → None）。"""
+        if self._registry_adapter is None or self._registry_adapter.catalog is None:
+            return None
+        return getattr(self._registry_adapter, "_runtime_config", None)
 
     @Slot(result="QVariantMap")
     def getFederatedSourceStatuses(self) -> dict:
@@ -4016,6 +4028,10 @@ class Bridge(QObject):
     def logoutWenlai(self) -> None:
         if self._wenlai_adapter:
             self._wenlai_adapter.logout()
+        else:
+            # ADR-637：无适配器先回滚登录态显示，再报失败（不静默）。
+            self.wenlaiLoginStateChanged.emit()
+            self.wenlaiSettingsChangeFailed.emit("晴发文退出登录不可用")
 
     @Slot()
     def loadRandomWenlaiText(self) -> None:
@@ -4039,7 +4055,13 @@ class Bridge(QObject):
 
     @Slot()
     def loadNextWenlaiSegmentWithScore(self) -> None:
-        if not self._wenlai_adapter or self._wenlai_adapter.text_loading:
+        # ADR-637：无适配器与在飞分开——无适配器回载文失败（此前合并
+        # 静默，绕过 loadNextWenlaiSegment 的失败信号）；在飞必有回包，
+        # 仍静默。失败时不复制成绩、不置 pending。
+        if not self._wenlai_adapter:
+            self._on_wenlai_load_failed("晴发文载文不可用")
+            return
+        if self._wenlai_adapter.text_loading:
             return
         self._coordinator.pending_wenlai_score_text = (
             self._build_current_score_plain_text()
@@ -4093,6 +4115,10 @@ class Bridge(QObject):
                 segment_mode,
                 strict_length,
             )
+        else:
+            # ADR-637：先发配置变更让控件回滚到实际值，再报失败。
+            self.wenlaiConfigChanged.emit()
+            self.wenlaiSettingsChangeFailed.emit("晴发文设置不可用")
 
     # ==========================================
     # AI 智能推荐
@@ -4143,21 +4169,37 @@ class Bridge(QObject):
     def updateAiBaseUrl(self, base_url: str) -> None:
         if self._ai_text_adapter:
             self._ai_text_adapter.updateBaseUrl(base_url)
+        else:
+            # ADR-637：先回滚控件到实际配置，再报失败（不静默丢输入）。
+            self.aiConfigChanged.emit()
+            self.aiConfigChangeFailed.emit("AI 设置不可用")
 
     @Slot(str)
     def updateAiModel(self, model: str) -> None:
         if self._ai_text_adapter:
             self._ai_text_adapter.updateModel(model)
+        else:
+            # ADR-637：先回滚控件到实际配置，再报失败（不静默丢输入）。
+            self.aiConfigChanged.emit()
+            self.aiConfigChangeFailed.emit("AI 设置不可用")
 
     @Slot(str)
     def updateAiApiFormat(self, api_format: str) -> None:
         if self._ai_text_adapter:
             self._ai_text_adapter.updateApiFormat(api_format)
+        else:
+            # ADR-637：先回滚控件到实际配置，再报失败（不静默丢输入）。
+            self.aiConfigChanged.emit()
+            self.aiConfigChangeFailed.emit("AI 设置不可用")
 
     @Slot(int)
     def updateAiMaxChars(self, max_chars: int) -> None:
         if self._ai_text_adapter:
             self._ai_text_adapter.updateMaxChars(max_chars)
+        else:
+            # ADR-637：先回滚控件到实际配置，再报失败（不静默丢输入）。
+            self.aiConfigChanged.emit()
+            self.aiConfigChangeFailed.emit("AI 设置不可用")
 
     # ==========================================
     # 字体管理
@@ -4282,6 +4324,8 @@ class Bridge(QObject):
 
     keyboardDevicesChanged = Signal()
     keyboardDevicesRefreshFailed = Signal(str)
+    # ADR-637：设备选择写无监听器失败（先发 changed 回滚勾选，再进错误行）。
+    keyboardDevicesChangeFailed = Signal(str)
 
     @Slot(result="QVariantList")
     def listAvailableInputDevices(self) -> list[dict]:
@@ -4357,6 +4401,9 @@ class Bridge(QObject):
     def setKeyboardDevices(self, paths: list) -> None:
         """设置手动选择的设备路径并重启监听器。"""
         if not self._key_listener:
+            # ADR-637：先发 changed 让勾选回滚到实际选择，再报失败。
+            self.keyboardDevicesChanged.emit()
+            self.keyboardDevicesChangeFailed.emit("键盘设备设置不可用")
             return
         str_paths = [str(p) for p in paths]
         self._key_listener.restart_with_selection(str_paths)
@@ -4366,6 +4413,8 @@ class Bridge(QObject):
     def resetKeyboardAutoDetect(self) -> None:
         """恢复自动发现模式。"""
         if not self._key_listener:
+            self.keyboardDevicesChanged.emit()
+            self.keyboardDevicesChangeFailed.emit("键盘设备设置不可用")
             return
         self._key_listener.restart_auto_detect()
         self.keyboardDevicesChanged.emit()
