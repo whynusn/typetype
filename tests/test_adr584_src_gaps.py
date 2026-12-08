@@ -104,49 +104,9 @@ def _plain_runtime_config(**typing):
 # ============================================================
 
 
-def test_a1_progress_usecase_none_returns_empty():
-    bridge = _build_bridge()
-    assert bridge.getTextSliceProgress("某文") == {}
-
-
-def test_a2_progress_usecase_falsy_result_returns_empty():
-    bridge = _build_bridge()
-    usecase = MagicMock()
-    usecase.get_progress.return_value = None
-    bridge._slice_progress_usecase = usecase
-    assert bridge.getTextSliceProgress("某文") == {}
-    usecase.get_progress.return_value = {}
-    assert bridge.getTextSliceProgress("某文") == {}
-    assert usecase.get_progress.call_count == 2
-    usecase.get_progress.assert_called_with("某文")
-
-
-def test_a3_progress_usecase_result_returned_as_is():
-    bridge = _build_bridge()
-    usecase = MagicMock()
-    progress = {"slice_index": 3, "passed": [1, 2]}
-    usecase.get_progress.return_value = progress
-    bridge._slice_progress_usecase = usecase
-    assert bridge.getTextSliceProgress("某文") is progress
-
-
 # ============================================================
 # B saveTextSliceProgress ×2
 # ============================================================
-
-
-def test_b1_save_progress_usecase_none_is_noop():
-    bridge = _build_bridge()
-    bridge.saveTextSliceProgress("某文", "标题", {"slice_index": 1})
-
-
-def test_b2_save_progress_usecase_called_with_args():
-    bridge = _build_bridge()
-    usecase = MagicMock()
-    bridge._slice_progress_usecase = usecase
-    progress = {"slice_index": 2}
-    bridge.saveTextSliceProgress("某文", "标题", progress)
-    usecase.save_progress.assert_called_once_with("某文", "标题", progress)
 
 
 # ============================================================
@@ -185,34 +145,9 @@ def test_d2_criteria_slice_mode_passthrough():
 # ============================================================
 
 
-def test_e1_last_slice_stats_passthrough():
-    bridge = _build_bridge()
-    stats = {"speed": 60.0, "accuracy": 98}
-    bridge._typing_adapter.get_last_slice_stats.return_value = stats
-    assert bridge.getLastSliceStats() is stats
-
-
 # ============================================================
 # F setRegistryPrimaryUrl / setRegistryMirrorUrl ×2
 # ============================================================
-
-
-def test_f1_primary_url_persisted():
-    bridge = _build_bridge()
-    bridge.setRegistryPrimaryUrl("https://primary.example.invalid")
-    rc = bridge._text_adapter.runtime_config
-    rc.update_registry_url.assert_called_once_with(
-        primary_url="https://primary.example.invalid"
-    )
-
-
-def test_f2_mirror_url_persisted():
-    bridge = _build_bridge()
-    bridge.setRegistryMirrorUrl("https://mirror.example.invalid")
-    rc = bridge._text_adapter.runtime_config
-    rc.update_registry_url.assert_called_once_with(
-        mirror_url="https://mirror.example.invalid"
-    )
 
 
 # ============================================================
@@ -512,17 +447,6 @@ def test_q6_load_federated_entries_adapter_called():
 # ============================================================
 # R refreshFederatedRepo / refreshFederatedSource / refreshFederatedAll ×6
 # ============================================================
-
-
-def test_r1_refresh_federated_repo_adapter_none_is_noop():
-    bridge = _build_bridge()
-    bridge.refreshFederatedRepo("repo-1")
-
-
-def test_r2_refresh_federated_repo_delegates_to_repo_entries():
-    bridge, adapter = _registry_bridge()
-    bridge.refreshFederatedRepo("repo-1")
-    adapter.refreshRepoEntries.assert_called_once_with("repo-1")
 
 
 def test_r3_refresh_federated_source_adapter_none_is_noop():

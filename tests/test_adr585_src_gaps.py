@@ -838,15 +838,6 @@ def test_u2_reset_auto_detect_restarts_and_emits():
 # ============================================================
 
 
-def test_v1_load_typing_history_emits_both():
-    bridge = _build_bridge()
-    changed = _capture(bridge, "typingHistoryChanged")
-    summary = _capture(bridge, "typingHistorySummaryChanged")
-    bridge.loadTypingHistory()
-    assert len(changed) == 1
-    assert len(summary) == 1
-
-
 # ============================================================
 # W setTrendRange ×3
 # ============================================================

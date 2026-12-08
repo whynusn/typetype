@@ -329,24 +329,6 @@ def test_b7_explicit_advance_mode_and_seed_pass_through():
 # ============================================================
 
 
-def test_c1_is_last_slice_returns_true():
-    bridge = _build_bridge()
-    bridge._typing_adapter.is_last_slice.return_value = True
-    assert bridge.isLastSlice() is True
-
-
-def test_c2_is_last_slice_returns_false():
-    bridge = _build_bridge()
-    bridge._typing_adapter.is_last_slice.return_value = False
-    assert bridge.isLastSlice() is False
-
-
-def test_c3_should_retype_returns_adapter_value():
-    bridge = _build_bridge()
-    bridge._typing_adapter.should_retype.return_value = False
-    assert bridge.shouldRetype() is False
-
-
 def test_c4_check_slice_result_returns_adapter_value():
     bridge = _build_bridge()
     bridge._typing_adapter.check_slice_result.return_value = "advance"
@@ -934,50 +916,3 @@ def test_p4_load_current_slice_forwards_to_coordinator():
 # ============================================================
 
 
-def test_q1_build_aggregate_score_none_data_returns_empty():
-    bridge = _build_bridge()
-    bridge._typing_adapter.get_aggregate_data.return_value = None
-    assert bridge.buildAggregateScore() == ""
-
-
-def test_q2_build_aggregate_score_empty_tuple_returns_empty():
-    bridge = _build_bridge()
-    bridge._typing_adapter.get_aggregate_data.return_value = ()
-    assert bridge.buildAggregateScore() == ""
-
-
-def test_q3_build_aggregate_score_forwards_and_returns_value():
-    bridge = _build_bridge()
-    stats = {"speed": 60}
-    bridge._typing_adapter.get_aggregate_data.return_value = (stats, 3)
-    bridge._typing_adapter.build_aggregate_score.return_value = "<b>聚合</b>"
-    assert bridge.buildAggregateScore() == "<b>聚合</b>"
-    bridge._typing_adapter.build_aggregate_score.assert_called_once_with(stats, 3)
-
-
-def test_q4_copy_aggregate_score_none_data_skips_clipboard():
-    bridge = _build_bridge()
-    bridge._typing_adapter.get_aggregate_data.return_value = None
-    bridge.copyToClipboard = MagicMock()
-    bridge.copyAggregateScore()
-    bridge.copyToClipboard.assert_not_called()
-
-
-def test_q5_copy_aggregate_score_empty_text_skips_clipboard():
-    bridge = _build_bridge()
-    bridge._typing_adapter.get_aggregate_data.return_value = ({"speed": 60}, 3)
-    bridge._typing_adapter.copy_aggregate_score.return_value = ""
-    bridge.copyToClipboard = MagicMock()
-    bridge.copyAggregateScore()
-    bridge.copyToClipboard.assert_not_called()
-
-
-def test_q6_copy_aggregate_score_copies_text():
-    bridge = _build_bridge()
-    stats = {"speed": 60}
-    bridge._typing_adapter.get_aggregate_data.return_value = (stats, 3)
-    bridge._typing_adapter.copy_aggregate_score.return_value = "聚合文本"
-    bridge.copyToClipboard = MagicMock()
-    bridge.copyAggregateScore()
-    bridge._typing_adapter.copy_aggregate_score.assert_called_once_with(stats, 3)
-    bridge.copyToClipboard.assert_called_once_with("聚合文本")

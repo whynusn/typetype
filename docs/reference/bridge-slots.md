@@ -98,8 +98,6 @@
 | `isReadOnly` | → `bool` | 是否只读 |
 | `getCursorPos` | → `int` | 获取光标位置 |
 | `setCursorPos` | `(int newPos)` | 设置光标位置 |
-| `getScoreMessage` | → `str` | 获取成绩摘要消息 |
-| `getScorePlainText` | → `str` | 获取纯文本成绩摘要 |
 | `copyScoreMessage` | 无 | 复制成绩到剪贴板 |
 | `loadWeakChars` | `(int n=10, str sortMode="error_rate", dict weights=None)` | 加载薄弱字 |
 | `generateWeakPractice` | `(int n=10, str sortMode="error_rate", dict weights=None, int repetitions=5, int lineLength=20, int seed=None[, bool weightedRepetitions=False])` | 按薄弱字生成练习材料（离线，见 ADR-120；QML 传 `-1` 表示随机，Bridge 在槽边界翻译为后端 `None`，见 ADR-125；加权遍数见 ADR-128，缺省等遍数） |
@@ -113,16 +111,11 @@
 | `loadTrainerSegment` | `(str trainerId, int segmentIndex, int groupSize)` | 异步加载练单器指定分组 |
 | `setupSliceMode` | `(str text, int sliceSize, int startSlice, float keyStrokeMin, int speedMin, int accuracyMin, int passCountMin, str onFailAction, bool autoDecreaseEnabled=false, float keyStrokeDecrease=0.0, int speedDecrease=0, int accuracyDecrease=0, str restoredProgress="", str title="")` | 初始化载文模式（分片），分片并加载第 startSlice 片 |
 | `collectSliceResult` | 无 | 收集当前片的 SessionStat 快照 |
-| `isLastSlice` | → `bool` | 当前片是否为最后一片 |
 | `loadNextSlice` | 无 | 载入下一片 |
-| `shouldRetype` | → `bool` | 检查当前片成绩是否触发重打条件 |
 | `handleSliceRetype` | 无 | 根据重打配置自动处理重打（内部判断 shuffle） |
 | `shuffleCurrentSlice` | 无 | 乱序当前片并载入 |
-| `buildAggregateScore` | → `str` | 计算聚合成绩，返回格式化消息 |
-| `copyAggregateScore` | 无 | 复制聚合成绩到剪贴板 |
 | `exitSliceMode` | 无 | 退出载文模式，清理状态 |
 | `getSliceStatus` | → `str` | 返回当前片进度摘要 |
-| `getLastSliceStats` | → `dict` | 获取最近一次分片完成时的 score_data 快照 |
 | `loadPrevSlice` | 无 | 载入上一片 |
 | `getOnFailAction` | → `str` | 返回当前未达标处理动作 |
 | `checkSliceResult` | → `str` | 检查当前片结果：fail/pass/advance |
@@ -134,8 +127,6 @@
 | `prepareSliceProgressRestore` | `(str progressKey, str title="")` | source-based 路径：预加载进度供 segment loader 恢复 |
 | `loadSliceMetricsPrefs` | → `dict` | 加载上次保存的分片指标偏好设置 |
 | `saveSliceMetricsPrefs` | `(float keyStrokeMin, int speedMin, int accuracyMin, int passCountMin, str onFailAction, bool autoDecreaseEnabled, float keyStrokeDecrease, int speedDecrease, int accuracyDecrease)` | 保存分片指标偏好设置 |
-| `getTextSliceProgress` | `(str text)` → `dict` | 查询指定文本的分片进度历史记录 |
-| `saveTextSliceProgress` | `(str text, str title, dict progress)` | 保存指定文本的分片进度 |
 | `loginWenlai` | `(str username, str password)` | 登录晴发文 |
 | `logoutWenlai` | 无 | 退出晴发文 |
 | `loadRandomWenlaiText` | 无 | 加载晴发文随机文本 |

@@ -1472,14 +1472,6 @@ class Bridge(QObject):
         self._typing_adapter.setCursorPosition(newPos)
         self.cursorPosChanged.emit(newPos)
 
-    @Slot(result=str)
-    def getScoreMessage(self) -> str:
-        return self._typing_adapter.get_score_message()
-
-    @Slot(result=str)
-    def getScorePlainText(self) -> str:
-        return self._build_current_score_plain_text()
-
     @Slot(result="QVariantList")
     def getScoreTextOptions(self) -> list[dict[str, str]]:
         return self._typing_adapter.get_score_text_options()
@@ -3378,10 +3370,6 @@ class Bridge(QObject):
                     shuffle_seed=self._current_shuffle_seed,
                 )
 
-    @Slot(result=bool)
-    def isLastSlice(self) -> bool:
-        return self._typing_adapter.is_last_slice()
-
     def _save_current_slice_if_needed(self) -> None:
         """段落切换前，若当前段有未保存的成绩则先保存。"""
         if self._typing_adapter.get_last_slice_stats():
@@ -3428,11 +3416,6 @@ class Bridge(QObject):
         self._save_current_slice_if_needed()
         self._coordinator.load_prev_slice(self)
         self._update_progress_current_slice()
-
-    @Slot(result=bool)
-    def shouldRetype(self) -> bool:
-        """检查当前片成绩是否触发重打条件。"""
-        return self._typing_adapter.should_retype()
 
     @Slot()
     def handleSliceRetype(self) -> None:
@@ -3644,27 +3627,6 @@ class Bridge(QObject):
         """乱序当前片并加载。"""
         self._coordinator.shuffle_current_slice(self)
 
-    @Slot(result=str)
-    def buildAggregateScore(self) -> str:
-        """计算所有片的聚合成绩，返回 HTML 消息。"""
-        data = self._typing_adapter.get_aggregate_data()
-        if not data:
-            return ""
-        slice_stats, slice_count = data
-        return self._typing_adapter.build_aggregate_score(slice_stats, slice_count)
-
-    @Slot(result=bool)
-    def copyAggregateScore(self) -> bool:
-        """复制聚合成绩到剪贴板，回是否真写进去了（ADR-639）。"""
-        data = self._typing_adapter.get_aggregate_data()
-        if not data:
-            return False
-        slice_stats, slice_count = data
-        text = self._typing_adapter.copy_aggregate_score(slice_stats, slice_count)
-        if not text:
-            return False
-        return self.copyToClipboard(text)
-
     @Slot()
     def exitSliceMode(self) -> None:
         """退出载文模式，清理状态。"""
@@ -3735,18 +3697,6 @@ class Bridge(QObject):
                 accuracy_decrease=accuracyDecrease,
             )
 
-    @Slot(str, result="QVariantMap")
-    def getTextSliceProgress(self, text: str) -> dict:
-        if self._slice_progress_usecase:
-            result = self._slice_progress_usecase.get_progress(text)
-            return result if result else {}
-        return {}
-
-    @Slot(str, str, "QVariantMap")
-    def saveTextSliceProgress(self, text: str, title: str, progress: dict) -> None:
-        if self._slice_progress_usecase:
-            self._slice_progress_usecase.save_progress(text, title, progress)
-
     @Slot(result=str)
     def getSliceStatus(self) -> str:
         """返回当前片进度摘要。"""
@@ -3758,33 +3708,6 @@ class Bridge(QObject):
         if self._typing_adapter.is_slice_mode():
             return self._typing_adapter.get_slice_criteria_text()
         return ""
-
-    @Slot(result="QVariantMap")
-    def getLastSliceStats(self) -> dict:
-        """返回最后一片的成绩快照。"""
-        return self._typing_adapter.get_last_slice_stats()
-
-    @Slot(str)
-    def setRegistryPrimaryUrl(self, new_url: str) -> None:
-        """更新注册表主地址并持久化。
-
-        兼容占位：primary_url/mirror_url 已随 ADR-013 从配置 schema 移除，
-        本槽保留为空操作（Lane C 清理 QML 引用后删除）。
-        """
-        self._text_adapter.runtime_config.update_registry_url(primary_url=new_url)
-
-    @Slot(str)
-    def setRegistryMirrorUrl(self, new_url: str) -> None:
-        """更新注册表镜像地址并持久化（兼容占位）。"""
-        self._text_adapter.runtime_config.update_registry_url(mirror_url=new_url)
-
-    @Slot(str, str)
-    def setRegistryUrls(self, primary_url: str, mirror_url: str) -> None:
-        """更新注册表地址并持久化（兼容占位）。"""
-        self._text_adapter.runtime_config.update_registry_url(
-            primary_url=primary_url,
-            mirror_url=mirror_url,
-        )
 
     @Slot(bool)
     def setPenalizedSpeedEnabled(self, enabled: bool) -> None:
@@ -3935,14 +3858,6 @@ class Bridge(QObject):
             self._registry_adapter.loadFederatedEntries()
         else:
             # ADR-636：无适配器回失败，空列表不再冒充「没有条目」。
-            self.registryFederatedEntriesLoadFailed.emit("开源文库不可用")
-
-    @Slot(str)
-    def refreshFederatedRepo(self, repo_id: str) -> None:
-        """订阅源（repo）级强制刷新：只物化该 repo 下的全部源并重发条目列表。"""
-        if self._registry_adapter:
-            self._registry_adapter.refreshRepoEntries(repo_id)
-        else:
             self.registryFederatedEntriesLoadFailed.emit("开源文库不可用")
 
     @Slot(str)
@@ -4417,12 +4332,6 @@ class Bridge(QObject):
     # ==========================================
 
     # ---- 打字历史记录 ----
-
-    @Slot()
-    def loadTypingHistory(self) -> None:
-        """通知 QML 刷新打字历史数据。"""
-        self.typingHistoryChanged.emit()
-        self.typingHistorySummaryChanged.emit()
 
     @Slot(str)
     def setTrendRange(self, period: str) -> None:

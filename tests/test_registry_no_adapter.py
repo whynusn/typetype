@@ -60,10 +60,9 @@ def test_federated_entries_without_adapter_report_failures():
         lambda authority, status: statuses.append((authority, status))
     )
     bridge.loadFederatedEntries()
-    bridge.refreshFederatedRepo("repo-1")
     bridge.refreshFederatedAll()
     bridge.refreshFederatedSource("authority-1")
-    assert len(failures) == 3
+    assert len(failures) == 2
     assert all(m != "" for m in failures)
     # 源级失败只发源状态，不盖整列表
     assert len(statuses) == 1
@@ -100,7 +99,6 @@ def test_with_adapter_still_delegates():
     bridge.refreshRepo(URL)
     bridge.refreshRegistryIndex(True)
     bridge.loadFederatedEntries()
-    bridge.refreshFederatedRepo("repo-1")
     bridge.refreshFederatedSource("authority-1")
     bridge.refreshFederatedAll()
     adapter.addRepo.assert_called_once_with(URL)
@@ -113,7 +111,6 @@ def test_with_adapter_still_delegates():
     adapter.refreshRepo.assert_called_once_with(URL)
     adapter.refreshRegistryIndex.assert_called_once_with(True)
     adapter.loadFederatedEntries.assert_called_once_with()
-    adapter.refreshRepoEntries.assert_called_once_with("repo-1")
     adapter.refreshSourceEntries.assert_called_once_with("authority-1")
     adapter.refreshAllSources.assert_called_once_with()
     assert failures == []

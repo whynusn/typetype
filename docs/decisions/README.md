@@ -657,6 +657,7 @@
 | 638 | [错误文案统一治理——异常原文不再直显，中文人话保留、其余回退](./638-error-message-governance.md) | 2026-12-08 | accepted |
 | 639 | [假成功收口——剪贴板复制回 bool 并读回验证、薄弱字无服务回失败](./639-fake-success-closure.md) | 2026-12-08 | accepted |
 | 640 | [死信号与死路径收口——无承接信号删除、本地预览整链移除](./640-dead-signal-closure.md) | 2026-12-08 | accepted |
+| 641 | [死槽收口——无调用方桥接槽删除、槽盘点断言锁死](./641-dead-slot-closure.md) | 2026-12-09 | accepted |
 
 ---
 

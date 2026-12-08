@@ -271,5 +271,3 @@ def test_typing_end_copies_score_without_opening_end_dialog():
     source = typing_page.read_text(encoding="utf-8")
     assert "copyScoreMessage" in BRIDGE_SLOTS
     assert "endDialog.open()" not in source
-    assert "copyAggregateScore" in BRIDGE_SLOTS
-    assert "copyAggregateScore()" not in source

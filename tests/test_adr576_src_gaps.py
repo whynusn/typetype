@@ -465,43 +465,37 @@ class TestStartAndCursorSlots:
 
 
 class TestScoreSlots:
-    def test_get_score_message(self):
-        bridge = _build_bridge()
-        bridge._typing_adapter.get_score_message.return_value = "速度 100"
-
-        assert bridge.getScoreMessage() == "速度 100"
-
     def test_get_score_plain_text_empty(self):
         bridge = _build_bridge()
         bridge._typing_adapter.get_score_plain_text.return_value = ""
 
-        assert bridge.getScorePlainText() == ""
+        assert bridge._build_current_score_plain_text() == ""
 
     def test_get_score_plain_text_adds_segment_prefix(self):
         bridge = _build_bridge()
         bridge._typing_adapter.get_score_plain_text.return_value = "速度100"
 
-        assert bridge.getScorePlainText() == "第1段 速度100"
+        assert bridge._build_current_score_plain_text() == "第1段 速度100"
 
     def test_get_score_plain_text_keeps_existing_prefix(self):
         bridge = _build_bridge()
         bridge._typing_adapter.get_score_plain_text.return_value = "第1段 速度100"
 
-        assert bridge.getScorePlainText() == "第1段 速度100"
+        assert bridge._build_current_score_plain_text() == "第1段 速度100"
 
     def test_get_score_plain_text_uses_text_id_prefix(self):
         bridge = _build_bridge()
         bridge._typing_adapter.get_score_plain_text.return_value = "速度100"
         bridge._text_id = 3
 
-        assert bridge.getScorePlainText() == "第3段 速度100"
+        assert bridge._build_current_score_plain_text() == "第3段 速度100"
 
     def test_get_score_plain_text_uses_segment_no_prefix(self):
         bridge = _build_bridge()
         bridge._typing_adapter.get_score_plain_text.return_value = "速度100"
         bridge._text_adapter.segment_no = 5
 
-        assert bridge.getScorePlainText() == "第5段 速度100"
+        assert bridge._build_current_score_plain_text() == "第5段 速度100"
 
     def test_get_score_text_options(self):
         bridge = _build_bridge()

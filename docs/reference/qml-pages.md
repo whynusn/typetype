@@ -56,10 +56,10 @@
 
 | QML 页面 | 调用的 Bridge 方法 |
 |----------|-------------------|
-| TypingPage | `loadTextFromClipboard()`, `loadRandomWenlaiText()`, `loadNextWenlaiSegment()`, `loadPrevWenlaiSegment()`, `setTextId(id)`, `setTextTitle(t)`, `handleLoadedText(doc, text)`, `handleStartStatus(s)`, `getScoreMessage()`, `handleTextLoadFailed()`, `handleLoadFailed()`（失败复位 readOnly） |
-| TypingPage (分片) | `collectSliceResult()`, `isLastSlice()`, `buildAggregateScore()`, `exitSliceMode()`, `shouldRetype()`, `handleSliceRetype()`, `loadNextSlice()`, `setSliceCriteria(...)`, `applySliceProgressRestore(...)`, `prepareSliceProgressRestore(...)` |
+| TypingPage | `loadTextFromClipboard()`, `loadRandomWenlaiText()`, `loadNextWenlaiSegment()`, `loadPrevWenlaiSegment()`, `setTextId(id)`, `setTextTitle(t)`, `handleLoadedText(doc, text)`, `handleStartStatus(s)`, `handleTextLoadFailed()`, `handleLoadFailed()`（失败复位 readOnly） |
+| TypingPage (分片) | `collectSliceResult()`, `exitSliceMode()`, `handleSliceRetype()`, `loadNextSlice()`, `setSliceCriteria(...)`, `applySliceProgressRestore(...)`, `prepareSliceProgressRestore(...)` |
 | WeakCharsPage | `loadWeakChars()`, `loadCharStatsBySort(...)` |
-| ProfilePage | `loadTypingHistory()`, `setTrendRange(range)` |
+| ProfilePage | `setTrendRange(range)` |
 | TextLoadHubPage | `loadFederatedEntries()`, `loadFederatedEntrySegment(...)`, `loadFederatedInlineEntry(...)`, `loadLocalArticles()`, `loadTrainers()`, `loadRandomWenlaiText()`, `requestAiText()`, `previewRepoManifest(url)`（异步经 `repoManifestPreviewed` 回投）, `refreshFederatedAll()`, `refreshFederatedSource(authority)`, `addRepo(url)`, `removeRepo(url)`, `setRepoEnabled(url, enabled)`, `confirmRepoTrust(url)`, `rejectRepoTrust(url)`, `getRepos()`（缓存摘要，无网络）, `refreshRegistryIndex(force)` / `getRegistryIndex()`（发现页只读展示，D1-part2）, `getFederatedSourceStatuses()`, `setSourceRefreshOverride(authority, mode, seconds)`, `clearSourceRefreshOverride(authority)` |
 | UploadTextPage | `uploadText(title, content, sourceKey, toLocal, toCloud)`（云端已移除，目标恒为本地；toCloud 参数保留兼容） |
 | SettingsPage / settings/* | `updateWenlaiConfig(...)`, `loginWenlai(u, p)`, `logoutWenlai()`, `refreshWenlaiDifficulties()`, `refreshWenlaiCategories()`, `updateAiBaseUrl(...)`, `updateAiModel(...)`, `updateAiApiFormat(...)`, `updateAiMaxChars(...)`, `updateAiApiKey(...)`, `setScriptsEnabled(enabled)`, `checkForUpdate()`, `downloadAndInstallUpdate(version)`, `dismissUpdate()`, `loadFonts()`, `setReaderFontPath(path)`, `openFontFileDialog()`, `removeFont(name)`, `listAvailableInputDevices()`（只读缓存，ADR-470 起不触发扫描）, `refreshInputDevices()`（异步扫描，返回 bool，完成经 `keyboardDevicesChanged` / `keyboardDevicesRefreshFailed` 回投）, `setKeyboardDevices(paths)`, `resetKeyboardAutoDetect()`, `loadZitiSchemes()`, `loadZitiScheme(name)` |

@@ -1906,15 +1906,3 @@ class TestBridgeRegistryRepoSignals:
         bridge.setRepoPinnedRef(url, "")
         assert runtime_config.source_repos.repos[0].pinned_ref == ""
 
-    def test_set_registry_urls_noop_does_not_revive_subscription(self, tmp_path):
-        """P2 场景：setRegistryUrls 是兼容占位，不复活已禁用订阅。"""
-        bridge, runtime_config = self._make_bridge(tmp_path)
-        bridge.addRepo("https://a.org/repo.json")
-        bridge.setRepoEnabled("https://a.org/repo.json", False)
-
-        # 设置页"应用"传空 primary（旧字段已随 ADR-013 移除，本槽为兼容占位）
-        bridge.setRegistryUrls("", "")
-        repos = [(r.url, r.enabled) for r in runtime_config.source_repos.repos]
-        assert repos == [("https://a.org/repo.json", False)], (
-            f"禁用订阅不应被复活: {repos}"
-        )

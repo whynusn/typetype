@@ -278,7 +278,7 @@ def test_parse_bridge_file_matches_source(tmp_path):
 def test_parse_real_bridge_counts():
     api = parse_bridge_file(REPO_ROOT / "src/backend/presentation/bridge.py")
     assert len(api.properties) == 78
-    assert len(api.slots) == 190  # ADR-640 删本地预览死槽
+    assert len(api.slots) == 176  # ADR-641 删 14 个死槽
     assert len(api.signals) == 159  # ADR-640 删 6 个无承接信号
     assert set(api.properties.values()) <= {
         "bool",

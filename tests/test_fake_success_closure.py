@@ -7,7 +7,6 @@
 
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import MagicMock
 
 import PySide6.QtGui as qt_gui
 
@@ -67,7 +66,7 @@ def test_copy_no_app_or_no_clipboard_fails(monkeypatch) -> None:
     assert _bridge().copyToClipboard("x") is False
 
 
-def test_copy_score_and_aggregate_propagate_result(monkeypatch) -> None:
+def test_copy_score_propagates_result(monkeypatch) -> None:
     bridge = _bridge()
     bridge._build_current_score_plain_text = lambda: "成绩"  # type: ignore[method-assign]
     _patch_app(monkeypatch, _Clipboard())
@@ -75,15 +74,6 @@ def test_copy_score_and_aggregate_propagate_result(monkeypatch) -> None:
     _patch_app(monkeypatch, _Clipboard(readback="旧"))
     assert bridge.copyScoreMessage() is False
 
-    bridge._typing_adapter = MagicMock()
-    bridge._typing_adapter.get_aggregate_data.return_value = None
-    assert bridge.copyAggregateScore() is False
-    bridge._typing_adapter.get_aggregate_data.return_value = ([], 2)
-    bridge._typing_adapter.copy_aggregate_score.return_value = ""
-    assert bridge.copyAggregateScore() is False
-    bridge._typing_adapter.copy_aggregate_score.return_value = "聚合成绩"
-    _patch_app(monkeypatch, _Clipboard())
-    assert bridge.copyAggregateScore() is True
 
 
 def test_weak_chars_no_service_emits_failure_not_empty_success() -> None:
