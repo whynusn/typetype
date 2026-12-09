@@ -626,7 +626,12 @@ def test_validate_archive_member_rejects_symlinked_stage(tmp_path) -> None:
     real = tmp_path / "real"
     real.mkdir()
     link = tmp_path / "link"
-    link.symlink_to(real, target_is_directory=True)
+    try:
+        link.symlink_to(real, target_is_directory=True)
+    except OSError:
+        # Windows 无管理员/开发者模式时建 symlink 抛 WinError 1314
+        # （ADR-650）：被测的越界拒绝无从触发，跳过而非报红。
+        pytest.skip("当前平台不允许创建符号链接")
 
     with pytest.raises(RuntimeError, match="归档路径越界"):
         UpdateAdapter._validate_archive_member("a.txt", link / "stage")

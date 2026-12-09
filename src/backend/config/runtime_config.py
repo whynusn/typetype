@@ -3,12 +3,17 @@ import os
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, ClassVar
+from typing import IO, Any, ClassVar
 
 try:
     import fcntl
 except ImportError:  # pragma: no cover - Windows 平台分支，见 ADR-558
-    fcntl = None  # Windows 无 fcntl，lockf 在 _save_to_file 中静默降级
+    fcntl = None  # Windows 无 fcntl，改走 msvcrt（ADR-650）
+
+try:
+    import msvcrt
+except ImportError:  # pragma: no cover - 非 Windows 平台分支，见 ADR-650
+    msvcrt = None  # POSIX 无 msvcrt，改走 fcntl
 
 from ..ott_sdk.normalize import is_valid_ipfs_cid
 from ..ott_sdk.pinning import is_valid_repo_ref, pinned_manifest_url
@@ -26,6 +31,26 @@ from .app_paths import (
 )
 from ..models.dto.score_dto import SCORE_TEXT_OPTIONAL_KEYS
 from .text_source_config import TextSourceConfig, TextSourceEntry
+
+
+def _lock_file_exclusive(f: IO[str]) -> None:
+    """跨平台排他文件锁，失败静默降级为无锁（ADR-650）。
+
+    POSIX 走 fcntl.lockf（咨询锁）；Windows 走 msvcrt.locking——此前
+    Windows 上 fcntl 缺失即完全无锁，并发写 config.json 的
+    「读-合并-写」临界区裸奔。msvcrt 锁的是当前文件指针起的字节
+    区间，先 seek(0) 保证各进程锁同一区间（第 0 字节，空文件亦可
+    锁）；LK_LOCK 重试约 10 秒仍拿不到抛 OSError，与 fcntl 失败
+    同级降级。锁随句柄关闭释放，两平台一致，调用方无需显式解锁。
+    """
+    try:
+        if fcntl is not None:
+            fcntl.lockf(f.fileno(), fcntl.LOCK_EX)
+        elif msvcrt is not None:
+            f.seek(0)
+            msvcrt.locking(f.fileno(), msvcrt.LK_LOCK, 1)
+    except (OSError, AttributeError):
+        pass  # 锁不可用时降级，不阻断配置读写
 
 
 @dataclass
@@ -656,11 +681,7 @@ class RuntimeConfig:
         try:
             target_path.parent.mkdir(parents=True, exist_ok=True)
             with target_path.open("a+", encoding="utf-8") as f:
-                try:
-                    if fcntl is not None:
-                        fcntl.lockf(f.fileno(), fcntl.LOCK_EX)
-                except (OSError, AttributeError):
-                    pass  # 非 Unix 平台或锁不可用时降级
+                _lock_file_exclusive(f)
                 with tmp_path.open("w", encoding="utf-8") as tmp:
                     json.dump(data, tmp, ensure_ascii=False, indent=4)
                     tmp.write("\n")
@@ -788,11 +809,7 @@ class RuntimeConfig:
             data = cls._fresh_with_builtin()._to_dict()
             try:
                 with target.open("w", encoding="utf-8") as f:
-                    try:
-                        if fcntl is not None:
-                            fcntl.lockf(f.fileno(), fcntl.LOCK_EX)
-                    except (OSError, AttributeError):
-                        pass
+                    _lock_file_exclusive(f)
                     json.dump(data, f, ensure_ascii=False, indent=4)
             except OSError:
                 log_error(f"[RuntimeConfig] 写入配置文件失败：{target}")
@@ -847,11 +864,7 @@ class RuntimeConfig:
         if changed:
             try:
                 with target.open("w", encoding="utf-8") as f:
-                    try:
-                        if fcntl is not None:
-                            fcntl.lockf(f.fileno(), fcntl.LOCK_EX)
-                    except (OSError, AttributeError):
-                        pass
+                    _lock_file_exclusive(f)
                     json.dump(data, f, ensure_ascii=False, indent=4)
             except OSError:
                 log_error(f"[RuntimeConfig] 合并配置字段失败：{target}")
@@ -1436,7 +1449,7 @@ class RuntimeConfig:
 
         - 以 _to_dict() 为基写入，确保所有已知字段一致
         - 合并已存在文件中 _to_dict() 不识别的未知字段（前向兼容）
-        - 使用文件锁（fcntl.lockf）保护"读-合并-写"临界区
+        - 使用文件锁（fcntl/msvcrt，ADR-650）保护"读-合并-写"临界区
         - 原子写：先写同目录临时文件（flush + fsync），再 os.replace
           原子替换，崩溃/序列化异常不会损坏原 config.json
         - ui 字段冲突处理：见 _ui_dirty 注释
@@ -1453,11 +1466,7 @@ class RuntimeConfig:
             # 文件锁：防止 RinUI AppUIConfigManager 等并发写入冲突。
             # 必须在锁内读取现有文件，否则读取和替换之间仍有 lost-update 窗口。
             with target_path.open("a+", encoding="utf-8") as f:
-                try:
-                    if fcntl is not None:
-                        fcntl.lockf(f.fileno(), fcntl.LOCK_EX)
-                except (OSError, AttributeError):
-                    pass  # 非 Unix 平台或锁不可用时降级
+                _lock_file_exclusive(f)
 
                 f.seek(0)
                 try:

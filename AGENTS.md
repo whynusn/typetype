@@ -118,7 +118,7 @@
 - `_from_dict` / `_to_dict`：JSON ↔ dataclass 序列化，`_save_to_file` 以 `_to_dict()` 为基全量写入
 - `__post_init__`：**范围校验**（如 `length < 0 → 0`）
 - `_safe_int` / `_safe_str`（在 `_from_dict` 中）：**JSON 类型转换**（如字符串 `"bad"` → 默认值 0）
-- 写入加 `fcntl.lockf` 文件锁
+- 写入加文件锁（`_lock_file_exclusive`：POSIX `fcntl.lockf` / Windows `msvcrt.locking`，ADR-650）
 
 ### 薄弱字排序
 
@@ -957,7 +957,7 @@ onActiveChanged: {
 
 **现状**（2026-07-04 重构 + 2026-08-13 v2 收口后）：
 - `RuntimeConfig._save_to_file()` 以 `_to_dict()` 为基全量写入，合并未知字段（前向兼容）
-- 写入时加 `fcntl.lockf` 文件锁防止并发冲突
+- 写入时加文件锁防止并发冲突（`_lock_file_exclusive` 双路，ADR-650）
 - `ui` 字段已成为 `RuntimeConfig` 的一等公民，通过 `update_ui_config()` 写入
 - `font_config.json` 已并入 v1 → v2 一次性迁移：`reader_font_path` 折叠进 `config.json` 的 `ui.reader_font_path`（旧文件保留不删），不再是独立的运行期迁移点
 

@@ -91,6 +91,11 @@ class UploadTextAdapter(QObject):
         cleaned = cleaned.replace("..", "_")
         cleaned = re.sub(r"[^0-9A-Za-z\u4e00-\u9fff._-]+", "_", cleaned)
         cleaned = re.sub(r"_+", "_", cleaned).strip("._-")
+        # 长度上限（ADR-650）：文件名 = key_title.txt，两段各截 60 字符
+        # 使整名远离单分量 255 字节与 Windows MAX_PATH 上限；截断后
+        # 再 strip 一次，避免尾随 ._- 落在 Windows 不接受的尾随点上。
+        # 前缀 + .txt 后缀使整名永不等于 CON/PRN 等保留设备名。
+        cleaned = cleaned[:60].strip("._-")
         return cleaned or fallback
 
     def _do_upload_local_from_file(
