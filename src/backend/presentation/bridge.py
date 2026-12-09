@@ -17,6 +17,7 @@ from PySide6.QtQuick import QQuickTextDocument
 
 from ..ports.key_codes import KeyCodes
 from ..utils.logger import log_info
+from ..utils.safe_numbers import finite_float, finite_int
 from ..utils.text_normalize import normalize_text
 from ..application.exception_handler import GlobalExceptionHandler
 from ..application.usecases.slice_progress_usecase import (
@@ -85,10 +86,12 @@ class _FederationSegmentAdapter:
         return {
             "entry_id": str(data.get("entry_id", entry_id)),
             "revision_id": str(data.get("revision_id", revision_id)),
-            "index": int(data.get("index", segment_index)),
-            "start_char": int(data.get("start_char", 0)),
-            "end_char": int(data.get("end_char", len(content))),
-            "char_count": int(data.get("char_count", len(content))),
+            "index": finite_int(data.get("index", segment_index), segment_index),
+            "start_char": finite_int(data.get("start_char", 0), 0),
+            "end_char": finite_int(data.get("end_char", len(content)), len(content)),
+            "char_count": finite_int(
+                data.get("char_count", len(content)), len(content)
+            ),
             "content_hash": str(data.get("content_hash", "")),
             "content": content,
         }
@@ -498,10 +501,7 @@ class Bridge(QObject):
 
     @staticmethod
     def _safe_record_char_count(record: dict) -> int:
-        try:
-            return max(int(record.get("charNum", 0) or 0), 0)
-        except (TypeError, ValueError):
-            return 0
+        return max(finite_int(record.get("charNum", 0) or 0, 0), 0)
 
     def _connect_text_load_signals(self) -> None:
         self._text_adapter.textLoaded.connect(self._on_standard_text_loaded)
@@ -2354,8 +2354,8 @@ class Bridge(QObject):
             return
         source = str(request.get("source", "") or "")
         identifier = str(request.get("identifier", "") or "")
-        segment_index = int(request.get("segmentIndex", 1) or 1)
-        segment_size = int(request.get("segmentSize", 0) or 0)
+        segment_index = finite_int(request.get("segmentIndex", 1) or 1, 1)
+        segment_size = finite_int(request.get("segmentSize", 0) or 0, 0)
         if not identifier or segment_size <= 0:
             self.textLoadFailed.emit("载文请求参数无效")
             return
@@ -2516,7 +2516,7 @@ class Bridge(QObject):
 
         display_title = title or detail.get("title", "") or "联邦文本"
         opts = dict(sliceOptions) if sliceOptions else {}
-        slice_size = int(opts.get("slice_size", 0) or 0)
+        slice_size = finite_int(opts.get("slice_size", 0) or 0, 0)
 
         if slice_size > 0:
             # 分片路径：inline 内容本地切分。criteria 由 QML 经 setSliceCriteria
@@ -2534,16 +2534,16 @@ class Bridge(QObject):
             self.setupSliceMode(
                 content,
                 slice_size,
-                max(int(opts.get("start_slice", 1) or 1), 1),
-                float(p.get("key_stroke_min", 0.0) or 0.0),
-                int(p.get("speed_min", 0) or 0),
-                int(p.get("accuracy_min", 0) or 0),
-                int(p.get("pass_count_min", 1) or 1),
+                max(finite_int(opts.get("start_slice", 1) or 1, 1), 1),
+                finite_float(p.get("key_stroke_min", 0.0) or 0.0, 0.0),
+                finite_int(p.get("speed_min", 0) or 0, 0),
+                finite_int(p.get("accuracy_min", 0) or 0, 0),
+                finite_int(p.get("pass_count_min", 1) or 1, 1),
                 str(p.get("on_fail_action", "none") or "none"),
                 bool(p.get("auto_decrease_enabled", False)),
-                float(p.get("key_stroke_decrease", 0.0) or 0.0),
-                int(p.get("speed_decrease", 0) or 0),
-                int(p.get("accuracy_decrease", 0) or 0),
+                finite_float(p.get("key_stroke_decrease", 0.0) or 0.0, 0.0),
+                finite_int(p.get("speed_decrease", 0) or 0, 0),
+                finite_int(p.get("accuracy_decrease", 0) or 0, 0),
                 str(opts.get("restored_progress", "") or ""),
                 display_title,
             )

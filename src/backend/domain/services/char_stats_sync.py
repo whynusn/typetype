@@ -42,12 +42,12 @@ CLI）用仓库的 is_dirty 选行、用 mark_synced 推进水位。
 
 from __future__ import annotations
 
-import math
 from dataclasses import asdict, replace
 from datetime import datetime
 from typing import Iterable
 
 from ...models.entity.char_stat import CharStat
+from ...utils.safe_numbers import is_finite_number
 
 SNAPSHOT_SCHEMA_VERSION = 1
 MAX_SNAPSHOT_ENTRIES = 100_000
@@ -70,11 +70,8 @@ def _is_int(value: object) -> bool:
 
 
 def _is_number(value: object) -> bool:
-    return (
-        isinstance(value, (int, float))
-        and not isinstance(value, bool)
-        and math.isfinite(float(value))
-    )
+    # ADR-660：超大 int 的 float() 溢出不再抛 OverflowError。
+    return is_finite_number(value)
 
 
 def snapshot_to_dict(

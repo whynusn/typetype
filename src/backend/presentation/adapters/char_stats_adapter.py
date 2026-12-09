@@ -18,6 +18,7 @@ from ...domain.services.char_daily_report import check_day
 from ...domain.services.char_stats_service import CharStatsService
 from ...utils.atomic_write import atomic_write_text
 from ...utils.logger import log_info
+from ...utils.safe_numbers import is_finite_number
 from ...workers.base_worker import (
     BaseWorker,
     WorkerReleaseProxy,
@@ -356,9 +357,12 @@ class CharStatsAdapter(QObject):
         normalized: list[tuple[str, float]] = []
         for key in sorted(weights.keys()):
             try:
-                normalized.append((key, float(weights[key])))
+                weight = float(weights[key])
             except Exception:
                 continue
+            # ADR-660：NaN 权重签名永不相等（缓存恒 miss）且毒化排序，丢弃。
+            if is_finite_number(weight):
+                normalized.append((key, weight))
         return tuple(normalized)
 
     def _on_weak_chars_loaded(
@@ -730,7 +734,7 @@ class CharStatsAdapter(QObject):
                 ):
                     for _entry in _entries:
                         _ = float(_entry["totalMs"])
-            except (KeyError, TypeError, ValueError) as exc:
+            except (KeyError, TypeError, ValueError, OverflowError) as exc:
                 raise _CharStatsFailure(
                     f"学习报告损坏，无法导出：{GlobalExceptionHandler.handle(exc)}"
                 )
@@ -983,7 +987,7 @@ class CharStatsAdapter(QObject):
                 ):
                     for _entry in _entries:
                         _ = float(_entry["totalMs"])
-            except (KeyError, TypeError, ValueError) as exc:
+            except (KeyError, TypeError, ValueError, OverflowError) as exc:
                 raise _CharStatsFailure(
                     f"按日单字榜单损坏，无法导出：{GlobalExceptionHandler.handle(exc)}"
                 )
@@ -1133,7 +1137,7 @@ class CharStatsAdapter(QObject):
                                 stored, start_day, end_day
                             )
                         ]
-                    except (ValueError, TypeError, KeyError) as exc:
+                    except (ValueError, TypeError, KeyError, OverflowError) as exc:
                         raise _CharStatsFailure(
                             f"按日明细账本损坏，无法守卫导出：{GlobalExceptionHandler.handle(exc)}"
                         )
@@ -1215,7 +1219,13 @@ class CharStatsAdapter(QObject):
                         int(row["row_count"]),
                         str(row["exported_at"]),
                     )
-            except (ValueError, TypeError, KeyError, AttributeError) as exc:
+            except (
+                ValueError,
+                TypeError,
+                KeyError,
+                AttributeError,
+                OverflowError,
+            ) as exc:
                 raise _CharStatsFailure(
                     f"导出区间账本损坏，无法查看：{GlobalExceptionHandler.handle(exc)}"
                 )
@@ -1263,7 +1273,13 @@ class CharStatsAdapter(QObject):
                         int(row["row_count"]),
                         str(row["exported_at"]),
                     )
-            except (ValueError, TypeError, KeyError, AttributeError) as exc:
+            except (
+                ValueError,
+                TypeError,
+                KeyError,
+                AttributeError,
+                OverflowError,
+            ) as exc:
                 raise _CharStatsFailure(
                     f"导出区间账本损坏，无法导出：{GlobalExceptionHandler.handle(exc)}"
                 )
@@ -1315,7 +1331,13 @@ class CharStatsAdapter(QObject):
                         str(row["imported_at"]),
                         int(row["row_count"]),
                     )
-            except (ValueError, TypeError, KeyError, AttributeError) as exc:
+            except (
+                ValueError,
+                TypeError,
+                KeyError,
+                AttributeError,
+                OverflowError,
+            ) as exc:
                 raise _CharStatsFailure(
                     f"导入回执损坏，无法查看：{GlobalExceptionHandler.handle(exc)}"
                 )
@@ -1361,7 +1383,13 @@ class CharStatsAdapter(QObject):
                         str(row["imported_at"]),
                         int(row["row_count"]),
                     )
-            except (ValueError, TypeError, KeyError, AttributeError) as exc:
+            except (
+                ValueError,
+                TypeError,
+                KeyError,
+                AttributeError,
+                OverflowError,
+            ) as exc:
                 raise _CharStatsFailure(
                     f"导入回执损坏，无法导出：{GlobalExceptionHandler.handle(exc)}"
                 )
@@ -1832,7 +1860,7 @@ class CharStatsAdapter(QObject):
                 ):
                     for _entry in _entries:
                         _ = float(_entry["totalMs"])
-            except (ValueError, TypeError) as exc:
+            except (ValueError, TypeError, OverflowError) as exc:
                 raise _CharStatsFailure(
                     f"区间单字榜单校验失败：{GlobalExceptionHandler.handle(exc)}"
                 )
@@ -1987,7 +2015,7 @@ class CharStatsAdapter(QObject):
                         float(e["compareTotalMs"]) for e in comparison["most_worsened"]
                     ),
                 )
-            except (ValueError, TypeError) as exc:
+            except (ValueError, TypeError, OverflowError) as exc:
                 raise _CharStatsFailure(
                     f"区间对比校验失败：{GlobalExceptionHandler.handle(exc)}"
                 )
@@ -2115,7 +2143,7 @@ class CharStatsAdapter(QObject):
                     list(history["series"]),
                     dict(history["totals"]),
                 )
-            except (ValueError, TypeError) as exc:
+            except (ValueError, TypeError, OverflowError) as exc:
                 raise _CharStatsFailure(
                     f"单字轨迹校验失败：{GlobalExceptionHandler.handle(exc)}"
                 )

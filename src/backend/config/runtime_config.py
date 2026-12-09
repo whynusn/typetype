@@ -1,4 +1,5 @@
 import json
+import math
 import os
 import sys
 from dataclasses import dataclass, field
@@ -28,6 +29,7 @@ from ..utils.atomic_write import (
     stage_bytes,
 )
 from ..utils.logger import log_error, log_info
+from ..utils.safe_numbers import clamp_finite_int, finite_float, finite_int
 from .app_paths import (
     builtin_ott_repo_url,
     default_ott_hub_url,
@@ -88,10 +90,9 @@ class WenlaiConfig:
         if not isinstance(self.display_name, str):
             self.display_name = ""
         self.base_url = self.base_url.rstrip("/")
-        if self.length < 0:
-            self.length = 0
-        if self.difficulty_level < 0:
-            self.difficulty_level = 0
+        self.length = max(finite_int(self.length, 0), 0)
+        self.difficulty_level = max(finite_int(self.difficulty_level, 0), 0)
+        self.user_id = finite_int(self.user_id, 0)
         if self.segment_mode not in {"manual", "auto"}:
             self.segment_mode = "manual"
 
@@ -142,8 +143,10 @@ class AiConfig:
                 self.base_url = defaults[0]
             if not self.model:
                 self.model = defaults[1]
+        self.timeout = finite_float(self.timeout, 30.0)
         if self.timeout < 5:
             self.timeout = 5.0
+        self.max_chars = finite_int(self.max_chars, 300)
         if self.max_chars < 50:
             self.max_chars = 50
 
@@ -174,8 +177,10 @@ class OttConfig:
     route_probe_ttl_seconds: int = 300
 
     def __post_init__(self) -> None:
+        self.cache_ttl_seconds = finite_int(self.cache_ttl_seconds, 3600)
         if self.cache_ttl_seconds < 0:
             self.cache_ttl_seconds = 3600
+        self.max_content_bytes = finite_int(self.max_content_bytes, 1_048_576)
         if self.max_content_bytes < 0:
             self.max_content_bytes = 1_048_576
         if not isinstance(self.scripts_enabled, bool):
@@ -331,8 +336,10 @@ class TextSessionConfig:
     full_shuffle_threshold: int = 1_000_000
 
     def __post_init__(self) -> None:
+        self.small_file_threshold = finite_int(self.small_file_threshold, 100_000)
         if self.small_file_threshold < 0:
             self.small_file_threshold = 100_000
+        self.full_shuffle_threshold = finite_int(self.full_shuffle_threshold, 1_000_000)
         if self.full_shuffle_threshold < 0:
             self.full_shuffle_threshold = 1_000_000
 
@@ -384,11 +391,7 @@ class ScoreTextConfig:
         else:
             cleaned = list(SCORE_TEXT_OPTIONAL_KEYS)
         self.enabled_optional_items = cleaned
-        try:
-            limit = int(self.slow_chars_limit)
-        except (TypeError, ValueError):
-            limit = 10
-        self.slow_chars_limit = min(max(limit, 1), 10)
+        self.slow_chars_limit = clamp_finite_int(self.slow_chars_limit, 1, 10, 10)
 
 
 @dataclass
@@ -413,9 +416,12 @@ class WeakPracticeConfig:
     weighted_repetitions: bool = False
 
     def __post_init__(self) -> None:
-        self.char_count = min(50, max(1, self.char_count))
-        self.repetitions_per_char = min(20, max(1, self.repetitions_per_char))
-        self.line_length = min(100, max(5, self.line_length))
+        self.char_count = clamp_finite_int(self.char_count, 1, 50, 10)
+        self.repetitions_per_char = clamp_finite_int(
+            self.repetitions_per_char, 1, 20, 5
+        )
+        self.line_length = clamp_finite_int(self.line_length, 5, 100, 20)
+        self.seed = finite_int(self.seed, -1)
         if self.seed < 0:
             self.seed = -1
 
@@ -1118,12 +1124,9 @@ class RuntimeConfig:
 
     @staticmethod
     def _safe_int(value, default: int = 0) -> int:
-        if value is None or value == "":
-            return default
-        try:
-            return int(value)
-        except (TypeError, ValueError):
-            return default
+        # ADR-660：非有限数（NaN/Infinity/1e999）回 default，
+        # int(inf) 的 OverflowError 不再崩启动。
+        return finite_int(value, default)
 
     @staticmethod
     def _safe_str(value, default: str = "", *, allow_empty: bool = True) -> str:
@@ -1144,6 +1147,9 @@ class RuntimeConfig:
             if v in ("false", "0", "no", ""):
                 return False
             return default
+        if isinstance(value, float) and not math.isfinite(value):
+            # ADR-660：NaN != 0 恒真会把损坏值读成 True，非有限回 default。
+            return default
         if isinstance(value, (int, float)):
             return value != 0
         return default
@@ -1155,12 +1161,8 @@ class RuntimeConfig:
         直接 int() 会截断浮点（如 30.5 → 30），本方法保留精度；
         非数字类型/非法字符串回退 default。
         """
-        if value is None or value == "":
-            return default
-        try:
-            return float(value)
-        except (TypeError, ValueError):
-            return default
+        # ADR-660：NaN/Infinity/超大 int 回 default，不毒化 timeout 等字段。
+        return finite_float(value, default)
 
     @property
     def default_text_source_key(self) -> str:
@@ -1707,7 +1709,9 @@ class RuntimeConfig:
 
     def update_typing_history_max_records(self, max_records: int) -> None:
         """更新打字历史最大保留条数并持久化。"""
-        self.typing_history_max_records = max(100, min(int(max_records), 100000))
+        self.typing_history_max_records = clamp_finite_int(
+            max_records, 100, 100000, self.typing_history_max_records
+        )
         self._save_to_file()
 
     def update_typing_config(

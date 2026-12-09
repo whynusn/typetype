@@ -5,6 +5,7 @@ from pathlib import Path
 
 from ..models.entity.char_daily_stat import DailyCharStat
 from ..models.entity.char_stat import CharStat
+from ..utils.safe_numbers import finite_float
 
 
 class SqliteCharStatsRepository:
@@ -169,9 +170,9 @@ class SqliteCharStatsRepository:
             order_by = "error_char_count DESC"
         elif sort_mode == "weighted":
             w = weights or {}
-            w_rate = float(w.get("error_rate", 0.6))
-            w_total = float(w.get("total_count", 0.2))
-            w_err = float(w.get("error_count", 0.2))
+            w_rate = finite_float(w.get("error_rate", 0.6), 0.6)
+            w_total = finite_float(w.get("total_count", 0.2), 0.2)
+            w_err = finite_float(w.get("error_count", 0.2), 0.2)
             order_by = (
                 f"POWER(CAST(error_char_count AS REAL) / MAX(char_count, 1), {w_rate}) "
                 f"* POWER(LOG(MAX(char_count, 1) + 1), {w_total}) "

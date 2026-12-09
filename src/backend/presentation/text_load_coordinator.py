@@ -9,6 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from ..utils.safe_numbers import finite_int
 from ..utils.text_normalize import normalize_text
 
 if TYPE_CHECKING:
@@ -276,8 +277,8 @@ class TextLoadCoordinator:
 
     def on_trainer_segment_loaded(self, payload: dict, bridge: "Bridge") -> None:
         title = str(payload.get("title", "") or "")
-        index = int(payload.get("index", 0) or 0)
-        total = int(payload.get("total", 0) or 0)
+        index = finite_int(payload.get("index", 0) or 0, 0)
+        total = finite_int(payload.get("total", 0) or 0, 0)
         title_label = title
         if index > 0 and total > 0:
             title_label = f"{title} {index}/{total}" if title else f"{index}/{total}"
@@ -295,9 +296,10 @@ class TextLoadCoordinator:
                 payload.get("trainerId", self._source_slice_trainer_id)
                 or self._source_slice_trainer_id
             )
-            self._source_slice_group_size = int(
+            self._source_slice_group_size = finite_int(
                 payload.get("groupSize", self._source_slice_group_size)
-                or self._source_slice_group_size
+                or self._source_slice_group_size,
+                self._source_slice_group_size,
             )
             p = self._pending_slice_params
             self._typing.setup_sourced_slice_mode(
@@ -328,8 +330,8 @@ class TextLoadCoordinator:
         self._typing.prepare_for_text_load()
         self.clear_text_id(bridge)
         title = str(payload.get("title", "") or "")
-        index = int(payload.get("index", 0) or 0)
-        total = int(payload.get("total", 0) or 0)
+        index = finite_int(payload.get("index", 0) or 0, 0)
+        total = finite_int(payload.get("total", 0) or 0, 0)
         title_label = title
         if index > 0 and total > 0:
             title_label = f"{title} {index}/{total}" if title else f"{index}/{total}"

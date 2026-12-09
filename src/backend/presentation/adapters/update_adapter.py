@@ -358,7 +358,7 @@ class UpdateAdapter(QObject):
                 percent = int(args[0])
             else:
                 percent = 0
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             percent = 0
         self.downloadProgress.emit(max(0, min(100, percent)))
 

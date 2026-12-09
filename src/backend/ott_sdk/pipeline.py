@@ -70,6 +70,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 from dataclasses import dataclass
 from typing import Any
 
@@ -148,11 +149,16 @@ def normalize_request_body(value: Any) -> str | bytes | None:
         return value
     if isinstance(value, (dict, list)):
         try:
-            return json.dumps(value, ensure_ascii=False)
+            # ADR-660：allow_nan=False 拒绝把 NaN/Infinity 写成非标准 JSON。
+            return json.dumps(value, ensure_ascii=False, allow_nan=False)
         except (TypeError, ValueError):
             return None
-    if isinstance(value, (int, float, bool)):
+    if isinstance(value, bool):
         return str(value)
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, float):
+        return str(value) if math.isfinite(value) else None
     return None
 
 

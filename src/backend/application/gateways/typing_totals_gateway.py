@@ -3,6 +3,7 @@ from datetime import date
 from typing import Any
 
 from ...ports.typing_totals_store import TypingTotalsStore
+from ...utils.safe_numbers import finite_int
 
 
 class TypingTotalsGateway:
@@ -48,7 +49,4 @@ class TypingTotalsGateway:
 
     @staticmethod
     def _safe_int(value: Any) -> int:
-        try:
-            return max(int(value or 0), 0)
-        except (TypeError, ValueError):
-            return 0
+        return max(finite_int(value or 0, 0), 0)

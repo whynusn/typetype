@@ -103,7 +103,7 @@ src/backend/
 │   ├── bridge.py          # QML 门面
 │   └── adapters/          # adapter
 ├── security/              # 加密 + 安全存储
-├── utils/                 # 日志 + 打包判定/资源根单点（packaging.is_compiled / resource_path，ADR-654/655）+ 持久化原子写单点（atomic_write，ADR-656/658，src + scripts 共用）+ 打字文本 NFC 规范化 + 字素簇段界单点（text_normalize，ADR-657/659：切段吸附簇界、簇级乱序）
+├── utils/                 # 日志 + 打包判定/资源根单点（packaging.is_compiled / resource_path，ADR-654/655）+ 持久化原子写单点（atomic_write，ADR-656/658，src + scripts 共用）+ 打字文本 NFC 规范化 + 字素簇段界单点（text_normalize，ADR-657/659：切段吸附簇界、簇级乱序）+ 外部数值有限性单点（safe_numbers.finite_int / finite_float / clamp_finite_int / is_finite_number，ADR-660：NaN/Infinity/1e999/超大 int 一律回默认，ott_sdk 零依赖内联同口径）
 └── workers/               # 后台 worker
 ```
 

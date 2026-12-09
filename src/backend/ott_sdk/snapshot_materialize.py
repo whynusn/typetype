@@ -43,6 +43,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 
 # 归属元数据字段：与原 _snapshot_unchanged 的比对表逐项一致。
 _ATTRIBUTION_FIELDS = (
@@ -103,9 +104,17 @@ def next_captured_at(
     """本次物化的 captured_at：未变保留旧值，变化或全新取 now。"""
     if existing is None:
         return now
-    if snapshot_unchanged(entry, existing):
-        return float(existing.get("captured_at", now))
-    if existing.get("snap_fingerprint") == fingerprint:
-        # 内容未变、仅归属元数据缺失/变化：本次只是补写字段。
-        return float(existing.get("captured_at", now))
+    if snapshot_unchanged(entry, existing) or (
+        existing.get("snap_fingerprint") == fingerprint
+    ):
+        # 内容未变（或仅归属元数据变化补写字段）：保留旧 captured_at；
+        # ADR-660：旧值非有限/非数值/超大 int 时回 now，不把毒时间戳续写。
+        old = existing.get("captured_at", now)
+        if isinstance(old, (int, float)) and not isinstance(old, bool):
+            try:
+                old_f = float(old)
+            except OverflowError:
+                return now
+            return old_f if math.isfinite(old_f) else now
+        return now
     return now

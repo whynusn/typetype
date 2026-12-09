@@ -39,18 +39,43 @@
 
 from __future__ import annotations
 
+import math
+
 MODE_STATIC = "static"
 MODE_INTERVAL = "interval"
 MODE_ON_DEMAND = "on_demand"
 
 
+def _finite_ts(value: object) -> float:
+    """时间戳取有限值：非数值/非有限/超大 int 一律 0.0（ADR-660）。"""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return 0.0
+    try:
+        result = float(value)
+    except OverflowError:
+        return 0.0
+    return result if math.isfinite(result) else 0.0
+
+
 def _last_checked_at(snaps: list[dict], status: dict) -> float:
-    """上次检查时间：状态存储数值优先，否则快照时间最大值。"""
+    """上次检查时间：状态存储数值优先，否则快照时间最大值。
+
+    ADR-660：状态/快照里的 NaN 时间戳会让 ``checked + interval
+    <= now`` 恒假、目录永不到期刷新；非有限一律按缺失（0.0）计。
+    """
     checked = status.get("last_checked_at")
-    if isinstance(checked, (int, float)):
-        return float(checked)
+    if isinstance(checked, (int, float)) and not isinstance(checked, bool):
+        result = _finite_ts(checked)
+        if result:
+            return result
+        if checked == 0:
+            return 0.0
     return max(
-        float(s.get("last_checked_at") or s.get("captured_at") or 0.0) for s in snaps
+        (
+            _finite_ts(s.get("last_checked_at") or s.get("captured_at") or 0.0)
+            for s in snaps
+        ),
+        default=0.0,
     )
 
 

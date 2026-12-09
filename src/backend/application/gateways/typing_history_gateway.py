@@ -8,6 +8,7 @@ from datetime import date, datetime, time, timedelta
 from typing import Any
 
 from ...ports.typing_history_store import TypingHistoryStore
+from ...utils.safe_numbers import finite_float, finite_int
 
 
 class TypingHistoryGateway:
@@ -334,7 +335,7 @@ class TypingHistoryGateway:
                 # 0.0 计入均值——charNum 记 0 是落库值本身，与总量同款，
                 # 见 ADR-253）；均值在出项时取整 1 位小数。
                 daily_char_counts[date_key].append(
-                    float(self._safe_int(r.get("charNum")))
+                    finite_float(self._safe_int(r.get("charNum")))
                 )
                 # Phase 101-part1：逐周期平均正确字数——各场正确字数原值
                 # 收集（字，单场正确字数 = max(charNum - wrongNum, 0)，与逐周期
@@ -343,7 +344,7 @@ class TypingHistoryGateway:
                 # 0.0 计入均值——正确字数记 0 是派生值本身，与总量同款，
                 # 见 ADR-257）；均值在出项时取整 1 位小数。
                 daily_correct_char_counts[date_key].append(
-                    float(
+                    finite_float(
                         max(
                             self._safe_int(r.get("charNum"))
                             - self._safe_int(r.get("wrongNum")),
@@ -356,7 +357,7 @@ class TypingHistoryGateway:
                 # 与平均修正次数同款守卫，见 ADR-329；0 计入均值——keyStrokeCount 记 0 是落库值本身，
                 # 与总量同款，见 ADR-253；均值在出项时取整 1 位小数。
                 daily_key_stroke_counts[date_key].append(
-                    float(self._safe_int(r.get("keyStrokeCount")))
+                    finite_float(self._safe_int(r.get("keyStrokeCount")))
                 )
                 # Phase 127-part1：逐周期平均最慢字耗时——各场 slowestCharTime 原值
                 # 收集（秒，单场最慢字耗时；缺失 / 非法 / 负值由 _safe_time_seconds 钳制为 0.0 计入均值，
@@ -370,14 +371,14 @@ class TypingHistoryGateway:
                 # 与平均正确字数同款守卫，见 ADR-257；0 计入均值——longestWrongStreak 记 0 是落库值本身，
                 # 与总量同款，见 ADR-253；均值在出项时取整 1 位小数。
                 daily_longest_wrong_streaks[date_key].append(
-                    float(self._safe_int(r.get("longestWrongStreak")))
+                    finite_float(self._safe_int(r.get("longestWrongStreak")))
                 )
                 # Phase 131-part1：逐周期平均最长连对——各场 longestCorrectStreak 原值
                 # 收集（字，单场最长连对；缺失 / 非法 / 负值由 _safe_int 钳制为 0 计入均值，
                 # 与平均正确字数同款守卫，见 ADR-257；0 计入均值——longestCorrectStreak 记 0 是落库值本身，
                 # 与总量同款，见 ADR-253；均值在出项时取整 1 位小数。
                 daily_longest_correct_streaks[date_key].append(
-                    float(self._safe_int(r.get("longestCorrectStreak")))
+                    finite_float(self._safe_int(r.get("longestCorrectStreak")))
                 )
                 daily_sessions[date_key] += 1
                 daily_time[date_key] += self._safe_time_seconds(r.get("time"))
@@ -397,7 +398,7 @@ class TypingHistoryGateway:
                 # 均值——wrongNum 记 0 是落库值本身，与平均击键同款，见 ADR-311）；
                 # 均值在出项时取整 1 位小数。
                 daily_error_counts[date_key].append(
-                    float(self._safe_int(r.get("wrongNum")))
+                    finite_float(self._safe_int(r.get("wrongNum")))
                 )
                 # Phase 56-part1：逐周期速度——各场 speed（字/分）原值
                 # 收集，缺失 / 非法 / 负值不计入（与 get_summary()
@@ -445,7 +446,7 @@ class TypingHistoryGateway:
                 # 0.0 计入均值——correctionCount 记 0 是落库值本身，与平均错字
                 # 同款，见 ADR-325）；均值在出项时取整 1 位小数。
                 daily_correction_counts[date_key].append(
-                    float(self._safe_int(r.get("correctionCount")))
+                    finite_float(self._safe_int(r.get("correctionCount")))
                 )
                 # Phase 74-part1：逐周期总退格次数——各场 backspaceCount 原值
                 # 相加（int；缺失 / 非法 / 负值不计入，与速度同款守卫）。
@@ -459,7 +460,7 @@ class TypingHistoryGateway:
                 # 0.0 计入均值——backspaceCount 记 0 是落库值本身，与平均错字
                 # 同款，见 ADR-325）；均值在出项时取整 1 位小数。
                 daily_backspace_counts[date_key].append(
-                    float(self._safe_int(r.get("backspaceCount")))
+                    finite_float(self._safe_int(r.get("backspaceCount")))
                 )
                 # Phase 75-part1：逐周期总标顶次数——各场 biaoDingCount 原值
                 # 相加（int；缺失 / 非法 / 负值不计入，与速度同款守卫）。
@@ -473,7 +474,7 @@ class TypingHistoryGateway:
                 # 0.0 计入均值——biaoDingCount 记 0 是落库值本身，与平均错字
                 # 同款，见 ADR-325）；均值在出项时取整 1 位小数。
                 daily_biao_ding_counts[date_key].append(
-                    float(self._safe_int(r.get("biaoDingCount")))
+                    finite_float(self._safe_int(r.get("biaoDingCount")))
                 )
                 # Phase 76-part1：逐周期平均码长——各场 codeLength 原值
                 # 收集（键/字，单场击键总数 / 单场字数；缺失 / 非法 / 负值
@@ -1178,7 +1179,9 @@ class TypingHistoryGateway:
                 # 为 0，与逐周期 chars 同款守卫，见 ADR-253；
                 # 0.0 计入均值——charNum 记 0 是落库值本身，与总量同款，
                 # 见 ADR-253）；均值在出项时取整 1 位小数。
-                hourly_char_counts[key].append(float(self._safe_int(r.get("charNum"))))
+                hourly_char_counts[key].append(
+                    finite_float(self._safe_int(r.get("charNum")))
+                )
                 # Phase 101-part1：逐周期平均正确字数——各场正确字数原值
                 # 收集（字，单场正确字数 = max(charNum - wrongNum, 0)，与逐周期
                 # correctChars 同款派生口径，见 ADR-257；缺失 / 非法 / 负值由
@@ -1186,7 +1189,7 @@ class TypingHistoryGateway:
                 # 0.0 计入均值——正确字数记 0 是派生值本身，与总量同款，
                 # 见 ADR-257）；均值在出项时取整 1 位小数。
                 hourly_correct_char_counts[key].append(
-                    float(
+                    finite_float(
                         max(
                             self._safe_int(r.get("charNum"))
                             - self._safe_int(r.get("wrongNum")),
@@ -1199,7 +1202,7 @@ class TypingHistoryGateway:
                 # 与平均修正次数同款守卫，见 ADR-329；0 计入均值——keyStrokeCount 记 0 是落库值本身，
                 # 与总量同款，见 ADR-253；均值在出项时取整 1 位小数。
                 hourly_key_stroke_counts[key].append(
-                    float(self._safe_int(r.get("keyStrokeCount")))
+                    finite_float(self._safe_int(r.get("keyStrokeCount")))
                 )
                 # Phase 127-part1：逐周期平均最慢字耗时——各场 slowestCharTime 原值
                 # 收集（秒，单场最慢字耗时；缺失 / 非法 / 负值由 _safe_time_seconds 钳制为 0.0 计入均值，
@@ -1213,14 +1216,14 @@ class TypingHistoryGateway:
                 # 与平均正确字数同款守卫，见 ADR-257；0 计入均值——longestWrongStreak 记 0 是落库值本身，
                 # 与总量同款，见 ADR-253；均值在出项时取整 1 位小数。
                 hourly_longest_wrong_streaks[key].append(
-                    float(self._safe_int(r.get("longestWrongStreak")))
+                    finite_float(self._safe_int(r.get("longestWrongStreak")))
                 )
                 # Phase 131-part1：逐周期平均最长连对——各场 longestCorrectStreak 原值
                 # 收集（字，单场最长连对；缺失 / 非法 / 负值由 _safe_int 钳制为 0 计入均值，
                 # 与平均正确字数同款守卫，见 ADR-257；0 计入均值——longestCorrectStreak 记 0 是落库值本身，
                 # 与总量同款，见 ADR-253；均值在出项时取整 1 位小数。
                 hourly_longest_correct_streaks[key].append(
-                    float(self._safe_int(r.get("longestCorrectStreak")))
+                    finite_float(self._safe_int(r.get("longestCorrectStreak")))
                 )
                 hourly_sessions[key] += 1
                 hourly_time[key] += self._safe_time_seconds(r.get("time"))
@@ -1237,7 +1240,7 @@ class TypingHistoryGateway:
                 # 均值——wrongNum 记 0 是落库值本身，与平均击键同款，见 ADR-311）；
                 # 均值在出项时取整 1 位小数。
                 hourly_error_counts[key].append(
-                    float(self._safe_int(r.get("wrongNum")))
+                    finite_float(self._safe_int(r.get("wrongNum")))
                 )
                 speed = r.get("speed")
                 if isinstance(speed, (int, float)) and speed >= 0:
@@ -1282,7 +1285,7 @@ class TypingHistoryGateway:
                 # 0.0 计入均值——correctionCount 记 0 是落库值本身，与平均错字
                 # 同款，见 ADR-325）；均值在出项时取整 1 位小数。
                 hourly_correction_counts[key].append(
-                    float(self._safe_int(r.get("correctionCount")))
+                    finite_float(self._safe_int(r.get("correctionCount")))
                 )
                 # Phase 74-part1：逐周期总退格次数——各场 backspaceCount 原值
                 # 相加（int；缺失 / 非法 / 负值不计入，与速度同款守卫）。
@@ -1296,7 +1299,7 @@ class TypingHistoryGateway:
                 # 0.0 计入均值——backspaceCount 记 0 是落库值本身，与平均错字
                 # 同款，见 ADR-325）；均值在出项时取整 1 位小数。
                 hourly_backspace_counts[key].append(
-                    float(self._safe_int(r.get("backspaceCount")))
+                    finite_float(self._safe_int(r.get("backspaceCount")))
                 )
                 # Phase 75-part1：逐周期总标顶次数——各场 biaoDingCount 原值
                 # 相加（int；缺失 / 非法 / 负值不计入，与速度同款守卫）。
@@ -1310,7 +1313,7 @@ class TypingHistoryGateway:
                 # 0.0 计入均值——biaoDingCount 记 0 是落库值本身，与平均错字
                 # 同款，见 ADR-325）；均值在出项时取整 1 位小数。
                 hourly_biao_ding_counts[key].append(
-                    float(self._safe_int(r.get("biaoDingCount")))
+                    finite_float(self._safe_int(r.get("biaoDingCount")))
                 )
                 # Phase 76-part1：逐周期平均码长——各场 codeLength 原值
                 # 收集（键/字，单场击键总数 / 单场字数；缺失 / 非法 / 负值
@@ -2003,7 +2006,9 @@ class TypingHistoryGateway:
                 # 为 0，与逐周期 chars 同款守卫，见 ADR-253；
                 # 0.0 计入均值——charNum 记 0 是落库值本身，与总量同款，
                 # 见 ADR-253）；均值在出项时取整 1 位小数。
-                weekly_char_counts[key].append(float(self._safe_int(r.get("charNum"))))
+                weekly_char_counts[key].append(
+                    finite_float(self._safe_int(r.get("charNum")))
+                )
                 # Phase 101-part1：逐周期平均正确字数——各场正确字数原值
                 # 收集（字，单场正确字数 = max(charNum - wrongNum, 0)，与逐周期
                 # correctChars 同款派生口径，见 ADR-257；缺失 / 非法 / 负值由
@@ -2011,7 +2016,7 @@ class TypingHistoryGateway:
                 # 0.0 计入均值——正确字数记 0 是派生值本身，与总量同款，
                 # 见 ADR-257）；均值在出项时取整 1 位小数。
                 weekly_correct_char_counts[key].append(
-                    float(
+                    finite_float(
                         max(
                             self._safe_int(r.get("charNum"))
                             - self._safe_int(r.get("wrongNum")),
@@ -2024,7 +2029,7 @@ class TypingHistoryGateway:
                 # 与平均修正次数同款守卫，见 ADR-329；0 计入均值——keyStrokeCount 记 0 是落库值本身，
                 # 与总量同款，见 ADR-253；均值在出项时取整 1 位小数。
                 weekly_key_stroke_counts[key].append(
-                    float(self._safe_int(r.get("keyStrokeCount")))
+                    finite_float(self._safe_int(r.get("keyStrokeCount")))
                 )
                 # Phase 127-part1：逐周期平均最慢字耗时——各场 slowestCharTime 原值
                 # 收集（秒，单场最慢字耗时；缺失 / 非法 / 负值由 _safe_time_seconds 钳制为 0.0 计入均值，
@@ -2038,14 +2043,14 @@ class TypingHistoryGateway:
                 # 与平均正确字数同款守卫，见 ADR-257；0 计入均值——longestWrongStreak 记 0 是落库值本身，
                 # 与总量同款，见 ADR-253；均值在出项时取整 1 位小数。
                 weekly_longest_wrong_streaks[key].append(
-                    float(self._safe_int(r.get("longestWrongStreak")))
+                    finite_float(self._safe_int(r.get("longestWrongStreak")))
                 )
                 # Phase 131-part1：逐周期平均最长连对——各场 longestCorrectStreak 原值
                 # 收集（字，单场最长连对；缺失 / 非法 / 负值由 _safe_int 钳制为 0 计入均值，
                 # 与平均正确字数同款守卫，见 ADR-257；0 计入均值——longestCorrectStreak 记 0 是落库值本身，
                 # 与总量同款，见 ADR-253；均值在出项时取整 1 位小数。
                 weekly_longest_correct_streaks[key].append(
-                    float(self._safe_int(r.get("longestCorrectStreak")))
+                    finite_float(self._safe_int(r.get("longestCorrectStreak")))
                 )
                 weekly_sessions[key] += 1
                 weekly_time[key] += self._safe_time_seconds(r.get("time"))
@@ -2062,7 +2067,7 @@ class TypingHistoryGateway:
                 # 均值——wrongNum 记 0 是落库值本身，与平均击键同款，见 ADR-311）；
                 # 均值在出项时取整 1 位小数。
                 weekly_error_counts[key].append(
-                    float(self._safe_int(r.get("wrongNum")))
+                    finite_float(self._safe_int(r.get("wrongNum")))
                 )
                 speed = r.get("speed")
                 if isinstance(speed, (int, float)) and speed >= 0:
@@ -2107,7 +2112,7 @@ class TypingHistoryGateway:
                 # 0.0 计入均值——correctionCount 记 0 是落库值本身，与平均错字
                 # 同款，见 ADR-325）；均值在出项时取整 1 位小数。
                 weekly_correction_counts[key].append(
-                    float(self._safe_int(r.get("correctionCount")))
+                    finite_float(self._safe_int(r.get("correctionCount")))
                 )
                 # Phase 74-part1：逐周期总退格次数——各场 backspaceCount 原值
                 # 相加（int；缺失 / 非法 / 负值不计入，与速度同款守卫）。
@@ -2121,7 +2126,7 @@ class TypingHistoryGateway:
                 # 0.0 计入均值——backspaceCount 记 0 是落库值本身，与平均错字
                 # 同款，见 ADR-325）；均值在出项时取整 1 位小数。
                 weekly_backspace_counts[key].append(
-                    float(self._safe_int(r.get("backspaceCount")))
+                    finite_float(self._safe_int(r.get("backspaceCount")))
                 )
                 # Phase 75-part1：逐周期总标顶次数——各场 biaoDingCount 原值
                 # 相加（int；缺失 / 非法 / 负值不计入，与速度同款守卫）。
@@ -2135,7 +2140,7 @@ class TypingHistoryGateway:
                 # 0.0 计入均值——biaoDingCount 记 0 是落库值本身，与平均错字
                 # 同款，见 ADR-325）；均值在出项时取整 1 位小数。
                 weekly_biao_ding_counts[key].append(
-                    float(self._safe_int(r.get("biaoDingCount")))
+                    finite_float(self._safe_int(r.get("biaoDingCount")))
                 )
                 # Phase 76-part1：逐周期平均码长——各场 codeLength 原值
                 # 收集（键/字，单场击键总数 / 单场字数；缺失 / 非法 / 负值
@@ -2830,7 +2835,9 @@ class TypingHistoryGateway:
                 # 为 0，与逐周期 chars 同款守卫，见 ADR-253；
                 # 0.0 计入均值——charNum 记 0 是落库值本身，与总量同款，
                 # 见 ADR-253）；均值在出项时取整 1 位小数。
-                monthly_char_counts[key].append(float(self._safe_int(r.get("charNum"))))
+                monthly_char_counts[key].append(
+                    finite_float(self._safe_int(r.get("charNum")))
+                )
                 # Phase 101-part1：逐周期平均正确字数——各场正确字数原值
                 # 收集（字，单场正确字数 = max(charNum - wrongNum, 0)，与逐周期
                 # correctChars 同款派生口径，见 ADR-257；缺失 / 非法 / 负值由
@@ -2838,7 +2845,7 @@ class TypingHistoryGateway:
                 # 0.0 计入均值——正确字数记 0 是派生值本身，与总量同款，
                 # 见 ADR-257）；均值在出项时取整 1 位小数。
                 monthly_correct_char_counts[key].append(
-                    float(
+                    finite_float(
                         max(
                             self._safe_int(r.get("charNum"))
                             - self._safe_int(r.get("wrongNum")),
@@ -2851,7 +2858,7 @@ class TypingHistoryGateway:
                 # 与平均修正次数同款守卫，见 ADR-329；0 计入均值——keyStrokeCount 记 0 是落库值本身，
                 # 与总量同款，见 ADR-253；均值在出项时取整 1 位小数。
                 monthly_key_stroke_counts[key].append(
-                    float(self._safe_int(r.get("keyStrokeCount")))
+                    finite_float(self._safe_int(r.get("keyStrokeCount")))
                 )
                 # Phase 127-part1：逐周期平均最慢字耗时——各场 slowestCharTime 原值
                 # 收集（秒，单场最慢字耗时；缺失 / 非法 / 负值由 _safe_time_seconds 钳制为 0.0 计入均值，
@@ -2865,14 +2872,14 @@ class TypingHistoryGateway:
                 # 与平均正确字数同款守卫，见 ADR-257；0 计入均值——longestWrongStreak 记 0 是落库值本身，
                 # 与总量同款，见 ADR-253；均值在出项时取整 1 位小数。
                 monthly_longest_wrong_streaks[key].append(
-                    float(self._safe_int(r.get("longestWrongStreak")))
+                    finite_float(self._safe_int(r.get("longestWrongStreak")))
                 )
                 # Phase 131-part1：逐周期平均最长连对——各场 longestCorrectStreak 原值
                 # 收集（字，单场最长连对；缺失 / 非法 / 负值由 _safe_int 钳制为 0 计入均值，
                 # 与平均正确字数同款守卫，见 ADR-257；0 计入均值——longestCorrectStreak 记 0 是落库值本身，
                 # 与总量同款，见 ADR-253；均值在出项时取整 1 位小数。
                 monthly_longest_correct_streaks[key].append(
-                    float(self._safe_int(r.get("longestCorrectStreak")))
+                    finite_float(self._safe_int(r.get("longestCorrectStreak")))
                 )
                 monthly_sessions[key] += 1
                 monthly_time[key] += self._safe_time_seconds(r.get("time"))
@@ -2889,7 +2896,7 @@ class TypingHistoryGateway:
                 # 均值——wrongNum 记 0 是落库值本身，与平均击键同款，见 ADR-311）；
                 # 均值在出项时取整 1 位小数。
                 monthly_error_counts[key].append(
-                    float(self._safe_int(r.get("wrongNum")))
+                    finite_float(self._safe_int(r.get("wrongNum")))
                 )
                 speed = r.get("speed")
                 if isinstance(speed, (int, float)) and speed >= 0:
@@ -2934,7 +2941,7 @@ class TypingHistoryGateway:
                 # 0.0 计入均值——correctionCount 记 0 是落库值本身，与平均错字
                 # 同款，见 ADR-325）；均值在出项时取整 1 位小数。
                 monthly_correction_counts[key].append(
-                    float(self._safe_int(r.get("correctionCount")))
+                    finite_float(self._safe_int(r.get("correctionCount")))
                 )
                 # Phase 74-part1：逐周期总退格次数——各场 backspaceCount 原值
                 # 相加（int；缺失 / 非法 / 负值不计入，与速度同款守卫）。
@@ -2948,7 +2955,7 @@ class TypingHistoryGateway:
                 # 0.0 计入均值——backspaceCount 记 0 是落库值本身，与平均错字
                 # 同款，见 ADR-325）；均值在出项时取整 1 位小数。
                 monthly_backspace_counts[key].append(
-                    float(self._safe_int(r.get("backspaceCount")))
+                    finite_float(self._safe_int(r.get("backspaceCount")))
                 )
                 # Phase 75-part1：逐周期总标顶次数——各场 biaoDingCount 原值
                 # 相加（int；缺失 / 非法 / 负值不计入，与速度同款守卫）。
@@ -2962,7 +2969,7 @@ class TypingHistoryGateway:
                 # 0.0 计入均值——biaoDingCount 记 0 是落库值本身，与平均错字
                 # 同款，见 ADR-325）；均值在出项时取整 1 位小数。
                 monthly_biao_ding_counts[key].append(
-                    float(self._safe_int(r.get("biaoDingCount")))
+                    finite_float(self._safe_int(r.get("biaoDingCount")))
                 )
                 # Phase 76-part1：逐周期平均码长——各场 codeLength 原值
                 # 收集（键/字，单场击键总数 / 单场字数；缺失 / 非法 / 负值
@@ -3532,17 +3539,11 @@ class TypingHistoryGateway:
 
     @staticmethod
     def _safe_int(value: Any) -> int:
-        try:
-            return max(int(value or 0), 0)
-        except (TypeError, ValueError):
-            return 0
+        return max(finite_int(value or 0, 0), 0)
 
     @staticmethod
     def _safe_float(value: Any) -> float:
-        try:
-            return float(value or 0)
-        except (TypeError, ValueError):
-            return 0.0
+        return finite_float(value or 0, 0.0)
 
     @staticmethod
     def _safe_time_seconds(value: Any) -> float:
@@ -3553,7 +3554,8 @@ class TypingHistoryGateway:
         共用，逐周期原值加总、取整 1 位小数（Phase 52-part1）。
         """
         if isinstance(value, (int, float)) and value >= 0:
-            return float(value)
+            # ADR-660：inf >= 0 为真会毒化总耗时，超大 int 转 float 溢出。
+            return finite_float(value, 0.0)
         return 0.0
 
     @staticmethod

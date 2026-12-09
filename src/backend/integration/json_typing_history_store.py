@@ -8,6 +8,7 @@ from typing import Any
 
 from ..ports.typing_history_store import TypingHistoryStore
 from ..utils.atomic_write import atomic_write_text
+from ..utils.safe_numbers import finite_int
 
 
 class JsonTypingHistoryStore(TypingHistoryStore):
@@ -56,7 +57,4 @@ class JsonTypingHistoryStore(TypingHistoryStore):
 
     @staticmethod
     def _safe_int(value: Any, default: int) -> int:
-        try:
-            return max(int(value or 0), 0)
-        except (TypeError, ValueError):
-            return default
+        return max(finite_int(value or 0, default), 0)

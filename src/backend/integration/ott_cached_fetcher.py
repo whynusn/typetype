@@ -261,7 +261,7 @@ class OttCachedFetcher:
             if max_bytes > 0 and headers is not None:
                 try:
                     declared = int(headers.get("content-length", -1))
-                except (TypeError, ValueError):
+                except (TypeError, ValueError, OverflowError):
                     declared = -1
                 if declared > max_bytes:
                     log_warning(
@@ -340,7 +340,7 @@ class OttCachedFetcher:
             if max_bytes > 0 and headers is not None:
                 try:
                     declared = int(headers.get("content-length", -1))
-                except (TypeError, ValueError):
+                except (TypeError, ValueError, OverflowError):
                     declared = -1
                 if declared > max_bytes:
                     log_warning(

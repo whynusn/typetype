@@ -1,0 +1,80 @@
+"""外部数值转换单点：非有限数一律回退默认值（ADR-660）。
+
+JSON / QML / 远端响应里的数值不可信：Python 的 ``json`` 默认接受
+非标准的 ``NaN`` / ``Infinity`` 常量，合法 JSON 数字 ``1e999`` 也会
+溢出成 ``inf``；QML 侧 JS 数字同样能算出 ``Infinity`` / ``NaN``。
+此前各处 ``_safe_int`` / ``_safe_float`` 只捕 ``(TypeError,
+ValueError)``：``int(inf)`` 抛的是 ``OverflowError``，不在捕获内，
+配置含 ``1e999`` 时启动即崩；``float`` 路径则把 NaN/inf 原样放行，
+毒化后续比较（NaN 比较恒假、钳制失效）、排序、求和，并经
+``json.dumps`` 写回非标准 JSON（其他解析器拒绝），在文件里永久
+驻留。
+
+收敛到本叶子模块，任何层可导入（``ott_sdk`` 零依赖纯核心除外，
+其内部同口径内联，见 ADR-660）：
+
+- ``finite_int`` / ``finite_float``：``None`` / 空串回 default；
+  bool 按既有口径转 1/0（需要排除 bool 的调用方先行排除，与
+  ``ott_sdk.normalize.safe_int`` 的 bool 回 default 口径不同，
+  各自保留）；字符串走 ``int()`` / ``float()`` 解析（``"inf"`` /
+  ``"nan"`` 解析成功但非有限，回 default）；float 非有限回
+  default；超大 int 转 float 溢出回 default。``finite_int`` 不钳制
+  任意精度 int 本身（如弱练习种子上限不钳制的既有语义）。
+- ``is_finite_number``：数值类型（排除 bool）且有限；超大 int
+  转 float 溢出视为非有限，不抛异常。
+"""
+
+from __future__ import annotations
+
+import math
+from typing import Any
+
+__all__ = ["clamp_finite_int", "finite_float", "finite_int", "is_finite_number"]
+
+
+def finite_int(value: Any, default: int = 0) -> int:
+    """外部值转有限 int：非法 / 非有限回 default，不抛异常。"""
+    if value is None or value == "":
+        return default
+    if isinstance(value, float) and not math.isfinite(value):
+        return default
+    try:
+        return int(value)
+    except (TypeError, ValueError, OverflowError):
+        return default
+
+
+def finite_float(value: Any, default: float = 0.0) -> float:
+    """外部值转有限 float：非法 / 非有限回 default，不抛异常。"""
+    if value is None or value == "":
+        return default
+    try:
+        result = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return default
+    return result if math.isfinite(result) else default
+
+
+def clamp_finite_int(value: Any, low: int, high: int, default: int) -> int:
+    """外部值钳制到 [low, high]：±inf 贴最近边界，NaN/非法回 default。
+
+    与 ``min(high, max(low, value))`` 的旧钳制口径一致地保留有限值
+    与无穷的贴边行为，只把 NaN（比较恒假、旧钳制结果随参数顺序
+    漂移）与非法类型收敛到 default。
+    """
+    if isinstance(value, float):
+        if math.isnan(value):
+            return default
+        if math.isinf(value):
+            return high if value > 0 else low
+    return min(high, max(low, finite_int(value, default)))
+
+
+def is_finite_number(value: Any) -> bool:
+    """是否为有限数值（bool 不算；超大 int 溢出 float 视为非有限）。"""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    try:
+        return math.isfinite(float(value))
+    except OverflowError:
+        return False

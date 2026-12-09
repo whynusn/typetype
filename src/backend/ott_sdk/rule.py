@@ -173,7 +173,8 @@ def parse_page_int(value: Any) -> int | None:
         return None
     try:
         return int(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
+        # ADR-660：分页值 1e999 解析为 inf，int(inf) 抛 OverflowError。
         return None
 
 

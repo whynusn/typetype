@@ -52,10 +52,10 @@ from __future__ import annotations
 
 import hashlib
 import json
-import math
 from datetime import datetime
 
 from ...models.entity.char_daily_stat import DailyCharStat
+from ...utils.safe_numbers import is_finite_number
 from .char_daily_report import check_day, check_day_range
 
 DAILY_DETAIL_KIND = "daily-detail"
@@ -79,11 +79,8 @@ def _is_int(value: object) -> bool:
 
 
 def _is_number(value: object) -> bool:
-    return (
-        isinstance(value, (int, float))
-        and not isinstance(value, bool)
-        and math.isfinite(float(value))
-    )
+    # ADR-660：超大 int 的 float() 溢出不再抛 OverflowError。
+    return is_finite_number(value)
 
 
 def daily_detail_to_dict(

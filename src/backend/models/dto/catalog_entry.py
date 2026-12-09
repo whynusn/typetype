@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -28,7 +29,8 @@ def _int(value: Any) -> int:
     if isinstance(value, int):
         return value
     if isinstance(value, float):
-        return int(value)
+        # ADR-660：int(inf/nan) 抛 OverflowError/ValueError，非有限回 0。
+        return int(value) if math.isfinite(value) else 0
     return 0
 
 

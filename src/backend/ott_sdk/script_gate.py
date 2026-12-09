@@ -31,7 +31,7 @@ def classify_script_api_level(min_api_level: Any, client_level: int) -> str | No
         return None
     try:
         required = int(min_api_level)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return "invalid"
     if required > client_level:
         return "too_high"

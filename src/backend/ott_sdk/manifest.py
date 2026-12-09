@@ -398,7 +398,7 @@ def _normalize_endpoints(endpoints: Any) -> list[dict]:
         priority_raw = ep.get("priority", 1)
         try:
             priority = int(priority_raw)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             priority = 1
         result.append(
             {

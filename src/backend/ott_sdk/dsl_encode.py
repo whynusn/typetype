@@ -28,6 +28,7 @@ from __future__ import annotations
 import base64
 import binascii
 import json
+import math
 from typing import Any
 from urllib.parse import quote, unquote
 
@@ -100,15 +101,32 @@ def utf8_decode(value: Any) -> str:
 def json_encode(value: Any) -> str:
     """JSON 编码：ensure_ascii=False，不可序列化值报错。"""
     try:
-        return json.dumps(value, ensure_ascii=False)
+        # ADR-660：NaN/Infinity 不是合法 JSON，编码即报错不产出毒串。
+        return json.dumps(value, ensure_ascii=False, allow_nan=False)
     except (TypeError, ValueError):
         raise DslValueError from None
 
 
+def _reject_non_finite(text: str) -> float:
+    """json parse_float/parse_constant 钩子：非有限数即非法（ADR-660）。
+
+    ``NaN`` / ``Infinity`` 常量与 ``1e999`` 溢出浮点都不是合法
+    JSON 数值，不让它们以毒 float 进入 DSL 求值。
+    """
+    result = float(text)
+    if not math.isfinite(result):
+        raise ValueError(f"non-finite JSON number: {text}")
+    return result
+
+
 def json_decode(value: Any) -> Any:
-    """JSON 解码：非法 JSON 报错。"""
+    """JSON 解码：非法 JSON 报错（含 NaN/Infinity/溢出浮点）。"""
     try:
-        return json.loads(require_str(value))
+        return json.loads(
+            require_str(value),
+            parse_float=_reject_non_finite,
+            parse_constant=_reject_non_finite,
+        )
     except (json.JSONDecodeError, ValueError):
         raise DslValueError from None
 

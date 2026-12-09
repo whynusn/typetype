@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from ..utils.atomic_write import atomic_write_text
+from ..utils.safe_numbers import finite_float, finite_int
 
 
 def _authority_hash(authority: str) -> str:
@@ -127,9 +128,11 @@ class SourceStatusStore:
         """按 authority 更新健康状态（成功清零连续失败，失败累加）。"""
         if not authority:
             return
-        now = float(checked_at if checked_at is not None else time.time())
+        now = finite_float(
+            checked_at if checked_at is not None else time.time(), time.time()
+        )
         current = self.get(authority)
-        failures = int(current.get("consecutive_failures", 0) or 0)
+        failures = finite_int(current.get("consecutive_failures", 0) or 0, 0)
         if state == "ok":
             current.update(
                 {

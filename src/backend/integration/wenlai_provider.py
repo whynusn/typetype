@@ -8,6 +8,7 @@ from ..models.dto.wenlai_dto import (
     WenlaiText,
 )
 from ..ports.wenlai_provider import WenlaiAuthRequiredError, WenlaiServiceError
+from ..utils.safe_numbers import finite_float, finite_int
 
 if TYPE_CHECKING:
     from ..infrastructure.api_client import ApiClient
@@ -81,19 +82,12 @@ class WenlaiProvider:
             value = data.get(key)
             if value is None:
                 continue
-            try:
-                return int(value)
-            except (TypeError, ValueError):
-                return 0
+            return finite_int(value, 0)
         return 0
 
     @staticmethod
     def _safe_float(data: dict[str, Any], key: str) -> float:
-        value = data.get(key)
-        try:
-            return float(value)
-        except (TypeError, ValueError):
-            return 0.0
+        return finite_float(data.get(key), 0.0)
 
     @staticmethod
     def _safe_str(data: dict[str, Any], key: str) -> str:
