@@ -75,10 +75,17 @@ def test_cli_scripts_reconfigure_stdio_utf8() -> None:
 
 
 def test_seccomp_probe_source_is_ascii() -> None:
-    """探测源码经 argv 传递，必须纯 ASCII（非 UTF-8 fs 编码也能编码）。"""
-    from src.backend.integration.ott_script_runner import _SECCOMP_PROBE
+    """探测命令经 argv 传递，必须纯 ASCII（非 UTF-8 fs 编码也能编码）。
 
-    assert _SECCOMP_PROBE.isascii()
+    ADR-652 后探测本体是 runner 内函数、不再经 argv 传源码；argv 只剩
+    脚本路径与 --seccomp-probe / --typetype-worker 标志，标志须纯 ASCII。
+    """
+    from src.backend.integration.ott_script_runner import _seccomp_probe_command
+    from src.backend.integration.worker_command import WORKER_FLAG_PREFIX
+
+    assert WORKER_FLAG_PREFIX.isascii()
+    assert "--seccomp-probe".isascii()
+    assert all(part.isascii() for part in _seccomp_probe_command()[1:])
 
 
 def test_seccomp_probe_failure_is_not_fatal() -> None:

@@ -2,12 +2,44 @@ import os
 import sys
 from dataclasses import dataclass
 
-from PySide6.QtCore import QUrl
-from PySide6.QtQml import QQmlEngine
-from PySide6.QtWidgets import QApplication
 
-from RinUI import RinUIWindow
-from src.backend.config.container import (
+def _dispatch_worker(argv: list[str]) -> int | None:
+    """打包形态的 worker 子进程分发（ADR-652）。
+
+    Nuitka standalone 下 sys.executable 是应用二进制本身，worker 以
+    ``--typetype-worker=<kind>`` 标志自调用；必须在导入 Qt 之前完成
+    分发，worker 只依赖 stdlib、不拉起 GUI。非 worker 调用返回 None
+    走正常启动。标志名与 integration.worker_command 同步。
+    """
+    if len(argv) < 2 or not argv[1].startswith("--typetype-worker="):
+        return None
+    kind = argv[1].split("=", 1)[1]
+    if kind == "regex":
+        from src.backend.integration.regex_worker import main as regex_main
+
+        return regex_main()
+    if kind == "script-runner":
+        from src.backend.integration.ott_script_runner import main as runner_main
+
+        return runner_main([argv[0], *argv[2:]])
+    if kind == "seccomp-probe":
+        from src.backend.integration.ott_script_runner import run_seccomp_probe
+
+        return run_seccomp_probe()
+    return 2
+
+
+if __name__ == "__main__":
+    _worker_exit = _dispatch_worker(sys.argv)
+    if _worker_exit is not None:
+        sys.exit(_worker_exit)
+
+from PySide6.QtCore import QUrl  # noqa: E402  # worker 分发须在导入 Qt 前完成（ADR-652）
+from PySide6.QtQml import QQmlEngine  # noqa: E402  # worker 分发须在导入 Qt 前完成（ADR-652）
+from PySide6.QtWidgets import QApplication  # noqa: E402  # worker 分发须在导入 Qt 前完成（ADR-652）
+
+from RinUI import RinUIWindow  # noqa: E402  # worker 分发须在导入 Qt 前完成（ADR-652）
+from src.backend.config.container import (  # noqa: E402  # worker 分发须在导入 Qt 前完成（ADR-652）
     create_adapters,
     create_gateways,
     create_infra,
@@ -17,16 +49,16 @@ from src.backend.config.container import (
     create_use_cases,
     ensure_app_initialized,
 )
-from src.backend.config.font_setup import (
+from src.backend.config.font_setup import (  # noqa: E402  # worker 分发须在导入 Qt 前完成（ADR-652）
     ensure_utf8_stdio,
     install_rinui_darkdetect_patch,
     setup_app_font,
     setup_quick_controls_style,
 )
-from src.backend.config.runtime_config import RuntimeConfig
-from src.backend.integration.wayland_clipboard_reader import WaylandClipboardReader
-from src.backend.presentation.bridge import Bridge
-from src.backend.utils.logger import (
+from src.backend.config.runtime_config import RuntimeConfig  # noqa: E402  # worker 分发须在导入 Qt 前完成（ADR-652）
+from src.backend.integration.wayland_clipboard_reader import WaylandClipboardReader  # noqa: E402  # worker 分发须在导入 Qt 前完成（ADR-652）
+from src.backend.presentation.bridge import Bridge  # noqa: E402  # worker 分发须在导入 Qt 前完成（ADR-652）
+from src.backend.utils.logger import (  # noqa: E402  # worker 分发须在导入 Qt 前完成（ADR-652）
     install_qt_message_handler,
     is_debug_enabled,
     log_debug,

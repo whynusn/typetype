@@ -27,10 +27,8 @@ from __future__ import annotations
 import json
 import random
 import subprocess
-import sys
 import time
 from datetime import datetime, timezone
-from pathlib import Path
 from typing import Any, Callable
 
 from ..ott_sdk.dsl_collection import (
@@ -106,6 +104,7 @@ from .regex_worker import (
 from .regex_worker import (
     _has_nested_quantifier,
 )
+from .worker_command import worker_command
 
 MAX_VALUE_BYTES = 1_048_576
 MAX_DEPTH = 32
@@ -116,7 +115,6 @@ MAX_STEP_TRANSFER_BYTES = 2 * 1_048_576
 # 子进程执行 + 1s 硬超时。常量与子进程调度统一归本模块（低层），
 # L1 解释器（ott_rule_interpreter）import 复用，避免重复定义。
 REGEX_TIMEOUT_S = 1.0
-REGEX_WORKER_PATH = Path(__file__).with_name("regex_worker.py")
 
 
 def _run_regex(payload: dict) -> dict | None:
@@ -126,7 +124,7 @@ def _run_regex(payload: dict) -> dict | None:
     """
     try:
         proc = subprocess.run(
-            [sys.executable, str(REGEX_WORKER_PATH)],
+            worker_command("regex"),
             input=json.dumps(payload).encode("utf-8"),
             capture_output=True,
             timeout=REGEX_TIMEOUT_S,

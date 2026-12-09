@@ -1062,6 +1062,7 @@ src/qml/typing/TypingLoadErrorBar.qml        # 跟打页载文失败持久错误
 | 打包 workflow | `.github/workflows/build-release.yml` 三任务（Linux / Windows / macOS），Nuitka 数据包含项三任务一致，统一排除 Qt 翻译与 WebEngine |
 | 发版字体 | 只发子集字体 `resources/fonts/*-subset.ttf`（GB2312 + ASCII + 标点，合计约 1.3 MiB）；全量字体保留在仓库内作为子集源，不进包 |
 | 清单清查 | `scripts/packaging_inventory.py`（纯标准库）：展开 workflow 包含项求和、报告缺失项与跨任务漂移、列出 `resources/` 未进包文件 |
+| worker 子进程 | 打包形态 `sys.executable` 是应用二进制，worker（正则/L3 runner/seccomp 探测）经 `integration/worker_command.py` 单点构造命令、main.py 导入 Qt 前按 `--typetype-worker=<kind>` 分发；开发形态仍走脚本路径（ADR-652） |
 | 清单门禁 | `tests/test_packaging_inventory.py`、`tests/test_packaging_fonts.py`：发版字体只能是子集、未进包文件只能是两份全量子集源、代码 / QML / workflow 不得引用全量字体文件名 |
 
 注意：子集文件虽然后缀是 `.ttf`，实际是 WOFF2 容器，Qt 实测可加载，

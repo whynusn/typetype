@@ -368,26 +368,61 @@ _ARCH_CONSTANTS = {
     "aarch64": _AUDIT_ARCH_AARCH64,
 }
 
-# 探测子进程源码：设置 no_new_privs 后安装一个 allow-everything 平凡过滤器，
-# 成功打印 sentinel。自包含（不 import runner），供 subprocess.run(-c) 执行。
-_SECCOMP_PROBE = r"""import ctypes, sys
-libc = ctypes.CDLL(None, use_errno=True)
-libc.prctl.restype = ctypes.c_int
-libc.prctl.argtypes = [ctypes.c_int, ctypes.c_ulong, ctypes.c_void_p, ctypes.c_ulong, ctypes.c_ulong]
-class SockFilter(ctypes.Structure):
-    _fields_ = [('code', ctypes.c_uint16), ('jt', ctypes.c_uint8), ('jf', ctypes.c_uint8), ('k', ctypes.c_uint32)]
-class SockFprog(ctypes.Structure):
-    _fields_ = [('len', ctypes.c_uint16), ('filter', ctypes.POINTER(SockFilter))]
-allow = SockFilter(0x06, 0, 0, 0x7fff0000)  # BPF_RET | BPF_K, SECCOMP_RET_ALLOW
-prog = SockFprog(1, ctypes.pointer(allow))
-# PR_SET_NO_NEW_PRIVS=38 (required before installing filter w/o CAP_SYS_ADMIN)
-if libc.prctl(38, 1, 0, 0, 0) != 0:
-    sys.exit(1)
-# PR_SET_SECCOMP=22, SECCOMP_MODE_FILTER=2
-ok = libc.prctl(22, 2, ctypes.cast(ctypes.pointer(prog), ctypes.c_void_p), 0, 0) == 0
-print('SECKPROBE:OK' if ok else 'SECKPROBE:FAIL')
-sys.exit(0 if ok else 1)
-"""
+
+def run_seccomp_probe() -> int:
+    """seccomp 探测本体（只在独立子进程中运行）：设置 no_new_privs 后
+    安装一个 allow-everything 平凡过滤器，成功打印 sentinel。
+
+    开发形态经 ``ott_script_runner.py --seccomp-probe``、打包形态经
+    main.py 的 ``--typetype-worker=seccomp-probe`` 分发进入（ADR-652：
+    打包后 sys.executable 是应用二进制，``-c`` 源码形态会拉起 GUI）。
+    绝不在宿主进程调用——过滤器装上即不可卸。
+    """
+    import ctypes
+
+    libc = ctypes.CDLL(None, use_errno=True)
+    libc.prctl.restype = ctypes.c_int
+    libc.prctl.argtypes = [
+        ctypes.c_int,
+        ctypes.c_ulong,
+        ctypes.c_void_p,
+        ctypes.c_ulong,
+        ctypes.c_ulong,
+    ]
+
+    class SockFilter(ctypes.Structure):
+        _fields_ = [
+            ("code", ctypes.c_uint16),
+            ("jt", ctypes.c_uint8),
+            ("jf", ctypes.c_uint8),
+            ("k", ctypes.c_uint32),
+        ]
+
+    class SockFprog(ctypes.Structure):
+        _fields_ = [("len", ctypes.c_uint16), ("filter", ctypes.POINTER(SockFilter))]
+
+    # BPF_RET | BPF_K, SECCOMP_RET_ALLOW
+    allow = SockFilter(0x06, 0, 0, 0x7FFF0000)
+    prog = SockFprog(1, ctypes.pointer(allow))
+    # PR_SET_NO_NEW_PRIVS=38 (required before installing filter w/o CAP_SYS_ADMIN)
+    if libc.prctl(38, 1, 0, 0, 0) != 0:
+        return 1
+    # PR_SET_SECCOMP=22, SECCOMP_MODE_FILTER=2
+    ok = (
+        libc.prctl(22, 2, ctypes.cast(ctypes.pointer(prog), ctypes.c_void_p), 0, 0) == 0
+    )
+    print("SECKPROBE:OK" if ok else "SECKPROBE:FAIL")
+    return 0 if ok else 1
+
+
+def _seccomp_probe_command() -> list[str]:
+    """探测子进程命令（ADR-652）：打包形态走 main.py 标志分发，开发
+    形态走本脚本文件。标志名与 worker_command.WORKER_FLAG_PREFIX 同步
+    （runner 独立运行、不 import 包内模块，故自带一份）。"""
+    if "__compiled__" in globals() or getattr(sys, "frozen", False):
+        return [sys.executable, "--typetype-worker=seccomp-probe"]
+    return [sys.executable, os.path.abspath(__file__), "--seccomp-probe"]
+
 
 _seccomp_available_cache: bool | None = None
 
@@ -407,7 +442,7 @@ def seccomp_available() -> bool:
         return False
     try:
         proc = subprocess.run(
-            [sys.executable, "-c", _SECCOMP_PROBE],
+            _seccomp_probe_command(),
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -1090,6 +1125,9 @@ def main(argv: list[str]) -> int:
             stream.reconfigure(encoding="utf-8")
         except (AttributeError, ValueError):
             pass
+
+    if len(argv) >= 2 and argv[1] == "--seccomp-probe":
+        return run_seccomp_probe()
 
     if len(argv) < 2:
         print("用法: python ott_script_runner.py <script_path>", file=sys.stderr)

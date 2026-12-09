@@ -92,16 +92,15 @@ def test_a4_probe_spawn_failure_returns_false(monkeypatch, exc: BaseException) -
 
 
 def test_a5_probe_invokes_subprocess_with_exact_args(monkeypatch) -> None:
-    """探测调用参数精确：解释器 + -c + 探测源码，2 秒超时、捕获输出。"""
+    """探测调用参数精确：worker 命令单点构造，2 秒超时、捕获输出。"""
     proc = types.SimpleNamespace(returncode=0, stdout="SECKPROBE:OK\n")
     run = MagicMock(return_value=proc)
     monkeypatch.setattr("subprocess.run", run)
     assert runner.seccomp_available() is True
     run.assert_called_once()
     args, kwargs = run.call_args
+    assert args[0] == runner._seccomp_probe_command()
     assert args[0][0] == sys.executable
-    assert args[0][1] == "-c"
-    assert args[0][2] == runner._SECCOMP_PROBE
     assert kwargs == {
         "capture_output": True,
         "text": True,

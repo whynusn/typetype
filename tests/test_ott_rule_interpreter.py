@@ -650,15 +650,14 @@ class TestRegexWorkerProtocol:
 
     def test_worker_runs_subprocess(self) -> None:
         import subprocess
-        import sys
 
-        from src.backend.integration.ott_dsl import REGEX_WORKER_PATH
+        from src.backend.integration.worker_command import worker_command
 
         payload = json.dumps(
             {"pattern": "<h1>(?P<title>.*?)</h1>", "text": "<h1>Hi</h1>"}
         ).encode()
         proc = subprocess.run(
-            [sys.executable, str(REGEX_WORKER_PATH)],
+            worker_command("regex"),
             input=payload,
             capture_output=True,
             timeout=5,
@@ -670,13 +669,12 @@ class TestRegexWorkerProtocol:
 
     def test_worker_rejects_nested_quantifier(self) -> None:
         import subprocess
-        import sys
 
-        from src.backend.integration.ott_dsl import REGEX_WORKER_PATH
+        from src.backend.integration.worker_command import worker_command
 
         payload = json.dumps({"pattern": "(a+)+", "text": "aaa"}).encode()
         proc = subprocess.run(
-            [sys.executable, str(REGEX_WORKER_PATH)],
+            worker_command("regex"),
             input=payload,
             capture_output=True,
             timeout=5,

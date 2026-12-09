@@ -668,6 +668,7 @@
 | 649 | [非 UTF-8 locale 编码面收口——CLI stdio、seccomp 探测、显式 encoding](./649-locale-encoding-closure.md) | 2026-12-09 | accepted |
 | 650 | [Windows 文件系统面收口——行尾口径、msvcrt 文件锁、symlink 守卫、文件名长度](./650-windows-fs-closure.md) | 2026-12-09 | accepted |
 | 651 | [Linux 路径面收口——尊重 XDG_CONFIG_HOME / XDG_DATA_HOME](./651-xdg-paths-closure.md) | 2026-12-09 | accepted |
+| 652 | [打包面收口——worker 子进程标志分发（Nuitka 下不再拉起 GUI）](./652-packaged-worker-dispatch-closure.md) | 2026-12-09 | accepted |
 
 ---
 

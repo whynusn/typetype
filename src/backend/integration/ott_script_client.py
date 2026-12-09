@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING, Any
 import httpx
 
 from ..ott_sdk.cache_expiry import is_cache_expired
+from .worker_command import worker_command
 from ..ott_sdk.script_download import ScriptTooLargeError as _ScriptTooLargeError
 from ..ott_sdk.script_download import accumulate_script_text, script_cache_key
 from ..ott_sdk.script_download import checksum_matches as _checksum_matches
@@ -415,7 +416,6 @@ class ScriptSandbox:
         网络白名单：network_allowlist 经同一 stdin JSON 传给 runner，
         runner 在沙箱内 deny-by-default 强制。
         """
-        runner_path = Path(__file__).parent / "ott_script_runner.py"
         read_fds: list[int] = []
         created_fds: list[int] = []
         # stdin JSON 恒构造（即使无 secrets/allowlist），runner 非 TTY 时读取
@@ -453,7 +453,7 @@ class ScriptSandbox:
 
         try:
             proc = subprocess.Popen(
-                [sys.executable, str(runner_path), str(script_path)],
+                worker_command("script-runner", str(script_path)),
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
