@@ -7,6 +7,7 @@ import platform
 from pathlib import Path
 
 from ..utils.atomic_write import atomic_copy_file
+from ..utils.file_read import read_text_limited
 from ..utils.packaging import resource_path
 
 APP_NAME = "TypeType"
@@ -228,7 +229,8 @@ def load_common_chars() -> list[str]:
     """加载高频五百中文汉字，用于启动时预热 char_stats 缓存。"""
     try:
         path = resource_path("resources", "texts", "前五百.txt")
-        text = path.read_text(encoding="gbk")
+        # ADR-664：内置资源亦有界读（正常仅数 KB）。
+        text = read_text_limited(path, 1024 * 1024, encoding="gbk")
         return list(dict.fromkeys(c for c in text if "一" <= c <= "鿿"))
     except Exception:
         return []

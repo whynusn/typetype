@@ -3,6 +3,7 @@ from pathlib import Path
 from PySide6.QtCore import QFile, QIODevice
 
 from ..ports.local_text_loader import LocalTextLoader
+from ..utils.file_read import MAX_LOCAL_TEXT_BYTES
 from ..utils.packaging import resource_path
 
 
@@ -18,7 +19,19 @@ class QtLocalTextLoader(LocalTextLoader):
             return None
 
         try:
-            data = bytes(text_file.readAll().data())
+            # ADR-664：分块读 + 上限，超限按无法读取处理
+            # （本地长文超限走分段会话，不在此全量物化）。
+            chunks: list[bytes] = []
+            total = 0
+            while not text_file.atEnd():
+                chunk = bytes(text_file.read(64 * 1024).data())
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > MAX_LOCAL_TEXT_BYTES:
+                    return None
+                chunks.append(chunk)
+            data = b"".join(chunks)
             try:
                 return data.decode("utf-8")
             except UnicodeDecodeError:

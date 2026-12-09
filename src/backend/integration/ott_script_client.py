@@ -40,6 +40,7 @@ from ..ott_sdk.script_output import (
 )
 from ..ott_sdk.script_safety import validate_script_source
 from ..utils.atomic_write import atomic_write_text
+from ..utils.file_read import read_text_limited
 from ..utils.logger import log_warning
 from .ott_normalization import (
     _script_authority,
@@ -216,7 +217,9 @@ class ScriptCache:
         try:
             if not path.exists():
                 return None
-            source = path.read_text(encoding="utf-8")
+            # ADR-664：缓存与下载同上限，超限缓存按无缓存处理
+            # （此前超限源会被 runner 截断执行）。
+            source = read_text_limited(path, SCRIPT_MAX_BYTES)
             if expected_checksum and not _checksum_matches(source, expected_checksum):
                 log_warning("[ScriptCache] 回退缓存 checksum 不匹配")
                 return None

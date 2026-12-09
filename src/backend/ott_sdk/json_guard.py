@@ -18,9 +18,16 @@ import json
 import re
 from typing import Any
 
-__all__ = ["MAX_JSON_DEPTH", "bounded_json_loads", "json_depth_exceeds"]
+__all__ = [
+    "MAX_JSON_BYTES",
+    "MAX_JSON_DEPTH",
+    "bounded_json_loads",
+    "json_depth_exceeds",
+]
 
 MAX_JSON_DEPTH = 256
+# ADR-664：与 utils.file_read.MAX_LOCAL_JSON_BYTES 同值内联。
+MAX_JSON_BYTES = 64 * 1024 * 1024
 
 _TOKEN_RE = re.compile(r'"(?:\\[\s\S]|[^"\\])*"|[\[\]{}]')
 
@@ -83,6 +90,9 @@ def json_depth_exceeds(text: str, limit: int = MAX_JSON_DEPTH) -> bool:
 
 def bounded_json_loads(text: str | bytes | bytearray, **kwargs: Any) -> Any:
     """深度有界的 ``json.loads``：超限抛 ``JSONDecodeError``。"""
+    if isinstance(text, (str, bytes, bytearray)) and len(text) > MAX_JSON_BYTES:
+        # ADR-664：体量上限，与 utils.safe_json 同口径。
+        raise json.JSONDecodeError(f"JSON exceeds {MAX_JSON_BYTES} bytes", "", 0)
     if isinstance(text, (bytes, bytearray)):
         raw = bytes(text)
         encoding = json.detect_encoding(raw)

@@ -38,8 +38,15 @@ import json
 import re
 from typing import Any
 
+from .file_read import (
+    MAX_LOCAL_JSON_BYTES,
+    FileTooLargeError,
+    read_stream_limited,
+)
+
 __all__ = [
     "MAX_JSON_DEPTH",
+    "MAX_LOCAL_JSON_BYTES",
     "bounded_json_load",
     "bounded_json_loads",
     "json_depth_exceeds",
@@ -108,6 +115,11 @@ def json_depth_exceeds(text: str, limit: int = MAX_JSON_DEPTH) -> bool:
 
 def bounded_json_loads(text: str | bytes | bytearray, **kwargs: Any) -> Any:
     """深度有界的 ``json.loads``：超限抛 ``JSONDecodeError``。"""
+    if isinstance(text, (str, bytes, bytearray)) and len(text) > MAX_LOCAL_JSON_BYTES:
+        # ADR-664：体量上限。输入虽已在内存，超限 JSON 的解析
+        # 结果放大数倍；本地文件面由 file_read 先行拦截，此处
+        # 兜住一切已物化输入（导入 / 缓存 / 远端同口径）。
+        raise json.JSONDecodeError(f"JSON exceeds {MAX_LOCAL_JSON_BYTES} bytes", "", 0)
     if isinstance(text, (bytes, bytearray)):
         raw = bytes(text)
         encoding = json.detect_encoding(raw)
@@ -158,5 +170,15 @@ def bounded_json_loads(text: str | bytes | bytearray, **kwargs: Any) -> Any:
 
 
 def bounded_json_load(fp: Any, **kwargs: Any) -> Any:
-    """深度有界的 ``json.load``：读全文后走 ``bounded_json_loads``。"""
-    return bounded_json_loads(fp.read(), **kwargs)
+    """深度有界的 ``json.load``：有界读全文后走 loads（ADR-664）。
+
+    全部 JSON store（配置 / 历史 / 状态 / 快照 / 缓存）经此
+    单点，本地文件不再无上限全量读；超限转 ``JSONDecodeError``
+    使既有损坏文件处理原样吸收。"""
+    try:
+        raw = read_stream_limited(fp, MAX_LOCAL_JSON_BYTES)
+    except FileTooLargeError:
+        raise json.JSONDecodeError(
+            f"JSON exceeds {MAX_LOCAL_JSON_BYTES} bytes", "", 0
+        ) from None
+    return bounded_json_loads(raw, **kwargs)

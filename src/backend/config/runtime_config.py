@@ -29,6 +29,7 @@ from ..utils.atomic_write import (
     stage_bytes,
 )
 from ..utils.logger import log_error, log_info
+from ..utils.file_read import MAX_LOCAL_JSON_BYTES, read_text_limited
 from ..utils.safe_json import bounded_json_load, bounded_json_loads
 from ..utils.safe_numbers import clamp_finite_int, finite_float, finite_int
 from .app_paths import (
@@ -671,7 +672,9 @@ class RuntimeConfig:
             font_cfg_path = user_config_dir() / "font_config.json"
             if not font_cfg_path.exists():
                 return
-            font_cfg = bounded_json_loads(font_cfg_path.read_text(encoding="utf-8"))
+            font_cfg = bounded_json_loads(
+                read_text_limited(font_cfg_path, MAX_LOCAL_JSON_BYTES)
+            )
         except (OSError, json.JSONDecodeError):
             return
         reader_font_path = font_cfg.get("reader_font_path")
@@ -825,7 +828,7 @@ class RuntimeConfig:
         concurrent write conflicts.
         """
         try:
-            data = bounded_json_loads(target.read_text(encoding="utf-8"))
+            data = bounded_json_loads(read_text_limited(target, MAX_LOCAL_JSON_BYTES))
         except (json.JSONDecodeError, OSError):
             log_error(f"[RuntimeConfig] 配置文件损坏，重新生成: {target}")
             data = cls._fresh_with_builtin()._to_dict()
@@ -1527,7 +1530,7 @@ class RuntimeConfig:
         path = Path(self._config_path) if self._config_path else None
         if path and path.exists():
             try:
-                data = bounded_json_loads(path.read_text(encoding="utf-8"))
+                data = bounded_json_loads(read_text_limited(path, MAX_LOCAL_JSON_BYTES))
             except (json.JSONDecodeError, OSError):
                 # 损坏（含深嵌套，ADR-661）时保留现值，不让刷新打崩调用方
                 log_error(f"[RuntimeConfig] 配置文件损坏，保留当前配置: {path}")

@@ -12,7 +12,12 @@ import httpx
 from ..config.runtime_config import OttConfig
 from ..ott_sdk.cache_expiry import is_cache_expired
 from ..utils.atomic_write import atomic_write_text
-from ..utils.http_body import ResponseTooLargeError, fetch_limited
+from ..utils.file_read import read_text_limited, read_text_prefix
+from ..utils.http_body import (
+    DEFAULT_MAX_RESPONSE_BYTES,
+    ResponseTooLargeError,
+    fetch_limited,
+)
 from ..utils.safe_json import bounded_json_load, bounded_json_loads
 from ..utils.logger import log_info, log_warning
 from .ott_normalization import (
@@ -347,10 +352,10 @@ class OttCachedFetcher:
             path = local_path_from_file_uri(url)
             if not path.exists():
                 return None
-            # 先查文件大小，超限不解析（避免大文件先读入内存）
-            if max_bytes > 0 and path.stat().st_size > max_bytes:
-                return None
-            data = bounded_json_loads(path.read_text(encoding="utf-8"))
+            # ADR-664：与远程同口径——未给上限回落 16 MiB，
+            # file:// 不再是无上限后门；有界读边读边停。
+            limit = max_bytes if max_bytes > 0 else DEFAULT_MAX_RESPONSE_BYTES
+            data = bounded_json_loads(read_text_limited(path, limit))
         except (OSError, ValueError, TypeError):
             return None
         return data if isinstance(data, dict) else None
@@ -361,9 +366,9 @@ class OttCachedFetcher:
             path = local_path_from_file_uri(url)
             if not path.exists():
                 return None
-            text = path.read_text(encoding="utf-8")
-            if max_bytes > 0 and len(text) > max_bytes:
-                text = text[:max_bytes]
+            # ADR-664：截断语义保留，但增量解码读够即停，
+            # 不再先全量读再切片；未给上限同样封顶。
+            text = read_text_prefix(path, max_bytes)
         except (OSError, ValueError):
             return None
         return text

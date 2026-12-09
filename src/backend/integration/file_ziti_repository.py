@@ -3,6 +3,7 @@ from pathlib import Path
 from ..models.dto.ziti import ZitiScheme, ZitiSchemeData
 from ..ports.ziti_repository import ZitiRepository
 from ..utils.atomic_write import atomic_copy_file
+from ..utils.file_read import MAX_LOCAL_TEXT_BYTES, read_bytes_limited
 
 
 class FileZitiRepository(ZitiRepository):
@@ -14,7 +15,12 @@ class FileZitiRepository(ZitiRepository):
     def list_schemes(self) -> list[ZitiScheme]:
         schemes: list[ZitiScheme] = []
         for path in self._scheme_paths():
-            hints = self._parse_hints(self._read_text(path))
+            try:
+                hints = self._parse_hints(self._read_text(path))
+            except (OSError, UnicodeDecodeError):
+                # ADR-664：单个超限 / 不可读方案跳过，不拖死列表
+                # （与练单器 list_trainers 同口径）。
+                continue
             schemes.append(ZitiScheme(name=path.stem, entry_count=len(hints)))
         return schemes
 
@@ -67,7 +73,7 @@ class FileZitiRepository(ZitiRepository):
         return None
 
     def _read_text(self, path: Path) -> str:
-        content = path.read_bytes()
+        content = read_bytes_limited(path, MAX_LOCAL_TEXT_BYTES)
         try:
             return content.decode("utf-8-sig")
         except UnicodeDecodeError:

@@ -9,6 +9,12 @@ from typing import Any
 from ..models.dto.local_article import LocalArticleCatalogItem
 from ..ports.local_article_repository import LocalArticleRepository
 from ..utils.atomic_write import atomic_write_text
+from ..utils.file_read import (
+    MAX_LOCAL_JSON_BYTES,
+    MAX_LOCAL_TEXT_BYTES,
+    FileTooLargeError,
+    read_text_limited,
+)
 from ..utils.safe_json import bounded_json_loads
 
 
@@ -133,7 +139,16 @@ class FileLocalArticleRepository(LocalArticleRepository):
         return str(path.resolve())
 
     def _read_article(self, path: Path) -> str:
-        return "".join(self._iter_decoded_chunks(path))
+        # ADR-664：全文物化有界（预览缓存最多 50 份全文）；
+        # 超限长文走 load_article_segment 分段读，不在此 OOM。
+        parts: list[str] = []
+        total = 0
+        for chunk in self._iter_decoded_chunks(path):
+            total += len(chunk)
+            if total > MAX_LOCAL_TEXT_BYTES:
+                raise FileTooLargeError(MAX_LOCAL_TEXT_BYTES, total)
+            parts.append(chunk)
+        return "".join(parts)
 
     def _count_article_chars(self, path: Path) -> int:
         return sum(len(chunk) for chunk in self._iter_decoded_chunks(path))
@@ -222,7 +237,9 @@ class FileLocalArticleRepository(LocalArticleRepository):
         if not self._progress_file.exists():
             return {}
         try:
-            data = bounded_json_loads(self._progress_file.read_text(encoding="utf-8"))
+            data = bounded_json_loads(
+                read_text_limited(self._progress_file, MAX_LOCAL_JSON_BYTES)
+            )
         except (OSError, json.JSONDecodeError):
             return {}
         if isinstance(data, dict):

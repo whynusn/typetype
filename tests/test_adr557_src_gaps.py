@@ -109,7 +109,7 @@ def test_load_text_relative_project_root_file(tmp_path, monkeypatch) -> None:
 
 
 class _FailingReadQFile:
-    """readAll 抛 IOError 的 QFile 替身：记录 close 是否被调用。"""
+    """read(n) 抛 IOError 的 QFile 替身：记录 close 是否被调用。"""
 
     created: list["_FailingReadQFile"] = []
 
@@ -121,7 +121,10 @@ class _FailingReadQFile:
     def open(self, mode) -> bool:  # noqa: ANN001 - 替身签名与 QFile 对齐
         return True
 
-    def readAll(self):  # noqa: ANN202 - 替身：直接抛错
+    def atEnd(self) -> bool:  # noqa: N802 - 与 QFile API 同名
+        return False
+
+    def read(self, size):  # noqa: ANN202 - 替身：直接抛错（ADR-664 分块读）
         raise OSError("read failed")
 
     def close(self) -> None:

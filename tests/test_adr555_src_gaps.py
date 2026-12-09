@@ -418,19 +418,20 @@ def test_load_common_chars_happy_path() -> None:
 
 
 def test_load_common_chars_filters_non_cjk(monkeypatch) -> None:
-    def _mixed(self, *args, **kwargs):
+    def _mixed(*args, **kwargs):
         return "a一b的c"
 
-    monkeypatch.setattr(Path, "read_text", _mixed)
+    # ADR-664：有界读单点替身（旧 Path.read_text 形态已退役）
+    monkeypatch.setattr(app_paths, "read_text_limited", _mixed)
 
     assert app_paths.load_common_chars() == ["一", "的"]
 
 
 def test_load_common_chars_read_error_returns_empty(monkeypatch) -> None:
-    def _boom(self, *args, **kwargs):
+    def _boom(*args, **kwargs):
         raise OSError("boom")
 
-    monkeypatch.setattr(Path, "read_text", _boom)
+    monkeypatch.setattr(app_paths, "read_text_limited", _boom)
 
     assert app_paths.load_common_chars() == []
 

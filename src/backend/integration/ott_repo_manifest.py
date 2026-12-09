@@ -26,6 +26,7 @@ import httpx
 
 from ..config.runtime_config import RuntimeConfig, SourceRepoEntry
 from ..utils.atomic_write import atomic_write_text
+from ..utils.file_read import read_text_limited
 from ..utils.http_body import fetch_limited
 from ..utils.safe_json import bounded_json_load, bounded_json_loads
 from ..utils.logger import log_info, log_warning
@@ -377,7 +378,7 @@ class RepoManifestCache:
             if path.stat().st_size > _MANIFEST_MAX_BYTES:
                 log_warning(f"[RepoManifest] 本地 manifest 超限: {redact_url(url)}")
                 return None
-            data = bounded_json_loads(path.read_text(encoding="utf-8"))
+            data = bounded_json_loads(read_text_limited(path, _MANIFEST_MAX_BYTES))
         except (OSError, ValueError, TypeError) as e:
             log_warning(f"[RepoManifest] 本地文件读取失败: {redact_url(url)} — {e}")
             return None

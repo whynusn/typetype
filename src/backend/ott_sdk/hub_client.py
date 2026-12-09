@@ -61,6 +61,7 @@ from .trust import TrustDecision, decide_manifest_trust
 FetchJson = Callable[[str], dict | None]
 FetchText = Callable[[str], str | None]
 
+_LOCAL_MANIFEST_MAX_BYTES = 8 * 1024 * 1024  # ADR-664
 _SERVICE_PAGE_LIMIT = 200
 _SERVICE_MAX_PAGES = 20
 
@@ -342,7 +343,15 @@ def _load_raw_manifest(repo_url: str, fetch_json: FetchJson) -> dict | None:
     if repo_url.startswith("file://"):
         try:
             path: Path = local_path_from_file_uri(repo_url)
-            data = bounded_json_loads(path.read_text(encoding="utf-8"))
+            # ADR-664：file:// manifest 与远程同上限（8 MiB，
+            # 与 ott_repo_manifest._MANIFEST_MAX_BYTES 同值内联；
+            # ott_sdk 零依赖不能导入 utils.file_read）。只读
+            # 上限+1 字节，超限按订阅失败吸收。
+            with path.open("rb") as f:
+                raw = f.read(_LOCAL_MANIFEST_MAX_BYTES + 1)
+            if len(raw) > _LOCAL_MANIFEST_MAX_BYTES:
+                return None
+            data = bounded_json_loads(raw)
         except (OSError, ValueError):
             return None
         return data if isinstance(data, dict) else None

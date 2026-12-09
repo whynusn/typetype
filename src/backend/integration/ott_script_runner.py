@@ -1142,7 +1142,9 @@ def main(argv: list[str]) -> int:
     secrets: dict[str, int] = {}
     allowlist: list[str] = []
     if not sys.stdin.isatty():
-        secrets, allowlist = _parse_runner_config(sys.stdin.read())
+        # ADR-664：配置载荷封顶 1 MiB；截断 JSON 解析失败走
+        # 空 secrets/allowlist（deny-by-default），不放行。
+        secrets, allowlist = _parse_runner_config(sys.stdin.read(1024 * 1024 + 1))
 
     try:
         # 1) 沙箱能力探测：需 fork 子进程（RLIMIT_NPROC=0 前），结果缓存

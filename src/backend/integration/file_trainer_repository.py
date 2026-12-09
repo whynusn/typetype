@@ -6,6 +6,12 @@ from typing import Any
 from ..models.dto.trainer import TrainerCatalogItem, TrainerLexicon
 from ..ports.trainer_repository import TrainerRepository
 from ..utils.atomic_write import atomic_write_text
+from ..utils.file_read import (
+    MAX_LOCAL_JSON_BYTES,
+    MAX_LOCAL_TEXT_BYTES,
+    read_bytes_limited,
+    read_text_limited,
+)
 from ..utils.safe_json import bounded_json_loads
 
 
@@ -94,7 +100,8 @@ class FileTrainerRepository(TrainerRepository):
         return None
 
     def _read_text(self, path: Path) -> str:
-        content = path.read_bytes()
+        # ADR-664：目录列表逐个全量读，单个大文件即可拖死列表。
+        content = read_bytes_limited(path, MAX_LOCAL_TEXT_BYTES)
         try:
             return content.decode("utf-8-sig")
         except UnicodeDecodeError:
@@ -127,7 +134,9 @@ class FileTrainerRepository(TrainerRepository):
         if not self._progress_file.exists():
             return {}
         try:
-            data = bounded_json_loads(self._progress_file.read_text(encoding="utf-8"))
+            data = bounded_json_loads(
+                read_text_limited(self._progress_file, MAX_LOCAL_JSON_BYTES)
+            )
         except (OSError, json.JSONDecodeError):
             return {}
         if isinstance(data, dict):

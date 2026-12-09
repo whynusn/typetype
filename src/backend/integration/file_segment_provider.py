@@ -10,9 +10,11 @@ from charset_normalizer import from_path
 
 from ..config.app_paths import user_indexes_dir
 from ..utils.atomic_write import atomic_write_text
+from ..utils.file_read import MAX_LOCAL_JSON_BYTES, read_text_limited
 from ..utils.safe_json import bounded_json_loads
 
 _INDEX_INTERVAL = 10_000  # 每 10000 个字符记录一个索引点
+_SMALL_FILE_MAX_CHARS = 8_000_000  # ADR-664：全量物化封顶
 # ADR-604：索引缓存格式版本（v1 无 version 键，存的是估计式索引）
 # ADR-605：升至 v3——v2 存的首块 BOM 文件索引点偏小 bom_len 字节
 # （_build_index 首块跨度起点漏补 BOM，见 ADR-605）；旧版一律拒载重建。
@@ -66,7 +68,10 @@ class FileSegmentProvider:
             return
         self._detect_encoding()
         total = self.get_total_chars()
-        if total < self._small_file_threshold:
+        # ADR-664：阈值来自配置且无上界钳制，配置写成天文数字
+        # 时小文件全量读即 OOM；全量物化封顶 800 万字符，
+        # 以上一律走稀疏索引分段读（功能不变）。
+        if total < min(self._small_file_threshold, _SMALL_FILE_MAX_CHARS):
             self._text = self._read_all()
         else:
             self._build_index()
@@ -90,8 +95,10 @@ class FileSegmentProvider:
         return total
 
     def _read_all(self) -> str:
+        # 调用方已保证字符数 < _SMALL_FILE_MAX_CHARS（ADR-664）。
         encoding = self._detect_encoding()
-        return self._path.read_text(encoding=encoding)
+        with self._path.open("r", encoding=encoding) as f:
+            return "".join(iter(lambda: f.read(64 * 1024), ""))
 
     def _build_index(self) -> None:
         """扫描全文件，建立稀疏字符索引。
@@ -241,7 +248,9 @@ class FileSegmentProvider:
         if not index_path.exists():
             return False
         try:
-            data = bounded_json_loads(index_path.read_text(encoding="utf-8"))
+            data = bounded_json_loads(
+                read_text_limited(index_path, MAX_LOCAL_JSON_BYTES)
+            )
         except (OSError, json.JSONDecodeError):
             return False
         # ADR-604：旧格式缓存（无 version，存的是估计式索引）一律拒载重建；

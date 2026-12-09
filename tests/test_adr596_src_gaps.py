@@ -41,9 +41,9 @@ def _main_with_stdin(monkeypatch, capsys, payload: str) -> tuple[int, dict]:
 
 
 class _FailingStdin:
-    """read() 恒抛 OSError 的 stdin 替身。"""
+    """read(n) 恒抛 OSError 的 stdin 替身（ADR-664 有界读）。"""
 
-    def read(self) -> str:
+    def read(self, size=-1) -> str:
         raise OSError("boom")
 
 
