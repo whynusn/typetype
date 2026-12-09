@@ -32,6 +32,12 @@ from urllib.parse import urlparse
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
+# 让脚本能从项目根导入 src 包（原子写单点，ADR-658）
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+from src.backend.utils.atomic_write import atomic_write_text  # noqa: E402
+
 
 def _normalize_sha256(value: str) -> str:
     """规范化并校验 SHA-256，返回小写裸 hex。"""
@@ -174,9 +180,9 @@ def main() -> None:
 
     out_path = Path(out)
     try:
-        out_path.write_text(
+        atomic_write_text(
+            out_path,
             json.dumps(manifest, ensure_ascii=False, indent=2) + "\n",
-            encoding="utf-8",
         )
     except OSError as e:
         print(f"错误：写入失败 {out_path} — {e}", file=sys.stderr)

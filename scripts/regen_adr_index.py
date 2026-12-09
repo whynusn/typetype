@@ -28,6 +28,11 @@ if "--repo" in sys.argv:
 
 DECISIONS = REPO / "docs" / "decisions"
 README = DECISIONS / "README.md"
+# 原子写单点（ADR-658）：按脚本自身位置找仓根导入，不受 --repo 影响
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from src.backend.utils.atomic_write import atomic_write_text  # noqa: E402
+
 # 项目按 CST（Asia/Shanghai，UTC+8）记日期；本机系统时区是 UTC，date.today()
 # 在 00:00–08:00 CST 会晚一天，故显式取 UTC+8 日期。
 TODAY = datetime.now(timezone(timedelta(hours=8))).date().isoformat()
@@ -154,7 +159,7 @@ def main():
             text,
             count=1,
         )
-        README.write_text(text, encoding="utf-8")
+        atomic_write_text(README, text)
         print(f"rewrote {README} (+{len(new_table) - len(old_table)} rows)")
         # verify by re-reading
         lines2, s2, e2 = current_rows()

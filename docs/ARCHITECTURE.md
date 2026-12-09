@@ -103,7 +103,7 @@ src/backend/
 │   ├── bridge.py          # QML 门面
 │   └── adapters/          # adapter
 ├── security/              # 加密 + 安全存储
-├── utils/                 # 日志 + 打包判定/资源根单点（packaging.is_compiled / resource_path，ADR-654/655）+ 持久化原子写单点（atomic_write，ADR-656）+ 打字文本 NFC 规范化单点（text_normalize，ADR-657）
+├── utils/                 # 日志 + 打包判定/资源根单点（packaging.is_compiled / resource_path，ADR-654/655）+ 持久化原子写单点（atomic_write，ADR-656/658，src + scripts 共用）+ 打字文本 NFC 规范化单点（text_normalize，ADR-657）
 └── workers/               # 后台 worker
 ```
 
@@ -1041,7 +1041,7 @@ src/qml/typing/TypingLoadErrorBar.qml        # 跟打页载文失败持久错误
 | `UpdateWorker` | `workers/update_worker.py` | 后台异步检查（节流 + 静默失败） |
 | `UpdateAdapter` | `presentation/adapters/update_adapter.py` | 平台资产匹配、下载解压、调用 updater 脚本；Bridge 信号代理；下载编排侧目标测试 `tests/test_update_adapter.py`（ADR-523，71 则：版本解析×8、sha256 取值×4、候选构造×3、重试编排×6、安装编排×9、进度回调×9、解压安全×13、updater 调用×10、版本回退与检查流×9） |
 | `updater.sh` / `updater.bat` | `resources/updater/` | 平台替换/重启小工具 |
-| `scripts/gen_version_manifest.py` | `scripts/` | CI 生成并签名 `version.json`（tag / assets / sha256 / Ed25519）；目标测试 `tests/test_gen_version_manifest.py`（ADR-519，35 则：生成侧 + 子进程生成→真实 UpdateChecker 验签端到端 + CI 接线锁定）；`--out` 默认 `None`，`UPDATE_OUT` 环境回退才生效（ADR-519 修掉 argparse 默认值掩盖） |
+| `scripts/gen_version_manifest.py` | `scripts/` | CI 生成并签名 `version.json`（tag / assets / sha256 / Ed25519）；目标测试 `tests/test_gen_version_manifest.py`（ADR-519，35 则：生成侧 + 子进程生成→真实 UpdateChecker 验签端到端 + CI 接线锁定）；`--out` 默认 `None`，`UPDATE_OUT` 环境回退才生效（ADR-519 修掉 argparse 默认值掩盖）；写盘走 atomic_write 原子写（ADR-658） |
 | `build-release.yml` `assert-version` | `.github/workflows/` | 发布 tag / pyproject / `APP_VERSION` 一致性断言 |
 
 ### 配置字段
@@ -1081,7 +1081,7 @@ src/qml/typing/TypingLoadErrorBar.qml        # 跟打页载文失败持久错误
 
 | 项目 | 位置 / 做法 |
 |:---|:---|
-| 生成器 | `scripts/regen_adr_index.py`（纯标准库）：从各 ADR 文件头机械生成 `docs/decisions/README.md` 索引表 |
+| 生成器 | `scripts/regen_adr_index.py`（纯标准库依赖，写盘走 atomic_write 原子写，ADR-658）：从各 ADR 文件头机械生成 `docs/decisions/README.md` 索引表 |
 | 口径 | 索引行 = 文件 H1 逐字（含反引号代码段），不做摘要、不手改；编号/日期/状态与文件头一致；编号须连续 001..N |
 | 仓根推导 | 脚本从自身位置推导（`scripts/` 的父目录），不依赖 cwd；`--repo` 可显式覆盖（测试合成仓用） |
 | 新鲜度标记 | `--apply` 重写 README 顶部的 `最后验证` 为当天日期（UTC+8，与项目 CST 记日期惯例一致） |

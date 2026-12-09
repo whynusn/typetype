@@ -227,7 +227,7 @@ def test_atomic_copy_file_and_missing_source_preserves_dest(tmp_path):
 
 
 def test_write_surface_inventory():
-    """src 内直写目标文件的调用点必须逐个登记（ADR-656）。
+    """src + scripts 内直写目标文件的调用点必须逐个登记（ADR-656/658）。
 
     登记的四处都是写「全新私有临时文件」而非已有目标：沙箱脚本
     写进 mkdtemp(0700)、OTA 下载写 staged 临时文件、updater 脚本
@@ -243,7 +243,10 @@ def test_write_surface_inventory():
         ("src/backend/presentation/adapters/update_adapter.py", "copy2"): 1,
     }
     found: dict[tuple[str, str], int] = {}
-    for path in sorted((REPO_ROOT / "src").rglob("*.py")):
+    scan = sorted((REPO_ROOT / "src").rglob("*.py")) + sorted(
+        (REPO_ROOT / "scripts").glob("*.py")
+    )
+    for path in scan:
         rel = path.relative_to(REPO_ROOT).as_posix()
         tree = ast.parse(path.read_text(encoding="utf-8"))
         for node in ast.walk(tree):

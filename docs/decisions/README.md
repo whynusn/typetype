@@ -674,6 +674,7 @@
 | 655 | [打包资源根收口——resource_path 单点解析](./655-resource-root-closure.md) | 2026-12-09 | accepted |
 | 656 | [持久化原子写收口——utils.atomic_write 单点](./656-atomic-write-closure.md) | 2026-12-09 | accepted |
 | 657 | [Unicode 规范化收口——utils.text_normalize 单点（NFC）](./657-unicode-normalize-closure.md) | 2026-12-09 | accepted |
+| 658 | [scripts 原子写收口——三脚本直写改走 atomic_write 单点](./658-scripts-atomic-write-closure.md) | 2026-12-09 | accepted |
 
 ---
 

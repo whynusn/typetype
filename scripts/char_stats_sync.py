@@ -80,6 +80,7 @@ from src.backend.domain.services.char_stats_sync import (  # noqa: E402
 from src.backend.integration.sqlite_char_stats_repository import (  # noqa: E402
     SqliteCharStatsRepository,
 )
+from src.backend.utils.atomic_write import atomic_write_text  # noqa: E402
 
 
 def _default_db() -> str:
@@ -101,7 +102,7 @@ def _cmd_export(args: argparse.Namespace) -> int:
             text = json.dumps(payload, ensure_ascii=False, indent=2)
             try:
                 if args.out:
-                    Path(args.out).write_text(text + "\n", encoding="utf-8")
+                    atomic_write_text(Path(args.out), text + "\n")
                 else:
                     print(text)
             except OSError as exc:
@@ -112,10 +113,14 @@ def _cmd_export(args: argparse.Namespace) -> int:
         else:
             payload = snapshot_to_dict(repo.get_all())
             text = json.dumps(payload, ensure_ascii=False, indent=2)
-            if args.out:
-                Path(args.out).write_text(text + "\n", encoding="utf-8")
-            else:
-                print(text)
+            try:
+                if args.out:
+                    atomic_write_text(Path(args.out), text + "\n")
+                else:
+                    print(text)
+            except OSError as exc:
+                print(f"错误：无法写入快照：{exc}", file=sys.stderr)
+                return 2
     finally:
         repo.close()
     return 0
@@ -161,9 +166,9 @@ def _cmd_import(args: argparse.Namespace) -> int:
             # 备份复用全量快照格式，可直接作 restore 的输入。
             try:
                 backup = snapshot_to_dict(repo.get_all())
-                Path(args.backup_to).write_text(
+                atomic_write_text(
+                    Path(args.backup_to),
                     json.dumps(backup, ensure_ascii=False, indent=2) + "\n",
-                    encoding="utf-8",
                 )
             except OSError as exc:
                 print(
@@ -211,9 +216,9 @@ def _cmd_restore(args: argparse.Namespace) -> int:
             # 库严格不变；备份本身为全量快照，可再作 restore 的输入。
             try:
                 backup = snapshot_to_dict(repo.get_all())
-                Path(args.backup_to).write_text(
+                atomic_write_text(
+                    Path(args.backup_to),
                     json.dumps(backup, ensure_ascii=False, indent=2) + "\n",
-                    encoding="utf-8",
                 )
             except OSError as exc:
                 print(
@@ -249,7 +254,7 @@ def _cmd_report(args: argparse.Namespace) -> int:
         text = json.dumps(report, ensure_ascii=False, indent=2)
         try:
             if args.out:
-                Path(args.out).write_text(text + "\n", encoding="utf-8")
+                atomic_write_text(Path(args.out), text + "\n")
             else:
                 print(text)
         except OSError as exc:
@@ -309,7 +314,7 @@ def _cmd_daily(args: argparse.Namespace) -> int:
         text = json.dumps(totals, ensure_ascii=False, indent=2)
         try:
             if args.out:
-                Path(args.out).write_text(text + "\n", encoding="utf-8")
+                atomic_write_text(Path(args.out), text + "\n")
             else:
                 print(text)
         except OSError as exc:
@@ -347,7 +352,7 @@ def _cmd_daily_ranking(args: argparse.Namespace) -> int:
         text = json.dumps(ranking, ensure_ascii=False, indent=2)
         try:
             if args.out:
-                Path(args.out).write_text(text + "\n", encoding="utf-8")
+                atomic_write_text(Path(args.out), text + "\n")
             else:
                 print(text)
         except OSError as exc:
@@ -379,7 +384,7 @@ def _cmd_daily_summary(args: argparse.Namespace) -> int:
         text = json.dumps(summary, ensure_ascii=False, indent=2)
         try:
             if args.out:
-                Path(args.out).write_text(text + "\n", encoding="utf-8")
+                atomic_write_text(Path(args.out), text + "\n")
             else:
                 print(text)
         except OSError as exc:
@@ -418,7 +423,7 @@ def _cmd_daily_range_ranking(args: argparse.Namespace) -> int:
         text = json.dumps(ranking, ensure_ascii=False, indent=2)
         try:
             if args.out:
-                Path(args.out).write_text(text + "\n", encoding="utf-8")
+                atomic_write_text(Path(args.out), text + "\n")
             else:
                 print(text)
         except OSError as exc:
@@ -464,7 +469,7 @@ def _cmd_daily_range_comparison(args: argparse.Namespace) -> int:
         text = json.dumps(comparison, ensure_ascii=False, indent=2)
         try:
             if args.out:
-                Path(args.out).write_text(text + "\n", encoding="utf-8")
+                atomic_write_text(Path(args.out), text + "\n")
             else:
                 print(text)
         except OSError as exc:
@@ -499,7 +504,7 @@ def _cmd_daily_char_history(args: argparse.Namespace) -> int:
         text = json.dumps(history, ensure_ascii=False, indent=2)
         try:
             if args.out:
-                Path(args.out).write_text(text + "\n", encoding="utf-8")
+                atomic_write_text(Path(args.out), text + "\n")
             else:
                 print(text)
         except OSError as exc:
@@ -607,7 +612,7 @@ def _cmd_daily_export(args: argparse.Namespace) -> int:
         text = json.dumps(payload, ensure_ascii=False, indent=2)
         try:
             if args.out:
-                Path(args.out).write_text(text + "\n", encoding="utf-8")
+                atomic_write_text(Path(args.out), text + "\n")
             else:
                 print(text)
         except OSError as exc:
@@ -637,9 +642,9 @@ def _emit_audit_payload(payload: dict, out: str | None, label: str) -> int:
     """
     if out:
         try:
-            Path(out).write_text(
+            atomic_write_text(
+                Path(out),
                 json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
-                encoding="utf-8",
             )
         except OSError as exc:
             print(f"错误：无法写入{label}：{exc}", file=sys.stderr)
@@ -839,9 +844,9 @@ def _cmd_daily_import(args: argparse.Namespace) -> int:
             # already_imported 早已在上游返回，走到这里必有真实写盘。
             try:
                 backup = daily_detail_to_dict(existing, days[0], days[-1])
-                Path(args.backup_to).write_text(
+                atomic_write_text(
+                    Path(args.backup_to),
                     json.dumps(backup, ensure_ascii=False, indent=2) + "\n",
-                    encoding="utf-8",
                 )
             except OSError as exc:
                 print(
@@ -980,9 +985,9 @@ def _cmd_daily_delete(args: argparse.Namespace) -> int:
         if getattr(args, "backup_to", None):
             try:
                 backup = daily_detail_to_dict(existing, start_day, end_day)
-                Path(args.backup_to).write_text(
+                atomic_write_text(
+                    Path(args.backup_to),
                     json.dumps(backup, ensure_ascii=False, indent=2) + "\n",
-                    encoding="utf-8",
                 )
             except OSError as exc:
                 print(
