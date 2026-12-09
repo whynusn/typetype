@@ -206,6 +206,8 @@ class TestDailyRankingCli:
             capture_output=True,
             text=True,
             timeout=60,
+            encoding="utf-8",
+            errors="replace",
         )
 
     def _seed_db(self, tmp_path: Path, name: str) -> str:
@@ -356,7 +358,7 @@ class TestBridgeContract:
         )
         # 本轮插入不得抢占相邻槽的装饰器：queueTextSession
         # 仍须带 @Slot(list)。
-        assert "@Slot(\"QVariantMap\")\n    def queueTextSession" in source  # ADR-640
+        assert '@Slot("QVariantMap")\n    def queueTextSession' in source  # ADR-640
 
     def test_adapter_surface(self):
         source = _code(ADAPTER)

@@ -156,15 +156,19 @@ def test_writes_with_adapters_still_delegate_without_failure():
 
 
 def test_qml_failure_wiring_anchors():
-    ai = (QML / "settings" / "AiSection.qml").read_text()
+    ai = (QML / "settings" / "AiSection.qml").read_text(encoding="utf-8")
     assert "onAiConfigChangeFailed" in ai
     assert 'objectName: "aiConfigErrorText"' in ai
-    wenlai = (QML / "settings" / "WenlaiSection.qml").read_text()
+    wenlai = (QML / "settings" / "WenlaiSection.qml").read_text(encoding="utf-8")
     assert "onWenlaiSettingsChangeFailed" in wenlai
     assert 'objectName: "wenlaiSettingsErrorText"' in wenlai
-    keyboard = (QML / "settings" / "KeyboardDevicesSection.qml").read_text()
+    keyboard = (QML / "settings" / "KeyboardDevicesSection.qml").read_text(
+        encoding="utf-8"
+    )
     assert "onKeyboardDevicesChangeFailed" in keyboard
-    source_info = (QML / "components" / "SourceInfoDialog.qml").read_text()
+    source_info = (QML / "components" / "SourceInfoDialog.qml").read_text(
+        encoding="utf-8"
+    )
     assert "onSourceRefreshOverrideChangeFailed" in source_info
     assert 'objectName: "sourceInfoOverrideErrorText"' in source_info
     # 写失败只承接弹窗打开时自己发起的写，下拉回滚走共用同步函数

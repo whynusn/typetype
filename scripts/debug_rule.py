@@ -60,7 +60,20 @@ def load_rule(args: argparse.Namespace) -> tuple[dict, str]:
     sys.exit(1)
 
 
+def _ensure_utf8_stdio() -> None:
+    """stdout/stderr 切 UTF-8：非 UTF-8 locale（Windows cp1252/C）下中文 print 不崩（ADR-649）。"""
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is None:
+            continue
+        try:
+            reconfigure(encoding="utf-8", errors="replace")
+        except (ValueError, OSError):
+            pass
+
+
 def main() -> None:
+    _ensure_utf8_stdio()
     parser = argparse.ArgumentParser(description="OTT Repo L1 规则调试工具")
     parser.add_argument("--rule-file", help="rule JSON 文件路径")
     parser.add_argument("--rule-json", help="rule JSON 字符串")

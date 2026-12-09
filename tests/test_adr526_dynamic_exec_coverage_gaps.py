@@ -870,6 +870,8 @@ def test_subprocess_help_exits_0() -> None:
         capture_output=True,
         text=True,
         check=False,
+        encoding="utf-8",
+        errors="replace",
     )
     assert proc.returncode == 0
     assert "动态执行面" in proc.stdout

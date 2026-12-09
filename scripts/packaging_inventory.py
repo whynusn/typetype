@@ -187,7 +187,20 @@ def format_report(report: dict) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _ensure_utf8_stdio() -> None:
+    """stdout/stderr 切 UTF-8：非 UTF-8 locale（Windows cp1252/C）下中文 print 不崩（ADR-649）。"""
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is None:
+            continue
+        try:
+            reconfigure(encoding="utf-8", errors="replace")
+        except (ValueError, OSError):
+            pass
+
+
 def main(argv: list[str] | None = None) -> int:
+    _ensure_utf8_stdio()
     parser = argparse.ArgumentParser(description="清查 Nuitka 分发包数据清单")
     parser.add_argument(
         "--root", type=Path, default=Path(__file__).resolve().parents[1]

@@ -900,6 +900,8 @@ def test_find_system_cjk_font_prefers_first_in_preferred_order(
     assert run.calls[0][1] == {
         "capture_output": True,
         "text": True,
+        "encoding": "utf-8",
+        "errors": "replace",
         "timeout": 5,
     }
 

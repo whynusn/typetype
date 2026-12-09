@@ -380,7 +380,7 @@ class SockFprog(ctypes.Structure):
     _fields_ = [('len', ctypes.c_uint16), ('filter', ctypes.POINTER(SockFilter))]
 allow = SockFilter(0x06, 0, 0, 0x7fff0000)  # BPF_RET | BPF_K, SECCOMP_RET_ALLOW
 prog = SockFprog(1, ctypes.pointer(allow))
-# PR_SET_NO_NEW_PRIVS=38：无 CAP_SYS_ADMIN 时安装过滤器的前置条件
+# PR_SET_NO_NEW_PRIVS=38 (required before installing filter w/o CAP_SYS_ADMIN)
 if libc.prctl(38, 1, 0, 0, 0) != 0:
     sys.exit(1)
 # PR_SET_SECCOMP=22, SECCOMP_MODE_FILTER=2
@@ -413,7 +413,7 @@ def seccomp_available() -> bool:
             encoding="utf-8",
             timeout=2,
         )
-    except (subprocess.TimeoutExpired, OSError):
+    except (subprocess.TimeoutExpired, OSError, UnicodeError):
         _seccomp_available_cache = False
         return False
     _seccomp_available_cache = proc.returncode == 0 and "SECKPROBE:OK" in (

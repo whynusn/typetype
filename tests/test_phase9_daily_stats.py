@@ -305,6 +305,8 @@ class TestDailyCli:
             capture_output=True,
             text=True,
             timeout=60,
+            encoding="utf-8",
+            errors="replace",
         )
 
     def test_daily_cli_reports_range(self, tmp_path):

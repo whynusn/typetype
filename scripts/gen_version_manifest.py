@@ -100,7 +100,20 @@ def _canonical_bytes(manifest: dict) -> bytes:
     ).encode("utf-8")
 
 
+def _ensure_utf8_stdio() -> None:
+    """stdout/stderr 切 UTF-8：非 UTF-8 locale（Windows cp1252/C）下中文 print 不崩（ADR-649）。"""
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is None:
+            continue
+        try:
+            reconfigure(encoding="utf-8", errors="replace")
+        except (ValueError, OSError):
+            pass
+
+
 def main() -> None:
+    _ensure_utf8_stdio()
     parser = argparse.ArgumentParser(description="生成并签名 version.json")
     parser.add_argument("--version", help="发布版本（如 v0.5.0）")
     parser.add_argument("--assets", help="资产列表 name=url,name=url...")

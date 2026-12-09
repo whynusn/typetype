@@ -1411,7 +1411,20 @@ def check_tree(repo_root: Path) -> list[Violation]:
     return violations
 
 
+def _ensure_utf8_stdio() -> None:
+    """stdout/stderr 切 UTF-8：非 UTF-8 locale（Windows cp1252/C）下中文 print 不崩（ADR-649）。"""
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is None:
+            continue
+        try:
+            reconfigure(encoding="utf-8", errors="replace")
+        except (ValueError, OSError):
+            pass
+
+
 def main(argv: list[str] | None = None) -> int:
+    _ensure_utf8_stdio()
     parser = argparse.ArgumentParser(
         description="检查 src/backend 动态执行面规则（ADR-518）。"
     )

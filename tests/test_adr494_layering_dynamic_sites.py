@@ -261,6 +261,7 @@ _BARE_DRIVER = textwrap.dedent(
     import importlib
     import importlib.util
     import sys
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     sys.path.insert(0, r"{tree}")
     spec = importlib.util.spec_from_file_location(
         "layering_runtime_guard", r"{guard_path}"
@@ -307,6 +308,8 @@ def test_bare_package_import_skipped_by_runtime_guard(tmp_path: Path) -> None:
         capture_output=True,
         text=True,
         timeout=60,
+        encoding="utf-8",
+        errors="replace",
     )
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert "IMPORT OK" in proc.stdout
@@ -323,6 +326,8 @@ def test_checker_cli_exit_codes_with_unregistered_site(tmp_path: Path) -> None:
         capture_output=True,
         text=True,
         check=False,
+        encoding="utf-8",
+        errors="replace",
     )
     assert ok.returncode == 0, ok.stdout
     assert "分层规则通过" in ok.stdout
@@ -340,6 +345,8 @@ def test_checker_cli_exit_codes_with_unregistered_site(tmp_path: Path) -> None:
         capture_output=True,
         text=True,
         check=False,
+        encoding="utf-8",
+        errors="replace",
     )
     assert bad.returncode == 1
     assert "非字面量动态导入站点未登记" in bad.stdout

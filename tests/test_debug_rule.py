@@ -362,6 +362,8 @@ def test_cli_no_args_exits_1():
         capture_output=True,
         text=True,
         timeout=60,
+        encoding="utf-8",
+        errors="replace",
     )
     assert proc.returncode == 1
     assert "必须指定 --rule-file 或 --rule-json" in proc.stderr
@@ -373,6 +375,8 @@ def test_cli_help_exits_0():
         capture_output=True,
         text=True,
         timeout=60,
+        encoding="utf-8",
+        errors="replace",
     )
     assert proc.returncode == 0
     assert "--rule-file" in proc.stdout

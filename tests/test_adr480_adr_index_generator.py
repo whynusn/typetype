@@ -104,6 +104,8 @@ def _run_generator(
         capture_output=True,
         text=True,
         cwd=str(cwd) if cwd is not None else None,
+        encoding="utf-8",
+        errors="replace",
     )
 
 
@@ -199,6 +201,8 @@ def test_generator_derives_repo_from_own_location(tmp_path):
         capture_output=True,
         text=True,
         cwd=str(tmp_path),
+        encoding="utf-8",
+        errors="replace",
     )
     assert result.returncode == 0, result.stdout
     adr_files = sorted(DECISIONS.glob("[0-9]*.md"))
@@ -215,6 +219,8 @@ def test_real_repo_index_is_current():
         capture_output=True,
         text=True,
         cwd=str(REPO_ROOT),
+        encoding="utf-8",
+        errors="replace",
     )
     assert result.returncode == 0, result.stdout
     assert "new/changed rows: 0" in result.stdout

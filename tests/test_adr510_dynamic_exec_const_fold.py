@@ -614,6 +614,8 @@ def test_checker_cli_const_fold_form(tmp_path: Path) -> None:
         capture_output=True,
         text=True,
         check=False,
+        encoding="utf-8",
+        errors="replace",
     )
     assert ok.returncode == 0
     assert "动态执行面规则通过（ADR-518）" in ok.stdout
@@ -633,6 +635,8 @@ def test_checker_cli_const_fold_form(tmp_path: Path) -> None:
         capture_output=True,
         text=True,
         check=False,
+        encoding="utf-8",
+        errors="replace",
     )
     assert bad.returncode == 1
     assert "动态执行调用 subscript:eval" in bad.stdout

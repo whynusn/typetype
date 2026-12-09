@@ -86,6 +86,7 @@ _DRIVER = textwrap.dedent(
     import importlib
     import importlib.util
     import sys
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     sys.path.insert(0, r"{tree}")
     spec = importlib.util.spec_from_file_location(
         "layering_runtime_guard", r"{guard_path}"
@@ -133,6 +134,8 @@ def _run_driver(
         capture_output=True,
         text=True,
         timeout=60,
+        encoding="utf-8",
+        errors="replace",
     )
 
 
@@ -345,6 +348,8 @@ def test_static_gate_still_passes() -> None:
         text=True,
         timeout=60,
         cwd=_REPO_ROOT,
+        encoding="utf-8",
+        errors="replace",
     )
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert "分层规则通过" in proc.stdout
@@ -361,6 +366,8 @@ def test_cli_real_tree_passes() -> None:
         timeout=300,
         cwd=_REPO_ROOT,
         env=env,
+        encoding="utf-8",
+        errors="replace",
     )
     if proc.returncode == 2 and "libEGL" in proc.stdout + proc.stderr:
         pytest.skip(

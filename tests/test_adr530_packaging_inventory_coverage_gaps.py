@@ -71,9 +71,9 @@ def _make_root(tmp_path: Path, workflow: str = _FIXTURE_WORKFLOW) -> Path:
         workflow, encoding="utf-8"
     )
     (tmp_path / "resources" / "texts").mkdir(parents=True)
-    (tmp_path / "resources" / "texts" / "t.txt").write_text("t")
+    (tmp_path / "resources" / "texts" / "t.txt").write_text("t", encoding="utf-8")
     (tmp_path / "resources" / "fonts").mkdir(parents=True)
-    (tmp_path / "resources" / "fonts" / "a.ttf").write_text("a")
+    (tmp_path / "resources" / "fonts" / "a.ttf").write_text("a", encoding="utf-8")
     return tmp_path
 
 
@@ -117,8 +117,8 @@ def test_expand_includes_dir_missing_reports_missing(tmp_path):
 
 def test_expand_includes_dir_with_subdir_skips_non_files(tmp_path):
     (tmp_path / "data" / "sub").mkdir(parents=True)
-    (tmp_path / "data" / "a.txt").write_text("a")
-    (tmp_path / "data" / "sub" / "b.txt").write_text("bb")
+    (tmp_path / "data" / "a.txt").write_text("a", encoding="utf-8")
+    (tmp_path / "data" / "sub" / "b.txt").write_text("bb", encoding="utf-8")
     files, missing = inventory.expand_includes(
         tmp_path, [inventory.DataInclude("dir", "data", "data")]
     )
@@ -145,9 +145,9 @@ def test_unshipped_no_resources_dir_returns_empty(tmp_path):
 def test_unshipped_resources_with_subdir_skips_non_files(tmp_path):
     resources = tmp_path / "resources"
     (resources / "texts").mkdir(parents=True)
-    (resources / "texts" / "t.txt").write_text("t")
+    (resources / "texts" / "t.txt").write_text("t", encoding="utf-8")
     (resources / "fonts").mkdir(parents=True)
-    (resources / "fonts" / "full.ttf").write_text("full")
+    (resources / "fonts" / "full.ttf").write_text("full", encoding="utf-8")
     includes = [inventory.DataInclude("dir", "resources/texts", "resources/texts")]
     dead = inventory.unshipped_resource_files(tmp_path, includes)
     # 子目录本身不是文件（116 行生成器 is_file() 假侧）；已覆盖的
@@ -158,7 +158,7 @@ def test_unshipped_resources_with_subdir_skips_non_files(tmp_path):
 # C：JobInventory.total_bytes —— 缺失文件跳过（63 行生成器假侧）
 def test_job_total_bytes_skips_missing_files(tmp_path):
     real = tmp_path / "a.txt"
-    real.write_text("abc")
+    real.write_text("abc", encoding="utf-8")
     job = inventory.JobInventory(
         name="build-linux", files=[real, tmp_path / "gone.txt"]
     )
@@ -253,7 +253,7 @@ def test_main_drift_returns_one(tmp_path, capsys):
     # 漂移侧的包含项本身存在：缺失为空，返回 1 只能来自 drift 判定，
     # 这样变异丢掉 drift 一侧时本测试才会失败（M6）。
     (root / "resources" / "other").mkdir()
-    (root / "resources" / "other" / "o.txt").write_text("o")
+    (root / "resources" / "other" / "o.txt").write_text("o", encoding="utf-8")
     assert inventory.main(["--root", str(root)]) == 1
     assert "DRIFT" in capsys.readouterr().out
 

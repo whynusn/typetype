@@ -665,6 +665,7 @@
 | 646 | [Python 死面收口——私有死函数/假参数/写-only 属性删除、盘点锁死](./646-dead-python-surface-closure.md) | 2026-12-09 | accepted |
 | 647 | [入口面盘点修正——Wayland 剪贴板已装配核实、空结果回退](./647-entrypoint-inventory-wayland-clipboard.md) | 2026-12-09 | accepted |
 | 648 | [PR CI 三平台红根因收口——offscreen、pywin32、沙箱测试钉平台](./648-ci-cross-platform-closure.md) | 2026-12-09 | accepted |
+| 649 | [非 UTF-8 locale 编码面收口——CLI stdio、seccomp 探测、显式 encoding](./649-locale-encoding-closure.md) | 2026-12-09 | accepted |
 
 ---
 

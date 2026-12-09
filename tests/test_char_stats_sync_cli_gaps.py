@@ -496,6 +496,8 @@ class TestMainEntry:
             capture_output=True,
             text=True,
             timeout=60,
+            encoding="utf-8",
+            errors="replace",
         )
         assert proc.returncode == 0
         assert "daily-export" in proc.stdout
@@ -506,5 +508,7 @@ class TestMainEntry:
             capture_output=True,
             text=True,
             timeout=60,
+            encoding="utf-8",
+            errors="replace",
         )
         assert proc.returncode == 2

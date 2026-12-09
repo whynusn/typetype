@@ -225,6 +225,8 @@ def test_mini_client_runs_against_fixtures(tmp_path):
         text=True,
         timeout=60,
         check=False,
+        encoding="utf-8",
+        errors="replace",
     )
     assert result.returncode == 0, result.stderr
     assert "OTT Source Hub" in result.stdout

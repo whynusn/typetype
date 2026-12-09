@@ -11,7 +11,9 @@ def _make_runtime_config(config_path: Path, **overrides) -> RuntimeConfig:
     """Create a RuntimeConfig backed by a temp config file for testing."""
     data = {"text_sources": {}, **overrides}
     config_path.write_text(json.dumps(data), encoding="utf-8")
-    config = RuntimeConfig._from_dict(json.loads(config_path.read_text()))
+    config = RuntimeConfig._from_dict(
+        json.loads(config_path.read_text(encoding="utf-8"))
+    )
     config._config_path = str(config_path)
     return config
 

@@ -832,6 +832,8 @@ def test_subprocess_clean_tree_exits_0(tmp_path: Path) -> None:
         [sys.executable, str(_SCRIPT), "--root", str(root)],
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
     )
     assert proc.returncode == 0
 
@@ -846,6 +848,8 @@ def test_subprocess_dirty_tree_exits_1(tmp_path: Path) -> None:
         [sys.executable, str(_SCRIPT), "--root", str(root)],
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
     )
     assert proc.returncode == 1
 
@@ -856,6 +860,8 @@ def test_subprocess_help_exits_0() -> None:
         [sys.executable, str(_SCRIPT), "--help"],
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
     )
     assert proc.returncode == 0
 

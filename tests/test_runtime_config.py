@@ -58,6 +58,8 @@ def test_backend_config_modules_import_with_src_only_pythonpath(tmp_path):
             "HOME": str(isolated_home),
         },
         check=False,
+        encoding="utf-8",
+        errors="replace",
     )
 
     assert result.returncode == 0, result.stderr

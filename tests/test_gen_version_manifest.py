@@ -421,6 +421,8 @@ def _generate_via_subprocess(tmp_path, secret):
         capture_output=True,
         text=True,
         cwd=REPO_ROOT,
+        encoding="utf-8",
+        errors="replace",
     )
     assert proc.returncode == 0, proc.stderr
     return out_path, proc.stderr

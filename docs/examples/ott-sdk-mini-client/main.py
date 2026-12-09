@@ -25,7 +25,20 @@ from src.backend.ott_sdk.hub_client import (  # noqa: E402 - sys.path 须先插 
 )
 
 
+def _ensure_utf8_stdio() -> None:
+    """stdout/stderr 切 UTF-8：非 UTF-8 locale（Windows cp1252/C）下中文 print 不崩（ADR-649）。"""
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is None:
+            continue
+        try:
+            reconfigure(encoding="utf-8", errors="replace")
+        except (ValueError, OSError):
+            pass
+
+
 def main() -> int:
+    _ensure_utf8_stdio()
     hub_url = (
         sys.argv[1]
         if len(sys.argv) > 1

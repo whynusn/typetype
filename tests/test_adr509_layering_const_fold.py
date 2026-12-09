@@ -513,6 +513,7 @@ _BINDING_DRIVER = textwrap.dedent(
     import importlib
     import importlib.util
     import sys
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     sys.path.insert(0, r"{tree}")
     spec = importlib.util.spec_from_file_location(
         "layering_runtime_guard", r"{guard_path}"
@@ -558,6 +559,8 @@ def _run_binding_guard_driver(
         capture_output=True,
         text=True,
         timeout=60,
+        encoding="utf-8",
+        errors="replace",
     )
 
 
@@ -599,6 +602,8 @@ def test_checker_cli_exit_codes_with_const_fold_dirty_tree(
         capture_output=True,
         text=True,
         timeout=60,
+        encoding="utf-8",
+        errors="replace",
     )
     assert good.returncode == 0, good.stdout + good.stderr
     assert "分层规则通过（ADR-491/517）" in good.stdout
@@ -614,6 +619,8 @@ def test_checker_cli_exit_codes_with_const_fold_dirty_tree(
         capture_output=True,
         text=True,
         timeout=60,
+        encoding="utf-8",
+        errors="replace",
     )
     assert bad.returncode == 1, bad.stdout + bad.stderr
     assert "presentation -> integration" in bad.stdout

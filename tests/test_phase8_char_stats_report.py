@@ -142,6 +142,8 @@ def _run_cli(tmp_path, *extra):
         capture_output=True,
         text=True,
         timeout=60,
+        encoding="utf-8",
+        errors="replace",
     )
     return proc
 

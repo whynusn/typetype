@@ -58,6 +58,8 @@ def test_fcntl_import_fallback_is_none() -> None:
         text=True,
         env=env,
         timeout=120,
+        encoding="utf-8",
+        errors="replace",
     )
     assert result.returncode == 0, result.stderr
 

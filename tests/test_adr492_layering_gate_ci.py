@@ -213,6 +213,8 @@ def test_checker_cli_exit_codes_real_tree_and_dynamic_dirty_tree(
         capture_output=True,
         text=True,
         check=False,
+        encoding="utf-8",
+        errors="replace",
     )
     assert ok.returncode == 0, ok.stdout
     assert "分层规则通过" in ok.stdout
@@ -232,6 +234,8 @@ def test_checker_cli_exit_codes_real_tree_and_dynamic_dirty_tree(
         capture_output=True,
         text=True,
         check=False,
+        encoding="utf-8",
+        errors="replace",
     )
     assert bad.returncode == 1
     assert "presentation -> integration" in bad.stdout

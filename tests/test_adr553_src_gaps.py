@@ -39,7 +39,9 @@ def _make_runtime_config(config_path: Path, **overrides) -> RuntimeConfig:
     """Create a RuntimeConfig backed by a temp config file for testing."""
     data = {"text_sources": {}, **overrides}
     config_path.write_text(json.dumps(data), encoding="utf-8")
-    config = RuntimeConfig._from_dict(json.loads(config_path.read_text()))
+    config = RuntimeConfig._from_dict(
+        json.loads(config_path.read_text(encoding="utf-8"))
+    )
     config._config_path = str(config_path)
     return config
 
@@ -67,7 +69,9 @@ def test_upload_to_local_false_emits_success_without_writing(tmp_path: Path):
     """to_local=False 时直接报成功，不写文件、不改配置（42->48 弧）。"""
     adapter, texts_dir, config_path = _make_upload_adapter(tmp_path)
     results = _collect_upload_results(adapter)
-    config = RuntimeConfig._from_dict(json.loads(config_path.read_text()))
+    config = RuntimeConfig._from_dict(
+        json.loads(config_path.read_text(encoding="utf-8"))
+    )
 
     adapter.upload("标题", "正文", "custom", to_local=False, to_cloud=True)
 
@@ -121,7 +125,9 @@ def test_upload_from_file_copies_content_and_updates_config(tmp_path: Path):
     assert results == [(True, "上传成功", 0)]
     assert dest.read_text(encoding="utf-8") == "源文件正文\n第二行"
     assert updated == [True]
-    config = RuntimeConfig._from_dict(json.loads(config_path.read_text()))
+    config = RuntimeConfig._from_dict(
+        json.loads(config_path.read_text(encoding="utf-8"))
+    )
     entry = config.get_text_source("custom_标题")
     assert entry is not None
     assert entry.label == "标题"

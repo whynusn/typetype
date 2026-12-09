@@ -183,7 +183,7 @@ class TestScriptSandbox:
         # 沙箱脚本目录在 /tmp，路径规则是层级性的，/tmp 整树被放行。
         secret = Path.home() / ".cache" / f"typetype-escape-{os.getpid()}.tmp"
         secret.parent.mkdir(parents=True, exist_ok=True)
-        secret.write_text("SECRET")
+        secret.write_text("SECRET", encoding="utf-8")
         try:
             target = repr(str(secret))
             source = (
@@ -442,7 +442,8 @@ class TestRunnerNetworkGate:
             "        httpx.get('https://example.com')\n"
             "        return [{'content': 'unexpected'}]\n"
             "    except Exception:\n"
-            "        return [{'content': 'denied'}]\n"
+            "        return [{'content': 'denied'}]\n",
+            encoding="utf-8",
         )
         proc = subprocess.run(
             [sys.executable, str(Path(runner.__file__)), str(script)],
@@ -465,7 +466,8 @@ class TestRunnerNetworkGate:
             "        httpx.get('http://localhost:1')\n"
             "        return [{'content': 'unexpected'}]\n"
             "    except Exception:\n"
-            "        return [{'content': 'pinned'}]\n"
+            "        return [{'content': 'pinned'}]\n",
+            encoding="utf-8",
         )
         proc = subprocess.run(
             [sys.executable, str(Path(runner.__file__)), str(script)],
@@ -488,7 +490,8 @@ class TestRunnerNetworkGate:
             "        import http.client\n"
             "        return [{'content': 'imported'}]\n"
             "    except ImportError:\n"
-            "        return [{'content': 'blocked'}]\n"
+            "        return [{'content': 'blocked'}]\n",
+            encoding="utf-8",
         )
         proc = subprocess.run(
             [sys.executable, str(Path(runner.__file__)), str(script)],
@@ -512,7 +515,8 @@ class TestRunnerNetworkGate:
             "        httpx.get('https://evil.com')\n"
             "        return [{'content': 'unexpected'}]\n"
             "    except Exception:\n"
-            "        return [{'content': 'denied'}]\n"
+            "        return [{'content': 'denied'}]\n",
+            encoding="utf-8",
         )
         proc = subprocess.run(
             [sys.executable, str(Path(runner.__file__)), str(script)],
@@ -665,7 +669,7 @@ class TestSeccomp:
             "r._apply_seccomp()\n"
             "libc = ctypes.CDLL(None, use_errno=True)\n"
             "libc.ptrace.restype = ctypes.c_long\n"
-            "libc.ptrace(0, 0, None, None)  # PTRACE_TRACEME → 命中 deny 表\n"
+            "libc.ptrace(0, 0, None, None)  # PTRACE_TRACEME hits the deny table\n"
             "print('PTRACE_CALLED')\n"
         )
         proc = subprocess.run(

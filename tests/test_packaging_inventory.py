@@ -76,8 +76,8 @@ def test_parse_workflow_drift_is_visible(tmp_path):
 
 def test_expand_includes_reports_missing_and_expands_dirs(tmp_path):
     (tmp_path / "data").mkdir()
-    (tmp_path / "data" / "a.txt").write_text("a")
-    (tmp_path / "data" / "b.txt").write_text("bb")
+    (tmp_path / "data" / "a.txt").write_text("a", encoding="utf-8")
+    (tmp_path / "data" / "b.txt").write_text("bb", encoding="utf-8")
     includes = [
         inventory.DataInclude("dir", "data", "data"),
         inventory.DataInclude("files", "gone.txt", "gone.txt"),
@@ -90,10 +90,10 @@ def test_expand_includes_reports_missing_and_expands_dirs(tmp_path):
 def test_unshipped_detection_covers_only_listed_paths(tmp_path):
     resources = tmp_path / "resources"
     (resources / "fonts").mkdir(parents=True)
-    (resources / "fonts" / "a-subset.ttf").write_text("s")
-    (resources / "fonts" / "a.ttf").write_text("full")
+    (resources / "fonts" / "a-subset.ttf").write_text("s", encoding="utf-8")
+    (resources / "fonts" / "a.ttf").write_text("full", encoding="utf-8")
     (resources / "images").mkdir()
-    (resources / "images" / "logo.png").write_text("p")
+    (resources / "images" / "logo.png").write_text("p", encoding="utf-8")
     includes = [
         inventory.DataInclude(
             "files", "resources/fonts/a-subset.ttf", "resources/fonts/a-subset.ttf"

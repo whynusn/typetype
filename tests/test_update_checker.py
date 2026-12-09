@@ -864,7 +864,7 @@ def test_download_fetch_bytes_os_error_cleans_up(tmp_path):
 
 def test_download_parent_mkdir_failure_rejected(tmp_path):
     blocker = tmp_path / "blocker"
-    blocker.write_text("not a directory")
+    blocker.write_text("not a directory", encoding="utf-8")
     checker = UpdateChecker(fetch_bytes=lambda url: b"data")
     dest = blocker / "update.tar.gz"
 

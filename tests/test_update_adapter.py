@@ -802,7 +802,7 @@ def test_extract_zip_happy_path(tmp_path):
     adapter, _ = _build_adapter()
     adapter._extract_archive(archive, stage)
 
-    assert (stage / "a" / "b.txt").read_text() == "hello"
+    assert (stage / "a" / "b.txt").read_text(encoding="utf-8") == "hello"
 
 
 def test_extract_zip_symlink_is_rejected(tmp_path):
@@ -948,7 +948,7 @@ def test_updater_script_path_frozen_finds_executable_dir_script(tmp_path, monkey
     exe_dir = tmp_path / "bin"
     script = exe_dir / "resources" / "updater" / "updater.sh"
     script.parent.mkdir(parents=True)
-    script.write_text("#!/bin/bash\n")
+    script.write_text("#!/bin/bash\n", encoding="utf-8")
     monkeypatch.setattr(sys, "frozen", True, raising=False)
     monkeypatch.setattr(sys, "executable", str(exe_dir / "typetype"))
 
@@ -977,7 +977,7 @@ def test_run_updater_missing_script_raises(tmp_path):
 def test_run_updater_copies_script_and_detaches_bash(tmp_path):
     adapter, _ = _build_adapter()
     script = tmp_path / "updater.sh"
-    script.write_text("#!/bin/bash\necho hi\n")
+    script.write_text("#!/bin/bash\necho hi\n", encoding="utf-8")
     adapter._updater_script_path = lambda: script
     calls = []
 
@@ -994,7 +994,7 @@ def test_run_updater_copies_script_and_detaches_bash(tmp_path):
     runtime_script = Path(args[1])
     assert runtime_script.parent.name.startswith("typetype-updater-")
     assert runtime_script.name == "updater.sh"
-    assert runtime_script.read_text() == "#!/bin/bash\necho hi\n"
+    assert runtime_script.read_text(encoding="utf-8") == "#!/bin/bash\necho hi\n"
     assert args[2] == "/opt/tt"
     assert args[3] == str(tmp_path / "stage")
     assert kwargs["start_new_session"] is True
@@ -1005,7 +1005,7 @@ def test_run_updater_copies_script_and_detaches_bash(tmp_path):
 def test_run_updater_copy_failure_raises(tmp_path):
     adapter, _ = _build_adapter()
     script = tmp_path / "updater.sh"
-    script.write_text("#!/bin/bash\n")
+    script.write_text("#!/bin/bash\n", encoding="utf-8")
     adapter._updater_script_path = lambda: script
 
     with patch.object(__import__("shutil"), "copy2", side_effect=OSError("disk full")):
@@ -1016,7 +1016,7 @@ def test_run_updater_copy_failure_raises(tmp_path):
 def test_run_updater_win32_uses_cmd(monkeypatch, tmp_path):
     adapter, _ = _build_adapter()
     script = tmp_path / "updater.bat"
-    script.write_text("@echo off\n")
+    script.write_text("@echo off\n", encoding="utf-8")
     adapter._updater_script_path = lambda: script
     monkeypatch.setattr(sys, "platform", "win32")
     calls = []
