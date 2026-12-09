@@ -626,3 +626,13 @@ def test_context_manager_installs_and_uninstalls() -> None:
         qWarning("inside context")
         assert any(m.message == "inside context" for m in collector.messages)
     assert collector._installed is False
+
+
+def test_parse_exit_messages_strips_ansi_color() -> None:
+    # ADR-653: app 控制台日志曾无条件上色，ANSI 转义让退出期警告
+    # 永远匹配不上解析正则、被整段掩盖；解析前必须剥转义。
+    stderr = "12:34:56 [\x1b[33mWARNING\x1b[0m] [Qt:qml] exit warning"
+    found = parse_exit_messages(stderr)
+    assert len(found) == 1
+    assert found[0].severity == "warning"
+    assert found[0].message == "exit warning"

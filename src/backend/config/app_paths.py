@@ -55,6 +55,16 @@ def user_config_path() -> Path:
     return user_config_dir() / "config.json"
 
 
+def log_file_path() -> Path:
+    """应用日志文件（ADR-653）：与数据同根，不再硬编码 ~/.typetype。
+
+    此前 logger 自行拼 Path.home() / ".typetype" / "app.log"，与
+    config/数据目录分裂（XDG / Flatpak 沙箱 / APPDATA /
+    Application Support 全不跟），排障时找不到、沙箱里写回真实 HOME。
+    """
+    return user_data_dir() / "logs" / "app.log"
+
+
 def user_texts_dir() -> Path:
     return user_data_dir() / "texts"
 

@@ -40,7 +40,10 @@ def test_a1_format_leaves_unknown_levelname_uncolored() -> None:
 def test_a2_format_wraps_known_levelname_with_color() -> None:
     record = _record(logging.WARNING, "hello warning")
     out = _formatter().format(record)
-    assert record.levelname == "\033[33mWARNING\033[0m"
+    # ADR-653: colored output, but the record itself is restored so
+    # later handlers (file) do not inherit ANSI escapes.
+    assert "\033[33mWARNING\033[0m" in out
+    assert record.levelname == "WARNING"
     assert "hello warning" in out
 
 

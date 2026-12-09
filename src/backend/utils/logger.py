@@ -3,6 +3,8 @@
 Supports:
 - Environment variable TYPETYPE_DEBUG=1 enables debug output
 - Environment variable TYPETYPE_LOG_LEVEL overrides log level
+- Environment variable TYPETYPE_LOG_FILE overrides the log file path
+  (default: app_paths.log_file_path(), ADR-653)
 - Simultaneous output to console and rotating log file
 - Automatic log rotation (10MB per file, keep 5 backups)
 - Backward compatible with existing log_* API
@@ -10,6 +12,7 @@ Supports:
 
 import logging
 import os
+import sys
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import Any
@@ -31,13 +34,28 @@ _qt_message_handler_installed = False
 
 
 class ColoredFormatter(logging.Formatter):
-    """Console formatter with ANSI color by log level."""
+    """Console formatter with ANSI color by log level.
 
-    def format(self, record):
+    ADR-653: never mutate the record permanently — the same record is
+    formatted by every handler in order, so a colored levelname used to
+    leak ANSI escapes into the file log (and break its %-8s padding).
+    ``use_color=False`` (non-tty console: CI, redirected stderr) keeps
+    the output plain.
+    """
+
+    def __init__(self, *args: Any, use_color: bool = True, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self._use_color = use_color
+
+    def format(self, record: logging.LogRecord) -> str:
         levelname = record.levelname
-        if levelname in COLORS:
-            record.levelname = f"{COLORS[levelname]}{levelname}{COLORS['RESET']}"
-        return super().format(record)
+        if not self._use_color or levelname not in COLORS:
+            return super().format(record)
+        record.levelname = f"{COLORS[levelname]}{levelname}{COLORS['RESET']}"
+        try:
+            return super().format(record)
+        finally:
+            record.levelname = levelname
 
 
 def _get_log_level() -> int:
@@ -56,26 +74,56 @@ def _get_log_level() -> int:
     return level_map.get(level_name, logging.WARNING)
 
 
+_OWNED_MARK = "_typetype_owned_handler"
+
+
+def _resolve_log_file() -> Path:
+    override = os.getenv("TYPETYPE_LOG_FILE", "").strip()
+    if override:
+        return Path(override).expanduser()
+    # 惰性导入：config/__init__ 经 runtime_config 反向导入本模块，
+    # 顶层导入 app_paths 会在 logger 先被导入时循环（ADR-653）。
+    # app_paths 是叶子模块（ARCHITECTURE 分层例外），此处只取路径。
+    from ..config.app_paths import log_file_path
+
+    return log_file_path()
+
+
 def _setup_logging() -> None:
-    """Setup root logger with console and rotating file handlers."""
+    """Setup root logger with console and rotating file handlers.
+
+    ADR-653: only replace handlers this module installed (marked
+    ``_OWNED_MARK``) and close them — previously every root handler was
+    dropped (embedders'/pytest's included) and replaced file handlers
+    were never closed (fd leak; on Windows the open log stays locked).
+    File setup must never break import: an unresolvable home raises
+    RuntimeError from Path.home(), not OSError, and used to propagate
+    out of the import-time call below.
+    """
     root_logger = logging.getLogger()
     root_logger.setLevel(_get_log_level())
 
-    # Remove any existing handlers
     for handler in list(root_logger.handlers):
-        root_logger.removeHandler(handler)
+        if getattr(handler, _OWNED_MARK, False):
+            root_logger.removeHandler(handler)
+            handler.close()
 
-    # Console handler with colored output
+    # Console handler; color only on a real terminal.
     console_handler = logging.StreamHandler()
-    console_formatter = ColoredFormatter(
-        "%(asctime)s [%(levelname)s] %(message)s", "%H:%M:%S"
+    setattr(console_handler, _OWNED_MARK, True)
+    stream = console_handler.stream or sys.stderr
+    console_handler.setFormatter(
+        ColoredFormatter(
+            "%(asctime)s [%(levelname)s] %(message)s",
+            "%H:%M:%S",
+            use_color=bool(getattr(stream, "isatty", lambda: False)()),
+        )
     )
-    console_handler.setFormatter(console_formatter)
     root_logger.addHandler(console_handler)
 
-    # Rotating file handler (only if log directory is writable)
-    log_file = Path.home() / ".typetype" / "app.log"
+    # Rotating file handler (only if the log directory is usable)
     try:
+        log_file = _resolve_log_file()
         log_file.parent.mkdir(parents=True, exist_ok=True)
         file_handler = RotatingFileHandler(
             log_file,
@@ -83,14 +131,16 @@ def _setup_logging() -> None:
             backupCount=_BACKUP_COUNT,
             encoding="utf-8",
         )
-    except OSError as exc:
+    except (OSError, RuntimeError) as exc:
         root_logger.warning("File logging disabled: %s", exc)
         return
 
-    file_formatter = logging.Formatter(
-        "%(asctime)s [%(levelname)-8s] %(message)s", "%Y-%m-%d %H:%M:%S"
+    setattr(file_handler, _OWNED_MARK, True)
+    file_handler.setFormatter(
+        logging.Formatter(
+            "%(asctime)s [%(levelname)-8s] %(message)s", "%Y-%m-%d %H:%M:%S"
+        )
     )
-    file_handler.setFormatter(file_formatter)
     root_logger.addHandler(file_handler)
 
 

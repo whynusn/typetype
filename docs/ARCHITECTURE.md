@@ -598,6 +598,9 @@ getattr 别名 `g` / 属性形 `self.g` / 下标形 `d["g"]` / 常量形（内�
 - 叶子模块（纯数据 / 纯异常 / 纯路径，无 I/O）可被任何层导入：
   `config.runtime_config`、`config.app_paths`、`config.text_source_config`、
   `infrastructure.network_errors`、`version`，以及整个 `models`、`utils` 层。
+  `config` 包导出为 PEP 562 惰性（ADR-653），导入叶子不拖入兄弟模块；
+  应用日志路径同归 `app_paths.log_file_path()`（数据目录 `logs/app.log`，
+  `TYPETYPE_LOG_FILE` 可覆盖），`utils.logger` 不得自拼路径。
 - `ott_sdk` 是零依赖纯核心：不得导入任何 backend 层（含 `models` / `utils`
   叶子）；反过来 `application` / `ports` / `presentation` /
   `integration` 可以“纯函数 + 调用方注入 I/O”的方式使用它。

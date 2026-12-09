@@ -441,6 +441,26 @@ def stop(self):
 
 ---
 
+## 9. theme.qml 退出期 null 守卫 + TextArea background 去 anchors.fill（2026-12-09，ADR-653）
+
+**问题**: 日志去色（非 tty 不再 ANSI 上色）后，ui_probe 退出期 stderr
+解析首次真正匹配到控制台日志行，暴露两条一直被 ANSI 转义掩盖的退出期
+警告：`theme.qml` getTheme 在 ThemeManager context property 已清成
+null 后仍调 `get_theme_name()` 刷 TypeError；`TextArea.qml` background
+`anchors.fill: parent` 与 implicitHeight 推导成环刷 anchor loop。
+
+**修改**:
+- `themes/theme.qml`：`_isThemeMgrInitialized()` 增加 `!== null`；
+  `getTheme()` 无管理器时静默回退当前主题名（不再 console.error）；
+  `Component.onCompleted` 改走同一守卫。
+- `components/Text/TextArea.qml`：background 删除 `anchors.fill`
+  （Control 自动设 background 尺寸，几何不变）。
+
+**验证**: ui_probe 场景噪声门禁（test_scenarios_are_free_of_qml_noise）
+由红转绿；全量 pytest 新增失败 0。
+
+---
+
 ## 📊 修改统计
 
 | 维度 | 数值 |
