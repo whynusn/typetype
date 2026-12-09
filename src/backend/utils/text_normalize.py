@@ -1,4 +1,4 @@
-"""打字文本 Unicode 规范化与字素簇段界单点（ADR-657/659）。
+"""打字文本 Unicode 规范化与字素簇段界单点（ADR-657/659/662）。
 
 同一视觉文本有多种码点表示：``é`` 可为单码点 U+00E9（NFC），
 也可为 ``e`` + 组合重音符 U+0301（NFD）；韩文音节同理可拆成
@@ -31,8 +31,11 @@ ZWJ emoji、国旗、肤色修饰符等：按码点切段/乱序仍会把它们
 
 from __future__ import annotations
 
+import re
 import unicodedata
 from array import array
+
+_LONE_SURROGATE_RE = re.compile("[\ud800-\udfff]")
 
 _ZWJ = "\u200d"
 _ZWNJ = "\u200c"
@@ -58,8 +61,28 @@ _PREPEND = frozenset(
 )
 
 
+def replace_lone_surrogates(text: str) -> str:
+    """孤立代理码点一律换 U+FFFD；无代理时原样返回同一对象。
+
+    孤立代理（U+D800–U+DFFF）不是合法 Unicode 标量：UTF-8
+    编码必抛 ``UnicodeEncodeError``，载文一旦带入，哈希、
+    落盘、导出全在下游逐个崩，且无法用输入法打出（完成判定
+    不可达）。来源：JSON ``\\ud800`` 转义（ADR-662 已在解析
+    单点替换）、CESU-8 文件、剪贴板 / QML 字符串。成对代理
+    在 Python str 里已是星平面单码点，不受影响。
+    """
+    if _LONE_SURROGATE_RE.search(text):
+        return _LONE_SURROGATE_RE.sub("\ufffd", text)
+    return text
+
+
 def normalize_text(text: str) -> str:
-    """返回 ``text`` 的 NFC 形式；已规范化时原样返回同一对象。"""
+    """返回 ``text`` 的 NFC 形式；已规范化时原样返回同一对象。
+
+    先换孤立代理（ADR-662，见 ``replace_lone_surrogates``），
+    再做 NFC。
+    """
+    text = replace_lone_surrogates(text)
     if unicodedata.is_normalized("NFC", text):
         return text
     return unicodedata.normalize("NFC", text)

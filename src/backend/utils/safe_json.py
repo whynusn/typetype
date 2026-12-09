@@ -1,4 +1,4 @@
-"""外部 JSON 解析单点：嵌套深度有界（ADR-661）。
+"""外部 JSON 解析单点：嵌套深度有界（ADR-661）+ 值域收口（ADR-662）。
 
 配置 / 历史 / 状态文件、远端注册表 / manifest / HTTP 响应、
 导入文件、子进程 stdout 里的 JSON 全部不可信。Python 的
@@ -19,6 +19,14 @@ OSError)`` / ``except ValueError`` 都捕不住，配置含深嵌套时
   括号与转义引号；括号总数不超限时走 C 计数快路，不逐字扫。
 - 解析期残余 ``RecursionError``（如 parse 钩子递归）同样转
   ``JSONDecodeError``。
+- 值域（ADR-662）：超 Python 整数位数上限（4300 位）的整数
+  使 ``int()`` 抛裸 ``ValueError`` 而非 ``JSONDecodeError``，
+  默认 ``parse_int`` 统一转 ``JSONDecodeError``（调用方自带
+  ``parse_int`` 时不干预）；字符串里的孤立代理（``\\ud800``
+  转义 / CESU-8 字节）一律换 U+FFFD——孤立代理 UTF-8 编码
+  必崩，下游哈希 / 落盘 / 导出逐个抛 ``UnicodeEncodeError``。
+  无代理提示时零遍历，成对转义（星平面字符）与字面
+  ``\\ud800`` 文本不动。
 - ``bytes`` / ``bytearray`` 输入按 ``json.detect_encoding``
   解码，与 ``json.loads(bytes)`` 既有口径一致；非法类型仍抛
   ``TypeError``，不掩盖编程错误。
@@ -42,6 +50,45 @@ MAX_JSON_DEPTH = 256
 # 字符串整体跳过（括号不计深度），其余只认结构括号。
 _TOKEN_RE = re.compile(r'"(?:\\[\s\S]|[^"\\])*"|[\[\]{}]')
 
+# 孤立代理提示：\\uD800–\\uDFFF 转义（成对转义解析时已合并为
+# 星平面字符，残留者必孤立）或原文已含代理码点（CESU-8 字节
+# 解码）。无提示时整棵结果零遍历，正常 JSON 零额外成本。
+_SURROGATE_HINT_RE = re.compile(r"\\u[dD][89a-fA-F][0-9a-fA-F]{2}|[\ud800-\udfff]")
+_LONE_SURROGATE_RE = re.compile("[\ud800-\udfff]")
+
+
+def _replace_lone_surrogates(value: Any) -> Any:
+    """孤立代理一律换 U+FFFD（键与值、嵌套容器全覆盖）。
+
+    无变化时原样返回同一对象（成对转义合并后的正常文本、
+    字面 ``\\ud800`` 文本都不动）。深度已由预扫 bound 在
+    ``MAX_JSON_DEPTH``，递归深度有界。
+    """
+    if isinstance(value, str):
+        if _LONE_SURROGATE_RE.search(value):
+            return _LONE_SURROGATE_RE.sub("\ufffd", value)
+        return value
+    if isinstance(value, list):
+        items = [_replace_lone_surrogates(item) for item in value]
+        if all(new is old for new, old in zip(items, value)):
+            return value
+        return items
+    if isinstance(value, tuple):
+        items = tuple(_replace_lone_surrogates(item) for item in value)
+        if all(new is old for new, old in zip(items, value)):
+            return value
+        return items
+    if isinstance(value, dict):
+        changed = False
+        result: dict[Any, Any] = {}
+        for key, item in value.items():
+            new_key = _replace_lone_surrogates(key)
+            new_item = _replace_lone_surrogates(item)
+            changed = changed or new_key is not key or new_item is not item
+            result[new_key] = new_item
+        return result if changed else value
+    return value
+
 
 def json_depth_exceeds(text: str, limit: int = MAX_JSON_DEPTH) -> bool:
     """预扫 JSON 括号深度是否超限（字符串内括号不计）。"""
@@ -62,7 +109,20 @@ def json_depth_exceeds(text: str, limit: int = MAX_JSON_DEPTH) -> bool:
 def bounded_json_loads(text: str | bytes | bytearray, **kwargs: Any) -> Any:
     """深度有界的 ``json.loads``：超限抛 ``JSONDecodeError``。"""
     if isinstance(text, (bytes, bytearray)):
-        text = bytes(text).decode(json.detect_encoding(bytes(text)))
+        raw = bytes(text)
+        encoding = json.detect_encoding(raw)
+        try:
+            # surrogatepass：CESU-8 的代理编码解出孤立代理，
+            # 随后统一换 U+FFFD（与 json.loads(bytes) 能解
+            # CESU 的既有口径一致，只是结果不再带毒）。
+            text = raw.decode(encoding, errors="surrogatepass")
+        except UnicodeDecodeError as exc:
+            # 非法字节（远端回 GBK 错误页等）此前抛
+            # UnicodeDecodeError，只捕 JSONDecodeError 的
+            # 调用方捕不住；统一成解析失败（ADR-662）。
+            raise json.JSONDecodeError(
+                f"JSON bytes are not valid {encoding}: {exc.reason}", "", 0
+            ) from None
     if not isinstance(text, str):
         raise TypeError(
             f"the JSON object must be str, bytes or bytearray, "
@@ -72,12 +132,29 @@ def bounded_json_loads(text: str | bytes | bytearray, **kwargs: Any) -> Any:
         raise json.JSONDecodeError(
             f"JSON nesting exceeds {MAX_JSON_DEPTH} levels", text, 0
         )
+    if "parse_int" not in kwargs:
+
+        def _parse_int(digits: str) -> int:
+            # 超 Python 整数位数上限（4300 位）时 int() 抛裸
+            # ValueError 而非 JSONDecodeError，调用方既有
+            # except JSONDecodeError 捕不住（ADR-662）。
+            try:
+                return int(digits)
+            except ValueError:
+                raise json.JSONDecodeError(
+                    "JSON integer exceeds the digit limit", text, 0
+                ) from None
+
+        kwargs["parse_int"] = _parse_int
     try:
-        return json.loads(text, **kwargs)
+        result = json.loads(text, **kwargs)
     except RecursionError:
         raise json.JSONDecodeError(
             f"JSON nesting exceeds {MAX_JSON_DEPTH} levels", text, 0
         ) from None
+    if _SURROGATE_HINT_RE.search(text):
+        result = _replace_lone_surrogates(result)
+    return result
 
 
 def bounded_json_load(fp: Any, **kwargs: Any) -> Any:
