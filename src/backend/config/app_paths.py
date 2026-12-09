@@ -11,6 +11,23 @@ APP_NAME = "TypeType"
 LINUX_DIR_NAME = "typetype"
 
 
+def _xdg_dir(env_name: str, default: Path) -> Path:
+    """Linux XDG 基础目录（ADR-651）：尊重 XDG_CONFIG_HOME /
+    XDG_DATA_HOME，与 Qt（QStandardPaths）/ platformdirs 口径一致。
+
+    此前 Linux 分支硬编码 ~/.config 与 ~/.local/share，完全不读
+    XDG_*——桌面会话或 Flatpak 沙箱把 XDG 指向别处时，Qt 侧
+    （RinUI ui 配置、QML 缓存）跟 XDG 走、后端 config/数据却写
+    回真实 HOME，同一应用两套目录分裂；沙箱里 HOME 不可写时
+    后端直接写失败。XDG 规范要求相对路径视为无效并忽略，空值
+    同样回退默认。
+    """
+    value = os.environ.get(env_name)
+    if value and Path(value).is_absolute():
+        return Path(value) / LINUX_DIR_NAME
+    return default
+
+
 def _user_root_dir() -> Path:
     system = platform.system()
     if system == "Darwin":
@@ -20,7 +37,7 @@ def _user_root_dir() -> Path:
         if appdata:
             return Path(appdata) / APP_NAME
         return Path.home() / "AppData" / "Roaming" / APP_NAME
-    return Path.home() / ".config" / LINUX_DIR_NAME
+    return _xdg_dir("XDG_CONFIG_HOME", Path.home() / ".config" / LINUX_DIR_NAME)
 
 
 def user_config_dir() -> Path:
@@ -31,7 +48,7 @@ def user_data_dir() -> Path:
     system = platform.system()
     if system in {"Darwin", "Windows"}:
         return _user_root_dir()
-    return Path.home() / ".local" / "share" / LINUX_DIR_NAME
+    return _xdg_dir("XDG_DATA_HOME", Path.home() / ".local" / "share" / LINUX_DIR_NAME)
 
 
 def user_config_path() -> Path:

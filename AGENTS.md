@@ -105,7 +105,7 @@
 
 ### 配置系统架构
 
-`config.json` 是唯一的运行时配置文件，位于 `~/.config/typetype/config.json`（`schema_version=2`，ADR-013）。
+`config.json` 是唯一的运行时配置文件，位于 `~/.config/typetype/config.json`（Linux 尊重绝对路径的 `XDG_CONFIG_HOME`，数据目录同理尊重 `XDG_DATA_HOME`，ADR-651；`schema_version=2`，ADR-013）。
 
 | 文件 | 位置 | 内容 | 写入者 |
 |:--- |:--- |:--- |:--- |

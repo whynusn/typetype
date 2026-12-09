@@ -50,6 +50,9 @@ def _windows(
 def _linux(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setattr("src.backend.config.app_paths.platform.system", lambda: "Linux")
     monkeypatch.setattr("src.backend.config.app_paths.Path.home", lambda: tmp_path)
+    # ADR-651 起 Linux 尊重 XDG_*，默认口径断言须先清掉宿主环境
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    monkeypatch.delenv("XDG_DATA_HOME", raising=False)
 
 
 def test_windows_root_with_appdata(monkeypatch, tmp_path: Path) -> None:
