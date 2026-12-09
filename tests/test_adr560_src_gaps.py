@@ -13,8 +13,8 @@
 
 from __future__ import annotations
 
-import fcntl
 import json
+import types
 import os
 from pathlib import Path
 
@@ -216,7 +216,10 @@ def test_save_to_file_without_fcntl(monkeypatch, tmp_path: Path) -> None:
 
 def test_save_to_file_lock_failure_degrades(monkeypatch, tmp_path: Path) -> None:
     """lockf 抛 OSError → 降级继续写（1459–1460 行）。"""
-    monkeypatch.setattr(fcntl, "lockf", _raise_oserror)
+    monkeypatch.setattr(
+        "src.backend.config.runtime_config.fcntl",
+        types.SimpleNamespace(lockf=_raise_oserror),
+    )
     config, target = _fresh_config_with_path(tmp_path)
 
     config._save_to_file()

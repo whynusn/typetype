@@ -37,6 +37,10 @@ jobs:
         env:
           # 子进程段错误时打印 Python 栈，便于定位原生崩溃
           PYTHONFAULTHANDLER: '1'
+          # CI 无显示器：Linux 上 QGuiApplication 无 offscreen 直接 abort
+          # （exit 134）；三平台统一 offscreen 与本地全量口径一致，键盘/
+          # 剪贴板事件投递不随原生平台漂移（ADR-648）
+          QT_QPA_PLATFORM: 'offscreen'
         run: uv run --with pytest-github-actions-annotate-failures pytest --verbose
 
   test-windows:
@@ -66,6 +70,10 @@ jobs:
         env:
           # 子进程段错误时打印 Python 栈，便于定位原生崩溃
           PYTHONFAULTHANDLER: '1'
+          # CI 无显示器：Linux 上 QGuiApplication 无 offscreen 直接 abort
+          # （exit 134）；三平台统一 offscreen 与本地全量口径一致，键盘/
+          # 剪贴板事件投递不随原生平台漂移（ADR-648）
+          QT_QPA_PLATFORM: 'offscreen'
         run: uv run --with pytest-github-actions-annotate-failures pytest --verbose
 
   test-macos:
@@ -95,4 +103,8 @@ jobs:
         env:
           # 子进程段错误时打印 Python 栈，便于定位原生崩溃
           PYTHONFAULTHANDLER: '1'
+          # CI 无显示器：Linux 上 QGuiApplication 无 offscreen 直接 abort
+          # （exit 134）；三平台统一 offscreen 与本地全量口径一致，键盘/
+          # 剪贴板事件投递不随原生平台漂移（ADR-648）
+          QT_QPA_PLATFORM: 'offscreen'
         run: uv run --with pytest-github-actions-annotate-failures pytest --verbose

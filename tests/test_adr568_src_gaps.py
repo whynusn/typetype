@@ -30,6 +30,15 @@ from src.backend.integration import ott_script_runner as runner
 
 
 @pytest.fixture(autouse=True)
+def _assume_linux(monkeypatch):
+    """本文件测 Linux 专属 seccomp 路径：钉平台为 linux（ADR-648）。
+
+    非 Linux 分支由 test_a3/test_d1 显式改钉 win32 覆盖。
+    """
+    monkeypatch.setattr(sys, "platform", "linux")
+
+
+@pytest.fixture(autouse=True)
 def _reset_seccomp_cache():
     """每则测试前后把探测缓存复位，避免缓存跨测试串味。"""
     runner._seccomp_available_cache = None

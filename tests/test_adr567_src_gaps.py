@@ -27,6 +27,17 @@ import pytest
 from src.backend.integration import ott_script_runner as runner
 
 
+@pytest.fixture(autouse=True)
+def _assume_linux(monkeypatch):
+    """本文件测 Linux 专属 Landlock 路径：钉平台为 linux（ADR-648）。
+
+    macOS/Windows CI 上 _apply_landlock 见非 Linux 直接返回，桩装了也
+    不走；钉平台后三平台都真走被测分支，覆盖不丢。非 Linux 分支由
+    test_d1 显式改钉 win32 覆盖（后钉覆盖先钉）。
+    """
+    monkeypatch.setattr(sys, "platform", "linux")
+
+
 # ── 假 resource 模块 ────────────────────────────────────────────────
 
 

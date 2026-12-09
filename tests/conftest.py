@@ -13,8 +13,20 @@
 """
 
 import importlib.util
+import os
 import sys
 from pathlib import Path
+
+# 无显示器的 Linux（CI / 容器）上 QGuiApplication 无 offscreen 平台会
+# 直接 abort（ADR-648：CI Linux exit 134）。conftest 在收集前最先导入，
+# 在此 setdefault 保证任何入口跑全量都不崩；有桌面环境时不干预，
+# 显式预置 QT_QPA_PLATFORM 时尊重调用方。
+if (
+    sys.platform.startswith("linux")
+    and not os.environ.get("DISPLAY")
+    and not os.environ.get("WAYLAND_DISPLAY")
+):
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
 

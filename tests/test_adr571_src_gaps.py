@@ -43,6 +43,19 @@ from src.backend.integration import ott_script_runner as runner
 
 
 @pytest.fixture(autouse=True)
+def _sandbox_available(monkeypatch):
+    """run_script 的双沙箱可用性门禁钉为可用（ADR-648）。
+
+    Landlock/seccomp 是 Linux 专属：macOS/Windows 上两者皆不可用，
+    run_script 按设计拒绝执行，A 组测的脚本执行分支根本走不到。
+    本文件测的是门禁之后的执行逻辑，门禁拒绝路径由既有测试覆盖；
+    钉可用后三平台都真走被测分支。
+    """
+    monkeypatch.setattr(runner, "landlock_available", lambda: True)
+    monkeypatch.setattr(runner, "seccomp_available", lambda: True)
+
+
+@pytest.fixture(autouse=True)
 def _restore_httpx():
     """run_script 会替换 sys.modules["httpx"]，每则测试后恢复原模块。"""
     original = sys.modules.get("httpx")
