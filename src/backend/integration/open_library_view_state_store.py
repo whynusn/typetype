@@ -10,6 +10,7 @@ import json
 from pathlib import Path
 
 from ..utils.atomic_write import atomic_write_text
+from ..utils.safe_json import bounded_json_load
 
 _MAX_KEYS = 500  # 防止长期使用后无界增长（删掉的源不会自动清理）
 
@@ -21,7 +22,7 @@ class OpenLibraryViewStateStore:
     def load_expanded(self) -> dict[str, bool]:
         try:
             with self._path.open(encoding="utf-8") as f:
-                data = json.load(f)
+                data = bounded_json_load(f)
         except (OSError, json.JSONDecodeError):
             return {}
         raw = data.get("expanded") if isinstance(data, dict) else None

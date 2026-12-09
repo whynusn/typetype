@@ -26,6 +26,7 @@ import httpx
 
 from ..config.runtime_config import RuntimeConfig, SourceRepoEntry
 from ..utils.atomic_write import atomic_write_text
+from ..utils.safe_json import bounded_json_load, bounded_json_loads
 from ..utils.logger import log_info, log_warning
 from .ott_normalization import (
     ipfs_gateway_urls,
@@ -346,7 +347,7 @@ class RepoManifestCache:
                     return self._read_cache(cache_key), ""
                 return None, ""
             response.raise_for_status()
-            data = response.json()
+            data = bounded_json_loads(response.content)
         except httpx.HTTPError as e:
             log_warning(f"[RepoManifest] HTTP 请求失败: {redact_url(url)} — {e}")
             return None, ""
@@ -365,7 +366,7 @@ class RepoManifestCache:
             if not path.exists():
                 log_warning(f"[RepoManifest] 本地文件不存在: {path}")
                 return None
-            data = json.loads(path.read_text(encoding="utf-8"))
+            data = bounded_json_loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError, TypeError) as e:
             log_warning(f"[RepoManifest] 本地文件读取失败: {redact_url(url)} — {e}")
             return None
@@ -386,7 +387,7 @@ class RepoManifestCache:
             if not replacement.startswith("/"):
                 replacement = "/" + replacement
             str_data = str_data.replace("__BUILTIN_DIR__", replacement)
-            return json.loads(str_data)
+            return bounded_json_loads(str_data)
         return result
 
     def _maybe_refresh(self, cache_key: str, repo: SourceRepoEntry) -> None:
@@ -446,7 +447,7 @@ class RepoManifestCache:
             if not path.exists():
                 return None
             with path.open(encoding="utf-8") as f:
-                data = json.load(f)
+                data = bounded_json_load(f)
         except (OSError, json.JSONDecodeError):
             return None
         return data if isinstance(data, dict) else None

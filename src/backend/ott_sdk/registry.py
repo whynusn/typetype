@@ -37,7 +37,6 @@ repo_id 去重），索引在发布时已过同一道门，客户端再验一遍
 
 from __future__ import annotations
 
-import json
 import re
 import urllib.error
 import urllib.request
@@ -46,6 +45,7 @@ from dataclasses import dataclass
 from datetime import date as _date
 
 from .endorsements import summarize_endorsements
+from .json_guard import bounded_json_loads
 from .manifest import verify_manifest_signature
 from .normalize import is_valid_ipfs_cid
 
@@ -477,7 +477,7 @@ def default_fetch_registry_json(url: str) -> dict | None:
     if len(raw) > MAX_REGISTRY_BYTES:
         return None
     try:
-        data = json.loads(raw.decode("utf-8"))
+        data = bounded_json_loads(raw.decode("utf-8"))
     except (ValueError, UnicodeDecodeError):
         return None
     return data if isinstance(data, dict) else None

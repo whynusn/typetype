@@ -49,6 +49,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from src.backend.config.app_paths import char_stats_db_path  # noqa: E402
+from src.backend.utils.safe_json import bounded_json_load  # noqa: E402
 from src.backend.domain.services.char_daily_report import (  # noqa: E402
     build_daily_char_history,
     build_daily_char_ranking,
@@ -130,7 +131,7 @@ def _cmd_import(args: argparse.Namespace) -> int:
     # 先读文件、整包校验，再开库：非法快照零写盘。
     try:
         with Path(args.file).open(encoding="utf-8") as f:
-            raw = json.load(f)
+            raw = bounded_json_load(f)
     except (OSError, json.JSONDecodeError) as exc:
         print(f"错误：无法读取快照文件 {args.file}：{exc}", file=sys.stderr)
         return 2
@@ -191,7 +192,7 @@ def _cmd_restore(args: argparse.Namespace) -> int:
     # （用局部包整表替换会误删全部非增量行，见 ADR-133）。
     try:
         with Path(args.file).open(encoding="utf-8") as f:
-            raw = json.load(f)
+            raw = bounded_json_load(f)
     except (OSError, json.JSONDecodeError) as exc:
         print(f"错误：无法读取快照文件 {args.file}：{exc}", file=sys.stderr)
         return 2
@@ -720,7 +721,7 @@ def _cmd_daily_import(args: argparse.Namespace) -> int:
     """
     try:
         with Path(args.file).open(encoding="utf-8") as f:
-            raw = json.load(f)
+            raw = bounded_json_load(f)
     except (OSError, json.JSONDecodeError) as exc:
         print(f"错误：无法读取按日明细文件 {args.file}：{exc}", file=sys.stderr)
         return 2
@@ -902,7 +903,7 @@ def _cmd_daily_restore(args: argparse.Namespace) -> int:
     """
     try:
         with Path(args.file).open(encoding="utf-8") as f:
-            raw = json.load(f)
+            raw = bounded_json_load(f)
     except (OSError, json.JSONDecodeError) as exc:
         print(f"错误：无法读取按日明细文件 {args.file}：{exc}", file=sys.stderr)
         return 2

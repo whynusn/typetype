@@ -6,6 +6,7 @@ from typing import Any
 from ..models.dto.trainer import TrainerCatalogItem, TrainerLexicon
 from ..ports.trainer_repository import TrainerRepository
 from ..utils.atomic_write import atomic_write_text
+from ..utils.safe_json import bounded_json_loads
 
 
 class FileTrainerRepository(TrainerRepository):
@@ -126,7 +127,7 @@ class FileTrainerRepository(TrainerRepository):
         if not self._progress_file.exists():
             return {}
         try:
-            data = json.loads(self._progress_file.read_text(encoding="utf-8"))
+            data = bounded_json_loads(self._progress_file.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
             return {}
         if isinstance(data, dict):

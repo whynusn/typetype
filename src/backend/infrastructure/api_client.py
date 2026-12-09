@@ -5,6 +5,7 @@ import time
 import httpx
 
 from ..utils.logger import log_warning
+from ..utils.safe_json import bounded_json_loads
 from .network_errors import (
     NetworkDecodeError,
     NetworkError,
@@ -60,7 +61,7 @@ class ApiClient:
                 files=files,
                 headers=headers,
             )
-            result = response.json()
+            result = bounded_json_loads(response.content)
             self.clear_last_error()
             return result
         except httpx.TimeoutException as e:

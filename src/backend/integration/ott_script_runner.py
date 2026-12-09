@@ -761,7 +761,7 @@ def _parse_runner_config(raw: str) -> tuple[dict[str, int], list[str]]:
         return secrets, allowlist
     try:
         parsed = json.loads(raw)
-    except ValueError:
+    except (ValueError, RecursionError):
         return secrets, allowlist
     if not isinstance(parsed, dict):
         return secrets, allowlist

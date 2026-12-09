@@ -28,6 +28,7 @@ from ..ott_sdk.federation import (
     declared_script_secrets,
 )
 from ..utils.logger import log_info, log_warning
+from ..utils.safe_json import bounded_json_loads
 from ..utils.text_normalize import snap_boundary
 from .ott_cached_fetcher import OttCachedFetcher
 from .ott_normalization import _bridge_authority, _script_authority, redact_url
@@ -460,7 +461,7 @@ class _BridgeClient(_SourceClientBase):
             raise ValueError(f"非 http(s) bridge endpoint: {redact_url(url)}")
         resp = self._http_client.get(url)
         resp.raise_for_status()
-        data = resp.json()
+        data = bounded_json_loads(resp.content)
         if not isinstance(data, dict):
             raise ValueError("generic-http 响应必须是 JSON object")
         return data

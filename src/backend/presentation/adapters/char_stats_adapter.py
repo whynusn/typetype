@@ -17,6 +17,7 @@ from ...domain.services.char_daily_export_ledger import (
 from ...domain.services.char_daily_report import check_day
 from ...domain.services.char_stats_service import CharStatsService
 from ...utils.atomic_write import atomic_write_text
+from ...utils.safe_json import bounded_json_loads
 from ...utils.logger import log_info
 from ...utils.safe_numbers import is_finite_number
 from ...workers.base_worker import (
@@ -540,7 +541,7 @@ class CharStatsAdapter(QObject):
 
         def _task():
             try:
-                raw = json.loads(Path(path).read_text(encoding="utf-8"))
+                raw = bounded_json_loads(Path(path).read_text(encoding="utf-8"))
             except (OSError, json.JSONDecodeError) as exc:
                 raise _CharStatsFailure(
                     f"无法读取快照文件：{GlobalExceptionHandler.handle(exc)}"
@@ -583,7 +584,7 @@ class CharStatsAdapter(QObject):
 
         def _task():
             try:
-                raw = json.loads(Path(path).read_text(encoding="utf-8"))
+                raw = bounded_json_loads(Path(path).read_text(encoding="utf-8"))
             except (OSError, json.JSONDecodeError) as exc:
                 raise _CharStatsFailure(
                     f"无法读取快照文件：{GlobalExceptionHandler.handle(exc)}"
@@ -622,7 +623,7 @@ class CharStatsAdapter(QObject):
 
         def _task():
             try:
-                raw = json.loads(Path(path).read_text(encoding="utf-8"))
+                raw = bounded_json_loads(Path(path).read_text(encoding="utf-8"))
             except (OSError, json.JSONDecodeError) as exc:
                 raise _CharStatsFailure(
                     f"无法读取快照文件：{GlobalExceptionHandler.handle(exc)}"
@@ -1436,7 +1437,7 @@ class CharStatsAdapter(QObject):
 
         def _task():
             try:
-                raw = json.loads(Path(path).read_text(encoding="utf-8"))
+                raw = bounded_json_loads(Path(path).read_text(encoding="utf-8"))
             except (OSError, json.JSONDecodeError) as exc:
                 raise _CharStatsFailure(
                     f"无法读取按日明细文件：{GlobalExceptionHandler.handle(exc)}"
@@ -1476,7 +1477,7 @@ class CharStatsAdapter(QObject):
 
         def _task():
             try:
-                raw = json.loads(Path(path).read_text(encoding="utf-8"))
+                raw = bounded_json_loads(Path(path).read_text(encoding="utf-8"))
             except (OSError, json.JSONDecodeError) as exc:
                 raise _CharStatsFailure(
                     f"无法读取按日明细文件：{GlobalExceptionHandler.handle(exc)}"
@@ -1517,7 +1518,7 @@ class CharStatsAdapter(QObject):
 
         def _task():
             try:
-                raw = json.loads(Path(path).read_text(encoding="utf-8"))
+                raw = bounded_json_loads(Path(path).read_text(encoding="utf-8"))
             except (OSError, json.JSONDecodeError) as exc:
                 raise _CharStatsFailure(
                     f"无法读取按日明细文件：{GlobalExceptionHandler.handle(exc)}"
@@ -1557,7 +1558,7 @@ class CharStatsAdapter(QObject):
 
         def _task():
             try:
-                raw = json.loads(Path(path).read_text(encoding="utf-8"))
+                raw = bounded_json_loads(Path(path).read_text(encoding="utf-8"))
             except (OSError, json.JSONDecodeError) as exc:
                 raise _CharStatsFailure(
                     f"无法读取按日明细文件：{GlobalExceptionHandler.handle(exc)}"

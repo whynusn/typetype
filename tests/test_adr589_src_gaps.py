@@ -86,6 +86,9 @@ def _mock_response(json_data=None, text="", status_code=200):
     response.headers = {}
     if json_data is not None:
         response.json.return_value = json_data
+        response.content = json.dumps(json_data).encode(
+            "utf-8"
+        )  # ADR-661: 生产改读 content
     if status_code >= 400:
         response.raise_for_status.side_effect = httpx.HTTPStatusError(
             str(status_code), request=MagicMock(), response=response
@@ -433,6 +436,7 @@ def test_fetch_manifest_parse_error_returns_none(tmp_path):
     resp.headers = {}
     resp.raise_for_status = MagicMock()
     resp.json.side_effect = ValueError("bad json")
+    resp.content = b"{invalid json"  # ADR-661: 生产改读 content
     client = MagicMock(spec=httpx.Client)
     client.get.return_value = resp
     cache = RepoManifestCache(tmp_path / "cache", client, None)
@@ -448,6 +452,7 @@ def test_fetch_manifest_non_dict_json_returns_none(tmp_path):
     resp.headers = {}
     resp.raise_for_status = MagicMock()
     resp.json.return_value = [1, 2, 3]
+    resp.content = b"[1, 2, 3]"  # ADR-661: 生产改读 content
     client = MagicMock(spec=httpx.Client)
     client.get.return_value = resp
     cache = RepoManifestCache(tmp_path / "cache", client, None)

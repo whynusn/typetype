@@ -40,9 +40,9 @@
 - 变换管道仅限 trim / replace / truncate 固定操作；
   ``apply_transform`` 的 replace 无参数位故不生效（生产
   路径用 ``apply_transforms_to_entry`` 传 replace_map）。
-- JSON 深度预扫：字符串内括号不计深度，转义引号不结束
-  字符串；超限即 True（调用方按空结果处理，防深度炸弹
-  触发 RecursionError）。
+- JSON 深度预扫：实现收敛于 ``ott_sdk.json_guard``（ADR-661），
+  本模块重导出 ``MAX_JSON_DEPTH`` / ``json_depth_exceeds``；
+  字符串内括号不计深度，转义引号不结束字符串。
 """
 
 from __future__ import annotations
@@ -51,6 +51,8 @@ import ipaddress
 import re
 from typing import Any
 from urllib.parse import urlparse
+
+from .json_guard import MAX_JSON_DEPTH, json_depth_exceeds  # noqa: F401 - 重导出
 
 # ---------------------------------------------------------------------------
 # 常量（与原解释器一致）
@@ -63,7 +65,6 @@ TOTAL_FETCH_TIMEOUT_S = 10.0
 # 客户端实现的 DSL API level（schema v2 rights.min_api_level 对照值）。
 # DSL 引擎（45 原语）+ schema v2 已落地 → 2；未来新增能力递增。
 CLIENT_API_LEVEL = 2
-MAX_JSON_DEPTH = 256
 
 
 # ---------------------------------------------------------------------------
@@ -356,33 +357,3 @@ def apply_transforms_to_entry(
                     value = value.replace(old, new)
         result[key] = value
     return result
-
-
-# ---------------------------------------------------------------------------
-# JSON 深度守卫
-# ---------------------------------------------------------------------------
-
-
-def json_depth_exceeds(text: str, limit: int) -> bool:
-    """预扫 JSON 括号深度是否超限（防深度炸弹触发 RecursionError）。"""
-    depth = 0
-    in_string = False
-    escape = False
-    for ch in text:
-        if in_string:
-            if escape:
-                escape = False
-            elif ch == "\\":
-                escape = True
-            elif ch == '"':
-                in_string = False
-            continue
-        if ch == '"':
-            in_string = True
-        elif ch in "[{":
-            depth += 1
-            if depth > limit:
-                return True
-        elif ch in "]}":
-            depth = max(depth - 1, 0)
-    return False

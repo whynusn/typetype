@@ -12,6 +12,7 @@ import httpx
 from ..config.runtime_config import OttConfig
 from ..ott_sdk.cache_expiry import is_cache_expired
 from ..utils.atomic_write import atomic_write_text
+from ..utils.safe_json import bounded_json_load, bounded_json_loads
 from ..utils.logger import log_info, log_warning
 from .ott_normalization import (
     ipfs_gateway_urls,
@@ -273,7 +274,7 @@ class OttCachedFetcher:
                     f"[OttCachedFetcher] 响应体超限: {redact_url(url)} ({len(response.content)} > {max_bytes})"
                 )
                 return None
-            data = response.json()
+            data = bounded_json_loads(response.content)
         except httpx.HTTPError as e:
             log_warning(f"[OttCachedFetcher] HTTP 请求失败: {redact_url(url)} — {e}")
             return None
@@ -366,7 +367,7 @@ class OttCachedFetcher:
             # 先查文件大小，超限不解析（避免大文件先读入内存）
             if max_bytes > 0 and path.stat().st_size > max_bytes:
                 return None
-            data = json.loads(path.read_text(encoding="utf-8"))
+            data = bounded_json_loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError, TypeError):
             return None
         return data if isinstance(data, dict) else None
@@ -403,7 +404,7 @@ class OttCachedFetcher:
             if not path.exists():
                 return None
             with path.open(encoding="utf-8") as f:
-                data = json.load(f)
+                data = bounded_json_load(f)
         except (OSError, json.JSONDecodeError):
             return None
         return data if isinstance(data, dict) else None

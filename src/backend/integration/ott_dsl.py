@@ -105,6 +105,7 @@ from .regex_worker import (
     _has_nested_quantifier,
 )
 from .worker_command import worker_command
+from ..utils.safe_json import bounded_json_loads
 
 MAX_VALUE_BYTES = 1_048_576
 MAX_DEPTH = 32
@@ -134,7 +135,7 @@ def _run_regex(payload: dict) -> dict | None:
     if proc.returncode != 0:
         return None
     try:
-        result = json.loads(proc.stdout)
+        result = bounded_json_loads(proc.stdout)
     except (json.JSONDecodeError, ValueError):
         return None
     if not isinstance(result, dict) or not result.get("ok"):

@@ -29,6 +29,7 @@ def _mock_http(manifest: dict):
     response.headers = {}
     response.raise_for_status = MagicMock()
     response.json.return_value = manifest
+    response.content = json.dumps(manifest).encode("utf-8")  # ADR-661: 生产改读 content
     client.get.return_value = response
     return client
 

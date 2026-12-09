@@ -32,6 +32,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 from ..models.dto.update_info import UpdateInfo
 from ..utils.atomic_write import commit_staged, make_staged_path
+from ..utils.safe_json import bounded_json_loads
 from ..utils.logger import log_info, log_warning
 from ..version import APP_VERSION
 from .ott_normalization import redact_url
@@ -545,7 +546,7 @@ class UpdateChecker:
         try:
             response = self._client.get(url)
             response.raise_for_status()
-            data = response.json()
+            data = bounded_json_loads(response.content)
         except httpx.HTTPError as e:
             log_warning(f"[UpdateChecker] HTTP 请求失败: {redact_url(url)} — {e}")
             return None

@@ -161,7 +161,7 @@ def main() -> int:
             print(json.dumps({"ok": False, "error": "bad_input"}))
             return 0
         result = _run(pattern, text, op, repl)
-    except (json.JSONDecodeError, ValueError, OSError):
+    except (json.JSONDecodeError, ValueError, OSError, RecursionError):
         result = {"ok": False, "error": "bad_input"}
     print(json.dumps(result))
     return 0

@@ -10,6 +10,8 @@ import json as _json
 from collections.abc import Callable, Generator
 from typing import TYPE_CHECKING, Any
 
+from ..utils.safe_json import bounded_json_loads
+
 if TYPE_CHECKING:
     from ..infrastructure.api_client import ApiClient
 
@@ -109,7 +111,7 @@ class LlmTextProvider:
         headers = self._auth_headers(api_key)
         for raw in self._api_client.stream(url, json=body, headers=headers):
             try:
-                obj = _json.loads(raw)
+                obj = bounded_json_loads(raw)
                 delta = obj["choices"][0].get("delta", {})
                 content = delta.get("content", "")
                 if content:
@@ -134,7 +136,7 @@ class LlmTextProvider:
         headers = self._auth_headers(api_key)
         for raw in self._api_client.stream(url, json=body, headers=headers):
             try:
-                obj = _json.loads(raw)
+                obj = bounded_json_loads(raw)
                 if obj.get("type") == "response.output_text.delta":
                     content = obj.get("delta", "")
                     if content:
@@ -163,7 +165,7 @@ class LlmTextProvider:
         url = f"{self._base_url}/v1/messages"
         for raw in self._api_client.stream(url, json=body, headers=headers):
             try:
-                obj = _json.loads(raw)
+                obj = bounded_json_loads(raw)
                 if obj.get("type") == "content_block_delta":
                     delta = obj.get("delta", {})
                     if delta.get("type") == "text_delta":

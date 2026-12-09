@@ -31,7 +31,6 @@
 
 from __future__ import annotations
 
-import json
 import urllib.error
 import urllib.request
 from collections.abc import Callable
@@ -48,6 +47,7 @@ from .federation import (
     repo_incompatibility,
     sort_endpoints_by_priority,
 )
+from .json_guard import bounded_json_loads
 from .manifest import validate_repo_manifest, verify_manifest_signature
 from .normalize import (
     local_path_from_file_uri,
@@ -74,7 +74,7 @@ def default_fetch_json(max_content_bytes: int = 0) -> FetchJson:
         if max_content_bytes > 0 and len(raw) > max_content_bytes:
             return None
         try:
-            data = json.loads(raw.decode("utf-8"))
+            data = bounded_json_loads(raw.decode("utf-8"))
         except (ValueError, UnicodeDecodeError):
             return None
         return data if isinstance(data, dict) else None
@@ -340,7 +340,7 @@ def _load_raw_manifest(repo_url: str, fetch_json: FetchJson) -> dict | None:
     if repo_url.startswith("file://"):
         try:
             path: Path = local_path_from_file_uri(repo_url)
-            data = json.loads(path.read_text(encoding="utf-8"))
+            data = bounded_json_loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return None
         return data if isinstance(data, dict) else None

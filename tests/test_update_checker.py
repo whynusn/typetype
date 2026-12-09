@@ -1095,8 +1095,12 @@ def _mock_client_response(json_value=None, json_error=None, status_error=None):
     response = MagicMock()
     if json_error is not None:
         response.json.side_effect = json_error
+        response.content = b"{invalid json"  # ADR-661: 生产改读 content
     else:
         response.json.return_value = json_value
+        response.content = json.dumps(json_value).encode(
+            "utf-8"
+        )  # ADR-661: 生产改读 content
     if status_error is not None:
         response.raise_for_status.side_effect = status_error
     client = MagicMock()

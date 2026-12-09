@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from ..utils.atomic_write import atomic_write_text
+from ..utils.safe_json import bounded_json_load
 from ..utils.safe_numbers import finite_float, finite_int
 
 
@@ -47,7 +48,7 @@ class SourceStatusStore:
             if not path.exists():
                 return self._empty_status(authority)
             with path.open(encoding="utf-8") as f:
-                data = json.load(f)
+                data = bounded_json_load(f)
         except (OSError, json.JSONDecodeError, ValueError, TypeError):
             return self._empty_status(authority)
         if not isinstance(data, dict):
@@ -66,7 +67,7 @@ class SourceStatusStore:
                     continue
                 try:
                     with path.open(encoding="utf-8") as f:
-                        raw = json.load(f)
+                        raw = bounded_json_load(f)
                 except (OSError, json.JSONDecodeError, ValueError, TypeError):
                     continue
                 if not isinstance(raw, dict):

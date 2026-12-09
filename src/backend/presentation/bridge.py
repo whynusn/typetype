@@ -17,6 +17,7 @@ from PySide6.QtQuick import QQuickTextDocument
 
 from ..ports.key_codes import KeyCodes
 from ..utils.logger import log_info
+from ..utils.safe_json import bounded_json_loads
 from ..utils.safe_numbers import finite_float, finite_int
 from ..utils.text_normalize import normalize_text
 from ..application.exception_handler import GlobalExceptionHandler
@@ -3156,7 +3157,7 @@ class Bridge(QObject):
         progress_dict = None
         if restored_progress:
             try:
-                progress_dict = json.loads(restored_progress)
+                progress_dict = bounded_json_loads(restored_progress)
             except (json.JSONDecodeError, TypeError):
                 progress_dict = None
 

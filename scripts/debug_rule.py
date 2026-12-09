@@ -15,7 +15,6 @@
 from __future__ import annotations
 
 import argparse
-import json
 import sys
 from pathlib import Path
 
@@ -24,6 +23,8 @@ import httpx
 # 让脚本能从项目根导入 src 包
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
+
+from src.backend.utils.safe_json import bounded_json_load, bounded_json_loads  # noqa: E402
 
 
 def load_rule(args: argparse.Namespace) -> tuple[dict, str]:
@@ -34,7 +35,7 @@ def load_rule(args: argparse.Namespace) -> tuple[dict, str]:
             print(f"错误：文件不存在 {path}", file=sys.stderr)
             sys.exit(1)
         with path.open(encoding="utf-8") as f:
-            data = json.load(f)
+            data = bounded_json_load(f)
         if not isinstance(data, dict):
             print(f"错误：{path} 的规则必须是 JSON 对象", file=sys.stderr)
             sys.exit(1)
@@ -48,7 +49,7 @@ def load_rule(args: argparse.Namespace) -> tuple[dict, str]:
         return rule, rule_id
 
     if args.rule_json:
-        data = json.loads(args.rule_json)
+        data = bounded_json_loads(args.rule_json)
         if not isinstance(data, dict):
             print("错误：--rule-json 的规则必须是 JSON 对象", file=sys.stderr)
             sys.exit(1)

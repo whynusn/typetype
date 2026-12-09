@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import json
 from unittest.mock import MagicMock
 
 import httpx
@@ -143,6 +144,8 @@ class _FakeResponse:
         self._data = data
         self.status_code = 200
         self.headers = {}
+        # ADR-661: 生产改读 content（深度有界解析），须与 data 一致
+        self.content = json.dumps(data).encode("utf-8") if data is not None else b""
 
     def raise_for_status(self) -> None:
         return None

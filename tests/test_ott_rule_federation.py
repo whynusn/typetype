@@ -42,6 +42,9 @@ def _mock_http(json_data=None, text=""):
     response.headers = {"content-length": str(len(text))}
     response.raise_for_status = MagicMock()
     response.json.return_value = json_data
+    response.content = json.dumps(json_data).encode(
+        "utf-8"
+    )  # ADR-661: 生产改读 content
     client.get.return_value = response
     client.post.return_value = response
     return client

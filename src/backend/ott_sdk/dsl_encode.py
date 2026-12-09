@@ -33,6 +33,7 @@ from typing import Any
 from urllib.parse import quote, unquote
 
 from .dsl_value import DslValueError, require_bytes, require_str
+from .json_guard import bounded_json_loads
 
 __all__ = [
     "base64_decode",
@@ -122,7 +123,7 @@ def _reject_non_finite(text: str) -> float:
 def json_decode(value: Any) -> Any:
     """JSON 解码：非法 JSON 报错（含 NaN/Infinity/溢出浮点）。"""
     try:
-        return json.loads(
+        return bounded_json_loads(
             require_str(value),
             parse_float=_reject_non_finite,
             parse_constant=_reject_non_finite,

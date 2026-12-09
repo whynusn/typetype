@@ -74,12 +74,9 @@ import math
 from dataclasses import dataclass
 from typing import Any
 
+from .json_guard import bounded_json_loads
 from .normalize import normalize_summary
-from .rule import (
-    MAX_JSON_DEPTH,
-    json_depth_exceeds,
-    parse_page_int,
-)
+from .rule import parse_page_int
 
 # ---------------------------------------------------------------------------
 # 规则形态校验（list_entries 前置拒绝，顺序即原实现顺序）
@@ -226,10 +223,8 @@ def plan_pagination(pagination: Any, max_pages: int) -> PaginationPlan | None:
 def parse_response_items(text: str) -> list[Any]:
     """解析响应为条目列表。JSON 数组或含 entries/items 键的对象优先。"""
     # 尝试 JSON
-    if json_depth_exceeds(text, MAX_JSON_DEPTH):
-        return []
     try:
-        data = json.loads(text)
+        data = bounded_json_loads(text)
     except (ValueError, TypeError):
         data = None
 

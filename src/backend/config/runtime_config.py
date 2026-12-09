@@ -29,6 +29,7 @@ from ..utils.atomic_write import (
     stage_bytes,
 )
 from ..utils.logger import log_error, log_info
+from ..utils.safe_json import bounded_json_load, bounded_json_loads
 from ..utils.safe_numbers import clamp_finite_int, finite_float, finite_int
 from .app_paths import (
     builtin_ott_repo_url,
@@ -486,7 +487,7 @@ class RuntimeConfig:
         if os.path.exists(config_path):
             try:
                 with open(config_path, encoding="utf-8") as f:
-                    data = json.load(f)
+                    data = bounded_json_load(f)
             except (json.JSONDecodeError, OSError):
                 log_error(f"[RuntimeConfig] 配置文件损坏，使用默认配置: {config_path}")
                 config = cls(_config_path=config_path)
@@ -670,7 +671,7 @@ class RuntimeConfig:
             font_cfg_path = user_config_dir() / "font_config.json"
             if not font_cfg_path.exists():
                 return
-            font_cfg = json.loads(font_cfg_path.read_text(encoding="utf-8"))
+            font_cfg = bounded_json_loads(font_cfg_path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
             return
         reader_font_path = font_cfg.get("reader_font_path")
@@ -824,7 +825,7 @@ class RuntimeConfig:
         concurrent write conflicts.
         """
         try:
-            data = json.loads(target.read_text(encoding="utf-8"))
+            data = bounded_json_loads(target.read_text(encoding="utf-8"))
         except (json.JSONDecodeError, OSError):
             log_error(f"[RuntimeConfig] 配置文件损坏，重新生成: {target}")
             data = cls._fresh_with_builtin()._to_dict()
@@ -1486,7 +1487,7 @@ class RuntimeConfig:
 
                 f.seek(0)
                 try:
-                    existing = json.load(f)
+                    existing = bounded_json_load(f)
                     if not isinstance(existing, dict):
                         existing = {}
                 except (json.JSONDecodeError, OSError):
@@ -1525,7 +1526,12 @@ class RuntimeConfig:
     def reload(self) -> None:
         path = Path(self._config_path) if self._config_path else None
         if path and path.exists():
-            data = json.loads(path.read_text(encoding="utf-8"))
+            try:
+                data = bounded_json_loads(path.read_text(encoding="utf-8"))
+            except (json.JSONDecodeError, OSError):
+                # 损坏（含深嵌套，ADR-661）时保留现值，不让刷新打崩调用方
+                log_error(f"[RuntimeConfig] 配置文件损坏，保留当前配置: {path}")
+                return
             updated = self._from_dict(data)
             self.typing_history_max_records = updated.typing_history_max_records
             self.blocked_content_hashes = updated.blocked_content_hashes

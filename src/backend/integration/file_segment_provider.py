@@ -10,6 +10,7 @@ from charset_normalizer import from_path
 
 from ..config.app_paths import user_indexes_dir
 from ..utils.atomic_write import atomic_write_text
+from ..utils.safe_json import bounded_json_loads
 
 _INDEX_INTERVAL = 10_000  # 每 10000 个字符记录一个索引点
 # ADR-604：索引缓存格式版本（v1 无 version 键，存的是估计式索引）
@@ -240,7 +241,7 @@ class FileSegmentProvider:
         if not index_path.exists():
             return False
         try:
-            data = json.loads(index_path.read_text(encoding="utf-8"))
+            data = bounded_json_loads(index_path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
             return False
         # ADR-604：旧格式缓存（无 version，存的是估计式索引）一律拒载重建；

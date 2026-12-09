@@ -329,7 +329,8 @@ class _FakeResponse:
         self._data = data
         self.status_code = 200
         self.headers = {}
-        self.content = b"{}"
+        # ADR-661: 生产改读 content（深度有界解析），须与 data 一致
+        self.content = json.dumps(data).encode("utf-8") if data is not None else b""
 
     def raise_for_status(self) -> None:
         return None
@@ -458,6 +459,7 @@ def _mock_http(manifest: dict):
     response.headers = {"content-length": str(len(text))}
     response.raise_for_status = MagicMock()
     response.json.return_value = manifest
+    response.content = json.dumps(manifest).encode("utf-8")  # ADR-661: 生产改读 content
     client.get.return_value = response
     return client
 

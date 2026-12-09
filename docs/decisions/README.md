@@ -677,6 +677,7 @@
 | 658 | [scripts 原子写收口——三脚本直写改走 atomic_write 单点](./658-scripts-atomic-write-closure.md) | 2026-12-09 | accepted |
 | 659 | [字素簇段界收口——切段吸附与簇级乱序](./659-grapheme-boundary-closure.md) | 2026-12-09 | accepted |
 | 660 | [非有限数收口——外部数值转换单点](./660-non-finite-number-closure.md) | 2026-12-09 | accepted |
+| 661 | [JSON 深度收口——外部 JSON 解析单点](./661-json-depth-closure.md) | 2026-12-09 | accepted |
 
 ---
 

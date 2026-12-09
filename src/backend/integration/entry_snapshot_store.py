@@ -18,6 +18,7 @@ from pathlib import Path
 
 from ..ott_sdk.snapshot import sort_snapshots
 from ..utils.atomic_write import atomic_write_text
+from ..utils.safe_json import bounded_json_load
 from ..ott_sdk.snapshot_store import (
     authority_dir_name,
     build_snapshot_payload,
@@ -111,7 +112,7 @@ class EntrySnapshotStore:
             if not path.exists():
                 return None
             with path.open(encoding="utf-8") as f:
-                data = json.load(f)
+                data = bounded_json_load(f)
         except (OSError, json.JSONDecodeError, ValueError, TypeError):
             return None
         if not isinstance(data, dict):
@@ -154,7 +155,7 @@ class EntrySnapshotStore:
                     # authority 从快照内冗余字段反查（哈希目录不可逆推原值）
                     try:
                         with path.open(encoding="utf-8") as f:
-                            raw = json.load(f)
+                            raw = bounded_json_load(f)
                     except (OSError, json.JSONDecodeError, ValueError, TypeError):
                         continue
                     if not isinstance(raw, dict):
@@ -208,7 +209,7 @@ class EntrySnapshotStore:
                 for path in authority_dir.glob("*.json"):
                     try:
                         with path.open(encoding="utf-8") as f:
-                            data = json.load(f)
+                            data = bounded_json_load(f)
                     except (OSError, json.JSONDecodeError, ValueError, TypeError):
                         continue
                     if not isinstance(data, dict):

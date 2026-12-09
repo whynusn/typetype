@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import json
+from .json_guard import bounded_json_loads
 
 # 与原实现同值：stderr 摘要截断上限（字符数）。
 STDERR_SUMMARY_MAX_CHARS = 400
@@ -44,7 +45,7 @@ def parse_script_stdout(stdout: str) -> tuple[str, list | None]:
     原实现仅 ``"bad_json"`` 记一条日志，``"not_list"`` 静默返回 None。
     """
     try:
-        raw_entries = json.loads(stdout)
+        raw_entries = bounded_json_loads(stdout)
     except (json.JSONDecodeError, ValueError):
         return "bad_json", None
     if not isinstance(raw_entries, list):
