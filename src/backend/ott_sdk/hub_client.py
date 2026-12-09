@@ -32,7 +32,6 @@
 from __future__ import annotations
 
 import urllib.error
-import urllib.request
 from collections.abc import Callable
 from pathlib import Path
 from urllib.parse import urlencode
@@ -47,7 +46,7 @@ from .federation import (
     repo_incompatibility,
     sort_endpoints_by_priority,
 )
-from .http_body import read_limited
+from .http_body import read_limited, urlopen_with_redirect_policy
 from .json_guard import bounded_json_loads
 from .manifest import validate_repo_manifest, verify_manifest_signature
 from .normalize import (
@@ -66,14 +65,30 @@ _SERVICE_PAGE_LIMIT = 200
 _SERVICE_MAX_PAGES = 20
 
 
+def _fetch_bytes(url: str, max_content_bytes: int) -> bytes | None:
+    """默认抓取字节：file:// 显式本地读，其余 http(s) 受控重定向。
+
+    file:// 起始 URL 是本地静态实例的既有形态（mini-client
+    夹具、本地仓 endpoint，集成层 cached fetcher 同口径），
+    显式走本地有界读；服务器 302 跳 file:// 仍被重定向
+    策略拒绝（ADR-665）——区别在起始 URL 由订阅配置给出、
+    跳转目标由服务器给出。
+    """
+    try:
+        if isinstance(url, str) and url.startswith("file://"):
+            path = local_path_from_file_uri(url)
+            with path.open("rb") as fh:
+                return read_limited(fh, max_content_bytes)
+        with urlopen_with_redirect_policy(url, timeout=10) as response:
+            # ADR-663/665：有界读 + 受控重定向（不降级/不跳私网/file://）。
+            return read_limited(response, max_content_bytes)
+    except (OSError, ValueError, urllib.error.URLError):
+        return None
+
+
 def default_fetch_json(max_content_bytes: int = 0) -> FetchJson:
     def fetch(url: str) -> dict | None:
-        try:
-            with urllib.request.urlopen(url, timeout=10) as response:
-                # ADR-663：有界读，超限不全量进内存。
-                raw = read_limited(response, max_content_bytes)
-        except (OSError, ValueError, urllib.error.URLError):
-            return None
+        raw = _fetch_bytes(url, max_content_bytes)
         if raw is None:
             return None
         try:
@@ -87,11 +102,7 @@ def default_fetch_json(max_content_bytes: int = 0) -> FetchJson:
 
 def default_fetch_text(max_content_bytes: int = 0) -> FetchText:
     def fetch(url: str) -> str | None:
-        try:
-            with urllib.request.urlopen(url, timeout=10) as response:
-                raw = read_limited(response, max_content_bytes)
-        except (OSError, ValueError, urllib.error.URLError):
-            return None
+        raw = _fetch_bytes(url, max_content_bytes)
         if raw is None:
             return None
         try:

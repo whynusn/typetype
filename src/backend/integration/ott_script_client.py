@@ -41,6 +41,12 @@ from ..ott_sdk.script_output import (
 from ..ott_sdk.script_safety import validate_script_source
 from ..utils.atomic_write import atomic_write_text
 from ..utils.file_read import read_text_limited
+from ..utils.http_body import (
+    MAX_REDIRECTS,
+    REDIRECT_STATUS_CODES,
+    RedirectPolicyError,
+    resolve_redirect,
+)
 from ..utils.logger import log_warning
 from .ott_normalization import (
     _script_authority,
@@ -205,9 +211,37 @@ class ScriptCache:
         本方法只保留 httpx 流式请求本身（iter_text() 返回 str，len() 是
         字符数而非 UTF-8 字节数，非 ASCII 内容必须按编码后字节数累计，
         该口径在纯核心内保留）。"""
-        with self._client.stream("GET", url, timeout=10.0) as response:
-            response.raise_for_status()
-            return accumulate_script_text(response.iter_text(), max_bytes)
+        # ADR-665：受控跟随重定向（脚本托管常 302 到 CDN，此前
+        # raise_for_status 对 3xx 直接失败）；策略同 fetch_limited，
+        # checksum/AST 校验在下载后不变。替身不跟随重定向，
+        # follow_redirects=False 只传真实 Client。
+        current_url = url
+        visited = {url}
+        for hop in range(MAX_REDIRECTS + 1):
+            stream_kwargs: dict[str, Any] = {"timeout": 10.0}
+            if type(self._client) is httpx.Client:
+                stream_kwargs["follow_redirects"] = False
+            with self._client.stream("GET", current_url, **stream_kwargs) as response:
+                location = ""
+                headers = getattr(response, "headers", None)
+                if headers is not None:
+                    try:
+                        location = str(headers.get("location", "") or "")
+                    except AttributeError:
+                        location = ""
+                status = int(getattr(response, "status_code", 200))
+                if status in REDIRECT_STATUS_CODES and location:
+                    if hop >= MAX_REDIRECTS:
+                        raise RedirectPolicyError(f"重定向超过 {MAX_REDIRECTS} 跳")
+                    target = resolve_redirect(current_url, location, url)
+                    if target in visited:
+                        raise RedirectPolicyError("重定向环路被拒绝")
+                    visited.add(target)
+                    current_url = target
+                    continue
+                response.raise_for_status()
+                return accumulate_script_text(response.iter_text(), max_bytes)
+        raise RedirectPolicyError(f"重定向超过 {MAX_REDIRECTS} 跳")
 
     def cache_path(self, cache_key: str) -> Path:
         return self._cache_dir / f"{cache_key}.py"

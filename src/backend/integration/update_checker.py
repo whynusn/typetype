@@ -32,7 +32,13 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 from ..models.dto.update_info import UpdateInfo
 from ..utils.atomic_write import commit_staged, make_staged_path
-from ..utils.http_body import fetch_limited
+from ..utils.http_body import (
+    MAX_REDIRECTS,
+    REDIRECT_STATUS_CODES,
+    RedirectPolicyError,
+    fetch_limited,
+    resolve_redirect,
+)
 from ..utils.safe_json import bounded_json_loads
 from ..utils.logger import log_info, log_warning
 from ..version import APP_VERSION
@@ -235,7 +241,7 @@ class UpdateChecker:
             client = httpx.Client(
                 timeout=timeout,
                 trust_env=False,
-                follow_redirects=True,
+                follow_redirects=False,  # ADR-665：重定向由 fetch_limited/_stream_download 受控跟随
                 headers={"User-Agent": f"typetype-update-checker/{APP_VERSION}"},
             )
         self._client = client
@@ -466,7 +472,8 @@ class UpdateChecker:
                         fh.write(data)
                 else:
                     digest = self._stream_download(url, tmp_path)
-            except httpx.HTTPError as e:
+            except (httpx.HTTPError, ValueError) as e:
+                # ValueError 含 RedirectPolicyError（ADR-665）。
                 log_warning(f"[UpdateChecker] 下载失败: {redact_url(url)} — {e}")
                 self._remove_file(tmp_path)
                 return False
@@ -491,18 +498,47 @@ class UpdateChecker:
 
     def _stream_download(self, url: str, tmp_path: Path) -> str:
         """经 httpx 流式下载到 tmp_path，返回内容 sha256。失败抛 httpx/OSError。"""
-        hasher = hashlib.sha256()
-        total = 0
-        with self._client.stream("GET", url) as response:
-            response.raise_for_status()
-            with tmp_path.open("wb") as fh:
-                for chunk in response.iter_bytes(chunk_size=_DOWNLOAD_CHUNK_SIZE):
-                    total += len(chunk)
-                    if total > _DOWNLOAD_MAX_BYTES:
-                        raise OSError(f"更新包超限: {total} > {_DOWNLOAD_MAX_BYTES}")
-                    hasher.update(chunk)
-                    fh.write(chunk)
-        return hasher.hexdigest()
+        # ADR-665：受控跟随重定向（GitHub 资产 302 到签名 S3
+        # 是正常形态，此前靠 Client 级 follow_redirects=True
+        # 无条件跟随，可降级/跳内网）；sha256 校验在下载后不变。
+        current_url = url
+        visited = {url}
+        for hop in range(MAX_REDIRECTS + 1):
+            stream_kwargs: dict[str, Any] = {}
+            if type(self._client) is httpx.Client:
+                stream_kwargs["follow_redirects"] = False
+            with self._client.stream("GET", current_url, **stream_kwargs) as response:
+                location = ""
+                headers = getattr(response, "headers", None)
+                if headers is not None:
+                    try:
+                        location = str(headers.get("location", "") or "")
+                    except AttributeError:
+                        location = ""
+                status = int(getattr(response, "status_code", 200))
+                if status in REDIRECT_STATUS_CODES and location:
+                    if hop >= MAX_REDIRECTS:
+                        raise RedirectPolicyError(f"重定向超过 {MAX_REDIRECTS} 跳")
+                    target = resolve_redirect(current_url, location, url)
+                    if target in visited:
+                        raise RedirectPolicyError("重定向环路被拒绝")
+                    visited.add(target)
+                    current_url = target
+                    continue
+                response.raise_for_status()
+                hasher = hashlib.sha256()
+                total = 0
+                with tmp_path.open("wb") as fh:
+                    for chunk in response.iter_bytes(chunk_size=_DOWNLOAD_CHUNK_SIZE):
+                        total += len(chunk)
+                        if total > _DOWNLOAD_MAX_BYTES:
+                            raise OSError(
+                                f"更新包超限: {total} > {_DOWNLOAD_MAX_BYTES}"
+                            )
+                        hasher.update(chunk)
+                        fh.write(chunk)
+                return hasher.hexdigest()
+        raise RedirectPolicyError(f"重定向超过 {MAX_REDIRECTS} 跳")
 
     @staticmethod
     def _remove_file(path: Path) -> None:

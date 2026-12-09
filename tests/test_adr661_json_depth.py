@@ -128,7 +128,7 @@ class TestMigratedSurfaces:
                 return DEEP_OBJ.encode()
 
         monkeypatch.setattr(
-            registry.urllib.request, "urlopen", lambda url, timeout=0: _Resp()
+            registry, "urlopen_with_redirect_policy", lambda url, timeout=0: _Resp()
         )
         assert (
             registry.default_fetch_registry_json("https://example.invalid/r.json")
@@ -149,7 +149,7 @@ class TestMigratedSurfaces:
                 return DEEP_ARR.encode()
 
         monkeypatch.setattr(
-            hub_client.urllib.request, "urlopen", lambda url, timeout=0: _Resp()
+            hub_client, "urlopen_with_redirect_policy", lambda url, timeout=0: _Resp()
         )
         assert hub_client.default_fetch_json()("https://example.invalid/m.json") is None
 

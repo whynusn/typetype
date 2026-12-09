@@ -1,4 +1,4 @@
-<!-- 状态: active | 最后验证: 2026-12-09 -->
+<!-- 状态: active | 最后验证: 2026-12-10 -->
 # 架构决策记录
 
 > 记录重要的架构决策及其上下文。每个 ADR 包含：背景、选项、决策、影响。
@@ -681,6 +681,7 @@
 | 662 | [JSON 值域收口——超大整数与孤立代理](./662-json-value-domain-closure.md) | 2026-12-09 | accepted |
 | 663 | [响应体流式上限收口——边读边停，远程响应不再无上限](./663-response-body-limit-closure.md) | 2026-12-09 | accepted |
 | 664 | [本地文件有界读取收口——file:// 不再是无上限后门](./664-local-file-limit-closure.md) | 2026-12-09 | accepted |
+| 665 | [受控重定向收口——不跟随是假成功、无条件跟随是 SSRF](./665-redirect-closure.md) | 2026-12-10 | accepted |
 
 ---
 

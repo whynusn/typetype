@@ -191,12 +191,12 @@ class TestMigratedSurfaces:
                 return b'{"a": "' + b"x" * n + b'"}'
 
         monkeypatch.setattr(
-            hub_client.urllib.request, "urlopen", lambda url, timeout=10: Resp()
+            hub_client, "urlopen_with_redirect_policy", lambda url, timeout=10: Resp()
         )
         assert hub_client.default_fetch_json(64)("https://e.invalid/") is None
         assert hub_client.default_fetch_text(64)("https://e.invalid/") is None
         monkeypatch.setattr(
-            registry.urllib.request, "urlopen", lambda url, timeout=10: Resp()
+            registry, "urlopen_with_redirect_policy", lambda url, timeout=10: Resp()
         )
         assert registry.default_fetch_registry_json("https://e.invalid/") is None
 

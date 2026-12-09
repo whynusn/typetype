@@ -90,7 +90,10 @@ def _patch_urlopen(monkeypatch, raw_or_exc):
             raise raw_or_exc
         return _FakeResponse(raw_or_exc)
 
-    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+    monkeypatch.setattr(
+        "src.backend.ott_sdk.hub_client.urlopen_with_redirect_policy",
+        fake_urlopen,
+    )
 
 
 def _subscription(sources):

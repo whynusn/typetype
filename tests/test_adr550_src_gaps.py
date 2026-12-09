@@ -48,6 +48,7 @@ from src.backend.integration.sqlite_char_stats_repository import (
 )
 from src.backend.models.entity.char_daily_stat import DailyCharStat
 from src.backend.models.entity.char_stat import CharStat
+from src.backend.ott_sdk import registry as _registry_module
 from src.backend.ott_sdk.registry import (
     MAX_REGISTRY_BYTES,
     RegistryError,
@@ -690,8 +691,8 @@ class TestDefaultFetch:
     def test_fetch_success_returns_dict(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """465-476 行（成功路）：合法 JSON dict 原样返回。"""
         monkeypatch.setattr(
-            urllib.request,
-            "urlopen",
+            _registry_module,
+            "urlopen_with_redirect_policy",
             lambda url, timeout=10: _FakeHTTPResponse(b'{"a": 1}'),
         )
         assert default_fetch_registry_json("https://example.org/registry.json") == {
@@ -709,8 +710,8 @@ class TestDefaultFetch:
         非 dict 一律回 None。"""
         if case == "url_error":
             monkeypatch.setattr(
-                urllib.request,
-                "urlopen",
+                _registry_module,
+                "urlopen_with_redirect_policy",
                 lambda url, timeout=10: (_ for _ in ()).throw(
                     urllib.error.URLError("boom")
                 ),
@@ -724,8 +725,8 @@ class TestDefaultFetch:
             }
             body = bodies[case]
             monkeypatch.setattr(
-                urllib.request,
-                "urlopen",
+                _registry_module,
+                "urlopen_with_redirect_policy",
                 lambda url, timeout=10: _FakeHTTPResponse(body),
             )
         assert default_fetch_registry_json("https://example.org/registry.json") is None

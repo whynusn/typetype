@@ -56,6 +56,13 @@ from ..ott_sdk.url import (
     dns_results_allowed,
     prepare_pin,
 )
+from ..utils.http_body import (
+    MAX_REDIRECTS,
+    REDIRECT_STATUS_CODES,
+    RedirectPolicyError,
+    resolve_redirect,
+    strip_sensitive_headers,
+)
 from ..utils.logger import log_warning
 from .ott_dsl import DslError, _run_regex, run_steps
 from .regex_worker import (
@@ -420,41 +427,115 @@ class OttRuleInterpreter:
     def _fetch(
         self, url: str, method: str, headers: dict, body: str | bytes | None = None
     ) -> str | None:
+        # ADR-665：受控跟随重定向。此前 follow_redirects=False
+        # 使 3xx 一律失败（规则源站迁址/CDN 跳转即断）；现在每跳
+        # 重新 _pin_url（DNS 校验 + HTTP pin 与首跳同口径，跳转
+        # 不能绕过 SSRF 守卫），策略判定同 fetch_limited，
+        # 跨 origin 剥离敏感头。POST 在 301/302/303 转 GET 并
+        # 丢请求体（浏览器/httpx 口径），307/308 保留。
+        current_url = url
+        current_method = method
+        current_headers = dict(headers)
+        current_body = body
+        visited = {url}
         try:
-            request_url, pin_headers = self._pin_url(url, headers)
-            if request_url is None:
-                return None
-            # 流式截断已抽至 ott_sdk.pipeline.accumulate_response_text
-            # （Phase 3b-part14）；ADR-663 起真实 Client 走 stream()
-            # 边读边截断——旧 get()/post() 先全量下载，截断只省解析
-            # 不省内存。测试替身保持旧调用形态。
-            if type(self._client) is httpx.Client:
-                with self._client.stream(
-                    method,
-                    request_url,
-                    headers=pin_headers,
-                    content=body if method == "POST" else None,
-                    timeout=TOTAL_FETCH_TIMEOUT_S,
-                ) as response:
-                    response.raise_for_status()
-                    return accumulate_response_text(
-                        response.iter_text(), self._max_bytes
+            for hop in range(MAX_REDIRECTS + 1):
+                request_url, pin_headers = self._pin_url(current_url, current_headers)
+                if request_url is None:
+                    return None
+                # 流式截断已抽至 ott_sdk.pipeline.accumulate_response_text
+                # （Phase 3b-part14）；ADR-663 起真实 Client 走 stream()
+                # 边读边截断——旧 get()/post() 先全量下载，截断只省解析
+                # 不省内存。测试替身保持旧调用形态。
+                if type(self._client) is httpx.Client:
+                    with self._client.stream(
+                        current_method,
+                        request_url,
+                        headers=pin_headers,
+                        content=current_body if current_method == "POST" else None,
+                        timeout=TOTAL_FETCH_TIMEOUT_S,
+                        follow_redirects=False,
+                    ) as response:
+                        status = response.status_code
+                        location = str(response.headers.get("location", "") or "")
+                        if status in REDIRECT_STATUS_CODES and location:
+                            target = self._redirect_target(
+                                current_url, location, url, visited, hop
+                            )
+                            if target is None:
+                                return None
+                            current_headers = strip_sensitive_headers(
+                                current_headers, current_url, target
+                            )
+                            if status in (301, 302, 303) and (current_method == "POST"):
+                                current_method = "GET"
+                                current_body = None
+                            current_url = target
+                            continue
+                        response.raise_for_status()
+                        return accumulate_response_text(
+                            response.iter_text(), self._max_bytes
+                        )
+                if current_method == "POST":
+                    response = self._client.post(
+                        request_url,
+                        headers=pin_headers,
+                        content=current_body,
+                        timeout=TOTAL_FETCH_TIMEOUT_S,
                     )
-            if method == "POST":
-                response = self._client.post(
-                    request_url,
-                    headers=pin_headers,
-                    content=body,
-                    timeout=TOTAL_FETCH_TIMEOUT_S,
-                )
-            else:
-                response = self._client.get(
-                    request_url, headers=pin_headers, timeout=TOTAL_FETCH_TIMEOUT_S
-                )
-            response.raise_for_status()
-            return accumulate_response_text(response.iter_text(), self._max_bytes)
-        except (httpx.HTTPError, httpx.InvalidURL, OSError):
+                else:
+                    response = self._client.get(
+                        request_url,
+                        headers=pin_headers,
+                        timeout=TOTAL_FETCH_TIMEOUT_S,
+                    )
+                status = int(getattr(response, "status_code", 200))
+                location = ""
+                resp_headers = getattr(response, "headers", None)
+                if resp_headers is not None:
+                    try:
+                        location = str(resp_headers.get("location", "") or "")
+                    except AttributeError:
+                        location = ""
+                if status in REDIRECT_STATUS_CODES and location:
+                    target = self._redirect_target(
+                        current_url, location, url, visited, hop
+                    )
+                    if target is None:
+                        return None
+                    current_headers = strip_sensitive_headers(
+                        current_headers, current_url, target
+                    )
+                    if status in (301, 302, 303) and current_method == "POST":
+                        current_method = "GET"
+                        current_body = None
+                    current_url = target
+                    continue
+                response.raise_for_status()
+                return accumulate_response_text(response.iter_text(), self._max_bytes)
             return None
+        except (httpx.HTTPError, httpx.InvalidURL, OSError, ValueError):
+            return None
+
+    @staticmethod
+    def _redirect_target(
+        current_url: str,
+        location: str,
+        initial_url: str,
+        visited: set[str],
+        hop: int,
+    ) -> str | None:
+        """一跳重定向目标；超跳数/环路/策略违规返回 None（失败计）。"""
+        if hop >= MAX_REDIRECTS:
+            return None
+        try:
+            target = resolve_redirect(current_url, location, initial_url)
+        except RedirectPolicyError:
+            return None
+        if target in visited:
+            return None
+        visited.add(target)
+        return target
 
     def _parse_response(self, text: str) -> list[Any]:
         """解析响应为条目列表。JSON 数组或含 entries/items 键的对象优先。
