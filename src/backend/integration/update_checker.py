@@ -32,6 +32,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 from ..models.dto.update_info import UpdateInfo
 from ..utils.atomic_write import commit_staged, make_staged_path
+from ..utils.http_body import fetch_limited
 from ..utils.safe_json import bounded_json_loads
 from ..utils.logger import log_info, log_warning
 from ..version import APP_VERSION
@@ -91,6 +92,10 @@ UPDATE_PUBKEY = "6ec026104d99919fdb050537d69ea4a6b71993ce124906437aeb4abc1335d16
 
 # 单次下载默认 chunk 大小（流式写盘 + 增量 sha256）。
 _DOWNLOAD_CHUNK_SIZE = 65536
+
+# ADR-663：更新包下载总量上限（防镜像无限流填满磁盘；正常包
+# 在百 MB 量级，1 GiB 留足余量）。超限按写失败吸收并删临时文件。
+_DOWNLOAD_MAX_BYTES = 1024 * 1024 * 1024
 
 
 def _parse_version(value: str) -> tuple[tuple[int, int, int], list[str] | None]:
@@ -487,10 +492,14 @@ class UpdateChecker:
     def _stream_download(self, url: str, tmp_path: Path) -> str:
         """经 httpx 流式下载到 tmp_path，返回内容 sha256。失败抛 httpx/OSError。"""
         hasher = hashlib.sha256()
+        total = 0
         with self._client.stream("GET", url) as response:
             response.raise_for_status()
             with tmp_path.open("wb") as fh:
                 for chunk in response.iter_bytes(chunk_size=_DOWNLOAD_CHUNK_SIZE):
+                    total += len(chunk)
+                    if total > _DOWNLOAD_MAX_BYTES:
+                        raise OSError(f"更新包超限: {total} > {_DOWNLOAD_MAX_BYTES}")
                     hasher.update(chunk)
                     fh.write(chunk)
         return hasher.hexdigest()
@@ -544,7 +553,8 @@ class UpdateChecker:
                 return None
             return data if isinstance(data, dict) else None
         try:
-            response = self._client.get(url)
+            # ADR-663：version.json / Release API 流式上限 4 MiB。
+            response = fetch_limited(self._client, "GET", url, 4 * 1024 * 1024)
             response.raise_for_status()
             data = bounded_json_loads(response.content)
         except httpx.HTTPError as e:

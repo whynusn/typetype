@@ -26,6 +26,7 @@ import httpx
 
 from ..config.runtime_config import RuntimeConfig, SourceRepoEntry
 from ..utils.atomic_write import atomic_write_text
+from ..utils.http_body import fetch_limited
 from ..utils.safe_json import bounded_json_load, bounded_json_loads
 from ..utils.logger import log_info, log_warning
 from .ott_normalization import (
@@ -60,6 +61,9 @@ __all__ = [
     "validate_repo_manifest",
     "verify_manifest_signature",
 ]
+
+# ADR-663：远程 / 本地 manifest 体量上限（大仓余量，防全量进内存）。
+_MANIFEST_MAX_BYTES = 8 * 1024 * 1024
 
 
 class RepoManifestCache:
@@ -340,7 +344,11 @@ class RepoManifestCache:
             return self._fetch_local_manifest(url), ""
         headers = {"If-None-Match": etag} if etag else {}
         try:
-            response = self._client.get(url, headers=headers)
+            # ADR-663：manifest 流式上限 8 MiB（大仓余量），超限按
+            # 解析失败吸收（ResponseTooLargeError 是 ValueError）。
+            response = fetch_limited(
+                self._client, "GET", url, _MANIFEST_MAX_BYTES, headers=headers
+            )
             if response.status_code == 304:
                 if cache_key:
                     self._touch_cache(cache_key)
@@ -365,6 +373,9 @@ class RepoManifestCache:
             path = local_path_from_file_uri(url)
             if not path.exists():
                 log_warning(f"[RepoManifest] 本地文件不存在: {path}")
+                return None
+            if path.stat().st_size > _MANIFEST_MAX_BYTES:
+                log_warning(f"[RepoManifest] 本地 manifest 超限: {redact_url(url)}")
                 return None
             data = bounded_json_loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError, TypeError) as e:

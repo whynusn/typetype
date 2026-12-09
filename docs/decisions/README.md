@@ -679,6 +679,7 @@
 | 660 | [非有限数收口——外部数值转换单点](./660-non-finite-number-closure.md) | 2026-12-09 | accepted |
 | 661 | [JSON 深度收口——外部 JSON 解析单点](./661-json-depth-closure.md) | 2026-12-09 | accepted |
 | 662 | [JSON 值域收口——超大整数与孤立代理](./662-json-value-domain-closure.md) | 2026-12-09 | accepted |
+| 663 | [响应体流式上限收口——边读边停，远程响应不再无上限](./663-response-body-limit-closure.md) | 2026-12-09 | accepted |
 
 ---
 

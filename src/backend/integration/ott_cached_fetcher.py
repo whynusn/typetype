@@ -12,6 +12,7 @@ import httpx
 from ..config.runtime_config import OttConfig
 from ..ott_sdk.cache_expiry import is_cache_expired
 from ..utils.atomic_write import atomic_write_text
+from ..utils.http_body import ResponseTooLargeError, fetch_limited
 from ..utils.safe_json import bounded_json_load, bounded_json_loads
 from ..utils.logger import log_info, log_warning
 from .ott_normalization import (
@@ -256,25 +257,16 @@ class OttCachedFetcher:
 
     def _fetch_json_once(self, url: str, max_bytes: int = 0) -> dict | None:
         try:
-            response = self._client.get(url)
+            # ADR-663：流式边读边停，超限不全量进内存。
+            response = fetch_limited(self._client, "GET", url, max_bytes)
             response.raise_for_status()
-            headers = getattr(response, "headers", None)
-            if max_bytes > 0 and headers is not None:
-                try:
-                    declared = int(headers.get("content-length", -1))
-                except (TypeError, ValueError, OverflowError):
-                    declared = -1
-                if declared > max_bytes:
-                    log_warning(
-                        f"[OttCachedFetcher] 响应体超限: {redact_url(url)} ({declared} > {max_bytes})"
-                    )
-                    return None
-            if max_bytes > 0 and len(response.content) > max_bytes:
-                log_warning(
-                    f"[OttCachedFetcher] 响应体超限: {redact_url(url)} ({len(response.content)} > {max_bytes})"
-                )
-                return None
             data = bounded_json_loads(response.content)
+        except ResponseTooLargeError as e:
+            log_warning(
+                f"[OttCachedFetcher] 响应体超限: {redact_url(url)} "
+                f"({e.observed} > {e.limit})"
+            )
+            return None
         except httpx.HTTPError as e:
             log_warning(f"[OttCachedFetcher] HTTP 请求失败: {redact_url(url)} — {e}")
             return None
@@ -335,24 +327,15 @@ class OttCachedFetcher:
 
     def _fetch_text_once(self, url: str, max_bytes: int = 0) -> str | None:
         try:
-            response = self._client.get(url)
+            # ADR-663：流式边读边停，超限不全量进内存。
+            response = fetch_limited(self._client, "GET", url, max_bytes)
             response.raise_for_status()
-            headers = getattr(response, "headers", None)
-            if max_bytes > 0 and headers is not None:
-                try:
-                    declared = int(headers.get("content-length", -1))
-                except (TypeError, ValueError, OverflowError):
-                    declared = -1
-                if declared > max_bytes:
-                    log_warning(
-                        f"[OttCachedFetcher] 响应体超限: {redact_url(url)} ({declared} > {max_bytes})"
-                    )
-                    return None
-            if max_bytes > 0 and len(response.content) > max_bytes:
-                log_warning(
-                    f"[OttCachedFetcher] 响应体超限: {redact_url(url)} ({len(response.content)} > {max_bytes})"
-                )
-                return None
+        except ResponseTooLargeError as e:
+            log_warning(
+                f"[OttCachedFetcher] 响应体超限: {redact_url(url)} "
+                f"({e.observed} > {e.limit})"
+            )
+            return None
         except httpx.HTTPError as e:
             log_warning(f"[OttCachedFetcher] HTTP 请求失败: {redact_url(url)} — {e}")
             return None

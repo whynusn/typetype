@@ -45,6 +45,7 @@ from dataclasses import dataclass
 from datetime import date as _date
 
 from .endorsements import summarize_endorsements
+from .http_body import read_limited
 from .json_guard import bounded_json_loads
 from .manifest import verify_manifest_signature
 from .normalize import is_valid_ipfs_cid
@@ -471,10 +472,11 @@ def default_fetch_registry_json(url: str) -> dict | None:
     """默认抓取：标准库 urllib，10 秒超时、1 MB 上限；失败返回 None。"""
     try:
         with urllib.request.urlopen(url, timeout=10) as response:
-            raw = response.read()
+            # ADR-663：有界读，1 MB 上限边读边停。
+            raw = read_limited(response, MAX_REGISTRY_BYTES)
     except (OSError, ValueError, urllib.error.URLError):
         return None
-    if len(raw) > MAX_REGISTRY_BYTES:
+    if raw is None:
         return None
     try:
         data = bounded_json_loads(raw.decode("utf-8"))

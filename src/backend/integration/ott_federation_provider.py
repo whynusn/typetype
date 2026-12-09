@@ -27,6 +27,7 @@ from ..ott_sdk.federation import (
     declared_script_network,
     declared_script_secrets,
 )
+from ..utils.http_body import fetch_limited
 from ..utils.logger import log_info, log_warning
 from ..utils.safe_json import bounded_json_loads
 from ..utils.text_normalize import snap_boundary
@@ -459,7 +460,13 @@ class _BridgeClient(_SourceClientBase):
         url = self.endpoint
         if not isinstance(url, str) or not url.startswith(("http://", "https://")):
             raise ValueError(f"非 http(s) bridge endpoint: {redact_url(url)}")
-        resp = self._http_client.get(url)
+        # ADR-663：桥接响应流式上限（条目多时给 16 MiB 地板）。
+        resp = fetch_limited(
+            self._http_client,
+            "GET",
+            url,
+            max(self._max_content_bytes, 16 * 1024 * 1024),
+        )
         resp.raise_for_status()
         data = bounded_json_loads(resp.content)
         if not isinstance(data, dict):

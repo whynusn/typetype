@@ -47,6 +47,7 @@ from .federation import (
     repo_incompatibility,
     sort_endpoints_by_priority,
 )
+from .http_body import read_limited
 from .json_guard import bounded_json_loads
 from .manifest import validate_repo_manifest, verify_manifest_signature
 from .normalize import (
@@ -68,10 +69,11 @@ def default_fetch_json(max_content_bytes: int = 0) -> FetchJson:
     def fetch(url: str) -> dict | None:
         try:
             with urllib.request.urlopen(url, timeout=10) as response:
-                raw = response.read()
+                # ADR-663：有界读，超限不全量进内存。
+                raw = read_limited(response, max_content_bytes)
         except (OSError, ValueError, urllib.error.URLError):
             return None
-        if max_content_bytes > 0 and len(raw) > max_content_bytes:
+        if raw is None:
             return None
         try:
             data = bounded_json_loads(raw.decode("utf-8"))
@@ -86,10 +88,10 @@ def default_fetch_text(max_content_bytes: int = 0) -> FetchText:
     def fetch(url: str) -> str | None:
         try:
             with urllib.request.urlopen(url, timeout=10) as response:
-                raw = response.read()
+                raw = read_limited(response, max_content_bytes)
         except (OSError, ValueError, urllib.error.URLError):
             return None
-        if max_content_bytes > 0 and len(raw) > max_content_bytes:
+        if raw is None:
             return None
         try:
             return raw.decode("utf-8")

@@ -4,6 +4,7 @@ import time
 
 import httpx
 
+from ..utils.http_body import fetch_limited
 from ..utils.logger import log_warning
 from ..utils.safe_json import bounded_json_loads
 from .network_errors import (
@@ -52,9 +53,14 @@ class ApiClient:
         """
         started_at = time.perf_counter()
         try:
-            response = self._client.request(
-                method=method,
-                url=url,
+            # ADR-663：JSON 响应流式上限 8 MiB（晴发文/AI 正常体量
+            # 远小于此），超限按解码失败吸收。
+            response = fetch_limited(
+                self._client,
+                method,
+                url,
+                8 * 1024 * 1024,
+                request_style=True,
                 params=params,
                 json=json,
                 data=data,
@@ -106,7 +112,12 @@ class ApiClient:
                 "POST", url, json=json, headers=headers
             ) as response:
                 response.raise_for_status()
+                # ADR-663：SSE 总量上限 8 MiB，防无限流拖死生成线程。
+                total = 0
                 for line in response.iter_lines():
+                    total += len(line)
+                    if total > 8 * 1024 * 1024:
+                        raise AiStreamError("AI 流式响应超限")
                     if line.startswith("data: "):
                         payload = line[6:]
                         if payload.strip() == "[DONE]":

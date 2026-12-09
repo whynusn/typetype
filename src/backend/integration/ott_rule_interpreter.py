@@ -424,6 +424,22 @@ class OttRuleInterpreter:
             request_url, pin_headers = self._pin_url(url, headers)
             if request_url is None:
                 return None
+            # 流式截断已抽至 ott_sdk.pipeline.accumulate_response_text
+            # （Phase 3b-part14）；ADR-663 起真实 Client 走 stream()
+            # 边读边截断——旧 get()/post() 先全量下载，截断只省解析
+            # 不省内存。测试替身保持旧调用形态。
+            if type(self._client) is httpx.Client:
+                with self._client.stream(
+                    method,
+                    request_url,
+                    headers=pin_headers,
+                    content=body if method == "POST" else None,
+                    timeout=TOTAL_FETCH_TIMEOUT_S,
+                ) as response:
+                    response.raise_for_status()
+                    return accumulate_response_text(
+                        response.iter_text(), self._max_bytes
+                    )
             if method == "POST":
                 response = self._client.post(
                     request_url,
@@ -436,8 +452,6 @@ class OttRuleInterpreter:
                     request_url, headers=pin_headers, timeout=TOTAL_FETCH_TIMEOUT_S
                 )
             response.raise_for_status()
-            # 流式截断已抽至 ott_sdk.pipeline.accumulate_response_text
-            # （Phase 3b-part14）；本方法只剩 httpx 请求与 DNS pin。
             return accumulate_response_text(response.iter_text(), self._max_bytes)
         except (httpx.HTTPError, httpx.InvalidURL, OSError):
             return None
