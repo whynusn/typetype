@@ -300,7 +300,7 @@ def test_create_repos_wires_dirs_and_bundled_source(
 
     assert repos.local_article.args == (tmp_path / "texts",)
     assert repos.local_article.kwargs == {
-        "bundled_source_dir": container._PROJECT_ROOT / "resources" / "texts",
+        "bundled_source_dir": container.resource_path("resources", "texts"),
     }
     assert repos.ziti.args == (tmp_path / "ziti",)
     assert repos.ziti.kwargs == {}
@@ -311,7 +311,7 @@ def test_create_repos_wires_dirs_and_bundled_source(
 def test_create_repos_bundled_source_dir_literal() -> None:
     """bundled 文本源目录字面量钉死为 <仓根>/resources/texts。"""
 
-    assert (container._PROJECT_ROOT / "resources" / "texts").parts[-2:] == (
+    assert container.resource_path("resources", "texts").parts[-2:] == (
         "resources",
         "texts",
     )

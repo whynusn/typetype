@@ -7,7 +7,6 @@ main.py 是唯一调用方；此模块不应被其他模块导入。
 from __future__ import annotations
 
 from dataclasses import dataclass
-from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from .app_paths import (
@@ -26,6 +25,7 @@ from .app_paths import (
 )
 from .runtime_config import RuntimeConfig
 from ..utils.logger import log_info
+from ..utils.packaging import resource_path
 
 if TYPE_CHECKING:
     from ..application.gateways.local_article_gateway import LocalArticleGateway
@@ -157,8 +157,6 @@ class Adapters:
 # Factory functions
 # ---------------------------------------------------------------------------
 
-_PROJECT_ROOT = Path(__file__).resolve().parents[3]
-
 # 晴发文 client 超时（秒）。原 server `api_timeout` 配置已随 typetype-server 耦合移除，
 # 晴发文/AI 分别使用各自独立 client 的默认超时。
 _WENLAI_HTTP_TIMEOUT = 20.0
@@ -188,7 +186,7 @@ def create_repos() -> Repos:
     from ..integration.file_ziti_repository import FileZitiRepository
     from ..integration.file_trainer_repository import FileTrainerRepository
 
-    bundled_texts_dir = _PROJECT_ROOT / "resources" / "texts"
+    bundled_texts_dir = resource_path("resources", "texts")
     return Repos(
         local_article=FileLocalArticleRepository(
             user_texts_dir(), bundled_source_dir=bundled_texts_dir
@@ -464,7 +462,7 @@ def create_adapters(
     )
 
     # Font management
-    bundled_fonts_dir = str(_PROJECT_ROOT / "resources" / "fonts")
+    bundled_fonts_dir = str(resource_path("resources", "fonts"))
     font_repository = FileFontRepository(
         user_dir=str(user_fonts_dir()),
         bundled_dir=bundled_fonts_dir,

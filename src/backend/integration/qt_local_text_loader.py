@@ -1,9 +1,9 @@
-import sys
 from pathlib import Path
 
 from PySide6.QtCore import QFile, QIODevice
 
 from ..ports.local_text_loader import LocalTextLoader
+from ..utils.packaging import resource_path
 
 
 class QtLocalTextLoader(LocalTextLoader):
@@ -33,9 +33,7 @@ class QtLocalTextLoader(LocalTextLoader):
             return f":{path[4:]}"
         if Path(path).is_absolute():
             return path
-        bundle_root = Path(sys.argv[0]).resolve().parent
-        bundle_candidate = bundle_root / path
-        if bundle_candidate.exists():
-            return str(bundle_candidate)
-        project_root = Path(__file__).resolve().parents[3]
-        return str(project_root / path)
+        # 相对路径按打包资源根解析（ADR-655）：argv[0] 为裸命令名
+        # 时旧拼法按当前目录 resolve 出假路径，macOS .app 的
+        # Resources 落点也恒错。
+        return str(resource_path(*Path(path).parts))

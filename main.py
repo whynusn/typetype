@@ -169,19 +169,23 @@ def bootstrap(argv: list[str] | None = None) -> AppRuntime:
     # QML 引擎
     rin_window = RinUIWindow()
     engine = rin_window.engine
-    current_path = os.path.dirname(os.path.abspath(__file__))
+    # 打包资源根单点解析（ADR-655）：__file__ 上溯在 macOS .app
+    # Resources 落点恒错，QML/RinUI/resources 按存在性选根。
+    from src.backend.utils.packaging import bundled_root_for, resource_path
 
+    qml_root = bundled_root_for("src", "qml", "Main.qml")
     engine.rootContext().setContextProperty("appBridge", bridge)
-    engine.addImportPath(current_path)
-    resource_base_url = QUrl.fromLocalFile(
-        os.path.join(current_path, "resources") + "/"
-    )
+    engine.addImportPath(str(qml_root))
+    rinui_root = bundled_root_for("RinUI")
+    if rinui_root != qml_root:
+        engine.addImportPath(str(rinui_root))
+    resource_base_url = QUrl.fromLocalFile(str(resource_path("resources")) + "/")
     engine.rootContext().setContextProperty(
         "resourceBaseUrl", resource_base_url.toString()
     )
     engine.rootContext().setContextProperty("qmlDebug", is_debug_enabled())
 
-    main_qml_path = os.path.join(current_path, "src", "qml", "Main.qml")
+    main_qml_path = str(qml_root / "src" / "qml" / "Main.qml")
     log_debug(f"Loading QML from: {main_qml_path}")
     rin_window.load(main_qml_path)
 

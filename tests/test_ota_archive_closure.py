@@ -83,7 +83,8 @@ def test_updater_script_path_compiled_uses_executable_dir(tmp_path, monkeypatch)
     script = tmp_path / "resources" / "updater" / "updater.sh"
     script.parent.mkdir(parents=True)
     script.write_text("#!/bin/bash\n", encoding="utf-8")
-    monkeypatch.setattr(ua, "is_compiled", lambda: True)
+    # ADR-655 起 updater 定位走 packaging.resource_path 单点
+    monkeypatch.setattr(packaging, "is_compiled", lambda: True)
     monkeypatch.setattr(sys, "executable", str(tmp_path / "main"))
 
     assert adapter._updater_script_path() == script

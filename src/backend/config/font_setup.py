@@ -11,6 +11,8 @@ import darkdetect
 
 import RinUI.core.theme as _rinui_theme
 
+from ..utils.packaging import resource_path
+
 if TYPE_CHECKING:
     from PySide6.QtWidgets import QApplication
 
@@ -73,14 +75,8 @@ def setup_app_font(app: QApplication) -> None:
     """
     from PySide6.QtGui import QFont, QFontDatabase
 
-    ui_font_path = os.path.join(
-        os.path.dirname(os.path.abspath(__file__)),
-        "..",
-        "..",
-        "..",
-        "resources",
-        "fonts",
-        "HarmonyOS_Sans_SC_Regular-subset.ttf",
+    ui_font_path = str(
+        resource_path("resources", "fonts", "HarmonyOS_Sans_SC_Regular-subset.ttf")
     )
     # subset 字体仍注册到 Qt 数据库，供字体 Dialog 的 FontLoader 使用
     font_id = QFontDatabase.addApplicationFont(ui_font_path)

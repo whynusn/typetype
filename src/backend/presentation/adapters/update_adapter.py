@@ -37,7 +37,7 @@ from typing import TYPE_CHECKING
 from PySide6.QtCore import QObject, QThreadPool, Signal
 
 from ...utils.logger import log_warning
-from ...utils.packaging import is_compiled
+from ...utils.packaging import is_compiled, resource_path
 from ...workers.base_worker import BaseWorker, start_worker
 from ...workers.update_worker import UpdateWorker
 
@@ -551,32 +551,10 @@ class UpdateAdapter(QObject):
         subprocess.Popen(args, **kwargs)
 
     def _updater_script_path(self) -> Path:
-        if is_compiled():
-            executable = Path(sys.executable).resolve()
-            executable_dir = executable.parent
-            roots = [
-                executable_dir,
-                executable_dir.parent,
-                executable_dir.parent / "Resources",
-                *[
-                    parent
-                    for parent in executable.parents
-                    if parent.name.endswith(".app")
-                ],
-            ]
-        else:
-            roots = [Path(__file__).resolve().parents[4]]
+        # 资源根候选与其它打包资源共用单点（ADR-655），不再自维护
+        # exe 目录 / Resources / .app 三处探查清单。
         filename = "updater.bat" if sys.platform == "win32" else "updater.sh"
-        seen: set[Path] = set()
-        for root in roots:
-            root = root.resolve()
-            if root in seen:
-                continue
-            seen.add(root)
-            candidate = root / "resources" / "updater" / filename
-            if candidate.is_file():
-                return candidate
-        return roots[0] / "resources" / "updater" / filename
+        return resource_path("resources", "updater", filename)
 
     def dismiss(self) -> None:
         """清除更新提示状态。"""

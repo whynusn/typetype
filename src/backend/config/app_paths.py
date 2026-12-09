@@ -7,6 +7,8 @@ import platform
 import shutil
 from pathlib import Path
 
+from ..utils.packaging import resource_path
+
 APP_NAME = "TypeType"
 LINUX_DIR_NAME = "typetype"
 
@@ -87,7 +89,7 @@ def ensure_user_texts_seeded(source_dir: Path | None = None) -> int:
     Existing user files are never overwritten. Returns the number of copied files.
     """
     if source_dir is None:
-        source_dir = Path(__file__).resolve().parents[3] / "resources" / "texts"
+        source_dir = resource_path("resources", "texts")
     if not source_dir.exists():
         return 0
 
@@ -106,7 +108,7 @@ def ensure_user_texts_seeded(source_dir: Path | None = None) -> int:
 def ensure_user_ziti_seeded(source_dir: Path | None = None) -> int:
     """Copy bundled ZiTi scheme files into the writable user ZiTi directory."""
     if source_dir is None:
-        source_dir = Path(__file__).resolve().parents[3] / "resources" / "ziti"
+        source_dir = resource_path("resources", "ziti")
     if not source_dir.exists():
         return 0
 
@@ -125,7 +127,7 @@ def ensure_user_ziti_seeded(source_dir: Path | None = None) -> int:
 def ensure_user_trainer_seeded(source_dir: Path | None = None) -> int:
     """Copy bundled trainer lexicons into the writable user trainer directory."""
     if source_dir is None:
-        source_dir = Path(__file__).resolve().parents[3] / "resources" / "trainer"
+        source_dir = resource_path("resources", "trainer")
     if not source_dir.exists():
         return 0
 
@@ -147,7 +149,7 @@ def ensure_user_fonts_seeded(source_dir: Path | None = None) -> int:
     Existing user files are never overwritten. Returns the number of copied files.
     """
     if source_dir is None:
-        source_dir = Path(__file__).resolve().parents[3] / "resources" / "fonts"
+        source_dir = resource_path("resources", "fonts")
     if not source_dir.exists():
         return 0
 
@@ -203,7 +205,7 @@ def registry_cache_dir() -> Path:
 
 def builtin_ott_repo_dir() -> Path:
     """内置默认 OTT Repo 目录（打包在应用资源中，离线 fallback 用）。"""
-    return Path(__file__).resolve().parents[3] / "resources" / "ott-repo"
+    return resource_path("resources", "ott-repo")
 
 
 def builtin_ott_repo_url() -> str:
@@ -225,9 +227,7 @@ def default_ott_hub_url() -> str:
 def load_common_chars() -> list[str]:
     """加载高频五百中文汉字，用于启动时预热 char_stats 缓存。"""
     try:
-        path = (
-            Path(__file__).resolve().parents[3] / "resources" / "texts" / "前五百.txt"
-        )
+        path = resource_path("resources", "texts", "前五百.txt")
         text = path.read_text(encoding="gbk")
         return list(dict.fromkeys(c for c in text if "一" <= c <= "鿿"))
     except Exception:
