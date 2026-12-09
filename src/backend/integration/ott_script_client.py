@@ -39,6 +39,7 @@ from ..ott_sdk.script_output import (
     summarize_script_stderr,
 )
 from ..ott_sdk.script_safety import validate_script_source
+from ..utils.atomic_write import atomic_write_text
 from ..utils.logger import log_warning
 from .ott_normalization import (
     _script_authority,
@@ -226,9 +227,7 @@ class ScriptCache:
     def _write_cache(self, cache_key: str, source: str) -> None:
         path = self.cache_path(cache_key)
         try:
-            tmp_path = path.with_suffix(f"{path.suffix}.tmp")
-            tmp_path.write_text(source, encoding="utf-8")
-            tmp_path.replace(path)
+            atomic_write_text(path, source)
         except OSError:
             pass
 

@@ -16,6 +16,7 @@ from ...domain.services.char_daily_export_ledger import (
 )
 from ...domain.services.char_daily_report import check_day
 from ...domain.services.char_stats_service import CharStatsService
+from ...utils.atomic_write import atomic_write_text
 from ...utils.logger import log_info
 from ...workers.base_worker import (
     BaseWorker,
@@ -495,9 +496,8 @@ class CharStatsAdapter(QObject):
                     payload = service.prepare_delta_snapshot()
                 else:
                     payload = service.export_snapshot()
-                Path(path).write_text(
-                    json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
-                    encoding="utf-8",
+                atomic_write_text(
+                    Path(path), json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
                 )
                 if delta:
                     service.confirm_delta_export(payload)
@@ -632,9 +632,9 @@ class CharStatsAdapter(QObject):
             if backup_path:
                 try:
                     backup = service.export_snapshot()
-                    Path(backup_path).write_text(
+                    atomic_write_text(
+                        Path(backup_path),
                         json.dumps(backup, ensure_ascii=False, indent=2) + "\n",
-                        encoding="utf-8",
                     )
                 except OSError as exc:
                     raise _CharStatsFailure(
@@ -735,9 +735,8 @@ class CharStatsAdapter(QObject):
                     f"学习报告损坏，无法导出：{GlobalExceptionHandler.handle(exc)}"
                 )
             try:
-                Path(path).write_text(
-                    json.dumps(report, ensure_ascii=False, indent=2) + "\n",
-                    encoding="utf-8",
+                atomic_write_text(
+                    Path(path), json.dumps(report, ensure_ascii=False, indent=2) + "\n"
                 )
             except OSError as exc:
                 raise _CharStatsFailure(
@@ -914,9 +913,8 @@ class CharStatsAdapter(QObject):
                 "day_count": len(trend),
             }
             try:
-                Path(path).write_text(
-                    json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
-                    encoding="utf-8",
+                atomic_write_text(
+                    Path(path), json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
                 )
             except OSError as exc:
                 raise _CharStatsFailure(
@@ -990,9 +988,8 @@ class CharStatsAdapter(QObject):
                     f"按日单字榜单损坏，无法导出：{GlobalExceptionHandler.handle(exc)}"
                 )
             try:
-                Path(path).write_text(
-                    json.dumps(ranking, ensure_ascii=False, indent=2) + "\n",
-                    encoding="utf-8",
+                atomic_write_text(
+                    Path(path), json.dumps(ranking, ensure_ascii=False, indent=2) + "\n"
                 )
             except OSError as exc:
                 raise _CharStatsFailure(
@@ -1054,9 +1051,8 @@ class CharStatsAdapter(QObject):
                     f"按日明细参数非法：{GlobalExceptionHandler.handle(exc)}"
                 )
             try:
-                Path(path).write_text(
-                    json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
-                    encoding="utf-8",
+                atomic_write_text(
+                    Path(path), json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
                 )
             except OSError as exc:
                 raise _CharStatsFailure(
@@ -1153,9 +1149,8 @@ class CharStatsAdapter(QObject):
                             },
                         )
             try:
-                Path(path).write_text(
-                    json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
-                    encoding="utf-8",
+                atomic_write_text(
+                    Path(path), json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
                 )
             except OSError as exc:
                 raise _CharStatsFailure(
@@ -1273,9 +1268,8 @@ class CharStatsAdapter(QObject):
                     f"导出区间账本损坏，无法导出：{GlobalExceptionHandler.handle(exc)}"
                 )
             try:
-                Path(path).write_text(
-                    json.dumps(ledger, ensure_ascii=False, indent=2) + "\n",
-                    encoding="utf-8",
+                atomic_write_text(
+                    Path(path), json.dumps(ledger, ensure_ascii=False, indent=2) + "\n"
                 )
             except OSError as exc:
                 raise _CharStatsFailure(
@@ -1372,9 +1366,9 @@ class CharStatsAdapter(QObject):
                     f"导入回执损坏，无法导出：{GlobalExceptionHandler.handle(exc)}"
                 )
             try:
-                Path(path).write_text(
+                atomic_write_text(
+                    Path(path),
                     json.dumps(receipts, ensure_ascii=False, indent=2) + "\n",
-                    encoding="utf-8",
                 )
             except OSError as exc:
                 raise _CharStatsFailure(
@@ -1712,9 +1706,8 @@ class CharStatsAdapter(QObject):
                     f"区间汇总损坏，无法导出：{GlobalExceptionHandler.handle(exc)}"
                 )
             try:
-                Path(path).write_text(
-                    json.dumps(summary, ensure_ascii=False, indent=2) + "\n",
-                    encoding="utf-8",
+                atomic_write_text(
+                    Path(path), json.dumps(summary, ensure_ascii=False, indent=2) + "\n"
                 )
             except OSError as exc:
                 raise _CharStatsFailure(
@@ -1848,9 +1841,8 @@ class CharStatsAdapter(QObject):
                     f"区间单字榜单损坏，无法导出：{GlobalExceptionHandler.handle(exc)}"
                 )
             try:
-                Path(path).write_text(
-                    json.dumps(ranking, ensure_ascii=False, indent=2) + "\n",
-                    encoding="utf-8",
+                atomic_write_text(
+                    Path(path), json.dumps(ranking, ensure_ascii=False, indent=2) + "\n"
                 )
             except OSError as exc:
                 raise _CharStatsFailure(
@@ -2004,9 +1996,9 @@ class CharStatsAdapter(QObject):
                     f"区间对比损坏，无法导出：{GlobalExceptionHandler.handle(exc)}"
                 )
             try:
-                Path(path).write_text(
+                atomic_write_text(
+                    Path(path),
                     json.dumps(comparison, ensure_ascii=False, indent=2) + "\n",
-                    encoding="utf-8",
                 )
             except OSError as exc:
                 raise _CharStatsFailure(
@@ -2132,9 +2124,8 @@ class CharStatsAdapter(QObject):
                     f"单字轨迹损坏，无法导出：{GlobalExceptionHandler.handle(exc)}"
                 )
             try:
-                Path(path).write_text(
-                    json.dumps(history, ensure_ascii=False, indent=2) + "\n",
-                    encoding="utf-8",
+                atomic_write_text(
+                    Path(path), json.dumps(history, ensure_ascii=False, indent=2) + "\n"
                 )
             except OSError as exc:
                 raise _CharStatsFailure(

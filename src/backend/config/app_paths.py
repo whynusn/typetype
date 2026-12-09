@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import os
 import platform
-import shutil
 from pathlib import Path
 
+from ..utils.atomic_write import atomic_copy_file
 from ..utils.packaging import resource_path
 
 APP_NAME = "TypeType"
@@ -100,7 +100,7 @@ def ensure_user_texts_seeded(source_dir: Path | None = None) -> int:
         target_file = target_dir / source_file.name
         if target_file.exists():
             continue
-        shutil.copy2(source_file, target_file)
+        atomic_copy_file(source_file, target_file)
         copied += 1
     return copied
 
@@ -119,7 +119,7 @@ def ensure_user_ziti_seeded(source_dir: Path | None = None) -> int:
         target_file = target_dir / source_file.name
         if target_file.exists():
             continue
-        shutil.copy2(source_file, target_file)
+        atomic_copy_file(source_file, target_file)
         copied += 1
     return copied
 
@@ -138,7 +138,7 @@ def ensure_user_trainer_seeded(source_dir: Path | None = None) -> int:
         target_file = target_dir / source_file.name
         if target_file.exists():
             continue
-        shutil.copy2(source_file, target_file)
+        atomic_copy_file(source_file, target_file)
         copied += 1
     return copied
 
@@ -160,13 +160,13 @@ def ensure_user_fonts_seeded(source_dir: Path | None = None) -> int:
         target_file = target_dir / source_file.name
         if target_file.exists():
             continue
-        shutil.copy2(source_file, target_file)
+        atomic_copy_file(source_file, target_file)
         copied += 1
     for source_file in sorted(source_dir.glob("*.otf")):
         target_file = target_dir / source_file.name
         if target_file.exists():
             continue
-        shutil.copy2(source_file, target_file)
+        atomic_copy_file(source_file, target_file)
         copied += 1
     return copied
 

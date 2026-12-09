@@ -22,6 +22,11 @@ from ..ott_sdk.trust import (
     decide_user_confirm,
     decide_user_reject,
 )
+from ..utils.atomic_write import (
+    atomic_write_text,
+    commit_staged,
+    stage_bytes,
+)
 from ..utils.logger import log_error, log_info
 from .app_paths import (
     builtin_ott_repo_url,
@@ -677,25 +682,17 @@ class RuntimeConfig:
     def _write_migrated(config_path: str, data: dict) -> None:
         """迁移后的 v2 配置写回磁盘（文件锁 + 原子写，复用 _save_to_file 思路）。"""
         target_path = Path(config_path)
-        tmp_path = target_path.with_name(target_path.name + ".tmp")
         try:
             target_path.parent.mkdir(parents=True, exist_ok=True)
+            text = json.dumps(data, ensure_ascii=False, indent=4) + "\n"
             with target_path.open("a+", encoding="utf-8") as f:
                 _lock_file_exclusive(f)
-                with tmp_path.open("w", encoding="utf-8") as tmp:
-                    json.dump(data, tmp, ensure_ascii=False, indent=4)
-                    tmp.write("\n")
-                    tmp.flush()
-                    os.fsync(tmp.fileno())
+                staged = stage_bytes(target_path, text.encode("utf-8"))
+                # Windows 不允许替换仍被打开的文件，先关句柄再 commit
                 f.close()
-                os.replace(tmp_path, target_path)
+                commit_staged(staged, target_path)
         except Exception as e:
             log_error(f"[RuntimeConfig] 迁移后写回配置失败：{e}")
-            try:
-                if tmp_path.exists():
-                    tmp_path.unlink()
-            except OSError:
-                pass
 
     def _ensure_builtin_default_repo(self) -> None:
         if self.source_repos.repos:
@@ -787,11 +784,29 @@ class RuntimeConfig:
             return str(target)
 
         target.parent.mkdir(parents=True, exist_ok=True)
-        with target.open("w", encoding="utf-8") as f:
-            json.dump(
-                cls._fresh_with_builtin()._to_dict(), f, ensure_ascii=False, indent=4
-            )
+        atomic_write_text(
+            target,
+            json.dumps(
+                cls._fresh_with_builtin()._to_dict(), ensure_ascii=False, indent=4
+            ),
+        )
         return str(target)
+
+    @staticmethod
+    def _replace_config_text(target: Path, text: str) -> None:
+        """持锁原子替换配置文本（ADR-656）。
+
+        此前两处先 ``open("w")`` 截断目标再加锁——锁形同虚设，
+        并发读者看到空文件、写一半崩溃配置即丢（下次启动按
+        损坏处理、回退默认）。改为：a+ 打开加锁 → staged 唯一
+        临时文件写好 fsync → 关句柄（Windows 不能替换被打开的
+        文件）→ commit 原子 replace。
+        """
+        with target.open("a+", encoding="utf-8") as f:
+            _lock_file_exclusive(f)
+            staged = stage_bytes(target, text.encode("utf-8"))
+            f.close()
+            commit_staged(staged, target)
 
     @classmethod
     def _ensure_config_sections(cls, target: Path) -> None:
@@ -808,9 +823,9 @@ class RuntimeConfig:
             log_error(f"[RuntimeConfig] 配置文件损坏，重新生成: {target}")
             data = cls._fresh_with_builtin()._to_dict()
             try:
-                with target.open("w", encoding="utf-8") as f:
-                    _lock_file_exclusive(f)
-                    json.dump(data, f, ensure_ascii=False, indent=4)
+                cls._replace_config_text(
+                    target, json.dumps(data, ensure_ascii=False, indent=4)
+                )
             except OSError:
                 log_error(f"[RuntimeConfig] 写入配置文件失败：{target}")
             return
@@ -863,9 +878,9 @@ class RuntimeConfig:
 
         if changed:
             try:
-                with target.open("w", encoding="utf-8") as f:
-                    _lock_file_exclusive(f)
-                    json.dump(data, f, ensure_ascii=False, indent=4)
+                cls._replace_config_text(
+                    target, json.dumps(data, ensure_ascii=False, indent=4)
+                )
             except OSError:
                 log_error(f"[RuntimeConfig] 合并配置字段失败：{target}")
 
@@ -1457,7 +1472,6 @@ class RuntimeConfig:
         target_path = (
             Path(self._config_path) if self._config_path else user_config_path()
         )
-        tmp_path = target_path.with_name(target_path.name + ".tmp")
         try:
             new_data = self._to_dict()
 
@@ -1492,26 +1506,19 @@ class RuntimeConfig:
                 else:
                     self._ui_dirty = False
 
-                # 原子写：临时文件 + os.replace。os.replace 必须在持锁范围内
-                # 执行（否则释放锁到 replace 之间存在 lost-update 竞态窗口），
-                # 但 Windows 不允许替换仍被打开的文件——因此先关闭 f 句柄
-                # 再 replace（with 块退出时重复 close 是幂等的）。
-                with tmp_path.open("w", encoding="utf-8") as tmp:
-                    json.dump(new_data, tmp, ensure_ascii=False, indent=4)
-                    tmp.write("\n")
-                    tmp.flush()
-                    os.fsync(tmp.fileno())
-
+                # 原子写：staged 唯一临时文件（ADR-656，固定 .tmp 名
+                # 并发保存互踩）+ commit replace。replace 必须在持锁
+                # 范围内执行（否则释放锁到 replace 之间存在 lost-update
+                # 竞态窗口），但 Windows 不允许替换仍被打开的文件——
+                # 因此先关闭 f 句柄再 commit（with 块退出时重复 close
+                # 是幂等的）。
+                text = json.dumps(new_data, ensure_ascii=False, indent=4) + "\n"
+                staged = stage_bytes(target_path, text.encode("utf-8"))
                 f.close()
-                os.replace(tmp_path, target_path)
+                commit_staged(staged, target_path)
                 self._config_path = str(target_path)
         except Exception as e:
             log_error(f"[RuntimeConfig] 持久化配置失败：{e}")
-            try:
-                if tmp_path.exists():
-                    tmp_path.unlink()
-            except OSError:
-                pass
 
     def reload(self) -> None:
         path = Path(self._config_path) if self._config_path else None

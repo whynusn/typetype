@@ -1,8 +1,8 @@
-import shutil
 from pathlib import Path
 
 from ..models.dto.ziti import ZitiScheme, ZitiSchemeData
 from ..ports.ziti_repository import ZitiRepository
+from ..utils.atomic_write import atomic_copy_file
 
 
 class FileZitiRepository(ZitiRepository):
@@ -35,7 +35,7 @@ class FileZitiRepository(ZitiRepository):
         self._scheme_dir.mkdir(parents=True, exist_ok=True)
         target = self._scheme_dir / source.name
         if source != target:
-            shutil.copy2(source, target)
+            atomic_copy_file(source, target)
         return target.stem
 
     def load_scheme(self, name: str) -> ZitiSchemeData:

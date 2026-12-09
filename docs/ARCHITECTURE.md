@@ -103,7 +103,7 @@ src/backend/
 │   ├── bridge.py          # QML 门面
 │   └── adapters/          # adapter
 ├── security/              # 加密 + 安全存储
-├── utils/                 # 日志 + 打包判定/资源根单点（packaging.is_compiled / resource_path，ADR-654/655）
+├── utils/                 # 日志 + 打包判定/资源根单点（packaging.is_compiled / resource_path，ADR-654/655）+ 持久化原子写单点（atomic_write，ADR-656）
 └── workers/               # 后台 worker
 ```
 

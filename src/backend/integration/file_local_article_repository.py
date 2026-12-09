@@ -8,6 +8,7 @@ from typing import Any
 
 from ..models.dto.local_article import LocalArticleCatalogItem
 from ..ports.local_article_repository import LocalArticleRepository
+from ..utils.atomic_write import atomic_write_text
 
 
 class FileLocalArticleRepository(LocalArticleRepository):
@@ -68,9 +69,9 @@ class FileLocalArticleRepository(LocalArticleRepository):
         self._article_dir.mkdir(parents=True, exist_ok=True)
         progress = self._read_progress()
         progress[article_id] = {"current_segment": segment_index}
-        self._progress_file.write_text(
+        atomic_write_text(
+            self._progress_file,
             json.dumps(progress, ensure_ascii=False, indent=2, sort_keys=True),
-            encoding="utf-8",
         )
 
     def load_current_segment(self, article_id: str) -> int | None:
@@ -189,9 +190,9 @@ class FileLocalArticleRepository(LocalArticleRepository):
         progress = self._read_progress()
         if article_id in progress:
             del progress[article_id]
-            self._progress_file.write_text(
+            atomic_write_text(
+                self._progress_file,
                 json.dumps(progress, ensure_ascii=False, indent=2, sort_keys=True),
-                encoding="utf-8",
             )
         return True
 
@@ -210,9 +211,9 @@ class FileLocalArticleRepository(LocalArticleRepository):
                 new_path.relative_to(self._article_dir)
             )
             progress[new_article_id] = progress.get(article_id, {})
-            self._progress_file.write_text(
+            atomic_write_text(
+                self._progress_file,
                 json.dumps(progress, ensure_ascii=False, indent=2, sort_keys=True),
-                encoding="utf-8",
             )
         return True
 

@@ -9,6 +9,7 @@ from pathlib import Path
 from charset_normalizer import from_path
 
 from ..config.app_paths import user_indexes_dir
+from ..utils.atomic_write import atomic_write_text
 
 _INDEX_INTERVAL = 10_000  # 每 10000 个字符记录一个索引点
 # ADR-604：索引缓存格式版本（v1 无 version 键，存的是估计式索引）
@@ -231,9 +232,7 @@ class FileSegmentProvider:
             "total_chars": self._total_chars,
             "index": self._index,
         }
-        tmp = index_path.with_suffix(".json.tmp")
-        tmp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
-        tmp.replace(index_path)
+        atomic_write_text(index_path, json.dumps(data, ensure_ascii=False))
 
     def load_index_cache(self) -> bool:
         """尝试从磁盘加载索引缓存。返回是否成功。"""

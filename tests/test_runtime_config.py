@@ -1274,7 +1274,7 @@ def test_update_scripts_enabled_persists_to_ott(monkeypatch, tmp_path: Path):
 def test_save_to_file_atomic_on_serialize_error_preserves_original(
     monkeypatch, tmp_path: Path
 ):
-    """json.dump 中途抛异常 → 磁盘 config.json 内容保持完好，无残留 .tmp。"""
+    """json.dumps 抛异常 → 磁盘 config.json 内容保持完好，无残留 .tmp。"""
     user_config = tmp_path / "user" / "config.json"
     user_config.parent.mkdir(parents=True)
     user_config.write_text(
@@ -1294,11 +1294,11 @@ def test_save_to_file_atomic_on_serialize_error_preserves_original(
     def boom(*args, **kwargs):
         raise RuntimeError("serialize boom")
 
-    monkeypatch.setattr("src.backend.config.runtime_config.json.dump", boom)
+    monkeypatch.setattr("src.backend.config.runtime_config.json.dumps", boom)
     config._save_to_file()
 
     assert user_config.read_text(encoding="utf-8") == original
-    assert not user_config.with_name(user_config.name + ".tmp").exists()
+    assert not list(user_config.parent.glob(".*.tmp"))
 
 
 def test_save_preserves_rinui_direct_ui_write(monkeypatch, tmp_path: Path):

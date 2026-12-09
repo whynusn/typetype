@@ -7,6 +7,8 @@ import keyring.backends.fail
 import keyring.errors
 from cryptography.fernet import Fernet
 
+from ..utils.atomic_write import atomic_write_bytes
+
 logger = logging.getLogger(__name__)
 
 
@@ -122,7 +124,7 @@ class SecureStorage:
         encrypted = f.encrypt(json.dumps(data).encode())
 
         file_path.parent.mkdir(parents=True, exist_ok=True)
-        file_path.write_bytes(encrypted)
+        atomic_write_bytes(file_path, encrypted, mode=0o600)
 
     @staticmethod
     def load_encrypted_data(file_path: Path, password: str) -> dict:

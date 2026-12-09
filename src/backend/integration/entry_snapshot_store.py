@@ -17,6 +17,7 @@ import json
 from pathlib import Path
 
 from ..ott_sdk.snapshot import sort_snapshots
+from ..utils.atomic_write import atomic_write_text
 from ..ott_sdk.snapshot_store import (
     authority_dir_name,
     build_snapshot_payload,
@@ -96,10 +97,7 @@ class EntrySnapshotStore:
         path = self._path(authority, str(entry_id))
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = path.with_suffix(f"{path.suffix}.tmp")
-            with tmp.open("w", encoding="utf-8") as f:
-                json.dump(payload, f, ensure_ascii=False, indent=2)
-            tmp.replace(path)
+            atomic_write_text(path, json.dumps(payload, ensure_ascii=False, indent=2))
         except OSError:
             pass
 

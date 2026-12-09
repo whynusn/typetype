@@ -9,6 +9,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from ..utils.atomic_write import atomic_write_text
+
 _MAX_KEYS = 500  # 防止长期使用后无界增长（删掉的源不会自动清理）
 
 
@@ -32,7 +34,7 @@ class OpenLibraryViewStateStore:
     def save_expanded(self, expanded: dict[str, bool]) -> None:
         items = list(expanded.items())[-_MAX_KEYS:]
         self._path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self._path.with_suffix(f"{self._path.suffix}.tmp")
-        with tmp.open("w", encoding="utf-8") as f:
-            json.dump({"expanded": dict(items)}, f, ensure_ascii=False, indent=2)
-        tmp.replace(self._path)
+        atomic_write_text(
+            self._path,
+            json.dumps({"expanded": dict(items)}, ensure_ascii=False, indent=2),
+        )

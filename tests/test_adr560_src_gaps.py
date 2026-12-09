@@ -251,7 +251,7 @@ def test_save_to_file_serialize_failure_skips_tmp_cleanup(
 
     config._save_to_file()  # 不抛错
 
-    assert not (tmp_path / "config.json.tmp").exists()
+    assert not list(tmp_path.glob(".*.tmp"))  # ADR-656 唯一名 staged 已清理
     assert not target.exists()
 
 
@@ -262,7 +262,7 @@ def test_save_to_file_replace_failure_cleans_tmp(monkeypatch, tmp_path: Path) ->
 
     config._save_to_file()
 
-    assert not (tmp_path / "config.json.tmp").exists()
+    assert not list(tmp_path.glob(".*.tmp"))  # ADR-656 唯一名 staged 已清理
     assert target.exists()  # "a+" 打开创建的空目标仍在
     assert target.read_text(encoding="utf-8") == ""
 
@@ -277,7 +277,8 @@ def test_save_to_file_replace_and_unlink_failure_is_swallowed(
 
     config._save_to_file()
 
-    assert (tmp_path / "config.json.tmp").exists()  # unlink 失败，tmp 残留
+    # unlink 失败，唯一名 staged tmp 残留（ADR-656）
+    assert list(tmp_path.glob(".*.tmp"))
 
 
 # ---------------------------------------------------------------------------

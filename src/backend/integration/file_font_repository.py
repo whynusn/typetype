@@ -1,8 +1,8 @@
-import shutil
 from pathlib import Path
 
 from ..models.dto.font_entry import FontEntry
 from ..ports.font_repository import FontRepository
+from ..utils.atomic_write import atomic_copy_file
 from ..utils.logger import log_info
 
 
@@ -56,7 +56,7 @@ class FileFontRepository(FontRepository):
         if dest.exists():
             raise FileExistsError(f"字体文件已存在: {dest.name}")
 
-        shutil.copy2(src, dest)
+        atomic_copy_file(src, dest)
         log_info(f"[FileFontRepository] 字体文件已复制: {dest.name}")
         return FontEntry(
             name=dest.stem,

@@ -9,6 +9,8 @@ import json
 from pathlib import Path
 from typing import Any
 
+from ..utils.atomic_write import atomic_write_text
+
 
 def _text_hash(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
@@ -32,10 +34,7 @@ class TextSliceProgressStore:
 
     def save(self, data: dict[str, Any]) -> None:
         self._path.parent.mkdir(parents=True, exist_ok=True)
-        tmp_path = self._path.with_suffix(f"{self._path.suffix}.tmp")
-        with tmp_path.open("w", encoding="utf-8") as f:
-            json.dump(data, f, ensure_ascii=False, indent=2)
-        tmp_path.replace(self._path)
+        atomic_write_text(self._path, json.dumps(data, ensure_ascii=False, indent=2))
 
     def get_progress(self, text: str) -> dict[str, Any] | None:
         entry = self.load().get(_text_hash(text))

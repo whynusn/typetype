@@ -8,6 +8,8 @@ import json
 from pathlib import Path
 from typing import Any
 
+from ..utils.atomic_write import atomic_write_text
+
 
 class SliceMetricsPrefsStore:
     """持久化用户最后一次使用的分片指标设置。"""
@@ -56,7 +58,4 @@ class SliceMetricsPrefsStore:
             prefs: 包含指标设置的字典。
         """
         self._path.parent.mkdir(parents=True, exist_ok=True)
-        tmp_path = self._path.with_suffix(f"{self._path.suffix}.tmp")
-        with tmp_path.open("w", encoding="utf-8") as f:
-            json.dump(prefs, f, ensure_ascii=False, indent=2)
-        tmp_path.replace(self._path)
+        atomic_write_text(self._path, json.dumps(prefs, ensure_ascii=False, indent=2))

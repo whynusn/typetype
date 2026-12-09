@@ -2,12 +2,14 @@
 
 import os
 import re
+from pathlib import Path
 
 from PySide6.QtCore import QObject, Signal
 
 from ...application.exception_handler import GlobalExceptionHandler
 from ...config.app_paths import user_texts_dir
 from ...config.runtime_config import RuntimeConfig
+from ...utils.atomic_write import atomic_copy_file, atomic_write_text
 from ...utils.logger import log_info
 
 # 本地文本写入路径与配置文件路径
@@ -77,8 +79,7 @@ class UploadTextAdapter(QObject):
         filename = f"{safe_source_key}_{safe_title}.txt"
         file_path = os.path.join(self._texts_dir, filename)
 
-        with open(file_path, "w", encoding="utf-8") as f:
-            f.write(content)
+        atomic_write_text(Path(file_path), content)
 
         config_key = f"{safe_source_key}_{safe_title}"
         self._runtime_config.update_text_source(config_key, title, file_path)
@@ -102,16 +103,15 @@ class UploadTextAdapter(QObject):
         self, title: str, file_path: str, source_key: str
     ) -> None:
         """从文件路径复制到本地并更新配置。"""
-        import shutil
-
         os.makedirs(self._texts_dir, exist_ok=True)
         safe_source_key = self._safe_filename_part(source_key, "custom")
         safe_title = self._safe_filename_part(title, "untitled")
         filename = f"{safe_source_key}_{safe_title}.txt"
         dest_path = os.path.join(self._texts_dir, filename)
 
-        # 直接复制文件，不加载到内存
-        shutil.copy2(file_path, dest_path)
+        # 原子复制（ADR-656）：copy2 直写目标，复制一半失败会
+        # 截断原有同名文本。
+        atomic_copy_file(Path(file_path), Path(dest_path))
 
         config_key = f"{safe_source_key}_{safe_title}"
         self._runtime_config.update_text_source(config_key, title, dest_path)

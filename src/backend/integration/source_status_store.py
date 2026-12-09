@@ -14,6 +14,8 @@ import time
 from pathlib import Path
 from typing import Any
 
+from ..utils.atomic_write import atomic_write_text
+
 
 def _authority_hash(authority: str) -> str:
     return hashlib.sha256(authority.encode("utf-8")).hexdigest()[:12]
@@ -168,9 +170,6 @@ class SourceStatusStore:
         try:
             path = self._path(authority)
             path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = path.with_suffix(f"{path.suffix}.tmp")
-            with tmp.open("w", encoding="utf-8") as f:
-                json.dump(current, f, ensure_ascii=False, indent=2)
-            tmp.replace(path)
+            atomic_write_text(path, json.dumps(current, ensure_ascii=False, indent=2))
         except OSError:
             pass

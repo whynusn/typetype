@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from ..ports.typing_history_store import TypingHistoryStore
+from ..utils.atomic_write import atomic_write_text
 
 
 class JsonTypingHistoryStore(TypingHistoryStore):
@@ -48,10 +49,7 @@ class JsonTypingHistoryStore(TypingHistoryStore):
             "version": self.CURRENT_VERSION,
             "records": data.get("records", []),
         }
-        tmp_path = self._path.with_suffix(f"{self._path.suffix}.tmp")
-        with tmp_path.open("w", encoding="utf-8") as f:
-            json.dump(payload, f, ensure_ascii=False, indent=2)
-        tmp_path.replace(self._path)
+        atomic_write_text(self._path, json.dumps(payload, ensure_ascii=False, indent=2))
 
     def _empty(self) -> dict[str, Any]:
         return {"version": self.CURRENT_VERSION, "records": []}

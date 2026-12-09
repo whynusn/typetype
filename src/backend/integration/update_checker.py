@@ -31,6 +31,7 @@ from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 from ..models.dto.update_info import UpdateInfo
+from ..utils.atomic_write import commit_staged, make_staged_path
 from ..utils.logger import log_info, log_warning
 from ..version import APP_VERSION
 from .ott_normalization import redact_url
@@ -422,8 +423,10 @@ class UpdateChecker:
     def download(self, url: str, sha256: str, dest: Path) -> bool:
         """流式下载到 dest，sha256 强制校验。
 
-        先写入 ``dest.name + ".part"`` 临时文件，校验通过后原子替换
-        （``os.replace``，失败回滚删除临时文件）。校验失败 / 网络错误 /
+        先写入同目录唯一名 staged 临时文件（ADR-656，固定 ".part"
+        名会让并发下载同一 dest 互踩），校验通过后 fsync + 原子替换
+        （失败回滚删除临时文件；旧版残留的 ".part" 顺手清理）。
+        校验失败 / 网络错误 /
         超时 → 删除临时文件并返回 False（调用方换下一个镜像）。dest 父
         目录不存在时自动创建。
         """
@@ -436,7 +439,12 @@ class UpdateChecker:
             dest_path.parent.mkdir(parents=True, exist_ok=True)
         except OSError:
             return False
-        tmp_path = dest_path.with_name(dest_path.name + ".part")
+        self._remove_file(dest_path.with_name(dest_path.name + ".part"))
+        try:
+            tmp_path = make_staged_path(dest_path)
+        except OSError as e:
+            log_warning(f"[UpdateChecker] 创建临时文件失败: {dest_path} — {e}")
+            return False
         started_at = time.monotonic()
         route_ok = False
         try:
@@ -448,7 +456,8 @@ class UpdateChecker:
                         self._remove_file(tmp_path)
                         return False
                     digest = hashlib.sha256(data).hexdigest()
-                    tmp_path.write_bytes(data)
+                    with tmp_path.open("wb") as fh:
+                        fh.write(data)
                 else:
                     digest = self._stream_download(url, tmp_path)
             except httpx.HTTPError as e:
@@ -464,7 +473,7 @@ class UpdateChecker:
                 self._remove_file(tmp_path)
                 return False
             try:
-                tmp_path.replace(dest_path)
+                commit_staged(tmp_path, dest_path)
             except OSError as e:
                 log_warning(f"[UpdateChecker] 移动临时文件失败: {dest_path} — {e}")
                 self._remove_file(tmp_path)

@@ -265,7 +265,7 @@ def test_write_migrated_replace_failure_cleans_tmp(monkeypatch, tmp_path: Path) 
 
     RuntimeConfig._write_migrated(str(target), {"schema_version": 2})
 
-    assert not (tmp_path / "config.json.tmp").exists()
+    assert not list(tmp_path.glob(".*.tmp"))  # ADR-656 唯一名 staged 已清理
     assert target.exists()  # "a+" 打开创建的空目标仍在
     assert target.read_text(encoding="utf-8") == ""
 
@@ -280,7 +280,8 @@ def test_write_migrated_replace_failure_tmp_unlink_failure_is_swallowed(
 
     RuntimeConfig._write_migrated(str(target), {"schema_version": 2})
 
-    assert (tmp_path / "config.json.tmp").exists()  # unlink 失败，tmp 残留
+    # unlink 失败，唯一名 staged tmp 残留（ADR-656）
+    assert list(tmp_path.glob(".*.tmp"))
 
 
 def test_write_migrated_target_is_directory_skips_tmp_cleanup(
@@ -292,7 +293,7 @@ def test_write_migrated_target_is_directory_skips_tmp_cleanup(
 
     RuntimeConfig._write_migrated(str(target), {"schema_version": 2})  # 不抛错
 
-    assert not (tmp_path / "cfgdir.tmp").exists()
+    assert not list(tmp_path.glob(".*.tmp"))
 
 
 # ---------------------------------------------------------------------------
@@ -522,19 +523,16 @@ def test_ensure_config_sections_merge_write_lock_failure_degrades(
 def test_ensure_config_sections_merge_write_failure_is_swallowed(
     monkeypatch, tmp_path: Path
 ) -> None:
-    """合并写回时 open("w") 抛 OSError → 记错、不抛错、文件不动（856–857 行）。"""
+    """合并写回 replace 抛 OSError → 记错、不抛错、文件不动。
+
+    ADR-656 前是 open("w") 截断后写，模拟写失败靠拦 open("w")；
+    现在 staged + replace，失败点移到 os.replace，原文件完好。
+    """
     target = tmp_path / "config.json"
     v2 = _fresh_v2()
     del v2["wenlai"]
     _write_json(target, v2)
-    orig_open = Path.open
-
-    def _guarded_open(self, mode="r", *args, **kwargs):
-        if self == target and "w" in str(mode):
-            raise OSError("mocked write failure")
-        return orig_open(self, mode, *args, **kwargs)
-
-    monkeypatch.setattr(Path, "open", _guarded_open)
+    monkeypatch.setattr(os, "replace", _raise_oserror)
 
     RuntimeConfig._ensure_config_sections(target)  # 不抛错
 

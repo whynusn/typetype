@@ -206,14 +206,16 @@ def test_read_cache_returns_none_when_read_raises_os_error(tmp_path) -> None:
 
 
 def test_write_cache_swallows_os_error(tmp_path, monkeypatch) -> None:
+    # ADR-656 后写缓存走 atomic_write_text，失败点移到 os.replace
     cache = ScriptCache(tmp_path / "scripts", _mock_http_client())
 
-    def _boom(self, data, encoding=None, errors=None):
+    def _boom(*args):
         raise OSError("boom")
 
-    monkeypatch.setattr(Path, "write_text", _boom)
-    cache._write_cache("deadbeef", _SAFE_SOURCE)  # 不抛（260-261）
+    monkeypatch.setattr("src.backend.utils.atomic_write.os.replace", _boom)
+    cache._write_cache("deadbeef", _SAFE_SOURCE)  # 不抛
     assert not (tmp_path / "scripts" / "deadbeef.py").exists()
+    assert not list((tmp_path / "scripts").glob(".*.tmp"))
 
 
 # ---------------------------------------------------------------- F 过期判定

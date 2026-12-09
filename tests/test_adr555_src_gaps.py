@@ -585,7 +585,7 @@ def test_history_store_save_writes_payload_and_round_trips(
     store.save({"records": [{"text": "你好"}], "version": 99, "extra": 1})
 
     assert path.exists()
-    assert not path.with_suffix(".json.tmp").exists()
+    assert not list(tmp_path.glob(".*.tmp"))  # ADR-656 唯一名 staged 已清理
     raw = json.loads(path.read_text(encoding="utf-8"))
     assert raw == {"version": 1, "records": [{"text": "你好"}]}
     assert "你好" in path.read_text(encoding="utf-8")

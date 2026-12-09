@@ -5,6 +5,7 @@ from typing import Any
 
 from ..models.dto.trainer import TrainerCatalogItem, TrainerLexicon
 from ..ports.trainer_repository import TrainerRepository
+from ..utils.atomic_write import atomic_write_text
 
 
 class FileTrainerRepository(TrainerRepository):
@@ -61,9 +62,9 @@ class FileTrainerRepository(TrainerRepository):
         self._trainer_dir.mkdir(parents=True, exist_ok=True)
         progress = self._read_progress()
         progress[trainer_id] = {"current_segment": segment_index}
-        self._progress_file.write_text(
+        atomic_write_text(
+            self._progress_file,
             json.dumps(progress, ensure_ascii=False, indent=2, sort_keys=True),
-            encoding="utf-8",
         )
 
     def load_current_segment(self, trainer_id: str) -> int | None:

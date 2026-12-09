@@ -11,6 +11,7 @@ import httpx
 
 from ..config.runtime_config import OttConfig
 from ..ott_sdk.cache_expiry import is_cache_expired
+from ..utils.atomic_write import atomic_write_text
 from ..utils.logger import log_info, log_warning
 from .ott_normalization import (
     ipfs_gateway_urls,
@@ -411,10 +412,7 @@ class OttCachedFetcher:
         path = self.cache_path(cache_key)
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
-            tmp_path = path.with_suffix(f"{path.suffix}.tmp")
-            with tmp_path.open("w", encoding="utf-8") as f:
-                json.dump(data, f, ensure_ascii=False, indent=2)
-            tmp_path.replace(path)
+            atomic_write_text(path, json.dumps(data, ensure_ascii=False, indent=2))
         except OSError:
             pass
 

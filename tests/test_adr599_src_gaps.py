@@ -254,18 +254,17 @@ def test_l1_update_persists_repo_id_and_repo_url(tmp_path):
 
 
 def test_m1_update_replace_failure_is_silent(tmp_path, monkeypatch):
-    class _ReplaceFailingPath(Path):
-        def replace(self, target):
-            raise OSError("boom")
+    # ADR-656 后写盘走 atomic_write_text，失败点移到 os.replace
+    def _boom(*args):
+        raise OSError("boom")
 
-    monkeypatch.setattr(
-        "src.backend.integration.source_status_store.Path", _ReplaceFailingPath
-    )
+    monkeypatch.setattr("src.backend.utils.atomic_write.os.replace", _boom)
 
     store = SourceStatusStore(tmp_path)
     store.update("a1", state="ok", checked_at=10.0)
 
     assert not store._path("a1").exists()
+    assert not list(tmp_path.rglob(".*.tmp"))
 
 
 # N. update：失败默认文案与计数
