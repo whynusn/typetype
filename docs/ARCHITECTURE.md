@@ -103,7 +103,7 @@ src/backend/
 │   ├── bridge.py          # QML 门面
 │   └── adapters/          # adapter
 ├── security/              # 加密 + 安全存储
-├── utils/                 # 日志 + 文本工具
+├── utils/                 # 日志 + 打包形态判定单点（packaging.is_compiled，ADR-654）
 └── workers/               # 后台 worker
 ```
 
@@ -1065,7 +1065,8 @@ src/qml/typing/TypingLoadErrorBar.qml        # 跟打页载文失败持久错误
 | 打包 workflow | `.github/workflows/build-release.yml` 三任务（Linux / Windows / macOS），Nuitka 数据包含项三任务一致，统一排除 Qt 翻译与 WebEngine |
 | 发版字体 | 只发子集字体 `resources/fonts/*-subset.ttf`（GB2312 + ASCII + 标点，合计约 1.3 MiB）；全量字体保留在仓库内作为子集源，不进包 |
 | 清单清查 | `scripts/packaging_inventory.py`（纯标准库）：展开 workflow 包含项求和、报告缺失项与跨任务漂移、列出 `resources/` 未进包文件 |
-| worker 子进程 | 打包形态 `sys.executable` 是应用二进制，worker（正则/L3 runner/seccomp 探测）经 `integration/worker_command.py` 单点构造命令、main.py 导入 Qt 前按 `--typetype-worker=<kind>` 分发；开发形态仍走脚本路径（ADR-652） |
+| worker 子进程 | 打包形态 `sys.executable` 是应用二进制，worker（正则/L3 runner/seccomp 探测）经 `integration/worker_command.py` 单点构造命令、main.py 导入 Qt 前按 `--typetype-worker=<kind>` 分发；开发形态仍走脚本路径（ADR-652）。打包判定单点 `utils/packaging.py:is_compiled`（`__compiled__` 或 `sys.frozen`），worker 与 OTA 更新（安装目录/updater 定位）共用（ADR-654） |
+| OTA 归档解压 | `UpdateAdapter._extract_archive` 先全量校验全部成员（路径/类型/重复与大小写碰撞/Windows 保留名与 ADS）再解压；zip 恢复 Unix 权限位（剥 setuid 与组/其他写）、tar 显式 `filter="data"`（ADR-654） |
 | 清单门禁 | `tests/test_packaging_inventory.py`、`tests/test_packaging_fonts.py`：发版字体只能是子集、未进包文件只能是两份全量子集源、代码 / QML / workflow 不得引用全量字体文件名 |
 
 注意：子集文件虽然后缀是 `.ttf`，实际是 WOFF2 容器，Qt 实测可加载，

@@ -8,14 +8,17 @@
 ``--typetype-worker=<kind>`` 标志，由 main.py 在导入 Qt 之前分发
 到对应 worker 入口。
 
-ott_script_runner 作为独立脚本运行、不 import 包内模块，其 seccomp
-探测命令在 runner 内自带一份同口径构造（改标志名须两处同步）。
+打包判定收敛到 utils.packaging（ADR-654）。ott_script_runner 作为
+独立脚本运行、不 import 包内模块，其 seccomp 探测命令在 runner 内
+自带一份同口径构造（改标志名须两处同步）。
 """
 
 from __future__ import annotations
 
 import sys
 from pathlib import Path
+
+from ..utils.packaging import is_compiled
 
 WORKER_FLAG_PREFIX = "--typetype-worker="
 
@@ -24,11 +27,6 @@ _WORKER_SCRIPTS = {
     "regex": "regex_worker.py",
     "script-runner": "ott_script_runner.py",
 }
-
-
-def is_compiled() -> bool:
-    """是否运行在打包二进制中（Nuitka 注入 __compiled__，冻结类同理）。"""
-    return "__compiled__" in globals() or bool(getattr(sys, "frozen", False))
 
 
 def worker_command(kind: str, *args: str) -> list[str]:

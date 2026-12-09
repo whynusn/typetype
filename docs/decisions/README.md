@@ -670,6 +670,7 @@
 | 651 | [Linux 路径面收口——尊重 XDG_CONFIG_HOME / XDG_DATA_HOME](./651-xdg-paths-closure.md) | 2026-12-09 | accepted |
 | 652 | [打包面收口——worker 子进程标志分发（Nuitka 下不再拉起 GUI）](./652-packaged-worker-dispatch-closure.md) | 2026-12-09 | accepted |
 | 653 | [日志面收口——路径归一 app_paths、格式化不污染、导入不崩](./653-logging-closure.md) | 2026-12-09 | accepted |
+| 654 | [OTA 归档面收口——打包判定单点、zip 恢复权限位、成员先全量校验](./654-ota-archive-closure.md) | 2026-12-09 | accepted |
 
 ---
 

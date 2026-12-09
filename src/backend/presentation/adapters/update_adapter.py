@@ -37,6 +37,7 @@ from typing import TYPE_CHECKING
 from PySide6.QtCore import QObject, QThreadPool, Signal
 
 from ...utils.logger import log_warning
+from ...utils.packaging import is_compiled
 from ...workers.base_worker import BaseWorker, start_worker
 from ...workers.update_worker import UpdateWorker
 
@@ -55,6 +56,17 @@ STATUS_DOWNLOADING = "downloading"
 STATUS_EXTRACTING = "extracting"
 STATUS_INSTALLING = "installing"
 STATUS_DONE = "done"
+
+# Windows 保留设备名（ADR-654）：归档成员段的词干命中即拒——在
+# Windows 上解压会写到设备/直接失败，在 POSIX 上解出后 updater
+# 搬过去同样落不了地；三平台同一口径提前拒。
+_WINDOWS_RESERVED_STEMS = frozenset(
+    {"con", "prn", "aux", "nul"}
+    | {f"com{i}" for i in range(1, 10)}
+    | {f"lpt{i}" for i in range(1, 10)}
+)
+# Windows 文件名非法字符（冒号另含 NTFS ADS 分隔语义）。
+_WINDOWS_ILLEGAL_CHARS = frozenset('<>:"|?*')
 
 
 def _resolve_app_version() -> str:
@@ -351,50 +363,152 @@ class UpdateAdapter(QObject):
         self.downloadProgress.emit(max(0, min(100, percent)))
 
     def _extract_archive(self, archive_path: Path, stage_dir: Path) -> None:
-        """安全解压归档到 stage 目录（tar.gz / zip 两态）。"""
+        """安全解压归档到 stage 目录（tar.gz / zip 两态，ADR-654）。
+
+        先全量校验全部成员（路径、类型、重复/大小写碰撞）再解压
+        任何一个——非法归档不留下半解压的 stage。zip 恢复成员的
+        Unix 权限位（zipfile.extract 不恢复，macOS ditto zip 里的
+        .app 主程序会丢 +x、updater 重启判定恒假）；tar 显式
+        filter="data"（剥 setuid/setgid 与组/其他写位，口径不随
+        Python 版本漂移：3.12 警告、3.14 改默认）。
+        """
         stage_root = stage_dir.resolve()
         stage_root.mkdir(parents=True, exist_ok=True)
         if archive_path.name.endswith(".zip"):
             with zipfile.ZipFile(archive_path) as zf:
-                for member in zf.infolist():
-                    self._validate_archive_member(member.filename, stage_root)
-                    mode = (member.external_attr >> 16) & 0xFFFF
-                    if stat.S_ISLNK(mode):
-                        raise RuntimeError(
-                            f"归档包含不允许的符号链接: {member.filename}"
-                        )
+                members = zf.infolist()
+                plan = [self._plan_zip_member(m, stage_root) for m in members]
+                self._reject_archive_collisions(plan)
+                dir_modes: list[tuple[Path, int]] = []
+                for member, (parts, is_dir) in zip(members, plan, strict=True):
                     zf.extract(member, stage_root)
+                    mode = self._zip_member_mode(member, is_dir)
+                    if mode is not None and parts:
+                        target = stage_root.joinpath(*parts)
+                        if is_dir:
+                            dir_modes.append((target, mode))
+                        else:
+                            os.chmod(target, mode)
+                # 目录权限最后套（逆序）：先套只读目录会挡住子项写入。
+                for target, mode in reversed(dir_modes):
+                    os.chmod(target, mode)
         else:
             with tarfile.open(archive_path, "r:gz") as tf:
-                for member in tf.getmembers():
-                    self._validate_archive_member(member.name, stage_root)
-                    if member.issym() or member.islnk() or member.isdev():
-                        raise RuntimeError(f"归档包含不允许的特殊文件: {member.name}")
-                    tf.extract(member, stage_root)
+                members = tf.getmembers()
+                plan = [self._plan_tar_member(m, stage_root) for m in members]
+                self._reject_archive_collisions(plan)
+                for member in members:
+                    tf.extract(member, stage_root, filter="data")
+
+    def _plan_zip_member(
+        self, member: zipfile.ZipInfo, stage_root: Path
+    ) -> tuple[tuple[str, ...], bool]:
+        parts = self._validate_archive_member(member.filename, stage_root)
+        is_dir = member.is_dir()
+        mode = (member.external_attr >> 16) & 0xFFFF
+        kind = stat.S_IFMT(mode)
+        if kind == stat.S_IFLNK:
+            raise RuntimeError(f"归档包含不允许的符号链接: {member.filename}")
+        if kind and kind not in (stat.S_IFREG, stat.S_IFDIR):
+            raise RuntimeError(f"归档包含不允许的特殊文件: {member.filename}")
+        return parts, is_dir
+
+    def _plan_tar_member(
+        self, member: tarfile.TarInfo, stage_root: Path
+    ) -> tuple[tuple[str, ...], bool]:
+        parts = self._validate_archive_member(member.name, stage_root)
+        if member.issym() or member.islnk() or member.isdev():
+            raise RuntimeError(f"归档包含不允许的特殊文件: {member.name}")
+        if not (member.isfile() or member.isdir()):
+            raise RuntimeError(f"归档包含不允许的特殊文件: {member.name}")
+        return parts, member.isdir()
 
     @staticmethod
-    def _validate_archive_member(name: str, stage_root: Path) -> None:
-        """拒绝绝对路径、父目录跳出和 NUL 路径。"""
+    def _zip_member_mode(member: zipfile.ZipInfo, is_dir: bool) -> int | None:
+        """zip 成员应恢复的 POSIX 权限位；无 Unix 来源/Windows 上为 None。
+
+        只认 create_system=3（Unix）成员的 external_attr 高位；
+        剥 setuid/setgid/sticky 与组/其他写位（与 tar data filter
+        同口径），并保证属主可读写（目录可穿越），否则 updater
+        搬运/清理 stage 会被自己解出的只读权限挡住。
+        """
+        if os.name != "posix" or member.create_system != 3:
+            return None
+        perm = ((member.external_attr >> 16) & 0o777) & ~0o022
+        if not perm:
+            return None
+        return perm | (0o700 if is_dir else 0o600)
+
+    @staticmethod
+    def _reject_archive_collisions(
+        plan: list[tuple[tuple[str, ...], bool]],
+    ) -> None:
+        """拒重复成员与大小写碰撞（ADR-654）。
+
+        同一路径出现两次、或仅大小写不同（Windows/macOS 默认
+        大小写不敏感文件系统上后者静默覆盖前者）、或文件与
+        目录同名/文件充当父目录，解压结果都取决于成员顺序——
+        一律在解压前拒掉。根目录成员（tar 的 ``./``）跳过。
+        """
+        seen: set[str] = set()
+        seen_files: set[str] = set()
+        for parts, is_dir in plan:
+            if not parts:
+                continue
+            key = "/".join(parts).casefold()
+            ancestors = ["/".join(parts[:i]).casefold() for i in range(1, len(parts))]
+            if (
+                key in seen
+                or any(a in seen_files for a in ancestors)
+                or (not is_dir and any(k.startswith(key + "/") for k in seen))
+            ):
+                raise RuntimeError(f"归档包含重复或碰撞的路径: {'/'.join(parts)}")
+            seen.add(key)
+            if not is_dir:
+                seen_files.add(key)
+
+    @staticmethod
+    def _validate_archive_member(name: str, stage_root: Path) -> tuple[str, ...]:
+        """校验归档成员名，返回规范化相对路径段（ADR-654）。
+
+        拒绝绝对路径、父目录跳出、NUL、反斜杠（校验按 ``/``
+        切段、POSIX 解压却把 ``a\\b`` 落成单个怪名文件，口径
+        分裂）、Windows 非法字符/保留设备名/段尾点或空格
+        （Windows 落地时静默改名或写 ADS，与校验所见不是同一
+        文件）。``.`` 段与空段规范化掉（tar ``./`` 前缀合法）。
+        """
         if not isinstance(name, str) or "\x00" in name:
             raise RuntimeError("归档包含非法路径")
-        normalized = name.replace("\\", "/")
-        relative = PurePosixPath(normalized)
-        is_drive_path = len(normalized) >= 2 and normalized[1] == ":"
+        if "\\" in name:
+            raise RuntimeError(f"归档路径越界: {name}")
+        relative = PurePosixPath(name)
+        is_drive_path = len(name) >= 2 and name[1] == ":"
+        raw_parts = [part for part in relative.parts if part not in ("", ".")]
         if (
             relative.is_absolute()
             or is_drive_path
-            or any(part == ".." for part in relative.parts)
+            or any(part == ".." for part in raw_parts)
         ):
             raise RuntimeError(f"归档路径越界: {name}")
-        target = (stage_root / Path(*relative.parts)).resolve()
+        for part in raw_parts:
+            stem = part.split(".", 1)[0].casefold()
+            if (
+                stem in _WINDOWS_RESERVED_STEMS
+                or part != part.rstrip(". ")
+                or any(ch in _WINDOWS_ILLEGAL_CHARS or ord(ch) < 0x20 for ch in part)
+            ):
+                raise RuntimeError(f"归档包含非法路径: {name}")
+        parts = tuple(raw_parts)
+        target = stage_root.joinpath(*parts).resolve()
         try:
             target.relative_to(stage_root)
         except ValueError as exc:
             raise RuntimeError(f"归档路径越界: {name}") from exc
+        return parts
 
     def _install_dir(self) -> Path:
         """安装目录 = 当前运行可执行文件所在目录。"""
-        if getattr(sys, "frozen", False):
+        if is_compiled():
             executable = Path(sys.executable).resolve()
             if sys.platform == "darwin":
                 for parent in (executable, *executable.parents):
@@ -437,7 +551,7 @@ class UpdateAdapter(QObject):
         subprocess.Popen(args, **kwargs)
 
     def _updater_script_path(self) -> Path:
-        if getattr(sys, "frozen", False):
+        if is_compiled():
             executable = Path(sys.executable).resolve()
             executable_dir = executable.parent
             roots = [
