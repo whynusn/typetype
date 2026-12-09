@@ -28,6 +28,7 @@ from ..ott_sdk.federation import (
     declared_script_secrets,
 )
 from ..utils.logger import log_info, log_warning
+from ..utils.text_normalize import snap_boundary
 from .ott_cached_fetcher import OttCachedFetcher
 from .ott_normalization import _bridge_authority, _script_authority, redact_url
 from .ott_client import DEFAULT_STATIC_SEGMENT_SIZE, OttClient, FetchJson, FetchText
@@ -293,6 +294,8 @@ class _SourceClientBase:
             revision_id,
             segment_index,
             segment_size,
+            # ADR-659：段界吸附到字素簇界，不切散组合符/ZWJ 序列
+            snap_boundary=snap_boundary,
         )
 
 

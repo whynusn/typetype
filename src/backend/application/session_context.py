@@ -15,7 +15,11 @@ from __future__ import annotations
 
 from enum import Enum, auto
 
-from ..utils.text_normalize import normalize_text
+from ..utils.text_normalize import (
+    grapheme_clusters,
+    normalize_text,
+    snap_boundary,
+)
 
 
 class SessionPhase(Enum):
@@ -248,7 +252,12 @@ class TypingSessionContext:
         end = start + self._slice_size
         if start >= len(self._slice_text):
             return ""
-        return self._slice_text[start:end]
+        # ADR-659：段界吸附到字素簇界，组合符/ZWJ 序列不被切散；
+        # 上限 slice_size-1 保证段非空、各段拼回全文
+        cap = self._slice_size - 1
+        snapped_start = snap_boundary(self._slice_text, start, cap)
+        snapped_end = snap_boundary(self._slice_text, end, cap)
+        return self._slice_text[snapped_start:snapped_end]
 
     @property
     def current_slice_content(self) -> str:
@@ -266,9 +275,10 @@ class TypingSessionContext:
         text = self._current_slice_content
         if not text:
             return ""
-        chars = list(text)
-        random.shuffle(chars)
-        return "".join(chars)
+        # ADR-659：以字素簇为单位乱序，不拆散组合符/ZWJ 序列
+        clusters = grapheme_clusters(text)
+        random.shuffle(clusters)
+        return "".join(clusters)
 
     def _check_base_metrics(self, stats: dict) -> bool:
         """检查基础指标是否达标（击键、速度、键准、无错字）。"""

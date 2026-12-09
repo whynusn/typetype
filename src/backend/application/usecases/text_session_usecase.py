@@ -1,11 +1,19 @@
 from __future__ import annotations
 
 import hashlib
+import random
+from array import array
 from typing import TYPE_CHECKING
 
 from ...models.dto.text_session import SegmentResult, TextHandle
 from ...ports.text_segment_provider import TextSegmentProvider
-from ...utils.text_normalize import normalize_text
+from ...utils.text_normalize import (
+    cluster_offsets,
+    grapheme_clusters,
+    has_cluster_forming,
+    normalize_text,
+    snap_boundary,
+)
 
 if TYPE_CHECKING:
     from ...ports.segment_provider_factory import SegmentProviderFactory
@@ -122,11 +130,36 @@ class TextSessionUseCase:
         return self._total_chars
 
     def get_segment(self, index: int, slice_size: int) -> SegmentResult:
-        """按 1-based 段索引取段内容。"""
+        """按 1-based 段索引取段内容。
+
+        ADR-659：段界向后吸附到字素簇界（上限 ``slice_size - 1``），
+        组合符/ZWJ 序列不被切散到两段；吸附函数只看边界附近窗口，
+        段 k 终点与段 k+1 起点恒一致，各段恰好拼回全文且恒非空。
+        无成簇字符的文本吸附恒为恒等，行为与旧口径一致。
+        """
         total = max(1, (self._total_chars + slice_size - 1) // slice_size)
         clamped = max(1, min(index, total))
         start = (clamped - 1) * slice_size
-        content = self._provider.get_segment(start, slice_size)
+        end = min(start + slice_size, self._total_chars)
+        cap = slice_size - 1
+        if cap <= 0 or start >= end:
+            content = self._provider.get_segment(start, end - start)
+            return SegmentResult(content=content, index=clamped, total=total)
+        # 一次窗口读覆盖吸附所需的左右邻字：[start-1, end+cap]
+        win_start = max(0, start - 1)
+        win_end = min(self._total_chars, end + cap + 1)
+        window = self._provider.get_segment(win_start, win_end - win_start)
+        snapped_start = (
+            snap_boundary(window, start - win_start, cap) + win_start
+            if start > 0
+            else 0
+        )
+        snapped_end = (
+            snap_boundary(window, end - win_start, cap) + win_start
+            if end < self._total_chars
+            else self._total_chars
+        )
+        content = window[snapped_start - win_start : snapped_end - win_start]
         return SegmentResult(content=content, index=clamped, total=total)
 
     def shuffle_all_virtual(self, seed: int) -> "TextSessionUseCase":
@@ -149,46 +182,77 @@ class TextSessionUseCase:
             # 无工厂时无法新建内存 provider：返回未乱序的自身，会话本身仍可用
             # （生产装配恒注入，此分支只出现在直接构造时）。
             return self
-        # ADR-657：乱序前先 NFC，否则组合符与基字被拆散到不同位置
+        # ADR-657：乱序前先 NFC；ADR-659：以字素簇为单位乱序，
+        # 不可组合的组合符/ZWJ 序列不被拆散到不同位置
         text = normalize_text(self._provider.get_segment(0, self._total_chars))
-        chars = list(text)
-        import random
-
+        clusters = grapheme_clusters(text)
         rng = random.Random(seed)
-        rng.shuffle(chars)
-        shuffled = "".join(chars)
-        new_provider = factory.create_in_memory(shuffled)
-        new_handle = TextHandle(
-            kind=self._handle.kind,
-            identifier=self._handle.identifier,
-            title=self._handle.title,
-            char_count=len(shuffled),
-            version=self._handle.version,
-            source_key=self._handle.source_key,
-            server_text_id=self._handle.server_text_id,
-        )
-        return TextSessionUseCase(
-            new_provider,
-            new_handle,
-            self._full_shuffle_threshold,
-            segment_provider_factory=self._segment_provider_factory,
-        )
+        rng.shuffle(clusters)
+        shuffled = "".join(clusters)
+        return self._spawn(factory.create_in_memory(shuffled), len(shuffled))
+
+    # ADR-659：含成簇字符的大文本物化簇乱序的上限（码点数）。
+    # offsets/order 双 array('i') 各 4 字节/簇，8M 簇约 64MB 瞬态；
+    # 超限的巨型 NFD 文件仍走 Feistel 码点置换（已知局限）。
+    _CLUSTER_MATERIALIZE_CAP = 8_388_608
 
     def _shuffle_feistel(self, seed: int) -> "TextSessionUseCase":
-        """大文本：用 Feistel permutation 做虚拟乱序。"""
+        """大文本：用 Feistel permutation 做虚拟乱序。
+
+        ADR-659：Feistel 按码点置换，含组合符/ZWJ 等成簇字符时
+        会把簇拆散。先分块扫描：无成簇字符（中文等常态）Feistel
+        即簇安全；有成簇字符且未超物化上限时改走簇级物化乱序；
+        无工厂或超限时维持 Feistel（无工厂时物化无处安放，
+        码点乱序优于不乱序）。
+        """
+        factory = self._segment_provider_factory
+        if (
+            factory is not None
+            and self._total_chars <= self._CLUSTER_MATERIALIZE_CAP
+            and self._has_cluster_forming()
+        ):
+            return self._shuffle_materialized(seed)
         perm = _FeistelPermutation(self._total_chars, seed)
         new_provider = _ShuffledSegmentProvider(self._provider, perm)
+        return self._spawn(new_provider, self._total_chars)
+
+    def _has_cluster_forming(self) -> bool:
+        """分块扫描全文是否含成簇字符（逐字判定，分块界无关）。"""
+        pos = 0
+        while pos < self._total_chars:
+            chunk = self._provider.get_segment(pos, 65_536)
+            if not chunk:
+                break
+            if has_cluster_forming(chunk):
+                return True
+            pos += len(chunk)
+        return False
+
+    def _shuffle_materialized(self, seed: int) -> "TextSessionUseCase":
+        """大文本簇级乱序：偏移数组 + 索引置换，避免簇字符串列表膨胀。"""
+        factory = self._segment_provider_factory
+        assert factory is not None  # 调用方已保证
+        text = normalize_text(self._provider.get_segment(0, self._total_chars))
+        offsets = cluster_offsets(text)
+        order = array("i", range(len(offsets) - 1))
+        random.Random(seed).shuffle(order)
+        shuffled = "".join(text[offsets[i] : offsets[i + 1]] for i in order)
+        return self._spawn(factory.create_in_memory(shuffled), len(shuffled))
+
+    def _spawn(
+        self, provider: TextSegmentProvider, char_count: int
+    ) -> "TextSessionUseCase":
         new_handle = TextHandle(
             kind=self._handle.kind,
             identifier=self._handle.identifier,
             title=self._handle.title,
-            char_count=self._total_chars,
+            char_count=char_count,
             version=self._handle.version,
             source_key=self._handle.source_key,
             server_text_id=self._handle.server_text_id,
         )
         return TextSessionUseCase(
-            new_provider,
+            provider,
             new_handle,
             self._full_shuffle_threshold,
             segment_provider_factory=self._segment_provider_factory,

@@ -1,4 +1,4 @@
-"""打字文本 Unicode 规范化单点（ADR-657）。
+"""打字文本 Unicode 规范化与字素簇段界单点（ADR-657/659）。
 
 同一视觉文本有多种码点表示：``é`` 可为单码点 U+00E9（NFC），
 也可为 ``e`` + 组合重音符 U+0301（NFD）；韩文音节同理可拆成
@@ -17,11 +17,45 @@
   的正是原文字符，折叠等于偷换题目。
 - 不剥离零宽字符/BOM：ZWJ 参与 emoji 组合、零宽空格可能是
   原文内容，是否保留是内容决策而非规范化决策，不在此处做。
+
+NFC 之后仍有不可组合的序列（``q`` + U+0301 无预组合形）、
+ZWJ emoji、国旗、肤色修饰符等：按码点切段/乱序仍会把它们
+拆散（段首孤立组合符无法输入、乱序后 emoji 解体）。ADR-659
+在本模块补字素簇口径（UAX #29 子集，见 ``_break_before``）：
+切段边界吸附到簇界、乱序以簇为单位。两处有意简化：区域
+指示符整串算一簇（不按对切分，段界判定只需局部上下文、
+不依赖串首奇偶）；ZWJ 之后一律不断（GB11 的 emoji 前置
+条件省略）。印度系连字（GB9c）未实现：virama 是组合符
+留在前一簇，后随辅音另起一簇。
 """
 
 from __future__ import annotations
 
 import unicodedata
+from array import array
+
+_ZWJ = "\u200d"
+_ZWNJ = "\u200c"
+
+# GB9b Prepend（UAX #29 Grapheme_Cluster_Break=Prepend 的常用子集）
+_PREPEND = frozenset(
+    chr(cp)
+    for cp in (
+        *range(0x0600, 0x0606),
+        0x06DD,
+        0x070F,
+        0x0890,
+        0x0891,
+        0x08E2,
+        0x0D4E,
+        0x110BD,
+        0x110CD,
+        *range(0x111C2, 0x111C6),
+        0x111C9,
+        0x111CC,
+        *range(0x116B0, 0x116B6),
+    )
+)
 
 
 def normalize_text(text: str) -> str:
@@ -29,3 +63,155 @@ def normalize_text(text: str) -> str:
     if unicodedata.is_normalized("NFC", text):
         return text
     return unicodedata.normalize("NFC", text)
+
+
+def _is_extend(ch: str) -> bool:
+    """GB9 Extend：组合符、变体选择符、键帽、标签、肤色修饰符。"""
+    cp = ord(ch)
+    if 0x1F3FB <= cp <= 0x1F3FF or 0xE0020 <= cp <= 0xE007F:
+        return True
+    if unicodedata.combining(ch):
+        return True
+    return unicodedata.category(ch) in ("Mn", "Me")
+
+
+def _is_regional_indicator(ch: str) -> bool:
+    return 0x1F1E6 <= ord(ch) <= 0x1F1FF
+
+
+def _hangul_class(ch: str) -> str | None:
+    """GB6–GB8 的韩文字母/音节类：L / V / T / LV / LVT。"""
+    cp = ord(ch)
+    if 0x1100 <= cp <= 0x115F or 0xA960 <= cp <= 0xA97C:
+        return "L"
+    if 0x1160 <= cp <= 0x11A7 or 0xD7B0 <= cp <= 0xD7C6:
+        return "V"
+    if 0x11A8 <= cp <= 0x11FF or 0xD7CB <= cp <= 0xD7FB:
+        return "T"
+    if 0xAC00 <= cp <= 0xD7A3:
+        return "LV" if (cp - 0xAC00) % 28 == 0 else "LVT"
+    return None
+
+
+def _is_control(ch: str) -> bool:
+    # GB4/GB5：控制符前后断开（ZWJ/ZWNJ/标签已在调用方先行处理）
+    return unicodedata.category(ch) in ("Cc", "Cf", "Cs", "Zl", "Zp")
+
+
+def _break_before(text: str, i: int) -> bool:
+    """``text[i - 1]`` 与 ``text[i]`` 之间是否允许断开（簇界）。
+
+    只看相邻两字符（区域指示符整串一簇的简化使判定局部化），
+    故段界吸附只需边界附近的窗口文本，结果与全文判定一致。
+    """
+    prev, ch = text[i - 1], text[i]
+    if prev == "\r" and ch == "\n":
+        return False
+    if ch in (_ZWJ, _ZWNJ) or _is_extend(ch):
+        return False  # GB9
+    if unicodedata.category(ch) == "Mc":
+        return False  # GB9a SpacingMark
+    if prev == _ZWJ:
+        return False  # GB11 简化：ZWJ 后不断
+    if prev in _PREPEND:
+        return False  # GB9b
+    if _is_control(prev) or _is_control(ch):
+        return True  # GB4/GB5
+    if _is_regional_indicator(prev) and _is_regional_indicator(ch):
+        return False  # 简化：区域指示符整串一簇（UAX #29 按对切）
+    prev_h, ch_h = _hangul_class(prev), _hangul_class(ch)
+    if prev_h is not None and ch_h is not None:
+        if prev_h == "L" and ch_h in ("L", "V", "LV", "LVT"):
+            return False  # GB6
+        if prev_h in ("LV", "V") and ch_h in ("V", "T"):
+            return False  # GB7
+        if prev_h in ("LVT", "T") and ch_h == "T":
+            return False  # GB8
+    return True
+
+
+def grapheme_clusters(text: str) -> list[str]:
+    """按字素簇切分；拼接结果恒等于原文。"""
+    if not text:
+        return []
+    if not has_cluster_forming(text):
+        return list(text)
+    clusters: list[str] = []
+    start = 0
+    for i in range(1, len(text)):
+        if _break_before(text, i):
+            clusters.append(text[start:i])
+            start = i
+    clusters.append(text[start:])
+    return clusters
+
+
+def cluster_offsets(text: str) -> array:
+    """每簇起始码点偏移（含末尾哨兵 ``len(text)``），供大文本乱序。
+
+    ``array('i')`` 每簇 4 字节，避免簇字符串列表的内存膨胀；
+    文本长度须 < 2**31（调用方以物化上限保证）。
+    """
+    if not text:
+        return array("i", [0])
+    if not has_cluster_forming(text):
+        return array("i", range(len(text) + 1))
+    offsets = array("i", [0])
+    for i in range(1, len(text)):
+        if _break_before(text, i):
+            offsets.append(i)
+    offsets.append(len(text))
+    return offsets
+
+
+def has_cluster_forming(text: str) -> bool:
+    """文本是否含会与相邻字符成簇的字符（逐字判定，与切分位置无关）。
+
+    全文无此类字符时每码点自成一簇，按码点置换/切分即簇安全。
+    """
+    for ch in text:
+        cp = ord(ch)
+        # 快路：ASCII/Latin-1（除 \r）、CJK、假名（除组合浊点
+        # U+3099/U+309A）、韩文音节恒不成簇（音节需字母伙伴，
+        # 字母本身会被检出），中文文本扫描近乎零成本。
+        if cp < 0x300:
+            if ch == "\r":
+                return True
+            continue
+        if (
+            0x3400 <= cp <= 0x9FFF
+            or 0xF900 <= cp <= 0xFAFF
+            or 0xAC00 <= cp <= 0xD7A3
+            or (0x3040 <= cp <= 0x30FF and cp not in (0x3099, 0x309A))
+        ):
+            continue
+        if (
+            ch in (_ZWJ, _ZWNJ)
+            or ch in _PREPEND
+            or ch == "\r"
+            or _is_extend(ch)
+            or _is_regional_indicator(ch)
+            or unicodedata.category(ch) == "Mc"
+            or _hangul_class(ch) in ("L", "V", "T")
+        ):
+            return True
+    return False
+
+
+def snap_boundary(text: str, pos: int, max_advance: int) -> int:
+    """把切分点 ``pos`` 向后吸附到最近的簇界（至多前进 ``max_advance``）。
+
+    簇长超过吸附上限时返回原 ``pos``（旧口径硬切）：调用方以
+    ``slice_size - 1`` 为上限，保证吸附后的段恒非空且各段
+    恰好拼回全文（段 k 终点与段 k+1 起点是同一吸附函数）。
+    """
+    if pos <= 0:
+        return 0
+    if pos >= len(text):
+        return len(text)
+    i = pos
+    while i < len(text) and i - pos < max_advance and not _break_before(text, i):
+        i += 1
+    if i < len(text) and not _break_before(text, i):
+        return pos
+    return i

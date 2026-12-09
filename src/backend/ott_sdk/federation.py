@@ -773,6 +773,7 @@ def slice_local_segment(
     revision_id: str,
     segment_index: int,
     segment_size: int = 1000,
+    snap_boundary: Callable[[str, int, int], int] | None = None,
 ) -> dict | None:
     """对已取到的全文做本地分段切片（rule / script / bridge 源共用）。
 
@@ -784,9 +785,16 @@ def slice_local_segment(
     ``total_chars`` 为全文字符数。空内容或切片为空时返回 None
     （区别于“成功但 0 条”的空列表语义，调用方据此视为无此分段）。
 
+    ADR-659：调用方可注入 ``snap_boundary(content, pos, cap)``
+    把段界吸附到字素簇界（``cap = segment_size - 1`` 保段非空、
+    各段拼回全文）；``start_char`` / ``end_char`` 随实际切片
+    如实报告。ott_sdk 零依赖，吸附口径由调用方注入。不注入时
+    与旧口径逐字一致。
+
     有意保留的边界口径（仅边缘输入，勿“修正”）：
     - ``segment_index`` 不做下限校验：小于等于 1 以外的取值按
-      Python 切片原语义走（可能切出空分段并返回 None）；
+      Python 切片原语义走（可能切出空分段并返回 None）；吸附
+      只作用于正的 ``start`` / ``end``，不改变这一口径；
     - 入参 ``content`` 非空但非字符串时不做类型归一化，与原
       调用点（``entry.get("content", "")`` 的返回值）口径一致。
     """
@@ -795,6 +803,11 @@ def slice_local_segment(
     seg_size = max(1, segment_size)
     start = (segment_index - 1) * seg_size
     end = start + seg_size
+    if snap_boundary is not None and seg_size > 1:
+        if start > 0:
+            start = snap_boundary(content, start, seg_size - 1)
+        if end > 0:
+            end = snap_boundary(content, end, seg_size - 1)
     segment_content = content[start:end]
     if not segment_content:
         return None
