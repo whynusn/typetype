@@ -5,6 +5,7 @@ from typing import TYPE_CHECKING
 
 from ...models.dto.text_session import SegmentResult, TextHandle
 from ...ports.text_segment_provider import TextSegmentProvider
+from ...utils.text_normalize import normalize_text
 
 if TYPE_CHECKING:
     from ...ports.segment_provider_factory import SegmentProviderFactory
@@ -148,7 +149,8 @@ class TextSessionUseCase:
             # 无工厂时无法新建内存 provider：返回未乱序的自身，会话本身仍可用
             # （生产装配恒注入，此分支只出现在直接构造时）。
             return self
-        text = self._provider.get_segment(0, self._total_chars)
+        # ADR-657：乱序前先 NFC，否则组合符与基字被拆散到不同位置
+        text = normalize_text(self._provider.get_segment(0, self._total_chars))
         chars = list(text)
         import random
 

@@ -1,0 +1,144 @@
+"""ADR-657 收口：打字文本 Unicode NFC 规范化单点。
+
+此前载文与上屏都不做规范化：NFD 载文（macOS 剪贴板/文件、
+跨平台 OTT 贡献）+ NFC 上屏时视觉完全相同的字逐字判错、
+总字数对不上、完成判定不可达；乱序把组合符与基字拆散；
+字符统计键按码点表示分叉。本文件锁死 ``utils.text_normalize``
+语义与全仓载文发射点盘点。
+"""
+
+import ast
+import unicodedata
+from pathlib import Path
+from unittest.mock import MagicMock
+
+from src.backend.application.session_context import TypingSessionContext
+from src.backend.domain.services.char_stats_service import CharStatsService
+from src.backend.domain.services.typing_service import TypingService
+from src.backend.integration.noop_char_stats_repository import (
+    NoopCharStatsRepository,
+)
+from src.backend.presentation.adapters.typing_adapter import TypingAdapter
+from src.backend.presentation.text_load_coordinator import TextLoadCoordinator
+from src.backend.utils.text_normalize import normalize_text
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+NFD_CAFE = unicodedata.normalize("NFD", "café")
+NFD_HANGUL = unicodedata.normalize("NFD", "한글")
+
+
+def test_normalize_nfd_to_nfc():
+    assert normalize_text(NFD_CAFE) == "café"
+    assert len(normalize_text(NFD_CAFE)) == 4
+    assert normalize_text(NFD_HANGUL) == "한글"
+
+
+def test_normalize_already_nfc_returns_same_object():
+    text = "中文打字 café"
+    assert normalize_text(text) is text
+    assert normalize_text("") == ""
+
+
+def test_normalize_does_not_fold_compatibility_chars():
+    # 只做 NFC 不做 NFKC：全角标点/圈数字是打字目标本身，不折叠
+    assert normalize_text("，。！？①②") == "，。！？①②"
+    assert normalize_text("ＡＢＣ") == "ＡＢＣ"
+
+
+def test_prepare_typing_text_strips_newlines_and_normalizes():
+    assert TextLoadCoordinator._prepare_typing_text(NFD_CAFE + "\r\n") == "café"
+
+
+def _make_adapter(doc: str) -> tuple[TypingAdapter, TypingService]:
+    service = TypingService(
+        char_stats_service=CharStatsService(repository=NoopCharStatsRepository())
+    )
+    adapter = TypingAdapter(
+        typing_service=service,
+        score_gateway=MagicMock(),
+        session_context=TypingSessionContext(),
+    )
+    service.set_plain_doc(doc)
+    service.set_total_chars(len(doc))
+    service.start()
+    return adapter, service
+
+
+def test_nfd_input_against_nfc_doc_scores_correct_and_completes():
+    adapter, service = _make_adapter("café")
+    # 下 pane 上屏 NFD：UTF-16 增量 5（e + 组合符占 2），计分按 NFC 4 字
+    adapter.handleCommittedText(NFD_CAFE, 5)
+    assert service.state.score_data.wrong_char_count == 0
+    assert service.state.score_data.char_count == 4
+
+
+def test_nfc_input_against_prepared_nfd_doc_scores_correct():
+    doc = TextLoadCoordinator._prepare_typing_text(NFD_CAFE)
+    adapter, service = _make_adapter(doc)
+    adapter.handleCommittedText("café", 4)
+    assert service.state.score_data.wrong_char_count == 0
+    assert service.state.score_data.char_count == 4
+
+
+def test_slice_mode_normalizes_before_slicing():
+    ctx = TypingSessionContext()
+    total = ctx.setup_slice_mode(NFD_CAFE * 2, 4, 1, 6.0, 100, 95, 1, "retype")
+    assert total == 2
+    assert ctx.get_current_slice_text() == "café"
+
+
+def test_current_slice_content_setter_normalizes_and_shuffle_keeps_grapheme():
+    ctx = TypingSessionContext()
+    ctx.current_slice_content = NFD_CAFE
+    assert ctx.current_slice_content == "café"
+    shuffled = ctx.get_shuffled_slice_text()
+    # 乱序后组合符不得脱离基字：结果仍是 NFC 且字符多重集不变
+    assert unicodedata.is_normalized("NFC", shuffled)
+    assert sorted(shuffled) == sorted("café")
+
+
+def test_char_stats_accumulate_key_normalized():
+    stats = CharStatsService(repository=NoopCharStatsRepository())
+    # U+212B ANGSTROM SIGN 单码点，NFC 折为 U+00C5 Å
+    stats.accumulate("Å", 100.0, False)
+    stats.accumulate("Å", 100.0, False)
+    assert list(stats._cache) == ["Å"]
+    assert stats._cache["Å"].char_count == 2
+
+
+def test_all_text_loaded_emits_go_through_normalize():
+    """盘点：src 内每处 textLoaded.emit 首参必须经规范化单点。
+
+    允许形态：normalize_text(...) 或协调器 _prepare_typing_text(...)
+    （内部含 normalize_text）。新增发射点绕过即失败，防 NFD 载文
+    从新入口漏进 QML 文档。
+    """
+    offenders: list[str] = []
+    emit_count = 0
+    for path in sorted((REPO_ROOT / "src").rglob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            func = node.func
+            if not (
+                isinstance(func, ast.Attribute)
+                and func.attr == "emit"
+                and isinstance(func.value, ast.Attribute)
+                and func.value.attr == "textLoaded"
+            ):
+                continue
+            emit_count += 1
+            first = node.args[0] if node.args else None
+            ok = (
+                isinstance(first, ast.Call)
+                and isinstance(first.func, ast.Name | ast.Attribute)
+                and (
+                    getattr(first.func, "id", None) == "normalize_text"
+                    or getattr(first.func, "attr", None) == "_prepare_typing_text"
+                )
+            )
+            if not ok:
+                offenders.append(f"{path.relative_to(REPO_ROOT)}:{node.lineno}")
+    assert emit_count == 16
+    assert offenders == []

@@ -9,6 +9,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from ..utils.text_normalize import normalize_text
+
 if TYPE_CHECKING:
     from .adapters.local_article_adapter import LocalArticleAdapter
     from .adapters.text_adapter import TextAdapter
@@ -249,7 +251,7 @@ class TextLoadCoordinator:
             )
             if sender:
                 bridge._copy_text_to_clipboard(sender)
-        bridge.textLoaded.emit(self._strip_newlines(text), text_id, source_label)
+        bridge.textLoaded.emit(self._prepare_typing_text(text), text_id, source_label)
 
     def on_wenlai_text_loaded(self, text: str, title: str, bridge: "Bridge") -> None:
         if self._typing.is_slice_mode():
@@ -270,7 +272,7 @@ class TextLoadCoordinator:
                 clipboard_text = f"{pending_score_text}\n{sender_content}"
             bridge._copy_text_to_clipboard(clipboard_text)
         bridge.wenlaiSegmentLabelChanged.emit()
-        bridge.textLoaded.emit(self._strip_newlines(text), -1, title)
+        bridge.textLoaded.emit(self._prepare_typing_text(text), -1, title)
 
     def on_trainer_segment_loaded(self, payload: dict, bridge: "Bridge") -> None:
         title = str(payload.get("title", "") or "")
@@ -320,7 +322,7 @@ class TextLoadCoordinator:
         if sender:
             bridge._copy_text_to_clipboard(sender)
         bridge.trainerSegmentLoaded.emit(payload)
-        bridge.textLoaded.emit(self._strip_newlines(content), -1, title_label)
+        bridge.textLoaded.emit(self._prepare_typing_text(content), -1, title_label)
 
     def on_local_article_segment_loaded(self, payload: dict, bridge: "Bridge") -> None:
         self._typing.prepare_for_text_load()
@@ -362,7 +364,7 @@ class TextLoadCoordinator:
         if sender:
             bridge._copy_text_to_clipboard(sender)
         bridge.localArticleSegmentLoaded.emit(payload)
-        bridge.textLoaded.emit(self._strip_newlines(content), -1, title_label)
+        bridge.textLoaded.emit(self._prepare_typing_text(content), -1, title_label)
 
     # ==========================================
     # 分片导航
@@ -385,7 +387,7 @@ class TextLoadCoordinator:
         self._typing.setTextTitle(label)
         bridge.windowTitleChanged.emit()
         bridge.sliceStatusChanged.emit(f"载文模式: 第 {idx}/{total} 段")
-        bridge.textLoaded.emit(self._strip_newlines(slice_text), -1, label)
+        bridge.textLoaded.emit(self._prepare_typing_text(slice_text), -1, label)
 
     def load_next_slice(self, bridge: "Bridge") -> None:
         if self._pending_slice_params.get("advance_mode") == "random":
@@ -532,7 +534,7 @@ class TextLoadCoordinator:
         self._typing.prepare_for_text_load()
         self.clear_text_id(bridge)
         bridge.textLoaded.emit(
-            self._strip_newlines(shuffled), -1, f"载文 {idx}/{total}（乱序）"
+            self._prepare_typing_text(shuffled), -1, f"载文 {idx}/{total}（乱序）"
         )
 
     def exit_slice_mode(self, bridge: "Bridge") -> None:
@@ -549,9 +551,14 @@ class TextLoadCoordinator:
         bridge.sliceStatusChanged.emit("")
 
     @staticmethod
-    def _strip_newlines(text: str) -> str:
-        """去除文本中的换行符（打字练习不需要文件格式换行符）。"""
-        return text.replace("\n", "").replace("\r", "")
+    def _prepare_typing_text(text: str) -> str:
+        """载文落地前统一口径：去换行 + NFC 规范化（ADR-657）。
+
+        换行是文件格式而非打字目标；NFD 文本（macOS 剪贴板/文件、
+        跨平台 OTT 贡献）与输入法上屏的 NFC 逐字比对会把视觉相同
+        的字判错且总字数对不上，必须在进 QML 文档前统一。
+        """
+        return normalize_text(text.replace("\n", "").replace("\r", ""))
 
     @staticmethod
     def _build_local_sender_content(
@@ -596,7 +603,9 @@ class TextLoadCoordinator:
         self._typing.restore_slice_metrics(result.index)
         self._typing.set_session_slice_size(self._source_slice_segment_size)
         bridge.sliceModeChanged.emit()
-        bridge.textLoaded.emit(self._strip_newlines(result.content), -1, title_label)
+        bridge.textLoaded.emit(
+            self._prepare_typing_text(result.content), -1, title_label
+        )
 
     def _cache_current_content(self, content: str) -> None:
         self._typing.set_current_slice_content(content)

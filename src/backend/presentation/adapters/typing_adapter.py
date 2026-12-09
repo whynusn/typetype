@@ -23,6 +23,7 @@ from ...application.session_context import SourceMode, TypingSessionContext
 from ...config.runtime_config import RuntimeConfig
 from ...domain.metrics import MetricContext, PeakValues, build_slice_stats
 from ...domain.services.typing_service import TypingService
+from ...utils.text_normalize import normalize_text
 
 
 class TypingAdapter(QObject):
@@ -341,9 +342,19 @@ class TypingAdapter(QObject):
             if not self._second_timer.isActive():
                 self._second_timer.start()
             self._set_paused(False)
-        codepoint_grow_length = self._codepoint_delta_from_utf16_delta(s, grow_length)
+        # ADR-657：上屏文本统一 NFC 再比对。载文侧已 NFC；个别输入法/
+        # 粘贴上屏可能带 NFD（e + 组合符），不规范化会把视觉相同的字
+        # 判错。规范化改变码点数时，增量按规范化后段长计（grow_length
+        # 是下 pane 的 UTF-16 增量，与规范化后的计分口径不再对应）。
+        normalized = normalize_text(s)
+        if normalized != s and grow_length > 0:
+            codepoint_grow_length = len(normalized)
+        else:
+            codepoint_grow_length = self._codepoint_delta_from_utf16_delta(
+                s, grow_length
+            )
         char_updates, is_completed = self._typing_service.handle_committed_text(
-            s, codepoint_grow_length
+            normalized, codepoint_grow_length
         )
 
         # 和弦模式：按本次实际提交的字符数计逻辑击键（和弦内多余物理按键

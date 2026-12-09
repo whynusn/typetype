@@ -10,6 +10,7 @@ from ...application.usecases.load_text_usecase import (
 )
 from ...application.usecases.text_session_usecase import TextSessionUseCase
 from ...config.runtime_config import RuntimeConfig
+from ...utils.text_normalize import normalize_text
 from ...models.dto.text_session import SegmentResult, TextHandle, TextKind
 from ...workers.base_worker import BaseWorker, WorkerReleaseProxy, retain_worker
 from ...workers.text_load_worker import TextLoadWorker
@@ -82,7 +83,9 @@ class TextAdapter(QObject):
         if not isinstance(text, str):
             self.textLoadFailed.emit("加载文本失败：返回数据格式错误")
             return
-        self.textLoaded.emit(text, text_id if text_id is not None else -1, source_label)
+        self.textLoaded.emit(
+            normalize_text(text), text_id if text_id is not None else -1, source_label
+        )
 
     def _on_text_load_failed(self, message: str) -> None:
         self.textLoadFailed.emit(message)

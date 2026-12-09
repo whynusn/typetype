@@ -17,6 +17,7 @@ from PySide6.QtQuick import QQuickTextDocument
 
 from ..ports.key_codes import KeyCodes
 from ..utils.logger import log_info
+from ..utils.text_normalize import normalize_text
 from ..application.exception_handler import GlobalExceptionHandler
 from ..application.usecases.slice_progress_usecase import (
     compute_progress_key as _compute_progress_key,
@@ -1341,6 +1342,7 @@ class Bridge(QObject):
         display_title = title if title else "自定义文本"
         self._typing_adapter.setTextTitle(display_title)
         self.windowTitleChanged.emit()
+        text = normalize_text(text)
         sender = TextLoadCoordinator._build_local_sender_content(
             display_title,
             text,
@@ -1348,7 +1350,9 @@ class Bridge(QObject):
         )
         if sender:
             self._copy_text_to_clipboard(sender)
-        self.textLoaded.emit(text, text_id if text_id > 0 else -1, display_title)
+        self.textLoaded.emit(
+            normalize_text(text), text_id if text_id > 0 else -1, display_title
+        )
 
     @Slot(str)
     def requestLoadText(self, source_key: str) -> None:
@@ -2462,7 +2466,7 @@ class Bridge(QObject):
         self._restore_pending_progress()
         self._update_progress_current_slice()
         self.sliceModeChanged.emit()
-        self.textLoaded.emit(result.content, -1, title_label)
+        self.textLoaded.emit(normalize_text(result.content), -1, title_label)
 
     @Slot(str, str, str, str, "QVariantMap")
     def loadFederatedInlineEntry(
@@ -2555,7 +2559,7 @@ class Bridge(QObject):
         self._typing_adapter.setup_custom_session("federated")
         self._typing_adapter.setTextTitle(display_title)
         self.windowTitleChanged.emit()
-        self.textLoaded.emit(content, -1, display_title)
+        self.textLoaded.emit(normalize_text(content), -1, display_title)
 
     def _submit_to_thread_pool(self, fn, on_result, on_error) -> None:
         """将 callable 提交到后台线程池执行，结果回调到主线程。
@@ -2624,7 +2628,7 @@ class Bridge(QObject):
             self._coordinator.source_slice_segment_size
         )
         self.sliceModeChanged.emit()
-        self.textLoaded.emit(result.content, -1, title_label)
+        self.textLoaded.emit(normalize_text(result.content), -1, title_label)
         self._update_progress_current_slice()
 
     @Slot()
@@ -2807,7 +2811,7 @@ class Bridge(QObject):
         self._restore_pending_progress()
         self._update_progress_current_slice()
         self.sliceModeChanged.emit()
-        self.textLoaded.emit(result.content, -1, title_label)
+        self.textLoaded.emit(normalize_text(result.content), -1, title_label)
         self._coordinator.complete_request()
 
     def _on_local_file_session_failed(
@@ -3035,7 +3039,7 @@ class Bridge(QObject):
         # 设置会话状态机
         self._typing_adapter.setup_shuffle_session()
         # 发射 textLoaded 信号，QML 侧 applyLoadedText + handleLoadedText 重置打字状态
-        self.textLoaded.emit(shuffled, -1, title)
+        self.textLoaded.emit(normalize_text(shuffled), -1, title)
 
     @Slot(str, result=bool)
     def copyToClipboard(self, text: str) -> bool:
@@ -3123,7 +3127,7 @@ class Bridge(QObject):
                     if title
                     else f"{result.index}/{result.total}"
                 )
-            self.textLoaded.emit(result.content, -1, label)
+            self.textLoaded.emit(normalize_text(result.content), -1, label)
 
     @Slot(str, int, int, float, int, int, int, str, bool, float, int, int, str)
     @Slot(str, int, int, float, int, int, int, str, bool, float, int, int, str, str)

@@ -7,6 +7,7 @@ from ...application.usecases.load_wenlai_text_usecase import (
 )
 from ...models.dto.wenlai_dto import WenlaiText
 from ...ports.wenlai_provider import WenlaiAuthRequiredError
+from ...utils.text_normalize import normalize_text
 from ...workers.base_worker import BaseWorker, WorkerReleaseProxy, retain_worker
 
 
@@ -221,7 +222,9 @@ class WenlaiAdapter(QObject):
         self._current_text = result.text
         self._is_active = True
         self.configChanged.emit()
-        self.textLoaded.emit(result.text.content, result.text.display_title)
+        self.textLoaded.emit(
+            normalize_text(result.text.content), result.text.display_title
+        )
 
     def _on_text_loaded_for_request(
         self,

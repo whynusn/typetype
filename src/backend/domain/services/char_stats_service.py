@@ -9,6 +9,7 @@ from ...ports.async_executor import AsyncExecutor
 from ...ports.char_daily_stats_repository import CharDailyStatsRepository
 from ...ports.char_stats_repository import CharStatsRepository
 from ...utils.logger import log_debug, log_debug_enabled
+from ...utils.text_normalize import normalize_text
 from .char_daily_report import (
     build_daily_char_history,
     build_daily_char_ranking,
@@ -112,6 +113,8 @@ class CharStatsService:
 
     @_with_state_lock
     def accumulate(self, char: str, keystroke_ms: float, is_error: bool) -> None:
+        # ADR-657：统计键统一 NFC，同一视觉字不因码点表示分叉成两行
+        char = normalize_text(char)
         # 全局缓存（持久化，弱字分析）
         if char not in self._cache:
             existing = self._repo.get(char)

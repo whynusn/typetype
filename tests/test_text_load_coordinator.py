@@ -23,6 +23,9 @@ def _make_coordinator(
     with_wenlai=True, with_local_article=True, with_trainer=True
 ) -> tuple[TextLoadCoordinator, MagicMock, MagicMock, MagicMock, MagicMock, MagicMock]:
     typing = MagicMock()
+    # ADR-657：载文落地走 NFC 规范化，mock 文本须是真 str（MagicMock 会被拒）
+    typing.get_current_slice_text.return_value = "测试文本内容"
+    typing.get_shuffled_slice_text.return_value = "容内本文试测"
     text_adapter = MagicMock()
     wenlai = MagicMock() if with_wenlai else None
     local_article = MagicMock() if with_local_article else None
@@ -1048,10 +1051,10 @@ def test_source_slice_group_size_property():
 # ============================================================
 
 
-def test_strip_newlines_removes_newlines():
-    assert TextLoadCoordinator._strip_newlines("测试\n文本\r\n") == "测试文本"
-    assert TextLoadCoordinator._strip_newlines("无换行") == "无换行"
-    assert TextLoadCoordinator._strip_newlines("") == ""
+def test_prepare_typing_text_removes_newlines():
+    assert TextLoadCoordinator._prepare_typing_text("测试\n文本\r\n") == "测试文本"
+    assert TextLoadCoordinator._prepare_typing_text("无换行") == "无换行"
+    assert TextLoadCoordinator._prepare_typing_text("") == ""
 
 
 def test_build_local_sender_content_with_all_params():
