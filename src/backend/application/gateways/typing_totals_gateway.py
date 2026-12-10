@@ -3,6 +3,7 @@ from datetime import date
 from typing import Any
 
 from ...ports.typing_totals_store import TypingTotalsStore
+from ...utils.logger import log_warning
 from ...utils.safe_numbers import MAX_SAFE_COUNT, clamp_count
 
 _MAX_DAILY_KEYS = 3660
@@ -28,6 +29,11 @@ class TypingTotalsGateway:
     ) -> None:
         self._store = store
         self._today_provider = today_provider
+        # ADR-682：落盘失败的增量暂存内存，读路径照常计入，
+        # 下一次 record_session/flush 重试；原子写失败目标文件
+        # 保持原样（ADR-656），重试不会重复计数。
+        self._pending_total = 0
+        self._pending_daily: dict[str, int] = {}
 
     @property
     def today_chars(self) -> int:
@@ -38,18 +44,36 @@ class TypingTotalsGateway:
     def total_chars(self) -> int:
         return self._load_normalized()["total_chars"]
 
-    def record_session(self, char_count: int) -> None:
+    def record_session(self, char_count: int) -> bool:
+        """记一笔字数；落盘失败暂存待重试并返回 False。"""
         # ADR-681：增量与落盘值同过值域封顶，毒化大数不再永驻。
         increment = clamp_count(char_count)
-        if increment <= 0:
-            return
+        if increment > 0:
+            today_key = self._today_key()
+            self._pending_total = min(self._pending_total + increment, MAX_SAFE_COUNT)
+            self._pending_daily[today_key] = min(
+                self._pending_daily.get(today_key, 0) + increment,
+                MAX_SAFE_COUNT,
+            )
+            if len(self._pending_daily) > _MAX_DAILY_KEYS:
+                self._pending_daily = dict(
+                    sorted(self._pending_daily.items())[-_MAX_DAILY_KEYS:]
+                )
+        return self.flush_pending()
+
+    def flush_pending(self) -> bool:
+        """重试暂存增量落盘；无暂存或落盘成功返回 True。"""
+        if not self._pending_total and not self._pending_daily:
+            return True
         data = self._load_normalized()
-        today_key = self._today_key()
-        data["total_chars"] = min(data["total_chars"] + increment, MAX_SAFE_COUNT)
-        data["daily"][today_key] = min(
-            data["daily"].get(today_key, 0) + increment, MAX_SAFE_COUNT
-        )
-        self._store.save(data)
+        try:
+            self._store.save(data)
+        except OSError as e:
+            log_warning(f"打字字数汇总落盘失败，暂存内存待重试: {e}")
+            return False
+        self._pending_total = 0
+        self._pending_daily = {}
+        return True
 
     def _today_key(self) -> str:
         return self._today_provider().isoformat()
@@ -69,8 +93,17 @@ class TypingTotalsGateway:
         }
         if len(cleaned) > _MAX_DAILY_KEYS:
             cleaned = dict(sorted(cleaned.items())[-_MAX_DAILY_KEYS:])
+        # ADR-682：待落盘增量叠加到磁盘值（饱和封顶），落盘
+        # 成功即清空暂存，不会重复计数。
+        for key, value in self._pending_daily.items():
+            cleaned[key] = min(cleaned.get(key, 0) + value, MAX_SAFE_COUNT)
+        if len(cleaned) > _MAX_DAILY_KEYS:
+            cleaned = dict(sorted(cleaned.items())[-_MAX_DAILY_KEYS:])
         return {
-            "total_chars": self._safe_int(raw.get("total_chars")),
+            "total_chars": min(
+                self._safe_int(raw.get("total_chars")) + self._pending_total,
+                MAX_SAFE_COUNT,
+            ),
             "daily": cleaned,
         }
 

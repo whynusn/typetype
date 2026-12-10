@@ -9,6 +9,7 @@ from datetime import date, datetime, time, timedelta
 from typing import Any
 
 from ...ports.typing_history_store import TypingHistoryStore
+from ...utils.logger import log_warning
 from ...utils.safe_numbers import clamp_count, clamp_metric, finite_float
 
 
@@ -102,17 +103,54 @@ class TypingHistoryGateway:
         today_provider: Callable[[], date] = date.today,
     ) -> None:
         self._store = store
-        self._max_records = max_records
+        self._max_records = max(0, max_records)
         self._today_provider = today_provider
+        # ADR-682：落盘失败（磁盘满/只读目录）的记录暂存内存，
+        # 读路径照常可见，下一次 append/flush 重试，不抛穿 Qt 槽、
+        # 不与 totals 一边成功一边丢失。原子写失败时目标文件保持
+        # 原样（ADR-656），重试不会重复落盘。
+        self._pending_records: list[dict[str, Any]] = []
 
-    def append_record(self, record: dict[str, Any]) -> None:
-        """追加一条历史记录。"""
-        data = self._load_normalized()
+    def append_record(self, record: dict[str, Any]) -> bool:
+        """追加一条历史记录；落盘失败暂存待重试并返回 False。"""
         clean = self._normalize_record(record)
-        data["records"].insert(0, clean)
-        if len(data["records"]) > self._max_records:
-            data["records"] = data["records"][: self._max_records]
-        self._store.save(data)
+        self._pending_records = [clean, *self._pending_records][: self._max_records]
+        return self.flush_pending()
+
+    def flush_pending(self) -> bool:
+        """重试暂存记录落盘；无暂存或落盘成功返回 True。"""
+        if not self._pending_records:
+            return True
+        data = self._load_normalized()
+        try:
+            self._store.save(data)
+        except OSError as e:
+            log_warning(f"打字历史记录落盘失败，暂存内存待重试: {e}")
+            return False
+        self._pending_records = []
+        return True
+
+    def set_max_records(self, max_records: int) -> bool:
+        """更新保留上限并立即截断；落盘失败返回 False（读路径已裁）。"""
+        self._max_records = max(0, max_records)
+        self._pending_records = self._pending_records[: self._max_records]
+        data = self._load_normalized()
+        if not self._pending_records and len(data["records"]) < self._max_records:
+            # 未超限且无暂存：磁盘可能仍有超限旧记录需截断落盘，
+            # 以磁盘条数为准判断，不能只看读路径裁后长度。
+            raw = self._store.load()
+            raw_records = raw.get("records")
+            if not isinstance(raw_records, list) or len(raw_records) <= max(
+                self._max_records, 0
+            ):
+                return True
+        try:
+            self._store.save(data)
+        except OSError as e:
+            log_warning(f"打字历史截断落盘失败，下次写入时重试: {e}")
+            return False
+        self._pending_records = []
+        return True
 
     def get_records(self, limit: int = 50) -> list[dict[str, Any]]:
         """返回最近 N 条历史记录。"""
@@ -3590,7 +3628,10 @@ class TypingHistoryGateway:
             for record in records[: self._max_records]
             if isinstance(record, dict)
         ]
-        return {"version": data.get("version", 1), "records": cleaned}
+        # ADR-682：待落盘记录排在磁盘记录之前（更新），合并后裁上限；
+        # 落盘成功即清空暂存，不会与磁盘副本重复计数。
+        merged = [*self._pending_records, *cleaned][: self._max_records]
+        return {"version": data.get("version", 1), "records": merged}
 
     @classmethod
     def _sanitize_loaded_record(cls, record: dict[str, Any]) -> dict[str, Any]:

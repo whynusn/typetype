@@ -206,6 +206,7 @@ def shutdown(runtime: AppRuntime) -> None:
     主题监听线程必须在**这里**显式停：它跑的是轮询循环，若在退出期仍活着，
     Qt 销毁 QThread 时会直接 qFatal 导致进程 SIGABRT（实测每次必现）。
     """
+    runtime.bridge.flush_pending_session_data()  # ADR-682 退出前重试暂存落盘
     runtime.services.char_stats.flush()
     runtime.providers.federation.close()
     if runtime.adapters.key_listener:

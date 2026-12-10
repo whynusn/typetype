@@ -16,7 +16,7 @@ from PySide6.QtCore import Property, QObject, Signal, Slot
 from PySide6.QtQuick import QQuickTextDocument
 
 from ..ports.key_codes import KeyCodes
-from ..utils.logger import log_info
+from ..utils.logger import log_info, log_warning
 from ..utils.safe_json import bounded_json_loads
 from ..utils.safe_numbers import finite_float, finite_int
 from ..utils.text_normalize import normalize_text
@@ -426,15 +426,27 @@ class Bridge(QObject):
                 record["scoreText"] = self._pending_history_score_text
         self._pending_history_segment_label = ""
         self._pending_history_score_text = ""
+        # ADR-682：两边独立落盘、任一失败暂存待重试（网关内
+        # 捕获 OSError），不抛穿槽函数、不让一边成功另一边
+        # 连尝试机会都没有；信号照常发出，读路径含暂存数据。
         if self._typing_totals_gateway:
             char_count = self._safe_record_char_count(record)
-            self._typing_totals_gateway.record_session(char_count)
+            if not self._typing_totals_gateway.record_session(char_count):
+                log_warning("打字字数汇总暂未落盘，将在下次记录时重试")
             self.typingTotalsChanged.emit()
         if self._typing_history_gateway:
-            self._typing_history_gateway.append_record(record)
+            if not self._typing_history_gateway.append_record(record):
+                log_warning("打字历史记录暂未落盘，将在下次记录时重试")
             self.typingHistoryChanged.emit()
             self.typingHistorySummaryChanged.emit()
         self.historyRecordUpdated.emit(record)
+
+    def flush_pending_session_data(self) -> None:
+        """退出前重试暂存的历史记录/字数汇总落盘（ADR-682）。"""
+        if self._typing_totals_gateway:
+            self._typing_totals_gateway.flush_pending()
+        if self._typing_history_gateway:
+            self._typing_history_gateway.flush_pending()
 
     def _on_typing_ended(self) -> None:
         if self._typing_adapter.is_slice_mode():
@@ -4364,18 +4376,12 @@ class Bridge(QObject):
         if not (self._text_adapter and self._text_adapter.runtime_config):
             return
         self._text_adapter.runtime_config.update_typing_history_max_records(max_records)
-        # 如果当前记录数超过新上限，截断
+        # 如果当前记录数超过新上限，截断（ADR-682：经网关，
+        # 落盘失败不抛穿 Slot、读路径已按新上限裁剪）
         if self._typing_history_gateway:
-            self._typing_history_gateway._max_records = (
+            self._typing_history_gateway.set_max_records(
                 self._text_adapter.runtime_config.typing_history_max_records
             )
-            # 立即截断超限记录
-            data = self._typing_history_gateway._load_normalized()
-            if len(data["records"]) > self._typing_history_gateway._max_records:
-                data["records"] = data["records"][
-                    : self._typing_history_gateway._max_records
-                ]
-                self._typing_history_gateway._store.save(data)
         self.typingHistoryChanged.emit()
 
     def _load_reader_font_path(self) -> str:

@@ -999,30 +999,27 @@ def test_y3_set_max_records_no_gateway_updates_and_emits():
 
 
 def test_y4_set_max_records_gateway_under_limit_no_truncate():
+    # ADR-682：截断经网关 set_max_records，不再直达私有字段；
+    # 未超限不落盘的行为由网关测试锁定。
     bridge = _build_bridge()
     gateway = MagicMock()
-    gateway._load_normalized.return_value = {"records": [1, 2]}
     bridge._typing_history_gateway = gateway
     bridge._text_adapter.runtime_config.typing_history_max_records = 3
     changed = _capture(bridge, "typingHistoryChanged")
     bridge.setTypingHistoryMaxRecords(3)
-    assert gateway._max_records == 3
-    gateway._store.save.assert_not_called()
+    gateway.set_max_records.assert_called_once_with(3)
     assert len(changed) == 1
 
 
 def test_y5_set_max_records_gateway_over_limit_truncates():
+    # ADR-682：同上，超限截断落盘由网关 set_max_records 承担。
     bridge = _build_bridge()
     gateway = MagicMock()
-    data = {"records": [1, 2, 3, 4, 5]}
-    gateway._load_normalized.return_value = data
     bridge._typing_history_gateway = gateway
     bridge._text_adapter.runtime_config.typing_history_max_records = 3
     changed = _capture(bridge, "typingHistoryChanged")
     bridge.setTypingHistoryMaxRecords(3)
-    assert gateway._max_records == 3
-    assert data["records"] == [1, 2, 3]
-    gateway._store.save.assert_called_once_with(data)
+    gateway.set_max_records.assert_called_once_with(3)
     assert len(changed) == 1
 
 
