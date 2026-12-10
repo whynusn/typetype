@@ -1,7 +1,7 @@
+import codecs
 import hashlib
 import json
 import re
-import codecs
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -16,6 +16,7 @@ from ..utils.file_read import (
     FileTooLargeError,
     read_text_limited,
 )
+from ..utils.file_scan import paths_with_suffixes
 from ..utils.quarantine import quarantine_corrupt_file
 from ..utils.safe_json import bounded_json_loads
 
@@ -38,8 +39,9 @@ class FileLocalArticleRepository(LocalArticleRepository):
         self._bundled_names: set[str] = set()
         if bundled_source_dir is not None:
             src = Path(bundled_source_dir)
-            if src.exists():
-                self._bundled_names = {p.name for p in src.glob("*.txt")}
+            self._bundled_names = {
+                p.name for p in paths_with_suffixes(src, {".txt"}) if p.is_file()
+            }
 
     def list_articles(self) -> list[LocalArticleCatalogItem]:
         articles: list[LocalArticleCatalogItem] = []
@@ -123,11 +125,11 @@ class FileLocalArticleRepository(LocalArticleRepository):
         return f"{slug}-{digest}"
 
     def _article_paths(self) -> list[Path]:
-        if not self._article_dir.exists():
-            return []
+        # ADR-686：大小写不敏感扫描，.TXT 长文不再隐形。文章 id
+        # 含相对路径摘要，A.txt 与 A.TXT 是两个 id，不去重。
         paths = [
             path
-            for path in self._article_dir.rglob("*.txt")
+            for path in paths_with_suffixes(self._article_dir, {".txt"}, recursive=True)
             if path.is_file() and not path.is_symlink()
         ]
         return sorted(

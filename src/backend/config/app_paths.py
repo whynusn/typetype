@@ -8,6 +8,7 @@ from pathlib import Path
 
 from ..utils.atomic_write import atomic_copy_file
 from ..utils.file_read import read_text_limited
+from ..utils.file_scan import paths_with_suffixes
 from ..utils.packaging import resource_path
 
 APP_NAME = "TypeType"
@@ -84,6 +85,31 @@ def user_fonts_dir() -> Path:
     return user_data_dir() / "fonts"
 
 
+def _seed_dir(source_dir: Path, target_dir: Path, suffixes: set[str]) -> int:
+    """把内置文件播种到用户目录，永不覆盖已有文件（ADR-686）。
+
+    扫描大小写不敏感（内置 .TXT / .TTF 同样播种）；身份键是
+    主干，目标目录已有同主干文件（任意扩展名大小写变体）或
+    本轮已播种同主干时跳过，不制造同名双份。
+    """
+    if not source_dir.exists():
+        return 0
+    target_dir.mkdir(parents=True, exist_ok=True)
+    taken_stems = {
+        p.stem for p in paths_with_suffixes(target_dir, suffixes) if p.is_file()
+    }
+    copied = 0
+    for source_file in sorted(
+        paths_with_suffixes(source_dir, suffixes), key=lambda p: p.name
+    ):
+        if not source_file.is_file() or source_file.stem in taken_stems:
+            continue
+        atomic_copy_file(source_file, target_dir / source_file.name)
+        taken_stems.add(source_file.stem)
+        copied += 1
+    return copied
+
+
 def ensure_user_texts_seeded(source_dir: Path | None = None) -> int:
     """Copy bundled text files into the writable user texts directory.
 
@@ -91,57 +117,21 @@ def ensure_user_texts_seeded(source_dir: Path | None = None) -> int:
     """
     if source_dir is None:
         source_dir = resource_path("resources", "texts")
-    if not source_dir.exists():
-        return 0
-
-    target_dir = user_texts_dir()
-    target_dir.mkdir(parents=True, exist_ok=True)
-    copied = 0
-    for source_file in sorted(source_dir.glob("*.txt")):
-        target_file = target_dir / source_file.name
-        if target_file.exists():
-            continue
-        atomic_copy_file(source_file, target_file)
-        copied += 1
-    return copied
+    return _seed_dir(source_dir, user_texts_dir(), {".txt"})
 
 
 def ensure_user_ziti_seeded(source_dir: Path | None = None) -> int:
     """Copy bundled ZiTi scheme files into the writable user ZiTi directory."""
     if source_dir is None:
         source_dir = resource_path("resources", "ziti")
-    if not source_dir.exists():
-        return 0
-
-    target_dir = user_ziti_dir()
-    target_dir.mkdir(parents=True, exist_ok=True)
-    copied = 0
-    for source_file in sorted(source_dir.glob("*.txt")):
-        target_file = target_dir / source_file.name
-        if target_file.exists():
-            continue
-        atomic_copy_file(source_file, target_file)
-        copied += 1
-    return copied
+    return _seed_dir(source_dir, user_ziti_dir(), {".txt"})
 
 
 def ensure_user_trainer_seeded(source_dir: Path | None = None) -> int:
     """Copy bundled trainer lexicons into the writable user trainer directory."""
     if source_dir is None:
         source_dir = resource_path("resources", "trainer")
-    if not source_dir.exists():
-        return 0
-
-    target_dir = user_trainer_dir()
-    target_dir.mkdir(parents=True, exist_ok=True)
-    copied = 0
-    for source_file in sorted(source_dir.glob("*.txt")):
-        target_file = target_dir / source_file.name
-        if target_file.exists():
-            continue
-        atomic_copy_file(source_file, target_file)
-        copied += 1
-    return copied
+    return _seed_dir(source_dir, user_trainer_dir(), {".txt"})
 
 
 def ensure_user_fonts_seeded(source_dir: Path | None = None) -> int:
@@ -151,25 +141,7 @@ def ensure_user_fonts_seeded(source_dir: Path | None = None) -> int:
     """
     if source_dir is None:
         source_dir = resource_path("resources", "fonts")
-    if not source_dir.exists():
-        return 0
-
-    target_dir = user_fonts_dir()
-    target_dir.mkdir(parents=True, exist_ok=True)
-    copied = 0
-    for source_file in sorted(source_dir.glob("*.ttf")):
-        target_file = target_dir / source_file.name
-        if target_file.exists():
-            continue
-        atomic_copy_file(source_file, target_file)
-        copied += 1
-    for source_file in sorted(source_dir.glob("*.otf")):
-        target_file = target_dir / source_file.name
-        if target_file.exists():
-            continue
-        atomic_copy_file(source_file, target_file)
-        copied += 1
-    return copied
+    return _seed_dir(source_dir, user_fonts_dir(), {".ttf", ".otf"})
 
 
 def char_stats_db_path() -> Path:

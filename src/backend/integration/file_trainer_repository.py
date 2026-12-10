@@ -14,9 +14,9 @@ from ..utils.file_read import (
     read_bytes_limited,
     read_text_limited,
 )
+from ..utils.file_scan import dedupe_by_stem, paths_with_suffixes
 from ..utils.quarantine import quarantine_corrupt_file
 from ..utils.safe_json import bounded_json_loads
-
 
 # ADR-677：词库物化条目上限。32 MiB 字节上限（ADR-664）挡不住
 # 放大：variable 模式逐字拆成单字 str 对象（GB18030 构造实测
@@ -171,13 +171,15 @@ class FileTrainerRepository(TrainerRepository):
         return None
 
     def _trainer_paths(self) -> list[Path]:
-        if not self._trainer_dir.exists():
-            return []
-        paths = [
-            path
-            for path in self._trainer_dir.glob("*.txt")
-            if path.is_file() and not path.is_symlink()
-        ]
+        # ADR-686：大小写不敏感扫描（.TXT 词库不再隐形）+
+        # 同主干去重（trainer_id 是主干，双份会同 id 撞车）。
+        paths = dedupe_by_stem(
+            [
+                path
+                for path in paths_with_suffixes(self._trainer_dir, {".txt"})
+                if path.is_file() and not path.is_symlink()
+            ]
+        )
         return sorted(paths, key=lambda path: self._natural_key(path.name))
 
     def _path_for_trainer(self, trainer_id: str) -> Path | None:

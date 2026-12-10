@@ -4,6 +4,7 @@ from ..models.dto.ziti import ZitiScheme, ZitiSchemeData
 from ..ports.ziti_repository import ZitiRepository
 from ..utils.atomic_write import atomic_write_bytes
 from ..utils.file_read import MAX_LOCAL_TEXT_BYTES, read_bytes_limited
+from ..utils.file_scan import dedupe_by_stem, paths_with_suffixes
 
 
 class FileZitiRepository(ZitiRepository):
@@ -42,9 +43,18 @@ class FileZitiRepository(ZitiRepository):
                 "文件中没有找到有效的字提示数据（格式应为：汉字<Tab>提示）"
             )
         self._scheme_dir.mkdir(parents=True, exist_ok=True)
-        target = self._scheme_dir / source.name
+        # ADR-686：落盘名规范化为小写 .txt——旧实现保留源名，
+        # Scheme.TXT 导入报成功却被 *.txt 扫描漏掉、列表与载入
+        # 都找不到；同主干的大小写变体一并清理，覆盖语义唯一。
+        target = self._scheme_dir / f"{source.stem}.txt"
         if source != target:
             atomic_write_bytes(target, raw)
+        for variant in paths_with_suffixes(self._scheme_dir, {".txt"}):
+            if variant.stem == source.stem and variant != target:
+                try:
+                    variant.unlink()
+                except OSError:
+                    pass  # 去重偏好 .txt，残留变体不遮蔽新方案
         return target.stem
 
     def load_scheme(self, name: str) -> ZitiSchemeData:
@@ -58,15 +68,13 @@ class FileZitiRepository(ZitiRepository):
         )
 
     def _scheme_paths(self) -> list[Path]:
-        if not self._scheme_dir.exists():
-            return []
-        return sorted(
+        # ADR-686：大小写不敏感扫描（.TXT 同样可见）+ 同主干去重。
+        return dedupe_by_stem(
             [
                 path
-                for path in self._scheme_dir.glob("*.txt")
+                for path in paths_with_suffixes(self._scheme_dir, {".txt"})
                 if path.is_file() and not path.is_symlink()
-            ],
-            key=lambda path: path.name,
+            ]
         )
 
     def _path_for_scheme(self, name: str) -> Path | None:
