@@ -26,7 +26,6 @@ from __future__ import annotations
 
 import json
 import random
-import subprocess
 import time
 from datetime import datetime, timezone
 from typing import Any, Callable
@@ -106,6 +105,7 @@ from .regex_worker import (
 )
 from .worker_command import worker_command
 from ..utils.safe_json import bounded_json_loads
+from ..utils.subprocess_output import run_bounded
 
 MAX_VALUE_BYTES = 1_048_576
 MAX_DEPTH = 32
@@ -116,6 +116,10 @@ MAX_STEP_TRANSFER_BYTES = 2 * 1_048_576
 # 子进程执行 + 1s 硬超时。常量与子进程调度统一归本模块（低层），
 # L1 解释器（ott_rule_interpreter）import 复用，避免重复定义。
 REGEX_TIMEOUT_S = 1.0
+# regex worker 输出上限（ADR-669）：输入 ≤10k 字符，合法结果 JSON
+# 远小于此；超限即 kill 按失败计，不全量读入再判。
+REGEX_STDOUT_MAX_BYTES = 8 * 1024 * 1024
+REGEX_STDERR_TAIL_BYTES = 64 * 1024
 
 
 def _run_regex(payload: dict) -> dict | None:
@@ -124,15 +128,16 @@ def _run_regex(payload: dict) -> dict | None:
     供本模块正则原语与 L1 解释器（_extract_regex）复用的唯一子进程通道。
     """
     try:
-        proc = subprocess.run(
+        proc = run_bounded(
             worker_command("regex"),
-            input=json.dumps(payload).encode("utf-8"),
-            capture_output=True,
             timeout=REGEX_TIMEOUT_S,
+            stdout_limit=REGEX_STDOUT_MAX_BYTES,
+            stderr_limit=REGEX_STDERR_TAIL_BYTES,
+            input_bytes=json.dumps(payload).encode("utf-8"),
         )
-    except (subprocess.TimeoutExpired, OSError):
+    except OSError:
         return None
-    if proc.returncode != 0:
+    if proc.timed_out or proc.stdout_overflow or proc.returncode != 0:
         return None
     try:
         result = bounded_json_loads(proc.stdout)

@@ -685,6 +685,7 @@
 | 666 | [总时长 deadline 收口——空闲超时挡不住滴流](./666-fetch-deadline-closure.md) | 2026-12-10 | accepted |
 | 667 | [缓存磁盘配额收口——TTL 只刷新不删除，总量无界](./667-cache-quota-closure.md) | 2026-12-10 | accepted |
 | 668 | [OTA 归档资源上限收口——解压总量无界、碰撞校验 O(n²)](./668-archive-limits-closure.md) | 2026-12-10 | accepted |
+| 669 | [子进程输出有界读取收口——上限查在全量读入之后等于没有上限](./669-subprocess-output-closure.md) | 2026-12-10 | accepted |
 
 ---
 

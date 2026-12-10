@@ -18,7 +18,6 @@ hidden_files/coverage_adr539_src.txt）。六处均为 90%+ 近失模块，
 import json
 import logging
 from datetime import date
-from types import SimpleNamespace
 
 from src.backend.application.gateways.typing_totals_gateway import (
     TypingTotalsGateway,
@@ -30,6 +29,7 @@ from src.backend.integration.open_library_view_state_store import (
 from src.backend.integration.ott_segment_provider import OttSegmentProvider
 from src.backend.integration.slice_metrics_prefs_store import SliceMetricsPrefsStore
 from src.backend.integration.system_identifier import SystemIdentifier
+from src.backend.utils.subprocess_output import BoundedResult
 
 
 # ---------------------------------------------------------------- typing_totals_gateway
@@ -175,8 +175,8 @@ def test_unknown_os_falls_through_to_display_detection(monkeypatch):
         {"XDG_SESSION_ID": "9"},
     )
     monkeypatch.setattr(
-        "src.backend.integration.system_identifier.subprocess.run",
-        lambda *args, **kwargs: SimpleNamespace(returncode=0, stdout="Type=wayland\n"),
+        "src.backend.integration.system_identifier.run_bounded",
+        lambda *args, **kwargs: BoundedResult(0, b"Type=wayland\n", b""),
     )
 
     assert SystemIdentifier().get_system_info() == ("FreeBSD", "Wayland")
@@ -192,8 +192,8 @@ def test_loginctl_unknown_session_type_stays_unknown(monkeypatch):
         {"XDG_SESSION_ID": "9"},
     )
     monkeypatch.setattr(
-        "src.backend.integration.system_identifier.subprocess.run",
-        lambda *args, **kwargs: SimpleNamespace(returncode=0, stdout="Type=tty\n"),
+        "src.backend.integration.system_identifier.run_bounded",
+        lambda *args, **kwargs: BoundedResult(0, b"Type=tty\n", b""),
     )
 
     assert SystemIdentifier().get_system_info() == ("Linux", "Unknown")

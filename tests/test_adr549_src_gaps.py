@@ -15,8 +15,6 @@
 
 from __future__ import annotations
 
-import subprocess
-from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
@@ -40,6 +38,7 @@ from src.backend.integration.ott_dsl import (
 )
 from src.backend.models.dto.local_article import LocalArticleCatalogItem
 from src.backend.ott_sdk.dsl_engine import CallBudget
+from src.backend.utils.subprocess_output import BoundedResult
 
 
 def _item() -> LocalArticleCatalogItem:
@@ -125,26 +124,25 @@ class TestLocalArticleGateway:
 
 class TestRunRegexFailures:
     def test_timeout_returns_none(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        def _raise(*args: object, **kwargs: object) -> None:
-            raise subprocess.TimeoutExpired(cmd=["python"], timeout=1.0)
-
-        monkeypatch.setattr(dsl_mod.subprocess, "run", _raise)
+        monkeypatch.setattr(
+            dsl_mod,
+            "run_bounded",
+            lambda *a, **k: BoundedResult(-9, b"", b"", timed_out=True),
+        )
         assert _run_regex({"op": "match", "pattern": "a", "text": "a"}) is None
 
     def test_os_error_returns_none(self, monkeypatch: pytest.MonkeyPatch) -> None:
         def _raise(*args: object, **kwargs: object) -> None:
             raise OSError("no such executable")
 
-        monkeypatch.setattr(dsl_mod.subprocess, "run", _raise)
+        monkeypatch.setattr(dsl_mod, "run_bounded", _raise)
         assert _run_regex({"op": "match", "pattern": "a", "text": "a"}) is None
 
     def test_nonzero_returncode_returns_none(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setattr(
-            dsl_mod.subprocess,
-            "run",
-            lambda *args, **kwargs: SimpleNamespace(returncode=1, stdout=b""),
+            dsl_mod, "run_bounded", lambda *a, **k: BoundedResult(1, b"", b"")
         )
         assert _run_regex({"op": "match", "pattern": "a", "text": "a"}) is None
 
@@ -152,9 +150,9 @@ class TestRunRegexFailures:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setattr(
-            dsl_mod.subprocess,
-            "run",
-            lambda *args, **kwargs: SimpleNamespace(returncode=0, stdout=b"not json{"),
+            dsl_mod,
+            "run_bounded",
+            lambda *a, **k: BoundedResult(0, b"not json{", b""),
         )
         assert _run_regex({"op": "match", "pattern": "a", "text": "a"}) is None
 
@@ -162,27 +160,21 @@ class TestRunRegexFailures:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setattr(
-            dsl_mod.subprocess,
-            "run",
-            lambda *args, **kwargs: SimpleNamespace(returncode=0, stdout=b"[1, 2]"),
+            dsl_mod, "run_bounded", lambda *a, **k: BoundedResult(0, b"[1, 2]", b"")
         )
         assert _run_regex({"op": "match", "pattern": "a", "text": "a"}) is None
         monkeypatch.setattr(
-            dsl_mod.subprocess,
-            "run",
-            lambda *args, **kwargs: SimpleNamespace(
-                returncode=0, stdout=b'{"ok": false}'
-            ),
+            dsl_mod,
+            "run_bounded",
+            lambda *a, **k: BoundedResult(0, b'{"ok": false}', b""),
         )
         assert _run_regex({"op": "match", "pattern": "a", "text": "a"}) is None
 
     def test_ok_result_returns_dict(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(
-            dsl_mod.subprocess,
-            "run",
-            lambda *args, **kwargs: SimpleNamespace(
-                returncode=0, stdout=b'{"ok": true, "content": "x"}'
-            ),
+            dsl_mod,
+            "run_bounded",
+            lambda *a, **k: BoundedResult(0, b'{"ok": true, "content": "x"}', b""),
         )
         assert _run_regex({"op": "match", "pattern": "a", "text": "a"}) == {
             "ok": True,

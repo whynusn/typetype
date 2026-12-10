@@ -7,7 +7,7 @@ Part 2 至此收口：ott_script_runner.py 剩余 143 缺失句中落在 seccomp
 的约 60 行（ADR-567 轮全量报告 coverage_adr567_src.txt：406-407、
 416-418、427-436、440、480-542）。
 
-夹具：探测子进程经 subprocess.run 注入假 CompletedProcess 隔离（绝不
+夹具：探测子进程经 subprocess.Popen 注入假管道进程隔离（ADR-669，绝不
 在测试进程内启动真实探测子进程）；platform.machine 经 monkeypatch
 控制架构；_apply_seccomp 的 ctypes.CDLL 注入假 libc、ctypes.get_errno
 注入既定 errno、_build_seccomp_filter 包一层记录包装（绝不在测试进程
@@ -19,9 +19,9 @@ from __future__ import annotations
 
 import ctypes
 import errno
+import os
 import subprocess
 import sys
-import types
 from unittest.mock import MagicMock
 
 import pytest
@@ -46,6 +46,32 @@ def _reset_seccomp_cache():
     runner._seccomp_available_cache = None
 
 
+class _FakeProbePopen:
+    """seccomp 探针 Popen 替身：stdout 是预填数据的真实管道。"""
+
+    def __init__(self, returncode: int, stdout: bytes | None) -> None:
+        self._returncode = returncode
+        r, w = os.pipe()
+        if stdout:
+            os.write(w, stdout)
+        os.close(w)
+        self.stdout = os.fdopen(r, "rb")
+
+    def wait(self) -> int:
+        return self._returncode
+
+    def kill(self) -> None:
+        pass
+
+
+def _fake_probe(returncode: int = 0, stdout: str | None = "SECKPROBE:OK\n"):
+    return MagicMock(
+        return_value=_FakeProbePopen(
+            returncode, stdout.encode("utf-8") if stdout else None
+        )
+    )
+
+
 # ── A. seccomp_available ────────────────────────────────────────────
 
 
@@ -53,7 +79,7 @@ def test_a1_cached_true_returns_without_probe(monkeypatch) -> None:
     """缓存命中 True 时直接返回，不启动探测子进程。"""
     runner._seccomp_available_cache = True
     run = MagicMock()
-    monkeypatch.setattr("subprocess.run", run)
+    monkeypatch.setattr("subprocess.Popen", run)
     assert runner.seccomp_available() is True
     run.assert_not_called()
 
@@ -62,7 +88,7 @@ def test_a2_cached_false_returns_without_probe(monkeypatch) -> None:
     """缓存命中 False 时直接返回，不启动探测子进程。"""
     runner._seccomp_available_cache = False
     run = MagicMock()
-    monkeypatch.setattr("subprocess.run", run)
+    monkeypatch.setattr("subprocess.Popen", run)
     assert runner.seccomp_available() is False
     run.assert_not_called()
 
@@ -71,7 +97,7 @@ def test_a3_non_linux_returns_false_and_caches(monkeypatch) -> None:
     """非 Linux 平台直接判为不可用并缓存，不启动探测子进程。"""
     monkeypatch.setattr(sys, "platform", "win32")
     run = MagicMock()
-    monkeypatch.setattr("subprocess.run", run)
+    monkeypatch.setattr("subprocess.Popen", run)
     assert runner.seccomp_available() is False
     assert runner._seccomp_available_cache is False
     run.assert_not_called()
@@ -80,39 +106,36 @@ def test_a3_non_linux_returns_false_and_caches(monkeypatch) -> None:
 @pytest.mark.parametrize(
     "exc",
     [
-        subprocess.TimeoutExpired(cmd=["python", "-c", "probe"], timeout=2),
         OSError("fake spawn failure"),
+        ValueError("fake spawn failure"),
     ],
 )
 def test_a4_probe_spawn_failure_returns_false(monkeypatch, exc: BaseException) -> None:
-    """探测子进程超时或启动失败（TimeoutExpired/OSError）一律判为不可用。"""
-    monkeypatch.setattr("subprocess.run", MagicMock(side_effect=exc))
+    """探测子进程启动失败（OSError/ValueError）一律判为不可用。"""
+    monkeypatch.setattr("subprocess.Popen", MagicMock(side_effect=exc))
     assert runner.seccomp_available() is False
     assert runner._seccomp_available_cache is False
 
 
 def test_a5_probe_invokes_subprocess_with_exact_args(monkeypatch) -> None:
     """探测调用参数精确：worker 命令单点构造，2 秒超时、捕获输出。"""
-    proc = types.SimpleNamespace(returncode=0, stdout="SECKPROBE:OK\n")
-    run = MagicMock(return_value=proc)
-    monkeypatch.setattr("subprocess.run", run)
+    run = _fake_probe()
+    monkeypatch.setattr("subprocess.Popen", run)
     assert runner.seccomp_available() is True
     run.assert_called_once()
     args, kwargs = run.call_args
     assert args[0] == runner._seccomp_probe_command()
     assert args[0][0] == sys.executable
     assert kwargs == {
-        "capture_output": True,
-        "text": True,
-        "encoding": "utf-8",
-        "timeout": 2,
+        "stdin": subprocess.DEVNULL,
+        "stdout": subprocess.PIPE,
+        "stderr": subprocess.DEVNULL,
     }
 
 
 def test_a6_probe_success_returns_true(monkeypatch) -> None:
     """探测子进程退出 0 且输出含 SECKPROBE:OK 时判为可用。"""
-    proc = types.SimpleNamespace(returncode=0, stdout="SECKPROBE:OK\n")
-    monkeypatch.setattr("subprocess.run", MagicMock(return_value=proc))
+    monkeypatch.setattr("subprocess.Popen", _fake_probe())
     assert runner.seccomp_available() is True
     assert runner._seccomp_available_cache is True
 
@@ -129,17 +152,15 @@ def test_a7_probe_negative_verdict_returns_false(
     monkeypatch, returncode: int, stdout: str | None
 ) -> None:
     """退出码与哨兵缺一不可，否则判为不可用。"""
-    proc = types.SimpleNamespace(returncode=returncode, stdout=stdout)
-    monkeypatch.setattr("subprocess.run", MagicMock(return_value=proc))
+    monkeypatch.setattr("subprocess.Popen", _fake_probe(returncode, stdout))
     assert runner.seccomp_available() is False
     assert runner._seccomp_available_cache is False
 
 
 def test_a8_probe_result_is_cached(monkeypatch) -> None:
     """探测结果写入缓存：第二次调用不再启动子进程。"""
-    proc = types.SimpleNamespace(returncode=0, stdout="SECKPROBE:OK\n")
-    run = MagicMock(return_value=proc)
-    monkeypatch.setattr("subprocess.run", run)
+    run = _fake_probe()
+    monkeypatch.setattr("subprocess.Popen", run)
     assert runner.seccomp_available() is True
     assert runner.seccomp_available() is True
     run.assert_called_once()

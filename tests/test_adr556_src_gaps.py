@@ -11,7 +11,6 @@
 
 from __future__ import annotations
 
-import subprocess
 import sys
 import types
 from pathlib import Path
@@ -177,13 +176,19 @@ class _StubApp:
 
 
 class _FakeCompletedProcess:
-    def __init__(self, returncode: int, stdout: str) -> None:
+    """BoundedResult 替身（ADR-669 后 font_setup 走 run_bounded）。"""
+
+    def __init__(self, returncode: int, stdout: str, timed_out: bool = False) -> None:
         self.returncode = returncode
-        self.stdout = stdout
+        self.stdout = stdout.encode("utf-8")
+        self.stderr = b""
+        self.stdout_overflow = False
+        self.stderr_overflow = False
+        self.timed_out = timed_out
 
 
 def _fake_run(result=None, error=None):
-    """造一个记录调用并返回指定结果 / 抛指定异常的 subprocess.run 替身。"""
+    """造一个记录调用并返回指定结果 / 抛指定异常的 run_bounded 替身。"""
 
     calls: list[tuple] = []
 
@@ -893,16 +898,14 @@ def test_find_system_cjk_font_prefers_first_in_preferred_order(
 ) -> None:
     monkeypatch.setattr(sys, "platform", "linux")
     run = _fake_run(_FakeCompletedProcess(0, "Noto Sans CJK SC\nHarmonyOS Sans SC\n"))
-    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(font_setup, "run_bounded", run)
 
     assert font_setup.find_system_cjk_font() == "HarmonyOS Sans SC"
     assert run.calls[0][0] == ["fc-list", ":lang=zh", "family"]
     assert run.calls[0][1] == {
-        "capture_output": True,
-        "text": True,
-        "encoding": "utf-8",
-        "errors": "replace",
         "timeout": 5,
+        "stdout_limit": 8 * 1024 * 1024,
+        "stderr_limit": 64 * 1024,
     }
 
 
@@ -911,8 +914,8 @@ def test_find_system_cjk_font_returns_preferred_match(
 ) -> None:
     monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.setattr(
-        subprocess,
-        "run",
+        font_setup,
+        "run_bounded",
         _fake_run(_FakeCompletedProcess(0, "LXGW WenKai\nDejaVu Sans\n")),
     )
 
@@ -924,8 +927,8 @@ def test_find_system_cjk_font_falls_back_to_any_available(
 ) -> None:
     monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.setattr(
-        subprocess,
-        "run",
+        font_setup,
+        "run_bounded",
         _fake_run(_FakeCompletedProcess(0, "Some CJK Font\n")),
     )
 
@@ -936,7 +939,9 @@ def test_find_system_cjk_font_empty_output_returns_empty_string(
     monkeypatch,
 ) -> None:
     monkeypatch.setattr(sys, "platform", "linux")
-    monkeypatch.setattr(subprocess, "run", _fake_run(_FakeCompletedProcess(0, "")))
+    monkeypatch.setattr(
+        font_setup, "run_bounded", _fake_run(_FakeCompletedProcess(0, ""))
+    )
 
     # "".strip().split("\n") 得 [""],兜底 next(iter({""}), None) 为 ""。
     assert font_setup.find_system_cjk_font() == ""
@@ -947,8 +952,8 @@ def test_find_system_cjk_font_none_when_fc_list_fails(
 ) -> None:
     monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.setattr(
-        subprocess,
-        "run",
+        font_setup,
+        "run_bounded",
         _fake_run(_FakeCompletedProcess(1, "Noto Sans CJK SC\n")),
     )
 
@@ -959,7 +964,9 @@ def test_find_system_cjk_font_none_when_fc_list_missing(
     monkeypatch,
 ) -> None:
     monkeypatch.setattr(sys, "platform", "linux")
-    monkeypatch.setattr(subprocess, "run", _fake_run(error=OSError("no fc-list")))
+    monkeypatch.setattr(
+        font_setup, "run_bounded", _fake_run(error=OSError("no fc-list"))
+    )
 
     assert font_setup.find_system_cjk_font() is None
 
@@ -969,9 +976,9 @@ def test_find_system_cjk_font_none_when_fc_list_times_out(
 ) -> None:
     monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.setattr(
-        subprocess,
-        "run",
-        _fake_run(error=subprocess.TimeoutExpired("fc-list", 5)),
+        font_setup,
+        "run_bounded",
+        _fake_run(_FakeCompletedProcess(-9, "", timed_out=True)),
     )
 
     assert font_setup.find_system_cjk_font() is None

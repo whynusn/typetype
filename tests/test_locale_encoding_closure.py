@@ -89,8 +89,8 @@ def test_seccomp_probe_source_is_ascii() -> None:
 
 
 def test_seccomp_probe_failure_is_not_fatal() -> None:
-    """探测子进程启动的编码错误与 OSError 同级降级为不可用。"""
+    """探测子进程启动失败与 OSError 同级降级为不可用（ADR-669 有界读）。"""
     text = (ROOT / "src/backend/integration/ott_script_runner.py").read_text(
         encoding="utf-8"
     )
-    assert "except (subprocess.TimeoutExpired, OSError, UnicodeError):" in text
+    assert "except (OSError, ValueError):" in text

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import json
 import hashlib
 import os
@@ -22,6 +23,25 @@ from src.backend.integration.ott_script_client import (
     script_cache_key,
 )
 from src.backend.integration.ott_script_runner import landlock_available
+
+
+class _CaptureStream(io.BytesIO):
+    """close 后仍可 getvalue 的 stdin 捕获替身。"""
+
+    def close(self) -> None:
+        pass
+
+
+def _fake_bounded_proc(stdout: bytes = b"[]"):
+    """ADR-669 管道接口的 Popen 替身：stdin 捕获、stdout/stderr BytesIO。"""
+    proc = MagicMock()
+    proc.stdin = _CaptureStream()
+    proc.stdout = io.BytesIO(stdout)
+    proc.stderr = io.BytesIO(b"")
+    proc.returncode = 0
+    proc.wait.return_value = 0
+    return proc
+
 
 _SANDBOX_AVAILABLE = runner.landlock_available() or runner.seccomp_available()
 
@@ -271,7 +291,7 @@ class TestScriptApiLevel:
     def test_skips_when_api_level_above_client(self) -> None:
         source = "def fetch_entries():\n    return []\n"
         with patch(
-            "src.backend.integration.ott_script_client.subprocess.Popen"
+            "src.backend.utils.subprocess_output.subprocess.Popen"
         ) as mock_popen:
             sandbox = ScriptSandbox()
             entries = sandbox.execute(source, "test://script", min_api_level=999)
@@ -281,7 +301,7 @@ class TestScriptApiLevel:
     def test_skips_when_api_level_invalid(self) -> None:
         source = "def fetch_entries():\n    return []\n"
         with patch(
-            "src.backend.integration.ott_script_client.subprocess.Popen"
+            "src.backend.utils.subprocess_output.subprocess.Popen"
         ) as mock_popen:
             sandbox = ScriptSandbox()
             entries = sandbox.execute(source, "test://script", min_api_level="abc")
@@ -303,39 +323,29 @@ class TestScriptNetworkAllowlist:
     def test_allowlist_passed_in_config_json(self) -> None:
         source = "def fetch_entries():\n    return []\n"
         with patch(
-            "src.backend.integration.ott_script_client.subprocess.Popen"
+            "src.backend.utils.subprocess_output.subprocess.Popen"
         ) as mock_popen:
-            proc = MagicMock()
-            proc.communicate.return_value = ("[]", "")
-            proc.returncode = 0
+            proc = _fake_bounded_proc()
             mock_popen.return_value = proc
             sandbox = ScriptSandbox()
             entries = sandbox.execute(
                 source, "test://script", network_allowlist=["api.example.com"]
             )
         assert entries == []
-        input_arg = (
-            proc.communicate.call_args.kwargs.get("input")
-            or proc.communicate.call_args.args[0]
-        )
+        input_arg = proc.stdin.getvalue().decode("utf-8")
         payload = json.loads(input_arg)
         assert payload["network_allowlist"] == ["api.example.com"]
 
     def test_empty_allowlist_in_config_when_absent(self) -> None:
         source = "def fetch_entries():\n    return []\n"
         with patch(
-            "src.backend.integration.ott_script_client.subprocess.Popen"
+            "src.backend.utils.subprocess_output.subprocess.Popen"
         ) as mock_popen:
-            proc = MagicMock()
-            proc.communicate.return_value = ("[]", "")
-            proc.returncode = 0
+            proc = _fake_bounded_proc()
             mock_popen.return_value = proc
             entries = ScriptSandbox().execute(source, "test://script")
         assert entries == []
-        input_arg = (
-            proc.communicate.call_args.kwargs.get("input")
-            or proc.communicate.call_args.args[0]
-        )
+        input_arg = proc.stdin.getvalue().decode("utf-8")
         payload = json.loads(input_arg)
         assert payload["network_allowlist"] == []
 
@@ -1051,11 +1061,9 @@ class TestScriptSandboxSecrets:
         """凭据经 pass_fds 传递；不构造含凭据的 env，stdin 只带 fd 映射。"""
         source = "def fetch_entries():\n    return []\n"
         with patch(
-            "src.backend.integration.ott_script_client.subprocess.Popen"
+            "src.backend.utils.subprocess_output.subprocess.Popen"
         ) as mock_popen:
-            proc = MagicMock()
-            proc.communicate.return_value = ("[]", "")
-            proc.returncode = 0
+            proc = _fake_bounded_proc()
             mock_popen.return_value = proc
             sandbox = ScriptSandbox(token_store=FakeTokenStore({"k": "env-secret"}))
             entries = sandbox.execute(source, "test://script", secret_names=["k"])
@@ -1066,10 +1074,7 @@ class TestScriptSandboxSecrets:
         assert all(v != "env-secret" for v in os.environ.values())
         # 读端 fd 经 pass_fds 继承，stdin JSON 仅含 fd 映射（不含值）
         assert call_kwargs["pass_fds"]
-        input_arg = (
-            proc.communicate.call_args.kwargs.get("input")
-            or proc.communicate.call_args.args[0]
-        )
+        input_arg = proc.stdin.getvalue().decode("utf-8")
         payload = json.loads(input_arg)
         assert "env-secret" not in input_arg
         assert payload["secrets"]["k"]["fd"] == call_kwargs["pass_fds"][0]

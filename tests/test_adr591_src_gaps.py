@@ -14,6 +14,7 @@ S bad_json、T not_list。
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import shutil
@@ -71,8 +72,28 @@ def _mock_http_client() -> MagicMock:
     return MagicMock(spec=httpx.Client)
 
 
+class _CaptureStream(io.BytesIO):
+    """close 后仍可 getvalue 的 stdin 捕获替身。"""
+
+    def close(self) -> None:
+        pass
+
+
+class _ErrorStream(io.BytesIO):
+    """read1 抛 OSError 的管道替身（通信失败剧本）。"""
+
+    def read1(self, size: int = -1) -> bytes:
+        raise OSError("boom")
+
+
 class _FakePopen:
-    """subprocess.Popen 替身：不启动真子进程，按预设剧本应答。"""
+    """subprocess.Popen 替身（ADR-669 管道接口）：不启动真子进程。
+
+    stdin 捕获写入的 config JSON；stdout/stderr 为 BytesIO。
+    communicate_error=TimeoutExpired 时 stdout 是永不 EOF 的阻塞
+    管道、wait 超时抛 TimeoutExpired，kill 后管道 EOF；
+    communicate_error=OSError 时 stdout 读即抛错。
+    """
 
     def __init__(
         self,
@@ -88,24 +109,41 @@ class _FakePopen:
         self.args = args
         self.kwargs = kwargs
         self.returncode = returncode
-        self._stdout_text = stdout_text
-        self._stderr_text = stderr_text
         self._communicate_error = communicate_error
-        self._communicate_error_once = communicate_error_once
-        self.communicate_inputs: list = []
-        self.communicate_calls = 0
         self.killed = False
+        self.stdin = _CaptureStream()
+        self.stderr = io.BytesIO(stderr_text.encode("utf-8"))
+        self._block_w: int | None = None
+        if isinstance(communicate_error, subprocess.TimeoutExpired):
+            r, w = os.pipe()
+            self._block_w = w
+            self.stdout = os.fdopen(r, "rb")
+        elif isinstance(communicate_error, OSError):
+            self.stdout = _ErrorStream()
+        else:
+            self.stdout = io.BytesIO(stdout_text.encode("utf-8"))
 
-    def communicate(self, input=None, timeout=None):
-        self.communicate_calls += 1
-        self.communicate_inputs.append(input)
-        if self._communicate_error is not None:
-            if not self._communicate_error_once or self.communicate_calls == 1:
-                raise self._communicate_error
-        return self._stdout_text, self._stderr_text
+    @property
+    def communicate_inputs(self) -> list:
+        return [self.stdin.getvalue().decode("utf-8")]
+
+    def wait(self, timeout: float | None = None) -> int:
+        if self._block_w is not None and not self.killed:
+            raise subprocess.TimeoutExpired(self.args, timeout or 0)
+        return self.returncode
+
+    def poll(self) -> int | None:
+        return self.returncode if self.killed or self._block_w is None else None
 
     def kill(self) -> None:
         self.killed = True
+        self.returncode = -9
+        if self._block_w is not None:
+            try:
+                os.close(self._block_w)
+            except OSError:
+                pass
+            self._block_w = None
 
 
 # ---------------------------------------------------------------- A 缓存命中
@@ -621,11 +659,11 @@ def test_communicate_timeout_kills_and_returns_none(monkeypatch) -> None:
         return proc
 
     monkeypatch.setattr(subprocess, "Popen", _fake_popen)
+    monkeypatch.setattr(osc, "SCRIPT_EXEC_TIMEOUT_S", 0.2)
     sandbox = ScriptSandbox()
-    assert sandbox.execute_strict(_SAFE_SOURCE, _SCRIPT_URL) is None  # 514-518
+    assert sandbox.execute_strict(_SAFE_SOURCE, _SCRIPT_URL) is None
     proc = created["proc"]
-    assert proc.killed is True
-    assert proc.communicate_calls == 2  # 超时后 kill，再 communicate 收尸
+    assert proc.killed is True  # ADR-669：超时 kill 并收尸
 
 
 def test_communicate_os_error_returns_none(monkeypatch) -> None:

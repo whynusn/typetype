@@ -440,19 +440,50 @@ def seccomp_available() -> bool:
     if not sys.platform.startswith("linux"):
         _seccomp_available_cache = False
         return False
+    # 有界读取探针输出（ADR-669）：runner 独立运行不 import 包内
+    # 模块，内联 select 版（本路径仅 Linux）。探针只应输出一行
+    # 标记，超 64 KiB 或 2s 未完即 kill 按不可用计。
     try:
-        proc = subprocess.run(
+        import select
+        import time
+
+        proc = subprocess.Popen(
             _seccomp_probe_command(),
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            timeout=2,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
         )
-    except (subprocess.TimeoutExpired, OSError, UnicodeError):
+        assert proc.stdout is not None
+        chunks: list[bytes] = []
+        total = 0
+        deadline = time.monotonic() + 2.0
+        overflow = False
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                overflow = True
+                break
+            ready, _, _ = select.select([proc.stdout], [], [], remaining)
+            if not ready:
+                overflow = True
+                break
+            chunk = os.read(proc.stdout.fileno(), 65536)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > 64 * 1024:
+                overflow = True
+                break
+            chunks.append(chunk)
+        if overflow:
+            proc.kill()
+        returncode = proc.wait()
+        proc.stdout.close()
+    except (OSError, ValueError):
         _seccomp_available_cache = False
         return False
-    _seccomp_available_cache = proc.returncode == 0 and "SECKPROBE:OK" in (
-        proc.stdout or ""
+    _seccomp_available_cache = (
+        not overflow and returncode == 0 and b"SECKPROBE:OK" in b"".join(chunks)
     )
     return _seccomp_available_cache
 

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-import subprocess
 import sys
 from typing import TYPE_CHECKING
 
@@ -12,6 +11,7 @@ import darkdetect
 import RinUI.core.theme as _rinui_theme
 
 from ..utils.packaging import resource_path
+from ..utils.subprocess_output import run_bounded
 
 if TYPE_CHECKING:
     from PySide6.QtWidgets import QApplication
@@ -42,18 +42,23 @@ def find_system_cjk_font() -> str | None:
         "WenQuanYi Zen Hei",
     ]
     try:
-        result = subprocess.run(
+        # fc-list 输出有界读取（ADR-669）：字体再多也远小于 8 MiB，
+        # 超限/超时按无可用字体回退 subset。
+        result = run_bounded(
             ["fc-list", ":lang=zh", "family"],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
             timeout=5,
+            stdout_limit=8 * 1024 * 1024,
+            stderr_limit=64 * 1024,
         )
+        stdout = result.stdout.decode("utf-8", errors="replace")
         available = (
-            set(result.stdout.strip().split("\n")) if result.returncode == 0 else set()
+            set(stdout.strip().split("\n"))
+            if result.returncode == 0
+            and not result.timed_out
+            and not result.stdout_overflow
+            else set()
         )
-    except (OSError, subprocess.TimeoutExpired):
+    except OSError:
         available = set()
     for name in preferred:
         if any(name in f for f in available):

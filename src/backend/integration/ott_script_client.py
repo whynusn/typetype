@@ -3,7 +3,7 @@
 脚本必须定义 fetch_entries() -> list[dict]，返回标准化 entry 列表。
 沙箱限制：
 - 仅允许白名单模块（httpx/json/Crypto/bs4 等）
-- 在独立 Python 子进程中执行（subprocess.run + 资源限制）
+- 在独立 Python 子进程中执行（有界输出子进程 + 资源限制，ADR-669）
 - 子进程资源限制：256MB 内存 / 30s CPU / 禁止 fork / 10MB 文件写入
 - AST 安全检查作为第一道关卡（拦截明显恶意，减少子进程启动开销）
 """
@@ -14,7 +14,6 @@ import hashlib
 import json
 import os
 import shutil
-import subprocess
 import sys
 import tempfile
 import time
@@ -33,11 +32,7 @@ from ..ott_sdk.script_entries import (
     normalize_script_entries as _normalize_script_entries,
 )
 from ..ott_sdk.script_gate import classify_script_api_level
-from ..ott_sdk.script_output import (
-    parse_script_stdout,
-    stdout_within_limit,
-    summarize_script_stderr,
-)
+from ..ott_sdk.script_output import parse_script_stdout, summarize_script_stderr
 from ..ott_sdk.script_safety import validate_script_source
 from ..utils.atomic_write import atomic_write_text
 from ..utils.cache_quota import (
@@ -56,6 +51,7 @@ from ..utils.http_body import (
     resolve_redirect,
 )
 from ..utils.logger import log_warning
+from ..utils.subprocess_output import run_bounded
 from .ott_normalization import (
     _script_authority,
     redact_url,
@@ -82,8 +78,11 @@ SCRIPT_EXEC_TIMEOUT_S = 30.0
 MAX_ENTRIES_PER_SCRIPT = 1000
 # 一次性管道（os.pipe）缓冲上限：写入值须一次写完且不被父进程阻塞
 PIPE_SECRET_MAX_BYTES = 64 * 1024
-# 子进程 stdout JSON 上限：超出即拒绝（防子进程输出撑爆主进程内存）
+# 子进程 stdout JSON 上限：边读边计、超出即 kill（ADR-669；此前
+# communicate() 全量读入后才查，等于没有上限）。stderr 只留尾部
+# 供异常摘要，刷屏不改变成功语义。
 STDOUT_MAX_BYTES = 10 * 1024 * 1024
+STDERR_TAIL_BYTES = 256 * 1024
 # 单条 entry content 上限：超出拒绝该条
 ENTRY_CONTENT_MAX_BYTES = 10 * 1024 * 1024
 
@@ -336,7 +335,7 @@ def _is_owner(path: Path) -> bool:
 class ScriptSandbox:
     """受限的脚本执行环境（子进程隔离）。
 
-    脚本在独立 Python 子进程中执行，通过 subprocess.Popen() 启动
+    脚本在独立 Python 子进程中执行，经 utils.subprocess_output 有界启动
     ott_script_runner.py。资源限制（内存/CPU/proc）由 runner 在子进程内设置。
 
     凭据注入（ADR-011 Phase 5.4）：``execute(secret_names=...)`` 时父进程
@@ -525,57 +524,41 @@ class ScriptSandbox:
         config_json = json.dumps(config)
 
         try:
-            proc = subprocess.Popen(
+            result = run_bounded(
                 worker_command("script-runner", str(script_path)),
-                stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-                encoding="utf-8",
+                timeout=SCRIPT_EXEC_TIMEOUT_S,
+                stdout_limit=STDOUT_MAX_BYTES,
+                stderr_limit=STDERR_TAIL_BYTES,
+                input_bytes=config_json.encode("utf-8"),
                 pass_fds=tuple(read_fds),
             )
         except (OSError, ValueError) as e:
+            log_warning(f"[ScriptSandbox] 子进程启动/通信失败: {e}")
+            return None
+        finally:
+            # 子进程已继承读端；运行结束父进程关闭读端，防止 fd 泄漏
             for fd in created_fds:
                 try:
                     os.close(fd)
                 except OSError:
                     pass
-            log_warning(f"[ScriptSandbox] 子进程启动失败: {e}")
-            return None
-        # 子进程已继承读端；父进程读端立即关闭，防止 fd 泄漏
-        for fd in created_fds:
-            try:
-                os.close(fd)
-            except OSError:
-                pass
 
-        try:
-            stdout, stderr = proc.communicate(
-                input=config_json, timeout=SCRIPT_EXEC_TIMEOUT_S
-            )
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.communicate()
+        if result.timed_out:
             log_warning(f"[ScriptSandbox] 脚本执行超时 ({SCRIPT_EXEC_TIMEOUT_S}s)")
             return None
-        except OSError as e:
-            log_warning(f"[ScriptSandbox] 子进程通信失败: {e}")
+        if result.stdout_overflow:
+            log_warning(f"[ScriptSandbox] 脚本 stdout 超过 {STDOUT_MAX_BYTES} 上限")
             return None
+        stdout = result.stdout.decode("utf-8", errors="replace")
+        stderr = result.stderr.decode("utf-8", errors="replace")
 
-        if proc.returncode != 0:
+        if result.returncode != 0:
             # 只取 stderr 最后一行（异常摘要）打一条单行日志：完整 traceback
             # 属于远端脚本内部错误，整段落盘会放大到 WARNING 里像客户端
             # 崩溃，且 DNS 失败这类高频场景日志滚得极快。摘要口径已抽至
             # ott_sdk.script_output（Phase 3b-part20），截断到 400 字符。
             summary = summarize_script_stderr(stderr)
-            log_warning(f"[ScriptSandbox] 脚本退出码 {proc.returncode}: {summary}")
-            return None
-
-        # stdout 上限（防子进程输出撑爆主进程内存）；text=True 下 len() 是
-        # 字符数，必须按 UTF-8 字节数对比，避免多字节文本绕过上限。
-        # 上限判定与 JSON 解析已抽至 ott_sdk.script_output（Phase 3b-part20）。
-        if not stdout_within_limit(stdout, STDOUT_MAX_BYTES):
-            log_warning(f"[ScriptSandbox] 脚本 stdout 超过 {STDOUT_MAX_BYTES} 上限")
+            log_warning(f"[ScriptSandbox] 脚本退出码 {result.returncode}: {summary}")
             return None
 
         # 解析 stdout JSON：仅 bad_json 记日志，not_list 静默返回 None。

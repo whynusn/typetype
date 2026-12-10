@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 import os
-import subprocess
-from collections.abc import Callable
 from typing import Any
 
 from ..ports.clipboard import ClipboardReader
+from ..utils.subprocess_output import run_bounded
+
+# wl-paste 输出上限（ADR-669）：与本地文本物化面 32 MiB 同口径
+# （ADR-664）。超限不截断（截断的剪贴板文本静默丢内容），按
+# wl-paste 失败回退 Qt 剪贴板。
+CLIPBOARD_MAX_BYTES = 32 * 1024 * 1024
 
 
 class WaylandClipboardReader(ClipboardReader):
@@ -16,39 +20,40 @@ class WaylandClipboardReader(ClipboardReader):
     def __init__(
         self,
         qt_clipboard: Any | None,
-        command_runner: Callable[
-            ..., subprocess.CompletedProcess[str]
-        ] = subprocess.run,
         wayland_display: str | None = None,
     ) -> None:
         self._qt_clipboard = qt_clipboard
-        self._command_runner = command_runner
         self._wayland_display = (
             os.environ.get("WAYLAND_DISPLAY")
             if wayland_display is None
             else wayland_display
         )
 
+    def _wl_paste_text(self) -> str | None:
+        """wl-paste 读剪贴板文本；失败/超时/超限/空文本返回 None 走 Qt 回退。"""
+        try:
+            bounded = run_bounded(
+                ["wl-paste", "--no-newline"],
+                timeout=2,
+                stdout_limit=CLIPBOARD_MAX_BYTES,
+                stderr_limit=64 * 1024,
+            )
+        except OSError:
+            return None
+        if bounded.timed_out or bounded.stdout_overflow or bounded.returncode != 0:
+            return None
+        return bounded.stdout.decode("utf-8", errors="replace") or None
+
     def text(self) -> str:
         """Return clipboard text, preferring wl-paste on Wayland."""
         if self._wayland_display:
-            try:
-                result = self._command_runner(
-                    ["wl-paste", "--no-newline"],
-                    check=True,
-                    capture_output=True,
-                    text=True,
-                    encoding="utf-8",
-                    errors="replace",
-                    timeout=2,
-                )
-                if result.stdout:
-                    return result.stdout
-                # wl-paste 成功但无文本（剪贴板为空或只有图片等非文本
-                # 类型）：Qt 侧可能还持有本应用刚复制的文本，回退读它，
-                # 而不是把空串当成剪贴板全文上报（ADR-647）。
-            except (OSError, subprocess.SubprocessError):
-                pass
+            # wl-paste 成功但无文本（剪贴板为空或只有图片等非文本
+            # 类型）时 _wl_paste_text 返回 None：Qt 侧可能还持有本
+            # 应用刚复制的文本，回退读它，而不是把空串当成剪贴板
+            # 全文上报（ADR-647）。
+            pasted = self._wl_paste_text()
+            if pasted:
+                return pasted
 
         if self._qt_clipboard is None:
             return ""
