@@ -55,6 +55,11 @@ import json
 from datetime import datetime
 
 from ...models.entity.char_daily_stat import DailyCharStat
+from ...models.entity.char_stat import (
+    MAX_STAT_COUNT,
+    MAX_STAT_MS,
+    is_lone_surrogate,
+)
 from ...utils.safe_numbers import is_finite_number
 from .char_daily_report import check_day, check_day_range
 
@@ -176,16 +181,17 @@ def daily_detail_from_dict(payload: object) -> list[DailyCharStat]:
                 f"entry {index} day {day!r} is outside [{start_day}, {end_day}]"
             )
         ch = entry["ch"]
-        if not isinstance(ch, str) or len(ch) != 1:
+        if not isinstance(ch, str) or len(ch) != 1 or is_lone_surrogate(ch):
             raise ValueError(f"entry {index} has invalid ch: {ch!r}")
         if (day, ch) in seen:
             raise ValueError(f"entry {index} duplicates (day, ch) {(day, ch)!r}")
         seen.add((day, ch))
         char_count = entry["charCount"]
         error_count = entry["errorCharCount"]
-        if not _is_int(char_count) or char_count < 0:
+        # ADR-680：计数超值域上限整包拒绝，不等落库溢出转 REAL。
+        if not _is_int(char_count) or not 0 <= char_count <= MAX_STAT_COUNT:
             raise ValueError(f"entry {index} has invalid charCount: {char_count!r}")
-        if not _is_int(error_count) or error_count < 0:
+        if not _is_int(error_count) or not 0 <= error_count <= MAX_STAT_COUNT:
             raise ValueError(
                 f"entry {index} has invalid errorCharCount: {error_count!r}"
             )
@@ -201,6 +207,10 @@ def daily_detail_from_dict(payload: object) -> list[DailyCharStat]:
                 raise ValueError(f"entry {index} has invalid {key}: {value!r}")
             if float(value) < 0:
                 raise ValueError(f"entry {index} has negative {key}: {value!r}")
+            if float(value) > MAX_STAT_MS:
+                raise ValueError(
+                    f"entry {index} {key} {value!r} exceeds limit {MAX_STAT_MS}"
+                )
             ms_values[key] = float(value)
         if (
             ms_values["minMs"] > 0

@@ -1,5 +1,13 @@
 from dataclasses import dataclass
 
+from .char_stat import (
+    MAX_STAT_COUNT,
+    MAX_STAT_MS,
+    is_lone_surrogate,
+    sanitize_stat_count,
+    sanitize_stat_ms,
+)
+
 
 @dataclass
 class DailyCharStat:
@@ -31,24 +39,31 @@ class DailyCharStat:
             raise ValueError("char cannot be empty")
         if len(self.char) != 1:
             raise ValueError("char must be exactly one character")
-        if self.char_count < 0:
-            self.char_count = 0
-        if self.error_char_count < 0:
-            self.error_char_count = 0
-        if self.total_ms < 0:
-            self.total_ms = 0.0
+        if is_lone_surrogate(self.char):
+            raise ValueError("char must not be a lone surrogate")
+        # ADR-680：与累计实体同一值域单点（见 char_stat）。
+        self.char_count = sanitize_stat_count(self.char_count)
+        self.error_char_count = min(
+            sanitize_stat_count(self.error_char_count), self.char_count
+        )
+        self.total_ms = sanitize_stat_ms(self.total_ms)
+        self.min_ms = sanitize_stat_ms(self.min_ms)
+        self.max_ms = sanitize_stat_ms(self.max_ms)
 
     def accumulate(self, keystroke_ms: float, is_error: bool) -> None:
         """累积一次字符上屏结果，语义与 CharStat.accumulate 逐字一致。
 
         错误击键同样加 500ms 罚时；只有正确击键才更新 min_ms。
         """
-        self.char_count += 1
-        self.total_ms += keystroke_ms
+        keystroke_ms = sanitize_stat_ms(keystroke_ms)
+        self.char_count = min(MAX_STAT_COUNT, self.char_count + 1)
+        self.total_ms = min(MAX_STAT_MS, self.total_ms + keystroke_ms)
 
         if is_error:
-            self.error_char_count += 1
-            self.total_ms += 500  # 与累计口径一致：防瞬时按错导致累计时长太短
+            self.error_char_count = min(self.char_count, self.error_char_count + 1)
+            self.total_ms = min(
+                MAX_STAT_MS, self.total_ms + 500
+            )  # 与累计口径一致：防瞬时按错导致累计时长太短
 
         if not is_error and (self.min_ms == 0.0 or keystroke_ms < self.min_ms):
             self.min_ms = keystroke_ms
@@ -81,9 +96,14 @@ class DailyCharStat:
                 f"Cannot add different daily rows: {(self.day, self.char)} "
                 f"vs {(other.day, other.char)}"
             )
-        self.char_count += other.char_count
-        self.error_char_count += other.error_char_count
-        self.total_ms += other.total_ms
+        # ADR-680：加法合并封顶，与落库 SQL 的 MIN(cap, 和)
+        # 同口径，不溢出 int64、不转 REAL。
+        self.char_count = min(MAX_STAT_COUNT, self.char_count + other.char_count)
+        self.error_char_count = min(
+            self.char_count,
+            self.error_char_count + other.error_char_count,
+        )
+        self.total_ms = min(MAX_STAT_MS, self.total_ms + other.total_ms)
         if other.min_ms > 0 and (self.min_ms == 0 or other.min_ms < self.min_ms):
             self.min_ms = other.min_ms
         self.max_ms = max(self.max_ms, other.max_ms)

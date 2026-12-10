@@ -1,5 +1,45 @@
+import math
 from dataclasses import dataclass
 from datetime import datetime
+
+# ADR-680：字符统计值域单点。计数 / 毫秒此前只有下界钳制，
+# 上界与有限性无人守：快照导入 charCount=10**30 校验放行、
+# 落库时 OverflowError 崩导入；NaN total_ms 落库变 NULL 撞
+# NOT NULL；inf max_ms 落库后 MAX 合并永不自愈、导出再导入
+# 被自家校验拒绝；日行加法溢出 int64 时 SQLite 静默转 REAL，
+# 计数类型毒化。上限取远超真实打字量、又给日行加法留足
+# int64 余量的值：计数 10**15（两行相加仍远低于 2**63），
+# 毫秒 10**18（计数上限 × 每键 1000ms）。实体构造即钳制
+# （读回毒化行同样自愈），导入校验则超限整包拒绝。
+MAX_STAT_COUNT = 10**15
+MAX_STAT_MS = 10**18
+
+
+def sanitize_stat_count(value: object) -> int:
+    """计数钳制到 [0, MAX_STAT_COUNT]：非数值 / 非有限回 0。"""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return 0
+    if isinstance(value, float) and not math.isfinite(value):
+        return 0
+    return min(MAX_STAT_COUNT, max(0, int(value)))
+
+
+def sanitize_stat_ms(value: object) -> float:
+    """毫秒钳制到 [0, MAX_STAT_MS]：非数值 / 非有限回 0.0。"""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return 0.0
+    try:
+        result = float(value)
+    except OverflowError:
+        return MAX_STAT_MS if value > 0 else 0.0
+    if not math.isfinite(result):
+        return 0.0
+    return min(MAX_STAT_MS, max(0.0, result))
+
+
+def is_lone_surrogate(char: str) -> bool:
+    """单字是否为孤立代理（UTF-8 不可编码，落库即崩）。"""
+    return len(char) == 1 and 0xD800 <= ord(char) <= 0xDFFF
 
 
 @dataclass
@@ -24,12 +64,17 @@ class CharStat:
             raise ValueError("char cannot be empty")
         if len(self.char) != 1:
             raise ValueError("char must be exactly one character")
-        if self.char_count < 0:
-            self.char_count = 0
-        if self.error_char_count < 0:
-            self.error_char_count = 0
-        if self.total_ms < 0:
-            self.total_ms = 0.0
+        if is_lone_surrogate(self.char):
+            raise ValueError("char must not be a lone surrogate")
+        self.char_count = sanitize_stat_count(self.char_count)
+        # 错误数不得超过总数（error_rate ≤ 100 的不变量；导入
+        # 校验整包拒绝，实体层钳制兜底读回的毒化行）。
+        self.error_char_count = min(
+            sanitize_stat_count(self.error_char_count), self.char_count
+        )
+        self.total_ms = sanitize_stat_ms(self.total_ms)
+        self.min_ms = sanitize_stat_ms(self.min_ms)
+        self.max_ms = sanitize_stat_ms(self.max_ms)
 
     def accumulate(self, keystroke_ms: float, is_error: bool) -> None:
         """累积一次字符上屏结果。
@@ -37,12 +82,17 @@ class CharStat:
         @param keystroke_ms: 此次字符的按键耗时（毫秒）
         @param is_error: 是否错误字符
         """
-        self.char_count += 1
-        self.total_ms += keystroke_ms
+        # ADR-680：击键耗时同样过值域（NaN/inf/负数回 0，
+        # 不毒化 total/min/max）；计数与总时长封顶不溢出。
+        keystroke_ms = sanitize_stat_ms(keystroke_ms)
+        self.char_count = min(MAX_STAT_COUNT, self.char_count + 1)
+        self.total_ms = min(MAX_STAT_MS, self.total_ms + keystroke_ms)
 
         if is_error:
-            self.error_char_count += 1
-            self.total_ms += 500  # 防止因瞬时按错导致累计时长太短，特在此罚时
+            self.error_char_count = min(self.char_count, self.error_char_count + 1)
+            self.total_ms = min(
+                MAX_STAT_MS, self.total_ms + 500
+            )  # 防止因瞬时按错导致累计时长太短，特在此罚时
 
         # 只有打字正确才考虑更新最短耗时
         if not is_error and (self.min_ms == 0.0 or keystroke_ms < self.min_ms):

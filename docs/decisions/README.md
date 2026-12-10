@@ -696,6 +696,7 @@
 | 677 | [物化放大收口——字节上限挡不住逐字/逐日物化](./677-materialization-closure.md) | 2026-12-10 | accepted |
 | 678 | [跨进程持久化真相收口——锁与合并口径不等于不丢数据](./678-cross-process-closure.md) | 2026-12-10 | accepted |
 | 679 | [JSON store 跨进程合并收口——整文件覆盖不等于保存成功](./679-json-store-merge-closure.md) | 2026-12-10 | accepted |
+| 680 | [字符统计值域收口——校验口径不等于落库真相](./680-char-stats-value-domain-closure.md) | 2026-12-10 | accepted |
 
 ---
 

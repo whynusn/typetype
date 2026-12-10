@@ -46,7 +46,12 @@ from dataclasses import asdict, replace
 from datetime import datetime
 from typing import Iterable
 
-from ...models.entity.char_stat import CharStat
+from ...models.entity.char_stat import (
+    MAX_STAT_COUNT,
+    MAX_STAT_MS,
+    CharStat,
+    is_lone_surrogate,
+)
 from ...utils.safe_numbers import is_finite_number
 
 SNAPSHOT_SCHEMA_VERSION = 1
@@ -148,16 +153,17 @@ def snapshot_from_dict(payload: object) -> list[CharStat]:
             if key not in entry:
                 raise ValueError(f"entry {index} is missing key {key!r}")
         ch = entry["ch"]
-        if not isinstance(ch, str) or len(ch) != 1:
+        if not isinstance(ch, str) or len(ch) != 1 or is_lone_surrogate(ch):
             raise ValueError(f"entry {index} has invalid ch: {ch!r}")
         if ch in seen:
             raise ValueError(f"entry {index} duplicates char {ch!r}")
         seen.add(ch)
         char_count = entry["charCount"]
         error_count = entry["errorCharCount"]
-        if not _is_int(char_count) or char_count < 0:
+        # ADR-680：计数超值域上限整包拒绝，不等落库 OverflowError。
+        if not _is_int(char_count) or not 0 <= char_count <= MAX_STAT_COUNT:
             raise ValueError(f"entry {index} has invalid charCount: {char_count!r}")
-        if not _is_int(error_count) or error_count < 0:
+        if not _is_int(error_count) or not 0 <= error_count <= MAX_STAT_COUNT:
             raise ValueError(
                 f"entry {index} has invalid errorCharCount: {error_count!r}"
             )
@@ -173,9 +179,28 @@ def snapshot_from_dict(payload: object) -> list[CharStat]:
                 raise ValueError(f"entry {index} has invalid {key}: {value!r}")
             if float(value) < 0:
                 raise ValueError(f"entry {index} has negative {key}: {value!r}")
+            if float(value) > MAX_STAT_MS:
+                raise ValueError(
+                    f"entry {index} {key} {value!r} exceeds limit {MAX_STAT_MS}"
+                )
             ms_values[key] = float(value)
+        # ADR-680：与日明细同口径补 min≤max 一致性（旧快照校验
+        # 缺这一条，min>max 的毒化行可经快照进库）。
+        if (
+            ms_values["minMs"] > 0
+            and ms_values["maxMs"] > 0
+            and ms_values["minMs"] > ms_values["maxMs"]
+        ):
+            raise ValueError(
+                f"entry {index} minMs {ms_values['minMs']} exceeds "
+                f"maxMs {ms_values['maxMs']}"
+            )
         last_seen = entry["lastSeen"]
-        if not isinstance(last_seen, str):
+        if (
+            not isinstance(last_seen, str)
+            or len(last_seen) > 64
+            or any(is_lone_surrogate(c) for c in last_seen)
+        ):
             raise ValueError(f"entry {index} has invalid lastSeen: {last_seen!r}")
         stats.append(
             CharStat(

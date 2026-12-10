@@ -4,7 +4,7 @@ from datetime import datetime
 from pathlib import Path
 
 from ..models.entity.char_daily_stat import DailyCharStat
-from ..models.entity.char_stat import CharStat
+from ..models.entity.char_stat import MAX_STAT_COUNT, MAX_STAT_MS, CharStat
 from ..utils.quarantine import quarantine_corrupt_file
 from ..utils.safe_numbers import finite_float
 
@@ -170,17 +170,28 @@ class SqliteCharStatsRepository:
             ).fetchone()
         return self._row_to_stat(row) if row else None
 
+    # ADR-680：IN 占位符分片。快照条目上限 10 万，库存 SQLite
+    # 的 SQLITE_MAX_VARIABLE_NUMBER 默认 32766（本机发行版编
+    # 译为 250000 掩盖了问题），整表 IN 在 Windows/macOS 上
+    # 导入大快照即 OperationalError。500 一片与各平台余量充足。
+    _IN_CHUNK = 500
+
     def get_batch(self, chars: list[str]) -> list[CharStat]:
         if not chars:
             return []
-        placeholders = ",".join("?" for _ in chars)
+        rows = []
         with self._lock:
             conn = self._connection()
-            rows = conn.execute(
-                "SELECT char, char_count, error_char_count, total_ms, min_ms, max_ms, last_seen "
-                f"FROM char_stats WHERE char IN ({placeholders})",
-                chars,
-            ).fetchall()
+            for start in range(0, len(chars), self._IN_CHUNK):
+                chunk = chars[start : start + self._IN_CHUNK]
+                placeholders = ",".join("?" for _ in chunk)
+                rows.extend(
+                    conn.execute(
+                        "SELECT char, char_count, error_char_count, total_ms, min_ms, max_ms, last_seen "
+                        f"FROM char_stats WHERE char IN ({placeholders})",
+                        chunk,
+                    ).fetchall()
+                )
         return [self._row_to_stat(row) for row in rows]
 
     def get_chars_by_sort(
@@ -327,15 +338,19 @@ class SqliteCharStatsRepository:
         """把指定字符标为已同步（Phase 6-part2 增量导出的水位推进）。"""
         if not chars:
             return
-        placeholders = ",".join("?" for _ in chars)
         with self._lock:
             conn = self._connection()
             with conn:
-                conn.execute(
-                    f"UPDATE char_stats SET is_dirty = 0, last_synced_at = ? "
-                    f"WHERE char IN ({placeholders})",
-                    [synced_at, *chars],
-                )
+                # ADR-680：同 get_batch 分片（脏行可超变量上限），
+                # 同一事务内逐片更新，原子性不变。
+                for start in range(0, len(chars), self._IN_CHUNK):
+                    chunk = chars[start : start + self._IN_CHUNK]
+                    placeholders = ",".join("?" for _ in chunk)
+                    conn.execute(
+                        f"UPDATE char_stats SET is_dirty = 0, last_synced_at = ? "
+                        f"WHERE char IN ({placeholders})",
+                        [synced_at, *chunk],
+                    )
 
     def replace_all(self, stats: list[CharStat]) -> None:
         """原子替换整张表：先删全部行，再写入给定行集（Phase 6-part3 恢复原语）。
@@ -386,9 +401,9 @@ class SqliteCharStatsRepository:
                     "INSERT INTO char_daily_stats (day, char, char_count, error_char_count, total_ms, min_ms, max_ms) "
                     "VALUES (?, ?, ?, ?, ?, ?, ?) "
                     "ON CONFLICT(day, char) DO UPDATE SET "
-                    "char_count = char_daily_stats.char_count + excluded.char_count, "
-                    "error_char_count = char_daily_stats.error_char_count + excluded.error_char_count, "
-                    "total_ms = char_daily_stats.total_ms + excluded.total_ms, "
+                    "char_count = MIN(?, char_daily_stats.char_count + excluded.char_count), "
+                    "error_char_count = MIN(?, char_daily_stats.error_char_count + excluded.error_char_count), "
+                    "total_ms = MIN(?, char_daily_stats.total_ms + excluded.total_ms), "
                     "min_ms = CASE "
                     "WHEN char_daily_stats.min_ms = 0 THEN excluded.min_ms "
                     "WHEN excluded.min_ms = 0 THEN char_daily_stats.min_ms "
@@ -403,6 +418,9 @@ class SqliteCharStatsRepository:
                             s.total_ms,
                             s.min_ms,
                             s.max_ms,
+                            MAX_STAT_COUNT,
+                            MAX_STAT_COUNT,
+                            MAX_STAT_MS,
                         )
                         for s in stats
                     ],
@@ -479,9 +497,9 @@ class SqliteCharStatsRepository:
                         "INSERT INTO char_daily_stats (day, char, char_count, error_char_count, total_ms, min_ms, max_ms) "
                         "VALUES (?, ?, ?, ?, ?, ?, ?) "
                         "ON CONFLICT(day, char) DO UPDATE SET "
-                        "char_count = char_daily_stats.char_count + excluded.char_count, "
-                        "error_char_count = char_daily_stats.error_char_count + excluded.error_char_count, "
-                        "total_ms = char_daily_stats.total_ms + excluded.total_ms, "
+                        "char_count = MIN(?, char_daily_stats.char_count + excluded.char_count), "
+                        "error_char_count = MIN(?, char_daily_stats.error_char_count + excluded.error_char_count), "
+                        "total_ms = MIN(?, char_daily_stats.total_ms + excluded.total_ms), "
                         "min_ms = CASE "
                         "WHEN char_daily_stats.min_ms = 0 THEN excluded.min_ms "
                         "WHEN excluded.min_ms = 0 THEN char_daily_stats.min_ms "
@@ -496,6 +514,9 @@ class SqliteCharStatsRepository:
                                 s.total_ms,
                                 s.min_ms,
                                 s.max_ms,
+                                MAX_STAT_COUNT,
+                                MAX_STAT_COUNT,
+                                MAX_STAT_MS,
                             )
                             for s in stats
                         ],
