@@ -14,6 +14,9 @@ class TrainerGateway:
     def load_lexicon(self, trainer_id: str, group_size: int) -> TrainerLexicon:
         return self._repository.load_lexicon(trainer_id, group_size)
 
+    def load_preview(self, trainer_id: str, max_chars: int = 4000) -> str:
+        return self._repository.load_preview(trainer_id, max_chars)
+
     def save_current_segment(self, trainer_id: str, segment_index: int) -> None:
         self._repository.save_current_segment(trainer_id, segment_index)
 

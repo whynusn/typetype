@@ -1,13 +1,18 @@
 from dataclasses import dataclass
 from random import Random
 
-from ...models.dto.trainer import TrainerLexicon, TrainerSegment
+from ...models.dto.trainer import TrainerSegment
 from ...ports.trainer_repository import TrainerRepository
 
 
 @dataclass
 class _TrainerSession:
-    lexicon: TrainerLexicon
+    # ADR-677：只留元数据，不再与 groups 双持整库条目
+    # （lexicon.groups 元组与 groups 列表各一份引用表）。
+    trainer_id: str
+    title: str
+    mode: str
+    group_size: int
     groups: list[list[str]]
     index: int
 
@@ -51,7 +56,10 @@ class TrainerService:
             desired_index = self._repository.load_current_segment(trainer_id)
         index = self._clamp_index(desired_index or 1, len(groups))
         self._session = _TrainerSession(
-            lexicon=lexicon,
+            trainer_id=lexicon.trainer_id,
+            title=lexicon.title,
+            mode=lexicon.mode,
+            group_size=lexicon.group_size,
             groups=groups,
             index=index,
         )
@@ -62,14 +70,14 @@ class TrainerService:
         session = self._require_session()
         group = session.groups[session.index - 1] if session.groups else []
         return TrainerSegment(
-            trainer_id=session.lexicon.trainer_id,
-            title=session.lexicon.title,
+            trainer_id=session.trainer_id,
+            title=session.title,
             content="".join(group),
             items=tuple(group),
             index=session.index,
             total=max(1, len(session.groups)),
-            mode=session.lexicon.mode,
-            group_size=session.lexicon.group_size,
+            mode=session.mode,
+            group_size=session.group_size,
         )
 
     def next_segment(self) -> TrainerSegment:
@@ -109,7 +117,7 @@ class TrainerService:
         session = self._require_session()
         try:
             self._repository.save_current_segment(
-                session.lexicon.trainer_id,
+                session.trainer_id,
                 session.index,
             )
         except OSError:

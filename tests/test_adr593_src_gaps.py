@@ -11,7 +11,6 @@ I 断开旧 worker 的 TypeError 容错。
 
 from __future__ import annotations
 
-from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 from PySide6.QtCore import QMetaMethod
@@ -242,10 +241,9 @@ def test_adr593_e1_preview_cache_hit_emits_without_worker() -> None:
 
 
 def test_adr593_e2_preview_variable_mode_joins_groups() -> None:
+    # ADR-677：预览改走 load_preview（仓储侧拼装），不再全量物化
     adapter, gateway, _, pool = _build_adapter()
-    gateway.load_lexicon.return_value = SimpleNamespace(
-        mode="variable", groups=[["a", "b"], ["c"]]
-    )
+    gateway.load_preview.return_value = "ab\nc"
     previews: list[str] = []
     adapter.trainerPreviewLoaded.connect(previews.append)
 
@@ -253,14 +251,12 @@ def test_adr593_e2_preview_variable_mode_joins_groups() -> None:
     pool.started_workers[0].run()
 
     assert previews == ["ab\nc"]
-    gateway.load_lexicon.assert_called_once_with("t1", group_size=1)
+    gateway.load_preview.assert_called_once_with("t1")
 
 
 def test_adr593_e3_preview_fixed_mode_joins_items() -> None:
     adapter, gateway, _, pool = _build_adapter()
-    gateway.load_lexicon.return_value = SimpleNamespace(
-        mode="fixed", groups=[["a", "b"], ["c", "d"]]
-    )
+    gateway.load_preview.return_value = "a\nb\nc\nd"
     previews: list[str] = []
     adapter.trainerPreviewLoaded.connect(previews.append)
 
@@ -272,7 +268,7 @@ def test_adr593_e3_preview_fixed_mode_joins_items() -> None:
 
 def test_adr593_e4_preview_lexicon_error_emits_failure() -> None:  # ADR-634
     adapter, gateway, _, pool = _build_adapter()
-    gateway.load_lexicon.side_effect = RuntimeError("no such lexicon")
+    gateway.load_preview.side_effect = RuntimeError("no such lexicon")
     previews: list[str] = []
     failed: list[str] = []
     adapter.trainerPreviewLoaded.connect(previews.append)
@@ -288,9 +284,7 @@ def test_adr593_e4_preview_lexicon_error_emits_failure() -> None:  # ADR-634
 
 def test_adr593_e5_second_preview_disconnects_first_worker() -> None:
     adapter, gateway, _, pool = _build_adapter()
-    gateway.load_lexicon.side_effect = lambda tid, group_size=1: SimpleNamespace(
-        mode="fixed", groups=[[tid]]
-    )
+    gateway.load_preview.side_effect = lambda tid: tid
     previews: list[str] = []
     adapter.trainerPreviewLoaded.connect(previews.append)
 
@@ -473,7 +467,7 @@ class _RaisingWorker:
 
 def test_adr593_i1_preview_disconnect_type_error_is_swallowed() -> None:
     adapter, gateway, _, pool = _build_adapter()
-    gateway.load_lexicon.return_value = SimpleNamespace(mode="fixed", groups=[["x"]])
+    gateway.load_preview.return_value = "x"
     previews: list[str] = []
     adapter.trainerPreviewLoaded.connect(previews.append)
     adapter._preview_active_worker = _RaisingWorker()

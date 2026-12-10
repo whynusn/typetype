@@ -94,7 +94,7 @@ def test_local_preview_failure_signal_not_empty_content_no_cache():
 
 def test_trainer_preview_failure_signal_not_empty_content_no_cache():
     adapter, gateway = _trainer_adapter()
-    gateway.load_lexicon.side_effect = RuntimeError("词库损坏")
+    gateway.load_preview.side_effect = RuntimeError("词库损坏")  # ADR-677
     loaded, failed = [], []
     adapter.trainerPreviewLoaded.connect(loaded.append)
     adapter.trainerPreviewFailed.connect(failed.append)

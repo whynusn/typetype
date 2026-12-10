@@ -268,12 +268,9 @@ class TrainerAdapter(QObject):
 
         def _do_load() -> str:
             # ADR-634: 失败不再吞成空内容冒充空词库，走 failed 信号。
-            lexicon = self._gateway.load_lexicon(trainer_id, group_size=1)
-            if lexicon.mode == "variable":
-                return "\n".join("".join(group) for group in lexicon.groups)
-            return "\n".join(
-                "\n".join(item for item in group) for group in lexicon.groups
-            )
+            # ADR-677: 预览走 load_preview 前缀拼装，不再全量
+            # 物化词库再拼回整库字符串进缓存。
+            return self._gateway.load_preview(trainer_id)
 
         worker = BaseWorker(task=_do_load, error_prefix="加载词库预览失败")
         worker.signals.succeeded.connect(

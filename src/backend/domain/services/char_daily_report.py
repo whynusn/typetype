@@ -59,6 +59,13 @@ _BUCKET_MEDIUM_MAX = 20.0
 DEFAULT_TOP_N = 10
 DEFAULT_MIN_COUNT = 5
 
+# ADR-677：逐日展开（build_daily_char_history）跨度上限。展开
+# 物化与区间天数成正比（全区间 365 万天实测外推 ~1.2 GiB），
+# 而删除 / 汇总 / 榜单只过滤已有行、大区间合法——上限只加在
+# 展开点，不加在共享的 check_day_range。3660 天 ≈ 10 年，
+# 单字轨迹足够；超限抛 ValueError，适配层既有 failed 信号承接。
+MAX_DAILY_HISTORY_DAYS = 3660
+
 
 def _check_int(name: str, value: object) -> int:
     """校验 top_n / min_count：须为 >= 1 的整数（布尔除外）。"""
@@ -583,6 +590,12 @@ def build_daily_char_history(
     """
     char = _check_char(char)
     start, end = check_day_range(start_day, end_day)
+    span_days = (date.fromisoformat(end) - date.fromisoformat(start)).days + 1
+    if span_days > MAX_DAILY_HISTORY_DAYS:
+        raise ValueError(
+            f"daily history range {span_days} days exceeds "
+            f"{MAX_DAILY_HISTORY_DAYS} days (ADR-677)"
+        )
     aggregated: dict[str, dict] = {}
     for row in rows:
         if row.char != char or not (start <= row.day <= end):

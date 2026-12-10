@@ -17,6 +17,21 @@ from ..utils.quarantine import quarantine_corrupt_file
 from ..utils.safe_json import bounded_json_loads
 
 
+# ADR-677：词库物化条目上限。32 MiB 字节上限（ADR-664）挡不住
+# 放大：variable 模式逐字拆成单字 str 对象（GB18030 构造实测
+# ~35x RSS，外推 32 MiB 文件 ~1.1 GiB），fixed 模式满屏单字行
+# 同理（每行一个 str 对象）。条目 = fixed 的行数 / variable 的
+# 总字数，统一封顶；真实词库（字表 / 词表）在万级量级，
+# 100 万条目留足余量。超限抛 ValueError 走既有失败信号；
+# 列表计数与预览不物化条目，不受此限（见 list_trainers /
+# load_preview）。
+MAX_TRAINER_ITEMS = 1_000_000
+
+# 预览只供卡片展示（QML 截 1000 字），回程与缓存封顶 4000 字，
+# 不再把整库拼回字符串进 50 条只限条数的缓存（ADR-677）。
+MAX_TRAINER_PREVIEW_CHARS = 4000
+
+
 class FileTrainerRepository(TrainerRepository):
     """基于 TypeSunny 练单器 txt 目录的词库仓储。"""
 
@@ -34,7 +49,10 @@ class FileTrainerRepository(TrainerRepository):
         trainers: list[TrainerCatalogItem] = []
         for path in self._trainer_paths():
             try:
-                lines = self._non_empty_lines(self._read_text(path))
+                # ADR-677：计数只扫描不物化行列表，超大词库仍
+                # 出现在列表里（载入时才报超限），列表页不被
+                # 单个大文件拖死。
+                entry_count = self._count_non_empty_lines(self._read_text(path))
                 stat = path.stat()
             except (OSError, UnicodeDecodeError):
                 continue
@@ -43,7 +61,7 @@ class FileTrainerRepository(TrainerRepository):
                     trainer_id=path.stem,
                     title=self._display_name(path.stem),
                     path=str(path.resolve()),
-                    entry_count=len(lines),
+                    entry_count=entry_count,
                     modified_timestamp=stat.st_mtime,
                 )
             )
@@ -66,6 +84,50 @@ class FileTrainerRepository(TrainerRepository):
             groups=groups,
             group_size=group_size,
         )
+
+    def load_preview(
+        self, trainer_id: str, max_chars: int = MAX_TRAINER_PREVIEW_CHARS
+    ) -> str:
+        """预览文本：与旧「全量载入再拼回」同口径，但只拼前
+        max_chars 字且不物化条目（ADR-677）。variable 模式逐行
+        strip、fixed 模式保留原行，均以换行连接非空行；超大
+        词库预览照常可用，条目上限只管真正载入练习。"""
+        path = self._path_for_trainer(trainer_id)
+        if path is None:
+            raise FileNotFoundError(f"unknown trainer: {trainer_id}")
+        text = self._read_text(path)
+        lines = self._iter_non_empty_lines(text)
+        first = next(lines, None)
+        if first is None:
+            return ""
+        # 模式判定需要全文件最长行（与 _build_groups 同口径）；
+        # 扫描只产出瞬时行切片，不保留条目。
+        max_line_len = len(first)
+        rest: list[str] = []
+        rest_chars = len(first)
+        for line in lines:
+            max_line_len = max(max_line_len, len(line))
+            if rest_chars <= max_chars:
+                rest.append(line)
+                rest_chars += len(line) + 1
+        first_stripped = first.lstrip()
+        variable = bool(
+            first_stripped
+            and not re.match(r"[A-Za-z]", first_stripped[0])
+            and max_line_len > 4
+        )
+        parts: list[str] = []
+        total = 0
+        for line in [first, *rest]:
+            piece = line.strip() if variable else line
+            if total >= max_chars:
+                break
+            if total + len(piece) > max_chars:
+                parts.append(piece[: max_chars - total])
+                break
+            parts.append(piece)
+            total += len(piece) + 1
+        return "\n".join(parts)[:max_chars]
 
     def save_current_segment(self, trainer_id: str, segment_index: int) -> None:
         self._trainer_dir.mkdir(parents=True, exist_ok=True)
@@ -109,9 +171,25 @@ class FileTrainerRepository(TrainerRepository):
         except UnicodeDecodeError:
             return content.decode("gb18030")
 
-    def _non_empty_lines(self, text: str) -> list[str]:
+    def _iter_non_empty_lines(self, text: str):
         normalized = text.strip().replace("\r", "")
-        return [line for line in normalized.split("\n") if line.strip()]
+        for match in re.finditer(r"[^\n]+", normalized):
+            line = match.group()
+            if line.strip():
+                yield line
+
+    def _count_non_empty_lines(self, text: str) -> int:
+        return sum(1 for _ in self._iter_non_empty_lines(text))
+
+    def _non_empty_lines(self, text: str) -> list[str]:
+        lines: list[str] = []
+        for line in self._iter_non_empty_lines(text):
+            lines.append(line)
+            if len(lines) > MAX_TRAINER_ITEMS:
+                raise ValueError(
+                    f"trainer lexicon exceeds {MAX_TRAINER_ITEMS} entries (ADR-677)"
+                )
+        return lines
 
     def _build_groups(
         self,
@@ -124,6 +202,13 @@ class FileTrainerRepository(TrainerRepository):
         max_line_len = max(len(line) for line in lines)
         first_line = lines[0].lstrip()
         if first_line and not re.match(r"[A-Za-z]", first_line[0]) and max_line_len > 4:
+            # ADR-677：逐字物化前先数总字数，超限拒绝而非先
+            # 造出百万级单字对象再说。
+            total_chars = sum(len(line.strip()) for line in lines)
+            if total_chars > MAX_TRAINER_ITEMS:
+                raise ValueError(
+                    f"trainer lexicon exceeds {MAX_TRAINER_ITEMS} entries (ADR-677)"
+                )
             return tuple(tuple(line.strip()) for line in lines), "variable"
 
         groups = [
