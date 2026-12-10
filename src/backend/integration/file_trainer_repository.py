@@ -9,9 +9,11 @@ from ..utils.atomic_write import atomic_write_text
 from ..utils.file_read import (
     MAX_LOCAL_JSON_BYTES,
     MAX_LOCAL_TEXT_BYTES,
+    FileTooLargeError,
     read_bytes_limited,
     read_text_limited,
 )
+from ..utils.quarantine import quarantine_corrupt_file
 from ..utils.safe_json import bounded_json_loads
 
 
@@ -137,10 +139,14 @@ class FileTrainerRepository(TrainerRepository):
             data = bounded_json_loads(
                 read_text_limited(self._progress_file, MAX_LOCAL_JSON_BYTES)
             )
-        except (OSError, json.JSONDecodeError):
+        except (json.JSONDecodeError, FileTooLargeError, UnicodeDecodeError):
+            quarantine_corrupt_file(self._progress_file)  # ADR-673
+            return {}
+        except OSError:
             return {}
         if isinstance(data, dict):
             return data
+        quarantine_corrupt_file(self._progress_file)
         return {}
 
     def _display_name(self, stem: str) -> str:

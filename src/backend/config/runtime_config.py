@@ -29,7 +29,12 @@ from ..utils.atomic_write import (
     stage_bytes,
 )
 from ..utils.logger import log_error, log_info
-from ..utils.file_read import MAX_LOCAL_JSON_BYTES, read_text_limited
+from ..utils.file_read import (
+    MAX_LOCAL_JSON_BYTES,
+    FileTooLargeError,
+    read_text_limited,
+)
+from ..utils.quarantine import quarantine_corrupt_file
 from ..utils.safe_json import bounded_json_load, bounded_json_loads
 from ..utils.safe_numbers import clamp_finite_int, finite_float, finite_int
 from .app_paths import (
@@ -489,7 +494,9 @@ class RuntimeConfig:
             try:
                 with open(config_path, encoding="utf-8") as f:
                     data = bounded_json_load(f)
-            except (json.JSONDecodeError, OSError):
+            except (json.JSONDecodeError, FileTooLargeError, UnicodeDecodeError):
+                # ADR-673：先隔离损坏原件，再写默认配置，不销毁可修复数据
+                quarantine_corrupt_file(config_path)
                 log_error(f"[RuntimeConfig] 配置文件损坏，使用默认配置: {config_path}")
                 config = cls(_config_path=config_path)
                 config._ensure_builtin_default_repo()
@@ -497,7 +504,18 @@ class RuntimeConfig:
                 config._ensure_valid_text_source_default()
                 config._save_to_file()
                 return config
+            except OSError:
+                log_error(
+                    f"[RuntimeConfig] 配置文件不可读，使用默认配置: {config_path}"
+                )
+                config = cls(_config_path=config_path)
+                config._ensure_builtin_default_repo()
+                config._ensure_builtin_default_text_sources()
+                config._ensure_valid_text_source_default()
+                return config
 
+            if not isinstance(data, dict):
+                quarantine_corrupt_file(config_path)  # ADR-673 形状非法
             if cls._needs_v1_migration(data):
                 # v1（缺 schema_version 或残留 v1 特征键）→ 幂等迁移并写回；
                 # 已是干净 v2 直接加载。
@@ -829,7 +847,8 @@ class RuntimeConfig:
         """
         try:
             data = bounded_json_loads(read_text_limited(target, MAX_LOCAL_JSON_BYTES))
-        except (json.JSONDecodeError, OSError):
+        except (json.JSONDecodeError, FileTooLargeError, UnicodeDecodeError):
+            quarantine_corrupt_file(target)  # ADR-673
             log_error(f"[RuntimeConfig] 配置文件损坏，重新生成: {target}")
             data = cls._fresh_with_builtin()._to_dict()
             try:
@@ -839,7 +858,12 @@ class RuntimeConfig:
             except OSError:
                 log_error(f"[RuntimeConfig] 写入配置文件失败：{target}")
             return
+        except OSError:
+            log_error(f"[RuntimeConfig] 配置文件不可读，跳过补全: {target}")
+            return
 
+        if not isinstance(data, dict):
+            quarantine_corrupt_file(target)  # ADR-673 形状非法
         if cls._needs_v1_migration(data):
             data = cls._migrate_legacy_v1(data if isinstance(data, dict) else {})
 
@@ -1492,8 +1516,19 @@ class RuntimeConfig:
                 try:
                     existing = bounded_json_load(f)
                     if not isinstance(existing, dict):
+                        quarantine_corrupt_file(target_path)  # ADR-673
                         existing = {}
-                except (json.JSONDecodeError, OSError):
+                except (
+                    json.JSONDecodeError,
+                    FileTooLargeError,
+                    UnicodeDecodeError,
+                ):
+                    # ADR-673：运行期被外部改坏的配置先隔离再覆盖；
+                    # 空文件（新建）由隔离单点跳过。持锁改名在
+                    # Windows 可能失败，失败即退化旧覆盖行为。
+                    quarantine_corrupt_file(target_path)
+                    existing = {}
+                except OSError:
                     existing = {}
 
                 # 合并已存在文件的未知字段（前向兼容）

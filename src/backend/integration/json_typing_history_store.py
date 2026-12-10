@@ -8,6 +8,8 @@ from typing import Any
 
 from ..ports.typing_history_store import TypingHistoryStore
 from ..utils.atomic_write import atomic_write_text
+from ..utils.file_read import FileTooLargeError
+from ..utils.quarantine import quarantine_corrupt_file
 from ..utils.safe_json import bounded_json_load
 from ..utils.safe_numbers import finite_int
 
@@ -33,12 +35,18 @@ class JsonTypingHistoryStore(TypingHistoryStore):
         try:
             with self._path.open(encoding="utf-8") as f:
                 data = bounded_json_load(f)
-        except (OSError, json.JSONDecodeError):
+        except (json.JSONDecodeError, FileTooLargeError):
+            # ADR-673：损坏先隔离再回空，下一次 save 不再销毁原文件
+            quarantine_corrupt_file(self._path)
+            return self._empty()
+        except OSError:
             return self._empty()
         if not isinstance(data, dict):
+            quarantine_corrupt_file(self._path)
             return self._empty()
         records = data.get("records")
         if not isinstance(records, list):
+            quarantine_corrupt_file(self._path)
             return self._empty()
         return {
             "version": self._safe_int(data.get("version"), self.CURRENT_VERSION),

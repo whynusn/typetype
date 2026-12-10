@@ -15,6 +15,7 @@ from ..utils.file_read import (
     FileTooLargeError,
     read_text_limited,
 )
+from ..utils.quarantine import quarantine_corrupt_file
 from ..utils.safe_json import bounded_json_loads
 
 
@@ -240,8 +241,12 @@ class FileLocalArticleRepository(LocalArticleRepository):
             data = bounded_json_loads(
                 read_text_limited(self._progress_file, MAX_LOCAL_JSON_BYTES)
             )
-        except (OSError, json.JSONDecodeError):
+        except (json.JSONDecodeError, FileTooLargeError, UnicodeDecodeError):
+            quarantine_corrupt_file(self._progress_file)  # ADR-673
+            return {}
+        except OSError:
             return {}
         if isinstance(data, dict):
             return data
+        quarantine_corrupt_file(self._progress_file)
         return {}

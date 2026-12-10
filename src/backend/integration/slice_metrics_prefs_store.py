@@ -9,6 +9,8 @@ from pathlib import Path
 from typing import Any
 
 from ..utils.atomic_write import atomic_write_text
+from ..utils.file_read import FileTooLargeError
+from ..utils.quarantine import quarantine_corrupt_file
 from ..utils.safe_json import bounded_json_load
 
 
@@ -41,10 +43,14 @@ class SliceMetricsPrefsStore:
         try:
             with self._path.open(encoding="utf-8") as f:
                 data = bounded_json_load(f)
-        except (OSError, json.JSONDecodeError):
+        except (json.JSONDecodeError, FileTooLargeError):
+            quarantine_corrupt_file(self._path)  # ADR-673
+            return dict(self._DEFAULTS)
+        except OSError:
             return dict(self._DEFAULTS)
 
         if not isinstance(data, dict):
+            quarantine_corrupt_file(self._path)
             return dict(self._DEFAULTS)
 
         # 合并默认值，确保新字段存在

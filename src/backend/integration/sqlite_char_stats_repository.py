@@ -5,6 +5,7 @@ from pathlib import Path
 
 from ..models.entity.char_daily_stat import DailyCharStat
 from ..models.entity.char_stat import CharStat
+from ..utils.quarantine import quarantine_corrupt_file
 from ..utils.safe_numbers import finite_float
 
 
@@ -91,9 +92,13 @@ class SqliteCharStatsRepository:
         if self._conn is None:
             Path(self._db_path).parent.mkdir(parents=True, exist_ok=True)
             conn = sqlite3.connect(self._db_path, check_same_thread=False)
-            conn.execute("PRAGMA journal_mode=WAL")
-            conn.execute("PRAGMA busy_timeout=5000")
-            conn.execute("PRAGMA synchronous=NORMAL")
+            try:
+                conn.execute("PRAGMA journal_mode=WAL")
+                conn.execute("PRAGMA busy_timeout=5000")
+                conn.execute("PRAGMA synchronous=NORMAL")
+            except BaseException:
+                conn.close()  # ADR-673：损坏库不在此泄漏半开连接
+                raise
             self._conn = conn
         return self._conn
 
@@ -104,33 +109,56 @@ class SqliteCharStatsRepository:
                 self._conn.close()
                 self._conn = None
 
+    # ADR-673：只有确证损坏才隔离重建；locked / readonly 等
+    # OperationalError 同为 DatabaseError 子类，搬走活库会丢数据，
+    # 必须原样抛给调用方。
+    _CORRUPT_MARKERS = ("not a database", "malformed", "is corrupt")
+
     def init_db(self) -> None:
         with self._lock:
-            conn = self._connection()
-            with conn:
-                conn.execute(self.CREATE_TABLE_SQL)
-                conn.execute(self.CREATE_DAILY_TABLE_SQL)
-                conn.execute(self.CREATE_DAILY_IMPORT_RECEIPT_TABLE_SQL)
-                conn.execute(self.CREATE_DAILY_EXPORT_LEDGER_TABLE_SQL)
-                # Phase 23-part1：旧库回执表缺 start_day / end_day 时幂等
-                # 补列（CREATE TABLE IF NOT EXISTS 不动已存在的旧表）；
-                # 旧行区间为空串，预览按“未知”跳过、不谎报重叠。
-                columns = {
-                    row[1]
-                    for row in conn.execute(
-                        "PRAGMA table_info(daily_import_receipts)"
-                    ).fetchall()
-                }
-                if "start_day" not in columns:
-                    conn.execute(
-                        "ALTER TABLE daily_import_receipts "
-                        "ADD COLUMN start_day TEXT NOT NULL DEFAULT ''"
-                    )
-                if "end_day" not in columns:
-                    conn.execute(
-                        "ALTER TABLE daily_import_receipts "
-                        "ADD COLUMN end_day TEXT NOT NULL DEFAULT ''"
-                    )
+            try:
+                self._init_db_locked()
+            except sqlite3.DatabaseError as exc:
+                if not any(m in str(exc).lower() for m in self._CORRUPT_MARKERS):
+                    raise
+                # 损坏库隔离（含 -wal/-shm，防旧 WAL 回放到新库），
+                # 原件保留可手工修复，空库重建后应用可启动。
+                # 先搬 -wal/-shm 再关连接：关最后一条连接会删
+                # WAL 文件，先关就保不住未 checkpoint 的数据。
+                quarantine_corrupt_file(f"{self._db_path}-wal")
+                quarantine_corrupt_file(f"{self._db_path}-shm")
+                if self._conn is not None:
+                    self._conn.close()
+                    self._conn = None
+                quarantine_corrupt_file(self._db_path)
+                self._init_db_locked()
+
+    def _init_db_locked(self) -> None:
+        conn = self._connection()
+        with conn:
+            conn.execute(self.CREATE_TABLE_SQL)
+            conn.execute(self.CREATE_DAILY_TABLE_SQL)
+            conn.execute(self.CREATE_DAILY_IMPORT_RECEIPT_TABLE_SQL)
+            conn.execute(self.CREATE_DAILY_EXPORT_LEDGER_TABLE_SQL)
+            # Phase 23-part1：旧库回执表缺 start_day / end_day 时幂等
+            # 补列（CREATE TABLE IF NOT EXISTS 不动已存在的旧表）；
+            # 旧行区间为空串，预览按“未知”跳过、不谎报重叠。
+            columns = {
+                row[1]
+                for row in conn.execute(
+                    "PRAGMA table_info(daily_import_receipts)"
+                ).fetchall()
+            }
+            if "start_day" not in columns:
+                conn.execute(
+                    "ALTER TABLE daily_import_receipts "
+                    "ADD COLUMN start_day TEXT NOT NULL DEFAULT ''"
+                )
+            if "end_day" not in columns:
+                conn.execute(
+                    "ALTER TABLE daily_import_receipts "
+                    "ADD COLUMN end_day TEXT NOT NULL DEFAULT ''"
+                )
 
     def get(self, char: str) -> CharStat | None:
         with self._lock:

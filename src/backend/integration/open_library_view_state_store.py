@@ -10,6 +10,8 @@ import json
 from pathlib import Path
 
 from ..utils.atomic_write import atomic_write_text
+from ..utils.file_read import FileTooLargeError
+from ..utils.quarantine import quarantine_corrupt_file
 from ..utils.safe_json import bounded_json_load
 
 _MAX_KEYS = 500  # 防止长期使用后无界增长（删掉的源不会自动清理）
@@ -23,9 +25,15 @@ class OpenLibraryViewStateStore:
         try:
             with self._path.open(encoding="utf-8") as f:
                 data = bounded_json_load(f)
-        except (OSError, json.JSONDecodeError):
+        except (json.JSONDecodeError, FileTooLargeError):
+            quarantine_corrupt_file(self._path)  # ADR-673
             return {}
-        raw = data.get("expanded") if isinstance(data, dict) else None
+        except OSError:
+            return {}
+        if not isinstance(data, dict):
+            quarantine_corrupt_file(self._path)
+            return {}
+        raw = data.get("expanded")
         if not isinstance(raw, dict):
             return {}
         return {

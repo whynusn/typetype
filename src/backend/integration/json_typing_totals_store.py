@@ -3,6 +3,8 @@ from pathlib import Path
 from typing import Any
 
 from ..utils.atomic_write import atomic_write_text
+from ..utils.file_read import FileTooLargeError
+from ..utils.quarantine import quarantine_corrupt_file
 from ..utils.safe_json import bounded_json_load
 
 
@@ -18,9 +20,15 @@ class JsonTypingTotalsStore:
         try:
             with self._path.open(encoding="utf-8") as f:
                 data = bounded_json_load(f)
-        except (OSError, json.JSONDecodeError):
+        except (json.JSONDecodeError, FileTooLargeError):
+            quarantine_corrupt_file(self._path)  # ADR-673
             return {"total_chars": 0, "daily": {}}
-        return data if isinstance(data, dict) else {"total_chars": 0, "daily": {}}
+        except OSError:
+            return {"total_chars": 0, "daily": {}}
+        if not isinstance(data, dict):
+            quarantine_corrupt_file(self._path)
+            return {"total_chars": 0, "daily": {}}
+        return data
 
     def save(self, data: dict[str, Any]) -> None:
         self._path.parent.mkdir(parents=True, exist_ok=True)
