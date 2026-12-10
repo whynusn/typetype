@@ -213,21 +213,53 @@ class FileLocalArticleRepository(LocalArticleRepository):
             )
         return True
 
+    # Windows 保留设备名（ADR-676）：标题作文件名主干时拒绝，
+    # 含 `CON.txt` 形（主干第一段判定）。
+    _WINDOWS_RESERVED = frozenset(
+        {"CON", "PRN", "AUX", "NUL"}
+        | {f"COM{i}" for i in range(1, 10)}
+        | {f"LPT{i}" for i in range(1, 10)}
+    )
+    _TITLE_FORBIDDEN = frozenset('/\\<>:"|?*')
+
+    @classmethod
+    def _is_safe_title(cls, new_title: str, suffix: str) -> bool:
+        """重命名标题校验（ADR-676）：拒绝而非清洗——用户显式
+        命名，报错比悄悄改名诚实。旧实现零校验，`../x` /
+        绝对路径可把文章移出文库（绝对路径 + 有进度时文件已
+        移走才抛 ValueError，失败信号与事实相反）。"""
+        if not new_title or new_title != new_title.strip():
+            return False
+        if new_title in {".", ".."} or new_title.endswith((".", " ")):
+            return False
+        if any(char in cls._TITLE_FORBIDDEN or ord(char) < 0x20 for char in new_title):
+            return False
+        if new_title.split(".")[0].upper() in cls._WINDOWS_RESERVED:
+            return False
+        # 单分量 255 字节上限（ext4/NTFS/APFS 同口径）
+        return len(f"{new_title}{suffix}".encode()) <= 255
+
     def rename_article(self, article_id: str, new_title: str) -> bool:
         path = self._path_for_article_id(article_id)
         if path is None or not path.exists():
             return False
+        if not self._is_safe_title(new_title, path.suffix):
+            return False
         new_path = path.parent / f"{new_title}{path.suffix}"
+        if new_path.parent != path.parent:
+            return False
         if new_path.exists() and new_path != path:
             return False
         path.rename(new_path)
         progress = self._read_progress()
         if article_id in progress:
-            del progress[article_id]
+            # ADR-676：先 pop 取值再迁移，旧实现先 del 后 get
+            # 使新 id 进度恒为 {}，段落号每次重命名必丢。
+            saved = progress.pop(article_id)
             new_article_id = self.make_article_id(
                 new_path.relative_to(self._article_dir)
             )
-            progress[new_article_id] = progress.get(article_id, {})
+            progress[new_article_id] = saved
             atomic_write_text(
                 self._progress_file,
                 json.dumps(progress, ensure_ascii=False, indent=2, sort_keys=True),

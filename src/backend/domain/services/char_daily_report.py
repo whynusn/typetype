@@ -31,10 +31,13 @@ def check_day(value: object) -> str:
     if not isinstance(value, str):
         raise ValueError(f"day must be YYYY-MM-DD string (got {value!r})")
     try:
-        date.fromisoformat(value)
+        parsed = date.fromisoformat(value)
     except ValueError:
         raise ValueError(f"day must be YYYY-MM-DD (got {value!r})") from None
-    if len(value) != 10:
+    # ADR-676：fromisoformat 还接受 ISO 周日期 `2026-W01-1`
+    # （恰好 10 字符），下游按字符串比较 day（榜单匹配、SQL
+    # 区间删除）会假空 / 误删近一年。规范形回比一处收口。
+    if parsed.isoformat() != value:
         raise ValueError(f"day must be YYYY-MM-DD (got {value!r})")
     return value
 

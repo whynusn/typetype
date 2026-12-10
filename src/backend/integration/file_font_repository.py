@@ -2,7 +2,8 @@ from pathlib import Path
 
 from ..models.dto.font_entry import FontEntry
 from ..ports.font_repository import FontRepository
-from ..utils.atomic_write import atomic_copy_file
+from ..utils.atomic_write import atomic_write_bytes
+from ..utils.file_read import read_bytes_limited
 from ..utils.logger import log_info
 
 
@@ -18,6 +19,11 @@ class FileFontRepository(FontRepository):
     """
 
     _FONT_EXTENSIONS = {".ttf", ".otf"}
+    # ADR-676：导入校验与落盘同口径——大小上限 + sfnt magic。
+    # 旧实现只看后缀，假字体/空文件/64MiB 任意文件都报「添加
+    # 成功」，选中后 FontLoader 静默回落，成功是假的。
+    _MAX_FONT_BYTES = 64 * 1024 * 1024
+    _FONT_MAGICS = {b"\x00\x01\x00\x00", b"true", b"typ1", b"OTTO", b"ttcf"}
 
     def __init__(
         self,
@@ -56,7 +62,10 @@ class FileFontRepository(FontRepository):
         if dest.exists():
             raise FileExistsError(f"字体文件已存在: {dest.name}")
 
-        atomic_copy_file(src, dest)
+        data = read_bytes_limited(src, self._MAX_FONT_BYTES)
+        if data[:4] not in self._FONT_MAGICS:
+            raise ValueError("不是有效的字体文件（sfnt 头校验失败）")
+        atomic_write_bytes(dest, data)
         log_info(f"[FileFontRepository] 字体文件已复制: {dest.name}")
         return FontEntry(
             name=dest.stem,

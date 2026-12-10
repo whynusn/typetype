@@ -14,7 +14,7 @@ import pytest
 from src.backend.integration.file_font_repository import FileFontRepository
 
 
-def _make_font(directory: Path, name: str, content: bytes = b"fake-font") -> Path:
+def _make_font(directory: Path, name: str, content: bytes = b"\x00\x01\x00\x00fake") -> Path:  # ADR-676 sfnt magic
     path = directory / name
     path.write_bytes(content)
     return path
@@ -164,13 +164,13 @@ def test_c3_get_font_path_on_empty_dir_returns_none(tmp_path):
 def test_d1_add_font_copies_and_creates_user_dir(tmp_path):
     src_dir = tmp_path / "src"
     src_dir.mkdir()
-    src = _make_font(src_dir, "MyFont.ttf", b"font-bytes-123")
+    src = _make_font(src_dir, "MyFont.ttf", b"\x00\x01\x00\x00font-bytes")  # ADR-676 sfnt magic
     user_dir = tmp_path / "user"
 
     entry = _repo(user_dir).add_font(str(src))
 
     assert user_dir.is_dir()
-    assert (user_dir / "MyFont.ttf").read_bytes() == b"font-bytes-123"
+    assert (user_dir / "MyFont.ttf").read_bytes() == b"\x00\x01\x00\x00font-bytes"
     assert entry.name == "MyFont"
     assert entry.file_path == str(user_dir / "MyFont.ttf")
     assert entry.file_name == "MyFont.ttf"

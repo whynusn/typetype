@@ -2,7 +2,7 @@ from pathlib import Path
 
 from ..models.dto.ziti import ZitiScheme, ZitiSchemeData
 from ..ports.ziti_repository import ZitiRepository
-from ..utils.atomic_write import atomic_copy_file
+from ..utils.atomic_write import atomic_write_bytes
 from ..utils.file_read import MAX_LOCAL_TEXT_BYTES, read_bytes_limited
 
 
@@ -33,7 +33,10 @@ class FileZitiRepository(ZitiRepository):
             raise FileNotFoundError("字提示文件不存在")
         if source.suffix.lower() != ".txt":
             raise ValueError("字提示方案必须是 .txt 文件")
-        hints = self._parse_hints(self._read_text(source))
+        # ADR-676：校验即落盘——写已读字节，不再重读源文件
+        # （旧实现校验读与复制读两次，内容可不一致）。
+        raw = read_bytes_limited(source, MAX_LOCAL_TEXT_BYTES)
+        hints = self._parse_hints(self._decode(raw))
         if not hints:
             raise ValueError(
                 "文件中没有找到有效的字提示数据（格式应为：汉字<Tab>提示）"
@@ -41,7 +44,7 @@ class FileZitiRepository(ZitiRepository):
         self._scheme_dir.mkdir(parents=True, exist_ok=True)
         target = self._scheme_dir / source.name
         if source != target:
-            atomic_copy_file(source, target)
+            atomic_write_bytes(target, raw)
         return target.stem
 
     def load_scheme(self, name: str) -> ZitiSchemeData:
@@ -73,7 +76,10 @@ class FileZitiRepository(ZitiRepository):
         return None
 
     def _read_text(self, path: Path) -> str:
-        content = read_bytes_limited(path, MAX_LOCAL_TEXT_BYTES)
+        return self._decode(read_bytes_limited(path, MAX_LOCAL_TEXT_BYTES))
+
+    @staticmethod
+    def _decode(content: bytes) -> str:
         try:
             return content.decode("utf-8-sig")
         except UnicodeDecodeError:
@@ -88,6 +94,10 @@ class FileZitiRepository(ZitiRepository):
             char, hint = line.split("\t", 1)
             char = char.strip().lstrip("\ufeff")
             hint = hint.strip()
-            if char and hint:
+            # ADR-676：单字字典口径——多字键永远查不到（死
+            # 数据）、超长 hint 是物化面；不合口径的行不入库，
+            # 全不合则导入按「无有效提示」拒绝。重复键后覆盖
+            # 前（既定语义，保留）。
+            if len(char) == 1 and hint and len(hint) <= 64:
                 hints[char] = hint
         return hints

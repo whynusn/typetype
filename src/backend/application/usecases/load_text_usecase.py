@@ -36,8 +36,12 @@ class LoadTextUseCase:
     - Qt 信号、UI 状态
     """
 
-    _SEGMENT_MARK_PATTERN = re.compile(r"-----第(.+?)段")
-    _SEGMENT_NO_PATTERN = _SEGMENT_MARK_PATTERN
+    # 发文标记前缀（ADR-676）：不用正则 `-----第(.+?)段`——单行
+    # 多个前缀且其后无「段」时，每个前缀都惰性扩张扫到行尾，
+    # 二次方回溯（48K 字符实测 UI 线程冻结 ~4s）。线性 find
+    # 与正则逐字等价：正则从最左前缀尝试、取其后第一个「段」；
+    # 最左前缀后无「段」则更右前缀后同样无，整行必失败。
+    _SEGMENT_MARK_PREFIX = "-----第"
     _INVISIBLE_CHAR_PATTERN = re.compile(r"[\u200b-\u200f\ufeff\u2060\u00ad]")
 
     def __init__(
@@ -103,23 +107,33 @@ class LoadTextUseCase:
 
         lines = re.split(r"[\n\r]", raw_text)
         lines = [line for line in lines if line]
-        marker_index = cls._find_segment_marker_index(lines)
+        marker_index, segment_no = cls._find_segment_marker(lines)
 
-        segment_no = ""
         if marker_index >= 0:
             text = cls._extract_sender_body(lines, marker_index)
-            segment_no = cls._extract_segment_no(lines, marker_index)
         else:
             text = raw_text.replace("\n", "").replace("\r", "").replace("\t", "")
 
         return cls._INVISIBLE_CHAR_PATTERN.sub("", text), segment_no
 
     @classmethod
-    def _find_segment_marker_index(cls, lines: list[str]) -> int:
+    def _find_segment_marker(cls, lines: list[str]) -> tuple[int, str]:
+        """一次线性扫描找首个发文标记行，返回 (行号, 段号)。
+
+        段号捕获至少 1 字符且可含「段」本身（`-----第段-----第1段`
+        段号为 `段-----第1`），故从前缀后第 2 个字符起找「段」；
+        `-----第段` 单独出现不算标记。与旧正则语义逐字等价。
+        """
+        prefix = cls._SEGMENT_MARK_PREFIX
         for index, line in enumerate(lines):
-            if cls._SEGMENT_MARK_PATTERN.search(line):
-                return index
-        return -1
+            pos = line.find(prefix)
+            if pos < 0:
+                continue
+            end = line.find("段", pos + len(prefix) + 1)
+            if end < 0:
+                continue
+            return index, line[pos + len(prefix) : end]
+        return -1, ""
 
     @classmethod
     def _extract_sender_body(cls, lines: list[str], marker_index: int) -> str:
@@ -131,13 +145,6 @@ class LoadTextUseCase:
         if head.startswith("皇叔 "):
             return cls._unicode_bias(text)
         return text
-
-    @classmethod
-    def _extract_segment_no(cls, lines: list[str], marker_index: int) -> str:
-        if marker_index >= len(lines):
-            return ""
-        match = cls._SEGMENT_NO_PATTERN.search(lines[marker_index])
-        return match.group(1) if match else ""
 
     @staticmethod
     def _unicode_bias(text: str) -> str:

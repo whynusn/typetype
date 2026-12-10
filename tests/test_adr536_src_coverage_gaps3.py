@@ -119,19 +119,19 @@ class _StubClipboardReader:
         return self._text
 
 
-def test_extract_segment_no_returns_empty_when_marker_index_out_of_range():
-    """marker_index 越界：防卫分支返回空串（公共路径上不可达，直接调用覆盖）。"""
-    assert LoadTextUseCase._extract_segment_no(["a", "b"], 2) == ""
+def test_find_segment_marker_returns_empty_when_no_marker():
+    """无标记行：返回 (-1, "")（ADR-676 一次线性扫描合并查找与段号）。"""
+    assert LoadTextUseCase._find_segment_marker(["a", "b"]) == (-1, "")
 
 
-def test_extract_segment_no_returns_empty_when_marker_line_has_no_match():
-    """marker 行不含段号标记：三元 else 弧返回空串（公共路径上不可达）。"""
-    assert LoadTextUseCase._extract_segment_no(["abc"], 0) == ""
+def test_find_segment_marker_returns_empty_when_line_has_no_match():
+    """行不含段号标记：同上（对照）。"""
+    assert LoadTextUseCase._find_segment_marker(["abc"]) == (-1, "")
 
 
-def test_extract_segment_no_returns_captured_group():
-    """marker 行含段号标记：返回捕获组（对照）。"""
-    assert LoadTextUseCase._extract_segment_no(["-----第12段"], 0) == "12"
+def test_find_segment_marker_returns_captured_group():
+    """marker 行含段号标记：返回行号与捕获组（对照）。"""
+    assert LoadTextUseCase._find_segment_marker(["-----第12段"]) == (0, "12")
 
 
 def test_unicode_bias_keeps_nul_char_unchanged():

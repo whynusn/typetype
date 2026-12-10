@@ -437,9 +437,8 @@ def test_j5_rename_article_migrates_progress_entry(tmp_path: Path) -> None:
     progress = json.loads(
         (article_dir / ".typetype_progress.json").read_text(encoding="utf-8")
     )
-    # 既有行为锁定：先 del 旧 id 再 .get(旧 id, {})，新 id 的进度值恒为 {}，
-    # 原保存的段落号在改名后丢失（见 ADR-595 已知局限，不在本轮改）。
-    assert progress == {new_id: {}}
+    # ADR-676 修复 ADR-595 已知局限：进度值随改名迁移，段落号不丢。
+    assert progress[new_id]["current_segment"] == 2
 
 
 def test_j6_rename_article_gone_file_returns_false(

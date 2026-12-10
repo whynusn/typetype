@@ -9,7 +9,8 @@ from PySide6.QtCore import QObject, Signal
 from ...application.exception_handler import GlobalExceptionHandler
 from ...config.app_paths import user_texts_dir
 from ...config.runtime_config import RuntimeConfig
-from ...utils.atomic_write import atomic_copy_file, atomic_write_text
+from ...utils.atomic_write import atomic_write_bytes, atomic_write_text
+from ...utils.file_read import MAX_LOCAL_TEXT_BYTES, read_bytes_limited
 from ...utils.logger import log_info
 
 # 本地文本写入路径与配置文件路径
@@ -73,6 +74,12 @@ class UploadTextAdapter(QObject):
 
     def _do_upload_local(self, title: str, content: str, source_key: str) -> None:
         """写文件到本地并更新 config.json 的 text_sources 配置。"""
+        # ADR-676：与下游加载口径对齐（32MiB，ADR-664）——
+        # 旧实现空内容/超限内容都报成功，超限文本永远加载不了。
+        if not content:
+            raise ValueError("文本内容为空")
+        if len(content.encode()) > MAX_LOCAL_TEXT_BYTES:
+            raise ValueError("文本内容超过 32MiB 上限")
         os.makedirs(self._texts_dir, exist_ok=True)
         safe_source_key = self._safe_filename_part(source_key, "custom")
         safe_title = self._safe_filename_part(title, "untitled")
@@ -109,9 +116,18 @@ class UploadTextAdapter(QObject):
         filename = f"{safe_source_key}_{safe_title}.txt"
         dest_path = os.path.join(self._texts_dir, filename)
 
-        # 原子复制（ADR-656）：copy2 直写目标，复制一半失败会
-        # 截断原有同名文本。
-        atomic_copy_file(Path(file_path), Path(dest_path))
+        # ADR-676：导入前校验与下游同口径——≤32MiB、非空、
+        # utf-8/gb18030 可解码（与 QtLocalTextLoader 同序）；
+        # 校验即落盘写已读字节。旧实现二进制/40MiB/空文件
+        # 都报「上传成功」，超限或不可解码者永远加载不了。
+        raw = read_bytes_limited(Path(file_path), MAX_LOCAL_TEXT_BYTES)
+        if not raw:
+            raise ValueError("文件为空")
+        try:
+            raw.decode("utf-8")
+        except UnicodeDecodeError:
+            raw.decode("gb18030")  # 不可解码在此抛错，报失败
+        atomic_write_bytes(Path(dest_path), raw)
 
         config_key = f"{safe_source_key}_{safe_title}"
         self._runtime_config.update_text_source(config_key, title, dest_path)
