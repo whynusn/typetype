@@ -46,7 +46,7 @@ from .federation import (
     repo_incompatibility,
     sort_endpoints_by_priority,
 )
-from .http_body import read_limited, urlopen_with_redirect_policy
+from .http_body import FetchDeadline, read_limited, urlopen_with_redirect_policy
 from .json_guard import bounded_json_loads
 from .manifest import validate_repo_manifest, verify_manifest_signature
 from .normalize import (
@@ -79,9 +79,14 @@ def _fetch_bytes(url: str, max_content_bytes: int) -> bytes | None:
             path = local_path_from_file_uri(url)
             with path.open("rb") as fh:
                 return read_limited(fh, max_content_bytes)
-        with urlopen_with_redirect_policy(url, timeout=10) as response:
+        # ADR-666：连接/重定向/读体共享 30s 总时长预算，
+        # 空闲 timeout 收紧到剩余内，滴流不能无限占用。
+        deadline = FetchDeadline()
+        with urlopen_with_redirect_policy(
+            url, timeout=min(10.0, max(deadline.remaining(), 0.001))
+        ) as response:
             # ADR-663/665：有界读 + 受控重定向（不降级/不跳私网/file://）。
-            return read_limited(response, max_content_bytes)
+            return read_limited(response, max_content_bytes, deadline=deadline)
     except (OSError, ValueError, urllib.error.URLError):
         return None
 
@@ -273,7 +278,13 @@ class InstanceClient:
     def _list_service_entries(self, base_url: str) -> list[dict] | None:
         result: list[dict] = []
         page = 1
+        # ADR-666：分页共享操作总预算（单页抓取 30s 上限
+        # 在默认 fetch 内）；注入的 fetch 函数无法中途打断，
+        # 至少页间检查，20 页滴流不再叠加成 10 分钟占用。
+        budget = FetchDeadline(120.0)
         while page <= _SERVICE_MAX_PAGES:
+            if budget.expired:
+                return None
             query = urlencode({"page": page, "limit": _SERVICE_PAGE_LIMIT})
             data = self._fetch_json(f"{base_url}/ott/v1/entries?{query}")
             if data is None:

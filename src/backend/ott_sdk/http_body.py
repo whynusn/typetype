@@ -19,29 +19,85 @@
   （起始 URL 本身即私网字面量时视为用户自建 LAN 源，放行
   私网跳转）、跨 origin 剥离敏感与条件请求头。
   ``utils.http_body`` 内联同一口径，两处改动须同步。
+- 总时长 deadline（ADR-666）：urllib 的 timeout 是单次读
+  空闲超时，滴流（探针：空闲 0.5s、每 0.2s 送 1 字节，
+  30 字节读满 6.0s 永不超时）可无限占用 worker。
+  ``read_limited`` 改分块读（read1 优先，一次原始读即
+  返回，不等凑满块）+ 逐块 deadline 检查（默认总时长
+  30s，含调用方传入的同一 ``FetchDeadline`` 时连接/响应
+  头阶段也计入），到期返回 ``None`` 与超限同口径；
+  读前把底层 socket 空闲超时收紧到剩余量内（只收紧
+  不放宽），停滞读在 deadline 处结束。
 """
 
 from __future__ import annotations
 
 import ipaddress
+import math
 import re
+import time
 import urllib.error
 import urllib.request
 from typing import Any
 from urllib.parse import urljoin, urlsplit, urlunsplit
 
 __all__ = [
+    "DEFAULT_FETCH_DEADLINE_S",
     "DEFAULT_MAX_RESPONSE_BYTES",
+    "FetchDeadline",
     "MAX_REDIRECTS",
     "REDIRECT_STATUS_CODES",
     "RedirectPolicyError",
     "read_limited",
+    "resolve_deadline_s",
     "resolve_redirect",
     "strip_sensitive_headers",
     "urlopen_with_redirect_policy",
 ]
 
 DEFAULT_MAX_RESPONSE_BYTES = 16 * 1024 * 1024
+
+# 与 utils.http_body 同口径（ADR-666）。
+DEFAULT_FETCH_DEADLINE_S = 30.0
+
+_CHUNK_SIZE = 64 * 1024
+
+
+def resolve_deadline_s(deadline_s: float | None) -> float:
+    """非正/非有限/非数值的 deadline 回落默认，永不无上限。"""
+    if isinstance(deadline_s, bool):
+        return DEFAULT_FETCH_DEADLINE_S
+    try:
+        value = float(deadline_s)  # type: ignore[arg-type]
+    except (TypeError, ValueError, OverflowError):
+        return DEFAULT_FETCH_DEADLINE_S
+    if not math.isfinite(value) or value <= 0:
+        return DEFAULT_FETCH_DEADLINE_S
+    return value
+
+
+class FetchDeadline:
+    """一次抓取的总时长预算（与 utils.http_body 同口径）。
+
+    调用方在 urlopen 前创建并传入 ``read_limited``，连接、
+    重定向与读体共享同一预算；``remaining()`` 供收紧
+    urlopen 的空闲 timeout。
+    """
+
+    def __init__(
+        self, deadline_s: float | None = None, *, clock: Any = time.monotonic
+    ) -> None:
+        self._clock = clock
+        self.total_s = resolve_deadline_s(deadline_s)
+        self._end = clock() + self.total_s
+
+    def remaining(self) -> float:
+        return self._end - self._clock()
+
+    @property
+    def expired(self) -> bool:
+        return self.remaining() <= 0
+
 
 MAX_REDIRECTS = 5
 REDIRECT_STATUS_CODES = frozenset({301, 302, 303, 307, 308})
@@ -72,24 +128,92 @@ class RedirectPolicyError(ValueError):
     """
 
 
-def read_limited(response: Any, max_bytes: int = 0) -> bytes | None:
-    """有界读 urllib 响应体；超限返回 ``None``。
+def _shrink_socket_timeout(response: Any, remaining: float) -> None:
+    """把底层 socket 空闲超时收紧到剩余量内（只收紧不放宽）。
 
-    只请求 ``limit + 1`` 字节：多出的 1 字节用来区分
-    「恰好等于上限」与「超过上限」。测试替身的 ``read()``
-    不接受参数时回落无参读后按同一上限校验（生产路径恒为
-    真实 urllib 响应，替身只存在于测试）。
+    urllib 响应链：response.fp（BufferedReader）.raw
+    （SocketIO）._sock；任一层取不到就跳过——逐块检查
+    仍兜底，越界量小于一个空闲周期。
+    """
+    candidates = [response]
+    fp = getattr(response, "fp", None)
+    if fp is not None:
+        candidates.append(fp)
+        raw = getattr(fp, "raw", None)
+        if raw is not None:
+            candidates.append(raw)
+            sock = getattr(raw, "_sock", None)
+            if sock is not None:
+                candidates.append(sock)
+    for obj in candidates:
+        settimeout = getattr(obj, "settimeout", None)
+        if not callable(settimeout):
+            continue
+        try:
+            current = (
+                obj.gettimeout() if callable(getattr(obj, "gettimeout", None)) else None
+            )
+            target = remaining if current is None else min(float(current), remaining)
+            if target > 0:
+                settimeout(target)
+        except (OSError, TypeError, ValueError, OverflowError):
+            continue
+        return
+
+
+def read_limited(
+    response: Any,
+    max_bytes: int = 0,
+    deadline_s: float | None = None,
+    *,
+    deadline: FetchDeadline | None = None,
+) -> bytes | None:
+    """有界读 urllib 响应体；超限或总时长到期返回 ``None``。
+
+    分块读（read1 优先：一次原始读即返回，滴流下逐块
+    检查 deadline；无 read1 回落 read(块大小)），只读
+    ``limit + 1`` 字节区分「恰好等于上限」与「超过」。
+    测试替身的 ``read()`` 不接受参数时回落无参读后按
+    同一上限与 deadline 校验（生产路径恒为真实 urllib
+    响应，替身只存在于测试）。本地文件对象同走此路，
+    deadline 对本地读无实际约束（读速远高于预算）。
     """
     limit = max_bytes if max_bytes > 0 else DEFAULT_MAX_RESPONSE_BYTES
-    try:
-        raw = response.read(limit + 1)
-    except TypeError:
-        raw = response.read()
-    if raw is None:
+    budget = deadline if deadline is not None else FetchDeadline(deadline_s)
+    want = limit + 1
+    chunks: list[bytes] = []
+    total = 0
+    read1 = getattr(response, "read1", None)
+    while total < want:
+        if budget.expired:
+            return None
+        _shrink_socket_timeout(response, budget.remaining())
+        size = min(_CHUNK_SIZE, want - total)
+        try:
+            chunk = read1(size) if callable(read1) else response.read(size)
+        except TimeoutError:
+            # socket 空闲超时已被收紧到剩余量内，停滞/滴流
+            # 在 deadline 处以超时收尾，与到期同口径。
+            return None
+        except TypeError:
+            raw = response.read()
+            if raw is None or budget.expired or len(raw) > limit:
+                return None
+            return bytes(raw)
+        if not chunk:
+            break
+        if budget.expired:
+            return None
+        chunks.append(bytes(chunk))
+        total += len(chunk)
+        if not callable(read1) and len(chunk) < size:
+            # 无 read1 时 read(amt) 语义是凑满或 EOF
+            # （http.client/本地文件同口径），短读即结束，
+            # 不再多读一轮。
+            break
+    if total > limit:
         return None
-    if len(raw) > limit:
-        return None
-    return bytes(raw)
+    return b"".join(chunks)
 
 
 def _numeric_ip_literal(hostname: str) -> int | None:

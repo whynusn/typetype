@@ -43,6 +43,9 @@ from ..utils.atomic_write import atomic_write_text
 from ..utils.file_read import read_text_limited
 from ..utils.http_body import (
     MAX_REDIRECTS,
+    FetchDeadline,
+    FetchDeadlineError,
+    deadline_chunks,
     REDIRECT_STATUS_CODES,
     RedirectPolicyError,
     resolve_redirect,
@@ -173,12 +176,18 @@ class ScriptCache:
         否则保持固定降级（主地址 → jsDelivr CDN，GitHub raw 直连在国内网络
         常超时，2026-08-13 实测）；脚本超限/非 raw URL 不触发兜底。
         """
+        # ADR-666：多候选共享操作总预算（单候选 30s 上限
+        # 由 _download_once 的 deadline 保证），候选再多
+        # 滴流总占用也有界。
+        budget = FetchDeadline(90.0)
         if self._router is not None:
             last_error: BaseException | None = None
             for candidate in self._router.ordered_candidates(url):
+                if budget.remaining() <= 0:
+                    break
                 t0 = time.monotonic()
                 try:
-                    source = self._download_once(candidate, max_bytes)
+                    source = self._download_once(candidate, max_bytes, budget=budget)
                     self._router.record(
                         candidate, ok=True, latency=time.monotonic() - t0
                     )
@@ -192,7 +201,7 @@ class ScriptCache:
                     )
             raise last_error or httpx.ConnectError("所有候选路径均失败")
         try:
-            return self._download_once(url, max_bytes)
+            return self._download_once(url, max_bytes, budget=budget)
         except _ScriptTooLargeError:
             raise
         except (httpx.HTTPError, httpx.InvalidURL, OSError):
@@ -202,10 +211,12 @@ class ScriptCache:
                     f"[ScriptCache] 主地址失败，jsDelivr CDN 降级: "
                     f"{redact_url(url)} → {redact_url(fallback)}"
                 )
-                return self._download_once(fallback, max_bytes)
+                return self._download_once(fallback, max_bytes, budget=budget)
             raise
 
-    def _download_once(self, url: str, max_bytes: int) -> str:
+    def _download_once(
+        self, url: str, max_bytes: int, budget: FetchDeadline | None = None
+    ) -> str:
         """单地址流式下载；字节累计与超限拒绝已抽至
         ott_sdk.script_download.accumulate_script_text（Phase 3b-part21），
         本方法只保留 httpx 流式请求本身（iter_text() 返回 str，len() 是
@@ -215,10 +226,21 @@ class ScriptCache:
         # raise_for_status 对 3xx 直接失败）；策略同 fetch_limited，
         # checksum/AST 校验在下载后不变。替身不跟随重定向，
         # follow_redirects=False 只传真实 Client。
+        # ADR-666：单候选总时长 ≤30s 且不超过操作预算剩余；
+        # 每跳空闲超时收紧到剩余内，逐块检查。
+        if budget is not None and budget.remaining() <= 0:
+            raise FetchDeadlineError("脚本下载操作总预算耗尽")
+        deadline = FetchDeadline(
+            min(30.0, budget.remaining()) if budget is not None else 30.0
+        )
         current_url = url
         visited = {url}
         for hop in range(MAX_REDIRECTS + 1):
-            stream_kwargs: dict[str, Any] = {"timeout": 10.0}
+            stream_kwargs: dict[str, Any] = {
+                "timeout": deadline.capped_timeout(10.0)
+                if type(self._client) is httpx.Client
+                else 10.0
+            }
             if type(self._client) is httpx.Client:
                 stream_kwargs["follow_redirects"] = False
             with self._client.stream("GET", current_url, **stream_kwargs) as response:
@@ -240,7 +262,9 @@ class ScriptCache:
                     current_url = target
                     continue
                 response.raise_for_status()
-                return accumulate_script_text(response.iter_text(), max_bytes)
+                return accumulate_script_text(
+                    deadline_chunks(response.iter_text(), deadline), max_bytes
+                )
         raise RedirectPolicyError(f"重定向超过 {MAX_REDIRECTS} 跳")
 
     def cache_path(self, cache_key: str) -> Path:

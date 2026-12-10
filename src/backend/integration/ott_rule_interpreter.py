@@ -58,6 +58,8 @@ from ..ott_sdk.url import (
 )
 from ..utils.http_body import (
     MAX_REDIRECTS,
+    FetchDeadline,
+    deadline_chunks,
     REDIRECT_STATUS_CODES,
     RedirectPolicyError,
     resolve_redirect,
@@ -433,6 +435,10 @@ class OttRuleInterpreter:
         # 不能绕过 SSRF 守卫），策略判定同 fetch_limited，
         # 跨 origin 剥离敏感头。POST 在 301/302/303 转 GET 并
         # 丢请求体（浏览器/httpx 口径），307/308 保留。
+        # ADR-666：TOTAL_FETCH_TIMEOUT_S 此前只是每阶段空闲
+        # 超时（名实不符），滴流/多跳可无限占用；现在是跨跳
+        # 总时长预算，每跳空闲收紧到剩余内、逐块检查。
+        deadline = FetchDeadline(TOTAL_FETCH_TIMEOUT_S)
         current_url = url
         current_method = method
         current_headers = dict(headers)
@@ -453,7 +459,7 @@ class OttRuleInterpreter:
                         request_url,
                         headers=pin_headers,
                         content=current_body if current_method == "POST" else None,
-                        timeout=TOTAL_FETCH_TIMEOUT_S,
+                        timeout=deadline.capped_timeout(TOTAL_FETCH_TIMEOUT_S),
                         follow_redirects=False,
                     ) as response:
                         status = response.status_code
@@ -474,7 +480,8 @@ class OttRuleInterpreter:
                             continue
                         response.raise_for_status()
                         return accumulate_response_text(
-                            response.iter_text(), self._max_bytes
+                            deadline_chunks(response.iter_text(), deadline),
+                            self._max_bytes,
                         )
                 if current_method == "POST":
                     response = self._client.post(
@@ -483,12 +490,14 @@ class OttRuleInterpreter:
                         content=current_body,
                         timeout=TOTAL_FETCH_TIMEOUT_S,
                     )
+                    deadline.check()
                 else:
                     response = self._client.get(
                         request_url,
                         headers=pin_headers,
                         timeout=TOTAL_FETCH_TIMEOUT_S,
                     )
+                    deadline.check()
                 status = int(getattr(response, "status_code", 200))
                 location = ""
                 resp_headers = getattr(response, "headers", None)
@@ -512,7 +521,9 @@ class OttRuleInterpreter:
                     current_url = target
                     continue
                 response.raise_for_status()
-                return accumulate_response_text(response.iter_text(), self._max_bytes)
+                return accumulate_response_text(
+                    deadline_chunks(response.iter_text(), deadline), self._max_bytes
+                )
             return None
         except (httpx.HTTPError, httpx.InvalidURL, OSError, ValueError):
             return None

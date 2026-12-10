@@ -140,7 +140,7 @@ def test_router_too_large_reraises_without_trying_next_candidate(
     cache = ScriptCache(cache_dir, _mock_http_client(), router=router)
     calls: list[str] = []
 
-    def _boom_once(url: str, max_bytes: int) -> str:
+    def _boom_once(url: str, max_bytes: int, **kwargs) -> str:
         calls.append(url)
         raise _ScriptTooLargeError("too big")
 
@@ -157,7 +157,7 @@ def test_router_first_candidate_success_records_ok(tmp_path, monkeypatch) -> Non
     router = _FakeRouter(candidates)
     cache = ScriptCache(cache_dir, _mock_http_client(), router=router)
 
-    def _ok(url: str, max_bytes: int) -> str:
+    def _ok(url: str, max_bytes: int, **kwargs) -> str:
         return _SAFE_SOURCE
 
     monkeypatch.setattr(cache, "_download_once", _ok)
@@ -172,7 +172,7 @@ def test_router_all_candidates_fail_records_each(tmp_path, monkeypatch) -> None:
     router = _FakeRouter(candidates)
     cache = ScriptCache(cache_dir, _mock_http_client(), router=router)
 
-    def _fail(url: str, max_bytes: int) -> str:
+    def _fail(url: str, max_bytes: int, **kwargs) -> str:
         raise httpx.ConnectError("offline")
 
     monkeypatch.setattr(cache, "_download_once", _fail)

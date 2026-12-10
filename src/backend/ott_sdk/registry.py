@@ -44,7 +44,7 @@ from dataclasses import dataclass
 from datetime import date as _date
 
 from .endorsements import summarize_endorsements
-from .http_body import read_limited, urlopen_with_redirect_policy
+from .http_body import FetchDeadline, read_limited, urlopen_with_redirect_policy
 from .json_guard import bounded_json_loads
 from .manifest import verify_manifest_signature
 from .normalize import is_valid_ipfs_cid
@@ -471,9 +471,13 @@ def default_fetch_registry_json(url: str) -> dict | None:
     """默认抓取：标准库 urllib，10 秒超时、1 MB 上限、受控重定向
     （ADR-665：不降级、不跳私网/file://）；失败返回 None。"""
     try:
-        with urlopen_with_redirect_policy(url, timeout=10) as response:
+        # ADR-666：连接/重定向/读体共享总时长预算。
+        deadline = FetchDeadline()
+        with urlopen_with_redirect_policy(
+            url, timeout=min(10.0, max(deadline.remaining(), 0.001))
+        ) as response:
             # ADR-663：有界读，1 MB 上限边读边停。
-            raw = read_limited(response, MAX_REGISTRY_BYTES)
+            raw = read_limited(response, MAX_REGISTRY_BYTES, deadline=deadline)
     except (OSError, ValueError, urllib.error.URLError):
         return None
     if raw is None:

@@ -35,12 +35,26 @@ chunked 大响应（或 gzip 炸弹，httpx 解压后同样全量进内存）即
   3xx 经 ``raise_for_status`` 按失败计）。每跳强制
   ``follow_redirects=False``，不让 Client 级 True 绕过策略。
   ``ott_sdk.http_body`` 内联同一口径，两处改动须同步。
+- 总时长 deadline（ADR-666）：httpx/urllib 的 timeout 都是
+  单次读空闲超时，服务器以小于空闲超时的间隔滴流（探针：
+  空闲 0.5s、每 0.2s 送 1 字节，30 字节读满 6.2s 且永不
+  超时）即可无限占用 worker——字节上限只决定读多少，
+  不决定读多久。本单点给每次抓取钉总时长（默认 30s，
+  含全部重定向跳）：每跳把各阶段空闲超时收紧为
+  min(原空闲, 剩余)，逐块检查，超限抛
+  ``FetchDeadlineError``（httpx.TimeoutException 子类，
+  既有超时处理原样吸收）。``deadline_s`` 非正/非有限回落
+  默认——远程抓取不再有无总时长形态。候选 failover 的
+  操作级总预算由调用方以剩余量逐个传入。
 """
 
 from __future__ import annotations
 
 import ipaddress
+import math
 import re
+import time
+import zlib
 from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import urljoin, urlsplit, urlunsplit
@@ -48,13 +62,19 @@ from urllib.parse import urljoin, urlsplit, urlunsplit
 import httpx
 
 __all__ = [
+    "DEFAULT_FETCH_DEADLINE_S",
     "DEFAULT_MAX_RESPONSE_BYTES",
+    "FetchDeadline",
+    "FetchDeadlineError",
     "MAX_REDIRECTS",
     "REDIRECT_STATUS_CODES",
     "LimitedResponse",
     "RedirectPolicyError",
     "ResponseTooLargeError",
+    "deadline_chunks",
     "fetch_limited",
+    "iter_response_bytes",
+    "resolve_deadline_s",
     "resolve_max_bytes",
     "resolve_redirect",
     "strip_sensitive_headers",
@@ -67,6 +87,197 @@ __all__ = [
 DEFAULT_MAX_RESPONSE_BYTES = 16 * 1024 * 1024
 
 _CHUNK_SIZE = 64 * 1024
+
+# 单次抓取总时长默认上限（含重定向跳）：OTT 面空闲超时 10s、
+# 正常体量 ≤16 MiB，30s 对应约 4.5 Mbit/s 地板；AI/晴发文等
+# 生成型面由调用方按其配置超时放宽（ApiClient）。
+DEFAULT_FETCH_DEADLINE_S = 30.0
+
+
+class FetchDeadlineError(httpx.TimeoutException):
+    """总时长 deadline 到期（滴流/多跳累计）。
+
+    子类化 httpx.TimeoutException，使既有
+    ``except httpx.TimeoutException / HTTPError`` 超时处理
+    原样吸收，按抓取失败计。
+    """
+
+
+def resolve_deadline_s(deadline_s: float | None) -> float:
+    """非正/非有限/非数值的 deadline 回落默认，永不无上限。"""
+    if isinstance(deadline_s, bool):
+        return DEFAULT_FETCH_DEADLINE_S
+    try:
+        value = float(deadline_s)  # type: ignore[arg-type]
+    except (TypeError, ValueError, OverflowError):
+        return DEFAULT_FETCH_DEADLINE_S
+    if not math.isfinite(value) or value <= 0:
+        return DEFAULT_FETCH_DEADLINE_S
+    return value
+
+
+class FetchDeadline:
+    """一次抓取（或一次多候选操作）的总时长预算。
+
+    ``remaining()`` 供调用方把操作预算分给下一个候选；
+    ``capped_timeout()`` 把 httpx 各阶段空闲超时收紧到
+    剩余量内——停滞的读在 deadline 处结束而不是再等一个
+    空闲周期，滴流则由逐块 ``check()`` 在首个越界块处
+    结束（越界量小于一个滴流间隔）。
+    """
+
+    def __init__(
+        self, deadline_s: float | None = None, *, clock: Any = time.monotonic
+    ) -> None:
+        self._clock = clock
+        self._end = clock() + resolve_deadline_s(deadline_s)
+        self.total_s = resolve_deadline_s(deadline_s)
+
+    def remaining(self) -> float:
+        return self._end - self._clock()
+
+    def check(self) -> None:
+        if self.remaining() <= 0:
+            raise FetchDeadlineError(f"抓取总时长超限: > {self.total_s:g}s")
+
+    def capped_timeout(self, base: Any) -> httpx.Timeout:
+        """各阶段超时 = min(原空闲, 剩余)；原为 None（不限）
+        时收紧为剩余。到期先抛 FetchDeadlineError。"""
+        remaining = self.remaining()
+        if remaining <= 0:
+            raise FetchDeadlineError(f"抓取总时长超限: > {self.total_s:g}s")
+        if isinstance(base, httpx.Timeout):
+            phases = (base.connect, base.read, base.write, base.pool)
+        elif base is None:
+            phases = (None, None, None, None)
+        else:
+            phases = (base, base, base, base)
+        capped = [
+            remaining if phase is None else min(float(phase), remaining)
+            for phase in phases
+        ]
+        return httpx.Timeout(
+            connect=capped[0], read=capped[1], write=capped[2], pool=capped[3]
+        )
+
+
+def deadline_chunks(chunks: Any, deadline: FetchDeadline) -> Any:
+    """逐块过 deadline 检查的迭代包装（iter_text 等逐 recv
+    yield 的迭代器；iter_bytes(chunk_size=N) 会攒满 N 才
+    yield，滴流下检查跑不到——字节面走 iter_response_bytes）。
+    """
+    for chunk in chunks:
+        deadline.check()
+        yield chunk
+
+
+class _ZlibStage:
+    """gzip/deflate 增量解码一阶段，输出块 ≤_CHUNK_SIZE。
+
+    口径镜像 httpx 解码器（deflate 首试 zlib 包装、失败
+    回落 raw deflate），但用 max_length 分片输出：64 KiB
+    压缩块一次解出数十 MiB 时内存仍有界（ADR-663 口径）。
+    """
+
+    def __init__(self, encoding: str) -> None:
+        self._encoding = encoding
+        self._first = True
+        wbits = zlib.MAX_WBITS | 16 if encoding == "gzip" else zlib.MAX_WBITS
+        self._obj = zlib.decompressobj(wbits)
+
+    def decode(self, data: bytes) -> list[bytes]:
+        pieces: list[bytes] = []
+        pending = data
+        while pending:
+            try:
+                out = self._obj.decompress(pending, _CHUNK_SIZE)
+            except zlib.error as exc:
+                if self._encoding == "deflate" and self._first:
+                    self._first = False
+                    self._obj = zlib.decompressobj(-zlib.MAX_WBITS)
+                    continue
+                raise httpx.DecodingError(str(exc)) from exc
+            self._first = False
+            if out:
+                pieces.append(out)
+            pending = self._obj.unconsumed_tail
+            if not out and not pending:
+                break
+        return pieces
+
+    def flush(self) -> list[bytes]:
+        try:
+            out = self._obj.flush()
+        except zlib.error as exc:
+            raise httpx.DecodingError(str(exc)) from exc
+        return [out] if out else []
+
+
+def _prepend(first: Any, rest: Any) -> Any:
+    yield first
+    yield from rest
+
+
+def iter_response_bytes(response: Any, deadline: FetchDeadline) -> Any:
+    """逐原始块 yield 解码后字节，每块过 deadline 检查。
+
+    不能用 ``response.iter_bytes(chunk_size=N)``：httpx
+    ByteChunker 攒满 N 字节才 yield，滴流（探针：每 0.2s
+    1 字节）下 deadline 检查在 EOF 前跑不到，总时长形同
+    虚设。改走 ``iter_raw()``（逐 recv yield）+ 自带增量
+    解码（identity/gzip/deflate 及多重编码，输出块有界）；
+    br/zstd 等本环境无解码库的编码回落 httpx iter_bytes
+    保持其原有报错口径（deadline 粒度随之降级，见 ADR-666）。
+    """
+    if type(response) is not httpx.Response:
+        # 测试替身保持旧 iter_bytes 调用形态（生产恒为真实
+        # Response）；deadline 逐块检查口径一致。
+        yield from deadline_chunks(
+            response.iter_bytes(chunk_size=_CHUNK_SIZE), deadline
+        )
+        return
+    encoding = _header_value(getattr(response, "headers", None), "content-encoding")
+    names = [name.strip().lower() for name in encoding.split(",") if name.strip()]
+    stages: list[_ZlibStage] = []
+    for name in reversed(names):
+        if name in ("identity", ""):
+            continue
+        if name in ("gzip", "x-gzip"):
+            stages.append(_ZlibStage("gzip"))
+        elif name == "deflate":
+            stages.append(_ZlibStage("deflate"))
+        else:
+            yield from deadline_chunks(
+                response.iter_bytes(chunk_size=_CHUNK_SIZE), deadline
+            )
+            return
+    try:
+        raw_chunks = response.iter_raw()
+        first_raw = next(raw_chunks, None)
+    except httpx.StreamConsumed:
+        # 已物化响应（MockTransport content= 形态）：内容已在
+        # 内存，iter_bytes 直接切块，deadline 逐块检查即可。
+        yield from deadline_chunks(
+            response.iter_bytes(chunk_size=_CHUNK_SIZE), deadline
+        )
+        return
+    if first_raw is not None:
+        raw_chunks = _prepend(first_raw, raw_chunks)
+    for raw in raw_chunks:
+        deadline.check()
+        pieces = [raw]
+        for stage in stages:
+            pieces = [out for piece in pieces for out in stage.decode(piece)]
+        yield from pieces
+    deadline.check()
+    pieces = [b""]
+    for stage in stages:
+        pieces = [
+            out
+            for piece in pieces
+            for out in (stage.decode(piece) if piece else []) + stage.flush()
+        ]
+    yield from pieces
 
 
 class ResponseTooLargeError(ValueError):
@@ -297,6 +508,7 @@ def fetch_limited(
     max_bytes: int = 0,
     *,
     request_style: bool = False,
+    deadline_s: float | None = None,
     **kwargs: Any,
 ) -> LimitedResponse:
     """流式抓取并按上限截断拒绝，返回已物化的有限响应。
@@ -307,58 +519,76 @@ def fetch_limited(
     违规/超跳数/环路抛 ``RedirectPolicyError``（ValueError）。
     """
     limit = resolve_max_bytes(max_bytes)
+    deadline = FetchDeadline(deadline_s)
     verb_upper = method.upper()
     follow = verb_upper in ("GET", "HEAD")
     if type(client) is httpx.Client:
-        current_url = url
-        current_kwargs = dict(kwargs)
-        visited = {url}
-        for hop in range(MAX_REDIRECTS + 1):
-            # 强制不让 Client 级 follow_redirects=True 绕过策略
-            # （update_checker 旧自建 Client 即 True）。
-            current_kwargs["follow_redirects"] = False
-            with client.stream(verb_upper, current_url, **current_kwargs) as response:
-                location = _header_value(response.headers, "location")
-                if (
-                    follow
-                    and response.status_code in REDIRECT_STATUS_CODES
-                    and location
-                ):
-                    if hop >= MAX_REDIRECTS:
-                        raise RedirectPolicyError(f"重定向超过 {MAX_REDIRECTS} 跳")
-                    target = resolve_redirect(current_url, location, url)
-                    if target in visited:
-                        raise RedirectPolicyError("重定向环路被拒绝")
-                    visited.add(target)
-                    headers = current_kwargs.get("headers")
-                    if isinstance(headers, dict):
-                        current_kwargs["headers"] = strip_sensitive_headers(
-                            headers, current_url, target
-                        )
-                    # params/请求体只属于首跳，Location 已是完整目标。
-                    for key in ("params", "json", "data", "files", "content"):
-                        current_kwargs.pop(key, None)
-                    current_url = target
-                    continue
-                declared = _declared_length(response.headers)
-                if declared > limit:
-                    raise ResponseTooLargeError(limit, declared)
-                chunks: list[bytes] = []
-                total = 0
-                for chunk in response.iter_bytes(chunk_size=_CHUNK_SIZE):
-                    total += len(chunk)
-                    if total > limit:
-                        raise ResponseTooLargeError(limit, total)
-                    chunks.append(chunk)
-                content = b"".join(chunks)
-                return LimitedResponse(
-                    status_code=response.status_code,
-                    headers=response.headers,
-                    content=content,
-                    text=_decode_text(content, response.encoding),
-                    _request=response.request,
-                )
-        raise RedirectPolicyError(f"重定向超过 {MAX_REDIRECTS} 跳")
+        try:
+            current_url = url
+            current_kwargs = dict(kwargs)
+            visited = {url}
+            for hop in range(MAX_REDIRECTS + 1):
+                # 强制不让 Client 级 follow_redirects=True 绕过策略
+                # （update_checker 旧自建 Client 即 True）。
+                current_kwargs["follow_redirects"] = False
+                # ADR-666：每跳空闲超时收紧到总时长剩余内，跳数
+                # 累计耗时不重置预算。
+                base_timeout = kwargs.get("timeout", client.timeout)
+                current_kwargs["timeout"] = deadline.capped_timeout(base_timeout)
+                with client.stream(
+                    verb_upper, current_url, **current_kwargs
+                ) as response:
+                    location = _header_value(response.headers, "location")
+                    if (
+                        follow
+                        and response.status_code in REDIRECT_STATUS_CODES
+                        and location
+                    ):
+                        if hop >= MAX_REDIRECTS:
+                            raise RedirectPolicyError(f"重定向超过 {MAX_REDIRECTS} 跳")
+                        target = resolve_redirect(current_url, location, url)
+                        if target in visited:
+                            raise RedirectPolicyError("重定向环路被拒绝")
+                        visited.add(target)
+                        headers = current_kwargs.get("headers")
+                        if isinstance(headers, dict):
+                            current_kwargs["headers"] = strip_sensitive_headers(
+                                headers, current_url, target
+                            )
+                        # params/请求体只属于首跳，Location 已是完整目标。
+                        for key in ("params", "json", "data", "files", "content"):
+                            current_kwargs.pop(key, None)
+                        current_url = target
+                        continue
+                    declared = _declared_length(response.headers)
+                    if declared > limit:
+                        raise ResponseTooLargeError(limit, declared)
+                    chunks: list[bytes] = []
+                    total = 0
+                    deadline.check()
+                    for chunk in iter_response_bytes(response, deadline):
+                        total += len(chunk)
+                        if total > limit:
+                            raise ResponseTooLargeError(limit, total)
+                        chunks.append(chunk)
+                    content = b"".join(chunks)
+                    return LimitedResponse(
+                        status_code=response.status_code,
+                        headers=response.headers,
+                        content=content,
+                        text=_decode_text(content, response.encoding),
+                        _request=response.request,
+                    )
+            raise RedirectPolicyError(f"重定向超过 {MAX_REDIRECTS} 跳")
+        except httpx.TimeoutException as exc:
+            # 空闲超时已被收紧到剩余量内：停滞读在 deadline
+            # 处以 ReadTimeout 收尾，归一为 FetchDeadlineError
+            # （ConnectTimeout 等提前触发的空闲超时不转换）。
+            if not isinstance(exc, FetchDeadlineError) and deadline.remaining() <= 0.1:
+                raise FetchDeadlineError(
+                    f"抓取总时长超限: > {deadline.total_s:g}s"
+                ) from exc
+            raise
     # 测试替身路径：保持旧调用形态，读后按同一上限校验；
     # 重定向口径与真实路径一致（替身返回 302+Location 时
     # 以同一策略跟随，旧替身只回 200 不受影响）。
@@ -367,6 +597,7 @@ def fetch_limited(
     current_kwargs = dict(kwargs)
     visited = {url}
     for hop in range(MAX_REDIRECTS + 1):
+        deadline.check()
         caller = getattr(client, verb, None)
         if (
             not request_style
@@ -376,6 +607,7 @@ def fetch_limited(
             response = caller(current_url, **current_kwargs)
         else:
             response = client.request(method=method, url=current_url, **current_kwargs)
+        deadline.check()
         status = int(getattr(response, "status_code", 200))
         location = _header_value(getattr(response, "headers", None), "location")
         if follow and status in REDIRECT_STATUS_CODES and location:

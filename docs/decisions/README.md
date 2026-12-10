@@ -682,6 +682,7 @@
 | 663 | [响应体流式上限收口——边读边停，远程响应不再无上限](./663-response-body-limit-closure.md) | 2026-12-09 | accepted |
 | 664 | [本地文件有界读取收口——file:// 不再是无上限后门](./664-local-file-limit-closure.md) | 2026-12-09 | accepted |
 | 665 | [受控重定向收口——不跟随是假成功、无条件跟随是 SSRF](./665-redirect-closure.md) | 2026-12-10 | accepted |
+| 666 | [总时长 deadline 收口——空闲超时挡不住滴流](./666-fetch-deadline-closure.md) | 2026-12-10 | accepted |
 
 ---
 

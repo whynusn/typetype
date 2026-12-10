@@ -34,6 +34,8 @@ from ..models.dto.update_info import UpdateInfo
 from ..utils.atomic_write import commit_staged, make_staged_path
 from ..utils.http_body import (
     MAX_REDIRECTS,
+    FetchDeadline,
+    iter_response_bytes,
     REDIRECT_STATUS_CODES,
     RedirectPolicyError,
     fetch_limited,
@@ -97,11 +99,13 @@ DEFAULT_DOWNLOAD_MIRRORS = [
 UPDATE_PUBKEY = "6ec026104d99919fdb050537d69ea4a6b71993ce124906437aeb4abc1335d16d"
 
 # 单次下载默认 chunk 大小（流式写盘 + 增量 sha256）。
-_DOWNLOAD_CHUNK_SIZE = 65536
 
 # ADR-663：更新包下载总量上限（防镜像无限流填满磁盘；正常包
 # 在百 MB 量级，1 GiB 留足余量）。超限按写失败吸收并删临时文件。
 _DOWNLOAD_MAX_BYTES = 1024 * 1024 * 1024
+# ADR-666：更新包总时长上限（1 GiB 上限下约 0.5 MiB/s 地板）；
+# 此前只有 15s 空闲超时，滴流可无限占用下载线程与 .part 文件。
+_DOWNLOAD_DEADLINE_S = 1800.0
 
 
 def _parse_version(value: str) -> tuple[tuple[int, int, int], list[str] | None]:
@@ -501,12 +505,16 @@ class UpdateChecker:
         # ADR-665：受控跟随重定向（GitHub 资产 302 到签名 S3
         # 是正常形态，此前靠 Client 级 follow_redirects=True
         # 无条件跟随，可降级/跳内网）；sha256 校验在下载后不变。
+        deadline = FetchDeadline(_DOWNLOAD_DEADLINE_S)
         current_url = url
         visited = {url}
         for hop in range(MAX_REDIRECTS + 1):
             stream_kwargs: dict[str, Any] = {}
             if type(self._client) is httpx.Client:
                 stream_kwargs["follow_redirects"] = False
+                # 每跳空闲超时收紧到总时长剩余内（原 Client
+                # 15s 空闲口径保留为上限）。
+                stream_kwargs["timeout"] = deadline.capped_timeout(self._client.timeout)
             with self._client.stream("GET", current_url, **stream_kwargs) as response:
                 location = ""
                 headers = getattr(response, "headers", None)
@@ -529,7 +537,9 @@ class UpdateChecker:
                 hasher = hashlib.sha256()
                 total = 0
                 with tmp_path.open("wb") as fh:
-                    for chunk in response.iter_bytes(chunk_size=_DOWNLOAD_CHUNK_SIZE):
+                    # ADR-666：iter_raw 逐块检查（iter_bytes
+                    # 攒满块才 yield，滴流下 deadline 跑不到）。
+                    for chunk in iter_response_bytes(response, deadline):
                         total += len(chunk)
                         if total > _DOWNLOAD_MAX_BYTES:
                             raise OSError(

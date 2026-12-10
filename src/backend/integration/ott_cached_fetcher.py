@@ -15,6 +15,7 @@ from ..utils.atomic_write import atomic_write_text
 from ..utils.file_read import read_text_limited, read_text_prefix
 from ..utils.http_body import (
     DEFAULT_MAX_RESPONSE_BYTES,
+    FetchDeadline,
     ResponseTooLargeError,
     fetch_limited,
 )
@@ -221,12 +222,18 @@ class OttCachedFetcher:
         jsDelivr → 显式镜像 → IPFS 网关）。"""
         if url.startswith("file://"):
             return self._read_local_json(url, max_bytes=max_bytes)
+        # ADR-666：多候选 failover 共享 120s 操作总预算，
+        # 单候选 ≤30s（fetch_limited 默认）；预算耗尽即停，
+        # 不再逐个候选滴流占用 worker。
+        budget = FetchDeadline(120.0)
         if self._router is None:
             # 兼容路径（无智能路由）：主 → jsDelivr(主) → 显式镜像 →
             # jsDelivr(镜像) → IPFS 网关（主 URL 派生），保持固定 failover
             # 原语义，IPFS 只追加在最后。
             for candidate in [url, *(mirrors or [])]:
-                data = self._fetch_json_once(candidate, max_bytes=max_bytes)
+                data = self._fetch_json_once(
+                    candidate, max_bytes=max_bytes, budget=budget
+                )
                 if data is not None:
                     return data
                 fallback = to_jsdelivr_url(candidate)
@@ -235,7 +242,9 @@ class OttCachedFetcher:
                         f"[OttCachedFetcher] 主地址失败，jsDelivr CDN 降级: "
                         f"{redact_url(candidate)} → {redact_url(fallback)}"
                     )
-                    data = self._fetch_json_once(fallback, max_bytes=max_bytes)
+                    data = self._fetch_json_once(
+                        fallback, max_bytes=max_bytes, budget=budget
+                    )
                     if data is not None:
                         return data
             for gateway_url in self._ipfs_candidates(url, ipfs_cid):
@@ -243,7 +252,9 @@ class OttCachedFetcher:
                     f"[OttCachedFetcher] 镜像均失败，IPFS 网关降级: "
                     f"{redact_url(gateway_url)}"
                 )
-                data = self._fetch_json_once(gateway_url, max_bytes=max_bytes)
+                data = self._fetch_json_once(
+                    gateway_url, max_bytes=max_bytes, budget=budget
+                )
                 if data is not None:
                     return data
             return None
@@ -252,7 +263,7 @@ class OttCachedFetcher:
         )
         for candidate in candidates:
             t0 = time.monotonic()
-            data = self._fetch_json_once(candidate, max_bytes=max_bytes)
+            data = self._fetch_json_once(candidate, max_bytes=max_bytes, budget=budget)
             self._router.record(
                 candidate, ok=data is not None, latency=time.monotonic() - t0
             )
@@ -260,10 +271,20 @@ class OttCachedFetcher:
                 return data
         return None
 
-    def _fetch_json_once(self, url: str, max_bytes: int = 0) -> dict | None:
+    def _fetch_json_once(
+        self, url: str, max_bytes: int = 0, budget: FetchDeadline | None = None
+    ) -> dict | None:
         try:
             # ADR-663：流式边读边停，超限不全量进内存。
-            response = fetch_limited(self._client, "GET", url, max_bytes)
+            if budget is not None and budget.remaining() <= 0:
+                return None
+            response = fetch_limited(
+                self._client,
+                "GET",
+                url,
+                max_bytes,
+                deadline_s=min(30.0, budget.remaining()) if budget else None,
+            )
             response.raise_for_status()
             data = bounded_json_loads(response.content)
         except ResponseTooLargeError as e:
@@ -291,12 +312,15 @@ class OttCachedFetcher:
         / IPFS 网关最后降级）。"""
         if url.startswith("file://"):
             return self._read_local_text(url, max_bytes=max_bytes)
+        budget = FetchDeadline(120.0)  # ADR-666 操作总预算，同 _fetch_json
         if self._router is None:
             # 兼容路径（无智能路由）：主 → jsDelivr(主) → 显式镜像 →
             # jsDelivr(镜像) → IPFS 网关（主 URL 派生），保持固定 failover
             # 原语义，IPFS 只追加在最后。
             for candidate in [url, *(mirrors or [])]:
-                content = self._fetch_text_once(candidate, max_bytes=max_bytes)
+                content = self._fetch_text_once(
+                    candidate, max_bytes=max_bytes, budget=budget
+                )
                 if content is not None:
                     return content
                 fallback = to_jsdelivr_url(candidate)
@@ -305,7 +329,9 @@ class OttCachedFetcher:
                         f"[OttCachedFetcher] 主地址失败，jsDelivr CDN 降级: "
                         f"{redact_url(candidate)} → {redact_url(fallback)}"
                     )
-                    content = self._fetch_text_once(fallback, max_bytes=max_bytes)
+                    content = self._fetch_text_once(
+                        fallback, max_bytes=max_bytes, budget=budget
+                    )
                     if content is not None:
                         return content
             for gateway_url in self._ipfs_candidates(url, ipfs_cid):
@@ -313,7 +339,9 @@ class OttCachedFetcher:
                     f"[OttCachedFetcher] 镜像均失败，IPFS 网关降级: "
                     f"{redact_url(gateway_url)}"
                 )
-                content = self._fetch_text_once(gateway_url, max_bytes=max_bytes)
+                content = self._fetch_text_once(
+                    gateway_url, max_bytes=max_bytes, budget=budget
+                )
                 if content is not None:
                     return content
             return None
@@ -322,7 +350,9 @@ class OttCachedFetcher:
         )
         for candidate in candidates:
             t0 = time.monotonic()
-            content = self._fetch_text_once(candidate, max_bytes=max_bytes)
+            content = self._fetch_text_once(
+                candidate, max_bytes=max_bytes, budget=budget
+            )
             self._router.record(
                 candidate, ok=content is not None, latency=time.monotonic() - t0
             )
@@ -330,10 +360,20 @@ class OttCachedFetcher:
                 return content
         return None
 
-    def _fetch_text_once(self, url: str, max_bytes: int = 0) -> str | None:
+    def _fetch_text_once(
+        self, url: str, max_bytes: int = 0, budget: FetchDeadline | None = None
+    ) -> str | None:
         try:
             # ADR-663：流式边读边停，超限不全量进内存。
-            response = fetch_limited(self._client, "GET", url, max_bytes)
+            if budget is not None and budget.remaining() <= 0:
+                return None
+            response = fetch_limited(
+                self._client,
+                "GET",
+                url,
+                max_bytes,
+                deadline_s=min(30.0, budget.remaining()) if budget else None,
+            )
             response.raise_for_status()
         except ResponseTooLargeError as e:
             log_warning(
