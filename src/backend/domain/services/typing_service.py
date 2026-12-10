@@ -78,6 +78,12 @@ class TypingState:
     wrong_char_prefix_sum: dict[int, int] = field(default_factory=dict)
     last_commit_time_ms: float = 0.0
     plain_doc: str = ""
+    # ADR-687：已打文本镜像（下 pane 实际文本，含超打部分）。
+    # 计分字数 char_count 钳制到 total_chars，镜像保留超额，
+    # 删超额字时计分不回退；删除的 UTF-16 换算按镜像尾部
+    # 实际字宽，不再拿 plain_doc 当代理。clear() 与
+    # char_count 同口径不清（QML 异步删除事件靠它对齐）。
+    typed_text: str = ""
     text_id: int | None = None
     text_title: str = ""
     peak_speed: float = 0.0

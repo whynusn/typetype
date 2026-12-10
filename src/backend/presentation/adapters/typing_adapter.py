@@ -126,8 +126,13 @@ class TypingAdapter(QObject):
         target_units = abs(grow_length)
         units = 0
         count = 0
-        char_count = self._typing_service.score_data.char_count
-        text_before_cursor = self._typing_service.state.plain_doc[:char_count]
+        # ADR-687：按已打文本镜像尾部的实际字宽换算——旧实现拿
+        # plain_doc 当代理，已打星平面字（UTF-16 两单位）退格时
+        # 按原文 BMP 字数满两单位，连带多删一个已打对的字。
+        text_before_cursor = self._typing_service.state.typed_text
+        if not isinstance(text_before_cursor, str) or not text_before_cursor:
+            char_count = self._typing_service.score_data.char_count
+            text_before_cursor = self._typing_service.state.plain_doc[:char_count]
         for char in reversed(text_before_cursor):
             units += self._utf16_len(char)
             count += 1
@@ -353,15 +358,18 @@ class TypingAdapter(QObject):
             codepoint_grow_length = self._codepoint_delta_from_utf16_delta(
                 s, grow_length
             )
+        scored_before = self._typing_service.score_data.char_count
         char_updates, is_completed = self._typing_service.handle_committed_text(
             normalized, codepoint_grow_length
         )
+        scored_delta = self._typing_service.score_data.char_count - scored_before
 
         # 和弦模式：按本次实际提交的字符数计逻辑击键（和弦内多余物理按键
         # 不重复累加）；删除/退格路径由 handleBackspace 单独计一次，避免
         # 重复计数。计码点数而非 UTF-16 长度，与 char_count 口径一致。
-        if self.chord_mode_enabled and codepoint_grow_length > 0:
-            self._typing_service.accumulate_logical_key(codepoint_grow_length)
+        # ADR-687：逻辑击键按钳制后的计分增量计，超打不灌水。
+        if self.chord_mode_enabled and scored_delta > 0:
+            self._typing_service.accumulate_logical_key(scored_delta)
 
         if self._cursor and char_updates:
             self._cursor.beginEditBlock()

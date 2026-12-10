@@ -30,7 +30,7 @@ def _fresh_state() -> TypingState:
 
 
 def _over_committed_state() -> TypingState:
-    """total=2、plain_doc='ab'，一次超打提交后 char_count=3（> total）。
+    """total=2、plain_doc='ab'，一次超打提交后镜像 3 字、char_count 钳制 2。
 
     该状态是 553 行与 568->575 弧的前提：替换提交（grow_length=0）
     从 begin_pos=1 起写，第二个字越过 total_chars。
@@ -42,7 +42,7 @@ def _over_committed_state() -> TypingState:
     updates, completed = apply_event(state, TextCommitted("abc", 3, 1100.0))
     assert updates == [(0, "a", False), (1, "b", False)]
     assert completed is True
-    assert state.score_data.char_count == 3
+    assert state.score_data.char_count == 2
     assert state.last_commit_time_ms == 1100.0
     return state
 
@@ -119,19 +119,20 @@ def test_recompute_gap_closes_wrong_run():
 def test_append_breaks_past_total_chars():
     """463 行：纯追加循环写到 total_chars 即停，超打的字不落库。
 
-    total=2 时提交 3 字：第 2 字 pos=2 越界 break；但 char_count
-    仍按 grow_length 累加（3），与旧 handle_committed_text 同义。
+    total=2 时提交 3 字：第 2 字 pos=2 越界 break；ADR-687 起
+    char_count 钳制到 total（2），超打只留 typed_text 镜像。
     """
     state = _over_committed_state()
     assert state.wrong_char_prefix_sum == {0: 0, 1: 0}
-    assert state.score_data.char_count == 3
+    assert state.score_data.char_count == 2
+    assert state.typed_text == "abc"
 
 
 def test_replace_breaks_past_total_chars_and_skips_delete():
     """553 行 + 弧 568->575：替换提交（grow_length=0）同样在 total 处截断，
     且不走删除分支（last_commit_time_ms 不被重锚）。
 
-    前置超打状态 char_count=3、total=2；提交 'xy' grow=0：
+    前置超打状态镜像 3 字、char_count=2、total=2；提交 'xy' grow=0：
     begin_pos=1，第 1 字 pos=2 越界 break；grow_length == 0 故
     `grow_length < 0` 为假，last_commit_time_ms 保持 1100.0。
     """
@@ -139,13 +140,15 @@ def test_replace_breaks_past_total_chars_and_skips_delete():
     updates, completed = apply_event(state, TextCommitted("xy", 0, 1200.0))
     assert updates == [(1, "b", True)]
     assert completed is False
-    assert state.score_data.char_count == 3
+    assert state.score_data.char_count == 2
     assert state.last_commit_time_ms == 1100.0
-    # 替换路径全量重算：pos 1 被改错，pos 2 缺失打断——正确段与错误段各闭合 1 字 / 1 段。
+    # 替换路径全量重算（ADR-687 钳制后计分区间 2 字）：pos 0 对段闭合，
+    # pos 1 错字是当前连错段（未闭合），不再有 pos 2 缺失打断的假闭合。
     assert state.closed_correct_streak_chars == 1
     assert state.closed_correct_streak_runs == 1
-    assert state.closed_wrong_streak_chars == 1
-    assert state.closed_wrong_streak_runs == 1
+    assert state.closed_wrong_streak_chars == 0
+    assert state.closed_wrong_streak_runs == 0
+    assert state.current_wrong_streak == 1
 
 
 def test_append_commit_emits_debug_log(caplog):

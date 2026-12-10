@@ -197,6 +197,19 @@ QQC.Pane {
                 if (growLength > 0)
                     startPos -= growLength;
                 var committedText = currentText.substring(startPos);
+                // ADR-687：等长替换（选中末尾错字改打）growLength=0，
+                // 旧门控 if (growLength) 永不通知后端——下 pane 全对
+                // 后端仍记错字且不完成。按公共前缀 diff 取替换尾段
+                // 上报，growLength 仍为 0（后端按尾段位置回算）。
+                var isEqualReplace = false;
+                if (growLength === 0 && currentText !== root.lastText) {
+                    var prefix = 0;
+                    while (prefix < currentText.length
+                           && currentText[prefix] === root.lastText[prefix])
+                        prefix++;
+                    committedText = currentText.substring(prefix);
+                    isEqualReplace = committedText.length > 0;
+                }
 
                 if (appBridge) {
                     //==============================================
@@ -232,7 +245,7 @@ QQC.Pane {
                     //==============================================
                     // 处理字符增删事件
                     //==============================================
-                    if (growLength) {
+                    if (growLength || isEqualReplace) {
                         appBridge.handleCommittedText(committedText, growLength);
                         if (growLength < 0) {
                             appBridge.accumulateCorrection();

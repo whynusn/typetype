@@ -218,10 +218,11 @@ def test_codepoint_delta_positive_exhausts_string():
 
 
 def _make_delta_service(plain_doc: str, char_count: int) -> MagicMock:
-    """负向分支用 mock service：只提供 score_data.char_count 与 state.plain_doc。"""
+    """负向分支用 mock service：char_count/plain_doc/typed_text（ADR-687 镜像）。"""
     service = MagicMock()
     service.score_data.char_count = char_count
     service.state.plain_doc = plain_doc
+    service.state.typed_text = plain_doc[:char_count]
     return service
 
 

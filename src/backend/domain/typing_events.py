@@ -239,6 +239,7 @@ def apply_event(
     if isinstance(event, TotalCharsSet):
         state.total_chars = event.total
         s.char_count = 0
+        state.typed_text = ""  # ADR-687：与 char_count 同口径归零
         s.wrong_char_count = 0
         s.first_char_time = 0.0
         s.fastest_char_time = 0.0
@@ -428,17 +429,29 @@ def _apply_text_committed(
     grow_length = event.grow_length
     char_updates: list[tuple[int, str, bool]] = []
     is_completed = False
-    begin_pos = s.char_count + grow_length - len(text)
+    # ADR-687：以已打文本镜像长度为原始字数（char_count 是钳制
+    # 后的计分字数，超打时小于镜像）。旧状态/测试替身只有
+    # char_count 无镜像时按 plain_doc 前缀补齐（最佳努力）。
+    if not state.typed_text and s.char_count > 0:
+        state.typed_text = state.plain_doc[: s.char_count]
+    raw_before = len(state.typed_text)
+    begin_pos = raw_before + grow_length - len(text)
     if begin_pos < 0:
         return char_updates, is_completed
+    new_typed = state.typed_text[:begin_pos] + text
+    scored_before = s.char_count
+    scored_after = (
+        min(len(new_typed), state.total_chars)
+        if state.total_chars > 0
+        else len(new_typed)
+    )
     now_ms = event.timestamp_ms
 
     if grow_length > 0:
         # 纯追加路径（begin_pos == 提交前字数）：新提交的字全部落在未提交
         # 位置，可逐字增量更新当前连续；否则本次提交覆盖了已提交位置的正
         # 确性，增量值不再可信，循环后全量重算，见 ADR-399。
-        char_count_before = s.char_count
-        is_pure_append = begin_pos == char_count_before
+        is_pure_append = begin_pos == raw_before
         if (
             s.char_count == 0
             and s.first_char_time == 0.0
@@ -511,7 +524,7 @@ def _apply_text_committed(
                 log_debug(
                     f"[TypingService] handle_committed_text: "
                     f"s='{text}' grow_length={grow_length} begin_pos={begin_pos} "
-                    f"pos={pos} char='{char}' char_count_before={s.char_count} "
+                    f"pos={pos} char='{char}' char_count_before={scored_before} "
                     f"elapsed_ms={elapsed_ms:.0f} per_char_ms={per_char_ms:.0f} "
                     f"is_phrase={is_phrase} phrase_positions={sorted(state.phrase_positions)}"
                 )
@@ -519,7 +532,9 @@ def _apply_text_committed(
                 char_stats.accumulate(char, per_char_ms, is_error)
 
         state.last_commit_time_ms = now_ms
-        s.char_count += grow_length
+        # ADR-687：超打部分不计分——char_count 钳制到 total_chars
+        # （旧实现全额累加，粘贴越界字数灌进成绩/history/totals）。
+        s.char_count = scored_after
         if not is_pure_append:
             # 覆盖路径：已提交位置的正确性被改写，增量维护的当前连续不再
             # 可信，按已打文本全量重算（历史最大值不回退），见 ADR-399。
@@ -537,16 +552,6 @@ def _apply_text_committed(
                 s.biao_ding_count += 1
                 state.last_punct_key_time_ms = 0.0
 
-        if (
-            state.total_chars > 0
-            and s.char_count >= state.total_chars
-            and state.is_started
-        ):
-            last_pos = state.total_chars - 1
-            prev_wrong = state.wrong_char_prefix_sum.get(last_pos - 1, 0)
-            last_wrong = state.wrong_char_prefix_sum.get(last_pos, prev_wrong)
-            if last_wrong == prev_wrong:
-                is_completed = True
     else:
         for i in range(len(text)):
             if begin_pos + i >= state.total_chars:
@@ -566,17 +571,33 @@ def _apply_text_committed(
             s.wrong_char_count = state.wrong_char_prefix_sum.get(begin_pos + i, 0)
 
         if grow_length < 0:
-            char_count = s.char_count
-            for i in range(char_count + grow_length, char_count):
+            # ADR-687：只清计分区间内真正被删的位置（删超额字
+            # 不动计分区间）；提交时刻一并清理，防重打沿用旧时刻。
+            for i in range(scored_after, scored_before):
                 char_updates.append((i, "", False))
                 state.phrase_positions.discard(i)
+                state.char_commit_times.pop(i, None)
             state.last_commit_time_ms = now_ms
 
-        s.char_count += grow_length
+        s.char_count = scored_after
         # 替换 / 删除路径：已打文本缩短或位置正确性被改写，当前连续按
         # 删除后的已打文本末尾重算（历史最大值不回退），见 ADR-399。
         _recompute_correct_streak(state)
 
+    # ADR-687 不变式收口：错字数恒等于计分区间前缀和末值
+    # （删除传空串时旧实现循环不执行、错字残留，字准可为负）；
+    # 完成判定统一在收口处（等长替换改对末字同样完成，
+    # 旧实现只在追加分支判定）。
+    state.typed_text = new_typed
+    s.wrong_char_count = (
+        state.wrong_char_prefix_sum.get(scored_after - 1, 0) if scored_after > 0 else 0
+    )
+    if state.total_chars > 0 and scored_after >= state.total_chars and state.is_started:
+        last_pos = state.total_chars - 1
+        prev_wrong = state.wrong_char_prefix_sum.get(last_pos - 1, 0)
+        last_wrong = state.wrong_char_prefix_sum.get(last_pos, prev_wrong)
+        if last_wrong == prev_wrong:
+            is_completed = True
     return char_updates, is_completed
 
 
@@ -635,6 +656,7 @@ def states_equal(a: TypingState, b: TypingState) -> bool:
         "wrong_char_prefix_sum",
         "last_commit_time_ms",
         "plain_doc",
+        "typed_text",
         "text_id",
         "text_title",
         "peak_speed",
