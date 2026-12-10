@@ -20,6 +20,20 @@ from typing import Any
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
+from .limits import (
+    MAX_CLIENT_FEATURES,
+    MAX_DESCRIPTION_CHARS,
+    MAX_LABEL_CHARS,
+    MAX_MANIFEST_MIRRORS,
+    MAX_MANIFEST_REVOCATIONS,
+    MAX_MANIFEST_SOURCES,
+    MAX_NAME_CHARS,
+    MAX_PERMISSION_ENTRIES,
+    MAX_SOURCE_ENDPOINTS,
+    MAX_TAG_CHARS,
+    capped_tags,
+    truncate_text,
+)
 from .normalize import is_valid_ipfs_cid
 
 # D6 源级 rights 取值（与 open-typing-texts spec/schemas/ott-repo.schema.json
@@ -110,6 +124,18 @@ def validate_repo_manifest(data: Any) -> dict | None:
     mirrors = data.get("mirrors")
     if not isinstance(mirrors, list) or not mirrors:
         return None
+    # ADR-670：集合上限——超限整份拒绝（截断静默丢镜像/源/撤销）。
+    if len(mirrors) > MAX_MANIFEST_MIRRORS:
+        return None
+    raw_sources = data.get("sources")
+    if isinstance(raw_sources, list) and len(raw_sources) > MAX_MANIFEST_SOURCES:
+        return None
+    raw_revocations = data.get("revocations")
+    if (
+        isinstance(raw_revocations, list)
+        and len(raw_revocations) > MAX_MANIFEST_REVOCATIONS
+    ):
+        return None
     normalized_mirrors = []
     for m in mirrors:
         if not isinstance(m, dict):
@@ -167,7 +193,9 @@ def validate_repo_manifest(data: Any) -> dict | None:
         feats = requires.get("client_features")
         if isinstance(feats, list):
             normalized_requires["client_features"] = [
-                f for f in feats if isinstance(f, str)
+                truncate_text(f, MAX_TAG_CHARS)
+                for f in feats[:MAX_CLIENT_FEATURES]
+                if isinstance(f, str)
             ]
 
     normalized = {
@@ -175,8 +203,10 @@ def validate_repo_manifest(data: Any) -> dict | None:
         "version": str(data["version"]),
         "type": data["type"],
         "repo_id": str(data["repo_id"]).strip(),
-        "name": str(data["name"]).strip(),
-        "description": str(data.get("description") or ""),
+        "name": truncate_text(str(data["name"]).strip(), MAX_NAME_CHARS),
+        "description": truncate_text(
+            str(data.get("description") or ""), MAX_DESCRIPTION_CHARS
+        ),
         "maintainer": _normalize_maintainer(data.get("maintainer")),
         "license": str(data.get("license") or ""),
         "updated_at": str(data.get("updated_at") or ""),
@@ -209,7 +239,7 @@ def _normalize_maintainer(value: Any) -> dict:
     homepage = value.get("homepage")
     result = {}
     if isinstance(name, str) and name.strip():
-        result["name"] = name.strip()
+        result["name"] = truncate_text(name.strip(), MAX_NAME_CHARS)
     if isinstance(homepage, str) and homepage.strip():
         result["homepage"] = homepage.strip()
     return result
@@ -222,10 +252,18 @@ def _normalize_script_permissions(value: Any) -> dict:
     result: dict = {}
     network = value.get("network")
     if isinstance(network, list):
-        result["network"] = [h for h in network if isinstance(h, str) and h.strip()]
+        result["network"] = [
+            h
+            for h in network[:MAX_PERMISSION_ENTRIES]
+            if isinstance(h, str) and h.strip()
+        ]
     secrets = value.get("secrets")
     if isinstance(secrets, list):
-        result["secrets"] = [s for s in secrets if isinstance(s, str) and s.strip()]
+        result["secrets"] = [
+            s
+            for s in secrets[:MAX_PERMISSION_ENTRIES]
+            if isinstance(s, str) and s.strip()
+        ]
     return result
 
 
@@ -287,7 +325,7 @@ def _normalize_source(source: dict) -> dict | None:
         return {
             "type": kind,
             "url": url.strip().rstrip("/"),
-            "label": str(source.get("label") or ""),
+            "label": truncate_text(str(source.get("label") or ""), MAX_LABEL_CHARS),
             "tags": _normalize_tags(source.get("tags")),
             # D6：directory 引用也可声明 rights（展示用，不参与门禁）
             "rights": _normalize_source_rights(source.get("rights")),
@@ -302,7 +340,7 @@ def _normalize_source(source: dict) -> dict | None:
             {
                 "type": kind,
                 "url": url.strip(),
-                "label": str(source.get("label") or ""),
+                "label": truncate_text(str(source.get("label") or ""), MAX_LABEL_CHARS),
                 "checksum": str(checksum) if isinstance(checksum, str) else "",
                 "tags": _normalize_tags(source.get("tags")),
                 "default_enabled": bool(source.get("default_enabled", True)),
@@ -330,7 +368,9 @@ def _normalize_source(source: dict) -> dict | None:
             {
                 "type": kind,
                 "authority": authority.strip(),
-                "label": str(source.get("label") or authority),
+                "label": truncate_text(
+                    str(source.get("label") or authority), MAX_LABEL_CHARS
+                ),
                 "endpoints": norm_endpoints,
                 "tags": _normalize_tags(source.get("tags")),
                 "default_enabled": bool(source.get("default_enabled", True)),
@@ -347,7 +387,9 @@ def _normalize_source(source: dict) -> dict | None:
             {
                 "type": kind,
                 "rule_id": rule_id.strip(),
-                "label": str(source.get("label") or rule_id),
+                "label": truncate_text(
+                    str(source.get("label") or rule_id), MAX_LABEL_CHARS
+                ),
                 "rule": source.get("rule")
                 if isinstance(source.get("rule"), dict)
                 else {},
@@ -370,7 +412,9 @@ def _normalize_source(source: dict) -> dict | None:
                 "type": kind,
                 "bridge_kind": bridge_kind.strip(),
                 "endpoint": endpoint.strip().rstrip("/"),
-                "label": str(source.get("label") or bridge_kind),
+                "label": truncate_text(
+                    str(source.get("label") or bridge_kind), MAX_LABEL_CHARS
+                ),
                 "requires_credentials": bool(source.get("requires_credentials", False)),
                 "tags": _normalize_tags(source.get("tags")),
                 "default_enabled": bool(source.get("default_enabled", True)),
@@ -407,13 +451,13 @@ def _normalize_endpoints(endpoints: Any) -> list[dict]:
                 "priority": max(1, priority),
             }
         )
-    return sorted(result, key=lambda e: e["priority"])
+    # ADR-670：按 priority 排序后截断，保留最高优先级端点；
+    # 端点逐个 failover 试探，无上限即无界试探次数。
+    return sorted(result, key=lambda e: e["priority"])[:MAX_SOURCE_ENDPOINTS]
 
 
 def _normalize_tags(tags: Any) -> list[str]:
-    if not isinstance(tags, list):
-        return []
-    return [str(t) for t in tags if isinstance(t, str) and str(t).strip()]
+    return capped_tags(tags)
 
 
 def _with_source_id(result: dict, source: dict) -> dict:

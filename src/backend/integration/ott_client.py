@@ -17,6 +17,7 @@ from ..ott_sdk.client import (
     profile_base_urls,
     profiles_to_try,
 )
+from ..ott_sdk.limits import MAX_INSTANCE_ENTRIES, MAX_INSTANCE_SOURCES
 from ..utils.logger import log_warning
 from .ott_normalization import normalize_source, normalize_summary, redact_url, safe_int
 
@@ -147,11 +148,12 @@ class OttClient:
                     f"[OttClient] 分页响应非法: {redact_url(base_url)} 第 {page} 页 entries 非列表"
                 )
                 return None
-            result.extend(
-                normalize_summary(e, self._authority)
-                for e in raw
-                if isinstance(e, dict)
-            )
+            # ADR-670：与 ott_sdk.hub_client 同口径截断并停抓。
+            for e in raw:
+                if isinstance(e, dict):
+                    result.append(normalize_summary(e, self._authority))
+                    if len(result) >= MAX_INSTANCE_ENTRIES:
+                        return result
             pages = safe_int(data.get("pages"), page)
             if page >= pages or not raw:
                 break
@@ -170,9 +172,13 @@ class OttClient:
         raw = data.get("entries", [])
         if not isinstance(raw, list):
             return None
-        return [
-            normalize_summary(e, self._authority) for e in raw if isinstance(e, dict)
-        ]
+        result: list[dict] = []
+        for e in raw:
+            if isinstance(e, dict):
+                result.append(normalize_summary(e, self._authority))
+                if len(result) >= MAX_INSTANCE_ENTRIES:
+                    break
+        return result
 
     def _list_service_sources(self, base_url: str) -> list[dict] | None:
         data = self._fetch_json(
@@ -186,7 +192,13 @@ class OttClient:
         raw = data.get("sources", [])
         if not isinstance(raw, list):
             return None
-        return [normalize_source(e) for e in raw if isinstance(e, dict)]
+        result: list[dict] = []
+        for e in raw:
+            if isinstance(e, dict):
+                result.append(normalize_source(e))
+                if len(result) >= MAX_INSTANCE_SOURCES:
+                    break
+        return result
 
     def _list_static_sources(self, base_url: str) -> list[dict] | None:
         data = self._fetch_json(
@@ -200,7 +212,13 @@ class OttClient:
         raw = data.get("sources", [])
         if not isinstance(raw, list):
             return None
-        return [normalize_source(e) for e in raw if isinstance(e, dict)]
+        result: list[dict] = []
+        for e in raw:
+            if isinstance(e, dict):
+                result.append(normalize_source(e))
+                if len(result) >= MAX_INSTANCE_SOURCES:
+                    break
+        return result
 
     def _get_service_entry(self, base_url: str, entry_id: str) -> dict | None:
         return self._fetch_json(

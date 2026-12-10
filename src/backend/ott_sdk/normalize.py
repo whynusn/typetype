@@ -42,6 +42,16 @@ import hashlib
 from pathlib import Path
 from urllib.parse import urlparse
 
+from .limits import (
+    MAX_CATEGORY_CHARS,
+    MAX_DESCRIPTION_CHARS,
+    MAX_LABEL_CHARS,
+    MAX_NAME_CHARS,
+    MAX_PREVIEW_CHARS,
+    capped_tags,
+    truncate_text,
+)
+
 
 def _script_authority(url: str) -> str:
     """脚本 authority：``script:{sha256(url)[:12]}``。
@@ -243,24 +253,28 @@ def normalize_summary(entry: dict, authority: str) -> dict:
     char_count = safe_int(entry.get("char_count", entry.get("charCount", 0)))
     return {
         "entry_id": str(entry.get("entry_id", "") or ""),
-        "title": str(entry.get("title", "") or ""),
-        "preview": str(entry.get("preview", "") or ""),
+        "title": truncate_text(str(entry.get("title", "") or ""), MAX_NAME_CHARS),
+        "preview": truncate_text(
+            str(entry.get("preview", "") or ""), MAX_PREVIEW_CHARS
+        ),
         "source_key": str(entry.get("source_key", "") or ""),
-        "source_label": str(entry.get("source_label", "") or ""),
+        "source_label": truncate_text(
+            str(entry.get("source_label", "") or ""), MAX_LABEL_CHARS
+        ),
         "charCount": char_count,
         "char_count": char_count,
         "fetched_at": str(entry.get("fetched_at", entry.get("updated_at", "")) or ""),
-        "category": str(entry.get("category", "") or ""),
-        "tags": entry.get("tags", [])
-        if isinstance(entry.get("tags", []), list)
-        else [],
+        "category": truncate_text(
+            str(entry.get("category", "") or ""), MAX_CATEGORY_CHARS
+        ),
+        "tags": capped_tags(entry.get("tags")),
         "content_mode": str(entry.get("content_mode", "inline") or "inline"),
         "current_revision_id": str(entry.get("current_revision_id", "") or ""),
         "segment_count": safe_int(entry.get("segment_count")),
         "segment_size_hint": safe_int(entry.get("segment_size_hint")),
         "authority": str(entry.get("authority", authority) or authority),
         # 权利字段透传（D4-part2，ADR-421）：hub texts/ 摘要自带，旧源缺失回空串。
-        "author": str(entry.get("author", "") or ""),
+        "author": truncate_text(str(entry.get("author", "") or ""), MAX_NAME_CHARS),
         "license": str(entry.get("license", "") or ""),
         "source": str(entry.get("source", "") or ""),
     }
@@ -271,15 +285,20 @@ def normalize_source(source: dict) -> dict:
     return {
         "id": safe_int(source.get("id")),
         "source_key": str(source.get("source_key", "") or ""),
-        "label": str(source.get("label", source.get("source_key", "")) or ""),
-        "description": str(source.get("description", "") or ""),
+        "label": truncate_text(
+            str(source.get("label", source.get("source_key", "")) or ""),
+            MAX_LABEL_CHARS,
+        ),
+        "description": truncate_text(
+            str(source.get("description", "") or ""), MAX_DESCRIPTION_CHARS
+        ),
         "char_count": char_count,
         "charCount": char_count,
-        "category": str(source.get("category", "") or ""),
+        "category": truncate_text(
+            str(source.get("category", "") or ""), MAX_CATEGORY_CHARS
+        ),
         "entry_count": safe_int(source.get("entry_count")),
-        "tags": source.get("tags", [])
-        if isinstance(source.get("tags", []), list)
-        else [],
+        "tags": capped_tags(source.get("tags")),
         "rights_summary": str(source.get("rights_summary", "") or ""),
         "updated_at": str(source.get("updated_at", "") or ""),
     }

@@ -32,6 +32,8 @@ from dataclasses import dataclass
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
+from .limits import MAX_ENDORSEMENTS_PER_HUB
+
 _HEX64 = re.compile(r"^[0-9a-f]{64}$")
 _HEX128 = re.compile(r"^[0-9a-f]{128}$")
 
@@ -135,6 +137,11 @@ def summarize_endorsements(
     """
     if not isinstance(endorsements, list):
         return EndorsementSummary()
+    # ADR-670：只验前 MAX_ENDORSEMENTS_PER_HUB 条，超限计无效
+    # 不验签——背书洪泛不放大 Ed25519 验签 CPU，也不拒绝整份索引。
+    excess = max(0, len(endorsements) - MAX_ENDORSEMENTS_PER_HUB)
+    if excess:
+        endorsements = endorsements[:MAX_ENDORSEMENTS_PER_HUB]
     verified: list[str] = []
     seen: set[str] = set()
     invalid = 0
@@ -158,6 +165,9 @@ def summarize_endorsements(
         assert isinstance(endorser, str)
         seen.add(endorser)
         verified.append(endorser)
+    if excess:
+        invalid += excess
+        problems.append(f"{excess} endorsements over limit ignored")
     return EndorsementSummary(
         verified_endorsers=tuple(sorted(verified)),
         invalid=invalid,

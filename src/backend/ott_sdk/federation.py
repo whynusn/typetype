@@ -90,6 +90,14 @@ import hashlib
 import re
 from collections.abc import Callable, Container, Iterable
 
+from .limits import (
+    MAX_BRIDGE_ENTRIES,
+    MAX_CATEGORY_CHARS,
+    MAX_NAME_CHARS,
+    MAX_PREVIEW_CHARS,
+    capped_tags,
+    truncate_text,
+)
 from .normalize import _bridge_authority, _script_authority
 
 CLIENT_OTT_CORE_VERSION = "1.0"
@@ -268,17 +276,27 @@ def normalize_bridge_response(data: dict, max_content_bytes: int = 0) -> list[di
         entries.append(
             {
                 "entry_id": entry_id,
-                "title": str(item.get("title") or "") or "桥接文本",
+                "title": truncate_text(
+                    str(item.get("title") or "") or "桥接文本", MAX_NAME_CHARS
+                ),
                 "content": content,
-                "preview": str(item.get("preview") or "") or content[:80],
+                "preview": truncate_text(
+                    str(item.get("preview") or "") or content[:80], MAX_PREVIEW_CHARS
+                ),
                 "source_key": str(item.get("source_key") or "") or "bridge",
                 "char_count": len(content),
                 "content_mode": "inline",
                 "current_revision_id": "v1",
-                "tags": item.get("tags") if isinstance(item.get("tags"), list) else [],
-                "category": str(item.get("category") or "") or "",
+                "tags": capped_tags(item.get("tags")),
+                "category": truncate_text(
+                    str(item.get("category") or "") or "", MAX_CATEGORY_CHARS
+                ),
             }
         )
+        # ADR-670：桥接条目截断（与规则/脚本 1000 条同口径），
+        # 不再全量物化服务端任意长的 entries 列表。
+        if len(entries) >= MAX_BRIDGE_ENTRIES:
+            break
     return entries
 
 

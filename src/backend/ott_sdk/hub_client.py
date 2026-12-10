@@ -48,6 +48,7 @@ from .federation import (
 )
 from .http_body import FetchDeadline, read_limited, urlopen_with_redirect_policy
 from .json_guard import bounded_json_loads
+from .limits import MAX_INSTANCE_ENTRIES, MAX_INSTANCE_SOURCES
 from .manifest import validate_repo_manifest, verify_manifest_signature
 from .normalize import (
     local_path_from_file_uri,
@@ -182,6 +183,17 @@ class HubSubscription:
         return None
 
 
+def _capped_sources(raw: list) -> list[dict]:
+    """源列表截断到上限（ADR-670），非 dict 跳过不占名额。"""
+    result: list[dict] = []
+    for e in raw:
+        if isinstance(e, dict):
+            result.append(normalize_source(e))
+            if len(result) >= MAX_INSTANCE_SOURCES:
+                break
+    return result
+
+
 class InstanceClient:
     """单个 ott-instance 的 OTT Core v1 客户端（路由口径见模块 docstring）。"""
 
@@ -292,9 +304,13 @@ class InstanceClient:
             raw = data.get("entries", [])
             if not isinstance(raw, list):
                 return None
-            result.extend(
-                normalize_summary(e, self.authority) for e in raw if isinstance(e, dict)
-            )
+            # ADR-670：服务端无视 limit 时单页可回任意多条；
+            # 收集到上限即截断并停抓后续页（不再放大带宽/CPU）。
+            for e in raw:
+                if isinstance(e, dict):
+                    result.append(normalize_summary(e, self.authority))
+                    if len(result) >= MAX_INSTANCE_ENTRIES:
+                        return result
             pages = safe_int(data.get("pages"), page)
             if page >= pages or not raw:
                 break
@@ -308,9 +324,13 @@ class InstanceClient:
         raw = data.get("entries", [])
         if not isinstance(raw, list):
             return None
-        return [
-            normalize_summary(e, self.authority) for e in raw if isinstance(e, dict)
-        ]
+        result: list[dict] = []
+        for e in raw:
+            if isinstance(e, dict):
+                result.append(normalize_summary(e, self.authority))
+                if len(result) >= MAX_INSTANCE_ENTRIES:
+                    break
+        return result
 
     def _list_service_sources(self, base_url: str) -> list[dict] | None:
         data = self._fetch_json(f"{base_url}/ott/v1/sources")
@@ -319,7 +339,7 @@ class InstanceClient:
         raw = data.get("sources", [])
         if not isinstance(raw, list):
             return None
-        return [normalize_source(e) for e in raw if isinstance(e, dict)]
+        return _capped_sources(raw)
 
     def _list_static_sources(self, base_url: str) -> list[dict] | None:
         data = self._fetch_json(f"{base_url}/sources.json")
@@ -328,7 +348,7 @@ class InstanceClient:
         raw = data.get("sources", [])
         if not isinstance(raw, list):
             return None
-        return [normalize_source(e) for e in raw if isinstance(e, dict)]
+        return _capped_sources(raw)
 
     def _get_service_entry(self, base_url: str, entry_id: str) -> dict | None:
         return self._fetch_json(f"{base_url}/ott/v1/entries/{entry_id}")

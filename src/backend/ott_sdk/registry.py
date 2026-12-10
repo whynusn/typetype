@@ -44,6 +44,16 @@ from dataclasses import dataclass
 from datetime import date as _date
 
 from .endorsements import summarize_endorsements
+from .limits import (
+    MAX_DESCRIPTION_CHARS,
+    MAX_ENDORSEMENTS_PER_HUB,
+    MAX_HUB_MIRRORS,
+    MAX_NAME_CHARS,
+    MAX_REGISTRY_CLAIMS,
+    MAX_REGISTRY_HUBS,
+    capped_tags,
+    truncate_text,
+)
 from .http_body import FetchDeadline, read_limited, urlopen_with_redirect_policy
 from .json_guard import bounded_json_loads
 from .manifest import verify_manifest_signature
@@ -177,6 +187,8 @@ def _parse_hub(data: object, index: int) -> tuple[RegistryHub, list[dict]]:
     mirrors = data.get("mirrors", [])
     if not isinstance(mirrors, list) or any(not _is_https_url(m) for m in mirrors):
         raise RegistryError(f"hubs[{index}]: mirrors must be https URLs")
+    if len(mirrors) > MAX_HUB_MIRRORS:
+        raise RegistryError(f"hubs[{index}]: too many mirrors")
     # ADR-463：ipfs_cid 可选；一旦声明必须是合法 CID（注册表解析是严格
     # 口径，与 mirrors/status 一致，坏值拒绝整份索引）。
     ipfs_cid = data.get("ipfs_cid")
@@ -187,7 +199,8 @@ def _parse_hub(data: object, index: int) -> tuple[RegistryHub, list[dict]]:
     endorsements = data.get("endorsements", [])
     if not isinstance(endorsements, list):
         raise RegistryError(f"hubs[{index}]: endorsements must be a list")
-    for j, end in enumerate(endorsements):
+    # ADR-670：超限背书不做形状检查、不验签，summarize 计无效。
+    for j, end in enumerate(endorsements[:MAX_ENDORSEMENTS_PER_HUB]):
         if (
             not isinstance(end, dict)
             or "endorser_repo_id" not in end
@@ -206,18 +219,20 @@ def _parse_hub(data: object, index: int) -> tuple[RegistryHub, list[dict]]:
     return (
         RegistryHub(
             repo_id=str(data["repo_id"]),
-            name=str(data["name"]),
+            name=truncate_text(str(data["name"]), MAX_NAME_CHARS),
             manifest_url=str(data["manifest_url"]),
             pubkey_fingerprint=str(data["pubkey_fingerprint"]),
             status=str(status),
-            description=str(data.get("description", "") or ""),
-            tags=tuple(str(t) for t in data.get("tags", []) if isinstance(t, str)),
-            languages=tuple(
-                str(t) for t in data.get("languages", []) if isinstance(t, str)
+            description=truncate_text(
+                str(data.get("description", "") or ""), MAX_DESCRIPTION_CHARS
             ),
+            tags=tuple(capped_tags(data.get("tags"))),
+            languages=tuple(capped_tags(data.get("languages"))),
             mirrors=tuple(str(m) for m in mirrors),
             ipfs_cid=str(ipfs_cid) if isinstance(ipfs_cid, str) else None,
-            maintainer_name=str(maintainer.get("name", "") or ""),
+            maintainer_name=truncate_text(
+                str(maintainer.get("name", "") or ""), MAX_NAME_CHARS
+            ),
         ),
         [dict(end) for end in endorsements],
     )
@@ -261,6 +276,8 @@ def _parse_claims(data: object, repo_ids: set[str]) -> tuple[RegistryClaim, ...]
         return ()
     if not isinstance(claims, list):
         raise RegistryError("claims must be a list")
+    if len(claims) > MAX_REGISTRY_CLAIMS:
+        raise RegistryError("too many claims")
     seen: set[tuple[str, str]] = set()
     parsed: list[RegistryClaim] = []
     for i, claim in enumerate(claims):
@@ -341,6 +358,8 @@ def parse_registry_index(data: object) -> RegistryIndex:
     hubs = data.get("hubs")
     if not isinstance(hubs, list) or not hubs:
         raise RegistryError("hubs must be a non-empty list")
+    if len(hubs) > MAX_REGISTRY_HUBS:
+        raise RegistryError("too many hubs")
     seen: set[str] = set()
     parsed: list[RegistryHub] = []
     raw_endorsements: list[list[dict]] = []
@@ -400,7 +419,7 @@ def parse_registry_index(data: object) -> RegistryIndex:
         trust_required = bool(trust.get("required", False))
     return RegistryIndex(
         registry_id=str(data["registry_id"]),
-        name=str(data["name"]),
+        name=truncate_text(str(data["name"]), MAX_NAME_CHARS),
         updated_at=str(data["updated_at"]),
         hubs=tuple(parsed),
         trust_required=trust_required,
