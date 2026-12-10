@@ -6,10 +6,12 @@
 
 from __future__ import annotations
 
+import copy
 import json
 from pathlib import Path
 
 from ..utils.atomic_write import atomic_write_text
+from ..utils.file_lock import merge_changed, sidecar_lock
 from ..utils.file_read import FileTooLargeError
 from ..utils.quarantine import quarantine_corrupt_file
 from ..utils.safe_json import bounded_json_load
@@ -20,8 +22,14 @@ _MAX_KEYS = 500  # 防止长期使用后无界增长（删掉的源不会自动�
 class OpenLibraryViewStateStore:
     def __init__(self, path: str | Path) -> None:
         self._path = Path(path)
+        self._baseline: dict[str, bool] | None = None  # ADR-679
 
     def load_expanded(self) -> dict[str, bool]:
+        expanded = self._load_raw()
+        self._baseline = copy.deepcopy(expanded)
+        return expanded
+
+    def _load_raw(self) -> dict[str, bool]:
         try:
             with self._path.open(encoding="utf-8") as f:
                 data = bounded_json_load(f)
@@ -41,9 +49,19 @@ class OpenLibraryViewStateStore:
         }
 
     def save_expanded(self, expanded: dict[str, bool]) -> None:
-        items = list(expanded.items())[-_MAX_KEYS:]
         self._path.parent.mkdir(parents=True, exist_ok=True)
-        atomic_write_text(
-            self._path,
-            json.dumps({"expanded": dict(items)}, ensure_ascii=False, indent=2),
-        )
+        with sidecar_lock(self._path) as resolved:
+            merged = expanded
+            if self._baseline is not None and resolved.exists():
+                # ADR-679：逐组三方合并，他方切换的组不被快照覆盖
+                existing = self._load_raw()
+                if existing or not self._baseline:
+                    result = merge_changed(existing, self._baseline, expanded)
+                    assert isinstance(result, dict)
+                    merged = result
+            items = list(merged.items())[-_MAX_KEYS:]
+            atomic_write_text(
+                resolved,
+                json.dumps({"expanded": dict(items)}, ensure_ascii=False, indent=2),
+            )
+            self._baseline = copy.deepcopy(expanded)

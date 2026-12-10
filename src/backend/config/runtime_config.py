@@ -3,21 +3,9 @@ import json
 import math
 import os
 import sys
-from collections.abc import Iterator
-from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import IO, Any, ClassVar
-
-try:
-    import fcntl
-except ImportError:  # pragma: no cover - Windows 平台分支，见 ADR-558
-    fcntl = None  # Windows 无 fcntl，改走 msvcrt（ADR-650）
-
-try:
-    import msvcrt
-except ImportError:  # pragma: no cover - 非 Windows 平台分支，见 ADR-650
-    msvcrt = None  # POSIX 无 msvcrt，改走 fcntl
+from typing import Any, ClassVar
 
 from ..ott_sdk.normalize import is_valid_ipfs_cid
 from ..ott_sdk.pinning import is_valid_repo_ref, pinned_manifest_url
@@ -29,10 +17,11 @@ from ..ott_sdk.trust import (
 from ..utils.atomic_write import (
     atomic_write_text,
     commit_staged,
-    resolve_write_target,
     stage_bytes,
 )
 from ..utils.logger import log_error, log_info
+from ..utils.file_lock import merge_changed as _merge_changed
+from ..utils.file_lock import sidecar_lock as _config_lock
 from ..utils.file_read import (
     MAX_LOCAL_JSON_BYTES,
     FileTooLargeError,
@@ -49,86 +38,6 @@ from .app_paths import (
 )
 from ..models.dto.score_dto import SCORE_TEXT_OPTIONAL_KEYS
 from .text_source_config import TextSourceConfig, TextSourceEntry
-
-
-def _lock_file_exclusive(f: IO[str]) -> None:
-    """跨平台排他文件锁，失败静默降级为无锁（ADR-650）。
-
-    POSIX 走 fcntl.flock（咨询锁，按 open file description 互斥，
-    同进程两线程亦串行；lockf 的 POSIX 记录锁同进程不互斥且
-    关任一 fd 即释放，ADR-678 改）；Windows 走 msvcrt.locking——此前
-    Windows 上 fcntl 缺失即完全无锁，并发写 config.json 的
-    「读-合并-写」临界区裸奔。msvcrt 锁的是当前文件指针起的字节
-    区间，先 seek(0) 保证各进程锁同一区间（第 0 字节，空文件亦可
-    锁）；LK_LOCK 重试约 10 秒仍拿不到抛 OSError，与 fcntl 失败
-    同级降级。锁随句柄关闭释放，两平台一致，调用方无需显式解锁。
-    """
-    try:
-        if fcntl is not None:
-            fcntl.flock(f.fileno(), fcntl.LOCK_EX)
-        elif msvcrt is not None:
-            f.seek(0)
-            msvcrt.locking(f.fileno(), msvcrt.LK_LOCK, 1)
-    except (OSError, AttributeError):
-        pass  # 锁不可用时降级，不阻断配置读写
-
-
-@contextmanager
-def _config_lock(target: Path) -> Iterator[Path]:
-    """旁路锁文件持锁至 commit 完成（ADR-678），yield 真实目标。
-
-    旧口径把锁加在 config.json 本身的句柄上，commit 前为绕
-    Windows「不能替换被打开的文件」先 close——锁随句柄关闭
-    释放，注释声称的「replace 在持锁范围内」并不成立，读-
-    合并-replace 之间仍有 lost-update 窗口。锁改加在同目录
-    ``<name>.lock`` 旁路文件上：目标文件全程不被打开，锁可
-    一直持有到 replace 落盘。目标是符号链接时锁与读写都走
-    真实目标（链接与真实路径两条入口同一把锁，隔离改名也
-    不再误伤链接本身）。
-    """
-    resolved = resolve_write_target(target)
-    resolved.parent.mkdir(parents=True, exist_ok=True)
-    lock_path = resolved.with_name(resolved.name + ".lock")
-    with lock_path.open("a+", encoding="utf-8") as f:
-        _lock_file_exclusive(f)
-        yield resolved
-
-
-_MISSING = object()
-
-
-def _merge_changed(existing: object, baseline: object, new: object) -> object:
-    """三方合并（ADR-678）：只把本实例相对 baseline 改过的值写盘。
-
-    new 与 baseline 相同（本实例没动过）→ 沿用磁盘现值 existing，
-    另一进程 / RinUI 在此期间的修改不被启动时快照覆盖（旧口径
-    除 ui 外整份覆盖，探针：他方改 111、本实例无关保存后回
-    2000）。三方都是 dict 时逐键递归（段内不同字段可并存）；
-    列表与标量整值判定。键的增删同口径：本实例删掉的键
-    （baseline 有、new 无）从结果移除；磁盘独有键（未知字段 /
-    他方新增）保留。磁盘缺键（不完整配置）由本实例值补齐，
-    与旧整份写入的补全口径一致。
-    """
-    if (
-        isinstance(existing, dict)
-        and isinstance(baseline, dict)
-        and isinstance(new, dict)
-    ):
-        result: dict = {}
-        for key in existing.keys() | baseline.keys() | new.keys():
-            merged = _merge_changed(
-                existing.get(key, _MISSING),
-                baseline.get(key, _MISSING),
-                new.get(key, _MISSING),
-            )
-            if merged is not _MISSING:
-                result[key] = merged
-        return result
-    if existing is _MISSING:
-        return new
-    if new == baseline:
-        return existing
-    return new
 
 
 @dataclass

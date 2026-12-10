@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from ..utils.atomic_write import atomic_write_text
+from ..utils.file_lock import sidecar_lock
 from ..utils.cache_quota import (
     SOURCE_STATUS_MAX_BYTES,
     SOURCE_STATUS_MAX_FILES,
@@ -95,7 +96,9 @@ class SourceStatusStore:
             return
         with self._lock:
             try:
-                self._path(authority).unlink(missing_ok=True)
+                # ADR-679：与 update 同一把旁路锁，删/写不交错复活
+                with sidecar_lock(self._path(authority)):
+                    self._path(authority).unlink(missing_ok=True)
             except OSError:
                 pass
 
@@ -124,7 +127,15 @@ class SourceStatusStore:
 
     def update(self, authority: str, **kwargs: Any) -> None:
         with self._lock:
-            self._update_locked(authority, **kwargs)
+            if not authority:
+                return
+            try:
+                # ADR-679：线程锁只串行本进程；跨进程读-改-写
+                # （consecutive_failures 累加）靠旁路锁串行
+                with sidecar_lock(self._path(authority)):
+                    self._update_locked(authority, **kwargs)
+            except OSError:
+                return
 
     def _update_locked(
         self,

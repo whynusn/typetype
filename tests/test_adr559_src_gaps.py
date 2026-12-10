@@ -237,7 +237,7 @@ def test_merge_font_config_non_dict_ui_is_replaced(monkeypatch, tmp_path: Path) 
 
 def test_write_migrated_without_fcntl(monkeypatch, tmp_path: Path) -> None:
     """fcntl 为 None 时跳过加锁、照常原子写回（660->664 弧）。"""
-    monkeypatch.setattr("src.backend.config.runtime_config.fcntl", None)
+    monkeypatch.setattr("src.backend.utils.file_lock.fcntl", None)
     target = tmp_path / "config.json"
 
     RuntimeConfig._write_migrated(str(target), {"schema_version": 2, "x": 1})
@@ -248,7 +248,7 @@ def test_write_migrated_without_fcntl(monkeypatch, tmp_path: Path) -> None:
 def test_write_migrated_lock_failure_degrades(monkeypatch, tmp_path: Path) -> None:
     """flock 抛 OSError → 降级继续写（662–663 行）。"""
     monkeypatch.setattr(
-        "src.backend.config.runtime_config.fcntl",
+        "src.backend.utils.file_lock.fcntl",
         types.SimpleNamespace(flock=_raise_oserror),
     )
     target = tmp_path / "config.json"
@@ -367,7 +367,7 @@ def test_ensure_config_sections_regenerate_without_fcntl(
     monkeypatch, tmp_path: Path
 ) -> None:
     """损坏重建写回时 fcntl 为 None → 跳过加锁、照常重建（792->796 弧）。"""
-    monkeypatch.setattr("src.backend.config.runtime_config.fcntl", None)
+    monkeypatch.setattr("src.backend.utils.file_lock.fcntl", None)
     target = tmp_path / "config.json"
     target.write_text("{broken", encoding="utf-8")
 
@@ -383,7 +383,7 @@ def test_ensure_config_sections_regenerate_lock_failure_degrades(
 ) -> None:
     """损坏重建写回时 flock 抛 OSError → 降级继续写（794–795 行）。"""
     monkeypatch.setattr(
-        "src.backend.config.runtime_config.fcntl",
+        "src.backend.utils.file_lock.fcntl",
         types.SimpleNamespace(flock=_raise_oserror),
     )
     target = tmp_path / "config.json"
@@ -491,7 +491,7 @@ def test_ensure_config_sections_merge_write_without_fcntl(
     monkeypatch, tmp_path: Path
 ) -> None:
     """合并写回时 fcntl 为 None → 跳过加锁、照常写（851->855 弧）。"""
-    monkeypatch.setattr("src.backend.config.runtime_config.fcntl", None)
+    monkeypatch.setattr("src.backend.utils.file_lock.fcntl", None)
     target = tmp_path / "config.json"
     v2 = _fresh_v2()
     del v2["wenlai"]
@@ -507,7 +507,7 @@ def test_ensure_config_sections_merge_write_lock_failure_degrades(
 ) -> None:
     """合并写回时 flock 抛 OSError → 降级继续写（853–854 行）。"""
     monkeypatch.setattr(
-        "src.backend.config.runtime_config.fcntl",
+        "src.backend.utils.file_lock.fcntl",
         types.SimpleNamespace(flock=_raise_oserror),
     )
     target = tmp_path / "config.json"

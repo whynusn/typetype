@@ -38,7 +38,7 @@ _REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
 def test_fcntl_import_fallback_is_none() -> None:
-    """子进程里挡住 fcntl 导入，runtime_config 顶层回退分支置 fcntl=None。"""
+    """子进程里挡住 fcntl 导入，file_lock 顶层回退分支置 fcntl=None（ADR-679 下沉）。"""
     code = (
         "import sys\n"
         "class _BlockFcntl:\n"
@@ -47,8 +47,8 @@ def test_fcntl_import_fallback_is_none() -> None:
         "            raise ImportError('blocked for test')\n"
         "        return None\n"
         "sys.meta_path.insert(0, _BlockFcntl())\n"
-        "import src.backend.config.runtime_config as rc\n"
-        "assert rc.fcntl is None\n"
+        "import src.backend.utils.file_lock as fl\n"
+        "assert fl.fcntl is None\n"
     )
     env = dict(os.environ)
     env["PYTHONPATH"] = str(_REPO_ROOT)

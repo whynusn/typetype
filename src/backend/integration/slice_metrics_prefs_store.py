@@ -4,11 +4,13 @@
 使每次载文时自动继承上次的指标配置。
 """
 
+import copy
 import json
 from pathlib import Path
 from typing import Any
 
 from ..utils.atomic_write import atomic_write_text
+from ..utils.file_lock import merge_changed, sidecar_lock
 from ..utils.file_read import FileTooLargeError
 from ..utils.quarantine import quarantine_corrupt_file
 from ..utils.safe_json import bounded_json_load
@@ -31,8 +33,14 @@ class SliceMetricsPrefsStore:
 
     def __init__(self, path: str | Path) -> None:
         self._path = Path(path)
+        self._baseline: dict[str, Any] | None = None  # ADR-679
 
     def load(self) -> dict[str, Any]:
+        prefs = self._load_raw()
+        self._baseline = copy.deepcopy(prefs)
+        return prefs
+
+    def _load_raw(self) -> dict[str, Any]:
         """加载上次保存的指标偏好。
 
         Returns:
@@ -65,4 +73,19 @@ class SliceMetricsPrefsStore:
             prefs: 包含指标设置的字典。
         """
         self._path.parent.mkdir(parents=True, exist_ok=True)
-        atomic_write_text(self._path, json.dumps(prefs, ensure_ascii=False, indent=2))
+        with sidecar_lock(self._path) as resolved:
+            merged: dict[str, Any] = prefs
+            if self._baseline is not None and resolved.exists():
+                # ADR-679：逐字段三方合并，他方改的字段不被覆盖；
+                # baseline 是含默认值的加载结果，磁盘缺键由本实例补齐
+                existing = self._load_raw()
+                # 磁盘损坏被隔离后 _load_raw 回默认值：baseline 非
+                # 默认而 existing 恰为默认时整份写本实例，不误合并
+                if existing != self._DEFAULTS or self._baseline == self._DEFAULTS:
+                    result = merge_changed(existing, self._baseline, prefs)
+                    assert isinstance(result, dict)
+                    merged = result
+            atomic_write_text(
+                resolved, json.dumps(merged, ensure_ascii=False, indent=2)
+            )
+            self._baseline = copy.deepcopy(prefs)

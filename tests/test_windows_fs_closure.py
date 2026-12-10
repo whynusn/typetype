@@ -8,7 +8,7 @@ ADR-649 点名的下一批平台假设：路径分隔符、文件锁、symlink �
    cmd.exe 对 LF-only 批处理的标签/goto 解析不可靠。
 2. runtime_config 的文件锁只有 fcntl 一条路：Windows 上 fcntl 缺失
    即完全无锁，config.json「读-合并-写」临界区裸奔。改走
-   _lock_file_exclusive 双路（fcntl / msvcrt）。
+   lock_file_exclusive 双路（fcntl / msvcrt，ADR-679 下沉 utils.file_lock）。
 3. 两则测试裸建 symlink：Windows 无管理员/开发者模式时抛
    WinError 1314，测试会以环境错误报红而非跳过。
 
@@ -44,7 +44,7 @@ def test_gitattributes_pins_line_endings() -> None:
 
 def test_lock_helper_prefers_fcntl(monkeypatch, tmp_path: Path) -> None:
     """fcntl 在位时走 flock(LOCK_EX)，不碰 msvcrt。"""
-    import src.backend.config.runtime_config as rc
+    import src.backend.utils.file_lock as rc
 
     calls: list[tuple[int, int]] = []
     fake_fcntl = SimpleNamespace(LOCK_EX=2, flock=lambda fd, op: calls.append((fd, op)))
@@ -58,13 +58,13 @@ def test_lock_helper_prefers_fcntl(monkeypatch, tmp_path: Path) -> None:
     monkeypatch.setattr(rc, "msvcrt", fake_msvcrt)
     target = tmp_path / "config.json"
     with target.open("a+", encoding="utf-8") as f:
-        rc._lock_file_exclusive(f)
+        rc.lock_file_exclusive(f)
         assert calls == [(f.fileno(), 2)]
 
 
 def test_lock_helper_falls_back_to_msvcrt(monkeypatch, tmp_path: Path) -> None:
     """fcntl 缺失（Windows）时走 msvcrt：先 seek(0) 再锁第 0 字节。"""
-    import src.backend.config.runtime_config as rc
+    import src.backend.utils.file_lock as rc
 
     calls: list[tuple[int, int, int, int]] = []
     target = tmp_path / "config.json"
@@ -79,13 +79,13 @@ def test_lock_helper_falls_back_to_msvcrt(monkeypatch, tmp_path: Path) -> None:
         monkeypatch.setattr(
             rc, "msvcrt", SimpleNamespace(LK_LOCK=1, locking=fake_locking)
         )
-        rc._lock_file_exclusive(f)
+        rc.lock_file_exclusive(f)
         assert calls == [(f.fileno(), 1, 1, 0)]
 
 
 def test_lock_helper_degrades_without_any_backend(monkeypatch, tmp_path: Path) -> None:
     """双后端皆缺失时静默无锁，不抛、不动文件指针。"""
-    import src.backend.config.runtime_config as rc
+    import src.backend.utils.file_lock as rc
 
     monkeypatch.setattr(rc, "fcntl", None)
     monkeypatch.setattr(rc, "msvcrt", None)
@@ -93,13 +93,13 @@ def test_lock_helper_degrades_without_any_backend(monkeypatch, tmp_path: Path) -
     target.write_text("{}", encoding="utf-8")
     with target.open("a+", encoding="utf-8") as f:
         f.seek(2)
-        rc._lock_file_exclusive(f)
+        rc.lock_file_exclusive(f)
         assert f.tell() == 2
 
 
 def test_lock_helper_swallows_lock_failure(monkeypatch, tmp_path: Path) -> None:
     """锁失败（OSError / AttributeError）同级降级，不阻断配置读写。"""
-    import src.backend.config.runtime_config as rc
+    import src.backend.utils.file_lock as rc
 
     def raise_oserror(fd: int, op: int) -> None:
         raise OSError("lock unavailable")
@@ -107,12 +107,12 @@ def test_lock_helper_swallows_lock_failure(monkeypatch, tmp_path: Path) -> None:
     monkeypatch.setattr(rc, "fcntl", SimpleNamespace(LOCK_EX=2, flock=raise_oserror))
     target = tmp_path / "config.json"
     with target.open("a+", encoding="utf-8") as f:
-        rc._lock_file_exclusive(f)  # 不抛即过
+        rc.lock_file_exclusive(f)  # 不抛即过
 
     monkeypatch.setattr(rc, "fcntl", None)
     monkeypatch.setattr(rc, "msvcrt", SimpleNamespace(LK_LOCK=1))  # 无 locking
     with target.open("a+", encoding="utf-8") as f:
-        rc._lock_file_exclusive(f)  # AttributeError 亦降级
+        rc.lock_file_exclusive(f)  # AttributeError 亦降级
 
 
 def test_lock_backends_import_fallback() -> None:
@@ -125,7 +125,7 @@ def test_lock_backends_import_fallback() -> None:
         "            raise ImportError('blocked for test')\n"
         "        return None\n"
         "sys.meta_path.insert(0, _Block())\n"
-        "import src.backend.config.runtime_config as rc\n"
+        "import src.backend.utils.file_lock as rc\n"
         "assert rc.fcntl is None and rc.msvcrt is None\n"
     )
     env = dict(os.environ)
@@ -143,7 +143,7 @@ def test_lock_backends_import_fallback() -> None:
 
 
 def test_no_bare_fcntl_lock_sites() -> None:
-    """生产面加锁只许走 _lock_file_exclusive，防新写 fcntl-only 站点。"""
+    """生产面加锁只许走 lock_file_exclusive，防新写 fcntl-only 站点。"""
     offenders: list[str] = []
     for path in sorted((ROOT / "src").rglob("*.py")):
         tree = ast.parse(path.read_text(encoding="utf-8"))
@@ -152,7 +152,7 @@ def test_no_bare_fcntl_lock_sites() -> None:
                 isinstance(node, ast.Call)
                 and isinstance(node.func, ast.Attribute)
                 and node.func.attr in ("flock", "locking")
-                and path.name != "runtime_config.py"
+                and path.name != "file_lock.py"
             ):
                 offenders.append(f"{path.name}:{node.lineno}")
     assert offenders == []

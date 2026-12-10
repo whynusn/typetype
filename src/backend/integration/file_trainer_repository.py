@@ -6,6 +6,7 @@ from typing import Any
 from ..models.dto.trainer import TrainerCatalogItem, TrainerLexicon
 from ..ports.trainer_repository import TrainerRepository
 from ..utils.atomic_write import atomic_write_text
+from ..utils.file_lock import sidecar_lock
 from ..utils.file_read import (
     MAX_LOCAL_JSON_BYTES,
     MAX_LOCAL_TEXT_BYTES,
@@ -131,12 +132,14 @@ class FileTrainerRepository(TrainerRepository):
 
     def save_current_segment(self, trainer_id: str, segment_index: int) -> None:
         self._trainer_dir.mkdir(parents=True, exist_ok=True)
-        progress = self._read_progress()
-        progress[trainer_id] = {"current_segment": segment_index}
-        atomic_write_text(
-            self._progress_file,
-            json.dumps(progress, ensure_ascii=False, indent=2, sort_keys=True),
-        )
+        # ADR-679：读-改-写全程持旁路锁，他方进度不被覆盖
+        with sidecar_lock(self._progress_file):
+            progress = self._read_progress()
+            progress[trainer_id] = {"current_segment": segment_index}
+            atomic_write_text(
+                self._progress_file,
+                json.dumps(progress, ensure_ascii=False, indent=2, sort_keys=True),
+            )
 
     def load_current_segment(self, trainer_id: str) -> int | None:
         trainer_progress = self._read_progress().get(trainer_id)

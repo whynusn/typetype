@@ -206,7 +206,7 @@ def test_remove_blocked_content_hash_missing_returns_false_without_save(
 
 def test_save_to_file_without_fcntl(monkeypatch, tmp_path: Path) -> None:
     """fcntl 为 None 时跳过加锁、照常写回（1457->1462 弧）。"""
-    monkeypatch.setattr("src.backend.config.runtime_config.fcntl", None)
+    monkeypatch.setattr("src.backend.utils.file_lock.fcntl", None)
     config, target = _fresh_config_with_path(tmp_path)
 
     config._save_to_file()
@@ -217,7 +217,7 @@ def test_save_to_file_without_fcntl(monkeypatch, tmp_path: Path) -> None:
 def test_save_to_file_lock_failure_degrades(monkeypatch, tmp_path: Path) -> None:
     """flock 抛 OSError → 降级继续写（1459–1460 行）。"""
     monkeypatch.setattr(
-        "src.backend.config.runtime_config.fcntl",
+        "src.backend.utils.file_lock.fcntl",
         types.SimpleNamespace(flock=_raise_oserror),
     )
     config, target = _fresh_config_with_path(tmp_path)

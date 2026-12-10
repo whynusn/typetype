@@ -9,6 +9,7 @@ from typing import Any
 from ..models.dto.local_article import LocalArticleCatalogItem
 from ..ports.local_article_repository import LocalArticleRepository
 from ..utils.atomic_write import atomic_write_text
+from ..utils.file_lock import sidecar_lock
 from ..utils.file_read import (
     MAX_LOCAL_JSON_BYTES,
     MAX_LOCAL_TEXT_BYTES,
@@ -75,12 +76,14 @@ class FileLocalArticleRepository(LocalArticleRepository):
 
     def save_current_segment(self, article_id: str, segment_index: int) -> None:
         self._article_dir.mkdir(parents=True, exist_ok=True)
-        progress = self._read_progress()
-        progress[article_id] = {"current_segment": segment_index}
-        atomic_write_text(
-            self._progress_file,
-            json.dumps(progress, ensure_ascii=False, indent=2, sort_keys=True),
-        )
+        # ADR-679：读-改-写全程持旁路锁，他方进度不被覆盖
+        with sidecar_lock(self._progress_file):
+            progress = self._read_progress()
+            progress[article_id] = {"current_segment": segment_index}
+            atomic_write_text(
+                self._progress_file,
+                json.dumps(progress, ensure_ascii=False, indent=2, sort_keys=True),
+            )
 
     def load_current_segment(self, article_id: str) -> int | None:
         article_progress = self._read_progress().get(article_id)
@@ -204,13 +207,14 @@ class FileLocalArticleRepository(LocalArticleRepository):
         if path is None or not path.exists():
             return False
         path.unlink()
-        progress = self._read_progress()
-        if article_id in progress:
-            del progress[article_id]
-            atomic_write_text(
-                self._progress_file,
-                json.dumps(progress, ensure_ascii=False, indent=2, sort_keys=True),
-            )
+        with sidecar_lock(self._progress_file):  # ADR-679
+            progress = self._read_progress()
+            if article_id in progress:
+                del progress[article_id]
+                atomic_write_text(
+                    self._progress_file,
+                    json.dumps(progress, ensure_ascii=False, indent=2, sort_keys=True),
+                )
         return True
 
     # Windows 保留设备名（ADR-676）：标题作文件名主干时拒绝，
@@ -251,19 +255,20 @@ class FileLocalArticleRepository(LocalArticleRepository):
         if new_path.exists() and new_path != path:
             return False
         path.rename(new_path)
-        progress = self._read_progress()
-        if article_id in progress:
-            # ADR-676：先 pop 取值再迁移，旧实现先 del 后 get
-            # 使新 id 进度恒为 {}，段落号每次重命名必丢。
-            saved = progress.pop(article_id)
-            new_article_id = self.make_article_id(
-                new_path.relative_to(self._article_dir)
-            )
-            progress[new_article_id] = saved
-            atomic_write_text(
-                self._progress_file,
-                json.dumps(progress, ensure_ascii=False, indent=2, sort_keys=True),
-            )
+        with sidecar_lock(self._progress_file):  # ADR-679
+            progress = self._read_progress()
+            if article_id in progress:
+                # ADR-676：先 pop 取值再迁移，旧实现先 del 后 get
+                # 使新 id 进度恒为 {}，段落号每次重命名必丢。
+                saved = progress.pop(article_id)
+                new_article_id = self.make_article_id(
+                    new_path.relative_to(self._article_dir)
+                )
+                progress[new_article_id] = saved
+                atomic_write_text(
+                    self._progress_file,
+                    json.dumps(progress, ensure_ascii=False, indent=2, sort_keys=True),
+                )
         return True
 
     def _read_progress(self) -> dict[str, Any]:

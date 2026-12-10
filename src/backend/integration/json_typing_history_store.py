@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import copy
 import json
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
 from ..ports.typing_history_store import TypingHistoryStore
 from ..utils.atomic_write import atomic_write_text
+from ..utils.file_lock import sidecar_lock
 from ..utils.file_read import FileTooLargeError
 from ..utils.quarantine import quarantine_corrupt_file
 from ..utils.safe_json import bounded_json_load
@@ -28,8 +31,15 @@ class JsonTypingHistoryStore(TypingHistoryStore):
 
     def __init__(self, path: str | Path) -> None:
         self._path = Path(path)
+        # ADR-679：加载/上次保存快照，save 时与磁盘现值三方合并
+        self._baseline: list[Any] | None = None
 
     def load(self) -> dict[str, Any]:
+        data = self._load_raw()
+        self._baseline = copy.deepcopy(data["records"])
+        return data
+
+    def _load_raw(self) -> dict[str, Any]:
         if not self._path.exists():
             return self._empty()
         try:
@@ -54,12 +64,26 @@ class JsonTypingHistoryStore(TypingHistoryStore):
         }
 
     def save(self, data: dict[str, Any]) -> None:
+        records = data.get("records", [])
+        if not isinstance(records, list):
+            records = []
         self._path.parent.mkdir(parents=True, exist_ok=True)
-        payload = {
-            "version": self.CURRENT_VERSION,
-            "records": data.get("records", []),
-        }
-        atomic_write_text(self._path, json.dumps(payload, ensure_ascii=False, indent=2))
+        with sidecar_lock(self._path) as resolved:
+            merged = records
+            if self._baseline is not None and resolved.exists():
+                # ADR-679：记录级三方合并——本实例新增的记录保留、
+                # 删掉的记录移除、他方期间新增的记录不被快照覆盖。
+                # 无 baseline（未 load 直接 save）保持整份覆盖旧口径；
+                # 磁盘损坏/不可读时 _load_raw 隔离后回空，此时整份
+                # 写本实例数据，不让合并把未改记录一并丢掉。
+                existing = self._load_raw()["records"]
+                if existing or not self._baseline:
+                    merged = _merge_records(existing, self._baseline, records)
+            payload = {"version": self.CURRENT_VERSION, "records": merged}
+            atomic_write_text(
+                resolved, json.dumps(payload, ensure_ascii=False, indent=2)
+            )
+            self._baseline = copy.deepcopy(records)
 
     def _empty(self) -> dict[str, Any]:
         return {"version": self.CURRENT_VERSION, "records": []}
@@ -67,3 +91,32 @@ class JsonTypingHistoryStore(TypingHistoryStore):
     @staticmethod
     def _safe_int(value: Any, default: int) -> int:
         return max(finite_int(value or 0, default), 0)
+
+
+def _record_key(record: Any) -> str:
+    return json.dumps(record, ensure_ascii=False, sort_keys=True, default=str)
+
+
+def _merge_records(
+    existing: list[Any], baseline: list[Any], new: list[Any]
+) -> list[Any]:
+    """记录级三方合并（ADR-679），多重集算术保重复记录。
+
+    目标多重集 = new + existing - baseline：本实例新增与他方
+    新增都保留，任一方删除（相对 baseline 缺失）都生效——只
+    做并集会让陈旧快照复活他方已删记录。顺序：本实例顺序
+    优先，他方新增按其磁盘顺序附后。
+    """
+    target = (
+        Counter(_record_key(r) for r in new)
+        + Counter(_record_key(r) for r in existing)
+        - Counter(_record_key(r) for r in baseline)
+    )
+    kept: Counter[str] = Counter()
+    result: list[Any] = []
+    for record in [*new, *existing]:
+        key = _record_key(record)
+        if kept[key] < target.get(key, 0):
+            kept[key] += 1
+            result.append(record)
+    return result
