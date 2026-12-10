@@ -284,7 +284,6 @@ def test_cache_write_surfaces_all_prune() -> None:
         "src/backend/integration/update_checker.py",
         "src/backend/presentation/adapters/upload_text_adapter.py",
         "src/backend/presentation/adapters/char_stats_adapter.py",
-        "src/backend/security/secure_storage.py",
         "src/backend/utils/atomic_write.py",
     }
     found = set()

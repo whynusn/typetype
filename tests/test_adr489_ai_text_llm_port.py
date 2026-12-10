@@ -88,9 +88,11 @@ class _FakeTokenStore:
     def save_token(self, key, token):
         self.saved.append((key, token))
         self._tokens[key] = token
+        return True
 
     def delete_token(self, key):
         self._tokens.pop(key, None)
+        return True
 
 
 def _fake_repo(char_count=20):

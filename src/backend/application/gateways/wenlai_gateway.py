@@ -36,7 +36,10 @@ class WenlaiGateway:
 
     def login(self, username: str, password: str) -> WenlaiLoginResult:
         result = self._provider.login(username, password)
-        self._token_store.save_token(self.TOKEN_KEY, result.token)
+        if not self._token_store.save_token(self.TOKEN_KEY, result.token):
+            # ADR-674：登录本身成功、会话内有效，但 token 未持久化，
+            # 重启后需重新登录——留痕，不假装已保存。
+            log_warning("晴发文 token 未能持久化到密钥环，重启后需重新登录")
         self._runtime_config.update_wenlai_user(
             username=result.username,
             display_name=result.display_name,
@@ -46,7 +49,10 @@ class WenlaiGateway:
 
     def logout(self) -> None:
         try:
-            self._token_store.delete_token(self.TOKEN_KEY)
+            if not self._token_store.delete_token(self.TOKEN_KEY):
+                # ADR-674：会话内已登出，但密钥环旧 token 未清掉，
+                # 重启后可能复活——留痕。
+                log_warning("退出晴发文登录时密钥环 token 未能清除，重启后可能复活")
         except Exception as e:
             log_warning(f"退出晴发文登录时清除 token 失败: {e}")
         self._runtime_config.clear_wenlai_user()

@@ -690,6 +690,7 @@
 | 671 | [L1 规则执行放大收口——规则字节数不等于执行成本](./671-rule-amplification-closure.md) | 2026-12-10 | accepted |
 | 672 | [L1.5 DSL 执行成本收口——值大小上限不等于执行成本](./672-dsl-cost-closure.md) | 2026-12-10 | accepted |
 | 673 | [损坏文件隔离收口——解析失败回空不等于可以销毁原件](./673-corrupt-quarantine-closure.md) | 2026-12-10 | accepted |
+| 674 | [凭据持久化真相收口——会话缓存不等于已保存](./674-credential-persistence-closure.md) | 2026-12-10 | accepted |
 
 ---
 

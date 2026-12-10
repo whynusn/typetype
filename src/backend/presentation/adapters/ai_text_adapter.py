@@ -128,9 +128,11 @@ class AiTextAdapter(QObject):
     @Slot(str, result=bool)
     def updateApiKey(self, api_key: str) -> bool:
         try:
-            self._token_store.save_token(self.AI_API_KEY, api_key)
+            # ADR-674：返回持久化真相——密钥环写失败时 key 只在
+            # 本次会话可用，界面走「保存失败」分支而非假报已保存。
+            persisted = self._token_store.save_token(self.AI_API_KEY, api_key)
             self.configChanged.emit()
-            return True
+            return bool(persisted)
         except Exception:
             return False
 

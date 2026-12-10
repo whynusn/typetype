@@ -3,23 +3,16 @@
 覆盖 ADR-599 轮全量报告中 secure_storage.py 的 23 行缺失
 （66% -> 100%）：is_available() 探测整块（get_keyring 抛错 /
 fail 后端 / 可用后端三路 + 已探测缓存三路）/ save_jwt 成功路 /
-delete_jwt 通用异常路 / save_encrypted_data 整方法（固定盐
-PBKDF2 + Fernet 加密落盘）/ load_encrypted_data 桩（返回 None）。
+delete_jwt 通用异常路。save_encrypted_data（固定盐）/
+load_encrypted_data 桩已由 ADR-674 删除，E/F 改为缺席断言。
 另锁两条报告未列为缺失、但分支未锁死的行为：get_jwt 成功取值 /
 _warn_unavailable 首次原因胜出 / unavailable_reason() 可用时
 返回 None。全部以 monkeypatch 注入 keyring 函数驱动，无真实
-密钥环、无网络；加密落盘以 tmp_path 真实文件系统驱动，解密用
-独立派生的同一参数 KDF 校验，不改生产代码。
+密钥环、无网络。
 """
-
-import base64
-import json
 
 import keyring.backends.fail
 import pytest
-from cryptography.fernet import Fernet
-from cryptography.hazmat.primitives import hashes
-from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
 
 from src.backend.security.secure_storage import SecureStorage
 
@@ -31,16 +24,6 @@ def _reset_probe_state():
     yield
     SecureStorage._probed = False
     SecureStorage._unavailable_reason = None
-
-
-def _derive_key(password: str) -> bytes:
-    kdf = PBKDF2HMAC(
-        algorithm=hashes.SHA256(),
-        length=32,
-        salt=b"fixed_salt_should_be_random",
-        iterations=480000,
-    )
-    return base64.urlsafe_b64encode(kdf.derive(password.encode()))
 
 
 # A. is_available() 探测整块
@@ -196,36 +179,13 @@ def test_d1_delete_jwt_generic_error_returns_false(monkeypatch):
     assert SecureStorage._unavailable_reason == "RuntimeError: backend down"
 
 
-# E. save_encrypted_data 整方法
+# E/F. 加密落盘死面对已删除（ADR-674：固定盐 save + 桩 load，
+# 全仓无调用方；原 E1/E2/F1 三则合并为缺席断言）
 
 
-def test_e1_save_encrypted_data_round_trips(tmp_path):
-    data = {"k": "v", "n": 1}
-    target = tmp_path / "sub" / "data.enc"
-
-    SecureStorage.save_encrypted_data(data, target, "pw-1")
-
-    assert target.parent.is_dir()
-    raw = target.read_bytes()
-    assert b'"k": "v"' not in raw
-    decrypted = Fernet(_derive_key("pw-1")).decrypt(raw)
-    assert json.loads(decrypted.decode()) == data
-
-
-def test_e2_save_encrypted_data_empty_dict_round_trips(tmp_path):
-    target = tmp_path / "empty.enc"
-
-    SecureStorage.save_encrypted_data({}, target, "pw-2")
-
-    decrypted = Fernet(_derive_key("pw-2")).decrypt(target.read_bytes())
-    assert json.loads(decrypted.decode()) == {}
-
-
-# F. load_encrypted_data 桩
-
-
-def test_f1_load_encrypted_data_stub_returns_none(tmp_path):
-    assert SecureStorage.load_encrypted_data(tmp_path / "x.enc", "pw") is None
+def test_e1_encrypted_data_pair_removed():
+    assert not hasattr(SecureStorage, "save_encrypted_data")
+    assert not hasattr(SecureStorage, "load_encrypted_data")
 
 
 # G. _warn_unavailable 首次原因胜出

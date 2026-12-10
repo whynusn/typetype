@@ -1,13 +1,8 @@
-import json
 import logging
-from pathlib import Path
 
 import keyring
 import keyring.backends.fail
 import keyring.errors
-from cryptography.fernet import Fernet
-
-from ..utils.atomic_write import atomic_write_bytes
 
 logger = logging.getLogger(__name__)
 
@@ -53,6 +48,13 @@ class SecureStorage:
         return SecureStorage._unavailable_reason
 
     @staticmethod
+    def _mark_reachable() -> None:
+        # 一次成功读写证明后端此刻可达：清掉此前瞬时故障留下的
+        # 不可用标记，is_available() 不再被一次锁定/超时永久毒化。
+        SecureStorage._unavailable_reason = None
+        SecureStorage._probed = True
+
+    @staticmethod
     def _warn_unavailable(exc: BaseException) -> None:
         if SecureStorage._unavailable_reason is None:
             # 实测到不可用：记录下来，此后 is_available() 直接返回 False
@@ -78,16 +80,19 @@ class SecureStorage:
         except Exception as exc:
             SecureStorage._warn_unavailable(exc)
             return False
+        SecureStorage._mark_reachable()
         return True
 
     @staticmethod
     def get_jwt(user_id: str) -> str | None:
         """读取 token；密钥环不可用或不存在时返回 None（不抛出）。"""
         try:
-            return keyring.get_password(SecureStorage.SERVICE_NAME, f"jwt_{user_id}")
+            value = keyring.get_password(SecureStorage.SERVICE_NAME, f"jwt_{user_id}")
         except Exception as exc:
             SecureStorage._warn_unavailable(exc)
             return None
+        SecureStorage._mark_reachable()
+        return value
 
     @staticmethod
     def delete_jwt(user_id: str) -> bool:
@@ -95,39 +100,11 @@ class SecureStorage:
         try:
             keyring.delete_password(SecureStorage.SERVICE_NAME, f"jwt_{user_id}")
         except keyring.errors.PasswordDeleteError:
-            # 条目不存在：删除语义已满足，不算失败
+            # 条目不存在：删除语义已满足，不算失败；后端可达
+            SecureStorage._mark_reachable()
             return True
         except Exception as exc:
             SecureStorage._warn_unavailable(exc)
             return False
+        SecureStorage._mark_reachable()
         return True
-
-    @staticmethod
-    def save_encrypted_data(data: dict, file_path: Path, password: str):
-        """加密存储业务敏感数据"""
-        import base64
-
-        from cryptography.hazmat.primitives import hashes
-        from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
-
-        # 从密码派生密钥
-        kdf = PBKDF2HMAC(
-            algorithm=hashes.SHA256(),
-            length=32,
-            salt=b"fixed_salt_should_be_random",  # 生产环境用随机盐
-            iterations=480000,
-        )
-        key = base64.urlsafe_b64encode(kdf.derive(password.encode()))
-
-        # 加密
-        f = Fernet(key)
-        encrypted = f.encrypt(json.dumps(data).encode())
-
-        file_path.parent.mkdir(parents=True, exist_ok=True)
-        atomic_write_bytes(file_path, encrypted, mode=0o600)
-
-    @staticmethod
-    def load_encrypted_data(file_path: Path, password: str) -> dict:
-        """解密读取"""
-        # ... 逆向过程
-        pass

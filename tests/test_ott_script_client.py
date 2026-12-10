@@ -55,11 +55,13 @@ class FakeTokenStore:
     def get_token(self, key: str) -> str | None:
         return self._tokens.get(key)
 
-    def save_token(self, key: str, token: str) -> None:
+    def save_token(self, key: str, token: str) -> bool:
         self._tokens[key] = token
+        return True
 
-    def delete_token(self, key: str) -> None:
+    def delete_token(self, key: str) -> bool:
         self._tokens.pop(key, None)
+        return True
 
 
 # ── 沙箱执行 ────────────────────────────────────────────────────────────
