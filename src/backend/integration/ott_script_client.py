@@ -40,6 +40,11 @@ from ..ott_sdk.script_output import (
 )
 from ..ott_sdk.script_safety import validate_script_source
 from ..utils.atomic_write import atomic_write_text
+from ..utils.cache_quota import (
+    SCRIPT_CACHE_MAX_BYTES,
+    SCRIPT_CACHE_MAX_FILES,
+    maybe_prune_cache,
+)
 from ..utils.file_read import read_text_limited
 from ..utils.http_body import (
     MAX_REDIRECTS,
@@ -290,7 +295,15 @@ class ScriptCache:
         try:
             atomic_write_text(path, source)
         except OSError:
-            pass
+            return
+        # ADR-667：脚本缓存总量配额淘汰（单文件 256 KiB 上限之外）。
+        maybe_prune_cache(
+            self._cache_dir,
+            suffixes={".py"},
+            max_bytes=SCRIPT_CACHE_MAX_BYTES,
+            max_files=SCRIPT_CACHE_MAX_FILES,
+            protect=path,
+        )
 
     def _is_expired(self, cache_key: str, ttl_seconds: int) -> bool:
         path = self.cache_path(cache_key)

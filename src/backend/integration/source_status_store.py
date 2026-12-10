@@ -15,6 +15,11 @@ from pathlib import Path
 from typing import Any
 
 from ..utils.atomic_write import atomic_write_text
+from ..utils.cache_quota import (
+    SOURCE_STATUS_MAX_BYTES,
+    SOURCE_STATUS_MAX_FILES,
+    maybe_prune_cache,
+)
 from ..utils.safe_json import bounded_json_load
 from ..utils.safe_numbers import finite_float, finite_int
 
@@ -176,4 +181,13 @@ class SourceStatusStore:
             path.parent.mkdir(parents=True, exist_ok=True)
             atomic_write_text(path, json.dumps(current, ensure_ascii=False, indent=2))
         except OSError:
-            pass
+            return
+        # ADR-667：状态文件 per-authority 无界累积且 list_all 全量
+        # 读取——总量配额淘汰最旧者（淘汰只丢健康展示，不丢内容）。
+        maybe_prune_cache(
+            self._root,
+            suffixes={".json"},
+            max_bytes=SOURCE_STATUS_MAX_BYTES,
+            max_files=SOURCE_STATUS_MAX_FILES,
+            protect=path,
+        )

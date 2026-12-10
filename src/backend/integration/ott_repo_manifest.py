@@ -26,6 +26,11 @@ import httpx
 
 from ..config.runtime_config import RuntimeConfig, SourceRepoEntry
 from ..utils.atomic_write import atomic_write_text
+from ..utils.cache_quota import (
+    FETCHER_CACHE_MAX_BYTES,
+    FETCHER_CACHE_MAX_FILES,
+    maybe_prune_cache,
+)
 from ..utils.file_read import read_text_limited
 from ..utils.http_body import fetch_limited
 from ..utils.safe_json import bounded_json_load, bounded_json_loads
@@ -481,7 +486,16 @@ class RepoManifestCache:
             path.parent.mkdir(parents=True, exist_ok=True)
             atomic_write_text(path, json.dumps(data, ensure_ascii=False, indent=2))
         except OSError:
-            pass
+            return
+        # ADR-667：退订/换源留下的旧 manifest 键靠总量配额淘汰；
+        # 防回滚参照已持久化在订阅条目，淘汰缓存只触发重抓。
+        maybe_prune_cache(
+            self._cache_dir,
+            suffixes={".json"},
+            max_bytes=FETCHER_CACHE_MAX_BYTES,
+            max_files=FETCHER_CACHE_MAX_FILES,
+            protect=path,
+        )
 
     def _touch_cache(self, cache_key: str) -> None:
         path = self.cache_path(cache_key)

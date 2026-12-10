@@ -18,6 +18,11 @@ from pathlib import Path
 
 from ..ott_sdk.snapshot import sort_snapshots
 from ..utils.atomic_write import atomic_write_text
+from ..utils.cache_quota import (
+    SNAPSHOT_CACHE_MAX_BYTES,
+    SNAPSHOT_CACHE_MAX_FILES,
+    maybe_prune_cache,
+)
 from ..utils.safe_json import bounded_json_load
 from ..ott_sdk.snapshot_store import (
     authority_dir_name,
@@ -100,7 +105,17 @@ class EntrySnapshotStore:
             path.parent.mkdir(parents=True, exist_ok=True)
             atomic_write_text(path, json.dumps(payload, ensure_ascii=False, indent=2))
         except OSError:
-            pass
+            return
+        # ADR-667：per-source 保留 N 条之外再加全库总量配额——
+        # 源数无界时 N×源数同样无界；递归淘汰最旧快照并回收空目录。
+        maybe_prune_cache(
+            self._root,
+            suffixes={".json"},
+            max_bytes=SNAPSHOT_CACHE_MAX_BYTES,
+            max_files=SNAPSHOT_CACHE_MAX_FILES,
+            protect=path,
+            recursive=True,
+        )
 
     # ------------------------------------------------------------------
     # 读

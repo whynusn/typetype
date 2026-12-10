@@ -792,6 +792,8 @@ class OttFederationProvider:
             http_client=self._shared_http_client(),
             async_executor=self._async_executor,
             router=self._router,
+            # ADR-667：全部实例共享 instances/ 总量配额（递归淘汰）。
+            quota_root=cache_dir.parent,
         )
         clients[authority] = _InstanceClient(
             authority=authority,

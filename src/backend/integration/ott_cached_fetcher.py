@@ -12,6 +12,11 @@ import httpx
 from ..config.runtime_config import OttConfig
 from ..ott_sdk.cache_expiry import is_cache_expired
 from ..utils.atomic_write import atomic_write_text
+from ..utils.cache_quota import (
+    FETCHER_CACHE_MAX_BYTES,
+    FETCHER_CACHE_MAX_FILES,
+    maybe_prune_cache,
+)
 from ..utils.file_read import read_text_limited, read_text_prefix
 from ..utils.http_body import (
     DEFAULT_MAX_RESPONSE_BYTES,
@@ -42,6 +47,7 @@ class OttCachedFetcher:
         http_client: httpx.Client,
         async_executor: AsyncExecutor | None,
         router: "SmartRouteSelector | None" = None,
+        quota_root: Path | None = None,
     ) -> None:
         self._config = config
         self._cache_dir = cache_dir
@@ -49,6 +55,9 @@ class OttCachedFetcher:
         self._async_executor = async_executor
         # 智能路由：None = 保持固定 failover（原始 → jsDelivr），兼容旧调用
         self._router = router
+        # ADR-667：配额根缺省为自身目录；联邦实例面传 instances/
+        # 父目录递归配额，防多 authority 各占一份配额总量无界。
+        self._quota_root = quota_root if quota_root is not None else cache_dir
         self._refresh_locks: dict[str, threading.Lock] = {}
         self._refresh_locks_lock = threading.Lock()
 
@@ -443,7 +452,16 @@ class OttCachedFetcher:
             path.parent.mkdir(parents=True, exist_ok=True)
             atomic_write_text(path, json.dumps(data, ensure_ascii=False, indent=2))
         except OSError:
-            pass
+            return
+        # ADR-667：写后总量配额淘汰（节流 + 宽限 + 保护刚写文件）。
+        maybe_prune_cache(
+            self._quota_root,
+            suffixes={".json"},
+            max_bytes=FETCHER_CACHE_MAX_BYTES,
+            max_files=FETCHER_CACHE_MAX_FILES,
+            protect=path,
+            recursive=self._quota_root != self._cache_dir,
+        )
 
     def is_cache_expired(self, cache_key: str) -> bool:
         path = self.cache_path(cache_key)
