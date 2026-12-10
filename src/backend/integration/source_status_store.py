@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -32,6 +33,9 @@ class SourceStatusStore:
     """per-authority 源健康状态存储（JSON 单文件，原子写）。"""
 
     def __init__(self, cache_dir: Path) -> None:
+        # ADR-675：update 是读-改-写，并发刷新无锁会互相覆盖
+        # （20 线程并发失败只记到 1）；RLock 因 update 内调 get
+        self._lock = threading.RLock()
         self._root = Path(cache_dir) / "source_status"
         try:
             self._root.mkdir(parents=True, exist_ok=True)
@@ -89,10 +93,11 @@ class SourceStatusStore:
         """删除该源的状态记录（源随订阅删除 / 上游移除时清理）。"""
         if not authority:
             return
-        try:
-            self._path(authority).unlink(missing_ok=True)
-        except OSError:
-            pass
+        with self._lock:
+            try:
+                self._path(authority).unlink(missing_ok=True)
+            except OSError:
+                pass
 
     @staticmethod
     def _empty_status(authority: str) -> dict[str, Any]:
@@ -117,7 +122,11 @@ class SourceStatusStore:
     # 写
     # ------------------------------------------------------------------
 
-    def update(
+    def update(self, authority: str, **kwargs: Any) -> None:
+        with self._lock:
+            self._update_locked(authority, **kwargs)
+
+    def _update_locked(
         self,
         authority: str,
         *,

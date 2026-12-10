@@ -691,6 +691,7 @@
 | 672 | [L1.5 DSL 执行成本收口——值大小上限不等于执行成本](./672-dsl-cost-closure.md) | 2026-12-10 | accepted |
 | 673 | [损坏文件隔离收口——解析失败回空不等于可以销毁原件](./673-corrupt-quarantine-closure.md) | 2026-12-10 | accepted |
 | 674 | [凭据持久化真相收口——会话缓存不等于已保存](./674-credential-persistence-closure.md) | 2026-12-10 | accepted |
+| 675 | [后台任务在途/失败真相收口——清脏不等于落库、去重锁可被击穿](./675-inflight-truth-closure.md) | 2026-12-10 | accepted |
 
 ---
 

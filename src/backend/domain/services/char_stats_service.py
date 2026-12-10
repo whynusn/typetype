@@ -1,3 +1,4 @@
+import dataclasses
 import functools
 import heapq
 import threading
@@ -8,7 +9,7 @@ from ...models.entity.char_stat import CharStat
 from ...ports.async_executor import AsyncExecutor
 from ...ports.char_daily_stats_repository import CharDailyStatsRepository
 from ...ports.char_stats_repository import CharStatsRepository
-from ...utils.logger import log_debug, log_debug_enabled
+from ...utils.logger import log_debug, log_debug_enabled, log_warning
 from ...utils.text_normalize import normalize_text
 from .char_daily_report import (
     build_daily_char_history,
@@ -52,6 +53,23 @@ def _with_state_lock(method):
             return method(self, *args, **kwargs)
 
     return wrapper
+
+
+@dataclasses.dataclass
+class _FlushBatch:
+    """一次 flush_async 的在途批次（ADR-675）。
+
+    entries/daily_entries 是提交时刻的拷贝快照（不是 _cache /
+    _daily_pending 可变对象的别名）；state: pending（已提交未跑）
+    → running（worker 或同步 flush 认领执行中）→ done（已落库
+    或失败已回脏）。认领是单次状态迁移，保证日行加法只执行
+    一次、累计覆盖写不与更新的脏数据竞态回退。
+    """
+
+    entries: list[CharStat]
+    daily_entries: list[DailyCharStat]
+    state: str = "pending"
+    failed: bool = False
 
 
 class CharStatsService:
@@ -109,6 +127,11 @@ class CharStatsService:
         # 仓库不回调服务，无环。锁只护内存态，不护纯仓库读
         # （get_weakest_chars 等直读仓库，已有仓库锁）。
         self._state_lock = threading.RLock()
+        # ADR-675：在途 flush 批次登记 + 完成通知。同步 flush
+        # （导出/关机）必须先收割在途批次，否则清脏先于落库
+        # 会让导出漏行、关机丢击键。
+        self._inflight_batches: list[_FlushBatch] = []
+        self._inflight_cond = threading.Condition(self._state_lock)
         self._repo.init_db()
 
     @_with_state_lock
@@ -170,11 +193,24 @@ class CharStatsService:
             self._daily_pending.clear()
             return
         entries = list(self._daily_pending.values())
-        self._daily_pending.clear()
+        # ADR-675：先落库后清空。旧顺序先 clear 再 add，add 抛错
+        # （磁盘满等）时日行永久丢失且累计已写，两表口径分叉。
+        # 本方法全程持 _state_lock，accumulate 不能中途插入。
         self._daily_repo.add_daily_batch(entries)
+        self._daily_pending.clear()
 
     @_with_state_lock
     def flush(self) -> None:
+        # ADR-675：先收割在途批次。pending 的由本线程认领执行
+        # （不等队列，单线程池也不会死锁）；running 的等 worker
+        # 完成通知。失败批次已回脏，下面同步路径会重试并如实抛错，
+        # 导出/关机不再漏行或假成功。
+        while self._inflight_batches:
+            batch = self._inflight_batches[0]
+            if batch.state == "pending":
+                self._execute_batch(batch)
+            else:
+                self._inflight_cond.wait()
         if not self._dirty and not self._daily_pending:
             return
         if self._dirty:
@@ -187,24 +223,78 @@ class CharStatsService:
     def flush_async(self) -> None:
         if not self._dirty and not self._daily_pending:
             return
-        entries = [self._cache[c] for c in self._dirty if c in self._cache]
+        # ADR-675：拷贝快照而非别名——提交后击键改写 _cache 对象
+        # 会让 worker 落库的计数与提交时刻不一致，且 worker 逐字段
+        # 读时不持锁可撕裂。清脏与登记在途批次同临界区完成。
+        entries = [
+            dataclasses.replace(self._cache[c]) for c in self._dirty if c in self._cache
+        ]
         self._dirty.clear()
-        daily_entries = list(self._daily_pending.values())
+        daily_entries = (
+            [dataclasses.replace(row) for row in self._daily_pending.values()]
+            if self._daily_repo is not None
+            else []
+        )
         self._daily_pending.clear()
-        daily_repo = self._daily_repo
+        batch = _FlushBatch(entries=entries, daily_entries=daily_entries)
+        if self._async_executor is None:
+            self._execute_batch(batch)
+            return
+        self._inflight_batches.append(batch)
+        try:
+            self._async_executor.submit(lambda: self._execute_batch(batch))
+        except Exception:
+            # 提交失败：摘除登记并回脏，下次 flush/关机重试；
+            # 不穿透打字完成路径（数据已保留，只留痕）。
+            self._inflight_batches.remove(batch)
+            self._restore_batch(batch)
+            log_warning("[CharStatsService] flush_async 提交失败，数据已回脏待重试")
 
-        if self._async_executor:
-            if entries:
-                self._async_executor.submit(lambda: self._repo.save_batch(entries))
-            if daily_entries and daily_repo is not None:
-                self._async_executor.submit(
-                    lambda: daily_repo.add_daily_batch(daily_entries)
-                )
-        else:
-            if entries:
-                self._repo.save_batch(entries)
-            if daily_entries and daily_repo is not None:
-                daily_repo.add_daily_batch(daily_entries)
+    def _restore_batch(self, batch: _FlushBatch) -> None:
+        """把失败批次回脏（调用方须持 _state_lock）。
+
+        累计只重新标脏（下次 flush 以 _cache 当前值为准，含提交后
+        的新击键）；日行是增量，必须加法合并回 pending，不能覆盖
+        提交后新累计的同键行。
+        """
+        for entry in batch.entries:
+            if entry.char in self._cache:
+                self._dirty.add(entry.char)
+        for row in batch.daily_entries:
+            key = (row.day, row.char)
+            pending = self._daily_pending.get(key)
+            if pending is None:
+                self._daily_pending[key] = dataclasses.replace(row)
+            else:
+                pending.add(row)
+
+    def _execute_batch(self, batch: _FlushBatch) -> None:
+        """认领并执行一个在途批次（worker 与同步 flush 共用）。
+
+        认领是 pending→running 的单次迁移：同步 flush 抢先认领
+        后，队列里的 worker 任务看到非 pending 直接跳过，日行
+        加法不会执行两次。失败回脏 + 留痕，不抛给 worker。
+        """
+        with self._state_lock:
+            if batch.state != "pending":
+                return
+            batch.state = "running"
+        try:
+            if batch.entries:
+                self._repo.save_batch(batch.entries)
+            if batch.daily_entries and self._daily_repo is not None:
+                self._daily_repo.add_daily_batch(batch.daily_entries)
+        except Exception:
+            batch.failed = True
+            with self._state_lock:
+                self._restore_batch(batch)
+            log_warning("[CharStatsService] 后台落库失败，数据已回脏待重试")
+        finally:
+            with self._state_lock:
+                batch.state = "done"
+                if batch in self._inflight_batches:
+                    self._inflight_batches.remove(batch)
+                self._inflight_cond.notify_all()
 
     def get_weakest_chars(
         self,

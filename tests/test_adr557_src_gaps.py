@@ -254,7 +254,9 @@ def test_start_qt_unavailable_degrades_to_manual(monkeypatch) -> None:
     )
     scheduler = RefreshScheduler(MagicMock())
     scheduler.start()
-    assert scheduler._running is True
+    # ADR-675：建定时器失败回滚 _running，Qt 就绪后可重试 start
+    # （旧断言 _running is True 锁定的正是永久 no-op 毒化语义）
+    assert scheduler._running is False
     assert scheduler._timer is None
     assert len(warnings) == 1
     assert "降级手动刷新" in warnings[0]

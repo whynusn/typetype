@@ -599,7 +599,7 @@ def test_background_refresh_lock_contention_skips_second(tmp_path):
 def test_submit_refresh_without_executor_is_noop(tmp_path):
     """async_executor=None 时 _submit_refresh 静默返回。"""
     cache = RepoManifestCache(tmp_path / "cache", MagicMock(spec=httpx.Client), None)
-    cache._submit_refresh(lambda: None)  # 不抛错、不执行
+    cache._submit_refresh(lambda: None, "k")  # 不抛错、不执行
 
 
 def test_acquire_refresh_lock_without_executor_returns_none(tmp_path):

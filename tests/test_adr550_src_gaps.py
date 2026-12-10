@@ -305,12 +305,13 @@ class TestFlushPaths:
         assert service._daily_pending == {}
 
     def test_flush_async_with_executor(self, tmp_path: Path) -> None:
-        """220-223 行：有执行器时累计与日行都经执行器写盘。"""
+        """有执行器时累计与日行经执行器写盘（ADR-675 起合并为
+        一个在途批次任务，认领保证日行加法只执行一次）。"""
         executor = _FakeExecutor()
         service = _service(tmp_path, async_executor=executor)
         service.accumulate("的", 100.0, False)
         service.flush_async()
-        assert len(executor.submitted) == 2
+        assert len(executor.submitted) == 1
         assert service._repo.get("的") is not None
         assert service._daily_repo.get_daily_range(_today(), _today()) != []
 

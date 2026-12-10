@@ -335,14 +335,14 @@ def test_text_cache_expired_without_executor_returns_stale(tmp_path):
 def test_submit_refresh_without_executor_does_not_run(tmp_path):
     fetcher = _make_fetcher(tmp_path, executor=None)
     called: list[bool] = []
-    fetcher._submit_refresh(lambda: called.append(True))
+    fetcher._submit_refresh(lambda: called.append(True), "k")
     assert called == []
 
 
 def test_submit_refresh_with_executor_runs(tmp_path):
     fetcher = _make_fetcher(tmp_path, executor=_SyncExecutor())
     called: list[bool] = []
-    fetcher._submit_refresh(lambda: called.append(True))
+    fetcher._submit_refresh(lambda: called.append(True), "k")
     assert called == [True]
 
 

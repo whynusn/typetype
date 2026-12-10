@@ -8,14 +8,13 @@
     离线兜底 → 返回缓存（无视 TTL）
 
 缓存键按 repo URL 派生（sha256 前 16 hex），TTL 取自订阅的
-refresh_ttl_seconds。后台刷新走 AsyncExecutor + threading.Lock 去重。
+refresh_ttl_seconds。后台刷新走 AsyncExecutor + InflightKeys 在途去重（ADR-675）。
 """
 
 from __future__ import annotations
 
 import json
 import os
-import threading
 import time
 from collections.abc import Callable
 from datetime import datetime, timezone
@@ -32,6 +31,7 @@ from ..utils.cache_quota import (
     maybe_prune_cache,
 )
 from ..utils.file_read import read_text_limited
+from ..utils.inflight import InflightKeys
 from ..utils.http_body import fetch_limited
 from ..utils.safe_json import bounded_json_load, bounded_json_loads
 from ..utils.logger import log_info, log_warning
@@ -93,8 +93,9 @@ class RepoManifestCache:
         self._runtime_config = runtime_config
         # 智能路由：None = 保持固定 failover（主 → jsDelivr/mirrors），兼容旧调用
         self._router = router
-        self._refresh_locks: dict[str, threading.Lock] = {}
-        self._refresh_locks_lock = threading.Lock()
+        # ADR-675：在途集合单点去重（旧 dict[Lock] 的 release/pop
+        # 两步非原子，可被交错击穿成同 key 双刷新）
+        self._refresh_inflight = InflightKeys()
 
     def get_manifest(self, repo: SourceRepoEntry) -> dict | None:
         """获取 manifest：fresh 命中直接返回；stale 命中返回缓存并触发后台刷新。
@@ -431,29 +432,30 @@ class RepoManifestCache:
             finally:
                 self._release_refresh_lock(cache_key, lock)
 
-        self._submit_refresh(refresh)
+        self._submit_refresh(refresh, cache_key)
 
-    def _submit_refresh(self, refresh: Callable[[], None]) -> None:
+    def _submit_refresh(self, refresh: Callable[[], None], cache_key: str) -> None:
         if self._async_executor is None:
+            self._refresh_inflight.release(cache_key)
             return
-        self._async_executor.submit(refresh)
+        try:
+            self._async_executor.submit(refresh)
+        except Exception:
+            # ADR-675：submit 失败必须摘除在途登记，否则该 key
+            # 本会话永不再刷新；异常不穿透到 stale 缓存读路径
+            # （调用方本应拿到旧值），只留痕。
+            self._refresh_inflight.release(cache_key)
+            log_warning(f"后台刷新提交失败: {cache_key}")
 
-    def _acquire_refresh_lock(self, cache_key: str) -> threading.Lock | None:
+    def _acquire_refresh_lock(self, cache_key: str) -> object | None:
         if self._async_executor is None:
             return None
-        with self._refresh_locks_lock:
-            lock = self._refresh_locks.get(cache_key)
-            if lock is None:
-                lock = threading.Lock()
-                self._refresh_locks[cache_key] = lock
-            if not lock.acquire(blocking=False):
-                return None
-            return lock
+        if not self._refresh_inflight.try_acquire(cache_key):
+            return None
+        return object()  # 在途登记令牌（真相在 InflightKeys 集合里）
 
-    def _release_refresh_lock(self, cache_key: str, lock: threading.Lock) -> None:
-        lock.release()
-        with self._refresh_locks_lock:
-            self._refresh_locks.pop(cache_key, None)
+    def _release_refresh_lock(self, cache_key: str, lock: object) -> None:
+        self._refresh_inflight.release(cache_key)
 
     def cache_path(self, cache_key: str) -> Path:
         return self._cache_dir / f"{cache_key}.json"

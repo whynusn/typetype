@@ -23,6 +23,7 @@ from __future__ import annotations
 import time
 from typing import TYPE_CHECKING
 
+from ...utils.inflight import InflightKeys
 from ...ott_sdk.refresh_policy import (
     RefreshPolicy,
     infer_policy,
@@ -75,6 +76,9 @@ class SnapshotCatalogService:
         self._status_store = status_store
         # 最近一次物化的成功/失败 authority（federation 统计透传；供上层
         # 区分「刷新真的成功」与「失败回退缓存快照」）
+        # ADR-675：调度刷新在途去重（tick 60s < 单次刷新预算
+        # 120s，到期判定在成功前不变，无去重会同源排队多份）
+        self._scheduled_inflight = InflightKeys()
         self._last_refresh_ok: list[str] = []
         self._last_refresh_failed: list[str] = []
 
@@ -464,12 +468,23 @@ class SnapshotCatalogService:
         now = now if now is not None else time.time()
         due = self._store.due_for_refresh(now)
         for authority in {a for a, _entry_id in due}:
+            if not self._scheduled_inflight.try_acquire(authority):
+                continue  # 上一轮调度刷新还在途，不重复排队
+
+            def run(a: str = authority) -> None:
+                try:
+                    self.refresh_source(a, now=now)
+                finally:
+                    self._scheduled_inflight.release(a)
+
             if self._async_executor is not None:
-                self._async_executor.submit(
-                    lambda a=authority: self.refresh_source(a, now=now)
-                )
+                try:
+                    self._async_executor.submit(run)
+                except Exception:
+                    # 提交失败摘除登记，下个 tick 可重试；不穿透 tick
+                    self._scheduled_inflight.release(authority)
             else:
-                self.refresh_source(authority, now=now)
+                run()
 
     # ------------------------------------------------------------------
     # freshness 装饰
