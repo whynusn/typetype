@@ -96,6 +96,7 @@
 | `getWeakPracticeParams` | → `dict {charCount, repetitionsPerChar, lineLength, seed, weightedRepetitions}` | 读取已持久化的薄弱字练习生成参数，无配置时返回 10 / 5 / 20 / -1 / False（见 ADR-124；种子见 ADR-125；加权见 ADR-128） |
 | `setWeakPracticeParams` | `(int charCount, int repetitionsPerChar, int lineLength[, int seed[, bool weightedRepetitions]])` | 持久化薄弱字练习生成参数到 config.json 的 weak_practice 段，越界钳制、无变化不写盘（见 ADR-124）；三参调用保持现种子，四参同时写回种子（见 ADR-125），五参同时写回加权开关（见 ADR-128，未传保持现值） |
 | `requestShuffle` | 无 | 乱序当前文本 |
+| `shuffleText` | `(str text) -> str` | 自定义文本簇级乱序（ADR-689，后端单点，QML 不按 UTF-16 码元打乱） |
 | `copyToClipboard` | `(str text)` | 复制文本到剪贴板 |
 | `loadLocalArticles` | 无 | 异步扫描本地文库目录 |
 | `loadLocalArticleSegment` | `(str articleId, int segmentIndex, int segmentSize)` | 异步加载本地文库指定段；普通分片只读取目标字符窗口 |

@@ -23,7 +23,7 @@ from ...application.session_context import SourceMode, TypingSessionContext
 from ...config.runtime_config import RuntimeConfig
 from ...domain.metrics import MetricContext, PeakValues, build_slice_stats
 from ...domain.services.typing_service import TypingService
-from ...utils.text_normalize import normalize_text
+from ...utils.text_normalize import normalize_text, shuffle_text_clusters
 
 
 class TypingAdapter(QObject):
@@ -282,15 +282,12 @@ class TypingAdapter(QObject):
         Returns:
             (shuffled_text, title) 元组，或 None（无文本时）。
         """
-        import random
-
         text = self._typing_service.plain_doc
         if not text:
             return None
 
-        chars = list(text)
-        random.shuffle(chars)
-        shuffled = "".join(chars)
+        # ADR-689：簇级乱序单点（旧 list(text) 码点乱序拆簇）
+        shuffled = shuffle_text_clusters(text)
         title = self._typing_service.text_title
 
         self.prepare_for_text_load()

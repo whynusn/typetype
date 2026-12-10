@@ -705,6 +705,7 @@
 | 686 | [本地文件身份 / 扩展名大小写收口](./686-local-file-identity-closure.md) | 2026-12-11 | accepted |
 | 687 | [已提交文本真相收口](./687-committed-text-truth-closure.md) | 2026-12-11 | accepted |
 | 688 | [本地文本编码口径收口](./688-local-text-encoding-closure.md) | 2026-12-11 | accepted |
+| 689 | [乱序面字素簇收口——三处漏口归单点](./689-shuffle-cluster-closure.md) | 2026-12-11 | accepted |
 
 ---
 

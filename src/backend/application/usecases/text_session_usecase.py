@@ -9,9 +9,9 @@ from ...models.dto.text_session import SegmentResult, TextHandle
 from ...ports.text_segment_provider import TextSegmentProvider
 from ...utils.text_normalize import (
     cluster_offsets,
-    grapheme_clusters,
     has_cluster_forming,
     normalize_text,
+    shuffle_text_clusters,
     snap_boundary,
 )
 
@@ -182,13 +182,10 @@ class TextSessionUseCase:
             # 无工厂时无法新建内存 provider：返回未乱序的自身，会话本身仍可用
             # （生产装配恒注入，此分支只出现在直接构造时）。
             return self
-        # ADR-657：乱序前先 NFC；ADR-659：以字素簇为单位乱序，
-        # 不可组合的组合符/ZWJ 序列不被拆散到不同位置
-        text = normalize_text(self._provider.get_segment(0, self._total_chars))
-        clusters = grapheme_clusters(text)
-        rng = random.Random(seed)
-        rng.shuffle(clusters)
-        shuffled = "".join(clusters)
+        # ADR-657/659/689：NFC + 簇级乱序单点，不可组合的
+        # 组合符/ZWJ 序列不被拆散到不同位置
+        text = self._provider.get_segment(0, self._total_chars)
+        shuffled = shuffle_text_clusters(text, random.Random(seed))
         return self._spawn(factory.create_in_memory(shuffled), len(shuffled))
 
     # ADR-659：含成簇字符的大文本物化簇乱序的上限（码点数）。

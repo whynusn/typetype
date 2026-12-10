@@ -19,7 +19,7 @@ from ..ports.key_codes import KeyCodes
 from ..utils.logger import log_info, log_warning
 from ..utils.safe_json import bounded_json_loads
 from ..utils.safe_numbers import finite_float, finite_int
-from ..utils.text_normalize import normalize_text
+from ..utils.text_normalize import normalize_text, shuffle_text_clusters
 from ..application.exception_handler import GlobalExceptionHandler
 from ..application.usecases.slice_progress_usecase import (
     compute_progress_key as _compute_progress_key,
@@ -3072,6 +3072,16 @@ class Bridge(QObject):
         # 发射 textLoaded 信号，QML 侧 applyLoadedText + handleLoadedText 重置打字状态
         self.textLoaded.emit(normalize_text(shuffled), -1, title)
 
+    @Slot(str, result=str)
+    def shuffleText(self, text: str) -> str:
+        """自定义文本乱序（ADR-689）：簇级乱序单点。
+
+        QML 侧旧实现 ``split('')`` 按 UTF-16 码元打乱，连
+        星平面字的代理对都拆散（孤立代理无法输入）；JS 无
+        字素簇口径，统一走后端单点。
+        """
+        return shuffle_text_clusters(text)
+
     @Slot(str, result=bool)
     def copyToClipboard(self, text: str) -> bool:
         """复制文本到剪贴板，回是否真写进去了（ADR-639）。"""
@@ -3201,10 +3211,11 @@ class Bridge(QObject):
             seed = (progress_dict or {}).get("shuffle_seed")
             if seed is None:
                 seed = random.randint(0, 2**31 - 1)
-            rng = random.Random(seed)
-            chars = list(text)
-            rng.shuffle(chars)
-            text = "".join(chars)
+            # ADR-689：簇级乱序单点。旧 list(text) 码点乱序在
+            # setup_slice_mode 的 NFC 之前执行，NFD 组合符先被
+            # 拆散、事后 NFC 救不回；无簇文本同 seed 排列不变，
+            # 已保存的分片进度 seed 复现不受影响。
+            text = shuffle_text_clusters(text, random.Random(seed))
             self._current_shuffle_seed = seed
             if progress_dict is not None:
                 progress_dict["shuffle_seed"] = seed

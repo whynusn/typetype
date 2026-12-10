@@ -43,15 +43,11 @@ Item {
                     Button {
                         text: qsTr("乱序")
                         onClicked: {
+                            // ADR-689：簇级乱序走后端单点；JS split('')
+                            // 按 UTF-16 码元打乱会拆散代理对/组合序列
                             var t = contentTextArea.text;
-                            if (t.length > 0) {
-                                var arr = t.split('');
-                                for (var i = arr.length - 1; i > 0; i--) {
-                                    var j = Math.floor(Math.random() * (i + 1));
-                                    var tmp = arr[i]; arr[i] = arr[j]; arr[j] = tmp;
-                                }
-                                contentTextArea.text = arr.join('');
-                            }
+                            if (t.length > 0 && appBridge)
+                                contentTextArea.text = appBridge.shuffleText(t);
                         }
                     }
                 }

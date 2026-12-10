@@ -16,8 +16,8 @@ from __future__ import annotations
 from enum import Enum, auto
 
 from ..utils.text_normalize import (
-    grapheme_clusters,
     normalize_text,
+    shuffle_text_clusters,
     snap_boundary,
 )
 
@@ -270,15 +270,11 @@ class TypingSessionContext:
 
     def get_shuffled_slice_text(self) -> str:
         """基于 _current_slice_content 乱序，不依赖 _slice_size。"""
-        import random
-
         text = self._current_slice_content
         if not text:
             return ""
-        # ADR-659：以字素簇为单位乱序，不拆散组合符/ZWJ 序列
-        clusters = grapheme_clusters(text)
-        random.shuffle(clusters)
-        return "".join(clusters)
+        # ADR-659/689：簇级乱序单点，不拆散组合符/ZWJ 序列
+        return shuffle_text_clusters(text)
 
     def _check_base_metrics(self, stats: dict) -> bool:
         """检查基础指标是否达标（击键、速度、键准、无错字）。"""

@@ -1,4 +1,4 @@
-"""打字文本 Unicode 规范化与字素簇段界单点（ADR-657/659/662）。
+"""打字文本 Unicode 规范化与字素簇段界单点（ADR-657/659/662/689）。
 
 同一视觉文本有多种码点表示：``é`` 可为单码点 U+00E9（NFC），
 也可为 ``e`` + 组合重音符 U+0301（NFD）；韩文音节同理可拆成
@@ -31,6 +31,7 @@ ZWJ emoji、国旗、肤色修饰符等：按码点切段/乱序仍会把它们
 
 from __future__ import annotations
 
+import random
 import re
 import unicodedata
 from array import array
@@ -167,6 +168,22 @@ def grapheme_clusters(text: str) -> list[str]:
             start = i
     clusters.append(text[start:])
     return clusters
+
+
+def shuffle_text_clusters(text: str, rng: random.Random | None = None) -> str:
+    """全文乱序单点（ADR-689）：NFC 后以字素簇为单位 shuffle。
+
+    所有乱序面（全文/分片/当前文本/自定义文本）共用本函数，
+    不再各写 ``list(text)`` 码点乱序或 QML ``split('')``
+    UTF-16 码元乱序——后者连星平面字的代理对都拆散，产出
+    孤立代理、无法输入。无成簇字符时簇列表即码点列表，
+    同 seed 排列与旧口径逐字一致（分片进度 seed 复现不变）；
+    含簇文本旧排列本就拆簇，seed 复现改按簇口径。
+    ``rng`` 为 None 时用全局随机源。
+    """
+    clusters = grapheme_clusters(normalize_text(text))
+    (rng or random).shuffle(clusters)
+    return "".join(clusters)
 
 
 def cluster_offsets(text: str) -> array:
