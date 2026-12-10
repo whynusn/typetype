@@ -3,7 +3,7 @@ from pathlib import Path
 from PySide6.QtCore import QFile, QIODevice
 
 from ..ports.local_text_loader import LocalTextLoader
-from ..utils.file_read import MAX_LOCAL_TEXT_BYTES
+from ..utils.file_read import MAX_LOCAL_TEXT_BYTES, decode_local_text
 from ..utils.packaging import resource_path
 
 
@@ -32,10 +32,8 @@ class QtLocalTextLoader(LocalTextLoader):
                     return None
                 chunks.append(chunk)
             data = b"".join(chunks)
-            try:
-                return data.decode("utf-8")
-            except UnicodeDecodeError:
-                return data.decode("gb18030")
+            # ADR-688：编码口径单点（BOM 嗅探 → utf-8 → gb18030）。
+            return decode_local_text(data)
         except IOError:
             raise
         finally:

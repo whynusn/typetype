@@ -704,6 +704,7 @@
 | 685 | [条目快照 / 源状态落盘失败真相](./685-snapshot-status-persistence-failure-closure.md) | 2026-12-11 | accepted |
 | 686 | [本地文件身份 / 扩展名大小写收口](./686-local-file-identity-closure.md) | 2026-12-11 | accepted |
 | 687 | [已提交文本真相收口](./687-committed-text-truth-closure.md) | 2026-12-11 | accepted |
+| 688 | [本地文本编码口径收口](./688-local-text-encoding-closure.md) | 2026-12-11 | accepted |
 
 ---
 

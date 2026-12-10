@@ -11,6 +11,7 @@ from ..utils.file_read import (
     MAX_LOCAL_JSON_BYTES,
     MAX_LOCAL_TEXT_BYTES,
     FileTooLargeError,
+    decode_local_text,
     read_bytes_limited,
     read_text_limited,
 )
@@ -191,10 +192,9 @@ class FileTrainerRepository(TrainerRepository):
     def _read_text(self, path: Path) -> str:
         # ADR-664：目录列表逐个全量读，单个大文件即可拖死列表。
         content = read_bytes_limited(path, MAX_LOCAL_TEXT_BYTES)
-        try:
-            return content.decode("utf-8-sig")
-        except UnicodeDecodeError:
-            return content.decode("gb18030")
+        # ADR-688：编码口径单点（BOM 嗅探 → utf-8 → gb18030），
+        # UTF-16 词表不再列表隐形。
+        return decode_local_text(content)
 
     def _iter_non_empty_lines(self, text: str):
         normalized = text.strip().replace("\r", "")

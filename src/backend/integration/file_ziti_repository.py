@@ -3,7 +3,11 @@ from pathlib import Path
 from ..models.dto.ziti import ZitiScheme, ZitiSchemeData
 from ..ports.ziti_repository import ZitiRepository
 from ..utils.atomic_write import atomic_write_bytes
-from ..utils.file_read import MAX_LOCAL_TEXT_BYTES, read_bytes_limited
+from ..utils.file_read import (
+    MAX_LOCAL_TEXT_BYTES,
+    decode_local_text,
+    read_bytes_limited,
+)
 from ..utils.file_scan import dedupe_by_stem, paths_with_suffixes
 
 
@@ -88,10 +92,8 @@ class FileZitiRepository(ZitiRepository):
 
     @staticmethod
     def _decode(content: bytes) -> str:
-        try:
-            return content.decode("utf-8-sig")
-        except UnicodeDecodeError:
-            return content.decode("gb18030")
+        # ADR-688：编码口径单点，UTF-16 方案可导入/可见。
+        return decode_local_text(content)
 
     def _parse_hints(self, text: str) -> dict[str, str]:
         hints: dict[str, str] = {}

@@ -10,7 +10,11 @@ from ...application.exception_handler import GlobalExceptionHandler
 from ...config.app_paths import user_texts_dir
 from ...config.runtime_config import RuntimeConfig
 from ...utils.atomic_write import atomic_write_bytes, atomic_write_text
-from ...utils.file_read import MAX_LOCAL_TEXT_BYTES, read_bytes_limited
+from ...utils.file_read import (
+    MAX_LOCAL_TEXT_BYTES,
+    decode_local_text,
+    read_bytes_limited,
+)
 from ...utils.logger import log_info
 
 # 本地文本写入路径与配置文件路径
@@ -117,16 +121,14 @@ class UploadTextAdapter(QObject):
         dest_path = os.path.join(self._texts_dir, filename)
 
         # ADR-676：导入前校验与下游同口径——≤32MiB、非空、
-        # utf-8/gb18030 可解码（与 QtLocalTextLoader 同序）；
+        # 可解码（与 QtLocalTextLoader 同一单点，ADR-688 含
+        # UTF-16/32 BOM 形态，预览能看的上传不再拒绝）；
         # 校验即落盘写已读字节。旧实现二进制/40MiB/空文件
         # 都报「上传成功」，超限或不可解码者永远加载不了。
         raw = read_bytes_limited(Path(file_path), MAX_LOCAL_TEXT_BYTES)
         if not raw:
             raise ValueError("文件为空")
-        try:
-            raw.decode("utf-8")
-        except UnicodeDecodeError:
-            raw.decode("gb18030")  # 不可解码在此抛错，报失败
+        decode_local_text(raw)  # 不可解码在此抛错，报失败
         atomic_write_bytes(Path(dest_path), raw)
 
         config_key = f"{safe_source_key}_{safe_title}"

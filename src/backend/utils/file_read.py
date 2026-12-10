@@ -22,6 +22,8 @@ splitlines + 分组物化放大）；file:// JSON 在调用方未给上限
   文本）增量解码、读够即停，不再先全量读再切片。
 - ``read_stream_limited``：已打开流（文本 / 二进制）的有界
   读，供 ``safe_json.bounded_json_load`` 收口全部 JSON store。
+- ``decode_local_text`` / ``sniff_bom_encoding``：本地用户文本
+  编码口径单点（ADR-688，BOM 嗅探 → utf-8 → gb18030）。
 - ``FileTooLargeError`` 同时是 ``OSError`` 与 ``ValueError``：
   各调用方既有的 ``except (OSError, JSONDecodeError)`` /
   ``except ValueError`` 损坏文件处理原样吸收，不新增失败
@@ -41,11 +43,13 @@ __all__ = [
     "MAX_LOCAL_JSON_BYTES",
     "MAX_LOCAL_TEXT_BYTES",
     "FileTooLargeError",
+    "decode_local_text",
     "read_bytes_limited",
     "read_stream_limited",
     "read_text_limited",
     "read_text_prefix",
     "resolve_max_bytes",
+    "sniff_bom_encoding",
 ]
 
 # JSON 面（配置 / 历史 2000 条 / 快照条目内容上限 10 MiB /
@@ -74,6 +78,55 @@ class FileTooLargeError(OSError, ValueError):
 def resolve_max_bytes(max_bytes: int) -> int:
     """``max_bytes <= 0``（未给上限）回落默认上限，永不无上限。"""
     return max_bytes if max_bytes > 0 else DEFAULT_MAX_FILE_BYTES
+
+
+# ADR-688：本地用户文本编码口径单点。Windows 记事本另存的
+# 「Unicode」（UTF-16LE+BOM）/「Unicode big endian」/ UTF-8 BOM
+# 是用户文本文件的常见形态；旧口径各面自写 utf-8(-sig)→gb18030，
+# UTF-16/32 文件在练单器/字提示/本地文章列表里直接隐形、导入抛
+# 原始 UnicodeDecodeError，本地文章 UTF-8 BOM 还把 U+FEFF 计进
+# 正文与字数（首字是打不出来的不可见字）。BOM 是无歧义信号，
+# 先嗅探；无 BOM 时维持既有确定性回落 utf-8→gb18030（短样本
+# 统计探测会把 GBK 词表误判 Big5，实测 charset_normalizer，
+# 故不引入统计探测；分段 provider 的全文探测口径不变）。
+# UTF-32 BOM 必须先于 UTF-16 判定（FF FE 00 00 前缀重叠）。
+_BOM_ENCODINGS: tuple[tuple[bytes, str], ...] = (
+    (b"\xff\xfe\x00\x00", "utf-32"),
+    (b"\x00\x00\xfe\xff", "utf-32"),
+    (b"\xff\xfe", "utf-16"),
+    (b"\xfe\xff", "utf-16"),
+    (b"\xef\xbb\xbf", "utf-8-sig"),
+)
+
+
+def sniff_bom_encoding(prefix: bytes) -> str | None:
+    """按文件头 BOM 返回流解码编码名（解码时 BOM 被消费）。
+
+    供流式读取面（本地文章分块解码）先定编码；无 BOM 返回 None，
+    调用方走自己的 utf-8 试探 / gb18030 回落。``prefix`` 只需
+    文件头若干字节（≥4 字节可判全部形态）。
+    """
+    for bom, encoding in _BOM_ENCODINGS:
+        if prefix.startswith(bom):
+            return encoding
+    return None
+
+
+def decode_local_text(raw: bytes) -> str:
+    """解码本地用户文本字节：BOM 嗅探 → utf-8 → gb18030。
+
+    BOM 形态（UTF-32/16/8）按 BOM 解码且 BOM 不进正文；无 BOM
+    与旧口径逐字一致（utf-8-sig 对无 BOM 输入即 utf-8）。三者
+    都失败时抛 gb18030 的 ``UnicodeDecodeError``，与旧回落同
+    形态，调用方既有损坏处理原样吸收。
+    """
+    encoding = sniff_bom_encoding(raw)
+    if encoding is not None:
+        return raw.decode(encoding)
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return raw.decode("gb18030")
 
 
 def read_bytes_limited(path: str | Path, max_bytes: int = 0) -> bytes:

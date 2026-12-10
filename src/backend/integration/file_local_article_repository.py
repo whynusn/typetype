@@ -15,6 +15,7 @@ from ..utils.file_read import (
     MAX_LOCAL_TEXT_BYTES,
     FileTooLargeError,
     read_text_limited,
+    sniff_bom_encoding,
 )
 from ..utils.file_scan import paths_with_suffixes
 from ..utils.quarantine import quarantine_corrupt_file
@@ -202,6 +203,14 @@ class FileLocalArticleRepository(LocalArticleRepository):
         yield from self._iter_text_file(path, encoding)
 
     def _detect_encoding(self, path: Path) -> str:
+        # ADR-688：先嗅探 BOM（UTF-32/16/8，流解码消费 BOM，
+        # 不进正文与字数）；无 BOM 维持 utf-8 全文试探 →
+        # gb18030 回落。旧口径 UTF-16 文章列表隐形、UTF-8 BOM
+        # 把 U+FEFF 计进正文首字。
+        with path.open("rb") as f:
+            bom_encoding = sniff_bom_encoding(f.read(4))
+        if bom_encoding is not None:
+            return bom_encoding
         decoder = codecs.getincrementaldecoder("utf-8")()
         try:
             with path.open("rb") as f:
