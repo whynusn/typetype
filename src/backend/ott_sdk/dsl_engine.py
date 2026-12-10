@@ -46,23 +46,41 @@ class EngineLimits:
     max_calls: int = 1000
     max_steps: int = 8
     max_step_transfer_bytes: int = 2 * 1_048_576
+    # ADR-672：正则原语每次起子进程（1s 硬超时），与普通
+    # 原语同计 1000 次调用预算时单次求值可占用约 1000s；
+    # 合法签名 steps 用个位数次，32 留足余量。
+    max_regex_calls: int = 32
+
+
+# 走子进程的正则原语名（ADR-672 预算单独计）。
+REGEX_PRIMITIVES = frozenset({"regex_extract", "regex_replace"})
 
 
 DEFAULT_LIMITS = EngineLimits()
 
 
 class CallBudget:
-    """调用次数预算；超限即报错（原 ``_Budget``）。"""
+    """调用次数预算；超限即报错（原 ``_Budget``）。
 
-    __slots__ = ("calls", "max_calls")
+    正则子进程调用另计 ``regex_calls``（ADR-672），上限由
+    求值时传入的 ``EngineLimits.max_regex_calls`` 决定。
+    """
+
+    __slots__ = ("calls", "max_calls", "regex_calls")
 
     def __init__(self, max_calls: int = DEFAULT_LIMITS.max_calls) -> None:
         self.calls = 0
         self.max_calls = max_calls
+        self.regex_calls = 0
 
     def spend(self) -> None:
         self.calls += 1
         if self.calls > self.max_calls:
+            raise DslEngineError
+
+    def spend_regex(self, max_regex_calls: int) -> None:
+        self.regex_calls += 1
+        if self.regex_calls > max_regex_calls:
             raise DslEngineError
 
 
@@ -80,11 +98,13 @@ def evaluate_with_budget(
     if depth > limits.max_depth:
         raise DslEngineError
     if not isinstance(expr, dict) or "fn" not in expr:
-        if value_bytes(expr) > limits.max_value_bytes:
+        if value_bytes(expr, limits.max_value_bytes) > limits.max_value_bytes:
             raise DslEngineError
         return expr
     budget.spend()
     fn = expr["fn"]
+    if isinstance(fn, str) and fn in REGEX_PRIMITIVES:
+        budget.spend_regex(limits.max_regex_calls)
     if not isinstance(fn, str) or fn not in primitives:
         raise DslEngineError
     args = expr.get("args", [])
@@ -95,7 +115,7 @@ def evaluate_with_budget(
     ]
     try:
         result = primitives[fn](*values)
-        if value_bytes(result) > limits.max_value_bytes:
+        if value_bytes(result, limits.max_value_bytes) > limits.max_value_bytes:
             raise DslEngineError
     except DslEngineError:
         raise

@@ -75,10 +75,27 @@ def list_len(lst: Any) -> int:
     return len(_require_list(lst))
 
 
+# ADR-672：拼接结果长度是「项数 × 分隔符长」的乘积，两输入
+# 各自在 1 MiB 值上限内也能乘出百 GB（探针 5 万项 × 2 万字
+# 分隔符 = 10 亿字、1.8s；上限内极值约 26 万项 × 1 MiB）。
+# 结果超值上限本就会被引擎拒绝，故拼接前按字符数预估、
+# 超限直接报错，合法结果（≤1 MiB 字节 ⇒ ≤1 MiB 字符）不受影响。
+MAX_LIST_JOIN_CHARS = 1_048_576
+
+
 def list_join(lst: Any, sep: Any) -> str:
-    """list 拼接：每一项均须为严格 str，分隔符须为严格 str。"""
+    """list 拼接：每一项均须为严格 str，分隔符须为严格 str。
+
+    预估结果字符数超 ``MAX_LIST_JOIN_CHARS`` 在拼接前报错
+    （ADR-672），不先物化再由引擎拒绝。
+    """
     items, sep_s = _require_list(lst), require_str(sep)
-    return sep_s.join(require_str(x) for x in items)
+    total = len(sep_s) * max(0, len(items) - 1)
+    for x in items:
+        total += len(require_str(x))
+        if total > MAX_LIST_JOIN_CHARS:
+            raise DslValueError
+    return sep_s.join(items)
 
 
 def url_join(base: Any, path: Any) -> str:
@@ -86,8 +103,21 @@ def url_join(base: Any, path: Any) -> str:
     return urljoin(require_str(base), require_str(path))
 
 
+# ADR-672：parse_qs 无字段数上限时 1 MiB 查询串可物化数十万
+# 字段 dict；合法签名 URL 字段个位数，1024 留足余量。
+MAX_URL_QUERY_FIELDS = 1024
+
+
 def url_query(url: Any, key: Any) -> str:
-    """URL 查询取值：同名多值取首个，缺键或空值返回空串。"""
+    """URL 查询取值：同名多值取首个，缺键或空值返回空串。
+
+    查询字段数超 ``MAX_URL_QUERY_FIELDS`` 报错（ADR-672），
+    不整份物化字段 dict。
+    """
     parsed = urlparse(require_str(url))
-    values = parse_qs(parsed.query).get(require_str(key), [""])
+    try:
+        fields = parse_qs(parsed.query, max_num_fields=MAX_URL_QUERY_FIELDS)
+    except ValueError:
+        raise DslValueError from None
+    values = fields.get(require_str(key), [""])
     return values[0]

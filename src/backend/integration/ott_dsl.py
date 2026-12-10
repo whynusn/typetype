@@ -94,6 +94,7 @@ from ..ott_sdk.dsl_value import (
     if_value,
     int_binop,
     mod_int,
+    mul_int,
     not_value,
     value_len,
 )
@@ -110,6 +111,9 @@ from ..utils.subprocess_output import run_bounded
 MAX_VALUE_BYTES = 1_048_576
 MAX_DEPTH = 32
 MAX_CALLS = 1000
+# ADR-672：正则原语每次起子进程（1s 硬超时），单次求值
+# 上限 32 次（与普通调用预算分开计），防 1000 次 × 1s 占用。
+MAX_REGEX_CALLS = 32
 MAX_STEPS = 8
 MAX_STEP_TRANSFER_BYTES = 2 * 1_048_576
 # ReDoS 防护（安全红线 3）：正则输入截断 ≤10KB（常量由 regex_worker 导出）；
@@ -216,7 +220,7 @@ PRIMITIVES: dict[str, Callable[..., Any]] = {
     "not": not_value,
     "add": int_binop(lambda a, b: a + b),
     "sub": int_binop(lambda a, b: a - b),
-    "mul": int_binop(lambda a, b: a * b),
+    "mul": mul_int,
     "div": div_int,
     "mod": mod_int,
     "bit_and": int_binop(lambda a, b: a & b),
@@ -268,6 +272,7 @@ def _engine_limits() -> EngineLimits:
         max_calls=MAX_CALLS,
         max_steps=MAX_STEPS,
         max_step_transfer_bytes=MAX_STEP_TRANSFER_BYTES,
+        max_regex_calls=MAX_REGEX_CALLS,
     )
 
 

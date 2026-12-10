@@ -59,6 +59,15 @@ def hmac_sha256(key: Any, msg: Any) -> str:
 
 
 def xor(a: Any, b: Any) -> bytes:
-    """按字节异或：结果长度为两输入中较短者（zip 截断）。"""
+    """按字节异或：结果长度为两输入中较短者（zip 截断）。
+
+    ADR-672：经大整数异或走 C 实现，替代逐字节 Python 生成器
+    （1 MiB 实测 55ms → 毫秒级）；截断口径与 zip 一致，
+    结果补足前导零至较短者长度。
+    """
     a_b, b_b = require_bytes(a), require_bytes(b)
-    return bytes(x ^ y for x, y in zip(a_b, b_b))
+    n = min(len(a_b), len(b_b))
+    if n == 0:
+        return b""
+    mixed = int.from_bytes(a_b[:n], "big") ^ int.from_bytes(b_b[:n], "big")
+    return mixed.to_bytes(n, "big")
