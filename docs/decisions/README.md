@@ -701,6 +701,7 @@
 | 682 | [会话落盘失败降级——保存失败不等于成绩丢失](./682-session-persistence-failure-closure.md) | 2026-12-10 | accepted |
 | 683 | [其余 JSON store 落盘失败降级——保存失败不等于状态丢失](./683-json-store-persistence-failure-closure.md) | 2026-12-11 | accepted |
 | 684 | [练单器/本地文章当前段与 runtime_config 落盘失败降级](./684-segment-config-persistence-failure-closure.md) | 2026-12-11 | accepted |
+| 685 | [条目快照 / 源状态落盘失败真相](./685-snapshot-status-persistence-failure-closure.md) | 2026-12-11 | accepted |
 
 ---
 

@@ -1058,6 +1058,12 @@ class RegistryAdapter(QObject):
     def catalog(self) -> "SnapshotCatalogService | None":
         return self._catalog
 
+    def flush_pending_status(self) -> bool:
+        """退出前重试暂存的源状态落盘（ADR-685）。"""
+        if self._catalog is None:
+            return True
+        return self._catalog.flush_pending_status()
+
     @property
     def source_statuses(self) -> dict:
         """per-authority 源健康状态（持久化快照；供 QML 初始化源组芯片）。"""

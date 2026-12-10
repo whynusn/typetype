@@ -66,7 +66,7 @@ class EntrySnapshotStore:
         policy: RefreshPolicy,
         fingerprint: str | None = None,
         last_checked_at: float | None = None,
-    ) -> None:
+    ) -> bool:
         """写快照；fingerprint 为内容指纹（非 None 时写入 snap_fingerprint）。
 
         snap_fingerprint 供 revalidate / 手动刷新做「内容未变」判定：指纹
@@ -79,11 +79,11 @@ class EntrySnapshotStore:
         save 调用把检查时间一并虚刷。
         """
         if not isinstance(entry, dict):
-            return
+            return False
         entry_id = entry.get("entry_id")
         authority = entry.get("_authority", "")
         if not entry_id or not authority:
-            return
+            return False
         # payload 组装与 last_checked_at 解析已抽至
         # ott_sdk.snapshot_store.build_snapshot_payload（Phase 3b-part24）：
         # 旧快照只在显式与 entry 自带检查时间皆无时才读（原 save 的
@@ -105,7 +105,11 @@ class EntrySnapshotStore:
             path.parent.mkdir(parents=True, exist_ok=True)
             atomic_write_text(path, json.dumps(payload, ensure_ascii=False, indent=2))
         except OSError:
-            return
+            # ADR-685：写失败如实回 False——此前静默吞错，物化层
+            # 照常报刷新成功、记源 ok，还 prune 掉旧快照，新条目
+            # 却根本没落盘。条目内容可重新抓取，不暂存大 payload，
+            # 失败真相交物化层（不 prune、记 failed、下轮重试）。
+            return False
         # ADR-667：per-source 保留 N 条之外再加全库总量配额——
         # 源数无界时 N×源数同样无界；递归淘汰最旧快照并回收空目录。
         maybe_prune_cache(
@@ -116,6 +120,7 @@ class EntrySnapshotStore:
             protect=path,
             recursive=True,
         )
+        return True
 
     # ------------------------------------------------------------------
     # 读

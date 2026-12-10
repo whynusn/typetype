@@ -35,10 +35,14 @@ class SourceStatusStore(Protocol):
         repo_name: str = "",
         repo_url: str = "",
         refresh_policy: dict | None = None,
-    ) -> None:
-        """按 authority 更新健康状态（成功清零连续失败，失败累加）。"""
+    ) -> bool:
+        """按 authority 更新健康状态；落盘失败暂存待重试并回 False（ADR-685）。"""
         ...
 
     def remove(self, authority: str) -> None:
         """删除该源的状态记录（源随订阅删除 / 上游移除时清理）。"""
+        ...
+
+    def flush_pending(self) -> bool:
+        """重试暂存的待落盘状态与待删除记录（ADR-685，退出前调用）。"""
         ...

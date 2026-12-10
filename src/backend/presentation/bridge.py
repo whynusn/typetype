@@ -444,7 +444,7 @@ class Bridge(QObject):
     def flush_pending_session_data(self) -> None:
         """退出前重试暂存落盘（ADR-682 历史/汇总，ADR-683
         分片进度/指标偏好/展开状态，ADR-684 练单器/本地文章
-        当前段与 runtime_config）。"""
+        当前段与 runtime_config，ADR-685 源状态）。"""
         if self._typing_totals_gateway:
             self._typing_totals_gateway.flush_pending()
         if self._typing_history_gateway:
@@ -462,6 +462,9 @@ class Bridge(QObject):
         flush_config = getattr(runtime_config, "flush_pending", None)
         if callable(flush_config):
             flush_config()
+        flush_status = getattr(self._registry_adapter, "flush_pending_status", None)
+        if callable(flush_status):
+            flush_status()
 
     def _on_typing_ended(self) -> None:
         if self._typing_adapter.is_slice_mode():

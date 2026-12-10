@@ -31,8 +31,8 @@ class EntrySnapshotStore(Protocol):
         policy: RefreshPolicy,
         fingerprint: str | None = None,
         last_checked_at: float | None = None,
-    ) -> None:
-        """写快照（原子写；fingerprint 为内容指纹，last_checked_at 为检查时间）。"""
+    ) -> bool:
+        """写快照（原子写）；落盘失败/条目非法回 False（ADR-685）。"""
         ...
 
     def prune_stale(

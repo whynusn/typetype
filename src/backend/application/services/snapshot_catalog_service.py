@@ -188,6 +188,13 @@ class SnapshotCatalogService:
             return {}
         return self._status_store.list_all()
 
+    def flush_pending_status(self) -> bool:
+        """退出前重试暂存的源状态落盘（ADR-685）。"""
+        if self._status_store is None:
+            return True
+        flush = getattr(self._status_store, "flush_pending", None)
+        return True if flush is None else flush() is not False
+
     def _record_source_ok(
         self, authority: str, entries: list[dict], now: float
     ) -> None:
@@ -319,6 +326,7 @@ class SnapshotCatalogService:
             self._record_source_failed(authority, now, message)
             return False
         live_ids: set[str] = set()
+        save_failed = False
         for e in entries:
             if not isinstance(e, dict):
                 continue
@@ -332,13 +340,27 @@ class SnapshotCatalogService:
             captured_at = self._next_captured_at(
                 e, authority, existing, fingerprint, now
             )
-            self._store.save(
+            saved = self._store.save(
                 e,
                 captured_at=captured_at,
                 policy=policy,
                 fingerprint=fingerprint,
                 last_checked_at=now,
             )
+            # ADR-685：显式 False 才算落盘失败（旧替身回 None
+            # 按成功，与 ADR-683 用例同口径）；无 entry_id 的
+            # 条目本就不落盘，不计失败
+            if saved is False and entry_id:
+                save_failed = True
+        if save_failed:
+            # 不 prune（旧快照是此时唯一可打的内容）、不记 ok；
+            # 记 failed 使下轮 revalidate 必重试物化
+            self._record_source_failed(
+                authority,
+                now,
+                "本地保存失败（磁盘空间不足或目录不可写），当前显示的是缓存快照",
+            )
+            return False
         self._store.prune_stale(authority, live_ids, self._max_per_source)
         self._record_source_ok(authority, entries, now)
         return True
