@@ -2,13 +2,94 @@
 
 from __future__ import annotations
 
+import math
 from collections import defaultdict
 from collections.abc import Callable
 from datetime import date, datetime, time, timedelta
 from typing import Any
 
 from ...ports.typing_history_store import TypingHistoryStore
-from ...utils.safe_numbers import finite_float, finite_int
+from ...utils.safe_numbers import clamp_count, clamp_metric, finite_float
+
+
+_FLOAT_RECORD_KEYS = frozenset(
+    {
+        "speed",
+        "keyStroke",
+        "codeLength",
+        "accuracy",
+        "correctionRate",
+        "backspaceRate",
+        "keyAccuracy",
+        "effectiveSpeed",
+        "wordTypingRate",
+        "biaoDingRate",
+        "slowestCharTime",
+        "slowCharTotalTime",
+        "firstCharTime",
+        "fastestCharTime",
+        "avgCorrectStreak",
+        "avgWrongStreak",
+        "time",
+        "peakSpeed",
+        "peakKeyStroke",
+        "peakCodeLength",
+    }
+)
+_INT_RECORD_KEYS = frozenset(
+    {
+        "wrongNum",
+        "correctionCount",
+        "backspaceCount",
+        "biaoDingCount",
+        "slowCharCount",
+        "longestCorrectStreak",
+        "longestWrongStreak",
+        "penalizedCharCount",
+        "charNum",
+        "keyStrokeCount",
+    }
+)
+_TEXT_RECORD_LIMITS = {"date": 64, "segmentNo": 64, "scoreText": 4096, "sourceKey": 512}
+_KNOWN_RECORD_KEYS = frozenset(
+    {
+        "speed",
+        "keyStroke",
+        "codeLength",
+        "accuracy",
+        "wrongNum",
+        "correctionCount",
+        "correctionRate",
+        "backspaceCount",
+        "backspaceRate",
+        "keyAccuracy",
+        "effectiveSpeed",
+        "wordTypingRate",
+        "biaoDingCount",
+        "biaoDingRate",
+        "slowestCharTime",
+        "slowCharCount",
+        "slowCharTotalTime",
+        "firstCharTime",
+        "fastestCharTime",
+        "longestCorrectStreak",
+        "longestWrongStreak",
+        "avgCorrectStreak",
+        "avgWrongStreak",
+        "penalizedCharCount",
+        "charNum",
+        "keyStrokeCount",
+        "time",
+        "date",
+        "segmentNo",
+        "scoreText",
+        "sourceKey",
+        "peakSpeed",
+        "peakKeyStroke",
+        "peakCodeLength",
+        "slowChars",
+    }
+)
 
 
 class TypingHistoryGateway:
@@ -36,7 +117,9 @@ class TypingHistoryGateway:
     def get_records(self, limit: int = 50) -> list[dict[str, Any]]:
         """返回最近 N 条历史记录。"""
         data = self._load_normalized()
-        return list(data["records"][:limit])
+        # ADR-681：负 limit 切片会返回近乎全表，钳制到 [0, 上限]。
+        bounded = min(max(limit, 0), self._max_records)
+        return list(data["records"][:bounded])
 
     def get_count(self) -> int:
         return len(self._load_normalized()["records"])
@@ -3491,14 +3574,59 @@ class TypingHistoryGateway:
         return result
 
     def _load_normalized(self) -> dict[str, Any]:
+        # ADR-681：读回与写入同路净化。此前名为归一化却原样透传，
+        # 元素级毒化（非 dict 记录、10**400 计数、inf 速度、类型
+        # 毒化字符串）让 summary/trend 每次访问都崩，append 正常
+        # 记录也修不好（毒记录原样保留落盘）。净化后下一次 append
+        # 经三方合并把净化结果落盘，文件自愈。读回即裁到上限，
+        # 不等 append 才裁（10 万条毒文件曾让 9 个 summary 属性
+        # 各重读解析一遍、共耗 9 秒）。
         data = self._store.load()
         records = data.get("records")
         if not isinstance(records, list):
             records = []
-        return {"version": data.get("version", 1), "records": records}
+        cleaned = [
+            self._sanitize_loaded_record(record)
+            for record in records[: self._max_records]
+            if isinstance(record, dict)
+        ]
+        return {"version": data.get("version", 1), "records": cleaned}
 
-    def _normalize_record(self, record: dict[str, Any]) -> dict[str, Any]:
-        """清理并补全记录字段。"""
+    @classmethod
+    def _sanitize_loaded_record(cls, record: dict[str, Any]) -> dict[str, Any]:
+        """读回记录净化（ADR-681）：值域/类型收口，保留缺失语义。
+
+        缺失/非法/非有限的指标键保持缺失——聚合口径是「只收有效
+        值」，填 0 会把缺失场次算进均值分母（全量测试实证 13 处
+        均值口径被改）。计数键在场才钳制（缺失聚合按 0，与旧
+        口径一致）；文本/slowChars 在场才净化。
+        """
+        result: dict[str, Any] = {}
+        for key, value in record.items():
+            if key in _FLOAT_RECORD_KEYS:
+                if isinstance(value, float) and not math.isfinite(value):
+                    continue
+                if isinstance(value, (int, float)):
+                    result[key] = clamp_metric(value)
+            elif key in _INT_RECORD_KEYS:
+                result[key] = clamp_count(value)
+            elif key in _TEXT_RECORD_LIMITS:
+                result[key] = cls._safe_text(value, _TEXT_RECORD_LIMITS[key])
+            elif key == "slowChars":
+                result[key] = cls._safe_slow_chars(value)
+            elif isinstance(key, str):
+                result.update(cls._safe_unknown_fields({key: value}))
+        return result
+
+    def _normalize_record(
+        self, record: dict[str, Any], *, fill_date: bool = True
+    ) -> dict[str, Any]:
+        """清理并补全记录字段（ADR-681 值域/类型/长度单点）。
+
+        fill_date 只用于新记录：读回旧记录缺失/非法 date 保留空串，
+        不伪造到今天污染趋势。未知键只保留标量（前向兼容），嵌套
+        结构丢弃，防毒化大对象经 get_records 直达 QML。
+        """
         return {
             "speed": self._safe_float(record.get("speed")),
             "keyStroke": self._safe_float(record.get("keyStroke")),
@@ -3527,23 +3655,77 @@ class TypingHistoryGateway:
             "charNum": self._safe_int(record.get("charNum")),
             "keyStrokeCount": self._safe_int(record.get("keyStrokeCount")),
             "time": self._safe_float(record.get("time")),
-            "date": record.get("date") or datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-            "segmentNo": record.get("segmentNo") or "",
-            "scoreText": record.get("scoreText") or "",
-            "sourceKey": record.get("sourceKey") or "",
+            "date": self._safe_text(record.get("date"), 64)
+            or (datetime.now().strftime("%Y-%m-%d %H:%M:%S") if fill_date else ""),
+            "segmentNo": self._safe_text(record.get("segmentNo"), 64),
+            "scoreText": self._safe_text(record.get("scoreText"), 4096),
+            "sourceKey": self._safe_text(record.get("sourceKey"), 512),
             "peakSpeed": self._safe_float(record.get("peakSpeed")),
             "peakKeyStroke": self._safe_float(record.get("peakKeyStroke")),
             "peakCodeLength": self._safe_float(record.get("peakCodeLength")),
-            "slowChars": record.get("slowChars") or [],
+            "slowChars": self._safe_slow_chars(record.get("slowChars")),
+            **self._safe_unknown_fields(record),
         }
 
     @staticmethod
+    def _safe_text(value: Any, limit: int) -> str:
+        """字符串字段：非 str 回空串，截断并剔除孤立代理。
+
+        孤立代理经 json.dumps(ensure_ascii=False) 写盘时 UTF-8
+        编码抛 UnicodeEncodeError，会让 append 整体失败。
+        """
+        if not isinstance(value, str):
+            return ""
+        cleaned = "".join(
+            "\ufffd" if 0xD800 <= ord(ch) <= 0xDFFF else ch for ch in value[:limit]
+        )
+        return cleaned
+
+    @classmethod
+    def _safe_slow_chars(cls, value: Any) -> list[Any]:
+        """slowChars 明细：[字, 秒] 列表，上限 100 条（正常最慢 10 字）。"""
+        if not isinstance(value, (list, tuple)):
+            return []
+        result: list[Any] = []
+        # 扫描上限防毒化超长列表逐条过滤的成本，结果上限 100 条。
+        for entry in value[:1000]:
+            if len(result) >= 100:
+                break
+            if not isinstance(entry, (list, tuple)) or len(entry) < 2:
+                continue
+            text = cls._safe_text(entry[0], 64)
+            if not text:
+                continue
+            seconds = cls._safe_float(entry[1])
+            result.append(
+                (text, seconds) if isinstance(entry, tuple) else [text, seconds]
+            )
+        return result
+
+    @classmethod
+    def _safe_unknown_fields(cls, record: dict[str, Any]) -> dict[str, Any]:
+        """未知键前向兼容：只保留有界标量，嵌套结构丢弃。"""
+        result: dict[str, Any] = {}
+        for key, value in record.items():
+            if key in _KNOWN_RECORD_KEYS or not isinstance(key, str):
+                continue
+            if isinstance(value, bool) or value is None:
+                result[key] = value
+            elif isinstance(value, int):
+                result[key] = clamp_count(value) if value >= 0 else -clamp_count(-value)
+            elif isinstance(value, float):
+                result[key] = clamp_metric(value)
+            elif isinstance(value, str):
+                result[key] = cls._safe_text(value, 4096)
+        return result
+
+    @staticmethod
     def _safe_int(value: Any) -> int:
-        return max(finite_int(value or 0, 0), 0)
+        return clamp_count(value)
 
     @staticmethod
     def _safe_float(value: Any) -> float:
-        return finite_float(value or 0, 0.0)
+        return clamp_metric(value)
 
     @staticmethod
     def _safe_time_seconds(value: Any) -> float:

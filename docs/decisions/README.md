@@ -697,6 +697,7 @@
 | 678 | [跨进程持久化真相收口——锁与合并口径不等于不丢数据](./678-cross-process-closure.md) | 2026-12-10 | accepted |
 | 679 | [JSON store 跨进程合并收口——整文件覆盖不等于保存成功](./679-json-store-merge-closure.md) | 2026-12-10 | accepted |
 | 680 | [字符统计值域收口——校验口径不等于落库真相](./680-char-stats-value-domain-closure.md) | 2026-12-10 | accepted |
+| 681 | [历史记录/totals 值域收口——读回不归一化不等于可信](./681-history-totals-value-domain-closure.md) | 2026-12-10 | accepted |
 
 ---
 

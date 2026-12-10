@@ -29,7 +29,23 @@ from __future__ import annotations
 import math
 from typing import Any
 
-__all__ = ["clamp_finite_int", "finite_float", "finite_int", "is_finite_number"]
+__all__ = [
+    "MAX_SAFE_COUNT",
+    "MAX_SAFE_METRIC",
+    "clamp_count",
+    "clamp_finite_int",
+    "clamp_metric",
+    "finite_float",
+    "finite_int",
+    "is_finite_number",
+]
+
+# ADR-681：持久化计数/指标的值域上限（防毒化饱和封顶，非业务配额）。
+# 计数 10**15 与 ADR-680 字符统计同口径：2000 条历史记录求和仍在
+# float 精确整数范围（2**53）与 Qt int64 内。指标 10**12：单场速度/
+# 耗时/比率远不及此，2000 条求和不溢出 float。
+MAX_SAFE_COUNT = 10**15
+MAX_SAFE_METRIC = 10.0**12
 
 
 def finite_int(value: Any, default: int = 0) -> int:
@@ -68,6 +84,24 @@ def clamp_finite_int(value: Any, low: int, high: int, default: int) -> int:
         if math.isinf(value):
             return high if value > 0 else low
     return min(high, max(low, finite_int(value, default)))
+
+
+def clamp_count(value: Any) -> int:
+    """外部计数钳制到 [0, MAX_SAFE_COUNT]：非法/非有限/负数回 0。
+
+    ADR-681：只有下限的钳制挡不住 10**400 这类合法 JSON 整数——
+    落盘后聚合 float() 转换 OverflowError 崩溃且永不自愈。
+    """
+    return min(max(finite_int(value or 0, 0), 0), MAX_SAFE_COUNT)
+
+
+def clamp_metric(value: Any) -> float:
+    """外部指标钳制到 [-MAX_SAFE_METRIC, MAX_SAFE_METRIC]。
+
+    非有限/非法回 0.0；负值保留（ADR-379 显示侧兜底口径），
+    只封顶绝对值，防 1e308 求和溢出 inf 毒化聚合。
+    """
+    return min(max(finite_float(value or 0, 0.0), -MAX_SAFE_METRIC), MAX_SAFE_METRIC)
 
 
 def is_finite_number(value: Any) -> bool:

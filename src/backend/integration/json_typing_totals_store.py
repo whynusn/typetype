@@ -8,7 +8,7 @@ from ..utils.file_lock import sidecar_lock
 from ..utils.file_read import FileTooLargeError
 from ..utils.quarantine import quarantine_corrupt_file
 from ..utils.safe_json import bounded_json_load
-from ..utils.safe_numbers import finite_int
+from ..utils.safe_numbers import MAX_SAFE_COUNT, clamp_count
 
 
 class JsonTypingTotalsStore:
@@ -54,7 +54,8 @@ class JsonTypingTotalsStore:
 
 
 def _count(value: Any) -> int:
-    return max(finite_int(value or 0, 0), 0)
+    # ADR-681：合并口径与 gateway 值域一致，毒化大数不经合并复活。
+    return clamp_count(value)
 
 
 def _merge_totals(
@@ -70,11 +71,14 @@ def _merge_totals(
     for key, value in new.items():
         if key not in ("total_chars", "daily") and value != baseline.get(key):
             merged[key] = value
-    merged["total_chars"] = max(
-        _count(existing.get("total_chars"))
-        + _count(new.get("total_chars"))
-        - _count(baseline.get("total_chars")),
-        0,
+    merged["total_chars"] = min(
+        max(
+            _count(existing.get("total_chars"))
+            + _count(new.get("total_chars"))
+            - _count(baseline.get("total_chars")),
+            0,
+        ),
+        MAX_SAFE_COUNT,
     )
     existing_daily = existing.get("daily")
     baseline_daily = baseline.get("daily")
@@ -95,6 +99,6 @@ def _merge_totals(
             )
         )
         if value > 0:
-            daily[key] = value
+            daily[key] = min(value, MAX_SAFE_COUNT)
     merged["daily"] = daily
     return merged
