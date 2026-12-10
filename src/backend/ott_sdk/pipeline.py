@@ -75,6 +75,15 @@ from dataclasses import dataclass
 from typing import Any
 
 from .json_guard import bounded_json_loads
+from .limits import (
+    MAX_EXTRACT_SPEC_CHARS,
+    MAX_HEADER_CHARS,
+    MAX_REPLACE_CHARS,
+    MAX_RULE_EXTRACT_FIELDS,
+    MAX_RULE_HEADERS,
+    MAX_RULE_REPLACE_ENTRIES,
+    MAX_RULE_TRANSFORMS,
+)
 from .normalize import normalize_summary
 from .rule import parse_page_int
 
@@ -87,9 +96,15 @@ def check_rule_shape(rule: Any, api_level: int) -> str | None:
     """校验规则形态，返回拒绝原因码，通过返回 None。
 
     原因码：``not_a_rule``（rule 非 dict）、
-    ``bad_request_or_extract``（request/extract 非 dict）、
-    ``steps_and_transform``（steps 与 transform/replace 并存）、
-    ``api_level``（rights.min_api_level 非 int 或高于客户端）。
+    ``bad_request_or_extract``（request/extract 非 dict，或
+    extract/transform/replace/headers 内嵌类型非法——此前
+    非 str spec、非 dict replace 会在执行中途抛 AttributeError
+    穿透刷新）、``steps_and_transform``（steps 与
+    transform/replace 并存）、``rule_too_large``（ADR-671：
+    extract 字段/transform/replace/headers 超
+    ``ott_sdk.limits`` 上限，执行放大与 manifest 字节数
+    不成比例，整条拒绝不静默截断）、``api_level``
+    （rights.min_api_level 非 int 或高于客户端）。
     调用方对任一原因码均返回 ``[]``（规则配置非法），与原
     实现逐分支返回 ``[]`` 等价；DNS 失败的 None 分支不在此，
     它发生在 URL 校验之后，由调用方单独处理。
@@ -107,6 +122,41 @@ def check_rule_shape(rule: Any, api_level: int) -> str | None:
     steps = rule.get("steps")
     if steps is not None and (transforms or replace_map):
         return "steps_and_transform"
+
+    # ADR-671：内嵌集合类型与规模。类型非法此前不在此拒绝，
+    # 而是执行中途崩（extract 值非 str 时 spec.strip、
+    # replace 非 dict 时 .items）；规模超限整条拒绝。
+    if len(extract_spec) > MAX_RULE_EXTRACT_FIELDS:
+        return "rule_too_large"
+    for key, spec in extract_spec.items():
+        if not isinstance(key, str) or not isinstance(spec, str):
+            return "bad_request_or_extract"
+        if len(spec) > MAX_EXTRACT_SPEC_CHARS:
+            return "rule_too_large"
+    if not isinstance(transforms, list) or not all(
+        isinstance(t, str) for t in transforms
+    ):
+        return "bad_request_or_extract"
+    if len(transforms) > MAX_RULE_TRANSFORMS:
+        return "rule_too_large"
+    if not isinstance(replace_map, dict) or not all(
+        isinstance(k, str) and isinstance(v, str) for k, v in replace_map.items()
+    ):
+        return "bad_request_or_extract"
+    if len(replace_map) > MAX_RULE_REPLACE_ENTRIES or any(
+        len(k) > MAX_REPLACE_CHARS or len(v) > MAX_REPLACE_CHARS
+        for k, v in replace_map.items()
+    ):
+        return "rule_too_large"
+    headers = request_spec.get("headers")
+    if isinstance(headers, dict):
+        if len(headers) > MAX_RULE_HEADERS:
+            return "rule_too_large"
+        for name, value in headers.items():
+            if not isinstance(name, str) or not isinstance(value, str):
+                return "bad_request_or_extract"
+            if len(name) > MAX_HEADER_CHARS or len(value) > MAX_HEADER_CHARS:
+                return "rule_too_large"
 
     rights = rule.get("rights") or {}
     if isinstance(rights, dict):

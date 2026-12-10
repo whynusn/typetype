@@ -687,6 +687,7 @@
 | 668 | [OTA 归档资源上限收口——解压总量无界、碰撞校验 O(n²)](./668-archive-limits-closure.md) | 2026-12-10 | accepted |
 | 669 | [子进程输出有界读取收口——上限查在全量读入之后等于没有上限](./669-subprocess-output-closure.md) | 2026-12-10 | accepted |
 | 670 | [外部元数据集合上限收口——字节上限挡不住条目洪泛](./670-collection-limits-closure.md) | 2026-12-10 | accepted |
+| 671 | [L1 规则执行放大收口——规则字节数不等于执行成本](./671-rule-amplification-closure.md) | 2026-12-10 | accepted |
 
 ---
 

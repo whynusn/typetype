@@ -28,6 +28,12 @@ from ..ott_sdk.extract import (
     first_group_value,
     regex_pattern,
 )
+from ..ott_sdk.limits import (
+    MAX_CSS_SELECTOR_CHARS,
+    MAX_RULE_CSS_CALLS,
+    MAX_RULE_EXTRACT_FIELDS,
+    MAX_RULE_REGEX_CALLS,
+)
 from ..ott_sdk.pipeline import (
     accumulate_response_text,
     build_entry,
@@ -172,16 +178,31 @@ def _extract_regex(text: str, pattern: str) -> dict[str, str]:
 _first_group_value = first_group_value
 
 
-def _extract_css_selector(html: str, selector: str) -> str:
-    """用 CSS 选择器从 HTML 中提取第一个匹配元素的文本。"""
-    if not selector or not html:
+def _extract_css_selector(
+    html: str, selector: str, soup_cache: dict[str, Any] | None = None
+) -> str:
+    """用 CSS 选择器从 HTML 中提取第一个匹配元素的文本。
+
+    ADR-671：选择器长度封顶（soupsieve 在宿主进程执行，
+    无子进程超时兜底，长选择器即长解析）；同一条目的
+    多个 CSS 字段经 ``soup_cache`` 只解析一次 HTML——
+    此前逐字段重解析，50 字段 × 66KB HTML 实测 2.5s/条目。
+    缓存只活在单次 ``extract_fields`` 调用内，不跨条目
+    保留（防大 HTML 常驻）。
+    """
+    if not selector or not html or len(selector) > MAX_CSS_SELECTOR_CHARS:
         return ""
     try:
         from bs4 import BeautifulSoup
     except ImportError:
         return ""
     try:
-        soup = BeautifulSoup(html, "html.parser")
+        if soup_cache is not None and html in soup_cache:
+            soup = soup_cache[html]
+        else:
+            soup = BeautifulSoup(html, "html.parser")
+            if soup_cache is not None:
+                soup_cache[html] = soup
         elem = soup.select_one(selector)
     except Exception:
         return ""
@@ -190,12 +211,23 @@ def _extract_css_selector(html: str, selector: str) -> str:
     return elem.get_text(strip=True)
 
 
-def extract_field(data: Any, extract_spec: str) -> str:
+def extract_field(
+    data: Any,
+    extract_spec: str,
+    soup_cache: dict[str, Any] | None = None,
+    budget: dict[str, int] | None = None,
+) -> str:
     """根据 extract_spec 格式自动分派提取器。
 
     分派判定已抽至 ott_sdk.extract.classify_extract_spec
     （Phase 3b-part9）；正则子进程 / bs4 执行仍在此。
+    ADR-671：非 str spec 回空串（生产路径已在
+    check_rule_shape 拒绝，此为纵深防御，不再抛
+    AttributeError）；``budget`` 为单次 list_entries 的
+    正则子进程/CSS 调用计数，超预算字段回空串。
     """
+    if not isinstance(extract_spec, str):
+        return ""
     kind = classify_extract_spec(extract_spec)
     if kind == EXTRACT_STRINGIFY:
         return stringify_value(data)
@@ -208,21 +240,45 @@ def extract_field(data: Any, extract_spec: str) -> str:
 
     # 正则：显式 /.../ 或命名组
     if kind == EXTRACT_REGEX:
+        if budget is not None:
+            if budget.get("regex", 0) >= MAX_RULE_REGEX_CALLS:
+                return ""
+            budget["regex"] = budget.get("regex", 0) + 1
         text = stringify_value(data) if not isinstance(data, str) else data
         result = _extract_regex(text, regex_pattern(spec))
         return first_group_value(result)
 
     # CSS 选择器
     assert kind == EXTRACT_CSS
+    if budget is not None:
+        if budget.get("css", 0) >= MAX_RULE_CSS_CALLS:
+            return ""
+        budget["css"] = budget.get("css", 0) + 1
     html = stringify_value(data) if not isinstance(data, str) else data
-    return _extract_css_selector(html, spec)
+    return _extract_css_selector(html, spec, soup_cache)
 
 
-def extract_fields(data: Any, extract_spec: dict[str, str]) -> dict[str, str]:
-    """按 extract_spec 字典逐字段提取。"""
+def extract_fields(
+    data: Any,
+    extract_spec: dict[str, str],
+    budget: dict[str, int] | None = None,
+) -> dict[str, str]:
+    """按 extract_spec 字典逐字段提取。
+
+    ADR-671：字段数超限整份回 ``{}``（与 check_rule_shape
+    整条拒绝同口径，纵深防御）；同条目 CSS 字段共享一次
+    HTML 解析。
+    """
     if not isinstance(extract_spec, dict):
         return {}
-    return {key: extract_field(data, pattern) for key, pattern in extract_spec.items()}
+    if len(extract_spec) > MAX_RULE_EXTRACT_FIELDS:
+        return {}
+    soup_cache: dict[str, Any] = {}
+    return {
+        key: extract_field(data, pattern, soup_cache, budget)
+        for key, pattern in extract_spec.items()
+        if isinstance(key, str)
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -335,6 +391,9 @@ class OttRuleInterpreter:
 
         all_entries: list[dict] = []
         page = page_start
+        # ADR-671：单次执行提取预算（正则子进程/CSS 调用），
+        # 跨页累计，条目上限 1000 内合法规则不受影响。
+        extract_budget: dict[str, int] = {}
 
         while (
             len(all_entries) < MAX_TOTAL_ENTRIES
@@ -362,7 +421,7 @@ class OttRuleInterpreter:
             for item in items:
                 if len(all_entries) >= MAX_TOTAL_ENTRIES:
                     break
-                extracted = extract_fields(item, extract_spec)
+                extracted = extract_fields(item, extract_spec, extract_budget)
                 if not extracted:
                     continue
                 entry = self._build_entry(

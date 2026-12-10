@@ -53,6 +53,13 @@ from typing import Any
 from urllib.parse import urlparse
 
 from .json_guard import MAX_JSON_DEPTH, json_depth_exceeds  # noqa: F401 - 重导出
+from .limits import (
+    MAX_JSON_PATH_PARTS,
+    MAX_JSON_PATH_WILDCARDS,
+    MAX_RULE_REPLACE_ENTRIES,
+    MAX_RULE_TRANSFORMS,
+    replace_bounded,
+)
 
 # ---------------------------------------------------------------------------
 # 常量（与原解释器一致）
@@ -217,7 +224,11 @@ def _navigate_index_only(data: Any, raw: str) -> Any:
     current = data
     pos = 0
     s = raw
+    segments = 0
     while pos < len(s) and s[pos] == "[":
+        segments += 1
+        if segments > MAX_JSON_PATH_PARTS:
+            return None
         end = s.find("]", pos)
         if end == -1:
             return None
@@ -302,11 +313,19 @@ def extract_json_path(data: Any, path: str) -> str:
     if not raw:
         return stringify_value(data)
 
+    # ADR-671：路径规模上限。[*] 嵌套在全空结果时组合
+    # 探索（每层遍历整个列表），段数/通配数无上限时
+    # 一条 manifest 里的长路径即可放大成指数级导航。
+    if raw.count("[*]") > MAX_JSON_PATH_WILDCARDS:
+        return ""
+
     # 处理纯索引路径：$[0]、[*]、[0][1]
     if raw.startswith("["):
         return stringify_value(_navigate_index_only(data, raw))
 
     parts = raw.split(".")
+    if len(parts) > MAX_JSON_PATH_PARTS:
+        return ""
     result = _navigate_parts(data, parts, 0)
     return stringify_value(result)
 
@@ -324,7 +343,9 @@ def apply_transform(value: str, transforms: list[str] | None) -> str:
     if not transforms or not isinstance(value, str):
         return value
     result = value
-    for t in transforms:
+    # ADR-671 纵深防御：生产路径已在 check_rule_shape 拒绝
+    # 超限规则，直调方同样封顶。
+    for t in transforms[:MAX_RULE_TRANSFORMS]:
         if t == "trim":
             result = result.strip()
         elif t == "truncate":
@@ -344,16 +365,20 @@ def apply_transforms_to_entry(
         return entry
     result = dict(entry)
     replace_map = replace_map or {}
+    # ADR-671：replace 走膨胀守卫（预估超限跳过，不物化
+    # 指数级结果）；transform/replace 条数纵深封顶。
+    bounded_replace = list(replace_map.items())[:MAX_RULE_REPLACE_ENTRIES]
     for key, value in result.items():
         if not isinstance(value, str):
             continue
-        for t in transforms:
+        for t in transforms[:MAX_RULE_TRANSFORMS]:
             if t == "trim":
                 value = value.strip()
             elif t == "truncate":
                 value = value[:2000]
-            elif t == "replace" and replace_map:
-                for old, new in replace_map.items():
-                    value = value.replace(old, new)
+            elif t == "replace" and bounded_replace:
+                for old, new in bounded_replace:
+                    if isinstance(old, str) and isinstance(new, str):
+                        value = replace_bounded(value, old, new)
         result[key] = value
     return result
