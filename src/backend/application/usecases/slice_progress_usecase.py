@@ -18,7 +18,7 @@ from datetime import datetime
 from typing import Any
 
 from ...ports.slice_progress_store import SliceProgressStore
-from ...utils.logger import log_info
+from ...utils.logger import log_info, log_warning
 
 
 def compute_progress_key(key_type: str, identifier: str) -> str:
@@ -71,7 +71,7 @@ class SliceProgressUseCase:
         title: str,
         advance_mode: str,
         shuffle_seed: int | None,
-    ) -> None:
+    ) -> bool:
         """保存一次分片完成进度。保存下一片索引（用户正在打的片），
         而非刚完成的片；slice_total 为 0 时保留原索引。"""
         slice_total = snapshot["slice_total"]
@@ -93,14 +93,30 @@ class SliceProgressUseCase:
             "shuffle_seed": shuffle_seed,
         }
         log_info(f"[SliceProgressUseCase] saving key={key[:40]}... title={title}")
-        self._store.save_progress(key, title, progress)
+        return self._saved(self._store.save_progress(key, title, progress))
 
-    def update_current_slice(self, key: str, current_slice: int) -> None:
+    def update_current_slice(self, key: str, current_slice: int) -> bool:
         """片切换后，把已保存进度的 current_slice 更新为当前正在打的片。"""
         entry, _ = self.find(key)
         if entry:
             entry["current_slice"] = current_slice
-            self._store.save_progress(key, entry.get("text_title", ""), entry)
+            return self._saved(
+                self._store.save_progress(key, entry.get("text_title", ""), entry)
+            )
+        return self.flush_pending()
+
+    @staticmethod
+    def _saved(result: bool) -> bool:
+        # ADR-683：落盘失败已暂存待重试，记 warning 不抛穿槽函数
+        if result is False:
+            log_warning("分片进度暂未落盘，将在下次保存时重试")
+            return False
+        return True
+
+    def flush_pending(self) -> bool:
+        """重试暂存的待落盘进度（ADR-683，退出前调用）。"""
+        flush = getattr(self._store, "flush_pending", None)
+        return True if flush is None else flush() is not False
 
     def find(
         self, progress_key: str, title: str = ""
@@ -143,11 +159,11 @@ class SliceProgressUseCase:
         log_info(f"[SliceProgressUseCase] MISS: key={progress_key[:40]} title={title}")
         return None, ""
 
-    def delete_by_hash_key(self, hash_key: str) -> None:
-        self._store.delete_by_hash_key(hash_key)
+    def delete_by_hash_key(self, hash_key: str) -> bool:
+        return self._saved(self._store.delete_by_hash_key(hash_key))
 
     def get_progress(self, text: str) -> dict[str, Any] | None:
         return self._store.get_progress(text)
 
-    def save_progress(self, text: str, title: str, progress: dict[str, Any]) -> None:
-        self._store.save_progress(text, title, progress)
+    def save_progress(self, text: str, title: str, progress: dict[str, Any]) -> bool:
+        return self._saved(self._store.save_progress(text, title, progress))

@@ -41,7 +41,9 @@ KIND_HISTORY = "history"
 class ExpandedStateStore(Protocol):
     def load_expanded(self) -> dict[str, bool]: ...
 
-    def save_expanded(self, expanded: dict[str, bool]) -> None: ...
+    def save_expanded(self, expanded: dict[str, bool]) -> bool: ...
+
+    def flush_pending(self) -> bool: ...
 
 
 @dataclass
@@ -245,11 +247,17 @@ class OpenLibraryListModel(QAbstractListModel):
             # 最近切换的放最后：store 截断时丢最老的
             self._explicit[key] = self._explicit.pop(key)
             if self._store is not None:
-                try:
-                    self._store.save_expanded(self._explicit)
-                except OSError:
-                    pass  # 视图状态写失败不影响使用
+                # ADR-683：落盘失败 store 内暂存待重试、返回
+                # False，不抛穿槽函数，展开状态不丢
+                self._store.save_expanded(self._explicit)
         self._update_group_rows(key)
+
+    def flush_pending_expanded(self) -> bool:
+        """重试暂存的展开状态落盘（ADR-683，退出前调用）。"""
+        if self._store is None:
+            return True
+        flush = getattr(self._store, "flush_pending", None)
+        return True if flush is None else flush() is not False
 
     @Slot(str)
     def toggleHistory(self, key: str) -> None:  # noqa: N802

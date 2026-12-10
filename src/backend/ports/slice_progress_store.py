@@ -17,14 +17,21 @@ class SliceProgressStore(Protocol):
         """读出全部进度条目（key 为 SHA-256 hex）。"""
         ...
 
-    def save_progress(self, text: str, title: str, progress: dict[str, Any]) -> None:
-        """按文本（实为进度 key）保存一条进度。"""
+    def save_progress(self, text: str, title: str, progress: dict[str, Any]) -> bool:
+        """按文本（实为进度 key）保存一条进度。
+
+        落盘失败返回 False 并暂存待重试，不抛 OSError（ADR-683）。
+        """
         ...
 
     def get_progress(self, text: str) -> dict[str, Any] | None:
         """按文本取一条进度（内部按文本 hash 查找）。"""
         ...
 
-    def delete_by_hash_key(self, hash_key: str) -> None:
+    def delete_by_hash_key(self, hash_key: str) -> bool:
         """直接按 JSON 中的 hash key 删除（不经二次 hash）。"""
+        ...
+
+    def flush_pending(self) -> bool:
+        """重试暂存的待落盘进度（ADR-683）；无暂存返回 True。"""
         ...

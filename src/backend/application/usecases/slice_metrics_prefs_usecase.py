@@ -13,6 +13,7 @@ from __future__ import annotations
 from typing import Any
 
 from ...ports.slice_metrics_prefs_store import SliceMetricsPrefsStore
+from ...utils.logger import log_warning
 
 
 class SliceMetricsPrefsUseCase:
@@ -37,9 +38,12 @@ class SliceMetricsPrefsUseCase:
         key_stroke_decrease: float,
         speed_decrease: int,
         accuracy_decrease: int,
-    ) -> None:
-        """把 9 个指标参数组装为偏好 dict 后保存。"""
-        self._store.save(
+    ) -> bool:
+        """把 9 个指标参数组装为偏好 dict 后保存。
+
+        落盘失败返回 False 并暂存待重试（ADR-683），不抛穿槽函数。
+        """
+        result = self._store.save(
             {
                 "key_stroke_min": key_stroke_min,
                 "speed_min": speed_min,
@@ -52,3 +56,12 @@ class SliceMetricsPrefsUseCase:
                 "accuracy_decrease": accuracy_decrease,
             }
         )
+        if result is False:
+            log_warning("分片指标偏好暂未落盘，将在下次保存时重试")
+            return False
+        return True
+
+    def flush_pending(self) -> bool:
+        """重试暂存的待落盘偏好（ADR-683，退出前调用）。"""
+        flush = getattr(self._store, "flush_pending", None)
+        return True if flush is None else flush() is not False

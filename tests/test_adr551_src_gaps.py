@@ -627,13 +627,13 @@ class _FailingStore:
         return {}
 
     def save_expanded(self, expanded):
-        raise OSError("probe: disk full")
+        return False  # ADR-683：store 内暂存待重试，不抛 OSError
 
 
-def test_toggle_group_save_failure_is_swallowed():
+def test_toggle_group_save_failure_is_degraded():
     m = OpenLibraryListModel(_FailingStore())
     m.set_entries([_e2("a", "1")])
-    m.toggleGroup("a")  # 259-260 行：OSError 吞掉，不影响使用
+    m.toggleGroup("a")  # 落盘失败降级，不影响使用
     assert m.rowCount() == 1  # [H:a]：收起成功
 
 

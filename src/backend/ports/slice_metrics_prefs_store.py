@@ -18,6 +18,10 @@ class SliceMetricsPrefsStore(Protocol):
         """读出上次保存的指标偏好；文件不存在或解析失败时返回默认值。"""
         ...
 
-    def save(self, prefs: dict[str, Any]) -> None:
-        """保存指标偏好。"""
+    def save(self, prefs: dict[str, Any]) -> bool:
+        """保存指标偏好；落盘失败返回 False 并暂存待重试（ADR-683）。"""
+        ...
+
+    def flush_pending(self) -> bool:
+        """重试暂存的待落盘偏好（ADR-683）；无暂存返回 True。"""
         ...

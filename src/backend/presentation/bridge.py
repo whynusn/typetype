@@ -442,11 +442,17 @@ class Bridge(QObject):
         self.historyRecordUpdated.emit(record)
 
     def flush_pending_session_data(self) -> None:
-        """退出前重试暂存的历史记录/字数汇总落盘（ADR-682）。"""
+        """退出前重试暂存落盘（ADR-682 历史/汇总，ADR-683
+        分片进度/指标偏好/展开状态）。"""
         if self._typing_totals_gateway:
             self._typing_totals_gateway.flush_pending()
         if self._typing_history_gateway:
             self._typing_history_gateway.flush_pending()
+        if self._slice_progress_usecase:
+            self._slice_progress_usecase.flush_pending()
+        if self._slice_metrics_prefs_usecase:
+            self._slice_metrics_prefs_usecase.flush_pending()
+        self._open_library_model.flush_pending_expanded()
 
     def _on_typing_ended(self) -> None:
         if self._typing_adapter.is_slice_mode():
