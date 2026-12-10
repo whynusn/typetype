@@ -694,6 +694,7 @@
 | 675 | [后台任务在途/失败真相收口——清脏不等于落库、去重锁可被击穿](./675-inflight-truth-closure.md) | 2026-12-10 | accepted |
 | 676 | [外部输入校验/解析成本收口——校验口径与落盘/下游不一致、标记正则二次方](./676-external-input-closure.md) | 2026-12-10 | accepted |
 | 677 | [物化放大收口——字节上限挡不住逐字/逐日物化](./677-materialization-closure.md) | 2026-12-10 | accepted |
+| 678 | [跨进程持久化真相收口——锁与合并口径不等于不丢数据](./678-cross-process-closure.md) | 2026-12-10 | accepted |
 
 ---
 

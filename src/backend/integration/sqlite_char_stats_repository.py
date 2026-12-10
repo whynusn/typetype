@@ -233,6 +233,11 @@ class SqliteCharStatsRepository:
     def get_weakest_chars(self, n: int) -> list[CharStat]:
         return self.get_chars_by_sort("error_rate", None, n)
 
+    # ADR-678：累计表 save/save_batch 改 max 合并（与 CharStat.merge
+    # 同口径），不再绝对覆盖。两进程各持启动时快照累积时，陈旧一方
+    # 后落盘曾把另一方已落盘的计数整行回退（探针 110 -> 50）；
+    # max 合并保证不回退。增量精确相加需 flush 传 delta（日表已是
+    # 加法），累计表 delta 化留后续；显式恢复走 replace_all，不受影响。
     def save(self, stat: CharStat) -> None:
         now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         with self._lock:
@@ -242,16 +247,16 @@ class SqliteCharStatsRepository:
                     "INSERT INTO char_stats (char, char_count, error_char_count, total_ms, min_ms, max_ms, last_seen, last_synced_at, is_dirty) "
                     "VALUES (?, ?, ?, ?, ?, ?, ?, NULL, 1) "
                     "ON CONFLICT(char) DO UPDATE SET "
-                    "char_count = ?, error_char_count = ?, total_ms = ?, "
-                    "min_ms = ?, max_ms = ?, last_seen = ?, is_dirty = 1",
+                    "char_count = MAX(char_stats.char_count, excluded.char_count), "
+                    "error_char_count = MAX(char_stats.error_char_count, excluded.error_char_count), "
+                    "total_ms = MAX(char_stats.total_ms, excluded.total_ms), "
+                    "min_ms = CASE WHEN char_stats.min_ms = 0 THEN excluded.min_ms "
+                    "WHEN excluded.min_ms = 0 THEN char_stats.min_ms "
+                    "ELSE MIN(char_stats.min_ms, excluded.min_ms) END, "
+                    "max_ms = MAX(char_stats.max_ms, excluded.max_ms), "
+                    "last_seen = MAX(char_stats.last_seen, excluded.last_seen), is_dirty = 1",
                     (
                         stat.char,
-                        stat.char_count,
-                        stat.error_char_count,
-                        stat.total_ms,
-                        stat.min_ms,
-                        stat.max_ms,
-                        stat.last_seen or now,
                         stat.char_count,
                         stat.error_char_count,
                         stat.total_ms,
@@ -272,17 +277,17 @@ class SqliteCharStatsRepository:
                     "INSERT INTO char_stats (char, char_count, error_char_count, total_ms, min_ms, max_ms, last_seen, last_synced_at, is_dirty) "
                     "VALUES (?, ?, ?, ?, ?, ?, ?, NULL, 1) "
                     "ON CONFLICT(char) DO UPDATE SET "
-                    "char_count = ?, error_char_count = ?, total_ms = ?, "
-                    "min_ms = ?, max_ms = ?, last_seen = ?, is_dirty = 1",
+                    "char_count = MAX(char_stats.char_count, excluded.char_count), "
+                    "error_char_count = MAX(char_stats.error_char_count, excluded.error_char_count), "
+                    "total_ms = MAX(char_stats.total_ms, excluded.total_ms), "
+                    "min_ms = CASE WHEN char_stats.min_ms = 0 THEN excluded.min_ms "
+                    "WHEN excluded.min_ms = 0 THEN char_stats.min_ms "
+                    "ELSE MIN(char_stats.min_ms, excluded.min_ms) END, "
+                    "max_ms = MAX(char_stats.max_ms, excluded.max_ms), "
+                    "last_seen = MAX(char_stats.last_seen, excluded.last_seen), is_dirty = 1",
                     [
                         (
                             s.char,
-                            s.char_count,
-                            s.error_char_count,
-                            s.total_ms,
-                            s.min_ms,
-                            s.max_ms,
-                            s.last_seen or now,
                             s.char_count,
                             s.error_char_count,
                             s.total_ms,
@@ -446,11 +451,28 @@ class SqliteCharStatsRepository:
         with self._lock:
             conn = self._connection()
             with conn:
-                existing = conn.execute(
-                    "SELECT 1 FROM daily_import_receipts WHERE fingerprint = ?",
-                    (fingerprint,),
-                ).fetchone()
-                if existing is not None:
+                # ADR-678：回执先行 ON CONFLICT DO NOTHING（只吞指纹
+                # 冲突，NOT NULL 等真错误仍抛，INSERT OR IGNORE 会一并吞掉）。旧「先 SELECT
+                # 查重、后 INSERT」在 DEFERRED 事务里不持写锁，两
+                # 进程可同时查无此纹、后写一方在回执 INSERT 撞
+                # IntegrityError 而非干净返回 False。回执先写即
+                # 先拿写锁（busy_timeout 内等待），冲突方 rowcount
+                # =0 整包拒绝；日行合并失败时同事务回滚回执，
+                # 重试仍可导入。
+                cursor = conn.execute(
+                    "INSERT INTO daily_import_receipts "
+                    "(fingerprint, imported_at, row_count, start_day, end_day) "
+                    "VALUES (?, ?, ?, ?, ?) "
+                    "ON CONFLICT(fingerprint) DO NOTHING",
+                    (
+                        fingerprint,
+                        imported_at,
+                        len(stats),
+                        min((s.day for s in stats), default=""),
+                        max((s.day for s in stats), default=""),
+                    ),
+                )
+                if cursor.rowcount == 0:
                     return False
                 if stats:
                     conn.executemany(
@@ -478,18 +500,6 @@ class SqliteCharStatsRepository:
                             for s in stats
                         ],
                     )
-                conn.execute(
-                    "INSERT INTO daily_import_receipts "
-                    "(fingerprint, imported_at, row_count, start_day, end_day) "
-                    "VALUES (?, ?, ?, ?, ?)",
-                    (
-                        fingerprint,
-                        imported_at,
-                        len(stats),
-                        min((s.day for s in stats), default=""),
-                        max((s.day for s in stats), default=""),
-                    ),
-                )
         return True
 
     def replace_daily_range(

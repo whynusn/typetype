@@ -215,10 +215,10 @@ def test_save_to_file_without_fcntl(monkeypatch, tmp_path: Path) -> None:
 
 
 def test_save_to_file_lock_failure_degrades(monkeypatch, tmp_path: Path) -> None:
-    """lockf 抛 OSError → 降级继续写（1459–1460 行）。"""
+    """flock 抛 OSError → 降级继续写（1459–1460 行）。"""
     monkeypatch.setattr(
         "src.backend.config.runtime_config.fcntl",
-        types.SimpleNamespace(lockf=_raise_oserror),
+        types.SimpleNamespace(flock=_raise_oserror),
     )
     config, target = _fresh_config_with_path(tmp_path)
 
@@ -263,8 +263,8 @@ def test_save_to_file_replace_failure_cleans_tmp(monkeypatch, tmp_path: Path) ->
     config._save_to_file()
 
     assert not list(tmp_path.glob(".*.tmp"))  # ADR-656 唯一名 staged 已清理
-    assert target.exists()  # "a+" 打开创建的空目标仍在
-    assert target.read_text(encoding="utf-8") == ""
+    # ADR-678：旁路锁不再 a+ 预建空目标，replace 失败即无目标文件
+    assert not target.exists()
 
 
 def test_save_to_file_replace_and_unlink_failure_is_swallowed(

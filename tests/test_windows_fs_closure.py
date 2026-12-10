@@ -43,11 +43,11 @@ def test_gitattributes_pins_line_endings() -> None:
 
 
 def test_lock_helper_prefers_fcntl(monkeypatch, tmp_path: Path) -> None:
-    """fcntl 在位时走 lockf(LOCK_EX)，不碰 msvcrt。"""
+    """fcntl 在位时走 flock(LOCK_EX)，不碰 msvcrt。"""
     import src.backend.config.runtime_config as rc
 
     calls: list[tuple[int, int]] = []
-    fake_fcntl = SimpleNamespace(LOCK_EX=2, lockf=lambda fd, op: calls.append((fd, op)))
+    fake_fcntl = SimpleNamespace(LOCK_EX=2, flock=lambda fd, op: calls.append((fd, op)))
     fake_msvcrt = SimpleNamespace(
         LK_LOCK=1,
         locking=lambda fd, op, n: (_ for _ in ()).throw(
@@ -104,7 +104,7 @@ def test_lock_helper_swallows_lock_failure(monkeypatch, tmp_path: Path) -> None:
     def raise_oserror(fd: int, op: int) -> None:
         raise OSError("lock unavailable")
 
-    monkeypatch.setattr(rc, "fcntl", SimpleNamespace(LOCK_EX=2, lockf=raise_oserror))
+    monkeypatch.setattr(rc, "fcntl", SimpleNamespace(LOCK_EX=2, flock=raise_oserror))
     target = tmp_path / "config.json"
     with target.open("a+", encoding="utf-8") as f:
         rc._lock_file_exclusive(f)  # 不抛即过
@@ -151,7 +151,7 @@ def test_no_bare_fcntl_lock_sites() -> None:
             if (
                 isinstance(node, ast.Call)
                 and isinstance(node.func, ast.Attribute)
-                and node.func.attr in ("lockf", "locking")
+                and node.func.attr in ("flock", "locking")
                 and path.name != "runtime_config.py"
             ):
                 offenders.append(f"{path.name}:{node.lineno}")

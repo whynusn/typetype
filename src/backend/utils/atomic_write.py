@@ -32,6 +32,10 @@
   （Windows 权限位语义有限，文件本身已是属主可读写）。
 - 不创建父目录：父目录缺失时与旧直写一样抛错（导出路径打错
   不应静默建目录）；需要建目录的调用方自己 mkdir。
+- 目标是符号链接时写穿到链接指向的真实文件（ADR-678）：此前
+  os.replace 把链接本身换成普通文件，用户把配置/数据链接到
+  同步目录的布置被静默拆掉、真实文件停在旧内容。悬空链接按
+  其指向路径落盘（父目录不存在仍按旧口径抛错）。
 - 文本统一 UTF-8 + LF 写盘（旧 ``open("w")`` 在 Windows 把
   ``\\n`` 转 CRLF，同一数据文件跨平台字节不一致；读取侧
   两种行尾都认）。
@@ -58,6 +62,18 @@ def _fsync_dir(dir_path: Path) -> None:
         pass
     finally:
         os.close(fd)
+
+
+def resolve_write_target(path: Path) -> Path:
+    """符号链接目标解析（ADR-678）：链接写穿，非链接原样。
+
+    realpath 对悬空链接给出其指向的词法路径、链式链接一并
+    解到底；普通路径不解析（父目录中的链接组件不改变
+    replace 的落点语义，无需动）。
+    """
+    if path.is_symlink():
+        return Path(os.path.realpath(path))
+    return path
 
 
 def make_staged_path(path: Path) -> Path:
@@ -100,6 +116,7 @@ def stage_bytes(path: Path, data: bytes, mode: int | None = None) -> Path:
 
     失败时清理临时文件并原样抛错，目标文件未被触碰。
     """
+    path = resolve_write_target(path)
     staged = make_staged_path(path)
     try:
         with staged.open("wb") as f:
@@ -119,7 +136,20 @@ def commit_staged(staged: Path, path: Path, mode: int | None = None) -> None:
     流式写调用方（下载/复制）在 staged 上写完后走这里，fsync
     在此统一做。失败时清理临时文件并原样抛错。
     """
+    path = resolve_write_target(path)
     try:
+        if staged.parent != path.parent:
+            # staged 建在链接所在目录、真实目标在别处（流式写
+            # 调用方先 make_staged_path 再 commit）：跨目录
+            # replace 可能跨文件系统，先在目标目录重 staged。
+            restaged = make_staged_path(path)
+            try:
+                shutil.copyfile(staged, restaged)
+            except BaseException:
+                discard_staged(restaged)
+                raise
+            discard_staged(staged)
+            staged = restaged
         with staged.open("r+b") as f:
             os.fsync(f.fileno())
         _apply_mode(staged, path, mode)
@@ -148,6 +178,7 @@ def atomic_copy_file(source: Path, dest: Path, mode: int | None = None) -> None:
     不保留源文件时间戳（copy2 的 copystat），目标权限按
     ``_apply_mode`` 口径（已存在沿用、否则 0o644）。
     """
+    dest = resolve_write_target(dest)
     staged = make_staged_path(dest)
     try:
         shutil.copyfile(source, staged)

@@ -246,10 +246,10 @@ def test_write_migrated_without_fcntl(monkeypatch, tmp_path: Path) -> None:
 
 
 def test_write_migrated_lock_failure_degrades(monkeypatch, tmp_path: Path) -> None:
-    """lockf 抛 OSError → 降级继续写（662–663 行）。"""
+    """flock 抛 OSError → 降级继续写（662–663 行）。"""
     monkeypatch.setattr(
         "src.backend.config.runtime_config.fcntl",
-        types.SimpleNamespace(lockf=_raise_oserror),
+        types.SimpleNamespace(flock=_raise_oserror),
     )
     target = tmp_path / "config.json"
 
@@ -266,8 +266,8 @@ def test_write_migrated_replace_failure_cleans_tmp(monkeypatch, tmp_path: Path) 
     RuntimeConfig._write_migrated(str(target), {"schema_version": 2})
 
     assert not list(tmp_path.glob(".*.tmp"))  # ADR-656 唯一名 staged 已清理
-    assert target.exists()  # "a+" 打开创建的空目标仍在
-    assert target.read_text(encoding="utf-8") == ""
+    # ADR-678：旁路锁不再 a+ 预建空目标，replace 失败即无目标文件
+    assert not target.exists()
 
 
 def test_write_migrated_replace_failure_tmp_unlink_failure_is_swallowed(
@@ -381,10 +381,10 @@ def test_ensure_config_sections_regenerate_without_fcntl(
 def test_ensure_config_sections_regenerate_lock_failure_degrades(
     monkeypatch, tmp_path: Path
 ) -> None:
-    """损坏重建写回时 lockf 抛 OSError → 降级继续写（794–795 行）。"""
+    """损坏重建写回时 flock 抛 OSError → 降级继续写（794–795 行）。"""
     monkeypatch.setattr(
         "src.backend.config.runtime_config.fcntl",
-        types.SimpleNamespace(lockf=_raise_oserror),
+        types.SimpleNamespace(flock=_raise_oserror),
     )
     target = tmp_path / "config.json"
     target.write_text("{broken", encoding="utf-8")
@@ -505,10 +505,10 @@ def test_ensure_config_sections_merge_write_without_fcntl(
 def test_ensure_config_sections_merge_write_lock_failure_degrades(
     monkeypatch, tmp_path: Path
 ) -> None:
-    """合并写回时 lockf 抛 OSError → 降级继续写（853–854 行）。"""
+    """合并写回时 flock 抛 OSError → 降级继续写（853–854 行）。"""
     monkeypatch.setattr(
         "src.backend.config.runtime_config.fcntl",
-        types.SimpleNamespace(lockf=_raise_oserror),
+        types.SimpleNamespace(flock=_raise_oserror),
     )
     target = tmp_path / "config.json"
     v2 = _fresh_v2()

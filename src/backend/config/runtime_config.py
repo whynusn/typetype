@@ -1,7 +1,10 @@
+import copy
 import json
 import math
 import os
 import sys
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import IO, Any, ClassVar
@@ -26,6 +29,7 @@ from ..ott_sdk.trust import (
 from ..utils.atomic_write import (
     atomic_write_text,
     commit_staged,
+    resolve_write_target,
     stage_bytes,
 )
 from ..utils.logger import log_error, log_info
@@ -50,7 +54,9 @@ from .text_source_config import TextSourceConfig, TextSourceEntry
 def _lock_file_exclusive(f: IO[str]) -> None:
     """跨平台排他文件锁，失败静默降级为无锁（ADR-650）。
 
-    POSIX 走 fcntl.lockf（咨询锁）；Windows 走 msvcrt.locking——此前
+    POSIX 走 fcntl.flock（咨询锁，按 open file description 互斥，
+    同进程两线程亦串行；lockf 的 POSIX 记录锁同进程不互斥且
+    关任一 fd 即释放，ADR-678 改）；Windows 走 msvcrt.locking——此前
     Windows 上 fcntl 缺失即完全无锁，并发写 config.json 的
     「读-合并-写」临界区裸奔。msvcrt 锁的是当前文件指针起的字节
     区间，先 seek(0) 保证各进程锁同一区间（第 0 字节，空文件亦可
@@ -59,12 +65,70 @@ def _lock_file_exclusive(f: IO[str]) -> None:
     """
     try:
         if fcntl is not None:
-            fcntl.lockf(f.fileno(), fcntl.LOCK_EX)
+            fcntl.flock(f.fileno(), fcntl.LOCK_EX)
         elif msvcrt is not None:
             f.seek(0)
             msvcrt.locking(f.fileno(), msvcrt.LK_LOCK, 1)
     except (OSError, AttributeError):
         pass  # 锁不可用时降级，不阻断配置读写
+
+
+@contextmanager
+def _config_lock(target: Path) -> Iterator[Path]:
+    """旁路锁文件持锁至 commit 完成（ADR-678），yield 真实目标。
+
+    旧口径把锁加在 config.json 本身的句柄上，commit 前为绕
+    Windows「不能替换被打开的文件」先 close——锁随句柄关闭
+    释放，注释声称的「replace 在持锁范围内」并不成立，读-
+    合并-replace 之间仍有 lost-update 窗口。锁改加在同目录
+    ``<name>.lock`` 旁路文件上：目标文件全程不被打开，锁可
+    一直持有到 replace 落盘。目标是符号链接时锁与读写都走
+    真实目标（链接与真实路径两条入口同一把锁，隔离改名也
+    不再误伤链接本身）。
+    """
+    resolved = resolve_write_target(target)
+    resolved.parent.mkdir(parents=True, exist_ok=True)
+    lock_path = resolved.with_name(resolved.name + ".lock")
+    with lock_path.open("a+", encoding="utf-8") as f:
+        _lock_file_exclusive(f)
+        yield resolved
+
+
+_MISSING = object()
+
+
+def _merge_changed(existing: object, baseline: object, new: object) -> object:
+    """三方合并（ADR-678）：只把本实例相对 baseline 改过的值写盘。
+
+    new 与 baseline 相同（本实例没动过）→ 沿用磁盘现值 existing，
+    另一进程 / RinUI 在此期间的修改不被启动时快照覆盖（旧口径
+    除 ui 外整份覆盖，探针：他方改 111、本实例无关保存后回
+    2000）。三方都是 dict 时逐键递归（段内不同字段可并存）；
+    列表与标量整值判定。键的增删同口径：本实例删掉的键
+    （baseline 有、new 无）从结果移除；磁盘独有键（未知字段 /
+    他方新增）保留。磁盘缺键（不完整配置）由本实例值补齐，
+    与旧整份写入的补全口径一致。
+    """
+    if (
+        isinstance(existing, dict)
+        and isinstance(baseline, dict)
+        and isinstance(new, dict)
+    ):
+        result: dict = {}
+        for key in existing.keys() | baseline.keys() | new.keys():
+            merged = _merge_changed(
+                existing.get(key, _MISSING),
+                baseline.get(key, _MISSING),
+                new.get(key, _MISSING),
+            )
+            if merged is not _MISSING:
+                result[key] = merged
+        return result
+    if existing is _MISSING:
+        return new
+    if new == baseline:
+        return existing
+    return new
 
 
 @dataclass
@@ -469,6 +533,10 @@ class RuntimeConfig:
     # ui 字段，RuntimeConfig 保存时若本标志为 False 则沿用磁盘值，避免用
     # 启动时快照覆盖运行期主题切换等变更。
     _ui_dirty: bool = field(default=False, repr=False, compare=False)
+    # 加载时（或上次成功保存时）本实例所见的配置 dict 快照，
+    # _save_to_file 三方合并的 baseline（ADR-678）。None 表示
+    # 无基线（新建默认配置首次落盘），整份写入。
+    _baseline_data: dict | None = field(default=None, repr=False, compare=False)
 
     @classmethod
     def _needs_v1_migration(cls, data: Any) -> bool:
@@ -527,6 +595,9 @@ class RuntimeConfig:
 
                 config = cls._from_dict(data)
                 config._config_path = config_path  # 先绑定路径，后续 save 写入目标文件
+                # baseline 取规范化 _to_dict：未知字段不在其中，
+                # 保存时从磁盘保留，不会被误判为本实例删键（ADR-678）
+                config._baseline_data = copy.deepcopy(config._to_dict())
                 seeded_text_sources = config._ensure_builtin_default_text_sources()
                 default_changed = config._ensure_valid_text_source_default()
                 if had_repos and not config.source_repos.repos:
@@ -545,6 +616,7 @@ class RuntimeConfig:
 
             config = cls._from_dict(data)
             config._config_path = config_path
+            config._baseline_data = copy.deepcopy(config._to_dict())
             # 占位订阅清理：每次加载都执行（不依赖 v1→v2 schema 迁移）。
             # 干净 v2 配置残留的 example.org 占位同样需要清理（2026-08-13 实测：
             # 配置被旧版 _save_to_file 合并未知字段污染后，仅凭 schema_version
@@ -713,12 +785,9 @@ class RuntimeConfig:
         try:
             target_path.parent.mkdir(parents=True, exist_ok=True)
             text = json.dumps(data, ensure_ascii=False, indent=4) + "\n"
-            with target_path.open("a+", encoding="utf-8") as f:
-                _lock_file_exclusive(f)
-                staged = stage_bytes(target_path, text.encode("utf-8"))
-                # Windows 不允许替换仍被打开的文件，先关句柄再 commit
-                f.close()
-                commit_staged(staged, target_path)
+            with _config_lock(target_path) as resolved:
+                staged = stage_bytes(resolved, text.encode("utf-8"))
+                commit_staged(staged, resolved)
         except Exception as e:
             log_error(f"[RuntimeConfig] 迁移后写回配置失败：{e}")
 
@@ -826,15 +895,13 @@ class RuntimeConfig:
 
         此前两处先 ``open("w")`` 截断目标再加锁——锁形同虚设，
         并发读者看到空文件、写一半崩溃配置即丢（下次启动按
-        损坏处理、回退默认）。改为：a+ 打开加锁 → staged 唯一
-        临时文件写好 fsync → 关句柄（Windows 不能替换被打开的
-        文件）→ commit 原子 replace。
+        损坏处理、回退默认）。改为旁路锁文件持锁（ADR-678）
+        → staged 唯一临时文件写好 fsync → commit 原子 replace，
+        锁一直持有到 replace 落盘。
         """
-        with target.open("a+", encoding="utf-8") as f:
-            _lock_file_exclusive(f)
-            staged = stage_bytes(target, text.encode("utf-8"))
-            f.close()
-            commit_staged(staged, target)
+        with _config_lock(target) as resolved:
+            staged = stage_bytes(resolved, text.encode("utf-8"))
+            commit_staged(staged, resolved)
 
     @classmethod
     def _ensure_config_sections(cls, target: Path) -> None:
@@ -1492,72 +1559,61 @@ class RuntimeConfig:
     def _save_to_file(self) -> None:
         """将当前配置持久化到 config.json。
 
-        - 以 _to_dict() 为基写入，确保所有已知字段一致
-        - 合并已存在文件中 _to_dict() 不识别的未知字段（前向兼容）
-        - 使用文件锁（fcntl/msvcrt，ADR-650）保护"读-合并-写"临界区
-        - 原子写：先写同目录临时文件（flush + fsync），再 os.replace
-          原子替换，崩溃/序列化异常不会损坏原 config.json
-        - ui 字段冲突处理：见 _ui_dirty 注释
+        - 有 baseline（加载 / 上次保存快照）时三方合并：只写
+          本实例改过的键，他方（另一进程 / RinUI 直写）期间
+          的修改保留（ADR-678，ui 旧特例并入通用口径，
+          _ui_dirty 仍强制以本实例 ui 为准）；无 baseline 时
+          整份写入并合并未知字段（前向兼容）
+        - 旁路锁文件持锁至 replace 落盘（ADR-678），临界区内
+          读现有文件再合并
+        - 原子写：staged 唯一临时文件 + commit replace，崩溃 /
+          序列化异常不会损坏原 config.json
         """
         target_path = (
             Path(self._config_path) if self._config_path else user_config_path()
         )
         try:
             new_data = self._to_dict()
-
             target_path.parent.mkdir(parents=True, exist_ok=True)
-
-            # 文件锁：防止 RinUI AppUIConfigManager 等并发写入冲突。
-            # 必须在锁内读取现有文件，否则读取和替换之间仍有 lost-update 窗口。
-            with target_path.open("a+", encoding="utf-8") as f:
-                _lock_file_exclusive(f)
-
-                f.seek(0)
-                try:
-                    existing = bounded_json_load(f)
-                    if not isinstance(existing, dict):
-                        quarantine_corrupt_file(target_path)  # ADR-673
+            with _config_lock(target_path) as resolved:
+                existing: dict = {}
+                if resolved.exists() and resolved.stat().st_size > 0:
+                    try:
+                        with resolved.open(encoding="utf-8") as f:
+                            loaded = bounded_json_load(f)
+                        if isinstance(loaded, dict):
+                            existing = loaded
+                        else:
+                            quarantine_corrupt_file(resolved)  # ADR-673
+                    except (
+                        json.JSONDecodeError,
+                        FileTooLargeError,
+                        UnicodeDecodeError,
+                    ):
+                        # ADR-673：运行期被外部改坏的配置先隔离再覆盖
+                        quarantine_corrupt_file(resolved)
+                    except OSError:
                         existing = {}
-                except (
-                    json.JSONDecodeError,
-                    FileTooLargeError,
-                    UnicodeDecodeError,
-                ):
-                    # ADR-673：运行期被外部改坏的配置先隔离再覆盖；
-                    # 空文件（新建）由隔离单点跳过。持锁改名在
-                    # Windows 可能失败，失败即退化旧覆盖行为。
-                    quarantine_corrupt_file(target_path)
-                    existing = {}
-                except OSError:
-                    existing = {}
 
-                # 合并已存在文件的未知字段（前向兼容）
-                for k, v in existing.items():
-                    if k not in new_data:
-                        new_data[k] = v
-
-                # ui 字段冲突修复：本实例未通过 update_ui_config 修改过 ui
-                # （_ui_dirty=False）时，沿用磁盘上现有 ui 值，避免用启动时
-                # 快照覆盖 AppUIConfigManager 运行期直写的主题切换等变更；
-                # 磁盘无 ui 键时回退 self.ui。_ui_dirty=True 时用 self.ui
-                # 并重置标志（本次保存已消费该修改）。
-                if not self._ui_dirty:
-                    if "ui" in existing:
-                        new_data["ui"] = existing["ui"]
+                if self._baseline_data is None:
+                    merged = dict(new_data)
+                    for k, v in existing.items():
+                        if k not in merged:
+                            merged[k] = v
+                    if not self._ui_dirty and "ui" in existing:
+                        merged["ui"] = existing["ui"]
                 else:
-                    self._ui_dirty = False
+                    merged = _merge_changed(existing, self._baseline_data, new_data)
+                    assert isinstance(merged, dict)
+                    if self._ui_dirty:
+                        merged["ui"] = new_data["ui"]
 
-                # 原子写：staged 唯一临时文件（ADR-656，固定 .tmp 名
-                # 并发保存互踩）+ commit replace。replace 必须在持锁
-                # 范围内执行（否则释放锁到 replace 之间存在 lost-update
-                # 竞态窗口），但 Windows 不允许替换仍被打开的文件——
-                # 因此先关闭 f 句柄再 commit（with 块退出时重复 close
-                # 是幂等的）。
-                text = json.dumps(new_data, ensure_ascii=False, indent=4) + "\n"
-                staged = stage_bytes(target_path, text.encode("utf-8"))
-                f.close()
-                commit_staged(staged, target_path)
+                text = json.dumps(merged, ensure_ascii=False, indent=4) + "\n"
+                staged = stage_bytes(resolved, text.encode("utf-8"))
+                commit_staged(staged, resolved)
                 self._config_path = str(target_path)
+                self._baseline_data = copy.deepcopy(new_data)
+                self._ui_dirty = False
         except Exception as e:
             log_error(f"[RuntimeConfig] 持久化配置失败：{e}")
 
@@ -1584,6 +1640,7 @@ class RuntimeConfig:
             self.typing = updated.typing
             self.weak_practice = updated.weak_practice
             self.ui = updated.ui
+            self._baseline_data = copy.deepcopy(self._to_dict())
 
     def update_ui_config(self, **kwargs: Any) -> None:
         """更新 UI 配置字段并持久化。
