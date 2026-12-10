@@ -1066,7 +1066,7 @@ src/qml/typing/TypingLoadErrorBar.qml        # 跟打页载文失败持久错误
 | 发版字体 | 只发子集字体 `resources/fonts/*-subset.ttf`（GB2312 + ASCII + 标点，合计约 1.3 MiB）；全量字体保留在仓库内作为子集源，不进包 |
 | 清单清查 | `scripts/packaging_inventory.py`（纯标准库）：展开 workflow 包含项求和、报告缺失项与跨任务漂移、列出 `resources/` 未进包文件 |
 | worker 子进程 | 打包形态 `sys.executable` 是应用二进制，worker（正则/L3 runner/seccomp 探测）经 `integration/worker_command.py` 单点构造命令、main.py 导入 Qt 前按 `--typetype-worker=<kind>` 分发；开发形态仍走脚本路径（ADR-652）。打包判定单点 `utils/packaging.py:is_compiled`（`__compiled__` 或 `sys.frozen`），worker 与 OTA 更新（安装目录定位）共用（ADR-654）；打包资源根单点 `utils/packaging.py:resource_path`（exe 目录 / macOS Contents/Resources / .app / 开发仓根按存在性选），播种、内置 ott-repo、字体、QML 入口、Qt 文本加载、updater 脚本共用（ADR-655） |
-| OTA 归档解压 | `UpdateAdapter._extract_archive` 先全量校验全部成员（路径/类型/重复与大小写碰撞/Windows 保留名与 ADS）再解压；zip 恢复 Unix 权限位（剥 setuid 与组/其他写）、tar 显式 `filter="data"`（ADR-654） |
+| OTA 归档解压 | `UpdateAdapter._extract_archive` 先全量校验全部成员（路径/类型/重复与大小写碰撞/Windows 保留名与 ADS）再解压；zip 恢复 Unix 权限位（剥 setuid 与组/其他写）、tar 显式 `filter="data"`（ADR-654）；资源上限成员数 32768/单成员 2 GiB/总量 4 GiB/深度 64/段长 255 字节，zip 先读 EOCD 预检成员数、tar 流式 `next()` 逐个入账超限即停、碰撞校验线性化，下载临时目录解压后删、失败时下载与 stage 双删（ADR-668） |
 | 清单门禁 | `tests/test_packaging_inventory.py`、`tests/test_packaging_fonts.py`：发版字体只能是子集、未进包文件只能是两份全量子集源、代码 / QML / workflow 不得引用全量字体文件名 |
 
 注意：子集文件虽然后缀是 `.ttf`，实际是 WOFF2 容器，Qt 实测可加载，

@@ -25,6 +25,7 @@ import inspect
 import os
 import shutil
 import stat
+import struct
 import subprocess
 import sys
 import tarfile
@@ -67,6 +68,24 @@ _WINDOWS_RESERVED_STEMS = frozenset(
 )
 # Windows 文件名非法字符（冒号另含 NTFS ADS 分隔语义）。
 _WINDOWS_ILLEGAL_CHARS = frozenset('<>:"|?*')
+
+# 归档资源上限（ADR-668）：下载包已有 1 GiB 上限（ADR-663），
+# 但解压后总量此前无界——64 MiB 全零 zip 只有 65,344 字节
+# （约 1000:1），1 GiB 下载包理论可解出约 1 TB 填盘；成员数
+# 同样无界（50,000 成员 zip 仅 5.1 MB），且碰撞校验是
+# O(n²)（16,000 成员实测 27.2s，50,000 成员约 4 分钟纯
+# 校验）。上限按合法 Nuitka/Qt 发布包规模留足余量（数千
+# 文件、解压后数百 MiB 量级），只截断无界膨胀：成员数、
+# 单成员与总量（声明大小即解压上界——zip 读取器在
+# file_size 处停读、tar 以 size 分帧，造假声明只会 CRC
+# 失败或截断，不会多写）、路径深度/段长/总长（超限此前
+# 通过校验、解压中途才被文件系统拒绝，留下半解压 stage）。
+_ARCHIVE_MAX_MEMBERS = 32768
+_ARCHIVE_MAX_MEMBER_BYTES = 2 * 1024**3
+_ARCHIVE_MAX_TOTAL_BYTES = 4 * 1024**3
+_ARCHIVE_MAX_DEPTH = 64
+_ARCHIVE_MAX_SEGMENT_BYTES = 255
+_ARCHIVE_MAX_PATH_CHARS = 1024
 
 
 def _resolve_app_version() -> str:
@@ -248,13 +267,24 @@ class UpdateAdapter(QObject):
         stage_dir = Path(tempfile.mkdtemp(prefix="typetype-stage-"))
         dest = download_dir / asset_name
 
-        archive_path = self._download_with_fallback(urls, sha256, dest)
-        self.statusChanged.emit(STATUS_EXTRACTING)
-        self._extract_archive(archive_path, stage_dir)
+        try:
+            archive_path = self._download_with_fallback(urls, sha256, dest)
+            self.statusChanged.emit(STATUS_EXTRACTING)
+            self._extract_archive(archive_path, stage_dir)
+            # 解压完成下载包即无用（可达 1 GiB）：此前从不清理，
+            # 每次更新在临时目录永久留一份。stage 交给 updater
+            # 搬走，不在此删。
+            shutil.rmtree(download_dir, ignore_errors=True)
 
-        install_dir = self._install_dir()
-        self.statusChanged.emit(STATUS_INSTALLING)
-        self._run_updater(install_dir, stage_dir)
+            install_dir = self._install_dir()
+            self.statusChanged.emit(STATUS_INSTALLING)
+            self._run_updater(install_dir, stage_dir)
+        except BaseException:
+            # 失败不留半成品：下载包与半解压 stage 一并回收，
+            # 否则每次失败重试都再漏一份（ADR-668）。
+            shutil.rmtree(download_dir, ignore_errors=True)
+            shutil.rmtree(stage_dir, ignore_errors=True)
+            raise
         self.statusChanged.emit(STATUS_DONE)
 
     def _platform_asset_name(self) -> str:
@@ -365,22 +395,28 @@ class UpdateAdapter(QObject):
     def _extract_archive(self, archive_path: Path, stage_dir: Path) -> None:
         """安全解压归档到 stage 目录（tar.gz / zip 两态，ADR-654）。
 
-        先全量校验全部成员（路径、类型、重复/大小写碰撞）再解压
-        任何一个——非法归档不留下半解压的 stage。zip 恢复成员的
-        Unix 权限位（zipfile.extract 不恢复，macOS ditto zip 里的
-        .app 主程序会丢 +x、updater 重启判定恒假）；tar 显式
+        先全量校验全部成员（路径、类型、重复/大小写碰撞、资源
+        上限 ADR-668）再解压任何一个——非法归档不留下半解压的
+        stage。zip 先读 EOCD 预检成员数再开中央目录（成员数
+        造假到百万级时 infolist 本身先爆内存）；tar 流式枚举
+        逐个校验、超限即停（getmembers 会先把整个 gzip 炸弹
+        解压一遍才返回）。zip 恢复成员的 Unix 权限位
+        （zipfile.extract 不恢复，macOS ditto zip 里的 .app
+        主程序会丢 +x、updater 重启判定恒假）；tar 显式
         filter="data"（剥 setuid/setgid 与组/其他写位，口径不随
         Python 版本漂移：3.12 警告、3.14 改默认）。
         """
         stage_root = stage_dir.resolve()
         stage_root.mkdir(parents=True, exist_ok=True)
         if archive_path.name.endswith(".zip"):
+            self._reject_zip_member_overflow(archive_path)
             with zipfile.ZipFile(archive_path) as zf:
                 members = zf.infolist()
                 plan = [self._plan_zip_member(m, stage_root) for m in members]
+                self._check_archive_limits(plan)
                 self._reject_archive_collisions(plan)
                 dir_modes: list[tuple[Path, int]] = []
-                for member, (parts, is_dir) in zip(members, plan, strict=True):
+                for member, (parts, is_dir, _size) in zip(members, plan, strict=True):
                     zf.extract(member, stage_root)
                     mode = self._zip_member_mode(member, is_dir)
                     if mode is not None and parts:
@@ -394,15 +430,83 @@ class UpdateAdapter(QObject):
                     os.chmod(target, mode)
         else:
             with tarfile.open(archive_path, "r:gz") as tf:
-                members = tf.getmembers()
-                plan = [self._plan_tar_member(m, stage_root) for m in members]
+                members = []
+                plan = []
+                total = 0
+                while True:
+                    member = tf.next()
+                    if member is None:
+                        break
+                    entry = self._plan_tar_member(member, stage_root)
+                    total = self._check_archive_entry(len(plan) + 1, entry[2], total)
+                    members.append(member)
+                    plan.append(entry)
                 self._reject_archive_collisions(plan)
                 for member in members:
                     tf.extract(member, stage_root, filter="data")
 
+    @staticmethod
+    def _reject_zip_member_overflow(archive_path: Path) -> None:
+        """开中央目录前先从 EOCD 预检成员数（ADR-668）。
+
+        ZipFile 构造即全量读中央目录：成员数造假到百万级时
+        infolist 本身先占数百 MiB，事后计数来不及。EOCD 在
+        文件尾（22 字节 + 最长 64 KiB 注释），总条目数是
+        uint16，饱和值 0xFFFF 表示 ZIP64（条目数 ≥65535，
+        已超上限直接拒；合法发布包成员数远低于此且归档
+        <1 GiB，不需要 ZIP64 中央目录）。找不到合法 EOCD
+        时不预判，交 ZipFile 按既有口径报错。
+        """
+        try:
+            size = archive_path.stat().st_size
+            tail_len = min(size, 22 + 0xFFFF)
+            with archive_path.open("rb") as fh:
+                fh.seek(size - tail_len)
+                tail = fh.read(tail_len)
+        except OSError:
+            return
+        pos = len(tail)
+        while True:
+            pos = tail.rfind(b"PK\x05\x06", 0, pos)
+            if pos < 0:
+                return
+            if pos + 22 <= len(tail):
+                comment_len = struct.unpack_from("<H", tail, pos + 20)[0]
+                if pos + 22 + comment_len == len(tail):
+                    break
+            # 注释里混入的伪签名：继续向前找真正的 EOCD。
+        entries = struct.unpack_from("<H", tail, pos + 10)[0]
+        if entries > _ARCHIVE_MAX_MEMBERS:
+            raise RuntimeError(f"归档成员数超限: {entries} > {_ARCHIVE_MAX_MEMBERS}")
+
+    @staticmethod
+    def _check_archive_limits(
+        plan: list[tuple[tuple[str, ...], bool, int]],
+    ) -> None:
+        """全量 plan 的成员数/单成员/总量上限（ADR-668，zip 路径）。"""
+        total = 0
+        for index, (_parts, _is_dir, size) in enumerate(plan, start=1):
+            total = UpdateAdapter._check_archive_entry(index, size, total)
+
+    @staticmethod
+    def _check_archive_entry(count: int, size: int, total: int) -> int:
+        """单个成员入账校验（ADR-668），返回新累计总量。
+
+        tar 流式枚举逐个调用、超限即停，不必先把整个 gzip
+        解压完才知道总量爆了。
+        """
+        if count > _ARCHIVE_MAX_MEMBERS:
+            raise RuntimeError(f"归档成员数超限: {count} > {_ARCHIVE_MAX_MEMBERS}")
+        if size < 0 or size > _ARCHIVE_MAX_MEMBER_BYTES:
+            raise RuntimeError(f"归档成员大小超限: {size}")
+        total += size
+        if total > _ARCHIVE_MAX_TOTAL_BYTES:
+            raise RuntimeError(f"归档解压总量超限: > {_ARCHIVE_MAX_TOTAL_BYTES}")
+        return total
+
     def _plan_zip_member(
         self, member: zipfile.ZipInfo, stage_root: Path
-    ) -> tuple[tuple[str, ...], bool]:
+    ) -> tuple[tuple[str, ...], bool, int]:
         parts = self._validate_archive_member(member.filename, stage_root)
         is_dir = member.is_dir()
         mode = (member.external_attr >> 16) & 0xFFFF
@@ -411,17 +515,19 @@ class UpdateAdapter(QObject):
             raise RuntimeError(f"归档包含不允许的符号链接: {member.filename}")
         if kind and kind not in (stat.S_IFREG, stat.S_IFDIR):
             raise RuntimeError(f"归档包含不允许的特殊文件: {member.filename}")
-        return parts, is_dir
+        # 目录成员带数据也计入总量（extract 忽略其数据，
+        # 但声明大小仍是解压上界口径的一部分）。
+        return parts, is_dir, int(member.file_size)
 
     def _plan_tar_member(
         self, member: tarfile.TarInfo, stage_root: Path
-    ) -> tuple[tuple[str, ...], bool]:
+    ) -> tuple[tuple[str, ...], bool, int]:
         parts = self._validate_archive_member(member.name, stage_root)
         if member.issym() or member.islnk() or member.isdev():
             raise RuntimeError(f"归档包含不允许的特殊文件: {member.name}")
         if not (member.isfile() or member.isdir()):
             raise RuntimeError(f"归档包含不允许的特殊文件: {member.name}")
-        return parts, member.isdir()
+        return parts, member.isdir(), int(member.size)
 
     @staticmethod
     def _zip_member_mode(member: zipfile.ZipInfo, is_dir: bool) -> int | None:
@@ -441,18 +547,23 @@ class UpdateAdapter(QObject):
 
     @staticmethod
     def _reject_archive_collisions(
-        plan: list[tuple[tuple[str, ...], bool]],
+        plan: list[tuple[tuple[str, ...], bool, int]],
     ) -> None:
-        """拒重复成员与大小写碰撞（ADR-654）。
+        """拒重复成员与大小写碰撞（ADR-654，线性化 ADR-668）。
 
         同一路径出现两次、或仅大小写不同（Windows/macOS 默认
         大小写不敏感文件系统上后者静默覆盖前者）、或文件与
         目录同名/文件充当父目录，解压结果都取决于成员顺序——
         一律在解压前拒掉。根目录成员（tar 的 ``./``）跳过。
+        「文件是已见路径的祖先」此前逐成员扫全部已见键
+        （O(n²)，16,000 成员 27.2s）；现维护已见路径的祖先
+        集合，文件键命中祖先集即碰撞，深度有上限（64），
+        全程 O(n·depth)。
         """
         seen: set[str] = set()
         seen_files: set[str] = set()
-        for parts, is_dir in plan:
+        seen_ancestors: set[str] = set()
+        for parts, is_dir, _size in plan:
             if not parts:
                 continue
             key = "/".join(parts).casefold()
@@ -460,10 +571,11 @@ class UpdateAdapter(QObject):
             if (
                 key in seen
                 or any(a in seen_files for a in ancestors)
-                or (not is_dir and any(k.startswith(key + "/") for k in seen))
+                or (not is_dir and key in seen_ancestors)
             ):
                 raise RuntimeError(f"归档包含重复或碰撞的路径: {'/'.join(parts)}")
             seen.add(key)
+            seen_ancestors.update(ancestors)
             if not is_dir:
                 seen_files.add(key)
 
@@ -490,7 +602,14 @@ class UpdateAdapter(QObject):
             or any(part == ".." for part in raw_parts)
         ):
             raise RuntimeError(f"归档路径越界: {name}")
+        # 资源上限（ADR-668）：深度/段长/总长超限此前通过校验、
+        # 解压中途才被文件系统拒绝（段长 >255 字节三平台均
+        # 落不了地），留下半解压 stage；提前在校验期拒掉。
+        if len(raw_parts) > _ARCHIVE_MAX_DEPTH or len(name) > _ARCHIVE_MAX_PATH_CHARS:
+            raise RuntimeError(f"归档路径超限: {name[:64]}")
         for part in raw_parts:
+            if len(part.encode("utf-8", "surrogatepass")) > _ARCHIVE_MAX_SEGMENT_BYTES:
+                raise RuntimeError(f"归档路径超限: {name[:64]}")
             stem = part.split(".", 1)[0].casefold()
             if (
                 stem in _WINDOWS_RESERVED_STEMS
