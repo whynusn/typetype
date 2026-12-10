@@ -443,7 +443,8 @@ class Bridge(QObject):
 
     def flush_pending_session_data(self) -> None:
         """退出前重试暂存落盘（ADR-682 历史/汇总，ADR-683
-        分片进度/指标偏好/展开状态）。"""
+        分片进度/指标偏好/展开状态，ADR-684 练单器/本地文章
+        当前段与 runtime_config）。"""
         if self._typing_totals_gateway:
             self._typing_totals_gateway.flush_pending()
         if self._typing_history_gateway:
@@ -453,6 +454,14 @@ class Bridge(QObject):
         if self._slice_metrics_prefs_usecase:
             self._slice_metrics_prefs_usecase.flush_pending()
         self._open_library_model.flush_pending_expanded()
+        for adapter in (self._trainer_adapter, self._local_article_adapter):
+            flush = getattr(adapter, "flush_pending_progress", None)
+            if callable(flush):
+                flush()
+        runtime_config = getattr(self._text_adapter, "runtime_config", None)
+        flush_config = getattr(runtime_config, "flush_pending", None)
+        if callable(flush_config):
+            flush_config()
 
     def _on_typing_ended(self) -> None:
         if self._typing_adapter.is_slice_mode():

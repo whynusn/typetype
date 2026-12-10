@@ -24,10 +24,9 @@ class LoadLocalArticleSegmentUseCase:
         index = min(max(segment_index, 1), total)
         start = (index - 1) * segment_size
         content = self._gateway.load_segment_content(article_id, start, segment_size)
-        try:
-            self._gateway.save_current_segment(article_id, index)
-        except OSError:
-            pass
+        # ADR-684：仓储内暂存降级（返回 False 不抛），不再吞错
+        # 丢状态；下次保存 / 退出 flush 重试。
+        self._gateway.save_current_segment(article_id, index)
 
         return LocalArticleSegment(
             article_id=article_id,

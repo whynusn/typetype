@@ -51,6 +51,9 @@ class LocalArticleAdapter(QObject):
         self._request_generation += 1
         return self._request_generation
 
+    def flush_pending_progress(self) -> bool:
+        return self._gateway.flush_pending()  # ADR-684 退出重试
+
     def clear_active(self) -> None:
         """失效当前仍在后台运行的本地长文请求。"""
         self._next_request_generation()

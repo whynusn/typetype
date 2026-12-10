@@ -23,8 +23,12 @@ class LocalArticleGateway:
     def count_chars(self, article_id: str) -> int:
         return self._repository.count_article_chars(article_id)
 
-    def save_current_segment(self, article_id: str, segment_index: int) -> None:
-        self._repository.save_current_segment(article_id, segment_index)
+    def save_current_segment(self, article_id: str, segment_index: int) -> bool:
+        return self._repository.save_current_segment(article_id, segment_index)
+
+    def flush_pending(self) -> bool:
+        flush = getattr(self._repository, "flush_pending", None)
+        return bool(flush()) if callable(flush) else True
 
     def load_current_segment(self, article_id: str) -> int | None:
         return self._repository.load_current_segment(article_id)

@@ -45,6 +45,9 @@ class FileTrainerRepository(TrainerRepository):
     ) -> None:
         self._trainer_dir = Path(trainer_dir).expanduser().resolve()
         self._progress_file = self._trainer_dir / progress_filename
+        # ADR-684：落盘失败暂存（trainer_id -> 段号）。只存本实例
+        # 意图改动，重试时锁内读盘合并，他方进度不被覆盖。
+        self._pending: dict[str, int] = {}
 
     def list_trainers(self) -> list[TrainerCatalogItem]:
         trainers: list[TrainerCatalogItem] = []
@@ -130,18 +133,35 @@ class FileTrainerRepository(TrainerRepository):
             total += len(piece) + 1
         return "\n".join(parts)[:max_chars]
 
-    def save_current_segment(self, trainer_id: str, segment_index: int) -> None:
-        self._trainer_dir.mkdir(parents=True, exist_ok=True)
-        # ADR-679：读-改-写全程持旁路锁，他方进度不被覆盖
-        with sidecar_lock(self._progress_file):
-            progress = self._read_progress()
-            progress[trainer_id] = {"current_segment": segment_index}
-            atomic_write_text(
-                self._progress_file,
-                json.dumps(progress, ensure_ascii=False, indent=2, sort_keys=True),
-            )
+    def save_current_segment(self, trainer_id: str, segment_index: int) -> bool:
+        # ADR-684：先记暂存再落盘，OSError 降级返回 False 不抛穿
+        # 调用方（此前靠 service 吞错、腾出磁盘也补不回）。
+        self._pending[trainer_id] = segment_index
+        return self.flush_pending()
+
+    def flush_pending(self) -> bool:
+        """重试暂存段号落盘（ADR-684）；无暂存视为已落盘。"""
+        if not self._pending:
+            return True
+        try:
+            self._trainer_dir.mkdir(parents=True, exist_ok=True)
+            # ADR-679：读-改-写全程持旁路锁，他方进度不被覆盖
+            with sidecar_lock(self._progress_file):
+                progress = self._read_progress()
+                for trainer_id, segment_index in self._pending.items():
+                    progress[trainer_id] = {"current_segment": segment_index}
+                atomic_write_text(
+                    self._progress_file,
+                    json.dumps(progress, ensure_ascii=False, indent=2, sort_keys=True),
+                )
+        except OSError:
+            return False
+        self._pending = {}
+        return True
 
     def load_current_segment(self, trainer_id: str) -> int | None:
+        if trainer_id in self._pending:  # ADR-684：读含暂存
+            return self._pending[trainer_id]
         trainer_progress = self._read_progress().get(trainer_id)
         if not isinstance(trainer_progress, dict):
             return None

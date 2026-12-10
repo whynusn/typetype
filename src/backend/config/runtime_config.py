@@ -446,6 +446,10 @@ class RuntimeConfig:
     # _save_to_file 三方合并的 baseline（ADR-678）。None 表示
     # 无基线（新建默认配置首次落盘），整份写入。
     _baseline_data: dict | None = field(default=None, repr=False, compare=False)
+    # ADR-684：上次 _save_to_file 是否失败待重试。内存状态本身即
+    # 暂存（baseline/_ui_dirty 失败时不推进，下次保存三方合并
+    # 仍正确），缺的只是退出前 flush 的触发标志。
+    _save_pending: bool = field(default=False, repr=False, compare=False)
 
     @classmethod
     def _needs_v1_migration(cls, data: Any) -> bool:
@@ -1465,7 +1469,7 @@ class RuntimeConfig:
                 self._save_to_file()
                 return
 
-    def _save_to_file(self) -> None:
+    def _save_to_file(self) -> bool:
         """将当前配置持久化到 config.json。
 
         - 有 baseline（加载 / 上次保存快照）时三方合并：只写
@@ -1523,8 +1527,20 @@ class RuntimeConfig:
                 self._config_path = str(target_path)
                 self._baseline_data = copy.deepcopy(new_data)
                 self._ui_dirty = False
+                self._save_pending = False
+                return True
         except Exception as e:
+            # ADR-684：记待落盘，退出前 flush_pending 重试；此前
+            # 只记日志，最后一次改动失败且无下次保存即随进程丢。
+            self._save_pending = True
             log_error(f"[RuntimeConfig] 持久化配置失败：{e}")
+            return False
+
+    def flush_pending(self) -> bool:
+        """重试失败的配置落盘（ADR-684）；无待落盘视为已落盘。"""
+        if not self._save_pending:
+            return True
+        return self._save_to_file()
 
     def reload(self) -> None:
         path = Path(self._config_path) if self._config_path else None
@@ -1550,6 +1566,11 @@ class RuntimeConfig:
             self.weak_practice = updated.weak_practice
             self.ui = updated.ui
             self._baseline_data = copy.deepcopy(self._to_dict())
+            # ADR-684：reload 以磁盘为准，未落盘改动随之放弃，
+            # 待落盘标志与 ui 脏标志一并清（否则 flush 会把
+            # reload 后的状态当待重试再写一遍、ui 强制覆盖他方）。
+            self._save_pending = False
+            self._ui_dirty = False
 
     def update_ui_config(self, **kwargs: Any) -> None:
         """更新 UI 配置字段并持久化。

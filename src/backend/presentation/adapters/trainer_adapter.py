@@ -45,6 +45,9 @@ class TrainerAdapter(QObject):
     def trainer_loading(self) -> bool:
         return self._trainer_loading
 
+    def flush_pending_progress(self) -> bool:
+        return self._gateway.flush_pending()  # ADR-684 退出重试
+
     def clear_active(self) -> None:
         """失效当前仍在后台运行的练单器请求。"""
         self._next_request_generation()

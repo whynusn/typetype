@@ -114,14 +114,13 @@ class TrainerService:
         return self._session
 
     def _save_progress(self) -> None:
+        # ADR-684：仓储内暂存降级（返回 False 不抛），不再吞错
+        # 丢状态；下次保存 / 退出 flush 重试。
         session = self._require_session()
-        try:
-            self._repository.save_current_segment(
-                session.trainer_id,
-                session.index,
-            )
-        except OSError:
-            pass
+        self._repository.save_current_segment(
+            session.trainer_id,
+            session.index,
+        )
 
     def _clamp_index(self, index: int, group_count: int) -> int:
         total = max(1, group_count)

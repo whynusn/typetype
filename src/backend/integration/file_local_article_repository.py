@@ -33,6 +33,8 @@ class FileLocalArticleRepository(LocalArticleRepository):
     ) -> None:
         self._article_dir = Path(article_dir).expanduser().resolve()
         self._progress_file = self._article_dir / progress_filename
+        # ADR-684：落盘失败暂存（article_id -> 段号），同练单器仓储。
+        self._pending: dict[str, int] = {}
         self._bundled_names: set[str] = set()
         if bundled_source_dir is not None:
             src = Path(bundled_source_dir)
@@ -74,18 +76,35 @@ class FileLocalArticleRepository(LocalArticleRepository):
             raise FileNotFoundError(f"unknown article_id: {article_id}")
         return self._count_article_chars(path)
 
-    def save_current_segment(self, article_id: str, segment_index: int) -> None:
-        self._article_dir.mkdir(parents=True, exist_ok=True)
-        # ADR-679：读-改-写全程持旁路锁，他方进度不被覆盖
-        with sidecar_lock(self._progress_file):
-            progress = self._read_progress()
-            progress[article_id] = {"current_segment": segment_index}
-            atomic_write_text(
-                self._progress_file,
-                json.dumps(progress, ensure_ascii=False, indent=2, sort_keys=True),
-            )
+    def save_current_segment(self, article_id: str, segment_index: int) -> bool:
+        # ADR-684：先记暂存再落盘，OSError 降级返回 False 不抛穿
+        # 调用方（此前靠用例吞错、腾出磁盘也补不回）。
+        self._pending[article_id] = segment_index
+        return self.flush_pending()
+
+    def flush_pending(self) -> bool:
+        """重试暂存段号落盘（ADR-684）；无暂存视为已落盘。"""
+        if not self._pending:
+            return True
+        try:
+            self._article_dir.mkdir(parents=True, exist_ok=True)
+            # ADR-679：读-改-写全程持旁路锁，他方进度不被覆盖
+            with sidecar_lock(self._progress_file):
+                progress = self._read_progress()
+                for article_id, segment_index in self._pending.items():
+                    progress[article_id] = {"current_segment": segment_index}
+                atomic_write_text(
+                    self._progress_file,
+                    json.dumps(progress, ensure_ascii=False, indent=2, sort_keys=True),
+                )
+        except OSError:
+            return False
+        self._pending = {}
+        return True
 
     def load_current_segment(self, article_id: str) -> int | None:
+        if article_id in self._pending:  # ADR-684：读含暂存
+            return self._pending[article_id]
         article_progress = self._read_progress().get(article_id)
         if not isinstance(article_progress, dict):
             return None
@@ -207,14 +226,23 @@ class FileLocalArticleRepository(LocalArticleRepository):
         if path is None or not path.exists():
             return False
         path.unlink()
-        with sidecar_lock(self._progress_file):  # ADR-679
-            progress = self._read_progress()
-            if article_id in progress:
-                del progress[article_id]
-                atomic_write_text(
-                    self._progress_file,
-                    json.dumps(progress, ensure_ascii=False, indent=2, sort_keys=True),
-                )
+        # ADR-684：暂存段号随文章删除一并丢弃，flush 不得复活；
+        # 进度清理写失败不抛（文件已删，报错与事实相反），残留
+        # 进度条目无文章对应、后续同 id 文章会覆盖。
+        self._pending.pop(article_id, None)
+        try:
+            with sidecar_lock(self._progress_file):  # ADR-679
+                progress = self._read_progress()
+                if article_id in progress:
+                    del progress[article_id]
+                    atomic_write_text(
+                        self._progress_file,
+                        json.dumps(
+                            progress, ensure_ascii=False, indent=2, sort_keys=True
+                        ),
+                    )
+        except OSError:
+            pass
         return True
 
     # Windows 保留设备名（ADR-676）：标题作文件名主干时拒绝，
@@ -255,20 +283,38 @@ class FileLocalArticleRepository(LocalArticleRepository):
         if new_path.exists() and new_path != path:
             return False
         path.rename(new_path)
-        with sidecar_lock(self._progress_file):  # ADR-679
-            progress = self._read_progress()
-            if article_id in progress:
-                # ADR-676：先 pop 取值再迁移，旧实现先 del 后 get
-                # 使新 id 进度恒为 {}，段落号每次重命名必丢。
-                saved = progress.pop(article_id)
-                new_article_id = self.make_article_id(
-                    new_path.relative_to(self._article_dir)
-                )
-                progress[new_article_id] = saved
-                atomic_write_text(
-                    self._progress_file,
-                    json.dumps(progress, ensure_ascii=False, indent=2, sort_keys=True),
-                )
+        new_article_id = self.make_article_id(new_path.relative_to(self._article_dir))
+        # ADR-684：暂存段号随重命名迁移到新 id；进度迁移写失败
+        # 时把段号记入暂存待 flush（文件已改名，抛错与事实相反、
+        # 且旧 id 进度留在盘上新 id 读不到）。
+        pending_segment = self._pending.pop(article_id, None)
+        try:
+            with sidecar_lock(self._progress_file):  # ADR-679
+                progress = self._read_progress()
+                if article_id in progress:
+                    # ADR-676：先 pop 取值再迁移，旧实现先 del 后 get
+                    # 使新 id 进度恒为 {}，段落号每次重命名必丢。
+                    saved = progress.pop(article_id)
+                    progress[new_article_id] = saved
+                    atomic_write_text(
+                        self._progress_file,
+                        json.dumps(
+                            progress, ensure_ascii=False, indent=2, sort_keys=True
+                        ),
+                    )
+        except OSError:
+            if pending_segment is None:
+                current = self._read_progress().get(article_id)
+                if isinstance(current, dict) and isinstance(
+                    current.get("current_segment"), int
+                ):
+                    pending_segment = current["current_segment"]
+            if pending_segment is not None:
+                self._pending[new_article_id] = pending_segment
+            return True
+        if pending_segment is not None:
+            self._pending[new_article_id] = pending_segment
+            self.flush_pending()
         return True
 
     def _read_progress(self) -> dict[str, Any]:

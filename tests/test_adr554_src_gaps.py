@@ -164,8 +164,9 @@ class _StubTrainerRepository:
         self.calls.append(("load_lexicon", trainer_id, group_size))
         return self.lexicon
 
-    def save_current_segment(self, trainer_id: str, segment_index: int) -> None:
+    def save_current_segment(self, trainer_id: str, segment_index: int) -> bool:
         self.calls.append(("save_current_segment", trainer_id, segment_index))
+        return True  # ADR-684 bool 契约
 
     def load_current_segment(self, trainer_id: str) -> int | None:
         self.calls.append(("load_current_segment", trainer_id))
@@ -189,7 +190,7 @@ def test_trainer_load_lexicon_forwards_args() -> None:
 def test_trainer_save_current_segment_forwards_args() -> None:
     repo = _StubTrainerRepository()
     gateway = TrainerGateway(repo)
-    assert gateway.save_current_segment("t1", 2) is None
+    assert gateway.save_current_segment("t1", 2) is True
     assert repo.calls == [("save_current_segment", "t1", 2)]
 
 

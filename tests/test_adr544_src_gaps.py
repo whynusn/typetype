@@ -65,11 +65,13 @@ class _FakeTrainerRepository:
             group_size=group_size,
         )
 
-    def save_current_segment(self, trainer_id: str, segment_index: int) -> None:
+    def save_current_segment(self, trainer_id: str, segment_index: int) -> bool:
+        # ADR-684：仓储暂存降级返回 False，不再抛 OSError
         if self._raise_on_save:
-            raise OSError("disk full (test)")
+            return False
         self.progress[trainer_id] = segment_index
         self.saved.append((trainer_id, segment_index))
+        return True
 
     def load_current_segment(self, trainer_id: str) -> int | None:
         return self.progress.get(trainer_id)
@@ -103,7 +105,7 @@ def test_shuffle_current_group_with_empty_groups_is_noop() -> None:
     assert segment.total == 1
 
 
-def test_save_progress_swallows_oserror() -> None:
+def test_save_progress_degrades_when_save_fails() -> None:
     service = TrainerService(
         repository=_FakeTrainerRepository(raise_on_save=True),
         randomizer=Random(0),

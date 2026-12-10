@@ -139,7 +139,8 @@ def test_load_segment_returns_content_when_progress_save_fails():
     )
     gateway.count_chars.return_value = 4
     gateway.load_segment_content.return_value = "ab"
-    gateway.save_current_segment.side_effect = OSError("read-only")
+    # ADR-684：仓储暂存降级返回 False，不再抛 OSError
+    gateway.save_current_segment.return_value = False
     usecase = LoadLocalArticleSegmentUseCase(gateway)
 
     result = usecase.load_segment("article-1", segment_index=1, segment_size=2)
