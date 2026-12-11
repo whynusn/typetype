@@ -8,8 +8,9 @@ from pathlib import Path
 
 from ..utils.atomic_write import atomic_copy_file
 from ..utils.file_read import read_text_limited
-from ..utils.file_scan import paths_with_suffixes
+from ..utils.file_scan import paths_with_suffixes, stem_identity_key
 from ..utils.packaging import resource_path
+from ..utils.text_normalize import normalize_text
 
 APP_NAME = "TypeType"
 LINUX_DIR_NAME = "typetype"
@@ -95,17 +96,24 @@ def _seed_dir(source_dir: Path, target_dir: Path, suffixes: set[str]) -> int:
     if not source_dir.exists():
         return 0
     target_dir.mkdir(parents=True, exist_ok=True)
+    # ADR-695：已占身份按主干身份键（大小写/NFC-NFD 变体
+    # 同身份），不向已有变体旁再播一份视觉同名文件。
     taken_stems = {
-        p.stem for p in paths_with_suffixes(target_dir, suffixes) if p.is_file()
+        stem_identity_key(p.stem)
+        for p in paths_with_suffixes(target_dir, suffixes)
+        if p.is_file()
     }
     copied = 0
     for source_file in sorted(
         paths_with_suffixes(source_dir, suffixes), key=lambda p: p.name
     ):
-        if not source_file.is_file() or source_file.stem in taken_stems:
+        if (
+            not source_file.is_file()
+            or stem_identity_key(source_file.stem) in taken_stems
+        ):
             continue
-        atomic_copy_file(source_file, target_dir / source_file.name)
-        taken_stems.add(source_file.stem)
+        atomic_copy_file(source_file, target_dir / normalize_text(source_file.name))
+        taken_stems.add(stem_identity_key(source_file.stem))
         copied += 1
     return copied
 

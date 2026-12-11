@@ -30,14 +30,14 @@ def _repo(user_dir: Path, bundled_dir=None) -> FileFontRepository:
 def test_a1_no_bundled_dir_leaves_bundled_names_empty(tmp_path):
     repo = _repo(tmp_path / "user")
 
-    assert repo._bundled_names == set()
+    assert repo._bundled_keys == set()  # ADR-695：内置判定按主干身份键
     assert repo.list_fonts() == []
 
 
 def test_a2_missing_bundled_dir_leaves_bundled_names_empty(tmp_path):
     repo = _repo(tmp_path / "user", tmp_path / "no-such-bundled")
 
-    assert repo._bundled_names == set()
+    assert repo._bundled_keys == set()  # ADR-695：内置判定按主干身份键
 
 
 def test_a3_bundled_dir_scans_only_font_files(tmp_path):
@@ -52,7 +52,7 @@ def test_a3_bundled_dir_scans_only_font_files(tmp_path):
 
     repo = _repo(tmp_path / "user", bundled)
 
-    assert repo._bundled_names == {"a.ttf", "B.OTF", "d.TTF"}
+    assert repo._bundled_keys == {"a", "b", "d"}  # ADR-695 身份键
 
 
 def test_a4_bundled_dir_as_str_marks_bundled_entries(tmp_path):

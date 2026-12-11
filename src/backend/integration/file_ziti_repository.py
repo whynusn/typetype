@@ -8,7 +8,8 @@ from ..utils.file_read import (
     decode_local_text,
     read_bytes_limited,
 )
-from ..utils.file_scan import dedupe_by_stem, paths_with_suffixes
+from ..utils.file_scan import dedupe_by_stem, paths_with_suffixes, stem_identity_key
+from ..utils.text_normalize import normalize_text
 
 
 class FileZitiRepository(ZitiRepository):
@@ -50,11 +51,17 @@ class FileZitiRepository(ZitiRepository):
         # ADR-686：落盘名规范化为小写 .txt——旧实现保留源名，
         # Scheme.TXT 导入报成功却被 *.txt 扫描漏掉、列表与载入
         # 都找不到；同主干的大小写变体一并清理，覆盖语义唯一。
-        target = self._scheme_dir / f"{source.stem}.txt"
+        # ADR-695：落盘主干规范化 NFC（NFD 源名不再制造
+        # 视觉同名双份），同身份变体（大小写/NFD）一并清理，
+        # 覆盖语义唯一。
+        target = self._scheme_dir / f"{normalize_text(source.stem)}.txt"
         if source != target:
             atomic_write_bytes(target, raw)
         for variant in paths_with_suffixes(self._scheme_dir, {".txt"}):
-            if variant.stem == source.stem and variant != target:
+            if (
+                stem_identity_key(variant.stem) == stem_identity_key(source.stem)
+                and variant != target
+            ):
                 try:
                     variant.unlink()
                 except OSError:
@@ -82,8 +89,10 @@ class FileZitiRepository(ZitiRepository):
         )
 
     def _path_for_scheme(self, name: str) -> Path | None:
+        # ADR-695：按主干身份键查（大小写/NFC-NFD 不敏感）。
+        key = stem_identity_key(name)
         for path in self._scheme_paths():
-            if path.stem == name:
+            if stem_identity_key(path.stem) == key:
                 return path
         return None
 

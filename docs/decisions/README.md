@@ -711,6 +711,7 @@
 | 692 | [自然序收口——名称列表排序归折叠自然序单点](./692-natural-sort-closure.md) | 2026-12-11 | accepted |
 | 693 | [载文不可打字符收口——清洗归 prepare_typing_text 单点](./693-untypeable-text-closure.md) | 2026-12-11 | accepted |
 | 694 | [空格等价收口——计分比对归 typing_chars_match 单点](./694-space-equivalence-closure.md) | 2026-12-11 | accepted |
+| 695 | [主干身份收口——大小写/NFC-NFD 变体归 stem_identity_key 单点](./695-stem-identity-closure.md) | 2026-12-11 | accepted |
 
 ---
 

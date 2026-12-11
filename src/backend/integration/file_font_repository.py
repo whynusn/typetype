@@ -4,7 +4,7 @@ from ..models.dto.font_entry import FontEntry
 from ..ports.font_repository import FontRepository
 from ..utils.atomic_write import atomic_write_bytes
 from ..utils.file_read import read_bytes_limited
-from ..utils.file_scan import dedupe_by_stem, paths_with_suffixes
+from ..utils.file_scan import dedupe_by_stem, paths_with_suffixes, stem_identity_key
 from ..utils.logger import log_info
 
 
@@ -32,11 +32,13 @@ class FileFontRepository(FontRepository):
         bundled_dir: str | Path | None = None,
     ) -> None:
         self._user_dir = Path(user_dir).expanduser().resolve()
-        self._bundled_names: set[str] = set()
+        # ADR-695：内置判定按主干身份键——手工拷回的大小写/
+        # NFD 变体仍是那份内置字体，不因改名变可删的自有字体。
+        self._bundled_keys: set[str] = set()
         if bundled_dir:
             bd = Path(bundled_dir).expanduser().resolve()
-            self._bundled_names = {
-                p.name
+            self._bundled_keys = {
+                stem_identity_key(p.stem)
                 for p in paths_with_suffixes(bd, self._FONT_EXTENSIONS)
                 if p.is_file()
             }
@@ -45,8 +47,11 @@ class FileFontRepository(FontRepository):
         return self._scan_dir(self._user_dir)
 
     def get_font_path(self, name: str) -> str | None:
+        # ADR-695：按主干身份键查——配置里存的名字与盘上
+        # 文件只差大小写/NFC-NFD 时仍找得到。
+        key = stem_identity_key(name)
         for entry in self._scan_dir(self._user_dir):
-            if entry.name == name:
+            if stem_identity_key(entry.name) == key:
                 return entry.file_path
         return None
 
@@ -62,7 +67,7 @@ class FileFontRepository(FontRepository):
         # ADR-686：字体身份键是主干名，A.otf 与既有 A.ttf 是同一
         # 身份——只查同名文件会放行双份同名条目，删一个另一个复活。
         if dest.exists() or any(
-            p.stem == src.stem
+            stem_identity_key(p.stem) == stem_identity_key(src.stem)
             for p in paths_with_suffixes(self._user_dir, self._FONT_EXTENSIONS)
             if p.is_file()
         ):
@@ -90,7 +95,7 @@ class FileFontRepository(FontRepository):
         paths = [
             p
             for p in paths_with_suffixes(self._user_dir, self._FONT_EXTENSIONS)
-            if p.stem == name and p.is_file()
+            if stem_identity_key(p.stem) == stem_identity_key(name) and p.is_file()
         ]
         deleted = 0
         for path in paths:
@@ -121,7 +126,7 @@ class FileFontRepository(FontRepository):
                 name=path.stem,
                 file_path=str(path),
                 file_name=path.name,
-                is_bundled=path.name in self._bundled_names,
+                is_bundled=stem_identity_key(path.stem) in self._bundled_keys,
             )
             for path in paths
         ]

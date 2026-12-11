@@ -15,7 +15,7 @@ from ..utils.file_read import (
     read_bytes_limited,
     read_text_limited,
 )
-from ..utils.file_scan import dedupe_by_stem, paths_with_suffixes
+from ..utils.file_scan import dedupe_by_stem, paths_with_suffixes, stem_identity_key
 from ..utils.quarantine import quarantine_corrupt_file
 from ..utils.safe_json import bounded_json_loads
 from ..utils.text_normalize import natural_sort_key
@@ -186,8 +186,11 @@ class FileTrainerRepository(TrainerRepository):
         return sorted(paths, key=lambda path: natural_sort_key(path.name))
 
     def _path_for_trainer(self, trainer_id: str) -> Path | None:
+        # ADR-695：按主干身份键查（大小写/NFC-NFD 不敏感），
+        # 文件改个大小写后旧 trainer_id 仍载得进来。
+        key = stem_identity_key(trainer_id)
         for path in self._trainer_paths():
-            if path.stem == trainer_id:
+            if stem_identity_key(path.stem) == key:
                 return path
         return None
 

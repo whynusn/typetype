@@ -17,10 +17,10 @@ from ..utils.file_read import (
     read_text_limited,
     sniff_bom_encoding,
 )
-from ..utils.file_scan import paths_with_suffixes
+from ..utils.file_scan import paths_with_suffixes, stem_identity_key
 from ..utils.quarantine import quarantine_corrupt_file
 from ..utils.safe_json import bounded_json_loads
-from ..utils.text_normalize import natural_sort_key
+from ..utils.text_normalize import natural_sort_key, normalize_text
 
 
 class FileLocalArticleRepository(LocalArticleRepository):
@@ -289,6 +289,12 @@ class FileLocalArticleRepository(LocalArticleRepository):
         path = self._path_for_article_id(article_id)
         if path is None or not path.exists():
             return False
+        # ADR-695：标题落盘规范化 NFC；同目录已有同身份
+        # （大小写/NFC-NFD 变体）文章时拒绝——旧口径只查
+        # 精确路径，Other 改名 book 与既有 Book.txt 在
+        # Linux 上双份共存、同步到 Windows/macOS 互相覆盖。
+        # 只改自己大小写/NFC 形态（同身份且就是自己）放行。
+        new_title = normalize_text(new_title)
         if not self._is_safe_title(new_title, path.suffix):
             return False
         new_path = path.parent / f"{new_title}{path.suffix}"
@@ -296,6 +302,10 @@ class FileLocalArticleRepository(LocalArticleRepository):
             return False
         if new_path.exists() and new_path != path:
             return False
+        new_key = stem_identity_key(new_title)
+        for sibling in paths_with_suffixes(path.parent, {".txt"}):
+            if sibling != path and stem_identity_key(sibling.stem) == new_key:
+                return False
         path.rename(new_path)
         new_article_id = self.make_article_id(new_path.relative_to(self._article_dir))
         # ADR-684：暂存段号随重命名迁移到新 id；进度迁移写失败
