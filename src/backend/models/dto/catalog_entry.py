@@ -16,6 +16,8 @@ import math
 from dataclasses import dataclass, field
 from typing import Any
 
+from ...utils.text_normalize import matches_search
+
 ON_DEMAND_SOURCE_TYPES = frozenset({"ott-rule", "ott-script", "ott-bridge"})
 
 
@@ -106,11 +108,14 @@ class CatalogEntry:
         )
 
     def matches(self, needle: str) -> bool:
-        """搜索命中：标题 / 源名 / 分类 / 标签 / 预览（needle 已小写）。"""
-        if not needle:
-            return True
+        """搜索命中：标题 / 源名 / 分类 / 标签 / 预览。
+
+        ADR-691：走 ``matches_search`` 折叠单点（NFKC + casefold
+        + 多词 AND），全角查询、NFD 标题、词序调换都命中；
+        needle 传原文或已折叠形结果一致（折叠幂等）。
+        """
         haystack = " ".join(
             (self.title, self.source_label, self.category, " ".join(self.tags))
             + (self.preview,)
-        ).lower()
-        return needle in haystack
+        )
+        return matches_search(haystack, needle)

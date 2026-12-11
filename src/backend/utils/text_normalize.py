@@ -1,4 +1,4 @@
-"""打字文本 Unicode 规范化与字素簇段界单点（ADR-657/659/662/689）。
+"""打字文本 Unicode 规范化、搜索折叠与字素簇段界单点（ADR-657/659/662/689/691）。
 
 同一视觉文本有多种码点表示：``é`` 可为单码点 U+00E9（NFC），
 也可为 ``e`` + 组合重音符 U+0301（NFD）；韩文音节同理可拆成
@@ -87,6 +87,43 @@ def normalize_text(text: str) -> str:
     if unicodedata.is_normalized("NFC", text):
         return text
     return unicodedata.normalize("NFC", text)
+
+
+_SEARCH_INVISIBLE_SPACE = re.compile("[\u200b\ufeff]")
+
+
+def fold_for_search(text: str) -> str:
+    """搜索折叠单点（ADR-691）：NFKC + casefold，只用于查找匹配。
+
+    与 ``normalize_text`` 的口径刻意不同：打字目标只做 NFC，
+    NFKC 折叠全角/兼容字符等于偷换题目；搜索则相反——用户用
+    中文输入法打出的全角 ``ＴＡＮＧ``、从网页粘来的零宽空格、
+    macOS 侧 NFD 标题，都应与半角/NFC 形态互相命中。casefold
+    而非 lower：``ß`` 与 ``ss``、词尾 ``ς`` 与 ``σ`` 同查。
+    零宽空格/BOM 视作词界空格（粘贴文本常见，两侧同口径）。
+    QML 侧同口径单点为 ``helpers/SearchText.js``，改一处须
+    同步另一处（收口测试以样本表锁死双实现一致）。
+    """
+    folded = unicodedata.normalize("NFKC", replace_lone_surrogates(text))
+    return _SEARCH_INVISIBLE_SPACE.sub(" ", folded).casefold()
+
+
+def search_tokens(query: str) -> list[str]:
+    """查询切词：折叠后按任意空白（半角/全角/NBSP 等）切分。
+
+    多词为 AND 语义（见 ``matches_search``）：``李白 唐诗``
+    与 ``唐诗 李白`` 同查，词可落在标题/源名/标签等不同字段。
+    """
+    return fold_for_search(query).split()
+
+
+def matches_search(haystack: str, query: str) -> bool:
+    """每词都是折叠后 haystack 的子串才命中；空查询恒命中。"""
+    tokens = search_tokens(query)
+    if not tokens:
+        return True
+    folded = fold_for_search(haystack)
+    return all(token in folded for token in tokens)
 
 
 def _is_extend(ch: str) -> bool:

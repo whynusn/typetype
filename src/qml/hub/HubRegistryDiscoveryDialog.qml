@@ -30,6 +30,7 @@ import QtQuick 2.15
 import QtQuick.Controls 2.15 as QQC
 import QtQuick.Layouts 1.15
 import RinUI
+import "../helpers/SearchText.js" as SearchText
 
 Dialog {
     id: root
@@ -164,13 +165,13 @@ Dialog {
     }
 
     function _matchesSearch(hub) {
-        var q = (root._searchText || "").trim().toLowerCase()
-        if (!q) return true
+        // ADR-691：搜索折叠单点（NFKC + casefold + 多词 AND），
+        // 全角输入/NFD 名称/词序调换都命中，与后端同口径。
         var hay = [(hub.name || ""), (hub.repo_id || ""), (hub.description || ""),
                    (hub.maintainer || ""), (hub.tags || []).join(" "),
                    (hub.endorsed_by || []).join(" ")]
-            .join(" ").toLowerCase()
-        return hay.indexOf(q) !== -1
+            .join(" ")
+        return SearchText.matchesSearch(hay, root._searchText || "")
     }
 
     // 展示层排序：字符串比较用码点序（不依赖 localeCompare 的引擎

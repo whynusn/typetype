@@ -707,6 +707,7 @@
 | 688 | [本地文本编码口径收口](./688-local-text-encoding-closure.md) | 2026-12-11 | accepted |
 | 689 | [乱序面字素簇收口——三处漏口归单点](./689-shuffle-cluster-closure.md) | 2026-12-11 | accepted |
 | 690 | [QML 码元切字收口——用户文本取字/截断/计数归码点单点](./690-qml-codepoint-closure.md) | 2026-12-11 | accepted |
+| 691 | [搜索折叠收口——全角/NFD/多词查询归折叠单点](./691-search-fold-closure.md) | 2026-12-11 | accepted |
 
 ---
 

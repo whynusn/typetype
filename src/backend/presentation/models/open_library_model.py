@@ -32,6 +32,7 @@ from PySide6.QtCore import (
 )
 
 from ...models.dto.catalog_entry import CatalogEntry
+from ...utils.text_normalize import search_tokens
 
 KIND_HEADER = "header"
 KIND_ENTRY = "entry"
@@ -211,7 +212,9 @@ class OpenLibraryListModel(QAbstractListModel):
 
     @Slot(str)
     def setSearch(self, text: str) -> None:  # noqa: N802
-        text = (text or "").strip().lower()
+        # ADR-691：存折叠后的规范形（全角/大小写/多余空白同查
+        # 同值，早退不重建）；matches 侧折叠幂等，结果不变。
+        text = " ".join(search_tokens(text or ""))
         if text == self._search:
             return
         self._search = text

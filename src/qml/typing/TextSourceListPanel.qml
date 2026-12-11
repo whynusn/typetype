@@ -3,6 +3,7 @@ import QtQuick.Controls 2.15 as QQC
 import QtQuick.Layouts 1.15
 import QtQuick.Window 2.15
 import RinUI
+import "../helpers/SearchText.js" as SearchText
 
 /**
  * 通用文本/文章/词库列表面板。
@@ -57,8 +58,10 @@ Frame {
 
     // ---- 内部 ----
     function _matches(item, text) {
+        // ADR-691：搜索折叠单点（NFKC + casefold + 多词 AND），
+        // 全角输入/NFD 标题/词序调换都命中，与后端同口径。
         var haystack = (item.title || "") + " " + (item.subtitle || "")
-        return haystack.toLowerCase().indexOf(text.toLowerCase()) !== -1
+        return SearchText.matchesSearch(haystack, text)
     }
 
     function rebuild() {
