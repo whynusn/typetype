@@ -39,6 +39,25 @@ from .app_paths import (
 from ..models.dto.score_dto import SCORE_TEXT_OPTIONAL_KEYS
 from .text_source_config import TextSourceConfig, TextSourceEntry
 
+# ADR-708：配置读回值域封顶（防毒化口径，非业务配额）。config.json
+# 可被手改/同步工具/旧版本写坏：十万字 URL、10**30 的 TTL 与
+# 上限、五千条镜像此前全部原样入内存并写回驻留。封顶取合法
+# 量级数十倍以上，正常配置逐字不变。
+_MAX_URL_CHARS = 4096
+_MAX_LABEL_CHARS = 512
+_MAX_TTL_SECONDS = 31_536_000  # 一年
+_MAX_LIST_ITEMS = 1000
+
+
+def _bounded_str(value: Any, limit: int) -> str:
+    """只认 str 并截断到 limit；非 str 回空串。"""
+    return value[:limit] if isinstance(value, str) else ""
+
+
+def _capped_int(value: Any, low: int, high: int, default: int) -> int:
+    """finite_int 后钳到 [low, high]（clamp_finite_int 同口径）。"""
+    return clamp_finite_int(value, low, high, default)
+
 
 @dataclass
 class WenlaiConfig:
@@ -69,10 +88,17 @@ class WenlaiConfig:
             self.username = ""
         if not isinstance(self.display_name, str):
             self.display_name = ""
-        self.base_url = self.base_url.rstrip("/")
-        self.length = max(finite_int(self.length, 0), 0)
-        self.difficulty_level = max(finite_int(self.difficulty_level, 0), 0)
-        self.user_id = finite_int(self.user_id, 0)
+        self.base_url = _bounded_str(self.base_url, _MAX_URL_CHARS).rstrip("/")
+        if not self.base_url:
+            self.base_url = "https://qingfawen.fcxxz.com"
+        self.category = _bounded_str(self.category, _MAX_LABEL_CHARS)
+        self.username = _bounded_str(self.username, _MAX_LABEL_CHARS)
+        self.display_name = _bounded_str(self.display_name, _MAX_LABEL_CHARS)
+        if not isinstance(self.strict_length, bool):
+            self.strict_length = False
+        self.length = _capped_int(self.length, 0, 1_000_000, 0)
+        self.difficulty_level = _capped_int(self.difficulty_level, 0, 1000, 0)
+        self.user_id = _capped_int(self.user_id, -(10**15), 10**15, 0)
         if self.segment_mode not in {"manual", "auto"}:
             self.segment_mode = "manual"
 
@@ -110,10 +136,18 @@ class AiConfig:
     max_chars: int = 300
 
     def __post_init__(self) -> None:
-        if self.provider not in self.PROVIDER_DEFAULTS:
+        # ADR-708：枚举先认 str，容器直构不再 unhashable 崩；
+        # base_url/model 非 str 回空串后由 provider 缺省填充。
+        if not isinstance(self.provider, str) or (
+            self.provider not in self.PROVIDER_DEFAULTS
+        ):
             self.provider = "deepseek"
-        if self.api_format not in self.API_FORMATS:
+        if not isinstance(self.api_format, str) or (
+            self.api_format not in self.API_FORMATS
+        ):
             self.api_format = "openai_chat"
+        self.base_url = _bounded_str(self.base_url, _MAX_URL_CHARS)
+        self.model = _bounded_str(self.model, _MAX_LABEL_CHARS)
         self._resolve_defaults()
 
     def _resolve_defaults(self) -> None:
@@ -124,11 +158,8 @@ class AiConfig:
             if not self.model:
                 self.model = defaults[1]
         self.timeout = finite_float(self.timeout, 30.0)
-        if self.timeout < 5:
-            self.timeout = 5.0
-        self.max_chars = finite_int(self.max_chars, 300)
-        if self.max_chars < 50:
-            self.max_chars = 50
+        self.timeout = min(max(self.timeout, 5.0), 600.0)
+        self.max_chars = _capped_int(self.max_chars, 50, 100_000, 300)
 
 
 def _default_scripts_enabled() -> bool:
@@ -160,21 +191,30 @@ class OttConfig:
         self.cache_ttl_seconds = finite_int(self.cache_ttl_seconds, 3600)
         if self.cache_ttl_seconds < 0:
             self.cache_ttl_seconds = 3600
+        self.cache_ttl_seconds = min(self.cache_ttl_seconds, _MAX_TTL_SECONDS)
         self.max_content_bytes = finite_int(self.max_content_bytes, 1_048_576)
         if self.max_content_bytes < 0:
             self.max_content_bytes = 1_048_576
+        # 上限本身被毒化成 10**30 时内容封顶形同虚设，封到 64MiB。
+        self.max_content_bytes = min(self.max_content_bytes, 64 * 1024 * 1024)
         if not isinstance(self.scripts_enabled, bool):
             self.scripts_enabled = _default_scripts_enabled()
         self.route_mirrors = [
-            str(m)
+            m
             for m in self.route_mirrors
-            if isinstance(m, str) and m and m.startswith(("http://", "https://"))
-        ]
+            if isinstance(m, str)
+            and m
+            and len(m) <= _MAX_URL_CHARS
+            and m.startswith(("http://", "https://"))
+        ][:100]
         if (
             not isinstance(self.route_probe_ttl_seconds, int)
             or self.route_probe_ttl_seconds < 1
         ):
             self.route_probe_ttl_seconds = 300
+        self.route_probe_ttl_seconds = min(
+            self.route_probe_ttl_seconds, _MAX_TTL_SECONDS
+        )
 
 
 @dataclass
@@ -201,15 +241,21 @@ class UpdateConfig:
             self.auto_check = True
         if (
             not isinstance(self.check_interval_hours, int)
+            or isinstance(self.check_interval_hours, bool)
             or self.check_interval_hours <= 0
         ):
             self.check_interval_hours = 24
+        self.check_interval_hours = min(self.check_interval_hours, 24 * 366)
         if not isinstance(self.channel, str) or self.channel not in {"stable", "beta"}:
             self.channel = "stable"
         if not isinstance(self.mirrors, list):
             self.mirrors = []
         else:
-            self.mirrors = [m for m in self.mirrors if isinstance(m, str) and m]
+            self.mirrors = [
+                m
+                for m in self.mirrors
+                if isinstance(m, str) and m and len(m) <= _MAX_URL_CHARS
+            ][:100]
 
 
 @dataclass
@@ -237,28 +283,34 @@ class SourceRepoEntry:
     ipfs_cid: str = ""
 
     def __post_init__(self) -> None:
-        if not isinstance(self.url, str) or not self.url.strip():
+        if (
+            not isinstance(self.url, str)
+            or not self.url.strip()
+            or len(self.url) > _MAX_URL_CHARS
+        ):
             self.url = ""
         else:
             self.url = self.url.strip().rstrip("/")
         if not isinstance(self.enabled, bool):
             self.enabled = True
         # 合法状态集以 ott_sdk.trust 为单一事实源（Phase 3b-part2）。
-        if self.trust_state not in TRUST_STATES:
+        if not isinstance(self.trust_state, str) or (
+            self.trust_state not in TRUST_STATES
+        ):
             self.trust_state = "unverified"
-        if not isinstance(self.pinned_pubkey, str):
-            self.pinned_pubkey = ""
+        # 截断而非清空：超长公钥/快照哈希截断后校验必然失败
+        # （fail-closed），清空反而降级为未验证放行。
+        self.pinned_pubkey = _bounded_str(self.pinned_pubkey, _MAX_URL_CHARS)
         if (
             not isinstance(self.refresh_ttl_seconds, int)
+            or isinstance(self.refresh_ttl_seconds, bool)
             or self.refresh_ttl_seconds <= 0
         ):
             self.refresh_ttl_seconds = 86400
-        if not isinstance(self.etag, str):
-            self.etag = ""
-        if not isinstance(self.added_at, str):
-            self.added_at = ""
-        if not isinstance(self.last_snapshot_hash, str):
-            self.last_snapshot_hash = ""
+        self.refresh_ttl_seconds = min(self.refresh_ttl_seconds, _MAX_TTL_SECONDS)
+        self.etag = _bounded_str(self.etag, 1024)
+        self.added_at = _bounded_str(self.added_at, 128)
+        self.last_snapshot_hash = _bounded_str(self.last_snapshot_hash, 256)
         # ADR-464：非法 CID 一律落空串 = 未声明（防御口径，与 manifest
         # 归一化一致；注册表解析是严格口径，非法直接拒整份索引）。
         if not isinstance(self.ipfs_cid, str) or not is_valid_ipfs_cid(self.ipfs_cid):
@@ -280,6 +332,9 @@ class SourceReposConfig:
     def __post_init__(self) -> None:
         if not isinstance(self.repos, list):
             self.repos = []
+        self.repos = [r for r in self.repos if isinstance(r, SourceRepoEntry)][
+            :_MAX_LIST_ITEMS
+        ]
 
     @property
     def enabled_repos(self) -> list[SourceRepoEntry]:
@@ -298,6 +353,30 @@ class SourceRefreshOverridesConfig:
     def __post_init__(self) -> None:
         if not isinstance(self.overrides, dict):
             self.overrides = {}
+            return
+        cleaned: dict[str, dict] = {}
+        for authority, ov in self.overrides.items():
+            if len(cleaned) >= _MAX_LIST_ITEMS:
+                break
+            if (
+                not isinstance(authority, str)
+                or not authority
+                or len(authority) > _MAX_URL_CHARS
+                or not isinstance(ov, dict)
+            ):
+                continue
+            mode = ov.get("mode")
+            if mode not in ("static", "interval", "on_demand"):
+                continue
+            interval = ov.get("interval_seconds", 0)
+            if not isinstance(interval, int) or isinstance(interval, bool):
+                continue
+            interval = min(max(interval, 0), _MAX_TTL_SECONDS)
+            cleaned[authority] = {
+                "mode": mode,
+                **({"interval_seconds": interval} if interval > 0 else {}),
+            }
+        self.overrides = cleaned
 
     def __eq__(self, other: object) -> bool:
         """与空 dict 可比（`cfg.source_refresh_overrides == {}` 在空覆盖时成立）。"""
@@ -319,9 +398,11 @@ class TextSessionConfig:
         self.small_file_threshold = finite_int(self.small_file_threshold, 100_000)
         if self.small_file_threshold < 0:
             self.small_file_threshold = 100_000
+        self.small_file_threshold = min(self.small_file_threshold, 10**10)
         self.full_shuffle_threshold = finite_int(self.full_shuffle_threshold, 1_000_000)
         if self.full_shuffle_threshold < 0:
             self.full_shuffle_threshold = 1_000_000
+        self.full_shuffle_threshold = min(self.full_shuffle_threshold, 10**10)
 
 
 @dataclass
@@ -382,7 +463,7 @@ class WeakPracticeConfig:
     5–100；__post_init__ 钳制到范围内，越界旧配置读回时不抛错、
     不静默回默认值，而是贴到最近边界。种子 seed：-1 表示每次随机
     （后端 Random(None)），>= 0 表示固定种子（同一种子同字集恒得
-    同一材料）；任何负值读回时统一归一为 -1，上限不钳制（Random
+    同一材料）；任何负值读回时统一归一为 -1，上限钳到 int64（ADR-708；Random
     接受任意非负整数，QML 面板只开放 0–999999 的常用范围）。
     加权遍数 weighted_repetitions（Phase 5-part9，见 ADR-128）：
     False 为每字等遍数（默认），True 为按错误率加权遍数；非法类型
@@ -404,6 +485,7 @@ class WeakPracticeConfig:
         self.seed = finite_int(self.seed, -1)
         if self.seed < 0:
             self.seed = -1
+        self.seed = min(self.seed, 2**63 - 1)
 
 
 @dataclass
@@ -511,6 +593,15 @@ class RuntimeConfig:
                 # baseline 取规范化 _to_dict：未知字段不在其中，
                 # 保存时从磁盘保留，不会被误判为本实例删键（ADR-678）
                 config._baseline_data = copy.deepcopy(config._to_dict())
+                # ADR-708：清洗改掉的毒化值要写回自愈——baseline
+                # 记磁盘原值，合并才把清洗结果当本实例改动落盘，
+                # 而非当外部改动保留毒化值。
+                if "default_text_source_key" in data and not isinstance(
+                    data.get("default_text_source_key"), str
+                ):
+                    config._baseline_data["default_text_source_key"] = copy.deepcopy(
+                        data.get("default_text_source_key")
+                    )
                 seeded_text_sources = config._ensure_builtin_default_text_sources()
                 default_changed = config._ensure_valid_text_source_default()
                 if had_repos and not config.source_repos.repos:
@@ -530,6 +621,12 @@ class RuntimeConfig:
             config = cls._from_dict(data)
             config._config_path = config_path
             config._baseline_data = copy.deepcopy(config._to_dict())
+            if "default_text_source_key" in data and not isinstance(
+                data.get("default_text_source_key"), str
+            ):
+                config._baseline_data["default_text_source_key"] = copy.deepcopy(
+                    data.get("default_text_source_key")
+                )
             # 占位订阅清理：每次加载都执行（不依赖 v1→v2 schema 迁移）。
             # 干净 v2 配置残留的 example.org 占位同样需要清理（2026-08-13 实测：
             # 配置被旧版 _save_to_file 合并未知字段污染后，仅凭 schema_version
@@ -550,7 +647,12 @@ class RuntimeConfig:
                 # 外层 dict 非空但所有条目均非法时，不能静默进入无来源空白页。
                 seeded_text_sources = config._ensure_builtin_default_text_sources()
             default_changed = config._ensure_valid_text_source_default()
-            if seeded_text_sources or default_changed:
+            # ADR-708：default_key 毒化被清洗时即使无其他变更也
+            # 落盘自愈，不让毒化值在文件里驻留。
+            poison_cleaned = "default_text_source_key" in data and not isinstance(
+                data.get("default_text_source_key"), str
+            )
+            if seeded_text_sources or default_changed or poison_cleaned:
                 config._save_to_file()
             return config
 
@@ -907,18 +1009,30 @@ class RuntimeConfig:
         default_key = ""
 
         for key, source_data in sources_data.items():
-            if not isinstance(source_data, dict):
+            if len(sources) >= _MAX_LIST_ITEMS:
+                break
+            if (
+                not isinstance(key, str)
+                or not key
+                or len(key) > _MAX_LABEL_CHARS
+                or not isinstance(source_data, dict)
+            ):
                 continue
+            label = source_data.get("label", key)
             sources[key] = TextSourceEntry.from_dict(
                 key=key,
-                label=source_data.get("label", key),
+                label=label if isinstance(label, str) and label else key,
                 data=source_data,
             )
             if not default_key:
                 default_key = key
 
+        raw_default_key = data.get("default_text_source_key", default_key)
         text_source_config = TextSourceConfig(
-            default_key=data.get("default_text_source_key", default_key),
+            default_key=raw_default_key
+            if isinstance(raw_default_key, str)
+            and len(raw_default_key) <= _MAX_LABEL_CHARS
+            else default_key,
             sources=sources,
         )
         wenlai_data = data.get("wenlai", {})
@@ -934,7 +1048,7 @@ class RuntimeConfig:
             difficulty_level=cls._safe_int(wenlai_data.get("difficulty_level"), 0),
             category=cls._safe_str(wenlai_data.get("category"), ""),
             segment_mode=cls._safe_str(wenlai_data.get("segment_mode"), "manual"),
-            strict_length=bool(wenlai_data.get("strict_length", False)),
+            strict_length=cls._safe_bool(wenlai_data.get("strict_length"), False),
             username=cls._safe_str(wenlai_data.get("username"), ""),
             display_name=cls._safe_str(wenlai_data.get("display_name"), ""),
             user_id=cls._safe_int(wenlai_data.get("user_id"), 0),
@@ -1066,13 +1180,15 @@ class RuntimeConfig:
 
         raw_blocked = data.get("blocked_content_hashes")
         blocked_content_hashes = (
-            [h for h in raw_blocked if isinstance(h, str) and h]
+            [h for h in raw_blocked if isinstance(h, str) and h and len(h) <= 256][
+                :10_000
+            ]
             if isinstance(raw_blocked, list)
             else []
         )
         return cls(
-            typing_history_max_records=cls._safe_int(
-                data.get("typing_history_max_records"), 2000
+            typing_history_max_records=clamp_finite_int(
+                data.get("typing_history_max_records"), 100, 100_000, 2000
             ),
             blocked_content_hashes=blocked_content_hashes,
             text_source_config=text_source_config,

@@ -724,6 +724,7 @@
 | 705 | [注册表索引与条目归一远端形状收口——unhashable 崩点与有界清洗](./705-registry-normalize-shape-closure.md) | 2026-12-12 | accepted |
 | 706 | [条目详情与分段远端形状收口——error 信封不再冒充详情](./706-detail-segment-shape-closure.md) | 2026-12-12 | accepted |
 | 707 | [脚本/桥接/规则条目生产者形状收口——容器不再 str() 垃圾化成正文与身份](./707-producer-entry-shape-closure.md) | 2026-12-12 | accepted |
+| 708 | [runtime_config 读回值域收口——配置毒化不再反转开关与解除封顶](./708-runtime-config-shape-closure.md) | 2026-12-12 | accepted |
 
 ---
 
