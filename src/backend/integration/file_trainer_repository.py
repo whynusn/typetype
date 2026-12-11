@@ -1,23 +1,22 @@
 import json
 import re
 from pathlib import Path
-from typing import Any
 
 from ..models.dto.trainer import TrainerCatalogItem, TrainerLexicon
 from ..ports.trainer_repository import TrainerRepository
 from ..utils.atomic_write import atomic_write_text
 from ..utils.file_lock import sidecar_lock
 from ..utils.file_read import (
-    MAX_LOCAL_JSON_BYTES,
     MAX_LOCAL_TEXT_BYTES,
-    FileTooLargeError,
     decode_local_text,
     read_bytes_limited,
-    read_text_limited,
 )
 from ..utils.file_scan import dedupe_by_stem, paths_with_suffixes, stem_identity_key
-from ..utils.quarantine import quarantine_corrupt_file
-from ..utils.safe_json import bounded_json_loads
+from ..utils.segment_progress import (
+    MAX_PROGRESS_ID_CHARS,
+    clean_segment_index,
+    read_segment_progress,
+)
 from ..utils.text_normalize import natural_sort_key
 
 # ADR-677：词库物化条目上限。32 MiB 字节上限（ADR-664）挡不住
@@ -138,7 +137,11 @@ class FileTrainerRepository(TrainerRepository):
     def save_current_segment(self, trainer_id: str, segment_index: int) -> bool:
         # ADR-684：先记暂存再落盘，OSError 降级返回 False 不抛穿
         # 调用方（此前靠 service 吞错、腾出磁盘也补不回）。
-        self._pending[trainer_id] = segment_index
+        # ADR-709：写入侧与读回同口径清洗，非法段号/超长 id
+        # 不进暂存（消费端本就钳制，毒化值不落盘驻留）。
+        cleaned = clean_segment_index(segment_index)
+        if cleaned is not None and len(trainer_id) <= MAX_PROGRESS_ID_CHARS:
+            self._pending[trainer_id] = cleaned
         return self.flush_pending()
 
     def flush_pending(self) -> bool:
@@ -165,12 +168,9 @@ class FileTrainerRepository(TrainerRepository):
         if trainer_id in self._pending:  # ADR-684：读含暂存
             return self._pending[trainer_id]
         trainer_progress = self._read_progress().get(trainer_id)
-        if not isinstance(trainer_progress, dict):
+        if trainer_progress is None:
             return None
-        segment_index = trainer_progress.get("current_segment")
-        if isinstance(segment_index, int):
-            return segment_index
-        return None
+        return trainer_progress["current_segment"]
 
     def _trainer_paths(self) -> list[Path]:
         # ADR-686：大小写不敏感扫描（.TXT 词库不再隐形）+
@@ -247,22 +247,10 @@ class FileTrainerRepository(TrainerRepository):
         ]
         return tuple(groups), "fixed"
 
-    def _read_progress(self) -> dict[str, Any]:
-        if not self._progress_file.exists():
-            return {}
-        try:
-            data = bounded_json_loads(
-                read_text_limited(self._progress_file, MAX_LOCAL_JSON_BYTES)
-            )
-        except (json.JSONDecodeError, FileTooLargeError, UnicodeDecodeError):
-            quarantine_corrupt_file(self._progress_file)  # ADR-673
-            return {}
-        except OSError:
-            return {}
-        if isinstance(data, dict):
-            return data
-        quarantine_corrupt_file(self._progress_file)
-        return {}
+    def _read_progress(self) -> dict[str, dict[str, int]]:
+        # ADR-709：读回清洗归单点（只留合法条目，未知字段/
+        # 幽灵条目/超长键不再随 flush 写回驻留）。
+        return read_segment_progress(self._progress_file)
 
     def _display_name(self, stem: str) -> str:
         return re.sub(r"^\d+\.\s*", "", stem)
