@@ -19,6 +19,11 @@ from typing import Any
 
 from ...ports.slice_progress_store import SliceProgressStore
 from ...utils.logger import log_info, log_warning
+from ...utils.slice_snapshot import (
+    sanitize_advance_mode,
+    sanitize_progress_entry,
+    sanitize_shuffle_seed,
+)
 
 
 def compute_progress_key(key_type: str, identifier: str) -> str:
@@ -88,9 +93,11 @@ class SliceProgressUseCase:
             "slice_pass_counts": snapshot["slice_pass_counts"],
             "slice_stats": snapshot["slice_stats"],
             "metrics": snapshot["metrics"],
-            "advance_mode": advance_mode,
+            # ADR-699：落盘前信封字段同口径净化，毒化 pending
+            # 参数（advance_mode/shuffle_seed）不写回文件驻留
+            "advance_mode": sanitize_advance_mode(advance_mode) or "sequential",
             "slice_metrics": snapshot["slice_metrics"],
-            "shuffle_seed": shuffle_seed,
+            "shuffle_seed": sanitize_shuffle_seed(shuffle_seed),
         }
         log_info(f"[SliceProgressUseCase] saving key={key[:40]}... title={title}")
         return self._saved(self._store.save_progress(key, title, progress))
@@ -129,8 +136,12 @@ class SliceProgressUseCase:
         """
         data = self._store.load()
         hash_key = hashlib.sha256(progress_key.encode("utf-8")).hexdigest()
-        entry = data.get(hash_key)
-        if isinstance(entry, dict):
+        # ADR-699：条目出存储即经信封清洗，消费者（bridge
+        # 信息/设置/恢复/seed 复现）不再各自防毒化字段；
+        # 标题扫描同样先清洗，text_title/last_accessed 非
+        # 字符串不再在 startswith/比较处抛错。
+        entry = sanitize_progress_entry(data.get(hash_key))
+        if entry is not None:
             log_info(
                 f"[SliceProgressUseCase] hash HIT: key={progress_key[:40]} "
                 f"title={entry.get('text_title')} seed={entry.get('shuffle_seed')}"
@@ -139,14 +150,13 @@ class SliceProgressUseCase:
         if title:
             best: dict[str, Any] | None = None
             best_key = ""
-            for key, item in data.items():
-                if not isinstance(item, dict):
+            for key, raw_item in data.items():
+                item = sanitize_progress_entry(raw_item)
+                if item is None:
                     continue
-                if not item.get("text_title", "").startswith(title):
+                if not item["text_title"].startswith(title):
                     continue
-                if best is None or item.get("last_accessed", "") > best.get(
-                    "last_accessed", ""
-                ):
+                if best is None or item["last_accessed"] > best["last_accessed"]:
                     best = item
                     best_key = key
             if best is not None:
@@ -163,7 +173,10 @@ class SliceProgressUseCase:
         return self._saved(self._store.delete_by_hash_key(hash_key))
 
     def get_progress(self, text: str) -> dict[str, Any] | None:
-        return self._store.get_progress(text)
+        return sanitize_progress_entry(self._store.get_progress(text))
 
     def save_progress(self, text: str, title: str, progress: dict[str, Any]) -> bool:
-        return self._saved(self._store.save_progress(text, title, progress))
+        clean = sanitize_progress_entry({**progress, "text_title": title}) or {}
+        return self._saved(
+            self._store.save_progress(text, clean.get("text_title", ""), clean)
+        )

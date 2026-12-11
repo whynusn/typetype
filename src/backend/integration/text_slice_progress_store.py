@@ -18,6 +18,7 @@ from ..utils.file_lock import merge_changed, sidecar_lock
 from ..utils.file_read import FileTooLargeError
 from ..utils.quarantine import quarantine_corrupt_file
 from ..utils.safe_json import bounded_json_load
+from ..utils.slice_snapshot import sanitize_progress_entry
 
 
 def _text_hash(text: str) -> str:
@@ -89,8 +90,8 @@ class TextSliceProgressStore:
         return self.save(copy.deepcopy(self._pending))
 
     def get_progress(self, text: str) -> dict[str, Any] | None:
-        entry = self.load().get(_text_hash(text))
-        return entry if isinstance(entry, dict) else None
+        # ADR-699：出存储即信封清洗（与 UseCase.find 同口径）
+        return sanitize_progress_entry(self.load().get(_text_hash(text)))
 
     def delete_by_hash_key(self, hash_key: str) -> bool:
         """直接按 JSON 中的 hash key 删除（不经二次 hash）。"""
@@ -102,9 +103,12 @@ class TextSliceProgressStore:
         return self.flush_pending()
 
     def save_progress(self, text: str, title: str, progress: dict[str, Any]) -> bool:
+        # ADR-699：落盘前信封清洗，毒化字段不写回文件永久驻留；
+        # 合法条目形状与清洗前逐字一致
+        progress = sanitize_progress_entry({**progress, "text_title": title}) or {}
         data = self.load()
         data[_text_hash(text)] = {
-            "text_title": title,
+            "text_title": progress["text_title"],
             "text_preview": text[:80],
             "last_accessed": progress.get("last_accessed", ""),
             "total_slices": progress.get("total_slices", 0),

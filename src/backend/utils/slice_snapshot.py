@@ -1,4 +1,4 @@
-"""分片进度恢复值域单点（ADR-698）。
+"""分片进度恢复值域单点（ADR-698/699）。
 
 分片进度 JSON（slice_stats / slice_pass_counts / slice_metrics /
 metrics）此前恢复时原样直灌 SessionContext：条目非 dict、缺键、
@@ -19,6 +19,12 @@ metrics）此前恢复时原样直灌 SessionContext：条目非 dict、缺键�
   阈值/降幅非负有限，连达标次数钳到面板同款 [1, 9999]，
   on_fail_action 只认 retype/none/shuffle，自动降击只认 bool。
 - ``sanitize_pass_count``：达标次数 ``clamp_count``。
+- ``sanitize_progress_entry``（ADR-699）：进度条目信封字段
+  （标题/预览/时间/片号/总片数/片大小/advance_mode/
+  shuffle_seed 及四路数据的形状）统一净化；metrics 保持
+  部分字典语义（只留合法已知键，缺键仍由消费者回退生效
+  值），advance_mode 非法时省略键（保留消费者回退语义），
+  shuffle_seed 只认生成口径 [0, 2**31) 内的 int。
 
 bool 不算数值（True 不是 1 次达标/1 字），一律按非法处理。
 键集合与 domain.metrics 注册表的 slice_key 对齐，由收口测试
@@ -34,7 +40,10 @@ from .safe_numbers import clamp_count, clamp_metric, is_finite_number
 __all__ = [
     "SLICE_COUNT_KEYS",
     "SLICE_METRIC_KEYS",
+    "sanitize_advance_mode",
     "sanitize_pass_count",
+    "sanitize_progress_entry",
+    "sanitize_shuffle_seed",
     "sanitize_slice_metrics",
     "sanitize_slice_stats",
 ]
@@ -200,8 +209,120 @@ def sanitize_slice_metrics(value: Any, base: dict[str, Any]) -> dict[str, Any]:
         result["pass_count_min"] = min(
             max(_count(value["pass_count_min"]), 1), _PASS_COUNT_MAX
         )
-    if value.get("on_fail_action") in _ON_FAIL_ACTIONS:
-        result["on_fail_action"] = value["on_fail_action"]
+    on_fail = value.get("on_fail_action")
+    if isinstance(on_fail, str) and on_fail in _ON_FAIL_ACTIONS:
+        result["on_fail_action"] = on_fail
     if isinstance(value.get("auto_decrease_enabled"), bool):
         result["auto_decrease_enabled"] = value["auto_decrease_enabled"]
+    return result
+
+
+_ADVANCE_MODES = frozenset({"sequential", "random"})
+# 全文乱序 seed 生成口径：random.randint(0, 2**31 - 1)（bridge 三处）。
+_SHUFFLE_SEED_MAX = 2**31 - 1
+
+
+def sanitize_shuffle_seed(value: Any) -> int | None:
+    """全文乱序 seed 净化：只认生成口径内的 int，其余回 None。
+
+    字符串/float/bool seed 虽能喂 random.Random，却会在大文本
+    Feistel 路径（seed.to_bytes）抛 AttributeError，负数/巨数
+    抛 OverflowError；回 None 让调用方按「无保存 seed」重新
+    生成，毒化值不再随保存写回驻留。
+    """
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    return value if 0 <= value <= _SHUFFLE_SEED_MAX else None
+
+
+def sanitize_advance_mode(value: Any) -> str | None:
+    """推进模式净化：只认 sequential/random，其余回 None。
+
+    回 None 而非 sequential：消费者对缺键有各自回退（信息
+    弹窗回退当前面板值、恢复时不覆盖 pending 参数），
+    毒化值不应冒充用户显式选了顺序推进。
+    """
+    return value if isinstance(value, str) and value in _ADVANCE_MODES else None
+
+
+def _sanitize_metrics_partial(value: Any) -> dict[str, Any]:
+    """指标 dict 部分净化：只留合法已知键，缺键语义不变。
+
+    与 sanitize_slice_metrics（base 叠加、补全形状）不同：
+    信封层 metrics 是部分字典，消费者按缺键回退生效值/
+    默认值，补全会把「没保存」误报成「保存了默认值」并
+    覆盖用户当前面板参数。非法值（字符串/NaN/巨数/未知
+    on_fail_action）直接丢键，同理回退。
+    """
+    if not isinstance(value, dict):
+        return {}
+    result: dict[str, Any] = {}
+    for key in ("key_stroke_min", "key_stroke_decrease"):
+        if is_finite_number(value.get(key)):
+            result[key] = _metric(value[key])
+    for key in (
+        "speed_min",
+        "accuracy_min",
+        "speed_decrease",
+        "accuracy_decrease",
+    ):
+        if is_finite_number(value.get(key)):
+            result[key] = _count(value[key])
+    if is_finite_number(value.get("pass_count_min")):
+        result["pass_count_min"] = min(
+            max(_count(value["pass_count_min"]), 1), _PASS_COUNT_MAX
+        )
+    on_fail = value.get("on_fail_action")
+    if isinstance(on_fail, str) and on_fail in _ON_FAIL_ACTIONS:
+        result["on_fail_action"] = on_fail
+    if isinstance(value.get("auto_decrease_enabled"), bool):
+        result["auto_decrease_enabled"] = value["auto_decrease_enabled"]
+    return result
+
+
+def sanitize_progress_entry(value: Any) -> dict[str, Any] | None:
+    """一条分片进度条目净化（ADR-699 信封收口）。
+
+    非 dict 回 None（该条目视为不存在）；dict 归一为
+    TextSliceProgressStore.save_progress 的落盘形状：文本
+    字段有界字符串、片号/总片数/片大小 clamp_count、四路
+    数据（pass_counts/stats/metrics/slice_metrics）形状与
+    值域同 ADR-698、advance_mode 只认枚举（非法省略键）、
+    shuffle_seed 只认生成口径。未知键丢弃——落盘本就只写
+    已知键，读侧保留只会让毒化大对象直达 QML。
+    合法条目逐字不变（advance_mode 在场合法时保留原位）。
+    """
+    if not isinstance(value, dict):
+        return None
+    pass_counts = value.get("slice_pass_counts")
+    stats = value.get("slice_stats")
+    slice_metrics = value.get("slice_metrics")
+    result: dict[str, Any] = {
+        "text_title": _safe_text(value.get("text_title"), 4096),
+        "text_preview": _safe_text(value.get("text_preview"), 4096),
+        "last_accessed": _safe_text(value.get("last_accessed"), 64),
+        "total_slices": _count(value.get("total_slices")),
+        "current_slice": _count(value.get("current_slice")),
+        "slice_size": _count(value.get("slice_size")),
+        "slice_pass_counts": (
+            [sanitize_pass_count(c) for c in pass_counts]
+            if isinstance(pass_counts, (list, tuple))
+            else []
+        ),
+        "slice_stats": (
+            [sanitize_slice_stats(s) for s in stats]
+            if isinstance(stats, (list, tuple))
+            else []
+        ),
+        "metrics": _sanitize_metrics_partial(value.get("metrics")),
+        "slice_metrics": (
+            [_sanitize_metrics_partial(m) for m in slice_metrics]
+            if isinstance(slice_metrics, (list, tuple))
+            else []
+        ),
+    }
+    advance_mode = sanitize_advance_mode(value.get("advance_mode"))
+    if advance_mode is not None:
+        result["advance_mode"] = advance_mode
+    result["shuffle_seed"] = sanitize_shuffle_seed(value.get("shuffle_seed"))
     return result

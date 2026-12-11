@@ -444,7 +444,10 @@ def test_h2_valid_restored_progress_passthrough_and_key_text():
     args = apply.call_args.args
     assert args[0] == "测试文本"
     assert args[1] == 100
-    assert args[12] == {"current_slice": 2, "total_slices": 5}
+    # ADR-699：恢复 JSON 经信封清洗后透传（补全落盘形状）
+    assert args[12]["current_slice"] == 2
+    assert args[12]["total_slices"] == 5
+    assert args[12]["shuffle_seed"] is None
     assert bridge._progress_key_text == "测试文本"
 
 
@@ -476,7 +479,8 @@ def test_h4_full_shuffle_without_saved_seed_shuffles_and_records_seed(monkeypatc
     assert sorted(args[0]) == sorted(text)
     assert len(args[0]) == len(text)
     assert bridge._current_shuffle_seed == 42
-    assert args[12] == {"current_slice": 1, "shuffle_seed": 42}
+    assert args[12]["current_slice"] == 1
+    assert args[12]["shuffle_seed"] == 42
     assert bridge._progress_key_text == text
 
 

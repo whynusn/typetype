@@ -20,6 +20,11 @@ from ..utils.logger import log_info, log_warning
 from ..utils.safe_json import bounded_json_loads
 from ..utils.safe_numbers import finite_float, finite_int
 from ..utils.slice_criteria import infer_condition_on
+from ..utils.slice_snapshot import (
+    sanitize_advance_mode,
+    sanitize_progress_entry,
+    sanitize_shuffle_seed,
+)
 from ..utils.text_normalize import prepare_typing_text, shuffle_text_clusters
 from ..application.exception_handler import GlobalExceptionHandler
 from ..application.usecases.slice_progress_usecase import (
@@ -2709,8 +2714,14 @@ class Bridge(QObject):
 
         # 入口页已通过 prepareSliceProgressRestore 设置了待恢复进度，使用保存的分片索引
         if self._pending_restored_progress:
-            saved_slice = self._pending_restored_progress.get("current_slice", 1)
-            saved_total = self._pending_restored_progress.get("total_slices", 0)
+            # ADR-699：进度数值不可信，字符串/NaN 直比会抛错
+            # （同 _apply_slice_setup 的 ADR-698 口径）
+            saved_slice = finite_int(
+                self._pending_restored_progress.get("current_slice", 1), 1
+            )
+            saved_total = finite_int(
+                self._pending_restored_progress.get("total_slices", 0), 0
+            )
             if 1 <= saved_slice <= saved_total:
                 segmentIndex = saved_slice
 
@@ -2724,7 +2735,7 @@ class Bridge(QObject):
         saved_progress = self._pending_restored_progress
         shuffle_seed = None
         if full_shuffle:
-            shuffle_seed = (
+            shuffle_seed = sanitize_shuffle_seed(
                 saved_progress.get("shuffle_seed") if saved_progress else None
             )
             if shuffle_seed is None:
@@ -2885,8 +2896,14 @@ class Bridge(QObject):
 
         # 入口页已通过 prepareSliceProgressRestore 设置了待恢复进度，使用保存的分片索引
         if self._pending_restored_progress:
-            saved_slice = self._pending_restored_progress.get("current_slice", 1)
-            saved_total = self._pending_restored_progress.get("total_slices", 0)
+            # ADR-699：进度数值不可信，字符串/NaN 直比会抛错
+            # （同 _apply_slice_setup 的 ADR-698 口径）
+            saved_slice = finite_int(
+                self._pending_restored_progress.get("current_slice", 1), 1
+            )
+            saved_total = finite_int(
+                self._pending_restored_progress.get("total_slices", 0), 0
+            )
             if 1 <= saved_slice <= saved_total:
                 segmentIndex = saved_slice
 
@@ -2904,7 +2921,9 @@ class Bridge(QObject):
 
             saved_seed = None
             if self._pending_restored_progress:
-                saved_seed = self._pending_restored_progress.get("shuffle_seed")
+                saved_seed = sanitize_shuffle_seed(
+                    self._pending_restored_progress.get("shuffle_seed")
+                )
             if saved_seed is not None:
                 seed = saved_seed
             else:
@@ -3198,7 +3217,11 @@ class Bridge(QObject):
         progress_dict = None
         if restored_progress:
             try:
-                progress_dict = bounded_json_loads(restored_progress)
+                # ADR-699：QML 传入的恢复 JSON 同经信封清洗，
+                # 非 dict/毒化字段不直达 seed 复现与状态恢复
+                progress_dict = sanitize_progress_entry(
+                    bounded_json_loads(restored_progress)
+                )
             except (json.JSONDecodeError, TypeError):
                 progress_dict = None
 
@@ -3209,7 +3232,7 @@ class Bridge(QObject):
         if self._coordinator.pending_slice_params.get("full_shuffle"):
             import random
 
-            seed = (progress_dict or {}).get("shuffle_seed")
+            seed = sanitize_shuffle_seed((progress_dict or {}).get("shuffle_seed"))
             if seed is None:
                 seed = random.randint(0, 2**31 - 1)
             # ADR-689：簇级乱序单点。旧 list(text) 码点乱序在
@@ -3450,10 +3473,13 @@ class Bridge(QObject):
     @Slot(str, str, result=str)
     def getSliceProgressInfo(self, progressKey: str, title: str = "") -> str:
         """返回 JSON 格式的进度详情，供入口页弹窗展示。无进度时返回空字符串。"""
-        progress, _ = self._find_progress(progressKey, title)
+        raw_progress, _ = self._find_progress(progressKey, title)
+        # ADR-699：展示面同经信封清洗，毒化片号/metrics 形状
+        # 不在算术与 .get 处抛错
+        progress = sanitize_progress_entry(raw_progress)
         if not progress:
             return ""
-        metrics = progress.get("metrics", {})
+        metrics = progress["metrics"]
         saved_slice_idx = progress.get("current_slice", 1) - 1
         pass_counts = progress.get("slice_pass_counts", [])
         info = {
@@ -3493,12 +3519,12 @@ class Bridge(QObject):
         """
         if not self._pending_restored_progress:
             return "{}"
-        p = self._pending_restored_progress
+        p = sanitize_progress_entry(self._pending_restored_progress) or {}
         metrics = p.get("metrics", {})
         settings = {
             "slice_size": p.get("slice_size", 0),
             "advance_mode": p.get("advance_mode", "sequential"),
-            "full_shuffle": p.get("shuffle_seed") is not None,
+            "full_shuffle": sanitize_shuffle_seed(p.get("shuffle_seed")) is not None,
             # ADR-696：推断补 pass_count_min（全 0 + 连达标
             # 3 次 + 不重打是合法开达标，旧反推判关丢次数）
             "condition_on": infer_condition_on(metrics, on_fail_counts=True),
@@ -3557,6 +3583,9 @@ class Bridge(QObject):
             f"slice={progress.get('current_slice') if progress else None}/{progress.get('total_slices') if progress else None}"
         )
         if progress:
+            # ADR-699：待恢复进度只存清洗后条目，下游 loader
+            # 的片号比较/seed 复现面对的恒为合法值域
+            progress = sanitize_progress_entry(progress) or progress
             self._pending_restored_progress = progress
             # 同时覆盖 pending_slice_params 中的指标为保存的值
             p = self._coordinator.pending_slice_params
@@ -3586,10 +3615,10 @@ class Bridge(QObject):
                     "accuracy_decrease", p.get("accuracy_decrease", 0)
                 )
             # 恢复 advance_mode 和 full_shuffle
-            saved_advance = progress.get("advance_mode")
+            saved_advance = sanitize_advance_mode(progress.get("advance_mode"))
             if saved_advance:
                 p["advance_mode"] = saved_advance
-            if progress.get("shuffle_seed") is not None:
+            if sanitize_shuffle_seed(progress.get("shuffle_seed")) is not None:
                 p["full_shuffle"] = True
 
     def _cache_current_content(self, content: str) -> None:

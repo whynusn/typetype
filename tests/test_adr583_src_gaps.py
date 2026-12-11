@@ -551,7 +551,7 @@ def test_j2_full_progress_fields_asserted():
             "key_stroke_min": 100.0,
             "speed_min": 60,
             "accuracy_min": 95,
-            "on_fail_action": "retry",
+            "on_fail_action": "retype",
         },
     }
     bridge._slice_progress_usecase = _progress_usecase(progress)
@@ -568,7 +568,7 @@ def test_j2_full_progress_fields_asserted():
         "saved_ks": 100.0,
         "saved_spd": 60,
         "saved_acc": 95,
-        "saved_onfail": "retry",
+        "saved_onfail": "retype",
     }
 
 
@@ -645,7 +645,7 @@ def test_l2_full_pending_progress_fields_asserted():
             "speed_min": 60,
             "accuracy_min": 95,
             "pass_count_min": 2,
-            "on_fail_action": "retry",
+            "on_fail_action": "retype",
             "auto_decrease_enabled": True,
             "key_stroke_decrease": 5.0,
             "speed_decrease": 3,
@@ -662,7 +662,7 @@ def test_l2_full_pending_progress_fields_asserted():
         "speed_min": 60,
         "accuracy_min": 95,
         "pass_count_min": 2,
-        "on_fail_action": "retry",
+        "on_fail_action": "retype",
         "auto_decrease_enabled": True,
         "key_stroke_decrease": 5.0,
         "speed_decrease": 3,
@@ -690,7 +690,7 @@ def test_l3_all_zero_metrics_and_none_onfail_condition_off():
 def test_l4_only_onfail_action_non_none_condition_on():
     bridge = _build_bridge()
     bridge._pending_restored_progress = {
-        "metrics": {"on_fail_action": "retry"},
+        "metrics": {"on_fail_action": "retype"},
     }
     settings = json.loads(bridge.getRestoredSliceSettings())
     assert settings["condition_on"] is True
@@ -804,7 +804,9 @@ def test_o2_full_progress_sets_pending_and_overrides_params():
     }
     bridge._find_progress = MagicMock(return_value=(progress, "hash-2"))
     bridge.prepareSliceProgressRestore("key-1", "标题")
-    assert bridge._pending_restored_progress is progress
+    # ADR-699：pending 存信封清洗后条目，不再与原 dict 同一对象
+    assert bridge._pending_restored_progress["current_slice"] == 2
+    assert bridge._pending_restored_progress["shuffle_seed"] == 7
     params = bridge._coordinator.pending_slice_params
     assert params["key_stroke_min"] == 50.0
     assert params["speed_min"] == 30
@@ -824,7 +826,7 @@ def test_o3_empty_saved_metrics_skips_override_and_no_seed_no_shuffle():
     progress = {"advance_mode": "random", "metrics": {}}
     bridge._find_progress = MagicMock(return_value=(progress, "hash-3"))
     bridge.prepareSliceProgressRestore("key-1", "标题")
-    assert bridge._pending_restored_progress is progress
+    assert bridge._pending_restored_progress["advance_mode"] == "random"
     params = bridge._coordinator.pending_slice_params
     assert params["key_stroke_min"] == 100.0
     assert params["speed_min"] == 60
