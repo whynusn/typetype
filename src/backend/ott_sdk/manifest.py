@@ -53,6 +53,75 @@ RIGHTS_LICENSES = frozenset(
 )
 RIGHTS_STATUSES = frozenset({"active", "disputed", "taken-down", "unmaintained"})
 
+# ADR-704：远端形状值域（防毒化封顶，非业务配额）。
+MAX_PRIORITY = 10**6
+MAX_MANIFEST_COUNT = 10**15
+MAX_IDENTITY_CHARS = 4096
+MAX_URL_CHARS = 4096
+MAX_TRUST_CHARS = 4096
+
+
+def _priority(value: object) -> int:
+    """priority 单点：只认非 bool int / 整值有限 float / ASCII 数字串。
+
+    此前 mirror 用 ``str(v).isdigit()`` 守卫后裸 ``int()``：上标数字
+    "²" isdigit 为真却 int 抛 ValueError、5000 位数字串撞转换上限，
+    一份毒化 manifest 让联邦构建整体崩且毒化缓存每次读重崩。
+    非法回 1，合法钳 [1, MAX_PRIORITY]。
+    """
+    if isinstance(value, bool):
+        return 1
+    if isinstance(value, int):
+        return min(max(value, 1), MAX_PRIORITY)
+    if isinstance(value, float):
+        if value != value or value in (float("inf"), float("-inf")):
+            return 1
+        return min(max(int(value), 1), MAX_PRIORITY)
+    if isinstance(value, str):
+        text = value.strip()
+        if text and all("0" <= c <= "9" for c in text):
+            if len(text) > 7:
+                return MAX_PRIORITY
+            return min(max(int(text), 1), MAX_PRIORITY)
+    return 1
+
+
+def _bool_flag(value: object, default: bool) -> bool:
+    """布尔标志单点：只认 bool 与明确形态，容器/垃圾回 default。
+
+    ``bool("false")`` 为 True——停用源/免凭据声明被字符串形态反转。
+    """
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, int) and value in (0, 1):
+        return bool(value)
+    if isinstance(value, str):
+        text = value.strip().lower()
+        if text in ("true", "1"):
+            return True
+        if text in ("false", "0"):
+            return False
+    return default
+
+
+def _text(value: object, max_chars: int, fallback: str = "") -> str:
+    """展示文本只认 str（容器不 str() 垃圾化），截断到上限。"""
+    if not isinstance(value, str) or not value:
+        return fallback
+    return truncate_text(value, max_chars)
+
+
+def _identity(value: object, max_chars: int = MAX_IDENTITY_CHARS) -> str:
+    """身份字段：非空 str 且不超界才保留（超界回空，不截断防碰撞）。"""
+    if not isinstance(value, str):
+        return ""
+    text = value.strip()
+    return text if text and len(text) <= max_chars else ""
+
+
+def _url(value: object) -> str:
+    return _identity(value, MAX_URL_CHARS)
+
 
 def repo_cache_key(url: str) -> str:
     """派生 repo URL 对应的缓存文件名键。"""
@@ -94,12 +163,12 @@ def _normalize_revocations(value: Any) -> list[dict]:
         if not isinstance(item, dict):
             continue
         entry: dict = {}
-        ch = item.get("content_hash")
-        if isinstance(ch, str) and ch.strip():
-            entry["content_hash"] = ch.strip()
-        pk = item.get("pubkey")
-        if isinstance(pk, str) and pk.strip():
-            entry["pubkey"] = pk.strip()
+        ch = _identity(item.get("content_hash"))
+        if ch:
+            entry["content_hash"] = ch
+        pk = _identity(item.get("pubkey"), MAX_TRUST_CHARS)
+        if pk:
+            entry["pubkey"] = pk
         if entry:
             result.append(entry)
     return result
@@ -119,6 +188,9 @@ def validate_repo_manifest(data: Any) -> dict | None:
     if data["protocol"] != "ott-repo":
         return None
     if data["type"] not in ("repository", "directory"):
+        return None
+    # ADR-704：身份字段超界整份拒绝（截断造碰撞，见 ADR-670 口径）。
+    if not _identity(data["repo_id"]) or not _identity(data["version"], 64):
         return None
 
     mirrors = data.get("mirrors")
@@ -140,16 +212,11 @@ def validate_repo_manifest(data: Any) -> dict | None:
     for m in mirrors:
         if not isinstance(m, dict):
             continue
-        m_url = m.get("url")
-        if not isinstance(m_url, str) or not m_url.strip():
+        m_url = _url(m.get("url"))
+        if not m_url:
             continue
         normalized_mirrors.append(
-            {
-                "url": m_url.strip().rstrip("/"),
-                "priority": int(m.get("priority", 1))
-                if str(m.get("priority", "1")).isdigit()
-                else 1,
-            }
+            {"url": m_url.rstrip("/"), "priority": _priority(m.get("priority", 1))}
         )
     if not normalized_mirrors:
         return None
@@ -175,21 +242,20 @@ def validate_repo_manifest(data: Any) -> dict | None:
     trust = data.get("trust")
     normalized_trust: dict = {}
     if isinstance(trust, dict):
-        sig = trust.get("signature")
-        pubkey = trust.get("pubkey")
-        if isinstance(sig, str) and sig.strip():
-            normalized_trust["signature"] = sig.strip()
-        if isinstance(pubkey, str) and pubkey.strip():
-            normalized_trust["pubkey"] = pubkey.strip()
-        required = trust.get("required")
-        normalized_trust["required"] = bool(required)
+        sig = _identity(trust.get("signature"), MAX_TRUST_CHARS)
+        if sig:
+            normalized_trust["signature"] = sig
+        pubkey = _identity(trust.get("pubkey"), MAX_TRUST_CHARS)
+        if pubkey:
+            normalized_trust["pubkey"] = pubkey
+        normalized_trust["required"] = _bool_flag(trust.get("required"), False)
 
     requires = data.get("requires")
     normalized_requires: dict = {}
     if isinstance(requires, dict):
-        ott_core = requires.get("ott_core")
-        if isinstance(ott_core, str) and ott_core.strip():
-            normalized_requires["ott_core"] = ott_core.strip()
+        ott_core = _identity(requires.get("ott_core"), 128)
+        if ott_core:
+            normalized_requires["ott_core"] = ott_core
         feats = requires.get("client_features")
         if isinstance(feats, list):
             normalized_requires["client_features"] = [
@@ -204,16 +270,16 @@ def validate_repo_manifest(data: Any) -> dict | None:
         "type": data["type"],
         "repo_id": str(data["repo_id"]).strip(),
         "name": truncate_text(str(data["name"]).strip(), MAX_NAME_CHARS),
-        "description": truncate_text(
-            str(data.get("description") or ""), MAX_DESCRIPTION_CHARS
-        ),
+        "description": _text(data.get("description"), MAX_DESCRIPTION_CHARS),
         "maintainer": _normalize_maintainer(data.get("maintainer")),
-        "license": str(data.get("license") or ""),
-        "updated_at": str(data.get("updated_at") or ""),
-        # 可选：该订阅源声明的文本条目上限（缺失/非正 = 0 = 无上限）
+        "license": _text(data.get("license"), MAX_LABEL_CHARS),
+        "updated_at": _text(data.get("updated_at"), 128),
+        # 可选：该订阅源声明的文本条目上限（缺失/非正/bool = 0 = 无上限）
         "max_entries": (
-            int(data["max_entries"])
-            if isinstance(data.get("max_entries"), int) and data["max_entries"] > 0
+            min(data["max_entries"], MAX_MANIFEST_COUNT)
+            if isinstance(data.get("max_entries"), int)
+            and not isinstance(data.get("max_entries"), bool)
+            and data["max_entries"] > 0
             else 0
         ),
         "mirrors": normalized_mirrors,
@@ -222,8 +288,8 @@ def validate_repo_manifest(data: Any) -> dict | None:
         "sources": normalized_sources,
         # ADR-011 Phase 2.7/3.6：TUF-lite 与撤销字段（可选，缺失即旧行为）
         "revocations": _normalize_revocations(data.get("revocations")),
-        "expires_at": str(data.get("expires_at") or ""),
-        "snapshot_hash": str(data.get("snapshot_hash") or ""),
+        "expires_at": _text(data.get("expires_at"), 128),
+        "snapshot_hash": _identity(data.get("snapshot_hash")),
     }
     # ADR-463：IPFS 目录 CID 只在合法时出现（缺失/非法 = 该仓无第四通道，
     # 键不出现；空串通不过正式 schema 的 pattern）。
@@ -236,12 +302,12 @@ def _normalize_maintainer(value: Any) -> dict:
     if not isinstance(value, dict):
         return {}
     name = value.get("name")
-    homepage = value.get("homepage")
+    homepage = _url(value.get("homepage"))
     result = {}
     if isinstance(name, str) and name.strip():
         result["name"] = truncate_text(name.strip(), MAX_NAME_CHARS)
-    if isinstance(homepage, str) and homepage.strip():
-        result["homepage"] = homepage.strip()
+    if homepage:
+        result["homepage"] = homepage
     return result
 
 
@@ -253,16 +319,12 @@ def _normalize_script_permissions(value: Any) -> dict:
     network = value.get("network")
     if isinstance(network, list):
         result["network"] = [
-            h
-            for h in network[:MAX_PERMISSION_ENTRIES]
-            if isinstance(h, str) and h.strip()
+            h.strip() for h in network[:MAX_PERMISSION_ENTRIES] if _identity(h)
         ]
     secrets = value.get("secrets")
     if isinstance(secrets, list):
         result["secrets"] = [
-            s
-            for s in secrets[:MAX_PERMISSION_ENTRIES]
-            if isinstance(s, str) and s.strip()
+            s.strip() for s in secrets[:MAX_PERMISSION_ENTRIES] if _identity(s)
         ]
     return result
 
@@ -302,7 +364,7 @@ def _normalize_script_rights(value: Any) -> dict:
     result: dict = {}
     level = value.get("min_api_level")
     if isinstance(level, int) and not isinstance(level, bool) and level > 0:
-        result["min_api_level"] = level
+        result["min_api_level"] = min(level, MAX_PRIORITY)
     return result
 
 
@@ -319,31 +381,32 @@ def _normalize_source(source: dict) -> dict | None:
         return None
 
     if kind == "repository-ref":
-        url = source.get("url")
-        if not isinstance(url, str) or not url.strip():
+        url = _url(source.get("url"))
+        if not url:
             return None
         return {
             "type": kind,
-            "url": url.strip().rstrip("/"),
-            "label": truncate_text(str(source.get("label") or ""), MAX_LABEL_CHARS),
+            "url": url.rstrip("/"),
+            "label": _text(source.get("label"), MAX_LABEL_CHARS),
             "tags": _normalize_tags(source.get("tags")),
             # D6：directory 引用也可声明 rights（展示用，不参与门禁）
             "rights": _normalize_source_rights(source.get("rights")),
         }
 
     if kind == "ott-script":
-        url = source.get("url")
-        if not isinstance(url, str) or not url.strip():
+        url = _url(source.get("url"))
+        if not url:
             return None
-        checksum = source.get("checksum")
         return _with_source_id(
             {
                 "type": kind,
-                "url": url.strip(),
-                "label": truncate_text(str(source.get("label") or ""), MAX_LABEL_CHARS),
-                "checksum": str(checksum) if isinstance(checksum, str) else "",
+                "url": url,
+                "label": _text(source.get("label"), MAX_LABEL_CHARS),
+                "checksum": _identity(source.get("checksum")),
                 "tags": _normalize_tags(source.get("tags")),
-                "default_enabled": bool(source.get("default_enabled", True)),
+                "default_enabled": _bool_flag(
+                    source.get("default_enabled", True), True
+                ),
                 # ADR-011 Phase 2.2/2.6：脚本源权限与 API level（运行时强制）
                 "permissions": _normalize_script_permissions(source.get("permissions")),
                 # D6：min_api_level 与源级治理 rights 合并在同一 rights 对象
@@ -356,8 +419,8 @@ def _normalize_source(source: dict) -> dict | None:
         )
 
     if kind == "ott-instance":
-        authority = source.get("authority")
-        if not isinstance(authority, str) or not authority.strip():
+        authority = _identity(source.get("authority"))
+        if not authority:
             return None
         endpoints = source.get("endpoints")
         norm_endpoints = _normalize_endpoints(endpoints)
@@ -367,57 +430,59 @@ def _normalize_source(source: dict) -> dict | None:
         return _with_source_id(
             {
                 "type": kind,
-                "authority": authority.strip(),
-                "label": truncate_text(
-                    str(source.get("label") or authority), MAX_LABEL_CHARS
-                ),
+                "authority": authority,
+                "label": _text(source.get("label"), MAX_LABEL_CHARS, authority),
                 "endpoints": norm_endpoints,
                 "tags": _normalize_tags(source.get("tags")),
-                "default_enabled": bool(source.get("default_enabled", True)),
+                "default_enabled": _bool_flag(
+                    source.get("default_enabled", True), True
+                ),
                 "rights": _normalize_source_rights(source.get("rights")),
             },
             source,
         )
 
     if kind == "ott-rule":
-        rule_id = source.get("rule_id")
-        if not isinstance(rule_id, str) or not rule_id.strip():
+        rule_id = _identity(source.get("rule_id"))
+        if not rule_id:
             return None
         return _with_source_id(
             {
                 "type": kind,
-                "rule_id": rule_id.strip(),
-                "label": truncate_text(
-                    str(source.get("label") or rule_id), MAX_LABEL_CHARS
-                ),
+                "rule_id": rule_id,
+                "label": _text(source.get("label"), MAX_LABEL_CHARS, rule_id),
                 "rule": source.get("rule")
                 if isinstance(source.get("rule"), dict)
                 else {},
                 "tags": _normalize_tags(source.get("tags")),
-                "default_enabled": bool(source.get("default_enabled", True)),
+                "default_enabled": _bool_flag(
+                    source.get("default_enabled", True), True
+                ),
                 "rights": _normalize_source_rights(source.get("rights")),
             },
             source,
         )
 
     if kind == "ott-bridge":
-        bridge_kind = source.get("bridge_kind")
-        if not isinstance(bridge_kind, str) or not bridge_kind.strip():
+        bridge_kind = _identity(source.get("bridge_kind"), 128)
+        if not bridge_kind:
             return None
-        endpoint = source.get("endpoint")
-        if not isinstance(endpoint, str) or not endpoint.strip():
+        endpoint = _url(source.get("endpoint"))
+        if not endpoint:
             return None
         return _with_source_id(
             {
                 "type": kind,
-                "bridge_kind": bridge_kind.strip(),
-                "endpoint": endpoint.strip().rstrip("/"),
-                "label": truncate_text(
-                    str(source.get("label") or bridge_kind), MAX_LABEL_CHARS
+                "bridge_kind": bridge_kind,
+                "endpoint": endpoint.rstrip("/"),
+                "label": _text(source.get("label"), MAX_LABEL_CHARS, bridge_kind),
+                "requires_credentials": _bool_flag(
+                    source.get("requires_credentials", False), False
                 ),
-                "requires_credentials": bool(source.get("requires_credentials", False)),
                 "tags": _normalize_tags(source.get("tags")),
-                "default_enabled": bool(source.get("default_enabled", True)),
+                "default_enabled": _bool_flag(
+                    source.get("default_enabled", True), True
+                ),
                 "rights": _normalize_source_rights(source.get("rights")),
             },
             source,
@@ -433,22 +498,17 @@ def _normalize_endpoints(endpoints: Any) -> list[dict]:
     for ep in endpoints:
         if not isinstance(ep, dict):
             continue
-        url = ep.get("url")
-        if not isinstance(url, str) or not url.strip():
+        url = _url(ep.get("url"))
+        if not url:
             continue
         profile = ep.get("profile")
         if profile not in ("static", "service"):
             profile = "static"
-        priority_raw = ep.get("priority", 1)
-        try:
-            priority = int(priority_raw)
-        except (TypeError, ValueError, OverflowError):
-            priority = 1
         result.append(
             {
-                "url": url.strip().rstrip("/"),
+                "url": url.rstrip("/"),
                 "profile": profile,
-                "priority": max(1, priority),
+                "priority": _priority(ep.get("priority", 1)),
             }
         )
     # ADR-670：按 priority 排序后截断，保留最高优先级端点；
@@ -467,9 +527,9 @@ def _with_source_id(result: dict, source: dict) -> dict:
     minLength，与顶层 `ipfs_cid` 的条件出现同款口径）；非法/缺失即该源
     无法匹配任何认领，不拒整条源。
     """
-    sid = source.get("source_id")
-    if isinstance(sid, str) and sid.strip():
-        result["source_id"] = sid.strip()
+    sid = _identity(source.get("source_id"))
+    if sid:
+        result["source_id"] = sid
     return result
 
 
