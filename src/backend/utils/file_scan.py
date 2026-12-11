@@ -16,6 +16,8 @@ Windows / macOS 的 glob 又不区分大小写，同一目录在不同
 
 from pathlib import Path
 
+from .text_normalize import natural_sort_key
+
 
 def paths_with_suffixes(
     directory: Path,
@@ -38,12 +40,13 @@ def paths_with_suffixes(
 def dedupe_by_stem(paths: list[Path]) -> list[Path]:
     """按文件主干去重：规范小写扩展名优先，其次文件名序。
 
-    返回按文件名排序的胜出路径列表；调用方需要其它排序
-    （如练单器自然序）时在结果上再排。
+    返回按文件名自然序（ADR-692）排序的胜出路径列表——
+    字体/字提示列表即此序；胜出规则本身（同主干谁留）仍
+    是文件名码点序，保证身份确定性不随展示序漂移。
     """
     winners: dict[str, Path] = {}
     for path in sorted(
         paths, key=lambda p: (p.stem, p.suffix != p.suffix.lower(), p.name)
     ):
         winners.setdefault(path.stem, path)
-    return sorted(winners.values(), key=lambda p: p.name)
+    return sorted(winners.values(), key=lambda p: natural_sort_key(p.name))

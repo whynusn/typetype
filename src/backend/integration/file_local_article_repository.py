@@ -20,6 +20,7 @@ from ..utils.file_read import (
 from ..utils.file_scan import paths_with_suffixes
 from ..utils.quarantine import quarantine_corrupt_file
 from ..utils.safe_json import bounded_json_loads
+from ..utils.text_normalize import natural_sort_key
 
 
 class FileLocalArticleRepository(LocalArticleRepository):
@@ -133,11 +134,13 @@ class FileLocalArticleRepository(LocalArticleRepository):
             for path in paths_with_suffixes(self._article_dir, {".txt"}, recursive=True)
             if path.is_file() and not path.is_symlink()
         ]
+        # ADR-692：同层按相对路径自然序——第 2 章在第 10 章前、
+        # 大小写/全角不沉底（旧码点序三者全反）；层级优先不变。
         return sorted(
             paths,
             key=lambda path: (
                 len(path.relative_to(self._article_dir).parts),
-                path.relative_to(self._article_dir).as_posix(),
+                natural_sort_key(path.relative_to(self._article_dir).as_posix()),
             ),
         )
 

@@ -1,4 +1,4 @@
-"""打字文本 Unicode 规范化、搜索折叠与字素簇段界单点（ADR-657/659/662/689/691）。
+"""打字文本 Unicode 规范化、搜索折叠、自然序与字素簇段界单点（ADR-657/659/662/689/691/692）。
 
 同一视觉文本有多种码点表示：``é`` 可为单码点 U+00E9（NFC），
 也可为 ``e`` + 组合重音符 U+0301（NFD）；韩文音节同理可拆成
@@ -124,6 +124,36 @@ def matches_search(haystack: str, query: str) -> bool:
         return True
     folded = fold_for_search(haystack)
     return all(token in folded for token in tokens)
+
+
+_DIGIT_RUN_RE = re.compile(r"([0-9]+)")
+
+
+def natural_sort_key(text: str) -> tuple:
+    """自然序单点（ADR-692）：名称列表按人读数字的顺序排。
+
+    旧口径只有练单器一处自然序（且只 ``lower``），本地文章/
+    字体/字提示/发现页名称全是码点序：第 10 章排在第 2 章前、
+    ``B1`` 排在 ``a2`` 前（大写码点小）、全角 ``第２章`` 沉到
+    半角之后。先走搜索折叠（NFKC + casefold，全角数字/字母、
+    ① 等兼容形与半角同值），再把 ASCII 数字串按数值比——
+    用（去前导零后的长度, 数字串）而非 ``int()``，任意长数字
+    串（远程名称可达数千位）不撞 int 转换上限、JS 侧同口径
+    不丢精度。折叠后相等（``01``/``1``、``A``/``a``、全角/
+    半角）以原文码点序收尾，保证全序确定、与输入顺序无关。
+    QML 侧同口径单点为 ``helpers/NaturalSort.js``，改一处须
+    同步另一处（收口测试以样本表锁死双实现一致）。
+    """
+    parts: list[tuple] = []
+    for part in _DIGIT_RUN_RE.split(fold_for_search(text)):
+        if not part:
+            continue
+        if part.isascii() and part.isdigit():
+            stripped = part.lstrip("0")
+            parts.append((0, len(stripped), stripped))
+        else:
+            parts.append((1, part))
+    return (tuple(parts), text)
 
 
 def _is_extend(ch: str) -> bool:

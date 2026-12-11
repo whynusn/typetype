@@ -18,6 +18,7 @@ from ..utils.file_read import (
 from ..utils.file_scan import dedupe_by_stem, paths_with_suffixes
 from ..utils.quarantine import quarantine_corrupt_file
 from ..utils.safe_json import bounded_json_loads
+from ..utils.text_normalize import natural_sort_key
 
 # ADR-677：词库物化条目上限。32 MiB 字节上限（ADR-664）挡不住
 # 放大：variable 模式逐字拆成单字 str 对象（GB18030 构造实测
@@ -181,7 +182,8 @@ class FileTrainerRepository(TrainerRepository):
                 if path.is_file() and not path.is_symlink()
             ]
         )
-        return sorted(paths, key=lambda path: self._natural_key(path.name))
+        # ADR-692：自然序归单点（折叠后比数字，全角/大小写同值）
+        return sorted(paths, key=lambda path: natural_sort_key(path.name))
 
     def _path_for_trainer(self, trainer_id: str) -> Path | None:
         for path in self._trainer_paths():
@@ -261,13 +263,3 @@ class FileTrainerRepository(TrainerRepository):
 
     def _display_name(self, stem: str) -> str:
         return re.sub(r"^\d+\.\s*", "", stem)
-
-    def _natural_key(self, name: str) -> tuple[tuple[int, int | str], ...]:
-        parts = re.split(r"(\d+)", name.lower())
-        key: list[tuple[int, int | str]] = []
-        for part in parts:
-            if part.isdigit():
-                key.append((0, int(part)))
-            else:
-                key.append((1, part))
-        return tuple(key)

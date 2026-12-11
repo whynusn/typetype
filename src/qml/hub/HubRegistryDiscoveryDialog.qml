@@ -31,6 +31,7 @@ import QtQuick.Controls 2.15 as QQC
 import QtQuick.Layouts 1.15
 import RinUI
 import "../helpers/SearchText.js" as SearchText
+import "../helpers/NaturalSort.js" as NaturalSort
 
 Dialog {
     id: root
@@ -143,7 +144,7 @@ Dialog {
                 if (tags[j] && !seen[tags[j]]) { seen[tags[j]] = true; out.push(tags[j]) }
             }
         }
-        out.sort()
+        out.sort(NaturalSort.compareNatural)
         return out
     }
 
@@ -174,19 +175,20 @@ Dialog {
         return SearchText.matchesSearch(hay, root._searchText || "")
     }
 
-    // 展示层排序：字符串比较用码点序（不依赖 localeCompare 的引擎
-    // 差异，行为确定、可测）；背书并列时按名称，名称并列时按背书数。
+    // 展示层排序：名称走自然序单点（ADR-692，不依赖
+    // localeCompare 的引擎差异，行为确定、可测）；背书并列时
+    // 按名称，名称并列时按背书数。
     function _compareHubs(a, b) {
         var an = a.name || a.repo_id || ""
         var bn = b.name || b.repo_id || ""
         if (root._sortMode === "name") {
-            if (an !== bn) return an < bn ? -1 : 1
+            var byName = NaturalSort.compareNatural(an, bn)
+            if (byName !== 0) return byName
             return (b.endorsements || 0) - (a.endorsements || 0)
         }
         var e = (b.endorsements || 0) - (a.endorsements || 0)
         if (e !== 0) return e
-        if (an !== bn) return an < bn ? -1 : 1
-        return 0
+        return NaturalSort.compareNatural(an, bn)
     }
 
     // 过滤 + 排序后的可见 hub：绑定依赖 _hubs / _searchText /
