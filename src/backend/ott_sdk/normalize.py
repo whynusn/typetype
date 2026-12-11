@@ -27,7 +27,12 @@ ott_script_client / smart_router / update_checker）行为零改动。
 - ``redact_url``：仅保留 scheme://hostname，端口、路径、查询、片段一律
   丢弃；无 scheme 或无 hostname 时返回 ``<invalid-url>``。
 - ``safe_int``：bool 一律回 default（``int(True)==1`` 属于意外接受）；
-  str 经 ``int()`` 直转，抛错回 default；其余类型回 default。
+  str 经 ``int()`` 直转，抛错回 default；其余类型回 default；结果钳
+  ±10^15（ADR-705：巨数/超长数字串不透传下游）。
+- ``normalize_summary`` / ``normalize_source`` 远端形状（ADR-705）：
+  文本只认 str（容器不 ``str()`` 垃圾化），身份字段超 4096 回空不
+  截断（防碰撞），计数钳 [0, 10^15]，content_mode 只认
+  inline/segmented 其余回 inline，authority 非法回调用方 authority。
 - ``normalize_summary`` / ``normalize_source``：字段形状固定，char_count
   与 charCount 双写同值，tags 非 list 时回 []，缺失字段回空串/0。
   摘要另透传 ``author`` / ``license`` / ``source``（D4-part2，ADR-421）：
@@ -236,69 +241,90 @@ def redact_url(url: str) -> str:
     return f"{parsed.scheme}://{parsed.hostname}"
 
 
+# ADR-705：远端形状值域（防毒化封顶，非业务配额；与 ADR-704 同口径）。
+MAX_COUNT = 10**15
+MAX_IDENTITY_CHARS = 4096
+
+
 def safe_int(value: str | int | bool | None, default: int = 0) -> int:
     if isinstance(value, bool):
         return default
     if isinstance(value, int):
-        return value
+        return min(max(value, -MAX_COUNT), MAX_COUNT)
     if isinstance(value, str):
+        text = value.strip()
+        digits = text[1:] if text[:1] in ("+", "-") else text
+        if digits and all("0" <= c <= "9" for c in digits) and len(digits) > 16:
+            # 超长数字串贴界，不进 int()（5000 位撞转换上限、此前回 default
+            # 让 char_count 归零；贴界与巨数 int 同口径）。
+            return -MAX_COUNT if text.startswith("-") else MAX_COUNT
         try:
-            return int(value)
+            return min(max(int(value), -MAX_COUNT), MAX_COUNT)
         except ValueError:
             return default
     return default
 
 
+def _count(value: object) -> int:
+    """计数字段：safe_int 后钳 [0, MAX_COUNT]（负字数/段数无意义）。"""
+    return min(max(safe_int(value), 0), MAX_COUNT)  # type: ignore[arg-type]
+
+
+def _text(value: object, max_chars: int, fallback: str = "") -> str:
+    """展示文本只认 str（容器不 str() 垃圾化），截断到上限。"""
+    if not isinstance(value, str) or not value:
+        return fallback
+    return truncate_text(value, max_chars)
+
+
+def _identity(value: object) -> str:
+    """身份字段：非空 str 且不超界才保留原样（超界回空，不截断防碰撞）。"""
+    if not isinstance(value, str) or not value.strip():
+        return ""
+    return value if len(value) <= MAX_IDENTITY_CHARS else ""
+
+
 def normalize_summary(entry: dict, authority: str) -> dict:
-    char_count = safe_int(entry.get("char_count", entry.get("charCount", 0)))
+    char_count = _count(entry.get("char_count", entry.get("charCount", 0)))
+    content_mode = entry.get("content_mode")
     return {
-        "entry_id": str(entry.get("entry_id", "") or ""),
-        "title": truncate_text(str(entry.get("title", "") or ""), MAX_NAME_CHARS),
-        "preview": truncate_text(
-            str(entry.get("preview", "") or ""), MAX_PREVIEW_CHARS
-        ),
-        "source_key": str(entry.get("source_key", "") or ""),
-        "source_label": truncate_text(
-            str(entry.get("source_label", "") or ""), MAX_LABEL_CHARS
-        ),
+        "entry_id": _identity(entry.get("entry_id")),
+        "title": _text(entry.get("title"), MAX_NAME_CHARS),
+        "preview": _text(entry.get("preview"), MAX_PREVIEW_CHARS),
+        "source_key": _identity(entry.get("source_key")),
+        "source_label": _text(entry.get("source_label"), MAX_LABEL_CHARS),
         "charCount": char_count,
         "char_count": char_count,
-        "fetched_at": str(entry.get("fetched_at", entry.get("updated_at", "")) or ""),
-        "category": truncate_text(
-            str(entry.get("category", "") or ""), MAX_CATEGORY_CHARS
-        ),
+        "fetched_at": _text(entry.get("fetched_at", entry.get("updated_at")), 128),
+        "category": _text(entry.get("category"), MAX_CATEGORY_CHARS),
         "tags": capped_tags(entry.get("tags")),
-        "content_mode": str(entry.get("content_mode", "inline") or "inline"),
-        "current_revision_id": str(entry.get("current_revision_id", "") or ""),
-        "segment_count": safe_int(entry.get("segment_count")),
-        "segment_size_hint": safe_int(entry.get("segment_size_hint")),
-        "authority": str(entry.get("authority", authority) or authority),
+        "content_mode": content_mode
+        if content_mode in ("inline", "segmented")
+        else "inline",
+        "current_revision_id": _identity(entry.get("current_revision_id")),
+        "segment_count": _count(entry.get("segment_count")),
+        "segment_size_hint": _count(entry.get("segment_size_hint")),
+        "authority": _identity(entry.get("authority")) or authority,
         # 权利字段透传（D4-part2，ADR-421）：hub texts/ 摘要自带，旧源缺失回空串。
-        "author": truncate_text(str(entry.get("author", "") or ""), MAX_NAME_CHARS),
-        "license": str(entry.get("license", "") or ""),
-        "source": str(entry.get("source", "") or ""),
+        "author": _text(entry.get("author"), MAX_NAME_CHARS),
+        "license": _text(entry.get("license"), MAX_LABEL_CHARS),
+        "source": _text(entry.get("source"), MAX_DESCRIPTION_CHARS),
     }
 
 
 def normalize_source(source: dict) -> dict:
-    char_count = safe_int(source.get("char_count", source.get("charCount", 0)))
+    char_count = _count(source.get("char_count", source.get("charCount", 0)))
+    source_key = _identity(source.get("source_key"))
     return {
         "id": safe_int(source.get("id")),
-        "source_key": str(source.get("source_key", "") or ""),
-        "label": truncate_text(
-            str(source.get("label", source.get("source_key", "")) or ""),
-            MAX_LABEL_CHARS,
-        ),
-        "description": truncate_text(
-            str(source.get("description", "") or ""), MAX_DESCRIPTION_CHARS
-        ),
+        "source_key": source_key,
+        "label": _text(source.get("label"), MAX_LABEL_CHARS, source_key),
+        "description": _text(source.get("description"), MAX_DESCRIPTION_CHARS),
         "char_count": char_count,
         "charCount": char_count,
-        "category": truncate_text(
-            str(source.get("category", "") or ""), MAX_CATEGORY_CHARS
-        ),
-        "entry_count": safe_int(source.get("entry_count")),
+        "category": _text(source.get("category"), MAX_CATEGORY_CHARS),
+        "entry_count": _count(source.get("entry_count")),
         "tags": capped_tags(source.get("tags")),
-        "rights_summary": str(source.get("rights_summary", "") or ""),
-        "updated_at": str(source.get("updated_at", "") or ""),
+        "rights_summary": _text(source.get("rights_summary"), MAX_DESCRIPTION_CHARS),
+        "updated_at": _text(source.get("updated_at"), 128),
     }

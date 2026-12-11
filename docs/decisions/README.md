@@ -1,4 +1,4 @@
-<!-- 状态: active | 最后验证: 2026-12-11 -->
+<!-- 状态: active | 最后验证: 2026-12-12 -->
 # 架构决策记录
 
 > 记录重要的架构决策及其上下文。每个 ADR 包含：背景、选项、决策、影响。
@@ -721,6 +721,7 @@
 | 702 | [LLM 流式 / 更新版本与资产远端形状收口——提取单点与有界清洗](./702-remote-shape-closure.md) | 2026-12-11 | accepted |
 | 703 | [ApiClient 返回形状 / 晴发文远端形状收口——信封归一与有界清洗](./703-wenlai-shape-closure.md) | 2026-12-11 | accepted |
 | 704 | [repo manifest 远端形状收口——priority 单点与有界清洗](./704-manifest-shape-closure.md) | 2026-12-11 | accepted |
+| 705 | [注册表索引与条目归一远端形状收口——unhashable 崩点与有界清洗](./705-registry-normalize-shape-closure.md) | 2026-12-12 | accepted |
 
 ---
 

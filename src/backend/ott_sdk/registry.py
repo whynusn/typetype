@@ -73,6 +73,35 @@ SIGNATURE_STATUSES: frozenset[str] = frozenset(
 
 FetchJson = Callable[[str], dict | None]
 
+# ADR-705：远端形状值域（防毒化封顶，非业务配额；与 ADR-704 manifest 同口径）。
+MAX_IDENTITY_CHARS = 4096
+MAX_URL_CHARS = 4096
+
+
+def _identity(value: object) -> str:
+    """身份字段：非空 str 且不超界才保留原样（超界回空，不截断防碰撞）。"""
+    if not isinstance(value, str) or not value.strip():
+        return ""
+    return value if len(value) <= MAX_IDENTITY_CHARS else ""
+
+
+def _text(value: object, max_chars: int, fallback: str = "") -> str:
+    """展示文本只认 str（容器不 str() 垃圾化），截断到上限。"""
+    if not isinstance(value, str) or not value:
+        return fallback
+    return truncate_text(value, max_chars)
+
+
+def _bool_flag(value: object) -> bool:
+    """布尔标志只认明确形态：bool("false") 为 True 会反转 trust.required。"""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, int) and value in (0, 1):
+        return bool(value)
+    if isinstance(value, str):
+        return value.strip().lower() in ("true", "1")
+    return False
+
 
 class RegistryError(ValueError):
     """注册表索引形状非法（字段缺失、格式错误、repo_id 重复等）。"""
@@ -82,7 +111,7 @@ def _is_https_url(value: object) -> bool:
     return (
         isinstance(value, str)
         and value.startswith("https://")
-        and len(value) > len("https://")
+        and len("https://") < len(value) <= MAX_URL_CHARS
     )
 
 
@@ -155,7 +184,9 @@ class RegistryIndex:
 
     def __post_init__(self) -> None:
         # signature_status 取值集以 SIGNATURE_STATUSES 为单一事实源（ADR-646）。
-        if self.signature_status not in SIGNATURE_STATUSES:
+        if not isinstance(self.signature_status, str) or (
+            self.signature_status not in SIGNATURE_STATUSES
+        ):
             raise RegistryError(
                 f"signature_status must be one of {sorted(SIGNATURE_STATUSES)}"
             )
@@ -179,8 +210,16 @@ def _parse_hub(data: object, index: int) -> tuple[RegistryHub, list[dict]]:
         raise RegistryError(
             f"hubs[{index}]: pubkey_fingerprint must be 64 lowercase hex chars"
         )
+    repo_id = _identity(data.get("repo_id"))
+    if not repo_id:
+        raise RegistryError(
+            f"hubs[{index}]: repo_id must be a non-empty string "
+            f"of at most {MAX_IDENTITY_CHARS} chars"
+        )
     status = data.get("status")
-    if status not in REGISTRY_STATUSES:
+    # ADR-705：容器 status 对 frozenset 做 in 判定抛 TypeError（unhashable），
+    # 穿透 fetch_registry_index 只捕 RegistryError 的兜底打崩发现页。
+    if not isinstance(status, str) or status not in REGISTRY_STATUSES:
         raise RegistryError(
             f"hubs[{index}]: status must be one of {sorted(REGISTRY_STATUSES)}"
         )
@@ -218,21 +257,17 @@ def _parse_hub(data: object, index: int) -> tuple[RegistryHub, list[dict]]:
         raise RegistryError(f"hubs[{index}]: maintainer must be an object")
     return (
         RegistryHub(
-            repo_id=str(data["repo_id"]),
-            name=truncate_text(str(data["name"]), MAX_NAME_CHARS),
+            repo_id=repo_id,
+            name=_text(data.get("name"), MAX_NAME_CHARS, repo_id),
             manifest_url=str(data["manifest_url"]),
             pubkey_fingerprint=str(data["pubkey_fingerprint"]),
-            status=str(status),
-            description=truncate_text(
-                str(data.get("description", "") or ""), MAX_DESCRIPTION_CHARS
-            ),
+            status=status,
+            description=_text(data.get("description"), MAX_DESCRIPTION_CHARS),
             tags=tuple(capped_tags(data.get("tags"))),
             languages=tuple(capped_tags(data.get("languages"))),
             mirrors=tuple(str(m) for m in mirrors),
             ipfs_cid=str(ipfs_cid) if isinstance(ipfs_cid, str) else None,
-            maintainer_name=truncate_text(
-                str(maintainer.get("name", "") or ""), MAX_NAME_CHARS
-            ),
+            maintainer_name=_text(maintainer.get("name"), MAX_NAME_CHARS),
         ),
         [dict(end) for end in endorsements],
     )
@@ -251,8 +286,10 @@ def signature_status(data: dict) -> str:
     sig = trust.get("signature")
     if not pubkey or not sig:
         return "unsigned"
+    if not isinstance(pubkey, str) or not isinstance(sig, str):
+        return "signed-invalid"
     try:
-        valid = verify_manifest_signature(data, str(pubkey), str(sig))
+        valid = verify_manifest_signature(data, pubkey, sig)
     except Exception:
         return "signed-invalid"
     return "signed-valid" if valid else "signed-invalid"
@@ -292,6 +329,10 @@ def _parse_claims(data: object, repo_ids: set[str]) -> tuple[RegistryClaim, ...]
                 raise RegistryError(f"{prefix}: missing required field {field!r}")
             if not isinstance(claim[field], str) or not claim[field]:
                 raise RegistryError(f"{prefix}: {field} must be a non-empty string")
+        if len(claim["source_id"]) > MAX_IDENTITY_CHARS:
+            raise RegistryError(
+                f"{prefix}: source_id exceeds {MAX_IDENTITY_CHARS} chars"
+            )
         if claim["repo_id"] not in repo_ids:
             raise RegistryError(
                 f"{prefix}: repo_id {claim['repo_id']!r} is not a listed hub"
@@ -412,15 +453,21 @@ def parse_registry_index(data: object) -> RegistryIndex:
         sig = trust.get("signature")
         if sig is not None and not _is_hex(sig, 128):
             raise RegistryError("trust.signature must be 128 lowercase hex chars")
-        if trust.get("required") is True and not (pubkey and sig):
+        trust_required = _bool_flag(trust.get("required", False))
+        if trust_required and not (pubkey and sig):
             raise RegistryError(
                 "trust.required is true but pubkey/signature is missing"
             )
-        trust_required = bool(trust.get("required", False))
+    registry_id = _identity(data.get("registry_id"))
+    if not registry_id:
+        raise RegistryError(
+            f"registry_id must be a non-empty string "
+            f"of at most {MAX_IDENTITY_CHARS} chars"
+        )
     return RegistryIndex(
-        registry_id=str(data["registry_id"]),
-        name=truncate_text(str(data["name"]), MAX_NAME_CHARS),
-        updated_at=str(data["updated_at"]),
+        registry_id=registry_id,
+        name=_text(data.get("name"), MAX_NAME_CHARS, registry_id),
+        updated_at=_text(data.get("updated_at"), 128),
         hubs=tuple(parsed),
         trust_required=trust_required,
         signature_status=signature_status(data),
@@ -439,7 +486,7 @@ def list_hubs(
     """
     rank = {"active": 0, "unmaintained": 1, "suspended": 2}
     hubs = [h for h in index.hubs if include_suspended or h.status != "suspended"]
-    return sorted(hubs, key=lambda h: (rank[h.status], h.repo_id))
+    return sorted(hubs, key=lambda h: (rank.get(h.status, 3), h.repo_id))
 
 
 def registry_claim_to_dict(claim: RegistryClaim) -> dict:
