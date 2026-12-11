@@ -1,4 +1,4 @@
-"""打字文本 Unicode 规范化、搜索折叠、自然序与字素簇段界单点（ADR-657/659/662/689/691/692/693）。
+"""打字文本 Unicode 规范化、搜索折叠、自然序与字素簇段界单点（ADR-657/659/662/689/691/692/693/694）。
 
 同一视觉文本有多种码点表示：``é`` 可为单码点 U+00E9（NFC），
 也可为 ``e`` + 组合重音符 U+0301（NFD）；韩文音节同理可拆成
@@ -125,6 +125,42 @@ def prepare_typing_text(text: str) -> str:
     if _UNTYPEABLE_RE.search(text):
         text = _UNTYPEABLE_RE.sub("", text)
     return normalize_text(text)
+
+
+# ADR-694 空格等价类：Unicode Zs 全部 17 个（半角/全角/NBSP/
+# 窄 NBSP/EM 空格/细空格等）。输入法空格键只产出 U+0020 或
+# U+3000（全/半角模式），其余 Zs 码点根本打不出来；网页/排版
+# 软件粘来的文本却常带 NBSP（法语标点前、千分位）、U+202F、
+# U+2009 等。载文保留原样展示（宽度是排版内容，ADR-693），
+# 计分按等价类判对。
+_SPACE_CHARS = frozenset(
+    " \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005"
+    "\u2006\u2007\u2008\u2009\u200a\u202f\u205f\u3000"
+)
+
+
+def typing_chars_match(typed: str, target: str) -> bool:
+    """计分逐字比对单点（ADR-694）：相等，或同属空格等价类。
+
+    此前两处比对都是精确 ``!=``：目标是 NBSP/全角空格、用户
+    按空格键打出半角空格，视觉同为空格却判错、连对清零、
+    字准被扣；目标半角、输入法全角模式打出 U+3000 同样判
+    错。等价只放宽空格类：全/半角标点（，。 vs ,.）是打字
+    目标本身、输入法打得出，不等价；字母大小写、全角字母
+    同理不等价。收口测试以 ``unicodedata`` 全表扫描锁死
+    Zs 集合（新版 Unicode 新增 Zs 时测试指出补表）。
+    """
+    return typed == target or (typed in _SPACE_CHARS and target in _SPACE_CHARS)
+
+
+def fold_space_char(char: str) -> str:
+    """字符统计键的空格折叠（ADR-694）：Zs 一律记 U+0020。
+
+    计分已把空格类判为同一字，统计键再按变体分叉会把同一
+    空格的耗时/错误拆到 NBSP、全角空格等不可见行里，弱字
+    列表出现看不见的字。非空格原样返回。
+    """
+    return " " if char in _SPACE_CHARS else char
 
 
 _SEARCH_INVISIBLE_SPACE = re.compile("[\u200b\ufeff]")

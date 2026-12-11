@@ -10,7 +10,7 @@ from ...ports.async_executor import AsyncExecutor
 from ...ports.char_daily_stats_repository import CharDailyStatsRepository
 from ...ports.char_stats_repository import CharStatsRepository
 from ...utils.logger import log_debug, log_debug_enabled, log_warning
-from ...utils.text_normalize import normalize_text
+from ...utils.text_normalize import fold_space_char, normalize_text
 from .char_daily_report import (
     build_daily_char_history,
     build_daily_char_ranking,
@@ -138,6 +138,8 @@ class CharStatsService:
     def accumulate(self, char: str, keystroke_ms: float, is_error: bool) -> None:
         # ADR-657：统计键统一 NFC，同一视觉字不因码点表示分叉成两行
         char = normalize_text(char)
+        # ADR-694：空格类统计键折叠 U+0020，与计分等价类同口径
+        char = fold_space_char(char)
         # 全局缓存（持久化，弱字分析）
         if char not in self._cache:
             existing = self._repo.get(char)
@@ -1176,7 +1178,8 @@ class CharStatsService:
 
         slow_positions: set[int] = set()
         for i, ch in enumerate(text):
-            if ch in slow_data:
+            # ADR-694：慢字键已折叠空格类，位置匹配同口径折叠
+            if fold_space_char(ch) in slow_data:
                 slow_positions.add(i)
 
         if not slow_positions:
@@ -1216,7 +1219,9 @@ class CharStatsService:
             if range_slow:
                 word_text = "".join(text[p] for p in range(start, end))
                 # 词组耗时 = 词组内所有字的时间之和（每个字的 per_char_ms 相同）
-                sum_time = round(sum(slow_data[text[p]] for p in range_slow), 1)
+                sum_time = round(
+                    sum(slow_data[fold_space_char(text[p])] for p in range_slow), 1
+                )
                 result.append((word_text, sum_time))
                 covered_slow.update(range_slow)
                 log_debug(
@@ -1228,10 +1233,11 @@ class CharStatsService:
         remaining_slow = sorted(slow_positions - covered_slow)
         for pos in remaining_slow:
             ch = text[pos]
-            if ch in slow_data:  # pragma: no cover - ADR-550 已证不可达
-                result.append((ch, slow_data[ch]))
+            if fold_space_char(ch) in slow_data:
+                result.append((ch, slow_data[fold_space_char(ch)]))
                 log_debug(
-                    f"[CharStatsService] remaining single: '{ch}' time={slow_data[ch]}s"
+                    f"[CharStatsService] remaining single: '{ch}' "
+                    f"time={slow_data[fold_space_char(ch)]}s"
                 )
 
         heap: list[tuple[float, str]] = []

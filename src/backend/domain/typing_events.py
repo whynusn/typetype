@@ -22,6 +22,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from ..utils.logger import log_debug, log_debug_enabled
+from ..utils.text_normalize import typing_chars_match
 from .services.char_stats_service import CharStatsService
 
 if TYPE_CHECKING:
@@ -475,7 +476,7 @@ def _apply_text_committed(
             if pos >= state.total_chars:
                 break
             char = state.plain_doc[pos]
-            is_error = text[i] != char
+            is_error = not typing_chars_match(text[i], char)
             char_updates.append((pos, char, is_error))
 
             pre_sum = state.wrong_char_prefix_sum.get(pos - 1, 0) if pos > 0 else 0
@@ -557,7 +558,7 @@ def _apply_text_committed(
             if begin_pos + i >= state.total_chars:
                 break
             char = state.plain_doc[begin_pos + i]
-            is_error = text[i] != char
+            is_error = not typing_chars_match(text[i], char)
             char_updates.append((begin_pos + i, char, is_error))
 
             pre_sum = (
