@@ -36,6 +36,7 @@ from __future__ import annotations
 from typing import Any
 
 from .safe_numbers import clamp_count, clamp_metric, is_finite_number
+from .slice_criteria import infer_condition_on
 
 __all__ = [
     "SLICE_COUNT_KEYS",
@@ -43,6 +44,7 @@ __all__ = [
     "sanitize_advance_mode",
     "sanitize_pass_count",
     "sanitize_progress_entry",
+    "sanitize_slice_metrics_prefs",
     "sanitize_shuffle_seed",
     "sanitize_slice_metrics",
     "sanitize_slice_stats",
@@ -326,3 +328,26 @@ def sanitize_progress_entry(value: Any) -> dict[str, Any] | None:
         result["advance_mode"] = advance_mode
     result["shuffle_seed"] = sanitize_shuffle_seed(value.get("shuffle_seed"))
     return result
+
+
+def sanitize_slice_metrics_prefs(
+    value: Any, defaults: dict[str, Any]
+) -> dict[str, Any]:
+    """分片指标偏好文件读回净化（ADR-701）。
+
+    偏好是完整形状（defaults 补全）：指标值域同
+    sanitize_slice_metrics（阈值/降幅非负有限、连达标钳
+    [1, 9999]、on_fail 只认枚举、自动降击只认 bool，
+    非法保留 defaults 而非钳 0 关门）；condition_on 只认
+    bool，缺键/非 bool 时由清洗后的指标推断（ADR-696
+    旧文件口径，毒化真值 []/{} 不再误判为开）。未知键
+    丢弃（同 ADR-699 落盘口径），合法偏好逐字不变。
+    """
+    result = sanitize_slice_metrics(value, defaults)
+    raw_condition = value.get("condition_on") if isinstance(value, dict) else None
+    if isinstance(raw_condition, bool):
+        result["condition_on"] = raw_condition
+    else:
+        result["condition_on"] = infer_condition_on(result, on_fail_counts=False)
+    # 键序对齐 defaults（condition_on 首位），合法文件逐字不变
+    return {key: result[key] for key in defaults if key in result}

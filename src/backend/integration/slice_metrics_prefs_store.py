@@ -17,7 +17,7 @@ from ..utils.file_lock import merge_changed, sidecar_lock
 from ..utils.file_read import FileTooLargeError
 from ..utils.quarantine import quarantine_corrupt_file
 from ..utils.safe_json import bounded_json_load
-from ..utils.slice_criteria import infer_condition_on
+from ..utils.slice_snapshot import sanitize_slice_metrics_prefs
 
 
 class SliceMetricsPrefsStore:
@@ -47,9 +47,9 @@ class SliceMetricsPrefsStore:
             # ADR-683：读含暂存（缺键补默认同 _load_raw 口径）；
             # baseline 保持落盘前快照，重试三方合并才不会把
             # 暂存改动误判为「没改过」
-            result = dict(self._DEFAULTS)
-            result.update(copy.deepcopy(self._pending))
-            return result
+            return sanitize_slice_metrics_prefs(
+                copy.deepcopy(self._pending), self._DEFAULTS
+            )
         prefs = self._load_raw()
         self._baseline = copy.deepcopy(prefs)
         return prefs
@@ -75,14 +75,9 @@ class SliceMetricsPrefsStore:
             quarantine_corrupt_file(self._path)
             return dict(self._DEFAULTS)
 
-        # 合并默认值，确保新字段存在
-        result = dict(self._DEFAULTS)
-        result.update(data)
-        if "condition_on" not in data:
-            # ADR-696：旧偏好无开关字段，由指标推断补齐
-            # （on_fail 是面板原值、不计入，见 slice_criteria）
-            result["condition_on"] = infer_condition_on(result, on_fail_counts=False)
-        return result
+        # ADR-701：读回清洗单点（合并默认值 + 值域 + 旧文件
+        # condition_on 推断，见 slice_snapshot）
+        return sanitize_slice_metrics_prefs(data, self._DEFAULTS)
 
     def save(self, prefs: dict[str, Any]) -> bool:
         """保存指标偏好到 JSON 文件，落盘失败暂存待重试（ADR-683）。
@@ -94,6 +89,8 @@ class SliceMetricsPrefsStore:
             True 已落盘；False 落盘失败已暂存，下次保存 /
             flush_pending 重试。
         """
+        # ADR-701：写入口同口径清洗，毒化入参不落盘/不暂存驻留
+        prefs = sanitize_slice_metrics_prefs(prefs, self._DEFAULTS)
         try:
             self._path.parent.mkdir(parents=True, exist_ok=True)
             with sidecar_lock(self._path) as resolved:

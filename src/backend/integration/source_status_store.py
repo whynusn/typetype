@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import math
 import json
 import threading
 import time
@@ -27,11 +28,110 @@ from ..utils.cache_quota import (
     maybe_prune_cache,
 )
 from ..utils.safe_json import bounded_json_load
-from ..utils.safe_numbers import finite_float, finite_int
+from ..utils.safe_numbers import clamp_count, finite_float, finite_int
 
 
 def _authority_hash(authority: str) -> str:
     return hashlib.sha256(authority.encode("utf-8")).hexdigest()[:12]
+
+
+# ADR-701：源状态读回值域。state 只认三枚举，时间戳只认有限
+# epoch 秒（9999 年内，同 ADR-700），文本字段只认 str 且有界，
+# refresh_policy 归一枚举 + interval 钳一年；未知键丢弃。
+_VALID_STATES = frozenset({"unknown", "ok", "failed"})
+_VALID_POLICY_MODES = frozenset({"static", "interval", "on_demand"})
+_MAX_TIMESTAMP = 253402300799.0
+_MAX_INTERVAL_SECONDS = 366 * 86400
+_TEXT_KEYS = (
+    "message",
+    "last_error",
+    "source_label",
+    "source_type",
+    "repo_id",
+    "repo_name",
+    "repo_url",
+)
+_TIMESTAMP_KEYS = ("last_checked_at", "last_success_at", "last_error_at")
+
+
+def _safe_text(value: Any, limit: int = 4096) -> str:
+    if not isinstance(value, str):
+        return ""
+    return "".join(
+        "\ufffd" if 0xD800 <= ord(ch) <= 0xDFFF else ch for ch in value[:limit]
+    )
+
+
+def _safe_timestamp(value: Any) -> float | int | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        number = float(value)
+    except OverflowError:
+        return None
+    if not math.isfinite(number) or not 0.0 <= number <= _MAX_TIMESTAMP:
+        return None
+    return value
+
+
+def _safe_policy(value: Any) -> dict[str, Any] | None:
+    if not isinstance(value, dict):
+        return None
+    mode = value.get("mode")
+    policy: dict[str, Any] = {
+        "mode": mode
+        if isinstance(mode, str) and mode in _VALID_POLICY_MODES
+        else "on_demand"
+    }
+    if "interval_seconds" in value:
+        interval = value["interval_seconds"]
+        policy["interval_seconds"] = (
+            min(max(interval, 0), _MAX_INTERVAL_SECONDS)
+            if isinstance(interval, int) and not isinstance(interval, bool)
+            else 0
+        )
+    return policy
+
+
+def sanitize_source_status(value: Any, authority: str) -> dict[str, Any]:
+    """源健康状态清洗单点（ADR-701）：合法状态逐字不变。
+
+    authority 以请求方为准（文件内冒充不改归属）；state
+    非法回 unknown；时间戳非法回 None（QML 不再收到
+    NaN/巨数/字符串日期）；consecutive_failures 钳计数
+    值域；文本非 str 回空串；refresh_policy 归一。
+    """
+    result: dict[str, Any] = {
+        "authority": authority,
+        "state": "unknown",
+        "message": "",
+        "last_checked_at": None,
+        "last_success_at": None,
+        "last_error_at": None,
+        "last_error": "",
+        "consecutive_failures": 0,
+        "source_label": "",
+        "source_type": "",
+        "repo_id": "",
+        "repo_name": "",
+        "repo_url": "",
+        "refresh_policy": None,
+    }
+    if not isinstance(value, dict):
+        return result
+    state = value.get("state")
+    if isinstance(state, str) and state in _VALID_STATES:
+        result["state"] = state
+    for key in _TEXT_KEYS:
+        result[key] = _safe_text(value.get(key))
+    for key in _TIMESTAMP_KEYS:
+        result[key] = _safe_timestamp(value.get(key))
+    failures = value.get("consecutive_failures")
+    result["consecutive_failures"] = (
+        0 if isinstance(failures, bool) else clamp_count(failures)
+    )
+    result["refresh_policy"] = _safe_policy(value.get("refresh_policy"))
+    return result
 
 
 class SourceStatusStore:
@@ -63,7 +163,9 @@ class SourceStatusStore:
         """读取状态；不存在或损坏 → 缺省状态。读含暂存（ADR-685）。"""
         with self._lock:
             if authority in self._pending:
-                return copy.deepcopy(self._pending[authority])
+                return sanitize_source_status(
+                    copy.deepcopy(self._pending[authority]), authority
+                )
             if authority in self._removed:
                 return self._empty_status(authority)
         return self._get_disk(authority)
@@ -77,10 +179,8 @@ class SourceStatusStore:
                 data = bounded_json_load(f)
         except (OSError, json.JSONDecodeError, ValueError, TypeError):
             return self._empty_status(authority)
-        if not isinstance(data, dict):
-            return self._empty_status(authority)
-        data.setdefault("authority", authority)
-        return data
+        # ADR-701：读出口清洗，毒化字段不直达 QML/写回驻留
+        return sanitize_source_status(data, authority)
 
     def list_all(self) -> dict[str, dict[str, Any]]:
         """返回全部 authority 状态映射（缺省状态不落盘，由 get 兜底）。"""
@@ -98,8 +198,14 @@ class SourceStatusStore:
                     continue
                 if not isinstance(raw, dict):
                     continue
-                authority = str(raw.get("authority", ""))
-                if not authority:
+                authority = raw.get("authority", "")
+                # ADR-701：文件名即 authority 哈希，内容冒充
+                # 他方 authority 的文件不进映射（防状态串源）
+                if (
+                    not isinstance(authority, str)
+                    or not authority
+                    or _authority_hash(authority) != path.stem
+                ):
                     continue
                 result[authority] = self.get(authority)
         except OSError:
@@ -109,7 +215,9 @@ class SourceStatusStore:
             for authority in self._removed:
                 result.pop(authority, None)
             for authority, status in self._pending.items():
-                result[authority] = copy.deepcopy(status)
+                result[authority] = sanitize_source_status(
+                    copy.deepcopy(status), authority
+                )
         return result
 
     def remove(self, authority: str) -> None:
@@ -130,22 +238,7 @@ class SourceStatusStore:
 
     @staticmethod
     def _empty_status(authority: str) -> dict[str, Any]:
-        return {
-            "authority": authority,
-            "state": "unknown",
-            "message": "",
-            "last_checked_at": None,
-            "last_success_at": None,
-            "last_error_at": None,
-            "last_error": "",
-            "consecutive_failures": 0,
-            "source_label": "",
-            "source_type": "",
-            "repo_id": "",
-            "repo_name": "",
-            "repo_url": "",
-            "refresh_policy": None,
-        }
+        return sanitize_source_status(None, authority)
 
     # ------------------------------------------------------------------
     # 写
@@ -199,6 +292,8 @@ class SourceStatusStore:
             return ok
 
     def _write(self, authority: str, current: dict[str, Any]) -> bool:
+        # ADR-701：落盘前最后一道清洗，暂存/写回不带毒化字段
+        current = sanitize_source_status(current, authority)
         try:
             path = self._path(authority)
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -291,18 +386,17 @@ class SourceStatusStore:
                     "consecutive_failures": failures,
                 }
             )
-        # 元数据只在调用方显式提供时覆盖（避免失败状态丢失展示名）
-        if source_label:
-            current["source_label"] = source_label
-        if source_type:
-            current["source_type"] = source_type
-        if repo_id:
-            current["repo_id"] = repo_id
-        if repo_name:
-            current["repo_name"] = repo_name
-        if repo_url:
-            current["repo_url"] = repo_url
+        # 元数据只在调用方显式提供时覆盖（避免失败状态丢失展示名）；
+        # ADR-701：非 str 元数据不入状态，策略入参同口径归一
+        for key, item in (
+            ("source_label", source_label),
+            ("source_type", source_type),
+            ("repo_id", repo_id),
+            ("repo_name", repo_name),
+            ("repo_url", repo_url),
+        ):
+            if isinstance(item, str) and item:
+                current[key] = _safe_text(item)
         if refresh_policy is not None:
-            current["refresh_policy"] = refresh_policy
-        current.setdefault("authority", authority)
-        return current
+            current["refresh_policy"] = _safe_policy(refresh_policy)
+        return sanitize_source_status(current, authority)
