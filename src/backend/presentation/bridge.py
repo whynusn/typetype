@@ -3260,9 +3260,10 @@ class Bridge(QObject):
         # 这里仅推进起始片
         effective_start_slice = start_slice
         if restored_progress:
-            saved_slice = restored_progress.get("current_slice", 1)
-            saved_total = restored_progress.get("total_slices", 0)
-            if saved_slice > 1 and saved_slice <= saved_total:
+            # ADR-698：进度文件数值不可信，字符串/NaN 直比会抛错
+            saved_slice = finite_int(restored_progress.get("current_slice", 1), 1)
+            saved_total = finite_int(restored_progress.get("total_slices", 0), 0)
+            if 1 < saved_slice <= saved_total:
                 effective_start_slice = saved_slice
 
         # 用原始用户指标初始化 per-slice 列表（确保未访问片段保持原始值）

@@ -13,6 +13,7 @@ from ...models.dto.score_dto import (
 )
 from ...models.entity.session_stat import SessionStat
 from ...ports.clipboard import ClipboardWriter
+from ...utils.slice_snapshot import sanitize_slice_stats
 
 if TYPE_CHECKING:
     from ...config.runtime_config import RuntimeConfig
@@ -32,6 +33,19 @@ class _AggregateMetrics:
     total_correction: int
     total_time: float
     total_key_strokes: float
+
+
+def _clean_slice_stats(slice_stats: list[dict]) -> list[dict]:
+    """聚合入口值域清洗（ADR-698）：非 dict 条目丢弃，其余补全钳制。
+
+    快照可能来自恢复进度或 QML 直传，缺键/NaN/负数/巨数不得
+    让聚合抛错或展示 nan（ADR-697 已知局限在此收口）。
+    """
+    if not isinstance(slice_stats, (list, tuple)):
+        return []
+    return [
+        clean for s in slice_stats if (clean := sanitize_slice_stats(s)) is not None
+    ]
 
 
 def _aggregate_metrics(slice_stats: list[dict]) -> _AggregateMetrics:
@@ -195,9 +209,10 @@ class ScoreGateway:
             slice_stats: 每片 SessionStat 快照列表（dict 格式）
             slice_count: 片数
         """
-        if not slice_stats:
+        cleaned = _clean_slice_stats(slice_stats)
+        if not cleaned:
             return ""
-        agg = _aggregate_metrics(slice_stats)
+        agg = _aggregate_metrics(cleaned)
 
         # 统一指标顺序：速度 → 击键 → 码长 → 错字 → 回改 → 退格 → 键准 → 字数 → 用时 → 键数
         # 格式：秒/% 单位紧贴值，其他单位前有空格，无单位无空格
@@ -228,9 +243,10 @@ class ScoreGateway:
         self, slice_stats: list[dict], slice_count: int
     ) -> str:
         """构建分片模式综合成绩纯文本（木易单行格式，用于剪贴板）。"""
-        if not slice_stats:
+        cleaned = _clean_slice_stats(slice_stats)
+        if not cleaned:
             return ""
-        agg = _aggregate_metrics(slice_stats)
+        agg = _aggregate_metrics(cleaned)
 
         return (
             f"综合成绩（{slice_count}片）"

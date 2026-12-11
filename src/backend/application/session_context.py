@@ -15,6 +15,11 @@ from __future__ import annotations
 
 from enum import Enum, auto
 
+from ..utils.slice_snapshot import (
+    sanitize_pass_count,
+    sanitize_slice_metrics,
+    sanitize_slice_stats,
+)
 from ..utils.text_normalize import (
     prepare_typing_text,
     shuffle_text_clusters,
@@ -398,20 +403,58 @@ class TypingSessionContext:
         }
 
     def apply_metrics_dict(self, m: dict) -> None:
-        """从字典恢复标量指标。"""
-        self._key_stroke_min = m.get("key_stroke_min", self._key_stroke_min)
-        self._speed_min = m.get("speed_min", self._speed_min)
-        self._accuracy_min = m.get("accuracy_min", self._accuracy_min)
-        self._pass_count_min = m.get("pass_count_min", self._pass_count_min)
-        self._on_fail_action = m.get("on_fail_action", self._on_fail_action)
-        self._auto_decrease_enabled = m.get(
-            "auto_decrease_enabled", self._auto_decrease_enabled
-        )
-        self._key_stroke_decrease = m.get(
-            "key_stroke_decrease", self._key_stroke_decrease
-        )
-        self._speed_decrease = m.get("speed_decrease", self._speed_decrease)
-        self._accuracy_decrease = m.get("accuracy_decrease", self._accuracy_decrease)
+        """从字典恢复标量指标（ADR-698：恢复边界值域清洗）。
+
+        非 dict 直接忽略；缺键/非法值保留当前生效值，合法值
+        （含合法 0 阈值，ADR-696）原样生效。
+        """
+        if not isinstance(m, dict):
+            return
+        clean = sanitize_slice_metrics(m, self._build_current_metrics_dict())
+        self._key_stroke_min = clean["key_stroke_min"]
+        self._speed_min = clean["speed_min"]
+        self._accuracy_min = clean["accuracy_min"]
+        self._pass_count_min = clean["pass_count_min"]
+        self._on_fail_action = clean["on_fail_action"]
+        self._auto_decrease_enabled = clean["auto_decrease_enabled"]
+        self._key_stroke_decrease = clean["key_stroke_decrease"]
+        self._speed_decrease = clean["speed_decrease"]
+        self._accuracy_decrease = clean["accuracy_decrease"]
+
+    def restore_progress(self, rp: dict) -> None:
+        """从保存的进度 dict 恢复分片状态（ADR-698 值域收口）。
+
+        metrics / slice_pass_counts / slice_metrics / slice_stats
+        四路恢复统一经 slice_snapshot 清洗：毒化条目（非 dict、
+        缺键、字符串/NaN/负数/巨数）不再直灌状态，合法数据
+        逐字不变；越界条目静默忽略，非 list 整体忽略。
+        """
+        if not isinstance(rp, dict):
+            return
+        saved_metrics = rp.get("metrics")
+        if isinstance(saved_metrics, dict) and saved_metrics:
+            self.apply_metrics_dict(saved_metrics)
+        saved_counts = rp.get("slice_pass_counts")
+        if isinstance(saved_counts, (list, tuple)):
+            for i, count in enumerate(saved_counts):
+                if i < len(self._slice_pass_counts):
+                    self._slice_pass_counts[i] = sanitize_pass_count(count)
+        saved_slice_metrics = rp.get("slice_metrics")
+        if isinstance(saved_slice_metrics, (list, tuple)) and saved_slice_metrics:
+            for i, m in enumerate(saved_slice_metrics):
+                if i < len(self._slice_metrics):
+                    base = self._slice_metrics[i]
+                    if not isinstance(base, dict):
+                        base = self._build_current_metrics_dict()
+                    self._slice_metrics[i] = sanitize_slice_metrics(m, base)
+            self.restore_slice_metrics(self._slice_index)
+        saved_slice_stats = rp.get("slice_stats")
+        if isinstance(saved_slice_stats, (list, tuple)) and saved_slice_stats:
+            while len(self._slice_stats) < self._slice_total:
+                self._slice_stats.append(None)
+            for i, s in enumerate(saved_slice_stats):
+                if i < self._slice_total:
+                    self._slice_stats[i] = sanitize_slice_stats(s)
 
     def _init_slice_metrics(self, slice_total: int) -> None:
         """用当前标量指标初始化 per-slice 指标列表。"""
