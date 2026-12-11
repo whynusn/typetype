@@ -19,6 +19,7 @@ from ..ports.key_codes import KeyCodes
 from ..utils.logger import log_info, log_warning
 from ..utils.safe_json import bounded_json_loads
 from ..utils.safe_numbers import finite_float, finite_int
+from ..utils.slice_criteria import infer_condition_on
 from ..utils.text_normalize import prepare_typing_text, shuffle_text_clusters
 from ..application.exception_handler import GlobalExceptionHandler
 from ..application.usecases.slice_progress_usecase import (
@@ -3497,12 +3498,9 @@ class Bridge(QObject):
             "slice_size": p.get("slice_size", 0),
             "advance_mode": p.get("advance_mode", "sequential"),
             "full_shuffle": p.get("shuffle_seed") is not None,
-            "condition_on": bool(
-                metrics.get("key_stroke_min", 0)
-                or metrics.get("speed_min", 0)
-                or metrics.get("accuracy_min", 0)
-                or metrics.get("on_fail_action", "none") != "none"
-            ),
+            # ADR-696：推断补 pass_count_min（全 0 + 连达标
+            # 3 次 + 不重打是合法开达标，旧反推判关丢次数）
+            "condition_on": infer_condition_on(metrics, on_fail_counts=True),
             "key_stroke_min": metrics.get("key_stroke_min", 0),
             "speed_min": metrics.get("speed_min", 0),
             "accuracy_min": metrics.get("accuracy_min", 0),
@@ -3645,7 +3643,7 @@ class Bridge(QObject):
             return self._slice_metrics_prefs_usecase.load_prefs()
         return {}
 
-    @Slot(float, int, int, int, str, bool, float, int, int)
+    @Slot(float, int, int, int, str, bool, float, int, int, bool)
     def saveSliceMetricsPrefs(
         self,
         keyStrokeMin: float,
@@ -3657,6 +3655,7 @@ class Bridge(QObject):
         keyStrokeDecrease: float,
         speedDecrease: int,
         accuracyDecrease: int,
+        conditionOn: bool = False,
     ) -> None:
         if self._slice_metrics_prefs_usecase:
             self._slice_metrics_prefs_usecase.save_prefs(
@@ -3669,6 +3668,7 @@ class Bridge(QObject):
                 key_stroke_decrease=keyStrokeDecrease,
                 speed_decrease=speedDecrease,
                 accuracy_decrease=accuracyDecrease,
+                condition_on=conditionOn,
             )
 
     @Slot(result=str)

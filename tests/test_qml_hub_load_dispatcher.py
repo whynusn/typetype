@@ -91,17 +91,19 @@ def test_component_slice_prefs_body():
     assert "if (!root.bridge) return null" in code
     assert "root.bridge.loadSliceMetricsPrefs()" in code
     assert "if (!prefs || prefs.key_stroke_min === undefined) return null" in code
-    assert "keyStrokeMin: prefs.key_stroke_min" in code
-    assert "speedMin: prefs.speed_min || 100" in code
-    assert "accuracyMin: prefs.accuracy_min || 95" in code
-    assert "passCountMin: prefs.pass_count_min || 1" in code
+    # ADR-696：0 是合法阈值，取值走 pickDefined 不用 || 吞 0
+    assert "keyStrokeMin: SliceCriteria.pickDefined(prefs.key_stroke_min, 6.0)" in code
+    assert "speedMin: SliceCriteria.pickDefined(prefs.speed_min, 100)" in code
+    assert "accuracyMin: SliceCriteria.pickDefined(prefs.accuracy_min, 95)" in code
+    assert "passCountMin: SliceCriteria.pickDefined(prefs.pass_count_min, 1)" in code
+    assert "conditionOn: SliceCriteria.pickDefined(prefs.condition_on, false)" in code
     assert 'if (prefs.on_fail_action === "shuffle") onFailAction = "shuffle"' in code
     assert 'else if (prefs.on_fail_action === "retype") onFailAction = "retype"' in code
     assert "onFailAction: onFailAction" in code
-    assert "autoDecreaseEnabled: prefs.auto_decrease_enabled || false" in code
-    assert "keyStrokeDecrease: prefs.key_stroke_decrease || 0.0" in code
-    assert "speedDecrease: prefs.speed_decrease || 0" in code
-    assert "accuracyDecrease: prefs.accuracy_decrease || 0" in code
+    assert "autoDecreaseEnabled: SliceCriteria.pickDefined(prefs.auto_decrease_enabled, false)" in code
+    assert "keyStrokeDecrease: SliceCriteria.pickDefined(prefs.key_stroke_decrease, 0.0)" in code
+    assert "speedDecrease: SliceCriteria.pickDefined(prefs.speed_decrease, 0)" in code
+    assert "accuracyDecrease: SliceCriteria.pickDefined(prefs.accuracy_decrease, 0)" in code
 
 
 def test_component_readiness_and_timer_body():

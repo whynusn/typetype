@@ -712,6 +712,7 @@
 | 693 | [载文不可打字符收口——清洗归 prepare_typing_text 单点](./693-untypeable-text-closure.md) | 2026-12-11 | accepted |
 | 694 | [空格等价收口——计分比对归 typing_chars_match 单点](./694-space-equivalence-closure.md) | 2026-12-11 | accepted |
 | 695 | [主干身份收口——大小写/NFC-NFD 变体归 stem_identity_key 单点](./695-stem-identity-closure.md) | 2026-12-11 | accepted |
+| 696 | [零阈值收口——合法 0 不再被或或默认值吞掉，达标开关显式落盘](./696-zero-threshold-closure.md) | 2026-12-11 | accepted |
 
 ---
 

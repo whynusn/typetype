@@ -86,18 +86,15 @@ def test_component_build_branches_and_errors():
 
 def test_component_criteria_split_keeps_save_set_difference():
     code = _code(_read(COMPONENT))
-    # save 的 onFailAction 不受 criteriaOn 门控，set 的受门控且回退 "none"。
-    assert "onFailAction: s.on_fail_action || root.onFailAction," in code
-    assert (
-        'onFailAction: criteriaOn ? (s.on_fail_action || root.onFailAction) : "none",'
-        in code
-    )
+    # ADR-696：取值走 pickDefined（0 不被吞）；save 原样保留
+    # 值 + 开关（关达标不清零），set 受 criteriaOn 门控清零。
+    assert "onFailAction: pick(s.on_fail_action, root.onFailAction)," in code
+    assert "onFailAction: values.onFailAction," in code
+    assert 'onFailAction: criteriaOn ? values.onFailAction : "none",' in code
+    assert "conditionOn: criteriaOn," in code
     # set 独有 advanceMode / fullShuffle，save 没有。
-    assert "advanceMode: s.advance_mode || root.advanceMode," in code
-    assert (
-        "fullShuffle: s.full_shuffle !== undefined ? s.full_shuffle : root.fullShuffleChecked,"
-        in code
-    )
+    assert "advanceMode: pick(s.advance_mode, root.advanceMode)," in code
+    assert "fullShuffle: pick(s.full_shuffle, root.fullShuffleChecked)," in code
     # rp 为空时才清待恢复进度（原 startTypingFromRequest 首步）。
     assert "if (!rp) root.clearPendingRestoreRequested()" in code
 
@@ -119,10 +116,12 @@ def test_component_launch_branches_keep_original_semantics():
         "start_slice: s.current_slice > 0 ? s.current_slice : root.startSlice," in code
     )
     assert 'restored_progress: rp ? JSON.stringify(rp) : ""' in code
-    # 物化文本：全文取文本长度且 startSlice = 1；达标 onFailAction 取
-    # 面板 conditionChecked 门控（不是 rp 的 condition_on）。
+    # 物化文本：全文取文本长度且 startSlice = 1；达标参数取
+    # _criteriaFor 的 set 生效值（ADR-696：恢复值优先、关达标
+    # 清零，不再直取面板值写进进度 metrics）。
     assert "if (fullText) { sliceSize = request.text.length; startSlice = 1 }" in code
-    assert 'onFailAction: root.conditionChecked ? root.onFailAction : "none",' in code
+    assert "onFailAction: criteria.set.onFailAction," in code
+    assert "keyStrokeMin: criteria.set.keyStrokeMin," in code
     assert 'restoredJson: rp ? JSON.stringify(rp) : ""' in code
     # 发射顺序：切片参数 → 导航 → 启动信号（分片源与物化文本）。
     seg = code.index("function startSegmentedSource")

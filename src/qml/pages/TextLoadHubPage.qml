@@ -101,6 +101,7 @@ FluentPage {
         onLoadSlicePrefsRequested: {
             var prefs = hubLoadDispatcher.loadSlicePrefs()
             if (!prefs) return
+            hubRightPanel.conditionChecked = prefs.conditionOn
             hubRightPanel.keyStrokeMinValue = prefs.keyStrokeMin
             hubRightPanel.speedMinValue = prefs.speedMin
             hubRightPanel.accuracyMinValue = prefs.accuracyMin
@@ -242,7 +243,7 @@ FluentPage {
                 saveCriteria.accuracyMin, saveCriteria.passCountMin,
                 saveCriteria.onFailAction, saveCriteria.autoDecreaseEnabled,
                 saveCriteria.keyStrokeDecrease, saveCriteria.speedDecrease,
-                saveCriteria.accuracyDecrease)
+                saveCriteria.accuracyDecrease, saveCriteria.conditionOn)
             appBridge.setSliceCriteria(
                 setCriteria.keyStrokeMin, setCriteria.speedMin,
                 setCriteria.accuracyMin, setCriteria.passCountMin,

@@ -31,7 +31,9 @@ class FakePrefsStore:
 
 
 def _nine_args() -> dict:
+    # ADR-696：保存组装多 condition_on 一键（缺省 False）
     return {
+        "condition_on": False,
         "key_stroke_min": 6.0,
         "speed_min": 100,
         "accuracy_min": 95,

@@ -61,6 +61,7 @@
 //     conditionChecked 为假时为 "none"，restoredJson 为 rp 的 JSON）。
 import QtQuick 2.15
 import "../helpers/TextSourceBehaviors.js" as SrcBehav
+import "../helpers/SliceCriteria.js" as SliceCriteria
 
 Item {
     id: root
@@ -208,30 +209,48 @@ Item {
     // ---- 切片参数判定（原 setupSliceCriteria 的判定部分，不调 bridge）----
     function _criteriaFor(rp) {
         var s = rp || {}
-        var criteriaOn = s.condition_on !== undefined ? s.condition_on : root.conditionChecked
+        // ADR-696：0 是合法阈值，取值走 pickDefined 只对
+        // 缺键回退面板值，不再用 || 把恢复的 0 吞回面板
+        // 默认；save 路原样保存面板/恢复值 + 开关（关达标
+        // 也不清零，下次打开面板还在），set 路才是会话
+        // 生效值（关达标清零阈值、达标次数回 1、失败不重打）。
+        var pick = SliceCriteria.pickDefined
+        var criteriaOn = pick(s.condition_on, root.conditionChecked)
+        var values = {
+            keyStrokeMin: pick(s.key_stroke_min, root.keyStrokeMin),
+            speedMin: pick(s.speed_min, root.speedMin),
+            accuracyMin: pick(s.accuracy_min, root.accuracyMin),
+            passCountMin: pick(s.pass_count_min, root.passCountMin),
+            onFailAction: pick(s.on_fail_action, root.onFailAction),
+            autoDecreaseEnabled: pick(s.auto_decrease_enabled, root.autoDecreaseEnabled),
+            keyStrokeDecrease: pick(s.key_stroke_decrease, root.keyStrokeDecrease),
+            speedDecrease: pick(s.speed_decrease, root.speedDecrease),
+            accuracyDecrease: pick(s.accuracy_decrease, root.accuracyDecrease)
+        }
         var saveCriteria = {
-            keyStrokeMin: criteriaOn ? (s.key_stroke_min || root.keyStrokeMin) : 0,
-            speedMin: criteriaOn ? (s.speed_min || root.speedMin) : 0,
-            accuracyMin: criteriaOn ? (s.accuracy_min || root.accuracyMin) : 0,
-            passCountMin: criteriaOn ? (s.pass_count_min || root.passCountMin) : 1,
-            onFailAction: s.on_fail_action || root.onFailAction,
-            autoDecreaseEnabled: s.auto_decrease_enabled !== undefined ? s.auto_decrease_enabled : root.autoDecreaseEnabled,
-            keyStrokeDecrease: s.key_stroke_decrease || root.keyStrokeDecrease,
-            speedDecrease: s.speed_decrease || root.speedDecrease,
-            accuracyDecrease: s.accuracy_decrease || root.accuracyDecrease
+            conditionOn: criteriaOn,
+            keyStrokeMin: values.keyStrokeMin,
+            speedMin: values.speedMin,
+            accuracyMin: values.accuracyMin,
+            passCountMin: values.passCountMin,
+            onFailAction: values.onFailAction,
+            autoDecreaseEnabled: values.autoDecreaseEnabled,
+            keyStrokeDecrease: values.keyStrokeDecrease,
+            speedDecrease: values.speedDecrease,
+            accuracyDecrease: values.accuracyDecrease
         }
         var setCriteria = {
-            keyStrokeMin: criteriaOn ? (s.key_stroke_min || root.keyStrokeMin) : 0,
-            speedMin: criteriaOn ? (s.speed_min || root.speedMin) : 0,
-            accuracyMin: criteriaOn ? (s.accuracy_min || root.accuracyMin) : 0,
-            passCountMin: criteriaOn ? (s.pass_count_min || root.passCountMin) : 1,
-            onFailAction: criteriaOn ? (s.on_fail_action || root.onFailAction) : "none",
-            advanceMode: s.advance_mode || root.advanceMode,
-            fullShuffle: s.full_shuffle !== undefined ? s.full_shuffle : root.fullShuffleChecked,
-            autoDecreaseEnabled: s.auto_decrease_enabled !== undefined ? s.auto_decrease_enabled : root.autoDecreaseEnabled,
-            keyStrokeDecrease: s.key_stroke_decrease || root.keyStrokeDecrease,
-            speedDecrease: s.speed_decrease || root.speedDecrease,
-            accuracyDecrease: s.accuracy_decrease || root.accuracyDecrease
+            keyStrokeMin: criteriaOn ? values.keyStrokeMin : 0,
+            speedMin: criteriaOn ? values.speedMin : 0,
+            accuracyMin: criteriaOn ? values.accuracyMin : 0,
+            passCountMin: criteriaOn ? values.passCountMin : 1,
+            onFailAction: criteriaOn ? values.onFailAction : "none",
+            advanceMode: pick(s.advance_mode, root.advanceMode),
+            fullShuffle: pick(s.full_shuffle, root.fullShuffleChecked),
+            autoDecreaseEnabled: values.autoDecreaseEnabled,
+            keyStrokeDecrease: values.keyStrokeDecrease,
+            speedDecrease: values.speedDecrease,
+            accuracyDecrease: values.accuracyDecrease
         }
         return { save: saveCriteria, set: setCriteria }
     }
@@ -338,7 +357,12 @@ Item {
         var startSlice = s.current_slice > 0 ? s.current_slice : root.startSlice
         if (fullText) { sliceSize = request.text.length; startSlice = 1 }
 
-        _emitSliceCriteria(rp)
+        // ADR-696：物化路径与其它启动路同口径，用 set 路
+        // 生效值（恢复值优先、关达标清零），不再直取面板值
+        // ——旧口径关达标也把面板阈值写进进度 metrics，
+        // 恢复时被反推成达标开；恢复的 0 阈值也被面板覆盖。
+        var criteria = _criteriaFor(rp)
+        root.sliceCriteriaRequested(criteria.save, criteria.set)
         root.navigateRequested()
         root.materializedLaunchRequested({
             text: request.text,
@@ -348,15 +372,15 @@ Item {
             fullText: fullText,
             sliceSize: sliceSize,
             startSlice: startSlice,
-            keyStrokeMin: root.keyStrokeMin,
-            speedMin: root.speedMin,
-            accuracyMin: root.accuracyMin,
-            passCountMin: root.passCountMin,
-            onFailAction: root.conditionChecked ? root.onFailAction : "none",
-            autoDecreaseEnabled: root.autoDecreaseEnabled,
-            keyStrokeDecrease: root.keyStrokeDecrease,
-            speedDecrease: root.speedDecrease,
-            accuracyDecrease: root.accuracyDecrease,
+            keyStrokeMin: criteria.set.keyStrokeMin,
+            speedMin: criteria.set.speedMin,
+            accuracyMin: criteria.set.accuracyMin,
+            passCountMin: criteria.set.passCountMin,
+            onFailAction: criteria.set.onFailAction,
+            autoDecreaseEnabled: criteria.set.autoDecreaseEnabled,
+            keyStrokeDecrease: criteria.set.keyStrokeDecrease,
+            speedDecrease: criteria.set.speedDecrease,
+            accuracyDecrease: criteria.set.accuracyDecrease,
             restoredJson: rp ? JSON.stringify(rp) : ""
         })
     }

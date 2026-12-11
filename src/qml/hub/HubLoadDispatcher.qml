@@ -55,6 +55,7 @@
 //     的 stop 一一对应）。
 import QtQuick 2.15
 import "../helpers/TextSourceBehaviors.js" as SrcBehav
+import "../helpers/SliceCriteria.js" as SliceCriteria
 
 Item {
     id: root
@@ -92,16 +93,20 @@ Item {
         var onFailAction = "none"
         if (prefs.on_fail_action === "shuffle") onFailAction = "shuffle"
         else if (prefs.on_fail_action === "retype") onFailAction = "retype"
+        // ADR-696：0 是合法阈值（关掉某项），取值走
+        // pickDefined 只对缺键回退，不再用 || 吞 0；
+        // conditionOn 随偏好落盘回读（旧文件由后端推断补齐）。
         return {
-            keyStrokeMin: prefs.key_stroke_min,
-            speedMin: prefs.speed_min || 100,
-            accuracyMin: prefs.accuracy_min || 95,
-            passCountMin: prefs.pass_count_min || 1,
+            conditionOn: SliceCriteria.pickDefined(prefs.condition_on, false),
+            keyStrokeMin: SliceCriteria.pickDefined(prefs.key_stroke_min, 6.0),
+            speedMin: SliceCriteria.pickDefined(prefs.speed_min, 100),
+            accuracyMin: SliceCriteria.pickDefined(prefs.accuracy_min, 95),
+            passCountMin: SliceCriteria.pickDefined(prefs.pass_count_min, 1),
             onFailAction: onFailAction,
-            autoDecreaseEnabled: prefs.auto_decrease_enabled || false,
-            keyStrokeDecrease: prefs.key_stroke_decrease || 0.0,
-            speedDecrease: prefs.speed_decrease || 0,
-            accuracyDecrease: prefs.accuracy_decrease || 0
+            autoDecreaseEnabled: SliceCriteria.pickDefined(prefs.auto_decrease_enabled, false),
+            keyStrokeDecrease: SliceCriteria.pickDefined(prefs.key_stroke_decrease, 0.0),
+            speedDecrease: SliceCriteria.pickDefined(prefs.speed_decrease, 0),
+            accuracyDecrease: SliceCriteria.pickDefined(prefs.accuracy_decrease, 0)
         }
     }
 

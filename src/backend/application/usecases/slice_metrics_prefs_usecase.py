@@ -38,6 +38,7 @@ class SliceMetricsPrefsUseCase:
         key_stroke_decrease: float,
         speed_decrease: int,
         accuracy_decrease: int,
+        condition_on: bool = False,
     ) -> bool:
         """把 9 个指标参数组装为偏好 dict 后保存。
 
@@ -54,6 +55,8 @@ class SliceMetricsPrefsUseCase:
                 "key_stroke_decrease": key_stroke_decrease,
                 "speed_decrease": speed_decrease,
                 "accuracy_decrease": accuracy_decrease,
+                # ADR-696：达标开关显式落盘，0 阈值不再靠反推
+                "condition_on": condition_on,
             }
         )
         if result is False:

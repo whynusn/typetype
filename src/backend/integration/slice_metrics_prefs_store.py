@@ -17,12 +17,15 @@ from ..utils.file_lock import merge_changed, sidecar_lock
 from ..utils.file_read import FileTooLargeError
 from ..utils.quarantine import quarantine_corrupt_file
 from ..utils.safe_json import bounded_json_load
+from ..utils.slice_criteria import infer_condition_on
 
 
 class SliceMetricsPrefsStore:
     """持久化用户最后一次使用的分片指标设置。"""
 
     _DEFAULTS = {
+        # ADR-696：达标开关显式落盘（默认关，与面板一致）
+        "condition_on": False,
         "key_stroke_min": 6.0,
         "speed_min": 100,
         "accuracy_min": 95,
@@ -75,6 +78,10 @@ class SliceMetricsPrefsStore:
         # 合并默认值，确保新字段存在
         result = dict(self._DEFAULTS)
         result.update(data)
+        if "condition_on" not in data:
+            # ADR-696：旧偏好无开关字段，由指标推断补齐
+            # （on_fail 是面板原值、不计入，见 slice_criteria）
+            result["condition_on"] = infer_condition_on(result, on_fail_counts=False)
         return result
 
     def save(self, prefs: dict[str, Any]) -> bool:
