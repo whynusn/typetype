@@ -39,7 +39,25 @@ def sanitize_stat_ms(value: object) -> float:
 
 def is_lone_surrogate(char: str) -> bool:
     """单字是否为孤立代理（UTF-8 不可编码，落库即崩）。"""
-    return len(char) == 1 and 0xD800 <= ord(char) <= 0xDFFF
+    return isinstance(char, str) and len(char) == 1 and 0xD800 <= ord(char) <= 0xDFFF
+
+
+def is_valid_stat_char(value: object) -> bool:
+    """统计键是否为合法单字（ADR-711 读回/写入同口径单点）。"""
+    return isinstance(value, str) and len(value) == 1 and not is_lone_surrogate(value)
+
+
+def sanitize_last_seen(value: object) -> str:
+    """last_seen 清洗（ADR-711）：与快照导入 lastSeen 同口径
+    （str、≤64 字、无孤立代理），毒化值回空串自愈，不再让
+    merge 的 max(str, int) 崩、十万字时间戳驻留导出。"""
+    if (
+        not isinstance(value, str)
+        or len(value) > 64
+        or any(is_lone_surrogate(c) for c in value)
+    ):
+        return ""
+    return value
 
 
 @dataclass
@@ -60,12 +78,15 @@ class CharStat:
     last_seen: str = ""
 
     def __post_init__(self):
-        if not self.char:
+        # ADR-711：非 str 键此前 len()/ord() 裸崩 TypeError、
+        # bytes 单字节还被 ord() 放行成 b'a' 键；统一 ValueError。
+        if self.char == "":
             raise ValueError("char cannot be empty")
-        if len(self.char) != 1:
+        if not isinstance(self.char, str) or len(self.char) != 1:
             raise ValueError("char must be exactly one character")
         if is_lone_surrogate(self.char):
             raise ValueError("char must not be a lone surrogate")
+        self.last_seen = sanitize_last_seen(self.last_seen)
         self.char_count = sanitize_stat_count(self.char_count)
         # 错误数不得超过总数（error_rate ≤ 100 的不变量；导入
         # 校验整包拒绝，实体层钳制兜底读回的毒化行）。

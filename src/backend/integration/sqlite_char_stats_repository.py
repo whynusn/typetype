@@ -3,8 +3,16 @@ import threading
 from datetime import datetime
 from pathlib import Path
 
-from ..models.entity.char_daily_stat import DailyCharStat
-from ..models.entity.char_stat import MAX_STAT_COUNT, MAX_STAT_MS, CharStat
+from ..models.entity.char_daily_stat import DailyCharStat, is_valid_stat_day
+from ..models.entity.char_stat import (
+    MAX_STAT_COUNT,
+    MAX_STAT_MS,
+    CharStat,
+    is_lone_surrogate,
+    is_valid_stat_char,
+    sanitize_last_seen,
+    sanitize_stat_count,
+)
 from ..utils.quarantine import quarantine_corrupt_file
 from ..utils.safe_numbers import finite_float
 
@@ -18,6 +26,75 @@ class SqliteCharStatsRepository:
     无 busy_timeout，读写并发存在 database is locked 风险。
     现统一：WAL + busy_timeout + synchronous=NORMAL。
     """
+
+    # ADR-711：读回形状单点。SQLite 类型亲和只做弱转换，
+    # TEXT 列可驻留 BLOB、INTEGER 列可驻留文本，旧库/手工
+    # 改库/异版本写入的一行毒化此前让 get_all/get_dirty/
+    # 日区间整表崩（实体 ValueError/TypeError 穿透），账本
+    # blob/十万字指纹与文本 row_count 原样透传到服务层
+    # int()/str() 崩或垃圾化。读回跳过身份毒化行、清洗
+    # 附属字段，合法行逐字不变；写入侧重构实体校验，
+    # 构造后被改毒的字段也不落盘。
+    _MAX_SORT_N = 100_000
+    _MAX_RECENT_DAYS = 36_600
+
+    @staticmethod
+    def _clean_fingerprint(value: object) -> str:
+        """指纹清洗：合法 str（非空、≤128、无代理）原样，
+        毒化回空串——账本行保留供区间重叠判定，不静默丢行。"""
+        if (
+            not isinstance(value, str)
+            or not value
+            or len(value) > 128
+            or any(is_lone_surrogate(c) for c in value)
+        ):
+            return ""
+        return value
+
+    @classmethod
+    def _require_fingerprint(cls, value: object) -> str:
+        cleaned = cls._clean_fingerprint(value)
+        if not cleaned:
+            raise ValueError("fingerprint must be a non-empty string")
+        return cleaned
+
+    @staticmethod
+    def _clean_ledger_day(value: object) -> str:
+        """账本区间日：str 且 ≤64 原样保留（含假日期——
+        find_overlapping_ranges 对非法区间响亮 ValueError
+        是既有决策，不在此静默跳过）；非 str/超长回空串，
+        下游同样以 ValueError 响亮报错而非类型崩。"""
+        return value if isinstance(value, str) and len(value) <= 64 else ""
+
+    @staticmethod
+    def _clean_receipt_day(value: object) -> str:
+        """回执区间日：只认真日历日，毒化回空串（旧行
+        「未知区间跳过」既有语义），不谎报重叠。"""
+        return value if is_valid_stat_day(value) else ""
+
+    @staticmethod
+    def _clean_stat(stat: CharStat) -> CharStat:
+        return CharStat(
+            char=stat.char,
+            char_count=stat.char_count,
+            error_char_count=stat.error_char_count,
+            total_ms=stat.total_ms,
+            min_ms=stat.min_ms,
+            max_ms=stat.max_ms,
+            last_seen=stat.last_seen,
+        )
+
+    @staticmethod
+    def _clean_daily(stat: DailyCharStat) -> DailyCharStat:
+        return DailyCharStat(
+            day=stat.day,
+            char=stat.char,
+            char_count=stat.char_count,
+            error_char_count=stat.error_char_count,
+            total_ms=stat.total_ms,
+            min_ms=stat.min_ms,
+            max_ms=stat.max_ms,
+        )
 
     CREATE_TABLE_SQL = """
     CREATE TABLE IF NOT EXISTS char_stats (
@@ -161,6 +238,8 @@ class SqliteCharStatsRepository:
                 )
 
     def get(self, char: str) -> CharStat | None:
+        if not is_valid_stat_char(char):
+            return None
         with self._lock:
             conn = self._connection()
             row = conn.execute(
@@ -168,7 +247,7 @@ class SqliteCharStatsRepository:
                 "FROM char_stats WHERE char = ?",
                 (char,),
             ).fetchone()
-        return self._row_to_stat(row) if row else None
+        return self._row_to_stat(row) if row else None  # 毒行回 None
 
     # ADR-680：IN 占位符分片。快照条目上限 10 万，库存 SQLite
     # 的 SQLITE_MAX_VARIABLE_NUMBER 默认 32766（本机发行版编
@@ -177,6 +256,8 @@ class SqliteCharStatsRepository:
     _IN_CHUNK = 500
 
     def get_batch(self, chars: list[str]) -> list[CharStat]:
+        # ADR-711：容器/非单字键绑定即 ProgrammingError，先滤。
+        chars = [c for c in chars if is_valid_stat_char(c)]
         if not chars:
             return []
         rows = []
@@ -192,7 +273,7 @@ class SqliteCharStatsRepository:
                         chunk,
                     ).fetchall()
                 )
-        return [self._row_to_stat(row) for row in rows]
+        return self._rows_to_stats(rows)
 
     def get_chars_by_sort(
         self,
@@ -201,17 +282,31 @@ class SqliteCharStatsRepository:
         n: int = 10,
         recent_days: int = 0,
     ) -> list[CharStat]:
-        if n <= 0:
+        # ADR-711：n/recent_days 只认非 bool int 并钳制——
+        # 巨数绑定 OverflowError、float LIMIT datatype mismatch。
+        if isinstance(n, bool) or not isinstance(n, int) or n <= 0:
             return []
+        n = min(n, self._MAX_SORT_N)
+        if (
+            isinstance(recent_days, bool)
+            or not isinstance(recent_days, int)
+            or recent_days < 0
+        ):
+            recent_days = 0
+        recent_days = min(recent_days, self._MAX_RECENT_DAYS)
         if sort_mode == "error_rate":
             order_by = "CAST(error_char_count AS REAL) / char_count DESC"
         elif sort_mode == "error_count":
             order_by = "error_char_count DESC"
         elif sort_mode == "weighted":
             w = weights or {}
-            w_rate = finite_float(w.get("error_rate", 0.6), 0.6)
-            w_total = finite_float(w.get("total_count", 0.2), 0.2)
-            w_err = finite_float(w.get("error_count", 0.2), 0.2)
+            # 权重钳 [-10, 10]：有限但天文数字的指数让
+            # POWER 溢出成 inf/NULL 排序无意义（ADR-711）。
+            w_rate = min(10.0, max(-10.0, finite_float(w.get("error_rate", 0.6), 0.6)))
+            w_total = min(
+                10.0, max(-10.0, finite_float(w.get("total_count", 0.2), 0.2))
+            )
+            w_err = min(10.0, max(-10.0, finite_float(w.get("error_count", 0.2), 0.2)))
             order_by = (
                 f"POWER(CAST(error_char_count AS REAL) / MAX(char_count, 1), {w_rate}) "
                 f"* POWER(LOG(MAX(char_count, 1) + 1), {w_total}) "
@@ -220,7 +315,14 @@ class SqliteCharStatsRepository:
         else:
             order_by = "CAST(error_char_count AS REAL) / char_count DESC"
 
-        where = "WHERE char_count > 0"
+        # ADR-711：文本计数在 SQLite 类型序里恒 > 整数，
+        # 'txt' 行曾混入弱字榜且吃 LIMIT 名额；身份/计数
+        # 类型在 SQL 层先滤，毒行不占名额。
+        where = (
+            "WHERE typeof(char) = 'text' AND length(char) = 1 "
+            "AND typeof(char_count) IN ('integer', 'real') "
+            "AND char_count > 0"
+        )
         params: list[int | str] = []
         if recent_days > 0:
             cutoff = (
@@ -228,7 +330,10 @@ class SqliteCharStatsRepository:
                 .replace(hour=0, minute=0, second=0, microsecond=0)
                 .isoformat()
             )
-            where += " AND last_seen >= datetime(?, '-' || ? || ' days')"
+            where += (
+                " AND typeof(last_seen) = 'text' "
+                "AND last_seen >= datetime(?, '-' || ? || ' days')"
+            )
             params.extend([cutoff, recent_days])
 
         params.append(n)
@@ -239,7 +344,7 @@ class SqliteCharStatsRepository:
                 f"FROM char_stats {where} ORDER BY {order_by} LIMIT ?",
                 params,
             ).fetchall()
-        return [self._row_to_stat(row) for row in rows]
+        return self._rows_to_stats(rows)
 
     def get_weakest_chars(self, n: int) -> list[CharStat]:
         return self.get_chars_by_sort("error_rate", None, n)
@@ -250,6 +355,7 @@ class SqliteCharStatsRepository:
     # max 合并保证不回退。增量精确相加需 flush 传 delta（日表已是
     # 加法），累计表 delta 化留后续；显式恢复走 replace_all，不受影响。
     def save(self, stat: CharStat) -> None:
+        stat = self._clean_stat(stat)  # ADR-711 写入侧同口径
         now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         with self._lock:
             conn = self._connection()
@@ -278,6 +384,8 @@ class SqliteCharStatsRepository:
                 )
 
     def save_batch(self, stats: list[CharStat]) -> None:
+        # ADR-711：整批先校验再开事务，毒行零写盘。
+        stats = [self._clean_stat(s) for s in stats]
         if not stats:
             return
         now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
@@ -317,7 +425,7 @@ class SqliteCharStatsRepository:
                 "SELECT char, char_count, error_char_count, total_ms, min_ms, max_ms, last_seen "
                 "FROM char_stats"
             ).fetchall()
-        return [self._row_to_stat(row) for row in rows]
+        return self._rows_to_stats(rows)
 
     def get_dirty(self) -> list[CharStat]:
         """返回 is_dirty=1 的行（Phase 6-part2 增量导出的数据源）。
@@ -332,10 +440,12 @@ class SqliteCharStatsRepository:
                 "SELECT char, char_count, error_char_count, total_ms, min_ms, max_ms, last_seen "
                 "FROM char_stats WHERE is_dirty = 1"
             ).fetchall()
-        return [self._row_to_stat(row) for row in rows]
+        return self._rows_to_stats(rows)
 
     def mark_synced(self, chars: list[str], synced_at: str) -> None:
         """把指定字符标为已同步（Phase 6-part2 增量导出的水位推进）。"""
+        chars = [c for c in chars if is_valid_stat_char(c)]
+        synced_at = sanitize_last_seen(synced_at)
         if not chars:
             return
         with self._lock:
@@ -360,6 +470,8 @@ class SqliteCharStatsRepository:
         一律标脏（is_dirty=1、last_synced_at=NULL，与 save_batch
         语义一致），恢复后的状态可经下一次增量导出继续传播。
         """
+        # ADR-711：先整批校验再 DELETE，毒行不清空旧表。
+        stats = [self._clean_stat(s) for s in stats]
         now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         with self._lock:
             conn = self._connection()
@@ -392,6 +504,7 @@ class SqliteCharStatsRepository:
         max 取最大。空列表无操作。调用方只传自上次 flush 以来
         新增的行，重复传入已落库行会 double-count。
         """
+        stats = [self._clean_daily(s) for s in stats]
         if not stats:
             return
         with self._lock:
@@ -428,6 +541,14 @@ class SqliteCharStatsRepository:
 
     def get_daily_range(self, start_day: str, end_day: str) -> list[DailyCharStat]:
         """取 [start_day, end_day] 闭区间的日行，按 (day, char) 排序。"""
+        # 区间界是查询界不是落库日：CLI 全时段哨兵
+        # 0000-01-01 合法（字典序下界），只拒非 str 界
+        # （比较/绑定裸崩）；行本身仍逐行验真日历日。
+        if not isinstance(start_day, str) or not isinstance(end_day, str):
+            raise ValueError(
+                f"day must be YYYY-MM-DD (got {repr(start_day)[:64]}, "
+                f"{repr(end_day)[:64]})"
+            )
         if start_day > end_day:
             return []
         with self._lock:
@@ -438,10 +559,12 @@ class SqliteCharStatsRepository:
                 "ORDER BY day, char",
                 (start_day, end_day),
             ).fetchall()
-        return [self._row_to_daily(row) for row in rows]
+        return [daily for row in rows if (daily := self._row_to_daily(row)) is not None]
 
     def has_daily_import_receipt(self, fingerprint: str) -> bool:
         """该传输指纹是否已有回执（Phase 11-part1，见 ADR-162）。"""
+        if not self._clean_fingerprint(fingerprint):
+            return False
         with self._lock:
             conn = self._connection()
             row = conn.execute(
@@ -458,6 +581,7 @@ class SqliteCharStatsRepository:
         指纹已存在时整包拒绝写入、返回 False（调用方报告
         already_imported，不改库）；否则加法合并（与 add_daily_batch
         同款 SQL 语义）并插入回执，同一事务提交，返回 True。
+        ADR-711：指纹/日行先整批校验，毒输入零写盘。
         合并与回执记账不可拆成两步：中途崩溃后重试若只写了
         一半，重复导入要么 double-count、要么回执与数据不一致。
         空行集仍记回执（空传输重复导入亦为 no-op，语义一致）。
@@ -466,6 +590,9 @@ class SqliteCharStatsRepository:
         预警；区间取自行本身、不取载体声明区间（声明区间可能含
         空白天，行区间才是 double-count 风险的真实范围）。
         """
+        fingerprint = self._require_fingerprint(fingerprint)
+        imported_at = sanitize_last_seen(imported_at)
+        stats = [self._clean_daily(s) for s in stats]
         with self._lock:
             conn = self._connection()
             with conn:
@@ -537,6 +664,12 @@ class SqliteCharStatsRepository:
         日行本身，导入事实仍留在回执里——恢复后重导同一文件仍被
         回执挡为 already_imported，不得把恢复说成“撤销导入”。
         """
+        if not is_valid_stat_day(start_day) or not is_valid_stat_day(end_day):
+            raise ValueError(
+                f"day must be YYYY-MM-DD (got {repr(start_day)[:64]}, "
+                f"{repr(end_day)[:64]})"
+            )
+        stats = [self._clean_daily(s) for s in stats]
         if start_day > end_day:
             raise ValueError(
                 f"invalid daily range [{start_day}, {end_day}]: start > end"
@@ -587,11 +720,11 @@ class SqliteCharStatsRepository:
             ).fetchall()
         return [
             {
-                "fingerprint": row[0],
-                "start_day": row[1],
-                "end_day": row[2],
-                "row_count": row[3],
-                "exported_at": row[4],
+                "fingerprint": self._clean_fingerprint(row[0]),
+                "start_day": self._clean_ledger_day(row[1]),
+                "end_day": self._clean_ledger_day(row[2]),
+                "row_count": sanitize_stat_count(row[3]),
+                "exported_at": sanitize_last_seen(row[4]),
             }
             for row in rows
         ]
@@ -613,11 +746,11 @@ class SqliteCharStatsRepository:
             ).fetchall()
         return [
             {
-                "fingerprint": row[0],
-                "imported_at": row[1],
-                "row_count": row[2],
-                "start_day": row[3],
-                "end_day": row[4],
+                "fingerprint": self._clean_fingerprint(row[0]),
+                "imported_at": sanitize_last_seen(row[1]),
+                "row_count": sanitize_stat_count(row[2]),
+                "start_day": self._clean_receipt_day(row[3]),
+                "end_day": self._clean_receipt_day(row[4]),
             }
             for row in rows
         ]
@@ -632,11 +765,20 @@ class SqliteCharStatsRepository:
     ) -> bool:
         """记下一笔守卫导出（Phase 12-part1）。
 
+        ADR-711：指纹/区间先校验，毒输入 ValueError 零写盘。
         同一指纹已存在时不新增行、返回 False（首次记录为准）；
         否则插入并返回 True。调用方只在载体成功落盘（CLI）或
         成功产出（Service）后才记账：写盘失败不记账，见 ADR-136
         同款两段提交理由。空导出调用方不得调用本方法。
         """
+        fingerprint = self._require_fingerprint(fingerprint)
+        if not is_valid_stat_day(start_day) or not is_valid_stat_day(end_day):
+            raise ValueError(
+                f"day must be YYYY-MM-DD (got {repr(start_day)[:64]}, "
+                f"{repr(end_day)[:64]})"
+            )
+        row_count = sanitize_stat_count(row_count)
+        exported_at = sanitize_last_seen(exported_at)
         with self._lock:
             conn = self._connection()
             with conn:
@@ -648,26 +790,38 @@ class SqliteCharStatsRepository:
                 )
         return cursor.rowcount == 1
 
-    @staticmethod
-    def _row_to_daily(row: tuple) -> DailyCharStat:
-        return DailyCharStat(
-            day=row[0],
-            char=row[1],
-            char_count=row[2],
-            error_char_count=row[3],
-            total_ms=row[4],
-            min_ms=row[5],
-            max_ms=row[6],
-        )
+    @classmethod
+    def _rows_to_stats(cls, rows: list) -> list[CharStat]:
+        return [stat for row in rows if (stat := cls._row_to_stat(row)) is not None]
 
     @staticmethod
-    def _row_to_stat(row: tuple) -> CharStat:
-        return CharStat(
-            char=row[0],
-            char_count=row[1],
-            error_char_count=row[2],
-            total_ms=row[3],
-            min_ms=row[4],
-            max_ms=row[5],
-            last_seen=row[6],
-        )
+    def _row_to_daily(row: tuple) -> DailyCharStat | None:
+        """毒行（假日期/blob 键/多字键）回 None 跳过（ADR-711），
+        不让一行毒化整表读；计数/毫秒由实体值域清洗。"""
+        try:
+            return DailyCharStat(
+                day=row[0],
+                char=row[1],
+                char_count=row[2],
+                error_char_count=row[3],
+                total_ms=row[4],
+                min_ms=row[5],
+                max_ms=row[6],
+            )
+        except ValueError:
+            return None
+
+    @staticmethod
+    def _row_to_stat(row: tuple) -> CharStat | None:
+        try:
+            return CharStat(
+                char=row[0],
+                char_count=row[1],
+                error_char_count=row[2],
+                total_ms=row[3],
+                min_ms=row[4],
+                max_ms=row[5],
+                last_seen=row[6],
+            )
+        except ValueError:
+            return None

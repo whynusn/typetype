@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+from datetime import date
 
 from .char_stat import (
     MAX_STAT_COUNT,
@@ -7,6 +8,21 @@ from .char_stat import (
     sanitize_stat_count,
     sanitize_stat_ms,
 )
+
+
+def is_valid_stat_day(value: object) -> bool:
+    """day 是否为真实日历日的规范 YYYY-MM-DD（ADR-711）。
+
+    此前只验长度与连字符位置：2026-99-99、2026-W01-1 等
+    假日期可入实体、落库后按字符串区间比较静默错位；
+    非 str 则 len() 裸崩。规范形回比与 check_day 同口径。
+    """
+    if not isinstance(value, str) or len(value) != 10:
+        return False
+    try:
+        return date.fromisoformat(value).isoformat() == value
+    except ValueError:
+        return False
 
 
 @dataclass
@@ -28,16 +44,11 @@ class DailyCharStat:
     max_ms: float = 0.0
 
     def __post_init__(self):
-        if (
-            not self.day
-            or len(self.day) != 10
-            or self.day[4] != "-"
-            or self.day[7] != "-"
-        ):
-            raise ValueError(f"day must be YYYY-MM-DD (got {self.day!r})")
-        if not self.char:
+        if not is_valid_stat_day(self.day):
+            raise ValueError(f"day must be YYYY-MM-DD (got {repr(self.day)[:64]})")
+        if self.char == "":
             raise ValueError("char cannot be empty")
-        if len(self.char) != 1:
+        if not isinstance(self.char, str) or len(self.char) != 1:
             raise ValueError("char must be exactly one character")
         if is_lone_surrogate(self.char):
             raise ValueError("char must not be a lone surrogate")
