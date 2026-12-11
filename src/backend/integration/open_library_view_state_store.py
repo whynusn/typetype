@@ -20,6 +20,28 @@ from ..utils.quarantine import quarantine_corrupt_file
 from ..utils.safe_json import bounded_json_load
 
 _MAX_KEYS = 500  # 防止长期使用后无界增长（删掉的源不会自动清理）
+_MAX_KEY_CHARS = 4096  # ADR-710：authority 键长上限（与身份键同口径）
+
+
+def clean_expanded_state(raw: object) -> dict[str, bool]:
+    """ADR-710：展开状态清洗单点，读回与写入侧同口径。
+
+    只留 {有界非空 str 键: bool}，条数封顶 _MAX_KEYS（保
+    最后写入的，与旧 save 截尾口径一致）。旧实现读回只滤
+    bool 值：十万字键、五千条幽灵组原样返回并在每次保存
+    时写回驻留；写入侧更照单全收，非 bool 值/容器/超长键
+    直接落盘，下次读回才被滤掉、期间 baseline 与落盘不一致。
+    """
+    if not isinstance(raw, dict):
+        return {}
+    cleaned = {
+        k: v
+        for k, v in raw.items()
+        if isinstance(k, str) and 0 < len(k) <= _MAX_KEY_CHARS and isinstance(v, bool)
+    }
+    if len(cleaned) > _MAX_KEYS:
+        cleaned = dict(list(cleaned.items())[-_MAX_KEYS:])
+    return cleaned
 
 
 class OpenLibraryViewStateStore:
@@ -51,12 +73,13 @@ class OpenLibraryViewStateStore:
             return {}
         raw = data.get("expanded")
         if not isinstance(raw, dict):
+            if "expanded" in data:
+                quarantine_corrupt_file(self._path)  # ADR-710：形状非法隔离
             return {}
-        return {
-            k: v for k, v in raw.items() if isinstance(k, str) and isinstance(v, bool)
-        }
+        return clean_expanded_state(raw)
 
     def save_expanded(self, expanded: dict[str, bool]) -> bool:
+        expanded = clean_expanded_state(expanded)  # ADR-710：写入侧同口径
         try:
             self._path.parent.mkdir(parents=True, exist_ok=True)
             with sidecar_lock(self._path) as resolved:
@@ -68,10 +91,10 @@ class OpenLibraryViewStateStore:
                         result = merge_changed(existing, self._baseline, expanded)
                         assert isinstance(result, dict)
                         merged = result
-                items = list(merged.items())[-_MAX_KEYS:]
+                merged = clean_expanded_state(merged)
                 atomic_write_text(
                     resolved,
-                    json.dumps({"expanded": dict(items)}, ensure_ascii=False, indent=2),
+                    json.dumps({"expanded": merged}, ensure_ascii=False, indent=2),
                 )
         except OSError:
             # ADR-683：暂存待重试，baseline 不推进（见 load_expanded）
