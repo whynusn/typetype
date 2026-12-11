@@ -96,9 +96,8 @@ from .limits import (
     MAX_NAME_CHARS,
     MAX_PREVIEW_CHARS,
     capped_tags,
-    truncate_text,
 )
-from .normalize import _bridge_authority, _script_authority
+from .normalize import _bridge_authority, _script_authority, clean_identity, clean_text
 
 CLIENT_OTT_CORE_VERSION = "1.0"
 CLIENT_FEATURES = frozenset({"entry_summary", "inline_content", "segmented_content"})
@@ -270,27 +269,28 @@ def normalize_bridge_response(data: dict, max_content_bytes: int = 0) -> list[di
             encoded = content.encode("utf-8")
             if len(encoded) > max_content_bytes:
                 content = encoded[:max_content_bytes].decode("utf-8", errors="ignore")
-        entry_id = str(item.get("entry_id") or "") or (
-            "bridge:" + hashlib.sha256(content.encode("utf-8")).hexdigest()[:16]
+        # ADR-707：身份/展示字段只认 str——容器此前 str() 垃圾化
+        # （"{'i': 1}" 当 entry_id），entry_id/source_key 十万字
+        # 无界直达下游；非法 entry_id 回内容 hash、source_key
+        # 回 "bridge"，展示字段回缺省文案/正文前 80 字。
+        entry_id = clean_identity(
+            item.get("entry_id"),
+            "bridge:" + hashlib.sha256(content.encode("utf-8")).hexdigest()[:16],
         )
         entries.append(
             {
                 "entry_id": entry_id,
-                "title": truncate_text(
-                    str(item.get("title") or "") or "桥接文本", MAX_NAME_CHARS
-                ),
+                "title": clean_text(item.get("title"), MAX_NAME_CHARS, "桥接文本"),
                 "content": content,
-                "preview": truncate_text(
-                    str(item.get("preview") or "") or content[:80], MAX_PREVIEW_CHARS
+                "preview": clean_text(
+                    item.get("preview"), MAX_PREVIEW_CHARS, content[:80]
                 ),
-                "source_key": str(item.get("source_key") or "") or "bridge",
+                "source_key": clean_identity(item.get("source_key"), "bridge"),
                 "char_count": len(content),
                 "content_mode": "inline",
                 "current_revision_id": "v1",
                 "tags": capped_tags(item.get("tags")),
-                "category": truncate_text(
-                    str(item.get("category") or "") or "", MAX_CATEGORY_CHARS
-                ),
+                "category": clean_text(item.get("category"), MAX_CATEGORY_CHARS),
             }
         )
         # ADR-670：桥接条目截断（与规则/脚本 1000 条同口径），

@@ -325,9 +325,17 @@ def accumulate_response_text(chunks: Any, max_bytes: int) -> str:
 
 
 def entry_title(extracted: dict[str, str]) -> str:
-    """标题回退：title 为空且 content 非空 → content 前 60 字。"""
+    """标题回退：title 为空且 content 非空 → content 前 60 字。
+
+    ADR-707：提取结果毒化时 title/content 可能是容器——只认 str，
+    非 str 归空串走回退，不把容器原样进 entry 标题。
+    """
     title = extracted.get("title", "")
     content = extracted.get("content", "")
+    if not isinstance(title, str):
+        title = ""
+    if not isinstance(content, str):
+        content = ""
     if not title and content:
         title = content[:60]
     return title
@@ -352,8 +360,9 @@ def resolve_entry_authority(authority: str, rule_id: str) -> tuple[str, str]:
 
 
 def entry_source_label(rule: dict, rule_id: str) -> str:
-    """来源标签：rule.label 或 rule_id。"""
-    return rule.get("label") or rule_id
+    """来源标签：rule.label 或 rule_id（ADR-707：label 只认 str）。"""
+    label = rule.get("label")
+    return label if isinstance(label, str) and label else rule_id
 
 
 def entry_tags(rule: dict) -> list:
@@ -387,7 +396,11 @@ def build_entry(
     ``fetched_at`` 原为调用方 ``datetime.now(timezone.utc)`` 现取，
     在此只作直传，不在此生成时间——否则不再是纯函数。
     """
+    # ADR-707：content 非 str（提取毒化）归空串——此前 entry_identity
+    # 对容器调 encode 抛 AttributeError，整源 list_entries 崩。
     content = extracted.get("content", "")
+    if not isinstance(content, str):
+        content = ""
     title = entry_title(extracted)
 
     entry_id_raw, revision_raw = entry_identity(content, url, page)

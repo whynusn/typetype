@@ -27,7 +27,8 @@ from __future__ import annotations
 import hashlib
 from collections.abc import Callable
 
-from .normalize import normalize_summary
+from .limits import MAX_CATEGORY_CHARS, MAX_LABEL_CHARS, MAX_NAME_CHARS
+from .normalize import clean_identity, clean_text, normalize_summary
 
 
 def build_script_entry(
@@ -42,27 +43,36 @@ def build_script_entry(
         item = {"content": item}
     if not isinstance(item, dict):
         return None
-    if "content" not in item:
+    # ADR-707：content 只认 str 且非空白（与桥接同口径）；容器/数字/
+    # None/bool 此前经 str() 垃圾化成 "['a']"/"12345"/"None"/"True"
+    # 正文照常入列，空正文占条目配额。非法条目直接丢弃。
+    content = item.get("content")
+    if not isinstance(content, str) or not content.strip():
         return None
-    content = str(item.get("content", ""))
     if len(content.encode("utf-8")) > max_content_bytes:
         if on_oversize is not None:
             on_oversize()
         return None
+    # ADR-707：身份/展示字段拼装期先清洗——entry_id 容器/超界回
+    # 内容 hash（此前被 normalize 清成空串、多条毒化条目同空 id
+    # 在 finalize 去重时互相吞掉），title/category 容器不再
+    # str() 垃圾化，revision/source_key 非法回协议缺省。
     entry = {
-        "entry_id": item.get("entry_id")
-        or hashlib.sha256(content.encode("utf-8")).hexdigest()[:16],
-        "title": str(item.get("title", "")),
+        "entry_id": clean_identity(
+            item.get("entry_id"),
+            hashlib.sha256(content.encode("utf-8")).hexdigest()[:16],
+        ),
+        "title": clean_text(item.get("title"), MAX_NAME_CHARS),
         "content": content,
         "char_count": len(content),
         "charCount": len(content),
         "content_mode": "inline",
-        "current_revision_id": item.get("revision_id", "v1"),
-        "source_key": item.get("source_key", "script"),
-        "source_label": item.get("source_label", "脚本源"),
+        "current_revision_id": clean_identity(item.get("revision_id"), "v1"),
+        "source_key": clean_identity(item.get("source_key"), "script"),
+        "source_label": clean_text(item.get("source_label"), MAX_LABEL_CHARS, "脚本源"),
         "tags": item.get("tags", []) if isinstance(item.get("tags"), list) else [],
-        "fetched_at": item.get("fetched_at", ""),
-        "category": str(item.get("category", "")),
+        "fetched_at": clean_text(item.get("fetched_at"), 128),
+        "category": clean_text(item.get("category"), MAX_CATEGORY_CHARS),
         "authority": authority,
     }
     normalized = normalize_summary(entry, authority)

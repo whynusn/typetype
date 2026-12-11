@@ -38,6 +38,9 @@ ott_script_client / smart_router / update_checker）行为零改动。
   同口径），error 信封 / content 非 str / 正文超 16M 字按候选
   失败回 None（调用方继续试下一 profile/端点）；合法详情/分段
   字段逐字不变，未知字段丢弃（防未知嵌套对象无界透传下游）。
+- ``clean_identity`` / ``clean_text``（ADR-707）：身份/展示清洗
+  单点公开化，脚本/桥接/规则条目生产者拼装期共用，非法回
+  调用方 fallback（内容 hash / 协议缺省），不 str() 垃圾化。
 - ``normalize_summary`` / ``normalize_source``：字段形状固定，char_count
   与 charCount 双写同值，tags 非 list 时回 []，缺失字段回空串/0。
   摘要另透传 ``author`` / ``license`` / ``source``（D4-part2，ADR-421）：
@@ -287,6 +290,21 @@ def _identity(value: object) -> str:
     if not isinstance(value, str) or not value.strip():
         return ""
     return value if len(value) <= MAX_IDENTITY_CHARS else ""
+
+
+def clean_identity(value: object, fallback: str = "") -> str:
+    """身份字段清洗单点（ADR-707）：非法/超界回 fallback，不 str() 垃圾化。
+
+    脚本/桥接等条目生产者在拼装期共用：entry_id 非法时回内容 hash
+    派生值、source_key/revision 非法时回协议缺省，而不是先 str()
+    成垃圾串再让 normalize_summary 清成空串丢身份。
+    """
+    return _identity(value) or fallback
+
+
+def clean_text(value: object, max_chars: int, fallback: str = "") -> str:
+    """展示文本清洗单点（ADR-707）：只认 str，容器/数字回 fallback。"""
+    return _text(value, max_chars, fallback)
 
 
 def normalize_summary(entry: dict, authority: str) -> dict:
