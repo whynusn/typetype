@@ -20,6 +20,52 @@ class AiServiceError(Exception):
     """AI 服务错误。"""
 
 
+def _chat_content(obj: object) -> str:
+    """OpenAI Chat 流式帧取正文增量（ADR-702）。
+
+    远端 JSON 形状不可信：任一层不是预期容器、content 不是
+    str 时返回空串跳过该帧，绝不把 list/int 增量 yield 给
+    用例的 join / QML 回调，也不在 delta 为容器时抛
+    AttributeError 中断整条流。
+    """
+    if not isinstance(obj, dict):
+        return ""
+    choices = obj.get("choices")
+    if not isinstance(choices, list) or not choices:
+        return ""
+    first = choices[0]
+    if not isinstance(first, dict):
+        return ""
+    delta = first.get("delta")
+    if not isinstance(delta, dict):
+        return ""
+    content = delta.get("content")
+    return content if isinstance(content, str) else ""
+
+
+def _response_content(obj: object) -> str:
+    """OpenAI Responses 流式帧取正文增量（ADR-702，同上）。"""
+    if not isinstance(obj, dict):
+        return ""
+    if obj.get("type") != "response.output_text.delta":
+        return ""
+    delta = obj.get("delta")
+    return delta if isinstance(delta, str) else ""
+
+
+def _anthropic_content(obj: object) -> str:
+    """Anthropic 流式帧取正文增量（ADR-702，同上）。"""
+    if not isinstance(obj, dict):
+        return ""
+    if obj.get("type") != "content_block_delta":
+        return ""
+    delta = obj.get("delta")
+    if not isinstance(delta, dict) or delta.get("type") != "text_delta":
+        return ""
+    text = delta.get("text")
+    return text if isinstance(text, str) else ""
+
+
 _SYSTEM_PROMPT = (
     "你是打字练习文本生成器。直接输出中文文本，不要任何解释、标题或标记。"
     "严格控制字数，不得超出要求范围。"
@@ -109,15 +155,9 @@ class LlmTextProvider:
 
         url = f"{self._base_url}/chat/completions"
         headers = self._auth_headers(api_key)
-        for raw in self._api_client.stream(url, json=body, headers=headers):
-            try:
-                obj = bounded_json_loads(raw)
-                delta = obj["choices"][0].get("delta", {})
-                content = delta.get("content", "")
-                if content:
-                    yield content
-            except (_json.JSONDecodeError, KeyError, IndexError, TypeError):
-                continue
+        yield from self._bounded(
+            self._extract_stream(url, body, headers, _chat_content)
+        )
 
     # --- OpenAI Responses API 流式 ---
 
@@ -134,15 +174,9 @@ class LlmTextProvider:
         }
         url = f"{self._base_url}/responses"
         headers = self._auth_headers(api_key)
-        for raw in self._api_client.stream(url, json=body, headers=headers):
-            try:
-                obj = bounded_json_loads(raw)
-                if obj.get("type") == "response.output_text.delta":
-                    content = obj.get("delta", "")
-                    if content:
-                        yield content
-            except (_json.JSONDecodeError, KeyError, TypeError):
-                continue
+        yield from self._bounded(
+            self._extract_stream(url, body, headers, _response_content)
+        )
 
     # --- Anthropic Messages API 流式 ---
 
@@ -163,17 +197,56 @@ class LlmTextProvider:
             "content-type": "application/json",
         }
         url = f"{self._base_url}/v1/messages"
+        yield from self._bounded(
+            self._extract_stream(url, body, headers, _anthropic_content)
+        )
+
+    def _extract_stream(
+        self,
+        url: str,
+        body: dict[str, Any],
+        headers: dict[str, str],
+        extract: Callable[[object], str],
+    ) -> Generator[str, None, None]:
+        """逐帧解析 SSE JSON 并提取正文增量（ADR-702）。
+
+        坏 JSON / 非 dict 帧 / 形状不符的帧一律跳过继续读
+        下一帧；网络层异常（AiStreamError）不在此吸收。
+        """
         for raw in self._api_client.stream(url, json=body, headers=headers):
             try:
                 obj = bounded_json_loads(raw)
-                if obj.get("type") == "content_block_delta":
-                    delta = obj.get("delta", {})
-                    if delta.get("type") == "text_delta":
-                        content = delta.get("text", "")
-                        if content:
-                            yield content
-            except (_json.JSONDecodeError, KeyError, TypeError):
+            except (_json.JSONDecodeError, TypeError, ValueError):
                 continue
+            content = extract(obj)
+            if content:
+                yield content
+
+    def _stream_budget(self) -> int:
+        """单次生成 yield 总量预算（ADR-702）。
+
+        用例最终把正文截到 max_chars，超出数倍的增量只会
+        撑大内存与 QML 流式回调；预算取 4 倍 + 1024，
+        正常超写不受影响。max_chars 形状异常时按默认 300。
+        """
+        value = self._max_chars
+        if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+            value = 300
+        return value * 4 + 1024
+
+    def _bounded(
+        self, contents: Generator[str, None, None]
+    ) -> Generator[str, None, None]:
+        """按预算截断增量流：超预算的尾巴丢弃并停读上游。"""
+        remaining = self._stream_budget()
+        for content in contents:
+            if not content:
+                continue
+            if len(content) >= remaining:
+                yield content[:remaining]
+                return
+            yield content
+            remaining -= len(content)
 
     # --- helpers ---
 

@@ -718,6 +718,7 @@
 | 699 | [分片进度条目信封值域收口——标题/片号/推进模式/乱序 seed 清洗单点](./699-progress-entry-envelope-closure.md) | 2026-12-11 | accepted |
 | 700 | [条目快照读回信封值域收口——时间戳/策略/身份清洗单点](./700-snapshot-envelope-closure.md) | 2026-12-11 | accepted |
 | 701 | [分片指标偏好 / 源状态读回值域收口——清洗单点与防串源](./701-prefs-status-closure.md) | 2026-12-11 | accepted |
+| 702 | [LLM 流式 / 更新版本与资产远端形状收口——提取单点与有界清洗](./702-remote-shape-closure.md) | 2026-12-11 | accepted |
 
 ---
 

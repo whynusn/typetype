@@ -22,6 +22,7 @@ from __future__ import annotations
 import hashlib
 import json
 import time
+from urllib.parse import quote
 from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -107,6 +108,19 @@ _DOWNLOAD_MAX_BYTES = 1024 * 1024 * 1024
 # 此前只有 15s 空闲超时，滴流可无限占用下载线程与 .part 文件。
 _DOWNLOAD_DEADLINE_S = 1800.0
 
+# ADR-702：远端版本/资产字段有界口径。合法 semver tag、资产名、
+# 下载 URL、发布说明都远小于这些上限；超限视为不可信形状，
+# 按无可用版本/跳过该资产处理，不把巨型字符串带进 QML 与路径。
+_MAX_VERSION_LEN = 128
+_MAX_ASSET_NAME_LEN = 512
+_MAX_ASSET_URL_LEN = 4096
+_MAX_ASSETS = 64
+_MAX_RELEASE_NOTES_LEN = 128 * 1024
+# 单个版本数字段的钳制上限：超过 9 位的段一律按此值比较
+# （远大于任何真实版本，且避免 int() 的 4300 位转换上限抛错）。
+_VERSION_SEGMENT_CAP = 1_000_000_000
+_MAX_PRERELEASE_IDS = 32
+
 
 def _parse_version(value: str) -> tuple[tuple[int, int, int], list[str] | None]:
     """解析 ``major.minor.patch[-prerelease]`` 版本。
@@ -115,30 +129,42 @@ def _parse_version(value: str) -> tuple[tuple[int, int, int], list[str] | None]:
     ``((major, minor, patch), prerelease_identifiers | None)``；
     无法解析的段按 0 处理（比较趋同，不崩溃）。
     """
-    text = str(value).strip().lstrip("vV")
+    # ADR-702：只认 ASCII 数字（上标/阿拉伯数字等 isdigit 为真
+    # 但 int() 抛错或语义含糊）；超长段钳制、段数与 prerelease
+    # 标识符数有界，远端毒化 tag 不得让版本比较抛错或空转。
+    text = str(value).strip()[: _MAX_VERSION_LEN * 4].lstrip("vV")
     main, sep, pre = text.partition("-")
     if not sep:
         pre = ""
     nums: list[int] = []
-    for part in main.split("."):
-        digits = "".join(ch for ch in part if ch.isdigit())
-        nums.append(int(digits) if digits else 0)
+    for part in main.split(".", 3)[:3]:
+        digits = "".join(ch for ch in part if "0" <= ch <= "9").lstrip("0")
+        if not digits:
+            nums.append(0)
+        elif len(digits) > 9:
+            nums.append(_VERSION_SEGMENT_CAP)
+        else:
+            nums.append(int(digits))
     while len(nums) < 3:
         nums.append(0)
     pre_ids: list[str] | None = None
     if pre:
-        pre_ids = [ident for ident in pre.split(".") if ident]
+        pre_ids = [ident for ident in pre.split(".") if ident][:_MAX_PRERELEASE_IDS]
     return (nums[0], nums[1], nums[2]), pre_ids
 
 
 def _compare_prerelease(a: list[str], b: list[str]) -> int:
     """semver prerelease 标识符比较：数值标识符 < 字母数字标识符，较短者小。"""
     for x, y in zip(a, b):
-        x_num = x.isdigit()
-        y_num = y.isdigit()
+        # ADR-702：数值标识符只认 ASCII 数字，且按去前导零后的
+        # 长度+字典序比较，不做 int() 转换（超长段不抛错）。
+        x_num = x.isascii() and x.isdigit()
+        y_num = y.isascii() and y.isdigit()
         if x_num and y_num:
-            if int(x) != int(y):
-                return -1 if int(x) < int(y) else 1
+            x_norm = x.lstrip("0") or "0"
+            y_norm = y.lstrip("0") or "0"
+            if (len(x_norm), x_norm) != (len(y_norm), y_norm):
+                return -1 if (len(x_norm), x_norm) < (len(y_norm), y_norm) else 1
             continue
         if x_num != y_num:
             return -1 if x_num else 1
@@ -190,14 +216,27 @@ def _normalize_sha256(value: Any) -> str:
     return digest
 
 
+def _valid_version_text(version: str) -> bool:
+    """远端版本字符串形状门（ADR-702）：有界、无空白/控制/路径字符。"""
+    if not version or len(version) > _MAX_VERSION_LEN:
+        return False
+    return all(
+        ch.isprintable() and not ch.isspace() and ch not in "/\\" for ch in version
+    )
+
+
 def _direct_download_url(release_tag: str, asset_name: str) -> str:
-    """GitHub Releases 直链。tag 缺 ``v`` 前缀时自动补上（Release tag 均为 ``v*``）。"""
+    """GitHub Releases 直链。tag 缺 ``v`` 前缀时自动补上（Release tag 均为 ``v*``）。
+
+    ADR-702：tag 与资产名各作单个 URL 路径段引用，空格/?/# 等
+    字符不再改写直链结构（合法名逐字不变）。
+    """
     tag = str(release_tag).strip()
     if tag and not tag.startswith("v"):
         tag = "v" + tag
     return (
         "https://github.com/whynusn/typetype/releases/download/"
-        f"{tag}/{str(asset_name).strip()}"
+        f"{quote(tag, safe='')}/{quote(str(asset_name).strip(), safe='')}"
     )
 
 
@@ -303,11 +342,15 @@ class UpdateChecker:
             if not isinstance(tag, str) or not tag.strip():
                 continue
             version = tag.strip().lstrip("vV")
+            if not _valid_version_text(version):
+                continue
             if not _version_gt(version, self._current_version):
                 return None
             assets = self._parse_api_assets(data.get("assets"))
             body = data.get("body")
-            release_notes = str(body) if isinstance(body, str) else ""
+            release_notes = (
+                body[:_MAX_RELEASE_NOTES_LEN] if isinstance(body, str) else ""
+            )
             log_info(f"[UpdateChecker] GitHub API 发现新版本 {version}")
             return UpdateInfo(
                 version=version,
@@ -318,24 +361,41 @@ class UpdateChecker:
         return None
 
     @staticmethod
-    def _parse_api_assets(raw_assets: Any) -> list[dict]:
+    def _parse_assets(raw_assets: Any, url_keys: tuple[str, ...]) -> list[dict]:
+        """远端资产列表清洗单点（ADR-702，API 与 manifest 共用）。
+
+        名称只认有界 str；URL 只认有界 str（容器/数字不再
+        str() 成垃圾 URL）；条数有界；sha256 走既有归一。
+        合法资产逐字不变。
+        """
         assets: list[dict] = []
         if not isinstance(raw_assets, list):
             return assets
-        for item in raw_assets:
+        for item in raw_assets[:_MAX_ASSETS]:
             if not isinstance(item, dict):
                 continue
             name = item.get("name")
-            if not isinstance(name, str) or not name.strip():
+            if (
+                not isinstance(name, str)
+                or not name.strip()
+                or len(name) > _MAX_ASSET_NAME_LEN
+            ):
                 continue
-            entry: dict[str, str] = {
-                "name": name,
-                "url": str(item.get("browser_download_url") or item.get("url") or ""),
-            }
+            url = ""
+            for key in url_keys:
+                candidate = item.get(key)
+                if isinstance(candidate, str) and candidate:
+                    url = candidate if len(candidate) <= _MAX_ASSET_URL_LEN else ""
+                    break
             digest = item.get("sha256") or item.get("digest")
-            entry["sha256"] = _normalize_sha256(digest)
-            assets.append(entry)
+            assets.append(
+                {"name": name, "url": url, "sha256": _normalize_sha256(digest)}
+            )
         return assets
+
+    @staticmethod
+    def _parse_api_assets(raw_assets: Any) -> list[dict]:
+        return UpdateChecker._parse_assets(raw_assets, ("browser_download_url", "url"))
 
     def _check_version_manifest(self) -> UpdateInfo | None:
         if not self._manifest_urls:
@@ -384,29 +444,14 @@ class UpdateChecker:
         if not isinstance(version, str) or not version.strip():
             return None
         version = version.strip().lstrip("vV")
+        if not _valid_version_text(version):
+            return None
         if not self._verify_manifest_signature(data, signature):
             log_warning(f"[UpdateChecker] 清单验签失败，拒绝: {redact_url(url)}")
             return None
         if not _version_gt(version, self._current_version):
             return None
-        assets: list[dict] = []
-        raw_assets = data.get("assets")
-        if isinstance(raw_assets, list):
-            for item in raw_assets:
-                if not isinstance(item, dict):
-                    continue
-                name = item.get("name")
-                if not isinstance(name, str) or not name.strip():
-                    continue
-                asset_url = item.get("url")
-                sha256 = item.get("sha256")
-                assets.append(
-                    {
-                        "name": name,
-                        "url": str(asset_url or ""),
-                        "sha256": _normalize_sha256(sha256),
-                    }
-                )
+        assets = self._parse_assets(data.get("assets"), ("url",))
         log_info(f"[UpdateChecker] version.json 发现新版本 {version}")
         return UpdateInfo(version=version, assets=assets, source="manifest")
 
