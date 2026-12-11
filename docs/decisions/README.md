@@ -722,6 +722,7 @@
 | 703 | [ApiClient 返回形状 / 晴发文远端形状收口——信封归一与有界清洗](./703-wenlai-shape-closure.md) | 2026-12-11 | accepted |
 | 704 | [repo manifest 远端形状收口——priority 单点与有界清洗](./704-manifest-shape-closure.md) | 2026-12-11 | accepted |
 | 705 | [注册表索引与条目归一远端形状收口——unhashable 崩点与有界清洗](./705-registry-normalize-shape-closure.md) | 2026-12-12 | accepted |
+| 706 | [条目详情与分段远端形状收口——error 信封不再冒充详情](./706-detail-segment-shape-closure.md) | 2026-12-12 | accepted |
 
 ---
 

@@ -19,7 +19,14 @@ from ..ott_sdk.client import (
 )
 from ..ott_sdk.limits import MAX_INSTANCE_ENTRIES, MAX_INSTANCE_SOURCES
 from ..utils.logger import log_warning
-from .ott_normalization import normalize_source, normalize_summary, redact_url, safe_int
+from .ott_normalization import (
+    normalize_detail,
+    normalize_segment,
+    normalize_source,
+    normalize_summary,
+    redact_url,
+    safe_int,
+)
 
 FetchJson = Callable[[str, str, str | None, int], dict | None]
 FetchText = Callable[[str, str, str | None, int], str | None]
@@ -221,32 +228,45 @@ class OttClient:
         return result
 
     def _get_service_entry(self, base_url: str, entry_id: str) -> dict | None:
-        return self._fetch_json(
-            f"ott/service/entry/{entry_id}",
-            f"{base_url}/ott/v1/entries/{entry_id}",
-            None,
-            self._max_content_bytes,
+        # ADR-706：详情归一（error 信封/毒化字段按候选失败，
+        # 继续试 static/下一端点，不再原样透传）。
+        return normalize_detail(
+            self._fetch_json(
+                f"ott/service/entry/{entry_id}",
+                f"{base_url}/ott/v1/entries/{entry_id}",
+                None,
+                self._max_content_bytes,
+            ),
+            self._authority,
         )
 
     def _get_static_entry(self, base_url: str, entry_id: str) -> dict | None:
-        return self._fetch_json(
-            f"ott/static/entry/{entry_id}",
-            f"{base_url}/entries/{entry_id}.json",
-            None,
-            self._max_content_bytes,
+        return normalize_detail(
+            self._fetch_json(
+                f"ott/static/entry/{entry_id}",
+                f"{base_url}/entries/{entry_id}.json",
+                None,
+                self._max_content_bytes,
+            ),
+            self._authority,
         )
 
     def _get_service_segment(
         self, base_url: str, entry_id: str, revision_id: str, segment_index: int
     ) -> dict | None:
-        return self._fetch_json(
-            f"ott/service/segments/{entry_id}/{revision_id}/{segment_index}",
-            (
-                f"{base_url}/ott/v1/entries/{entry_id}"
-                f"/revisions/{revision_id}/segments/{segment_index}"
+        return normalize_segment(
+            self._fetch_json(
+                f"ott/service/segments/{entry_id}/{revision_id}/{segment_index}",
+                (
+                    f"{base_url}/ott/v1/entries/{entry_id}"
+                    f"/revisions/{revision_id}/segments/{segment_index}"
+                ),
+                None,
+                self._max_content_bytes,
             ),
-            None,
-            self._max_content_bytes,
+            entry_id,
+            revision_id,
+            segment_index,
         )
 
     def _get_static_segment(
@@ -263,7 +283,7 @@ class OttClient:
             None,
             self._max_content_bytes,
         )
-        if content is None:
+        if not isinstance(content, str):
             return None
         return build_static_segment(
             entry_id, revision_id, segment_index, segment_size_hint, content

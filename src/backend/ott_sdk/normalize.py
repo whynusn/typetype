@@ -33,6 +33,11 @@ ott_script_client / smart_router / update_checker）行为零改动。
   文本只认 str（容器不 ``str()`` 垃圾化），身份字段超 4096 回空不
   截断（防碰撞），计数钳 [0, 10^15]，content_mode 只认
   inline/segmented 其余回 inline，authority 非法回调用方 authority。
+- ``normalize_detail`` / ``normalize_segment``（ADR-706）：详情/分段
+  不再远端原样透传——只留协议已知字段并逐字段清洗（与 summary
+  同口径），error 信封 / content 非 str / 正文超 16M 字按候选
+  失败回 None（调用方继续试下一 profile/端点）；合法详情/分段
+  字段逐字不变，未知字段丢弃（防未知嵌套对象无界透传下游）。
 - ``normalize_summary`` / ``normalize_source``：字段形状固定，char_count
   与 charCount 双写同值，tags 非 list 时回 []，缺失字段回空串/0。
   摘要另透传 ``author`` / ``license`` / ``source``（D4-part2，ADR-421）：
@@ -328,3 +333,115 @@ def normalize_source(source: dict) -> dict:
         "rights_summary": _text(source.get("rights_summary"), MAX_DESCRIPTION_CHARS),
         "updated_at": _text(source.get("updated_at"), 128),
     }
+
+
+# ADR-706：详情/分段正文封顶（与响应体 16 MiB 上限同量级，
+# 防毒化口径非业务配额；segmented 长文走分段不走 inline 全文）。
+MAX_CONTENT_CHARS = 16 * 1024 * 1024
+
+_DETAIL_TEXT_FIELDS = {
+    "title": MAX_NAME_CHARS,
+    "author": MAX_NAME_CHARS,
+    "preview": MAX_PREVIEW_CHARS,
+    "source_label": MAX_LABEL_CHARS,
+    "license": MAX_LABEL_CHARS,
+    "category": MAX_CATEGORY_CHARS,
+    "source": MAX_DESCRIPTION_CHARS,
+    "rights_summary": MAX_DESCRIPTION_CHARS,
+    "fetched_at": 128,
+    "updated_at": 128,
+}
+_DETAIL_IDENTITY_FIELDS = (
+    "entry_id",
+    "source_key",
+    "current_revision_id",
+    "revision_id",
+    "content_hash",
+)
+_DETAIL_COUNT_FIELDS = ("segment_count", "segment_size_hint")
+
+
+def _is_error_envelope(data: dict) -> bool:
+    """Service Profile error 信封：有 error 且无 str 正文即失败候选。"""
+    return "error" in data and not isinstance(data.get("content"), str)
+
+
+def normalize_detail(data: object, authority: str = "") -> dict | None:
+    """条目详情归一：已知字段清洗，未知字段丢弃，非法候选回 None。
+
+    segmented 详情合法地省略 content，故缺 content 不判失败；
+    content 在场却非 str / 超上限、error 信封、非 dict 才回
+    None 让调用方试下一候选（此前 error 信封被当详情返回，
+    上层只报「条目无内容」且不再试 static/镜像）。
+    """
+    if not isinstance(data, dict) or _is_error_envelope(data):
+        return None
+    if "content" in data:
+        content = data["content"]
+        if not isinstance(content, str) or len(content) > MAX_CONTENT_CHARS:
+            return None
+    result: dict = {}
+    for field in _DETAIL_IDENTITY_FIELDS:
+        if field in data:
+            result[field] = _identity(data[field])
+    for field, cap in _DETAIL_TEXT_FIELDS.items():
+        if field in data:
+            result[field] = _text(data[field], cap)
+    if "char_count" in data or "charCount" in data:
+        char_count = _count(data.get("char_count", data.get("charCount", 0)))
+        result["char_count"] = char_count
+        result["charCount"] = char_count
+    for field in _DETAIL_COUNT_FIELDS:
+        if field in data:
+            result[field] = _count(data[field])
+    if "tags" in data:
+        result["tags"] = capped_tags(data["tags"])
+    if "content_mode" in data:
+        mode = data["content_mode"]
+        result["content_mode"] = mode if mode in ("inline", "segmented") else "inline"
+    if "authority" in data:
+        result["authority"] = _identity(data["authority"]) or authority
+    if "content" in data:
+        result["content"] = data["content"]
+    return result
+
+
+def normalize_segment(
+    data: object,
+    entry_id: str = "",
+    revision_id: str = "",
+    segment_index: int = 0,
+) -> dict | None:
+    """分段归一：content 必须为有界 str，其余已知字段清洗。
+
+    身份/index 缺失或非法时回请求方给出的值（与静态分段本地
+    拼装 build_static_segment 同口径）；计数钳 [0, 10^15]，
+    end_char 小于 start_char 时按 start+len(content) 修正。
+    """
+    if not isinstance(data, dict) or _is_error_envelope(data):
+        return None
+    content = data.get("content")
+    if not isinstance(content, str) or len(content) > MAX_CONTENT_CHARS:
+        return None
+    index = _count(data.get("index", segment_index))
+    if index <= 0:
+        index = segment_index if segment_index > 0 else index
+    start = _count(data.get("start_char"))
+    end = _count(data.get("end_char", start + len(content)))
+    if end <= start and content:
+        end = start + len(content)
+    result: dict = {
+        "entry_id": _identity(data.get("entry_id")) or entry_id,
+        "revision_id": _identity(data.get("revision_id")) or revision_id,
+        "index": index,
+        "start_char": start,
+        "end_char": end,
+        "char_count": _count(data["char_count"])
+        if "char_count" in data
+        else len(content),
+        "content_hash": _identity(data.get("content_hash")),
+        "content": content,
+    }
+    if "total_chars" in data:
+        result["total_chars"] = _count(data["total_chars"])
+    return result

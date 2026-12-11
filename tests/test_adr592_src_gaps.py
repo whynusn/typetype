@@ -472,7 +472,17 @@ def test_adr592_l1_service_segment():
             return {"content": "seg"}
         return None
 
-    assert _service_client(fetch_json).get_segment("e1", "v1", 1) == {"content": "seg"}
+    # ADR-706：service 分段归一后返回固定形状（身份/index 回请求值）。
+    assert _service_client(fetch_json).get_segment("e1", "v1", 1) == {
+        "entry_id": "e1",
+        "revision_id": "v1",
+        "index": 1,
+        "start_char": 0,
+        "end_char": 3,
+        "char_count": 3,
+        "content_hash": "",
+        "content": "seg",
+    }
 
 
 # ---- M. _get_static_segment ----

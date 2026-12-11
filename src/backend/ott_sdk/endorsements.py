@@ -38,6 +38,16 @@ _HEX64 = re.compile(r"^[0-9a-f]{64}$")
 _HEX128 = re.compile(r"^[0-9a-f]{128}$")
 
 
+def _endorser_label(endorser: str) -> str:
+    """problems 文案里的背书人标签有界（ADR-706）。
+
+    endorser 是远端字符串，十万字原样 repr 进 problems 会让
+    汇总对象无界膨胀；截到 128 字加省略号，计数口径不变。
+    """
+    shown = endorser if len(endorser) <= 128 else endorser[:128] + "…"
+    return repr(shown)
+
+
 def endorsement_message_bytes(
     target_repo_id: str, target_pubkey_fingerprint: str
 ) -> bytes:
@@ -94,18 +104,20 @@ def verify_endorsement(
     endorser = entry.get("endorser_repo_id")
     if not isinstance(endorser, str) or not endorser:
         return "endorser_repo_id missing"
+    if len(endorser) > 4096:  # ADR-706：身份界与 ADR-705 同口径
+        return f"endorser {_endorser_label(endorser)}: endorser_repo_id too long"
     signature = entry.get("signature")
     if not isinstance(signature, str) or not _HEX128.match(signature):
-        return f"endorser {endorser!r}: signature must be 128 lowercase hex chars"
+        return f"endorser {_endorser_label(endorser)}: signature must be 128 lowercase hex chars"
     if endorser == target_repo_id:
-        return f"endorser {endorser!r}: self-endorsement is not allowed"
+        return f"endorser {_endorser_label(endorser)}: self-endorsement is not allowed"
     endorser_pubkey = fingerprints_by_repo_id.get(endorser)
     if endorser_pubkey is None:
-        return f"endorser {endorser!r}: not a hub listed in the registry"
+        return f"endorser {_endorser_label(endorser)}: not a hub listed in the registry"
     if not verify_endorsement_signature(
         endorser_pubkey, signature, target_repo_id, target_pubkey_fingerprint
     ):
-        return f"endorser {endorser!r}: signature does not verify"
+        return f"endorser {_endorser_label(endorser)}: signature does not verify"
     return None
 
 
@@ -150,7 +162,9 @@ def summarize_endorsements(
         endorser = entry.get("endorser_repo_id") if isinstance(entry, dict) else None
         if isinstance(endorser, str) and endorser in seen:
             invalid += 1
-            problems.append(f"endorser {endorser!r}: duplicate endorsement ignored")
+            problems.append(
+                f"endorser {_endorser_label(endorser)}: duplicate endorsement ignored"
+            )
             continue
         error = verify_endorsement(
             entry,

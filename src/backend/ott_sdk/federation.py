@@ -885,7 +885,12 @@ def is_blocked_detail(detail: dict | None, blocked: Container[str]) -> bool:
     - detail 非 dict 时沿用原 ``.get`` 口径（调用方传入的
       详情恒为 dict，此处不另加容错分支）。
     """
-    return detail is not None and detail.get("content_hash") in blocked
+    # ADR-706：content_hash 容器对 set 做 in 判定抛 TypeError
+    # （unhashable）；只认 str，非 str 不命中屏蔽集。
+    if detail is None:
+        return False
+    content_hash = detail.get("content_hash")
+    return isinstance(content_hash, str) and content_hash in blocked
 
 
 def finalize_entries(entries: list[dict], blocked: Container[str]) -> list[dict]:
@@ -897,7 +902,8 @@ def finalize_entries(entries: list[dict], blocked: Container[str]) -> list[dict]
     """
     seen: dict[str, dict] = {}
     for e in entries:
-        if e.get("content_hash") in blocked:
+        content_hash = e.get("content_hash")
+        if isinstance(content_hash, str) and content_hash in blocked:
             continue
         key = f"{e.get('_authority', '')}:{e.get('entry_id', '')}"
         if key in seen:

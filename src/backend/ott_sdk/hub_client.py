@@ -52,6 +52,8 @@ from .limits import MAX_INSTANCE_ENTRIES, MAX_INSTANCE_SOURCES
 from .manifest import validate_repo_manifest, verify_manifest_signature
 from .normalize import (
     local_path_from_file_uri,
+    normalize_detail,
+    normalize_segment,
     normalize_source,
     normalize_summary,
     safe_int,
@@ -351,16 +353,26 @@ class InstanceClient:
         return _capped_sources(raw)
 
     def _get_service_entry(self, base_url: str, entry_id: str) -> dict | None:
-        return self._fetch_json(f"{base_url}/ott/v1/entries/{entry_id}")
+        # ADR-706：与 integration OttClient 同口径归一。
+        return normalize_detail(
+            self._fetch_json(f"{base_url}/ott/v1/entries/{entry_id}"), self.authority
+        )
 
     def _get_static_entry(self, base_url: str, entry_id: str) -> dict | None:
-        return self._fetch_json(f"{base_url}/entries/{entry_id}.json")
+        return normalize_detail(
+            self._fetch_json(f"{base_url}/entries/{entry_id}.json"), self.authority
+        )
 
     def _get_service_segment(
         self, base_url: str, entry_id: str, revision_id: str, segment_index: int
     ) -> dict | None:
-        return self._fetch_json(
-            f"{base_url}/ott/v1/entries/{entry_id}/revisions/{revision_id}/segments/{segment_index}"
+        return normalize_segment(
+            self._fetch_json(
+                f"{base_url}/ott/v1/entries/{entry_id}/revisions/{revision_id}/segments/{segment_index}"
+            ),
+            entry_id,
+            revision_id,
+            segment_index,
         )
 
     def _get_static_segment(
@@ -374,7 +386,7 @@ class InstanceClient:
         content = self._fetch_text(
             f"{base_url}/segments/{revision_id}/{segment_index}.txt"
         )
-        if content is None:
+        if not isinstance(content, str):
             return None
         return build_static_segment(
             entry_id, revision_id, segment_index, segment_size_hint, content
