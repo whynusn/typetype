@@ -75,7 +75,7 @@ QML UI
 | Domain | `*Service` | 纯业务逻辑、状态管理、统计计算 |
 | Ports | 各 Port 协议 | 抽象协议 |
 | Integration | 各 Port 实现 | Port 实现 |
-| Infrastructure | `ApiClient` / `network_errors` | 通用 HTTP 客户端（晴发文/AI 等第三方服务使用）、网络异常分类 |
+| Infrastructure | `ApiClient` / `network_errors` | 通用 HTTP 客户端（晴发文/AI 等第三方服务使用）、网络异常分类；ADR-703：`request` 非 JSON 对象响应按解码失败吸收（契约 dict \| None），晴发文信封 code 归一、字段/列表有界清洗 |
 
 ---
 

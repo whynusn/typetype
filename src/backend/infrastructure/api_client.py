@@ -73,6 +73,12 @@ class ApiClient:
                 headers=headers,
             )
             result = bounded_json_loads(response.content)
+            # ADR-703：契约是 dict | None。远端返回 JSON 数组/
+            # 字符串/数字/布尔/null 时原样返回会让调用方 .get
+            # 抛 AttributeError（晴发文 _data 实测）；非对象
+            # 一律按解码失败吸收，last_error 供调用方上抛。
+            if not isinstance(result, dict):
+                raise ValueError("响应不是 JSON 对象")
             self.clear_last_error()
             return result
         except httpx.TimeoutException as e:
