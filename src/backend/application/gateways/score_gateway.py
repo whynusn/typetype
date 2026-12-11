@@ -3,6 +3,7 @@
 将领域对象转换为 DTO，供 UI 层使用。
 """
 
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from ...models.dto.score_dto import (
@@ -15,6 +16,72 @@ from ...ports.clipboard import ClipboardWriter
 
 if TYPE_CHECKING:
     from ...config.runtime_config import RuntimeConfig
+
+
+@dataclass(frozen=True)
+class _AggregateMetrics:
+    """分片综合成绩的聚合指标（ADR-697 单点，HTML/纯文本共用）。"""
+
+    speed: float
+    key_stroke: float
+    code_length: float
+    key_accuracy: float
+    total_chars: int
+    total_wrong: int
+    total_backspace: int
+    total_correction: int
+    total_time: float
+    total_key_strokes: float
+
+
+def _aggregate_metrics(slice_stats: list[dict]) -> _AggregateMetrics:
+    """把各片快照聚合成「整篇当一场」的综合指标（ADR-697）。
+
+    派生指标不做简单平均：速度/击键按用时加权（等价于总计数
+    字数/总键数除以总用时，罚分速度的计数口径随各片 speed
+    一并带入），码长按字数加权（等价于总键数/总字数）；键准
+    沿用单场公式（退格 + 回改×综合码长），钳制在 0–100。
+    分母为 0 时与单场定义一致：用时 0 → 速度/击键 0，字数
+    0 → 码长 0，键数 0（旧快照缺键）→ 键准 100。
+    """
+    total_chars = sum(s["char_count"] for s in slice_stats)
+    total_time = sum(s["time"] for s in slice_stats)
+    total_backspace = sum(s["backspace_count"] for s in slice_stats)
+    total_correction = sum(s["correction_count"] for s in slice_stats)
+    total_key_strokes = sum(s.get("key_stroke_count", 0) for s in slice_stats)
+    code_length = (
+        sum(s["codeLength"] * s["char_count"] for s in slice_stats) / total_chars
+        if total_chars > 0
+        else 0.0
+    )
+    if total_key_strokes > 0:
+        wrong_keys = total_backspace + total_correction * code_length
+        key_accuracy = min(
+            100.0,
+            max(0.0, (total_key_strokes - wrong_keys) / total_key_strokes * 100),
+        )
+    else:
+        key_accuracy = 100.0
+    return _AggregateMetrics(
+        speed=(
+            sum(s["speed"] * s["time"] for s in slice_stats) / total_time
+            if total_time > 0
+            else 0.0
+        ),
+        key_stroke=(
+            sum(s["keyStroke"] * s["time"] for s in slice_stats) / total_time
+            if total_time > 0
+            else 0.0
+        ),
+        code_length=code_length,
+        key_accuracy=key_accuracy,
+        total_chars=total_chars,
+        total_wrong=sum(s["wrong_char_count"] for s in slice_stats),
+        total_backspace=total_backspace,
+        total_correction=total_correction,
+        total_time=total_time,
+        total_key_strokes=total_key_strokes,
+    )
 
 
 class ScoreGateway:
@@ -128,40 +195,23 @@ class ScoreGateway:
             slice_stats: 每片 SessionStat 快照列表（dict 格式）
             slice_count: 片数
         """
-        n = len(slice_stats)
-        if n == 0:
+        if not slice_stats:
             return ""
-
-        avg_speed = sum(s["speed"] for s in slice_stats) / n
-        avg_keystroke = sum(s["keyStroke"] for s in slice_stats) / n
-        avg_code_length = sum(s["codeLength"] for s in slice_stats) / n
-        total_chars = sum(s["char_count"] for s in slice_stats)
-        total_wrong = sum(s["wrong_char_count"] for s in slice_stats)
-        total_backspace = sum(s["backspace_count"] for s in slice_stats)
-        total_correction = sum(s["correction_count"] for s in slice_stats)
-        total_time = sum(s["time"] for s in slice_stats)
-        total_key_strokes = sum(s.get("key_stroke_count", 0) for s in slice_stats)
-        key_accuracy = (
-            (total_key_strokes - total_backspace - total_correction * avg_code_length)
-            / total_key_strokes
-            * 100
-            if total_key_strokes > 0
-            else 100.0
-        )
+        agg = _aggregate_metrics(slice_stats)
 
         # 统一指标顺序：速度 → 击键 → 码长 → 错字 → 回改 → 退格 → 键准 → 字数 → 用时 → 键数
         # 格式：秒/% 单位紧贴值，其他单位前有空格，无单位无空格
         items = [
-            ("速度", f"{avg_speed:.2f}", "字/分"),
-            ("击键", f"{avg_keystroke:.2f}", "击/秒"),
-            ("码长", f"{avg_code_length:.2f}", "击/字"),
-            ("错字", f"{total_wrong}", "字"),
-            ("回改", f"{total_correction}", "次"),
-            ("退格", f"{total_backspace}", "次"),
-            ("键准", f"{key_accuracy:.2f}", "%"),
-            ("字数", f"{total_chars}", ""),
-            ("用时", f"{total_time:.3f}", "秒"),
-            ("键数", f"{total_key_strokes}", ""),
+            ("速度", f"{agg.speed:.2f}", "字/分"),
+            ("击键", f"{agg.key_stroke:.2f}", "击/秒"),
+            ("码长", f"{agg.code_length:.2f}", "击/字"),
+            ("错字", f"{agg.total_wrong}", "字"),
+            ("回改", f"{agg.total_correction}", "次"),
+            ("退格", f"{agg.total_backspace}", "次"),
+            ("键准", f"{agg.key_accuracy:.2f}", "%"),
+            ("字数", f"{agg.total_chars}", ""),
+            ("用时", f"{agg.total_time:.3f}", "秒"),
+            ("键数", f"{agg.total_key_strokes}", ""),
         ]
 
         lines = [f"<b>综合成绩（{slice_count}片）</b><br>"]
@@ -178,37 +228,20 @@ class ScoreGateway:
         self, slice_stats: list[dict], slice_count: int
     ) -> str:
         """构建分片模式综合成绩纯文本（木易单行格式，用于剪贴板）。"""
-        n = len(slice_stats)
-        if n == 0:
+        if not slice_stats:
             return ""
-
-        avg_speed = sum(s["speed"] for s in slice_stats) / n
-        avg_keystroke = sum(s["keyStroke"] for s in slice_stats) / n
-        avg_code_length = sum(s["codeLength"] for s in slice_stats) / n
-        total_chars = sum(s["char_count"] for s in slice_stats)
-        total_wrong = sum(s["wrong_char_count"] for s in slice_stats)
-        total_backspace = sum(s["backspace_count"] for s in slice_stats)
-        total_correction = sum(s["correction_count"] for s in slice_stats)
-        total_time = sum(s["time"] for s in slice_stats)
-        total_key_strokes = sum(s.get("key_stroke_count", 0) for s in slice_stats)
-        key_accuracy = (
-            (total_key_strokes - total_backspace - total_correction * avg_code_length)
-            / total_key_strokes
-            * 100
-            if total_key_strokes > 0
-            else 100.0
-        )
+        agg = _aggregate_metrics(slice_stats)
 
         return (
             f"综合成绩（{slice_count}片）"
-            f" 速度{avg_speed:.2f}"
-            f" 击键{avg_keystroke:.2f}"
-            f" 码长{avg_code_length:.2f}"
-            f" 字数{total_chars}"
-            f" 错字{total_wrong}"
-            f" 用时{total_time:.3f}秒"
-            f" 键准{key_accuracy:.2f}%"
-            f" 回改{total_correction}"
-            f" 键数{total_key_strokes}"
-            f" 退格{total_backspace}"
+            f" 速度{agg.speed:.2f}"
+            f" 击键{agg.key_stroke:.2f}"
+            f" 码长{agg.code_length:.2f}"
+            f" 字数{agg.total_chars}"
+            f" 错字{agg.total_wrong}"
+            f" 用时{agg.total_time:.3f}秒"
+            f" 键准{agg.key_accuracy:.2f}%"
+            f" 回改{agg.total_correction}"
+            f" 键数{agg.total_key_strokes}"
+            f" 退格{agg.total_backspace}"
         )

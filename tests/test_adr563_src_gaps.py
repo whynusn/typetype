@@ -390,13 +390,13 @@ def test_aggregate_message_two_slices_exact() -> None:
 
     assert gateway.build_aggregate_message(slices, 2) == (
         "<b>综合成绩（2片）</b><br>"
-        "速度: <b>150.00</b> 字/分<br>"
-        "击键: <b>5.75</b> 击/秒<br>"
-        "码长: <b>1.25</b> 击/字<br>"
+        "速度: <b>166.67</b> 字/分<br>"
+        "击键: <b>6.00</b> 击/秒<br>"
+        "码长: <b>1.33</b> 击/字<br>"
         "错字: <b>15</b> 字<br>"
         "回改: <b>4</b> 次<br>"
         "退格: <b>9</b> 次<br>"
-        "键准: <b>98.44</b>%<br>"
+        "键准: <b>98.41</b>%<br>"
         "字数: <b>300</b><br>"
         "用时: <b>180.000</b>秒<br>"
         "键数: <b>900</b><br>"
@@ -446,8 +446,8 @@ def test_aggregate_plain_text_two_slices_exact() -> None:
     ]
 
     assert gateway.build_aggregate_plain_text(slices, 2) == (
-        "综合成绩（2片） 速度150.00 击键5.75 码长1.25 字数300 错字15 "
-        "用时180.000秒 键准98.44% 回改4 键数900 退格9"
+        "综合成绩（2片） 速度166.67 击键6.00 码长1.33 字数300 错字15 "
+        "用时180.000秒 键准98.41% 回改4 键数900 退格9"
     )
 
 
