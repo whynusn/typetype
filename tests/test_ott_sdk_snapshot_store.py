@@ -111,8 +111,8 @@ def test_build_payload_checked_at_resolution_order():
         _entry(), 1000.0, {"mode": "interval"}, 1060.0, previous={}
     )
     assert "last_checked_at" not in payload
-    # 非数值检查时间 → 不覆盖、不回退旧快照：payload 保留 entry
-    # 展开带来的原值（原 save 的 {**entry, ...} 展开所致）。
+    # 非数值检查时间 → 不回退旧快照且不写回（ADR-700：毒化值
+    # 不经 entry 展开驻留 payload）。
     payload = build_snapshot_payload(
         _entry(last_checked_at="bad"),
         1000.0,
@@ -120,7 +120,7 @@ def test_build_payload_checked_at_resolution_order():
         1060.0,
         previous={"last_checked_at": 800.0},
     )
-    assert payload["last_checked_at"] == "bad"
+    assert "last_checked_at" not in payload
 
 
 def _sorted_entries():

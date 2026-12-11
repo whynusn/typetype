@@ -28,10 +28,16 @@ class RefreshPolicy:
     interval_seconds: int = 0
 
     def __post_init__(self) -> None:
-        if self.mode not in _VALID_MODES:
+        # ADR-700：不可哈希 mode 判定本身抛错；interval 钳一年防溢出
+        if not isinstance(self.mode, str) or self.mode not in _VALID_MODES:
             self.mode = MODE_ON_DEMAND
-        if not isinstance(self.interval_seconds, int) or self.interval_seconds < 0:
+        if (
+            not isinstance(self.interval_seconds, int)
+            or isinstance(self.interval_seconds, bool)
+            or self.interval_seconds < 0
+        ):
             self.interval_seconds = 0
+        self.interval_seconds = min(self.interval_seconds, 366 * 86400)
 
     def next_refresh_at(self, captured_at: float) -> float | None:
         """static → None（永不过期）；on_demand/interval≤0 → captured_at；否则 captured_at + interval。"""
@@ -57,9 +63,12 @@ class RefreshPolicy:
             return cls()
         raw = data.get("mode", "")
         return cls(
-            mode=raw if raw in _VALID_MODES else MODE_ON_DEMAND,
+            mode=raw
+            if isinstance(raw, str) and raw in _VALID_MODES
+            else MODE_ON_DEMAND,
             interval_seconds=data.get("interval_seconds", 0)
             if isinstance(data.get("interval_seconds"), int)
+            and not isinstance(data.get("interval_seconds"), bool)
             else 0,
         )
 

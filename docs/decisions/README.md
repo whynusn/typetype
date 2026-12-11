@@ -716,6 +716,7 @@
 | 697 | [综合成绩聚合收口——加权聚合与整篇单场公式等价，键准钳制](./697-aggregate-score-closure.md) | 2026-12-11 | accepted |
 | 698 | [分片进度恢复值域收口——快照/达标次数/指标恢复清洗单点](./698-slice-progress-value-domain-closure.md) | 2026-12-11 | accepted |
 | 699 | [分片进度条目信封值域收口——标题/片号/推进模式/乱序 seed 清洗单点](./699-progress-entry-envelope-closure.md) | 2026-12-11 | accepted |
+| 700 | [条目快照读回信封值域收口——时间戳/策略/身份清洗单点](./700-snapshot-envelope-closure.md) | 2026-12-11 | accepted |
 
 ---
 

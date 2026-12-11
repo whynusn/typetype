@@ -45,6 +45,7 @@
 from __future__ import annotations
 
 import hashlib
+import math
 from typing import Any
 
 MODE_STATIC = "static"
@@ -92,9 +93,16 @@ def _resolve_checked_at(
             checked = captured_at
         else:
             checked = previous.get("last_checked_at", previous.get("captured_at"))
-    if isinstance(checked, (int, float)):
-        return float(checked)
-    return None
+    if isinstance(checked, bool) or not isinstance(checked, (int, float)):
+        return None
+    try:
+        stamp = float(checked)
+    except OverflowError:
+        return None
+    # ADR-700：NaN/inf/超界检查时间不写回 payload 毒化驻留
+    if not math.isfinite(stamp) or not 0.0 <= stamp <= 253402300799.0:
+        return None
+    return stamp
 
 
 def build_snapshot_payload(
@@ -124,6 +132,9 @@ def build_snapshot_payload(
     checked_at = _resolve_checked_at(last_checked_at, entry, previous, captured_at)
     if checked_at is not None:
         payload["last_checked_at"] = checked_at
+    else:
+        # ADR-700：entry 自带毒化检查时间不经展开写回驻留
+        payload.pop("last_checked_at", None)
     return payload
 
 
@@ -136,7 +147,11 @@ def select_stale_prune_victims(
     sorted_entries: list[dict], live_ids: set[str], limit: int
 ) -> list[dict]:
     """只清理不再活跃的旧快照的删除集：先滤 live，再取 ``[limit:]`` 段。"""
-    stale = [e for e in sorted_entries if e.get("entry_id") not in live_ids]
+    stale = [
+        e
+        for e in sorted_entries
+        if not isinstance(e.get("entry_id"), str) or e["entry_id"] not in live_ids
+    ]
     return stale[limit:]
 
 
@@ -145,7 +160,9 @@ def _policy_mode(policy: dict | None) -> str:
     if not isinstance(policy, dict):
         return MODE_ON_DEMAND
     raw_mode = policy.get("mode", "")
-    return raw_mode if raw_mode in _VALID_MODES else MODE_ON_DEMAND
+    if isinstance(raw_mode, str) and raw_mode in _VALID_MODES:
+        return raw_mode
+    return MODE_ON_DEMAND
 
 
 def is_snapshot_due(
@@ -154,4 +171,12 @@ def is_snapshot_due(
     """单条快照是否 interval 到期：仅 interval 模式且到期时间数值 ≤ now。"""
     if _policy_mode(policy) != MODE_INTERVAL:
         return False
-    return isinstance(next_refresh_at, (int, float)) and next_refresh_at <= now
+    if isinstance(next_refresh_at, bool) or not isinstance(
+        next_refresh_at, (int, float)
+    ):
+        return False
+    try:
+        stamp = float(next_refresh_at)
+    except OverflowError:
+        return False
+    return math.isfinite(stamp) and stamp <= now

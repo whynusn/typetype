@@ -33,11 +33,101 @@
 
 from __future__ import annotations
 
+import math
+from typing import Any
+
 MODE_STATIC = "static"
 MODE_INTERVAL = "interval"
 MODE_ON_DEMAND = "on_demand"
 
 _VALID_MODES = frozenset({MODE_STATIC, MODE_INTERVAL, MODE_ON_DEMAND})
+
+# ADR-700：快照读回信封值域。时间戳只认有限 epoch 秒（9999 年内），
+# interval 上限一年（联邦映射最长 weekly，用户覆盖再长也无调度意义，
+# 钳制防 captured+interval 溢出）；身份/正文字段只认 str。
+MAX_SNAPSHOT_TIMESTAMP = 253402300799.0
+MAX_REFRESH_INTERVAL_SECONDS = 366 * 86400
+_TIMESTAMP_KEYS = frozenset({"captured_at", "last_checked_at", "next_refresh_at"})
+_POLICY_KEYS = frozenset({"refresh_policy", "_refresh_policy"})
+_STRING_KEYS = frozenset(
+    {
+        "entry_id",
+        "_authority",
+        "title",
+        "content",
+        "content_hash",
+        "snap_fingerprint",
+        "_repo_url",
+        "_repo_id",
+        "_repo_name",
+        "_source_label",
+        "_source_type",
+        "_source_id",
+        "source_label",
+    }
+)
+
+
+def _finite_timestamp(value: Any) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        number = float(value)
+    except OverflowError:
+        return None
+    if not math.isfinite(number) or not 0.0 <= number <= MAX_SNAPSHOT_TIMESTAMP:
+        return None
+    return number
+
+
+def _bounded_scalar(value: Any) -> bool:
+    if value is None or isinstance(value, (str, bool)):
+        return True
+    if isinstance(value, int):
+        return abs(value) <= 10**18
+    return isinstance(value, float) and math.isfinite(value)
+
+
+def _sanitize_policy(value: Any) -> dict[str, Any] | None:
+    if not isinstance(value, dict):
+        return None
+    mode, interval = _policy_mode_and_interval(value)
+    policy: dict[str, Any] = {"mode": mode}
+    if "interval_seconds" in value:
+        policy["interval_seconds"] = interval
+    return policy
+
+
+def sanitize_snapshot_entry(value: Any) -> dict[str, Any] | None:
+    """快照读回清洗单点（ADR-700）：合法快照逐字不变（含键序）。
+
+    时间戳非法（超大 int/NaN/bool/负数）丢键（排序/装饰按缺失计）；
+    refresh_policy 归一枚举 + interval 钳制；身份/标题/正文非 str
+    丢弃（list 正文不再冒充可载入）；其余字段只留有界标量与标量
+    列表，未知嵌套结构丢弃（同 ADR-699 落盘口径）。
+    """
+    if not isinstance(value, dict):
+        return None
+    clean: dict[str, Any] = {}
+    for key, item in value.items():
+        if not isinstance(key, str):
+            continue
+        if key in _TIMESTAMP_KEYS:
+            stamp = _finite_timestamp(item)
+            if stamp is not None:
+                clean[key] = item if isinstance(item, int) else stamp
+        elif key in _POLICY_KEYS:
+            policy = _sanitize_policy(item)
+            if policy is not None:
+                clean[key] = policy
+        elif key in _STRING_KEYS:
+            if isinstance(item, str):
+                clean[key] = item
+        elif _bounded_scalar(item):
+            clean[key] = item
+        elif isinstance(item, list) and all(_bounded_scalar(v) for v in item):
+            clean[key] = list(item)
+    return clean
 
 
 def relative_time(seconds: float) -> str:
@@ -46,7 +136,15 @@ def relative_time(seconds: float) -> str:
     负值按 0 计（原实现 ``max(0, seconds)``）；边界与原实现一致：
     <60 秒为「刚刚」，<60 分钟按整分钟，<24 小时按整小时，其余按整天。
     """
-    seconds = max(0, seconds)
+    if isinstance(seconds, bool) or not isinstance(seconds, (int, float)):
+        return "刚刚"
+    try:
+        seconds = float(seconds)
+    except OverflowError:
+        return "刚刚"
+    if not math.isfinite(seconds):
+        return "刚刚"
+    seconds = max(0.0, seconds)
     if seconds < 60:
         return "刚刚"
     minutes = int(seconds // 60)
@@ -68,10 +166,19 @@ def _policy_mode_and_interval(policy: dict | None) -> tuple[str, int]:
     if not isinstance(policy, dict):
         return MODE_ON_DEMAND, 0
     raw_mode = policy.get("mode", "")
-    mode = raw_mode if raw_mode in _VALID_MODES else MODE_ON_DEMAND
+    # ADR-700：不可哈希 mode（list/dict）入 frozenset 判定本身抛错
+    mode = (
+        raw_mode
+        if isinstance(raw_mode, str) and raw_mode in _VALID_MODES
+        else MODE_ON_DEMAND
+    )
     raw_interval = policy.get("interval_seconds", 0)
-    interval = raw_interval if isinstance(raw_interval, int) else 0
-    return mode, max(interval, 0)
+    interval = (
+        raw_interval
+        if isinstance(raw_interval, int) and not isinstance(raw_interval, bool)
+        else 0
+    )
+    return mode, min(max(interval, 0), MAX_REFRESH_INTERVAL_SECONDS)
 
 
 def snapshot_next_refresh_at(
@@ -97,9 +204,9 @@ def decorate_snapshot(entry: dict, now: float) -> dict:
     """
     decorated = dict(entry)
     mode, interval = _policy_mode_and_interval(entry.get("refresh_policy"))
-    captured = entry.get("captured_at")
-    checked = entry.get("last_checked_at")
-    if isinstance(captured, (int, float)):
+    captured = _finite_timestamp(entry.get("captured_at"))
+    checked = _finite_timestamp(entry.get("last_checked_at"))
+    if captured is not None:
         decorated["captured_at"] = captured
         decorated["last_fetched_relative"] = relative_time(now - captured)
         nra = snapshot_next_refresh_at(mode, interval, float(captured))
@@ -112,11 +219,11 @@ def decorate_snapshot(entry: dict, now: float) -> dict:
             decorated["freshness"] = "on_demand"
         else:
             decorated["freshness"] = "fresh"
-    if isinstance(checked, (int, float)):
+    if checked is not None:
         decorated["last_checked_at"] = checked
         decorated["last_checked_relative"] = relative_time(now - checked)
         decorated["checked_without_change"] = bool(
-            isinstance(captured, (int, float)) and checked >= captured + 1.0
+            captured is not None and checked >= captured + 1.0
         )
     return decorated
 
@@ -137,13 +244,20 @@ def is_snapshot_visible(
     ``taken_down_authorities``（D6）：源被标记 taken-down 时其快照
     不再提供（本地保留备审计，不删除），与订阅禁用段无关。
     """
-    if snap.get("content_hash") and snap.get("content_hash") in blocked_hashes:
+    content_hash = snap.get("content_hash")
+    if isinstance(content_hash, str) and content_hash in blocked_hashes:
         return False
-    if taken_down_authorities and snap.get("_authority") in taken_down_authorities:
+    authority = snap.get("_authority")
+    if (
+        taken_down_authorities
+        and isinstance(authority, str)
+        and authority in taken_down_authorities
+    ):
         return False
     if repo_states is None:
         return True
-    repo_url = str(snap.get("_repo_url") or "").rstrip("/")
+    raw_repo_url = snap.get("_repo_url")
+    repo_url = raw_repo_url.rstrip("/") if isinstance(raw_repo_url, str) else ""
     if not repo_url:
         return True
     normalized = {str(url).rstrip("/"): state for url, state in repo_states.items()}
@@ -154,15 +268,13 @@ def is_snapshot_visible(
 
 
 def _snapshot_sort_key(entry: dict) -> tuple[float, str]:
-    captured = entry.get("captured_at", 0.0)
-    if not isinstance(captured, (int, float)):
-        # 原实现直接以该值参与排序，混合类型会在此抛 TypeError；
-        # 读路径把畸形值按缺失（0.0）计，排序结果有定义且不崩溃。
-        captured = 0.0
+    # ADR-700：非数值/超大 int/NaN/bool 一律按缺失（0.0）计
+    captured = _finite_timestamp(entry.get("captured_at")) or 0.0
     entry_id = entry.get("entry_id", "")
     if not isinstance(entry_id, str):
-        entry_id = str(entry_id)
-    return (float(captured), entry_id)
+        # 标量 id 沿旧口径转 str；容器 id 按缺失计
+        entry_id = str(entry_id) if _bounded_scalar(entry_id) else ""
+    return (captured, entry_id)
 
 
 def sort_snapshots(entries: list[dict]) -> list[dict]:
@@ -184,7 +296,9 @@ def unsubscribed_authorities(
         return set()
     known = {str(url).rstrip("/") for url in repo_states}
     return {
-        str(snap.get("_authority", ""))
+        # 缺失/非 str authority 按 "" 计（调用方清目录时排除，旧口径）
+        snap["_authority"] if isinstance(snap.get("_authority"), str) else ""
         for snap in snaps
-        if snap.get("_repo_url") and str(snap.get("_repo_url")).rstrip("/") not in known
+        if isinstance(snap.get("_repo_url"), str)
+        and snap["_repo_url"].rstrip("/") not in known
     }

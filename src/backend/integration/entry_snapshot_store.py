@@ -16,7 +16,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from ..ott_sdk.snapshot import sort_snapshots
+from ..ott_sdk.snapshot import sanitize_snapshot_entry, sort_snapshots
 from ..utils.atomic_write import atomic_write_text
 from ..utils.cache_quota import (
     SNAPSHOT_CACHE_MAX_BYTES,
@@ -135,10 +135,12 @@ class EntrySnapshotStore:
                 data = bounded_json_load(f)
         except (OSError, json.JSONDecodeError, ValueError, TypeError):
             return None
-        if not isinstance(data, dict):
+        # ADR-700：读出口统一清洗，毒化快照不再让文库列表崩
+        clean = sanitize_snapshot_entry(data)
+        if clean is None:
             return None
-        data.setdefault("_authority", authority)
-        return data
+        clean.setdefault("_authority", authority)
+        return clean
 
     def list(self, authority: str) -> list[dict]:
         directory = self._dir(authority)
@@ -232,7 +234,8 @@ class EntrySnapshotStore:
                             data = bounded_json_load(f)
                     except (OSError, json.JSONDecodeError, ValueError, TypeError):
                         continue
-                    if not isinstance(data, dict):
+                    data = sanitize_snapshot_entry(data)
+                    if data is None:
                         continue
                     # 单条到期判定已抽至 ott_sdk.snapshot_store.is_snapshot_due
                     # （Phase 3b-part24）：仅 interval 模式且到期时间数值 ≤ now；
