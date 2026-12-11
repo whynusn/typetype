@@ -16,7 +16,7 @@ from __future__ import annotations
 from enum import Enum, auto
 
 from ..utils.text_normalize import (
-    normalize_text,
+    prepare_typing_text,
     shuffle_text_clusters,
     snap_boundary,
 )
@@ -210,8 +210,9 @@ class TypingSessionContext:
         if not text or slice_size <= 0:
             return 0
 
-        # ADR-657：分片切分/乱序按码点进行，NFD 会把组合符与基字拆散
-        text = normalize_text(text)
+        # ADR-657/693：分片切分/乱序按码点进行，NFD 会把组合符与
+        # 基字拆散；不可打字符先剥，总片数/字数不含不可见字
+        text = prepare_typing_text(text)
         self._slice_text = text
         self._slice_size = slice_size
         self._slice_total = (len(text) + slice_size - 1) // slice_size
@@ -266,7 +267,7 @@ class TypingSessionContext:
 
     @current_slice_content.setter
     def current_slice_content(self, value: str) -> None:
-        self._current_slice_content = normalize_text(value)
+        self._current_slice_content = prepare_typing_text(value)
 
     def get_shuffled_slice_text(self) -> str:
         """基于 _current_slice_content 乱序，不依赖 _slice_size。"""

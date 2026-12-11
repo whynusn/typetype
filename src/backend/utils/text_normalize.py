@@ -1,4 +1,4 @@
-"""打字文本 Unicode 规范化、搜索折叠、自然序与字素簇段界单点（ADR-657/659/662/689/691/692）。
+"""打字文本 Unicode 规范化、搜索折叠、自然序与字素簇段界单点（ADR-657/659/662/689/691/692/693）。
 
 同一视觉文本有多种码点表示：``é`` 可为单码点 U+00E9（NFC），
 也可为 ``e`` + 组合重音符 U+0301（NFD）；韩文音节同理可拆成
@@ -15,8 +15,10 @@
 - 只做 NFC，不做 NFKC：NFKC 会把全角标点、①、²、罗马数字等
   兼容字符折成 ASCII/普通形式，改变打字目标本身——用户要练
   的正是原文字符，折叠等于偷换题目。
-- 不剥离零宽字符/BOM：ZWJ 参与 emoji 组合、零宽空格可能是
-  原文内容，是否保留是内容决策而非规范化决策，不在此处做。
+- ``normalize_text`` 本身不剥离零宽字符/BOM（ZWJ 参与 emoji
+  组合）；载文落地另走 ``prepare_typing_text``（ADR-693）：
+  不可打的控制/格式字符在进打字目标前统一剥离，ZWJ/ZWNJ
+  作为成簇内容保留。
 
 NFC 之后仍有不可组合的序列（``q`` + U+0301 无预组合形）、
 ZWJ emoji、国旗、肤色修饰符等：按码点切段/乱序仍会把它们
@@ -87,6 +89,42 @@ def normalize_text(text: str) -> str:
     if unicodedata.is_normalized("NFC", text):
         return text
     return unicodedata.normalize("NFC", text)
+
+
+# ADR-693 不可打字符：Cc（控制符，含 \t\n\r 与 C1）、Zl/Zp
+# （U+2028/U+2029 行/段分隔符）、Cf（格式符：零宽空格、BOM、
+# 软连字符、双向控制、词连接符、标签符等），唯 ZWJ/ZWNJ 除外
+# ——二者参与 emoji/波斯文成簇，是内容不是格式噪声。Cf 区间
+# 按 Unicode 15.0 类别表列全，收口测试以当前 unicodedata
+# 全表扫描锁死（新版 Unicode 新增 Cf 时测试会指出需补区间）。
+_UNTYPEABLE_RE = re.compile(
+    "[\x00-\x1f\x7f-\x9f\u2028\u2029"
+    "\u00ad\u0600-\u0605\u061c\u06dd\u070f\u0890\u0891\u08e2"
+    "\u180e\u200b\u200e\u200f\u202a-\u202e\u2060-\u2064"
+    "\u2066-\u206f\ufeff\ufff9-\ufffb"
+    "\U000110bd\U000110cd\U00013430-\U0001343f"
+    "\U0001bca0-\U0001bca3\U0001d173-\U0001d17a"
+    "\U000e0001\U000e0020-\U000e007f]"
+)
+
+
+def prepare_typing_text(text: str) -> str:
+    """载文落地单点（ADR-693）：剥不可打字符 + NFC。
+
+    此前各载文面清洗口径互不一致：剪贴板剥 tab 与一小撮不可见
+    字符（却连 ZWJ/ZWNJ 一起剥，emoji 家族被拆散、波斯文词内
+    连接被改掉，发文格式正文还漏 tab）；协调器只剥 ``\r\n``；
+    bridge/文本/晴发文 adapter 只做 NFC，连换行都留。结果是
+    同一文本换个来源就多出打不出的字（tab 抢焦点、零宽空格/
+    BOM/U+2028/控制符输入法上不了屏），总字数含不可见字、
+    完成判定不可达。现统一：Cc/Zl/Zp/Cf（ZWJ/ZWNJ 除外）
+    一律剥离，再 NFC。空格类（半角/全角/NBSP）是可见内容、
+    变体选择符/肤色修饰符是成簇内容，均保留。无不可打字符
+    且已 NFC 时原样返回同一对象（中文文本零拷贝）。
+    """
+    if _UNTYPEABLE_RE.search(text):
+        text = _UNTYPEABLE_RE.sub("", text)
+    return normalize_text(text)
 
 
 _SEARCH_INVISIBLE_SPACE = re.compile("[\u200b\ufeff]")

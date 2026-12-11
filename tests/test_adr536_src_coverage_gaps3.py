@@ -139,8 +139,9 @@ def test_unicode_bias_keeps_nul_char_unchanged():
     assert LoadTextUseCase._unicode_bias("\x00a") == "\x00`"
 
 
-def test_clipboard_huangshu_body_with_nul_char_keeps_nul():
-    """剪贴板端到端：皇叔体正文含 NUL 字符时照常解码、NUL 保留、段号照常提取。"""
+def test_clipboard_huangshu_body_with_nul_char_strips_nul():
+    """剪贴板端到端：皇叔体正文含 NUL 时照常解码、段号照常提取；
+    NUL 是不可打控制符，ADR-693 起载文单点剥离（旧口径保留）。"""
     usecase = LoadTextUseCase(
         MagicMock(), _StubClipboardReader("皇叔 xx\n\x00ab\n-----第1段")
     )
@@ -148,7 +149,7 @@ def test_clipboard_huangshu_body_with_nul_char_keeps_nul():
     result = usecase.load_from_clipboard()
 
     assert result.success is True
-    assert result.text == "\x00`a"
+    assert result.text == "`a"
     assert result.segment_no == "1"
 
 

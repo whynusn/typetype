@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from ..utils.safe_numbers import finite_int
-from ..utils.text_normalize import normalize_text
+from ..utils.text_normalize import prepare_typing_text
 
 if TYPE_CHECKING:
     from .adapters.local_article_adapter import LocalArticleAdapter
@@ -554,13 +554,8 @@ class TextLoadCoordinator:
 
     @staticmethod
     def _prepare_typing_text(text: str) -> str:
-        """载文落地前统一口径：去换行 + NFC 规范化（ADR-657）。
-
-        换行是文件格式而非打字目标；NFD 文本（macOS 剪贴板/文件、
-        跨平台 OTT 贡献）与输入法上屏的 NFC 逐字比对会把视觉相同
-        的字判错且总字数对不上，必须在进 QML 文档前统一。
-        """
-        return normalize_text(text.replace("\n", "").replace("\r", ""))
+        """载文落地前统一口径：剥不可打字符 + NFC（ADR-693 单点）。"""
+        return prepare_typing_text(text)
 
     @staticmethod
     def _build_local_sender_content(

@@ -3,6 +3,7 @@ import re
 
 from ...config.text_source_config import TextSourceEntry
 from ...ports.clipboard import ClipboardReader
+from ...utils.text_normalize import prepare_typing_text
 from ..gateways.text_source_gateway import TextSourceGateway
 
 
@@ -42,7 +43,6 @@ class LoadTextUseCase:
     # 与正则逐字等价：正则从最左前缀尝试、取其后第一个「段」；
     # 最左前缀后无「段」则更右前缀后同样无，整行必失败。
     _SEGMENT_MARK_PREFIX = "-----第"
-    _INVISIBLE_CHAR_PATTERN = re.compile(r"[\u200b-\u200f\ufeff\u2060\u00ad]")
 
     def __init__(
         self,
@@ -112,9 +112,11 @@ class LoadTextUseCase:
         if marker_index >= 0:
             text = cls._extract_sender_body(lines, marker_index)
         else:
-            text = raw_text.replace("\n", "").replace("\r", "").replace("\t", "")
+            text = raw_text
 
-        return cls._INVISIBLE_CHAR_PATTERN.sub("", text), segment_no
+        # ADR-693：不可打字符剥离归单点（旧剪贴板正则连 ZWJ/ZWNJ
+        # 一起剥、发文正文漏 tab，与其他载文面口径不一致）
+        return prepare_typing_text(text), segment_no
 
     @classmethod
     def _find_segment_marker(cls, lines: list[str]) -> tuple[int, str]:

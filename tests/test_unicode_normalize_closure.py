@@ -107,11 +107,13 @@ def test_char_stats_accumulate_key_normalized():
 
 
 def test_all_text_loaded_emits_go_through_normalize():
-    """盘点：src 内每处 textLoaded.emit 首参必须经规范化单点。
+    """盘点：src 内每处 textLoaded.emit 首参必须经载文单点。
 
-    允许形态：normalize_text(...) 或协调器 _prepare_typing_text(...)
-    （内部含 normalize_text）。新增发射点绕过即失败，防 NFD 载文
-    从新入口漏进 QML 文档。
+    允许形态：prepare_typing_text(...) 或协调器
+    _prepare_typing_text(...)（内部即单点）。ADR-693 起只做
+    NFC 的 normalize_text 不再算过关——不可打字符（换行/tab/
+    零宽空格等）必须一并剥离。新增发射点绕过即失败，防 NFD
+    或不可打字符从新入口漏进 QML 文档。
     """
     offenders: list[str] = []
     emit_count = 0
@@ -134,7 +136,7 @@ def test_all_text_loaded_emits_go_through_normalize():
                 isinstance(first, ast.Call)
                 and isinstance(first.func, ast.Name | ast.Attribute)
                 and (
-                    getattr(first.func, "id", None) == "normalize_text"
+                    getattr(first.func, "id", None) == "prepare_typing_text"
                     or getattr(first.func, "attr", None) == "_prepare_typing_text"
                 )
             )
