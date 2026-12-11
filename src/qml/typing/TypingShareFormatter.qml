@@ -6,6 +6,7 @@
 // 发文字符串，调用方只负责复制到剪贴板与成功通知。
 // 组装格式参考 TypeSunny 的 sender_content：标题行 + 正文 + 段尾行。
 import QtQuick 2.15
+import "../helpers/CodePointText.js" as CodePointText
 
 Item {
     id: root
@@ -21,7 +22,8 @@ Item {
         if (sliceMode || isWenlaiActive) {
             displayTitle = displayTitle.replace(/ \d+\/\d+(?:（乱序）)?$/, '');
         }
-        var charCount = text.length;
+        // ADR-690：字数按码点（后端 len 口径），星平面字不算两个。
+        var charCount = CodePointText.codePointCount(text);
         var metaParts = [];
 
         // 段号信息：分片模式取实际段号，否则默认 1/1（QQ 机器人解析需要）

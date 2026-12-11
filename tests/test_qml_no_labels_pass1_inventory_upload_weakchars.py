@@ -91,7 +91,9 @@ def test_upload_submit_validation_order_and_dispatch():
     assert "uploadFromFileRequested(title, filePath);" in code
     assert "uploadFromTextRequested(title, contentText.trim());" in code
     # 超限判长取未 trim 的原文本（与原实现一致）。
-    assert "contentText.length > maxContentLength" in code
+    assert (
+        "CodePointText.codePointCount(contentText) > maxContentLength" in code
+    )  # ADR-690 码点口径
 
 
 def test_upload_content_area_states():
@@ -101,20 +103,23 @@ def test_upload_content_area_states():
     assert 'visible: filePath === ""' in code
     # 字数统计 N/上限常驻；上限由计数行自身变色承接（ADR-454：≥90%
     # 警告色、100% critical 色；两句上限提示已删）。
-    assert 'text: contentArea.text.length + "/" + maxContentLength' in code
     assert (
-        "contentArea.text.length >= maxContentLength * 0.9 ? Theme.currentTheme.colors.systemCautionColor"
+        'text: CodePointText.codePointCount(contentArea.text) + "/" + maxContentLength'
+        in code
+    )  # ADR-690
+    assert (
+        "CodePointText.codePointCount(contentArea.text) >= maxContentLength * 0.9 ? Theme.currentTheme.colors.systemCautionColor"
         in code
     )
     assert (
-        "contentArea.text.length >= maxContentLength ? Theme.currentTheme.colors.systemCriticalColor"
+        "CodePointText.codePointCount(contentArea.text) >= maxContentLength ? Theme.currentTheme.colors.systemCriticalColor"
         in code
     )
     assert "已达字数上限" not in code
     assert "即将达到字数上限" not in code
     # 截断只发信号，页面负责弹提示；截断后光标取 min(原光标, 上限）。
     assert "signal limitReached()" in code
-    assert "cursorPosition = Math.min(cursorPos, maxContentLength);" in code
+    assert "cursorPosition = Math.min(cursorPos, text.length);" in code  # ADR-690
 
 
 def test_upload_progress_and_action_bar_states():

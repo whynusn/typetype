@@ -61,9 +61,8 @@ def test_ziti_hint_keeps_refresh_guard_and_char_extraction():
     assert "if (!zitiEnabled" in body
     assert 'typeof hintForChar !== "function"' in body
     assert 'root.currentHint = "";' in body
-    # 光标越界时字符为空串，与原三目判定等价
-    assert "cursorPos >= 0 && cursorPos < upperText.length" in body
-    assert "upperText.charAt(cursorPos)" in body
+    # 光标越界时字符为空串（ADR-690：按码点取字，星平面字不拆代理对）
+    assert "CodePointText.charAtUnit(upperText, cursorPos)" in body
     assert 'root.currentHint = ch ? hintForChar(ch) : "";' in body
     # 字帖组件不碰业务对象（查帖回调由调用方以函数值传入）
     code = "\n".join(_code_lines(source))

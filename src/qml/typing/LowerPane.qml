@@ -2,6 +2,7 @@
 import QtQuick 2.15
 import QtQuick.Controls 2.15 as QQC
 import RinUI as Rin
+import "../helpers/CodePointText.js" as CodePointText
 
 QQC.Pane {
     id: root
@@ -203,10 +204,10 @@ QQC.Pane {
                 // 上报，growLength 仍为 0（后端按尾段位置回算）。
                 var isEqualReplace = false;
                 if (growLength === 0 && currentText !== root.lastText) {
-                    var prefix = 0;
-                    while (prefix < currentText.length
-                           && currentText[prefix] === root.lastText[prefix])
-                        prefix++;
+                    // ADR-690：公共前缀不落在代理对中间——两星平面字
+                    // 共享高代理时码元 diff 尾段是孤立低代理。
+                    var prefix = CodePointText.commonPrefixUnits(
+                        currentText, root.lastText);
                     committedText = currentText.substring(prefix);
                     isEqualReplace = committedText.length > 0;
                 }

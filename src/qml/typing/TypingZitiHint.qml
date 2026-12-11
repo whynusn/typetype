@@ -21,6 +21,7 @@
 // 位置变化与字帖状态变化两处 Connections；ZitiHintBar 的 hintText
 // 与可见性改绑本组件的 currentHint。
 import QtQuick 2.15
+import "../helpers/CodePointText.js" as CodePointText
 
 Item {
     id: root
@@ -38,7 +39,9 @@ Item {
             root.currentHint = "";
             return;
         }
-        var ch = cursorPos >= 0 && cursorPos < upperText.length ? upperText.charAt(cursorPos) : "";
+        // ADR-690：cursorPos 是 UTF-16 码元位置，charAt 取星平面字
+        // 只得孤立高代理、字提示永远查不到；按码点取完整字。
+        var ch = CodePointText.charAtUnit(upperText, cursorPos);
         root.currentHint = ch ? hintForChar(ch) : "";
     }
 }

@@ -121,11 +121,17 @@ def test_content_area_holds_preview_and_manual_input():
     assert "placeholderText" not in code
     # U5（ADR-454 改布局表达）：文件提示行改只放文件名（basename）。
     assert "filePath.split(/[/\\\\]/).pop()" in code
-    assert "text = text.substring(0, maxContentLength)" in code
-    assert "cursorPosition = Math.min(cursorPos, maxContentLength)" in code
+    assert "CodePointText.truncateToCodePoints(" in code  # ADR-690
+    assert "cursorPosition = Math.min(cursorPos, text.length)" in code
     assert "limitReached()" in code
-    assert 'text: contentArea.text.length + "/" + maxContentLength' in code
-    assert "contentArea.text.length >= maxContentLength * 0.9" in code
+    assert (
+        'text: CodePointText.codePointCount(contentArea.text) + "/" + maxContentLength'
+        in code
+    )
+    assert (
+        "CodePointText.codePointCount(contentArea.text) >= maxContentLength * 0.9"
+        in code
+    )
     assert code.count("Layout.preferredHeight: 200") == 2
     for forbidden in ("appBridge", "uploadText", "showInfo"):
         assert forbidden not in code, f"content area must not reference {forbidden}"

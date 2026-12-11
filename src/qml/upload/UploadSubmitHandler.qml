@@ -32,6 +32,7 @@
 // 置 true，与原 submitUpload() 一致）；文件选择对话框调用仍在
 // UploadContentCard 的 onImportRequested 页面接线里，不属于提交。
 import QtQuick 2.15
+import "../helpers/CodePointText.js" as CodePointText
 
 Item {
     id: root
@@ -61,7 +62,8 @@ Item {
         }
 
         // 手动输入时检查字数（长度取未 trim 的原文本，与原实现一致）
-        if (!hasFile && contentText.length > maxContentLength) {
+        // ADR-690：字数按码点，与输入区截断/计数同口径。
+        if (!hasFile && CodePointText.codePointCount(contentText) > maxContentLength) {
             validationFailed(qsTr("验证失败"), qsTr("内容超出字数限制，请精简内容或使用文件导入"));
             return;
         }

@@ -2,6 +2,7 @@ import QtQuick 2.15
 import QtQuick.Controls 2.15 as QQC
 import QtQuick.Layouts 1.15
 import RinUI
+import "../helpers/CodePointText.js" as CodePointText
 
 // 导入文本内容显示区（见 UploadTextPage.qml，Phase 4-part38）：原页面
 // 内容显示区 ColumnLayout 整体迁入——已导入文件名 + 文件预览（只读，
@@ -75,10 +76,13 @@ ColumnLayout {
                     wrapMode: TextArea.Wrap
                     font.pixelSize: 14
                     onTextChanged: {
-                        if (text.length > maxContentLength) {
+                        // ADR-690：上限是字数（码点口径）——码元口径下
+                        // 星平面字算两个、截断还会拆代理对产孤立代理。
+                        if (CodePointText.codePointCount(text) > maxContentLength) {
                             var cursorPos = cursorPosition;
-                            text = text.substring(0, maxContentLength);
-                            cursorPosition = Math.min(cursorPos, maxContentLength);
+                            text = CodePointText.truncateToCodePoints(
+                                text, maxContentLength);
+                            cursorPosition = Math.min(cursorPos, text.length);
                             limitReached();
                         }
                     }
@@ -91,8 +95,8 @@ ColumnLayout {
         Text {
             Layout.fillWidth: true
             typography: Typography.Caption
-            color: contentArea.text.length >= maxContentLength ? Theme.currentTheme.colors.systemCriticalColor : contentArea.text.length >= maxContentLength * 0.9 ? Theme.currentTheme.colors.systemCautionColor : Theme.currentTheme.colors.textSecondaryColor
-            text: contentArea.text.length + "/" + maxContentLength
+            color: CodePointText.codePointCount(contentArea.text) >= maxContentLength ? Theme.currentTheme.colors.systemCriticalColor : CodePointText.codePointCount(contentArea.text) >= maxContentLength * 0.9 ? Theme.currentTheme.colors.systemCautionColor : Theme.currentTheme.colors.textSecondaryColor
+            text: CodePointText.codePointCount(contentArea.text) + "/" + maxContentLength
         }
     }
 }

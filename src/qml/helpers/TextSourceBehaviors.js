@@ -1,4 +1,5 @@
 .pragma library
+.import "CodePointText.js" as CodePointText
 
 /**
  * TextSourceBehaviors — 载文来源的能力注册表 + 数据分派（QML 版 trait 的能力矩阵）。
@@ -174,10 +175,11 @@ function cardCharCount(sourceKey, item, previewContent, customLen) {
 
 function cardContent(sourceKey, item, previewContent, customText) {
     switch (sourceKey) {
-    case "custom":   return (customText || "").substring(0, 1000)
-    case "local":    return (previewContent || "").substring(0, 1000)
-    case "trainer":  return (previewContent || "").substring(0, 1000)
-    case "repos":    return (item ? (item.content || item.preview || "").substring(0, 1000) : "")
+    // ADR-690：预览截前 1000 字按码点，码元截断会拆代理对产孤立代理。
+    case "custom":   return CodePointText.truncateToCodePoints(customText || "", 1000)
+    case "local":    return CodePointText.truncateToCodePoints(previewContent || "", 1000)
+    case "trainer":  return CodePointText.truncateToCodePoints(previewContent || "", 1000)
+    case "repos":    return (item ? CodePointText.truncateToCodePoints(item.content || item.preview || "", 1000) : "")
     }
     return ""
 }

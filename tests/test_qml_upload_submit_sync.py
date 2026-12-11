@@ -87,7 +87,9 @@ def test_submit_handler_holds_validation_and_dispatch():
     assert "var title = titleText.trim();" in code
     assert 'var hasFile = filePath !== "";' in code
     assert 'var hasContent = contentText.trim() !== "";' in code
-    assert "contentText.length > maxContentLength" in code
+    assert (
+        "CodePointText.codePointCount(contentText) > maxContentLength" in code
+    )  # ADR-690 码点口径
     assert "uploadFromFileRequested(title, filePath);" in code
     assert "uploadFromTextRequested(title, contentText.trim());" in code
     for forbidden in (

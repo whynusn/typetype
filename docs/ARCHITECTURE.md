@@ -899,6 +899,7 @@ src/qml/components/EmptyState.qml            # 空态占位组件
 src/qml/components/SettingSectionHeader.qml  # 设置页区块标题组件
 src/qml/helpers/TextSourceBehaviors.js      # + repos 来源分派
 src/qml/helpers/SourceBadges.js             # trust/tier 徽章文案与配色单一事实源
+src/qml/helpers/CodePointText.js            # QML 用户文本码点口径单点（取字/截断/计数/公共前缀，星平面字不拆代理对，见 ADR-690）
 src/qml/settings/                           # SettingsPage 拆分区块（WenlaiSection/AiSection/KeyboardDevicesSection/FontManagerDialog/UpdateSection/AppearanceSection/NetworkSection/ZitiSection/CharStatsSyncSection，各自包含模型/对话框/Connections；八区块全部组件化后页面只做编排）
 src/qml/settings/UpdateSection.qml          # 设置页关于与更新区块（Phase 4-part31：当前版本卡片 + 更新状态卡片 + 三路更新信号处理 + 七项更新状态，根为 ColumnLayout，标题行在组件内，桥接经上下文 appBridge 直引；忽略按钮 ToolTip 显式绑按钮自身 hovered——原页面 ambient hovered 解析到 FluentPage，组件根 ColumnLayout 无此属性，见 ADR-102）
 src/qml/settings/AppearanceSection.qml      # 设置页外观区块（Phase 4-part32：主题模式卡片 + 阅读字体卡片 + 字体模型/选中索引/三路字体信号处理 + 字体管理对话框接线，根为 ColumnLayout，标题行在组件内，桥接经上下文 appBridge 直引；字体加载由组件 Component.onCompleted 触发，见 ADR-103）
