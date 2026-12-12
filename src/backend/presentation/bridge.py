@@ -1417,7 +1417,9 @@ class Bridge(QObject):
 
     @Slot(str)
     def requestLoadText(self, source_key: str) -> None:
-        if not isinstance(source_key, str) or len(source_key) > 512:
+        # ADR-717：空键不冒充默认源（Adapter 同口径拒绝），且不
+        # 先清会话状态再失败。
+        if not isinstance(source_key, str) or not source_key or len(source_key) > 512:
             return
         if self._typing_adapter.is_slice_mode():
             return
@@ -1529,7 +1531,9 @@ class Bridge(QObject):
         self._char_stats_adapter.loadWeakChars(
             n=n,
             sort_mode=sortMode,
-            weights=weights if weights else None,
+            # ADR-717：空 dict 归一为 None（既有契约），其余原样
+            # 交 Adapter 清洗/拒绝，不再用真值把 [] 悄悄吞掉。
+            weights=None if weights is None or weights == {} else weights,
         )
 
     @Slot(result="QVariantMap")
@@ -1614,15 +1618,24 @@ class Bridge(QObject):
         # None 表示随机；负值一律归一为 None，>= 0 原样透传为固定种子。
         # 加权遍数（Phase 5-part9，见 ADR-128）：QML 开关直传，缺省
         # False（等遍数），与旧六参调用兼容。
-        resolved_seed = seed if isinstance(seed, int) and seed >= 0 else None
+        resolved_seed = (
+            seed
+            if isinstance(seed, int) and not isinstance(seed, bool) and seed >= 0
+            else None
+        )
         self._char_stats_adapter.generateWeakPractice(
             n=n,
             sort_mode=sortMode,
-            weights=weights if weights else None,
+            weights=None if weights is None or weights == {} else weights,
             repetitions=repetitions,
             line_length=lineLength,
             seed=resolved_seed,
-            weighted_repetitions=bool(weighted_repetitions),
+            # ADR-717：只认 True / 1（既有 1/0 契约），"false"
+            # 等真值字符串不再误开加权。
+            weighted_repetitions=(
+                weighted_repetitions is True
+                or (type(weighted_repetitions) is int and weighted_repetitions == 1)
+            ),
         )
 
     @Slot(result=bool)
@@ -3198,14 +3211,29 @@ class Bridge(QObject):
         """统一文件型载文入口：通过 FileSegmentProvider 创建会话并加载第一段。"""
         from src.backend.models.dto.text_session import TextKind
 
-        if not file_path or slice_size <= 0:
+        # ADR-717：slice_size/kind 毒化不再裸崩（Adapter 同口径
+        # 校验其余身份字段），非法不先清会话状态。
+        if (
+            not isinstance(file_path, str)
+            or not file_path
+            or not isinstance(slice_size, int)
+            or isinstance(slice_size, bool)
+            or slice_size <= 0
+            or not isinstance(start_slice, int)
+            or isinstance(start_slice, bool)
+            or start_slice <= 0
+        ):
+            return
+        try:
+            text_kind = TextKind(kind)
+        except ValueError:
             return
 
         self._typing_adapter.prepare_for_text_load()
         self._coordinator.clear_text_id(self)
         result = self._text_adapter.startFileTextSession(
             file_path=file_path,
-            kind=TextKind(kind),
+            kind=text_kind,
             identifier=identifier,
             title=title,
             version=version,
@@ -3242,7 +3270,17 @@ class Bridge(QObject):
         title: str = "",
     ) -> None:
         """初始化载文模式：分片文本并加载第 start_slice 片。"""
-        if not text or slice_size <= 0:
+        # ADR-717：slice_size/start_slice 毒化不再在 <= 比较裸崩。
+        if (
+            not isinstance(text, str)
+            or not text
+            or not isinstance(slice_size, int)
+            or isinstance(slice_size, bool)
+            or slice_size <= 0
+            or not isinstance(start_slice, int)
+            or isinstance(start_slice, bool)
+            or start_slice <= 0
+        ):
             return
 
         # 仅使用入口页显式传入的已恢复进度（不自动从存储恢复）

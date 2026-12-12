@@ -733,6 +733,7 @@
 | 714 | [ThemeManager / RinUI 主题直达面形状收口——非法色不落盘、未知效果不发信号、系统主题异常不裸崩](./714-theme-manager-shape-closure.md) | 2026-12-12 | accepted |
 | 715 | [Bridge Slot / 打字身份直达面形状收口——非法身份不驻留、光标不溢出、版本不冒充](./715-bridge-slot-shape-closure.md) | 2026-12-12 | accepted |
 | 716 | [开源文库直达面形状收口——毒化订阅不落盘、幽灵组不驻留、回包不冒充](./716-registry-library-shape-closure.md) | 2026-12-12 | accepted |
+| 717 | [text/upload/char_stats 直达面形状收口——假 bool 不推进水位、不绕守卫、不写文件](./717-text-upload-char-stats-shape-closure.md) | 2026-12-12 | accepted |
 
 ---
 

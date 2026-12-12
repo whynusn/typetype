@@ -179,7 +179,7 @@ def test_generator_failure_path_resets_and_reports():
         REPO_ROOT / "src/backend/presentation/adapters/char_stats_adapter.py"
     )
     assert "weakPracticeFailed = Signal(str)" in adapter
-    assert "self.weakPracticeFailed.emit(message)" in adapter
+    assert "self.weakPracticeFailed.emit(bounded or" in adapter  # ADR-717 有界文案
     bridge = _read(REPO_ROOT / "src/backend/presentation/bridge.py")
     assert "weakPracticeFailed = Signal(str)" in bridge
     assert "self._char_stats_adapter.weakPracticeFailed.connect(" in bridge

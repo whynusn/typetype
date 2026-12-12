@@ -16,9 +16,25 @@ from ...utils.file_read import (
     read_bytes_limited,
 )
 from ...utils.logger import log_info
+from ...utils.safe_numbers import clean_bounded_text, clean_identity_text
 
 # 本地文本写入路径与配置文件路径
 LOCAL_TEXTS_DIR = str(user_texts_dir())
+
+# ADR-717：直达面有界口径。to_local/to_cloud 只认真 bool——
+# "false" 字符串此前照样写文件并更新配置；title 是展示文本
+# 截断 512 再落盘（此前十万字整串进 config label）；source_key
+# 是身份 ≤512 整串拒绝；file_path 身份 ≤4096 整串拒绝。
+_MAX_TITLE_CHARS = 512
+_MAX_SOURCE_KEY_CHARS = 512
+_MAX_PATH_CHARS = 4096
+
+
+def _valid_upload_args(title: object, source_key: object) -> bool:
+    return isinstance(title, str) and (
+        source_key == ""
+        or clean_identity_text(source_key, _MAX_SOURCE_KEY_CHARS) == source_key
+    )
 
 
 class UploadTextAdapter(QObject):
@@ -47,6 +63,15 @@ class UploadTextAdapter(QObject):
         self, title: str, content: str, source_key: str, to_local: bool, to_cloud: bool
     ) -> None:
         """保存文本到本地并更新配置（兼容旧签名，to_cloud 不再使用）。"""
+        if (
+            not isinstance(to_local, bool)
+            or not isinstance(to_cloud, bool)
+            or not _valid_upload_args(title, source_key)
+            or not isinstance(content, str)
+        ):
+            self.uploadFinished.emit(False, "本地上传失败: 上传参数非法", 0)
+            return
+        title = clean_bounded_text(title, _MAX_TITLE_CHARS)
         if to_local:
             try:
                 self._do_upload_local(title, content, source_key)
@@ -66,6 +91,17 @@ class UploadTextAdapter(QObject):
         to_cloud: bool,
     ) -> None:
         """从文件路径保存文本到本地（兼容旧签名，to_cloud 不再使用）。"""
+        if (
+            not isinstance(to_local, bool)
+            or not isinstance(to_cloud, bool)
+            or not _valid_upload_args(title, source_key)
+            or not file_path
+            or clean_identity_text(file_path, _MAX_PATH_CHARS) != file_path
+            or "\x00" in file_path
+        ):
+            self.uploadFinished.emit(False, "本地上传失败: 上传参数非法", 0)
+            return
+        title = clean_bounded_text(title, _MAX_TITLE_CHARS)
         if to_local:
             try:
                 self._do_upload_local_from_file(title, file_path, source_key)

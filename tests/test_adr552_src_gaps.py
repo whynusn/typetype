@@ -92,7 +92,7 @@ def _plan(load_text_usecase, key="local"):
 
 
 def test_on_text_loaded_non_str_result_reports_format_error():
-    """非 str 结果回格式错误，且 segment_no 在校验前已写回（93-94 行）。"""
+    """非 str 结果回格式错误；ADR-717 起失败回包不写 segment_no（保状态）。"""
     adapter, _, _ = _build_text_adapter()
     failures: list[str] = []
     loaded: list[tuple] = []
@@ -109,7 +109,7 @@ def test_on_text_loaded_non_str_result_reports_format_error():
 
     assert failures == ["加载文本失败：返回数据格式错误"]
     assert loaded == []
-    assert adapter.segment_no == "第1段"
+    assert adapter.segment_no == ""
 
 
 def test_on_text_loaded_none_text_id_maps_to_minus_one():

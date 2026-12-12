@@ -211,12 +211,10 @@ def test_bridge_params_slots_wire_to_runtime_config():
     assert 'kwargs["seed"] = seed' in bridge
     assert 'kwargs["weighted_repetitions"] = weighted_repetitions' in bridge
     assert '@Slot(int, str, "QVariantMap", int, int, int, bool)' in bridge
-    assert "weighted_repetitions=bool(weighted_repetitions)" in bridge
+    assert "weighted_repetitions is True" in bridge  # ADR-717 只认 True/1
     # 种子边界翻译：QML 的 -1（随机）在 Bridge 槽边界归一为后端 None。
-    assert (
-        "resolved_seed = seed if isinstance(seed, int) and seed >= 0 else None"
-        in bridge
-    )
+    # ADR-717：seed 排除 bool（True 不冒充固定种子 1）。
+    assert "not isinstance(seed, bool) and seed >= 0" in bridge
     assert "seed=resolved_seed" in bridge
 
 

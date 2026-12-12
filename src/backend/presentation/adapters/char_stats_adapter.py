@@ -20,7 +20,12 @@ from ...utils.atomic_write import atomic_write_text
 from ...utils.file_read import MAX_LOCAL_JSON_BYTES, read_text_limited
 from ...utils.safe_json import bounded_json_loads
 from ...utils.logger import log_info
-from ...utils.safe_numbers import is_finite_number
+from ...utils.safe_numbers import (
+    MAX_QT_INT,
+    clean_bounded_text,
+    clean_identity_text,
+    is_finite_number,
+)
 from ...workers.base_worker import (
     BaseWorker,
     WorkerReleaseProxy,
@@ -38,6 +43,77 @@ class _CharStatsFailure(Exception):
     回传，由 _dispatch 按原样发失败信号；BaseWorker 的 failed
     只留给任务本身的意外异常（bug），前缀兜底。
     """
+
+
+# ADR-717：直达面有界口径。path 是身份（≤4096 整串拒绝不截断，
+# 与 ADR-712/716 同口径）；bool 只认真 bool——"false" 字符串此前
+# 让增量导出推进水位、守卫导出绕重叠检查、干跑导入反向误判，
+# 非 bool 一律整动作拒绝（fail-closed，不降级猜测）；整数只认
+# 非 bool int 且在值域内；日期派发前按 check_day 同口径校验，
+# 毒化参数不再先派发 worker 后崩、也不把十万字 repr 进失败信号。
+_MAX_PATH_CHARS = 4096
+_MAX_MESSAGE_CHARS = 512
+_SORT_MODES = ("error_rate", "error_count", "weighted")
+
+
+def _valid_path(value: object, *, allow_empty: bool = False) -> bool:
+    if allow_empty and value in ("", None):
+        return True
+    return (
+        isinstance(value, str)
+        and bool(value)
+        and "\x00" not in value
+        and clean_identity_text(value, _MAX_PATH_CHARS) == value
+    )
+
+
+def _valid_bool(value: object) -> bool:
+    return isinstance(value, bool)
+
+
+def _valid_int(value: object, low: int, high: int) -> bool:
+    return (
+        isinstance(value, int) and not isinstance(value, bool) and low <= value <= high
+    )
+
+
+def _valid_day(value: object, *, allow_empty: bool = False) -> bool:
+    if allow_empty and value in ("", None):
+        return True
+    if not isinstance(value, str) or len(value) != 10:
+        return False
+    try:
+        check_day(value)
+    except ValueError:
+        return False
+    return True
+
+
+def _valid_day_range(start_day: object, end_day: object) -> bool:
+    return (
+        _valid_day(start_day) and _valid_day(end_day) and str(start_day) <= str(end_day)
+    )
+
+
+def _clean_weights(value: object) -> dict | None | bool:
+    """weights 清洗：None 原样；非 dict / 条目海量回 False（拒绝）。
+
+    键只认 ≤64 字 str、值只认有限非 bool 数值，其余条目丢弃
+    （与 _normalized_weights 既有丢弃口径一致）；此前 str/list
+    weights 在 sorted(weights.keys()) 裸崩、十万字值直达 worker。
+    """
+    if value is None:
+        return None
+    if not isinstance(value, dict) or len(value) > 64:
+        return False
+    cleaned: dict[str, float] = {}
+    for key, weight in value.items():
+        if not isinstance(key, str) or not key or len(key) > 64:
+            continue
+        if isinstance(weight, bool) or not is_finite_number(weight):
+            continue
+        cleaned[key] = float(weight)
+    return cleaned or None
 
 
 class CharStatsAdapter(QObject):
@@ -333,18 +409,34 @@ class CharStatsAdapter(QObject):
         worker = BaseWorker(task=_guarded, error_prefix="字符统计任务失败")
         worker.signals.succeeded.connect(
             lambda result: (
-                on_failed(str(result))
+                on_failed(
+                    clean_bounded_text(str(result), _MAX_MESSAGE_CHARS)
+                    or "字符统计任务失败"
+                )
                 if isinstance(result, _CharStatsFailure)
                 else on_success(result)
             )
         )
-        worker.signals.failed.connect(on_failed)
+        worker.signals.failed.connect(
+            lambda message: on_failed(
+                clean_bounded_text(message, _MAX_MESSAGE_CHARS) or "字符统计任务失败"
+            )
+        )
         worker.signals.finished.connect(
             lambda: self._inflight_methods.discard(method_name)
         )
         self._start_worker(worker)
 
     def _on_daily_detail_guarded_result(self, result) -> None:
+        if (
+            not isinstance(result, tuple)
+            or len(result) != 2
+            or not isinstance(result[1], dict)
+        ):
+            self.charStatsDailyDetailGuardedExportFailed.emit(
+                "守卫导出失败：返回数据格式错误"
+            )
+            return
         kind, payload = result
         if kind == "blocked":
             self.charStatsDailyDetailGuardBlocked.emit(payload)
@@ -354,10 +446,10 @@ class CharStatsAdapter(QObject):
     def _normalized_weights(
         self, weights: dict | None
     ) -> tuple[tuple[str, float], ...] | None:
-        if not weights:
+        if not weights or not isinstance(weights, dict):
             return None
         normalized: list[tuple[str, float]] = []
-        for key in sorted(weights.keys()):
+        for key in sorted(k for k in weights.keys() if isinstance(k, str)):
             try:
                 weight = float(weights[key])
             except Exception:
@@ -374,7 +466,10 @@ class CharStatsAdapter(QObject):
     ) -> None:
         self._inflight = False
         if signature == self._latest_requested:
-            self.weakestCharsLoaded.emit(data)
+            if isinstance(data, list):
+                self.weakestCharsLoaded.emit(data[:100_000])
+            else:
+                self.weakestCharsLoadFailed.emit("薄弱字加载失败：返回数据格式错误")
         if self._rerun_after_inflight:
             self._rerun_after_inflight = False
             self._dispatch_weak_chars_query()
@@ -422,11 +517,15 @@ class CharStatsAdapter(QObject):
         self._start_worker(worker)
 
     def _on_weak_practice_generated(self, data: dict) -> None:
-        self.weakPracticeGenerated.emit(data)
+        if isinstance(data, dict):
+            self.weakPracticeGenerated.emit(data)
+        else:
+            self.weakPracticeFailed.emit("薄弱字练习生成失败：返回数据格式错误")
 
     def _on_weak_practice_failed(self, message: str) -> None:
-        log_info(f"[CharStatsAdapter] {message}")
-        self.weakPracticeFailed.emit(message)
+        bounded = clean_bounded_text(message, _MAX_MESSAGE_CHARS)
+        log_info(f"[CharStatsAdapter] {bounded}")
+        self.weakPracticeFailed.emit(bounded or "薄弱字练习生成失败")
 
     @Slot()
     def generateWeakPractice(
@@ -443,6 +542,18 @@ class CharStatsAdapter(QObject):
             # ADR-639：无服务回失败，不再发空材料冒充生成成功（与本
             # 适配器其余无服务路径同口径；ADR-629 已知局限收口）。
             self.weakPracticeFailed.emit("字符统计服务不可用，无法生成薄弱字练习")
+            return
+        weights = _clean_weights(weights)
+        if (
+            not _valid_int(n, 1, 100_000)
+            or sort_mode not in _SORT_MODES
+            or weights is False
+            or not _valid_int(repetitions, 1, 1000)
+            or not _valid_int(line_length, 1, 10_000)
+            or not (seed is None or _valid_int(seed, 0, 2**63 - 1))
+            or not _valid_bool(weighted_repetitions)
+        ):
+            self.weakPracticeFailed.emit("薄弱字练习参数非法")
             return
         worker = WeakPracticeWorker(
             GenerateWeakPracticeUseCase(self._char_stats_service),
@@ -469,6 +580,14 @@ class CharStatsAdapter(QObject):
             # ADR-639：无服务回失败，页面进错误行而非空态冒充无记录。
             self.weakestCharsLoadFailed.emit("字符统计服务不可用，无法加载薄弱字")
             return
+        weights = _clean_weights(weights)
+        if (
+            not _valid_int(n, 1, 100_000)
+            or sort_mode not in _SORT_MODES
+            or weights is False
+        ):
+            self.weakestCharsLoadFailed.emit("薄弱字查询参数非法")
+            return
 
         normalized = self._normalized_weights(weights)
         signature = (n, sort_mode, normalized)
@@ -493,6 +612,9 @@ class CharStatsAdapter(QObject):
         """
         if not self._char_stats_service:
             self.charStatsSyncExportFailed.emit("字符统计服务不可用，无法导出快照")
+            return
+        if not _valid_path(path) or not _valid_bool(delta):
+            self.charStatsSyncExportFailed.emit("导出快照参数非法")
             return
         service = self._char_stats_service
 
@@ -537,6 +659,9 @@ class CharStatsAdapter(QObject):
         """
         if not self._char_stats_service:
             self.charStatsSyncImportFailed.emit("字符统计服务不可用，无法导入快照")
+            return
+        if not _valid_path(path) or not _valid_bool(dry_run):
+            self.charStatsSyncImportFailed.emit("导入快照参数非法")
             return
         service = self._char_stats_service
 
@@ -583,6 +708,9 @@ class CharStatsAdapter(QObject):
         if not self._char_stats_service:
             self.charStatsSyncRestoreFailed.emit("字符统计服务不可用，无法预览恢复")
             return
+        if not _valid_path(path):
+            self.charStatsSyncRestoreFailed.emit("预览恢复参数非法")
+            return
         service = self._char_stats_service
 
         def _task():
@@ -623,6 +751,9 @@ class CharStatsAdapter(QObject):
         """
         if not self._char_stats_service:
             self.charStatsSyncRestoreFailed.emit("字符统计服务不可用，无法恢复快照")
+            return
+        if not _valid_path(path) or not _valid_path(backup_path, allow_empty=True):
+            self.charStatsSyncRestoreFailed.emit("恢复快照参数非法")
             return
         service = self._char_stats_service
 
@@ -684,6 +815,11 @@ class CharStatsAdapter(QObject):
         if not self._char_stats_service:
             self.charStatsReportFailed.emit("字符统计服务不可用，无法生成学习报告")
             return
+        if not _valid_int(top_n, 1, MAX_QT_INT) or not _valid_int(
+            min_count, 1, MAX_QT_INT
+        ):
+            self.charStatsReportFailed.emit("学习报告参数非法")
+            return
         service = self._char_stats_service
 
         def _task():
@@ -717,6 +853,13 @@ class CharStatsAdapter(QObject):
             self.charStatsReportExportFailed.emit(
                 "字符统计服务不可用，无法导出学习报告"
             )
+            return
+        if (
+            not _valid_path(path)
+            or not _valid_int(top_n, 1, MAX_QT_INT)
+            or not _valid_int(min_count, 1, MAX_QT_INT)
+        ):
+            self.charStatsReportExportFailed.emit("导出学习报告参数非法")
             return
         service = self._char_stats_service
 
@@ -787,6 +930,9 @@ class CharStatsAdapter(QObject):
         if not self._char_stats_service:
             self.charStatsDailyTrendFailed.emit("字符统计服务不可用，无法生成按日趋势")
             return
+        if not _valid_int(days, 1, 365) or not _valid_day(end_day, allow_empty=True):
+            self.charStatsDailyTrendFailed.emit("按日趋势参数非法")
+            return
         service = self._char_stats_service
 
         def _task():
@@ -847,6 +993,13 @@ class CharStatsAdapter(QObject):
                 "字符统计服务不可用，无法生成按日单字榜单"
             )
             return
+        if (
+            not _valid_day(day, allow_empty=True)
+            or not _valid_int(top_n, 1, MAX_QT_INT)
+            or not _valid_int(min_count, 1, MAX_QT_INT)
+        ):
+            self.charStatsDailyRankingFailed.emit("按日榜单参数非法")
+            return
         service = self._char_stats_service
 
         def _task():
@@ -889,6 +1042,13 @@ class CharStatsAdapter(QObject):
             self.charStatsDailyTrendExportFailed.emit(
                 "字符统计服务不可用，无法导出按日趋势"
             )
+            return
+        if (
+            not _valid_path(path)
+            or not _valid_int(days, 1, 365)
+            or not _valid_day(end_day, allow_empty=True)
+        ):
+            self.charStatsDailyTrendExportFailed.emit("导出按日趋势参数非法")
             return
         service = self._char_stats_service
 
@@ -968,6 +1128,14 @@ class CharStatsAdapter(QObject):
                 "字符统计服务不可用，无法导出按日单字榜单"
             )
             return
+        if (
+            not _valid_path(path)
+            or not _valid_day(day, allow_empty=True)
+            or not _valid_int(top_n, 1, MAX_QT_INT)
+            or not _valid_int(min_count, 1, MAX_QT_INT)
+        ):
+            self.charStatsDailyRankingExportFailed.emit("导出按日榜单参数非法")
+            return
         service = self._char_stats_service
 
         def _task():
@@ -1041,6 +1209,9 @@ class CharStatsAdapter(QObject):
                 "字符统计服务不可用，无法导出按日明细"
             )
             return
+        if not _valid_path(path) or not _valid_int(days, 1, 365):
+            self.charStatsDailyDetailExportFailed.emit("导出按日明细参数非法")
+            return
         service = self._char_stats_service
 
         def _task():
@@ -1102,6 +1273,13 @@ class CharStatsAdapter(QObject):
             self.charStatsDailyDetailGuardedExportFailed.emit(
                 "字符统计服务不可用，无法守卫导出按日明细"
             )
+            return
+        if (
+            not _valid_path(path)
+            or not _valid_int(days, 1, 365)
+            or not _valid_bool(allow_overlap)
+        ):
+            self.charStatsDailyDetailGuardedExportFailed.emit("守卫导出参数非法")
             return
         service = self._char_stats_service
 
@@ -1267,6 +1445,9 @@ class CharStatsAdapter(QObject):
                 "字符统计服务不可用，无法导出区间账本"
             )
             return
+        if not _valid_path(path):
+            self.charStatsDailyExportLedgerExportFailed.emit("导出账本参数非法")
+            return
         service = self._char_stats_service
 
         def _task():
@@ -1379,6 +1560,9 @@ class CharStatsAdapter(QObject):
                 "字符统计服务不可用，无法导出导入回执"
             )
             return
+        if not _valid_path(path):
+            self.charStatsDailyImportReceiptsExportFailed.emit("导出回执参数非法")
+            return
         service = self._char_stats_service
 
         def _task():
@@ -1440,6 +1624,9 @@ class CharStatsAdapter(QObject):
                 "字符统计服务不可用，无法预览按日明细导入"
             )
             return
+        if not _valid_path(path):
+            self.charStatsDailyDetailFailed.emit("预览导入参数非法")
+            return
         service = self._char_stats_service
 
         def _task():
@@ -1481,6 +1668,9 @@ class CharStatsAdapter(QObject):
         """
         if not self._char_stats_service:
             self.charStatsDailyDetailFailed.emit("字符统计服务不可用，无法导入按日明细")
+            return
+        if not _valid_path(path):
+            self.charStatsDailyDetailFailed.emit("导入按日明细参数非法")
             return
         service = self._char_stats_service
 
@@ -1525,6 +1715,9 @@ class CharStatsAdapter(QObject):
                 "字符统计服务不可用，无法预览按日明细恢复"
             )
             return
+        if not _valid_path(path):
+            self.charStatsDailyDetailRestoreFailed.emit("预览恢复参数非法")
+            return
         service = self._char_stats_service
 
         def _task():
@@ -1566,6 +1759,9 @@ class CharStatsAdapter(QObject):
             self.charStatsDailyDetailRestoreFailed.emit(
                 "字符统计服务不可用，无法恢复按日明细"
             )
+            return
+        if not _valid_path(path):
+            self.charStatsDailyDetailRestoreFailed.emit("恢复按日明细参数非法")
             return
         service = self._char_stats_service
 
@@ -1612,6 +1808,9 @@ class CharStatsAdapter(QObject):
                 "字符统计服务不可用，无法预览按日明细删除"
             )
             return
+        if not _valid_day_range(start_day, end_day):
+            self.charStatsDailyDetailDeleteFailed.emit("预览删除参数非法")
+            return
         service = self._char_stats_service
 
         def _task():
@@ -1649,6 +1848,9 @@ class CharStatsAdapter(QObject):
                 "字符统计服务不可用，无法删除按日明细"
             )
             return
+        if not _valid_day_range(start_day, end_day):
+            self.charStatsDailyDetailDeleteFailed.emit("删除按日明细参数非法")
+            return
         service = self._char_stats_service
 
         def _task():
@@ -1684,6 +1886,9 @@ class CharStatsAdapter(QObject):
             self.charStatsDailyRangeSummaryFailed.emit(
                 "字符统计服务不可用，无法查看区间汇总"
             )
+            return
+        if not _valid_day_range(start_day, end_day):
+            self.charStatsDailyRangeSummaryFailed.emit("区间汇总参数非法")
             return
         service = self._char_stats_service
 
@@ -1722,6 +1927,9 @@ class CharStatsAdapter(QObject):
             self.charStatsDailyRangeSummaryExportFailed.emit(
                 "字符统计服务不可用，无法导出区间汇总"
             )
+            return
+        if not _valid_day_range(start_day, end_day) or not _valid_path(path):
+            self.charStatsDailyRangeSummaryExportFailed.emit("导出区间汇总参数非法")
             return
         service = self._char_stats_service
 
@@ -1795,6 +2003,13 @@ class CharStatsAdapter(QObject):
                 "字符统计服务不可用，无法查看区间单字榜单"
             )
             return
+        if (
+            not _valid_day_range(start_day, end_day)
+            or not _valid_int(top_n, 1, MAX_QT_INT)
+            or not _valid_int(min_count, 1, MAX_QT_INT)
+        ):
+            self.charStatsDailyRangeRankingFailed.emit("区间榜单参数非法")
+            return
         service = self._char_stats_service
 
         def _task():
@@ -1842,6 +2057,14 @@ class CharStatsAdapter(QObject):
             self.charStatsDailyRangeRankingExportFailed.emit(
                 "字符统计服务不可用，无法导出区间单字榜单"
             )
+            return
+        if (
+            not _valid_day_range(start_day, end_day)
+            or not _valid_path(path)
+            or not _valid_int(top_n, 1, MAX_QT_INT)
+            or not _valid_int(min_count, 1, MAX_QT_INT)
+        ):
+            self.charStatsDailyRangeRankingExportFailed.emit("导出区间榜单参数非法")
             return
         service = self._char_stats_service
 
@@ -1937,6 +2160,14 @@ class CharStatsAdapter(QObject):
                 "字符统计服务不可用，无法查看区间对比"
             )
             return
+        if (
+            not _valid_day_range(base_start_day, base_end_day)
+            or not _valid_day_range(compare_start_day, compare_end_day)
+            or not _valid_int(top_n, 1, MAX_QT_INT)
+            or not _valid_int(min_count, 1, MAX_QT_INT)
+        ):
+            self.charStatsDailyRangeComparisonFailed.emit("区间对比参数非法")
+            return
         service = self._char_stats_service
 
         def _task():
@@ -1991,6 +2222,15 @@ class CharStatsAdapter(QObject):
             self.charStatsDailyRangeComparisonExportFailed.emit(
                 "字符统计服务不可用，无法导出区间对比"
             )
+            return
+        if (
+            not _valid_day_range(base_start_day, base_end_day)
+            or not _valid_day_range(compare_start_day, compare_end_day)
+            or not _valid_path(path)
+            or not _valid_int(top_n, 1, MAX_QT_INT)
+            or not _valid_int(min_count, 1, MAX_QT_INT)
+        ):
+            self.charStatsDailyRangeComparisonExportFailed.emit("导出区间对比参数非法")
             return
         service = self._char_stats_service
 
@@ -2093,6 +2333,11 @@ class CharStatsAdapter(QObject):
                 "字符统计服务不可用，无法查看单字历史轨迹"
             )
             return
+        if not (isinstance(char, str) and len(char) == 1) or not _valid_day_range(
+            start_day, end_day
+        ):
+            self.charStatsDailyCharHistoryFailed.emit("单字历史参数非法")
+            return
         service = self._char_stats_service
 
         def _task():
@@ -2141,6 +2386,13 @@ class CharStatsAdapter(QObject):
             self.charStatsDailyCharHistoryExportFailed.emit(
                 "字符统计服务不可用，无法导出单字历史轨迹"
             )
+            return
+        if (
+            not (isinstance(char, str) and len(char) == 1)
+            or not _valid_day_range(start_day, end_day)
+            or not _valid_path(path)
+        ):
+            self.charStatsDailyCharHistoryExportFailed.emit("导出单字历史参数非法")
             return
         service = self._char_stats_service
 

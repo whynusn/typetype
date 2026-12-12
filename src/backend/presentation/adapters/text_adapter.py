@@ -10,6 +10,12 @@ from ...application.usecases.load_text_usecase import (
 )
 from ...application.usecases.text_session_usecase import TextSessionUseCase
 from ...config.runtime_config import RuntimeConfig
+from ...utils.safe_numbers import (
+    MAX_QT_INT,
+    clean_bounded_text,
+    clean_identity_text,
+    clean_text_id,
+)
 from ...utils.text_normalize import prepare_typing_text
 from ...models.dto.text_session import SegmentResult, TextHandle, TextKind
 from ...workers.base_worker import BaseWorker, WorkerReleaseProxy, retain_worker
@@ -17,6 +23,24 @@ from ...workers.text_load_worker import TextLoadWorker
 
 if TYPE_CHECKING:
     from ...ports.segment_provider_factory import SegmentProviderFactory
+
+
+# ADR-717：直达面有界口径。source_key 是身份（≤512 与 Bridge
+# 同界，整串拒绝不截断；空键此前经 get_text_source 回退冒充
+# 默认源载文）；slice_size/start_slice/index 只认非 bool 正 int
+# （此前 None/str/list 在 <= 比较裸崩、True/3.7/巨数直达会话）；
+# 回包 text_id 钳 Qt 界、source_label/segment_no 展示截断、
+# 失败消息截断 512（ADR-716 同口径）。
+_MAX_SOURCE_KEY_CHARS = 512
+_MAX_MESSAGE_CHARS = 512
+
+
+def _valid_slice_size(value: object) -> bool:
+    return (
+        isinstance(value, int)
+        and not isinstance(value, bool)
+        and 1 <= value <= MAX_QT_INT
+    )
 
 
 class TextAdapter(QObject):
@@ -76,21 +100,21 @@ class TextAdapter(QObject):
             result: LoadTextResult 对象
         """
 
-        text = result.text if hasattr(result, "text") else str(result)
-        text_id = result.text_id if hasattr(result, "text_id") else None
-        source_label = result.source_label if hasattr(result, "source_label") else ""
-        self._segment_no = getattr(result, "segment_no", "") or ""
+        text = getattr(result, "text", None)
         if not isinstance(text, str):
             self.textLoadFailed.emit("加载文本失败：返回数据格式错误")
             return
+        self._segment_no = clean_bounded_text(getattr(result, "segment_no", ""), 128)
         self.textLoaded.emit(
             prepare_typing_text(text),
-            text_id if text_id is not None else -1,
-            source_label,
+            clean_text_id(getattr(result, "text_id", None)) or -1,
+            clean_bounded_text(getattr(result, "source_label", ""), 512),
         )
 
     def _on_text_load_failed(self, message: str) -> None:
-        self.textLoadFailed.emit(message)
+        self.textLoadFailed.emit(
+            clean_bounded_text(message, _MAX_MESSAGE_CHARS) or "加载文本失败"
+        )
 
     def _on_text_load_finished(self) -> None:
         self._set_text_loading(False)
@@ -102,6 +126,12 @@ class TextAdapter(QObject):
         所有加载均走后台 Worker，包括本地文件加载。
         """
         if self._text_loading:
+            return
+        if (
+            not source_key
+            or clean_identity_text(source_key, _MAX_SOURCE_KEY_CHARS) != source_key
+        ):
+            self._on_text_load_failed("加载文本失败：文本来源非法")
             return
 
         try:
@@ -282,8 +312,18 @@ class TextAdapter(QObject):
         start_slice: int = 1,
     ) -> "tuple[TextSessionUseCase, SegmentResult] | None":
         """构建文件会话但不替换当前会话，供 Worker 使用。"""
-        if not file_path or slice_size <= 0:
+        if (
+            not file_path
+            or clean_identity_text(file_path, 4096) != file_path
+            or "\x00" in file_path
+            or not _valid_slice_size(slice_size)
+            or not _valid_slice_size(start_slice)
+            or not isinstance(kind, TextKind)
+            or clean_identity_text(identifier, 4096) != identifier
+            or clean_identity_text(version, 128) != version
+        ):
             return None
+        title = clean_bounded_text(title, 512)
 
         small_threshold = self._runtime_config.text_session.small_file_threshold
         factory = self._segment_provider_factory
@@ -349,8 +389,20 @@ class TextAdapter(QObject):
         source_key: str = "",
     ) -> "tuple[TextSessionUseCase, SegmentResult] | None":
         """构建任意 TextSegmentProvider 会话，不修改当前活动会话。"""
-        if provider is None or slice_size <= 0:
+        if (
+            provider is None
+            or not _valid_slice_size(slice_size)
+            or not _valid_slice_size(start_slice)
+            or not isinstance(kind, TextKind)
+            or clean_identity_text(identifier, 4096) != identifier
+            or clean_identity_text(version, 128) != version
+            or not (
+                source_key == ""
+                or clean_identity_text(source_key, _MAX_SOURCE_KEY_CHARS) == source_key
+            )
+        ):
             return None
+        title = clean_bounded_text(title, 512)
         total_chars = provider.get_total_chars()
         handle = TextHandle(
             kind=kind,
@@ -371,6 +423,8 @@ class TextAdapter(QObject):
 
     def attachTextSession(self, usecase: TextSessionUseCase, slice_size: int) -> None:
         """把已构建的文本会话设为当前活动会话。"""
+        if usecase is None or not _valid_slice_size(slice_size):
+            return
         self._text_session_usecase = usecase
         self._session_slice_size = slice_size
 
@@ -381,6 +435,6 @@ class TextAdapter(QObject):
     def get_text_session_segment(self, index: int) -> "SegmentResult | None":
         """从当前 TextSessionUseCase 按 1-based 索引取段。"""
         usecase = self.text_session_usecase
-        if usecase is None:
+        if usecase is None or not _valid_slice_size(index):
             return None
         return usecase.get_segment(index, self._session_slice_size)
