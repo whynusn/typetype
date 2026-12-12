@@ -59,6 +59,19 @@ def _capped_int(value: Any, low: int, high: int, default: int) -> int:
     return clamp_finite_int(value, low, high, default)
 
 
+# ADR-712：本地路径身份上限（与 ADR-704/708 身份类同口径）。
+# 路径超界拒绝而非截断——截断出的路径指向另一个文件，静默错位
+# 比回空更坏。合法字体/设备路径远在此界内，正常值逐字不变。
+MAX_LOCAL_PATH_CHARS = 4096
+
+
+def clean_local_path(value: Any) -> str:
+    """本地路径清洗单点：只认非空 str 且 ≤4096 字，否则回空串。"""
+    if isinstance(value, str) and 0 < len(value) <= MAX_LOCAL_PATH_CHARS:
+        return value
+    return ""
+
+
 @dataclass
 class WenlaiConfig:
     """晴发文服务配置。
@@ -782,14 +795,19 @@ class RuntimeConfig:
             )
         except (OSError, json.JSONDecodeError):
             return
-        reader_font_path = font_cfg.get("reader_font_path")
-        if not isinstance(reader_font_path, str) or not reader_font_path:
+        # ADR-712：font_config.json 顶层非 dict（list/str/数字/bool）
+        # 此前 .get 裸崩 AttributeError 穿透 v1 迁移打崩启动；
+        # reader_font_path 走路径身份清洗（超界拒绝不截断）。
+        if not isinstance(font_cfg, dict):
+            return
+        reader_font_path = clean_local_path(font_cfg.get("reader_font_path"))
+        if not reader_font_path:
             return
         ui = data.get("ui")
         if not isinstance(ui, dict):
             ui = {}
-        if ui.get("reader_font_path"):
-            return  # ui.reader_font_path 已存在，不覆盖
+        if clean_local_path(ui.get("reader_font_path")):
+            return  # ui.reader_font_path 已有合法值，不覆盖
         ui["reader_font_path"] = reader_font_path
         data["ui"] = ui
 
@@ -1177,6 +1195,16 @@ class RuntimeConfig:
         ui_data = data.get("ui", {})
         if not isinstance(ui_data, dict):
             ui_data = {}
+        else:
+            # ADR-712：ui 其余键原样保留（前向兼容），唯
+            # reader_font_path 是已知路径身份——容器/超长毒化
+            # 此前原样驻留并经 bridge 直达 QML Property(str)。
+            # 毒化键丢弃自愈，合法值逐字不变。
+            ui_data = dict(ui_data)
+            if "reader_font_path" in ui_data and not clean_local_path(
+                ui_data["reader_font_path"]
+            ):
+                del ui_data["reader_font_path"]
 
         raw_blocked = data.get("blocked_content_hashes")
         blocked_content_hashes = (
@@ -1693,6 +1721,10 @@ class RuntimeConfig:
 
         用法: runtime_config.update_ui_config(reader_font_path="/path")
         """
+        # ADR-712：写入侧同口径——reader_font_path 毒化值
+        # （非 str/超长）清为空串，不落盘驻留；空串为合法清除。
+        if "reader_font_path" in kwargs:
+            kwargs["reader_font_path"] = clean_local_path(kwargs["reader_font_path"])
         self.ui.update(kwargs)
         self._ui_dirty = True
         self._save_to_file()

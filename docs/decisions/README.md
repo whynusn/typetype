@@ -728,6 +728,7 @@
 | 709 | [练单器/本地文章当前段进度读回形状收口——毒化条目不再随 flush 写回驻留](./709-segment-progress-shape-closure.md) | 2026-12-12 | accepted |
 | 710 | [本地文件索引缓存/展开状态读回形状收口——毒化缓存不再崩取片与驻留](./710-index-cache-view-state-shape-closure.md) | 2026-12-12 | accepted |
 | 711 | [SQLite 字统计读回形状收口——一行毒化不再整表崩](./711-sqlite-char-stats-shape-closure.md) | 2026-12-12 | accepted |
+| 712 | [遗留本地状态形状收口——font_config / 设备路径 / 正则 worker 不再裸崩](./712-legacy-state-shape-closure.md) | 2026-12-12 | accepted |
 
 ---
 

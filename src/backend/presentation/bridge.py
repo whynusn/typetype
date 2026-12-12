@@ -4128,6 +4128,10 @@ class Bridge(QObject):
 
     @Slot(str)
     def setReaderFontPath(self, file_path: str) -> None:
+        # ADR-712：超长路径拒绝（不截断、不落盘、不发信号）；
+        # 空串为合法清除。清洗口径与 config 侧 clean_local_path 一致。
+        if not isinstance(file_path, str) or len(file_path) > 4096:
+            return
         if self._reader_font_path == file_path:
             return
         self._reader_font_path = file_path
@@ -4452,7 +4456,11 @@ class Bridge(QObject):
         result = self._text_adapter.runtime_config._ui_get(
             "reader_font_path", default=""
         )
-        return result if result else ""
+        # ADR-712：config 对象被改毒时也不把容器/超长值
+        # 送进 Property(str)；只认合法路径身份。
+        if isinstance(result, str) and len(result) <= 4096:
+            return result
+        return ""
 
     def _save_reader_font_path(self, file_path: str) -> None:
         """通过 RuntimeConfig 持久化 reader_font_path 到 config.json。"""

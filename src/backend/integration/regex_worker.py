@@ -156,6 +156,12 @@ def main() -> int:
         payload = json.loads(
             sys.stdin.read(_REGEX_WORKER_MAX_PAYLOAD_CHARS + 1) or "{}"
         )
+        # ADR-712：顶层非 dict（list/str/数字/null）此前 .get
+        # 裸崩 AttributeError、rc=1 无 JSON 输出，父进程只能
+        # 按子进程故障处理；统一回 bad_input 协议错误。
+        if not isinstance(payload, dict):
+            print(json.dumps({"ok": False, "error": "bad_input"}))
+            return 0
         pattern = payload.get("pattern", "")
         text = payload.get("text", "")
         op = payload.get("op", "search")
