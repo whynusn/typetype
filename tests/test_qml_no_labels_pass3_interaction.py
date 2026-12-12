@@ -104,7 +104,8 @@ def test_discovery_focus_returns_after_transient_buttons():
     assert "function _maybeRestoreFocus()" in code
     # 刷新点下记目标；索引到达/失败两路都回落焦点。
     assert 'root._focusReturnTarget = "refresh"' in code
-    assert code.count("root._maybeRestoreFocus()") == 2  # 索引到达 + 失败两路
+    # ADR-725 新增畸形载荷 + 同步抛错两路，同样回落焦点，共四路。
+    assert code.count("root._maybeRestoreFocus()") == 4
     # 回落只在焦点已不在对话框内时发生（用户加载期间走开不抢焦点）。
     assert "searchField.activeFocus" in code
     assert "discoveryList.activeFocus" in code
@@ -150,7 +151,11 @@ def test_subscriptions_activate_current_row_routes():
     body = code[code.index("function _activateCurrentRow()") :]
     body = body[: body.index("function _toggleCurrentRowEnabled()")]
     assert "root._repos[repoList.currentIndex]" in body
-    assert "root.manageRequested(row.repo_id" in body
+    # ADR-725：repo_id 只认 string，异形回落空串。
+    assert (
+        'root.manageRequested(typeof row.repo_id === "string" ? row.repo_id : ""'
+        in body
+    )
     assert '(row.trust_state || "") === "pending"' in body
     toggle = code[code.index("function _toggleCurrentRowEnabled()") :]
     toggle = toggle[: toggle.index("onOpened:")]
@@ -187,7 +192,8 @@ def test_add_repo_preview_feedback_timing():
     assert "root._previewing = true" in preview_body
     # 转圈由 _previewing 驱动；结果到达（成功或失败）即清掉。
     assert "running: root._previewing" in code
-    assert code.count("root._previewing = false") == 2  # onOpened + 结果到达
+    # onOpened + 结果到达 + ADR-725 同步抛错清标志，共三处。
+    assert code.count("root._previewing = false") == 3
     # 打开对话框即全新预览态。
     opened = code[code.index("onOpened:") : code.index("onAccepted:")]
     assert "root._previewing = false" in opened

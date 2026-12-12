@@ -78,8 +78,15 @@ Item {
         if (!root.bridge) return { applied: false, isRepos: false, federatedStatuses: {}, statusMessage: null }
         var isRepos = root.currentSource === "repos"
         var statuses = {}
-        if (isRepos) {
-            statuses = root.bridge.getFederatedSourceStatuses() || {}
+        if (isRepos
+                && typeof root.bridge.getFederatedSourceStatuses
+                    === "function") {
+            try {
+                var rawStatuses = root.bridge.getFederatedSourceStatuses() || {}
+                if (rawStatuses && typeof rawStatuses === "object"
+                        && !(Array.isArray(rawStatuses) || Object.prototype.toString.call(rawStatuses) === "[object V4Sequence]"))
+                    statuses = rawStatuses
+            } catch (e) { statuses = {} }
         }
         var msg = SrcBehav.loadList(root.bridge, root.currentSource)
         return { applied: true, isRepos: isRepos, federatedStatuses: statuses, statusMessage: msg }
@@ -88,8 +95,39 @@ Item {
     // ---- 切片偏好加载（原 loadSlicePrefs，返回值化）----
     function loadSlicePrefs() {
         if (!root.bridge) return null
-        var prefs = root.bridge.loadSliceMetricsPrefs()
+        if (typeof root.bridge.loadSliceMetricsPrefs !== "function")
+            return null
+        var prefs = null
+        try { prefs = root.bridge.loadSliceMetricsPrefs() }
+        catch (e) { return null }
+        if (!prefs || typeof prefs !== "object"
+                || (Array.isArray(prefs) || Object.prototype.toString.call(prefs) === "[object V4Sequence]")) return null
         if (!prefs || prefs.key_stroke_min === undefined) return null
+        var rawPrefs = prefs
+        // ADR-725：偏好毒化字段（condition_on="false" 误启用、阈值
+        // NaN/字符串/负数/超界）整字段剔除，pickDefined 回退默认；
+        // key_stroke_min 本身毒化则整包不写面板（失败不清旧值）。
+        if (typeof rawPrefs.key_stroke_min !== "number"
+                || !Number.isFinite(rawPrefs.key_stroke_min)) return null
+        prefs = {}
+        var boolKeys = ["condition_on", "auto_decrease_enabled"]
+        for (var bi = 0; bi < boolKeys.length; bi++)
+            if (typeof rawPrefs[boolKeys[bi]] === "boolean")
+                prefs[boolKeys[bi]] = rawPrefs[boolKeys[bi]]
+        var numRanges = {
+            key_stroke_min: [0, 99.99], speed_min: [0, 10000],
+            accuracy_min: [0, 100], pass_count_min: [1, 9999],
+            key_stroke_decrease: [0, 99.99], speed_decrease: [0, 999],
+            accuracy_decrease: [0, 100]
+        }
+        var numKeys = Object.keys(numRanges)
+        for (var ni = 0; ni < numKeys.length; ni++) {
+            var v = rawPrefs[numKeys[ni]]
+            if (typeof v === "number" && Number.isFinite(v))
+                prefs[numKeys[ni]] = Math.max(numRanges[numKeys[ni]][0],
+                    Math.min(numRanges[numKeys[ni]][1], v))
+        }
+        prefs.on_fail_action = rawPrefs.on_fail_action
         var onFailAction = "none"
         if (prefs.on_fail_action === "shuffle") onFailAction = "shuffle"
         else if (prefs.on_fail_action === "retype") onFailAction = "retype"
@@ -119,7 +157,13 @@ Item {
     function canLoad() {
         if (!root.bridge) return false
         if (root.currentSource === "custom") return root.customTextLength > 0
+        // selectedItem 是桥接 dict（QVariantMap），toString 不是
+        // "[object Object]"，只判对象且非数组（V4Sequence 双认）。
         return root.selectedItem !== null
+            && "object" === typeof root.selectedItem
+            && !(Array.isArray(root.selectedItem)
+                || Object.prototype.toString.call(root.selectedItem)
+                    === "[object V4Sequence]")
     }
 
     function canContinue() {

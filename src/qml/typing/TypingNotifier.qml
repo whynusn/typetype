@@ -16,6 +16,9 @@ Item {
 
     // 错误通知：常驻（duration -1），带复制按钮（原 _notifyError 逐字保留）
     function notifyError(title, message) {
+        // ADR-725：标题/消息只认 string，不强转展示。
+        if (typeof title !== "string") title = "";
+        if (typeof message !== "string") message = "";
         if (Window.window && Window.window.appNotificationManager)
             Window.window.appNotificationManager.show(Severity.Error, title, message, -1, {
                 showCopy: true
@@ -24,6 +27,13 @@ Item {
 
     // 成功通知：标题为空，时长由调用方传入（原 _notifySuccess 逐字保留）
     function notifySuccess(message, duration) {
+        // ADR-725：消息只认 string；duration 有限才接受，
+        // NaN/Infinity 回退默认时长并钳界。
+        if (typeof message !== "string") return;
+        if (typeof duration !== "number" || !isFinite(duration))
+            duration = 1600;
+        else
+            duration = Math.max(-1, Math.min(60000, Math.floor(duration)));
         if (Window.window && Window.window.appNotificationManager)
             Window.window.appNotificationManager.show(Severity.Success, "", message, duration);
     }
@@ -31,6 +41,11 @@ Item {
     // 提示通知：瞬时信息（Severity.Info），时长由调用方传入——
     // ADR-451（R4 第三遍，I19）：分片导航加载中被吞键时的反馈。
     function notifyInfo(message, duration) {
+        if (typeof message !== "string") return;
+        if (typeof duration !== "number" || !isFinite(duration))
+            duration = 1600;
+        else
+            duration = Math.max(-1, Math.min(60000, Math.floor(duration)));
         if (Window.window && Window.window.appNotificationManager)
             Window.window.appNotificationManager.show(Severity.Info, "", message, duration);
     }

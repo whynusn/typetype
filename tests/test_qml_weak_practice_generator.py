@@ -30,7 +30,7 @@ WeakPracticeGenerator.qml，WeakCharsPage 只做实例化、输入供给
 - 载入：复用既有全文载入路径，不新增后端槽——先跳跟打页
   （与载文中心“先进入打字页再载文”顺序一致），再调
   loadFullText(practiceText, "weak_practice", "薄弱字练习")；
-- 页面预算：WeakCharsPage 仍在 Phase 4 收口预算 100 行内，
+- 页面预算：WeakCharsPage 仍在预算内（ADR-725 形状守卫后 133 行），
   且页面不定义根级具名函数、不直接调 generateWeakPractice /
   loadFullText（本体在组件内）。
 
@@ -207,7 +207,8 @@ def test_generator_failure_path_resets_and_reports():
 
 def test_page_stays_within_phase4_budget():
     count = len(_read(PAGE).splitlines())
-    assert count <= 100, f"WeakCharsPage {count} 行 > 预算 100 行"
+    # ADR-725 形状守卫使页面增至 133 行，预算调至当前行数。
+    assert count <= 133, f"WeakCharsPage {count} 行 > 预算 133 行"
 
 
 def test_generator_params_persist_and_restore():
@@ -223,6 +224,8 @@ def test_generator_params_persist_and_restore():
     assert "repetitionsPerChar = p.repetitionsPerChar;" in code
     assert "lineLength = p.lineLength;" in code
     assert "practiceSeed = p.seed;" in code
+    # seedDraft 是编辑缓冲：随机模式（seed=-1）不覆盖（ADR-725 回归守卫）
+    assert "if (p.seed >= 0)" in code
     assert "seedDraft = p.seed;" in code
     assert "weightedRepetitions = p.weightedRepetitions;" in code
     assert "_restoringParams = false;" in code
@@ -342,7 +345,8 @@ def test_generator_material_stale_marking():
     page_code = _code(_read(PAGE))
     assert "weakPracticeGenerator.markMaterialStale()" in page_code
     assert "weakCharsReloader.reload()" in page_code
-    assert len(_read(PAGE).splitlines()) <= 100
+    # ADR-725 形状守卫后预算 133 行（当前行数）。
+    assert len(_read(PAGE).splitlines()) <= 133
     root_functions = [
         line.strip()
         for line in page_code.splitlines()
@@ -388,7 +392,8 @@ def test_generator_material_copy():
     assert "materialCopied" not in page_code
     assert "copyMaterial" not in page_code
     assert "copyToClipboard" not in page_code
-    assert len(_read(PAGE).splitlines()) <= 100
+    # ADR-725 形状守卫后预算 133 行（当前行数）。
+    assert len(_read(PAGE).splitlines()) <= 133
 
 
 def test_generator_weighted_repetitions():
@@ -426,4 +431,5 @@ def test_generator_weighted_repetitions():
     page_code = _code(_read(PAGE))
     for token in ("weightedRepetitions", "pendingWeighted", "usedWeighted"):
         assert token not in page_code, "加权状态只属于生成器组件，不上浮到页面"
-    assert len(_read(PAGE).splitlines()) <= 100
+    # ADR-725 形状守卫后预算 133 行（当前行数）。
+    assert len(_read(PAGE).splitlines()) <= 133

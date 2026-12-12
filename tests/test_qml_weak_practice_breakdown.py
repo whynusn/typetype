@@ -12,7 +12,8 @@ practiceCounts / practiceErrorRates，明细拼串与排序本体整体落
 - 缺失键按 0 兜底（后端缺失该字错误率时不丢项、不崩）；
 - 无字时组件整体不可见，不占行高、不出空标题；
 - 空材料清零 counts / errorRates，不残留上一轮明细；
-- 页面零改动、仍在 100 行预算内，weakchars 组件经 qmldir 注册。
+- 页面零改动、仍在预算内（ADR-725 形状守卫后 133 行），weakchars
+  组件经 qmldir 注册。
 
 注意：这只是接口契约测试，不能替代冒烟 / 真机验收；QML 真实加载
 由 tests/ui_probe 冒烟覆盖。
@@ -100,4 +101,5 @@ def test_generator_stores_counts_and_rates_and_wires_breakdown():
         "breakdownText",
     ):
         assert token not in page_code, "明细状态只属于生成器组件，不上浮到页面"
-    assert len(_read(PAGE).splitlines()) <= 100
+    # ADR-725 形状守卫使页面增至 133 行，预算调至当前行数。
+    assert len(_read(PAGE).splitlines()) <= 133

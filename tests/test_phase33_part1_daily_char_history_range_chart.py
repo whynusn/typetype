@@ -181,18 +181,18 @@ class TestRangeChartComponent:
         assert "removeAllSeries()" in text
         assert "createSeries(ChartView.SeriesTypeLine" in text
         # 无记录天只触发 flush，不 append：门控必须在 append 之前。
-        assert "if (!item || !item.hasRecord)" in text
+        assert "if (!_isEntry(item) || item.hasRecord !== true)" in text
         refresh = text.split("function _refreshSeries()")[1]
-        assert refresh.index("if (!item || !item.hasRecord)") < refresh.index(
-            "avgSegment.push"
-        )
+        assert refresh.index(
+            "if (!_isEntry(item) || item.hasRecord !== true)"
+        ) < refresh.index("avgSegment.push")
         assert "pointsVisible = true" in text
         # 三线各建各的段：flush 时按字段取 minMs / avgMs / maxMs。
         assert 'flushSegment(minSegment, "minMs"' in text
         assert 'flushSegment(avgSegment, "avgMs"' in text
         assert 'flushSegment(maxSegment, "maxMs"' in text
         # 全占位时不画空轴：hasData 只看有记录天，不是 series 长度。
-        assert "if (series[i] && series[i].hasRecord)" in text
+        assert "if (_isRecordedPoint(series[i]))" in text
         assert "暂无有记录天，折线图无点可画（无记录天不画成 0）" in text
 
     def test_min_sentinel_in_source(self) -> None:
@@ -200,10 +200,10 @@ class TestRangeChartComponent:
         refresh = text.split("function _refreshSeries()")[1]
         # min 哨兵门控在最快线 append 之前：minMs > 0 才进最快段，
         # 否则只 flush 最快段，平均 / 最慢段不受影响。
-        assert "if (Number(item.minMs) > 0)" in refresh
-        assert refresh.index("if (Number(item.minMs) > 0)") < refresh.index(
-            "minSegment.push"
-        )
+        assert "if (Number.isFinite(minValue) && minValue > 0)" in refresh
+        assert refresh.index(
+            "if (Number.isFinite(minValue) && minValue > 0)"
+        ) < refresh.index("minSegment.push")
         # 哨兵语义写进组件注释，不把 0 当成 0ms。
         assert "minMs == 0" in text
         assert "尚无正确击键" in text
@@ -221,7 +221,7 @@ class TestRangeChartComponent:
         assert "Math.max(axisFloor, Math.ceil(maxValue * 1.15))" in text
         assert "Math.min(100" not in text
         assert 'property string axisLabelFormat: "%.1f"' in text
-        assert "Number(recorded[i].maxMs)" in text
+        assert "_lineValue(recorded[i], fields[k])" in text
 
     def test_error_and_metric_charts_untouched_semantics(self) -> None:
         # 错误率图仍是错误率单线：本轮不改它的字段与轴顶规则。

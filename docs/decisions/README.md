@@ -741,6 +741,7 @@
 | 722 | [presentation 层直达面形状收口——校验在清状态之前、pending 单点清洗、别名全断](./722-presentation-shape-closure.md) | 2026-12-12 | accepted |
 | 723 | [workers/models/utils/security 直达面形状收口——校验在登记/删除/spawn/派发之前、毒化不驻留](./723-workers-models-utils-security-shape-closure.md) | 2026-12-12 | accepted |
 | 724 | [ott_sdk 直达面形状收口——内联副本与 utils 同口径、信任/脚本安全门 fail-closed](./724-ott-sdk-shape-closure.md) | 2026-12-12 | accepted |
+| 725 | [QML 直达面形状收口——bool 真值、V4Sequence 双认、校验先于写状态](./725-qml-shape-closure.md) | 2026-12-12 | accepted |
 
 ---
 

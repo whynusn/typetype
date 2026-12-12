@@ -122,8 +122,34 @@ Item {
     signal materializedLaunchRequested(var params)
 
     // ---- 请求组装（原 TextLoadHubPage.buildLaunchRequest，逐字搬运）----
+    // ADR-725 数值/身份守卫：只认有限真数值并钳界，身份只认非空
+    // 真字符串整串；恢复参数（rp）与条目字段均可被毒化直达。
+    function _num(v, lo, hi, fallback) {
+        return typeof v === "number" && Number.isFinite(v)
+            ? Math.max(lo, Math.min(hi, v)) : fallback
+    }
+    function _int(v, lo, hi, fallback) {
+        return typeof v === "number" && Number.isFinite(v)
+            ? Math.max(lo, Math.min(hi, Math.trunc(v))) : fallback
+    }
+    function _identity(v) {
+        return typeof v === "string" && v.length > 0 && v.length <= 4096
+            ? v : ""
+    }
+    function _jsonOrEmpty(v) {
+        if (!v) return ""
+        try {
+            var out = JSON.stringify(v)
+            return typeof out === "string" && out.length <= 1000000
+                ? out : ""
+        } catch (e) {
+            return ""
+        }
+    }
+
     function buildLaunchRequest() {
-        var capability = SrcBehav.capabilities[root.currentSource]
+        var capability = SrcBehav.capabilityFor(root.currentSource)
+            ? SrcBehav.capabilities[root.currentSource] : null
         if (!capability) return null
 
         if (root.currentSource === "custom") {
@@ -141,7 +167,8 @@ Item {
             }
         }
 
-        if (!root.selectedItem) {
+        if (!root.selectedItem || typeof root.selectedItem !== "object"
+                || (Array.isArray(root.selectedItem) || Object.prototype.toString.call(root.selectedItem) === "[object V4Sequence]")) {
             root.launchError(qsTr("请选择一个项目"))
             return null
         }
@@ -178,15 +205,25 @@ Item {
 
         if (root.currentSource === "repos") {
             var entry = root.selectedItem
-            var authority = entry._authority || entry.authority || ""
-            var entryId = entry.entry_id || ""
-            var revisionId = entry.current_revision_id || entry.revision_id || "v1"
-            var totalChars = entry.char_count || entry.charCount || 0
-            var title = entry.title || entry.source_label || qsTr("联邦文本")
+            var authority = root._identity(entry._authority)
+                || root._identity(entry.authority)
+            var entryId = root._identity(entry.entry_id)
+            var revisionId = root._identity(entry.current_revision_id)
+                || root._identity(entry.revision_id)
+                || (entry.current_revision_id === undefined
+                    && entry.revision_id === undefined ? "v1" : "")
+            var totalChars = root._int(
+                typeof entry.char_count === "number"
+                    ? entry.char_count : entry.charCount,
+                0, 1000000000, 0)
+            var title = (typeof entry.title === "string" && entry.title)
+                || (typeof entry.source_label === "string"
+                    && entry.source_label) || qsTr("联邦文本")
             // 后端字段为 segment_size_hint（旧 source_segment_size /
             // segment_size 键从未存在）。
-            var sourceSegmentSize = entry.segment_size_hint || 1000
-            if (!authority || !entryId) {
+            var sourceSegmentSize = root._int(
+                entry.segment_size_hint || 1000, 1, 1000000, 1000)
+            if (!authority || !entryId || !revisionId) {
                 root.launchError(qsTr("条目缺少 authority 或 entry_id"))
                 return null
             }
@@ -199,7 +236,9 @@ Item {
                 title: title,
                 totalChars: totalChars,
                 sourceSegmentSize: sourceSegmentSize,
-                contentMode: entry.content_mode || "inline"
+                contentMode: entry.content_mode === "segmented"
+                    || entry.content_mode === "inline"
+                    ? entry.content_mode || "inline" : "inline"
             }
         }
 
@@ -208,25 +247,62 @@ Item {
 
     // ---- 切片参数判定（原 setupSliceCriteria 的判定部分，不调 bridge）----
     function _criteriaFor(rp) {
-        var s = rp || {}
+        // ADR-725：rp 毒化字段（condition_on="false" truthy 误启用、
+        // 阈值 NaN/字符串/负数/超界、on_fail_action 异形）整字段剔除
+        // 回退面板值，不驻留 save 落盘路；面板回退值同样钳界。
+        var s = {}
+        if (rp && typeof rp === "object" && !(Array.isArray(rp) || Object.prototype.toString.call(rp) === "[object V4Sequence]")) {
+            var boolKeys = ["condition_on", "auto_decrease_enabled",
+                            "full_shuffle"]
+            for (var bi = 0; bi < boolKeys.length; bi++)
+                if (typeof rp[boolKeys[bi]] === "boolean")
+                    s[boolKeys[bi]] = rp[boolKeys[bi]]
+            var numKeys = ["key_stroke_min", "speed_min", "accuracy_min",
+                           "pass_count_min", "key_stroke_decrease",
+                           "speed_decrease", "accuracy_decrease"]
+            for (var ni = 0; ni < numKeys.length; ni++)
+                if (typeof rp[numKeys[ni]] === "number"
+                        && Number.isFinite(rp[numKeys[ni]]))
+                    s[numKeys[ni]] = rp[numKeys[ni]]
+            if (rp.on_fail_action === "retype"
+                    || rp.on_fail_action === "shuffle"
+                    || rp.on_fail_action === "none")
+                s.on_fail_action = rp.on_fail_action
+            if (rp.advance_mode === "sequential"
+                    || rp.advance_mode === "random")
+                s.advance_mode = rp.advance_mode
+        }
         // ADR-696：0 是合法阈值，取值走 pickDefined 只对
         // 缺键回退面板值，不再用 || 把恢复的 0 吞回面板
         // 默认；save 路原样保存面板/恢复值 + 开关（关达标
         // 也不清零，下次打开面板还在），set 路才是会话
         // 生效值（关达标清零阈值、达标次数回 1、失败不重打）。
         var pick = SliceCriteria.pickDefined
-        var criteriaOn = pick(s.condition_on, root.conditionChecked)
+        var criteriaOn = pick(s.condition_on, root.conditionChecked === true)
         var values = {
             keyStrokeMin: pick(s.key_stroke_min, root.keyStrokeMin),
             speedMin: pick(s.speed_min, root.speedMin),
             accuracyMin: pick(s.accuracy_min, root.accuracyMin),
             passCountMin: pick(s.pass_count_min, root.passCountMin),
             onFailAction: pick(s.on_fail_action, root.onFailAction),
-            autoDecreaseEnabled: pick(s.auto_decrease_enabled, root.autoDecreaseEnabled),
+            autoDecreaseEnabled: pick(s.auto_decrease_enabled, root.autoDecreaseEnabled === true),
             keyStrokeDecrease: pick(s.key_stroke_decrease, root.keyStrokeDecrease),
             speedDecrease: pick(s.speed_decrease, root.speedDecrease),
             accuracyDecrease: pick(s.accuracy_decrease, root.accuracyDecrease)
         }
+        values.keyStrokeMin = root._num(values.keyStrokeMin, 0, 99.99, 6.0)
+        values.speedMin = root._int(values.speedMin, 0, 10000, 100)
+        values.accuracyMin = root._int(values.accuracyMin, 0, 100, 95)
+        values.passCountMin = root._int(values.passCountMin, 1, 9999, 1)
+        if (values.onFailAction !== "retype"
+                && values.onFailAction !== "shuffle"
+                && values.onFailAction !== "none")
+            values.onFailAction = "retype"
+        values.keyStrokeDecrease = root._num(
+            values.keyStrokeDecrease, 0, 99.99, 0.0)
+        values.speedDecrease = root._int(values.speedDecrease, 0, 999, 0)
+        values.accuracyDecrease = root._int(
+            values.accuracyDecrease, 0, 100, 0)
         var saveCriteria = {
             conditionOn: criteriaOn,
             keyStrokeMin: values.keyStrokeMin,
@@ -262,7 +338,8 @@ Item {
 
     // ---- 分发（原 startTypingFromRequest，逐字搬运）----
     function startTypingFromRequest(request, rp) {
-        if (!root.bridge || !request) return
+        if (!root.bridge || !request || typeof request !== "object"
+                || (Array.isArray(request) || Object.prototype.toString.call(request) === "[object V4Sequence]")) return
         if (!rp) root.clearPendingRestoreRequested()
 
         if (request.launchKind === "materialized_text") {
@@ -281,14 +358,42 @@ Item {
     // 并按恢复后的段大小重算总段数再钳制段号；普通载入仍用面板值。
     // fullSize 未知时回退面板总段数，避免 NaN 钳制。
     function startSegmentedSource(request, rp) {
-        var fullText = !root.sliceModeChecked
+        if (!request || typeof request !== "object"
+                || !root._identity(request.identifier)
+                || (request.source !== "local"
+                    && request.source !== "trainer")) {
+            root.launchError(qsTr("请选择一个项目"))
+            return
+        }
+        var fullText = root.sliceModeChecked !== true
+        if (!rp || typeof rp !== "object" || (Array.isArray(rp) || Object.prototype.toString.call(rp) === "[object V4Sequence]")) rp = null
         var s = rp || {}
+        if (typeof s.slice_size !== "number"
+                || !Number.isFinite(s.slice_size)
+                || s.slice_size < 1 || s.slice_size > 99999
+                || typeof s.current_slice !== "number"
+                || !Number.isFinite(s.current_slice)
+                || s.current_slice < 1 || s.current_slice > 1000000)
+            s = { slice_size: root._int(s.slice_size, 1, 99999, 0),
+                  current_slice: root._int(s.current_slice, 1, 1000000, 0) }
+        if (typeof root.sliceSize !== "number"
+                || !Number.isFinite(root.sliceSize)
+                || root.sliceSize < 1 || root.sliceSize > 99999)
+            root.sliceSize = 100
+        if (typeof root.startSlice !== "number"
+                || !Number.isFinite(root.startSlice)
+                || root.startSlice < 1 || root.startSlice > 1000000)
+            root.startSlice = 1
         var size = s.slice_size > 0 ? s.slice_size : root.sliceSize
         var index = s.current_slice > 0 ? s.current_slice : root.startSlice
-        var totalSlices = (size > 0 && request.fullSize > 0)
+        var fullSize = root._int(request.fullSize, 0, 1000000000, 0)
+        request = { source: request.source,
+                    identifier: request.identifier, fullSize: fullSize }
+        var totalSlices = request.fullSize > 0
             ? Math.max(1, Math.ceil(request.fullSize / size))
-            : root.totalSlices
+            : root._int(root.totalSlices, 1, 1000000, 1)
         index = Math.max(1, Math.min(index, totalSlices))
+        if (request.fullSize <= 0) request.fullSize = size
         if (fullText) { size = request.fullSize; index = 1 }
 
         _emitSliceCriteria(rp)
@@ -303,7 +408,30 @@ Item {
 
     // ---- 联邦条目启动（原 startFederatedEntry，逐字搬运）----
     function startFederatedEntry(request, rp) {
-        if (!root.bridge || !request) return
+        if (!root.bridge || !request || typeof request !== "object") return
+        // 校验在派发（达标参数/导航/busy）之前，身份毒化不假启动。
+        if (!root._identity(request.authority)
+                || !root._identity(request.entryId)
+                || !root._identity(request.revisionId)) {
+            root.launchError(qsTr("条目缺少 authority 或 entry_id"))
+            return
+        }
+        request = { authority: request.authority,
+                    entryId: request.entryId,
+                    revisionId: request.revisionId,
+                    contentMode: request.contentMode,
+                    title: request.title,
+                    totalChars: root._int(request.totalChars,
+                        0, 1000000000, 0),
+                    sourceSegmentSize: root._int(
+                        request.sourceSegmentSize, 1, 1000000, 1000) }
+        if (typeof root.sliceSize !== "number"
+                || !Number.isFinite(root.sliceSize)
+                || root.sliceSize < 1 || root.sliceSize > 99999)
+            root.sliceSize = 100
+        var totalChars = request.totalChars
+        var sourceSegmentSize = request.sourceSegmentSize
+        var restoredJson = root._jsonOrEmpty(rp)
         /* segmented：先进入打字页再加载分段（与 startSegmentedSource 一致），
            后端同步直发 textLoaded 后由 TypingPage applyLoadedText 落地 */
         if (request.contentMode === "segmented") {
@@ -315,8 +443,8 @@ Item {
                 entryId: request.entryId,
                 revisionId: request.revisionId,
                 segmentSize: root.sliceModeChecked ? root.sliceSize : request.totalChars,
-                totalChars: request.totalChars,
-                sourceSegmentSize: request.sourceSegmentSize,
+                totalChars: totalChars,
+                sourceSegmentSize: sourceSegmentSize,
                 title: request.title
             })
             return
@@ -326,11 +454,23 @@ Item {
            busy 由 onTextLoaded 清除。开启分片设置时经 sliceOpts 由后端
            本地切分（setupSliceMode），进度键 ott:{authority}:{entry_id}@{revision_id} */
         root.federatedLoadingRequested()
-        if (root.sliceModeChecked) _emitSliceCriteria(rp)
+        if (root.sliceModeChecked === true) _emitSliceCriteria(rp)
         root.navigateRequested()
-        var s = rp || {}
+        var s = rp && typeof rp === "object" ? rp : {}
+        if (typeof s.current_slice !== "number"
+                || !Number.isFinite(s.current_slice)
+                || s.current_slice < 1 || s.current_slice > 1000000)
+            s = { current_slice: root._int(s.current_slice, 1, 1000000, 0) }
+        if (typeof root.startSlice !== "number"
+                || !Number.isFinite(root.startSlice)
+                || root.startSlice < 1 || root.startSlice > 1000000)
+            root.startSlice = 1
         var sliceOpts = {}
-        if (root.sliceModeChecked) {
+        if (root.sliceModeChecked === true) {
+            if (typeof root.sliceSize !== "number"
+                    || !Number.isFinite(root.sliceSize)
+                    || root.sliceSize < 1 || root.sliceSize > 99999)
+                root.sliceSize = 100
             sliceOpts = {
                 slice_size: root.sliceSize,
                 start_slice: s.current_slice > 0 ? s.current_slice : root.startSlice,
@@ -348,13 +488,17 @@ Item {
 
     // ---- 物化文本启动（原 startMaterializedText，逐字搬运）----
     function startMaterializedText(request, rp) {
-        if (!root.bridge || !request) return
-        if (!request.text) return
+        if (!root.bridge || !request || typeof request !== "object") return
+        if (typeof request.text !== "string" || !request.text) return
+        var restoredJson = root._jsonOrEmpty(rp)
+        if (!restoredJson && rp && typeof rp === "object") rp = null
 
-        var s = rp || {}
-        var fullText = !root.sliceModeChecked
-        var sliceSize = s.slice_size > 0 ? s.slice_size : root.sliceSize
-        var startSlice = s.current_slice > 0 ? s.current_slice : root.startSlice
+        var s = rp && typeof rp === "object" ? rp : {}
+        var fullText = root.sliceModeChecked !== true
+        var sliceSize = root._int(s.slice_size, 1, 99999,
+                                  root._int(root.sliceSize, 1, 99999, 100))
+        var startSlice = root._int(s.current_slice, 1, 1000000,
+                                   root._int(root.startSlice, 1, 1000000, 1))
         if (fullText) { sliceSize = request.text.length; startSlice = 1 }
 
         // ADR-696：物化路径与其它启动路同口径，用 set 路
@@ -366,9 +510,9 @@ Item {
         root.navigateRequested()
         root.materializedLaunchRequested({
             text: request.text,
-            sourceKey: request.sourceKey,
-            title: request.title,
-            textId: request.textId || 0,
+            sourceKey: root._identity(request.sourceKey) || "custom",
+            title: typeof request.title === "string" ? request.title : "",
+            textId: root._int(request.textId, 0, 2147483647, 0),
             fullText: fullText,
             sliceSize: sliceSize,
             startSlice: startSlice,

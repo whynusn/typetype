@@ -90,10 +90,13 @@ def test_component_update_signal_handlers():
     code = _code(_read(COMPONENT))
     assert "function onUpdateCheckFinished(available, version, error)" in code
     assert "var wasManual = updateChecking" in code
-    assert "if (wasManual && !available)" in code
+    # ADR-725：available 只认真 bool 且 version 须为非空 string。
+    assert "var isAvailable = available === true" in code
+    assert "if (wasManual && !isAvailable)" in code
     assert "updateChecked = true" in code
     assert "function onUpdateDownloadProgress(percent)" in code
-    assert "updateProgress = percent" in code
+    # ADR-725：进度只认有限数值并钳到 0–100。
+    assert "updateProgress = Math.max(0, Math.min(100, Math.round(value)))" in code
     assert "function onUpdateStatusChanged(status)" in code
     assert 'status.indexOf("error:") === 0' in code
     # ADR-632：下载失败文案为空时兜底，旧直赋形态不在位

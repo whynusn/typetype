@@ -99,17 +99,26 @@ Frame {
     hoverable: false
     padding: 8
 
-    // 列表预览：inline 全文（rule/script/bridge）优先，instance 用 preview 摘要
+    function _isObject(value) {
+        return value !== null && typeof value === "object" && !(Array.isArray(value) || Object.prototype.toString.call(value) === "[object V4Sequence]")
+    }
+
+    // 列表预览：inline 全文（rule/script/bridge）优先，instance 用 preview 摘要；
+    // 只认字符串，对象不显示 [object Object]。
     function entryPreview(entry) {
-        return entry.content || entry.preview || ""
+        if (!root._isObject(entry)) return ""
+        if (typeof entry.content === "string" && entry.content !== "")
+            return entry.content
+        return typeof entry.preview === "string" ? entry.preview : ""
     }
 
     // 权利行（D4-part2，ADR-421）：摘要透传的 author / license 只读展示，
     // 如“李白 · 公有领域”；缺失任一字段即不显示该行。source（出处说明）
     // 较长，只在详情 JSON 里，不进列表行。
     function _rightsCaption(entry) {
-        var author = entry.author || ""
-        var license = entry.license || ""
+        if (!root._isObject(entry)) return ""
+        var author = typeof entry.author === "string" ? entry.author : ""
+        var license = typeof entry.license === "string" ? entry.license : ""
         if (!author && !license) return ""
         var label = license === "public-domain" ? qsTr("公有领域")
             : license === "original" ? qsTr("作者原创") : license
@@ -118,26 +127,53 @@ Frame {
     }
 
     function _charCount(entry) {
-        return entry.char_count || entry.charCount || 0
+        if (!root._isObject(entry)) return 0
+        // 字数只认有限正数；Inf/负数/字符串不遮蔽另一个合法字段。
+        if (typeof entry.char_count === "number" && isFinite(entry.char_count)
+                && entry.char_count > 0)
+            return entry.char_count
+        if (typeof entry.charCount === "number" && isFinite(entry.charCount)
+                && entry.charCount > 0)
+            return entry.charCount
+        return 0
     }
 
     // 选中判定：entry_id + authority 同时相等才视为同一条目
     function _isSelected(entry) {
-        if (!root.selectedEntry || !entry) return false
-        return (root.selectedEntry.entry_id || "") === (entry.entry_id || "")
-            && (root.selectedEntry.authority || "") === (entry.authority || "")
+        if (!root._isObject(root.selectedEntry) || !root._isObject(entry))
+            return false
+        // 空身份不互判选中（否则 Enter 会误载入无身份条目）。
+        if (typeof entry.entry_id !== "string" || entry.entry_id === "")
+            return false
+        if (typeof root.selectedEntry.entry_id !== "string"
+                || root.selectedEntry.entry_id === "")
+            return false
+        return root.selectedEntry.entry_id === entry.entry_id
+            && (typeof root.selectedEntry.authority === "string"
+                ? root.selectedEntry.authority : "")
+               === (typeof entry.authority === "string" ? entry.authority : "")
     }
 
     // 组刷新动画判定：并发集合优先；单值属性作为旧绑定回退
     function _isRefreshingKey(key) {
-        if (root.refreshingSources.length > 0)
+        if (typeof key !== "string" || key === "") return false
+        // 集合只认真数组：字符串不做子串匹配、{length} 不崩。
+        if ((Array.isArray(root.refreshingSources) || Object.prototype.toString.call(root.refreshingSources) === "[object V4Sequence]")
+                && root.refreshingSources.length > 0)
             return root.refreshingSources.indexOf(key) !== -1
-        return root.refreshingSource.length > 0 && root.refreshingSource === key
+        return typeof root.refreshingSource === "string"
+            && root.refreshingSource.length > 0 && root.refreshingSource === key
     }
 
     // 源健康状态（sourceStatuses 映射；不存在 = 尚未有手动刷新结果）
     function _statusOf(key) {
-        return (key in root.sourceStatuses) ? root.sourceStatuses[key] : null
+        if (typeof key !== "string" || !root._isObject(root.sourceStatuses))
+            return null
+        // 原型键（constructor/toString 等）不命中，只认自有属性。
+        if (!Object.prototype.hasOwnProperty.call(root.sourceStatuses, key))
+            return null
+        var status = root.sourceStatuses[key]
+        return root._isObject(status) ? status : null
     }
 
     // HCI H8（ADR-432）：源级刷新失败的悬停说明换成人话。后端信号原文
@@ -145,9 +181,10 @@ Frame {
     // 的是缓存快照”）保持不动，只在展示层转述；按子串匹配（worker 失败
     // 路径可能带 error_prefix 前缀）；未知文案原样透传。
     function _plainSourceStatusMessage(message) {
-        if ((message || "").indexOf("刷新失败（网络不可达或源不可用），当前显示的是缓存快照") !== -1)
+        if (typeof message !== "string") message = ""
+        if (message.indexOf("刷新失败（网络不可达或源不可用），当前显示的是缓存快照") !== -1)
             return qsTr("这次没刷到新内容，下面是上次缓存的旧内容")
-        if ((message || "") === "")
+        if (message === "")
             return qsTr("这次没刷到新内容，下面是上次缓存的旧内容")
         return message
     }
@@ -162,10 +199,14 @@ Frame {
     }
 
     function toggleGroup(key) {
+        if (typeof key !== "string" || key === "") return
         root._flushSearch()
         if (root.olModel) root.olModel.toggleGroup(key)
     }
-    function toggleHistory(key) { if (root.olModel) root.olModel.toggleHistory(key) }
+    function toggleHistory(key) {
+        if (typeof key !== "string" || key === "") return
+        if (root.olModel) root.olModel.toggleHistory(key)
+    }
 
     // HCI H9（ADR-433）：键盘操作当前行。焦点行状态只在 QML 层维护，
     // 不改 OpenLibraryListModel 的行结构；model.expanded 角色对全部
@@ -173,10 +214,11 @@ Frame {
     function _currentRowInfo() {
         var item = groupList.currentItem
         if (!item) return null
-        return { kind: item.rowKind || "", entry: item.rowEntry || null,
-                 groupKey: item.rowGroupKey || "",
-                 expanded: !!item.rowGroupExpanded,
-                 historyExpanded: !!item.rowHistoryExpanded }
+        return { kind: typeof item.rowKind === "string" ? item.rowKind : "",
+                 entry: root._isObject(item.rowEntry) ? item.rowEntry : null,
+                 groupKey: typeof item.rowGroupKey === "string" ? item.rowGroupKey : "",
+                 expanded: item.rowGroupExpanded === true,
+                 historyExpanded: item.rowHistoryExpanded === true }
     }
 
     // Enter：条目行——未选中先选中、已选中再按一次直接载入（双击的
@@ -186,7 +228,7 @@ Frame {
         var info = root._currentRowInfo()
         if (!info) return
         if (info.kind === "entry" && info.entry) {
-            if (loadDirect || root._isSelected(info.entry))
+            if (loadDirect === true || root._isSelected(info.entry))
                 root.entryActivated(info.entry)
             else
                 root.entryClicked(info.entry)
@@ -200,6 +242,7 @@ Frame {
     // 左/右方向键：只在当前态与目标不一致时切换（已收起时按左不做事，
     // 避免误触把组翻个面）。
     function _setCurrentGroupExpanded(want) {
+        if (typeof want !== "boolean") return
         var info = root._currentRowInfo()
         if (!info || !info.groupKey) return
         if (info.expanded !== want) root.toggleGroup(info.groupKey)
@@ -231,21 +274,32 @@ Frame {
     function rebuildSourceFilter() {
         var prev = (sourceFilterCombo.currentIndex > 0 && sourceFilterCombo.currentIndex < sourceFilterModel.count)
                    ? sourceFilterModel.get(sourceFilterCombo.currentIndex).label : ""
-        var labels = root.olModel ? root.olModel.sourceLabels : []
-        root._filterSyncing = true
-        sourceFilterModel.clear()
-        sourceFilterModel.append({ label: qsTr("全部来源") })
-        var idx = 0
-        for (var i = 0; i < labels.length; i++) {
-            sourceFilterModel.append({ label: labels[i] })
-            if (labels[i] === prev) idx = i + 1
+        if (typeof prev !== "string") prev = ""
+        // labels 只认字符串数组：字符串不逐字拆、null 不崩后卡死标志。
+        var rawLabels = root.olModel ? root.olModel.sourceLabels : []
+        var labels = []
+        if ((Array.isArray(rawLabels) || Object.prototype.toString.call(rawLabels) === "[object V4Sequence]")) {
+            for (var j = 0; j < rawLabels.length; j++)
+                if (typeof rawLabels[j] === "string") labels.push(rawLabels[j])
         }
-        sourceFilterCombo.currentIndex = idx
-        root._filterSyncing = false
+        root._filterSyncing = true
+        try {
+            sourceFilterModel.clear()
+            sourceFilterModel.append({ label: qsTr("全部来源") })
+            var idx = 0
+            for (var i = 0; i < labels.length; i++) {
+                sourceFilterModel.append({ label: labels[i] })
+                if (labels[i] === prev) idx = i + 1
+            }
+            sourceFilterCombo.currentIndex = idx
+        } finally {
+            root._filterSyncing = false
+        }
     }
 
     function _pushEntries() {
-        if (root.olModel) root.olModel.setEntries(root.entries)
+        if (root.olModel)
+            root.olModel.setEntries((Array.isArray(root.entries) || Object.prototype.toString.call(root.entries) === "[object V4Sequence]") ? root.entries : [])
     }
 
     onEntriesChanged: Qt.callLater(_pushEntries)
@@ -804,7 +858,8 @@ Frame {
                         Rectangle {
                             id: rowRoot
                             objectName: "repoEntryRow"
-                            readonly property var entry: model.entry
+                            readonly property var entry:
+                                root._isObject(model.entry) ? model.entry : ({})
                             readonly property string entryId: model.entryId
                             readonly property string groupKey: model.groupKey
                             readonly property bool rowSelected: root._isSelected(rowRoot.entry)
@@ -841,13 +896,15 @@ Frame {
                                         Layout.fillWidth: true
                                         Layout.minimumWidth: 0
                                         typography: Typography.Body
-                                        text: rowRoot.entry.title || rowRoot.entry.entry_id || ""
+                                        text: (typeof rowRoot.entry.title === "string" && rowRoot.entry.title)
+                                              || (typeof rowRoot.entry.entry_id === "string" ? rowRoot.entry.entry_id : "")
                                         color: Theme.currentTheme.colors.textColor
                                         wrapMode: Text.NoWrap
                                         elide: Text.ElideRight
                                         HoverHandler { id: entryTitleHover }
                                         ToolTip {
-                                            text: rowRoot.entry.title || rowRoot.entry.entry_id || ""
+                                            text: (typeof rowRoot.entry.title === "string" && rowRoot.entry.title)
+                                              || (typeof rowRoot.entry.entry_id === "string" ? rowRoot.entry.entry_id : "")
                                             visible: entryTitleHover.hovered
                                         }
                                     }
@@ -904,7 +961,7 @@ Frame {
 
                                         // 新鲜度（on_demand 随机 / stale 可刷新 / fresh 最新）
                                         Rectangle {
-                                            readonly property string fr: rowRoot.entry.freshness || ""
+                                            readonly property string fr: typeof rowRoot.entry.freshness === "string" ? rowRoot.entry.freshness : ""
                                             visible: fr !== ""
                                             Layout.preferredWidth: freshBadgeText.implicitWidth + 12
                                             Layout.preferredHeight: 18
@@ -944,7 +1001,7 @@ Frame {
                                             var suffix = ""
                                             if (rowRoot.entry.checked_without_change === true)
                                                 suffix = " · " + qsTr("刚检查，内容无变化")
-                                            else if (rowRoot.entry.last_fetched_relative)
+                                            else if (typeof rowRoot.entry.last_fetched_relative === "string" && rowRoot.entry.last_fetched_relative)
                                                 suffix = " · " + qsTr("内容 %1").arg(rowRoot.entry.last_fetched_relative)
                                             var count = root._charCount(rowRoot.entry)
                                             return count > 0 ? (count + " 字" + suffix) : suffix
@@ -1134,7 +1191,7 @@ Frame {
                 width: parent.width - 32
                 spacing: 10
                 visible: !root.loading && root.errorText.length === 0
-                         && root.entries.length === 0
+                         && (!(Array.isArray(root.entries) || Object.prototype.toString.call(root.entries) === "[object V4Sequence]") || root.entries.length === 0)
 
                 Text {
                     Layout.fillWidth: true
@@ -1182,7 +1239,7 @@ Frame {
                 width: parent.width - 24
                 spacing: 10
                 visible: !root.loading && root.errorText.length === 0
-                         && groupList.count === 0 && root.entries.length > 0
+                         && groupList.count === 0 && (Array.isArray(root.entries) || Object.prototype.toString.call(root.entries) === "[object V4Sequence]") && root.entries.length > 0
 
                 Text {
                     Layout.fillWidth: true

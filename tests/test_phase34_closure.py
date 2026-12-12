@@ -413,7 +413,7 @@ class TestQmlFiveChartWiring:
         loaded = text.split("function onCharStatsDailyCharHistoryLoaded")[1].split(
             "function onCharStatsDailyCharHistoryFailed"
         )[0]
-        assert "dailyCharHistorySeries = data.series || []" in loaded
+        assert "dailyCharHistorySeries = _cleanEntries(data.series, 366)" in loaded
         failed = text.split("function onCharStatsDailyCharHistoryFailed")[1].split(
             "function onCharStatsDailyCharHistoryExported"
         )[0]
@@ -433,9 +433,9 @@ class TestQmlFiveChartWiring:
         # 动态分段建线：先清旧线，再按段 createSeries。
         assert "removeAllSeries()" in text
         assert "createSeries(ChartView.SeriesTypeLine" in text
-        assert "if (!item || !item.hasRecord)" in text
+        assert "if (!_isRecordedPoint(item))" in text
         refresh = text.split("function _refreshSeries()")[1]
-        assert refresh.index("if (!item || !item.hasRecord)") < refresh.index(
+        assert refresh.index("if (!_isRecordedPoint(item))") < refresh.index(
             "segment.push"
         )
         assert "pointsVisible = true" in text
@@ -451,10 +451,10 @@ class TestQmlFiveChartWiring:
         assert "property real axisMax: Math.max(5, Math.ceil(maxValue * 1.15))" in text
         assert "Math.min(100" not in text
         assert 'labelFormat: "%d"' in text
-        assert "Number(recorded[i].errorCharCount)" in text
+        assert "_pointValue(recorded[i])" in text
         assert "错误字数（字）" in text
         # 全占位不画空轴，占位天不画成 0 的文案齐全。
-        assert "if (series[i] && series[i].hasRecord)" in text
+        assert "if (_isRecordedPoint(series[i]))" in text
         assert "暂无有记录天，折线图无点可画（无记录天不画成 0）" in text
 
     def test_other_charts_untouched_semantics(self) -> None:
@@ -471,7 +471,7 @@ class TestQmlFiveChartWiring:
         range_text = RANGE_CHART.read_text(encoding="utf-8")
         # 区间图仍是三线同轴、min 哨兵断最快线，本轮不改它。
         assert 'flushSegment(minSegment, "minMs"' in range_text
-        assert "if (Number(item.minMs) > 0)" in range_text
+        assert "if (Number.isFinite(minValue) && minValue > 0)" in range_text
 
     def test_bridge_and_adapter_wiring_and_card_text(self) -> None:
         bridge = BRIDGE.read_text(encoding="utf-8")

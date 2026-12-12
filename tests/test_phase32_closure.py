@@ -282,10 +282,12 @@ class TestQmlDeltaClosureWiring:
             "function onCharStatsDailyRangeComparisonFailed"
         )[0]
         assert (
-            "dailyRangeComparisonImprovedEntries = data.most_improved || []" in loaded
+            "dailyRangeComparisonImprovedEntries = _cleanEntries(data.most_improved, 500)"
+            in loaded
         )
         assert (
-            "dailyRangeComparisonWorsenedEntries = data.most_worsened || []" in loaded
+            "dailyRangeComparisonWorsenedEntries = _cleanEntries(data.most_worsened, 500)"
+            in loaded
         )
         failed = text.split("function onCharStatsDailyRangeComparisonFailed")[1].split(
             "function onCharStatsDailyRangeComparisonExported"
@@ -314,7 +316,8 @@ class TestQmlDeltaClosureWiring:
         assert "width: parent.width / 2 * Math.abs(deltaValue) / axisMax" in text
         assert "x: deltaValue < 0 ? parent.width / 2 - width : parent.width / 2" in text
         assert (
-            "property real axisMax: Math.max(5, Math.ceil(maxAbsDelta * 1.15))" in text
+            "property real axisMax: Math.min(115, Math.max(5, Math.ceil(maxAbsDelta * 1.15)))"
+            in text
         )
         assert "Math.min(100" not in text
         assert (
@@ -323,8 +326,8 @@ class TestQmlDeltaClosureWiring:
         )
         # 单行同时给出两端点与差值；空榜不画空轴、不显示占位文案，
         # 组件整体不占位（S16，ADR-448）；原空态句已移入组件根部注释。
-        assert "Number(modelData.baseErrorRate).toFixed(1)" in text
-        assert "Number(modelData.compareErrorRate).toFixed(1)" in text
+        assert "_boundedValue(modelData.baseErrorRate, 0, 100).toFixed(1)" in text
+        assert "_boundedValue(modelData.compareErrorRate, 0, 100).toFixed(1)" in text
         assert "visible: hasData" in text
         qmldir = QMLDIR.read_text(encoding="utf-8")
         assert (

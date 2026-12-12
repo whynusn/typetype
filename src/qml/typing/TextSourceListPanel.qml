@@ -58,6 +58,13 @@ Frame {
 
     // ---- 内部 ----
     function _matches(item, text) {
+        // ADR-725：条目/搜索词形状不对不匹配、不裸崩。
+        if (typeof item !== "object" || item === null
+                || Array.isArray(item)
+                || Object.prototype.toString.call(item)
+                    === "[object V4Sequence]"
+                || typeof text !== "string")
+            return false;
         // ADR-691：搜索折叠单点（NFKC + casefold + 多词 AND），
         // 全角输入/NFD 标题/词序调换都命中，与后端同口径。
         var haystack = (item.title || "") + " " + (item.subtitle || "")
@@ -65,6 +72,22 @@ Frame {
     }
 
     function rebuild() {
+        // ADR-725：整表校验后才 clear，失败保留旧列表
+        // （null 清后崩、'abc' 逐字拆、null 元素半成品都不发生）。
+        if (!Array.isArray(sourceItems)
+                && Object.prototype.toString.call(sourceItems)
+                    !== "[object V4Sequence]") return;
+        for (var v = 0; v < sourceItems.length; v++) {
+            var candidate = sourceItems[v];
+            if (typeof candidate !== "object" || candidate === null
+                    || Array.isArray(candidate)
+                    || Object.prototype.toString.call(candidate)
+                        === "[object V4Sequence]") return;
+            if (candidate.title !== undefined
+                    && typeof candidate.title !== "string") return;
+            if (candidate.subtitle !== undefined
+                    && typeof candidate.subtitle !== "string") return;
+        }
         listModel.clear()
         var filter = searchField.text.trim()
         for (var i = 0; i < sourceItems.length; i++) {

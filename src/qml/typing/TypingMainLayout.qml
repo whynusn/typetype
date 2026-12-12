@@ -97,6 +97,12 @@ Item {
     property bool resizingUpperPane: false
 
     function setUpperPaneHeight(height) {
+        // ADR-725：有限数才接受，NaN/Infinity 不驻留；
+        // 当前高度已被毒化时先自愈回最小高度。
+        if (typeof root.upperPaneHeight !== "number"
+                || !isFinite(root.upperPaneHeight))
+            upperPaneHeight = upperPaneMinHeight;
+        if (typeof height !== "number" || !isFinite(height)) return;
         upperPaneHeight = Math.max(upperPaneMinHeight,
             Math.min(upperPaneMaxHeight, height));
     }

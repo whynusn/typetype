@@ -26,7 +26,7 @@ RowLayout {
             Layout.preferredWidth: 56
             model: ["0", "0.1", "0.2", "0.3", "0.4", "0.5", "0.6", "0.7", "0.8", "0.9", "1"]
             currentIndex: 6
-            onCurrentIndexChanged: { sortWeights.error_rate = parseFloat(model[currentIndex]); weightChanged(); }
+            onCurrentIndexChanged: { if (sortWeights && typeof sortWeights === "object" && /^(0|0\.[0-9]|1)$/.test(model[currentIndex] || "")) { sortWeights.error_rate = parseFloat(model[currentIndex]); weightChanged(); } }
         }
     }
     // 出现频率 weight
@@ -38,7 +38,7 @@ RowLayout {
             Layout.preferredWidth: 56
             model: ["0", "0.1", "0.2", "0.3", "0.4", "0.5", "0.6", "0.7", "0.8", "0.9", "1"]
             currentIndex: 2
-            onCurrentIndexChanged: { sortWeights.total_count = parseFloat(model[currentIndex]); weightChanged(); }
+            onCurrentIndexChanged: { if (sortWeights && typeof sortWeights === "object" && /^(0|0\.[0-9]|1)$/.test(model[currentIndex] || "")) { sortWeights.total_count = parseFloat(model[currentIndex]); weightChanged(); } }
         }
     }
     // 错误次数 weight
@@ -50,7 +50,7 @@ RowLayout {
             Layout.preferredWidth: 56
             model: ["0", "0.1", "0.2", "0.3", "0.4", "0.5", "0.6", "0.7", "0.8", "0.9", "1"]
             currentIndex: 2
-            onCurrentIndexChanged: { sortWeights.error_count = parseFloat(model[currentIndex]); weightChanged(); }
+            onCurrentIndexChanged: { if (sortWeights && typeof sortWeights === "object" && /^(0|0\.[0-9]|1)$/.test(model[currentIndex] || "")) { sortWeights.error_count = parseFloat(model[currentIndex]); weightChanged(); } }
         }
     }
 }

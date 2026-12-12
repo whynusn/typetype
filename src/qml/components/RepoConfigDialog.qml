@@ -41,7 +41,12 @@ Dialog {
     // → https://github.com/<owner>/<repo>/releases（不知道 tag 时去看）。
     readonly property string _releasesUrl: {
         var parts = (root.repoUrl || "").split("/")
-        if (parts.length >= 5 && parts[2] === "raw.githubusercontent.com")
+        // owner/repo 段只认 GitHub 名字字符集：query/反斜杠/空段/点段
+        // 一律不拼 URL，防段注入把链接带去别处。
+        if (parts.length >= 5 && parts[2] === "raw.githubusercontent.com"
+                && /^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?$/.test(parts[3])
+                && /^[A-Za-z0-9._-]+$/.test(parts[4])
+                && parts[4] !== "." && parts[4] !== "..")
             return "https://github.com/" + parts[3] + "/" + parts[4] + "/releases"
         return ""
     }
@@ -50,7 +55,36 @@ Dialog {
     readonly property bool _pinnable:
         (root.repoUrl || "").indexOf("https://raw.githubusercontent.com/") === 0
     readonly property string _pinnedRef:
-        root._repo ? (root._repo.pinned_ref || "") : ""
+        root._repo && typeof root._repo.pinned_ref === "string"
+        ? root._repo.pinned_ref : ""
+
+    function _isObject(value) {
+        return value !== null && typeof value === "object" && !(Array.isArray(value) || Object.prototype.toString.call(value) === "[object V4Sequence]")
+    }
+
+    // 不支持源清单只认字符串数组；字符串/数字等毒化值不逐字拆、不 join 崩。
+    function _unsupportedText() {
+        if (!root._repo || !(Array.isArray(root._repo.unsupported_sources) || Object.prototype.toString.call(root._repo.unsupported_sources) === "[object V4Sequence]"))
+            return ""
+        var names = []
+        for (var i = 0; i < root._repo.unsupported_sources.length; i++) {
+            var name = root._repo.unsupported_sources[i]
+            if (typeof name === "string" && name !== "") names.push(name)
+        }
+        return names.join("、")
+    }
+
+    // 已下架清单只认对象数组；字符串按字符计数/逐字成行一律不认。
+    function _takenDownSources() {
+        if (!root._repo || !(Array.isArray(root._repo.taken_down_sources) || Object.prototype.toString.call(root._repo.taken_down_sources) === "[object V4Sequence]"))
+            return []
+        var rows = []
+        for (var i = 0; i < root._repo.taken_down_sources.length; i++) {
+            if (root._isObject(root._repo.taken_down_sources[i]))
+                rows.push(root._repo.taken_down_sources[i])
+        }
+        return rows
+    }
 
     title: qsTr("管理订阅源")
     modal: true
@@ -72,16 +106,21 @@ Dialog {
     // 钉扎输入框同理：摘要回写时把输入框同步为当前钉扎值，但用户正在输入
     // （activeFocus）时不覆盖，避免刷新打断编辑；失败文案随成功刷新清除。
     function _setRepo(repo) {
+        if (repo !== null && !root._isObject(repo)) repo = null
         root._syncingSwitch = true
-        root._repo = repo
-        root._syncingSwitch = false
+        try {
+            root._repo = repo
+        } finally {
+            root._syncingSwitch = false
+        }
         // HCI H10：信任回到 pending/verified/failed，说明拒绝已是过去
         // 的事（下次刷新重新评估又回到待确认），拒绝态的「信任」按钮
         // 随之收起；仍是 unverified 时保留本次会话的拒绝标志，按钮继续显示。
         if (repo && (repo.trust_state || "") !== "unverified")
             root._trustRejected = false
         if (pinRefInput && !pinRefInput.activeFocus)
-            pinRefInput.text = repo ? (repo.pinned_ref || "") : ""
+            pinRefInput.text = repo && typeof repo.pinned_ref === "string"
+                ? repo.pinned_ref : ""
         root._pinError = ""
         root._repoError = ""
         // ADR-442：钉扎提交的回包（成功）到此——摘要回写即提交完成，
@@ -108,7 +147,9 @@ Dialog {
     // 给人话提示；控制字符一类输不进来的检查仍留给后端。
     // 返回 "" = 格式通过；否则返回人话错误文案。
     function _pinFormatErrorFor(ref) {
-        ref = (ref || "").trim()
+        if (typeof ref !== "string")
+            return qsTr("tag 里不能含 .. ~ ^ : ? * [ \\ @{ # % 这些字符")
+        ref = ref.trim()
         if (ref === "")
             return ""
         if (ref.length > 128)
@@ -121,6 +162,9 @@ Dialog {
             return qsTr("tag 是一段名字，不能含 /；分支名里有 / 的，请直接用完整地址订阅")
         if (/\s/.test(ref))
             return qsTr("tag 里不能有空格")
+        // 与后端 is_valid_repo_ref 同口径：单独 "@" 与控制字符/代理字符不放行。
+        if (ref === "@" || /[\u0000-\u001f\u007f\ud800-\udfff]/.test(ref))
+            return qsTr("tag 里不能含 .. ~ ^ : ? * [ \\ @{ # % 这些字符")
         var bad = ["..", "~", "^", ":", "?", "*", "[", "\\", "@{", "#", "%"]
         for (var i = 0; i < bad.length; i++)
             if (ref.indexOf(bad[i]) !== -1)
@@ -142,6 +186,8 @@ Dialog {
             return
         }
         root._pinError = ""
+        // 无 bridge 时不置进行中标志——没有回包来清它，会永久卡死。
+        if (!appBridge) return
         // ADR-442：格式通过才置进行中——非法输入不调后端，标志不置
         // （H7 守卫顺序不变）；回包两路清标志：成功见 _setRepo，
         // 失败见 onReposLoadFailed。
@@ -152,6 +198,7 @@ Dialog {
     // 清除钉扎：回到跟随订阅 URL 自带的 ref。
     function _clearPin() {
         root._pinError = ""
+        if (!appBridge) return
         // ADR-442：与钉扎同一后端路径，进行中标志同款处理。
         root._pinApplying = true
         if (appBridge) appBridge.setRepoPinnedRef(root.repoUrl, "")
@@ -175,8 +222,10 @@ Dialog {
     Connections {
         target: appBridge
         function onReposChanged(repos) {
+            if (!(Array.isArray(repos) || Object.prototype.toString.call(repos) === "[object V4Sequence]")) return
             for (var i = 0; i < repos.length; i++) {
-                if ((repos[i].url || "") === root.repoUrl) {
+                if (root._isObject(repos[i]) && typeof repos[i].url === "string"
+                        && repos[i].url === root.repoUrl) {
                     root._setRepo(repos[i])
                     // HCI H2：信任引导落点——摘要到达且 pending 时，
                     // 把键盘焦点送到信任行的「信任」按钮。
@@ -196,6 +245,7 @@ Dialog {
         // 回包；关窗后的失败（如删除）写进错误行会在下次打开时被
         // _setRepo 清掉，「我的订阅」错误行同步承接。
         function onReposLoadFailed(message) {
+            if (typeof message !== "string") message = ""
             if (root._pinApplying) {
                 root._pinError = message
                 root._pinApplying = false
@@ -205,8 +255,11 @@ Dialog {
             root._trustRejected = false
             root._trustFocusReturn = false
             root._syncingSwitch = true
-            enableRepoSwitch.checked = root._repo ? root._repo.enabled === true : false
-            root._syncingSwitch = false
+            try {
+                enableRepoSwitch.checked = root._repo ? root._repo.enabled === true : false
+            } finally {
+                root._syncingSwitch = false
+            }
         }
     }
 
@@ -228,14 +281,14 @@ Dialog {
             Text {
                 Layout.fillWidth: true
                 Layout.minimumWidth: 0
-                text: root._repo && root._repo.name ? root._repo.name : (root.repoId || qsTr("未知订阅源"))
+                text: root._repo && typeof root._repo.name === "string" && root._repo.name ? root._repo.name : (root.repoId || qsTr("未知订阅源"))
                 typography: Typography.BodyStrong
                 color: Theme.currentTheme.colors.textColor
                 wrapMode: Text.NoWrap
                 elide: Text.ElideRight
                 HoverHandler { id: repoNameHover }
                 ToolTip {
-                    text: root._repo && root._repo.name ? root._repo.name : (root.repoId || qsTr("未知订阅源"))
+                    text: root._repo && typeof root._repo.name === "string" && root._repo.name ? root._repo.name : (root.repoId || qsTr("未知订阅源"))
                     visible: repoNameHover.hovered
                 }
             }
@@ -259,7 +312,7 @@ Dialog {
                 Layout.fillWidth: true
                 Layout.minimumWidth: 0
                 visible: text.length > 0
-                text: root._repo && root._repo.description ? root._repo.description : ""
+                text: root._repo && typeof root._repo.description === "string" ? root._repo.description : ""
                 typography: Typography.Caption
                 color: Theme.currentTheme.colors.textSecondaryColor
                 wrapMode: Text.Wrap
@@ -268,7 +321,8 @@ Dialog {
             Text {
                 Layout.fillWidth: true
                 visible: text.length > 0
-                text: root._repo && root._repo.maintainer && root._repo.maintainer.name
+                text: root._repo && root._isObject(root._repo.maintainer)
+                      && typeof root._repo.maintainer.name === "string" && root._repo.maintainer.name
                       ? qsTr("维护者：%1").arg(root._repo.maintainer.name) : ""
                 typography: Typography.Caption
                 color: Theme.currentTheme.colors.textSecondaryColor
@@ -280,7 +334,7 @@ Dialog {
                 Layout.fillWidth: true
                 Layout.minimumWidth: 0
                 visible: text.length > 0
-                text: root._repo && root._repo.license
+                text: root._repo && typeof root._repo.license === "string" && root._repo.license
                       ? qsTr("License：%1").arg(root._repo.license) : ""
                 typography: Typography.Caption
                 color: Theme.currentTheme.colors.textSecondaryColor
@@ -291,8 +345,8 @@ Dialog {
             Text {
                 Layout.fillWidth: true
                 visible: text.length > 0
-                text: root._repo && root._repo.unsupported_sources && root._repo.unsupported_sources.length > 0
-                      ? qsTr("不支持源：%1").arg(root._repo.unsupported_sources.join("、")) : ""
+                text: root._unsupportedText() !== ""
+                      ? qsTr("不支持源：%1").arg(root._unsupportedText()) : ""
                 typography: Typography.Caption
                 color: Theme.currentTheme.colors.systemCautionColor
                 wrapMode: Text.Wrap
@@ -301,7 +355,7 @@ Dialog {
             Text {
                 Layout.fillWidth: true
                 visible: text.length > 0
-                text: root._repo && root._repo.incompatible_reason
+                text: root._repo && typeof root._repo.incompatible_reason === "string" && root._repo.incompatible_reason
                       ? qsTr("不兼容：%1").arg(root._repo.incompatible_reason) : ""
                 typography: Typography.Caption
                 color: Theme.currentTheme.colors.systemCriticalColor
@@ -435,9 +489,7 @@ Dialog {
             objectName: "takenDownSection"
             // 测试锚点（与 SubscriptionsDialog 行的 takenDownCount 同款）：
             // 组件模式下 Dialog 未打开，有效可见性恒为假，场景改断言它。
-            readonly property int takenDownCount:
-                root._repo && root._repo.taken_down_sources
-                ? root._repo.taken_down_sources.length : 0
+            readonly property int takenDownCount: root._takenDownSources().length
             Layout.fillWidth: true
             Layout.preferredHeight: takenDownColumn.implicitHeight + 8
             radius: Utils.radiusCard
@@ -450,7 +502,8 @@ Dialog {
             border.color: _highlight ? _critical : "transparent"
             border.width: _highlight ? 1 : 0
             visible: root._repo && root._repo.taken_down_sources
-                     && root._repo.taken_down_sources.length > 0
+                     && (Array.isArray(root._repo.taken_down_sources) || Object.prototype.toString.call(root._repo.taken_down_sources) === "[object V4Sequence]")
+                     && takenDownCount > 0
 
             ColumnLayout {
                 id: takenDownColumn
@@ -465,14 +518,11 @@ Dialog {
                     Layout.fillWidth: true
                     typography: Typography.Body
                     color: Theme.currentTheme.colors.textColor
-                    text: qsTr("已下架的源（%1）").arg(
-                        root._repo && root._repo.taken_down_sources
-                        ? root._repo.taken_down_sources.length : 0)
+                    text: qsTr("已下架的源（%1）").arg(takenDownHighlight.takenDownCount)
                 }
 
                 Repeater {
-                    model: root._repo && root._repo.taken_down_sources
-                           ? root._repo.taken_down_sources : []
+                    model: root._takenDownSources()
                     RowLayout {
                         Layout.fillWidth: true
                         spacing: 8
@@ -480,7 +530,8 @@ Dialog {
                         Text {
                             Layout.fillWidth: true
                             Layout.minimumWidth: 0
-                            text: modelData.label || modelData.authority || ""
+                            text: (typeof modelData.label === "string" && modelData.label)
+                                  || (typeof modelData.authority === "string" ? modelData.authority : "")
                             typography: Typography.Body
                             color: Theme.currentTheme.colors.textColor
                             wrapMode: Text.NoWrap
@@ -700,7 +751,7 @@ Dialog {
 
         Text {
             text: qsTr("确定删除订阅源「%1」吗？该源的全部已缓存文本将一并清除，此操作不可撤销。")
-                .arg(root._repo && root._repo.name ? root._repo.name : root.repoUrl)
+                .arg(root._repo && typeof root._repo.name === "string" && root._repo.name ? root._repo.name : root.repoUrl)
             wrapMode: Text.Wrap
             width: 360
         }

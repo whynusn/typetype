@@ -83,6 +83,10 @@ Frame {
     property var metricGroupPositions: [0, 0, 0, 0, 0]
     // 当前组（0 总量 / 1 速率 / 2 平均 / 3 峰值 / 4 平均峰值）。
     property int metricGroupIndex: 0
+    onMetricGroupIndexChanged: {
+        if (metricGroupIndex < 0 || metricGroupIndex > 4)
+            metricGroupIndex = 0
+    }
     // 五组条的 id，顺序与分组模型同序，供 Flickable 与切组逻辑取当前条。
     readonly property var metricGroupSelectors: [
         trendMetricSelectorTotals,
@@ -190,7 +194,12 @@ Frame {
                 // 右侧出界贴右沿；两端钳制在 [0, contentWidth - width]。
                 // ADR-468：index 是当前组内的位置，项取自当前组条。
                 function ensureMetricVisible(index) {
-                    if (index < 0 || width <= 0 || contentWidth <= width)
+                    if (typeof index !== "number"
+                            || !Number.isFinite(index)
+                            || Math.trunc(index) !== index
+                            || index < 0 || !Number.isFinite(width)
+                            || !Number.isFinite(contentWidth)
+                            || width <= 0 || contentWidth <= width)
                         return
                     var sel = activeMetricSelector
                     if (!sel)
@@ -216,6 +225,12 @@ Frame {
                     // ADR-467 同款：选中项变化与 Tab 进入时把当前项滚回视口内。
                     onCurrentIndexChanged: {
                         if (metricGroupIndex !== 0)
+                            return
+                        if (typeof currentIndex !== "number"
+                                || Math.trunc(currentIndex) !== currentIndex
+                                || currentIndex < 0
+                                || currentIndex
+                                    >= metricGroupFlatIndices[0].length)
                             return
                         metricGroupPositions[0] = currentIndex
                         trendMetricSelector.currentIndex = metricGroupFlatIndices[0][currentIndex]
@@ -249,6 +264,12 @@ Frame {
                     onCurrentIndexChanged: {
                         if (metricGroupIndex !== 1)
                             return
+                        if (typeof currentIndex !== "number"
+                                || Math.trunc(currentIndex) !== currentIndex
+                                || currentIndex < 0
+                                || currentIndex
+                                    >= metricGroupFlatIndices[1].length)
+                            return
                         metricGroupPositions[1] = currentIndex
                         trendMetricSelector.currentIndex = metricGroupFlatIndices[1][currentIndex]
                         trendMetricFlickable.ensureMetricVisible(currentIndex)
@@ -273,6 +294,12 @@ Frame {
                     // ADR-467 同款：选中项变化与 Tab 进入时把当前项滚回视口内。
                     onCurrentIndexChanged: {
                         if (metricGroupIndex !== 2)
+                            return
+                        if (typeof currentIndex !== "number"
+                                || Math.trunc(currentIndex) !== currentIndex
+                                || currentIndex < 0
+                                || currentIndex
+                                    >= metricGroupFlatIndices[2].length)
                             return
                         metricGroupPositions[2] = currentIndex
                         trendMetricSelector.currentIndex = metricGroupFlatIndices[2][currentIndex]
@@ -311,6 +338,12 @@ Frame {
                     // ADR-467 同款：选中项变化与 Tab 进入时把当前项滚回视口内。
                     onCurrentIndexChanged: {
                         if (metricGroupIndex !== 3)
+                            return
+                        if (typeof currentIndex !== "number"
+                                || Math.trunc(currentIndex) !== currentIndex
+                                || currentIndex < 0
+                                || currentIndex
+                                    >= metricGroupFlatIndices[3].length)
                             return
                         metricGroupPositions[3] = currentIndex
                         trendMetricSelector.currentIndex = metricGroupFlatIndices[3][currentIndex]
@@ -351,6 +384,12 @@ Frame {
                     onCurrentIndexChanged: {
                         if (metricGroupIndex !== 4)
                             return
+                        if (typeof currentIndex !== "number"
+                                || Math.trunc(currentIndex) !== currentIndex
+                                || currentIndex < 0
+                                || currentIndex
+                                    >= metricGroupFlatIndices[4].length)
+                            return
                         metricGroupPositions[4] = currentIndex
                         trendMetricSelector.currentIndex = metricGroupFlatIndices[4][currentIndex]
                         trendMetricFlickable.ensureMetricVisible(currentIndex)
@@ -376,8 +415,13 @@ Frame {
                 SegmentedItem { text: qsTr("按月") }
 
                 onCurrentIndexChanged: {
+                    if (typeof currentIndex !== "number"
+                            || Math.trunc(currentIndex) !== currentIndex
+                            || currentIndex < 0 || currentIndex > 3) return
                     var range = ["hour", "day", "week", "month"][currentIndex]
-                    if (appBridge) appBridge.setTrendRange(range)
+                    if (appBridge
+                            && typeof appBridge.setTrendRange === "function")
+                        appBridge.setTrendRange(range)
                 }
             }
         }
@@ -430,8 +474,21 @@ Frame {
                 }
 
                 onCurrentIndexChanged: {
-                    metricGroupIndex = currentIndex
+                    // ADR-725：组下标/组内位置毒化不写状态不裸崩
+                    // （flatIndices[99][pos] 曾直达崩溃）。
+                    if (typeof currentIndex !== "number"
+                            || Math.trunc(currentIndex) !== currentIndex
+                            || currentIndex < 0
+                            || currentIndex >= metricGroupFlatIndices.length)
+                        return
+                    if (!(Array.isArray(metricGroupPositions) || Object.prototype.toString.call(metricGroupPositions) === "[object V4Sequence]"))
+                        metricGroupPositions = [0, 0, 0, 0, 0]
                     var pos = metricGroupPositions[currentIndex]
+                    if (typeof pos !== "number" || !Number.isFinite(pos)
+                            || Math.trunc(pos) !== pos || pos < 0
+                            || pos >= metricGroupFlatIndices[currentIndex].length)
+                        pos = 0
+                    metricGroupIndex = currentIndex
                     var sel = metricGroupSelectors[currentIndex]
                     if (sel)
                         sel.currentIndex = pos
@@ -449,7 +506,38 @@ Frame {
 
             property var trendData: typingHistoryDailyTrend
 
-            property var displayData: trendData || []
+            // ADR-725：趋势数据入口清洗——只认数组（字符串曾逐字
+            // 成桶、巨数组让 49 个最大值绑定全量重算），元素逐键
+            // 定型：数值只认有限真数值并钳 [0, 1e12]（Infinity 曾
+            // 穿过 !isNaN 把 axisMax 撑成无穷、字符串/true 经
+            // Number() 强转冒充指标），date/period 只认真字符串。
+            // 下游指标表达式逐字保留，消费的已是清洗后数据。
+            property var displayData: {
+                if (!(Array.isArray(trendData) || Object.prototype.toString.call(trendData) === "[object V4Sequence]")) return []
+                var out = []
+                var n = Math.min(trendData.length, 1000)
+                for (var i = 0; i < n; i++) {
+                    var item = trendData[i]
+                    var clean = {}
+                    if (item && typeof item === "object"
+                            && !(Array.isArray(item) || Object.prototype.toString.call(item) === "[object V4Sequence]")) {
+                        var keys = Object.keys(item)
+                        for (var k = 0; k < keys.length && k < 200; k++) {
+                            var key = keys[k]
+                            var v = item[key]
+                            if (typeof v === "number"
+                                    && Number.isFinite(v))
+                                clean[key] = Math.max(0,
+                                    Math.min(1000000000000, v))
+                            else if ((key === "date" || key === "period")
+                                    && typeof v === "string")
+                                clean[key] = v.slice(0, 64)
+                        }
+                    }
+                    out.push(clean)
+                }
+                return out
+            }
 
             // ADR-628：hasData 指“区间内有场次”，不是“列表非空”——
             // 网关四路趋势（hour/day/week/month）恒返回定长零填列表
@@ -1490,7 +1578,11 @@ Frame {
             }
 
             function formatAxisLabel(item, index) {
-                if (!item || !item.date) return String(index + 1)
+                if (typeof index !== "number" || !Number.isFinite(index)
+                        || Math.trunc(index) !== index || index < 0)
+                    index = 0
+                if (!item || typeof item.date !== "string" || !item.date)
+                    return String(index + 1)
                 if (labelStride > 1 && index % labelStride !== 0 && index !== displayData.length - 1)
                     return " "
                 var dateText = item.date

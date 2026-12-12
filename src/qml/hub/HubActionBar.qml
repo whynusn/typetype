@@ -108,7 +108,7 @@ ColumnLayout {
         interval: 1000
         repeat: true
         running: root.federatedContentLoading
-        onTriggered: root._federatedWaitSeconds += 1
+        onTriggered: if (root._federatedWaitSeconds < 86400) root._federatedWaitSeconds += 1
     }
     onFederatedContentLoadingChanged: {
         if (!root.federatedContentLoading) root._federatedWaitSeconds = 0

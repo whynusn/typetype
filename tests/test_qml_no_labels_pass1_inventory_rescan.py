@@ -114,8 +114,8 @@ def test_activation_trust_toast_has_two_actions():
 def test_launch_errors_go_through_launch_error_signal():
     code = _code(_read(LAUNCH))
     assert "signal launchError(string message)" in code
-    # 六处校验失败全走同一信号，不直接写页面属性。
-    assert code.count("root.launchError(") == 6
+    # 八处校验失败全走同一信号（ADR-725 新增分段/联邦启动两处形状守卫），不直接写页面属性。
+    assert code.count("root.launchError(") == 8
 
 
 def test_selection_status_and_error_signals():

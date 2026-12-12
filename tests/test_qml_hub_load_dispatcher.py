@@ -100,10 +100,19 @@ def test_component_slice_prefs_body():
     assert 'if (prefs.on_fail_action === "shuffle") onFailAction = "shuffle"' in code
     assert 'else if (prefs.on_fail_action === "retype") onFailAction = "retype"' in code
     assert "onFailAction: onFailAction" in code
-    assert "autoDecreaseEnabled: SliceCriteria.pickDefined(prefs.auto_decrease_enabled, false)" in code
-    assert "keyStrokeDecrease: SliceCriteria.pickDefined(prefs.key_stroke_decrease, 0.0)" in code
+    assert (
+        "autoDecreaseEnabled: SliceCriteria.pickDefined(prefs.auto_decrease_enabled, false)"
+        in code
+    )
+    assert (
+        "keyStrokeDecrease: SliceCriteria.pickDefined(prefs.key_stroke_decrease, 0.0)"
+        in code
+    )
     assert "speedDecrease: SliceCriteria.pickDefined(prefs.speed_decrease, 0)" in code
-    assert "accuracyDecrease: SliceCriteria.pickDefined(prefs.accuracy_decrease, 0)" in code
+    assert (
+        "accuracyDecrease: SliceCriteria.pickDefined(prefs.accuracy_decrease, 0)"
+        in code
+    )
 
 
 def test_component_readiness_and_timer_body():
@@ -116,6 +125,10 @@ def test_component_readiness_and_timer_body():
         'if (root.currentSource === "custom") return root.customTextLength > 0' in code
     )
     assert "return root.selectedItem !== null" in code
+    # ADR-725 回归：selectedItem 是桥接 dict（QVariantMap），
+    # 不得用 "[object Object]" 判定（会误杀全部合法选中项）。
+    assert '"object" === typeof root.selectedItem' in code
+    assert '=== "[object Object]"' not in code
     assert "function canContinue() {" in code
     assert "return root.hasProgress && canLoad()" in code
     assert "id: federatedLoadTimeoutTimer" in code
@@ -168,12 +181,14 @@ def test_page_only_instantiates_delegates_and_wires():
         "hubLoadDispatcher.canContinue()",
     ):
         assert delegation in page, f"missing delegation {delegation}"
-    assert (
-        "if (result.isRepos) root.federatedSourceStatuses = result.federatedStatuses"
-        in page
-    )
-    assert "if (result.statusMessage) statusMessage = result.statusMessage" in page
-    assert "if (!prefs) return" in page
+    # ADR-725：isRepos 只认 === true 且 federatedStatuses 为普通对象才写状态。
+    assert "if (result.isRepos === true" in page
+    assert "root._shape.isPlainObject(result.federatedStatuses)" in page
+    assert "root.federatedSourceStatuses = result.federatedStatuses" in page
+    assert 'if (typeof result.statusMessage === "string"' in page
+    assert "statusMessage = result.statusMessage" in page
+    assert "if (!root._shape.isPlainObject(prefs)" in page
+    assert "root._shape.validCriteria(prefs)) return" in page
     assert "hubRightPanel.keyStrokeMinValue = prefs.keyStrokeMin" in page
     assert "hubRightPanel.onFailActionValue = prefs.onFailAction" in page
     for fn in (

@@ -11,6 +11,49 @@ import "../components"
 ColumnLayout {
     spacing: 4
 
+    // ADR-725：直达面形状收口——只认有限 number / 严格数字串，
+    // bool/数组/对象/十六进制串不强转；入口非数组收口、截断上限。
+    function _finiteNumber(value) {
+        if (typeof value === "number")
+            return Number.isFinite(value) ? value : NaN
+        if (typeof value === "string" && /^-?\d+(\.\d+)?([eE][+-]?\d+)?$/.test(value)) {
+            var parsed = Number(value)
+            return Number.isFinite(parsed) ? parsed : NaN
+        }
+        return NaN
+    }
+    function _isEntry(value) {
+        return value !== null && typeof value === "object" && !(Array.isArray(value) || Object.prototype.toString.call(value) === "[object V4Sequence]")
+    }
+    function _cleanEntries(value, limit) {
+        var kept = []
+        if (!(Array.isArray(value) || Object.prototype.toString.call(value) === "[object V4Sequence]"))
+            return kept
+        var count = Math.min(value.length, limit)
+        for (var i = 0; i < count; i++) {
+            if (_isEntry(value[i]))
+                kept.push(value[i])
+        }
+        return kept
+    }
+    function _countValue(value) {
+        var v = _finiteNumber(value)
+        return (Number.isFinite(v) && v >= 0 && v <= 1000000000) ? Math.floor(v) : 0
+    }
+    function _textValue(value) {
+        return typeof value === "string" ? value : ""
+    }
+
+    function _scoreOptions() {
+        var options = appBridge ? _cleanEntries(appBridge.getScoreTextOptions(), 100) : []
+        var kept = []
+        for (var i = 0; i < options.length; i++) {
+            if (typeof options[i].key === "string" && typeof options[i].label === "string")
+                kept.push(options[i])
+        }
+        return kept
+    }
+
     SettingSectionHeader {
         text: qsTr("成绩文本")
     }
@@ -54,7 +97,7 @@ ColumnLayout {
             }
 
             Repeater {
-                model: appBridge ? appBridge.getScoreTextOptions() : []
+                model: _scoreOptions()
 
                 RowLayout {
                     Layout.fillWidth: true
@@ -71,9 +114,9 @@ ColumnLayout {
                         // Accessible.name（锁定开启的三项 disabled，Tab
                         // 跳过，不另加；此处只覆盖可聚焦的动态项）。
                         Accessible.name: modelData.label
-                        checked: appBridge ? appBridge.isScoreTextItemEnabled(modelData.key) : false
+                        checked: appBridge ? appBridge.isScoreTextItemEnabled(modelData.key) === true : false
                         onCheckedChanged: {
-                            if (appBridge && checked !== appBridge.isScoreTextItemEnabled(modelData.key))
+                            if (appBridge && checked !== (appBridge.isScoreTextItemEnabled(modelData.key) === true))
                                 appBridge.setScoreTextItemEnabled(modelData.key, checked)
                         }
                     }

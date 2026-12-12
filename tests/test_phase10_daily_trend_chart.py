@@ -138,7 +138,7 @@ class TestChartQmlContract:
         block = _display_block(qml)
         assert "Layout.preferredHeight: 212" in block
         loaded = _handler_body(qml, "onCharStatsDailyTrendLoaded")
-        assert "dailyTrendDays = data.days" in loaded
+        assert "dailyTrendDays = _cleanEntries(data.days, 366)" in loaded
         failed = _handler_body(qml, "onCharStatsDailyTrendFailed")
         assert "dailyTrendLoaded = false" in failed
         assert "dailyTrendDays = []" in failed

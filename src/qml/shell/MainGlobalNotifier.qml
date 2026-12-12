@@ -51,6 +51,9 @@ Item {
         enabled: appBridge !== null
 
         function onUpdateCheckFinished(available, version, error) {
+            available = available === true
+            if (typeof version !== "string" || version.length > 100)
+                version = ""
             if (available && version) {
                 appNotificationManager.show(
                     Severity.Info,

@@ -75,34 +75,98 @@ Dialog {
     // 订阅确认成功（页面接线发 4 秒成功 toast，见 ADR-425）。
     signal subscriptionAddedRequested(string url, string name)
 
+    // ADR-725：状态表键是外部 URL——只认非空真字符串整串，克隆走
+    // 无原型对象（url 为 "__proto__" 时普通对象赋值只改原型、状态
+    // 丢失；读侧 hasOwnProperty 防 "constructor"/"toString" 命中继承
+    // 成员冒充已订阅）。状态值白名单、错误文案只认真字符串。
+    function _validUrl(url) {
+        return typeof url === "string" && url.length > 0 && url.length <= 4096
+    }
+
+    function _cloneMap(map) {
+        var m = Object.create(null)
+        if (map && typeof map === "object" && !(Array.isArray(map) || Object.prototype.toString.call(map) === "[object V4Sequence]")) {
+            var keys = Object.keys(map)
+            for (var i = 0; i < keys.length && i < 10000; i++)
+                m[keys[i]] = map[keys[i]]
+        }
+        return m
+    }
+
     function _subState(url) {
-        return (url && root._subStates[url]) || ""
+        if (!root._validUrl(url)
+                || !Object.prototype.hasOwnProperty.call(root._subStates, url))
+            return ""
+        var v = root._subStates[url]
+        return v === "subscribing" || v === "subscribed" || v === "failed"
+            ? v : ""
     }
 
     function _subError(url) {
-        return (url && root._subErrors[url]) || ""
+        if (!root._validUrl(url)
+                || !Object.prototype.hasOwnProperty.call(root._subErrors, url))
+            return ""
+        var v = root._subErrors[url]
+        return typeof v === "string" ? v : ""
     }
 
     function _setSubState(url, state) {
-        if (!url) return
-        var m = JSON.parse(JSON.stringify(root._subStates))
+        if (!root._validUrl(url)) return
+        if (state !== "" && state !== "subscribing"
+                && state !== "subscribed" && state !== "failed") return
+        var m = root._cloneMap(root._subStates)
         if (state === "") delete m[url]
         else m[url] = state
         root._subStates = m
     }
 
     function _setSubError(url, message) {
-        if (!url) return
-        var m = JSON.parse(JSON.stringify(root._subErrors))
+        if (!root._validUrl(url) || typeof message !== "string") return
+        var m = root._cloneMap(root._subErrors)
         if (message === "") delete m[url]
-        else m[url] = message
+        else m[url] = message.slice(0, 2000)
         root._subErrors = m
     }
 
+    // 注册表条目清洗（ADR-725）：只留展示字段且逐字段定型——tags /
+    // endorsed_by 为字符串时 delegate 的 .join 裸崩，endorsements
+    // 为 Infinity/字符串时排序与展示毒化，null 元素让绑定整行崩。
+    function _cleanHub(h) {
+        if (!h || typeof h !== "object" || (Array.isArray(h) || Object.prototype.toString.call(h) === "[object V4Sequence]")) return null
+        function str(v) { return typeof v === "string" ? v.slice(0, 4096) : "" }
+        function strList(v) {
+            var out = []
+            if ((Array.isArray(v) || Object.prototype.toString.call(v) === "[object V4Sequence]")) {
+                for (var i = 0; i < v.length && out.length < 200; i++)
+                    if (typeof v[i] === "string" && v[i])
+                        out.push(v[i].slice(0, 200))
+            }
+            return out
+        }
+        function count(v) {
+            return typeof v === "number" && Number.isFinite(v)
+                ? Math.max(0, Math.min(1000000000, Math.trunc(v))) : 0
+        }
+        return {
+            name: str(h.name), repo_id: str(h.repo_id),
+            description: str(h.description), maintainer: str(h.maintainer),
+            manifest_url: str(h.manifest_url), status: str(h.status),
+            tags: strList(h.tags), endorsed_by: strList(h.endorsed_by),
+            endorsements: count(h.endorsements),
+            endorsements_invalid: count(h.endorsements_invalid)
+        }
+    }
+
     function _hubName(url) {
-        for (var i = 0; i < root._hubs.length; i++) {
-            if (root._hubs[i].manifest_url === url)
-                return root._hubs[i].name || root._hubs[i].repo_id || url
+        if (!root._validUrl(url)) return ""
+        if ((Array.isArray(root._hubs) || Object.prototype.toString.call(root._hubs) === "[object V4Sequence]")) {
+            var n = Math.min(root._hubs.length, 5000)
+            for (var i = 0; i < n; i++) {
+                var h = root._hubs[i]
+                if (h && typeof h === "object" && h.manifest_url === url)
+                    return (typeof h.name === "string" && h.name)
+                        || (typeof h.repo_id === "string" && h.repo_id) || url
+            }
         }
         return url
     }
@@ -119,12 +183,17 @@ Dialog {
     // reposChanged 同形）；打开时与每次订阅列表变化时刷新。getRepos
     // 是只读快照调用，不走网络。
     function _refreshSubscribed() {
-        var urls = ({})
-        if (root.bridge && root.bridge.getRepos) {
-            var repos = root.bridge.getRepos() || []
-            for (var i = 0; i < repos.length; i++) {
-                var u = repos[i] && repos[i].url
-                if (u) urls[u] = true
+        var urls = Object.create(null)
+        if (root.bridge && typeof root.bridge.getRepos === "function") {
+            var repos = null
+            try { repos = root.bridge.getRepos() } catch (e) { repos = null }
+            if ((Array.isArray(repos) || Object.prototype.toString.call(repos) === "[object V4Sequence]")) {
+                var n = Math.min(repos.length, 10000)
+                for (var i = 0; i < n; i++) {
+                    var u = repos[i] && typeof repos[i] === "object"
+                        ? repos[i].url : ""
+                    if (root._validUrl(u)) urls[u] = true
+                }
             }
         }
         root._subscribedUrls = urls
@@ -132,16 +201,28 @@ Dialog {
 
     // 已订阅 = 打开前就订过（_subscribedUrls）或本轮刚订成（_subState）。
     function _isSubscribed(url) {
-        return !!((url && root._subscribedUrls[url])
-                  || root._subState(url) === "subscribed")
+        return (root._validUrl(url)
+                && Object.prototype.hasOwnProperty.call(
+                    root._subscribedUrls, url)
+                && root._subscribedUrls[url] === true)
+            || root._subState(url) === "subscribed"
     }
 
     function _allTags() {
-        var seen = ({}), out = []
-        for (var i = 0; i < root._hubs.length; i++) {
-            var tags = root._hubs[i].tags || []
-            for (var j = 0; j < tags.length; j++) {
-                if (tags[j] && !seen[tags[j]]) { seen[tags[j]] = true; out.push(tags[j]) }
+        // seen 无原型：tag 为 "constructor"/"toString" 时普通对象
+        // 继承成员为真、标签会被误判已见而整条丢失（ADR-725）。
+        var seen = Object.create(null), out = []
+        if (!(Array.isArray(root._hubs) || Object.prototype.toString.call(root._hubs) === "[object V4Sequence]")) return out
+        var n = Math.min(root._hubs.length, 5000)
+        for (var i = 0; i < n; i++) {
+            var h = root._hubs[i]
+            var tags = h && typeof h === "object" && (Array.isArray(h.tags) || Object.prototype.toString.call(h.tags) === "[object V4Sequence]")
+                ? h.tags : []
+            for (var j = 0; j < tags.length && out.length < 1000; j++) {
+                var tag = tags[j]
+                if (typeof tag === "string" && tag && !seen[tag]) {
+                    seen[tag] = true; out.push(tag)
+                }
             }
         }
         out.sort(NaturalSort.compareNatural)
@@ -153,24 +234,35 @@ Dialog {
     // 的 tag（不存在则回「全部标签」）。
     function _rebuildTagModel() {
         root._filterSyncing = true
-        tagFilterModel.clear()
-        tagFilterModel.append({"label": qsTr("全部标签")})
-        var tags = root._allTags()
-        var sel = 0
-        for (var i = 0; i < tags.length; i++) {
-            tagFilterModel.append({"label": tags[i]})
-            if (tags[i] === root._tagFilter) sel = i + 1
+        try {
+            tagFilterModel.clear()
+            tagFilterModel.append({"label": qsTr("全部标签")})
+            var tags = root._allTags()
+            var sel = 0
+            for (var i = 0; i < tags.length; i++) {
+                tagFilterModel.append({"label": tags[i]})
+                if (tags[i] === root._tagFilter) sel = i + 1
+            }
+            tagFilterCombo.currentIndex = sel
+        } finally {
+            // 中途抛错也复位，否则 ComboBox 回调被永久抑制（ADR-725）。
+            root._filterSyncing = false
         }
-        tagFilterCombo.currentIndex = sel
-        root._filterSyncing = false
     }
 
     function _matchesSearch(hub) {
         // ADR-691：搜索折叠单点（NFKC + casefold + 多词 AND），
         // 全角输入/NFD 名称/词序调换都命中，与后端同口径。
-        var hay = [(hub.name || ""), (hub.repo_id || ""), (hub.description || ""),
-                   (hub.maintainer || ""), (hub.tags || []).join(" "),
-                   (hub.endorsed_by || []).join(" ")]
+        if (!hub || typeof hub !== "object") return false
+        function str(v) { return typeof v === "string" ? v : "" }
+        function strList(v) {
+            return (Array.isArray(v) || Object.prototype.toString.call(v) === "[object V4Sequence]")
+                ? v.filter(function (x) { return typeof x === "string" })
+                     .slice(0, 200).join(" ") : ""
+        }
+        var hay = [str(hub.name), str(hub.repo_id), str(hub.description),
+                   str(hub.maintainer), strList(hub.tags),
+                   strList(hub.endorsed_by)]
             .join(" ")
         return SearchText.matchesSearch(hay, root._searchText || "")
     }
@@ -179,14 +271,24 @@ Dialog {
     // localeCompare 的引擎差异，行为确定、可测）；背书并列时
     // 按名称，名称并列时按背书数。
     function _compareHubs(a, b) {
-        var an = a.name || a.repo_id || ""
-        var bn = b.name || b.repo_id || ""
+        function nameOf(h) {
+            return h && typeof h === "object"
+                ? ((typeof h.name === "string" && h.name)
+                   || (typeof h.repo_id === "string" && h.repo_id) || "")
+                : ""
+        }
+        function endorsementsOf(h) {
+            var v = h && typeof h === "object" ? h.endorsements : 0
+            return typeof v === "number" && Number.isFinite(v)
+                ? Math.max(0, Math.min(1000000000, v)) : 0
+        }
+        var an = nameOf(a), bn = nameOf(b)
         if (root._sortMode === "name") {
             var byName = NaturalSort.compareNatural(an, bn)
             if (byName !== 0) return byName
-            return (b.endorsements || 0) - (a.endorsements || 0)
+            return endorsementsOf(b) - endorsementsOf(a)
         }
-        var e = (b.endorsements || 0) - (a.endorsements || 0)
+        var e = endorsementsOf(b) - endorsementsOf(a)
         if (e !== 0) return e
         return NaturalSort.compareNatural(an, bn)
     }
@@ -196,9 +298,14 @@ Dialog {
     // 不改 _hubs 本身。
     function _computeVisibleHubs() {
         var out = []
-        for (var i = 0; i < root._hubs.length; i++) {
+        if (!(Array.isArray(root._hubs) || Object.prototype.toString.call(root._hubs) === "[object V4Sequence]")) return out
+        var n = Math.min(root._hubs.length, 5000)
+        for (var i = 0; i < n; i++) {
             var h = root._hubs[i]
-            if (root._tagFilter && (h.tags || []).indexOf(root._tagFilter) < 0) continue
+            if (!h || typeof h !== "object" || (Array.isArray(h) || Object.prototype.toString.call(h) === "[object V4Sequence]")) continue
+            if (root._tagFilter
+                    && (!(Array.isArray(h.tags) || Object.prototype.toString.call(h.tags) === "[object V4Sequence]")
+                        || h.tags.indexOf(root._tagFilter) < 0)) continue
             if (!root._matchesSearch(h)) continue
             out.push(h)
         }
@@ -220,10 +327,19 @@ Dialog {
     }
 
     function _subscribeHub(url) {
-        if (!root.bridge || !url) return
+        if (!root.bridge || typeof root.bridge.addRepo !== "function"
+                || !root._validUrl(url)) return
+        if (root._subState(url) === "subscribing"
+                || root._isSubscribed(url)) return
         root._setSubError(url, "")
         root._setSubState(url, "subscribing")
-        root.bridge.addRepo(url)
+        try {
+            root.bridge.addRepo(url)
+        } catch (e) {
+            // 派发抛错不卡在 subscribing：转失败行可重试（ADR-725）。
+            root._setSubError(url, qsTr("订阅失败"))
+            root._setSubState(url, "failed")
+        }
     }
 
     // ADR-439（R4 第三遍）：键盘订阅当前行——Enter/Space 等价于点该行
@@ -231,10 +347,13 @@ Dialog {
     // （_subscribeHub 会清掉旧错重发）。
     function _subscribeCurrentRow() {
         var idx = discoveryList.currentIndex
-        if (idx < 0 || idx >= root._visibleHubs.length) return
+        if (!(Array.isArray(root._visibleHubs) || Object.prototype.toString.call(root._visibleHubs) === "[object V4Sequence]")
+                || typeof idx !== "number" || !Number.isFinite(idx)
+                || Math.trunc(idx) !== idx
+                || idx < 0 || idx >= root._visibleHubs.length) return
         var hub = root._visibleHubs[idx]
-        var url = hub && hub.manifest_url
-        if (!url) return
+        var url = hub && typeof hub === "object" ? hub.manifest_url : ""
+        if (!root._validUrl(url)) return
         if (root._subState(url) === "subscribing" || root._isSubscribed(url)) return
         root._subscribeHub(url)
     }
@@ -288,6 +407,7 @@ Dialog {
     // 故按子串匹配原文、不按全等匹配；未知文案原样透传，不把未来的
     // 后端消息吞掉。
     function _plainRegistryError(message) {
+        if (typeof message !== "string") message = ""
         if ((message || "").indexOf("注册表索引加载失败（网络不可达、索引无效或签名不通过）") !== -1
                 || (message || "") === "")
             return qsTr("注册表打不开。先检查网络；网络没问题就点「刷新」再试一次；反复失败可能是注册表本身有问题，稍后再试")
@@ -302,9 +422,15 @@ Dialog {
         root._subErrors = ({})
         root._refreshSubscribed()
         root._rebuildTagModel()
-        if (root.bridge)
-            root.bridge.refreshRegistryIndex(false)
-        else
+        if (root.bridge
+                && typeof root.bridge.refreshRegistryIndex === "function") {
+            try {
+                root.bridge.refreshRegistryIndex(false)
+            } catch (e) {
+                root._loading = false
+                root._error = root._plainRegistryError("")
+            }
+        } else
             root._loading = false
     }
 
@@ -320,10 +446,26 @@ Dialog {
         target: root.bridge
         function onRegistryIndexLoaded(payload) {
             root._loading = false
+            // 畸形载荷不写状态、不清旧列表，按加载失败呈现（ADR-725）。
+            if (!payload || typeof payload !== "object"
+                    || (Array.isArray(payload) || Object.prototype.toString.call(payload) === "[object V4Sequence]")
+                    || !(Array.isArray(payload.hubs) || Object.prototype.toString.call(payload.hubs) === "[object V4Sequence]")) {
+                root._error = root._plainRegistryError("")
+                root._maybeRestoreFocus()
+                return
+            }
+            var hubs = []
+            var n = Math.min(payload.hubs.length, 5000)
+            for (var i = 0; i < n; i++) {
+                var cleaned = root._cleanHub(payload.hubs[i])
+                if (cleaned) hubs.push(cleaned)
+            }
             root._error = ""
-            root._registryName = (payload && payload.name) || ""
-            root._signatureStatus = (payload && payload.signature_status) || ""
-            root._hubs = (payload && payload.hubs) || []
+            root._registryName = typeof payload.name === "string"
+                ? payload.name.slice(0, 500) : ""
+            root._signatureStatus = typeof payload.signature_status === "string"
+                ? payload.signature_status : ""
+            root._hubs = hubs
             root._rebuildTagModel()
             // ADR-439（R4 第三遍）：加载结束，焦点若已滑走则回落到刷新按钮。
             root._maybeRestoreFocus()
@@ -336,11 +478,16 @@ Dialog {
         }
         function onReposChanged(repos) {
             root._refreshSubscribed()
-            for (var i = 0; i < (repos || []).length; i++)
-                root._markSubscribed(repos[i].url || "")
+            if (!(Array.isArray(repos) || Object.prototype.toString.call(repos) === "[object V4Sequence]")) return
+            var n = Math.min(repos.length, 10000)
+            for (var i = 0; i < n; i++)
+                if (repos[i] && typeof repos[i] === "object")
+                    root._markSubscribed(repos[i].url || "")
         }
         function onReposLoadFailed(message) {
-            var urls = Object.keys(root._subStates)
+            if (typeof message !== "string") message = ""
+            var urls = root._subStates && typeof root._subStates === "object"
+                ? Object.keys(root._subStates) : []
             for (var i = 0; i < urls.length; i++) {
                 if (root._subState(urls[i]) === "subscribing") {
                     root._setSubError(urls[i], message || qsTr("订阅失败"))
@@ -359,8 +506,11 @@ Dialog {
         // 注意：Bridge 转发的条目信号叫 registryFederatedEntriesLoaded
         //（adapter 的 entriesLoaded 只在后端侧），此处须用转发名。
         function onRegistryFederatedEntriesLoaded(entries) {
-            for (var i = 0; i < (entries || []).length; i++)
-                root._markSubscribed(entries[i]._repo_url || "")
+            if (!(Array.isArray(entries) || Object.prototype.toString.call(entries) === "[object V4Sequence]")) return
+            var n = Math.min(entries.length, 20000)
+            for (var i = 0; i < n; i++)
+                if (entries[i] && typeof entries[i] === "object")
+                    root._markSubscribed(entries[i]._repo_url || "")
         }
     }
 
@@ -399,10 +549,19 @@ Dialog {
                 onClicked: {
                     // ADR-439（R4 第三遍）：记下焦点回归目标，加载结束
                     // 时焦点若滑走则回落到本按钮。
+                    if (!root.bridge
+                            || typeof root.bridge.refreshRegistryIndex
+                                !== "function") return
                     root._focusReturnTarget = "refresh"
                     root._loading = true
                     root._error = ""
-                    root.bridge.refreshRegistryIndex(true)
+                    try {
+                        root.bridge.refreshRegistryIndex(true)
+                    } catch (e) {
+                        root._loading = false
+                        root._error = root._plainRegistryError("")
+                        root._maybeRestoreFocus()
+                    }
                 }
             }
         }

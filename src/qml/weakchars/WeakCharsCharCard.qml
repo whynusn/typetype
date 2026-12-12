@@ -18,6 +18,18 @@ Frame {
     property real errorRate: 0
     property string lastSeen: ""
 
+    // ADR-725：real 属性可被 NaN/Infinity/负数毒化（进度条与
+    // 错误率文案直显 NaN），变更时钳回合法区间。
+    onErrorRateChanged: {
+        if (!Number.isFinite(errorRate) || errorRate < 0 || errorRate > 100)
+            errorRate = Number.isFinite(errorRate)
+                ? Math.max(0, Math.min(100, errorRate)) : 0;
+    }
+    onTotalMsChanged: {
+        if (!Number.isFinite(totalMs) || totalMs < 0)
+            totalMs = Number.isFinite(totalMs) ? Math.max(0, totalMs) : 0;
+    }
+
     Layout.fillWidth: true
     radius: 8
     hoverable: false

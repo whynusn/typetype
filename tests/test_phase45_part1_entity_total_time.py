@@ -424,7 +424,7 @@ class TestAdapterExportAndQml:
         start = text.index("function _formatReportEntries")
         end = text.index("function _formatDailyRangeRankingEntries")
         block = text[start:end]
-        assert "总耗时 " + '" + (e.totalMs || 0) + "ms' in block
+        assert "总耗时 " + '" + _msDisplay(e.totalMs) + "ms' in block
         # 两卡三档文案顺序原样不动：错误率档在前、平均耗时档居中、
         # 次数档在后，且每档都追加总耗时。
         assert block.count("总耗时 ") == 6

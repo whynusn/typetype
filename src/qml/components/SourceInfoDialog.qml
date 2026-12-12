@@ -42,7 +42,7 @@ Dialog {
     // 适配器在完成/失败/超时三路都清状态，按钮不会卡死在禁用态）；
     // mock bridge 未定义该属性时守卫回落为 false。
     readonly property bool _refreshing:
-        appBridge && appBridge.refreshingFederatedSources
+        appBridge && (Array.isArray(appBridge.refreshingFederatedSources) || Object.prototype.toString.call(appBridge.refreshingFederatedSources) === "[object V4Sequence]")
         ? appBridge.refreshingFederatedSources.indexOf(root.authority) !== -1
         : false
 
@@ -63,19 +63,41 @@ Dialog {
 
     // tier 标签统一走 helpers/SourceBadges.js（单一事实源）
 
+    function _isObject(value) {
+        return value !== null && typeof value === "object" && !(Array.isArray(value) || Object.prototype.toString.call(value) === "[object V4Sequence]")
+    }
+
+    function _intervalMode(seconds) {
+        if (typeof seconds !== "number" || !isFinite(seconds) || seconds <= 0)
+            return ""
+        if (seconds <= 3600) return "hourly"
+        if (seconds <= 86400) return "daily"
+        return "weekly"
+    }
+
     function _policyMode(status) {
-        var policy = (status && status.refresh_policy) || {}
+        var policy = (root._isObject(status) && root._isObject(status.refresh_policy))
+            ? status.refresh_policy : {}
         if (policy.mode === "interval") {
-            if (policy.interval_seconds <= 3600) return "hourly"
-            if (policy.interval_seconds <= 86400) return "daily"
-            return "weekly"
+            var mode = root._intervalMode(policy.interval_seconds)
+            return mode !== "" ? mode : "default"
         }
         if (policy.mode === "on_demand") return "manual"
         if (policy.mode === "static") return "static"
         return "default"
     }
 
+    // 时间戳只认有限正数；毒化值（字符串/NaN/Inf/负数）不格式化，
+    // 避免显示 Invalid Date。
+    function _formatTimestamp(value) {
+        if (typeof value !== "number" || !isFinite(value) || value <= 0)
+            return ""
+        var date = new Date(value * 1000)
+        return isNaN(date.getTime()) ? "" : date.toLocaleString(Qt.locale())
+    }
+
     function _applyOverride(index) {
+        if (!Number.isInteger(index) || index < 0 || index > 4) return
         if (root._syncingOverride || !appBridge || !root.authority) return
         if (index === 0) {
             appBridge.clearSourceRefreshOverride(root.authority)
@@ -94,60 +116,85 @@ Dialog {
         root._repo = null
         root._overrides = {}
         root._syncingOverride = true
-        if (appBridge) {
-            var statuses = appBridge.getFederatedSourceStatuses() || {}
-            root._status = statuses[root.authority] || null
-            root._overrides = appBridge.getSourceRefreshOverrides() || {}
-            var repos = appBridge.getRepos() || []
-            for (var i = 0; i < repos.length; i++) {
-                if ((repos[i].url || "") === root.repoUrl) { root._repo = repos[i]; break }
+        try {
+            if (appBridge) {
+                var statuses = appBridge.getFederatedSourceStatuses()
+                if (!root._isObject(statuses)) statuses = {}
+                root._status = Object.prototype.hasOwnProperty.call(statuses, root.authority)
+                    && root._isObject(statuses[root.authority])
+                    ? statuses[root.authority] : null
+                var overrides = appBridge.getSourceRefreshOverrides()
+                root._overrides = root._isObject(overrides) ? overrides : {}
+                var repos = appBridge.getRepos()
+                if ((Array.isArray(repos) || Object.prototype.toString.call(repos) === "[object V4Sequence]")) {
+                    for (var i = 0; i < repos.length; i++) {
+                        if (root._isObject(repos[i]) && typeof repos[i].url === "string"
+                                && repos[i].url === root.repoUrl) { root._repo = repos[i]; break }
+                    }
+                }
+                appBridge.refreshRepos()
             }
-            appBridge.refreshRepos()
+        } finally {
+            root._syncOverrideCombo()
         }
-        root._syncOverrideCombo()
     }
 
     // ADR-637：下拉按实际覆盖/来源策略定位（打开与写失败回滚共用；
     // _syncingOverride 锁防回滚触发 _applyOverride 重写）。
     function _syncOverrideCombo() {
         root._syncingOverride = true
-        var override = root._overrides[root.authority]
-        if (override) {
-            if (override.mode === "on_demand") refreshModeCombo.currentIndex = 1
-            else if (override.interval_seconds <= 3600) refreshModeCombo.currentIndex = 2
-            else if (override.interval_seconds <= 86400) refreshModeCombo.currentIndex = 3
-            else refreshModeCombo.currentIndex = 4
-        } else {
-            var mode = root._policyMode(root._status)
-            refreshModeCombo.currentIndex =
-                mode === "manual" ? 1 :
-                mode === "hourly" ? 2 :
-                mode === "daily" ? 3 :
-                mode === "weekly" ? 4 : 0
+        try {
+            var overrides = root._isObject(root._overrides) ? root._overrides : {}
+            var override = Object.prototype.hasOwnProperty.call(overrides, root.authority)
+                ? overrides[root.authority] : null
+            var index = -1
+            if (root._isObject(override)) {
+                if (override.mode === "on_demand" || override.mode === "static") index = 1
+                else if (override.mode === "interval") {
+                    var intervalMode = root._intervalMode(override.interval_seconds)
+                    index = intervalMode === "hourly" ? 2 :
+                            intervalMode === "daily" ? 3 :
+                            intervalMode === "weekly" ? 4 : -1
+                }
+            }
+            if (index < 0) {
+                var mode = root._policyMode(root._status)
+                index = mode === "manual" ? 1 :
+                        mode === "hourly" ? 2 :
+                        mode === "daily" ? 3 :
+                        mode === "weekly" ? 4 : 0
+            }
+            refreshModeCombo.currentIndex = index
+        } finally {
+            root._syncingOverride = false
         }
-        root._syncingOverride = false
     }
 
     Connections {
         target: appBridge
         function onReposChanged(repos) {
+            if (!(Array.isArray(repos) || Object.prototype.toString.call(repos) === "[object V4Sequence]")) return
             for (var i = 0; i < repos.length; i++) {
-                if ((repos[i].url || "") === root.repoUrl) { root._repo = repos[i]; break }
+                if (root._isObject(repos[i]) && typeof repos[i].url === "string"
+                        && repos[i].url === root.repoUrl) { root._repo = repos[i]; break }
             }
         }
         // 「立即刷新这个源」完成后健康状态经此信号回流，弹窗实时更新
         // （Bridge 信号名为 federatedSourceStatusChanged）
         function onFederatedSourceStatusChanged(authority, status) {
-            if (authority === root.authority) root._status = status
+            if (authority === root.authority)
+                root._status = root._isObject(status) ? status : null
         }
         // ADR-637：覆盖写失败——错误行 + 下拉回滚（只承接本弹窗打开时
         // 自己发起的写；关窗后失败不写进已关弹窗）。
         function onSourceRefreshOverrideChangeFailed(message) {
             if (!root.opened) return
-            root._overrideErrorText = message && message.length > 0
+            root._overrideErrorText = typeof message === "string" && message.length > 0
                 ? message : qsTr("刷新频率设置失败")
-            if (appBridge)
-                root._overrides = appBridge.getSourceRefreshOverrides() || {}
+            if (appBridge) {
+                var overrides = appBridge.getSourceRefreshOverrides()
+                root._overrides = root._isObject(overrides) ? overrides : {}
+            }
             root._syncOverrideCombo()
         }
     }
@@ -291,8 +338,8 @@ Dialog {
                     Text {
                         typography: Typography.Caption
                         color: Theme.currentTheme.colors.textColor
-                        text: root._status && root._status.last_checked_at
-                              ? new Date(root._status.last_checked_at * 1000).toLocaleString(Qt.locale())
+                        text: root._formatTimestamp(root._status ? root._status.last_checked_at : null) !== ""
+                              ? root._formatTimestamp(root._status.last_checked_at)
                               : qsTr("尚未检查")
                     }
 
@@ -300,8 +347,8 @@ Dialog {
                     Text {
                         typography: Typography.Caption
                         color: Theme.currentTheme.colors.textColor
-                        text: root._status && root._status.last_success_at
-                              ? new Date(root._status.last_success_at * 1000).toLocaleString(Qt.locale())
+                        text: root._formatTimestamp(root._status ? root._status.last_success_at : null) !== ""
+                              ? root._formatTimestamp(root._status.last_success_at)
                               : qsTr("无记录")
                     }
 
@@ -313,8 +360,8 @@ Dialog {
                               : Theme.currentTheme.colors.textColor
                         wrapMode: Text.Wrap
                         Layout.fillWidth: true
-                        text: root._status && root._status.last_error
-                              ? (root._status.last_error + (root._status.last_error_at ? " · " + new Date(root._status.last_error_at * 1000).toLocaleString(Qt.locale()) : ""))
+                        text: root._status && typeof root._status.last_error === "string" && root._status.last_error
+                              ? (root._status.last_error + (root._formatTimestamp(root._status.last_error_at) !== "" ? " · " + root._formatTimestamp(root._status.last_error_at) : ""))
                               : qsTr("无")
                     }
                 }
@@ -383,12 +430,12 @@ Dialog {
                         Layout.fillWidth: true
                         typography: Typography.Body
                         color: Theme.currentTheme.colors.textColor
-                        text: root._repo && root._repo.name ? root._repo.name : root.repoUrl
+                        text: root._repo && typeof root._repo.name === "string" && root._repo.name ? root._repo.name : root.repoUrl
                         wrapMode: Text.NoWrap
                         elide: Text.ElideRight
                         HoverHandler { id: repoNameHover }
                         ToolTip {
-                            text: root._repo && root._repo.name ? root._repo.name : root.repoUrl
+                            text: root._repo && typeof root._repo.name === "string" && root._repo.name ? root._repo.name : root.repoUrl
                             visible: repoNameHover.hovered
                         }
                     }
@@ -397,7 +444,7 @@ Dialog {
                         Layout.fillWidth: true
                         Layout.minimumWidth: 0
                         visible: text.length > 0
-                        text: root._repo && root._repo.description ? root._repo.description : ""
+                        text: root._repo && typeof root._repo.description === "string" ? root._repo.description : ""
                         typography: Typography.Caption
                         color: Theme.currentTheme.colors.textSecondaryColor
                         wrapMode: Text.Wrap
@@ -406,7 +453,7 @@ Dialog {
                     Text {
                         Layout.fillWidth: true
                         visible: text.length > 0
-                        text: root._repo && root._repo.license
+                        text: root._repo && typeof root._repo.license === "string" && root._repo.license
                               ? qsTr("License：%1").arg(root._repo.license) : ""
                         typography: Typography.Caption
                         color: Theme.currentTheme.colors.textSecondaryColor
@@ -417,7 +464,7 @@ Dialog {
                     Text {
                         Layout.fillWidth: true
                         visible: text.length > 0
-                        text: root._repo && root._repo.incompatible_reason
+                        text: root._repo && typeof root._repo.incompatible_reason === "string" && root._repo.incompatible_reason
                               ? qsTr("不兼容：%1").arg(root._repo.incompatible_reason) : ""
                         typography: Typography.Caption
                         color: Theme.currentTheme.colors.systemCriticalColor

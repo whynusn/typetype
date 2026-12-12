@@ -18,7 +18,7 @@
  */
 
 function foldForSearch(text) {
-    return (text || "")
+    return (typeof text === "string" ? text : "")
         .normalize("NFKC")
         .toLowerCase()
         .replace(/ß/g, "ss")
@@ -30,7 +30,7 @@ function foldForSearch(text) {
 function searchTokens(query) {
     var parts = foldForSearch(query).split(/\s+/);
     var tokens = [];
-    for (var i = 0; i < parts.length; i++) {
+    for (var i = 0; i < parts.length && tokens.length < 64; i++) {
         if (parts[i])
             tokens.push(parts[i]);
     }

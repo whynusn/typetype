@@ -166,19 +166,19 @@ class TestTotalTimeChartComponent:
         assert "removeAllSeries()" in text
         assert "createSeries(ChartView.SeriesTypeLine" in text
         # 无记录天只触发 flush，不 append：门控必须在 append 之前。
-        assert "if (!item || !item.hasRecord)" in text
+        assert "if (!_isRecordedPoint(item))" in text
         refresh = text.split("function _refreshSeries()")[1]
-        assert refresh.index("if (!item || !item.hasRecord)") < refresh.index(
+        assert refresh.index("if (!_isRecordedPoint(item))") < refresh.index(
             "segment.push"
         )
         assert "pointsVisible = true" in text
         # 全占位时不画空轴：hasData 只看有记录天，不是 series 长度。
-        assert "if (series[i] && series[i].hasRecord)" in text
+        assert "if (_isRecordedPoint(series[i]))" in text
         assert "暂无有记录天，折线图无点可画（无记录天不画成 0）" in text
         # 只读 totalMs：其余数值口径不得出现在这里（反推所用的
         # 平均值与击键数尤其不得出现，否则就是反推而非原值）。
         assert "totalMs" in text
-        assert "Number(item.totalMs)" in text
+        assert "_boundedValue(item.totalMs, 0, 1000000000000)" in text
         assert "charCount" not in text
         assert "errorCharCount" not in text
         assert "errorRate" not in text

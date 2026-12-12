@@ -320,7 +320,7 @@ class TestQmlThreeChartLoopWiring:
         loaded = text.split("function onCharStatsDailyCharHistoryLoaded")[1].split(
             "function onCharStatsDailyCharHistoryFailed"
         )[0]
-        assert "dailyCharHistorySeries = data.series || []" in loaded
+        assert "dailyCharHistorySeries = _cleanEntries(data.series, 366)" in loaded
         failed = text.split("function onCharStatsDailyCharHistoryFailed")[1].split(
             "function onCharStatsDailyCharHistoryExported"
         )[0]
@@ -340,9 +340,9 @@ class TestQmlThreeChartLoopWiring:
         # 动态分段建线：先清旧线，再按段 createSeries。
         assert "removeAllSeries()" in text
         assert "createSeries(ChartView.SeriesTypeLine" in text
-        assert "if (!item || !item.hasRecord)" in text
+        assert "if (!_isRecordedPoint(item))" in text
         refresh = text.split("function _refreshSeries()")[1]
-        assert "hasRecord" in refresh
+        assert "_isRecordedPoint(item)" in refresh
         assert "flushSegment()" in refresh
         # 孤立单日只画点：pointsVisible 必须开。
         assert "pointsVisible = true" in text

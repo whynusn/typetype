@@ -46,16 +46,62 @@ GridLayout {
     // 总耗时分档显示：<60 秒按秒、<3600 秒按分钟、其余按小时，
     // 数值 1 位小数；单位与数值分离，沿用既有 {value, unit} 模型。
     function _totalTimeValue(seconds) {
+        if (typeof seconds !== "number" || !Number.isFinite(seconds)
+                || seconds < 0) seconds = 0;
+        if (seconds > 315360000000) seconds = 315360000000;
         var s = seconds || 0;
         if (s < 60) return s.toFixed(1);
         if (s < 3600) return (s / 60).toFixed(1);
         return (s / 3600).toFixed(1);
     }
     function _totalTimeUnit(seconds) {
+        if (typeof seconds !== "number" || !Number.isFinite(seconds)
+                || seconds < 0) seconds = 0;
         var s = seconds || 0;
         if (s < 60) return qsTr("秒");
         if (s < 3600) return qsTr("分钟");
         return qsTr("小时");
+    }
+
+    // ADR-725：real/int 卡片值被 NaN/Infinity/负数毒化时钳回
+    // 合法区间，toFixed 不直显 NaN/Infinity。
+    onTypingHistoryAverageSpeedChanged: {
+        if (!Number.isFinite(typingHistoryAverageSpeed)
+                || typingHistoryAverageSpeed < 0)
+            typingHistoryAverageSpeed = 0;
+    }
+    onTypingHistoryMaxSpeedChanged: {
+        if (!Number.isFinite(typingHistoryMaxSpeed)
+                || typingHistoryMaxSpeed < 0)
+            typingHistoryMaxSpeed = 0;
+    }
+    onTypingHistoryAverageKeyAccuracyChanged: {
+        if (!Number.isFinite(typingHistoryAverageKeyAccuracy)
+                || typingHistoryAverageKeyAccuracy < 0
+                || typingHistoryAverageKeyAccuracy > 100)
+            typingHistoryAverageKeyAccuracy = Number.isFinite(
+                typingHistoryAverageKeyAccuracy)
+                ? Math.max(0, Math.min(100,
+                    typingHistoryAverageKeyAccuracy)) : 0;
+    }
+    onTypingHistoryMaxPeakSpeedChanged: {
+        if (!Number.isFinite(typingHistoryMaxPeakSpeed)
+                || typingHistoryMaxPeakSpeed < 0)
+            typingHistoryMaxPeakSpeed = 0;
+    }
+    onTypingHistoryAverageAccuracyChanged: {
+        if (!Number.isFinite(typingHistoryAverageAccuracy)
+                || typingHistoryAverageAccuracy < 0
+                || typingHistoryAverageAccuracy > 100)
+            typingHistoryAverageAccuracy = Number.isFinite(
+                typingHistoryAverageAccuracy)
+                ? Math.max(0, Math.min(100,
+                    typingHistoryAverageAccuracy)) : 0;
+    }
+    onTypingHistoryAveragePeakSpeedChanged: {
+        if (!Number.isFinite(typingHistoryAveragePeakSpeed)
+                || typingHistoryAveragePeakSpeed < 0)
+            typingHistoryAveragePeakSpeed = 0;
     }
 
     readonly property int __xs: 4

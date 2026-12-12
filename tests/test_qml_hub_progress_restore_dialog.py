@@ -145,9 +145,16 @@ def test_page_only_instantiates_wires_and_opens():
     # （custom 与非 custom）已随 Phase 4-part27 迁入 HubSelectionHandler，
     # 页面只在继续信号接线里调一次 openRestore。
     assert page.count("progressRestoreDialog.openRestore(") == 1
+    # ADR-725：三参只认真字符串、progressInfo 只认普通对象，校验后才打开。
     assert (
-        "onContinueRestoreRequested: function(source, restoreId, restoreTitle, progressInfo) { progressRestoreDialog.openRestore("
-        "source, restoreId, restoreTitle, progressInfo) }" in page
+        "onContinueRestoreRequested: function(source, restoreId, restoreTitle, progressInfo) {"
+        in page
+    )
+    assert 'typeof source !== "string" || typeof restoreId !== "string"' in page
+    assert "root._shape.isPlainObject(progressInfo)) return" in page
+    assert (
+        "progressRestoreDialog.openRestore(source, restoreId, restoreTitle, progressInfo)"
+        in page
     )
     assert (
         "progressRestoreDialog.openRestore(currentSource, text, "

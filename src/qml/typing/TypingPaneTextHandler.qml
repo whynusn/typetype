@@ -56,6 +56,8 @@ Item {
 
     // 由 TypingPage 的载文成功接线与 AI 局部文本接线调用。
     function setUpperTextSafe(plainText) {
+        // ADR-725：只认 string，校验在派发前（空串仍可清上文）。
+        if (typeof plainText !== "string") return;
         root.setUpperTextRequested(plainText);
     }
 
@@ -68,6 +70,8 @@ Item {
     // 由 TypingPage 的重打请求接线调用：upperText 为调用时上 pane
     // 的当前文本（调用方以 upperPane.text 供给）。
     function handleRetypeRequest(upperText) {
+        // ADR-725：非空 string 才重打，校验在清状态之前。
+        if (typeof upperText !== "string" || upperText.length === 0) return;
         root.clearLowerPaneRequested();
         root.loadedTextRequested(upperText);
         root.syncLastTextRequested();
@@ -75,6 +79,8 @@ Item {
 
     // 由 TypingPage 的载文成功接线调用。
     function applyLoadedText(plainText) {
+        // ADR-725：非空 string 才落地，校验在清状态之前。
+        if (typeof plainText !== "string" || plainText.length === 0) return;
         root.clearLoadErrorRequested();
         root.clearLowerPaneRequested();
         root.setUpperTextRequested(plainText);

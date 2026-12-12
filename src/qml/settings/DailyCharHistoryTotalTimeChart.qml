@@ -44,12 +44,38 @@ Item {
     // totalMs 与 hasRecord，不碰其余数值口径。
     property var historySeries: []
 
-    property var displaySeries: historySeries || []
+    // ADR-725：直达面形状收口——只认有限 number / 严格数字串，
+    // bool/数组/对象/十六进制串不强转；非法点断段不补 0，
+    // 入口非数组收口为空、巨数组按图语义截断防 UI 冻结。
+    function _finiteNumber(value) {
+        if (typeof value === "number")
+            return Number.isFinite(value) ? value : NaN
+        if (typeof value === "string" && /^-?\d+(\.\d+)?([eE][+-]?\d+)?$/.test(value)) {
+            var parsed = Number(value)
+            return Number.isFinite(parsed) ? parsed : NaN
+        }
+        return NaN
+    }
+    function _isEntry(value) {
+        return value !== null && typeof value === "object" && !(Array.isArray(value) || Object.prototype.toString.call(value) === "[object V4Sequence]")
+    }
+    function _cleanSlots(value, limit) {
+        return (Array.isArray(value) || Object.prototype.toString.call(value) === "[object V4Sequence]") ? value.slice(0, limit) : []
+    }
+    function _boundedValue(value, minValue, maxValue) {
+        var v = _finiteNumber(value)
+        return (Number.isFinite(v) && v >= minValue && v <= maxValue) ? v : NaN
+    }
+    function _isRecordedPoint(item) {
+        return _isEntry(item) && item.hasRecord === true && Number.isFinite(_pointValue(item))
+    }
+
+    property var displaySeries: _cleanSlots(historySeries, 366)
     property var recordedSeries: {
         var kept = []
         var series = displaySeries || []
         for (var i = 0; i < series.length; i++) {
-            if (series[i] && series[i].hasRecord)
+            if (_isRecordedPoint(series[i]))
                 kept.push(series[i])
         }
         return kept
@@ -58,17 +84,19 @@ Item {
     // 当日总耗时即单日项原值：后端已按日加总下发，本组件不由
     // 平均值反推（平均值已取整 1 位，反推会引入误差），不另算。
     function totalTime(item) {
-        if (!item)
-            return 0
-        var v = Number(item.totalMs)
-        return isNaN(v) ? 0 : v
+        if (!_isEntry(item))
+            return NaN
+        return _boundedValue(item.totalMs, 0, 1000000000000)
+    }
+    function _pointValue(item) {
+        return totalTime(item)
     }
     property real maxValue: {
         var m = 0
         var recorded = recordedSeries || []
         for (var i = 0; i < recorded.length; i++) {
             var v = totalTime(recorded[i])
-            if (!isNaN(v) && v > m) m = v
+            if (Number.isFinite(v) && v > m) m = v
         }
         return m
     }
@@ -93,13 +121,11 @@ Item {
     }
 
     function formatDayLabel(item, index) {
-        if (!item || !item.day) return String(index + 1)
+        if (!_isEntry(item) || typeof item.day !== "string" || !/^\d{4}-\d{2}-\d{2}/.test(item.day))
+            return String(index + 1)
         if (labelStride > 1 && index % labelStride !== 0 && index !== displaySeries.length - 1)
             return " "
-        var dayText = item.day
-        if (dayText.length >= 10)
-            return dayText.substring(5, 10)
-        return dayText
+        return item.day.substring(5, 10)
     }
 
     // 按 hasRecord 切段并逐段建线：无记录天只触发 flush，不 append；
@@ -121,14 +147,14 @@ Item {
             for (var i = 0; i < segment.length; i++) {
                 var point = segment[i]
                 var value = totalTime(point.item)
-                series.append(point.index, isNaN(value) ? 0 : value)
+                if (Number.isFinite(value)) series.append(point.index, value)
             }
             segment = []
         }
         var series = displaySeries || []
         for (var i = 0; i < series.length; i++) {
             var item = series[i]
-            if (!item || !item.hasRecord) {
+            if (!_isRecordedPoint(item)) {
                 flushSegment()
                 continue
             }

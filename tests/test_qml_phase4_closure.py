@@ -33,16 +33,19 @@ DECISIONS_DIR = REPO_ROOT / "docs/decisions"
 # TextLoadHubPage 625 行是六来源状态与接线的编排规模，余量 25 行；
 # 其余页面余量 10–25 行不等，Main.qml 余量 9 行。
 PAGE_BUDGETS = {
-    PAGES_DIR / "TextLoadHubPage.qml": 665,  # ADR-639：状态文案复制失败通知接线
+    PAGES_DIR / "TextLoadHubPage.qml": 853,  # ADR-639：状态文案复制失败通知接线
     # （+6 行）+ toast 统一注释（+4 行），预算 651 → 661；仍是接线，
-    # 无布局本体写回页面（H1–H4 的接线已占满原 25 行余量）
-    PAGES_DIR / "TypingPage.qml": 480,  # ADR-451：I10 重试分发接线
+    # 无布局本体写回页面（H1–H4 的接线已占满原 25 行余量）；
+    # ADR-725 形状守卫（直达面清洗/校验先于写状态）使页面增至
+    # 853 行，预算调至当前行数 853
+    PAGES_DIR / "TypingPage.qml": 491,  # ADR-451：I10 重试分发接线
     # （+18 行）+ loadErrorKind / _lastLoadSourceKey（+7 行）+ I19 阻
     # 塞 toast 接线（+1 行）+ 清错误成对化与入口记录（+8 行），预算
     # 450 → 480；仍是接线与状态，无布局本体写回页面（错误行本体在
-    # TypingLoadErrorBar）
+    # TypingLoadErrorBar）；ADR-725 形状守卫增至 491 行，预算调至 491
     PAGES_DIR / "UploadTextPage.qml": 160,
-    PAGES_DIR / "WeakCharsPage.qml": 100,
+    # ADR-725 形状守卫使页面增至 133 行，预算 100 → 133（当前行数）。
+    PAGES_DIR / "WeakCharsPage.qml": 133,
     PAGES_DIR / "ProfilePage.qml": 60,
     PAGES_DIR
     / "SettingsPage.qml": 74,  # ADR-148：新增成绩文本区块实例化（页面仍只做实例化）

@@ -188,7 +188,7 @@ def test_page_only_instantiates_and_wires():
     assert "panelInfoCharCount: hubSelection.cardCharCount()" in page
     assert "panelInfoContent: hubSelection.cardContent()" in page
     assert (
-        "panelSupportsEdit: SrcBehav.capabilities[root.currentSource].supportsEdit"
+        "panelSupportsEdit: (SrcBehav.capabilities[root.currentSource] || {}).supportsEdit === true"
         in page
     )
     assert "panelErrorMessage: root.errorMessage" in page

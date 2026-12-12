@@ -42,13 +42,23 @@ Item {
     property string filePath: ""
     property int maxContentLength: 10000
 
+    // ADR-725：上限被毒化为非正/巨数时钳回默认，校验不恒失败
+    // 也不放行无界内容。
+    onMaxContentLengthChanged: {
+        if (maxContentLength <= 0 || maxContentLength > 1000000)
+            maxContentLength = 10000;
+    }
+
     signal validationFailed(string title, string text)
     signal uploadFromFileRequested(string title, string filePath)
     signal uploadFromTextRequested(string title, string text)
 
     function submit() {
+        if (typeof titleText !== "string"
+                || typeof contentText !== "string"
+                || typeof filePath !== "string") return;
         var title = titleText.trim();
-        if (!title) {
+        if (!title || title.length > 500) {
             validationFailed(qsTr("验证失败"), qsTr("请输入标题"));
             return;
         }

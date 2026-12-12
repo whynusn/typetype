@@ -168,10 +168,19 @@ def test_page_only_instantiates_delegates_and_wires():
         "customTextLength: hubSourceStack.customContentLength",
     ):
         assert binding in page, f"missing binding {binding}"
-    assert "onContinueError: function(message) { root.errorMessage = message }" in page
-    assert "onContinueLaunchRequested: hubLaunchHandler.launch()" in page
     assert (
-        "onContinueRestoreRequested: function(source, restoreId, restoreTitle, progressInfo) { progressRestoreDialog.openRestore(source, restoreId, restoreTitle, progressInfo) }"
+        'onContinueError: function(message) { root.errorMessage = typeof message === "string" ? message : root.errorMessage }'
+        in page
+    )
+    assert "onContinueLaunchRequested: hubLaunchHandler.launch()" in page
+    # ADR-725：校验先于打开（真字符串 + 普通对象）。
+    assert (
+        "onContinueRestoreRequested: function(source, restoreId, restoreTitle, progressInfo) {"
+        in page
+    )
+    assert "root._shape.isPlainObject(progressInfo)) return" in page
+    assert (
+        "progressRestoreDialog.openRestore(source, restoreId, restoreTitle, progressInfo)"
         in page
     )
     # Phase 4-part45 起页面不再持有薄转发函数：选择走信号入口，

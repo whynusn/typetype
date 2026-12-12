@@ -28,8 +28,41 @@ ColumnLayout {
     // 对话框内错误行）；成功回包清。字体操作同步执行，无转圈。
     property string _fontErrorMessage: ""
 
+    // ADR-725：直达面形状收口——只认有限 number / 严格数字串，
+    // bool/数组/对象/十六进制串不强转；入口非数组收口、截断上限。
+    function _finiteNumber(value) {
+        if (typeof value === "number")
+            return Number.isFinite(value) ? value : NaN
+        if (typeof value === "string" && /^-?\d+(\.\d+)?([eE][+-]?\d+)?$/.test(value)) {
+            var parsed = Number(value)
+            return Number.isFinite(parsed) ? parsed : NaN
+        }
+        return NaN
+    }
+    function _isEntry(value) {
+        return value !== null && typeof value === "object" && !(Array.isArray(value) || Object.prototype.toString.call(value) === "[object V4Sequence]")
+    }
+    function _cleanEntries(value, limit) {
+        var kept = []
+        if (!(Array.isArray(value) || Object.prototype.toString.call(value) === "[object V4Sequence]"))
+            return kept
+        var count = Math.min(value.length, limit)
+        for (var i = 0; i < count; i++) {
+            if (_isEntry(value[i]))
+                kept.push(value[i])
+        }
+        return kept
+    }
+    function _countValue(value) {
+        var v = _finiteNumber(value)
+        return (Number.isFinite(v) && v >= 0 && v <= 1000000000) ? Math.floor(v) : 0
+    }
+    function _textValue(value) {
+        return typeof value === "string" ? value : ""
+    }
+
     function _setFontError(message, fallback) {
-        root._fontErrorMessage = message && message.length > 0
+        root._fontErrorMessage = typeof message === "string" && message.length > 0
             ? message : fallback
     }
 
@@ -60,6 +93,8 @@ ColumnLayout {
             }
             onCurrentIndexChanged: {
                 var modes = ["Light", "Dark", "Auto"]
+                if (currentIndex < 0 || currentIndex >= modes.length)
+                    return
                 var selected = modes[currentIndex]
                 if (Theme.getTheme() !== selected) {
                     Theme.setTheme(selected)
@@ -101,21 +136,27 @@ ColumnLayout {
             target: appBridge
 
             function onFontsLoaded(fonts) {
+                // ADR-725：先清洗后写模型，null 元素/非数组不再
+                // 清空旧模型后裸崩；isBundled 只认真 bool。
+                var cleaned = _cleanEntries(fonts, 500);
                 // ADR-630：成功回包清失败文案。
                 root._fontErrorMessage = ""
                 readerFontModel.clear();
-                var currentPath = appBridge ? appBridge.readerFontPath : "";
+                var currentPath = appBridge ? _textValue(appBridge.readerFontPath) : "";
                 var idx = -1;
-                for (var i = 0; i < fonts.length; i++) {
-                    var f = fonts[i];
+                for (var i = 0; i < cleaned.length; i++) {
+                    var f = cleaned[i];
+                    var name = _textValue(f.name);
+                    var filePath = _textValue(f.filePath);
+                    var bundled = f.isBundled === true;
                     readerFontModel.append({
-                        label: f.name + (f.isBundled ? qsTr(" (内置)") : ""),
-                        name: f.name,
-                        filePath: f.filePath,
-                        isBundled: f.isBundled
+                        label: name + (bundled ? qsTr(" (内置)") : ""),
+                        name: name,
+                        filePath: filePath,
+                        isBundled: bundled
                     });
-                    if (f.filePath === currentPath) {
-                        idx = i;
+                    if (filePath === currentPath) {
+                        idx = readerFontModel.count - 1;
                     }
                 }
                 _selectedFontIndex = idx;
@@ -137,7 +178,7 @@ ColumnLayout {
                 // loadFonts() is already triggered by FontAdapter on success
                 // ADR-630：添加失败文案进错误行（此前空实现静默丢弃）；
                 // 成功清文案，随后同步 loadFonts 回包再定最终状态。
-                if (success)
+                if (success === true)
                     root._fontErrorMessage = ""
                 else
                     root._setFontError(message, qsTr("字体添加失败"))
@@ -146,7 +187,7 @@ ColumnLayout {
             function onFontRemoved(success, message) {
                 // loadFonts() is already triggered by FontAdapter on success
                 // ADR-630：删除失败同上，文案进错误行不再丢弃。
-                if (success)
+                if (success === true)
                     root._fontErrorMessage = ""
                 else
                     root._setFontError(message, qsTr("字体删除失败"))
@@ -176,6 +217,10 @@ ColumnLayout {
         selectedFontIndex: _selectedFontIndex
         fontErrorMessage: root._fontErrorMessage
         onFontSelected: function(index, filePath) {
+            if (typeof index !== "number" || !Number.isInteger(index)
+                    || index < 0 || index >= readerFontModel.count
+                    || typeof filePath !== "string")
+                return
             _selectedFontIndex = index
             if (appBridge) appBridge.setReaderFontPath(filePath)
         }

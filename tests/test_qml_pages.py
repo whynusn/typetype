@@ -238,7 +238,8 @@ def test_text_load_hub_routes_text_sources_through_slice_launcher():
     assert "function startSegmentedSource(request, rp)" in component_source
     assert "function startTypingFromRequest(buildLaunchRequest()" not in source
     assert "hubLaunchHandler.launch()" in source
-    assert "var fullText = !root.sliceModeChecked" in component_source
+    # ADR-725：分片开关只认真 bool，非 true 即全文。
+    assert "var fullText = root.sliceModeChecked !== true" in component_source
 
     # 组件不直读面板的分片属性（输入由页面以属性供给）。
     assert "textLoadPanel.sliceModeChecked" not in component_source

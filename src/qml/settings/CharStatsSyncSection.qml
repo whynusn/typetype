@@ -275,21 +275,76 @@ ColumnLayout {
     property bool dailyTrendBusy: false
     property bool dailyRankingBusy: false
 
+
+    // ADR-725：直达面形状收口——只认有限 number / 严格数字串，
+    // bool/数组/对象/十六进制串不强转；data 非对象入口早退不写
+    // 状态（busy 标志已先清），数组入口清洗+截断，bool 只认真 bool。
+    function _finiteNumber(value) {
+        if (typeof value === "number")
+            return Number.isFinite(value) ? value : NaN
+        if (typeof value === "string" && /^-?\d+(\.\d+)?([eE][+-]?\d+)?$/.test(value)) {
+            var parsed = Number(value)
+            return Number.isFinite(parsed) ? parsed : NaN
+        }
+        return NaN
+    }
+    function _isEntry(value) {
+        return value !== null && typeof value === "object" && !(Array.isArray(value) || Object.prototype.toString.call(value) === "[object V4Sequence]")
+    }
+    function _cleanEntries(value, limit) {
+        var kept = []
+        if (!(Array.isArray(value) || Object.prototype.toString.call(value) === "[object V4Sequence]"))
+            return kept
+        var count = Math.min(value.length, limit)
+        for (var i = 0; i < count; i++) {
+            if (_isEntry(value[i]))
+                kept.push(value[i])
+        }
+        return kept
+    }
+    function _cleanTextList(value, limit) {
+        var kept = []
+        if (!(Array.isArray(value) || Object.prototype.toString.call(value) === "[object V4Sequence]"))
+            return kept
+        var count = Math.min(value.length, limit)
+        for (var i = 0; i < count; i++) {
+            if (typeof value[i] === "string")
+                kept.push(value[i])
+        }
+        return kept
+    }
+    function _textValue(value) {
+        return typeof value === "string" ? value : ""
+    }
+    function _displayNumber(value, minValue, maxValue) {
+        var v = _finiteNumber(value)
+        return (Number.isFinite(v) && v >= minValue && v <= maxValue) ? v : 0
+    }
+    function _countDisplay(value) { return _displayNumber(value, 0, 1000000000000) }
+    function _rateDisplay(value) { return _displayNumber(value, 0, 100) }
+    function _msDisplay(value) { return _displayNumber(value, 0, 1000000000000000) }
+    function _signedDisplay(value, cap) { return _displayNumber(value, -cap, cap) }
+    function _validCount(value) {
+        var v = _finiteNumber(value)
+        return (Number.isFinite(v) && v >= 0 && v <= 1000000000) ? Math.floor(v) : -1
+    }
+
     // Phase 45-part1，见 ADR-237：每项末尾追加条目总耗时（累计
     // total_ms 原值取整 1 位），既有三档文案顺序不动；与区间榜单
     // _formatDailyRangeRankingEntries 同款追加口径。
     function _formatReportEntries(entries, mode) {
-        if (!entries || entries.length === 0)
+        var cleaned = _cleanEntries(entries, 500)
+        if (cleaned.length === 0)
             return qsTr("暂无达标字（需至少 %1 次才进榜）").arg(reportMinCountShown)
         var parts = []
-        for (var i = 0; i < entries.length; i++) {
-            var e = entries[i]
+        for (var i = 0; i < cleaned.length; i++) {
+            var e = cleaned[i]
             if (mode === "error")
-                parts.push(e.ch + " " + e.errorRate + "%（" + e.charCount + "次，总耗时 " + (e.totalMs || 0) + "ms）")
+                parts.push(_textValue(e.ch) + " " + _rateDisplay(e.errorRate) + "%（" + _countDisplay(e.charCount) + "次，总耗时 " + _msDisplay(e.totalMs) + "ms）")
             else if (mode === "slow")
-                parts.push(e.ch + " " + e.avgMs + "ms（" + e.charCount + "次，总耗时 " + (e.totalMs || 0) + "ms）")
+                parts.push(_textValue(e.ch) + " " + _msDisplay(e.avgMs) + "ms（" + _countDisplay(e.charCount) + "次，总耗时 " + _msDisplay(e.totalMs) + "ms）")
             else
-                parts.push(e.ch + " " + e.charCount + "次，总耗时 " + (e.totalMs || 0) + "ms")
+                parts.push(_textValue(e.ch) + " " + _countDisplay(e.charCount) + "次，总耗时 " + _msDisplay(e.totalMs) + "ms")
         }
         return parts.join("、")
     }
@@ -298,17 +353,18 @@ ColumnLayout {
     // total_ms 原值取整 1 位），既有三档文案顺序不动；与区间榜单
     // _formatDailyRangeRankingEntries 同款追加口径。
     function _formatDailyRankingEntries(entries, mode) {
-        if (!entries || entries.length === 0)
+        var cleaned = _cleanEntries(entries, 500)
+        if (cleaned.length === 0)
             return qsTr("暂无达标字（需至少 %1 次才进榜）").arg(dailyRankingMinCountShown)
         var parts = []
-        for (var i = 0; i < entries.length; i++) {
-            var e = entries[i]
+        for (var i = 0; i < cleaned.length; i++) {
+            var e = cleaned[i]
             if (mode === "error")
-                parts.push(e.ch + " " + e.errorRate + "%（" + e.charCount + "次，总耗时 " + (e.totalMs || 0) + "ms）")
+                parts.push(_textValue(e.ch) + " " + _rateDisplay(e.errorRate) + "%（" + _countDisplay(e.charCount) + "次，总耗时 " + _msDisplay(e.totalMs) + "ms）")
             else if (mode === "slow")
-                parts.push(e.ch + " " + e.avgMs + "ms（" + e.charCount + "次，总耗时 " + (e.totalMs || 0) + "ms）")
+                parts.push(_textValue(e.ch) + " " + _msDisplay(e.avgMs) + "ms（" + _countDisplay(e.charCount) + "次，总耗时 " + _msDisplay(e.totalMs) + "ms）")
             else
-                parts.push(e.ch + " " + e.charCount + "次，总耗时 " + (e.totalMs || 0) + "ms")
+                parts.push(_textValue(e.ch) + " " + _countDisplay(e.charCount) + "次，总耗时 " + _msDisplay(e.totalMs) + "ms")
         }
         return parts.join("、")
     }
@@ -319,17 +375,18 @@ ColumnLayout {
     // Phase 43-part1，见 ADR-233：每项末尾追加条目总耗时（区间内
     // 该字 total_ms 原值加总，1 位小数），既有三档文案顺序不动。
     function _formatDailyRangeRankingEntries(entries, mode) {
-        if (!entries || entries.length === 0)
+        var cleaned = _cleanEntries(entries, 500)
+        if (cleaned.length === 0)
             return qsTr("暂无达标字（需至少 %1 次才进榜）").arg(dailyRangeRankingMinCountShown)
         var parts = []
-        for (var i = 0; i < entries.length; i++) {
-            var e = entries[i]
+        for (var i = 0; i < cleaned.length; i++) {
+            var e = cleaned[i]
             if (mode === "error")
-                parts.push(e.ch + " " + e.errorRate + "%（" + e.charCount + "次，总耗时 " + (e.totalMs || 0) + "ms）")
+                parts.push(_textValue(e.ch) + " " + _rateDisplay(e.errorRate) + "%（" + _countDisplay(e.charCount) + "次，总耗时 " + _msDisplay(e.totalMs) + "ms）")
             else if (mode === "slow")
-                parts.push(e.ch + " " + e.avgMs + "ms（" + e.charCount + "次，总耗时 " + (e.totalMs || 0) + "ms）")
+                parts.push(_textValue(e.ch) + " " + _msDisplay(e.avgMs) + "ms（" + _countDisplay(e.charCount) + "次，总耗时 " + _msDisplay(e.totalMs) + "ms）")
             else
-                parts.push(e.ch + " " + e.charCount + "次，总耗时 " + (e.totalMs || 0) + "ms")
+                parts.push(_textValue(e.ch) + " " + _countDisplay(e.charCount) + "次，总耗时 " + _msDisplay(e.totalMs) + "ms")
         }
         return parts.join("、")
     }
@@ -339,13 +396,15 @@ ColumnLayout {
     // 以免两卡参数不同时文案串位）。每项同时给出基准 / 对比两端
     // 错误率与差值（百分点，带符号），只给差值会丢口径。
     function _formatDailyRangeComparisonEntries(entries) {
-        if (!entries || entries.length === 0)
+        var cleaned = _cleanEntries(entries, 500)
+        if (cleaned.length === 0)
             return qsTr("暂无达标字（需两区间均至少 %1 次才进榜）").arg(dailyRangeComparisonMinCountShown)
         var parts = []
-        for (var i = 0; i < entries.length; i++) {
-            var e = entries[i]
-            var delta = e.deltaErrorRate >= 0 ? "+" + e.deltaErrorRate : "" + e.deltaErrorRate
-            parts.push(e.ch + " " + e.baseErrorRate + "% → " + e.compareErrorRate + "%（" + delta + "百分点，基准 " + e.baseCount + "次 / 对比 " + e.compareCount + "次，基准总耗时 " + e.baseTotalMs + "ms / 对比总耗时 " + e.compareTotalMs + "ms）")
+        for (var i = 0; i < cleaned.length; i++) {
+            var e = cleaned[i]
+            var deltaValue = _signedDisplay(e.deltaErrorRate, 100)
+            var delta = deltaValue >= 0 ? "+" + deltaValue : "" + deltaValue
+            parts.push(_textValue(e.ch) + " " + _rateDisplay(e.baseErrorRate) + "% → " + _rateDisplay(e.compareErrorRate) + "%（" + delta + "百分点，基准 " + _countDisplay(e.baseCount) + "次 / 对比 " + _countDisplay(e.compareCount) + "次，基准总耗时 " + _msDisplay(e.baseTotalMs) + "ms / 对比总耗时 " + _msDisplay(e.compareTotalMs) + "ms）")
         }
         return parts.join("、")
     }
@@ -357,44 +416,47 @@ ColumnLayout {
     // 不由平均值反推，缺失以 0 兜底），拐点定位靠逐日数值对比，
     // 不靠折线形状。
     function _formatDailyCharHistorySeries(series) {
-        if (!series || series.length === 0)
+        var cleaned = _cleanEntries(series, 366)
+        if (cleaned.length === 0)
             return qsTr("暂无轨迹（区间内无记录天）")
         var parts = []
-        for (var i = 0; i < series.length; i++) {
-            var d = series[i]
-            if (!d.hasRecord)
-                parts.push(d.day + "：无记录")
+        for (var i = 0; i < cleaned.length; i++) {
+            var d = cleaned[i]
+            if (d.hasRecord !== true)
+                parts.push(_textValue(d.day) + "：无记录")
             else
-                parts.push(d.day + "：" + d.charCount + "次，错误 " + d.errorCharCount + "次，错误率 " + d.errorRate + "%，平均 " + d.avgMs + "ms，总耗时 " + (d.totalMs || 0) + "ms")
+                parts.push(_textValue(d.day) + "：" + _countDisplay(d.charCount) + "次，错误 " + _countDisplay(d.errorCharCount) + "次，错误率 " + _rateDisplay(d.errorRate) + "%，平均 " + _msDisplay(d.avgMs) + "ms，总耗时 " + _msDisplay(d.totalMs) + "ms")
         }
         return parts.join("\n")
     }
 
     function _formatDailyExportLedger(entries, fullFingerprint) {
-        if (!entries || entries.length === 0)
+        var cleaned = _cleanEntries(entries, 1000)
+        if (cleaned.length === 0)
             return qsTr("暂无守卫导出记录（尚未有记账的守卫导出）")
         var parts = []
-        for (var i = 0; i < entries.length; i++) {
-            var e = entries[i]
-            var fp = e.fingerprint ? String(e.fingerprint) : ""
-            if (!fullFingerprint)
+        for (var i = 0; i < cleaned.length; i++) {
+            var e = cleaned[i]
+            var fp = _textValue(e.fingerprint)
+            if (fullFingerprint !== true)
                 fp = fp.substring(0, 12) + "…"
-            parts.push(e.start_day + " 至 " + e.end_day + "（共 " + e.row_count
-                + " 行，导出于 " + e.exported_at + "，指纹 " + fp + "）")
+            parts.push(_textValue(e.start_day) + " 至 " + _textValue(e.end_day) + "（共 " + _countDisplay(e.row_count)
+                + " 行，导出于 " + _textValue(e.exported_at) + "，指纹 " + fp + "）")
         }
         return parts.join("\n")
     }
 
     function _formatDailyImportReceipts(entries, fullFingerprint) {
-        if (!entries || entries.length === 0)
+        var cleaned = _cleanEntries(entries, 1000)
+        if (cleaned.length === 0)
             return qsTr("暂无导入回执（尚未成功导入过按日明细）")
         var parts = []
-        for (var i = 0; i < entries.length; i++) {
-            var e = entries[i]
-            var fp = e.fingerprint ? String(e.fingerprint) : ""
-            if (!fullFingerprint)
+        for (var i = 0; i < cleaned.length; i++) {
+            var e = cleaned[i]
+            var fp = _textValue(e.fingerprint)
+            if (fullFingerprint !== true)
                 fp = fp.substring(0, 12) + "…"
-            parts.push(qsTr("导入于 %1（共 %2 行，指纹 %3）").arg(e.imported_at).arg(e.row_count).arg(fp))
+            parts.push(qsTr("导入于 %1（共 %2 行，指纹 %3）").arg(_textValue(e.imported_at)).arg(_countDisplay(e.row_count)).arg(fp))
         }
         return parts.join("\n")
     }
@@ -404,15 +466,16 @@ ColumnLayout {
     // 与单字轨迹文本明细（Phase 47-part1）同款行末追加口径，
     // 只是字段为蛇形 total_ms（趋势 days 项）而非驼峰 totalMs。
     function _formatDailyTrend(days) {
-        if (!days || days.length === 0)
+        var cleaned = _cleanEntries(days, 366)
+        if (cleaned.length === 0)
             return qsTr("该区间内暂无日记录")
         var parts = []
-        for (var i = 0; i < days.length; i++) {
-            var d = days[i]
-            parts.push(d.day + "：" + d.total_keystrokes + "次击键、"
-                + d.total_errors + "错、错误率" + d.error_rate + "%、平均"
-                + d.avg_ms + "ms、" + d.distinct_chars + "字、总耗时 "
-                + (d.total_ms || 0) + "ms")
+        for (var i = 0; i < cleaned.length; i++) {
+            var d = cleaned[i]
+            parts.push(_textValue(d.day) + "：" + _countDisplay(d.total_keystrokes) + "次击键、"
+                + _countDisplay(d.total_errors) + "错、错误率" + _rateDisplay(d.error_rate) + "%、平均"
+                + _msDisplay(d.avg_ms) + "ms、" + _countDisplay(d.distinct_chars) + "字、总耗时 "
+                + _msDisplay(d.total_ms) + "ms")
         }
         return parts.join("\n")
     }
@@ -2624,38 +2687,46 @@ ColumnLayout {
         target: appBridge
         function onCharStatsSyncExported(data) {
             root.snapshotBusy = false
+            if (!_isEntry(data)) return
             statusText = qsTr("导出成功：%1快照，%2 字 → %3")
                 .arg(data.kind === "delta" ? qsTr("增量") : qsTr("全量"))
-                .arg(data.entries)
-                .arg(data.path)
+                .arg(_countDisplay(data.entries))
+                .arg(_textValue(data.path))
         }
         function onCharStatsSyncImported(data) {
             root.snapshotImportBusy = false
-            var prefix = data.dry_run ? qsTr("预览（未写盘）：") : qsTr("导入成功：")
+            if (!_isEntry(data)) return
+            var prefix = data.dry_run === true ? qsTr("预览（未写盘）：") : qsTr("导入成功：")
             statusText = prefix + qsTr("共 %1 字，新增 %2 字，变化 %3 字")
-                .arg(data.imported)
-                .arg(data.new)
-                .arg(data.changed)
+                .arg(_countDisplay(data.imported))
+                .arg(_countDisplay(data.new))
+                .arg(_countDisplay(data.changed))
         }
         function onCharStatsSyncExportFailed(message) {
             root.snapshotBusy = false
-            statusText = qsTr("同步失败：%1").arg(message)
+            statusText = qsTr("同步失败：%1").arg(_textValue(message))
         }
         function onCharStatsSyncImportFailed(message) {
             root.snapshotImportBusy = false
-            statusText = qsTr("同步失败：%1").arg(message)
+            statusText = qsTr("同步失败：%1").arg(_textValue(message))
         }
         function onCharStatsSyncRestoreFailed(message) {
             root.snapshotRestoreBusy = false
-            statusText = qsTr("同步失败：%1").arg(message)
+            statusText = qsTr("同步失败：%1").arg(_textValue(message))
         }
         function onCharStatsSyncRestorePreviewed(data) {
             root.snapshotRestoreBusy = false
-            pendingRestorePath = data.path
-            pendingRestoreDeleted = data.deleted
-            pendingRestoreRestored = data.restored
-            var chars = data.deleted_chars
-            if (!chars || chars.length === 0) {
+            if (!_isEntry(data)) return
+            var restorePath = _textValue(data.path)
+            var restoreDeleted = _validCount(data.deleted)
+            var restoreRestored = _validCount(data.restored)
+            if (restorePath.length === 0 || restoreDeleted < 0 || restoreRestored < 0)
+                return
+            pendingRestorePath = restorePath
+            pendingRestoreDeleted = restoreDeleted
+            pendingRestoreRestored = restoreRestored
+            var chars = _cleanTextList(data.deleted_chars, 10000)
+            if (chars.length === 0) {
                 pendingRestoreCharsText = qsTr("无")
             } else {
                 pendingRestoreCharsText = chars.slice(0, 20).join("、")
@@ -2666,97 +2737,103 @@ ColumnLayout {
         }
         function onCharStatsSyncRestored(data) {
             root.snapshotRestoreBusy = false
+            if (!_isEntry(data)) return
             statusText = qsTr("恢复成功：共 %1 字，删除 %2 字，恢复前备份 → %3")
-                .arg(data.restored)
-                .arg(data.deleted)
-                .arg(data.backup_path)
+                .arg(_countDisplay(data.restored))
+                .arg(_countDisplay(data.deleted))
+                .arg(_textValue(data.backup_path))
         }
         function onCharStatsReportLoaded(data) {
             root.reportBusy = false
+            if (!_isEntry(data)) return
             reportMinCountShown = reportMinCountSpinBox.value
-            var totals = data.totals || {}
+            var totals = _isEntry(data.totals) ? data.totals : {}
             reportTotalsText = qsTr("共 %1 字，%2 次击键，%3 次错误，错误率 %4%，平均耗时 %5ms，总耗时 %6ms")
-                .arg(totals.distinct_chars || 0)
-                .arg(totals.total_keystrokes || 0)
-                .arg(totals.total_errors || 0)
-                .arg(totals.error_rate || 0)
-                .arg(totals.avg_ms || 0)
-                .arg(totals.total_ms || 0)
+                .arg(_countDisplay(totals.distinct_chars))
+                .arg(_countDisplay(totals.total_keystrokes))
+                .arg(_countDisplay(totals.total_errors))
+                .arg(_rateDisplay(totals.error_rate))
+                .arg(_msDisplay(totals.avg_ms))
+                .arg(_msDisplay(totals.total_ms))
             reportWeakestText = _formatReportEntries(data.weakest_by_error_rate, "error")
             reportSlowestText = _formatReportEntries(data.slowest_by_avg_ms, "slow")
             reportMostText = _formatReportEntries(data.most_practiced, "count")
-            var buckets = data.error_rate_buckets || {}
-            reportBucketsText = (buckets.zero || 0) + " / " + (buckets.low || 0)
-                + " / " + (buckets.medium || 0) + " / " + (buckets.high || 0)
+            var buckets = _isEntry(data.error_rate_buckets) ? data.error_rate_buckets : {}
+            reportBucketsText = _countDisplay(buckets.zero) + " / " + _countDisplay(buckets.low)
+                + " / " + _countDisplay(buckets.medium) + " / " + _countDisplay(buckets.high)
             reportLoaded = true
             reportStatusText = qsTr("报告已生成（只读，未改库）")
         }
         function onCharStatsReportFailed(message) {
             root.reportBusy = false
             reportLoaded = false
-            reportStatusText = qsTr("报告生成失败：%1").arg(message)
+            reportStatusText = qsTr("报告生成失败：%1").arg(_textValue(message))
         }
         function onCharStatsReportExported(data) {
             root.reportBusy = false
+            if (!_isEntry(data)) return
             reportStatusText = qsTr("报告已导出：%1（榜单 %2 条，最低 %3 次）")
-                .arg(data.path)
-                .arg(data.top_n)
-                .arg(data.min_count)
+                .arg(_textValue(data.path))
+                .arg(_countDisplay(data.top_n))
+                .arg(_countDisplay(data.min_count))
         }
         function onCharStatsReportExportFailed(message) {
             root.reportBusy = false
-            reportStatusText = qsTr("报告导出失败：%1").arg(message)
+            reportStatusText = qsTr("报告导出失败：%1").arg(_textValue(message))
         }
         function onCharStatsDailyTrendLoaded(data) {
             root.dailyTrendBusy = false
+            if (!_isEntry(data)) return
             dailyTrendDaysShown = dailyTrendDaysSpinBox.value
-            dailyTrendDays = data.days || []
+            dailyTrendDays = _cleanEntries(data.days, 366)
             dailyTrendText = _formatDailyTrend(data.days)
             dailyTrendLoaded = true
             dailyTrendStatusText = qsTr("按日趋势已生成（只读，未改库）：%1 至 %2，共 %3 天有记录")
-                .arg(data.start_day)
-                .arg(data.end_day)
-                .arg(data.day_count)
+                .arg(_textValue(data.start_day))
+                .arg(_textValue(data.end_day))
+                .arg(_countDisplay(data.day_count))
         }
         function onCharStatsDailyTrendFailed(message) {
             root.dailyTrendBusy = false
             dailyTrendLoaded = false
             dailyTrendDays = []
-            dailyTrendStatusText = qsTr("按日趋势生成失败：%1").arg(message)
+            dailyTrendStatusText = qsTr("按日趋势生成失败：%1").arg(_textValue(message))
         }
         function onCharStatsDailyTrendExported(data) {
             root.dailyTrendBusy = false
+            if (!_isEntry(data)) return
             dailyTrendStatusText = qsTr("按日趋势已导出：%1（%2 至 %3，共 %4 天有记录）")
-                .arg(data.path)
-                .arg(data.start_day)
-                .arg(data.end_day)
-                .arg(data.day_count)
+                .arg(_textValue(data.path))
+                .arg(_textValue(data.start_day))
+                .arg(_textValue(data.end_day))
+                .arg(_countDisplay(data.day_count))
         }
         function onCharStatsDailyTrendExportFailed(message) {
             root.dailyTrendBusy = false
-            dailyTrendStatusText = qsTr("按日趋势导出失败：%1").arg(message)
+            dailyTrendStatusText = qsTr("按日趋势导出失败：%1").arg(_textValue(message))
         }
         function onCharStatsDailyRankingLoaded(data) {
             root.dailyRankingBusy = false
+            if (!_isEntry(data)) return
             dailyRankingMinCountShown = dailyRankingMinCountSpinBox.value
-            var totals = data.totals || {}
+            var totals = _isEntry(data.totals) ? data.totals : {}
             dailyRankingTotalsText = qsTr("%1：共 %2 字，%3 次击键，%4 次错误，错误率 %5%，平均耗时 %6ms，总耗时 %7ms")
-                .arg(data.day || "")
-                .arg(totals.distinct_chars || 0)
-                .arg(totals.total_keystrokes || 0)
-                .arg(totals.total_errors || 0)
-                .arg(totals.error_rate || 0)
-                .arg(totals.avg_ms || 0)
-                .arg(totals.total_ms || 0)
-            dailyRankingWeakestEntries = data.weakest_by_error_rate || []
-            dailyRankingSlowestEntries = data.slowest_by_avg_ms || []
-            dailyRankingMostEntries = data.most_practiced || []
+                .arg(_textValue(data.day))
+                .arg(_countDisplay(totals.distinct_chars))
+                .arg(_countDisplay(totals.total_keystrokes))
+                .arg(_countDisplay(totals.total_errors))
+                .arg(_rateDisplay(totals.error_rate))
+                .arg(_msDisplay(totals.avg_ms))
+                .arg(_msDisplay(totals.total_ms))
+            dailyRankingWeakestEntries = _cleanEntries(data.weakest_by_error_rate, 500)
+            dailyRankingSlowestEntries = _cleanEntries(data.slowest_by_avg_ms, 500)
+            dailyRankingMostEntries = _cleanEntries(data.most_practiced, 500)
             dailyRankingWeakestText = _formatDailyRankingEntries(data.weakest_by_error_rate, "error")
             dailyRankingSlowestText = _formatDailyRankingEntries(data.slowest_by_avg_ms, "slow")
             dailyRankingMostText = _formatDailyRankingEntries(data.most_practiced, "count")
-            var buckets = data.error_rate_buckets || {}
-            dailyRankingBucketsText = (buckets.zero || 0) + " / " + (buckets.low || 0)
-                + " / " + (buckets.medium || 0) + " / " + (buckets.high || 0)
+            var buckets = _isEntry(data.error_rate_buckets) ? data.error_rate_buckets : {}
+            dailyRankingBucketsText = _countDisplay(buckets.zero) + " / " + _countDisplay(buckets.low)
+                + " / " + _countDisplay(buckets.medium) + " / " + _countDisplay(buckets.high)
             dailyRankingLoaded = true
             dailyRankingStatusText = qsTr("今日单字榜单已生成（只读，未改库）")
         }
@@ -2766,75 +2843,80 @@ ColumnLayout {
             dailyRankingWeakestEntries = []
             dailyRankingSlowestEntries = []
             dailyRankingMostEntries = []
-            dailyRankingStatusText = qsTr("今日单字榜单生成失败：%1").arg(message)
+            dailyRankingStatusText = qsTr("今日单字榜单生成失败：%1").arg(_textValue(message))
         }
         function onCharStatsDailyRankingExported(data) {
             root.dailyRankingBusy = false
+            if (!_isEntry(data)) return
             dailyRankingStatusText = qsTr("今日单字榜单已导出：%1（%2，榜单 %3 条，最低 %4 次）")
-                .arg(data.path)
-                .arg(data.day)
-                .arg(data.top_n)
-                .arg(data.min_count)
+                .arg(_textValue(data.path))
+                .arg(_textValue(data.day))
+                .arg(_countDisplay(data.top_n))
+                .arg(_countDisplay(data.min_count))
         }
         function onCharStatsDailyRankingExportFailed(message) {
             root.dailyRankingBusy = false
-            dailyRankingStatusText = qsTr("今日单字榜单导出失败：%1").arg(message)
+            dailyRankingStatusText = qsTr("今日单字榜单导出失败：%1").arg(_textValue(message))
         }
         function onCharStatsDailyDetailExported(data) {
             root.dailyDetailBusy = false
+            if (!_isEntry(data)) return
             dailyDetailDaysShown = dailyDetailDaysSpinBox.value
             dailyDetailStatusText = qsTr("按日明细已导出：%1（%2 至 %3，共 %4 行）")
-                .arg(data.path)
-                .arg(data.start_day)
-                .arg(data.end_day)
-                .arg(data.entry_count)
+                .arg(_textValue(data.path))
+                .arg(_textValue(data.start_day))
+                .arg(_textValue(data.end_day))
+                .arg(_countDisplay(data.entry_count))
         }
         function onCharStatsDailyDetailExportFailed(message) {
             root.dailyDetailBusy = false
-            dailyDetailStatusText = qsTr("按日明细导出失败：%1").arg(message)
+            dailyDetailStatusText = qsTr("按日明细导出失败：%1").arg(_textValue(message))
         }
         function onCharStatsDailyDetailGuardedExported(data) {
             root.dailyDetailBusy = false
+            if (!_isEntry(data)) return
             dailyDetailGuardBlocked = false
             pendingGuardedDailyDetailPath = ""
             dailyDetailDaysShown = dailyDetailDaysSpinBox.value
-            if (data.recorded) {
+            if (data.recorded === true) {
                 dailyDetailStatusText = qsTr("守卫导出已记账：%1（%2 至 %3，共 %4 行）")
-                    .arg(data.path)
-                    .arg(data.start_day)
-                    .arg(data.end_day)
-                    .arg(data.entry_count)
-            } else if (!data.ledger_supported) {
+                    .arg(_textValue(data.path))
+                    .arg(_textValue(data.start_day))
+                    .arg(_textValue(data.end_day))
+                    .arg(_countDisplay(data.entry_count))
+            } else if (data.ledger_supported !== true) {
                 dailyDetailStatusText = qsTr("守卫导出成功（本机无账本能力，未记账）：%1（%2 至 %3，共 %4 行）")
-                    .arg(data.path)
-                    .arg(data.start_day)
-                    .arg(data.end_day)
-                    .arg(data.entry_count)
-            } else if (data.entry_count === 0) {
+                    .arg(_textValue(data.path))
+                    .arg(_textValue(data.start_day))
+                    .arg(_textValue(data.end_day))
+                    .arg(_countDisplay(data.entry_count))
+            } else if (_validCount(data.entry_count) === 0) {
                 dailyDetailStatusText = qsTr("守卫导出成功（空区间，未记账）：%1（%2 至 %3，共 %4 行）")
-                    .arg(data.path)
-                    .arg(data.start_day)
-                    .arg(data.end_day)
-                    .arg(data.entry_count)
+                    .arg(_textValue(data.path))
+                    .arg(_textValue(data.start_day))
+                    .arg(_textValue(data.end_day))
+                    .arg(_countDisplay(data.entry_count))
             } else {
                 dailyDetailStatusText = qsTr("守卫导出成功（该区间已在账本中，不重复记账）：%1（%2 至 %3，共 %4 行）")
-                    .arg(data.path)
-                    .arg(data.start_day)
-                    .arg(data.end_day)
-                    .arg(data.entry_count)
+                    .arg(_textValue(data.path))
+                    .arg(_textValue(data.start_day))
+                    .arg(_textValue(data.end_day))
+                    .arg(_countDisplay(data.entry_count))
             }
         }
         function onCharStatsDailyDetailGuardBlocked(data) {
             root.dailyDetailBusy = false
-            dailyDetailGuardBlocked = true
-            pendingGuardedDailyDetailPath = data.path
-            pendingGuardedDailyDetailDays = data.days
-            var rows = data.overlapping
+            if (!_isEntry(data)) return
+            pendingGuardedDailyDetailPath = _textValue(data.path)
+            dailyDetailGuardBlocked = pendingGuardedDailyDetailPath.length > 0
+            var guardedDays = _validCount(data.days)
+            pendingGuardedDailyDetailDays = guardedDays >= 0 ? guardedDays : 30
+            var rows = _cleanEntries(data.overlapping, 500)
             var text = ""
-            if (rows && rows.length > 0) {
+            if (rows.length > 0) {
                 var parts = []
                 for (var i = 0; i < rows.length; i++)
-                    parts.push(qsTr("%1 至 %2（共 %3 行）").arg(rows[i].start_day).arg(rows[i].end_day).arg(rows[i].row_count))
+                    parts.push(qsTr("%1 至 %2（共 %3 行）").arg(_textValue(rows[i].start_day)).arg(_textValue(rows[i].end_day)).arg(_countDisplay(rows[i].row_count)))
                 text = parts.join("、")
             }
             dailyDetailStatusText = qsTr("守卫导出已拒绝写盘：区间与已导出区间重叠（%1），对方导入会重复加法；确认补导请点“仍要导出”放行").arg(text)
@@ -2843,85 +2925,96 @@ ColumnLayout {
             root.dailyDetailBusy = false
             dailyDetailGuardBlocked = false
             pendingGuardedDailyDetailPath = ""
-            dailyDetailStatusText = qsTr("守卫导出失败：%1").arg(message)
+            dailyDetailStatusText = qsTr("守卫导出失败：%1").arg(_textValue(message))
         }
         function onCharStatsDailyExportLedgerLoaded(data) {
             root.dailyExportLedgerBusy = false
-            if (!data.ledger_supported) {
+            if (!_isEntry(data)) return
+            if (data.ledger_supported !== true) {
                 dailyExportLedgerLoaded = false
                 dailyExportLedgerEntries = []
                 dailyExportLedgerStatusText = qsTr("本机无账本能力（旧库或无日仓），账本列表不可用；这不等于“无重叠导出”")
                 return
             }
             dailyExportLedgerLoaded = true
-            dailyExportLedgerEntries = data.entries
-            if (!data.entries || data.entries.length === 0)
+            dailyExportLedgerEntries = _cleanEntries(data.entries, 1000)
+            if (dailyExportLedgerEntries.length === 0)
                 dailyExportLedgerStatusText = qsTr("暂无守卫导出记录（尚未有记账的守卫导出）")
             else
-                dailyExportLedgerStatusText = qsTr("导出区间账本已加载：共 %1 条").arg(data.entries.length)
+                dailyExportLedgerStatusText = qsTr("导出区间账本已加载：共 %1 条").arg(dailyExportLedgerEntries.length)
         }
         function onCharStatsDailyExportLedgerFailed(message) {
             root.dailyExportLedgerBusy = false
             dailyExportLedgerLoaded = false
             dailyExportLedgerEntries = []
-            dailyExportLedgerStatusText = qsTr("导出区间账本查看失败：%1").arg(message)
+            dailyExportLedgerStatusText = qsTr("导出区间账本查看失败：%1").arg(_textValue(message))
         }
         function onCharStatsDailyExportLedgerExported(data) {
             root.dailyExportLedgerBusy = false
-            if (!data.ledger_supported)
-                dailyExportLedgerStatusText = qsTr("导出区间账本已导出（本机无账本能力，文件为空账本视图）：%1").arg(data.path)
+            if (!_isEntry(data)) return
+            if (data.ledger_supported !== true)
+                dailyExportLedgerStatusText = qsTr("导出区间账本已导出（本机无账本能力，文件为空账本视图）：%1").arg(_textValue(data.path))
             else
-                dailyExportLedgerStatusText = qsTr("导出区间账本已导出：%1（共 %2 条，含完整指纹）").arg(data.path).arg(data.entry_count)
+                dailyExportLedgerStatusText = qsTr("导出区间账本已导出：%1（共 %2 条，含完整指纹）").arg(_textValue(data.path)).arg(_countDisplay(data.entry_count))
         }
         function onCharStatsDailyExportLedgerExportFailed(message) {
             root.dailyExportLedgerBusy = false
-            dailyExportLedgerStatusText = qsTr("导出区间账本导出失败：%1").arg(message)
+            dailyExportLedgerStatusText = qsTr("导出区间账本导出失败：%1").arg(_textValue(message))
         }
         function onCharStatsDailyImportReceiptsLoaded(data) {
             root.dailyImportReceiptsBusy = false
-            if (!data.receipt_supported) {
+            if (!_isEntry(data)) return
+            if (data.receipt_supported !== true) {
                 dailyImportReceiptsLoaded = false
                 dailyImportReceiptsEntries = []
                 dailyImportReceiptsStatusText = qsTr("本机无回执能力（旧库或无日仓），回执列表不可用；这不等于“未导入过”")
                 return
             }
             dailyImportReceiptsLoaded = true
-            dailyImportReceiptsEntries = data.entries
-            if (!data.entries || data.entries.length === 0)
+            dailyImportReceiptsEntries = _cleanEntries(data.entries, 1000)
+            if (dailyImportReceiptsEntries.length === 0)
                 dailyImportReceiptsStatusText = qsTr("暂无导入回执（尚未成功导入过按日明细）")
             else
-                dailyImportReceiptsStatusText = qsTr("导入回执已加载：共 %1 条").arg(data.entries.length)
+                dailyImportReceiptsStatusText = qsTr("导入回执已加载：共 %1 条").arg(dailyImportReceiptsEntries.length)
         }
         function onCharStatsDailyImportReceiptsFailed(message) {
             root.dailyImportReceiptsBusy = false
             dailyImportReceiptsLoaded = false
             dailyImportReceiptsEntries = []
-            dailyImportReceiptsStatusText = qsTr("导入回执查看失败：%1").arg(message)
+            dailyImportReceiptsStatusText = qsTr("导入回执查看失败：%1").arg(_textValue(message))
         }
         function onCharStatsDailyImportReceiptsExported(data) {
             root.dailyImportReceiptsBusy = false
-            if (!data.receipt_supported)
-                dailyImportReceiptsStatusText = qsTr("导入回执已导出（本机无回执能力，文件为空回执视图）：%1").arg(data.path)
+            if (!_isEntry(data)) return
+            if (data.receipt_supported !== true)
+                dailyImportReceiptsStatusText = qsTr("导入回执已导出（本机无回执能力，文件为空回执视图）：%1").arg(_textValue(data.path))
             else
-                dailyImportReceiptsStatusText = qsTr("导入回执已导出：%1（共 %2 条，含完整指纹）").arg(data.path).arg(data.entry_count)
+                dailyImportReceiptsStatusText = qsTr("导入回执已导出：%1（共 %2 条，含完整指纹）").arg(_textValue(data.path)).arg(_countDisplay(data.entry_count))
         }
         function onCharStatsDailyImportReceiptsExportFailed(message) {
             root.dailyImportReceiptsBusy = false
-            dailyImportReceiptsStatusText = qsTr("导入回执导出失败：%1").arg(message)
+            dailyImportReceiptsStatusText = qsTr("导入回执导出失败：%1").arg(_textValue(message))
         }
         function onCharStatsDailyDetailImportPreviewed(data) {
             root.dailyDetailBusy = false
-            if (data.already_imported) {
+            if (!_isEntry(data)) return
+            if (data.already_imported === true) {
                 dailyDetailStatusText = qsTr("该文件已导入过，真实导入将是 no-op，未重复合并")
                 pendingDailyDetailOverlapText = ""
                 return
             }
-            pendingDailyDetailPath = data.path
-            pendingDailyDetailImported = data.imported
-            pendingDailyDetailNew = data.new
-            pendingDailyDetailChanged = data.changed
-            var rows = data.changed_rows
-            if (!rows || rows.length === 0) {
+            var importPath = _textValue(data.path)
+            var importImported = _validCount(data.imported)
+            var importNew = _validCount(data.new)
+            var importChanged = _validCount(data.changed)
+            if (importPath.length === 0 || importImported < 0 || importNew < 0 || importChanged < 0)
+                return
+            pendingDailyDetailPath = importPath
+            pendingDailyDetailImported = importImported
+            pendingDailyDetailNew = importNew
+            pendingDailyDetailChanged = importChanged
+            var rows = _cleanTextList(data.changed_rows, 10000)
+            if (rows.length === 0) {
                 pendingDailyDetailChangedRowsText = qsTr("无")
             } else {
                 pendingDailyDetailChangedRowsText = rows.slice(0, 20).join("、")
@@ -2931,8 +3024,8 @@ ColumnLayout {
             // Phase 23-part1，见 ADR-188：重叠预警只提示、不拦截——
             // 重叠天可能是另一台设备的正常数据，也可能是同一设备的
             // 重复导出，回执不记设备来源故无法区分，由用户确认。
-            var overlap = data.overlap_days
-            if (!overlap || overlap.length === 0) {
+            var overlap = _cleanTextList(data.overlap_days, 10000)
+            if (overlap.length === 0) {
                 pendingDailyDetailOverlapText = ""
             } else {
                 var shown = overlap.slice(0, 20).join("、")
@@ -2944,54 +3037,72 @@ ColumnLayout {
         }
         function onCharStatsDailyDetailImported(data) {
             root.dailyDetailBusy = false
-            if (data.already_imported) {
+            if (!_isEntry(data)) return
+            if (data.already_imported === true) {
                 dailyDetailStatusText = qsTr("该文件已导入过，未重复合并")
             } else {
                 dailyDetailStatusText = qsTr("按日明细导入成功：共 %1 行，新增 %2 行，变化 %3 行")
-                    .arg(data.imported)
-                    .arg(data.new)
-                    .arg(data.changed)
+                    .arg(_countDisplay(data.imported))
+                    .arg(_countDisplay(data.new))
+                    .arg(_countDisplay(data.changed))
             }
         }
         function onCharStatsDailyDetailFailed(message) {
             root.dailyDetailBusy = false
-            dailyDetailStatusText = qsTr("按日明细导入失败：%1").arg(message)
+            dailyDetailStatusText = qsTr("按日明细导入失败：%1").arg(_textValue(message))
         }
         function onCharStatsDailyDetailRestorePreviewed(data) {
             root.dailyDetailRestoreBusy = false
-            if (!data.daily_repository) {
+            if (!_isEntry(data)) return
+            if (data.daily_repository !== true) {
                 dailyDetailRestoreStatusText = qsTr("按日明细恢复不可用：本机无日仓，无法恢复区间日行")
                 return
             }
-            pendingDailyDetailRestorePath = data.path
-            pendingDailyDetailRestoreStartDay = data.start_day
-            pendingDailyDetailRestoreEndDay = data.end_day
-            pendingDailyDetailRestoreIncoming = data.incoming
-            pendingDailyDetailRestoreExisting = data.existing
+            var detailRestorePath = _textValue(data.path)
+            var detailRestoreStart = _textValue(data.start_day)
+            var detailRestoreEnd = _textValue(data.end_day)
+            var detailRestoreIncoming = _validCount(data.incoming)
+            var detailRestoreExisting = _validCount(data.existing)
+            if (detailRestorePath.length === 0 || detailRestoreStart.length === 0
+                    || detailRestoreEnd.length === 0
+                    || detailRestoreIncoming < 0 || detailRestoreExisting < 0)
+                return
+            pendingDailyDetailRestorePath = detailRestorePath
+            pendingDailyDetailRestoreStartDay = detailRestoreStart
+            pendingDailyDetailRestoreEndDay = detailRestoreEnd
+            pendingDailyDetailRestoreIncoming = detailRestoreIncoming
+            pendingDailyDetailRestoreExisting = detailRestoreExisting
             dailyDetailRestoreConfirmDialog.open()
         }
         function onCharStatsDailyDetailRestored(data) {
             root.dailyDetailRestoreBusy = false
+            if (!_isEntry(data)) return
             dailyDetailRestoreStatusText = qsTr("按日明细恢复成功：%1 至 %2 已写回 %3 行（回执与账本未动）")
-                .arg(data.start_day)
-                .arg(data.end_day)
-                .arg(data.restored)
+                .arg(_textValue(data.start_day))
+                .arg(_textValue(data.end_day))
+                .arg(_countDisplay(data.restored))
         }
         function onCharStatsDailyDetailRestoreFailed(message) {
             root.dailyDetailRestoreBusy = false
-            dailyDetailRestoreStatusText = qsTr("按日明细恢复失败：%1").arg(message)
+            dailyDetailRestoreStatusText = qsTr("按日明细恢复失败：%1").arg(_textValue(message))
         }
         function onCharStatsDailyDetailDeletePreviewed(data) {
             root.dailyDetailDeleteBusy = false
-            if (!data.daily_repository) {
+            if (!_isEntry(data)) return
+            if (data.daily_repository !== true) {
                 dailyDetailDeleteStatusText = qsTr("按日明细删除不可用：本机无日仓，无法删除区间日行")
                 return
             }
-            pendingDailyDetailDeleteStartDay = data.start_day
-            pendingDailyDetailDeleteEndDay = data.end_day
-            pendingDailyDetailDeleteExisting = data.existing_rows
-            var days = data.days_with_rows
-            if (!days || days.length === 0) {
+            var deleteStart = _textValue(data.start_day)
+            var deleteEnd = _textValue(data.end_day)
+            var deleteExisting = _validCount(data.existing_rows)
+            if (deleteStart.length === 0 || deleteEnd.length === 0 || deleteExisting < 0)
+                return
+            pendingDailyDetailDeleteStartDay = deleteStart
+            pendingDailyDetailDeleteEndDay = deleteEnd
+            pendingDailyDetailDeleteExisting = deleteExisting
+            var days = _cleanTextList(data.days_with_rows, 10000)
+            if (days.length === 0) {
                 pendingDailyDetailDeleteDaysText = qsTr("无")
             } else {
                 pendingDailyDetailDeleteDaysText = days.slice(0, 20).join("、")
@@ -3002,69 +3113,73 @@ ColumnLayout {
         }
         function onCharStatsDailyDetailDeleted(data) {
             root.dailyDetailDeleteBusy = false
+            if (!_isEntry(data)) return
             dailyDetailDeleteStatusText = qsTr("按日明细删除成功：%1 至 %2 已删除 %3 行（回执与账本未动，删后重导仍会被回执挡住）")
-                .arg(data.start_day)
-                .arg(data.end_day)
-                .arg(data.deleted)
+                .arg(_textValue(data.start_day))
+                .arg(_textValue(data.end_day))
+                .arg(_countDisplay(data.deleted))
         }
         function onCharStatsDailyDetailDeleteFailed(message) {
             root.dailyDetailDeleteBusy = false
-            dailyDetailDeleteStatusText = qsTr("按日明细删除失败：%1").arg(message)
+            dailyDetailDeleteStatusText = qsTr("按日明细删除失败：%1").arg(_textValue(message))
         }
         function onCharStatsDailyRangeSummaryLoaded(data) {
             root.dailyRangeSummaryBusy = false
+            if (!_isEntry(data)) return
             dailyRangeSummaryLoaded = true
             dailyRangeSummaryText = qsTr("%1 至 %2：共 %3 天，有记录 %4 天，无记录 %5 天，去重 %6 字，击键 %7 次，错误 %8 次，错误率 %9%，平均耗时 %10ms，总耗时 %11ms")
-                .arg(data.start_day)
-                .arg(data.end_day)
-                .arg(data.days_in_range)
-                .arg(data.days_with_records)
-                .arg(data.days_without_records)
-                .arg(data.distinct_chars)
-                .arg(data.total_keystrokes)
-                .arg(data.total_errors)
-                .arg(data.error_rate)
-                .arg(data.avg_ms)
-                .arg(data.total_ms)
+                .arg(_textValue(data.start_day))
+                .arg(_textValue(data.end_day))
+                .arg(_countDisplay(data.days_in_range))
+                .arg(_countDisplay(data.days_with_records))
+                .arg(_countDisplay(data.days_without_records))
+                .arg(_countDisplay(data.distinct_chars))
+                .arg(_countDisplay(data.total_keystrokes))
+                .arg(_countDisplay(data.total_errors))
+                .arg(_rateDisplay(data.error_rate))
+                .arg(_msDisplay(data.avg_ms))
+                .arg(_msDisplay(data.total_ms))
             dailyRangeSummaryStatusText = qsTr("区间汇总已更新（只读聚合，不写库、不记账、不记回执）")
         }
         function onCharStatsDailyRangeSummaryFailed(message) {
             root.dailyRangeSummaryBusy = false
             dailyRangeSummaryLoaded = false
             dailyRangeSummaryText = ""
-            dailyRangeSummaryStatusText = qsTr("区间汇总失败：%1").arg(message)
+            dailyRangeSummaryStatusText = qsTr("区间汇总失败：%1").arg(_textValue(message))
         }
         function onCharStatsDailyRangeSummaryExported(data) {
             root.dailyRangeSummaryBusy = false
-            dailyRangeSummaryStatusText = qsTr("区间汇总已导出：%1（%2 至 %3，只读聚合，不写库、不记账、不记回执）").arg(data.path).arg(data.start_day).arg(data.end_day)
+            if (!_isEntry(data)) return
+            dailyRangeSummaryStatusText = qsTr("区间汇总已导出：%1（%2 至 %3，只读聚合，不写库、不记账、不记回执）").arg(_textValue(data.path)).arg(_textValue(data.start_day)).arg(_textValue(data.end_day))
         }
         function onCharStatsDailyRangeSummaryExportFailed(message) {
             root.dailyRangeSummaryBusy = false
-            dailyRangeSummaryStatusText = qsTr("区间汇总导出失败：%1").arg(message)
+            dailyRangeSummaryStatusText = qsTr("区间汇总导出失败：%1").arg(_textValue(message))
         }
         function onCharStatsDailyRangeRankingLoaded(data) {
             root.dailyRangeRankingBusy = false
+            if (!_isEntry(data)) return
             dailyRangeRankingMinCountShown = dailyRangeRankingMinCountSpinBox.value
-            var totals = data.totals || {}
+            var totals = _isEntry(data.totals) ? data.totals : {}
             dailyRangeRankingTotalsText = qsTr("%1 至 %2：共 %3 字，%4 次击键，%5 次错误，错误率 %6%，平均耗时 %7ms（有记录 %8 天），总耗时 %9ms")
-                .arg(data.start_day || "")
-                .arg(data.end_day || "")
-                .arg(totals.distinct_chars || 0)
-                .arg(totals.total_keystrokes || 0)
-                .arg(totals.total_errors || 0)
-                .arg(totals.error_rate || 0)
-                .arg(totals.avg_ms || 0)
-                .arg(data.days_with_records || 0)
-                .arg(totals.total_ms || 0)
-            dailyRangeRankingWeakestEntries = data.weakest_by_error_rate || []
-            dailyRangeRankingSlowestEntries = data.slowest_by_avg_ms || []
-            dailyRangeRankingMostEntries = data.most_practiced || []
+                .arg(_textValue(data.start_day))
+                .arg(_textValue(data.end_day))
+                .arg(_countDisplay(totals.distinct_chars))
+                .arg(_countDisplay(totals.total_keystrokes))
+                .arg(_countDisplay(totals.total_errors))
+                .arg(_rateDisplay(totals.error_rate))
+                .arg(_msDisplay(totals.avg_ms))
+                .arg(_countDisplay(data.days_with_records))
+                .arg(_msDisplay(totals.total_ms))
+            dailyRangeRankingWeakestEntries = _cleanEntries(data.weakest_by_error_rate, 500)
+            dailyRangeRankingSlowestEntries = _cleanEntries(data.slowest_by_avg_ms, 500)
+            dailyRangeRankingMostEntries = _cleanEntries(data.most_practiced, 500)
             dailyRangeRankingWeakestText = _formatDailyRangeRankingEntries(data.weakest_by_error_rate, "error")
             dailyRangeRankingSlowestText = _formatDailyRangeRankingEntries(data.slowest_by_avg_ms, "slow")
             dailyRangeRankingMostText = _formatDailyRangeRankingEntries(data.most_practiced, "count")
-            var buckets = data.error_rate_buckets || {}
-            dailyRangeRankingBucketsText = (buckets.zero || 0) + " / " + (buckets.low || 0)
-                + " / " + (buckets.medium || 0) + " / " + (buckets.high || 0)
+            var buckets = _isEntry(data.error_rate_buckets) ? data.error_rate_buckets : {}
+            dailyRangeRankingBucketsText = _countDisplay(buckets.zero) + " / " + _countDisplay(buckets.low)
+                + " / " + _countDisplay(buckets.medium) + " / " + _countDisplay(buckets.high)
             dailyRangeRankingLoaded = true
             dailyRangeRankingStatusText = qsTr("区间单字榜单已生成（只读，未改库）")
         }
@@ -3074,55 +3189,63 @@ ColumnLayout {
             dailyRangeRankingWeakestEntries = []
             dailyRangeRankingSlowestEntries = []
             dailyRangeRankingMostEntries = []
-            dailyRangeRankingStatusText = qsTr("区间单字榜单生成失败：%1").arg(message)
+            dailyRangeRankingStatusText = qsTr("区间单字榜单生成失败：%1").arg(_textValue(message))
         }
         function onCharStatsDailyRangeRankingExported(data) {
             root.dailyRangeRankingBusy = false
+            if (!_isEntry(data)) return
             dailyRangeRankingStatusText = qsTr("区间单字榜单已导出：%1（%2 至 %3，榜单 %4 条，最低 %5 次）")
-                .arg(data.path)
-                .arg(data.start_day)
-                .arg(data.end_day)
-                .arg(data.top_n)
-                .arg(data.min_count)
+                .arg(_textValue(data.path))
+                .arg(_textValue(data.start_day))
+                .arg(_textValue(data.end_day))
+                .arg(_countDisplay(data.top_n))
+                .arg(_countDisplay(data.min_count))
         }
         function onCharStatsDailyRangeRankingExportFailed(message) {
             root.dailyRangeRankingBusy = false
-            dailyRangeRankingStatusText = qsTr("区间单字榜单导出失败：%1").arg(message)
+            dailyRangeRankingStatusText = qsTr("区间单字榜单导出失败：%1").arg(_textValue(message))
         }
         function onCharStatsDailyRangeComparisonLoaded(data) {
             root.dailyRangeComparisonBusy = false
+            if (!_isEntry(data)) return
             dailyRangeComparisonMinCountShown = dailyRangeComparisonMinCountSpinBox.value
-            var base = data.base || {}
-            var compare = data.compare || {}
-            var delta = data.totals_delta || {}
+            var base = _isEntry(data.base) ? data.base : {}
+            var compare = _isEntry(data.compare) ? data.compare : {}
+            var delta = _isEntry(data.totals_delta) ? data.totals_delta : {}
             dailyRangeComparisonBaseText = qsTr("基准 %1 至 %2：共 %3 天，有记录 %4 天，去重 %5 字，击键 %6 次，错误 %7 次，错误率 %8%，平均耗时 %9ms，总耗时 %10ms")
                 .arg(base.start_day || "")
                 .arg(base.end_day || "")
-                .arg(base.days_in_range || 0)
-                .arg(base.days_with_records || 0)
-                .arg(base.distinct_chars || 0)
-                .arg(base.total_keystrokes || 0)
-                .arg(base.total_errors || 0)
-                .arg(base.error_rate || 0)
-                .arg(base.avg_ms || 0)
-                .arg(base.total_ms || 0)
+                .arg(_countDisplay(base.days_in_range))
+                .arg(_countDisplay(base.days_with_records))
+                .arg(_countDisplay(base.distinct_chars))
+                .arg(_countDisplay(base.total_keystrokes))
+                .arg(_countDisplay(base.total_errors))
+                .arg(_rateDisplay(base.error_rate))
+                .arg(_msDisplay(base.avg_ms))
+                .arg(_msDisplay(base.total_ms))
             dailyRangeComparisonCompareText = qsTr("对比 %1 至 %2：共 %3 天，有记录 %4 天，去重 %5 字，击键 %6 次，错误 %7 次，错误率 %8%，平均耗时 %9ms，总耗时 %10ms")
                 .arg(compare.start_day || "")
                 .arg(compare.end_day || "")
-                .arg(compare.days_in_range || 0)
-                .arg(compare.days_with_records || 0)
-                .arg(compare.distinct_chars || 0)
-                .arg(compare.total_keystrokes || 0)
-                .arg(compare.total_errors || 0)
-                .arg(compare.error_rate || 0)
-                .arg(compare.avg_ms || 0)
-                .arg(compare.total_ms || 0)
-            var deltaKeys = (delta.total_keystrokes || 0) >= 0 ? "+" + (delta.total_keystrokes || 0) : "" + (delta.total_keystrokes || 0)
-            var deltaErrors = (delta.total_errors || 0) >= 0 ? "+" + (delta.total_errors || 0) : "" + (delta.total_errors || 0)
-            var deltaChars = (delta.distinct_chars || 0) >= 0 ? "+" + (delta.distinct_chars || 0) : "" + (delta.distinct_chars || 0)
-            var deltaRate = (delta.error_rate_pp || 0) >= 0 ? "+" + (delta.error_rate_pp || 0) : "" + (delta.error_rate_pp || 0)
-            var deltaAvg = (delta.avg_ms || 0) >= 0 ? "+" + (delta.avg_ms || 0) : "" + (delta.avg_ms || 0)
-            var deltaTotal = (delta.total_ms || 0) >= 0 ? "+" + (delta.total_ms || 0) : "" + (delta.total_ms || 0)
+                .arg(_countDisplay(compare.days_in_range))
+                .arg(_countDisplay(compare.days_with_records))
+                .arg(_countDisplay(compare.distinct_chars))
+                .arg(_countDisplay(compare.total_keystrokes))
+                .arg(_countDisplay(compare.total_errors))
+                .arg(_rateDisplay(compare.error_rate))
+                .arg(_msDisplay(compare.avg_ms))
+                .arg(_msDisplay(compare.total_ms))
+            var deltaKeysValue = _signedDisplay(delta.total_keystrokes, 1000000000000)
+            var deltaKeys = deltaKeysValue >= 0 ? "+" + deltaKeysValue : "" + deltaKeysValue
+            var deltaErrorsValue = _signedDisplay(delta.total_errors, 1000000000000)
+            var deltaErrors = deltaErrorsValue >= 0 ? "+" + deltaErrorsValue : "" + deltaErrorsValue
+            var deltaCharsValue = _signedDisplay(delta.distinct_chars, 1000000000000)
+            var deltaChars = deltaCharsValue >= 0 ? "+" + deltaCharsValue : "" + deltaCharsValue
+            var deltaRateValue = _signedDisplay(delta.error_rate_pp, 100)
+            var deltaRate = deltaRateValue >= 0 ? "+" + deltaRateValue : "" + deltaRateValue
+            var deltaAvgValue = _signedDisplay(delta.avg_ms, 1000000000000000)
+            var deltaAvg = deltaAvgValue >= 0 ? "+" + deltaAvgValue : "" + deltaAvgValue
+            var deltaTotalValue = _signedDisplay(delta.total_ms, 1000000000000000)
+            var deltaTotal = deltaTotalValue >= 0 ? "+" + deltaTotalValue : "" + deltaTotalValue
             dailyRangeComparisonDeltaText = qsTr("总量差（对比 − 基准）：去重 %1 字，击键 %2 次，错误 %3 次，错误率 %4 百分点，平均耗时 %5ms，总耗时 %6ms")
                 .arg(deltaChars)
                 .arg(deltaKeys)
@@ -3132,8 +3255,8 @@ ColumnLayout {
                 .arg(deltaTotal)
             dailyRangeComparisonImprovedText = _formatDailyRangeComparisonEntries(data.most_improved)
             dailyRangeComparisonWorsenedText = _formatDailyRangeComparisonEntries(data.most_worsened)
-            dailyRangeComparisonImprovedEntries = data.most_improved || []
-            dailyRangeComparisonWorsenedEntries = data.most_worsened || []
+            dailyRangeComparisonImprovedEntries = _cleanEntries(data.most_improved, 500)
+            dailyRangeComparisonWorsenedEntries = _cleanEntries(data.most_worsened, 500)
             dailyRangeComparisonLoaded = true
             dailyRangeComparisonStatusText = qsTr("区间对比已生成（只读，未改库）")
         }
@@ -3147,42 +3270,44 @@ ColumnLayout {
             dailyRangeComparisonWorsenedText = ""
             dailyRangeComparisonImprovedEntries = []
             dailyRangeComparisonWorsenedEntries = []
-            dailyRangeComparisonStatusText = qsTr("区间对比失败：%1").arg(message)
+            dailyRangeComparisonStatusText = qsTr("区间对比失败：%1").arg(_textValue(message))
         }
         function onCharStatsDailyRangeComparisonExported(data) {
             root.dailyRangeComparisonBusy = false
+            if (!_isEntry(data)) return
             dailyRangeComparisonStatusText = qsTr("区间对比已导出：%1（基准 %2 至 %3，对比 %4 至 %5，榜单 %6 条，最低 %7 次）")
-                .arg(data.path)
-                .arg(data.base_start_day)
-                .arg(data.base_end_day)
-                .arg(data.compare_start_day)
-                .arg(data.compare_end_day)
-                .arg(data.top_n)
-                .arg(data.min_count)
+                .arg(_textValue(data.path))
+                .arg(_textValue(data.base_start_day))
+                .arg(_textValue(data.base_end_day))
+                .arg(_textValue(data.compare_start_day))
+                .arg(_textValue(data.compare_end_day))
+                .arg(_countDisplay(data.top_n))
+                .arg(_countDisplay(data.min_count))
         }
         function onCharStatsDailyRangeComparisonExportFailed(message) {
             root.dailyRangeComparisonBusy = false
-            dailyRangeComparisonStatusText = qsTr("区间对比导出失败：%1").arg(message)
+            dailyRangeComparisonStatusText = qsTr("区间对比导出失败：%1").arg(_textValue(message))
         }
         function onCharStatsDailyCharHistoryLoaded(data) {
             root.dailyCharHistoryBusy = false
-            var totals = data.totals || {}
+            if (!_isEntry(data)) return
+            var totals = _isEntry(data.totals) ? data.totals : {}
             dailyCharHistoryTotalsText = qsTr("“%1” %2 至 %3：共 %4 天，有记录 %5 天，无记录 %6 天，首记 %7，末记 %8，击键 %9 次，错误 %10 次，错误率 %11%，平均耗时 %12ms，总耗时 %13ms")
-                .arg(data.char || "")
-                .arg(data.start_day || "")
-                .arg(data.end_day || "")
-                .arg(data.days_in_range || 0)
-                .arg(data.days_with_records || 0)
-                .arg(data.days_without_records || 0)
-                .arg(data.first_record_day || qsTr("无"))
-                .arg(data.last_record_day || qsTr("无"))
-                .arg(totals.total_keystrokes || 0)
-                .arg(totals.total_errors || 0)
-                .arg(totals.error_rate || 0)
-                .arg(totals.avg_ms || 0)
-                .arg(totals.total_ms || 0)
+                .arg(_textValue(data.char))
+                .arg(_textValue(data.start_day))
+                .arg(_textValue(data.end_day))
+                .arg(_countDisplay(data.days_in_range))
+                .arg(_countDisplay(data.days_with_records))
+                .arg(_countDisplay(data.days_without_records))
+                .arg(_textValue(data.first_record_day) || qsTr("无"))
+                .arg(_textValue(data.last_record_day) || qsTr("无"))
+                .arg(_countDisplay(totals.total_keystrokes))
+                .arg(_countDisplay(totals.total_errors))
+                .arg(_rateDisplay(totals.error_rate))
+                .arg(_msDisplay(totals.avg_ms))
+                .arg(_msDisplay(totals.total_ms))
             dailyCharHistorySeriesText = _formatDailyCharHistorySeries(data.series)
-            dailyCharHistorySeries = data.series || []
+            dailyCharHistorySeries = _cleanEntries(data.series, 366)
             dailyCharHistoryLoaded = true
             dailyCharHistoryStatusText = qsTr("单字轨迹已生成（只读，未改库）")
         }
@@ -3192,22 +3317,23 @@ ColumnLayout {
             dailyCharHistoryTotalsText = ""
             dailyCharHistorySeriesText = ""
             dailyCharHistorySeries = []
-            dailyCharHistoryStatusText = qsTr("单字轨迹失败：%1").arg(message)
+            dailyCharHistoryStatusText = qsTr("单字轨迹失败：%1").arg(_textValue(message))
         }
         function onCharStatsDailyCharHistoryExported(data) {
             root.dailyCharHistoryBusy = false
+            if (!_isEntry(data)) return
             dailyCharHistoryStatusText = qsTr("单字轨迹已导出：%1（“%2” %3 至 %4，共 %5 天，有记录 %6 天，击键 %7 次）")
-                .arg(data.path)
-                .arg(data.char)
-                .arg(data.start_day)
-                .arg(data.end_day)
-                .arg(data.days_in_range)
-                .arg(data.days_with_records)
-                .arg(data.total_keystrokes)
+                .arg(_textValue(data.path))
+                .arg(_textValue(data.char))
+                .arg(_textValue(data.start_day))
+                .arg(_textValue(data.end_day))
+                .arg(_countDisplay(data.days_in_range))
+                .arg(_countDisplay(data.days_with_records))
+                .arg(_countDisplay(data.total_keystrokes))
         }
         function onCharStatsDailyCharHistoryExportFailed(message) {
             root.dailyCharHistoryBusy = false
-            dailyCharHistoryStatusText = qsTr("单字轨迹导出失败：%1").arg(message)
+            dailyCharHistoryStatusText = qsTr("单字轨迹导出失败：%1").arg(_textValue(message))
         }
     }
 }

@@ -35,10 +35,26 @@ Item {
     // 供给（回调形如 function(ch) { return appBridge.getZitiHint(ch); }，
     // 调用方在 appBridge 为空时以守卫回空串）。
     function refresh(zitiEnabled, cursorPos, upperText, hintForChar) {
+        // ADR-725：bool 只认真 bool；upperText 只认 string；
+        // cursorPos 只认有限整数且在界内（NaN 不取首字），
+        // 失败清 hint；回调返回值只认 string。
+        zitiEnabled = zitiEnabled === true;
         if (!zitiEnabled || typeof hintForChar !== "function") {
             root.currentHint = "";
             return;
         }
+        if (typeof upperText !== "string"
+                || typeof cursorPos !== "number" || !isFinite(cursorPos)
+                || Math.floor(cursorPos) !== cursorPos || cursorPos < 0) {
+            root.currentHint = "";
+            return;
+        }
+        cursorPos = Math.min(upperText.length, cursorPos);
+        var _hintForChar = hintForChar;
+        hintForChar = function(ch) {
+            var hint = _hintForChar(ch);
+            return typeof hint === "string" ? hint : "";
+        };
         // ADR-690：cursorPos 是 UTF-16 码元位置，charAt 取星平面字
         // 只得孤立高代理、字提示永远查不到；按码点取完整字。
         var ch = CodePointText.charAtUnit(upperText, cursorPos);

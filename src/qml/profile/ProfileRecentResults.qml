@@ -502,6 +502,15 @@ Frame {
     // 右键复制仍调 appBridge.copyToClipboard（动作类调用）。
     property var typingHistoryRecords: []
 
+    // ADR-725：记录只认数组（字符串曾逐字成行、巨数组全量建行），
+    // 畸形赋值清为空态不裸崩。
+    onTypingHistoryRecordsChanged: {
+        if (!(Array.isArray(typingHistoryRecords) || Object.prototype.toString.call(typingHistoryRecords) === "[object V4Sequence]"))
+            typingHistoryRecords = [];
+        else if (typingHistoryRecords.length > 500)
+            typingHistoryRecords = typingHistoryRecords.slice(0, 500);
+    }
+
     readonly property int __xs: 4
     readonly property int __sm: 8
     readonly property int __md: 16
@@ -512,6 +521,7 @@ Frame {
     // 阈值与单位，数值 1 位小数；缺失 / 非法 / 负值以 "-" 兜底。
     function _formatSessionTime(seconds) {
         if (seconds === undefined || seconds === null || seconds < 0) return "-";
+        if (typeof seconds !== "number" || !Number.isFinite(seconds) || seconds > 1000000000000000) return "-";
         var s = Number(seconds);
         if (isNaN(s) || s < 0) return "-";
         if (s < 60) return s.toFixed(1) + qsTr("秒");
@@ -524,6 +534,7 @@ Frame {
     // 快照外注入的脏记录）。
     function _formatErrorChars(count) {
         if (count === undefined || count === null || count < 0) return "-";
+        if (typeof count !== "number" || !Number.isFinite(count) || count > 1000000000000000) return "-";
         var n = Number(count);
         if (isNaN(n) || n < 0) return "-";
         return Math.trunc(n) + qsTr("字");
@@ -537,6 +548,11 @@ Frame {
     function _formatCorrectChars(charNum, wrongNum) {
         if (charNum === undefined || charNum === null || charNum < 0) return "-";
         if (wrongNum === undefined || wrongNum === null || wrongNum < 0) return "-";
+        if (typeof charNum !== "number" || !Number.isFinite(charNum)
+                || typeof wrongNum !== "number"
+                || !Number.isFinite(wrongNum)
+                || charNum > 1000000000000000
+                || wrongNum > 1000000000000000) return "-";
         var c = Number(charNum);
         var w = Number(wrongNum);
         if (isNaN(c) || isNaN(w) || c < 0 || w < 0) return "-";
@@ -551,6 +567,7 @@ Frame {
     // 与单场 time 同款“负值由显示侧兜底”，见 Phase 51 收口）。
     function _formatPeakSpeed(value) {
         if (value === undefined || value === null || value < 0) return "-";
+        if (typeof value !== "number" || !Number.isFinite(value) || value > 1000000000000000) return "-";
         var v = Number(value);
         if (isNaN(v) || v < 0) return "-";
         return v.toFixed(1);
@@ -563,6 +580,11 @@ Frame {
     function _accuracyValue(charNum, wrongNum) {
         if (charNum === undefined || charNum === null || charNum < 0) return null;
         if (wrongNum === undefined || wrongNum === null || wrongNum < 0) return null;
+        if (typeof charNum !== "number" || !Number.isFinite(charNum)
+                || typeof wrongNum !== "number"
+                || !Number.isFinite(wrongNum)
+                || charNum > 1000000000000000
+                || wrongNum > 1000000000000000) return null;
         var c = Number(charNum);
         var w = Number(wrongNum);
         if (isNaN(c) || isNaN(w) || c < 0 || w < 0 || c <= 0) return null;
@@ -587,6 +609,7 @@ Frame {
     // 见 Phase 58 收口）；不是单场击键速率 keyStroke（键/秒）。
     function _formatKeyStrokeCount(count) {
         if (count === undefined || count === null || count < 0) return "-";
+        if (typeof count !== "number" || !Number.isFinite(count) || count > 1000000000000000) return "-";
         var n = Number(count);
         if (isNaN(n) || n < 0) return "-";
         return Math.trunc(n) + qsTr("次");
@@ -599,6 +622,7 @@ Frame {
     // 见 Phase 106 收口）；不是退格次数 backspaceCount（键）。
     function _formatCorrectionCount(count) {
         if (count === undefined || count === null || count < 0) return "-";
+        if (typeof count !== "number" || !Number.isFinite(count) || count > 1000000000000000) return "-";
         var n = Number(count);
         if (isNaN(n) || n < 0) return "-";
         return Math.trunc(n) + qsTr("次");
@@ -611,6 +635,7 @@ Frame {
     // 见 Phase 107 收口）；不是回改次数 correctionCount（次）。
     function _formatBackspaceCount(count) {
         if (count === undefined || count === null || count < 0) return "-";
+        if (typeof count !== "number" || !Number.isFinite(count) || count > 1000000000000000) return "-";
         var n = Number(count);
         if (isNaN(n) || n < 0) return "-";
         return Math.trunc(n) + qsTr("键");
@@ -623,6 +648,7 @@ Frame {
     // （与键准列同款百分数量纲，见 ADR-301）；不是键准 keyAccuracy。
     function _formatWordTypingRate(rate) {
         if (rate === undefined || rate === null || rate < 0) return "-";
+        if (typeof rate !== "number" || !Number.isFinite(rate) || rate > 1000000000000000) return "-";
         var v = Number(rate);
         if (isNaN(v) || v < 0) return "-";
         return v.toFixed(1) + "%";
@@ -635,6 +661,7 @@ Frame {
     // 量纲，见 ADR-361）；不是回改次数 correctionCount。
     function _formatBiaoDingCount(count) {
         if (count === undefined || count === null || count < 0) return "-";
+        if (typeof count !== "number" || !Number.isFinite(count) || count > 1000000000000000) return "-";
         var n = Number(count);
         if (isNaN(n) || n < 0) return "-";
         return Math.trunc(n) + qsTr("次");
@@ -648,6 +675,7 @@ Frame {
     // 见 Phase 65 收口）。
     function _formatPeakKeyStroke(value) {
         if (value === undefined || value === null || value < 0) return "-";
+        if (typeof value !== "number" || !Number.isFinite(value) || value > 1000000000000000) return "-";
         var v = Number(value);
         if (isNaN(v) || v < 0) return "-";
         return v.toFixed(1);
@@ -665,6 +693,7 @@ Frame {
     // 见 ADR-303）。
     function _formatPeakCodeLength(value) {
         if (value === undefined || value === null || value <= 0) return "-";
+        if (typeof value !== "number" || !Number.isFinite(value) || value > 1000000000000000) return "-";
         var v = Number(value);
         if (isNaN(v) || v <= 0) return "-";
         return v.toFixed(2);
@@ -682,6 +711,7 @@ Frame {
     // 见 ADR-299）。
     function _formatCodeLength(value) {
         if (value === undefined || value === null || value <= 0) return "-";
+        if (typeof value !== "number" || !Number.isFinite(value) || value > 1000000000000000) return "-";
         var v = Number(value);
         if (isNaN(v) || v <= 0) return "-";
         return v.toFixed(2);
@@ -699,6 +729,7 @@ Frame {
     // ADR-259；与平均码长列不同：码长 0.0 是“无字场”哨兵，见 ADR-299）。
     function _formatKeyStroke(value) {
         if (value === undefined || value === null || value < 0) return "-";
+        if (typeof value !== "number" || !Number.isFinite(value) || value > 1000000000000000) return "-";
         var v = Number(value);
         if (isNaN(v) || v < 0) return "-";
         return v.toFixed(1);
@@ -715,6 +746,7 @@ Frame {
     // ADR-259）。
     function _formatEffectiveSpeed(value) {
         if (value === undefined || value === null || value < 0) return "-";
+        if (typeof value !== "number" || !Number.isFinite(value) || value > 1000000000000000) return "-";
         var v = Number(value);
         if (isNaN(v) || v < 0) return "-";
         return v.toFixed(1);
@@ -728,6 +760,7 @@ Frame {
     // （错字等于字数的场记 0.0 是落库值本身，与速度同款，见 ADR-259）。
     function _formatAccuracyValue(value) {
         if (value === undefined || value === null || value < 0) return "-";
+        if (typeof value !== "number" || !Number.isFinite(value) || value > 1000000000000000) return "-";
         var v = Number(value);
         if (isNaN(v) || v < 0) return "-";
         return v.toFixed(1) + "%";
@@ -743,6 +776,7 @@ Frame {
     // 的场记 0 是落库值本身，与速度同款，见 ADR-259）。
     function _formatPenalizedCharCount(count) {
         if (count === undefined || count === null || count < 0) return "-";
+        if (typeof count !== "number" || !Number.isFinite(count) || count > 1000000000000000) return "-";
         var n = Number(count);
         if (isNaN(n) || n < 0) return "-";
         return Math.trunc(n) + qsTr("字");
@@ -757,6 +791,7 @@ Frame {
     // 可直显（无回改的场记 0.0 是落库值本身，与速度同款，见 ADR-259）。
     function _formatCorrectionRate(value) {
         if (value === undefined || value === null || value < 0) return "-";
+        if (typeof value !== "number" || !Number.isFinite(value) || value > 1000000000000000) return "-";
         var v = Number(value);
         if (isNaN(v) || v < 0) return "-";
         return v.toFixed(1) + "%";
@@ -771,6 +806,7 @@ Frame {
     // 可直显（无退格的场记 0.0 是落库值本身，与速度同款，见 ADR-259）。
     function _formatBackspaceRate(value) {
         if (value === undefined || value === null || value < 0) return "-";
+        if (typeof value !== "number" || !Number.isFinite(value) || value > 1000000000000000) return "-";
         var v = Number(value);
         if (isNaN(v) || v < 0) return "-";
         return v.toFixed(1) + "%";
@@ -785,6 +821,7 @@ Frame {
     // 可直显（无标顶的场记 0.0 是落库值本身，与速度同款，见 ADR-259）。
     function _formatBiaoDingRate(value) {
         if (value === undefined || value === null || value < 0) return "-";
+        if (typeof value !== "number" || !Number.isFinite(value) || value > 1000000000000000) return "-";
         var v = Number(value);
         if (isNaN(v) || v < 0) return "-";
         return v.toFixed(1) + "%";
@@ -799,6 +836,7 @@ Frame {
     // 0.0 可直显（无慢字的场记 0.0 是落库值本身，与速度同款，见 ADR-259）。
     function _formatSlowestCharTime(value) {
         if (value === undefined || value === null || value < 0) return "-";
+        if (typeof value !== "number" || !Number.isFinite(value) || value > 1000000000000000) return "-";
         var v = Number(value);
         if (isNaN(v) || v < 0) return "-";
         return v.toFixed(1) + qsTr("秒");
@@ -813,6 +851,7 @@ Frame {
     // 是落库值本身，与速度同款，见 ADR-259）。
     function _formatSlowCharCount(count) {
         if (count === undefined || count === null || count < 0) return "-";
+        if (typeof count !== "number" || !Number.isFinite(count) || count > 1000000000000000) return "-";
         var n = Number(count);
         if (isNaN(n) || n < 0) return "-";
         return Math.trunc(n) + qsTr("个");
@@ -827,6 +866,7 @@ Frame {
     // 0.0 可直显（无慢字的场记 0.0 是落库值本身，与速度同款，见 ADR-259）。
     function _formatSlowCharTotalTime(value) {
         if (value === undefined || value === null || value < 0) return "-";
+        if (typeof value !== "number" || !Number.isFinite(value) || value > 1000000000000000) return "-";
         var v = Number(value);
         if (isNaN(v) || v < 0) return "-";
         return v.toFixed(1) + qsTr("秒");
@@ -842,6 +882,7 @@ Frame {
     // （与峰值码长列同款，见 ADR-371），与最慢字耗时列 0.0 可直显不同。
     function _formatFirstCharTime(value) {
         if (value === undefined || value === null || value <= 0) return "-";
+        if (typeof value !== "number" || !Number.isFinite(value) || value > 1000000000000000) return "-";
         var v = Number(value);
         if (isNaN(v) || v <= 0) return "-";
         return v.toFixed(1) + qsTr("秒");
@@ -858,6 +899,7 @@ Frame {
     // （与首字耗时列同款，见 ADR-395），与最慢字耗时列 0.0 可直显不同。
     function _formatFastestCharTime(value) {
         if (value === undefined || value === null || value <= 0) return "-";
+        if (typeof value !== "number" || !Number.isFinite(value) || value > 1000000000000000) return "-";
         var v = Number(value);
         if (isNaN(v) || v <= 0) return "-";
         return v.toFixed(2) + qsTr("秒");
@@ -873,6 +915,7 @@ Frame {
     // ADR-259），不设“-”哨兵，与错字 / 回改 / 退格等计数列同款。
     function _formatLongestCorrectStreak(count) {
         if (count === undefined || count === null || count < 0) return "-";
+        if (typeof count !== "number" || !Number.isFinite(count) || count > 1000000000000000) return "-";
         var n = Number(count);
         if (isNaN(n) || n < 0) return "-";
         return Math.trunc(n) + qsTr("字");
@@ -888,6 +931,7 @@ Frame {
     // ADR-259），不设“-”哨兵，与错字 / 回改 / 退格等计数列同款。
     function _formatLongestWrongStreak(count) {
         if (count === undefined || count === null || count < 0) return "-";
+        if (typeof count !== "number" || !Number.isFinite(count) || count > 1000000000000000) return "-";
         var n = Number(count);
         if (isNaN(n) || n < 0) return "-";
         return Math.trunc(n) + qsTr("字");
@@ -904,6 +948,7 @@ Frame {
     // 等计数列同款。
     function _formatAvgCorrectStreak(value) {
         if (value === undefined || value === null || value < 0) return "-";
+        if (typeof value !== "number" || !Number.isFinite(value) || value > 1000000000000000) return "-";
         var v = Number(value);
         if (isNaN(v) || v < 0) return "-";
         return v.toFixed(1) + qsTr("字");
@@ -920,6 +965,7 @@ Frame {
     // 等计数列同款。
     function _formatAvgWrongStreak(value) {
         if (value === undefined || value === null || value < 0) return "-";
+        if (typeof value !== "number" || !Number.isFinite(value) || value > 1000000000000000) return "-";
         var v = Number(value);
         if (isNaN(v) || v < 0) return "-";
         return v.toFixed(1) + qsTr("字");
@@ -1280,13 +1326,13 @@ Frame {
                         Layout.preferredWidth: 130
                         typography: Typography.Caption
                         color: Theme.currentTheme.colors.textSecondaryColor
-                        text: rowData ? (rowData.date ? rowData.date.substring(0, 16) : "") : ""
+                        text: rowData && typeof rowData.date === "string" ? rowData.date.substring(0, 16) : ""
                     }
                     Text {
                         Layout.fillWidth: true
                         Layout.preferredWidth: 30
                         typography: Typography.Caption
-                        text: rowData ? (rowData.segmentNo || "") : ""
+                        text: rowData && (typeof rowData.segmentNo === "string" || (typeof rowData.segmentNo === "number" && Number.isFinite(rowData.segmentNo))) ? String(rowData.segmentNo) : ""
                     }
                     Text {
                         Layout.fillWidth: true
@@ -1294,7 +1340,7 @@ Frame {
                         horizontalAlignment: Text.AlignRight
                         typography: Typography.Caption
                         color: Theme.currentTheme.colors.primaryColor
-                        text: rowData ? (rowData.speed !== undefined && rowData.speed !== null ? Number(rowData.speed).toFixed(1) : "-") : "-"
+                        text: rowData ? (typeof rowData.speed === "number" && Number.isFinite(rowData.speed) && rowData.speed >= 0 && rowData.speed <= 1000000000000000 ? Number(rowData.speed).toFixed(1) : "-") : "-"
                     }
                     Text {
                         Layout.fillWidth: true
@@ -1308,7 +1354,7 @@ Frame {
                             if (ka >= 95) return Theme.currentTheme.colors.systemAttentionColor;
                             return Theme.currentTheme.colors.textColor;
                         }
-                        text: rowData ? (rowData.keyAccuracy !== undefined && rowData.keyAccuracy !== null ? Number(rowData.keyAccuracy).toFixed(1) + "%" : "-") : "-"
+                        text: rowData ? (typeof rowData.keyAccuracy === "number" && Number.isFinite(rowData.keyAccuracy) && rowData.keyAccuracy >= 0 && rowData.keyAccuracy <= 100 ? Number(rowData.keyAccuracy).toFixed(1) + "%" : "-") : "-"
                     }
                     Text {
                         Layout.fillWidth: true
@@ -1316,7 +1362,7 @@ Frame {
                         horizontalAlignment: Text.AlignRight
                         typography: Typography.Caption
                         color: Theme.currentTheme.colors.textSecondaryColor
-                        text: rowData ? (rowData.charNum !== undefined && rowData.charNum !== null ? rowData.charNum + qsTr("字") : "-") : "-"
+                        text: rowData ? (typeof rowData.charNum === "number" && Number.isFinite(rowData.charNum) && rowData.charNum >= 0 && Math.trunc(rowData.charNum) === rowData.charNum ? rowData.charNum + qsTr("字") : "-") : "-"
                     }
                     Text {
                         Layout.fillWidth: true
@@ -1565,11 +1611,15 @@ Frame {
                     onClicked: (mouse) => {
                         if (mouse.button !== Qt.RightButton || !appBridge) return;
                         var data = modelData;
-                        if (data && data.scoreText) {
+                        if (data && typeof data.scoreText === "string"
+                                && data.scoreText
+                                && data.scoreText.length <= 100000
+                                && typeof appBridge.copyToClipboard
+                                    === "function") {
                             // ADR-639：复制真落地才报成功。
                             var copied = appBridge.copyToClipboard(data.scoreText);
                             if (Window.window && Window.window.appNotificationManager)
-                                Window.window.appNotificationManager.show(copied ? Severity.Success : Severity.Warning, "", copied ? qsTr("已复制到剪贴板") : qsTr("复制失败"), 1600);
+                                Window.window.appNotificationManager.show(copied === true ? Severity.Success : Severity.Warning, "", copied === true ? qsTr("已复制到剪贴板") : qsTr("复制失败"), 1600);
                         }
                     }
                 }

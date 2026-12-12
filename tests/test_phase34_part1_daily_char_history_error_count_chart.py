@@ -175,14 +175,14 @@ class TestErrorCountChartComponent:
         assert "removeAllSeries()" in text
         assert "createSeries(ChartView.SeriesTypeLine" in text
         # 无记录天只触发 flush，不 append：门控必须在 append 之前。
-        assert "if (!item || !item.hasRecord)" in text
+        assert "if (!_isRecordedPoint(item))" in text
         refresh = text.split("function _refreshSeries()")[1]
-        assert refresh.index("if (!item || !item.hasRecord)") < refresh.index(
+        assert refresh.index("if (!_isRecordedPoint(item))") < refresh.index(
             "segment.push"
         )
         assert "pointsVisible = true" in text
         # 全占位时不画空轴：hasData 只看有记录天，不是 series 长度。
-        assert "if (series[i] && series[i].hasRecord)" in text
+        assert "if (_isRecordedPoint(series[i]))" in text
         assert "暂无有记录天，折线图无点可画（无记录天不画成 0）" in text
         # 只读 errorCharCount：错误率字段不得出现在这里。
         assert "errorCharCount" in text
@@ -200,7 +200,7 @@ class TestErrorCountChartComponent:
         assert "property real axisMax: Math.max(5, Math.ceil(maxValue * 1.15))" in text
         assert "Math.min(100" not in text
         assert 'labelFormat: "%d"' in text
-        assert "Number(recorded[i].errorCharCount)" in text
+        assert "_pointValue(recorded[i])" in text
         assert "错误字数（字）" in text
 
 

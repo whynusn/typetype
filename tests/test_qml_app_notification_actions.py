@@ -61,7 +61,10 @@ def test_notification_action_click_emits_id_and_closes():
 
 def test_manager_passes_actions_and_callback_through():
     code = _code(_read(MANAGER))
-    assert "actions: opts.actions || []" in code
+    assert (
+        'actions: (Array.isArray(opts.actions) || Object.prototype.toString.call(opts.actions) === "[object V4Sequence]") ? opts.actions : []'
+        in code
+    )
     assert (
         'onAction: (typeof opts.onAction === "function") ? opts.onAction : null' in code
     )

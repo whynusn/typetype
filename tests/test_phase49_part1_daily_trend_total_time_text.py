@@ -54,15 +54,17 @@ class TestTrendTextCarriesTotalTime:
     def test_line_appends_total_after_distinct_chars_with_fallback(self) -> None:
         body = _trend_fn(_read(SECTION))
         # 行末：当日字数之后、总耗时，缺失以 0 兜底，字段为蛇形。
-        assert 'distinct_chars + "字、总耗时 "' in body
-        assert "(d.total_ms || 0)" in body
-        assert body.index('distinct_chars + "字') < body.index("总耗时")
+        assert '_countDisplay(d.distinct_chars) + "字、总耗时 "' in body
+        assert '_msDisplay(d.total_ms) + "ms"' in body
+        assert body.index('_countDisplay(d.distinct_chars) + "字') < body.index(
+            "总耗时"
+        )
         # 函数体内总耗时恰出现一次，只进文本明细行。
         assert body.count("总耗时") == 1
         # 既有五项顺序不动：击键 → 错误率 → 平均 → 字数 → 总耗时。
         assert body.index("次击键") < body.index("错误率")
         assert body.index("错误率") < body.index("平均")
-        assert body.index("平均") < body.index('distinct_chars + "字')
+        assert body.index("平均") < body.index('_countDisplay(d.distinct_chars) + "字')
         # 不错用单字轨迹的驼峰字段。
         assert "d.totalMs" not in body
 

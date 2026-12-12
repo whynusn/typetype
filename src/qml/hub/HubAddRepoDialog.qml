@@ -78,43 +78,84 @@ Dialog {
     property var _dirSubStates: ({})
     property var _dirSubErrors: ({})
 
+    // ADR-725：同发现页——URL 键只认非空真字符串整串，状态表克隆
+    // 走无原型对象（"__proto__" 赋值不丢状态），读侧 hasOwnProperty
+    // 防原型键命中，状态值白名单、错误文案只认真字符串。
+    function _validUrl(url) {
+        return typeof url === "string" && url.length > 0 && url.length <= 4096
+    }
+
+    function _cloneMap(map) {
+        var m = Object.create(null)
+        if (map && typeof map === "object" && !(Array.isArray(map) || Object.prototype.toString.call(map) === "[object V4Sequence]")) {
+            var keys = Object.keys(map)
+            for (var i = 0; i < keys.length && i < 10000; i++)
+                m[keys[i]] = map[keys[i]]
+        }
+        return m
+    }
+
     function _dirSubState(url) {
-        return (url && root._dirSubStates[url]) || ""
+        if (!root._validUrl(url)
+                || !Object.prototype.hasOwnProperty.call(
+                    root._dirSubStates, url))
+            return ""
+        var v = root._dirSubStates[url]
+        return v === "subscribing" || v === "subscribed" || v === "failed"
+            ? v : ""
     }
 
     function _dirSubError(url) {
-        return (url && root._dirSubErrors[url]) || ""
+        if (!root._validUrl(url)
+                || !Object.prototype.hasOwnProperty.call(
+                    root._dirSubErrors, url))
+            return ""
+        var v = root._dirSubErrors[url]
+        return typeof v === "string" ? v : ""
     }
 
     function _setDirSubState(url, state) {
-        if (!url) return
-        var m = JSON.parse(JSON.stringify(root._dirSubStates))
+        if (!root._validUrl(url)) return
+        if (state !== "" && state !== "subscribing"
+                && state !== "subscribed" && state !== "failed") return
+        var m = root._cloneMap(root._dirSubStates)
         if (state === "") delete m[url]
         else m[url] = state
         root._dirSubStates = m
     }
 
     function _setDirSubError(url, message) {
-        if (!url) return
-        var m = JSON.parse(JSON.stringify(root._dirSubErrors))
+        if (!root._validUrl(url) || typeof message !== "string") return
+        var m = root._cloneMap(root._dirSubErrors)
         if (message === "") delete m[url]
-        else m[url] = message
+        else m[url] = message.slice(0, 2000)
         root._dirSubErrors = m
     }
 
     function _dirSubscribeButtonText(entry) {
-        var label = (entry && (entry.label || entry.url)) || ""
-        var s = root._dirSubState(entry && entry.url)
+        var ok = entry && typeof entry === "object" && !(Array.isArray(entry) || Object.prototype.toString.call(entry) === "[object V4Sequence]")
+        var label = ok
+            ? ((typeof entry.label === "string" && entry.label)
+               || (typeof entry.url === "string" && entry.url) || "") : ""
+        var s = root._dirSubState(ok ? entry.url : "")
         if (s === "subscribing") return label + qsTr("（正在订阅…）")
         if (s === "subscribed") return label + qsTr("（已订阅）")
         return label
     }
 
     function _subscribeDirRepo(url) {
-        if (!root.bridge || !url) return
+        if (!root.bridge || typeof root.bridge.addRepo !== "function"
+                || !root._validUrl(url)) return
+        if (root._dirSubState(url) === "subscribing"
+                || root._dirSubState(url) === "subscribed") return
         root._setDirSubError(url, "")
         root._setDirSubState(url, "subscribing")
-        root.bridge.addRepo(url)
+        try {
+            root.bridge.addRepo(url)
+        } catch (e) {
+            root._setDirSubError(url, qsTr("订阅失败"))
+            root._setDirSubState(url, "failed")
+        }
     }
 
     function _markDirSubscribed(url) {
@@ -126,9 +167,13 @@ Dialog {
 
     // 目录行展示名（HCI H2）：按 URL 在预览目录里找 label，找不到回 ""。
     function _dirRepoName(url) {
-        for (var i = 0; i < root._directoryRepos.length; i++) {
-            if ((root._directoryRepos[i].url || "") === url)
-                return root._directoryRepos[i].label || ""
+        if (!root._validUrl(url) || !(Array.isArray(root._directoryRepos) || Object.prototype.toString.call(root._directoryRepos) === "[object V4Sequence]"))
+            return ""
+        var n = Math.min(root._directoryRepos.length, 5000)
+        for (var i = 0; i < n; i++) {
+            var e = root._directoryRepos[i]
+            if (e && typeof e === "object" && e.url === url)
+                return typeof e.label === "string" ? e.label : ""
         }
         return ""
     }
@@ -142,11 +187,17 @@ Dialog {
     // 后端 addRepo 不做格式校验（任意非空串都入库），格式门禁只在展示层。
     // 返回 "" 表示通过，否则返回要显示的红字文案。
     function _urlValidationError(u) {
-        var s = (u || "").trim().replace(/\/+$/, "")
+        var s = (typeof u === "string" ? u : "").trim().replace(/\/+$/, "")
         if (s.length === 0)
             return qsTr("请先粘贴订阅地址")
-        if ((s.indexOf("https://") === 0 || s.indexOf("file://") === 0)
-                && s.endsWith("ott-repo.json"))
+        // ADR-725：整串拒绝——空白/控制字符、超长、无主机段的
+        // "https://ott-repo.json" 不得冒充合法订阅地址派发。
+        if (s.length <= 4096 && !/[\s\u0000-\u001f\u007f]/.test(s)
+                && s.endsWith("ott-repo.json")
+                && ((s.indexOf("https://") === 0
+                        && /^https:\/\/[^\/]+\/(?:.*\/)?ott-repo\.json$/.test(s))
+                    || (s.indexOf("file://") === 0
+                        && /^file:\/\/(?:[^\/]+)?\/(?:.*\/)?ott-repo\.json$/.test(s))))
             return ""
         return qsTr("地址格式不对：订阅地址一般以 https:// 开头、以 ott-repo.json 结尾，你粘贴的是不是仓库主页地址？")
     }
@@ -165,11 +216,20 @@ Dialog {
             root._error = err
             return false
         }
+        if (!root.bridge || typeof root.bridge.addRepo !== "function")
+            return false
         root._error = ""
-        if (!root.bridge) return false
         root._awaitingAdd = true
         root._awaitingUrl = u
-        root.bridge.addRepo(u)
+        try {
+            root.bridge.addRepo(u)
+        } catch (e) {
+            // 派发抛错复位等待标志，否则对话框永久锁定（ADR-725）。
+            root._awaitingAdd = false
+            root._awaitingUrl = ""
+            root._error = qsTr("订阅失败")
+            return false
+        }
         return true
     }
 
@@ -211,7 +271,10 @@ Dialog {
             // ADR-636：只承接自己发起的添加——无等待中添加且无订阅中
             // 目录行时，这是别的弹窗的操作失败（启停/钉扎/刷新），
             // 不重开添加弹窗冒充添加失败。
-            var urls = Object.keys(root._dirSubStates)
+            if (typeof message !== "string") message = ""
+            var urls = root._dirSubStates
+                && typeof root._dirSubStates === "object"
+                ? Object.keys(root._dirSubStates) : []
             var subscribing = false
             for (var j = 0; j < urls.length; j++)
                 if (root._dirSubState(urls[j]) === "subscribing")
@@ -229,9 +292,26 @@ Dialog {
             root.open()
         }
         function onReposChanged(repos) {
-            for (var i = 0; i < (repos || []).length; i++)
-                root._markDirSubscribed(repos[i].url || "")
+            if (!(Array.isArray(repos) || Object.prototype.toString.call(repos) === "[object V4Sequence]")) return
+            var n = Math.min(repos.length, 10000)
+            for (var i = 0; i < n; i++)
+                if (repos[i] && typeof repos[i] === "object")
+                    root._markDirSubscribed(repos[i].url || "")
             if (!root._awaitingAdd) return
+            // ADR-725：只有列表里真出现待确认 URL 才算添加成功——
+            // 无关的 reposChanged（启停/刷新）不得冒充成功清等待态，
+            // 否则真失败到达时已被 ADR-636 守卫吞掉。末尾斜杠与
+            // 后端 rstrip("/") 同口径归一后比对。
+            var awaiting = root._awaitingUrl.replace(/\/+$/, "")
+            var found = false
+            for (var j = 0; j < n; j++) {
+                var ru = repos[j] && typeof repos[j] === "object"
+                    ? repos[j].url : ""
+                if (typeof ru === "string"
+                        && ru.replace(/\/+$/, "") === awaiting)
+                    found = true
+            }
+            if (!found) return
             root._awaitingAdd = false
             var u = root._awaitingUrl
             root._awaitingUrl = ""
@@ -246,20 +326,51 @@ Dialog {
             root._setDirSubState(url, "failed")
         }
         function onRegistryFederatedEntriesLoaded(entries) {
-            for (var i = 0; i < (entries || []).length; i++)
-                root._markDirSubscribed(entries[i]._repo_url || "")
+            if (!(Array.isArray(entries) || Object.prototype.toString.call(entries) === "[object V4Sequence]")) return
+            var n = Math.min(entries.length, 20000)
+            for (var i = 0; i < n; i++)
+                if (entries[i] && typeof entries[i] === "object")
+                    root._markDirSubscribed(entries[i]._repo_url || "")
         }
         function onRepoManifestPreviewed(result) {
             // ADR-439（R4 第三遍）：预览结果到达（成功或失败）即结束
             // 进行中反馈，预览按钮恢复可点。
             root._previewing = false
             root.previewFinishedRequested()
-            if (result && result.error) {
+            // ADR-725：畸形结果不写预览/目录状态（不清旧行、不把
+            // 字符串/数组当预览对象驻留），只报失败。
+            if (!result || typeof result !== "object"
+                    || (Array.isArray(result) || Object.prototype.toString.call(result) === "[object V4Sequence]")) {
+                root._error = qsTr("订阅失败")
+                return
+            }
+            if (typeof result.error === "string" && result.error) {
                 root._error = result.error
+            } else if (result.error) {
+                root._error = qsTr("订阅失败")
             } else {
-                root._preview = result
-                if (result && result.type === "directory" && result.repositories) {
-                    root._directoryRepos = result.repositories
+                root._preview = {
+                    name: typeof result.name === "string"
+                        ? result.name.slice(0, 500) : "",
+                    description: typeof result.description === "string"
+                        ? result.description.slice(0, 2000) : "",
+                    type: typeof result.type === "string" ? result.type : ""
+                }
+                if (result.type === "directory"
+                        && (Array.isArray(result.repositories) || Object.prototype.toString.call(result.repositories) === "[object V4Sequence]")) {
+                    var repos = []
+                    var rn = Math.min(result.repositories.length, 5000)
+                    for (var i = 0; i < rn; i++) {
+                        var e = result.repositories[i]
+                        if (e && typeof e === "object" && !(Array.isArray(e) || Object.prototype.toString.call(e) === "[object V4Sequence]")
+                                && root._validUrl(e.url))
+                            repos.push({
+                                url: e.url,
+                                label: typeof e.label === "string"
+                                    ? e.label.slice(0, 500) : ""
+                            })
+                    }
+                    root._directoryRepos = repos
                     root._dirSubStates = ({})
                     root._dirSubErrors = ({})
                 } else {
@@ -315,12 +426,22 @@ Dialog {
                 enabled: addRepoUrlField.text.trim().length > 0 && root.bridge !== null
                          && !root._previewing
                 onClicked: {
+                    if (!root.bridge
+                            || typeof root.bridge.previewRepoManifest
+                                !== "function") return
                     root._error = ""
                     root._preview = null
                     root._directoryRepos = []
                     root._previewing = true
                     root.previewStartedRequested()
-                    root.bridge.previewRepoManifest(addRepoUrlField.text.trim())
+                    try {
+                        root.bridge.previewRepoManifest(
+                            addRepoUrlField.text.trim())
+                    } catch (e) {
+                        root._previewing = false
+                        root.previewFinishedRequested()
+                        root._error = qsTr("订阅失败")
+                    }
                 }
             }
 

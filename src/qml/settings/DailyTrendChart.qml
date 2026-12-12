@@ -19,16 +19,41 @@ Item {
     //  error_rate / avg_ms}（与 build_daily_totals 单日项同口径）。
     property var trendDays: []
 
-    property var displayDays: trendDays || []
+    // ADR-725：直达面形状收口——只认有限 number / 严格数字串，
+    // bool/数组/对象/十六进制串不强转；非法点断段不补 0，
+    // 入口非数组收口为空、巨数组按图语义截断防 UI 冻结。
+    function _finiteNumber(value) {
+        if (typeof value === "number")
+            return Number.isFinite(value) ? value : NaN
+        if (typeof value === "string" && /^-?\d+(\.\d+)?([eE][+-]?\d+)?$/.test(value)) {
+            var parsed = Number(value)
+            return Number.isFinite(parsed) ? parsed : NaN
+        }
+        return NaN
+    }
+    function _isEntry(value) {
+        return value !== null && typeof value === "object" && !(Array.isArray(value) || Object.prototype.toString.call(value) === "[object V4Sequence]")
+    }
+    function _cleanSlots(value, limit) {
+        return (Array.isArray(value) || Object.prototype.toString.call(value) === "[object V4Sequence]") ? value.slice(0, limit) : []
+    }
+    function _boundedValue(value, minValue, maxValue) {
+        var v = _finiteNumber(value)
+        return (Number.isFinite(v) && v >= minValue && v <= maxValue) ? v : NaN
+    }
+
+    property var displayDays: _cleanSlots(trendDays, 366)
     property bool hasData: displayDays && displayDays.length > 0
     property real maxValue: {
         var m = 1
         var days = displayDays || []
         for (var i = 0; i < days.length; i++) {
             var d = days[i]
-            if (d) {
-                if (d.total_keystrokes > m) m = d.total_keystrokes
-                if (d.total_errors > m) m = d.total_errors
+            if (_isEntry(d)) {
+                var keys = _boundedValue(d.total_keystrokes, 0, 1000000000)
+                var errors = _boundedValue(d.total_errors, 0, 1000000000)
+                if (Number.isFinite(keys) && keys > m) m = keys
+                if (Number.isFinite(errors) && errors > m) m = errors
             }
         }
         return m
@@ -50,13 +75,11 @@ Item {
     }
 
     function formatDayLabel(item, index) {
-        if (!item || !item.day) return String(index + 1)
+        if (!_isEntry(item) || typeof item.day !== "string" || !/^\d{4}-\d{2}-\d{2}/.test(item.day))
+            return String(index + 1)
         if (labelStride > 1 && index % labelStride !== 0 && index !== displayDays.length - 1)
             return " "
-        var dayText = item.day
-        if (dayText.length >= 10)
-            return dayText.substring(5, 10)
-        return dayText
+        return item.day.substring(5, 10)
     }
 
     function _refreshSeries() {
@@ -67,9 +90,11 @@ Item {
         var days = displayDays || []
         for (var i = 0; i < days.length; i++) {
             var d = days[i]
-            if (!d) continue
-            keystrokeSeries.append(i, d.total_keystrokes ? Number(d.total_keystrokes) : 0)
-            errorSeries.append(i, d.total_errors ? Number(d.total_errors) : 0)
+            if (!_isEntry(d)) continue
+            var keys = _boundedValue(d.total_keystrokes, 0, 1000000000)
+            var errors = _boundedValue(d.total_errors, 0, 1000000000)
+            if (Number.isFinite(keys)) keystrokeSeries.append(i, keys)
+            if (Number.isFinite(errors)) errorSeries.append(i, errors)
         }
     }
 

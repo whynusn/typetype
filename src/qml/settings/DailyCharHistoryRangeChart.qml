@@ -54,12 +54,49 @@ Item {
     // 与 hasRecord，不碰 errorRate / charCount（它们各有自己的图）。
     property var historySeries: []
 
-    property var displaySeries: historySeries || []
+    // ADR-725：直达面形状收口——只认有限 number / 严格数字串，
+    // bool/数组/对象/十六进制串不强转；非法点断段不补 0，
+    // 入口非数组收口为空、巨数组按图语义截断防 UI 冻结。
+    function _finiteNumber(value) {
+        if (typeof value === "number")
+            return Number.isFinite(value) ? value : NaN
+        if (typeof value === "string" && /^-?\d+(\.\d+)?([eE][+-]?\d+)?$/.test(value)) {
+            var parsed = Number(value)
+            return Number.isFinite(parsed) ? parsed : NaN
+        }
+        return NaN
+    }
+    function _isEntry(value) {
+        return value !== null && typeof value === "object" && !(Array.isArray(value) || Object.prototype.toString.call(value) === "[object V4Sequence]")
+    }
+    function _cleanSlots(value, limit) {
+        return (Array.isArray(value) || Object.prototype.toString.call(value) === "[object V4Sequence]") ? value.slice(0, limit) : []
+    }
+    function _boundedValue(value, minValue, maxValue) {
+        var v = _finiteNumber(value)
+        return (Number.isFinite(v) && v >= minValue && v <= maxValue) ? v : NaN
+    }
+    function _lineValue(item, field) {
+        return _isEntry(item) ? _boundedValue(item[field], 0, 1000000000000) : NaN
+    }
+    function _pointValue(item) {
+        var avg = _lineValue(item, "avgMs")
+        if (Number.isFinite(avg)) return avg
+        var max = _lineValue(item, "maxMs")
+        if (Number.isFinite(max)) return max
+        var min = _lineValue(item, "minMs")
+        return (Number.isFinite(min) && min > 0) ? min : NaN
+    }
+    function _isRecordedPoint(item) {
+        return _isEntry(item) && item.hasRecord === true && Number.isFinite(_pointValue(item))
+    }
+
+    property var displaySeries: _cleanSlots(historySeries, 366)
     property var recordedSeries: {
         var kept = []
         var series = displaySeries || []
         for (var i = 0; i < series.length; i++) {
-            if (series[i] && series[i].hasRecord)
+            if (_isRecordedPoint(series[i]))
                 kept.push(series[i])
         }
         return kept
@@ -72,8 +109,12 @@ Item {
         var m = 0
         var recorded = recordedSeries || []
         for (var i = 0; i < recorded.length; i++) {
-            var v = Number(recorded[i].maxMs)
-            if (!isNaN(v) && v > m) m = v
+            // 合法 payload maxMs 覆盖三线；maxMs 非法时以其余有效线定轴防裁剪说谎。
+            var fields = ["maxMs", "avgMs", "minMs"]
+            for (var k = 0; k < fields.length; k++) {
+                var v = _lineValue(recorded[i], fields[k])
+                if (Number.isFinite(v) && v > m) m = v
+            }
         }
         return m
     }
@@ -96,13 +137,11 @@ Item {
     }
 
     function formatDayLabel(item, index) {
-        if (!item || !item.day) return String(index + 1)
+        if (!_isEntry(item) || typeof item.day !== "string" || !/^\d{4}-\d{2}-\d{2}/.test(item.day))
+            return String(index + 1)
         if (labelStride > 1 && index % labelStride !== 0 && index !== displaySeries.length - 1)
             return " "
-        var dayText = item.day
-        if (dayText.length >= 10)
-            return dayText.substring(5, 10)
-        return dayText
+        return item.day.substring(5, 10)
     }
 
     // 按 hasRecord 切段并逐段建线：无记录天只触发 flush，不 append；
@@ -127,8 +166,8 @@ Item {
             series.pointsVisible = true
             for (var i = 0; i < segment.length; i++) {
                 var point = segment[i]
-                var value = Number(point.item[field])
-                series.append(point.index, isNaN(value) ? 0 : value)
+                var value = _lineValue(point.item, field)
+                if (Number.isFinite(value)) series.append(point.index, value)
             }
             segment.length = 0
         }
@@ -140,19 +179,27 @@ Item {
         var series = displaySeries || []
         for (var i = 0; i < series.length; i++) {
             var item = series[i]
-            if (!item || !item.hasRecord) {
+            if (!_isEntry(item) || item.hasRecord !== true) {
                 flushAll()
                 continue
             }
             // min 哨兵：minMs == 0 表示当日无正确击键，不是 0ms，
             // 故该天最快线断开、不画点；平均 / 最慢线照常续段。
-            if (Number(item.minMs) > 0) {
+            // ADR-725：各线非法值只断本线，不补 0、不拖累其余线。
+            var minValue = _lineValue(item, "minMs")
+            if (Number.isFinite(minValue) && minValue > 0) {
                 minSegment.push({index: i, item: item})
             } else {
                 flushSegment(minSegment, "minMs", boundColor, 1)
             }
-            avgSegment.push({index: i, item: item})
-            maxSegment.push({index: i, item: item})
+            if (Number.isFinite(_lineValue(item, "avgMs")))
+                avgSegment.push({index: i, item: item})
+            else
+                flushSegment(avgSegment, "avgMs", avgColor, 2)
+            if (Number.isFinite(_lineValue(item, "maxMs")))
+                maxSegment.push({index: i, item: item})
+            else
+                flushSegment(maxSegment, "maxMs", boundColor, 1)
         }
         flushAll()
     }

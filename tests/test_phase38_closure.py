@@ -252,7 +252,7 @@ class TestPhase38QmlSurface:
         assert display.count("DailyTrendChart {") == 1
         assert display.count("DailyTrendMetricChart {") == 4
         loaded = _handler_body(qml, "onCharStatsDailyTrendLoaded")
-        assert "dailyTrendDays = data.days" in loaded
+        assert "dailyTrendDays = _cleanEntries(data.days, 366)" in loaded
         assert "dailyTrendLoaded = true" in loaded
 
     def test_failed_clears_and_export_failed_is_isolated(self):

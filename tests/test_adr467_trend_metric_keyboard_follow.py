@@ -90,7 +90,14 @@ def test_ensure_metric_visible_function():
     assert m, "missing ensureMetricVisible(index)"
     body = m.group(1)
     # 布局未就绪 / 条未超宽时直接返回，不碰 contentX
-    assert "if (index < 0 || width <= 0 || contentWidth <= width)" in body
+    # ADR-725：守卫展开为形状收口——非 number/非有限/非整数 index
+    # 与非有限尺寸同样直接返回，合法 index 的原判据逐项保留。
+    assert 'if (typeof index !== "number"' in body
+    assert "|| !Number.isFinite(index)" in body
+    assert "|| Math.trunc(index) !== index" in body
+    assert "|| index < 0 || !Number.isFinite(width)" in body
+    assert "|| !Number.isFinite(contentWidth)" in body
+    assert "|| width <= 0 || contentWidth <= width)" in body
     # ADR-468：项取自当前组条（不再是扁平一条到底的 trendMetricSelector）。
     assert "var sel = activeMetricSelector" in body
     assert "if (!sel)" in body

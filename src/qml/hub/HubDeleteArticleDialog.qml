@@ -45,6 +45,9 @@ Dialog {
 
     onAccepted: {
         var id = SrcBehav.articleId(root.selectedItem)
+        if (root.bridge
+                && typeof root.bridge.deleteLocalArticle !== "function")
+            root.bridge = null
         if (root.bridge && id) root.bridge.deleteLocalArticle(id)
     }
 }

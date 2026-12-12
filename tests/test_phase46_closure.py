@@ -163,7 +163,9 @@ class TestCardSurface:
 class TestPageSurface:
     def test_page_wires_total_ms_and_keeps_line_budget(self):
         raw = _read(PAGE)
-        assert len(raw.splitlines()) == 100, "Phase 5 收口门禁：页面仍为 100 行"
+        # ADR-725：onWeakestCharsLoaded 整表校验（校验后才 clear/append）
+        # 使页面由 100 行增至 133 行，行预算按新现状更新。
+        assert len(raw.splitlines()) == 133, "ADR-725 整表校验后页面为 133 行"
         code = _code(raw)
         assert "totalMs: model.totalMs" in code
         assert code.index("avgMs: model.avgMs") < code.index("totalMs: model.totalMs")

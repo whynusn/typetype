@@ -203,9 +203,12 @@ def test_weakchars_page_composes_all_components():
 def test_weakchars_reloader_semantics():
     code = _code(_read(RELOADER))
     # 桥接为空静默不做；取前 10 条；weighted 时传权重对象否则传空对象。
-    assert "if (bridge) {" in code
-    assert "bridge.loadWeakChars(10, sortBy, w);" in code
-    assert 'var w = sortBy === "weighted" ? sortWeights : {};' in code
+    # ADR-725：桥接方法须为 function、sortBy 只认三档（异形回落
+    # error_rate）、权重只认非数组对象，合法语义不变。
+    assert 'if (bridge && typeof bridge.loadWeakChars === "function") {' in code
+    assert "bridge.loadWeakChars(10, cleanSortBy, w);" in code
+    assert 'var w = cleanSortBy === "weighted"' in code
+    assert 'typeof sortWeights === "object"' in code
 
 
 def test_weakchars_sort_bar_options():
@@ -267,7 +270,10 @@ def test_weak_practice_generator_states():
     assert "running: root.generating" in code
     # 空材料清旧预览；失败只复位 generating 并记错误文案，不清旧预览。
     assert 'practiceText = "";' in code
-    assert 'practiceError = message || qsTr("生成薄弱字练习失败，请重试");' in code
+    # ADR-725：失败文案只认非空 string（异形/空用通用文案兜底）并截断。
+    assert 'if (typeof message !== "string" || !message)' in code
+    assert 'message = qsTr("生成薄弱字练习失败，请重试")' in code
+    assert "practiceError = message.slice(0, 2000);" in code
     # 开始练习先跳跟打页再调既有全文载入，不新增后端槽。
     assert "navigateToTyping();" in code
     assert (

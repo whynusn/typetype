@@ -16,6 +16,26 @@ Item {
     // sliceMode / isWenlaiActive / sliceIndex / totalSliceCount /
     // wenlaiSegmentLabel / textId 均取 appBridge 对应属性。
     function buildSendText(title, text, sliceMode, isWenlaiActive, sliceIndex, totalSliceCount, wenlaiSegmentLabel, textId) {
+        // ADR-725：title/text/label 只认 string，bool 只认真 bool；
+        // 段号整串校验（parseInt 部分解析不造假段号），
+        // sliceIndex 钳 [1, total]，计数有限才接受。
+        title = typeof title === "string" ? title : "";
+        text = typeof text === "string" ? text : "";
+        sliceMode = sliceMode === true;
+        isWenlaiActive = isWenlaiActive === true;
+        totalSliceCount = (typeof totalSliceCount === "number"
+                && isFinite(totalSliceCount))
+            ? Math.max(0, Math.min(1000000, Math.floor(totalSliceCount))) : 0;
+        sliceIndex = (typeof sliceIndex === "number"
+                && isFinite(sliceIndex)) ? Math.floor(sliceIndex) : 1;
+        if (totalSliceCount > 0)
+            sliceIndex = Math.max(1, Math.min(totalSliceCount, sliceIndex));
+        wenlaiSegmentLabel = (typeof wenlaiSegmentLabel === "string"
+                && /^\d+\/\d+$/.test(wenlaiSegmentLabel))
+            ? wenlaiSegmentLabel : "";
+        textId = (typeof textId === "number" && isFinite(textId)
+                && textId > 0)
+            ? Math.min(1000000000, Math.floor(textId)) : 0;
         // ponytail: 分片模式下标题末尾有 " X/Y" 后缀（载文 1/50），
         // 方括号里已有 [段 X/Y]，去掉标题中的避免重复
         var displayTitle = title || qsTr("未命名文本");
@@ -40,6 +60,10 @@ Item {
         } else if (textId && textId > 0) {
             seg = textId;
         }
+        // ADR-725：段号钳 [1, total]，巨数/NaN 不进发文格式。
+        if (segTotal > 1000000) segTotal = 1000000;
+        if (segTotal > 0) seg = Math.max(1, Math.min(segTotal, seg));
+        else if (!(seg > 0) || !isFinite(seg)) seg = 1;
         // 段号信息
         if (segTotal > 0) {
             metaParts.push(qsTr("段 %1/%2").arg(seg).arg(segTotal));

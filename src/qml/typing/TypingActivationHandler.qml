@@ -55,11 +55,19 @@ Item {
 
     // 由 TypingPage 的 onActiveChanged 调用（第一步）。
     function handleActivated(active, hasBridge, sliceMode, startupKey) {
+        // ADR-725：bool 只认真 bool，'false' 不误派发。
+        active = active === true;
+        hasBridge = hasBridge === true;
+        sliceMode = sliceMode === true;
         if (!active) {
             return;
         }
         root.focusInputRequested();
         root.sliceSyncRequested();
+        // ADR-725：startupKey 非 string 时不消费 firstActivation，
+        // 留待合法激活再复位/载文（空串是合法的无来源）。
+        if (hasBridge && !sliceMode && root.firstActivation
+                && typeof startupKey !== "string") return;
         if (hasBridge && !sliceMode && root.firstActivation) {
             root.firstActivation = false;
             root.resetTitleAndIdRequested();
@@ -72,12 +80,21 @@ Item {
     // 由 TypingPage 的 onActiveChanged 调用（第二步，必须在
     // handleActivated 之后、以新鲜的 textReadOnly 调用，见文件头）。
     function handleReadOnlyRecovery(active, hasBridge, textReadOnly, loadErrorMessage, upperTextLength, startupKey) {
+        // ADR-725：bool 只认真 bool；message 只认 string；
+        // upperTextLength 只认有限非负数（NaN 不误走载文）。
+        active = active === true;
+        hasBridge = hasBridge === true;
+        textReadOnly = textReadOnly === true;
         if (!active) {
             return;
         }
         if (!hasBridge || !textReadOnly) {
             return;
         }
+        if (typeof loadErrorMessage !== "string") return;
+        if (typeof upperTextLength !== "number"
+                || !isFinite(upperTextLength) || upperTextLength < 0) return;
+        if (typeof startupKey !== "string") startupKey = "";
         if (loadErrorMessage.length === 0 && upperTextLength > 0) {
             root.retypeRequested();
         } else if (loadErrorMessage.length === 0 && startupKey) {

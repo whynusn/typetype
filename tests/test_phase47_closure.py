@@ -153,9 +153,9 @@ class TestTextLineInvariants:
         assert "平均 " in body
         assert "总耗时 " in body
         assert body.index("平均 ") < body.index("总耗时 ")
-        assert "(d.totalMs || 0)" in body
+        assert "_msDisplay(d.totalMs)" in body
         assert re.search(
-            r"平均 \" \+ d\.avgMs \+ \"ms，总耗时 \" \+ \(d\.totalMs \|\| 0\) \+ \"ms\"",
+            r"平均 \" \+ _msDisplay\(d\.avgMs\) \+ \"ms，总耗时 \" \+ _msDisplay\(d\.totalMs\) \+ \"ms\"",
             body,
         )
         # 总耗时只出现在有记录天行，不进无记录分支与空占位。
@@ -163,7 +163,7 @@ class TestTextLineInvariants:
 
     def test_no_record_and_empty_branches_unchanged(self) -> None:
         body = _function_body(_read(SECTION))
-        assert 'parts.push(d.day + "：无记录")' in body
+        assert 'parts.push(_textValue(d.day) + "：无记录")' in body
         assert 'return qsTr("暂无轨迹（区间内无记录天）")' in body
         # 无记录分支在总耗时出现之前：占位天不画“总耗时 0ms”。
         assert body.index("无记录") < body.index("总耗时 ")

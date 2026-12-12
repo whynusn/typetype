@@ -217,7 +217,7 @@ class TestAdapterExportAndQml:
     def test_qml_summary_line_shows_total_ms(self) -> None:
         text = SECTION.read_text(encoding="utf-8")
         assert "总耗时 %11ms" in text
-        assert ".arg(data.total_ms)" in text
+        assert ".arg(_msDisplay(data.total_ms))" in text
 
     def test_adr_exists_and_states_scope(self) -> None:
         assert ADR.exists()

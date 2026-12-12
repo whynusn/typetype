@@ -58,6 +58,10 @@ def test_component_root_open_methods_and_signal():
     assert "id: root" in code
     assert "signal addRepoRequested()" in code
     assert "function openRepoConfig(repoId, url, focusTrust, focusTakenDown) {" in code
+    # ADR-725 回归：repoId 可为空（manifest 无 repo_id / 拉取失败），
+    # 只拒非字符串与超长；url 才是订阅身份，必须非空。
+    assert 'typeof repoId !== "string" || repoId.length > 4096' in code
+    assert 'typeof url !== "string" || !url || url.length > 4096' in code
     # HCI H2：focusTrust 缺省为假，引导打开时才定位信任行。
     # HCI H10：focusTakenDown 缺省为假，徽章打开时才高亮已下架一节。
     assert "repoConfigDialog.focusTrust = focusTrust === true" in code

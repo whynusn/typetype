@@ -35,7 +35,35 @@ Item {
     property var trendDays: []
     property string metricField: "error_rate"
 
-    property var displayDays: trendDays || []
+    // ADR-725：直达面形状收口——只认有限 number / 严格数字串，
+    // bool/数组/对象/十六进制串不强转；非法点断段不补 0，
+    // 入口非数组收口为空、巨数组按图语义截断防 UI 冻结。
+    function _finiteNumber(value) {
+        if (typeof value === "number")
+            return Number.isFinite(value) ? value : NaN
+        if (typeof value === "string" && /^-?\d+(\.\d+)?([eE][+-]?\d+)?$/.test(value)) {
+            var parsed = Number(value)
+            return Number.isFinite(parsed) ? parsed : NaN
+        }
+        return NaN
+    }
+    function _isEntry(value) {
+        return value !== null && typeof value === "object" && !(Array.isArray(value) || Object.prototype.toString.call(value) === "[object V4Sequence]")
+    }
+    function _cleanSlots(value, limit) {
+        return (Array.isArray(value) || Object.prototype.toString.call(value) === "[object V4Sequence]") ? value.slice(0, limit) : []
+    }
+    function _boundedValue(value, minValue, maxValue) {
+        var v = _finiteNumber(value)
+        return (Number.isFinite(v) && v >= minValue && v <= maxValue) ? v : NaN
+    }
+    function _metricCap() {
+        if (metricField === "error_rate") return 100
+        if (metricField === "distinct_chars") return 10000000
+        return 1000000000000
+    }
+
+    property var displayDays: _cleanSlots(trendDays, 366)
     property bool hasData: displayDays && displayDays.length > 0
     property string metricLabel: metricField === "total_ms" ? qsTr("当日总耗时") : (metricField === "avg_ms" ? qsTr("平均耗时") : (metricField === "distinct_chars" ? qsTr("不同字数") : qsTr("错误率")))
     property string metricUnit: metricField === "total_ms" ? qsTr("ms") : (metricField === "avg_ms" ? qsTr("ms") : (metricField === "distinct_chars" ? qsTr("字") : qsTr("%")))
@@ -55,13 +83,13 @@ Item {
         var days = displayDays || []
         for (var i = 0; i < days.length; i++) {
             var d = days[i]
-            if (!d) continue
-            var v = Number(d[metricField])
-            if (!isNaN(v) && v > m) m = v
+            if (!_isEntry(d)) continue
+            var v = _boundedValue(d[metricField], 0, _metricCap())
+            if (Number.isFinite(v) && v > m) m = v
         }
         return m
     }
-    property real axisMax: Math.max(axisFloor, Math.ceil(maxValue * 1.15))
+    property real axisMax: metricField === "error_rate" ? Math.min(100, Math.max(axisFloor, Math.ceil(maxValue * 1.15))) : Math.max(axisFloor, Math.ceil(maxValue * 1.15))
     property int labelStride: displayDays.length > 30 ? 6 : (displayDays.length > 14 ? 3 : 1)
     property real plotLeft: metricChartView.plotArea ? metricChartView.plotArea.x : 42
     property real plotWidth: metricChartView.plotArea ? metricChartView.plotArea.width : Math.max(0, metricChartView.width - plotLeft - 8)
@@ -78,19 +106,16 @@ Item {
     }
 
     function formatDayLabel(item, index) {
-        if (!item || !item.day) return String(index + 1)
+        if (!_isEntry(item) || typeof item.day !== "string" || !/^\d{4}-\d{2}-\d{2}/.test(item.day))
+            return String(index + 1)
         if (labelStride > 1 && index % labelStride !== 0 && index !== displayDays.length - 1)
             return " "
-        var dayText = item.day
-        if (dayText.length >= 10)
-            return dayText.substring(5, 10)
-        return dayText
+        return item.day.substring(5, 10)
     }
 
     function _metricValue(item) {
-        if (!item) return 0
-        var v = Number(item[metricField])
-        return isNaN(v) ? 0 : v
+        if (!_isEntry(item)) return NaN
+        return _boundedValue(item[metricField], 0, _metricCap())
     }
 
     function _refreshSeries() {
@@ -100,8 +125,9 @@ Item {
         var days = displayDays || []
         for (var i = 0; i < days.length; i++) {
             var d = days[i]
-            if (!d) continue
-            metricSeries.append(i, _metricValue(d))
+            if (!_isEntry(d)) continue
+            var value = _metricValue(d)
+            if (Number.isFinite(value)) metricSeries.append(i, value)
         }
     }
 

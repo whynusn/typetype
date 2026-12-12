@@ -116,7 +116,10 @@ def test_panel_states_are_driven_by_state_properties():
     assert "visible: root.loading" in code
     assert "visible: !root.loading && root.errorText.length > 0" in code
     assert "visible: !root.loading && root.errorText.length === 0" in code
-    assert "groupList.count === 0 && root.entries.length > 0" in code
+    assert (
+        'groupList.count === 0 && (Array.isArray(root.entries) || Object.prototype.toString.call(root.entries) === "[object V4Sequence]") && root.entries.length > 0'
+        in code
+    )
 
 
 # ---------------------------------------------------------------------------

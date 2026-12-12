@@ -84,25 +84,35 @@ Item {
         }
         function onTextLoadFailed(message) {
             /* 联邦载文失败：清除 busy 状态 */
+            if (typeof message !== "string") message = "";
             root.textLoadFailedRequested(message);
         }
         // 即时源失败回流：载文落在 TypingPage，失败原因要留存在来源面板上，
         // 用户回到 hub 时能看到（再次发起时由面板自行清空）。
         function onWenlaiLoadFailed(message) {
+            if (typeof message !== "string") message = "";
             root.wenlaiLoadFailedRequested(message);
         }
         function onAiTextFailed(message) {
+            if (typeof message !== "string") message = "";
             root.aiTextFailedRequested(message);
         }
         function onRegistryFederatedEntriesLoadFailed(message) {
+            if (typeof message !== "string") message = "";
             root.federatedEntriesLoadFailedRequested(message);
         }
         function onFederatedSourceStatusChanged(authority, status) {
+            if (typeof authority !== "string" || !authority) return
+            if (!status || typeof status !== "object"
+                    || (Array.isArray(status) || Object.prototype.toString.call(status) === "[object V4Sequence]")) status = {}
             /* 源级刷新结果：只更新该源组健康状态，绝不写 reposEntriesError
                （否则单源失败会用错误页盖掉整个开源文库列表） */
             root.federatedSourceStatusChangedRequested(authority, status);
         }
         function onRegistryFederatedEntriesLoaded(entries) {
+            // ADR-725：畸形条目回包整路丢弃，不清旧列表。
+            if (!(Array.isArray(entries) || Object.prototype.toString.call(entries) === "[object V4Sequence]")) return
+            entries = entries.slice(0, 20000)
             /* 同步快照显示 + 后台 revalidate 完成都走这里。数据总是更新
                （保持最新存储），状态消息仅在当前处于开源文库时写入，
                避免后台刷新结果覆盖其他 tab 的状态消息 */

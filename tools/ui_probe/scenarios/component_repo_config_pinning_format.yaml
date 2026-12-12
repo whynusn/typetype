@@ -64,7 +64,7 @@ steps:
   - action: assert
     find: {objectName: repoConfigDialog}
     expect:
-      prop_equals: {_pinFormatError: 'tag 里不能含 .. ~ ^ : ? * [ \ @{ 这些字符'}
+      prop_equals: {_pinFormatError: 'tag 里不能含 .. ~ ^ : ? * [ \ @{ # % 这些字符'}
 
   - name: 末尾空格的合法 tag：去空白后放行
     action: set

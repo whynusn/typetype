@@ -66,12 +66,13 @@ def test_pending_row_has_confirm_shortcut_next_to_manage():
     # 「去确认」与「管理」走同一信号，前者带 focusTrust=true 直达信任行。
     # ADR-442 J6：四路发射点均为 4 参（补齐 focusTakenDown，见
     # test_qml_no_labels_pass3_interaction_dialogs.py 的四参锁死）。
+    # ADR-725：repo_id 只认 string，异形回落空串。
     assert (
-        'root.manageRequested(row.modelData.repo_id || "", row.url, true, false)'
+        'root.manageRequested(typeof row.modelData.repo_id === "string" ? row.modelData.repo_id : "", row.url, true, false)'
         in code
     )
     assert (
-        'root.manageRequested(row.modelData.repo_id || "", row.url, false, false)'
+        'root.manageRequested(typeof row.modelData.repo_id === "string" ? row.modelData.repo_id : "", row.url, false, false)'
         in code
     )
 

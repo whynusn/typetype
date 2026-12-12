@@ -42,6 +42,52 @@ FluentPage {
     // 有右侧预览/切片面板的来源；晴发文/AI 为全宽全出血布局
     readonly property bool isListSource: ["local", "repos", "trainer", "custom"].indexOf(currentSource) >= 0
 
+    // ADR-725：直达面形状校验单点——var params 只认普通对象、
+    // bool 只认真 bool、来源键白名单、authority 拒原型键、
+    // 计数有限+区间；校验一律在写状态/派发 bridge 之前，
+    // 失败不写状态。页面根不挂具名函数（Phase 4-part46 约定），
+    // 守卫收在只读对象属性里。
+    readonly property var _shape: ({
+        isArrayValue: function(value) {
+            // 桥接 list 进 QML 是 V4Sequence 不是 JS Array，
+            // Array.isArray 单判会误杀合法回包，两者都认。
+            return Array.isArray(value)
+                || Object.prototype.toString.call(value)
+                    === "[object V4Sequence]";
+        },
+        isPlainObject: function(value) {
+            return typeof value === "object" && value !== null
+                && !this.isArrayValue(value);
+        },
+        isSourceKey: function(key) {
+            return ["local", "repos", "trainer", "custom", "wenlai", "ai"]
+                .indexOf(key) >= 0;
+        },
+        isSafeAuthority: function(value) {
+            return typeof value === "string" && value.length > 0
+                && value !== "__proto__" && value !== "constructor"
+                && value !== "prototype";
+        },
+        validCount: function(value, minValue, maxValue) {
+            return typeof value === "number" && isFinite(value)
+                && value >= minValue && value <= maxValue;
+        },
+        validCriteria: function(c) {
+            return this.isPlainObject(c)
+                && this.validCount(c.keyStrokeMin, 0, 999)
+                && this.validCount(c.speedMin, 0, 999)
+                && this.validCount(c.accuracyMin, 0, 100)
+                && this.validCount(c.passCountMin, 1, 9999)
+                && (c.onFailAction === "retype"
+                    || c.onFailAction === "shuffle"
+                    || c.onFailAction === "none")
+                && typeof c.autoDecreaseEnabled === "boolean"
+                && this.validCount(c.keyStrokeDecrease, 0, 100)
+                && this.validCount(c.speedDecrease, 0, 999)
+                && this.validCount(c.accuracyDecrease, 0, 100);
+        }
+    })
+
     // ---- 响应式断点 ----
     readonly property bool wideMode: width >= 760
 
@@ -76,9 +122,14 @@ FluentPage {
         initialSource: root.initialSource
         currentSource: root.currentSource
         bridge: appBridge
-        onConfirmTrustRequested: function(repoId, url) { hubRepoDialogs.openRepoConfig(repoId, url, true) }
+        onConfirmTrustRequested: function(repoId, url) {
+            if (typeof repoId !== "string" || typeof url !== "string") return
+            hubRepoDialogs.openRepoConfig(repoId, url, true)
+        }
         onViewSubscriptionsRequested: hubRepoDialogs.openSubscriptions()
         onApplyInitialSourceRequested: function(source) {
+            // ADR-725：来源键白名单外不写 currentSource。
+            if (!root._shape.isSourceKey(source)) return
             root.currentSource = source
             root.initialSource = ""
         }
@@ -94,13 +145,20 @@ FluentPage {
         }
         onLoadCurrentRequested: {
             var result = hubLoadDispatcher.loadCurrentSource()
-            if (!result.applied) return
-            if (result.isRepos) root.federatedSourceStatuses = result.federatedStatuses
-            if (result.statusMessage) statusMessage = result.statusMessage
+            // ADR-725：回包形状不对不写状态、不假成功同步。
+            if (!root._shape.isPlainObject(result) || result.applied !== true) return
+            if (result.isRepos === true
+                    && root._shape.isPlainObject(result.federatedStatuses))
+                root.federatedSourceStatuses = result.federatedStatuses
+            if (typeof result.statusMessage === "string"
+                    && result.statusMessage) statusMessage = result.statusMessage
         }
         onLoadSlicePrefsRequested: {
             var prefs = hubLoadDispatcher.loadSlicePrefs()
-            if (!prefs) return
+            // ADR-725：偏好整组验型后才写面板，毒值不进控件落盘。
+            if (!root._shape.isPlainObject(prefs)
+                    || typeof prefs.conditionOn !== "boolean"
+                    || !root._shape.validCriteria(prefs)) return
             hubRightPanel.conditionChecked = prefs.conditionOn
             hubRightPanel.keyStrokeMinValue = prefs.keyStrokeMin
             hubRightPanel.speedMinValue = prefs.speedMin
@@ -180,6 +238,13 @@ FluentPage {
         customSourceLabel: hubSourceStack.customSelectedSourceLabel
         customTextLength: hubSourceStack.customContentLength
         onSelectionApplied: function(source, selected, statusMessage, needsPreview, previewId) {
+            // ADR-725：来源/选中项/状态形状不对不写页面状态。
+            if (!root._shape.isSourceKey(source)
+                    || (selected !== null && !root._shape.isPlainObject(selected))
+                    || typeof statusMessage !== "string"
+                    || typeof needsPreview !== "boolean"
+                    || (typeof previewId !== "string"
+                        && typeof previewId !== "number")) return
             // HCI H4 前置修复：接线在组件实例块内，裸名会命中组件同名属性（见 ADR-428），页面赋值一律写 root. 限定。
             root.selectedItem = selected
             root.previewContent = ""
@@ -197,9 +262,14 @@ FluentPage {
             }
         }
         onSelectionCleared: root.selectedItem = null
-        onContinueError: function(message) { root.errorMessage = message }
+        onContinueError: function(message) { root.errorMessage = typeof message === "string" ? message : root.errorMessage }
         onContinueLaunchRequested: hubLaunchHandler.launch()
-        onContinueRestoreRequested: function(source, restoreId, restoreTitle, progressInfo) { progressRestoreDialog.openRestore(source, restoreId, restoreTitle, progressInfo) }
+        onContinueRestoreRequested: function(source, restoreId, restoreTitle, progressInfo) {
+            if (typeof source !== "string" || typeof restoreId !== "string"
+                    || typeof restoreTitle !== "string"
+                    || !root._shape.isPlainObject(progressInfo)) return
+            progressRestoreDialog.openRestore(source, restoreId, restoreTitle, progressInfo)
+        }
     }
 
     // ---- 载文启动编排（见 HubLaunchHandler.qml，Phase 4-part16）----
@@ -237,6 +307,13 @@ FluentPage {
         onLaunchError: function(message) { root.errorMessage = message }
         onClearPendingRestoreRequested: { if (appBridge) appBridge.clearPendingRestore() }
         onSliceCriteriaRequested: function(saveCriteria, setCriteria) {
+            // ADR-725：两路 criteria 整组验型后才派发 bridge。
+            if (!root._shape.validCriteria(saveCriteria)
+                    || typeof saveCriteria.conditionOn !== "boolean"
+                    || !root._shape.validCriteria(setCriteria)
+                    || (setCriteria.advanceMode !== "sequential"
+                        && setCriteria.advanceMode !== "random")
+                    || typeof setCriteria.fullShuffle !== "boolean") return
             if (!appBridge) return
             appBridge.saveSliceMetricsPrefs(
                 saveCriteria.keyStrokeMin, saveCriteria.speedMin,
@@ -258,6 +335,13 @@ FluentPage {
             hubLoadDispatcher.restartFederatedTimeout()
         }
         onSegmentedLaunchRequested: function(params) {
+            // ADR-725：params 普通对象+字段验型后才派发 bridge。
+            if (!root._shape.isPlainObject(params)
+                    || !root._shape.isSourceKey(params.source)
+                    || (typeof params.identifier !== "string"
+                        && typeof params.identifier !== "number")
+                    || !root._shape.validCount(params.segmentIndex, 1, 1000000)
+                    || !root._shape.validCount(params.segmentSize, 1, 10000000)) return
             Qt.callLater(function() {
                 if (appBridge) appBridge.queueTextSession({
                     source: params.source,
@@ -268,6 +352,16 @@ FluentPage {
             })
         }
         onFederatedSegmentedLaunchRequested: function(params) {
+            if (!root._shape.isPlainObject(params)
+                    || !root._shape.isSafeAuthority(params.authority)
+                    || typeof params.entryId !== "string"
+                    || params.entryId.length === 0
+                    || typeof params.revisionId !== "string"
+                    || params.revisionId.length === 0
+                    || !root._shape.validCount(params.segmentSize, 1, 10000000)
+                    || !root._shape.validCount(params.totalChars, 0, 100000000)
+                    || !root._shape.validCount(params.sourceSegmentSize, 0, 10000000)
+                    || typeof params.title !== "string") return
             Qt.callLater(function() {
                 if (appBridge) appBridge.loadFederatedEntrySegment(
                     params.authority, params.entryId, params.revisionId, 1,
@@ -276,6 +370,20 @@ FluentPage {
             })
         }
         onFederatedInlineLaunchRequested: function(params) {
+            if (!root._shape.isPlainObject(params)
+                    || !root._shape.isSafeAuthority(params.authority)
+                    || typeof params.entryId !== "string"
+                    || params.entryId.length === 0
+                    || typeof params.revisionId !== "string"
+                    || params.revisionId.length === 0
+                    || typeof params.title !== "string"
+                    || !root._shape.isPlainObject(params.sliceOpts)
+                    || (params.sliceOpts.slice_size !== undefined
+                        && !root._shape.validCount(params.sliceOpts.slice_size, 1, 10000000))
+                    || (params.sliceOpts.start_slice !== undefined
+                        && !root._shape.validCount(params.sliceOpts.start_slice, 1, 1000000))
+                    || (params.sliceOpts.restored_progress !== undefined
+                        && typeof params.sliceOpts.restored_progress !== "string")) return
             Qt.callLater(function() {
                 if (appBridge) appBridge.loadFederatedInlineEntry(
                     params.authority, params.entryId, params.revisionId,
@@ -283,9 +391,22 @@ FluentPage {
             })
         }
         onMaterializedLaunchRequested: function(params) {
+            // ADR-725：params 普通对象、fullText 只认真 bool
+            // （'false' 不误走全文、也不误走分片），字段整组验型。
+            if (!root._shape.isPlainObject(params)
+                    || typeof params.fullText !== "boolean"
+                    || typeof params.text !== "string"
+                    || params.text.length === 0
+                    || typeof params.sourceKey !== "string"
+                    || typeof params.title !== "string"
+                    || !root._shape.validCount(params.textId, 0, 1000000000)
+                    || !root._shape.validCount(params.sliceSize, 1, 100000000)
+                    || !root._shape.validCount(params.startSlice, 1, 1000000)
+                    || !root._shape.validCriteria(params)
+                    || typeof params.restoredJson !== "string") return
             Qt.callLater(function() {
                 if (!appBridge) return
-                if (params.fullText) appBridge.loadFullText(
+                if (params.fullText === true) appBridge.loadFullText(
                     params.text, params.sourceKey, params.title, params.textId)
                 else appBridge.setupSliceMode(
                     params.text, params.sliceSize, params.startSlice,
@@ -341,22 +462,25 @@ FluentPage {
         panelInfoTextId: hubSelection.cardId()
         panelInfoCharCount: hubSelection.cardCharCount()
         panelInfoContent: hubSelection.cardContent()
-        panelInfoVisible: SrcBehav.capabilities[root.currentSource].supportsPreview
+        panelInfoVisible: (SrcBehav.capabilities[root.currentSource] || {}).supportsPreview === true
                 && (root.currentSource === "custom"
                     ? (hubSourceStack.customContentText.length > 0)
                     : root.selectedItem !== null)
-        panelSupportsEdit: SrcBehav.capabilities[root.currentSource].supportsEdit
+        panelSupportsEdit: (SrcBehav.capabilities[root.currentSource] || {}).supportsEdit === true
         panelHasSelected: root.selectedItem !== null
         panelSelectedIsBundled: root.selectedItem ? !!root.selectedItem.isBundled : false
         panelErrorMessage: root.errorMessage
         panelStatusMessage: root.statusMessage
-        panelSupportsRefresh: SrcBehav.capabilities[root.currentSource].supportsRefresh
-        panelSupportsProgress: SrcBehav.capabilities[root.currentSource].supportsProgress
+        panelSupportsRefresh: (SrcBehav.capabilities[root.currentSource] || {}).supportsRefresh === true
+        panelSupportsProgress: (SrcBehav.capabilities[root.currentSource] || {}).supportsProgress === true
         panelCurrentSourceLoading: hubLoadDispatcher.currentSourceLoading()
         panelCanContinue: hubLoadDispatcher.canContinue()
         panelFederatedContentLoading: root.federatedContentLoading
         panelReadyForLoad: root.readyForLoad
-        onSourceSelected: function(key) { root.currentSource = key }
+        onSourceSelected: function(key) {
+            // ADR-725：来源键白名单外不写 currentSource。
+            if (root._shape.isSourceKey(key)) root.currentSource = key
+        }
         onLocalItemClicked: function(originalIndex) { hubSelection.applySelection("local", originalIndex) }
         onLocalRefreshRequested: {
             root.localListError = ""
@@ -367,11 +491,23 @@ FluentPage {
                 Window.window.navigationView.push(Qt.resolvedUrl("UploadTextPage.qml"))
         }
         onReposEntryClicked: function(entry) {
+            // ADR-725：entry/content 校验在写 selectedItem 之前。
+            if (!root._shape.isPlainObject(entry)
+                    || (entry.content !== undefined
+                        && typeof entry.content !== "string")
+                    || (entry.preview !== undefined
+                        && typeof entry.preview !== "string")) return
             root.selectedItem = entry
             root.previewContent = entry.content || entry.preview || ""
             root.hasProgress = hubSelection.checkProgress()
         }
         onReposEntryActivated: function(entry) {
+            // ADR-725：entry/content 校验在写 selectedItem 之前。
+            if (!root._shape.isPlainObject(entry)
+                    || (entry.content !== undefined
+                        && typeof entry.content !== "string")
+                    || (entry.preview !== undefined
+                        && typeof entry.preview !== "string")) return
             root.selectedItem = entry
             root.previewContent = entry.content || entry.preview || ""
             root.hasProgress = hubSelection.checkProgress()
@@ -381,15 +517,22 @@ FluentPage {
             })
         }
         onReposRefreshRequested: { if (appBridge) appBridge.refreshFederatedAll() }
-        onReposRefreshSourceRequested: function(authority) { if (appBridge) appBridge.refreshFederatedSource(authority) }
+        onReposRefreshSourceRequested: function(authority) {
+            if (appBridge && root._shape.isSafeAuthority(authority))
+                appBridge.refreshFederatedSource(authority)
+        }
         onReposAddRepoRequested: addRepoDialog.open()
         onReposSubscriptionsRequested: hubRepoDialogs.openSubscriptions()
         onReposDiscoveryRequested: registryDiscoveryDialog.open()
         onReposSourceInfoRequested: function(authority) {
+            if (!root._shape.isSafeAuthority(authority)) return
             var entry = null
-            for (var i = 0; i < root.federatedEntries.length; i++) {
-                if ((root.federatedEntries[i]._authority || root.federatedEntries[i].authority || "") === authority) {
-                    entry = root.federatedEntries[i]; break
+            var entries = root._shape.isArrayValue(root.federatedEntries)
+                ? root.federatedEntries : []
+            for (var i = 0; i < entries.length; i++) {
+                if (!root._shape.isPlainObject(entries[i])) continue
+                if ((entries[i]._authority || entries[i].authority || "") === authority) {
+                    entry = entries[i]; break
                 }
             }
             hubRepoDialogs.openSourceInfo(
@@ -404,6 +547,7 @@ FluentPage {
                 entry ? (entry._claimed_by || "") : "")
         }
         onReposManageRepoRequested: function(repoId, url) {
+            if (typeof repoId !== "string" || typeof url !== "string") return
             hubRepoDialogs.openRepoConfig(repoId, url)
         }
         onTrainerItemClicked: function(originalIndex) { hubSelection.applySelection("trainer", originalIndex) }
@@ -445,6 +589,7 @@ FluentPage {
         // HCI H11（ADR-435，H-21）：状态文案复制——右栏错误文案旁的
         // 「复制」按钮经信号链到此，调桥接复制到剪贴板（TextInfoCard 同款）。
         onCopyStatusRequested: function(text) {
+            if (typeof text !== "string") return
             // ADR-639：成功保持静默（既有口径），失败不再静默——
             // 否则用户粘贴到旧内容还以为状态文案已复制。
             if (appBridge && !appBridge.copyToClipboard(text)
@@ -476,6 +621,7 @@ FluentPage {
         // 不走这句普通成功文案。失败没有 toast（H1 设计：行内红字 + 重试），
         // 故“失败 toast 同款”无处可改，见 ADR-435。
         onSubscriptionAddedRequested: function(url, name) {
+            if (typeof url !== "string" || typeof name !== "string") return
             root.statusMessage = qsTr("订阅添加成功")
             hubActivation.notifySubscriptionAdded(
                 url, name, qsTr("订阅添加成功，正在拉取文本，稍后在开源文库列表里出现"), 4000)
@@ -495,6 +641,7 @@ FluentPage {
         id: registryDiscoveryDialog
         bridge: appBridge
         onSubscriptionAddedRequested: function(url, name) {
+            if (typeof url !== "string" || typeof name !== "string") return
             root.statusMessage = qsTr("已订阅%1").arg(name)
             hubActivation.notifySubscriptionAdded(
                 url, name,
@@ -554,8 +701,11 @@ FluentPage {
         currentSource: root.currentSource
         selectedItem: root.selectedItem
         onLocalArticlesLoadedRequested: function(articles) {
+            if (!root._shape.isArrayValue(articles)) return
             var localSync = hubSelection.syncToCurrentList(articles)
-            if (localSync.propName) {
+            if (!root._shape.isPlainObject(localSync)) return
+            if (localSync.propName === "localItems"
+                    || localSync.propName === "trainerItems") {
                 root[localSync.propName] = localSync.items
                 root.statusMessage = localSync.statusMessage
             }
@@ -563,33 +713,49 @@ FluentPage {
             root.localListError = ""
         }
         onLocalArticlesFailedRequested: function(message) {
+            if (typeof message !== "string") message = ""
             root.errorMessage = message
             root.statusMessage = ""
             root.localListError = message
         }
         onTrainersLoadedRequested: function(trainers) {
+            if (!root._shape.isArrayValue(trainers)) return
             var trainerSync = hubSelection.syncToCurrentList(trainers)
-            if (trainerSync.propName) {
+            if (!root._shape.isPlainObject(trainerSync)) return
+            if (trainerSync.propName === "localItems"
+                    || trainerSync.propName === "trainerItems") {
                 root[trainerSync.propName] = trainerSync.items
                 root.statusMessage = trainerSync.statusMessage
             }
             root.trainerListError = ""
         }
         onTrainersFailedRequested: function(message) {
+            if (typeof message !== "string") message = ""
             root.trainerItems = []
             root.trainerListError = message
         }
         onSegmentLoadedRequested: function(title) {
+            if (typeof title !== "string") return
             root.statusMessage = qsTr("已载入：%1").arg(title)
             root.errorMessage = ""
         }
-        onSegmentFailedRequested: function(message) { root.errorMessage = message }
+        onSegmentFailedRequested: function(message) {
+            if (typeof message === "string") root.errorMessage = message
+        }
         onPreviewLoadedRequested: function(content) {
+            // ADR-725：content 只认 string，{} 不强转驻留预览。
+            if (typeof content !== "string") return
             root.previewContent = content
             root.hasProgress = hubSelection.checkProgress()
         }
-        onPreviewFailedRequested: function(message) { root.previewContent = ""; root.errorMessage = message }
+        onPreviewFailedRequested: function(message) {
+            root.previewContent = ""
+            if (typeof message === "string") root.errorMessage = message
+        }
         onLocalArticleMutationRequested: function(success, message) {
+            // ADR-725：success 只认真 bool，message 只认 string。
+            success = success === true
+            if (typeof message !== "string") message = ""
             if (success) {
                 root.statusMessage = message
                 root.errorMessage = ""
@@ -617,6 +783,7 @@ FluentPage {
             root.federatedContentLoading = false
         }
         onTextLoadFailedRequested: function(message) {
+            if (typeof message !== "string") message = "" 
             /* 联邦载文失败：清除 busy 状态 */
             if (root.federatedContentLoading) {
                 hubLoadDispatcher.stopFederatedTimeout()
@@ -628,12 +795,15 @@ FluentPage {
         // 即时源失败回流：载文落在 TypingPage，失败原因要留存在来源面板上，
         // 用户回到 hub 时能看到（再次发起时由面板自行清空）。
         onWenlaiLoadFailedRequested: function(message) {
+            if (typeof message !== "string") return
             hubSourceStack.setWenlaiError(message)
         }
         onAiTextFailedRequested: function(message) {
+            if (typeof message !== "string") return
             hubSourceStack.setAiError(message)
         }
         onFederatedEntriesLoadFailedRequested: function(message) {
+            if (typeof message !== "string") message = ""
             root.reposEntriesError = message
             root.statusMessage = ""
             hubLoadDispatcher.stopFederatedTimeout()
@@ -642,8 +812,18 @@ FluentPage {
         onFederatedSourceStatusChangedRequested: function(authority, status) {
             /* 源级刷新结果：只更新该源组健康状态，绝不写 reposEntriesError
                （否则单源失败会用错误页盖掉整个开源文库列表） */
-            var next = {}
-            for (var k in root.federatedSourceStatuses) next[k] = root.federatedSourceStatuses[k]
+            // ADR-725：authority 拒原型键，status 只认普通对象；
+            // next 用无原型对象，拷贝时跳过危险键。
+            if (!root._shape.isSafeAuthority(authority)
+                    || !root._shape.isPlainObject(status)) return
+            var next = Object.create(null)
+            if (root._shape.isPlainObject(root.federatedSourceStatuses)) {
+                for (var k in root.federatedSourceStatuses) {
+                    if (k === "__proto__" || k === "constructor"
+                            || k === "prototype") continue
+                    next[k] = root.federatedSourceStatuses[k]
+                }
+            }
             next[authority] = status
             root.federatedSourceStatuses = next
             if (root.currentSource === "repos" && status && status.state === "failed") {
@@ -654,11 +834,19 @@ FluentPage {
             /* 同步快照显示 + 后台 revalidate 完成都走这里。数据总是更新
                （保持最新存储），状态消息仅在当前处于开源文库时写入，
                避免后台刷新结果覆盖其他 tab 的状态消息 */
+            // ADR-725：entries 对象数组整表校验后才写状态/清错误，
+            // 'abc'/含 null 不驻留、不清既有错误。
+            if (!root._shape.isArrayValue(entries)) return
+            for (var v = 0; v < entries.length; v++) {
+                if (!root._shape.isPlainObject(entries[v])) return
+            }
             root.federatedEntries = entries || []
             root.reposEntriesError = ""
             if (root.currentSource === "repos") {
                 var result = SrcBehav.syncItems("repos", root.federatedEntries)
-                root.statusMessage = result.statusMessage
+                if (root._shape.isPlainObject(result)
+                        && typeof result.statusMessage === "string")
+                    root.statusMessage = result.statusMessage
             }
         }
     }

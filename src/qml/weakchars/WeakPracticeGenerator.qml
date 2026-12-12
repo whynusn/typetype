@@ -138,33 +138,54 @@ ColumnLayout {
     // ---- 参数读回（Phase 5-part5：创建时调用一次；桥接无配置时
     // 返回默认值，缺失键只跳过该项，不碰其余参数）----
     function loadPersistedParams() {
-        if (!bridge)
+        if (!bridge) return;
+        if (typeof bridge.getWeakPracticeParams !== "function")
             return;
-        var p = bridge.getWeakPracticeParams();
-        if (!p)
+        var p = null;
+        try { p = bridge.getWeakPracticeParams(); } catch (e) { return; }
+        if (!p || typeof p !== "object" || (Array.isArray(p) || Object.prototype.toString.call(p) === "[object V4Sequence]"))
             return;
+        // ADR-725：逐字段定型钳界（字符串/NaN/负数/超界不驻留、
+        // weighted 只认真 bool），抑制标志 try/finally 复位防卡死。
+        function intIn(v, lo, hi) {
+            return typeof v === "number" && Number.isFinite(v)
+                ? Math.max(lo, Math.min(hi, Math.trunc(v))) : null;
+        }
+        if (intIn(p.charCount, 1, 50) === null)
+            p.charCount = practiceCharCount;
+        else p.charCount = intIn(p.charCount, 1, 50);
+        if (intIn(p.repetitionsPerChar, 1, 20) === null)
+            p.repetitionsPerChar = repetitionsPerChar;
+        else p.repetitionsPerChar = intIn(p.repetitionsPerChar, 1, 20);
+        if (intIn(p.lineLength, 5, 100) === null)
+            p.lineLength = lineLength;
+        else p.lineLength = intIn(p.lineLength, 5, 100);
+        if (intIn(p.seed, -1, 999999) === null)
+            p.seed = practiceSeed;
+        else p.seed = intIn(p.seed, -1, 999999);
+        if (typeof p.weightedRepetitions !== "boolean")
+            p.weightedRepetitions = weightedRepetitions;
         _restoringParams = true;
-        if (p.charCount !== undefined)
+        try {
             practiceCharCount = p.charCount;
-        if (p.repetitionsPerChar !== undefined)
             repetitionsPerChar = p.repetitionsPerChar;
-        if (p.lineLength !== undefined)
             lineLength = p.lineLength;
-        if (p.seed !== undefined) {
             practiceSeed = p.seed;
+            // seedDraft 是编辑缓冲：随机模式（-1）不覆盖，
+            // 否则 SpinBox 拿到 -1、「固定顺序」切换不动。
             if (p.seed >= 0)
                 seedDraft = p.seed;
-        }
-        if (p.weightedRepetitions !== undefined)
             weightedRepetitions = p.weightedRepetitions;
-        _restoringParams = false;
+        } finally {
+            _restoringParams = false;
+        }
     }
 
     // ---- 参数写回（Phase 5-part5：越界钳制与无变化不写盘均在
     // RuntimeConfig.update_weak_practice_config 内完成；Phase 5-part6
     // 起四参写回，种子一并持久化，三参旧调用在 Bridge 侧保持现种子）----
     function persistParams() {
-        if (bridge)
+        if (bridge && typeof bridge.setWeakPracticeParams === "function")
             bridge.setWeakPracticeParams(practiceCharCount, repetitionsPerChar, lineLength, practiceSeed, weightedRepetitions);
     }
 
@@ -219,7 +240,11 @@ ColumnLayout {
     // WeakCharsReloader.reload() 一致：取前 practiceCharCount 条、
     // weighted 时传权重对象否则传空对象；参数面板见 part3）----
     function generate() {
+        if (bridge
+                && typeof bridge.generateWeakPractice !== "function")
+            bridge = null
         if (bridge && !generating) {
+            var prevStale = materialStale;
             generating = true;
             practiceError = "";
             materialCopied = false;
@@ -231,8 +256,20 @@ ColumnLayout {
             pendingSortBy = sortBy;
             materialStale = false;
             _weightsStalePending = false;
+            var cleanSortBy = sortBy === "error_count"
+                    || sortBy === "weighted" ? sortBy : "error_rate";
+            pendingSortBy = cleanSortBy;
+            if (sortBy !== cleanSortBy) sortBy = cleanSortBy;
+            if (!sortWeights || typeof sortWeights !== "object"
+                    || (Array.isArray(sortWeights) || Object.prototype.toString.call(sortWeights) === "[object V4Sequence]")) sortWeights = {};
             var w = sortBy === "weighted" ? sortWeights : {};
-            bridge.generateWeakPractice(practiceCharCount, sortBy, w, repetitionsPerChar, lineLength, practiceSeed, weightedRepetitions);
+            try {
+                bridge.generateWeakPractice(practiceCharCount, sortBy, w, repetitionsPerChar, lineLength, practiceSeed, weightedRepetitions);
+            } catch (e) {
+                generating = false;
+                materialStale = prevStale;
+                practiceError = qsTr("生成薄弱字练习失败，请重试");
+            }
         }
     }
 
@@ -241,11 +278,25 @@ ColumnLayout {
     // 排序 / 种子判定过期，生成途中的权重变更经 _weightsStalePending
     // 并入判定后清零；空材料无预览可言，过期标志直接清零）----
     function receiveMaterial(data) {
+        // ADR-725：校验在写状态之前——畸形回包（非对象、text 非
+        // 字符串/超长）不覆盖旧材料、不写 used* 快照，只报失败；
+        // 空 dict 仍是后端「无薄弱字」语义，清旧预览。counts /
+        // errorRates 逐键清洗拷贝（原型键/异形数值不驻留明细）。
+        if (data !== null && data !== undefined
+                && (typeof data !== "object" || (Array.isArray(data) || Object.prototype.toString.call(data) === "[object V4Sequence]")
+                    || (Object.keys(data).length > 0
+                        && (typeof data.text !== "string"
+                            || data.text.length > 100000)))) {
+            generating = false;
+            practiceError = qsTr("生成薄弱字练习失败，请重试");
+            return;
+        }
         generating = false;
         practiceError = "";
         materialCopied = false;
         usedSeed = pendingSeed;
         usedWeighted = pendingWeighted;
+        if (data && Object.keys(data).length === 0) data = null;
         if (!data) {
             practiceText = "";
             practiceChars = [];
@@ -256,6 +307,33 @@ ColumnLayout {
             _weightsStalePending = false;
             return;
         }
+        var cleanChars = [];
+        if ((Array.isArray(data.chars) || Object.prototype.toString.call(data.chars) === "[object V4Sequence]")) {
+            for (var ci = 0; ci < data.chars.length
+                    && cleanChars.length < 500; ci++)
+                if (typeof data.chars[ci] === "string" && data.chars[ci])
+                    cleanChars.push(data.chars[ci].slice(0, 10));
+        }
+        function cleanMap(map, hi) {
+            var out = Object.create(null);
+            if (map && typeof map === "object" && !(Array.isArray(map) || Object.prototype.toString.call(map) === "[object V4Sequence]")) {
+                var keys = Object.keys(map);
+                for (var i = 0; i < keys.length && i < 1000; i++) {
+                    var v = map[keys[i]];
+                    if (typeof v === "number" && Number.isFinite(v))
+                        out[keys[i]] = Math.max(0, Math.min(hi, v));
+                }
+            }
+            return out;
+        }
+        data = { text: data.text, chars: cleanChars,
+                 counts: cleanMap(data.counts, 1000),
+                 errorRates: cleanMap(data.errorRates, 100),
+                 totalChars: typeof data.totalChars === "number"
+                     && Number.isFinite(data.totalChars)
+                     ? Math.max(0, Math.min(100000,
+                         Math.trunc(data.totalChars)))
+                     : data.text.length }
         practiceText = data.text || "";
         practiceChars = data.chars || [];
         practiceCounts = data.counts || {};
@@ -281,7 +359,9 @@ ColumnLayout {
     // totalChars，上一轮材料仍可开始练习；空消息时用通用文案兜底。
     function receiveFailure(message) {
         generating = false;
-        practiceError = message || qsTr("生成薄弱字练习失败，请重试");
+        if (typeof message !== "string" || !message)
+            message = qsTr("生成薄弱字练习失败，请重试")
+        practiceError = message.slice(0, 2000);
     }
 
     // ---- 跟打页跳转（与 HubActivationHandler.navigateToTyping
@@ -294,6 +374,8 @@ ColumnLayout {
 
     // ---- 开始练习（先跳转再载文，见文件头载入语义）----
     function startPractice() {
+        if (bridge && typeof bridge.loadFullText !== "function")
+            bridge = null
         if (bridge && practiceText.length > 0) {
             navigateToTyping();
             bridge.loadFullText(practiceText, "weak_practice", qsTr("薄弱字练习"));
@@ -303,6 +385,8 @@ ColumnLayout {
     // ---- 复制材料（Phase 5-part8：经既有 Bridge 剪贴板槽，不新增
     // 后端槽；无桥接或无材料时静默不做，不改过期 / 错误标志）----
     function copyMaterial() {
+        if (bridge && typeof bridge.copyToClipboard !== "function")
+            bridge = null
         if (bridge && practiceText.length > 0) {
             // ADR-639：复制真落地才切「已复制」，失败保持可重试原样。
             materialCopied = bridge.copyToClipboard(practiceText);

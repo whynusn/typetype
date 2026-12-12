@@ -10,6 +10,9 @@ Frame {
     // 快照输入（ADR-146 子部分 3）：页面持有活动期快照并下发，
     // 本组件不再直绑桥接历史属性，避免缓存页面在离开后重算。
     property int typingHistoryCount: 0
+    onTypingHistoryCountChanged: {
+        if (typingHistoryCount < 0) typingHistoryCount = 0;
+    }
 
     readonly property int __xs: 4
     readonly property int __md: 16

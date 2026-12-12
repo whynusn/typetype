@@ -16,5 +16,6 @@
  */
 
 function pickDefined(value, fallback) {
-    return value === undefined || value === null ? fallback : value;
+    return value === undefined || value === null || value !== value
+        ? fallback : value;
 }

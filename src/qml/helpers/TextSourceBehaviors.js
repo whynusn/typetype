@@ -97,6 +97,64 @@ var capabilities = {
 
 
 /* =========================================================================
+ * 形状守卫（ADR-725）：身份只认非空真字符串整串（容器强转的
+ * "[object Object]" 不驻留、空 id 不互判），计数只认有限真数值并
+ * 钳界，标题只认真字符串。capabilityFor 防原型键：sourceKey 为
+ * "__proto__" / "constructor" / "toString" 时不得命中继承成员。
+ * ========================================================================= */
+
+function _isObject(v) {
+    return v !== null && typeof v === "object" && !(Array.isArray(v) || Object.prototype.toString.call(v) === "[object V4Sequence]")
+}
+
+function _identity(v) {
+    return typeof v === "string" && v.length > 0 && v.length <= 4096
+        && v.indexOf("\u0000") === -1 ? v : ""
+}
+
+function _title(v) {
+    return typeof v === "string" && v.length > 0 ? v.slice(0, 4096) : ""
+}
+
+function _count(v) {
+    return typeof v === "number" && Number.isFinite(v)
+        ? Math.max(0, Math.min(1000000000, Math.trunc(v))) : -1
+}
+
+function _firstIdentity(item, keys) {
+    if (!_isObject(item)) return ""
+    for (var i = 0; i < keys.length; i++) {
+        var id = _identity(item[keys[i]])
+        if (id) return id
+    }
+    return ""
+}
+
+function _firstTitle(item, keys) {
+    if (!_isObject(item)) return ""
+    for (var i = 0; i < keys.length; i++) {
+        var t = _title(item[keys[i]])
+        if (t) return t
+    }
+    return ""
+}
+
+function _firstCount(item, keys) {
+    if (!_isObject(item)) return 0
+    for (var i = 0; i < keys.length; i++) {
+        var n = _count(item[keys[i]])
+        if (n >= 0) return n
+    }
+    return 0
+}
+
+function capabilityFor(sourceKey) {
+    return typeof sourceKey === "string"
+        && Object.prototype.hasOwnProperty.call(capabilities, sourceKey)
+        ? capabilities[sourceKey] : null
+}
+
+/* =========================================================================
  * 预览分派 — 统一处理所有来源的异步预览加载与去重
  * ========================================================================= */
 
@@ -112,14 +170,22 @@ function previewId(sourceKey, item) {
 
 // 通过 bridge 发起异步预览请求，统一分派
 function startPreview(bridge, sourceKey, id) {
-    if (!bridge || !id) return false
-    switch (sourceKey) {
-    case "local":
-        bridge.loadLocalArticlePreview(id)
-        return true
-    case "trainer":
-        bridge.loadTrainerPreview(id)
-        return true
+    if (!bridge || !_identity(id)) return false
+    try {
+        switch (sourceKey) {
+        case "local":
+            if (typeof bridge.loadLocalArticlePreview !== "function")
+                return false
+            bridge.loadLocalArticlePreview(id)
+            return true
+        case "trainer":
+            if (typeof bridge.loadTrainerPreview !== "function")
+                return false
+            bridge.loadTrainerPreview(id)
+            return true
+        }
+    } catch (e) {
+        return false
     }
     return false
 }
@@ -129,19 +195,31 @@ function startPreview(bridge, sourceKey, id) {
  * ========================================================================= */
 
 function articleId(article) {
-    if (!article) return ""
-    return article.articleId !== undefined ? article.articleId
-         : article.article_id !== undefined ? article.article_id
-         : article.id !== undefined ? article.id
-         : article.client_id !== undefined ? article.client_id : ""
+    return _firstIdentity(article,
+        ["articleId", "article_id", "id", "client_id"])
 }
 
-function articleTitle(article) { return article ? (article.title || article.name || article.filename || qsTr("未命名文章")) : qsTr("未选择文章") }
-function articleCharCount(article) { return article ? (article.charCount || article.char_count || article.contentLength || article.content_length || article.length || 0) : 0 }
+function articleTitle(article) {
+    if (!_isObject(article)) return qsTr("未选择文章")
+    return _firstTitle(article, ["title", "name", "filename"])
+        || qsTr("未命名文章")
+}
+function articleCharCount(article) {
+    return _firstCount(article,
+        ["charCount", "char_count", "contentLength", "content_length", "length"])
+}
 
-function trainerId(item) { return item ? (item.trainerId || item.trainer_id || item.id || "") : "" }
-function trainerTitle(item) { return item ? (item.title || item.name || trainerId(item) || qsTr("未命名词库")) : qsTr("未选择词库") }
-function trainerEntryCount(item) { return item ? (item.entryCount || item.entry_count || item.count || 0) : 0 }
+function trainerId(item) {
+    return _firstIdentity(item, ["trainerId", "trainer_id", "id"])
+}
+function trainerTitle(item) {
+    if (!_isObject(item)) return qsTr("未选择词库")
+    return _firstTitle(item, ["title", "name"]) || trainerId(item)
+        || qsTr("未命名词库")
+}
+function trainerEntryCount(item) {
+    return _firstCount(item, ["entryCount", "entry_count", "count"])
+}
 
 
 
@@ -150,25 +228,30 @@ function trainerEntryCount(item) { return item ? (item.entryCount || item.entry_
  * ========================================================================= */
 
 function cardTitle(sourceKey, item, previewContent, customLabel) {
-    if (sourceKey === "custom") return customLabel || qsTr("自定义文本")
-    if (!item) return qsTr("未选择文本")
+    if (sourceKey === "custom")
+        return _title(customLabel) || qsTr("自定义文本")
+    if (!_isObject(item)) return qsTr("未选择文本")
 
     switch (sourceKey) {
     case "local":    return articleTitle(item)
     case "trainer":  return trainerTitle(item)
-    case "repos":    return item.title || item.source_label || qsTr("开源文本")
+    case "repos":    return _firstTitle(item, ["title", "source_label"])
+                            || qsTr("开源文本")
     }
     return qsTr("未选择文本")
 }
 
 function cardCharCount(sourceKey, item, previewContent, customLen) {
-    if (sourceKey === "custom") return customLen || 0
-    if (!item) return 0
+    if (sourceKey === "custom") {
+        var n = _count(customLen)
+        return n >= 0 ? n : 0
+    }
+    if (!_isObject(item)) return 0
 
     switch (sourceKey) {
     case "local":    return articleCharCount(item)
     case "trainer":  return trainerEntryCount(item)
-    case "repos":    return item.char_count || item.charCount || 0
+    case "repos":    return _firstCount(item, ["char_count", "charCount"])
     }
     return 0
 }
@@ -179,7 +262,9 @@ function cardContent(sourceKey, item, previewContent, customText) {
     case "custom":   return CodePointText.truncateToCodePoints(customText || "", 1000)
     case "local":    return CodePointText.truncateToCodePoints(previewContent || "", 1000)
     case "trainer":  return CodePointText.truncateToCodePoints(previewContent || "", 1000)
-    case "repos":    return (item ? CodePointText.truncateToCodePoints(item.content || item.preview || "", 1000) : "")
+    case "repos":    return (_isObject(item) ? CodePointText.truncateToCodePoints(
+        typeof item.content === "string" ? item.content
+        : typeof item.preview === "string" ? item.preview : "", 1000) : "")
     }
     return ""
 }
@@ -191,13 +276,16 @@ function progressKeyAndId(sourceKey, item, previewContent, customText) {
     case "trainer":
         return { key: "trainer", identifier: trainerId(item) || "" }
     case "custom":
-        return { key: "custom_text", identifier: customText || "" }
+        return { key: "custom_text",
+                 identifier: typeof customText === "string" ? customText : "" }
     case "repos":
         // 进度键格式：ott:{authority}:{entry_id}@{revision_id}
-        var authority = item ? (item._authority || item.authority || "") : ""
-        var entryId = item ? (item.entry_id || "") : ""
-        var revisionId = item
-                ? (item.current_revision_id || item.revision_id || "v1")
+        var authority = _firstIdentity(item, ["_authority", "authority"])
+        var entryId = _firstIdentity(item, ["entry_id"])
+        var revisionId = _isObject(item)
+                ? (_firstIdentity(item, ["current_revision_id", "revision_id"])
+                   || (item.current_revision_id === undefined
+                       && item.revision_id === undefined ? "v1" : ""))
                 : ""
         if (authority && entryId && revisionId) {
             return {
@@ -218,9 +306,11 @@ function progressKeyAndId(sourceKey, item, previewContent, customText) {
 
 function _syncLocal(articles) {
     var arr = []
-    if (articles) {
-        for (var i = 0; i < articles.length; i++) {
+    if ((Array.isArray(articles) || Object.prototype.toString.call(articles) === "[object V4Sequence]")) {
+        var n = Math.min(articles.length, 20000)
+        for (var i = 0; i < n; i++) {
             var a = articles[i]
+            if (!_isObject(a)) continue
             arr.push({ title: articleTitle(a), subtitle: qsTr("%1 字").arg(articleCharCount(a)), raw: a })
         }
     }
@@ -230,9 +320,11 @@ function _syncLocal(articles) {
 
 function _syncTrainer(items) {
     var arr = []
-    if (items) {
-        for (var i = 0; i < items.length; i++) {
+    if ((Array.isArray(items) || Object.prototype.toString.call(items) === "[object V4Sequence]")) {
+        var n = Math.min(items.length, 20000)
+        for (var i = 0; i < n; i++) {
             var it = items[i]
+            if (!_isObject(it)) continue
             arr.push({ title: trainerTitle(it), subtitle: qsTr("%1 项").arg(trainerEntryCount(it)), raw: it })
         }
     }
@@ -242,15 +334,17 @@ function _syncTrainer(items) {
 
 function _syncEntries(entries) {
     var arr = []
-    if (entries) {
-        for (var i = 0; i < entries.length; i++) {
+    if ((Array.isArray(entries) || Object.prototype.toString.call(entries) === "[object V4Sequence]")) {
+        var n = Math.min(entries.length, 20000)
+        for (var i = 0; i < n; i++) {
             var e = entries[i]
-            var count = e.char_count || e.charCount || 0
+            if (!_isObject(e)) continue
+            var count = _firstCount(e, ["char_count", "charCount"])
             var subtitleParts = []
-            if (e.source_label) subtitleParts.push(e.source_label)
+            if (_title(e.source_label)) subtitleParts.push(_title(e.source_label))
             if (count > 0) subtitleParts.push(qsTr("%1 字").arg(count))
             arr.push({
-                title: e.title || e.source_label || qsTr("开源文本"),
+                title: _firstTitle(e, ["title", "source_label"]) || qsTr("开源文本"),
                 subtitle: subtitleParts.join(" · "),
                 raw: e
             })
@@ -276,16 +370,24 @@ function syncItems(sourceKey, rawData) {
  * ========================================================================= */
 
 function loadList(bridge, sourceKey) {
-    switch (sourceKey) {
-    case "local":
-        bridge.loadLocalArticles()
-        return qsTr("正在扫描本地文库...")
-    case "trainer":
-        bridge.loadTrainers()
-        return qsTr("正在扫描练单器词库...")
-    case "repos":
-        bridge.loadFederatedEntries()  // 同步读取已存快照，零网络
-        return qsTr("正在读取开源文库...")
+    if (!bridge) return null
+    try {
+        switch (sourceKey) {
+        case "local":
+            if (typeof bridge.loadLocalArticles !== "function") return null
+            bridge.loadLocalArticles()
+            return qsTr("正在扫描本地文库...")
+        case "trainer":
+            if (typeof bridge.loadTrainers !== "function") return null
+            bridge.loadTrainers()
+            return qsTr("正在扫描练单器词库...")
+        case "repos":
+            if (typeof bridge.loadFederatedEntries !== "function") return null
+            bridge.loadFederatedEntries()  // 同步读取已存快照，零网络
+            return qsTr("正在读取开源文库...")
+        }
+    } catch (e) {
+        return null
     }
     return null  // custom 无列表加载
 }
@@ -298,9 +400,9 @@ function loadList(bridge, sourceKey) {
 function isLoading(sourceKey, bridge, hub) {
     if (!bridge) return false
     switch (sourceKey) {
-    case "local":    return bridge.localArticleLoading
-    case "trainer":  return bridge.trainerLoading
-    case "repos":    return bridge.federatedEntriesLoading
+    case "local":    return bridge.localArticleLoading === true
+    case "trainer":  return bridge.trainerLoading === true
+    case "repos":    return bridge.federatedEntriesLoading === true
     case "custom":   return false
     }
     return false
@@ -312,5 +414,6 @@ function isLoading(sourceKey, bridge, hub) {
  * ========================================================================= */
 
 function itemsListPropertyName(sourceKey) {
-    return sourceKey + "Items"
+    return typeof sourceKey === "string" && sourceKey.length > 0
+        && sourceKey.length <= 64 ? sourceKey + "Items" : ""
 }

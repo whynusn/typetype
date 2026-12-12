@@ -63,7 +63,11 @@ Dialog {
 
     onAccepted: {
         var newName = renameTextField.text.trim()
+        if (newName.length > 500) newName = ""
         var id = SrcBehav.articleId(root.selectedItem)
+        if (root.bridge
+                && typeof root.bridge.renameLocalArticle !== "function")
+            root.bridge = null
         if (newName && root.bridge && id) root.bridge.renameLocalArticle(id, newName)
     }
 }

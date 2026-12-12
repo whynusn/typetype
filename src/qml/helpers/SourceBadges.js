@@ -23,10 +23,11 @@ function trustLabel(state) {
 }
 
 function trustColor(state, colors) {
-    if (state === "verified") return colors.systemSuccessColor
-    if (state === "pending") return colors.systemCautionColor
-    if (state === "failed") return colors.systemCriticalColor
-    return colors.textSecondaryColor
+    var c = colors && typeof colors === "object" ? colors : {}
+    if (state === "verified") return c.systemSuccessColor
+    if (state === "pending") return c.systemCautionColor
+    if (state === "failed") return c.systemCriticalColor
+    return c.textSecondaryColor
 }
 
 // ---- 源类型 tier ----
@@ -63,12 +64,13 @@ function rightsStatusLabel(status) {
 }
 
 function rightsStatusColor(status, colors) {
-    if (status === "disputed") return colors.systemCautionColor
-    if (status === "taken-down") return colors.systemCriticalColor
+    var c = colors && typeof colors === "object" ? colors : {}
+    if (status === "disputed") return c.systemCautionColor
+    if (status === "taken-down") return c.systemCriticalColor
     // ADR-462：unmaintained 降级展示——次要色弱化，不用警告色（继续服务，
     // 只是没人盯着上游变化）；与发现页「很久没更新」行同款弱化处理。
-    if (status === "unmaintained") return colors.textSecondaryColor
-    return colors.textSecondaryColor
+    if (status === "unmaintained") return c.textSecondaryColor
+    return c.textSecondaryColor
 }
 
 // 详情弹窗里的状态长文案（active 返回 ""，调用方据此隐藏该行）
@@ -91,7 +93,7 @@ function claimedBadgeLabel() {
 // 颜色沿用 unmaintained 的次要色（内容仍在服务、可能过时，认领只说明
 // 有人盯着了，不代表已更新）。
 function claimedStatusText(claimedBy) {
-    if (claimedBy && claimedBy.length > 0)
-        return qsTr("已由 @%1 认领，源信息待更新").arg(claimedBy)
+    if (typeof claimedBy === "string" && claimedBy.length > 0)
+        return qsTr("已由 @%1 认领，源信息待更新").arg(claimedBy.slice(0, 200))
     return qsTr("已有人认领，源信息待更新")
 }

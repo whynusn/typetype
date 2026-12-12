@@ -23,6 +23,39 @@ ColumnLayout {
     // ADR-637：设置/退出写失败错误行（成功回写时清；失败在回滚之后到）。
     property string wenlaiSettingsErrorText: ""
 
+    // ADR-725：直达面形状收口——只认有限 number / 严格数字串，
+    // bool/数组/对象/十六进制串不强转；入口非数组收口、截断上限。
+    function _finiteNumber(value) {
+        if (typeof value === "number")
+            return Number.isFinite(value) ? value : NaN
+        if (typeof value === "string" && /^-?\d+(\.\d+)?([eE][+-]?\d+)?$/.test(value)) {
+            var parsed = Number(value)
+            return Number.isFinite(parsed) ? parsed : NaN
+        }
+        return NaN
+    }
+    function _isEntry(value) {
+        return value !== null && typeof value === "object" && !(Array.isArray(value) || Object.prototype.toString.call(value) === "[object V4Sequence]")
+    }
+    function _cleanEntries(value, limit) {
+        var kept = []
+        if (!(Array.isArray(value) || Object.prototype.toString.call(value) === "[object V4Sequence]"))
+            return kept
+        var count = Math.min(value.length, limit)
+        for (var i = 0; i < count; i++) {
+            if (_isEntry(value[i]))
+                kept.push(value[i])
+        }
+        return kept
+    }
+    function _countValue(value) {
+        var v = _finiteNumber(value)
+        return (Number.isFinite(v) && v >= 0 && v <= 1000000000) ? Math.floor(v) : 0
+    }
+    function _textValue(value) {
+        return typeof value === "string" ? value : ""
+    }
+
     ListModel {
         id: wenlaiDifficultyModel
     }
@@ -32,72 +65,86 @@ ColumnLayout {
     }
 
     function syncWenlaiDifficultyModel(items) {
+        // ADR-725：先清洗后写模型；count/id 只认有限数（字符串数字
+        // 取整归一，选中比较不再永不匹配），锁 try/finally 复位。
+        var cleaned = _cleanEntries(items, 500)
         syncingWenlaiControls = true
-        wenlaiDifficultyModel.clear()
-        var totalCount = 0
-        var hasStats = items && items.length > 0
-        if (items) {
-            for (var i = 0; i < items.length; i++) {
-                totalCount += items[i].count || 0
+        try {
+            wenlaiDifficultyModel.clear()
+            var totalCount = 0
+            var hasStats = cleaned.length > 0
+            for (var i = 0; i < cleaned.length; i++) {
+                totalCount += _countValue(cleaned[i].count)
             }
-        }
-        wenlaiDifficultyModel.append({
-            idValue: 0,
-            name: hasStats ? qsTr("随机") + " (" + totalCount + qsTr("段") + ")" : qsTr("随机")
-        })
-        if (items) {
-            for (var k = 0; k < items.length; k++) {
-                var count = items[k].count || 0
-                var label = items[k].name || ""
-                if (items[k].count !== undefined && items[k].count !== null)
+            wenlaiDifficultyModel.append({
+                idValue: 0,
+                name: hasStats ? qsTr("随机") + " (" + totalCount + qsTr("段") + ")" : qsTr("随机")
+            })
+            for (var k = 0; k < cleaned.length; k++) {
+                var count = _countValue(cleaned[k].count)
+                var label = _textValue(cleaned[k].name)
+                var rawCount = _finiteNumber(cleaned[k].count)
+                if (Number.isFinite(rawCount) && rawCount >= 0)
                     label = label + " (" + count + qsTr("段") + ")"
                 wenlaiDifficultyModel.append({
-                    idValue: items[k].id || 0,
+                    idValue: _countValue(cleaned[k].id),
                     name: label
                 })
             }
-        }
-        var selectedIndex = 0
-        for (var j = 0; j < wenlaiDifficultyModel.count; j++) {
-            if (wenlaiDifficultyModel.get(j).idValue === selectedWenlaiDifficultyLevel) {
-                selectedIndex = j
-                break
+            var selectedIndex = 0
+            for (var j = 0; j < wenlaiDifficultyModel.count; j++) {
+                if (wenlaiDifficultyModel.get(j).idValue === selectedWenlaiDifficultyLevel) {
+                    selectedIndex = j
+                    break
+                }
             }
+            wenlaiDifficultyCombo.currentIndex = selectedIndex
+        } finally {
+            syncingWenlaiControls = false
         }
-        wenlaiDifficultyCombo.currentIndex = selectedIndex
-        syncingWenlaiControls = false
     }
 
     function syncWenlaiCategoryModel(items) {
+        var cleaned = _cleanEntries(items, 500)
         syncingWenlaiControls = true
-        wenlaiCategoryModel.clear()
-        wenlaiCategoryModel.append({ codeValue: "", name: qsTr("全部") })
-        if (items) {
-            for (var i = 0; i < items.length; i++) {
+        try {
+            wenlaiCategoryModel.clear()
+            wenlaiCategoryModel.append({ codeValue: "", name: qsTr("全部") })
+            for (var i = 0; i < cleaned.length; i++) {
+                var code = _textValue(cleaned[i].code)
                 wenlaiCategoryModel.append({
-                    codeValue: items[i].code || "",
-                    name: items[i].name || items[i].code || ""
+                    codeValue: code,
+                    name: _textValue(cleaned[i].name) || code
                 })
             }
-        }
-        var selectedIndex = 0
-        for (var j = 0; j < wenlaiCategoryModel.count; j++) {
-            if (wenlaiCategoryModel.get(j).codeValue === selectedWenlaiCategory) {
-                selectedIndex = j
-                break
+            var selectedIndex = 0
+            for (var j = 0; j < wenlaiCategoryModel.count; j++) {
+                if (wenlaiCategoryModel.get(j).codeValue === selectedWenlaiCategory) {
+                    selectedIndex = j
+                    break
+                }
             }
+            wenlaiCategoryCombo.currentIndex = selectedIndex
+        } finally {
+            syncingWenlaiControls = false
         }
-        wenlaiCategoryCombo.currentIndex = selectedIndex
-        syncingWenlaiControls = false
     }
 
     function applyWenlaiConfig() {
         if (!appBridge || syncingWenlaiControls)
             return
+        // ADR-725：全串数字才认、设上限；非法回显原值而非静默改 0。
         var lengthText = wenlaiLengthField.text.trim()
-        var lengthValue = lengthText.length === 0 ? 0 : parseInt(lengthText)
-        if (!Number.isInteger(lengthValue) || lengthValue < 0)
-            lengthValue = 0
+        var lengthValue = 0
+        if (lengthText.length > 0) {
+            var parsed = /^\d+$/.test(lengthText) ? parseInt(lengthText, 10) : NaN
+            if (Number.isInteger(parsed) && parsed <= 1000000) {
+                lengthValue = parsed
+            } else {
+                lengthValue = _countValue(appBridge.wenlaiLength)
+                wenlaiLengthField.text = lengthValue > 0 ? String(lengthValue) : ""
+            }
+        }
         appBridge.updateWenlaiConfig(
             wenlaiBaseUrlField.text.trim(),
             lengthValue,
@@ -395,11 +442,11 @@ ColumnLayout {
             // 焦点回用户名输入框（成功关窗走 Qt 焦点恢复）。
             wenlaiLoginDialog._loggingIn = false
             wenlaiLoginButton.enabled = true
-            if (success) {
+            if (success === true) {
                 wenlaiLoginDialog.close()
             } else {
                 // ADR-633：空文案兜底，防失败只剩空白行（ADR-630 同款）。
-                wenlaiLoginErrorText.text = message ? message : qsTr("晴发文登录失败")
+                wenlaiLoginErrorText.text = typeof message === "string" && message.length > 0 ? message : qsTr("晴发文登录失败")
                 wenlaiLoginErrorText.visible = true
                 wenlaiUsernameField.forceActiveFocus()
             }
@@ -416,7 +463,7 @@ ColumnLayout {
         }
 
         function onWenlaiOptionsLoadFailed(kind, message) {
-            var text = message ? message
+            var text = typeof message === "string" && message.length > 0 ? message
                 : (kind === "categories" ? qsTr("晴发文分类加载失败")
                                          : qsTr("晴发文难度加载失败"))
             if (kind === "categories")
@@ -426,7 +473,7 @@ ColumnLayout {
         }
 
         function onWenlaiSettingsChangeFailed(message) {
-            wenlaiSettingsErrorText = message && message.length > 0
+            wenlaiSettingsErrorText = typeof message === "string" && message.length > 0
                 ? message : qsTr("晴发文设置保存失败")
         }
 
@@ -437,13 +484,17 @@ ColumnLayout {
         function onWenlaiConfigChanged() {
             wenlaiSettingsErrorText = ""
             syncingWenlaiControls = true
-            wenlaiBaseUrlField.text = appBridge.wenlaiBaseUrl
-            wenlaiLengthField.text = appBridge.wenlaiLength > 0 ? String(appBridge.wenlaiLength) : ""
-            selectedWenlaiDifficultyLevel = appBridge.wenlaiDifficultyLevel
-            selectedWenlaiCategory = appBridge.wenlaiCategory
-            wenlaiAutoSegmentSwitch.checked = appBridge.wenlaiSegmentMode === "auto"
-            wenlaiStrictLengthSwitch.checked = appBridge.wenlaiStrictLength
-            syncingWenlaiControls = false
+            try {
+                wenlaiBaseUrlField.text = _textValue(appBridge.wenlaiBaseUrl)
+                var length = _countValue(appBridge.wenlaiLength)
+                wenlaiLengthField.text = length > 0 ? String(length) : ""
+                selectedWenlaiDifficultyLevel = _countValue(appBridge.wenlaiDifficultyLevel)
+                selectedWenlaiCategory = _textValue(appBridge.wenlaiCategory)
+                wenlaiAutoSegmentSwitch.checked = appBridge.wenlaiSegmentMode === "auto"
+                wenlaiStrictLengthSwitch.checked = appBridge.wenlaiStrictLength === true
+            } finally {
+                syncingWenlaiControls = false
+            }
         }
     }
 }

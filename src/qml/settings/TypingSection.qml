@@ -32,12 +32,12 @@ ColumnLayout {
                 // ADR-450（R4 第三遍，I17b）：开关标签收进
                 // Accessible.name，视觉零变化，不补文字。
                 Accessible.name: qsTr("和弦模式")
-                checked: appBridge ? appBridge.chordModeEnabled : false
+                checked: appBridge ? appBridge.chordModeEnabled === true : false
                 onCheckedChanged: {
                     // 等值守卫：绑定回写与后端 notify 会形成反馈环
                     // （checkedChanged → setChordModeEnabled → chordModeChanged
                     // → 绑定重算 checked），仅在状态确有不一致时才写回
-                    if (appBridge && checked !== appBridge.chordModeEnabled)
+                    if (appBridge && checked !== (appBridge.chordModeEnabled === true))
                         appBridge.setChordModeEnabled(checked)
                 }
             }
@@ -74,9 +74,9 @@ ColumnLayout {
                 // ADR-450（R4 第三遍，I17b）：开关标签收进
                 // Accessible.name，视觉零变化，不补文字。
                 Accessible.name: qsTr("错一罚五")
-                checked: appBridge ? appBridge.penalizedSpeedEnabled : false
+                checked: appBridge ? appBridge.penalizedSpeedEnabled === true : false
                 onCheckedChanged: {
-                    if (appBridge && checked !== appBridge.penalizedSpeedEnabled)
+                    if (appBridge && checked !== (appBridge.penalizedSpeedEnabled === true))
                         appBridge.setPenalizedSpeedEnabled(checked)
                 }
             }

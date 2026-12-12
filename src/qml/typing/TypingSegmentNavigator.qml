@@ -38,6 +38,8 @@ Item {
 
     // 由 TypingPage 的快捷键接线与工具栏载文入口调用。
     function requestRandom(wenlaiLoading) {
+        // ADR-725：bool 只认真 bool，'false' 不误拦截/误派发。
+        wenlaiLoading = wenlaiLoading === true;
         if (wenlaiLoading) {
             root.navigationBlockedWhileLoading();
             return;
@@ -46,6 +48,9 @@ Item {
     }
 
     function requestPrev(wenlaiLoading, isWenlaiActive, sliceMode) {
+        wenlaiLoading = wenlaiLoading === true;
+        isWenlaiActive = isWenlaiActive === true;
+        sliceMode = sliceMode === true;
         if (wenlaiLoading) {
             root.navigationBlockedWhileLoading();
             return;
@@ -58,6 +63,9 @@ Item {
     }
 
     function requestNext(wenlaiLoading, isWenlaiActive, sliceMode) {
+        wenlaiLoading = wenlaiLoading === true;
+        isWenlaiActive = isWenlaiActive === true;
+        sliceMode = sliceMode === true;
         if (wenlaiLoading) {
             root.navigationBlockedWhileLoading();
             return;

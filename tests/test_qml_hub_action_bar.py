@@ -214,11 +214,11 @@ def test_page_only_instantiates_and_wires():
     assert "panelStatusMessage: root.statusMessage" in page
     assert "currentSource: root.currentSource" in page
     assert (
-        "panelSupportsRefresh: SrcBehav.capabilities[root.currentSource].supportsRefresh"
+        "panelSupportsRefresh: (SrcBehav.capabilities[root.currentSource] || {}).supportsRefresh === true"
         in page
     )
     assert (
-        "panelSupportsProgress: SrcBehav.capabilities[root.currentSource].supportsProgress"
+        "panelSupportsProgress: (SrcBehav.capabilities[root.currentSource] || {}).supportsProgress === true"
         in page
     )
     assert "panelCurrentSourceLoading: hubLoadDispatcher.currentSourceLoading()" in page

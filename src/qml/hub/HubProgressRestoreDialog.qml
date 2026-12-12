@@ -60,14 +60,23 @@ SliceProgressRestoreDialog {
 
     // 打开入口：取代原 continueLastProgress 两分支的四行赋值 + open()。
     function openRestore(source, restoreId, restoreTitle, progressInfo) {
+        // ADR-725：校验在写状态/打开之前——身份只认真字符串整串，
+        // progressInfo 只认对象，畸形入参不打开、不污染旧上下文。
+        if (typeof source !== "string"
+                || typeof restoreId !== "string" || !restoreId
+                || restoreId.length > 1000000
+                || typeof restoreTitle !== "string"
+                || !progressInfo || typeof progressInfo !== "object"
+                || (Array.isArray(progressInfo) || Object.prototype.toString.call(progressInfo) === "[object V4Sequence]")) return
         root._source = source
         root._restoreId = restoreId
-        root._restoreTitle = restoreTitle
+        root._restoreTitle = restoreTitle.slice(0, 4096)
         root.progressInfo = progressInfo
         root.open()
     }
 
     onRestoreAccepted: {
+        if (!root.bridge) return
         if (root._source === "" || root._source === "custom") {
             var rp = root.bridge.applySliceProgressRestore(
                 root.bridge.getProgressKey("custom_text", root.customText),
@@ -78,11 +87,17 @@ SliceProgressRestoreDialog {
         root.bridge.prepareSliceProgressRestore(
             root.bridge.getProgressKey(root.progressKeyType, root._restoreId),
             root._restoreTitle)
-        var settings = JSON.parse(root.bridge.getRestoredSliceSettings())
+        var settings = {}
+        try {
+            var parsed = JSON.parse(root.bridge.getRestoredSliceSettings())
+            if (parsed && typeof parsed === "object"
+                    && !(Array.isArray(parsed) || Object.prototype.toString.call(parsed) === "[object V4Sequence]")) settings = parsed
+        } catch (e) { settings = {} }
         root.startFromRequestRequested(settings)
     }
 
     onStartFresh: {
+        if (!root.bridge) return
         if (root._source === "" || root._source === "custom") {
             root.bridge.applySliceProgressRestore(
                 root.bridge.getProgressKey("custom_text", root.customText),

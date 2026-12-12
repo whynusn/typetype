@@ -118,14 +118,16 @@ class TestChartComponent:
         assert "removeAllSeries()" in text
         assert "createSeries(ChartView.SeriesTypeLine" in text
         # 无记录天只触发 flush，不 append：门控必须在 append 之前。
-        assert "if (!item || !item.hasRecord)" in text
+        assert "if (!_isRecordedPoint(item))" in text
         refresh = text.split("function _refreshSeries()")[1]
-        assert "hasRecord" in refresh
+        assert "_isRecordedPoint(item)" in refresh
         assert "flushSegment()" in refresh
         # 孤立单日只画点：pointsVisible 必须开。
         assert "pointsVisible = true" in text
         # 只画错误率一线，不碰耗时 / 次数口径。
-        assert "errorRate" in refresh
+        # ADR-725：错误率读取收口到 _pointValue，refresh 只取清洗后点值。
+        assert "_boundedValue(item.errorRate, 0, 100)" in text
+        assert "_pointValue(point.item)" in refresh
         assert "avgMs" not in text
         assert "charCount" not in text
         # 轴顶不超 100%，占位天不画成 0% 的文案齐全。
@@ -158,7 +160,7 @@ class TestSectionWiring:
         loaded = text.split("function onCharStatsDailyCharHistoryLoaded")[1].split(
             "function onCharStatsDailyCharHistoryFailed"
         )[0]
-        assert "dailyCharHistorySeries = data.series || []" in loaded
+        assert "dailyCharHistorySeries = _cleanEntries(data.series, 366)" in loaded
         failed = text.split("function onCharStatsDailyCharHistoryFailed")[1].split(
             "function onCharStatsDailyCharHistoryExported"
         )[0]

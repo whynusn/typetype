@@ -35,8 +35,13 @@ Segmented {
     // 支持方向键切 tab（ADR-457 审计探针实测），此处只做获焦，不另接
     // 方向键。SegmentedItem 无焦点环绘制，当前 tab 的选中态即视觉锚点。
     function focusCurrentItem() {
+        if (typeof root.currentIndex !== "number"
+                || !Number.isFinite(root.currentIndex)
+                || root.currentIndex < 0
+                || root.currentIndex >= root.sourceKeys.length) return
         var item = root.itemAt(root.currentIndex)
-        if (item) item.forceActiveFocus()
+        if (item && typeof item.forceActiveFocus === "function")
+            item.forceActiveFocus()
     }
 
     SegmentedItem { objectName: "hubSourceTab-local"; text: qsTr("本地文库"); icon.name: "ic_fluent_library_20_regular" }
@@ -47,6 +52,9 @@ Segmented {
     SegmentedItem { objectName: "hubSourceTab-custom"; text: qsTr("自定义"); icon.name: "ic_fluent_edit_20_regular" }
 
     onCurrentIndexChanged: {
+        if (typeof currentIndex !== "number"
+                || !Number.isFinite(currentIndex)
+                || Math.trunc(currentIndex) !== currentIndex) return
         if (currentIndex >= 0 && currentIndex < root.sourceKeys.length)
             root.sourceSelected(root.sourceKeys[currentIndex])
     }

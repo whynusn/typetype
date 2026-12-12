@@ -127,7 +127,7 @@ def test_subscription_row_clickable_with_same_entry_as_manage():
     # 即被收回，须显式声明——否则行点按抛 ReferenceError（ui_probe 实测）。
     assert "required property int index" in code
     assert (
-        'root.manageRequested(row.modelData.repo_id || "", row.url, false, false)'
+        'root.manageRequested(typeof row.modelData.repo_id === "string" ? row.modelData.repo_id : "", row.url, false, false)'
         in code
     )
     # 悬停底色微变，提示“这行能点”。
@@ -136,7 +136,7 @@ def test_subscription_row_clickable_with_same_entry_as_manage():
     # "Insufficient arguments"、信号根本不发，行点按/「去确认」/「管理」
     # 自 H10 起全断，只有已下架徽章的 4 参调用能进管理）。
     assert (
-        'root.manageRequested(row.modelData.repo_id || "", row.url, true, false)'
+        'root.manageRequested(typeof row.modelData.repo_id === "string" ? row.modelData.repo_id : "", row.url, true, false)'
         in code
     )
 
@@ -146,7 +146,7 @@ def test_taken_down_badge_opens_taken_down_section():
     code = _read(SUBSCRIPTIONS)
     assert 'objectName: "subscriptionTakenDownBadge"' in code
     assert (
-        'root.manageRequested(row.modelData.repo_id || "", row.url, false, true)'
+        'root.manageRequested(typeof row.modelData.repo_id === "string" ? row.modelData.repo_id : "", row.url, false, true)'
         in code
     )
     # 接线：徽章的 focusTakenDown 一路透传到 RepoConfigDialog。

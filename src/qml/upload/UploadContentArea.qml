@@ -18,6 +18,12 @@ import "../helpers/CodePointText.js" as CodePointText
 ColumnLayout {
     property string filePath: ""
     property int maxContentLength: 10000
+
+    // ADR-725：同 UploadSubmitHandler，上限毒化钳回默认。
+    onMaxContentLengthChanged: {
+        if (maxContentLength <= 0 || maxContentLength > 1000000)
+            maxContentLength = 10000;
+    }
     property alias contentText: contentArea.text
     property alias previewText: previewArea.text
     signal limitReached()

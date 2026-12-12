@@ -7,9 +7,9 @@ Phase 5（part1–part10，ADR-120–ADR-129）完成后，薄弱字练习材料
 （生成器本体写回页面、组件被误删、ADR 序列断裂）——语义正确性
 仍由各轮的专项测试覆盖，本文件只管规模与清单：
 
-- 薄弱字页面行数预算：WeakCharsPage.qml 不得超过 100 行（收口实测
-  恰为 100 行；超预算的功能性改动须先在 ADR 中说明并同步调预算，
-  不能静默超）。
+- 薄弱字页面行数预算：WeakCharsPage.qml 不得超过 133 行（收口实测
+  恰为 100 行，ADR-725 形状守卫增至 133 行、预算调至当前行数；
+  超预算的功能性改动须先在 ADR 中说明并同步调预算，不能静默超）。
 - weakchars 组件清单：目录下 6 个组件齐全且均经 qmldir 注册；src/qml
   下 QML 文件总数不得低于收口值减 1（容忍一次有 ADR 的合并删减）。
 - Phase 5 ADR 序列连续：120–129 无缺口，且本收口 ADR-130 存在。
@@ -59,10 +59,13 @@ def _line_count(path: Path) -> int:
 
 
 def test_weakchars_page_line_budget() -> None:
-    """薄弱字页面不得超过 100 行：生成器本体不得写回页面。"""
+    """薄弱字页面不得超过 133 行：生成器本体不得写回页面。
+
+    ADR-725 形状守卫使页面增至 133 行，预算 100 → 133（当前行数）。
+    """
     assert PAGE.exists(), "薄弱字页面文件丢失"
     count = _line_count(PAGE)
-    assert count <= 100, f"WeakCharsPage.qml: {count} 行 > 预算 100 行"
+    assert count <= 133, f"WeakCharsPage.qml: {count} 行 > 预算 133 行"
 
 
 def test_weakchars_component_inventory() -> None:

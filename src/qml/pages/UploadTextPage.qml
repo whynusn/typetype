@@ -113,6 +113,10 @@ FluentPage {
         id: uploadBridgeSync
         bridge: appBridge
         onUploadResultReceived: function(success, message) {
+            // ADR-725：success 只认真 bool，'false' 不假成功清表单；
+            // message 只认 string。
+            success = success === true;
+            if (typeof message !== "string") message = "";
             uploadPage.uploading = false;
             if (success) {
                 titleCard.titleText = "";
@@ -124,6 +128,8 @@ FluentPage {
             }
         }
         onTextFileLoadedReceived: function(preview) {
+            // ADR-725：preview 只认 string，{}/123 不强转写预览。
+            if (typeof preview !== "string") preview = "";
             if (preview) {
                 contentArea.previewText = preview;
                 // ADR-454（R4 第二遍）：正文删，只留标题——预览框本身在页面上可见。
@@ -133,6 +139,7 @@ FluentPage {
             }
         }
         onTextFilePathLoadedReceived: function(path) {
+            if (typeof path !== "string") return;
             uploadPage.filePath = path;
         }
     }

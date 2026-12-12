@@ -39,11 +39,22 @@ Item {
 
     // 由 TypingPage 的载文 Connections 调用。
     function handleLoaded(text, textId, sourceLabel) {
+        // ADR-725：正文只认非空 string；textId/label 毒值归一，
+        // 不强转派发（{} 不变 "[object Object]" 标题）。
+        if (typeof text !== "string" || text.length === 0) return;
+        textId = (typeof textId === "number" && isFinite(textId)
+                && textId > 0) ? Math.floor(textId) : 0;
+        if (typeof sourceLabel !== "string") sourceLabel = "";
         root.loaded(text, textId, sourceLabel);
     }
 
     // kind 取值：text / wenlai / ai / local；其余回退通用标题。
     function handleLoadFailed(kind, message) {
+        // ADR-725：kind 白名单外归一 text（通用标题语义保留），
+        // message 只认 string。
+        if (kind !== "text" && kind !== "wenlai" && kind !== "ai"
+                && kind !== "local") kind = "text";
+        if (typeof message !== "string") message = "";
         var title;
         if (kind === "wenlai") {
             title = qsTr("晴发文加载失败");
@@ -58,6 +69,9 @@ Item {
     }
 
     function handleAiPartial(text, aiTextLoading) {
+        // ADR-725：bool 只认真 bool，正文只认 string。
+        aiTextLoading = aiTextLoading === true;
+        if (typeof text !== "string") return;
         if (aiTextLoading) {
             root.aiPartial(text);
         }

@@ -62,9 +62,9 @@ Dialog {
         Text {
             objectName: "selectedFontLabel"
             text: {
-                if (root.selectedFontIndex >= 0 && root.selectedFontIndex < root.fontModel.count) {
+                if (root.fontModel && root.selectedFontIndex >= 0 && root.selectedFontIndex < root.fontModel.count) {
                     var item = root.fontModel.get(root.selectedFontIndex);
-                    return item ? item.label : qsTr("未选择");
+                    return item && typeof item.label === "string" ? item.label : qsTr("未选择");
                 }
                 return qsTr("未选择");
             }
@@ -76,7 +76,7 @@ Dialog {
             Layout.fillWidth: true
             height: 1
             color: Theme.currentTheme.colors.dividerBorderColor
-            visible: root.fontModel.count > 0
+            visible: root.fontModel ? root.fontModel.count > 0 : false
         }
 
         // ADR-448（R4 第三遍，I2）：字体列表改 ListView——键盘用户不用鼠标
@@ -88,10 +88,10 @@ Dialog {
             id: fontListView
             objectName: "fontListView"
             Layout.fillWidth: true
-            Layout.preferredHeight: Math.min(root.fontModel.count * 40 + 4, 280)
+            Layout.preferredHeight: Math.min((root.fontModel ? root.fontModel.count : 0) * 40 + 4, 280)
             clip: true
             spacing: 2
-            visible: root.fontModel.count > 0
+            visible: root.fontModel ? root.fontModel.count > 0 : false
             model: root.fontModel
             QQC.ScrollBar.vertical: QQC.ScrollBar { policy: QQC.ScrollBar.AsNeeded }
 
@@ -111,13 +111,14 @@ Dialog {
             function _selectCurrentRow() {
                 if (currentIndex < 0 || currentIndex >= count) return
                 var item = model.get(currentIndex)
-                if (item) root.fontSelected(currentIndex, item.filePath)
+                if (item && typeof item.filePath === "string")
+                    root.fontSelected(currentIndex, item.filePath)
             }
 
             function _deleteCurrentRow() {
                 var item = currentItem
-                if (!item || item.fontIsBundled) return
-                if (!appBridge) return
+                if (!item || item.fontIsBundled === true) return
+                if (!appBridge || typeof item.fontName !== "string" || item.fontName.length === 0) return
                 root._deletingFontName = item.fontName
                 appBridge.removeFont(item.fontName)
             }
@@ -125,10 +126,10 @@ Dialog {
             delegate: Rectangle {
                 id: fontDlgDelegate
                 property int fontIndex: index
-                property string fontName: model.name
-                property string fontFilePath: model.filePath
-                property string fontLabel: model.label
-                property bool fontIsBundled: model.isBundled
+                property string fontName: typeof model.name === "string" ? model.name : ""
+                property string fontFilePath: typeof model.filePath === "string" ? model.filePath : ""
+                property string fontLabel: typeof model.label === "string" ? model.label : ""
+                property bool fontIsBundled: model.isBundled === true
                 property bool _highlighted: false
                 // ADR-448（R4 第三遍，I2）：键盘焦点态（ADR-439 同款）。
                 readonly property bool rowFocused:
@@ -232,7 +233,7 @@ Dialog {
         EmptyState {
             text: qsTr("暂无字体")
             // ADR-630：空态只认无失败的真空，失败时由错误行说明。
-            visible: root.fontModel.count === 0
+            visible: (!root.fontModel || root.fontModel.count === 0)
                 && root.fontErrorMessage.length === 0
             Layout.fillWidth: true
         }

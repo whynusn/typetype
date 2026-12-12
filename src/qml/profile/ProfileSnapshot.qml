@@ -29,26 +29,50 @@ Item {
     property var typingHistoryRecords: []
     property var typingHistoryDailyTrend: []
 
+    // ADR-725：快照字段逐项定型——毒化字段不写（保留旧快照），
+    // 记录/趋势只认数组。
+    function _isCount(v) {
+        return typeof v === "number" && Number.isFinite(v) && v >= 0;
+    }
+    function _isRate(v) {
+        return typeof v === "number" && Number.isFinite(v)
+            && v >= 0 && v <= 100;
+    }
+
     function refreshHistoryRecords() {
         if (!active || !appBridge) return;
-        typingHistoryCount = appBridge.typingHistoryCount;
-        typingHistoryRecords = appBridge.typingHistoryRecords;
+        if (root._isCount(appBridge.typingHistoryCount))
+            typingHistoryCount = appBridge.typingHistoryCount;
+        if ((Array.isArray(appBridge.typingHistoryRecords) || Object.prototype.toString.call(appBridge.typingHistoryRecords) === "[object V4Sequence]"))
+            typingHistoryRecords = appBridge.typingHistoryRecords;
     }
 
     function refreshHistorySummary() {
         if (!active || !appBridge) return;
-        todayTypedChars = appBridge.todayTypedChars;
-        totalTypedChars = appBridge.totalTypedChars;
-        typingHistoryAverageSpeed = appBridge.typingHistoryAverageSpeed;
-        typingHistoryMaxSpeed = appBridge.typingHistoryMaxSpeed;
-        typingHistoryAverageKeyAccuracy = appBridge.typingHistoryAverageKeyAccuracy;
-        typingHistoryTotalTimeSeconds = appBridge.typingHistoryTotalTimeSeconds;
-        typingHistoryTotalErrorChars = appBridge.typingHistoryTotalErrorChars;
-        typingHistoryTotalCorrectChars = appBridge.typingHistoryTotalCorrectChars;
-        typingHistoryMaxPeakSpeed = appBridge.typingHistoryMaxPeakSpeed;
-        typingHistoryAverageAccuracy = appBridge.typingHistoryAverageAccuracy;
-        typingHistoryAveragePeakSpeed = appBridge.typingHistoryAveragePeakSpeed;
-        typingHistoryDailyTrend = appBridge.typingHistoryDailyTrend;
+        if (root._isCount(appBridge.todayTypedChars))
+            todayTypedChars = appBridge.todayTypedChars;
+        if (root._isCount(appBridge.totalTypedChars))
+            totalTypedChars = appBridge.totalTypedChars;
+        if (root._isCount(appBridge.typingHistoryAverageSpeed))
+            typingHistoryAverageSpeed = appBridge.typingHistoryAverageSpeed;
+        if (root._isCount(appBridge.typingHistoryMaxSpeed))
+            typingHistoryMaxSpeed = appBridge.typingHistoryMaxSpeed;
+        if (root._isRate(appBridge.typingHistoryAverageKeyAccuracy))
+            typingHistoryAverageKeyAccuracy = appBridge.typingHistoryAverageKeyAccuracy;
+        if (root._isCount(appBridge.typingHistoryTotalTimeSeconds))
+            typingHistoryTotalTimeSeconds = appBridge.typingHistoryTotalTimeSeconds;
+        if (root._isCount(appBridge.typingHistoryTotalErrorChars))
+            typingHistoryTotalErrorChars = appBridge.typingHistoryTotalErrorChars;
+        if (root._isCount(appBridge.typingHistoryTotalCorrectChars))
+            typingHistoryTotalCorrectChars = appBridge.typingHistoryTotalCorrectChars;
+        if (root._isCount(appBridge.typingHistoryMaxPeakSpeed))
+            typingHistoryMaxPeakSpeed = appBridge.typingHistoryMaxPeakSpeed;
+        if (root._isRate(appBridge.typingHistoryAverageAccuracy))
+            typingHistoryAverageAccuracy = appBridge.typingHistoryAverageAccuracy;
+        if (root._isCount(appBridge.typingHistoryAveragePeakSpeed))
+            typingHistoryAveragePeakSpeed = appBridge.typingHistoryAveragePeakSpeed;
+        if ((Array.isArray(appBridge.typingHistoryDailyTrend) || Object.prototype.toString.call(appBridge.typingHistoryDailyTrend) === "[object V4Sequence]"))
+            typingHistoryDailyTrend = appBridge.typingHistoryDailyTrend;
     }
 
     onActiveChanged: {

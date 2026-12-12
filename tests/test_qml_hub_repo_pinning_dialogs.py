@@ -83,7 +83,10 @@ def test_repo_config_dialog_has_pinning_controls():
 def test_subscriptions_dialog_shows_pinned_ref_badge():
     code = _code(_read(SUBSCRIPTIONS))
     # 行属性透传摘要 pinned_ref（ui-probe 可按行断言）。
-    assert 'readonly property string pinnedRef: modelData.pinned_ref || ""' in code
+    assert "readonly property string pinnedRef:" in code
+    assert (
+        'typeof modelData.pinned_ref === "string" ? modelData.pinned_ref : ""' in code
+    )
     # 钉扎徽章：有钉扎才显示，文案带 @ref；无钉扎的行不占位。
     assert 'objectName: "subscriptionPinBadge"' in code
     assert "钉扎 @%1" in code

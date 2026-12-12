@@ -19,7 +19,9 @@ FluentWindow {
     property alias appNotificationManager: globalNotifier.notificationManager
 
     onActiveChanged: {
-        if (!active && appBridge) {
+        if (!active && appBridge
+                && typeof appBridge.pauseTypingFromWindowDeactivate
+                    === "function") {
             appBridge.pauseTypingFromWindowDeactivate();
         }
     }

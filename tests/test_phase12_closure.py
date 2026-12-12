@@ -341,9 +341,16 @@ class TestClosureStaticContract:
         ):
             assert handler in text
         blocked = _handler_body(text, "onCharStatsDailyDetailGuardBlocked")
-        assert "pendingGuardedDailyDetailPath = data.path" in blocked
-        assert "pendingGuardedDailyDetailDays = data.days" in blocked
-        assert "data.overlapping" in blocked
+        # ADR-725：回包形状收口——非对象整包拒绝，path 只认 string，
+        # days 经 _validCount 清洗、非法回落 30，重叠行清洗后展示。
+        assert "if (!_isEntry(data)) return" in blocked
+        assert "pendingGuardedDailyDetailPath = _textValue(data.path)" in blocked
+        assert "var guardedDays = _validCount(data.days)" in blocked
+        assert (
+            "pendingGuardedDailyDetailDays = guardedDays >= 0 ? guardedDays : 30"
+            in blocked
+        )
+        assert "_cleanEntries(data.overlapping, 500)" in blocked
         exported = _handler_body(text, "onCharStatsDailyDetailGuardedExported")
         assert 'pendingGuardedDailyDetailPath = ""' in exported
         failed = _handler_body(text, "onCharStatsDailyDetailGuardedExportFailed")

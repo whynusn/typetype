@@ -56,16 +56,22 @@ def test_empty_state_gated_on_settled_no_failure():
 def test_first_scan_dispatch_sets_refreshing_flag():
     """首扫在飞时打开对话框看到转圈，而不是空态冒充真空。"""
     code = _code(KEYBOARD)
-    body = _handler_body(code, "_refreshDeviceList()")
+    # ADR-725：_refreshDeviceList 拆为 try/finally 包装 + Inner 本体，
+    # 派发逻辑在 Inner，包装保证 _populatingDeviceList 必复位。
+    wrapper = _handler_body(code, "_refreshDeviceList()")
+    assert "_refreshDeviceListInner()" in wrapper
+    assert "_populatingDeviceList = false" in wrapper
+    body = _handler_body(code, "_refreshDeviceListInner()")
     assert "var dispatched = appBridge.refreshInputDevices()" in body
+    assert "if (dispatched === true)" in body
     assert "keyboardManagerDialog._refreshingDevices = true" in body
 
 
 def test_undispatched_first_scan_settles_empty_state():
     """无 key listener / 无桥接时无信号可等，直接落定显示真空。"""
     code = _code(KEYBOARD)
-    body = _handler_body(code, "_refreshDeviceList()")
-    # 无桥接落定 + 未派发落定（函数内两处）
+    body = _handler_body(code, "_refreshDeviceListInner()")
+    # 无桥接落定 + 未派发落定（Inner 内两处，ADR-725 拆分后口径）
     assert body.count("_deviceListLoaded = true") == 2
 
 
@@ -76,7 +82,7 @@ def test_refresh_button_undispatched_settles():
     assert code.count("_deviceListLoaded = true") == 4
     button = code[code.index('text: qsTr("刷新")') :]
     button = button[: button.index("恢复自动发现")]
-    assert "if (!dispatched)" in button
+    assert "if (dispatched !== true)" in button
     assert "_deviceListLoaded = true" in button
 
 
@@ -85,7 +91,7 @@ def test_refresh_failure_fallback_for_empty_message():
     code = _code(KEYBOARD)
     body = _handler_body(code, "onKeyboardDevicesRefreshFailed(message)")
     assert "keyboardManagerDialog._refreshingDevices = false" in body
-    assert "message && message.length > 0" in body
+    assert 'typeof message === "string" && message.length > 0' in body
     assert "qsTr(" in body  # 兜底文案在位
 
 

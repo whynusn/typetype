@@ -166,7 +166,8 @@ def test_keyboard_refresh_disables_button_and_spins_until_reply():
     # 派发返回 bool：未派发（无 key listener）时无信号可等，立即清标志。
     assert "var dispatched = appBridge" in code
     assert "appBridge.refreshInputDevices()" in code
-    assert "if (!dispatched)" in code
+    # ADR-725：派发结果只认真 bool，未派发（!== true）立即清标志。
+    assert "if (dispatched !== true)" in code
     assert "keyboardManagerDialog._refreshingDevices = false" in code
     assert "running: keyboardManagerDialog._refreshingDevices" in code
     # 标志由回包信号清：成功与失败各一路。
@@ -198,7 +199,8 @@ def test_keyboard_refresh_failure_shows_error_row():
     assert "wrapMode: Text.Wrap" in code
     # 失败置文案、成功清文案、新一轮刷新清文案（各一处）。
     # ADR-631：失败文案为空时兜底，赋值形态改为三元。
-    assert "message && message.length > 0" in code
+    # ADR-725：失败文案只认非空 string。
+    assert 'typeof message === "string" && message.length > 0' in code
     assert "? message" in code
     assert code.count('keyboardManagerDialog._refreshErrorMessage = ""') == 2
     # 错误行在按钮行之后、设备列表之前。

@@ -100,7 +100,9 @@ def test_page_only_instantiates_and_wires():
     assert "HubMainLayout {" in code
     assert "id: hubMainLayout" in code
     assert "currentSourceIndex: root.currentSourceIndex" in code
-    assert "onSourceSelected: function(key) { root.currentSource = key }" in code
+    assert "onSourceSelected: function(key) {" in code
+    # ADR-725：来源键白名单外不写 currentSource。
+    assert "if (root._shape.isSourceKey(key)) root.currentSource = key" in code
     assert (
         "readonly property int currentSourceIndex: "
         "hubMainLayout.sourceKeys.indexOf(currentSource)"

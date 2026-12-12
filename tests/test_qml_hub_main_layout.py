@@ -259,13 +259,13 @@ def test_page_only_instantiates_and_wires():
         "panelInfoTextId: hubSelection.cardId()",
         "panelInfoCharCount: hubSelection.cardCharCount()",
         "panelInfoContent: hubSelection.cardContent()",
-        "panelSupportsEdit: SrcBehav.capabilities[root.currentSource].supportsEdit",
+        "panelSupportsEdit: (SrcBehav.capabilities[root.currentSource] || {}).supportsEdit === true",
         "panelHasSelected: root.selectedItem !== null",
         "panelSelectedIsBundled: root.selectedItem ? !!root.selectedItem.isBundled : false",
         "panelErrorMessage: root.errorMessage",
         "panelStatusMessage: root.statusMessage",
-        "panelSupportsRefresh: SrcBehav.capabilities[root.currentSource].supportsRefresh",
-        "panelSupportsProgress: SrcBehav.capabilities[root.currentSource].supportsProgress",
+        "panelSupportsRefresh: (SrcBehav.capabilities[root.currentSource] || {}).supportsRefresh === true",
+        "panelSupportsProgress: (SrcBehav.capabilities[root.currentSource] || {}).supportsProgress === true",
         "panelCurrentSourceLoading: hubLoadDispatcher.currentSourceLoading()",
         "panelCanContinue: hubLoadDispatcher.canContinue()",
         "panelFederatedContentLoading: root.federatedContentLoading",
@@ -274,7 +274,7 @@ def test_page_only_instantiates_and_wires():
         assert binding in page, f"missing layout input {binding}"
     # 信号接线体即原内联处理器体。
     for handler in (
-        "onSourceSelected: function(key) { root.currentSource = key }",
+        "if (root._shape.isSourceKey(key)) root.currentSource = key",  # ADR-725 来源键白名单守卫
         "onLocalItemClicked: function(originalIndex) { hubSelection.applySelection(",
         "onLocalRefreshRequested:",
         "onImportRequested:",

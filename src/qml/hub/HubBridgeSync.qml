@@ -90,71 +90,91 @@ Item {
         target: root.bridge
         enabled: root.active
 
+        // ADR-725：畸形列表回包整路丢弃（不清旧列表），文案只认
+        // 真字符串，success 只认 ===true（"false" 不冒充成功）。
         function onLocalArticlesLoaded(articles) {
-            if (root.active && root.currentSource === "local") {
-                root.localArticlesLoadedRequested(articles);
+            if (root.active && root.currentSource === "local"
+                    && (Array.isArray(articles) || Object.prototype.toString.call(articles) === "[object V4Sequence]")) {
+                root.localArticlesLoadedRequested(articles.slice(0, 20000));
             }
         }
         function onLocalArticlesLoadFailed(message) {
             if (root.active && root.currentSource === "local") {
-                root.localArticlesFailedRequested(message);
+                root.localArticlesFailedRequested(
+                    typeof message === "string" ? message : "");
             }
         }
         function onTrainersLoaded(trainers) {
-            if (root.active && root.currentSource === "trainer") {
-                root.trainersLoadedRequested(trainers);
+            if (root.active && root.currentSource === "trainer"
+                    && (Array.isArray(trainers) || Object.prototype.toString.call(trainers) === "[object V4Sequence]")) {
+                root.trainersLoadedRequested(trainers.slice(0, 20000));
             }
         }
         function onTrainersLoadFailed(message) {
             if (root.active && root.currentSource === "trainer") {
-                root.trainersFailedRequested(message);
+                root.trainersFailedRequested(
+                    typeof message === "string" ? message : "");
             }
         }
         function onLocalArticleSegmentLoaded(segment) {
             if (root.active) {
+                if (!segment || typeof segment.title !== "string") segment = null;
                 var title = segment && segment.title ? segment.title : SrcBehav.articleTitle(root.selectedItem);
                 root.segmentLoadedRequested(title);
             }
         }
         function onLocalArticleSegmentLoadFailed(message) {
             if (root.active) {
+                if (typeof message !== "string") message = "";
                 root.segmentFailedRequested(message);
             }
         }
         function onLocalArticlePreviewLoaded(content) {
             if (!root.active || root.currentSource !== "local") return;
+            if (typeof content !== "string") content = "";
             root.previewLoadedRequested(content || "");
         }
         function onTrainerPreviewLoaded(content) {
             if (!root.active || root.currentSource !== "trainer") return;
+            if (typeof content !== "string") content = "";
             root.previewLoadedRequested(content || "");
         }
         function onLocalArticlePreviewFailed(message) {
             if (!root.active || root.currentSource !== "local") return;
-            root.previewFailedRequested(message || qsTr("加载文章预览失败"));
+            root.previewFailedRequested(
+                typeof message === "string" && message
+                    ? message : qsTr("加载文章预览失败"));
         }
         function onTrainerPreviewFailed(message) {
             if (!root.active || root.currentSource !== "trainer") return;
-            root.previewFailedRequested(message || qsTr("加载词库预览失败"));
+            root.previewFailedRequested(
+                typeof message === "string" && message
+                    ? message : qsTr("加载词库预览失败"));
         }
         function onLocalArticleDeleted(success, message) {
             if (root.active) {
+                success = success === true;
+                if (typeof message !== "string") message = "";
                 root.localArticleMutationRequested(success, message);
             }
         }
         function onLocalArticleRenamed(success, message) {
             if (root.active) {
+                success = success === true;
+                if (typeof message !== "string") message = "";
                 root.localArticleMutationRequested(success, message);
             }
         }
         function onTrainerSegmentLoaded(segment) {
             if (root.active) {
+                if (!segment || typeof segment.title !== "string") segment = null;
                 var title = segment && segment.title ? segment.title : SrcBehav.trainerTitle(root.selectedItem);
                 root.segmentLoadedRequested(title);
             }
         }
         function onTrainerSegmentLoadFailed(message) {
             if (root.active) {
+                if (typeof message !== "string") message = "";
                 root.segmentFailedRequested(message);
             }
         }

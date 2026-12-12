@@ -24,6 +24,7 @@ ColumnLayout {
     spacing: 2
 
     Layout.fillWidth: true
+    onCharsChanged: if (!(Array.isArray(chars) || Object.prototype.toString.call(chars) === "[object V4Sequence]")) chars = []
     visible: chars.length > 0
 
     property var chars: []
@@ -32,6 +33,33 @@ ColumnLayout {
 
     // ---- 明细拼串（错误率降序、并列码点升序；缺失键按 0 兜底）----
     function breakdownText() {
+        // ADR-725：chars 只认字符串数组（字符串曾逐字拆、null 裸
+        // 崩），counts/errorRates 只认对象且逐值定型钳界——字为
+        // "__proto__"/"constructor" 时继承成员不得冒充数值。
+        if (!(Array.isArray(root.chars) || Object.prototype.toString.call(root.chars) === "[object V4Sequence]")) return "";
+        var rates = root.errorRates && typeof root.errorRates === "object"
+            && !(Array.isArray(root.errorRates) || Object.prototype.toString.call(root.errorRates) === "[object V4Sequence]") ? root.errorRates : ({});
+        var cnts = root.counts && typeof root.counts === "object"
+            && !(Array.isArray(root.counts) || Object.prototype.toString.call(root.counts) === "[object V4Sequence]") ? root.counts : ({});
+        function num(map, key, hi) {
+            if (!Object.prototype.hasOwnProperty.call(map, key)) return 0;
+            var v = map[key];
+            return typeof v === "number" && Number.isFinite(v)
+                ? Math.max(0, Math.min(hi, v)) : 0;
+        }
+        var clean = [];
+        for (var i = 0; i < root.chars.length && clean.length < 500; i++)
+            if (typeof root.chars[i] === "string" && root.chars[i])
+                clean.push(root.chars[i].slice(0, 10));
+        var cleanRates = Object.create(null);
+        var cleanCounts = Object.create(null);
+        for (var j = 0; j < clean.length; j++) {
+            cleanRates[clean[j]] = num(rates, clean[j], 100);
+            cleanCounts[clean[j]] = Math.trunc(num(cnts, clean[j], 1000));
+        }
+        var chars = clean;
+        var errorRates = cleanRates;
+        var counts = cleanCounts;
         var ordered = chars.slice().sort(function (a, b) {
             var ra = errorRates[a] !== undefined ? errorRates[a] : 0;
             var rb = errorRates[b] !== undefined ? errorRates[b] : 0;

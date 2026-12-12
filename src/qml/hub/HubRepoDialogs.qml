@@ -46,6 +46,12 @@ Item {
     // HCI H10（ADR-434）：focusTakenDown 为真时高亮「已下架的源」一节
     // （从「我的订阅」已下架徽章点进来）；缺省为假。
     function openRepoConfig(repoId, url, focusTrust, focusTakenDown) {
+        // ADR-725：url 是订阅身份，只认非空真字符串整串；repoId
+        // 可为空（manifest 无 repo_id / 拉取失败的订阅合法为空），
+        // 只拒非字符串与超长。畸形不写字段不开窗。
+        if (typeof repoId !== "string" || repoId.length > 4096
+                || typeof url !== "string" || !url || url.length > 4096)
+            return
         repoConfigDialog.repoId = repoId
         repoConfigDialog.repoUrl = url
         repoConfigDialog.focusTrust = focusTrust === true
@@ -56,6 +62,14 @@ Item {
     // 源详情入口：九字段一次写齐再打开（页面供给已回退后的取值）。
     function openSourceInfo(authority, sourceLabel, sourceType, repoId, repoUrl,
                             rightsLicense, rightsProvenance, rightsStatus, claimedBy) {
+        function str(v) {
+            return typeof v === "string" ? v.slice(0, 4096) : ""
+        }
+        authority = str(authority); sourceLabel = str(sourceLabel)
+        sourceType = str(sourceType); repoId = str(repoId)
+        repoUrl = str(repoUrl); rightsLicense = str(rightsLicense)
+        rightsProvenance = str(rightsProvenance)
+        rightsStatus = str(rightsStatus); claimedBy = str(claimedBy)
         sourceInfoDialog.authority = authority
         sourceInfoDialog.sourceLabel = sourceLabel
         sourceInfoDialog.sourceType = sourceType

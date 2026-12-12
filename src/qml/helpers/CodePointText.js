@@ -25,7 +25,7 @@ function _isLowSurrogate(code) {
 
 // 码点数（后端 len(text) 口径）。无代理对时与 length 一致。
 function codePointCount(text) {
-    var s = text || "";
+    var s = typeof text === "string" ? text : "";
     var count = 0;
     for (var i = 0; i < s.length; i++) {
         if (_isHighSurrogate(s.charCodeAt(i))
@@ -41,8 +41,9 @@ function codePointCount(text) {
 // 位置落在低代理上时吸附回代理对起点（光标在对内时提示
 // 仍指该字），孤立代理原样返回单码元（查不到提示即空）。
 function charAtUnit(text, unitPos) {
-    var s = text || "";
-    if (unitPos < 0 || unitPos >= s.length)
+    var s = typeof text === "string" ? text : "";
+    if (typeof unitPos !== "number" || !Number.isFinite(unitPos)
+            || unitPos < 0 || unitPos >= s.length)
         return "";
     var pos = unitPos;
     if (_isLowSurrogate(s.charCodeAt(pos)) && pos > 0
@@ -54,8 +55,9 @@ function charAtUnit(text, unitPos) {
 // 截取前 maxCodePoints 个码点，绝不拆代理对。
 // 码元数已不超上限时码点数必然不超，原样返回。
 function truncateToCodePoints(text, maxCodePoints) {
-    var s = text || "";
-    if (maxCodePoints <= 0)
+    var s = typeof text === "string" ? text : "";
+    if (typeof maxCodePoints !== "number" || !Number.isFinite(maxCodePoints)
+            || maxCodePoints <= 0)
         return "";
     if (s.length <= maxCodePoints)
         return s;
@@ -76,8 +78,8 @@ function truncateToCodePoints(text, maxCodePoints) {
 // 两字共享高代理而低代理不同时，前缀退回对起点，
 // 否则 diff 尾段是孤立低代理（等长替换上报损坏文本）。
 function commonPrefixUnits(a, b) {
-    var s = a || "";
-    var t = b || "";
+    var s = typeof a === "string" ? a : "";
+    var t = typeof b === "string" ? b : "";
     var limit = Math.min(s.length, t.length);
     var prefix = 0;
     while (prefix < limit && s[prefix] === t[prefix])

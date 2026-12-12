@@ -31,6 +31,39 @@ ColumnLayout {
     // 可归（滑到页面根），才回落到发起处；用户其间已走开时不抢焦点。
     property string _focusReturnTarget: ""
 
+    // ADR-725：直达面形状收口——只认有限 number / 严格数字串，
+    // bool/数组/对象/十六进制串不强转；入口非数组收口、截断上限。
+    function _finiteNumber(value) {
+        if (typeof value === "number")
+            return Number.isFinite(value) ? value : NaN
+        if (typeof value === "string" && /^-?\d+(\.\d+)?([eE][+-]?\d+)?$/.test(value)) {
+            var parsed = Number(value)
+            return Number.isFinite(parsed) ? parsed : NaN
+        }
+        return NaN
+    }
+    function _isEntry(value) {
+        return value !== null && typeof value === "object" && !(Array.isArray(value) || Object.prototype.toString.call(value) === "[object V4Sequence]")
+    }
+    function _cleanEntries(value, limit) {
+        var kept = []
+        if (!(Array.isArray(value) || Object.prototype.toString.call(value) === "[object V4Sequence]"))
+            return kept
+        var count = Math.min(value.length, limit)
+        for (var i = 0; i < count; i++) {
+            if (_isEntry(value[i]))
+                kept.push(value[i])
+        }
+        return kept
+    }
+    function _countValue(value) {
+        var v = _finiteNumber(value)
+        return (Number.isFinite(v) && v >= 0 && v <= 1000000000) ? Math.floor(v) : 0
+    }
+    function _textValue(value) {
+        return typeof value === "string" ? value : ""
+    }
+
     // ADR-451（R4 第三遍，I12）：焦点是否无家可归——activeFocusItem
     // 为空，或落在区块祖先链上（页面根 / 窗口内容根等容器，不是可交互
     // 控件）。SliceStatusBar._focusIsHomeless 同款（ADR-448 I5）。
@@ -227,17 +260,21 @@ ColumnLayout {
         function onUpdateCheckFinished(available, version, error) {
             var wasManual = updateChecking
             updateChecking = false
-            if (error && error.length > 0) {
-                updateErrorText = error
+            // ADR-725：bool 只认真 bool、version/error 只认 string。
+            var errorText = typeof error === "string" ? error : ""
+            var isAvailable = available === true
+                && typeof version === "string" && version.length > 0
+            if (errorText.length > 0) {
+                updateErrorText = errorText
                 updateAvailable = false
                 updateVersion = ""
             } else {
                 updateErrorText = ""
-                updateAvailable = available
-                updateVersion = available ? version : ""
+                updateAvailable = isAvailable
+                updateVersion = isAvailable ? version : ""
                 // 仅手动检查落地「已是最新」反馈；自动检查（无 updateChecking 前置）静默，
                 // 避免后台检查失败被吞后误显示「已是最新版本」
-                if (wasManual && !available)
+                if (wasManual && !isAvailable)
                     updateChecked = true
             }
             // ADR-451（R4 第三遍，I12a）：检查结束焦点回落（单出口——
@@ -246,11 +283,13 @@ ColumnLayout {
         }
 
         function onUpdateDownloadProgress(percent) {
-            updateProgress = percent
+            var value = _finiteNumber(percent)
+            if (Number.isFinite(value))
+                updateProgress = Math.max(0, Math.min(100, Math.round(value)))
         }
 
         function onUpdateStatusChanged(status) {
-            if (status && status.indexOf("error:") === 0) {
+            if (typeof status === "string" && status.indexOf("error:") === 0) {
                 updateDownloading = false
                 // ADR-632：失败文案为空时兜底——空文案会让错误行收起、
                 // 下载失败与无事发生同貌（ADR-629/630/631 同款）。

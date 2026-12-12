@@ -40,14 +40,15 @@ def test_taken_down_badge_uses_shared_rights_label_and_color():
     assert 'qsTr("已下架 ×%1").arg(row.takenDownCount)' in code
     # 行内计数只读属性：摘要缺 taken_down_sources 时按 0 计（旧缓存兼容）。
     assert "readonly property int takenDownCount:" in code
-    assert (
-        "modelData.taken_down_sources ? modelData.taken_down_sources.length : 0" in code
-    )
+    # ADR-725：计数只认真数组（_listCount），缺失/异形按 0 计。
+    assert "root._listCount(modelData.taken_down_sources)" in code
 
 
 def test_status_text_reports_taken_down_counts():
     code = _code(_read(DIALOG))
-    assert "repo.taken_down_sources ? repo.taken_down_sources.length : 0" in code
+    # ADR-725：同上，状态文案计数走 _listCount。
+    assert "var td = root._listCount(repo.taken_down_sources)" in code
+    assert "var n = root._listCount(repo.authorities)" in code
     assert 'qsTr("全部 %1 个源已下架").arg(n)' in code
     assert 'qsTr("%1 个源 · %2 个已下架").arg(n).arg(td)' in code
 
@@ -55,7 +56,8 @@ def test_status_text_reports_taken_down_counts():
 def test_status_level_escalates_taken_down():
     code = _code(_read(DIALOG))
     # 全部下架 → critical；部分下架 → caution；无下架 → ok 不变。
-    assert 'return td >= repo.authorities.length ? "critical" : "caution"' in code
+    # ADR-725：分母改用 _listCount 清洗后的 n，全部/部分判定不变。
+    assert 'return td >= n ? "critical" : "caution"' in code
 
 
 def test_badges_taken_down_label_is_shared_source():

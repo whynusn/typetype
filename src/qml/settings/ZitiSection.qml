@@ -32,8 +32,41 @@ ColumnLayout {
     // 说谎）。文案进卡下错误行；新一轮派发清、方案加载成功清。
     property string _zitiErrorMessage: ""
 
+    // ADR-725：直达面形状收口——只认有限 number / 严格数字串，
+    // bool/数组/对象/十六进制串不强转；入口非数组收口、截断上限。
+    function _finiteNumber(value) {
+        if (typeof value === "number")
+            return Number.isFinite(value) ? value : NaN
+        if (typeof value === "string" && /^-?\d+(\.\d+)?([eE][+-]?\d+)?$/.test(value)) {
+            var parsed = Number(value)
+            return Number.isFinite(parsed) ? parsed : NaN
+        }
+        return NaN
+    }
+    function _isEntry(value) {
+        return value !== null && typeof value === "object" && !(Array.isArray(value) || Object.prototype.toString.call(value) === "[object V4Sequence]")
+    }
+    function _cleanEntries(value, limit) {
+        var kept = []
+        if (!(Array.isArray(value) || Object.prototype.toString.call(value) === "[object V4Sequence]"))
+            return kept
+        var count = Math.min(value.length, limit)
+        for (var i = 0; i < count; i++) {
+            if (_isEntry(value[i]))
+                kept.push(value[i])
+        }
+        return kept
+    }
+    function _countValue(value) {
+        var v = _finiteNumber(value)
+        return (Number.isFinite(v) && v >= 0 && v <= 1000000000) ? Math.floor(v) : 0
+    }
+    function _textValue(value) {
+        return typeof value === "string" ? value : ""
+    }
+
     function _setZitiError(message, fallback) {
-        root._zitiErrorMessage = message && message.length > 0
+        root._zitiErrorMessage = typeof message === "string" && message.length > 0
             ? message : fallback
     }
 
@@ -42,15 +75,18 @@ ColumnLayout {
     function _revertZitiComboToCurrent() {
         if (!appBridge) return
         syncingZitiControls = true
-        var selectedIndex = -1
-        for (var i = 0; i < zitiSchemeModel.count; i++) {
-            if (zitiSchemeModel.get(i).nameValue === appBridge.zitiCurrentScheme) {
-                selectedIndex = i
-                break
+        try {
+            var selectedIndex = -1
+            for (var i = 0; i < zitiSchemeModel.count; i++) {
+                if (zitiSchemeModel.get(i).nameValue === appBridge.zitiCurrentScheme) {
+                    selectedIndex = i
+                    break
+                }
             }
+            zitiSchemeCombo.currentIndex = selectedIndex
+        } finally {
+            syncingZitiControls = false
         }
-        zitiSchemeCombo.currentIndex = selectedIndex
-        syncingZitiControls = false
     }
 
     function _requestZitiSchemes() {
@@ -65,29 +101,34 @@ ColumnLayout {
     }
 
     function syncZitiSchemeModel(items) {
+        // ADR-725：先清洗后写模型，entryCount 只认有限数取整，
+        // 锁 try/finally 复位，崩后不再卡死设置。
+        var cleaned = _cleanEntries(items, 500)
         syncingZitiControls = true
-        zitiSchemeModel.clear()
-        if (items) {
-            for (var i = 0; i < items.length; i++) {
-                var count = items[i].entryCount || 0
-                var label = items[i].name || ""
+        try {
+            zitiSchemeModel.clear()
+            for (var i = 0; i < cleaned.length; i++) {
+                var count = _countValue(cleaned[i].entryCount)
+                var name = _textValue(cleaned[i].name)
+                var label = name
                 if (count > 0)
                     label = label + " (" + count + qsTr("字") + ")"
                 zitiSchemeModel.append({
-                    nameValue: items[i].name || "",
+                    nameValue: name,
                     label: label
                 })
             }
-        }
-        var selectedIndex = -1
-        for (var j = 0; j < zitiSchemeModel.count; j++) {
-            if (zitiSchemeModel.get(j).nameValue === appBridge.zitiCurrentScheme) {
-                selectedIndex = j
-                break
+            var selectedIndex = -1
+            for (var j = 0; j < zitiSchemeModel.count; j++) {
+                if (zitiSchemeModel.get(j).nameValue === appBridge.zitiCurrentScheme) {
+                    selectedIndex = j
+                    break
+                }
             }
+            zitiSchemeCombo.currentIndex = selectedIndex
+        } finally {
+            syncingZitiControls = false
         }
-        zitiSchemeCombo.currentIndex = selectedIndex
-        syncingZitiControls = false
     }
 
     Component.onCompleted: {
@@ -188,9 +229,12 @@ ColumnLayout {
         enabled: appBridge !== null
 
         function onZitiSchemesLoaded(items) {
-            syncZitiSchemeModel(items)
-            // ADR-451（R4 第三遍，I14b）：刷新回包清进行中标志。
-            root._refreshingSchemes = false
+            try {
+                syncZitiSchemeModel(items)
+            } finally {
+                // ADR-451（R4 第三遍，I14b）：刷新回包清进行中标志。
+                root._refreshingSchemes = false
+            }
         }
 
         function onZitiSchemesLoadFailed(message) {
@@ -229,8 +273,11 @@ ColumnLayout {
 
         function onZitiStateChanged() {
             syncingZitiControls = true
-            zitiEnabledSwitch.checked = appBridge.zitiEnabled
-            syncingZitiControls = false
+            try {
+                zitiEnabledSwitch.checked = appBridge.zitiEnabled === true
+            } finally {
+                syncingZitiControls = false
+            }
         }
     }
 }

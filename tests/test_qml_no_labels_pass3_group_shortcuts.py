@@ -119,8 +119,12 @@ def test_shortcuts_work_from_any_row_kind():
     code = _code(_read(PANEL))
     # _currentRowInfo 一次性读出三种行的身份（ADR-439 H9 接线）。
     info_body = _func_body(code, "_currentRowInfo")
-    assert 'kind: item.rowKind || ""' in info_body
-    assert 'groupKey: item.rowGroupKey || ""' in info_body
+    # ADR-725：kind/groupKey 只认 string，异形回落空串（合法语义不变）。
+    assert 'kind: typeof item.rowKind === "string" ? item.rowKind : ""' in info_body
+    assert (
+        'groupKey: typeof item.rowGroupKey === "string" ? item.rowGroupKey : ""'
+        in info_body
+    )
     # delegate 根 Loader 统一暴露 rowGroupKey（三种行组件共用）。
     assert 'readonly property string rowGroupKey: model.groupKey || ""' in code
     # 两个新函数都只依赖 _currentRowInfo，不按行种分支。

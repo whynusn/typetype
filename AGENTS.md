@@ -1288,6 +1288,14 @@ onActiveChanged: {
 
 **历史**：2026-12-07 ADR-610 实测（P13 导致全量初轮 17 failed；加固后重跑 28/28、探针后导入验证通过）。
 
+### ⚠️ QML 形状守卫不得用 `[object Object]` 判桥接 dict，repoId 可为空
+
+**问题**：ADR-725 给 QML 入口加形状守卫时，`canLoad()` 用 `Object.prototype.toString.call(selectedItem) === "[object Object]"` 判选中项——桥接 dict 进 QML 是 QVariantMap，toString 不是 `[object Object]`，全部合法选中项被误杀、载入按钮永禁用；`openRepoConfig` 要求 repoId 非空——manifest 无 repo_id / 拉取失败的订阅 repoId 合法为空，管理弹窗打不开。静态断言与收口测试全绿，只有 ui_probe app 场景抓到（21 处失败）。
+
+**正确做法**：判普通对象只用 `typeof v === "object" && v !== null && !isArrayValue(v)`（数组双认 Array 与 `[object V4Sequence]`，桥接 list 进 QML 是 V4Sequence、`Array.isArray` 恒假）；身份字段先核对后端合法空值语义再决定是否拒空（url 是订阅身份须非空，repoId 可为空）。QML 守卫改动后必须跑 ui_probe scenario 全集，不能只靠静态断言。
+
+**历史**：2026-12-12 ADR-725 收口轮实测修复（canLoad / openRepoConfig / seedDraft 三处合法语义回归，场景复跑全过）。
+
 ---
 
 ## 文档编写规范

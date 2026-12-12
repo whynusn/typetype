@@ -71,7 +71,8 @@ def test_component_holds_network_cards_and_guards():
     assert "id: ottScriptsSwitch" in code
     assert "appBridge.scriptsEnabled" in code
     assert "appBridge.setScriptsEnabled(checked)" in code
-    assert "checked !== appBridge.scriptsEnabled" in code
+    # ADR-725：scriptsEnabled 只认真 bool 再与 checked 比对。
+    assert "checked !== (appBridge.scriptsEnabled === true)" in code
     assert "Windows 默认关闭" in code
     assert "中立打字工具" in code
     for forbidden in (

@@ -30,6 +30,15 @@ Item {
     // 由 TypingPage 的 onTypingEnded 调用：参数均取自 appBridge，调用方
     // 在分片分支先 collectSliceResult / checkSliceResult 再传入结果。
     function handleEnded(sliceMode, isWenlaiActive, wenlaiSegmentMode, sliceResult, onFailAction) {
+        // ADR-725：bool 只认真 bool；sliceResult / onFailAction
+        // 白名单外 fail-closed 不派发（不清 pane、不推进、不复制）。
+        if (typeof sliceMode !== "boolean") return;
+        if (sliceMode === true && sliceResult !== "fail"
+                && sliceResult !== "pass" && sliceResult !== "advance") return;
+        if (sliceMode === true && sliceResult === "advance"
+                && onFailAction !== "retype" && onFailAction !== "shuffle"
+                && onFailAction !== "none") return;
+        isWenlaiActive = isWenlaiActive === true;
         if (sliceMode) {
             if (sliceResult === "fail") {
                 root.sliceFail();

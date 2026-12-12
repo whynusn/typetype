@@ -92,10 +92,12 @@ StackLayout {
 
     // ---- 即时源错误写入（直接赋值，不走绑定） ----
     function setWenlaiError(message) {
+        if (typeof message !== "string") message = ""
         wenlaiPanel.errorText = message
     }
 
     function setAiError(message) {
+        if (typeof message !== "string") message = ""
         aiPanel.errorText = message
     }
 
@@ -105,7 +107,7 @@ StackLayout {
         title: qsTr("文章")
         icon: "ic_fluent_library_20_regular"
         sourceItems: root.localItems
-        loading: root.currentSource === "local" && (root.bridge ? root.bridge.localArticleLoading : false)
+        loading: root.currentSource === "local" && (root.bridge ? root.bridge.localArticleLoading : false) === true
         emptyText: qsTr("暂无本地文章")
         errorText: root.localListError
         onItemClicked: function(originalIndex) { root.localItemClicked(originalIndex) }
@@ -124,13 +126,13 @@ StackLayout {
     // index 1: repos — 开源文库（按源/规则细分分组浏览）
     RepoEntriesPanel {
         entries: root.federatedEntries
-        loading: root.currentSource === "repos" && (root.bridge ? root.bridge.federatedEntriesLoading : false)
+        loading: root.currentSource === "repos" && (root.bridge ? root.bridge.federatedEntriesLoading : false) === true
         errorText: root.reposEntriesError
         selectedEntry: root.selectedItem
         // 源组头刷新动画：源级刷新不置列表级 loading，只驱动对应源组；
         // refreshingSources 为并发集合（多源同时刷新各播各的动画）
-        refreshingSource: root.bridge ? root.bridge.refreshingFederatedSource : ""
-        refreshingSources: root.bridge ? root.bridge.refreshingFederatedSources : []
+        refreshingSource: typeof (root.bridge ? root.bridge.refreshingFederatedSource : "") === "string" ? (root.bridge ? root.bridge.refreshingFederatedSource : "") : ""
+        refreshingSources: (Array.isArray(root.bridge ? root.bridge.refreshingFederatedSources : []) || Object.prototype.toString.call(root.bridge ? root.bridge.refreshingFederatedSources : []) === "[object V4Sequence]") ? (root.bridge ? root.bridge.refreshingFederatedSources : []).slice(0, 10000) : []
         sourceStatuses: root.federatedSourceStatuses
         onEntryClicked: function(entry) { root.reposEntryClicked(entry) }
         // 双击 = 选中 + 载入跟打（与右栏「载入跟打」同一路径与前置校验）
@@ -151,7 +153,7 @@ StackLayout {
         title: qsTr("词库")
         icon: "ic_fluent_apps_list_detail_20_regular"
         sourceItems: root.trainerItems
-        loading: root.currentSource === "trainer" && (root.bridge ? root.bridge.trainerLoading : false)
+        loading: root.currentSource === "trainer" && (root.bridge ? root.bridge.trainerLoading : false) === true
         emptyText: qsTr("暂无练单器词库")
         errorText: root.trainerListError
         onItemClicked: function(originalIndex) { root.trainerItemClicked(originalIndex) }

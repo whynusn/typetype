@@ -195,14 +195,14 @@ class TestCorrectCountChartComponent:
         assert "removeAllSeries()" in text
         assert "createSeries(ChartView.SeriesTypeLine" in text
         # 无记录天只触发 flush，不 append：门控必须在 append 之前。
-        assert "if (!item || !item.hasRecord)" in text
+        assert "if (!_isRecordedPoint(item))" in text
         refresh = text.split("function _refreshSeries()")[1]
-        assert refresh.index("if (!item || !item.hasRecord)") < refresh.index(
+        assert refresh.index("if (!_isRecordedPoint(item))") < refresh.index(
             "segment.push"
         )
         assert "pointsVisible = true" in text
         # 全占位时不画空轴：hasData 只看有记录天，不是 series 长度。
-        assert "if (series[i] && series[i].hasRecord)" in text
+        assert "if (_isRecordedPoint(series[i]))" in text
         assert "暂无有记录天，折线图无点可画（无记录天不画成 0）" in text
         # 只读 charCount / errorCharCount：其余数值口径不得出现在这里。
         assert "charCount" in text
@@ -224,8 +224,8 @@ class TestCorrectCountChartComponent:
         assert 'labelFormat: "%d"' in text
         # 正确字数由击键数减错误字数精确派生，不读其余口径。
         assert "correctCount" in text
-        assert "Number(item.charCount)" in text
-        assert "Number(item.errorCharCount)" in text
+        assert "_boundedValue(item.charCount, 0, 1000000000)" in text
+        assert "_boundedValue(item.errorCharCount, 0, 1000000000)" in text
         assert "正确字数（字）" in text
 
 

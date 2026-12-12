@@ -282,7 +282,7 @@ class TestQmlChartLoopWiring:
         loaded = text.split("function onCharStatsDailyCharHistoryLoaded")[1].split(
             "function onCharStatsDailyCharHistoryFailed"
         )[0]
-        assert "dailyCharHistorySeries = data.series || []" in loaded
+        assert "dailyCharHistorySeries = _cleanEntries(data.series, 366)" in loaded
         failed = text.split("function onCharStatsDailyCharHistoryFailed")[1].split(
             "function onCharStatsDailyCharHistoryExported"
         )[0]
@@ -302,14 +302,16 @@ class TestQmlChartLoopWiring:
         # 动态分段建线：先清旧线，再按段 createSeries。
         assert "removeAllSeries()" in text
         assert "createSeries(ChartView.SeriesTypeLine" in text
-        assert "if (!item || !item.hasRecord)" in text
+        assert "if (!_isRecordedPoint(item))" in text
         refresh = text.split("function _refreshSeries()")[1]
-        assert "hasRecord" in refresh
+        assert "_isRecordedPoint(item)" in refresh
         assert "flushSegment()" in refresh
         # 孤立单日只画点：pointsVisible 必须开。
         assert "pointsVisible = true" in text
         # 只画错误率一线，不碰耗时 / 次数口径。
-        assert "errorRate" in refresh
+        # ADR-725：错误率读取收口到 _pointValue，refresh 只取清洗后点值。
+        assert "_boundedValue(item.errorRate, 0, 100)" in text
+        assert "_pointValue(point.item)" in refresh
         assert "avgMs" not in text
         assert "charCount" not in text
         # 轴顶不超 100%，横轴跨度取整条 series（含占位天）。

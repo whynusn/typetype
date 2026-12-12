@@ -14,17 +14,17 @@ InstantSourcePanel {
 
     icon: "ic_fluent_sparkle_20_regular"
     title: qsTr("AI 推荐")
-    loading: appBridge ? appBridge.aiTextLoading : false
+    loading: appBridge ? appBridge.aiTextLoading === true : false
     actionText: qsTr("生成一篇")
-    actionEnabled: !!(appBridge && appBridge.hasAiApiKey)
+    actionEnabled: !!(appBridge && appBridge.hasAiApiKey === true)
     // 未配置时只展示引导，主操作行整体隐藏（与原「已配置才显示」行为一致）
-    actionVisible: !!(appBridge && appBridge.hasAiApiKey)
+    actionVisible: !!(appBridge && appBridge.hasAiApiKey === true)
 
     // ---- 未配置 API Key：引导去配置 ----
     ColumnLayout {
         Layout.fillWidth: true
         spacing: 10
-        visible: !(appBridge && appBridge.hasAiApiKey)
+        visible: !(appBridge && appBridge.hasAiApiKey === true)
 
         Text {
             Layout.fillWidth: true
@@ -46,7 +46,7 @@ InstantSourcePanel {
     // ---- 已配置：配置摘要卡 ----
     Frame {
         Layout.fillWidth: true
-        visible: !!(appBridge && appBridge.hasAiApiKey)
+        visible: !!(appBridge && appBridge.hasAiApiKey === true)
         radius: 6
         hoverable: false
         padding: 12
@@ -66,7 +66,7 @@ InstantSourcePanel {
                 Text {
                     typography: Typography.Body
                     color: Theme.currentTheme.colors.textColor
-                    text: (appBridge && appBridge.aiModel) ? appBridge.aiModel : qsTr("默认")
+                    text: (appBridge && typeof appBridge.aiModel === "string" && appBridge.aiModel) ? appBridge.aiModel : qsTr("默认")
                     elide: Text.ElideRight
                 }
             }
@@ -82,7 +82,7 @@ InstantSourcePanel {
                 Text {
                     typography: Typography.Body
                     color: Theme.currentTheme.colors.textColor
-                    text: (appBridge && appBridge.aiMaxChars > 0) ? appBridge.aiMaxChars : qsTr("默认")
+                    text: (appBridge && typeof appBridge.aiMaxChars === "number" && isFinite(appBridge.aiMaxChars) && appBridge.aiMaxChars > 0) ? appBridge.aiMaxChars : qsTr("默认")
                 }
             }
 

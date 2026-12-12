@@ -45,20 +45,49 @@ Item {
     property var improvedEntries: []
     property var worsenedEntries: []
 
+    // ADR-725：直达面形状收口——只认有限 number / 严格数字串，
+    // bool/数组/对象/十六进制串不强转；非法点断段不补 0，
+    // 入口非数组收口为空、巨数组按图语义截断防 UI 冻结。
+    function _finiteNumber(value) {
+        if (typeof value === "number")
+            return Number.isFinite(value) ? value : NaN
+        if (typeof value === "string" && /^-?\d+(\.\d+)?([eE][+-]?\d+)?$/.test(value)) {
+            var parsed = Number(value)
+            return Number.isFinite(parsed) ? parsed : NaN
+        }
+        return NaN
+    }
+    function _isEntry(value) {
+        return value !== null && typeof value === "object" && !(Array.isArray(value) || Object.prototype.toString.call(value) === "[object V4Sequence]")
+    }
+    function _cleanSlots(value, limit) {
+        return (Array.isArray(value) || Object.prototype.toString.call(value) === "[object V4Sequence]") ? value.slice(0, limit) : []
+    }
+    function _boundedValue(value, minValue, maxValue) {
+        var v = _finiteNumber(value)
+        return (Number.isFinite(v) && v >= minValue && v <= maxValue) ? v : NaN
+    }
+    function _isDeltaEntry(e) {
+        return _isEntry(e)
+            && Number.isFinite(_boundedValue(e.deltaErrorRate, -100, 100))
+            && Number.isFinite(_boundedValue(e.baseErrorRate, 0, 100))
+            && Number.isFinite(_boundedValue(e.compareErrorRate, 0, 100))
+    }
+
     property int rowHeight: 26
 
     property var displayEntries: {
         var all = []
-        var improved = improvedEntries || []
-        var worsened = worsenedEntries || []
+        var improved = _cleanSlots(improvedEntries, 500)
+        var worsened = _cleanSlots(worsenedEntries, 500)
         for (var i = 0; i < improved.length; i++) {
-            if (improved[i]) all.push(improved[i])
+            if (_isDeltaEntry(improved[i])) all.push(improved[i])
         }
         for (var j = 0; j < worsened.length; j++) {
-            if (worsened[j]) all.push(worsened[j])
+            if (_isDeltaEntry(worsened[j])) all.push(worsened[j])
         }
         all.sort(function (a, b) {
-            return (Number(a.deltaErrorRate) || 0) - (Number(b.deltaErrorRate) || 0)
+            return _boundedValue(a.deltaErrorRate, -100, 100) - _boundedValue(b.deltaErrorRate, -100, 100)
         })
         return all
     }
@@ -67,13 +96,13 @@ Item {
         var m = 0
         var entries = displayEntries || []
         for (var i = 0; i < entries.length; i++) {
-            var v = Math.abs(Number(entries[i].deltaErrorRate) || 0)
+            var v = Math.abs(_boundedValue(entries[i].deltaErrorRate, -100, 100))
             if (v > m) m = v
         }
         return m
     }
     // 对称轴：正负同量程，零线居中；轴底 5 百分点，1.15 裕度。
-    property real axisMax: Math.max(5, Math.ceil(maxAbsDelta * 1.15))
+    property real axisMax: Math.min(115, Math.max(5, Math.ceil(maxAbsDelta * 1.15)))
     // 调用方绑定的高度：图例行约 30（含间距）+ 每行 rowHeight；空榜
     // 0 高，不占位，不画空轴（S16，ADR-448）。
     property int preferredChartHeight: hasData ? 30 + displayEntries.length * rowHeight : 0
@@ -123,7 +152,7 @@ Item {
                 height: rowHeight
                 spacing: 8
 
-                property real deltaValue: modelData ? (Number(modelData.deltaErrorRate) || 0) : 0
+                property real deltaValue: _isDeltaEntry(modelData) ? _boundedValue(modelData.deltaErrorRate, -100, 100) : 0
                 property string deltaText: (deltaValue >= 0 ? "+" : "") + deltaValue.toFixed(1)
 
                 Text {
@@ -134,7 +163,7 @@ Item {
                     horizontalAlignment: Text.AlignHCenter
                     verticalAlignment: Text.AlignVCenter
                     elide: Text.ElideRight
-                    text: modelData ? String(modelData.ch) : ""
+                    text: _isEntry(modelData) && typeof modelData.ch === "string" ? modelData.ch : ""
                 }
 
                 Item {
@@ -170,7 +199,7 @@ Item {
                     color: Theme.currentTheme.colors.textSecondaryColor
                     verticalAlignment: Text.AlignVCenter
                     elide: Text.ElideRight
-                    text: modelData ? (deltaText + qsTr("百分点（") + Number(modelData.baseErrorRate).toFixed(1) + "% → " + Number(modelData.compareErrorRate).toFixed(1) + "%）") : ""
+                    text: _isDeltaEntry(modelData) ? (deltaText + qsTr("百分点（") + _boundedValue(modelData.baseErrorRate, 0, 100).toFixed(1) + "% → " + _boundedValue(modelData.compareErrorRate, 0, 100).toFixed(1) + "%）") : ""
                 }
             }
         }

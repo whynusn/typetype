@@ -152,20 +152,22 @@ class TestDeltaChartComponent:
         )
         # 对称轴：正负同量程，轴底 5 百分点，1.15 裕度，无 100 上限。
         assert (
-            "property real axisMax: Math.max(5, Math.ceil(maxAbsDelta * 1.15))" in text
+            "property real axisMax: Math.min(115, Math.max(5, Math.ceil(maxAbsDelta * 1.15)))"
+            in text
         )
         assert "Math.min(100" not in text
         # 两榜合并后按 delta 升序：进步最大在上、退步最多在下。
         assert "all.sort(function (a, b)" in text
         assert (
-            "(Number(a.deltaErrorRate) || 0) - (Number(b.deltaErrorRate) || 0)" in text
+            "_boundedValue(a.deltaErrorRate, -100, 100) - _boundedValue(b.deltaErrorRate, -100, 100)"
+            in text
         )
 
     def test_endpoints_in_row_text_and_empty_state(self) -> None:
         text = CHART.read_text(encoding="utf-8")
         # 单行同时给出两端点与差值：单柱丢两端点的问题由文本补齐。
-        assert "Number(modelData.baseErrorRate).toFixed(1)" in text
-        assert "Number(modelData.compareErrorRate).toFixed(1)" in text
+        assert "_boundedValue(modelData.baseErrorRate, 0, 100).toFixed(1)" in text
+        assert "_boundedValue(modelData.compareErrorRate, 0, 100).toFixed(1)" in text
         assert "deltaText" in text
         # 空榜不画空轴、不显示占位文案，组件整体不占位（S16，ADR-448）；
         # 原空态句已移入组件根部注释，in-text 断言仍在位。
@@ -204,10 +206,10 @@ class TestSectionWiring:
         loaded_pos = text.index("onCharStatsDailyRangeComparisonLoaded")
         failed_pos = text.index("onCharStatsDailyRangeComparisonFailed")
         improved_assign = text.index(
-            "dailyRangeComparisonImprovedEntries = data.most_improved || []"
+            "dailyRangeComparisonImprovedEntries = _cleanEntries(data.most_improved, 500)"
         )
         worsened_assign = text.index(
-            "dailyRangeComparisonWorsenedEntries = data.most_worsened || []"
+            "dailyRangeComparisonWorsenedEntries = _cleanEntries(data.most_worsened, 500)"
         )
         assert loaded_pos < improved_assign < failed_pos
         assert loaded_pos < worsened_assign < failed_pos

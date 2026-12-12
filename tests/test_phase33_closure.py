@@ -375,7 +375,7 @@ class TestQmlFourChartWiring:
         loaded = text.split("function onCharStatsDailyCharHistoryLoaded")[1].split(
             "function onCharStatsDailyCharHistoryFailed"
         )[0]
-        assert "dailyCharHistorySeries = data.series || []" in loaded
+        assert "dailyCharHistorySeries = _cleanEntries(data.series, 366)" in loaded
         failed = text.split("function onCharStatsDailyCharHistoryFailed")[1].split(
             "function onCharStatsDailyCharHistoryExported"
         )[0]
@@ -395,11 +395,11 @@ class TestQmlFourChartWiring:
         # 动态分段建线：先清旧线，再按段 createSeries。
         assert "removeAllSeries()" in text
         assert "createSeries(ChartView.SeriesTypeLine" in text
-        assert "if (!item || !item.hasRecord)" in text
+        assert "if (!_isEntry(item) || item.hasRecord !== true)" in text
         refresh = text.split("function _refreshSeries()")[1]
-        assert refresh.index("if (!item || !item.hasRecord)") < refresh.index(
-            "avgSegment.push"
-        )
+        assert refresh.index(
+            "if (!_isEntry(item) || item.hasRecord !== true)"
+        ) < refresh.index("avgSegment.push")
         assert "pointsVisible = true" in text
         # 三线各建各的段：flush 时按字段取 minMs / avgMs / maxMs，
         # 上下界共用次要色、平均线主色；区间端点没有好坏语义，
@@ -412,10 +412,10 @@ class TestQmlFourChartWiring:
         assert "systemCriticalColor" not in text
         assert "systemSuccessColor" not in text
         # min 哨兵门控在最快线 append 之前：minMs > 0 才进最快段。
-        assert "if (Number(item.minMs) > 0)" in refresh
-        assert refresh.index("if (Number(item.minMs) > 0)") < refresh.index(
-            "minSegment.push"
-        )
+        assert "if (Number.isFinite(minValue) && minValue > 0)" in refresh
+        assert refresh.index(
+            "if (Number.isFinite(minValue) && minValue > 0)"
+        ) < refresh.index("minSegment.push")
         assert "minMs == 0" in text
         assert "尚无正确击键" in text
         # 轴底 10ms、1.15 裕度、无百分比上限；轴顶只看 maxMs。
@@ -423,9 +423,9 @@ class TestQmlFourChartWiring:
         assert "Math.max(axisFloor, Math.ceil(maxValue * 1.15))" in text
         assert "Math.min(100" not in text
         assert 'property string axisLabelFormat: "%.1f"' in text
-        assert "Number(recorded[i].maxMs)" in text
+        assert "_lineValue(recorded[i], fields[k])" in text
         # 全占位不画空轴，占位天不画成 0 的文案齐全。
-        assert "if (series[i] && series[i].hasRecord)" in text
+        assert "if (_isRecordedPoint(series[i]))" in text
         assert "暂无有记录天，折线图无点可画（无记录天不画成 0）" in text
 
     def test_error_and_metric_charts_untouched_semantics(self) -> None:

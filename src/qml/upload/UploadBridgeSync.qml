@@ -42,13 +42,19 @@ Item {
         target: root.bridge
         enabled: root.bridge !== null
 
+        // ADR-725：success 只认 ===true（"false" 不冒充导入成功
+        // 清表单），文案/预览/路径只认真字符串。
         function onUploadResult(success, message, textId) {
+            success = success === true;
+            if (typeof message !== "string") message = "";
             root.uploadResultReceived(success, message);
         }
         function onTextFileLoaded(preview) {
+            if (typeof preview !== "string") preview = "";
             root.textFileLoadedReceived(preview);
         }
         function onTextFilePathLoaded(path) {
+            if (typeof path !== "string") path = "";
             root.textFilePathLoadedReceived(path);
         }
     }

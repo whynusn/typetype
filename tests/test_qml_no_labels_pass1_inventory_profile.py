@@ -293,10 +293,10 @@ def test_recent_right_click_copy():
     # 右键行复制成绩文本：只认右键、无桥接或无成绩文本时不复制不通知。
     assert "acceptedButtons: Qt.RightButton" in code
     assert "if (mouse.button !== Qt.RightButton || !appBridge) return;" in code
-    assert "if (data && data.scoreText) {" in code
+    assert 'if (data && typeof data.scoreText === "string"' in code
     # ADR-639：成功反馈只认复制真落地，失败报「复制失败」。
     assert "var copied = appBridge.copyToClipboard(data.scoreText);" in code
-    assert 'copied ? qsTr("已复制到剪贴板") : qsTr("复制失败"), 1600' in code
+    assert 'copied === true ? qsTr("已复制到剪贴板") : qsTr("复制失败"), 1600' in code
 
 
 # ---------------------------------------------------------------------------

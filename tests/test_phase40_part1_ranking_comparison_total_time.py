@@ -387,10 +387,10 @@ class TestAdapterExportAndQml:
     def test_qml_ranking_and_comparison_lines_show_total_ms(self) -> None:
         text = SECTION.read_text(encoding="utf-8")
         assert "总耗时 %9ms" in text
-        assert ".arg(totals.total_ms || 0)" in text
+        assert ".arg(_msDisplay(totals.total_ms))" in text
         assert "总耗时 %10ms" in text
-        assert ".arg(base.total_ms || 0)" in text
-        assert ".arg(compare.total_ms || 0)" in text
+        assert ".arg(_msDisplay(base.total_ms))" in text
+        assert ".arg(_msDisplay(compare.total_ms))" in text
         assert "总耗时 %6ms" in text
         assert "deltaTotal" in text
         assert ".arg(deltaTotal)" in text

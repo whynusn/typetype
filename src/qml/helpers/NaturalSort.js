@@ -18,7 +18,7 @@
  */
 
 function _fold(text) {
-    return (text || "")
+    return (typeof text === "string" ? text : "")
         .normalize("NFKC")
         .toLowerCase()
         .replace(/ß/g, "ss")
@@ -61,7 +61,8 @@ function _parts(text) {
 
 // 自然序比较器：Array.sort(compareNatural) 直接可用。
 function compareNatural(a, b) {
-    var sa = a || "", sb = b || "";
+    var sa = typeof a === "string" ? a : "";
+    var sb = typeof b === "string" ? b : "";
     var pa = _parts(sa), pb = _parts(sb);
     var n = Math.min(pa.length, pb.length);
     for (var i = 0; i < n; i++) {

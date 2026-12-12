@@ -39,8 +39,8 @@ ColumnLayout {
 
     function failLoad(message) {
         loading = false;
-        errorMessage = message && message.length > 0
-            ? message : qsTr("薄弱字加载失败");
+        errorMessage = typeof message === "string" && message.length > 0
+            ? message.slice(0, 2000) : qsTr("薄弱字加载失败");
     }
 
     // 加载转圈——占位固定 20px，出现/消失不推挤列表

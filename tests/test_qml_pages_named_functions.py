@@ -90,9 +90,10 @@ def test_weakchars_reloader_holds_reload_body():
     assert 'property string sortBy: "error_rate"' in code
     assert "property var sortWeights" in code
     assert "function reload() {" in code
-    assert "if (bridge) {" in code
-    assert 'var w = sortBy === "weighted" ? sortWeights : {}' in code
-    assert "bridge.loadWeakChars(10, sortBy, w);" in code
+    # ADR-725：桥接方法须为 function、sortBy 只认三档、权重只认对象。
+    assert 'if (bridge && typeof bridge.loadWeakChars === "function") {' in code
+    assert 'var w = cleanSortBy === "weighted"' in code
+    assert "bridge.loadWeakChars(10, cleanSortBy, w);" in code
     qmldir = _read(QMLDIR)
     assert "module weakchars" in qmldir
     assert re.search(

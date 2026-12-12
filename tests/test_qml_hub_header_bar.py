@@ -110,7 +110,7 @@ def test_page_only_instantiates_and_wires():
     assert "id: rightPanel" in layout
     assert "panelTitle: hubSelection.cardTitle()" in page
     assert (
-        "panelSupportsEdit: SrcBehav.capabilities[root.currentSource].supportsEdit"
+        "panelSupportsEdit: (SrcBehav.capabilities[root.currentSource] || {}).supportsEdit === true"
         in page
     )
     assert "panelHasSelected: root.selectedItem !== null" in page

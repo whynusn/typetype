@@ -452,7 +452,7 @@ class TestPhase45QmlSurface:
             qml, "_formatReportEntries", "_formatDailyRankingEntries"
         )
         assert block.count("总耗时 ") == 3
-        assert '总耗时 " + (e.totalMs || 0) + "ms' in block
+        assert '总耗时 " + _msDisplay(e.totalMs) + "ms' in block
         assert "e.errorRate" in block
         assert "e.avgMs" in block
         assert "e.charCount" in block
@@ -463,7 +463,7 @@ class TestPhase45QmlSurface:
             qml, "_formatDailyRankingEntries", "_formatDailyRangeRankingEntries"
         )
         assert block.count("总耗时 ") == 3
-        assert '总耗时 " + (e.totalMs || 0) + "ms' in block
+        assert '总耗时 " + _msDisplay(e.totalMs) + "ms' in block
         assert "e.errorRate" in block
         assert "e.avgMs" in block
         assert "e.charCount" in block

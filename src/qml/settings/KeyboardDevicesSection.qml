@@ -14,6 +14,39 @@ ColumnLayout {
     // 等 keyboardDevicesChanged 回包再填表（回包处理里置 true）。
     property bool _deviceListLoaded: false
 
+    // ADR-725：直达面形状收口——只认有限 number / 严格数字串，
+    // bool/数组/对象/十六进制串不强转；入口非数组收口、截断上限。
+    function _finiteNumber(value) {
+        if (typeof value === "number")
+            return Number.isFinite(value) ? value : NaN
+        if (typeof value === "string" && /^-?\d+(\.\d+)?([eE][+-]?\d+)?$/.test(value)) {
+            var parsed = Number(value)
+            return Number.isFinite(parsed) ? parsed : NaN
+        }
+        return NaN
+    }
+    function _isEntry(value) {
+        return value !== null && typeof value === "object" && !(Array.isArray(value) || Object.prototype.toString.call(value) === "[object V4Sequence]")
+    }
+    function _cleanEntries(value, limit) {
+        var kept = []
+        if (!(Array.isArray(value) || Object.prototype.toString.call(value) === "[object V4Sequence]"))
+            return kept
+        var count = Math.min(value.length, limit)
+        for (var i = 0; i < count; i++) {
+            if (_isEntry(value[i]))
+                kept.push(value[i])
+        }
+        return kept
+    }
+    function _countValue(value) {
+        var v = _finiteNumber(value)
+        return (Number.isFinite(v) && v >= 0 && v <= 1000000000) ? Math.floor(v) : 0
+    }
+    function _textValue(value) {
+        return typeof value === "string" ? value : ""
+    }
+
     ListModel {
         id: deviceListModel
     }
@@ -27,16 +60,26 @@ ColumnLayout {
             "ambiguous": qsTr("类型不明"),
             "unknown": qsTr("未知"),
         }
-        return labels[type] || type
+        // ADR-725：原型键（constructor 等）不返回对象，非 string 收口。
+        if (typeof type !== "string")
+            return ""
+        return Object.prototype.hasOwnProperty.call(labels, type) ? labels[type] : type
     }
 
     function _refreshDeviceList() {
         _populatingDeviceList = true
+        try {
+            _refreshDeviceListInner()
+        } finally {
+            _populatingDeviceList = false
+        }
+    }
+
+    function _refreshDeviceListInner() {
         deviceListModel.clear()
         if (!appBridge) {
             // ADR-631：无桥接即已落定，空态是真空、不是未加载。
             _deviceListLoaded = true
-            _populatingDeviceList = false
             return
         }
         if (!_deviceListLoaded) {
@@ -47,42 +90,46 @@ ColumnLayout {
             // 应看到转圈，而不是空态冒充真空；未派发（无 key
             // listener）无信号可等，直接落定，空态如实显示。
             var dispatched = appBridge.refreshInputDevices()
-            if (dispatched)
+            if (dispatched === true)
                 keyboardManagerDialog._refreshingDevices = true
             else
                 _deviceListLoaded = true
-            _populatingDeviceList = false
             return
         }
-        var devices = appBridge.listAvailableInputDevices()
-        if (!devices || devices.length === 0) {
-            _populatingDeviceList = false
+        // ADR-725：非数组/null 元素先清洗再 sort，bool 只认真 bool。
+        var devices = _cleanEntries(appBridge.listAvailableInputDevices(), 500)
+        if (devices.length === 0) {
             return
         }
         // 排序：活动设备 → 键盘 → 其他
         devices.sort(function(a, b) {
-            if (a.active !== b.active) return a.active ? -1 : 1
-            if (a.is_keyboard !== b.is_keyboard) return a.is_keyboard ? -1 : 1
+            var aActive = a.active === true
+            var bActive = b.active === true
+            if (aActive !== bActive) return aActive ? -1 : 1
+            var aKeyboard = a.is_keyboard === true
+            var bKeyboard = b.is_keyboard === true
+            if (aKeyboard !== bKeyboard) return aKeyboard ? -1 : 1
             return 0
         })
         for (var i = 0; i < devices.length; i++) {
             deviceListModel.append({
-                path: devices[i].path,
-                name: devices[i].name,
-                type: devices[i].type,
-                is_keyboard: devices[i].is_keyboard,
-                selected: devices[i].selected || false,
-                active: devices[i].active || false,
+                path: _textValue(devices[i].path),
+                name: _textValue(devices[i].name),
+                type: _textValue(devices[i].type),
+                is_keyboard: devices[i].is_keyboard === true,
+                selected: devices[i].selected === true,
+                active: devices[i].active === true,
             })
         }
-        _populatingDeviceList = false
     }
 
     function _applyDeviceSelection() {
         var paths = []
         for (var i = 0; i < deviceListModel.count; i++) {
-            if (deviceListModel.get(i).selected) {
-                paths.push(deviceListModel.get(i).path)
+            var entry = deviceListModel.get(i)
+            if (entry && entry.selected === true
+                    && typeof entry.path === "string" && entry.path.length > 0) {
+                paths.push(entry.path)
             }
         }
         if (!appBridge)
@@ -165,7 +212,7 @@ ColumnLayout {
                         var dispatched = appBridge
                             ? appBridge.refreshInputDevices()
                             : false
-                        if (!dispatched) {
+                        if (dispatched !== true) {
                             keyboardManagerDialog._refreshingDevices = false
                             // ADR-631：未派发无信号可等，直接落定——
                             // 首扫失败后监听器消失时空态不被永久门控。
@@ -230,10 +277,10 @@ ColumnLayout {
                         delegate: Rectangle {
                             id: devDlgDelegate
                             property int devIndex: index
-                            property string devName: model.name
-                            property string devType: model.type
-                            property bool devSelected: model.selected
-                            property bool devActive: model.active
+                            property string devName: typeof model.name === "string" ? model.name : ""
+                            property string devType: typeof model.type === "string" ? model.type : ""
+                            property bool devSelected: model.selected === true
+                            property bool devActive: model.active === true
 
                             Layout.fillWidth: true
                             Layout.preferredHeight: 36
@@ -331,7 +378,7 @@ ColumnLayout {
             // ADR-637：选择写失败进同一错误行（勾选已由先到的
             // keyboardDevicesChanged 回滚到实际选择）。
             keyboardManagerDialog._refreshErrorMessage =
-                message && message.length > 0
+                typeof message === "string" && message.length > 0
                     ? message
                     : qsTr("键盘设备设置失败")
         }
@@ -343,7 +390,7 @@ ColumnLayout {
             // ADR-631：文案为空时兜底，防错误行收起、空态又被门控，
             // 对话框只剩一片空白（ADR-629/630 同款）。
             keyboardManagerDialog._refreshErrorMessage =
-                message && message.length > 0
+                typeof message === "string" && message.length > 0
                     ? message
                     : qsTr("键盘设备扫描失败")
         }

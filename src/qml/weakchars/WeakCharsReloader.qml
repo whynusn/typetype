@@ -32,10 +32,14 @@ Item {
     signal reloadRequested()
 
     function reload() {
-        if (bridge) {
+        if (bridge && typeof bridge.loadWeakChars === "function") {
+            var cleanSortBy = sortBy === "error_count"
+                    || sortBy === "weighted" ? sortBy : "error_rate";
+            var w = cleanSortBy === "weighted"
+                    && sortWeights && typeof sortWeights === "object"
+                    && !(Array.isArray(sortWeights) || Object.prototype.toString.call(sortWeights) === "[object V4Sequence]") ? sortWeights : {};
             reloadRequested();
-            var w = sortBy === "weighted" ? sortWeights : {};
-            bridge.loadWeakChars(10, sortBy, w);
+            bridge.loadWeakChars(10, cleanSortBy, w);
         }
     }
 }

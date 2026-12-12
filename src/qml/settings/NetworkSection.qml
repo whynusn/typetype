@@ -71,12 +71,12 @@ ColumnLayout {
                     // ADR-450（R4 第三遍，I17b）：开关标签收进
                     // Accessible.name，视觉零变化，不补文字。
                     Accessible.name: qsTr("远程脚本")
-                    checked: appBridge ? appBridge.scriptsEnabled : false
+                    checked: appBridge ? appBridge.scriptsEnabled === true : false
                     onCheckedChanged: {
                         // 等值守卫：绑定回写与后端 notify 会形成反馈环
                         // （checkedChanged → setScriptsEnabled → scriptsEnabledChanged
                         // → 绑定重算 checked），仅在状态确有不一致时才写回
-                        if (appBridge && checked !== appBridge.scriptsEnabled)
+                        if (appBridge && checked !== (appBridge.scriptsEnabled === true))
                             appBridge.setScriptsEnabled(checked)
                     }
                 }

@@ -13,7 +13,7 @@ InstantSourcePanel {
 
     icon: "ic_fluent_book_20_regular"
     title: qsTr("晴发文")
-    loading: appBridge ? appBridge.wenlaiLoading : false
+    loading: appBridge ? appBridge.wenlaiLoading === true : false
     actionText: qsTr("随机一篇")
     actionEnabled: !!appBridge
 
@@ -30,21 +30,21 @@ InstantSourcePanel {
             Layout.preferredHeight: 16
             icon: "ic_fluent_lock_closed_20_regular"
             color: Theme.currentTheme.colors.textSecondaryColor
-            visible: !(appBridge && appBridge.wenlaiLoggedIn)
+            visible: !(appBridge && appBridge.wenlaiLoggedIn === true)
         }
 
         Text {
             Layout.fillWidth: true
             typography: Typography.Body
             color: Theme.currentTheme.colors.textColor
-            text: (appBridge && appBridge.wenlaiLoggedIn)
-                  ? qsTr("已登录：%1").arg(appBridge.wenlaiCurrentUser)
+            text: (appBridge && appBridge.wenlaiLoggedIn === true)
+                  ? qsTr("已登录：%1").arg(typeof appBridge.wenlaiCurrentUser === "string" ? appBridge.wenlaiCurrentUser : "")
                   : qsTr("未登录")
             elide: Text.ElideRight
         }
 
         Button {
-            text: (appBridge && appBridge.wenlaiLoggedIn) ? qsTr("账号设置") : qsTr("去登录")
+            text: (appBridge && appBridge.wenlaiLoggedIn === true) ? qsTr("账号设置") : qsTr("去登录")
             flat: true
             icon.name: "ic_fluent_settings_20_regular"
             onClicked: root.openSettings()
@@ -73,7 +73,7 @@ InstantSourcePanel {
                 Text {
                     typography: Typography.Body
                     color: Theme.currentTheme.colors.textColor
-                    text: (appBridge && appBridge.wenlaiLength > 0) ? appBridge.wenlaiLength : qsTr("默认")
+                    text: (appBridge && typeof appBridge.wenlaiLength === "number" && isFinite(appBridge.wenlaiLength) && appBridge.wenlaiLength > 0) ? appBridge.wenlaiLength : qsTr("默认")
                 }
             }
 
@@ -88,7 +88,7 @@ InstantSourcePanel {
                 Text {
                     typography: Typography.Body
                     color: Theme.currentTheme.colors.textColor
-                    text: (appBridge && appBridge.wenlaiDifficultyLevel > 0) ? appBridge.wenlaiDifficultyLevel : qsTr("全部")
+                    text: (appBridge && typeof appBridge.wenlaiDifficultyLevel === "number" && isFinite(appBridge.wenlaiDifficultyLevel) && appBridge.wenlaiDifficultyLevel > 0) ? appBridge.wenlaiDifficultyLevel : qsTr("全部")
                 }
             }
 
@@ -103,7 +103,7 @@ InstantSourcePanel {
                 Text {
                     typography: Typography.Body
                     color: Theme.currentTheme.colors.textColor
-                    text: (appBridge && appBridge.wenlaiCategory) ? appBridge.wenlaiCategory : qsTr("全部")
+                    text: (appBridge && typeof appBridge.wenlaiCategory === "string" && appBridge.wenlaiCategory) ? appBridge.wenlaiCategory : qsTr("全部")
                     elide: Text.ElideRight
                 }
             }

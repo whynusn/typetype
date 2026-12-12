@@ -43,51 +43,73 @@ Dialog {
     width: Math.min(520, Math.max(300, (QQC.Overlay.overlay ? QQC.Overlay.overlay.width : 544) - 24))
     height: Math.min(480, Math.max(260, (QQC.Overlay.overlay ? QQC.Overlay.overlay.height : 504) - 24))
 
+    function _isObject(value) {
+        return value !== null && typeof value === "object" && !(Array.isArray(value) || Object.prototype.toString.call(value) === "[object V4Sequence]")
+    }
+
+    // 计数只认真数组：字符串不逐字符数、数字不读出 undefined。
+    function _listCount(value) {
+        return (Array.isArray(value) || Object.prototype.toString.call(value) === "[object V4Sequence]") ? value.length : 0
+    }
+
     // 订阅健康状态（按严重度取第一个命中）
     function statusText(repo) {
-        if (!repo) return ""
+        if (!root._isObject(repo)) return ""
         if (repo.enabled !== true) return qsTr("已禁用")
-        if (repo.incompatible_reason) return qsTr("不兼容：%1").arg(repo.incompatible_reason)
+        if (typeof repo.incompatible_reason === "string" && repo.incompatible_reason)
+            return qsTr("不兼容：%1").arg(repo.incompatible_reason)
         if (repo.error) return qsTr("清单拉取失败，请检查网络或地址")
         // ADR-438（R4 第二遍，B2）：pending 长句缩短为状态短句——
         // “去哪确认”由行内「去确认」按钮表达，不靠文字。
         if ((repo.trust_state || "") === "pending") return qsTr("还没确认信任")
-        var n = repo.authorities ? repo.authorities.length : 0
+        var n = root._listCount(repo.authorities)
         if (n === 0) return qsTr("清单里没有可用的源")
         // D6 后续（ADR-424）：authorities 按 manifest 全量计数（含已下架
         // 源），这里把已下架数单独报出来，否则用户只看到条目组消失、
         // 看不到原因；全部下架时直接报“全部已下架”。
-        var td = repo.taken_down_sources ? repo.taken_down_sources.length : 0
+        var td = root._listCount(repo.taken_down_sources)
         if (td >= n) return qsTr("全部 %1 个源已下架").arg(n)
         if (td > 0) return qsTr("%1 个源 · %2 个已下架").arg(n).arg(td)
         return qsTr("%1 个源").arg(n)
     }
 
     function statusLevel(repo) {
-        if (!repo || repo.enabled !== true) return "muted"
-        if (repo.incompatible_reason || repo.error) return "critical"
-        if ((repo.trust_state || "") === "pending"
-                || !repo.authorities || repo.authorities.length === 0) return "caution"
-        var td = repo.taken_down_sources ? repo.taken_down_sources.length : 0
-        if (td > 0) return td >= repo.authorities.length ? "critical" : "caution"
+        if (!root._isObject(repo) || repo.enabled !== true) return "muted"
+        if ((typeof repo.incompatible_reason === "string" && repo.incompatible_reason)
+                || repo.error) return "critical"
+        var n = root._listCount(repo.authorities)
+        if ((repo.trust_state || "") === "pending" || n === 0) return "caution"
+        var td = root._listCount(repo.taken_down_sources)
+        if (td > 0) return td >= n ? "critical" : "caution"
         return "ok"
     }
 
     function _setRepos(repos) {
+        // 只认对象数组：null/字符串不逐字成行，含 null 元素先滤掉。
+        var rows = []
+        if ((Array.isArray(repos) || Object.prototype.toString.call(repos) === "[object V4Sequence]")) {
+            for (var i = 0; i < repos.length; i++)
+                if (root._isObject(repos[i])) rows.push(repos[i])
+        }
         root._syncing = true
-        root._repos = repos || []
-        root._syncing = false
+        try {
+            root._repos = rows
+        } finally {
+            root._syncing = false
+        }
     }
 
     // ADR-439（R4 第三遍）：键盘操作当前行——Enter 打开管理；pending 行
     // 直达信任确认（即行内「去确认」按钮的键盘等价）；其余行打开管理。
     function _activateCurrentRow() {
+        if (!(Array.isArray(root._repos) || Object.prototype.toString.call(root._repos) === "[object V4Sequence]")) return
         var row = root._repos[repoList.currentIndex]
-        if (!row) return
+        if (!root._isObject(row)) return
         // ADR-442：manageRequested 是 4 参信号（H10 加 focusTakenDown），
         // 少传一参 QML 报 "Insufficient arguments"、信号根本不发——
         // 键盘 Enter 进管理自 H10 起就是断的，此处补齐第 4 参。
-        root.manageRequested(row.repo_id || "", row.url || "",
+        root.manageRequested(typeof row.repo_id === "string" ? row.repo_id : "",
+                             typeof row.url === "string" ? row.url : "",
                              (row.trust_state || "") === "pending", false)
     }
 
@@ -95,15 +117,17 @@ Dialog {
     // 不在 Tab 链里，键盘用户否则够不到它；调用与 Switch 同款
     // setRepoEnabled（_syncing 守卫在 Switch 侧，本函数只读当前态）。
     function _toggleCurrentRowEnabled() {
+        if (!(Array.isArray(root._repos) || Object.prototype.toString.call(root._repos) === "[object V4Sequence]")) return
         var row = root._repos[repoList.currentIndex]
-        if (!row || !appBridge) return
-        appBridge.setRepoEnabled(row.url || "", row.enabled !== true)
+        if (!root._isObject(row) || !appBridge) return
+        if (typeof row.url !== "string" || row.url === "") return
+        appBridge.setRepoEnabled(row.url, row.enabled !== true)
     }
 
     onOpened: {
         root._error = ""
         if (!appBridge) return
-        root._setRepos(appBridge.getRepos() || [])
+        root._setRepos(appBridge.getRepos())
         appBridge.refreshRepos()
     }
 
@@ -119,7 +143,8 @@ Dialog {
         // checked 回到实际值（_syncing 抑制回写触发）。
         function onReposLoadFailed(message) {
             if (!root.visible) return
-            root._error = message
+            root._error = typeof message === "string" ? message : ""
+
             root._setRepos(root._repos.slice())
         }
     }
@@ -210,8 +235,10 @@ Dialog {
                 // ReferenceError、整行点按自 ADR-439 起就是断的（ui_probe
                 // 实测：点行只报 212 行错、管理弹窗打不开）。
                 required property int index
-                readonly property string url: modelData.url || ""
-                readonly property string pinnedRef: modelData.pinned_ref || ""
+                readonly property string url:
+                    typeof modelData.url === "string" ? modelData.url : ""
+                readonly property string pinnedRef:
+                    typeof modelData.pinned_ref === "string" ? modelData.pinned_ref : ""
                 readonly property string statusText: root.statusText(modelData)
                 readonly property string statusLevel: root.statusLevel(modelData)
                 // HCI H2：pending 行是状态短句，单行截断；「去哪确认」
@@ -221,7 +248,7 @@ Dialog {
                 readonly property bool rowFocused:
                     ListView.isCurrentItem && repoList.activeFocus
                 readonly property int takenDownCount:
-                    modelData.taken_down_sources ? modelData.taken_down_sources.length : 0
+                    root._listCount(modelData.taken_down_sources)
                 width: repoList.width
                 height: 56
                 radius: Utils.radiusCard
@@ -246,7 +273,7 @@ Dialog {
                         repoList.forceActiveFocus()
                         // ADR-442：补齐 manageRequested 第 4 参（见
                         // _activateCurrentRow），否则行点按打不开管理弹窗。
-                        root.manageRequested(row.modelData.repo_id || "", row.url, false, false)
+                        root.manageRequested(typeof row.modelData.repo_id === "string" ? row.modelData.repo_id : "", row.url, false, false)
                     }
                 }
 
@@ -267,7 +294,7 @@ Dialog {
                             Text {
                                 Layout.fillWidth: true
                                 Layout.minimumWidth: 0
-                                text: row.modelData.name || row.url
+                                text: (typeof row.modelData.name === "string" && row.modelData.name) || row.url
                                 typography: Typography.BodyStrong
                                 color: row.modelData.enabled === true
                                        ? Theme.currentTheme.colors.textColor
@@ -336,7 +363,7 @@ Dialog {
                                 MouseArea {
                                     anchors.fill: parent
                                     cursorShape: Qt.PointingHandCursor
-                                    onClicked: root.manageRequested(row.modelData.repo_id || "", row.url, false, true)
+                                    onClicked: root.manageRequested(typeof row.modelData.repo_id === "string" ? row.modelData.repo_id : "", row.url, false, true)
                                 }
                             }
                         }
@@ -375,7 +402,7 @@ Dialog {
                         text: qsTr("去确认")
                         // ADR-442：补齐 manageRequested 第 4 参（见
                         // _activateCurrentRow），否则「去确认」点按无反应。
-                        onClicked: root.manageRequested(row.modelData.repo_id || "", row.url, true, false)
+                        onClicked: root.manageRequested(typeof row.modelData.repo_id === "string" ? row.modelData.repo_id : "", row.url, true, false)
                     }
 
                     Button {
@@ -384,7 +411,7 @@ Dialog {
                         flat: true
                         // ADR-442：补齐 manageRequested 第 4 参（见
                         // _activateCurrentRow），否则「管理」点按无反应。
-                        onClicked: root.manageRequested(row.modelData.repo_id || "", row.url, false, false)
+                        onClicked: root.manageRequested(typeof row.modelData.repo_id === "string" ? row.modelData.repo_id : "", row.url, false, false)
                     }
                 }
 

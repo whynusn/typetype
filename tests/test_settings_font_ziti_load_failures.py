@@ -73,7 +73,8 @@ def test_font_add_remove_failures_not_discarded():
         "onFontRemoved(success, message)",
     ):
         body = _handler_body(code, handler)
-        assert "if (success)" in body
+        # ADR-725：成功标志只认真 bool。
+        assert "if (success === true)" in body
         assert "root._setFontError(message" in body
     # 删除回包仍清进行中标志（ADR-451 行为不回退）
     assert "fontManagerDialog.notifyFontRemoved()" in code
@@ -82,7 +83,8 @@ def test_font_add_remove_failures_not_discarded():
 def test_font_error_fallback_for_empty_message():
     """文案为空时兜底，防错误行整行收起又退回与空态同貌。"""
     code = _code(APPEARANCE)
-    assert "message && message.length > 0" in code
+    # ADR-725：失败文案只认非空 string。
+    assert 'typeof message === "string" && message.length > 0' in code
     assert code.count("qsTr(") >= 3  # 三路兜底文案在位
 
 
@@ -94,8 +96,9 @@ def test_font_dialog_error_row_and_empty_state_gating():
     assert 'objectName: "fontDialogErrorText"' in dialog
     assert "visible: root.fontErrorMessage.length > 0" in dialog
     # 空态只认无失败的真空，旧判据不在位
+    # ADR-725：fontModel 为空同样算真空，仍须无失败文案才显空态。
     assert (
-        "visible: root.fontModel.count === 0\n"
+        "visible: (!root.fontModel || root.fontModel.count === 0)\n"
         "                && root.fontErrorMessage.length === 0" in dialog
     )
 

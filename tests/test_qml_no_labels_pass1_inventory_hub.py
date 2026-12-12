@@ -347,13 +347,16 @@ def test_wenlai_panel_login_and_config_card():
     assert "每次从晴发文随机获取一篇文章" not in code
     assert "description:" not in code
     # 登录状态行：已登录显用户名，未登录显「未登录」+ 锁图标；按钮随登录态切换。
-    assert '? qsTr("已登录：%1").arg(appBridge.wenlaiCurrentUser)' in code
+    assert (
+        '? qsTr("已登录：%1").arg(typeof appBridge.wenlaiCurrentUser === "string" ? appBridge.wenlaiCurrentUser : "")'
+        in code
+    )
     assert ': qsTr("未登录")' in code
     assert "未登录（部分书库受限）" not in code
     assert 'icon: "ic_fluent_lock_closed_20_regular"' in code
-    assert "visible: !(appBridge && appBridge.wenlaiLoggedIn)" in code
+    assert "visible: !(appBridge && appBridge.wenlaiLoggedIn === true)" in code
     assert (
-        'text: (appBridge && appBridge.wenlaiLoggedIn) ? qsTr("账号设置") : qsTr("去登录")'
+        'text: (appBridge && appBridge.wenlaiLoggedIn === true) ? qsTr("账号设置") : qsTr("去登录")'
         in code
     )
     # 配置摘要卡四行：长度 / 难度 / 分类 / 分段模式；未设置显默认值。
@@ -371,11 +374,11 @@ def test_ai_panel_unconfigured_guide_and_config_card():
     assert "description:" not in code
     # 未配置 API Key：只显引导（短句 + 「去配置」），主操作行整体隐藏；
     # 已配置：显模型 / 长度上限摘要卡。
-    assert "visible: !(appBridge && appBridge.hasAiApiKey)" in code
-    assert "actionVisible: !!(appBridge && appBridge.hasAiApiKey)" in code
+    assert "visible: !(appBridge && appBridge.hasAiApiKey === true)" in code
+    assert "actionVisible: !!(appBridge && appBridge.hasAiApiKey === true)" in code
     assert 'text: qsTr("尚未配置 API Key")' in code
     assert 'text: qsTr("去配置")' in code
-    assert "visible: !!(appBridge && appBridge.hasAiApiKey)" in code
+    assert "visible: !!(appBridge && appBridge.hasAiApiKey === true)" in code
     for label in ('qsTr("模型")', 'qsTr("长度上限")'):
         assert label in code, f"missing {label}"
     assert 'actionText: qsTr("生成一篇")' in code

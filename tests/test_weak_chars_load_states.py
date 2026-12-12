@@ -76,7 +76,9 @@ def test_reloader_announces_before_bridge_call():
     """reloadRequested 必须在桥接调用之前：无服务时同步回包清 loading。"""
     code = _code(RELOADER)
     assert "signal reloadRequested()" in code
-    assert code.index("reloadRequested();") < code.index("bridge.loadWeakChars")
+    # ADR-725 守卫先引用 typeof bridge.loadWeakChars（非调用），
+    # 故以带参调用形态定位真正的桥接调用。
+    assert code.index("reloadRequested();") < code.index("bridge.loadWeakChars(10,")
 
 
 def test_page_three_states_wiring():

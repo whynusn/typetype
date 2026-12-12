@@ -24,6 +24,9 @@ FluentPage {
     WeakCharsSortBar {
         sortBy: weakCharsPage.sortBy
         onSortChanged: function(newSort) {
+            // ADR-725：排序键白名单外不写状态、不重载。
+            if (newSort !== "error_rate" && newSort !== "error_count"
+                    && newSort !== "weighted") return;
             weakCharsPage.sortBy = newSort;
             weakCharsReloader.reload();
         }
@@ -78,13 +81,43 @@ FluentPage {
         target: appBridge
         enabled: weakCharsPage.active
         function onWeakestCharsLoaded(data) {
+            // ADR-725：整表校验后才 finish/clear/append；null/'abc'/
+            // 含 null 不先清旧表、不逐字拆、不半写入，失败走既有
+            // failLoad 兜底文案并保留旧列表。桥接 list 是
+            // V4Sequence 不是 JS Array，两者都认。
+            var _bad = !Array.isArray(data)
+                && Object.prototype.toString.call(data)
+                    !== "[object V4Sequence]";
+            for (var v = 0; !_bad && v < data.length; v++) {
+                var row = data[v];
+                _bad = typeof row !== "object" || row === null
+                    || Array.isArray(row)
+                    || Object.prototype.toString.call(row)
+                        === "[object V4Sequence]"
+                    || typeof row.ch !== "string" || row.ch.length === 0
+                    || (row.lastSeen !== undefined
+                        && typeof row.lastSeen !== "string");
+                var nums = ["errorCharCount", "charCount", "avgMs",
+                            "totalMs", "errorRate"];
+                for (var n = 0; !_bad && n < nums.length; n++)
+                    _bad = row[nums[n]] !== undefined
+                        && (typeof row[nums[n]] !== "number"
+                            || !isFinite(row[nums[n]]));
+            }
+            if (_bad) {
+                weakCharsLoadStatus.failLoad("");
+                return;
+            }
             weakCharsLoadStatus.finishLoad();
             weakCharsModel.clear()
             for (var i = 0; i < data.length; i++) {
                 weakCharsModel.append(data[i])
             }
         }
-        function onWeakestCharsLoadFailed(message) { weakCharsLoadStatus.failLoad(message) }
+        function onWeakestCharsLoadFailed(message) {
+            if (typeof message !== "string") message = ""
+            weakCharsLoadStatus.failLoad(message)
+        }
         function onWeakPracticeGenerated(data) { weakPracticeGenerator.receiveMaterial(data) }
         function onWeakPracticeFailed(message) { weakPracticeGenerator.receiveFailure(message) }
         function onTypingEnded() {

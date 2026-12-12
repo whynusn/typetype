@@ -19,13 +19,18 @@ QQC.Pane {
     property real previousTargetY: -1
 
     function setCursorAndScroll(cursorPos, forceScroll) {
-        textArea.setCursorAndScroll(cursorPos, forceScroll);
+        // ADR-725：cursorPos 只认有限整数，NaN 不驻留/不取首字。
+        if (typeof cursorPos !== "number" || !isFinite(cursorPos)
+                || Math.floor(cursorPos) !== cursorPos) return;
+        textArea.setCursorAndScroll(cursorPos, forceScroll === true);
     }
 
     // 监听 appBridge 的光标位置变化，同步 UpperPane
     Connections {
         target: appBridge
         function onCursorPosChanged(newPos) {
+            if (typeof newPos !== "number" || !isFinite(newPos)
+                    || Math.floor(newPos) !== newPos) return;
             textArea.setCursorAndScroll(newPos);
         }
     }
@@ -44,7 +49,9 @@ QQC.Pane {
         Qt.callLater(function() {
             var maxY = Math.max(0,
                 scrollView.contentItem.contentHeight - scrollView.contentItem.height);
-            scrollView.contentItem.contentY = Math.min(scrollView.contentItem.contentY, maxY);
+            // ADR-725：非有限滚动量不写回（NaN 不驻留）。
+            if (isFinite(maxY) && isFinite(scrollView.contentItem.contentY))
+                scrollView.contentItem.contentY = Math.min(scrollView.contentItem.contentY, maxY);
             textArea.update();
         });
     }
@@ -106,6 +113,11 @@ QQC.Pane {
             // 避免用户在 text_id 尚未设置时就开始打字
 
             function setCursorAndScroll(cursorPos, forceScroll) {
+                // ADR-725：NaN 两道界比较都为假，必须先验有限整数。
+                if (typeof cursorPos !== "number" || !isFinite(cursorPos)
+                        || Math.floor(cursorPos) !== cursorPos) {
+                    return;
+                }
                 if (cursorPos < 0 || cursorPos > textArea.length) {
                     return;
                 }
@@ -118,6 +130,10 @@ QQC.Pane {
             }
 
             function scrollToPosition(cursorPos, forceScroll) {
+                if (typeof cursorPos !== "number" || !isFinite(cursorPos)
+                        || Math.floor(cursorPos) !== cursorPos
+                        || cursorPos < 0 || cursorPos > textArea.length)
+                    return;
                 // 以当前行的顶部为基准定位，避免长文时光标行一直居中。
                 var rect = textArea.positionToRectangle(cursorPos);
                 if (!rect)

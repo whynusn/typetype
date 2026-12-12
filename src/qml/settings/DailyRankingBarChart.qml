@@ -28,7 +28,46 @@ Item {
     property string metricField: "errorRate"
     property string chartTitle: ""
 
-    property var displayEntries: rankingEntries || []
+    // ADR-725：直达面形状收口——只认有限 number / 严格数字串，
+    // bool/数组/对象/十六进制串不强转；非法点断段不补 0，
+    // 入口非数组收口为空、巨数组按图语义截断防 UI 冻结。
+    function _finiteNumber(value) {
+        if (typeof value === "number")
+            return Number.isFinite(value) ? value : NaN
+        if (typeof value === "string" && /^-?\d+(\.\d+)?([eE][+-]?\d+)?$/.test(value)) {
+            var parsed = Number(value)
+            return Number.isFinite(parsed) ? parsed : NaN
+        }
+        return NaN
+    }
+    function _isEntry(value) {
+        return value !== null && typeof value === "object" && !(Array.isArray(value) || Object.prototype.toString.call(value) === "[object V4Sequence]")
+    }
+    function _cleanSlots(value, limit) {
+        return (Array.isArray(value) || Object.prototype.toString.call(value) === "[object V4Sequence]") ? value.slice(0, limit) : []
+    }
+    function _boundedValue(value, minValue, maxValue) {
+        var v = _finiteNumber(value)
+        return (Number.isFinite(v) && v >= minValue && v <= maxValue) ? v : NaN
+    }
+    function _metricCap() {
+        if (metricField === "errorRate") return 100
+        if (metricField === "charCount") return 1000000000
+        return 1000000000000
+    }
+    // 入口共用清洗数组：标签/柱/轴同源，非法元素整体剔除不错位。
+    function _cleanRankingEntries(value) {
+        var kept = []
+        var entries = _cleanSlots(value, 500)
+        for (var i = 0; i < entries.length; i++) {
+            var e = entries[i]
+            if (_isEntry(e) && Number.isFinite(_boundedValue(e[metricField], 0, _metricCap())))
+                kept.push(e)
+        }
+        return kept
+    }
+
+    property var displayEntries: { var field = metricField; return _cleanRankingEntries(rankingEntries) }
     property bool hasData: displayEntries && displayEntries.length > 0
     property string metricUnit: metricField === "avgMs" ? qsTr("ms") : (metricField === "charCount" ? qsTr("次") : qsTr("%"))
     property color metricColor: metricField === "avgMs" ? Theme.currentTheme.colors.primaryColor : (metricField === "charCount" ? Theme.currentTheme.colors.systemSuccessColor : Theme.currentTheme.colors.systemCriticalColor)
@@ -41,19 +80,19 @@ Item {
         var entries = displayEntries || []
         for (var i = 0; i < entries.length; i++) {
             var e = entries[i]
-            if (!e) continue
-            var v = Number(e[metricField])
-            if (!isNaN(v) && v > m) m = v
+            if (!_isEntry(e)) continue
+            var v = _boundedValue(e[metricField], 0, _metricCap())
+            if (Number.isFinite(v) && v > m) m = v
         }
         return m
     }
-    property real axisMax: Math.max(axisFloor, Math.ceil(maxValue * 1.15))
+    property real axisMax: metricField === "errorRate" ? Math.min(100, Math.max(axisFloor, Math.ceil(maxValue * 1.15))) : Math.max(axisFloor, Math.ceil(maxValue * 1.15))
     property string axisLabelFormat: metricField === "charCount" ? "%d" : "%.1f"
     property var chartCategories: {
         var cats = []
         var entries = displayEntries || []
         for (var i = 0; i < entries.length; i++) {
-            if (entries[i]) cats.push(entries[i].ch ? String(entries[i].ch) : "")
+            if (_isEntry(entries[i])) cats.push(typeof entries[i].ch === "string" ? entries[i].ch : "")
         }
         return cats
     }
@@ -62,9 +101,9 @@ Item {
         var entries = displayEntries || []
         for (var i = 0; i < entries.length; i++) {
             var e = entries[i]
-            if (!e) continue
-            var v = Number(e[metricField])
-            vals.push(isNaN(v) ? 0 : v)
+            if (!_isEntry(e)) continue
+            var v = _boundedValue(e[metricField], 0, _metricCap())
+            if (Number.isFinite(v)) vals.push(v)
         }
         return vals
     }
@@ -167,7 +206,7 @@ Item {
                         horizontalAlignment: Text.AlignHCenter
                         verticalAlignment: Text.AlignVCenter
                         elide: Text.ElideRight
-                        text: modelData ? modelData.ch : ""
+                        text: _isEntry(modelData) && typeof modelData.ch === "string" ? modelData.ch : ""
                     }
                 }
             }

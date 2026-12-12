@@ -31,6 +31,64 @@ Item {
 
     // 由 TypingPage 的 onHistoryRecordUpdated 调用。
     function handleRecord(newRecord) {
+        // ADR-725：只认普通对象，字段清洗后才插入；毒行不驻留。
+        if (typeof newRecord !== "object" || newRecord === null
+                || Array.isArray(newRecord)
+                || Object.prototype.toString.call(newRecord)
+                    === "[object V4Sequence]") return;
+        for (var key in newRecord) {
+            if (key === "__proto__" || key === "constructor"
+                    || key === "prototype") {
+                delete newRecord[key];
+                continue;
+            }
+            var value = newRecord[key];
+            if (typeof value === "string") {
+                if (value.length > 10000)
+                    newRecord[key] = value.substring(0, 10000);
+            } else if (typeof value === "number") {
+                if (!isFinite(value)) newRecord[key] = 0;
+            } else if (Array.isArray(value)
+                    || Object.prototype.toString.call(value)
+                        === "[object V4Sequence]") {
+                var cleaned = [];
+                for (var i = 0; i < value.length && i < 10000; i++) {
+                    var entry = value[i];
+                    if (typeof entry === "string"
+                            || typeof entry === "boolean"
+                            || (typeof entry === "number" && isFinite(entry))) {
+                        cleaned.push(entry);
+                    } else if (typeof entry === "object" && entry !== null
+                            && !Array.isArray(entry)
+                            && Object.prototype.toString.call(entry)
+                                !== "[object V4Sequence]") {
+                        var row = {};
+                        for (var k in entry) {
+                            if (k === "__proto__" || k === "constructor"
+                                    || k === "prototype") continue;
+                            var v = entry[k];
+                            if (typeof v === "string")
+                                row[k] = v.substring(0, 1000);
+                            else if (typeof v === "number" && isFinite(v))
+                                row[k] = v;
+                            else if (typeof v === "boolean" || v === null)
+                                row[k] = v;
+                        }
+                        cleaned.push(row);
+                    }
+                }
+                newRecord[key] = cleaned;
+            } else if (typeof value !== "boolean" && value !== null) {
+                delete newRecord[key];
+            }
+        }
+        if (newRecord.segmentNo !== undefined
+                && typeof newRecord.segmentNo !== "string")
+            newRecord.segmentNo = "";
+        // ADR-725：行数上限钳 [1, 10000]，毒值不清空/死循环。
+        root.maxRows = (typeof root.maxRows === "number"
+                && isFinite(root.maxRows))
+            ? Math.max(1, Math.min(10000, Math.floor(root.maxRows))) : 200;
         if (newRecord.segmentNo === undefined) {
             newRecord.segmentNo = "";
         }

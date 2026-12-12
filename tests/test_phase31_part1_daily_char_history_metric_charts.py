@@ -135,9 +135,9 @@ class TestMetricChartComponent:
         assert "removeAllSeries()" in text
         assert "createSeries(ChartView.SeriesTypeLine" in text
         # 无记录天只触发 flush，不 append：门控必须在 append 之前。
-        assert "if (!item || !item.hasRecord)" in text
+        assert "if (!_isRecordedPoint(item))" in text
         refresh = text.split("function _refreshSeries()")[1]
-        assert refresh.index("if (!item || !item.hasRecord)") < refresh.index(
+        assert refresh.index("if (!_isRecordedPoint(item))") < refresh.index(
             "segment.push"
         )
         assert "pointsVisible = true" in text
@@ -162,7 +162,7 @@ class TestMetricChartComponent:
         # 刻度格式分量纲：击键数整数、平均耗时一位小数。
         assert 'metricField === "charCount" ? "%d" : "%.1f"' in text
         # 全占位时不画空轴：hasData 只看有记录天，不是 series 长度。
-        assert "if (series[i] && series[i].hasRecord)" in text
+        assert "if (_isRecordedPoint(series[i]))" in text
         assert "暂无有记录天，折线图无点可画（无记录天不画成 0）" in text
 
     def test_error_chart_untouched_semantics(self) -> None:

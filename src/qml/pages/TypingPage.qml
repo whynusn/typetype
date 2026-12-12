@@ -277,6 +277,8 @@ Item {
             }
         }
         onLoadTextRequested: function(key) {
+            // ADR-725：载文 key 只认非空 string，校验在写状态前。
+            if (typeof key !== "string" || key.length === 0) return;
             // ADR-451（R4 第三遍，I10）：记下本次标准载文入口，错误行
             // 「重试」走它（requestLoadText(key)）。
             typingPage._lastLoadSourceKey = key
@@ -293,10 +295,24 @@ Item {
     TypingHistoryHandler {
         id: typingHistoryHandler
         onInsertRecordRequested: function(record) {
+            // ADR-725：只认普通对象，毒行不插入。
+            if (typeof record !== "object" || record === null
+                    || Array.isArray(record)
+                    || Object.prototype.toString.call(record)
+                        === "[object V4Sequence]") return;
             historyArea.tableModel.insertRow(0, record);
         }
         onTrimRecordsRequested: function(maxRows) {
+            // ADR-725：maxRows 有限整数钳 [1, 10000]（-1 不死循环、
+            // 0 不清空）；空表退出；removeRow 不缩表时迭代上限兜底。
+            maxRows = (typeof maxRows === "number" && isFinite(maxRows))
+                ? Math.max(1, Math.min(10000, Math.floor(maxRows))) : 200;
+            if (!historyArea.tableModel.rows
+                    || historyArea.tableModel.rows.length === 0) return;
+            var _trimGuard = 0;
+            var _trimLimit = historyArea.tableModel.rows.length;
             while (historyArea.tableModel.rows.length > maxRows) {
+                if (++_trimGuard > _trimLimit) break;
                 historyArea.tableModel.removeRow(historyArea.tableModel.rows.length - 1);
             }
         }

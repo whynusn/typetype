@@ -295,9 +295,18 @@ class TestPhase41QmlSurface:
         qml = SECTION.read_text(encoding="utf-8")
         loaded = _handler_body(qml, "onCharStatsDailyRankingLoaded")
         assert "dailyRankingLoaded = true" in loaded
-        assert "dailyRankingWeakestEntries = data.weakest_by_error_rate" in loaded
-        assert "dailyRankingSlowestEntries = data.slowest_by_avg_ms" in loaded
-        assert "dailyRankingMostEntries = data.most_practiced" in loaded
+        assert (
+            "dailyRankingWeakestEntries = _cleanEntries(data.weakest_by_error_rate, 500)"
+            in loaded
+        )
+        assert (
+            "dailyRankingSlowestEntries = _cleanEntries(data.slowest_by_avg_ms, 500)"
+            in loaded
+        )
+        assert (
+            "dailyRankingMostEntries = _cleanEntries(data.most_practiced, 500)"
+            in loaded
+        )
 
     def test_failed_clears_entries(self):
         qml = SECTION.read_text(encoding="utf-8")

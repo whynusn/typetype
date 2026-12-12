@@ -174,4 +174,5 @@ def test_qml_options_error_row_and_login_empty_fallback():
     assert 'wenlaiCategoriesErrorText = ""' in qml
     # 登录失败空文案兜底（旧直赋形态不再出现）
     assert "wenlaiLoginErrorText.text = message\n" not in qml
-    assert "message ? message :" in qml
+    # ADR-725：失败文案只认非空 string，空/异形用兜底文案。
+    assert 'typeof message === "string" && message.length > 0 ? message :' in qml

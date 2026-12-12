@@ -375,7 +375,8 @@ def test_subscription_row_click_index_declared():
     ]
     assert "repoList.currentIndex = index" in row_mouse
     assert "repoList.forceActiveFocus()" in row_mouse
+    # ADR-725：repo_id 只认 string，异形回落空串。
     assert (
-        'root.manageRequested(row.modelData.repo_id || "", row.url, false, false)'
+        'root.manageRequested(typeof row.modelData.repo_id === "string" ? row.modelData.repo_id : "", row.url, false, false)'
         in row_mouse
     )

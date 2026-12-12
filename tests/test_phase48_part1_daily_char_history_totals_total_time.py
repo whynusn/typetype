@@ -63,10 +63,10 @@ class TestTotalsLineCarriesTotalTime:
         # 汇总行：平均之后、行末追加总耗时，缺失以 0 兜底。
         assert "平均耗时 %12ms，总耗时 %13ms" in body
         assert body.index("平均耗时 %12ms") < body.index("总耗时 %13ms")
-        assert ".arg(totals.total_ms || 0)" in body
+        assert ".arg(_msDisplay(totals.total_ms))" in body
         # 参数顺序：avg_ms 之后紧跟 total_ms，不插队改旧顺序。
         assert re.search(
-            r"\.arg\(totals\.avg_ms \|\| 0\)\s*\.arg\(totals\.total_ms \|\| 0\)",
+            r"\.arg\(_msDisplay\(totals\.avg_ms\)\)\s*\.arg\(_msDisplay\(totals\.total_ms\)\)",
             body,
         )
         # 汇总行函数体内总耗时恰出现一次，只进汇总行。

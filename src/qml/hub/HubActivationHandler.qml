@@ -82,18 +82,37 @@ Item {
 
     // ---- 成功通知（原 _notifySuccess）----
     function notifySuccess(message, duration) {
+        if (typeof message !== "string") return
+        var d = typeof duration === "number" && Number.isFinite(duration)
+            ? Math.max(0, Math.min(60000, duration)) : 4000
         if (Window.window && Window.window.appNotificationManager)
             Window.window.appNotificationManager.show(
-                Severity.Success, "", message, duration)
+                Severity.Success, "", message.slice(0, 2000), d)
     }
 
     // ---- 带动作的通知（HCI H2，ADR-426）----
     // actions：[{id, label}]；onAction(id)：调用方回调（点动作后触发，
     // 通知随动作点击关闭）。severity 由调用方定（信任引导用 Warning）。
     function notifyWithActions(severity, message, duration, actions, onAction) {
+        if (typeof message !== "string") return
+        var cleanActions = []
+        if ((Array.isArray(actions) || Object.prototype.toString.call(actions) === "[object V4Sequence]")) {
+            for (var i = 0; i < actions.length && cleanActions.length < 10; i++) {
+                var a = actions[i]
+                if (a && typeof a === "object"
+                        && typeof a.id === "string" && a.id
+                        && typeof a.label === "string")
+                    cleanActions.push({id: a.id.slice(0, 200),
+                                       label: a.label.slice(0, 500)})
+            }
+        }
+        var d = typeof duration === "number" && Number.isFinite(duration)
+            ? Math.max(0, Math.min(60000, duration)) : 4000
+        actions = cleanActions
+        if (typeof onAction !== "function") onAction = null
         if (Window.window && Window.window.appNotificationManager)
             Window.window.appNotificationManager.show(
-                severity, "", message, duration, {
+                severity, "", message.slice(0, 2000), d, {
                     actions: actions || [],
                     onAction: onAction
                 })
@@ -123,7 +142,8 @@ Item {
             root.notifySuccess(plainMessage, plainDuration)
             return
         }
-        var displayName = pending.name || name || url
+        var displayName = pending.name
+            || (typeof name === "string" && name) || url
         root.notifyWithActions(
             Severity.Warning,
             qsTr("已订阅%1。").arg(displayName),
@@ -141,12 +161,21 @@ Item {
     // 新订阅 trust_state 查表（HCI H2）：getRepos() 摘要按 URL 匹配；
     // pending 才返回 {repoId, name}，其余返回 null。
     function _pendingTrustRepo(url) {
-        if (!root.bridge || !url) return null
-        var repos = root.bridge.getRepos() || []
-        for (var i = 0; i < repos.length; i++) {
+        if (!root.bridge || typeof url !== "string" || !url
+                || typeof root.bridge.getRepos !== "function") return null
+        var repos = null
+        try { repos = root.bridge.getRepos() } catch (e) { return null }
+        if (!(Array.isArray(repos) || Object.prototype.toString.call(repos) === "[object V4Sequence]")) return null
+        var n = Math.min(repos.length, 10000)
+        for (var i = 0; i < n; i++) {
+            var r = repos[i]
+            if (!r || typeof r !== "object") continue
             if ((repos[i].url || "") === url
                     && (repos[i].trust_state || "") === "pending")
-                return {repoId: repos[i].repo_id || "", name: repos[i].name || ""}
+                return {
+                    repoId: typeof r.repo_id === "string" ? r.repo_id : "",
+                    name: typeof r.name === "string" ? r.name : ""
+                }
         }
         return null
     }

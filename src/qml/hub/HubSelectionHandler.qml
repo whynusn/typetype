@@ -119,7 +119,11 @@ Item {
         var propName = SrcBehav.itemsListPropertyName(root.currentSource)
         if (!propName) return { propName: null, items: [], statusMessage: "" }
         var result = SrcBehav.syncItems(root.currentSource, rawData)
-        return { propName: propName, items: result.items, statusMessage: result.statusMessage }
+        if (!result || !(Array.isArray(result.items) || Object.prototype.toString.call(result.items) === "[object V4Sequence]"))
+            return { propName: propName, items: [], statusMessage: "" }
+        return { propName: propName, items: result.items,
+                 statusMessage: typeof result.statusMessage === "string"
+                     ? result.statusMessage : "" }
     }
 
     // ---- 选择（原 selectListItem，返回值化，见文件头）----
@@ -128,11 +132,28 @@ Item {
         var items = []
         if (propName === "localItems") items = root.localItems
         else if (propName === "trainerItems") items = root.trainerItems
+        // ADR-725：下标只认有限整数（NaN 比较全假曾直达
+        // items[NaN].raw 裸崩、1.5/"1" 异形强转），列表只认数组，
+        // 元素/raw 只认对象——校验在写去重守卫之前。
+        if (!(Array.isArray(items) || Object.prototype.toString.call(items) === "[object V4Sequence]")) items = []
+        if (typeof originalIndex !== "number"
+                || !Number.isFinite(originalIndex)
+                || Math.trunc(originalIndex) !== originalIndex) {
+            root._lastSelectedRaw = null
+            return { applied: false, clearSelected: true }
+        }
         if (originalIndex < 0 || originalIndex >= items.length) {
             root._lastSelectedRaw = null
             return { applied: false, clearSelected: true }
         }
-        var raw = items[originalIndex].raw
+        var entry = items[originalIndex]
+        if (!entry || typeof entry !== "object" || (Array.isArray(entry) || Object.prototype.toString.call(entry) === "[object V4Sequence]")
+                || !entry.raw || typeof entry.raw !== "object"
+                || (Array.isArray(entry.raw) || Object.prototype.toString.call(entry.raw) === "[object V4Sequence]")) {
+            root._lastSelectedRaw = null
+            return { applied: false, clearSelected: true }
+        }
+        var raw = entry.raw
         // 去重：点击同一项不做重复操作。
         if (raw === root._lastSelectedRaw && source === root.currentSource)
             return { applied: false, dedup: true }
@@ -146,7 +167,8 @@ Item {
 
         // needsContentPrefetch == true 的来源点选即异步拉取内容预览
         // （原体三条件：能力位、选中项、桥接均具备，否则走 checkProgress）。
-        if (SrcBehav.capabilities[source].needsContentPrefetch && raw && root.bridge) {
+        if (SrcBehav.capabilityFor(source)
+                && SrcBehav.capabilities[source].needsContentPrefetch && raw && root.bridge) {
             var pid = SrcBehav.previewId(source, raw)
             return {
                 applied: true, selected: raw, statusMessage: statusMessage,
@@ -162,6 +184,7 @@ Item {
     // ---- 选择应用（信号化入口，见上方信号说明）----
     function applySelection(source, originalIndex) {
         var result = selectListItem(source, originalIndex)
+        if (!result || typeof result !== "object") return
         if (result.clearSelected) { root.selectionCleared(); return }
         if (!result.applied) return
         root.selectionApplied(source, result.selected, result.statusMessage,
@@ -198,38 +221,77 @@ Item {
     // ---- 进度检查（原 checkProgress，返回值化）----
     function checkProgress() {
         if (!root.bridge || !root.selectedItem) return false
+        if (typeof root.selectedItem !== "object") return false
+        if (typeof root.bridge.hasSliceProgress !== "function"
+                || typeof root.bridge.getProgressKey !== "function")
+            return false
         var id = progressIdentifier()
-        if (id && id.length > 0) {
-            return root.bridge.hasSliceProgress(
-                root.bridge.getProgressKey(progressKey(), id), cardTitle())
+        if (typeof id === "string" && id.length > 0) {
+            try {
+                return root.bridge.hasSliceProgress(
+                    root.bridge.getProgressKey(progressKey(), id),
+                    cardTitle()) === true
+            } catch (e) {
+                return false
+            }
         }
         return false
     }
 
+    // ADR-725：恢复信息只认 JSON 对象整串——畸形/异形回包不派发
+    // 恢复（JSON.parse 裸崩曾中断继续流程），按无恢复信息启动。
+    function _parseProgressInfo(infoJson) {
+        if (typeof infoJson !== "string" || !infoJson
+                || infoJson.length > 1000000) return null
+        try {
+            var parsed = JSON.parse(infoJson)
+            return parsed && typeof parsed === "object"
+                && !(Array.isArray(parsed) || Object.prototype.toString.call(parsed) === "[object V4Sequence]") ? parsed : null
+        } catch (e) {
+            return null
+        }
+    }
+
     // ---- 继续上次进度（原 continueLastProgress，动作改为信号）----
     function continueLastProgress() {
+        if (!root.bridge
+                || typeof root.bridge.getSliceProgressInfo !== "function"
+                || typeof root.bridge.getProgressKey !== "function")
+            return
         if (root.currentSource === "custom") {
             var text = root.customText
             if (!text) return
-            var customInfoJson = root.bridge.getSliceProgressInfo(
-                root.bridge.getProgressKey("custom_text", text),
-                root.customSourceLabel || "")
-            if (!customInfoJson) { root.continueLaunchRequested(); return }
+            var customInfo = null
+            try {
+                customInfo = root._parseProgressInfo(
+                    root.bridge.getSliceProgressInfo(
+                        root.bridge.getProgressKey("custom_text", text),
+                        root.customSourceLabel || ""))
+            } catch (e) { customInfo = null }
+            if (!customInfo) { root.continueLaunchRequested(); return }
             root.continueRestoreRequested(
                 root.currentSource, text, root.customSourceLabel || "",
-                JSON.parse(customInfoJson))
+                customInfo)
             return
         }
-        if (!root.selectedItem) {
+        if (!root.selectedItem || typeof root.selectedItem !== "object") {
             root.continueError(qsTr("请先选择一个项目"))
             return
         }
         var id = progressIdentifier()
+        if (typeof id !== "string" || !id) {
+            root.continueError(qsTr("请先选择一个项目"))
+            return
+        }
         var title = cardTitle()
-        var infoJson = root.bridge.getSliceProgressInfo(
-            root.bridge.getProgressKey(progressKey(), id), title)
-        if (!infoJson) { root.continueLaunchRequested(); return }
+        var info = null
+        try {
+            info = root._parseProgressInfo(
+                root.bridge.getSliceProgressInfo(
+                    root.bridge.getProgressKey(progressKey(), id), title))
+        } catch (e) { info = null }
+        if (!info) { root.continueLaunchRequested(); return }
         root.continueRestoreRequested(
-            root.currentSource, id, title, JSON.parse(infoJson))
+            root.currentSource, id, title, info)
     }
 }

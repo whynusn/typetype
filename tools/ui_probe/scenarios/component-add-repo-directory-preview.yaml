@@ -69,10 +69,8 @@ steps:
     expect:
       prop_equals:
         _directoryRepos: []
+        # ADR-725：_preview 只驻留清洗后的三字段，不原样存回包
         _preview:
-          url: "https://example.test/single/ott-repo.json"
-          error: ""
           type: "repository"
           name: "单个仓库"
           description: ""
-          repositories: []

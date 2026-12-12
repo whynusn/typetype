@@ -170,7 +170,7 @@ class TestRankingBarChartQmlContract:
         assert "Math.ceil(maxValue * 1.15)" in qml
         assert 'metricField === "charCount" ? "%d" : "%.1f"' in qml
         # 冒烟加载时 rankingEntries 未就绪兜底为空列表。
-        assert "rankingEntries || []" in qml
+        assert "_cleanRankingEntries(rankingEntries)" in qml
         qmldir = QMLDIR.read_text(encoding="utf-8")
         assert "DailyRankingBarChart 254.0 DailyRankingBarChart.qml" in qmldir
 
@@ -212,9 +212,18 @@ class TestRankingBarChartQmlContract:
         display = display[: display.index("dailyRankingStatusText")]
         assert display.count("DailyRankingBarChart {") == 3
         loaded = _handler_body(qml, "onCharStatsDailyRankingLoaded")
-        assert "dailyRankingWeakestEntries = data.weakest_by_error_rate" in loaded
-        assert "dailyRankingSlowestEntries = data.slowest_by_avg_ms" in loaded
-        assert "dailyRankingMostEntries = data.most_practiced" in loaded
+        assert (
+            "dailyRankingWeakestEntries = _cleanEntries(data.weakest_by_error_rate, 500)"
+            in loaded
+        )
+        assert (
+            "dailyRankingSlowestEntries = _cleanEntries(data.slowest_by_avg_ms, 500)"
+            in loaded
+        )
+        assert (
+            "dailyRankingMostEntries = _cleanEntries(data.most_practiced, 500)"
+            in loaded
+        )
         failed = _handler_body(qml, "onCharStatsDailyRankingFailed")
         assert "dailyRankingLoaded = false" in failed
         assert "dailyRankingWeakestEntries = []" in failed
