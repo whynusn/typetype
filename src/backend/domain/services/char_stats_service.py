@@ -5,11 +5,21 @@ import threading
 from datetime import datetime
 
 from ...models.entity.char_daily_stat import DailyCharStat
-from ...models.entity.char_stat import CharStat
+from ...models.entity.char_stat import (
+    CharStat,
+    is_valid_stat_char,
+    sanitize_stat_ms,
+)
 from ...ports.async_executor import AsyncExecutor
 from ...ports.char_daily_stats_repository import CharDailyStatsRepository
 from ...ports.char_stats_repository import CharStatsRepository
 from ...utils.logger import log_debug, log_debug_enabled, log_warning
+from ...utils.safe_numbers import (
+    MAX_QT_INT,
+    clamp_integral,
+    clean_bounded_text,
+    is_finite_number,
+)
 from ...utils.text_normalize import fold_space_char, normalize_text
 from .char_daily_report import (
     build_daily_char_history,
@@ -35,6 +45,69 @@ from .char_daily_transfer import (
 )
 from .char_stats_report import build_char_stats_report
 from .char_stats_sync import merge_stats, snapshot_from_dict, snapshot_to_dict
+
+
+# ADR-720：domain 直达面与 adapter/usecase 同口径——char 先
+# normalize+折叠再验单字（NUL 拒绝，孤立代理经 normalize 成
+# U+FFFD 的既有口径保留），bool 只认真 bool，参数校验在派发
+# 仓储/flush 落盘之前，仓储回包形状校验后才进缓存/聚合，
+# bool 回包只认 is True。
+_SORT_MODES = frozenset({"error_rate", "error_count", "weighted"})
+_MAX_WARM_CHARS = 100_000
+
+
+def _clean_stat_char(value: object) -> str:
+    if not isinstance(value, str):
+        return ""
+    char = fold_space_char(normalize_text(value))
+    if char == "\x00" or not is_valid_stat_char(char):
+        return ""
+    return char
+
+
+def _clean_weights(weights: object) -> dict | None:
+    if not isinstance(weights, dict) or len(weights) > 64:
+        return None
+    cleaned: dict[str, float] = {}
+    for key, weight in weights.items():
+        if not isinstance(key, str) or not key or len(key) > 64:
+            continue
+        if isinstance(weight, bool) or not is_finite_number(weight):
+            continue
+        cleaned[key] = float(weight)  # type: ignore[arg-type]
+    return cleaned or None
+
+
+def _check_positive_int(name: str, value: object) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise ValueError(f"{name} must be a positive integer")
+    return min(value, MAX_QT_INT)
+
+
+def _valid_char_rows(rows: object) -> list[CharStat]:
+    if not isinstance(rows, (list, tuple)):
+        return []
+    return [
+        row
+        for row in rows
+        if isinstance(row, CharStat) and _clean_stat_char(row.char) == row.char
+    ]
+
+
+def _valid_daily_rows(rows: object) -> list[DailyCharStat]:
+    if not isinstance(rows, (list, tuple)):
+        return []
+    valid: list[DailyCharStat] = []
+    for row in rows:
+        if not isinstance(row, DailyCharStat):
+            continue
+        try:
+            check_day(row.day)
+        except Exception:
+            continue
+        if _clean_stat_char(row.char) == row.char:
+            valid.append(row)
+    return valid
 
 
 def _with_state_lock(method):
@@ -94,13 +167,21 @@ class CharStatsService:
         async_executor: AsyncExecutor | None = None,
         daily_repository: CharDailyStatsRepository | None = None,
     ):
+        if repository is None or not callable(getattr(repository, "init_db", None)):
+            raise ValueError("invalid char stats repository")
         self._repo = repository
         self._async_executor = async_executor
         # Phase 9-part1：日粒度仓。未显式传入时，累计仓本身若已
         # 实现日协议（Sqlite / Noop 均已实现）即复用它，生产装配
         # （container.py）无需改动；既不显式传入、累计仓又无日
         # 方法的旧测试替身则日记录静默关闭，累计路径不受影响。
-        if daily_repository is not None:
+        if daily_repository is not None and not callable(
+            getattr(daily_repository, "get_daily_range", None)
+        ):
+            self._daily_repo = None
+        elif daily_repository is not None and callable(
+            getattr(daily_repository, "get_daily_range", None)
+        ):
             self._daily_repo = daily_repository
         elif isinstance(repository, CharDailyStatsRepository):
             self._daily_repo = repository
@@ -136,14 +217,22 @@ class CharStatsService:
 
     @_with_state_lock
     def accumulate(self, char: str, keystroke_ms: float, is_error: bool) -> None:
-        # ADR-657：统计键统一 NFC，同一视觉字不因码点表示分叉成两行
-        char = normalize_text(char)
-        # ADR-694：空格类统计键折叠 U+0020，与计分等价类同口径
-        char = fold_space_char(char)
+        # ADR-657/694/720：NFC + 空格折叠后验单字，毒化整动作
+        # 拒绝且不派发仓储；is_error 只认真 True。
+        clean_char = _clean_stat_char(char)
+        if not clean_char:
+            raise ValueError("char must be exactly one character")
+        char = clean_char
+        is_error = is_error is True
+        keystroke_ms = sanitize_stat_ms(keystroke_ms)
         # 全局缓存（持久化，弱字分析）
         if char not in self._cache:
             existing = self._repo.get(char)
-            self._cache[char] = existing if existing else CharStat(char)
+            self._cache[char] = (
+                existing
+                if isinstance(existing, CharStat) and existing.char == char
+                else CharStat(char)
+            )
         self._cache[char].accumulate(keystroke_ms, is_error)
         self._dirty.add(char)
 
@@ -174,12 +263,23 @@ class CharStatsService:
 
     @_with_state_lock
     def warm_chars(self, chars: list[str]) -> None:
-        if not chars:
+        if not isinstance(chars, (list, tuple)) or not chars:
             return
-        existing = self._repo.get_batch(chars)
-        for stat in existing:
-            self._cache[stat.char] = stat
-        for char in chars:
+        clean_chars = list(
+            dict.fromkeys(
+                clean
+                for clean in (_clean_stat_char(c) for c in chars[:_MAX_WARM_CHARS])
+                if clean
+            )
+        )
+        if not clean_chars:
+            return
+        existing = self._repo.get_batch(clean_chars)
+        wanted = set(clean_chars)
+        for stat in _valid_char_rows(existing):
+            if stat.char in wanted:
+                self._cache[stat.char] = stat
+        for char in clean_chars:
             if char not in self._cache:
                 self._cache[char] = CharStat(char)
 
@@ -304,11 +404,19 @@ class CharStatsService:
         sort_mode: str = "error_rate",
         weights: dict | None = None,
     ) -> list[CharStat]:
-        return self._repo.get_chars_by_sort(sort_mode, weights, n)
+        rows = self._repo.get_chars_by_sort(
+            sort_mode
+            if isinstance(sort_mode, str) and sort_mode in _SORT_MODES
+            else "error_rate",
+            _clean_weights(weights),
+            clamp_integral(n, 0, 100_000, 10),
+        )
+        return _valid_char_rows(rows)
 
     @_with_state_lock
     def get_all(self) -> dict[str, CharStat]:
-        return dict(self._cache)
+        # 拷贝防别名改写毒化缓存行后 flush 原样落盘（ADR-720）。
+        return {char: dataclasses.replace(stat) for char, stat in self._cache.items()}
 
     def export_snapshot(self) -> dict:
         """导出全部字符统计快照（Phase 6-part1，见 ADR-131）。
@@ -317,7 +425,7 @@ class CharStatsService:
         warm 的字；导出必须以仓库全集为准，否则跨设备会丢字。
         """
         self.flush()
-        return snapshot_to_dict(self._repo.get_all())
+        return snapshot_to_dict(_valid_char_rows(self._repo.get_all()))
 
     def build_report(self, top_n: int = 10, min_count: int = 5) -> dict:
         """构建本地学习分析报告（Phase 8-part1，见 ADR-139）。
@@ -326,9 +434,13 @@ class CharStatsService:
         get_all() 只含本会话缓存，会漏掉库里从未 warm 的字），
         报告本身不写库、不改快照、不改合并语义。
         """
+        top_n = _check_positive_int("top_n", top_n)
+        min_count = _check_positive_int("min_count", min_count)
         self.flush()
         return build_char_stats_report(
-            self._repo.get_all(), top_n=top_n, min_count=min_count
+            _valid_char_rows(self._repo.get_all()),
+            top_n=top_n,
+            min_count=min_count,
         )
 
     def daily_totals(self, start_day: str, end_day: str) -> list[dict]:
@@ -343,7 +455,11 @@ class CharStatsService:
         self.flush()
         if self._daily_repo is None:
             return []
-        return build_daily_totals(self._daily_repo.get_daily_range(start_day, end_day))
+        return build_daily_totals(
+            _valid_daily_rows(
+                _valid_daily_rows(self._daily_repo.get_daily_range(start_day, end_day))
+            )
+        )
 
     def daily_range_summary(self, start_day: str, end_day: str) -> dict:
         """取 [start_day, end_day] 的区间汇总（Phase 25-part1，见 ADR-193）。
@@ -357,7 +473,7 @@ class CharStatsService:
         start_day, end_day = check_day_range(start_day, end_day)
         self.flush()
         rows = (
-            self._daily_repo.get_daily_range(start_day, end_day)
+            _valid_daily_rows(self._daily_repo.get_daily_range(start_day, end_day))
             if self._daily_repo is not None
             else []
         )
@@ -380,9 +496,11 @@ class CharStatsService:
         本轮不做。
         """
         start_day, end_day = check_day_range(start_day, end_day)
+        top_n = _check_positive_int("top_n", top_n)
+        min_count = _check_positive_int("min_count", min_count)
         self.flush()
         rows = (
-            self._daily_repo.get_daily_range(start_day, end_day)
+            _valid_daily_rows(self._daily_repo.get_daily_range(start_day, end_day))
             if self._daily_repo is not None
             else []
         )
@@ -412,6 +530,8 @@ class CharStatsService:
         compare_start_day, compare_end_day = check_day_range(
             compare_start_day, compare_end_day
         )
+        top_n = _check_positive_int("top_n", top_n)
+        min_count = _check_positive_int("min_count", min_count)
         self.flush()
         if self._daily_repo is None:
             rows: list = []
@@ -441,9 +561,15 @@ class CharStatsService:
         属 part2 候选，本轮不做。
         """
         start_day, end_day = check_day_range(start_day, end_day)
+        if not _clean_stat_char(char) or _clean_stat_char(char) != char:
+            raise ValueError("char must be exactly one character")
+        from datetime import date as _date
+
+        if (_date.fromisoformat(end_day) - _date.fromisoformat(start_day)).days > 3660:
+            raise ValueError("daily history range too large")
         self.flush()
         rows = (
-            self._daily_repo.get_daily_range(start_day, end_day)
+            _valid_daily_rows(self._daily_repo.get_daily_range(start_day, end_day))
             if self._daily_repo is not None
             else []
         )
@@ -459,9 +585,11 @@ class CharStatsService:
         ValueError。只读聚合，不写库、不改快照、不改合并语义。
         """
         day = check_day(day)
+        top_n = _check_positive_int("top_n", top_n)
+        min_count = _check_positive_int("min_count", min_count)
         self.flush()
         rows = (
-            self._daily_repo.get_daily_range(day, day)
+            _valid_daily_rows(self._daily_repo.get_daily_range(day, day))
             if self._daily_repo is not None
             else []
         )
@@ -479,7 +607,7 @@ class CharStatsService:
         start_day, end_day = check_day_range(start_day, end_day)
         self.flush()
         rows = (
-            self._daily_repo.get_daily_range(start_day, end_day)
+            _valid_daily_rows(self._daily_repo.get_daily_range(start_day, end_day))
             if self._daily_repo is not None
             else []
         )
@@ -499,18 +627,24 @@ class CharStatsService:
         if not callable(lister):
             return {"ledger_supported": False, "entries": []}
         rows = lister()
-        entries = [
-            ledger_entry_to_dict(
-                DailyExportLedgerEntry(
-                    fingerprint=str(row["fingerprint"]),
-                    start_day=str(row["start_day"]),
-                    end_day=str(row["end_day"]),
-                    row_count=int(row["row_count"]),
-                    exported_at=str(row["exported_at"]),
+        if not isinstance(rows, (list, tuple)):
+            return {"ledger_supported": False, "entries": []}
+        entries = []
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            try:
+                entry = DailyExportLedgerEntry(
+                    fingerprint=clean_bounded_text(row.get("fingerprint"), 128),
+                    start_day=check_day(row.get("start_day")),
+                    end_day=check_day(row.get("end_day")),
+                    row_count=clamp_integral(row.get("row_count"), 0, MAX_QT_INT, 0),
+                    exported_at=clean_bounded_text(row.get("exported_at"), 64),
                 )
-            )
-            for row in rows
-        ]
+            except Exception:
+                continue
+            if entry.fingerprint:
+                entries.append(ledger_entry_to_dict(entry))
         return {"ledger_supported": True, "entries": entries}
 
     def list_daily_import_receipts(self) -> dict:
@@ -527,17 +661,24 @@ class CharStatsService:
         if not callable(lister):
             return {"receipt_supported": False, "entries": []}
         rows = lister()
-        entries = [
-            {
-                "fingerprint": str(row["fingerprint"]),
-                "imported_at": str(row["imported_at"]),
-                "row_count": int(row["row_count"]),
-                # Phase 23-part1：回执区间（旧行 / 旧测试替身无此键时为空串）。
-                "start_day": str(row.get("start_day", "")),
-                "end_day": str(row.get("end_day", "")),
-            }
-            for row in rows
-        ]
+        if not isinstance(rows, (list, tuple)):
+            return {"receipt_supported": False, "entries": []}
+        entries = []
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            fingerprint = clean_bounded_text(row.get("fingerprint"), 128)
+            if not fingerprint:
+                continue
+            entries.append(
+                {
+                    "fingerprint": fingerprint,
+                    "imported_at": clean_bounded_text(row.get("imported_at"), 64),
+                    "row_count": clamp_integral(row.get("row_count"), 0, MAX_QT_INT, 0),
+                    "start_day": clean_bounded_text(row.get("start_day"), 64),
+                    "end_day": clean_bounded_text(row.get("end_day"), 64),
+                }
+            )
         return {"receipt_supported": True, "entries": entries}
 
     def export_daily_detail_guarded(
@@ -558,7 +699,7 @@ class CharStatsService:
         start_day, end_day = check_day_range(start_day, end_day)
         self.flush()
         rows = (
-            self._daily_repo.get_daily_range(start_day, end_day)
+            _valid_daily_rows(self._daily_repo.get_daily_range(start_day, end_day))
             if self._daily_repo is not None
             else []
         )
@@ -598,7 +739,7 @@ class CharStatsService:
             ledger_entry_to_dict(entry)
             for entry in find_overlapping_ranges(entries, start_day, end_day)
         ]
-        if overlapping and not allow_overlap:
+        if overlapping and allow_overlap is not True:
             return {
                 "exported": False,
                 "payload": None,
@@ -610,20 +751,18 @@ class CharStatsService:
         recorder = getattr(self._daily_repo, "record_daily_export", None)
         recorded = False
         if callable(recorder):
-            recorded = bool(
-                recorder(
-                    daily_detail_fingerprint(rows),
-                    start_day,
-                    end_day,
-                    len(rows),
-                    payload["exported_at"],
-                )
+            recorded = recorder(
+                daily_detail_fingerprint(rows),
+                start_day,
+                end_day,
+                len(rows),
+                payload["exported_at"],
             )
         return {
             "exported": True,
             "payload": payload,
             "fingerprint": daily_detail_fingerprint(rows),
-            "recorded": recorded,
+            "recorded": recorded is True,
             "ledger_supported": True,
             "overlapping": overlapping,
         }
@@ -641,7 +780,7 @@ class CharStatsService:
         start_day, end_day = check_day_range(start_day, end_day)
         self.flush()
         rows = (
-            self._daily_repo.get_daily_range(start_day, end_day)
+            _valid_daily_rows(self._daily_repo.get_daily_range(start_day, end_day))
             if self._daily_repo is not None
             else []
         )
@@ -663,17 +802,15 @@ class CharStatsService:
                 "fingerprint": daily_detail_fingerprint(rows),
             }
         payload = daily_detail_to_dict(rows, start_day, end_day)
-        recorded = bool(
-            recorder(
-                daily_detail_fingerprint(rows),
-                start_day,
-                end_day,
-                len(rows),
-                payload["exported_at"],
-            )
+        recorded = recorder(
+            daily_detail_fingerprint(rows),
+            start_day,
+            end_day,
+            len(rows),
+            payload["exported_at"],
         )
         return {
-            "recorded": recorded,
+            "recorded": recorded is True,
             "ledger_supported": True,
             "fingerprint": daily_detail_fingerprint(rows),
         }
@@ -713,7 +850,7 @@ class CharStatsService:
                 "overlap_receipt_count": 0,
             }
         has_receipt = getattr(self._daily_repo, "has_daily_import_receipt", None)
-        already = bool(has_receipt(fingerprint)) if callable(has_receipt) else False
+        already = has_receipt(fingerprint) is True if callable(has_receipt) else False
         if not incoming:
             return {
                 "imported": 0,
@@ -728,7 +865,9 @@ class CharStatsService:
                 "overlap_receipt_count": 0,
             }
         days = sorted({stat.day for stat in incoming})
-        existing = self._daily_repo.get_daily_range(days[0], days[-1])
+        existing = _valid_daily_rows(
+            self._daily_repo.get_daily_range(days[0], days[-1])
+        )
         _affected, report = merge_daily_rows(existing, incoming)
         # changed_rows 只列合并后确实变化的行：merge 报告只给计数不
         # 定位行，故在此按“新增行必变、已存在行按字段比对”重算一次
@@ -774,14 +913,20 @@ class CharStatsService:
             lister = getattr(self._daily_repo, "list_daily_import_receipts", None)
             intervals: list[tuple[str, str]] = []
             if callable(lister):
-                for row in lister():
-                    if isinstance(row, dict):
-                        intervals.append(
-                            (
-                                str(row.get("start_day", "")),
-                                str(row.get("end_day", "")),
+                receipt_rows = lister()
+                if isinstance(receipt_rows, (list, tuple)):
+                    for row in receipt_rows:
+                        if not isinstance(row, dict):
+                            continue
+                        try:
+                            intervals.append(
+                                (
+                                    check_day(row.get("start_day")),
+                                    check_day(row.get("end_day")),
+                                )
                             )
-                        )
+                        except Exception:
+                            continue
             overlap_days, overlap_receipt_count = receipt_overlap_days(days, intervals)
         return {
             **report,
@@ -822,8 +967,8 @@ class CharStatsService:
             )
             return {
                 **preview,
-                "already_imported": not applied,
-                "applied_rows": len(incoming) if applied else 0,
+                "already_imported": applied is not True,
+                "applied_rows": len(incoming) if applied is True else 0,
                 "receipt_guarded": True,
             }
         self._daily_repo.add_daily_batch(incoming)
@@ -856,7 +1001,9 @@ class CharStatsService:
                 "existing": 0,
                 "daily_repository": False,
             }
-        existing = self._daily_repo.get_daily_range(start_day, end_day)
+        existing = _valid_daily_rows(
+            self._daily_repo.get_daily_range(start_day, end_day)
+        )
         return {
             "start_day": start_day,
             "end_day": end_day,
@@ -915,7 +1062,9 @@ class CharStatsService:
                 "days_with_rows": [],
                 "daily_repository": False,
             }
-        existing = self._daily_repo.get_daily_range(start_day, end_day)
+        existing = _valid_daily_rows(
+            self._daily_repo.get_daily_range(start_day, end_day)
+        )
         return {
             "start_day": start_day,
             "end_day": end_day,
@@ -943,7 +1092,9 @@ class CharStatsService:
         if not callable(replace):
             raise ValueError("daily repository does not support daily range delete")
         self.flush()
-        existing = self._daily_repo.get_daily_range(start_day, end_day)
+        existing = _valid_daily_rows(
+            self._daily_repo.get_daily_range(start_day, end_day)
+        )
         replace([], start_day, end_day)
         return {
             "deleted": len(existing),
@@ -964,7 +1115,7 @@ class CharStatsService:
         不在确认之列，下次增量仍会导出它们。
         """
         self.flush()
-        dirty = self._repo.get_dirty()
+        dirty = _valid_char_rows(self._repo.get_dirty())
         exported_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         return snapshot_to_dict(dirty, exported_at=exported_at, kind="delta")
 
@@ -977,21 +1128,28 @@ class CharStatsService:
         方法——未确认的增量下次仍可导出，这是两段提交的全部意义。
         """
         if not isinstance(payload, dict) or payload.get("kind") != "delta":
-            raise ValueError(
-                "confirm_delta_export requires a delta snapshot "
-                f"(got kind={payload.get('kind') if isinstance(payload, dict) else type(payload).__name__!r})"
-            )
+            raise ValueError("confirm_delta_export requires a delta snapshot")
         entries = payload.get("entries")
-        if not isinstance(entries, list):
+        if not isinstance(entries, list) or len(entries) > 100_000:
             raise ValueError("delta snapshot entries must be a list")
         chars: list[str] = []
+        seen: set[str] = set()
         for entry in entries:
-            if not isinstance(entry, dict) or not isinstance(entry.get("ch"), str):
+            if not isinstance(entry, dict):
                 raise ValueError("delta snapshot entry is missing a valid ch")
-            chars.append(entry["ch"])
+            char = _clean_stat_char(entry.get("ch"))
+            if not char or char != entry.get("ch"):
+                raise ValueError("delta snapshot entry is missing a valid ch")
+            if char not in seen:
+                seen.add(char)
+                chars.append(char)
         exported_at = payload.get("exported_at")
         if chars:
-            if not isinstance(exported_at, str):
+            if (
+                not isinstance(exported_at, str)
+                or not exported_at
+                or len(exported_at) > 64
+            ):
                 raise ValueError("delta snapshot is missing exported_at")
             self._repo.mark_synced(chars, exported_at)
         return len(chars)
@@ -1011,6 +1169,8 @@ class CharStatsService:
         下不构成实际风险，见 ADR-132；两段提交路径只确认准备时
         列出的字，不受此影响。
         """
+        if not isinstance(mark_synced, bool):
+            raise ValueError("mark_synced must be a bool")
         payload = self.prepare_delta_snapshot()
         if mark_synced:
             self.confirm_delta_export(payload)
@@ -1026,7 +1186,9 @@ class CharStatsService:
         """
         incoming = snapshot_from_dict(payload)
         self.flush()
-        existing = self._repo.get_batch([stat.char for stat in incoming])
+        existing = _valid_char_rows(
+            self._repo.get_batch([stat.char for stat in incoming])
+        )
         affected, report = merge_stats(existing, incoming)
         if affected:
             self._repo.save_batch(affected)
@@ -1047,7 +1209,9 @@ class CharStatsService:
         不同——CLI 路径无会话缓存，预览即精确。
         """
         incoming = snapshot_from_dict(payload)
-        existing = self._repo.get_batch([stat.char for stat in incoming])
+        existing = _valid_char_rows(
+            self._repo.get_batch([stat.char for stat in incoming])
+        )
         affected, report = merge_stats(existing, incoming)
         before = {stat.char: stat for stat in existing}
         changed_chars = sorted(
@@ -1070,13 +1234,10 @@ class CharStatsService:
         说明同款：预览以持久库 + 脏集为准）。
         """
         if not isinstance(payload, dict) or payload.get("kind", "full") != "full":
-            raise ValueError(
-                "restore preview requires a full snapshot "
-                f"(got kind={payload.get('kind') if isinstance(payload, dict) else type(payload).__name__!r})"
-            )
+            raise ValueError("restore preview requires a full snapshot ")
         incoming = snapshot_from_dict(payload)
         incoming_chars = {stat.char for stat in incoming}
-        persisted = {stat.char for stat in self._repo.get_all()}
+        persisted = {stat.char for stat in _valid_char_rows(self._repo.get_all())}
         deleted_chars = sorted((persisted | set(self._dirty)) - incoming_chars)
         return {
             "restored": len(incoming),
@@ -1098,10 +1259,7 @@ class CharStatsService:
         可经下一次增量导出继续传播。
         """
         if not isinstance(payload, dict) or payload.get("kind", "full") != "full":
-            raise ValueError(
-                "restore requires a full snapshot "
-                f"(got kind={payload.get('kind') if isinstance(payload, dict) else type(payload).__name__!r})"
-            )
+            raise ValueError("restore requires a full snapshot ")
         incoming = snapshot_from_dict(payload)
         self.flush()
         self._repo.replace_all(incoming)
@@ -1113,6 +1271,14 @@ class CharStatsService:
     def get_slow_chars(
         self, threshold_ms: float = 500.0, limit: int = 10
     ) -> list[tuple[str, float]]:
+        threshold_ms = (
+            min(10.0**18, max(0.0, float(threshold_ms)))
+            if is_finite_number(threshold_ms)
+            else 500.0
+        )
+        limit = clamp_integral(limit, 0, 100_000, 10)
+        if limit == 0:
+            return []
         heap: list[tuple[float, str]] = []
         for char in self._session_dirty:
             if char in self._session_cache:
@@ -1166,6 +1332,27 @@ class CharStatsService:
         Returns:
             List of (entry_text, avg_time_seconds) sorted by time descending.
         """
+        if not isinstance(text, str):
+            return []
+        threshold_ms = (
+            min(10.0**18, max(0.0, float(threshold_ms)))
+            if is_finite_number(threshold_ms)
+            else 500.0
+        )
+        limit = clamp_integral(limit, 0, 100_000, 10)
+        if limit == 0:
+            return []
+        phrase_positions = (
+            {
+                pos
+                for pos in phrase_positions
+                if isinstance(pos, int)
+                and not isinstance(pos, bool)
+                and 0 <= pos < len(text)
+            }
+            if isinstance(phrase_positions, (set, frozenset, list, tuple))
+            else set()
+        )
         slow_data: dict[str, float] = {}
         for char in self._session_dirty:
             if char in self._session_cache:
@@ -1183,7 +1370,9 @@ class CharStatsService:
                 slow_positions.add(i)
 
         if not slow_positions:
-            return list(slow_data.items())
+            return sorted(slow_data.items(), key=lambda item: (-item[1], item[0]))[
+                :limit
+            ]
 
         phrase = phrase_positions or set()
 

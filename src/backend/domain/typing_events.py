@@ -23,11 +23,14 @@ from typing import TYPE_CHECKING
 
 from ..utils.logger import log_debug, log_debug_enabled
 from ..utils.safe_numbers import (
+    MAX_QT_INT,
     MAX_SAFE_COUNT,
+    MAX_SAFE_METRIC,
+    clamp_integral,
     clean_bounded_text,
     clean_cursor_position,
     clean_text_id,
-    finite_int,
+    is_finite_number,
 )
 from ..utils.text_normalize import typing_chars_match
 from .services.char_stats_service import CharStatsService
@@ -39,10 +42,45 @@ if TYPE_CHECKING:
 # 峰值开始计入的最小时长（秒），见 PeaksUpdated 分支与 ADR-143。
 PEAK_DELAY_SECONDS = 1.0
 
+# ADR-720：事件构造即清洗——日志里不再驻留原始毒值，回放与
+# live 同口径。计数只认真 int/整数 float（"5"/3.7/True 不冒充），
+# 时间/指标只认有限数值并钳界，bool 只认真 bool，慢字条目只认
+# (有界文本, 有限秒数) 二元组且条数封顶（生产者 limit=10）。
+_MAX_SLOW_ENTRIES = 100
+
+
+def _clean_ms(value: object) -> float:
+    if not is_finite_number(value):
+        return 0.0
+    return min(MAX_SAFE_METRIC, max(-MAX_SAFE_METRIC, float(value)))  # type: ignore[arg-type]
+
+
+def _clean_metric(value: object) -> float:
+    if not is_finite_number(value):
+        return 0.0
+    return min(MAX_SAFE_METRIC, max(0.0, float(value)))  # type: ignore[arg-type]
+
+
+def clean_slow_entries(entries: object) -> tuple[tuple[str, float], ...]:
+    if not isinstance(entries, (list, tuple)):
+        return ()
+    cleaned: list[tuple[str, float]] = []
+    for entry in entries[:_MAX_SLOW_ENTRIES]:
+        if not isinstance(entry, (list, tuple)) or len(entry) < 2:
+            continue
+        text = clean_bounded_text(entry[0], 512)
+        if not text:
+            continue
+        cleaned.append((text, _clean_metric(entry[1])))
+    return tuple(cleaned)
+
 
 @dataclass(frozen=True)
 class SessionStarted:
     timestamp_ms: float
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "timestamp_ms", _clean_ms(self.timestamp_ms))
 
 
 @dataclass(frozen=True)
@@ -65,30 +103,52 @@ class SessionReset:
 class TotalCharsSet:
     total: int
 
+    def __post_init__(self) -> None:
+        object.__setattr__(
+            self, "total", clamp_integral(self.total, 0, MAX_SAFE_COUNT, 0)
+        )
+
 
 @dataclass(frozen=True)
 class PlainDocSet:
     text: str
+
+    def __post_init__(self) -> None:
+        object.__setattr__(
+            self, "text", self.text if isinstance(self.text, str) else ""
+        )
 
 
 @dataclass(frozen=True)
 class TextIdSet:
     text_id: int | None
 
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "text_id", clean_text_id(self.text_id) or None)
+
 
 @dataclass(frozen=True)
 class TextTitleSet:
     title: str
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "title", clean_bounded_text(self.title, 512))
 
 
 @dataclass(frozen=True)
 class ReadOnlySet:
     read_only: bool
 
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "read_only", self.read_only is True)
+
 
 @dataclass(frozen=True)
 class CursorMoved:
     position: int
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "position", clean_cursor_position(self.position))
 
 
 @dataclass(frozen=True)
@@ -108,6 +168,9 @@ class LogicalKeyCounted:
 
     count: int = 1
 
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "count", clamp_integral(self.count, 0, MAX_QT_INT, 0))
+
 
 @dataclass(frozen=True)
 class CorrectionCounted:
@@ -118,11 +181,22 @@ class CorrectionCounted:
 class TimeAdvanced:
     interval: float
 
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "interval", _clean_metric(self.interval))
+
 
 @dataclass(frozen=True)
 class PunctKeyRecorded:
     key_code: int
     timestamp_ms: float
+
+    def __post_init__(self) -> None:
+        object.__setattr__(
+            self,
+            "key_code",
+            clamp_integral(self.key_code, -MAX_QT_INT, MAX_QT_INT, 0),
+        )
+        object.__setattr__(self, "timestamp_ms", _clean_ms(self.timestamp_ms))
 
 
 @dataclass(frozen=True)
@@ -130,6 +204,17 @@ class TextCommitted:
     text: str
     grow_length: int
     timestamp_ms: float
+
+    def __post_init__(self) -> None:
+        object.__setattr__(
+            self, "text", self.text if isinstance(self.text, str) else ""
+        )
+        object.__setattr__(
+            self,
+            "grow_length",
+            clamp_integral(self.grow_length, -MAX_SAFE_COUNT, MAX_SAFE_COUNT, 0),
+        )
+        object.__setattr__(self, "timestamp_ms", _clean_ms(self.timestamp_ms))
 
 
 @dataclass(frozen=True)
@@ -145,10 +230,20 @@ class PeaksSnapshotted:
     key_stroke: float
     code_length: float
 
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "speed", _clean_metric(self.speed))
+        object.__setattr__(self, "key_stroke", _clean_metric(self.key_stroke))
+        # peak_code_length 的 inf 是状态侧“未测得”哨兵，落到
+        # SessionStat 时归一为 0（与 metrics 渲染口径一致）。
+        object.__setattr__(self, "code_length", _clean_metric(self.code_length))
+
 
 @dataclass(frozen=True)
 class SlowCharsCaptured:
     entries: tuple[tuple[str, float], ...] = ()
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "entries", clean_slow_entries(self.entries))
 
 
 @dataclass(frozen=True)
@@ -157,6 +252,9 @@ class FastestCharCaptured:
     # 由 TypingService.capture_slow_chars 同调用点随慢字条目一并捕获，
     # 见 ADR-397。
     time_seconds: float = 0.0
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "time_seconds", _clean_metric(self.time_seconds))
 
 
 TypingEvent = (
@@ -201,11 +299,19 @@ def apply_event(
     """
     from .services.typing_service import EXCLUDE_PUNCTS
 
-    puncts = exclude_puncts or EXCLUDE_PUNCTS
+    if not hasattr(state, "score_data"):
+        raise TypeError("invalid typing state")
+    puncts = (
+        frozenset(ch for ch in exclude_puncts if isinstance(ch, str))
+        if isinstance(exclude_puncts, (set, frozenset)) and exclude_puncts
+        else EXCLUDE_PUNCTS
+    )
+    if char_stats is not None and not callable(getattr(char_stats, "accumulate", None)):
+        char_stats = None
     s = state.score_data
 
     if isinstance(event, SessionStarted):
-        state.last_commit_time_ms = event.timestamp_ms
+        state.last_commit_time_ms = _clean_ms(event.timestamp_ms)
         state.is_started = True
         return [], False
     if isinstance(event, SessionStopped):
@@ -245,15 +351,9 @@ def apply_event(
     if isinstance(event, SessionReset):
         raise TypeError("SessionReset 由回放循环处理，不可直接 apply")
     if isinstance(event, TotalCharsSet):
-        # ADR-715：事件是回放面，毒化总量不进状态（负数/容器/
-        # 巨数会毒化进度除法与完成判定）。
-        state.total_chars = min(
-            max(
-                finite_int(event.total, 0) if not isinstance(event.total, bool) else 0,
-                0,
-            ),
-            MAX_SAFE_COUNT,
-        )
+        # ADR-715/720：事件构造已清洗（只认真整数钳界），
+        # 状态侧同口径复核，构造后改写的毒值同样不进状态。
+        state.total_chars = clamp_integral(event.total, 0, MAX_SAFE_COUNT, 0)
         s.char_count = 0
         state.typed_text = ""  # ADR-687：与 char_count 同口径归零
         s.wrong_char_count = 0
@@ -291,47 +391,73 @@ def apply_event(
         state.cursor_position = clean_cursor_position(event.position)
         return [], False
     if isinstance(event, KeyCounted):
-        s.key_stroke_count += 1
+        s.key_stroke_count = min(
+            clamp_integral(s.key_stroke_count, 0, MAX_SAFE_COUNT, 0) + 1,
+            MAX_SAFE_COUNT,
+        )
         return [], False
     if isinstance(event, BackspaceCounted):
-        s.backspace_count += 1
+        s.backspace_count = min(
+            clamp_integral(s.backspace_count, 0, MAX_SAFE_COUNT, 0) + 1,
+            MAX_SAFE_COUNT,
+        )
         return [], False
     if isinstance(event, LogicalKeyCounted):
-        if event.count > 0:
-            s.key_stroke_count += event.count
+        count = clamp_integral(event.count, 0, MAX_QT_INT, 0)
+        if count > 0:
+            s.key_stroke_count = min(
+                clamp_integral(s.key_stroke_count, 0, MAX_SAFE_COUNT, 0) + count,
+                MAX_SAFE_COUNT,
+            )
         return [], False
     if isinstance(event, CorrectionCounted):
-        s.correction_count += 1
+        s.correction_count = min(
+            clamp_integral(s.correction_count, 0, MAX_SAFE_COUNT, 0) + 1,
+            MAX_SAFE_COUNT,
+        )
         return [], False
     if isinstance(event, TimeAdvanced):
-        s.time += event.interval
+        s.time = min(
+            _clean_metric(s.time) + _clean_metric(event.interval),
+            MAX_SAFE_METRIC,
+        )
         return [], False
     if isinstance(event, PunctKeyRecorded):
-        state.last_punct_key_time_ms = event.timestamp_ms
-        state.last_punct_key_code = event.key_code
+        state.last_punct_key_time_ms = _clean_ms(event.timestamp_ms)
+        state.last_punct_key_code = clamp_integral(
+            event.key_code, -MAX_QT_INT, MAX_QT_INT, 0
+        )
         return [], False
     if isinstance(event, PeaksUpdated):
-        if s.time < PEAK_DELAY_SECONDS:
+        if not is_finite_number(s.time) or s.time < PEAK_DELAY_SECONDS:
             # 峰值守卫（ADR-143，fork m205k9b 94a9c84 在事件系统的重实现）：
             # 开始 1 秒内速度虚高，不计入峰值；1 秒后正常取最大。
             # 时间口径仍是 TimeAdvanced 累计值，单调时钟重实现后会更准，
             # 但门槛本身不依赖时钟来源。
             return [], False
-        state.peak_speed = max(state.peak_speed, s.speed)
-        state.peak_key_stroke = max(state.peak_key_stroke, s.keyStroke)
-        if s.char_count > 0 and s.codeLength < state.peak_code_length:
-            state.peak_code_length = s.codeLength
+        state.peak_speed = max(_clean_metric(state.peak_speed), _clean_metric(s.speed))
+        state.peak_key_stroke = max(
+            _clean_metric(state.peak_key_stroke), _clean_metric(s.keyStroke)
+        )
+        if (
+            isinstance(s.char_count, int)
+            and not isinstance(s.char_count, bool)
+            and s.char_count > 0
+            and is_finite_number(s.codeLength)
+            and s.codeLength < state.peak_code_length
+        ):
+            state.peak_code_length = _clean_metric(s.codeLength)
         return [], False
     if isinstance(event, SlowCharsCaptured):
-        s.slow_chars = list(event.entries)
+        s.slow_chars = list(clean_slow_entries(event.entries))
         return [], False
     if isinstance(event, FastestCharCaptured):
-        s.fastest_char_time = event.time_seconds
+        s.fastest_char_time = _clean_metric(event.time_seconds)
         return [], False
     if isinstance(event, PeaksSnapshotted):
-        s.peak_speed = event.speed
-        s.peak_key_stroke = event.key_stroke
-        s.peak_code_length = event.code_length
+        s.peak_speed = _clean_metric(event.speed)
+        s.peak_key_stroke = _clean_metric(event.key_stroke)
+        s.peak_code_length = _clean_metric(event.code_length)
         return [], False
     if isinstance(event, TextCommitted):
         return _apply_text_committed(state, event, char_stats, puncts)
@@ -442,8 +568,14 @@ def _apply_text_committed(
 ) -> tuple[list[tuple[int, str, bool]], bool]:
     """handle_committed_text 的事件版（逻辑逐行同义）。"""
     s = state.score_data
-    text = event.text
-    grow_length = event.grow_length
+    text = event.text if isinstance(event.text, str) else ""
+    grow_length = clamp_integral(event.grow_length, -MAX_SAFE_COUNT, MAX_SAFE_COUNT, 0)
+    if not isinstance(state.plain_doc, str):
+        state.plain_doc = ""
+    if not isinstance(state.typed_text, str):
+        state.typed_text = ""
+    state.total_chars = clamp_integral(state.total_chars, 0, MAX_SAFE_COUNT, 0)
+    s.char_count = clamp_integral(s.char_count, 0, MAX_SAFE_COUNT, 0)
     char_updates: list[tuple[int, str, bool]] = []
     is_completed = False
     # ADR-687：以已打文本镜像长度为原始字数（char_count 是钳制
@@ -451,6 +583,8 @@ def _apply_text_committed(
     # char_count 无镜像时按 plain_doc 前缀补齐（最佳努力）。
     if not state.typed_text and s.char_count > 0:
         state.typed_text = state.plain_doc[: s.char_count]
+    state.last_commit_time_ms = _clean_ms(state.last_commit_time_ms)
+    state.last_punct_key_time_ms = _clean_ms(state.last_punct_key_time_ms)
     raw_before = len(state.typed_text)
     begin_pos = raw_before + grow_length - len(text)
     if begin_pos < 0:
@@ -462,7 +596,7 @@ def _apply_text_committed(
         if state.total_chars > 0
         else len(new_typed)
     )
-    now_ms = event.timestamp_ms
+    now_ms = _clean_ms(event.timestamp_ms)
 
     if grow_length > 0:
         # 纯追加路径（begin_pos == 提交前字数）：新提交的字全部落在未提交
@@ -489,7 +623,7 @@ def _apply_text_committed(
         non_punct_count = _count_non_punct(text, puncts)
         for i in range(len(text)):
             pos = begin_pos + i
-            if pos >= state.total_chars:
+            if pos >= state.total_chars or pos >= len(state.plain_doc):
                 break
             char = state.plain_doc[pos]
             is_error = not typing_chars_match(text[i], char)
@@ -571,7 +705,9 @@ def _apply_text_committed(
 
     else:
         for i in range(len(text)):
-            if begin_pos + i >= state.total_chars:
+            if begin_pos + i >= state.total_chars or begin_pos + i >= len(
+                state.plain_doc
+            ):
                 break
             char = state.plain_doc[begin_pos + i]
             is_error = not typing_chars_match(text[i], char)
@@ -628,12 +764,15 @@ def replay(
     状态（含 SessionReset 后），否则峰值在罚五开/关时与 live 分叉。"""
     from .services.typing_service import TypingState
 
+    if not isinstance(events, (list, tuple)):
+        raise TypeError("events must be a list or tuple")
+    enabled = penalized_speed_enabled is True
     state = TypingState()
-    state.score_data.penalized_speed_enabled = penalized_speed_enabled
+    state.score_data.penalized_speed_enabled = enabled
     for event in events:
         if isinstance(event, SessionReset):
             state = TypingState()
-            state.score_data.penalized_speed_enabled = penalized_speed_enabled
+            state.score_data.penalized_speed_enabled = enabled
             continue
         apply_event(state, event, char_stats)
     return state
@@ -642,6 +781,8 @@ def replay(
 def states_equal(a: TypingState, b: TypingState) -> bool:
     """回放等价性比较：除 get_history_record 读时副作用字段
     （date 打戳、word_typing_rate 回写）外逐项比对。"""
+    if not hasattr(a, "score_data") or not hasattr(b, "score_data"):
+        return False
     sa, sb = a.score_data, b.score_data
     score_fields = (
         "time",

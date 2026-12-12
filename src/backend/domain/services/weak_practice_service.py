@@ -3,7 +3,52 @@ from collections import Counter
 from dataclasses import dataclass, field
 from random import Random
 
-from ...models.entity.char_stat import CharStat
+from ...models.entity.char_stat import CharStat, is_valid_stat_char
+from ...utils.safe_numbers import MAX_QT_INT, clamp_integral, is_finite_number
+
+# ADR-720：domain 直达面与 usecase（ADR-719）同口径——遍数/
+# 行长只认整数并钳 usecase 值域（此前 "5"/True 裸崩或冒充、
+# 10**9 遍数造无界材料池、weighted="false" 真值加权、seed
+# 容器在 Random 裸崩）；stats 非 list/元素毒化/错误率非有限
+# 不裸崩、不冒充，合法单字与 0–100 错误率逐字不变。
+_MAX_REPETITIONS = 1000
+_MAX_LINE_LENGTH = 10_000
+_MAX_STATS = 100_000
+
+
+def _clean_positive(value: object, cap: int, name: str) -> int:
+    cleaned = clamp_integral(value, -(2**63), cap, -(10**30))
+    if cleaned < 1:
+        raise ValueError(f"{name} must be at least 1")
+    return cleaned
+
+
+def _clean_seed(seed: object) -> int | None:
+    if seed is None:
+        return None
+    cleaned = clamp_integral(seed, 0, 2**63 - 1, -1)
+    return cleaned if cleaned >= 0 else None
+
+
+def _clean_rate(value: object) -> float:
+    if not is_finite_number(value):
+        return 0.0
+    return min(100.0, max(0.0, float(value)))  # type: ignore[arg-type]
+
+
+def _stat_char(stat: object) -> str:
+    try:
+        char = getattr(stat, "char", None)
+    except Exception:
+        return ""
+    return char if is_valid_stat_char(char) else ""
+
+
+def _stat_rate(stat: object) -> float:
+    try:
+        return _clean_rate(stat.error_rate)  # type: ignore[attr-defined]
+    except Exception:
+        return 0.0
 
 
 @dataclass(frozen=True)
@@ -16,10 +61,22 @@ class WeakPracticeOptions:
     weighted_repetitions: bool = False
 
     def __post_init__(self) -> None:
-        if self.repetitions_per_char < 1:
-            raise ValueError("repetitions_per_char must be at least 1")
-        if self.line_length < 1:
-            raise ValueError("line_length must be at least 1")
+        object.__setattr__(
+            self,
+            "repetitions_per_char",
+            _clean_positive(
+                self.repetitions_per_char, _MAX_REPETITIONS, "repetitions_per_char"
+            ),
+        )
+        object.__setattr__(
+            self,
+            "line_length",
+            _clean_positive(self.line_length, _MAX_LINE_LENGTH, "line_length"),
+        )
+        object.__setattr__(self, "seed", _clean_seed(self.seed))
+        object.__setattr__(
+            self, "weighted_repetitions", self.weighted_repetitions is True
+        )
 
 
 @dataclass(frozen=True)
@@ -35,6 +92,49 @@ class WeakPracticeMaterial:
     repetitions_per_char: int = 5
     line_length: int = 20
     weighted_repetitions: bool = False
+
+    def __post_init__(self) -> None:
+        lines = self.lines if isinstance(self.lines, (list, tuple)) else ()
+        object.__setattr__(
+            self, "lines", tuple(line for line in lines if isinstance(line, str))
+        )
+        chars = self.chars if isinstance(self.chars, (list, tuple)) else ()
+        object.__setattr__(
+            self, "chars", tuple(ch for ch in chars if is_valid_stat_char(ch))
+        )
+        counts = self.counts if isinstance(self.counts, dict) else {}
+        object.__setattr__(
+            self,
+            "counts",
+            {
+                ch: clamp_integral(count, 0, MAX_QT_INT, 0)
+                for ch, count in counts.items()
+                if is_valid_stat_char(ch)
+            },
+        )
+        rates = self.error_rates if isinstance(self.error_rates, dict) else {}
+        object.__setattr__(
+            self,
+            "error_rates",
+            {
+                ch: _clean_rate(rate)
+                for ch, rate in rates.items()
+                if is_valid_stat_char(ch)
+            },
+        )
+        object.__setattr__(
+            self,
+            "repetitions_per_char",
+            clamp_integral(self.repetitions_per_char, 1, _MAX_REPETITIONS, 5),
+        )
+        object.__setattr__(
+            self,
+            "line_length",
+            clamp_integral(self.line_length, 1, _MAX_LINE_LENGTH, 20),
+        )
+        object.__setattr__(
+            self, "weighted_repetitions", self.weighted_repetitions is True
+        )
 
     @property
     def text(self) -> str:
@@ -107,15 +207,30 @@ class WeakPracticeService:
         stats: list[CharStat],
         options: WeakPracticeOptions | None = None,
     ) -> WeakPracticeMaterial:
-        opts = options or WeakPracticeOptions()
-        chars = sorted({stat.char for stat in stats if stat.char})
+        if isinstance(options, WeakPracticeOptions):
+            # 构造后被 object.__setattr__ 毒化的字段同样归一。
+            try:
+                opts = WeakPracticeOptions(
+                    repetitions_per_char=options.repetitions_per_char,
+                    line_length=options.line_length,
+                    seed=options.seed,
+                    weighted_repetitions=options.weighted_repetitions,
+                )
+            except ValueError:
+                opts = WeakPracticeOptions()
+        else:
+            opts = WeakPracticeOptions()
+        clean_stats = (
+            list(stats[:_MAX_STATS]) if isinstance(stats, (list, tuple)) else []
+        )
+        chars = sorted({_stat_char(stat) for stat in clean_stats} - {""})
         if not chars:
             return WeakPracticeMaterial(
                 repetitions_per_char=opts.repetitions_per_char,
                 line_length=opts.line_length,
                 weighted_repetitions=opts.weighted_repetitions,
             )
-        counts = self._repetition_counts(chars, stats, opts)
+        counts = self._repetition_counts(chars, clean_stats, opts)
         pool = [ch for ch in chars for _ in range(counts[ch])]
         rng = Random(opts.seed)
         rng.shuffle(pool)
@@ -128,7 +243,7 @@ class WeakPracticeService:
             lines=lines,
             chars=tuple(chars),
             counts=counts,
-            error_rates=self._rates_by_char(chars, stats),
+            error_rates=self._rates_by_char(chars, clean_stats),
             repetitions_per_char=opts.repetitions_per_char,
             line_length=opts.line_length,
             weighted_repetitions=opts.weighted_repetitions,
@@ -143,8 +258,9 @@ class WeakPracticeService:
         """
         rates: dict[str, float] = {}
         for stat in stats:
-            if stat.char:
-                rates[stat.char] = max(rates.get(stat.char, 0.0), stat.error_rate)
+            char = _stat_char(stat)
+            if char:
+                rates[char] = max(rates.get(char, 0.0), _stat_rate(stat))
         return {ch: rates.get(ch, 0.0) for ch in chars}
 
     def _repetition_counts(

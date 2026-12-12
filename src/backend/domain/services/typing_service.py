@@ -18,6 +18,7 @@ from time import monotonic
 
 from ...models.entity.session_stat import SessionStat
 from ...utils.logger import log_debug, log_debug_enabled
+from ...utils.safe_numbers import clamp_integral, is_finite_number
 from ..metrics import MetricContext, PeakValues, build_history_record
 from ..typing_events import (
     BackspaceCounted,
@@ -43,6 +44,7 @@ from ..typing_events import (
     TotalCharsSet,
     TypingEvent,
     apply_event,
+    clean_slow_entries,
     replay,
     states_equal,
 )
@@ -152,8 +154,14 @@ class TypingService:
         # （None 表示未在运行，暂停/停止区间不计入）。二者是服务侧算时间的
         # 草稿，不进 TypingState，故回放比对时不看它们；用时本身仍经
         # TimeAdvanced 事件落到状态，live 与回放一致。
-        self._clock = clock
-        self._penalized_speed_provider = penalized_speed_provider
+        self._clock = clock if callable(clock) else monotonic
+        self._penalized_speed_provider = (
+            penalized_speed_provider if callable(penalized_speed_provider) else None
+        )
+        if isinstance(
+            char_stats_service, (str, bytes, list, tuple, dict, set, int, float, bool)
+        ):
+            self._char_stats_service = None
         self._sync_penalized_speed()
         self._elapsed_base: float = 0.0
         self._run_start: float | None = None
@@ -177,7 +185,7 @@ class TypingService:
         if self._penalized_speed_provider is None:
             return False
         try:
-            return bool(self._penalized_speed_provider())
+            return self._penalized_speed_provider() is True
         except Exception:
             return False
 
@@ -189,6 +197,15 @@ class TypingService:
     def sync_penalized_speed(self) -> None:
         """供 Adapter 在开关切换时立即同步，无需等下一个事件。"""
         self._sync_penalized_speed()
+
+    def _now(self) -> float:
+        """单调时钟读数清洗（ADR-720）：非有限/非数值回退 monotonic，
+        杜绝 'x'*1000 字符串重复驻留 timestamp。"""
+        try:
+            value = self._clock()
+        except Exception:
+            return monotonic()
+        return float(value) if is_finite_number(value) else monotonic()
 
     def verify_replay(self) -> bool:
         """回放等价性：事件日志折叠出的状态与 live 状态逐项一致。"""
@@ -203,8 +220,9 @@ class TypingService:
 
     def _append_event(self, event: TypingEvent) -> None:
         self._events.append(event)
-        if len(self._events) > self.MAX_EVENTS:
-            excess = len(self._events) - self.MAX_EVENTS
+        cap = clamp_integral(self.MAX_EVENTS, 1, 10_000_000, 100000)
+        if len(self._events) > cap:
+            excess = len(self._events) - cap
             del self._events[:excess]
             self._events_truncated = True
 
@@ -306,9 +324,9 @@ class TypingService:
         timestamp_ms 从此是单调毫秒（clock()*1000），只看差值，绝对值
         无意义；已在运行则不重锚起点，暂停恢复同样经此重锚。
         """
-        self._record(SessionStarted(timestamp_ms=self._clock() * 1000))
+        self._record(SessionStarted(timestamp_ms=self._now() * 1000))
         if self._run_start is None:
-            self._run_start = self._clock()
+            self._run_start = self._now()
 
     def update_elapsed(self) -> None:
         """按单调时钟刷新 score_data.time（ADR-144）。
@@ -318,19 +336,22 @@ class TypingService:
         差值 <= 0 时不记事件（已结算、时钟未前进、或此前混用
         accumulate_time 把时间推前时，单调时钟追上前不重复计）。
         """
-        if self._run_start is not None:
-            current = self._elapsed_base + (self._clock() - self._run_start)
+        base = self._elapsed_base if is_finite_number(self._elapsed_base) else 0.0
+        if self._run_start is not None and is_finite_number(self._run_start):
+            current = base + (self._now() - float(self._run_start))
         else:
-            current = self._elapsed_base
-        delta = current - self._state.score_data.time
+            current = base
+        score_time = self._state.score_data.time
+        delta = current - (score_time if is_finite_number(score_time) else 0.0)
         if delta > 0:
             self._record(TimeAdvanced(interval=delta))
 
     def stop(self) -> None:
         """停止打字：先结算本次运行区间并冻结用时，再记停止事件。"""
-        if self._run_start is not None:
-            self._elapsed_base += self._clock() - self._run_start
-            self._run_start = None
+        if self._run_start is not None and is_finite_number(self._run_start):
+            base = self._elapsed_base if is_finite_number(self._elapsed_base) else 0.0
+            self._elapsed_base = base + (self._now() - float(self._run_start))
+        self._run_start = None
         self.update_elapsed()
         self._record(SessionStopped())
 
@@ -377,6 +398,8 @@ class TypingService:
 
     def set_read_only(self, read_only: bool) -> bool:
         """设置只读状态，返回是否发生变化。"""
+        if not isinstance(read_only, bool):
+            return False
         if self._state.is_read_only != read_only:
             self._record(ReadOnlySet(read_only=read_only))
             return True
@@ -397,7 +420,7 @@ class TypingService:
         正向逻辑击键与退格击键均由 TypingAdapter 在明确的输入事件边界
         调用，不在此处做时间窗口去重，避免把普通输入误判为和弦。
         """
-        if count <= 0:
+        if clamp_integral(count, 0, 2**31 - 1, 0) <= 0:
             return
         self._record(LogicalKeyCounted(count=count))
 
@@ -420,7 +443,7 @@ class TypingService:
 
     def record_punct_key(self, key_code: int) -> None:
         self._record(
-            PunctKeyRecorded(key_code=key_code, timestamp_ms=self._clock() * 1000)
+            PunctKeyRecorded(key_code=key_code, timestamp_ms=self._now() * 1000)
         )
 
     @staticmethod
@@ -450,15 +473,16 @@ class TypingService:
                 log_debug("[TypingService] handle_committed_text rejected: read-only")
             return [], False
         event = TextCommitted(
-            text=s, grow_length=grow_length, timestamp_ms=self._clock() * 1000
+            text=s, grow_length=grow_length, timestamp_ms=self._now() * 1000
         )
         self._append_event(event)
         return apply_event(self._state, event, self._char_stats_service)
 
     def flush_char_stats(self) -> None:
         """刷新字符统计。"""
-        if self._char_stats_service:
-            self._char_stats_service.flush_async()
+        flush = getattr(self._char_stats_service, "flush_async", None)
+        if callable(flush):
+            flush()
 
     def capture_slow_chars(self) -> None:
         """捕获慢字条目与最快字耗时到 score_data 中。
@@ -466,22 +490,31 @@ class TypingService:
         必须在 flush_char_stats() 之前调用，否则 _dirty 被清空后无法获取。
         最快字耗时与慢字条目同调用点捕获（见 ADR-397）。
         """
-        if self._char_stats_service:
+        if self._char_stats_service is not None and callable(
+            getattr(self._char_stats_service, "get_slow_entries", None)
+        ):
             log_debug(
                 f"[TypingService] capture_slow_chars: "
                 f"plain_doc='{self._state.plain_doc}' "
                 f"phrase_positions={sorted(self._state.phrase_positions)}"
             )
-            entries = self._char_stats_service.get_slow_entries(
-                self._state.plain_doc,
-                phrase_positions=self._state.phrase_positions,
-            )
-            self._record(SlowCharsCaptured(entries=tuple(entries)))
+            try:
+                entries = self._char_stats_service.get_slow_entries(
+                    self._state.plain_doc,
+                    phrase_positions=self._state.phrase_positions,
+                )
+            except Exception:
+                entries = ()
+            self._record(SlowCharsCaptured(entries=clean_slow_entries(entries)))
             fastest_getter = getattr(
                 self._char_stats_service, "get_fastest_char_time", None
             )
             if callable(fastest_getter):
-                self._record(FastestCharCaptured(time_seconds=fastest_getter()))
+                try:
+                    fastest = fastest_getter()
+                except Exception:
+                    fastest = 0.0
+                self._record(FastestCharCaptured(time_seconds=fastest))
             log_debug(
                 f"[TypingService] capture_slow_chars result: {self._state.score_data.slow_chars}"
             )
@@ -496,12 +529,19 @@ class TypingService:
         self._state.score_data.date = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         word_typing_rate = self._compute_word_typing_rate()
         self._state.score_data.word_typing_rate = word_typing_rate
-        slow_chars = self._state.score_data.slow_chars or []
+        slow_chars = list(clean_slow_entries(self._state.score_data.slow_chars))
         if not slow_chars and self._char_stats_service:
-            slow_chars = self._char_stats_service.get_slow_entries(
-                self._state.plain_doc,
-                phrase_positions=self._state.phrase_positions,
-            )
+            try:
+                slow_chars = list(
+                    clean_slow_entries(
+                        self._char_stats_service.get_slow_entries(
+                            self._state.plain_doc,
+                            phrase_positions=self._state.phrase_positions,
+                        )
+                    )
+                )
+            except Exception:
+                slow_chars = []
         # 最慢字耗时与记录 slowChars 同源：回退路径现算出的慢字条目也在此
         # 回写进 score_data，注册表取值（ctx.stat.slowest_char_time）与
         # 记录 slowChars 读同一份慢字条目，见 ADR-389。
@@ -515,7 +555,13 @@ class TypingService:
                 self._char_stats_service, "get_fastest_char_time", None
             )
             if callable(fastest_getter):
-                self._state.score_data.fastest_char_time = fastest_getter()
+                try:
+                    fastest = fastest_getter()
+                except Exception:
+                    fastest = 0.0
+                self._state.score_data.fastest_char_time = (
+                    float(fastest) if is_finite_number(fastest) and fastest > 0 else 0.0
+                )
         return build_history_record(
             MetricContext(
                 stat=self._state.score_data,

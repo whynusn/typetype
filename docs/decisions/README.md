@@ -736,6 +736,7 @@
 | 717 | [text/upload/char_stats 直达面形状收口——假 bool 不推进水位、不绕守卫、不写文件](./717-text-upload-char-stats-shape-closure.md) | 2026-12-12 | accepted |
 | 718 | [ai/wenlai/ziti/font/trainer/local_article 直达面形状收口——假 bool 不驻留、毒化不落盘、不先派发后崩](./718-adapter-family-shape-closure.md) | 2026-12-12 | accepted |
 | 719 | [gateway/usecase 公开直达面形状收口——毒化不派发、假 bool 不冒充、回包不驻留](./719-gateway-usecase-shape-closure.md) | 2026-12-12 | accepted |
+| 720 | [domain service 公开直达面形状收口——毒化不驻留、假 bool 不冒充、校验先于落盘](./720-domain-service-shape-closure.md) | 2026-12-12 | accepted |
 
 ---
 

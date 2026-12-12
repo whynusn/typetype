@@ -29,16 +29,16 @@ from ...models.entity.char_daily_stat import DailyCharStat
 def check_day(value: object) -> str:
     """校验单个 YYYY-MM-DD 日期字符串，返回原值。"""
     if not isinstance(value, str):
-        raise ValueError(f"day must be YYYY-MM-DD string (got {value!r})")
+        raise ValueError("day must be YYYY-MM-DD string")
     try:
         parsed = date.fromisoformat(value)
     except ValueError:
-        raise ValueError(f"day must be YYYY-MM-DD (got {value!r})") from None
+        raise ValueError("day must be YYYY-MM-DD") from None
     # ADR-676：fromisoformat 还接受 ISO 周日期 `2026-W01-1`
     # （恰好 10 字符），下游按字符串比较 day（榜单匹配、SQL
     # 区间删除）会假空 / 误删近一年。规范形回比一处收口。
     if parsed.isoformat() != value:
-        raise ValueError(f"day must be YYYY-MM-DD (got {value!r})")
+        raise ValueError("day must be YYYY-MM-DD")
     return value
 
 
@@ -70,9 +70,9 @@ MAX_DAILY_HISTORY_DAYS = 3660
 def _check_int(name: str, value: object) -> int:
     """校验 top_n / min_count：须为 >= 1 的整数（布尔除外）。"""
     if isinstance(value, bool) or not isinstance(value, int):
-        raise ValueError(f"{name} must be an integer (got {value!r})")
+        raise ValueError(f"{name} must be an integer")
     if value < 1:
-        raise ValueError(f"{name} must be >= 1 (got {value})")
+        raise ValueError(f"{name} must be >= 1")
     return value
 
 
@@ -552,7 +552,7 @@ def build_daily_range_comparison(
 def _check_char(value: object) -> str:
     """校验单字参数：须为恰好一个字符的字符串，否则 ValueError。"""
     if not isinstance(value, str) or len(value) != 1:
-        raise ValueError(f"char must be exactly one character (got {value!r})")
+        raise ValueError("char must be exactly one character")
     return value
 
 

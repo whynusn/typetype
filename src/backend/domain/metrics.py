@@ -19,6 +19,19 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from ..models.entity.session_stat import SessionStat
+from ..utils.safe_numbers import (
+    clamp_count,
+    clamp_integral,
+    clamp_metric,
+    clean_bounded_text,
+    is_finite_number,
+    is_valid_identity_text,
+)
+
+# ADR-720：渲染单点清洗——precision 只决定取整、不决定是否
+# 清洗；bool/str/容器/非有限一律回 0，计数钳 MAX_SAFE_COUNT、
+# 指标钳 MAX_SAFE_METRIC，history 与 slice 同口径。派生属性
+# 因字段毒化裸崩时该指标回 0，不拖垮整份记录。
 
 
 @dataclass(frozen=True)
@@ -33,6 +46,20 @@ class PeakValues:
     key_stroke: float = 0.0
     code_length: float = float("inf")
 
+    def __post_init__(self) -> None:
+        object.__setattr__(
+            self,
+            "speed",
+            max(0.0, clamp_metric(self.speed)) if is_finite_number(self.speed) else 0.0,
+        )
+        object.__setattr__(self, "key_stroke", max(0.0, clamp_metric(self.key_stroke)))
+        code = self.code_length
+        object.__setattr__(
+            self,
+            "code_length",
+            max(0.0, clamp_metric(code)) if is_finite_number(code) else float("inf"),
+        )
+
 
 @dataclass(frozen=True)
 class MetricContext:
@@ -41,6 +68,16 @@ class MetricContext:
     stat: SessionStat
     peaks: PeakValues = PeakValues()
     word_typing_rate: float = 0.0
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.peaks, PeakValues):
+            object.__setattr__(self, "peaks", PeakValues())
+        rate = self.word_typing_rate
+        object.__setattr__(
+            self,
+            "word_typing_rate",
+            min(100.0, max(0.0, clamp_metric(rate))) if is_finite_number(rate) else 0.0,
+        )
 
 
 @dataclass(frozen=True)
@@ -59,17 +96,74 @@ class Metric:
     slice_precision: int | None = None
     value: Callable[[MetricContext], float | int] = lambda ctx: 0
 
+    def __post_init__(self) -> None:
+        for field_name in ("history_key", "slice_key"):
+            key = getattr(self, field_name)
+            object.__setattr__(
+                self, field_name, key if is_valid_identity_text(key, 64) else None
+            )
+        object.__setattr__(self, "label", clean_bounded_text(self.label, 512))
+        object.__setattr__(self, "unit", clean_bounded_text(self.unit, 64))
+        for field_name in ("history_precision", "slice_precision"):
+            precision = getattr(self, field_name)
+            object.__setattr__(
+                self,
+                field_name,
+                None if precision is None else clamp_integral(precision, 0, 10, 2),
+            )
+        if not callable(self.value):
+            object.__setattr__(self, "value", lambda ctx: 0)
+
     def render_history(self, ctx: MetricContext) -> float | int:
-        return _render(self.value(ctx), self.history_precision)
+        return self._render_safe(ctx, self.history_precision)
 
     def render_slice(self, ctx: MetricContext) -> float | int:
-        return _render(self.value(ctx), self.slice_precision)
+        return self._render_safe(ctx, self.slice_precision)
+
+    def _render_safe(self, ctx: MetricContext, precision: int | None) -> float | int:
+        try:
+            value = self.value(ctx)
+        except Exception:
+            return 0 if precision is None else 0.0
+        return _render(value, precision)
 
 
-def _render(value: float, precision: int | None) -> float | int:
-    if precision is None or isinstance(value, int):
-        return value
-    return round(value, precision)
+def _render(value: object, precision: int | None) -> float | int:
+    clean_precision = None if precision is None else clamp_integral(precision, 0, 10, 2)
+    if isinstance(value, bool) or not is_finite_number(value):
+        return 0 if clean_precision is None else 0.0
+    if isinstance(value, int):
+        return clamp_count(value)
+    cleaned = clamp_metric(value)
+    if clean_precision is None:
+        return cleaned
+    return round(cleaned, clean_precision)
+
+
+def _clean_slow_chars(slow_chars: object) -> list:
+    if not isinstance(slow_chars, (list, tuple)):
+        return []
+    cleaned: list = []
+    for entry in slow_chars[:100]:
+        if not isinstance(entry, (list, tuple)) or len(entry) < 2:
+            continue
+        text = clean_bounded_text(entry[0], 512)
+        if not text:
+            continue
+        seconds = entry[1]
+        cleaned.append(
+            (
+                text,
+                max(0.0, clamp_metric(seconds)) if is_finite_number(seconds) else 0.0,
+            )
+        )
+    return cleaned
+
+
+def _clean_registry(registry: object) -> list[Metric]:
+    if not isinstance(registry, (list, tuple)):
+        return list(METRICS)
+    return [metric for metric in registry if isinstance(metric, Metric)]
 
 
 def _peak_code_length(ctx: MetricContext) -> float:
@@ -314,14 +408,19 @@ def build_history_record(
 
     date 插在 time 之后、slowChars 插在 peakCodeLength 之后，与旧输出同序。
     """
+    if not isinstance(ctx, MetricContext) or not isinstance(ctx.stat, SessionStat):
+        raise ValueError("invalid metric context")
+    clean_date = clean_bounded_text(date, 64)
+    clean_slow = _clean_slow_chars(slow_chars)
     out: dict[str, float | int | str | list] = {}
-    for metric in registry:
-        if metric.history_key is not None:
-            out[metric.history_key] = metric.render_history(ctx)
-        if metric.history_key == "time":
-            out["date"] = date
-        if metric.history_key == "peakCodeLength":
-            out["slowChars"] = slow_chars if slow_chars is not None else []
+    for metric in _clean_registry(registry):
+        key = metric.history_key
+        if key is not None and key not in out and key not in ("date", "slowChars"):
+            out[key] = metric.render_history(ctx)
+        if key == "time" and "date" not in out:
+            out["date"] = clean_date
+        if key == "peakCodeLength" and "slowChars" not in out:
+            out["slowChars"] = clean_slow
     return out
 
 
@@ -332,9 +431,12 @@ def build_slice_stats(
     registry: tuple[Metric, ...] = METRICS,
 ) -> dict[str, float | int | list]:
     """生成分片快照 dict（键顺序与旧手工 dict 一致，slowChars 末位）。"""
+    if not isinstance(ctx, MetricContext) or not isinstance(ctx.stat, SessionStat):
+        raise ValueError("invalid metric context")
     out: dict[str, float | int | list] = {}
-    for metric in registry:
-        if metric.slice_key is not None:
-            out[metric.slice_key] = metric.render_slice(ctx)
-    out["slowChars"] = slow_chars if slow_chars is not None else []
+    for metric in _clean_registry(registry):
+        key = metric.slice_key
+        if key is not None and key not in out and key != "slowChars":
+            out[key] = metric.render_slice(ctx)
+    out["slowChars"] = _clean_slow_chars(slow_chars)
     return out

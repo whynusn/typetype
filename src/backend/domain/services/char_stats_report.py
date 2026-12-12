@@ -59,9 +59,9 @@ _BUCKET_MEDIUM_MAX = 20.0
 
 def _check_int(name: str, value: object) -> int:
     if isinstance(value, bool) or not isinstance(value, int):
-        raise ValueError(f"{name} must be an integer (got {value!r})")
+        raise ValueError(f"{name} must be an integer")
     if value < 1:
-        raise ValueError(f"{name} must be >= 1 (got {value})")
+        raise ValueError(f"{name} must be >= 1")
     return value
 
 
