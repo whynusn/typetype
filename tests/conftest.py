@@ -44,6 +44,7 @@ _WIN32_FCNTL_TESTS = {
 _LINUX_ONLY_SANDBOX_TESTS = {
     "test_adr567_src_gaps.py",
     "test_adr568_src_gaps.py",
+    "test_adr571_src_gaps.py",
 }
 
 # Windows Python has no fcntl. These tests only exercise fcntl-backed file-lock
