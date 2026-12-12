@@ -1087,7 +1087,7 @@ src/qml/typing/TypingLoadErrorBar.qml        # 跟打页载文失败持久错误
 
 | 项目 | 位置 / 做法 |
 |:---|:---|
-| 打包 workflow | `.github/workflows/build-release.yml` 三任务（Linux / Windows / macOS），Nuitka 数据包含项三任务一致，统一排除 Qt 翻译与 WebEngine；产物验收查可执行本体 + WebEngine 混入即失败、artifact/Release 缺文件报错、全 job timeout、顶层只读权限仅 release 可写、安装全钉版（ADR-731 workflow 假成功收口，守卫 `tests/test_adr731_workflow_false_success.py`） |
+| 打包 workflow | `.github/workflows/build-release.yml` 三任务（Linux / Windows / macOS），Nuitka 数据包含项三任务一致，统一排除 Qt 翻译与 WebEngine；产物验收查可执行本体 + WebEngine 混入即失败、artifact/Release 缺文件报错、全 job timeout、顶层只读权限仅 release 可写、安装全钉版（ADR-731 workflow 假成功收口，守卫 `tests/test_adr731_workflow_false_success.py`）；三 workflow 共 41 处 `uses:` 全部 SHA 钉版 + semver 注释、Dependabot 每周查 github-actions 更新（ADR-732，守卫 `tests/test_adr732_actions_sha_pinning.py`） |
 | 发版字体 | 只发子集字体 `resources/fonts/*-subset.ttf`（GB2312 + ASCII + 标点，合计约 1.3 MiB）；全量字体保留在仓库内作为子集源，不进包 |
 | 清单清查 | `scripts/packaging_inventory.py`（纯标准库）：展开 workflow 包含项求和、报告缺失项与跨任务漂移、列出 `resources/` 未进包文件 |
 | worker 子进程 | 打包形态 `sys.executable` 是应用二进制，worker（正则/L3 runner/seccomp 探测）经 `integration/worker_command.py` 单点构造命令、main.py 导入 Qt 前按 `--typetype-worker=<kind>` 分发；开发形态仍走脚本路径（ADR-652）。打包判定单点 `utils/packaging.py:is_compiled`（`__compiled__` 或 `sys.frozen`），worker 与 OTA 更新（安装目录定位）共用（ADR-654）；打包资源根单点 `utils/packaging.py:resource_path`（exe 目录 / macOS Contents/Resources / .app / 开发仓根按存在性选），播种、内置 ott-repo、字体、QML 入口、Qt 文本加载、updater 脚本共用（ADR-655） |
