@@ -11,21 +11,51 @@ from .config import (
     DEFAULT_CONFIG,
     AppUIConfig,
     BackdropEffect,
+    is_valid_theme_color,
     is_win10,
     is_win11,
     is_windows,
 )
 
+# 【本地修改 11】ThemeManager 直达面形状收口（ADR-714）：
+# QML 直达 Slot 与系统主题回调的入参/返回值此前不设防——
+# 非法主题色落盘、未知 backdrop 先发信号后报错、set_window
+# 对 None 裸崩且重复登记无界、darkdetect 抛异常/回怪值让
+# get_theme 裸崩与监听线程静默死亡、平台版本字符串解析
+# 裸崩。以下清洗单点与 config.clean_ui_config 同口径。
+THEME_NAMES = ("Auto", "Light", "Dark")
+BACKDROP_EFFECTS = ("none", "acrylic", "mica", "tabbed")
+MAX_WINDOW_HANDLES = 64
+
+
+def _system_theme():
+    """系统主题安全读取：只认 Light/Dark，异常/怪值回 None。"""
+    try:
+        theme = darkdetect.theme()
+    except Exception:
+        return None
+    return theme if theme in ("Light", "Dark") else None
+
 
 def check_darkdetect_support():
     system = platform.system()
     if system == "Darwin":
-        mac_ver = platform.mac_ver()[0]
-        major, minor, *_ = map(int, mac_ver.split("."))
+        # mac_ver 为空/非数字时原实现 int() 裸崩（ADR-714）；
+        # 解析不了按不支持处理，少段 minor 回 0。
+        try:
+            parts = str(platform.mac_ver()[0]).split(".")
+            major = int(parts[0])
+            minor = int(parts[1]) if len(parts) > 1 else 0
+        except (IndexError, ValueError):
+            return False
         return (major == 10 and minor >= 14) or major > 10
 
     if system == "Windows":
-        return platform.release() >= "10"
+        # release 词典序比较让 "8.1" >= "10" 为真；只认数字大版本。
+        try:
+            return int(str(platform.release()).split(".")[0]) >= 10
+        except ValueError:
+            return False
     return False
 
 
@@ -71,10 +101,13 @@ class ThemeListener(QThread):
     themeChanged = Signal(str)
 
     def run(self):
-        last_theme = darkdetect.theme()
+        # darkdetect 抛异常（D-Bus 断开等）原实现让监听线程
+        # 静默死亡、系统主题跟随永久失效；怪值还会经信号直达
+        # QML load_qml 拼类型名。统一走 _system_theme（ADR-714）。
+        last_theme = _system_theme()
         while not self.isInterruptionRequested():
-            current_theme = darkdetect.theme()
-            if current_theme != last_theme:
+            current_theme = _system_theme()
+            if current_theme is not None and current_theme != last_theme:
                 last_theme = current_theme
                 self.themeChanged.emit(current_theme)
                 print(f"Theme changed: {current_theme}")
@@ -96,7 +129,6 @@ class ThemeListener(QThread):
 class ThemeManager(QObject):
     themeChanged = Signal(str)
     backdropChanged = Signal(str)
-    windows = []  # 窗口句柄们（
     _instance = None
 
     # DWM 常量保持不变
@@ -121,7 +153,7 @@ class ThemeManager(QObject):
         可能同时发生，重复 stop 无意义；且退出期必须真正把线程停下来，
         否则 Qt 在销毁仍在运行的 QThread 时直接 qFatal → SIGABRT。
         """
-        listener = self.listener
+        listener = getattr(self, "listener", None)
         self.listener = None
         if listener is None:
             return
@@ -146,11 +178,14 @@ class ThemeManager(QObject):
         self.theme_dict = {"Light": 0, "Dark": 1}
 
         self.listener = None  # 监听线程
+        self.windows = []  # 窗口句柄（实例级，原类属性跨实例共享）
         self.current_theme = DEFAULT_CONFIG["theme"]["current_theme"]  # 当前主题
         self.is_darkdetect_supported = check_darkdetect_support()
 
         try:
-            self.current_theme = AppUIConfig["theme"]["current_theme"]
+            loaded = AppUIConfig["theme"]["current_theme"]
+            if loaded in THEME_NAMES:
+                self.current_theme = loaded
         except Exception as e:
             print(f"Failed to load config because of {e}, using default config")
 
@@ -168,9 +203,20 @@ class ThemeManager(QObject):
         atexit.register(self.clean_up)
 
     def set_window(self, window):  # 绑定窗口句柄
-        hwnd = int(window.winId())
+        # None/无 winId 原实现 AttributeError 裸崩；load() 重复
+        # 调用同句柄无界重复登记（ADR-714）。只认正 int 句柄、
+        # 去重、封顶，非法静默拒绝回 False。
+        try:
+            hwnd = int(window.winId())
+        except Exception:
+            return False
+        if hwnd <= 0 or hwnd in self.windows:
+            return False
+        if len(self.windows) >= MAX_WINDOW_HANDLES:
+            return False
         self.windows.append(hwnd)
         print(f"Window handle set: {hwnd}")
+        return True
 
     def _handle_system_theme(self):
         if self.current_theme == "Auto":
@@ -180,23 +226,29 @@ class ThemeManager(QObject):
             # 保持当前背景效果不变
             self._update_window_theme()
 
-    @Slot(str)
+    @Slot(str, result=int)
     def apply_backdrop_effect(self, effect_type: str):
         """
         应用背景效果
         :param effect_type: str, 背景效果类型（acrylic, mica, tabbed, none）
+        :return: 0 成功；-1 效果非法/平台不支持；-2 非 Windows 或未绑定窗口
+
+        ADR-714：先校验后动作。原实现未知效果在 Windows 上先
+        emit backdropChanged 再回 -1，QML 据信号把
+        backdropEnabled 置真而效果并未应用；十万字入参还会
+        整串 print 刷屏。非法/不支持一律不发信号、不写配置。
         """
-        self._update_window_theme()
+        if effect_type not in BACKDROP_EFFECTS:
+            return -1
         if not is_windows() or not self.windows:
             print(f'Cannot apply effect "{effect_type}" on this platform')
             return -2  # 非 windows或未绑定窗口
-        self.backdropChanged.emit(effect_type)
-
-        accent_state = ACCENT_STATES.get(effect_type, 0)
         if not ACCENT_SUPPORT.get(effect_type, False):
             print(f'Effect "{effect_type}" not supported on this platform')
             return -1  # 效果不支持
 
+        self._update_window_theme()
+        accent_state = ACCENT_STATES[effect_type]
         for hwnd in self.windows:
             if is_win11():
                 ctypes.windll.dwmapi.DwmSetWindowAttribute(
@@ -209,10 +261,7 @@ class ThemeManager(QObject):
                 self._apply_win10_effect(effect_type, hwnd)
 
         AppUIConfig["backdrop_effect"] = effect_type
-        # print(
-        #     f"Applied \"{effect_type.strip().capitalize()}\" effect with "
-        #     f"{platform.system() + '11' if is_win11() else '10'}"
-        # )
+        self.backdropChanged.emit(effect_type)
         return 0  # 成功
 
     def _apply_win10_effect(self, effect_type, hwnd):
@@ -220,9 +269,19 @@ class ThemeManager(QObject):
         应用 Windows 10 背景效果
         :param effect_type: str, 背景效果类型（acrylic, tabbed(actually blur)
         """
+        if effect_type not in ACCENT_STATES:
+            return
         backdrop_color = AppUIConfig["win10_feat"][
             "backdrop_dark" if self.is_dark_theme() else "backdrop_light"
         ]
+        if (
+            not isinstance(backdrop_color, int)
+            or isinstance(backdrop_color, bool)
+            or not 0 <= backdrop_color <= 0xFFFFFFFF
+        ):
+            backdrop_color = DEFAULT_CONFIG["win10_feat"][
+                "backdrop_dark" if self.is_dark_theme() else "backdrop_light"
+            ]
 
         accent = ACCENT_POLICY()
         accent.AccentState = ACCENT_STATES[effect_type]
@@ -292,25 +351,36 @@ class ThemeManager(QObject):
         return self._actual_theme() == "Dark"
 
     def _actual_theme(self):
-        """实际应用的主题"""
-        if self.current_theme == "Auto":
-            return (
-                darkdetect.theme() or "Light"
-                if self.is_darkdetect_supported
-                else "Light"
-            )
-        return self.current_theme
+        """实际应用的主题（恒回 Light/Dark，ADR-714）。
 
-    @Slot(str)
+        原实现 Auto 时 darkdetect 回怪值（如 "Purple"）原样
+        透传，_update_window_theme 查 theme_dict KeyError、
+        QML load_qml 拿怪值拼类型名；darkdetect 抛异常则
+        get_theme Slot 裸崩。current_theme 被直改成非法值
+        同样回 Light，不透传。
+        """
+        if self.current_theme == "Auto":
+            if self.is_darkdetect_supported:
+                return _system_theme() or "Light"
+            return "Light"
+        return (
+            self.current_theme if self.current_theme in ("Light", "Dark") else "Light"
+        )
+
+    @Slot(str, result=bool)
     def toggle_theme(self, theme: str):  # 切换主题
-        if theme not in ["Auto", "Light", "Dark"]:  # 三状态
-            return
+        if theme not in THEME_NAMES:  # 三状态
+            return False
         if self.current_theme != theme:
             print(f"Switching to '{theme}' theme")
             self.current_theme = theme
             AppUIConfig["theme"]["current_theme"] = theme
+            # 嵌套赋值不触发 __setitem__ 保存，原实现要等退出
+            # clean_up 才落盘，崩溃/强杀即丢主题选择（ADR-714）。
+            AppUIConfig.save_config()
             self._update_window_theme()
             self.themeChanged.emit(self._actual_theme())
+        return True
 
     @Slot(result=str)
     def get_theme(self):
@@ -319,20 +389,30 @@ class ThemeManager(QObject):
     @Slot(result=str)
     def get_theme_name(self):
         """获取当前主题名称"""
-        return self.current_theme
+        return (
+            self.current_theme
+            if self.current_theme in THEME_NAMES
+            else DEFAULT_CONFIG["theme"]["current_theme"]
+        )
 
     @Slot(result=str)
     def get_backdrop_effect(self):
         """获取当前背景效果"""
-        return AppUIConfig["backdrop_effect"]
+        effect = AppUIConfig["backdrop_effect"]
+        return (
+            effect if effect in BACKDROP_EFFECTS else DEFAULT_CONFIG["backdrop_effect"]
+        )
 
-    @Slot(str)
+    @Slot(str, result=bool)
     def set_theme_color(self, color):
-        """设置当前主题颜色"""
-        AppUIConfig["theme_color"] = color
-        AppUIConfig.save_config()
+        """设置当前主题颜色（非法色拒绝且不落盘，ADR-714）。"""
+        if not is_valid_theme_color(color):
+            return False
+        AppUIConfig["theme_color"] = color  # __setitem__ 即保存
+        return True
 
     @Slot(result=str)
     def get_theme_color(self):
         """获取当前主题颜色"""
-        return AppUIConfig["theme_color"]
+        color = AppUIConfig["theme_color"]
+        return color if is_valid_theme_color(color) else DEFAULT_CONFIG["theme_color"]

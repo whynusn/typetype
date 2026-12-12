@@ -13,24 +13,31 @@ except ImportError:
     fcntl = None
 
 
+def _windows_build():
+    """Windows build 号安全解析（ADR-714）。
+
+    原实现 ``int(platform.version().split(".")[2])`` 在 version
+    为空/少段/非数字时裸崩，且本模块 import 期 DEFAULT_CONFIG
+    就调用 is_win10/is_win11——解析失败等于打崩启动。release
+    字符串词典序比较（"8.1" >= "10" 为真）也不再参与判定，
+    只认 build 号：Win10 首版 10240、Win11 首版 22000。
+    解析不了回 None，调用方按不支持处理。
+    """
+    try:
+        parts = str(platform.version()).split(".")
+        return int(parts[2])
+    except (IndexError, ValueError):
+        return None
+
+
 def is_win11():
-    return bool(
-        is_windows()
-        and (
-            platform.release() >= "10"
-            and int(platform.version().split(".")[2]) >= 22000
-        )
-    )
+    build = _windows_build()
+    return bool(is_windows() and build is not None and build >= 22000)
 
 
 def is_win10():
-    return bool(
-        is_windows()
-        and (
-            platform.release() >= "10"
-            and int(platform.version().split(".")[2]) >= 10240
-        )
-    )
+    build = _windows_build()
+    return bool(is_windows() and build is not None and build >= 10240)
 
 
 def is_windows():
@@ -165,6 +172,35 @@ def _clean_bounded_value(value):
         return None
 
 
+_THEME_COLOR_HEX = None  # 懒编译的 hex 回退正则
+
+
+def is_valid_theme_color(value) -> bool:
+    """主题色值域单点（ADR-714）：只认 Qt 能解析的颜色字符串。
+
+    ADR-713 只查非空 ≤64 字，"not-a-color"/"#12" 这类非法色
+    照样落盘，QML ``Qt.color()`` 解析失败回透明、主色静默
+    失效且无自愈。判定与 QML 同口径走 ``QColor.fromString``
+    （hex #RGB/#RRGGBB/#AARRGGBB、命名色、transparent 均
+    合法，逐字保留）；Qt 不可用时回退 hex/transparent 形状。
+    """
+    if not isinstance(value, str) or not value or len(value) > 64:
+        return False
+    try:
+        from PySide6.QtGui import QColor
+
+        return QColor.fromString(value).isValid()
+    except Exception:
+        global _THEME_COLOR_HEX
+        if _THEME_COLOR_HEX is None:
+            import re
+
+            _THEME_COLOR_HEX = re.compile(
+                r"#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})\Z"
+            )
+        return value == "transparent" or bool(_THEME_COLOR_HEX.match(value))
+
+
 def clean_ui_config(raw, defaults):
     """ui 段清洗单点：已知键值域校验、未知键有界保留。
 
@@ -206,7 +242,7 @@ def clean_ui_config(raw, defaults):
                             feat[sub_key] = cleaned
             result["win10_feat"] = feat
         elif key == "theme_color":
-            if isinstance(value, str) and 0 < len(value) <= 64:
+            if is_valid_theme_color(value):
                 result["theme_color"] = value
         elif key == "backdrop_effect":
             if value in ("none", "acrylic", "mica", "tabbed"):

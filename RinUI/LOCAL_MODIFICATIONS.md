@@ -473,6 +473,20 @@ null 后仍调 `get_theme_name()` 刷 TypeError；`TextArea.qml` background
 
 ---
 
+## 11. core/theme.py + core/config.py + core/launcher.py + themes/theme.qml 主题直达面形状收口（2026-12-12，ADR-714）
+
+**问题**: 非法主题色落盘后 QML 解析回透明不自愈；未知 backdrop 先发信号后报错；`set_window(None)` 裸崩且同句柄重复登记无界；darkdetect 抛异常/回怪值让 Slot 裸崩、监听线程静默死亡；平台版本字符串少段/非数字在 import 期裸崩；launcher 传字符串 `.value` 裸崩；主题切换等退出才落盘。
+
+**修改**:
+- `is_valid_theme_color` 值域单点（QColor 口径），清洗与 Slot 共用，非法拒绝不落盘；theme.qml 据 Slot 返回值才写 primaryColor。
+- backdrop 先校验后动作，非法/不支持不发信号不写配置；set_window 正 int/去重/封顶 64、windows 改实例级。
+- `_system_theme` 只认 Light/Dark、异常回 None，`_actual_theme` 恒回 Light/Dark；toggle 即时落盘。
+- Windows 只认 build 号、mac_ver/release 数字解析失败回不支持；launcher 枚举与等值字符串都认、非法 ValueError，setIcon 路径校验。
+
+**验证**: `tests/test_adr714_theme_manager_shape_closure.py` 76 则；全量 pytest 新增失败 0。
+
+---
+
 ## 📊 修改统计
 
 | 维度 | 数值 |

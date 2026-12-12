@@ -1116,6 +1116,8 @@ RinUI 是 vendored 第三方框架。必要的修改记录在 `RinUI/LOCAL_MODIF
 2. `NavigationBar.qml` — Back 按钮水平对齐
 3. `NavigationView.qml` — StackView 重构为单实例
 4. `FluentPage.qml` — 移除 OpacityMask（GPU 阻塞）+ anchors 替换为 x/y
+5. `core/config.py` — ui 段形状收口（ADR-713）+ 主题色值域/平台 build 解析（ADR-714）
+6. `core/theme.py` / `core/launcher.py` / `themes/theme.qml` — 主题直达面形状收口（ADR-714）
 
 ---
 

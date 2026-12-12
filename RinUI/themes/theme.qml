@@ -45,7 +45,7 @@ Item {
             console.error("ThemeManager is not defined.")
             return -1
         }
-        ThemeManager.apply_backdrop_effect(effect)
+        return ThemeManager.apply_backdrop_effect(effect)
     }
 
     function getBackdropEffect() {
@@ -76,8 +76,12 @@ Item {
             return
         }
 
+        // 非法色不落盘也不污染 primaryColor（ADR-714）
+        if (!ThemeManager.set_theme_color(hex)) {
+            console.error("Invalid color format:", color)
+            return
+        }
         Utils.primaryColor = hex
-        ThemeManager.set_theme_color(hex)
     }
 
     function getThemeColor() {
