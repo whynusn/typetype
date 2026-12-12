@@ -1067,7 +1067,7 @@ src/qml/typing/TypingLoadErrorBar.qml        # 跟打页载文失败持久错误
 | `UpdateAdapter` | `presentation/adapters/update_adapter.py` | 平台资产匹配、下载解压、调用 updater 脚本；Bridge 信号代理；下载编排侧目标测试 `tests/test_update_adapter.py`（ADR-523，71 则：版本解析×8、sha256 取值×4、候选构造×3、重试编排×6、安装编排×9、进度回调×9、解压安全×13、updater 调用×10、版本回退与检查流×9） |
 | `updater.sh` / `updater.bat` | `resources/updater/` | 平台替换/重启小工具 |
 | `scripts/gen_version_manifest.py` | `scripts/` | CI 生成并签名 `version.json`（tag / assets / sha256 / Ed25519）；目标测试 `tests/test_gen_version_manifest.py`（ADR-519，35 则：生成侧 + 子进程生成→真实 UpdateChecker 验签端到端 + CI 接线锁定）；`--out` 默认 `None`，`UPDATE_OUT` 环境回退才生效（ADR-519 修掉 argparse 默认值掩盖）；写盘走 atomic_write 原子写（ADR-658） |
-| `build-release.yml` `assert-version` | `.github/workflows/` | 发布 tag / pyproject / `APP_VERSION` 一致性断言 |
+| `build-release.yml` `assert-version` | `.github/workflows/` | 发布 tag / pyproject / `APP_VERSION` 一致性断言；三 build job 与 release job 全部 `needs` 它、抓取为空显式失败（ADR-731：此前无人 needs，版本不一致照样打包发布） |
 
 ### 配置字段
 
@@ -1087,7 +1087,7 @@ src/qml/typing/TypingLoadErrorBar.qml        # 跟打页载文失败持久错误
 
 | 项目 | 位置 / 做法 |
 |:---|:---|
-| 打包 workflow | `.github/workflows/build-release.yml` 三任务（Linux / Windows / macOS），Nuitka 数据包含项三任务一致，统一排除 Qt 翻译与 WebEngine |
+| 打包 workflow | `.github/workflows/build-release.yml` 三任务（Linux / Windows / macOS），Nuitka 数据包含项三任务一致，统一排除 Qt 翻译与 WebEngine；产物验收查可执行本体 + WebEngine 混入即失败、artifact/Release 缺文件报错、全 job timeout、顶层只读权限仅 release 可写、安装全钉版（ADR-731 workflow 假成功收口，守卫 `tests/test_adr731_workflow_false_success.py`） |
 | 发版字体 | 只发子集字体 `resources/fonts/*-subset.ttf`（GB2312 + ASCII + 标点，合计约 1.3 MiB）；全量字体保留在仓库内作为子集源，不进包 |
 | 清单清查 | `scripts/packaging_inventory.py`（纯标准库）：展开 workflow 包含项求和、报告缺失项与跨任务漂移、列出 `resources/` 未进包文件 |
 | worker 子进程 | 打包形态 `sys.executable` 是应用二进制，worker（正则/L3 runner/seccomp 探测）经 `integration/worker_command.py` 单点构造命令、main.py 导入 Qt 前按 `--typetype-worker=<kind>` 分发；开发形态仍走脚本路径（ADR-652）。打包判定单点 `utils/packaging.py:is_compiled`（`__compiled__` 或 `sys.frozen`），worker 与 OTA 更新（安装目录定位）共用（ADR-654）；打包资源根单点 `utils/packaging.py:resource_path`（exe 目录 / macOS Contents/Resources / .app / 开发仓根按存在性选），播种、内置 ott-repo、字体、QML 入口、Qt 文本加载、updater 脚本共用（ADR-655） |

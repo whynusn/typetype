@@ -1,5 +1,12 @@
 name: Multi-Platform Tests
 
+permissions:
+  contents: read
+
+concurrency:
+  group: multi-platform-${{ github.ref }}
+  cancel-in-progress: true
+
 on:
   push:
     branches: [ main, develop, dev/overhaul ]
@@ -10,6 +17,7 @@ jobs:
   test-linux:
     name: 测试 - Linux
     runs-on: ubuntu-latest
+    timeout-minutes: 90
     steps:
       - name: 检出代码
         uses: actions/checkout@v4
@@ -30,8 +38,6 @@ jobs:
       - name: 安装依赖
         run: uv sync --frozen
 
-      - name: 安装测试依赖
-        run: uv pip install pytest
 
       - name: 运行测试
         env:
@@ -41,11 +47,12 @@ jobs:
           # （exit 134）；三平台统一 offscreen 与本地全量口径一致，键盘/
           # 剪贴板事件投递不随原生平台漂移（ADR-648）
           QT_QPA_PLATFORM: 'offscreen'
-        run: uv run --with pytest-github-actions-annotate-failures pytest --verbose
+        run: uv run --with pytest-github-actions-annotate-failures==0.4.3 pytest --verbose
 
   test-windows:
     name: 测试 - Windows
     runs-on: windows-latest
+    timeout-minutes: 90
     steps:
       - name: 检出代码
         uses: actions/checkout@v4
@@ -63,8 +70,6 @@ jobs:
       - name: 安装依赖
         run: uv sync --frozen
 
-      - name: 安装测试依赖
-        run: uv pip install pytest
 
       - name: 运行测试
         env:
@@ -74,11 +79,12 @@ jobs:
           # （exit 134）；三平台统一 offscreen 与本地全量口径一致，键盘/
           # 剪贴板事件投递不随原生平台漂移（ADR-648）
           QT_QPA_PLATFORM: 'offscreen'
-        run: uv run --with pytest-github-actions-annotate-failures pytest --verbose
+        run: uv run --with pytest-github-actions-annotate-failures==0.4.3 pytest --verbose
 
   test-macos:
     name: 测试 - macOS
     runs-on: macos-latest
+    timeout-minutes: 90
     steps:
       - name: 检出代码
         uses: actions/checkout@v4
@@ -96,8 +102,6 @@ jobs:
       - name: 安装依赖
         run: uv sync --frozen
 
-      - name: 安装测试依赖
-        run: uv pip install pytest
 
       - name: 运行测试
         env:
@@ -107,4 +111,4 @@ jobs:
           # （exit 134）；三平台统一 offscreen 与本地全量口径一致，键盘/
           # 剪贴板事件投递不随原生平台漂移（ADR-648）
           QT_QPA_PLATFORM: 'offscreen'
-        run: uv run --with pytest-github-actions-annotate-failures pytest --verbose
+        run: uv run --with pytest-github-actions-annotate-failures==0.4.3 pytest --verbose

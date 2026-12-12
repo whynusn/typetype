@@ -36,7 +36,9 @@ def test_merge_instance_endpoints_appends_new_and_sorts_by_priority():
         "https://b.example",
         "https://a.example",
     ]
-    assert merged[1] == existing[1] and merged[1] is not existing[1]  # ADR-724 拷贝断别名
+    assert (
+        merged[1] == existing[1] and merged[1] is not existing[1]
+    )  # ADR-724 拷贝断别名
     assert merged[3] == existing[0] and merged[3] is not existing[0]
 
 

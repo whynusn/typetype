@@ -75,7 +75,6 @@ def test_copy_score_propagates_result(monkeypatch) -> None:
     assert bridge.copyScoreMessage() is False
 
 
-
 def test_weak_chars_no_service_emits_failure_not_empty_success() -> None:
     adapter = CharStatsAdapter(char_stats_service=None)
     loaded: list = []

@@ -1901,4 +1901,3 @@ class TestBridgeRegistryRepoSignals:
 
         bridge.setRepoPinnedRef(url, "")
         assert runtime_config.source_repos.repos[0].pinned_ref == ""
-

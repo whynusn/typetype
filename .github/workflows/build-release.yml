@@ -6,7 +6,7 @@ on:
       - 'v*'
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: release-${{ github.ref }}
@@ -16,6 +16,7 @@ jobs:
   assert-version:
     name: 断言版本一致（ADR-014 决策 1）
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: 检出代码
         uses: actions/checkout@v4
@@ -28,6 +29,10 @@ jobs:
           echo "tag=${GITHUB_REF_NAME} → ${tag}"
           echo "pyproject.version=${pyproject_version}"
           echo "APP_VERSION=${app_version}"
+          test -n "${pyproject_version}" && test -n "${app_version}" || {
+            echo "❌ 版本抓取为空：pyproject(${pyproject_version}) APP_VERSION(${app_version})"
+            exit 1
+          }
           if [ "${tag}" != "${pyproject_version}" ] || [ "${tag}" != "${app_version}" ]; then
             echo "❌ 版本不一致：tag(${tag}) pyproject(${pyproject_version}) APP_VERSION(${app_version})"
             exit 1
@@ -35,8 +40,10 @@ jobs:
           echo "✅ 三处版本一致"
 
   build-linux:
+    needs: [assert-version]
     name: 打包 - Linux
     runs-on: ubuntu-latest
+    timeout-minutes: 120
     steps:
       - name: 检出代码
         uses: actions/checkout@v4
@@ -64,8 +71,8 @@ jobs:
         run: uv run python -m ensurepip --upgrade
         working-directory: build-src
 
-      - name: 升级 Nuitka
-        run: uv pip install --upgrade nuitka --index-url https://pypi.org/simple
+      - name: 安装 Nuitka（钉版）
+        run: uv pip install nuitka==4.4.3 --index-url https://pypi.org/simple
         working-directory: build-src
 
       - name: 运行打包
@@ -96,6 +103,14 @@ jobs:
         run: |
           DIST_DIR="build-src/deployment/main.dist"
           if [ -d "$DIST_DIR" ]; then
+            test -x "$DIST_DIR/main" || test -x "$DIST_DIR/main.bin" || {
+              echo "Linux 发行目录缺可执行文件 main/main.bin"
+              exit 1
+            }
+            if find "$DIST_DIR" -iname "*WebEngine*" | grep -q .; then
+              echo "Linux 发行目录混入 WebEngine（应被 --noinclude-dlls 排除）"
+              exit 1
+            fi
             test -f "$DIST_DIR/resources/ott-repo/ott-repo.json"
             test -f "$DIST_DIR/resources/updater/updater.sh"
             tar -czf typetype-linux-amd64.tar.gz -C "$DIST_DIR" .
@@ -107,12 +122,15 @@ jobs:
       - name: 上传 artifact
         uses: actions/upload-artifact@v4
         with:
+          if-no-files-found: error
           name: typetype-linux-amd64
           path: typetype-linux-amd64.tar.gz
 
   build-windows:
+    needs: [assert-version]
     name: 打包 - Windows
     runs-on: windows-latest
+    timeout-minutes: 120
     steps:
       - name: 检出代码
         uses: actions/checkout@v4
@@ -140,8 +158,8 @@ jobs:
         run: uv run python -m ensurepip --upgrade
         working-directory: build-src
 
-      - name: 升级 Nuitka
-        run: uv pip install --upgrade nuitka --index-url https://pypi.org/simple
+      - name: 安装 Nuitka（钉版）
+        run: uv pip install nuitka==4.4.3 --index-url https://pypi.org/simple
         working-directory: build-src
 
       - name: 运行打包
@@ -175,10 +193,12 @@ jobs:
         run: |
           $distDir = "build-src\deployment\main.dist"
           if (Test-Path $distDir) {
+            if (-not (Test-Path "$distDir\main.exe")) { throw "Windows 发行目录缺可执行文件 main.exe" }
             if (-not (Test-Path "$distDir\resources\ott-repo\ott-repo.json")) { throw "内置 OTT Repo 未进入 Windows 发行目录" }
             if (-not (Test-Path "$distDir\resources\updater\updater.bat")) { throw "Windows updater 未进入发行目录" }
-            # 列出文件用于调试
-            Get-ChildItem $distDir -Recurse -Filter "*WebEngine*" | ForEach-Object { Write-Host "Found: $($_.FullName)" }
+            # WebEngine 应被 --noinclude-dlls 排除，混入即失败
+            $webEngine = Get-ChildItem $distDir -Recurse -Filter "*WebEngine*"
+            if ($webEngine) { throw "Windows 发行目录混入 WebEngine: $($webEngine.FullName -join ', ')" }
             Compress-Archive -Path "$distDir\*" -DestinationPath typetype-windows-amd64.zip
           }
           else {
@@ -189,12 +209,15 @@ jobs:
       - name: 上传 artifact
         uses: actions/upload-artifact@v4
         with:
+          if-no-files-found: error
           name: typetype-windows-amd64
           path: typetype-windows-amd64.zip
 
   build-macos:
+    needs: [assert-version]
     name: 打包 - macOS
     runs-on: macos-latest
+    timeout-minutes: 120
     steps:
       - name: 检出代码
         uses: actions/checkout@v4
@@ -222,8 +245,8 @@ jobs:
         run: uv run python -m ensurepip --upgrade
         working-directory: build-src
 
-      - name: 升级 Nuitka
-        run: uv pip install --upgrade nuitka --index-url https://pypi.org/simple
+      - name: 安装 Nuitka（钉版）
+        run: uv pip install nuitka==4.4.3 --index-url https://pypi.org/simple
         working-directory: build-src
 
       - name: 运行打包
@@ -253,6 +276,16 @@ jobs:
         run: |
           DIST_DIR="build-src/deployment/main.app"
           if [ -d "$DIST_DIR" ]; then
+            if [ -x "$DIST_DIR/Contents/MacOS/main" ] || [ -x "$DIST_DIR/Contents/MacOS/main.bin" ]; then
+              :
+            else
+              echo "macOS 发行包缺可执行文件 Contents/MacOS/main"
+              exit 1
+            fi
+            if find "$DIST_DIR" -iname "*WebEngine*" | grep -q .; then
+              echo "macOS 发行包混入 WebEngine"
+              exit 1
+            fi
             if [ -f "$DIST_DIR/Contents/MacOS/resources/ott-repo/ott-repo.json" ]; then
               :
             elif [ -f "$DIST_DIR/resources/ott-repo/ott-repo.json" ]; then
@@ -280,13 +313,17 @@ jobs:
       - name: 上传 artifact
         uses: actions/upload-artifact@v4
         with:
+          if-no-files-found: error
           name: typetype-macos
           path: typetype-macos.zip
 
   release:
     name: 发布 Release
     runs-on: ubuntu-latest
-    needs: [build-linux, build-windows, build-macos]
+    timeout-minutes: 30
+    needs: [assert-version, build-linux, build-windows, build-macos]
+    permissions:
+      contents: write
     steps:
       - name: 检出完整仓库历史
         uses: actions/checkout@v4
@@ -299,7 +336,7 @@ jobs:
           python-version: '3.12'
 
       - name: 安装 manifest 签名依赖
-        run: python -m pip install --disable-pip-version-check cryptography
+        run: python -m pip install --disable-pip-version-check cryptography==46.0.5
 
       - name: 下载 Linux artifact
         uses: actions/download-artifact@v4
@@ -414,6 +451,7 @@ jobs:
             release-assets/typetype-macos.zip
             release-assets/version.json
           draft: false
+          fail_on_unmatched_files: true
           generate_release_notes: true
           body: ${{ steps.changelog.outputs.body }}
           prerelease: false

@@ -34,7 +34,9 @@ def test_validate_script_url_accepts_public_domain_and_ip():
     # 域名形式放行：公网性由 manifest 审核保证，不做 DNS。
     assert validate_script_url("https://EXAMPLE.COM./s.py") is True
     assert validate_script_url("https://8.8.8.8/s.py") is True
-    assert validate_script_url("https://[2606:4700:4700::1111]/s.py") is True  # ADR-724 裸 IPv6 非合法 URL 形
+    assert (
+        validate_script_url("https://[2606:4700:4700::1111]/s.py") is True
+    )  # ADR-724 裸 IPv6 非合法 URL 形
 
 
 def test_validate_script_url_rejects_scheme_and_host_shape():

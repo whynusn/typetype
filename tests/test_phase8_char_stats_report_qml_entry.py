@@ -176,7 +176,7 @@ class TestBridgeContract:
         assert "self._char_stats_adapter.buildReport(top_n, min_count)" in source
         # 本轮插入不得抢占相邻槽的装饰器：queueTextSession
         # 仍须带 @Slot(list)。
-        assert "@Slot(\"QVariantMap\")\n    def queueTextSession" in source  # ADR-640
+        assert '@Slot("QVariantMap")\n    def queueTextSession' in source  # ADR-640
 
     def test_adapter_surface(self):
         source = _code(ADAPTER)
