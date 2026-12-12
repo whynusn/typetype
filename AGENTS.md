@@ -777,6 +777,23 @@ contentX 全部正常），静态测试与场景断言全过，只有截图能�
 
 **历史**：2026-12-13 ADR-726 由 PR #55 CI 红定位。
 
+### ⚠️ 场景 click/type 不核实落点就是假成功，childAt 几何命中不能判覆盖
+
+**问题**：`click` 目标被未落定遮罩盖住、不可见或已禁用时事件照发、
+步骤照 pass（ADR-726 的 CI 红即此类）；`type` 聚焦后不读回
+`activeFocus`，文本可静默打进别的字段；`type`/`call` 的 `expect`
+一次性求值与 `assert` 轮询口径不一。
+
+**正确做法**：引擎发送前核实（ADR-727）——click 查可见 + 使能 +
+命中（最顶层吃左键项须是目标/其子孙/其祖先，同级 MouseArea 合法
+覆盖须步骤声明 `allow_unreachable` 且数量守卫钉死）；type app 模式
+核实 `activeFocus`；type/call expect 轮询。判覆盖不能用 `childAt`：
+RinUI ShaderEffectSource 背景层盖满窗口却不吃鼠标，几何命中全是
+误报，要按 `acceptedMouseButtons` 找真正吃点击的项。静态守卫：
+`tests/test_ui_probe_click_hit_adr727.py`。
+
+**历史**：2026-12-13 ADR-727 延续 ADR-726 假成功审计实测。
+
 ### ⚠️ 「隔离标记存在」不等于「环境已改写」
 
 **问题**：`tools/ui_probe/env.py` 用 `UI_PROBE_HOME` 标记"本进程已在沙箱内"。

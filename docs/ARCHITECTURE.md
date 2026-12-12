@@ -147,6 +147,11 @@ QML 绑定环与警告，产出结构化 JSON（AI agent 消费接口）。四�
 （`exists: false`），框外元素 `visible: true` 在对话框打开期间也为真、
 证明不了已关；关键按键用 `key.find` 声明收件人，引擎先聚焦并核实
 `activeFocus` 再发键，避免与关窗遮罩/焦点恢复竞态（CI 慢机器实测）。
+交互原语落点核实（ADR-727）：`click` 发送前查目标可见、使能与命中
+（最顶层吃左键项须是目标/其子孙/其祖先，同级 MouseArea 合法覆盖须
+步骤声明 `allow_unreachable`），被遮罩吃掉的点击在 click 本身报错而非
+后续断言显形；`type` app 模式核实 `activeFocus`；`type`/`call` 的
+`expect` 与 `assert` 同口径轮询。
 
 场景 DSL 只引用 a11y 语义（objectName / 文本 / 角色 / 索引路径），不 import
 任何 typetype 或 RinUI 类型——AI agent 可直接编写与评审；为让关键节点可稳定

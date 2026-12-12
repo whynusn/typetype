@@ -52,6 +52,8 @@ steps:
   - name: 失能时点按无事发生（仍失能）
     action: click
     find: {objectName: exportSnapshotFullButton}
+    # 有意点失能按钮：验无事发生，ADR-727 显式豁免落点核实
+    allow_unreachable: true
 
   - action: assert
     find: {objectName: exportSnapshotFullButton}

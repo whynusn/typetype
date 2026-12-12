@@ -440,6 +440,18 @@ class ScenarioRunner:
 
     # -- 步骤 --
 
+    def _evaluate_step_expect(self, step: dict, selector, root) -> dict:
+        """type/call 的 expect 与 assert 同口径轮询（ADR-727）。
+
+        旧口径一次性求值：call 触发异步回包 / type 后统计晚一帧
+        落地时，慢机器上误报失败、快机器上掩盖。timeout_ms 与
+        定位共用步骤预算（默认 5s，0 = 一次性）。
+        """
+        timeout_ms = int(step.get("timeout_ms", 5000))
+        if timeout_ms:
+            return evaluate_until(self, selector, step["expect"], root, timeout_ms)
+        return evaluate_expect(self, selector, step["expect"], root)
+
     def run_step(self, step: dict) -> StepResult:
         action = step.get("action")
         if action not in _ACTIONS:
@@ -493,6 +505,7 @@ class ScenarioRunner:
                 result.detail["node"] = driver.click(
                     Selector.from_dict(step["find"]),
                     timeout_ms=int(step.get("timeout_ms", 5000)),
+                    allow_unreachable=bool(step.get("allow_unreachable")),
                 )
             elif action == "type":
                 selector = Selector.from_dict(step["find"])
@@ -506,7 +519,7 @@ class ScenarioRunner:
                 result.detail["text"] = text
                 result.detail["mode"] = step.get("mode", "ime")
                 if step.get("expect"):
-                    outcome = evaluate_expect(self, selector, step["expect"], root)
+                    outcome = self._evaluate_step_expect(step, selector, root)
                     result.detail.update(outcome["actual"])
                     if outcome["failures"]:
                         result.status = "fail"
@@ -534,7 +547,7 @@ class ScenarioRunner:
                     value if isinstance(value, (str, int, float, bool)) else str(value)
                 )
                 if step.get("expect"):
-                    outcome = evaluate_expect(self, selector, step["expect"], root)
+                    outcome = self._evaluate_step_expect(step, selector, root)
                     result.detail.update(outcome["actual"])
                     if outcome["failures"]:
                         result.status = "fail"
@@ -799,10 +812,24 @@ steps:
     key: Return
     find: {objectName: 不存在的节点}
     timeout_ms: 300
+  - name: 轮询 type expect 必然超时（type.expect）
+    action: type
+    find: {objectName: typingInput}
+    text: "x"
+    timeout_ms: 300
+    expect:
+      text_equals: "这个文本绝对不存在"
+  - name: 轮询 call expect 必然超时（call.expect）
+    action: call
+    find: {objectName: typingInput}
+    method: forceActiveFocus
+    timeout_ms: 300
+    expect:
+      text_equals: "这个文本绝对不存在"
 """
 
 #: 自检场景里必然失败的步骤数 / 必须通过的步骤名
-_SELFCHECK_EXPECTED_FAILURES = 6
+_SELFCHECK_EXPECTED_FAILURES = 8
 _SELFCHECK_MUST_PASS = ("轮询等待应立即成立", "带收件人的按键应成立（key.find 先聚焦）")
 
 
@@ -824,7 +851,7 @@ def run_selfcheck(repo_root: Path) -> dict:
     return {
         "ok": len(failed_steps) == expected
         and report["summary"]["failed"] == expected
-        and len(polled) == 4
+        and len(polled) == 6
         and len(must_pass) == len(_SELFCHECK_MUST_PASS)
         and all(s["status"] == "pass" for s in must_pass),
         "expected_failures": expected,

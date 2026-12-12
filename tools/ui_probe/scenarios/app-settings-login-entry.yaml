@@ -49,6 +49,7 @@ steps:
   - name: I6a：密码框 Enter 提交（空用户名 → 同步报错）
     action: key
     key: Return
+    find: {objectName: wenlaiPasswordField}
 
   - name: 空用户名报错行出现
     action: wait
@@ -72,6 +73,7 @@ steps:
   - name: I6a：用户名框 Enter 进密码框
     action: key
     key: Return
+    find: {objectName: wenlaiUsernameField}
 
   - name: 焦点落在密码框
     action: assert

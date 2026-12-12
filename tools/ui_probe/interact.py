@@ -273,14 +273,95 @@ class Driver:
             self.pump(80)  # 让惯性/动画落地后再取坐标
         return moved
 
-    def click(self, selector: Selector, timeout_ms: int = 0) -> dict:
+    def _mouse_blocker(self, scene_point: QPointF) -> QQuickItem | None:
+        """场景坐标处最顶层真正吃鼠标左键的项（无则 None）。
+
+        ``childAt`` 是纯几何命中：RinUI 的 ShaderEffectSource
+        背景层盖满窗口却不吃鼠标，按它判覆盖全是误报（ADR-727
+        首跑实测）。Qt 鼠标分发只落在接受左键的项上，故按
+        堆叠序（z + 子项序）自上而下找第一个可见、使能、
+        含该点且 ``acceptedMouseButtons`` 含左键的项——遮罩的
+        MouseArea、弹窗 scrim 都在这一类。根不是 Item 时
+        返回 None（判不了，不误报）。
+        """
+        root = self.root if isinstance(self.root, QQuickItem) else None
+        if root is None:
+            return None
+
+        def search(item: QQuickItem) -> QQuickItem | None:
+            if not item.isVisible() or not item.isEnabled():
+                return None
+            local = item.mapFromScene(scene_point)
+            if not item.contains(local):
+                return None
+            # 子项序即堆叠序（后者上），z 大者上；自上而下找
+            ordered = sorted(
+                enumerate(item.childItems()),
+                key=lambda pair: (pair[1].z(), pair[0]),
+                reverse=True,
+            )
+            for _index, child in ordered:
+                found = search(child)
+                if found is not None:
+                    return found
+            buttons = item.acceptedMouseButtons()
+            if buttons & Qt.MouseButton.LeftButton:
+                return item
+            return None
+
+        return search(root)
+
+    def _is_descendant(self, obj: QQuickItem) -> bool:
+        return isinstance(self.root, QQuickItem) and self._is_ancestor(self.root, obj)
+
+    @staticmethod
+    def _is_ancestor(ancestor: QQuickItem, obj: QQuickItem) -> bool:
+        node: QQuickItem | None = obj
+        while node is not None:
+            if node is ancestor:
+                return True
+            node = node.parentItem()
+        return False
+
+    def click(
+        self, selector: Selector, timeout_ms: int = 0, allow_unreachable: bool = False
+    ) -> dict:
         obj, info = self.locate_until(selector, timeout_ms)
         target: QObject = self.window if self.window is not None else obj
         if isinstance(obj, QQuickItem):
-            obj.forceActiveFocus()
             self.scroll_into_view(obj)
             local = QPointF(obj.width() / 2, obj.height() / 2)
             scene = obj.mapToScene(local)
+            # ADR-727：点击前核实落点——不可见 / 禁用 / 被遮罩盖住的
+            # 点击发出去也只会被吃掉，步骤却报 pass，是假成功。
+            # allow_unreachable 是显式豁免（有意点失能按钮验无事
+            # 发生、组件模式对话框未打开按钮不可见、同级 MouseArea
+            # 合法覆盖），场景须声明且数量由静态守卫钉死。
+            if not allow_unreachable and not obj.isVisible():
+                raise LookupError(
+                    f"目标不可见，点击落空：{info.get('type')} "
+                    f"{info.get('objectName') or ''}"
+                )
+            if not allow_unreachable and not obj.isEnabled():
+                raise LookupError(
+                    f"目标已禁用，点击不会生效：{info.get('type')} "
+                    f"{info.get('objectName') or ''}"
+                )
+            if not allow_unreachable and self._is_descendant(obj):
+                blocker = self._mouse_blocker(scene)
+                if blocker is not None and not (
+                    blocker is obj
+                    or self._is_ancestor(blocker, obj)
+                    or self._is_ancestor(obj, blocker)
+                ):
+                    raise LookupError(
+                        f"目标被覆盖，点击会被吃掉：{info.get('type')} "
+                        f"{info.get('objectName') or ''} 吃点击的是 "
+                        f"{blocker.metaObject().className()}"
+                        f"{'#' + blocker.objectName() if blocker.objectName() else ''}"
+                        "（合法不可达时步骤声明 allow_unreachable）"
+                    )
+            obj.forceActiveFocus()
             if self.window is not None:
                 # 坐标还在窗口外就别点了——静默点空比报错更坑（看着像功能坏了）
                 if not (
@@ -320,6 +401,14 @@ class Driver:
         if isinstance(obj, QQuickItem):
             obj.forceActiveFocus()
             self.pump(20)
+            # ADR-727：与 key.find 同口径——app 模式核实焦点真落到
+            # 目标再注入，关窗焦点恢复抢走时报错，不把文本静默
+            # 打进别的字段。组件模式无窗口，activeFocus 恒 False。
+            if self.window is not None and not obj.property("activeFocus"):
+                raise LookupError(
+                    f"焦点没落到输入目标上：{info.get('type')} "
+                    f"{info.get('objectName') or ''} activeFocus=False"
+                )
         target: QObject = self.window if self.window is not None else obj
 
         if mode == "ime":

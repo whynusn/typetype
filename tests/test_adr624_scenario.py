@@ -98,7 +98,9 @@ class _FakeDriver:
     def find_until(self, selector: Selector, timeout_ms: int = 0):
         return self.find(selector)
 
-    def click(self, selector: Selector, timeout_ms: int = 0):
+    def click(
+        self, selector: Selector, timeout_ms: int = 0, allow_unreachable: bool = False
+    ):
         self.click_calls.append(selector)
         if self.click_error is not None:
             raise self.click_error
@@ -1489,14 +1491,16 @@ def test_run_selfcheck_ok(monkeypatch, tmp_path):
                 "轮询断言必然超时（assert.timeout_ms）",
                 "轮询点击必然超时（click.timeout_ms）",
                 "轮询按键定位必然超时（key.find）",
+                "轮询 type expect 必然超时（type.expect）",
+                "轮询 call expect 必然超时（call.expect）",
             ]
         ),
     )
     result = run_selfcheck(tmp_path)
     assert result["ok"] is True
-    assert result["expected_failures"] == 6
-    assert result["actual_failures"] == 6
-    assert len(result["detail"]) == 8
+    assert result["expected_failures"] == 8
+    assert result["actual_failures"] == 8
+    assert len(result["detail"]) == 10
 
 
 def test_run_selfcheck_wrong_failure_count(monkeypatch, tmp_path):
@@ -1513,6 +1517,8 @@ def test_run_selfcheck_polled_too_fast(monkeypatch, tmp_path):
             "轮询断言必然超时（assert.timeout_ms）",
             "轮询点击必然超时（click.timeout_ms）",
             "轮询按键定位必然超时（key.find）",
+            "轮询 type expect 必然超时（type.expect）",
+            "轮询 call expect 必然超时（call.expect）",
         ]
     )
     report["steps"][2]["duration_ms"] = 100  # 轮询失败没等够 250ms
@@ -1531,6 +1537,8 @@ def test_run_selfcheck_must_pass_missing(monkeypatch, tmp_path):
                 "轮询断言必然超时（assert.timeout_ms）",
                 "轮询点击必然超时（click.timeout_ms）",
                 "轮询按键定位必然超时（key.find）",
+                "轮询 type expect 必然超时（type.expect）",
+                "轮询 call expect 必然超时（call.expect）",
             ],
             must_pass_present=False,
         ),
@@ -1549,13 +1557,15 @@ def test_run_selfcheck_must_pass_failed(monkeypatch, tmp_path):
                 "轮询断言必然超时（assert.timeout_ms）",
                 "轮询点击必然超时（click.timeout_ms）",
                 "轮询按键定位必然超时（key.find）",
+                "轮询 type expect 必然超时（type.expect）",
+                "轮询 call expect 必然超时（call.expect）",
             ],
             must_pass_status="fail",
         ),
     )
     result = run_selfcheck(tmp_path)
     assert result["ok"] is False
-    assert result["actual_failures"] == 8
+    assert result["actual_failures"] == 10
 
 
 # ---------------------------------------------------------------------------

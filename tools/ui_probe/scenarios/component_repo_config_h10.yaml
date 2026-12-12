@@ -61,6 +61,8 @@ steps:
   - name: 点「拒绝」
     action: click
     find: {objectName: trustRejectButton}
+    # 组件模式对话框未打开、按钮不可见：直接事件驱动拒绝逻辑
+    allow_unreachable: true
 
   - name: 点「拒绝」后标志立起（小字的显示条件一半成立）
     action: assert

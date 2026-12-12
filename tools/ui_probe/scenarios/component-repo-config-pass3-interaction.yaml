@@ -133,6 +133,9 @@ steps:
         taken_down_sources: []
   - action: click
     find: {objectName: trustConfirmButton}
+    # 组件模式对话框未打开、按钮不可见：直接事件驱动信任逻辑
+    # （app 模式真点击由 app-open-library-dialogs-keyboard 覆盖）
+    allow_unreachable: true
   - action: assert
     find: {objectName: repoConfigDialog}
     expect:
