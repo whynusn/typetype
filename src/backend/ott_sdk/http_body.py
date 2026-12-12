@@ -32,7 +32,9 @@
 
 from __future__ import annotations
 
+import inspect
 import ipaddress
+import itertools
 import math
 import re
 import time
@@ -50,6 +52,7 @@ __all__ = [
     "RedirectPolicyError",
     "read_limited",
     "resolve_deadline_s",
+    "resolve_max_bytes",
     "resolve_redirect",
     "strip_sensitive_headers",
     "urlopen_with_redirect_policy",
@@ -63,17 +66,49 @@ DEFAULT_FETCH_DEADLINE_S = 30.0
 _CHUNK_SIZE = 64 * 1024
 
 
+# ADR-724：与 utils.http_body（ADR-723）同口径同步——
+# deadline 只认真数值（"5" 不强转），巨数钳界，inf / NaN /
+# bool / 容器回落默认，永不无总时长 / 无上限响应体。
+_MAX_DEADLINE_S = 3600.0
+_MAX_RESPONSE_BYTES_CEILING = 64 * 1024 * 1024
+_MAX_URL_LEN = 16384
+
+
+def _finite_number(value: object) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        number = float(value)
+    except (OverflowError, ValueError):
+        return None
+    return number if math.isfinite(number) else None
+
+
 def resolve_deadline_s(deadline_s: float | None) -> float:
     """非正/非有限/非数值的 deadline 回落默认，永不无上限。"""
-    if isinstance(deadline_s, bool):
+    value = _finite_number(deadline_s)
+    if value is None or value <= 0:
         return DEFAULT_FETCH_DEADLINE_S
-    try:
-        value = float(deadline_s)  # type: ignore[arg-type]
-    except (TypeError, ValueError, OverflowError):
-        return DEFAULT_FETCH_DEADLINE_S
-    if not math.isfinite(value) or value <= 0:
-        return DEFAULT_FETCH_DEADLINE_S
-    return value
+    return min(value, _MAX_DEADLINE_S)
+
+
+def resolve_max_bytes(max_bytes: int) -> int:
+    """``max_bytes <= 0``（未给上限）回落默认上限，永不无上限。
+
+    ADR-724：只认真 int / 整数值 float，bool / "5" / 2.5 /
+    NaN / inf / 容器回落默认，巨数钳到 64 MiB 天花板
+    （与 utils.http_body.resolve_max_bytes 同口径）。
+    """
+    if isinstance(max_bytes, bool) or not isinstance(max_bytes, (int, float)):
+        return DEFAULT_MAX_RESPONSE_BYTES
+    if isinstance(max_bytes, float) and (
+        not math.isfinite(max_bytes) or not max_bytes.is_integer()
+    ):
+        return DEFAULT_MAX_RESPONSE_BYTES
+    number = int(max_bytes)
+    if number <= 0:
+        return DEFAULT_MAX_RESPONSE_BYTES
+    return min(number, _MAX_RESPONSE_BYTES_CEILING)
 
 
 class FetchDeadline:
@@ -82,17 +117,35 @@ class FetchDeadline:
     调用方在 urlopen 前创建并传入 ``read_limited``，连接、
     重定向与读体共享同一预算；``remaining()`` 供收紧
     urlopen 的空闲 timeout。
+
+    ADR-724：clock 非可调用回落 monotonic；clock 返回
+    NaN / 非数值 / 抛错一律按已到期处理（fail-closed，
+    NaN 比较恒假不得绕过 deadline 守卫）；``_end`` 事后
+    被改毒化同样按到期。
     """
 
     def __init__(
         self, deadline_s: float | None = None, *, clock: Any = time.monotonic
     ) -> None:
-        self._clock = clock
+        self._clock = clock if callable(clock) else time.monotonic
         self.total_s = resolve_deadline_s(deadline_s)
-        self._end = clock() + self.total_s
+        start = self._now()
+        self._end = None if start is None else start + self.total_s
+
+    def _now(self) -> float | None:
+        try:
+            return _finite_number(self._clock())
+        except Exception:  # noqa: BLE001 - 毒化 clock 按到期
+            return None
 
     def remaining(self) -> float:
-        return self._end - self._clock()
+        end = _finite_number(getattr(self, "_end", None))
+        if end is None:
+            return 0.0
+        now = self._now()
+        if now is None:
+            return 0.0
+        return end - now
 
     @property
     def expired(self) -> bool:
@@ -145,6 +198,9 @@ def _shrink_socket_timeout(response: Any, remaining: float) -> None:
             sock = getattr(raw, "_sock", None)
             if sock is not None:
                 candidates.append(sock)
+    clean_remaining = _finite_number(remaining)
+    if clean_remaining is None or clean_remaining <= 0:
+        return
     for obj in candidates:
         settimeout = getattr(obj, "settimeout", None)
         if not callable(settimeout):
@@ -153,12 +209,54 @@ def _shrink_socket_timeout(response: Any, remaining: float) -> None:
             current = (
                 obj.gettimeout() if callable(getattr(obj, "gettimeout", None)) else None
             )
-            target = remaining if current is None else min(float(current), remaining)
+            current_value = _finite_number(current)
+            target = (
+                clean_remaining
+                if current_value is None or current_value < 0
+                else min(current_value, clean_remaining)
+            )
             if target > 0:
                 settimeout(target)
-        except (OSError, TypeError, ValueError, OverflowError):
+        except Exception:  # noqa: BLE001 - 毒化 socket 替身跳过
             continue
         return
+
+
+def _read_accepts_size(read: object) -> bool:
+    """替身 read 是否接受位置参数（签名判定，不靠试错）。
+
+    与 utils.file_read 同口径：旧口径靠捕获 TypeError 回落
+    无参读，read 内部的 TypeError（真 bug）也被误当签名
+    不符整流重读掩盖错误。签名可判时按签名走，内部
+    TypeError 原样抛；签名不可判（C 实现）默认接受参数。
+    """
+    try:
+        signature = inspect.signature(read)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return True
+    return any(
+        parameter.kind
+        in (
+            inspect.Parameter.POSITIONAL_ONLY,
+            inspect.Parameter.POSITIONAL_OR_KEYWORD,
+            inspect.Parameter.VAR_POSITIONAL,
+        )
+        for parameter in signature.parameters.values()
+    )
+
+
+def _budget_state(budget: Any) -> tuple[bool, float]:
+    """读 deadline 状态：毒化（expired 非 bool / remaining
+    非有限数值 / 访问抛错）一律按已到期 fail-closed。"""
+    try:
+        expired = budget.expired
+        remaining = budget.remaining()
+    except Exception:  # noqa: BLE001 - 毒化 deadline 按到期
+        return True, 0.0
+    clean = _finite_number(remaining)
+    if not isinstance(expired, bool) or clean is None:
+        return True, 0.0
+    return expired or clean <= 0, clean
 
 
 def read_limited(
@@ -177,32 +275,67 @@ def read_limited(
     同一上限与 deadline 校验（生产路径恒为真实 urllib
     响应，替身只存在于测试）。本地文件对象同走此路，
     deadline 对本地读无实际约束（读速远高于预算）。
+
+    ADR-724：max_bytes 经 resolve_max_bytes 清洗（inf /
+    NaN 不再无界、bool / "5" 不冒充、巨数钳界）；response
+    无可调用 read/read1、chunk 非 bytes-like（str / int /
+    list[int] 不强转、None 不假空成功）、deadline 毒化
+    一律返回 ``None`` fail-closed 不裸崩；chunk 超出所请
+    尺寸且将越上限时不拷贝直接拒绝。替身签名按 inspect
+    判定，read 内部 TypeError 原样抛不重读。
     """
-    limit = max_bytes if max_bytes > 0 else DEFAULT_MAX_RESPONSE_BYTES
+    limit = resolve_max_bytes(max_bytes)
     budget = deadline if deadline is not None else FetchDeadline(deadline_s)
+    try:
+        read1 = getattr(response, "read1", None)
+        read = getattr(response, "read", None)
+    except Exception:  # noqa: BLE001 - 毒化 response 属性按失败
+        return None
+    if callable(read1) and not _read_accepts_size(read1):
+        read1 = None
+    if not callable(read1) and not callable(read):
+        return None
+    expired, _remaining = _budget_state(budget)
+    if expired:
+        return None
+    if not callable(read1) and not _read_accepts_size(read):
+        try:
+            raw = read()
+        except TimeoutError:
+            return None
+        expired, _remaining = _budget_state(budget)
+        if (
+            expired
+            or not isinstance(raw, (bytes, bytearray, memoryview))
+            or len(raw) > limit
+        ):
+            return None
+        return bytes(raw)
     want = limit + 1
     chunks: list[bytes] = []
     total = 0
-    read1 = getattr(response, "read1", None)
     while total < want:
-        if budget.expired:
+        expired, remaining = _budget_state(budget)
+        if expired:
             return None
-        _shrink_socket_timeout(response, budget.remaining())
+        _shrink_socket_timeout(response, remaining)
         size = min(_CHUNK_SIZE, want - total)
         try:
-            chunk = read1(size) if callable(read1) else response.read(size)
+            chunk = read1(size) if callable(read1) else read(size)
         except TimeoutError:
             # socket 空闲超时已被收紧到剩余量内，停滞/滴流
             # 在 deadline 处以超时收尾，与到期同口径。
             return None
-        except TypeError:
-            raw = response.read()
-            if raw is None or budget.expired or len(raw) > limit:
-                return None
-            return bytes(raw)
+        if not isinstance(chunk, (bytes, bytearray, memoryview)):
+            return None
         if not chunk:
             break
-        if budget.expired:
+        if len(chunk) > want - total:
+            # 替身无视所请尺寸整份返回：已物化不可挽回，
+            # 但不拷贝、不驻留，直接按超限拒绝。
+            return None
+        expired, _remaining = _budget_state(budget)
+        if expired:
             return None
         chunks.append(bytes(chunk))
         total += len(chunk)
@@ -274,6 +407,34 @@ def _origin(parts: Any) -> tuple[str, str, int | None]:
     return (parts.scheme.lower(), (parts.hostname or "").lower(), port)
 
 
+def _clean_url(value: object) -> str | None:
+    """URL 形状：有界 str、无空白/控制字符/孤立代理。"""
+    if not isinstance(value, str) or not value or len(value) > _MAX_URL_LEN:
+        return None
+    if any(
+        ord(ch) <= 0x20 or ord(ch) == 0x7F or 0xD800 <= ord(ch) <= 0xDFFF
+        for ch in value
+    ):
+        return None
+    return value
+
+
+def _clean_headers(headers: object) -> dict[str, str]:
+    """headers 拷贝归一：dict 只留 str->str（有界扫描）。
+
+    别名拷贝防调用方事后改 dict 回写；非 str 键/值丢弃
+    不裸崩；其余形态回空 dict。dict 子类 items 覆写不
+    采信，走 dict.items 本体。
+    """
+    if not isinstance(headers, dict):
+        return {}
+    return {
+        key: value
+        for key, value in itertools.islice(dict.items(headers), 256)
+        if isinstance(key, str) and isinstance(value, str)
+    }
+
+
 def resolve_redirect(current_url: str, location: str, initial_url: str) -> str:
     """校验一跳重定向并返回绝对目标 URL；违规抛 RedirectPolicyError。
 
@@ -281,12 +442,25 @@ def resolve_redirect(current_url: str, location: str, initial_url: str) -> str:
     LAN 源）允许私网跳转；公网起始不得被服务器一跳带进内网。
     域名解析到私网（DNS rebinding）不在本纯判定内——与起始
     URL 同口径，只有规则解释器做 DNS pin（已知局限，ADR-665）。
+
+    ADR-724：三入参只认有界 str（location=int / 十万字 /
+    含空白控制字符/孤立代理一律 RedirectPolicyError，
+    不裸崩不回显，与 utils.http_body 同口径）。
     """
-    if not location or not location.strip():
+    current_clean = _clean_url(current_url)
+    initial_clean = _clean_url(initial_url)
+    if current_clean is None or initial_clean is None:
+        raise RedirectPolicyError("重定向起始 URL 非法")
+    if not isinstance(location, str) or not location.strip():
         raise RedirectPolicyError("重定向缺少 Location")
-    target = urljoin(current_url, location.strip())
-    current = urlsplit(current_url)
-    initial = urlsplit(initial_url)
+    location_clean = _clean_url(location.strip())
+    if location_clean is None:
+        raise RedirectPolicyError("重定向 Location 非法")
+    target = urljoin(current_clean, location_clean)
+    if len(target) > _MAX_URL_LEN:
+        raise RedirectPolicyError("重定向目标过长")
+    current = urlsplit(current_clean)
+    initial = urlsplit(initial_clean)
     parts = urlsplit(target)
     if parts.scheme.lower() not in ("http", "https"):
         raise RedirectPolicyError(f"重定向 scheme 非 http(s): {parts.scheme}")
@@ -312,12 +486,23 @@ def resolve_redirect(current_url: str, location: str, initial_url: str) -> str:
 def strip_sensitive_headers(
     headers: dict[str, str], current_url: str, target_url: str
 ) -> dict[str, str]:
-    """跨 origin 时剥离敏感/条件头；同 origin 原样返回副本。"""
-    if _origin(urlsplit(current_url)) == _origin(urlsplit(target_url)):
-        return dict(headers)
+    """跨 origin 时剥离敏感/条件头；同 origin 原样返回副本。
+
+    ADR-724：headers 非 dict 回空、非 str 键/值丢弃不
+    裸崩；URL 毒化按跨 origin 处理（fail-safe 剥离）。
+    """
+    cleaned = _clean_headers(headers)
+    current_clean = _clean_url(current_url)
+    target_clean = _clean_url(target_url)
+    if (
+        current_clean is not None
+        and target_clean is not None
+        and _origin(urlsplit(current_clean)) == _origin(urlsplit(target_clean))
+    ):
+        return cleaned
     return {
         key: value
-        for key, value in headers.items()
+        for key, value in cleaned.items()
         if key.lower() not in _SENSITIVE_HEADERS
     }
 
@@ -356,11 +541,26 @@ def urlopen_with_redirect_policy(url: str, timeout: float = 10):  # noqa: ANN202
     调用方既有 ``except (OSError, ValueError, URLError)``
     按失败吸收；本地 file:// manifest 有独立读取路径，
     不经此函数。返回响应上下文管理器，口径同 urlopen。
+
+    ADR-724：派发前校验——url 只认有界 http(s) str
+    （含空白/控制字符/孤立代理、端口非法一律拒绝，不
+    回显毒化值）；timeout 只认正有限真数值并钳界
+    （"5" / NaN / inf / bool / None 不再无界阻塞）。
     """
-    parts = urlsplit(url) if isinstance(url, str) else None
-    if parts is None or parts.scheme.lower() not in ("http", "https"):
-        raise ValueError(f"非 http(s) URL: {url!r}")
+    cleaned = _clean_url(url)
+    if cleaned is None:
+        raise ValueError(f"非 http(s) URL: {type(url).__name__}")
+    parts = urlsplit(cleaned)
+    if parts.scheme.lower() not in ("http", "https"):
+        raise ValueError(f"非 http(s) URL: {parts.scheme}")
     if not parts.hostname:
-        raise ValueError(f"URL 缺少 host: {url!r}")
-    opener = urllib.request.build_opener(_PolicyRedirectHandler(url))
-    return opener.open(url, timeout=timeout)
+        raise ValueError("URL 缺少 host")
+    try:
+        _ = parts.port
+    except ValueError as exc:
+        raise ValueError("URL 端口非法") from exc
+    clean_timeout = _finite_number(timeout)
+    if clean_timeout is None or clean_timeout <= 0:
+        raise ValueError(f"timeout 非法: {type(timeout).__name__}")
+    opener = urllib.request.build_opener(_PolicyRedirectHandler(cleaned))
+    return opener.open(cleaned, timeout=min(clean_timeout, _MAX_DEADLINE_S))

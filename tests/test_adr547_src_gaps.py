@@ -417,7 +417,7 @@ def test_stringify_value_dict_without_known_keys_is_empty():
 
 
 def test_stringify_value_fallback_is_str():
-    assert stringify_value((1, 2)) == "(1, 2)"
+    assert stringify_value((1, 2)) == ""  # ADR-724 对象 repr 不驻留
 
 
 def test_navigate_index_only_missing_bracket_is_empty():

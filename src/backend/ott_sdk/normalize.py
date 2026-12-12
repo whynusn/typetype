@@ -52,6 +52,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import re
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -66,13 +67,19 @@ from .limits import (
 )
 
 
+def _authority_fingerprint(value: object) -> str:
+    """authority 指纹：非 str/孤立代理按空串计，不裸崩（ADR-724）。"""
+    text = value if isinstance(value, str) else ""
+    return hashlib.sha256(text.encode("utf-8", "replace")).hexdigest()[:12]
+
+
 def _script_authority(url: str) -> str:
     """脚本 authority：``script:{sha256(url)[:12]}``。
 
     以脚本 URL 指纹做命名空间，防不同脚本产出同 entry_id 被 dedupe 吞掉。
     与 ott-instance / ott-rule 命名空间隔离。
     """
-    return f"script:{hashlib.sha256(url.encode('utf-8')).hexdigest()[:12]}"
+    return f"script:{_authority_fingerprint(url)}"
 
 
 def _bridge_authority(endpoint: str) -> str:
@@ -81,12 +88,20 @@ def _bridge_authority(endpoint: str) -> str:
     以 bridge endpoint 指纹做命名空间，防不同桥接源产出同 entry_id 被 dedupe
     吞掉。与 ott-instance / ott-rule / ott-script 命名空间隔离。
     """
-    return f"bridge:{hashlib.sha256(endpoint.encode('utf-8')).hexdigest()[:12]}"
+    return f"bridge:{_authority_fingerprint(endpoint)}"
 
 
 def local_path_from_file_uri(url: str) -> Path:
-    """将 file:// URI 转为本地路径（兼容 Windows 盘符）。"""
-    path = urlparse(url).path
+    """将 file:// URI 转为本地路径（兼容 Windows 盘符）。
+
+    ADR-724：非 str/含 NUL 回 Path(".")，不裸崩、不驻留毒路径。
+    """
+    if not isinstance(url, str) or "\x00" in url:
+        return Path(".")
+    try:
+        path = urlparse(url).path
+    except (ValueError, OSError):
+        return Path(".")
     if len(path) >= 3 and path[0] == "/" and path[1].isalpha() and path[2] == ":":
         path = path[1:]
     return Path(path)
@@ -100,12 +115,17 @@ def to_jsdelivr_url(url: str) -> str | None:
     返回 None（不降级）。
     """
     prefix = "https://raw.githubusercontent.com/"
-    if not url.startswith(prefix):
+    if not isinstance(url, str) or not url.startswith(prefix):
         return None
     parts = url[len(prefix) :].split("/", 3)
     if len(parts) < 4:
         return None
     owner, repo, ref, path = parts
+    # ADR-724：空段/穿越段/控制字符不映射，防拼出畸形 CDN URL。
+    if not owner or not repo or not ref or not path:
+        return None
+    if _has_unsafe_url_chars(url) or ".." in path.split("/"):
+        return None
     return f"https://cdn.jsdelivr.net/gh/{owner}/{repo}@{ref}/{path}"
 
 
@@ -118,6 +138,13 @@ DEFAULT_IPFS_GATEWAYS: tuple[str, ...] = (
     "https://dweb.link",
     "https://cf-ipfs.com",
 )
+
+_UNSAFE_URL_CHARS = re.compile(r"[\s\\\x00-\x1f\x7f\ud800-\udfff]")
+
+
+def _has_unsafe_url_chars(value: str) -> bool:
+    return bool(_UNSAFE_URL_CHARS.search(value))
+
 
 _B58_ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
 _B32_ALPHABET = set("abcdefghijklmnopqrstuvwxyz234567")
@@ -161,7 +188,9 @@ def is_valid_ipfs_cid(cid: object) -> bool:
     multihash 仅 sha2-256（``0x12``）/ sha2-512（``0x13``），且摘要长度与
     声明一致、全长恰好耗尽。非法输入一律返回 False，不抛异常。
     """
-    if not isinstance(cid, str) or not cid:
+    # ADR-724：合法 CID 长度有界（sha2-512 CIDv1 约 113 字），
+    # 巨串在 base32 解码物化前拒绝。
+    if not isinstance(cid, str) or not cid or len(cid) > 128:
         return False
     if cid.startswith("Qm") and len(cid) == 46:
         raw = _b58_decode(cid)
@@ -207,8 +236,18 @@ def ipfs_gateway_urls(cid: str, path: str = "") -> list[str]:
     """
     if not is_valid_ipfs_cid(cid):
         return []
+    # ADR-724：path 只认有界相对路径，穿越/查询/片段注入拒绝。
+    if not isinstance(path, str) or len(path) > 4096:
+        return []
+    if path and (
+        _has_unsafe_url_chars(path)
+        or "?" in path
+        or "#" in path
+        or ".." in path.strip("/").split("/")
+    ):
+        return []
     suffix = f"/ipfs/{cid}"
-    if path:
+    if path.strip("/"):
         suffix += "/" + path.strip("/")
     return [gateway + suffix for gateway in DEFAULT_IPFS_GATEWAYS]
 
@@ -224,27 +263,46 @@ def ipfs_path_from_github_url(url: str) -> str | None:
     if not isinstance(url, str):
         return None
     raw_prefix = "https://raw.githubusercontent.com/"
+    if _has_unsafe_url_chars(url):
+        return None
     if url.startswith(raw_prefix):
         parts = url[len(raw_prefix) :].split("/", 3)
-        if len(parts) < 3:
+        if len(parts) < 3 or not all(parts[:3]):
             return None
-        return parts[3] if len(parts) == 4 else ""
-    jsdelivr_prefix = "https://cdn.jsdelivr.net/gh/"
-    if url.startswith(jsdelivr_prefix):
-        parts = url[len(jsdelivr_prefix) :].split("/", 2)
-        if len(parts) < 2 or "@" not in parts[1]:
+        result = parts[3] if len(parts) == 4 else ""
+    elif url.startswith("https://cdn.jsdelivr.net/gh/"):
+        parts = url[len("https://cdn.jsdelivr.net/gh/") :].split("/", 2)
+        if len(parts) < 2 or "@" not in parts[1] or not parts[0]:
             return None
-        return parts[2] if len(parts) == 3 else ""
-    return None
+        repo, _, ref = parts[1].partition("@")
+        if not repo or not ref:
+            return None
+        result = parts[2] if len(parts) == 3 else ""
+    else:
+        return None
+    # ADR-724：仓内路径不含穿越段，防调用方拼本地路径逃逸。
+    if ".." in result.split("/"):
+        return None
+    return result
 
 
 def redact_url(url: str) -> str:
-    """日志脱敏：仅保留 scheme://host，丢弃路径与查询参数。"""
+    """日志脱敏：仅保留 scheme://host，丢弃路径与查询参数。
+
+    ADR-724：非 str/超长 scheme/host 回 invalid，异常回显有界。
+    """
+    if not isinstance(url, str):
+        return "<invalid-url>"
     try:
         parsed = urlparse(url)
     except (ValueError, OSError):
         return "<invalid-url>"
-    if not parsed.scheme or not parsed.hostname:
+    if (
+        not parsed.scheme
+        or len(parsed.scheme) > 32
+        or not parsed.hostname
+        or len(parsed.hostname) > 253
+    ):
         return "<invalid-url>"
     return f"{parsed.scheme}://{parsed.hostname}"
 
@@ -254,23 +312,31 @@ MAX_COUNT = 10**15
 MAX_IDENTITY_CHARS = 4096
 
 
+def _clean_default(default: object) -> int:
+    """safe_int 的 default 本身清洗：真 int 钳界，其余回 0（ADR-724）。"""
+    if isinstance(default, bool) or not isinstance(default, int):
+        return 0
+    return min(max(default, -MAX_COUNT), MAX_COUNT)
+
+
 def safe_int(value: str | int | bool | None, default: int = 0) -> int:
+    fallback = _clean_default(default)
     if isinstance(value, bool):
-        return default
+        return fallback
     if isinstance(value, int):
         return min(max(value, -MAX_COUNT), MAX_COUNT)
     if isinstance(value, str):
+        # ADR-724：只认 ASCII 十进制（容忍首尾空白/正负号）；
+        # 下划线/非 ASCII 数字不冒充，长零串按数值 0 计
+        # （此前超 16 位一律贴界，长零串误报 MAX_COUNT）。
         text = value.strip()
-        digits = text[1:] if text[:1] in ("+", "-") else text
-        if digits and all("0" <= c <= "9" for c in digits) and len(digits) > 16:
-            # 超长数字串贴界，不进 int()（5000 位撞转换上限、此前回 default
-            # 让 char_count 归零；贴界与巨数 int 同口径）。
+        if not re.fullmatch(r"[+-]?[0-9]+", text):
+            return fallback
+        digits = text.lstrip("+-").lstrip("0") or "0"
+        if len(digits) > 16:
             return -MAX_COUNT if text.startswith("-") else MAX_COUNT
-        try:
-            return min(max(int(value), -MAX_COUNT), MAX_COUNT)
-        except ValueError:
-            return default
-    return default
+        return min(max(int(text), -MAX_COUNT), MAX_COUNT)
+    return fallback
 
 
 def _count(value: object) -> int:
@@ -278,16 +344,45 @@ def _count(value: object) -> int:
     return min(max(safe_int(value), 0), MAX_COUNT)  # type: ignore[arg-type]
 
 
+_LONE_SURROGATE_RE = re.compile("[\ud800-\udfff]")
+
+
+def _replace_surrogates(value: str) -> str:
+    """孤立代理换 U+FFFD，防下游 utf-8 编码裸崩（ADR-724）。"""
+    if _LONE_SURROGATE_RE.search(value):
+        return _LONE_SURROGATE_RE.sub("\ufffd", value)
+    return value
+
+
+def _clean_max_chars(max_chars: object) -> int | None:
+    if isinstance(max_chars, bool) or not isinstance(max_chars, int):
+        return None
+    return min(max(max_chars, 0), 1024 * 1024)
+
+
 def _text(value: object, max_chars: int, fallback: str = "") -> str:
-    """展示文本只认 str（容器不 str() 垃圾化），截断到上限。"""
+    """展示文本只认 str（容器不 str() 垃圾化），截断到上限。
+
+    ADR-724：上限毒化回 fallback；fallback 本身清洗；
+    孤立代理换 U+FFFD。
+    """
+    clean_fallback = _replace_surrogates(fallback) if isinstance(fallback, str) else ""
+    cap = _clean_max_chars(max_chars)
+    if cap is None:
+        return clean_fallback
     if not isinstance(value, str) or not value:
-        return fallback
-    return truncate_text(value, max_chars)
+        return truncate_text(clean_fallback, cap)
+    return truncate_text(_replace_surrogates(value), cap)
 
 
 def _identity(value: object) -> str:
-    """身份字段：非空 str 且不超界才保留原样（超界回空，不截断防碰撞）。"""
+    """身份字段：非空 str 且不超界才保留原样（超界回空，不截断防碰撞）。
+
+    ADR-724：含 NUL/孤立代理的身份整串拒绝。
+    """
     if not isinstance(value, str) or not value.strip():
+        return ""
+    if "\x00" in value or _LONE_SURROGATE_RE.search(value):
         return ""
     return value if len(value) <= MAX_IDENTITY_CHARS else ""
 
@@ -298,8 +393,9 @@ def clean_identity(value: object, fallback: str = "") -> str:
     脚本/桥接等条目生产者在拼装期共用：entry_id 非法时回内容 hash
     派生值、source_key/revision 非法时回协议缺省，而不是先 str()
     成垃圾串再让 normalize_summary 清成空串丢身份。
+    ADR-724：fallback 本身同样清洗，毒化 fallback 不驻留。
     """
-    return _identity(value) or fallback
+    return _identity(value) or _identity(fallback)
 
 
 def clean_text(value: object, max_chars: int, fallback: str = "") -> str:
@@ -308,6 +404,10 @@ def clean_text(value: object, max_chars: int, fallback: str = "") -> str:
 
 
 def normalize_summary(entry: dict, authority: str) -> dict:
+    # ADR-724：entry/authority 毒化不裸崩、不驻留容器身份。
+    if not isinstance(entry, dict):
+        entry = {}
+    authority = _identity(authority)
     char_count = _count(entry.get("char_count", entry.get("charCount", 0)))
     content_mode = entry.get("content_mode")
     return {
@@ -336,6 +436,8 @@ def normalize_summary(entry: dict, authority: str) -> dict:
 
 
 def normalize_source(source: dict) -> dict:
+    if not isinstance(source, dict):
+        source = {}
     char_count = _count(source.get("char_count", source.get("charCount", 0)))
     source_key = _identity(source.get("source_key"))
     return {
@@ -418,9 +520,9 @@ def normalize_detail(data: object, authority: str = "") -> dict | None:
         mode = data["content_mode"]
         result["content_mode"] = mode if mode in ("inline", "segmented") else "inline"
     if "authority" in data:
-        result["authority"] = _identity(data["authority"]) or authority
+        result["authority"] = _identity(data["authority"]) or _identity(authority)
     if "content" in data:
-        result["content"] = data["content"]
+        result["content"] = _replace_surrogates(data["content"])
     return result
 
 
@@ -441,6 +543,15 @@ def normalize_segment(
     content = data.get("content")
     if not isinstance(content, str) or len(content) > MAX_CONTENT_CHARS:
         return None
+    content = _replace_surrogates(content)
+    # ADR-724：请求方回落身份/index 同样清洗，毒化不驻留。
+    entry_id = _identity(entry_id)
+    revision_id = _identity(revision_id)
+    segment_index = (
+        min(max(segment_index, 0), MAX_COUNT)
+        if isinstance(segment_index, int) and not isinstance(segment_index, bool)
+        else 0
+    )
     index = _count(data.get("index", segment_index))
     if index <= 0:
         index = segment_index if segment_index > 0 else index

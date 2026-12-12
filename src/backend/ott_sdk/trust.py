@@ -70,6 +70,28 @@ def normalize_trust_state(value: object) -> str:
     return "unverified"
 
 
+# ADR-724：直达面形状收口。公钥是身份字段：非空 str、不超界、无代理
+# 字符才保留（整串拒绝不截断，截断造碰撞）；bool 只认真 bool——
+# ``"false"`` / ``1`` / 容器一律按 False 计，假 bool 不得冒充验签结论。
+MAX_PUBKEY_CHARS = 4096
+
+
+def _clean_pubkey(value: object) -> str:
+    if not isinstance(value, str):
+        return ""
+    text = value.strip()
+    if not text or len(text) > MAX_PUBKEY_CHARS:
+        return ""
+    if any(0xD800 <= ord(ch) <= 0xDFFF for ch in text):
+        return ""
+    return text
+
+
+def _bounded_repr(value: object) -> str:
+    text = repr(value)
+    return text if len(text) <= 128 else text[:128] + "…"
+
+
 @dataclass(frozen=True)
 class TrustDecision:
     """一次 TOFU 转移的纯决策（不含持久化与日志）。
@@ -89,10 +111,26 @@ class TrustDecision:
         # verdict 取值集以 TRUST_VERDICTS 为单一事实源（ADR-646）：
         # 用户决策的 verdict 是结果状态（TRUST_STATES 子集），
         # manifest 决策另有四类 pending，合集即 TRUST_VERDICTS。
-        if self.verdict not in TRUST_VERDICTS:
-            raise ValueError(f"unknown trust verdict: {self.verdict!r}")
-        if self.next_state not in TRUST_STATES:
-            raise ValueError(f"unknown trust state: {self.next_state!r}")
+        # ADR-724：容器 verdict 对 frozenset 做 in 判定抛 TypeError，
+        # 先验 str 再判集，异常回显有界；verdict 与 next_state 必须
+        # 自洽（verified 判定不得配 failed 状态之类直达拼装），
+        # verified 必须带已固定公钥；changed 只认真 True。
+        if not isinstance(self.verdict, str) or self.verdict not in TRUST_VERDICTS:
+            raise ValueError(f"unknown trust verdict: {_bounded_repr(self.verdict)}")
+        if not isinstance(self.next_state, str) or self.next_state not in TRUST_STATES:
+            raise ValueError(f"unknown trust state: {_bounded_repr(self.next_state)}")
+        expected_state = (
+            "pending" if self.verdict.startswith("pending") else self.verdict
+        )
+        if self.next_state != expected_state:
+            raise ValueError(
+                f"trust verdict {self.verdict!r} requires state {expected_state!r}"
+            )
+        pinned = _clean_pubkey(self.next_pinned_pubkey)
+        if self.next_state == "verified" and not pinned:
+            raise ValueError("verified trust decision requires a pinned pubkey")
+        object.__setattr__(self, "next_pinned_pubkey", pinned)
+        object.__setattr__(self, "changed", self.changed is True)
 
 
 def decide_manifest_trust(
@@ -116,18 +154,25 @@ def decide_manifest_trust(
     verified。
     """
     current = normalize_trust_state(current_state)
-    pinned = pinned_pubkey if isinstance(pinned_pubkey, str) else ""
-    candidate = pubkey if isinstance(pubkey, str) else ""
+    pinned = _clean_pubkey(pinned_pubkey)
+    candidate = _clean_pubkey(pubkey)
 
-    if not has_signature:
+    # ADR-724：三开关只认真 bool。``signature_valid="false"`` 此前
+    # truthy 直达 verified；``pubkey_revoked="false"`` 冒充撤销声明。
+    if has_signature is not True:
         # 无签名信息 → 未验证；固定公钥原样保留。
         return TrustDecision("unverified", "unverified", pinned, True)
 
-    if not signature_valid:
+    if signature_valid is not True:
         # 签名无效或校验异常 → failed，不进入 pending。
         return TrustDecision("failed", "failed", pinned, True)
 
-    if pubkey_revoked:
+    if not candidate:
+        # 声称有签名且验过、却拿不出可固定公钥（空/超长/代理/容器）：
+        # fail-closed，不进 pending 固定空公钥。
+        return TrustDecision("failed", "failed", pinned, True)
+
+    if pubkey_revoked is True:
         return TrustDecision("pending_revoked", "pending", candidate, True)
 
     if not pinned:
@@ -152,7 +197,10 @@ def decide_user_confirm(*, current_state: str, pinned_pubkey: str) -> TrustDecis
     （``changed=False``，调用方不得写盘或记确认日志）。
     """
     current = normalize_trust_state(current_state)
-    pinned = pinned_pubkey if isinstance(pinned_pubkey, str) else ""
+    pinned = _clean_pubkey(pinned_pubkey)
+    if current == "verified" and not pinned:
+        # verified 却无可固定公钥是毒化驻留：降级 unverified，不冒充已验证。
+        current = "unverified"
     if current == "pending" and pinned:
         return TrustDecision("verified", "verified", pinned, True)
     return TrustDecision(current, current, pinned, False)
@@ -165,7 +213,9 @@ def decide_user_reject(*, current_state: str, pinned_pubkey: str) -> TrustDecisi
     再次进入 pending。其余状态一律不变。
     """
     current = normalize_trust_state(current_state)
-    pinned = pinned_pubkey if isinstance(pinned_pubkey, str) else ""
+    pinned = _clean_pubkey(pinned_pubkey)
+    if current == "verified" and not pinned:
+        current = "unverified"
     if current == "pending":
         return TrustDecision("unverified", "unverified", "", True)
     return TrustDecision(current, current, pinned, False)

@@ -25,10 +25,15 @@
 from __future__ import annotations
 
 import hashlib
+import re
 from collections.abc import Callable
 
 from .limits import MAX_CATEGORY_CHARS, MAX_LABEL_CHARS, MAX_NAME_CHARS
 from .normalize import clean_identity, clean_text, normalize_summary
+
+_LONE_SURROGATE_RE = re.compile("[\ud800-\udfff]")
+MAX_SCRIPT_ENTRIES = 20_000
+MAX_SCRIPT_CONTENT_BYTES = 64 * 1024 * 1024
 
 
 def build_script_entry(
@@ -49,10 +54,24 @@ def build_script_entry(
     content = item.get("content")
     if not isinstance(content, str) or not content.strip():
         return None
-    if len(content.encode("utf-8")) > max_content_bytes:
-        if on_oversize is not None:
-            on_oversize()
+    # ADR-724：上限毒化（NaN 比较恒假）丢弃条目；孤立代理
+    # 换 U+FFFD 后再计量/哈希，不裸崩；回调毒化不穿透。
+    if (
+        isinstance(max_content_bytes, bool)
+        or not isinstance(max_content_bytes, int)
+        or not 0 <= max_content_bytes <= MAX_SCRIPT_CONTENT_BYTES
+    ):
         return None
+    if _LONE_SURROGATE_RE.search(content):
+        content = _LONE_SURROGATE_RE.sub("\ufffd", content)
+    if len(content.encode("utf-8")) > max_content_bytes:
+        if callable(on_oversize):
+            try:
+                on_oversize()
+            except Exception:
+                pass
+        return None
+    authority = clean_identity(authority, "script:unknown")
     # ADR-707：身份/展示字段拼装期先清洗——entry_id 容器/超界回
     # 内容 hash（此前被 normalize 清成空串、多条毒化条目同空 id
     # 在 finalize 去重时互相吞掉），title/category 容器不再
@@ -88,9 +107,28 @@ def normalize_script_entries(
     max_content_bytes: int = 10 * 1024 * 1024,
     on_oversize: Callable[[], None] | None = None,
 ) -> list[dict]:
-    """把脚本返回的原始列表标准化为 entry 列表（保持原顺序）。"""
+    """把脚本返回的原始列表标准化为 entry 列表（保持原顺序）。
+
+    ADR-724：raw 只认 list/tuple（字符串/dict 不逐字/逐键
+    冒充条目表）；上限毒化 fail-closed 回空列表，max_entries
+    为 0 回空（此前仍产出 1 条）；扫描条数封顶防无效条目
+    无界遍历；入参快照防回调期间改动。
+    """
+    if not isinstance(raw_entries, (list, tuple)):
+        return []
+    if (
+        isinstance(max_entries, bool)
+        or not isinstance(max_entries, int)
+        or not 0 <= max_entries <= MAX_SCRIPT_ENTRIES
+        or isinstance(max_content_bytes, bool)
+        or not isinstance(max_content_bytes, int)
+        or not 0 <= max_content_bytes <= MAX_SCRIPT_CONTENT_BYTES
+    ):
+        return []
+    if max_entries == 0:
+        return []
     result: list[dict] = []
-    for item in raw_entries:
+    for item in list(raw_entries)[:100_000]:
         built = build_script_entry(
             item,
             authority,

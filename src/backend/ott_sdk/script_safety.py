@@ -23,27 +23,65 @@ JsonValue: TypeAlias = (
 JsonMap: TypeAlias = dict[str, JsonValue]
 
 
+def _clean_issue_field(value: object, cap: int) -> str:
+    """issue 字段清洗：只认 str 并截断，容器不驻留（ADR-724）。"""
+    return value[:cap] if isinstance(value, str) else ""
+
+
 @dataclass(frozen=True, slots=True)
 class ValidationIssue:
     code: str
     path: str
     message: str
 
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "code", _clean_issue_field(self.code, 128))
+        object.__setattr__(self, "path", _clean_issue_field(self.path, 512))
+        object.__setattr__(self, "message", _clean_issue_field(self.message, 512))
+
+
+# ADR-724：issue 驻留上限，巨脚本不物化无界问题列表。
+MAX_VALIDATION_ISSUES = 1000
+
 
 @dataclass(frozen=True, slots=True)
 class ValidationReport:
     issues: tuple[ValidationIssue, ...] = ()
 
+    def __post_init__(self) -> None:
+        # ADR-724：issues 只认 ValidationIssue 序列；毒化
+        # 形状 fail-closed 为一条 invalid_report（valid=False），
+        # 不裸崩、不把假报告当通过。
+        raw = self.issues
+        if isinstance(raw, (list, tuple)) and all(
+            isinstance(issue, ValidationIssue) for issue in raw
+        ):
+            cleaned = tuple(raw[:MAX_VALIDATION_ISSUES])
+        elif isinstance(raw, (list, tuple)) and not raw:
+            cleaned = ()
+        else:
+            cleaned = (
+                ValidationIssue("invalid_report", "<source>", "invalid report shape"),
+            )
+        object.__setattr__(self, "issues", cleaned)
+
     @property
     def valid(self) -> bool:
-        return not self.issues
+        # 读侧再验，防 object.__setattr__ 直写毒化冒充通过。
+        return isinstance(self.issues, tuple) and len(self.issues) == 0
 
     def to_dict(self) -> JsonMap:
+        issues = self.issues if isinstance(self.issues, tuple) else ()
         return {
             "valid": self.valid,
             "issues": [
-                {"code": issue.code, "path": issue.path, "message": issue.message}
-                for issue in self.issues
+                {
+                    "code": _clean_issue_field(issue.code, 128),
+                    "path": _clean_issue_field(issue.path, 512),
+                    "message": _clean_issue_field(issue.message, 512),
+                }
+                for issue in issues[:MAX_VALIDATION_ISSUES]
+                if isinstance(issue, ValidationIssue)
             ],
         }
 
@@ -174,12 +212,27 @@ ALLOWED_MODULES = frozenset(
 def validate_script_source(
     source: str, display_path: str = "<source>"
 ) -> ValidationReport:
-    """对脚本源码做 AST 安全检查。"""
-    try:
-        tree = ast.parse(source, filename=display_path)
-    except SyntaxError as error:
+    """对脚本源码做 AST 安全检查。
+
+    ADR-724：source 只认有界 str（bytes/容器不冒充、超
+    1 MiB 字符拒绝，调用方下载上限 256 KiB）；display_path
+    清洗有界；NUL/深嵌套等解析异常一律折叠为 invalid_python
+    报告（fail-closed），不裸崩穿透执行前检查。
+    """
+    clean_path = (
+        display_path[:512]
+        if isinstance(display_path, str) and display_path
+        else "<source>"
+    )
+    if not isinstance(source, str) or len(source) > 1024 * 1024:
         return ValidationReport(
-            (ValidationIssue("invalid_python", display_path, str(error)),)
+            (ValidationIssue("invalid_python", clean_path, "invalid script source"),)
+        )
+    try:
+        tree = ast.parse(source, filename=clean_path)
+    except (SyntaxError, ValueError, RecursionError, MemoryError) as error:
+        return ValidationReport(
+            (ValidationIssue("invalid_python", clean_path, str(error)[:512]),)
         )
 
     issues: list[ValidationIssue] = []
@@ -187,6 +240,8 @@ def validate_script_source(
     import_aliases = _collect_import_aliases(tree)
 
     for node in ast.walk(tree):
+        if len(issues) >= MAX_VALIDATION_ISSUES:
+            break
         if isinstance(node, ast.Import):
             for alias in node.names:
                 issues.extend(_validate_import(alias.name, node.lineno))

@@ -36,8 +36,8 @@ def test_merge_instance_endpoints_appends_new_and_sorts_by_priority():
         "https://b.example",
         "https://a.example",
     ]
-    assert merged[1] is existing[1]
-    assert merged[3] is existing[0]
+    assert merged[1] == existing[1] and merged[1] is not existing[1]  # ADR-724 拷贝断别名
+    assert merged[3] == existing[0] and merged[3] is not existing[0]
 
 
 def test_merge_instance_endpoints_duplicate_incoming_url_appended_twice():
@@ -61,4 +61,5 @@ def test_merge_instance_endpoints_empty_incoming_returns_sorted_copy():
     assert new_profiles == {}
     assert merged is not existing
     # priority 相等时稳定排序：原有相对顺序不变。
-    assert merge_instance_endpoints(existing, [])[0][0] is existing[1]
+    _m = merge_instance_endpoints(existing, [])[0][0]
+    assert _m == existing[1] and _m is not existing[1]

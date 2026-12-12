@@ -740,6 +740,7 @@
 | 721 | [纯函数 rows 直达面形状收口——报告过滤自愈、载体整包拒绝、指纹不漂移](./721-pure-rows-shape-closure.md) | 2026-12-12 | accepted |
 | 722 | [presentation 层直达面形状收口——校验在清状态之前、pending 单点清洗、别名全断](./722-presentation-shape-closure.md) | 2026-12-12 | accepted |
 | 723 | [workers/models/utils/security 直达面形状收口——校验在登记/删除/spawn/派发之前、毒化不驻留](./723-workers-models-utils-security-shape-closure.md) | 2026-12-12 | accepted |
+| 724 | [ott_sdk 直达面形状收口——内联副本与 utils 同口径、信任/脚本安全门 fail-closed](./724-ott-sdk-shape-closure.md) | 2026-12-12 | accepted |
 
 ---
 

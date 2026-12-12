@@ -195,7 +195,7 @@ def test_find_title_scan_prefers_newer_later_candidate():
 
 
 def test_snapshot_sort_key_coerces_non_str_entry_id():
-    assert _snapshot_sort_key({"captured_at": 1.5, "entry_id": 7}) == (1.5, "7")
+    assert _snapshot_sort_key({"captured_at": 1.5, "entry_id": 7}) == (1.5, "")  # ADR-724 身份不强转
 
 
 def test_sort_snapshots_with_int_entry_id_orders_by_captured():

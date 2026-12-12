@@ -133,7 +133,7 @@ def test_repo_config_dialog_pinning_format_validation_h7():
     assert '"tag 不能以 . 或 .lock 结尾"' in code
     assert '"tag 是一段名字，不能含 /' in code
     assert '"tag 里不能有空格"' in code
-    assert r'"tag 里不能含 .. ~ ^ : ? * [ \\ @{ 这些字符"' in code
+    assert r'"tag 里不能含 .. ~ ^ : ? * [ \\ @{ # % 这些字符"' in code  # ADR-724
     # 提交守卫：格式非法写红字返回，setRepoPinnedRef 在守卫之后才调到。
     apply_start = code.index("function _applyPin()")
     clear_start = code.index("function _clearPin()")

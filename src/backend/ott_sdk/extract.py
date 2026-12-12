@@ -44,7 +44,9 @@ def classify_extract_spec(spec: str) -> str:
     但正则 pattern 的去斜杠仍由 ``regex_pattern`` 对 strip 后
     的 spec 做，与原实现一致）。
     """
-    if not spec:
+    # ADR-724：spec 只认有界 str；容器/巨串不派发到
+    # 正则子进程或 CSS 引擎，按空 spec 的 stringify 回落。
+    if not isinstance(spec, str) or not spec or len(spec) > 10_000:
         return EXTRACT_STRINGIFY
     stripped = spec.strip()
     if stripped.startswith(("$.", "$[")):
@@ -65,6 +67,8 @@ def regex_pattern(spec: str) -> str:
     ``/.../`` 形式去两端斜杠，其余（含 ``?P<`` 命名组）即 spec
     本身。输入内部 strip，与原实现一致。
     """
+    if not isinstance(spec, str) or len(spec) > 10_000:
+        return ""
     stripped = spec.strip()
     if stripped.startswith("/") and stripped.endswith("/"):
         return stripped[1:-1]
@@ -77,12 +81,14 @@ def first_group_value(result: dict[str, str] | None) -> str:
     优先 ``content`` / ``title`` / ``text`` / ``name`` 顺序，
     否则取 dict 中第一个非空值；空或全空返回 ``""``。
     """
-    if not result:
+    # ADR-724：只认 dict 且值只认非空 str，容器不冒充提取结果。
+    if not isinstance(result, dict) or not result:
         return ""
     for key in ("content", "title", "text", "name"):
-        if result.get(key):
-            return result[key]
+        value = result.get(key)
+        if isinstance(value, str) and value:
+            return value
     for value in result.values():
-        if value:
+        if isinstance(value, str) and value:
             return value
     return ""

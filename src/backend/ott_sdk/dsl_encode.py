@@ -64,8 +64,14 @@ def base64_decode(value: Any) -> bytes:
 
 
 def url_encode(value: Any) -> str:
-    """URL 百分号编码：保留字符亦编码（safe=""）。"""
-    return quote(require_str(value), safe="")
+    """URL 百分号编码：保留字符亦编码（safe=""）。
+
+    ADR-724：孤立代理无法 utf-8 编码，统一转 DslValueError。
+    """
+    try:
+        return quote(require_str(value), safe="")
+    except UnicodeEncodeError:
+        raise DslValueError from None
 
 
 def url_decode(value: Any) -> str:
@@ -87,8 +93,11 @@ def hex_decode(value: Any) -> bytes:
 
 
 def utf8_encode(value: Any) -> bytes:
-    """UTF-8 编码：str → bytes。"""
-    return require_str(value).encode("utf-8")
+    """UTF-8 编码：str → bytes；孤立代理报错（ADR-724）。"""
+    try:
+        return require_str(value).encode("utf-8")
+    except UnicodeEncodeError:
+        raise DslValueError from None
 
 
 def utf8_decode(value: Any) -> str:
@@ -104,7 +113,7 @@ def json_encode(value: Any) -> str:
     try:
         # ADR-660：NaN/Infinity 不是合法 JSON，编码即报错不产出毒串。
         return json.dumps(value, ensure_ascii=False, allow_nan=False)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, RecursionError):
         raise DslValueError from None
 
 
@@ -132,6 +141,14 @@ def json_decode(value: Any) -> Any:
         raise DslValueError from None
 
 
+# ADR-724：拼接结果超 DSL 值上限本会被引擎拒绝，拼接前
+# 按长度预检，不先物化巨串（与 list_join 同口径）。
+MAX_CONCAT_CHARS = 1_048_576
+
+
 def concat(a: Any, b: Any) -> str:
-    """字符串拼接：两参均须为严格 str。"""
-    return require_str(a) + require_str(b)
+    """字符串拼接：两参均须为严格 str，结果有界（ADR-724）。"""
+    a_s, b_s = require_str(a), require_str(b)
+    if len(a_s) + len(b_s) > MAX_CONCAT_CHARS:
+        raise DslValueError
+    return a_s + b_s

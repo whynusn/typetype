@@ -45,6 +45,7 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable
 from datetime import datetime
 from typing import Any
@@ -55,26 +56,53 @@ from .dsl_value import DslValueError, require_int, require_str
 # op 为 "search"（extract）或 "replace"；调用方以子进程通道实现。
 RegexRunner = Callable[[str, str, str, str], str | None]
 
+# ADR-724：正则结果/repl 上限（与 regex worker stdout 上限同量级）。
+MAX_REGEX_RESULT_CHARS = 8 * 1024 * 1024
+
 # 嵌套量词判定：调用方传入 regex_worker 的 _has_nested_quantifier。
 NestedQuantifierCheck = Callable[[str], bool]
 
 
+# ADR-724：epoch 合法量级（约公元 33658 年），超界/非有限/
+# 字符串冒充一律报错，不物化巨数、不裸崩。
+MAX_EPOCH_SECONDS = 10**12
+
+
 def unix_from_epoch(epoch: float) -> int:
     """时钟值转换：epoch 秒取整（原 ``int(time.time())`` 的转换段）。"""
+    if isinstance(epoch, bool) or not isinstance(epoch, (int, float)):
+        raise DslValueError
+    if isinstance(epoch, float) and not math.isfinite(epoch):
+        raise DslValueError
+    if abs(epoch) > MAX_EPOCH_SECONDS:
+        raise DslValueError
     return int(epoch)
 
 
 def iso_from_datetime(value: datetime) -> str:
-    """时钟值转换：datetime 的 ISO8601 文本（原 now_iso 的转换段）。"""
+    """时钟值转换：datetime 的 ISO8601 文本（原 now_iso 的转换段）。
+
+    ADR-724：只认真 datetime，字符串/容器/假 isoformat 不冒充。
+    """
+    if not isinstance(value, datetime):
+        raise DslValueError
     return value.isoformat()
 
 
 def random_int(min_v: Any, max_v: Any, randint: Callable[[int, int], int]) -> int:
     """有界随机整数：严格守卫 + 上下界判定，随机源由调用方注入。"""
     lo, hi = require_int(min_v), require_int(max_v)
-    if lo > hi:
+    if lo > hi or not callable(randint):
         raise DslValueError
-    return randint(lo, hi)
+    try:
+        result = randint(lo, hi)
+    except Exception:
+        raise DslValueError from None
+    # ADR-724：注入随机源回包只认界内真 int，毒化不驻留。
+    result = require_int(result)
+    if not lo <= result <= hi:
+        raise DslValueError
+    return result
 
 
 def regex_input_allowed(
@@ -84,10 +112,29 @@ def regex_input_allowed(
     max_input_chars: int,
     has_nested_quantifier: NestedQuantifierCheck,
 ) -> bool:
-    """正则输入守卫：长度超限或含嵌套量词即拒绝（不调用执行器）。"""
+    """正则输入守卫：长度超限或含嵌套量词即拒绝（不调用执行器）。
+
+    ADR-724：上限毒化（NaN/inf/bool/字符串）比较恒假会绕过
+    守卫——只认真 int 有界上限；判定函数回包只认真 bool，
+    非 bool/抛错一律拒绝（fail-closed）。
+    """
+    if not isinstance(pattern, str) or not isinstance(text, str):
+        return False
+    if (
+        isinstance(max_input_chars, bool)
+        or not isinstance(max_input_chars, int)
+        or not 0 <= max_input_chars <= 16 * 1024 * 1024
+    ):
+        return False
     if len(pattern) > max_input_chars or len(text) > max_input_chars:
         return False
-    return not has_nested_quantifier(pattern)
+    if not callable(has_nested_quantifier):
+        return False
+    try:
+        nested = has_nested_quantifier(pattern)
+    except Exception:
+        return False
+    return nested is False
 
 
 def regex_extract(
@@ -107,8 +154,16 @@ def regex_extract(
         has_nested_quantifier=has_nested_quantifier,
     ):
         return ""
-    result = runner(pattern_s, text_s, "search", "")
-    return result if isinstance(result, str) else ""
+    if not callable(runner):
+        return ""
+    try:
+        result = runner(pattern_s, text_s, "search", "")
+    except Exception:
+        return ""
+    # ADR-724：执行器回包超界按失败折叠，不驻留巨串。
+    if not isinstance(result, str) or len(result) > MAX_REGEX_RESULT_CHARS:
+        return ""
+    return result
 
 
 def regex_replace(
@@ -133,8 +188,16 @@ def regex_replace(
         has_nested_quantifier=has_nested_quantifier,
     ):
         return text_s
-    result = runner(pattern_s, text_s, "replace", repl_s)
-    return result if isinstance(result, str) else text_s
+    # ADR-724：repl 此前不在长度守卫内，巨串直达子进程通道。
+    if len(repl_s) > MAX_REGEX_RESULT_CHARS or not callable(runner):
+        return text_s
+    try:
+        result = runner(pattern_s, text_s, "replace", repl_s)
+    except Exception:
+        return text_s
+    if not isinstance(result, str) or len(result) > MAX_REGEX_RESULT_CHARS:
+        return text_s
+    return result
 
 
 __all__ = [

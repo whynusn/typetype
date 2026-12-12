@@ -48,6 +48,7 @@
 from __future__ import annotations
 
 import ipaddress
+import math
 import re
 from typing import Any
 from urllib.parse import urlparse
@@ -89,11 +90,15 @@ def parse_numeric_ip_literal(hostname: str) -> int | None:
     2130706433 / 0x7f000001 / 017700000001 均等价 127.0.0.1，需拦截。
     int(hostname, 0) 不接受 0177... 前导零形式，须显式按 8 解析。
     """
+    # ADR-724：非 str 与超长数字串先拒绝，不物化巨数
+    # （十六/八进制 int 转换不受十进制位数上限保护）。
+    if not isinstance(hostname, str) or len(hostname) > 12:
+        return None
     if re.fullmatch(r"0[xX][0-9a-fA-F]+", hostname):
         base = 16
     elif re.fullmatch(r"0[0-7]+", hostname):
         base = 8
-    elif re.fullmatch(r"[1-9]\d*", hostname):
+    elif re.fullmatch(r"[1-9][0-9]*", hostname):
         base = 10
     else:
         return None
@@ -112,7 +117,10 @@ def is_blocked_address(addr: ipaddress._BaseAddress) -> bool:
     Python 的 IPv6Address.is_loopback 不识别 ::ffff:127.0.0.1 等映射地址，
     必须显式检查 ipv4_mapped。CGNAT（100.64.0.0/10）与组播 224.0.0.0/4
     不在 is_private 覆盖内，须显式判定。
+    ADR-724：非 IP 地址对象 fail-closed 视为拦截，不裸崩。
     """
+    if not isinstance(addr, (ipaddress.IPv4Address, ipaddress.IPv6Address)):
+        return True
     if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
         mapped = addr.ipv4_mapped
         return (
@@ -149,16 +157,27 @@ def url_allowed_by_permissions(url: str, permissions: dict) -> bool:
     ``api.example.com``。条目可为裸域名或完整 URL（取 host）。规则作者
     自行声明信任边界，白名单过宽（如 ``com``）风险自担。
     """
-    if not isinstance(permissions, dict):
+    # ADR-724：声明了 permissions/network 却形状畸形时
+    # fail-closed 拒绝——此前 network 写成字符串/元组或
+    # permissions 写成列表都按「未声明」放行，白名单形同虚设。
+    # 未声明（None/缺键/空列表）仍按原口径无约束。
+    if permissions is None:
         return True
-    network = permissions.get("network")
-    if not isinstance(network, list) or not network:
-        return True
-    host = (urlparse(url).hostname or "").lower().rstrip(".")
-    if not host:
+    if not isinstance(permissions, dict) or not isinstance(url, str):
         return False
-    for entry in network:
-        if not isinstance(entry, str) or not entry.strip():
+    network = permissions.get("network")
+    if network is None or (isinstance(network, list) and not network):
+        return True
+    if not isinstance(network, list):
+        return False
+    try:
+        host = (urlparse(url).hostname or "").lower().rstrip(".")
+    except (ValueError, OSError):
+        return False
+    if not host or len(host) > 253:
+        return False
+    for entry in network[:256]:
+        if not isinstance(entry, str) or not entry.strip() or len(entry) > 4096:
             continue
         allowed = entry.strip().lower().rstrip(".")
         if "://" in allowed:
@@ -177,17 +196,32 @@ def parse_page_int(value: Any) -> int | None:
     int() 直转对 "abc" 抛 ValueError，此处吸收；bool 视为非法（int(True)==1
     属于意外接受）。
     """
+    # ADR-724：只认真 int 或 ASCII 十进制串——float 截断、
+    # bytes、下划线/非 ASCII 数字不冒充；量级超界拒绝
+    # （分页参数合法量级远小于 10^9）。
     if isinstance(value, bool):
         return None
-    try:
-        return int(value)
-    except (TypeError, ValueError, OverflowError):
-        # ADR-660：分页值 1e999 解析为 inf，int(inf) 抛 OverflowError。
-        return None
+    if isinstance(value, int):
+        return value if abs(value) <= 10**9 else None
+    if isinstance(value, str):
+        text = value.strip()
+        if not re.fullmatch(r"[+-]?[0-9]+", text):
+            return None
+        digits = text.lstrip("+-").lstrip("0") or "0"
+        if len(digits) > 10:
+            return None
+        result = int(text)
+        return result if abs(result) <= 10**9 else None
+    return None
 
 
 def declares_content_type(headers: dict) -> bool:
-    """请求体规则必须显式声明 Content-Type（大小写不敏感）。"""
+    """请求体规则必须显式声明 Content-Type（大小写不敏感）。
+
+    ADR-724：只认 dict，列表/字符串不冒充请求头集合。
+    """
+    if not isinstance(headers, dict):
+        return False
     return any(isinstance(k, str) and k.lower() == "content-type" for k in headers)
 
 
@@ -197,26 +231,57 @@ def declares_content_type(headers: dict) -> bool:
 
 
 def stringify_value(value: Any) -> str:
-    """把 JSON 值压为单个字符串：标量直转，列表取第一个非空元素。"""
-    if value is None:
-        return ""
-    if isinstance(value, str):
-        return value
-    if isinstance(value, (int, float, bool)):
-        return str(value)
-    if isinstance(value, list):
-        # 列表取第一个非空元素
-        for item in value:
-            s = stringify_value(item)
-            if s:
-                return s
-        return ""
-    if isinstance(value, dict):
-        for k in ("title", "name", "text", "content", "value"):
-            if k in value:
-                return stringify_value(value[k])
-        return ""
-    return str(value)
+    """把 JSON 值压为单个字符串：标量直转，列表取第一个非空元素。
+
+    ADR-724：迭代实现防深嵌套/环递归崩溃；非有限 float、
+    巨数、非 JSON 对象回空串，不 str() 垃圾化驻留。
+    """
+    # 显式栈 DFS：dict 按优先键顺序展开，list 按序展开，
+    # 第一个非空标量即结果（与原递归口径一致）。
+    stack: list[tuple[Any, int]] = [(value, 0)]
+    active: set[int] = set()
+    # 帧标记：(容器 id, -1) 表示展开结束、移出 active。
+    while stack:
+        item, depth = stack.pop()
+        if depth < 0:
+            active.discard(item)
+            continue
+        if item is None:
+            continue
+        if isinstance(item, str):
+            if item:
+                return item
+            continue
+        if isinstance(item, bool):
+            return str(item)
+        if isinstance(item, int):
+            if item.bit_length() > 16384:
+                continue
+            return str(item)
+        if isinstance(item, float):
+            if math.isfinite(item):
+                return str(item)
+            continue
+        if isinstance(item, list):
+            if depth >= 64 or id(item) in active:
+                continue
+            active.add(id(item))
+            stack.append((id(item), -1))
+            for child in reversed(item):
+                stack.append((child, depth + 1))
+            continue
+        if isinstance(item, dict):
+            if depth >= 64 or id(item) in active:
+                continue
+            active.add(id(item))
+            stack.append((id(item), -1))
+            for k in reversed(("title", "name", "text", "content", "value")):
+                if k in item:
+                    stack.append((item[k], depth + 1))
+            continue
+        # 其余类型（对象/bytes/set 等）不字符串化。
+        continue
+    return ""
 
 
 def _navigate_index_only(data: Any, raw: str) -> Any:
@@ -241,6 +306,8 @@ def _navigate_index_only(data: Any, raw: str) -> Any:
             current = current[0]
         else:
             try:
+                if not re.fullmatch(r"[0-9]+", inner) or len(inner) > 10:
+                    return None
                 idx = int(inner)
                 if isinstance(current, list) and 0 <= idx < len(current):
                     current = current[idx]
@@ -287,10 +354,14 @@ def _navigate_parts(data: Any, parts: list[str], i: int) -> Any:
             if isinstance(current, dict):
                 current = current.get(part)
             elif isinstance(current, list):
-                try:
-                    current = current[int(part)]
-                except (ValueError, IndexError):
+                # ADR-724：负下标不取末元素（与纯索引路径同口径），
+                # 非 ASCII 数字/超长下标不冒充。
+                if not re.fullmatch(r"[0-9]+", part) or len(part) > 10:
                     return None
+                idx = int(part)
+                if idx >= len(current):
+                    return None
+                current = current[idx]
             else:
                 return None
             i += 1
@@ -299,7 +370,8 @@ def _navigate_parts(data: Any, parts: list[str], i: int) -> Any:
 
 def extract_json_path(data: Any, path: str) -> str:
     """从 JSON 数据中按 $.a.b 或 items[*].title 简写提取文本。"""
-    if not path or data is None:
+    # ADR-724：path 只认有界 str，容器不冒充、巨串不切分物化。
+    if not isinstance(path, str) or not path or len(path) > 10_000 or data is None:
         return ""
 
     raw = path.strip()
@@ -340,7 +412,11 @@ def apply_transform(value: str, transforms: list[str] | None) -> str:
 
     生产路径经 list_entries（apply_transforms_to_entry），此函数仅供测试与调试。
     """
-    if not transforms or not isinstance(value, str):
+    # ADR-724：value 非 str 回空串不驻留容器；transforms
+    # 只认 list/tuple，字符串不逐字冒充变换表。
+    if not isinstance(value, str):
+        return ""
+    if not isinstance(transforms, (list, tuple)) or not transforms:
         return value
     result = value
     # ADR-671 纵深防御：生产路径已在 check_rule_shape 拒绝
@@ -361,10 +437,15 @@ def apply_transforms_to_entry(
     replace_map: dict[str, str] | None = None,
 ) -> dict[str, str]:
     """对 entry 的所有字符串字段应用变换。"""
-    if not transforms:
-        return entry
+    # ADR-724：entry 只认 dict，transforms/replace_map
+    # 形状畸形按无变换处理（仍返回拷贝断别名）。
+    if not isinstance(entry, dict):
+        return {}
     result = dict(entry)
-    replace_map = replace_map or {}
+    if not isinstance(transforms, (list, tuple)) or not transforms:
+        return result
+    if not isinstance(replace_map, dict):
+        replace_map = {}
     # ADR-671：replace 走膨胀守卫（预估超限跳过，不物化
     # 指数级结果）；transform/replace 条数纵深封顶。
     bounded_replace = list(replace_map.items())[:MAX_RULE_REPLACE_ENTRIES]

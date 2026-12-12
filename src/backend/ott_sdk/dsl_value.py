@@ -32,8 +32,16 @@
 from __future__ import annotations
 
 import json
+import math
+import re
 from collections.abc import Callable
 from typing import Any
+
+# ADR-724：直达面形状收口。DSL 值上限 1 MiB（引擎口径）对应
+# 整数位长上限；超界整数在原语入口拒绝，不物化巨数运算。
+MAX_INT_BITS = 8_388_608
+MAX_COERCE_STR_CHARS = 1_048_576
+_INT_TEXT_RE = re.compile(r"[+-]?[0-9]+")
 
 
 class DslValueError(Exception):
@@ -149,7 +157,13 @@ def value_bytes(value: Any, limit: int | None = None) -> int:
 
     ``limit`` 给定时容器计数超限早停（返回值只保证 > limit），
     供引擎上限判定免整份序列化（ADR-672）；不给时精确计数。
+    ADR-724：limit 毒化（bool/NaN/字符串/负数）抛 DslValueError，
+    不让 NaN 比较恒假绕过早停、也不裸崩 TypeError。
     """
+    if limit is not None and (
+        isinstance(limit, bool) or not isinstance(limit, int) or limit < 0
+    ):
+        raise DslValueError
     if isinstance(value, str):
         return len(value.encode("utf-8", "replace"))
     if isinstance(value, bytes):
@@ -182,8 +196,14 @@ def require_bytes(value: Any) -> bytes:
 
 
 def require_int(value: Any) -> int:
-    """严格 int 守卫：bool 显式排除（bool 是 int 的子类）。"""
+    """严格 int 守卫：bool 显式排除（bool 是 int 的子类）。
+
+    ADR-724：位长超 MAX_INT_BITS（1 MiB 值上限对应位数）拒绝，
+    巨数不进入算术/拼接物化路径。
+    """
     if isinstance(value, bool) or not isinstance(value, int):
+        raise DslValueError
+    if value.bit_length() > MAX_INT_BITS:
         raise DslValueError
     return value
 
@@ -196,10 +216,21 @@ def require_bool(value: Any) -> bool:
 
 
 def coerce_str(value: Any) -> str:
-    """宽松转 str：bytes 按 utf-8 replace 解码，其余 ``str(v)``。"""
+    """宽松转 str：bytes 按 utf-8 replace 解码，其余 ``str(v)``。
+
+    ADR-724：str() 抛错（巨数位数上限、毒化 __str__）统一转
+    DslValueError；结果超 DSL 值上限直接报错，不驻留巨串。
+    """
     if isinstance(value, bytes):
-        return value.decode("utf-8", "replace")
-    return str(value)
+        result = value.decode("utf-8", "replace")
+    else:
+        try:
+            result = str(value)
+        except Exception:
+            raise DslValueError from None
+    if len(result) > MAX_COERCE_STR_CHARS:
+        raise DslValueError
+    return result
 
 
 def coerce_int(value: Any) -> int:
@@ -207,18 +238,27 @@ def coerce_int(value: Any) -> int:
     if isinstance(value, bool):
         raise DslValueError
     if isinstance(value, int):
-        return value
+        return require_int(value)
     if isinstance(value, str):
-        try:
-            return int(value)
-        except ValueError:
-            raise DslValueError from None
+        # ADR-724：只认 ASCII 十进制（容忍首尾空白与正负号，
+        # 原 int(v) 口径）；下划线/非 ASCII 数字不冒充，
+        # 超长数字串在 int() 物化前拒绝。
+        text = value.strip()
+        if not _INT_TEXT_RE.fullmatch(text) or len(text) > 1025:
+            raise DslValueError
+        return int(text)
     raise DslValueError
 
 
 def coerce_bool(value: Any) -> bool:
-    """宽松转 bool：即 ``bool(v)``。"""
-    return bool(value)
+    """宽松转 bool：即 ``bool(v)``（DSL 既有语义，不做字符串特判）。
+
+    ADR-724：毒化 __bool__ 抛错统一转 DslValueError。
+    """
+    try:
+        return bool(value)
+    except Exception:
+        raise DslValueError from None
 
 
 def value_len(value: Any) -> int:
@@ -234,8 +274,18 @@ def if_value(cond: Any, a: Any, b: Any) -> Any:
 
 
 def eq_values(a: Any, b: Any) -> bool:
-    """相等比较：即 ``a == b``。"""
-    return a == b
+    """相等比较：即 ``a == b``。
+
+    ADR-724：毒化 __eq__ 抛错或返回非 bool（数组式真值）时
+    报错，不把非 bool 结果驻留进求值。
+    """
+    try:
+        result = a == b
+    except Exception:
+        raise DslValueError from None
+    if not isinstance(result, bool):
+        raise DslValueError
+    return result
 
 
 def not_value(value: Any) -> bool:
@@ -246,8 +296,18 @@ def not_value(value: Any) -> bool:
 def int_binop(fn: Callable[[int, int], int]) -> Callable[[Any, Any], int]:
     """整数二元运算工厂：两参均须为严格 int，再交 fn 计算。"""
 
+    if not callable(fn):
+        raise DslValueError
+
     def op(a: Any, b: Any) -> int:
-        return fn(require_int(a), require_int(b))
+        # ADR-724：注入函数回包只认真 int，容器/毒化不驻留。
+        try:
+            result = fn(require_int(a), require_int(b))
+        except DslValueError:
+            raise
+        except Exception:
+            raise DslValueError from None
+        return require_int(result)
 
     return op
 
@@ -294,8 +354,26 @@ def mod_int(a: Any, b: Any) -> int:
 
 
 def bit_shift(value: Any, shift: Any, max_shift_bits: int) -> int:
-    """位移：负位移为右移；位移绝对值超过 ``max_shift_bits`` 报错。"""
+    """位移：负位移为右移；位移绝对值超过 ``max_shift_bits`` 报错。
+
+    ADR-724：上限本身毒化（NaN/inf/bool/字符串）时比较恒假
+    会绕过守卫物化巨数——只认真 int 且有界；左移结果位长
+    超值上限在移位前报错。
+    """
+    if (
+        isinstance(max_shift_bits, bool)
+        or not isinstance(max_shift_bits, int)
+        or not 0 <= max_shift_bits <= MAX_INT_BITS
+    ):
+        raise DslValueError
     v_i, n_i = require_int(value), require_int(shift)
     if abs(n_i) > max_shift_bits:
         raise DslValueError
+    if n_i >= 0 and v_i.bit_length() + n_i > MAX_INT_BITS + 8:
+        raise DslValueError
     return v_i << n_i if n_i >= 0 else v_i >> (-n_i)
+
+
+def is_finite_number(value: Any) -> bool:
+    """float 是否有限（引擎值形状校验用，ADR-724）。"""
+    return not isinstance(value, float) or math.isfinite(value)

@@ -86,7 +86,7 @@ def test_url_allowed_by_permissions_no_whitelist_is_open():
         url_allowed_by_permissions(
             "https://example.com/api", {"network": "example.com"}
         )
-        is True
+        is False  # ADR-724 network 畸形声明 fail-closed
     )
 
 
@@ -116,7 +116,7 @@ def test_parse_page_int():
     assert parse_page_int(False) is None
     assert parse_page_int("abc") is None
     assert parse_page_int(None) is None
-    assert parse_page_int(1.9) == 1
+    assert parse_page_int(1.9) is None  # ADR-724 浮点不截断
 
 
 def test_declares_content_type_is_case_insensitive():
@@ -175,7 +175,8 @@ def test_apply_transforms_to_entry():
     assert result["count"] == 3
     result = apply_transforms_to_entry({"title": "hello"}, ["replace"], {"hello": "hi"})
     assert result["title"] == "hi"
-    assert apply_transforms_to_entry(entry, None) is entry
+    _r = apply_transforms_to_entry(entry, None)
+    assert _r == entry and _r is not entry  # ADR-724 拷贝断别名
 
 
 def test_integration_reexports_sdk_pure_core():

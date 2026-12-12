@@ -56,9 +56,15 @@ def _aes_cbc_cipher(key_b: bytes, iv_b: bytes) -> Cipher:
     return Cipher(algorithms.AES(key_b), modes.CBC(iv_b))
 
 
+# ADR-724：数据超 DSL 值上限本会被引擎拒绝，加解密物化前预检。
+MAX_AES_DATA_BYTES = 1_048_576
+
+
 def aes_cbc_encrypt(key: Any, iv: Any, data: Any) -> bytes:
     """AES-128-CBC 加密（零填充）：bytes → 密文字节。"""
     key_b, iv_b, data_b = require_bytes(key), require_bytes(iv), require_bytes(data)
+    if len(data_b) > MAX_AES_DATA_BYTES:
+        raise DslValueError
     encryptor = _aes_cbc_cipher(key_b, iv_b).encryptor()
     return encryptor.update(_zero_pad(data_b)) + encryptor.finalize()
 
@@ -66,6 +72,8 @@ def aes_cbc_encrypt(key: Any, iv: Any, data: Any) -> bytes:
 def aes_cbc_decrypt(key: Any, iv: Any, data: Any) -> bytes:
     """AES-128-CBC 解密（剥离全部尾部零字节）：bytes → 明文字节。"""
     key_b, iv_b, data_b = require_bytes(key), require_bytes(iv), require_bytes(data)
+    if len(data_b) > MAX_AES_DATA_BYTES + 16:
+        raise DslValueError
     try:
         decryptor = _aes_cbc_cipher(key_b, iv_b).decryptor()
         return (decryptor.update(data_b) + decryptor.finalize()).rstrip(b"\x00")

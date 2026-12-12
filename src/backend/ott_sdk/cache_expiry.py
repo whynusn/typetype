@@ -15,11 +15,32 @@
 
 不含磁盘遍历、缓存读写与网络：mtime 读取、now 取值与缓存
 文件缺失/OSError 兜底仍在调用方。
+
+ADR-724：直达面形状收口——时间戳/TTL 只认真数值（bool/字符串/
+容器/NaN/inf/巨数不冒充，NaN 此前让比较恒假、缓存永不过期），
+毒化一律视为过期（fail-safe 刷新）；``inclusive`` 只认真 True；
+manifest 非 dict / expires_at 非 str / now 非 datetime 不裸崩。
 """
 
 from __future__ import annotations
 
+import math
 from datetime import datetime, timezone
+
+# 时间量级封顶（防 10**30 直达比较驻留；合法 epoch/TTL 远在界内）。
+_MAX_TIME_VALUE = 10.0**15
+
+
+def _finite_time(value: object) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        number = float(value)
+    except OverflowError:
+        return None
+    if not math.isfinite(number):
+        return None
+    return min(max(number, -_MAX_TIME_VALUE), _MAX_TIME_VALUE)
 
 
 def is_cache_expired(
@@ -30,12 +51,18 @@ def is_cache_expired(
     ``inclusive=False``（默认）：age > ttl 才过期；
     ``inclusive=True``：age >= ttl 即过期（脚本缓存口径，ttl=0
     时 age 恒 >= 0，等于“总是刷新”）。时钟回拨致 age 为负时两
-    种口径均不过期。
+    种口径均不过期。任一时间量毒化（非真数值/NaN/inf）视为
+    过期——宁可刷新，不让坏时间戳把缓存钉死不过期（ADR-724）。
     """
-    age = now - mtime
-    if inclusive:
-        return age >= ttl_seconds
-    return age > ttl_seconds
+    clean_mtime = _finite_time(mtime)
+    clean_now = _finite_time(now)
+    clean_ttl = _finite_time(ttl_seconds)
+    if clean_mtime is None or clean_now is None or clean_ttl is None:
+        return True
+    age = clean_now - clean_mtime
+    if inclusive is True:
+        return age >= clean_ttl
+    return age > clean_ttl
 
 
 def manifest_expired(manifest: dict, now: datetime | None = None) -> bool:
@@ -44,10 +71,14 @@ def manifest_expired(manifest: dict, now: datetime | None = None) -> bool:
     缺失或空白 → False；解析失败 → False；无时区按 UTC 解释；
     ``now`` 为空时取当前 UTC 时间（调用方注入 now 仅供测试）。
     恰到期（now == expires）返回 False，只有 ``now > expires``
-    才算过期。
+    才算过期。manifest 非 dict、expires_at 非 str、now 非
+    datetime 均按上述容错口径处理，不裸崩（ADR-724）。
     """
-    raw = str(manifest.get("expires_at") or "").strip()
-    if not raw:
+    if not isinstance(manifest, dict):
+        return False
+    raw_value = manifest.get("expires_at")
+    raw = raw_value.strip() if isinstance(raw_value, str) else ""
+    if not raw or len(raw) > 128:
         return False
     try:
         expires = datetime.fromisoformat(raw)
@@ -55,7 +86,9 @@ def manifest_expired(manifest: dict, now: datetime | None = None) -> bool:
         return False
     if expires.tzinfo is None:
         expires = expires.replace(tzinfo=timezone.utc)
-    current = now if now is not None else datetime.now(timezone.utc)
+    current = now if isinstance(now, datetime) else datetime.now(timezone.utc)
+    if current.tzinfo is None:
+        current = current.replace(tzinfo=timezone.utc)
     return current > expires
 
 

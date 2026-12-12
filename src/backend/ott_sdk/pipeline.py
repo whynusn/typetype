@@ -71,6 +71,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import re
 from dataclasses import dataclass
 from typing import Any
 
@@ -84,7 +85,8 @@ from .limits import (
     MAX_RULE_REPLACE_ENTRIES,
     MAX_RULE_TRANSFORMS,
 )
-from .normalize import normalize_summary
+from .limits import capped_tags as _capped_tags
+from .normalize import clean_identity, clean_text, normalize_summary
 from .rule import parse_page_int
 
 # ---------------------------------------------------------------------------
@@ -122,6 +124,26 @@ def check_rule_shape(rule: Any, api_level: int) -> str | None:
     steps = rule.get("steps")
     if steps is not None and (transforms or replace_map):
         return "steps_and_transform"
+    # ADR-724：steps 只认 list（字符串/dict 不冒充步表），
+    # 步数超界整条拒绝；request.url/headers/permissions
+    # 声明了却形状畸形同样在形态段拒绝，不留到执行中途。
+    if steps is not None:
+        if not isinstance(steps, list):
+            return "bad_request_or_extract"
+        if len(steps) > 64:
+            return "rule_too_large"
+    if "url" in request_spec and not isinstance(request_spec["url"], str):
+        return "bad_request_or_extract"
+    if "headers" in request_spec and request_spec["headers"] is not None:
+        if not isinstance(request_spec["headers"], dict):
+            return "bad_request_or_extract"
+    permissions = rule.get("permissions")
+    if permissions is not None:
+        if not isinstance(permissions, dict):
+            return "bad_request_or_extract"
+        network = permissions.get("network")
+        if network is not None and not isinstance(network, list):
+            return "bad_request_or_extract"
 
     # ADR-671：内嵌集合类型与规模。类型非法此前不在此拒绝，
     # 而是执行中途崩（extract 值非 str 时 spec.strip、
@@ -158,10 +180,22 @@ def check_rule_shape(rule: Any, api_level: int) -> str | None:
             if len(name) > MAX_HEADER_CHARS or len(value) > MAX_HEADER_CHARS:
                 return "rule_too_large"
 
-    rights = rule.get("rights") or {}
-    if isinstance(rights, dict):
+    # ADR-724：api_level 本身毒化（NaN 比较恒假）或 rights
+    # 声明了却非 dict、min_api_level 为 bool/负数，一律
+    # fail-closed 拒绝，不按「未声明」放行。
+    if isinstance(api_level, bool) or not isinstance(api_level, int) or api_level < 0:
+        return "api_level"
+    rights = rule.get("rights")
+    if rights is not None:
+        if not isinstance(rights, dict):
+            return "api_level"
         min_level = rights.get("min_api_level", 1)
-        if not isinstance(min_level, int) or min_level > api_level:
+        if (
+            isinstance(min_level, bool)
+            or not isinstance(min_level, int)
+            or min_level < 0
+            or min_level > api_level
+        ):
             return "api_level"
 
     return None
@@ -173,19 +207,43 @@ def check_rule_shape(rule: Any, api_level: int) -> str | None:
 
 
 def normalize_request_method(request_spec: dict) -> str:
-    """方法归一化：缺省 GET，大小写归一后非 GET/POST → GET。"""
-    method = request_spec.get("method", "GET").upper()
+    """方法归一化：缺省 GET，大小写归一后非 GET/POST → GET。
+
+    ADR-724：request_spec/method 非 str 回 GET（最小权限），
+    不再 AttributeError 穿透刷新。
+    """
+    if not isinstance(request_spec, dict):
+        return "GET"
+    raw = request_spec.get("method", "GET")
+    method = raw.upper() if isinstance(raw, str) else "GET"
     if method not in ("GET", "POST"):
         method = "GET"
     return method
 
 
 def normalize_request_headers(request_spec: dict) -> dict:
-    """请求头归一化：缺失或非 dict → {}。"""
+    """请求头归一化：缺失或非 dict → {}。
+
+    ADR-724：返回拷贝断别名；只留 str 名/值且有界，含
+    CRLF/NUL 的条目丢弃（请求头注入不直达 HTTP 层）。
+    """
+    if not isinstance(request_spec, dict):
+        return {}
     headers = request_spec.get("headers") or {}
     if not isinstance(headers, dict):
-        headers = {}
-    return headers
+        return {}
+    result: dict[str, str] = {}
+    for name, value in headers.items():
+        if len(result) >= MAX_RULE_HEADERS:
+            break
+        if not isinstance(name, str) or not isinstance(value, str):
+            continue
+        if len(name) > MAX_HEADER_CHARS or len(value) > MAX_HEADER_CHARS:
+            continue
+        if any(c in name or c in value for c in ("\r", "\n", "\x00")):
+            continue
+        result[name] = value
+    return result
 
 
 def normalize_request_body(value: Any) -> str | bytes | None:
@@ -198,12 +256,13 @@ def normalize_request_body(value: Any) -> str | bytes | None:
         try:
             # ADR-660：allow_nan=False 拒绝把 NaN/Infinity 写成非标准 JSON。
             return json.dumps(value, ensure_ascii=False, allow_nan=False)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, RecursionError):
             return None
     if isinstance(value, bool):
         return str(value)
     if isinstance(value, int):
-        return str(value)
+        # ADR-724：巨数 str() 位数上限裸崩，超界回 None。
+        return str(value) if value.bit_length() <= 16384 else None
     if isinstance(value, float):
         return str(value) if math.isfinite(value) else None
     return None
@@ -222,6 +281,42 @@ class PaginationPlan:
     page_start: int
     page_step: int
     effective_max_pages: int
+
+    def __post_init__(self) -> None:
+        # ADR-724：直达构造同样清洗——参数名只认有界无注入
+        # 字符的 str，计数钳界，毒化回安全缺省。
+        param = self.page_param
+        if (
+            not isinstance(param, str)
+            or not param
+            or len(param) > 128
+            or re.search(r"[\s&=?#\x00-\x1f\x7f]", param)
+        ):
+            object.__setattr__(self, "page_param", "page")
+        start = self.page_start
+        object.__setattr__(
+            self,
+            "page_start",
+            min(max(start, 0), 10**9)
+            if isinstance(start, int) and not isinstance(start, bool)
+            else 1,
+        )
+        step = self.page_step
+        object.__setattr__(
+            self,
+            "page_step",
+            min(max(step, 1), 10_000)
+            if isinstance(step, int) and not isinstance(step, bool)
+            else 1,
+        )
+        pages = self.effective_max_pages
+        object.__setattr__(
+            self,
+            "effective_max_pages",
+            min(max(pages, 0), 20)
+            if isinstance(pages, int) and not isinstance(pages, bool)
+            else 0,
+        )
 
 
 def plan_pagination(pagination: Any, max_pages: int) -> PaginationPlan | None:
@@ -250,9 +345,21 @@ def plan_pagination(pagination: Any, max_pages: int) -> PaginationPlan | None:
         if isinstance(pagination, dict)
         else max_pages
     )
-    if page_start is None or page_step is None or rule_max_pages is None:
+    # ADR-724：调用方 max_pages 毒化（NaN/字符串/bool）规划失败，
+    # 不强转冒充；负数钳到 0 页（PaginationPlan 清洗）。
+    caller_max = (
+        max_pages
+        if isinstance(max_pages, int) and not isinstance(max_pages, bool)
+        else None
+    )
+    if (
+        page_start is None
+        or page_step is None
+        or rule_max_pages is None
+        or caller_max is None
+    ):
         return None
-    effective_max_pages = min(int(max_pages), int(rule_max_pages), 20)
+    effective_max_pages = min(caller_max, rule_max_pages, 20)
     if page_step <= 0:
         # 不可信 manifest 可能声明 step=0：page 永不前进，循环只会被
         # MAX_TOTAL_ENTRIES 截断 → 同 URL 重复请求。归一到 1。
@@ -272,7 +379,9 @@ def plan_pagination(pagination: Any, max_pages: int) -> PaginationPlan | None:
 
 def parse_response_items(text: str) -> list[Any]:
     """解析响应为条目列表。JSON 数组或含 entries/items 键的对象优先。"""
-    # 尝试 JSON
+    # ADR-724：只认 str 响应文本，bytes/容器不冒充。
+    if not isinstance(text, str):
+        return []
     try:
         data = bounded_json_loads(text)
     except (ValueError, TypeError):
@@ -294,6 +403,9 @@ def parse_response_items(text: str) -> list[Any]:
 # ---------------------------------------------------------------------------
 
 
+_LONE_SURROGATE_RE = re.compile("[\ud800-\udfff]")
+
+
 def accumulate_response_text(chunks: Any, max_bytes: int) -> str:
     """按 max_bytes 上限累积流式文本块（纯函数，不做网络）。
 
@@ -302,12 +414,26 @@ def accumulate_response_text(chunks: Any, max_bytes: int) -> str:
     不依赖 content-length 头（chunked 传输可绕过该检查），与原
     ``_fetch`` 的边读边截断语义一致；httpx 请求与 DNS pin 仍在
     调用方（执行层），不在此。
+    ADR-724：上限毒化（NaN 比较恒假会无界累积）回空串且不
+    消费迭代器；chunks 只认可迭代的 str 块，字符串/dict 不
+    逐字/逐键冒充块流，非 str 块跳过；孤立代理换 U+FFFD。
     """
+    if isinstance(max_bytes, bool) or not isinstance(max_bytes, int) or max_bytes < 0:
+        return ""
+    max_bytes = min(max_bytes, 64 * 1024 * 1024)
+    if isinstance(chunks, (str, bytes, dict)) or chunks is None:
+        return ""
+    try:
+        iterator = iter(chunks)
+    except TypeError:
+        return ""
     accumulated: list[str] = []
     total = 0
-    for chunk in chunks:
-        if not chunk:
+    for chunk in iterator:
+        if not isinstance(chunk, str) or not chunk:
             continue
+        if _LONE_SURROGATE_RE.search(chunk):
+            chunk = _LONE_SURROGATE_RE.sub("\ufffd", chunk)
         remaining = max_bytes - total
         if remaining <= 0:
             break
@@ -330,6 +456,8 @@ def entry_title(extracted: dict[str, str]) -> str:
     ADR-707：提取结果毒化时 title/content 可能是容器——只认 str，
     非 str 归空串走回退，不把容器原样进 entry 标题。
     """
+    if not isinstance(extracted, dict):
+        return ""
     title = extracted.get("title", "")
     content = extracted.get("content", "")
     if not isinstance(title, str):
@@ -338,7 +466,8 @@ def entry_title(extracted: dict[str, str]) -> str:
         content = ""
     if not title and content:
         title = content[:60]
-    return title
+    # ADR-724：标题是展示字段，截断有界不驻留巨串。
+    return clean_text(title, 512)
 
 
 def entry_identity(content: str, url: str, page: int) -> tuple[str, str]:
@@ -347,28 +476,52 @@ def entry_identity(content: str, url: str, page: int) -> tuple[str, str]:
     entry_id = sha256(content) 前 16 hex，不掺 page；
     revision_id = sha256(f"{url}:{page}") 前 12 hex，掺 page。
     """
-    entry_id_raw = hashlib.sha256(content.encode("utf-8")).hexdigest()[:16]
-    revision_raw = hashlib.sha256(f"{url}:{page}".encode()).hexdigest()[:12]
+    # ADR-724：content/url/page 毒化不裸崩、不 str() 冒充身份。
+    content_text = content if isinstance(content, str) else ""
+    url_text = url if isinstance(url, str) else ""
+    page_num = (
+        min(max(page, -(10**9)), 10**9)
+        if isinstance(page, int) and not isinstance(page, bool)
+        else 0
+    )
+    entry_id_raw = hashlib.sha256(content_text.encode("utf-8", "replace")).hexdigest()[
+        :16
+    ]
+    revision_raw = hashlib.sha256(
+        f"{url_text}:{page_num}".encode("utf-8", "replace")
+    ).hexdigest()[:12]
     return entry_id_raw, revision_raw
 
 
 def resolve_entry_authority(authority: str, rule_id: str) -> tuple[str, str]:
-    """authority 解析：(entry_authority, source_key)，为空回退 rule:{rule_id}。"""
-    if authority:
-        return authority, authority
-    return f"rule:{rule_id}", f"rule:{rule_id}"
+    """authority 解析：(entry_authority, source_key)，为空回退 rule:{rule_id}。
+
+    ADR-724：authority/rule_id 只认合法身份串，容器/巨串不驻留。
+    """
+    clean_authority = clean_identity(authority)
+    if clean_authority:
+        return clean_authority, clean_authority
+    fallback = f"rule:{clean_identity(rule_id) or 'unknown'}"
+    return fallback, fallback
 
 
 def entry_source_label(rule: dict, rule_id: str) -> str:
     """来源标签：rule.label 或 rule_id（ADR-707：label 只认 str）。"""
-    label = rule.get("label")
-    return label if isinstance(label, str) and label else rule_id
+    if not isinstance(rule, dict):
+        return clean_text(rule_id, 512)
+    # ADR-724：标签展示截断，rule_id 回落同样清洗。
+    return clean_text(rule.get("label"), 512) or clean_text(rule_id, 512)
 
 
 def entry_tags(rule: dict) -> list:
-    """来源标签列表：非列表 → []。"""
-    tags = rule.get("tags", [])
-    return tags if isinstance(tags, list) else []
+    """来源标签列表：非列表 → []。
+
+    ADR-724：拷贝并清洗（条数/单条长度封顶），别名断开、
+    毒化条目不驻留。
+    """
+    if not isinstance(rule, dict):
+        return []
+    return _capped_tags(rule.get("tags", []))
 
 
 # ---------------------------------------------------------------------------
@@ -398,9 +551,25 @@ def build_entry(
     """
     # ADR-707：content 非 str（提取毒化）归空串——此前 entry_identity
     # 对容器调 encode 抛 AttributeError，整源 list_entries 崩。
+    # ADR-724：extracted/rule/rule_id/page/url 毒化整组清洗，
+    # 不裸崩、不把容器写进 entry 身份/调试字段。
+    if not isinstance(extracted, dict):
+        extracted = {}
+    if not isinstance(rule, dict):
+        rule = {}
+    rule_id = clean_identity(rule_id)
+    page = (
+        min(max(page, -(10**9)), 10**9)
+        if isinstance(page, int) and not isinstance(page, bool)
+        else 0
+    )
+    if not isinstance(url, str):
+        url = ""
     content = extracted.get("content", "")
     if not isinstance(content, str):
         content = ""
+    elif _LONE_SURROGATE_RE.search(content):
+        content = _LONE_SURROGATE_RE.sub("\ufffd", content)
     title = entry_title(extracted)
 
     entry_id_raw, revision_raw = entry_identity(content, url, page)

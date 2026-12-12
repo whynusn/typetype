@@ -40,7 +40,16 @@ __all__ = [
 
 _RAW_HOST = "raw.githubusercontent.com"
 _MAX_REF_LEN = 128
-_FORBIDDEN_SUBSTRINGS = ("..", "~", "^", ":", "?", "*", "[", "\\", "@{")
+_MAX_URL_LEN = 65536
+# ADR-724：``#`` 会把钉扎 URL 的后半截吞进 fragment、``%`` 形成
+# percent 解码歧义（``%2e%2e`` / ``%2F`` 冒充路径段），ref 是要
+# 原样拼进 URL 路径段的身份字段，两者整串拒绝；代理字符同拒
+# （拼出的 URL 无法 utf-8 编码，下游抓取裸崩）。
+_FORBIDDEN_SUBSTRINGS = ("..", "~", "^", ":", "?", "*", "[", "\\", "@{", "#", "%")
+
+
+def _has_surrogate(text: str) -> bool:
+    return any(0xD800 <= ord(ch) <= 0xDFFF for ch in text)
 
 
 def is_valid_repo_ref(ref: object) -> bool:
@@ -49,13 +58,15 @@ def is_valid_repo_ref(ref: object) -> bool:
         return False
     if not 1 <= len(ref) <= _MAX_REF_LEN:
         return False
-    if ref in (".", ".."):
+    if ref in (".", "..", "@"):
         return False
     if ref[0] in ("-", ".", "/"):
         return False
     if ref.endswith(".") or ref.endswith(".lock"):
         return False
     if "/" in ref:
+        return False
+    if _has_surrogate(ref):
         return False
     if any(ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7F for ch in ref):
         return False
@@ -64,13 +75,21 @@ def is_valid_repo_ref(ref: object) -> bool:
 
 def _raw_parts(url: str) -> list[str] | None:
     """raw.githubusercontent.com URL 的路径段；非该形态返回 None。"""
-    if not isinstance(url, str) or not url:
+    if not isinstance(url, str) or not url or len(url) > _MAX_URL_LEN:
+        return None
+    # ADR-724：代理/空白/控制字符 URL 不可钉扎（拼回的 URL 下游
+    # 编码裸崩）；带 userinfo 的 URL 不改写（凭据不进钉扎产物）。
+    if _has_surrogate(url) or any(
+        ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7F for ch in url
+    ):
         return None
     try:
         parsed = urlparse(url)
     except (ValueError, OSError):
         return None
     if parsed.scheme not in ("http", "https"):
+        return None
+    if parsed.username is not None or parsed.password is not None:
         return None
     if (parsed.hostname or "").lower() != _RAW_HOST:
         return None
@@ -112,8 +131,14 @@ def pinned_manifest_url(url: str, ref: str) -> str | None:
 
 def effective_manifest_url(url: str, pinned_ref: str) -> str:
     """订阅实际拉取的 manifest URL：可钉扎且 ref 合法 → 钉扎后 URL，
-    否则原 URL（无钉扎 / ref 非法 / URL 形态不支持时均不改写）。"""
-    if not pinned_ref:
+    否则原 URL（无钉扎 / ref 非法 / URL 形态不支持时均不改写）。
+
+    ADR-724：url 本身毒化（非 str / 代理字符）回空串，不原样透传
+    给抓取层驻留；pinned_ref 非 str 按无钉扎计。
+    """
+    if not isinstance(url, str) or _has_surrogate(url):
+        return ""
+    if not isinstance(pinned_ref, str) or not pinned_ref:
         return url
     pinned = pinned_manifest_url(url, pinned_ref)
     return pinned if pinned is not None else url

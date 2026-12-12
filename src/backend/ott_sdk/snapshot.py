@@ -88,6 +88,120 @@ def _bounded_scalar(value: Any) -> bool:
     return isinstance(value, float) and math.isfinite(value)
 
 
+# ADR-724：直达面形状收口的字段量级（身份整串拒绝、展示截断、
+# 正文不截断但换孤立代理；未知字段有界拷贝断别名）。
+_MAX_IDENTITY_CHARS = 4096
+_MAX_DISPLAY_CHARS = 512
+_MAX_UNKNOWN_STR_CHARS = 4096
+_MAX_LIST_ITEMS = 1000
+_MAX_DICT_KEYS = 1000
+_IDENTITY_KEYS = frozenset(
+    {
+        "entry_id",
+        "_authority",
+        "content_hash",
+        "snap_fingerprint",
+        "_repo_id",
+        "_source_type",
+        "_source_id",
+    }
+)
+_DISPLAY_KEYS = frozenset({"title", "_repo_name", "_source_label", "source_label"})
+
+
+def _clean_identity(value: Any) -> str:
+    if not isinstance(value, str) or not value.strip():
+        return ""
+    if len(value) > _MAX_IDENTITY_CHARS or "\x00" in value:
+        return ""
+    if any(0xD800 <= ord(ch) <= 0xDFFF for ch in value):
+        return ""
+    return value
+
+
+def _clean_display(value: Any, max_chars: int = _MAX_DISPLAY_CHARS) -> str:
+    if not isinstance(value, str):
+        return ""
+    text = value.encode("utf-8", errors="replace").decode("utf-8")
+    return text[:max_chars]
+
+
+def _clean_content(value: Any) -> str:
+    if not isinstance(value, str):
+        return ""
+    return value.encode("utf-8", errors="replace").decode("utf-8")
+
+
+def _clean_url(value: Any) -> str:
+    return _clean_identity(value)
+
+
+def _bounded_copy(value: Any, depth: int = 0) -> Any:
+    """有界深拷贝：断别名、毒化嵌套不驻留（ADR-724）。
+
+    dict 只留 str 键（≤1000 键）、list ≤1000 项、深度 ≤8；
+    str 截 4096（正文 content 键在调用方单独保全）、巨数/NaN
+    丢弃为 None。环结构靠深度封顶终止。
+    """
+    if value is None or isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        return _clean_display(value, _MAX_UNKNOWN_STR_CHARS)
+    if isinstance(value, int):
+        return value if abs(value) <= 10**18 else None
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if depth >= 8:
+        return None
+    if isinstance(value, dict):
+        result: dict[str, Any] = {}
+        for key, item in value.items():
+            if len(result) >= _MAX_DICT_KEYS:
+                break
+            if isinstance(key, str) and len(key) <= _MAX_IDENTITY_CHARS:
+                result[key] = _bounded_copy(item, depth + 1)
+        return result
+    if isinstance(value, (list, tuple)):
+        return [_bounded_copy(item, depth + 1) for item in value[:_MAX_LIST_ITEMS]]
+    return None
+
+
+def _dict_items(value: Any, cap: int = 1_000_000) -> list[dict]:
+    """容器入参物化为 dict 列表：str/dict 不逐字/逐键冒充，
+    generator 只消费一遍且扫描有界（ADR-724）。"""
+    if isinstance(value, (str, bytes, dict)) or value is None:
+        return []
+    result: list[dict] = []
+    try:
+        iterator = iter(value)
+    except TypeError:
+        return []
+    for item in iterator:
+        if len(result) >= cap:
+            break
+        if isinstance(item, dict):
+            result.append(item)
+    return result
+
+
+def _identity_set(value: Any, cap: int = 100_000) -> set[str]:
+    """屏蔽/下架集清洗：str 不逐字冒充集合（ADR-724）。"""
+    if isinstance(value, (str, bytes, dict)) or value is None:
+        return set()
+    result: set[str] = set()
+    try:
+        iterator = iter(value)
+    except TypeError:
+        return set()
+    for item in iterator:
+        if len(result) >= cap:
+            break
+        clean = _clean_identity(item)
+        if clean:
+            result.add(clean)
+    return result
+
+
 def _sanitize_policy(value: Any) -> dict[str, Any] | None:
     if not isinstance(value, dict):
         return None
@@ -110,7 +224,9 @@ def sanitize_snapshot_entry(value: Any) -> dict[str, Any] | None:
         return None
     clean: dict[str, Any] = {}
     for key, item in value.items():
-        if not isinstance(key, str):
+        if len(clean) >= _MAX_DICT_KEYS:
+            break
+        if not isinstance(key, str) or len(key) > _MAX_IDENTITY_CHARS:
             continue
         if key in _TIMESTAMP_KEYS:
             stamp = _finite_timestamp(item)
@@ -120,13 +236,35 @@ def sanitize_snapshot_entry(value: Any) -> dict[str, Any] | None:
             policy = _sanitize_policy(item)
             if policy is not None:
                 clean[key] = policy
+        elif key in _IDENTITY_KEYS:
+            identity = _clean_identity(item)
+            if identity:
+                clean[key] = identity
+        elif key in _DISPLAY_KEYS:
+            if isinstance(item, str):
+                clean[key] = _clean_display(item)
+        elif key == "content":
+            if isinstance(item, str):
+                clean[key] = _clean_content(item)
+        elif key == "_repo_url":
+            url = _clean_url(item)
+            if url:
+                clean[key] = url
         elif key in _STRING_KEYS:
             if isinstance(item, str):
-                clean[key] = item
+                clean[key] = _clean_display(item, _MAX_UNKNOWN_STR_CHARS)
+        elif isinstance(item, str):
+            clean[key] = _clean_display(item, _MAX_UNKNOWN_STR_CHARS)
         elif _bounded_scalar(item):
             clean[key] = item
-        elif isinstance(item, list) and all(_bounded_scalar(v) for v in item):
-            clean[key] = list(item)
+        elif isinstance(item, list) and all(
+            _bounded_scalar(v) for v in item[:_MAX_LIST_ITEMS]
+        ):
+            clean[key] = [
+                _clean_display(v, _MAX_UNKNOWN_STR_CHARS) if isinstance(v, str) else v
+                for v in item[:_MAX_LIST_ITEMS]
+                if _bounded_scalar(v)
+            ]
     return clean
 
 
@@ -144,7 +282,7 @@ def relative_time(seconds: float) -> str:
         return "刚刚"
     if not math.isfinite(seconds):
         return "刚刚"
-    seconds = max(0.0, seconds)
+    seconds = min(max(0.0, seconds), MAX_SNAPSHOT_TIMESTAMP)
     if seconds < 60:
         return "刚刚"
     minutes = int(seconds // 60)
@@ -186,11 +324,22 @@ def snapshot_next_refresh_at(
 ) -> float | None:
     """策略到期时间：static → None；interval>0 → captured+interval；
     其余（on_demand 或 interval≤0）→ captured_at 本身。"""
-    if mode == MODE_STATIC:
+    clean_mode = (
+        mode if isinstance(mode, str) and mode in _VALID_MODES else MODE_ON_DEMAND
+    )
+    if clean_mode == MODE_STATIC:
         return None
-    if interval_seconds > 0:
-        return captured_at + interval_seconds
-    return captured_at
+    captured = _finite_timestamp(captured_at)
+    if captured is None:
+        return None
+    interval = (
+        min(max(interval_seconds, 0), MAX_REFRESH_INTERVAL_SECONDS)
+        if isinstance(interval_seconds, int) and not isinstance(interval_seconds, bool)
+        else 0
+    )
+    if interval > 0:
+        return captured + interval
+    return captured
 
 
 def decorate_snapshot(entry: dict, now: float) -> dict:
@@ -202,10 +351,20 @@ def decorate_snapshot(entry: dict, now: float) -> dict:
     ``next_refresh_at > now`` 时 fresh 否则 stale（等于 now 即 stale）；
     on_demand 段为 ``on_demand``；其余（static）为 fresh。
     """
-    decorated = dict(entry)
+    if not isinstance(entry, dict):
+        return {}
+    # ADR-724：有界深拷贝断别名（嵌套 tags/dict 不再与入参共享），
+    # 正文 content 保全不截断。
+    decorated = _bounded_copy(entry)
+    if isinstance(entry.get("content"), str):
+        decorated["content"] = _clean_content(entry["content"])
     mode, interval = _policy_mode_and_interval(entry.get("refresh_policy"))
     captured = _finite_timestamp(entry.get("captured_at"))
     checked = _finite_timestamp(entry.get("last_checked_at"))
+    clean_now = _finite_timestamp(now)
+    if clean_now is None:
+        clean_now = captured if captured is not None else 0.0
+    now = clean_now
     if captured is not None:
         decorated["captured_at"] = captured
         decorated["last_fetched_relative"] = relative_time(now - captured)
@@ -244,23 +403,33 @@ def is_snapshot_visible(
     ``taken_down_authorities``（D6）：源被标记 taken-down 时其快照
     不再提供（本地保留备审计，不删除），与订阅禁用段无关。
     """
-    content_hash = snap.get("content_hash")
-    if isinstance(content_hash, str) and content_hash in blocked_hashes:
+    if not isinstance(snap, dict):
         return False
-    authority = snap.get("_authority")
-    if (
-        taken_down_authorities
-        and isinstance(authority, str)
-        and authority in taken_down_authorities
-    ):
+    content_hash = _clean_identity(snap.get("content_hash"))
+    if content_hash and content_hash in _identity_set(blocked_hashes):
         return False
-    if repo_states is None:
+    authority = _clean_identity(snap.get("_authority"))
+    if authority and authority in _identity_set(taken_down_authorities):
+        return False
+    if not isinstance(repo_states, dict):
         return True
-    raw_repo_url = snap.get("_repo_url")
-    repo_url = raw_repo_url.rstrip("/") if isinstance(raw_repo_url, str) else ""
+    repo_url = _clean_url(snap.get("_repo_url")).rstrip("/")
     if not repo_url:
         return True
-    normalized = {str(url).rstrip("/"): state for url, state in repo_states.items()}
+    normalized: dict[str, tuple[bool, str]] = {}
+    for url, state in repo_states.items():
+        if len(normalized) >= 10_000:
+            break
+        clean_url = _clean_url(url).rstrip("/")
+        if not clean_url:
+            continue
+        if isinstance(state, (tuple, list)) and len(state) >= 2:
+            normalized[clean_url] = (
+                state[0] is True,
+                _clean_identity(state[1]),
+            )
+        else:
+            normalized[clean_url] = (False, "")
     enabled, trust_state = normalized.get(repo_url, (False, ""))
     if not enabled:
         return False
@@ -270,11 +439,9 @@ def is_snapshot_visible(
 def _snapshot_sort_key(entry: dict) -> tuple[float, str]:
     # ADR-700：非数值/超大 int/NaN/bool 一律按缺失（0.0）计
     captured = _finite_timestamp(entry.get("captured_at")) or 0.0
-    entry_id = entry.get("entry_id", "")
-    if not isinstance(entry_id, str):
-        # 标量 id 沿旧口径转 str；容器 id 按缺失计
-        entry_id = str(entry_id) if _bounded_scalar(entry_id) else ""
-    return (captured, entry_id)
+    # ADR-724：身份只认有界 str，标量/容器 id 一律按缺失计，
+    # 不再 str() 垃圾化参与排序。
+    return (captured, _clean_identity(entry.get("entry_id")))
 
 
 def sort_snapshots(entries: list[dict]) -> list[dict]:
@@ -283,7 +450,7 @@ def sort_snapshots(entries: list[dict]) -> list[dict]:
     与原 ``list`` / ``list_all`` 的 ``sort(..., reverse=True)``
     一致；返回新列表，不改动入参顺序。
     """
-    return sorted(entries, key=_snapshot_sort_key, reverse=True)
+    return sorted(_dict_items(entries), key=_snapshot_sort_key, reverse=True)
 
 
 def unsubscribed_authorities(
@@ -292,13 +459,16 @@ def unsubscribed_authorities(
 ) -> set[str]:
     """孤儿快照的 authority 集：快照有归属 url 且该 url（去尾斜杠后）
     不在配置订阅中。无配置（None）时返回空集（不过滤）。"""
-    if repo_states is None:
+    if not isinstance(repo_states, dict):
         return set()
-    known = {str(url).rstrip("/") for url in repo_states}
+    known = {
+        url
+        for url in (_clean_url(u).rstrip("/") for u in list(repo_states)[:10_000])
+        if url
+    }
     return {
-        # 缺失/非 str authority 按 "" 计（调用方清目录时排除，旧口径）
-        snap["_authority"] if isinstance(snap.get("_authority"), str) else ""
-        for snap in snaps
-        if isinstance(snap.get("_repo_url"), str)
-        and snap["_repo_url"].rstrip("/") not in known
+        _clean_identity(snap.get("_authority"))
+        for snap in _dict_items(snaps)
+        if _clean_url(snap.get("_repo_url")).rstrip("/")
+        and _clean_url(snap.get("_repo_url")).rstrip("/") not in known
     }

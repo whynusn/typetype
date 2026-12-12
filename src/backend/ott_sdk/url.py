@@ -53,6 +53,43 @@ from .rule import is_blocked_address, parse_numeric_ip_literal
 
 UrlSyntaxKind = Literal["rejected", "literal", "domain"]
 
+# ADR-724：直达面形状界（与 utils.http_body 同值）。
+_MAX_URL_LEN = 16384
+_MAX_HOSTNAME_LEN = 253
+_MAX_DNS_RESULTS = 1024
+_MAX_ADDRESS_LEN = 128
+
+
+def _has_poison_chars(text: str) -> bool:
+    return any(
+        ord(ch) <= 0x20 or ord(ch) == 0x7F or 0xD800 <= ord(ch) <= 0xDFFF for ch in text
+    )
+
+
+def _clean_url_text(url: Any, *, strip: bool) -> str | None:
+    """URL 入参形状：有界 str、无空白/控制字符/孤立代理。
+
+    strip 口径逐函数保留原实现（classify/prepare/build
+    先 strip，dns_failure_host 不 strip）；strip 后内部
+    仍含空白/控制字符即毒化（urlparse 会静默删 \\t\\r\\n
+    拼出另一 host，不得采信）。
+    """
+    if not isinstance(url, str):
+        return None
+    text = url.strip() if strip else url
+    if not text or len(text) > _MAX_URL_LEN or _has_poison_chars(text):
+        return None
+    return text
+
+
+def _hostname_poisoned(hostname: str) -> bool:
+    """host 形态毒化：超长 / 空白控制 / % 编码混淆 / IDN。"""
+    return (
+        len(hostname) > _MAX_HOSTNAME_LEN
+        or "%" in hostname
+        or any(ord(ch) > 127 or ord(ch) <= 0x20 or ord(ch) == 0x7F for ch in hostname)
+    )
+
 
 @dataclass(frozen=True)
 class UrlSyntax:
@@ -68,16 +105,44 @@ class UrlSyntax:
     allowed: bool | None = None
     hostname: str = ""
 
+    def __post_init__(self) -> None:
+        # ADR-724：直达构造毒化归一——kind 非法回 rejected，
+        # allowed 只认真 bool（"false" 不冒充），domain 须
+        # 带干净 hostname 否则 rejected。
+        if self.kind not in ("rejected", "literal", "domain"):
+            object.__setattr__(self, "kind", "rejected")
+        if self.kind == "literal":
+            if not isinstance(self.allowed, bool):
+                object.__setattr__(self, "allowed", False)
+            object.__setattr__(self, "hostname", "")
+        elif self.kind == "domain":
+            object.__setattr__(self, "allowed", None)
+            if (
+                not isinstance(self.hostname, str)
+                or not self.hostname
+                or _hostname_poisoned(self.hostname)
+            ):
+                object.__setattr__(self, "kind", "rejected")
+                object.__setattr__(self, "hostname", "")
+        else:
+            object.__setattr__(self, "allowed", None)
+            object.__setattr__(self, "hostname", "")
+
 
 _REJECTED = UrlSyntax(kind="rejected")
 
 
 def classify_url(url: Any) -> UrlSyntax:
-    """纯语法校验规则请求 URL，不做 DNS 解析，永不抛异常。"""
-    if not isinstance(url, str) or not url.strip():
+    """纯语法校验规则请求 URL，不做 DNS 解析，永不抛异常。
+
+    ADR-724：超长 / 内部空白控制字符 / 孤立代理整串
+    rejected（身份字段不截断）；host 超长同拒。
+    """
+    text = _clean_url_text(url, strip=True)
+    if text is None:
         return _REJECTED
     try:
-        parsed = urlparse(url.strip())
+        parsed = urlparse(text)
     except (ValueError, OSError):
         return _REJECTED
 
@@ -95,7 +160,7 @@ def classify_url(url: Any) -> UrlSyntax:
     if not hostname:
         return _REJECTED
     # urlparse 不做 percent-decode，host 出现 % 即视为编码混淆，直接拒绝
-    if "%" in hostname or any(ord(ch) > 127 for ch in hostname):
+    if _hostname_poisoned(hostname):
         return _REJECTED
 
     hostname_lower = hostname.lower().rstrip(".")
@@ -162,6 +227,24 @@ class PinPlan:
     kind: PinPlanKind
     hostname: str = ""
 
+    def __post_init__(self) -> None:
+        # ADR-724：kind 非法回 rejected；resolve 须带干净
+        # hostname（% / IDN 除外——prepare_pin 原口径把
+        # 非点分字面量等交 DNS 段，此处只拦形状毒化）。
+        if self.kind not in ("unchanged", "resolve", "rejected"):
+            object.__setattr__(self, "kind", "rejected")
+        if self.kind == "resolve":
+            if (
+                not isinstance(self.hostname, str)
+                or not self.hostname
+                or len(self.hostname) > _MAX_HOSTNAME_LEN
+                or _has_poison_chars(self.hostname)
+            ):
+                object.__setattr__(self, "kind", "rejected")
+                object.__setattr__(self, "hostname", "")
+        else:
+            object.__setattr__(self, "hostname", "")
+
 
 @dataclass(frozen=True)
 class PinOutcome:
@@ -178,6 +261,34 @@ class PinOutcome:
     pinned_url: str | None = None
     host_header: str | None = None
 
+    def __post_init__(self) -> None:
+        # ADR-724：kind 非法回 rejected；pinned 须带干净
+        # pinned_url 与 host_header 否则 rejected（调用方
+        # 按 pinned 直传，毒化字段不得冒充）；rejected
+        # 清空两字段，unchanged 不带 host_header。
+        if self.kind not in ("unchanged", "pinned", "rejected"):
+            object.__setattr__(self, "kind", "rejected")
+        if self.kind == "pinned":
+            if _clean_url_text(self.pinned_url, strip=False) is None or (
+                not isinstance(self.host_header, str)
+                or not self.host_header
+                or len(self.host_header) > _MAX_HOSTNAME_LEN + 6
+                or _has_poison_chars(self.host_header)
+            ):
+                object.__setattr__(self, "kind", "rejected")
+                object.__setattr__(self, "pinned_url", None)
+                object.__setattr__(self, "host_header", None)
+        elif self.kind == "unchanged":
+            if self.pinned_url is not None and (
+                _clean_url_text(self.pinned_url, strip=False) is None
+            ):
+                object.__setattr__(self, "kind", "rejected")
+                object.__setattr__(self, "pinned_url", None)
+            object.__setattr__(self, "host_header", None)
+        else:
+            object.__setattr__(self, "pinned_url", None)
+            object.__setattr__(self, "host_header", None)
+
 
 def dns_results_allowed(address_texts: list[str]) -> bool:
     """解析结果是否全部未被拦截。
@@ -188,15 +299,41 @@ def dns_results_allowed(address_texts: list[str]) -> bool:
     ``is_blocked_address`` 拦截即返回 False，其余返回 True。
     空列表返回 True——调用方须在调用前自行处理“解析失败”
     （validate_url 拒绝、_pin_url 放弃），空列表不代表放行。
+
+    ADR-724：只认 list/tuple（整串逐字迭代、dict 逐键、
+    generator、None 一律 False 不冒充解析结果）；条数
+    超界 False 不全量扫；非 str 条目（int/bytes 能被
+    ip_address 强转成地址）False fail-closed；str 条目
+    不可解析保留原跳过口径。
     """
+    parsed = _parse_dns_results(address_texts)
+    if parsed is None:
+        return False
+    return all(not is_blocked_address(addr) for addr in parsed)
+
+
+def _parse_dns_results(
+    address_texts: Any,
+) -> list[ipaddress.IPv4Address | ipaddress.IPv6Address] | None:
+    """解析结果形状清洗：毒化回 None，不可解析 str 跳过。"""
+    if not isinstance(address_texts, (list, tuple)):
+        return None
+    if len(address_texts) > _MAX_DNS_RESULTS:
+        return None
+    result: list[ipaddress.IPv4Address | ipaddress.IPv6Address] = []
     for addr_text in address_texts:
+        if not isinstance(addr_text, str):
+            return None
+        if len(addr_text) > _MAX_ADDRESS_LEN or _has_poison_chars(addr_text):
+            continue
         try:
             addr = ipaddress.ip_address(addr_text)
         except ValueError:
             continue
-        if is_blocked_address(addr):
-            return False
-    return True
+        if getattr(addr, "scope_id", None):
+            continue
+        result.append(addr)
+    return result
 
 
 def prepare_pin(url: Any) -> PinPlan:
@@ -212,18 +349,27 @@ def prepare_pin(url: Any) -> PinPlan:
     - 其余 → resolve，``hostname`` 为 ``urlparse`` 的 host
       （原实现传给 ``_resolve_host`` 的同一值，不做小写/去尾
       点归一化）。
+
+    ADR-724：超长 / 内部空白控制字符 / 孤立代理、host
+    形态毒化（超长/%/IDN）、非 http(s) scheme 带 host
+    一律 rejected，不再把 ftp / 毒化 host 交 DNS 段。
     """
-    if not isinstance(url, str) or not url.strip():
+    text = _clean_url_text(url, strip=True)
+    if text is None:
         return PinPlan(kind="rejected")
     try:
-        parsed = urlparse(url.strip())
+        parsed = urlparse(text)
     except (ValueError, OSError):
+        return PinPlan(kind="rejected")
+    hostname = parsed.hostname
+    if hostname and _hostname_poisoned(hostname):
         return PinPlan(kind="rejected")
     if parsed.scheme == "https":
         return PinPlan(kind="unchanged")
-    hostname = parsed.hostname
     if not hostname:
         return PinPlan(kind="unchanged")
+    if parsed.scheme != "http":
+        return PinPlan(kind="rejected")
     try:
         ipaddress.ip_address(hostname)
     except ValueError:
@@ -246,33 +392,47 @@ def build_pinned_url(url: Any, resolved: list[str]) -> PinOutcome:
     ``{target}:{port}``（userinfo 随 netloc 替换一并丢弃，
     与原实现一致）；Host 头值为 host 本身（80/443 端口时）
     或 ``{host}:{port}``（其余端口时）。
+
+    ADR-724：URL / host 形状毒化与非 http scheme 带 host
+    rejected；resolved 只认 list/tuple 的 str 条目（整串
+    逐字、int/bytes 强转、超量一律 rejected）；目标取
+    首个可解析且未被拦截的地址并规范化（不可解析条目
+    跳过口径保留，但不再把 "not-an-ip"/"evil.com" 原样
+    钉进 URL），无合法目标 rejected。
     """
-    if not isinstance(url, str) or not url.strip():
+    text = _clean_url_text(url, strip=True)
+    if text is None:
         return PinOutcome(kind="rejected")
     try:
-        parsed = urlparse(url.strip())
+        parsed = urlparse(text)
     except (ValueError, OSError):
         return PinOutcome(kind="rejected")
-    if parsed.scheme == "https":
-        return PinOutcome(kind="unchanged", pinned_url=url)
     hostname = parsed.hostname
+    if hostname and _hostname_poisoned(hostname):
+        return PinOutcome(kind="rejected")
+    if parsed.scheme == "https":
+        return PinOutcome(kind="unchanged", pinned_url=text)
     if not hostname:
-        return PinOutcome(kind="unchanged", pinned_url=url)
+        return PinOutcome(kind="unchanged", pinned_url=text)
+    if parsed.scheme != "http":
+        return PinOutcome(kind="rejected")
     try:
         ipaddress.ip_address(hostname)
     except ValueError:
         pass
     else:
-        return PinOutcome(kind="unchanged", pinned_url=url)
-    if not resolved or not dns_results_allowed(resolved):
+        return PinOutcome(kind="unchanged", pinned_url=text)
+    addresses = _parse_dns_results(resolved)
+    if not addresses or any(is_blocked_address(addr) for addr in addresses):
         return PinOutcome(kind="rejected")
     try:
         port = parsed.port
     except ValueError:
         return PinOutcome(kind="rejected")
-    port = port or (443 if parsed.scheme == "https" else 80)
-    target = resolved[0]
-    if ":" in target:
+    port = port or 80
+    target_addr = addresses[0]
+    target = str(target_addr)
+    if isinstance(target_addr, ipaddress.IPv6Address):
         target = f"[{target}]"
     pinned = parsed._replace(netloc=f"{target}:{port}").geturl()
     host_header = hostname if port in (80, 443) else f"{hostname}:{port}"
@@ -315,11 +475,16 @@ def dns_failure_host(url: Any) -> str | None:
     - 其余域名 → hostname。
 
     本函数不做 DNS 解析，永不抛异常。
+
+    ADR-724：超长 / 空白控制字符 / 孤立代理、host 超长
+    一律 None（配置非法口径，不交 DNS 段）；不 strip
+    口径保留。
     """
-    if not isinstance(url, str) or not url:
+    text = _clean_url_text(url, strip=False)
+    if text is None:
         return None
     try:
-        parsed = urlparse(url)
+        parsed = urlparse(text)
     except (ValueError, OSError):
         return None
     if parsed.scheme not in ("http", "https"):
@@ -327,7 +492,7 @@ def dns_failure_host(url: Any) -> str | None:
     hostname = parsed.hostname
     if not hostname:
         return None
-    if "%" in hostname or any(ord(ch) > 127 for ch in hostname):
+    if _hostname_poisoned(hostname):
         return None
     try:
         ipaddress.ip_address(hostname)

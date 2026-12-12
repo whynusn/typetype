@@ -78,18 +78,64 @@ MAX_IDENTITY_CHARS = 4096
 MAX_URL_CHARS = 4096
 
 
+def _has_surrogate(text: str) -> bool:
+    return any(0xD800 <= ord(ch) <= 0xDFFF for ch in text)
+
+
 def _identity(value: object) -> str:
-    """身份字段：非空 str 且不超界才保留原样（超界回空，不截断防碰撞）。"""
-    if not isinstance(value, str) or not value.strip():
+    """身份字段：非空 str 且不超界才保留（超界回空，不截断防碰撞）。
+
+    ADR-724：strip 后保留（``" h1 "`` 与 ``"h1"`` 此前是两个
+    身份、去重绕过）；代理字符整串拒绝。
+    """
+    if not isinstance(value, str):
         return ""
-    return value if len(value) <= MAX_IDENTITY_CHARS else ""
+    text = value.strip()
+    if not text or len(text) > MAX_IDENTITY_CHARS or _has_surrogate(text):
+        return ""
+    return text
 
 
 def _text(value: object, max_chars: int, fallback: str = "") -> str:
-    """展示文本只认 str（容器不 str() 垃圾化），截断到上限。"""
+    """展示文本只认 str（容器不 str() 垃圾化），截断到上限。
+
+    ADR-724：代理字符替换为 U+FFFD，不原样驻留下游编码裸崩。
+    """
     if not isinstance(value, str) or not value:
         return fallback
-    return truncate_text(value, max_chars)
+    text = truncate_text(value, max_chars)
+    if _has_surrogate(text):
+        text = "".join("\ufffd" if 0xD800 <= ord(ch) <= 0xDFFF else ch for ch in text)
+    return text
+
+
+MAX_COUNT = 10**9
+
+
+def _clean_count(value: object) -> int:
+    """计数只认非 bool int，钳 [0, MAX_COUNT]（假计数不冒充）。"""
+    if isinstance(value, bool) or not isinstance(value, int):
+        return 0
+    return min(max(value, 0), MAX_COUNT)
+
+
+def _clean_str_tuple(value: object, cap: int) -> tuple[str, ...]:
+    """字符串元组清洗：只认 list/tuple（str 不逐字拆、dict 不取键）。"""
+    if not isinstance(value, (list, tuple)):
+        return ()
+    result: list[str] = []
+    for item in value:
+        text = _identity(item)
+        if text:
+            result.append(text)
+            if len(result) >= cap:
+                break
+    return tuple(result)
+
+
+def _bounded_echo(value: object) -> str:
+    text = repr(value)
+    return text if len(text) <= 128 else text[:128] + "…"
 
 
 def _bool_flag(value: object) -> bool:
@@ -107,12 +153,34 @@ class RegistryError(ValueError):
     """注册表索引形状非法（字段缺失、格式错误、repo_id 重复等）。"""
 
 
+def _clean_tags_tuple(value: object) -> tuple[str, ...]:
+    """tags/languages 清洗：list/tuple 里的展示串，截断封顶。"""
+    if not isinstance(value, (list, tuple)):
+        return ()
+    result: list[str] = []
+    for item in value:
+        if isinstance(item, str) and item.strip():
+            result.append(_text(item, 128))
+            if len(result) >= 64:
+                break
+    return tuple(result)
+
+
 def _is_https_url(value: object) -> bool:
-    return (
-        isinstance(value, str)
-        and value.startswith("https://")
-        and len("https://") < len(value) <= MAX_URL_CHARS
-    )
+    # ADR-724：空白/控制/代理字符与空 host 整串拒绝（此前
+    # "https://exa mple.com/\ud800" 照常登记、抓取层裸崩）。
+    if not isinstance(value, str):
+        return False
+    if not value.startswith("https://") or not (
+        len("https://") < len(value) <= MAX_URL_CHARS
+    ):
+        return False
+    if _has_surrogate(value) or any(
+        ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value
+    ):
+        return False
+    host = value[len("https://") :].split("/")[0].split("?")[0].split("#")[0]
+    return bool(host) and "@" not in host
 
 
 def _is_hex(value: object, length: int) -> bool:
@@ -152,6 +220,65 @@ class RegistryHub:
     endorsed_by: tuple[str, ...] = ()
     maintainer_name: str = ""
 
+    def __post_init__(self) -> None:
+        # ADR-724：直达构造毒化不驻留。身份整串拒绝回空、展示
+        # 截断、容器只认 list/tuple（str 不逐字拆、dict 不取键）、
+        # 计数只认非 bool int 钳界；未知 status 降级 unmaintained
+        # （不冒充 active，list_hubs 仍列出降级展示）。
+        repo_id = _identity(self.repo_id)
+        object.__setattr__(self, "repo_id", repo_id)
+        object.__setattr__(self, "name", _text(self.name, MAX_NAME_CHARS, repo_id))
+        object.__setattr__(
+            self,
+            "manifest_url",
+            self.manifest_url if _is_https_url(self.manifest_url) else "",
+        )
+        object.__setattr__(
+            self,
+            "pubkey_fingerprint",
+            self.pubkey_fingerprint if _is_hex(self.pubkey_fingerprint, 64) else "",
+        )
+        object.__setattr__(
+            self,
+            "status",
+            self.status
+            if isinstance(self.status, str) and self.status in REGISTRY_STATUSES
+            else "unmaintained",
+        )
+        object.__setattr__(
+            self, "description", _text(self.description, MAX_DESCRIPTION_CHARS)
+        )
+        object.__setattr__(self, "tags", _clean_tags_tuple(self.tags))
+        object.__setattr__(self, "languages", _clean_tags_tuple(self.languages))
+        mirrors = (
+            tuple(m for m in self.mirrors if _is_https_url(m))[:MAX_HUB_MIRRORS]
+            if isinstance(self.mirrors, (list, tuple))
+            else ()
+        )
+        object.__setattr__(self, "mirrors", mirrors)
+        object.__setattr__(
+            self,
+            "ipfs_cid",
+            self.ipfs_cid
+            if isinstance(self.ipfs_cid, str) and is_valid_ipfs_cid(self.ipfs_cid)
+            else None,
+        )
+        object.__setattr__(self, "endorsements", _clean_count(self.endorsements))
+        object.__setattr__(
+            self, "endorsements_raw", _clean_count(self.endorsements_raw)
+        )
+        object.__setattr__(
+            self, "endorsements_invalid", _clean_count(self.endorsements_invalid)
+        )
+        object.__setattr__(
+            self,
+            "endorsed_by",
+            _clean_str_tuple(self.endorsed_by, MAX_ENDORSEMENTS_PER_HUB),
+        )
+        object.__setattr__(
+            self, "maintainer_name", _text(self.maintainer_name, MAX_NAME_CHARS)
+        )
+
 
 @dataclass(frozen=True)
 class RegistryClaim:
@@ -167,6 +294,117 @@ class RegistryClaim:
     source_id: str
     claimed_by: str
     since: str
+
+    def __post_init__(self) -> None:
+        # ADR-724：直达构造毒化不驻留（身份整串拒绝回空、handle
+        # 与日期形状非法回空；find_claim 只认清洗后仍完整的认领）。
+        object.__setattr__(self, "repo_id", _identity(self.repo_id))
+        object.__setattr__(self, "source_id", _identity(self.source_id))
+        object.__setattr__(
+            self,
+            "claimed_by",
+            self.claimed_by
+            if isinstance(self.claimed_by, str)
+            and _CLAIM_HANDLE_RE.fullmatch(self.claimed_by)
+            else "",
+        )
+        since = ""
+        if isinstance(self.since, str) and len(self.since) == 10:
+            try:
+                if _date.fromisoformat(self.since).isoformat() == self.since:
+                    since = self.since
+            except ValueError:
+                since = ""
+        object.__setattr__(self, "since", since)
+
+
+def _clean_hub(value: object) -> RegistryHub:
+    """一条 hub 重构清洗（构造后直写毒化在消费面同样不驻留）。"""
+    if not isinstance(value, RegistryHub):
+        return RegistryHub(
+            repo_id="",
+            name="",
+            manifest_url="",
+            pubkey_fingerprint="",
+            status="suspended",
+        )
+    return RegistryHub(
+        repo_id=value.repo_id,
+        name=value.name,
+        manifest_url=value.manifest_url,
+        pubkey_fingerprint=value.pubkey_fingerprint,
+        status=value.status,
+        description=value.description,
+        tags=value.tags,
+        languages=value.languages,
+        mirrors=value.mirrors,
+        ipfs_cid=value.ipfs_cid,
+        endorsements=value.endorsements,
+        endorsements_raw=value.endorsements_raw,
+        endorsements_invalid=value.endorsements_invalid,
+        endorsed_by=value.endorsed_by,
+        maintainer_name=value.maintainer_name,
+    )
+
+
+def _clean_hubs(value: object) -> tuple[RegistryHub, ...]:
+    if not isinstance(value, (list, tuple)):
+        return ()
+    return tuple(
+        _clean_hub(item)
+        for item in value[:MAX_REGISTRY_HUBS]
+        if isinstance(item, RegistryHub)
+    )
+
+
+def _clean_claim(value: object) -> RegistryClaim:
+    if not isinstance(value, RegistryClaim):
+        return RegistryClaim(repo_id="", source_id="", claimed_by="", since="")
+    return RegistryClaim(
+        repo_id=value.repo_id,
+        source_id=value.source_id,
+        claimed_by=value.claimed_by,
+        since=value.since,
+    )
+
+
+def _clean_claims(value: object) -> tuple[RegistryClaim, ...]:
+    if not isinstance(value, (list, tuple)):
+        return ()
+    return tuple(
+        _clean_claim(item)
+        for item in value[:MAX_REGISTRY_CLAIMS]
+        if isinstance(item, RegistryClaim)
+    )
+
+
+def _clean_index(value: object) -> RegistryIndex:
+    """索引重构清洗：非索引回空形状（trust 不冒充、签名 unsigned）。"""
+    if not isinstance(value, RegistryIndex):
+        return RegistryIndex(
+            registry_id="",
+            name="",
+            updated_at="",
+            hubs=(),
+            trust_required=False,
+            signature_status="unsigned",
+            claims=(),
+        )
+    status = (
+        value.signature_status
+        if isinstance(value.signature_status, str)
+        and value.signature_status in SIGNATURE_STATUSES
+        else "unsigned"
+    )
+    return RegistryIndex(
+        registry_id=value.registry_id,
+        name=value.name,
+        updated_at=value.updated_at,
+        hubs=value.hubs,
+        trust_required=value.trust_required,
+        signature_status=status,
+        claims=value.claims,
+    )
 
 
 @dataclass(frozen=True)
@@ -190,9 +428,20 @@ class RegistryIndex:
             raise RegistryError(
                 f"signature_status must be one of {sorted(SIGNATURE_STATUSES)}"
             )
+        # ADR-724：直达构造毒化不驻留。trust_required 只认真 True
+        # （"false" 此前 truthy 冒充强制验签/或反之驻留展示）；
+        # hubs/claims 只认 list/tuple 里的同类实例并逐条重构清洗
+        # （str 不逐字拆、dict 不取键、别名拷贝断开），封顶。
+        registry_id = _identity(self.registry_id)
+        object.__setattr__(self, "registry_id", registry_id)
+        object.__setattr__(self, "name", _text(self.name, MAX_NAME_CHARS, registry_id))
+        object.__setattr__(self, "updated_at", _text(self.updated_at, 128))
+        object.__setattr__(self, "hubs", _clean_hubs(self.hubs))
+        object.__setattr__(self, "trust_required", self.trust_required is True)
+        object.__setattr__(self, "claims", _clean_claims(self.claims))
 
 
-def _parse_hub(data: object, index: int) -> tuple[RegistryHub, list[dict]]:
+def _parse_hub(data: object, index: int) -> tuple[RegistryHub, list[dict], int]:
     """解析一条 hub：形状校验 + 原始背书列表（验签在第二遍做）。
 
     背书验签需要全索引的指纹表（背书人必须是已列 hub），所以本函数只做
@@ -224,10 +473,13 @@ def _parse_hub(data: object, index: int) -> tuple[RegistryHub, list[dict]]:
             f"hubs[{index}]: status must be one of {sorted(REGISTRY_STATUSES)}"
         )
     mirrors = data.get("mirrors", [])
-    if not isinstance(mirrors, list) or any(not _is_https_url(m) for m in mirrors):
+    # ADR-724：先界后扫，巨型 mirrors 列表不全量 any 扫描。
+    if not isinstance(mirrors, list):
         raise RegistryError(f"hubs[{index}]: mirrors must be https URLs")
     if len(mirrors) > MAX_HUB_MIRRORS:
         raise RegistryError(f"hubs[{index}]: too many mirrors")
+    if any(not _is_https_url(m) for m in mirrors):
+        raise RegistryError(f"hubs[{index}]: mirrors must be https URLs")
     # ADR-463：ipfs_cid 可选；一旦声明必须是合法 CID（注册表解析是严格
     # 口径，与 mirrors/status 一致，坏值拒绝整份索引）。
     ipfs_cid = data.get("ipfs_cid")
@@ -269,7 +521,10 @@ def _parse_hub(data: object, index: int) -> tuple[RegistryHub, list[dict]]:
             ipfs_cid=str(ipfs_cid) if isinstance(ipfs_cid, str) else None,
             maintainer_name=_text(maintainer.get("name"), MAX_NAME_CHARS),
         ),
-        [dict(end) for end in endorsements],
+        # ADR-724：只拷贝封顶内背书（超限只记总数计无效，
+        # 不把巨型列表全量 dict 拷贝物化）。
+        [dict(end) for end in endorsements[:MAX_ENDORSEMENTS_PER_HUB]],
+        len(endorsements),
     )
 
 
@@ -278,7 +533,10 @@ def signature_status(data: dict) -> str:
 
     ``signed-valid`` / ``signed-invalid`` / ``unsigned``。验签口径与
     manifest 一致：去掉 trust 后的 canonical JSON。
+    ADR-724：非 dict 直达回 ``unsigned``，不裸崩。
     """
+    if not isinstance(data, dict):
+        return "unsigned"
     trust = data.get("trust")
     if not isinstance(trust, dict):
         return "unsigned"
@@ -295,7 +553,7 @@ def signature_status(data: dict) -> str:
     return "signed-valid" if valid else "signed-invalid"
 
 
-_CLAIM_HANDLE_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$")
+_CLAIM_HANDLE_RE = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?")
 
 
 def _parse_claims(data: object, repo_ids: set[str]) -> tuple[RegistryClaim, ...]:
@@ -321,39 +579,54 @@ def _parse_claims(data: object, repo_ids: set[str]) -> tuple[RegistryClaim, ...]
         prefix = f"claims[{i}]"
         if not isinstance(claim, dict):
             raise RegistryError(f"{prefix}: not an object")
-        extra = sorted(set(claim) - {"repo_id", "source_id", "claimed_by", "since"})
+        # ADR-724：混合类型键 sorted 裸崩 TypeError、巨型键名
+        # 回显无界——只报个数与有界样本。
+        extra = [
+            key
+            for key in claim
+            if key not in ("repo_id", "source_id", "claimed_by", "since")
+        ]
         if extra:
-            raise RegistryError(f"{prefix}: unknown fields {extra}")
+            raise RegistryError(
+                f"{prefix}: unknown fields {_bounded_echo(extra[:4])}"
+                f" ({len(extra)} total)"
+            )
         for field in ("repo_id", "source_id", "claimed_by", "since"):
             if field not in claim:
                 raise RegistryError(f"{prefix}: missing required field {field!r}")
             if not isinstance(claim[field], str) or not claim[field]:
                 raise RegistryError(f"{prefix}: {field} must be a non-empty string")
-        if len(claim["source_id"]) > MAX_IDENTITY_CHARS:
+        if len(claim["source_id"]) > MAX_IDENTITY_CHARS or _has_surrogate(
+            claim["source_id"]
+        ):
             raise RegistryError(
                 f"{prefix}: source_id exceeds {MAX_IDENTITY_CHARS} chars"
             )
         if claim["repo_id"] not in repo_ids:
             raise RegistryError(
-                f"{prefix}: repo_id {claim['repo_id']!r} is not a listed hub"
+                f"{prefix}: repo_id {_bounded_echo(claim['repo_id'])}"
+                " is not a listed hub"
             )
         key = (claim["repo_id"], claim["source_id"])
         if key in seen:
-            raise RegistryError(f"{prefix}: duplicate claim for {key}")
+            raise RegistryError(f"{prefix}: duplicate claim for {_bounded_echo(key)}")
         seen.add(key)
-        if not _CLAIM_HANDLE_RE.match(claim["claimed_by"]):
+        if not _CLAIM_HANDLE_RE.fullmatch(claim["claimed_by"]):
             raise RegistryError(
-                f"{prefix}: claimed_by {claim['claimed_by']!r} is not a valid GitHub handle"
+                f"{prefix}: claimed_by {_bounded_echo(claim['claimed_by'])}"
+                " is not a valid GitHub handle"
             )
         since = claim["since"]
         try:
             parsed_date = _date.fromisoformat(since)
         except ValueError:
             raise RegistryError(
-                f"{prefix}: since {since!r} is not a valid date"
+                f"{prefix}: since {_bounded_echo(since)} is not a valid date"
             ) from None
         if since != parsed_date.isoformat():
-            raise RegistryError(f"{prefix}: since must be YYYY-MM-DD: {since!r}")
+            raise RegistryError(
+                f"{prefix}: since must be YYYY-MM-DD: {_bounded_echo(since)}"
+            )
         parsed.append(
             RegistryClaim(
                 repo_id=claim["repo_id"],
@@ -368,9 +641,19 @@ def _parse_claims(data: object, repo_ids: set[str]) -> tuple[RegistryClaim, ...]
 def find_claim(
     index: RegistryIndex, repo_id: str, source_id: str
 ) -> RegistryClaim | None:
-    """查一条源的认领（ADR-465）：按 (repo_id, source_id) 匹配，未认领返回 None。"""
-    for claim in index.claims:
-        if claim.repo_id == repo_id and claim.source_id == source_id:
+    """查一条源的认领（ADR-465）：按 (repo_id, source_id) 匹配，未认领返回 None。
+
+    ADR-724：身份参数毒化（非 str/超长/代理/空白填充）回 None；
+    索引与认领在消费面重构清洗，构造后直写毒化不冒充认领。
+    """
+    clean_repo = _identity(repo_id)
+    clean_source = _identity(source_id)
+    if not clean_repo or not clean_source:
+        return None
+    if clean_repo != repo_id or clean_source != source_id:
+        return None
+    for claim in _clean_index(index).claims:
+        if claim.repo_id == clean_repo and claim.source_id == clean_source:
             return claim
     return None
 
@@ -403,19 +686,21 @@ def parse_registry_index(data: object) -> RegistryIndex:
         raise RegistryError("too many hubs")
     seen: set[str] = set()
     parsed: list[RegistryHub] = []
-    raw_endorsements: list[list[dict]] = []
+    raw_endorsements: list[tuple[list[dict], int]] = []
     for i, hub in enumerate(hubs):
-        entry, raw = _parse_hub(hub, i)
+        entry, raw, raw_total = _parse_hub(hub, i)
         if entry.repo_id in seen:
-            raise RegistryError(f"hubs[{i}]: duplicate repo_id {entry.repo_id!r}")
+            raise RegistryError(
+                f"hubs[{i}]: duplicate repo_id {_bounded_echo(entry.repo_id)}"
+            )
         seen.add(entry.repo_id)
         parsed.append(entry)
-        raw_endorsements.append(raw)
+        raw_endorsements.append((raw, raw_total))
     # 第二遍：背书验签（D3-part1）。背书人必须是已列 hub，验签要全索引
     # 的指纹表；验不过的只记无效数，不拒绝整份索引。
     fingerprints = {h.repo_id: h.pubkey_fingerprint for h in parsed}
     verified: list[RegistryHub] = []
-    for entry, raw in zip(parsed, raw_endorsements):
+    for entry, (raw, raw_total) in zip(parsed, raw_endorsements):
         summary = summarize_endorsements(
             raw,
             target_repo_id=entry.repo_id,
@@ -435,8 +720,10 @@ def parse_registry_index(data: object) -> RegistryIndex:
                 mirrors=entry.mirrors,
                 ipfs_cid=entry.ipfs_cid,
                 endorsements=summary.verified_count,
-                endorsements_raw=len(raw),
-                endorsements_invalid=summary.invalid,
+                endorsements_raw=raw_total,
+                # 超限部分未物化拷贝，计无效（ADR-670 口径不变）。
+                endorsements_invalid=summary.invalid
+                + max(0, raw_total - MAX_ENDORSEMENTS_PER_HUB),
                 endorsed_by=summary.verified_endorsers,
                 maintainer_name=entry.maintainer_name,
             )
@@ -483,14 +770,19 @@ def list_hubs(
 
     suspended 默认不列出（除名只改索引，客户端隐藏并提示已订阅用户复核）；
     ``include_suspended=True`` 时排在最后，仅供复核/审计用。
+
+    ADR-724：include_suspended 只认真 True（"false" 此前 truthy
+    把除名 hub 列出）；索引消费面重构清洗。
     """
     rank = {"active": 0, "unmaintained": 1, "suspended": 2}
-    hubs = [h for h in index.hubs if include_suspended or h.status != "suspended"]
+    include = include_suspended is True
+    hubs = [h for h in _clean_index(index).hubs if include or h.status != "suspended"]
     return sorted(hubs, key=lambda h: (rank.get(h.status, 3), h.repo_id))
 
 
 def registry_claim_to_dict(claim: RegistryClaim) -> dict:
     """一条认领 → QML/JSON 可用的 plain dict（只读快照）。"""
+    claim = _clean_claim(claim)
     return {
         "repo_id": claim.repo_id,
         "source_id": claim.source_id,
@@ -501,6 +793,7 @@ def registry_claim_to_dict(claim: RegistryClaim) -> dict:
 
 def registry_hub_to_dict(hub: RegistryHub) -> dict:
     """hub → QML/JSON 可用的 plain dict（只读快照，不含信任判定）。"""
+    hub = _clean_hub(hub)
     return {
         "repo_id": hub.repo_id,
         "name": hub.name,
@@ -522,6 +815,7 @@ def registry_hub_to_dict(hub: RegistryHub) -> dict:
 
 def registry_index_to_dict(index: RegistryIndex) -> dict:
     """索引 → QML/JSON 可用的 plain dict（含签名状态、hub 列表与认领）。"""
+    index = _clean_index(index)
     return {
         "registry_id": index.registry_id,
         "name": index.name,
@@ -535,7 +829,18 @@ def registry_index_to_dict(index: RegistryIndex) -> dict:
 
 def default_fetch_registry_json(url: str) -> dict | None:
     """默认抓取：标准库 urllib，10 秒超时、1 MB 上限、受控重定向
-    （ADR-665：不降级、不跳私网/file://）；失败返回 None。"""
+    （ADR-665：不降级、不跳私网/file://）；失败返回 None。
+
+    ADR-724：url 毒化（非 str/超长/代理/空白）在派发前回 None。
+    """
+    if (
+        not isinstance(url, str)
+        or not url
+        or len(url) > MAX_URL_CHARS
+        or _has_surrogate(url)
+        or any(ch.isspace() or ord(ch) < 0x20 for ch in url)
+    ):
+        return None
     try:
         # ADR-666：连接/重定向/读体共享总时长预算。
         deadline = FetchDeadline()
@@ -564,6 +869,17 @@ def fetch_registry_index(
     ``trust.required`` 为 true 且签名无效/缺失时整份拒绝（返回 None）；
     为 false 时接受并由 ``signature_status`` 标注签名状态，调用方展示。
     """
+    # ADR-724：校验在派发之前——url 毒化不进抓取函数，
+    # fetch_json 非 callable 不冒充默认抓取。
+    if (
+        not isinstance(url, str)
+        or not url
+        or len(url) > MAX_URL_CHARS
+        or _has_surrogate(url)
+    ):
+        return None
+    if fetch_json is not None and not callable(fetch_json):
+        return None
     fetch = fetch_json or default_fetch_registry_json
     try:
         data = fetch(url)

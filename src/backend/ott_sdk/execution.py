@@ -84,6 +84,21 @@ class RuleExecutionPlan:
     content_type_ok: bool
     pagination: PaginationPlan | None
 
+    def __post_init__(self) -> None:
+        # ADR-724：直达构造清洗——bool 只认真 bool（"false"
+        # 字符串不冒充通过），毒化形状原因 fail-closed。
+        if self.shape_reason is not None and not isinstance(self.shape_reason, str):
+            self.shape_reason = "invalid_plan"
+        if isinstance(self.shape_reason, str) and len(self.shape_reason) > 128:
+            self.shape_reason = self.shape_reason[:128]
+        if not isinstance(self.url_template, str) or len(self.url_template) > 8192:
+            self.url_template = ""
+        self.permissions_ok = self.permissions_ok is True
+        self.requires_content_type = self.requires_content_type is not False
+        self.content_type_ok = self.content_type_ok is True
+        if not isinstance(self.pagination, PaginationPlan):
+            self.pagination = None
+
     def rejection_reason(self) -> str | None:
         """纯段的首个拒绝原因，未拒绝返回 None。
 
@@ -92,13 +107,18 @@ class RuleExecutionPlan:
         ``"content_type"`` → ``"pagination"``。URL 与请求体
         段不在此列，调用方不得以此代替整条前置链。
         """
+        # ADR-724：读侧再验，防构造后直写毒化字段绕过门控。
         if self.shape_reason is not None:
-            return self.shape_reason
-        if not self.permissions_ok:
+            return (
+                self.shape_reason
+                if isinstance(self.shape_reason, str)
+                else "invalid_plan"
+            )
+        if self.permissions_ok is not True:
             return "permissions"
-        if self.requires_content_type and not self.content_type_ok:
+        if self.requires_content_type is not False and self.content_type_ok is not True:
             return "content_type"
-        if self.pagination is None:
+        if not isinstance(self.pagination, PaginationPlan):
             return "pagination"
         return None
 
@@ -130,8 +150,9 @@ def plan_rule_execution(
     if not isinstance(headers, dict):
         headers = {}
 
-    permissions = rule.get("permissions") or {}
-    permissions_ok = url_allowed_by_permissions(url_template, permissions)
+    # ADR-724：permissions 原样直达判定，畸形声明 fail-closed
+    # （此前 or {} 把毒化值洗成未声明放行）。
+    permissions_ok = url_allowed_by_permissions(url_template, rule.get("permissions"))
 
     steps = rule.get("steps")
     requires_content_type = steps is not None or "body" in request_spec

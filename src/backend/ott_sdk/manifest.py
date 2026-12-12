@@ -104,19 +104,37 @@ def _bool_flag(value: object, default: bool) -> bool:
     return default
 
 
+def _has_surrogate(text: str) -> bool:
+    return any(0xD800 <= ord(ch) <= 0xDFFF for ch in text)
+
+
+def _clean_display(text: str) -> str:
+    """展示文本代理字符替换为 U+FFFD（ADR-724：原样驻留下游
+    utf-8 编码裸崩；展示字段替换不造身份碰撞）。"""
+    if not _has_surrogate(text):
+        return text
+    return "".join("\ufffd" if 0xD800 <= ord(ch) <= 0xDFFF else ch for ch in text)
+
+
 def _text(value: object, max_chars: int, fallback: str = "") -> str:
     """展示文本只认 str（容器不 str() 垃圾化），截断到上限。"""
     if not isinstance(value, str) or not value:
         return fallback
-    return truncate_text(value, max_chars)
+    return _clean_display(truncate_text(value, max_chars))
 
 
 def _identity(value: object, max_chars: int = MAX_IDENTITY_CHARS) -> str:
-    """身份字段：非空 str 且不超界才保留（超界回空，不截断防碰撞）。"""
+    """身份字段：非空 str 且不超界才保留（超界回空，不截断防碰撞）。
+
+    ADR-724：代理字符整串拒绝（身份不可替换清洗，替换造碰撞；
+    原样保留下游编码裸崩）。
+    """
     if not isinstance(value, str):
         return ""
     text = value.strip()
-    return text if text and len(text) <= max_chars else ""
+    if not text or len(text) > max_chars or _has_surrogate(text):
+        return ""
+    return text
 
 
 def _url(value: object) -> str:
@@ -124,9 +142,70 @@ def _url(value: object) -> str:
 
 
 def repo_cache_key(url: str) -> str:
-    """派生 repo URL 对应的缓存文件名键。"""
+    """派生 repo URL 对应的缓存文件名键。
+
+    ADR-724：url 是身份字段，非 str / 代理字符整串拒绝抛
+    ValueError——回退固定键会让毒化 URL 与真实 repo 撞缓存，
+    原样 encode 则裸崩 AttributeError/UnicodeEncodeError。
+    """
+    if not isinstance(url, str) or _has_surrogate(url):
+        raise ValueError("repo url must be a string without surrogates")
     digest = hashlib.sha256(url.encode("utf-8")).hexdigest()[:16]
     return f"repo-{digest}"
+
+
+# ADR-724：canonical JSON 直达面界限（防毒化物化，非业务配额；
+# 合法 manifest 字节上限 8 MiB，节点/深度远在界内）。
+_MAX_CANONICAL_NODES = 1_000_000
+_MAX_CANONICAL_DEPTH = 128
+
+
+def _canonical_bytes(value: object) -> bytes | None:
+    """严格 canonical JSON 字节；毒化形状回 None（不裸崩）。
+
+    只认 JSON 形状：dict（键须 str——int 键与 str 键 canonical
+    碰撞）、list/tuple、str（无代理）、bool/None、有限 float、
+    有界 int（巨数不物化成十进制串）。NaN/inf 此前产出非 JSON
+    canonical 照常出 hash/验签，fail-closed 拒绝。
+    """
+    nodes = 0
+    stack: list[tuple[object, int]] = [(value, 0)]
+    while stack:
+        item, depth = stack.pop()
+        nodes += 1
+        if nodes > _MAX_CANONICAL_NODES or depth > _MAX_CANONICAL_DEPTH:
+            return None
+        if isinstance(item, dict):
+            for key, sub in item.items():
+                if not isinstance(key, str) or _has_surrogate(key):
+                    return None
+                stack.append((sub, depth + 1))
+        elif isinstance(item, (list, tuple)):
+            stack.extend((sub, depth + 1) for sub in item)
+        elif isinstance(item, str):
+            if _has_surrogate(item):
+                return None
+        elif isinstance(item, bool) or item is None:
+            continue
+        elif isinstance(item, int):
+            if item.bit_length() > 14285:  # 约 4300 位十进制转换上限
+                return None
+        elif isinstance(item, float):
+            if item != item or item in (float("inf"), float("-inf")):
+                return None
+        else:
+            return None
+    try:
+        canonical = json.dumps(
+            value,
+            sort_keys=True,
+            ensure_ascii=False,
+            separators=(",", ":"),
+            allow_nan=False,
+        )
+        return canonical.encode("utf-8")
+    except (TypeError, ValueError, RecursionError):
+        return None
 
 
 def manifest_hash(manifest: dict) -> str:
@@ -135,18 +214,29 @@ def manifest_hash(manifest: dict) -> str:
     canonical 形式与签名校验一致：sort_keys + ensure_ascii=False + compact
     separators。链式设计（ADR-011 Phase 3.6）：下一版 manifest 的
     ``snapshot_hash`` 必须等于当前已接受 manifest 的此 hash。
+
+    ADR-724：非 dict / 毒化形状整串拒绝抛 ValueError（无失败
+    通道时不产出冒充 hash，也不裸崩 TypeError/RecursionError）。
     """
-    canonical = json.dumps(
-        manifest, sort_keys=True, ensure_ascii=False, separators=(",", ":")
-    )
-    return "sha256:" + hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+    if not isinstance(manifest, dict):
+        raise ValueError("manifest must be an object")
+    canonical = _canonical_bytes(manifest)
+    if canonical is None:
+        raise ValueError("manifest is not canonical-JSON shaped")
+    return "sha256:" + hashlib.sha256(canonical).hexdigest()
 
 
 def _normalize_snapshot_hash(value: str) -> str:
     """归一化 snapshot_hash 用于比较：容忍可选 ``sha256:`` 前缀、大小写。
 
     生产方与客户端前缀格式不一致时不应误判回滚，故比较前剥离前缀。
+    ADR-724：非 str / 超长 / 代理回空串（比较两侧同毒化时
+    空串相等不误判回滚，调用方另有形状门）。
     """
+    if not isinstance(value, str) or len(value) > MAX_IDENTITY_CHARS:
+        return ""
+    if _has_surrogate(value):
+        return ""
     return value.removeprefix("sha256:").strip().lower()
 
 
@@ -259,17 +349,19 @@ def validate_repo_manifest(data: Any) -> dict | None:
         feats = requires.get("client_features")
         if isinstance(feats, list):
             normalized_requires["client_features"] = [
-                truncate_text(f, MAX_TAG_CHARS)
+                _clean_display(truncate_text(f, MAX_TAG_CHARS))
                 for f in feats[:MAX_CLIENT_FEATURES]
                 if isinstance(f, str)
             ]
 
     normalized = {
         "protocol": "ott-repo",
-        "version": str(data["version"]),
+        "version": str(data["version"]).strip(),
         "type": data["type"],
         "repo_id": str(data["repo_id"]).strip(),
-        "name": truncate_text(str(data["name"]).strip(), MAX_NAME_CHARS),
+        "name": _clean_display(
+            truncate_text(str(data["name"]).strip(), MAX_NAME_CHARS)
+        ),
         "description": _text(data.get("description"), MAX_DESCRIPTION_CHARS),
         "maintainer": _normalize_maintainer(data.get("maintainer")),
         "license": _text(data.get("license"), MAX_LABEL_CHARS),
@@ -305,7 +397,7 @@ def _normalize_maintainer(value: Any) -> dict:
     homepage = _url(value.get("homepage"))
     result = {}
     if isinstance(name, str) and name.strip():
-        result["name"] = truncate_text(name.strip(), MAX_NAME_CHARS)
+        result["name"] = _clean_display(truncate_text(name.strip(), MAX_NAME_CHARS))
     if homepage:
         result["homepage"] = homepage
     return result
@@ -346,7 +438,7 @@ def _normalize_source_rights(value: Any) -> dict:
         rights["license"] = license_
     provenance = value.get("provenance")
     if isinstance(provenance, str) and provenance.strip():
-        rights["provenance"] = provenance.strip()[:200]
+        rights["provenance"] = _clean_display(provenance.strip()[:200])
     status = value.get("status")
     if isinstance(status, str) and status in RIGHTS_STATUSES:
         rights["status"] = status
@@ -451,9 +543,7 @@ def _normalize_source(source: dict) -> dict | None:
                 "type": kind,
                 "rule_id": rule_id,
                 "label": _text(source.get("label"), MAX_LABEL_CHARS, rule_id),
-                "rule": source.get("rule")
-                if isinstance(source.get("rule"), dict)
-                else {},
+                "rule": _copy_rule(source.get("rule")),
                 "tags": _normalize_tags(source.get("tags")),
                 "default_enabled": _bool_flag(
                     source.get("default_enabled", True), True
@@ -517,7 +607,70 @@ def _normalize_endpoints(endpoints: Any) -> list[dict]:
 
 
 def _normalize_tags(tags: Any) -> list[str]:
-    return capped_tags(tags)
+    # ADR-724：tags 是展示字段，代理字符替换（capped_tags 在
+    # limits.py 不在本片文件集，出口处清洗）。
+    return [_clean_display(tag) for tag in capped_tags(tags)]
+
+
+def _copy_rule(value: object) -> dict:
+    """rule 内嵌对象有界深拷贝（ADR-724：断别名）。
+
+    此前归一化结果与输入 dict 同对象：调用方事后改输入即改
+    已校验 manifest（毒化驻留）。只认 JSON 形状（dict 键须 str、
+    list、str/bool/None/有限数），节点/深度/字符串总量封顶；
+    任一毒化整条 rule 回 {}（fail-closed，空 rule 不执行），
+    不部分拷贝产出残缺规则。
+    """
+    if not isinstance(value, dict):
+        return {}
+    nodes = 0
+    chars = 0
+    # 迭代拷贝：(源, 目标容器, 键/下标, 深度)
+    root: dict = {}
+    stack: list[tuple[object, object, object, int]] = [(value, root, None, 0)]
+    while stack:
+        item, parent, key, depth = stack.pop()
+        nodes += 1
+        if nodes > 100_000 or depth > 64:
+            return {}
+        if isinstance(item, dict):
+            copied: dict = {}
+            for sub_key, sub in item.items():
+                if not isinstance(sub_key, str) or _has_surrogate(sub_key):
+                    return {}
+                stack.append((sub, copied, sub_key, depth + 1))
+            copied_value: object = copied
+        elif isinstance(item, list):
+            copied_list: list = [None] * len(item)
+            for i, sub in enumerate(item):
+                stack.append((sub, copied_list, i, depth + 1))
+            copied_value = copied_list
+        elif isinstance(item, str):
+            if _has_surrogate(item):
+                return {}
+            chars += len(item)
+            if chars > 4_000_000:
+                return {}
+            copied_value = item
+        elif isinstance(item, bool) or item is None:
+            copied_value = item
+        elif isinstance(item, int):
+            if item.bit_length() > 14285:
+                return {}
+            copied_value = item
+        elif isinstance(item, float):
+            if item != item or item in (float("inf"), float("-inf")):
+                return {}
+            copied_value = item
+        else:
+            return {}
+        if parent is root and key is None:
+            root = copied_value  # type: ignore[assignment]
+        elif isinstance(parent, dict):
+            parent[key] = copied_value  # type: ignore[index]
+        else:
+            parent[key] = copied_value  # type: ignore[index]
+    return root
 
 
 def _with_source_id(result: dict, source: dict) -> dict:
@@ -539,24 +692,41 @@ def verify_manifest_signature(manifest: dict, pubkey_str: str, signature: str) -
     pubkey 格式: "ed25519:<hex>" 或裸 hex；签名格式同。
     签名对象为剔除 trust 字段的 manifest 的 canonical JSON。
     任何格式错误均返回 False，不抛异常。
+
+    ADR-724：直达毒化一律 fail-closed 回 False——manifest 非
+    dict、pubkey/signature 非 str、hex 非恰长（公钥 64 / 签名
+    128，含空格/尾换行的 fromhex 宽容形态不认）、canonical
+    形状毒化（NaN/inf/代理/巨数/非 str 键/深嵌套）均不验、
+    不裸崩。合法签名口径逐字保留。
     """
-    pubkey_clean = pubkey_str.split(":", 1)[1] if ":" in pubkey_str else pubkey_str
-    sig_clean = signature.split(":", 1)[1] if ":" in signature else signature
-
-    try:
-        pubkey_bytes = bytes.fromhex(pubkey_clean.strip())
-        sig_bytes = bytes.fromhex(sig_clean.strip())
-    except ValueError:
+    if not isinstance(manifest, dict):
         return False
-
+    pubkey_hex = _strip_key_prefix(pubkey_str, 64)
+    sig_hex = _strip_key_prefix(signature, 128)
+    if pubkey_hex is None or sig_hex is None:
+        return False
     canonical = {k: v for k, v in manifest.items() if k != "trust"}
-    canonical_bytes = json.dumps(
-        canonical, sort_keys=True, ensure_ascii=False, separators=(",", ":")
-    ).encode("utf-8")
-
+    canonical_bytes = _canonical_bytes(canonical)
+    if canonical_bytes is None:
+        return False
     try:
-        key = Ed25519PublicKey.from_public_bytes(pubkey_bytes)
-        key.verify(sig_bytes, canonical_bytes)
+        key = Ed25519PublicKey.from_public_bytes(bytes.fromhex(pubkey_hex))
+        key.verify(bytes.fromhex(sig_hex), canonical_bytes)
         return True
     except (InvalidSignature, ValueError):
         return False
+
+
+def _strip_key_prefix(value: object, hex_len: int) -> str | None:
+    """``ed25519:<hex>`` / 裸 hex → 恰长 hex 串；毒化回 None。"""
+    if not isinstance(value, str) or len(value) > hex_len + 32:
+        return None
+    text = value.strip()
+    if ":" in text:
+        prefix, _, text = text.partition(":")
+        if not prefix or len(prefix) > 16:
+            return None
+        text = text.strip()
+    if len(text) != hex_len or any(ch not in "0123456789abcdefABCDEF" for ch in text):
+        return None
+    return text

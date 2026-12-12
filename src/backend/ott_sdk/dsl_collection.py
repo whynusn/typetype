@@ -99,8 +99,14 @@ def list_join(lst: Any, sep: Any) -> str:
 
 
 def url_join(base: Any, path: Any) -> str:
-    """URL 合并：即 urljoin 原口径，base 与 path 均须为严格 str。"""
-    return urljoin(require_str(base), require_str(path))
+    """URL 合并：即 urljoin 原口径，base 与 path 均须为严格 str。
+
+    ADR-724：结果超 DSL 值上限（1 MiB 字符）报错，不驻留巨串。
+    """
+    result = urljoin(require_str(base), require_str(path))
+    if len(result) > MAX_LIST_JOIN_CHARS:
+        raise DslValueError
+    return result
 
 
 # ADR-672：parse_qs 无字段数上限时 1 MiB 查询串可物化数十万
@@ -120,4 +126,7 @@ def url_query(url: Any, key: Any) -> str:
     except ValueError:
         raise DslValueError from None
     values = fields.get(require_str(key), [""])
+    # ADR-724：单值超 DSL 值上限报错，不把巨串驻留进求值。
+    if len(values[0]) > MAX_LIST_JOIN_CHARS:
+        raise DslValueError
     return values[0]

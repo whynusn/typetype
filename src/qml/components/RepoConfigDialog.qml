@@ -121,10 +121,10 @@ Dialog {
             return qsTr("tag 是一段名字，不能含 /；分支名里有 / 的，请直接用完整地址订阅")
         if (/\s/.test(ref))
             return qsTr("tag 里不能有空格")
-        var bad = ["..", "~", "^", ":", "?", "*", "[", "\\", "@{"]
+        var bad = ["..", "~", "^", ":", "?", "*", "[", "\\", "@{", "#", "%"]
         for (var i = 0; i < bad.length; i++)
             if (ref.indexOf(bad[i]) !== -1)
-                return qsTr("tag 里不能含 .. ~ ^ : ? * [ \\ @{ 这些字符")
+                return qsTr("tag 里不能含 .. ~ ^ : ? * [ \\ @{ # % 这些字符")
         return ""
     }
 

@@ -80,7 +80,7 @@ def test_check_rule_shape_api_level():
         check_rule_shape(_rule(rights={"min_api_level": "2"}), API_LEVEL) == "api_level"
     )
     # rights 非 dict 时跳过该项检查（原实现 isinstance 守卫）
-    assert check_rule_shape(_rule(rights=["x"]), API_LEVEL) is None
+    assert check_rule_shape(_rule(rights=["x"]), API_LEVEL) == "api_level"  # ADR-724 rights 畸形 fail-closed
 
 
 # ---------------------------------------------------------------------------

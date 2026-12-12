@@ -60,6 +60,10 @@ def _replace_lone_surrogates(value: Any) -> Any:
         if all(new is old for new, old in zip(items, value)):
             return value
         return items
+    if isinstance(value, (set, frozenset)):
+        # ADR-724：调用方钩子可注入 set 形态孤立代理。
+        cleaned = {_replace_lone_surrogates(item) for item in value}
+        return value if cleaned == value else type(value)(cleaned)
     if isinstance(value, dict):
         changed = False
         result: dict[Any, Any] = {}
@@ -72,24 +76,90 @@ def _replace_lone_surrogates(value: Any) -> Any:
     return value
 
 
+# ADR-724：与 utils.safe_json（ADR-723）同口径同步——
+# limit 本身封顶，毒化 limit 不把深度守卫变无界。
+_MAX_DEPTH_LIMIT_CAP = 4096
+
+
+def _clean_depth_limit(limit: Any) -> int:
+    """limit 清洗：只认非负真 int / 整数值 float 并封顶。
+
+    字符串/容器/bool/NaN/inf/非整数回默认上限（守卫照常
+    生效，不裸崩、不绕过）；负数回 0（任何嵌套都超限）。
+    """
+    if isinstance(limit, bool):
+        return MAX_JSON_DEPTH
+    if isinstance(limit, int):
+        return min(max(limit, 0), _MAX_DEPTH_LIMIT_CAP)
+    if (
+        isinstance(limit, float)
+        and limit == limit
+        and abs(limit) != float("inf")
+        and limit.is_integer()
+    ):
+        return min(max(int(limit), 0), _MAX_DEPTH_LIMIT_CAP)
+    return MAX_JSON_DEPTH
+
+
 def json_depth_exceeds(text: str, limit: int = MAX_JSON_DEPTH) -> bool:
-    """预扫 JSON 括号深度是否超限（防深度炸弹触发 RecursionError）。"""
-    if text.count("[") + text.count("{") <= limit:
+    """预扫 JSON 括号深度是否超限（防深度炸弹触发 RecursionError）。
+
+    ADR-724：bytes/bytearray 按 detect_encoding 解码后预扫
+    （与 bounded_json_loads 同口径，不再裸崩）；非 str/bytes
+    毒化输入回 True（拒绝口径）；limit 先清洗封顶，NaN/
+    字符串 limit 不再绕过深检。
+    """
+    clean_limit = _clean_depth_limit(limit)
+    if isinstance(text, (bytes, bytearray)):
+        raw = bytes(text)
+        try:
+            text = raw.decode(json.detect_encoding(raw), errors="surrogatepass")
+        except (UnicodeDecodeError, LookupError):
+            return True
+    if not isinstance(text, str):
+        return True
+    if text.count("[") + text.count("{") <= clean_limit:
         return False
     depth = 0
     for match in _TOKEN_RE.finditer(text):
         token = match.group()
         if token in "[{":
             depth += 1
-            if depth > limit:
+            if depth > clean_limit:
                 return True
         elif token in "]}":
             depth = max(depth - 1, 0)
     return False
 
 
+_HOOK_KWARGS = frozenset(
+    {"parse_int", "parse_float", "parse_constant", "object_hook", "object_pairs_hook"}
+)
+
+
+def _validate_load_kwargs(kwargs: dict[str, Any]) -> None:
+    """解析钩子校验（ADR-724，与 utils.safe_json 同口径）。
+
+    非 callable 钩子旧口径在 json 扫描器深处裸崩 TypeError；
+    未知 kwarg / 非类型 cls 同理。校验在解析前，异常仍是
+    TypeError（编程错误口径不变），只是不再半途崩。
+    """
+    for key, hook in kwargs.items():
+        if key in _HOOK_KWARGS:
+            if hook is not None and not callable(hook):
+                raise TypeError(f"json {key} hook must be callable or None")
+        elif key == "cls":
+            if hook is not None and not (
+                isinstance(hook, type) and issubclass(hook, json.JSONDecoder)
+            ):
+                raise TypeError("json cls must be a JSONDecoder subclass or None")
+        else:
+            raise TypeError(f"unexpected json loads keyword: {key!r}")
+
+
 def bounded_json_loads(text: str | bytes | bytearray, **kwargs: Any) -> Any:
     """深度有界的 ``json.loads``：超限抛 ``JSONDecodeError``。"""
+    _validate_load_kwargs(kwargs)
     if isinstance(text, (str, bytes, bytearray)) and len(text) > MAX_JSON_BYTES:
         # ADR-664：体量上限，与 utils.safe_json 同口径。
         raise json.JSONDecodeError(f"JSON exceeds {MAX_JSON_BYTES} bytes", "", 0)
@@ -117,6 +187,7 @@ def bounded_json_loads(text: str | bytes | bytearray, **kwargs: Any) -> Any:
         raise json.JSONDecodeError(
             f"JSON nesting exceeds {MAX_JSON_DEPTH} levels", text, 0
         )
+    has_caller_hook = any(kwargs.get(key) is not None for key in _HOOK_KWARGS)
     if "parse_int" not in kwargs:
 
         def _parse_int(digits: str) -> int:
@@ -137,6 +208,13 @@ def bounded_json_loads(text: str | bytes | bytearray, **kwargs: Any) -> Any:
         raise json.JSONDecodeError(
             f"JSON nesting exceeds {MAX_JSON_DEPTH} levels", text, 0
         ) from None
-    if _SURROGATE_HINT_RE.search(text):
-        result = _replace_lone_surrogates(result)
+    # ADR-724：调用方钩子可注入孤立代理（原文无提示也驻留），
+    # 带钩子时无条件遍历替换；钩子造深嵌套爆栈转解析失败。
+    if _SURROGATE_HINT_RE.search(text) or has_caller_hook:
+        try:
+            result = _replace_lone_surrogates(result)
+        except RecursionError:
+            raise json.JSONDecodeError(
+                f"JSON nesting exceeds {MAX_JSON_DEPTH} levels", text, 0
+            ) from None
     return result

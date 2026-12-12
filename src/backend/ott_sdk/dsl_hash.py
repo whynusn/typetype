@@ -27,7 +27,11 @@ import hashlib
 import hmac
 from typing import Any
 
-from .dsl_value import require_bytes
+from .dsl_value import DslValueError, require_bytes
+
+# ADR-724：xor 结果超 DSL 值上限本会被引擎拒绝，巨数异或
+# 物化前按较短长度预检。
+MAX_XOR_BYTES = 1_048_576
 
 __all__ = [
     "hmac_sha256",
@@ -67,6 +71,8 @@ def xor(a: Any, b: Any) -> bytes:
     """
     a_b, b_b = require_bytes(a), require_bytes(b)
     n = min(len(a_b), len(b_b))
+    if n > MAX_XOR_BYTES:
+        raise DslValueError
     if n == 0:
         return b""
     mixed = int.from_bytes(a_b[:n], "big") ^ int.from_bytes(b_b[:n], "big")
