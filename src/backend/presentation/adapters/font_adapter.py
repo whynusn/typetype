@@ -3,6 +3,24 @@ from PySide6.QtCore import QObject, Signal, Slot
 from ...application.exception_handler import GlobalExceptionHandler
 from ...application.gateways.font_gateway import FontGateway
 from ...models.dto.font_entry import FontEntry
+from ...utils.safe_numbers import clean_identity_text
+
+# ADR-718：直达面有界口径。字体 path 身份 ≤4096、name/fileName
+# 身份 ≤512（整串拒绝不截断，截断即指向另一字体）；回包条目
+# 身份非法丢弃、isBundled 只认真 True、列表封顶；失败文案不
+# 回显未校验的十万字 name。
+_MAX_PATH_CHARS = 4096
+_MAX_NAME_CHARS = 512
+_MAX_FONTS = 1000
+
+
+def _valid_identity(value: object, max_len: int) -> bool:
+    return (
+        isinstance(value, str)
+        and bool(value)
+        and "\x00" not in value
+        and clean_identity_text(value, max_len) == value
+    )
 
 
 class FontAdapter(QObject):
@@ -26,19 +44,26 @@ class FontAdapter(QObject):
         self._gateway = gateway
 
     def list_fonts(self) -> list[FontEntry]:
-        return self._gateway.list_fonts()
+        entries = self._gateway.list_fonts()
+        return entries if isinstance(entries, list) else []
 
     def _on_fonts_scoped(self, entries: list[FontEntry]) -> None:
         """将文件条目直接传递给 QML，不调用 QFontDatabase。"""
+        if not isinstance(entries, list):
+            self.fontsLoadFailed.emit("加载字体失败：回包无效")
+            return
         result = [
             {
                 # 必须与 FileFontRepository.remove_font 的匹配键一致：path.stem
                 "name": e.name,
                 "filePath": e.file_path,
                 "fileName": e.file_name,
-                "isBundled": e.is_bundled,
+                "isBundled": e.is_bundled is True,
             }
-            for e in entries
+            for e in entries[:_MAX_FONTS]
+            if _valid_identity(getattr(e, "name", None), _MAX_NAME_CHARS)
+            and _valid_identity(getattr(e, "file_path", None), _MAX_PATH_CHARS)
+            and _valid_identity(getattr(e, "file_name", None), _MAX_NAME_CHARS)
         ]
         self.fontsLoaded.emit(result)
 
@@ -52,6 +77,9 @@ class FontAdapter(QObject):
 
     @Slot(str)
     def addFont(self, file_path: str) -> None:
+        if not _valid_identity(file_path, _MAX_PATH_CHARS):
+            self.fontAdded.emit(False, "字体路径无效")
+            return
         try:
             self._gateway.add_font(file_path)
             self.fontAdded.emit(True, "字体添加成功")
@@ -61,7 +89,7 @@ class FontAdapter(QObject):
 
     @Slot(str)
     def removeFont(self, name: str) -> None:
-        if not name:
+        if not _valid_identity(name, _MAX_NAME_CHARS):
             self.fontRemoved.emit(False, "字体名称不能为空")
             return
         try:

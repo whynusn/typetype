@@ -127,12 +127,25 @@ def test_on_articles_loaded_stale_generation_is_ignored():
     loaded: list[list[dict]] = []
     adapter.localArticlesLoaded.connect(loaded.append)
 
-    adapter._on_articles_loaded(999, [{"articleId": "a1"}])  # 陈旧代际
+    # ADR-718：目录回包清洗——身份字段不全的条目丢弃，计数钳界。
+    item = {"articleId": "a1", "title": "标题", "path": "/tmp/a1.txt"}
+    adapter._on_articles_loaded(999, [item])  # 陈旧代际
     assert loaded == []
 
     gen = adapter._next_request_generation()
-    adapter._on_articles_loaded(gen, [{"articleId": "a1"}])
-    assert loaded == [[{"articleId": "a1"}]]
+    adapter._on_articles_loaded(gen, [item])
+    assert loaded == [
+        [
+            {
+                "articleId": "a1",
+                "title": "标题",
+                "path": "/tmp/a1.txt",
+                "charCount": 0,
+                "modifiedTimestamp": 0.0,
+                "isBundled": False,
+            }
+        ]
+    ]
 
 
 def test_on_articles_load_failed_stale_generation_is_ignored():

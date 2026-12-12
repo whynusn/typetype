@@ -7,8 +7,53 @@ from ...application.usecases.load_wenlai_text_usecase import (
 )
 from ...models.dto.wenlai_dto import WenlaiText
 from ...ports.wenlai_provider import WenlaiAuthRequiredError
+from ...utils.safe_numbers import (
+    MAX_QT_INT,
+    clean_bounded_text,
+    clean_identity_text,
+    finite_int,
+)
 from ...utils.text_normalize import prepare_typing_text
 from ...workers.base_worker import BaseWorker, WorkerReleaseProxy, retain_worker
+
+# ADR-718：直达面有界口径。base_url 身份 ≤4096（config
+# _MAX_URL_CHARS）、category ≤512（_MAX_LABEL_CHARS）、length
+# 0–1000000 / difficulty 0–1000（config 值域）、segment_mode
+# 只认枚举、strict_length 只认真 bool；任一毒化整动作拒绝、
+# 不落盘，只发 configChanged 回滚。login 凭据形状先校验再
+# 派发 worker。回包列表封顶、身份拒绝、计数钳 Qt 界、展示
+# 截断；载文回包 content 只认 str，失败不写当前文本状态。
+_MAX_URL_CHARS = 4096
+_MAX_LABEL_CHARS = 512
+_MAX_PASSWORD_CHARS = 4096
+_MAX_MESSAGE_CHARS = 512
+_MAX_OPTIONS = 1000
+_SEGMENT_MODES = frozenset({"manual", "auto"})
+
+
+def _valid_identity(value: object, max_len: int) -> bool:
+    return (
+        isinstance(value, str)
+        and bool(value)
+        and "\x00" not in value
+        and clean_identity_text(value, max_len) == value
+    )
+
+
+def _valid_int(value: object, low: int, high: int) -> bool:
+    return (
+        isinstance(value, int) and not isinstance(value, bool) and low <= value <= high
+    )
+
+
+def _clamp_count(value: object) -> int:
+    return min(max(finite_int(value, 0), 0), MAX_QT_INT)
+
+
+def _bounded_message(message: object, fallback: str) -> str:
+    if not isinstance(message, str) or not message:
+        return fallback
+    return message[:_MAX_MESSAGE_CHARS]
 
 
 class WenlaiAdapter(QObject):
@@ -61,7 +106,9 @@ class WenlaiAdapter(QObject):
     @property
     def current_user(self) -> str:
         config = self._gateway.config
-        return config.display_name or config.username
+        return clean_bounded_text(
+            config.display_name or config.username, _MAX_LABEL_CHARS
+        )
 
     @property
     def is_active(self) -> bool:
@@ -89,27 +136,28 @@ class WenlaiAdapter(QObject):
 
     @property
     def base_url(self) -> str:
-        return self._gateway.config.base_url
+        return clean_bounded_text(self._gateway.config.base_url, _MAX_URL_CHARS)
 
     @property
     def length(self) -> int:
-        return self._gateway.config.length
+        return _clamp_count(self._gateway.config.length)
 
     @property
     def difficulty_level(self) -> int:
-        return self._gateway.config.difficulty_level
+        return _clamp_count(self._gateway.config.difficulty_level)
 
     @property
     def category(self) -> str:
-        return self._gateway.config.category
+        return clean_bounded_text(self._gateway.config.category, _MAX_LABEL_CHARS)
 
     @property
     def segment_mode(self) -> str:
-        return self._gateway.config.segment_mode
+        mode = self._gateway.config.segment_mode
+        return mode if isinstance(mode, str) and mode in _SEGMENT_MODES else "manual"
 
     @property
     def strict_length(self) -> bool:
-        return self._gateway.config.strict_length
+        return self._gateway.config.strict_length is True
 
     def _set_loading(self, loading: bool) -> None:
         if self._loading != loading:
@@ -193,11 +241,14 @@ class WenlaiAdapter(QObject):
         self.loadFailed.emit("晴发文请求超时，请稍后重试")
 
     def _on_failed(self, message: str) -> None:
+        message = _bounded_message(message, "晴发文载文失败")
         if self._is_auth_required_failure(message):
             self._handle_auth_required_failure()
         self.loadFailed.emit(message)
 
     def _is_auth_required_failure(self, message: str) -> bool:
+        if not isinstance(message, str):
+            return False
         auth_markers = (
             "请先在设置页登录晴发文",
             "登录已过期",
@@ -219,11 +270,18 @@ class WenlaiAdapter(QObject):
         self.configChanged.emit()
 
     def _on_text_loaded(self, result: WenlaiLoadResult) -> None:
-        self._current_text = result.text
+        text = getattr(result, "text", None)
+        content = getattr(text, "content", None)
+        if not isinstance(content, str):
+            # 失败不写状态：当前文本/is_active 保持原样。
+            self.loadFailed.emit("晴发文载文失败：回包无效")
+            return
+        self._current_text = text
         self._is_active = True
         self.configChanged.emit()
         self.textLoaded.emit(
-            prepare_typing_text(result.text.content), result.text.display_title
+            prepare_typing_text(content),
+            clean_bounded_text(getattr(text, "display_title", ""), _MAX_LABEL_CHARS),
         )
 
     def _on_text_loaded_for_request(
@@ -253,13 +311,21 @@ class WenlaiAdapter(QObject):
         # ADR-633：登录失败只走 loginResult（对话框内错误行）。此前还
         # 会发 loadFailed——打字页/载文中心误报载文失败，且失败文案含
         # 401/token 等标记时会误登出既有会话、清当前文本。
+        # ADR-718：凭据形状先校验，毒化不派发 worker。
+        if not _valid_identity(username, _MAX_LABEL_CHARS) or not _valid_identity(
+            password, _MAX_PASSWORD_CHARS
+        ):
+            self.loginResult.emit(False, "晴发文登录失败：用户名或密码无效")
+            return
         worker = self._run_worker(
             lambda: self._gateway.login(username, password),
             "晴发文登录失败",
         )
         worker.signals.succeeded.connect(self._on_login_succeeded)
         worker.signals.failed.connect(
-            lambda message: self.loginResult.emit(False, message)
+            lambda message: self.loginResult.emit(
+                False, _bounded_message(message, "晴发文登录失败")
+            )
         )
 
     def _on_login_succeeded(self, _result) -> None:
@@ -307,6 +373,7 @@ class WenlaiAdapter(QObject):
 
     def _on_options_failed(self, kind: str, message: str) -> None:
         # ADR-633：选项刷新失败进设置页错误行；认证失效仍登出清态。
+        message = _bounded_message(message, "晴发文选项加载失败")
         if self._is_auth_required_failure(message):
             self._handle_auth_required_failure()
         self.optionsLoadFailed.emit(kind, message)
@@ -320,8 +387,19 @@ class WenlaiAdapter(QObject):
         )
 
     def _on_difficulties_loaded(self, items) -> None:
+        if not isinstance(items, list):
+            self._on_options_failed("difficulties", "晴发文难度加载失败：回包无效")
+            return
         self.difficultiesLoaded.emit(
-            [{"id": item.id, "name": item.name, "count": item.count} for item in items]
+            [
+                {
+                    "id": item.id,
+                    "name": clean_bounded_text(item.name, _MAX_LABEL_CHARS),
+                    "count": _clamp_count(item.count),
+                }
+                for item in items[:_MAX_OPTIONS]
+                if _valid_int(getattr(item, "id", None), 0, MAX_QT_INT)
+            ]
         )
 
     @Slot()
@@ -333,8 +411,18 @@ class WenlaiAdapter(QObject):
         )
 
     def _on_categories_loaded(self, items) -> None:
+        if not isinstance(items, list):
+            self._on_options_failed("categories", "晴发文分类加载失败：回包无效")
+            return
         self.categoriesLoaded.emit(
-            [{"code": item.code, "name": item.name} for item in items]
+            [
+                {
+                    "code": item.code,
+                    "name": clean_bounded_text(item.name, _MAX_LABEL_CHARS),
+                }
+                for item in items[:_MAX_OPTIONS]
+                if _valid_identity(getattr(item, "code", None), _MAX_LABEL_CHARS)
+            ]
         )
 
     @Slot(str, int, int, str, str, bool)
@@ -347,6 +435,20 @@ class WenlaiAdapter(QObject):
         segment_mode: str,
         strict_length: bool,
     ) -> None:
+        if (
+            not _valid_identity(base_url, _MAX_URL_CHARS)
+            or not _valid_int(length, 0, 1_000_000)
+            or not _valid_int(difficulty_level, 0, 1000)
+            or not (
+                isinstance(category, str)
+                and "\x00" not in category
+                and len(category) <= _MAX_LABEL_CHARS
+            )
+            or not (isinstance(segment_mode, str) and segment_mode in _SEGMENT_MODES)
+            or not isinstance(strict_length, bool)
+        ):
+            self.configChanged.emit()  # 回滚控件到实际值，不落盘
+            return
         self._gateway.update_config(
             base_url=base_url,
             length=length,

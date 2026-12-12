@@ -734,6 +734,7 @@
 | 715 | [Bridge Slot / 打字身份直达面形状收口——非法身份不驻留、光标不溢出、版本不冒充](./715-bridge-slot-shape-closure.md) | 2026-12-12 | accepted |
 | 716 | [开源文库直达面形状收口——毒化订阅不落盘、幽灵组不驻留、回包不冒充](./716-registry-library-shape-closure.md) | 2026-12-12 | accepted |
 | 717 | [text/upload/char_stats 直达面形状收口——假 bool 不推进水位、不绕守卫、不写文件](./717-text-upload-char-stats-shape-closure.md) | 2026-12-12 | accepted |
+| 718 | [ai/wenlai/ziti/font/trainer/local_article 直达面形状收口——假 bool 不驻留、毒化不落盘、不先派发后崩](./718-adapter-family-shape-closure.md) | 2026-12-12 | accepted |
 
 ---
 

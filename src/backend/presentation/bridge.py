@@ -19,8 +19,10 @@ from ..ports.key_codes import KeyCodes
 from ..utils.logger import log_info, log_warning
 from ..utils.safe_json import bounded_json_loads
 from ..utils.safe_numbers import (
+    MAX_QT_INT,
     clean_bounded_text,
     clean_cursor_position,
+    clean_identity_text,
     clean_text_id,
     finite_float,
     finite_int,
@@ -63,6 +65,24 @@ if TYPE_CHECKING:
 
 from .models.open_library_model import ExpandedStateStore, OpenLibraryListModel
 from .text_load_coordinator import TextLoadCoordinator, TextSessionRequest
+
+
+# ADR-718：Bridge 先做副作用（清状态/建请求/切字体）再转发
+# Adapter 的入口，参数先在本层校验（与 Adapter 同口径），毒化
+# 不清状态、不建请求；其余纯转发入口由 Adapter 收口。
+def _valid_segment_args(item_id: object, index: object, size: object) -> bool:
+    return (
+        isinstance(item_id, str)
+        and bool(item_id)
+        and "\x00" not in item_id
+        and clean_identity_text(item_id, 512) == item_id
+        and isinstance(index, int)
+        and not isinstance(index, bool)
+        and 1 <= index <= MAX_QT_INT
+        and isinstance(size, int)
+        and not isinstance(size, bool)
+        and 1 <= size <= MAX_QT_INT
+    )
 
 
 class _FederationSegmentAdapter:
@@ -823,17 +843,25 @@ class Bridge(QObject):
 
     def _on_ai_text_chunk(self, chunk: str) -> None:
         """流式：每收到一块文本，发射累积全文信号供 QML 实时显示。"""
+        if not isinstance(chunk, str):
+            return
         self._ai_stream_text = getattr(self, "_ai_stream_text", "") + chunk
         self.aiTextPartial.emit(self._ai_stream_text)
 
     def _on_ai_text_generated(self, text: str, title: str) -> None:
         """AI 文本生成完成，走 loadFullText 载入。"""
         self._ai_stream_text = ""
-        self.loadFullText(text, "ai_recommend", title)
+        if not isinstance(text, str):
+            self.aiTextFailed.emit("AI 生成失败")
+            return
+        self.loadFullText(text, "ai_recommend", clean_bounded_text(title, 512))
 
     def _on_ai_text_failed(self, message: str) -> None:
         self._ai_stream_text = ""
-        self.aiTextFailed.emit(message or "AI 生成失败")  # ADR-634 空文案兜底
+        # ADR-634 空文案兜底；ADR-718 非 str/超长文案有界化。
+        self.aiTextFailed.emit(
+            message[:512] if isinstance(message, str) and message else "AI 生成失败"
+        )
 
     def _connect_local_article_signals(self) -> None:
         if not self._local_article_adapter:
@@ -906,11 +934,18 @@ class Bridge(QObject):
         self._font_adapter.fontRemoved.connect(self.fontRemoved.emit)
 
     def _on_trainer_segment_loaded(self, payload: dict) -> None:
+        if not isinstance(payload, dict):
+            return
         segment_index = payload.get("index")
+        trainer_id = payload.get("trainerId")
         if not self._coordinator.is_current_request(
             "trainer",
-            str(payload.get("trainerId", "") or ""),
-            int(segment_index) if segment_index else None,
+            trainer_id if isinstance(trainer_id, str) else "",
+            segment_index
+            if isinstance(segment_index, int)
+            and not isinstance(segment_index, bool)
+            and segment_index
+            else None,
         ):
             return
         self._coordinator.complete_request()
@@ -926,14 +961,25 @@ class Bridge(QObject):
             return
         self._coordinator.fail_request()
         self._pending_restored_progress = None
-        self.trainerSegmentLoadFailed.emit(message)
+        self.trainerSegmentLoadFailed.emit(
+            message[:512]
+            if isinstance(message, str) and message
+            else "加载练单器段落失败"
+        )
 
     def _on_local_article_segment_loaded(self, payload: dict) -> None:
+        if not isinstance(payload, dict):
+            return
         segment_index = payload.get("index")
+        article_id = payload.get("articleId")
         if not self._coordinator.is_current_request(
             "local",
-            str(payload.get("articleId", "") or ""),
-            int(segment_index) if segment_index else None,
+            article_id if isinstance(article_id, str) else "",
+            segment_index
+            if isinstance(segment_index, int)
+            and not isinstance(segment_index, bool)
+            and segment_index
+            else None,
         ):
             return
         self._coordinator.complete_request()
@@ -949,7 +995,11 @@ class Bridge(QObject):
             return
         self._coordinator.fail_request()
         self._pending_restored_progress = None
-        self.localArticleSegmentLoadFailed.emit(message)
+        self.localArticleSegmentLoadFailed.emit(
+            message[:512]
+            if isinstance(message, str) and message
+            else "加载本地长文片段失败"
+        )
 
     def _restore_pending_progress(self) -> None:
         """source-based 路径恢复历史进度（达标次数 + per-slice 指标）。
@@ -2756,6 +2806,9 @@ class Bridge(QObject):
         if not self._local_article_adapter:
             self.localArticleSegmentLoadFailed.emit("本地长文不可用")
             return
+        if not _valid_segment_args(articleId, segmentIndex, segmentSize):
+            self.localArticleSegmentLoadFailed.emit("加载本地长文片段失败：参数无效")
+            return
 
         # 入口页已通过 prepareSliceProgressRestore 设置了待恢复进度，使用保存的分片索引
         if self._pending_restored_progress:
@@ -2937,6 +2990,9 @@ class Bridge(QObject):
         """加载练单器指定分组。"""
         if not self._trainer_adapter:
             self.trainerSegmentLoadFailed.emit("练单器不可用")
+            return
+        if not _valid_segment_args(trainerId, segmentIndex, groupSize):
+            self.trainerSegmentLoadFailed.emit("加载练单器段落失败：参数无效")
             return
 
         # 入口页已通过 prepareSliceProgressRestore 设置了待恢复进度，使用保存的分片索引
@@ -4229,6 +4285,14 @@ class Bridge(QObject):
     def removeFont(self, name: str) -> None:
         if not self._font_adapter:
             self.fontRemoved.emit(False, "字体管理不可用")
+            return
+        if (
+            not isinstance(name, str)
+            or not name
+            or "\x00" in name
+            or clean_identity_text(name, 512) != name
+        ):
+            self.fontRemoved.emit(False, "字体名称不能为空")
             return
 
         # 原子操作：若删除的是当前字体，先切换到其它可用字体再删除
