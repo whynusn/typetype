@@ -13,7 +13,7 @@ from ...models.dto.score_dto import (
 )
 from ...models.entity.session_stat import SessionStat
 from ...ports.clipboard import ClipboardWriter
-from ...utils.safe_numbers import clamp_finite_int
+from ...utils.safe_numbers import MAX_QT_INT, clamp_integral
 from ...utils.slice_snapshot import sanitize_slice_stats
 
 if TYPE_CHECKING:
@@ -123,15 +123,31 @@ class ScoreGateway:
 
     @property
     def enabled_optional_items(self) -> list[str]:
-        if self._runtime_config:
-            return list(self._runtime_config.score_text.enabled_optional_items)
-        return list(self._enabled_optional_items)
+        # ADR-719：config 直达毒化（非 list / 毒化条目）不驻留展示面。
+        raw = (
+            self._runtime_config.score_text.enabled_optional_items
+            if self._runtime_config
+            else self._enabled_optional_items
+        )
+        if not isinstance(raw, (list, tuple)):
+            return list(SCORE_TEXT_OPTIONAL_KEYS)
+        allowed = set(SCORE_TEXT_OPTIONAL_KEYS)
+        seen: set[str] = set()
+        cleaned: list[str] = []
+        for item in raw:
+            if isinstance(item, str) and item in allowed and item not in seen:
+                cleaned.append(item)
+                seen.add(item)
+        return cleaned
 
     @property
     def slow_chars_limit(self) -> int:
-        if self._runtime_config:
-            return self._runtime_config.score_text.slow_chars_limit
-        return self._slow_chars_limit
+        raw = (
+            self._runtime_config.score_text.slow_chars_limit
+            if self._runtime_config
+            else self._slow_chars_limit
+        )
+        return clamp_integral(raw, 1, 10, 10)
 
     def get_score_text_options(self) -> list[dict[str, str]]:
         return [
@@ -163,28 +179,44 @@ class ScoreGateway:
         enabled_optional_items: list[str] | None = None,
         slow_chars_limit: int | None = None,
     ) -> None:
-        if self._runtime_config:
-            self._runtime_config.update_score_text_config(
-                enabled_optional_items=enabled_optional_items,
-                slow_chars_limit=slow_chars_limit,
-            )
+        # ADR-719：校验在派发/写状态之前，任一字段毒化整包拒绝；
+        # items 只认 list/tuple（字符串迭代冒充键集、int 裸崩），
+        # limit 只认整数（"5"/True/3.7 不冒充，与 ScoreTextConfig
+        # 值域 1–10 对齐钳制）。
+        if enabled_optional_items is not None and not isinstance(
+            enabled_optional_items, (list, tuple)
+        ):
             return
+        clean_limit = (
+            None
+            if slow_chars_limit is None
+            else clamp_integral(slow_chars_limit, 1, 10, 0)
+        )
+        if clean_limit is not None and clean_limit <= 0:
+            return
+        cleaned_items: list[str] | None = None
         if enabled_optional_items is not None:
             allowed = set(SCORE_TEXT_OPTIONAL_KEYS)
             seen: set[str] = set()
-            cleaned: list[str] = []
+            cleaned_items = []
             for item in enabled_optional_items:
                 if isinstance(item, str) and item in allowed and item not in seen:
-                    cleaned.append(item)
+                    cleaned_items.append(item)
                     seen.add(item)
-            self._enabled_optional_items = cleaned
-        if slow_chars_limit is not None:
-            # ADR-715：与 ScoreTextConfig 同口径，非法回默认 10 不裸崩。
-            self._slow_chars_limit = clamp_finite_int(slow_chars_limit, 1, 10, 10)
+        if self._runtime_config:
+            self._runtime_config.update_score_text_config(
+                enabled_optional_items=cleaned_items,
+                slow_chars_limit=clean_limit,
+            )
+            return
+        if cleaned_items is not None:
+            self._enabled_optional_items = cleaned_items
+        if clean_limit is not None:
+            self._slow_chars_limit = clean_limit
 
     def build_score_message(self, score_data: SessionStat | None) -> str:
         """构建分数摘要 HTML。"""
-        if not score_data:
+        if not isinstance(score_data, SessionStat):
             return "获取分数失败"
         return ScoreSummaryDTO.from_score_data(score_data).to_html(
             enabled_optional_keys=self.enabled_optional_items,
@@ -193,7 +225,7 @@ class ScoreGateway:
 
     def build_score_plain_text(self, score_data: SessionStat | None) -> str:
         """构建分数摘要纯文本。"""
-        if not score_data:
+        if not isinstance(score_data, SessionStat):
             return ""
         return ScoreSummaryDTO.from_score_data(score_data).to_clipboard_text(
             enabled_optional_keys=self.enabled_optional_items,
@@ -217,6 +249,9 @@ class ScoreGateway:
         cleaned = _clean_slice_stats(slice_stats)
         if not cleaned:
             return ""
+        # ADR-719：片数只认整数钳 Qt 界，容器/十万字不进成绩文本；
+        # 非法时以实际快照条数为准，不冒充。
+        slice_count = clamp_integral(slice_count, 0, MAX_QT_INT, len(cleaned))
         agg = _aggregate_metrics(cleaned)
 
         # 统一指标顺序：速度 → 击键 → 码长 → 错字 → 回改 → 退格 → 键准 → 字数 → 用时 → 键数
@@ -251,6 +286,9 @@ class ScoreGateway:
         cleaned = _clean_slice_stats(slice_stats)
         if not cleaned:
             return ""
+        # ADR-719：片数只认整数钳 Qt 界，容器/十万字不进成绩文本；
+        # 非法时以实际快照条数为准，不冒充。
+        slice_count = clamp_integral(slice_count, 0, MAX_QT_INT, len(cleaned))
         agg = _aggregate_metrics(cleaned)
 
         return (

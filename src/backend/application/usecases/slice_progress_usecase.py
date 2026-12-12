@@ -19,25 +19,39 @@ from typing import Any
 
 from ...ports.slice_progress_store import SliceProgressStore
 from ...utils.logger import log_info, log_warning
+from ...utils.safe_numbers import (
+    MAX_QT_INT,
+    clamp_count,
+    clamp_integral,
+    clean_bounded_text,
+    is_valid_identity_text,
+)
+
 from ...utils.slice_snapshot import (
     sanitize_advance_mode,
     sanitize_progress_entry,
     sanitize_shuffle_seed,
 )
 
+# ADR-719：进度 key 是身份（整串拒绝不截断、容器 str() 不冒充），
+# 快照数值清洗后才组装落盘，hash 键只认 64 位 hex。
+_MAX_ID_CHARS = 512
+_MAX_KEY_CHARS = 4096
+_MAX_TITLE_CHARS = 4096
+
 
 def compute_progress_key(key_type: str, identifier: str) -> str:
     """统一的进度 key 生成。key_type: "local_article" / "trainer" /
     "custom_text" / "ott"。原 bridge._compute_progress_key 原样迁移。"""
+    clean_id = identifier if is_valid_identity_text(identifier, _MAX_ID_CHARS) else ""
     if key_type == "local_article":
-        return f"__local_article__:{identifier}"
+        return f"__local_article__:{clean_id}"
     if key_type == "trainer":
-        return f"__trainer__:{identifier}"
+        return f"__trainer__:{clean_id}"
     if key_type == "ott":
-        return f"ott:{identifier}"
-    return (
-        f"__custom_text__:{hashlib.sha256(identifier.encode('utf-8')).hexdigest()[:16]}"
-    )
+        return f"ott:{clean_id}"
+    raw = identifier if isinstance(identifier, str) else ""
+    return f"__custom_text__:{hashlib.sha256(raw.encode('utf-8')).hexdigest()[:16]}"
 
 
 class SliceProgressUseCase:
@@ -60,8 +74,8 @@ class SliceProgressUseCase:
         source-based 路径（本地文库、练单器）始终使用后端标识作为进度 key，
         不受全文乱序影响；其余走 custom_text（乱序前原文 hash）。
         """
-        if key_override:
-            return key_override
+        if is_valid_identity_text(key_override, _MAX_KEY_CHARS):
+            return key_override  # type: ignore[return-value]
         if backend == "local_article":
             return compute_progress_key("local_article", article_id or "")
         if backend == "trainer":
@@ -79,34 +93,42 @@ class SliceProgressUseCase:
     ) -> bool:
         """保存一次分片完成进度。保存下一片索引（用户正在打的片），
         而非刚完成的片；slice_total 为 0 时保留原索引。"""
-        slice_total = snapshot["slice_total"]
-        next_slice = (
-            (snapshot["slice_index"] % slice_total) + 1
-            if slice_total > 0
-            else snapshot["slice_index"]
-        )
+        if not isinstance(snapshot, dict) or not is_valid_identity_text(
+            key, _MAX_KEY_CHARS
+        ):
+            return False
+        slice_total = clamp_count(snapshot.get("slice_total"))
+        slice_index = clamp_count(snapshot.get("slice_index"))
+        next_slice = (slice_index % slice_total) + 1 if slice_total > 0 else slice_index
         progress = {
             "last_accessed": datetime.now().isoformat(),
-            "total_slices": snapshot["slice_total"],
+            "total_slices": slice_total,
             "current_slice": next_slice,
-            "slice_size": snapshot["slice_size"],
-            "slice_pass_counts": snapshot["slice_pass_counts"],
-            "slice_stats": snapshot["slice_stats"],
-            "metrics": snapshot["metrics"],
+            "slice_size": clamp_count(snapshot.get("slice_size")),
+            "slice_pass_counts": snapshot.get("slice_pass_counts"),
+            "slice_stats": snapshot.get("slice_stats"),
+            "metrics": snapshot.get("metrics"),
             # ADR-699：落盘前信封字段同口径净化，毒化 pending
             # 参数（advance_mode/shuffle_seed）不写回文件驻留
             "advance_mode": sanitize_advance_mode(advance_mode) or "sequential",
-            "slice_metrics": snapshot["slice_metrics"],
+            "slice_metrics": snapshot.get("slice_metrics"),
             "shuffle_seed": sanitize_shuffle_seed(shuffle_seed),
         }
-        log_info(f"[SliceProgressUseCase] saving key={key[:40]}... title={title}")
-        return self._saved(self._store.save_progress(key, title, progress))
+        clean_title = clean_bounded_text(title, _MAX_TITLE_CHARS)
+        clean = sanitize_progress_entry({**progress, "text_title": clean_title}) or {}
+        log_info(f"[SliceProgressUseCase] saving key={key[:40]}... title={clean_title}")
+        return self._saved(
+            self._store.save_progress(key, clean.get("text_title", ""), clean)
+        )
 
     def update_current_slice(self, key: str, current_slice: int) -> bool:
         """片切换后，把已保存进度的 current_slice 更新为当前正在打的片。"""
+        clean_slice = clamp_integral(current_slice, 0, MAX_QT_INT, -1)
+        if clean_slice < 0 or not is_valid_identity_text(key, _MAX_KEY_CHARS):
+            return False
         entry, _ = self.find(key)
         if entry:
-            entry["current_slice"] = current_slice
+            entry["current_slice"] = clean_slice
             return self._saved(
                 self._store.save_progress(key, entry.get("text_title", ""), entry)
             )
@@ -134,7 +156,13 @@ class SliceProgressUseCase:
         delete_by_hash_key。优先按 progress_key 直接查找，找不到时按标题
         前缀回退扫描（兼容旧格式 key），多条匹配时取 last_accessed 最新。
         """
+        if not is_valid_identity_text(progress_key, _MAX_KEY_CHARS):
+            return None, ""
+        if not isinstance(title, str) or len(title) > _MAX_TITLE_CHARS:
+            title = ""
         data = self._store.load()
+        if not isinstance(data, dict):
+            data = {}
         hash_key = hashlib.sha256(progress_key.encode("utf-8")).hexdigest()
         # ADR-699：条目出存储即经信封清洗，消费者（bridge
         # 信息/设置/恢复/seed 复现）不再各自防毒化字段；
@@ -170,12 +198,22 @@ class SliceProgressUseCase:
         return None, ""
 
     def delete_by_hash_key(self, hash_key: str) -> bool:
+        if (
+            not isinstance(hash_key, str)
+            or len(hash_key) != 64
+            or any(c not in "0123456789abcdef" for c in hash_key)
+        ):
+            return False
         return self._saved(self._store.delete_by_hash_key(hash_key))
 
     def get_progress(self, text: str) -> dict[str, Any] | None:
+        if not isinstance(text, str):
+            return None
         return sanitize_progress_entry(self._store.get_progress(text))
 
     def save_progress(self, text: str, title: str, progress: dict[str, Any]) -> bool:
+        if not isinstance(text, str) or not isinstance(progress, dict):
+            return False
         clean = sanitize_progress_entry({**progress, "text_title": title}) or {}
         return self._saved(
             self._store.save_progress(text, clean.get("text_title", ""), clean)

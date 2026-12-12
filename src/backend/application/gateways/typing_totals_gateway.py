@@ -4,7 +4,7 @@ from typing import Any
 
 from ...ports.typing_totals_store import TypingTotalsStore
 from ...utils.logger import log_warning
-from ...utils.safe_numbers import MAX_SAFE_COUNT, clamp_count
+from ...utils.safe_numbers import MAX_SAFE_COUNT, clamp_count, clamp_integral
 
 _MAX_DAILY_KEYS = 3660
 
@@ -47,7 +47,8 @@ class TypingTotalsGateway:
     def record_session(self, char_count: int) -> bool:
         """记一笔字数；落盘失败暂存待重试并返回 False。"""
         # ADR-681：增量与落盘值同过值域封顶，毒化大数不再永驻。
-        increment = clamp_count(char_count)
+        # ADR-719：只认整数增量，True/"5"/3.7 不冒充字数。
+        increment = clamp_integral(char_count, 0, MAX_SAFE_COUNT, 0)
         if increment > 0:
             today_key = self._today_key()
             self._pending_total = min(self._pending_total + increment, MAX_SAFE_COUNT)
@@ -76,7 +77,10 @@ class TypingTotalsGateway:
         return True
 
     def _today_key(self) -> str:
-        return self._today_provider().isoformat()
+        today = self._today_provider()
+        if not isinstance(today, date):
+            today = date.today()
+        return today.isoformat()
 
     def _load_normalized(self) -> dict[str, Any]:
         # ADR-681：daily 键只认规范 ISO 日期，垃圾键（同步冲突/
@@ -84,6 +88,8 @@ class TypingTotalsGateway:
         # 条数上限与日历史展开上限同口径（ADR-677 的 3660 天），
         # 超限保留最近日期。
         raw = self._store.load()
+        if not isinstance(raw, dict):
+            raw = {}
         daily_raw = raw.get("daily", {})
         daily = daily_raw if isinstance(daily_raw, dict) else {}
         cleaned = {

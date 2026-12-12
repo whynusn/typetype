@@ -10,7 +10,12 @@ from typing import Any
 
 from ...ports.typing_history_store import TypingHistoryStore
 from ...utils.logger import log_warning
-from ...utils.safe_numbers import clamp_count, clamp_metric, finite_float
+from ...utils.safe_numbers import (
+    clamp_count,
+    clamp_integral,
+    clamp_metric,
+    finite_float,
+)
 
 
 _FLOAT_RECORD_KEYS = frozenset(
@@ -93,6 +98,12 @@ _KNOWN_RECORD_KEYS = frozenset(
 )
 
 
+# ADR-719：保留上限与 config 值域对齐封顶（100000），毒化巨数
+# 不驻留；下限 0 保留（测试/清空语义），非法回默认 2000。
+_MAX_RECORDS_CAP = 100_000
+_MAX_TREND_DAYS = 3660
+
+
 class TypingHistoryGateway:
     """维护本地持久化的打字历史记录，并提供聚合统计。"""
 
@@ -103,7 +114,7 @@ class TypingHistoryGateway:
         today_provider: Callable[[], date] = date.today,
     ) -> None:
         self._store = store
-        self._max_records = max(0, max_records)
+        self._max_records = clamp_integral(max_records, 0, _MAX_RECORDS_CAP, 2000)
         self._today_provider = today_provider
         # ADR-682：落盘失败（磁盘满/只读目录）的记录暂存内存，
         # 读路径照常可见，下一次 append/flush 重试，不抛穿 Qt 槽、
@@ -111,8 +122,15 @@ class TypingHistoryGateway:
         # 原样（ADR-656），重试不会重复落盘。
         self._pending_records: list[dict[str, Any]] = []
 
+    def _today(self) -> date:
+        # ADR-719：today_provider 回包非 date 不裸崩趋势聚合。
+        today = self._today_provider()
+        return today if isinstance(today, date) else date.today()
+
     def append_record(self, record: dict[str, Any]) -> bool:
         """追加一条历史记录；落盘失败暂存待重试并返回 False。"""
+        if not isinstance(record, dict):
+            return False
         clean = self._normalize_record(record)
         self._pending_records = [clean, *self._pending_records][: self._max_records]
         return self.flush_pending()
@@ -132,7 +150,11 @@ class TypingHistoryGateway:
 
     def set_max_records(self, max_records: int) -> bool:
         """更新保留上限并立即截断；落盘失败返回 False（读路径已裁）。"""
-        self._max_records = max(0, max_records)
+        # ADR-719：非法上限整动作拒绝，不先写状态后崩。
+        clean_max = clamp_integral(max_records, 0, _MAX_RECORDS_CAP, -1)
+        if clean_max < 0:
+            return False
+        self._max_records = clean_max
         self._pending_records = self._pending_records[: self._max_records]
         data = self._load_normalized()
         if not self._pending_records and len(data["records"]) < self._max_records:
@@ -156,7 +178,10 @@ class TypingHistoryGateway:
         """返回最近 N 条历史记录。"""
         data = self._load_normalized()
         # ADR-681：负 limit 切片会返回近乎全表，钳制到 [0, 上限]。
-        bounded = min(max(limit, 0), self._max_records)
+        # ADR-719：非整数 limit 回默认 50，bool/字符串不冒充。
+        bounded = clamp_integral(
+            limit, 0, self._max_records, min(50, self._max_records)
+        )
         return list(data["records"][:bounded])
 
     def get_count(self) -> int:
@@ -282,6 +307,9 @@ class TypingHistoryGateway:
 
     def get_daily_trend(self, days: int = 30) -> list[dict[str, Any]]:
         """返回最近 days 天每日字数列表（按日期升序）。"""
+        # ADR-719：days 只认整数并封顶 3660（与 daily 键上限同
+        # 口径），巨数不再造无界零填列表，非法回默认 30。
+        days = clamp_integral(days, 0, _MAX_TREND_DAYS, 30)
         records = self._load_normalized()["records"]
         daily: dict[str, int] = defaultdict(int)
         daily_time: dict[str, float] = defaultdict(float)
@@ -658,7 +686,7 @@ class TypingHistoryGateway:
                         float(speed) * max(chars - errors, 0) / chars
                     )
 
-        today = self._today_provider()
+        today = self._today()
 
         result = []
         for i in range(days - 1, -1, -1):
@@ -1497,7 +1525,7 @@ class TypingHistoryGateway:
                         float(speed) * max(chars - errors, 0) / chars
                     )
 
-        today_start = datetime.combine(self._today_provider(), time.min)
+        today_start = datetime.combine(self._today(), time.min)
         result = []
         for i in range(24):
             hour = today_start + timedelta(hours=i)
@@ -2324,9 +2352,7 @@ class TypingHistoryGateway:
                         float(speed) * max(chars - errors, 0) / chars
                     )
 
-        current_week_start = self._today_provider() - timedelta(
-            days=self._today_provider().weekday()
-        )
+        current_week_start = self._today() - timedelta(days=self._today().weekday())
         result = []
         for i in range(weeks - 1, -1, -1):
             week_start = current_week_start - timedelta(weeks=i)
@@ -3153,7 +3179,7 @@ class TypingHistoryGateway:
                         float(speed) * max(chars - errors, 0) / chars
                     )
 
-        today = self._today_provider()
+        today = self._today()
         result = []
         for i in range(months - 1, -1, -1):
             month = self._shift_month(today.year, today.month, -i)
@@ -3620,6 +3646,8 @@ class TypingHistoryGateway:
         # 不等 append 才裁（10 万条毒文件曾让 9 个 summary 属性
         # 各重读解析一遍、共耗 9 秒）。
         data = self._store.load()
+        if not isinstance(data, dict):
+            data = {}
         records = data.get("records")
         if not isinstance(records, list):
             records = []
@@ -3631,7 +3659,10 @@ class TypingHistoryGateway:
         # ADR-682：待落盘记录排在磁盘记录之前（更新），合并后裁上限；
         # 落盘成功即清空暂存，不会与磁盘副本重复计数。
         merged = [*self._pending_records, *cleaned][: self._max_records]
-        return {"version": data.get("version", 1), "records": merged}
+        return {
+            "version": clamp_integral(data.get("version", 1), 1, 1_000_000, 1),
+            "records": merged,
+        }
 
     @classmethod
     def _sanitize_loaded_record(cls, record: dict[str, Any]) -> dict[str, Any]:

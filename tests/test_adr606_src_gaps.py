@@ -82,7 +82,8 @@ def test_c1_login_saves_token_updates_user_and_returns_result():
 
     returned = gateway.login("u", "pw")
 
-    assert returned is result
+    # ADR-719：回包清洗后返回等值副本，不再透传原对象。
+    assert returned == result
     provider.login.assert_called_once_with("u", "pw")
     token_store.save_token.assert_called_once_with(WenlaiGateway.TOKEN_KEY, "tok-9")
     runtime_config.update_wenlai_user.assert_called_once_with(

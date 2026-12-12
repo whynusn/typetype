@@ -4,6 +4,25 @@ from ...domain.services.weak_practice_service import (
     WeakPracticeOptions,
     WeakPracticeService,
 )
+from ...utils.safe_numbers import clamp_integral, is_finite_number
+
+# ADR-719：界限与 char_stats adapter（ADR-717）对齐——毒化参数
+# 清洗后才派发取字/生成，bool 只认真 bool，weights 非 dict 不
+# 直达仓储排序（sorted(keys) 裸崩/十万字值）。
+_SORT_MODES = frozenset({"error_rate", "error_count", "weighted"})
+
+
+def _clean_weights(weights: dict | None) -> dict | None:
+    if weights is None or not isinstance(weights, dict) or len(weights) > 64:
+        return None
+    cleaned: dict[str, float] = {}
+    for key, weight in weights.items():
+        if not isinstance(key, str) or not key or len(key) > 64:
+            continue
+        if isinstance(weight, bool) or not is_finite_number(weight):
+            continue
+        cleaned[key] = float(weight)
+    return cleaned or None
 
 
 class GenerateWeakPracticeUseCase:
@@ -31,13 +50,20 @@ class GenerateWeakPracticeUseCase:
         seed: int | None = None,
         weighted_repetitions: bool = False,
     ) -> WeakPracticeMaterial:
-        stats = self._char_stats_service.get_weakest_chars(n, sort_mode, weights)
+        clean_seed = None if seed is None else clamp_integral(seed, 0, 2**63 - 1, -1)
+        stats = self._char_stats_service.get_weakest_chars(
+            clamp_integral(n, 0, 100_000, 10),
+            sort_mode
+            if isinstance(sort_mode, str) and sort_mode in _SORT_MODES
+            else "error_rate",
+            _clean_weights(weights),
+        )
         return self._practice_service.generate(
-            stats,
+            stats if isinstance(stats, list) else [],
             WeakPracticeOptions(
-                repetitions_per_char=repetitions_per_char,
-                line_length=line_length,
-                seed=seed,
-                weighted_repetitions=weighted_repetitions,
+                repetitions_per_char=clamp_integral(repetitions_per_char, 1, 1000, 5),
+                line_length=clamp_integral(line_length, 1, 10_000, 20),
+                seed=clean_seed if clean_seed is not None and clean_seed >= 0 else None,
+                weighted_repetitions=weighted_repetitions is True,
             ),
         )

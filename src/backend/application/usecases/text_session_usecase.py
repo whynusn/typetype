@@ -7,6 +7,8 @@ from typing import TYPE_CHECKING
 
 from ...models.dto.text_session import SegmentResult, TextHandle
 from ...ports.text_segment_provider import TextSegmentProvider
+from ...utils.safe_numbers import MAX_QT_INT, clamp_count, clamp_integral
+from ...utils.slice_snapshot import sanitize_shuffle_seed
 from ...utils.text_normalize import (
     cluster_offsets,
     has_cluster_forming,
@@ -117,8 +119,11 @@ class TextSessionUseCase:
         # 懒加载默认实现兜底已删除，直接构造不再自动获得默认实现；生产装配恒注入）。
         self._provider = provider
         self._handle = handle
-        self._total_chars = provider.get_total_chars()
-        self._full_shuffle_threshold = full_shuffle_threshold
+        # ADR-719：provider 回包计数钳界，阈值只认整数。
+        self._total_chars = clamp_count(provider.get_total_chars())
+        self._full_shuffle_threshold = clamp_integral(
+            full_shuffle_threshold, 0, MAX_QT_INT, 1_000_000
+        )
         self._segment_provider_factory = segment_provider_factory
 
     @property
@@ -137,6 +142,9 @@ class TextSessionUseCase:
         段 k 终点与段 k+1 起点恒一致，各段恰好拼回全文且恒非空。
         无成簇字符的文本吸附恒为恒等，行为与旧口径一致。
         """
+        # ADR-719：段号/片大小只认整数钳 Qt 界，毒化不裸崩/不除零。
+        slice_size = clamp_integral(slice_size, 1, MAX_QT_INT, 100)
+        index = clamp_integral(index, 1, MAX_QT_INT, 1)
         total = max(1, (self._total_chars + slice_size - 1) // slice_size)
         clamped = max(1, min(index, total))
         start = (clamped - 1) * slice_size
@@ -144,11 +152,17 @@ class TextSessionUseCase:
         cap = slice_size - 1
         if cap <= 0 or start >= end:
             content = self._provider.get_segment(start, end - start)
-            return SegmentResult(content=content, index=clamped, total=total)
+            return SegmentResult(
+                content=content if isinstance(content, str) else "",
+                index=clamped,
+                total=total,
+            )
         # 一次窗口读覆盖吸附所需的左右邻字：[start-1, end+cap]
         win_start = max(0, start - 1)
         win_end = min(self._total_chars, end + cap + 1)
         window = self._provider.get_segment(win_start, win_end - win_start)
+        if not isinstance(window, str):
+            window = ""
         snapped_start = (
             snap_boundary(window, start - win_start, cap) + win_start
             if start > 0
@@ -167,6 +181,10 @@ class TextSessionUseCase:
 
         返回新的 TextSessionUseCase，后续分片操作在乱序后的序列上进行。
         """
+        # ADR-719：seed 只认生成口径（sanitize_shuffle_seed），
+        # 毒化 seed 不在 Feistel to_bytes / Random 处裸崩，回退 0
+        # 仍完成乱序（与无保存 seed 重新生成同为可用会话）。
+        seed = sanitize_shuffle_seed(seed) or 0
         if self._total_chars <= 0:
             return self
 

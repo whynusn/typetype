@@ -36,8 +36,10 @@ __all__ = [
     "clamp_count",
     "clamp_finite_int",
     "clamp_metric",
+    "clamp_integral",
     "clean_bounded_text",
     "clean_identity_text",
+    "is_valid_identity_text",
     "clean_cursor_position",
     "clean_text_id",
     "finite_float",
@@ -178,3 +180,30 @@ def clean_bounded_text(value: Any, max_len: int) -> str:
     if not isinstance(value, str):
         return ""
     return value[:max_len]
+
+
+def is_valid_identity_text(value: Any, max_len: int) -> bool:
+    """身份字符串是否可直达（ADR-719）：真 str、非空、无 NUL、不超长。
+
+    gateway/usecase 程序化直达面与 adapter 层（ADR-718）同口径：
+    身份整串拒绝不截断，容器 str() 不冒充身份。
+    """
+    return (
+        isinstance(value, str)
+        and bool(value)
+        and "\x00" not in value
+        and clean_identity_text(value, max_len) == value
+    )
+
+
+def clamp_integral(value: Any, low: int, high: int, default: int) -> int:
+    """整数量清洗（ADR-719）：只认真 int / 整数值 float，钳 [low, high]。
+
+    bool / 字符串数字 / 非整数 float / 容器一律回 default——计数、
+    段号、尺寸类参数不认 "5"、True、3.7 这类冒充（与 clean_text_id
+    的 _integral 口径一致）；巨数钳到 high 不溢出 Qt int。
+    """
+    number = _integral(value)
+    if number is None:
+        return default
+    return min(max(number, low), high)

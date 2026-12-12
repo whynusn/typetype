@@ -24,6 +24,11 @@ import time
 from typing import TYPE_CHECKING
 
 from ...utils.inflight import InflightKeys
+from ...utils.safe_numbers import (
+    clamp_integral,
+    is_finite_number,
+    is_valid_identity_text,
+)
 from ...ott_sdk.refresh_policy import (
     RefreshPolicy,
     infer_policy,
@@ -53,6 +58,21 @@ if TYPE_CHECKING:
     from ...ports.source_status_store import SourceStatusStore
 
 
+# ADR-719：authority/entry_id/repo_id 是身份（整串拒绝不截断，
+# 界限与开源文库 adapter ADR-716 同口径），url 同 URL 界限；
+# now 只认有限数值时间戳，force 只认真 bool——毒化入参不派发
+# federation/store、不驻留 last_refresh 状态。
+_MAX_ID_CHARS = 512
+_MAX_URL_CHARS = 4096
+_MAX_TIMESTAMP = 253402300799.0  # 9999-12-31
+
+
+def _clean_now(now: object) -> float:
+    if now is None or not is_finite_number(now):
+        return time.time()
+    return min(max(float(now), 0.0), _MAX_TIMESTAMP)  # type: ignore[arg-type]
+
+
 # 兼容别名：物化指纹实现已抽至 ott_sdk.snapshot_materialize
 # （Phase 3b-part25）；本模块只剩联邦物化与快照读写编排。
 _content_fingerprint = content_fingerprint
@@ -72,7 +92,7 @@ class SnapshotCatalogService:
         self._store = store
         self._runtime_config = runtime_config
         self._async_executor = async_executor
-        self._max_per_source = max_per_source
+        self._max_per_source = clamp_integral(max_per_source, 1, 1000, 5)
         self._status_store = status_store
         # 最近一次物化的成功/失败 authority（federation 统计透传；供上层
         # 区分「刷新真的成功」与「失败回退缓存快照」）
@@ -186,7 +206,8 @@ class SnapshotCatalogService:
         """返回 per-authority 健康状态（零网络；未配置 store 时为空）。"""
         if self._status_store is None:
             return {}
-        return self._status_store.list_all()
+        result = self._status_store.list_all()
+        return result if isinstance(result, dict) else {}
 
     def flush_pending_status(self) -> bool:
         """退出前重试暂存的源状态落盘（ADR-685）。"""
@@ -239,7 +260,9 @@ class SnapshotCatalogService:
         部分源失败不使视图收缩：失败源保留旧快照，仍可载入。
         内容未变的快照保留原 captured_at，只推进 last_checked_at（不虚刷）。
         """
-        now = now if now is not None else time.time()
+        # ADR-719：force="false" 不冒充手动总刷新。
+        force = force is True
+        now = _clean_now(now)
         authorities = self._federation.list_authorities()
         self._purge_dropped_sources(authorities)
         if not force:
@@ -409,6 +432,10 @@ class SnapshotCatalogService:
         快照只有预览；选中载入必须拉全文（静态端点按条目文件缓存，重复点击
         不重复打网络）。rule/script/bridge 快照含 content，快照命中零重抽。
         """
+        if not is_valid_identity_text(
+            authority, _MAX_ID_CHARS
+        ) or not is_valid_identity_text(entry_id, _MAX_ID_CHARS):
+            return None
         snap = self._store.get(authority, entry_id)
         if snap is not None and not self._is_visible(snap):
             return None  # 已屏蔽 / 订阅已禁用：不可载入
@@ -418,7 +445,9 @@ class SnapshotCatalogService:
 
     def refresh_source(self, authority: str, now: float | None = None) -> None:
         """单源强制刷新（手动；随机源换新）：只物化该 authority 并落盘。"""
-        now = now if now is not None else time.time()
+        if not is_valid_identity_text(authority, _MAX_ID_CHARS):
+            return
+        now = _clean_now(now)
         if self._materialize_authority(authority, now):
             self._last_refresh_ok, self._last_refresh_failed = [authority], []
         else:
@@ -430,7 +459,9 @@ class SnapshotCatalogService:
         组头刷新按订阅源粒度；其他 repo 零调用。
         返回当前全部已存快照（视图 = 存储）。
         """
-        now = now if now is not None else time.time()
+        if not is_valid_identity_text(repo_id, _MAX_ID_CHARS):
+            return self.list_cached()
+        now = _clean_now(now)
         ok: list[str] = []
         failed: list[str] = []
         for authority in self._federation.authorities_of_repo(repo_id):
@@ -442,8 +473,10 @@ class SnapshotCatalogService:
 
     def refresh_repo_url(self, url: str, now: float | None = None) -> list[dict]:
         """按订阅 url 物化（添加 / 重新启用 / 确认信任后立即出现条目）。"""
-        url = (url or "").rstrip("/")
-        now = now if now is not None else time.time()
+        if not is_valid_identity_text(url, _MAX_URL_CHARS):
+            return self.list_cached()
+        url = url.rstrip("/")
+        now = _clean_now(now)
         ok: list[str] = []
         failed: list[str] = []
         for authority, repo_url in self._federation.authority_repo_urls().items():
@@ -462,7 +495,17 @@ class SnapshotCatalogService:
         构建的客户端——后者只含**已启用**订阅，先禁用再删除时会反查为空，
         留下删不掉的僵尸组（2026-10-18 review）。
         """
-        repo_url = (repo_url or "").rstrip("/")
+        # ADR-719：repo_id/repo_url 任一毒化只忽略该路匹配，
+        # 不派发 federation、不误删快照。
+        clean_repo_id = (
+            repo_id if is_valid_identity_text(repo_id, _MAX_ID_CHARS) else ""
+        )
+        clean_repo_url = (
+            repo_url.rstrip("/")
+            if is_valid_identity_text(repo_url, _MAX_URL_CHARS)
+            else ""
+        )
+        repo_id, repo_url = clean_repo_id, clean_repo_url
         doomed = (
             set(self._federation.authorities_of_repo(repo_id)) if repo_id else set()
         )
@@ -488,6 +531,7 @@ class SnapshotCatalogService:
         全源物化，重复调用会对同一源做 N 次全量刷新）。
         """
         now = now if now is not None else time.time()
+        now = _clean_now(now)
         due = self._store.due_for_refresh(now)
         for authority in {a for a, _entry_id in due}:
             if not self._scheduled_inflight.try_acquire(authority):

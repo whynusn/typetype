@@ -58,7 +58,9 @@ def test_usecase_save_then_load_roundtrip():
     uc = SliceMetricsPrefsUseCase(store)
     prefs = _nine_args()
     prefs["speed_min"] = 120
-    prefs["on_fail_action"] = "skip"
+    # ADR-719：on_fail_action 只认枚举（retype/none/shuffle），
+    # 旧 "skip" 非法值整包拒绝，改用合法枚举值。
+    prefs["on_fail_action"] = "shuffle"
     uc.save_prefs(**prefs)
     assert uc.load_prefs() == prefs
 

@@ -3,6 +3,7 @@ import re
 
 from ...config.text_source_config import TextSourceEntry
 from ...ports.clipboard import ClipboardReader
+from ...utils.safe_numbers import clean_bounded_text, clean_text_id
 from ...utils.text_normalize import prepare_typing_text
 from ..gateways.text_source_gateway import TextSourceGateway
 
@@ -66,26 +67,54 @@ class LoadTextUseCase:
         Returns:
             LoadTextResult: 加载结果
         """
-        success, fetched, error_message = self._text_gateway.load_from_plan(
-            plan.source_entry
-        )
-        if not success or fetched is None:
-            return LoadTextResult(success=False, text="", error_message=error_message)
+        # ADR-719：plan/回包形状校验——success 只认真 True（"false"
+        # 不冒充载文成功），内容只认 str，text_id 钳 Qt 界，标签/
+        # 错误展示截断，source_key 身份整串拒绝回空。
+        source_entry = getattr(plan, "source_entry", None)
+        if source_entry is None:
+            return LoadTextResult(success=False, text="", error_message="文本来源非法")
+        result = self._text_gateway.load_from_plan(source_entry)
+        if not isinstance(result, tuple) or len(result) != 3:
+            return LoadTextResult(
+                success=False, text="", error_message="无法读取本地文件"
+            )
+        success, fetched, error_message = result
+        content = getattr(fetched, "content", None)
+        if success is not True or not isinstance(content, str):
+            return LoadTextResult(
+                success=False,
+                text="",
+                error_message=clean_bounded_text(error_message, 512)
+                or "无法读取本地文件",
+            )
 
         # 如果远程加载返回了具体标题，使用具体标题；否则使用来源标签
-        result_title = fetched.title if fetched.title else plan.source_entry.label
+        fetched_title = getattr(fetched, "title", "")
+        result_title = (
+            fetched_title
+            if isinstance(fetched_title, str) and fetched_title
+            else getattr(source_entry, "label", "")
+        )
+        source_key = getattr(source_entry, "key", "")
 
         return LoadTextResult(
             success=True,
-            text=fetched.content,
-            text_id=fetched.text_id,
-            source_label=result_title,
-            source_key=plan.source_entry.key,
+            text=content,
+            text_id=clean_text_id(getattr(fetched, "text_id", None)) or None,
+            source_label=clean_bounded_text(result_title, 512),
+            source_key=(
+                source_key
+                if isinstance(source_key, str) and len(source_key) <= 512
+                else ""
+            ),
         )
 
     def load_from_clipboard(self) -> LoadTextResult:
         """从剪贴板加载文本。"""
-        text, segment_no = self._extract_clipboard_text(self._clipboard_reader.text())
+        raw = self._clipboard_reader.text()
+        text, segment_no = self._extract_clipboard_text(
+            raw if isinstance(raw, str) else ""
+        )
         if not text:
             return LoadTextResult(
                 success=False, text="", error_message="当前剪贴板无文本内容"
@@ -102,7 +131,7 @@ class LoadTextUseCase:
 
     @classmethod
     def _extract_clipboard_text(cls, raw_text: str) -> tuple[str, str]:
-        if raw_text == "":
+        if not isinstance(raw_text, str) or raw_text == "":
             return "", ""
 
         lines = re.split(r"[\n\r]", raw_text)
@@ -116,7 +145,7 @@ class LoadTextUseCase:
 
         # ADR-693：不可打字符剥离归单点（旧剪贴板正则连 ZWJ/ZWNJ
         # 一起剥、发文正文漏 tab，与其他载文面口径不一致）
-        return prepare_typing_text(text), segment_no
+        return prepare_typing_text(text), clean_bounded_text(segment_no, 64)
 
     @classmethod
     def _find_segment_marker(cls, lines: list[str]) -> tuple[int, str]:

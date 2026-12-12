@@ -242,8 +242,9 @@ def test_update_slow_chars_limit_clamps() -> None:
     gateway.update_score_text_config(slow_chars_limit=99)
     assert gateway.slow_chars_limit == 10
 
+    # ADR-719：字符串数字不再冒充整数，整包拒绝保持现值 10。
     gateway.update_score_text_config(slow_chars_limit="5")
-    assert gateway.slow_chars_limit == 5
+    assert gateway.slow_chars_limit == 10
 
 
 def test_update_no_args_is_noop() -> None:

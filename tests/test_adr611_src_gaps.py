@@ -240,7 +240,8 @@ def test_c2_load_segment_defaults() -> None:
             ("t1",),
             {
                 "group_size": 3,
-                "segment_index": 0,
+                # ADR-719：段号钳 [1, Qt 界]，0 归一为 1。
+                "segment_index": 1,
                 "full_shuffle": False,
                 "seed": None,
             },

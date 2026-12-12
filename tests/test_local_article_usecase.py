@@ -20,21 +20,19 @@ def test_gateway_delegates_to_repository():
             modified_timestamp=1.0,
         )
     ]
+    # ADR-719：网关回包清洗（段号钳界/内容只认 str/计数钳界），
+    # 不再透传 MagicMock 形状，替身给具体值。
+    repository.load_current_segment.return_value = 2
+    repository.load_article_segment.return_value = "正文"
+    repository.count_article_chars.return_value = 4
+    repository.save_current_segment.return_value = True
     gateway = LocalArticleGateway(repository)
 
     assert gateway.list_articles()[0].title == "标题"
-    gateway.save_current_segment("article-1", 2)
-    assert (
-        gateway.load_current_segment("article-1")
-        == repository.load_current_segment.return_value
-    )
-    assert (
-        gateway.load_segment_content("article-1", 4, 2)
-        == repository.load_article_segment.return_value
-    )
-    assert (
-        gateway.count_chars("article-1") == repository.count_article_chars.return_value
-    )
+    assert gateway.save_current_segment("article-1", 2) is True
+    assert gateway.load_current_segment("article-1") == 2
+    assert gateway.load_segment_content("article-1", 4, 2) == "正文"
+    assert gateway.count_chars("article-1") == 4
     repository.save_current_segment.assert_called_once_with("article-1", 2)
     repository.load_article_segment.assert_called_once_with("article-1", 4, 2)
     repository.count_article_chars.assert_called_once_with("article-1")
