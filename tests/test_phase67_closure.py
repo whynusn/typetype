@@ -369,7 +369,8 @@ class TestCardsAverageAccuracy:
     def test_bridge_snapshot_page_wiring_unchanged(self) -> None:
         bridge = _read(BRIDGE)
         assert "def typingHistoryAverageAccuracy(self) -> float:" in bridge
-        assert 'get_summary()["average_accuracy"]' in bridge
+        assert '_typing_history_summary().get("average_accuracy")' in bridge
+        assert "self._typing_history_gateway.get_summary()" in bridge
         assert "Property(float, notify=typingHistorySummaryChanged)" in bridge
         snapshot = _read(SNAPSHOT)
         assert "property real typingHistoryAverageAccuracy: 0" in snapshot

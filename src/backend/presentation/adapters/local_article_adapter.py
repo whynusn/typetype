@@ -45,6 +45,9 @@ def _valid_int(value: object, low: int, high: int) -> bool:
 
 
 def _clamp_count(value: object) -> int:
+    # ADR-722：bool 不算计数（True 不冒充 1）。
+    if isinstance(value, bool):
+        return 0
     return min(max(finite_int(value, 0), 0), MAX_QT_INT)
 
 
@@ -131,7 +134,18 @@ class LocalArticleAdapter(QObject):
         return self._request_generation
 
     def flush_pending_progress(self) -> bool:
-        return self._gateway.flush_pending()  # ADR-684 退出重试
+        """退出前重试暂存进度落盘（ADR-684）。
+
+        ADR-722：只认真 True（网关回 "false" 等假 bool 不假装
+        已落盘）；网关缺方法/抛错按未落盘计，不裸崩退出路径。
+        """
+        flush = getattr(self._gateway, "flush_pending", None)
+        if not callable(flush):
+            return False
+        try:
+            return flush() is True
+        except Exception:
+            return False
 
     def clear_active(self) -> None:
         """失效当前仍在后台运行的本地长文请求。"""
@@ -314,7 +328,7 @@ class LocalArticleAdapter(QObject):
 
     @property
     def local_article_loading(self) -> bool:
-        return self._local_article_loading
+        return getattr(self, "_local_article_loading", False) is True
 
     @Slot(str)
     def deleteArticle(self, article_id: str) -> None:
@@ -355,11 +369,14 @@ class LocalArticleAdapter(QObject):
         if not _valid_identity(article_id, _MAX_ID_CHARS):
             self.localArticlePreviewFailed.emit("加载文章预览失败：参数无效")
             return
-        # 缓存命中
-        if article_id in self._preview_cache:
+        # 缓存命中（ADR-722：驻留非 str 毒化条目驱逐后走正常加载，
+        # 不把容器冒充正文 emit）
+        cached = self._preview_cache.get(article_id)
+        if isinstance(cached, str):
             self._preview_cache.move_to_end(article_id)
-            self.localArticlePreviewLoaded.emit(self._preview_cache[article_id])
+            self.localArticlePreviewLoaded.emit(cached)
             return
+        self._preview_cache.pop(article_id, None)
 
         self._preview_request_generation += 1
         request_generation = self._preview_request_generation
@@ -399,9 +416,10 @@ class LocalArticleAdapter(QObject):
         if not isinstance(content, str):
             self.localArticlePreviewFailed.emit("加载文章预览失败：回包无效")
             return
-        # 写入缓存
+        # 写入缓存（ADR-722：驻留 id 形状再校验，unhashable
+        # 毒化不裸崩、不进缓存；正文照常 emit）
         article_id = self._current_preview_article_id
-        if article_id:
+        if _valid_identity(article_id, _MAX_ID_CHARS):
             self._preview_cache[article_id] = content
             self._preview_cache.move_to_end(article_id)
             if len(self._preview_cache) > self._PREVIEW_CACHE_MAX:

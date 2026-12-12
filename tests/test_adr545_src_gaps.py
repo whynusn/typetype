@@ -755,6 +755,7 @@ def test_complete_and_fail_request_without_active_request() -> None:
 def test_prepare_for_trainer_load_clears_trainer_and_loading_article() -> None:
     """切练单器载文时清掉练单器与正在加载的本地文章（209-211 行）。"""
     coord, _, _, _, local_article, trainer = _make_coordinator()
+    local_article.local_article_loading = True
     bridge = _make_bridge()
 
     coord.prepare_for_trainer_load(bridge)
@@ -766,6 +767,7 @@ def test_prepare_for_trainer_load_clears_trainer_and_loading_article() -> None:
 def test_prepare_for_trainer_load_without_trainer() -> None:
     """无练单器时切练单器载文跳过练单器清理（209->211 弧）。"""
     coord, _, _, _, local_article, _ = _make_coordinator(with_trainer=False)
+    local_article.local_article_loading = True
     bridge = _make_bridge()
 
     coord.prepare_for_trainer_load(bridge)

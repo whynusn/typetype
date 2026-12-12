@@ -39,6 +39,7 @@ from .safe_numbers import clamp_count, clamp_metric, is_finite_number
 from .slice_criteria import infer_condition_on
 
 __all__ = [
+    "clean_pending_slice_params",
     "SLICE_COUNT_KEYS",
     "SLICE_METRIC_KEYS",
     "sanitize_advance_mode",
@@ -351,3 +352,53 @@ def sanitize_slice_metrics_prefs(
         result["condition_on"] = infer_condition_on(result, on_fail_counts=False)
     # 键序对齐 defaults（condition_on 首位），合法文件逐字不变
     return {key: result[key] for key in defaults if key in result}
+
+
+# pending 分片参数默认形状（ADR-722 单点）：与 coordinator 初始
+# pending 同口径，键序即默认键序。
+_PENDING_DEFAULTS: dict[str, Any] = {
+    "key_stroke_min": 0.0,
+    "speed_min": 0,
+    "accuracy_min": 0,
+    "pass_count_min": 1,
+    "on_fail_action": "retype",
+    "advance_mode": "sequential",
+    "full_shuffle": False,
+    "auto_decrease_enabled": False,
+    "key_stroke_decrease": 0.0,
+    "speed_decrease": 0,
+    "accuracy_decrease": 0,
+}
+
+
+def _clean_pending_base(base: Any) -> dict[str, Any]:
+    """base 清洗为完整 pending 形状：指标叠加 + 推进/乱序枚举。"""
+    result = sanitize_slice_metrics(base, dict(_PENDING_DEFAULTS))
+    if isinstance(base, dict):
+        advance = sanitize_advance_mode(base.get("advance_mode"))
+        if advance is not None:
+            result["advance_mode"] = advance
+        if isinstance(base.get("full_shuffle"), bool):
+            result["full_shuffle"] = base["full_shuffle"]
+    return {key: result[key] for key in _PENDING_DEFAULTS}
+
+
+def clean_pending_slice_params(value: Any, base: Any = None) -> dict[str, Any]:
+    """pending 分片参数清洗单点（ADR-722）。
+
+    以默认 pending（或 base 的清洗结果）为底，复用
+    ``sanitize_slice_metrics`` 叠加在场合法指标，再叠加
+    advance_mode（只认 sequential/random）与 full_shuffle
+    （只认真 bool）。非 dict 回底副本；未知键丢弃，缺键/毒化
+    保留底值——消费者不再 KeyError、假 bool 不驻留。
+    """
+    bottom = _clean_pending_base(base)
+    if not isinstance(value, dict):
+        return bottom
+    result = sanitize_slice_metrics(value, bottom)
+    advance = sanitize_advance_mode(value.get("advance_mode"))
+    if advance is not None:
+        result["advance_mode"] = advance
+    if isinstance(value.get("full_shuffle"), bool):
+        result["full_shuffle"] = value["full_shuffle"]
+    return {key: result[key] for key in _PENDING_DEFAULTS}

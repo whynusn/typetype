@@ -182,7 +182,8 @@ class TestBridgeSnapshotPageWiring:
     def test_bridge_exposes_max_peak_speed_property(self) -> None:
         code = _read(BRIDGE)
         assert "def typingHistoryMaxPeakSpeed(self) -> float:" in code
-        assert 'get_summary()["max_peak_speed"]' in code
+        assert '_typing_history_summary().get("max_peak_speed")' in code
+        assert "self._typing_history_gateway.get_summary()" in code
         assert "Property(float, notify=typingHistorySummaryChanged)" in code
 
     def test_snapshot_holds_and_refreshes_max_peak_speed(self) -> None:

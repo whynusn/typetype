@@ -687,7 +687,7 @@ def test_load_next_slice_local_article_backend_navigates():
 
 
 def test_load_next_slice_random_mode_calls_random():
-    with _patch_random_choice(1):
+    with _patch_random_index(0):
         coord, typing, _, _, _, _ = _make_coordinator()
         coord._pending_slice_params["advance_mode"] = "random"
         typing.slice_index = 2
@@ -771,7 +771,7 @@ def test_load_prev_slice_local_article_backend():
 
 
 def test_load_random_slice_selects_unvisited():
-    with _patch_random_choice(3):
+    with _patch_random_index(0):
         coord, typing, _, _, _, _ = _make_coordinator()
         typing.slice_index = 1
         typing.slice_total = 5
@@ -784,7 +784,7 @@ def test_load_random_slice_selects_unvisited():
 
 
 def test_load_random_slice_all_visited_resets():
-    with _patch_random_choice(5):
+    with _patch_random_index(3):
         coord, typing, _, _, _, _ = _make_coordinator()
         typing.slice_index = 1
         typing.slice_total = 5
@@ -816,7 +816,7 @@ def test_load_random_slice_total_zero_returns_early():
 
 
 def test_load_random_slice_trainer_backend():
-    with _patch_random_choice(3):
+    with _patch_random_index(1):
         coord, typing, _, _, _, trainer = _make_coordinator()
         typing.slice_index = 1
         typing.slice_total = 5
@@ -828,7 +828,7 @@ def test_load_random_slice_trainer_backend():
 
 
 def test_load_random_slice_local_article_backend():
-    with _patch_random_choice(3):
+    with _patch_random_index(1):
         coord, typing, text_adapter, _, _, _ = _make_coordinator()
         typing.slice_index = 1
         typing.slice_total = 5
@@ -1218,11 +1218,11 @@ def test_load_prev_slice_local_article_none_result_returns_early():
 # ============================================================
 
 
-def _patch_random_choice(return_value):
-    """Context manager to patch random.choice to return a predictable value."""
+def _patch_random_index(return_value):
+    """Context manager to patch random.randrange (ADR-722 算术选第 k 个未访问)。"""
     import unittest.mock as mock
 
-    return mock.patch.object(random, "choice", return_value=return_value)
+    return mock.patch.object(random, "randrange", return_value=return_value)
 
 
 # Test on_trainer_segment_loaded preserves existing trainerId when payload missing

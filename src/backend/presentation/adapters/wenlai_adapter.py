@@ -9,6 +9,7 @@ from ...models.dto.wenlai_dto import WenlaiText
 from ...ports.wenlai_provider import WenlaiAuthRequiredError
 from ...utils.safe_numbers import (
     MAX_QT_INT,
+    clamp_metric,
     clean_bounded_text,
     clean_identity_text,
     finite_int,
@@ -47,7 +48,55 @@ def _valid_int(value: object, low: int, high: int) -> bool:
 
 
 def _clamp_count(value: object) -> int:
+    # ADR-722：bool 不算计数（True 不冒充 1）。
+    if isinstance(value, bool):
+        return 0
     return min(max(finite_int(value, 0), 0), MAX_QT_INT)
+
+
+def _clean_wenlai_text(value: object) -> WenlaiText | None:
+    """当前文本清洗拷贝（ADR-722）。
+
+    鸭子校验：content 为 str（正文不设限）才认，字段经 getattr
+    读取后重建 WenlaiText（dict/容器无 content 属性回 None；
+    ADR-718 的 SimpleNamespace 回包仍合法）。title 缺失时回退
+    display_title；title/mark/difficulty_label 展示截断 512、
+    category 身份整串拒绝回空（换段时回退 config）、计数钳
+    Qt 界、difficulty_score 有限钳制、start/end_chars 只认
+    str。返回新对象：调用方 mutate（含 object.__setattr__
+    绕 frozen）不污染驻留状态，sender_content/display_title/
+    progress_text 读语义保留。
+    """
+    content = getattr(value, "content", None)
+    if not isinstance(content, str):
+        return None
+    title = getattr(value, "title", None)
+    if not isinstance(title, str):
+        title = getattr(value, "display_title", "")
+    category = getattr(value, "category", "")
+    end_chars = getattr(value, "end_chars", "")
+    start_chars = getattr(value, "start_chars", "")
+    score = getattr(value, "difficulty_score", 0.0)
+    return WenlaiText(
+        title=clean_bounded_text(title, _MAX_LABEL_CHARS),
+        content=content,
+        mark=clean_bounded_text(getattr(value, "mark", ""), _MAX_LABEL_CHARS),
+        book_id=_clamp_count(getattr(value, "book_id", None)),
+        sort_num=_clamp_count(getattr(value, "sort_num", None)),
+        end_sort_num=_clamp_count(getattr(value, "end_sort_num", None)),
+        end_chars=end_chars if isinstance(end_chars, str) else "",
+        start_chars=start_chars if isinstance(start_chars, str) else "",
+        category=category
+        if isinstance(category, str)
+        and "\x00" not in category
+        and clean_identity_text(category, _MAX_LABEL_CHARS) == category
+        else "",
+        difficulty_level=_clamp_count(getattr(value, "difficulty_level", None)),
+        difficulty_label=clean_bounded_text(
+            getattr(value, "difficulty_label", ""), _MAX_LABEL_CHARS
+        ),
+        difficulty_score=0.0 if isinstance(score, bool) else clamp_metric(score),
+    )
 
 
 def _bounded_message(message: object, fallback: str) -> str:
@@ -93,30 +142,43 @@ class WenlaiAdapter(QObject):
 
     @property
     def loading(self) -> bool:
-        return self._loading
+        return getattr(self, "_loading", False) is True
 
     @property
     def text_loading(self) -> bool:
-        return self._text_loading
+        return getattr(self, "_text_loading", False) is True
 
     @property
     def logged_in(self) -> bool:
-        return self._gateway.is_logged_in()
+        # ADR-722：只认真 True（"false" 不冒充已登录）；
+        # 网关缺方法/抛错按未登录计，不裸崩 getter。
+        check = getattr(self._gateway, "is_logged_in", None)
+        if not callable(check):
+            return False
+        try:
+            return check() is True
+        except Exception:
+            return False
 
     @property
     def current_user(self) -> str:
-        config = self._gateway.config
-        return clean_bounded_text(
-            config.display_name or config.username, _MAX_LABEL_CHARS
+        config = getattr(self._gateway, "config", None)
+        display = clean_bounded_text(
+            getattr(config, "display_name", ""), _MAX_LABEL_CHARS
         )
+        if display:
+            return display
+        return clean_bounded_text(getattr(config, "username", ""), _MAX_LABEL_CHARS)
 
     @property
     def is_active(self) -> bool:
-        return self._is_active
+        return getattr(self, "_is_active", False) is True
 
     @property
     def current_text(self) -> WenlaiText | None:
-        return self._current_text
+        # ADR-722：清洗拷贝，返回对象 mutate 不污染驻留状态；
+        # 驻留形状非法（dict 等毒化）回 None。
+        return _clean_wenlai_text(getattr(self, "_current_text", None))
 
     def _next_text_request_generation(self) -> int:
         self._text_request_generation += 1
@@ -134,30 +196,34 @@ class WenlaiAdapter(QObject):
         self._is_active = False
         self.configChanged.emit()
 
+    def _config_value(self, name: str) -> object:
+        config = getattr(self._gateway, "config", None)
+        return getattr(config, name, None)
+
     @property
     def base_url(self) -> str:
-        return clean_bounded_text(self._gateway.config.base_url, _MAX_URL_CHARS)
+        return clean_bounded_text(self._config_value("base_url"), _MAX_URL_CHARS)
 
     @property
     def length(self) -> int:
-        return _clamp_count(self._gateway.config.length)
+        return _clamp_count(self._config_value("length"))
 
     @property
     def difficulty_level(self) -> int:
-        return _clamp_count(self._gateway.config.difficulty_level)
+        return _clamp_count(self._config_value("difficulty_level"))
 
     @property
     def category(self) -> str:
-        return clean_bounded_text(self._gateway.config.category, _MAX_LABEL_CHARS)
+        return clean_bounded_text(self._config_value("category"), _MAX_LABEL_CHARS)
 
     @property
     def segment_mode(self) -> str:
-        mode = self._gateway.config.segment_mode
+        mode = self._config_value("segment_mode")
         return mode if isinstance(mode, str) and mode in _SEGMENT_MODES else "manual"
 
     @property
     def strict_length(self) -> bool:
-        return self._gateway.config.strict_length is True
+        return self._config_value("strict_length") is True
 
     def _set_loading(self, loading: bool) -> None:
         if self._loading != loading:
@@ -263,25 +329,29 @@ class WenlaiAdapter(QObject):
     def _handle_auth_required_failure(self) -> None:
         self._next_text_request_generation()
         self._set_text_loading(False)
-        self._gateway.logout()
+        # ADR-722：网关登出抛错不阻断本地清态与信号。
+        try:
+            self._gateway.logout()
+        except Exception:
+            pass
         self._current_text = None
         self._is_active = False
         self.loginStateChanged.emit()
         self.configChanged.emit()
 
     def _on_text_loaded(self, result: WenlaiLoadResult) -> None:
-        text = getattr(result, "text", None)
-        content = getattr(text, "content", None)
-        if not isinstance(content, str):
-            # 失败不写状态：当前文本/is_active 保持原样。
+        # ADR-722：形状校验+清洗在写状态之前（鸭子校验、
+        # content 为 str、展示字段有界），失败不写状态。
+        text = _clean_wenlai_text(getattr(result, "text", None))
+        if text is None:
             self.loadFailed.emit("晴发文载文失败：回包无效")
             return
         self._current_text = text
         self._is_active = True
         self.configChanged.emit()
         self.textLoaded.emit(
-            prepare_typing_text(content),
-            clean_bounded_text(getattr(text, "display_title", ""), _MAX_LABEL_CHARS),
+            prepare_typing_text(text.content),
+            clean_bounded_text(text.display_title, _MAX_LABEL_CHARS),
         )
 
     def _on_text_loaded_for_request(
@@ -338,7 +408,11 @@ class WenlaiAdapter(QObject):
     def logout(self) -> None:
         self._next_text_request_generation()
         self._set_text_loading(False)
-        self._gateway.logout()
+        # ADR-722：网关登出抛错不阻断本地清态与信号。
+        try:
+            self._gateway.logout()
+        except Exception:
+            pass
         self._current_text = None
         self._is_active = False
         self.configChanged.emit()
@@ -362,10 +436,11 @@ class WenlaiAdapter(QObject):
     def _load_adjacent(self, direction: str) -> None:
         if self._text_loading:
             return
-        if self._current_text is None:
+        # ADR-722：驻留形状再校验，毒化不派发；传清洗拷贝。
+        current_text = _clean_wenlai_text(self._current_text)
+        if current_text is None:
             self.loadFailed.emit("请先加载晴发文文本")
             return
-        current_text = self._current_text
         self._run_text_worker(
             lambda: self._load_usecase.load_adjacent(current_text, direction),
             "晴发文换段失败",
@@ -394,8 +469,10 @@ class WenlaiAdapter(QObject):
             [
                 {
                     "id": item.id,
-                    "name": clean_bounded_text(item.name, _MAX_LABEL_CHARS),
-                    "count": _clamp_count(item.count),
+                    "name": clean_bounded_text(
+                        getattr(item, "name", ""), _MAX_LABEL_CHARS
+                    ),
+                    "count": _clamp_count(getattr(item, "count", None)),
                 }
                 for item in items[:_MAX_OPTIONS]
                 if _valid_int(getattr(item, "id", None), 0, MAX_QT_INT)
@@ -418,7 +495,9 @@ class WenlaiAdapter(QObject):
             [
                 {
                     "code": item.code,
-                    "name": clean_bounded_text(item.name, _MAX_LABEL_CHARS),
+                    "name": clean_bounded_text(
+                        getattr(item, "name", ""), _MAX_LABEL_CHARS
+                    ),
                 }
                 for item in items[:_MAX_OPTIONS]
                 if _valid_identity(getattr(item, "code", None), _MAX_LABEL_CHARS)
@@ -449,12 +528,16 @@ class WenlaiAdapter(QObject):
         ):
             self.configChanged.emit()  # 回滚控件到实际值，不落盘
             return
-        self._gateway.update_config(
-            base_url=base_url,
-            length=length,
-            difficulty_level=difficulty_level,
-            category=category,
-            segment_mode=segment_mode,
-            strict_length=strict_length,
-        )
+        # ADR-722：落盘抛错不抛穿槽函数，configChanged 回滚控件。
+        try:
+            self._gateway.update_config(
+                base_url=base_url,
+                length=length,
+                difficulty_level=difficulty_level,
+                category=category,
+                segment_mode=segment_mode,
+                strict_length=strict_length,
+            )
+        except Exception:
+            pass
         self.configChanged.emit()

@@ -119,24 +119,25 @@ def _federated_bridge(**overrides):
 
 
 class TestQueueTextSession:
-    def test_non_dict_returns_silently(self):
+    def test_non_dict_fails_without_dispatch(self):
         bridge = _queue_bridge()
         loaded, failures, _, _ = _capture(bridge)
 
         bridge.queueTextSession("not-a-dict")
 
-        assert failures == []
+        # ADR-722：非 dict 请求发有界失败信号清 busy，不再静默。
+        assert len(failures) == 1
         assert loaded == []
         bridge.loadLocalArticleSegment.assert_not_called()
         bridge.loadTrainerSegment.assert_not_called()
 
-    def test_none_returns_silently(self):
+    def test_none_fails_without_dispatch(self):
         bridge = _queue_bridge()
         _, failures, _, _ = _capture(bridge)
 
         bridge.queueTextSession(None)
 
-        assert failures == []
+        assert len(failures) == 1
         bridge.loadLocalArticleSegment.assert_not_called()
         bridge.loadTrainerSegment.assert_not_called()
 
@@ -261,14 +262,17 @@ class TestQueueTextSession:
         bridge.loadLocalArticleSegment.assert_not_called()
         bridge.loadTrainerSegment.assert_not_called()
 
-    def test_string_segment_size_coerced(self):
+    def test_string_segment_size_rejected(self):
         bridge = _queue_bridge()
+        _, failures, _, _ = _capture(bridge)
 
+        # ADR-722：计数只认整数，字符串数字不冒充。
         bridge.queueTextSession(
             {"source": "local", "identifier": "a1", "segmentSize": "100"}
         )
 
-        bridge.loadLocalArticleSegment.assert_called_once_with("a1", 1, 100)
+        assert len(failures) == 1
+        bridge.loadLocalArticleSegment.assert_not_called()
 
 
 class TestLoadFederatedEntrySegment:
@@ -306,7 +310,7 @@ class TestLoadFederatedEntrySegment:
         bridge._coordinator._cache_current_content.assert_called_once_with("联邦正文")
         assert bridge._coordinator.source_slice_backend == "ott"
         assert bridge._coordinator.source_slice_segment_size == 500
-        assert bridge._coordinator._source_slice_title == "标题"
+        assert bridge._coordinator.source_slice_title == "标题"
         assert bridge._progress_key_override == _compute_progress_key(
             "ott", "auth:e1@r1"
         )
@@ -314,7 +318,7 @@ class TestLoadFederatedEntrySegment:
             2,
             5,
             slice_size=500,
-            on_fail_action="retry",
+            on_fail_action="retype",
             key_stroke_min=100.0,
             speed_min=60,
             accuracy_min=95,
@@ -335,12 +339,15 @@ class TestLoadFederatedEntrySegment:
 
         assert factory.create.call_args.args[4] == 500
 
-    def test_both_sizes_zero_falls_back_to_1000(self):
+    def test_zero_segment_size_rejected_before_dispatch(self):
         bridge, _federation, _registry, factory, _provider = _federated_bridge()
+        _, failures, _, _ = _capture(bridge)
 
+        # ADR-722：segmentSize 只认正 int，0 在清状态/派发前拒绝。
         bridge.loadFederatedEntrySegment("auth", "e1", "r1", 1, 0, 10000, 0, "标题")
 
-        assert factory.create.call_args.args[4] == 1000
+        assert len(failures) == 1
+        factory.create.assert_not_called()
 
     def test_explicit_source_segment_size_wins(self):
         bridge, _federation, _registry, factory, _provider = _federated_bridge()

@@ -64,6 +64,7 @@ def _build_bridge(**attrs):
     bridge._coordinator = MagicMock()
     bridge._coordinator.pending_slice_params = dict(_PENDING)
     bridge._coordinator._source_slice_title = "标题"
+    bridge._coordinator.source_slice_title = "标题"
     bridge._coordinator.source_slice_segment_size = 500
     bridge._coordinator.source_slice_backend = "trainer"
     bridge._coordinator.source_slice_trainer_id = "t1"
@@ -239,6 +240,7 @@ def test_c2_full_path_title_index_total_and_signals():
 def test_c3_empty_title_label_falls_back_to_ott():
     bridge = _build_bridge()
     bridge._coordinator._source_slice_title = ""
+    bridge._coordinator.source_slice_title = ""
     loaded, failures, _, _, _ = _capture(bridge)
     result = types.SimpleNamespace(index=3, total=4, content="正文")
     bridge._on_ott_current_session_segment_loaded(result)
@@ -532,7 +534,7 @@ def test_g4_file_mode_multi_slice_title_and_full_setup():
     setup.assert_called_once()
     assert setup.call_args.args == (2, 5)
     assert setup.call_args.kwargs["slice_size"] == 100
-    assert setup.call_args.kwargs["on_fail_action"] == "retry"
+    assert setup.call_args.kwargs["on_fail_action"] == "retype"
     assert setup.call_args.kwargs["key_stroke_min"] == 100.0
     assert setup.call_args.kwargs["speed_min"] == 60
     assert setup.call_args.kwargs["accuracy_min"] == 95

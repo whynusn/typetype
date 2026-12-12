@@ -44,8 +44,40 @@ class FontAdapter(QObject):
         self._gateway = gateway
 
     def list_fonts(self) -> list[FontEntry]:
-        entries = self._gateway.list_fonts()
-        return entries if isinstance(entries, list) else []
+        """字体条目清洗拷贝（ADR-722）。
+
+        网关回包非 list/抛错回空；条目逐条重建 FontEntry
+        （name/file_path/file_name 身份整串拒绝、is_bundled
+        只认真 True、封顶）——返回列表与条目均与网关持有
+        对象断别名，mutate 不污染网关；合法条目逐字不变
+        （dataclass 相等）。仅供 Bridge 删当前字体回退查找。
+        """
+        try:
+            entries = self._gateway.list_fonts()
+        except Exception:
+            return []
+        if not isinstance(entries, list):
+            return []
+        cleaned: list[FontEntry] = []
+        for entry in entries[:_MAX_FONTS]:
+            name = getattr(entry, "name", None)
+            file_path = getattr(entry, "file_path", None)
+            file_name = getattr(entry, "file_name", None)
+            if not (
+                _valid_identity(name, _MAX_NAME_CHARS)
+                and _valid_identity(file_path, _MAX_PATH_CHARS)
+                and _valid_identity(file_name, _MAX_NAME_CHARS)
+            ):
+                continue
+            cleaned.append(
+                FontEntry(
+                    name=name,
+                    file_path=file_path,
+                    file_name=file_name,
+                    is_bundled=getattr(entry, "is_bundled", None) is True,
+                )
+            )
+        return cleaned
 
     def _on_fonts_scoped(self, entries: list[FontEntry]) -> None:
         """将文件条目直接传递给 QML，不调用 QFontDatabase。"""
@@ -94,7 +126,8 @@ class FontAdapter(QObject):
             return
         try:
             ok = self._gateway.remove_font(name)
-            if ok:
+            # ADR-722：只认真 True（"false" 不冒充删除成功）。
+            if ok is True:
                 self.fontRemoved.emit(True, f"已删除字体: {name}")
                 self.loadFonts()
             else:

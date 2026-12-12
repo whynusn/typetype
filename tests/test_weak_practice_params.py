@@ -194,21 +194,21 @@ def test_bridge_params_slots_wire_to_runtime_config():
     )
     assert '@Slot(result="QVariantMap")' in bridge
     assert "def getWeakPracticeParams(self) -> dict:" in bridge
-    assert '"charCount": weak_practice.char_count' in bridge
-    assert '"repetitionsPerChar": weak_practice.repetitions_per_char' in bridge
-    assert '"lineLength": weak_practice.line_length' in bridge
-    assert '"seed": weak_practice.seed' in bridge
+    assert '"charCount": clamp_integral(' in bridge  # ADR-722 清洗后回 QML
+    assert '"repetitionsPerChar": clamp_integral(' in bridge
+    assert '"lineLength": clamp_integral(' in bridge
+    assert 'getattr(weak_practice, "seed", -1)' in bridge
     assert '"seed": -1' in bridge
-    assert '"weightedRepetitions": weak_practice.weighted_repetitions' in bridge
+    assert "getattr(" in bridge and '"weighted_repetitions", False' in bridge
     assert '"weightedRepetitions": False' in bridge
     assert "def setWeakPracticeParams(" in bridge
     assert "@Slot(int, int, int, int)" in bridge
     assert "@Slot(int, int, int, int, bool)" in bridge
     assert "runtime_config.update_weak_practice_config(" in bridge
-    assert '"char_count": charCount' in bridge
-    assert '"repetitions_per_char": repetitionsPerChar' in bridge
-    assert '"line_length": lineLength' in bridge
-    assert 'kwargs["seed"] = seed' in bridge
+    assert '"char_count": char_count' in bridge
+    assert '"repetitions_per_char": repetitions' in bridge
+    assert '"line_length": line_length' in bridge
+    assert 'kwargs["seed"] =' in bridge
     assert 'kwargs["weighted_repetitions"] = weighted_repetitions' in bridge
     assert '@Slot(int, str, "QVariantMap", int, int, int, bool)' in bridge
     assert "weighted_repetitions is True" in bridge  # ADR-717 只认 True/1

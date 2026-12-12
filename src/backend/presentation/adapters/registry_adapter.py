@@ -15,7 +15,7 @@
 from __future__ import annotations
 
 import time
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from PySide6.QtCore import QObject, QThreadPool, QTimer, Signal, Slot
 
@@ -56,6 +56,60 @@ _MAX_REPOS = 500
 _MAX_ENTRIES = 20_000
 
 
+def _deep_copy(value: Any) -> Any:
+    """plain 容器深拷贝（ADR-722）：断 getter/缓存/emit 嵌套别名。
+
+    dict/list/set 迭代复制（毒化深嵌套不递归爆栈、循环引用经
+    memo 保持拓扑）；tuple/frozenset 逐元素复制；bytearray 复制；
+    其余对象原样返回。合法 JSON 形数据逐字不变。
+    """
+    if isinstance(value, bytearray):
+        return bytearray(value)
+    if isinstance(value, tuple):
+        return tuple(_deep_copy(item) for item in value)
+    if isinstance(value, frozenset):
+        return frozenset(_deep_copy(item) for item in value)
+    if not isinstance(value, (dict, list, set)):
+        return value
+    memo: dict[int, tuple[Any, Any]] = {}
+    stack: list[Any] = [value]
+    while stack:
+        current = stack.pop()
+        if id(current) in memo:
+            continue
+        copied: Any = (
+            {}
+            if isinstance(current, dict)
+            else []
+            if isinstance(current, list)
+            else set()
+        )
+        memo[id(current)] = (current, copied)
+        children = (
+            list(current.keys()) + list(current.values())
+            if isinstance(current, dict)
+            else list(current)
+        )
+        stack.extend(
+            child for child in children if isinstance(child, (dict, list, set))
+        )
+
+    def _resolve(child: Any) -> Any:
+        if isinstance(child, (dict, list, set)):
+            return memo[id(child)][1]
+        return _deep_copy(child)
+
+    for source, copied in memo.values():
+        if isinstance(source, dict):
+            for key, item in source.items():
+                copied[_resolve(key)] = _resolve(item)
+        elif isinstance(source, list):
+            copied.extend(_resolve(item) for item in source)
+        else:
+            copied.update(_resolve(item) for item in source)
+    return memo[id(value)][1]
+
+
 def _clean_url(value: object) -> str:
     """订阅 URL 规整+清洗：非 str/空/超长回空串（无身份）。"""
     if not isinstance(value, str):
@@ -79,9 +133,10 @@ def _clean_message(value: object, fallback: str) -> str:
 
 
 def _clean_dict_list(value: object, cap: int) -> list[dict]:
+    # ADR-722：条目深拷贝，worker/catalog 嵌套别名不进缓存与 emit。
     if not isinstance(value, list):
         return []
-    return [item for item in value[:cap] if isinstance(item, dict)]
+    return [_deep_copy(item) for item in value[:cap] if isinstance(item, dict)]
 
 
 def _clean_name_list(value: object) -> list[str]:
@@ -192,8 +247,11 @@ class RegistryAdapter(QObject):
 
     @Slot(result=list)
     def getRepos(self) -> list[dict]:
-        """返回最近一次后台加载的订阅摘要，不在 UI 调用栈执行网络。"""
-        return list(self._repos_cache)
+        """返回最近一次后台加载的订阅摘要，不在 UI 调用栈执行网络。
+
+        ADR-722：深拷贝，条目嵌套 mutate 不污染缓存。
+        """
+        return _clean_dict_list(self._repos_cache, _MAX_REPOS)
 
     @Slot(str, result="QVariantMap")
     def previewRepoManifest(self, url: str) -> dict:
@@ -262,7 +320,7 @@ class RegistryAdapter(QObject):
         url/error 展示字段有界，不把十万字整串发 QML。"""
         if not isinstance(result, dict):
             return {"url": url, "error": "预览失败"}
-        cleaned = dict(result)
+        cleaned = _deep_copy(result)
         cleaned["url"] = _clean_url(cleaned.get("url")) or url
         if "error" in cleaned:
             cleaned["error"] = _clean_message(cleaned.get("error"), "预览失败")
@@ -459,7 +517,12 @@ class RegistryAdapter(QObject):
         if self._catalog is None:
             return
         try:
-            self.entriesLoaded.emit(self._annotate_claims(self._catalog.list_cached()))
+            # ADR-722：先清洗深拷贝再 annotate，catalog 别名不外泄。
+            self.entriesLoaded.emit(
+                self._annotate_claims(
+                    _clean_dict_list(self._catalog.list_cached(), _MAX_ENTRIES)
+                )
+            )
         except Exception as e:
             log_warning(f"[RegistryAdapter] 读取快照失败: {e}")
 
@@ -547,7 +610,8 @@ class RegistryAdapter(QObject):
         # ADR-716：回包只认 dict 列表（dict 键列表/十万字单字
         # 列表不得驻留缓存与 emit）。
         self._repos_cache = _clean_dict_list(repos, _MAX_REPOS)
-        self.reposChanged.emit(list(self._repos_cache))
+        # ADR-722：emit 深拷贝，接收方 mutate 不污染缓存。
+        self.reposChanged.emit(_deep_copy(self._repos_cache))
 
     def _on_repos_load_failed(self, message: str) -> None:
         self._set_repos_loading(False)
@@ -558,7 +622,7 @@ class RegistryAdapter(QObject):
 
     @property
     def repos_loading(self) -> bool:
-        return self._repos_loading
+        return getattr(self, "_repos_loading", False) is True
 
     # ------------------------------------------------------------------
     # 注册表发现页（D1-part2：只读展示，不订阅）
@@ -573,8 +637,14 @@ class RegistryAdapter(QObject):
 
     @Slot(result=object)
     def getRegistryIndex(self) -> dict:
-        """返回最近一次加载的注册表索引 payload，未加载过为空 dict。"""
-        return dict(self._registry_cache) if self._registry_cache else {}
+        """返回最近一次加载的注册表索引 payload，未加载过为空 dict。
+
+        ADR-722：深拷贝（嵌套 hubs/claims mutate 不污染缓存）；
+        缓存非 dict 回空。
+        """
+        if not isinstance(self._registry_cache, dict):
+            return {}
+        return _deep_copy(self._registry_cache)
 
     @Slot(bool)
     def refreshRegistryIndex(self, force: bool = False) -> None:
@@ -613,8 +683,9 @@ class RegistryAdapter(QObject):
             # ADR-716：回包非 dict 按加载失败（旧实现 dict(payload) 裸崩）。
             self.registryIndexFailed.emit("注册表索引加载失败（索引无效）")
             return
-        self._registry_cache = dict(payload)
-        self.registryIndexLoaded.emit(payload)
+        # ADR-722：缓存与 emit 各一份深拷贝，互不别名、与回包断开。
+        self._registry_cache = _deep_copy(payload)
+        self.registryIndexLoaded.emit(_deep_copy(payload))
         # ADR-464：索引刷新后，把已订阅 hub 声明的更新 CID 同步进订阅
         # （订阅时携带的 CID 会随上游 re-pin 变旧；注册表是 CID 的权威
         # 来源，索引本身已过 ott_sdk.registry 的严格校验 + 签名口径）。
@@ -723,7 +794,7 @@ class RegistryAdapter(QObject):
 
     @property
     def registry_loading(self) -> bool:
-        return self._registry_loading
+        return getattr(self, "_registry_loading", False) is True
 
     # ------------------------------------------------------------------
     # 条目加载（进入开源文库：视图永远 = 当前快照存储，零网络）
@@ -894,7 +965,7 @@ class RegistryAdapter(QObject):
 
     @property
     def entries_loading(self) -> bool:
-        return self._entries_loading
+        return getattr(self, "_entries_loading", False) is True
 
     def _set_refreshing_repo(self, repo_id: str) -> None:
         repo_id = clean_identity_text(repo_id, _MAX_IDENTITY_CHARS)
@@ -909,7 +980,9 @@ class RegistryAdapter(QObject):
     @property
     def refreshing_repo(self) -> str:
         """当前正在刷新的订阅源 repo_id（'' = 无）。"""
-        return self._refreshing_repo
+        return clean_identity_text(
+            getattr(self, "_refreshing_repo", ""), _MAX_IDENTITY_CHARS
+        )
 
     def _begin_refreshing_authority(self, authority: str, seq: int) -> None:
         """把一个 authority 加入并发刷新集合并设为 singular 最新值。"""
@@ -954,12 +1027,24 @@ class RegistryAdapter(QObject):
     @property
     def refreshing_authority(self) -> str:
         """最近一个正在刷新的源 authority（'' = 无；兼容旧绑定）。"""
-        return self._refreshing_authority
+        return clean_identity_text(
+            getattr(self, "_refreshing_authority", ""), _MAX_IDENTITY_CHARS
+        )
 
     @property
     def refreshing_authorities(self) -> list[str]:
-        """所有正在刷新的源 authority 列表（并发动画各播一份）。"""
-        return list(self._refreshing_authorities)
+        """所有正在刷新的源 authority 列表（并发动画各播一份）。
+
+        ADR-722：拷贝 + 身份清洗，驻留毒化不回显。
+        """
+        authorities = getattr(self, "_refreshing_authorities", None)
+        if not isinstance(authorities, list):
+            return []
+        return [
+            authority
+            for authority in authorities[:_MAX_REPOS]
+            if clean_identity_text(authority, _MAX_IDENTITY_CHARS)
+        ]
 
     # ------------------------------------------------------------------
     # 源（authority）级刷新：组头按源粒度换新（条目按 _authority 动态归组）
@@ -1213,10 +1298,19 @@ class RegistryAdapter(QObject):
         return self._catalog
 
     def flush_pending_status(self) -> bool:
-        """退出前重试暂存的源状态落盘（ADR-685）。"""
+        """退出前重试暂存的源状态落盘（ADR-685）。
+
+        ADR-722：只认真 True；catalog 抛错/缺方法按未落盘计。
+        """
         if self._catalog is None:
             return True
-        return self._catalog.flush_pending_status() is True
+        flush = getattr(self._catalog, "flush_pending_status", None)
+        if not callable(flush):
+            return False
+        try:
+            return flush() is True
+        except Exception:
+            return False
 
     @property
     def source_statuses(self) -> dict:
@@ -1227,12 +1321,22 @@ class RegistryAdapter(QObject):
             statuses = self._catalog.list_source_statuses()
             if not isinstance(statuses, dict):
                 return {}
-            return {
-                key: value
-                for key, value in list(statuses.items())[:_MAX_REPOS]
-                if clean_identity_text(key, _MAX_IDENTITY_CHARS)
-                and isinstance(value, dict)
-            }
+            # ADR-722：值深拷贝（嵌套 mutate 不污染 catalog），
+            # message/last_error 展示截断 512、单状态键数封顶。
+            cleaned: dict[str, dict] = {}
+            for key, value in list(statuses.items())[:_MAX_REPOS]:
+                if not clean_identity_text(key, _MAX_IDENTITY_CHARS):
+                    continue
+                if not isinstance(value, dict):
+                    continue
+                status = _deep_copy(dict(list(value.items())[:128]))
+                for field in ("message", "last_error"):
+                    if field in status:
+                        status[field] = clean_bounded_text(
+                            status[field], _MAX_MESSAGE_CHARS
+                        )
+                cleaned[key] = status
+            return cleaned
         except Exception as e:
             log_warning(f"[RegistryAdapter] 读取源状态失败: {e}")
             return {}

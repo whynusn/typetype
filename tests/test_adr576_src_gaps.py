@@ -494,7 +494,9 @@ class TestScoreSlots:
     def test_get_score_plain_text_uses_segment_no_prefix(self):
         bridge = _build_bridge()
         bridge._typing_adapter.get_score_plain_text.return_value = "速度100"
-        bridge._text_adapter.segment_no = 5
+        # segment_no 生产类型为 str（load_text_usecase 提取的段号标记）；
+        # ADR-722 展示文本只认 str，int 不再 str() 冒充。
+        bridge._text_adapter.segment_no = "5"
 
         assert bridge._build_current_score_plain_text() == "第5段 速度100"
 
@@ -539,10 +541,12 @@ class TestScoreSlots:
         bridge = _build_bridge()
         events = _spy(bridge.scoreTextConfigChanged)
 
+        # ADR-722：钳 config 值域 [1, 10]（runtime_config 同口径），
+        # 12 钳到 10 再派发，不原样透传。
         bridge.setScoreTextSlowCharsLimit(12)
 
         bridge._typing_adapter.set_score_text_slow_chars_limit.assert_called_once_with(
-            12
+            10
         )
         assert events == [()]
 

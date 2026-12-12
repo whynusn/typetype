@@ -41,14 +41,13 @@ UNWIRED_CLASSES = {"NoopCharStatsRepository"}
 
 # 写-only 私有属性的保留例外（赋值即目的，读不在生产代码里）：
 # _active_worker 保活 worker 防 GC（local_article/trainer 两适配器）；
-# _sandbox_gate 把 gate 挂在 client 实例上供测试/内省核对；
-# _seeded 经 getattr(self, "_seeded", []) 字符串形读取（scenario 报告）；
-# _text_session_usecase 经 getattr(self, "_text_session_usecase", None) 读取。
+# _sandbox_gate 把 gate 挂在 client 实例上供测试/内省核对。
+# getattr(obj, "_x", ...) 字符串形读取（ADR-722 防毒化驻留的
+# 读法，如 _segment_no/_session_slice_size）由盘点直接计为读，
+# 不进例外名单。
 WRITE_ONLY_ATTRS = {
     "_active_worker",
     "_sandbox_gate",
-    "_seeded",
-    "_text_session_usecase",
 }
 
 
@@ -137,6 +136,11 @@ def test_no_write_only_private_attributes() -> None:
     attr_tokens: collections.Counter[str] = collections.Counter()
     for text in TEXTS.values():
         attr_tokens.update(re.findall(r"\.(_[A-Za-z]\w*)", text))
+        # getattr(obj, "_x", ...) 字符串形同样是读（ADR-722 起
+        # presentation 层防驻留毒化的标准读法）。
+        attr_tokens.update(
+            re.findall(r"""getattr\([^,()]+,\s*["'](_[A-Za-z]\w*)["']""", text)
+        )
     orphans = [
         f"{locations[name]}:{name}"
         for name, count in sorted(assigned.items())

@@ -12,6 +12,8 @@ from ...application.usecases.text_session_usecase import TextSessionUseCase
 from ...config.runtime_config import RuntimeConfig
 from ...utils.safe_numbers import (
     MAX_QT_INT,
+    clamp_count,
+    clamp_integral,
     clean_bounded_text,
     clean_identity_text,
     clean_text_id,
@@ -33,6 +35,7 @@ if TYPE_CHECKING:
 # 失败消息截断 512（ADR-716 同口径）。
 _MAX_SOURCE_KEY_CHARS = 512
 _MAX_MESSAGE_CHARS = 512
+_MAX_SOURCE_OPTIONS = 1000
 
 
 def _valid_slice_size(value: object) -> bool:
@@ -40,6 +43,27 @@ def _valid_slice_size(value: object) -> bool:
         isinstance(value, int)
         and not isinstance(value, bool)
         and 1 <= value <= MAX_QT_INT
+    )
+
+
+def _is_text_session(value: object) -> bool:
+    """会话对象鸭子校验（ADR-722）：驻留后唯一派发面是
+    get_segment(index, slice_size)；非对象/缺方法/方法不可调用
+    一律不驻留（list/str/dict 此前驻留后取段裸崩）。"""
+    return callable(getattr(value, "get_segment", None))
+
+
+def _provider_total_chars(provider: object) -> int:
+    """provider 总字数钳界（ADR-722）：bool 不算计数。"""
+    total = provider.get_total_chars()  # type: ignore[attr-defined]
+    return 0 if isinstance(total, bool) else clamp_count(total)
+
+
+def _is_segment_provider(value: object) -> bool:
+    """provider 鸭子校验（ADR-722，TextSegmentProvider 协议）：
+    get_segment + get_total_chars 均可调用才构建会话。"""
+    return callable(getattr(value, "get_segment", None)) and callable(
+        getattr(value, "get_total_chars", None)
     )
 
 
@@ -211,11 +235,12 @@ class TextAdapter(QObject):
         self._set_text_loading(True)
         try:
             result = self._load_text_usecase.load_from_clipboard()
-            if result.success:
+            # ADR-722：success 只认真 True（"false" 不冒充成功）。
+            if getattr(result, "success", None) is True:
                 self._on_text_loaded(result)
             else:
                 self._on_text_load_failed(
-                    f"加载文本失败：{GlobalExceptionHandler.sanitize_message(result.error_message)}"
+                    f"加载文本失败：{GlobalExceptionHandler.sanitize_message(getattr(result, 'error_message', ''))}"
                 )
         except Exception as e:
             self._on_text_load_failed(
@@ -226,45 +251,73 @@ class TextAdapter(QObject):
 
     @property
     def text_loading(self) -> bool:
-        return self._text_loading
+        # ADR-722：只认真 bool，驻留毒化不回显假 bool。
+        return getattr(self, "_text_loading", False) is True
 
     @property
     def segment_no(self) -> str:
-        return self._segment_no
+        return clean_bounded_text(getattr(self, "_segment_no", ""), 128)
+
+    def _source_entries(self) -> list[object]:
+        """来源条目原始列表（ADR-722）：sources 非 dict 回空，
+        不在 .values() 上裸崩。"""
+        config = getattr(self._runtime_config, "text_source_config", None)
+        sources = getattr(config, "sources", None)
+        if not isinstance(sources, dict):
+            return []
+        return list(sources.values())[:_MAX_SOURCE_OPTIONS]
 
     def get_source_options(self) -> list[dict[str, str | bool]]:
-        """获取 UI 可选的来源列表（全部来源，用于载文下拉框）。"""
-        return [
-            {
-                "key": source.key,
-                "label": source.label,
-                "isLocal": source.is_local,
-            }
-            for source in self._runtime_config.text_source_config.sources.values()
-        ]
+        """获取 UI 可选的来源列表（全部来源，用于载文下拉框）。
+
+        ADR-722：条目清洗拷贝——key 身份整串拒绝（容器/十万字
+        不回显）、label 展示截断 512、isLocal 只认真 True、
+        列表封顶；sources 非 dict 回空。合法条目逐字不变。
+        """
+        options: list[dict[str, str | bool]] = []
+        for source in self._source_entries():
+            key = getattr(source, "key", None)
+            if (
+                not isinstance(key, str)
+                or not key
+                or "\x00" in key
+                or clean_identity_text(key, _MAX_SOURCE_KEY_CHARS) != key
+            ):
+                continue
+            options.append(
+                {
+                    "key": key,
+                    "label": clean_bounded_text(getattr(source, "label", ""), 512),
+                    "isLocal": getattr(source, "is_local", None) is True,
+                }
+            )
+        return options
 
     def get_default_source_key(self) -> str:
-        return self._runtime_config.text_source_config.default_key
+        config = getattr(self._runtime_config, "text_source_config", None)
+        # ADR-722：身份整串拒绝，毒化 default_key 回空串。
+        return clean_identity_text(
+            getattr(config, "default_key", ""), _MAX_SOURCE_KEY_CHARS
+        )
 
     def get_startup_source_key(self) -> str:
         """启动自动载文优先选本地来源，避免远程默认源不可用时开屏报错。"""
-        config = self._runtime_config.text_source_config
-        default_key = config.default_key
-        default_source = config.get_source(default_key)
-        if default_source and default_source.is_local:
-            return default_key
-
-        for source in config.sources.values():
-            if source.is_local:
-                return source.key
+        default_key = self.get_default_source_key()
+        options = self.get_source_options()
+        for option in options:
+            if option["key"] == default_key and option["isLocal"] is True:
+                return default_key
+        for option in options:
+            if option["isLocal"] is True:
+                return str(option["key"])
         return default_key
 
     def get_default_source_label(self) -> str:
         """获取默认文本来源的 label。"""
-        default_key = self._runtime_config.text_source_config.default_key
-        source = self._runtime_config.text_source_config.get_source(default_key)
-        if source:
-            return source.label
+        default_key = self.get_default_source_key()
+        for option in self.get_source_options():
+            if option["key"] == default_key:
+                return str(option["label"])
         return ""
 
     def refresh_runtime_config(self) -> None:
@@ -327,12 +380,14 @@ class TextAdapter(QObject):
 
         small_threshold = self._runtime_config.text_session.small_file_threshold
         factory = self._segment_provider_factory
-        if factory is None:
+        if not callable(getattr(factory, "create_file", None)):
             # 未注入工厂：返回 None（既有失败路径，调用方已处理 built is None）；
-            # 不再懒加载默认实现（ADR-484）。
+            # 不再懒加载默认实现（ADR-484）。ADR-722：工厂形状非法同路。
             return None
         provider = factory.create_file(file_path, small_file_threshold=small_threshold)
-        total_chars = provider.get_total_chars()
+        if not _is_segment_provider(provider):
+            return None
+        total_chars = _provider_total_chars(provider)
 
         handle = TextHandle(
             kind=kind,
@@ -390,7 +445,7 @@ class TextAdapter(QObject):
     ) -> "tuple[TextSessionUseCase, SegmentResult] | None":
         """构建任意 TextSegmentProvider 会话，不修改当前活动会话。"""
         if (
-            provider is None
+            not _is_segment_provider(provider)
             or not _valid_slice_size(slice_size)
             or not _valid_slice_size(start_slice)
             or not isinstance(kind, TextKind)
@@ -403,7 +458,7 @@ class TextAdapter(QObject):
         ):
             return None
         title = clean_bounded_text(title, 512)
-        total_chars = provider.get_total_chars()
+        total_chars = _provider_total_chars(provider)
         handle = TextHandle(
             kind=kind,
             identifier=identifier,
@@ -422,8 +477,12 @@ class TextAdapter(QObject):
         return usecase, result
 
     def attachTextSession(self, usecase: TextSessionUseCase, slice_size: int) -> None:
-        """把已构建的文本会话设为当前活动会话。"""
-        if usecase is None or not _valid_slice_size(slice_size):
+        """把已构建的文本会话设为当前活动会话。
+
+        ADR-722：校验在写状态之前——非会话对象（list/str/dict/
+        缺 get_segment）不驻留、不覆盖既有会话。
+        """
+        if not _is_text_session(usecase) or not _valid_slice_size(slice_size):
             return
         self._text_session_usecase = usecase
         self._session_slice_size = slice_size
@@ -433,8 +492,26 @@ class TextAdapter(QObject):
         return getattr(self, "_text_session_usecase", None)
 
     def get_text_session_segment(self, index: int) -> "SegmentResult | None":
-        """从当前 TextSessionUseCase 按 1-based 索引取段。"""
+        """从当前 TextSessionUseCase 按 1-based 索引取段。
+
+        ADR-722：驻留对象/段大小再校验后才派发；回包清洗拷贝
+        （content 只认 str 不设限、index/total 计数钳 Qt 界、
+        bool 不算计数），非对象回包回 None 不裸崩下游。
+        """
         usecase = self.text_session_usecase
-        if usecase is None or not _valid_slice_size(index):
+        slice_size = getattr(self, "_session_slice_size", None)
+        if (
+            not _is_text_session(usecase)
+            or not _valid_slice_size(index)
+            or not _valid_slice_size(slice_size)
+        ):
             return None
-        return usecase.get_segment(index, self._session_slice_size)
+        result = usecase.get_segment(index, slice_size)
+        content = getattr(result, "content", None)
+        if not isinstance(content, str):
+            return None
+        return SegmentResult(
+            content=content,
+            index=clamp_integral(getattr(result, "index", None), 1, MAX_QT_INT, 1),
+            total=clamp_integral(getattr(result, "total", None), 1, MAX_QT_INT, 1),
+        )

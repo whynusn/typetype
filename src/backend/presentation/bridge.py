@@ -9,7 +9,9 @@
 
 from __future__ import annotations
 
+import copy
 import json
+import math
 from typing import TYPE_CHECKING, Any
 
 from PySide6.QtCore import Property, QObject, Signal, Slot
@@ -20,15 +22,18 @@ from ..utils.logger import log_info, log_warning
 from ..utils.safe_json import bounded_json_loads
 from ..utils.safe_numbers import (
     MAX_QT_INT,
+    clamp_integral,
+    clamp_metric,
     clean_bounded_text,
     clean_cursor_position,
     clean_identity_text,
     clean_text_id,
-    finite_float,
-    finite_int,
+    is_finite_number,
+    is_valid_identity_text,
 )
 from ..utils.slice_criteria import infer_condition_on
 from ..utils.slice_snapshot import (
+    clean_pending_slice_params,
     sanitize_advance_mode,
     sanitize_progress_entry,
     sanitize_shuffle_seed,
@@ -70,6 +75,16 @@ from .text_load_coordinator import TextLoadCoordinator, TextSessionRequest
 # ADR-718：Bridge 先做副作用（清状态/建请求/切字体）再转发
 # Adapter 的入口，参数先在本层校验（与 Adapter 同口径），毒化
 # 不清状态、不建请求；其余纯转发入口由 Adapter 收口。
+# ADR-722：Bridge 自有 Slot/Property 直达面同口径收口——身份
+# 整串拒绝不截断、展示截断 512、bool 只认真 bool、计数钳
+# MAX_QT_INT、校验在清状态/派发/落盘之前、失败不写状态、
+# 回包非 dict/list 不冒充、getter 深拷贝断别名。
+_MAX_IDENTITY_CHARS = 512
+_MAX_URL_CHARS = 4096
+_MAX_TITLE_CHARS = 512
+_ON_FAIL_ACTIONS = frozenset({"retype", "none", "shuffle"})
+
+
 def _valid_segment_args(item_id: object, index: object, size: object) -> bool:
     return (
         isinstance(item_id, str)
@@ -83,6 +98,156 @@ def _valid_segment_args(item_id: object, index: object, size: object) -> bool:
         and not isinstance(size, bool)
         and 1 <= size <= MAX_QT_INT
     )
+
+
+def _integral_value(value: object) -> int | None:
+    """真 int / 整数值 float → int；bool/字符串/非整数/非有限 → None。"""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float) and math.isfinite(value) and value.is_integer():
+        return int(value)
+    return None
+
+
+def _positive_int(value: object) -> int | None:
+    """正整数量：非法/≤0 回 None（拒绝），巨数钳 MAX_QT_INT。"""
+    number = _integral_value(value)
+    if number is None or number < 1:
+        return None
+    return min(number, MAX_QT_INT)
+
+
+def _nonnegative_int(value: object) -> int | None:
+    """非负整数量：非法/负数回 None（拒绝），巨数钳 MAX_QT_INT。"""
+    number = _integral_value(value)
+    if number is None or number < 0:
+        return None
+    return min(number, MAX_QT_INT)
+
+
+def _clean_bool(value: object) -> bool:
+    """bool 只认真 True（"false"/容器/1 不冒充）。"""
+    return value is True
+
+
+def _clean_int(
+    value: object, low: int = 0, high: int = MAX_QT_INT, default: int = 0
+) -> int:
+    return clamp_integral(value, low, high, default)
+
+
+def _clean_float(value: object) -> float:
+    """非负有限指标：NaN/inf/字符串/容器回 0，不进 Property。"""
+    if not is_finite_number(value):
+        return 0.0
+    return max(0.0, clamp_metric(value))
+
+
+def _deep_copy_dict(value: object) -> dict:
+    """回包 dict 深拷贝断别名；非 dict 不冒充，回空 dict。"""
+    if not isinstance(value, dict):
+        return {}
+    try:
+        return copy.deepcopy(value)
+    except Exception:
+        return {}
+
+
+def _deep_copy_list(value: object) -> list:
+    """回包 list 深拷贝断别名；非 list 不冒充，回空 list。"""
+    if not isinstance(value, list):
+        return []
+    try:
+        return copy.deepcopy(value)
+    except Exception:
+        return []
+
+
+def _clean_json_value(
+    value: object, *, truncate_strings: int | None = None, _depth: int = 0
+) -> Any:
+    """JSON 形状清洗：非有限 float 回 0、巨数钳界、非 str 键丢弃。
+
+    正文类字符串不截断（truncate_strings=None）；展示行
+    （历史记录）传 512。未知类型回 None，不冒充。
+    """
+    if _depth > 20:
+        return None
+    if value is None or isinstance(value, bool):
+        return value
+    if isinstance(value, int):
+        return clamp_integral(value, -(10**15), 10**15, 0)
+    if isinstance(value, float):
+        return clamp_metric(value) if math.isfinite(value) else 0.0
+    if isinstance(value, str):
+        if truncate_strings is not None:
+            return value[:truncate_strings]
+        return value
+    if isinstance(value, dict):
+        return {
+            key: _clean_json_value(
+                item, truncate_strings=truncate_strings, _depth=_depth + 1
+            )
+            for key, item in value.items()
+            if isinstance(key, str)
+        }
+    if isinstance(value, (list, tuple)):
+        return [
+            _clean_json_value(
+                item, truncate_strings=truncate_strings, _depth=_depth + 1
+            )
+            for item in value[:10000]
+        ]
+    return None
+
+
+def _clean_history_rows(value: object) -> list:
+    """历史记录/趋势回包：只认 list of dict，数值/文本清洗后回拷贝。"""
+    if not isinstance(value, list):
+        return []
+    rows = []
+    for row in value[:10000]:
+        if isinstance(row, dict):
+            rows.append(_clean_json_value(row, truncate_strings=_MAX_TITLE_CHARS))
+    return rows
+
+
+def _clean_device_rows(value: object) -> list[dict]:
+    """设备行清洗：path 身份整串拒绝、name/type 展示截断、bool 只认真。
+
+    返回全新 dict 列表，与缓存断别名；毒化行丢弃不裸崩。
+    """
+    if not isinstance(value, (list, tuple)):
+        return []
+    rows: list[dict] = []
+    for row in value[:1000]:
+        if not isinstance(row, dict):
+            continue
+        path = row.get("path")
+        if not is_valid_identity_text(path, _MAX_IDENTITY_CHARS):
+            continue
+        rows.append(
+            {
+                "path": path,
+                "name": clean_bounded_text(row.get("name"), _MAX_TITLE_CHARS),
+                "type": clean_bounded_text(row.get("type"), _MAX_TITLE_CHARS)
+                or "unknown",
+                "is_keyboard": row.get("is_keyboard") is True,
+            }
+        )
+    return rows
+
+
+def _segment_result_parts(result: object) -> tuple[str, int, int] | None:
+    """SegmentResult 回包形状守卫：content 只认 str、片号钳 Qt 界。"""
+    content = getattr(result, "content", None)
+    index = _positive_int(getattr(result, "index", None))
+    total = _positive_int(getattr(result, "total", None))
+    if not isinstance(content, str) or index is None or total is None:
+        return None
+    return content, index, total
 
 
 class _FederationSegmentAdapter:
@@ -104,28 +269,63 @@ class _FederationSegmentAdapter:
         segment_index: int,
         source_segment_size: int = 1000,
     ) -> dict | None:
+        # ADR-722：参数先校验再派发，毒化回既有失败形状（None），
+        # 容器不 str() 冒充身份、回包非 dict 不裸崩。
+        index = _positive_int(segment_index)
+        size = _positive_int(source_segment_size)
+        if (
+            not is_valid_identity_text(self.authority, _MAX_IDENTITY_CHARS)
+            or not is_valid_identity_text(entry_id, _MAX_IDENTITY_CHARS)
+            or not is_valid_identity_text(revision_id, 128)
+            or index is None
+            or size is None
+        ):
+            return None
         data = self._federation.get_segment(
             self.authority,
             entry_id,
             revision_id,
-            segment_index,
-            source_segment_size,
+            index,
+            size,
         )
-        if data is None:
+        if not isinstance(data, dict):
             return None
         content = data.get("content", "")
         if not isinstance(content, str):
             return None
+        result_entry = data.get("entry_id", entry_id)
+        result_revision = data.get("revision_id", revision_id)
+        content_hash = data.get("content_hash", "")
         return {
-            "entry_id": str(data.get("entry_id", entry_id)),
-            "revision_id": str(data.get("revision_id", revision_id)),
-            "index": finite_int(data.get("index", segment_index), segment_index),
-            "start_char": finite_int(data.get("start_char", 0), 0),
-            "end_char": finite_int(data.get("end_char", len(content)), len(content)),
-            "char_count": finite_int(
-                data.get("char_count", len(content)), len(content)
+            "entry_id": (
+                result_entry
+                if is_valid_identity_text(result_entry, _MAX_IDENTITY_CHARS)
+                else entry_id
             ),
-            "content_hash": str(data.get("content_hash", "")),
+            "revision_id": (
+                result_revision
+                if is_valid_identity_text(result_revision, 128)
+                else revision_id
+            ),
+            "index": clamp_integral(data.get("index", index), 1, MAX_QT_INT, index),
+            "start_char": clamp_integral(data.get("start_char", 0), 0, MAX_QT_INT, 0),
+            "end_char": clamp_integral(
+                data.get("end_char", len(content)),
+                0,
+                MAX_QT_INT,
+                min(len(content), MAX_QT_INT),
+            ),
+            "char_count": clamp_integral(
+                data.get("char_count", len(content)),
+                0,
+                MAX_QT_INT,
+                min(len(content), MAX_QT_INT),
+            ),
+            "content_hash": (
+                content_hash
+                if is_valid_identity_text(content_hash, _MAX_IDENTITY_CHARS)
+                else ""
+            ),
             "content": content,
         }
 
@@ -450,7 +650,10 @@ class Bridge(QObject):
         self.windowTitleChanged.emit()
 
     def _on_history_record(self, record: dict) -> None:
-        record = dict(record)
+        # ADR-722：回包非 dict 不裸崩，深拷贝断别名再补段号/成绩。
+        if not isinstance(record, dict):
+            return
+        record = _deep_copy_dict(record)
         if self._pending_history_segment_label or self._pending_history_score_text:
             if self._pending_history_segment_label:
                 record["segmentNo"] = self._pending_history_segment_label
@@ -500,21 +703,21 @@ class Bridge(QObject):
 
     def _on_typing_ended(self) -> None:
         if self._typing_adapter.is_slice_mode():
-            idx = self._typing_adapter.slice_index
-            total = self._typing_adapter.slice_total
+            idx = _clean_int(self._typing_adapter.slice_index)
+            total = _clean_int(self._typing_adapter.slice_total)
             self._pending_history_segment_label = f"{idx}/{total}"
         elif self._wenlai_adapter and self._wenlai_adapter.is_active:
             self._pending_history_segment_label = self.wenlaiSegmentLabel
         else:
             # 剪贴板段号优先于文本 ID / “1”兜底：剪贴板载文 text_id 为空，
             # 此时若直接回退到“1”会丢掉真实段号。
-            seg_no = self._text_adapter.segment_no
-            text_id = self._text_id
+            seg_no = clean_bounded_text(self._text_adapter.segment_no, 128)
+            text_id = clean_text_id(self._text_id)
             if seg_no:
                 self._pending_history_segment_label = seg_no
             else:
                 self._pending_history_segment_label = (
-                    str(text_id) if text_id and text_id > 0 else "1"
+                    str(text_id) if text_id > 0 else "1"
                 )
         self._pending_history_score_text = self._build_current_score_plain_text()
         self.typingEnded.emit()
@@ -526,6 +729,8 @@ class Bridge(QObject):
     def _build_current_score_plain_text(self) -> str:
         """构建当前会话的可复制成绩。"""
         score_text = self._typing_adapter.get_score_plain_text()
+        if not isinstance(score_text, str):
+            return ""
         segment_prefix = self._current_score_segment_prefix()
         if not score_text or not segment_prefix:
             return score_text
@@ -539,32 +744,40 @@ class Bridge(QObject):
         if self._wenlai_adapter and self._wenlai_adapter.is_active:
             current_text = self._wenlai_adapter.current_text
             if current_text:
-                if current_text.mark:
-                    return f"段{current_text.mark}"
-                if current_text.sort_num > 0:
-                    return f"第{current_text.sort_num}段"
-                progress = current_text.progress_text
+                mark = clean_bounded_text(
+                    getattr(current_text, "mark", ""), _MAX_TITLE_CHARS
+                )
+                if mark:
+                    return f"段{mark}"
+                sort_num = _clean_int(getattr(current_text, "sort_num", 0))
+                if sort_num > 0:
+                    return f"第{sort_num}段"
+                progress = clean_bounded_text(
+                    getattr(current_text, "progress_text", ""), _MAX_TITLE_CHARS
+                )
                 return f"段{progress}" if progress else ""
         # 分片载文/练单器/本地文库：使用本地段号
         if self._typing_adapter.is_slice_mode():
-            idx = self._typing_adapter.slice_index
-            total = self._typing_adapter.slice_total
+            idx = _clean_int(self._typing_adapter.slice_index)
+            total = _clean_int(self._typing_adapter.slice_total)
             if idx > 0 and total > 0:
                 return f"第{idx}/{total}段"
         # 剪贴板段号兜底（群赛文三行格式），优先于文本 ID 兜底。
-        seg_no = self._text_adapter.segment_no
+        seg_no = clean_bounded_text(self._text_adapter.segment_no, 128)
         if seg_no:
             return f"第{seg_no}段"
         # 普通模式：使用文本ID作为段号（如果有）
-        text_id = self._text_id
-        if text_id and text_id > 0:
+        text_id = clean_text_id(self._text_id)
+        if text_id > 0:
             return f"第{text_id}段"
         # 回退
         return "第1段"
 
     @staticmethod
     def _safe_record_char_count(record: dict) -> int:
-        return max(finite_int(record.get("charNum", 0) or 0, 0), 0)
+        if not isinstance(record, dict):
+            return 0
+        return clamp_integral(record.get("charNum", 0), 0, MAX_QT_INT, 0)
 
     def _connect_text_load_signals(self) -> None:
         self._text_adapter.textLoaded.connect(self._on_standard_text_loaded)
@@ -576,7 +789,9 @@ class Bridge(QObject):
         self._coordinator.on_standard_text_loaded(text, text_id, source_label, self)
 
     def _on_standard_text_load_failed(self, message: str) -> None:
-        self.textLoadFailed.emit(message)
+        self.textLoadFailed.emit(
+            clean_bounded_text(message, _MAX_TITLE_CHARS) or "载文失败"
+        )
 
     def _connect_char_stats_signals(self) -> None:
         self._char_stats_adapter.weakestCharsLoaded.connect(
@@ -1010,6 +1225,9 @@ class Bridge(QObject):
         SessionContext 状态的读写全部收敛到 TypingAdapter.restore_slice_progress
         （Bridge 禁止直接访问 SessionContext），本方法只透传 rp dict 并清理自身瞬态。
         """
+        if not isinstance(self._pending_restored_progress, dict):
+            self._pending_restored_progress = None
+            return
         if not self._pending_restored_progress:
             return
         self._typing_adapter.restore_slice_progress(self._pending_restored_progress)
@@ -1022,7 +1240,9 @@ class Bridge(QObject):
 
     def _on_wenlai_load_failed(self, message: str) -> None:
         self._coordinator.pending_wenlai_score_text = ""
-        self.wenlaiLoadFailed.emit(message)
+        self.wenlaiLoadFailed.emit(
+            clean_bounded_text(message, _MAX_TITLE_CHARS) or "晴发文载文失败"
+        )
 
     def _on_wenlai_text_loaded(self, text: str, title: str) -> None:
         self._coordinator.on_wenlai_text_loaded(text, title, self)
@@ -1090,21 +1310,21 @@ class Bridge(QObject):
     @Property(str, constant=True)
     def currentVersion(self) -> str:
         if self._update_adapter:
-            return self._update_adapter.current_version
+            return clean_bounded_text(self._update_adapter.current_version, 128)
         try:
             from src.backend.version import APP_VERSION
 
-            return str(APP_VERSION)
+            return clean_bounded_text(APP_VERSION, 128) or "0.1.0"
         except ImportError:
             return "0.1.0"
 
     @Property(bool, notify=updateStatusChanged)
     def updateAvailable(self) -> bool:
-        return self._update_available
+        return self._update_available is True
 
     @Property(str, notify=updateStatusChanged)
     def updateVersion(self) -> str:
-        return self._update_version
+        return clean_bounded_text(self._update_version, 128)
 
     def trigger_auto_update_check(self) -> None:
         """启动时自动检查（失败静默；QApplication 就绪后由 main.py 调用）。"""
@@ -1113,7 +1333,12 @@ class Bridge(QObject):
 
     def on_key_received(self, keyCode: int, deviceName: str) -> None:
         # ADR-715：设备回调形状收口，非 int 键码不进统计链。
-        if isinstance(keyCode, bool) or not isinstance(keyCode, int):
+        # ADR-722：键码钳 Qt 界，巨数/负数不派发。
+        if (
+            isinstance(keyCode, bool)
+            or not isinstance(keyCode, int)
+            or not 0 <= keyCode <= MAX_QT_INT
+        ):
             return
         if not self._lower_pane_focused or KeyCodes.is_modifier(keyCode):
             return
@@ -1141,102 +1366,117 @@ class Bridge(QObject):
 
     @Property(bool, notify=readOnlyChanged)
     def textReadOnly(self) -> bool:
-        return self._typing_adapter.text_read_only
+        return _clean_bool(self._typing_adapter.text_read_only)
 
     @Property(str, notify=defaultTextSourceKeyChanged)
     def startupTextSourceKey(self) -> str:
-        return self._text_adapter.get_startup_source_key()
+        return clean_bounded_text(
+            self._text_adapter.get_startup_source_key(), _MAX_IDENTITY_CHARS
+        )
 
     @Property(str, constant=True)
     def defaultTextTitle(self) -> str:
-        return self._text_adapter.get_default_source_label()
+        return clean_bounded_text(
+            self._text_adapter.get_default_source_label(), _MAX_TITLE_CHARS
+        )
 
     @Property(str, notify=textTitleChanged)
     def textTitle(self) -> str:
-        return self._typing_adapter.text_title
+        return clean_bounded_text(self._typing_adapter.text_title, _MAX_TITLE_CHARS)
 
     @Property(float, notify=totalTimeChanged)
     def totalTime(self) -> float:
-        return self._typing_adapter.total_time
+        return _clean_float(self._typing_adapter.total_time)
 
     @Property(float, notify=typeSpeedChanged)
     def typeSpeed(self) -> float:
-        return self._typing_adapter.type_speed
+        return _clean_float(self._typing_adapter.type_speed)
 
     @Property(float, notify=keyStrokeChanged)
     def keyStroke(self) -> float:
-        return self._typing_adapter.key_stroke
+        return _clean_float(self._typing_adapter.key_stroke)
 
     @Property(float, notify=codeLengthChanged)
     def codeLength(self) -> float:
-        return self._typing_adapter.code_length
+        return _clean_float(self._typing_adapter.code_length)
 
     @Property(int, notify=charNumChanged)
     def wrongNum(self) -> int:
-        return self._typing_adapter.wrong_num
+        return _clean_int(self._typing_adapter.wrong_num)
 
     @Property(float, notify=keyAccuracyChanged)
     def keyAccuracy(self) -> float:
-        return self._typing_adapter.key_accuracy
+        return _clean_float(self._typing_adapter.key_accuracy)
 
     @Property(str, notify=charNumChanged)
     def charNum(self) -> str:
-        return self._typing_adapter.char_num
+        return clean_bounded_text(self._typing_adapter.char_num, _MAX_TITLE_CHARS)
 
     @Property(float, notify=charNumChanged)
     def typingProgress(self) -> float:
-        return self._typing_adapter.typing_progress
+        return min(_clean_float(self._typing_adapter.typing_progress), 1.0)
 
     @Property(bool, notify=typingPausedChanged)
     def typingPaused(self) -> bool:
-        return self._typing_adapter.is_paused
+        return _clean_bool(self._typing_adapter.is_paused)
 
     @Property(bool, notify=specialPlatformConfirmed)
     def isSpecialPlatform(self) -> bool:
-        return self._is_special_platform
+        return self._is_special_platform is True
 
     @Property(bool, notify=registryFederatedEntriesLoadingChanged)
     def federatedEntriesLoading(self) -> bool:
         if self._registry_adapter:
-            return self._registry_adapter.entries_loading
+            return _clean_bool(self._registry_adapter.entries_loading)
         return False
 
     @Property(str, notify=refreshingFederatedSourceChanged)
     def refreshingFederatedSource(self) -> str:
         """当前正在刷新的源 authority（'' = 无；源组头刷新动画）。"""
         if self._registry_adapter:
-            return self._registry_adapter.refreshing_authority
+            return clean_identity_text(
+                self._registry_adapter.refreshing_authority, _MAX_URL_CHARS
+            )
         return ""
 
     @Property(list, notify=refreshingFederatedSourcesChanged)
     def refreshingFederatedSources(self) -> list[str]:
         """所有正在刷新的源 authority（并发时每个源组头各播一份动画）。"""
         if self._registry_adapter:
-            return self._registry_adapter.refreshing_authorities
+            authorities = self._registry_adapter.refreshing_authorities
+            if not isinstance(authorities, (list, tuple)):
+                return []
+            return [
+                authority
+                for authority in authorities[:500]
+                if is_valid_identity_text(authority, _MAX_URL_CHARS)
+            ]
         return []
 
     @Property(int, notify=textIdChanged)
     def textId(self) -> int:
-        return self._text_id
+        return clean_text_id(self._text_id)
 
     @Property(bool, notify=scriptsEnabledChanged)
     def scriptsEnabled(self) -> bool:
         """ott-script（L3）脚本是否启用。"""
-        return self._text_adapter.runtime_config.ott.scripts_enabled
+        rc = getattr(self._text_adapter, "runtime_config", None)
+        ott = getattr(rc, "ott", None)
+        return getattr(ott, "scripts_enabled", False) is True
 
     @Property(bool, notify=penalizedSpeedChanged)
     def penalizedSpeedEnabled(self) -> bool:
         """错一罚五是否开启（速度改用有效字数计算，默认关）。"""
         rc = getattr(self._text_adapter, "runtime_config", None)
         typing_cfg = getattr(rc, "typing", None)
-        return bool(getattr(typing_cfg, "penalized_speed_enabled", False))
+        return getattr(typing_cfg, "penalized_speed_enabled", False) is True
 
     @Property(bool, notify=chordModeChanged)
     def chordModeEnabled(self) -> bool:
         """和弦模式是否开启（多个物理键组成的和弦只计逻辑击键）。"""
         rc = getattr(self._text_adapter, "runtime_config", None)
         typing_cfg = getattr(rc, "typing", None)
-        return bool(getattr(typing_cfg, "chord_mode_enabled", False))
+        return getattr(typing_cfg, "chord_mode_enabled", False) is True
 
     @Property(str, notify=windowTitleChanged)
     def windowTitle(self) -> str:
@@ -1245,17 +1485,17 @@ class Bridge(QObject):
     @Property(int, notify=typingTotalsChanged)
     def todayTypedChars(self) -> int:
         if self._typing_totals_gateway:
-            return self._typing_totals_gateway.today_chars
+            return _clean_int(self._typing_totals_gateway.today_chars)
         return 0
 
     @Property(int, notify=typingTotalsChanged)
     def totalTypedChars(self) -> int:
         if self._typing_totals_gateway:
-            return self._typing_totals_gateway.total_chars
+            return _clean_int(self._typing_totals_gateway.total_chars)
         return 0
 
     def _build_window_title(self) -> str:
-        char_num = self._typing_adapter.char_num
+        char_num = clean_bounded_text(self._typing_adapter.char_num, _MAX_TITLE_CHARS)
         current_text = (
             self._wenlai_adapter.current_text if self._wenlai_adapter else None
         )
@@ -1263,14 +1503,22 @@ class Bridge(QObject):
             parts = ["TypeType"]
             if self._typing_adapter.is_paused:
                 parts.append("暂停")
-            if current_text.difficulty_text:
-                parts.append(current_text.difficulty_text)
+            difficulty = clean_bounded_text(
+                getattr(current_text, "difficulty_text", ""), _MAX_TITLE_CHARS
+            )
+            if difficulty:
+                parts.append(difficulty)
             parts.append(char_num)
-            if current_text.title:
-                parts.append(current_text.title)
+            title = clean_bounded_text(
+                getattr(current_text, "title", ""), _MAX_TITLE_CHARS
+            )
+            if title:
+                parts.append(title)
             return " ".join(parts)
 
-        text_title = self._typing_adapter.text_title
+        text_title = clean_bounded_text(
+            self._typing_adapter.text_title, _MAX_TITLE_CHARS
+        )
         parts = ["TypeType"]
         if self._typing_adapter.is_paused:
             parts.append("暂停")
@@ -1282,23 +1530,44 @@ class Bridge(QObject):
 
     @Property(bool, notify=wenlaiLoadingChanged)
     def wenlaiLoading(self) -> bool:
-        return self._wenlai_adapter.text_loading if self._wenlai_adapter else False
+        return (
+            _clean_bool(self._wenlai_adapter.text_loading)
+            if self._wenlai_adapter
+            else False
+        )
 
     @Property(bool, notify=wenlaiLoginStateChanged)
     def wenlaiLoggedIn(self) -> bool:
-        return self._wenlai_adapter.logged_in if self._wenlai_adapter else False
+        return (
+            _clean_bool(self._wenlai_adapter.logged_in)
+            if self._wenlai_adapter
+            else False
+        )
 
     @Property(str, notify=wenlaiLoginStateChanged)
     def wenlaiCurrentUser(self) -> str:
-        return self._wenlai_adapter.current_user if self._wenlai_adapter else ""
+        return (
+            clean_bounded_text(self._wenlai_adapter.current_user, _MAX_TITLE_CHARS)
+            if self._wenlai_adapter
+            else ""
+        )
 
     @Property(bool, notify=wenlaiConfigChanged)
     def isWenlaiActive(self) -> bool:
-        return self._wenlai_adapter.is_active if self._wenlai_adapter else False
+        return (
+            _clean_bool(self._wenlai_adapter.is_active)
+            if self._wenlai_adapter
+            else False
+        )
 
     @Property(str, notify=wenlaiConfigChanged)
     def wenlaiSegmentMode(self) -> str:
-        return self._wenlai_adapter.segment_mode if self._wenlai_adapter else "manual"
+        return (
+            clean_bounded_text(self._wenlai_adapter.segment_mode, _MAX_TITLE_CHARS)
+            or "manual"
+            if self._wenlai_adapter
+            else "manual"
+        )
 
     @Property(str, notify=wenlaiSegmentLabelChanged)
     def wenlaiSegmentLabel(self) -> str:
@@ -1311,51 +1580,73 @@ class Bridge(QObject):
             or not current_text
         ):
             return ""
-        return current_text.progress_text
+        return clean_bounded_text(
+            getattr(current_text, "progress_text", ""), _MAX_TITLE_CHARS
+        )
 
     @Property(str, notify=wenlaiConfigChanged)
     def wenlaiBaseUrl(self) -> str:
-        return self._wenlai_adapter.base_url if self._wenlai_adapter else ""
+        return (
+            clean_bounded_text(self._wenlai_adapter.base_url, _MAX_URL_CHARS)
+            if self._wenlai_adapter
+            else ""
+        )
 
     @Property(int, notify=wenlaiConfigChanged)
     def wenlaiLength(self) -> int:
-        return self._wenlai_adapter.length if self._wenlai_adapter else 0
+        return _clean_int(self._wenlai_adapter.length) if self._wenlai_adapter else 0
 
     @Property(int, notify=wenlaiConfigChanged)
     def wenlaiDifficultyLevel(self) -> int:
-        return self._wenlai_adapter.difficulty_level if self._wenlai_adapter else 0
+        return (
+            _clean_int(self._wenlai_adapter.difficulty_level)
+            if self._wenlai_adapter
+            else 0
+        )
 
     @Property(str, notify=wenlaiConfigChanged)
     def wenlaiCategory(self) -> str:
-        return self._wenlai_adapter.category if self._wenlai_adapter else ""
+        return (
+            clean_bounded_text(self._wenlai_adapter.category, _MAX_TITLE_CHARS)
+            if self._wenlai_adapter
+            else ""
+        )
 
     @Property(bool, notify=wenlaiConfigChanged)
     def wenlaiStrictLength(self) -> bool:
-        return self._wenlai_adapter.strict_length if self._wenlai_adapter else False
+        return (
+            _clean_bool(self._wenlai_adapter.strict_length)
+            if self._wenlai_adapter
+            else False
+        )
 
     @Property(bool, notify=localArticleLoadingChanged)
     def localArticleLoading(self) -> bool:
         if self._local_article_adapter:
-            return self._local_article_adapter.local_article_loading
+            return _clean_bool(self._local_article_adapter.local_article_loading)
         return False
 
     @Property(bool, notify=trainerLoadingChanged)
     def trainerLoading(self) -> bool:
         if self._trainer_adapter:
-            return self._trainer_adapter.trainer_loading
+            return _clean_bool(self._trainer_adapter.trainer_loading)
         return False
 
     @Property(bool, notify=zitiStateChanged)
     def zitiEnabled(self) -> bool:
-        return self._ziti_adapter.enabled if self._ziti_adapter else False
+        return _clean_bool(self._ziti_adapter.enabled) if self._ziti_adapter else False
 
     @Property(str, notify=zitiStateChanged)
     def zitiCurrentScheme(self) -> str:
-        return self._ziti_adapter.current_scheme if self._ziti_adapter else ""
+        return (
+            clean_bounded_text(self._ziti_adapter.current_scheme, _MAX_TITLE_CHARS)
+            if self._ziti_adapter
+            else ""
+        )
 
     @Property(int, notify=zitiStateChanged)
     def zitiLoadedCount(self) -> int:
-        return self._ziti_adapter.loaded_count if self._ziti_adapter else 0
+        return _clean_int(self._ziti_adapter.loaded_count) if self._ziti_adapter else 0
 
     # Slot 入口
 
@@ -1369,11 +1660,11 @@ class Bridge(QObject):
 
     @Slot(result=bool)
     def toggleTypingPause(self) -> bool:
-        return self._typing_adapter.toggleTypingPause()
+        return _clean_bool(self._typing_adapter.toggleTypingPause())
 
     @Slot(result=bool)
     def pauseTypingFromWindowDeactivate(self) -> bool:
-        return self._typing_adapter.pauseTyping()
+        return _clean_bool(self._typing_adapter.pauseTyping())
 
     @Slot()
     def accumulateCorrection(self) -> None:
@@ -1390,12 +1681,23 @@ class Bridge(QObject):
 
     @Slot(str, int)
     def handleCommittedText(self, s: str, growLength: int) -> None:
-        if isinstance(s, str):
-            self._typing_adapter.handleCommittedText(s, growLength)
+        # ADR-722：增量只认整数并钳 Qt 界，毒化不派发。
+        grow = _integral_value(growLength)
+        if isinstance(s, str) and grow is not None:
+            self._typing_adapter.handleCommittedText(
+                s, clamp_integral(grow, -MAX_QT_INT, MAX_QT_INT, 0)
+            )
 
     @Slot(QQuickTextDocument)
     @Slot(QQuickTextDocument, str)
     def handleLoadedText(self, quickDoc: QQuickTextDocument, text: str = "") -> None:
+        # ADR-722：容器/None 文档与非 str 正文不派发（正文不设上限）。
+        if quickDoc is None or isinstance(
+            quickDoc, (str, bytes, list, tuple, dict, set, int, float, bool)
+        ):
+            return
+        if not isinstance(text, str):
+            return
         self._typing_adapter.handleLoadedText(quickDoc, text)
 
     @Slot()
@@ -1469,7 +1771,7 @@ class Bridge(QObject):
     def requestLoadText(self, source_key: str) -> None:
         # ADR-717：空键不冒充默认源（Adapter 同口径拒绝），且不
         # 先清会话状态再失败。
-        if not isinstance(source_key, str) or not source_key or len(source_key) > 512:
+        if not is_valid_identity_text(source_key, _MAX_IDENTITY_CHARS):
             return
         if self._typing_adapter.is_slice_mode():
             return
@@ -1526,15 +1828,15 @@ class Bridge(QObject):
 
     @Slot(result=bool)
     def isStart(self) -> bool:
-        return self._typing_adapter.is_started
+        return _clean_bool(self._typing_adapter.is_started)
 
     @Slot(result=bool)
     def isReadOnly(self) -> bool:
-        return self._typing_adapter.text_read_only
+        return _clean_bool(self._typing_adapter.text_read_only)
 
     @Slot(result=int)
     def getCursorPos(self) -> int:
-        return self._typing_adapter.cursor_position
+        return clean_cursor_position(self._typing_adapter.cursor_position)
 
     @Slot(int)
     def setCursorPos(self, newPos: int):
@@ -1544,28 +1846,40 @@ class Bridge(QObject):
 
     @Slot(result="QVariantList")
     def getScoreTextOptions(self) -> list[dict[str, str]]:
-        return self._typing_adapter.get_score_text_options()
+        # ADR-722：回包非 list 不冒充，深拷贝断别名。
+        return _deep_copy_list(self._typing_adapter.get_score_text_options())
 
     @Slot(str, result=bool)
     def isScoreTextItemEnabled(self, key: str) -> bool:
-        return isinstance(key, str) and bool(
+        return is_valid_identity_text(key, _MAX_IDENTITY_CHARS) and _clean_bool(
             self._typing_adapter.is_score_text_item_enabled(key)
         )
 
     @Slot(str, bool)
     def setScoreTextItemEnabled(self, key: str, enabled: bool) -> None:
-        if not isinstance(key, str) or not isinstance(enabled, bool):
+        if not is_valid_identity_text(key, _MAX_IDENTITY_CHARS) or not isinstance(
+            enabled, bool
+        ):
+            self.scoreTextConfigChanged.emit()
             return
         self._typing_adapter.set_score_text_item_enabled(key, enabled)
         self.scoreTextConfigChanged.emit()
 
     @Property(int, notify=scoreTextConfigChanged)
     def scoreTextSlowCharsLimit(self) -> int:
-        return self._typing_adapter.get_score_text_slow_chars_limit()
+        return clamp_integral(
+            self._typing_adapter.get_score_text_slow_chars_limit(), 1, 10, 10
+        )
 
     @Slot(int)
     def setScoreTextSlowCharsLimit(self, limit: int) -> None:
-        self._typing_adapter.set_score_text_slow_chars_limit(limit)
+        # ADR-722：只认整数并钳 config 值域 [1, 10]，毒化不派发、
+        # 发 changed 回滚控件。
+        cleaned = clamp_integral(limit, 1, 10, -1)
+        if cleaned < 0:
+            self.scoreTextConfigChanged.emit()
+            return
+        self._typing_adapter.set_score_text_slow_chars_limit(cleaned)
         self.scoreTextConfigChanged.emit()
 
     @Slot(result=bool)
@@ -1605,12 +1919,22 @@ class Bridge(QObject):
                 "seed": -1,
                 "weightedRepetitions": False,
             }
+        # ADR-722：config 毒化不回 QML——计数钳 config 值域、
+        # seed 归一（负数/毒化回 -1 随机）、加权只认真 bool。
+        seed = _integral_value(getattr(weak_practice, "seed", -1))
         return {
-            "charCount": weak_practice.char_count,
-            "repetitionsPerChar": weak_practice.repetitions_per_char,
-            "lineLength": weak_practice.line_length,
-            "seed": weak_practice.seed,
-            "weightedRepetitions": weak_practice.weighted_repetitions,
+            "charCount": clamp_integral(
+                getattr(weak_practice, "char_count", 10), 1, 50, 10
+            ),
+            "repetitionsPerChar": clamp_integral(
+                getattr(weak_practice, "repetitions_per_char", 5), 1, 20, 5
+            ),
+            "lineLength": clamp_integral(
+                getattr(weak_practice, "line_length", 20), 5, 100, 20
+            ),
+            "seed": -1 if seed is None or seed < 0 else min(seed, 2**63 - 1),
+            "weightedRepetitions": getattr(weak_practice, "weighted_repetitions", False)
+            is True,
         }
 
     @Slot(int, int, int)
@@ -1634,14 +1958,26 @@ class Bridge(QObject):
         runtime_config = getattr(self._text_adapter, "runtime_config", None)
         if runtime_config is None:
             return
+        # ADR-722：计数只认整数并钳 config 值域，seed/加权形状
+        # 毒化整动作拒绝——不驻留、不落盘（config 侧钳制是第二道）。
+        char_count = clamp_integral(charCount, 1, 50, -1)
+        repetitions = clamp_integral(repetitionsPerChar, 1, 20, -1)
+        line_length = clamp_integral(lineLength, 5, 100, -1)
+        if min(char_count, repetitions, line_length) < 0:
+            return
         kwargs: dict = {
-            "char_count": charCount,
-            "repetitions_per_char": repetitionsPerChar,
-            "line_length": lineLength,
+            "char_count": char_count,
+            "repetitions_per_char": repetitions,
+            "line_length": line_length,
         }
         if seed is not None:
-            kwargs["seed"] = seed
+            seed_value = _integral_value(seed)
+            if seed_value is None:
+                return
+            kwargs["seed"] = -1 if seed_value < 0 else min(seed_value, 2**63 - 1)
         if weighted_repetitions is not None:
+            if not isinstance(weighted_repetitions, bool):
+                return
             kwargs["weighted_repetitions"] = weighted_repetitions
         runtime_config.update_weak_practice_config(**kwargs)
 
@@ -2482,21 +2818,33 @@ class Bridge(QObject):
     @Slot("QVariantMap")
     def queueTextSession(self, request: dict) -> None:
         """按来源意图转发分片载文请求，避免 QML 携带具体 slot 名。"""
+        # ADR-722：容器不 str() 垃圾化、来源只认枚举、失败文案
+        # 不回显未校验输入（十万字来源不再整串 emit）。
         if not isinstance(request, dict):
+            self.textLoadFailed.emit("载文请求参数无效")
             return
-        source = str(request.get("source", "") or "")
-        identifier = str(request.get("identifier", "") or "")
-        segment_index = finite_int(request.get("segmentIndex", 1) or 1, 1)
-        segment_size = finite_int(request.get("segmentSize", 0) or 0, 0)
-        if not identifier or segment_size <= 0:
+        source = request.get("source", "")
+        identifier = request.get("identifier", "")
+        raw_index = _integral_value(request.get("segmentIndex", 1))
+        # segmentIndex=0 归一为 1（既有语义），负数/毒化拒绝。
+        segment_index = (
+            clamp_integral(raw_index, 1, MAX_QT_INT, 1)
+            if raw_index is not None and raw_index >= 0
+            else None
+        )
+        segment_size = _positive_int(request.get("segmentSize", 0))
+        if (
+            source not in ("local", "trainer")
+            or not is_valid_identity_text(identifier, _MAX_IDENTITY_CHARS)
+            or segment_index is None
+            or segment_size is None
+        ):
             self.textLoadFailed.emit("载文请求参数无效")
             return
         if source == "local":
             self.loadLocalArticleSegment(identifier, segment_index, segment_size)
-        elif source == "trainer":
-            self.loadTrainerSegment(identifier, segment_index, segment_size)
         else:
-            self.textLoadFailed.emit(f"不支持的载文来源: {source}")
+            self.loadTrainerSegment(identifier, segment_index, segment_size)
 
     @Slot(str, str, str, int, int, int, int, str)
     def loadFederatedEntrySegment(
@@ -2516,6 +2864,26 @@ class Bridge(QObject):
         （loadLocalArticleSegment）：不再跨线程创建/传递会话对象，
         规避共享 httpx client 并发使用导致的 double free（2026-08-14 实测闪退）。
         """
+        # ADR-722：全参数先校验再清状态/派发——身份整串拒绝、
+        # 段号/段大小正 int 钳 Qt 界、标题展示截断；非法走既有
+        # 失败信号且不写状态（segmentSize=None 不再会话构建后裸崩）。
+        index = _positive_int(segmentIndex)
+        slice_size = _positive_int(segmentSize)
+        total_chars = _nonnegative_int(totalChars)
+        source_size = _nonnegative_int(sourceSegmentSize)
+        if (
+            not is_valid_identity_text(authority, _MAX_IDENTITY_CHARS)
+            or not is_valid_identity_text(entryId, _MAX_IDENTITY_CHARS)
+            or not is_valid_identity_text(revisionId, 128)
+            or index is None
+            or slice_size is None
+            or total_chars is None
+            or source_size is None
+        ):
+            self.textLoadFailed.emit("联邦文本分段参数无效")
+            return
+        title = clean_bounded_text(title, _MAX_TITLE_CHARS)
+
         if not self._registry_adapter or not self._text_adapter:
             # ADR-636：无适配器回失败信号，否则载文 busy 永久停留
             # （ADR-632 更新检查同款）。
@@ -2543,8 +2911,8 @@ class Bridge(QObject):
             adapter,
             entryId,
             revisionId,
-            totalChars,
-            sourceSegmentSize or segmentSize or 1000,
+            total_chars,
+            source_size or slice_size or 1000,
         )
         built = self._text_adapter.buildProviderTextSession(
             provider=provider,
@@ -2552,53 +2920,58 @@ class Bridge(QObject):
             identifier=f"{entryId}@{revisionId}",
             title=title,
             version=revisionId,
-            slice_size=segmentSize,
-            start_slice=segmentIndex,
+            slice_size=slice_size,
+            start_slice=index,
             source_key="ott",
         )
-        if built is None:
+        if not isinstance(built, (tuple, list)) or len(built) != 2 or built[0] is None:
             self.textLoadFailed.emit("无法加载联邦文本分段")
             return
         usecase, result = built
-        self._text_adapter.attachTextSession(usecase, int(segmentSize))
+        parts = _segment_result_parts(result)
+        if parts is None:
+            self.textLoadFailed.emit("无法加载联邦文本分段")
+            return
+        content, result_index, result_total = parts
+        self._text_adapter.attachTextSession(usecase, slice_size)
 
         # —— 会话状态（原 _on_ott_segment_session_started 主体，同步执行）——
         title_label = (
-            f"{title} {result.index}/{result.total}"
-            if title and result.total > 1
-            else f"{result.index}/{result.total}"
-            if result.total > 1
+            f"{title} {result_index}/{result_total}"
+            if title and result_total > 1
+            else f"{result_index}/{result_total}"
+            if result_total > 1
             else title
         )
-        p = self._coordinator.pending_slice_params
+        criteria = clean_pending_slice_params(self._coordinator.pending_slice_params)
         self._typing_adapter.setTextTitle(title_label)
         self.windowTitleChanged.emit()
-        self._coordinator._cache_current_content(result.content)
+        self._coordinator._cache_current_content(content)
         self._coordinator.source_slice_backend = "ott"
-        self._coordinator.source_slice_segment_size = int(segmentSize)
-        self._coordinator._source_slice_title = title
+        self._coordinator.source_slice_segment_size = slice_size
+        self._coordinator.source_slice_title = title
         self._coordinator._visited_slices.clear()
         progress_id = f"{authority}:{entryId}@{revisionId}"
         self._progress_key_override = _compute_progress_key("ott", progress_id)
         self._typing_adapter.setup_sourced_slice_mode(
-            result.index,
-            result.total,
-            slice_size=int(segmentSize),
-            on_fail_action=p["on_fail_action"],
-            key_stroke_min=p["key_stroke_min"],
-            speed_min=p["speed_min"],
-            accuracy_min=p["accuracy_min"],
-            pass_count_min=p["pass_count_min"],
+            result_index,
+            result_total,
+            slice_size=slice_size,
+            on_fail_action=criteria["on_fail_action"],
+            key_stroke_min=criteria["key_stroke_min"],
+            speed_min=criteria["speed_min"],
+            accuracy_min=criteria["accuracy_min"],
+            pass_count_min=criteria["pass_count_min"],
             reset_counts=True,
-            auto_decrease_enabled=p.get("auto_decrease_enabled", False),
-            key_stroke_decrease=p.get("key_stroke_decrease", 0.0),
-            speed_decrease=p.get("speed_decrease", 0),
-            accuracy_decrease=p.get("accuracy_decrease", 0),
+            auto_decrease_enabled=criteria["auto_decrease_enabled"],
+            key_stroke_decrease=criteria["key_stroke_decrease"],
+            speed_decrease=criteria["speed_decrease"],
+            accuracy_decrease=criteria["accuracy_decrease"],
         )
         self._restore_pending_progress()
         self._update_progress_current_slice()
         self.sliceModeChanged.emit()
-        self.textLoaded.emit(prepare_typing_text(result.content), -1, title_label)
+        self.textLoaded.emit(prepare_typing_text(content), -1, title_label)
 
     @Slot(str, str, str, str, "QVariantMap")
     def loadFederatedInlineEntry(
@@ -2619,6 +2992,32 @@ class Bridge(QObject):
         （镜像 custom 的 setupSliceMode），进度键固定
         ``ott:{authority}:{entry_id}@{revision_id}``；空/缺省为全文载入。
         """
+        # ADR-722：身份/选项先校验再派发——sliceOptions 非 dict、
+        # 段大小/起始片毒化、restored_progress 非 str 整动作拒绝，
+        # 不 prepare、不写状态，失败走既有 textLoadFailed。
+        if sliceOptions is None:
+            opts: dict = {}
+        elif isinstance(sliceOptions, dict):
+            opts = sliceOptions
+        else:
+            self.textLoadFailed.emit("联邦条目参数无效")
+            return
+        slice_size = _nonnegative_int(opts.get("slice_size", 0))
+        start_slice = _integral_value(opts.get("start_slice", 1))
+        restored_progress = opts.get("restored_progress", "")
+        if (
+            not is_valid_identity_text(authority, _MAX_IDENTITY_CHARS)
+            or not is_valid_identity_text(entryId, _MAX_IDENTITY_CHARS)
+            or not is_valid_identity_text(revisionId, 128)
+            or slice_size is None
+            or start_slice is None
+            or not isinstance(restored_progress, str)
+        ):
+            self.textLoadFailed.emit("联邦条目参数无效")
+            return
+        start_slice = clamp_integral(start_slice, 1, MAX_QT_INT, 1)
+        title = clean_bounded_text(title, _MAX_TITLE_CHARS)
+
         if not self._registry_adapter:
             # ADR-636：无适配器回失败信号，清载文 busy（同上）。
             self.textLoadFailed.emit("联邦文本源不可用")
@@ -2638,21 +3037,27 @@ class Bridge(QObject):
                 f"加载联邦条目失败: {GlobalExceptionHandler.handle(e)}"
             )
             return
-        if detail is None:
+        # ADR-722：detail 非 dict / content 非 str 不裸崩、不
+        # prepare，先发失败信号（正文只认 str 不设上限）。
+        if not isinstance(detail, dict):
             self.textLoadFailed.emit("无法加载条目")
             return
         content = detail.get("content", "")
-        if not content:
+        if not isinstance(content, str) or not content:
             self.textLoadFailed.emit("条目无内容")
             return
 
-        display_title = title or detail.get("title", "") or "联邦文本"
-        opts = dict(sliceOptions) if sliceOptions else {}
-        slice_size = finite_int(opts.get("slice_size", 0) or 0, 0)
+        display_title = (
+            title
+            or clean_bounded_text(detail.get("title", ""), _MAX_TITLE_CHARS)
+            or "联邦文本"
+        )
 
         if slice_size > 0:
             # 分片路径：inline 内容本地切分。criteria 由 QML 经 setSliceCriteria
-            # 写入 pending_slice_params（与 segmented 路径同一通道）。
+            # 写入 pending_slice_params（与 segmented 路径同一通道）；
+            # 原值透传 setupSliceMode，由其经 clean_pending_slice_params
+            # 清洗后驻留/派发。
             if self._typing_adapter.is_slice_mode():
                 self.exitSliceMode()
             self._clear_wenlai_active()
@@ -2662,21 +3067,22 @@ class Bridge(QObject):
             self._clear_text_id()
             progress_id = f"{authority}:{entryId}@{revisionId}"
             self._progress_key_override = _compute_progress_key("ott", progress_id)
-            p = self._coordinator.pending_slice_params
+            pending = self._coordinator.pending_slice_params
+            p = pending if isinstance(pending, dict) else {}
             self.setupSliceMode(
                 content,
                 slice_size,
-                max(finite_int(opts.get("start_slice", 1) or 1, 1), 1),
-                finite_float(p.get("key_stroke_min", 0.0) or 0.0, 0.0),
-                finite_int(p.get("speed_min", 0) or 0, 0),
-                finite_int(p.get("accuracy_min", 0) or 0, 0),
-                finite_int(p.get("pass_count_min", 1) or 1, 1),
-                str(p.get("on_fail_action", "none") or "none"),
-                bool(p.get("auto_decrease_enabled", False)),
-                finite_float(p.get("key_stroke_decrease", 0.0) or 0.0, 0.0),
-                finite_int(p.get("speed_decrease", 0) or 0, 0),
-                finite_int(p.get("accuracy_decrease", 0) or 0, 0),
-                str(opts.get("restored_progress", "") or ""),
+                start_slice,
+                p.get("key_stroke_min", 0.0),
+                p.get("speed_min", 0),
+                p.get("accuracy_min", 0),
+                p.get("pass_count_min", 1),
+                p.get("on_fail_action", "none"),
+                p.get("auto_decrease_enabled", False),
+                p.get("key_stroke_decrease", 0.0),
+                p.get("speed_decrease", 0),
+                p.get("accuracy_decrease", 0),
+                restored_progress,
                 display_title,
             )
             return
@@ -2734,33 +3140,41 @@ class Bridge(QObject):
 
     def loadOttCurrentSessionSegment(self, index: int) -> None:
         """异步加载当前 OTT session 的指定 segment。"""
+        # ADR-722：片号先校验再派发 worker，毒化走既有失败信号。
+        cleaned = _positive_int(index)
+        if cleaned is None:
+            self.textLoadFailed.emit("OTT 文本分段参数无效")
+            return
         self._submit_to_thread_pool(
-            fn=lambda: self._text_adapter.get_text_session_segment(index),
+            fn=lambda: self._text_adapter.get_text_session_segment(cleaned),
             on_result=self._on_ott_current_session_segment_loaded,
-            on_error=lambda msg: self.textLoadFailed.emit(msg),
+            on_error=lambda msg: self.textLoadFailed.emit(
+                clean_bounded_text(msg, _MAX_TITLE_CHARS) or "无法加载 OTT 文本分段"
+            ),
         )
 
     def _on_ott_current_session_segment_loaded(self, result) -> None:
-        if result is None:
+        parts = _segment_result_parts(result)
+        if parts is None:
             self.textLoadFailed.emit("无法加载 OTT 文本分段")
             return
-        title = self._coordinator._source_slice_title or "OTT"
-        title_label = (
-            f"{title} {result.index}/{result.total}"
-            if title
-            else f"{result.index}/{result.total}"
+        content, index, total = parts
+        title = (
+            clean_bounded_text(self._coordinator.source_slice_title, _MAX_TITLE_CHARS)
+            or "OTT"
         )
+        title_label = f"{title} {index}/{total}"
         self._typing_adapter.setTextTitle(title_label)
         self.windowTitleChanged.emit()
-        self._coordinator._cache_current_content(result.content)
-        self._typing_adapter.reset_slice_pass_count(result.index)
-        self._typing_adapter.set_slice_index(result.index)
-        self._typing_adapter.restore_slice_metrics(result.index)
+        self._coordinator._cache_current_content(content)
+        self._typing_adapter.reset_slice_pass_count(index)
+        self._typing_adapter.set_slice_index(index)
+        self._typing_adapter.restore_slice_metrics(index)
         self._typing_adapter.set_session_slice_size(
-            self._coordinator.source_slice_segment_size
+            _clean_int(self._coordinator.source_slice_segment_size)
         )
         self.sliceModeChanged.emit()
-        self.textLoaded.emit(prepare_typing_text(result.content), -1, title_label)
+        self.textLoaded.emit(prepare_typing_text(content), -1, title_label)
         self._update_progress_current_slice()
 
     @Slot()
@@ -2811,14 +3225,20 @@ class Bridge(QObject):
             return
 
         # 入口页已通过 prepareSliceProgressRestore 设置了待恢复进度，使用保存的分片索引
-        if self._pending_restored_progress:
+        if isinstance(self._pending_restored_progress, dict):
             # ADR-699：进度数值不可信，字符串/NaN 直比会抛错
             # （同 _apply_slice_setup 的 ADR-698 口径）
-            saved_slice = finite_int(
-                self._pending_restored_progress.get("current_slice", 1), 1
+            saved_slice = clamp_integral(
+                self._pending_restored_progress.get("current_slice", 1),
+                0,
+                MAX_QT_INT,
+                0,
             )
-            saved_total = finite_int(
-                self._pending_restored_progress.get("total_slices", 0), 0
+            saved_total = clamp_integral(
+                self._pending_restored_progress.get("total_slices", 0),
+                0,
+                MAX_QT_INT,
+                0,
             )
             if 1 <= saved_slice <= saved_total:
                 segmentIndex = saved_slice
@@ -2829,8 +3249,17 @@ class Bridge(QObject):
         request = self._coordinator.active_request
         if request is None:
             return
-        full_shuffle = self._coordinator.pending_slice_params.pop("full_shuffle", False)
-        saved_progress = self._pending_restored_progress
+        # ADR-722：pending getter 回拷贝，pop 消费走赋值回写
+        # （setter 清洗），full_shuffle 只认真 bool。
+        pending = self._coordinator.pending_slice_params
+        pending = dict(pending) if isinstance(pending, dict) else {}
+        full_shuffle = pending.pop("full_shuffle", False) is True
+        self._coordinator.pending_slice_params = pending
+        saved_progress = (
+            self._pending_restored_progress
+            if isinstance(self._pending_restored_progress, dict)
+            else None
+        )
         shuffle_seed = None
         if full_shuffle:
             shuffle_seed = sanitize_shuffle_seed(
@@ -2850,7 +3279,10 @@ class Bridge(QObject):
                 from pathlib import Path
 
                 stat = Path(file_path).stat()
-                title = self._local_article_adapter.get_article_title(articleId)
+                title = clean_bounded_text(
+                    self._local_article_adapter.get_article_title(articleId),
+                    _MAX_TITLE_CHARS,
+                )
                 from src.backend.models.dto.text_session import TextKind
 
                 built = self._text_adapter.buildFileTextSession(
@@ -2890,7 +3322,13 @@ class Bridge(QObject):
         """仅将仍属于当前意图的后台文件会话挂接到打字状态。"""
         if not self._coordinator.is_active_request(request):
             return
+        if not isinstance(built, (tuple, list)) or len(built) != 5:
+            self._coordinator.fail_request()
+            self.textLoadFailed.emit("无法加载本地长文")
+            return
         mode, usecase, result, title, shuffle_seed = built
+        title = clean_bounded_text(title, _MAX_TITLE_CHARS)
+        shuffle_seed = sanitize_shuffle_seed(shuffle_seed)
         if mode == "legacy":
             self._typing_adapter.setup_local_article_session()
             self._coordinator.source_slice_backend = None
@@ -2908,7 +3346,11 @@ class Bridge(QObject):
             self.textLoadFailed.emit("无法加载本地长文")
             return
 
-        saved_progress = self._pending_restored_progress
+        saved_progress = (
+            self._pending_restored_progress
+            if isinstance(self._pending_restored_progress, dict)
+            else None
+        )
         if shuffle_seed is not None:
             self._current_shuffle_seed = shuffle_seed
             if saved_progress:
@@ -2917,42 +3359,48 @@ class Bridge(QObject):
                 "local_article", article_id
             )
 
+        parts = _segment_result_parts(result)
+        if parts is None:
+            self._coordinator.fail_request()
+            self.textLoadFailed.emit("无法加载本地长文")
+            return
+        content, result_index, result_total = parts
         self._text_adapter.attachTextSession(usecase, segment_size)
-        p = self._coordinator.pending_slice_params
+        criteria = clean_pending_slice_params(self._coordinator.pending_slice_params)
         title_label = title
-        if result.total > 1:
+        if result_total > 1:
             title_label = (
-                f"{title} {result.index}/{result.total}"
+                f"{title} {result_index}/{result_total}"
                 if title
-                else f"{result.index}/{result.total}"
+                else f"{result_index}/{result_total}"
             )
         self._typing_adapter.setTextTitle(title_label)
         self.windowTitleChanged.emit()
-        self._coordinator._cache_current_content(result.content)
+        self._coordinator._cache_current_content(content)
         self._coordinator.source_slice_backend = "local_article"
         self._coordinator.source_slice_article_id = article_id
         self._coordinator.source_slice_segment_size = segment_size
         self._coordinator._visited_slices.clear()
         self._typing_adapter.setup_sourced_slice_mode(
-            result.index,
-            result.total,
+            result_index,
+            result_total,
             slice_size=segment_size,
-            on_fail_action=p["on_fail_action"],
-            key_stroke_min=p["key_stroke_min"],
-            speed_min=p["speed_min"],
-            accuracy_min=p["accuracy_min"],
-            pass_count_min=p["pass_count_min"],
+            on_fail_action=criteria["on_fail_action"],
+            key_stroke_min=criteria["key_stroke_min"],
+            speed_min=criteria["speed_min"],
+            accuracy_min=criteria["accuracy_min"],
+            pass_count_min=criteria["pass_count_min"],
             reset_counts=True,
-            auto_decrease_enabled=p.get("auto_decrease_enabled", False),
-            key_stroke_decrease=p.get("key_stroke_decrease", 0.0),
-            speed_decrease=p.get("speed_decrease", 0),
-            accuracy_decrease=p.get("accuracy_decrease", 0),
+            auto_decrease_enabled=criteria["auto_decrease_enabled"],
+            key_stroke_decrease=criteria["key_stroke_decrease"],
+            speed_decrease=criteria["speed_decrease"],
+            accuracy_decrease=criteria["accuracy_decrease"],
         )
         self._pending_restored_progress = saved_progress
         self._restore_pending_progress()
         self._update_progress_current_slice()
         self.sliceModeChanged.emit()
-        self.textLoaded.emit(prepare_typing_text(result.content), -1, title_label)
+        self.textLoaded.emit(prepare_typing_text(content), -1, title_label)
         self._coordinator.complete_request()
 
     def _on_local_file_session_failed(
@@ -2962,7 +3410,9 @@ class Bridge(QObject):
             return
         self._coordinator.fail_request()
         self._pending_restored_progress = None
-        self.localArticleSegmentLoadFailed.emit(message)
+        self.localArticleSegmentLoadFailed.emit(
+            clean_bounded_text(message, _MAX_TITLE_CHARS) or "加载本地长文片段失败"
+        )
 
     @Slot()
     def loadTrainers(self) -> None:
@@ -2996,14 +3446,20 @@ class Bridge(QObject):
             return
 
         # 入口页已通过 prepareSliceProgressRestore 设置了待恢复进度，使用保存的分片索引
-        if self._pending_restored_progress:
+        if isinstance(self._pending_restored_progress, dict):
             # ADR-699：进度数值不可信，字符串/NaN 直比会抛错
             # （同 _apply_slice_setup 的 ADR-698 口径）
-            saved_slice = finite_int(
-                self._pending_restored_progress.get("current_slice", 1), 1
+            saved_slice = clamp_integral(
+                self._pending_restored_progress.get("current_slice", 1),
+                0,
+                MAX_QT_INT,
+                0,
             )
-            saved_total = finite_int(
-                self._pending_restored_progress.get("total_slices", 0), 0
+            saved_total = clamp_integral(
+                self._pending_restored_progress.get("total_slices", 0),
+                0,
+                MAX_QT_INT,
+                0,
             )
             if 1 <= saved_slice <= saved_total:
                 segmentIndex = saved_slice
@@ -3015,13 +3471,14 @@ class Bridge(QObject):
         self._coordinator._visited_slices.clear()
 
         # 全文乱序 seed 管理：恢复进度时用保存的 seed，否则生成新 seed
-        full_shuffle = self._coordinator.pending_slice_params.get("full_shuffle", False)
+        pending = self._coordinator.pending_slice_params
+        full_shuffle = isinstance(pending, dict) and pending.get("full_shuffle") is True
         seed = None
         if full_shuffle:
             import random
 
             saved_seed = None
-            if self._pending_restored_progress:
+            if isinstance(self._pending_restored_progress, dict):
                 saved_seed = sanitize_shuffle_seed(
                     self._pending_restored_progress.get("shuffle_seed")
                 )
@@ -3161,9 +3618,9 @@ class Bridge(QObject):
 
     @Slot(str, result=str)
     def getZitiHint(self, char: str) -> str:
-        if not self._ziti_adapter:
+        if not self._ziti_adapter or not isinstance(char, str):
             return ""
-        return self._ziti_adapter.get_hint(char)
+        return clean_bounded_text(self._ziti_adapter.get_hint(char), _MAX_TITLE_CHARS)
 
     @Slot()
     def requestShuffle(self) -> None:
@@ -3179,10 +3636,13 @@ class Bridge(QObject):
             return
 
         result = self._typing_adapter.shuffle_and_prepare()
-        if not result:
+        if not isinstance(result, (tuple, list)) or len(result) != 2:
             return
 
         shuffled, title = result
+        if not isinstance(shuffled, str) or not shuffled:
+            return
+        title = clean_bounded_text(title, _MAX_TITLE_CHARS)
         self._clear_wenlai_active()
         self._clear_local_article_active()
         self._clear_trainer_active()
@@ -3201,6 +3661,9 @@ class Bridge(QObject):
         星平面字的代理对都拆散（孤立代理无法输入）；JS 无
         字素簇口径，统一走后端单点。
         """
+        # ADR-722：非 str 不裸崩（正文只认 str 不设上限）。
+        if not isinstance(text, str):
+            return ""
         return shuffle_text_clusters(text)
 
     @Slot(str, result=bool)
@@ -3216,7 +3679,8 @@ class Bridge(QObject):
         复制成功。自动回写（载文发文格式）失败只记日志，不打扰载文；
         显式复制动作由调用方据返回值报成功/失败。
         """
-        if not text:
+        # ADR-722：非 str 不派发（成绩/正文类 str 不设上限）。
+        if not isinstance(text, str) or not text:
             return False
         from PySide6.QtGui import QGuiApplication
 
@@ -3239,19 +3703,19 @@ class Bridge(QObject):
 
     @Property(bool, notify=sliceModeChanged)
     def sliceMode(self) -> bool:
-        return self._typing_adapter.is_slice_mode()
+        return _clean_bool(self._typing_adapter.is_slice_mode())
 
     @Property(int, notify=sliceModeChanged)
     def totalSliceCount(self) -> int:
-        return self._typing_adapter.slice_total
+        return _clean_int(self._typing_adapter.slice_total)
 
     @Property(int, notify=sliceModeChanged)
     def sliceIndex(self) -> int:
-        return self._typing_adapter.slice_index
+        return _clean_int(self._typing_adapter.slice_index)
 
     @Property(int, notify=sliceModeChanged)
     def slicePassCount(self) -> int:
-        return self._typing_adapter.get_slice_pass_count()
+        return _clean_int(self._typing_adapter.get_slice_pass_count())
 
     @Slot(str, str, str, str, str, int, int)
     def startFileTextSession(
@@ -3269,20 +3733,23 @@ class Bridge(QObject):
 
         # ADR-717：slice_size/kind 毒化不再裸崩（Adapter 同口径
         # 校验其余身份字段），非法不先清会话状态。
+        # ADR-722：身份字段在本层整串拒绝（路径 ≤4096、标识
+        # ≤4096、版本 ≤128），段大小/起始片正 int 钳 Qt 界，
+        # 标题展示截断——校验全在 prepare/派发之前。
+        cleaned_size = _positive_int(slice_size)
+        cleaned_start = _positive_int(start_slice)
         if (
-            not isinstance(file_path, str)
-            or not file_path
-            or not isinstance(slice_size, int)
-            or isinstance(slice_size, bool)
-            or slice_size <= 0
-            or not isinstance(start_slice, int)
-            or isinstance(start_slice, bool)
-            or start_slice <= 0
+            not is_valid_identity_text(file_path, _MAX_URL_CHARS)
+            or not is_valid_identity_text(identifier, _MAX_URL_CHARS)
+            or not is_valid_identity_text(version, 128)
+            or cleaned_size is None
+            or cleaned_start is None
         ):
             return
+        title = clean_bounded_text(title, _MAX_TITLE_CHARS)
         try:
             text_kind = TextKind(kind)
-        except ValueError:
+        except (ValueError, TypeError):
             return
 
         self._typing_adapter.prepare_for_text_load()
@@ -3293,18 +3760,16 @@ class Bridge(QObject):
             identifier=identifier,
             title=title,
             version=version,
-            slice_size=slice_size,
-            start_slice=start_slice,
+            slice_size=cleaned_size,
+            start_slice=cleaned_start,
         )
-        if result is not None:
+        parts = _segment_result_parts(result)
+        if parts is not None:
+            content, index, total = parts
             label = title
-            if result.total > 1:
-                label = (
-                    f"{title} {result.index}/{result.total}"
-                    if title
-                    else f"{result.index}/{result.total}"
-                )
-            self.textLoaded.emit(prepare_typing_text(result.content), -1, label)
+            if total > 1:
+                label = f"{title} {index}/{total}" if title else f"{index}/{total}"
+            self.textLoaded.emit(prepare_typing_text(content), -1, label)
 
     @Slot(str, int, int, float, int, int, int, str, bool, float, int, int, str)
     @Slot(str, int, int, float, int, int, int, str, bool, float, int, int, str, str)
@@ -3327,17 +3792,34 @@ class Bridge(QObject):
     ) -> None:
         """初始化载文模式：分片文本并加载第 start_slice 片。"""
         # ADR-717：slice_size/start_slice 毒化不再在 <= 比较裸崩。
+        # ADR-722：正文只认 str 不设上限，段大小/起始片正 int
+        # 钳 Qt 界，restored_progress 只认 str（JSON 正文不截断），
+        # criteria 经 clean_pending_slice_params 清洗后才派发
+        # typing，标题展示截断——全在写状态之前。
+        cleaned_size = _positive_int(slice_size)
+        cleaned_start = _positive_int(start_slice)
         if (
             not isinstance(text, str)
             or not text
-            or not isinstance(slice_size, int)
-            or isinstance(slice_size, bool)
-            or slice_size <= 0
-            or not isinstance(start_slice, int)
-            or isinstance(start_slice, bool)
-            or start_slice <= 0
+            or cleaned_size is None
+            or cleaned_start is None
+            or not isinstance(restored_progress, str)
         ):
             return
+        criteria = clean_pending_slice_params(
+            {
+                "key_stroke_min": key_stroke_min,
+                "speed_min": speed_min,
+                "accuracy_min": accuracy_min,
+                "pass_count_min": pass_count_min,
+                "on_fail_action": on_fail_action,
+                "auto_decrease_enabled": auto_decrease_enabled,
+                "key_stroke_decrease": key_stroke_decrease,
+                "speed_decrease": speed_decrease,
+                "accuracy_decrease": accuracy_decrease,
+            }
+        )
+        title = clean_bounded_text(title, _MAX_TITLE_CHARS)
 
         # 仅使用入口页显式传入的已恢复进度（不自动从存储恢复）
         progress_dict = None
@@ -3348,14 +3830,15 @@ class Bridge(QObject):
                 progress_dict = sanitize_progress_entry(
                     bounded_json_loads(restored_progress)
                 )
-            except (json.JSONDecodeError, TypeError):
+            except (json.JSONDecodeError, TypeError, ValueError):
                 progress_dict = None
 
         # 保存乱序前的原文用于进度存储 key（全文乱序后 _slice_text 是乱序文本）
         self._progress_key_text = text
 
         # 全文乱序：恢复进度时用保存的 seed 复现同一排列，否则生成新 seed
-        if self._coordinator.pending_slice_params.get("full_shuffle"):
+        pending = self._coordinator.pending_slice_params
+        if isinstance(pending, dict) and pending.get("full_shuffle") is True:
             import random
 
             seed = sanitize_shuffle_seed((progress_dict or {}).get("shuffle_seed"))
@@ -3372,17 +3855,17 @@ class Bridge(QObject):
 
         self._apply_slice_setup(
             text,
-            slice_size,
-            start_slice,
-            key_stroke_min,
-            speed_min,
-            accuracy_min,
-            pass_count_min,
-            on_fail_action,
-            auto_decrease_enabled,
-            key_stroke_decrease,
-            speed_decrease,
-            accuracy_decrease,
+            cleaned_size,
+            cleaned_start,
+            criteria["key_stroke_min"],
+            criteria["speed_min"],
+            criteria["accuracy_min"],
+            criteria["pass_count_min"],
+            criteria["on_fail_action"],
+            criteria["auto_decrease_enabled"],
+            criteria["key_stroke_decrease"],
+            criteria["speed_decrease"],
+            criteria["accuracy_decrease"],
             progress_dict,
             title,
         )
@@ -3405,30 +3888,67 @@ class Bridge(QObject):
         title: str = "",
     ) -> None:
         """实际执行分片设置（被 setupSliceMode 调用）。"""
+        # ADR-722：直达调用同口径——先校验/清洗再派发 typing，
+        # criteria 清洗后驻留 pending（update_pending_slice_params），
+        # 标题经 coordinator property 展示截断。
+        cleaned_size = _positive_int(slice_size)
+        cleaned_start = _positive_int(start_slice)
+        if (
+            not isinstance(text, str)
+            or not text
+            or cleaned_size is None
+            or cleaned_start is None
+            or not (restored_progress is None or isinstance(restored_progress, dict))
+        ):
+            return
+        criteria = clean_pending_slice_params(
+            {
+                "key_stroke_min": key_stroke_min,
+                "speed_min": speed_min,
+                "accuracy_min": accuracy_min,
+                "pass_count_min": pass_count_min,
+                "on_fail_action": on_fail_action,
+                "auto_decrease_enabled": auto_decrease_enabled,
+                "key_stroke_decrease": key_stroke_decrease,
+                "speed_decrease": speed_decrease,
+                "accuracy_decrease": accuracy_decrease,
+            }
+        )
+        title = clean_bounded_text(title, _MAX_TITLE_CHARS)
+
         # 保存进度时的指标（可能含降击值）由 restore_slice_progress 统一处理，
         # 这里仅推进起始片
-        effective_start_slice = start_slice
+        effective_start_slice = cleaned_start
         if restored_progress:
             # ADR-698：进度文件数值不可信，字符串/NaN 直比会抛错
-            saved_slice = finite_int(restored_progress.get("current_slice", 1), 1)
-            saved_total = finite_int(restored_progress.get("total_slices", 0), 0)
+            saved_slice = clamp_integral(
+                restored_progress.get("current_slice", 1), 1, MAX_QT_INT, 1
+            )
+            saved_total = clamp_integral(
+                restored_progress.get("total_slices", 0), 0, MAX_QT_INT, 0
+            )
             if 1 < saved_slice <= saved_total:
                 effective_start_slice = saved_slice
 
         # 用原始用户指标初始化 per-slice 列表（确保未访问片段保持原始值）
-        total = self._typing_adapter.setup_slice_mode(
-            text=text,
-            slice_size=slice_size,
-            start_slice=effective_start_slice,
-            key_stroke_min=key_stroke_min,
-            speed_min=speed_min,
-            accuracy_min=accuracy_min,
-            pass_count_min=pass_count_min,
-            on_fail_action=on_fail_action,
-            auto_decrease_enabled=auto_decrease_enabled,
-            key_stroke_decrease=key_stroke_decrease,
-            speed_decrease=speed_decrease,
-            accuracy_decrease=accuracy_decrease,
+        total = clamp_integral(
+            self._typing_adapter.setup_slice_mode(
+                text=text,
+                slice_size=cleaned_size,
+                start_slice=effective_start_slice,
+                key_stroke_min=criteria["key_stroke_min"],
+                speed_min=criteria["speed_min"],
+                accuracy_min=criteria["accuracy_min"],
+                pass_count_min=criteria["pass_count_min"],
+                on_fail_action=criteria["on_fail_action"],
+                auto_decrease_enabled=criteria["auto_decrease_enabled"],
+                key_stroke_decrease=criteria["key_stroke_decrease"],
+                speed_decrease=criteria["speed_decrease"],
+                accuracy_decrease=criteria["accuracy_decrease"],
+            ),
+            0,
+            MAX_QT_INT,
+            0,
         )
 
         # 文本型分片模式必须优先清空数据源型后端标记
@@ -3437,7 +3957,7 @@ class Bridge(QObject):
         self._coordinator.source_slice_segment_size = 0
         self._coordinator.source_slice_trainer_id = ""
         self._coordinator.source_slice_group_size = 0
-        self._coordinator._source_slice_title = title
+        self._coordinator.source_slice_title = title
         if title:
             self._typing_adapter.setTextTitle(title)
             self.windowTitleChanged.emit()
@@ -3451,17 +3971,17 @@ class Bridge(QObject):
             self._typing_adapter.restore_slice_progress(restored_progress)
 
         # 同步参数到 pending_slice_params，使 loadNextSlice 使用相同的自动推进逻辑
-        self._coordinator.pending_slice_params.update(
+        self._coordinator.update_pending_slice_params(
             {
-                "key_stroke_min": key_stroke_min,
-                "speed_min": speed_min,
-                "accuracy_min": accuracy_min,
-                "pass_count_min": pass_count_min,
-                "on_fail_action": on_fail_action,
-                "auto_decrease_enabled": auto_decrease_enabled,
-                "key_stroke_decrease": key_stroke_decrease,
-                "speed_decrease": speed_decrease,
-                "accuracy_decrease": accuracy_decrease,
+                "key_stroke_min": criteria["key_stroke_min"],
+                "speed_min": criteria["speed_min"],
+                "accuracy_min": criteria["accuracy_min"],
+                "pass_count_min": criteria["pass_count_min"],
+                "on_fail_action": criteria["on_fail_action"],
+                "auto_decrease_enabled": criteria["auto_decrease_enabled"],
+                "key_stroke_decrease": criteria["key_stroke_decrease"],
+                "speed_decrease": criteria["speed_decrease"],
+                "accuracy_decrease": criteria["accuracy_decrease"],
             }
         )
         self._clear_wenlai_active()
@@ -3484,36 +4004,46 @@ class Bridge(QObject):
             f"slice_mode={self._typing_adapter.is_slice_mode()} "
             f"backend={self._coordinator.source_slice_backend}"
         )
-        if not stats:
+        if not isinstance(stats, dict) or not stats:
             return
         self._typing_adapter.collect_slice_result(stats)
-        self.sliceStatusChanged.emit(self._typing_adapter.get_slice_status())
+        self.sliceStatusChanged.emit(
+            clean_bounded_text(
+                self._typing_adapter.get_slice_status(), _MAX_TITLE_CHARS
+            )
+        )
         self.sliceModeChanged.emit()
 
         if self._slice_progress_usecase and self._typing_adapter.is_slice_mode():
             snapshot = self._typing_adapter.get_slice_progress_snapshot()
-            if snapshot:
+            if isinstance(snapshot, dict) and snapshot:
                 # source-based 路径（本地文库、练单器）始终使用后端标识作为进度 key，
                 # 不受全文乱序影响。_progress_key_override 用于全文乱序本地文库路径
                 # （source_slice_backend 为 None 但需要使用 local_article 前缀 key）。
                 # text-based 路径：使用乱序前原文（如有）生成稳定的 key。
+                slice_text = snapshot.get("slice_text")
                 key = self._slice_progress_usecase.resolve_key(
                     backend=self._coordinator.source_slice_backend,
                     article_id=self._coordinator.source_slice_article_id,
                     trainer_id=self._coordinator.source_slice_trainer_id,
                     key_override=self._progress_key_override,
-                    raw_text=self._progress_key_text or snapshot["slice_text"],
+                    raw_text=self._progress_key_text
+                    or (slice_text if isinstance(slice_text, str) else ""),
                 )
-                if not key:
+                if not is_valid_identity_text(key, _MAX_URL_CHARS):
                     return
+                pending = self._coordinator.pending_slice_params
+                advance_mode = sanitize_advance_mode(
+                    pending.get("advance_mode") if isinstance(pending, dict) else None
+                )
                 self._slice_progress_usecase.collect(
                     snapshot,
                     key=key,
-                    title=self._typing_adapter.text_title,
-                    advance_mode=self._coordinator.pending_slice_params.get(
-                        "advance_mode", "sequential"
+                    title=clean_bounded_text(
+                        self._typing_adapter.text_title, _MAX_TITLE_CHARS
                     ),
-                    shuffle_seed=self._current_shuffle_seed,
+                    advance_mode=advance_mode or "sequential",
+                    shuffle_seed=sanitize_shuffle_seed(self._current_shuffle_seed),
                 )
 
     def _save_current_slice_if_needed(self) -> None:
@@ -3525,15 +4055,19 @@ class Bridge(QObject):
         """片切换后，更新已保存进度的 current_slice 为当前正在打的片。"""
         if not self._slice_progress_usecase or not self._typing_adapter.is_slice_mode():
             return
+        slice_text = self._typing_adapter.slice_text
         key = self._slice_progress_usecase.resolve_key(
             backend=self._coordinator.source_slice_backend,
             article_id=self._coordinator.source_slice_article_id,
             trainer_id=self._coordinator.source_slice_trainer_id,
             key_override=self._progress_key_override,
-            raw_text=self._progress_key_text or self._typing_adapter.slice_text,
+            raw_text=self._progress_key_text
+            or (slice_text if isinstance(slice_text, str) else ""),
         )
+        if not is_valid_identity_text(key, _MAX_URL_CHARS):
+            return
         self._slice_progress_usecase.update_current_slice(
-            key, self._typing_adapter.slice_index
+            key, _clean_int(self._typing_adapter.slice_index, 1, MAX_QT_INT, 1)
         )
 
     @Slot()
@@ -3574,21 +4108,34 @@ class Bridge(QObject):
     @Slot(result=str)
     def checkSliceResult(self) -> str:
         """检查当前片结果：'fail'（未达标）/ 'pass'（达标但连达标未满）/ 'advance'（可推进）。"""
-        return self._typing_adapter.check_slice_result()
+        result = self._typing_adapter.check_slice_result()
+        return result if result in ("fail", "pass", "advance") else "fail"
 
     @Slot(result=str)
     def getOnFailAction(self) -> str:
         """返回当前未达标处理动作（供 QML 查询）。"""
-        return self._typing_adapter.on_fail_action
+        action = self._typing_adapter.on_fail_action
+        return action if action in _ON_FAIL_ACTIONS else "none"
 
     def _find_progress(
         self, progressKey: str, title: str = ""
     ) -> tuple[dict | None, str]:
         """查找进度条目，返回 (entry, hash_key)。查找语义见
         SliceProgressUseCase.find（hash 直查 + 标题回退扫描）。"""
+        # ADR-722：progressKey 身份整串拒绝、title 展示有界，
+        # 毒化不派发 usecase（日志切片不再裸崩）。
         if not self._slice_progress_usecase:
             return None, ""
-        return self._slice_progress_usecase.find(progressKey, title)
+        if not is_valid_identity_text(progressKey, _MAX_URL_CHARS):
+            return None, ""
+        if not isinstance(title, str) or len(title) > _MAX_URL_CHARS:
+            title = ""
+        entry, hash_key = self._slice_progress_usecase.find(progressKey, title)
+        if not isinstance(entry, dict):
+            entry = None
+        if not is_valid_identity_text(hash_key, _MAX_URL_CHARS):
+            hash_key = ""
+        return entry, hash_key
 
     @Slot(str, str, result=bool)
     def hasSliceProgress(self, progressKey: str, title: str = "") -> bool:
@@ -3608,17 +4155,18 @@ class Bridge(QObject):
         metrics = progress["metrics"]
         saved_slice_idx = progress.get("current_slice", 1) - 1
         pass_counts = progress.get("slice_pass_counts", [])
+        pending = self._coordinator.pending_slice_params
+        advance_mode = sanitize_advance_mode(
+            pending.get("advance_mode") if isinstance(pending, dict) else None
+        )
         info = {
             "saved_slice": progress.get("current_slice", 1),
             "saved_total": progress.get("total_slices", 0),
             "saved_title": progress.get("text_title", ""),
             "slice_size": progress.get("slice_size", 0),
-            "advance_mode": progress.get(
-                "advance_mode",
-                self._coordinator.pending_slice_params.get(
-                    "advance_mode", "sequential"
-                ),
-            ),
+            "advance_mode": progress.get("advance_mode")
+            or advance_mode
+            or "sequential",
             "last_accessed": progress.get("last_accessed", ""),
             "current_pass_count": pass_counts[saved_slice_idx]
             if 0 <= saved_slice_idx < len(pass_counts)
@@ -3634,6 +4182,15 @@ class Bridge(QObject):
     @Slot(str, str, result=str)
     def getProgressKey(self, keyType: str, identifier: str) -> str:
         """统一的进度 key 生成入口（供 QML 调用）。"""
+        # ADR-722：keyType 只认枚举；标识型 identifier 身份整串
+        # 拒绝，custom_text 的 identifier 是正文（哈希入键，不截断）。
+        if keyType not in ("local_article", "trainer", "ott", "custom_text"):
+            return ""
+        if keyType == "custom_text":
+            if not isinstance(identifier, str):
+                return ""
+        elif not is_valid_identity_text(identifier, _MAX_IDENTITY_CHARS):
+            return ""
         return _compute_progress_key(keyType, identifier)
 
     @Slot(result=str)
@@ -3643,6 +4200,8 @@ class Bridge(QObject):
         包含 slice_size, advance_mode, full_shuffle, 以及各项达标指标。
         无待恢复进度时返回空 JSON 对象 "{}"。
         """
+        if not isinstance(self._pending_restored_progress, dict):
+            return "{}"
         if not self._pending_restored_progress:
             return "{}"
         p = sanitize_progress_entry(self._pending_restored_progress) or {}
@@ -3681,16 +4240,20 @@ class Bridge(QObject):
         不删除进度——由 collectSliceResult 在用户完成一段后自然覆盖。
         restore=False 时删除进度并返回空字符串（用户主动放弃进度）。
         """
+        # ADR-722：restore 只认真 bool——"false" 不再误触发删除；
+        # progressKey 经 _find_progress 身份校验，日志只记有界片段。
+        if not isinstance(restore, bool):
+            return ""
         progress, actual_key = self._find_progress(progressKey, title)
         log_info(
-            f"[applySliceProgressRestore] key={progressKey[:40]} restore={restore} "
+            f"[applySliceProgressRestore] key={progressKey[:40] if isinstance(progressKey, str) else ''} restore={restore} "
             f"found={progress is not None} "
-            f"title={progress.get('text_title') if progress else None} "
-            f"seed={progress.get('shuffle_seed') if progress else None}"
+            f"title={clean_bounded_text(progress.get('text_title'), 64) if progress else None} "
+            f"seed={sanitize_shuffle_seed(progress.get('shuffle_seed')) if progress else None}"
         )
         if restore:
             if progress:
-                return json.dumps(progress, ensure_ascii=False)
+                return json.dumps(_clean_json_value(progress), ensure_ascii=False)
             return ""
         else:
             if actual_key and self._slice_progress_usecase:
@@ -3700,55 +4263,55 @@ class Bridge(QObject):
     @Slot(str, str)
     def prepareSliceProgressRestore(self, progressKey: str, title: str = "") -> None:
         """从存储读取进度并设置 _pending_restored_progress，供 loader 恢复。"""
-        progress, actual_key = self._find_progress(progressKey, title)
+        progress, _actual_key = self._find_progress(progressKey, title)
         log_info(
-            f"[prepareSliceProgressRestore] key={progressKey[:40]} "
+            f"[prepareSliceProgressRestore] key={progressKey[:40] if isinstance(progressKey, str) else ''} "
             f"found={progress is not None} "
-            f"title={progress.get('text_title') if progress else None} "
-            f"seed={progress.get('shuffle_seed') if progress else None} "
-            f"slice={progress.get('current_slice') if progress else None}/{progress.get('total_slices') if progress else None}"
+            f"title={clean_bounded_text(progress.get('text_title'), 64) if progress else None} "
+            f"seed={sanitize_shuffle_seed(progress.get('shuffle_seed')) if progress else None} "
+            f"slice={clamp_integral(progress.get('current_slice'), 0, MAX_QT_INT, 0) if progress else None}/{clamp_integral(progress.get('total_slices'), 0, MAX_QT_INT, 0) if progress else None}"
         )
-        if progress:
-            # ADR-699：待恢复进度只存清洗后条目，下游 loader
-            # 的片号比较/seed 复现面对的恒为合法值域
-            progress = sanitize_progress_entry(progress) or progress
-            self._pending_restored_progress = progress
-            # 同时覆盖 pending_slice_params 中的指标为保存的值
-            p = self._coordinator.pending_slice_params
-            saved_metrics = progress.get("metrics", {})
-            if saved_metrics:
-                p["key_stroke_min"] = saved_metrics.get(
-                    "key_stroke_min", p["key_stroke_min"]
-                )
-                p["speed_min"] = saved_metrics.get("speed_min", p["speed_min"])
-                p["accuracy_min"] = saved_metrics.get("accuracy_min", p["accuracy_min"])
-                p["pass_count_min"] = saved_metrics.get(
-                    "pass_count_min", p["pass_count_min"]
-                )
-                p["on_fail_action"] = saved_metrics.get(
-                    "on_fail_action", p["on_fail_action"]
-                )
-                p["auto_decrease_enabled"] = saved_metrics.get(
-                    "auto_decrease_enabled", p.get("auto_decrease_enabled", False)
-                )
-                p["key_stroke_decrease"] = saved_metrics.get(
-                    "key_stroke_decrease", p.get("key_stroke_decrease", 0.0)
-                )
-                p["speed_decrease"] = saved_metrics.get(
-                    "speed_decrease", p.get("speed_decrease", 0)
-                )
-                p["accuracy_decrease"] = saved_metrics.get(
-                    "accuracy_decrease", p.get("accuracy_decrease", 0)
-                )
-            # 恢复 advance_mode 和 full_shuffle
-            saved_advance = sanitize_advance_mode(progress.get("advance_mode"))
-            if saved_advance:
-                p["advance_mode"] = saved_advance
-            if sanitize_shuffle_seed(progress.get("shuffle_seed")) is not None:
-                p["full_shuffle"] = True
+        if not progress:
+            return
+        # ADR-699：待恢复进度只存清洗后条目，下游 loader
+        # 的片号比较/seed 复现面对的恒为合法值域；清洗失败
+        # 不驻留毒化原条目。
+        cleaned = sanitize_progress_entry(progress)
+        if cleaned is None:
+            return
+        progress = cleaned
+        self._pending_restored_progress = progress
+        # 同时覆盖 pending_slice_params 中的指标为保存的值
+        # （ADR-722：partial 经 update_pending_slice_params，
+        # 不再别名 mutate getter 拷贝）。
+        saved_metrics = progress.get("metrics", {})
+        partial: dict = {}
+        if isinstance(saved_metrics, dict):
+            for key in (
+                "key_stroke_min",
+                "speed_min",
+                "accuracy_min",
+                "pass_count_min",
+                "on_fail_action",
+                "auto_decrease_enabled",
+                "key_stroke_decrease",
+                "speed_decrease",
+                "accuracy_decrease",
+            ):
+                if key in saved_metrics:
+                    partial[key] = saved_metrics[key]
+        # 恢复 advance_mode 和 full_shuffle
+        saved_advance = sanitize_advance_mode(progress.get("advance_mode"))
+        if saved_advance:
+            partial["advance_mode"] = saved_advance
+        if sanitize_shuffle_seed(progress.get("shuffle_seed")) is not None:
+            partial["full_shuffle"] = True
+        if partial:
+            self._coordinator.update_pending_slice_params(partial)
 
     def _cache_current_content(self, content: str) -> None:
-        self._typing_adapter.set_current_slice_content(content)
+        if isinstance(content, str):
+            self._typing_adapter.set_current_slice_content(content)
 
     @Slot()
     def shuffleCurrentSlice(self) -> None:
@@ -3779,24 +4342,29 @@ class Bridge(QObject):
         accuracyDecrease: int = 0,
     ) -> None:
         """设置自动推进与乱序参数。"""
-        self._coordinator.pending_slice_params = {
-            "key_stroke_min": keyStrokeMin,
-            "speed_min": speedMin,
-            "accuracy_min": accuracyMin,
-            "pass_count_min": passCountMin,
-            "on_fail_action": onFailAction,
-            "advance_mode": advanceMode,
-            "full_shuffle": fullShuffle,
-            "auto_decrease_enabled": autoDecreaseEnabled,
-            "key_stroke_decrease": keyStrokeDecrease,
-            "speed_decrease": speedDecrease,
-            "accuracy_decrease": accuracyDecrease,
-        }
+        # ADR-722：criteria 经 clean_pending_slice_params 清洗后
+        # 驻留 pending，毒化（NaN/容器/假 bool）不驻留。
+        self._coordinator.pending_slice_params = clean_pending_slice_params(
+            {
+                "key_stroke_min": keyStrokeMin,
+                "speed_min": speedMin,
+                "accuracy_min": accuracyMin,
+                "pass_count_min": passCountMin,
+                "on_fail_action": onFailAction,
+                "advance_mode": advanceMode,
+                "full_shuffle": fullShuffle,
+                "auto_decrease_enabled": autoDecreaseEnabled,
+                "key_stroke_decrease": keyStrokeDecrease,
+                "speed_decrease": speedDecrease,
+                "accuracy_decrease": accuracyDecrease,
+            }
+        )
 
     @Slot(result="QVariantMap")
     def loadSliceMetricsPrefs(self) -> dict:
+        # ADR-722：回包非 dict 不冒充，深拷贝断别名。
         if self._slice_metrics_prefs_usecase:
-            return self._slice_metrics_prefs_usecase.load_prefs()
+            return _deep_copy_dict(self._slice_metrics_prefs_usecase.load_prefs())
         return {}
 
     @Slot(float, int, int, int, str, bool, float, int, int, bool)
@@ -3813,42 +4381,80 @@ class Bridge(QObject):
         accuracyDecrease: int,
         conditionOn: bool = False,
     ) -> None:
-        if self._slice_metrics_prefs_usecase:
-            self._slice_metrics_prefs_usecase.save_prefs(
-                key_stroke_min=keyStrokeMin,
-                speed_min=speedMin,
-                accuracy_min=accuracyMin,
-                pass_count_min=passCountMin,
-                on_fail_action=onFailAction,
-                auto_decrease_enabled=autoDecreaseEnabled,
-                key_stroke_decrease=keyStrokeDecrease,
-                speed_decrease=speedDecrease,
-                accuracy_decrease=accuracyDecrease,
-                condition_on=conditionOn,
+        # ADR-722：校验在派发/落盘之前（与 usecase ADR-719 同
+        # 口径），任一字段毒化整包拒绝不派发；计数钳值域。
+        if not self._slice_metrics_prefs_usecase:
+            return
+        if (
+            not is_finite_number(keyStrokeMin)
+            or not is_finite_number(keyStrokeDecrease)
+            or not isinstance(onFailAction, str)
+            or onFailAction not in _ON_FAIL_ACTIONS
+            or not isinstance(autoDecreaseEnabled, bool)
+            or not isinstance(conditionOn, bool)
+        ):
+            return
+        speed_min = clamp_integral(speedMin, 0, 1_000_000, -1)
+        accuracy_min = clamp_integral(accuracyMin, 0, 1_000_000, -1)
+        pass_count_min = clamp_integral(passCountMin, 1, 9999, -1)
+        speed_decrease = clamp_integral(speedDecrease, 0, 1_000_000, -1)
+        accuracy_decrease = clamp_integral(accuracyDecrease, 0, 1_000_000, -1)
+        if (
+            min(
+                speed_min,
+                accuracy_min,
+                pass_count_min,
+                speed_decrease,
+                accuracy_decrease,
             )
+            < 0
+        ):
+            return
+        self._slice_metrics_prefs_usecase.save_prefs(
+            key_stroke_min=keyStrokeMin,
+            speed_min=speed_min,
+            accuracy_min=accuracy_min,
+            pass_count_min=pass_count_min,
+            on_fail_action=onFailAction,
+            auto_decrease_enabled=autoDecreaseEnabled,
+            key_stroke_decrease=keyStrokeDecrease,
+            speed_decrease=speed_decrease,
+            accuracy_decrease=accuracy_decrease,
+            condition_on=conditionOn,
+        )
 
     @Slot(result=str)
     def getSliceStatus(self) -> str:
         """返回当前片进度摘要。"""
-        return self._typing_adapter.get_slice_status()
+        return clean_bounded_text(
+            self._typing_adapter.get_slice_status(), _MAX_TITLE_CHARS
+        )
 
     @Slot(result=str)
     def getSliceCriteria(self) -> str:
         """返回当前达标条件文字（含降击后更新）。"""
         if self._typing_adapter.is_slice_mode():
-            return self._typing_adapter.get_slice_criteria_text()
+            return clean_bounded_text(
+                self._typing_adapter.get_slice_criteria_text(), _MAX_TITLE_CHARS
+            )
         return ""
 
     @Slot(bool)
     def setPenalizedSpeedEnabled(self, enabled: bool) -> None:
         """更新错一罚五开关并持久化，立即同步当前会话的 speed 口径。"""
-        if self.penalizedSpeedEnabled == bool(enabled):
+        # ADR-722：只认真 bool——"false"/容器不派发不落盘，
+        # 发 changed 回滚控件（仿 ADR-718 ziti 口径）。
+        if not isinstance(enabled, bool):
+            self.penalizedSpeedChanged.emit()
+            return
+        if self.penalizedSpeedEnabled == enabled:
             return
         rc = getattr(self._text_adapter, "runtime_config", None)
         updater = getattr(rc, "update_typing_config", None)
         if updater is None:
+            self.penalizedSpeedChanged.emit()
             return
-        updater(penalized_speed_enabled=bool(enabled))
+        updater(penalized_speed_enabled=enabled)
         sync = getattr(self._typing_adapter, "sync_penalized_speed", None)
         if sync is not None:
             sync()
@@ -3857,13 +4463,17 @@ class Bridge(QObject):
     @Slot(bool)
     def setChordModeEnabled(self, enabled: bool) -> None:
         """更新和弦模式开关并持久化（实时读取配置，无需同步 Adapter）。"""
-        if self.chordModeEnabled == bool(enabled):
+        if not isinstance(enabled, bool):
+            self.chordModeChanged.emit()
+            return
+        if self.chordModeEnabled == enabled:
             return
         rc = getattr(self._text_adapter, "runtime_config", None)
         updater = getattr(rc, "update_typing_config", None)
         if updater is None:
+            self.chordModeChanged.emit()
             return
-        updater(chord_mode_enabled=bool(enabled))
+        updater(chord_mode_enabled=enabled)
         self.chordModeChanged.emit()
 
     @Slot(bool)
@@ -3872,9 +4482,18 @@ class Bridge(QObject):
         # 条件发射：无条件 emit 会把 QML 侧 checked 绑定重新求值，
         # 与 onCheckedChanged 写回形成反馈环；同值时静默返回，
         # 同时避免每次打开设置页都重写 config.json。
-        if self.scriptsEnabled == bool(enabled):
+        # ADR-722：只认真 bool，毒化发 changed 回滚不落盘。
+        if not isinstance(enabled, bool):
+            self.scriptsEnabledChanged.emit()
             return
-        self._text_adapter.runtime_config.update_scripts_enabled(enabled)
+        if self.scriptsEnabled == enabled:
+            return
+        rc = getattr(self._text_adapter, "runtime_config", None)
+        updater = getattr(rc, "update_scripts_enabled", None)
+        if updater is None:
+            self.scriptsEnabledChanged.emit()
+            return
+        updater(enabled)
         self.scriptsEnabledChanged.emit()
 
     # ------------------------------------------------------------------
@@ -3884,15 +4503,23 @@ class Bridge(QObject):
     @Slot(result=list)
     def getRepos(self) -> list:
         """返回所有订阅的摘要列表。"""
+        # ADR-722：回包非 list 不冒充，深拷贝断别名（嵌套同断）。
         if self._registry_adapter:
-            return self._registry_adapter.getRepos()
+            return _deep_copy_list(self._registry_adapter.getRepos())
         return []
 
     @Slot(str, result="QVariantMap")
     def previewRepoManifest(self, url: str) -> dict:
         """预览 manifest（不订阅）：添加订阅弹窗识别仓库/目录。"""
+        # ADR-722：URL 身份整串拒绝（≤4096），无 adapter 时
+        # 不回显未校验输入（十万字不再整串回 QML）；回包深拷贝。
+        if not is_valid_identity_text(url, _MAX_URL_CHARS):
+            return {"url": "", "error": "订阅地址不合法"}
         if self._registry_adapter:
-            return self._registry_adapter.previewRepoManifest(url)
+            result = self._registry_adapter.previewRepoManifest(url)
+            if not isinstance(result, dict):
+                return {"url": url, "error": "预览失败"}
+            return _deep_copy_dict(result)
         return {"url": url, "error": "注册表未就绪"}
 
     @Slot(str)
@@ -3909,7 +4536,7 @@ class Bridge(QObject):
     def refreshRegistryIndex(self, force: bool = False) -> None:
         """刷新联邦注册表索引（发现页只读展示；force 才绕过缓存读）。"""
         if self._registry_adapter:
-            self._registry_adapter.refreshRegistryIndex(force)
+            self._registry_adapter.refreshRegistryIndex(force is True)
         else:
             # ADR-636：无适配器回失败，否则发现页 _loading 永久转圈。
             self.registryIndexFailed.emit("注册表不可用")
@@ -3917,8 +4544,9 @@ class Bridge(QObject):
     @Slot(result=object)
     def getRegistryIndex(self) -> dict:
         """返回最近一次加载的注册表索引 payload，未加载过为空 dict。"""
+        # ADR-722：回包非 dict 不冒充，深拷贝断别名（嵌套同断）。
         if self._registry_adapter:
-            return self._registry_adapter.getRegistryIndex()
+            return _deep_copy_dict(self._registry_adapter.getRegistryIndex())
         return {}
 
     @Slot(str)
@@ -4001,7 +4629,7 @@ class Bridge(QObject):
             import time
 
             self.federatedSourceStatusChanged.emit(
-                authority,
+                clean_identity_text(authority, _MAX_URL_CHARS),
                 {
                     "state": "failed",
                     "message": "开源文库不可用",
@@ -4023,14 +4651,27 @@ class Bridge(QObject):
     ) -> None:
         """用户 per-source 刷新间隔覆盖。"""
         # ADR-637：写不进配置必回失败——此前静默，下拉显示未生效值。
+        # ADR-722：authority 身份/mode 枚举/间隔计数先校验再
+        # 派发，下游 unhashable 不崩；非法走既有失败信号不落盘。
+        interval = _nonnegative_int(interval_seconds)
+        if (
+            not is_valid_identity_text(authority, _MAX_URL_CHARS)
+            or mode not in ("static", "interval", "on_demand")
+            or interval is None
+        ):
+            self.sourceRefreshOverrideChangeFailed.emit("刷新频率参数无效")
+            return
         rc = self._source_override_config()
         if rc is None:
             self.sourceRefreshOverrideChangeFailed.emit("刷新频率设置不可用")
             return
-        rc.set_source_refresh_override(authority, mode, interval_seconds)
+        rc.set_source_refresh_override(authority, mode, interval)
 
     @Slot(str)
     def clearSourceRefreshOverride(self, authority: str) -> None:
+        if not is_valid_identity_text(authority, _MAX_URL_CHARS):
+            self.sourceRefreshOverrideChangeFailed.emit("刷新频率参数无效")
+            return
         rc = self._source_override_config()
         if rc is None:
             self.sourceRefreshOverrideChangeFailed.emit("刷新频率设置不可用")
@@ -4046,8 +4687,9 @@ class Bridge(QObject):
     @Slot(result="QVariantMap")
     def getFederatedSourceStatuses(self) -> dict:
         """返回 per-authority 源健康状态（进入开源文库时同步初始化芯片）。"""
+        # ADR-722：回包非 dict 不冒充，深拷贝断别名（嵌套同断）。
         if self._registry_adapter:
-            return self._registry_adapter.source_statuses
+            return _deep_copy_dict(self._registry_adapter.source_statuses)
         return {}
 
     @Slot(result="QVariantMap")
@@ -4055,7 +4697,12 @@ class Bridge(QObject):
         if self._registry_adapter is None or self._registry_adapter.catalog is None:
             return {}
         rc = getattr(self._registry_adapter, "_runtime_config", None)
-        return dict(rc.source_refresh_overrides.overrides) if rc is not None else {}
+        if rc is None:
+            return {}
+        overrides = getattr(
+            getattr(rc, "source_refresh_overrides", None), "overrides", None
+        )
+        return _deep_copy_dict(overrides)
 
     @Slot(str, str)
     def loginWenlai(self, username: str, password: str) -> None:
@@ -4177,34 +4824,57 @@ class Bridge(QObject):
 
     @Property(bool, notify=aiTextLoadingChanged)
     def aiTextLoading(self) -> bool:
-        return self._ai_text_adapter.loading if self._ai_text_adapter else False
+        return (
+            _clean_bool(self._ai_text_adapter.loading)
+            if self._ai_text_adapter
+            else False
+        )
 
     @Property(str, notify=aiConfigChanged)
     def aiBaseUrl(self) -> str:
-        return self._ai_text_adapter.base_url if self._ai_text_adapter else ""
+        return (
+            clean_bounded_text(self._ai_text_adapter.base_url, _MAX_URL_CHARS)
+            if self._ai_text_adapter
+            else ""
+        )
 
     @Property(str, notify=aiConfigChanged)
     def aiModel(self) -> str:
-        return self._ai_text_adapter.model if self._ai_text_adapter else ""
+        return (
+            clean_bounded_text(self._ai_text_adapter.model, _MAX_TITLE_CHARS)
+            if self._ai_text_adapter
+            else ""
+        )
 
     @Property(str, notify=aiConfigChanged)
     def aiApiFormat(self) -> str:
+        if not self._ai_text_adapter:
+            return "openai_chat"
         return (
-            self._ai_text_adapter.api_format if self._ai_text_adapter else "openai_chat"
+            clean_bounded_text(self._ai_text_adapter.api_format, _MAX_TITLE_CHARS)
+            or "openai_chat"
         )
 
     @Property(int, notify=aiConfigChanged)
     def aiMaxChars(self) -> int:
-        return self._ai_text_adapter.max_chars if self._ai_text_adapter else 300
+        return (
+            clamp_integral(self._ai_text_adapter.max_chars, 50, 100000, 300)
+            if self._ai_text_adapter
+            else 300
+        )
 
     @Property(bool, notify=aiConfigChanged)
     def hasAiApiKey(self) -> bool:
-        return self._ai_text_adapter.has_api_key if self._ai_text_adapter else False
+        return (
+            _clean_bool(self._ai_text_adapter.has_api_key)
+            if self._ai_text_adapter
+            else False
+        )
 
     @Slot(str, result=bool)
     def updateAiApiKey(self, api_key: str) -> bool:
         if self._ai_text_adapter:
-            return self._ai_text_adapter.updateApiKey(api_key)
+            return _clean_bool(self._ai_text_adapter.updateApiKey(api_key))
         return False
 
     @Slot(str)
@@ -4250,13 +4920,18 @@ class Bridge(QObject):
     @Property(str, notify=readerFontPathChanged)
     def readerFontPath(self) -> str:
         """当前阅读字体的文件路径，供 QML FontLoader 使用。"""
-        return self._reader_font_path
+        path = self._reader_font_path
+        return path if isinstance(path, str) and len(path) <= _MAX_URL_CHARS else ""
 
     @Slot(str)
     def setReaderFontPath(self, file_path: str) -> None:
         # ADR-712：超长路径拒绝（不截断、不落盘、不发信号）；
         # 空串为合法清除。清洗口径与 config 侧 clean_local_path 一致。
-        if not isinstance(file_path, str) or len(file_path) > 4096:
+        if (
+            not isinstance(file_path, str)
+            or len(file_path) > _MAX_URL_CHARS
+            or "\x00" in file_path
+        ):
             return
         if self._reader_font_path == file_path:
             return
@@ -4297,10 +4972,23 @@ class Bridge(QObject):
 
         # 原子操作：若删除的是当前字体，先切换到其它可用字体再删除
         entries = self._font_adapter.list_fonts()
-        target = next((e for e in entries if e.name == name), None)
-        if target and target.file_path == self._reader_font_path:
+        if not isinstance(entries, (list, tuple)):
+            entries = []
+        target = next((e for e in entries if getattr(e, "name", None) == name), None)
+        target_path = getattr(target, "file_path", None)
+        if (
+            target
+            and isinstance(target_path, str)
+            and target_path == self._reader_font_path
+        ):
             fallback = next(
-                (e for e in entries if e.file_path != target.file_path), None
+                (
+                    e
+                    for e in entries
+                    if isinstance(getattr(e, "file_path", None), str)
+                    and e.file_path != target_path
+                ),
+                None,
             )
             if fallback:
                 self.setReaderFontPath(fallback.file_path)
@@ -4384,10 +5072,11 @@ class Bridge(QObject):
         ADR-470：缓存未建时返回 []，不做首次同步扫描——首扫改由
         refreshInputDevices() 走 worker 派发（QML 首次填表时调它），
         GUI 线程不再有同步 evdev 扫描。
+        ADR-722：缓存行毒化不裸崩、条目清洗、返回拷贝断别名。
         """
         if self._cached_devices is None:
             return []
-        return self._apply_device_markers(list(self._cached_devices))
+        return self._apply_device_markers(_clean_device_rows(self._cached_devices))
 
     @Slot(result=bool)
     def refreshInputDevices(self) -> bool:
@@ -4402,7 +5091,7 @@ class Bridge(QObject):
         """
         if not self._key_listener:
             return False
-        if self._refreshing_devices:
+        if self._refreshing_devices is True:
             return True
         self._refreshing_devices = True
         listener = self._key_listener
@@ -4416,28 +5105,41 @@ class Bridge(QObject):
     def _on_input_devices_refreshed(self, devices: list[dict]) -> None:
         """扫描完成（主线程）：更新缓存并通知 QML 填表。"""
         self._refreshing_devices = False
-        self._cached_devices = devices
+        # ADR-722：worker 回包先清洗再驻留缓存，毒化行不进缓存。
+        self._cached_devices = _clean_device_rows(devices)
         self.keyboardDevicesChanged.emit()
 
     def _on_input_devices_refresh_failed(self, message: str) -> None:
         """扫描失败（主线程）：清在飞标志，发失败信号清 QML 标志。"""
         self._refreshing_devices = False
-        self.keyboardDevicesRefreshFailed.emit(message)
+        self.keyboardDevicesRefreshFailed.emit(
+            clean_bounded_text(message, _MAX_TITLE_CHARS) or "键盘设备扫描失败"
+        )
 
     def _apply_device_markers(self, devices: list[dict]) -> list[dict]:
         """给设备列表添加 selected/active 标记（纯内存操作，不触 I/O）。"""
         if not self._key_listener:
             return devices
-        selected_paths = self._key_listener.get_selected_device_paths()
-        active_paths = self._key_listener.get_active_device_paths()
-        has_manual = self._key_listener.has_selected_devices()
-        for d in devices:
-            d["active"] = d["path"] in active_paths
+
+        def _path_set(value: object) -> set[str]:
+            if not isinstance(value, (list, tuple)):
+                return set()
+            return {
+                path
+                for path in value[:1000]
+                if is_valid_identity_text(path, _MAX_IDENTITY_CHARS)
+            }
+
+        selected_paths = _path_set(self._key_listener.get_selected_device_paths())
+        active_paths = _path_set(self._key_listener.get_active_device_paths())
+        has_manual = self._key_listener.has_selected_devices() is True
+        for device in devices:
+            device["active"] = device["path"] in active_paths
             if has_manual:
-                d["selected"] = d["path"] in selected_paths
+                device["selected"] = device["path"] in selected_paths
             else:
                 # 自动发现模式：活动设备显示为已勾选
-                d["selected"] = d["active"]
+                device["selected"] = device["active"]
         return devices
 
     @Property(bool, notify=keyboardDevicesChanged)
@@ -4445,18 +5147,30 @@ class Bridge(QObject):
         """是否已配置手动设备选择。"""
         if not self._key_listener:
             return False
-        return self._key_listener.has_selected_devices()
+        return self._key_listener.has_selected_devices() is True
 
     @Slot("QVariantList")
     def setKeyboardDevices(self, paths: list) -> None:
         """设置手动选择的设备路径并重启监听器。"""
+        # ADR-722：只认 list/tuple of 身份 str（≤512、封顶 100），
+        # None 不崩、"abc" 不逐字拆、容器元素不 str() 垃圾化；
+        # 非法整动作拒绝不派发，发 changed 回滚勾选 + 失败信号。
+        if (
+            not isinstance(paths, (list, tuple))
+            or len(paths) > 100
+            or any(
+                not is_valid_identity_text(path, _MAX_IDENTITY_CHARS) for path in paths
+            )
+        ):
+            self.keyboardDevicesChanged.emit()
+            self.keyboardDevicesChangeFailed.emit("键盘设备参数无效")
+            return
         if not self._key_listener:
             # ADR-637：先发 changed 让勾选回滚到实际选择，再报失败。
             self.keyboardDevicesChanged.emit()
             self.keyboardDevicesChangeFailed.emit("键盘设备设置不可用")
             return
-        str_paths = [str(p) for p in paths]
-        self._key_listener.restart_with_selection(str_paths)
+        self._key_listener.restart_with_selection(list(paths))
         self.keyboardDevicesChanged.emit()
 
     @Slot()
@@ -4478,106 +5192,119 @@ class Bridge(QObject):
     @Slot(str)
     def setTrendRange(self, period: str) -> None:
         """设置趋势图时间范围（hour/day/week/month）并刷新。"""
+        # ADR-722：只认既有枚举，unhashable/非法不崩不驻留
+        # （非法回退 day 为既有语义）。
         self._trend_period = (
-            period if period in {"hour", "day", "week", "month"} else "day"
+            period
+            if isinstance(period, str) and period in ("hour", "day", "week", "month")
+            else "day"
         )
         self.typingHistorySummaryChanged.emit()
+
+    def _typing_history_summary(self) -> dict:
+        """历史聚合回包形状守卫：非 dict 不冒充，缺键由调用方回退。"""
+        if not self._typing_history_gateway:
+            return {}
+        summary = self._typing_history_gateway.get_summary()
+        return summary if isinstance(summary, dict) else {}
 
     @Property(int, notify=typingHistoryChanged)
     def typingHistoryCount(self) -> int:
         if self._typing_history_gateway:
-            return self._typing_history_gateway.get_count()
+            return _clean_int(self._typing_history_gateway.get_count())
         return 0
 
     @Property(float, notify=typingHistorySummaryChanged)
     def typingHistoryAverageSpeed(self) -> float:
-        if self._typing_history_gateway:
-            return self._typing_history_gateway.get_summary()["average_speed"]
-        return 0.0
+        return _clean_float(self._typing_history_summary().get("average_speed"))
 
     @Property(float, notify=typingHistorySummaryChanged)
     def typingHistoryMaxSpeed(self) -> float:
-        if self._typing_history_gateway:
-            return self._typing_history_gateway.get_summary()["max_speed"]
-        return 0.0
+        return _clean_float(self._typing_history_summary().get("max_speed"))
 
     @Property(float, notify=typingHistorySummaryChanged)
     def typingHistoryAverageKeyAccuracy(self) -> float:
-        if self._typing_history_gateway:
-            return self._typing_history_gateway.get_summary()["average_key_accuracy"]
-        return 0.0
+        return _clean_float(self._typing_history_summary().get("average_key_accuracy"))
 
     @Property(float, notify=typingHistorySummaryChanged)
     def typingHistoryTotalTimeSeconds(self) -> float:
         """历史记录单场耗时 time（秒）原值加总（Phase 50-part1）。"""
-        if self._typing_history_gateway:
-            return self._typing_history_gateway.get_summary()["total_time_seconds"]
-        return 0.0
+        return _clean_float(self._typing_history_summary().get("total_time_seconds"))
 
     @Property(int, notify=typingHistorySummaryChanged)
     def typingHistoryTotalErrorChars(self) -> int:
         """历史记录单场错误字数 wrongNum 原值加总（Phase 57-part1）。"""
-        if self._typing_history_gateway:
-            return self._typing_history_gateway.get_summary()["total_error_chars"]
-        return 0
+        return _clean_int(self._typing_history_summary().get("total_error_chars"))
 
     @Property(int, notify=typingHistorySummaryChanged)
     def typingHistoryTotalCorrectChars(self) -> int:
         """历史记录单场正确字数（字数减错误字数，下限钳制为 0）加总（Phase 59-part1）。"""
-        if self._typing_history_gateway:
-            return self._typing_history_gateway.get_summary()["total_correct_chars"]
-        return 0
+        return _clean_int(self._typing_history_summary().get("total_correct_chars"))
 
     @Property(float, notify=typingHistorySummaryChanged)
     def typingHistoryMaxPeakSpeed(self) -> float:
         """历史记录各场 peakSpeed 原值的最大值，取整 1 位小数（Phase 66-part1）。"""
-        if self._typing_history_gateway:
-            return self._typing_history_gateway.get_summary()["max_peak_speed"]
-        return 0.0
+        return _clean_float(self._typing_history_summary().get("max_peak_speed"))
 
     @Property(float, notify=typingHistorySummaryChanged)
     def typingHistoryAverageAccuracy(self) -> float:
         """历史记录各场正确率的均值，取整 2 位小数（Phase 67-part1）。"""
-        if self._typing_history_gateway:
-            return self._typing_history_gateway.get_summary()["average_accuracy"]
-        return 0.0
+        return _clean_float(self._typing_history_summary().get("average_accuracy"))
 
     @Property(float, notify=typingHistorySummaryChanged)
     def typingHistoryAveragePeakSpeed(self) -> float:
         """历史记录各场峰值速度的均值，取整 1 位小数（Phase 70-part1）。"""
-        if self._typing_history_gateway:
-            return self._typing_history_gateway.get_summary()["average_peak_speed"]
-        return 0.0
+        return _clean_float(self._typing_history_summary().get("average_peak_speed"))
 
     @Property("QVariantList", notify=typingHistoryChanged)
     def typingHistoryRecords(self) -> list:
+        # ADR-722：回包非 list 不冒充，行清洗（NaN/十万字不进
+        # Property）且与网关内部列表断别名。
         if self._typing_history_gateway:
-            return self._typing_history_gateway.get_records(50)
+            return _clean_history_rows(self._typing_history_gateway.get_records(50))
         return []
 
     @Property("QVariantList", notify=typingHistorySummaryChanged)
     def typingHistoryDailyTrend(self) -> list:
         if self._typing_history_gateway:
-            return self._typing_history_gateway.get_trend(self._trend_period)
+            period = self._trend_period
+            if period not in ("hour", "day", "week", "month"):
+                period = "day"
+            return _clean_history_rows(self._typing_history_gateway.get_trend(period))
         return []
 
     @Property(int, notify=typingHistoryChanged)
     def typingHistoryMaxRecords(self) -> int:
-        if self._text_adapter and self._text_adapter.runtime_config:
-            return self._text_adapter.runtime_config.typing_history_max_records
+        rc = getattr(self._text_adapter, "runtime_config", None)
+        if rc:
+            return clamp_integral(
+                getattr(rc, "typing_history_max_records", 2000), 100, 100000, 2000
+            )
         return 2000
 
     @Slot(int)
     def setTypingHistoryMaxRecords(self, max_records: int) -> None:
         """更新打字历史最大保留条数。"""
-        if not (self._text_adapter and self._text_adapter.runtime_config):
+        # ADR-722：只认整数并钳 config 值域 [100, 100000]，
+        # 毒化不派发不落盘，发 changed 回滚控件。
+        cleaned = clamp_integral(max_records, 100, 100000, -1)
+        if cleaned < 0:
+            self.typingHistoryChanged.emit()
             return
-        self._text_adapter.runtime_config.update_typing_history_max_records(max_records)
+        rc = getattr(self._text_adapter, "runtime_config", None)
+        if not rc:
+            return
+        rc.update_typing_history_max_records(cleaned)
         # 如果当前记录数超过新上限，截断（ADR-682：经网关，
         # 落盘失败不抛穿 Slot、读路径已按新上限裁剪）
         if self._typing_history_gateway:
             self._typing_history_gateway.set_max_records(
-                self._text_adapter.runtime_config.typing_history_max_records
+                clamp_integral(
+                    getattr(rc, "typing_history_max_records", cleaned),
+                    100,
+                    100000,
+                    cleaned,
+                )
             )
         self.typingHistoryChanged.emit()
 
@@ -4598,4 +5325,9 @@ class Bridge(QObject):
 
     def _save_reader_font_path(self, file_path: str) -> None:
         """通过 RuntimeConfig 持久化 reader_font_path 到 config.json。"""
-        self._text_adapter.runtime_config.update_ui_config(reader_font_path=file_path)
+        if not isinstance(file_path, str) or len(file_path) > _MAX_URL_CHARS:
+            return
+        rc = getattr(self._text_adapter, "runtime_config", None)
+        updater = getattr(rc, "update_ui_config", None)
+        if updater is not None:
+            updater(reader_font_path=file_path)

@@ -174,20 +174,22 @@ def test_g2_penalized_enabled_persists_syncs_and_emits():
     assert emitted == [1]
 
 
-def test_g3_penalized_updater_missing_returns_silently():
+def test_g3_penalized_updater_missing_rolls_back():
     bridge = _build_bridge()
     bridge._text_adapter.runtime_config = _plain_runtime_config()
     emitted = _capture(bridge, "penalizedSpeedChanged")
     bridge.setPenalizedSpeedEnabled(True)
-    assert emitted == []
+    # ADR-722：无 updater 发 changed 回滚控件，不静默。
+    assert emitted == [1]
 
 
-def test_g4_penalized_runtime_config_none_returns_silently():
+def test_g4_penalized_runtime_config_none_rolls_back():
     bridge = _build_bridge()
     bridge._text_adapter.runtime_config = None
     emitted = _capture(bridge, "penalizedSpeedChanged")
     bridge.setPenalizedSpeedEnabled(True)
-    assert emitted == []
+    # ADR-722：无 updater 发 changed 回滚控件，不静默。
+    assert emitted == [1]
 
 
 def test_g5_penalized_sync_missing_still_persists_and_emits():
@@ -224,20 +226,20 @@ def test_h2_chord_enabled_persists_and_emits():
     assert emitted == [1]
 
 
-def test_h3_chord_updater_missing_returns_silently():
+def test_h3_chord_updater_missing_rolls_back():
     bridge = _build_bridge()
     bridge._text_adapter.runtime_config = _plain_runtime_config()
     emitted = _capture(bridge, "chordModeChanged")
     bridge.setChordModeEnabled(True)
-    assert emitted == []
+    assert emitted == [1]
 
 
-def test_h4_chord_runtime_config_none_returns_silently():
+def test_h4_chord_runtime_config_none_rolls_back():
     bridge = _build_bridge()
     bridge._text_adapter.runtime_config = None
     emitted = _capture(bridge, "chordModeChanged")
     bridge.setChordModeEnabled(True)
-    assert emitted == []
+    assert emitted == [1]
 
 
 # ============================================================
@@ -288,7 +290,8 @@ def test_j2_repos_adapter_passthrough():
     bridge, adapter = _registry_bridge()
     repos = [{"url": "https://repo.example.invalid"}]
     adapter.getRepos.return_value = repos
-    assert bridge.getRepos() is repos
+    assert bridge.getRepos() == repos
+    assert bridge.getRepos() is not repos
 
 
 # ============================================================
@@ -308,7 +311,7 @@ def test_k2_preview_adapter_passthrough():
     bridge, adapter = _registry_bridge()
     manifest = {"url": "https://repo.example.invalid", "name": "某仓"}
     adapter.previewRepoManifest.return_value = manifest
-    assert bridge.previewRepoManifest("https://repo.example.invalid") is manifest
+    assert bridge.previewRepoManifest("https://repo.example.invalid") == manifest
     adapter.previewRepoManifest.assert_called_once_with("https://repo.example.invalid")
 
 
@@ -355,7 +358,8 @@ def test_n2_registry_index_adapter_passthrough():
     bridge, adapter = _registry_bridge()
     payload = {"repos": []}
     adapter.getRegistryIndex.return_value = payload
-    assert bridge.getRegistryIndex() is payload
+    assert bridge.getRegistryIndex() == payload
+    assert bridge.getRegistryIndex() is not payload
 
 
 # ============================================================
@@ -477,26 +481,26 @@ def test_r6_refresh_federated_all_delegates_to_all_sources():
 
 def test_s1_override_adapter_none_is_noop():
     bridge = _build_bridge()
-    bridge.setSourceRefreshOverride("auth-1", "daily", 3600)
+    bridge.setSourceRefreshOverride("auth-1", "interval", 3600)
 
 
 def test_s2_override_catalog_none_is_noop():
     bridge, adapter = _registry_bridge()
     adapter.catalog = None
-    bridge.setSourceRefreshOverride("auth-1", "daily", 3600)
+    bridge.setSourceRefreshOverride("auth-1", "interval", 3600)
 
 
 def test_s3_override_runtime_config_none_is_noop():
     bridge, adapter = _registry_bridge()
     adapter._runtime_config = None
-    bridge.setSourceRefreshOverride("auth-1", "daily", 3600)
+    bridge.setSourceRefreshOverride("auth-1", "interval", 3600)
 
 
 def test_s4_override_runtime_config_called_with_args():
     bridge, adapter = _registry_bridge()
-    bridge.setSourceRefreshOverride("auth-1", "daily", 3600)
+    bridge.setSourceRefreshOverride("auth-1", "interval", 3600)
     adapter._runtime_config.set_source_refresh_override.assert_called_once_with(
-        "auth-1", "daily", 3600
+        "auth-1", "interval", 3600
     )
 
 
@@ -544,7 +548,8 @@ def test_u2_source_statuses_adapter_passthrough():
     bridge, adapter = _registry_bridge()
     statuses = {"auth-1": {"ok": True}}
     adapter.source_statuses = statuses
-    assert bridge.getFederatedSourceStatuses() is statuses
+    assert bridge.getFederatedSourceStatuses() == statuses
+    assert bridge.getFederatedSourceStatuses() is not statuses
 
 
 # ============================================================

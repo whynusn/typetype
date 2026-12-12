@@ -272,7 +272,8 @@ class TestBridgeSnapshotPageCardsWiring:
     def test_bridge_exposes_total_error_chars_property(self) -> None:
         code = _read(BRIDGE)
         assert "def typingHistoryTotalErrorChars(self) -> int:" in code
-        assert 'get_summary()["total_error_chars"]' in code
+        assert '_typing_history_summary().get("total_error_chars")' in code
+        assert "self._typing_history_gateway.get_summary()" in code
         assert "@Property(int, notify=typingHistorySummaryChanged)" in code
         # 无 gateway 时为 0（Property 体内 return 0 分支）。
         assert "return 0" in code

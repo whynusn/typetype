@@ -68,7 +68,9 @@ class TestFederationSegmentAdapter:
         fed.get_segment.return_value = {"content": 123}
         adapter = _FederationSegmentAdapter(fed, "hub-a")
 
-        assert adapter.fetch_ott_segment("e1", "r1", 0) is None
+        # 段号 1 起（OttSegmentProvider first = start // size + 1）；
+        # 用合法段号 1，确保 None 来自 content 非 str 而非段号被拒。
+        assert adapter.fetch_ott_segment("e1", "r1", 1) is None
 
     def test_fetch_normalizes_full_data(self):
         fed = MagicMock()
@@ -116,18 +118,19 @@ class TestFederationSegmentAdapter:
         fed.get_segment.return_value = None
         adapter = _FederationSegmentAdapter(fed, "hub-a")
 
-        adapter.fetch_ott_segment("e1", "r1", 0, 500)
-        fed.get_segment.assert_called_once_with("hub-a", "e1", "r1", 0, 500)
+        # ADR-722：段号只认正整数（生产链 1 起），0 拒绝不派发。
+        adapter.fetch_ott_segment("e1", "r1", 1, 500)
+        fed.get_segment.assert_called_once_with("hub-a", "e1", "r1", 1, 500)
 
     def test_fetch_empty_content_still_normalizes(self):
         fed = MagicMock()
         fed.get_segment.return_value = {"content": ""}
         adapter = _FederationSegmentAdapter(fed, "hub-a")
 
-        assert adapter.fetch_ott_segment("e1", "r1", 0) == {
+        assert adapter.fetch_ott_segment("e1", "r1", 1) == {
             "entry_id": "e1",
             "revision_id": "r1",
-            "index": 0,
+            "index": 1,
             "start_char": 0,
             "end_char": 0,
             "char_count": 0,
@@ -435,5 +438,7 @@ class TestSafeRecordCharCount:
     def test_unconvertible_type_is_zero(self):
         assert Bridge._safe_record_char_count({"charNum": [1]}) == 0
 
-    def test_numeric_string_converts(self):
-        assert Bridge._safe_record_char_count({"charNum": "42"}) == 42
+    def test_numeric_string_not_counted(self):
+        # ADR-719/722 计数口径：只认真 int / 整数值 float，
+        # 字符串数字 "42" 不冒充计数（与 clamp_integral 一致）。
+        assert Bridge._safe_record_char_count({"charNum": "42"}) == 0

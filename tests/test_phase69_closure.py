@@ -650,7 +650,8 @@ class TestTrendSnapshotChain:
         )
         bridge = _read(REPO_ROOT / "src/backend/presentation/bridge.py")
         assert "def typingHistoryDailyTrend" in bridge
-        assert "get_trend(self._trend_period)" in bridge
+        assert "period = self._trend_period" in bridge
+        assert "get_trend(period)" in bridge
 
 
 class TestNeighbouringSurfacesUntouched:

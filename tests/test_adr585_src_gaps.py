@@ -808,8 +808,10 @@ def test_t2_set_keyboard_devices_restarts_and_emits():
     listener = MagicMock()
     bridge._key_listener = listener
     changed = _capture(bridge, "keyboardDevicesChanged")
-    bridge.setKeyboardDevices(["/dev/input/event0", 42])
-    listener.restart_with_selection.assert_called_once_with(["/dev/input/event0", "42"])
+    bridge.setKeyboardDevices(["/dev/input/event0", "/dev/input/event1"])
+    listener.restart_with_selection.assert_called_once_with(
+        ["/dev/input/event0", "/dev/input/event1"]
+    )
     assert len(changed) == 1
 
 
@@ -1004,10 +1006,10 @@ def test_y4_set_max_records_gateway_under_limit_no_truncate():
     bridge = _build_bridge()
     gateway = MagicMock()
     bridge._typing_history_gateway = gateway
-    bridge._text_adapter.runtime_config.typing_history_max_records = 3
+    bridge._text_adapter.runtime_config.typing_history_max_records = 300
     changed = _capture(bridge, "typingHistoryChanged")
-    bridge.setTypingHistoryMaxRecords(3)
-    gateway.set_max_records.assert_called_once_with(3)
+    bridge.setTypingHistoryMaxRecords(300)
+    gateway.set_max_records.assert_called_once_with(300)
     assert len(changed) == 1
 
 
@@ -1016,10 +1018,10 @@ def test_y5_set_max_records_gateway_over_limit_truncates():
     bridge = _build_bridge()
     gateway = MagicMock()
     bridge._typing_history_gateway = gateway
-    bridge._text_adapter.runtime_config.typing_history_max_records = 3
+    bridge._text_adapter.runtime_config.typing_history_max_records = 300
     changed = _capture(bridge, "typingHistoryChanged")
-    bridge.setTypingHistoryMaxRecords(3)
-    gateway.set_max_records.assert_called_once_with(3)
+    bridge.setTypingHistoryMaxRecords(300)
+    gateway.set_max_records.assert_called_once_with(300)
     assert len(changed) == 1
 
 

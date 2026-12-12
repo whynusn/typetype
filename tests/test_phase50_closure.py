@@ -208,11 +208,15 @@ class TestBridgeSnapshotPageWiring:
     def test_bridge_property_notifies_on_summary_signal(self) -> None:
         code = _read(BRIDGE)
         assert "def typingHistoryTotalTimeSeconds(self) -> float:" in code
-        assert 'get_summary()["total_time_seconds"]' in code
+        assert '_typing_history_summary().get("total_time_seconds")' in code
+        assert "self._typing_history_gateway.get_summary()" in code
         assert "Property(float, notify=typingHistorySummaryChanged)" in code
-        # 无 gateway 时 0.0，不抛错。
-        assert code.index("def typingHistoryTotalTimeSeconds") < code.index(
-            "return 0.0", code.index("def typingHistoryTotalTimeSeconds")
+        # 无 gateway 时 0.0，不抛错（ADR-722：helper 回 {}、
+        # _clean_float(None) 回 0.0，兜底不再写在 property 内）。
+        assert "return summary if isinstance(summary, dict) else {}" in code
+        assert (
+            '_clean_float(self._typing_history_summary().get("total_time_seconds"))'
+            in code
         )
 
     def test_history_record_emits_summary_signal_on_session_end(self) -> None:

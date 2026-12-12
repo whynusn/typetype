@@ -114,11 +114,31 @@ def test_all_text_loaded_emits_go_through_normalize():
     NFC 的 normalize_text 不再算过关——不可打字符（换行/tab/
     零宽空格等）必须一并剥离。新增发射点绕过即失败，防 NFD
     或不可打字符从新入口漏进 QML 文档。
+
+    ADR-722 起协调器先把 prepared = _prepare_typing_text(...)
+    算好再清状态/发射（校验在副作用之前），故首参为名字时
+    追踪同函数内该名字的全部赋值：每处赋值都必须是单点
+    调用且在发射之前，才算过关。
     """
+
+    def _is_prepare_call(node: ast.expr | None) -> bool:
+        return (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name | ast.Attribute)
+            and (
+                getattr(node.func, "id", None) == "prepare_typing_text"
+                or getattr(node.func, "attr", None) == "_prepare_typing_text"
+            )
+        )
+
     offenders: list[str] = []
     emit_count = 0
     for path in sorted((REPO_ROOT / "src").rglob("*.py")):
         tree = ast.parse(path.read_text(encoding="utf-8"))
+        parents: dict[int, ast.AST] = {}
+        for parent in ast.walk(tree):
+            for child in ast.iter_child_nodes(parent):
+                parents[id(child)] = parent
         for node in ast.walk(tree):
             if not isinstance(node, ast.Call):
                 continue
@@ -132,14 +152,58 @@ def test_all_text_loaded_emits_go_through_normalize():
                 continue
             emit_count += 1
             first = node.args[0] if node.args else None
-            ok = (
-                isinstance(first, ast.Call)
-                and isinstance(first.func, ast.Name | ast.Attribute)
-                and (
-                    getattr(first.func, "id", None) == "prepare_typing_text"
-                    or getattr(first.func, "attr", None) == "_prepare_typing_text"
+            ok = _is_prepare_call(first)
+            if not ok and isinstance(first, ast.Name):
+                # 追踪同函数内该名字的赋值（ADR-722 prepared 形态）
+                scope: ast.AST | None = node
+                while scope is not None and not isinstance(
+                    scope, ast.FunctionDef | ast.AsyncFunctionDef
+                ):
+                    scope = parents.get(id(scope))
+
+                def _own_nodes(root: ast.AST):
+                    # 同函数节点（不进嵌套函数/lambda 作用域）
+                    stack = list(ast.iter_child_nodes(root))
+                    while stack:
+                        cur = stack.pop()
+                        yield cur
+                        if not isinstance(
+                            cur,
+                            ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda,
+                        ):
+                            stack.extend(ast.iter_child_nodes(cur))
+
+                assigns = []
+                stores = []
+                if scope is not None:
+                    for sub in _own_nodes(scope):
+                        if (
+                            isinstance(sub, ast.Name)
+                            and isinstance(sub.ctx, ast.Store)
+                            and sub.id == first.id
+                        ):
+                            stores.append(sub)
+                        if isinstance(sub, ast.Assign) and any(
+                            isinstance(t, ast.Name) and t.id == first.id
+                            for t in sub.targets
+                        ):
+                            assigns.append(sub)
+                # 该名字的每处写入都必须是发射前的单点赋值
+                # （AnnAssign/海象/for 目标等其他写入形态一律不过关）
+                covered = {
+                    id(t)
+                    for a in assigns
+                    for t in a.targets
+                    if isinstance(t, ast.Name) and t.id == first.id
+                }
+                ok = (
+                    bool(assigns)
+                    and all(id(s) in covered for s in stores)
+                    and all(
+                        _is_prepare_call(a.value) and a.lineno < node.lineno
+                        for a in assigns
+                    )
                 )
-            )
             if not ok:
                 offenders.append(f"{path.relative_to(REPO_ROOT)}:{node.lineno}")
     assert emit_count == 16

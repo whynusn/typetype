@@ -44,74 +44,85 @@ def _make_started_service(total_chars: int = 10, char_count: int = 3) -> MagicMo
 
 
 # ---------------------------------------------------------------------------
-# A. TypingService 只读属性（每则断言属性值即 service 侧同一对象）
+# A. TypingService 只读属性（ADR-722：读时清洗，具体值断言）
 # ---------------------------------------------------------------------------
 
 
 def test_cursor_position_proxies_service_state():
     service = MagicMock()
     adapter = _make_adapter(service=service)
-    assert adapter.cursor_position is service.state.cursor_position
+    service.state.cursor_position = 7
+    assert adapter.cursor_position == 7
 
 
 def test_total_time_proxies_service():
     service = MagicMock()
     adapter = _make_adapter(service=service)
-    assert adapter.total_time is service.total_time
+    service.total_time = 12.5
+    assert adapter.total_time == 12.5
 
 
 def test_type_speed_proxies_service():
     service = MagicMock()
     adapter = _make_adapter(service=service)
-    assert adapter.type_speed is service.type_speed
+    service.type_speed = 80.0
+    assert adapter.type_speed == 80.0
 
 
 def test_key_stroke_proxies_service():
     service = MagicMock()
     adapter = _make_adapter(service=service)
-    assert adapter.key_stroke is service.key_stroke
+    service.key_stroke = 4.5
+    assert adapter.key_stroke == 4.5
 
 
 def test_code_length_proxies_service():
     service = MagicMock()
     adapter = _make_adapter(service=service)
-    assert adapter.code_length is service.code_length
+    service.code_length = 1.25
+    assert adapter.code_length == 1.25
 
 
 def test_wrong_num_proxies_service():
     service = MagicMock()
     adapter = _make_adapter(service=service)
-    assert adapter.wrong_num is service.wrong_num
+    service.wrong_num = 3
+    assert adapter.wrong_num == 3
 
 
 def test_backspace_count_proxies_service():
     service = MagicMock()
     adapter = _make_adapter(service=service)
-    assert adapter.backspace_count is service.backspace_count
+    service.backspace_count = 2
+    assert adapter.backspace_count == 2
 
 
 def test_correction_count_proxies_service():
     service = MagicMock()
     adapter = _make_adapter(service=service)
-    assert adapter.correction_count is service.correction_count
+    service.correction_count = 1
+    assert adapter.correction_count == 1
 
 
 def test_key_accuracy_proxies_service():
     service = MagicMock()
     adapter = _make_adapter(service=service)
-    assert adapter.key_accuracy is service.key_accuracy
+    service.key_accuracy = 98.0
+    assert adapter.key_accuracy == 98.0
 
 
 def test_typing_progress_proxies_service():
     service = MagicMock()
     adapter = _make_adapter(service=service)
-    assert adapter.typing_progress is service.typing_progress
+    service.typing_progress = 0.5
+    assert adapter.typing_progress == 0.5
 
 
 def test_plain_doc_proxies_service():
     service = MagicMock()
     adapter = _make_adapter(service=service)
-    assert adapter.plain_doc is service.plain_doc
+    service.plain_doc = "正文"
+    assert adapter.plain_doc == "正文"
 
 
 # ---------------------------------------------------------------------------
@@ -122,12 +133,13 @@ def test_plain_doc_proxies_service():
 def test_get_score_message_delegates_to_gateway():
     service = MagicMock()
     gateway = MagicMock()
+    gateway.build_score_message.return_value = "成绩"
     adapter = _make_adapter(service=service, gateway=gateway)
 
     result = adapter.get_score_message()
 
     gateway.build_score_message.assert_called_once_with(service.score_data)
-    assert result is gateway.build_score_message.return_value
+    assert result == "成绩"
 
 
 def test_copy_score_message_delegates_to_gateway():
@@ -141,22 +153,25 @@ def test_copy_score_message_delegates_to_gateway():
 
 def test_get_score_text_options_delegates_to_gateway():
     gateway = MagicMock()
+    gateway.get_score_text_options.return_value = [{"key": "speed", "label": "速度"}]
     adapter = _make_adapter(gateway=gateway)
 
     result = adapter.get_score_text_options()
 
     gateway.get_score_text_options.assert_called_once_with()
-    assert result is gateway.get_score_text_options.return_value
+    assert result == [{"key": "speed", "label": "速度"}]
+    assert result is not gateway.get_score_text_options.return_value
 
 
 def test_is_score_text_item_enabled_delegates_to_gateway():
     gateway = MagicMock()
+    gateway.is_score_text_item_enabled.return_value = True
     adapter = _make_adapter(gateway=gateway)
 
     result = adapter.is_score_text_item_enabled("speed")
 
     gateway.is_score_text_item_enabled.assert_called_once_with("speed")
-    assert result is gateway.is_score_text_item_enabled.return_value
+    assert result is True
 
 
 def test_set_score_text_item_enabled_delegates_to_gateway():
@@ -337,24 +352,26 @@ def test_get_slice_criteria_text_without_context_returns_empty():
 
 def test_build_aggregate_score_delegates_to_gateway():
     gateway = MagicMock()
+    gateway.build_aggregate_message.return_value = "综合"
     adapter = _make_adapter(gateway=gateway)
     stats = [{"speed": 120}]
 
     result = adapter.build_aggregate_score(stats, 2)
 
     gateway.build_aggregate_message.assert_called_once_with(stats, 2)
-    assert result is gateway.build_aggregate_message.return_value
+    assert result == "综合"
 
 
 def test_copy_aggregate_score_delegates_to_gateway():
     gateway = MagicMock()
+    gateway.build_aggregate_plain_text.return_value = "综合"
     adapter = _make_adapter(gateway=gateway)
     stats = [{"speed": 120}]
 
     result = adapter.copy_aggregate_score(stats, 2)
 
     gateway.build_aggregate_plain_text.assert_called_once_with(stats, 2)
-    assert result is gateway.build_aggregate_plain_text.return_value
+    assert result == "综合"
 
 
 def test_setup_network_session_sets_context_state():

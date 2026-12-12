@@ -53,6 +53,11 @@ def _build_bridge(**attrs):
     bridge._char_stats_adapter = MagicMock()
     bridge._coordinator = MagicMock()
     bridge._coordinator.pending_slice_params = dict(_PENDING)
+    # ADR-722：pending 更新走 update_pending_slice_params，
+    # mock 协调器须真应用 partial 才能断言驻留值。
+    bridge._coordinator.update_pending_slice_params.side_effect = lambda partial: (
+        bridge._coordinator.pending_slice_params.update(partial)
+    )
     bridge._coordinator._source_slice_title = "标题"
     bridge._coordinator.source_slice_segment_size = 500
     bridge._coordinator.source_slice_backend = "trainer"
@@ -213,7 +218,7 @@ def test_a6_empty_title_skips_set_title_and_window_signal():
     bridge._apply_slice_setup(**_apply_kwargs(title=""))
     bridge._typing_adapter.setTextTitle.assert_not_called()
     assert title == []
-    assert bridge._coordinator._source_slice_title == ""
+    assert bridge._coordinator.source_slice_title == ""
 
 
 # ============================================================
@@ -336,8 +341,8 @@ def test_c4_check_slice_result_returns_adapter_value():
 
 def test_c5_get_on_fail_action_reads_attribute_not_method():
     bridge = _build_bridge()
-    bridge._typing_adapter.on_fail_action = "retry"
-    assert bridge.getOnFailAction() == "retry"
+    bridge._typing_adapter.on_fail_action = "retype"
+    assert bridge.getOnFailAction() == "retype"
 
 
 # ============================================================

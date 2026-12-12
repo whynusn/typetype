@@ -109,7 +109,8 @@ class TestBridgeSnapshotPageWiring:
     def test_bridge_exposes_total_time_seconds_property(self) -> None:
         code = _read(BRIDGE)
         assert "def typingHistoryTotalTimeSeconds(self) -> float:" in code
-        assert 'get_summary()["total_time_seconds"]' in code
+        assert '_typing_history_summary().get("total_time_seconds")' in code
+        assert "self._typing_history_gateway.get_summary()" in code
         assert "Property(float, notify=typingHistorySummaryChanged)" in code
 
     def test_snapshot_holds_and_refreshes_total_time(self) -> None:

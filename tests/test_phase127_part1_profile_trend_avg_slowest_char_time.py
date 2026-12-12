@@ -1493,7 +1493,8 @@ class TestTrendChartAvgSlowestCharTimeMetricToggle:
         )
         bridge = _read(BRIDGE)
         assert "def typingHistoryDailyTrend" in bridge
-        assert "get_trend(self._trend_period)" in bridge
+        assert "period = self._trend_period" in bridge
+        assert "get_trend(period)" in bridge
 
     def test_architecture_mentions_phase127(self) -> None:
         arch = _read(ARCH)
