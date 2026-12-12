@@ -151,7 +151,11 @@ QML 绑定环与警告，产出结构化 JSON（AI agent 消费接口）。四�
 （最顶层吃左键项须是目标/其子孙/其祖先，同级 MouseArea 合法覆盖须
 步骤声明 `allow_unreachable`），被遮罩吃掉的点击在 click 本身报错而非
 后续断言显形；`type` app 模式核实 `activeFocus`；`type`/`call` 的
-`expect` 与 `assert` 同口径轮询。
+`expect` 与 `assert` 同口径轮询。DSL 形状校验（ADR-728）：
+`validate_spec` 在装配前整场景预检，`validate_step` /
+`validate_expect` 与 `Selector.from_dict` 拦未知/错位字段、
+假 bool、空断言与空动作——写错的场景执行前报错，不再靠
+truthiness 强转静默绿灯。
 
 场景 DSL 只引用 a11y 语义（objectName / 文本 / 角色 / 索引路径），不 import
 任何 typetype 或 RinUI 类型——AI agent 可直接编写与评审；为让关键节点可稳定

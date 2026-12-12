@@ -354,7 +354,8 @@ def test_evaluate_expect_prop_gt_lt(_expect_fakes):
 
 
 def test_evaluate_expect_visible_enabled(_expect_fakes):
-    _expect_fakes["props"] = {"visible": 1, "enabled": 0}
+    # ADR-728：读回必须是真 bool，1/0 不再强转判过
+    _expect_fakes["props"] = {"visible": True, "enabled": False}
     runner = _FakeRunner(driver=_locator())
     assert (
         evaluate_expect(runner, _sel(), {"visible": True, "enabled": False}, ROOT)[
@@ -363,10 +364,10 @@ def test_evaluate_expect_visible_enabled(_expect_fakes):
         == []
     )
     outcome = evaluate_expect(runner, _sel(), {"visible": False}, ROOT)
-    assert outcome["actual"]["visible"] == 1
-    assert outcome["failures"] == ["visible 期望 False，实际 1"]
+    assert outcome["actual"]["visible"] is True
+    assert outcome["failures"] == ["visible 期望 False，实际 True"]
     outcome = evaluate_expect(runner, _sel(), {"enabled": True}, ROOT)
-    assert outcome["failures"] == ["enabled 期望 True，实际 0"]
+    assert outcome["failures"] == ["enabled 期望 True，实际 False"]
 
 
 def test_evaluate_expect_min_width_height(_expect_fakes):
@@ -1080,11 +1081,12 @@ def test_run_step_type_defaults_and_expect_fail(_step_runner, monkeypatch):
         {
             "action": "type",
             "find": {"role": "text-input"},
+            "text": "",
             "expect": {"text_equals": "x"},
         }
     )
     assert result.status == "fail"
-    assert result.detail["text"] == ""  # text 默认空串
+    assert result.detail["text"] == ""  # text 显式空串（ADR-728 起必填）
     assert result.detail["mode"] == "ime"  # mode 默认 ime
 
 
@@ -1150,8 +1152,9 @@ def test_run_step_set(_step_runner):
     assert result.status == "pass"
     assert result.detail == {"props": {"visible": False, "width": 100}}
     assert len(_step_runner.driver.set_calls) == 2
-    result = _step_runner.run_step({"action": "set", "find": {"objectName": "x"}})
-    assert result.detail == {"props": {}}
+    # ADR-728：set 无 props 是空转假成功，形状校验直接报错
+    with pytest.raises(ScenarioError, match="props"):
+        _step_runner.run_step({"action": "set", "find": {"objectName": "x"}})
     assert len(_step_runner.driver.set_calls) == 2
 
 
@@ -1222,7 +1225,11 @@ def test_run_setup_error_skips_steps_but_still_teardowns(monkeypatch, tmp_path):
 
 def test_run_happy_path_summary_counts(monkeypatch, tmp_path):
     runner = _report_runner(
-        tmp_path, steps_spec=[{"action": "wait"}, {"action": "assert"}]
+        tmp_path,
+        steps_spec=[
+            {"action": "wait"},
+            {"action": "assert", "find": {"objectName": "x"}},
+        ],
     )
     runner.collector.messages.append(_captured("warning", "w1"))
     runner.collector.messages.append(_captured("critical", "Binding loop detected"))

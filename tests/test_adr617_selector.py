@@ -129,7 +129,6 @@ def test_from_dict_full_round_trip() -> None:
             "type": "Button",
             "path": "0/1",
             "props": {"visible": True},
-            "context": "appBridge",
             "index": 2,
         }
     )
@@ -140,7 +139,8 @@ def test_from_dict_full_round_trip() -> None:
     assert sel.type == "Button"
     assert sel.path == "0/1"
     assert sel.props == {"visible": True}
-    assert sel.context == "appBridge"
+    # ADR-728：context 与其它字段并存会被忽略，from_dict 直接报错
+    assert sel.context is None
     assert sel.index == 2
 
 

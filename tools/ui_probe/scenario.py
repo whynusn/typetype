@@ -42,6 +42,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import sys
 import time
 from datetime import date
@@ -104,6 +105,337 @@ class ScenarioError(Exception):
 
 
 # ------------------------------------------------------------------
+# DSL 形状校验（ADR-728）
+#
+# 旧口径只拦未知 expect 字段与未知选择器字段，步骤层与类型层
+# 全靠 truthiness / int() 强转：click 步骤写 expect 不生效、
+# allow_unreachable: "false" 反而豁免、exists: "false" 判过、
+# set 无 props 空转、type 无 text 打空串、wait 的 expect 无
+# until 被忽略——写错的场景照样绿灯，守卫等于不存在。校验
+# 口径：未知字段、错位字段、错类型、空断言一律在执行前报错；
+# 合法场景（47 条 / 808 步）形状不变。
+# ------------------------------------------------------------------
+
+#: 每种动作允许的步骤字段（name/action 之外）
+_STEP_FIELDS = {
+    "wait": {"until", "timeout_ms", "ms"},
+    "pump": {"ms"},
+    "assert": {"find", "expect", "timeout_ms"},
+    "click": {"find", "timeout_ms", "allow_unreachable"},
+    "type": {"find", "text", "mode", "expect", "timeout_ms"},
+    "key": {"key", "find", "modifiers", "timeout_ms"},
+    "call": {"find", "method", "args", "expect", "timeout_ms"},
+    "set": {"find", "props", "timeout_ms"},
+    "snapshot": {"find", "max_nodes"},
+}
+
+_SPEC_FIELDS = {
+    "schema",
+    "name",
+    "description",
+    "mode",
+    "wait_ms",
+    "seed",
+    "steps",
+    "target",
+    "root_width",
+    "root_height",
+    "fixtures",
+}
+
+
+def _is_int(value) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _is_finite_number(value) -> bool:
+    return (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and math.isfinite(value)
+    )
+
+
+def _check_nonneg_int(step: dict, name: str, where: str) -> None:
+    if name in step and not (_is_int(step[name]) and step[name] >= 0):
+        raise ScenarioError(f"{where} {name} 应为非负整数，实际 {step[name]!r}")
+
+
+def validate_expect(expect) -> None:
+    """断言形状校验：错类型/空断言不许静默判过（ADR-728）。"""
+    if not isinstance(expect, dict):
+        raise ScenarioError(
+            f"expect 应为对象，实际 {type(expect).__name__}：{expect!r}"
+        )
+    unknown = set(expect) - _EXPECT_KEYS
+    if unknown:
+        raise ScenarioError(
+            f"断言含未知字段 {sorted(unknown)}（可用：{sorted(_EXPECT_KEYS)}）"
+        )
+    for name in ("exists", "visible", "enabled", "no_new_messages"):
+        if name in expect and not isinstance(expect[name], bool):
+            raise ScenarioError(f"expect.{name} 应为布尔值，实际 {expect[name]!r}")
+    if expect.get("exists") is False:
+        # exists:false 求值后直接返回，其余断言不会被判；
+        # 并存等于写了不生效的断言（no_new_messages 除外，
+        # 它在 evaluate_until 里单独判一次）。
+        extra = set(expect) - {"exists", "no_new_messages"}
+        if extra:
+            raise ScenarioError(
+                f"expect.exists=false 不能与其它断言并存（会被忽略）：{sorted(extra)}"
+            )
+    for name in ("count", "count_gte"):
+        if name in expect and not (_is_int(expect[name]) and expect[name] >= 0):
+            raise ScenarioError(f"expect.{name} 应为非负整数，实际 {expect[name]!r}")
+    if "text_contains" in expect and not (
+        isinstance(expect["text_contains"], str) and expect["text_contains"]
+    ):
+        raise ScenarioError(
+            f"expect.text_contains 应为非空字符串，实际 {expect['text_contains']!r}"
+        )
+    if "text_equals" in expect and not isinstance(expect["text_equals"], str):
+        raise ScenarioError(
+            f"expect.text_equals 应为字符串，实际 {expect['text_equals']!r}"
+        )
+    for name in ("prop_equals", "prop_contains", "prop_gt", "prop_lt"):
+        if name not in expect:
+            continue
+        table = expect[name]
+        if not isinstance(table, dict) or not table:
+            raise ScenarioError(f"expect.{name} 应为非空对象，实际 {table!r}")
+        bad = [k for k in table if not (isinstance(k, str) and k)]
+        if bad:
+            raise ScenarioError(f"expect.{name} 键应为非空字符串，实际 {bad!r}")
+        if name == "prop_contains":
+            bad = [v for v in table.values() if not (isinstance(v, str) and v)]
+            if bad:
+                raise ScenarioError(
+                    f"expect.prop_contains 值应为非空字符串，实际 {bad!r}"
+                )
+        if name in ("prop_gt", "prop_lt"):
+            bad = [v for v in table.values() if not _is_finite_number(v)]
+            if bad:
+                raise ScenarioError(f"expect.{name} 值应为有限数值，实际 {bad!r}")
+    for name in ("prop_true", "prop_false"):
+        if name not in expect:
+            continue
+        names = expect[name]
+        if (
+            not isinstance(names, list)
+            or not names
+            or any(not (isinstance(n, str) and n) for n in names)
+        ):
+            raise ScenarioError(f"expect.{name} 应为非空字符串列表，实际 {names!r}")
+    for name in ("min_width", "min_height"):
+        if name in expect and not (
+            _is_finite_number(expect[name]) and expect[name] >= 0
+        ):
+            raise ScenarioError(
+                f"expect.{name} 应为非负有限数值，实际 {expect[name]!r}"
+            )
+
+
+def _validate_find(find, where: str) -> None:
+    if not isinstance(find, dict) or not find:
+        raise ScenarioError(f"{where} find 应为非空对象，实际 {find!r}")
+    try:
+        Selector.from_dict(find)
+    except ValueError as exc:
+        raise ScenarioError(f"{where} {exc}") from exc
+
+
+def validate_step(step) -> None:
+    """单步形状校验（ADR-728）：未知/错位字段与空动作报错。"""
+    if not isinstance(step, dict):
+        raise ScenarioError(f"步骤应为对象，实际 {type(step).__name__}：{step!r}")
+    action = step.get("action")
+    if action not in _ACTIONS:
+        raise ScenarioError(f"未知动作 {action!r}（可用：{sorted(_ACTIONS)}）")
+    where = f"步骤 {step.get('name') or action!r}（{action}）"
+    if "name" in step and not (isinstance(step["name"], str) and step["name"]):
+        raise ScenarioError(f"{where} name 应为非空字符串，实际 {step['name']!r}")
+    unknown = set(step) - {"name", "action"} - _STEP_FIELDS[action]
+    if unknown:
+        raise ScenarioError(
+            f"{where} 含未知或错位字段 {sorted(unknown)}"
+            f"（{action} 可用：{sorted(_STEP_FIELDS[action])}）"
+        )
+    _check_nonneg_int(step, "timeout_ms", where)
+    _check_nonneg_int(step, "ms", where)
+    if "expect" in step:
+        if not step["expect"]:
+            raise ScenarioError(f"{where} expect 为空等于没写断言")
+        validate_expect(step["expect"])
+
+    if action in ("assert", "click", "type", "call", "set"):
+        if "find" not in step:
+            raise ScenarioError(f"{where} 缺 find（无 find 会匹配根节点假成功）")
+        _validate_find(step["find"], where)
+    if action == "wait":
+        if "until" in step and "ms" in step:
+            raise ScenarioError(f"{where} until 与 ms 不能并存（ms 会被忽略）")
+        if "timeout_ms" in step and "until" not in step:
+            raise ScenarioError(f"{where} timeout_ms 只在 until 等待时生效")
+        if "until" in step:
+            until = step["until"]
+            if not isinstance(until, dict) or set(until) - {"find", "expect"}:
+                raise ScenarioError(
+                    f"{where} until 应为只含 find/expect 的对象，实际 {until!r}"
+                )
+            if "find" not in until:
+                raise ScenarioError(f"{where} until 缺 find")
+            _validate_find(until["find"], where)
+            if "expect" in until:
+                if not until["expect"]:
+                    raise ScenarioError(f"{where} until.expect 为空等于没写断言")
+                validate_expect(until["expect"])
+    elif action == "click":
+        if "allow_unreachable" in step and not isinstance(
+            step["allow_unreachable"], bool
+        ):
+            raise ScenarioError(
+                f"{where} allow_unreachable 应为布尔值，"
+                f"实际 {step['allow_unreachable']!r}"
+            )
+    elif action == "type":
+        if "text" not in step or not isinstance(step["text"], str):
+            raise ScenarioError(
+                f"{where} text 应为字符串（缺省会打空串假成功），"
+                f"实际 {step.get('text')!r}"
+            )
+        if step.get("mode", "ime") not in ("ime", "key", "set"):
+            raise ScenarioError(
+                f"{where} mode 应为 ime/key/set，实际 {step.get('mode')!r}"
+            )
+    elif action == "key":
+        if not (isinstance(step.get("key"), str) and step["key"]):
+            raise ScenarioError(f"{where} key 应为非空字符串，实际 {step.get('key')!r}")
+        if "modifiers" in step:
+            mods = step["modifiers"]
+            if not isinstance(mods, list) or any(
+                not (isinstance(m, str) and m) for m in mods
+            ):
+                raise ScenarioError(f"{where} modifiers 应为字符串列表，实际 {mods!r}")
+        if "find" in step:
+            _validate_find(step["find"], where)
+        elif "timeout_ms" in step:
+            raise ScenarioError(f"{where} timeout_ms 只在带 find 声明收件人时生效")
+    elif action == "call":
+        if not (isinstance(step.get("method"), str) and step["method"]):
+            raise ScenarioError(
+                f"{where} method 应为非空字符串，实际 {step.get('method')!r}"
+            )
+        if "args" in step and not isinstance(step["args"], list):
+            raise ScenarioError(
+                f"{where} args 应为列表（字符串会被逐字拆），实际 {step['args']!r}"
+            )
+    elif action == "set":
+        props = step.get("props")
+        if not isinstance(props, dict) or not props:
+            raise ScenarioError(
+                f"{where} props 应为非空对象（缺省是空转假成功），实际 {props!r}"
+            )
+        bad = [k for k in props if not (isinstance(k, str) and k)]
+        if bad:
+            raise ScenarioError(f"{where} props 键应为非空字符串，实际 {bad!r}")
+    elif action == "snapshot":
+        if "find" in step:
+            _validate_find(step["find"], where)
+        if "max_nodes" in step and not (
+            _is_int(step["max_nodes"]) and step["max_nodes"] > 0
+        ):
+            raise ScenarioError(
+                f"{where} max_nodes 应为正整数，实际 {step['max_nodes']!r}"
+            )
+
+
+def validate_spec(spec) -> list[str]:
+    """整场景形状校验，返回全部错误（空列表 = 合法，ADR-728）。
+
+    run() 在装配前调用：形状写错的场景不启动客户端、一次性
+    报全，而不是跑到那一步才显形或干脆静默绿灯。
+    """
+    errors: list[str] = []
+    if not isinstance(spec, dict):
+        return [f"场景应为对象，实际 {type(spec).__name__}：{spec!r}"]
+    unknown = set(spec) - _SPEC_FIELDS
+    if unknown:
+        errors.append(
+            f"场景含未知字段 {sorted(unknown)}（可用：{sorted(_SPEC_FIELDS)}）"
+        )
+    if spec.get("schema") not in (None, SCENARIO_SCHEMA):
+        errors.append(
+            f"场景 schema 应为 {SCENARIO_SCHEMA}，实际 {spec.get('schema')!r}"
+        )
+    for name in ("name", "description"):
+        if name in spec and not isinstance(spec[name], str):
+            errors.append(f"场景 {name} 应为字符串，实际 {spec[name]!r}")
+    mode = spec.get("mode", "component")
+    if mode not in ("app", "component"):
+        errors.append(f"场景 mode 应为 app/component，实际 {mode!r}")
+        mode = "component"
+    if "wait_ms" in spec and not (_is_int(spec["wait_ms"]) and spec["wait_ms"] >= 0):
+        errors.append(f"场景 wait_ms 应为非负整数，实际 {spec['wait_ms']!r}")
+    if mode == "component":
+        if not (isinstance(spec.get("target"), str) and spec["target"]):
+            errors.append("component 场景缺 target（组件 QML 路径）")
+        for name in ("root_width", "root_height"):
+            if name in spec and not (_is_int(spec[name]) and spec[name] > 0):
+                errors.append(f"场景 {name} 应为正整数，实际 {spec[name]!r}")
+        if "fixtures" in spec and not isinstance(spec["fixtures"], dict):
+            errors.append(f"场景 fixtures 应为对象，实际 {spec['fixtures']!r}")
+        if "seed" in spec:
+            errors.append("seed 只在 mode: app 下有效")
+    else:
+        for name in ("target", "root_width", "root_height", "fixtures"):
+            if name in spec:
+                errors.append(f"app 场景的 {name} 不生效（component 专用字段）")
+        if "seed" in spec:
+            seed = spec["seed"]
+            if not isinstance(seed, dict) or not seed:
+                errors.append(f"场景 seed 应为非空对象，实际 {seed!r}")
+            else:
+                bad = set(seed) - {"config", "files"}
+                if bad:
+                    errors.append(
+                        f"seed 含未知字段 {sorted(bad)}（可用：config/files）"
+                    )
+                if "config" in seed and not isinstance(seed["config"], dict):
+                    errors.append(f"seed.config 应为对象，实际 {seed['config']!r}")
+                if "files" in seed:
+                    files = seed["files"]
+                    if not isinstance(files, list) or not files:
+                        errors.append(f"seed.files 应为非空列表，实际 {files!r}")
+                    else:
+                        for item in files:
+                            if not isinstance(item, dict):
+                                errors.append(f"seed.files 条目应为对象，实际 {item!r}")
+                                continue
+                            bad = set(item) - {"path", "json", "text"}
+                            if bad:
+                                errors.append(
+                                    f"seed.files 条目含未知字段 {sorted(bad)}"
+                                )
+                            if not (isinstance(item.get("path"), str) and item["path"]):
+                                errors.append(
+                                    f"seed.files 条目 path 应为非空字符串，"
+                                    f"实际 {item.get('path')!r}"
+                                )
+                            if ("json" in item) == ("text" in item):
+                                errors.append("seed.files 条目须恰有 json/text 之一")
+    steps = spec.get("steps")
+    if not isinstance(steps, list) or not steps:
+        errors.append(f"场景 steps 应为非空列表，实际 {steps!r}")
+    else:
+        for index, step in enumerate(steps):
+            try:
+                validate_step(step)
+            except ScenarioError as exc:
+                errors.append(f"第 {index + 1} 步：{exc}")
+    return errors
+
+
+# ------------------------------------------------------------------
 # 断言求值
 # ------------------------------------------------------------------
 
@@ -112,11 +444,7 @@ def evaluate_expect(
     runner: "ScenarioRunner", selector: Selector, expect: dict, root
 ) -> dict:
     """求值一组断言，返回 actual 快照（供报告展示实际值）。"""
-    unknown = set(expect) - _EXPECT_KEYS
-    if unknown:
-        raise ScenarioError(
-            f"断言含未知字段 {sorted(unknown)}（可用：{sorted(_EXPECT_KEYS)}）"
-        )
+    validate_expect(expect)
 
     driver = runner.driver
     actual: dict = {}
@@ -185,29 +513,33 @@ def evaluate_expect(
     for name, bound in (expect.get("prop_gt") or {}).items():
         got = read_prop(obj, name)
         actual.setdefault("props", {})[name] = got
-        if not isinstance(got, (int, float)) or got <= bound:
+        # bool 是 int 子类：True > 0 判过是假成功，数值读回不认 bool
+        if not _is_finite_number(got) or got <= bound:
             failures.append(f"属性 {name} 期望 >{bound}，实际 {got!r}")
     for name, bound in (expect.get("prop_lt") or {}).items():
         got = read_prop(obj, name)
         actual.setdefault("props", {})[name] = got
-        if not isinstance(got, (int, float)) or got >= bound:
+        if not _is_finite_number(got) or got >= bound:
             failures.append(f"属性 {name} 期望 <{bound}，实际 {got!r}")
 
+    # visible/enabled 读回必须是真 bool：节点没有该属性时
+    # read_prop 返回 None，旧口径 bool(None)=False 让
+    # visible:false 在无此属性的节点上假成功（ADR-728）。
     if "visible" in expect:
         got = read_prop(obj, "visible")
         actual["visible"] = got
-        if bool(got) != bool(expect["visible"]):
+        if got is not expect["visible"]:
             failures.append(f"visible 期望 {expect['visible']}，实际 {got!r}")
     if "enabled" in expect:
         got = read_prop(obj, "enabled")
         actual["enabled"] = got
-        if bool(got) != bool(expect["enabled"]):
+        if got is not expect["enabled"]:
             failures.append(f"enabled 期望 {expect['enabled']}，实际 {got!r}")
     for key, prop in (("min_width", "width"), ("min_height", "height")):
         if key in expect:
             got = read_prop(obj, prop)
             actual[prop] = got
-            if not isinstance(got, (int, float)) or got < expect[key]:
+            if not _is_finite_number(got) or got < expect[key]:
                 failures.append(f"{prop} 期望 ≥{expect[key]}，实际 {got!r}")
 
     return {"actual": actual, "failures": failures}
@@ -232,6 +564,8 @@ def evaluate_until(
     ``no_new_messages`` 不参与轮询：它消费消息窗口，反复求值会把第一次看到的
     噪声吞掉、第二次假绿。所以先轮询其余条件，成立（或超时）后**只判一次**消息。
     """
+    # 形状错误先于轮询报错：否则会被当成"条件未成立"重试到超时
+    validate_expect(expect)
     msg_expect = {k: v for k, v in expect.items() if k == "no_new_messages"}
     rest = {k: v for k, v in expect.items() if k != "no_new_messages"}
     deadline = time.monotonic() + max(0, timeout_ms) / 1000
@@ -453,9 +787,8 @@ class ScenarioRunner:
         return evaluate_expect(self, selector, step["expect"], root)
 
     def run_step(self, step: dict) -> StepResult:
-        action = step.get("action")
-        if action not in _ACTIONS:
-            raise ScenarioError(f"未知动作 {action!r}（可用：{sorted(_ACTIONS)}）")
+        validate_step(step)
+        action = step["action"]
         name = step.get("name") or action
         started = time.monotonic()
         result = StepResult(name=name, action=action)
@@ -579,10 +912,16 @@ class ScenarioRunner:
         started = time.monotonic()
         steps: list[StepResult] = []
         setup_error = None
-        try:
-            self.setup()
-        except Exception as exc:
-            setup_error = f"{type(exc).__name__}: {exc}"
+        # 装配前形状预检（ADR-728）：写错的场景不启动客户端、
+        # 一次性报全，记 setup_error 而不是静默绿灯。
+        shape_errors = validate_spec(self.spec)
+        if shape_errors:
+            setup_error = "场景形状校验失败：" + "；".join(shape_errors)
+        else:
+            try:
+                self.setup()
+            except Exception as exc:
+                setup_error = f"{type(exc).__name__}: {exc}"
         if setup_error is None:
             # 基线对齐：装配期自身的消息不记账，no_new_messages 判的是
             # "这一步有没有引入新噪声"（装配期噪声由 summary 兜住）
