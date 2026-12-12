@@ -179,7 +179,7 @@ def test_remove_repo_without_runtime_config_skips_cleanup_but_refreshes():
 
 
 def test_remove_repo_unmatched_repo_keeps_empty_pinned_ref():
-    """removeRepo 配置里无此订阅：pinned_ref 保持空串，清主槽。"""
+    """removeRepo 配置里无此订阅：ADR-716 报失败，不清理不刷新。"""
     cache = MagicMock()
     catalog = MagicMock()
     catalog.list_cached.return_value = []
@@ -190,10 +190,14 @@ def test_remove_repo_unmatched_repo_keeps_empty_pinned_ref():
     adapter._runtime_config = config
     adapter._manifest_cache = cache
 
+    failed: list[str] = []
+    adapter.reposLoadFailed.connect(failed.append)
     adapter.removeRepo(URL)
 
-    cache.clear_cache.assert_called_once_with(URL, pinned_ref="")
-    catalog.remove_repo.assert_called_once()
+    assert len(failed) == 1
+    cache.clear_cache.assert_not_called()
+    catalog.remove_repo.assert_not_called()
+    config.remove_source_repo.assert_not_called()
 
 
 def test_remove_repo_not_removed_skips_cleanup():
@@ -290,7 +294,7 @@ def test_set_repo_enabled_config_error_emits_failure():
 def test_confirm_repo_trust_success_refreshes_and_materializes():
     """confirmRepoTrust 成功：确认信任 + 刷新列表 + 后台物化。"""
     catalog = MagicMock()
-    config = MagicMock()
+    config = _config_with_repos([_repo(URL)])
     adapter, pool = _build_adapter(catalog=catalog)
     adapter._runtime_config = config
 
@@ -333,7 +337,7 @@ def test_reject_repo_trust_success_refreshes_and_reemits_cached():
     """rejectRepoTrust 成功：拒绝信任 + 刷新列表 + 重发当前快照。"""
     catalog = MagicMock()
     catalog.list_cached.return_value = [{"entry_id": "e1"}]
-    config = MagicMock()
+    config = _config_with_repos([_repo(URL)])
     adapter, pool = _build_adapter(catalog=catalog)
     adapter._runtime_config = config
     loaded: list[list[dict]] = []
@@ -412,37 +416,30 @@ def test_refresh_repo_empty_url_returns_without_worker():
 
 
 def test_refresh_repo_empty_config_repos_skips_manifest_refresh():
-    """refreshRepo 配置里无订阅：循环零次，直接返回联邦列表。"""
+    """refreshRepo 配置里无订阅：ADR-716 报失败，不起 worker。"""
     config = _config_with_repos([])
-    federation = MagicMock()
-    federation.list_repos.return_value = [{"url": URL}]
     adapter, pool = _build_adapter()
     adapter._runtime_config = config
-    adapter._federation = federation
-    changed: list[list[dict]] = []
-    adapter.reposChanged.connect(changed.append)
+    failed: list[str] = []
+    adapter.reposLoadFailed.connect(failed.append)
 
     adapter.refreshRepo(URL)
-    assert adapter.repos_loading is True
-    pool.started_workers[0].run()
 
-    adapter._manifest_cache.refresh_manifest.assert_not_called()
-    assert changed == [[{"url": URL}]]
     assert adapter.repos_loading is False
+    assert len(failed) == 1
+    assert pool.started_workers == []
+    adapter._manifest_cache.refresh_manifest.assert_not_called()
 
 
 def test_refresh_repo_unmatched_repo_skips_manifest_refresh():
-    """refreshRepo 配置里只有不匹配的订阅：不刷新任何 manifest。"""
+    """refreshRepo 只有不匹配订阅：ADR-716 报失败，不起 worker。"""
     config = _config_with_repos([_repo(OTHER_URL)])
-    federation = MagicMock()
-    federation.list_repos.return_value = []
     adapter, pool = _build_adapter()
     adapter._runtime_config = config
-    adapter._federation = federation
 
     adapter.refreshRepo(URL)
-    pool.started_workers[0].run()
 
+    assert pool.started_workers == []
     adapter._manifest_cache.refresh_manifest.assert_not_called()
 
 
@@ -536,7 +533,7 @@ def test_claims_lookup_claims_not_list_returns_empty():
 
 
 def test_annotate_claims_keeps_non_dict_entry_and_annotates_match():
-    """_annotate_claims：非 dict 条目原样保留，匹配条目注上认领人。"""
+    """_annotate_claims：ADR-716 非 dict 条目过滤，匹配条目注认领人。"""
     adapter, _ = _build_adapter()
     adapter._registry_cache = {
         "claims": [{"repo_id": "r1", "source_id": "s1", "claimed_by": "alice"}]
@@ -546,8 +543,8 @@ def test_annotate_claims_keeps_non_dict_entry_and_annotates_match():
 
     annotated = adapter._annotate_claims(entries)
 
-    assert annotated[0] == "raw-string"
-    assert annotated[1] == {
+    assert len(annotated) == 1
+    assert annotated[0] == {
         "_repo_id": "r1",
         "_source_id": "s1",
         "_claimed_by": "alice",

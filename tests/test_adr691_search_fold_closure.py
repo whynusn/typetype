@@ -142,7 +142,8 @@ def test_wiring_surfaces_use_single_point():
     model = (ROOT / "src/backend/presentation/models/open_library_model.py").read_text(
         encoding="utf-8"
     )
-    assert '" ".join(search_tokens(text or ""))' in model
+    # ADR-716：非 str 忽略 + 截断后仍走 search_tokens 单点
+    assert '" ".join(search_tokens(text[:_MAX_SEARCH_CHARS]))' in model
 
     entry = (ROOT / "src/backend/models/dto/catalog_entry.py").read_text(
         encoding="utf-8"

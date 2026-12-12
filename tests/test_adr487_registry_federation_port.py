@@ -200,6 +200,10 @@ def test_remove_repo_resolves_repo_id_via_port():
     catalog = MagicMock()
     catalog.list_cached.return_value = []
     runtime_config = MagicMock()
+    repo = MagicMock()
+    repo.url = "https://example.test/repo.json"
+    repo.pinned_ref = ""
+    runtime_config.source_repos.repos = [repo]
     runtime_config.remove_source_repo.return_value = True
     adapter, _pool = _adapter(fed, catalog=catalog, runtime_config=runtime_config)
 

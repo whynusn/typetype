@@ -37,6 +37,7 @@ __all__ = [
     "clamp_finite_int",
     "clamp_metric",
     "clean_bounded_text",
+    "clean_identity_text",
     "clean_cursor_position",
     "clean_text_id",
     "finite_float",
@@ -154,6 +155,18 @@ def clean_cursor_position(value: Any) -> int:
     if number is None or number < 0:
         return 0
     return min(number, MAX_QT_INT)
+
+
+def clean_identity_text(value: Any, max_len: int) -> str:
+    """身份字符串清洗（ADR-716）：非 str / 空 / 超长整串拒绝回空串。
+
+    URL / authority / repo_id / group key 等身份不截断——截断即
+    冒充另一身份（与 clean_text_id 同口径）；空串 = 无身份，
+    调用方据此拒绝动作。strip 等规整由调用方在清洗前做。
+    """
+    if not isinstance(value, str) or not value or len(value) > max_len:
+        return ""
+    return value
 
 
 def clean_bounded_text(value: Any, max_len: int) -> str:

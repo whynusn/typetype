@@ -289,6 +289,10 @@ def test_remove_repo_clears_snapshots_of_its_authorities():
     adapter, _ = _build_adapter(catalog=catalog)
     adapter._federation = federation
     adapter._runtime_config = MagicMock()
+    repo = MagicMock()
+    repo.url = "https://example.com/ott-repo.json"
+    repo.pinned_ref = ""
+    adapter._runtime_config.source_repos.repos = [repo]
     adapter._runtime_config.remove_source_repo.return_value = True
 
     adapter.removeRepo("https://example.com/ott-repo.json")
@@ -308,6 +312,9 @@ def test_set_repo_enabled_rematerializes_or_hides():
     catalog.list_cached.return_value = []
     adapter, _ = _build_adapter(catalog=catalog)
     adapter._runtime_config = MagicMock()
+    repo = MagicMock()
+    repo.url = "https://example.com/ott-repo.json"
+    adapter._runtime_config.source_repos.repos = [repo]
     started = []
     adapter._materialize_repo_async = lambda url: started.append(url)
     emitted = []

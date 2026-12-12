@@ -32,7 +32,37 @@ from PySide6.QtCore import (
 )
 
 from ...models.dto.catalog_entry import CatalogEntry
+from ...utils.safe_numbers import clean_identity_text
 from ...utils.text_normalize import search_tokens
+
+# ADR-716：模型直达面有界口径（与 view-state store / ott_sdk.limits
+# 一致）：group key ≤4096、展开状态 ≤500 条、条目 ≤20000
+# （MAX_INSTANCE_ENTRIES 同量级）、搜索词截断 512（查询非身份）。
+_MAX_KEY_CHARS = 4096
+_MAX_EXPLICIT = 500
+_MAX_ENTRIES = 20_000
+_MAX_SEARCH_CHARS = 512
+_MAX_FILTER_CHARS = 512
+
+
+def _clean_explicit(raw: object) -> dict[str, bool]:
+    """store 返回清洗（ADR-716，与 clean_expanded_state 同口径）。
+
+    协议直达面：store 返回 list/str 时旧实现首次 .get 裸崩，
+    {"a": "false"} 让 expanded 角色把字符串发给 QML。只留
+    {有界非空 str 键: bool}，超量保最后写入的。
+    """
+    if not isinstance(raw, dict):
+        return {}
+    cleaned = {
+        k: v
+        for k, v in raw.items()
+        if clean_identity_text(k, _MAX_KEY_CHARS) and isinstance(v, bool)
+    }
+    if len(cleaned) > _MAX_EXPLICIT:
+        cleaned = dict(list(cleaned.items())[-_MAX_EXPLICIT:])
+    return cleaned
+
 
 KIND_HEADER = "header"
 KIND_ENTRY = "entry"
@@ -109,7 +139,7 @@ class OpenLibraryListModel(QAbstractListModel):
     ) -> None:
         super().__init__(parent)
         self._store = state_store
-        self._explicit: dict[str, bool] = (
+        self._explicit: dict[str, bool] = _clean_explicit(
             state_store.load_expanded() if state_store else {}
         )
         self._entries: list[CatalogEntry] = []
@@ -127,12 +157,18 @@ class OpenLibraryListModel(QAbstractListModel):
     # ------------------------------------------------------------------
 
     def rowCount(self, parent: QModelIndex = QModelIndex()) -> int:  # noqa: B008
+        if not isinstance(parent, QModelIndex):
+            return len(self._rows)
         return 0 if parent.isValid() else len(self._rows)
 
     def roleNames(self) -> dict[int, QByteArray]:
         return {r: QByteArray(n.encode()) for r, n in _ROLES.items()}
 
     def data(self, index: QModelIndex, role: int = Qt.ItemDataRole.DisplayRole) -> Any:
+        if not isinstance(index, QModelIndex) or isinstance(role, bool):
+            return None
+        if not isinstance(role, int):
+            return None
         if not index.isValid() or not (0 <= index.row() < len(self._rows)):
             return None
         name = _ROLES.get(role)
@@ -184,8 +220,14 @@ class OpenLibraryListModel(QAbstractListModel):
     # ------------------------------------------------------------------
 
     def set_entries(self, entries: list[dict[str, Any]] | None) -> None:
+        # ADR-716：None 保持既有清空语义；非 list（dict/str/bool/int）
+        # 忽略不毁现有状态——旧实现 dict/str 静默清空、True 裸崩。
+        if entries is not None and not isinstance(entries, list):
+            return
         self._entries = [
-            CatalogEntry.from_dict(e) for e in (entries or []) if isinstance(e, dict)
+            CatalogEntry.from_dict(e)
+            for e in (entries or [])[:_MAX_ENTRIES]
+            if isinstance(e, dict)
         ]
         labels: list[str] = []
         for e in self._entries:
@@ -200,11 +242,13 @@ class OpenLibraryListModel(QAbstractListModel):
 
     @Slot("QVariantList")
     def setEntries(self, entries: list) -> None:  # noqa: N802 - QML 入口
-        self.set_entries(list(entries or []))
+        self.set_entries(entries)  # 非 list 由 set_entries 忽略/None 清空
 
     @Slot(str)
     def setSourceFilter(self, label: str) -> None:  # noqa: N802
-        label = label or ""
+        # ADR-716：非 str / 超长忽略（保现有筛选）；空串 = 清除筛选。
+        if not isinstance(label, str) or len(label) > _MAX_FILTER_CHARS:
+            return
         if label == self._source_filter:
             return
         self._source_filter = label
@@ -214,7 +258,11 @@ class OpenLibraryListModel(QAbstractListModel):
     def setSearch(self, text: str) -> None:  # noqa: N802
         # ADR-691：存折叠后的规范形（全角/大小写/多余空白同查
         # 同值，早退不重建）；matches 侧折叠幂等，结果不变。
-        text = " ".join(search_tokens(text or ""))
+        # ADR-716：非 str 忽略（旧实现 search_tokens 裸崩）；
+        # 超长截断（查询非身份，截断不冒充）。
+        if not isinstance(text, str):
+            return
+        text = " ".join(search_tokens(text[:_MAX_SEARCH_CHARS]))
         if text == self._search:
             return
         self._search = text
@@ -234,12 +282,20 @@ class OpenLibraryListModel(QAbstractListModel):
         return bool(self._groups) and self._groups[0].key == key
 
     def is_expanded(self, key: str) -> bool:
+        if not clean_identity_text(key, _MAX_KEY_CHARS):
+            return False
         if self._search:
             return key not in self._search_collapsed
         return self._explicit.get(key, self.default_expanded(key))
 
     @Slot(str)
     def toggleGroup(self, key: str) -> None:  # noqa: N802
+        # ADR-716：只认当前已知组——未知/毒化键不建幽灵条目、
+        # 不落盘（QML 容器转字符串的幽灵键旧实现真实写盘）。
+        if not clean_identity_text(key, _MAX_KEY_CHARS):
+            return
+        if key not in {g.key for g in self._groups}:
+            return
         if self._search:
             if key in self._search_collapsed:
                 self._search_collapsed.discard(key)
@@ -260,10 +316,15 @@ class OpenLibraryListModel(QAbstractListModel):
         if self._store is None:
             return True
         flush = getattr(self._store, "flush_pending", None)
-        return True if flush is None else flush() is not False
+        # ADR-716：只认真 True（"false" 等真值字符串不算已落盘）。
+        return True if flush is None else flush() is True
 
     @Slot(str)
     def toggleHistory(self, key: str) -> None:  # noqa: N802
+        if not clean_identity_text(key, _MAX_KEY_CHARS):
+            return
+        if key not in {g.key for g in self._groups}:
+            return
         if key in self._show_history:
             self._show_history.discard(key)
         else:

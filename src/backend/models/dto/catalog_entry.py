@@ -36,6 +36,27 @@ def _int(value: Any) -> int:
     return 0
 
 
+# ADR-716：视图边界有界化。身份字段超长整串拒绝（截断造碰撞，
+# 与 ott_sdk.limits 展示截断/身份不截断口径一致）；展示字段截断；
+# max_entries 经 maxEntries 角色进 QML，钳 Qt int 界防溢出。
+_MAX_IDENTITY_CHARS = 4096
+_MAX_DISPLAY_CHARS = 512
+_MAX_QT_INT = 2**31 - 1
+
+
+def _identity(value: Any) -> str:
+    text = _str(value)
+    return text if len(text) <= _MAX_IDENTITY_CHARS else ""
+
+
+def _display(value: Any, max_chars: int = _MAX_DISPLAY_CHARS) -> str:
+    return _str(value)[:max_chars]
+
+
+def _bounded_count(value: Any) -> int:
+    return min(max(_int(value), 0), _MAX_QT_INT)
+
+
 @dataclass(frozen=True)
 class RepoRef:
     """条目所属订阅（repo）。"""
@@ -80,29 +101,32 @@ class CatalogEntry:
     def from_dict(cls, data: dict[str, Any]) -> CatalogEntry:
         tags = data.get("tags")
         return cls(
-            entry_id=_str(data.get("entry_id")),
-            authority=_str(data.get("_authority")) or _str(data.get("authority")),
-            title=_str(data.get("title")),
-            source_label=_str(data.get("_source_label"))
-            or _str(data.get("source_label")),
-            source_type=_str(data.get("_source_type")),
-            # inline 全文（rule/script/bridge）优先，instance 用 preview 摘要
+            entry_id=_identity(data.get("entry_id")),
+            authority=_identity(data.get("_authority"))
+            or _identity(data.get("authority")),
+            title=_display(data.get("title")),
+            source_label=_display(data.get("_source_label"))
+            or _display(data.get("source_label")),
+            source_type=_display(data.get("_source_type"), 128),
+            # inline 全文（rule/script/bridge）优先，instance 用 preview 摘要；
+            # 全文是载入/搜索所需不截断（raw 同样保留），只防非 str。
             preview=_str(data.get("content")) or _str(data.get("preview")),
-            category=_str(data.get("category")),
-            tags=tuple(t for t in tags if isinstance(t, str))
+            category=_display(data.get("category"), 128),
+            tags=tuple(t[:128] for t in tags if isinstance(t, str))[:64]
             if isinstance(tags, list)
             else (),
-            char_count=_int(data.get("char_count")) or _int(data.get("charCount")),
-            rights_license=_str(data.get("_rights_license")) or "unknown",
-            rights_provenance=_str(data.get("_rights_provenance")),
-            rights_status=_str(data.get("_rights_status")) or "active",
-            claimed_by=_str(data.get("_claimed_by")),
+            char_count=_bounded_count(data.get("char_count"))
+            or _bounded_count(data.get("charCount")),
+            rights_license=_display(data.get("_rights_license"), 128) or "unknown",
+            rights_provenance=_display(data.get("_rights_provenance")),
+            rights_status=_display(data.get("_rights_status"), 128) or "active",
+            claimed_by=_display(data.get("_claimed_by"), 128),
             repo=RepoRef(
-                repo_id=_str(data.get("_repo_id")),
-                name=_str(data.get("_repo_name")),
-                url=_str(data.get("_repo_url")),
-                trust_state=_str(data.get("_repo_trust_state")),
-                max_entries=_int(data.get("_repo_max_entries")),
+                repo_id=_identity(data.get("_repo_id")),
+                name=_display(data.get("_repo_name")),
+                url=_identity(data.get("_repo_url")),
+                trust_state=_display(data.get("_repo_trust_state"), 128),
+                max_entries=_bounded_count(data.get("_repo_max_entries")),
             ),
             raw=dict(data),
         )
