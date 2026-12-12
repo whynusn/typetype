@@ -2,7 +2,10 @@
 # verify-framework.sh - Docs Framework V2 完整性验证脚本
 set -uo pipefail
 
+if [[ $# -gt 1 ]]; then echo "用法: verify-framework.sh [PROJECT_ROOT]" >&2; exit 2; fi
 PROJECT_ROOT="${1:-.}"
+# ADR-730：根不存在不许继续跑出一堆误导性失败/假绿。
+if [[ ! -d "$PROJECT_ROOT" ]]; then echo "错误：项目根不存在: $PROJECT_ROOT" >&2; exit 2; fi
 RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'; NC='\033[0m'
 errors=0; warnings=0; passed=0
 
@@ -57,7 +60,8 @@ while IFS= read -r -d '' f; do
     [[ "$link" == http* || "$link" == \#* ]] && continue
     t="${link%%#*}"; fp="$(dirname "$f")/$t"
     if [[ ! -z "$t" && ! -f "$fp" && ! -d "$fp" ]]; then warn "断链: ${f#$PROJECT_ROOT/} -> $t"; bl=$((bl+1)); fi
-  done < <(grep -oP '\[([^\]]+)\]\(\K[^)]+' "$f" 2>/dev/null || true)
+  # ADR-730：不用 grep -P（BSD grep 无此选项会静默漏检断链），改 ERE+sed。
+  done < <(grep -oE '\[[^]]+\]\([^)]+\)' "$f" 2>/dev/null | sed -E 's/^.*\(([^)]+)\)$/\1/' || true)
 done < <(find "${FA[@]}" -print0)
 [[ $bl -eq 0 ]] && pass "链接有效" || fail "$bl 个断链"
 echo ""

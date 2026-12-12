@@ -1383,11 +1383,21 @@ class _DynamicExecVisitor(ast.NodeVisitor):
 
 def check_file(file: Path, repo_root: Path) -> list[Violation]:
     """检查单个文件，返回违规列表。"""
-    rel = file.relative_to(repo_root).as_posix()
+    try:
+        rel = file.relative_to(repo_root).as_posix()
+    except ValueError:
+        rel = str(file)
     try:
         tree = ast.parse(file.read_text(encoding="utf-8"))
-    except (OSError, SyntaxError):
-        return []
+    except (OSError, SyntaxError) as exc:
+        # ADR-730：解析不了的文件不许静默跳过——跳过即假绿。
+        return [
+            Violation(
+                rel,
+                getattr(exc, "lineno", 0) or 0,
+                f"文件无法解析，动态执行面未验收：{exc}（ADR-730）",
+            )
+        ]
     bindings = _collect_bindings(tree)
     visitor = _DynamicExecVisitor(rel, bindings)
     visitor.visit(tree)
@@ -1399,14 +1409,23 @@ def check_tree(repo_root: Path) -> list[Violation]:
     backend_root = repo_root / BACKEND_ROOT
     violations: list[Violation] = []
     files: list[Path] = (
-        sorted(backend_root.rglob("*.py")) if backend_root.is_dir() else []
+        [f for f in sorted(backend_root.rglob("*.py")) if "__pycache__" not in f.parts]
+        if backend_root.is_dir()
+        else []
     )
+    if not files:
+        # ADR-730：根写错 / 树缺失时零扫描不许报通过。
+        return [
+            Violation(
+                str(backend_root),
+                0,
+                "未扫描到任何 backend 文件，动态执行面未验收（ADR-730）",
+            )
+        ]
     entry = repo_root / "main.py"
     if entry.exists():
         files.append(entry)
     for file in files:
-        if "__pycache__" in file.parts:
-            continue
         violations.extend(check_file(file, repo_root))
     return violations
 

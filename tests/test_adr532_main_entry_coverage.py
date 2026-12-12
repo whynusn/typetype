@@ -56,7 +56,10 @@ def _run_as_main(monkeypatch, script: Path, argv: list[str]):
 
 
 def _clean_tree(root: Path) -> Path:
-    root.mkdir(parents=True, exist_ok=True)
+    # ADR-730：干净树须真有文件，空树是未验收不是通过。
+    backend = root / "src" / "backend" / "domain"
+    backend.mkdir(parents=True, exist_ok=True)
+    (backend / "ok.py").write_text("x = 1\n", encoding="utf-8")
     return root
 
 
@@ -191,8 +194,9 @@ def test_debug_rule_main_help_exits_0(monkeypatch):
 
 
 def test_debug_rule_main_empty_entries_exits_0(monkeypatch, capsys):
+    # ADR-730：未抓到 exit 1。
     code = _run_debug_rule(monkeypatch, ["--rule-json", RULE_JSON], [])
-    assert code == 0
+    assert code == 1
     out = capsys.readouterr().out
     assert "未抓到任何条目。可能原因：" in out
     assert "首条请求 URL: https://example.com/list" in out

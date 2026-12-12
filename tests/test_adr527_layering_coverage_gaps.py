@@ -788,16 +788,21 @@ def test_sites_skip_pycache(tmp_path: Path) -> None:
     """``__pycache__`` 下的 .py 不扫描：站点与树检查双双跳过（2071、2193）。"""
     root = _write_tree(tmp_path, {"__pycache__/evil.py": "import_module(name)\n"})
     assert list_dynamic_import_sites(root) == []
-    assert check_tree(root) == []
+    # ADR-730：只剩 pycache 即零扫描，记未验收。
+    violations = check_tree(root)
+    assert len(violations) == 1
+    assert "未扫描到" in violations[0].message
 
 
 def test_sites_skip_syntax_error_file(tmp_path: Path) -> None:
-    """语法错误文件：站点收集与单文件检查双双跳过、不抛异常（2074-2075、2130-2131）。"""
+    """ADR-730：语法错误站点收集跳过，但单文件检查记违规。"""
     root = _write_tree(tmp_path, {"presentation/broken.py": "def broken(:\n"})
     assert list_dynamic_import_sites(root) == []
     broken = root / "src" / "backend" / "presentation" / "broken.py"
     backend = root / "src" / "backend"
-    assert check_file(broken, backend, root) == []
+    violations = check_file(broken, backend, root)
+    assert len(violations) == 1
+    assert "无法解析" in violations[0].message
 
 
 def test_check_file_dot_import_empty_module(tmp_path: Path) -> None:

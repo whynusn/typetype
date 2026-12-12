@@ -61,6 +61,13 @@ jobs:
             --include-data-files=resources/fonts/a.ttf=resources/fonts/a.ttf `
             --noinclude-qt-translations `
             --noinclude-dlls=Qt6WebEngine*
+  build-macos:
+    steps:
+      - run: |
+          python -m nuitka main.py \
+            --include-data-dir=resources/texts=resources/texts \
+            --include-data-files=resources/fonts/a.ttf=resources/fonts/a.ttf \
+            --noinclude-qt-translations
 """
 
 
@@ -180,7 +187,13 @@ def test_build_inventory_no_jobs_returns_empty_report(tmp_path):
 
 # E：format_report —— MISSING / DRIFT / 一致 / UNSHIPPED 四路（168-187）
 def test_format_report_clean_says_consistent_and_zero_unshipped():
-    report = _report({"build-linux": _job(2, 2 * 1_048_576)})
+    # ADR-730：三任务齐全才说「三任务一致」。
+    report = _report(
+        {
+            name: _job(2, 2 * 1_048_576)
+            for name in ("build-linux", "build-windows", "build-macos")
+        }
+    )
     text = inventory.format_report(report)
     assert "build-linux: 2 个文件，2.0 MiB，缺失 0 项" in text
     assert "三任务数据包含项一致，无漂移。" in text
@@ -213,7 +226,8 @@ def test_format_report_missing_drift_and_unshipped_all_listed():
 
 def test_format_report_empty_jobs_prints_headers_only():
     text = inventory.format_report(_report({}))
-    assert "三任务数据包含项一致，无漂移。" in text
+    # ADR-730：零任务不许自称三任务一致。
+    assert "三任务数据包含项一致" not in text
     assert "resources/ 未进包文件 0 个，0.00 MiB" in text
     assert text.endswith("\n")
 
@@ -231,7 +245,8 @@ def test_main_json_mode_returns_zero_and_valid_json(tmp_path, capsys):
     root = _make_root(tmp_path)
     assert inventory.main(["--root", str(root), "--json"]) == 0
     parsed = json.loads(capsys.readouterr().out)
-    assert set(parsed["jobs"]) == {"build-linux", "build-windows"}
+    assert set(parsed["jobs"]) == {"build-linux", "build-windows", "build-macos"}
+    assert parsed["problems"] == []
     assert parsed["drift"] == {}
     assert parsed["jobs"]["build-linux"]["file_count"] == 2
 

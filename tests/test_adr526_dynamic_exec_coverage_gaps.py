@@ -810,23 +810,25 @@ def test_call_kind_subscript_base_path_invisible(tmp_path: Path) -> None:
 
 
 def test_check_file_syntax_error_and_unreadable(tmp_path: Path) -> None:
-    """语法错误文件与目录形 ``.py``：``check_file`` 返回空，不抛异常。"""
+    """ADR-730：语法错误/读不了记违规，不静默跳过。"""
     root = _write_tree(tmp_path, {"ok.py": 'eval("1")\n'})
     backend = root / "src" / "backend"
     (backend / "broken.py").write_text("def f(:\n", encoding="utf-8")
     (backend / "dir.py").mkdir()
-    assert check_file(backend / "broken.py", root) == []
-    assert check_file(backend / "dir.py", root) == []
-    assert len(check_tree(root)) == 1  # 仅 ok.py 的 1 条
+    assert len(check_file(backend / "broken.py", root)) == 1
+    assert len(check_file(backend / "dir.py", root)) == 1
+    assert len(check_tree(root)) == 3  # ok.py + broken + dir.py
 
 
 def test_check_tree_skips_pycache(tmp_path: Path) -> None:
-    """``__pycache__`` 下的 ``.py`` 不扫描，0 条。"""
+    """``__pycache__`` 不扫描；只剩它即零扫描，ADR-730 记未验收。"""
     root = _write_tree(tmp_path, {})
     cached = root / "src" / "backend" / "__pycache__"
     cached.mkdir(parents=True, exist_ok=True)
     (cached / "cached.py").write_text('eval("1")\n', encoding="utf-8")
-    _no_violations(root)
+    violations = check_tree(root)
+    assert len(violations) == 1
+    assert "未扫描到" in violations[0].message
 
 
 def test_clear_target_unknown_form_ignored() -> None:

@@ -227,10 +227,12 @@ def test_collect_duplicate_numbers_rejected_via_contiguity(tmp_path, monkeypatch
 
 
 def test_collect_empty_decisions_returns_empty(tmp_path, monkeypatch):
+    # ADR-730：零 ADR 拒绝，不许绿灯/裸崩。
     decisions = tmp_path / "docs" / "decisions"
     decisions.mkdir(parents=True)
     monkeypatch.setattr(regen, "DECISIONS", decisions)
-    assert regen.collect() == ([], {})
+    with pytest.raises(AssertionError, match="no ADR files"):
+        regen.collect()
 
 
 # ---- render()：进程内收口 ----
@@ -306,7 +308,8 @@ def test_current_rows_table_at_end_of_file(repo3):
 def test_current_rows_without_table_raises_stop_iteration(repo3):
     readme = repo3 / "docs" / "decisions" / "README.md"
     readme.write_text("# 架构决策记录\n\n没有表格。\n", encoding="utf-8")
-    with pytest.raises(StopIteration):
+    # ADR-730：无索引表干净断言，不裸抛 StopIteration。
+    with pytest.raises(AssertionError, match="index table header"):
         regen.current_rows()
 
 
@@ -363,11 +366,11 @@ def test_main_check_prints_at_most_five_diff_lines(monkeypatch, tmp_path, capsys
 
 
 def test_main_without_flags_prints_counts_and_returns_none(monkeypatch, repo3, capsys):
+    # ADR-730：无参数 exit 2，不许什么都不做还绿灯。
     _run_main(monkeypatch, [])
-    assert regen.main() is None
-    out = capsys.readouterr().out
-    assert "ADRs parsed: 3 (001..003)" in out
-    assert "new/changed rows" not in out  # --check 分支未进
+    with pytest.raises(SystemExit) as excinfo:
+        regen.main()
+    assert excinfo.value.code == 2
 
 
 def test_main_apply_repairs_drift_and_updates_stamp(monkeypatch, repo3, capsys):

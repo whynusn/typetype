@@ -31,7 +31,8 @@ from pathlib import Path
 WORKFLOW_REL = Path(".github/workflows/build-release.yml")
 RESOURCES_REL = Path("resources")
 
-_JOB_RE = re.compile(r"^  (build-[A-Za-z]+):\s*$", re.MULTILINE)
+# ADR-730：任务名带数字/连字符（build-plan9）也要认，否则未知任务静默漏检。
+_JOB_RE = re.compile(r"^  (build-[A-Za-z0-9-]+):\s*$", re.MULTILINE)
 _DATA_RE = re.compile(r"--include-data-(dir|files)=(\S+?)=(\S+?)(?:\s|$)")
 _NOINCLUDE_RE = re.compile(r"--noinclude-([A-Za-z0-9_.\-*]+)")
 
@@ -125,7 +126,8 @@ def unshipped_resource_files(root: Path, includes: list[DataInclude]) -> list[Pa
 def build_inventory(root: Path) -> dict:
     """对仓库根目录做一次完整清查，返回可 JSON 化的报告。"""
     workflow_path = root / WORKFLOW_REL
-    jobs = parse_workflow(workflow_path.read_text(encoding="utf-8"))
+    workflow_text = workflow_path.read_text(encoding="utf-8")
+    jobs = parse_workflow(workflow_text)
     report_jobs: dict[str, JobInventory] = {}
     for name, parsed in jobs.items():
         files, missing = expand_includes(root, parsed["includes"])
@@ -138,6 +140,29 @@ def build_inventory(root: Path) -> dict:
         )
     first = next(iter(report_jobs.values()), None)
     dead = unshipped_resource_files(root, first.includes) if first is not None else []
+    # ADR-730：零任务 / 缺任务 / 重名任务 / 空包含 / 缺 Qt 翻译排除
+    # 都不许绿灯——此前零任务也报「三任务一致」exit 0。
+    problems: list[str] = []
+    expected = {"build-linux", "build-windows", "build-macos"}
+    for name in sorted(expected - set(report_jobs)):
+        problems.append(f"缺少打包任务 {name}")
+    for name in sorted(set(report_jobs) - expected):
+        problems.append(f"未知打包任务 {name}")
+    headers = _JOB_RE.findall(workflow_text)
+    if len(headers) != len(set(headers)):
+        problems.append("打包任务重名，后者覆盖前者")
+    for name, job in report_jobs.items():
+        if not job.includes:
+            problems.append(f"{name} 无数据包含项")
+        elif not job.files and not job.missing:
+            problems.append(f"{name} 数据包含项展开为零文件")
+        if "qt-translations" not in job.noincludes:
+            problems.append(f"{name} 缺 --noinclude-qt-translations")
+        for item in job.includes:
+            for label, value in (("源", item.source), ("目标", item.dest)):
+                parts = Path(value).parts
+                if Path(value).is_absolute() or ".." in parts or not value.strip():
+                    problems.append(f"{name} 包含项{label}路径逃逸：{value!r}")
     include_sets = {
         name: {i.key() for i in job.includes} for name, job in report_jobs.items()
     }
@@ -159,6 +184,7 @@ def build_inventory(root: Path) -> dict:
             for name, job in report_jobs.items()
         },
         "drift": drift,
+        "problems": problems,
         "unshipped_resource_files": [str(p.relative_to(root)) for p in dead],
         "unshipped_resource_bytes": sum(p.stat().st_size for p in dead),
     }
@@ -174,10 +200,14 @@ def format_report(report: dict) -> str:
         )
         for missing in job["missing"]:
             lines.append(f"  MISSING {missing}")
+    for problem in report.get("problems", []):
+        lines.append(f"PROBLEM {problem}")
     if report["drift"]:
         lines.append(f"DRIFT {report['drift']}")
-    else:
+    elif len(report["jobs"]) == 3 and not report.get("problems"):
         lines.append("三任务数据包含项一致，无漂移。")
+    else:
+        lines.append("数据包含项无跨任务漂移（任务集见 PROBLEM）。")
     lines.append(
         f"resources/ 未进包文件 {len(report['unshipped_resource_files'])} 个，"
         f"{report['unshipped_resource_bytes'] / 1_048_576:.2f} MiB"
@@ -207,13 +237,18 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
+    if not args.root.is_dir() or not (args.root / WORKFLOW_REL).is_file():
+        print(f"错误：仓库根或 workflow 不存在：{args.root}", file=sys.stderr)
+        return 2
     report = build_inventory(args.root)
     if args.json:
         print(json.dumps(report, ensure_ascii=False, indent=2))
     else:
         print(format_report(report), end="")
-    failed = any(job["missing"] for job in report["jobs"].values()) or bool(
-        report["drift"]
+    failed = (
+        any(job["missing"] for job in report["jobs"].values())
+        or bool(report["drift"])
+        or bool(report.get("problems"))
     )
     return 1 if failed else 0
 

@@ -2127,8 +2127,15 @@ def check_file(file: Path, backend_root: Path, repo_root: Path) -> list[Violatio
         return []
     try:
         tree = ast.parse(file.read_text(encoding="utf-8"))
-    except (OSError, SyntaxError):
-        return []
+    except (OSError, SyntaxError) as exc:
+        # ADR-730：解析不了的文件不许静默跳过——跳过即假绿。
+        return [
+            Violation(
+                str(file),
+                getattr(exc, "lineno", 0) or 0,
+                f"文件无法解析，分层未验收：{exc}（ADR-730）",
+            )
+        ]
     bindings = _collect_bindings(tree)
     violations: list[Violation] = []
     for node in ast.walk(tree):
@@ -2184,13 +2191,22 @@ def check_tree(repo_root: Path) -> list[Violation]:
     """
     backend_root = repo_root / BACKEND_ROOT
     violations: list[Violation] = []
-    files = sorted(backend_root.rglob("*.py"))
+    files = [
+        f for f in sorted(backend_root.rglob("*.py")) if "__pycache__" not in f.parts
+    ]
+    if not files:
+        # ADR-730：根写错 / 树缺失时零扫描不许报通过。
+        return [
+            Violation(
+                str(backend_root),
+                0,
+                "未扫描到任何 backend 文件，分层未验收（ADR-730）",
+            )
+        ]
     entry = repo_root / "main.py"
     if entry.exists():
         files.append(entry)
     for file in files:
-        if "__pycache__" in file.parts:
-            continue
         violations.extend(check_file(file, backend_root, repo_root))
     violations.extend(check_dynamic_import_sites(repo_root))
     return violations

@@ -92,9 +92,11 @@ def test_load_rule_file_missing_exits_1(tmp_path, capsys):
 
 
 def test_load_rule_file_invalid_json_raises(tmp_path):
+    # ADR-730：坏 JSON 干净 exit 1，不裸抛。
     path = _write_rule_file(tmp_path, "{not json")
-    with pytest.raises(json.JSONDecodeError):
+    with pytest.raises(SystemExit) as excinfo:
         debug.load_rule(_args(rule_file=str(path)))
+    assert excinfo.value.code == 1
 
 
 def test_load_rule_file_non_dict_json_exits_1(tmp_path, capsys):
@@ -143,8 +145,10 @@ def test_load_rule_json_non_dict_exits_1(capsys):
 
 
 def test_load_rule_json_invalid_json_raises():
-    with pytest.raises(json.JSONDecodeError):
+    # ADR-730：坏 JSON 干净 exit 1，不裸抛。
+    with pytest.raises(SystemExit) as excinfo:
         debug.load_rule(_args(rule_json="{not json"))
+    assert excinfo.value.code == 1
 
 
 def test_load_rule_neither_source_exits_1(capsys):
@@ -155,12 +159,13 @@ def test_load_rule_neither_source_exits_1(capsys):
 
 
 def test_load_rule_file_wins_when_both_given(tmp_path):
+    # ADR-730：两者同给干净拒绝，不静默以文件为准。
     path = _write_rule_file(tmp_path, RULE)
-    rule, rule_id = debug.load_rule(
-        _args(rule_file=str(path), rule_json=json.dumps({"request": {}}))
-    )
-    assert rule == RULE
-    assert rule_id == "my-rule"
+    with pytest.raises(SystemExit) as excinfo:
+        debug.load_rule(
+            _args(rule_file=str(path), rule_json=json.dumps({"request": {}}))
+        )
+    assert excinfo.value.code == 1
 
 
 # ---- main()：解释器与 httpx 均以 fake 替身 ----
@@ -279,11 +284,11 @@ def test_main_passes_max_pages_and_max_bytes_through(monkeypatch, capsys):
     assert interpreter.max_bytes == 512
 
 
-def test_main_empty_entries_prints_reasons_and_exits_0(monkeypatch, capsys):
+def test_main_empty_entries_prints_reasons_and_exits_1(monkeypatch, capsys):
     _run_main(monkeypatch, ["--rule-json", RULE_JSON], [])
     with pytest.raises(SystemExit) as excinfo:
         debug.main()
-    assert excinfo.value.code == 0
+    assert excinfo.value.code == 1  # ADR-730：未抓到不许绿灯
     out = capsys.readouterr().out
     assert "未抓到任何条目。可能原因：" in out
     assert "URL 校验失败" in out
@@ -296,7 +301,7 @@ def test_main_none_entries_takes_empty_path(monkeypatch, capsys):
     _run_main(monkeypatch, ["--rule-json", RULE_JSON], None)
     with pytest.raises(SystemExit) as excinfo:
         debug.main()
-    assert excinfo.value.code == 0
+    assert excinfo.value.code == 1  # ADR-730：未抓到不许绿灯
     assert "未抓到任何条目" in capsys.readouterr().out
 
 
@@ -305,7 +310,7 @@ def test_main_empty_entries_without_request_url_shows_na(monkeypatch, capsys):
     _run_main(monkeypatch, ["--rule-json", rule_json], [])
     with pytest.raises(SystemExit) as excinfo:
         debug.main()
-    assert excinfo.value.code == 0
+    assert excinfo.value.code == 1  # ADR-730：未抓到不许绿灯
     assert "首条请求 URL: N/A" in capsys.readouterr().out
 
 

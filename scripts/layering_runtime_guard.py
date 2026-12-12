@@ -354,9 +354,13 @@ def check_tree_imports(
     缓存前先被首次导入触发，尽可能多地覆盖首次导入边。已缓存目标的
     边不重复判定（见模块 docstring 的覆盖口径）。
     """
-    sys.path.insert(0, str(repo_root))
-    install(root)
     names = _iter_tree_modules(repo_root, root)
+    if not names:
+        # ADR-730：根写错 / 树缺失时零导入不许报通过。
+        return [], [f"未枚举到任何模块，运行时分层未验收：{root}（ADR-730）"]
+    if str(repo_root) not in sys.path:
+        sys.path.insert(0, str(repo_root))
+    install(root)
     names.sort(
         key=lambda n: (
             _LAYER_FIRST_ORDER.index(n.split(".")[2])
