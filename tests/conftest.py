@@ -14,6 +14,7 @@
 
 import importlib.util
 import sys
+import types
 from pathlib import Path
 
 import pytest
@@ -35,6 +36,37 @@ _guard = importlib.util.module_from_spec(_GUARD_SPEC)
 sys.modules["layering_runtime_guard"] = _guard
 _GUARD_SPEC.loader.exec_module(_guard)
 _guard.install()  # root 默认为 "src.backend"
+
+_WIN32_FCNTL_TESTS = {
+    "test_adr559_src_gaps.py",
+    "test_adr560_src_gaps.py",
+}
+_LINUX_ONLY_SANDBOX_TESTS = {
+    "test_adr567_src_gaps.py",
+    "test_adr568_src_gaps.py",
+}
+
+# Windows Python has no fcntl. These tests only exercise fcntl-backed file-lock
+# branches; insert a placeholder so collection can apply the platform skip below
+# instead of failing before pytest reaches the test items.
+if sys.platform == "win32":
+    sys.modules.setdefault("fcntl", types.ModuleType("fcntl"))
+
+
+def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
+    """Skip platform-only test files without importing Linux internals on CI."""
+    for item in items:
+        test_file = Path(item.fspath).name
+        if sys.platform == "win32" and test_file in _WIN32_FCNTL_TESTS:
+            item.add_marker(
+                pytest.mark.skip(
+                    reason="fcntl file-lock tests require a non-Windows platform"
+                )
+            )
+        elif sys.platform != "linux" and test_file in _LINUX_ONLY_SANDBOX_TESTS:
+            item.add_marker(
+                pytest.mark.skip(reason="Landlock/seccomp internals are Linux-only")
+            )
 
 
 @pytest.fixture(autouse=True)
