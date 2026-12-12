@@ -18,7 +18,13 @@ from PySide6.QtQuick import QQuickTextDocument
 from ..ports.key_codes import KeyCodes
 from ..utils.logger import log_info, log_warning
 from ..utils.safe_json import bounded_json_loads
-from ..utils.safe_numbers import finite_float, finite_int
+from ..utils.safe_numbers import (
+    clean_bounded_text,
+    clean_cursor_position,
+    clean_text_id,
+    finite_float,
+    finite_int,
+)
 from ..utils.slice_criteria import infer_condition_on
 from ..utils.slice_snapshot import (
     sanitize_advance_mode,
@@ -986,7 +992,11 @@ class Bridge(QObject):
     def _on_update_check_finished(
         self, available: bool, version: str, error: str
     ) -> None:
-        self._update_available = bool(available)
+        # ADR-715：信号载荷形状收口，容器/十万字不进 QML 属性。
+        available = available is True
+        version = version if isinstance(version, str) and len(version) <= 128 else ""
+        error = clean_bounded_text(error, 512)
+        self._update_available = available
         self._update_version = version if available else ""
         self.updateCheckFinished.emit(available, version, error)
 
@@ -1005,6 +1015,9 @@ class Bridge(QObject):
     @Slot(str)
     def downloadAndInstallUpdate(self, version: str) -> None:
         """下载并安装指定版本。无适配器时回失败状态（ADR-632 同款）。"""
+        if not isinstance(version, str) or not version.strip() or len(version) > 128:
+            self.updateStatusChanged.emit("error:更新版本无效")
+            return
         if self._update_adapter:
             self._update_adapter.download_and_install(version)
         else:
@@ -1049,6 +1062,9 @@ class Bridge(QObject):
             self._update_adapter.start_auto_check()
 
     def on_key_received(self, keyCode: int, deviceName: str) -> None:
+        # ADR-715：设备回调形状收口，非 int 键码不进统计链。
+        if isinstance(keyCode, bool) or not isinstance(keyCode, int):
+            return
         if not self._lower_pane_focused or KeyCodes.is_modifier(keyCode):
             return
 
@@ -1319,11 +1335,13 @@ class Bridge(QObject):
 
     @Slot(bool)
     def setLowerPaneFocused(self, focused: bool) -> None:
-        self._lower_pane_focused = focused
+        if isinstance(focused, bool):
+            self._lower_pane_focused = focused
 
     @Slot(str, int)
     def handleCommittedText(self, s: str, growLength: int) -> None:
-        self._typing_adapter.handleCommittedText(s, growLength)
+        if isinstance(s, str):
+            self._typing_adapter.handleCommittedText(s, growLength)
 
     @Slot(QQuickTextDocument)
     @Slot(QQuickTextDocument, str)
@@ -1338,15 +1356,18 @@ class Bridge(QObject):
     @Slot(str)
     def setTextTitle(self, title: str) -> None:
         """设置当前文本标题（用于上传）。"""
-        self._typing_adapter.setTextTitle(title)
+        self._typing_adapter.setTextTitle(clean_bounded_text(title, 512))
         self.windowTitleChanged.emit()
         self.textTitleChanged.emit()
 
     @Slot(int)
     def setTextId(self, text_id: int) -> None:
         """设置当前文本ID（用于成绩提交）。"""
-        self._text_id = text_id
-        self._typing_adapter.setTextId(text_id if text_id > 0 else None)
+        # ADR-715：非法身份回 0（None/容器此前 `> 0` 裸崩，
+        # 巨数驻留且 textId 属性 emit 溢出）。
+        cleaned = clean_text_id(text_id)
+        self._text_id = cleaned
+        self._typing_adapter.setTextId(cleaned or None)
         self.textIdChanged.emit()
 
     @Slot(str, str)
@@ -1360,8 +1381,11 @@ class Bridge(QObject):
         与 setupSliceMode 的区别：不进入 slice_mode。
         复用 textLoaded 信号链：QML applyLoadedText → handleLoadedText。
         """
-        if not text:
+        if not isinstance(text, str) or not text:
             return
+        source_key = clean_bounded_text(source_key, 512)
+        title = clean_bounded_text(title, 512)
+        text_id = clean_text_id(text_id)
         self._coordinator.invalidate_request()
         # 确保退出之前可能的分片模式
         if self._typing_adapter.is_slice_mode():
@@ -1393,6 +1417,8 @@ class Bridge(QObject):
 
     @Slot(str)
     def requestLoadText(self, source_key: str) -> None:
+        if not isinstance(source_key, str) or len(source_key) > 512:
+            return
         if self._typing_adapter.is_slice_mode():
             return
         self._coordinator.invalidate_request()
@@ -1443,7 +1469,8 @@ class Bridge(QObject):
 
     @Slot(bool)
     def handleStartStatus(self, status: bool) -> None:
-        self._typing_adapter.handleStartStatus(status)
+        if isinstance(status, bool):
+            self._typing_adapter.handleStartStatus(status)
 
     @Slot(result=bool)
     def isStart(self) -> bool:
@@ -1459,8 +1486,9 @@ class Bridge(QObject):
 
     @Slot(int)
     def setCursorPos(self, newPos: int):
-        self._typing_adapter.setCursorPosition(newPos)
-        self.cursorPosChanged.emit(newPos)
+        cleaned = clean_cursor_position(newPos)
+        self._typing_adapter.setCursorPosition(cleaned)
+        self.cursorPosChanged.emit(cleaned)
 
     @Slot(result="QVariantList")
     def getScoreTextOptions(self) -> list[dict[str, str]]:
@@ -1468,10 +1496,14 @@ class Bridge(QObject):
 
     @Slot(str, result=bool)
     def isScoreTextItemEnabled(self, key: str) -> bool:
-        return self._typing_adapter.is_score_text_item_enabled(key)
+        return isinstance(key, str) and bool(
+            self._typing_adapter.is_score_text_item_enabled(key)
+        )
 
     @Slot(str, bool)
     def setScoreTextItemEnabled(self, key: str, enabled: bool) -> None:
+        if not isinstance(key, str) or not isinstance(enabled, bool):
+            return
         self._typing_adapter.set_score_text_item_enabled(key, enabled)
         self.scoreTextConfigChanged.emit()
 

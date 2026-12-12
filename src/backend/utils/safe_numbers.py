@@ -30,11 +30,15 @@ import math
 from typing import Any
 
 __all__ = [
+    "MAX_QT_INT",
     "MAX_SAFE_COUNT",
     "MAX_SAFE_METRIC",
     "clamp_count",
     "clamp_finite_int",
     "clamp_metric",
+    "clean_bounded_text",
+    "clean_cursor_position",
+    "clean_text_id",
     "finite_float",
     "finite_int",
     "is_finite_number",
@@ -45,6 +49,9 @@ __all__ = [
 # float 精确整数范围（2**53）与 Qt int64 内。指标 10**12：单场速度/
 # 耗时/比率远不及此，2000 条求和不溢出 float。
 MAX_SAFE_COUNT = 10**15
+# ADR-715：Qt int 属性/信号（textId / cursorPosChanged 等）是
+# 32 位有符号，超界值 emit 时 OverflowError / 静默截断。
+MAX_QT_INT = 2**31 - 1
 MAX_SAFE_METRIC = 10.0**12
 
 
@@ -112,3 +119,49 @@ def is_finite_number(value: Any) -> bool:
         return math.isfinite(float(value))
     except OverflowError:
         return False
+
+
+def _integral(value: Any) -> int | None:
+    """真 int 或整数值 float → int；bool/非整数/非有限 → None。"""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float) and math.isfinite(value) and value.is_integer():
+        return int(value)
+    return None
+
+
+def clean_text_id(value: Any) -> int:
+    """文本身份清洗（ADR-715）：正 int 且不超 Qt int 界才认。
+
+    身份不截断、不钳制——10**30 钳到上限会冒充另一篇文本，
+    3.7 截成 3 同理；非法一律回 0（无身份，与 QML setTextId(0)
+    同义）。整数值 float（JS 数字直达）认。
+    """
+    number = _integral(value)
+    if number is None or not 0 < number <= MAX_QT_INT:
+        return 0
+    return number
+
+
+def clean_cursor_position(value: Any) -> int:
+    """光标位置清洗（ADR-715）：非法/负数回 0，超 Qt int 界饱和。
+
+    位置是量不是身份，饱和与既有钳制口径一致；bool 不算位置。
+    """
+    number = _integral(value)
+    if number is None or number < 0:
+        return 0
+    return min(number, MAX_QT_INT)
+
+
+def clean_bounded_text(value: Any, max_len: int) -> str:
+    """有界展示文本清洗（ADR-715）：非 str 回空串，超长截断。
+
+    只用于标题等展示文本；版本/身份类字符串不得用截断清洗
+    （截断即冒充），调用方应整串拒绝。
+    """
+    if not isinstance(value, str):
+        return ""
+    return value[:max_len]

@@ -13,6 +13,7 @@ from ...models.dto.score_dto import (
 )
 from ...models.entity.session_stat import SessionStat
 from ...ports.clipboard import ClipboardWriter
+from ...utils.safe_numbers import clamp_finite_int
 from ...utils.slice_snapshot import sanitize_slice_stats
 
 if TYPE_CHECKING:
@@ -139,10 +140,13 @@ class ScoreGateway:
         ]
 
     def is_score_text_item_enabled(self, key: str) -> bool:
-        return key in set(self.enabled_optional_items)
+        # ADR-715：unhashable 键（list/dict 直达）不裸崩。
+        return isinstance(key, str) and key in set(self.enabled_optional_items)
 
     def set_score_text_item_enabled(self, key: str, enabled: bool) -> None:
-        if key not in SCORE_TEXT_OPTIONAL_KEYS:
+        if not isinstance(key, str) or key not in SCORE_TEXT_OPTIONAL_KEYS:
+            return
+        if not isinstance(enabled, bool):
             return
         current = set(self.enabled_optional_items)
         if enabled:
@@ -170,12 +174,13 @@ class ScoreGateway:
             seen: set[str] = set()
             cleaned: list[str] = []
             for item in enabled_optional_items:
-                if item in allowed and item not in seen:
+                if isinstance(item, str) and item in allowed and item not in seen:
                     cleaned.append(item)
                     seen.add(item)
             self._enabled_optional_items = cleaned
         if slow_chars_limit is not None:
-            self._slow_chars_limit = min(max(int(slow_chars_limit), 1), 10)
+            # ADR-715：与 ScoreTextConfig 同口径，非法回默认 10 不裸崩。
+            self._slow_chars_limit = clamp_finite_int(slow_chars_limit, 1, 10, 10)
 
     def build_score_message(self, score_data: SessionStat | None) -> str:
         """构建分数摘要 HTML。"""

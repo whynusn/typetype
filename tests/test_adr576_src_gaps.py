@@ -221,7 +221,8 @@ class TestSetTextTitleAndId:
 
         bridge.setTextId(-3)
 
-        assert bridge._text_id == -3
+        # ADR-715：非法身份清洗为 0，不再驻留负数。
+        assert bridge._text_id == 0
         bridge._typing_adapter.setTextId.assert_called_once_with(None)
         assert events == [()]
 

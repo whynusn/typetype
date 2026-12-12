@@ -15,6 +15,7 @@ from __future__ import annotations
 
 from enum import Enum, auto
 
+from ..utils.safe_numbers import clean_text_id
 from ..utils.slice_snapshot import (
     sanitize_pass_count,
     sanitize_slice_metrics,
@@ -595,7 +596,8 @@ class TypingSessionContext:
     # === 回调 ===
 
     def set_text_id(self, text_id: int | None) -> None:
-        self._text_id = text_id
+        # ADR-715：与 TypingService 同口径，非法身份回 None。
+        self._text_id = clean_text_id(text_id) or None
 
     def set_slice_index(self, idx: int) -> None:
         """直接设置当前片索引（用于无尽循环模式）。"""

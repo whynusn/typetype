@@ -22,6 +22,13 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from ..utils.logger import log_debug, log_debug_enabled
+from ..utils.safe_numbers import (
+    MAX_SAFE_COUNT,
+    clean_bounded_text,
+    clean_cursor_position,
+    clean_text_id,
+    finite_int,
+)
 from ..utils.text_normalize import typing_chars_match
 from .services.char_stats_service import CharStatsService
 
@@ -238,7 +245,15 @@ def apply_event(
     if isinstance(event, SessionReset):
         raise TypeError("SessionReset 由回放循环处理，不可直接 apply")
     if isinstance(event, TotalCharsSet):
-        state.total_chars = event.total
+        # ADR-715：事件是回放面，毒化总量不进状态（负数/容器/
+        # 巨数会毒化进度除法与完成判定）。
+        state.total_chars = min(
+            max(
+                finite_int(event.total, 0) if not isinstance(event.total, bool) else 0,
+                0,
+            ),
+            MAX_SAFE_COUNT,
+        )
         s.char_count = 0
         state.typed_text = ""  # ADR-687：与 char_count 同口径归零
         s.wrong_char_count = 0
@@ -260,19 +275,20 @@ def apply_event(
         state.peak_code_length = float("inf")
         return [], False
     if isinstance(event, PlainDocSet):
-        state.plain_doc = event.text
+        state.plain_doc = event.text if isinstance(event.text, str) else ""
         return [], False
     if isinstance(event, TextIdSet):
-        state.text_id = event.text_id
+        cleaned_id = clean_text_id(event.text_id)
+        state.text_id = cleaned_id or None
         return [], False
     if isinstance(event, TextTitleSet):
-        state.text_title = event.title
+        state.text_title = clean_bounded_text(event.title, 512)
         return [], False
     if isinstance(event, ReadOnlySet):
-        state.is_read_only = event.read_only
+        state.is_read_only = event.read_only is True
         return [], False
     if isinstance(event, CursorMoved):
-        state.cursor_position = event.position
+        state.cursor_position = clean_cursor_position(event.position)
         return [], False
     if isinstance(event, KeyCounted):
         s.key_stroke_count += 1

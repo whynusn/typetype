@@ -200,6 +200,12 @@ class UpdateAdapter(QObject):
         start_worker(self._thread_pool, worker)
 
     def _on_check_finished(self, available: bool, version: str, error: str) -> None:
+        # ADR-715：worker 回包形状收口——available 只认 bool，
+        # version/error 非 str 或超长回空，不把容器/十万字发给 QML。
+        available = available is True
+        version = version if isinstance(version, str) and len(version) <= 128 else ""
+        error = error if isinstance(error, str) else ""
+        error = error[:512]
         # ADR-632：手动复查已排队时，自动回包不向 UI 发射——它不是
         # 用户这次点击的结果（失败已静默、节流跳过与无新版同形）；
         # 强制复查的回包才是。可用版本信息保留，复查会重新确认。
@@ -233,6 +239,11 @@ class UpdateAdapter(QObject):
 
     def download_and_install(self, version: str) -> None:
         """下载并安装指定版本（后台）。"""
+        # ADR-715：版本是身份，非法/超长整串拒绝并回失败状态，
+        # 不截断冒充、不起 worker 空转联网。
+        if not isinstance(version, str) or not version.strip() or len(version) > 128:
+            self.statusChanged.emit("error:更新版本无效")
+            return
         if self._downloading:
             return
         self._downloading = True
@@ -306,13 +317,16 @@ class UpdateAdapter(QObject):
         if info is None:
             return ""
         for asset in info.assets or []:
-            if asset.get("name") == asset_name:
+            if isinstance(asset, dict) and asset.get("name") == asset_name:
                 return str(asset.get("sha256") or "")
         return ""
 
     @staticmethod
     def _version_key(value: str) -> str:
-        return str(value or "").strip().lstrip("vV")
+        # ADR-715：非 str 不 str() 垃圾化成版本身份，超长回空。
+        if not isinstance(value, str) or len(value) > 128:
+            return ""
+        return value.strip().lstrip("vV")
 
     def _info_for_version(self, version: str):
         """返回与目标版本严格匹配的清单，拒绝 latest 竞态覆盖。"""

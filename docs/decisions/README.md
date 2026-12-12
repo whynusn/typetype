@@ -731,6 +731,7 @@
 | 712 | [遗留本地状态形状收口——font_config / 设备路径 / 正则 worker 不再裸崩](./712-legacy-state-shape-closure.md) | 2026-12-12 | accepted |
 | 713 | [RinUI ui 段 / runner 配置形状收口——毒化配置不再崩启动与抹整份配置](./713-ui-runner-shape-closure.md) | 2026-12-12 | accepted |
 | 714 | [ThemeManager / RinUI 主题直达面形状收口——非法色不落盘、未知效果不发信号、系统主题异常不裸崩](./714-theme-manager-shape-closure.md) | 2026-12-12 | accepted |
+| 715 | [Bridge Slot / 打字身份直达面形状收口——非法身份不驻留、光标不溢出、版本不冒充](./715-bridge-slot-shape-closure.md) | 2026-12-12 | accepted |
 
 ---
 

@@ -23,6 +23,7 @@ from ...application.session_context import SourceMode, TypingSessionContext
 from ...config.runtime_config import RuntimeConfig
 from ...domain.metrics import MetricContext, PeakValues, build_slice_stats
 from ...domain.services.typing_service import TypingService
+from ...utils.safe_numbers import MAX_QT_INT, clean_cursor_position, clean_text_id
 from ...utils.text_normalize import normalize_text, shuffle_text_clusters
 
 
@@ -332,6 +333,17 @@ class TypingAdapter(QObject):
             self._typing_service.record_punct_key(key_code)
 
     def handleCommittedText(self, s: str, grow_length: int) -> None:
+        # ADR-715：上屏直达面形状收口——非 str 文本/非整数增量
+        # 直接忽略（normalize 对 None 裸崩、增量比较对容器裸崩）；
+        # 增量饱和到 Qt int 界，防 abs 巨数空转。
+        if not isinstance(s, str):
+            return
+        if isinstance(grow_length, bool) or not isinstance(grow_length, int):
+            if isinstance(grow_length, float) and grow_length.is_integer():
+                grow_length = int(grow_length)
+            else:
+                return
+        grow_length = max(-MAX_QT_INT, min(MAX_QT_INT, grow_length))
         # 评分完成后的异步窗口内 UpperPane 可能已被清空，此时残留的 IME
         # 回流或 onTextChanged 会产生越界 setPosition。read_only 已在
         # _check_typing_complete 中优先设置，直接拒绝即可。
@@ -434,11 +446,15 @@ class TypingAdapter(QObject):
 
     def setTextId(self, text_id: int | None) -> None:
         """设置当前文本ID（用于成绩提交）。"""
-        self._typing_service.set_text_id(text_id)
+        cleaned = clean_text_id(text_id) or None
+        self._typing_service.set_text_id(cleaned)
         if self._session_context:
-            self._session_context.set_text_id(text_id)
+            self._session_context.set_text_id(cleaned)
 
     def handleStartStatus(self, status: bool) -> None:
+        # ADR-715：只认真 bool——"false" 字符串为真会误启动计时。
+        if not isinstance(status, bool):
+            return
         if self._typing_service.state.is_started != status:
             if status:
                 was_paused = self._is_paused
@@ -575,7 +591,7 @@ class TypingAdapter(QObject):
         return self.pauseTyping()
 
     def setCursorPosition(self, new_pos: int):
-        self._typing_service.set_cursor_position(new_pos)
+        self._typing_service.set_cursor_position(clean_cursor_position(new_pos))
 
     def get_score_message(self) -> str:
         return self._score_gateway.build_score_message(self._typing_service.score_data)
