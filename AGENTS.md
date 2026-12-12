@@ -762,6 +762,21 @@ contentX 全部正常），静态测试与场景断言全过，只有截图能�
 
 **历史**：2026-11-16 HCI H11（ADR-435）由截图流程核实。
 
+### ⚠️ 场景关窗同步点不能用框外元素 `visible`，按键要声明收件人
+
+**问题**：`app-settings-login-entry` Esc 关登录对话框后等「登录按钮
+`visible: true`」——按钮在对话框打开期间也为真，等待立即成立，紧跟的
+点击/Enter 与未落定的遮罩、关窗焦点恢复竞态。本地全过，CI 三平台红
+（Enter 没进 AI 地址字段，Bridge 没收到新值）。
+
+**正确做法**：关窗等对话框内容消失（带 `timeout_ms` 的
+`assert exists: false`，框内字段/确认文本）；关键按键用 `key.find`
+声明收件人（引擎先聚焦并核实 `activeFocus` 再发键），Tab/Esc 等测
+焦点链本身的按键不带 `find`。静态守卫：
+`tests/test_ui_probe_scenario_sync_adr726.py`。
+
+**历史**：2026-12-13 ADR-726 由 PR #55 CI 红定位。
+
 ### ⚠️ 「隔离标记存在」不等于「环境已改写」
 
 **问题**：`tools/ui_probe/env.py` 用 `UI_PROBE_HOME` 标记"本进程已在沙箱内"。

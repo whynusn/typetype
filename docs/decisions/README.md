@@ -1,4 +1,4 @@
-<!-- 状态: active | 最后验证: 2026-12-12 -->
+<!-- 状态: active | 最后验证: 2026-12-13 -->
 # 架构决策记录
 
 > 记录重要的架构决策及其上下文。每个 ADR 包含：背景、选项、决策、影响。
@@ -742,6 +742,7 @@
 | 723 | [workers/models/utils/security 直达面形状收口——校验在登记/删除/spawn/派发之前、毒化不驻留](./723-workers-models-utils-security-shape-closure.md) | 2026-12-12 | accepted |
 | 724 | [ott_sdk 直达面形状收口——内联副本与 utils 同口径、信任/脚本安全门 fail-closed](./724-ott-sdk-shape-closure.md) | 2026-12-12 | accepted |
 | 725 | [QML 直达面形状收口——bool 真值、V4Sequence 双认、校验先于写状态](./725-qml-shape-closure.md) | 2026-12-12 | accepted |
+| 726 | [CI 场景假同步点收口——关窗等内容消失、按键声明收件人](./726-ci-scenario-sync-points.md) | 2026-12-13 | accepted |
 
 ---
 

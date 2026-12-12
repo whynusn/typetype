@@ -1449,13 +1449,18 @@ def _selfcheck_report(failed_names, must_pass_status="pass", must_pass_present=T
         {"name": name, "status": "fail", "duration_ms": 300} for name in failed_names
     ]
     if must_pass_present:
-        steps.append(
-            {
-                "name": "轮询等待应立即成立",
-                "status": must_pass_status,
-                "duration_ms": 10,
-            }
-        )
+        # ADR-726：必过步两条（轮询等待 + key.find 按键）
+        for must_pass_name in (
+            "轮询等待应立即成立",
+            "带收件人的按键应成立（key.find 先聚焦）",
+        ):
+            steps.append(
+                {
+                    "name": must_pass_name,
+                    "status": must_pass_status,
+                    "duration_ms": 10,
+                }
+            )
     return {
         "steps": steps,
         "summary": {"failed": sum(1 for s in steps if s["status"] == "fail")},
@@ -1483,14 +1488,15 @@ def test_run_selfcheck_ok(monkeypatch, tmp_path):
                 "轮询等待必然超时（wait.until）",
                 "轮询断言必然超时（assert.timeout_ms）",
                 "轮询点击必然超时（click.timeout_ms）",
+                "轮询按键定位必然超时（key.find）",
             ]
         ),
     )
     result = run_selfcheck(tmp_path)
     assert result["ok"] is True
-    assert result["expected_failures"] == 5
-    assert result["actual_failures"] == 5
-    assert len(result["detail"]) == 6
+    assert result["expected_failures"] == 6
+    assert result["actual_failures"] == 6
+    assert len(result["detail"]) == 8
 
 
 def test_run_selfcheck_wrong_failure_count(monkeypatch, tmp_path):
@@ -1506,6 +1512,7 @@ def test_run_selfcheck_polled_too_fast(monkeypatch, tmp_path):
             "轮询等待必然超时（wait.until）",
             "轮询断言必然超时（assert.timeout_ms）",
             "轮询点击必然超时（click.timeout_ms）",
+            "轮询按键定位必然超时（key.find）",
         ]
     )
     report["steps"][2]["duration_ms"] = 100  # 轮询失败没等够 250ms
@@ -1523,6 +1530,7 @@ def test_run_selfcheck_must_pass_missing(monkeypatch, tmp_path):
                 "轮询等待必然超时（wait.until）",
                 "轮询断言必然超时（assert.timeout_ms）",
                 "轮询点击必然超时（click.timeout_ms）",
+                "轮询按键定位必然超时（key.find）",
             ],
             must_pass_present=False,
         ),
@@ -1540,13 +1548,14 @@ def test_run_selfcheck_must_pass_failed(monkeypatch, tmp_path):
                 "轮询等待必然超时（wait.until）",
                 "轮询断言必然超时（assert.timeout_ms）",
                 "轮询点击必然超时（click.timeout_ms）",
+                "轮询按键定位必然超时（key.find）",
             ],
             must_pass_status="fail",
         ),
     )
     result = run_selfcheck(tmp_path)
     assert result["ok"] is False
-    assert result["actual_failures"] == 6
+    assert result["actual_failures"] == 8
 
 
 # ---------------------------------------------------------------------------

@@ -95,16 +95,28 @@ steps:
     action: key
     key: Escape
 
-  - name: 对话框已关（登录按钮回到可见）
-    action: wait
-    until:
-      find: {text_equals: "登录", index: 0}
-      expect: {visible: true}
+  # ADR-726：关窗同步点必须是对话框内容消失，不能用「登录按钮
+  # visible」——它在对话框打开期间也为真，等待立即成立，紧跟的
+  # 点击会被未落定的遮罩吃掉 / 焦点被关窗焦点恢复抢走，CI 上
+  # Enter 就没进 AI 地址字段（本地快、动画先落定，全绿掩盖）。
+  - name: 对话框已真关（框内用户名框消失）
+    action: assert
     timeout_ms: 5000
+    find: {objectName: wenlaiUsernameField}
+    expect:
+      exists: false
 
   - name: I16：点进 AI 地址字段（set 模式不聚焦点，先点一下）
     action: click
     find: {objectName: aiBaseUrlField}
+
+  - name: I16：AI 地址字段已获焦（Enter 前先核实落点）
+    action: wait
+    until:
+      find: {objectName: aiBaseUrlField}
+      expect:
+        prop_true: [activeFocus]
+    timeout_ms: 5000
 
   - name: I16：AI 地址字段设值（set 模式直接赋值，不追加旧值）
     action: type
@@ -115,6 +127,7 @@ steps:
   - name: I16：AI 地址字段 Enter 即应用
     action: key
     key: Return
+    find: {objectName: aiBaseUrlField}
 
   - name: Bridge 已收到新地址（Enter 不是自嗨）
     action: assert

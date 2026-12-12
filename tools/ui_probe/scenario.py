@@ -512,6 +512,14 @@ class ScenarioRunner:
                         result.status = "fail"
                         result.detail["failures"] = outcome["failures"]
             elif action == "key":
+                # ADR-726：key 可带 find 声明收件人——先把焦点送进目标
+                # 并核实，再发键。无 find 时沿用当前焦点（Tab/Esc 等
+                # 测的正是焦点链本身，不能预聚焦）。
+                if step.get("find"):
+                    result.detail["node"] = driver.focus(
+                        Selector.from_dict(step["find"]),
+                        timeout_ms=int(step.get("timeout_ms", 5000)),
+                    )
                 result.detail["pressed"] = driver.press_key(
                     step["key"], step.get("modifiers")
                 )
@@ -781,11 +789,21 @@ steps:
     until:
       find: {objectName: typingInput}
     timeout_ms: 2000
+  - name: 带收件人的按键应成立（key.find 先聚焦）
+    action: key
+    key: Return
+    find: {objectName: typingInput}
+    timeout_ms: 2000
+  - name: 轮询按键定位必然超时（key.find）
+    action: key
+    key: Return
+    find: {objectName: 不存在的节点}
+    timeout_ms: 300
 """
 
 #: 自检场景里必然失败的步骤数 / 必须通过的步骤名
-_SELFCHECK_EXPECTED_FAILURES = 5
-_SELFCHECK_MUST_PASS = "轮询等待应立即成立"
+_SELFCHECK_EXPECTED_FAILURES = 6
+_SELFCHECK_MUST_PASS = ("轮询等待应立即成立", "带收件人的按键应成立（key.find 先聚焦）")
 
 
 def run_selfcheck(repo_root: Path) -> dict:
@@ -797,7 +815,7 @@ def run_selfcheck(repo_root: Path) -> dict:
     spec = yaml.safe_load(_SELFCHECK_YAML)
     report = ScenarioRunner(spec, repo_root).run()
     failed_steps = [s for s in report["steps"] if s["status"] == "fail"]
-    must_pass = [s for s in report["steps"] if s["name"] == _SELFCHECK_MUST_PASS]
+    must_pass = [s for s in report["steps"] if s["name"] in _SELFCHECK_MUST_PASS]
     # 轮询类失败必须真的等过（≥2 次求值），否则 timeout 形同虚设
     polled = [
         s for s in failed_steps if "轮询" in s["name"] and int(s["duration_ms"]) >= 250
@@ -806,9 +824,9 @@ def run_selfcheck(repo_root: Path) -> dict:
     return {
         "ok": len(failed_steps) == expected
         and report["summary"]["failed"] == expected
-        and len(polled) == 3
-        and bool(must_pass)
-        and must_pass[0]["status"] == "pass",
+        and len(polled) == 4
+        and len(must_pass) == len(_SELFCHECK_MUST_PASS)
+        and all(s["status"] == "pass" for s in must_pass),
         "expected_failures": expected,
         "actual_failures": report["summary"]["failed"],
         "detail": [f"{s['name']}: {s['status']}" for s in report["steps"]],

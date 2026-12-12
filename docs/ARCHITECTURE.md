@@ -127,7 +127,7 @@ tools/ui_probe/
 ├── snapshot.py           # 结构化对象树快照 + CLI（ui-probe/snapshot@1）
 ├── app_run.py            # 真机验收：真实客户端离屏启动 + 快照（ui-probe/app-run@1）
 ├── selector.py           # 语义定位（objectName / 类型 / 文本 / 索引路径）
-├── interact.py           # 离屏交互原语（pump / click / type / key / call / set）
+├── interact.py           # 离屏交互原语（pump / click / type / key / focus / call / set）
 ├── scenario.py           # 场景 DSL 执行引擎 + CLI（ui-probe/scenario@1）
 ├── scenarios/*.yaml      # typetype 核心流程场景库（12 条 / 152 步：启动、导航、
 │                         #   载文来源切换、载文主链路、分片推进、快捷键、设置
@@ -143,7 +143,10 @@ QML 绑定环与警告，产出结构化 JSON（AI agent 消费接口）。四�
 （**真实客户端**：真 Bridge/真配置/真数据，抓 mock 保真度覆盖不到的真实问题）、
 `scenario`（**声明式交互**：YAML 场景驱动真实客户端或隔离组件，验证流程语义）。
 点击类原语自带"滚进视口"处理（Flickable 内的目标若不滚动，鼠标事件会落空，
-表现得像功能坏了）。
+表现得像功能坏了）。场景同步点口径（ADR-726）：关窗必须等对话框内容消失
+（`exists: false`），框外元素 `visible: true` 在对话框打开期间也为真、
+证明不了已关；关键按键用 `key.find` 声明收件人，引擎先聚焦并核实
+`activeFocus` 再发键，避免与关窗遮罩/焦点恢复竞态（CI 慢机器实测）。
 
 场景 DSL 只引用 a11y 语义（objectName / 文本 / 角色 / 索引路径），不 import
 任何 typetype 或 RinUI 类型——AI agent 可直接编写与评审；为让关键节点可稳定

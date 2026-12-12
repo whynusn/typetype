@@ -341,6 +341,30 @@ class Driver:
         self.pump(50)
         return info
 
+    def focus(self, selector: Selector, timeout_ms: int = 0) -> dict:
+        """把键盘焦点显式送进目标并核实落点（ADR-726）。
+
+        ``key`` 动作带 ``find`` 时先走这里：按键的收件人由场景声明，
+        不靠「上一步点击应该已经聚焦了」的推测——对话框关闭的焦点
+        恢复 / 未落定的遮罩会在点击与按键之间把焦点抢走（CI 实测：
+        Esc 关登录对话框后点 AI 地址字段、Enter，Bridge 没收到新值，
+        本地却全过）。聚焦后读回 ``activeFocus``，没落上就报错，
+        不静默把键发给别人。
+        """
+        obj, info = self.locate_until(selector, timeout_ms)
+        if not isinstance(obj, QQuickItem):
+            raise LookupError(f"目标不是可聚焦 Item：{info.get('type')}")
+        obj.forceActiveFocus()
+        self.pump(30)
+        # 组件模式无窗口，activeFocus 恒 False（窗口未激活），
+        # 那里只能送焦点、无法核实；app 模式必须核实落点。
+        if self.window is not None and not obj.property("activeFocus"):
+            raise LookupError(
+                f"焦点没落到目标上：{info.get('type')} "
+                f"{info.get('objectName') or ''} activeFocus=False"
+            )
+        return info
+
     def press_key(self, key: str, modifiers: list[str] | None = None) -> dict:
         """按一个特殊键（Return / Backspace / F2 / …）。"""
         qt_key = resolve_key(key)

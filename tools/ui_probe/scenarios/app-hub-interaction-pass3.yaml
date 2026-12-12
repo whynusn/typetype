@@ -95,8 +95,19 @@ steps:
   - name: H2：输入框 Enter 提交
     action: key
     key: Return
+    find: {objectName: renameTextField}
 
-  - name: 等对话框关闭与列表刷新
+  # ADR-726：同 app-settings-login-entry——「改名后文章 visible」
+  # 在对话框未关时也能成立（输入框文本/列表行都在），不是关窗
+  # 同步点；先等框内输入框消失，再等列表刷新。
+  - name: 等重命名对话框真关（输入框消失）
+    action: assert
+    timeout_ms: 8000
+    find: {objectName: renameTextField}
+    expect:
+      exists: false
+
+  - name: 等列表刷新出改名后文章
     action: wait
     until:
       find: {text_equals: "改名后文章"}
@@ -130,7 +141,16 @@ steps:
     action: wait
     ms: 1000
 
-  - name: H1：删除对话框已关闭（文章仍在列表，未删）
+  # ADR-726：文章行在对话框打开期间也 visible，证明不了已关；
+  # 确认文本消失才是关窗证据，文章在位单独断言未删。
+  - name: H1：删除对话框已真关（确认文本消失）
+    action: assert
+    timeout_ms: 5000
+    find: {text: "确定要删除文章"}
+    expect:
+      exists: false
+
+  - name: H1：文章仍在列表（未删）
     action: assert
     find: {text_equals: "改名后文章"}
     expect:
