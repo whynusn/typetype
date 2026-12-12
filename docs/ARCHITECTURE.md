@@ -155,7 +155,13 @@ QML 绑定环与警告，产出结构化 JSON（AI agent 消费接口）。四�
 `validate_spec` 在装配前整场景预检，`validate_step` /
 `validate_expect` 与 `Selector.from_dict` 拦未知/错位字段、
 假 bool、空断言与空动作——写错的场景执行前报错，不再靠
-truthiness 强转静默绿灯。
+truthiness 强转静默绿灯。验收判定口径（ADR-729）：
+`build_ui_report` 中 `None` = 显式跳过，提供了报告的层
+必须形状完整且真的验收了东西——空报告、零目标/零场景、
+summary 与明细不一致、未知状态、真机窗口未可见一律判
+FAIL，畸形记失败行不裸崩；suite 全 `--skip`、lint 零
+扫描判未验收，层子进程非零退出/超时/坏报告进 failures；
+各层 CLI 退出码与判定层同口径。
 
 场景 DSL 只引用 a11y 语义（objectName / 文本 / 角色 / 索引路径），不 import
 任何 typetype 或 RinUI 类型——AI agent 可直接编写与评审；为让关键节点可稳定

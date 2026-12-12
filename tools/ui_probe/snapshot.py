@@ -248,6 +248,9 @@ def main(argv: list[str] | None = None) -> int:
     if not targets:
         print("未指定目标（--target 或 --all）", file=sys.stderr)
         return 2
+    if args.root_width <= 0 or args.root_height <= 0:
+        print("根尺寸必须为正（零/负尺寸拍出的对象树无验收意义）", file=sys.stderr)
+        return 2
 
     options = SnapshotOptions(root_width=args.root_width, root_height=args.root_height)
     harness = OffscreenHarness(repo_root)
@@ -273,7 +276,12 @@ def main(argv: list[str] | None = None) -> int:
         )
     else:
         print(text)
-    return 1 if payload["summary"]["failed"] else 0
+    # root 在但 load_errors 非空同样是失败（与判定层同口径，ADR-729）
+    if payload["summary"]["failed"] or any(
+        t.get("load_errors") for t in payload["targets"]
+    ):
+        return 1
+    return 0
 
 
 if __name__ == "__main__":

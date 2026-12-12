@@ -400,7 +400,7 @@ def _canned_payload(*, errors: int) -> dict:
         "summary": {
             "duration_ms": 12,
             "errors": errors,
-            "warnings": 1,
+            "warnings": 0,
             "binding_loops": 0,
             "errors_during_shutdown": 0,
             "warnings_during_shutdown": 0,
@@ -446,7 +446,7 @@ def test_main_out_pretty_writes_file_and_exits_0(
     assert '\n  "schema": "ui-probe/app-run@1"' in text
     assert json.loads(text)["summary"]["errors"] == 0
     assert (
-        "真机验收：错误 0，警告 1，绑定环 0，耗时 12ms -> " in capsys.readouterr().out
+        "真机验收：错误 0，警告 0，绑定环 0，耗时 12ms -> " in capsys.readouterr().out
     )
     args, kwargs = seen["args"]
     assert args[0] == tmp_path.resolve()

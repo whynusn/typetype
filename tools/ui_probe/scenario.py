@@ -1004,6 +1004,28 @@ def discover_scenarios(repo_root: Path) -> list[Path]:
     return sorted((repo_root / "tools/ui_probe/scenarios").glob("*.yaml"))
 
 
+def _isolated_setup_error(path: Path, message: str) -> dict:
+    """隔离子进程没产出可信报告时的统一失败报告（不假绿、不裸崩）。"""
+    return {
+        "schema": SCENARIO_SCHEMA,
+        "name": Path(path).stem,
+        "mode": "unknown",
+        "target": "",
+        "setup_error": message,
+        "steps": [],
+        "messages": [],
+        "summary": {
+            "steps": 0,
+            "passed": 0,
+            "failed": 0,
+            "errors": 0,
+            "warnings": 0,
+            "binding_loops": 0,
+            "duration_ms": 0,
+        },
+    }
+
+
 def run_scenario_isolated(path: Path, repo_root: Path, timeout: int = 180) -> dict:
     """在**独立子进程**里跑单个场景，报告经 JSON 回传。
 
@@ -1032,32 +1054,46 @@ def run_scenario_isolated(path: Path, repo_root: Path, timeout: int = 180) -> di
         env["PYTHONPATH"] = os.pathsep.join(
             [str(repo_root / "tools"), env.get("PYTHONPATH", "")]
         ).strip(os.pathsep)
-        proc = subprocess.run(
-            [
-                sys.executable,
-                "-m",
-                "ui_probe.scenario",
-                "--repo-root",
-                str(repo_root),
-                "--scenario",
-                str(path),
-                "--out",
-                str(out),
-                # 关键：子进程必须 --in-process，否则它会再去起子进程
-                # （实测：漏了这个参数就是无限递归，进程树挂死）
-                "--in-process",
-            ],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=timeout,
-            cwd=str(repo_root),
-            env=env,
-        )
+        try:
+            proc = subprocess.run(
+                [
+                    sys.executable,
+                    "-m",
+                    "ui_probe.scenario",
+                    "--repo-root",
+                    str(repo_root),
+                    "--scenario",
+                    str(path),
+                    "--out",
+                    str(out),
+                    # 关键：子进程必须 --in-process，否则它会再去起子进程
+                    # （实测：漏了这个参数就是无限递归，进程树挂死）
+                    "--in-process",
+                ],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=timeout,
+                cwd=str(repo_root),
+                env=env,
+            )
+        except subprocess.TimeoutExpired:
+            proc = None
+        if proc is None:
+            return _isolated_setup_error(path, f"子进程超时（{timeout}s）")
         if out.exists():
-            payload = json.loads(out.read_text(encoding="utf-8"))
-            report = payload["scenarios"][0]
+            try:
+                payload = json.loads(out.read_text(encoding="utf-8"))
+                report = payload["scenarios"][0]
+                if not isinstance(report, dict) or not isinstance(
+                    report.get("summary"), dict
+                ):
+                    raise ValueError("报告缺 summary 对象")
+            except (OSError, ValueError, KeyError, IndexError, TypeError) as exc:
+                return _isolated_setup_error(
+                    path, f"子进程报告不可读（exit={proc.returncode}）：{exc}"
+                )
             # 退出期兜底：Qt 在进程销毁阶段发的消息（handler 那时已失效）
             # 只能从 stderr 捞——实测靠这条抓到了"每次退出必崩"的真实缺陷。
             late = parse_exit_messages(proc.stderr)
@@ -1078,25 +1114,26 @@ def run_scenario_isolated(path: Path, repo_root: Path, timeout: int = 180) -> di
                 )
                 summary["warnings"] += sum(1 for m in late if m.severity == "warning")
                 summary["exit_phase_messages"] = len(late)
+            # 子进程非零退出但报告自称全过 = 写盘后崩了/口径矛盾，
+            # 不能按报告绿灯（ADR-729）；报告已判失败时退出码 1 是
+            # 预期形态，不重复记 setup_error。
+            summary = report["summary"]
+            claims_pass = (
+                not report.get("setup_error")
+                and not summary.get("failed")
+                and not summary.get("errors")
+                and not summary.get("warnings")
+                and not summary.get("binding_loops")
+            )
+            if proc.returncode != 0 and claims_pass:
+                report["setup_error"] = (
+                    f"子进程非零退出（exit={proc.returncode}）但报告自称通过："
+                    f"{proc.stderr[-500:]}"
+                )
             return report
-        return {
-            "schema": SCENARIO_SCHEMA,
-            "name": Path(path).stem,
-            "mode": "unknown",
-            "target": "",
-            "setup_error": f"子进程无报告产出（exit={proc.returncode}）：{proc.stderr[-1500:]}",
-            "steps": [],
-            "messages": [],
-            "summary": {
-                "steps": 0,
-                "passed": 0,
-                "failed": 0,
-                "errors": 0,
-                "warnings": 0,
-                "binding_loops": 0,
-                "duration_ms": 0,
-            },
-        }
+        return _isolated_setup_error(
+            path, f"子进程无报告产出（exit={proc.returncode}）：{proc.stderr[-1500:]}"
+        )
     finally:
         shutil.rmtree(tmpdir, ignore_errors=True)
 
@@ -1271,7 +1308,14 @@ def main(argv: list[str] | None = None) -> int:
         print(f"-> {args.out}")
     else:
         print(text)
-    return 1 if payload["summary"]["failed"] else 0
+    # 与 suite 判定层同口径（ADR-729）：步骤全过但 errors/warnings/
+    # binding_loops 非零，CLI 不能单独报 0。
+    noisy = any(
+        r["summary"].get(key)
+        for r in reports
+        for key in ("errors", "warnings", "binding_loops")
+    )
+    return 1 if payload["summary"]["failed"] or noisy else 0
 
 
 if __name__ == "__main__":

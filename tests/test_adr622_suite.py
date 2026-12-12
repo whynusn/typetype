@@ -54,7 +54,27 @@ _STAGE_ARGV = {
 _OK_STAGE = {
     "smoke": {"targets": [{"target": "a.qml", "load_errors": [], "messages": []}]},
     "snapshot": {"targets": [{"target": "b.qml", "root": {"type": "Item"}}]},
-    "app_run": {"summary": {"errors": 0, "warnings": 0, "binding_loops": 0}},
+    "app_run": {
+        "window": {"visible": True, "width": 800, "height": 600},
+        "tree": {"type": "Window"},
+        "summary": {"errors": 0, "warnings": 0, "binding_loops": 0},
+    },
+}
+
+
+@pytest.fixture(autouse=True)
+def _tmp_repo_has_qml(tmp_path):
+    """ADR-729：lint 扫到 0 个 QML 判未验收，tmp 仓须有真文件。"""
+    qml = tmp_path / "src" / "qml" / "a.qml"
+    qml.parent.mkdir(parents=True, exist_ok=True)
+    qml.write_text("import QtQuick\nItem {}\n", encoding="utf-8")
+
+
+_PASS_REPORT = {
+    "name": "s-pass",
+    "summary": {"failed": 0, "errors": 0, "warnings": 0, "binding_loops": 0},
+    "setup_error": None,
+    "steps": [{"status": "pass", "name": "step1"}],
 }
 
 
@@ -71,7 +91,13 @@ def _install_stage_fake(monkeypatch, mapping):
 
 
 def _install_scenario_fakes(monkeypatch, reports):
-    """把场景发现与执行钉成回传 reports 的替身。"""
+    """把场景发现与执行钉成回传 reports 的替身。
+
+    ADR-729 起零场景判未验收：传空表时替成一条通过报告，
+    保持各测试原意（路径/格式/阶段编排）。
+    """
+    if not reports:
+        reports = [dict(_PASS_REPORT)]
     paths = [Path(f"scn-{i}.yaml") for i in range(len(reports))]
     monkeypatch.setattr(scenario_mod, "discover_scenarios", lambda root: list(paths))
     monkeypatch.setattr(
@@ -184,8 +210,8 @@ def test_run_stage_missing_report_returns_stage_error(monkeypatch, tmp_path, cap
 # ---------------------------------------------------------------- main：跳过与路径
 
 
-def test_main_all_skipped_returns_zero(monkeypatch, tmp_path, capsys):
-    """全部跳过：三层与场景都不跑，默认相对 out 落在 repo_root 下，返回 0。"""
+def test_main_all_skipped_fails_verdict(monkeypatch, tmp_path, capsys):
+    """全部跳过：三层与场景都不跑（ADR-729 起判未验收 FAIL），报告仍落盘。"""
 
     def strict_fake(name, repo_root, workdir):
         raise AssertionError(f"_run_stage 不应被调用：{name}")
@@ -208,7 +234,7 @@ def test_main_all_skipped_returns_zero(monkeypatch, tmp_path, capsys):
         ]
     )
 
-    assert rc == 0
+    assert rc == 1
     out = tmp_path / "ui_report.json"
     assert out.exists()
     # 非 --pretty：紧凑输出，单行、键后无空格。
@@ -224,13 +250,14 @@ def test_main_all_skipped_returns_zero(monkeypatch, tmp_path, capsys):
         "scenarios": None,
         "lint": [],
     }
-    assert payload["verdict"] == {"passed": True, "failures": []}
+    assert payload["verdict"]["passed"] is False
+    assert any("全部验收层被 --skip" in f for f in payload["verdict"]["failures"])
     datetime.fromisoformat(payload["generated_at"])
     assert recorded["kwargs"]["prefix"] == "ui-probe-suite-"
     assert recorded["kwargs"]["dir"] == str(Path.home())
     assert not Path(recorded["path"]).exists()
     captured = capsys.readouterr()
-    assert "判定：PASS（0 项问题）" in captured.out
+    assert "判定：FAIL（1 项问题）" in captured.out
     assert f"-> {out}" in captured.out
 
 
@@ -314,7 +341,7 @@ def test_main_relative_out_under_repo_root(monkeypatch, tmp_path):
 
 
 def test_main_all_stages_pass_returns_zero(monkeypatch, tmp_path, capsys):
-    """三层全过 + 场景 0 条：返回 0，_run_stage 按 smoke/snapshot/app_run 顺序调用。"""
+    """三层全过 + 场景 1 条通过：返回 0，_run_stage 按 smoke/snapshot/app_run 顺序调用。"""
     calls = _install_stage_fake(monkeypatch, dict(_OK_STAGE))
     _install_scenario_fakes(monkeypatch, [])
 
@@ -327,13 +354,13 @@ def test_main_all_stages_pass_returns_zero(monkeypatch, tmp_path, capsys):
     payload = _read_report(tmp_path / "ui_report.json")
     assert payload["sections"]["smoke"] == _OK_STAGE["smoke"]
     assert payload["sections"]["scenarios"]["summary"] == {
-        "total": 0,
-        "passed": 0,
+        "total": 1,
+        "passed": 1,
         "failed": 0,
     }
     captured = capsys.readouterr()
-    assert "[scenarios] ok -> 0/0 通过" in captured.out
-    assert "[lint] 0 条" in captured.out
+    assert "[scenarios] ok -> 1/1 通过" in captured.out
+    assert "[lint] 0 条（扫描 1 个 QML）" in captured.out
 
 
 def test_main_scenarios_mixed_summary(monkeypatch, tmp_path, capsys):
@@ -438,8 +465,8 @@ def test_main_lint_findings_fail_verdict(monkeypatch, tmp_path, capsys):
 # ---------------------------------------------------------------- __main__ 守卫
 
 
-def test_main_guard_exits_zero(monkeypatch, tmp_path):
-    """__main__ 守卫：全跳过 argv → SystemExit(0)。"""
+def test_main_guard_all_skipped_exits_one(monkeypatch, tmp_path):
+    """__main__ 守卫：全跳过 argv → SystemExit(1)（ADR-729 未验收）。"""
     monkeypatch.setattr(
         sys,
         "argv",
@@ -463,5 +490,5 @@ def test_main_guard_exits_zero(monkeypatch, tmp_path):
         warnings.simplefilter("ignore")
         with pytest.raises(SystemExit) as excinfo:
             runpy.run_module("ui_probe.suite", run_name="__main__")
-    assert excinfo.value.code == 0
+    assert excinfo.value.code == 1
     assert (tmp_path / "r.json").exists()

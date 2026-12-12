@@ -225,3 +225,8 @@ def scan_undeclared_signal_params_tree(root: Path) -> list[dict]:
     for path in qml_files:
         findings.extend(scan_undeclared_signal_params(path, type_signals))
     return findings
+
+
+def count_qml_files(root: Path) -> int:
+    """lint 实际扫描的 QML 文件数：0 = 没扫到东西，不能算通过（ADR-729）。"""
+    return len(list(Path(root).glob("src/**/*.qml")))

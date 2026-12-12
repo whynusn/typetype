@@ -61,7 +61,9 @@ def test_ui_report_verdict_flags_failures():
     sys.path.insert(0, str(REPO_ROOT / "tools"))
     from ui_probe.report import build_ui_report
 
-    clean = build_ui_report(REPO_ROOT)
+    # ADR-729：什么层都没提供 = 未验收判 FAIL；干净判定须真跑一层
+    assert build_ui_report(REPO_ROOT)["verdict"]["passed"] is False
+    clean = build_ui_report(REPO_ROOT, lint=[])
     assert clean["verdict"]["passed"] is True
 
     dirty = build_ui_report(

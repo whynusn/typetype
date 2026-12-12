@@ -178,7 +178,16 @@ def main(argv: list[str] | None = None) -> int:
         print(f"  FAIL {target['target']}")
         for err in target["load_errors"]:
             print(f"       {err['message']} (:{err['line']}:{err['column']})")
-    return 1 if report.failed_targets else 0
+    # 退出码与 suite 判定层同口径（ADR-729）：零目标 = 没验收，
+    # 警告/绑定环在判定层是 FAIL，CLI 不能单独报 0。
+    if (
+        summary["total"] == 0
+        or report.failed_targets
+        or summary["warnings"]
+        or summary["binding_loops"]
+    ):
+        return 1
+    return 0
 
 
 if __name__ == "__main__":

@@ -560,7 +560,11 @@ def test_build_ui_report_scenarios_all_branches():
 def test_build_ui_report_app_run_warnings_and_loops():
     report = build_ui_report(
         REPO_ROOT,
-        app_run={"summary": {"errors": 0, "warnings": 2, "binding_loops": 1}},
+        app_run={
+            "window": {"visible": True, "width": 800, "height": 600},
+            "tree": {"type": "Window"},
+            "summary": {"errors": 0, "warnings": 2, "binding_loops": 1},
+        },
     )
     assert report["verdict"]["failures"] == ["真机 warnings=2", "真机 binding_loops=1"]
 

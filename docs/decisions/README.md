@@ -745,6 +745,7 @@
 | 726 | [CI 场景假同步点收口——关窗等内容消失、按键声明收件人](./726-ci-scenario-sync-points.md) | 2026-12-13 | accepted |
 | 727 | [场景 click/type 假成功收口——落点核实与 expect 轮询](./727-ui-probe-click-type-false-success.md) | 2026-12-13 | accepted |
 | 728 | [场景 DSL 形状收口——写错的场景不再绿灯](./728-ui-probe-dsl-shape-closure.md) | 2026-12-13 | accepted |
+| 729 | [ui_probe 验收判定层假成功收口——没验收到不许绿灯](./729-ui-probe-verdict-shape-closure.md) | 2026-12-13 | accepted |
 
 ---
 
