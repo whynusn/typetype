@@ -35,7 +35,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from .char_daily_report import check_day_range
+from ...models.entity.char_stat import is_lone_surrogate
+from ...utils.safe_numbers import clamp_integral, clean_bounded_text
+from .char_daily_report import MAX_REPORT_ROWS, check_day_range
 
 
 @dataclass(frozen=True)
@@ -72,21 +74,51 @@ def find_overlapping_ranges(
     账本行是本模块写出的，非法即数据损坏，不得静默跳过。
     """
     start_day, end_day = check_day_range(start_day, end_day)
-    overlapping = [
-        entry
-        for entry in entries
-        if ranges_overlap(entry.start_day, entry.end_day, start_day, end_day)
-    ]
+    # ADR-721：容器/条目形状收口——None/str/dict 容器与非账本行
+    # 条目响亮 ValueError（与非法区间同款“数据损坏不静默跳过”），
+    # generator 物化一遍、行数封顶防无界消费。
+    if entries is None or isinstance(entries, (str, bytes, dict)):
+        raise ValueError("entries must be an iterable of DailyExportLedgerEntry")
+    try:
+        iterator = iter(entries)  # type: ignore[arg-type]
+    except TypeError:
+        raise ValueError(
+            "entries must be an iterable of DailyExportLedgerEntry"
+        ) from None
+    overlapping: list[DailyExportLedgerEntry] = []
+    for index, entry in enumerate(iterator):
+        if index >= MAX_REPORT_ROWS:
+            raise ValueError(f"entries exceed the limit {MAX_REPORT_ROWS}")
+        if not isinstance(entry, DailyExportLedgerEntry):
+            raise ValueError(f"entry {index} is not a DailyExportLedgerEntry")
+        if ranges_overlap(entry.start_day, entry.end_day, start_day, end_day):
+            overlapping.append(entry)
     overlapping.sort(key=lambda entry: (entry.start_day, entry.end_day))
     return overlapping
 
 
 def ledger_entry_to_dict(entry: DailyExportLedgerEntry) -> dict:
-    """账本行转 JSON 友好 dict（CLI daily-export-ledger 输出用）。"""
+    """账本行转 JSON 友好 dict（CLI daily-export-ledger 输出用）。
+
+    ADR-721：身份字段整串拒绝不截断——fingerprint 非 str/超 128
+    字/含孤立代理、区间非法即 ValueError（截断指纹即冒充另一份
+    传输）；row_count/exported_at 为展示字段，毒化清洗
+    （计数只认真 int/整数 float 钳界、时间截断 64 字）。
+    """
+    if not isinstance(entry, DailyExportLedgerEntry):
+        raise ValueError("entry is not a DailyExportLedgerEntry")
+    fingerprint = entry.fingerprint
+    if (
+        not isinstance(fingerprint, str)
+        or len(fingerprint) > 128
+        or any(is_lone_surrogate(c) for c in fingerprint)
+    ):
+        raise ValueError("ledger entry has invalid fingerprint")
+    start_day, end_day = check_day_range(entry.start_day, entry.end_day)
     return {
-        "fingerprint": entry.fingerprint,
-        "start_day": entry.start_day,
-        "end_day": entry.end_day,
-        "row_count": entry.row_count,
-        "exported_at": entry.exported_at,
+        "fingerprint": fingerprint,
+        "start_day": start_day,
+        "end_day": end_day,
+        "row_count": clamp_integral(entry.row_count, 0, MAX_REPORT_ROWS, 0),
+        "exported_at": clean_bounded_text(entry.exported_at, 64),
     }

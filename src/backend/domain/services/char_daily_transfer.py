@@ -61,7 +61,7 @@ from ...models.entity.char_stat import (
     is_lone_surrogate,
 )
 from ...utils.safe_numbers import is_finite_number
-from .char_daily_report import check_day, check_day_range
+from .char_daily_report import check_day, check_day_range, clean_daily_rows
 
 DAILY_DETAIL_KIND = "daily-detail"
 DAILY_DETAIL_SCHEMA_VERSION = 1
@@ -88,6 +88,30 @@ def _is_number(value: object) -> bool:
     return is_finite_number(value)
 
 
+def _bounded_repr(value: object) -> str:
+    """异常文案有界回显（ADR-721）：毒化值十万字不进错误消息。"""
+    try:
+        return repr(value)[:64]
+    except Exception:
+        return "<unrepresentable>"
+
+
+def check_exported_at(value: object) -> str:
+    """校验载体 exported_at（ADR-721）：None/空串回当前时间（既有
+    口径），其余须为 ≤64 字、无孤立代理的 str，否则 ValueError——
+    此前 int/十万字原样进载体，产出自家 from_dict 都不认的形状
+    （from_dict 不读 exported_at，毒化在下游落盘/展示时才爆）。"""
+    if value is None or value == "":
+        return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    if (
+        not isinstance(value, str)
+        or len(value) > 64
+        or any(is_lone_surrogate(c) for c in value)
+    ):
+        raise ValueError(f"invalid exported_at: {_bounded_repr(value)}")
+    return value
+
+
 def daily_detail_to_dict(
     rows: list[DailyCharStat],
     start_day: str,
@@ -102,6 +126,18 @@ def daily_detail_to_dict(
     错误的 Phase 9 口径一致：无记录不是错误）。
     """
     start_day, end_day = check_day_range(start_day, end_day)
+    # ADR-721：strict 清洗——毒化/重复/超限行整包拒绝，不产出
+    # 自家 from_dict 会拒的载体（此前 charCount="5"、重复
+    # (day, ch)、区间外行、超 MAX 条目都原样进载体）。
+    cleaned = clean_daily_rows(rows, strict=True, limit=MAX_DAILY_DETAIL_ENTRIES)
+    seen: set[tuple[str, str]] = set()
+    for row in cleaned:
+        if not start_day <= row.day <= end_day:
+            raise ValueError(f"row day {row.day!r} is outside [{start_day}, {end_day}]")
+        key = (row.day, row.char)
+        if key in seen:
+            raise ValueError(f"duplicate (day, ch) {key!r}")
+        seen.add(key)
     entries = [
         {
             "day": row.day,
@@ -112,13 +148,13 @@ def daily_detail_to_dict(
             "minMs": row.min_ms,
             "maxMs": row.max_ms,
         }
-        for row in rows
+        for row in cleaned
     ]
     entries.sort(key=lambda entry: (entry["day"], entry["ch"]))
     return {
         "kind": DAILY_DETAIL_KIND,
         "schema_version": DAILY_DETAIL_SCHEMA_VERSION,
-        "exported_at": exported_at or datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "exported_at": check_exported_at(exported_at),
         "start_day": start_day,
         "end_day": end_day,
         "entries": entries,
@@ -139,12 +175,19 @@ def daily_detail_from_dict(payload: object) -> list[DailyCharStat]:
     if payload.get("kind") != DAILY_DETAIL_KIND:
         raise ValueError(
             "unsupported daily detail kind: "
-            f"{payload.get('kind')!r} (expected {DAILY_DETAIL_KIND!r})"
+            f"{_bounded_repr(payload.get('kind'))} "
+            f"(expected {DAILY_DETAIL_KIND!r})"
         )
-    if payload.get("schema_version") != DAILY_DETAIL_SCHEMA_VERSION:
+    # ADR-721：schema_version 只认真 int 1——True/1.0 此前靠 == 冒充。
+    schema_version = payload.get("schema_version")
+    if (
+        isinstance(schema_version, bool)
+        or not isinstance(schema_version, int)
+        or schema_version != DAILY_DETAIL_SCHEMA_VERSION
+    ):
         raise ValueError(
             "unsupported daily detail schema_version: "
-            f"{payload.get('schema_version')!r} "
+            f"{_bounded_repr(schema_version)} "
             f"(expected {DAILY_DETAIL_SCHEMA_VERSION})"
         )
     try:
@@ -154,6 +197,10 @@ def daily_detail_from_dict(payload: object) -> list[DailyCharStat]:
         )
     except ValueError as exc:
         raise ValueError(f"daily detail has invalid day range: {exc}") from None
+    # ADR-721：exported_at 是已知键，出现时须合法（未知键仍忽略
+    # 前向兼容）；此前 dict/十万字原样放行，下游落盘才爆。
+    if "exported_at" in payload:
+        check_exported_at(payload.get("exported_at"))
     entries = payload.get("entries")
     if not isinstance(entries, list):
         raise ValueError("daily detail entries must be a list")
@@ -175,14 +222,16 @@ def daily_detail_from_dict(payload: object) -> list[DailyCharStat]:
         try:
             day = check_day(day)
         except ValueError:
-            raise ValueError(f"entry {index} has invalid day: {day!r}") from None
+            raise ValueError(
+                f"entry {index} has invalid day: {_bounded_repr(day)}"
+            ) from None
         if not start_day <= day <= end_day:
             raise ValueError(
                 f"entry {index} day {day!r} is outside [{start_day}, {end_day}]"
             )
         ch = entry["ch"]
         if not isinstance(ch, str) or len(ch) != 1 or is_lone_surrogate(ch):
-            raise ValueError(f"entry {index} has invalid ch: {ch!r}")
+            raise ValueError(f"entry {index} has invalid ch: {_bounded_repr(ch)}")
         if (day, ch) in seen:
             raise ValueError(f"entry {index} duplicates (day, ch) {(day, ch)!r}")
         seen.add((day, ch))
@@ -190,10 +239,12 @@ def daily_detail_from_dict(payload: object) -> list[DailyCharStat]:
         error_count = entry["errorCharCount"]
         # ADR-680：计数超值域上限整包拒绝，不等落库溢出转 REAL。
         if not _is_int(char_count) or not 0 <= char_count <= MAX_STAT_COUNT:
-            raise ValueError(f"entry {index} has invalid charCount: {char_count!r}")
+            raise ValueError(
+                f"entry {index} has invalid charCount: {_bounded_repr(char_count)}"
+            )
         if not _is_int(error_count) or not 0 <= error_count <= MAX_STAT_COUNT:
             raise ValueError(
-                f"entry {index} has invalid errorCharCount: {error_count!r}"
+                f"entry {index} has invalid errorCharCount: {_bounded_repr(error_count)}"
             )
         if error_count > char_count:
             raise ValueError(
@@ -204,12 +255,16 @@ def daily_detail_from_dict(payload: object) -> list[DailyCharStat]:
         for key in ("totalMs", "minMs", "maxMs"):
             value = entry[key]
             if not _is_number(value):
-                raise ValueError(f"entry {index} has invalid {key}: {value!r}")
+                raise ValueError(
+                    f"entry {index} has invalid {key}: {_bounded_repr(value)}"
+                )
             if float(value) < 0:
-                raise ValueError(f"entry {index} has negative {key}: {value!r}")
+                raise ValueError(
+                    f"entry {index} has negative {key}: {_bounded_repr(value)}"
+                )
             if float(value) > MAX_STAT_MS:
                 raise ValueError(
-                    f"entry {index} {key} {value!r} exceeds limit {MAX_STAT_MS}"
+                    f"entry {index} {key} {_bounded_repr(value)} exceeds limit {MAX_STAT_MS}"
                 )
             ms_values[key] = float(value)
         if (
@@ -243,6 +298,16 @@ def daily_detail_fingerprint(rows: list[DailyCharStat]) -> str:
     数据换区间或换时间重导出，指纹不变，重复导入仍可被回执挡住；
     任一计数字段变化，指纹即变，视为一次新的传输。
     """
+    # ADR-721：strict 清洗——毒化行不进指纹（NaN 此前算出指纹、
+    # 孤立代理 char 在 encode 裸崩 UnicodeEncodeError）；重复
+    # (day, ch) 整包拒绝，与载体口径一致，防指纹与条目集分叉。
+    cleaned = clean_daily_rows(rows, strict=True, limit=MAX_DAILY_DETAIL_ENTRIES)
+    seen: set[tuple[str, str]] = set()
+    for row in cleaned:
+        key = (row.day, row.char)
+        if key in seen:
+            raise ValueError(f"duplicate (day, ch) {key!r}")
+        seen.add(key)
     canonical = [
         [
             row.day,
@@ -253,7 +318,7 @@ def daily_detail_fingerprint(rows: list[DailyCharStat]) -> str:
             row.min_ms,
             row.max_ms,
         ]
-        for row in sorted(rows, key=lambda r: (r.day, r.char))
+        for row in sorted(cleaned, key=lambda r: (r.day, r.char))
     ]
     text = json.dumps(canonical, ensure_ascii=False, separators=(",", ":"))
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
@@ -275,14 +340,51 @@ def receipt_overlap_days(
     一设备两次导出区间重叠的不同文件（会 double-count）；回执不记
     设备来源，无法区分两者，故预览只提示、导入仍由用户确认。
     """
-    incoming = set(incoming_days)
+
+    # ADR-721：预警面清洗——incoming 只认合法 day（str 容器不再
+    # 逐字拆、unhashable 元素不再裸崩）；回执区间只认合法闭区间，
+    # 空串/毒化/倒置区间按“未知”跳过（与旧行空串同口径），
+    # 不把未知算成重叠、也不裸崩整场预览。
+    def _valid_days(values: object) -> set[str]:
+        if values is None or isinstance(values, (str, bytes, dict)):
+            return set()
+        try:
+            iterator = iter(values)  # type: ignore[arg-type]
+        except TypeError:
+            return set()
+        days: set[str] = set()
+        for index, value in enumerate(iterator):
+            if index >= 1_000_000:
+                raise ValueError("incoming_days exceed the limit 1000000")
+            try:
+                days.add(check_day(value))
+            except Exception:
+                continue
+        return days
+
+    incoming = _valid_days(incoming_days)
     if not incoming:
         return [], 0
+    intervals: list[tuple[str, str]] = []
+    if receipt_intervals is not None and not isinstance(
+        receipt_intervals, (str, bytes, dict)
+    ):
+        try:
+            raw_intervals = iter(receipt_intervals)  # type: ignore[arg-type]
+        except TypeError:
+            raw_intervals = iter(())
+        for index, interval in enumerate(raw_intervals):
+            if index >= 1_000_000:
+                raise ValueError("receipt_intervals exceed the limit 1000000")
+            if not isinstance(interval, (list, tuple)) or len(interval) != 2:
+                continue
+            try:
+                intervals.append(check_day_range(interval[0], interval[1]))
+            except Exception:
+                continue
     overlap: set[str] = set()
     overlapping_receipts = 0
-    for start_day, end_day in receipt_intervals:
-        if not start_day or not end_day:
-            continue
+    for start_day, end_day in intervals:
         covered = {day for day in incoming if start_day <= day <= end_day}
         if covered:
             overlap |= covered
@@ -303,6 +405,19 @@ def merge_daily_rows(
     本函数只算不写库：真正的写库走仓库的加法合并（SQL 或 add()），
     预览与真实导入共用同一加法语义，故预览报告与真实导入一致。
     """
+    # ADR-721：strict 清洗两边——毒化行不进合并（此前 existing
+    # char_count="5" 被实体重构静默改 0 后参与合并、incoming
+    # generator 在 len() 裸崩）；重复键整包拒绝（此前 existing
+    # 重复 last-wins 静默丢行、incoming 重复加法 double-count）。
+    existing = clean_daily_rows(existing, strict=True)
+    incoming = clean_daily_rows(incoming, strict=True)
+    for label, side in (("existing", existing), ("incoming", incoming)):
+        seen_keys: set[tuple[str, str]] = set()
+        for stat in side:
+            key = (stat.day, stat.char)
+            if key in seen_keys:
+                raise ValueError(f"duplicate (day, ch) in {label}: {key!r}")
+            seen_keys.add(key)
     by_key: dict[tuple[str, str], DailyCharStat] = {}
     for stat in existing:
         by_key[(stat.day, stat.char)] = DailyCharStat(

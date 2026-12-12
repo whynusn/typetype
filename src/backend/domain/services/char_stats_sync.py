@@ -43,7 +43,6 @@ CLI）用仓库的 is_dirty 选行、用 mark_synced 推进水位。
 from __future__ import annotations
 
 from dataclasses import asdict, replace
-from datetime import datetime
 from typing import Iterable
 
 from ...models.entity.char_stat import (
@@ -53,6 +52,8 @@ from ...models.entity.char_stat import (
     is_lone_surrogate,
 )
 from ...utils.safe_numbers import is_finite_number
+from .char_daily_transfer import _bounded_repr, check_exported_at
+from .char_stats_report import clean_char_rows
 
 SNAPSHOT_SCHEMA_VERSION = 1
 MAX_SNAPSHOT_ENTRIES = 100_000
@@ -92,8 +93,18 @@ def snapshot_to_dict(
     """
     if kind not in SNAPSHOT_KINDS:
         raise ValueError(
-            f"invalid snapshot kind: {kind!r} (expected one of {SNAPSHOT_KINDS})"
+            f"invalid snapshot kind: {_bounded_repr(kind)} "
+            f"(expected one of {SNAPSHOT_KINDS})"
         )
+    # ADR-721：strict 清洗——毒化/重复/超限行整包拒绝，不产出
+    # 自家 snapshot_from_dict 会拒的快照（此前 charCount="5"、
+    # 十万字 lastSeen、重复单字、超 MAX 条目都原样进快照）。
+    cleaned = clean_char_rows(stats, strict=True, limit=MAX_SNAPSHOT_ENTRIES)
+    seen: set[str] = set()
+    for stat in cleaned:
+        if stat.char in seen:
+            raise ValueError(f"duplicate char {stat.char!r}")
+        seen.add(stat.char)
     entries = [
         {
             "ch": stat.char,
@@ -104,13 +115,13 @@ def snapshot_to_dict(
             "maxMs": stat.max_ms,
             "lastSeen": stat.last_seen,
         }
-        for stat in stats
+        for stat in cleaned
     ]
     entries.sort(key=lambda entry: entry["ch"])
     return {
         "schema_version": SNAPSHOT_SCHEMA_VERSION,
         "kind": kind,
-        "exported_at": exported_at or datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "exported_at": check_exported_at(exported_at),
         "entries": entries,
     }
 
@@ -124,17 +135,28 @@ def snapshot_from_dict(payload: object) -> list[CharStat]:
     """
     if not isinstance(payload, dict):
         raise ValueError("snapshot must be a JSON object")
-    if payload.get("schema_version") != SNAPSHOT_SCHEMA_VERSION:
+    # ADR-721：schema_version 只认真 int 1——True/1.0 此前靠 == 冒充。
+    schema_version = payload.get("schema_version")
+    if (
+        isinstance(schema_version, bool)
+        or not isinstance(schema_version, int)
+        or schema_version != SNAPSHOT_SCHEMA_VERSION
+    ):
         raise ValueError(
             "unsupported snapshot schema_version: "
-            f"{payload.get('schema_version')!r} "
+            f"{_bounded_repr(schema_version)} "
             f"(expected {SNAPSHOT_SCHEMA_VERSION})"
         )
     kind = payload.get("kind", "full")
     if kind not in SNAPSHOT_KINDS:
         raise ValueError(
-            f"unsupported snapshot kind: {kind!r} (expected one of {SNAPSHOT_KINDS})"
+            f"unsupported snapshot kind: {_bounded_repr(kind)} "
+            f"(expected one of {SNAPSHOT_KINDS})"
         )
+    # ADR-721：exported_at 是已知键，出现时须合法（未知键仍忽略
+    # 前向兼容）；此前 dict/十万字原样放行，下游落盘才爆。
+    if "exported_at" in payload:
+        check_exported_at(payload.get("exported_at"))
     entries = payload.get("entries")
     if not isinstance(entries, list):
         raise ValueError("snapshot entries must be a list")
@@ -154,7 +176,7 @@ def snapshot_from_dict(payload: object) -> list[CharStat]:
                 raise ValueError(f"entry {index} is missing key {key!r}")
         ch = entry["ch"]
         if not isinstance(ch, str) or len(ch) != 1 or is_lone_surrogate(ch):
-            raise ValueError(f"entry {index} has invalid ch: {ch!r}")
+            raise ValueError(f"entry {index} has invalid ch: {_bounded_repr(ch)}")
         if ch in seen:
             raise ValueError(f"entry {index} duplicates char {ch!r}")
         seen.add(ch)
@@ -162,10 +184,12 @@ def snapshot_from_dict(payload: object) -> list[CharStat]:
         error_count = entry["errorCharCount"]
         # ADR-680：计数超值域上限整包拒绝，不等落库 OverflowError。
         if not _is_int(char_count) or not 0 <= char_count <= MAX_STAT_COUNT:
-            raise ValueError(f"entry {index} has invalid charCount: {char_count!r}")
+            raise ValueError(
+                f"entry {index} has invalid charCount: {_bounded_repr(char_count)}"
+            )
         if not _is_int(error_count) or not 0 <= error_count <= MAX_STAT_COUNT:
             raise ValueError(
-                f"entry {index} has invalid errorCharCount: {error_count!r}"
+                f"entry {index} has invalid errorCharCount: {_bounded_repr(error_count)}"
             )
         if error_count > char_count:
             raise ValueError(
@@ -176,12 +200,16 @@ def snapshot_from_dict(payload: object) -> list[CharStat]:
         for key in ("totalMs", "minMs", "maxMs"):
             value = entry[key]
             if not _is_number(value):
-                raise ValueError(f"entry {index} has invalid {key}: {value!r}")
+                raise ValueError(
+                    f"entry {index} has invalid {key}: {_bounded_repr(value)}"
+                )
             if float(value) < 0:
-                raise ValueError(f"entry {index} has negative {key}: {value!r}")
+                raise ValueError(
+                    f"entry {index} has negative {key}: {_bounded_repr(value)}"
+                )
             if float(value) > MAX_STAT_MS:
                 raise ValueError(
-                    f"entry {index} {key} {value!r} exceeds limit {MAX_STAT_MS}"
+                    f"entry {index} {key} {_bounded_repr(value)} exceeds limit {MAX_STAT_MS}"
                 )
             ms_values[key] = float(value)
         # ADR-680：与日明细同口径补 min≤max 一致性（旧快照校验
@@ -201,7 +229,9 @@ def snapshot_from_dict(payload: object) -> list[CharStat]:
             or len(last_seen) > 64
             or any(is_lone_surrogate(c) for c in last_seen)
         ):
-            raise ValueError(f"entry {index} has invalid lastSeen: {last_seen!r}")
+            raise ValueError(
+                f"entry {index} has invalid lastSeen: {_bounded_repr(last_seen)}"
+            )
         stats.append(
             CharStat(
                 char=ch,
@@ -229,6 +259,18 @@ def merge_stats(
     changed=合并后字段确实变化的字数（重复导入同一快照时为 0，
     即导入幂等性的可断言指标）。
     """
+    # ADR-721：strict 清洗两边——毒化行不进合并（此前 incoming
+    # last_seen=123 在 merge 的 max(str, int) 裸崩、generator 在
+    # len() 裸崩）；重复单字整包拒绝（此前 existing 重复
+    # last-wins 静默丢行）。
+    existing = clean_char_rows(existing, strict=True)
+    incoming = clean_char_rows(incoming, strict=True)
+    for label, side in (("existing", existing), ("incoming", incoming)):
+        seen_chars: set[str] = set()
+        for stat in side:
+            if stat.char in seen_chars:
+                raise ValueError(f"duplicate char in {label}: {stat.char!r}")
+            seen_chars.add(stat.char)
     by_char: dict[str, CharStat] = {stat.char: replace(stat) for stat in existing}
     affected: dict[str, CharStat] = {}
     new = 0

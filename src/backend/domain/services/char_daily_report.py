@@ -24,6 +24,12 @@ from __future__ import annotations
 from datetime import date, timedelta
 
 from ...models.entity.char_daily_stat import DailyCharStat
+from ...models.entity.char_stat import (
+    MAX_STAT_COUNT,
+    MAX_STAT_MS,
+    is_lone_surrogate,
+)
+from ...utils.safe_numbers import is_finite_number
 
 
 def check_day(value: object) -> str:
@@ -67,13 +73,119 @@ DEFAULT_MIN_COUNT = 5
 MAX_DAILY_HISTORY_DAYS = 3660
 
 
-def _check_int(name: str, value: object) -> int:
-    """校验 top_n / min_count：须为 >= 1 的整数（布尔除外）。"""
+def _check_int(name: str, value: object, cap: int) -> int:
+    """校验 top_n / min_count：须为 >= 1 的整数（布尔除外），超界钳制。
+
+    ADR-721：top_n 钳到行数上限（再大也只是全取）、min_count 钳到
+    MAX_STAT_COUNT + 1（计数清洗后不超 MAX_STAT_COUNT，再大同为
+    无字达标）——钳制不改变任何合法输入的语义，只挡巨数直达下游。
+    """
     if isinstance(value, bool) or not isinstance(value, int):
         raise ValueError(f"{name} must be an integer")
     if value < 1:
         raise ValueError(f"{name} must be >= 1")
-    return value
+    return min(value, cap)
+
+
+# ADR-721：纯函数 rows 直达面行数上限。报告/合并物化入参时封顶，
+# 防 generator 无界消费；100 万行远超真实日表（服务层按区间取行），
+# 超限响亮 ValueError，不静默截断出错误总量。载体导出另有更严的
+# MAX_DAILY_DETAIL_ENTRIES（与导入校验同口径，见 char_daily_transfer）。
+MAX_REPORT_ROWS = 1_000_000
+
+
+def _strict_daily_fields(fields: tuple) -> bool:
+    """载体/合并口径的原始字段校验（与 daily_detail_from_dict 同款）。
+
+    实体构造会把毒化数值钳制自愈，但载体与合并是持久化语义：
+    "5"/True/NaN 这类冒充不得被静默改写成 0 后写盘或进指纹，
+    须整包拒绝。故 strict 路径先验原始类型/值域，再重构拷贝。
+    """
+    char_count, error_count = fields[2], fields[3]
+    for count in (char_count, error_count):
+        if (
+            isinstance(count, bool)
+            or not isinstance(count, int)
+            or not 0 <= count <= MAX_STAT_COUNT
+        ):
+            return False
+    if error_count > char_count:
+        return False
+    for ms in fields[4:7]:
+        if not is_finite_number(ms) or not 0 <= float(ms) <= MAX_STAT_MS:
+            return False
+    return not (
+        float(fields[5]) > 0
+        and float(fields[6]) > 0
+        and float(fields[5]) > float(fields[6])
+    )
+
+
+def clean_daily_rows(
+    rows: object,
+    *,
+    strict: bool = False,
+    limit: int = MAX_REPORT_ROWS,
+) -> list[DailyCharStat]:
+    """把 rows 入参清洗为独立的日行拷贝列表（ADR-721 单点）。
+
+    容器只认可迭代对象（str/bytes/dict/None/不可迭代不是行集）；
+    generator 只物化一遍（此前区间榜单/对比多遍消费，totals 与
+    榜单口径 silently 分叉）。每行须为 DailyCharStat 且 day/char
+    身份合法；字段逐项读一次后重构拷贝——构造后被直写毒化的
+    数值字段（"5"/True/负数/NaN/inf/巨数、error > total）经实体
+    钳制自愈，返回行与入参断别名。
+
+    非 strict（只读报告）：非法行丢弃、容器非法回空集，与服务层
+    _valid_daily_rows 的过滤口径一致；行数超 limit 响亮 ValueError
+    （截断会算错总量）。strict（载体/指纹/合并）：任一非法即
+    ValueError 整包拒绝（含原始数值冒充，见 _strict_daily_fields），
+    异常文案不回显毒化值。
+    """
+    if rows is None or isinstance(rows, (str, bytes, dict)):
+        if strict:
+            raise ValueError("rows must be an iterable of DailyCharStat")
+        return []
+    try:
+        iterator = iter(rows)  # type: ignore[arg-type]
+    except TypeError:
+        if strict:
+            raise ValueError("rows must be an iterable of DailyCharStat") from None
+        return []
+    cleaned: list[DailyCharStat] = []
+    for index, row in enumerate(iterator):
+        if index >= limit:
+            raise ValueError(f"rows exceed the limit {limit}")
+        copy: DailyCharStat | None = None
+        if isinstance(row, DailyCharStat):
+            try:
+                fields = (
+                    row.day,
+                    row.char,
+                    row.char_count,
+                    row.error_char_count,
+                    row.total_ms,
+                    row.min_ms,
+                    row.max_ms,
+                )
+                if not strict or _strict_daily_fields(fields):
+                    copy = DailyCharStat(
+                        day=fields[0],
+                        char=fields[1],
+                        char_count=fields[2],
+                        error_char_count=fields[3],
+                        total_ms=fields[4],
+                        min_ms=fields[5],
+                        max_ms=fields[6],
+                    )
+            except Exception:
+                copy = None
+        if copy is None:
+            if strict:
+                raise ValueError(f"row {index} is not a valid daily stat row")
+            continue
+        cleaned.append(copy)
+    return cleaned
 
 
 def build_daily_char_ranking(
@@ -111,15 +223,16 @@ def build_daily_char_ranking(
     的整数（布尔除外），否则 ValueError。
     """
     day = check_day(day)
-    top_n = _check_int("top_n", top_n)
-    min_count = _check_int("min_count", min_count)
+    top_n = _check_int("top_n", top_n, MAX_REPORT_ROWS)
+    min_count = _check_int("min_count", min_count, MAX_STAT_COUNT + 1)
 
-    day_rows = [row for row in rows if row.day == day]
+    day_rows = [row for row in clean_daily_rows(rows) if row.day == day]
     total_keystrokes = sum(row.char_count for row in day_rows)
     total_errors = sum(row.error_char_count for row in day_rows)
     total_ms = sum(row.total_ms for row in day_rows)
     totals = {
-        "distinct_chars": len(day_rows),
+        # ADR-721：distinct 是字数不是行数（重复行不虚增）。
+        "distinct_chars": len({row.char for row in day_rows}),
         "total_keystrokes": total_keystrokes,
         "total_errors": total_errors,
         "error_rate": round((total_errors / total_keystrokes * 100), 1)
@@ -175,7 +288,7 @@ def build_daily_char_ranking(
 def build_daily_totals(rows: list[DailyCharStat]) -> list[dict]:
     """由日行集按天汇总总量（只读，不改任何输入行）。"""
     grouped: dict[str, list[DailyCharStat]] = {}
-    for row in rows:
+    for row in clean_daily_rows(rows):
         grouped.setdefault(row.day, []).append(row)
 
     result: list[dict] = []
@@ -187,7 +300,7 @@ def build_daily_totals(rows: list[DailyCharStat]) -> list[dict]:
         result.append(
             {
                 "day": day,
-                "distinct_chars": len(day_rows),
+                "distinct_chars": len({row.char for row in day_rows}),
                 "total_keystrokes": total_keystrokes,
                 "total_errors": total_errors,
                 "error_rate": round((total_errors / total_keystrokes * 100), 1)
@@ -222,7 +335,7 @@ def build_daily_range_summary(
     （error_rate / avg_ms 保留 1 位小数，零击键时为 0.0）。
     """
     start, end = check_day_range(start_day, end_day)
-    in_range = [row for row in rows if start <= row.day <= end]
+    in_range = [row for row in clean_daily_rows(rows) if start <= row.day <= end]
     days_in_range = (date.fromisoformat(end) - date.fromisoformat(start)).days + 1
     days_with_records = len({row.day for row in in_range})
     total_keystrokes = sum(row.char_count for row in in_range)
@@ -283,12 +396,13 @@ def build_daily_range_ranking(
     同高、无法从条目本身读出单字总投入）。
     """
     start, end = check_day_range(start_day, end_day)
-    top_n = _check_int("top_n", top_n)
-    min_count = _check_int("min_count", min_count)
+    top_n = _check_int("top_n", top_n, MAX_REPORT_ROWS)
+    min_count = _check_int("min_count", min_count, MAX_STAT_COUNT + 1)
 
-    summary = build_daily_range_summary(rows, start, end)
+    cleaned = clean_daily_rows(rows)
+    summary = build_daily_range_summary(cleaned, start, end)
     aggregated: dict[str, dict] = {}
-    for row in rows:
+    for row in cleaned:
         if not (start <= row.day <= end):
             continue
         entry = aggregated.setdefault(
@@ -386,7 +500,7 @@ def _aggregate_range_chars(
     不改动 build_daily_range_ranking 的既有聚合代码。
     """
     aggregated: dict[str, dict] = {}
-    for row in rows:
+    for row in clean_daily_rows(rows):
         if not (start_day <= row.day <= end_day):
             continue
         entry = aggregated.setdefault(
@@ -444,13 +558,14 @@ def build_daily_range_comparison(
     """
     base_start, base_end = check_day_range(base_start_day, base_end_day)
     compare_start, compare_end = check_day_range(compare_start_day, compare_end_day)
-    top_n = _check_int("top_n", top_n)
-    min_count = _check_int("min_count", min_count)
+    top_n = _check_int("top_n", top_n, MAX_REPORT_ROWS)
+    min_count = _check_int("min_count", min_count, MAX_STAT_COUNT + 1)
 
-    base_summary = build_daily_range_summary(rows, base_start, base_end)
-    compare_summary = build_daily_range_summary(rows, compare_start, compare_end)
-    base_agg = _aggregate_range_chars(rows, base_start, base_end)
-    compare_agg = _aggregate_range_chars(rows, compare_start, compare_end)
+    cleaned = clean_daily_rows(rows)
+    base_summary = build_daily_range_summary(cleaned, base_start, base_end)
+    compare_summary = build_daily_range_summary(cleaned, compare_start, compare_end)
+    base_agg = _aggregate_range_chars(cleaned, base_start, base_end)
+    compare_agg = _aggregate_range_chars(cleaned, compare_start, compare_end)
 
     def _rate(agg: dict) -> float:
         count = agg["char_count"]
@@ -551,7 +666,7 @@ def build_daily_range_comparison(
 
 def _check_char(value: object) -> str:
     """校验单字参数：须为恰好一个字符的字符串，否则 ValueError。"""
-    if not isinstance(value, str) or len(value) != 1:
+    if not isinstance(value, str) or len(value) != 1 or is_lone_surrogate(value):
         raise ValueError("char must be exactly one character")
     return value
 
@@ -597,7 +712,7 @@ def build_daily_char_history(
             f"{MAX_DAILY_HISTORY_DAYS} days (ADR-677)"
         )
     aggregated: dict[str, dict] = {}
-    for row in rows:
+    for row in clean_daily_rows(rows):
         if row.char != char or not (start <= row.day <= end):
             continue
         entry = aggregated.setdefault(

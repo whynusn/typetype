@@ -47,7 +47,14 @@ from __future__ import annotations
 
 from typing import Iterable
 
-from ...models.entity.char_stat import CharStat
+from ...models.entity.char_stat import (
+    MAX_STAT_COUNT,
+    MAX_STAT_MS,
+    CharStat,
+    is_lone_surrogate,
+    is_valid_stat_char,
+)
+from ...utils.safe_numbers import is_finite_number
 
 DEFAULT_TOP_N = 10
 DEFAULT_MIN_COUNT = 5
@@ -57,12 +64,112 @@ _BUCKET_LOW_MAX = 5.0
 _BUCKET_MEDIUM_MAX = 20.0
 
 
-def _check_int(name: str, value: object) -> int:
+def _check_int(name: str, value: object, cap: int) -> int:
+    """ADR-721：与日报告同款钳制（top_n 钳行数上限、min_count 钳
+    MAX_STAT_COUNT + 1），不改变合法语义，只挡巨数直达下游。"""
     if isinstance(value, bool) or not isinstance(value, int):
         raise ValueError(f"{name} must be an integer")
     if value < 1:
         raise ValueError(f"{name} must be >= 1")
-    return value
+    return min(value, cap)
+
+
+# ADR-721：纯函数 rows 直达面行数上限（与 char_daily_report 同款）。
+MAX_REPORT_ROWS = 1_000_000
+
+
+def _strict_char_fields(fields: tuple) -> bool:
+    """载体/合并口径的原始字段校验（与 snapshot_from_dict 同款）。
+
+    实体构造会钳制自愈毒化数值，但快照/合并是持久化语义：
+    "5"/True/NaN 冒充不得静默改写成 0 后写盘，须整包拒绝。
+    """
+    char_count, error_count = fields[1], fields[2]
+    for count in (char_count, error_count):
+        if (
+            isinstance(count, bool)
+            or not isinstance(count, int)
+            or not 0 <= count <= MAX_STAT_COUNT
+        ):
+            return False
+    if error_count > char_count:
+        return False
+    for ms in fields[3:6]:
+        if not is_finite_number(ms) or not 0 <= float(ms) <= MAX_STAT_MS:
+            return False
+    if (
+        float(fields[4]) > 0
+        and float(fields[5]) > 0
+        and float(fields[4]) > float(fields[5])
+    ):
+        return False
+    last_seen = fields[6]
+    return (
+        isinstance(last_seen, str)
+        and len(last_seen) <= 64
+        and not any(is_lone_surrogate(c) for c in last_seen)
+    )
+
+
+def clean_char_rows(
+    rows: object,
+    *,
+    strict: bool = False,
+    limit: int = MAX_REPORT_ROWS,
+) -> list[CharStat]:
+    """把 rows 入参清洗为独立的累计行拷贝列表（ADR-721 单点）。
+
+    与 clean_daily_rows 同款：容器只认可迭代对象、generator 只
+    物化一遍、行数超 limit 响亮 ValueError；每行须为 CharStat 且
+    char 身份合法，字段读一次后重构拷贝（构造后直写毒化的数值
+    经实体钳制自愈、last_seen 毒化回空串、与入参断别名）。
+    非 strict（只读报告）非法行丢弃、容器非法回空集；strict
+    （快照/合并）任一非法即 ValueError 整包拒绝、不回显毒化值。
+    """
+    if rows is None or isinstance(rows, (str, bytes, dict)):
+        if strict:
+            raise ValueError("rows must be an iterable of CharStat")
+        return []
+    try:
+        iterator = iter(rows)  # type: ignore[arg-type]
+    except TypeError:
+        if strict:
+            raise ValueError("rows must be an iterable of CharStat") from None
+        return []
+    cleaned: list[CharStat] = []
+    for index, row in enumerate(iterator):
+        if index >= limit:
+            raise ValueError(f"rows exceed the limit {limit}")
+        copy: CharStat | None = None
+        if isinstance(row, CharStat) and is_valid_stat_char(row.char):
+            try:
+                fields = (
+                    row.char,
+                    row.char_count,
+                    row.error_char_count,
+                    row.total_ms,
+                    row.min_ms,
+                    row.max_ms,
+                    row.last_seen,
+                )
+                if not strict or _strict_char_fields(fields):
+                    copy = CharStat(
+                        char=fields[0],
+                        char_count=fields[1],
+                        error_char_count=fields[2],
+                        total_ms=fields[3],
+                        min_ms=fields[4],
+                        max_ms=fields[5],
+                        last_seen=fields[6],
+                    )
+            except Exception:
+                copy = None
+        if copy is None:
+            if strict:
+                raise ValueError(f"row {index} is not a valid char stat row")
+            continue
+        cleaned.append(copy)
+    return cleaned
 
 
 def _entry(stat: CharStat) -> dict:
@@ -75,15 +182,16 @@ def build_char_stats_report(
     min_count: int = DEFAULT_MIN_COUNT,
 ) -> dict:
     """由字符统计行集构建学习分析报告（只读，不改任何输入行）。"""
-    top_n = _check_int("top_n", top_n)
-    min_count = _check_int("min_count", min_count)
+    top_n = _check_int("top_n", top_n, MAX_REPORT_ROWS)
+    min_count = _check_int("min_count", min_count, MAX_STAT_COUNT + 1)
 
-    rows = list(stats)
+    rows = clean_char_rows(stats)
     total_keystrokes = sum(stat.char_count for stat in rows)
     total_errors = sum(stat.error_char_count for stat in rows)
     total_ms = sum(stat.total_ms for stat in rows)
     totals = {
-        "distinct_chars": len(rows),
+        # ADR-721：distinct 是字数不是行数（重复行不虚增）。
+        "distinct_chars": len({stat.char for stat in rows}),
         "total_keystrokes": total_keystrokes,
         "total_errors": total_errors,
         "error_rate": round((total_errors / total_keystrokes * 100), 1)

@@ -146,7 +146,9 @@ class TestMerge:
         assert report == {"imported": 2, "new": 1, "merged": 1, "changed": 0}
         assert [s.char for s in affected] == ["打", "的"]
         # 重复导入同一快照：changed 必须为 0（幂等，不重复计数）。
-        _, report2 = merge_stats(affected + [_stat("的")], incoming)
+        _, report2 = merge_stats(
+            affected, incoming
+        )  # ADR-721：existing 重复键整包拒绝，不再 last-wins
         assert report2["changed"] == 0 and report2["new"] == 0
 
     def test_inputs_not_mutated(self):
