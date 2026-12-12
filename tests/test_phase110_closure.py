@@ -529,7 +529,7 @@ class TestNeighbouringSurfacesUntouched:
         # 独立的单场标顶列；逐周期总 / 平均 / 峰值标顶次数不进成绩文本。
         code = _read(SCORE_DTO)
         assert (
-            'f"峰值{self.peak_speed:.2f}/{self.peak_key_stroke:.2f}/{self.peak_code_length:.2f}"'
+            'f"峰值{metric(self.peak_speed):.2f}/{metric(self.peak_key_stroke):.2f}/{metric(self.peak_code_length):.2f}"'
             in code
         )
         assert '("biao_ding", "标顶")' in code

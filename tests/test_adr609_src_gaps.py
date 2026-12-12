@@ -234,6 +234,12 @@ class _RecordingLogger:
     def error(self, message: str) -> None:
         self.calls.append(("error", message))
 
+    def log(self, level: int, message: str) -> None:
+        # ADR-723: log_* 统一走 _logger.log(level, 清洗后消息)
+        import logging
+
+        self.calls.append((logging.getLevelName(level).lower(), message))
+
 
 def test_h1_log_debug_forwards_message(monkeypatch) -> None:
     recorder = _RecordingLogger()

@@ -30,6 +30,26 @@ from pathlib import Path
 from .text_normalize import natural_sort_key
 
 
+def _clean_suffixes(suffixes: object) -> frozenset[str] | None:
+    if suffixes is None or isinstance(suffixes, (str, bytes)):
+        return None
+    try:
+        items = list(suffixes)  # type: ignore[arg-type]
+    except TypeError:
+        return None
+    cleaned = {
+        item.lower()
+        for item in items[:1024]
+        if isinstance(item, str)
+        and 1 < len(item) <= 32
+        and item.startswith(".")
+        and "/" not in item
+        and "\\" not in item
+        and "\x00" not in item
+    }
+    return frozenset(cleaned) or None
+
+
 def stem_identity_key(stem: str) -> str:
     """文件主干身份键单点（ADR-695）：NFC + casefold。
 
@@ -39,6 +59,9 @@ def stem_identity_key(stem: str) -> str:
     后另一份以视觉同名复活。孤立代理（非法 UTF-8 文件名
     的 surrogateescape）NFC 原样保留、互不合并。
     """
+    # ADR-723：非 str / 超长主干回空身份，不裸崩、不截断冒充。
+    if not isinstance(stem, str) or len(stem) > 1024:
+        return ""
     return unicodedata.normalize("NFC", stem).casefold()
 
 
@@ -53,11 +76,34 @@ def paths_with_suffixes(
     只做扩展名过滤，不判 is_file / 符号链接——各仓储的既有
     口径不同（字体跟随链接、文本仓储排除链接），由调用方
     继续过滤。目录不存在回空列表。
+
+    ADR-723：directory 只认 str / Path；suffixes 整串拒绝
+    （".txt" 逐字匹配会误命中 b.t / noext），generator 只
+    消费一遍物化，条目须带点有界；recursive 只认真 True。
     """
-    if not directory.exists():
+    if isinstance(directory, str) and directory and len(directory) <= 4096:
+        directory = Path(directory)
+    if not isinstance(directory, Path) or "\x00" in str(directory):
         return []
-    candidates = directory.rglob("*") if recursive else directory.iterdir()
-    return [p for p in candidates if p.suffix.lower() in suffixes]
+    cleaned = _clean_suffixes(suffixes)
+    if cleaned is None:
+        return []
+    try:
+        if not directory.exists():
+            return []
+    except OSError:
+        return []
+    candidates = directory.rglob("*") if recursive is True else directory.iterdir()
+    result: list[Path] = []
+    try:
+        for index, candidate in enumerate(candidates):
+            if index >= 200_000:
+                break
+            if candidate.suffix.lower() in cleaned:
+                result.append(candidate)
+    except OSError:
+        return result
+    return result
 
 
 def dedupe_by_stem(paths: list[Path]) -> list[Path]:
@@ -67,9 +113,23 @@ def dedupe_by_stem(paths: list[Path]) -> list[Path]:
     字体/字提示列表即此序；胜出规则本身（同主干谁留）仍
     是文件名码点序，保证身份确定性不随展示序漂移。
     """
+    # ADR-723：paths 整串 / 容器毒化不逐字迭代、不裸崩；
+    # 条目只认 str / Path，非法条目丢弃，generator 消费一遍。
+    if paths is None or isinstance(paths, (str, bytes, dict)):
+        return []
+    try:
+        raw_items = list(paths)  # type: ignore[arg-type]
+    except TypeError:
+        return []
+    cleaned_paths = [
+        item if isinstance(item, Path) else Path(item)
+        for item in raw_items[:200_000]
+        if isinstance(item, Path)
+        or (isinstance(item, str) and item and len(item) <= 4096 and "\x00" not in item)
+    ]
     winners: dict[str, Path] = {}
     for path in sorted(
-        paths,
+        cleaned_paths,
         key=lambda p: (
             stem_identity_key(p.stem),
             p.suffix != p.suffix.lower(),

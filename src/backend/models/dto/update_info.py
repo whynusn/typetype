@@ -11,6 +11,11 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from .._shape import dict_list, display, identity
+
+# 发布说明有界：与 update_checker 既有截断同界（128 KiB）。
+_MAX_RELEASE_NOTES_CHARS = 128 * 1024
+
 
 @dataclass
 class UpdateInfo:
@@ -25,3 +30,11 @@ class UpdateInfo:
     assets: list[dict]
     source: str  # "github_api" | "manifest"
     release_notes: str = ""
+
+    def __post_init__(self) -> None:
+        # ADR-723：version 身份整串拒绝（截断冒充另一版本）、
+        # assets 深拷贝断别名、source 展示截断、发布说明有界。
+        self.version = identity(self.version, 128)
+        self.assets = dict_list(self.assets)
+        self.source = display(self.source, 128)
+        self.release_notes = display(self.release_notes, _MAX_RELEASE_NOTES_CHARS)

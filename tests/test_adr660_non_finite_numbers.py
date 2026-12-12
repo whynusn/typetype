@@ -162,11 +162,13 @@ class TestGatewaysAndStores:
         assert Bridge._safe_record_char_count({"charNum": 12}) == 12
 
     def test_catalog_entry_int(self) -> None:
-        from src.backend.models.dto.catalog_entry import _int
+        # ADR-723: 私有 _int 已收敛到 models._shape.count 单点
+        from src.backend.models._shape import count
 
-        assert _int(INF) == 0
-        assert _int(NAN) == 0
-        assert _int(2.9) == 2
+        assert count(INF) == 0
+        assert count(NAN) == 0
+        assert count(2.0) == 2
+        assert count(2.9) == 0  # ADR-723: 非整数 float 不截断冒充计数
 
     def test_source_status_poisoned_failures(self, tmp_path: Path) -> None:
         from src.backend.integration.source_status_store import SourceStatusStore

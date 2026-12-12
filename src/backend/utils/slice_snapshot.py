@@ -120,6 +120,12 @@ _KNOWN_KEYS = frozenset(_SNAPSHOT_KEY_ORDER) | {"slowChars"}
 _ON_FAIL_ACTIONS = frozenset({"retype", "none", "shuffle"})
 # 连达标次数面板上限（SliceCriteriaPanel SpinBox to: 9999）。
 _PASS_COUNT_MAX = 9999
+# ADR-723：快照未知键（前向兼容）驻留上限与键长上限。
+_MAX_UNKNOWN_KEYS = 64
+_MAX_UNKNOWN_KEY_CHARS = 128
+# ADR-723：进度条目三路列表上限（合法分片数远不及此；
+# 毒化 20 万条列表不再原样驻留/落盘）。
+_MAX_PROGRESS_SLICES = 100_000
 
 
 def _safe_text(value: Any, limit: int) -> str:
@@ -168,8 +174,20 @@ def sanitize_slice_stats(value: Any) -> dict[str, Any] | None:
         else:
             result[key] = _metric(value.get(key))
     result["slowChars"] = _safe_slow_chars(value.get("slowChars"))
+    # ADR-723：未知键有界驻留——个数/键长封顶，含 NUL/孤立
+    # 代理的键拒绝；达上限即停扫描（已知键已提取完）。
+    unknown_kept = 0
     for key, item in value.items():
+        if unknown_kept >= _MAX_UNKNOWN_KEYS:
+            break
         if key in _KNOWN_KEYS or not isinstance(key, str):
+            continue
+        if (
+            not key
+            or len(key) > _MAX_UNKNOWN_KEY_CHARS
+            or "\x00" in key
+            or any(0xD800 <= ord(ch) <= 0xDFFF for ch in key)
+        ):
             continue
         if isinstance(item, bool) or item is None:
             result[key] = item
@@ -179,6 +197,9 @@ def sanitize_slice_stats(value: Any) -> dict[str, Any] | None:
             result[key] = clamp_metric(item)
         elif isinstance(item, str):
             result[key] = _safe_text(item, 4096)
+        else:
+            continue
+        unknown_kept += 1
     return result
 
 
@@ -187,36 +208,33 @@ def sanitize_pass_count(value: Any) -> int:
     return _count(value)
 
 
+# 指标完整形状默认底（键序同 SessionContext 生效值快照）。
+_METRICS_DEFAULTS: dict[str, Any] = {
+    "key_stroke_min": 0.0,
+    "speed_min": 0,
+    "accuracy_min": 0,
+    "pass_count_min": 1,
+    "on_fail_action": "none",
+    "auto_decrease_enabled": False,
+    "key_stroke_decrease": 0.0,
+    "speed_decrease": 0,
+    "accuracy_decrease": 0,
+}
+
+
 def sanitize_slice_metrics(value: Any, base: dict[str, Any]) -> dict[str, Any]:
     """达标指标 dict 净化：base 为底，在场合法键才覆盖。
 
-    value 非 dict 时原样返回 base 副本（该片指标保持生效值）。
+    value 非 dict 时返回清洗后的 base（该片指标保持生效值）。
+    ADR-723：base 本身先清洗——非 dict/缺键以默认底补全，
+    已知键毒化（巨串/NaN/假 bool）回默认底，未知键（含
+    嵌套容器）丢弃不断别名驻留；合法 base 逐字不变。
+    阈值非法（字符串/NaN/巨数）保留 base：钳成 0 会静默
+    关掉达标门、NaN 会让判定恒 fail，都不如用生效值。
     """
-    result = dict(base)
-    if not isinstance(value, dict):
-        return result
-    # 阈值非法（字符串/NaN/巨数）保留 base：钳成 0 会静默关掉
-    # 达标门、NaN 会让判定恒 fail，都不如用当前生效值。
-    for key in ("key_stroke_min", "key_stroke_decrease"):
-        if is_finite_number(value.get(key)):
-            result[key] = _metric(value[key])
-    for key in (
-        "speed_min",
-        "accuracy_min",
-        "speed_decrease",
-        "accuracy_decrease",
-    ):
-        if is_finite_number(value.get(key)):
-            result[key] = _count(value[key])
-    if is_finite_number(value.get("pass_count_min")):
-        result["pass_count_min"] = min(
-            max(_count(value["pass_count_min"]), 1), _PASS_COUNT_MAX
-        )
-    on_fail = value.get("on_fail_action")
-    if isinstance(on_fail, str) and on_fail in _ON_FAIL_ACTIONS:
-        result["on_fail_action"] = on_fail
-    if isinstance(value.get("auto_decrease_enabled"), bool):
-        result["auto_decrease_enabled"] = value["auto_decrease_enabled"]
+    result = dict(_METRICS_DEFAULTS)
+    result.update(_sanitize_metrics_partial(base))
+    result.update(_sanitize_metrics_partial(value))
     return result
 
 
@@ -307,19 +325,20 @@ def sanitize_progress_entry(value: Any) -> dict[str, Any] | None:
         "total_slices": _count(value.get("total_slices")),
         "current_slice": _count(value.get("current_slice")),
         "slice_size": _count(value.get("slice_size")),
+        # ADR-723：三路列表封顶，毒化巨列表不无界驻留/落盘。
         "slice_pass_counts": (
-            [sanitize_pass_count(c) for c in pass_counts]
+            [sanitize_pass_count(c) for c in pass_counts[:_MAX_PROGRESS_SLICES]]
             if isinstance(pass_counts, (list, tuple))
             else []
         ),
         "slice_stats": (
-            [sanitize_slice_stats(s) for s in stats]
+            [sanitize_slice_stats(s) for s in stats[:_MAX_PROGRESS_SLICES]]
             if isinstance(stats, (list, tuple))
             else []
         ),
         "metrics": _sanitize_metrics_partial(value.get("metrics")),
         "slice_metrics": (
-            [_sanitize_metrics_partial(m) for m in slice_metrics]
+            [_sanitize_metrics_partial(m) for m in slice_metrics[:_MAX_PROGRESS_SLICES]]
             if isinstance(slice_metrics, (list, tuple))
             else []
         ),
@@ -343,6 +362,9 @@ def sanitize_slice_metrics_prefs(
     bool，缺键/非 bool 时由清洗后的指标推断（ADR-696
     旧文件口径，毒化真值 []/{} 不再误判为开）。未知键
     丢弃（同 ADR-699 落盘口径），合法偏好逐字不变。
+    ADR-723：defaults 本身毒化不透传（经 base 清洗，
+    condition_on="false"/speed_min=巨串回默认/推断）；
+    defaults 非 dict/空回完整默认形状不裸崩。
     """
     result = sanitize_slice_metrics(value, defaults)
     raw_condition = value.get("condition_on") if isinstance(value, dict) else None
@@ -350,6 +372,11 @@ def sanitize_slice_metrics_prefs(
         result["condition_on"] = raw_condition
     else:
         result["condition_on"] = infer_condition_on(result, on_fail_counts=False)
+    if not isinstance(defaults, dict) or not defaults:
+        return {
+            "condition_on": result["condition_on"],
+            **{key: result[key] for key in _METRICS_DEFAULTS},
+        }
     # 键序对齐 defaults（condition_on 首位），合法文件逐字不变
     return {key: result[key] for key in defaults if key in result}
 
@@ -373,7 +400,10 @@ _PENDING_DEFAULTS: dict[str, Any] = {
 
 def _clean_pending_base(base: Any) -> dict[str, Any]:
     """base 清洗为完整 pending 形状：指标叠加 + 推进/乱序枚举。"""
-    result = sanitize_slice_metrics(base, dict(_PENDING_DEFAULTS))
+    # ADR-723：sanitize_slice_metrics 只回指标键，advance/full
+    # 以 pending 默认底保留，base 合法值再覆盖。
+    result = dict(_PENDING_DEFAULTS)
+    result.update(sanitize_slice_metrics(base, dict(_PENDING_DEFAULTS)))
     if isinstance(base, dict):
         advance = sanitize_advance_mode(base.get("advance_mode"))
         if advance is not None:
@@ -395,7 +425,8 @@ def clean_pending_slice_params(value: Any, base: Any = None) -> dict[str, Any]:
     bottom = _clean_pending_base(base)
     if not isinstance(value, dict):
         return bottom
-    result = sanitize_slice_metrics(value, bottom)
+    result = dict(bottom)
+    result.update(sanitize_slice_metrics(value, bottom))
     advance = sanitize_advance_mode(value.get("advance_mode"))
     if advance is not None:
         result["advance_mode"] = advance

@@ -906,8 +906,12 @@ def test_font_list_fonts_alias():
         ),
     ]
     fonts = adapter.list_fonts()
-    assert len(fonts) == 1
+    # ADR-723: FontEntry 构造即清洗（name 截断、is_bundled 只认真 bool），
+    # 毒化条目清洗后为合法条目保留；非 FontEntry 的 dict 仍丢弃。
+    assert len(fonts) == 2
     assert fonts[0] == entry
     assert fonts[0] is not entry
+    assert len(fonts[1].name) <= 512
+    assert fonts[1].is_bundled is False
     adapter._gateway.list_fonts.return_value = "notlist"
     assert adapter.list_fonts() == []

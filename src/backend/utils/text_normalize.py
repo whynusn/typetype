@@ -37,6 +37,7 @@ import random
 import re
 import unicodedata
 from array import array
+from typing import Any
 
 _LONE_SURROGATE_RE = re.compile("[\ud800-\udfff]")
 
@@ -64,6 +65,15 @@ _PREPEND = frozenset(
 )
 
 
+def _as_text(text: Any) -> str:
+    """直达面文本守卫（ADR-723）：非 str 一律回空串不裸崩。
+
+    bytes/list/dict/None 不解码不 str() 冒充文本；合法 str
+    原样返回（同一对象，快路零拷贝不变）。
+    """
+    return text if isinstance(text, str) else ""
+
+
 def replace_lone_surrogates(text: str) -> str:
     """孤立代理码点一律换 U+FFFD；无代理时原样返回同一对象。
 
@@ -74,6 +84,7 @@ def replace_lone_surrogates(text: str) -> str:
     单点替换）、CESU-8 文件、剪贴板 / QML 字符串。成对代理
     在 Python str 里已是星平面单码点，不受影响。
     """
+    text = _as_text(text)
     if _LONE_SURROGATE_RE.search(text):
         return _LONE_SURROGATE_RE.sub("\ufffd", text)
     return text
@@ -122,6 +133,7 @@ def prepare_typing_text(text: str) -> str:
     变体选择符/肤色修饰符是成簇内容，均保留。无不可打字符
     且已 NFC 时原样返回同一对象（中文文本零拷贝）。
     """
+    text = _as_text(text)
     if _UNTYPEABLE_RE.search(text):
         text = _UNTYPEABLE_RE.sub("", text)
     return normalize_text(text)
@@ -150,6 +162,10 @@ def typing_chars_match(typed: str, target: str) -> bool:
     同理不等价。收口测试以 ``unicodedata`` 全表扫描锁死
     Zs 集合（新版 Unicode 新增 Zs 时测试指出补表）。
     """
+    if not isinstance(typed, str) or not isinstance(target, str):
+        return False
+    if not typed or not target:
+        return False
     return typed == target or (typed in _SPACE_CHARS and target in _SPACE_CHARS)
 
 
@@ -160,6 +176,8 @@ def fold_space_char(char: str) -> str:
     空格的耗时/错误拆到 NBSP、全角空格等不可见行里，弱字
     列表出现看不见的字。非空格原样返回。
     """
+    if not isinstance(char, str):
+        return ""
     return " " if char in _SPACE_CHARS else char
 
 
@@ -193,6 +211,8 @@ def search_tokens(query: str) -> list[str]:
 
 def matches_search(haystack: str, query: str) -> bool:
     """每词都是折叠后 haystack 的子串才命中；空查询恒命中。"""
+    if not isinstance(haystack, str) or not isinstance(query, str):
+        return False
     tokens = search_tokens(query)
     if not tokens:
         return True
@@ -227,7 +247,7 @@ def natural_sort_key(text: str) -> tuple:
             parts.append((0, len(stripped), stripped))
         else:
             parts.append((1, part))
-    return (tuple(parts), text)
+    return (tuple(parts), _as_text(text))
 
 
 def _is_extend(ch: str) -> bool:
@@ -296,7 +316,8 @@ def _break_before(text: str, i: int) -> bool:
 
 
 def grapheme_clusters(text: str) -> list[str]:
-    """按字素簇切分；拼接结果恒等于原文。"""
+    """按字素簇切分；拼接结果恒等于原文。非 str 回空表（ADR-723）。"""
+    text = _as_text(text)
     if not text:
         return []
     if not has_cluster_forming(text):
@@ -323,7 +344,8 @@ def shuffle_text_clusters(text: str, rng: random.Random | None = None) -> str:
     ``rng`` 为 None 时用全局随机源。
     """
     clusters = grapheme_clusters(normalize_text(text))
-    (rng or random).shuffle(clusters)
+    # ADR-723：rng 只认 random.Random，毒化 rng 回全局随机源不裸崩。
+    (rng if isinstance(rng, random.Random) else random).shuffle(clusters)
     return "".join(clusters)
 
 
@@ -333,6 +355,7 @@ def cluster_offsets(text: str) -> array:
     ``array('i')`` 每簇 4 字节，避免簇字符串列表的内存膨胀；
     文本长度须 < 2**31（调用方以物化上限保证）。
     """
+    text = _as_text(text)
     if not text:
         return array("i", [0])
     if not has_cluster_forming(text):
@@ -350,7 +373,7 @@ def has_cluster_forming(text: str) -> bool:
 
     全文无此类字符时每码点自成一簇，按码点置换/切分即簇安全。
     """
-    for ch in text:
+    for ch in _as_text(text):
         cp = ord(ch)
         # 快路：ASCII/Latin-1（除 \r）、CJK、假名（除组合浊点
         # U+3099/U+309A）、韩文音节恒不成簇（音节需字母伙伴，
@@ -385,14 +408,37 @@ def snap_boundary(text: str, pos: int, max_advance: int) -> int:
     簇长超过吸附上限时返回原 ``pos``（旧口径硬切）：调用方以
     ``slice_size - 1`` 为上限，保证吸附后的段恒非空且各段
     恰好拼回全文（段 k 终点与段 k+1 起点是同一吸附函数）。
+    ADR-723：text 非 str 回 0；pos/max_advance 只认真 int /
+    整数值 float，毒化（NaN/字符串/bool/非整数）pos 回 0、
+    max_advance 回 0，不裸崩不回 NaN 位置。
     """
-    if pos <= 0:
+    text = _as_text(text)
+    clean_pos = _clean_index(pos)
+    if clean_pos is None or clean_pos <= 0:
         return 0
-    if pos >= len(text):
+    if clean_pos >= len(text):
         return len(text)
-    i = pos
-    while i < len(text) and i - pos < max_advance and not _break_before(text, i):
+    clean_advance = _clean_index(max_advance)
+    advance = clean_advance if clean_advance is not None and clean_advance > 0 else 0
+    i = clean_pos
+    while i < len(text) and i - clean_pos < advance and not _break_before(text, i):
         i += 1
     if i < len(text) and not _break_before(text, i):
-        return pos
+        return clean_pos
     return i
+
+
+def _clean_index(value: Any) -> int | None:
+    """下标清洗：真 int / 整数值 float → int，其余 None。"""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if (
+        isinstance(value, float)
+        and value == value
+        and abs(value) != float("inf")
+        and value.is_integer()
+    ):
+        return int(value)
+    return None

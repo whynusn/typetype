@@ -562,13 +562,13 @@ class TestNeighbouringSurfacesUntouched:
         # 成绩文本。
         code = _read(SCORE_DTO)
         assert (
-            'f"峰值{self.peak_speed:.2f}/{self.peak_key_stroke:.2f}/{self.peak_code_length:.2f}"'
+            'f"峰值{metric(self.peak_speed):.2f}/{metric(self.peak_key_stroke):.2f}/{metric(self.peak_code_length):.2f}"'
             in code
         )
         assert '("peak", "峰值")' in code
         assert 'key="code_length",' in code
         assert 'label="码长",' in code
-        assert "value=score_data.codeLength," in code
+        assert 'value=getattr(score_data, "codeLength", 0),' in code
         # 全文件仅一处 camelCase codeLength（即上述“码长”摘要项的值），
         # 无新增的平均码长可选项。
         assert code.count("codeLength") == 1

@@ -21,18 +21,36 @@ from __future__ import annotations
 from typing import Any
 
 
+def _is_real_number(value: Any) -> bool:
+    """真数值：非 bool int（任意精度）或有限 float。"""
+    if isinstance(value, bool):
+        return False
+    if isinstance(value, int):
+        return True
+    return isinstance(value, float) and value == value and abs(value) != float("inf")
+
+
 def infer_condition_on(metrics: dict[str, Any], *, on_fail_counts: bool) -> bool:
     """旧数据缺 ``condition_on`` 键时由指标反推达标开关。
 
     任一阈值非 0、连达标次数 > 1，或（进度口径下）
     on_fail_action 非 "none"，即视为开。全 0 + 达标 1 次
     与关达标的会话生效值逐字相同，判关无语义损失。
+    ADR-723：metrics 非 dict 回 False 不裸崩；阈值只认真
+    数值（"5"/NaN/True/容器不冒充非 0 阈值）；on_fail_counts
+    只认真 bool；on_fail_action 只认已知非 none 枚举
+    （retype/shuffle），未知字符串不误判为开。
     """
-    if metrics.get("key_stroke_min", 0) or metrics.get("speed_min", 0):
-        return True
-    if metrics.get("accuracy_min", 0):
-        return True
+    if not isinstance(metrics, dict):
+        return False
+    for key in ("key_stroke_min", "speed_min", "accuracy_min"):
+        threshold = metrics.get(key, 0)
+        if _is_real_number(threshold) and threshold != 0:
+            return True
     pass_count = metrics.get("pass_count_min", 1)
-    if isinstance(pass_count, (int, float)) and pass_count > 1:
+    if _is_real_number(pass_count) and pass_count > 1:
         return True
-    return bool(on_fail_counts and metrics.get("on_fail_action", "none") != "none")
+    return bool(
+        on_fail_counts is True
+        and metrics.get("on_fail_action", "none") in ("retype", "shuffle")
+    )

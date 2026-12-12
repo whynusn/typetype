@@ -103,7 +103,10 @@ def test_catalog_entry_repo_max_entries_bool_counts_as_zero():
 
 
 def test_catalog_entry_repo_max_entries_float_truncated_to_int():
+    # ADR-723: 非整数 float 不截断冒充计数（与 _shape.count 同口径）
     entry = CatalogEntry.from_dict({"_repo_max_entries": 3.7})
+    assert entry.repo.max_entries == 0
+    entry = CatalogEntry.from_dict({"_repo_max_entries": 3.0})
     assert entry.repo.max_entries == 3
 
 

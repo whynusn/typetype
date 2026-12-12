@@ -33,6 +33,7 @@ splitlines + 分组物化放大）；file:// JSON 在调用方未给上限
 from __future__ import annotations
 
 import codecs
+import inspect
 import os
 import stat
 from pathlib import Path
@@ -75,9 +76,66 @@ class FileTooLargeError(OSError, ValueError):
         self.observed = observed
 
 
+# ADR-723：上限只认真 int / 整数值 float。bool / "5" / 2.5 /
+# NaN / inf / 容器一律回落默认；巨数钳到默认上限（现有调用方
+# 最大即 64 MiB）——inf 与 10**30 不得变无界读。
+def _resolve_limit(value: object, default: int, ceiling: int) -> int:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return default
+    if isinstance(value, float) and (
+        value != value
+        or value in (float("inf"), float("-inf"))
+        or not value.is_integer()
+    ):
+        return default
+    number = int(value)
+    if number <= 0:
+        return default
+    return min(number, ceiling)
+
+
 def resolve_max_bytes(max_bytes: int) -> int:
     """``max_bytes <= 0``（未给上限）回落默认上限，永不无上限。"""
-    return max_bytes if max_bytes > 0 else DEFAULT_MAX_FILE_BYTES
+    return _resolve_limit(max_bytes, DEFAULT_MAX_FILE_BYTES, DEFAULT_MAX_FILE_BYTES)
+
+
+def _clean_path(path: object) -> Path:
+    # int 会被 open 当 fd（0 = stdin），容器深处裸崩：先校验。
+    if isinstance(path, Path):
+        candidate = path
+    elif isinstance(path, str) and path and len(path) <= 4096:
+        candidate = Path(path)
+    else:
+        raise ValueError(f"路径非法: {type(path).__name__}")
+    if "\x00" in str(candidate):
+        raise ValueError("路径非法: 含 NUL")
+    return candidate
+
+
+def _clean_encoding(encoding: object) -> str:
+    if isinstance(encoding, str) and encoding and len(encoding) <= 64:
+        try:
+            codecs.lookup(encoding)
+        except (LookupError, ValueError):
+            return "utf-8"
+        return encoding
+    return "utf-8"
+
+
+def _clean_errors(errors: object) -> str | None:
+    if errors is None:
+        return None
+    if isinstance(errors, str) and errors in (
+        "strict",
+        "ignore",
+        "replace",
+        "backslashreplace",
+        "surrogateescape",
+        "xmlcharrefreplace",
+        "namereplace",
+    ):
+        return errors
+    return "strict"
 
 
 # ADR-688：本地用户文本编码口径单点。Windows 记事本另存的
@@ -106,6 +164,9 @@ def sniff_bom_encoding(prefix: bytes) -> str | None:
     调用方走自己的 utf-8 试探 / gb18030 回落。``prefix`` 只需
     文件头若干字节（≥4 字节可判全部形态）。
     """
+    if not isinstance(prefix, (bytes, bytearray, memoryview)):
+        return None
+    prefix = bytes(prefix)
     for bom, encoding in _BOM_ENCODINGS:
         if prefix.startswith(bom):
             return encoding
@@ -120,6 +181,9 @@ def decode_local_text(raw: bytes) -> str:
     都失败时抛 gb18030 的 ``UnicodeDecodeError``，与旧回落同
     形态，调用方既有损坏处理原样吸收。
     """
+    if not isinstance(raw, (bytes, bytearray, memoryview)):
+        raise ValueError(f"待解码数据非法: {type(raw).__name__}，须为 bytes")
+    raw = bytes(raw)
     encoding = sniff_bom_encoding(raw)
     if encoding is not None:
         return raw.decode(encoding)
@@ -132,6 +196,7 @@ def decode_local_text(raw: bytes) -> str:
 def read_bytes_limited(path: str | Path, max_bytes: int = 0) -> bytes:
     """有界读文件字节；超限抛 ``FileTooLargeError``。"""
     limit = resolve_max_bytes(max_bytes)
+    path = _clean_path(path)
     chunks: list[bytes] = []
     total = 0
     with open(path, "rb") as f:
@@ -157,6 +222,8 @@ def read_text_limited(
     errors: str | None = None,
 ) -> str:
     """有界读文件文本；口径同 ``Path.read_text``，多一层上限。"""
+    encoding = _clean_encoding(encoding)
+    errors = _clean_errors(errors)
     raw = read_bytes_limited(path, max_bytes)
     if errors is None:
         return raw.decode(encoding)
@@ -174,8 +241,9 @@ def read_text_prefix(
     时增量解码器不产出半个字符，与旧「先解码再切片」一致；
     文件本身非法编码仍抛 ``UnicodeDecodeError``。
     """
-    limit = max_chars if max_chars > 0 else MAX_LOCAL_TEXT_BYTES
-    decoder = codecs.getincrementaldecoder(encoding)()
+    limit = _resolve_limit(max_chars, MAX_LOCAL_TEXT_BYTES, MAX_LOCAL_TEXT_BYTES)
+    path = _clean_path(path)
+    decoder = codecs.getincrementaldecoder(_clean_encoding(encoding))()
     parts: list[str] = []
     total = 0
     with open(path, "rb") as f:
@@ -190,28 +258,73 @@ def read_text_prefix(
     return "".join(parts)[:limit]
 
 
+def _read_accepts_size(read: object) -> bool:
+    """替身 read 是否接受位置参数（签名判定，不靠试错）。
+
+    旧口径靠捕获 TypeError 回落无参读：read 内部的 TypeError
+    （真 bug）也被误当签名不符，整流重读一遍掩盖错误。签名
+    可判时按签名走，内部 TypeError 原样抛；签名不可判
+    （C 实现无签名等）默认按接受参数走。
+    """
+    try:
+        signature = inspect.signature(read)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return True
+    for parameter in signature.parameters.values():
+        if parameter.kind in (
+            inspect.Parameter.POSITIONAL_ONLY,
+            inspect.Parameter.POSITIONAL_OR_KEYWORD,
+            inspect.Parameter.VAR_POSITIONAL,
+        ):
+            return True
+    return False
+
+
 def read_stream_limited(fp: Any, max_bytes: int = 0) -> str | bytes:
     """有界读已打开流（文本 / 二进制均可），超限抛
     ``FileTooLargeError``。文本流按字符数计（UTF-8 字节数
     ≥ 字符数，字符上限即内存上限口径）。替身 ``read()``
-    不接受参数时回落无参读后按同一上限校验。"""
+    不接受参数时回落无参读后按同一上限校验。
+
+    ADR-723：chunk 只认 str / bytes-like 且全程同类，int /
+    混合类型干净 ValueError；read 内部 TypeError 不再误当
+    签名不符重读。
+    """
     limit = resolve_max_bytes(max_bytes)
+    read = getattr(fp, "read", None)
+    if not callable(read):
+        raise ValueError(f"流非法: {type(fp).__name__} 无可调用 read")
+    if not _read_accepts_size(read):
+        chunk = read()
+        if chunk is None:
+            return ""
+        if not isinstance(chunk, (str, bytes, bytearray, memoryview)):
+            raise ValueError(f"流 chunk 非法: {type(chunk).__name__}")
+        if len(chunk) > limit:
+            raise FileTooLargeError(limit, len(chunk))
+        return bytes(chunk) if isinstance(chunk, (bytearray, memoryview)) else chunk
     chunks: list[Any] = []
     total = 0
+    kind: type | None = None
     while True:
-        try:
-            chunk = fp.read(_CHUNK_SIZE)
-        except TypeError:
-            chunk = fp.read()
-            if chunk is not None and len(chunk) > limit:
-                raise FileTooLargeError(limit, len(chunk)) from None
-            return chunk if chunk is not None else ""
-        if not chunk:
+        chunk = read(_CHUNK_SIZE)
+        if chunk is None or chunk == b"" or chunk == "":
             break
+        if isinstance(chunk, (bytes, bytearray, memoryview)):
+            chunk_kind: type = bytes
+            chunk = bytes(chunk)
+        elif isinstance(chunk, str):
+            chunk_kind = str
+        else:
+            raise ValueError(f"流 chunk 非法: {type(chunk).__name__}")
+        if kind is None:
+            kind = chunk_kind
+        elif kind is not chunk_kind:
+            raise ValueError("流 chunk 类型混合: str 与 bytes 交替")
         total += len(chunk)
         if total > limit:
             raise FileTooLargeError(limit, total)
         chunks.append(chunk)
-    if chunks and isinstance(chunks[0], (bytes, bytearray)):
-        return b"".join(bytes(c) for c in chunks)
+    if kind is bytes:
+        return b"".join(chunks)
     return "".join(chunks)

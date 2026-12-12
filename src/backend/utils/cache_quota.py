@@ -68,12 +68,78 @@ class PruneResult:
     remaining_bytes: int = 0
 
 
-def _valid_cap(value: object, fallback: int) -> int:
+# ADR-723：直达面形状收口。删除面 fail-safe：root / suffixes /
+# protect 形状非法一律不删；recursive 只认真 True（"false"
+# 不得递归删）；grace / now 毒化直接不删，
+# NaN 不得绕过宽限守卫；配额钳界，inf / 巨数不得变无界。
+_MAX_CAP_BYTES = 64 * 1024 * 1024 * 1024
+_MAX_CAP_FILES = 1_000_000
+_MAX_GRACE_SECONDS = 100 * 365 * 24 * 3600.0
+
+
+def _valid_cap(value: object, fallback: int, ceiling: int) -> int:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return fallback
-    if not math.isfinite(value) or value <= 0:
+    if isinstance(value, float) and (
+        not math.isfinite(value) or not value.is_integer()
+    ):
         return fallback
-    return int(value)
+    if value <= 0:
+        return fallback
+    return min(int(value), ceiling)
+
+
+def _clean_root(root: object) -> Path | None:
+    if isinstance(root, Path):
+        candidate = root
+    elif isinstance(root, str) and root and len(root) <= 4096:
+        candidate = Path(root)
+    else:
+        return None
+    return None if "\x00" in str(candidate) else candidate
+
+
+def _clean_suffixes(suffixes: object) -> frozenset[str] | None:
+    # str 是逐字可迭代的毒化形态（".json" -> {'.','j',...}），
+    # 整串拒绝；generator 只消费一遍物化。条目须为带点后缀，
+    # 空串（匹配无扩展名文件）/ 路径分隔符一律丢弃。
+    if suffixes is None or isinstance(suffixes, (str, bytes)):
+        return None
+    try:
+        items = list(suffixes)  # type: ignore[arg-type]
+    except TypeError:
+        return None
+    cleaned = {
+        item.lower()
+        for item in items[:1024]
+        if isinstance(item, str)
+        and 1 < len(item) <= 32
+        and item.startswith(".")
+        and "/" not in item
+        and "\\" not in item
+        and "\x00" not in item
+    }
+    return frozenset(cleaned) or None
+
+
+def _clean_grace(value: object) -> float | None:
+    # 毒化宽限直接不删（None）：回落默认宽限仍可能删掉
+    # 本应受保护的文件，删除面 fail-safe 优先。
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
+    if value < 0:
+        return None
+    return min(float(value), _MAX_GRACE_SECONDS)
+
+
+def _clean_now(value: object) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
+    return float(value)
 
 
 def _collect(
@@ -107,7 +173,7 @@ def _collect(
             name = entry.name
             if name.startswith("."):
                 continue
-            if Path(name).suffix not in suffixes:
+            if Path(name).suffix.lower() not in suffixes:
                 continue
             candidates.append(
                 (info.st_mtime, entry.path, Path(entry.path), info.st_size)
@@ -131,18 +197,27 @@ def prune_cache(
     protect（刚写入的文件）与宽限期内的文件不淘汰；两者使
     总量暂时超配额时如实返回 remaining，不强删。
     """
-    root = Path(root)
-    byte_cap = _valid_cap(max_bytes, FETCHER_CACHE_MAX_BYTES)
-    file_cap = _valid_cap(max_files, FETCHER_CACHE_MAX_FILES)
-    grace = grace_seconds if math.isfinite(grace_seconds) and grace_seconds > 0 else 0.0
-    moment = time.time() if now is None else now
+    cleaned_root = _clean_root(root)
+    cleaned_suffixes = _clean_suffixes(suffixes)
+    if cleaned_root is None or cleaned_suffixes is None:
+        return PruneResult()
+    if protect is not None and _clean_root(protect) is None:
+        return PruneResult()  # protect 毒化时不删，防误删刚写文件
+    root = cleaned_root
+    recursive = recursive is True
+    byte_cap = _valid_cap(max_bytes, FETCHER_CACHE_MAX_BYTES, _MAX_CAP_BYTES)
+    file_cap = _valid_cap(max_files, FETCHER_CACHE_MAX_FILES, _MAX_CAP_FILES)
+    grace = _clean_grace(grace_seconds)
+    moment = time.time() if now is None else _clean_now(now)
+    if grace is None or moment is None:
+        return PruneResult()
     protected = os.path.abspath(protect) if protect is not None else None
     try:
         if not root.is_dir():
             return PruneResult()
     except OSError:
         return PruneResult()
-    candidates, subdirs = _collect(root, frozenset(suffixes), recursive)
+    candidates, subdirs = _collect(root, cleaned_suffixes, recursive)
     total_bytes = sum(item[3] for item in candidates)
     total_files = len(candidates)
     if total_bytes <= byte_cap and total_files <= file_cap:
@@ -199,18 +274,34 @@ def maybe_prune_cache(
     首写时跑，后续写靠下一次节流窗收敛；总量短暂超配额
     无害（宽限期口径同理）。
     """
-    key = os.path.abspath(root)
+    # 校验在打节流戳之前：毒化入参不写状态、不占节流窗。
+    cleaned_root = _clean_root(root)
+    cleaned_suffixes = _clean_suffixes(suffixes)
+    if cleaned_root is None or cleaned_suffixes is None:
+        return PruneResult()
+    if protect is not None and _clean_root(protect) is None:
+        return PruneResult()
+    key = os.path.abspath(cleaned_root)
     moment = time.monotonic()
     with _last_prune_lock:
         last = _last_prune.get(key)
         if last is not None and moment - last < _PRUNE_INTERVAL_SECONDS:
             return PruneResult()
+        if len(_last_prune) >= 1024 and key not in _last_prune:
+            oldest = min(_last_prune, key=lambda k: _last_prune[k])
+            del _last_prune[oldest]
         _last_prune[key] = moment
-    return prune_cache(
-        root,
-        suffixes=suffixes,
-        max_bytes=max_bytes,
-        max_files=max_files,
-        protect=protect,
-        recursive=recursive,
-    )
+    try:
+        return prune_cache(
+            cleaned_root,
+            suffixes=cleaned_suffixes,
+            max_bytes=max_bytes,
+            max_files=max_files,
+            protect=protect,
+            recursive=recursive is True,
+        )
+    except Exception:  # noqa: BLE001 - 淘汰失败静默且回滚节流戳
+        with _last_prune_lock:
+            if _last_prune.get(key) == moment:
+                del _last_prune[key]
+        return PruneResult()

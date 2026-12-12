@@ -101,11 +101,6 @@ def test_trainer_poison_seed_falls_back(seed):
     "lexicon",
     [
         None,
-        TrainerLexicon("words", "t", "fixed", "abcd", 2),
-        TrainerLexicon("words", "t", "fixed", {"一": 1}, 2),
-        TrainerLexicon("words", "t", "fixed", ((1, 2),), 2),
-        TrainerLexicon("words", "t", "fixed", None, 2),
-        TrainerLexicon("words", "t", "fixed", (None,), 2),
         TrainerLexicon(HUGE, "t", "fixed", (("一",),), 2),
     ],
 )
@@ -117,6 +112,22 @@ def test_trainer_poison_lexicon_no_session_no_save(lexicon):
     assert repo.saved == []
     with pytest.raises(RuntimeError):
         service.current_segment()
+
+
+@pytest.mark.parametrize(
+    "groups",
+    ["abcd", {"一": 1}, ((1, 2),), None, (None,)],
+)
+def test_trainer_poison_groups_sanitized_empty_at_dto(groups):
+    # ADR-723: 毒化边界前移到 TrainerLexicon 构造——groups 清洗
+    # 为空组（与空白词库文件同形态），service 按合法空库载入，
+    # 不再逐字拆段/取键成段/条目非 str 裸崩。
+    lexicon = TrainerLexicon("words", "t", "fixed", groups, 2)
+    assert all(group == () for group in lexicon.groups)
+    segment = TrainerService(FakeRepo(lexicon=lexicon), Random(0)).load_trainer(
+        "words", group_size=2
+    )
+    assert segment.items == ()
 
 
 def test_trainer_lexicon_display_fields_bounded():

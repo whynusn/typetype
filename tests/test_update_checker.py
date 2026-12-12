@@ -1093,6 +1093,8 @@ def _router_with_api_mirror() -> MagicMock:
 def _mock_client_response(json_value=None, json_error=None, status_error=None):
     """构造 get() 返回指定 JSON / 抛指定错误的 MagicMock 客户端。"""
     response = MagicMock()
+    response.status_code = 200  # ADR-723: status 毒化整包拒绝，替身须给真值
+    response.headers = {}
     if json_error is not None:
         response.json.side_effect = json_error
         response.content = b"{invalid json"  # ADR-661: 生产改读 content

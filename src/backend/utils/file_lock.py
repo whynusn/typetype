@@ -16,6 +16,8 @@ ADR-650/678 先在 runtime_config 内长出旁路锁与三方合并；ADR-679
 
 from __future__ import annotations
 
+import copy
+import math
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -48,13 +50,18 @@ def lock_file_exclusive(f: IO[str]) -> None:
     锁）；LK_LOCK 重试约 10 秒仍拿不到抛 OSError，与 fcntl 失败
     同级降级。锁随句柄关闭释放，两平台一致，调用方无需显式解锁。
     """
+    # ADR-723：fileno 毒化（str / bool / 负数 / 抛任意异常）
+    # 与锁不可用同级降级，绝不裸崩进读写主流程。
     try:
+        fileno = f.fileno()
+        if isinstance(fileno, bool) or not isinstance(fileno, int) or fileno < 0:
+            return
         if fcntl is not None:
-            fcntl.flock(f.fileno(), fcntl.LOCK_EX)
+            fcntl.flock(fileno, fcntl.LOCK_EX)
         elif msvcrt is not None:
             f.seek(0)
-            msvcrt.locking(f.fileno(), msvcrt.LK_LOCK, 1)
-    except (OSError, AttributeError):
+            msvcrt.locking(fileno, msvcrt.LK_LOCK, 1)
+    except Exception:  # noqa: BLE001 - 锁降级口径
         pass  # 锁不可用时降级，不阻断读写
 
 
@@ -69,6 +76,12 @@ def sidecar_lock(target: Path) -> Iterator[Path]:
     旁路文件上：目标文件全程不被打开，锁可一直持有到 replace
     落盘。目标是符号链接时锁与读写都走真实目标。
     """
+    # ADR-723：target 形状先校验（str 认，容器 / int fd /
+    # 空名拒绝），校验失败不建目录、不建锁文件。
+    if isinstance(target, str) and target and len(target) <= 4096:
+        target = Path(target)
+    if not isinstance(target, Path) or not target.name or "\x00" in str(target):
+        raise ValueError(f"锁目标非法: {type(target).__name__}")
     resolved = resolve_write_target(target)
     resolved.parent.mkdir(parents=True, exist_ok=True)
     lock_path = resolved.with_name(resolved.name + ".lock")
@@ -78,6 +91,102 @@ def sidecar_lock(target: Path) -> Iterator[Path]:
 
 
 _MISSING = object()
+
+# ADR-723：merge_changed 收口——结果深拷贝（不再别名
+# existing / new，调用方改结果不回写磁盘快照与 baseline）；
+# 深嵌套迭代处理不 RecursionError；NaN 与 NaN 判等（未改
+# 不误判变更覆盖他方修改）；bool 与 int 不判等（JSON 语义）。
+_MAX_MERGE_DEPTH = 512
+
+
+def _deep_copy(value: object) -> object:
+    """迭代深拷贝 dict / list / tuple（环安全），标量原样。
+
+    非 JSON 容器对象走 copy.deepcopy，失败回原值（不裸崩）。
+    """
+    if value is _MISSING or isinstance(
+        value, (str, int, float, bool, type(None), bytes)
+    ):
+        return value
+    if not isinstance(value, (dict, list)):
+        try:
+            return copy.deepcopy(value)
+        except Exception:  # noqa: BLE001
+            return value
+    memo: dict[int, object] = {}
+    root_copy: object = {} if isinstance(value, dict) else []
+    memo[id(value)] = root_copy
+    stack: list[tuple[object, object]] = [(value, root_copy)]
+    while stack:
+        source, target = stack.pop()
+        items = source.items() if isinstance(source, dict) else enumerate(source)  # type: ignore[union-attr]
+        for key, item in items:  # type: ignore[union-attr]
+            if isinstance(item, (dict, list)):
+                existing_copy = memo.get(id(item))
+                if existing_copy is None:
+                    existing_copy = {} if isinstance(item, dict) else []
+                    memo[id(item)] = existing_copy
+                    stack.append((item, existing_copy))
+                copied = existing_copy
+            elif isinstance(item, (str, int, float, bool, type(None), bytes)):
+                copied = item
+            else:
+                try:
+                    copied = copy.deepcopy(item)
+                except Exception:  # noqa: BLE001
+                    copied = item
+            if isinstance(target, dict):
+                target[key] = copied
+            else:
+                target.append(copied)  # type: ignore[union-attr]
+    return root_copy
+
+
+def _deep_equal(left: object, right: object) -> bool:
+    """迭代深判等：NaN==NaN、bool≠int、环安全、深嵌套不崩。"""
+    stack: list[tuple[object, object]] = [(left, right)]
+    seen: set[tuple[int, int]] = set()
+    while stack:
+        a, b = stack.pop()
+        if a is b:
+            continue
+        if isinstance(a, bool) or isinstance(b, bool):
+            if not (isinstance(a, bool) and isinstance(b, bool) and a == b):
+                return False
+            continue
+        if isinstance(a, float) and isinstance(b, float):
+            if math.isnan(a) and math.isnan(b):
+                continue
+            if a != b:
+                return False
+            continue
+        if isinstance(a, dict) and isinstance(b, dict):
+            if len(a) != len(b):
+                return False
+            pair = (id(a), id(b))
+            if pair in seen:
+                continue
+            seen.add(pair)
+            for key in a:
+                if key not in b:
+                    return False
+                stack.append((a[key], b[key]))
+            continue
+        if isinstance(a, (list, tuple)) and isinstance(b, (list, tuple)):
+            if type(a) is not type(b) or len(a) != len(b):
+                return False
+            pair = (id(a), id(b))
+            if pair in seen:
+                continue
+            seen.add(pair)
+            stack.extend(zip(a, b, strict=True))
+            continue
+        try:
+            if a != b:
+                return False
+        except Exception:  # noqa: BLE001 - 毒化 __eq__ 按不等
+            return False
+    return True
 
 
 def merge_changed(existing: object, baseline: object, new: object) -> object:
@@ -89,24 +198,55 @@ def merge_changed(existing: object, baseline: object, new: object) -> object:
     增删同口径：本实例删掉的键（baseline 有、new 无）从结果
     移除；磁盘独有键（未知字段 / 他方新增）保留。磁盘缺键由
     本实例值补齐，与旧整份写入的补全口径一致。
+
+    ADR-723：迭代实现（深 2000 不 RecursionError）、结果
+    深拷贝不别名任一入参、NaN 未改不误判变更。
     """
-    if (
-        isinstance(existing, dict)
-        and isinstance(baseline, dict)
-        and isinstance(new, dict)
-    ):
-        result: dict = {}
-        for key in existing.keys() | baseline.keys() | new.keys():
-            merged = merge_changed(
-                existing.get(key, _MISSING),
-                baseline.get(key, _MISSING),
-                new.get(key, _MISSING),
-            )
-            if merged is not _MISSING:
-                result[key] = merged
-        return result
-    if existing is _MISSING:
-        return new
-    if new == baseline:
-        return existing
-    return new
+    # 显式栈模拟递归：(existing, baseline, new, depth, 收集器)
+    # 收集器是 (父 dict, 键) 或 None（根结果）。
+    root_holder: list[object] = [_MISSING]
+    stack: list[tuple[object, object, object, int, tuple[dict, object] | None]] = [
+        (existing, baseline, new, 0, None)
+    ]
+    while stack:
+        cur_existing, cur_baseline, cur_new, depth, slot = stack.pop()
+
+        def emit(value: object, slot=slot) -> None:
+            if slot is None:
+                root_holder[0] = value
+            elif value is not _MISSING:
+                slot[0][slot[1]] = value
+
+        if (
+            depth < _MAX_MERGE_DEPTH
+            and isinstance(cur_existing, dict)
+            and isinstance(cur_baseline, dict)
+            and isinstance(cur_new, dict)
+        ):
+            result: dict = {}
+            emit(result)
+            keys: list[object] = []
+            seen_keys: set[object] = set()
+            for source in (cur_existing, cur_baseline, cur_new):
+                for key in source:
+                    if key not in seen_keys:
+                        seen_keys.add(key)
+                        keys.append(key)
+            for key in reversed(keys):
+                stack.append(
+                    (
+                        cur_existing.get(key, _MISSING),
+                        cur_baseline.get(key, _MISSING),
+                        cur_new.get(key, _MISSING),
+                        depth + 1,
+                        (result, key),
+                    )
+                )
+            continue
+        if cur_existing is _MISSING:
+            emit(_deep_copy(cur_new))
+        elif _deep_equal(cur_new, cur_baseline):
+            emit(_deep_copy(cur_existing))
+        else:
+            emit(_deep_copy(cur_new))
+    return root_holder[0]

@@ -6,7 +6,25 @@
 
 from dataclasses import dataclass, field
 from datetime import datetime
+from typing import Any
 from uuid import uuid4
+
+from .._shape import (
+    count as _count,
+    identity as _identity,
+    metric as _metric,
+    percent as _percent,
+    slow_chars as _clean_slow_chars,
+    true_bool as _true_bool,
+)
+
+
+def _count_like(value: Any) -> float | int:
+    """key_stroke_count 既有 int/float 双形保留：int 钳计数界、
+    float 钳指标界，bool/字符串/容器/非有限回 0。"""
+    if isinstance(value, int) and not isinstance(value, bool):
+        return _count(value)
+    return _metric(value)
 
 
 @dataclass
@@ -89,64 +107,78 @@ class SessionStat:
     avg_wrong_streak: float = 0.0
 
     def __post_init__(self):
-        if self.time < 0:
-            self.time = 0.0
-        if self.key_stroke_count < 0:
-            self.key_stroke_count = 0
-        if self.char_count < 0:
-            self.char_count = 0
-        if self.wrong_char_count < 0:
-            self.wrong_char_count = 0
-        if self.backspace_count < 0:
-            self.backspace_count = 0
-        if self.correction_count < 0:
-            self.correction_count = 0
-        if self.first_char_time < 0:
-            self.first_char_time = 0.0
-        if self.fastest_char_time < 0:
-            self.fastest_char_time = 0.0
-        if self.longest_correct_streak < 0:
-            self.longest_correct_streak = 0
-        self.longest_wrong_streak = max(self.longest_wrong_streak, 0)
-        self.avg_correct_streak = max(self.avg_correct_streak, 0.0)
-        self.avg_wrong_streak = max(self.avg_wrong_streak, 0.0)
-        if not self.date:
+        # ADR-723：直达构造收口——身份整串拒绝（id 毒化/为空
+        # 重新生成防碰撞）、计数/指标钳界（字符串/容器/bool/
+        # NaN/inf/巨数/负数不驻留、不裸崩）、错字数不超过字数、
+        # penalized 只认真 bool、slow_chars 清洗拷贝断别名、
+        # date 只认有界 str（毒化回当前时间，与空串同路）。
+        self.id = _identity(self.id) or str(uuid4())
+        self.text_id = _identity(self.text_id)
+        self.time = _metric(self.time)
+        self.key_stroke_count = _count_like(self.key_stroke_count)
+        self.char_count = _count(self.char_count)
+        self.wrong_char_count = min(_count(self.wrong_char_count), self.char_count)
+        self.backspace_count = _count(self.backspace_count)
+        self.correction_count = _count(self.correction_count)
+        self.peak_speed = _metric(self.peak_speed)
+        self.peak_key_stroke = _metric(self.peak_key_stroke)
+        self.peak_code_length = _metric(self.peak_code_length)
+        self.penalized_speed_enabled = _true_bool(self.penalized_speed_enabled)
+        self.word_typing_rate = _percent(self.word_typing_rate)
+        self.biao_ding_count = _count(self.biao_ding_count)
+        self.slow_chars = _clean_slow_chars(self.slow_chars)
+        self.first_char_time = _metric(self.first_char_time)
+        self.fastest_char_time = _metric(self.fastest_char_time)
+        self.longest_correct_streak = _count(self.longest_correct_streak)
+        self.longest_wrong_streak = _count(self.longest_wrong_streak)
+        self.avg_correct_streak = _metric(self.avg_correct_streak)
+        self.avg_wrong_streak = _metric(self.avg_wrong_streak)
+        if (
+            not isinstance(self.date, str)
+            or not self.date
+            or len(self.date) > 64
+            or any(0xD800 <= ord(ch) <= 0xDFFF for ch in self.date)
+        ):
             self.date = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
     @property
     def penalized_char_count(self) -> int:
         """错一罚五：有效字数 = 已打字数 - 错字数 × 5，最低为 0。"""
-        return max(0, self.char_count - self.wrong_char_count * 5)
+        return max(0, _count(self.char_count) - _count(self.wrong_char_count) * 5)
 
     @property
     def speed(self) -> float:
-        if self.time == 0:
+        time = _metric(self.time)
+        if time == 0:
             return 0.0
         counted = (
             self.penalized_char_count
-            if self.penalized_speed_enabled
-            else self.char_count
+            if _true_bool(self.penalized_speed_enabled)
+            else _count(self.char_count)
         )
-        return counted * 60 / self.time
+        return _metric(counted * 60 / time)
 
     @property
     def keyStroke(self) -> float:
-        if self.time == 0:
+        time = _metric(self.time)
+        if time == 0:
             return 0.0
-        return self.key_stroke_count / self.time
+        return _metric(_metric(self.key_stroke_count) / time)
 
     @property
     def codeLength(self) -> float:
-        if self.char_count == 0:
+        char_count = _count(self.char_count)
+        if char_count == 0:
             return 0.0
-        return self.key_stroke_count / self.char_count
+        return _metric(_metric(self.key_stroke_count) / char_count)
 
     @property
     def accuracy(self) -> float:
-        if self.char_count == 0:
+        char_count = _count(self.char_count)
+        if char_count == 0:
             return 100.0
-        correct_chars = self.char_count - self.wrong_char_count
-        return (correct_chars / self.char_count) * 100
+        correct_chars = char_count - min(_count(self.wrong_char_count), char_count)
+        return (correct_chars / char_count) * 100
 
     @property
     def effectiveSpeed(self) -> float:
@@ -159,9 +191,10 @@ class SessionStat:
         与 accuracy 空字场记 100.0 不同是定义不同，见 ADR-383）。回改
         次数理论上可超过字数（同一字反复回改），比值不钳制上限。
         """
-        if self.char_count == 0:
+        char_count = _count(self.char_count)
+        if char_count == 0:
             return 0.0
-        return self.correction_count / self.char_count * 100
+        return _metric(_count(self.correction_count) / char_count * 100)
 
     @property
     def backspace_rate(self) -> float:
@@ -170,9 +203,10 @@ class SessionStat:
         与 accuracy 空字场记 100.0 不同是定义不同，见 ADR-385）。退格
         次数理论上可超过字数（同一字反复退格），比值不钳制上限。
         """
-        if self.char_count == 0:
+        char_count = _count(self.char_count)
+        if char_count == 0:
             return 0.0
-        return self.backspace_count / self.char_count * 100
+        return _metric(_count(self.backspace_count) / char_count * 100)
 
     @property
     def biao_ding_rate(self) -> float:
@@ -182,9 +216,10 @@ class SessionStat:
         按提交事件计次（每次提交至多计 1 次，见 typing_events.py），字数
         按增长计，零增长提交仍可计标顶，故比值理论上可超过字数，不钳制上限。
         """
-        if self.char_count == 0:
+        char_count = _count(self.char_count)
+        if char_count == 0:
             return 0.0
-        return self.biao_ding_count / self.char_count * 100
+        return _metric(_count(self.biao_ding_count) / char_count * 100)
 
     @property
     def slowest_char_time(self) -> float:
@@ -194,7 +229,10 @@ class SessionStat:
         >= 500ms、按耗时降序、至多 10 条，见 char_stats_service.py），
         最大值即本场最卡的单字耗时；不钳制上限，见 ADR-389。
         """
-        return max((seconds for _, seconds in self.slow_chars), default=0.0)
+        return max(
+            (seconds for _, seconds in _clean_slow_chars(self.slow_chars)),
+            default=0.0,
+        )
 
     @property
     def slow_char_count(self) -> int:
@@ -204,7 +242,7 @@ class SessionStat:
         >= 500ms、按耗时降序、至多 10 条，见 char_stats_service.py），
         故个数上限为 10；连续慢字成词时合并为一条，计 1 条，见 ADR-391。
         """
-        return len(self.slow_chars)
+        return len(_clean_slow_chars(self.slow_chars))
 
     @property
     def slow_char_total_time(self) -> float:
@@ -218,13 +256,23 @@ class SessionStat:
         不改变数值口径；不钳制上限（条目至多 10 条、每条秒数不钳制，
         与最慢字耗时不钳制同款，见 ADR-389）。
         """
-        return round(sum(seconds for _, seconds in self.slow_chars), 1)
+        return round(
+            sum(seconds for _, seconds in _clean_slow_chars(self.slow_chars)), 1
+        )
 
     @property
     def keyAccuracy(self) -> float:
-        if self.key_stroke_count == 0:
+        key_stroke_count = _metric(self.key_stroke_count)
+        if key_stroke_count == 0:
             return 100.0
-        wrong_keys = self.backspace_count + self.correction_count * self.codeLength
+        wrong_keys = (
+            _count(self.backspace_count)
+            + _count(self.correction_count) * self.codeLength
+        )
         return (
-            max(0.0, (self.key_stroke_count - wrong_keys) / self.key_stroke_count) * 100
+            min(
+                100.0,
+                max(0.0, (key_stroke_count - wrong_keys) / key_stroke_count),
+            )
+            * 100
         )

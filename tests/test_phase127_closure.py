@@ -1705,7 +1705,7 @@ class TestNeighbouringSurfacesUntouched:
         # 平均最慢字耗时项。
         code = _read(SCORE_DTO)
         assert (
-            'f"峰值{self.peak_speed:.2f}/{self.peak_key_stroke:.2f}/{self.peak_code_length:.2f}"'
+            'f"峰值{metric(self.peak_speed):.2f}/{metric(self.peak_key_stroke):.2f}/{metric(self.peak_code_length):.2f}"'
             in code
         )
         assert '("peak", "峰值")' in code

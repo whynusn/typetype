@@ -103,17 +103,30 @@ class FetchDeadlineError(httpx.TimeoutException):
     """
 
 
+# ADR-723：deadline 只认真数值（"5" 不强转），巨数钳界
+# （现有调用方最大 300s 操作预算，钳 3600 留足余量），
+# inf / NaN / bool / 容器回落默认——永不无总时长。
+_MAX_DEADLINE_S = 3600.0
+_MAX_RESPONSE_BYTES_CEILING = 64 * 1024 * 1024
+_MAX_URL_LEN = 16384
+
+
+def _finite_number(value: object) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        number = float(value)
+    except (OverflowError, ValueError):
+        return None
+    return number if math.isfinite(number) else None
+
+
 def resolve_deadline_s(deadline_s: float | None) -> float:
     """非正/非有限/非数值的 deadline 回落默认，永不无上限。"""
-    if isinstance(deadline_s, bool):
+    value = _finite_number(deadline_s)
+    if value is None or value <= 0:
         return DEFAULT_FETCH_DEADLINE_S
-    try:
-        value = float(deadline_s)  # type: ignore[arg-type]
-    except (TypeError, ValueError, OverflowError):
-        return DEFAULT_FETCH_DEADLINE_S
-    if not math.isfinite(value) or value <= 0:
-        return DEFAULT_FETCH_DEADLINE_S
-    return value
+    return min(value, _MAX_DEADLINE_S)
 
 
 class FetchDeadline:
@@ -124,17 +137,33 @@ class FetchDeadline:
     剩余量内——停滞的读在 deadline 处结束而不是再等一个
     空闲周期，滴流则由逐块 ``check()`` 在首个越界块处
     结束（越界量小于一个滴流间隔）。
+
+    ADR-723：clock 非可调用回落 monotonic；clock 返回
+    NaN / 非数值 / 抛错一律按已到期处理（fail-closed，
+    NaN 比较恒假不得绕过 deadline 守卫）。
     """
 
     def __init__(
         self, deadline_s: float | None = None, *, clock: Any = time.monotonic
     ) -> None:
-        self._clock = clock
-        self._end = clock() + resolve_deadline_s(deadline_s)
+        self._clock = clock if callable(clock) else time.monotonic
         self.total_s = resolve_deadline_s(deadline_s)
+        start = self._now()
+        self._end = None if start is None else start + self.total_s
+
+    def _now(self) -> float | None:
+        try:
+            return _finite_number(self._clock())
+        except Exception:  # noqa: BLE001 - 毒化 clock 按到期
+            return None
 
     def remaining(self) -> float:
-        return self._end - self._clock()
+        if self._end is None:
+            return 0.0
+        now = self._now()
+        if now is None:
+            return 0.0
+        return self._end - now
 
     def check(self) -> None:
         if self.remaining() <= 0:
@@ -142,7 +171,12 @@ class FetchDeadline:
 
     def capped_timeout(self, base: Any) -> httpx.Timeout:
         """各阶段超时 = min(原空闲, 剩余)；原为 None（不限）
-        时收紧为剩余。到期先抛 FetchDeadlineError。"""
+        时收紧为剩余。到期先抛 FetchDeadlineError。
+
+        ADR-723：base / 各阶段毒化（"5" / NaN / bool / 容器 /
+        负数）按不限处理收紧为剩余，不强转、不裸崩；巨数
+        被剩余量钳住。
+        """
         remaining = self.remaining()
         if remaining <= 0:
             raise FetchDeadlineError(f"抓取总时长超限: > {self.total_s:g}s")
@@ -152,10 +186,13 @@ class FetchDeadline:
             phases = (None, None, None, None)
         else:
             phases = (base, base, base, base)
-        capped = [
-            remaining if phase is None else min(float(phase), remaining)
-            for phase in phases
-        ]
+        capped = []
+        for phase in phases:
+            value = _finite_number(phase)
+            if value is None or value < 0:
+                capped.append(remaining)
+            else:
+                capped.append(min(value, remaining))
         return httpx.Timeout(
             connect=capped[0], read=capped[1], write=capped[2], pool=capped[3]
         )
@@ -165,7 +202,14 @@ def deadline_chunks(chunks: Any, deadline: FetchDeadline) -> Any:
     """逐块过 deadline 检查的迭代包装（iter_text 等逐 recv
     yield 的迭代器；iter_bytes(chunk_size=N) 会攒满 N 才
     yield，滴流下检查跑不到——字节面走 iter_response_bytes）。
+
+    ADR-723：chunks 整串 / dict（逐字 / 逐键迭代）与
+    deadline 毒化在产出首块前拒绝，不静默误读。
     """
+    if chunks is None or isinstance(chunks, (str, bytes, dict)):
+        raise ValueError(f"chunks 非法: {type(chunks).__name__}")
+    if not callable(getattr(deadline, "check", None)):
+        raise ValueError(f"deadline 非法: {type(deadline).__name__}")
     for chunk in chunks:
         deadline.check()
         yield chunk
@@ -229,12 +273,19 @@ def iter_response_bytes(response: Any, deadline: FetchDeadline) -> Any:
     br/zstd 等本环境无解码库的编码回落 httpx iter_bytes
     保持其原有报错口径（deadline 粒度随之降级，见 ADR-666）。
     """
+    if not callable(getattr(deadline, "check", None)):
+        raise ValueError(f"deadline 非法: {type(deadline).__name__}")
     if type(response) is not httpx.Response:
+        if not callable(getattr(response, "iter_bytes", None)):
+            raise ValueError(f"response 非法: {type(response).__name__}")
         # 测试替身保持旧 iter_bytes 调用形态（生产恒为真实
         # Response）；deadline 逐块检查口径一致。
-        yield from deadline_chunks(
+        for chunk in deadline_chunks(
             response.iter_bytes(chunk_size=_CHUNK_SIZE), deadline
-        )
+        ):
+            if not isinstance(chunk, (bytes, bytearray, memoryview)):
+                raise ValueError(f"响应 chunk 非法: {type(chunk).__name__}")
+            yield bytes(chunk)
         return
     encoding = _header_value(getattr(response, "headers", None), "content-encoding")
     names = [name.strip().lower() for name in encoding.split(",") if name.strip()]
@@ -291,8 +342,51 @@ class ResponseTooLargeError(ValueError):
 
 
 def resolve_max_bytes(max_bytes: int) -> int:
-    """``max_bytes <= 0``（未给上限）回落默认上限，永不无上限。"""
-    return max_bytes if max_bytes > 0 else DEFAULT_MAX_RESPONSE_BYTES
+    """``max_bytes <= 0``（未给上限）回落默认上限，永不无上限。
+
+    ADR-723：只认真 int / 整数值 float，bool / "5" / 2.5 /
+    NaN / inf / 容器回落默认，巨数钳到 64 MiB 天花板。
+    """
+    if isinstance(max_bytes, bool) or not isinstance(max_bytes, (int, float)):
+        return DEFAULT_MAX_RESPONSE_BYTES
+    if isinstance(max_bytes, float) and (
+        not math.isfinite(max_bytes) or not max_bytes.is_integer()
+    ):
+        return DEFAULT_MAX_RESPONSE_BYTES
+    number = int(max_bytes)
+    if number <= 0:
+        return DEFAULT_MAX_RESPONSE_BYTES
+    return min(number, _MAX_RESPONSE_BYTES_CEILING)
+
+
+def _clean_status(value: object) -> int | None:
+    """状态码只认 100..599 真 int（整数值 float 认，JS 数字）。"""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        number = value
+    elif isinstance(value, float) and math.isfinite(value) and value.is_integer():
+        number = int(value)
+    else:
+        return None
+    return number if 100 <= number <= 599 else None
+
+
+def _clean_headers(headers: object) -> Any:
+    """headers 拷贝归一：dict 只留 str->str，httpx.Headers 原样。
+
+    别名拷贝防调用方事后改 dict 回写响应；非 str 键/值丢弃
+    不裸崩；其余形态回空 dict。
+    """
+    if isinstance(headers, httpx.Headers):
+        return headers
+    if isinstance(headers, dict):
+        return {
+            key: value
+            for key, value in list(headers.items())[:256]
+            if isinstance(key, str) and isinstance(value, str)
+        }
+    return {}
 
 
 @dataclass
@@ -303,18 +397,41 @@ class LimitedResponse:
     text: str = ""
     _request: Any = field(default=None, repr=False)
 
+    def __post_init__(self) -> None:
+        # ADR-723：毒化字段构造时归一——status 非法记 599
+        # （raise_for_status 必抛，不假成功）；content 非
+        # bytes-like 回空字节（不强转 list[int] / int）；
+        # text 非 str 由 content 解码派生；headers 拷贝。
+        status = _clean_status(self.status_code)
+        self.status_code = status if status is not None else 599
+        self.headers = _clean_headers(self.headers)
+        if isinstance(self.content, (bytes, bytearray, memoryview)):
+            self.content = bytes(self.content)
+        else:
+            self.content = b""
+        if not isinstance(self.text, str):
+            self.text = self.content.decode("utf-8", errors="replace")
+
     def raise_for_status(self) -> None:
         # ADR-665：未被跟随的 3xx（无 Location / 非 GET/HEAD /
         # 300·305·306）不是成功——此前只抛 >=400，文本抓取把
         # 302 正文当内容。304 例外：manifest 条件请求口径不变。
-        if self.status_code >= 400 or (
-            300 <= self.status_code < 400 and self.status_code != 304
-        ):
+        # ADR-723：status 事后被改毒化同样按失败抛，不裸崩。
+        status = _clean_status(self.status_code)
+        if status is None:
+            status = 599
+            self.status_code = 599
+        if status >= 400 or (300 <= status < 400 and status != 304):
+            content = (
+                bytes(self.content)
+                if isinstance(self.content, (bytes, bytearray, memoryview))
+                else b""
+            )
             response = httpx.Response(
-                self.status_code, headers=self.headers, content=self.content
+                status, headers=_clean_headers(self.headers), content=content
             )
             raise httpx.HTTPStatusError(
-                f"HTTP {self.status_code}",
+                f"HTTP {status}",
                 request=self._request or httpx.Request("GET", "http://invalid"),
                 response=response,
             )
@@ -326,10 +443,10 @@ def _decode_text(content: bytes, encoding: str | None) -> str:
     依赖），再回落 utf-8；一律 replace 不抛错。不写 httpx
     私有 ``_content``（死面盘点 ADR-646 不许 write-only 私有
     属性，且私有字段跨版本不可靠）。"""
-    if encoding:
+    if isinstance(encoding, str) and encoding:
         try:
             return content.decode(encoding, errors="replace")
-        except LookupError:
+        except (LookupError, ValueError):
             pass
     try:
         from charset_normalizer import from_bytes
@@ -344,9 +461,16 @@ def _decode_text(content: bytes, encoding: str | None) -> str:
 
 def _declared_length(headers: Any) -> int:
     try:
-        return int(headers.get("content-length", -1))
-    except (AttributeError, TypeError, ValueError, OverflowError):
+        raw = headers.get("content-length", -1)
+    except Exception:  # noqa: BLE001 - 毒化 headers 按未声明
         return -1
+    if isinstance(raw, bool):
+        return -1
+    if isinstance(raw, int):
+        return raw if 0 <= raw <= 10**18 else -1
+    if isinstance(raw, str) and re.fullmatch(r"\d{1,19}", raw.strip()):
+        return int(raw.strip())
+    return -1
 
 
 MAX_REDIRECTS = 5
@@ -436,6 +560,15 @@ def _origin(parts: Any) -> tuple[str, str, int | None]:
     return (parts.scheme.lower(), (parts.hostname or "").lower(), port)
 
 
+def _clean_url(value: object) -> str | None:
+    """URL 形状：有界 str、无空白/控制字符。"""
+    if not isinstance(value, str) or not value or len(value) > _MAX_URL_LEN:
+        return None
+    if any(ord(ch) <= 0x20 or ord(ch) == 0x7F for ch in value):
+        return None
+    return value
+
+
 def resolve_redirect(current_url: str, location: str, initial_url: str) -> str:
     """校验一跳重定向并返回绝对目标 URL；违规抛 RedirectPolicyError。
 
@@ -443,12 +576,24 @@ def resolve_redirect(current_url: str, location: str, initial_url: str) -> str:
     LAN 源）允许私网跳转；公网起始不得被服务器一跳带进内网。
     域名解析到私网（DNS rebinding）不在本纯判定内——与起始
     URL 同口径，只有规则解释器做 DNS pin（已知局限，ADR-665）。
+
+    ADR-723：三入参只认有界 str（location=int / 十万字 /
+    含空白控制字符一律 RedirectPolicyError，不裸崩不回显）。
     """
-    if not location or not location.strip():
+    current_clean = _clean_url(current_url)
+    initial_clean = _clean_url(initial_url)
+    if current_clean is None or initial_clean is None:
+        raise RedirectPolicyError("重定向起始 URL 非法")
+    if not isinstance(location, str) or not location.strip():
         raise RedirectPolicyError("重定向缺少 Location")
-    target = urljoin(current_url, location.strip())
-    current = urlsplit(current_url)
-    initial = urlsplit(initial_url)
+    location_clean = _clean_url(location.strip())
+    if location_clean is None:
+        raise RedirectPolicyError("重定向 Location 非法")
+    target = urljoin(current_clean, location_clean)
+    if len(target) > _MAX_URL_LEN:
+        raise RedirectPolicyError("重定向目标过长")
+    current = urlsplit(current_clean)
+    initial = urlsplit(initial_clean)
     parts = urlsplit(target)
     if parts.scheme.lower() not in ("http", "https"):
         raise RedirectPolicyError(f"重定向 scheme 非 http(s): {parts.scheme}")
@@ -474,12 +619,25 @@ def resolve_redirect(current_url: str, location: str, initial_url: str) -> str:
 def strip_sensitive_headers(
     headers: dict[str, str], current_url: str, target_url: str
 ) -> dict[str, str]:
-    """跨 origin 时剥离敏感/条件头；同 origin 原样返回副本。"""
-    if _origin(urlsplit(current_url)) == _origin(urlsplit(target_url)):
-        return dict(headers)
+    """跨 origin 时剥离敏感/条件头；同 origin 原样返回副本。
+
+    ADR-723：headers 非 dict 回空、非 str 键/值丢弃不裸崩；
+    URL 毒化按跨 origin 处理（fail-safe 剥离敏感头）。
+    """
+    cleaned = _clean_headers(headers)
+    if not isinstance(cleaned, dict):
+        cleaned = dict(cleaned)
+    current_clean = _clean_url(current_url)
+    target_clean = _clean_url(target_url)
+    if (
+        current_clean is not None
+        and target_clean is not None
+        and _origin(urlsplit(current_clean)) == _origin(urlsplit(target_clean))
+    ):
+        return cleaned
     return {
         key: value
-        for key, value in headers.items()
+        for key, value in cleaned.items()
         if key.lower() not in _SENSITIVE_HEADERS
     }
 
@@ -487,17 +645,18 @@ def strip_sensitive_headers(
 def _header_value(headers: Any, name: str) -> str:
     try:
         value = headers.get(name, "")
-    except AttributeError:
-        return ""
-    if value:
-        return str(value)
+    except Exception:  # noqa: BLE001 - 毒化 headers 按缺失
+        value = ""
+    if isinstance(value, str) and value:
+        return value[:_MAX_URL_LEN]
     # 替身 dict 可能用 Title-Case 键；真实 httpx Headers 大小写不敏感。
     try:
-        for key, item in headers.items():
-            if str(key).lower() == name:
-                return str(item)
-    except AttributeError:
-        pass
+        items = list(headers.items())[:256]
+    except Exception:  # noqa: BLE001
+        return ""
+    for key, item in items:
+        if isinstance(key, str) and key.lower() == name and isinstance(item, str):
+            return item[:_MAX_URL_LEN]
     return ""
 
 
@@ -517,7 +676,48 @@ def fetch_limited(
     ``httpx.HTTPError``，与旧 ``client.get`` 口径一致。
     GET/HEAD 受控跟随重定向（ADR-665，见模块 docstring），
     违规/超跳数/环路抛 ``RedirectPolicyError``（ValueError）。
+
+    ADR-723：派发前校验——method 只认字母 token、url 只认
+    有界 http(s) str、request_style 只认真 True、headers
+    只认 str->str dict、timeout 毒化拒绝；任一非法在发出
+    请求之前 ValueError，毒化入参不先派发再崩。回包
+    status / content 毒化同样干净拒绝（content=5 不变零
+    字节假成功、list[int] 不强转）。
     """
+    if not isinstance(method, str) or not re.fullmatch(r"[A-Za-z]{1,16}", method):
+        raise ValueError(f"method 非法: {type(method).__name__}")
+    cleaned_url = _clean_url(url)
+    if cleaned_url is None:
+        raise ValueError(f"url 非法: {type(url).__name__}")
+    url_parts = urlsplit(cleaned_url)
+    if url_parts.scheme.lower() not in ("http", "https") or not url_parts.hostname:
+        raise ValueError("url 非法: 须为 http(s) 且带 host")
+    try:
+        _ = url_parts.port
+    except ValueError as exc:
+        raise ValueError("url 非法: 端口非法") from exc
+    url = cleaned_url
+    request_style = request_style is True
+    if "headers" in kwargs and kwargs["headers"] is not None:
+        headers_arg = kwargs["headers"]
+        if not isinstance(headers_arg, dict) or any(
+            not isinstance(k, str) or not isinstance(v, str)
+            for k, v in list(headers_arg.items())[:256]
+        ):
+            raise ValueError("headers 非法: 须为 str->str dict")
+        kwargs = {**kwargs, "headers": dict(headers_arg)}
+    if "timeout" in kwargs:
+        timeout_arg = kwargs["timeout"]
+        if timeout_arg is not None and not isinstance(timeout_arg, httpx.Timeout):
+            timeout_value = _finite_number(timeout_arg)
+            if timeout_value is None or timeout_value < 0:
+                raise ValueError("timeout 非法")
+    if (
+        type(client) is not httpx.Client
+        and not callable(getattr(client, "request", None))
+        and not callable(getattr(client, method.lower(), None))
+    ):
+        raise ValueError(f"client 非法: {type(client).__name__}")
     limit = resolve_max_bytes(max_bytes)
     deadline = FetchDeadline(deadline_s)
     verb_upper = method.upper()
@@ -608,7 +808,9 @@ def fetch_limited(
         else:
             response = client.request(method=method, url=current_url, **current_kwargs)
         deadline.check()
-        status = int(getattr(response, "status_code", 200))
+        status = _clean_status(getattr(response, "status_code", 200))
+        if status is None:
+            raise ValueError("响应 status_code 非法")
         location = _header_value(getattr(response, "headers", None), "location")
         if follow and status in REDIRECT_STATUS_CODES and location:
             if hop >= MAX_REDIRECTS:
@@ -629,23 +831,24 @@ def fetch_limited(
         # 替身可能给 raise_for_status 配了抛错副作用（旧调用方
         # 第一步就是它），先行触发以保持既有测试语义；
         # 真实路径不在此抛。
+        content = getattr(response, "content", None)
+        if not isinstance(content, (bytes, bytearray, memoryview)):
+            raise ValueError(f"响应 content 非法: {type(content).__name__}")
+        content = bytes(content)
         fake_raise = getattr(response, "raise_for_status", None)
         if callable(fake_raise):
             fake_raise()
         declared = _declared_length(getattr(response, "headers", None))
         if declared > limit:
             raise ResponseTooLargeError(limit, declared)
-        content = response.content
-        if not isinstance(content, (bytes, bytearray)):
-            content = bytes(content)
         if len(content) > limit:
             raise ResponseTooLargeError(limit, len(content))
         text = getattr(response, "text", "")
         return LimitedResponse(
             status_code=status,
             headers=getattr(response, "headers", {}),
-            content=bytes(content),
-            text=text if isinstance(text, str) else "",
+            content=content,
+            text=text if isinstance(text, str) else _decode_text(content, None),
             _request=getattr(response, "request", None),
         )
     raise RedirectPolicyError(f"重定向超过 {MAX_REDIRECTS} 跳")

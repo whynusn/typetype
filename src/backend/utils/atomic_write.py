@@ -49,6 +49,37 @@ import stat
 import tempfile
 from pathlib import Path
 
+# ADR-723：直达面形状收口。path 只认 str / Path（int 会被 open
+# 当 fd、容器会在深处裸崩）；mode 只认 0..0o777 的真 int——
+# bool / 负数 / 特殊位（setuid 等）/ 非 int 一律按未给处理
+# （沿用已有权限或 0o644），毒化 mode 不得把文件放成全权限
+# 或 0o1；data / text 类型在建临时文件之前校验，失败不落盘。
+_MAX_PATH_LEN = 4096
+
+
+def _clean_path(path: object) -> Path:
+    if isinstance(path, Path):
+        candidate = path
+    elif isinstance(path, str) and path and len(path) <= _MAX_PATH_LEN:
+        candidate = Path(path)
+    else:
+        raise ValueError(f"路径非法: {type(path).__name__}")
+    if not str(candidate) or "\x00" in str(candidate):
+        raise ValueError("路径非法: 空或含 NUL")
+    return candidate
+
+
+def _clean_mode(mode: object) -> int | None:
+    if isinstance(mode, bool) or not isinstance(mode, int):
+        return None
+    return mode if 0 <= mode <= 0o777 else None
+
+
+def _clean_data(data: object) -> bytes:
+    if isinstance(data, (bytes, bytearray, memoryview)):
+        return bytes(data)
+    raise ValueError(f"数据非法: {type(data).__name__}，须为 bytes")
+
 
 def _fsync_dir(dir_path: Path) -> None:
     """目录项落盘（replace 的耐久性）；不支持的平台静默降级。"""
@@ -71,6 +102,7 @@ def resolve_write_target(path: Path) -> Path:
     解到底；普通路径不解析（父目录中的链接组件不改变
     replace 的落点语义，无需动）。
     """
+    path = _clean_path(path)
     if path.is_symlink():
         return Path(os.path.realpath(path))
     return path
@@ -84,6 +116,7 @@ def make_staged_path(path: Path) -> Path:
     255 字节上限时（导出文件名由用户定）完整前缀会让 mkstemp
     因 ENAMETOOLONG 失败，而直写本可成功。
     """
+    path = _clean_path(path)
     fd, name = tempfile.mkstemp(
         dir=path.parent, prefix=f".{path.name[:64]}.", suffix=".tmp"
     )
@@ -92,14 +125,19 @@ def make_staged_path(path: Path) -> Path:
 
 
 def discard_staged(staged: Path) -> None:
-    """删除 staged 临时文件；已不存在/删不掉都静默。"""
+    """删除 staged 临时文件；已不存在/删不掉都静默。
+
+    非路径入参（None / 容器 / int fd）同样静默——清理面
+    绝不因毒化入参裸崩，更不按 fd 误删。
+    """
     try:
-        os.unlink(staged)
-    except OSError:
+        os.unlink(_clean_path(staged))
+    except (OSError, ValueError):
         pass
 
 
 def _apply_mode(staged: Path, path: Path, mode: int | None) -> None:
+    mode = _clean_mode(mode)
     if mode is None:
         try:
             mode = stat.S_IMODE(path.stat().st_mode)
@@ -116,6 +154,8 @@ def stage_bytes(path: Path, data: bytes, mode: int | None = None) -> Path:
 
     失败时清理临时文件并原样抛错，目标文件未被触碰。
     """
+    data = _clean_data(data)
+    mode = _clean_mode(mode)
     path = resolve_write_target(path)
     staged = make_staged_path(path)
     try:
@@ -136,6 +176,8 @@ def commit_staged(staged: Path, path: Path, mode: int | None = None) -> None:
     流式写调用方（下载/复制）在 staged 上写完后走这里，fsync
     在此统一做。失败时清理临时文件并原样抛错。
     """
+    staged = _clean_path(staged)
+    mode = _clean_mode(mode)
     path = resolve_write_target(path)
     try:
         if staged.parent != path.parent:
@@ -167,6 +209,8 @@ def atomic_write_bytes(path: Path, data: bytes, mode: int | None = None) -> None
 
 def atomic_write_text(path: Path, text: str, mode: int | None = None) -> None:
     """原子写文本（UTF-8、LF 行尾）。"""
+    if not isinstance(text, str):
+        raise ValueError(f"文本非法: {type(text).__name__}，须为 str")
     atomic_write_bytes(path, text.encode("utf-8"), mode)
 
 
@@ -178,6 +222,8 @@ def atomic_copy_file(source: Path, dest: Path, mode: int | None = None) -> None:
     不保留源文件时间戳（copy2 的 copystat），目标权限按
     ``_apply_mode`` 口径（已存在沿用、否则 0o644）。
     """
+    source = _clean_path(source)
+    mode = _clean_mode(mode)
     dest = resolve_write_target(dest)
     staged = make_staged_path(dest)
     try:

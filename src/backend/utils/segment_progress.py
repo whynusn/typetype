@@ -10,6 +10,7 @@
 """
 
 import json
+import os
 from pathlib import Path
 from typing import Any
 
@@ -40,17 +41,27 @@ def clean_segment_index(value: Any) -> int | None:
     return min(max(value, 1), MAX_SEGMENT_INDEX)
 
 
+# ADR-723：扫描条目上限，毒化海量无效条目不无界遍历。
+_MAX_PROGRESS_SCAN = MAX_PROGRESS_ENTRIES * 10
+
+
 def clean_segment_progress(data: Any) -> dict[str, dict[str, int]]:
-    """进度 dict 清洗：只留 {合法 id: {"current_segment": 段号}}。"""
+    """进度 dict 清洗：只留 {合法 id: {"current_segment": 段号}}。
+
+    ADR-723：含 NUL / 孤立代理的 id 整条拒绝（落盘编码必
+    崩，不驻留）；扫描条目有界。
+    """
     if not isinstance(data, dict):
         return {}
     cleaned: dict[str, dict[str, int]] = {}
-    for entry_id, entry in data.items():
-        if len(cleaned) >= MAX_PROGRESS_ENTRIES:
+    for scanned, (entry_id, entry) in enumerate(data.items()):
+        if len(cleaned) >= MAX_PROGRESS_ENTRIES or scanned >= _MAX_PROGRESS_SCAN:
             break
         if not isinstance(entry_id, str) or not entry_id:
             continue
         if len(entry_id) > MAX_PROGRESS_ID_CHARS:
+            continue
+        if "\x00" in entry_id or any(0xD800 <= ord(ch) <= 0xDFFF for ch in entry_id):
             continue
         if not isinstance(entry, dict):
             continue
@@ -62,8 +73,19 @@ def clean_segment_progress(data: Any) -> dict[str, dict[str, int]]:
 
 
 def read_segment_progress(progress_file: Path) -> dict[str, dict[str, int]]:
-    """读进度文件并清洗；损坏/形状非法隔离原件回空（ADR-673）。"""
-    if not progress_file.exists():
+    """读进度文件并清洗；损坏/形状非法隔离原件回空（ADR-673）。
+
+    ADR-723：str / PathLike 路径同样接受（旧口径 str 裸崩
+    AttributeError）；其他毒化类型回空不裸崩；含 NUL 路径
+    的 ValueError 同 OSError 口径回空。
+    """
+    if not isinstance(progress_file, (str, os.PathLike)):
+        return {}
+    progress_file = Path(progress_file)
+    try:
+        if not progress_file.exists():
+            return {}
+    except (OSError, ValueError):
         return {}
     try:
         data = bounded_json_loads(
@@ -72,7 +94,7 @@ def read_segment_progress(progress_file: Path) -> dict[str, dict[str, int]]:
     except (json.JSONDecodeError, FileTooLargeError, UnicodeDecodeError):
         quarantine_corrupt_file(progress_file)
         return {}
-    except OSError:
+    except (OSError, ValueError):
         return {}
     if isinstance(data, dict):
         return clean_segment_progress(data)

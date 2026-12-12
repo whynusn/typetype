@@ -618,13 +618,13 @@ class TestNeighbouringSurfacesUntouched:
         # 与逐周期峰值有效速度 peakEffectiveSpeed 亦不进成绩文本。
         code = _read(SCORE_DTO)
         assert (
-            'f"峰值{self.peak_speed:.2f}/{self.peak_key_stroke:.2f}/{self.peak_code_length:.2f}"'
+            'f"峰值{metric(self.peak_speed):.2f}/{metric(self.peak_key_stroke):.2f}/{metric(self.peak_code_length):.2f}"'
             in code
         )
         assert '("peak", "峰值")' in code
         assert 'key="key_stroke",' in code
         assert 'label="击键",' in code
-        assert "value=score_data.keyStroke," in code
+        assert 'value=getattr(score_data, "keyStroke", 0),' in code
         # 全文件仅一处 camelCase keyStroke（即上述“击键”摘要项的值），
         # 无新增的击键可选项。
         assert code.count("keyStroke") == 1

@@ -523,7 +523,7 @@ class TestNeighbouringSurfacesUntouched:
         # 独立的单场打词率列；逐周期平均 / 峰值打词率不进成绩文本。
         code = _read(SCORE_DTO)
         assert (
-            'f"峰值{self.peak_speed:.2f}/{self.peak_key_stroke:.2f}/{self.peak_code_length:.2f}"'
+            'f"峰值{metric(self.peak_speed):.2f}/{metric(self.peak_key_stroke):.2f}/{metric(self.peak_code_length):.2f}"'
             in code
         )
         assert '("word_typing_rate", "打词率")' in code

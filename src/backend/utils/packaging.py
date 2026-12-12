@@ -71,15 +71,43 @@ def _candidate_roots() -> list[Path]:
     return unique
 
 
+# ADR-723：资源段只认相对路径段。现有调用方全是字面量相对段
+# （resources/texts 等）或 Path(相对路径).parts 拆分；绝对段
+# （joinpath 会丢弃资源根直达 /etc/passwd）、".." 逃逸段、
+# 非 str / 空 / NUL / 超长一律 ValueError 拒绝，不解析。
+_MAX_PARTS = 64
+_MAX_PART_LEN = 1024
+
+
+def _clean_parts(parts: tuple[object, ...]) -> tuple[str, ...]:
+    if len(parts) > _MAX_PARTS:
+        raise ValueError("资源路径段过多")
+    cleaned: list[str] = []
+    for part in parts:
+        if not isinstance(part, str) or not part or len(part) > _MAX_PART_LEN:
+            raise ValueError(f"资源路径段非法: {type(part).__name__}")
+        if "\x00" in part or part.startswith(("/", "\\")):
+            raise ValueError("资源路径段非法: 绝对路径或含 NUL")
+        segments = part.replace("\\", "/").split("/")
+        if any(seg in ("", "..") for seg in segments):
+            raise ValueError("资源路径段非法: 空段或 .. 逃逸")
+        if len(part) >= 2 and part[1] == ":" and part[0].isalpha():
+            raise ValueError("资源路径段非法: 盘符绝对路径")
+        cleaned.append(part)
+    return tuple(cleaned)
+
+
 def bundled_root_for(*parts: str) -> Path:
     """含 ``parts`` 相对路径的资源根；都不存在时回退首选候选。"""
+    cleaned = _clean_parts(parts)
     candidates = _candidate_roots()
     for root in candidates:
-        if root.joinpath(*parts).exists():
+        if root.joinpath(*cleaned).exists():
             return root
     return candidates[0]
 
 
 def resource_path(*parts: str) -> Path:
     """打包资源路径单点解析（开发仓 / dist 根 / macOS Resources）。"""
-    return bundled_root_for(*parts).joinpath(*parts)
+    cleaned = _clean_parts(parts)
+    return bundled_root_for(*cleaned).joinpath(*cleaned)

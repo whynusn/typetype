@@ -45,11 +45,16 @@ class ColoredFormatter(logging.Formatter):
 
     def __init__(self, *args: Any, use_color: bool = True, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
-        self._use_color = use_color
+        # ADR-723：只认真 bool，"false" 字符串不再为真。
+        self._use_color = use_color is True
 
     def format(self, record: logging.LogRecord) -> str:
         levelname = record.levelname
-        if not self._use_color or levelname not in COLORS:
+        if (
+            not self._use_color
+            or not isinstance(levelname, str)
+            or levelname not in COLORS
+        ):
             return super().format(record)
         record.levelname = f"{COLORS[levelname]}{levelname}{COLORS['RESET']}"
         try:
@@ -154,13 +159,21 @@ def _qt_log_level(msg_type: QtMsgType) -> int:
     return logging.ERROR
 
 
+def _clean_category(context: Any) -> str:
+    category = getattr(context, "category", "")
+    if not isinstance(category, str) or not category:
+        return "default"
+    return category[:128]
+
+
 def _format_qt_message(context: Any, message: str) -> str:
-    category = getattr(context, "category", "") or "default"
-    return f"[Qt:{category}] {message}"
+    return f"[Qt:{_clean_category(context)}] {_clean_log_message(message)}"
 
 
 def _should_suppress_qt_message(context: Any, message: str) -> bool:
-    category = getattr(context, "category", "") or "default"
+    if not isinstance(message, str):
+        return False
+    category = _clean_category(context)
     if category == "qt.qpa.keymapper" and message.startswith("Mismatch between Cocoa "):
         return True
     # Qt QQuickText.color 只允许一个动画拦截器，
@@ -196,9 +209,37 @@ _setup_logging()
 _logger = logging.getLogger(__name__)
 
 
+# ADR-723：单条日志消息上限，毒化巨串不无界驻留/回显。
+_MAX_LOG_MESSAGE_CHARS = 16_384
+
+
+def _clean_log_message(message: Any) -> str:
+    """日志消息清洗（ADR-723）。
+
+    非 str 只记类型名（容器 repr 不回显驻留、毒化 __str__
+    不触发）；超长截断；孤立代理换 U+FFFD（文件 handler
+    UTF-8 编码不崩）。合法消息逐字不变。
+    """
+    if not isinstance(message, str):
+        return f"<{type(message).__name__}>"
+    if len(message) > _MAX_LOG_MESSAGE_CHARS:
+        message = message[:_MAX_LOG_MESSAGE_CHARS] + "…[truncated]"
+    if any(0xD800 <= ord(ch) <= 0xDFFF for ch in message):
+        message = "".join(
+            "\ufffd" if 0xD800 <= ord(ch) <= 0xDFFF else ch for ch in message
+        )
+    return message
+
+
+def _log(level: int, message: Any) -> None:
+    # 无 args 传参：消息里的 % 占位符只作字面文本，
+    # 不被 logging 当格式串消费。
+    _logger.log(level, _clean_log_message(message))
+
+
 # Backward compatible API - preserve all existing function signatures
 def log_debug(message: str) -> None:
-    _logger.debug(message)
+    _log(logging.DEBUG, message)
 
 
 def log_debug_enabled() -> bool:
@@ -207,15 +248,15 @@ def log_debug_enabled() -> bool:
 
 
 def log_info(message: str) -> None:
-    _logger.info(message)
+    _log(logging.INFO, message)
 
 
 def log_warning(message: str) -> None:
-    _logger.warning(message)
+    _log(logging.WARNING, message)
 
 
 def log_error(message: str) -> None:
-    _logger.error(message)
+    _log(logging.ERROR, message)
 
 
 def get_log_level() -> str:

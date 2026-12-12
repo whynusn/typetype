@@ -35,8 +35,19 @@ MAX_QUARANTINE_KEPT = 3
 
 
 def quarantine_corrupt_file(path: str | Path) -> Path | None:
-    """把损坏文件改名隔离，返回隔离路径；无可隔离时返回 None。"""
-    target = Path(path)
+    """把损坏文件改名隔离，返回隔离路径；无可隔离时返回 None。
+
+    ADR-723：非路径入参（int fd / 容器 / 空串 / NUL）静默
+    返回 None，隔离面绝不裸崩、绝不按 fd 搬文件。
+    """
+    if isinstance(path, Path):
+        target = path
+    elif isinstance(path, str) and path and len(path) <= 4096:
+        target = Path(path)
+    else:
+        return None
+    if "\x00" in str(target):
+        return None
     try:
         if not target.is_file() or target.stat().st_size == 0:
             return None
@@ -45,9 +56,11 @@ def quarantine_corrupt_file(path: str | Path) -> Path | None:
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     dest = target.with_name(f"{target.name}.corrupt-{stamp}")
     counter = 2
-    while dest.exists():
+    while dest.exists() and counter <= 10000:
         dest = target.with_name(f"{target.name}.corrupt-{stamp}-{counter}")
         counter += 1
+    if dest.exists():
+        return None
     try:
         target.rename(dest)
     except OSError:

@@ -98,24 +98,89 @@ def _replace_lone_surrogates(value: Any) -> Any:
     return value
 
 
+# ADR-723：limit 本身封顶，毒化 limit 不把深度守卫变无界。
+_MAX_DEPTH_LIMIT_CAP = 4096
+
+
+def _clean_depth_limit(limit: Any) -> int:
+    """limit 清洗：只认非负真 int / 整数值 float 并封顶。
+
+    字符串/容器/bool/NaN/inf/非整数回默认上限（守卫照常
+    生效，不裸崩、不绕过）；负数回 0（任何嵌套都超限）。
+    """
+    if isinstance(limit, bool):
+        return MAX_JSON_DEPTH
+    if isinstance(limit, int):
+        return min(max(limit, 0), _MAX_DEPTH_LIMIT_CAP)
+    if (
+        isinstance(limit, float)
+        and limit == limit
+        and abs(limit) != float("inf")
+        and limit.is_integer()
+    ):
+        return min(max(int(limit), 0), _MAX_DEPTH_LIMIT_CAP)
+    return MAX_JSON_DEPTH
+
+
 def json_depth_exceeds(text: str, limit: int = MAX_JSON_DEPTH) -> bool:
-    """预扫 JSON 括号深度是否超限（字符串内括号不计）。"""
-    if text.count("[") + text.count("{") <= limit:
+    """预扫 JSON 括号深度是否超限（字符串内括号不计）。
+
+    ADR-723：bytes/bytearray 按 detect_encoding 解码后预扫
+    （与 bounded_json_loads 同口径，不再裸崩）；非 str/bytes
+    毒化输入回 True（拒绝口径）；limit 先清洗封顶，NaN/
+    字符串 limit 不再绕过深检。
+    """
+    clean_limit = _clean_depth_limit(limit)
+    if isinstance(text, (bytes, bytearray)):
+        raw = bytes(text)
+        try:
+            text = raw.decode(json.detect_encoding(raw), errors="surrogatepass")
+        except (UnicodeDecodeError, LookupError):
+            return True
+    if not isinstance(text, str):
+        return True
+    if text.count("[") + text.count("{") <= clean_limit:
         return False
     depth = 0
     for match in _TOKEN_RE.finditer(text):
         token = match.group()
         if token in "[{":
             depth += 1
-            if depth > limit:
+            if depth > clean_limit:
                 return True
         elif token in "]}":
             depth = max(depth - 1, 0)
     return False
 
 
+_HOOK_KWARGS = frozenset(
+    {"parse_int", "parse_float", "parse_constant", "object_hook", "object_pairs_hook"}
+)
+
+
+def _validate_load_kwargs(kwargs: dict[str, Any]) -> None:
+    """解析钩子校验（ADR-723）：spawn/解析前拒绝毒化钩子。
+
+    非 callable 钩子旧口径在 json 扫描器深处裸崩 TypeError；
+    未知 kwarg / 非类型 cls 同理。校验在解析前，异常仍是
+    TypeError（编程错误口径不变），只是不再半途崩。
+    """
+    for key, hook in kwargs.items():
+        if key in _HOOK_KWARGS:
+            if hook is not None and not callable(hook):
+                raise TypeError(f"json {key} hook must be callable or None")
+        elif key == "cls":
+            if hook is not None and not (
+                isinstance(hook, type) and issubclass(hook, json.JSONDecoder)
+            ):
+                raise TypeError("json cls must be a JSONDecoder subclass or None")
+        else:
+            raise TypeError(f"unexpected json loads keyword: {key!r}")
+
+
 def bounded_json_loads(text: str | bytes | bytearray, **kwargs: Any) -> Any:
     """深度有界的 ``json.loads``：超限抛 ``JSONDecodeError``。"""
+    _validate_load_kwargs(kwargs)
     if isinstance(text, (str, bytes, bytearray)) and len(text) > MAX_LOCAL_JSON_BYTES:
         # ADR-664：体量上限。输入虽已在内存，超限 JSON 的解析
         # 结果放大数倍；本地文件面由 file_read 先行拦截，此处
@@ -145,6 +210,7 @@ def bounded_json_loads(text: str | bytes | bytearray, **kwargs: Any) -> Any:
         raise json.JSONDecodeError(
             f"JSON nesting exceeds {MAX_JSON_DEPTH} levels", text, 0
         )
+    has_caller_hook = any(kwargs.get(key) is not None for key in _HOOK_KWARGS)
     if "parse_int" not in kwargs:
 
         def _parse_int(digits: str) -> int:
@@ -165,8 +231,15 @@ def bounded_json_loads(text: str | bytes | bytearray, **kwargs: Any) -> Any:
         raise json.JSONDecodeError(
             f"JSON nesting exceeds {MAX_JSON_DEPTH} levels", text, 0
         ) from None
-    if _SURROGATE_HINT_RE.search(text):
-        result = _replace_lone_surrogates(result)
+    # ADR-723：调用方钩子可注入孤立代理（原文无提示也驻留），
+    # 带钩子时无条件遍历替换；钩子造深嵌套爆栈转解析失败。
+    if _SURROGATE_HINT_RE.search(text) or has_caller_hook:
+        try:
+            result = _replace_lone_surrogates(result)
+        except RecursionError:
+            raise json.JSONDecodeError(
+                f"JSON nesting exceeds {MAX_JSON_DEPTH} levels", text, 0
+            ) from None
     return result
 
 
@@ -176,6 +249,9 @@ def bounded_json_load(fp: Any, **kwargs: Any) -> Any:
     全部 JSON store（配置 / 历史 / 状态 / 快照 / 缓存）经此
     单点，本地文件不再无上限全量读；超限转 ``JSONDecodeError``
     使既有损坏文件处理原样吸收。"""
+    _validate_load_kwargs(kwargs)
+    if not callable(getattr(fp, "read", None)):
+        raise TypeError("bounded_json_load fp must have a callable read()")
     try:
         raw = read_stream_limited(fp, MAX_LOCAL_JSON_BYTES)
     except FileTooLargeError:
@@ -206,7 +282,9 @@ def clean_bounded_json_value(value: Any) -> Any:
     只认 JSON 形状（dict[str, …]/list/str/int/float/bool/None）；
     float 须有限、数值绝对值 ≤10^15（与 ADR-705 计数同界）。
     注意合法值本身为 None 时与拒绝同形——调用方对未知键
-    丢弃 None 值键无语义损失（缺省即未设置）。
+    丢弃 None 值键无语义损失（缺省即未设置）。ADR-723：
+    孤立代理（值或键）整值拒绝不驻留；标量只认精确类型
+    （str/int/float 子类冒充拒绝），容器深拷贝断别名。
     """
     nodes = 0
 
@@ -217,15 +295,15 @@ def clean_bounded_json_value(value: Any) -> Any:
             raise ValueError
         if item is None or isinstance(item, bool):
             return item
-        if isinstance(item, str):
-            if len(item) > _BOUNDED_MAX_STR_CHARS:
+        if type(item) is str:
+            if len(item) > _BOUNDED_MAX_STR_CHARS or _LONE_SURROGATE_RE.search(item):
                 raise ValueError
             return item
-        if isinstance(item, int):
+        if type(item) is int:
             if abs(item) > _BOUNDED_MAX_NUMBER:
                 raise ValueError
             return item
-        if isinstance(item, float):
+        if type(item) is float:
             if item != item or item in (float("inf"), float("-inf")):
                 raise ValueError
             if abs(item) > _BOUNDED_MAX_NUMBER:
@@ -240,7 +318,11 @@ def clean_bounded_json_value(value: Any) -> Any:
                 raise ValueError
             result: dict[str, Any] = {}
             for key, child in item.items():
-                if not isinstance(key, str) or len(key) > _BOUNDED_MAX_KEY_CHARS:
+                if (
+                    type(key) is not str
+                    or len(key) > _BOUNDED_MAX_KEY_CHARS
+                    or _LONE_SURROGATE_RE.search(key)
+                ):
                     raise ValueError
                 result[key] = clean(child, depth + 1)
             return result

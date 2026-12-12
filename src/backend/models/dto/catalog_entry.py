@@ -12,49 +12,13 @@
 
 from __future__ import annotations
 
-import math
 from dataclasses import dataclass, field
 from typing import Any
 
 from ...utils.text_normalize import matches_search
+from .._shape import deep_copy_json, display, identity, qt_count, str_tuple
 
 ON_DEMAND_SOURCE_TYPES = frozenset({"ott-rule", "ott-script", "ott-bridge"})
-
-
-def _str(value: Any) -> str:
-    return value if isinstance(value, str) else ""
-
-
-def _int(value: Any) -> int:
-    if isinstance(value, bool):
-        return 0
-    if isinstance(value, int):
-        return value
-    if isinstance(value, float):
-        # ADR-660：int(inf/nan) 抛 OverflowError/ValueError，非有限回 0。
-        return int(value) if math.isfinite(value) else 0
-    return 0
-
-
-# ADR-716：视图边界有界化。身份字段超长整串拒绝（截断造碰撞，
-# 与 ott_sdk.limits 展示截断/身份不截断口径一致）；展示字段截断；
-# max_entries 经 maxEntries 角色进 QML，钳 Qt int 界防溢出。
-_MAX_IDENTITY_CHARS = 4096
-_MAX_DISPLAY_CHARS = 512
-_MAX_QT_INT = 2**31 - 1
-
-
-def _identity(value: Any) -> str:
-    text = _str(value)
-    return text if len(text) <= _MAX_IDENTITY_CHARS else ""
-
-
-def _display(value: Any, max_chars: int = _MAX_DISPLAY_CHARS) -> str:
-    return _str(value)[:max_chars]
-
-
-def _bounded_count(value: Any) -> int:
-    return min(max(_int(value), 0), _MAX_QT_INT)
 
 
 @dataclass(frozen=True)
@@ -66,6 +30,15 @@ class RepoRef:
     url: str = ""
     trust_state: str = ""
     max_entries: int = 0
+
+    def __post_init__(self) -> None:
+        # ADR-723：直达构造同样收口（身份整串拒绝、展示截断、
+        # max_entries 钳 Qt int 界）。
+        object.__setattr__(self, "repo_id", identity(self.repo_id))
+        object.__setattr__(self, "name", display(self.name))
+        object.__setattr__(self, "url", identity(self.url))
+        object.__setattr__(self, "trust_state", display(self.trust_state, 128))
+        object.__setattr__(self, "max_entries", qt_count(self.max_entries))
 
 
 @dataclass(frozen=True)
@@ -92,43 +65,73 @@ class CatalogEntry:
     repo: RepoRef = field(default_factory=RepoRef)
     raw: dict[str, Any] = field(default_factory=dict, compare=False, repr=False)
 
+    def __post_init__(self) -> None:
+        # ADR-723：直达构造收口——身份整串拒绝、展示截断（preview
+        # 是摘要/搜索面截 512，全文仍在 raw 载入协议里不截断）、
+        # tags 只认 list/tuple 不逐字拆 str、raw 深拷贝断别名。
+        object.__setattr__(self, "entry_id", identity(self.entry_id))
+        object.__setattr__(self, "authority", identity(self.authority))
+        object.__setattr__(self, "title", display(self.title))
+        object.__setattr__(self, "source_label", display(self.source_label))
+        object.__setattr__(self, "source_type", display(self.source_type, 128))
+        object.__setattr__(self, "preview", display(self.preview))
+        object.__setattr__(self, "category", display(self.category, 128))
+        object.__setattr__(self, "tags", str_tuple(self.tags, 128)[:64])
+        object.__setattr__(self, "char_count", qt_count(self.char_count))
+        object.__setattr__(
+            self, "rights_license", display(self.rights_license, 128) or "unknown"
+        )
+        object.__setattr__(self, "rights_provenance", display(self.rights_provenance))
+        object.__setattr__(
+            self, "rights_status", display(self.rights_status, 128) or "active"
+        )
+        object.__setattr__(self, "claimed_by", display(self.claimed_by, 128))
+        object.__setattr__(
+            self, "repo", self.repo if isinstance(self.repo, RepoRef) else RepoRef()
+        )
+        raw = deep_copy_json(self.raw) if isinstance(self.raw, dict) else {}
+        object.__setattr__(self, "raw", raw)
+
     @property
     def on_demand(self) -> bool:
         """随机源（rule/script/bridge）：组内默认只显示最新一条。"""
-        return self.source_type in ON_DEMAND_SOURCE_TYPES
+        return (
+            isinstance(self.source_type, str)
+            and self.source_type in ON_DEMAND_SOURCE_TYPES
+        )
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> CatalogEntry:
-        tags = data.get("tags")
+        # ADR-723：非 dict 不裸崩，回空条目（调用方按无身份处理）。
+        if not isinstance(data, dict):
+            return cls(entry_id="", authority="")
         return cls(
-            entry_id=_identity(data.get("entry_id")),
-            authority=_identity(data.get("_authority"))
-            or _identity(data.get("authority")),
-            title=_display(data.get("title")),
-            source_label=_display(data.get("_source_label"))
-            or _display(data.get("source_label")),
-            source_type=_display(data.get("_source_type"), 128),
-            # inline 全文（rule/script/bridge）优先，instance 用 preview 摘要；
-            # 全文是载入/搜索所需不截断（raw 同样保留），只防非 str。
-            preview=_str(data.get("content")) or _str(data.get("preview")),
-            category=_display(data.get("category"), 128),
-            tags=tuple(t[:128] for t in tags if isinstance(t, str))[:64]
-            if isinstance(tags, list)
-            else (),
-            char_count=_bounded_count(data.get("char_count"))
-            or _bounded_count(data.get("charCount")),
-            rights_license=_display(data.get("_rights_license"), 128) or "unknown",
-            rights_provenance=_display(data.get("_rights_provenance")),
-            rights_status=_display(data.get("_rights_status"), 128) or "active",
-            claimed_by=_display(data.get("_claimed_by"), 128),
+            entry_id=identity(data.get("entry_id")),
+            authority=identity(data.get("_authority"))
+            or identity(data.get("authority")),
+            title=display(data.get("title")),
+            source_label=display(data.get("_source_label"))
+            or display(data.get("source_label")),
+            source_type=display(data.get("_source_type"), 128),
+            # inline 全文优先作 preview 摘要源（post_init 截 512）；
+            # 全文载入走 raw，不受摘要截断影响。
+            preview=display(data.get("content")) or display(data.get("preview")),
+            category=display(data.get("category"), 128),
+            tags=str_tuple(data.get("tags"), 128)[:64],
+            char_count=qt_count(data.get("char_count"))
+            or qt_count(data.get("charCount")),
+            rights_license=display(data.get("_rights_license"), 128) or "unknown",
+            rights_provenance=display(data.get("_rights_provenance")),
+            rights_status=display(data.get("_rights_status"), 128) or "active",
+            claimed_by=display(data.get("_claimed_by"), 128),
             repo=RepoRef(
-                repo_id=_identity(data.get("_repo_id")),
-                name=_display(data.get("_repo_name")),
-                url=_identity(data.get("_repo_url")),
-                trust_state=_display(data.get("_repo_trust_state"), 128),
-                max_entries=_bounded_count(data.get("_repo_max_entries")),
+                repo_id=identity(data.get("_repo_id")),
+                name=display(data.get("_repo_name")),
+                url=identity(data.get("_repo_url")),
+                trust_state=display(data.get("_repo_trust_state"), 128),
+                max_entries=qt_count(data.get("_repo_max_entries")),
             ),
-            raw=dict(data),
+            raw=data,
         )
 
     def matches(self, needle: str) -> bool:
@@ -138,8 +141,14 @@ class CatalogEntry:
         + 多词 AND），全角查询、NFD 标题、词序调换都命中；
         needle 传原文或已折叠形结果一致（折叠幂等）。
         """
-        haystack = " ".join(
-            (self.title, self.source_label, self.category, " ".join(self.tags))
-            + (self.preview,)
-        )
+        if not isinstance(needle, str):
+            return False
+        parts = [
+            part
+            for part in (self.title, self.source_label, self.category, self.preview)
+            if isinstance(part, str)
+        ]
+        if isinstance(self.tags, (list, tuple)):
+            parts.extend(tag for tag in self.tags if isinstance(tag, str))
+        haystack = " ".join(parts)
         return matches_search(haystack, needle)

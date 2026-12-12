@@ -3,9 +3,14 @@
 用于隔离网络/界面传输结构，避免与领域模型耦合。
 """
 
+import html
+import math
 from collections.abc import Iterable
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import Any, TYPE_CHECKING
+
+from ...utils.safe_numbers import MAX_SAFE_COUNT, MAX_SAFE_METRIC, clamp_integral
+from .._shape import display, identity, metric, slow_chars as _clean_slow_chars
 
 if TYPE_CHECKING:
     from ...models.entity.session_stat import SessionStat
@@ -32,6 +37,33 @@ SCORE_TEXT_OPTIONAL_KEYS: tuple[str, ...] = tuple(
 )
 
 
+# ADR-723：value_format 白名单——任意格式串可填充爆炸
+# （'>100000'）或裸崩，只认既有定点/整数格式。
+_ALLOWED_VALUE_FORMATS = frozenset({"d", "f"} | {f".{digits}f" for digits in range(10)})
+
+
+def _clean_value(value: Any, value_format: str) -> float | int:
+    """指标值清洗：bool/字符串/容器/NaN/inf 回 0，巨数钳界；
+    'd' 格式归一 int 防格式化裸崩。"""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        result: float | int = 0
+    elif isinstance(value, int):
+        result = min(max(value, -MAX_SAFE_COUNT), MAX_SAFE_COUNT)
+    elif not math.isfinite(value):
+        result = 0
+    else:
+        result = min(max(value, -MAX_SAFE_METRIC), MAX_SAFE_METRIC)
+    if value_format == "d":
+        return int(result)
+    return result
+
+
+def _clean_format(value: Any, cleaned_value: float | int) -> str:
+    if isinstance(value, str) and value in _ALLOWED_VALUE_FORMATS:
+        return value
+    return "d" if isinstance(cleaned_value, int) else ".2f"
+
+
 @dataclass
 class ScoreSummaryItemDTO:
     """成绩摘要项 DTO。"""
@@ -41,6 +73,13 @@ class ScoreSummaryItemDTO:
     value: float | int
     unit: str
     value_format: str
+
+    def __post_init__(self) -> None:
+        self.key = identity(self.key, 128)
+        self.label = display(self.label)
+        self.unit = display(self.unit, 128)
+        self.value_format = _clean_format(self.value_format, self.value)
+        self.value = _clean_value(self.value, self.value_format)
 
 
 @dataclass
@@ -53,102 +92,122 @@ class ScoreSummaryDTO:
     peak_code_length: float = 0.0
     slow_chars: list[tuple[str, float]] | None = None
 
+    def __post_init__(self) -> None:
+        # ADR-723：items 拷贝且只认 DTO 条目（str 不逐字拆）；
+        # 峰值有限钳制（inf 回 0，与未测得哨兵口径一致）；
+        # slow_chars 清洗拷贝断别名，None 语义保留。
+        self.items = (
+            [item for item in self.items if isinstance(item, ScoreSummaryItemDTO)]
+            if isinstance(self.items, (list, tuple))
+            else []
+        )
+        self.peak_speed = metric(self.peak_speed)
+        self.peak_key_stroke = metric(self.peak_key_stroke)
+        self.peak_code_length = metric(self.peak_code_length)
+        self.slow_chars = (
+            None if self.slow_chars is None else _clean_slow_chars(self.slow_chars)
+        )
+
     @classmethod
     def from_score_data(cls, score_data: "SessionStat") -> "ScoreSummaryDTO":
-        """从领域对象构建成绩摘要 DTO。"""
+        """从领域对象构建成绩摘要 DTO。
+
+        ADR-723：鸭子读取 + 构造清洗——毒化字段（NaN/inf/字符串
+        计数）不驻留，slow_chars 拷贝断别名，score_data 为
+        None/容器时回空摘要不裸崩。
+        """
         return cls(
             items=[
                 ScoreSummaryItemDTO(
                     key="speed",
                     label="速度",
-                    value=score_data.speed,
+                    value=getattr(score_data, "speed", 0),
                     unit="字/分",
                     value_format=".2f",
                 ),
                 ScoreSummaryItemDTO(
                     key="key_stroke",
                     label="击键",
-                    value=score_data.keyStroke,
+                    value=getattr(score_data, "keyStroke", 0),
                     unit="击/秒",
                     value_format=".2f",
                 ),
                 ScoreSummaryItemDTO(
                     key="code_length",
                     label="码长",
-                    value=score_data.codeLength,
+                    value=getattr(score_data, "codeLength", 0),
                     unit="击/字",
                     value_format=".2f",
                 ),
                 ScoreSummaryItemDTO(
                     key="wrong_chars",
                     label="错字",
-                    value=score_data.wrong_char_count,
+                    value=getattr(score_data, "wrong_char_count", 0),
                     unit="字",
                     value_format="d",
                 ),
                 ScoreSummaryItemDTO(
                     key="corrections",
                     label="回改",
-                    value=score_data.correction_count,
+                    value=getattr(score_data, "correction_count", 0),
                     unit="次",
                     value_format="d",
                 ),
                 ScoreSummaryItemDTO(
                     key="backspaces",
                     label="退格",
-                    value=score_data.backspace_count,
+                    value=getattr(score_data, "backspace_count", 0),
                     unit="次",
                     value_format="d",
                 ),
                 ScoreSummaryItemDTO(
                     key="key_accuracy",
                     label="键准",
-                    value=score_data.keyAccuracy,
+                    value=getattr(score_data, "keyAccuracy", 0),
                     unit="%",
                     value_format=".2f",
                 ),
                 ScoreSummaryItemDTO(
                     key="char_count",
                     label="字数",
-                    value=score_data.char_count,
+                    value=getattr(score_data, "char_count", 0),
                     unit="",
                     value_format="d",
                 ),
                 ScoreSummaryItemDTO(
                     key="time",
                     label="用时",
-                    value=score_data.time,
+                    value=getattr(score_data, "time", 0),
                     unit="秒",
                     value_format=".3f",
                 ),
                 ScoreSummaryItemDTO(
                     key="key_count",
                     label="键数",
-                    value=score_data.key_stroke_count,
+                    value=getattr(score_data, "key_stroke_count", 0),
                     unit="",
                     value_format=".2f",
                 ),
                 ScoreSummaryItemDTO(
                     key="word_typing_rate",
                     label="打词率",
-                    value=score_data.word_typing_rate,
+                    value=getattr(score_data, "word_typing_rate", 0),
                     unit="%",
                     value_format=".1f",
                 ),
                 ScoreSummaryItemDTO(
                     key="biao_ding",
                     label="标顶",
-                    value=score_data.biao_ding_count,
+                    value=getattr(score_data, "biao_ding_count", 0),
                     unit="次",
                     value_format="d",
                 ),
             ],
-            peak_speed=score_data.peak_speed,
-            peak_key_stroke=score_data.peak_key_stroke,
-            peak_code_length=score_data.peak_code_length
-            if score_data.peak_code_length != float("inf")
-            else 0.0,
-            slow_chars=score_data.slow_chars or None,
+            peak_speed=getattr(score_data, "peak_speed", 0.0),
+            peak_key_stroke=getattr(score_data, "peak_key_stroke", 0.0),
+            # peak_code_length 的 inf 是未测得哨兵：metric 同样回 0。
+            peak_code_length=getattr(score_data, "peak_code_length", 0.0),
+            slow_chars=getattr(score_data, "slow_chars", None) or None,
         )
 
     def to_clipboard_text(
@@ -162,14 +221,16 @@ class ScoreSummaryDTO:
         optional_keys = self._enabled_optional_keys(enabled_optional_keys)
         parts: list[str] = []
         for item in self._visible_items(optional_keys):
-            value_str = f"{item.value:{item.value_format}}"
-            if item.unit in ("秒", "%"):
-                parts.append(f"{item.label}{value_str}{item.unit}")
+            value_str = self._format_item_value(item)
+            label = display(item.label)
+            unit = display(item.unit, 128)
+            if unit in ("秒", "%"):
+                parts.append(f"{label}{value_str}{unit}")
             else:
-                parts.append(f"{item.label}{value_str}")
-        if "peak" in optional_keys and self.peak_speed > 0:
+                parts.append(f"{label}{value_str}")
+        if "peak" in optional_keys and metric(self.peak_speed) > 0:
             parts.append(
-                f"峰值{self.peak_speed:.2f}/{self.peak_key_stroke:.2f}/{self.peak_code_length:.2f}"
+                f"峰值{metric(self.peak_speed):.2f}/{metric(self.peak_key_stroke):.2f}/{metric(self.peak_code_length):.2f}"
             )
         slow_chars = self._limited_slow_chars(optional_keys, slow_chars_limit)
         if slow_chars:
@@ -178,27 +239,49 @@ class ScoreSummaryDTO:
         return " ".join(parts)
 
     def _visible_items(self, optional_keys: set[str]) -> list[ScoreSummaryItemDTO]:
+        # 渲染时再验形状：构造后直写毒化（items=str、条目换容器）
+        # 不裸崩、不逐字拆。
+        if not isinstance(self.items, (list, tuple)):
+            return []
         return [
             item
             for item in self.items
-            if item.key in SCORE_TEXT_REQUIRED_KEYS or item.key in optional_keys
+            if isinstance(item, ScoreSummaryItemDTO)
+            and isinstance(item.key, str)
+            and (item.key in SCORE_TEXT_REQUIRED_KEYS or item.key in optional_keys)
         ]
+
+    @staticmethod
+    def _format_item_value(item: ScoreSummaryItemDTO) -> str:
+        value_format = _clean_format(item.value_format, item.value)
+        return f"{_clean_value(item.value, value_format):{value_format}}"
 
     @staticmethod
     def _enabled_optional_keys(enabled_optional_keys: Iterable[str] | None) -> set[str]:
         if enabled_optional_keys is None:
             return set(SCORE_TEXT_OPTIONAL_KEYS)
-        return set(enabled_optional_keys) & set(SCORE_TEXT_OPTIONAL_KEYS)
+        # ADR-723：只认 list/tuple/set/frozenset 容器——str 不逐字
+        # 拆、dict/生成器/容器条目（unhashable）不裸崩。
+        if not isinstance(enabled_optional_keys, (list, tuple, set, frozenset)):
+            return set()
+        return {
+            key
+            for key in enabled_optional_keys
+            if isinstance(key, str) and key in SCORE_TEXT_OPTIONAL_KEYS
+        }
 
     def _limited_slow_chars(
         self, optional_keys: set[str], slow_chars_limit: int
     ) -> list[tuple[str, float]]:
-        if "slow_chars" not in optional_keys or not self.slow_chars:
+        if "slow_chars" not in optional_keys:
             return []
-        limit = max(int(slow_chars_limit), 0)
+        # limit 只认真 int/整数值 float 钳 [0, 100]：'5'/None/
+        # NaN/inf/True/2.5 一律回 0（不显示），不裸崩。
+        limit = clamp_integral(slow_chars_limit, 0, 100, 0)
         if limit <= 0:
             return []
-        return sorted(self.slow_chars, key=lambda item: item[1], reverse=True)[:limit]
+        cleaned = _clean_slow_chars(self.slow_chars)
+        return sorted(cleaned, key=lambda item: item[1], reverse=True)[:limit]
 
     def to_plain_text(
         self,
@@ -210,6 +293,7 @@ class ScoreSummaryDTO:
             value_prefix="",
             value_suffix="",
             line_suffix="\n",
+            escape_html=False,
             enabled_optional_keys=enabled_optional_keys,
             slow_chars_limit=slow_chars_limit,
         )
@@ -224,6 +308,7 @@ class ScoreSummaryDTO:
             value_prefix="<b>",
             value_suffix="</b>",
             line_suffix="<br>",
+            escape_html=True,
             enabled_optional_keys=enabled_optional_keys,
             slow_chars_limit=slow_chars_limit,
         )
@@ -233,24 +318,31 @@ class ScoreSummaryDTO:
         value_prefix: str,
         value_suffix: str,
         line_suffix: str,
+        escape_html: bool = False,
         enabled_optional_keys: Iterable[str] | None = None,
         slow_chars_limit: int = 10,
     ) -> str:
         """按给定标记渲染文本。"""
         optional_keys = self._enabled_optional_keys(enabled_optional_keys)
         lines: list[str] = []
+
+        def esc(text: Any) -> str:
+            cleaned = display(text)
+            return html.escape(cleaned) if escape_html else cleaned
+
         for item in self._visible_items(optional_keys):
-            value_str = f"{item.value:{item.value_format}}"
-            unit_part = f" {item.unit}" if item.unit else ""
+            value_str = self._format_item_value(item)
+            unit = esc(item.unit)
+            unit_part = f" {unit}" if unit else ""
             lines.append(
-                f"{item.label}: {value_prefix}{value_str}{value_suffix}{unit_part}{line_suffix}"
+                f"{esc(item.label)}: {value_prefix}{value_str}{value_suffix}{unit_part}{line_suffix}"
             )
-        if "peak" in optional_keys and self.peak_speed > 0:
+        if "peak" in optional_keys and metric(self.peak_speed) > 0:
             lines.append(
-                f"峰值: {value_prefix}{self.peak_speed:.2f}/{self.peak_key_stroke:.2f}/{self.peak_code_length:.2f}{value_suffix}{line_suffix}"
+                f"峰值: {value_prefix}{metric(self.peak_speed):.2f}/{metric(self.peak_key_stroke):.2f}/{metric(self.peak_code_length):.2f}{value_suffix}{line_suffix}"
             )
         slow_chars = self._limited_slow_chars(optional_keys, slow_chars_limit)
         if slow_chars:
-            slow_str = ", ".join(f"{c}({t}s)" for c, t in slow_chars)
+            slow_str = ", ".join(f"{esc(c)}({t}s)" for c, t in slow_chars)
             lines.append(f"慢字: {slow_str}{line_suffix}")
         return "".join(lines)

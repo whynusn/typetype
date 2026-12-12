@@ -6,6 +6,11 @@ from PySide6.QtCore import QObject, QRunnable, Signal, Slot
 
 from ..application.exception_handler import GlobalExceptionHandler
 from ..application.usecases.generate_ai_text_usecase import AiTextResult
+from .base_worker import clean_error_prefix
+
+# ADR-723：单块 chunk 上限与 ai max_chars 上限（100000）同界，
+# 超长截断不整块丢弃；非 str chunk 不进 str 信号。
+_MAX_CHUNK_CHARS = 100_000
 
 
 class AiTextWorkerSignals(QObject):
@@ -30,16 +35,21 @@ class AiTextWorker(QRunnable):
         # 与 BaseWorker 保持一致：queued chunk/result/finished 信号处理完前
         # 不允许 QThreadPool 自动销毁 runnable。
         self.setAutoDelete(False)
-        self._task = task
-        self._error_prefix = error_prefix
+        self._task = task if callable(task) else None
+        self._error_prefix = clean_error_prefix(error_prefix, "AI 生成文本失败")
         self.signals = AiTextWorkerSignals()
 
     def _on_chunk(self, chunk: str) -> None:
-        self.signals.chunk.emit(chunk)
+        # ADR-723：chunk 只认 str——容器 / None / 数字不 str() 冒充
+        # 正文进信号（此前 Qt 转换失败只打警告、静默丢块）。
+        if isinstance(chunk, str) and chunk:
+            self.signals.chunk.emit(chunk[:_MAX_CHUNK_CHARS])
 
     @Slot()
     def run(self) -> None:
         try:
+            if self._task is None:
+                raise TypeError("worker task is not callable")
             result = self._task(on_chunk=self._on_chunk)
             self.signals.succeeded.emit(result)
         except Exception as e:
