@@ -747,6 +747,30 @@ def _preload_allowed_modules() -> None:
 
 # ── 一次性凭据 fd 助手（ADR-011 Phase 5.4）─────────────────────────────
 
+# ADR-713：runner stdin 配置形状封顶。父进程虽可信，配置仍是
+# 跨进程协议面：此前 fd=True（bool 是 int 子类，等于 fd 1
+# stdout）/负数/10**30、十万字凭据名、五千条凭据与白名单、
+# 十万字白名单条目全部原样入列；同一 fd 登记两名时首读关闭
+# 后次读裸崩；get_secret 无界读（父进程 PIPE_SECRET_MAX_BYTES
+# 64 KiB 上限在 runner 侧无对应防线）。界与父进程同值/合法
+# 量级数十倍，正常配置逐字不变。
+_MAX_SECRETS = 64
+_MAX_SECRET_NAME_CHARS = 256
+_MAX_FD = 1_000_000
+_SECRET_MAX_BYTES = 64 * 1024  # 与 ott_script_client.PIPE_SECRET_MAX_BYTES 同值
+_MAX_ALLOWLIST_ENTRIES = 256
+_MAX_ALLOWLIST_ENTRY_CHARS = 2048
+
+
+def _is_valid_secret_entry(name: object, fd: object) -> bool:
+    return (
+        isinstance(name, str)
+        and 0 < len(name) <= _MAX_SECRET_NAME_CHARS
+        and isinstance(fd, int)
+        and not isinstance(fd, bool)
+        and 0 <= fd <= _MAX_FD
+    )
+
 
 class _SandboxSecrets:
     """脚本凭据访问助手（注入脚本 globals）。
@@ -757,19 +781,36 @@ class _SandboxSecrets:
     """
 
     def __init__(self, fd_map: dict[str, int]) -> None:
-        self._fd_map = dict(fd_map)
+        # ADR-713：与 _parse_runner_config 同口径过滤（直调
+        # run_script 的内部路径也不放行毒化 fd/重名 fd）。
+        self._fd_map: dict[str, int] = {}
+        seen_fds: set[int] = set()
+        if isinstance(fd_map, dict):
+            for name, fd in fd_map.items():
+                if len(self._fd_map) >= _MAX_SECRETS:
+                    break
+                if not _is_valid_secret_entry(name, fd) or fd in seen_fds:
+                    continue
+                seen_fds.add(fd)
+                self._fd_map[name] = fd
 
     def get_secret(self, name: str) -> str:
         """读取并返回指定凭据（一次性：读后 fd 关闭，再次读取报错）。"""
+        if not isinstance(name, str):
+            raise RuntimeError("脚本未声明凭据（非字符串名）")
         fd = self._fd_map.pop(name, None)
         if fd is None:
             raise RuntimeError(f"脚本未声明凭据 {name!r}")
         try:
             chunks: list[bytes] = []
+            total = 0
             while True:
                 data = os.read(fd, 4096)
                 if not data:
                     break
+                total += len(data)
+                if total > _SECRET_MAX_BYTES:
+                    raise RuntimeError("凭据超出一次性管道容量上限")
                 chunks.append(data)
             return b"".join(chunks).decode("utf-8")
         finally:
@@ -798,16 +839,30 @@ def _parse_runner_config(raw: str) -> tuple[dict[str, int], list[str]]:
         return secrets, allowlist
     raw_secrets = parsed.get("secrets")
     if isinstance(raw_secrets, dict):
+        seen_fds: set[int] = set()
         for name, spec in raw_secrets.items():
-            if (
-                isinstance(name, str)
-                and isinstance(spec, dict)
-                and isinstance(spec.get("fd"), int)
-            ):
-                secrets[name] = spec["fd"]
+            if len(secrets) >= _MAX_SECRETS:
+                break
+            if not isinstance(spec, dict):
+                continue
+            fd = spec.get("fd")
+            if _is_valid_secret_entry(name, fd) and fd not in seen_fds:
+                seen_fds.add(fd)
+                secrets[name] = fd
     raw_network = parsed.get("network_allowlist")
     if isinstance(raw_network, list):
-        allowlist = [h for h in raw_network if isinstance(h, str) and h.strip()]
+        seen_hosts: set[str] = set()
+        for host in raw_network:
+            if len(allowlist) >= _MAX_ALLOWLIST_ENTRIES:
+                break
+            if (
+                isinstance(host, str)
+                and host.strip()
+                and len(host) <= _MAX_ALLOWLIST_ENTRY_CHARS
+                and host not in seen_hosts
+            ):
+                seen_hosts.add(host)
+                allowlist.append(host)
     return secrets, allowlist
 
 
@@ -878,11 +933,19 @@ class _NetworkGate:
     def __init__(self, allowlist: list[str] | None = None) -> None:
         self._entries: list[str] = []
         for entry in allowlist or []:
-            if not isinstance(entry, str):
+            if len(self._entries) >= _MAX_ALLOWLIST_ENTRIES:
+                break
+            if not isinstance(entry, str) or len(entry) > _MAX_ALLOWLIST_ENTRY_CHARS:
                 continue
             host = _normalize_allow_entry(entry)
-            # TLD-only / IP 字面量等超宽或非域名条目不入白名单（等价丢弃）
-            if host and _is_domain_allow_entry(host):
+            # TLD-only / IP 字面量等超宽或非域名条目不入白名单（等价丢弃）；
+            # 归一后域名超 DNS 上限（253）或重复条目同样不入（ADR-713）。
+            if (
+                host
+                and len(host) <= 253
+                and host not in self._entries
+                and _is_domain_allow_entry(host)
+            ):
                 self._entries.append(host)
 
     def allows(self, url: str) -> bool:

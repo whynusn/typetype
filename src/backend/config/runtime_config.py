@@ -28,7 +28,11 @@ from ..utils.file_read import (
     read_text_limited,
 )
 from ..utils.quarantine import quarantine_corrupt_file
-from ..utils.safe_json import bounded_json_load, bounded_json_loads
+from ..utils.safe_json import (
+    bounded_json_load,
+    bounded_json_loads,
+    clean_bounded_json_value,
+)
 from ..utils.safe_numbers import clamp_finite_int, finite_float, finite_int
 from .app_paths import (
     builtin_ott_repo_url,
@@ -70,6 +74,34 @@ def clean_local_path(value: Any) -> str:
     if isinstance(value, str) and 0 < len(value) <= MAX_LOCAL_PATH_CHARS:
         return value
     return ""
+
+
+def clean_ui_section(value: Any) -> dict[str, Any]:
+    """ui 段清洗单点（ADR-713）：未知键有界保留、毒化键丢弃。
+
+    ui 段由 RuntimeConfig 与 RinUI AppUIConfigManager 双写，
+    未知键（含 RinUI 主题键与 reader_font_path）须前向兼容
+    保留，但此前原样驻留：十万字字符串/五千键/深嵌套随每次
+    保存写回。未知键走 clean_bounded_json_value 全有全无
+    清洗（超界整键丢弃不截断），键数封顶 256；reader_font_path
+    是已知路径身份，仍走 clean_local_path（ADR-712）。
+    """
+    if not isinstance(value, dict):
+        return {}
+    result: dict[str, Any] = {}
+    for key, item in value.items():
+        if len(result) >= 256:
+            break
+        if not isinstance(key, str) or not key or len(key) > 128:
+            continue
+        if key == "reader_font_path":
+            if clean_local_path(item):
+                result[key] = item
+            continue
+        cleaned = clean_bounded_json_value(item)
+        if cleaned is not None:
+            result[key] = cleaned
+    return result
 
 
 @dataclass
@@ -1192,19 +1224,9 @@ class RuntimeConfig:
             max_chars=cls._safe_int(ai_data.get("max_chars"), 300),
         )
 
-        ui_data = data.get("ui", {})
-        if not isinstance(ui_data, dict):
-            ui_data = {}
-        else:
-            # ADR-712：ui 其余键原样保留（前向兼容），唯
-            # reader_font_path 是已知路径身份——容器/超长毒化
-            # 此前原样驻留并经 bridge 直达 QML Property(str)。
-            # 毒化键丢弃自愈，合法值逐字不变。
-            ui_data = dict(ui_data)
-            if "reader_font_path" in ui_data and not clean_local_path(
-                ui_data["reader_font_path"]
-            ):
-                del ui_data["reader_font_path"]
+        # ADR-712/713：ui 未知键有界保留（前向兼容），毒化键
+        # 丢弃自愈，合法值逐字不变（clean_ui_section 单点）。
+        ui_data = clean_ui_section(data.get("ui", {}))
 
         raw_blocked = data.get("blocked_content_hashes")
         blocked_content_hashes = (
@@ -1665,6 +1687,11 @@ class RuntimeConfig:
                     if self._ui_dirty:
                         merged["ui"] = new_data["ui"]
 
+                # ADR-713：落盘前 ui 段同口径清洗——磁盘上被
+                # 手改毒化的未知键不再经合并原样写回驻留。
+                if "ui" in merged:
+                    merged["ui"] = clean_ui_section(merged["ui"])
+
                 text = json.dumps(merged, ensure_ascii=False, indent=4) + "\n"
                 staged = stage_bytes(resolved, text.encode("utf-8"))
                 commit_staged(staged, resolved)
@@ -1725,7 +1752,18 @@ class RuntimeConfig:
         # （非 str/超长）清为空串，不落盘驻留；空串为合法清除。
         if "reader_font_path" in kwargs:
             kwargs["reader_font_path"] = clean_local_path(kwargs["reader_font_path"])
+        # ADR-713：其余写入键同口径——毒化未知值不入内存/落盘。
+        kwargs = {
+            key: value
+            for key, value in kwargs.items()
+            if key == "reader_font_path" or clean_bounded_json_value(value) is not None
+        }
         self.ui.update(kwargs)
+        self.ui = clean_ui_section(self.ui) | (
+            {"reader_font_path": kwargs["reader_font_path"]}
+            if "reader_font_path" in kwargs
+            else {}
+        )
         self._ui_dirty = True
         self._save_to_file()
 

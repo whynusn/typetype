@@ -729,6 +729,7 @@
 | 710 | [本地文件索引缓存/展开状态读回形状收口——毒化缓存不再崩取片与驻留](./710-index-cache-view-state-shape-closure.md) | 2026-12-12 | accepted |
 | 711 | [SQLite 字统计读回形状收口——一行毒化不再整表崩](./711-sqlite-char-stats-shape-closure.md) | 2026-12-12 | accepted |
 | 712 | [遗留本地状态形状收口——font_config / 设备路径 / 正则 worker 不再裸崩](./712-legacy-state-shape-closure.md) | 2026-12-12 | accepted |
+| 713 | [RinUI ui 段 / runner 配置形状收口——毒化配置不再崩启动与抹整份配置](./713-ui-runner-shape-closure.md) | 2026-12-12 | accepted |
 
 ---
 

@@ -49,6 +49,7 @@ __all__ = [
     "MAX_LOCAL_JSON_BYTES",
     "bounded_json_load",
     "bounded_json_loads",
+    "clean_bounded_json_value",
     "json_depth_exceeds",
 ]
 
@@ -182,3 +183,70 @@ def bounded_json_load(fp: Any, **kwargs: Any) -> Any:
             f"JSON exceeds {MAX_LOCAL_JSON_BYTES} bytes", "", 0
         ) from None
     return bounded_json_loads(raw, **kwargs)
+
+
+# ADR-713：已物化 JSON 值的驻留形状上限。前向兼容的未知键
+# （如 config.json ui 段）此前原样保留：十万字字符串、五千键、
+# 三百层嵌套随每次保存写回驻留。清洗全有全无——任一处超界
+# 整值拒绝（回 None 哨兵由调用方丢弃该键），不截断（截断的
+# 值是另一个值）。界取合法量级数十倍以上，正常值逐字不变。
+# RinUI vendored 侧同口径内联一份（不 import backend），改界
+# 两处同步。
+_BOUNDED_MAX_DEPTH = 8
+_BOUNDED_MAX_NODES = 1024
+_BOUNDED_MAX_ITEMS = 256
+_BOUNDED_MAX_STR_CHARS = 4096
+_BOUNDED_MAX_KEY_CHARS = 128
+_BOUNDED_MAX_NUMBER = 10**15
+
+
+def clean_bounded_json_value(value: Any) -> Any:
+    """有界 JSON 值清洗：合法回深拷贝，毒化/超界回 ``None``。
+
+    只认 JSON 形状（dict[str, …]/list/str/int/float/bool/None）；
+    float 须有限、数值绝对值 ≤10^15（与 ADR-705 计数同界）。
+    注意合法值本身为 None 时与拒绝同形——调用方对未知键
+    丢弃 None 值键无语义损失（缺省即未设置）。
+    """
+    nodes = 0
+
+    def clean(item: Any, depth: int) -> Any:
+        nonlocal nodes
+        nodes += 1
+        if nodes > _BOUNDED_MAX_NODES or depth > _BOUNDED_MAX_DEPTH:
+            raise ValueError
+        if item is None or isinstance(item, bool):
+            return item
+        if isinstance(item, str):
+            if len(item) > _BOUNDED_MAX_STR_CHARS:
+                raise ValueError
+            return item
+        if isinstance(item, int):
+            if abs(item) > _BOUNDED_MAX_NUMBER:
+                raise ValueError
+            return item
+        if isinstance(item, float):
+            if item != item or item in (float("inf"), float("-inf")):
+                raise ValueError
+            if abs(item) > _BOUNDED_MAX_NUMBER:
+                raise ValueError
+            return item
+        if isinstance(item, list):
+            if len(item) > _BOUNDED_MAX_ITEMS:
+                raise ValueError
+            return [clean(child, depth + 1) for child in item]
+        if isinstance(item, dict):
+            if len(item) > _BOUNDED_MAX_ITEMS:
+                raise ValueError
+            result: dict[str, Any] = {}
+            for key, child in item.items():
+                if not isinstance(key, str) or len(key) > _BOUNDED_MAX_KEY_CHARS:
+                    raise ValueError
+                result[key] = clean(child, depth + 1)
+            return result
+        raise ValueError
+
+    try:
+        return clean(value, 0)
+    except (ValueError, RecursionError):
+        return None

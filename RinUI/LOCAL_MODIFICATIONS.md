@@ -461,6 +461,18 @@ null 后仍调 `get_theme_name()` 刷 TypeError；`TextArea.qml` background
 
 ---
 
+## 10. core/config.py ui 段形状收口（2026-12-12，ADR-713）
+
+**问题**: `config.json` 的 `ui` 为 list/str 时 `_deep_merge` 裸崩打崩启动；主题/颜色/背景容器值与 win10_feat 非 int 直达 ThemeManager；未知键巨型值随保存写回驻留；save 遇损坏文件拿 ui 段覆盖整份配置（订阅等其余段被抹）。
+
+**修改**:
+- `clean_ui_config` 清洗单点：已知键值域校验回默认，未知键有界保留（与 backend `clean_bounded_json_value` 同界内联）。
+- load 有界读（64 MiB）、只保留清洗后 ui 段；save 前同口径清洗，既有文件损坏/非 dict/超限时放弃保存保文件。
+
+**验证**: `tests/test_adr713_ui_runner_shape_closure.py` 34 则；全量 pytest 新增失败 0。
+
+---
+
 ## 📊 修改统计
 
 | 维度 | 数值 |
