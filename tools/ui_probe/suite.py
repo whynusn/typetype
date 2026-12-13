@@ -87,6 +87,9 @@ def _run_stage(name: str, repo_root: Path, workdir: Path) -> dict | None:
 
 
 def main(argv: list[str] | None = None) -> int:
+    from .env import ensure_utf8_filesystem
+
+    ensure_utf8_filesystem("suite", argv)
     parser = argparse.ArgumentParser(
         description="ui-probe 一键验收（产出 ui_report.json）"
     )

@@ -30,6 +30,12 @@ def _dispatch_worker(argv: list[str]) -> int | None:
 
 
 if __name__ == "__main__":
+    # ADR-746：文件系统编码非 UTF-8（LC_ALL=C + PYTHONUTF8=0
+    # 等）时中文文件名全线 UnicodeEncodeError、首启播种即崩；
+    # 任何文件 IO 与 worker 分发之前带 PYTHONUTF8=1 重启自身。
+    from src.backend.utils.utf8_runtime import ensure_utf8_filesystem
+
+    ensure_utf8_filesystem(sys.argv)
     _worker_exit = _dispatch_worker(sys.argv)
     if _worker_exit is not None:
         sys.exit(_worker_exit)

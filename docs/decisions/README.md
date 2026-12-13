@@ -762,6 +762,7 @@
 | 743 | [路径特殊字符预检——空格/CJK 路径下 file:// 编解码收口](./743-special-path-preflight.md) | 2026-12-13 | accepted |
 | 744 | [哈希随机化预检——跨进程顺序/摘要确定性门禁](./744-hash-seed-preflight.md) | 2026-12-13 | accepted |
 | 745 | [环境路径根预检——XDG/APPDATA 不依赖可解析 home、相对根不落 cwd](./745-env-path-roots-preflight.md) | 2026-12-13 | accepted |
+| 746 | [locale 等价预检——非 UTF-8 文件系统编码入口自重启](./746-locale-preflight.md) | 2026-12-13 | accepted |
 
 ---
 

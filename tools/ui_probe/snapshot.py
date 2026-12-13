@@ -223,6 +223,9 @@ def build_snapshot_report(results: list[SnapshotResult], repo_root: Path) -> dic
 
 
 def main(argv: list[str] | None = None) -> int:
+    from .env import ensure_utf8_filesystem
+
+    ensure_utf8_filesystem("snapshot", argv)
     parser = argparse.ArgumentParser(description="ui-probe 结构化快照")
     parser.add_argument("--repo-root", default=".", help="仓库根目录")
     parser.add_argument(

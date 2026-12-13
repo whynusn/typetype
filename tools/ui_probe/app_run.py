@@ -23,7 +23,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QEventLoop
 
-from .env import dispose_owned_homes, enter_sandbox
+from .env import dispose_owned_homes, ensure_utf8_filesystem, enter_sandbox
 from .message_capture import MessageCollector
 from .snapshot import SnapshotOptions, snapshot_node
 
@@ -135,6 +135,7 @@ def run_app_probe(
 
 
 def main(argv: list[str] | None = None) -> int:
+    ensure_utf8_filesystem("app_run", argv)
     parser = argparse.ArgumentParser(description="ui-probe 真机验收（真实客户端）")
     parser.add_argument("--repo-root", default=".", help="仓库根目录")
     parser.add_argument("--out", default=None, help="输出 JSON 路径")

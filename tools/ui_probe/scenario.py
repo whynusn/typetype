@@ -52,7 +52,7 @@ from pathlib import Path
 import yaml
 from PySide6.QtQuick import QQuickItem
 
-from .env import enter_sandbox
+from .env import ensure_utf8_filesystem, enter_sandbox
 from .interact import Driver, invoke_callable
 from .loader import OffscreenHarness
 from .message_capture import MessageCollector, parse_exit_messages
@@ -1239,6 +1239,7 @@ def run_selfcheck(repo_root: Path) -> dict:
 
 
 def main(argv: list[str] | None = None) -> int:
+    ensure_utf8_filesystem("scenario", argv)
     parser = argparse.ArgumentParser(description="ui-probe 场景验收（声明式交互）")
     parser.add_argument("--repo-root", default=".", help="仓库根目录")
     parser.add_argument(

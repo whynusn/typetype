@@ -139,6 +139,9 @@ def run_selfcheck(repo_root: Path) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    from .env import ensure_utf8_filesystem
+
+    ensure_utf8_filesystem("smoke", argv)
     parser = argparse.ArgumentParser(description="ui-probe P0 QML 冒烟")
     parser.add_argument("--repo-root", default=".", help="仓库根目录")
     parser.add_argument("--report", default=None, help="报告输出路径（JSON）")

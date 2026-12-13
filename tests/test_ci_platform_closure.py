@@ -739,7 +739,7 @@ def test_canonical_digests_stable_across_hash_seeds() -> None:
         "from src.backend.ott_sdk.manifest import manifest_hash\n"
         "from src.backend.ott_sdk.endorsements import "
         "endorsement_message_bytes\n"
-        "m = {'z': [3, 1], 'a': {'y': '中文', 'b': True}, 'm': None}\n"
+        "m = {'z': [3, 1], 'a': {'y': '\\u4e2d\\u6587', 'b': True}, 'm': None}\n"
         "print(manifest_hash(m))\n"
         "print(endorsement_message_bytes('repo-x', 'a' * 64).hex())\n"
     )
@@ -839,3 +839,273 @@ def test_relative_home_is_pinned_absolute(monkeypatch, tmp_path: Path) -> None:
     assert config_dir == tmp_path / "relative" / "home" / ".config" / "typetype"
     assert data_dir == tmp_path / "relative" / "home" / ".local" / "share" / "typetype"
     assert config_dir.is_absolute() and data_dir.is_absolute()
+
+
+#
+# ADR-746：locale 等价预检。CI 与多数用户环境是 UTF-8 locale，
+# 但 LC_ALL=C（容器、cron、最小化系统、SSH 无 locale 转发）下
+# CPython 若再关掉 locale 强制转换（PYTHONCOERCECLOCALE=0）与
+# UTF-8 模式，默认编码即 ASCII：文件 IO、子进程管道、print 任一
+# 处靠默认编码吃中文都会 UnicodeDecode/EncodeError，或被
+# ValueError 捕获后静默降级（如 regex 通道回 bad_input）。
+# 此前从未在 C locale 下跑过全量。以下门禁锁死回潮路径：
+# 产品代码不碰 locale 模块、strftime 只用数字指令、worker
+# 管道在 ASCII locale 下中文往返恒等。
+#
+
+
+def _product_py_paths() -> list[Path]:
+    roots = [ROOT / "src", ROOT / "scripts", ROOT / "tools"]
+    paths = [p for root in roots for p in sorted(root.rglob("*.py"))]
+    paths.append(ROOT / "main.py")
+    assert paths, "扫描为空——门禁没验收到任何文件，不许绿灯"
+    return paths
+
+
+def test_no_locale_module_in_product_code() -> None:
+    """产品代码禁用 locale 模块：排序/格式化不得随系统 locale 漂移。
+
+    setlocale/strxfrm/locale.format 一旦进来，同一数据在
+    zh_CN / en_US / C 三种机器上顺序与数字格式各异，落盘与
+    跨机比较即对不上。排序一律码点序（sorted 默认），数字
+    格式一律 f-string 字面口径。
+    """
+    import ast
+
+    offenders = []
+    for path in _product_py_paths():
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import) and any(
+                alias.name == "locale" or alias.name.startswith("locale.")
+                for alias in node.names
+            ):
+                offenders.append(f"{path.relative_to(ROOT)}:{node.lineno}")
+            elif isinstance(node, ast.ImportFrom) and (
+                node.module == "locale" or (node.module or "").startswith("locale.")
+            ):
+                offenders.append(f"{path.relative_to(ROOT)}:{node.lineno}")
+    assert offenders == []
+
+
+def test_strftime_formats_are_numeric_only_in_product_code() -> None:
+    """strftime/strptime 格式只许数字指令，不许 locale 名称指令。
+
+    %a/%A/%b/%B/%h/%p/%Z/%c/%x/%X 产出随 locale 变的星期/月份/
+    上下午文本：一旦落盘（历史日期、导出、隔离目录名），换
+    locale 的机器就读不回、排不对。现网五种格式全数字，锁死。
+    """
+    import ast
+    import re
+
+    banned = set("aAbBhpZcxX")
+    offenders = []
+    found = 0
+    for path in _product_py_paths():
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if not (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute)
+                and node.func.attr in ("strftime", "strptime")
+                and node.args
+                and isinstance(node.args[0], ast.Constant)
+                and isinstance(node.args[0].value, str)
+            ):
+                continue
+            found += 1
+            directives = set(re.findall(r"%(.)", node.args[0].value))
+            if directives & banned:
+                offenders.append(
+                    f"{path.relative_to(ROOT)}:{node.lineno}:{node.args[0].value}"
+                )
+    assert found > 0, "strftime 扫描为空——不许绿灯"
+    assert offenders == []
+
+
+def test_worker_channels_survive_ascii_locale() -> None:
+    """C locale + ASCII 默认编码下 regex worker 中文往返恒等。
+
+    父进程以 ensure_ascii 的 JSON 字节喂 stdin、worker 以同
+    口径回 stdout，两端都不靠 locale 编码——这条行为锁在
+    LC_ALL=C/PYTHONCOERCECLOCALE=0/PYTHONUTF8=0 的子进程里
+    实跑中文正则提取，并顺带验 script-runner 无参用法提示
+    （中文 print 到 stderr）不因 ASCII 编码崩。
+    """
+    import os
+    import subprocess
+    import sys
+
+    env = dict(
+        os.environ,
+        LC_ALL="C",
+        LANG="C",
+        PYTHONCOERCECLOCALE="0",
+        PYTHONUTF8="0",
+    )
+    script = (
+        "import sys\n"
+        "assert sys.getfilesystemencoding() == 'ascii', "
+        "sys.getfilesystemencoding()\n"
+        "from src.backend.integration.ott_dsl import _run_regex\n"
+        "r = _run_regex({'op': 'search', 'pattern': '\\u7b2c(.+)\\u7ae0', "
+        "'text': '\\u7b2c\\u4e00\\u7ae0 \\u5f00\\u59cb', 'repl': ''})\n"
+        "assert r is not None and r['content'] == '\\u4e00', r\n"
+        "print('regex-ok')\n"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=60,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert "regex-ok" in proc.stdout
+
+    runner = ROOT / "src/backend/integration/ott_script_runner.py"
+    proc = subprocess.run(
+        [sys.executable, str(runner)],
+        cwd=ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=60,
+    )
+    assert proc.returncode == 1
+    assert "用法" in proc.stderr
+
+
+def test_utf8_guard_logic() -> None:
+    """守卫判定：UTF-8 放行、防环标记放行、exec 失败降级、命令重构。
+
+    注入假 exec_fn 与假编码逐分支验：已是 UTF-8 不重启；
+    ASCII 且无标记时带 PYTHONUTF8=1 + 防环标记重启；
+    标记已在（重启过仍非 UTF-8）不再重试；exec 抛
+    OSError 降级放行，守卫绝不成为新的启动失败源。
+    """
+    from src.backend.utils.utf8_runtime import ensure_utf8_filesystem
+
+    calls = []
+
+    def fake_exec(file, command, env):
+        calls.append((file, command, env))
+
+    base = dict(
+        environ={},
+        executable="/usr/bin/python3",
+        exec_fn=fake_exec,
+    )
+    assert not ensure_utf8_filesystem(["main.py"], fs_encoding="utf-8", **base)
+    assert not ensure_utf8_filesystem(
+        ["main.py"],
+        fs_encoding="ascii",
+        **{**base, "environ": {"TYPETYPE_UTF8_REEXEC": "1"}},
+    )
+    assert calls == []
+
+    assert ensure_utf8_filesystem(["main.py", "--flag"], fs_encoding="ascii", **base)
+    file, command, env = calls.pop()
+    assert file == "/usr/bin/python3"
+    assert command == ["/usr/bin/python3", "main.py", "--flag"]
+    assert env["PYTHONUTF8"] == "1"
+    assert env["TYPETYPE_UTF8_REEXEC"] == "1"
+
+    # 打包二进制形态：argv[0] 即解释器本身，原样重跑不重复拼
+    assert ensure_utf8_filesystem(
+        ["/usr/bin/python3", "--typetype-worker=regex"],
+        fs_encoding="ascii",
+        **base,
+    )
+    _, command, _ = calls.pop()
+    assert command == ["/usr/bin/python3", "--typetype-worker=regex"]
+
+    def broken_exec(file, command, env):
+        raise OSError("exec format error")
+
+    assert not ensure_utf8_filesystem(
+        ["main.py"],
+        fs_encoding="ascii",
+        **{**base, "exec_fn": broken_exec},
+    )
+
+
+def test_utf8_guard_reexecs_under_ascii_locale(tmp_path: Path) -> None:
+    """ASCII locale 子进程经守卫重启后文件系统编码变 UTF-8。
+
+    实跑：子进程以 LC_ALL=C + PYTHONUTF8=0 启动（文件系统
+    编码 ascii，先断言），调用守卫后原地重启，重启后打印
+    编码必须是 utf-8；预置防环标记时不重启、保持 ascii
+    （打包形态忽略 PYTHONUTF8 时不死循环）。
+    """
+    import os
+    import subprocess
+    import sys
+
+    entry = tmp_path / "entry.py"
+    entry.write_text(
+        "import sys\n"
+        f"sys.path.insert(0, {str(ROOT)!r})\n"
+        "from src.backend.utils.utf8_runtime import "
+        "ensure_utf8_filesystem\n"
+        "ensure_utf8_filesystem(sys.argv)\n"
+        "print(sys.getfilesystemencoding())\n",
+        encoding="utf-8",
+    )
+    env = dict(
+        os.environ,
+        LC_ALL="C",
+        LANG="C",
+        PYTHONCOERCECLOCALE="0",
+        PYTHONUTF8="0",
+    )
+    env.pop("TYPETYPE_UTF8_REEXEC", None)
+    proc = subprocess.run(
+        [sys.executable, str(entry)],
+        cwd=ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=60,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout.strip() == "utf-8"
+
+    proc = subprocess.run(
+        [sys.executable, str(entry)],
+        cwd=ROOT,
+        env=dict(env, TYPETYPE_UTF8_REEXEC="1"),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=60,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout.strip() == "ascii"
+
+
+def test_utf8_guard_wired_at_entry_points() -> None:
+    """入口钉：main / ui_probe 五入口 / conftest 都先过守卫。
+
+    任一入口漏接，非 UTF-8 locale 下该入口即在中文文件名
+    上崩（ADR-746 实测 app_run 首启播种崩、场景与全量
+    44 红）。静态钉调用点，删掉即红。
+    """
+    main_text = (ROOT / "main.py").read_text(encoding="utf-8")
+    assert "ensure_utf8_filesystem(sys.argv)" in main_text
+    # 守卫必须在 worker 分发之前
+    assert main_text.index("ensure_utf8_filesystem(sys.argv)") < main_text.index(
+        "_worker_exit = _dispatch_worker(sys.argv)"
+    )
+    for module in ("app_run", "scenario", "smoke", "snapshot", "suite"):
+        text = (ROOT / f"tools/ui_probe/{module}.py").read_text(encoding="utf-8")
+        assert f'ensure_utf8_filesystem("{module}", argv)' in text, module
+    conftest = (ROOT / "tests/conftest.py").read_text(encoding="utf-8")
+    # conftest 走子进程重启（pytest fd 捕获使原地 exec 丢输出）
+    assert "filesystem_is_utf8()" in conftest
+    assert "REEXEC_MARKER" in conftest
+    assert '"-m", "pytest"' in conftest
