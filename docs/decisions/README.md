@@ -760,6 +760,7 @@
 | 741 | [文本写盘行尾预检——Windows CRLF 漂移面收口](./741-text-write-newline-preflight.md) | 2026-12-13 | accepted |
 | 742 | [时区等价预检——UTC 环境测不出的日期边界面收口](./742-timezone-equivalence-preflight.md) | 2026-12-13 | accepted |
 | 743 | [路径特殊字符预检——空格/CJK 路径下 file:// 编解码收口](./743-special-path-preflight.md) | 2026-12-13 | accepted |
+| 744 | [哈希随机化预检——跨进程顺序/摘要确定性门禁](./744-hash-seed-preflight.md) | 2026-12-13 | accepted |
 
 ---
 

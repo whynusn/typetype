@@ -643,3 +643,119 @@ def test_no_shell_execution_in_product_code() -> None:
             ):
                 offenders.append(f"{path.relative_to(ROOT)}:{node.lineno}:str-command")
     assert offenders == []
+
+
+#
+# ADR-744：哈希随机化等价预检。CPython 默认对 str/bytes 启用哈希
+# 随机化（PYTHONHASHSEED 每进程随机），CI 每次运行、用户每次启动
+# 种子都不同：set 迭代顺序、裸 hash() 值随进程漂移。本地与 CI 此前
+# 从未固定/变换种子跑过全量，顺序依赖只会在远端偶发红、或在用户
+# 机器上表现为签名/校验跨进程对不上。以下三则锁死回潮路径。
+
+
+def test_no_builtin_hash_in_product_code() -> None:
+    """产品代码禁用裸 hash()：str/bytes 哈希每进程随机。
+
+    hash() 值一旦落盘、进签名/校验材料或跨进程比较，换个进程
+    就对不上，且本地同进程测试永远测不出。持久化摘要一律走
+    hashlib。AST 扫 src/scripts/tools/main.py 的裸名 hash 调用
+    （属性形 obj.hash() 不管），扫描为空也红。
+    """
+    import ast
+
+    offenders = []
+    roots = [ROOT / "src", ROOT / "scripts", ROOT / "tools"]
+    paths = [p for root in roots for p in sorted(root.rglob("*.py"))]
+    paths.append(ROOT / "main.py")
+    assert paths, "扫描为空——门禁没验收到任何文件，不许绿灯"
+    for path in paths:
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Name)
+                and node.func.id == "hash"
+            ):
+                offenders.append(f"{path.relative_to(ROOT)}:{node.lineno}")
+    assert offenders == []
+
+
+def test_canonical_json_sites_pin_sort_keys() -> None:
+    """签名/校验 canonical JSON 站点必须钉 sort_keys=True。
+
+    manifest_hash、背书消息、snapshot 物化、更新包验签四处产出
+    跨进程/跨机器比较的字节：键序若随 dict 构造顺序或 set 迭代
+    漂移，签名在另一进程即验不过。四文件内每处 json.dumps 都
+    必须带 sort_keys=True；站点消失（扫描为空）也红。
+    """
+    import ast
+
+    sites = [
+        "src/backend/ott_sdk/manifest.py",
+        "src/backend/ott_sdk/endorsements.py",
+        "src/backend/ott_sdk/snapshot_materialize.py",
+        "src/backend/integration/update_checker.py",
+    ]
+    offenders = []
+    found = 0
+    for rel in sites:
+        tree = ast.parse((ROOT / rel).read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            func = node.func
+            if not (
+                isinstance(func, ast.Attribute)
+                and func.attr == "dumps"
+                and isinstance(func.value, ast.Name)
+                and func.value.id == "json"
+            ):
+                continue
+            found += 1
+            pinned = any(
+                kw.arg == "sort_keys"
+                and isinstance(kw.value, ast.Constant)
+                and kw.value.value is True
+                for kw in node.keywords
+            )
+            if not pinned:
+                offenders.append(f"{rel}:{node.lineno}")
+    assert found >= len(sites), "canonical 站点扫描为空——不许绿灯"
+    assert offenders == []
+
+
+def test_canonical_digests_stable_across_hash_seeds() -> None:
+    """manifest_hash 与背书消息字节跨 PYTHONHASHSEED 恒等。
+
+    子进程以种子 0/1/42 各算一遍同一份键序打乱的 manifest 与
+    背书载荷，摘要必须逐字相同——这是签名材料跨进程可验的
+    行为锁，静态 sort_keys 检查之外的实证层。
+    """
+    import os
+    import subprocess
+    import sys
+
+    script = (
+        "from src.backend.ott_sdk.manifest import manifest_hash\n"
+        "from src.backend.ott_sdk.endorsements import "
+        "endorsement_message_bytes\n"
+        "m = {'z': [3, 1], 'a': {'y': '中文', 'b': True}, 'm': None}\n"
+        "print(manifest_hash(m))\n"
+        "print(endorsement_message_bytes('repo-x', 'a' * 64).hex())\n"
+    )
+    outputs = []
+    for seed in ("0", "1", "42"):
+        env = dict(os.environ, PYTHONHASHSEED=seed)
+        proc = subprocess.run(
+            [sys.executable, "-c", script],
+            cwd=ROOT,
+            env=env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=60,
+        )
+        assert proc.returncode == 0, proc.stderr
+        outputs.append(proc.stdout)
+    assert outputs[0] == outputs[1] == outputs[2]
+    assert outputs[0].startswith("sha256:")
