@@ -578,18 +578,42 @@ class RuntimeConfig:
     # 暂存（baseline/_ui_dirty 失败时不推进，下次保存三方合并
     # 仍正确），缺的只是退出前 flush 的触发标志。
     _save_pending: bool = field(default=False, repr=False, compare=False)
+    # ADR-750：磁盘配置 schema_version 高于本版（降级运行 / 双机
+    # 同步一台已升级）时记下未来版本号，本实例只读降级——不迁移、
+    # 不写回、保存拒绝，绝不把新版配置降级改写销毁新字段。
+    _future_schema_version: int | None = field(default=None, repr=False, compare=False)
+
+    @classmethod
+    def _future_schema(cls, data: Any) -> int | None:
+        """磁盘配置的未来 schema_version（ADR-750），非未来返回 None。
+
+        只认真 int（bool 是 int 子类、True==1 不算；float/str 维持
+        既有迁移/清洗口径）。未来版配置的字段语义本版不懂，
+        迁移逻辑按 v1 处理会删条目、降版本号写回——实测远程
+        text_sources 条目与 registry 段被销毁。
+        """
+        if not isinstance(data, dict):
+            return None
+        version = data.get("schema_version")
+        if type(version) is int and version > cls.SCHEMA_VERSION:
+            return version
+        return None
 
     @classmethod
     def _needs_v1_migration(cls, data: Any) -> bool:
         """是否需要对配置执行 v1→v2 迁移。
 
-        - 非 dict / 缺 schema_version / schema_version 非当前版本 → 迁移
+        - 非 dict / 缺 schema_version / schema_version 低于当前版本 → 迁移
+        - schema_version 高于当前版本（未来版，ADR-750）→ 不迁移、
+          不写回，只读降级（见 _future_schema）
         - schema_version 已是 v2 但残留 v1 特征键（base_url/api_timeout/registry）
           → 迁移（自愈：被 _save_to_file 合并未知字段污染的历史配置）
         - 干净 v2 → False（幂等：不再触发）
         """
         if not isinstance(data, dict):
             return True
+        if cls._future_schema(data) is not None:
+            return False
         if data.get("schema_version") != cls.SCHEMA_VERSION:
             return True
         return any(k in data for k in cls.V1_LEGACY_KEYS)
@@ -625,6 +649,26 @@ class RuntimeConfig:
 
             if not isinstance(data, dict):
                 quarantine_corrupt_file(config_path)  # ADR-673 形状非法
+            future = cls._future_schema(data)
+            if future is not None:
+                # ADR-750：未来版配置只读降级——已知字段尽力加载，
+                # 不迁移、不清理、不播种写回，文件逐字不动；本会话
+                # 设置改动不落盘（_save_to_file 拒绝），升级回新版
+                # 后原配置完好。内存补内置来源保证本会话可用。
+                log_error(
+                    f"[RuntimeConfig] 配置 schema_version={future} 高于本版 "
+                    f"{cls.SCHEMA_VERSION}，只读降级不改写: {config_path}"
+                )
+                config = cls._from_dict(data)
+                config._config_path = config_path
+                config._future_schema_version = future
+                config._baseline_data = copy.deepcopy(config._to_dict())
+                if not config.source_repos.repos:
+                    config._ensure_builtin_default_repo()
+                if not config.text_source_config.sources:
+                    config._ensure_builtin_default_text_sources()
+                config._ensure_valid_text_source_default()
+                return config
             if cls._needs_v1_migration(data):
                 # v1（缺 schema_version 或残留 v1 特征键）→ 幂等迁移并写回；
                 # 已是干净 v2 直接加载。
@@ -1009,6 +1053,10 @@ class RuntimeConfig:
 
         if not isinstance(data, dict):
             quarantine_corrupt_file(target)  # ADR-673 形状非法
+        if cls._future_schema(data) is not None:
+            # ADR-750：未来版配置不补段、不迁移，逐字不动。
+            log_error(f"[RuntimeConfig] 配置为未来 schema_version，跳过补全: {target}")
+            return
         if cls._needs_v1_migration(data):
             data = cls._migrate_legacy_v1(data if isinstance(data, dict) else {})
 
@@ -1664,6 +1712,16 @@ class RuntimeConfig:
         target_path = (
             Path(self._config_path) if self._config_path else user_config_path()
         )
+        if self._future_schema_version is not None:
+            # ADR-750：未来版配置只读——本会话改动不落盘，记待落盘
+            # 使文件被换回本版 schema 时 flush 能补写；守卫每次
+            # 重查，绝不降级覆盖。
+            self._save_pending = True
+            log_error(
+                "[RuntimeConfig] 配置为未来 schema_version="
+                f"{self._future_schema_version}，拒绝降级覆盖: {target_path}"
+            )
+            return False
         try:
             new_data = self._to_dict()
             target_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -1686,6 +1744,18 @@ class RuntimeConfig:
                         quarantine_corrupt_file(resolved)
                     except OSError:
                         existing = {}
+
+                future = self._future_schema(existing)
+                if future is not None:
+                    # ADR-750：运行期磁盘配置被换成未来版（双机同步
+                    # 另一台已升级）——同样拒绝覆盖并转只读。
+                    self._future_schema_version = future
+                    self._save_pending = True
+                    log_error(
+                        "[RuntimeConfig] 磁盘配置已是未来 schema_version="
+                        f"{future}，拒绝降级覆盖: {target_path}"
+                    )
+                    return False
 
                 if self._baseline_data is None:
                     merged = dict(new_data)
@@ -1735,6 +1805,8 @@ class RuntimeConfig:
                 # 损坏（含深嵌套，ADR-661）时保留现值，不让刷新打崩调用方
                 log_error(f"[RuntimeConfig] 配置文件损坏，保留当前配置: {path}")
                 return
+            # ADR-750：reload 到未来版配置同样转只读，保存拒绝。
+            self._future_schema_version = self._future_schema(data)
             updated = self._from_dict(data)
             self.typing_history_max_records = updated.typing_history_max_records
             self.blocked_content_hashes = updated.blocked_content_hashes

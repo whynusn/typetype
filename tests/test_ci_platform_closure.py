@@ -1574,3 +1574,111 @@ def test_cache_constructors_tolerate_unwritable_root(tmp_path: Path) -> None:
         ScriptCache(cache_dir, client)  # 不抛
     finally:
         client.close()
+
+
+# ── ADR-750：未来版本数据预检（旧版不降级改写新版配置/历史）──
+
+
+def _future_config_text() -> str:
+    import json
+
+    return json.dumps(
+        {
+            "schema_version": 3,
+            "future_section": {"enabled": True},
+            "typing": {"chord_mode_enabled": True, "future_opt": 42},
+            "text_sources": {
+                "remote_src": {
+                    "label": "R",
+                    "loader": "remote_api",
+                    "url": "https://example.com/x",
+                }
+            },
+            "default_text_source_key": "remote_src",
+            "registry": {"cache_ttl_seconds": 99},
+        }
+    )
+
+
+def test_future_schema_config_loads_read_only_byte_identical(tmp_path: Path) -> None:
+    """未来版配置：已知字段加载、文件逐字不动、保存拒绝不降级。"""
+    import sys
+
+    sys.path.insert(0, str(ROOT / "src"))
+    from backend.config import runtime_config as rc
+
+    target = tmp_path / "config.json"
+    target.write_text(_future_config_text(), encoding="utf-8")
+    before = target.read_bytes()
+    config = rc.RuntimeConfig.load_from_file(str(target))
+    assert config.typing.chord_mode_enabled is True  # 已知字段尽力加载
+    assert config._future_schema_version == 3
+    assert target.read_bytes() == before  # 不迁移/不清理/不播种写回
+    config.update_typing_config(chord_mode_enabled=False)
+    assert target.read_bytes() == before  # 保存拒绝，schema 不降级
+    assert config._save_pending is True  # 文件换回本版后 flush 可补写
+
+
+def test_future_schema_sections_ensure_and_migration_gate(tmp_path: Path) -> None:
+    """补段入口对未来版逐字不动；迁移判定只认低于当前版本。"""
+    import sys
+
+    sys.path.insert(0, str(ROOT / "src"))
+    from backend.config import runtime_config as rc
+
+    target = tmp_path / "config.json"
+    target.write_text(_future_config_text(), encoding="utf-8")
+    before = target.read_bytes()
+    rc.RuntimeConfig._ensure_config_sections(target)
+    assert target.read_bytes() == before
+    assert rc.RuntimeConfig._needs_v1_migration({"schema_version": 3}) is False
+    assert rc.RuntimeConfig._needs_v1_migration({"schema_version": 1}) is True
+    assert rc.RuntimeConfig._needs_v1_migration({}) is True
+    # bool/float 不冒充未来版（True==1、3.0 非真 int，维持既有口径）
+    assert rc.RuntimeConfig._future_schema({"schema_version": True}) is None
+    assert rc.RuntimeConfig._future_schema({"schema_version": 3.0}) is None
+
+
+def test_config_save_refuses_when_disk_swapped_to_future(tmp_path: Path) -> None:
+    """运行期磁盘配置被换成未来版（双机同步）：保存拒绝并转只读。"""
+    import json
+    import sys
+
+    sys.path.insert(0, str(ROOT / "src"))
+    from backend.config import runtime_config as rc
+
+    target = tmp_path / "config.json"
+    target.write_text(
+        json.dumps({"schema_version": 2, "typing": {"chord_mode_enabled": True}}),
+        encoding="utf-8",
+    )
+    config = rc.RuntimeConfig.load_from_file(str(target))
+    assert config._future_schema_version is None
+    target.write_text(_future_config_text(), encoding="utf-8")  # 他机升级同步过来
+    before = target.read_bytes()
+    assert config._save_to_file() is False
+    assert target.read_bytes() == before
+    assert config._future_schema_version == 3
+
+
+def test_future_version_history_loads_but_save_refused(tmp_path: Path) -> None:
+    """未来版打字历史：记录可读、save 拒绝覆盖（含未 load 直接 save）。"""
+    import json
+    import sys
+
+    sys.path.insert(0, str(ROOT / "src"))
+    from backend.integration.json_typing_history_store import JsonTypingHistoryStore
+
+    target = tmp_path / "history.json"
+    target.write_text(
+        json.dumps({"version": 2, "records": [{"id": 1, "future_field": "x"}]}),
+        encoding="utf-8",
+    )
+    before = target.read_bytes()
+    store = JsonTypingHistoryStore(target)
+    assert store.load()["records"] == [{"id": 1, "future_field": "x"}]
+    store.save({"version": 1, "records": [{"id": 2}]})
+    assert target.read_bytes() == before
+    fresh = JsonTypingHistoryStore(target)  # 未 load 直接 save 同样先查磁盘
+    fresh.save({"version": 1, "records": []})
+    assert target.read_bytes() == before

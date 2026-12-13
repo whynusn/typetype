@@ -10,6 +10,7 @@ from typing import Any
 
 from ..ports.typing_history_store import TypingHistoryStore
 from ..utils.atomic_write import atomic_write_text
+from ..utils.logger import log_error
 from ..utils.file_lock import sidecar_lock
 from ..utils.file_read import FileTooLargeError, open_regular_file
 from ..utils.quarantine import quarantine_corrupt_file
@@ -33,6 +34,18 @@ class JsonTypingHistoryStore(TypingHistoryStore):
         self._path = Path(path)
         # ADR-679：加载/上次保存快照，save 时与磁盘现值三方合并
         self._baseline: list[Any] | None = None
+        # ADR-750：磁盘 version 高于本版时只读——记录可看，save
+        # 拒绝，绝不把新版历史降版本号覆盖（新字段语义本版不懂）。
+        self._future_version: int | None = None
+
+    @classmethod
+    def _future_of(cls, data: Any) -> int | None:
+        if not isinstance(data, dict):
+            return None
+        version = data.get("version")
+        if type(version) is int and version > cls.CURRENT_VERSION:
+            return version
+        return None
 
     def load(self) -> dict[str, Any]:
         data = self._load_raw()
@@ -58,6 +71,7 @@ class JsonTypingHistoryStore(TypingHistoryStore):
         if not isinstance(records, list):
             quarantine_corrupt_file(self._path)
             return self._empty()
+        self._future_version = self._future_of(data)
         return {
             "version": self._safe_int(data.get("version"), self.CURRENT_VERSION),
             "records": records,
@@ -69,6 +83,21 @@ class JsonTypingHistoryStore(TypingHistoryStore):
             records = []
         self._path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         with sidecar_lock(self._path) as resolved:
+            # ADR-750：未 load 直接 save、或运行期文件被换成未来版，
+            # 都先查磁盘 version——未来版拒绝覆盖，文件逐字不动。
+            if self._future_version is None and resolved.exists():
+                try:
+                    with open_regular_file(resolved, encoding="utf-8") as f:
+                        self._future_version = self._future_of(bounded_json_load(f))
+                except (json.JSONDecodeError, FileTooLargeError, OSError):
+                    pass  # 损坏/不可读维持既有隔离/覆盖口径
+            if self._future_version is not None:
+                log_error(
+                    "[TypingHistory] 历史 version="
+                    f"{self._future_version} 高于本版 {self.CURRENT_VERSION}，"
+                    f"拒绝降级覆盖: {self._path}"
+                )
+                return
             merged = records
             if self._baseline is not None and resolved.exists():
                 # ADR-679：记录级三方合并——本实例新增的记录保留、
