@@ -16,7 +16,22 @@ APP_NAME = "TypeType"
 LINUX_DIR_NAME = "typetype"
 
 
-def _xdg_dir(env_name: str, default: Path) -> Path:
+def _home_dir() -> Path:
+    """家目录（ADR-745）：相对 HOME 钉成绝对路径再用。
+
+    Path.home() 原样采信 $HOME：HOME=relative/home 时返回相对
+    路径，config/数据随启动 cwd 分裂（换个目录启动像配置被
+    重置）。相对 home 按当前 cwd 钉绝对——位置与旧行为一致，
+    但进程内不再漂移。home 不可解析（HOME 未设且 uid 不在
+    passwd）时 Path.home() 抛 RuntimeError，原样上抛：没有
+    家目录又没给 XDG/APPDATA 时无处可写，静默降级只会把
+    数据写进没人找得到的地方。
+    """
+    home = Path.home()
+    return home if home.is_absolute() else home.absolute()
+
+
+def _xdg_dir(env_name: str, default_parts: tuple[str, ...]) -> Path:
     """Linux XDG 基础目录（ADR-651）：尊重 XDG_CONFIG_HOME /
     XDG_DATA_HOME，与 Qt（QStandardPaths）/ platformdirs 口径一致。
 
@@ -26,23 +41,31 @@ def _xdg_dir(env_name: str, default: Path) -> Path:
     回真实 HOME，同一应用两套目录分裂；沙箱里 HOME 不可写时
     后端直接写失败。XDG 规范要求相对路径视为无效并忽略，空值
     同样回退默认。
+
+    ADR-745：默认路径惰性求值——此前调用方把
+    ``Path.home() / ...`` 作为实参先算好再传进来，XDG 明明
+    已给出、home 不可解析（任意 uid 容器/sandbox）时仍在
+    求值实参处抛 RuntimeError，XDG 这条逃生通道被堵死。
     """
     value = os.environ.get(env_name)
     if value and Path(value).is_absolute():
         return Path(value) / LINUX_DIR_NAME
-    return default
+    return _home_dir().joinpath(*default_parts)
 
 
 def _user_root_dir() -> Path:
     system = platform.system()
     if system == "Darwin":
-        return Path.home() / "Library" / "Application Support" / APP_NAME
+        return _home_dir() / "Library" / "Application Support" / APP_NAME
     if system == "Windows":
         appdata = os.environ.get("APPDATA")
-        if appdata:
+        # ADR-745：与 XDG 同口径，相对 APPDATA 视为无效忽略——
+        # 此前原样采信，损坏的环境变量让 config/数据落进启动
+        # cwd 的相对子目录，随启动目录分裂。
+        if appdata and Path(appdata).is_absolute():
             return Path(appdata) / APP_NAME
-        return Path.home() / "AppData" / "Roaming" / APP_NAME
-    return _xdg_dir("XDG_CONFIG_HOME", Path.home() / ".config" / LINUX_DIR_NAME)
+        return _home_dir() / "AppData" / "Roaming" / APP_NAME
+    return _xdg_dir("XDG_CONFIG_HOME", (".config", LINUX_DIR_NAME))
 
 
 def user_config_dir() -> Path:
@@ -53,7 +76,7 @@ def user_data_dir() -> Path:
     system = platform.system()
     if system in {"Darwin", "Windows"}:
         return _user_root_dir()
-    return _xdg_dir("XDG_DATA_HOME", Path.home() / ".local" / "share" / LINUX_DIR_NAME)
+    return _xdg_dir("XDG_DATA_HOME", (".local", "share", LINUX_DIR_NAME))
 
 
 def user_config_path() -> Path:

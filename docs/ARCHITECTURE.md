@@ -622,6 +622,9 @@ getattr 别名 `g` / 属性形 `self.g` / 下标形 `d["g"]` / 常量形（内�
   `config` 包导出为 PEP 562 惰性（ADR-653），导入叶子不拖入兄弟模块；
   应用日志路径同归 `app_paths.log_file_path()`（数据目录 `logs/app.log`，
   `TYPETYPE_LOG_FILE` 可覆盖），`utils.logger` 不得自拼路径。
+  环境路径根口径（ADR-745）：XDG/APPDATA 仅绝对路径采信、相对忽略，
+  在位时不求值 home（home 不可解析的沙箱靠 XDG 启动）；相对 HOME
+  钉绝对，根目录恒为绝对路径、不随启动 cwd 分裂。
 - `ott_sdk` 是零依赖纯核心：不得导入任何 backend 层（含 `models` / `utils`
   叶子）；反过来 `application` / `ports` / `presentation` /
   `integration` 可以“纯函数 + 调用方注入 I/O”的方式使用它。

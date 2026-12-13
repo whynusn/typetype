@@ -759,3 +759,83 @@ def test_canonical_digests_stable_across_hash_seeds() -> None:
         outputs.append(proc.stdout)
     assert outputs[0] == outputs[1] == outputs[2]
     assert outputs[0].startswith("sha256:")
+
+
+def _unresolvable_home() -> Path:
+    raise RuntimeError("Could not determine home directory.")
+
+
+def test_xdg_dirs_do_not_require_resolvable_home(monkeypatch, tmp_path: Path) -> None:
+    """ADR-745：XDG 已给出时不得先求值 home 默认值。
+
+    此前 _xdg_dir 的默认路径由调用方以 Path.home() / ... 实参
+    eager 算好，home 不可解析（HOME 未设且 uid 不在 passwd，
+    任意 uid 容器/sandbox）时 XDG 逃生通道被堵死、启动即崩。
+    """
+    from src.backend.config import app_paths
+
+    monkeypatch.setattr(app_paths.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(app_paths.Path, "home", _unresolvable_home)
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg-config"))
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg-data"))
+
+    assert app_paths.user_config_dir() == tmp_path / "xdg-config" / "typetype"
+    assert app_paths.user_data_dir() == tmp_path / "xdg-data" / "typetype"
+    assert app_paths.log_file_path() == (
+        tmp_path / "xdg-data" / "typetype" / "logs" / "app.log"
+    )
+
+
+def test_windows_absolute_appdata_does_not_require_home(
+    monkeypatch, tmp_path: Path
+) -> None:
+    """ADR-745：APPDATA 绝对路径在位时同样不得触碰 home。"""
+    from src.backend.config import app_paths
+
+    monkeypatch.setattr(app_paths.platform, "system", lambda: "Windows")
+    monkeypatch.setattr(app_paths.Path, "home", _unresolvable_home)
+    monkeypatch.setenv("APPDATA", str(tmp_path / "Roaming"))
+
+    assert app_paths.user_config_dir() == tmp_path / "Roaming" / "TypeType"
+    assert app_paths.user_data_dir() == tmp_path / "Roaming" / "TypeType"
+
+
+def test_windows_relative_appdata_falls_back_to_home(
+    monkeypatch, tmp_path: Path
+) -> None:
+    """ADR-745：相对 APPDATA 与相对 XDG 同口径视为无效忽略。
+
+    此前原样采信，损坏的环境变量让 config/数据落进启动 cwd
+    的相对子目录，换个目录启动像配置被重置。
+    """
+    from src.backend.config import app_paths
+
+    monkeypatch.setattr(app_paths.platform, "system", lambda: "Windows")
+    monkeypatch.setattr(app_paths.Path, "home", lambda: tmp_path)
+    for value in ("relative/Roaming", "./Roaming", ""):
+        monkeypatch.setenv("APPDATA", value)
+        expected = tmp_path / "AppData" / "Roaming" / "TypeType"
+        assert app_paths.user_config_dir() == expected
+        assert app_paths.user_data_dir() == expected
+
+
+def test_relative_home_is_pinned_absolute(monkeypatch, tmp_path: Path) -> None:
+    """ADR-745：相对 HOME 钉成绝对路径，根目录不再随 cwd 漂移。
+
+    Path.home() 原样采信 $HOME，HOME=relative/home 时返回
+    相对路径；钉绝对后位置与旧行为一致（cwd/relative/home），
+    但进程内所有派生路径恒为绝对。
+    """
+    from src.backend.config import app_paths
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(app_paths.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(app_paths.Path, "home", lambda: Path("relative/home"))
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    monkeypatch.delenv("XDG_DATA_HOME", raising=False)
+
+    config_dir = app_paths.user_config_dir()
+    data_dir = app_paths.user_data_dir()
+    assert config_dir == tmp_path / "relative" / "home" / ".config" / "typetype"
+    assert data_dir == tmp_path / "relative" / "home" / ".local" / "share" / "typetype"
+    assert config_dir.is_absolute() and data_dir.is_absolute()
