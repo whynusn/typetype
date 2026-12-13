@@ -69,6 +69,9 @@ from src.backend.utils.logger import (  # noqa: E402  # worker 分发须在导�
     is_debug_enabled,
     log_debug,
 )
+from src.backend.utils.signal_shutdown import (  # noqa: E402  # worker 分发须在导入 Qt 前完成（ADR-652）
+    install_graceful_signal_shutdown,
+)
 
 ensure_utf8_stdio()
 
@@ -224,8 +227,13 @@ def shutdown(runtime: AppRuntime) -> None:
 
 def main():
     runtime = bootstrap()
+    # ADR-752：SIGTERM/SIGINT/SIGHUP 先 quit 走 shutdown flush
+    # 再以 128+信号号退出，不再被操作系统直接杀掉丢暂存数据。
+    signals = install_graceful_signal_shutdown(runtime.app)
     exit_code = runtime.app.exec()
     shutdown(runtime)
+    if signals is not None and signals.received_signal is not None:
+        exit_code = 128 + signals.received_signal
     os._exit(exit_code)
 
 

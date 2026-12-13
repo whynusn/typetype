@@ -1807,3 +1807,140 @@ def test_future_stats_db_second_instance_without_init(tmp_path: Path) -> None:
     stat = repo.get("a")  # 无 init_db 直读
     assert stat is not None and stat.char_count == 10
     assert target.read_bytes() == before
+
+
+def _signal_probe_script(marker: Path, *, hang_in_shutdown: bool) -> str:
+    hang = "import time; time.sleep(30)\n" if hang_in_shutdown else ""
+    return (
+        "import os, sys\n"
+        "from PySide6.QtCore import QCoreApplication, QTimer\n"
+        "from src.backend.utils.signal_shutdown import (\n"
+        "    install_graceful_signal_shutdown,\n"
+        ")\n"
+        "app = QCoreApplication(sys.argv)\n"
+        "handle = install_graceful_signal_shutdown(app)\n"
+        f"marker = {str(marker)!r}\n"
+        "QTimer.singleShot(200, lambda: open(marker + '.ready', 'w')"
+        ".write('ready'))\n"
+        "code = app.exec()\n"
+        "open(marker, 'w').write(f'flush sig={handle.received_signal}')\n"
+        + hang
+        + "os._exit(128 + handle.received_signal"
+        " if handle.received_signal else code)\n"
+    )
+
+
+def _run_signal_probe(tmp_path: Path, signum: int, *, hang: bool = False):
+    import os
+    import signal as signal_mod
+    import subprocess
+    import sys
+    import time
+
+    marker = tmp_path / "marker"
+    env = dict(os.environ, QT_QPA_PLATFORM="offscreen")
+    proc = subprocess.Popen(
+        [sys.executable, "-c", _signal_probe_script(marker, hang_in_shutdown=hang)],
+        cwd=ROOT,
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+    )
+    try:
+        ready = Path(str(marker) + ".ready")
+        deadline = time.monotonic() + 30
+        while not ready.exists():
+            assert time.monotonic() < deadline, "探针未就绪"
+            assert proc.poll() is None, proc.stderr.read() if proc.stderr else ""
+            time.sleep(0.05)
+        proc.send_signal(signum)
+        if hang:
+            deadline = time.monotonic() + 30
+            while not marker.exists():
+                assert time.monotonic() < deadline, "优雅退出未开始"
+                time.sleep(0.05)
+            proc.send_signal(signal_mod.SIGTERM)  # 第二个信号强杀
+        return proc, marker
+    except BaseException:
+        proc.kill()
+        raise
+
+
+def test_sigterm_flushes_then_exits_143(tmp_path: Path) -> None:
+    """ADR-752：SIGTERM 不再直接杀进程，先走 shutdown flush。"""
+    import signal as signal_mod
+    import sys
+
+    if sys.platform == "win32":
+        return  # Windows 无 SIGTERM 投递语义
+    proc, marker = _run_signal_probe(tmp_path, signal_mod.SIGTERM)
+    assert proc.wait(timeout=30) == 128 + signal_mod.SIGTERM
+    assert marker.read_text(encoding="utf-8") == f"flush sig={signal_mod.SIGTERM}"
+
+
+def test_sigint_not_swallowed_by_qt_loop(tmp_path: Path) -> None:
+    """ADR-752：Ctrl+C 不再被 Qt C++ 事件循环无限期吞掉。"""
+    import signal as signal_mod
+    import sys
+
+    if sys.platform == "win32":
+        return
+    proc, marker = _run_signal_probe(tmp_path, signal_mod.SIGINT)
+    assert proc.wait(timeout=30) == 128 + signal_mod.SIGINT
+    assert marker.read_text(encoding="utf-8") == f"flush sig={signal_mod.SIGINT}"
+
+
+def test_second_signal_force_kills_hung_shutdown(tmp_path: Path) -> None:
+    """ADR-752：退出卡死时第二个 SIGTERM 立即强杀，不锁死用户。"""
+    import signal as signal_mod
+    import sys
+
+    if sys.platform == "win32":
+        return
+    proc, marker = _run_signal_probe(tmp_path, signal_mod.SIGTERM, hang=True)
+    assert proc.wait(timeout=30) == -signal_mod.SIGTERM
+    assert marker.exists()  # 优雅退出确实先开始了
+
+
+def test_signal_shutdown_wiring_and_no_wakeup_theft() -> None:
+    """ADR-752：main 接线在 exec 前、退出码 128+信号；不抢他人 wakeup fd。"""
+    import signal as signal_mod
+    import socket
+    import sys
+
+    main_text = (ROOT / "main.py").read_text(encoding="utf-8")
+    install_at = main_text.index("install_graceful_signal_shutdown(runtime.app)")
+    exec_at = main_text.index("runtime.app.exec()")
+    shutdown_at = main_text.index("shutdown(runtime)", exec_at)
+    assert install_at < exec_at < shutdown_at
+    assert "128 + signals.received_signal" in main_text
+
+    sys.path.insert(0, str(ROOT))
+    from PySide6.QtCore import QObject
+
+    from src.backend.utils.signal_shutdown import (
+        install_graceful_signal_shutdown,
+    )
+
+    class _FakeApp(QObject):
+        def quit(self) -> None:  # noqa: D102
+            pass
+
+    reader, writer = socket.socketpair()
+    writer.setblocking(False)
+    previous_handler = signal_mod.getsignal(signal_mod.SIGTERM)
+    try:
+        signal_mod.set_wakeup_fd(writer.fileno())
+        handle = install_graceful_signal_shutdown(_FakeApp())
+        assert handle is not None
+        assert handle._notifier is None  # 他人 wakeup fd 不抢，回落心跳
+        assert handle._timer is not None
+        assert signal_mod.set_wakeup_fd(-1) == writer.fileno()  # 原样未动
+        handle.close()
+        assert signal_mod.getsignal(signal_mod.SIGTERM) == previous_handler
+    finally:
+        signal_mod.set_wakeup_fd(-1)
+        reader.close()
+        writer.close()
