@@ -474,3 +474,172 @@ def test_no_sqlite_utc_now_in_product_code() -> None:
             ):
                 offenders.append(f"{path.relative_to(ROOT)}:{node.lineno}")
     assert offenders == []
+
+
+# ── ADR-743：路径特殊字符预检（空格/CJK/#/% 路径面）──
+#
+# CI runner 与本地 VM 的临时路径永远是纯 ASCII、无空格；用户机器
+# 的路径常带空格与中文（Windows 用户目录、Program Files），文件名
+# 还可能含 #/%/?。这一面有两个实测真 bug（ADR-743）：Python 侧
+# local_path_from_file_uri 不做百分号解码，Path.as_uri() 编码过的
+# 内置 manifest URL 在空格/CJK 安装目录下读不回来；QML 侧用户字体
+# 路径手拼 file:// 未编码，# 被当片段截断、%XX 被解码、? 被当
+# 查询截断，FontLoader 静默加载失败。以下四则锁死修复与回潮路径。
+
+
+def test_file_uri_round_trip_special_chars() -> None:
+    """as_uri() 编码过的 file:// 必须原样读回本地路径。
+
+    内置 manifest URL 由 app_paths 以 Path.as_uri() 生成（空格/
+    CJK/#/% 全部百分号编码），读取侧 local_path_from_file_uri
+    此前不解码：安装目录带空格或中文时内置源直接读不到文件。
+    未编码的手填形态（file:///tmp/...）保持原样不回归。
+    """
+    from src.backend.ott_sdk.normalize import local_path_from_file_uri
+
+    for raw in (
+        "/home/张三/我的 文库/ott.json",
+        "/home/user/a#b.json",
+        "/home/user/a%20b.json",
+        "/home/user/a?b.json",
+    ):
+        assert local_path_from_file_uri(Path(raw).as_uri()) == Path(raw), raw
+    assert (
+        local_path_from_file_uri(
+            "file:///D:/%E5%AD%97%E4%BD%93/my%20font.ttf"
+        ).as_posix()
+        == "D:/字体/my font.ttf"
+    )
+    assert local_path_from_file_uri("file:///tmp/ott.json") == Path("/tmp/ott.json")
+
+
+def test_no_manual_file_uri_construction_in_product_code() -> None:
+    """产品代码不得手拼 file:// URL（拼接/f-string/%/.format）。
+
+    手拼不做百分号编码：路径含 #/%/? 时 URL 语义被改写（片段/
+    查询截断、%XX 误解码），且只在用户特殊路径上发作，CI 的
+    ASCII 路径永远测不出。路径转 URL 一律走 Path.as_uri() /
+    QUrl.fromLocalFile。startswith("file://") 判定与 removeprefix
+    解析不在此列。AST 扫 src/scripts/tools/main.py，扫描为空也红。
+    """
+    import ast
+
+    def _has_file_literal(node: ast.AST) -> bool:
+        return any(
+            isinstance(child, ast.Constant)
+            and isinstance(child.value, str)
+            and "file://" in child.value
+            for child in ast.walk(node)
+        )
+
+    offenders = []
+    roots = [ROOT / "src", ROOT / "scripts", ROOT / "tools"]
+    paths = [p for root in roots for p in sorted(root.rglob("*.py"))]
+    paths.append(ROOT / "main.py")
+    assert paths, "扫描为空——门禁没验收到任何文件，不许绿灯"
+    for path in paths:
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Add, ast.Mod)):
+                if _has_file_literal(node):
+                    offenders.append(f"{path.relative_to(ROOT)}:{node.lineno}")
+            elif isinstance(node, ast.JoinedStr) and _has_file_literal(node):
+                offenders.append(f"{path.relative_to(ROOT)}:{node.lineno}")
+            elif (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute)
+                and node.func.attr == "format"
+                and isinstance(node.func.value, ast.Constant)
+                and isinstance(node.func.value.value, str)
+                and "file://" in node.func.value.value
+            ):
+                offenders.append(f"{path.relative_to(ROOT)}:{node.lineno}")
+    assert offenders == []
+
+
+def test_qml_no_raw_file_uri_concatenation() -> None:
+    """QML/JS 不得把 file:// 字面量直接拼上未编码路径。
+
+    TypingFontConfig 此前 `(… ? "file://" : "file:///") + p` 裸拼
+    用户字体路径：# 截断、%XX 误解码、? 截断，FontLoader 静默
+    失败回退 monospace。修复后路径段逐段 encodeURIComponent
+    （盘符段冒号除外）再拼前缀。本门禁锁两点：全仓 QML/JS 无
+    "file://…" 字面量紧跟 + 的裸拼形态；TypingFontConfig 必须
+    保留 encodeURIComponent 逐段编码。
+    """
+    import re
+
+    pattern = re.compile(r"""["']file://[^"']*["']\s*\+""")
+    offenders = []
+    paths = sorted((ROOT / "src/qml").rglob("*.qml")) + sorted(
+        (ROOT / "src/qml").rglob("*.js")
+    )
+    assert paths, "扫描为空——门禁没验收到任何文件，不许绿灯"
+    for path in paths:
+        for lineno, line in enumerate(
+            path.read_text(encoding="utf-8").splitlines(), start=1
+        ):
+            if line.strip().startswith("//"):
+                continue
+            if pattern.search(line):
+                offenders.append(f"{path.relative_to(ROOT)}:{lineno}")
+    assert offenders == []
+
+    font_config = (ROOT / "src/qml/typing/TypingFontConfig.qml").read_text(
+        encoding="utf-8"
+    )
+    assert "encodeURIComponent" in font_config
+
+
+def test_no_shell_execution_in_product_code() -> None:
+    """产品代码禁用 shell 执行形态（os.system/os.popen/shell=True/字符串命令）。
+
+    shell 拼接在路径带空格时直接散架（用户目录/安装目录常带
+    空格与中文），且是命令注入面；子进程一律 argv 列表形态。
+    AST 扫 src/scripts/tools/main.py，扫描为空也红。
+    """
+    import ast
+
+    spawn_names = {"run", "Popen", "call", "check_output", "check_call"}
+    offenders = []
+    roots = [ROOT / "src", ROOT / "scripts", ROOT / "tools"]
+    paths = [p for root in roots for p in sorted(root.rglob("*.py"))]
+    paths.append(ROOT / "main.py")
+    assert paths, "扫描为空——门禁没验收到任何文件，不许绿灯"
+    for path in paths:
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            func = node.func
+            if (
+                isinstance(func, ast.Attribute)
+                and isinstance(func.value, ast.Name)
+                and func.value.id == "os"
+                and func.attr in ("system", "popen")
+            ):
+                offenders.append(
+                    f"{path.relative_to(ROOT)}:{node.lineno}:os.{func.attr}"
+                )
+                continue
+            for kw in node.keywords:
+                if (
+                    kw.arg == "shell"
+                    and isinstance(kw.value, ast.Constant)
+                    and kw.value.value
+                ):
+                    offenders.append(f"{path.relative_to(ROOT)}:{node.lineno}:shell")
+            if (
+                isinstance(func, ast.Attribute)
+                and func.attr in spawn_names
+                and isinstance(func.value, ast.Name)
+                and func.value.id == "subprocess"
+                and node.args
+                and isinstance(node.args[0], (ast.Constant, ast.JoinedStr))
+                and not (
+                    isinstance(node.args[0], ast.Constant)
+                    and not isinstance(node.args[0].value, (str, bytes))
+                )
+            ):
+                offenders.append(f"{path.relative_to(ROOT)}:{node.lineno}:str-command")
+    assert offenders == []

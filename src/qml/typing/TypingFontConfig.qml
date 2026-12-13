@@ -38,9 +38,18 @@ Item {
         source: {
             if (!root.readerFontPath)
                 return "";
-            // Windows 路径（D:\\...）直接拼 "file://" 会被解析成非法 URL，统一转 file:/// 形式
+            // Windows 路径（D:\\...）直接拼 "file://" 会被解析成非法 URL，统一转 file:/// 形式；
+            // 路径段逐段百分号编码（ADR-743）：未编码的 # 被当片段截断、
+            // %XX 被解码成别的字符、? 被当查询截断，字体静默加载失败
             var p = root.readerFontPath.replace(/\\/g, "/");
-            return (p.charAt(0) === "/" ? "file://" : "file:///") + p;
+            var prefix = p.indexOf("//") === 0 ? "file:" : (p.charAt(0) === "/" ? "file://" : "file:///");
+            var encoded = p.split("/").map(function (seg, i) {
+                // Windows 盘符段 "D:" 的冒号是 URL 结构，不能编码
+                if (i === 0 && /^[A-Za-z]:$/.test(seg))
+                    return seg;
+                return encodeURIComponent(seg);
+            }).join("/");
+            return prefix + encoded;
         }
     }
 

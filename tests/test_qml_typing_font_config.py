@@ -47,9 +47,12 @@ def test_component_declares_expected_interface():
     assert "userFontLoader.status === FontLoader.Ready" in source
     assert "defaultFontLoader.status === FontLoader.Ready" in source
     assert 'return "monospace";' in source
-    # Windows 路径转 file:/// 处理保留在组件内（操作对象改为传入属性）
+    # Windows 路径转 file:/// 处理保留在组件内（操作对象改为传入属性）；
+    # ADR-743：路径段逐段 encodeURIComponent 后再拼前缀，裸拼会让
+    # #/%/? 路径被 URL 解析截断或误解码、字体静默加载失败
     assert 'root.readerFontPath.replace(/\\\\/g, "/")' in source
-    assert 'return (p.charAt(0) === "/" ? "file://" : "file:///") + p;' in source
+    assert "encodeURIComponent(seg)" in source
+    assert "return prefix + encoded;" in source
     # FontMetrics 绑定到组件自有属性，不再自引页面 id
     assert "font.family: root.fontFamily" in source
     assert "font.pointSize: root.sharedFontSize" in source

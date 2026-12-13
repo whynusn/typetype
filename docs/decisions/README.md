@@ -759,6 +759,7 @@
 | 740 | [文件系统语义 + 默认编码预检——macOS/Windows 专属失败面收口](./740-fs-encoding-preflight.md) | 2026-12-13 | accepted |
 | 741 | [文本写盘行尾预检——Windows CRLF 漂移面收口](./741-text-write-newline-preflight.md) | 2026-12-13 | accepted |
 | 742 | [时区等价预检——UTC 环境测不出的日期边界面收口](./742-timezone-equivalence-preflight.md) | 2026-12-13 | accepted |
+| 743 | [路径特殊字符预检——空格/CJK 路径下 file:// 编解码收口](./743-special-path-preflight.md) | 2026-12-13 | accepted |
 
 ---
 

@@ -13,7 +13,9 @@ ott_script_client / smart_router / update_checker）行为零改动。
 - ``_script_authority`` / ``_bridge_authority``：指纹取 sha256 前 12 hex，
   命名空间前缀分别为 ``script:`` / ``bridge:``。
 - ``local_path_from_file_uri``：仅处理 ``/C:...`` 形 Windows 盘符前缀，
-  其余路径原样转 Path（含 ``file://host/path`` 时 host 被丢弃，与原实现一致）。
+  其余路径原样转 Path（含 ``file://host/path`` 时 host 被丢弃，与原实现一致）；
+  路径段做百分号解码（ADR-743：``Path.as_uri()`` 生成的空格/CJK/#
+  编码必须能原样读回，否则空格/CJK 安装目录下内置源读不到文件）。
 - ``to_jsdelivr_url``：仅当 URL 以 ``https://raw.githubusercontent.com/``
   开头且剩余段 ≥4 段（owner/repo/ref/path）时映射，否则返回 None。
 - ``is_valid_ipfs_cid`` / ``ipfs_gateway_urls`` / ``ipfs_path_from_github_url``
@@ -54,7 +56,7 @@ import base64
 import hashlib
 import re
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
 from .limits import (
     MAX_CATEGORY_CHARS,
@@ -95,12 +97,17 @@ def local_path_from_file_uri(url: str) -> Path:
     """将 file:// URI 转为本地路径（兼容 Windows 盘符）。
 
     ADR-724：非 str/含 NUL 回 Path(".")，不裸崩、不驻留毒路径。
+    ADR-743：路径段百分号解码——``Path.as_uri()`` 把空格/CJK/#/%/?
+    全部编码，不解码则空格/CJK 目录下的文件永远读不到（解码后
+    含 NUL 同样回 Path(".")，防 %00 毒路径）。
     """
     if not isinstance(url, str) or "\x00" in url:
         return Path(".")
     try:
-        path = urlparse(url).path
+        path = unquote(urlparse(url).path)
     except (ValueError, OSError):
+        return Path(".")
+    if "\x00" in path:
         return Path(".")
     if len(path) >= 3 and path[0] == "/" and path[1].isalpha() and path[2] == ":":
         path = path[1:]
