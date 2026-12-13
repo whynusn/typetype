@@ -413,27 +413,6 @@ jobs:
             exit 1
           }
 
-      - name: 发布 version.json 到 main
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          worktree="${RUNNER_TEMP}/typetype-main"
-          # checkout 已关 persist-credentials（ADR-733），fetch 与 push
-          # 一样走显式 token URL，不依赖 .git/config 里的凭据
-          git fetch "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" main
-          git worktree add --detach "${worktree}" FETCH_HEAD
-          cp release-assets/version.json "${worktree}/version.json"
-          git -C "${worktree}" config user.name "github-actions[bot]"
-          git -C "${worktree}" config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git -C "${worktree}" add version.json
-          if git -C "${worktree}" diff --cached --quiet -- version.json; then
-            echo "version.json 已是最新，无需提交"
-          else
-            git -C "${worktree}" commit -m "Publish OTA manifest for ${GITHUB_REF_NAME}"
-            git -C "${worktree}" push "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:main
-          fi
-
       - name: 生成变更说明
         id: changelog
         run: |
@@ -466,3 +445,27 @@ jobs:
           generate_release_notes: true
           body: ${{ steps.changelog.outputs.body }}
           prerelease: false
+
+      # ADR-735：先建 Release 再发布清单到 main——清单是客户端
+      # OTA 入口（update_checker 从 main 拉 version.json），
+      # 若先推清单后建 Release 失败，清单指向不存在的资产。
+      - name: 发布 version.json 到 main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          worktree="${RUNNER_TEMP}/typetype-main"
+          # checkout 已关 persist-credentials（ADR-733），fetch 与 push
+          # 一样走显式 token URL，不依赖 .git/config 里的凭据
+          git fetch "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" main
+          git worktree add --detach "${worktree}" FETCH_HEAD
+          cp release-assets/version.json "${worktree}/version.json"
+          git -C "${worktree}" config user.name "github-actions[bot]"
+          git -C "${worktree}" config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git -C "${worktree}" add version.json
+          if git -C "${worktree}" diff --cached --quiet -- version.json; then
+            echo "version.json 已是最新，无需提交"
+          else
+            git -C "${worktree}" commit -m "Publish OTA manifest for ${GITHUB_REF_NAME}"
+            git -C "${worktree}" push "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:main
+          fi

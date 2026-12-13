@@ -751,6 +751,7 @@
 | 732 | [workflow actions SHA 钉版——浮动 tag 不再决定 CI 跑什么](./732-actions-sha-pinning.md) | 2026-12-13 | accepted |
 | 733 | [checkout 不持久化凭据——GITHUB_TOKEN 不落盘](./733-checkout-persist-credentials.md) | 2026-12-13 | accepted |
 | 734 | [runner 镜像钉版——CI 环境不再随 latest 漂移](./734-runner-image-pinning.md) | 2026-12-13 | accepted |
+| 735 | [发布原子性——先建 Release 再发布 OTA 清单](./735-release-atomicity.md) | 2026-12-13 | accepted |
 
 ---
 
