@@ -1255,7 +1255,6 @@ def test_third_party_open_sites_precheck_regular_file() -> None:
 def test_special_file_surfaces_degrade_not_hang(tmp_path: Path) -> None:
     """锁/SQLite/复制/file:// 订阅遇 FIFO 降级或报错，不挂死。"""
     import os
-    import sqlite3
     import sys
 
     if not hasattr(os, "mkfifo"):
@@ -1276,14 +1275,14 @@ def test_special_file_surfaces_degrade_not_hang(tmp_path: Path) -> None:
     os.mkfifo(tmp_path / "data.json.lock")
     with sidecar_lock(target) as resolved:
         assert resolved == target
-    # SQLite 库路径是 FIFO：OperationalError 上抛，不隔离不挂死
+    # SQLite 库路径是 FIFO：不隔离不挂死；ADR-749 起降级内存库
+    # （原 ADR-747 口径 OperationalError 上抛拖崩启动，已取代）
     repo = SqliteCharStatsRepository(str(fifo))
     try:
         repo.init_db()
-    except sqlite3.OperationalError:
-        pass
-    else:
-        raise AssertionError("FIFO 库路径未被拒绝")
+        assert repo.get("测") is None
+    finally:
+        repo.close()
     # 原子复制源是 FIFO：抛 OSError，目标不落盘、无 staged 残留
     dest = tmp_path / "dest.bin"
     try:
@@ -1463,3 +1462,115 @@ def test_private_data_modes_under_umask_022(tmp_path: Path, monkeypatch) -> None
         assert mode_of(export) == 0o600
     finally:
         os.umask(old_mask)
+
+
+# ADR-749：写失败预检。配置/数据根不可写（只读文件系统、
+# 磁盘满、权限收回）时首次启动此前在 ensure_user_config_exists
+# 的 mkdir 处裸崩、窗口都打不开；播种、缓存构造、字统计库
+# 初始化同类。降级口径：内存默认配置 + 跳过播种 + 无缓存运行
+# + 字统计内存库，原文件不动、环境恢复后重启自愈，用户主动
+# 写入（导入字体/方案）仍上抛给 UI 报错、不静默吞。
+
+
+def _blocked_root(tmp_path: Path) -> Path:
+    """父路径是普通文件：其下 mkdir/open 在所有平台都抛 OSError。
+
+    本机以 root 运行时权限位不构成不可写，/proc 又是 Linux
+    专属；文件当父目录是跨平台稳定的写失败形态。
+    """
+    blocker = tmp_path / "blocker"
+    blocker.write_text("x", encoding="utf-8")
+    return blocker
+
+
+def test_unwritable_config_root_degrades_to_memory_defaults(
+    tmp_path: Path, monkeypatch
+) -> None:
+    import sys
+
+    sys.path.insert(0, str(ROOT / "src"))
+    from backend.config import runtime_config as rc
+
+    target = _blocked_root(tmp_path) / "typetype" / "config.json"
+    monkeypatch.setattr(rc, "user_config_path", lambda: target)
+    assert rc.RuntimeConfig.ensure_user_config_exists() == str(target)
+    config = rc.RuntimeConfig.load_from_file(str(target))
+    assert config.text_source_config.sources  # 内置默认来源在内存就绪
+
+
+def test_seeder_failure_does_not_block_startup(tmp_path: Path, monkeypatch) -> None:
+    import sys
+
+    sys.path.insert(0, str(ROOT / "src"))
+    from backend.config import container
+
+    monkeypatch.setattr(
+        container.RuntimeConfig,
+        "ensure_user_config_exists",
+        classmethod(lambda cls: str(tmp_path / "config.json")),
+    )
+    errors: list[str] = []
+    monkeypatch.setattr(container, "log_error", errors.append)
+    ran: list[str] = []
+
+    def boom() -> int:
+        ran.append("texts")
+        raise OSError("read-only file system")
+
+    def ok() -> int:
+        ran.append("fonts")
+        return 0
+
+    monkeypatch.setattr(container, "ensure_user_texts_seeded", boom)
+    monkeypatch.setattr(container, "ensure_user_ziti_seeded", ok)
+    monkeypatch.setattr(container, "ensure_user_trainer_seeded", ok)
+    monkeypatch.setattr(container, "ensure_user_fonts_seeded", ok)
+    container.ensure_app_initialized()  # 不抛
+    assert ran == ["texts", "fonts", "fonts", "fonts"]  # 失败不挡后续播种
+    assert len(errors) == 1 and "本地文库文本" in errors[0]
+
+
+def test_char_stats_unwritable_db_falls_back_to_memory(tmp_path: Path) -> None:
+    import sys
+
+    sys.path.insert(0, str(ROOT / "src"))
+    from backend.integration.sqlite_char_stats_repository import (
+        SqliteCharStatsRepository,
+    )
+    from backend.models.entity.char_stat import CharStat
+
+    db = _blocked_root(tmp_path) / "typetype" / "char_stats.db"
+    repo = SqliteCharStatsRepository(str(db))
+    try:
+        repo.init_db()  # 不抛
+        stat = CharStat("测")
+        stat.accumulate(120.0, False)
+        repo.save(stat)
+        loaded = repo.get("测")
+        assert loaded is not None and loaded.char_count == 1
+    finally:
+        repo.close()
+    # 只读 get 的第二实例（use_cases 侧从不 init_db）同样不裸崩
+    reader = SqliteCharStatsRepository(str(db))
+    try:
+        assert reader.get("测") is None
+    finally:
+        reader.close()
+
+
+def test_cache_constructors_tolerate_unwritable_root(tmp_path: Path) -> None:
+    import sys
+
+    sys.path.insert(0, str(ROOT / "src"))
+    import httpx
+
+    from backend.integration.ott_repo_manifest import RepoManifestCache
+    from backend.integration.ott_script_client import ScriptCache
+
+    cache_dir = _blocked_root(tmp_path) / "typetype" / "cache"
+    client = httpx.Client(trust_env=False)
+    try:
+        RepoManifestCache(cache_dir, client, None)  # 不抛
+        ScriptCache(cache_dir, client)  # 不抛
+    finally:
+        client.close()

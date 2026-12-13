@@ -765,6 +765,7 @@
 | 746 | [locale 等价预检——非 UTF-8 文件系统编码入口自重启](./746-locale-preflight.md) | 2026-12-13 | accepted |
 | 747 | [特殊文件预检——FIFO/设备读面拒绝不挂死](./747-special-file-preflight.md) | 2026-12-14 | accepted |
 | 748 | [权限预检——应用私有数据不全员可读](./748-permission-preflight.md) | 2026-12-14 | accepted |
+| 749 | [写失败预检——配置/数据根不可写时启动降级不裸崩](./749-write-failure-preflight.md) | 2026-12-14 | accepted |
 
 ---
 

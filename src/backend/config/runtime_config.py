@@ -946,14 +946,25 @@ class RuntimeConfig:
             cls._ensure_config_sections(target)
             return str(target)
 
-        target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        atomic_write_text(
-            target,
-            json.dumps(
-                cls._fresh_with_builtin()._to_dict(), ensure_ascii=False, indent=4
-            ),
-            mode=0o600,
-        )
+        # ADR-749：配置根不可写（只读文件系统/磁盘满/权限）时
+        # 首次启动不得裸崩——降级为内存默认配置（load_from_file
+        # 对缺失文件本就走默认），保存走既有 _save_pending 重试，
+        # 环境恢复后下次保存自然落盘。
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            atomic_write_text(
+                target,
+                json.dumps(
+                    cls._fresh_with_builtin()._to_dict(),
+                    ensure_ascii=False,
+                    indent=4,
+                ),
+                mode=0o600,
+            )
+        except OSError as exc:
+            log_error(
+                f"[RuntimeConfig] 用户配置不可写，使用内存默认配置: {target} ({exc})"
+            )
         return str(target)
 
     @staticmethod

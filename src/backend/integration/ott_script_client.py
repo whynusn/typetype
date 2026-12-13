@@ -105,7 +105,12 @@ class ScriptCache:
         router: "SmartRouteSelector | None" = None,
     ) -> None:
         self._cache_dir = cache_dir
-        self._cache_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        # ADR-749：同 RepoManifestCache，缓存根不可写时构造
+        # 不裸崩，写路径降级为无缓存运行。
+        try:
+            self._cache_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        except OSError:
+            pass
         self._client = http_client
         self._enabled = enabled
         self._ttl_seconds = ttl_seconds

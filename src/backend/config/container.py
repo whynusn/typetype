@@ -24,7 +24,7 @@ from .app_paths import (
     user_ziti_dir,
 )
 from .runtime_config import RuntimeConfig
-from ..utils.logger import log_info
+from ..utils.logger import log_error, log_info
 from ..utils.packaging import resource_path
 
 if TYPE_CHECKING:
@@ -564,6 +564,13 @@ def ensure_app_initialized() -> None:
         ("练单器词库", ensure_user_trainer_seeded),
         ("字体文件", ensure_user_fonts_seeded),
     ]:
-        copied = seeder()
+        # ADR-749：数据根不可写时播种失败不得拖崩启动——跳过
+        # 本类种子（内置文本仍可经资源路径读），下次启动重试；
+        # 已播种文件永不覆盖，半途失败不留半截文件（原子复制）。
+        try:
+            copied = seeder()
+        except OSError as exc:
+            log_error(f"[main] {label}播种失败，跳过: {exc}")
+            continue
         if copied:
             log_info(f"[main] 已初始化{label}: {copied} 个文件")

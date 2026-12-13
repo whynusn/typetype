@@ -162,7 +162,10 @@ def test_sqlite_non_corrupt_error_not_quarantined(tmp_path, monkeypatch):
         raise sqlite3.OperationalError("database is locked")
 
     monkeypatch.setattr(repo, "_init_db_locked", locked)
-    with pytest.raises(sqlite3.OperationalError):
-        repo.init_db()
+    # ADR-749：locked/readonly 不隔离活库，改降级内存库不裸崩
+    # （原口径 OperationalError 上抛拖崩启动，已取代）
+    repo.init_db()
+    assert repo.get("a") is None
+    repo.close()
     assert db.read_bytes() == b"live database placeholder"
     assert _quarantined(tmp_path, "stats.db") == []

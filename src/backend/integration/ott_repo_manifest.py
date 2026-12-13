@@ -87,7 +87,13 @@ class RepoManifestCache:
         router: "SmartRouteSelector | None" = None,
     ) -> None:
         self._cache_dir = cache_dir
-        self._cache_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        # ADR-749：缓存根不可写不得拖崩启动——构造期不建目录
+        # 也无妨，写缓存路径自带 mkdir+OSError 降级（无缓存
+        # 运行，manifest 每次现拉）。
+        try:
+            self._cache_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        except OSError:
+            pass
         self._client = http_client
         self._async_executor = async_executor
         self._runtime_config = runtime_config

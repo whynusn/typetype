@@ -15,6 +15,7 @@ from ..models.entity.char_stat import (
     sanitize_stat_count,
 )
 from ..utils.file_read import ensure_regular_file
+from ..utils.logger import log_error
 from ..utils.quarantine import quarantine_corrupt_file
 from ..utils.safe_numbers import finite_float
 
@@ -165,49 +166,86 @@ class SqliteCharStatsRepository:
         self._db_path = db_path
         self._conn: sqlite3.Connection | None = None
         self._lock = threading.Lock()
+        # ADR-749：文件库不可用（数据根不可写/只读/磁盘满）
+        # 时降级内存库——本会话统计照常工作、不落盘，启动与
+        # 击键路径不裸崩；原库文件不动，环境恢复后重启即回
+        # 文件库。降级只发生一次，不反复重试坏路径。
+        self._degraded_to_memory = False
 
     def _connection(self) -> sqlite3.Connection:
         """惰性创建并复用唯一连接（调用方必须持锁）。"""
         if self._conn is None:
+            try:
+                self._conn = self._open_connection()
+            except (OSError, sqlite3.Error) as exc:
+                # 损坏库（pragma 阶段即报 not a database）不走
+                # 内存降级：上抛给 init_db 按 ADR-673 隔离重建，
+                # 原件保留可手工修复；只读 get 实例同旧口径上抛。
+                if any(m in str(exc).lower() for m in self._CORRUPT_MARKERS):
+                    raise
+                if self._db_path in (":memory:", "") or self._degraded_to_memory:
+                    raise
+                log_error(
+                    f"[CharStats] 数据库不可用，降级内存库（本会话不落盘）: "
+                    f"{self._db_path} ({exc})"
+                )
+                self._fallback_to_memory_locked()
+        return self._conn
+
+    def _fallback_to_memory_locked(self) -> None:
+        """切到内存库并立即建表（调用方必须持锁）。
+
+        立即建表是因为同进程第二个仓库实例从不调 init_db
+        （use_cases 侧只读 get）：降级内存库若无表，读路径
+        会以 no such table 裸崩，降级等于没降。
+        """
+        if self._conn is not None:
+            self._conn.close()
+            self._conn = None
+        self._db_path = ":memory:"
+        self._degraded_to_memory = True
+        self._conn = self._open_connection()
+        self._create_tables(self._conn)
+
+    def _open_connection(self) -> sqlite3.Connection:
+        if self._db_path not in (":memory:", ""):
             Path(self._db_path).parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-            # ADR-747：库路径是 FIFO/设备时 sqlite 打开即挂死或
-            # 行为未定义；已存在且非普通文件按不可用库上抛
-            # （OperationalError 非损坏标记，不触发隔离重建，
-            # 与 locked/readonly 同口径）。不存在时照常新建。
-            if self._db_path not in (":memory:", "") and Path(self._db_path).exists():
+        # ADR-747：库路径是 FIFO/设备时 sqlite 打开即挂死或
+        # 行为未定义；已存在且非普通文件抛 OperationalError，由 _connection
+        # 按 ADR-749 降级内存库（不触发隔离重建）。不存在时照常新建。
+        if self._db_path not in (":memory:", "") and Path(self._db_path).exists():
+            try:
+                ensure_regular_file(self._db_path)
+            except OSError as exc:
+                raise sqlite3.OperationalError(
+                    f"数据库路径不是普通文件: {self._db_path}"
+                ) from exc
+        if self._db_path not in (":memory:", ""):
+            # ADR-748：字符统计库是个人数据。sqlite 新建库
+            # 吃 umask（022 下 0o644 全员可读），先以 0o600
+            # 预建空库（sqlite 认零长文件为空库），存量库
+            # 同步收紧；-wal/-shm 由 sqlite 按库文件权限
+            # 创建（实测继承），存量一并收紧。失败静默：
+            # 真正的不可写由下方 connect 抛错、_connection 降级内存库。
+            try:
+                fd = os.open(self._db_path, os.O_CREAT | os.O_WRONLY, 0o600)
+                os.close(fd)
+            except OSError:
+                pass
+            for suffix in ("", "-wal", "-shm"):
                 try:
-                    ensure_regular_file(self._db_path)
-                except OSError as exc:
-                    raise sqlite3.OperationalError(
-                        f"数据库路径不是普通文件: {self._db_path}"
-                    ) from exc
-            if self._db_path not in (":memory:", ""):
-                # ADR-748：字符统计库是个人数据。sqlite 新建库
-                # 吃 umask（022 下 0o644 全员可读），先以 0o600
-                # 预建空库（sqlite 认零长文件为空库），存量库
-                # 同步收紧；-wal/-shm 由 sqlite 按库文件权限
-                # 创建（实测继承），存量一并收紧。失败静默：
-                # 真正的不可写由下方 connect 按既有口径上抛。
-                try:
-                    fd = os.open(self._db_path, os.O_CREAT | os.O_WRONLY, 0o600)
-                    os.close(fd)
+                    os.chmod(f"{self._db_path}{suffix}", 0o600)
                 except OSError:
                     pass
-                for suffix in ("", "-wal", "-shm"):
-                    try:
-                        os.chmod(f"{self._db_path}{suffix}", 0o600)
-                    except OSError:
-                        pass
-            conn = sqlite3.connect(self._db_path, check_same_thread=False)
-            try:
-                conn.execute("PRAGMA journal_mode=WAL")
-                conn.execute("PRAGMA busy_timeout=5000")
-                conn.execute("PRAGMA synchronous=NORMAL")
-            except BaseException:
-                conn.close()  # ADR-673：损坏库不在此泄漏半开连接
-                raise
-            self._conn = conn
-        return self._conn
+        conn = sqlite3.connect(self._db_path, check_same_thread=False)
+        try:
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("PRAGMA busy_timeout=5000")
+            conn.execute("PRAGMA synchronous=NORMAL")
+        except BaseException:
+            conn.close()  # ADR-673：损坏库不在此泄漏半开连接
+            raise
+        return conn
 
     def close(self) -> None:
         """关闭共享连接（进程退出/测试清理时调用）。"""
@@ -218,7 +256,8 @@ class SqliteCharStatsRepository:
 
     # ADR-673：只有确证损坏才隔离重建；locked / readonly 等
     # OperationalError 同为 DatabaseError 子类，搬走活库会丢数据，
-    # 必须原样抛给调用方。
+    # 绝不隔离；ADR-749 起改降级内存库（原库不动、本会话不
+    # 落盘），不再原样抛给调用方拖崩启动。
     _CORRUPT_MARKERS = ("not a database", "malformed", "is corrupt")
 
     def init_db(self) -> None:
@@ -227,7 +266,16 @@ class SqliteCharStatsRepository:
                 self._init_db_locked()
             except sqlite3.DatabaseError as exc:
                 if not any(m in str(exc).lower() for m in self._CORRUPT_MARKERS):
-                    raise
+                    # ADR-749：只读/锁定/磁盘满的存量库 connect
+                    # 能成、建表才失败——降级内存库，原库不动。
+                    if self._db_path in (":memory:", "") or (self._degraded_to_memory):
+                        raise
+                    log_error(
+                        f"[CharStats] 数据库不可写，降级内存库"
+                        f"（本会话不落盘）: {self._db_path} ({exc})"
+                    )
+                    self._fallback_to_memory_locked()
+                    return
                 # 损坏库隔离（含 -wal/-shm，防旧 WAL 回放到新库），
                 # 原件保留可手工修复，空库重建后应用可启动。
                 # 先搬 -wal/-shm 再关连接：关最后一条连接会删
@@ -241,7 +289,9 @@ class SqliteCharStatsRepository:
                 self._init_db_locked()
 
     def _init_db_locked(self) -> None:
-        conn = self._connection()
+        self._create_tables(self._connection())
+
+    def _create_tables(self, conn: sqlite3.Connection) -> None:
         with conn:
             conn.execute(self.CREATE_TABLE_SQL)
             conn.execute(self.CREATE_DAILY_TABLE_SQL)
