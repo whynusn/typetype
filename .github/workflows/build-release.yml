@@ -8,8 +8,15 @@ on:
 permissions:
   contents: read
 
+# ADR-737：全部 release 串行——按 ref 分组时两个 tag 的发布
+# 并行跑，旧版后完成会把 main 上的 OTA 清单降级覆盖新版
+# （或 push 非快进失败、Release 建了清单没发）。串行后仍由
+# 发布步骤的单调守卫兜底（热修复旧版 tag 顺序发布同样降级）。
+# 注意 GitHub 并发组只保留一个 pending，后到者会取消先到的
+# pending 运行——连打三个 tag 时中间那个会被取消（可见失败，
+# 可重跑），不会静默发错清单。
 concurrency:
-  group: release-${{ github.ref }}
+  group: release
   cancel-in-progress: false
 
 jobs:
@@ -476,6 +483,12 @@ jobs:
           # 一样走显式 token URL，不依赖 .git/config 里的凭据
           git fetch "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" main
           git worktree add --detach "${worktree}" FETCH_HEAD
+          # ADR-737：清单单调守卫——新版低于 main 现清单即拒绝
+          # 发布（热修复旧版/并行旧版后完成都会降级 OTA 通道），
+          # 相等放行（同 tag 重跑修复），现清单坏/缺放行即修复。
+          python scripts/guard_manifest_publish.py \
+            --existing "${worktree}/version.json" \
+            --new release-assets/version.json
           cp release-assets/version.json "${worktree}/version.json"
           git -C "${worktree}" config user.name "github-actions[bot]"
           git -C "${worktree}" config user.email "41898282+github-actions[bot]@users.noreply.github.com"

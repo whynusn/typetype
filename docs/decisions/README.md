@@ -753,6 +753,7 @@
 | 734 | [runner 镜像钉版——CI 环境不再随 latest 漂移](./734-runner-image-pinning.md) | 2026-12-13 | accepted |
 | 735 | [发布原子性——先建 Release 再发布 OTA 清单](./735-release-atomicity.md) | 2026-12-13 | accepted |
 | 736 | [发布通道正确性——预发布不进 OTA、单份变更说明](./736-release-channel-prerelease.md) | 2026-12-13 | accepted |
+| 737 | [OTA 清单单调发布——旧版不得覆盖新版清单](./737-manifest-monotonic-publish.md) | 2026-12-13 | accepted |
 
 ---
 
