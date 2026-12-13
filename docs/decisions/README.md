@@ -767,6 +767,7 @@
 | 748 | [权限预检——应用私有数据不全员可读](./748-permission-preflight.md) | 2026-12-14 | accepted |
 | 749 | [写失败预检——配置/数据根不可写时启动降级不裸崩](./749-write-failure-preflight.md) | 2026-12-14 | accepted |
 | 750 | [未来版本数据预检——旧版不降级改写新版配置/历史](./750-future-schema-preflight.md) | 2026-12-14 | accepted |
+| 751 | [字统计库未来版预检——旧版不降级改写新版库](./751-future-stats-db-preflight.md) | 2026-12-14 | accepted |
 
 ---
 

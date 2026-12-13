@@ -1682,3 +1682,128 @@ def test_future_version_history_loads_but_save_refused(tmp_path: Path) -> None:
     fresh = JsonTypingHistoryStore(target)  # 未 load 直接 save 同样先查磁盘
     fresh.save({"version": 1, "records": []})
     assert target.read_bytes() == before
+
+
+# ── ADR-751：字统计库未来版预检（旧版不降级改写新版库）──
+
+
+def _make_future_stats_db(path: Path, *, stamp: int, column_sql: str) -> None:
+    import sqlite3
+
+    conn = sqlite3.connect(path)
+    conn.execute(
+        "CREATE TABLE char_stats (char TEXT PRIMARY KEY, "
+        "char_count INTEGER NOT NULL DEFAULT 0, "
+        "error_char_count INTEGER NOT NULL DEFAULT 0, "
+        "total_ms REAL NOT NULL DEFAULT 0.0, min_ms REAL NOT NULL DEFAULT 0.0, "
+        "max_ms REAL NOT NULL DEFAULT 0.0, last_seen TEXT NOT NULL DEFAULT '', "
+        f"last_synced_at TEXT, is_dirty INTEGER NOT NULL DEFAULT 1, {column_sql})"
+    )
+    conn.execute(
+        "INSERT INTO char_stats VALUES "
+        "('a', 10, 1, 1000, 50, 200, '2026-12-14', NULL, 1, 'dev-1')"
+    )
+    conn.execute(f"PRAGMA user_version = {stamp}")
+    conn.commit()
+    conn.close()
+
+
+def test_future_stats_db_seeded_read_only_byte_identical(tmp_path: Path) -> None:
+    """未来版库（新列 NOT NULL 无默认）：读可见、写不崩、原库逐字不动。"""
+    import sqlite3
+    import sys
+
+    sys.path.insert(0, str(ROOT / "src"))
+    from backend.integration.sqlite_char_stats_repository import (
+        SqliteCharStatsRepository,
+    )
+    from backend.models.entity.char_stat import CharStat
+
+    target = tmp_path / "stats.db"
+    _make_future_stats_db(target, stamp=99, column_sql="device_id TEXT NOT NULL")
+    before = target.read_bytes()
+    repo = SqliteCharStatsRepository(str(target))
+    repo.init_db()
+    assert repo._future_schema_version == 99
+    stat = repo.get("a")
+    assert stat is not None and stat.char_count == 10  # 已知列播种可见
+    repo.save(CharStat(char="b", char_count=1, total_ms=100, min_ms=100, max_ms=100))
+    repo.replace_all([CharStat(char="c", char_count=1)])  # 不再 IntegrityError
+    assert target.read_bytes() == before  # 原库逐字不动
+    conn = sqlite3.connect(target)
+    assert conn.execute("SELECT char, device_id FROM char_stats").fetchall() == [
+        ("a", "dev-1")
+    ]
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 99
+    conn.close()
+
+
+def test_unknown_column_without_stamp_treated_as_future(tmp_path: Path) -> None:
+    """未知列未盖章（漏 bump）：同样未来版，replace_all 不销毁新列数据。"""
+    import sqlite3
+    import sys
+
+    sys.path.insert(0, str(ROOT / "src"))
+    from backend.integration.sqlite_char_stats_repository import (
+        SqliteCharStatsRepository,
+    )
+    from backend.models.entity.char_stat import CharStat
+
+    target = tmp_path / "stats.db"
+    _make_future_stats_db(
+        target, stamp=0, column_sql="device_id TEXT NOT NULL DEFAULT ''"
+    )
+    repo = SqliteCharStatsRepository(str(target))
+    repo.init_db()
+    assert repo._future_schema_version is not None
+    repo.replace_all([CharStat(char="a", char_count=10)])
+    conn = sqlite3.connect(target)
+    assert conn.execute("SELECT device_id FROM char_stats").fetchall() == [("dev-1",)]
+    conn.close()
+
+
+def test_legacy_stats_db_stamped_and_persists(tmp_path: Path) -> None:
+    """存量库 user_version=0：init 盖章当前版，读写照常落盘。"""
+    import sqlite3
+    import sys
+
+    sys.path.insert(0, str(ROOT / "src"))
+    from backend.integration.sqlite_char_stats_repository import (
+        SqliteCharStatsRepository,
+    )
+    from backend.models.entity.char_stat import CharStat
+
+    target = tmp_path / "stats.db"
+    repo = SqliteCharStatsRepository(str(target))
+    repo.init_db()
+    assert repo._future_schema_version is None
+    repo.save(CharStat(char="a", char_count=3, total_ms=30, min_ms=10, max_ms=10))
+    repo.close()
+    conn = sqlite3.connect(target)
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == (
+        SqliteCharStatsRepository._SCHEMA_VERSION
+    )
+    assert conn.execute("SELECT char_count FROM char_stats").fetchall() == [(3,)]
+    conn.close()
+    again = SqliteCharStatsRepository(str(target))  # 盖章后重开不误判未来版
+    again.init_db()
+    assert again._future_schema_version is None
+    assert again.get("a") is not None
+
+
+def test_future_stats_db_second_instance_without_init(tmp_path: Path) -> None:
+    """只读第二实例（不调 init_db）打开未来版库同样播种可读。"""
+    import sys
+
+    sys.path.insert(0, str(ROOT / "src"))
+    from backend.integration.sqlite_char_stats_repository import (
+        SqliteCharStatsRepository,
+    )
+
+    target = tmp_path / "stats.db"
+    _make_future_stats_db(target, stamp=99, column_sql="device_id TEXT NOT NULL")
+    before = target.read_bytes()
+    repo = SqliteCharStatsRepository(str(target))
+    stat = repo.get("a")  # 无 init_db 直读
+    assert stat is not None and stat.char_count == 10
+    assert target.read_bytes() == before

@@ -41,6 +41,53 @@ class SqliteCharStatsRepository:
     _MAX_SORT_N = 100_000
     _MAX_RECENT_DAYS = 36_600
 
+    # ADR-751：库 schema 版本盖章（PRAGMA user_version）。
+    # 此前从不盖章：未来版库（新列/新语义）被旧版打开时
+    # 读照常、写逐次 IntegrityError 裸抛（新列 NOT NULL
+    # 无默认），或 replace_all 的 DELETE 静默销毁新列
+    # 数据（新列有默认）。今后改任一表结构必须同步
+    # +1 本常量；旧版见 user_version 超版或已知表出现
+    # 未知列即判定未来版：只读播种内存库、原库逐字
+    # 不动（同 ADR-750 配置口径）。存量库 user_version
+    # 为 0，init 时盖章为当前版，不降级未来版。
+    _SCHEMA_VERSION = 1
+    _KNOWN_COLUMNS: dict[str, tuple[str, ...]] = {
+        "char_stats": (
+            "char",
+            "char_count",
+            "error_char_count",
+            "total_ms",
+            "min_ms",
+            "max_ms",
+            "last_seen",
+            "last_synced_at",
+            "is_dirty",
+        ),
+        "char_daily_stats": (
+            "day",
+            "char",
+            "char_count",
+            "error_char_count",
+            "total_ms",
+            "min_ms",
+            "max_ms",
+        ),
+        "daily_import_receipts": (
+            "fingerprint",
+            "imported_at",
+            "row_count",
+            "start_day",
+            "end_day",
+        ),
+        "daily_export_ledger": (
+            "fingerprint",
+            "start_day",
+            "end_day",
+            "row_count",
+            "exported_at",
+        ),
+    }
+
     @staticmethod
     def _clean_fingerprint(value: object) -> str:
         """指纹清洗：合法 str（非空、≤128、无代理）原样，
@@ -171,10 +218,25 @@ class SqliteCharStatsRepository:
         # 击键路径不裸崩；原库文件不动，环境恢复后重启即回
         # 文件库。降级只发生一次，不反复重试坏路径。
         self._degraded_to_memory = False
+        # ADR-751：未来版库标记（user_version 超版或未知
+        # 列）；非 None 时本会话走播种的内存库、原库不动。
+        self._future_schema_version: int | None = None
 
     def _connection(self) -> sqlite3.Connection:
         """惰性创建并复用唯一连接（调用方必须持锁）。"""
         if self._conn is None:
+            future = self._detect_future_schema()
+            if future is not None:
+                version, seed = future
+                self._future_schema_version = version
+                log_error(
+                    f"[CharStats] 数据库为未来版本（schema {version} > "
+                    f"{self._SCHEMA_VERSION}），只读播种内存库"
+                    f"（本会话不落盘、原库不动）: {self._db_path}"
+                )
+                self._fallback_to_memory_locked()
+                self._seed_memory_locked(seed)
+                return self._conn
             try:
                 self._conn = self._open_connection()
             except (OSError, sqlite3.Error) as exc:
@@ -191,6 +253,88 @@ class SqliteCharStatsRepository:
                 )
                 self._fallback_to_memory_locked()
         return self._conn
+
+    def _detect_future_schema(
+        self,
+    ) -> tuple[int, dict[str, tuple[tuple[str, ...], list[tuple]]]] | None:
+        """只读探未来版库（ADR-751，调用方必须持锁）。
+
+        返回 (版本, {表: (已知列, 行)}) 表示未来版；None
+        表示本版/旧版/不存在/探不出——探不出时走既有
+        打开路径（损坏隔离 ADR-673、不可写降级
+        ADR-749 原样生效）。探针全程 mode=ro，不写
+        原库一个字节（不切 WAL、不 checkpoint）。
+        """
+        if self._db_path in (":memory:", "") or self._degraded_to_memory:
+            return None
+        path = Path(self._db_path)
+        try:
+            # ADR-747：FIFO/设备先拒，ro 打开同样会挂死。
+            ensure_regular_file(path)
+            if path.stat().st_size == 0:
+                return None
+        except OSError:
+            return None
+        try:
+            conn = sqlite3.connect(f"{path.absolute().as_uri()}?mode=ro", uri=True)
+        except sqlite3.Error:
+            return None
+        try:
+            try:
+                row = conn.execute("PRAGMA user_version").fetchone()
+                version = int(row[0]) if row else 0
+                actual: dict[str, list[str]] = {}
+                for table in self._KNOWN_COLUMNS:
+                    actual[table] = [
+                        r[1] for r in conn.execute(f"PRAGMA table_info({table})")
+                    ]
+            except sqlite3.Error:
+                return None
+            unknown = any(
+                set(cols) - set(self._KNOWN_COLUMNS[table])
+                for table, cols in actual.items()
+            )
+            if version <= self._SCHEMA_VERSION and not unknown:
+                return None
+            # 未知列但未盖章（漏 bump/异源库）同样按未来版
+            # 处理，版本记当前版+1 表示「高于本版」。
+            future_version = max(version, self._SCHEMA_VERSION + 1)
+            seed: dict[str, tuple[tuple[str, ...], list[tuple]]] = {}
+            for table, known in self._KNOWN_COLUMNS.items():
+                cols = tuple(c for c in known if c in actual[table])
+                if not cols:
+                    continue
+                try:
+                    rows = conn.execute(
+                        f"SELECT {', '.join(cols)} FROM {table}"
+                    ).fetchall()
+                except sqlite3.Error:
+                    rows = []  # 读不出也绝不回落读写打开原库
+                seed[table] = (cols, rows)
+            return future_version, seed
+        finally:
+            conn.close()
+
+    def _seed_memory_locked(
+        self, seed: dict[str, tuple[tuple[str, ...], list[tuple]]]
+    ) -> None:
+        """把未来版库已知列行播种进内存库（调用方必须持锁）。
+
+        未来版把某列改 nullable 时毒行可能撞本版 NOT
+        NULL：INSERT OR IGNORE 逐行跳过，合法行照常
+        可见；读路径清洗（ADR-711）再兜一层。
+        """
+        assert self._conn is not None
+        with self._conn:
+            for table, (cols, rows) in seed.items():
+                if not rows:
+                    continue
+                placeholders = ", ".join("?" for _ in cols)
+                self._conn.executemany(
+                    f"INSERT OR IGNORE INTO {table} "
+                    f"({', '.join(cols)}) VALUES ({placeholders})",
+                    rows,
+                )
 
     def _fallback_to_memory_locked(self) -> None:
         """切到内存库并立即建表（调用方必须持锁）。
@@ -293,6 +437,12 @@ class SqliteCharStatsRepository:
 
     def _create_tables(self, conn: sqlite3.Connection) -> None:
         with conn:
+            # ADR-751：存量/新建库盖章当前 schema 版；
+            # 已超版绝不降写（未来版走播种路径，本应到不了
+            # 这里，守卫兜住直调）。
+            row = conn.execute("PRAGMA user_version").fetchone()
+            if row is None or int(row[0]) < self._SCHEMA_VERSION:
+                conn.execute(f"PRAGMA user_version = {self._SCHEMA_VERSION}")
             conn.execute(self.CREATE_TABLE_SQL)
             conn.execute(self.CREATE_DAILY_TABLE_SQL)
             conn.execute(self.CREATE_DAILY_IMPORT_RECEIPT_TABLE_SQL)
