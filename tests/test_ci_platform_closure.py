@@ -377,3 +377,100 @@ def test_ui_probe_report_write_is_lf_only(tmp_path: Path) -> None:
     raw = out.read_bytes()
     assert b"\r" not in raw
     assert raw.endswith(b"\n")
+
+
+# ── ADR-742：时区等价预检（CI 全 UTC、用户机器非 UTC 的日期边界面）──
+#
+# 产品口径：日键/历史日期一律本地时间（date.today() /
+# datetime.now() 朴素本地，26 处），协议/过期判定一律带时区
+# UTC（datetime.now(timezone.utc)，7 处）。CI runner 与本地
+# VM 都是 UTC，两条口径在那里重合、测不出混用；用户机器
+# CST 下混用即差一天。ADR-742 以 TZ=Pacific/Kiritimati
+# （UTC+14）与 TZ=America/New_York（UTC−5，含 DST 规则）
+# 各跑一遍全量，14776 passed / 0 failed 双绿；以下三则
+# 门禁锁死三条最容易把 UTC 口径漏进本地日键的回潮路径。
+
+
+def test_no_naive_utc_clock_apis_anywhere() -> None:
+    """禁用 datetime.utcnow/utcfromtimestamp（朴素 UTC 冒充本地）。
+
+    两者返回无时区标记的 UTC 时间：与本地日键混用差一天、
+    与带时区时间相减直接 TypeError，且 Python 3.12 起已
+    弃用。要 UTC 用 datetime.now(timezone.utc)，要本地
+    日键用 date.today()。AST 扫全部四棵树，扫描为空也红。
+    """
+    import ast
+
+    banned = {"utcnow", "utcfromtimestamp"}
+    offenders = []
+    roots = [ROOT / "src", ROOT / "tests", ROOT / "scripts", ROOT / "tools"]
+    paths = [p for root in roots for p in sorted(root.rglob("*.py"))]
+    paths.append(ROOT / "main.py")
+    assert paths, "扫描为空——门禁没验收到任何文件，不许绿灯"
+    for path in paths:
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Attribute) and node.attr in banned:
+                offenders.append(f"{path.relative_to(ROOT)}:{node.lineno}:{node.attr}")
+            elif isinstance(node, ast.Name) and node.id in banned:
+                offenders.append(f"{path.relative_to(ROOT)}:{node.lineno}:{node.id}")
+    assert offenders == []
+
+
+def test_no_epoch_calendar_conversion_in_product_code() -> None:
+    """产品代码禁用 time.gmtime/localtime/mktime 做日历换算。
+
+    gmtime 是 UTC 日历、localtime 是本地日历，两者只差一个
+    字母：日键一旦走 gmtime，用户在 CST 凌晨打的字会被记
+    到前一天，且 UTC 的 CI/本地永远测不出。日键统一走
+    date.today()/datetime.now() 单一口径；epoch 秒本身
+    （time.time/monotonic）不在此列。只扫产品/脚本/工具。
+    """
+    import ast
+
+    banned = {"gmtime", "localtime", "mktime"}
+    offenders = []
+    roots = [ROOT / "src", ROOT / "scripts", ROOT / "tools"]
+    paths = [p for root in roots for p in sorted(root.rglob("*.py"))]
+    paths.append(ROOT / "main.py")
+    assert paths, "扫描为空——门禁没验收到任何文件，不许绿灯"
+    for path in paths:
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Attribute) and node.attr in banned:
+                offenders.append(f"{path.relative_to(ROOT)}:{node.lineno}:{node.attr}")
+            elif isinstance(node, ast.Name) and node.id in banned:
+                offenders.append(f"{path.relative_to(ROOT)}:{node.lineno}:{node.id}")
+    assert offenders == []
+
+
+def test_no_sqlite_utc_now_in_product_code() -> None:
+    """产品 SQL 禁用 SQLite 的 UTC 时钟（date/datetime('now') 等）。
+
+    SQLite 的 'now' 与 CURRENT_TIMESTAMP/CURRENT_DATE 恒为
+    UTC（除非显式 'localtime' 修饰）：拿它生成日键或与本地
+    日期字符串比较，CST 用户每天 0–8 点的数据会落到前一
+    天，UTC 环境全绿测不出。时间戳一律由 Python 侧按本地
+    口径生成后绑定参数传入。字符串字面量扫描，只扫 src。
+    """
+    import ast
+    import re
+
+    pattern = re.compile(
+        r"\b(?:date|datetime|time|julianday|strftime)\s*\(\s*'now'"
+        r"|\bcurrent_(?:timestamp|date|time)\b",
+        re.IGNORECASE,
+    )
+    offenders = []
+    paths = sorted((ROOT / "src").rglob("*.py"))
+    assert paths, "扫描为空——门禁没验收到任何文件，不许绿灯"
+    for path in paths:
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if (
+                isinstance(node, ast.Constant)
+                and isinstance(node.value, str)
+                and pattern.search(node.value)
+            ):
+                offenders.append(f"{path.relative_to(ROOT)}:{node.lineno}")
+    assert offenders == []
