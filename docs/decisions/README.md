@@ -750,6 +750,7 @@
 | 731 | [GitHub workflow 层假成功收口——没验收到不许绿灯](./731-workflow-false-success-closure.md) | 2026-12-13 | accepted |
 | 732 | [workflow actions SHA 钉版——浮动 tag 不再决定 CI 跑什么](./732-actions-sha-pinning.md) | 2026-12-13 | accepted |
 | 733 | [checkout 不持久化凭据——GITHUB_TOKEN 不落盘](./733-checkout-persist-credentials.md) | 2026-12-13 | accepted |
+| 734 | [runner 镜像钉版——CI 环境不再随 latest 漂移](./734-runner-image-pinning.md) | 2026-12-13 | accepted |
 
 ---
 

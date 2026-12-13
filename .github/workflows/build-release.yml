@@ -15,7 +15,7 @@ concurrency:
 jobs:
   assert-version:
     name: 断言版本一致（ADR-014 决策 1）
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - name: 检出代码
@@ -44,7 +44,7 @@ jobs:
   build-linux:
     needs: [assert-version]
     name: 打包 - Linux
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
       - name: 检出代码
@@ -133,7 +133,7 @@ jobs:
   build-windows:
     needs: [assert-version]
     name: 打包 - Windows
-    runs-on: windows-latest
+    runs-on: windows-2025
     timeout-minutes: 120
     steps:
       - name: 检出代码
@@ -222,7 +222,7 @@ jobs:
   build-macos:
     needs: [assert-version]
     name: 打包 - macOS
-    runs-on: macos-latest
+    runs-on: macos-15
     timeout-minutes: 120
     steps:
       - name: 检出代码
@@ -327,7 +327,7 @@ jobs:
 
   release:
     name: 发布 Release
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     needs: [assert-version, build-linux, build-windows, build-macos]
     permissions:
