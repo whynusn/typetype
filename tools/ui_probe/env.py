@@ -69,6 +69,12 @@ def apply_env_overrides(env: dict, home: Path) -> dict:
     """把 env（就地）改写成指向隔离 HOME 的运行环境。"""
     home = Path(home)
     env["HOME"] = str(home)
+    # Windows 的 Path.home() 读 USERPROFILE、platformdirs/Qt 读
+    # APPDATA/LOCALAPPDATA，只改 HOME 等于没隔离（ADR-739）。
+    # POSIX 上这三个键无人读，写了无害。
+    env["USERPROFILE"] = str(home)
+    env["APPDATA"] = str(home / "AppData" / "Roaming")
+    env["LOCALAPPDATA"] = str(home / "AppData" / "Local")
     env[HOME_ENV] = str(home)
     env["XDG_CONFIG_HOME"] = str(home / ".config")
     env["XDG_DATA_HOME"] = str(home / ".local" / "share")

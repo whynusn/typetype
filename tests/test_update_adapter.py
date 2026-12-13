@@ -974,7 +974,10 @@ def test_run_updater_missing_script_raises(tmp_path):
         adapter._run_updater(Path("/opt/tt"), tmp_path / "stage")
 
 
-def test_run_updater_copies_script_and_detaches_bash(tmp_path):
+def test_run_updater_copies_script_and_detaches_bash(tmp_path, monkeypatch):
+    # 钉 POSIX 平台：不钉时 Windows CI 走 cmd 分支、断言 /bin/bash 必红
+    # （ADR-739；win32 分支由 test_run_updater_win32_uses_cmd 覆盖）。
+    monkeypatch.setattr(sys, "platform", "linux")
     adapter, _ = _build_adapter()
     script = tmp_path / "updater.sh"
     script.write_text("#!/bin/bash\necho hi\n", encoding="utf-8")

@@ -177,10 +177,15 @@ def test_b12_no_alarm_signal_skips_timer(monkeypatch) -> None:
 
 
 def test_b13_timeout_handler_raises_timeout_error() -> None:
+    # 处理器不看 signum；传字面量而非 signal.SIGALRM——Windows 无此
+    # 常量，引用即 AttributeError（ADR-739）。
     with pytest.raises(TimeoutError, match="regex execution timeout"):
-        _timeout_handler(signal.SIGALRM, None)
+        _timeout_handler(14, None)
 
 
+@pytest.mark.skipif(
+    not hasattr(signal, "alarm"), reason="Windows 无 signal.alarm（ADR-739）"
+)
 def test_b14_alarm_is_reset_after_run() -> None:
     # _run 的 finally 以 alarm(0) 复位：跑完后不应残留待触发的 alarm。
     _run("a", "a")

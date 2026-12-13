@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import importlib.metadata
 import logging
+import os
 import subprocess
 import sys
 import tempfile
@@ -676,7 +677,9 @@ def test_run_updater_win32_uses_detached_process(monkeypatch, tmp_path) -> None:
 
     assert len(calls) == 1
     args, kwargs = calls[0]
-    assert args[0] == "cmd.exe"
+    # src 取 COMSPEC（真 Windows 上是 C:\\Windows\\system32\\cmd.exe），
+    # 断言须同口径，不能钉字面量（ADR-739）。
+    assert args[0] == os.environ.get("COMSPEC", "cmd.exe")
     assert args[1:3] == ["/d", "/c"]
     assert args[3].startswith("call ")
     assert "updater.bat" in args[3]

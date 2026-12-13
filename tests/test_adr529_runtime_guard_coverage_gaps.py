@@ -27,7 +27,7 @@ from __future__ import annotations
 import os
 import runpy
 import sys
-from pathlib import Path, PosixPath
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -170,7 +170,9 @@ def test_find_importer_unresolvable_filename_skipped(
     """
     guard_file = str(Path(guard.__file__).resolve())
 
-    class _ResolveBoomPath(PosixPath):
+    # 子类化 Path（平台别名）而非 PosixPath：后者在 Windows 实例化
+    # 直接 NotImplementedError，CI Windows 收集后运行即红（ADR-739）。
+    class _ResolveBoomPath(Path):
         def resolve(self, *args, **kwargs):  # noqa: ANN001, ANN202
             if os.fspath(self) in (guard_file, guard.__file__):
                 return super().resolve(*args, **kwargs)

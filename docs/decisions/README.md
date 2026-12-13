@@ -755,6 +755,7 @@
 | 736 | [发布通道正确性——预发布不进 OTA、单份变更说明](./736-release-channel-prerelease.md) | 2026-12-13 | accepted |
 | 737 | [OTA 清单单调发布——旧版不得覆盖新版清单](./737-manifest-monotonic-publish.md) | 2026-12-13 | accepted |
 | 738 | [远端 head 合并整合——推送恢复快进](./738-remote-head-merge-integration.md) | 2026-12-13 | accepted |
+| 739 | [CI 等价预检——单进程全量 + Windows 静态危害收口](./739-ci-equivalence-preflight.md) | 2026-12-13 | accepted |
 
 ---
 

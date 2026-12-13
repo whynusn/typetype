@@ -46,7 +46,8 @@ def test_atomic_str_path_and_legal_mode(tmp_path: Path) -> None:
     target = tmp_path / "f.txt"
     aw.atomic_write_bytes(str(target), b"data", mode=0o600)
     assert target.read_bytes() == b"data"
-    assert stat.S_IMODE(target.stat().st_mode) == 0o600
+    if os.name == "posix":  # Windows 权限位是合成的（0o666/0o444），ADR-739
+        assert stat.S_IMODE(target.stat().st_mode) == 0o600
     aw.atomic_write_text(str(target), "文本")
     assert target.read_text(encoding="utf-8") == "文本"
     assert aw.resolve_write_target(str(target)) == target
@@ -56,7 +57,8 @@ def test_atomic_str_path_and_legal_mode(tmp_path: Path) -> None:
 def test_atomic_poison_mode_falls_back_not_full_perm(tmp_path: Path, mode) -> None:
     target = tmp_path / "m.bin"
     aw.atomic_write_bytes(target, b"x", mode=mode)
-    assert stat.S_IMODE(target.stat().st_mode) == 0o644
+    if os.name == "posix":  # 同上：权限位口径仅 POSIX（ADR-739）
+        assert stat.S_IMODE(target.stat().st_mode) == 0o644
 
 
 @pytest.mark.parametrize("data", ["x", 5, None, {"a": 1}, (b"x" for _ in range(1))])

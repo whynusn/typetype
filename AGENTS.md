@@ -181,7 +181,7 @@
 - 新增文本来源时补充：`LoadTextUseCase` 测试 + `GlobalExceptionHandler` 测试 + service/integration 测试
 - **前端验收分层**（ADR-015）：`tests/ui_probe/` 四个视角——`smoke` 离屏冒烟（mock bridge：加载错误/绑定环/警告）、`snapshot` 结构化对象树快照（几何/文本/属性断言）、`app_run` **真机验收**（真实客户端离屏启动，抓 mock 保真度覆盖不到的真实问题）、`scenario` **声明式交互**（YAML 场景驱动核心流程，.assert 走 a11y 语义）。全部子进程隔离、随全量 pytest 必跑
 - 前端改动后先跑 `uv run pytest tests/ui_probe/ -q`；新增依赖父级状态的组件须在 `tools/ui_probe/fixtures.json` 补注入声明；改 `main.py` 启动序列时保持 `bootstrap()/shutdown()` 拆分（自动化复用于真机验收）
-- **真机必须走沙箱**：真机类探针一律经 `ui_probe.env.enter_sandbox()`——隔离 HOME 时**必须连四个 `XDG_*` 一起重定向**（桌面会话普遍预置它们，只改 HOME 等于没隔离，会写脏用户真实的打字历史）；谁创建 HOME 谁负责清理，父进程传下来的不要越权删
+- **真机必须走沙箱**：真机类探针一律经 `ui_probe.env.enter_sandbox()`——隔离 HOME 时**必须连四个 `XDG_*` 一起重定向**（桌面会话普遍预置它们，只改 HOME 等于没隔离，会写脏用户真实的打字历史）；Windows 同理连 `USERPROFILE`/`APPDATA`/`LOCALAPPDATA` 一起改（`Path.home()` 读 USERPROFILE，只改 HOME 在 Windows 上等于没隔离，ADR-739）；谁创建 HOME 谁负责清理，父进程传下来的不要越权删
 - 新增 QML 静态检查规则放 `tools/ui_probe/lint.py`（补 qmllint 抓不到、但运行时刷屏的写法，如 `Connections` 里引用 `Window.window`）
 
 ---

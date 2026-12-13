@@ -63,3 +63,91 @@ def test_sandbox_tests_pin_platform_or_availability() -> None:
     text = (ROOT / "tests/test_adr571_src_gaps.py").read_text(encoding="utf-8")
     assert 'monkeypatch.setattr(runner, "landlock_available"' in text
     assert 'monkeypatch.setattr(runner, "seccomp_available"' in text
+
+
+# ── ADR-739：推送前三平台静态预检（本地 Linux 跑不出的 Windows 失败面）──
+
+
+def test_no_platform_path_subclass_or_instantiation_in_tests() -> None:
+    """测试不得子类化/实例化 PosixPath/WindowsPath（异平台即 NotImplementedError）。
+
+    需要 Path 子类桩时子类化平台别名 Path（ADR-529 曾子类化 PosixPath，
+    Windows CI 运行到该测试必红）。AST 扫描，注释/字符串提及不算。
+    """
+    import ast
+
+    offenders = []
+    for path in sorted((ROOT / "tests").rglob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Name) and node.id in (
+                "PosixPath",
+                "WindowsPath",
+            ):
+                offenders.append(f"{path.name}:{node.lineno}")
+    assert offenders == []
+
+
+def test_posix_signal_apis_in_tests_carry_availability_guard() -> None:
+    """测试引用 signal.alarm/SIGALRM 等 POSIX 专属 API 须带 hasattr 守卫。
+
+    Windows 无 signal.alarm/SIGALRM/SIGUSR*/SIGPIPE/SIGHUP，裸引用即
+    AttributeError（ADR-596 b13/b14 曾裸用）。文件级口径：同文件须出现
+    hasattr(signal, "alarm") 守卫（skipif 或分支均可）。
+    """
+    import ast
+
+    posix_only = {"alarm", "SIGALRM", "SIGUSR1", "SIGUSR2", "SIGPIPE", "SIGHUP"}
+    offenders = []
+    for path in sorted((ROOT / "tests").rglob("*.py")):
+        text = path.read_text(encoding="utf-8")
+        tree = ast.parse(text)
+        used = {
+            node.attr
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Attribute)
+            and isinstance(node.value, ast.Name)
+            and node.value.id == "signal"
+            and node.attr in posix_only
+        }
+        if used and 'hasattr(signal, "alarm")' not in text:
+            offenders.append(f"{path.name}:{sorted(used)}")
+    assert offenders == []
+
+
+def test_permission_bit_assertions_carry_posix_guard() -> None:
+    """S_IMODE 权限位断言所在文件须带 POSIX 守卫。
+
+    Windows 的 st_mode 权限位是合成的（0o666/0o444 按只读位），
+    断言 0o600/0o644 必红（ADR-723 曾无守卫；atomic_write/ota 两文件
+    已有 posix_only 先例）。
+    """
+    guard_tokens = ("posix_only", 'os.name == "posix"', 'sys.platform == "win32"')
+    offenders = []
+    for path in sorted((ROOT / "tests").rglob("*.py")):
+        text = path.read_text(encoding="utf-8")
+        if "S_IMODE" in text and not any(tok in text for tok in guard_tokens):
+            offenders.append(path.name)
+    assert offenders == []
+
+
+def test_ui_probe_sandbox_redirects_windows_home_keys(tmp_path: Path) -> None:
+    """ui_probe 沙箱须同时改写 USERPROFILE/APPDATA/LOCALAPPDATA。
+
+    Windows 的 Path.home() 读 USERPROFILE、platformdirs/Qt 读
+    APPDATA/LOCALAPPDATA，只改 HOME 在 Windows 上等于没隔离——
+    验收会写进用户真实数据（与 XDG 预置同类问题，见 env.py 文档）。
+    """
+    import sys
+
+    tools_dir = str(ROOT / "tools")
+    if tools_dir not in sys.path:
+        sys.path.insert(0, tools_dir)
+    from ui_probe.env import apply_env_overrides
+
+    home = tmp_path / "sandbox-home"
+    env = apply_env_overrides({}, home)
+    assert env["HOME"] == str(home)
+    assert env["USERPROFILE"] == str(home)
+    assert env["APPDATA"] == str(home / "AppData" / "Roaming")
+    assert env["LOCALAPPDATA"] == str(home / "AppData" / "Local")
