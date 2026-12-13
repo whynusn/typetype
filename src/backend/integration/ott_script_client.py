@@ -421,7 +421,7 @@ class ScriptSandbox:
             f"script-{hashlib.sha256(script_url.encode()).hexdigest()[:16]}.py"
         )
         try:
-            tmp_path.write_text(source, encoding="utf-8")
+            tmp_path.write_text(source, encoding="utf-8", newline="\n")
             os.chmod(tmp_path, 0o600)
             if not _is_owner(tmp_path):
                 log_warning("[ScriptSandbox] 临时脚本属主校验失败，拒绝执行")

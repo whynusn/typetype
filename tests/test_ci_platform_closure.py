@@ -294,3 +294,86 @@ def test_subprocess_text_mode_declares_encoding_in_product_code() -> None:
             ):
                 offenders.append(f"{path.relative_to(ROOT)}:{node.lineno}")
     assert offenders == []
+
+
+# ── ADR-741：文本写盘行尾预检（Windows CRLF 漂移面）──
+
+
+def test_text_writes_pin_lf_newline_in_product_code() -> None:
+    """产品/脚本/工具文本写盘必须显式 newline="\\n"，不吃平台行尾。
+
+    Path.write_text / open("w") 默认 newline=None：Windows 上
+    "\\n" 落盘成 CRLF。atomic_write 早已钉死 UTF-8 + LF
+    （ADR-656），但绕过它的 11 处直写（沙箱临时脚本、场景
+    seed 文件、ui_probe 报告/mock QML、旁路锁文件）仍随平台
+    漂移——seed 文本与脚本源码在 Windows 上被悄悄改字节，
+    报告文件跨平台 diff 全是行尾噪声。测试侧 fixture 写盘
+    不在此列（CRLF fixture 反而覆盖 Windows 用户文件面）。
+    """
+    import ast
+    import re
+
+    mode_re = re.compile(r"^[rwax+bt]{1,4}$")
+    offenders = []
+    roots = [ROOT / "src", ROOT / "scripts", ROOT / "tools"]
+    paths = [p for root in roots for p in sorted(root.rglob("*.py"))]
+    paths.append(ROOT / "main.py")
+    assert paths, "扫描为空——门禁没验收到任何文件，不许绿灯"
+    for path in paths:
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            func = node.func
+            if isinstance(func, ast.Attribute):
+                name = func.attr
+            elif isinstance(func, ast.Name):
+                name = func.id
+            else:
+                continue
+            keywords = {kw.arg for kw in node.keywords}
+            if name == "write_text":
+                if "newline" not in keywords:
+                    offenders.append(
+                        f"{path.relative_to(ROOT)}:{node.lineno}:write_text"
+                    )
+                continue
+            if name != "open":
+                continue
+            # builtin open(path, mode) 与 Path.open(mode) 两种形态：
+            # 前两个位置参里形如模式串的字面量即 mode。
+            mode = ""
+            candidates = list(node.args[:2]) + [
+                kw.value for kw in node.keywords if kw.arg == "mode"
+            ]
+            for cand in candidates:
+                if (
+                    isinstance(cand, ast.Constant)
+                    and isinstance(cand.value, str)
+                    and mode_re.match(cand.value)
+                ):
+                    mode = cand.value
+            if (
+                mode
+                and any(ch in mode for ch in "wax+")
+                and "b" not in mode
+                and "newline" not in keywords
+            ):
+                offenders.append(f"{path.relative_to(ROOT)}:{node.lineno}:open({mode})")
+    assert offenders == []
+
+
+def test_ui_probe_report_write_is_lf_only(tmp_path: Path) -> None:
+    """ui_probe 报告落盘字节只含 LF（Windows 上也不变 CRLF）。"""
+    import sys
+
+    tools_dir = str(ROOT / "tools")
+    if tools_dir not in sys.path:
+        sys.path.insert(0, tools_dir)
+    from ui_probe.report import SmokeReport
+
+    out = tmp_path / "report.json"
+    SmokeReport(schema="ui-probe/report@1", repo_root=str(ROOT)).write(out)
+    raw = out.read_bytes()
+    assert b"\r" not in raw
+    assert raw.endswith(b"\n")

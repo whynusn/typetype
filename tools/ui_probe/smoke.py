@@ -118,7 +118,7 @@ def run_selfcheck(repo_root: Path) -> int:
     repo_root = Path(repo_root).resolve()
     with tempfile.TemporaryDirectory(prefix="ui-probe-selfcheck-") as tmp:
         probe = Path(tmp) / "loop_probe.qml"
-        probe.write_text(_LOOP_PROBE_QML, encoding="utf-8")
+        probe.write_text(_LOOP_PROBE_QML, encoding="utf-8", newline="\n")
         harness = OffscreenHarness(repo_root)
         try:
             result = harness.load(probe)

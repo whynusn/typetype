@@ -168,7 +168,7 @@ def main(argv: list[str] | None = None) -> int:
         separators=None if args.pretty else (",", ":"),
     )
     if args.out:
-        Path(args.out).write_text(text + "\n", encoding="utf-8")
+        Path(args.out).write_text(text + "\n", encoding="utf-8", newline="\n")
         s = payload["summary"]
         print(
             f"真机验收：错误 {s['errors']}，警告 {s['warnings']}，"

@@ -269,7 +269,7 @@ def main(argv: list[str] | None = None) -> int:
         separators=None if args.pretty else (",", ":"),
     )
     if args.out:
-        Path(args.out).write_text(text + "\n", encoding="utf-8")
+        Path(args.out).write_text(text + "\n", encoding="utf-8", newline="\n")
         print(
             f"快照：{payload['summary']['total']} 个目标，"
             f"{payload['summary']['nodes']} 个节点，写入 {args.out}"

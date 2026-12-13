@@ -678,10 +678,12 @@ class ScenarioRunner:
         def _write(target: Path, payload) -> None:
             target.parent.mkdir(parents=True, exist_ok=True)
             if isinstance(payload, str):
-                target.write_text(payload, encoding="utf-8")
+                target.write_text(payload, encoding="utf-8", newline="\n")
             else:
                 target.write_text(
-                    json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8"
+                    json.dumps(payload, ensure_ascii=False, indent=2),
+                    encoding="utf-8",
+                    newline="\n",
                 )
             written.append(str(target))
 
@@ -1297,7 +1299,7 @@ def main(argv: list[str] | None = None) -> int:
         separators=None if args.pretty else (",", ":"),
     )
     if args.out:
-        Path(args.out).write_text(text + "\n", encoding="utf-8")
+        Path(args.out).write_text(text + "\n", encoding="utf-8", newline="\n")
         for r in reports:
             s = r["summary"]
             flag = "PASS" if s["failed"] == 0 and not r["setup_error"] else "FAIL"

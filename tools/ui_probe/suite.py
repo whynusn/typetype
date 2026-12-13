@@ -198,6 +198,7 @@ def main(argv: list[str] | None = None) -> int:
             )
             + "\n",
             encoding="utf-8",
+            newline="\n",
         )
 
         verdict = payload["verdict"]

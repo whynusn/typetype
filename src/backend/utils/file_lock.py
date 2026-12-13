@@ -85,7 +85,7 @@ def sidecar_lock(target: Path) -> Iterator[Path]:
     resolved = resolve_write_target(target)
     resolved.parent.mkdir(parents=True, exist_ok=True)
     lock_path = resolved.with_name(resolved.name + ".lock")
-    with lock_path.open("a+", encoding="utf-8") as f:
+    with lock_path.open("a+", encoding="utf-8", newline="\n") as f:
         lock_file_exclusive(f)
         yield resolved
 

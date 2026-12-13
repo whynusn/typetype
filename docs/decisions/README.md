@@ -757,6 +757,7 @@
 | 738 | [远端 head 合并整合——推送恢复快进](./738-remote-head-merge-integration.md) | 2026-12-13 | accepted |
 | 739 | [CI 等价预检——单进程全量 + Windows 静态危害收口](./739-ci-equivalence-preflight.md) | 2026-12-13 | accepted |
 | 740 | [文件系统语义 + 默认编码预检——macOS/Windows 专属失败面收口](./740-fs-encoding-preflight.md) | 2026-12-13 | accepted |
+| 741 | [文本写盘行尾预检——Windows CRLF 漂移面收口](./741-text-write-newline-preflight.md) | 2026-12-13 | accepted |
 
 ---
 

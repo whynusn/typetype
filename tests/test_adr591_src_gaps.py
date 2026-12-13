@@ -346,7 +346,7 @@ def test_execute_strict_returns_none_when_script_write_fails(
 ) -> None:
     monkeypatch.setattr(tempfile, "mkdtemp", _fake_mkdtemp_under(tmp_path))
 
-    def _boom(self, data, encoding=None, errors=None):
+    def _boom(self, data, encoding=None, errors=None, newline=None):
         raise OSError("boom")
 
     monkeypatch.setattr(Path, "write_text", _boom)

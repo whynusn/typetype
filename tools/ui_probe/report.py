@@ -58,7 +58,7 @@ class SmokeReport:
         return json.dumps(asdict(self), ensure_ascii=False, indent=2)
 
     def write(self, path: Path) -> None:
-        path.write_text(self.to_json() + "\n", encoding="utf-8")
+        path.write_text(self.to_json() + "\n", encoding="utf-8", newline="\n")
 
     @property
     def failed_targets(self) -> list[dict]:
