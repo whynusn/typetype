@@ -1,3 +1,4 @@
+import os
 import sqlite3
 import threading
 from datetime import datetime
@@ -168,7 +169,7 @@ class SqliteCharStatsRepository:
     def _connection(self) -> sqlite3.Connection:
         """惰性创建并复用唯一连接（调用方必须持锁）。"""
         if self._conn is None:
-            Path(self._db_path).parent.mkdir(parents=True, exist_ok=True)
+            Path(self._db_path).parent.mkdir(parents=True, exist_ok=True, mode=0o700)
             # ADR-747：库路径是 FIFO/设备时 sqlite 打开即挂死或
             # 行为未定义；已存在且非普通文件按不可用库上抛
             # （OperationalError 非损坏标记，不触发隔离重建，
@@ -180,6 +181,23 @@ class SqliteCharStatsRepository:
                     raise sqlite3.OperationalError(
                         f"数据库路径不是普通文件: {self._db_path}"
                     ) from exc
+            if self._db_path not in (":memory:", ""):
+                # ADR-748：字符统计库是个人数据。sqlite 新建库
+                # 吃 umask（022 下 0o644 全员可读），先以 0o600
+                # 预建空库（sqlite 认零长文件为空库），存量库
+                # 同步收紧；-wal/-shm 由 sqlite 按库文件权限
+                # 创建（实测继承），存量一并收紧。失败静默：
+                # 真正的不可写由下方 connect 按既有口径上抛。
+                try:
+                    fd = os.open(self._db_path, os.O_CREAT | os.O_WRONLY, 0o600)
+                    os.close(fd)
+                except OSError:
+                    pass
+                for suffix in ("", "-wal", "-shm"):
+                    try:
+                        os.chmod(f"{self._db_path}{suffix}", 0o600)
+                    except OSError:
+                        pass
             conn = sqlite3.connect(self._db_path, check_same_thread=False)
             try:
                 conn.execute("PRAGMA journal_mode=WAL")

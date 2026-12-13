@@ -117,11 +117,11 @@ def test_materialize_partial_save_failure_still_failed(tmp_path):
     real_write = snap_mod.atomic_write_text
     calls = {"n": 0}
 
-    def flaky(path, text):
+    def flaky(path, text, **kwargs):
         calls["n"] += 1
         if calls["n"] == 2:
             raise _NO_SPACE
-        return real_write(path, text)
+        return real_write(path, text, **kwargs)
 
     with mock.patch.object(snap_mod, "atomic_write_text", side_effect=flaky):
         svc.refresh_and_list_all(force=True, now=100.0)

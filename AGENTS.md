@@ -1357,3 +1357,21 @@ FIFO 行为锁（ADR-747）。
 
 **历史**：2026-12-14 ADR-747 探针实证（FIFO 上
 read_text_limited 与 store load 双双 timeout 124）。
+
+### ⚠️ 私有数据落盘必须显式 mode=0o600——默认 0o644 是导出面口径
+
+**问题**：`atomic_write` 不传 mode 时新文件强制 `0o644`、
+存量沿用旧权限。umask 022 下 config/历史/缓存全员可读；
+umask 077 下又被强制 `0o644` 覆盖用户的私有 umask。
+`mkdir` 无 mode、日志/SQLite/锁文件吃 umask，口径各异。
+
+**正确做法**：应用私有数据写面一律显式 `mode=0o600`
+（存量下次保存自动收紧）；只有用户选定路径的导出/备份
+（char_stats）用默认口径。产品 `mkdir` 一律 `mode=0o700`
+（只作用叶子），禁用 `os.makedirs`。日志/SQLite/旁路锁/
+隔离副本的低层创建面同样钉 `0o600`。门禁：
+`tests/test_ci_platform_closure.py` 私有写/mkdir AST 扫描
++ umask 022 行为锁（ADR-748）。
+
+**历史**：2026-12-14 ADR-748 探针实证（umask 022 下
+totals/锁/字统计库全 0o644，umask 077 下 totals 仍 0o644）。

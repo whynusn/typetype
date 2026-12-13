@@ -423,7 +423,7 @@ class UpdateChecker:
             return False
         dest_path = Path(dest)
         try:
-            dest_path.parent.mkdir(parents=True, exist_ok=True)
+            dest_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         except OSError:
             return False
         self._remove_file(dest_path.with_name(dest_path.name + ".part"))
@@ -461,7 +461,7 @@ class UpdateChecker:
                 self._remove_file(tmp_path)
                 return False
             try:
-                commit_staged(tmp_path, dest_path)
+                commit_staged(tmp_path, dest_path, mode=0o600)
             except OSError as e:
                 log_warning(f"[UpdateChecker] 移动临时文件失败: {dest_path} — {e}")
                 self._remove_file(tmp_path)

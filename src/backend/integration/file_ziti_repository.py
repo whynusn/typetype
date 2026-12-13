@@ -47,7 +47,7 @@ class FileZitiRepository(ZitiRepository):
             raise ValueError(
                 "文件中没有找到有效的字提示数据（格式应为：汉字<Tab>提示）"
             )
-        self._scheme_dir.mkdir(parents=True, exist_ok=True)
+        self._scheme_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
         # ADR-686：落盘名规范化为小写 .txt——旧实现保留源名，
         # Scheme.TXT 导入报成功却被 *.txt 扫描漏掉、列表与载入
         # 都找不到；同主干的大小写变体一并清理，覆盖语义唯一。
@@ -56,7 +56,7 @@ class FileZitiRepository(ZitiRepository):
         # 覆盖语义唯一。
         target = self._scheme_dir / f"{normalize_text(source.stem)}.txt"
         if source != target:
-            atomic_write_bytes(target, raw)
+            atomic_write_bytes(target, raw, mode=0o600)
         for variant in paths_with_suffixes(self._scheme_dir, {".txt"}):
             if (
                 stem_identity_key(variant.stem) == stem_identity_key(source.stem)

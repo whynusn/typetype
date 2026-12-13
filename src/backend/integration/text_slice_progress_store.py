@@ -61,7 +61,7 @@ class TextSliceProgressStore:
 
     def save(self, data: dict[str, Any]) -> bool:
         try:
-            self._path.parent.mkdir(parents=True, exist_ok=True)
+            self._path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
             with sidecar_lock(self._path) as resolved:
                 merged: dict[str, Any] = data
                 if self._baseline is not None and resolved.exists():
@@ -73,7 +73,9 @@ class TextSliceProgressStore:
                         assert isinstance(result, dict)
                         merged = result
                 atomic_write_text(
-                    resolved, json.dumps(merged, ensure_ascii=False, indent=2)
+                    resolved,
+                    json.dumps(merged, ensure_ascii=False, indent=2),
+                    mode=0o600,
                 )
         except OSError:
             # ADR-683：暂存待重试，baseline 不推进（见 load）

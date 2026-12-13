@@ -785,7 +785,7 @@ class OttFederationProvider:
             existing._profiles.update(new_profiles)
             return authority
         cache_dir = self._instance_cache_dir(authority)
-        cache_dir.mkdir(parents=True, exist_ok=True)
+        cache_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
         cache = OttCachedFetcher(
             config=self._runtime_config.ott,
             cache_dir=cache_dir,

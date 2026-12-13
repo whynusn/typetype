@@ -67,7 +67,7 @@ class JsonTypingHistoryStore(TypingHistoryStore):
         records = data.get("records", [])
         if not isinstance(records, list):
             records = []
-        self._path.parent.mkdir(parents=True, exist_ok=True)
+        self._path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         with sidecar_lock(self._path) as resolved:
             merged = records
             if self._baseline is not None and resolved.exists():
@@ -81,7 +81,7 @@ class JsonTypingHistoryStore(TypingHistoryStore):
                     merged = _merge_records(existing, self._baseline, records)
             payload = {"version": self.CURRENT_VERSION, "records": merged}
             atomic_write_text(
-                resolved, json.dumps(payload, ensure_ascii=False, indent=2)
+                resolved, json.dumps(payload, ensure_ascii=False, indent=2), mode=0o600
             )
             self._baseline = copy.deepcopy(records)
 

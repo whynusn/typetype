@@ -361,8 +361,8 @@ class FileSegmentProvider:
         ):
             return
         index_path = self._index_path()
-        index_path.parent.mkdir(parents=True, exist_ok=True)
-        atomic_write_text(index_path, json.dumps(data, ensure_ascii=False))
+        index_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        atomic_write_text(index_path, json.dumps(data, ensure_ascii=False), mode=0o600)
 
     def load_index_cache(self) -> bool:
         """尝试从磁盘加载索引缓存。返回是否成功。"""

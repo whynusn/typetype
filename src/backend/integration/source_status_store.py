@@ -148,7 +148,7 @@ class SourceStatusStore:
         self._removed: set[str] = set()
         self._root = Path(cache_dir) / "source_status"
         try:
-            self._root.mkdir(parents=True, exist_ok=True)
+            self._root.mkdir(parents=True, exist_ok=True, mode=0o700)
         except OSError:
             # 沙箱/只读环境不可写：状态 store 降级为内存 no-op（主流程不阻塞）
             pass
@@ -297,8 +297,10 @@ class SourceStatusStore:
         current = sanitize_source_status(current, authority)
         try:
             path = self._path(authority)
-            path.parent.mkdir(parents=True, exist_ok=True)
-            atomic_write_text(path, json.dumps(current, ensure_ascii=False, indent=2))
+            path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            atomic_write_text(
+                path, json.dumps(current, ensure_ascii=False, indent=2), mode=0o600
+            )
         except OSError:
             return False
         # ADR-667：状态文件 per-authority 无界累积且 list_all 全量

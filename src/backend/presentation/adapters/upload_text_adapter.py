@@ -120,13 +120,13 @@ class UploadTextAdapter(QObject):
             raise ValueError("文本内容为空")
         if len(content.encode()) > MAX_LOCAL_TEXT_BYTES:
             raise ValueError("文本内容超过 32MiB 上限")
-        os.makedirs(self._texts_dir, exist_ok=True)
+        Path(self._texts_dir).mkdir(parents=True, exist_ok=True, mode=0o700)
         safe_source_key = self._safe_filename_part(source_key, "custom")
         safe_title = self._safe_filename_part(title, "untitled")
         filename = f"{safe_source_key}_{safe_title}.txt"
         file_path = os.path.join(self._texts_dir, filename)
 
-        atomic_write_text(Path(file_path), content)
+        atomic_write_text(Path(file_path), content, mode=0o600)
 
         config_key = f"{safe_source_key}_{safe_title}"
         self._runtime_config.update_text_source(config_key, title, file_path)
@@ -150,7 +150,7 @@ class UploadTextAdapter(QObject):
         self, title: str, file_path: str, source_key: str
     ) -> None:
         """从文件路径复制到本地并更新配置。"""
-        os.makedirs(self._texts_dir, exist_ok=True)
+        Path(self._texts_dir).mkdir(parents=True, exist_ok=True, mode=0o700)
         safe_source_key = self._safe_filename_part(source_key, "custom")
         safe_title = self._safe_filename_part(title, "untitled")
         filename = f"{safe_source_key}_{safe_title}.txt"
@@ -165,7 +165,7 @@ class UploadTextAdapter(QObject):
         if not raw:
             raise ValueError("文件为空")
         decode_local_text(raw)  # 不可解码在此抛错，报失败
-        atomic_write_bytes(Path(dest_path), raw)
+        atomic_write_bytes(Path(dest_path), raw, mode=0o600)
 
         config_key = f"{safe_source_key}_{safe_title}"
         self._runtime_config.update_text_source(config_key, title, dest_path)

@@ -103,8 +103,10 @@ class EntrySnapshotStore:
         )
         path = self._path(authority, str(entry_id))
         try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            atomic_write_text(path, json.dumps(payload, ensure_ascii=False, indent=2))
+            path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            atomic_write_text(
+                path, json.dumps(payload, ensure_ascii=False, indent=2), mode=0o600
+            )
         except OSError:
             # ADR-685：写失败如实回 False——此前静默吞错，物化层
             # 照常报刷新成功、记源 ok，还 prune 掉旧快照，新条目
@@ -262,7 +264,7 @@ class EntrySnapshotStore:
         try:
             if self._root.exists():
                 shutil.rmtree(self._root)
-                self._root.mkdir(parents=True, exist_ok=True)
+                self._root.mkdir(parents=True, exist_ok=True, mode=0o700)
         except OSError:
             pass
 

@@ -437,7 +437,7 @@ class OttCachedFetcher:
         try:
             if self._cache_dir.exists():
                 shutil.rmtree(self._cache_dir)
-                self._cache_dir.mkdir(parents=True, exist_ok=True)
+                self._cache_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
         except OSError:
             log_warning("[OttCachedFetcher] 清除缓存失败")
 
@@ -455,8 +455,10 @@ class OttCachedFetcher:
     def write_cache(self, cache_key: str, data: dict) -> None:
         path = self.cache_path(cache_key)
         try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            atomic_write_text(path, json.dumps(data, ensure_ascii=False, indent=2))
+            path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            atomic_write_text(
+                path, json.dumps(data, ensure_ascii=False, indent=2), mode=0o600
+            )
         except OSError:
             return
         # ADR-667：写后总量配额淘汰（节流 + 宽限 + 保护刚写文件）。

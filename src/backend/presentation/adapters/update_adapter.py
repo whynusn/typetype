@@ -421,7 +421,7 @@ class UpdateAdapter(QObject):
         Python 版本漂移：3.12 警告、3.14 改默认）。
         """
         stage_root = stage_dir.resolve()
-        stage_root.mkdir(parents=True, exist_ok=True)
+        stage_root.mkdir(parents=True, exist_ok=True, mode=0o700)
         if archive_path.name.endswith(".zip"):
             self._reject_zip_member_overflow(archive_path)
             with zipfile.ZipFile(archive_path) as zf:

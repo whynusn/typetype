@@ -849,11 +849,11 @@ class RuntimeConfig:
         """迁移后的 v2 配置写回磁盘（文件锁 + 原子写，复用 _save_to_file 思路）。"""
         target_path = Path(config_path)
         try:
-            target_path.parent.mkdir(parents=True, exist_ok=True)
+            target_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
             text = json.dumps(data, ensure_ascii=False, indent=4) + "\n"
             with _config_lock(target_path) as resolved:
-                staged = stage_bytes(resolved, text.encode("utf-8"))
-                commit_staged(staged, resolved)
+                staged = stage_bytes(resolved, text.encode("utf-8"), mode=0o600)
+                commit_staged(staged, resolved, mode=0o600)
         except Exception as e:
             log_error(f"[RuntimeConfig] 迁移后写回配置失败：{e}")
 
@@ -946,12 +946,13 @@ class RuntimeConfig:
             cls._ensure_config_sections(target)
             return str(target)
 
-        target.parent.mkdir(parents=True, exist_ok=True)
+        target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         atomic_write_text(
             target,
             json.dumps(
                 cls._fresh_with_builtin()._to_dict(), ensure_ascii=False, indent=4
             ),
+            mode=0o600,
         )
         return str(target)
 
@@ -966,8 +967,8 @@ class RuntimeConfig:
         锁一直持有到 replace 落盘。
         """
         with _config_lock(target) as resolved:
-            staged = stage_bytes(resolved, text.encode("utf-8"))
-            commit_staged(staged, resolved)
+            staged = stage_bytes(resolved, text.encode("utf-8"), mode=0o600)
+            commit_staged(staged, resolved, mode=0o600)
 
     @classmethod
     def _ensure_config_sections(cls, target: Path) -> None:
@@ -1654,7 +1655,7 @@ class RuntimeConfig:
         )
         try:
             new_data = self._to_dict()
-            target_path.parent.mkdir(parents=True, exist_ok=True)
+            target_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
             with _config_lock(target_path) as resolved:
                 existing: dict = {}
                 if resolved.exists() and resolved.stat().st_size > 0:
@@ -1694,8 +1695,8 @@ class RuntimeConfig:
                     merged["ui"] = clean_ui_section(merged["ui"])
 
                 text = json.dumps(merged, ensure_ascii=False, indent=4) + "\n"
-                staged = stage_bytes(resolved, text.encode("utf-8"))
-                commit_staged(staged, resolved)
+                staged = stage_bytes(resolved, text.encode("utf-8"), mode=0o600)
+                commit_staged(staged, resolved, mode=0o600)
                 self._config_path = str(target_path)
                 self._baseline_data = copy.deepcopy(new_data)
                 self._ui_dirty = False

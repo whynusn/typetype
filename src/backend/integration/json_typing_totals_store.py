@@ -40,7 +40,7 @@ class JsonTypingTotalsStore:
         return data
 
     def save(self, data: dict[str, Any]) -> None:
-        self._path.parent.mkdir(parents=True, exist_ok=True)
+        self._path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         with sidecar_lock(self._path) as resolved:
             merged = data
             if self._baseline is not None and resolved.exists():
@@ -48,7 +48,7 @@ class JsonTypingTotalsStore:
                 if existing or not self._baseline:
                     merged = _merge_totals(existing, self._baseline, data)
             atomic_write_text(
-                resolved, json.dumps(merged, ensure_ascii=False, indent=2)
+                resolved, json.dumps(merged, ensure_ascii=False, indent=2), mode=0o600
             )
             self._baseline = copy.deepcopy(data)
 

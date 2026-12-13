@@ -81,7 +81,7 @@ class OpenLibraryViewStateStore:
     def save_expanded(self, expanded: dict[str, bool]) -> bool:
         expanded = clean_expanded_state(expanded)  # ADR-710：写入侧同口径
         try:
-            self._path.parent.mkdir(parents=True, exist_ok=True)
+            self._path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
             with sidecar_lock(self._path) as resolved:
                 merged = expanded
                 if self._baseline is not None and resolved.exists():
@@ -95,6 +95,7 @@ class OpenLibraryViewStateStore:
                 atomic_write_text(
                     resolved,
                     json.dumps({"expanded": merged}, ensure_ascii=False, indent=2),
+                    mode=0o600,
                 )
         except OSError:
             # ADR-683：暂存待重试，baseline 不推进（见 load_expanded）

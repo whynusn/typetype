@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import copy
 import math
+import os
 import stat
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -84,7 +85,7 @@ def sidecar_lock(target: Path) -> Iterator[Path]:
     if not isinstance(target, Path) or not target.name or "\x00" in str(target):
         raise ValueError(f"锁目标非法: {type(target).__name__}")
     resolved = resolve_write_target(target)
-    resolved.parent.mkdir(parents=True, exist_ok=True)
+    resolved.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     lock_path = resolved.with_name(resolved.name + ".lock")
     # ADR-747：锁路径被预置特殊文件（FIFO/目录/设备）时不打开
     # 它——按锁不可用降级无锁（与 lock_file_exclusive 同口径），
@@ -96,7 +97,10 @@ def sidecar_lock(target: Path) -> Iterator[Path]:
     if lock_stat is not None and not stat.S_ISREG(lock_stat.st_mode):
         yield resolved
         return
-    with lock_path.open("a+", encoding="utf-8", newline="\n") as f:
+    # ADR-748：锁文件新建即 0o600，不吃 umask 022 的全员可读
+    # （空文件无内容，但与数据文件同目录同口径）。
+    lock_fd = os.open(lock_path, os.O_CREAT | os.O_RDWR | os.O_APPEND, 0o600)
+    with os.fdopen(lock_fd, "a+", encoding="utf-8", newline="\n") as f:
         lock_file_exclusive(f)
         yield resolved
 

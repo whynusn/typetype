@@ -1188,8 +1188,8 @@ def test_no_unguarded_read_open_in_product_code() -> None:
         ("src/backend/integration/update_checker.py", "tmp_path", "wb"),
         ("src/backend/utils/atomic_write.py", "staged", "wb"),
         ("src/backend/utils/atomic_write.py", "staged", "r+b"),
-        # 锁文件已 stat 预检特殊文件降级（ADR-747）
-        ("src/backend/utils/file_lock.py", "lock_path", "a+"),
+        # 锁文件已 stat 预检特殊文件降级（ADR-747），
+        # 打开改走 os.open 0o600（ADR-748），不在此列。
         # 自有下载归档（mkdtemp 内普通文件）
         ("src/backend/presentation/adapters/update_adapter.py", "archive_path", "rb"),
         ("src/backend/presentation/adapters/update_adapter.py", "tarfile", "r:gz"),
@@ -1297,3 +1297,169 @@ def test_special_file_surfaces_degrade_not_hang(tmp_path: Path) -> None:
     # file:// 订阅指向 FIFO：按订阅失败吸收，立即返回 None
     assert _fetch_bytes(fifo.as_uri(), 1024) is None
     assert _load_raw_manifest(fifo.as_uri(), lambda url: None) is None
+
+
+# --- ADR-748：权限预检（应用私有数据不全员可读） ---
+
+
+def test_private_atomic_writes_carry_mode_600() -> None:
+    """私有数据原子写必须显式 mode=0o600，导出面除外。
+
+    ADR-748 探针：此前 mode=0o600 无一调用方传，umask 022
+    下 config/历史/缓存全员可读，umask 077 下又被默认
+    0o644 覆盖用户的私有 umask。唯一豁免是
+    char_stats_adapter 的用户选定路径导出/备份（默认口径
+    保留存量权限、新文件 0o644）。扫描为空也红。
+    """
+    import ast
+
+    write_funcs = {
+        "atomic_write_text",
+        "atomic_write_bytes",
+        "atomic_copy_file",
+        "stage_bytes",
+        "commit_staged",
+    }
+    export_file = "src/backend/presentation/adapters/char_stats_adapter.py"
+    found = 0
+    export_found = 0
+    offenders: list[str] = []
+    for path in sorted((ROOT / "src").rglob("*.py")) + [ROOT / "main.py"]:
+        rel = path.relative_to(ROOT).as_posix()
+        if rel == "src/backend/utils/atomic_write.py":
+            continue
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            if not (isinstance(node.func, ast.Name) and node.func.id in write_funcs):
+                continue
+            if rel == export_file:
+                export_found += 1
+                continue
+            found += 1
+            mode = next((kw.value for kw in node.keywords if kw.arg == "mode"), None)
+            if not (isinstance(mode, ast.Constant) and mode.value == 0o600):
+                offenders.append(f"{rel}:{node.lineno} {node.func.id}")
+    assert found >= 28, f"私有写扫描疑似失效，只找到 {found} 处"
+    assert export_found >= 10, f"导出面扫描疑似失效，只找到 {export_found} 处"
+    assert offenders == []
+
+
+def test_product_mkdir_private_leaf_and_no_makedirs() -> None:
+    """产品 mkdir 叶子目录一律 mode=0o700，禁用 os.makedirs。
+
+    mkdir 的 mode 只作用于叶子（父级保持默认，实测），
+    应用数据/配置/缓存目录新建即属主独占；存量目录不
+    收紧（可能是用户布置的共享/同步目录）。os.makedirs
+    的 mode 语义与 Path.mkdir 不同，统一禁用防口径分叉。
+    """
+    import ast
+
+    found = 0
+    offenders: list[str] = []
+    for path in sorted((ROOT / "src").rglob("*.py")) + [ROOT / "main.py"]:
+        rel = path.relative_to(ROOT).as_posix()
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call) or not isinstance(
+                node.func, ast.Attribute
+            ):
+                continue
+            if node.func.attr == "makedirs":
+                offenders.append(f"{rel}:{node.lineno} makedirs")
+            elif node.func.attr == "mkdir":
+                found += 1
+                mode = next(
+                    (kw.value for kw in node.keywords if kw.arg == "mode"), None
+                )
+                if not (isinstance(mode, ast.Constant) and mode.value == 0o700):
+                    offenders.append(f"{rel}:{node.lineno} mkdir")
+    assert found >= 30, f"mkdir 扫描疑似失效，只找到 {found} 处"
+    assert offenders == []
+
+
+def test_private_file_creation_sites_pin_mode() -> None:
+    """第三方/低层创建面静态钉 0o600（日志/SQLite/锁/隔离）。
+
+    这些面不走 atomic_write：RotatingFileHandler 子类 _open、
+    sqlite 预建空库、旁路锁 os.open、隔离副本 chmod，
+    任一回退到吃 umask 即全员可读，删钉即红。
+    """
+    checks = {
+        "src/backend/utils/logger.py": "os.O_CREAT | os.O_APPEND | os.O_WRONLY, 0o600",
+        "src/backend/integration/sqlite_char_stats_repository.py": (
+            "os.O_CREAT | os.O_WRONLY, 0o600"
+        ),
+        "src/backend/utils/file_lock.py": "os.O_CREAT | os.O_RDWR | os.O_APPEND, 0o600",
+        "src/backend/utils/quarantine.py": "os.chmod(dest, 0o600)",
+    }
+    for rel, needle in checks.items():
+        assert needle in (ROOT / rel).read_text(encoding="utf-8"), rel
+
+
+def test_private_data_modes_under_umask_022(tmp_path: Path, monkeypatch) -> None:
+    """umask 022 下私有数据 0o600/目录 0o700，导出保持默认。
+
+    行为锁：store 新建与存量收紧、锁文件、SQLite 库与
+    WAL/SHM、日志新建、导出新文件 0o644 且存量权限保留。
+    Windows 权限位是合成的，跳过行为部分。
+    """
+    import os
+    import stat
+    import sys
+
+    if os.name != "posix":
+        return
+    sys.path.insert(0, str(ROOT / "src"))
+    from backend.integration.json_typing_totals_store import JsonTypingTotalsStore
+    from backend.integration.sqlite_char_stats_repository import (
+        SqliteCharStatsRepository,
+    )
+    from backend.utils import logger as logger_module
+    from backend.utils.atomic_write import atomic_write_text
+
+    def mode_of(path: Path) -> int:
+        return stat.S_IMODE(path.stat().st_mode)
+
+    old_mask = os.umask(0o022)
+    try:
+        totals = tmp_path / "data" / "totals.json"
+        JsonTypingTotalsStore(totals).save({"total_chars": 1})
+        assert mode_of(tmp_path / "data") == 0o700
+        assert mode_of(totals) == 0o600
+        assert mode_of(tmp_path / "data" / "totals.json.lock") == 0o600
+        # 存量全员可读文件下次保存收紧
+        os.chmod(totals, 0o644)
+        JsonTypingTotalsStore(totals).save({"total_chars": 2})
+        assert mode_of(totals) == 0o600
+
+        repo = SqliteCharStatsRepository(str(tmp_path / "stats.db"))
+        try:
+            repo.init_db()
+            assert mode_of(tmp_path / "stats.db") == 0o600
+            for suffix in ("-wal", "-shm"):
+                side = tmp_path / f"stats.db{suffix}"
+                if side.exists():
+                    assert mode_of(side) == 0o600, suffix
+        finally:
+            repo.close()
+
+        log_file = tmp_path / "logs" / "app.log"
+        monkeypatch.setenv("TYPETYPE_LOG_FILE", str(log_file))
+        try:
+            logger_module._setup_logging()
+            assert mode_of(log_file) == 0o600
+            assert mode_of(tmp_path / "logs") == 0o700
+        finally:
+            logger_module._setup_logging()
+
+        # 导出面默认口径不变：新文件 0o644，存量权限保留
+        export = tmp_path / "export.json"
+        atomic_write_text(export, "{}")
+        assert mode_of(export) == 0o644
+        os.chmod(export, 0o600)
+        atomic_write_text(export, "{}")
+        assert mode_of(export) == 0o600
+    finally:
+        os.umask(old_mask)

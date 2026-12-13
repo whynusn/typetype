@@ -1,4 +1,4 @@
-<!-- 状态: active | 最后验证: 2026-12-13 -->
+<!-- 状态: active | 最后验证: 2026-12-14 -->
 # 架构决策记录
 
 > 记录重要的架构决策及其上下文。每个 ADR 包含：背景、选项、决策、影响。
@@ -764,6 +764,7 @@
 | 745 | [环境路径根预检——XDG/APPDATA 不依赖可解析 home、相对根不落 cwd](./745-env-path-roots-preflight.md) | 2026-12-13 | accepted |
 | 746 | [locale 等价预检——非 UTF-8 文件系统编码入口自重启](./746-locale-preflight.md) | 2026-12-13 | accepted |
 | 747 | [特殊文件预检——FIFO/设备读面拒绝不挂死](./747-special-file-preflight.md) | 2026-12-14 | accepted |
+| 748 | [权限预检——应用私有数据不全员可读](./748-permission-preflight.md) | 2026-12-14 | accepted |
 
 ---
 

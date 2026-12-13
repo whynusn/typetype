@@ -87,7 +87,7 @@ class RepoManifestCache:
         router: "SmartRouteSelector | None" = None,
     ) -> None:
         self._cache_dir = cache_dir
-        self._cache_dir.mkdir(parents=True, exist_ok=True)
+        self._cache_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
         self._client = http_client
         self._async_executor = async_executor
         self._runtime_config = runtime_config
@@ -485,8 +485,10 @@ class RepoManifestCache:
     def _write_cache(self, cache_key: str, data: dict) -> None:
         path = self.cache_path(cache_key)
         try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            atomic_write_text(path, json.dumps(data, ensure_ascii=False, indent=2))
+            path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            atomic_write_text(
+                path, json.dumps(data, ensure_ascii=False, indent=2), mode=0o600
+            )
         except OSError:
             return
         # ADR-667：退订/换源留下的旧 manifest 键靠总量配额淘汰；
@@ -607,7 +609,7 @@ class RepoManifestCache:
             if url is None:
                 if self._cache_dir.exists():
                     shutil.rmtree(self._cache_dir)
-                    self._cache_dir.mkdir(parents=True, exist_ok=True)
+                    self._cache_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
             else:
                 keys = {repo_cache_key(url)}
                 if pinned_ref:

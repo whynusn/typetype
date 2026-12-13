@@ -118,7 +118,7 @@ def _seed_dir(source_dir: Path, target_dir: Path, suffixes: set[str]) -> int:
     """
     if not source_dir.exists():
         return 0
-    target_dir.mkdir(parents=True, exist_ok=True)
+    target_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
     # ADR-695：已占身份按主干身份键（大小写/NFC-NFD 变体
     # 同身份），不向已有变体旁再播一份视觉同名文件。
     taken_stems = {
@@ -135,7 +135,9 @@ def _seed_dir(source_dir: Path, target_dir: Path, suffixes: set[str]) -> int:
             or stem_identity_key(source_file.stem) in taken_stems
         ):
             continue
-        atomic_copy_file(source_file, target_dir / normalize_text(source_file.name))
+        atomic_copy_file(
+            source_file, target_dir / normalize_text(source_file.name), mode=0o600
+        )
         taken_stems.add(stem_identity_key(source_file.stem))
         copied += 1
     return copied

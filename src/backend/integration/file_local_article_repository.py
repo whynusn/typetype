@@ -96,7 +96,7 @@ class FileLocalArticleRepository(LocalArticleRepository):
         if not self._pending:
             return True
         try:
-            self._article_dir.mkdir(parents=True, exist_ok=True)
+            self._article_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
             # ADR-679：读-改-写全程持旁路锁，他方进度不被覆盖
             with sidecar_lock(self._progress_file):
                 progress = self._read_progress()
@@ -105,6 +105,7 @@ class FileLocalArticleRepository(LocalArticleRepository):
                 atomic_write_text(
                     self._progress_file,
                     json.dumps(progress, ensure_ascii=False, indent=2, sort_keys=True),
+                    mode=0o600,
                 )
         except OSError:
             return False
@@ -256,6 +257,7 @@ class FileLocalArticleRepository(LocalArticleRepository):
                         json.dumps(
                             progress, ensure_ascii=False, indent=2, sort_keys=True
                         ),
+                        mode=0o600,
                     )
         except OSError:
             pass
@@ -327,6 +329,7 @@ class FileLocalArticleRepository(LocalArticleRepository):
                         json.dumps(
                             progress, ensure_ascii=False, indent=2, sort_keys=True
                         ),
+                        mode=0o600,
                     )
         except OSError:
             if pending_segment is None:

@@ -62,7 +62,7 @@ class FileFontRepository(FontRepository):
         if src.suffix.lower() not in self._FONT_EXTENSIONS:
             raise ValueError(f"不支持的字体格式: {src.suffix}")
 
-        self._user_dir.mkdir(parents=True, exist_ok=True)
+        self._user_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
         dest = self._user_dir / src.name
         # ADR-686：字体身份键是主干名，A.otf 与既有 A.ttf 是同一
         # 身份——只查同名文件会放行双份同名条目，删一个另一个复活。
@@ -76,7 +76,7 @@ class FileFontRepository(FontRepository):
         data = read_bytes_limited(src, self._MAX_FONT_BYTES)
         if data[:4] not in self._FONT_MAGICS:
             raise ValueError("不是有效的字体文件（sfnt 头校验失败）")
-        atomic_write_bytes(dest, data)
+        atomic_write_bytes(dest, data, mode=0o600)
         log_info(f"[FileFontRepository] 字体文件已复制: {dest.name}")
         return FontEntry(
             name=dest.stem,

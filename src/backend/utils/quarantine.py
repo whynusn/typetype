@@ -72,6 +72,13 @@ def quarantine_corrupt_file(path: str | Path) -> Path | None:
         os.utime(dest)
     except OSError:
         pass
+    # ADR-748：隔离副本是整份个人数据，收紧到 0o600（存量
+    # 文件可能是旧口径的 0o644）；符号链接不跟随收紧。
+    if not dest.is_symlink():
+        try:
+            os.chmod(dest, 0o600)
+        except OSError:
+            pass
     _prune_old_quarantines(target)
     return dest
 

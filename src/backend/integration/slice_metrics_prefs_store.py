@@ -92,7 +92,7 @@ class SliceMetricsPrefsStore:
         # ADR-701：写入口同口径清洗，毒化入参不落盘/不暂存驻留
         prefs = sanitize_slice_metrics_prefs(prefs, self._DEFAULTS)
         try:
-            self._path.parent.mkdir(parents=True, exist_ok=True)
+            self._path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
             with sidecar_lock(self._path) as resolved:
                 merged: dict[str, Any] = prefs
                 if self._baseline is not None and resolved.exists():
@@ -106,7 +106,9 @@ class SliceMetricsPrefsStore:
                         assert isinstance(result, dict)
                         merged = result
                 atomic_write_text(
-                    resolved, json.dumps(merged, ensure_ascii=False, indent=2)
+                    resolved,
+                    json.dumps(merged, ensure_ascii=False, indent=2),
+                    mode=0o600,
                 )
         except OSError:
             # ADR-683：暂存待重试，baseline 不推进（见 load）

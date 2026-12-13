@@ -105,7 +105,7 @@ class ScriptCache:
         router: "SmartRouteSelector | None" = None,
     ) -> None:
         self._cache_dir = cache_dir
-        self._cache_dir.mkdir(parents=True, exist_ok=True)
+        self._cache_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
         self._client = http_client
         self._enabled = enabled
         self._ttl_seconds = ttl_seconds
@@ -292,7 +292,7 @@ class ScriptCache:
     def _write_cache(self, cache_key: str, source: str) -> None:
         path = self.cache_path(cache_key)
         try:
-            atomic_write_text(path, source)
+            atomic_write_text(path, source, mode=0o600)
         except OSError:
             return
         # ADR-667：脚本缓存总量配额淘汰（单文件 256 KiB 上限之外）。

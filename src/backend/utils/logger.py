@@ -84,6 +84,20 @@ def _get_log_level() -> int:
 _OWNED_MARK = "_typetype_owned_handler"
 
 
+class _PrivateRotatingFileHandler(RotatingFileHandler):
+    """新建与轮转出的日志文件一律 0o600（ADR-748）。
+
+    RotatingFileHandler 不收 FileHandler 的 opener 参数，
+    重写 _open 以 os.open 钉创建权限，不吃 umask 022 的
+    全员可读；存量文件打开不改权限（默认路径存量由
+    _setup_logging 收紧，用户显式路径不收紧）。
+    """
+
+    def _open(self):  # noqa: ANN202 - 与 logging 内部口径一致
+        fd = os.open(self.baseFilename, os.O_CREAT | os.O_APPEND | os.O_WRONLY, 0o600)
+        return os.fdopen(fd, self.mode, encoding=self.encoding, errors=self.errors)
+
+
 def _resolve_log_file() -> Path:
     override = os.getenv("TYPETYPE_LOG_FILE", "").strip()
     if override:
@@ -131,13 +145,25 @@ def _setup_logging() -> None:
     # Rotating file handler (only if the log directory is usable)
     try:
         log_file = _resolve_log_file()
-        log_file.parent.mkdir(parents=True, exist_ok=True)
+        log_file.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         # ADR-747：日志路径是 FIFO 时 RotatingFileHandler 打开
         # 即阻塞、import 期挂死；已存在且非普通文件则抛 OSError
         # 走下方降级（关文件日志，控制台照常）。
         if log_file.exists():
             ensure_regular_file(log_file)
-        file_handler = RotatingFileHandler(
+            # ADR-748：默认日志路径的存量文件收紧到 0o600
+            # （日志含本机路径与错误细节，旧口径 umask 022
+            # 下全员可读）；用户显式 TYPETYPE_LOG_FILE 指向的
+            # 文件不收紧（可能是共享收集路径），只管新建。
+            # 符号链接不跟随收紧，免得改到链接目标的权限。
+            if not os.getenv("TYPETYPE_LOG_FILE", "").strip() and (
+                not log_file.is_symlink()
+            ):
+                try:
+                    os.chmod(log_file, 0o600)
+                except OSError:
+                    pass
+        file_handler = _PrivateRotatingFileHandler(
             log_file,
             maxBytes=_MAX_SIZE,
             backupCount=_BACKUP_COUNT,
