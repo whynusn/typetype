@@ -236,9 +236,12 @@ def test_write_surface_inventory():
     应改走 utils.atomic_write。
     """
     allowed = {
-        ("src/backend/utils/atomic_write.py", "open"): 1,
-        # ADR-678：atomic_copy_file + commit_staged 跨目录重 staged
-        ("src/backend/utils/atomic_write.py", "copyfile"): 2,
+        # stage_bytes 写 staged + atomic_copy_file 写 staged
+        # （ADR-747 源改 open_regular_file + copyfileobj，
+        # 不再 shutil.copyfile 直拷源）
+        ("src/backend/utils/atomic_write.py", "open"): 2,
+        # ADR-678：commit_staged 跨目录重 staged
+        ("src/backend/utils/atomic_write.py", "copyfile"): 1,
         ("src/backend/integration/ott_script_client.py", "write_text"): 1,
         ("src/backend/integration/update_checker.py", "open"): 2,
         ("src/backend/presentation/adapters/update_adapter.py", "copy2"): 1,

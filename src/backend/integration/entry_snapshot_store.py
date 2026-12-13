@@ -23,6 +23,7 @@ from ..utils.cache_quota import (
     SNAPSHOT_CACHE_MAX_FILES,
     maybe_prune_cache,
 )
+from ..utils.file_read import open_regular_file
 from ..utils.safe_json import bounded_json_load
 from ..ott_sdk.snapshot_store import (
     authority_dir_name,
@@ -131,7 +132,7 @@ class EntrySnapshotStore:
             path = self._path(authority, entry_id)
             if not path.exists():
                 return None
-            with path.open(encoding="utf-8") as f:
+            with open_regular_file(path, encoding="utf-8") as f:
                 data = bounded_json_load(f)
         except (OSError, json.JSONDecodeError, ValueError, TypeError):
             return None
@@ -176,7 +177,7 @@ class EntrySnapshotStore:
                         continue
                     # authority 从快照内冗余字段反查（哈希目录不可逆推原值）
                     try:
-                        with path.open(encoding="utf-8") as f:
+                        with open_regular_file(path, encoding="utf-8") as f:
                             raw = bounded_json_load(f)
                     except (OSError, json.JSONDecodeError, ValueError, TypeError):
                         continue
@@ -230,7 +231,7 @@ class EntrySnapshotStore:
                 # authority 从哈希目录反查：快照内冗余 _authority 字段
                 for path in authority_dir.glob("*.json"):
                     try:
-                        with path.open(encoding="utf-8") as f:
+                        with open_regular_file(path, encoding="utf-8") as f:
                             data = bounded_json_load(f)
                     except (OSError, json.JSONDecodeError, ValueError, TypeError):
                         continue

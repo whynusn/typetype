@@ -24,6 +24,7 @@ import hashlib
 import ipaddress
 import json
 import os
+import stat
 import subprocess
 import sys
 import types
@@ -1184,9 +1185,20 @@ def run_script(
     sys.modules["httpx"] = _build_httpx_wrapper(gate)
     safe_globals["httpx"] = sys.modules["httpx"]
 
-    # 读取脚本源码
+    # 读取脚本源码。ADR-747：只认普通文件——FIFO 打开即阻塞，
+    # runner 会挂死到父进程超时；O_NONBLOCK + fstat 判定，
+    # 非普通文件按无法读取处理（runner 独立脚本，内联同口径）。
     try:
-        with open(script_path, encoding="utf-8") as f:
+        _flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)
+        _flags |= getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_BINARY", 0)
+        _fd = os.open(script_path, _flags)
+        try:
+            if not stat.S_ISREG(os.fstat(_fd).st_mode):
+                raise OSError(errno.EINVAL, "不是普通文件", str(script_path))
+        except BaseException:
+            os.close(_fd)
+            raise
+        with os.fdopen(_fd, encoding="utf-8") as f:
             source = f.read(_SCRIPT_MAX_BYTES)  # 256KB 上限（与 client 同值）
     except OSError as e:
         raise RuntimeError(f"无法读取脚本: {e}") from e

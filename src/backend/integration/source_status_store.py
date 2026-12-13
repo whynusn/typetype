@@ -27,6 +27,7 @@ from ..utils.cache_quota import (
     SOURCE_STATUS_MAX_FILES,
     maybe_prune_cache,
 )
+from ..utils.file_read import open_regular_file
 from ..utils.safe_json import bounded_json_load
 from ..utils.safe_numbers import clamp_count, finite_float, finite_int
 
@@ -175,7 +176,7 @@ class SourceStatusStore:
             path = self._path(authority)
             if not path.exists():
                 return self._empty_status(authority)
-            with path.open(encoding="utf-8") as f:
+            with open_regular_file(path, encoding="utf-8") as f:
                 data = bounded_json_load(f)
         except (OSError, json.JSONDecodeError, ValueError, TypeError):
             return self._empty_status(authority)
@@ -192,7 +193,7 @@ class SourceStatusStore:
                 if not path.is_file():
                     continue
                 try:
-                    with path.open(encoding="utf-8") as f:
+                    with open_regular_file(path, encoding="utf-8") as f:
                         raw = bounded_json_load(f)
                 except (OSError, json.JSONDecodeError, ValueError, TypeError):
                     continue

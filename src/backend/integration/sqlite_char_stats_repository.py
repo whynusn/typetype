@@ -13,6 +13,7 @@ from ..models.entity.char_stat import (
     sanitize_last_seen,
     sanitize_stat_count,
 )
+from ..utils.file_read import ensure_regular_file
 from ..utils.quarantine import quarantine_corrupt_file
 from ..utils.safe_numbers import finite_float
 
@@ -168,6 +169,17 @@ class SqliteCharStatsRepository:
         """惰性创建并复用唯一连接（调用方必须持锁）。"""
         if self._conn is None:
             Path(self._db_path).parent.mkdir(parents=True, exist_ok=True)
+            # ADR-747：库路径是 FIFO/设备时 sqlite 打开即挂死或
+            # 行为未定义；已存在且非普通文件按不可用库上抛
+            # （OperationalError 非损坏标记，不触发隔离重建，
+            # 与 locked/readonly 同口径）。不存在时照常新建。
+            if self._db_path not in (":memory:", "") and Path(self._db_path).exists():
+                try:
+                    ensure_regular_file(self._db_path)
+                except OSError as exc:
+                    raise sqlite3.OperationalError(
+                        f"数据库路径不是普通文件: {self._db_path}"
+                    ) from exc
             conn = sqlite3.connect(self._db_path, check_same_thread=False)
             try:
                 conn.execute("PRAGMA journal_mode=WAL")

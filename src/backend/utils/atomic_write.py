@@ -49,6 +49,8 @@ import stat
 import tempfile
 from pathlib import Path
 
+from .file_read import open_regular_file
+
 # ADR-723：直达面形状收口。path 只认 str / Path（int 会被 open
 # 当 fd、容器会在深处裸崩）；mode 只认 0..0o777 的真 int——
 # bool / 负数 / 特殊位（setuid 等）/ 非 int 一律按未给处理
@@ -227,7 +229,9 @@ def atomic_copy_file(source: Path, dest: Path, mode: int | None = None) -> None:
     dest = resolve_write_target(dest)
     staged = make_staged_path(dest)
     try:
-        shutil.copyfile(source, staged)
+        # ADR-747：源只认普通文件，FIFO 源 copyfile 打开即挂死。
+        with open_regular_file(source, "rb") as src_f, staged.open("wb") as dst_f:
+            shutil.copyfileobj(src_f, dst_f)
     except BaseException:
         discard_staged(staged)
         raise

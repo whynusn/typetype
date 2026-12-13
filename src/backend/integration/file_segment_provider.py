@@ -11,7 +11,12 @@ from charset_normalizer import from_path
 
 from ..config.app_paths import user_indexes_dir
 from ..utils.atomic_write import atomic_write_text
-from ..utils.file_read import MAX_LOCAL_JSON_BYTES, read_text_limited
+from ..utils.file_read import (
+    MAX_LOCAL_JSON_BYTES,
+    ensure_regular_file,
+    open_regular_file,
+    read_text_limited,
+)
 from ..utils.safe_json import bounded_json_loads
 
 _INDEX_INTERVAL = 10_000  # 每 10000 个字符记录一个索引点
@@ -170,6 +175,8 @@ class FileSegmentProvider:
     def _detect_encoding(self) -> str:
         if self._encoding is not None:
             return self._encoding
+        # ADR-747：from_path 内部打开文件，FIFO 会挂死，先 stat 预检。
+        ensure_regular_file(self._path)
         result = from_path(self._path).best()
         self._encoding = result.encoding if result else "utf-8"
         return self._encoding
@@ -177,7 +184,7 @@ class FileSegmentProvider:
     def _count_chars(self) -> int:
         encoding = self._detect_encoding()
         total = 0
-        with self._path.open("r", encoding=encoding) as f:
+        with open_regular_file(self._path, encoding=encoding) as f:
             while True:
                 chunk = f.read(64 * 1024)
                 if not chunk:
@@ -188,7 +195,7 @@ class FileSegmentProvider:
     def _read_all(self) -> str:
         # 调用方已保证字符数 < _SMALL_FILE_MAX_CHARS（ADR-664）。
         encoding = self._detect_encoding()
-        with self._path.open("r", encoding=encoding) as f:
+        with open_regular_file(self._path, encoding=encoding) as f:
             return "".join(iter(lambda: f.read(64 * 1024), ""))
 
     def _build_index(self) -> None:
@@ -207,7 +214,7 @@ class FileSegmentProvider:
         self._index = [(0, 0)]
         char_count = 0
         bom_len = len("".encode(encoding, errors="replace"))
-        with self._path.open("rb") as f:
+        with open_regular_file(self._path, "rb") as f:
             decoder = codecs.getincrementaldecoder(encoding)(errors="replace")
             while True:
                 raw = f.read(64 * 1024)
@@ -259,7 +266,7 @@ class FileSegmentProvider:
         table = _MIDSTREAM_BOM_CODECS.get(normalized)
         if table is None:
             return encoding, 0
-        with self._path.open("rb") as f:
+        with open_regular_file(self._path, "rb") as f:
             head = f.read(4)
         for bom, codec in table:
             if head.startswith(bom):
@@ -285,7 +292,7 @@ class FileSegmentProvider:
         remaining_take = length
         parts: list[str] = []
 
-        with self._path.open("rb") as f:
+        with open_regular_file(self._path, "rb") as f:
             # byte_offset == 0 时从流首解码：显式端序解码器不吃 BOM，须手动跳过，
             # 否则首字符会多一个 U+FEFF；byte_offset > 0 的索引点已越过 BOM。
             f.seek(byte_offset + bom_len if byte_offset == 0 else byte_offset)

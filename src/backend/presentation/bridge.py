@@ -18,6 +18,7 @@ from PySide6.QtCore import Property, QObject, Signal, Slot
 from PySide6.QtQuick import QQuickTextDocument
 
 from ..ports.key_codes import KeyCodes
+from ..utils.file_read import ensure_regular_file, open_regular_file
 from ..utils.logger import log_info, log_warning
 from ..utils.safe_json import bounded_json_loads
 from ..utils.safe_numbers import (
@@ -5033,9 +5034,11 @@ class Bridge(QObject):
                     max_preview_bytes = 4096
                     from charset_normalizer import from_path
 
+                    # ADR-747：from_path 内部打开，特殊文件先 stat 预检。
+                    ensure_regular_file(file_path)
                     result = from_path(file_path).best()
                     encoding = result.encoding if result else "utf-8"
-                    with open(file_path, encoding=encoding) as f:
+                    with open_regular_file(file_path, encoding=encoding) as f:
                         for i, line in enumerate(f):
                             if i >= 20:
                                 preview_lines.append("... [仅显示前 20 行预览]")

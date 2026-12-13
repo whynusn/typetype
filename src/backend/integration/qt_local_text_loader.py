@@ -3,7 +3,11 @@ from pathlib import Path
 from PySide6.QtCore import QFile, QIODevice
 
 from ..ports.local_text_loader import LocalTextLoader
-from ..utils.file_read import MAX_LOCAL_TEXT_BYTES, decode_local_text
+from ..utils.file_read import (
+    MAX_LOCAL_TEXT_BYTES,
+    decode_local_text,
+    ensure_regular_file,
+)
 from ..utils.packaging import resource_path
 
 
@@ -12,6 +16,16 @@ class QtLocalTextLoader(LocalTextLoader):
 
     def load_text(self, path: str) -> str | None:
         file_path = self._resolve_path(path)
+        # ADR-747：QFile 打开 FIFO 同样阻塞；qrc 资源（: 前缀）
+        # 不是文件系统路径，跳过预检。其余先 stat 验普通文件，
+        # 特殊文件按无法读取处理（与 open 失败同口径）。
+        if not file_path.startswith(":"):
+            try:
+                ensure_regular_file(file_path)
+            except FileNotFoundError:
+                pass  # 缺失走 QFile open 失败口径（return None）
+            except OSError:
+                return None
         text_file = QFile(file_path)
         if not text_file.open(
             QIODevice.OpenModeFlag.ReadOnly | QIODevice.OpenModeFlag.Text

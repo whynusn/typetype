@@ -19,6 +19,8 @@ from typing import Any
 
 from PySide6.QtCore import QtMsgType, qInstallMessageHandler
 
+from .file_read import ensure_regular_file
+
 # ANSI color codes for console output
 COLORS = {
     "DEBUG": "\033[36m",  # Cyan
@@ -130,6 +132,11 @@ def _setup_logging() -> None:
     try:
         log_file = _resolve_log_file()
         log_file.parent.mkdir(parents=True, exist_ok=True)
+        # ADR-747：日志路径是 FIFO 时 RotatingFileHandler 打开
+        # 即阻塞、import 期挂死；已存在且非普通文件则抛 OSError
+        # 走下方降级（关文件日志，控制台照常）。
+        if log_file.exists():
+            ensure_regular_file(log_file)
         file_handler = RotatingFileHandler(
             log_file,
             maxBytes=_MAX_SIZE,

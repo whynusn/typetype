@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import copy
 import math
+import stat
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -85,6 +86,16 @@ def sidecar_lock(target: Path) -> Iterator[Path]:
     resolved = resolve_write_target(target)
     resolved.parent.mkdir(parents=True, exist_ok=True)
     lock_path = resolved.with_name(resolved.name + ".lock")
+    # ADR-747：锁路径被预置特殊文件（FIFO/目录/设备）时不打开
+    # 它——按锁不可用降级无锁（与 lock_file_exclusive 同口径），
+    # 读写主流程不被锁文件形态挂死或打崩。
+    try:
+        lock_stat = lock_path.stat()
+    except OSError:
+        lock_stat = None
+    if lock_stat is not None and not stat.S_ISREG(lock_stat.st_mode):
+        yield resolved
+        return
     with lock_path.open("a+", encoding="utf-8", newline="\n") as f:
         lock_file_exclusive(f)
         yield resolved

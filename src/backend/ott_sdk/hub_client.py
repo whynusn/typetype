@@ -31,6 +31,9 @@
 
 from __future__ import annotations
 
+import errno
+import os
+import stat
 import urllib.error
 from collections.abc import Callable
 from pathlib import Path
@@ -66,6 +69,28 @@ FetchJson = Callable[[str], dict | None]
 FetchText = Callable[[str], str | None]
 
 _LOCAL_MANIFEST_MAX_BYTES = 8 * 1024 * 1024  # ADR-664
+
+
+def _open_regular_file(path: Path):
+    """只读打开普通文件（ADR-747，与 utils.file_read 同口径内联）。
+
+    file:// 订阅可指向任意本地路径：FIFO 打开即阻塞挂死，
+    字符设备同理。O_NONBLOCK 打开 + fstat 验普通文件，
+    非普通文件抛 OSError，调用方既有失败吸收原样生效。
+    ott_sdk 零依赖，不能导入 utils.file_read，故内联。
+    """
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)
+    flags |= getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_BINARY", 0)
+    fd = os.open(path, flags)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError(errno.EINVAL, "不是普通文件", str(path))
+    except BaseException:
+        os.close(fd)
+        raise
+    return os.fdopen(fd, "rb")
+
+
 _SERVICE_PAGE_LIMIT = 200
 _SERVICE_MAX_PAGES = 20
 
@@ -169,7 +194,7 @@ def _fetch_bytes(url: str, max_content_bytes: int) -> bytes | None:
     try:
         if url.startswith("file://"):
             path = local_path_from_file_uri(url)
-            with path.open("rb") as fh:
+            with _open_regular_file(path) as fh:
                 return read_limited(fh, max_content_bytes)
         # ADR-666：连接/重定向/读体共享 30s 总时长预算，
         # 空闲 timeout 收紧到剩余内，滴流不能无限占用。
@@ -594,7 +619,7 @@ def _load_raw_manifest(repo_url: str, fetch_json: FetchJson) -> dict | None:
             # 与 ott_repo_manifest._MANIFEST_MAX_BYTES 同值内联；
             # ott_sdk 零依赖不能导入 utils.file_read）。只读
             # 上限+1 字节，超限按订阅失败吸收。
-            with path.open("rb") as f:
+            with _open_regular_file(path) as f:
                 raw = f.read(_LOCAL_MANIFEST_MAX_BYTES + 1)
             if len(raw) > _LOCAL_MANIFEST_MAX_BYTES:
                 return None

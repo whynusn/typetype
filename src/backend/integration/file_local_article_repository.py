@@ -12,6 +12,7 @@ from ..utils.file_lock import sidecar_lock
 from ..utils.file_read import (
     MAX_LOCAL_TEXT_BYTES,
     FileTooLargeError,
+    open_regular_file,
     sniff_bom_encoding,
 )
 from ..utils.file_scan import paths_with_suffixes, stem_identity_key
@@ -211,13 +212,13 @@ class FileLocalArticleRepository(LocalArticleRepository):
         # 不进正文与字数）；无 BOM 维持 utf-8 全文试探 →
         # gb18030 回落。旧口径 UTF-16 文章列表隐形、UTF-8 BOM
         # 把 U+FEFF 计进正文首字。
-        with path.open("rb") as f:
+        with open_regular_file(path, "rb") as f:
             bom_encoding = sniff_bom_encoding(f.read(4))
         if bom_encoding is not None:
             return bom_encoding
         decoder = codecs.getincrementaldecoder("utf-8")()
         try:
-            with path.open("rb") as f:
+            with open_regular_file(path, "rb") as f:
                 while True:
                     chunk = f.read(64 * 1024)
                     if not chunk:
@@ -229,7 +230,7 @@ class FileLocalArticleRepository(LocalArticleRepository):
         return "utf-8"
 
     def _iter_text_file(self, path: Path, encoding: str) -> Iterator[str]:
-        with path.open("r", encoding=encoding) as f:
+        with open_regular_file(path, encoding=encoding) as f:
             while True:
                 chunk = f.read(64 * 1024)
                 if not chunk:

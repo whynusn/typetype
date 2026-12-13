@@ -33,6 +33,7 @@ splitlines + 分组物化放大）；file:// JSON 在调用方未给上限
 from __future__ import annotations
 
 import codecs
+import errno
 import inspect
 import os
 import stat
@@ -45,6 +46,8 @@ __all__ = [
     "MAX_LOCAL_TEXT_BYTES",
     "FileTooLargeError",
     "decode_local_text",
+    "ensure_regular_file",
+    "open_regular_file",
     "read_bytes_limited",
     "read_stream_limited",
     "read_text_limited",
@@ -110,6 +113,75 @@ def _clean_path(path: object) -> Path:
     if "\x00" in str(candidate):
         raise ValueError("路径非法: 含 NUL")
     return candidate
+
+
+# ADR-747：特殊文件预检。FIFO 打开即阻塞（无写入端时 open
+# 永不返回），有界读救不了 open 本身——config / store / 缓存 /
+# file:// 订阅 / 导入文本任一路径被换成 FIFO（同步工具残留、
+# 误操作、恶意订阅指向），启动或加载即永久挂死，无超时无报错。
+# 字符设备（/dev/stdin 等）同理可阻塞，/dev/zero 靠上限截断
+# 才不挂。读面统一只认普通文件：O_NONBLOCK 打开（FIFO 不
+# 阻塞）→ fstat 验 S_ISREG → 非普通文件抛 OSError(EINVAL)，
+# 各调用方既有 except OSError 损坏/缺失处理原样吸收。符号
+# 链接跟随到目标判定，链到普通文件照常读。
+def _open_regular_fd(path: Path) -> int:
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)
+    flags |= getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_BINARY", 0)
+    fd = os.open(path, flags)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError(errno.EINVAL, "不是普通文件", str(path))
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
+def open_regular_file(
+    path: str | Path,
+    mode: str = "r",
+    *,
+    encoding: str | None = None,
+    errors: str | None = None,
+    newline: str | None = None,
+):
+    """只读打开普通文件（ADR-747）；特殊文件抛 OSError 不挂死。
+
+    mode 只认 r / rt / rb。文本模式 encoding 缺省 utf-8（与
+    全仓显式编码口径一致，不吃 locale 默认编码）。
+    """
+    if mode not in ("r", "rt", "rb"):
+        raise ValueError(f"open_regular_file 只支持只读模式: {mode!r}")
+    cleaned = _clean_path(path)
+    fd = _open_regular_fd(cleaned)
+    try:
+        if "b" in mode:
+            return os.fdopen(fd, "rb")
+        return os.fdopen(
+            fd,
+            "r",
+            encoding=encoding or "utf-8",
+            errors=errors,
+            newline=newline,
+        )
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def ensure_regular_file(path: str | Path) -> Path:
+    """stat 预检普通文件（ADR-747），供第三方库自行打开的面。
+
+    charset_normalizer.from_path / QFile / sqlite3.connect
+    内部打开文件，调用方先 stat 判定（stat 不阻塞）：非普通
+    文件抛 OSError(EINVAL)，缺失原样抛 FileNotFoundError。
+    与 fd 判定之间有 TOCTOU 窗口，只防静态特殊文件，不防
+    并发替换——能并发替换数据目录者已越过本威胁模型。
+    """
+    cleaned = _clean_path(path)
+    if not stat.S_ISREG(cleaned.stat().st_mode):
+        raise OSError(errno.EINVAL, "不是普通文件", str(cleaned))
+    return cleaned
 
 
 def _clean_encoding(encoding: object) -> str:
@@ -199,7 +271,7 @@ def read_bytes_limited(path: str | Path, max_bytes: int = 0) -> bytes:
     path = _clean_path(path)
     chunks: list[bytes] = []
     total = 0
-    with open(path, "rb") as f:
+    with open_regular_file(path, "rb") as f:
         info = os.fstat(f.fileno())
         if stat.S_ISREG(info.st_mode) and info.st_size > limit:
             raise FileTooLargeError(limit, info.st_size)
@@ -246,7 +318,7 @@ def read_text_prefix(
     decoder = codecs.getincrementaldecoder(_clean_encoding(encoding))()
     parts: list[str] = []
     total = 0
-    with open(path, "rb") as f:
+    with open_regular_file(path, "rb") as f:
         while total < limit:
             chunk = f.read(_CHUNK_SIZE)
             if not chunk:

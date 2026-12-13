@@ -14,7 +14,7 @@ from typing import Any
 
 from ..utils.atomic_write import atomic_write_text
 from ..utils.file_lock import merge_changed, sidecar_lock
-from ..utils.file_read import FileTooLargeError
+from ..utils.file_read import FileTooLargeError, open_regular_file
 from ..utils.quarantine import quarantine_corrupt_file
 from ..utils.safe_json import bounded_json_load
 from ..utils.slice_snapshot import sanitize_slice_metrics_prefs
@@ -63,7 +63,7 @@ class SliceMetricsPrefsStore:
         if not self._path.exists():
             return dict(self._DEFAULTS)
         try:
-            with self._path.open(encoding="utf-8") as f:
+            with open_regular_file(self._path, encoding="utf-8") as f:
                 data = bounded_json_load(f)
         except (json.JSONDecodeError, FileTooLargeError):
             quarantine_corrupt_file(self._path)  # ADR-673

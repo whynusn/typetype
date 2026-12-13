@@ -1109,3 +1109,191 @@ def test_utf8_guard_wired_at_entry_points() -> None:
     assert "filesystem_is_utf8()" in conftest
     assert "REEXEC_MARKER" in conftest
     assert '"-m", "pytest"' in conftest
+
+
+# --- ADR-747：特殊文件预检（FIFO 打开即挂死） ---
+
+
+def test_special_files_rejected_not_hanging(tmp_path: Path) -> None:
+    """FIFO/设备/目录读面抛 OSError 立即返回，普通文件与链照常。
+
+    ADR-747 探针：config/store 路径换成 FIFO 时旧口径 open
+    永不返回（timeout 124），启动/加载永久挂死。POSIX 专属
+    形态（mkfifo），Windows 无此文件类型，跳过行为部分。
+    """
+    import os
+    import sys
+
+    sys.path.insert(0, str(ROOT / "src"))
+    from backend.utils.file_read import (
+        ensure_regular_file,
+        open_regular_file,
+        read_text_limited,
+        read_text_prefix,
+    )
+
+    regular = tmp_path / "ok.txt"
+    regular.write_text("中文", encoding="utf-8")
+    assert read_text_limited(regular) == "中文"
+    link = tmp_path / "link.txt"
+    try:
+        link.symlink_to(regular)
+    except (OSError, NotImplementedError):
+        link = None
+    if link is not None:
+        assert read_text_limited(link) == "中文"
+    if not hasattr(os, "mkfifo"):
+        return
+    fifo = tmp_path / "pipe.txt"
+    os.mkfifo(fifo)
+    for call in (
+        lambda: read_text_limited(fifo),
+        lambda: read_text_prefix(fifo, 10),
+        lambda: open_regular_file(fifo),
+        lambda: ensure_regular_file(fifo),
+        lambda: read_text_limited(Path("/dev/null")),
+        lambda: read_text_limited(tmp_path),
+    ):
+        try:
+            call()
+        except OSError:
+            pass
+        else:
+            raise AssertionError("特殊文件未被拒绝")
+    fifo_link = tmp_path / "fifo-link.txt"
+    try:
+        fifo_link.symlink_to(fifo)
+    except (OSError, NotImplementedError):
+        return
+    try:
+        read_text_limited(fifo_link)
+    except OSError:
+        pass
+    else:
+        raise AssertionError("链到 FIFO 未被拒绝")
+
+
+def test_no_unguarded_read_open_in_product_code() -> None:
+    """产品代码读打开只许走 open_regular_file（ADR-747）。
+
+    裸 open / Path.open 读面任一新增即可能被 FIFO 挂死；
+    白名单只留自有 staged 写面、已预检的第三方打开面与
+    os.open 低层调用（调用方自带 flags 判定）。扫描为空
+    也红（防扫描口径失效假绿）。
+    """
+    import ast
+
+    allowed = {
+        # (相对路径, 基名, mode)：自有临时文件写面
+        ("src/backend/integration/update_checker.py", "tmp_path", "wb"),
+        ("src/backend/utils/atomic_write.py", "staged", "wb"),
+        ("src/backend/utils/atomic_write.py", "staged", "r+b"),
+        # 锁文件已 stat 预检特殊文件降级（ADR-747）
+        ("src/backend/utils/file_lock.py", "lock_path", "a+"),
+        # 自有下载归档（mkdtemp 内普通文件）
+        ("src/backend/presentation/adapters/update_adapter.py", "archive_path", "rb"),
+        ("src/backend/presentation/adapters/update_adapter.py", "tarfile", "r:gz"),
+        # QFile 已 ensure_regular_file 预检
+        ("src/backend/integration/qt_local_text_loader.py", "text_file", None),
+        # 网络 opener，非文件系统
+        ("src/backend/ott_sdk/http_body.py", "opener", None),
+    }
+    found = 0
+    offenders: list[str] = []
+    for path in sorted((ROOT / "src").rglob("*.py")) + [ROOT / "main.py"]:
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        rel = path.relative_to(ROOT).as_posix()
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            func = node.func
+            if isinstance(func, ast.Name) and func.id == "open":
+                base = None
+            elif isinstance(func, ast.Attribute) and func.attr == "open":
+                base = func.value.id if isinstance(func.value, ast.Name) else "?"
+                if base == "os":
+                    continue  # 低层调用，flags 由调用方判定
+            else:
+                continue
+            # 内置 open / tarfile.open 的 mode 在第二参，
+            # Path.open 在第一参；QFile/opener 第一参非 mode。
+            mode = None
+            mode_idx = 1 if base in (None, "tarfile") else 0
+            if len(node.args) > mode_idx and isinstance(
+                node.args[mode_idx], ast.Constant
+            ):
+                mode = node.args[mode_idx].value
+            for kw in node.keywords:
+                if kw.arg == "mode" and isinstance(kw.value, ast.Constant):
+                    mode = kw.value.value
+            found += 1
+            if (rel, base, mode) not in allowed:
+                offenders.append(f"{rel}:{node.lineno} {base}.open({mode!r})")
+    assert found >= 8, f"open 扫描疑似失效，只找到 {found} 处"
+    assert offenders == []
+
+
+def test_third_party_open_sites_precheck_regular_file() -> None:
+    """第三方库内部打开的面先 ensure_regular_file（ADR-747）。
+
+    charset_normalizer.from_path / QFile / sqlite3.connect /
+    RotatingFileHandler 都在库内 open，FIFO 同样挂死；静态
+    钉预检调用，删掉即红。
+    """
+    checks = {
+        "src/backend/integration/file_segment_provider.py": 1,
+        "src/backend/presentation/bridge.py": 1,
+        "src/backend/integration/qt_local_text_loader.py": 1,
+        "src/backend/integration/sqlite_char_stats_repository.py": 1,
+        "src/backend/utils/logger.py": 1,
+    }
+    for rel, minimum in checks.items():
+        text = (ROOT / rel).read_text(encoding="utf-8")
+        assert text.count("ensure_regular_file(") >= minimum, rel
+
+
+def test_special_file_surfaces_degrade_not_hang(tmp_path: Path) -> None:
+    """锁/SQLite/复制/file:// 订阅遇 FIFO 降级或报错，不挂死。"""
+    import os
+    import sqlite3
+    import sys
+
+    if not hasattr(os, "mkfifo"):
+        return
+    sys.path.insert(0, str(ROOT / "src"))
+    from backend.integration.sqlite_char_stats_repository import (
+        SqliteCharStatsRepository,
+    )
+    from backend.ott_sdk.hub_client import _fetch_bytes, _load_raw_manifest
+    from backend.utils.atomic_write import atomic_copy_file
+    from backend.utils.file_lock import sidecar_lock
+
+    fifo = tmp_path / "pipe"
+    os.mkfifo(fifo)
+    # 旁路锁被预置 FIFO：降级无锁，临界区照常进
+    target = tmp_path / "data.json"
+    target.write_text("{}", encoding="utf-8")
+    os.mkfifo(tmp_path / "data.json.lock")
+    with sidecar_lock(target) as resolved:
+        assert resolved == target
+    # SQLite 库路径是 FIFO：OperationalError 上抛，不隔离不挂死
+    repo = SqliteCharStatsRepository(str(fifo))
+    try:
+        repo.init_db()
+    except sqlite3.OperationalError:
+        pass
+    else:
+        raise AssertionError("FIFO 库路径未被拒绝")
+    # 原子复制源是 FIFO：抛 OSError，目标不落盘、无 staged 残留
+    dest = tmp_path / "dest.bin"
+    try:
+        atomic_copy_file(fifo, dest)
+    except OSError:
+        pass
+    else:
+        raise AssertionError("FIFO 复制源未被拒绝")
+    assert not dest.exists()
+    assert [p.name for p in tmp_path.iterdir() if p.name.endswith(".tmp")] == []
+    # file:// 订阅指向 FIFO：按订阅失败吸收，立即返回 None
+    assert _fetch_bytes(fifo.as_uri(), 1024) is None
+    assert _load_raw_manifest(fifo.as_uri(), lambda url: None) is None

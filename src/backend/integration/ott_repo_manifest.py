@@ -30,7 +30,7 @@ from ..utils.cache_quota import (
     FETCHER_CACHE_MAX_FILES,
     maybe_prune_cache,
 )
-from ..utils.file_read import read_text_limited
+from ..utils.file_read import open_regular_file, read_text_limited
 from ..utils.inflight import InflightKeys
 from ..utils.http_body import fetch_limited
 from ..utils.safe_json import bounded_json_load, bounded_json_loads
@@ -465,7 +465,7 @@ class RepoManifestCache:
         try:
             if not path.exists():
                 return None
-            with path.open(encoding="utf-8") as f:
+            with open_regular_file(path, encoding="utf-8") as f:
                 data = bounded_json_load(f)
         except (OSError, json.JSONDecodeError):
             return None

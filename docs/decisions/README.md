@@ -763,6 +763,7 @@
 | 744 | [哈希随机化预检——跨进程顺序/摘要确定性门禁](./744-hash-seed-preflight.md) | 2026-12-13 | accepted |
 | 745 | [环境路径根预检——XDG/APPDATA 不依赖可解析 home、相对根不落 cwd](./745-env-path-roots-preflight.md) | 2026-12-13 | accepted |
 | 746 | [locale 等价预检——非 UTF-8 文件系统编码入口自重启](./746-locale-preflight.md) | 2026-12-13 | accepted |
+| 747 | [特殊文件预检——FIFO/设备读面拒绝不挂死](./747-special-file-preflight.md) | 2026-12-14 | accepted |
 
 ---
 

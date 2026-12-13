@@ -25,6 +25,7 @@ from ..utils.file_lock import sidecar_lock as _config_lock
 from ..utils.file_read import (
     MAX_LOCAL_JSON_BYTES,
     FileTooLargeError,
+    open_regular_file,
     read_text_limited,
 )
 from ..utils.quarantine import quarantine_corrupt_file
@@ -600,7 +601,7 @@ class RuntimeConfig:
 
         if os.path.exists(config_path):
             try:
-                with open(config_path, encoding="utf-8") as f:
+                with open_regular_file(config_path, encoding="utf-8") as f:
                     data = bounded_json_load(f)
             except (json.JSONDecodeError, FileTooLargeError, UnicodeDecodeError):
                 # ADR-673：先隔离损坏原件，再写默认配置，不销毁可修复数据
@@ -1658,7 +1659,7 @@ class RuntimeConfig:
                 existing: dict = {}
                 if resolved.exists() and resolved.stat().st_size > 0:
                     try:
-                        with resolved.open(encoding="utf-8") as f:
+                        with open_regular_file(resolved, encoding="utf-8") as f:
                             loaded = bounded_json_load(f)
                         if isinstance(loaded, dict):
                             existing = loaded

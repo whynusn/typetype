@@ -1337,3 +1337,23 @@ onActiveChanged: {
 - **速查表**（docs/reference/*）：纯表格，H1 + `>` 摘要行 + 表格主体。不写段落。≤ 200 行。
 - **操作手册**（docs/guides/*）：只写步骤、命令、验证方式。架构背景指向 ARCHITECTURE.md。
 - **历史归档**（docs/history/*）：完整记录背景、决策、实现、验证。不修改、不删除。
+
+### ⚠️ 读文件不能裸 open——FIFO 打开即挂死，有界读救不了
+
+**问题**：config/store/缓存/file:// 路径被换成 FIFO 时，
+`open(path, "rb")` 无写入端永不返回，进程假死无报错；
+ADR-664 的读上限在读循环里，挂死发生在进循环之前。
+`charset_normalizer.from_path` / `QFile` / `sqlite3.connect` /
+`RotatingFileHandler` 在库内打开，同理挂死（日志面在
+import 期，挂在启动最前面）。
+
+**正确做法**：读打开一律走 `utils.file_read.open_regular_file`
+（O_NONBLOCK + fstat 验普通文件，非普通抛 OSError 由既有
+损坏/缺失处理吸收）；第三方库内部打开的面先
+`ensure_regular_file` stat 预检。ott_sdk 与 script-runner
+零依赖/独立脚本内联同口径。门禁：
+`tests/test_ci_platform_closure.py` 裸读打开 AST 扫描 +
+FIFO 行为锁（ADR-747）。
+
+**历史**：2026-12-14 ADR-747 探针实证（FIFO 上
+read_text_limited 与 store load 双双 timeout 124）。
