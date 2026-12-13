@@ -417,20 +417,27 @@ jobs:
         id: changelog
         run: |
           TAG="${GITHUB_REF#refs/tags/}"
-          PREV_TAG=$(git tag --sort=-v:refname | grep '^v' | sed -n '2p')
+          # ADR-736：前一 tag 取 HEAD 的最近可达 tag（排除当前
+          # tag 本身），不能取全仓版本排序第 2 名——热修复旧版/
+          # 预发布 tag 不是最高版本时会选错区间甚至选到未来版。
+          PREV_TAG=$(git describe --tags --abbrev=0 --match 'v*' HEAD^ 2>/dev/null || true)
           if [ -n "$PREV_TAG" ]; then
             LOG=$(git log --oneline "$PREV_TAG..HEAD" | sed 's/^/- /')
           else
             LOG=$(git log --oneline HEAD | sed 's/^/- /')
           fi
-          DELIM=cl_$(date +%s)
-          echo "body<<${DELIM}" >> "$GITHUB_OUTPUT"
-          echo "## What's Changed" >> "$GITHUB_OUTPUT"
-          echo "" >> "$GITHUB_OUTPUT"
-          echo "$LOG" >> "$GITHUB_OUTPUT"
-          echo "" >> "$GITHUB_OUTPUT"
-          echo "**Full Changelog**: [${PREV_TAG}...${TAG}](https://github.com/${{ github.repository }}/compare/${PREV_TAG}...${TAG})" >> "$GITHUB_OUTPUT"
-          echo "${DELIM}" >> "$GITHUB_OUTPUT"
+          DELIM=cl_$(date +%s)_${RANDOM}_${RANDOM}
+          {
+            echo "body<<${DELIM}"
+            echo "## What's Changed"
+            echo ""
+            echo "$LOG"
+            if [ -n "$PREV_TAG" ]; then
+              echo ""
+              echo "**Full Changelog**: [${PREV_TAG}...${TAG}](https://github.com/${{ github.repository }}/compare/${PREV_TAG}...${TAG})"
+            fi
+            echo "${DELIM}"
+          } >> "$GITHUB_OUTPUT"
 
       - name: 创建 Release
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
@@ -442,14 +449,24 @@ jobs:
             release-assets/version.json
           draft: false
           fail_on_unmatched_files: true
-          generate_release_notes: true
+          # ADR-736：只用自有 changelog。generate_release_notes
+          # 与 body 并存时 GitHub 会在 body 后再拼一份自动说明，
+          # 两份 What's Changed/Full Changelog 重复。
+          generate_release_notes: false
           body: ${{ steps.changelog.outputs.body }}
-          prerelease: false
+          # ADR-736：带连字符的 tag（v0.5.0-rc1 等）是预发布，
+          # 不得标成正式版。
+          prerelease: ${{ contains(github.ref_name, '-') }}
 
       # ADR-735：先建 Release 再发布清单到 main——清单是客户端
       # OTA 入口（update_checker 从 main 拉 version.json），
       # 若先推清单后建 Release 失败，清单指向不存在的资产。
+      # ADR-736：预发布 tag 不发布清单到 main——客户端版本比较
+      # 认 0.5.0-rc1 > 0.4.5，清单一推全体稳定用户都会收到
+      # 预发布版的 OTA 提示。预发布只建 GitHub Release 供手动
+      # 下载测试，正式版 tag 才走 OTA 通道。
       - name: 发布 version.json 到 main
+        if: ${{ !contains(github.ref_name, '-') }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

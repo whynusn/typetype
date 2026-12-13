@@ -752,6 +752,7 @@
 | 733 | [checkout 不持久化凭据——GITHUB_TOKEN 不落盘](./733-checkout-persist-credentials.md) | 2026-12-13 | accepted |
 | 734 | [runner 镜像钉版——CI 环境不再随 latest 漂移](./734-runner-image-pinning.md) | 2026-12-13 | accepted |
 | 735 | [发布原子性——先建 Release 再发布 OTA 清单](./735-release-atomicity.md) | 2026-12-13 | accepted |
+| 736 | [发布通道正确性——预发布不进 OTA、单份变更说明](./736-release-channel-prerelease.md) | 2026-12-13 | accepted |
 
 ---
 
