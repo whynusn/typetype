@@ -151,3 +151,146 @@ def test_ui_probe_sandbox_redirects_windows_home_keys(tmp_path: Path) -> None:
     assert env["USERPROFILE"] == str(home)
     assert env["APPDATA"] == str(home / "AppData" / "Roaming")
     assert env["LOCALAPPDATA"] == str(home / "AppData" / "Local")
+
+
+# ── ADR-740：文件系统语义 + 默认编码预检（macOS/Windows CI 专属失败面）──
+
+
+def test_tracked_filenames_survive_case_insensitive_and_windows_fs() -> None:
+    """被跟踪文件名不得在大小写不敏感 FS 上碰撞、不得踩 Windows 保留名。
+
+    macOS APFS 与 Windows NTFS 默认大小写不敏感：仅大小写不同的两个
+    路径在 Linux 仓里共存、到 macOS/Windows 检出即互相覆盖。Windows
+    另有保留设备名（CON/PRN/AUX/NUL/COM1-9/LPT1-9，带扩展名也算）、
+    非法字符与尾随点/空格（检出时被静默剥掉、路径对不上）。
+    """
+    import subprocess
+
+    out = subprocess.run(
+        ["git", "ls-files", "-z"],
+        cwd=ROOT,
+        capture_output=True,
+        check=True,
+    ).stdout
+    files = [p.decode("utf-8") for p in out.split(b"\0") if p]
+    assert files, "git ls-files 为空——门禁没验收到任何文件，不许绿灯"
+
+    lowered: dict[str, str] = {}
+    collisions = []
+    for name in files:
+        key = name.lower()
+        if key in lowered and lowered[key] != name:
+            collisions.append((lowered[key], name))
+        lowered[key] = name
+    assert collisions == []
+
+    reserved = {"con", "prn", "aux", "nul"} | {
+        f"{prefix}{i}" for prefix in ("com", "lpt") for i in range(1, 10)
+    }
+    illegal = set('<>:"|?*')
+    offenders = []
+    for name in files:
+        for part in name.split("/"):
+            stem = part.split(".")[0].lower()
+            if (
+                stem in reserved
+                or part != part.strip()
+                or part.endswith(".")
+                or illegal & set(part)
+                or any(ord(ch) < 32 for ch in part)
+            ):
+                offenders.append(name)
+                break
+    assert offenders == []
+
+
+def test_text_io_declares_encoding_explicitly() -> None:
+    """文本读写必须显式 encoding=，不吃平台默认编码。
+
+    Windows CI 的默认编码是区域代码页（cp1252 等）、C locale 下是
+    ASCII：裸 read_text()/write_text()/open() 读中文文本即
+    UnicodeDecodeError 或静默乱码，Linux UTF-8 环境全绿也测不出。
+    二进制模式与 tarfile/zipfile 等归档 open 不在此列。
+    """
+    import ast
+
+    archive_modules = {"tarfile", "zipfile", "gzip", "bz2", "lzma"}
+    offenders = []
+    roots = [ROOT / "src", ROOT / "tests", ROOT / "scripts", ROOT / "tools"]
+    paths = [p for root in roots for p in sorted(root.rglob("*.py"))]
+    paths.append(ROOT / "main.py")
+    assert paths, "扫描为空——门禁没验收到任何文件，不许绿灯"
+    for path in paths:
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            func = node.func
+            if isinstance(func, ast.Attribute):
+                name = func.attr
+                if (
+                    isinstance(func.value, ast.Name)
+                    and func.value.id in archive_modules
+                ):
+                    continue
+            elif isinstance(func, ast.Name):
+                name = func.id
+            else:
+                continue
+            if name not in ("read_text", "write_text", "open"):
+                continue
+            keywords = {kw.arg for kw in node.keywords}
+            if "encoding" in keywords:
+                continue
+            mode = ""
+            mode_nodes = list(node.args[1:2]) + [
+                kw.value for kw in node.keywords if kw.arg == "mode"
+            ]
+            for mode_node in mode_nodes:
+                if isinstance(mode_node, ast.Constant) and isinstance(
+                    mode_node.value, str
+                ):
+                    mode = mode_node.value
+            if "b" in mode or ":" in mode:  # 二进制 / 归档模式
+                continue
+            if (
+                name == "open"
+                and isinstance(func, ast.Attribute)
+                and not mode
+                and node.args
+            ):
+                # 带位置参的属性 open 多为 opener.open(url) 等非文件面；
+                # 零参 .open() 是 Path.open() 裸文本读，仍在此列
+                continue
+            offenders.append(f"{path.relative_to(ROOT)}:{node.lineno}:{name}")
+    assert offenders == []
+
+
+def test_subprocess_text_mode_declares_encoding_in_product_code() -> None:
+    """产品/脚本代码 subprocess text=True 必须带 encoding=。
+
+    无 encoding 时子进程输出按平台默认编码解码：Windows 代码页下
+    中文输出乱码或 UnicodeDecodeError（在读取线程里抛、表现为
+    输出丢失）。测试侧的假 kwargs 捕获不在此列，只扫 src/scripts/tools。
+    """
+    import ast
+
+    offenders = []
+    roots = [ROOT / "src", ROOT / "scripts", ROOT / "tools"]
+    paths = [p for root in roots for p in sorted(root.rglob("*.py"))]
+    paths.append(ROOT / "main.py")
+    assert paths, "扫描为空——门禁没验收到任何文件，不许绿灯"
+    for path in paths:
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            keywords = {kw.arg: kw.value for kw in node.keywords}
+            text_node = keywords.get("text") or keywords.get("universal_newlines")
+            if (
+                isinstance(text_node, ast.Constant)
+                and text_node.value
+                and "encoding" not in keywords
+            ):
+                offenders.append(f"{path.relative_to(ROOT)}:{node.lineno}")
+    assert offenders == []
