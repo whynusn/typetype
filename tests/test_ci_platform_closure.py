@@ -1944,3 +1944,105 @@ def test_signal_shutdown_wiring_and_no_wakeup_theft() -> None:
         signal_mod.set_wakeup_fd(-1)
         reader.close()
         writer.close()
+
+
+def _run_main_cli(tmp_path: Path, *args: str):
+    import os
+    import subprocess
+    import sys
+
+    import tempfile
+
+    home = Path(tempfile.mkdtemp(dir=tmp_path))
+    env = dict(
+        os.environ,
+        HOME=str(home),
+        XDG_CONFIG_HOME=str(home / "c"),
+        XDG_DATA_HOME=str(home / "d"),
+        XDG_CACHE_HOME=str(home / "ca"),
+        QT_QPA_PLATFORM="offscreen",
+    )
+    proc = subprocess.run(
+        [sys.executable, "main.py", *args],
+        cwd=ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=60,
+    )
+    seeded = [p for p in home.rglob("*") if p.is_file()]
+    return proc, seeded
+
+
+def test_cli_help_and_version_exit_without_seeding(tmp_path: Path) -> None:
+    """ADR-753：--help/--version 打 stdout 退出 0，不播种不拉 GUI。"""
+    import sys
+
+    sys.path.insert(0, str(ROOT))
+    from src.backend.version import APP_VERSION
+
+    proc, seeded = _run_main_cli(tmp_path, "--help")
+    assert proc.returncode == 0
+    assert "用法: typetype" in proc.stdout
+    assert seeded == []
+
+    proc, seeded = _run_main_cli(tmp_path, "--version")
+    assert proc.returncode == 0
+    assert proc.stdout == f"typetype {APP_VERSION}\n"
+    assert seeded == []
+
+
+def test_cli_unknown_and_positional_exit_2_without_seeding(
+    tmp_path: Path,
+) -> None:
+    """ADR-753：未知开关/文件参数退出 2 明说拒绝，不再静默拉 GUI。"""
+    proc, seeded = _run_main_cli(tmp_path, "--bogus-xyz")
+    assert proc.returncode == 2
+    assert "未知选项: --bogus-xyz" in proc.stderr
+    assert seeded == []
+
+    proc, seeded = _run_main_cli(tmp_path, "/tmp/some.txt")
+    assert proc.returncode == 2
+    assert "不支持的位置参数: /tmp/some.txt" in proc.stderr
+    assert seeded == []
+
+
+def test_cli_qt_options_pass_through() -> None:
+    """ADR-753：Qt 自有开关（单/双横线、= 形、带值）原样放行。"""
+    import sys
+
+    sys.path.insert(0, str(ROOT))
+    from src.backend.utils.cli_args import evaluate_cli_args
+
+    for args in (
+        [],
+        ["-platform", "offscreen"],
+        ["--platform=offscreen"],
+        ["-style", "Fusion", "-reverse"],
+        ["-session", "x", "--stylesheet=y.qss"],
+        ["--"],
+    ):
+        assert evaluate_cli_args(args, "0.0.0").exit_code is None, args
+    # 带值开关缺值是错误，不是把下一开关当值吞掉后拉 GUI
+    assert evaluate_cli_args(["-platform"], "0.0.0").exit_code == 2
+
+
+def test_cli_error_echo_strips_terminal_escapes() -> None:
+    """ADR-753：错误回显剥 ESC 等控制字符并截断，防终端注入。"""
+    import sys
+
+    sys.path.insert(0, str(ROOT))
+    from src.backend.utils.cli_args import evaluate_cli_args
+
+    decision = evaluate_cli_args(["\x1b[31mRED\x07"], "0.0.0")
+    assert decision.exit_code == 2
+    assert "\x1b" not in decision.stderr
+    assert "\x07" not in decision.stderr
+    long_decision = evaluate_cli_args(["--" + "x" * 500], "0.0.0")
+    assert "x" * 100 not in long_decision.stderr
+    # main 接线在 Qt 导入之前（判定不依赖 Qt、不播种的前提）
+    main_text = (ROOT / "main.py").read_text(encoding="utf-8")
+    assert main_text.index("evaluate_cli_args(sys.argv[1:]") < main_text.index(
+        "from PySide6.QtWidgets import QApplication"
+    )

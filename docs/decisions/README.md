@@ -769,6 +769,7 @@
 | 750 | [未来版本数据预检——旧版不降级改写新版配置/历史](./750-future-schema-preflight.md) | 2026-12-14 | accepted |
 | 751 | [字统计库未来版预检——旧版不降级改写新版库](./751-future-stats-db-preflight.md) | 2026-12-14 | accepted |
 | 752 | [信号预检——SIGTERM 先 flush 再退、Ctrl+C 不再被吞](./752-signal-graceful-shutdown.md) | 2026-12-14 | accepted |
+| 753 | [命令行参数预检——--help/--version 不再拉起 GUI](./753-cli-args-preflight.md) | 2026-12-14 | accepted |
 
 ---
 

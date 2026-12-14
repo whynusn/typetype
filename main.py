@@ -39,6 +39,18 @@ if __name__ == "__main__":
     _worker_exit = _dispatch_worker(sys.argv)
     if _worker_exit is not None:
         sys.exit(_worker_exit)
+    # ADR-753：--help/--version/未知开关/位置参数在导入
+    # Qt 与任何播种之前判定并退出，不再拉起 GUI 吞掉。
+    from src.backend.utils.cli_args import evaluate_cli_args
+    from src.backend.version import APP_VERSION
+
+    _cli = evaluate_cli_args(sys.argv[1:], APP_VERSION)
+    if _cli.exit_code is not None:
+        if _cli.stdout:
+            sys.stdout.write(_cli.stdout)
+        if _cli.stderr:
+            sys.stderr.write(_cli.stderr)
+        sys.exit(_cli.exit_code)
 
 from PySide6.QtCore import QUrl  # noqa: E402  # worker 分发须在导入 Qt 前完成（ADR-652）
 from PySide6.QtQml import QQmlEngine  # noqa: E402  # worker 分发须在导入 Qt 前完成（ADR-652）
