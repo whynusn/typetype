@@ -4198,3 +4198,195 @@ def test_python_inspect_warn_launch_and_escape_hatch(tmp_path: Path) -> None:
     )
     bootstrap_text = main_text[main_text.index("def bootstrap(") :]
     assert "sanitize_python_inspect" not in bootstrap_text
+
+
+def test_file_size_soft_limit_raised_within_hard_limit() -> None:
+    """ADR-769：单文件大小软上限在硬上限内抬到 64 MiB，余者不动。"""
+    import sys
+
+    sys.path.insert(0, str(ROOT))
+    from src.backend.utils.startup_resources import raise_file_size_soft_limit
+
+    mib = 1024 * 1024
+
+    def run_case(limits: tuple[int, int], environ=None):
+        calls: list = []
+
+        def fake_set(which: int, new_limits: tuple[int, int]) -> None:
+            calls.append((which, new_limits))
+
+        result = raise_file_size_soft_limit(
+            lambda _w: limits, fake_set, platform_name="linux", environ=environ or {}
+        )
+        return result, calls
+
+    # 软低硬无穷：只抬到下限，不整段摘掉用户上限
+    result, calls = run_case((1024, -1))
+    assert result == (1024, 64 * mib)
+    assert calls == [(1, (64 * mib, -1))]
+    # 硬上限封顶在下限之下：抬到硬上限，生效值暴露给警告面
+    result, calls = run_case((1024, 8 * mib))
+    assert result == (1024, 8 * mib)
+    assert calls == [(1, (8 * mib, 8 * mib))]
+    # 硬上限即软上限且过低：不动、生效值原样暴露
+    result, calls = run_case((0, 0))
+    assert result == (0, 0) and calls == []
+    # 已达下限 / 无穷：不动、不报
+    assert run_case((64 * mib, -1)) == (None, [])
+    assert run_case((-1, -1)) == (None, [])
+    # 逃生开关整段跳过；Windows 不动
+    assert run_case((1024, -1), environ={"TYPETYPE_KEEP_FILE_SIZE_LIMIT": "1"}) == (
+        None,
+        [],
+    )
+    assert (
+        raise_file_size_soft_limit(
+            lambda _w: (1024, -1),
+            lambda _w, _l: None,
+            platform_name="win32",
+            environ={},
+        )
+        is None
+    )
+
+    def failing_get(_which: int) -> tuple[int, int]:
+        raise OSError("no rlimit")
+
+    assert (
+        raise_file_size_soft_limit(
+            failing_get, lambda _w, _l: None, platform_name="linux", environ={}
+        )
+        is None
+    )
+
+    def failing_set(_which: int, _limits: tuple[int, int]) -> None:
+        raise OSError("cannot raise")
+
+    assert raise_file_size_soft_limit(
+        lambda _w: (1024, -1), failing_set, platform_name="linux", environ={}
+    ) == (1024, 1024)
+
+
+def test_file_size_limit_warn_launch_and_escape_hatch(tmp_path: Path) -> None:
+    """ADR-769：软低硬高抬升后播满拉起；硬低警告降级；逃生开关原样。"""
+    import os
+    import subprocess
+    import sys
+    import time
+
+    if sys.platform.startswith("win"):
+        return
+    import resource
+
+    def launch(name: str, soft: int, hard: int, extra_env=None):
+        home = tmp_path / name
+        home.mkdir()
+        env = {
+            **os.environ,
+            "HOME": str(home),
+            "XDG_CONFIG_HOME": str(home / ".config"),
+            "XDG_DATA_HOME": str(home / ".local" / "share"),
+            "QT_QPA_PLATFORM": "offscreen",
+            **(extra_env or {}),
+        }
+
+        def preexec() -> None:
+            resource.setrlimit(resource.RLIMIT_FSIZE, (soft, hard))
+
+        err_file = tmp_path / f"{name}-stderr.txt"
+        with err_file.open("w", encoding="utf-8") as err_handle:
+            proc = subprocess.Popen(
+                [sys.executable, "main.py"],
+                cwd=ROOT,
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=err_handle,
+                preexec_fn=preexec,
+            )
+            try:
+                deadline = time.monotonic() + 60
+                seeded = 0
+                last_change = time.monotonic()
+                while time.monotonic() < deadline:
+                    current = len([p for p in home.rglob("*") if p.is_file()])
+                    if current != seeded:
+                        seeded = current
+                        last_change = time.monotonic()
+                    if seeded >= 100 and proc.poll() is None:
+                        break
+                    if proc.poll() is not None:
+                        break
+                    # 硬上限过低/逃生开关时播种落不满且停滞，
+                    # 不必等满期限（警告在播种前已落盘）
+                    if seeded >= 5 and time.monotonic() - last_change > 8:
+                        break
+                    time.sleep(0.2)
+                # 硬上限过低时播种落不满，等警告落盘后收尾
+                settle_deadline = time.monotonic() + 10
+                while time.monotonic() < settle_deadline:
+                    text = err_file.read_text(encoding="utf-8", errors="replace")
+                    if "单文件大小上限过低" in text or seeded >= 100:
+                        break
+                    if proc.poll() is not None:
+                        break
+                    time.sleep(0.2)
+                text = err_file.read_text(encoding="utf-8", errors="replace")
+                seeded = len([p for p in home.rglob("*") if p.is_file()])
+                return proc, seeded, text
+            finally:
+                if proc.poll() is None:
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=30)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                        proc.wait(timeout=30)
+                        raise AssertionError("SIGTERM 未能退出") from None
+
+    infinity = resource.RLIM_INFINITY
+    # 软上限 1 KiB、硬无穷：抬升后播满拉起、无警告
+    proc, seeded, text = launch("soft-low", 1024, infinity)
+    assert seeded >= 100
+    assert "单文件大小上限过低" not in text
+    # 硬上限 1 KiB：警告明说后降级继续运行（不退出）
+    proc, seeded, text = launch("hard-low", 1024, 1024)
+    assert "单文件大小上限过低" in text
+    assert "TYPETYPE_KEEP_FILE_SIZE_LIMIT=1" in text
+    assert seeded < 100
+    # 逃生开关：不抬升不警告，播种落不满（原样保留）
+    proc, seeded, text = launch(
+        "keep", 1024, infinity, {"TYPETYPE_KEEP_FILE_SIZE_LIMIT": "1"}
+    )
+    assert "单文件大小上限过低" not in text
+    assert seeded < 100
+    # --help 不受影响：软上限 1 KiB 下照常输出帮助退出 0、无警告
+    home = tmp_path / "help-home"
+    home.mkdir()
+    help_proc = subprocess.run(
+        [sys.executable, "main.py", "--help"],
+        cwd=ROOT,
+        env={
+            **os.environ,
+            "HOME": str(home),
+            "XDG_CONFIG_HOME": str(home / ".config"),
+            "XDG_DATA_HOME": str(home / ".local" / "share"),
+            "QT_QPA_PLATFORM": "offscreen",
+        },
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=60,
+        preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_FSIZE, (1024, infinity)),
+    )
+    assert help_proc.returncode == 0
+    assert "用法" in help_proc.stdout
+    assert "单文件大小上限过低" not in help_proc.stderr
+    # 接线顺序：抬升在 worker 分发之前，bootstrap 不改宿主上限
+    main_text = (ROOT / "main.py").read_text(encoding="utf-8")
+    assert main_text.index("raise_file_size_soft_limit()") < main_text.index(
+        "_dispatch_worker(sys.argv)"
+    )
+    bootstrap_text = main_text[main_text.index("def bootstrap(") :]
+    assert "raise_file_size_soft_limit" not in bootstrap_text

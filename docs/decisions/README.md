@@ -785,6 +785,7 @@
 | 766 | [内存上限预检——继承的 RLIMIT_AS/DATA 过低不再播种后 abort](./766-memory-limit-preflight.md) | 2026-12-15 | accepted |
 | 767 | [PYTHONPATH 遮蔽预检——同名影子模块不再裸 traceback](./767-pythonpath-shadow-preflight.md) | 2026-12-15 | accepted |
 | 768 | [Python 交互模式预检——PYTHONINSPECT 不再让退出挂 REPL](./768-python-inspect-preflight.md) | 2026-12-15 | accepted |
+| 769 | [单文件大小上限预检——继承的 RLIMIT_FSIZE 过低不再静默缺文件](./769-file-size-limit-preflight.md) | 2026-12-15 | accepted |
 
 ---
 

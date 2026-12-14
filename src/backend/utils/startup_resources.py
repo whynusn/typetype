@@ -1,4 +1,4 @@
-"""启动资源预检单点（ADR-757，内存面续 ADR-766）。
+"""启动资源预检单点（ADR-757，内存面续 ADR-766，文件大小面续 ADR-769）。
 
 继承状态（ADR-756）之外，父进程/环境还给启动留了几处
 无人判定、且都实证会咬人的资源面：
@@ -42,6 +42,22 @@
   时抬到硬上限并警告继续。
   ``TYPETYPE_KEEP_MEMORY_LIMITS=1`` 整段跳过
   （不抬升、不退出，后果自负）。
+- 单文件大小软上限过低（ADR-769）：shell profile 的
+  ``ulimit -f``、systemd 单元的 ``LimitFSIZE=`` 会给
+  进程压一个远低于播种文件体积的上限。实测软上限
+  1 KiB 时播种只落 10/114 个文件（配置写不进改走
+  内存默认、本地文库与字体播种失败），硬上限 0 时
+  只落 6 个且控制台零输出；1 MiB 落 111 个、8 MiB
+  落 113 个，缺的都是字体（完整字体文件约 25 MiB），
+  32 MiB 起播满。应用不崩、全线降级，用户只会觉得
+  「字体/文本/记录莫名消失」。修复同 fd 口径：软
+  上限低于功能下限 64 MiB（完整字体约 25 MiB、日志
+  轮转 10 MiB 之上留余量）时在硬上限内抬升（硬无穷
+  只抬到下限、不整段摘掉用户上限）；硬上限本身低于
+  下限时抬到硬上限，调用方明说警告后继续降级运行
+  （同目录不可写口径，不退出），``--help`` 不受
+  影响。``TYPETYPE_KEEP_FILE_SIZE_LIMIT=1`` 整段
+  跳过（不抬升、不警告，后果自负）。
 
 仅 main 入口接线（fd/内存抬升在一切判定之前，写探针在
 CLI/显示/单实例判定之后、Qt 导入与播种之前——
@@ -60,23 +76,32 @@ from dataclasses import dataclass
 from pathlib import Path
 
 __all__ = [
+    "KEEP_FILE_SIZE_LIMIT_ENV",
     "KEEP_MEMORY_LIMITS_ENV",
+    "TARGET_FILE_SIZE_LIMIT",
     "TARGET_OPEN_FILE_LIMIT",
     "MemoryLimitStatus",
     "WritableProbeFailure",
     "memory_limit_problem",
     "probe_writable_dirs",
+    "raise_file_size_soft_limit",
     "raise_memory_soft_limits",
     "raise_open_file_soft_limit",
 ]
 
 KEEP_MEMORY_LIMITS_ENV = "TYPETYPE_KEEP_MEMORY_LIMITS"
+KEEP_FILE_SIZE_LIMIT_ENV = "TYPETYPE_KEEP_FILE_SIZE_LIMIT"
 _TRUTHY = frozenset({"1", "true", "yes", "on"})
 _MIB = 1024 * 1024
 
 # 稳态实测约 18 个 fd，播种/抓取/子进程并发时更高；
 # 4096 是常见桌面软上限量级，抬到此处足够且不贪。
 TARGET_OPEN_FILE_LIMIT = 4096
+
+# 播种的完整字体文件约 25 MiB、日志轮转上限 10 MiB；
+# 下限取 64 MiB 留余量，历史库多年增长越过下限是
+# 用户自设上限的政策面，不整段摘掉。
+TARGET_FILE_SIZE_LIMIT = 64 * 1024 * 1024
 
 # 写探针字节数：1 字节在延迟分配/预留块的满盘上可能
 # 假成功，64 KiB + fsync 让 ENOSPC 在探针期暴露。
@@ -122,6 +147,56 @@ def raise_open_file_soft_limit(
         return (soft, soft)
     try:
         setrlimit_fn(rlimit_nofile, (new_soft, hard))
+    except (OSError, ValueError, AttributeError):
+        return (soft, soft)
+    return (soft, new_soft)
+
+
+def raise_file_size_soft_limit(
+    getrlimit_fn: Callable[[int], tuple[int, int]] | None = None,
+    setrlimit_fn: Callable[[int, tuple[int, int]], None] | None = None,
+    platform_name: str | None = None,
+    environ: dict[str, str] | None = None,
+) -> tuple[int, int] | None:
+    """在硬上限内抬升单文件大小软上限，返回 (旧值, 生效值)。
+
+    软上限已达下限、无穷、平台无 resource（Windows）、
+    逃生开关开启或调用失败时返回 None 降级。硬上限为
+    无穷时只抬到下限，不整段摘掉用户上限；硬上限低于
+    下限时只抬到硬上限（返回值让调用方判断是否仍过低
+    并警告降级）。生效值低于下限只警告不退出：应用在
+    该状态下全线降级但能运行（同目录不可写口径）。
+    """
+    env = os.environ if environ is None else environ
+    if env.get(KEEP_FILE_SIZE_LIMIT_ENV, "").strip().lower() in _TRUTHY:
+        return None
+    platform = sys.platform if platform_name is None else platform_name
+    if platform.startswith("win"):
+        return None
+    if getrlimit_fn is None or setrlimit_fn is None:
+        try:
+            import resource
+        except ImportError:
+            return None
+        getrlimit_fn = resource.getrlimit if getrlimit_fn is None else getrlimit_fn
+        setrlimit_fn = resource.setrlimit if setrlimit_fn is None else setrlimit_fn
+        rlimit_fsize = resource.RLIMIT_FSIZE
+        infinity = resource.RLIM_INFINITY
+    else:
+        rlimit_fsize = 1  # 注入假函数时仅作标识传递
+        infinity = -1
+    try:
+        soft, hard = getrlimit_fn(rlimit_fsize)
+    except (OSError, ValueError, AttributeError):
+        return None
+    if soft == infinity or soft >= TARGET_FILE_SIZE_LIMIT:
+        return None
+    ceiling = TARGET_FILE_SIZE_LIMIT if hard == infinity else hard
+    new_soft = min(ceiling, TARGET_FILE_SIZE_LIMIT)
+    if new_soft <= soft:
+        return (soft, soft)
+    try:
+        setrlimit_fn(rlimit_fsize, (new_soft, hard))
     except (OSError, ValueError, AttributeError):
         return (soft, soft)
     return (soft, new_soft)

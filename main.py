@@ -67,11 +67,17 @@ if __name__ == "__main__":
     # 64 以下）时播种静默缺文件、GLib 建不出管道 abort；
     # 硬上限内抬到 4096，仍过低则记下待判定后警告。
     from src.backend.utils.startup_resources import (
+        raise_file_size_soft_limit,
         raise_memory_soft_limits,
         raise_open_file_soft_limit,
     )
 
     _fd_limit = raise_open_file_soft_limit()
+    # ADR-769：单文件大小软上限过低（ulimit -f /
+    # LimitFSIZE=）时播种只落一小部分且近乎静默
+    # （1 KiB 落 10/114、硬上限 0 落 6 且零输出）；
+    # 硬上限内抬到 64 MiB，仍过低记下待判定后警告。
+    _fsize_limit = raise_file_size_soft_limit()
     # ADR-766：内存软上限（ulimit -v/-d、systemd
     # LimitAS=/LimitDATA=）低于功能下限时在硬上限内
     # 抬升；硬上限本身过低的判定在 CLI 之后（--help
@@ -169,6 +175,17 @@ if __name__ == "__main__":
             f"警告: 打开文件数上限过低（{_fd_limit[1]}），"
             "部分功能可能不可用；请提高进程的 "
             "RLIMIT_NOFILE 硬上限。\n"
+        )
+    from src.backend.utils.startup_resources import TARGET_FILE_SIZE_LIMIT
+
+    if _fsize_limit is not None and _fsize_limit[1] < TARGET_FILE_SIZE_LIMIT:
+        _startup_warnings.append(
+            "警告: 单文件大小上限过低"
+            f"（{_fsize_limit[1] // 1024} KiB），字体、文本、"
+            "配置与记录等大文件可能写不进磁盘；请提高进程的 "
+            "RLIMIT_FSIZE 硬上限（shell 里 ulimit -f，"
+            "systemd 单元里 LimitFSIZE=），或设置 "
+            "TYPETYPE_KEEP_FILE_SIZE_LIMIT=1 跳过此检查。\n"
         )
     _probe_dirs = []
     for _label, _resolve in (
