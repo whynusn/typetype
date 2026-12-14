@@ -3014,6 +3014,123 @@ def test_qt_env_preflight_wiring_order() -> None:
     assert "sanitize_qt_env" not in bootstrap_text
 
 
+def test_qt_quick_controls_style_unknown_removed() -> None:
+    """ADR-762：未知样式剔除警告，内置样式逐字不动（大小写敏感）。"""
+    import sys
+
+    sys.path.insert(0, str(ROOT))
+    from src.backend.utils.qt_env_preflight import sanitize_qt_env
+
+    # 拼错与大小写不对：播种后 QML 加载崩、退出 1
+    for raw in ("NoSuchStyleXYZ", "material", "FUSION", " Fusion"):
+        env = {"QT_QUICK_CONTROLS_STYLE": raw}
+        warnings = sanitize_qt_env(env)
+        assert env == {}, raw
+        assert len(warnings) == 1 and "QT_QUICK_CONTROLS_STYLE" in warnings[0]
+    # 内置样式与空值（setup 视为未设）不动；异平台原生名在本平台崩，剔除
+    for raw in ("Basic", "Fusion", "Imagine", "Material", "Universal", "Default", ""):
+        env = {"QT_QUICK_CONTROLS_STYLE": raw}
+        assert sanitize_qt_env(env) == (), raw
+        assert env == {"QT_QUICK_CONTROLS_STYLE": raw}
+    native = {"win32": "Windows", "darwin": "macOS"}.get(sys.platform)
+    for raw in ("Windows", "macOS"):
+        env = {"QT_QUICK_CONTROLS_STYLE": raw}
+        if raw == native:
+            assert sanitize_qt_env(env) == ()
+            assert env == {"QT_QUICK_CONTROLS_STYLE": raw}
+        else:
+            assert len(sanitize_qt_env(env)) == 1
+            assert env == {}
+
+
+def test_qt_font_dpi_out_of_range_removed() -> None:
+    """ADR-762：字体 DPI 超 1000 剔除警告，合法/解析不了的不动。"""
+    import sys
+
+    sys.path.insert(0, str(ROOT))
+    from src.backend.utils.qt_env_preflight import sanitize_qt_env
+
+    # 4000 OOM 强杀，6000/10000 QPainter 失效警告洪泛
+    for raw in ("1001", "4000", "10000", "+10000"):
+        env = {"QT_FONT_DPI": raw}
+        warnings = sanitize_qt_env(env)
+        assert env == {}, raw
+        assert len(warnings) == 1 and "QT_FONT_DPI" in warnings[0]
+    # 边界内与 Qt 自己忽略的形态（0/负数/非整数）不动
+    for raw in ("1", "96", "400", "1000", "0", "-5", "abc", "96.5", "1_000", ""):
+        env = {"QT_FONT_DPI": raw}
+        assert sanitize_qt_env(env) == (), raw
+        assert env == {"QT_FONT_DPI": raw}
+
+
+def test_bad_qt_style_and_dpi_warn_launch_and_escape_hatch(
+    tmp_path: Path,
+) -> None:
+    """ADR-762：坏样式/DPI 警告后正常拉起可 TERM，逃生开关原样保留。"""
+    import os
+    import subprocess
+    import sys
+    import time
+
+    sys.path.insert(0, str(ROOT))
+    from src.backend.utils.qt_env_preflight import sanitize_qt_env
+
+    env_keep = {
+        "TYPETYPE_KEEP_QT_ENV": "1",
+        "QT_QUICK_CONTROLS_STYLE": "NoSuchStyleXYZ",
+        "QT_FONT_DPI": "10000",
+    }
+    assert sanitize_qt_env(env_keep) == ()
+    assert env_keep["QT_QUICK_CONTROLS_STYLE"] == "NoSuchStyleXYZ"
+    assert env_keep["QT_FONT_DPI"] == "10000"
+
+    if sys.platform.startswith("win"):
+        return
+    home = tmp_path / "home"
+    home.mkdir()
+    env = {
+        **os.environ,
+        "HOME": str(home),
+        "XDG_CONFIG_HOME": str(home / ".config"),
+        "XDG_DATA_HOME": str(home / ".local" / "share"),
+        "QT_QPA_PLATFORM": "offscreen",
+        "QT_QUICK_CONTROLS_STYLE": "NoSuchStyleXYZ",
+        "QT_FONT_DPI": "10000",
+    }
+    err_file = tmp_path / "stderr.txt"
+    with err_file.open("w", encoding="utf-8") as err_handle:
+        proc = subprocess.Popen(
+            [sys.executable, "main.py"],
+            cwd=ROOT,
+            env=env,
+            stdout=subprocess.DEVNULL,
+            stderr=err_handle,
+        )
+        try:
+            deadline = time.monotonic() + 60
+            text = ""
+            while time.monotonic() < deadline:
+                text = err_file.read_text(encoding="utf-8", errors="replace")
+                seeded = len([p for p in home.rglob("*") if p.is_file()])
+                if "QT_FONT_DPI" in text and seeded >= 100:
+                    break
+                if proc.poll() is not None:
+                    break
+                time.sleep(0.2)
+            assert "QT_QUICK_CONTROLS_STYLE=NoSuchStyleXYZ" in text
+            assert "QT_FONT_DPI=10000" in text
+            assert "QPainter" not in text
+            assert proc.poll() is None  # 警告后继续启动，不 QML 崩
+        finally:
+            proc.terminate()
+            try:
+                proc.wait(timeout=30)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=30)
+                raise AssertionError("SIGTERM 未能退出") from None
+
+
 def test_utf8_output_streams_switch_matrix() -> None:
     """ADR-760：ascii 流切 UTF-8、无 reconfigure/失败/None 降级。"""
     import io

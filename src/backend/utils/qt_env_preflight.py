@@ -1,8 +1,8 @@
-"""Qt 环境变量预检单点（ADR-758）。
+"""Qt 环境变量预检单点（ADR-758，续 ADR-762）。
 
 启动预检链（ADR-753–757）判定了参数、显示、单实例、
 继承状态与资源，唯独 Qt 自己读的环境变量没人判定，
-而其中两个实证会咬人：
+而其中几个实证会咬人：
 
 - ``QT_SCALE_FACTOR`` 越界：实测 ``0`` 与 ``nan`` 启动
   后进程 100% CPU 空转、SIGTERM 都退不掉（只能
@@ -15,11 +15,26 @@
   应用播种 114 个文件后 abort（退出 134），报错误导
   到「插件没装对」。Qt 6 合法值只有 ``rhi`` /
   ``software`` / ``openvg`` / ``d3d12``。
+- ``QT_QUICK_CONTROLS_STYLE`` 未知值（ADR-762）：
+  ``setup_quick_controls_style`` 尊重用户显式设置，
+  但名字不存在（拼错、大小写不对——实测
+  ``material``/``FUSION`` 同样崩）时播种后 QML
+  加载 ``module "..." is not installed``、退出 1
+  只有 traceback。Qt 内置样式是固定集合
+  ``Basic``/``Fusion``/``Imagine``/``Material``/
+  ``Universal``/``Default``（大小写敏感），外加
+  本平台原生名（Windows 的 ``Windows``、macOS
+  的 ``macOS``）；自备样式模块的用户走逃生开关。
+- ``QT_FONT_DPI`` 过大（ADR-762）：``10000`` 时
+  QPainter 全线失效、警告洪泛（数秒 793KB
+  stderr）；``6000`` 同款；``4000`` 内存涨到被
+  OOM 强杀。真实显示最高约 400 DPI，``1000``
+  实测正常，定上限 1000。
 
 同轮探针排除（Qt 自己降级、不预检）：``abc`` 缩放、
-``QT_SCREEN_SCALE_FACTORS=0;0``、``QT_FONT_DPI=0/-5``、
-失效 ``DBUS_SESSION_BUS_ADDRESS``、未知
-``QT_STYLE_OVERRIDE`` 均正常启动。未知
+``QT_SCREEN_SCALE_FACTORS=0;0``、``QT_FONT_DPI=0/-5``
+与 ``abc``/``1``、失效 ``DBUS_SESSION_BUS_ADDRESS``、
+未知 ``QT_STYLE_OVERRIDE`` 均正常启动。未知
 ``QT_QPA_PLATFORM`` 维持 ADR-754 放行口径——平台
 插件是真扩展点，且 Qt 报错会点名插件；场景图后端
 名在 Qt 6 是固定集合，无此顾虑。
@@ -36,6 +51,7 @@ from __future__ import annotations
 
 import math
 import os
+import sys
 from collections.abc import MutableMapping
 
 __all__ = ["sanitize_qt_env"]
@@ -49,6 +65,23 @@ _MAX_SCALE_FACTOR = 10.0
 # Qt 6 场景图后端合法值（QT_QUICK_BACKEND）；
 # Qt 5 的 opengl 不在其中，设了即 abort。
 _KNOWN_QUICK_BACKENDS = frozenset({"rhi", "software", "openvg", "d3d12"})
+
+# Qt Quick Controls 内置样式（QT_QUICK_CONTROLS_STYLE，
+# 大小写敏感：material/FUSION 实测同样 QML 加载崩）；
+# 原生样式名只在本平台存在，异平台名设了即崩，一并剔除。
+_KNOWN_QUICK_STYLES = frozenset(
+    {"Basic", "Fusion", "Imagine", "Material", "Universal", "Default"}
+) | (
+    frozenset({"Windows"})
+    if sys.platform == "win32"
+    else frozenset({"macOS"})
+    if sys.platform == "darwin"
+    else frozenset()
+)
+
+# 字体 DPI 上限：真实显示最高约 400，1000 实测正常；
+# 4000 内存涨到 OOM 强杀，6000/10000 QPainter 失效洪泛。
+_MAX_FONT_DPI = 1000
 
 
 def _clean(value: str) -> str:
@@ -79,8 +112,9 @@ def sanitize_qt_env(
 ) -> tuple[str, ...]:
     """剔除越界/未知的 Qt 环境变量，返回警告清单。
 
-    只动 ``QT_SCALE_FACTOR`` 与 ``QT_QUICK_BACKEND``
-    两处实证咬人的变量；合法值、解析不了的值（Qt
+    只动 ``QT_SCALE_FACTOR``、``QT_QUICK_BACKEND``、
+    ``QT_QUICK_CONTROLS_STYLE`` 与 ``QT_FONT_DPI``
+    四处实证咬人的变量；合法值、解析不了的值（Qt
     自己忽略）与无关变量逐字不动。
     """
     env: MutableMapping[str, str] = os.environ if environ is None else environ
@@ -109,4 +143,28 @@ def sanitize_qt_env(
             "默认后端启动；确需原样保留可设置 "
             "TYPETYPE_KEEP_QT_ENV=1。\n"
         )
+    raw_style = env.get("QT_QUICK_CONTROLS_STYLE")
+    if raw_style and raw_style not in _KNOWN_QUICK_STYLES:
+        del env["QT_QUICK_CONTROLS_STYLE"]
+        warnings.append(
+            f"警告: QT_QUICK_CONTROLS_STYLE={_clean(raw_style)} 不是 "
+            "Qt 内置的 Quick Controls 样式（Basic/Fusion/Imagine/"
+            "Material/Universal/Default，大小写敏感），已忽略并按"
+            "默认样式启动；自备样式模块或确需原样保留可设置 "
+            "TYPETYPE_KEEP_QT_ENV=1。\n"
+        )
+    raw_dpi = env.get("QT_FONT_DPI")
+    if raw_dpi is not None and "_" not in raw_dpi:
+        try:
+            dpi = int(raw_dpi)
+        except ValueError:
+            dpi = None
+        if dpi is not None and dpi > _MAX_FONT_DPI:
+            del env["QT_FONT_DPI"]
+            warnings.append(
+                f"警告: QT_FONT_DPI={_clean(raw_dpi)} 超过可用的字体 "
+                "DPI 上限 1000（真实显示最高约 400，过大时界面画不"
+                "出来甚至内存涨满被强杀），已忽略并按默认 DPI 启动；"
+                "确需原样保留可设置 TYPETYPE_KEEP_QT_ENV=1。\n"
+            )
     return tuple(warnings)
