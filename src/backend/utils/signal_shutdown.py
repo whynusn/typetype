@@ -34,6 +34,17 @@
   SIGINT/SIGBREAK（Ctrl+C/Ctrl+Break）同路生效。
   SIGHUP（POSIX 关终端）一并纳入——终端关掉时同样
   先 flush 再走。
+- 继承的信号阻塞掩码（ADR-761）：父进程若在
+  exec 前阻塞了 SIGTERM/SIGINT/SIGHUP（部分
+  进程管理器、守护化工具与测试驱动会这么做），
+  掩码跨 exec 继承——handler 装得再对也永远
+  收不到投递，SIGTERM/Ctrl+C 全无反应，只能
+  SIGKILL，flush 与 ADR-752 之前一样全丢。
+  安装收尾时解除本模块所管信号的阻塞（handler
+  与 wakeup fd 都就绪之后才解除，启动期挂起的
+  信号随即按优雅退出投递）；close() 恢复继承
+  的掩码，不改宿主。未管信号（SIGQUIT 等）
+  不动。
 """
 
 from __future__ import annotations
@@ -72,6 +83,8 @@ class GracefulSignalShutdown:
         self._timer: QTimer | None = None
         self._wakeup_owned = False
         self._closed = False
+        # ADR-761：继承掩码里被阻塞的所管信号，close 时恢复。
+        self._previously_blocked: list[int] = []
 
     def _on_python_signal(self, signum: int, _frame: object) -> None:
         # wakeup fd 路径下本函数只占位（退出由 notifier 做）；
@@ -116,12 +129,43 @@ class GracefulSignalShutdown:
         if self._timer is not None:
             self._timer.stop()
 
+    def _unblock_inherited_mask(self) -> None:
+        """解除继承掩码对所管信号的阻塞（ADR-761）。
+
+        必须在 handler 与 wakeup fd/心跳都就绪之后调用：
+        启动期已挂起的信号解除瞬间即投递，走优雅退出
+        而不是默认动作。平台无 pthread_sigmask（Windows）
+        或调用失败一律降级为旧行为。
+        """
+        pthread_sigmask = getattr(signal, "pthread_sigmask", None)
+        if pthread_sigmask is None or not self._installed:
+            return
+        try:
+            current = pthread_sigmask(signal.SIG_BLOCK, [])
+            self._previously_blocked = [
+                signum for signum in self._installed if signum in current
+            ]
+            if self._previously_blocked:
+                pthread_sigmask(signal.SIG_UNBLOCK, self._previously_blocked)
+        except (OSError, ValueError):
+            self._previously_blocked = []
+
     def close(self) -> None:
         """摘除全部安装（测试/重复安装前用）；幂等。"""
         if self._closed:
             return
         self._closed = True
         self._restore_handlers()
+        # ADR-761：恢复继承的阻塞掩码，宿主状态原样。
+        # _restore_handlers（首个信号后）不走这里，
+        # 第二个信号强杀的口径不受影响。
+        pthread_sigmask = getattr(signal, "pthread_sigmask", None)
+        if pthread_sigmask is not None and self._previously_blocked:
+            try:
+                pthread_sigmask(signal.SIG_BLOCK, self._previously_blocked)
+            except (OSError, ValueError):
+                pass
+            self._previously_blocked = []
         for signum, handler in self._previous.items():
             try:
                 signal.signal(signum, handler)  # type: ignore[arg-type]
@@ -190,4 +234,7 @@ def install_graceful_signal_shutdown(
         timer.timeout.connect(lambda: None)
         timer.start()
         handle._timer = timer
+    # ADR-761：handler 与投递通道就绪后才解除继承的
+    # 阻塞掩码，挂起信号随即走优雅退出。
+    handle._unblock_inherited_mask()
     return handle

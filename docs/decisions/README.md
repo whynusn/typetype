@@ -777,6 +777,7 @@
 | 758 | [Qt 环境变量预检——缩放越界与未知渲染后端不再空转/abort](./758-qt-env-preflight.md) | 2026-12-14 | accepted |
 | 759 | [坏 HTTP 响应与非法 URL 异常归一化——协议异常不再裸崩、截断不再假成功](./759-malformed-http-closure.md) | 2026-12-14 | accepted |
 | 760 | [标准流编码预检——中文判定输出不再静默消失/变转义串](./760-stdio-encoding-preflight.md) | 2026-12-14 | accepted |
+| 761 | [信号掩码预检——继承的阻塞掩码不再让 SIGTERM 全无反应](./761-signal-mask-preflight.md) | 2026-12-14 | accepted |
 
 ---
 

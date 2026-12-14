@@ -1809,11 +1809,29 @@ def test_future_stats_db_second_instance_without_init(tmp_path: Path) -> None:
     assert target.read_bytes() == before
 
 
-def _signal_probe_script(marker: Path, *, hang_in_shutdown: bool) -> str:
+def _signal_probe_script(
+    marker: Path,
+    *,
+    hang_in_shutdown: bool,
+    block_mask: bool = False,
+    pending: bool = False,
+) -> str:
     hang = "import time; time.sleep(30)\n" if hang_in_shutdown else ""
+    # ADR-761：模拟父进程 exec 前阻塞所管信号（掩码跨 exec 继承）；
+    # pending 再在安装前自发一个 SIGTERM 挂起待投递。
+    mask_setup = ""
+    if block_mask or pending:
+        mask_setup = (
+            "import signal as _sig\n"
+            "_sig.pthread_sigmask(_sig.SIG_BLOCK,"
+            " {_sig.SIGTERM, _sig.SIGINT})\n"
+        )
+        if pending:
+            mask_setup += "os.kill(os.getpid(), _sig.SIGTERM)\n"
     return (
         "import os, sys\n"
-        "from PySide6.QtCore import QCoreApplication, QTimer\n"
+        + mask_setup
+        + "from PySide6.QtCore import QCoreApplication, QTimer\n"
         "from src.backend.utils.signal_shutdown import (\n"
         "    install_graceful_signal_shutdown,\n"
         ")\n"
@@ -1830,7 +1848,9 @@ def _signal_probe_script(marker: Path, *, hang_in_shutdown: bool) -> str:
     )
 
 
-def _run_signal_probe(tmp_path: Path, signum: int, *, hang: bool = False):
+def _run_signal_probe(
+    tmp_path: Path, signum: int, *, hang: bool = False, block_mask: bool = False
+):
     import os
     import signal as signal_mod
     import subprocess
@@ -1840,7 +1860,11 @@ def _run_signal_probe(tmp_path: Path, signum: int, *, hang: bool = False):
     marker = tmp_path / "marker"
     env = dict(os.environ, QT_QPA_PLATFORM="offscreen")
     proc = subprocess.Popen(
-        [sys.executable, "-c", _signal_probe_script(marker, hang_in_shutdown=hang)],
+        [
+            sys.executable,
+            "-c",
+            _signal_probe_script(marker, hang_in_shutdown=hang, block_mask=block_mask),
+        ],
         cwd=ROOT,
         env=env,
         stdout=subprocess.PIPE,
@@ -1944,6 +1968,106 @@ def test_signal_shutdown_wiring_and_no_wakeup_theft() -> None:
         signal_mod.set_wakeup_fd(-1)
         reader.close()
         writer.close()
+
+
+def test_blocked_signal_mask_inherited_still_graceful(tmp_path: Path) -> None:
+    """ADR-761：继承的阻塞掩码不再让 SIGTERM 全无反应。"""
+    import signal as signal_mod
+    import sys
+
+    if sys.platform == "win32" or not hasattr(signal_mod, "pthread_sigmask"):
+        return
+    proc, marker = _run_signal_probe(tmp_path, signal_mod.SIGTERM, block_mask=True)
+    assert proc.wait(timeout=30) == 128 + signal_mod.SIGTERM
+    assert marker.read_text(encoding="utf-8") == f"flush sig={signal_mod.SIGTERM}"
+
+
+def test_pending_signal_before_install_delivered_gracefully(
+    tmp_path: Path,
+) -> None:
+    """ADR-761：安装前挂起的 SIGTERM 解除掩码后走优雅退出。"""
+    import os
+    import signal as signal_mod
+    import subprocess
+    import sys
+
+    if sys.platform == "win32" or not hasattr(signal_mod, "pthread_sigmask"):
+        return
+    marker = tmp_path / "marker"
+    env = dict(os.environ, QT_QPA_PLATFORM="offscreen")
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            _signal_probe_script(marker, hang_in_shutdown=False, pending=True),
+        ],
+        cwd=ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=30,
+    )
+    assert proc.returncode == 128 + signal_mod.SIGTERM, proc.stderr
+    assert marker.read_text(encoding="utf-8") == f"flush sig={signal_mod.SIGTERM}"
+
+
+def test_close_restores_inherited_mask_unmanaged_untouched() -> None:
+    """ADR-761：close 恢复继承掩码；未管信号（SIGQUIT）不动。"""
+    import signal as signal_mod
+    import sys
+
+    if sys.platform == "win32" or not hasattr(signal_mod, "pthread_sigmask"):
+        return
+    sys.path.insert(0, str(ROOT))
+    from PySide6.QtCore import QObject
+
+    from src.backend.utils.signal_shutdown import (
+        install_graceful_signal_shutdown,
+    )
+
+    class _FakeApp(QObject):
+        def quit(self) -> None:  # noqa: D102
+            pass
+
+    sigquit = signal_mod.SIGQUIT
+    signal_mod.pthread_sigmask(signal_mod.SIG_BLOCK, {signal_mod.SIGTERM, sigquit})
+    handle = None
+    try:
+        handle = install_graceful_signal_shutdown(_FakeApp())
+        assert handle is not None
+        mask = signal_mod.pthread_sigmask(signal_mod.SIG_BLOCK, [])
+        assert signal_mod.SIGTERM not in mask  # 所管信号已解除
+        assert sigquit in mask  # 未管信号原样
+        handle.close()
+        mask = signal_mod.pthread_sigmask(signal_mod.SIG_BLOCK, [])
+        assert signal_mod.SIGTERM in mask  # 继承掩码恢复
+        assert sigquit in mask
+    finally:
+        if handle is not None:
+            handle.close()
+        signal_mod.pthread_sigmask(
+            signal_mod.SIG_UNBLOCK, {signal_mod.SIGTERM, sigquit}
+        )
+
+
+def test_signal_mask_unblock_wiring_order() -> None:
+    """ADR-761：解除掩码在投递通道就绪后；强杀路径不恢复掩码。"""
+    text = (ROOT / "src/backend/utils/signal_shutdown.py").read_text(encoding="utf-8")
+    install_body = text[text.index("def install_graceful_signal_shutdown") :]
+    assert install_body.index("handle._timer = timer") < install_body.index(
+        "handle._unblock_inherited_mask()"
+    )
+    assert install_body.index("handle._unblock_inherited_mask()") < (
+        install_body.index("return handle")
+    )
+    restore_body = text[
+        text.index("def _restore_handlers") : text.index("def _unblock")
+    ]
+    assert "pthread_sigmask" not in restore_body
+    main_text = (ROOT / "main.py").read_text(encoding="utf-8")
+    bootstrap_text = main_text[main_text.index("def bootstrap(") :]
+    assert "pthread_sigmask" not in bootstrap_text
 
 
 def _run_main_cli(tmp_path: Path, *args: str, env_overrides=None):
