@@ -134,9 +134,13 @@ class TestDetailChainThroughAdapter:
         assert payload["schema_version"] == 1
         # 载体用原始日行字段：totalMs 必须在场，往返求和才不失真。
         assert all("totalMs" in e for e in payload["entries"])
-        assert payload == source.export_daily_detail(
-            payload["start_day"], payload["end_day"]
-        )
+        # exported_at 是导出时刻的秒级时间戳，两次导出
+        # 跨秒即不同（全量实测 flake）；比对前摘掉，
+        # 其余载体字段必须逐字一致。
+        again = source.export_daily_detail(payload["start_day"], payload["end_day"])
+        assert payload.pop("exported_at")
+        assert again.pop("exported_at")
+        assert payload == again
 
         adapter = CharStatsAdapter(char_stats_service=target)
         adapter._thread_pool = SyncThreadPool()

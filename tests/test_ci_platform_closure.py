@@ -2551,8 +2551,9 @@ def test_inherited_state_wiring_before_everything() -> None:
     # CLI/显示/单实例三处判定输出全走 safe_write，无裸 sys.std*.write
     assert "sys.stdout.write(" not in main_text
     assert "sys.stderr.write(" not in main_text
-    # ADR-757 启动资源警告同走 safe_write（4 → 5）
-    assert len(re.findall(r"safe_write\(\s*sys\.", main_text)) == 5
+    # ADR-757 启动资源警告、ADR-758 Qt 环境警告同走
+    # safe_write（4 → 5 → 6）
+    assert len(re.findall(r"safe_write\(\s*sys\.", main_text)) == 6
     # 程序化 bootstrap 不改宿主进程的流与 umask
     bootstrap_text = main_text[main_text.index("def bootstrap(") :]
     assert "ensure_inherited_process_state" not in bootstrap_text
@@ -2746,3 +2747,144 @@ def test_startup_resources_wiring_order() -> None:
     bootstrap_text = main_text[main_text.index("def bootstrap(") :]
     assert "raise_open_file_soft_limit" not in bootstrap_text
     assert "probe_writable_dirs" not in bootstrap_text
+
+
+def test_qt_scale_factor_out_of_range_removed() -> None:
+    """ADR-758：缩放越界剔除警告，合法/解析不了的值逐字不动。"""
+    import sys
+
+    sys.path.insert(0, str(ROOT))
+    from src.backend.utils.qt_env_preflight import sanitize_qt_env
+
+    # 实证咬人形态：0/nan/0.01 空转抗 SIGTERM，100/150
+    # 百分比手误画不出界面，inf/负数/1e9 同属越界
+    for raw in ("0", "nan", "0.01", "100", "150", "inf", "-1", "1e9"):
+        env = {"QT_SCALE_FACTOR": raw}
+        warnings = sanitize_qt_env(env)
+        assert env == {}, raw
+        assert len(warnings) == 1 and "QT_SCALE_FACTOR" in warnings[0]
+    # 合法区间内（含边界）与解析不了的值（Qt 自己忽略）不动
+    for raw in ("0.1", "0.5", "1", "1.25", "2", "10", "abc", "1,5", ""):
+        env = {"QT_SCALE_FACTOR": raw}
+        assert sanitize_qt_env(env) == (), raw
+        assert env == {"QT_SCALE_FACTOR": raw}
+    # 无关变量不动
+    env = {"QT_SCALE_FACTOR": "0", "OTHER": "x"}
+    sanitize_qt_env(env)
+    assert env == {"OTHER": "x"}
+
+
+def test_qt_quick_backend_unknown_removed_and_escape_hatch() -> None:
+    """ADR-758：未知渲染后端剔除警告，合法值与逃生开关不动。"""
+    import sys
+
+    sys.path.insert(0, str(ROOT))
+    from src.backend.utils.qt_env_preflight import sanitize_qt_env
+
+    # Qt5 遗留 opengl 与拼错名字：播种后 abort 134
+    for raw in ("opengl", "nosuchbackend"):
+        env = {"QT_QUICK_BACKEND": raw}
+        warnings = sanitize_qt_env(env)
+        assert env == {}, raw
+        assert len(warnings) == 1 and "QT_QUICK_BACKEND" in warnings[0]
+    for raw in ("rhi", "software", "openvg", "d3d12", "Software", ""):
+        env = {"QT_QUICK_BACKEND": raw}
+        assert sanitize_qt_env(env) == (), raw
+        assert env == {"QT_QUICK_BACKEND": raw}
+    # 回显剥控制字符防终端注入
+    env = {"QT_QUICK_BACKEND": "opengl\x1b[31m"}
+    warnings = sanitize_qt_env(env)
+    assert env == {}
+    assert "\x1b" not in warnings[0]
+    # 逃生开关：整段跳过，两处越界都原样保留
+    env = {
+        "TYPETYPE_KEEP_QT_ENV": "1",
+        "QT_SCALE_FACTOR": "0",
+        "QT_QUICK_BACKEND": "opengl",
+    }
+    assert sanitize_qt_env(env) == ()
+    assert env["QT_SCALE_FACTOR"] == "0"
+    assert env["QT_QUICK_BACKEND"] == "opengl"
+
+
+def test_bad_qt_env_warns_launches_and_help_stays_clean(
+    tmp_path: Path,
+) -> None:
+    """ADR-758：坏 Qt 环境变量警告后正常拉起可 TERM，--help 干净。"""
+    import os
+    import subprocess
+    import sys
+    import time
+
+    if sys.platform.startswith("win"):
+        return
+    home = tmp_path / "home"
+    home.mkdir()
+    env = {
+        **os.environ,
+        "HOME": str(home),
+        "XDG_CONFIG_HOME": str(home / ".config"),
+        "XDG_DATA_HOME": str(home / ".local" / "share"),
+        "QT_QPA_PLATFORM": "offscreen",
+        "QT_SCALE_FACTOR": "0",
+        "QT_QUICK_BACKEND": "opengl",
+    }
+    # --help 在预检之前判定：退出 0、无警告
+    help_proc = subprocess.run(
+        [sys.executable, "main.py", "--help"],
+        cwd=ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=60,
+    )
+    assert help_proc.returncode == 0
+    assert "QT_SCALE_FACTOR" not in help_proc.stdout + help_proc.stderr
+
+    # 正常启动：两处警告明说，进程拉起且 SIGTERM 能退
+    # （修复前 QT_SCALE_FACTOR=0 空转、TERM 无效只能强杀）
+    err_file = tmp_path / "stderr.txt"
+    with err_file.open("w", encoding="utf-8") as err_handle:
+        proc = subprocess.Popen(
+            [sys.executable, "main.py"],
+            cwd=ROOT,
+            env=env,
+            stdout=subprocess.DEVNULL,
+            stderr=err_handle,
+        )
+        try:
+            deadline = time.monotonic() + 60
+            text = ""
+            while time.monotonic() < deadline:
+                text = err_file.read_text(encoding="utf-8", errors="replace")
+                seeded = len([p for p in home.rglob("*") if p.is_file()])
+                if "QT_QUICK_BACKEND" in text and seeded >= 100:
+                    break
+                if proc.poll() is not None:
+                    break
+                time.sleep(0.2)
+            assert "QT_SCALE_FACTOR=0" in text
+            assert "QT_QUICK_BACKEND=opengl" in text
+            assert proc.poll() is None  # 警告后继续启动，不 abort
+        finally:
+            proc.terminate()
+            try:
+                proc.wait(timeout=30)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=30)
+                raise AssertionError("SIGTERM 未能退出，空转回归") from None
+
+
+def test_qt_env_preflight_wiring_order() -> None:
+    """ADR-758：预检在单实例后 Qt 导入前，bootstrap 不改宿主环境。"""
+    main_text = (ROOT / "main.py").read_text(encoding="utf-8")
+    assert main_text.index("acquire_instance_lock(") < main_text.index(
+        "sanitize_qt_env()"
+    )
+    assert main_text.index("sanitize_qt_env()") < main_text.index(
+        "from PySide6.QtCore import QUrl"
+    )
+    bootstrap_text = main_text[main_text.index("def bootstrap(") :]
+    assert "sanitize_qt_env" not in bootstrap_text

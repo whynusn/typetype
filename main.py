@@ -128,6 +128,15 @@ if __name__ == "__main__":
         )
     if _startup_warnings:
         safe_write(sys.stderr, "".join(_startup_warnings))
+    # ADR-758：Qt 环境变量预检——QT_SCALE_FACTOR 越界
+    # （0/nan/0.01 空转抗 SIGTERM、150 百分比手误画不出
+    # 界面）与 QT_QUICK_BACKEND 未知值（Qt5 的 opengl
+    # 播种后 abort）在 Qt 导入前剔除并明说，按默认值
+    # 继续启动；--help 已在前面判定退出，不受影响。
+    from src.backend.utils.qt_env_preflight import sanitize_qt_env
+
+    for _qt_env_warning in sanitize_qt_env():
+        safe_write(sys.stderr, _qt_env_warning)
 
 from PySide6.QtCore import QUrl  # noqa: E402  # worker 分发须在导入 Qt 前完成（ADR-652）
 from PySide6.QtQml import QQmlEngine  # noqa: E402  # worker 分发须在导入 Qt 前完成（ADR-652）
