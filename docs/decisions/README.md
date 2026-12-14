@@ -783,6 +783,7 @@
 | 764 | [Qt 窗口几何预检——巨值 -qwindowgeometry 不再画不出界面/抗 SIGTERM](./764-qt-window-geometry-preflight.md) | 2026-12-14 | accepted |
 | 765 | [Qt 致命警告预检——继承的 QT_FATAL_WARNINGS 不再让良性警告 abort 整个进程](./765-qt-fatal-warnings-preflight.md) | 2026-12-14 | accepted |
 | 766 | [内存上限预检——继承的 RLIMIT_AS/DATA 过低不再播种后 abort](./766-memory-limit-preflight.md) | 2026-12-15 | accepted |
+| 767 | [PYTHONPATH 遮蔽预检——同名影子模块不再裸 traceback](./767-pythonpath-shadow-preflight.md) | 2026-12-15 | accepted |
 
 ---
 

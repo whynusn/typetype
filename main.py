@@ -1,6 +1,20 @@
 import os
 import sys
-from dataclasses import dataclass
+
+if __name__ == "__main__":
+    # ADR-767：PYTHONPATH 遮蔽预检——继承的 PYTHONPATH
+    # 含与标准库/依赖同名的模块（json.py/PySide6.py/
+    # src 包等）时一切判定之前就裸 traceback；含影子
+    # 的条目整条剔除明说后继续，影子已被导入则自动
+    # 重启一次。预检模块住仓根且只依赖 sys 与预载
+    # os：src 本身可被遮蔽，放进 src/ 会先导入失败。
+    # os/sys 是解释器预载真身，不受影子影响；其余
+    # 导入一律排在本预检之后。
+    from pythonpath_preflight import sanitize_pythonpath, write_warnings
+
+    write_warnings(sanitize_pythonpath())
+
+from dataclasses import dataclass  # noqa: E402
 
 
 def _dispatch_worker(argv: list[str]) -> int | None:

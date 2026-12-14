@@ -3771,3 +3771,219 @@ def test_bad_qt_fatal_warnings_warn_launch_and_escape_hatch(
                 proc.kill()
                 proc.wait(timeout=30)
                 raise AssertionError("SIGTERM 未能退出") from None
+
+
+def test_pythonpath_shadow_entries_removed(tmp_path: Path) -> None:
+    """ADR-767：含影子模块的 PYTHONPATH 条目整条剔除，合法条目不动。"""
+    import os
+    import sys
+    import zipfile
+
+    sys.path.insert(0, str(ROOT))
+    from pythonpath_preflight import sanitize_pythonpath
+
+    shadow = tmp_path / "shadow"
+    shadow.mkdir()
+    (shadow / "json.py").write_text("x = 1\n", encoding="utf-8")
+    (shadow / "src.py").write_text("x = 1\n", encoding="utf-8")
+    (shadow / "PySide6").mkdir()
+    (shadow / "PySide6" / "__init__.py").write_text("x = 1\n", encoding="utf-8")
+    clean = tmp_path / "clean"
+    clean.mkdir()
+    (clean / "mytool.py").write_text("x = 1\n", encoding="utf-8")
+    (clean / "typing").mkdir()  # 命名空间目录输给标准库普通包，不咬
+    (clean / "typing" / "other.py").write_text("x = 1\n", encoding="utf-8")
+    env = {"PYTHONPATH": os.pathsep.join([str(shadow), str(clean)])}
+    path = [str(ROOT), str(shadow), str(clean), "/usr/lib/python3.12"]
+    warnings = sanitize_pythonpath(env, path)
+    assert len(warnings) == 1
+    assert "json" in warnings[0] and "PySide6" in warnings[0]
+    assert "src" in warnings[0]
+    assert env == {"PYTHONPATH": str(clean)}
+    assert path == [str(ROOT), str(clean), "/usr/lib/python3.12"]
+
+    # 无影子条目逐字不动；不存在的条目 Python 自己忽略
+    env = {"PYTHONPATH": os.pathsep.join([str(clean), str(tmp_path / "nope")])}
+    path = [str(ROOT), str(clean)]
+    assert sanitize_pythonpath(env, path) == ()
+    assert env["PYTHONPATH"].startswith(str(clean))
+    assert path == [str(ROOT), str(clean)]
+
+    # 仓根自身条目（PYTHONPATH=.）与 site-packages 豁免
+    env = {"PYTHONPATH": str(ROOT)}
+    assert sanitize_pythonpath(env, [str(ROOT), str(ROOT)]) == ()
+    site_pkgs = tmp_path / "site-packages"
+    site_pkgs.mkdir()
+    (site_pkgs / "PySide6").mkdir()
+    (site_pkgs / "PySide6" / "__init__.py").write_text("x = 1\n", encoding="utf-8")
+    env = {"PYTHONPATH": str(site_pkgs)}
+    assert sanitize_pythonpath(env, [str(ROOT), str(site_pkgs)]) == ()
+    assert env == {"PYTHONPATH": str(site_pkgs)}
+
+    # zip 条目内的影子同样剔除；命名空间形不剔
+    archive = tmp_path / "shadow.zip"
+    with zipfile.ZipFile(archive, "w") as zf:
+        zf.writestr("json.py", "x = 1\n")
+        zf.writestr("ns/other.py", "x = 1\n")
+    env = {"PYTHONPATH": str(archive)}
+    path = [str(ROOT), str(archive)]
+    warnings = sanitize_pythonpath(env, path)
+    assert len(warnings) == 1 and "json" in warnings[0]
+    assert env == {} and path == [str(ROOT)]
+
+    # 大小写：Linux 上 JSON.py 不咬，Windows/macOS 咬
+    upper = tmp_path / "upper"
+    upper.mkdir()
+    (upper / "JSON.py").write_text("x = 1\n", encoding="utf-8")
+    env = {"PYTHONPATH": str(upper)}
+    assert sanitize_pythonpath(env, [str(ROOT)], platform_name="linux") == ()
+    warnings = sanitize_pythonpath(env, [str(ROOT)], platform_name="win32")
+    assert len(warnings) == 1 and "json" in warnings[0]
+
+    # 逃生开关整段跳过
+    env = {"PYTHONPATH": str(shadow), "TYPETYPE_KEEP_PYTHONPATH": "1"}
+    path = [str(ROOT), str(shadow)]
+    assert sanitize_pythonpath(env, path) == ()
+    assert env["PYTHONPATH"] == str(shadow) and str(shadow) in path
+
+    # 影子已被导入：带防环标记自动重启，重启环境已清洗
+    class _FakeModule:
+        __file__ = str(shadow / "json.py")
+
+    exec_calls: list = []
+    env = {"PYTHONPATH": str(shadow)}
+    warnings = sanitize_pythonpath(
+        env,
+        [str(ROOT), str(shadow)],
+        argv=["main.py"],
+        exec_fn=lambda *args: exec_calls.append(args),
+        modules={"json": _FakeModule()},
+    )
+    assert len(exec_calls) == 1
+    _exe, command, exec_env = exec_calls[0]
+    assert command[1:] == ["main.py"]
+    assert "PYTHONPATH" not in exec_env
+    assert exec_env["TYPETYPE_PYTHONPATH_REEXEC"] == "1"
+    assert any("自动重启" in w for w in warnings)
+    # 已重启过仍在：不再重启，明说降级
+    exec_calls.clear()
+    env = {"PYTHONPATH": str(shadow), "TYPETYPE_PYTHONPATH_REEXEC": "1"}
+    warnings = sanitize_pythonpath(
+        env,
+        [str(ROOT), str(shadow)],
+        argv=["main.py"],
+        exec_fn=lambda *args: exec_calls.append(args),
+        modules={"json": _FakeModule()},
+    )
+    assert exec_calls == []
+    assert any("重启过仍在" in w for w in warnings)
+
+    # 重启失败明说降级，不抛
+    def _failing_exec(*_args: object) -> None:
+        raise OSError("no exec")
+
+    env = {"PYTHONPATH": str(shadow)}
+    warnings = sanitize_pythonpath(
+        env,
+        [str(ROOT), str(shadow)],
+        argv=["main.py"],
+        exec_fn=_failing_exec,
+        modules={"json": _FakeModule()},
+    )
+    assert any("自动重启失败" in w for w in warnings)
+
+
+def test_pythonpath_shadow_warn_launch_and_escape_hatch(
+    tmp_path: Path,
+) -> None:
+    """ADR-767：影子条目警告后正常拉起；逃生开关保留原样裸崩。"""
+    import os
+    import subprocess
+    import sys
+    import time
+
+    if sys.platform.startswith("win"):
+        return
+    shadow = tmp_path / "shadow"
+    shadow.mkdir()
+    (shadow / "dataclasses.py").write_text("x = 1\n", encoding="utf-8")
+    (shadow / "json.py").write_text("x = 1\n", encoding="utf-8")
+    (shadow / "src").mkdir()
+    (shadow / "src" / "__init__.py").write_text("x = 1\n", encoding="utf-8")
+    home = tmp_path / "home"
+    home.mkdir()
+    env = {
+        **os.environ,
+        "HOME": str(home),
+        "XDG_CONFIG_HOME": str(home / ".config"),
+        "XDG_DATA_HOME": str(home / ".local" / "share"),
+        "QT_QPA_PLATFORM": "offscreen",
+        "PYTHONPATH": str(shadow),
+    }
+    # --help：警告后照常输出帮助、退出 0
+    help_proc = subprocess.run(
+        [sys.executable, "main.py", "--help"],
+        cwd=ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=60,
+    )
+    assert help_proc.returncode == 0
+    assert "PYTHONPATH" in help_proc.stderr
+    assert "dataclasses" in help_proc.stderr
+    # 逃生开关：影子原样保留，dataclasses 影子裸崩退出 1
+    keep_proc = subprocess.run(
+        [sys.executable, "main.py", "--help"],
+        cwd=ROOT,
+        env={**env, "TYPETYPE_KEEP_PYTHONPATH": "1"},
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=60,
+    )
+    assert keep_proc.returncode == 1
+    assert "dataclasses" in keep_proc.stderr
+    # 正常启动：警告后播种拉起、SIGTERM 干净退出
+    err_file = tmp_path / "stderr.txt"
+    with err_file.open("w", encoding="utf-8") as err_handle:
+        proc = subprocess.Popen(
+            [sys.executable, "main.py"],
+            cwd=ROOT,
+            env=env,
+            stdout=subprocess.DEVNULL,
+            stderr=err_handle,
+        )
+        try:
+            deadline = time.monotonic() + 60
+            text = ""
+            while time.monotonic() < deadline:
+                text = err_file.read_text(encoding="utf-8", errors="replace")
+                seeded = len([p for p in home.rglob("*") if p.is_file()])
+                if "PYTHONPATH" in text and seeded >= 100:
+                    break
+                if proc.poll() is not None:
+                    break
+                time.sleep(0.2)
+            assert "PYTHONPATH" in text and "json" in text
+            assert proc.poll() is None  # 警告后继续启动，不裸崩
+        finally:
+            proc.terminate()
+            try:
+                proc.wait(timeout=30)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=30)
+                raise AssertionError("SIGTERM 未能退出") from None
+    # 接线顺序：预检在 dataclasses 与一切判定之前，
+    # bootstrap 程序化调用不改宿主路径
+    main_text = (ROOT / "main.py").read_text(encoding="utf-8")
+    assert main_text.index("sanitize_pythonpath()") < main_text.index(
+        "from dataclasses import dataclass"
+    )
+    assert main_text.index("sanitize_pythonpath()") < main_text.index(
+        "ensure_inherited_process_state()"
+    )
+    bootstrap_text = main_text[main_text.index("def bootstrap(") :]
+    assert "sanitize_pythonpath" not in bootstrap_text

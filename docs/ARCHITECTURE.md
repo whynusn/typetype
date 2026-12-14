@@ -170,7 +170,7 @@ FAIL，畸形记失败行不裸崩；suite 全 `--skip`、lint 零
 
 pytest 入口在 `tests/ui_probe/`，均以**子进程**方式运行（Qt 初始化不污染
 主测试进程退出期）。`main.py` 的启动序列抽为 `bootstrap()/shutdown()`，
-供自动化复用同一条真实启动路径。真机一律跑在一次性沙箱里：**桌面会话预置的
+供自动化复用同一条真实启动路径。main 入口最前先跑仓根 `pythonpath_preflight.sanitize_pythonpath`（ADR-767：继承的 PYTHONPATH 含与标准库/依赖/本仓同名的影子模块——json.py/PySide6.py/src 包等——时整条剔除明说后继续，影子已被导入则带防环标记自动重启一次，仓根与 site-packages 条目豁免，TYPETYPE_KEEP_PYTHONPATH=1 整段跳过，打包形态 no-op；模块住仓根且只依赖 sys 与预载 os/zipimport，因 src 本身可被遮蔽，放进 src/backend/utils/ 会在判定前导入失败），其余启动预检（ADR-746/753–758/760–766）都在其后。真机一律跑在一次性沙箱里：**桌面会话预置的
 XDG_CONFIG_HOME/XDG_DATA_HOME 会让"只改 HOME"的隔离形同虚设**，必须有
 `env.py` 把四个 XDG 目录全部重定向，否则验收会写脏用户真实的打字历史
 （`tests/ui_probe/test_isolation.py` 守这条线）。
