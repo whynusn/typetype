@@ -30,6 +30,15 @@ def _dispatch_worker(argv: list[str]) -> int | None:
 
 
 if __name__ == "__main__":
+    # ADR-756：继承进程状态预检——标准流缺失（fd 关闭/
+    # 无控制台）先以 devnull 占位修复，umask 属主掩码位
+    # 清除防自有目录/文件建出 mode 000；一切判定之前。
+    from src.backend.utils.inherited_state import (
+        ensure_inherited_process_state,
+        safe_write,
+    )
+
+    ensure_inherited_process_state()
     # ADR-746：文件系统编码非 UTF-8（LC_ALL=C + PYTHONUTF8=0
     # 等）时中文文件名全线 UnicodeEncodeError、首启播种即崩；
     # 任何文件 IO 与 worker 分发之前带 PYTHONUTF8=1 重启自身。
@@ -46,10 +55,10 @@ if __name__ == "__main__":
 
     _cli = evaluate_cli_args(sys.argv[1:], APP_VERSION)
     if _cli.exit_code is not None:
-        if _cli.stdout:
-            sys.stdout.write(_cli.stdout)
-        if _cli.stderr:
-            sys.stderr.write(_cli.stderr)
+        # ADR-756：safe_write 吞破裂管道，退出码由判定
+        # 决定（help 0/未知 2），不由读者是否提前关闭决定。
+        safe_write(sys.stdout, _cli.stdout)
+        safe_write(sys.stderr, _cli.stderr)
         sys.exit(_cli.exit_code)
     # ADR-754：无显示环境在导入 Qt 与播种之前判定，
     # 不再先播种再由 QApplication abort（退出码 134）。
@@ -57,7 +66,7 @@ if __name__ == "__main__":
 
     _display_problem = evaluate_display(sys.argv[1:])
     if _display_problem is not None:
-        sys.stderr.write(f"错误: {_display_problem}\n")
+        safe_write(sys.stderr, f"错误: {_display_problem}\n")
         sys.exit(1)
     # ADR-755：单实例守卫——同一配置目录已有实例运行时
     # 说明后退出 1，不再双开同库并发（多进程同库不在
@@ -72,11 +81,12 @@ if __name__ == "__main__":
         _instance_lock_path = None
     _instance_lock = acquire_instance_lock(_instance_lock_path)
     if _instance_lock is None:
-        sys.stderr.write(
+        safe_write(
+            sys.stderr,
             "错误: TypeType 已在运行（同一配置目录），"
             "本次启动已取消。\n"
             "如需多开，请换配置目录，或设置 "
-            "TYPETYPE_ALLOW_MULTIPLE_INSTANCES=1。\n"
+            "TYPETYPE_ALLOW_MULTIPLE_INSTANCES=1。\n",
         )
         sys.exit(1)
 

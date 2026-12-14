@@ -2387,3 +2387,172 @@ def test_single_instance_wiring_before_qt_and_seeding() -> None:
     # 程序化 bootstrap 不加锁：ui_probe/测试同进程多实例不受影响
     bootstrap_text = main_text[main_text.index("def bootstrap(") :]
     assert "acquire_instance_lock" not in bootstrap_text
+
+
+# ── ADR-756：继承进程状态预检（标准流缺失/破裂管道 + umask 属主位）──
+
+
+def test_cli_closed_stdout_and_broken_pipe_keep_exit_code(tmp_path: Path) -> None:
+    """ADR-756：关 stdout 不裸崩、破裂管道不改退出码（旧 1/120）。"""
+    import os
+    import subprocess
+    import sys
+
+    if sys.platform.startswith("win"):
+        return  # fd 关闭语义为 POSIX 形态；Windows 无控制台走 None 流单测
+    home = tmp_path / "home"
+    home.mkdir()
+    env = dict(
+        os.environ,
+        HOME=str(home),
+        XDG_CONFIG_HOME=str(home / "c"),
+        XDG_DATA_HOME=str(home / "d"),
+        QT_QPA_PLATFORM="offscreen",
+    )
+    # stdout 启动时已关闭：sys.stdout 为 None，旧口径 AttributeError 退出 1
+    err_path = tmp_path / "err.txt"
+    with err_path.open("wb") as err_file:
+        proc = subprocess.run(
+            [sys.executable, "main.py", "--help"],
+            cwd=ROOT,
+            env=env,
+            stderr=err_file,
+            preexec_fn=lambda: os.close(1),
+            timeout=60,
+        )
+    assert proc.returncode == 0
+    assert err_path.read_text(encoding="utf-8") == ""
+    # 读者提前关闭：help 仍 0、未知参数仍 2，无 Exception ignored 刷屏
+    for args, stream, expected in (
+        (["--help"], "stdout", 0),
+        (["--bogus-xyz"], "stderr", 2),
+    ):
+        read_fd, write_fd = os.pipe()
+        os.close(read_fd)
+        kwargs = {stream: write_fd}
+        other = "stderr" if stream == "stdout" else "stdout"
+        kwargs[other] = subprocess.PIPE
+        proc = subprocess.Popen(
+            [sys.executable, "main.py", *args],
+            cwd=ROOT,
+            env=env,
+            text=True,
+            encoding="utf-8",
+            **kwargs,
+        )
+        os.close(write_fd)
+        out, err = proc.communicate(timeout=60)
+        assert proc.returncode == expected, args
+        assert "BrokenPipeError" not in (out or "") + (err or "")
+    assert [p for p in home.rglob("*") if p.is_file()] == []
+
+
+def test_standard_streams_repaired_and_fds_occupied(tmp_path: Path) -> None:
+    """ADR-756：None 流换 devnull、缺失 fd 被占位不被后续打开复用。"""
+    import ast
+    import io
+    import os
+    import subprocess
+    import sys
+
+    sys.path.insert(0, str(ROOT))
+    from src.backend.utils.inherited_state import safe_write
+
+    assert safe_write(None, "x") is False
+    assert safe_write(sys.stdout, "") is True
+    closed = io.StringIO()
+    closed.close()
+    assert safe_write(closed, "x") is False
+
+    report = tmp_path / "report.txt"
+    code = (
+        "import os, sys\n"
+        f"sys.path.insert(0, {str(ROOT)!r})\n"
+        "from src.backend.utils.inherited_state import (\n"
+        "    ensure_standard_streams, safe_write)\n"
+        "repaired = ensure_standard_streams()\n"
+        "fd = os.open(os.devnull, os.O_RDONLY)\n"
+        "ok = safe_write(sys.stdout, 'x\\n') and safe_write(sys.stderr, 'y\\n')\n"
+        f"open({str(report)!r}, 'w').write(repr((repaired, fd, ok,\n"
+        "    sys.stdin is not None, sys.stdout is not None,\n"
+        "    sys.stderr is not None)))\n"
+    )
+    if sys.platform.startswith("win"):
+        return
+    # 三个标准 fd 启动时全关：解释器把三流置 None
+    proc = subprocess.run(
+        [sys.executable, "-c", code],
+        preexec_fn=lambda: [os.close(fd) for fd in (0, 1, 2)],
+        timeout=60,
+    )
+    assert proc.returncode == 0
+    repaired, fd, ok, has_in, has_out, has_err = ast.literal_eval(
+        report.read_text(encoding="utf-8")
+    )
+    assert set(repaired) == {"stdin", "stdout", "stderr"}
+    assert fd > 2  # 0/1/2 已被 devnull 占位，数据文件不会复用标准 fd 号
+    assert ok and has_in and has_out and has_err
+
+
+def test_umask_owner_bits_cleared_group_other_preserved(tmp_path: Path) -> None:
+    """ADR-756：umask 只清属主掩码，组/其他逐字保留；建目录文件属主可达。"""
+    import subprocess
+    import sys
+
+    sys.path.insert(0, str(ROOT))
+    from src.backend.utils.inherited_state import normalize_umask
+
+    for old, new in ((0o777, 0o077), (0o700, 0o000), (0o022, 0o022), (0o027, 0o027)):
+        state = {"current": old}
+
+        def fake_umask(mask: int, state=state) -> int:
+            previous = state["current"]
+            state["current"] = mask
+            return previous
+
+        assert normalize_umask(fake_umask, platform_name="linux") == (old, new)
+        assert state["current"] == new
+    # Windows 不动；调用失败降级 None
+    assert normalize_umask(lambda mask: 0o777, platform_name="win32") is None
+
+    def failing_umask(mask: int) -> int:
+        raise OSError("no umask")
+
+    assert normalize_umask(failing_umask, platform_name="linux") is None
+    if sys.platform.startswith("win"):
+        return
+    # 真实形态：umask 0o777 下归一化后 mkdir 0o700 / open 0o600 不再建 000
+    target = tmp_path / "d"
+    code = (
+        "import os, sys\n"
+        f"sys.path.insert(0, {str(ROOT)!r})\n"
+        "os.umask(0o777)\n"
+        "from src.backend.utils.inherited_state import normalize_umask\n"
+        "assert normalize_umask() == (0o777, 0o077)\n"
+        f"os.mkdir({str(target)!r}, 0o700)\n"
+        f"fd = os.open({str(target / 'f')!r}, os.O_CREAT | os.O_WRONLY, 0o600)\n"
+        "os.close(fd)\n"
+    )
+    proc = subprocess.run([sys.executable, "-c", code], timeout=60)
+    assert proc.returncode == 0
+    assert target.stat().st_mode & 0o777 == 0o700
+    assert (target / "f").stat().st_mode & 0o777 == 0o600
+
+
+def test_inherited_state_wiring_before_everything() -> None:
+    """ADR-756：main 最前接线、判定输出走 safe_write、bootstrap 不改宿主。"""
+    main_text = (ROOT / "main.py").read_text(encoding="utf-8")
+    assert main_text.index("ensure_inherited_process_state()") < main_text.index(
+        "ensure_utf8_filesystem(sys.argv)"
+    )
+    assert main_text.index("ensure_inherited_process_state()") < main_text.index(
+        "_dispatch_worker(sys.argv)"
+    )
+    # CLI/显示/单实例三处判定输出全走 safe_write，无裸 sys.std*.write
+    assert "sys.stdout.write(" not in main_text
+    assert "sys.stderr.write(" not in main_text
+    assert len(re.findall(r"safe_write\(\s*sys\.", main_text)) == 4
+    # 程序化 bootstrap 不改宿主进程的流与 umask
+    bootstrap_text = main_text[main_text.index("def bootstrap(") :]
+    assert "ensure_inherited_process_state" not in bootstrap_text
+    assert "normalize_umask" not in bootstrap_text
