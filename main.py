@@ -53,6 +53,16 @@ if __name__ == "__main__":
     )
 
     ensure_inherited_process_state()
+    # ADR-768：继承的 PYTHONINSPECT/-i 让 sys.exit 抛
+    # SystemExit traceback 后停在 REPL（--help 退出码
+    # 0 变 1、终端下无限挂、worker 正常完成被判失败）；
+    # worker 分发与 CLI 判定之前剔除该设置自动重启一次。
+    from src.backend.utils.python_inspect_preflight import (
+        sanitize_python_inspect,
+    )
+
+    for _inspect_warning in sanitize_python_inspect():
+        safe_write(sys.stderr, _inspect_warning)
     # ADR-757：打开文件数软上限过低（服务管理器/容器压到
     # 64 以下）时播种静默缺文件、GLib 建不出管道 abort；
     # 硬上限内抬到 4096，仍过低则记下待判定后警告。

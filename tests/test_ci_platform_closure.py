@@ -2676,9 +2676,9 @@ def test_inherited_state_wiring_before_everything() -> None:
     assert "sys.stdout.write(" not in main_text
     assert "sys.stderr.write(" not in main_text
     # ADR-757 启动资源警告、ADR-758 Qt 环境警告、
-    # ADR-764 Qt 几何警告、ADR-766 内存上限错误/警告
-    # 同走 safe_write（4 → 5 → 6 → 7 → 9）
-    assert len(re.findall(r"safe_write\(\s*sys\.", main_text)) == 9
+    # ADR-764 Qt 几何警告、ADR-766 内存上限错误/警告、
+    # ADR-768 交互模式警告同走 safe_write（4 → 5 → 6 → 7 → 9 → 10）
+    assert len(re.findall(r"safe_write\(\s*sys\.", main_text)) == 10
     # 程序化 bootstrap 不改宿主进程的流与 umask
     bootstrap_text = main_text[main_text.index("def bootstrap(") :]
     assert "ensure_inherited_process_state" not in bootstrap_text
@@ -3987,3 +3987,214 @@ def test_pythonpath_shadow_warn_launch_and_escape_hatch(
     )
     bootstrap_text = main_text[main_text.index("def bootstrap(") :]
     assert "sanitize_pythonpath" not in bootstrap_text
+
+
+def test_python_inspect_reexec_matrix() -> None:
+    """ADR-768：交互模式开启时剔除 PYTHONINSPECT 自动重启，余者不动。"""
+    from src.backend.utils.python_inspect_preflight import (
+        sanitize_python_inspect,
+    )
+
+    # 未开启：零警告、环境逐字不动
+    env = {"PYTHONINSPECT": "0"}
+    assert sanitize_python_inspect(env, inspect_flag=False) == ()
+    assert env == {"PYTHONINSPECT": "0"}
+
+    # 逃生开关：整段跳过，环境逐字不动
+    env = {"PYTHONINSPECT": "1", "TYPETYPE_KEEP_PYTHON_INSPECT": "1"}
+    assert sanitize_python_inspect(env, inspect_flag=True) == ()
+    assert env["PYTHONINSPECT"] == "1"
+
+    # 开启：剔除变量、带防环标记重启，命令不带 -i
+    exec_calls: list = []
+    env = {"PYTHONINSPECT": "false", "OTHER": "x"}
+    warnings = sanitize_python_inspect(
+        env,
+        inspect_flag=True,
+        argv=["main.py", "--help"],
+        executable="/usr/bin/python3",
+        exec_fn=lambda *args: exec_calls.append(args),
+    )
+    assert len(exec_calls) == 1
+    exe, command, exec_env = exec_calls[0]
+    assert exe == "/usr/bin/python3"
+    assert command == ["/usr/bin/python3", "main.py", "--help"]
+    assert "PYTHONINSPECT" not in exec_env
+    assert exec_env["TYPETYPE_PYTHON_INSPECT_REEXEC"] == "1"
+    assert exec_env["OTHER"] == "x"
+    assert "PYTHONINSPECT" not in env  # 子进程不再继承
+    assert any("自动重启" in w for w in warnings)
+
+    # 打包形态：argv[0] 即二进制，不重复拼解释器
+    exec_calls.clear()
+    sanitize_python_inspect(
+        {"PYTHONINSPECT": "1"},
+        inspect_flag=True,
+        argv=["/opt/typetype/typetype", "--help"],
+        executable="/opt/typetype/typetype",
+        exec_fn=lambda *args: exec_calls.append(args),
+    )
+    assert exec_calls[0][1] == ["/opt/typetype/typetype", "--help"]
+
+    # 已重启过仍在：不再重启，明说降级且仍剔除变量
+    exec_calls.clear()
+    env = {"PYTHONINSPECT": "1", "TYPETYPE_PYTHON_INSPECT_REEXEC": "1"}
+    warnings = sanitize_python_inspect(
+        env,
+        inspect_flag=True,
+        argv=["main.py"],
+        exec_fn=lambda *args: exec_calls.append(args),
+    )
+    assert exec_calls == []
+    assert "PYTHONINSPECT" not in env
+    assert any("重启过仍在" in w for w in warnings)
+
+    # 启动形态无法重构：明说降级，不抛
+    for argv in (["-c"], ["-m"], ["-"], []):
+        env = {"PYTHONINSPECT": "1"}
+        warnings = sanitize_python_inspect(
+            env, inspect_flag=True, argv=argv, executable="/usr/bin/python3"
+        )
+        assert any("无法自动重启" in w for w in warnings)
+        assert "PYTHONINSPECT" not in env
+
+    # 重启失败明说降级，不抛
+    def _failing_exec(*_args: object) -> None:
+        raise OSError("no exec")
+
+    warnings = sanitize_python_inspect(
+        {"PYTHONINSPECT": "1"},
+        inspect_flag=True,
+        argv=["main.py"],
+        executable="/usr/bin/python3",
+        exec_fn=_failing_exec,
+    )
+    assert any("自动重启失败" in w for w in warnings)
+
+
+def test_python_inspect_warn_launch_and_escape_hatch(tmp_path: Path) -> None:
+    """ADR-768：PYTHONINSPECT 下 --help 警告后退出 0；逃生开关保留原样。"""
+    import os
+    import subprocess
+    import sys
+    import time
+
+    if sys.platform.startswith("win"):
+        return
+    home = tmp_path / "home"
+    home.mkdir()
+    env = {
+        **os.environ,
+        "HOME": str(home),
+        "XDG_CONFIG_HOME": str(home / ".config"),
+        "XDG_DATA_HOME": str(home / ".local" / "share"),
+        "QT_QPA_PLATFORM": "offscreen",
+        "PYTHONINSPECT": "1",
+    }
+    # --help：警告后照常输出帮助、退出 0、无 traceback
+    help_proc = subprocess.run(
+        [sys.executable, "main.py", "--help"],
+        cwd=ROOT,
+        env=env,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=60,
+    )
+    assert help_proc.returncode == 0
+    assert "PYTHONINSPECT" in help_proc.stderr
+    assert "Traceback" not in help_proc.stderr
+    assert "用法" in help_proc.stdout
+    # 未知开关退出码恢复 2；worker 分发退出码恢复 2
+    bad_proc = subprocess.run(
+        [sys.executable, "main.py", "--bogus-xyz"],
+        cwd=ROOT,
+        env=env,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=60,
+    )
+    assert bad_proc.returncode == 2
+    worker_proc = subprocess.run(
+        [sys.executable, "main.py", "--typetype-worker=bogus"],
+        cwd=ROOT,
+        env=env,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=60,
+    )
+    assert worker_proc.returncode == 2
+    # -i 开关同款收掉
+    dash_i_proc = subprocess.run(
+        [sys.executable, "-i", "main.py", "--version"],
+        cwd=ROOT,
+        env={**env, "PYTHONINSPECT": "0"},
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=60,
+    )
+    assert dash_i_proc.returncode == 0
+    assert "Traceback" not in dash_i_proc.stderr
+    # 逃生开关：原样保留，--help 仍 traceback 退出 1
+    keep_proc = subprocess.run(
+        [sys.executable, "main.py", "--help"],
+        cwd=ROOT,
+        env={**env, "TYPETYPE_KEEP_PYTHON_INSPECT": "1"},
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=60,
+    )
+    assert keep_proc.returncode == 1
+    assert "SystemExit" in keep_proc.stderr
+    # 正常启动：警告后播种拉起、SIGTERM 干净退出
+    err_file = tmp_path / "stderr.txt"
+    with err_file.open("w", encoding="utf-8") as err_handle:
+        proc = subprocess.Popen(
+            [sys.executable, "main.py"],
+            cwd=ROOT,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=err_handle,
+        )
+        try:
+            deadline = time.monotonic() + 60
+            text = ""
+            while time.monotonic() < deadline:
+                text = err_file.read_text(encoding="utf-8", errors="replace")
+                seeded = len([p for p in home.rglob("*") if p.is_file()])
+                if "PYTHONINSPECT" in text and seeded >= 100:
+                    break
+                if proc.poll() is not None:
+                    break
+                time.sleep(0.2)
+            assert "PYTHONINSPECT" in text
+            assert proc.poll() is None  # 警告后继续启动，不挂 REPL
+        finally:
+            proc.terminate()
+            try:
+                proc.wait(timeout=30)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=30)
+                raise AssertionError("SIGTERM 未能退出") from None
+    # 接线顺序：预检在 worker 分发与 CLI 判定之前，
+    # bootstrap 程序化调用不改宿主进程
+    main_text = (ROOT / "main.py").read_text(encoding="utf-8")
+    assert main_text.index("sanitize_python_inspect()") < main_text.index(
+        "_dispatch_worker(sys.argv)"
+    )
+    assert main_text.index("sanitize_python_inspect()") < main_text.index(
+        "evaluate_cli_args"
+    )
+    bootstrap_text = main_text[main_text.index("def bootstrap(") :]
+    assert "sanitize_python_inspect" not in bootstrap_text
