@@ -51,6 +51,14 @@ if __name__ == "__main__":
         if _cli.stderr:
             sys.stderr.write(_cli.stderr)
         sys.exit(_cli.exit_code)
+    # ADR-754：无显示环境在导入 Qt 与播种之前判定，
+    # 不再先播种再由 QApplication abort（退出码 134）。
+    from src.backend.utils.display_preflight import evaluate_display
+
+    _display_problem = evaluate_display(sys.argv[1:])
+    if _display_problem is not None:
+        sys.stderr.write(f"错误: {_display_problem}\n")
+        sys.exit(1)
 
 from PySide6.QtCore import QUrl  # noqa: E402  # worker 分发须在导入 Qt 前完成（ADR-652）
 from PySide6.QtQml import QQmlEngine  # noqa: E402  # worker 分发须在导入 Qt 前完成（ADR-652）
@@ -113,6 +121,17 @@ def bootstrap(argv: list[str] | None = None) -> AppRuntime:
 
     argv 可传 ``["-platform", "offscreen"]`` 之类参数供离屏自动化使用。
     """
+    # ADR-754：程序化调用同口径——无显示环境在播种与
+    # QApplication 构造（abort）之前抛错；已有实例不拦。
+    if QApplication.instance() is None:
+        from src.backend.utils.display_preflight import evaluate_display
+
+        _args = list(argv) if argv is not None else list(sys.argv)
+        if _args and not _args[0].startswith("-"):
+            _args = _args[1:]
+        _display_problem = evaluate_display(_args)
+        if _display_problem is not None:
+            raise RuntimeError(_display_problem)
     install_qt_message_handler()
     ensure_app_initialized()
 

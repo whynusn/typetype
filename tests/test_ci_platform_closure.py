@@ -1946,7 +1946,7 @@ def test_signal_shutdown_wiring_and_no_wakeup_theft() -> None:
         writer.close()
 
 
-def _run_main_cli(tmp_path: Path, *args: str):
+def _run_main_cli(tmp_path: Path, *args: str, env_overrides=None):
     import os
     import subprocess
     import sys
@@ -1962,6 +1962,11 @@ def _run_main_cli(tmp_path: Path, *args: str):
         XDG_CACHE_HOME=str(home / "ca"),
         QT_QPA_PLATFORM="offscreen",
     )
+    for key, value in (env_overrides or {}).items():
+        if value is None:
+            env.pop(key, None)
+        else:
+            env[key] = value
     proc = subprocess.run(
         [sys.executable, "main.py", *args],
         cwd=ROOT,
@@ -2046,3 +2051,217 @@ def test_cli_error_echo_strips_terminal_escapes() -> None:
     assert main_text.index("evaluate_cli_args(sys.argv[1:]") < main_text.index(
         "from PySide6.QtWidgets import QApplication"
     )
+
+
+# ── ADR-754：显示环境预检（无显示不再播种后 abort 134）──
+
+
+def test_no_display_exits_1_without_seeding(tmp_path: Path) -> None:
+    """ADR-754：无 DISPLAY/Wayland 启动退出 1 说清原因，零播种。"""
+    import sys
+
+    if not sys.platform.startswith("linux"):
+        return  # Windows/macOS 原生窗口系统不靠环境变量寻址
+    proc, seeded = _run_main_cli(
+        tmp_path,
+        env_overrides={
+            "QT_QPA_PLATFORM": None,
+            "DISPLAY": None,
+            "WAYLAND_DISPLAY": None,
+            "XDG_RUNTIME_DIR": str(tmp_path),
+        },
+    )
+    assert proc.returncode == 1
+    assert "没有可用的显示环境" in proc.stderr
+    assert "-platform offscreen" in proc.stderr
+    assert seeded == []
+
+    # DISPLAY 指向不存在的本地 X 服务器同样拦下，不 abort
+    proc, seeded = _run_main_cli(
+        tmp_path,
+        env_overrides={
+            "QT_QPA_PLATFORM": None,
+            "DISPLAY": ":99",
+            "WAYLAND_DISPLAY": None,
+            "XDG_RUNTIME_DIR": str(tmp_path),
+        },
+    )
+    assert proc.returncode == 1
+    assert "DISPLAY=:99" in proc.stderr
+    assert seeded == []
+
+
+def test_display_platform_matrix() -> None:
+    """ADR-754：平台规格判定——回退列表/无头/未知放行，确定死才拦。"""
+    import sys
+
+    sys.path.insert(0, str(ROOT))
+    from src.backend.utils.display_preflight import evaluate_display
+
+    dead = lambda path: False  # noqa: E731
+    alive = lambda path: True  # noqa: E731
+    unknown = lambda path: None  # noqa: E731
+    linux = {"platform_name": "linux"}
+
+    # 非 Linux 一律放行
+    assert evaluate_display([], {}, platform_name="win32", probe=dead) is None
+    assert evaluate_display([], {}, platform_name="darwin", probe=dead) is None
+    # 无头平台与未知平台（自定义插件）放行
+    for spec in ("offscreen", "minimal", "eglfs", "my-custom-plugin"):
+        assert (
+            evaluate_display([], {"QT_QPA_PLATFORM": spec}, probe=dead, **linux) is None
+        ), spec
+    # 回退列表任一可用即放行；全死才拦
+    assert (
+        evaluate_display(
+            [], {"QT_QPA_PLATFORM": "wayland;offscreen"}, probe=dead, **linux
+        )
+        is None
+    )
+    assert evaluate_display([], {"QT_QPA_PLATFORM": "wayland;xcb"}, probe=dead, **linux)
+    # -platform 参数优先于环境变量；name:options 形同认
+    assert (
+        evaluate_display(
+            ["-platform", "offscreen"],
+            {"QT_QPA_PLATFORM": "xcb"},
+            probe=dead,
+            **linux,
+        )
+        is None
+    )
+    assert evaluate_display(["--platform=xcb:foo"], {}, probe=dead, **linux)
+    # xcb：DISPLAY 缺失/空拦，远程形与探活不明放行，本地活 socket 放行
+    assert evaluate_display(
+        [], {"QT_QPA_PLATFORM": "xcb", "DISPLAY": ""}, probe=alive, **linux
+    )
+    assert (
+        evaluate_display(
+            [],
+            {"QT_QPA_PLATFORM": "xcb", "DISPLAY": "host.example:0"},
+            probe=dead,
+            **linux,
+        )
+        is None
+    )
+    assert (
+        evaluate_display(
+            [],
+            {"QT_QPA_PLATFORM": "xcb", "DISPLAY": ":0"},
+            probe=unknown,
+            **linux,
+        )
+        is None
+    )
+    assert (
+        evaluate_display(
+            ["-display", ":0"],
+            {"QT_QPA_PLATFORM": "xcb"},
+            probe=alive,
+            **linux,
+        )
+        is None
+    )
+    # 其他 Qt 带值开关的值不误认成 -platform
+    assert (
+        evaluate_display(
+            ["-style", "-platform"],
+            {"QT_QPA_PLATFORM": "offscreen"},
+            probe=dead,
+            **linux,
+        )
+        is None
+    )
+
+
+def test_display_wayland_socket_resolution() -> None:
+    """ADR-754：Wayland socket 路径解析——相对/绝对/缺省名/缺运行时目录。"""
+    import sys
+
+    sys.path.insert(0, str(ROOT))
+    from src.backend.utils.display_preflight import evaluate_display
+
+    seen: list[str] = []
+
+    def probe(path: str):
+        seen.append(path)
+        return path.endswith("wayland-1")
+
+    base = {"QT_QPA_PLATFORM": "wayland", "XDG_RUNTIME_DIR": "/run/user/1000"}
+    assert (
+        evaluate_display(
+            [],
+            {**base, "WAYLAND_DISPLAY": "wayland-1"},
+            platform_name="linux",
+            probe=probe,
+        )
+        is None
+    )
+    assert seen == ["/run/user/1000/wayland-1"]
+    # 缺省名 wayland-0；绝对路径直接探
+    assert evaluate_display([], base, platform_name="linux", probe=lambda p: False)
+    assert (
+        evaluate_display(
+            [],
+            {"QT_QPA_PLATFORM": "wayland-egl", "WAYLAND_DISPLAY": "/tmp/wl-1"},
+            platform_name="linux",
+            probe=lambda p: p == "/tmp/wl-1",
+        )
+        is None
+    )
+    # 相对名但无 XDG_RUNTIME_DIR：确定找不到，拦
+    problem = evaluate_display(
+        [],
+        {"QT_QPA_PLATFORM": "wayland", "WAYLAND_DISPLAY": "wayland-1"},
+        platform_name="linux",
+        probe=lambda p: True,
+    )
+    assert problem and "XDG_RUNTIME_DIR" in problem
+    # 默认规格（无 -platform/环境）：wayland 或 xcb 任一活即放行
+    assert (
+        evaluate_display(
+            [],
+            {"DISPLAY": ":0", "XDG_RUNTIME_DIR": "/run/user/1000"},
+            platform_name="linux",
+            probe=lambda p: p == "/tmp/.X11-unix/X0",
+        )
+        is None
+    )
+
+
+def test_display_preflight_wiring_and_real_probe() -> None:
+    """ADR-754：main/bootstrap 接线在播种前；真实 socket 探活口径。"""
+    import socket
+    import sys
+
+    main_text = (ROOT / "main.py").read_text(encoding="utf-8")
+    assert main_text.index("evaluate_display(sys.argv[1:])") < main_text.index(
+        "from PySide6.QtWidgets import QApplication"
+    )
+    bootstrap_at = main_text.index("def bootstrap(")
+    assert main_text.index("evaluate_display(_args)", bootstrap_at) < (
+        main_text.index("ensure_app_initialized()", bootstrap_at)
+    )
+    assert "raise RuntimeError(_display_problem)" in main_text
+
+    sys.path.insert(0, str(ROOT))
+    from src.backend.utils.display_preflight import _probe_socket
+
+    if not sys.platform.startswith("linux"):
+        return
+    # 不存在的 socket 确定判死；活 socket 判活
+    assert _probe_socket("/tmp/typetype-no-such-socket-754") is False
+    server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    path = f"/tmp/typetype-probe-754-{socket.gethostname()}"
+    import os
+
+    try:
+        os.unlink(path)
+    except FileNotFoundError:
+        pass
+    try:
+        server.bind(path)
+        server.listen(1)
+        assert _probe_socket(path) is True
+    finally:
+        server.close()
+        os.unlink(path)

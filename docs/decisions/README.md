@@ -770,6 +770,7 @@
 | 751 | [字统计库未来版预检——旧版不降级改写新版库](./751-future-stats-db-preflight.md) | 2026-12-14 | accepted |
 | 752 | [信号预检——SIGTERM 先 flush 再退、Ctrl+C 不再被吞](./752-signal-graceful-shutdown.md) | 2026-12-14 | accepted |
 | 753 | [命令行参数预检——--help/--version 不再拉起 GUI](./753-cli-args-preflight.md) | 2026-12-14 | accepted |
+| 754 | [显示环境预检——无显示不再播种后 abort](./754-display-preflight.md) | 2026-12-14 | accepted |
 
 ---
 
