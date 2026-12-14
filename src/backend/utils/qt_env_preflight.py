@@ -1,4 +1,4 @@
-"""Qt 环境变量预检单点（ADR-758，续 ADR-762/763）。
+"""Qt 环境变量预检单点（ADR-758，续 ADR-762/763/765）。
 
 启动预检链（ADR-753–757）判定了参数、显示、单实例、
 继承状态与资源，唯独 Qt 自己读的环境变量没人判定，
@@ -42,7 +42,19 @@
   且 >10 的条目（任一条目越界整串剔除——
   第二屏的坏值在单屏机上看不见、多屏即咬）。
 
-同轮探针排除（Qt 自己降级、不预检）：``abc`` 缩放、
+- ``QT_FATAL_WARNINGS`` / ``QT_FATAL_CRITICALS``
+  （ADR-765）：Qt 开发/CI 环境常全局设置，继承到
+  本应用后第一条 Qt 警告/critical 即 abort 整个
+  进程（退出 -6、播种只落约 30/114 文件、无
+  说明）：实测未知 ``-style``（Qt 本会警告后忽略）、
+  ``-qmljsdebugger`` 忽略警告、``minimal`` 平台
+  插件警告均触发；自有消息处理器也救不了
+  （警告照常进日志、随后照样 abort），真实桌面
+  的良性警告（插件/字体/QML）同样咬。取值语义
+  实测反直觉：空串、``0``、≥2 的整数不致命；
+  ``1``、负数、解析不了的值（含 ``false``/
+  ``bogus``/空白串/溢出 int32）全致命。
+- 同轮探针排除（Qt 自己降级、不预检）：``abc`` 缩放、
 ``QT_FONT_DPI=0/-5``
 与 ``abc``/``1``、失效 ``DBUS_SESSION_BUS_ADDRESS``、
 未知 ``QT_STYLE_OVERRIDE`` 均正常启动。未知
@@ -62,6 +74,7 @@ from __future__ import annotations
 
 import math
 import os
+import re
 import sys
 from collections.abc import MutableMapping
 
@@ -139,15 +152,36 @@ def _screen_scale_problem(raw: str) -> bool:
     return False
 
 
+# QT_FATAL_WARNINGS / QT_FATAL_CRITICALS 致命形态
+# （ADR-765 实测）：空串、0、>=2 的 int32 整数不致命；
+# 1、负数、解析不了（含 false/bogus/空白串/溢出）
+# 全致命——第一条 Qt 警告/critical 即 abort。
+_FATAL_INT_RE = re.compile(r"[+-]?[0-9]+")
+
+
+def _fatal_problem(raw: str) -> bool:
+    """致命开关值是否会让第一条警告/critical abort。"""
+    if raw == "":
+        return False
+    text = raw.strip()
+    if _FATAL_INT_RE.fullmatch(text) is None:
+        return True
+    value = int(text)
+    if value < -(2**31) or value > 2**31 - 1:
+        return True  # Qt toInt 溢出即解析失败，同致命
+    return value == 1 or value < 0
+
+
 def sanitize_qt_env(
     environ: MutableMapping[str, str] | None = None,
 ) -> tuple[str, ...]:
     """剔除越界/未知的 Qt 环境变量，返回警告清单。
 
     只动 ``QT_SCALE_FACTOR``、``QT_SCREEN_SCALE_FACTORS``、
-    ``QT_QUICK_BACKEND``、``QT_QUICK_CONTROLS_STYLE``
-    与 ``QT_FONT_DPI`` 五处实证咬人的变量；合法值、
-    解析不了的值（Qt 自己忽略）与无关变量逐字不动。
+    ``QT_QUICK_BACKEND``、``QT_QUICK_CONTROLS_STYLE``、
+    ``QT_FONT_DPI``、``QT_FATAL_WARNINGS`` 与
+    ``QT_FATAL_CRITICALS`` 七处实证咬人的变量；合法值、
+    Qt 自己忽略的值与无关变量逐字不动。
     """
     env: MutableMapping[str, str] = os.environ if environ is None else environ
     if env.get("TYPETYPE_KEEP_QT_ENV") == "1":
@@ -194,6 +228,19 @@ def sanitize_qt_env(
             "默认样式启动；自备样式模块或确需原样保留可设置 "
             "TYPETYPE_KEEP_QT_ENV=1。\n"
         )
+    for fatal_name, fatal_kind in (
+        ("QT_FATAL_WARNINGS", "警告"),
+        ("QT_FATAL_CRITICALS", "critical"),
+    ):
+        raw_fatal = env.get(fatal_name)
+        if raw_fatal is not None and _fatal_problem(raw_fatal):
+            del env[fatal_name]
+            warnings.append(
+                f"警告: {fatal_name}={_clean(raw_fatal)} 会让 Qt 的"
+                f"第一条{fatal_kind}（如未知样式、插件提示等良性"
+                "提示）直接 abort 整个进程，已忽略并按默认启动；"
+                "确需原样保留可设置 TYPETYPE_KEEP_QT_ENV=1。\n"
+            )
     raw_dpi = env.get("QT_FONT_DPI")
     if raw_dpi is not None and "_" not in raw_dpi:
         try:

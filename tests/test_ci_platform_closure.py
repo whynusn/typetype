@@ -3487,3 +3487,105 @@ def test_bad_qwindowgeometry_warns_launches_and_term_clean(
                 proc.kill()
                 proc.wait(timeout=30)
                 raise AssertionError("SIGTERM 未能退出") from None
+
+
+def test_qt_fatal_warnings_criticals_removed() -> None:
+    """ADR-765：致命形态剔除，空串/0/>=2 等不致命形态不动。"""
+    import sys
+
+    sys.path.insert(0, str(ROOT))
+    from src.backend.utils.qt_env_preflight import sanitize_qt_env
+
+    # 实测致命：1、负数、解析不了（含 false/bogus/空白串/
+    # 下划线/溢出 int32）——第一条警告/critical 即 abort
+    for name in ("QT_FATAL_WARNINGS", "QT_FATAL_CRITICALS"):
+        for raw in (
+            "1",
+            "-1",
+            "-100",
+            "false",
+            "bogus",
+            " ",
+            "1_0",
+            "0.0",
+            "2147483648",
+            "999999999999999999",
+        ):
+            env = {name: raw}
+            warnings = sanitize_qt_env(env)
+            assert env == {}, (name, raw)
+            assert len(warnings) == 1 and name in warnings[0]
+        # 实测不致命：空串、0、>=2 的 int32 整数逐字不动
+        for raw in ("", "0", "00", "+0", " 0 ", "2", "10", "2147483647"):
+            env = {name: raw}
+            assert sanitize_qt_env(env) == (), (name, raw)
+            assert env == {name: raw}
+
+
+def test_bad_qt_fatal_warnings_warn_launch_and_escape_hatch(
+    tmp_path: Path,
+) -> None:
+    """ADR-765：致命开关警告后正常拉起可 TERM，逃生开关保留。"""
+    import os
+    import subprocess
+    import sys
+    import time
+
+    sys.path.insert(0, str(ROOT))
+    from src.backend.utils.qt_env_preflight import sanitize_qt_env
+
+    env_keep = {
+        "TYPETYPE_KEEP_QT_ENV": "1",
+        "QT_FATAL_WARNINGS": "1",
+        "QT_FATAL_CRITICALS": "false",
+    }
+    assert sanitize_qt_env(env_keep) == ()
+    assert env_keep["QT_FATAL_WARNINGS"] == "1"
+    assert env_keep["QT_FATAL_CRITICALS"] == "false"
+
+    if sys.platform.startswith("win"):
+        return
+    home = tmp_path / "home"
+    home.mkdir()
+    env = {
+        **os.environ,
+        "HOME": str(home),
+        "XDG_CONFIG_HOME": str(home / ".config"),
+        "XDG_DATA_HOME": str(home / ".local" / "share"),
+        "QT_QPA_PLATFORM": "offscreen",
+        "QT_FATAL_WARNINGS": "1",
+        "QT_FATAL_CRITICALS": "false",
+    }
+    err_file = tmp_path / "stderr.txt"
+    with err_file.open("w", encoding="utf-8") as err_handle:
+        # 未知 -style 本是 Qt 警告后忽略的良性提示；修复前
+        # QT_FATAL_WARNINGS=1 让它在播种中途 abort（-6）
+        proc = subprocess.Popen(
+            [sys.executable, "main.py", "-style", "nonexistent-xyz"],
+            cwd=ROOT,
+            env=env,
+            stdout=subprocess.DEVNULL,
+            stderr=err_handle,
+        )
+        try:
+            deadline = time.monotonic() + 60
+            text = ""
+            while time.monotonic() < deadline:
+                text = err_file.read_text(encoding="utf-8", errors="replace")
+                seeded = len([p for p in home.rglob("*") if p.is_file()])
+                if "QT_FATAL_WARNINGS" in text and seeded >= 100:
+                    break
+                if proc.poll() is not None:
+                    break
+                time.sleep(0.2)
+            assert "QT_FATAL_WARNINGS=1" in text
+            assert "QT_FATAL_CRITICALS=false" in text
+            assert proc.poll() is None  # 警告后继续启动，不 abort
+        finally:
+            proc.terminate()
+            try:
+                proc.wait(timeout=30)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=30)
+                raise AssertionError("SIGTERM 未能退出") from None

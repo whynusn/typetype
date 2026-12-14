@@ -138,7 +138,7 @@ if __name__ == "__main__":
         )
     if _startup_warnings:
         safe_write(sys.stderr, "".join(_startup_warnings))
-    # ADR-758：Qt 环境变量预检——QT_SCALE_FACTOR 越界
+    # ADR-758/765：Qt 环境变量预检——QT_SCALE_FACTOR 越界
     # （0/nan/0.01 空转抗 SIGTERM、150 百分比手误画不出
     # 界面）与 QT_QUICK_BACKEND 未知值（Qt5 的 opengl
     # 播种后 abort）在 Qt 导入前剔除并明说，按默认值
