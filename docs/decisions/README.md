@@ -773,6 +773,7 @@
 | 754 | [显示环境预检——无显示不再播种后 abort](./754-display-preflight.md) | 2026-12-14 | accepted |
 | 755 | [单实例守卫——同一配置目录不再双开同库并发](./755-single-instance-guard.md) | 2026-12-14 | accepted |
 | 756 | [继承进程状态预检——标准流缺失/破裂管道与 umask 属主位](./756-inherited-process-state-preflight.md) | 2026-12-14 | accepted |
+| 757 | [启动资源预检——fd 软上限抬升与不可写目录明说](./757-startup-resource-preflight.md) | 2026-12-14 | accepted |
 
 ---
 

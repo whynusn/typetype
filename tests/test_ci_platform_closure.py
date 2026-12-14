@@ -2551,8 +2551,198 @@ def test_inherited_state_wiring_before_everything() -> None:
     # CLI/显示/单实例三处判定输出全走 safe_write，无裸 sys.std*.write
     assert "sys.stdout.write(" not in main_text
     assert "sys.stderr.write(" not in main_text
-    assert len(re.findall(r"safe_write\(\s*sys\.", main_text)) == 4
+    # ADR-757 启动资源警告同走 safe_write（4 → 5）
+    assert len(re.findall(r"safe_write\(\s*sys\.", main_text)) == 5
     # 程序化 bootstrap 不改宿主进程的流与 umask
     bootstrap_text = main_text[main_text.index("def bootstrap(") :]
     assert "ensure_inherited_process_state" not in bootstrap_text
     assert "normalize_umask" not in bootstrap_text
+
+
+def test_open_file_soft_limit_raised_within_hard_limit() -> None:
+    """ADR-757：软上限在硬上限内抬到 4096，硬上限低时只抬到硬上限。"""
+    import subprocess
+    import sys
+
+    sys.path.insert(0, str(ROOT))
+    from src.backend.utils.startup_resources import raise_open_file_soft_limit
+
+    def run_case(soft: int, hard: int) -> tuple[tuple[int, int] | None, list]:
+        calls: list = []
+
+        def fake_get(_which: int) -> tuple[int, int]:
+            return (soft, hard)
+
+        def fake_set(_which: int, limits: tuple[int, int]) -> None:
+            calls.append(limits)
+
+        result = raise_open_file_soft_limit(fake_get, fake_set, platform_name="linux")
+        return result, calls
+
+    # 软 16/32/64（实证 abort/静默缺文件）→ 抬到 4096，硬上限不动
+    for soft in (16, 32, 64, 1024):
+        assert run_case(soft, 524288) == ((soft, 4096), [(4096, 524288)])
+    # 硬上限本身低：只抬到硬上限，返回值暴露仍过低
+    assert run_case(16, 32) == ((16, 32), [(32, 32)])
+    assert run_case(32, 32) == ((32, 32), [])
+    # 已达目标 / 无穷：不动
+    assert run_case(4096, 524288) == (None, [])
+    assert run_case(-1, -1) == (None, [])
+    # Windows 无 resource 语义：不动
+    assert (
+        raise_open_file_soft_limit(
+            lambda _w: (16, 4096), lambda _w, _l: None, platform_name="win32"
+        )
+        is None
+    )
+
+    def failing_get(_which: int) -> tuple[int, int]:
+        raise OSError("no rlimit")
+
+    assert (
+        raise_open_file_soft_limit(
+            failing_get, lambda _w, _l: None, platform_name="linux"
+        )
+        is None
+    )
+    if sys.platform.startswith("win"):
+        return
+    # 真实形态：子进程软上限压到 16 后抬升，能同时打开 200 个文件
+    code = (
+        "import os, resource, sys\n"
+        f"sys.path.insert(0, {str(ROOT)!r})\n"
+        "soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)\n"
+        "resource.setrlimit(resource.RLIMIT_NOFILE, (16, hard))\n"
+        "from src.backend.utils.startup_resources import (\n"
+        "    raise_open_file_soft_limit)\n"
+        "result = raise_open_file_soft_limit()\n"
+        "fds = [os.open(os.devnull, os.O_RDONLY) for _ in range(200)]\n"
+        "print(result, len(fds))\n"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", code],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=60,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout.startswith("(16, 4096) 200")
+
+
+def test_writable_probe_reports_unwritable_dirs(tmp_path: Path) -> None:
+    """ADR-757：写探针建目录清残留、不可写明报、同目录去重。"""
+    import sys
+
+    sys.path.insert(0, str(ROOT))
+    from src.backend.utils.startup_resources import probe_writable_dirs
+
+    ok_dir = tmp_path / "new" / "config"
+    assert probe_writable_dirs([("配置目录", ok_dir)]) == ()
+    assert ok_dir.is_dir()
+    assert list(ok_dir.iterdir()) == []  # 探针文件已删，无残留
+
+    # 父路径是普通文件（ENOTDIR，root 下也成立的不可写形态）
+    blocker = tmp_path / "blocker"
+    blocker.write_text("x", encoding="utf-8")
+    bad_dir = blocker / "config"
+    failures = probe_writable_dirs(
+        [("配置目录", bad_dir), ("数据目录", bad_dir), ("数据目录", ok_dir)]
+    )
+    assert len(failures) == 1  # 同目录去重，可写目录不报
+    assert failures[0].label == "配置目录"
+    assert failures[0].path == bad_dir
+    assert failures[0].reason
+
+    # 目录位置被普通文件占位
+    file_dir = tmp_path / "occupied"
+    file_dir.write_text("x", encoding="utf-8")
+    failures = probe_writable_dirs([("数据目录", file_dir)])
+    assert len(failures) == 1
+    assert failures[0].reason
+
+
+def test_unwritable_startup_dirs_warn_but_help_stays_clean(
+    tmp_path: Path,
+) -> None:
+    """ADR-757：不可写目录启动明说警告继续降级，--help 不警告不建目录。"""
+    import os
+    import subprocess
+    import sys
+    import time
+
+    if sys.platform.startswith("win"):
+        return
+    blocker = tmp_path / "blocker"
+    blocker.write_text("x", encoding="utf-8")
+    home = tmp_path / "home"
+    home.mkdir()
+    env = {
+        **os.environ,
+        "HOME": str(home),
+        "XDG_CONFIG_HOME": str(blocker / "config"),
+        "XDG_DATA_HOME": str(blocker / "data"),
+        "QT_QPA_PLATFORM": "offscreen",
+    }
+    # --help 在探针之前判定：退出 0、无警告、零播种
+    help_proc = subprocess.run(
+        [sys.executable, "main.py", "--help"],
+        cwd=ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=60,
+    )
+    assert help_proc.returncode == 0
+    assert "不可写" not in help_proc.stdout + help_proc.stderr
+    assert [p for p in home.rglob("*") if p.is_file()] == []
+
+    # 正常启动：stderr 明说两处不可写与后果，进程继续运行（降级不退出）
+    err_file = tmp_path / "stderr.txt"
+    with err_file.open("w", encoding="utf-8") as err_handle:
+        proc = subprocess.Popen(
+            [sys.executable, "main.py"],
+            cwd=ROOT,
+            env=env,
+            stdout=subprocess.DEVNULL,
+            stderr=err_handle,
+        )
+        try:
+            deadline = time.monotonic() + 60
+            text = ""
+            while time.monotonic() < deadline:
+                text = err_file.read_text(encoding="utf-8", errors="replace")
+                if "数据目录不可写" in text:
+                    break
+                if proc.poll() is not None:
+                    break
+                time.sleep(0.2)
+            assert "配置目录不可写" in text
+            assert "数据目录不可写" in text
+            assert "可能不落盘" in text
+            assert proc.poll() is None  # 警告后继续降级运行，不退出
+        finally:
+            proc.terminate()
+            try:
+                proc.wait(timeout=30)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=30)
+
+
+def test_startup_resources_wiring_order() -> None:
+    """ADR-757：fd 抬升在判定前、写探针在单实例后 Qt 前、bootstrap 不动宿主。"""
+    main_text = (ROOT / "main.py").read_text(encoding="utf-8")
+    assert main_text.index("raise_open_file_soft_limit()") < main_text.index(
+        "_dispatch_worker(sys.argv)"
+    )
+    assert main_text.index("acquire_instance_lock(") < main_text.index(
+        "probe_writable_dirs("
+    )
+    assert main_text.index("probe_writable_dirs(") < main_text.index(
+        "from PySide6.QtCore import QUrl"
+    )
+    bootstrap_text = main_text[main_text.index("def bootstrap(") :]
+    assert "raise_open_file_soft_limit" not in bootstrap_text
+    assert "probe_writable_dirs" not in bootstrap_text

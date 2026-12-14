@@ -39,6 +39,12 @@ if __name__ == "__main__":
     )
 
     ensure_inherited_process_state()
+    # ADR-757：打开文件数软上限过低（服务管理器/容器压到
+    # 64 以下）时播种静默缺文件、GLib 建不出管道 abort；
+    # 硬上限内抬到 4096，仍过低则记下待判定后警告。
+    from src.backend.utils.startup_resources import raise_open_file_soft_limit
+
+    _fd_limit = raise_open_file_soft_limit()
     # ADR-746：文件系统编码非 UTF-8（LC_ALL=C + PYTHONUTF8=0
     # 等）时中文文件名全线 UnicodeEncodeError、首启播种即崩；
     # 任何文件 IO 与 worker 分发之前带 PYTHONUTF8=1 重启自身。
@@ -89,6 +95,39 @@ if __name__ == "__main__":
             "TYPETYPE_ALLOW_MULTIPLE_INSTANCES=1。\n",
         )
         sys.exit(1)
+    # ADR-757：配置/数据目录不可写（只读文件系统/磁盘满）
+    # 时既有全线降级继续运行，但此前无人告知，用户只见
+    # 配置/文本/记录莫名消失。启动写探针明说目录、原因
+    # 与后果后继续降级（不退出，同 ADR-749 政策）。
+    from src.backend.config.app_paths import user_data_dir
+    from src.backend.utils.startup_resources import probe_writable_dirs
+
+    _startup_warnings: list[str] = []
+    if _fd_limit is not None and _fd_limit[1] < 64:
+        _startup_warnings.append(
+            f"警告: 打开文件数上限过低（{_fd_limit[1]}），"
+            "部分功能可能不可用；请提高进程的 "
+            "RLIMIT_NOFILE 硬上限。\n"
+        )
+    _probe_dirs = []
+    for _label, _resolve in (
+        ("配置目录", user_config_dir),
+        ("数据目录", user_data_dir),
+    ):
+        try:
+            _probe_dirs.append((_label, _resolve()))
+        except Exception as exc:  # noqa: BLE001 - 不可解析时明说后降级
+            _startup_warnings.append(
+                f"警告: {_label}不可解析（{exc}），本次改动与记录可能不落盘。\n"
+            )
+    for _failure in probe_writable_dirs(_probe_dirs):
+        _startup_warnings.append(
+            f"警告: {_failure.label}不可写：{_failure.path}"
+            f"（{_failure.reason}）。本次启动的改动、文本与"
+            "记录可能不落盘；请检查目录权限与磁盘空间。\n"
+        )
+    if _startup_warnings:
+        safe_write(sys.stderr, "".join(_startup_warnings))
 
 from PySide6.QtCore import QUrl  # noqa: E402  # worker 分发须在导入 Qt 前完成（ADR-652）
 from PySide6.QtQml import QQmlEngine  # noqa: E402  # worker 分发须在导入 Qt 前完成（ADR-652）
