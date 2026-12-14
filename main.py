@@ -59,6 +59,26 @@ if __name__ == "__main__":
     if _display_problem is not None:
         sys.stderr.write(f"错误: {_display_problem}\n")
         sys.exit(1)
+    # ADR-755：单实例守卫——同一配置目录已有实例运行时
+    # 说明后退出 1，不再双开同库并发（多进程同库不在
+    # 支持范围）；锁不可用降级放行，不成新启动失败源。
+    # 句柄持有到进程退出（os._exit 时 OS 释放）。
+    from src.backend.config.app_paths import user_config_dir
+    from src.backend.utils.single_instance import acquire_instance_lock
+
+    try:
+        _instance_lock_path = user_config_dir() / "instance.lock"
+    except Exception:  # noqa: BLE001 - 配置目录不可解析时降级，后续播种按既有口径报错
+        _instance_lock_path = None
+    _instance_lock = acquire_instance_lock(_instance_lock_path)
+    if _instance_lock is None:
+        sys.stderr.write(
+            "错误: TypeType 已在运行（同一配置目录），"
+            "本次启动已取消。\n"
+            "如需多开，请换配置目录，或设置 "
+            "TYPETYPE_ALLOW_MULTIPLE_INSTANCES=1。\n"
+        )
+        sys.exit(1)
 
 from PySide6.QtCore import QUrl  # noqa: E402  # worker 分发须在导入 Qt 前完成（ADR-652）
 from PySide6.QtQml import QQmlEngine  # noqa: E402  # worker 分发须在导入 Qt 前完成（ADR-652）

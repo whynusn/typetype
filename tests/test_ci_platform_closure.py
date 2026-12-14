@@ -2265,3 +2265,125 @@ def test_display_preflight_wiring_and_real_probe() -> None:
     finally:
         server.close()
         os.unlink(path)
+
+
+# ── ADR-755：单实例守卫（同一配置目录不再双开同库并发）──
+
+
+def test_second_instance_exits_1_without_seeding(tmp_path: Path) -> None:
+    """ADR-755：已有实例持锁时第二次启动退出 1 说明原因，零播种。"""
+    import os
+    import sys
+
+    sys.path.insert(0, str(ROOT))
+    from src.backend.utils.single_instance import acquire_instance_lock
+
+    home = tmp_path / "home"
+    lock_path = home / "c" / "typetype" / "instance.lock"
+    held = acquire_instance_lock(lock_path, env={})
+    assert held is not None and held.held
+    try:
+        proc, seeded = _run_main_cli(
+            tmp_path,
+            env_overrides={
+                "HOME": str(home),
+                "XDG_CONFIG_HOME": str(home / "c"),
+                "XDG_DATA_HOME": str(home / "d"),
+            },
+        )
+        # _run_main_cli 自建 home 覆盖 HOME/XDG 后再套 overrides，
+        # 实际生效的是 overrides 指向的 home；播种清单按其自建
+        # 目录统计恒空，另行核对真实 home 只有锁文件。
+        assert proc.returncode == 1
+        assert "已在运行" in proc.stderr
+        assert "TYPETYPE_ALLOW_MULTIPLE_INSTANCES=1" in proc.stderr
+        assert seeded == []
+        files = [p for p in home.rglob("*") if p.is_file()]
+        assert files == [lock_path]
+        assert lock_path.read_text(encoding="utf-8").strip() == str(os.getpid())
+    finally:
+        held.close()
+
+
+def test_instance_lock_contention_and_release(tmp_path: Path) -> None:
+    """ADR-755：同路径第二把锁判冲突，释放后可再取得，pid 落盘。"""
+    import os
+    import sys
+
+    sys.path.insert(0, str(ROOT))
+    from src.backend.utils.single_instance import acquire_instance_lock
+
+    lock_path = tmp_path / "cfg" / "instance.lock"
+    first = acquire_instance_lock(lock_path, env={})
+    assert first is not None and first.held
+    try:
+        assert acquire_instance_lock(lock_path, env={}) is None
+        # 不同配置目录互不影响（独立实例）
+        other = acquire_instance_lock(tmp_path / "cfg2" / "instance.lock", env={})
+        assert other is not None and other.held
+        other.close()
+        assert lock_path.read_text(encoding="utf-8").strip() == str(os.getpid())
+        if not sys.platform.startswith("win"):
+            assert lock_path.stat().st_mode & 0o777 == 0o600
+    finally:
+        first.close()
+    # 释放后可再取得（崩溃/退出不留死锁，锁文件保留不删）
+    again = acquire_instance_lock(lock_path, env={})
+    assert again is not None and again.held
+    again.close()
+    again.close()  # 重复 close 无操作
+
+
+def test_instance_lock_degrades_and_env_override(tmp_path: Path) -> None:
+    """ADR-755：环境放行/路径不可用/特殊文件一律降级，不成启动失败源。"""
+    import sys
+
+    sys.path.insert(0, str(ROOT))
+    from src.backend.utils.single_instance import acquire_instance_lock
+
+    lock_path = tmp_path / "instance.lock"
+    held = acquire_instance_lock(lock_path, env={})
+    assert held is not None and held.held
+    try:
+        # 显式多开开关放行（真值口径大小写/空白不敏感），假值不放行
+        for value in ("1", "true", " YES ", "on"):
+            bypass = acquire_instance_lock(
+                lock_path, env={"TYPETYPE_ALLOW_MULTIPLE_INSTANCES": value}
+            )
+            assert bypass is not None and not bypass.held, value
+        assert (
+            acquire_instance_lock(
+                lock_path, env={"TYPETYPE_ALLOW_MULTIPLE_INSTANCES": "0"}
+            )
+            is None
+        )
+    finally:
+        held.close()
+    # 配置目录不可解析（None）降级放行
+    degraded = acquire_instance_lock(None, env={})
+    assert degraded is not None and not degraded.held
+    # 锁路径父级是普通文件（目录不可建）降级放行
+    blocker = tmp_path / "blocker"
+    blocker.write_text("x", encoding="utf-8")
+    degraded = acquire_instance_lock(blocker / "instance.lock", env={})
+    assert degraded is not None and not degraded.held
+    # 锁路径是目录（不可开）降级放行
+    dir_path = tmp_path / "dir.lock"
+    dir_path.mkdir()
+    degraded = acquire_instance_lock(dir_path, env={})
+    assert degraded is not None and not degraded.held
+
+
+def test_single_instance_wiring_before_qt_and_seeding() -> None:
+    """ADR-755：main 接线在显示预检后、Qt 导入前；bootstrap 不受影响。"""
+    main_text = (ROOT / "main.py").read_text(encoding="utf-8")
+    qt_at = main_text.index("from PySide6.QtWidgets import QApplication")
+    assert (
+        main_text.index("evaluate_display(sys.argv[1:])")
+        < main_text.index("acquire_instance_lock(_instance_lock_path)")
+        < qt_at
+    )
+    assert "已在运行" in main_text
+    # 程序化 bootstrap 不加锁：ui_probe/测试同进程多实例不受影响
+    bootstrap_text = main_text[main_text.index("def bootstrap(") :]
+    assert "acquire_instance_lock" not in bootstrap_text

@@ -37,7 +37,12 @@ except ImportError:  # pragma: no cover - 非 Windows 平台分支，见 ADR-650
 
 from .atomic_write import resolve_write_target
 
-__all__ = ["lock_file_exclusive", "merge_changed", "sidecar_lock"]
+__all__ = [
+    "lock_file_exclusive",
+    "merge_changed",
+    "sidecar_lock",
+    "try_lock_file_exclusive",
+]
 
 
 def lock_file_exclusive(f: IO[str]) -> None:
@@ -65,6 +70,42 @@ def lock_file_exclusive(f: IO[str]) -> None:
             msvcrt.locking(fileno, msvcrt.LK_LOCK, 1)
     except Exception:  # noqa: BLE001 - 锁降级口径
         pass  # 锁不可用时降级，不阻断读写
+
+
+def try_lock_file_exclusive(f: IO[str]) -> bool | None:
+    """非阻塞试锁（ADR-755 单实例守卫用）：True 拿到，False
+    被他人持有，None 锁不可用（毒化 fileno/无锁原语/非冲突
+    错误）。与 lock_file_exclusive 同一平台口径：POSIX
+    flock LOCK_EX|LOCK_NB，Windows msvcrt LK_NBLCK 先
+    seek(0) 锁第 0 字节，锁冲突抛 EACCES/EDEADLOCK。
+    生产面加锁站点只许在本模块（test_no_bare_fcntl_lock_sites）。
+    """
+    try:
+        fileno = f.fileno()
+    except Exception:  # noqa: BLE001 - 毒化句柄同锁不可用降级
+        return None
+    if isinstance(fileno, bool) or not isinstance(fileno, int) or fileno < 0:
+        return None
+    if fcntl is not None:
+        try:
+            fcntl.flock(fileno, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return False
+        except OSError:
+            return None
+        return True
+    if msvcrt is not None:  # pragma: no cover - Windows 平台分支
+        import errno
+
+        try:
+            f.seek(0)
+            msvcrt.locking(fileno, msvcrt.LK_NBLCK, 1)
+        except OSError as exc:
+            if exc.errno in (errno.EACCES, errno.EDEADLOCK):
+                return False
+            return None
+        return True
+    return None
 
 
 @contextmanager

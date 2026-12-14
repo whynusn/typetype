@@ -771,6 +771,7 @@
 | 752 | [信号预检——SIGTERM 先 flush 再退、Ctrl+C 不再被吞](./752-signal-graceful-shutdown.md) | 2026-12-14 | accepted |
 | 753 | [命令行参数预检——--help/--version 不再拉起 GUI](./753-cli-args-preflight.md) | 2026-12-14 | accepted |
 | 754 | [显示环境预检——无显示不再播种后 abort](./754-display-preflight.md) | 2026-12-14 | accepted |
+| 755 | [单实例守卫——同一配置目录不再双开同库并发](./755-single-instance-guard.md) | 2026-12-14 | accepted |
 
 ---
 
