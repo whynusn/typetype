@@ -561,10 +561,18 @@ def _origin(parts: Any) -> tuple[str, str, int | None]:
 
 
 def _clean_url(value: object) -> str | None:
-    """URL 形状：有界 str、无空白/控制字符。"""
+    """URL 形状：有界 str、无空白/控制字符/孤立代理。
+
+    ADR-759：孤立代理此前漏检（ott_sdk 侧 ADR-724 已
+    拒），带代理的主机名进 httpx 后抛 InvalidURL
+    （非 HTTPError/ValueError）穿透调用方。
+    """
     if not isinstance(value, str) or not value or len(value) > _MAX_URL_LEN:
         return None
-    if any(ord(ch) <= 0x20 or ord(ch) == 0x7F for ch in value):
+    if any(
+        ord(ch) <= 0x20 or ord(ch) == 0x7F or 0xD800 <= ord(ch) <= 0xDFFF
+        for ch in value
+    ):
         return None
     return value
 
@@ -780,6 +788,12 @@ def fetch_limited(
                         _request=response.request,
                     )
             raise RedirectPolicyError(f"重定向超过 {MAX_REDIRECTS} 跳")
+        except (httpx.InvalidURL, UnicodeError) as exc:
+            # ADR-759：IDNA 非法主机名等仍可能在此抛
+            # InvalidURL（plain Exception），归一为
+            # ValueError 与既有 url 非法口径一致，调用方
+            # ``except ValueError`` 原样吸收；不回显原值。
+            raise ValueError("url 非法: IDNA/URL 解析失败") from exc
         except httpx.TimeoutException as exc:
             # 空闲超时已被收紧到剩余量内：停滞读在 deadline
             # 处以 ReadTimeout 收尾，归一为 FetchDeadlineError

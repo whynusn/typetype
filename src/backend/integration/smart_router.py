@@ -256,7 +256,9 @@ class SmartRouteSelector:
                     t0 = self._clock()
                     with client.stream(method, url):
                         return True, self._clock() - t0
-            except httpx.HTTPError as e:
+            except (httpx.HTTPError, httpx.InvalidURL) as e:
+                # ADR-759：InvalidURL 非 HTTPError，坏候选
+                # URL 此前穿透探测裸崩。
                 if method == "GET":
                     log_warning(f"[SmartRouter] 探测失败 {redact_url(url)} — {e}")
             except OSError as e:

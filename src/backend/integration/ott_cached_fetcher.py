@@ -399,6 +399,11 @@ class OttCachedFetcher:
         except httpx.HTTPError as e:
             log_warning(f"[OttCachedFetcher] HTTP 请求失败: {redact_url(url)} — {e}")
             return None
+        except (ValueError, TypeError, OSError) as e:
+            # ADR-759：与 _fetch_json_once 同口径——fetch_limited
+            # 的 url 非法 ValueError 此前在文本路径裸崩。
+            log_warning(f"[OttCachedFetcher] 响应解析失败: {redact_url(url)} — {e}")
+            return None
         return response.text
 
     @staticmethod

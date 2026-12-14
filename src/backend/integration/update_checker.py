@@ -447,8 +447,9 @@ class UpdateChecker:
                         fh.write(data)
                 else:
                     digest = self._stream_download(url, tmp_path)
-            except (httpx.HTTPError, ValueError) as e:
-                # ValueError 含 RedirectPolicyError（ADR-665）。
+            except (httpx.HTTPError, httpx.InvalidURL, ValueError) as e:
+                # ValueError 含 RedirectPolicyError（ADR-665）；
+                # InvalidURL 非 HTTPError（ADR-759）。
                 log_warning(f"[UpdateChecker] 下载失败: {redact_url(url)} — {e}")
                 self._remove_file(tmp_path)
                 return False

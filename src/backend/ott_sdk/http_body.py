@@ -32,6 +32,7 @@
 
 from __future__ import annotations
 
+import http.client
 import inspect
 import ipaddress
 import itertools
@@ -301,7 +302,9 @@ def read_limited(
     if not callable(read1) and not _read_accepts_size(read):
         try:
             raw = read()
-        except TimeoutError:
+        except (TimeoutError, http.client.HTTPException):
+            # ADR-759：坏 chunk / 提前断流的 IncompleteRead
+            # 等协议异常与超时同口径按抓取失败，不裸崩。
             return None
         expired, _remaining = _budget_state(budget)
         if (
@@ -322,6 +325,9 @@ def read_limited(
         size = min(_CHUNK_SIZE, want - total)
         try:
             chunk = read1(size) if callable(read1) else read(size)
+        except http.client.HTTPException:
+            # ADR-759：同上，协议异常按失败返回 None。
+            return None
         except TimeoutError:
             # socket 空闲超时已被收紧到剩余量内，停滞/滴流
             # 在 deadline 处以超时收尾，与到期同口径。
@@ -345,6 +351,21 @@ def read_limited(
             # 不再多读一轮。
             break
     if total > limit:
+        return None
+    # ADR-759：Content-Length 声明未读满即 EOF 是截断，
+    # 此前 read1 短读当正常结束、截断正文假成功返回。
+    # HTTPResponse.length 为剩余声明字节；本地文件与
+    # 替身无此属性或为 None 时不判定。chunked 截断走
+    # IncompleteRead 已在上方吸收。
+    try:
+        remaining_declared = getattr(response, "length", None)
+    except Exception:  # noqa: BLE001 - 毒化属性按未声明
+        remaining_declared = None
+    if (
+        isinstance(remaining_declared, int)
+        and not isinstance(remaining_declared, bool)
+        and remaining_declared > 0
+    ):
         return None
     return b"".join(chunks)
 
@@ -563,4 +584,12 @@ def urlopen_with_redirect_policy(url: str, timeout: float = 10):  # noqa: ANN202
     if clean_timeout is None or clean_timeout <= 0:
         raise ValueError(f"timeout 非法: {type(timeout).__name__}")
     opener = urllib.request.build_opener(_PolicyRedirectHandler(cleaned))
-    return opener.open(cleaned, timeout=min(clean_timeout, _MAX_DEADLINE_S))
+    try:
+        return opener.open(cleaned, timeout=min(clean_timeout, _MAX_DEADLINE_S))
+    except http.client.HTTPException as exc:
+        # ADR-759：坏状态行 / 超长头行 / 头数超限等协议
+        # 异常不是 OSError，此前穿透调用方的
+        # ``except (OSError, ValueError, URLError)`` 裸崩
+        # worker。归一为 URLError 按抓取失败吸收；异常
+        # 文本含服务器回显字节，不带入消息（防日志注入）。
+        raise urllib.error.URLError("响应协议非法") from exc

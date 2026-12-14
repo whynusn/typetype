@@ -775,6 +775,7 @@
 | 756 | [继承进程状态预检——标准流缺失/破裂管道与 umask 属主位](./756-inherited-process-state-preflight.md) | 2026-12-14 | accepted |
 | 757 | [启动资源预检——fd 软上限抬升与不可写目录明说](./757-startup-resource-preflight.md) | 2026-12-14 | accepted |
 | 758 | [Qt 环境变量预检——缩放越界与未知渲染后端不再空转/abort](./758-qt-env-preflight.md) | 2026-12-14 | accepted |
+| 759 | [坏 HTTP 响应与非法 URL 异常归一化——协议异常不再裸崩、截断不再假成功](./759-malformed-http-closure.md) | 2026-12-14 | accepted |
 
 ---
 

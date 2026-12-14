@@ -106,9 +106,12 @@ class TestAdapterExportDailyDetail:
         assert payload["start_day"] == (today - timedelta(days=29)).isoformat()
         assert payload["end_day"] == today.isoformat()
         assert {e["day"] for e in payload["entries"]} == {today.isoformat()}
-        assert payload == service.export_daily_detail(
-            payload["start_day"], payload["end_day"]
-        )
+        # exported_at 秒级时间戳跨秒即不同（ADR-758
+        # 同款 flake 的另一处）；摘掉后其余逐字一致。
+        again = service.export_daily_detail(payload["start_day"], payload["end_day"])
+        assert payload.pop("exported_at")
+        assert again.pop("exported_at")
+        assert payload == again
         exported = captured["exported"][0]
         assert exported["entry_count"] == len(payload["entries"])
         assert exported["days"] == 30
