@@ -42,9 +42,17 @@ if __name__ == "__main__":
     # ADR-757：打开文件数软上限过低（服务管理器/容器压到
     # 64 以下）时播种静默缺文件、GLib 建不出管道 abort；
     # 硬上限内抬到 4096，仍过低则记下待判定后警告。
-    from src.backend.utils.startup_resources import raise_open_file_soft_limit
+    from src.backend.utils.startup_resources import (
+        raise_memory_soft_limits,
+        raise_open_file_soft_limit,
+    )
 
     _fd_limit = raise_open_file_soft_limit()
+    # ADR-766：内存软上限（ulimit -v/-d、systemd
+    # LimitAS=/LimitDATA=）低于功能下限时在硬上限内
+    # 抬升；硬上限本身过低的判定在 CLI 之后（--help
+    # 不因内存上限退出），播种与 Qt 导入之前。
+    _memory_limits = raise_memory_soft_limits()
     # ADR-746：文件系统编码非 UTF-8（LC_ALL=C + PYTHONUTF8=0
     # 等）时中文文件名全线 UnicodeEncodeError、首启播种即崩；
     # 任何文件 IO 与 worker 分发之前带 PYTHONUTF8=1 重启自身。
@@ -76,6 +84,25 @@ if __name__ == "__main__":
     sys.argv[1:] = _clean_args
     for _qt_arg_warning in _qt_arg_warnings:
         safe_write(sys.stderr, _qt_arg_warning)
+    # ADR-766：内存硬上限低于危险线时播种/QML 加载
+    # 中途必 abort（512 MiB 实测播满后崩），在播种与
+    # Qt 导入前明说退出 1；硬上限封顶但过危险线时
+    # 警告后继续。--help 已在前面退出，不受影响。
+    from src.backend.utils.startup_resources import memory_limit_problem
+
+    _memory_problem = memory_limit_problem(_memory_limits)
+    if _memory_problem is not None:
+        safe_write(sys.stderr, _memory_problem)
+        sys.exit(1)
+    for _memory_status in _memory_limits:
+        if _memory_status.effective < _memory_status.floor:
+            safe_write(
+                sys.stderr,
+                f"警告: {_memory_status.name} 上限 "
+                f"{_memory_status.effective // (1024 * 1024)} MiB "
+                "低于建议值，部分功能可能因内存不足不可用；"
+                "请提高进程的内存硬上限。\n",
+            )
     # ADR-754：无显示环境在导入 Qt 与播种之前判定，
     # 不再先播种再由 QApplication abort（退出码 134）。
     from src.backend.utils.display_preflight import evaluate_display

@@ -1,6 +1,6 @@
-"""启动资源预检单点（ADR-757）。
+"""启动资源预检单点（ADR-757，内存面续 ADR-766）。
 
-继承状态（ADR-756）之外，父进程/环境还给启动留了两处
+继承状态（ADR-756）之外，父进程/环境还给启动留了几处
 无人判定、且都实证会咬人的资源面：
 
 - 打开文件数软上限（RLIMIT_NOFILE）过低：加固过的服务
@@ -20,12 +20,35 @@
   64 KiB 并 fsync + 删除，延迟分配的满盘也暴露），
   不可写时把目录、原因与后果明说到 stderr 后继续
   降级运行，不改变 ADR-749 的不退出政策。
+- 内存软上限过低（ADR-766）：shell profile 的
+  ``ulimit -v``/``ulimit -d``、systemd 单元的
+  ``LimitAS=``/``LimitDATA=`` 会给进程压一个远低于
+  Qt 应用实际虚拟内存的上限（稳态实测 VmPeak 约
+  903 MiB、RSS 约 229 MiB）。实测 RLIMIT_AS 硬上限
+  256 MiB 时播种 30/114 文件后 ImportError 裸
+  traceback；512 MiB 时播满 114 文件、QML 加载中途
+  ``cannot allocate memory for thread-local data``
+  abort（退出 127）或段错误；640 MiB 起正常。
+  RLIMIT_DATA 硬上限 128 MiB 时播种 74 文件后
+  ``std::bad_alloc`` abort，256 MiB 正常。修复同
+  fd 口径：软上限低于功能下限（AS 1 GiB、DATA
+  512 MiB）时在硬上限内抬升（硬无穷只抬到下限、
+  不整段摘掉用户上限）；硬上限本身低于危险线
+  （AS 576 MiB、DATA 192 MiB，取实测死/活之间）
+  时内存降级无路可走——播种后 abort 比启动前
+  明说退出更糟，调用方在 CLI 判定后、播种与 Qt
+  导入前说明并退出 1（同 ADR-754 显示预检口径），
+  ``--help`` 不受影响。硬上限在危险线与下限之间
+  时抬到硬上限并警告继续。
+  ``TYPETYPE_KEEP_MEMORY_LIMITS=1`` 整段跳过
+  （不抬升、不退出，后果自负）。
 
-仅 main 入口接线（fd 抬升在一切判定之前，写探针在
+仅 main 入口接线（fd/内存抬升在一切判定之前，写探针在
 CLI/显示/单实例判定之后、Qt 导入与播种之前——
---help 不建目录、不警告）；bootstrap() 程序化调用
-不改宿主进程的资源上限。任何预检失败都降级放行，
-守卫本身绝不成为新的启动失败源（同 ADR-749/755 口径）。
+--help 不建目录、不警告、不因内存上限退出）；
+bootstrap() 程序化调用不改宿主进程的资源上限。
+任何预检失败都降级放行，守卫本身绝不成为新的
+启动失败源（同 ADR-749/755 口径）。
 """
 
 from __future__ import annotations
@@ -37,11 +60,19 @@ from dataclasses import dataclass
 from pathlib import Path
 
 __all__ = [
+    "KEEP_MEMORY_LIMITS_ENV",
     "TARGET_OPEN_FILE_LIMIT",
+    "MemoryLimitStatus",
     "WritableProbeFailure",
+    "memory_limit_problem",
     "probe_writable_dirs",
+    "raise_memory_soft_limits",
     "raise_open_file_soft_limit",
 ]
+
+KEEP_MEMORY_LIMITS_ENV = "TYPETYPE_KEEP_MEMORY_LIMITS"
+_TRUTHY = frozenset({"1", "true", "yes", "on"})
+_MIB = 1024 * 1024
 
 # 稳态实测约 18 个 fd，播种/抓取/子进程并发时更高；
 # 4096 是常见桌面软上限量级，抬到此处足够且不贪。
@@ -94,6 +125,124 @@ def raise_open_file_soft_limit(
     except (OSError, ValueError, AttributeError):
         return (soft, soft)
     return (soft, new_soft)
+
+
+@dataclass(frozen=True)
+class MemoryLimitStatus:
+    """一处内存上限的预检结果：抬升前软上限与生效值。
+
+    ``effective`` 为抬升后软上限（字节）；``floor`` 是
+    功能下限（低于它抬升），``danger`` 是危险线
+    （生效值低于它必在播种/QML 加载中途 abort，
+    调用方明说退出）。生效值在 danger 与 floor 之间
+    表示硬上限封顶、警告后继续。
+    """
+
+    name: str
+    soft_before: int
+    effective: int
+    floor: int
+    danger: int
+
+
+# (名称, resource 常量名, 功能下限, 危险线)。下限取稳态
+# VmPeak 约 903 MiB 之上留余量；危险线取实测死/活之间
+# （AS 512 MiB 死 / 640 MiB 活，DATA 128 MiB 死 /
+# 256 MiB 活）。
+_MEMORY_LIMIT_SPECS = (
+    ("RLIMIT_AS", "RLIMIT_AS", 1024 * _MIB, 576 * _MIB),
+    ("RLIMIT_DATA", "RLIMIT_DATA", 512 * _MIB, 192 * _MIB),
+)
+
+
+def raise_memory_soft_limits(
+    getrlimit_fn: Callable[[int], tuple[int, int]] | None = None,
+    setrlimit_fn: Callable[[int, tuple[int, int]], None] | None = None,
+    platform_name: str | None = None,
+    environ: dict[str, str] | None = None,
+) -> tuple[MemoryLimitStatus, ...]:
+    """在硬上限内抬升过低的内存软上限，返回逐项状态。
+
+    软上限已达下限、无穷、平台无 resource（Windows）、
+    逃生开关开启或调用失败的项不出现在结果里（不动
+    即无事）。硬上限无穷时只抬到下限，不整段摘掉
+    用户上限；硬上限低于下限时抬到硬上限，生效值
+    由调用方按危险线判定警告或退出。
+    """
+    env = os.environ if environ is None else environ
+    if env.get(KEEP_MEMORY_LIMITS_ENV, "").strip().lower() in _TRUTHY:
+        return ()
+    platform = sys.platform if platform_name is None else platform_name
+    if platform.startswith("win"):
+        return ()
+    if getrlimit_fn is None or setrlimit_fn is None:
+        try:
+            import resource
+        except ImportError:
+            return ()
+        getrlimit_fn = resource.getrlimit if getrlimit_fn is None else getrlimit_fn
+        setrlimit_fn = resource.setrlimit if setrlimit_fn is None else setrlimit_fn
+        which_by_name = {
+            "RLIMIT_AS": resource.RLIMIT_AS,
+            "RLIMIT_DATA": resource.RLIMIT_DATA,
+        }
+        infinity = resource.RLIM_INFINITY
+    else:
+        # 注入假函数时以规格序作标识传递（同 fd 抬升口径）
+        which_by_name = {
+            name: index for index, (name, *_rest) in enumerate(_MEMORY_LIMIT_SPECS)
+        }
+        infinity = -1
+    statuses: list[MemoryLimitStatus] = []
+    for name, _attr, floor, danger in _MEMORY_LIMIT_SPECS:
+        which = which_by_name[name]
+        try:
+            soft, hard = getrlimit_fn(which)
+        except (OSError, ValueError, AttributeError):
+            continue
+        if soft == infinity or soft >= floor:
+            continue
+        ceiling = floor if hard == infinity else hard
+        new_soft = min(ceiling, floor)
+        effective = soft
+        if new_soft > soft:
+            try:
+                setrlimit_fn(which, (new_soft, hard))
+                effective = new_soft
+            except (OSError, ValueError, AttributeError):
+                effective = soft
+        statuses.append(
+            MemoryLimitStatus(
+                name=name,
+                soft_before=soft,
+                effective=effective,
+                floor=floor,
+                danger=danger,
+            )
+        )
+    return tuple(statuses)
+
+
+def memory_limit_problem(
+    statuses: Iterable[MemoryLimitStatus],
+) -> str | None:
+    """生效值低于危险线时返回明说退出的错误文本，否则 None。"""
+    bad = [status for status in statuses if status.effective < status.danger]
+    if not bad:
+        return None
+    detail = "、".join(
+        f"{status.name} 上限 {status.effective // _MIB} MiB"
+        f"（至少需要约 {status.danger // _MIB} MiB）"
+        for status in bad
+    )
+    return (
+        f"错误: 进程内存上限过低（{detail}），typetype "
+        "无法启动：Qt 界面需要的虚拟内存超过该上限，"
+        "强行启动会在加载中途崩溃。\n"
+        "请提高上限后重试（shell 里 ulimit -v / ulimit -d，"
+        "systemd 单元里 LimitAS= / LimitDATA=），"
+        f"或设置 {KEEP_MEMORY_LIMITS_ENV}=1 跳过此检查。\n"
+    )
 
 
 @dataclass(frozen=True)

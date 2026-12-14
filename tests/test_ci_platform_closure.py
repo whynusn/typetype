@@ -2676,8 +2676,9 @@ def test_inherited_state_wiring_before_everything() -> None:
     assert "sys.stdout.write(" not in main_text
     assert "sys.stderr.write(" not in main_text
     # ADR-757 启动资源警告、ADR-758 Qt 环境警告、
-    # ADR-764 Qt 几何警告同走 safe_write（4 → 5 → 6 → 7）
-    assert len(re.findall(r"safe_write\(\s*sys\.", main_text)) == 7
+    # ADR-764 Qt 几何警告、ADR-766 内存上限错误/警告
+    # 同走 safe_write（4 → 5 → 6 → 7 → 9）
+    assert len(re.findall(r"safe_write\(\s*sys\.", main_text)) == 9
     # 程序化 bootstrap 不改宿主进程的流与 umask
     bootstrap_text = main_text[main_text.index("def bootstrap(") :]
     assert "ensure_inherited_process_state" not in bootstrap_text
@@ -2871,6 +2872,187 @@ def test_startup_resources_wiring_order() -> None:
     bootstrap_text = main_text[main_text.index("def bootstrap(") :]
     assert "raise_open_file_soft_limit" not in bootstrap_text
     assert "probe_writable_dirs" not in bootstrap_text
+
+
+def test_memory_soft_limits_raised_within_hard_limit() -> None:
+    """ADR-766：内存软上限在硬上限内抬到下限，硬上限过低暴露危险线。"""
+    import sys
+
+    sys.path.insert(0, str(ROOT))
+    from src.backend.utils.startup_resources import (
+        memory_limit_problem,
+        raise_memory_soft_limits,
+    )
+
+    mib = 1024 * 1024
+
+    def run_case(limits: dict[int, tuple[int, int]], environ=None):
+        calls: list = []
+
+        def fake_get(which: int) -> tuple[int, int]:
+            return limits[which]
+
+        def fake_set(which: int, new_limits: tuple[int, int]) -> None:
+            calls.append((which, new_limits))
+
+        result = raise_memory_soft_limits(
+            fake_get, fake_set, platform_name="linux", environ=environ or {}
+        )
+        return result, calls
+
+    # 注入标识：0=RLIMIT_AS（下限 1 GiB/危险 576 MiB），
+    # 1=RLIMIT_DATA（下限 512 MiB/危险 192 MiB）
+    # 软低硬无穷：只抬到下限，不整段摘掉用户上限
+    result, calls = run_case({0: (512 * mib, -1), 1: (128 * mib, -1)})
+    assert calls == [(0, (1024 * mib, -1)), (1, (512 * mib, -1))]
+    assert [s.effective for s in result] == [1024 * mib, 512 * mib]
+    assert memory_limit_problem(result) is None
+    # 硬上限封顶在危险线与下限之间：抬到硬上限，警告面（无 problem）
+    result, calls = run_case({0: (512 * mib, 640 * mib), 1: (256 * mib, -1)})
+    assert calls == [(0, (640 * mib, 640 * mib)), (1, (512 * mib, -1))]
+    assert result[0].effective == 640 * mib < result[0].floor
+    assert memory_limit_problem(result) is None
+    # 硬上限低于危险线：生效值暴露，problem 明说两处与出路
+    result, calls = run_case({0: (512 * mib, 512 * mib), 1: (128 * mib, 128 * mib)})
+    assert calls == []
+    problem = memory_limit_problem(result)
+    assert problem is not None
+    assert "RLIMIT_AS 上限 512 MiB" in problem
+    assert "RLIMIT_DATA 上限 128 MiB" in problem
+    assert "TYPETYPE_KEEP_MEMORY_LIMITS=1" in problem
+    # 已达下限 / 无穷：不动、不报
+    result, calls = run_case({0: (2048 * mib, -1), 1: (-1, -1)})
+    assert result == () and calls == []
+    # 逃生开关整段跳过；Windows 不动
+    result, calls = run_case(
+        {0: (512 * mib, -1), 1: (128 * mib, -1)},
+        environ={"TYPETYPE_KEEP_MEMORY_LIMITS": "1"},
+    )
+    assert result == () and calls == []
+    assert (
+        raise_memory_soft_limits(
+            lambda _w: (512 * mib, -1),
+            lambda _w, _l: None,
+            platform_name="win32",
+            environ={},
+        )
+        == ()
+    )
+
+    def failing_get(_which: int) -> tuple[int, int]:
+        raise OSError("no rlimit")
+
+    assert (
+        raise_memory_soft_limits(
+            failing_get, lambda _w, _l: None, platform_name="linux", environ={}
+        )
+        == ()
+    )
+
+
+def test_memory_hard_limit_too_low_exits_before_seeding(tmp_path: Path) -> None:
+    """ADR-766：硬上限过低播种前明说退出 1，软低硬高抬升后正常拉起。"""
+    import os
+    import subprocess
+    import sys
+    import time
+
+    if sys.platform.startswith("win"):
+        return
+    home = tmp_path / "home"
+    home.mkdir()
+    env = {
+        **os.environ,
+        "HOME": str(home),
+        "XDG_CONFIG_HOME": str(home / ".config"),
+        "XDG_DATA_HOME": str(home / ".local/share"),
+        "XDG_CACHE_HOME": str(home / ".cache"),
+        "XDG_RUNTIME_DIR": str(home / "run"),
+        "QT_QPA_PLATFORM": "offscreen",
+    }
+    (home / "run").mkdir()
+    mib = 1024 * 1024
+
+    def limited(which_name: str, soft: int, hard: int | None):
+        def preexec() -> None:
+            import resource
+
+            resource.setrlimit(
+                getattr(resource, which_name),
+                (soft, soft if hard is None else hard),
+            )
+
+        return preexec
+
+    # 硬上限 512 MiB（实证播满后 abort）：退出 1、零播种、无 traceback
+    proc = subprocess.run(
+        [sys.executable, "main.py"],
+        cwd=ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=60,
+        preexec_fn=limited("RLIMIT_AS", 512 * mib, None),
+    )
+    assert proc.returncode == 1
+    assert "进程内存上限过低" in proc.stderr
+    assert "Traceback" not in proc.stderr
+    assert [p for p in home.rglob("*") if p.is_file()] == []
+    # --help 不因内存上限退出
+    help_proc = subprocess.run(
+        [sys.executable, "main.py", "--help"],
+        cwd=ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=60,
+        preexec_fn=limited("RLIMIT_AS", 256 * mib, None),
+    )
+    assert help_proc.returncode == 0
+    assert "内存上限" not in help_proc.stdout + help_proc.stderr
+    # 软 512 MiB 硬无穷：抬升后正常拉起并播种
+    import resource as _resource
+
+    proc2 = subprocess.Popen(
+        [sys.executable, "main.py"],
+        cwd=ROOT,
+        env=env,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        preexec_fn=limited("RLIMIT_AS", 512 * mib, _resource.RLIM_INFINITY),
+    )
+    try:
+        # 全量套件负载下播种 fsync 慢，期限放宽（实测
+        # 60 秒只落 36 文件）；进程死了立即停等
+        deadline = time.monotonic() + 240
+        seeded = 0
+        while time.monotonic() < deadline:
+            seeded = sum(1 for p in home.rglob("*") if p.is_file())
+            if seeded >= 100 or proc2.poll() is not None:
+                break
+            time.sleep(0.2)
+        assert proc2.poll() is None
+        assert seeded >= 100
+    finally:
+        proc2.terminate()
+        try:
+            proc2.wait(timeout=30)
+        except subprocess.TimeoutExpired:
+            proc2.kill()
+            proc2.wait(timeout=30)
+    # 接线顺序：抬升在 worker 分发前、判定在 CLI 后单实例前
+    main_text = (ROOT / "main.py").read_text(encoding="utf-8")
+    assert main_text.index("raise_memory_soft_limits()") < main_text.index(
+        "_dispatch_worker(sys.argv)"
+    )
+    assert main_text.index("memory_limit_problem(") < main_text.index(
+        "acquire_instance_lock("
+    )
+    bootstrap_text = main_text[main_text.index("def bootstrap(") :]
+    assert "raise_memory_soft_limits" not in bootstrap_text
+    assert "memory_limit_problem" not in bootstrap_text
 
 
 def test_qt_scale_factor_out_of_range_removed() -> None:
