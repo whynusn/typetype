@@ -2888,3 +2888,119 @@ def test_qt_env_preflight_wiring_order() -> None:
     )
     bootstrap_text = main_text[main_text.index("def bootstrap(") :]
     assert "sanitize_qt_env" not in bootstrap_text
+
+
+def test_utf8_output_streams_switch_matrix() -> None:
+    """ADR-760：ascii 流切 UTF-8、无 reconfigure/失败/None 降级。"""
+    import io
+    import sys
+
+    sys.path.insert(0, str(ROOT))
+    from src.backend.utils.inherited_state import ensure_utf8_output_streams
+
+    raw = io.BytesIO()
+    ascii_stream = io.TextIOWrapper(raw, encoding="ascii", errors="strict")
+    assert ensure_utf8_output_streams((("stdout", ascii_stream),)) == ("stdout",)
+    ascii_stream.write("中文跟打\n")
+    ascii_stream.flush()
+    assert raw.getvalue().decode("utf-8") == "中文跟打\n"
+
+    class _NoReconfigure:
+        pass
+
+    class _Failing:
+        def reconfigure(self, **kwargs: object) -> None:
+            raise ValueError("closed")
+
+    assert (
+        ensure_utf8_output_streams(
+            (
+                ("stdout", _NoReconfigure()),  # type: ignore[arg-type]
+                ("stderr", _Failing()),  # type: ignore[arg-type]
+                ("stdin", None),
+            )
+        )
+        == ()
+    )
+
+
+def test_cli_output_utf8_under_legacy_stdio_encoding() -> None:
+    """ADR-760：PYTHONIOENCODING=ascii/cp1252 下 --help 不再零输出。"""
+    import os
+    import subprocess
+    import sys
+
+    for encoding in ("ascii", "cp1252", "iso8859-1"):
+        env = {**os.environ, "PYTHONIOENCODING": encoding}
+        help_proc = subprocess.run(
+            [sys.executable, "main.py", "--help"],
+            cwd=ROOT,
+            env=env,
+            capture_output=True,
+            timeout=60,
+        )
+        assert help_proc.returncode == 0, encoding
+        assert "中文跟打练习" in help_proc.stdout.decode("utf-8"), encoding
+        bogus_proc = subprocess.run(
+            [sys.executable, "main.py", "--bogus"],
+            cwd=ROOT,
+            env=env,
+            capture_output=True,
+            timeout=60,
+        )
+        assert bogus_proc.returncode == 2, encoding
+        err_text = bogus_proc.stderr.decode("utf-8")
+        assert "错误: 未知选项" in err_text, encoding
+        assert "\\u9519" not in err_text, encoding
+
+
+def test_display_error_utf8_under_ascii_stdio(tmp_path: Path) -> None:
+    """ADR-760：显示判定错误说明同走 UTF-8，不变转义串。"""
+    import os
+    import subprocess
+    import sys
+
+    if sys.platform.startswith("win") or sys.platform == "darwin":
+        return
+    home = tmp_path / "home"
+    home.mkdir()
+    env = {
+        **os.environ,
+        "HOME": str(home),
+        "XDG_CONFIG_HOME": str(home / ".config"),
+        "XDG_DATA_HOME": str(home / ".local" / "share"),
+        "PYTHONIOENCODING": "ascii",
+        "QT_QPA_PLATFORM": "xcb",
+        "DISPLAY": "",
+    }
+    env.pop("WAYLAND_DISPLAY", None)
+    proc = subprocess.run(
+        [sys.executable, "main.py"],
+        cwd=ROOT,
+        env=env,
+        capture_output=True,
+        timeout=60,
+    )
+    assert proc.returncode == 1
+    err_text = proc.stderr.decode("utf-8")
+    assert "错误:" in err_text
+    assert "\\u9519" not in err_text
+    assert [p for p in home.rglob("*") if p.is_file()] == []
+
+
+def test_utf8_output_wiring_single_point() -> None:
+    """ADR-760：main 最前接线、font_setup 委托单点、bootstrap 不改宿主。"""
+    inherited_text = (ROOT / "src/backend/utils/inherited_state.py").read_text(
+        encoding="utf-8"
+    )
+    body = inherited_text[inherited_text.index("def ensure_inherited") :]
+    assert body.index("ensure_standard_streams()") < body.index(
+        "ensure_utf8_output_streams()"
+    )
+    assert body.index("ensure_utf8_output_streams()") < body.index("normalize_umask()")
+    font_text = (ROOT / "src/backend/config/font_setup.py").read_text(encoding="utf-8")
+    assert "ensure_utf8_output_streams()" in font_text
+    assert "reconfigure(" not in font_text
+    main_text = (ROOT / "main.py").read_text(encoding="utf-8")
+    bootstrap_text = main_text[main_text.index("def bootstrap(") :]
+    assert "ensure_utf8_output_streams" not in bootstrap_text

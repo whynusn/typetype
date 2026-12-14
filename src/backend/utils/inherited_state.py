@@ -1,7 +1,7 @@
-"""继承进程状态预检单点（ADR-756）。
+"""继承进程状态预检单点（ADR-756，编码面续 ADR-760）。
 
 进程从父进程继承的不只是环境变量，还有标准流与 umask，
-两处此前都无人判定、且都实证会咬人：
+此前都无人判定、且都实证会咬人：
 
 - 标准流缺失：启动时 fd 0/1/2 被关闭（守护进程式拉起、
   脚本 ``1>&-``、Windows GUI 子系统无控制台），CPython
@@ -18,6 +18,19 @@
   ``safe_write`` 写后立即 flush、吞掉破裂管道并把该 fd
   重定向 devnull 防退出期二次抛错，退出码由判定决定
   （help 0、未知参数 2、启动错误 1），不由读者决定。
+- 标准流编码装不下中文（ADR-760）：父进程带
+  ``PYTHONIOENCODING=ascii``/``cp1252``（或 Windows
+  控制台代码页）拉起时，stdout 是 strict 的
+  ascii/cp1252，main 的中文 ``--help`` 写出即抛
+  UnicodeEncodeError 被 ``safe_write`` 吞掉——退出 0
+  却零输出，静默假成功；stderr 是 backslashreplace，
+  错误说明变成 ``\\u9519\\u8bef`` 转义串看不懂。
+  既有 ``font_setup.ensure_utf8_stdio`` 把两流切
+  UTF-8，但它在 Qt 导入后才执行，CLI/显示/单实例
+  判定全在其之前。修复把同一政策提前到本单点：
+  main 最前把 stdout/stderr reconfigure 为
+  UTF-8 + errors="replace"（stdin 不动，worker
+  协议自有口径），判定输出与后续日志同编码。
 - umask 剥夺属主位：父进程 umask 含属主位（如 0o777，
   加固过的服务管理器/脚本）时，ADR-748 的目录
   mode=0o700、文件 mode=0o600 被 umask 再剥一层，
@@ -43,6 +56,7 @@ from typing import TextIO
 __all__ = [
     "ensure_inherited_process_state",
     "ensure_standard_streams",
+    "ensure_utf8_output_streams",
     "normalize_umask",
     "safe_write",
 ]
@@ -163,7 +177,37 @@ def normalize_umask(
     return (old, new)
 
 
+def ensure_utf8_output_streams(
+    streams: tuple[tuple[str, TextIO | None], ...] | None = None,
+) -> tuple[str, ...]:
+    """把 stdout/stderr 切到 UTF-8（ADR-760），返回切过的流名。
+
+    与 ``font_setup.ensure_utf8_stdio`` 同政策（UTF-8 +
+    errors="replace"），但提前到 main 最前：CLI/显示/
+    单实例判定输出全是中文，继承的 ascii/cp1252 流
+    装不下时 ``--help`` 静默零输出、错误说明变
+    backslashreplace 转义串。stdin 不动（worker 协议
+    自有口径）；无 reconfigure（StringIO 等）或切换
+    失败的流保持原样降级，守卫绝不成为启动失败源。
+    """
+    targets = (
+        (("stdout", sys.stdout), ("stderr", sys.stderr)) if streams is None else streams
+    )
+    switched: list[str] = []
+    for name, stream in targets:
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is None:
+            continue
+        try:
+            reconfigure(encoding="utf-8", errors="replace")
+        except (ValueError, OSError, AttributeError):
+            continue
+        switched.append(name)
+    return tuple(switched)
+
+
 def ensure_inherited_process_state() -> None:
-    """main 入口最前调用：标准流占位 + umask 属主位归一化。"""
+    """main 入口最前调用：标准流占位 + 输出编码 + umask。"""
     ensure_standard_streams()
+    ensure_utf8_output_streams()
     normalize_umask()

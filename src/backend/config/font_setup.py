@@ -101,17 +101,14 @@ def ensure_utf8_stdio() -> None:
 
     Windows 控制台/管道默认 cp1252/GBK，RinUI 启动时 ``print("✨ ...")``
     会直接抛 UnicodeEncodeError 中断启动。无控制台（Nuitka GUI）时流为 None，跳过。
-    """
-    import sys
 
-    for stream in (sys.stdout, sys.stderr):
-        reconfigure = getattr(stream, "reconfigure", None)
-        if reconfigure is None:
-            continue
-        try:
-            reconfigure(encoding="utf-8", errors="replace")
-        except (ValueError, OSError):
-            pass
+    政策单点在 ``utils.inherited_state``（ADR-760）：
+    main 入口最前已切过一遍（CLI 判定输出在其之前），
+    这里保留给 main 模块导入期/程序化路径幂等重切。
+    """
+    from ..utils.inherited_state import ensure_utf8_output_streams
+
+    ensure_utf8_output_streams()
 
 
 def setup_quick_controls_style() -> None:
