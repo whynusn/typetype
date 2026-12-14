@@ -780,6 +780,7 @@
 | 761 | [信号掩码预检——继承的阻塞掩码不再让 SIGTERM 全无反应](./761-signal-mask-preflight.md) | 2026-12-14 | accepted |
 | 762 | [Qt 样式与字体 DPI 预检——未知样式不再 QML 加载崩、巨值 DPI 不再画不出界面](./762-qt-style-fontdpi-preflight.md) | 2026-12-14 | accepted |
 | 763 | [Qt 逐屏缩放预检——逐屏倍数过大不再画不出界面/抗 SIGTERM](./763-qt-screen-scale-preflight.md) | 2026-12-14 | accepted |
+| 764 | [Qt 窗口几何预检——巨值 -qwindowgeometry 不再画不出界面/抗 SIGTERM](./764-qt-window-geometry-preflight.md) | 2026-12-14 | accepted |
 
 ---
 

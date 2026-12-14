@@ -2675,9 +2675,9 @@ def test_inherited_state_wiring_before_everything() -> None:
     # CLI/显示/单实例三处判定输出全走 safe_write，无裸 sys.std*.write
     assert "sys.stdout.write(" not in main_text
     assert "sys.stderr.write(" not in main_text
-    # ADR-757 启动资源警告、ADR-758 Qt 环境警告同走
-    # safe_write（4 → 5 → 6）
-    assert len(re.findall(r"safe_write\(\s*sys\.", main_text)) == 6
+    # ADR-757 启动资源警告、ADR-758 Qt 环境警告、
+    # ADR-764 Qt 几何警告同走 safe_write（4 → 5 → 6 → 7）
+    assert len(re.findall(r"safe_write\(\s*sys\.", main_text)) == 7
     # 程序化 bootstrap 不改宿主进程的流与 umask
     bootstrap_text = main_text[main_text.index("def bootstrap(") :]
     assert "ensure_inherited_process_state" not in bootstrap_text
@@ -3346,3 +3346,144 @@ def test_utf8_output_wiring_single_point() -> None:
     main_text = (ROOT / "main.py").read_text(encoding="utf-8")
     bootstrap_text = main_text[main_text.index("def bootstrap(") :]
     assert "ensure_utf8_output_streams" not in bootstrap_text
+
+
+# ── ADR-764：Qt 窗口几何预检（巨值 -qwindowgeometry）──
+
+
+def test_oversized_qwindowgeometry_removed() -> None:
+    """ADR-764：巨值窗口几何整对剔除，合法/Qt 忽略形态不动。"""
+    import sys
+
+    sys.path.insert(0, str(ROOT))
+    from src.backend.utils.cli_args import sanitize_qt_args
+
+    # 100000² QPainter 洪泛、20000² 与 1000000x10 抗
+    # SIGTERM、16384² 退出拖慢；双横线形同样咬人
+    for args in (
+        ["-qwindowgeometry", "100000x100000+0+0"],
+        ["--qwindowgeometry", "100000x100000+0+0"],
+        ["-qwindowgeometry", "20000x20000"],
+        ["-qwindowgeometry", "16384x16384+0+0"],
+        ["-qwindowgeometry", "1000000x10+0+0"],
+        ["-qwindowgeometry", "10x1000000-0-0"],
+        ["-qwindowgeometry", "32769x100+0+0"],
+    ):
+        cleaned, warnings = sanitize_qt_args(args, {})
+        assert cleaned == (), args
+        assert len(warnings) == 1 and "qwindowgeometry" in warnings[0]
+    # 合法几何与其他参数逐字不动、顺序不变；多次出现
+    # 只剔超限的一对，合法的自然生效
+    for args in (
+        ["-qwindowgeometry", "1920x1080+0+0"],
+        ["-qwindowgeometry", "15360x8640+0+0"],
+        ["-qwindowgeometry", "16384x8192+0+0"],
+        ["-qwindowgeometry", "32768x4096+0+0"],
+        ["-qwindowgeometry", "30000x1000+0+0"],
+        ["-qwindowgeometry", "800x600-100-100"],
+        ["-platform", "offscreen"],
+        ["-qwindowtitle", "-qwindowgeometry", "-platform", "offscreen"],
+        [],
+    ):
+        cleaned, warnings = sanitize_qt_args(list(args), {})
+        assert cleaned == tuple(args), args
+        assert warnings == (), args
+    cleaned, warnings = sanitize_qt_args(
+        [
+            "-qwindowgeometry",
+            "800x600+0+0",
+            "-qwindowgeometry",
+            "100000x100000+0+0",
+        ],
+        {},
+    )
+    assert cleaned == ("-qwindowgeometry", "800x600+0+0")
+    assert len(warnings) == 1
+    # Qt 自己忽略的形态不判定：= 形、大写 X、负尺寸、
+    # 只有偏移、解析不了
+    for args in (
+        ["-qwindowgeometry=100000x100000+0+0"],
+        ["-qwindowgeometry", "100000X100000+0+0"],
+        ["-qwindowgeometry", "-100x-100+0+0"],
+        ["-qwindowgeometry", "+100000+100000"],
+        ["-qwindowgeometry", "bogus"],
+        ["-qwindowgeometry", "0x0+0+0"],
+    ):
+        cleaned, warnings = sanitize_qt_args(list(args), {})
+        assert cleaned == tuple(args), args
+        assert warnings == (), args
+    # 逃生开关整段跳过
+    cleaned, warnings = sanitize_qt_args(
+        ["-qwindowgeometry", "100000x100000+0+0"],
+        {"TYPETYPE_KEEP_QT_ARGS": "1"},
+    )
+    assert cleaned == ("-qwindowgeometry", "100000x100000+0+0")
+    assert warnings == ()
+    # main 接线在 CLI 判定后、Qt 导入前；bootstrap 不改宿主
+    main_text = (ROOT / "main.py").read_text(encoding="utf-8")
+    assert main_text.index("evaluate_cli_args(sys.argv[1:]") < main_text.index(
+        "sanitize_qt_args(sys.argv[1:])"
+    )
+    assert main_text.index("sanitize_qt_args(sys.argv[1:])") < main_text.index(
+        "from PySide6.QtWidgets import QApplication"
+    )
+    bootstrap_text = main_text[main_text.index("def bootstrap(") :]
+    assert "sanitize_qt_args" not in bootstrap_text
+
+
+def test_bad_qwindowgeometry_warns_launches_and_term_clean(
+    tmp_path: Path,
+) -> None:
+    """ADR-764：巨值几何警告后正常拉起可 TERM，无 QPainter 洪泛。"""
+    import os
+    import subprocess
+    import sys
+    import time
+
+    if sys.platform.startswith("win"):
+        return
+    home = tmp_path / "home"
+    home.mkdir()
+    env = {
+        **os.environ,
+        "HOME": str(home),
+        "XDG_CONFIG_HOME": str(home / ".config"),
+        "XDG_DATA_HOME": str(home / ".local" / "share"),
+        "QT_QPA_PLATFORM": "offscreen",
+    }
+    err_file = tmp_path / "stderr.txt"
+    with err_file.open("w", encoding="utf-8") as err_handle:
+        proc = subprocess.Popen(
+            [
+                sys.executable,
+                "main.py",
+                "-qwindowgeometry",
+                "100000x100000+0+0",
+            ],
+            cwd=ROOT,
+            env=env,
+            stdout=subprocess.DEVNULL,
+            stderr=err_handle,
+        )
+        try:
+            deadline = time.monotonic() + 60
+            text = ""
+            while time.monotonic() < deadline:
+                text = err_file.read_text(encoding="utf-8", errors="replace")
+                seeded = len([p for p in home.rglob("*") if p.is_file()])
+                if "qwindowgeometry" in text and seeded >= 100:
+                    break
+                if proc.poll() is not None:
+                    break
+                time.sleep(0.2)
+            assert "qwindowgeometry 100000x100000+0+0" in text
+            assert "QPainter" not in text
+            assert proc.poll() is None  # 警告后继续启动，不画不出界面
+        finally:
+            proc.terminate()
+            try:
+                proc.wait(timeout=30)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=30)
+                raise AssertionError("SIGTERM 未能退出") from None

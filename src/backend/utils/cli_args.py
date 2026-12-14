@@ -24,13 +24,36 @@
 - 错误回显的参数先清洗：控制字符（含 ESC 终端
   转义）剥掉、截断 80 字，参数不能借错误信息
   往终端注入转义序列。
+- ``-qwindowgeometry`` 巨值窗口剔除（ADR-764）：
+  Qt 自有开关此前原样透传，实测
+  ``100000x100000`` QPainter 全线失效警告洪泛
+  （9 秒约 1.5MB stderr）、``20000x20000`` 与
+  ``1000000x10`` 拉起后 SIGTERM 退不掉只能
+  SIGKILL（退出 flush 全丢）、``16384x16384``
+  退出拖慢数秒；``15360x8640``（4 台 8K 拼接
+  跨度）、``16384x8192``、``32768x4096``、
+  ``30000x1000`` 均正常。单边 >32768 或面积
+  >16384×8192 的一对开关整对剔除并明说警告、
+  按默认窗口尺寸继续启动；合法几何、Qt 自己
+  忽略的形态（``=`` 形、大写 ``X``、负尺寸、
+  只有偏移、解析不了）逐字不动。显式设置
+  ``TYPETYPE_KEEP_QT_ARGS=1`` 时整段跳过；
+  ``bootstrap()`` 程序化调用不改宿主 argv。
 """
 
 from __future__ import annotations
 
+import os
+import re
+from collections.abc import Mapping
 from dataclasses import dataclass
 
-__all__ = ["CliDecision", "evaluate_cli_args", "usage_text"]
+__all__ = [
+    "CliDecision",
+    "evaluate_cli_args",
+    "sanitize_qt_args",
+    "usage_text",
+]
 
 _HELP_FLAGS = frozenset({"-h", "--help"})
 _VERSION_FLAGS = frozenset({"-V", "-v", "--version"})
@@ -72,6 +95,19 @@ _QT_VALUE_OPTIONS = frozenset(
 _QT_FLAG_OPTIONS = frozenset({"reverse", "cmap", "sync", "nograb", "dograb"})
 
 _MAX_ECHO = 80
+
+# -qwindowgeometry 窗口尺寸上限（ADR-764）：单边
+# 32768 覆盖多屏拼接跨度（实测 32768x4096 正常、
+# 1000000x10 抗 SIGTERM）；面积 16384x8192 约
+# 1.34 亿像素（实测同尺寸与 15360x8640 正常，
+# 16384x16384 退出拖慢、20000x20000 抗 SIGTERM、
+# 50000x50000 以上 QPainter 失效洪泛）。
+_MAX_WINDOW_DIMENSION = 32768
+_MAX_WINDOW_AREA = 16384 * 8192
+
+# Qt 认的几何形：WxH 或 WxH±X±Y（小写 x；= 形与
+# 大写 X 实测 Qt 忽略，不判定）。
+_GEOMETRY_RE = re.compile(r"([0-9]+)x([0-9]+)(?:[+-][0-9]+[+-][0-9]+)?")
 
 
 @dataclass(frozen=True)
@@ -137,3 +173,60 @@ def evaluate_cli_args(args: list[str], version: str) -> CliDecision:
             return _error(version, f"未知选项: {_echo(arg)}")
         return _error(version, f"不支持的位置参数: {_echo(arg)}")
     return CliDecision(exit_code=None)
+
+
+def _oversized_geometry(value: str) -> bool:
+    """几何值是否超限：Qt 忽略的形态（解析不了）放行。"""
+    match = _GEOMETRY_RE.fullmatch(value)
+    if match is None:
+        return False
+    width = int(match.group(1))
+    height = int(match.group(2))
+    return (
+        width > _MAX_WINDOW_DIMENSION
+        or height > _MAX_WINDOW_DIMENSION
+        or width * height > _MAX_WINDOW_AREA
+    )
+
+
+def sanitize_qt_args(
+    args: list[str],
+    environ: Mapping[str, str] | None = None,
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """剔除超限的 -qwindowgeometry，返回（参数, 警告）。
+
+    只动实证咬人的巨值窗口几何（ADR-764）；其余参数
+    （含其他 Qt 开关与其值）逐字不动、顺序不变。
+    多次出现时 Qt 取最后一次，超限的每一对都剔除，
+    合法的前一次自然生效。
+    """
+    env: Mapping[str, str] = os.environ if environ is None else environ
+    if env.get("TYPETYPE_KEEP_QT_ARGS") == "1":
+        return tuple(args), ()
+    cleaned: list[str] = []
+    warnings: list[str] = []
+    index = 0
+    while index < len(args):
+        arg = args[index]
+        if arg == "--":
+            cleaned.extend(args[index:])
+            break
+        if arg.startswith("-") and arg != "-":
+            name, eq, _value = arg.lstrip("-").partition("=")
+            if name in _QT_VALUE_OPTIONS and not eq and index + 1 < len(args):
+                value = args[index + 1]
+                if name == "qwindowgeometry" and _oversized_geometry(value):
+                    warnings.append(
+                        f"警告: -qwindowgeometry {_echo(value)} 的窗口尺寸"
+                        "过大（单边须不超过 32768、面积须不超过 "
+                        "16384x8192，过大时界面画不出来甚至退出信号"
+                        "无反应），已忽略并按默认窗口尺寸启动；"
+                        "确需原样保留可设置 TYPETYPE_KEEP_QT_ARGS=1。\n"
+                    )
+                else:
+                    cleaned.extend((arg, value))
+                index += 2
+                continue
+        cleaned.append(arg)
+        index += 1
+    return tuple(cleaned), tuple(warnings)

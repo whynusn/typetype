@@ -56,7 +56,10 @@ if __name__ == "__main__":
         sys.exit(_worker_exit)
     # ADR-753：--help/--version/未知开关/位置参数在导入
     # Qt 与任何播种之前判定并退出，不再拉起 GUI 吞掉。
-    from src.backend.utils.cli_args import evaluate_cli_args
+    from src.backend.utils.cli_args import (
+        evaluate_cli_args,
+        sanitize_qt_args,
+    )
     from src.backend.version import APP_VERSION
 
     _cli = evaluate_cli_args(sys.argv[1:], APP_VERSION)
@@ -66,6 +69,13 @@ if __name__ == "__main__":
         safe_write(sys.stdout, _cli.stdout)
         safe_write(sys.stderr, _cli.stderr)
         sys.exit(_cli.exit_code)
+    # ADR-764：-qwindowgeometry 巨值窗口（QPainter 失效
+    # 洪泛/抗 SIGTERM）在 Qt 导入与播种前剔除并明说，
+    # 按默认窗口尺寸继续启动；--help 已在前面退出。
+    _clean_args, _qt_arg_warnings = sanitize_qt_args(sys.argv[1:])
+    sys.argv[1:] = _clean_args
+    for _qt_arg_warning in _qt_arg_warnings:
+        safe_write(sys.stderr, _qt_arg_warning)
     # ADR-754：无显示环境在导入 Qt 与播种之前判定，
     # 不再先播种再由 QApplication abort（退出码 134）。
     from src.backend.utils.display_preflight import evaluate_display
