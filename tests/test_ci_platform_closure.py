@@ -3063,6 +3063,107 @@ def test_qt_font_dpi_out_of_range_removed() -> None:
         assert env == {"QT_FONT_DPI": raw}
 
 
+def test_qt_screen_scale_factors_out_of_range_removed() -> None:
+    """ADR-763：逐屏缩放任一条目 >10 整串剔除，Qt 忽略形态不动。"""
+    import sys
+
+    sys.path.insert(0, str(ROOT))
+    from src.backend.utils.qt_env_preflight import sanitize_qt_env
+
+    # 100 QPainter 洪泛、20/50 抗 SIGTERM、1e9 播种拖不完；
+    # 第二屏/具名条目的坏值单屏看不见、多屏即咬，一并收
+    for raw in ("100", "20", "1e9", "100;1", "1;100", "HDMI-1=100", "abc;100"):
+        env = {"QT_SCREEN_SCALE_FACTORS": raw}
+        warnings = sanitize_qt_env(env)
+        assert env == {}, raw
+        assert len(warnings) == 1 and "QT_SCREEN_SCALE_FACTORS" in warnings[0]
+    # 边界内与 Qt 自己忽略的形态（0/负数/极小/nan/inf/解析不了）不动
+    for raw in (
+        "1",
+        "1.25",
+        "2;1.5",
+        "HDMI-1=2;DP-1=1",
+        "10",
+        "0",
+        "0;0",
+        "-1",
+        "0.01",
+        "nan",
+        "inf",
+        "abc",
+        "1_0",
+        "",
+        ";",
+    ):
+        env = {"QT_SCREEN_SCALE_FACTORS": raw}
+        assert sanitize_qt_env(env) == (), raw
+        assert env == {"QT_SCREEN_SCALE_FACTORS": raw}
+
+
+def test_bad_qt_screen_scale_warns_launches_and_escape_hatch(
+    tmp_path: Path,
+) -> None:
+    """ADR-763：坏逐屏缩放警告后正常拉起可 TERM，逃生开关保留。"""
+    import os
+    import subprocess
+    import sys
+    import time
+
+    sys.path.insert(0, str(ROOT))
+    from src.backend.utils.qt_env_preflight import sanitize_qt_env
+
+    env_keep = {
+        "TYPETYPE_KEEP_QT_ENV": "1",
+        "QT_SCREEN_SCALE_FACTORS": "100",
+    }
+    assert sanitize_qt_env(env_keep) == ()
+    assert env_keep["QT_SCREEN_SCALE_FACTORS"] == "100"
+
+    if sys.platform.startswith("win"):
+        return
+    home = tmp_path / "home"
+    home.mkdir()
+    env = {
+        **os.environ,
+        "HOME": str(home),
+        "XDG_CONFIG_HOME": str(home / ".config"),
+        "XDG_DATA_HOME": str(home / ".local" / "share"),
+        "QT_QPA_PLATFORM": "offscreen",
+        "QT_SCREEN_SCALE_FACTORS": "100",
+    }
+    err_file = tmp_path / "stderr.txt"
+    with err_file.open("w", encoding="utf-8") as err_handle:
+        proc = subprocess.Popen(
+            [sys.executable, "main.py"],
+            cwd=ROOT,
+            env=env,
+            stdout=subprocess.DEVNULL,
+            stderr=err_handle,
+        )
+        try:
+            deadline = time.monotonic() + 60
+            text = ""
+            while time.monotonic() < deadline:
+                text = err_file.read_text(encoding="utf-8", errors="replace")
+                seeded = len([p for p in home.rglob("*") if p.is_file()])
+                if "QT_SCREEN_SCALE_FACTORS" in text and seeded >= 100:
+                    break
+                if proc.poll() is not None:
+                    break
+                time.sleep(0.2)
+            assert "QT_SCREEN_SCALE_FACTORS=100" in text
+            assert "QPainter" not in text
+            assert proc.poll() is None  # 警告后继续启动，不画不出界面
+        finally:
+            proc.terminate()
+            try:
+                proc.wait(timeout=30)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=30)
+                raise AssertionError("SIGTERM 未能退出") from None
+
+
 def test_bad_qt_style_and_dpi_warn_launch_and_escape_hatch(
     tmp_path: Path,
 ) -> None:

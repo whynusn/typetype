@@ -1,4 +1,4 @@
-"""Qt 环境变量预检单点（ADR-758，续 ADR-762）。
+"""Qt 环境变量预检单点（ADR-758，续 ADR-762/763）。
 
 启动预检链（ADR-753–757）判定了参数、显示、单实例、
 继承状态与资源，唯独 Qt 自己读的环境变量没人判定，
@@ -30,9 +30,20 @@
   stderr）；``6000`` 同款；``4000`` 内存涨到被
   OOM 强杀。真实显示最高约 400 DPI，``1000``
   实测正常，定上限 1000。
+- ``QT_SCREEN_SCALE_FACTORS`` 逐屏缩放过大
+  （ADR-763）：``QT_SCALE_FACTOR`` 的逐屏版
+  （``2;1.5`` 或 ``HDMI-1=2;DP-1=1.5``），此前
+  没判定。实测 ``100`` QPainter 全线失效警告
+  洪泛（9 秒 577KB）、``20``/``50`` 拉起后
+  SIGTERM 退不掉、``1e9`` 播种都拖不完
+  （9 秒只落 73/114 文件）；``10`` 正常。与
+  全局版不同，``0``/负数/``0.01``/``nan``/
+  ``inf`` Qt 自己忽略、正常启动，只收有限
+  且 >10 的条目（任一条目越界整串剔除——
+  第二屏的坏值在单屏机上看不见、多屏即咬）。
 
 同轮探针排除（Qt 自己降级、不预检）：``abc`` 缩放、
-``QT_SCREEN_SCALE_FACTORS=0;0``、``QT_FONT_DPI=0/-5``
+``QT_FONT_DPI=0/-5``
 与 ``abc``/``1``、失效 ``DBUS_SESSION_BUS_ADDRESS``、
 未知 ``QT_STYLE_OVERRIDE`` 均正常启动。未知
 ``QT_QPA_PLATFORM`` 维持 ADR-754 放行口径——平台
@@ -107,15 +118,36 @@ def _scale_factor_problem(raw: str) -> bool:
     )
 
 
+def _screen_scale_problem(raw: str) -> bool:
+    """逐屏缩放是否有有限且 >10 的条目（ADR-763）。
+
+    条目形如 ``2`` 或 ``HDMI-1=2``、分号分隔；解析不了、
+    非有限（nan/inf）与 ≤10（含 0/负数/极小值）Qt 自己
+    忽略或无害，逐字放行——与全局版 0/nan 空转不同。
+    """
+    for entry in raw.split(";"):
+        value_text = entry.partition("=")[2] if "=" in entry else entry
+        value_text = value_text.strip()
+        if not value_text or "_" in value_text:  # Qt 不认下划线
+            continue
+        try:
+            value = float(value_text)
+        except ValueError:
+            continue
+        if math.isfinite(value) and value > _MAX_SCALE_FACTOR:
+            return True
+    return False
+
+
 def sanitize_qt_env(
     environ: MutableMapping[str, str] | None = None,
 ) -> tuple[str, ...]:
     """剔除越界/未知的 Qt 环境变量，返回警告清单。
 
-    只动 ``QT_SCALE_FACTOR``、``QT_QUICK_BACKEND``、
-    ``QT_QUICK_CONTROLS_STYLE`` 与 ``QT_FONT_DPI``
-    四处实证咬人的变量；合法值、解析不了的值（Qt
-    自己忽略）与无关变量逐字不动。
+    只动 ``QT_SCALE_FACTOR``、``QT_SCREEN_SCALE_FACTORS``、
+    ``QT_QUICK_BACKEND``、``QT_QUICK_CONTROLS_STYLE``
+    与 ``QT_FONT_DPI`` 五处实证咬人的变量；合法值、
+    解析不了的值（Qt 自己忽略）与无关变量逐字不动。
     """
     env: MutableMapping[str, str] = os.environ if environ is None else environ
     if env.get("TYPETYPE_KEEP_QT_ENV") == "1":
@@ -129,6 +161,15 @@ def sanitize_qt_env(
             "缩放倍数（须为 0.1–10 的有限数，如 1.25 表示 125%），"
             "已忽略并按默认缩放启动；确需原样保留可设置 "
             "TYPETYPE_KEEP_QT_ENV=1。\n"
+        )
+    raw_screen_scale = env.get("QT_SCREEN_SCALE_FACTORS")
+    if raw_screen_scale is not None and _screen_scale_problem(raw_screen_scale):
+        del env["QT_SCREEN_SCALE_FACTORS"]
+        warnings.append(
+            f"警告: QT_SCREEN_SCALE_FACTORS={_clean(raw_screen_scale)} "
+            "含有超过 10 的逐屏缩放倍数（每屏须为不超过 10 的数，"
+            "如 1.25 或 HDMI-1=1.25;DP-1=1），已忽略并按默认缩放"
+            "启动；确需原样保留可设置 TYPETYPE_KEEP_QT_ENV=1。\n"
         )
     raw_backend = env.get("QT_QUICK_BACKEND")
     if (
