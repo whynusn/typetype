@@ -54,6 +54,26 @@
   实测反直觉：空串、``0``、≥2 的整数不致命；
   ``1``、负数、解析不了的值（含 ``false``/
   ``bogus``/空白串/溢出 int32）全致命。
+- Qt 代码加载路径的相对条目（ADR-782，续
+  ADR-780 PATH / ADR-781 链接器路径的 cwd
+  查找面）：``QT_PLUGIN_PATH`` /
+  ``QT_QPA_PLATFORM_PLUGIN_PATH`` /
+  ``QML2_IMPORT_PATH`` / ``QML_IMPORT_PATH``
+  的相对条目按当前目录解析、且排在内置路径
+  之前（实测 ``QT_PLUGIN_PATH=.`` 时
+  ``libraryPaths()[0]`` 是 cwd，
+  ``QML2_IMPORT_PATH=.`` 时 cwd 在内置
+  ``Qt/qml`` 之前）。开发环境常全局带
+  ``QML2_IMPORT_PATH=./qml`` 之类相对值，
+  从不可信目录（下载目录、解压的压缩包）
+  启动时，目录里的假 ``QtQuick/Controls``
+  空模块顶替内置模块、QML 加载崩退出 1
+  （实测播种 55/114）；假平台插件同面。
+  空条目 Qt 自己忽略（不指 cwd，与 PATH/
+  链接器不同，实测），逐字保留；绝对条目
+  与 ``qrc:`` 资源条目逐字保留。
+  ``QT_QML_IMPORT_PATH`` 实测不被 Qt 读取，
+  不判定。
 - 同轮探针排除（Qt 自己降级、不预检）：``abc`` 缩放、
 ``QT_FONT_DPI=0/-5``
 与 ``abc``/``1``、失效 ``DBUS_SESSION_BUS_ADDRESS``、
@@ -172,6 +192,51 @@ def _fatal_problem(raw: str) -> bool:
     return value == 1 or value < 0
 
 
+# Qt 代码加载路径变量（ADR-782）：插件与 QML 模块
+# 搜索路径，相对条目按当前目录解析且排在内置路径
+# 之前，cwd 假模块/假插件顶替内置的。空条目 Qt
+# 自己忽略（不指 cwd），与 PATH/链接器口径不同。
+_QT_CODE_PATH_VARS = (
+    "QT_PLUGIN_PATH",
+    "QT_QPA_PLATFORM_PLUGIN_PATH",
+    "QML2_IMPORT_PATH",
+    "QML_IMPORT_PATH",
+)
+
+
+def _sanitize_qt_code_path(env: MutableMapping[str, str], name: str) -> tuple[str, ...]:
+    """剔除单个 Qt 代码路径变量的相对条目，返回被剔条目。
+
+    未设/整串为空逐字不动；空条目（Qt 忽略）、绝对
+    条目与 ``qrc:`` 资源条目逐字保留；剔完只剩空
+    条目时整变量删除，不留空串。
+    """
+    raw = env.get(name)
+    if not raw:
+        return ()
+    entries = raw.split(os.pathsep)
+    kept = [
+        entry
+        for entry in entries
+        if not entry or os.path.isabs(entry) or entry.startswith("qrc:")
+    ]
+    removed = tuple(
+        entry
+        for entry in entries
+        if entry and not os.path.isabs(entry) and not entry.startswith("qrc:")
+    )
+    if not removed:
+        return ()
+    try:
+        if any(kept):
+            env[name] = os.pathsep.join(kept)
+        else:
+            del env[name]
+    except (KeyError, TypeError):
+        return ()
+    return removed
+
+
 def sanitize_qt_env(
     environ: MutableMapping[str, str] | None = None,
 ) -> tuple[str, ...]:
@@ -179,9 +244,10 @@ def sanitize_qt_env(
 
     只动 ``QT_SCALE_FACTOR``、``QT_SCREEN_SCALE_FACTORS``、
     ``QT_QUICK_BACKEND``、``QT_QUICK_CONTROLS_STYLE``、
-    ``QT_FONT_DPI``、``QT_FATAL_WARNINGS`` 与
-    ``QT_FATAL_CRITICALS`` 七处实证咬人的变量；合法值、
-    Qt 自己忽略的值与无关变量逐字不动。
+    ``QT_FONT_DPI``、``QT_FATAL_WARNINGS``、
+    ``QT_FATAL_CRITICALS`` 与四个 Qt 代码加载路径
+    变量（ADR-782 相对条目）这些实证咬人的变量；
+    合法值、Qt 自己忽略的值与无关变量逐字不动。
     """
     env: MutableMapping[str, str] = os.environ if environ is None else environ
     if env.get("TYPETYPE_KEEP_QT_ENV") == "1":
@@ -254,5 +320,15 @@ def sanitize_qt_env(
                 "DPI 上限 1000（真实显示最高约 400，过大时界面画不"
                 "出来甚至内存涨满被强杀），已忽略并按默认 DPI 启动；"
                 "确需原样保留可设置 TYPETYPE_KEEP_QT_ENV=1。\n"
+            )
+    for code_path_name in _QT_CODE_PATH_VARS:
+        removed_entries = _sanitize_qt_code_path(env, code_path_name)
+        if removed_entries:
+            warnings.append(
+                f"警告: {code_path_name} 含当前目录相对条目（"
+                + "、".join(repr(_clean(entry)) for entry in removed_entries)
+                + "），已剔除：当前目录里的同名 Qt 插件/QML 模块"
+                "不再顶替内置模块加载，绝对条目保留；确需原样"
+                "保留可设置 TYPETYPE_KEEP_QT_ENV=1。\n"
             )
     return tuple(warnings)

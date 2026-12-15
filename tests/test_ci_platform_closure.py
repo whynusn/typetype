@@ -6436,3 +6436,143 @@ def test_dynamic_linker_env_launch_and_escape_hatch(tmp_path: Path) -> None:
     )
     bootstrap_text = main_text[main_text.index("def bootstrap(") :]
     assert "sanitize_dynamic_linker_env" not in bootstrap_text
+
+
+def test_qt_code_path_env_matrix() -> None:
+    """ADR-782：Qt 代码路径相对条目剔除，空/绝对/qrc 条目逐字保留。"""
+    import os
+    import sys
+
+    sys.path.insert(0, str(ROOT))
+    from src.backend.utils.qt_env_preflight import sanitize_qt_env
+
+    sep = os.pathsep
+    abs_entry = "C:\\qt\\plugins" if sep == ";" else "/usr/lib/qt/plugins"
+    # 未设/整串为空/全绝对/空条目（Qt 忽略不指 cwd）/qrc：逐字不动
+    for env in (
+        {},
+        {"QT_PLUGIN_PATH": ""},
+        {"QT_PLUGIN_PATH": abs_entry},
+        {"QML2_IMPORT_PATH": f"{sep}{abs_entry}"},
+        {"QT_QML_IMPORT_PATH": "."},  # 实测不被 Qt 读取，不判定
+    ) + (
+        # qrc: 资源条目只在分隔符为 ; 时可表达（POSIX 冒号会拆开）
+        ({"QML_IMPORT_PATH": f"qrc:/imports{sep}{abs_entry}"},) if sep == ";" else ()
+    ):
+        before = dict(env)
+        assert sanitize_qt_env(env) == ()
+        assert env == before
+    # 相对条目剔除、绝对保留，逐变量明说
+    env = {
+        "QT_PLUGIN_PATH": f".{sep}{abs_entry}{sep}rel/plugins",
+        "QT_QPA_PLATFORM_PLUGIN_PATH": "platforms",
+        "QML2_IMPORT_PATH": f"./qml{sep}{abs_entry}",
+        "QML_IMPORT_PATH": "qml",
+    }
+    warnings = sanitize_qt_env(env)
+    assert env == {
+        "QT_PLUGIN_PATH": abs_entry,
+        "QML2_IMPORT_PATH": abs_entry,
+    }
+    assert len(warnings) == 4
+    assert all("当前目录相对条目" in warning for warning in warnings)
+    assert all("TYPETYPE_KEEP_QT_ENV=1" in warning for warning in warnings)
+    # 剔完只剩空条目整变量删除；逃生开关整段跳过、逐字不动
+    env = {"QML2_IMPORT_PATH": f".{sep}"}
+    assert len(sanitize_qt_env(env)) == 1
+    assert env == {}
+    env = {"QML2_IMPORT_PATH": ".", "TYPETYPE_KEEP_QT_ENV": "1"}
+    assert sanitize_qt_env(env) == ()
+    assert env["QML2_IMPORT_PATH"] == "."
+
+
+def test_qt_code_path_launch_and_escape_hatch(tmp_path: Path) -> None:
+    """ADR-782：QML2_IMPORT_PATH=. 时 cwd 假模块不再顶替；逃生原样崩。"""
+    import os
+    import shutil
+    import subprocess
+    import sys
+    import time
+
+    def launch(name: str, extra_env=None, argv=()):
+        home = tmp_path / name
+        home.mkdir()
+        (home / "run").mkdir()
+        work = tmp_path / f"{name}-work"
+        fake = work / "QtQuick" / "Controls"
+        fake.mkdir(parents=True)
+        # cwd 假内置模块：空 qmldir 顶替 QtQuick.Controls
+        (fake / "qmldir").write_text("module QtQuick.Controls\n", encoding="utf-8")
+        env = {
+            **os.environ,
+            "HOME": str(home),
+            "XDG_CONFIG_HOME": str(home / ".config"),
+            "XDG_DATA_HOME": str(home / ".local" / "share"),
+            "XDG_CACHE_HOME": str(home / ".cache"),
+            "XDG_RUNTIME_DIR": str(home / "run"),
+            "QT_QPA_PLATFORM": "offscreen",
+            "QML2_IMPORT_PATH": ".",
+            **(extra_env or {}),
+        }
+        err_file = tmp_path / f"{name}-stderr.txt"
+        out_file = tmp_path / f"{name}-stdout.txt"
+        with (
+            err_file.open("w", encoding="utf-8") as err_handle,
+            out_file.open("w", encoding="utf-8") as out_handle,
+        ):
+            proc = subprocess.Popen(
+                [sys.executable, str(ROOT / "main.py"), *argv],
+                cwd=work,
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=out_handle,
+                stderr=err_handle,
+            )
+            try:
+                deadline = time.monotonic() + 60
+                seeded = 0
+                while time.monotonic() < deadline:
+                    seeded = len([p for p in home.rglob("*") if p.is_file()])
+                    if seeded >= 100 and proc.poll() is None:
+                        break
+                    if proc.poll() is not None:
+                        break
+                    time.sleep(0.2)
+                text = err_file.read_text(encoding="utf-8", errors="replace")
+                out_text = out_file.read_text(encoding="utf-8", errors="replace")
+                seeded = len([p for p in home.rglob("*") if p.is_file()])
+                shutil.rmtree(home, ignore_errors=True)
+                return proc, seeded, text, out_text
+            finally:
+                if proc.poll() is None:
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=30)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                        proc.wait(timeout=30)
+
+    # QML2_IMPORT_PATH=.：剔除明说、播满存活，假模块零加载
+    proc, seeded, text, _out = launch("dot")
+    assert seeded >= 100
+    assert "QML2_IMPORT_PATH 含当前目录相对条目" in text
+    assert "TYPETYPE_KEEP_QT_ENV=1" in text
+    assert "Traceback" not in text
+    # 逃生开关：不剔除不警告，cwd 假 Controls 原样顶替、QML 加载崩
+    proc, seeded, text, _out = launch("keep", {"TYPETYPE_KEEP_QT_ENV": "1"})
+    assert proc.returncode == 1
+    assert seeded < 100
+    assert "ApplicationWindow is not a type" in text
+    assert "当前目录相对条目" not in text
+    # --help：Qt 环境预检在 CLI 判定之后，帮助照常退出 0 不警告
+    proc, seeded, text, out_text = launch("help", argv=("--help",))
+    assert proc.returncode == 0
+    assert "用法" in out_text
+    assert "当前目录相对条目" not in text
+    # 接线顺序：净化在 Qt 导入之前，bootstrap 不改宿主环境
+    main_text = (ROOT / "main.py").read_text(encoding="utf-8")
+    assert main_text.index("sanitize_qt_env()") < main_text.index(
+        "from PySide6.QtWidgets import QApplication"
+    )
+    bootstrap_text = main_text[main_text.index("def bootstrap(") :]
+    assert "sanitize_qt_env" not in bootstrap_text

@@ -1,4 +1,4 @@
-<!-- 状态: active | 最后验证: 2026-12-15 -->
+<!-- 状态: active | 最后验证: 2026-12-16 -->
 # 架构决策记录
 
 > 记录重要的架构决策及其上下文。每个 ADR 包含：背景、选项、决策、影响。
@@ -798,6 +798,7 @@
 | 779 | [CPU 时间上限预检——有限的 RLIMIT_CPU 不再中途杀进程](./779-cpu-time-limit-preflight.md) | 2026-12-15 | accepted |
 | 780 | [继承 PATH 预检——空/相对条目不再让当前目录假工具冒充系统工具](./780-inherited-path-preflight.md) | 2026-12-15 | accepted |
 | 781 | [动态链接器路径预检——空/相对条目不再让当前目录假库顶替系统库](./781-dynamic-linker-path-preflight.md) | 2026-12-16 | accepted |
+| 782 | [Qt 代码加载路径预检——相对条目不再让当前目录假模块顶替内置模块](./782-qt-code-path-preflight.md) | 2026-12-16 | accepted |
 
 ---
 
