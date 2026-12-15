@@ -136,6 +136,32 @@ PATH=. 与 PATH=:/usr/bin 两形态 marker 双双
 TYPETYPE_KEEP_INHERITED_PATH=1 整段跳过；
 Windows 的 PATH 语义与 CreateProcess
 当前目录查找不同，不动记局限。
+
+继承的动态链接器搜索路径（ADR-781）：
+``LD_LIBRARY_PATH`` 的空条目（``:``、首尾
+冒号——``LD_LIBRARY_PATH=$LD_LIBRARY_PATH:/opt``
+在变量未设时拼出的正是首冒号）与相对条目
+同样指当前目录，Qt 导入时加载的
+``libfontconfig`` 等系统库会先在当前目录
+找：实测 cwd 放假 ``libfontconfig.so.1``、
+``LD_LIBRARY_PATH=:`` 启动，播种 1/114 后
+PySide6 导入因假库缺符号裸 traceback
+退出，``fc-list`` 子进程同面被假库构造器
+执行。``LD_PRELOAD``/``LD_AUDIT`` 与 macOS
+的 ``DYLD_*`` 相对条目同理。加载器在进程
+启动时就缓存搜索路径，事后删环境变量救
+不了本进程（实测删变量后 dlopen 仍命中
+cwd 假库），故净化后带防环标记自重启
+一次（同 ADR-768 口径），子进程继承净化
+后环境。绝对条目、``$ORIGIN`` 等加载器
+令牌条目、macOS ``@loader_path`` 等条目、
+预载的裸库名（走系统缓存、不查 cwd）逐
+字保留；整串为空时加载器本就忽略，不动。
+逃生开关 TYPETYPE_KEEP_DYNAMIC_LINKER_PATH=1
+整段跳过；Windows 的 DLL 查找不同，不动
+记局限。解释器本体启动时已加载的库
+（libc/libpython）若已被 cwd 假库顶替，
+应用代码够不着，记局限。
 """
 
 from __future__ import annotations
@@ -144,7 +170,7 @@ import os
 import signal
 import stat
 import sys
-from collections.abc import Callable, MutableMapping
+from collections.abc import Callable, MutableMapping, Sequence
 from typing import TextIO
 
 __all__ = [
@@ -156,6 +182,7 @@ __all__ = [
     "normalize_umask",
     "repair_wrong_mode_standard_fds",
     "restore_ignored_signal_dispositions",
+    "sanitize_dynamic_linker_env",
     "sanitize_inherited_path",
     "sanitize_special_env_files",
     "safe_write",
@@ -626,3 +653,169 @@ def sanitize_inherited_path(
     except (KeyError, TypeError):
         return ()
     return removed
+
+
+# ADR-781：动态链接器目录搜索变量（冒号分隔的目录表）。
+_LINKER_DIR_VARS = (
+    "LD_LIBRARY_PATH",
+    "DYLD_LIBRARY_PATH",
+    "DYLD_FALLBACK_LIBRARY_PATH",
+    "DYLD_FRAMEWORK_PATH",
+    "DYLD_FALLBACK_FRAMEWORK_PATH",
+)
+# ADR-781：动态链接器预载对象变量（库文件表）。
+_LINKER_OBJECT_VARS = ("LD_PRELOAD", "LD_AUDIT", "DYLD_INSERT_LIBRARIES")
+# 加载器令牌条目：$ORIGIN 等按二进制位置展开、
+# @loader_path 等按加载方位置展开，都不是 cwd 相对。
+_LINKER_TOKEN_PREFIXES = (
+    "$ORIGIN",
+    "${ORIGIN}",
+    "$LIB",
+    "${LIB}",
+    "$PLATFORM",
+    "${PLATFORM}",
+    "@loader_path",
+    "@executable_path",
+    "@rpath",
+)
+_LINKER_ESCAPE_HATCH = "TYPETYPE_KEEP_DYNAMIC_LINKER_PATH"
+_LINKER_REEXEC_MARKER = "TYPETYPE_DYNAMIC_LINKER_REEXEC"
+
+
+def _linker_entry_is_safe(entry: str, *, object_list: bool) -> bool:
+    """条目是否不按当前目录解析（ADR-781）。
+
+    目录表只认绝对路径与加载器令牌条目，空条目与
+    相对条目都指当前目录；对象表的裸库名（无
+    ``/``）走系统缓存/默认目录、不查当前目录
+    （实测 ``LD_PRELOAD=evil.so`` 在 cwd 有同名
+    文件时仍报 cannot open 忽略），逐字保留，
+    带 ``/`` 的相对路径才按 cwd 解析。
+    """
+    if os.path.isabs(entry) or entry.startswith(_LINKER_TOKEN_PREFIXES):
+        return True
+    return object_list and bool(entry) and "/" not in entry
+
+
+def _sanitize_linker_var(
+    env: MutableMapping[str, str], name: str, *, object_list: bool
+) -> tuple[str, ...]:
+    """剔除单个链接器变量的 cwd 相对条目，返回被剔条目。
+
+    未设/整串为空逐字不动（加载器本就忽略空串，
+    实测播满）；无危险条目逐字不动（含分隔符
+    形态）；剔完为空整变量删除，不留空串。
+    ``LD_PRELOAD`` 另认空白分隔（glibc 口径），
+    净化后统一冒号连接。
+    """
+    raw = env.get(name)
+    if not raw:
+        return ()
+    if name == "LD_PRELOAD":
+        entries = raw.replace(" ", ":").replace("\t", ":").split(":")
+    else:
+        entries = raw.split(":")
+    kept = [
+        entry
+        for entry in entries
+        if _linker_entry_is_safe(entry, object_list=object_list)
+    ]
+    removed = tuple(
+        entry
+        for entry in entries
+        if not _linker_entry_is_safe(entry, object_list=object_list)
+    )
+    if not removed:
+        return ()
+    try:
+        if kept:
+            env[name] = ":".join(kept)
+        else:
+            del env[name]
+    except (KeyError, TypeError):
+        return ()
+    return removed
+
+
+def sanitize_dynamic_linker_env(
+    environ: MutableMapping[str, str] | None = None,
+    *,
+    argv: Sequence[str] | None = None,
+    executable: str | None = None,
+    exec_fn: Callable[[str, list[str], dict[str, str]], None] | None = None,
+    platform_name: str | None = None,
+) -> tuple[str, ...]:
+    """净化链接器搜索路径的 cwd 相对条目并自重启一次（ADR-781）。
+
+    ``LD_LIBRARY_PATH`` 等目录表的空/相对条目与
+    ``LD_PRELOAD``/``LD_AUDIT``/``DYLD_*`` 对象表
+    的相对路径条目让当前目录里的假系统库在 Qt
+    导入/子工具启动时被加载（实测播种 1/114 后
+    PySide6 导入裸 traceback）。加载器启动时已
+    缓存搜索路径、事后删环境变量救不了本进程，
+    故净化环境后带防环标记自重启一次并明说；
+    子进程继承净化后环境。绝对/令牌/裸库名条目
+    逐字保留；已重启过仍有危险条目、启动形态
+    无法重构或 exec 失败时明说降级、按现状继续
+    （环境已净化，子进程干净）。逃生开关与
+    Windows 整段跳过；守卫不成为新启动失败源。
+    返回警告清单（真 exec 成功时不返回，警告已
+    先写 stderr；注入 ``exec_fn`` 时只返回清单）。
+    """
+    env = os.environ if environ is None else environ
+    if env.get(_LINKER_ESCAPE_HATCH) == "1":
+        return ()
+    platform = sys.platform if platform_name is None else platform_name
+    if platform.startswith("win"):
+        return ()
+    removed: list[str] = []
+    for name in _LINKER_DIR_VARS:
+        for entry in _sanitize_linker_var(env, name, object_list=False):
+            removed.append(f"{name} 的 {entry!r}")
+    for name in _LINKER_OBJECT_VARS:
+        for entry in _sanitize_linker_var(env, name, object_list=True):
+            removed.append(f"{name} 的 {entry!r}")
+    if not removed:
+        return ()
+    detail = "、".join(removed)
+    if env.get(_LINKER_REEXEC_MARKER) == "1":
+        return (
+            f"警告: 检测到动态链接器搜索路径含当前目录相对条目（{detail}），"
+            "重启过仍在，本次按现状继续，当前目录里的同名库仍可能被"
+            "加载；请从环境中移除这些条目后重新启动。\n",
+        )
+    args = list(sys.argv if argv is None else argv)
+    exe = sys.executable if executable is None else executable
+    if not exe or not args or args[0] in ("-c", "-m", "-"):
+        return (
+            f"警告: 检测到动态链接器搜索路径含当前目录相对条目（{detail}），"
+            "已剔除护住子进程，但当前启动形态无法自动重启，本进程仍可能"
+            "加载当前目录里的同名库；请移除这些条目后重新启动。\n",
+        )
+    if os.path.abspath(args[0]) == os.path.abspath(exe):
+        command = args  # 打包形态：argv[0] 即二进制本身
+    else:
+        command = [exe, *args]
+    exec_env = dict(env)
+    exec_env[_LINKER_REEXEC_MARKER] = "1"
+    warnings = (
+        f"警告: 检测到动态链接器搜索路径含当前目录相对条目（{detail}），"
+        "已剔除并自动重启一次：当前目录里的同名库不再被当作系统库"
+        "加载。如确需保留，设置 TYPETYPE_KEEP_DYNAMIC_LINKER_PATH=1。\n",
+    )
+    # 真 exec 成功即替换进程镜像，警告必须先落盘；
+    # 注入 exec_fn（门禁）时不写 stderr，只返回清单。
+    if exec_fn is None:
+        safe_write(sys.stderr, warnings[0])
+    run = exec_fn if exec_fn is not None else os.execvpe
+    try:
+        run(command[0], command, exec_env)
+    except OSError:
+        failure = (
+            "警告: 自动重启失败，本次按现状继续，当前目录里的同名库"
+            "仍可能被加载；请移除上述条目后重新启动。\n"
+        )
+        if exec_fn is None:
+            return (failure,)  # 前面的警告已写过，不重复
+        return (*warnings, failure)
+    return warnings

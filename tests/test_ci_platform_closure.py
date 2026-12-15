@@ -2683,9 +2683,9 @@ def test_inherited_state_wiring_before_everything() -> None:
     # 信号忽略警告、ADR-776 非阻塞标准流/间隔
     # 定时器警告、ADR-778 特殊环境文件警告、ADR-779
     # CPU 时间上限错误/警告、ADR-780 PATH 相对条目
-    # 警告同走 safe_write
-    # （4 → 5 → 6 → 7 → 9 → 10 → 11 → 13 → 14 → 15 → 16 → 18 → 19 → 21 → 22）
-    assert len(re.findall(r"safe_write\(\s*sys\.", main_text)) == 22
+    # 警告、ADR-781 动态链接器路径警告同走 safe_write
+    # （4 → 5 → 6 → 7 → 9 → 10 → 11 → 13 → 14 → 15 → 16 → 18 → 19 → 21 → 22 → 23）
+    assert len(re.findall(r"safe_write\(\s*sys\.", main_text)) == 23
     # 程序化 bootstrap 不改宿主进程的流与 umask
     bootstrap_text = main_text[main_text.index("def bootstrap(") :]
     assert "ensure_inherited_process_state" not in bootstrap_text
@@ -6264,3 +6264,175 @@ def test_inherited_path_launch_and_escape_hatch(tmp_path: Path) -> None:
     )
     bootstrap_text = main_text[main_text.index("def bootstrap(") :]
     assert "sanitize_inherited_path" not in bootstrap_text
+
+
+def test_dynamic_linker_env_matrix() -> None:
+    """ADR-781：链接器路径空/相对条目剔除并自重启，绝对/令牌/裸名保留。"""
+    import sys
+
+    sys.path.insert(0, str(ROOT))
+    from src.backend.utils.inherited_state import sanitize_dynamic_linker_env
+
+    calls: list = []
+
+    def fake_exec(command, args, env):
+        calls.append((command, args, env))
+
+    def run(env, **kwargs):
+        return sanitize_dynamic_linker_env(
+            env,
+            argv=["main.py"],
+            executable="/usr/bin/python3",
+            exec_fn=fake_exec,
+            platform_name="linux",
+            **kwargs,
+        )
+
+    # 未设/整串为空/全绝对/令牌条目：逐字不动、不重启
+    for env in (
+        {},
+        {"LD_LIBRARY_PATH": ""},
+        {"LD_LIBRARY_PATH": "/usr/lib:/nonexist"},
+        {"LD_LIBRARY_PATH": "$ORIGIN/../lib:${LIB}/x"},
+        {"DYLD_LIBRARY_PATH": "@loader_path/../lib:@rpath/lib"},
+        {"LD_PRELOAD": "libeatmydata.so:/abs/x.so"},
+    ):
+        before = dict(env)
+        assert run(env) == ()
+        assert env == before
+    assert calls == []
+    # 空/相对条目剔除、绝对保留，净化后自重启一次带防环标记
+    env = {
+        "LD_LIBRARY_PATH": ":/usr/lib:.:rel",
+        "LD_PRELOAD": "./evil.so libeatmydata.so",
+        "DYLD_INSERT_LIBRARIES": "rel/evil.dylib:/abs/y.dylib",
+    }
+    warnings = run(env)
+    assert env == {
+        "LD_LIBRARY_PATH": "/usr/lib",
+        "LD_PRELOAD": "libeatmydata.so",
+        "DYLD_INSERT_LIBRARIES": "/abs/y.dylib",
+    }
+    assert len(warnings) == 1
+    assert "TYPETYPE_KEEP_DYNAMIC_LINKER_PATH=1" in warnings[0]
+    assert len(calls) == 1
+    command, args, exec_env = calls[0]
+    assert (command, args) == ("/usr/bin/python3", ["/usr/bin/python3", "main.py"])
+    assert exec_env["TYPETYPE_DYNAMIC_LINKER_REEXEC"] == "1"
+    assert exec_env["LD_LIBRARY_PATH"] == "/usr/lib"
+    # 剔完为空整变量删除；已重启过仍有危险条目只警告不重启
+    env = {"LD_LIBRARY_PATH": ".", "TYPETYPE_DYNAMIC_LINKER_REEXEC": "1"}
+    warnings = run(env)
+    assert env == {"TYPETYPE_DYNAMIC_LINKER_REEXEC": "1"}
+    assert len(warnings) == 1 and "重启过仍在" in warnings[0]
+    assert len(calls) == 1
+    # 逃生开关与 Windows 整段跳过、逐字不动
+    env = {"LD_LIBRARY_PATH": ":", "TYPETYPE_KEEP_DYNAMIC_LINKER_PATH": "1"}
+    assert run(env) == ()
+    assert env["LD_LIBRARY_PATH"] == ":"
+    env = {"LD_LIBRARY_PATH": ":"}
+    assert (
+        sanitize_dynamic_linker_env(env, exec_fn=fake_exec, platform_name="win32") == ()
+    )
+    assert env["LD_LIBRARY_PATH"] == ":"
+
+
+def test_dynamic_linker_env_launch_and_escape_hatch(tmp_path: Path) -> None:
+    """ADR-781：LD_LIBRARY_PATH=: 时 cwd 假库不再顶替系统库；逃生原样崩。"""
+    import os
+    import shutil
+    import subprocess
+    import sys
+    import time
+
+    if not sys.platform.startswith("linux"):
+        return
+
+    def launch(name: str, extra_env=None, argv=()):
+        home = tmp_path / name
+        home.mkdir()
+        (home / "run").mkdir()
+        work = tmp_path / f"{name}-work"
+        work.mkdir()
+        # cwd 假系统库：Qt 导入加载 libfontconfig 时先命中它
+        (work / "libfontconfig.so.1").write_text("not-elf", encoding="utf-8")
+        env = {
+            **os.environ,
+            "HOME": str(home),
+            "XDG_CONFIG_HOME": str(home / ".config"),
+            "XDG_DATA_HOME": str(home / ".local" / "share"),
+            "XDG_CACHE_HOME": str(home / ".cache"),
+            "XDG_RUNTIME_DIR": str(home / "run"),
+            "QT_QPA_PLATFORM": "offscreen",
+            # 空条目拼在继承值之前：绝对条目（如本机 Qt 库目录）
+            # 须保留，净化后靠它们继续加载真库
+            "LD_LIBRARY_PATH": ":" + os.environ.get("LD_LIBRARY_PATH", ""),
+            **(extra_env or {}),
+        }
+        err_file = tmp_path / f"{name}-stderr.txt"
+        out_file = tmp_path / f"{name}-stdout.txt"
+        with (
+            err_file.open("w", encoding="utf-8") as err_handle,
+            out_file.open("w", encoding="utf-8") as out_handle,
+        ):
+            proc = subprocess.Popen(
+                [sys.executable, str(ROOT / "main.py"), *argv],
+                cwd=work,
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=out_handle,
+                stderr=err_handle,
+            )
+            try:
+                deadline = time.monotonic() + 60
+                seeded = 0
+                while time.monotonic() < deadline:
+                    seeded = len([p for p in home.rglob("*") if p.is_file()])
+                    if seeded >= 100 and proc.poll() is None:
+                        break
+                    if proc.poll() is not None:
+                        break
+                    time.sleep(0.2)
+                text = err_file.read_text(encoding="utf-8", errors="replace")
+                out_text = out_file.read_text(encoding="utf-8", errors="replace")
+                seeded = len([p for p in home.rglob("*") if p.is_file()])
+                shutil.rmtree(home, ignore_errors=True)
+                return proc, seeded, text, out_text
+            finally:
+                if proc.poll() is None:
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=30)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                        proc.wait(timeout=30)
+
+    # LD_LIBRARY_PATH=:：剔除明说、自重启后播满，假库零加载
+    proc, seeded, text, _out = launch("colon")
+    assert seeded >= 100
+    assert "动态链接器搜索路径含当前目录相对条目" in text
+    assert "TYPETYPE_KEEP_DYNAMIC_LINKER_PATH=1" in text
+    assert "Traceback" not in text
+    # 逃生开关：不剔除不警告，cwd 假 libfontconfig 原样顶替、Qt 导入崩
+    proc, seeded, text, _out = launch(
+        "keep", {"TYPETYPE_KEEP_DYNAMIC_LINKER_PATH": "1"}
+    )
+    assert proc.returncode == 1
+    assert seeded < 100
+    assert "libfontconfig" in text
+    assert "动态链接器搜索路径" not in text
+    # --help：警告走 stderr，帮助照常输出退出 0
+    proc, seeded, text, out_text = launch("help", argv=("--help",))
+    assert proc.returncode == 0
+    assert "用法" in out_text
+    assert "动态链接器搜索路径" in text
+    # 接线顺序：净化在 worker 分发与 PATH 净化之前，bootstrap 不改宿主
+    main_text = (ROOT / "main.py").read_text(encoding="utf-8")
+    assert main_text.index("sanitize_dynamic_linker_env()") < main_text.index(
+        "sanitize_inherited_path()"
+    )
+    assert main_text.index("sanitize_dynamic_linker_env()") < main_text.index(
+        "_dispatch_worker(sys.argv)"
+    )
+    bootstrap_text = main_text[main_text.index("def bootstrap(") :]
+    assert "sanitize_dynamic_linker_env" not in bootstrap_text

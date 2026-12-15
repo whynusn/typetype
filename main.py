@@ -72,11 +72,24 @@ if __name__ == "__main__":
         repair_wrong_mode_standard_fds,
         restore_ignored_signal_dispositions,
         safe_write,
+        sanitize_dynamic_linker_env,
         sanitize_inherited_path,
         sanitize_special_env_files,
     )
 
     ensure_inherited_process_state()
+    # ADR-781：继承的动态链接器搜索路径空/相对
+    # 条目——LD_LIBRARY_PATH 的空条目（首尾冒号）
+    # 与相对条目指当前目录，Qt 导入加载的
+    # libfontconfig 等系统库会先在 cwd 找（实测
+    # 假库让播种 1/114 后 PySide6 导入裸
+    # traceback），fc-list 子进程同面。加载器
+    # 启动时已缓存搜索路径、删环境变量救不了
+    # 本进程，故净化后自重启一次；必须排在
+    # 一切库加载（ssl/Qt）与子进程之前，且排在
+    # PATH 净化之前免重启后警告重复。
+    for _linker_warning in sanitize_dynamic_linker_env():
+        safe_write(sys.stderr, _linker_warning)
     # ADR-780：继承的 PATH 空/相对条目——空条目与
     # "." 都指当前目录，相对条目按执行时当前目录
     # 解析；从不可信目录启动时同名假 fc-list/
