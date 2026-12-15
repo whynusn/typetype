@@ -1,4 +1,4 @@
-"""启动资源预检单点（ADR-757，内存面续 ADR-766，文件大小面续 ADR-769，栈面续 ADR-770）。
+"""启动资源预检单点（ADR-757，内存面续 ADR-766，文件大小面续 ADR-769，栈面续 ADR-770，进程数面续 ADR-772）。
 
 继承状态（ADR-756）之外，父进程/环境还给启动留了几处
 无人判定、且都实证会咬人的资源面：
@@ -77,6 +77,26 @@
   下限之间警告继续，``--help`` 不受影响。
   ``TYPETYPE_KEEP_STACK_LIMIT=1`` 整段跳过
   （不抬升、不退出，后果自负）。
+- 进程数软上限过低（ADR-772）：shell profile 的
+  ``ulimit -u``、systemd 单元的 ``LimitNPROC=``
+  会给进程压一个进程/线程数上限，且该上限按
+  真实 UID 全系统计数——桌面上同 UID 已有任务
+  先把额度占掉大半。实测同 UID 基线 28 个任务
+  时硬上限 16 播种停滞在 33/114、QThread 创建
+  失败刷屏，32 时字体设置处 ``can't start new
+  thread`` 裸 traceback 退出 1，48 起干净（应用
+  稳态 8 线程）；软上限 16/32、硬上限高同款，
+  明明无特权即可抬升却无人抬。修复同 fd 口径
+  但下限相对化：软上限低于 ``max(4096, 当前
+  UID 任务数 + 512)`` 时在硬上限内抬升（硬无穷
+  只抬到该下限）；硬上限封顶后余量是否够用不
+  看绝对值（基线因机器而异），以实探 16 条
+  线程判定——探不过明说退出 1，探得过但余量
+  薄（生效值低于当前任务数 + 128，计数不可用
+  时低于 4096）警告继续，特权绕过上限的形态
+  实探自动反映、不误拦。``--help`` 不受影响。
+  ``TYPETYPE_KEEP_PROCESS_LIMIT=1`` 整段跳过
+  （不抬升、不退出、不警告，后果自负）。
 
 仅 main 入口接线（fd/内存抬升在一切判定之前，写探针在
 CLI/显示/单实例判定之后、Qt 导入与播种之前——
@@ -98,17 +118,23 @@ __all__ = [
     "DANGER_STACK_LIMIT",
     "KEEP_FILE_SIZE_LIMIT_ENV",
     "KEEP_MEMORY_LIMITS_ENV",
+    "KEEP_PROCESS_LIMIT_ENV",
     "KEEP_STACK_LIMIT_ENV",
     "TARGET_FILE_SIZE_LIMIT",
     "TARGET_OPEN_FILE_LIMIT",
+    "TARGET_PROCESS_LIMIT",
     "TARGET_STACK_LIMIT",
     "MemoryLimitStatus",
+    "ProcessLimitStatus",
     "WritableProbeFailure",
     "memory_limit_problem",
     "probe_writable_dirs",
+    "process_limit_problem",
+    "process_limit_warning",
     "raise_file_size_soft_limit",
     "raise_memory_soft_limits",
     "raise_open_file_soft_limit",
+    "raise_process_soft_limit",
     "raise_stack_soft_limit",
     "stack_limit_problem",
 ]
@@ -116,6 +142,7 @@ __all__ = [
 KEEP_MEMORY_LIMITS_ENV = "TYPETYPE_KEEP_MEMORY_LIMITS"
 KEEP_FILE_SIZE_LIMIT_ENV = "TYPETYPE_KEEP_FILE_SIZE_LIMIT"
 KEEP_STACK_LIMIT_ENV = "TYPETYPE_KEEP_STACK_LIMIT"
+KEEP_PROCESS_LIMIT_ENV = "TYPETYPE_KEEP_PROCESS_LIMIT"
 _TRUTHY = frozenset({"1", "true", "yes", "on"})
 _MIB = 1024 * 1024
 
@@ -132,6 +159,17 @@ TARGET_FILE_SIZE_LIMIT = 64 * 1024 * 1024
 # 256 KiB 以下实测界面必坏（RangeError 洪泛）。
 TARGET_STACK_LIMIT = 8 * 1024 * 1024
 DANGER_STACK_LIMIT = 256 * 1024
+
+# 进程数下限相对化（ADR-772）：上限按真实 UID 全
+# 系统计数，绝对下限在任务多的桌面上仍不够。
+# 抬升目标取 max(4096, 当前任务数 + 512)；余量
+# 薄警告线取当前任务数 + 128（应用稳态 8 线程，
+# worker 子进程与抓取并发另计）；危险判定实探
+# 16 条线程，探不过即界面线程必建不出来。
+TARGET_PROCESS_LIMIT = 4096
+_PROCESS_RAISE_HEADROOM = 512
+_PROCESS_WARN_HEADROOM = 128
+_PROCESS_PROBE_THREADS = 16
 
 # 写探针字节数：1 字节在延迟分配/预留块的满盘上可能
 # 假成功，64 KiB + fsync 让 ENOSPC 在探针期暴露。
@@ -294,6 +332,194 @@ def stack_limit_problem(limit: tuple[int, int] | None) -> str | None:
         "请提高上限后重试（shell 里 ulimit -s，"
         "systemd 单元里 LimitSTACK=），"
         f"或设置 {KEEP_STACK_LIMIT_ENV}=1 跳过此检查。\n"
+    )
+
+
+@dataclass(frozen=True)
+class ProcessLimitStatus:
+    """进程数上限预检结果：抬升前软上限与生效值。
+
+    ``current`` 为当前真实 UID 任务数（Linux 经
+    /proc 计数，其余平台 None）；``desired`` 为
+    相对化抬升目标。生效值低于 desired 表示硬
+    上限封顶或抬升失败，余量判定交给
+    ``process_limit_problem`` / ``process_limit_warning``。
+    """
+
+    soft_before: int
+    effective: int
+    current: int | None
+    desired: int
+
+
+def _count_uid_tasks() -> int | None:
+    """数当前真实 UID 的任务（进程+线程）总数。
+
+    仅 Linux /proc 可数；其余平台或读失败返回
+    None，调用方按绝对下限判定。计数与上限的
+    内核口径一致（同真实 UID 全部任务）。
+    """
+    if not sys.platform.startswith("linux"):
+        return None
+    try:
+        uid = os.getuid()
+        total = 0
+        for entry in os.scandir("/proc"):
+            if not entry.name.isdigit():
+                continue
+            try:
+                # os.open 低层调用（ADR-747 口径）：/proc
+                # 状态文件非普通文件，不走 open_regular_file
+                fd = os.open(
+                    f"/proc/{entry.name}/status",
+                    os.O_RDONLY | getattr(os, "O_NONBLOCK", 0),
+                )
+                try:
+                    raw = os.read(fd, 65536)
+                finally:
+                    os.close(fd)
+                owner = None
+                threads = None
+                for line in raw.decode("utf-8", errors="replace").splitlines():
+                    if line.startswith("Uid:"):
+                        owner = int(line.split()[1])
+                    elif line.startswith("Threads:"):
+                        threads = int(line.split()[1])
+                    if owner is not None and threads is not None:
+                        break
+            except (OSError, ValueError, IndexError):
+                continue
+            if owner == uid and threads is not None:
+                total += threads
+        return total or None
+    except (OSError, AttributeError):
+        return None
+
+
+def raise_process_soft_limit(
+    getrlimit_fn: Callable[[int], tuple[int, int]] | None = None,
+    setrlimit_fn: Callable[[int, tuple[int, int]], None] | None = None,
+    platform_name: str | None = None,
+    environ: dict[str, str] | None = None,
+    count_fn: Callable[[], int | None] | None = None,
+) -> ProcessLimitStatus | None:
+    """在硬上限内抬升进程数软上限，返回预检状态。
+
+    软上限已达相对化目标、无穷、平台无 resource
+    （Windows）、逃生开关开启或调用失败时返回
+    None 降级。硬上限为无穷时只抬到目标，不整段
+    摘掉用户上限；硬上限低于目标时只抬到硬上限，
+    生效值由调用方按实探/余量判定退出或警告。
+    """
+    env = os.environ if environ is None else environ
+    if env.get(KEEP_PROCESS_LIMIT_ENV, "").strip().lower() in _TRUTHY:
+        return None
+    platform = sys.platform if platform_name is None else platform_name
+    if platform.startswith("win"):
+        return None
+    if getrlimit_fn is None or setrlimit_fn is None:
+        try:
+            import resource
+        except ImportError:
+            return None
+        getrlimit_fn = resource.getrlimit if getrlimit_fn is None else getrlimit_fn
+        setrlimit_fn = resource.setrlimit if setrlimit_fn is None else setrlimit_fn
+        rlimit_nproc = resource.RLIMIT_NPROC
+        infinity = resource.RLIM_INFINITY
+    else:
+        rlimit_nproc = 6  # 注入假函数时仅作标识传递
+        infinity = -1
+    try:
+        soft, hard = getrlimit_fn(rlimit_nproc)
+    except (OSError, ValueError, AttributeError):
+        return None
+    if soft == infinity:
+        return None
+    current = _count_uid_tasks() if count_fn is None else count_fn()
+    desired = TARGET_PROCESS_LIMIT
+    if current is not None:
+        desired = max(desired, current + _PROCESS_RAISE_HEADROOM)
+    if soft >= desired:
+        return None
+    ceiling = desired if hard == infinity else hard
+    new_soft = min(ceiling, desired)
+    effective = soft
+    if new_soft > soft:
+        try:
+            setrlimit_fn(rlimit_nproc, (new_soft, hard))
+            effective = new_soft
+        except (OSError, ValueError, AttributeError):
+            effective = soft
+    return ProcessLimitStatus(
+        soft_before=soft, effective=effective, current=current, desired=desired
+    )
+
+
+def _probe_thread_headroom(threads: int = _PROCESS_PROBE_THREADS) -> bool:
+    """实探能否同时建出 threads 条线程，探完即收。
+
+    上限按 UID 计数且特权形态可绕过，绝对值判定
+    都会误判；直接建线程是唯一与内核口径一致的
+    证据。只在生效值低于抬升目标时调用，正常
+    环境零成本。
+    """
+    import threading
+
+    release = threading.Event()
+    started: list[threading.Thread] = []
+    try:
+        for _ in range(threads):
+            thread = threading.Thread(target=release.wait, daemon=True)
+            thread.start()
+            started.append(thread)
+        return True
+    except (RuntimeError, OSError):
+        return False
+    finally:
+        release.set()
+        for thread in started:
+            thread.join(timeout=5)
+
+
+def process_limit_problem(
+    status: ProcessLimitStatus | None,
+    probe_fn: Callable[[], bool] | None = None,
+) -> str | None:
+    """余量实探不过时返回明说退出的错误文本，否则 None。"""
+    if status is None or status.effective >= status.desired:
+        return None
+    probe = _probe_thread_headroom if probe_fn is None else probe_fn
+    if probe():
+        return None
+    return (
+        f"错误: 进程数上限过低（生效值 {status.effective}，"
+        "且该上限按用户全部进程/线程计数），typetype "
+        "无法启动：界面与后台任务需要的线程建不出来，"
+        "强行启动会中途崩溃或停滞。\n"
+        "请提高上限后重试（shell 里 ulimit -u，"
+        "systemd 单元里 LimitNPROC=），"
+        f"或设置 {KEEP_PROCESS_LIMIT_ENV}=1 跳过此检查。\n"
+    )
+
+
+def process_limit_warning(status: ProcessLimitStatus | None) -> str | None:
+    """探得过但余量薄时返回警告文本，否则 None。"""
+    if status is None or status.effective >= status.desired:
+        return None
+    threshold = (
+        status.current + _PROCESS_WARN_HEADROOM
+        if status.current is not None
+        else TARGET_PROCESS_LIMIT
+    )
+    if status.effective >= threshold:
+        return None
+    return (
+        f"警告: 进程数上限余量过低（生效值 {status.effective}，"
+        "该上限按用户全部进程/线程计数），部分后台功能"
+        "可能因建不出线程/子进程不可用；请提高进程的 "
+        "RLIMIT_NPROC 硬上限（shell 里 ulimit -u，"
+        "systemd 单元里 LimitNPROC=），或设置 "
+        f"{KEEP_PROCESS_LIMIT_ENV}=1 跳过此检查。\n"
     )
 
 

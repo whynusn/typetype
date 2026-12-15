@@ -88,6 +88,7 @@ if __name__ == "__main__":
         raise_file_size_soft_limit,
         raise_memory_soft_limits,
         raise_open_file_soft_limit,
+        raise_process_soft_limit,
         raise_stack_soft_limit,
     )
 
@@ -102,6 +103,13 @@ if __name__ == "__main__":
     # （128 KiB 播种只落 71/114）；硬上限内抬到
     # 8 MiB，仍低于危险线记下待判定后明说退出。
     _stack_limit = raise_stack_soft_limit()
+    # ADR-772：进程数软上限过低（ulimit -u /
+    # LimitNPROC=，按真实 UID 全系统计数）时线程
+    # 建不出来（基线 28 任务时软 32 裸 traceback、
+    # 软 16 播种停滞 QThread 刷屏）；在硬上限内抬到
+    # max(4096, 当前任务数+512)，硬封顶余量判定
+    # 在 CLI 之后（--help 不受影响）。
+    _process_limit = raise_process_soft_limit()
     # ADR-766：内存软上限（ulimit -v/-d、systemd
     # LimitAS=/LimitDATA=）低于功能下限时在硬上限内
     # 抬升；硬上限本身过低的判定在 CLI 之后（--help
@@ -167,6 +175,22 @@ if __name__ == "__main__":
     if _stack_problem is not None:
         safe_write(sys.stderr, _stack_problem)
         sys.exit(1)
+    # ADR-772：进程数硬上限封顶且 16 线程实探不过
+    # 时界面线程必建不出来，在播种与 Qt 导入前明说
+    # 退出 1；探得过但余量薄时警告后继续。--help
+    # 已退出，不受影响。
+    from src.backend.utils.startup_resources import (
+        process_limit_problem,
+        process_limit_warning,
+    )
+
+    _process_problem = process_limit_problem(_process_limit)
+    if _process_problem is not None:
+        safe_write(sys.stderr, _process_problem)
+        sys.exit(1)
+    _process_warning = process_limit_warning(_process_limit)
+    if _process_warning is not None:
+        safe_write(sys.stderr, _process_warning)
     # ADR-754：无显示环境在导入 Qt 与播种之前判定，
     # 不再先播种再由 QApplication abort（退出码 134）。
     from src.backend.utils.display_preflight import evaluate_display

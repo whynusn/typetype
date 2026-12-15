@@ -2677,9 +2677,10 @@ def test_inherited_state_wiring_before_everything() -> None:
     assert "sys.stderr.write(" not in main_text
     # ADR-757 启动资源警告、ADR-758 Qt 环境警告、
     # ADR-764 Qt 几何警告、ADR-766 内存上限错误/警告、
-    # ADR-768 交互模式警告、ADR-770 栈上限错误同走
-    # safe_write（4 → 5 → 6 → 7 → 9 → 10 → 11）
-    assert len(re.findall(r"safe_write\(\s*sys\.", main_text)) == 11
+    # ADR-768 交互模式警告、ADR-770 栈上限错误、
+    # ADR-772 进程数上限错误/警告同走 safe_write
+    # （4 → 5 → 6 → 7 → 9 → 10 → 11 → 13）
+    assert len(re.findall(r"safe_write\(\s*sys\.", main_text)) == 13
     # 程序化 bootstrap 不改宿主进程的流与 umask
     bootstrap_text = main_text[main_text.index("def bootstrap(") :]
     assert "ensure_inherited_process_state" not in bootstrap_text
@@ -4677,3 +4678,222 @@ def test_safe_path_full_launch_seeds(tmp_path: Path) -> None:
     )
     bootstrap_text = main_text[main_text.index("def bootstrap(") :]
     assert "_script_dir" not in bootstrap_text
+
+
+def test_process_soft_limit_raised_within_hard_limit() -> None:
+    """ADR-772：进程数软上限相对化抬升，危险判定走线程实探。"""
+    import sys
+
+    sys.path.insert(0, str(ROOT))
+    from src.backend.utils.startup_resources import (
+        ProcessLimitStatus,
+        process_limit_problem,
+        process_limit_warning,
+        raise_process_soft_limit,
+    )
+
+    def run_case(limits, current=28, environ=None):
+        calls: list = []
+
+        def fake_set(which: int, new_limits: tuple[int, int]) -> None:
+            calls.append((which, new_limits))
+
+        result = raise_process_soft_limit(
+            lambda _w: limits,
+            fake_set,
+            platform_name="linux",
+            environ=environ or {},
+            count_fn=lambda: current,
+        )
+        return result, calls
+
+    # 软低硬无穷：只抬到相对化目标 max(4096, 28+512)
+    result, calls = run_case((32, -1))
+    assert result == ProcessLimitStatus(32, 4096, 28, 4096)
+    assert calls == [(6, (4096, -1))]
+    # 当前任务数高：目标随基线走，不被绝对下限封顶
+    result, calls = run_case((1024, -1), current=5000)
+    assert result == ProcessLimitStatus(1024, 5512, 5000, 5512)
+    assert calls == [(6, (5512, -1))]
+    # 硬上限封顶在目标之下：抬到硬上限，生效值暴露给判定面
+    result, calls = run_case((32, 256))
+    assert result == ProcessLimitStatus(32, 256, 28, 4096)
+    assert calls == [(6, (256, 256))]
+    # 硬上限即软上限：不动、生效值原样暴露
+    result, calls = run_case((16, 16))
+    assert result == ProcessLimitStatus(16, 16, 28, 4096) and calls == []
+    # 计数不可用（非 Linux）：按绝对下限判定
+    result, calls = run_case((32, -1), current=None)
+    assert result == ProcessLimitStatus(32, 4096, None, 4096)
+    # 已达目标 / 无穷：不动、不报
+    assert run_case((4096, -1)) == (None, [])
+    assert run_case((-1, -1)) == (None, [])
+    # 逃生开关整段跳过；Windows 不动
+    assert run_case((32, -1), environ={"TYPETYPE_KEEP_PROCESS_LIMIT": "1"}) == (
+        None,
+        [],
+    )
+    assert (
+        raise_process_soft_limit(
+            lambda _w: (32, -1),
+            lambda _w, _l: None,
+            platform_name="win32",
+            environ={},
+            count_fn=lambda: 28,
+        )
+        is None
+    )
+
+    def failing_get(_which: int) -> tuple[int, int]:
+        raise OSError("no rlimit")
+
+    assert (
+        raise_process_soft_limit(
+            failing_get,
+            lambda _w, _l: None,
+            platform_name="linux",
+            environ={},
+            count_fn=lambda: 28,
+        )
+        is None
+    )
+
+    def failing_set(_which: int, _limits: tuple[int, int]) -> None:
+        raise OSError("cannot raise")
+
+    assert raise_process_soft_limit(
+        lambda _w: (32, -1),
+        failing_set,
+        platform_name="linux",
+        environ={},
+        count_fn=lambda: 28,
+    ) == ProcessLimitStatus(32, 32, 28, 4096)
+    # 危险判定：实探不过明说退出，探得过放行；达目标不探
+    thin = ProcessLimitStatus(16, 16, 28, 4096)
+    problem = process_limit_problem(thin, probe_fn=lambda: False)
+    assert problem is not None and "进程数上限过低" in problem
+    assert "TYPETYPE_KEEP_PROCESS_LIMIT=1" in problem
+    assert process_limit_problem(thin, probe_fn=lambda: True) is None
+    assert (
+        process_limit_problem(
+            ProcessLimitStatus(32, 4096, 28, 4096), probe_fn=lambda: False
+        )
+        is None
+    )
+    assert process_limit_problem(None, probe_fn=lambda: False) is None
+    # 余量薄警告：生效值低于当前任务数+128 才警告；
+    # 计数不可用时低于绝对下限警告；余量够不警告
+    warning = process_limit_warning(thin)
+    assert warning is not None and "进程数上限余量过低" in warning
+    assert process_limit_warning(ProcessLimitStatus(32, 512, 28, 4096)) is None
+    assert process_limit_warning(ProcessLimitStatus(32, 512, None, 4096)) is not None
+    assert process_limit_warning(None) is None
+
+
+def test_process_limit_exit_launch_and_escape_hatch(tmp_path: Path) -> None:
+    """ADR-772：软低硬高抬升播满；硬过低明说退出；逃生开关原样。"""
+    import os
+    import shutil
+    import subprocess
+    import sys
+    import time
+
+    if sys.platform.startswith("win"):
+        return
+    import resource
+
+    def launch(name: str, soft: int, hard: int, extra_env=None, argv=()):
+        home = tmp_path / name
+        home.mkdir()
+        env = {
+            **os.environ,
+            "HOME": str(home),
+            "XDG_CONFIG_HOME": str(home / ".config"),
+            "XDG_DATA_HOME": str(home / ".local" / "share"),
+            "QT_QPA_PLATFORM": "offscreen",
+            **(extra_env or {}),
+        }
+
+        def preexec() -> None:
+            resource.setrlimit(resource.RLIMIT_NPROC, (soft, hard))
+
+        err_file = tmp_path / f"{name}-stderr.txt"
+        out_file = tmp_path / f"{name}-stdout.txt"
+        with (
+            err_file.open("w", encoding="utf-8") as err_handle,
+            out_file.open("w", encoding="utf-8") as out_handle,
+        ):
+            proc = subprocess.Popen(
+                [sys.executable, "main.py", *argv],
+                cwd=ROOT,
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=out_handle,
+                stderr=err_handle,
+                preexec_fn=preexec,
+            )
+            try:
+                deadline = time.monotonic() + 60
+                seeded = 0
+                last_change = time.monotonic()
+                while time.monotonic() < deadline:
+                    current = len([p for p in home.rglob("*") if p.is_file()])
+                    if current != seeded:
+                        seeded = current
+                        last_change = time.monotonic()
+                    if seeded >= 100 and proc.poll() is None:
+                        break
+                    if proc.poll() is not None:
+                        break
+                    # 逃生开关时播种落不满且停滞，不必等满期限
+                    if seeded >= 5 and time.monotonic() - last_change > 8:
+                        break
+                    time.sleep(0.2)
+                text = err_file.read_text(encoding="utf-8", errors="replace")
+                out_text = out_file.read_text(encoding="utf-8", errors="replace")
+                seeded = len([p for p in home.rglob("*") if p.is_file()])
+                # 每例播种含约 25 MiB 字体，累积会顶满小
+                # tmpfs 的 /tmp 殃及后续测试；计数与输出
+                # 已捕获，立即删 HOME 降峰值占用
+                shutil.rmtree(home, ignore_errors=True)
+                return proc, seeded, text, out_text
+            finally:
+                if proc.poll() is None:
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=30)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                        proc.wait(timeout=30)
+                        raise AssertionError("SIGTERM 未能退出") from None
+
+    current_hard = resource.getrlimit(resource.RLIMIT_NPROC)[1]
+    # 软上限 32、硬上限为当前硬上限：抬升后播满拉起、无警告
+    proc, seeded, text, _out = launch("soft-low", 32, current_hard)
+    assert seeded >= 100
+    assert "进程数上限" not in text
+    assert "can't start new thread" not in text
+    # 硬上限 16：16 线程实探不过，明说退出 1、零播种
+    proc, seeded, text, _out = launch("hard-danger", 16, 16)
+    assert proc.returncode == 1
+    assert seeded == 0
+    assert "进程数上限过低" in text
+    assert "TYPETYPE_KEEP_PROCESS_LIMIT=1" in text
+    # 逃生开关：不抬升不退出不警告，播种落不满（原样保留）
+    proc, seeded, text, _out = launch(
+        "keep", 16, 16, {"TYPETYPE_KEEP_PROCESS_LIMIT": "1"}
+    )
+    assert "进程数上限" not in text
+    assert seeded < 100
+    # --help 不受影响：硬上限 16 下照常输出帮助退出 0
+    proc, seeded, text, out_text = launch("help", 16, 16, argv=("--help",))
+    assert proc.returncode == 0
+    assert "用法" in out_text
+    assert "进程数上限" not in text
+    # 接线顺序：抬升在 worker 分发之前，bootstrap 不改宿主上限
+    main_text = (ROOT / "main.py").read_text(encoding="utf-8")
+    assert main_text.index("raise_process_soft_limit()") < main_text.index(
+        "_dispatch_worker(sys.argv)"
+    )
+    bootstrap_text = main_text[main_text.index("def bootstrap(") :]
+    assert "raise_process_soft_limit" not in bootstrap_text
