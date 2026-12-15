@@ -1,4 +1,4 @@
-"""启动资源预检单点（ADR-757，内存面续 ADR-766，文件大小面续 ADR-769）。
+"""启动资源预检单点（ADR-757，内存面续 ADR-766，文件大小面续 ADR-769，栈面续 ADR-770）。
 
 继承状态（ADR-756）之外，父进程/环境还给启动留了几处
 无人判定、且都实证会咬人的资源面：
@@ -58,6 +58,25 @@
   （同目录不可写口径，不退出），``--help`` 不受
   影响。``TYPETYPE_KEEP_FILE_SIZE_LIMIT=1`` 整段
   跳过（不抬升、不警告，后果自负）。
+- 栈软上限过低（ADR-770）：shell profile 的
+  ``ulimit -s``、systemd 单元的 ``LimitSTACK=``
+  会给进程压一个远低于 QML 引擎需要的栈上限
+  （桌面默认 8 MiB）。实测硬上限 64 KiB 时进程
+  在进入 main 之前即段错误、零输出（--help
+  同款，进程内预检够不着，记局限）；128 KiB
+  时播种只落 71/114、QML 加载 RangeError
+  洪泛约 484 KB 界面不可用；192 KiB 播满但
+  仍有 RangeError；256 KiB 起启动干净。修复
+  同 fd 口径：软上限低于 8 MiB 时在硬上限内
+  抬升（硬无穷只抬到 8 MiB、不整段摘掉用户
+  上限；主线程栈按当前上限按需增长、之后建
+  的线程默认栈大小同取该上限，进程内抬升
+  有效）；硬上限本身低于危险线 256 KiB 时
+  界面必坏，调用方在 CLI 判定后、播种与 Qt
+  导入前明说退出 1（同内存口径），危险线与
+  下限之间警告继续，``--help`` 不受影响。
+  ``TYPETYPE_KEEP_STACK_LIMIT=1`` 整段跳过
+  （不抬升、不退出，后果自负）。
 
 仅 main 入口接线（fd/内存抬升在一切判定之前，写探针在
 CLI/显示/单实例判定之后、Qt 导入与播种之前——
@@ -76,10 +95,13 @@ from dataclasses import dataclass
 from pathlib import Path
 
 __all__ = [
+    "DANGER_STACK_LIMIT",
     "KEEP_FILE_SIZE_LIMIT_ENV",
     "KEEP_MEMORY_LIMITS_ENV",
+    "KEEP_STACK_LIMIT_ENV",
     "TARGET_FILE_SIZE_LIMIT",
     "TARGET_OPEN_FILE_LIMIT",
+    "TARGET_STACK_LIMIT",
     "MemoryLimitStatus",
     "WritableProbeFailure",
     "memory_limit_problem",
@@ -87,10 +109,13 @@ __all__ = [
     "raise_file_size_soft_limit",
     "raise_memory_soft_limits",
     "raise_open_file_soft_limit",
+    "raise_stack_soft_limit",
+    "stack_limit_problem",
 ]
 
 KEEP_MEMORY_LIMITS_ENV = "TYPETYPE_KEEP_MEMORY_LIMITS"
 KEEP_FILE_SIZE_LIMIT_ENV = "TYPETYPE_KEEP_FILE_SIZE_LIMIT"
+KEEP_STACK_LIMIT_ENV = "TYPETYPE_KEEP_STACK_LIMIT"
 _TRUTHY = frozenset({"1", "true", "yes", "on"})
 _MIB = 1024 * 1024
 
@@ -102,6 +127,11 @@ TARGET_OPEN_FILE_LIMIT = 4096
 # 下限取 64 MiB 留余量，历史库多年增长越过下限是
 # 用户自设上限的政策面，不整段摘掉。
 TARGET_FILE_SIZE_LIMIT = 64 * 1024 * 1024
+
+# 桌面默认栈上限量级；QML 引擎深递归需要它，
+# 256 KiB 以下实测界面必坏（RangeError 洪泛）。
+TARGET_STACK_LIMIT = 8 * 1024 * 1024
+DANGER_STACK_LIMIT = 256 * 1024
 
 # 写探针字节数：1 字节在延迟分配/预留块的满盘上可能
 # 假成功，64 KiB + fsync 让 ENOSPC 在探针期暴露。
@@ -200,6 +230,71 @@ def raise_file_size_soft_limit(
     except (OSError, ValueError, AttributeError):
         return (soft, soft)
     return (soft, new_soft)
+
+
+def raise_stack_soft_limit(
+    getrlimit_fn: Callable[[int], tuple[int, int]] | None = None,
+    setrlimit_fn: Callable[[int, tuple[int, int]], None] | None = None,
+    platform_name: str | None = None,
+    environ: dict[str, str] | None = None,
+) -> tuple[int, int] | None:
+    """在硬上限内抬升栈软上限，返回 (旧值, 生效值)。
+
+    软上限已达下限、无穷、平台无 resource（Windows）、
+    逃生开关开启或调用失败时返回 None 降级。硬上限为
+    无穷时只抬到下限，不整段摘掉用户上限；硬上限低于
+    下限时只抬到硬上限（返回值让调用方按危险线判定
+    警告或退出）。64 KiB 量级进程在进入 main 前即
+    段错误，本预检够不着（记 ADR-770 局限）。
+    """
+    env = os.environ if environ is None else environ
+    if env.get(KEEP_STACK_LIMIT_ENV, "").strip().lower() in _TRUTHY:
+        return None
+    platform = sys.platform if platform_name is None else platform_name
+    if platform.startswith("win"):
+        return None
+    if getrlimit_fn is None or setrlimit_fn is None:
+        try:
+            import resource
+        except ImportError:
+            return None
+        getrlimit_fn = resource.getrlimit if getrlimit_fn is None else getrlimit_fn
+        setrlimit_fn = resource.setrlimit if setrlimit_fn is None else setrlimit_fn
+        rlimit_stack = resource.RLIMIT_STACK
+        infinity = resource.RLIM_INFINITY
+    else:
+        rlimit_stack = 3  # 注入假函数时仅作标识传递
+        infinity = -1
+    try:
+        soft, hard = getrlimit_fn(rlimit_stack)
+    except (OSError, ValueError, AttributeError):
+        return None
+    if soft == infinity or soft >= TARGET_STACK_LIMIT:
+        return None
+    ceiling = TARGET_STACK_LIMIT if hard == infinity else hard
+    new_soft = min(ceiling, TARGET_STACK_LIMIT)
+    if new_soft <= soft:
+        return (soft, soft)
+    try:
+        setrlimit_fn(rlimit_stack, (new_soft, hard))
+    except (OSError, ValueError, AttributeError):
+        return (soft, soft)
+    return (soft, new_soft)
+
+
+def stack_limit_problem(limit: tuple[int, int] | None) -> str | None:
+    """生效值低于危险线时返回明说退出的错误文本，否则 None。"""
+    if limit is None or limit[1] >= DANGER_STACK_LIMIT:
+        return None
+    return (
+        f"错误: 进程栈上限过低（{limit[1] // 1024} KiB，"
+        f"至少需要约 {DANGER_STACK_LIMIT // 1024} KiB），"
+        "typetype 无法启动：Qt 界面需要的调用栈超过该"
+        "上限，强行启动界面会加载失败。\n"
+        "请提高上限后重试（shell 里 ulimit -s，"
+        "systemd 单元里 LimitSTACK=），"
+        f"或设置 {KEEP_STACK_LIMIT_ENV}=1 跳过此检查。\n"
+    )
 
 
 @dataclass(frozen=True)

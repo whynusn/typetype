@@ -2677,8 +2677,9 @@ def test_inherited_state_wiring_before_everything() -> None:
     assert "sys.stderr.write(" not in main_text
     # ADR-757 启动资源警告、ADR-758 Qt 环境警告、
     # ADR-764 Qt 几何警告、ADR-766 内存上限错误/警告、
-    # ADR-768 交互模式警告同走 safe_write（4 → 5 → 6 → 7 → 9 → 10）
-    assert len(re.findall(r"safe_write\(\s*sys\.", main_text)) == 10
+    # ADR-768 交互模式警告、ADR-770 栈上限错误同走
+    # safe_write（4 → 5 → 6 → 7 → 9 → 10 → 11）
+    assert len(re.findall(r"safe_write\(\s*sys\.", main_text)) == 11
     # 程序化 bootstrap 不改宿主进程的流与 umask
     bootstrap_text = main_text[main_text.index("def bootstrap(") :]
     assert "ensure_inherited_process_state" not in bootstrap_text
@@ -4390,3 +4391,195 @@ def test_file_size_limit_warn_launch_and_escape_hatch(tmp_path: Path) -> None:
     )
     bootstrap_text = main_text[main_text.index("def bootstrap(") :]
     assert "raise_file_size_soft_limit" not in bootstrap_text
+
+
+def test_stack_soft_limit_raised_within_hard_limit() -> None:
+    """ADR-770：栈软上限在硬上限内抬到 8 MiB，危险线判定明说。"""
+    import sys
+
+    sys.path.insert(0, str(ROOT))
+    from src.backend.utils.startup_resources import (
+        raise_stack_soft_limit,
+        stack_limit_problem,
+    )
+
+    mib = 1024 * 1024
+    kib = 1024
+
+    def run_case(limits: tuple[int, int], environ=None):
+        calls: list = []
+
+        def fake_set(which: int, new_limits: tuple[int, int]) -> None:
+            calls.append((which, new_limits))
+
+        result = raise_stack_soft_limit(
+            lambda _w: limits, fake_set, platform_name="linux", environ=environ or {}
+        )
+        return result, calls
+
+    # 软低硬无穷：只抬到下限，不整段摘掉用户上限
+    result, calls = run_case((128 * kib, -1))
+    assert result == (128 * kib, 8 * mib)
+    assert calls == [(3, (8 * mib, -1))]
+    # 硬上限封顶在下限之下：抬到硬上限，生效值暴露给警告面
+    result, calls = run_case((128 * kib, 512 * kib))
+    assert result == (128 * kib, 512 * kib)
+    assert calls == [(3, (512 * kib, 512 * kib))]
+    # 硬上限即软上限且低于危险线：不动、生效值原样暴露
+    result, calls = run_case((128 * kib, 128 * kib))
+    assert result == (128 * kib, 128 * kib) and calls == []
+    # 已达下限 / 无穷：不动、不报
+    assert run_case((8 * mib, -1)) == (None, [])
+    assert run_case((-1, -1)) == (None, [])
+    # 逃生开关整段跳过；Windows 不动
+    assert run_case((128 * kib, -1), environ={"TYPETYPE_KEEP_STACK_LIMIT": "1"}) == (
+        None,
+        [],
+    )
+    assert (
+        raise_stack_soft_limit(
+            lambda _w: (128 * kib, -1),
+            lambda _w, _l: None,
+            platform_name="win32",
+            environ={},
+        )
+        is None
+    )
+
+    def failing_get(_which: int) -> tuple[int, int]:
+        raise OSError("no rlimit")
+
+    assert (
+        raise_stack_soft_limit(
+            failing_get, lambda _w, _l: None, platform_name="linux", environ={}
+        )
+        is None
+    )
+
+    def failing_set(_which: int, _limits: tuple[int, int]) -> None:
+        raise OSError("cannot raise")
+
+    assert raise_stack_soft_limit(
+        lambda _w: (128 * kib, -1), failing_set, platform_name="linux", environ={}
+    ) == (128 * kib, 128 * kib)
+    # 危险线判定：低于 256 KiB 明说退出文本，余者放行
+    problem = stack_limit_problem((128 * kib, 128 * kib))
+    assert problem is not None and "栈上限过低" in problem
+    assert "TYPETYPE_KEEP_STACK_LIMIT=1" in problem
+    assert stack_limit_problem((128 * kib, 256 * kib)) is None
+    assert stack_limit_problem(None) is None
+
+
+def test_stack_limit_exit_warn_launch_and_escape_hatch(tmp_path: Path) -> None:
+    """ADR-770：软低硬高抬升播满；硬低于危险线明说退出；逃生开关原样。"""
+    import os
+    import shutil
+    import subprocess
+    import sys
+    import time
+
+    if sys.platform.startswith("win"):
+        return
+    import resource
+
+    def launch(name: str, soft: int, hard: int, extra_env=None, argv=()):
+        home = tmp_path / name
+        home.mkdir()
+        env = {
+            **os.environ,
+            "HOME": str(home),
+            "XDG_CONFIG_HOME": str(home / ".config"),
+            "XDG_DATA_HOME": str(home / ".local" / "share"),
+            "QT_QPA_PLATFORM": "offscreen",
+            **(extra_env or {}),
+        }
+
+        def preexec() -> None:
+            resource.setrlimit(resource.RLIMIT_STACK, (soft, hard))
+
+        err_file = tmp_path / f"{name}-stderr.txt"
+        out_file = tmp_path / f"{name}-stdout.txt"
+        with (
+            err_file.open("w", encoding="utf-8") as err_handle,
+            out_file.open("w", encoding="utf-8") as out_handle,
+        ):
+            proc = subprocess.Popen(
+                [sys.executable, "main.py", *argv],
+                cwd=ROOT,
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=out_handle,
+                stderr=err_handle,
+                preexec_fn=preexec,
+            )
+            try:
+                deadline = time.monotonic() + 60
+                seeded = 0
+                last_change = time.monotonic()
+                while time.monotonic() < deadline:
+                    current = len([p for p in home.rglob("*") if p.is_file()])
+                    if current != seeded:
+                        seeded = current
+                        last_change = time.monotonic()
+                    if seeded >= 100 and proc.poll() is None:
+                        break
+                    if proc.poll() is not None:
+                        break
+                    # 逃生开关时播种落不满且停滞，不必等满期限
+                    if seeded >= 5 and time.monotonic() - last_change > 8:
+                        break
+                    time.sleep(0.2)
+                text = err_file.read_text(encoding="utf-8", errors="replace")
+                out_text = out_file.read_text(encoding="utf-8", errors="replace")
+                seeded = len([p for p in home.rglob("*") if p.is_file()])
+                # 每例播种含约 25 MiB 字体，五例累积会顶满
+                # 小 tmpfs 的 /tmp 殃及后续测试；计数与输出
+                # 已捕获，立即删 HOME 降峰值占用
+                shutil.rmtree(home, ignore_errors=True)
+                return proc, seeded, text, out_text
+            finally:
+                if proc.poll() is None:
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=30)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                        proc.wait(timeout=30)
+                        raise AssertionError("SIGTERM 未能退出") from None
+
+    kib = 1024
+    infinity = resource.RLIM_INFINITY
+    # 软上限 128 KiB、硬无穷：抬升后播满拉起、无警告
+    proc, seeded, text, _out = launch("soft-low", 128 * kib, infinity)
+    assert seeded >= 100
+    assert "栈上限过低" not in text
+    # 硬上限 128 KiB 低于危险线：明说退出 1、零播种
+    proc, seeded, text, _out = launch("hard-danger", 128 * kib, 128 * kib)
+    assert proc.returncode == 1
+    assert seeded == 0
+    assert "栈上限过低" in text
+    assert "TYPETYPE_KEEP_STACK_LIMIT=1" in text
+    # 硬上限 512 KiB 过危险线未达下限：警告后继续运行播满
+    proc, seeded, text, _out = launch("hard-warn", 512 * kib, 512 * kib)
+    assert seeded >= 100
+    assert "栈上限过低" in text
+    # 逃生开关：不抬升不退出不警告，播种落不满（原样保留）
+    proc, seeded, text, _out = launch(
+        "keep", 128 * kib, 128 * kib, {"TYPETYPE_KEEP_STACK_LIMIT": "1"}
+    )
+    assert "栈上限过低" not in text
+    assert seeded < 100
+    # --help 不受影响：硬上限 128 KiB 下照常输出帮助退出 0
+    proc, seeded, text, out_text = launch(
+        "help", 128 * kib, 128 * kib, argv=("--help",)
+    )
+    assert proc.returncode == 0
+    assert "用法" in out_text
+    assert "栈上限过低" not in text
+    # 接线顺序：抬升在 worker 分发之前，bootstrap 不改宿主上限
+    main_text = (ROOT / "main.py").read_text(encoding="utf-8")
+    assert main_text.index("raise_stack_soft_limit()") < main_text.index(
+        "_dispatch_worker(sys.argv)"
+    )
+    bootstrap_text = main_text[main_text.index("def bootstrap(") :]
+    assert "raise_stack_soft_limit" not in bootstrap_text

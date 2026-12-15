@@ -70,6 +70,7 @@ if __name__ == "__main__":
         raise_file_size_soft_limit,
         raise_memory_soft_limits,
         raise_open_file_soft_limit,
+        raise_stack_soft_limit,
     )
 
     _fd_limit = raise_open_file_soft_limit()
@@ -78,6 +79,11 @@ if __name__ == "__main__":
     # （1 KiB 落 10/114、硬上限 0 落 6 且零输出）；
     # 硬上限内抬到 64 MiB，仍过低记下待判定后警告。
     _fsize_limit = raise_file_size_soft_limit()
+    # ADR-770：栈软上限过低（ulimit -s / LimitSTACK=）
+    # 时 QML 加载 RangeError 洪泛、界面不可用
+    # （128 KiB 播种只落 71/114）；硬上限内抬到
+    # 8 MiB，仍低于危险线记下待判定后明说退出。
+    _stack_limit = raise_stack_soft_limit()
     # ADR-766：内存软上限（ulimit -v/-d、systemd
     # LimitAS=/LimitDATA=）低于功能下限时在硬上限内
     # 抬升；硬上限本身过低的判定在 CLI 之后（--help
@@ -133,6 +139,16 @@ if __name__ == "__main__":
                 "低于建议值，部分功能可能因内存不足不可用；"
                 "请提高进程的内存硬上限。\n",
             )
+    # ADR-770：栈硬上限低于危险线时 QML 加载必
+    # RangeError 洪泛、界面不可用，在播种与 Qt
+    # 导入前明说退出 1；硬上限封顶但过危险线时
+    # 随启动警告明说后继续。--help 已退出。
+    from src.backend.utils.startup_resources import stack_limit_problem
+
+    _stack_problem = stack_limit_problem(_stack_limit)
+    if _stack_problem is not None:
+        safe_write(sys.stderr, _stack_problem)
+        sys.exit(1)
     # ADR-754：无显示环境在导入 Qt 与播种之前判定，
     # 不再先播种再由 QApplication abort（退出码 134）。
     from src.backend.utils.display_preflight import evaluate_display
@@ -176,7 +192,20 @@ if __name__ == "__main__":
             "部分功能可能不可用；请提高进程的 "
             "RLIMIT_NOFILE 硬上限。\n"
         )
-    from src.backend.utils.startup_resources import TARGET_FILE_SIZE_LIMIT
+    from src.backend.utils.startup_resources import (
+        TARGET_FILE_SIZE_LIMIT,
+        TARGET_STACK_LIMIT,
+    )
+
+    if _stack_limit is not None and _stack_limit[1] < TARGET_STACK_LIMIT:
+        _startup_warnings.append(
+            "警告: 进程栈上限过低"
+            f"（{_stack_limit[1] // 1024} KiB），界面深层"
+            "加载可能失败；请提高进程的 RLIMIT_STACK "
+            "硬上限（shell 里 ulimit -s，systemd 单元里 "
+            "LimitSTACK=），或设置 "
+            "TYPETYPE_KEEP_STACK_LIMIT=1 跳过此检查。\n"
+        )
 
     if _fsize_limit is not None and _fsize_limit[1] < TARGET_FILE_SIZE_LIMIT:
         _startup_warnings.append(
