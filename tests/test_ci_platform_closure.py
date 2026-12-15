@@ -2679,9 +2679,10 @@ def test_inherited_state_wiring_before_everything() -> None:
     # ADR-764 Qt 几何警告、ADR-766 内存上限错误/警告、
     # ADR-768 交互模式警告、ADR-770 栈上限错误、
     # ADR-772 进程数上限错误/警告、ADR-773 SSL 密钥
-    # 日志警告同走 safe_write
-    # （4 → 5 → 6 → 7 → 9 → 10 → 11 → 13 → 14）
-    assert len(re.findall(r"safe_write\(\s*sys\.", main_text)) == 15
+    # 日志警告、ADR-774 SSL 证书警告、ADR-775 继承
+    # 信号忽略警告同走 safe_write
+    # （4 → 5 → 6 → 7 → 9 → 10 → 11 → 13 → 14 → 15 → 16）
+    assert len(re.findall(r"safe_write\(\s*sys\.", main_text)) == 16
     # 程序化 bootstrap 不改宿主进程的流与 umask
     bootstrap_text = main_text[main_text.index("def bootstrap(") :]
     assert "ensure_inherited_process_state" not in bootstrap_text
@@ -5171,3 +5172,163 @@ def test_ssl_cert_launch_and_escape_hatch(tmp_path: Path) -> None:
     )
     bootstrap_text = main_text[main_text.index("def bootstrap(") :]
     assert "sanitize_ssl_cert_env" not in bootstrap_text
+
+
+def test_ignored_signal_dispositions_restored_matrix() -> None:
+    """ADR-775：只恢复四信号的 SIG_IGN，正常处置/逃生/Windows 不动。"""
+    import signal
+
+    from src.backend.utils.inherited_state import (
+        restore_ignored_signal_dispositions,
+    )
+
+    def run(handlers, environ=None, platform_name="linux"):
+        state = dict(handlers)
+        restored = restore_ignored_signal_dispositions(
+            environ={} if environ is None else environ,
+            getsignal_fn=lambda signum: state[signum],
+            signal_fn=lambda signum, handler: state.__setitem__(signum, handler),
+            platform_name=platform_name,
+        )
+        return restored, state
+
+    managed = [
+        getattr(signal, name)
+        for name in ("SIGTERM", "SIGINT", "SIGHUP", "SIGCHLD")
+        if isinstance(getattr(signal, name, None), int)
+    ]
+    # 全忽略：全部恢复，SIGINT 回 Python 默认 handler、其余 SIG_DFL
+    restored, state = run({signum: signal.SIG_IGN for signum in managed})
+    assert restored == tuple(
+        name
+        for name in ("SIGTERM", "SIGINT", "SIGHUP", "SIGCHLD")
+        if isinstance(getattr(signal, name, None), int)
+    )
+    for signum in managed:
+        expected = (
+            signal.default_int_handler if signum == signal.SIGINT else signal.SIG_DFL
+        )
+        assert state[signum] == expected
+    # 正常处置与自定义 handler 逐字不动
+    custom = lambda signum, frame: None  # noqa: E731
+    normal = {signum: signal.SIG_DFL for signum in managed}
+    normal[signal.SIGINT] = signal.default_int_handler
+    if hasattr(signal, "SIGCHLD"):
+        normal[signal.SIGCHLD] = custom
+    restored, state = run(normal)
+    assert restored == () and state == normal
+    # 逃生开关与 Windows 整段跳过
+    ignored = {signum: signal.SIG_IGN for signum in managed}
+    restored, state = run(ignored, environ={"TYPETYPE_KEEP_IGNORED_SIGNALS": "1"})
+    assert restored == () and state == ignored
+    restored, state = run(ignored, platform_name="win32")
+    assert restored == () and state == ignored
+
+    # 单信号恢复失败降级跳过，其余照常
+    def flaky_set(signum, handler):
+        if signum == signal.SIGTERM:
+            raise ValueError("not main thread")
+        state2[signum] = handler
+
+    state2 = dict(ignored)
+    restored = restore_ignored_signal_dispositions(
+        environ={},
+        getsignal_fn=lambda signum: state2[signum],
+        signal_fn=flaky_set,
+        platform_name="linux",
+    )
+    assert "SIGTERM" not in restored and len(restored) == len(managed) - 1
+
+
+def test_ignored_sigchld_sigterm_launch_and_escape_hatch(
+    tmp_path: Path,
+) -> None:
+    """ADR-775：忽略处置警告后播满、SIGTERM 生效；逃生开关原样。"""
+    import os
+    import shutil
+    import signal
+    import subprocess
+    import sys
+    import time
+
+    if not hasattr(signal, "SIGCHLD"):
+        return
+
+    def launch(name: str, extra_env):
+        home = tmp_path / name
+        home.mkdir()
+        env = {
+            **os.environ,
+            "HOME": str(home),
+            "XDG_CONFIG_HOME": str(home / ".config"),
+            "XDG_DATA_HOME": str(home / ".local" / "share"),
+            "QT_QPA_PLATFORM": "offscreen",
+            **extra_env,
+        }
+        err_file = tmp_path / f"{name}-stderr.txt"
+        with err_file.open("w", encoding="utf-8") as err_handle:
+            proc = subprocess.Popen(
+                [sys.executable, "main.py"],
+                cwd=ROOT,
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=err_handle,
+                preexec_fn=lambda: (
+                    signal.signal(signal.SIGCHLD, signal.SIG_IGN),
+                    signal.signal(signal.SIGTERM, signal.SIG_IGN),
+                ),
+            )
+            try:
+                deadline = time.monotonic() + 60
+                seeded = 0
+                while time.monotonic() < deadline:
+                    seeded = len([p for p in home.rglob("*") if p.is_file()])
+                    if seeded >= 100 and proc.poll() is None:
+                        break
+                    if proc.poll() is not None:
+                        break
+                    time.sleep(0.2)
+                text = err_file.read_text(encoding="utf-8", errors="replace")
+                seeded = len([p for p in home.rglob("*") if p.is_file()])
+                return proc, seeded, text, home
+            except BaseException:
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait(timeout=30)
+                raise
+
+    # 恢复：警告明说后播满，SIGTERM 不再被吞（默认杀或优雅 143）
+    proc, seeded, text, home = launch("restored", {})
+    try:
+        assert seeded >= 100
+        assert "SIGCHLD" in text and "SIGTERM" in text
+        assert "TYPETYPE_KEEP_IGNORED_SIGNALS=1" in text
+        assert "Traceback" not in text
+        proc.send_signal(signal.SIGTERM)
+        assert proc.wait(timeout=30) in (-signal.SIGTERM, 128 + signal.SIGTERM)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=30)
+        shutil.rmtree(home, ignore_errors=True)
+    # 逃生开关：不恢复不警告，SIGTERM 原样被吞（后果自负）
+    proc, seeded, text, home = launch("keep", {"TYPETYPE_KEEP_IGNORED_SIGNALS": "1"})
+    try:
+        assert seeded >= 100
+        assert "继承的信号忽略处置" not in text
+        proc.send_signal(signal.SIGTERM)
+        time.sleep(3)
+        assert proc.poll() is None
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=30)
+        shutil.rmtree(home, ignore_errors=True)
+    # 接线顺序：恢复在 worker 分发之前，bootstrap 不改宿主
+    main_text = (ROOT / "main.py").read_text(encoding="utf-8")
+    assert main_text.index("restore_ignored_signal_dispositions()") < main_text.index(
+        "_dispatch_worker(sys.argv)"
+    )
+    bootstrap_text = main_text[main_text.index("def bootstrap(") :]
+    assert "restore_ignored_signal_dispositions" not in bootstrap_text

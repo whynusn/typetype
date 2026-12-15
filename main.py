@@ -67,10 +67,26 @@ if __name__ == "__main__":
     # 清除防自有目录/文件建出 mode 000；一切判定之前。
     from src.backend.utils.inherited_state import (
         ensure_inherited_process_state,
+        restore_ignored_signal_dispositions,
         safe_write,
     )
 
     ensure_inherited_process_state()
+    # ADR-775：继承的信号忽略处置——SIGCHLD 被忽略时
+    # 子进程退出码恒为 0（脚本/worker 失败假成功），
+    # SIGTERM/SIGINT/SIGHUP 被忽略时启动窗口内信号
+    # 被丢弃（systemd stop/Ctrl+C 无效只能强杀）；
+    # 一切判定与 worker 分发之前恢复正常处置并明说。
+    _restored_signals = restore_ignored_signal_dispositions()
+    if _restored_signals:
+        safe_write(
+            sys.stderr,
+            "警告: 检测到继承的信号忽略处置（"
+            + "、".join(_restored_signals)
+            + "），已恢复正常处置：子进程退出码与"
+            "停止/中断信号不再被吞。如确需保留，设置 "
+            "TYPETYPE_KEEP_IGNORED_SIGNALS=1。\n",
+        )
     # ADR-768：继承的 PYTHONINSPECT/-i 让 sys.exit 抛
     # SystemExit traceback 后停在 REPL（--help 退出码
     # 0 变 1、终端下无限挂、worker 正常完成被判失败）；

@@ -44,13 +44,29 @@
 CLI/显示/单实例判定之前）；bootstrap() 程序化调用不改
 宿主进程的流与 umask。任何修复失败都降级放行，守卫
 本身绝不成为新的启动失败源（同 ADR-749/755 口径）。
+
+继承的信号忽略处置（ADR-775）：exec 只重置被捕获的
+handler，SIG_IGN 跨 exec 保留。父进程（守护化工具、
+nohup 式拉起、进程管理器、测试驱动）若忽略了
+SIGCHLD，子进程被内核自动回收，subprocess 拿不到
+退出状态——实测退出码恒为 0：L3 脚本/regex worker/
+wl-paste/fc-list/loginctl 失败全被判成功（假成功）。
+SIGTERM/SIGINT/SIGHUP 被忽略时，bootstrap 装
+ADR-752 handler 之前的启动窗口（播种/字体/QML，
+数秒至更久）内信号被直接丢弃：systemd stop/终端
+Ctrl+C 在此窗口发出后应用照常跑起来，只能 SIGKILL。
+修复在 main 最前把这四个信号的 SIG_IGN 恢复为正常
+处置（SIGINT 回 Python 默认 handler，其余 SIG_DFL）
+并明说；正常处置与未管信号（SIGPIPE 等）逐字不动，
+TYPETYPE_KEEP_IGNORED_SIGNALS=1 整段跳过。
 """
 
 from __future__ import annotations
 
 import os
+import signal
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, MutableMapping
 from typing import TextIO
 
 __all__ = [
@@ -58,6 +74,7 @@ __all__ = [
     "ensure_standard_streams",
     "ensure_utf8_output_streams",
     "normalize_umask",
+    "restore_ignored_signal_dispositions",
     "safe_write",
 ]
 
@@ -204,6 +221,48 @@ def ensure_utf8_output_streams(
             continue
         switched.append(name)
     return tuple(switched)
+
+
+def restore_ignored_signal_dispositions(
+    environ: MutableMapping[str, str] | None = None,
+    getsignal_fn: Callable[[int], object] | None = None,
+    signal_fn: Callable[[int, object], object] | None = None,
+    platform_name: str | None = None,
+) -> tuple[str, ...]:
+    """恢复被继承忽略的信号处置（ADR-775），返回恢复的信号名。
+
+    只动 SIGTERM/SIGINT/SIGHUP/SIGCHLD 中处置恰为
+    SIG_IGN 的：SIGINT 回 Python 默认 handler（正常
+    启动口径，bootstrap 期 Ctrl+C 是 KeyboardInterrupt
+    而非信号强杀），其余回 SIG_DFL。正常处置、自定义
+    handler 与未管信号逐字不动；Windows 无 exec 继承
+    忽略处置语义，不动。逃生开关整段跳过；单信号
+    失败降级跳过，守卫不成为新启动失败源。
+    """
+    env = os.environ if environ is None else environ
+    if env.get("TYPETYPE_KEEP_IGNORED_SIGNALS") == "1":
+        return ()
+    platform = sys.platform if platform_name is None else platform_name
+    if platform.startswith("win"):
+        return ()
+    get_handler = signal.getsignal if getsignal_fn is None else getsignal_fn
+    set_handler = signal.signal if signal_fn is None else signal_fn
+    restored: list[str] = []
+    for name in ("SIGTERM", "SIGINT", "SIGHUP", "SIGCHLD"):
+        signum = getattr(signal, name, None)
+        if not isinstance(signum, int):
+            continue
+        try:
+            if get_handler(signum) != signal.SIG_IGN:
+                continue
+            replacement: object = signal.SIG_DFL
+            if name == "SIGINT":
+                replacement = getattr(signal, "default_int_handler", signal.SIG_DFL)
+            set_handler(signum, replacement)
+        except (OSError, ValueError, AttributeError):
+            continue
+        restored.append(name)
+    return tuple(restored)
 
 
 def ensure_inherited_process_state() -> None:
