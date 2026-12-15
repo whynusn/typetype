@@ -1,4 +1,4 @@
-"""启动资源预检单点（ADR-757，内存面续 ADR-766，文件大小面续 ADR-769，栈面续 ADR-770，进程数面续 ADR-772）。
+"""启动资源预检单点（ADR-757，内存面续 ADR-766，文件大小面续 ADR-769，栈面续 ADR-770，进程数面续 ADR-772，CPU 时间面续 ADR-779）。
 
 继承状态（ADR-756）之外，父进程/环境还给启动留了几处
 无人判定、且都实证会咬人的资源面：
@@ -97,6 +97,28 @@
   实探自动反映、不误拦。``--help`` 不受影响。
   ``TYPETYPE_KEEP_PROCESS_LIMIT=1`` 整段跳过
   （不抬升、不退出、不警告，后果自负）。
+- CPU 时间软上限有限（ADR-779）：shell profile 的
+  ``ulimit -t``、systemd 单元的 ``LimitCPU=`` 给
+  进程压一个累计 CPU 秒数上限，软上限到点发
+  SIGXCPU（默认杀进程）、硬上限到点 SIGKILL，
+  且按全部线程 CPU 时间之和计数。GUI 是长驻
+  进程、没有任何有限值够用：实测启动播满约耗
+  2 CPU 秒，硬上限 1 秒播种 30/114 后退出 -9、
+  软/硬 2 秒播种 78/114 后退出 -9，软 60 秒
+  也只是把猝死推迟到累计 60 CPU 秒（打字中途
+  无 flush）。修复：软上限有限时在硬上限内
+  抬到硬上限（硬无穷即抬到无穷——与内存/栈
+  不同，CPU 时间没有「够用的有限下限」，留
+  任何有限值都只是定时猝死，故整段抬满并
+  明说）；硬上限本身有限时抬满后仍警告明说
+  将在累计约该秒数后被系统杀掉，硬上限低于
+  危险线 3 秒（启动本身约耗 2 CPU 秒）时
+  CLI 判定后、播种与 Qt 导入前明说退出 1，
+  ``--help`` 与 worker 分发不受影响。
+  ``TYPETYPE_KEEP_CPU_LIMIT=1`` 整段跳过
+  （不抬升、不退出、不警告，后果自负）。
+  子进程继承抬升后上限；L3 脚本 runner 自设
+  30/35 秒上限不受影响。
 
 仅 main 入口接线（fd/内存抬升在一切判定之前，写探针在
 CLI/显示/单实例判定之后、Qt 导入与播种之前——
@@ -115,22 +137,28 @@ from dataclasses import dataclass
 from pathlib import Path
 
 __all__ = [
+    "DANGER_CPU_LIMIT",
     "DANGER_STACK_LIMIT",
     "KEEP_FILE_SIZE_LIMIT_ENV",
     "KEEP_MEMORY_LIMITS_ENV",
+    "KEEP_CPU_LIMIT_ENV",
     "KEEP_PROCESS_LIMIT_ENV",
     "KEEP_STACK_LIMIT_ENV",
     "TARGET_FILE_SIZE_LIMIT",
     "TARGET_OPEN_FILE_LIMIT",
     "TARGET_PROCESS_LIMIT",
     "TARGET_STACK_LIMIT",
+    "CpuLimitStatus",
     "MemoryLimitStatus",
     "ProcessLimitStatus",
     "WritableProbeFailure",
+    "cpu_limit_problem",
+    "cpu_limit_warning",
     "memory_limit_problem",
     "probe_writable_dirs",
     "process_limit_problem",
     "process_limit_warning",
+    "raise_cpu_soft_limit",
     "raise_file_size_soft_limit",
     "raise_memory_soft_limits",
     "raise_open_file_soft_limit",
@@ -143,6 +171,7 @@ KEEP_MEMORY_LIMITS_ENV = "TYPETYPE_KEEP_MEMORY_LIMITS"
 KEEP_FILE_SIZE_LIMIT_ENV = "TYPETYPE_KEEP_FILE_SIZE_LIMIT"
 KEEP_STACK_LIMIT_ENV = "TYPETYPE_KEEP_STACK_LIMIT"
 KEEP_PROCESS_LIMIT_ENV = "TYPETYPE_KEEP_PROCESS_LIMIT"
+KEEP_CPU_LIMIT_ENV = "TYPETYPE_KEEP_CPU_LIMIT"
 _TRUTHY = frozenset({"1", "true", "yes", "on"})
 _MIB = 1024 * 1024
 
@@ -170,6 +199,13 @@ TARGET_PROCESS_LIMIT = 4096
 _PROCESS_RAISE_HEADROOM = 512
 _PROCESS_WARN_HEADROOM = 128
 _PROCESS_PROBE_THREADS = 16
+
+# CPU 时间危险线（ADR-779）：启动播满实测约耗
+# 2 CPU 秒（全部线程之和），硬上限低于 3 秒时
+# 播种/QML 加载中途必被 SIGKILL，退出明说；
+# 硬上限有限但过危险线时警告继续（猝死只是
+# 推迟，用户可自行决定是否抬高）。
+DANGER_CPU_LIMIT = 3
 
 # 写探针字节数：1 字节在延迟分配/预留块的满盘上可能
 # 假成功，64 KiB + fsync 让 ENOSPC 在探针期暴露。
@@ -638,6 +674,107 @@ def memory_limit_problem(
         "请提高上限后重试（shell 里 ulimit -v / ulimit -d，"
         "systemd 单元里 LimitAS= / LimitDATA=），"
         f"或设置 {KEEP_MEMORY_LIMITS_ENV}=1 跳过此检查。\n"
+    )
+
+
+@dataclass(frozen=True)
+class CpuLimitStatus:
+    """CPU 时间上限预检结果：抬升前软上限与生效值（秒）。
+
+    ``effective`` 为抬升后软上限，-1 表示无穷
+    （RLIM_INFINITY）；有限值表示硬上限封顶，
+    累计 CPU 时间到该秒数进程将被系统杀掉。
+    """
+
+    soft_before: int
+    effective: int
+
+
+def raise_cpu_soft_limit(
+    getrlimit_fn: Callable[[int], tuple[int, int]] | None = None,
+    setrlimit_fn: Callable[[int, tuple[int, int]], None] | None = None,
+    platform_name: str | None = None,
+    environ: dict[str, str] | None = None,
+) -> CpuLimitStatus | None:
+    """把有限的 CPU 时间软上限抬到硬上限，返回预检状态。
+
+    GUI 长驻进程没有任何有限 CPU 上限够用（留任何
+    有限值都只是定时猝死），故与内存/栈「硬无穷
+    只抬到下限」不同：软上限有限时直接抬满硬上限
+    （硬无穷即无穷），调用方明说。软上限已无穷、
+    平台无 resource（Windows）、逃生开关开启或
+    调用失败时返回 None 降级；抬升失败时生效值
+    保持原软上限，仍由调用方按危险线判定。
+    """
+    env = os.environ if environ is None else environ
+    if env.get(KEEP_CPU_LIMIT_ENV, "").strip().lower() in _TRUTHY:
+        return None
+    platform = sys.platform if platform_name is None else platform_name
+    if platform.startswith("win"):
+        return None
+    if getrlimit_fn is None or setrlimit_fn is None:
+        try:
+            import resource
+        except ImportError:
+            return None
+        getrlimit_fn = resource.getrlimit if getrlimit_fn is None else getrlimit_fn
+        setrlimit_fn = resource.setrlimit if setrlimit_fn is None else setrlimit_fn
+        rlimit_cpu = resource.RLIMIT_CPU
+        infinity = resource.RLIM_INFINITY
+    else:
+        rlimit_cpu = 0  # 注入假函数时仅作标识传递
+        infinity = -1
+    try:
+        soft, hard = getrlimit_fn(rlimit_cpu)
+    except (OSError, ValueError, AttributeError):
+        return None
+    if soft == infinity:
+        return None
+    effective = soft
+    if hard != soft:
+        try:
+            setrlimit_fn(rlimit_cpu, (hard, hard))
+            effective = hard
+        except (OSError, ValueError, AttributeError):
+            effective = soft
+    return CpuLimitStatus(soft_before=soft, effective=effective)
+
+
+def cpu_limit_problem(status: CpuLimitStatus | None) -> str | None:
+    """生效值低于危险线时返回明说退出的错误文本，否则 None。"""
+    if status is None or status.effective < 0:
+        return None
+    if status.effective >= DANGER_CPU_LIMIT:
+        return None
+    return (
+        f"错误: 进程 CPU 时间上限过低（{status.effective} 秒），"
+        "typetype 无法启动：启动本身约需 2 秒 CPU 时间，"
+        "强行启动会在加载中途被系统杀掉。\n"
+        "请提高或取消上限后重试（shell 里 ulimit -t，"
+        "systemd 单元里 LimitCPU=），"
+        f"或设置 {KEEP_CPU_LIMIT_ENV}=1 跳过此检查。\n"
+    )
+
+
+def cpu_limit_warning(status: CpuLimitStatus | None) -> str | None:
+    """抬升/封顶形态的明说警告；无事或已判退出时 None。"""
+    if status is None or cpu_limit_problem(status) is not None:
+        return None
+    if status.effective < 0:
+        return (
+            f"警告: 检测到有限的进程 CPU 时间上限"
+            f"（{status.soft_before} 秒），已抬升为无上限："
+            "长驻界面进程累计 CPU 时间到点会被系统"
+            "中途杀掉。如确需保留，设置 "
+            f"{KEEP_CPU_LIMIT_ENV}=1。\n"
+        )
+    return (
+        f"警告: 进程 CPU 时间上限为 {status.effective} 秒，"
+        "累计 CPU 时间到点后 typetype 将被系统杀掉"
+        "（未保存的进度可能丢失）；请提高或取消该"
+        "上限（shell 里 ulimit -t，systemd 单元里 "
+        f"LimitCPU=），或设置 {KEEP_CPU_LIMIT_ENV}=1 "
+        "跳过此检查。\n"
     )
 
 

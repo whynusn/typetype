@@ -795,6 +795,7 @@
 | 776 | [继承定时器与非阻塞标准流预检——父进程 alarm 不再中途杀进程、EAGAIN 不再静默吞输出](./776-inherited-timer-nonblock-stdio-preflight.md) | 2026-12-15 | accepted |
 | 777 | [错模式与异步信号标准流预检——只读 stdout 不再静默假成功、stdin 数据到达不再 SIGIO 杀进程](./777-wrong-mode-async-stdio-preflight.md) | 2026-12-15 | accepted |
 | 778 | [环境配置文件预检——指向 FIFO/特殊设备不再启动无限挂死](./778-special-env-file-preflight.md) | 2026-12-15 | accepted |
+| 779 | [CPU 时间上限预检——有限的 RLIMIT_CPU 不再中途杀进程](./779-cpu-time-limit-preflight.md) | 2026-12-15 | accepted |
 
 ---
 

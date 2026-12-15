@@ -192,6 +192,7 @@ if __name__ == "__main__":
     # 64 以下）时播种静默缺文件、GLib 建不出管道 abort；
     # 硬上限内抬到 4096，仍过低则记下待判定后警告。
     from src.backend.utils.startup_resources import (
+        raise_cpu_soft_limit,
         raise_file_size_soft_limit,
         raise_memory_soft_limits,
         raise_open_file_soft_limit,
@@ -222,6 +223,15 @@ if __name__ == "__main__":
     # 抬升；硬上限本身过低的判定在 CLI 之后（--help
     # 不因内存上限退出），播种与 Qt 导入之前。
     _memory_limits = raise_memory_soft_limits()
+    # ADR-779：CPU 时间软上限有限（ulimit -t /
+    # LimitCPU=）时累计 CPU 秒数到点 SIGXCPU/
+    # SIGKILL 中途杀进程无 flush（硬 1 秒播种
+    # 30/114 退出 -9、软/硬 2 秒播种 78/114
+    # 退出 -9）；GUI 长驻无有限值够用，软上限
+    # 抬满硬上限（硬无穷即无穷），硬上限封顶
+    # 的判定/警告在 CLI 之后（--help 与 worker
+    # 分发不受影响）。
+    _cpu_limit = raise_cpu_soft_limit()
     # ADR-746：文件系统编码非 UTF-8（LC_ALL=C + PYTHONUTF8=0
     # 等）时中文文件名全线 UnicodeEncodeError、首启播种即崩；
     # 任何文件 IO 与 worker 分发之前带 PYTHONUTF8=1 重启自身。
@@ -298,6 +308,22 @@ if __name__ == "__main__":
     _process_warning = process_limit_warning(_process_limit)
     if _process_warning is not None:
         safe_write(sys.stderr, _process_warning)
+    # ADR-779：CPU 时间硬上限低于危险线 3 秒时
+    # 启动中途必被 SIGKILL，在播种与 Qt 导入前
+    # 明说退出 1；硬上限有限过危险线/软上限已
+    # 抬满时警告明说后继续。--help 已退出。
+    from src.backend.utils.startup_resources import (
+        cpu_limit_problem,
+        cpu_limit_warning,
+    )
+
+    _cpu_problem = cpu_limit_problem(_cpu_limit)
+    if _cpu_problem is not None:
+        safe_write(sys.stderr, _cpu_problem)
+        sys.exit(1)
+    _cpu_warning = cpu_limit_warning(_cpu_limit)
+    if _cpu_warning is not None:
+        safe_write(sys.stderr, _cpu_warning)
     # ADR-754：无显示环境在导入 Qt 与播种之前判定，
     # 不再先播种再由 QApplication abort（退出码 134）。
     from src.backend.utils.display_preflight import evaluate_display

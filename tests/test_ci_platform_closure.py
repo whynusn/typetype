@@ -2681,10 +2681,10 @@ def test_inherited_state_wiring_before_everything() -> None:
     # ADR-772 进程数上限错误/警告、ADR-773 SSL 密钥
     # 日志警告、ADR-774 SSL 证书警告、ADR-775 继承
     # 信号忽略警告、ADR-776 非阻塞标准流/间隔
-    # 定时器警告、ADR-778 特殊环境文件警告同走
-    # safe_write
-    # （4 → 5 → 6 → 7 → 9 → 10 → 11 → 13 → 14 → 15 → 16 → 18 → 19）
-    assert len(re.findall(r"safe_write\(\s*sys\.", main_text)) == 19
+    # 定时器警告、ADR-778 特殊环境文件警告、ADR-779
+    # CPU 时间上限错误/警告同走 safe_write
+    # （4 → 5 → 6 → 7 → 9 → 10 → 11 → 13 → 14 → 15 → 16 → 18 → 19 → 21）
+    assert len(re.findall(r"safe_write\(\s*sys\.", main_text)) == 21
     # 程序化 bootstrap 不改宿主进程的流与 umask
     bootstrap_text = main_text[main_text.index("def bootstrap(") :]
     assert "ensure_inherited_process_state" not in bootstrap_text
@@ -5932,3 +5932,192 @@ def test_special_env_files_launch_and_escape_hatch(tmp_path: Path) -> None:
     )
     bootstrap_text = main_text[main_text.index("def bootstrap(") :]
     assert "sanitize_special_env_files" not in bootstrap_text
+
+
+def test_cpu_limit_matrix() -> None:
+    """ADR-779：软上限抬满硬上限，硬封顶警告/危险线退出。"""
+    import sys
+
+    sys.path.insert(0, str(ROOT))
+    from src.backend.utils.startup_resources import (
+        CpuLimitStatus,
+        cpu_limit_problem,
+        cpu_limit_warning,
+        raise_cpu_soft_limit,
+    )
+
+    calls: list[tuple[int, tuple[int, int]]] = []
+
+    def fake_set(which: int, value: tuple[int, int]) -> None:
+        calls.append((which, value))
+
+    # 软有限、硬无穷：抬到无穷并明说（无有限值够长驻进程用）
+    status = raise_cpu_soft_limit(
+        getrlimit_fn=lambda _w: (2, -1), setrlimit_fn=fake_set, environ={}
+    )
+    assert status == CpuLimitStatus(soft_before=2, effective=-1)
+    assert calls == [(0, (-1, -1))]
+    warning = cpu_limit_warning(status)
+    assert warning is not None and "已抬升为无上限" in warning
+    assert "TYPETYPE_KEEP_CPU_LIMIT=1" in warning
+    assert cpu_limit_problem(status) is None
+    # 软低、硬有限过危险线：抬到硬上限，警告将被杀掉
+    calls.clear()
+    status = raise_cpu_soft_limit(
+        getrlimit_fn=lambda _w: (5, 60), setrlimit_fn=fake_set, environ={}
+    )
+    assert status == CpuLimitStatus(soft_before=5, effective=60)
+    assert calls == [(0, (60, 60))]
+    warning = cpu_limit_warning(status)
+    assert warning is not None and "上限为 60 秒" in warning
+    assert cpu_limit_problem(status) is None
+    # 软硬同为危险线下：不抬升，明说退出文本、无警告
+    calls.clear()
+    status = raise_cpu_soft_limit(
+        getrlimit_fn=lambda _w: (1, 1), setrlimit_fn=fake_set, environ={}
+    )
+    assert status == CpuLimitStatus(soft_before=1, effective=1)
+    assert calls == []
+    problem = cpu_limit_problem(status)
+    assert problem is not None and "CPU 时间上限过低（1 秒）" in problem
+    assert cpu_limit_warning(status) is None
+    # 软上限已无穷：逐字不动
+    assert (
+        raise_cpu_soft_limit(
+            getrlimit_fn=lambda _w: (-1, -1), setrlimit_fn=fake_set, environ={}
+        )
+        is None
+    )
+    # 逃生开关整段跳过；Windows 不动；抬升失败保持原值判定
+    assert (
+        raise_cpu_soft_limit(
+            getrlimit_fn=lambda _w: (1, 1),
+            setrlimit_fn=fake_set,
+            environ={"TYPETYPE_KEEP_CPU_LIMIT": "1"},
+        )
+        is None
+    )
+    assert (
+        raise_cpu_soft_limit(
+            getrlimit_fn=lambda _w: (1, 1),
+            setrlimit_fn=fake_set,
+            platform_name="win32",
+            environ={},
+        )
+        is None
+    )
+
+    def failing_set(_which: int, _value: tuple[int, int]) -> None:
+        raise OSError("denied")
+
+    status = raise_cpu_soft_limit(
+        getrlimit_fn=lambda _w: (2, -1), setrlimit_fn=failing_set, environ={}
+    )
+    assert status == CpuLimitStatus(soft_before=2, effective=2)
+    assert cpu_limit_problem(status) is not None
+    assert cpu_limit_problem(None) is None
+    assert cpu_limit_warning(None) is None
+
+
+def test_cpu_limit_launch_and_escape_hatch(tmp_path: Path) -> None:
+    """ADR-779：软 2 硬无穷抬升播满；硬 1 明说退出；逃生开关原样被杀。"""
+    import os
+    import shutil
+    import subprocess
+    import sys
+    import time
+
+    if sys.platform.startswith("win"):
+        return
+    import resource
+
+    infinity = resource.RLIM_INFINITY
+
+    def launch(name: str, soft: int, hard: int, extra_env=None, argv=()):
+        home = tmp_path / name
+        home.mkdir()
+        (home / "run").mkdir()
+        env = {
+            **os.environ,
+            "HOME": str(home),
+            "XDG_CONFIG_HOME": str(home / ".config"),
+            "XDG_DATA_HOME": str(home / ".local" / "share"),
+            "XDG_CACHE_HOME": str(home / ".cache"),
+            "XDG_RUNTIME_DIR": str(home / "run"),
+            "QT_QPA_PLATFORM": "offscreen",
+            **(extra_env or {}),
+        }
+
+        def preexec() -> None:
+            resource.setrlimit(resource.RLIMIT_CPU, (soft, hard))
+
+        err_file = tmp_path / f"{name}-stderr.txt"
+        out_file = tmp_path / f"{name}-stdout.txt"
+        with (
+            err_file.open("w", encoding="utf-8") as err_handle,
+            out_file.open("w", encoding="utf-8") as out_handle,
+        ):
+            proc = subprocess.Popen(
+                [sys.executable, "main.py", *argv],
+                cwd=ROOT,
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=out_handle,
+                stderr=err_handle,
+                preexec_fn=preexec,
+            )
+            try:
+                deadline = time.monotonic() + 60
+                seeded = 0
+                while time.monotonic() < deadline:
+                    seeded = len([p for p in home.rglob("*") if p.is_file()])
+                    if seeded >= 100 and proc.poll() is None:
+                        break
+                    if proc.poll() is not None:
+                        break
+                    time.sleep(0.2)
+                text = err_file.read_text(encoding="utf-8", errors="replace")
+                out_text = out_file.read_text(encoding="utf-8", errors="replace")
+                seeded = len([p for p in home.rglob("*") if p.is_file()])
+                shutil.rmtree(home, ignore_errors=True)
+                return proc, seeded, text, out_text
+            finally:
+                if proc.poll() is None:
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=30)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                        proc.wait(timeout=30)
+
+    # 软上限 2 秒、硬无穷：抬升明说后播满存活，不再中途被杀
+    proc, seeded, text, _out = launch("soft-low", 2, infinity)
+    assert seeded >= 100
+    assert "已抬升为无上限" in text
+    assert "TYPETYPE_KEEP_CPU_LIMIT=1" in text
+    assert "Traceback" not in text
+    # 硬上限 1 秒：危险线下明说退出 1、零播种
+    proc, seeded, text, _out = launch("hard-danger", 1, 1)
+    assert proc.returncode == 1
+    assert seeded == 0
+    assert "CPU 时间上限过低（1 秒）" in text
+    # 逃生开关：不抬升不退出不警告，硬 1 秒播种中途
+    # 累计 CPU 到点原样被系统杀掉（2 秒时播满约耗
+    # 1.97 CPU 秒、计数先到 100，竞态不稳定不用）
+    proc, seeded, text, _out = launch("keep", 1, 1, {"TYPETYPE_KEEP_CPU_LIMIT": "1"})
+    assert proc.returncode in (-9, -24)
+    assert "CPU 时间上限" not in text
+    assert seeded < 114
+    # --help 不受影响：硬上限 1 秒下照常输出帮助退出 0
+    proc, seeded, text, out_text = launch("help", 1, 1, argv=("--help",))
+    assert proc.returncode == 0
+    assert "用法" in out_text
+    assert "CPU 时间上限" not in text
+    # 接线顺序：抬升在 worker 分发之前，bootstrap 不改宿主上限
+    main_text = (ROOT / "main.py").read_text(encoding="utf-8")
+    assert main_text.index("raise_cpu_soft_limit()") < main_text.index(
+        "_dispatch_worker(sys.argv)"
+    )
+    bootstrap_text = main_text[main_text.index("def bootstrap(") :]
+    assert "raise_cpu_soft_limit" not in bootstrap_text
+    assert "cpu_limit_problem" not in bootstrap_text
