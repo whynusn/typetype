@@ -72,10 +72,31 @@ if __name__ == "__main__":
         repair_wrong_mode_standard_fds,
         restore_ignored_signal_dispositions,
         safe_write,
+        sanitize_inherited_path,
         sanitize_special_env_files,
     )
 
     ensure_inherited_process_state()
+    # ADR-780：继承的 PATH 空/相对条目——空条目与
+    # "." 都指当前目录，相对条目按执行时当前目录
+    # 解析；从不可信目录启动时同名假 fc-list/
+    # loginctl/wl-paste 会被当系统工具执行（实测
+    # PATH=. 与 PATH=:/usr/bin 双双中招），PATH
+    # 为空串时查找面只剩当前目录、真工具全找不到。
+    # worker 分发与一切子进程之前剔除空/相对条目
+    # 并明说，绝对条目逐字保留，剔完为空回落
+    # defpath，子进程继承净化后环境。
+    _removed_path_entries = sanitize_inherited_path()
+    if _removed_path_entries:
+        safe_write(
+            sys.stderr,
+            "警告: 检测到 PATH 含空/相对条目（"
+            + "、".join(repr(entry) for entry in _removed_path_entries)
+            + "），已剔除：当前目录里的同名程序不再被"
+            "当作系统工具（fc-list/loginctl/wl-paste）"
+            "执行。如确需保留，设置 "
+            "TYPETYPE_KEEP_INHERITED_PATH=1。\n",
+        )
     # ADR-778：OPENSSL_CONF/FONTCONFIG_FILE/
     # QT_QUICK_CONTROLS_CONF 指向 FIFO
     # 或 /dev/zero 之类特殊文件时，读取方打开即阻塞

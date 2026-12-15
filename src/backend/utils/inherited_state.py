@@ -114,6 +114,28 @@ TYPETYPE_KEEP_SPECIAL_ENV_FILES=1 整段跳过。
 ``TZ``（``:/path``）指向 FIFO 时解释器初始
 化 tzset 即挂（``python3 -c`` 同挂），应用
 代码够不着，记局限。
+继承的 PATH 相对/空条目（ADR-780）：应用以裸名
+拉起 ``fc-list``（字体枚举）、``loginctl``
+（显示服务器探测）、``wl-paste``（Wayland
+剪贴板）等系统工具，查找走继承的 ``PATH``。
+POSIX 口径下空条目与 ``.`` 都指当前目录，
+相对条目按执行时当前目录解析：从不可信目录
+（下载目录、解压的压缩包、共享目录）启动且
+PATH 含空/相对条目时，目录里同名的假
+``fc-list``/``loginctl`` 启动即被执行（实测
+PATH=. 与 PATH=:/usr/bin 两形态 marker 双双
+落盘），``wl-paste`` 亦同。PATH 为空串时
+查找面只剩当前目录（``os.get_exec_path``
+返回 ``['']``），真工具全找不到、假工具
+照样执行。修复在 main 最前剔除空/相对条目
+并明说，绝对条目逐字保留；剔完为空时回落
+``os.defpath``（/bin:/usr/bin）保真工具
+可达；PATH 未设时解释器本就用 defpath，
+逐字不动。绝对但可写目录（如 /tmp）是
+用户显式配置，不在此判定。逃生开关
+TYPETYPE_KEEP_INHERITED_PATH=1 整段跳过；
+Windows 的 PATH 语义与 CreateProcess
+当前目录查找不同，不动记局限。
 """
 
 from __future__ import annotations
@@ -134,6 +156,7 @@ __all__ = [
     "normalize_umask",
     "repair_wrong_mode_standard_fds",
     "restore_ignored_signal_dispositions",
+    "sanitize_inherited_path",
     "sanitize_special_env_files",
     "safe_write",
 ]
@@ -565,3 +588,41 @@ def sanitize_special_env_files(
                 continue
             removed.append(name)
     return tuple(removed)
+
+
+def sanitize_inherited_path(
+    environ: MutableMapping[str, str] | None = None,
+    platform_name: str | None = None,
+) -> tuple[str, ...]:
+    """剔除 PATH 的空/相对条目，返回被剔除的条目（ADR-780）。
+
+    空条目与 ``.`` 在 POSIX 查找口径下都指当前
+    目录，相对条目按执行时当前目录解析：从不可
+    信目录启动时，目录里同名的假 ``fc-list`` /
+    ``loginctl`` / ``wl-paste`` 会被当系统工具
+    执行。只剔空/相对条目，绝对条目（含不存在、
+    重复）逐字保留；剔完为空（PATH 为空串或只
+    剩相对条目）时回落 ``os.defpath``，真工具
+    仍可达。PATH 未设逐字不动（解释器查找本就
+    用 defpath）；Windows、逃生开关整段跳过；
+    写入失败降级返回空，守卫不成为新启动失败源。
+    """
+    env = os.environ if environ is None else environ
+    if env.get("TYPETYPE_KEEP_INHERITED_PATH") == "1":
+        return ()
+    platform = sys.platform if platform_name is None else platform_name
+    if platform.startswith("win"):
+        return ()
+    raw = env.get("PATH")
+    if raw is None:
+        return ()
+    entries = raw.split(os.pathsep)
+    kept = [entry for entry in entries if os.path.isabs(entry)]
+    removed = tuple(entry for entry in entries if not os.path.isabs(entry))
+    if not removed:
+        return ()
+    try:
+        env["PATH"] = os.pathsep.join(kept) if kept else os.defpath
+    except (KeyError, TypeError):
+        return ()
+    return removed

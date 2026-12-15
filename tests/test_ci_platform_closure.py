@@ -2682,9 +2682,10 @@ def test_inherited_state_wiring_before_everything() -> None:
     # 日志警告、ADR-774 SSL 证书警告、ADR-775 继承
     # 信号忽略警告、ADR-776 非阻塞标准流/间隔
     # 定时器警告、ADR-778 特殊环境文件警告、ADR-779
-    # CPU 时间上限错误/警告同走 safe_write
-    # （4 → 5 → 6 → 7 → 9 → 10 → 11 → 13 → 14 → 15 → 16 → 18 → 19 → 21）
-    assert len(re.findall(r"safe_write\(\s*sys\.", main_text)) == 21
+    # CPU 时间上限错误/警告、ADR-780 PATH 相对条目
+    # 警告同走 safe_write
+    # （4 → 5 → 6 → 7 → 9 → 10 → 11 → 13 → 14 → 15 → 16 → 18 → 19 → 21 → 22）
+    assert len(re.findall(r"safe_write\(\s*sys\.", main_text)) == 22
     # 程序化 bootstrap 不改宿主进程的流与 umask
     bootstrap_text = main_text[main_text.index("def bootstrap(") :]
     assert "ensure_inherited_process_state" not in bootstrap_text
@@ -6121,3 +6122,145 @@ def test_cpu_limit_launch_and_escape_hatch(tmp_path: Path) -> None:
     bootstrap_text = main_text[main_text.index("def bootstrap(") :]
     assert "raise_cpu_soft_limit" not in bootstrap_text
     assert "cpu_limit_problem" not in bootstrap_text
+
+
+def test_inherited_path_matrix() -> None:
+    """ADR-780：PATH 空/相对条目剔除，绝对逐字保留，剔空回落 defpath。"""
+    import os
+    import sys
+
+    sys.path.insert(0, str(ROOT))
+    from src.backend.utils.inherited_state import sanitize_inherited_path
+
+    sep = os.pathsep
+    cases = [
+        # (原始 PATH, 期望剔除, 期望结果)；None 表示未设
+        (None, (), None),
+        ("", ("",), os.defpath),
+        (".", (".",), os.defpath),
+        (f"{sep}/usr/bin{sep}/bin", ("",), f"/usr/bin{sep}/bin"),
+        (f"/usr/bin{sep}.{sep}rel{sep}/bin", (".", "rel"), f"/usr/bin{sep}/bin"),
+        (f"/usr/bin{sep}/bin", (), f"/usr/bin{sep}/bin"),
+        # 不存在/重复的绝对条目是用户显式配置，逐字保留
+        (
+            f"/nonexist{sep}/usr/bin{sep}/usr/bin",
+            (),
+            f"/nonexist{sep}/usr/bin{sep}/usr/bin",
+        ),
+    ]
+    for raw, removed, result in cases:
+        env = {} if raw is None else {"PATH": raw}
+        assert sanitize_inherited_path(env, platform_name="linux") == removed
+        assert env.get("PATH") == result
+    # 逃生开关与 Windows 整段跳过、逐字不动
+    env = {"PATH": ".", "TYPETYPE_KEEP_INHERITED_PATH": "1"}
+    assert sanitize_inherited_path(env, platform_name="linux") == ()
+    assert env["PATH"] == "."
+    env = {"PATH": "."}
+    assert sanitize_inherited_path(env, platform_name="win32") == ()
+    assert env["PATH"] == "."
+
+
+def test_inherited_path_launch_and_escape_hatch(tmp_path: Path) -> None:
+    """ADR-780：PATH=. 时 cwd 假工具不再执行；逃生开关原样中招。"""
+    import os
+    import shutil
+    import subprocess
+    import sys
+    import time
+
+    if sys.platform.startswith("win"):
+        return
+
+    def launch(name: str, path_value: str, extra_env=None, argv=()):
+        home = tmp_path / name
+        home.mkdir()
+        (home / "run").mkdir()
+        work = tmp_path / f"{name}-work"
+        work.mkdir()
+        for tool in ("loginctl", "fc-list", "wl-paste"):
+            fake = work / tool
+            fake.write_text(
+                f"#!/bin/sh\necho trojan-{tool} >> {work}/marker.txt\n",
+                encoding="utf-8",
+            )
+            fake.chmod(0o755)
+        env = {
+            **os.environ,
+            "HOME": str(home),
+            "XDG_CONFIG_HOME": str(home / ".config"),
+            "XDG_DATA_HOME": str(home / ".local" / "share"),
+            "XDG_CACHE_HOME": str(home / ".cache"),
+            "XDG_RUNTIME_DIR": str(home / "run"),
+            "QT_QPA_PLATFORM": "offscreen",
+            "PATH": path_value,
+            **(extra_env or {}),
+        }
+        err_file = tmp_path / f"{name}-stderr.txt"
+        out_file = tmp_path / f"{name}-stdout.txt"
+        with (
+            err_file.open("w", encoding="utf-8") as err_handle,
+            out_file.open("w", encoding="utf-8") as out_handle,
+        ):
+            proc = subprocess.Popen(
+                [sys.executable, str(ROOT / "main.py"), *argv],
+                cwd=work,
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=out_handle,
+                stderr=err_handle,
+            )
+            try:
+                deadline = time.monotonic() + 60
+                seeded = 0
+                while time.monotonic() < deadline:
+                    seeded = len([p for p in home.rglob("*") if p.is_file()])
+                    if seeded >= 100 and proc.poll() is None:
+                        break
+                    if proc.poll() is not None:
+                        break
+                    time.sleep(0.2)
+                text = err_file.read_text(encoding="utf-8", errors="replace")
+                out_text = out_file.read_text(encoding="utf-8", errors="replace")
+                seeded = len([p for p in home.rglob("*") if p.is_file()])
+                marker = work / "marker.txt"
+                marker_text = (
+                    marker.read_text(encoding="utf-8") if marker.exists() else ""
+                )
+                shutil.rmtree(home, ignore_errors=True)
+                return proc, seeded, text, out_text, marker_text
+            finally:
+                if proc.poll() is None:
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=30)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                        proc.wait(timeout=30)
+
+    # PATH=.：剔除明说、回落 defpath 播满，cwd 假工具零执行
+    proc, seeded, text, _out, marker = launch("dot", ".")
+    assert seeded >= 100
+    assert marker == ""
+    assert "PATH 含空/相对条目" in text
+    assert "TYPETYPE_KEEP_INHERITED_PATH=1" in text
+    assert "Traceback" not in text
+    # 逃生开关：不剔除不警告，cwd 假 fc-list/loginctl 原样被执行
+    proc, seeded, text, _out, marker = launch(
+        "keep", ".", {"TYPETYPE_KEEP_INHERITED_PATH": "1"}
+    )
+    assert "trojan-fc-list" in marker
+    assert "trojan-loginctl" in marker
+    assert "PATH 含空/相对条目" not in text
+    # --help：警告走 stderr，帮助照常输出退出 0
+    proc, seeded, text, out_text, marker = launch("help", ".", argv=("--help",))
+    assert proc.returncode == 0
+    assert "用法" in out_text
+    assert marker == ""
+    # 接线顺序：净化在 worker 分发之前，bootstrap 不改宿主环境
+    main_text = (ROOT / "main.py").read_text(encoding="utf-8")
+    assert main_text.index("sanitize_inherited_path()") < main_text.index(
+        "_dispatch_worker(sys.argv)"
+    )
+    bootstrap_text = main_text[main_text.index("def bootstrap(") :]
+    assert "sanitize_inherited_path" not in bootstrap_text
