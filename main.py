@@ -69,11 +69,33 @@ if __name__ == "__main__":
         clear_nonblocking_standard_fds,
         disarm_inherited_interval_timers,
         ensure_inherited_process_state,
+        repair_wrong_mode_standard_fds,
         restore_ignored_signal_dispositions,
         safe_write,
     )
 
     ensure_inherited_process_state()
+    # ADR-777：错模式标准 fd——只读 stdout 让 --help
+    # 静默零输出退出 0、只读 stderr 让错误说明整段
+    # 丢失、只写 stdin 让 worker 读不到输入；以
+    # devnull 占位修复并明说，警告路由到未被修复的
+    # 输出流保可见（stderr 被修复时走 stdout）。
+    _repaired_fds = repair_wrong_mode_standard_fds()
+    if _repaired_fds:
+        _warn_stream = (
+            sys.stdout
+            if "stderr" in _repaired_fds and "stdout" not in _repaired_fds
+            else sys.stderr
+        )
+        safe_write(
+            _warn_stream,
+            "警告: 检测到访问模式不对的标准流（"
+            + "、".join(_repaired_fds)
+            + "），已以空设备占位：判定输出与 worker"
+            "输入不再因模式不对静默丢失。如确需保留，"
+            "设置 TYPETYPE_KEEP_WRONG_MODE_STDIO=1。\n",
+        )
+        del _warn_stream
     # ADR-776：继承的非阻塞标准 fd 与间隔定时器——
     # O_NONBLOCK 跨 exec 保留时满管道 --help 静默零
     # 输出、worker stdin 假成功；ITIMER_* 跨 exec
@@ -84,10 +106,11 @@ if __name__ == "__main__":
     if _cleared_fds:
         safe_write(
             sys.stderr,
-            "警告: 检测到继承的非阻塞标准流（"
+            "警告: 检测到继承的非阻塞/异步信号标准流（"
             + "、".join(_cleared_fds)
             + "），已恢复阻塞模式：判定输出与 worker"
-            "输入不再因 EAGAIN 静默丢失。如确需保留，"
+            "输入不再因 EAGAIN 静默丢失、数据到达不再"
+            "以 SIGIO 杀进程。如确需保留，"
             "设置 TYPETYPE_KEEP_NONBLOCK_STDIO=1。\n",
         )
     _disarmed_timers = disarm_inherited_interval_timers()

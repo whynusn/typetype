@@ -76,6 +76,24 @@ TYPETYPE_KEEP_INHERITED_TIMERS=1 /
 TYPETYPE_KEEP_NONBLOCK_STDIO=1 分别整段跳过。
 应用自有 alarm（regex worker 的 1 秒自限）在分发
 后才设置，不受影响。
+
+错模式标准 fd 与异步信号标志（ADR-777）：标准
+fd 的访问模式同样跨 exec 保留，父进程把只读
+文件 dup 到 stdout 时 ``--help`` 写出 EBADF 被
+safe_write 吞掉、静默零输出退出 0（假成功），
+只读 stderr 让未知参数的错误说明整段丢失，只
+写 stdin 让 worker 读不到输入。修复在 main 最
+前把模式不对的 fd 以 devnull 占位（stdin 只读、
+stdout/stderr 只写）并明说，警告路由到未被修
+复的输出流保可见；O_ASYNC 同为打开文件描述
+状态，stdin 管道带 O_ASYNC+属主为本进程时数
+据一到 SIGIO 默认杀进程（实测播种 30 时退出
+-29），与 O_NONBLOCK 同单点一并清掉。逃生开
+关 TYPETYPE_KEEP_WRONG_MODE_STDIO=1 /
+TYPETYPE_KEEP_NONBLOCK_STDIO=1 分别整段跳过。
+O_PATH/目录形态的标准 fd 在解释器预初始化
+init_sys_streams 即 fatal，应用代码够不着，
+记局限。
 """
 
 from __future__ import annotations
@@ -93,6 +111,7 @@ __all__ = [
     "ensure_standard_streams",
     "ensure_utf8_output_streams",
     "normalize_umask",
+    "repair_wrong_mode_standard_fds",
     "restore_ignored_signal_dispositions",
     "safe_write",
 ]
@@ -297,15 +316,17 @@ def clear_nonblocking_standard_fds(
     setfl_fn: Callable[[int, int], object] | None = None,
     platform_name: str | None = None,
 ) -> tuple[str, ...]:
-    """清掉标准 fd 继承的 O_NONBLOCK，返回清过的流名。
+    """清掉标准 fd 继承的 O_NONBLOCK/O_ASYNC，返回清过的流名。
 
-    O_NONBLOCK 是打开文件描述的状态，跨 exec 保留：
+    两者都是打开文件描述的状态，跨 exec 保留：
     异步日志管道或事件循环拉起的应用，stdout/stderr
     写满管道即 EAGAIN（--help 静默零输出、警告与
     日志丢失），stdin 非阻塞让 worker 协议读不到
-    输入即假成功。只清 0/1/2 的该位，其余标志逐字
-    保留；阻塞形态、Windows、逃生开关不动；单 fd
-    失败降级跳过，守卫不成为新启动失败源。
+    输入即假成功；stdin 带 O_ASYNC 且属主为本进程
+    时数据一到 SIGIO 默认杀进程（ADR-777 实测播种
+    30 时退出 -29）。只清 0/1/2 的这两位，其余标志
+    逐字保留；阻塞形态、Windows、逃生开关不动；
+    单 fd 失败降级跳过，守卫不成为新启动失败源。
     """
     env = os.environ if environ is None else environ
     if env.get("TYPETYPE_KEEP_NONBLOCK_STDIO") == "1":
@@ -313,7 +334,7 @@ def clear_nonblocking_standard_fds(
     platform = sys.platform if platform_name is None else platform_name
     if platform.startswith("win"):
         return ()
-    nonblock = getattr(os, "O_NONBLOCK", 0)
+    nonblock = getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_ASYNC", 0)
     if not nonblock:
         return ()
     if getfl_fn is None or setfl_fn is None:
@@ -384,3 +405,77 @@ def disarm_inherited_interval_timers(
             continue
         disarmed.append(name)
     return tuple(disarmed)
+
+
+def _replace_fd_with_devnull(fd: int, name: str) -> bool:
+    """把错模式标准 fd 以 devnull 占位（模式与流向一致）。"""
+    try:
+        devnull_fd = os.open(
+            os.devnull, os.O_RDONLY if name == "stdin" else os.O_WRONLY
+        )
+    except OSError:
+        return False
+    try:
+        if devnull_fd != fd:
+            os.dup2(devnull_fd, fd)
+            os.close(devnull_fd)
+    except OSError:
+        try:
+            os.close(devnull_fd)
+        except OSError:
+            pass
+        return False
+    return True
+
+
+def repair_wrong_mode_standard_fds(
+    environ: MutableMapping[str, str] | None = None,
+    getfl_fn: Callable[[int], int] | None = None,
+    replace_fn: Callable[[int, str], bool] | None = None,
+    platform_name: str | None = None,
+) -> tuple[str, ...]:
+    """修复访问模式不对的标准 fd，返回被修复的流名（ADR-777）。
+
+    stdin 只许 O_RDONLY/O_RDWR、stdout/stderr 只许
+    O_WRONLY/O_RDWR：只读 stdout 让 --help 静默零
+    输出退出 0、只读 stderr 让错误说明整段丢失、
+    只写 stdin 让 worker 读不到输入。错模式 fd 以
+    devnull 占位后既有 sys 流对象写/读随之落到
+    devnull，不再 EBADF；模式正确逐字不动。
+    Windows 无此语义、逃生开关整段跳过；单 fd
+    失败降级跳过，守卫不成为新启动失败源。
+    """
+    env = os.environ if environ is None else environ
+    if env.get("TYPETYPE_KEEP_WRONG_MODE_STDIO") == "1":
+        return ()
+    platform = sys.platform if platform_name is None else platform_name
+    if platform.startswith("win"):
+        return ()
+    if getfl_fn is None:
+        try:
+            import fcntl
+        except ImportError:
+            return ()
+        getfl_fn = lambda fd: fcntl.fcntl(fd, fcntl.F_GETFL)  # noqa: E731
+    replace = _replace_fd_with_devnull if replace_fn is None else replace_fn
+    accmode = getattr(os, "O_ACCMODE", 0o3)
+    repaired: list[str] = []
+    for fd, name, _mode in _STREAMS:
+        try:
+            flags = getfl_fn(fd)
+        except (OSError, ValueError, AttributeError):
+            continue
+        access = flags & accmode
+        if name == "stdin":
+            wrong = access not in (os.O_RDONLY, os.O_RDWR)
+        else:
+            wrong = access not in (os.O_WRONLY, os.O_RDWR)
+        if not wrong:
+            continue
+        try:
+            if not replace(fd, name):
+                continue
+        except (OSError, ValueError, AttributeError):
+            continue
+        repaired.append(name)
+    return tuple(repaired)

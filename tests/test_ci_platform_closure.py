@@ -5530,3 +5530,245 @@ def test_inherited_timer_nonblock_launch_and_escape_hatch(tmp_path: Path) -> Non
     bootstrap_text = main_text[main_text.index("def bootstrap(") :]
     assert "clear_nonblocking_standard_fds" not in bootstrap_text
     assert "disarm_inherited_interval_timers" not in bootstrap_text
+
+
+def test_wrong_mode_stdio_and_async_flag_matrix() -> None:
+    """ADR-777：错模式判定矩阵、O_ASYNC 同清、逃生/Windows/失败降级。"""
+    import os
+    import sys
+
+    sys.path.insert(0, str(ROOT))
+    from src.backend.utils.inherited_state import (
+        clear_nonblocking_standard_fds,
+        repair_wrong_mode_standard_fds,
+    )
+
+    if not getattr(os, "O_ASYNC", 0):
+        return
+    # stdin 只写、stdout 只读为错模式；stderr 双向合法不动
+    flags = {0: os.O_WRONLY, 1: os.O_RDONLY, 2: os.O_RDWR}
+    replaced: list[tuple[int, str]] = []
+    repaired = repair_wrong_mode_standard_fds(
+        environ={},
+        getfl_fn=lambda fd: flags[fd],
+        replace_fn=lambda fd, name: replaced.append((fd, name)) or True,
+        platform_name="linux",
+    )
+    assert repaired == ("stdin", "stdout")
+    assert replaced == [(0, "stdin"), (1, "stdout")]
+    # 合法模式全不动
+    ok_flags = {0: os.O_RDONLY, 1: os.O_WRONLY, 2: os.O_WRONLY}
+    assert (
+        repair_wrong_mode_standard_fds(
+            environ={},
+            getfl_fn=lambda fd: ok_flags[fd],
+            replace_fn=lambda fd, name: True,
+            platform_name="linux",
+        )
+        == ()
+    )
+    # 逃生开关与 Windows 整段跳过
+    for environ, platform in (
+        ({"TYPETYPE_KEEP_WRONG_MODE_STDIO": "1"}, "linux"),
+        ({}, "win32"),
+    ):
+        assert (
+            repair_wrong_mode_standard_fds(
+                environ=environ,
+                getfl_fn=lambda fd: flags[fd],
+                replace_fn=lambda fd, name: True,
+                platform_name=platform,
+            )
+            == ()
+        )
+
+    # 单 fd 判定/占位失败降级跳过，其余照常修复
+    def flaky_getfl(fd: int) -> int:
+        if fd == 0:
+            raise OSError("boom")
+        return flags[fd]
+
+    assert (
+        repair_wrong_mode_standard_fds(
+            environ={},
+            getfl_fn=flaky_getfl,
+            replace_fn=lambda fd, name: name != "stdout",
+            platform_name="linux",
+        )
+        == ()
+    )
+    # O_ASYNC 与 O_NONBLOCK 同清、其余标志保留
+    async_flags = {
+        0: os.O_RDONLY | os.O_ASYNC,
+        1: os.O_WRONLY,
+        2: os.O_WRONLY | os.O_NONBLOCK | os.O_APPEND,
+    }
+    cleared = clear_nonblocking_standard_fds(
+        environ={},
+        getfl_fn=lambda fd: async_flags[fd],
+        setfl_fn=lambda fd, value: async_flags.__setitem__(fd, value),
+        platform_name="linux",
+    )
+    assert cleared == ("stdin", "stderr")
+    assert async_flags[0] == os.O_RDONLY
+    assert async_flags[2] == os.O_WRONLY | os.O_APPEND
+
+
+def test_wrong_mode_stdio_launch_and_escape_hatch(tmp_path: Path) -> None:
+    """ADR-777：只读 stdout 警告可见、只读 stderr 警告改道、O_ASYNC 不再杀进程。"""
+    import fcntl
+    import os
+    import shutil
+    import signal
+    import subprocess
+    import sys
+    import time
+
+    if not getattr(os, "O_ASYNC", 0) or not hasattr(signal, "SIGIO"):
+        return
+    env = {**os.environ, "QT_QPA_PLATFORM": "offscreen"}
+    # 只读 stdout 的 --help：退出 0、警告走 stderr 明说（不再静默假成功）
+    ro_path = tmp_path / "ro.txt"
+    ro_path.touch()
+    ro_fd = os.open(ro_path, os.O_RDONLY)
+    try:
+        proc = subprocess.run(
+            [sys.executable, "main.py", "--help"],
+            cwd=ROOT,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=ro_fd,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=60,
+        )
+    finally:
+        os.close(ro_fd)
+    assert proc.returncode == 0
+    assert "访问模式不对的标准流（stdout）" in proc.stderr
+    assert "TYPETYPE_KEEP_WRONG_MODE_STDIO=1" in proc.stderr
+    # 只读 stderr 的未知参数：退出 2、警告改道 stdout 保可见
+    ro_fd = os.open(ro_path, os.O_RDONLY)
+    try:
+        proc = subprocess.run(
+            [sys.executable, "main.py", "--nope-xyz"],
+            cwd=ROOT,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=ro_fd,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=60,
+        )
+    finally:
+        os.close(ro_fd)
+    assert proc.returncode == 2
+    assert "访问模式不对的标准流（stderr）" in proc.stdout
+    # 逃生开关：不修复不警告（后果自负）
+    ro_fd = os.open(ro_path, os.O_RDONLY)
+    try:
+        proc = subprocess.run(
+            [sys.executable, "main.py", "--help"],
+            cwd=ROOT,
+            env={**env, "TYPETYPE_KEEP_WRONG_MODE_STDIO": "1"},
+            stdin=subprocess.DEVNULL,
+            stdout=ro_fd,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=60,
+        )
+    finally:
+        os.close(ro_fd)
+    assert proc.returncode == 0
+    assert "访问模式不对" not in proc.stderr
+
+    def launch_async(name: str, extra_env: dict[str, str]):
+        home = tmp_path / name
+        home.mkdir()
+        (home / "run").mkdir()
+        launch_env = {
+            **env,
+            "HOME": str(home),
+            "XDG_CONFIG_HOME": str(home / ".config"),
+            "XDG_DATA_HOME": str(home / ".local" / "share"),
+            "XDG_CACHE_HOME": str(home / ".cache"),
+            "XDG_RUNTIME_DIR": str(home / "run"),
+            **extra_env,
+        }
+        read_fd, write_fd = os.pipe()
+
+        def set_async() -> None:
+            fcntl.fcntl(0, fcntl.F_SETOWN, os.getpid())
+            current = fcntl.fcntl(0, fcntl.F_GETFL)
+            fcntl.fcntl(0, fcntl.F_SETFL, current | os.O_ASYNC)
+
+        err_file = tmp_path / f"{name}-stderr.txt"
+        with err_file.open("w", encoding="utf-8") as err_handle:
+            proc = subprocess.Popen(
+                [sys.executable, "main.py"],
+                cwd=ROOT,
+                env=launch_env,
+                stdin=read_fd,
+                stdout=subprocess.DEVNULL,
+                stderr=err_handle,
+                preexec_fn=set_async,
+            )
+        os.close(read_fd)
+        return proc, write_fd, err_file, home
+
+    # O_ASYNC 清掉：警告明说，stdin 管道来数据不再 SIGIO 杀进程、播满存活
+    proc, write_fd, err_file, home = launch_async("async-cleared", {})
+    try:
+        time.sleep(2)
+        os.write(write_fd, b"hello\n")
+        deadline = time.monotonic() + 60
+        seeded = 0
+        while time.monotonic() < deadline:
+            seeded = len([p for p in home.rglob("*") if p.is_file()])
+            if seeded >= 100 and proc.poll() is None:
+                break
+            if proc.poll() is not None:
+                break
+            time.sleep(0.2)
+        assert seeded >= 100
+        assert proc.poll() is None
+        text = err_file.read_text(encoding="utf-8", errors="replace")
+        assert "异步信号标准流（stdin）" in text
+        assert "Traceback" not in text
+    finally:
+        os.close(write_fd)
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=30)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=30)
+        shutil.rmtree(home, ignore_errors=True)
+    # 逃生开关：不清除，数据到达 SIGIO 原样杀进程（后果自负）
+    proc, write_fd, err_file, home = launch_async(
+        "async-keep", {"TYPETYPE_KEEP_NONBLOCK_STDIO": "1"}
+    )
+    try:
+        time.sleep(2)
+        os.write(write_fd, b"hello\n")
+        assert proc.wait(timeout=30) == -signal.SIGIO
+    finally:
+        os.close(write_fd)
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=30)
+        shutil.rmtree(home, ignore_errors=True)
+    # 接线顺序：预检在 worker 分发之前，bootstrap 不改宿主
+    main_text = (ROOT / "main.py").read_text(encoding="utf-8")
+    assert main_text.index("repair_wrong_mode_standard_fds()") < main_text.index(
+        "_dispatch_worker(sys.argv)"
+    )
+    bootstrap_text = main_text[main_text.index("def bootstrap(") :]
+    assert "repair_wrong_mode_standard_fds" not in bootstrap_text
