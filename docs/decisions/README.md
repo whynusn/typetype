@@ -792,6 +792,7 @@
 | 773 | [SSL 密钥日志预检——坏掉的 SSLKEYLOGFILE 不再裸 traceback](./773-ssl-keylog-preflight.md) | 2026-12-15 | accepted |
 | 774 | [SSL 证书环境预检——失效的 SSL_CERT_FILE/DIR 不再把信任库压到零](./774-ssl-cert-preflight.md) | 2026-12-15 | accepted |
 | 775 | [继承信号忽略处置预检——SIGCHLD 被忽略不再子进程假成功、停止信号不再启动窗口被吞](./775-ignored-signal-disposition-preflight.md) | 2026-12-15 | accepted |
+| 776 | [继承定时器与非阻塞标准流预检——父进程 alarm 不再中途杀进程、EAGAIN 不再静默吞输出](./776-inherited-timer-nonblock-stdio-preflight.md) | 2026-12-15 | accepted |
 
 ---
 

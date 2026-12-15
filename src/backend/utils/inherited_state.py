@@ -59,6 +59,23 @@ Ctrl+C 在此窗口发出后应用照常跑起来，只能 SIGKILL。
 处置（SIGINT 回 Python 默认 handler，其余 SIG_DFL）
 并明说；正常处置与未管信号（SIGPIPE 等）逐字不动，
 TYPETYPE_KEEP_IGNORED_SIGNALS=1 整段跳过。
+
+继承的间隔定时器与非阻塞标准 fd（ADR-776）：
+ITIMER_REAL/VIRTUAL/PROF 跨 exec 保留，父进程
+（包装脚本/守护化工具）设的 alarm 会在应用运行
+中途发 SIGALRM/SIGVTALRM/SIGPROF 默认杀进程
+（实测 3 秒定时器播种 30/114 时退出 -14，无
+flush）；标准 fd 的 O_NONBLOCK 同样跨 exec 保留
+（异步日志管道/事件循环拉起），满管道时 --help
+写出 EAGAIN 被 safe_write 吞掉静默零输出退出 0，
+非阻塞 stdin 让 regex worker 读不到输入即以空
+结果 ok 假成功退出。修复在 main 最前解除已武装
+的间隔定时器、清掉 0/1/2 的 O_NONBLOCK 并明说；
+未武装/阻塞形态逐字不动，逃生开关
+TYPETYPE_KEEP_INHERITED_TIMERS=1 /
+TYPETYPE_KEEP_NONBLOCK_STDIO=1 分别整段跳过。
+应用自有 alarm（regex worker 的 1 秒自限）在分发
+后才设置，不受影响。
 """
 
 from __future__ import annotations
@@ -70,6 +87,8 @@ from collections.abc import Callable, MutableMapping
 from typing import TextIO
 
 __all__ = [
+    "clear_nonblocking_standard_fds",
+    "disarm_inherited_interval_timers",
     "ensure_inherited_process_state",
     "ensure_standard_streams",
     "ensure_utf8_output_streams",
@@ -270,3 +289,98 @@ def ensure_inherited_process_state() -> None:
     ensure_standard_streams()
     ensure_utf8_output_streams()
     normalize_umask()
+
+
+def clear_nonblocking_standard_fds(
+    environ: MutableMapping[str, str] | None = None,
+    getfl_fn: Callable[[int], int] | None = None,
+    setfl_fn: Callable[[int, int], object] | None = None,
+    platform_name: str | None = None,
+) -> tuple[str, ...]:
+    """清掉标准 fd 继承的 O_NONBLOCK，返回清过的流名。
+
+    O_NONBLOCK 是打开文件描述的状态，跨 exec 保留：
+    异步日志管道或事件循环拉起的应用，stdout/stderr
+    写满管道即 EAGAIN（--help 静默零输出、警告与
+    日志丢失），stdin 非阻塞让 worker 协议读不到
+    输入即假成功。只清 0/1/2 的该位，其余标志逐字
+    保留；阻塞形态、Windows、逃生开关不动；单 fd
+    失败降级跳过，守卫不成为新启动失败源。
+    """
+    env = os.environ if environ is None else environ
+    if env.get("TYPETYPE_KEEP_NONBLOCK_STDIO") == "1":
+        return ()
+    platform = sys.platform if platform_name is None else platform_name
+    if platform.startswith("win"):
+        return ()
+    nonblock = getattr(os, "O_NONBLOCK", 0)
+    if not nonblock:
+        return ()
+    if getfl_fn is None or setfl_fn is None:
+        try:
+            import fcntl
+        except ImportError:
+            return ()
+        if getfl_fn is None:
+            getfl_fn = lambda fd: fcntl.fcntl(fd, fcntl.F_GETFL)  # noqa: E731
+        if setfl_fn is None:
+            setfl_fn = lambda fd, flags: fcntl.fcntl(  # noqa: E731
+                fd, fcntl.F_SETFL, flags
+            )
+    cleared: list[str] = []
+    for fd, name, _mode in _STREAMS:
+        try:
+            flags = getfl_fn(fd)
+            if not flags & nonblock:
+                continue
+            setfl_fn(fd, flags & ~nonblock)
+        except (OSError, ValueError, AttributeError):
+            continue
+        cleared.append(name)
+    return tuple(cleared)
+
+
+def disarm_inherited_interval_timers(
+    environ: MutableMapping[str, str] | None = None,
+    getitimer_fn: Callable[[int], tuple[float, float]] | None = None,
+    setitimer_fn: Callable[[int, float, float], object] | None = None,
+    platform_name: str | None = None,
+) -> tuple[str, ...]:
+    """解除继承的间隔定时器，返回解除的定时器名。
+
+    ITIMER_REAL/VIRTUAL/PROF 跨 exec 保留且处置
+    重置为默认：父进程设的 alarm 会在运行中途以
+    SIGALRM/SIGVTALRM/SIGPROF 杀掉应用（无 flush、
+    无说明）。只解除已武装（delay 或 interval 非
+    零）的，未武装逐字不动；Windows、逃生开关整段
+    跳过；单个失败降级跳过。应用自有 alarm 在
+    worker 分发后设置，不受影响。
+    """
+    env = os.environ if environ is None else environ
+    if env.get("TYPETYPE_KEEP_INHERITED_TIMERS") == "1":
+        return ()
+    platform = sys.platform if platform_name is None else platform_name
+    if platform.startswith("win"):
+        return ()
+    get_timer = (
+        getattr(signal, "getitimer", None) if getitimer_fn is None else getitimer_fn
+    )
+    set_timer = (
+        getattr(signal, "setitimer", None) if setitimer_fn is None else setitimer_fn
+    )
+    if get_timer is None or set_timer is None:
+        return ()
+    disarmed: list[str] = []
+    for name in ("ITIMER_REAL", "ITIMER_VIRTUAL", "ITIMER_PROF"):
+        which = getattr(signal, name, None)
+        if not isinstance(which, int):
+            continue
+        try:
+            delay, interval = get_timer(which)
+            if not delay and not interval:
+                continue
+            set_timer(which, 0.0, 0.0)
+        except (OSError, ValueError, AttributeError, TypeError):
+            continue
+        disarmed.append(name)
+    return tuple(disarmed)

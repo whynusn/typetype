@@ -2680,9 +2680,10 @@ def test_inherited_state_wiring_before_everything() -> None:
     # ADR-768 交互模式警告、ADR-770 栈上限错误、
     # ADR-772 进程数上限错误/警告、ADR-773 SSL 密钥
     # 日志警告、ADR-774 SSL 证书警告、ADR-775 继承
-    # 信号忽略警告同走 safe_write
-    # （4 → 5 → 6 → 7 → 9 → 10 → 11 → 13 → 14 → 15 → 16）
-    assert len(re.findall(r"safe_write\(\s*sys\.", main_text)) == 16
+    # 信号忽略警告、ADR-776 非阻塞标准流/间隔
+    # 定时器警告同走 safe_write
+    # （4 → 5 → 6 → 7 → 9 → 10 → 11 → 13 → 14 → 15 → 16 → 18）
+    assert len(re.findall(r"safe_write\(\s*sys\.", main_text)) == 18
     # 程序化 bootstrap 不改宿主进程的流与 umask
     bootstrap_text = main_text[main_text.index("def bootstrap(") :]
     assert "ensure_inherited_process_state" not in bootstrap_text
@@ -5332,3 +5333,200 @@ def test_ignored_sigchld_sigterm_launch_and_escape_hatch(
     )
     bootstrap_text = main_text[main_text.index("def bootstrap(") :]
     assert "restore_ignored_signal_dispositions" not in bootstrap_text
+
+
+def test_inherited_timers_and_nonblock_matrix() -> None:
+    """ADR-776：只解除已武装定时器/清非阻塞位，逃生与 Windows 不动。"""
+    import os
+    import signal
+
+    from src.backend.utils.inherited_state import (
+        clear_nonblocking_standard_fds,
+        disarm_inherited_interval_timers,
+    )
+
+    if not hasattr(signal, "ITIMER_REAL") or not getattr(os, "O_NONBLOCK", 0):
+        return
+    # 定时器：已武装解除、未武装不动、单失败降级
+    timers = {
+        signal.ITIMER_REAL: (3.0, 0.0),
+        signal.ITIMER_VIRTUAL: (0.0, 0.0),
+        signal.ITIMER_PROF: (0.0, 5.0),
+    }
+    disarmed = disarm_inherited_interval_timers(
+        environ={},
+        getitimer_fn=lambda which: timers[which],
+        setitimer_fn=lambda which, d, i: timers.__setitem__(which, (d, i)),
+        platform_name="linux",
+    )
+    assert disarmed == ("ITIMER_REAL", "ITIMER_PROF")
+    assert timers[signal.ITIMER_REAL] == (0.0, 0.0)
+    assert timers[signal.ITIMER_VIRTUAL] == (0.0, 0.0)
+    timers[signal.ITIMER_REAL] = (3.0, 0.0)
+    assert (
+        disarm_inherited_interval_timers(
+            environ={"TYPETYPE_KEEP_INHERITED_TIMERS": "1"},
+            getitimer_fn=lambda which: timers[which],
+            setitimer_fn=lambda which, d, i: timers.__setitem__(which, (d, i)),
+            platform_name="linux",
+        )
+        == ()
+    )
+    assert timers[signal.ITIMER_REAL] == (3.0, 0.0)
+    assert (
+        disarm_inherited_interval_timers(
+            environ={},
+            getitimer_fn=lambda which: timers[which],
+            setitimer_fn=lambda which, d, i: timers.__setitem__(which, (d, i)),
+            platform_name="win32",
+        )
+        == ()
+    )
+
+    def flaky_set(which, delay, interval):
+        if which == signal.ITIMER_REAL:
+            raise ValueError("boom")
+        timers[which] = (delay, interval)
+
+    timers[signal.ITIMER_PROF] = (1.0, 0.0)
+    disarmed = disarm_inherited_interval_timers(
+        environ={},
+        getitimer_fn=lambda which: timers[which],
+        setitimer_fn=flaky_set,
+        platform_name="linux",
+    )
+    assert disarmed == ("ITIMER_PROF",)
+    # 非阻塞 fd：只清 O_NONBLOCK 位、其余标志保留
+    flags = {
+        0: os.O_RDONLY | os.O_NONBLOCK,
+        1: os.O_WRONLY,
+        2: os.O_WRONLY | os.O_NONBLOCK | os.O_APPEND,
+    }
+    cleared = clear_nonblocking_standard_fds(
+        environ={},
+        getfl_fn=lambda fd: flags[fd],
+        setfl_fn=lambda fd, value: flags.__setitem__(fd, value),
+        platform_name="linux",
+    )
+    assert cleared == ("stdin", "stderr")
+    assert flags[0] == os.O_RDONLY
+    assert flags[1] == os.O_WRONLY
+    assert flags[2] == os.O_WRONLY | os.O_APPEND
+    flags[0] |= os.O_NONBLOCK
+    assert (
+        clear_nonblocking_standard_fds(
+            environ={"TYPETYPE_KEEP_NONBLOCK_STDIO": "1"},
+            getfl_fn=lambda fd: flags[fd],
+            setfl_fn=lambda fd, value: flags.__setitem__(fd, value),
+            platform_name="linux",
+        )
+        == ()
+    )
+    assert flags[0] & os.O_NONBLOCK
+    assert (
+        clear_nonblocking_standard_fds(
+            environ={},
+            getfl_fn=lambda fd: flags[fd],
+            setfl_fn=lambda fd, value: flags.__setitem__(fd, value),
+            platform_name="win32",
+        )
+        == ()
+    )
+
+
+def test_inherited_timer_nonblock_launch_and_escape_hatch(tmp_path: Path) -> None:
+    """ADR-776：定时器解除后播满存活；逃生开关原样被杀；非阻塞警告。"""
+    import os
+    import shutil
+    import signal
+    import subprocess
+    import sys
+    import time
+
+    if not hasattr(signal, "setitimer") or not getattr(os, "O_NONBLOCK", 0):
+        return
+
+    def launch(name: str, extra_env, preexec=None):
+        home = tmp_path / name
+        home.mkdir()
+        env = {
+            **os.environ,
+            "HOME": str(home),
+            "XDG_CONFIG_HOME": str(home / ".config"),
+            "XDG_DATA_HOME": str(home / ".local" / "share"),
+            "QT_QPA_PLATFORM": "offscreen",
+            **extra_env,
+        }
+        err_file = tmp_path / f"{name}-stderr.txt"
+        with err_file.open("w", encoding="utf-8") as err_handle:
+            proc = subprocess.Popen(
+                [sys.executable, "main.py"],
+                cwd=ROOT,
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=err_handle,
+                preexec_fn=preexec,
+            )
+            try:
+                deadline = time.monotonic() + 60
+                seeded = 0
+                while time.monotonic() < deadline:
+                    seeded = len([p for p in home.rglob("*") if p.is_file()])
+                    if seeded >= 100 and proc.poll() is None:
+                        break
+                    if proc.poll() is not None:
+                        break
+                    time.sleep(0.2)
+                text = err_file.read_text(encoding="utf-8", errors="replace")
+                seeded = len([p for p in home.rglob("*") if p.is_file()])
+                return proc, seeded, text, home
+            except BaseException:
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait(timeout=30)
+                raise
+
+    def arm_timer():
+        signal.setitimer(signal.ITIMER_REAL, 8)
+
+    # 解除：警告明说后播满，越过原定 8 秒仍存活
+    proc, seeded, text, home = launch("disarmed", {}, preexec=arm_timer)
+    try:
+        assert seeded >= 100
+        assert "ITIMER_REAL" in text
+        assert "TYPETYPE_KEEP_INHERITED_TIMERS=1" in text
+        assert "Traceback" not in text
+        time.sleep(9)
+        assert proc.poll() is None
+    finally:
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=30)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=30)
+        shutil.rmtree(home, ignore_errors=True)
+    # 逃生开关：不解除不警告，SIGALRM 原样杀进程（后果自负）
+    proc, seeded, text, home = launch(
+        "keep", {"TYPETYPE_KEEP_INHERITED_TIMERS": "1"}, preexec=arm_timer
+    )
+    try:
+        assert proc.wait(timeout=30) == -signal.SIGALRM
+        assert "继承的间隔定时器" not in text
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=30)
+        shutil.rmtree(home, ignore_errors=True)
+    # 接线顺序：两预检在 worker 分发之前，bootstrap 不改宿主
+    main_text = (ROOT / "main.py").read_text(encoding="utf-8")
+    for call in (
+        "clear_nonblocking_standard_fds()",
+        "disarm_inherited_interval_timers()",
+    ):
+        assert main_text.index(call) < main_text.index("_dispatch_worker(sys.argv)")
+    bootstrap_text = main_text[main_text.index("def bootstrap(") :]
+    assert "clear_nonblocking_standard_fds" not in bootstrap_text
+    assert "disarm_inherited_interval_timers" not in bootstrap_text

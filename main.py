@@ -66,12 +66,40 @@ if __name__ == "__main__":
     # 无控制台）先以 devnull 占位修复，umask 属主掩码位
     # 清除防自有目录/文件建出 mode 000；一切判定之前。
     from src.backend.utils.inherited_state import (
+        clear_nonblocking_standard_fds,
+        disarm_inherited_interval_timers,
         ensure_inherited_process_state,
         restore_ignored_signal_dispositions,
         safe_write,
     )
 
     ensure_inherited_process_state()
+    # ADR-776：继承的非阻塞标准 fd 与间隔定时器——
+    # O_NONBLOCK 跨 exec 保留时满管道 --help 静默零
+    # 输出、worker stdin 假成功；ITIMER_* 跨 exec
+    # 保留时父进程 alarm 中途 SIGALRM 杀进程无
+    # flush。一切判定与 worker 分发之前清掉/解除
+    # 并明说，正常形态逐字不动。
+    _cleared_fds = clear_nonblocking_standard_fds()
+    if _cleared_fds:
+        safe_write(
+            sys.stderr,
+            "警告: 检测到继承的非阻塞标准流（"
+            + "、".join(_cleared_fds)
+            + "），已恢复阻塞模式：判定输出与 worker"
+            "输入不再因 EAGAIN 静默丢失。如确需保留，"
+            "设置 TYPETYPE_KEEP_NONBLOCK_STDIO=1。\n",
+        )
+    _disarmed_timers = disarm_inherited_interval_timers()
+    if _disarmed_timers:
+        safe_write(
+            sys.stderr,
+            "警告: 检测到继承的间隔定时器（"
+            + "、".join(_disarmed_timers)
+            + "），已解除：父进程的 alarm 不再中途"
+            "杀掉应用。如确需保留，设置 "
+            "TYPETYPE_KEEP_INHERITED_TIMERS=1。\n",
+        )
     # ADR-775：继承的信号忽略处置——SIGCHLD 被忽略时
     # 子进程退出码恒为 0（脚本/worker 失败假成功），
     # SIGTERM/SIGINT/SIGHUP 被忽略时启动窗口内信号
