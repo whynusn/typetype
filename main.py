@@ -2,6 +2,24 @@ import os
 import sys
 
 if __name__ == "__main__":
+    # ADR-771：安全路径预检——继承的 PYTHONSAFEPATH=1
+    # 或 -P/-I 开关让解释器不把脚本目录放进 sys.path，
+    # 本文件同目录的 pythonpath_preflight/src/RinUI
+    # 全部找不到，--help 也零播种裸 traceback。用户
+    # 明确运行本入口时同目录模块即应用本体（与普通
+    # 形态解释器自动放脚本目录同口径），在一切自有
+    # 导入之前把脚本真实目录补到 sys.path 首位；已在
+    # 首位逐字不动，取不到 __file__ 时降级放行。只在
+    # __main__ 做，bootstrap 程序化调用不改宿主路径。
+    try:
+        _script_dir = os.path.dirname(os.path.realpath(__file__))
+    except Exception:  # noqa: BLE001 - 预检绝不成为新启动失败源
+        _script_dir = ""
+    if _script_dir and sys.path[:1] != [_script_dir]:
+        while _script_dir in sys.path:
+            sys.path.remove(_script_dir)
+        sys.path.insert(0, _script_dir)
+    del _script_dir
     # ADR-767：PYTHONPATH 遮蔽预检——继承的 PYTHONPATH
     # 含与标准库/依赖同名的模块（json.py/PySide6.py/
     # src 包等）时一切判定之前就裸 traceback；含影子

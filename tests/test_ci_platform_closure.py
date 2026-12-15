@@ -4583,3 +4583,97 @@ def test_stack_limit_exit_warn_launch_and_escape_hatch(tmp_path: Path) -> None:
     )
     bootstrap_text = main_text[main_text.index("def bootstrap(") :]
     assert "raise_stack_soft_limit" not in bootstrap_text
+
+
+def test_safe_path_help_variants() -> None:
+    """ADR-771：PYTHONSAFEPATH/-P/-I 下 --help 不再裸 traceback。"""
+    import os
+    import subprocess
+    import sys
+
+    if sys.version_info < (3, 11):
+        return
+    cases = [
+        ([sys.executable, "main.py", "--help"], {"PYTHONSAFEPATH": "1"}),
+        ([sys.executable, "-P", "main.py", "--help"], {}),
+        ([sys.executable, "-I", "main.py", "--help"], {}),
+        ([sys.executable, "main.py", "--help"], {}),
+    ]
+    for argv, extra in cases:
+        env = {k: v for k, v in os.environ.items() if k != "PYTHONSAFEPATH"}
+        result = subprocess.run(
+            argv,
+            cwd=ROOT,
+            env={**env, **extra},
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=60,
+            check=False,
+        )
+        assert result.returncode == 0, (argv, result.stderr)
+        assert "用法" in result.stdout
+        assert "ModuleNotFoundError" not in result.stderr
+
+
+def test_safe_path_full_launch_seeds(tmp_path: Path) -> None:
+    """ADR-771：安全路径下完整启动播满；补位在一切自有导入之前。"""
+    import os
+    import shutil
+    import subprocess
+    import sys
+    import time
+
+    home = tmp_path / "home"
+    home.mkdir()
+    env = {
+        **os.environ,
+        "HOME": str(home),
+        "XDG_CONFIG_HOME": str(home / ".config"),
+        "XDG_DATA_HOME": str(home / ".local" / "share"),
+        "QT_QPA_PLATFORM": "offscreen",
+        "PYTHONSAFEPATH": "1",
+    }
+    err_file = tmp_path / "stderr.txt"
+    with err_file.open("w", encoding="utf-8") as err_handle:
+        proc = subprocess.Popen(
+            [sys.executable, "main.py"],
+            cwd=ROOT,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=err_handle,
+        )
+        try:
+            deadline = time.monotonic() + 60
+            seeded = 0
+            while time.monotonic() < deadline:
+                seeded = len([p for p in home.rglob("*") if p.is_file()])
+                if seeded >= 100 and proc.poll() is None:
+                    break
+                if proc.poll() is not None:
+                    break
+                time.sleep(0.2)
+            text = err_file.read_text(encoding="utf-8", errors="replace")
+            assert seeded >= 100, text
+            assert proc.poll() is None
+            assert "ModuleNotFoundError" not in text
+        finally:
+            if proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=30)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait(timeout=30)
+                    raise AssertionError("SIGTERM 未能退出") from None
+            shutil.rmtree(home, ignore_errors=True)
+    # 接线顺序：脚本目录补位在 pythonpath 预检导入之前，
+    # bootstrap 程序化调用不改宿主路径
+    main_text = (ROOT / "main.py").read_text(encoding="utf-8")
+    assert main_text.index("_script_dir") < main_text.index(
+        "from pythonpath_preflight import"
+    )
+    bootstrap_text = main_text[main_text.index("def bootstrap(") :]
+    assert "_script_dir" not in bootstrap_text

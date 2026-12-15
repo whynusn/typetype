@@ -787,6 +787,7 @@
 | 768 | [Python 交互模式预检——PYTHONINSPECT 不再让退出挂 REPL](./768-python-inspect-preflight.md) | 2026-12-15 | accepted |
 | 769 | [单文件大小上限预检——继承的 RLIMIT_FSIZE 过低不再静默缺文件](./769-file-size-limit-preflight.md) | 2026-12-15 | accepted |
 | 770 | [栈上限预检——继承的 RLIMIT_STACK 过低不再界面加载失败](./770-stack-limit-preflight.md) | 2026-12-15 | accepted |
+| 771 | [安全路径预检——PYTHONSAFEPATH/-P/-I 不再零播种裸 traceback](./771-safe-path-preflight.md) | 2026-12-15 | accepted |
 
 ---
 
