@@ -162,6 +162,24 @@ cwd 假库），故净化后带防环标记自重启
 记局限。解释器本体启动时已加载的库
 （libc/libpython）若已被 cwd 假库顶替，
 应用代码够不着，记局限。
+
+继承的相对临时目录（ADR-783）：
+``TMPDIR`` / ``TMP`` / ``TEMP`` 为相对值且
+该目录在当前目录下存在时，Python
+``tempfile`` 与 Qt ``QDir.tempPath()`` 都按
+当前目录解析（实测 ``TMPDIR=./tmp`` 时
+``gettempdir()`` 与 ``tempPath()`` 均指向
+cwd/tmp），本应用的更新下载/暂存/updater
+目录与 OTT 沙箱脚本临时目录随之落进启动
+目录——从不可信目录启动时，暂存与待执行
+的 updater 副本就放在该目录里。相对值
+不存在时 tempfile 本就回落系统临时目录，
+剔除不改变结果。修复在 main 最前剔除
+非空相对值并明说、回落系统临时目录，
+绝对值（含不存在）与空串逐字保留，逃生
+开关 TYPETYPE_KEEP_RELATIVE_TEMP_DIR=1
+整段跳过。相对 ``XDG_RUNTIME_DIR`` 实测
+被 Qt 当未设置忽略，不在此判定。
 """
 
 from __future__ import annotations
@@ -184,6 +202,7 @@ __all__ = [
     "restore_ignored_signal_dispositions",
     "sanitize_dynamic_linker_env",
     "sanitize_inherited_path",
+    "sanitize_relative_temp_env",
     "sanitize_special_env_files",
     "safe_write",
 ]
@@ -653,6 +672,42 @@ def sanitize_inherited_path(
     except (KeyError, TypeError):
         return ()
     return removed
+
+
+# ADR-783：临时目录环境变量（tempfile 依次查
+# TMPDIR/TEMP/TMP，Qt tempPath 查 TMPDIR）。
+_TEMP_ENV_VARS = ("TMPDIR", "TMP", "TEMP")
+
+
+def sanitize_relative_temp_env(
+    environ: MutableMapping[str, str] | None = None,
+) -> tuple[str, ...]:
+    """剔除相对值的临时目录变量，返回被剔除的变量名。
+
+    ``TMPDIR`` / ``TMP`` / ``TEMP`` 为相对值且
+    目录在当前目录下存在时，``tempfile`` 与
+    Qt 都按当前目录解析（ADR-783 实测），更新
+    暂存/updater 与沙箱脚本临时目录落进启动
+    目录。整变量剔除后回落系统临时目录；
+    未设、空串与绝对值（含不存在，tempfile
+    自行回落）逐字不动。逃生开关整段跳过；
+    单变量失败降级跳过，守卫不成为新启动
+    失败源。
+    """
+    env = os.environ if environ is None else environ
+    if env.get("TYPETYPE_KEEP_RELATIVE_TEMP_DIR") == "1":
+        return ()
+    removed: list[str] = []
+    for name in _TEMP_ENV_VARS:
+        value = env.get(name)
+        if not value or os.path.isabs(value):
+            continue
+        try:
+            del env[name]
+        except (KeyError, TypeError):
+            continue
+        removed.append(name)
+    return tuple(removed)
 
 
 # ADR-781：动态链接器目录搜索变量（冒号分隔的目录表）。

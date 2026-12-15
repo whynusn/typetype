@@ -2683,9 +2683,10 @@ def test_inherited_state_wiring_before_everything() -> None:
     # 信号忽略警告、ADR-776 非阻塞标准流/间隔
     # 定时器警告、ADR-778 特殊环境文件警告、ADR-779
     # CPU 时间上限错误/警告、ADR-780 PATH 相对条目
-    # 警告、ADR-781 动态链接器路径警告同走 safe_write
-    # （4 → 5 → 6 → 7 → 9 → 10 → 11 → 13 → 14 → 15 → 16 → 18 → 19 → 21 → 22 → 23）
-    assert len(re.findall(r"safe_write\(\s*sys\.", main_text)) == 23
+    # 警告、ADR-781 动态链接器路径警告、ADR-783 相对
+    # 临时目录警告同走 safe_write
+    # （4 → 5 → 6 → 7 → 9 → 10 → 11 → 13 → 14 → 15 → 16 → 18 → 19 → 21 → 22 → 23 → 24）
+    assert len(re.findall(r"safe_write\(\s*sys\.", main_text)) == 24
     # 程序化 bootstrap 不改宿主进程的流与 umask
     bootstrap_text = main_text[main_text.index("def bootstrap(") :]
     assert "ensure_inherited_process_state" not in bootstrap_text
@@ -6576,3 +6577,120 @@ def test_qt_code_path_launch_and_escape_hatch(tmp_path: Path) -> None:
     )
     bootstrap_text = main_text[main_text.index("def bootstrap(") :]
     assert "sanitize_qt_env" not in bootstrap_text
+
+
+def test_relative_temp_env_matrix() -> None:
+    """ADR-783：临时目录相对值剔除，空/绝对值逐字保留。"""
+    import os
+    import sys
+
+    sys.path.insert(0, str(ROOT))
+    from src.backend.utils.inherited_state import sanitize_relative_temp_env
+
+    abs_entry = "C:\\temp" if os.pathsep == ";" else "/var/tmp"
+    # 未设/空串/绝对值（含不存在）：逐字不动
+    for env in (
+        {},
+        {"TMPDIR": ""},
+        {"TMPDIR": abs_entry},
+        {"TMP": abs_entry, "TEMP": abs_entry},
+        {"XDG_RUNTIME_DIR": "run"},  # Qt 当未设置忽略，不判定
+    ):
+        before = dict(env)
+        assert sanitize_relative_temp_env(env) == ()
+        assert env == before
+    # 相对值整变量剔除，绝对值保留
+    env = {"TMPDIR": "./tmp", "TMP": "tmp", "TEMP": abs_entry}
+    assert sanitize_relative_temp_env(env) == ("TMPDIR", "TMP")
+    assert env == {"TEMP": abs_entry}
+    # 逃生开关整段跳过、逐字不动
+    env = {"TMPDIR": "./tmp", "TYPETYPE_KEEP_RELATIVE_TEMP_DIR": "1"}
+    assert sanitize_relative_temp_env(env) == ()
+    assert env["TMPDIR"] == "./tmp"
+
+
+def test_relative_temp_env_launch_and_escape_hatch(tmp_path: Path) -> None:
+    """ADR-783：TMPDIR=./tmp 时警告播满；逃生开关不警告。"""
+    import os
+    import shutil
+    import subprocess
+    import sys
+    import time
+
+    def launch(name: str, extra_env=None, argv=()):
+        home = tmp_path / name
+        home.mkdir()
+        (home / "run").mkdir()
+        work = tmp_path / f"{name}-work"
+        (work / "tmp").mkdir(parents=True)
+        env = {
+            **os.environ,
+            "HOME": str(home),
+            "XDG_CONFIG_HOME": str(home / ".config"),
+            "XDG_DATA_HOME": str(home / ".local" / "share"),
+            "XDG_CACHE_HOME": str(home / ".cache"),
+            "XDG_RUNTIME_DIR": str(home / "run"),
+            "QT_QPA_PLATFORM": "offscreen",
+            "TMPDIR": "./tmp",
+            **(extra_env or {}),
+        }
+        err_file = tmp_path / f"{name}-stderr.txt"
+        out_file = tmp_path / f"{name}-stdout.txt"
+        with (
+            err_file.open("w", encoding="utf-8") as err_handle,
+            out_file.open("w", encoding="utf-8") as out_handle,
+        ):
+            proc = subprocess.Popen(
+                [sys.executable, str(ROOT / "main.py"), *argv],
+                cwd=work,
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=out_handle,
+                stderr=err_handle,
+            )
+            try:
+                deadline = time.monotonic() + 60
+                seeded = 0
+                while time.monotonic() < deadline:
+                    seeded = len([p for p in home.rglob("*") if p.is_file()])
+                    if seeded >= 100 and proc.poll() is None:
+                        break
+                    if proc.poll() is not None:
+                        break
+                    time.sleep(0.2)
+                text = err_file.read_text(encoding="utf-8", errors="replace")
+                out_text = out_file.read_text(encoding="utf-8", errors="replace")
+                seeded = len([p for p in home.rglob("*") if p.is_file()])
+                shutil.rmtree(home, ignore_errors=True)
+                return proc, seeded, text, out_text
+            finally:
+                if proc.poll() is None:
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=30)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                        proc.wait(timeout=30)
+
+    # TMPDIR=./tmp：剔除明说、播满存活
+    proc, seeded, text, _out = launch("rel")
+    assert seeded >= 100
+    assert "临时目录变量为当前目录相对值（TMPDIR）" in text
+    assert "TYPETYPE_KEEP_RELATIVE_TEMP_DIR=1" in text
+    assert "Traceback" not in text
+    # 逃生开关：不剔除不警告，照常播满
+    proc, seeded, text, _out = launch("keep", {"TYPETYPE_KEEP_RELATIVE_TEMP_DIR": "1"})
+    assert seeded >= 100
+    assert "临时目录变量为当前目录相对值" not in text
+    # --help：预检在 CLI 判定之前，警告走 stderr，帮助照常退出 0
+    proc, seeded, text, out_text = launch("help", argv=("--help",))
+    assert proc.returncode == 0
+    assert "用法" in out_text
+    assert "临时目录变量为当前目录相对值" in text
+    # 接线顺序：净化在 worker 分发之前，bootstrap 不改宿主环境
+    main_text = (ROOT / "main.py").read_text(encoding="utf-8")
+    assert main_text.index("sanitize_relative_temp_env()") < main_text.index(
+        "_dispatch_worker(sys.argv)"
+    )
+    bootstrap_text = main_text[main_text.index("def bootstrap(") :]
+    assert "sanitize_relative_temp_env" not in bootstrap_text

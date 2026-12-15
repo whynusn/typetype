@@ -74,6 +74,7 @@ if __name__ == "__main__":
         safe_write,
         sanitize_dynamic_linker_env,
         sanitize_inherited_path,
+        sanitize_relative_temp_env,
         sanitize_special_env_files,
     )
 
@@ -109,6 +110,24 @@ if __name__ == "__main__":
             "当作系统工具（fc-list/loginctl/wl-paste）"
             "执行。如确需保留，设置 "
             "TYPETYPE_KEEP_INHERITED_PATH=1。\n",
+        )
+    # ADR-783：继承的相对临时目录——TMPDIR/TMP/
+    # TEMP 为相对值且目录在 cwd 下存在时，
+    # tempfile 与 Qt tempPath 都按当前目录
+    # 解析，更新暂存/updater 与沙箱脚本临时
+    # 目录落进启动目录。worker 分发与一切
+    # 临时目录使用之前剔除并明说，回落系统
+    # 临时目录；绝对值/空串逐字保留。
+    _relative_temp_vars = sanitize_relative_temp_env()
+    if _relative_temp_vars:
+        safe_write(
+            sys.stderr,
+            "警告: 检测到临时目录变量为当前目录相对值（"
+            + "、".join(_relative_temp_vars)
+            + "），已忽略这些变量改用系统临时目录："
+            "更新暂存与脚本临时文件不再落进启动目录。"
+            "如确需保留，设置 "
+            "TYPETYPE_KEEP_RELATIVE_TEMP_DIR=1。\n",
         )
     # ADR-778：OPENSSL_CONF/FONTCONFIG_FILE/
     # QT_QUICK_CONTROLS_CONF 指向 FIFO
