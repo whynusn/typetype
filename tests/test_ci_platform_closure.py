@@ -2678,9 +2678,10 @@ def test_inherited_state_wiring_before_everything() -> None:
     # ADR-757 启动资源警告、ADR-758 Qt 环境警告、
     # ADR-764 Qt 几何警告、ADR-766 内存上限错误/警告、
     # ADR-768 交互模式警告、ADR-770 栈上限错误、
-    # ADR-772 进程数上限错误/警告同走 safe_write
-    # （4 → 5 → 6 → 7 → 9 → 10 → 11 → 13）
-    assert len(re.findall(r"safe_write\(\s*sys\.", main_text)) == 13
+    # ADR-772 进程数上限错误/警告、ADR-773 SSL 密钥
+    # 日志警告同走 safe_write
+    # （4 → 5 → 6 → 7 → 9 → 10 → 11 → 13 → 14）
+    assert len(re.findall(r"safe_write\(\s*sys\.", main_text)) == 14
     # 程序化 bootstrap 不改宿主进程的流与 umask
     bootstrap_text = main_text[main_text.index("def bootstrap(") :]
     assert "ensure_inherited_process_state" not in bootstrap_text
@@ -4897,3 +4898,131 @@ def test_process_limit_exit_launch_and_escape_hatch(tmp_path: Path) -> None:
     )
     bootstrap_text = main_text[main_text.index("def bootstrap(") :]
     assert "raise_process_soft_limit" not in bootstrap_text
+
+
+def test_ssl_keylog_bad_path_removed_valid_kept(tmp_path: Path) -> None:
+    """ADR-773：SSLKEYLOGFILE 不可写剔除明说，合法/空/未设逐字不动。"""
+    import sys
+
+    sys.path.insert(0, str(ROOT))
+    from src.backend.utils.ssl_keylog_preflight import sanitize_ssl_keylog_env
+
+    # 未设置 / 空串：不动、不警告（ssl 自行忽略空串）
+    assert sanitize_ssl_keylog_env({}) == ()
+    env = {"SSLKEYLOGFILE": ""}
+    assert sanitize_ssl_keylog_env(env) == () and env == {"SSLKEYLOGFILE": ""}
+    # 合法可写路径：不动、不警告，探针建文件且 mode 0o600
+    good = tmp_path / "key.log"
+    env = {"SSLKEYLOGFILE": str(good)}
+    assert sanitize_ssl_keylog_env(env) == ()
+    assert env == {"SSLKEYLOGFILE": str(good)} and good.is_file()
+    if not sys.platform.startswith("win"):
+        assert (good.stat().st_mode & 0o777) == 0o600
+    # 父目录不存在：剔除并明说路径与逃生开关
+    env = {"SSLKEYLOGFILE": str(tmp_path / "nope" / "key.log")}
+    warnings = sanitize_ssl_keylog_env(env)
+    assert env == {} and len(warnings) == 1
+    assert "SSLKEYLOGFILE" in warnings[0]
+    assert "TYPETYPE_KEEP_SSL_KEYLOG=1" in warnings[0]
+    # 指向目录：同口径剔除
+    env = {"SSLKEYLOGFILE": str(tmp_path)}
+    assert len(sanitize_ssl_keylog_env(env)) == 1 and env == {}
+    # 逃生开关整段跳过：坏值原样保留、不探不警告
+    env = {
+        "SSLKEYLOGFILE": str(tmp_path / "nope" / "key.log"),
+        "TYPETYPE_KEEP_SSL_KEYLOG": "1",
+    }
+    assert sanitize_ssl_keylog_env(env) == ()
+    assert env["SSLKEYLOGFILE"].endswith("key.log")
+
+    # 探针抛非 OSError：降级放行、环境不动（守卫不成新失败源）
+    def broken_probe(_path: str) -> None:
+        raise RuntimeError("probe bug")
+
+    env = {"SSLKEYLOGFILE": "/whatever/key.log"}
+    assert sanitize_ssl_keylog_env(env, probe_fn=broken_probe) == ()
+    assert env == {"SSLKEYLOGFILE": "/whatever/key.log"}
+    # 回显清洗：控制字符不进警告（终端转义注入面）
+    env = {"SSLKEYLOGFILE": "/nope/\x1b[31mkey.log"}
+    warnings = sanitize_ssl_keylog_env(env)
+    assert "\x1b" not in warnings[0]
+
+
+def test_ssl_keylog_launch_and_escape_hatch(tmp_path: Path) -> None:
+    """ADR-773：坏路径警告后播满拉起；逃生开关原样崩；合法路径无警告。"""
+    import os
+    import shutil
+    import subprocess
+    import sys
+    import time
+
+    def launch(name: str, extra_env):
+        home = tmp_path / name
+        home.mkdir()
+        env = {
+            **os.environ,
+            "HOME": str(home),
+            "XDG_CONFIG_HOME": str(home / ".config"),
+            "XDG_DATA_HOME": str(home / ".local" / "share"),
+            "QT_QPA_PLATFORM": "offscreen",
+            **extra_env,
+        }
+        err_file = tmp_path / f"{name}-stderr.txt"
+        with err_file.open("w", encoding="utf-8") as err_handle:
+            proc = subprocess.Popen(
+                [sys.executable, "main.py"],
+                cwd=ROOT,
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=err_handle,
+            )
+            try:
+                deadline = time.monotonic() + 60
+                seeded = 0
+                while time.monotonic() < deadline:
+                    seeded = len([p for p in home.rglob("*") if p.is_file()])
+                    if seeded >= 100 and proc.poll() is None:
+                        break
+                    if proc.poll() is not None:
+                        break
+                    time.sleep(0.2)
+                text = err_file.read_text(encoding="utf-8", errors="replace")
+                seeded = len([p for p in home.rglob("*") if p.is_file()])
+                shutil.rmtree(home, ignore_errors=True)
+                return proc, seeded, text
+            finally:
+                if proc.poll() is None:
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=30)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                        proc.wait(timeout=30)
+                        raise AssertionError("SIGTERM 未能退出") from None
+
+    bad = str(tmp_path / "no-such-dir" / "key.log")
+    # 坏路径：警告明说后播满拉起，不再裸 traceback 退出 1
+    proc, seeded, text = launch("bad", {"SSLKEYLOGFILE": bad})
+    assert seeded >= 100
+    assert "SSLKEYLOGFILE" in text and "TYPETYPE_KEEP_SSL_KEYLOG=1" in text
+    assert "Traceback" not in text
+    # 逃生开关：不剔除不警告，原样在建客户端处崩（后果自负）
+    proc, seeded, text = launch(
+        "keep", {"SSLKEYLOGFILE": bad, "TYPETYPE_KEEP_SSL_KEYLOG": "1"}
+    )
+    assert proc.returncode == 1
+    assert "已忽略该变量" not in text
+    # 合法路径：逐字不动、无警告，ssl 照常写密钥日志
+    good = tmp_path / "good-key.log"
+    proc, seeded, text = launch("good", {"SSLKEYLOGFILE": str(good)})
+    assert seeded >= 100
+    assert "SSLKEYLOGFILE" not in text
+    assert good.is_file() and good.stat().st_size > 0
+    # 接线顺序：净化在 worker 分发之前，bootstrap 不改宿主环境
+    main_text = (ROOT / "main.py").read_text(encoding="utf-8")
+    assert main_text.index("sanitize_ssl_keylog_env()") < main_text.index(
+        "_dispatch_worker(sys.argv)"
+    )
+    bootstrap_text = main_text[main_text.index("def bootstrap(") :]
+    assert "sanitize_ssl_keylog_env" not in bootstrap_text

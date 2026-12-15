@@ -81,6 +81,17 @@ if __name__ == "__main__":
 
     for _inspect_warning in sanitize_python_inspect():
         safe_write(sys.stderr, _inspect_warning)
+    # ADR-773：SSLKEYLOGFILE 指向不可写路径时 ssl 建
+    # context 直接抛错，全仓 httpx 客户端（trust_env=
+    # False 也管不到该变量）在 bootstrap 期裸 traceback
+    # 退出；worker 分发之前探可写性，坏值剔除明说后
+    # 照常启动，子进程继承净化后环境。
+    from src.backend.utils.ssl_keylog_preflight import (
+        sanitize_ssl_keylog_env,
+    )
+
+    for _keylog_warning in sanitize_ssl_keylog_env():
+        safe_write(sys.stderr, _keylog_warning)
     # ADR-757：打开文件数软上限过低（服务管理器/容器压到
     # 64 以下）时播种静默缺文件、GLib 建不出管道 abort；
     # 硬上限内抬到 4096，仍过低则记下待判定后警告。

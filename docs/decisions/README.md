@@ -789,6 +789,7 @@
 | 770 | [栈上限预检——继承的 RLIMIT_STACK 过低不再界面加载失败](./770-stack-limit-preflight.md) | 2026-12-15 | accepted |
 | 771 | [安全路径预检——PYTHONSAFEPATH/-P/-I 不再零播种裸 traceback](./771-safe-path-preflight.md) | 2026-12-15 | accepted |
 | 772 | [进程数上限预检——继承的 RLIMIT_NPROC 过低不再裸 traceback / 播种停滞](./772-process-limit-preflight.md) | 2026-12-15 | accepted |
+| 773 | [SSL 密钥日志预检——坏掉的 SSLKEYLOGFILE 不再裸 traceback](./773-ssl-keylog-preflight.md) | 2026-12-15 | accepted |
 
 ---
 
