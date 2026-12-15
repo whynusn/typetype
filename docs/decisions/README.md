@@ -790,6 +790,7 @@
 | 771 | [安全路径预检——PYTHONSAFEPATH/-P/-I 不再零播种裸 traceback](./771-safe-path-preflight.md) | 2026-12-15 | accepted |
 | 772 | [进程数上限预检——继承的 RLIMIT_NPROC 过低不再裸 traceback / 播种停滞](./772-process-limit-preflight.md) | 2026-12-15 | accepted |
 | 773 | [SSL 密钥日志预检——坏掉的 SSLKEYLOGFILE 不再裸 traceback](./773-ssl-keylog-preflight.md) | 2026-12-15 | accepted |
+| 774 | [SSL 证书环境预检——失效的 SSL_CERT_FILE/DIR 不再把信任库压到零](./774-ssl-cert-preflight.md) | 2026-12-15 | accepted |
 
 ---
 

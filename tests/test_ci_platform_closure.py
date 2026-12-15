@@ -2681,7 +2681,7 @@ def test_inherited_state_wiring_before_everything() -> None:
     # ADR-772 进程数上限错误/警告、ADR-773 SSL 密钥
     # 日志警告同走 safe_write
     # （4 → 5 → 6 → 7 → 9 → 10 → 11 → 13 → 14）
-    assert len(re.findall(r"safe_write\(\s*sys\.", main_text)) == 14
+    assert len(re.findall(r"safe_write\(\s*sys\.", main_text)) == 15
     # 程序化 bootstrap 不改宿主进程的流与 umask
     bootstrap_text = main_text[main_text.index("def bootstrap(") :]
     assert "ensure_inherited_process_state" not in bootstrap_text
@@ -5026,3 +5026,148 @@ def test_ssl_keylog_launch_and_escape_hatch(tmp_path: Path) -> None:
     )
     bootstrap_text = main_text[main_text.index("def bootstrap(") :]
     assert "sanitize_ssl_keylog_env" not in bootstrap_text
+
+
+def test_ssl_cert_zero_trust_removed_usable_kept(tmp_path: Path) -> None:
+    """ADR-774：零信任才剔除 SSL_CERT_FILE/DIR，任一来源可用逐字不动。"""
+    from types import SimpleNamespace
+
+    from src.backend.utils.ssl_keylog_preflight import sanitize_ssl_cert_env
+
+    def paths(cafile=None, capath=None):
+        return SimpleNamespace(cafile=cafile, capath=capath)
+
+    # 两变量都不在场：系统本无默认 CA 也不动手（Windows 证书存储口径）
+    assert sanitize_ssl_cert_env({}, verify_paths=paths()) == ()
+    # 双坏（文件不存在 + 目录不存在解析为 None/None）：剔除并明说
+    env = {"SSL_CERT_FILE": "/nope/ca.pem", "SSL_CERT_DIR": "/nope"}
+    warnings = sanitize_ssl_cert_env(env, verify_paths=paths())
+    assert env == {} and len(warnings) == 1
+    assert "SSL_CERT_FILE" in warnings[0]
+    assert "TYPETYPE_KEEP_SSL_CERT=1" in warnings[0]
+    # cafile 存在但无证书块 + capath 空目录：同为零信任，剔除
+    bad_pem = tmp_path / "ca.pem"
+    bad_pem.write_text("not a cert\n", encoding="utf-8")
+    empty_dir = tmp_path / "certs"
+    empty_dir.mkdir()
+    env = {"SSL_CERT_FILE": str(bad_pem), "SSL_CERT_DIR": str(empty_dir)}
+    warnings = sanitize_ssl_cert_env(
+        env, verify_paths=paths(str(bad_pem), str(empty_dir))
+    )
+    assert env == {} and len(warnings) == 1
+    # 未 rehash 的 .pem 堆放目录不算可用 capath
+    (empty_dir / "corp.pem").write_text(
+        "-----BEGIN CERTIFICATE-----\nx\n", encoding="utf-8"
+    )
+    env = {"SSL_CERT_DIR": str(empty_dir)}
+    assert (
+        len(sanitize_ssl_cert_env(env, verify_paths=paths(None, str(empty_dir)))) == 1
+    )
+    assert env == {}
+    # cafile 含证书块：可用，逐字不动
+    good_pem = tmp_path / "good.pem"
+    good_pem.write_text(
+        "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n",
+        encoding="utf-8",
+    )
+    env = {"SSL_CERT_FILE": str(good_pem)}
+    assert sanitize_ssl_cert_env(env, verify_paths=paths(str(good_pem))) == ()
+    assert env == {"SSL_CERT_FILE": str(good_pem)}
+    # cafile 坏但 capath 有哈希条目（惰性查找可用）：逐字不动
+    hashed = tmp_path / "hashed"
+    hashed.mkdir()
+    (hashed / "002c0b4f.0").write_text("x", encoding="utf-8")
+    env = {"SSL_CERT_FILE": "/nope/ca.pem"}
+    assert sanitize_ssl_cert_env(env, verify_paths=paths(None, str(hashed))) == ()
+    assert env == {"SSL_CERT_FILE": "/nope/ca.pem"}
+    # 逃生开关整段跳过
+    env = {"SSL_CERT_FILE": "/nope/ca.pem", "TYPETYPE_KEEP_SSL_CERT": "1"}
+    assert sanitize_ssl_cert_env(env, verify_paths=paths()) == ()
+    assert env["SSL_CERT_FILE"] == "/nope/ca.pem"
+    # 回显清洗：控制字符不进警告
+    env = {"SSL_CERT_FILE": "/nope/\x1b[31mca.pem"}
+    warnings = sanitize_ssl_cert_env(env, verify_paths=paths())
+    assert "\x1b" not in warnings[0]
+
+
+def test_ssl_cert_launch_and_escape_hatch(tmp_path: Path) -> None:
+    """ADR-774：双坏警告后播满拉起；逃生开关不警告；合法 CA 无警告。"""
+    import os
+    import shutil
+    import subprocess
+    import sys
+    import time
+
+    def launch(name: str, extra_env):
+        home = tmp_path / name
+        home.mkdir()
+        env = {
+            **os.environ,
+            "HOME": str(home),
+            "XDG_CONFIG_HOME": str(home / ".config"),
+            "XDG_DATA_HOME": str(home / ".local" / "share"),
+            "QT_QPA_PLATFORM": "offscreen",
+            **extra_env,
+        }
+        err_file = tmp_path / f"{name}-stderr.txt"
+        with err_file.open("w", encoding="utf-8") as err_handle:
+            proc = subprocess.Popen(
+                [sys.executable, "main.py"],
+                cwd=ROOT,
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=err_handle,
+            )
+            try:
+                deadline = time.monotonic() + 60
+                seeded = 0
+                while time.monotonic() < deadline:
+                    seeded = len([p for p in home.rglob("*") if p.is_file()])
+                    if seeded >= 100 and proc.poll() is None:
+                        break
+                    if proc.poll() is not None:
+                        break
+                    time.sleep(0.2)
+                text = err_file.read_text(encoding="utf-8", errors="replace")
+                seeded = len([p for p in home.rglob("*") if p.is_file()])
+                shutil.rmtree(home, ignore_errors=True)
+                return proc, seeded, text
+            finally:
+                if proc.poll() is None:
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=30)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                        proc.wait(timeout=30)
+                        raise AssertionError("SIGTERM 未能退出") from None
+
+    bad = {
+        "SSL_CERT_FILE": str(tmp_path / "nope" / "ca.pem"),
+        "SSL_CERT_DIR": str(tmp_path / "nope-dir"),
+    }
+    # 双坏：警告明说后播满拉起
+    proc, seeded, text = launch("bad", bad)
+    assert seeded >= 100
+    assert "SSL_CERT_FILE" in text and "TYPETYPE_KEEP_SSL_CERT=1" in text
+    assert "Traceback" not in text
+    # 逃生开关：不剔除不警告，照常拉起（零信任后果自负）
+    proc, seeded, text = launch("keep", {**bad, "TYPETYPE_KEEP_SSL_CERT": "1"})
+    assert seeded >= 100
+    assert "已忽略这两个变量" not in text
+    # 合法 CA 文件（系统 bundle 存在时）：无警告
+    import ssl
+
+    cafile = ssl.get_default_verify_paths().openssl_cafile
+    if cafile and Path(cafile).is_file():
+        proc, seeded, text = launch("good", {"SSL_CERT_FILE": cafile})
+        assert seeded >= 100
+        assert "已忽略这两个变量" not in text
+    # 接线顺序：净化在 worker 分发之前，bootstrap 不改宿主环境
+    main_text = (ROOT / "main.py").read_text(encoding="utf-8")
+    assert main_text.index("sanitize_ssl_cert_env()") < main_text.index(
+        "_dispatch_worker(sys.argv)"
+    )
+    bootstrap_text = main_text[main_text.index("def bootstrap(") :]
+    assert "sanitize_ssl_cert_env" not in bootstrap_text

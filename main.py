@@ -92,6 +92,16 @@ if __name__ == "__main__":
 
     for _keylog_warning in sanitize_ssl_keylog_env():
         safe_write(sys.stderr, _keylog_warning)
+    # ADR-774：SSL_CERT_FILE/DIR 失效把默认信任库压到
+    # 零张 CA 时 urllib 路径（OTT 注册表/hub）HTTPS
+    # 验证全败、httpx 走 certifi 却正常；worker 分发
+    # 之前判定，零信任才剔除恢复系统默认并明说。
+    from src.backend.utils.ssl_keylog_preflight import (
+        sanitize_ssl_cert_env,
+    )
+
+    for _cert_warning in sanitize_ssl_cert_env():
+        safe_write(sys.stderr, _cert_warning)
     # ADR-757：打开文件数软上限过低（服务管理器/容器压到
     # 64 以下）时播种静默缺文件、GLib 建不出管道 abort；
     # 硬上限内抬到 4096，仍过低则记下待判定后警告。
