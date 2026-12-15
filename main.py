@@ -72,9 +72,28 @@ if __name__ == "__main__":
         repair_wrong_mode_standard_fds,
         restore_ignored_signal_dispositions,
         safe_write,
+        sanitize_special_env_files,
     )
 
     ensure_inherited_process_state()
+    # ADR-778：OPENSSL_CONF/FONTCONFIG_FILE/
+    # QT_QUICK_CONTROLS_CONF 指向 FIFO
+    # 或 /dev/zero 之类特殊文件时，读取方打开即阻塞
+    # 或无尽读取，启动无限挂死且零输出。必须排在
+    # 一切 ssl 导入之前（ADR-773/774 预检导入 ssl
+    # 时 OpenSSL 已读 OPENSSL_CONF，排其后警告都
+    # 出不来）；只 stat 不打开地剔除并明说，按各库
+    # 默认继续启动，普通文件/目录/不存在逐字不动。
+    _special_env_files = sanitize_special_env_files()
+    if _special_env_files:
+        safe_write(
+            sys.stderr,
+            "警告: 检测到环境配置文件变量指向管道/特殊设备（"
+            + "、".join(_special_env_files)
+            + "），已忽略这些变量继续启动：读取方不再"
+            "因打开特殊文件无限挂死。如确需保留，设置 "
+            "TYPETYPE_KEEP_SPECIAL_ENV_FILES=1。\n",
+        )
     # ADR-777：错模式标准 fd——只读 stdout 让 --help
     # 静默零输出退出 0、只读 stderr 让错误说明整段
     # 丢失、只写 stdin 让 worker 读不到输入；以

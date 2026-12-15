@@ -2681,9 +2681,10 @@ def test_inherited_state_wiring_before_everything() -> None:
     # ADR-772 进程数上限错误/警告、ADR-773 SSL 密钥
     # 日志警告、ADR-774 SSL 证书警告、ADR-775 继承
     # 信号忽略警告、ADR-776 非阻塞标准流/间隔
-    # 定时器警告同走 safe_write
-    # （4 → 5 → 6 → 7 → 9 → 10 → 11 → 13 → 14 → 15 → 16 → 18）
-    assert len(re.findall(r"safe_write\(\s*sys\.", main_text)) == 18
+    # 定时器警告、ADR-778 特殊环境文件警告同走
+    # safe_write
+    # （4 → 5 → 6 → 7 → 9 → 10 → 11 → 13 → 14 → 15 → 16 → 18 → 19）
+    assert len(re.findall(r"safe_write\(\s*sys\.", main_text)) == 19
     # 程序化 bootstrap 不改宿主进程的流与 umask
     bootstrap_text = main_text[main_text.index("def bootstrap(") :]
     assert "ensure_inherited_process_state" not in bootstrap_text
@@ -5772,3 +5773,162 @@ def test_wrong_mode_stdio_launch_and_escape_hatch(tmp_path: Path) -> None:
     )
     bootstrap_text = main_text[main_text.index("def bootstrap(") :]
     assert "repair_wrong_mode_standard_fds" not in bootstrap_text
+
+
+def test_special_env_files_matrix() -> None:
+    """ADR-778：FIFO/特殊设备剔除，普通文件/目录/不存在//dev/null 不动。"""
+    import os
+    import stat
+    import sys
+    from types import SimpleNamespace
+
+    sys.path.insert(0, str(ROOT))
+    from src.backend.utils.inherited_state import sanitize_special_env_files
+
+    modes = {
+        "/fifo": stat.S_IFIFO | 0o644,
+        "/dev/zero": stat.S_IFCHR | 0o666,
+        "/dev/null": stat.S_IFCHR | 0o666,
+        "/regular.cnf": stat.S_IFREG | 0o644,
+        "/dir": stat.S_IFDIR | 0o755,
+        "/sock": stat.S_IFSOCK | 0o755,
+    }
+
+    def fake_stat(path: str):
+        if path not in modes:
+            raise FileNotFoundError(path)
+        return SimpleNamespace(st_mode=modes[path])
+
+    env = {
+        "OPENSSL_CONF": "/fifo",
+        "FONTCONFIG_FILE": "/dev/zero",
+        "QT_QUICK_CONTROLS_CONF": "/sock",
+        "TZ": ":/fifo",
+    }
+    removed = sanitize_special_env_files(environ=env, stat_fn=fake_stat)
+    assert removed == ("OPENSSL_CONF", "FONTCONFIG_FILE", "QT_QUICK_CONTROLS_CONF")
+    # TZ 文件形 FIFO 在解释器初始化即挂，应用够不着，不判定
+    assert env == {"TZ": ":/fifo"}
+    # 合法/自降级形态逐字不动
+    env = {
+        "OPENSSL_CONF": "/regular.cnf",
+        "FONTCONFIG_FILE": "/dev/null",
+        "QT_QUICK_CONTROLS_CONF": "/dir",
+    }
+    assert sanitize_special_env_files(environ=env, stat_fn=fake_stat) == ()
+    assert env["OPENSSL_CONF"] == "/regular.cnf"
+    env = {"OPENSSL_CONF": "/nonexistent-xyz", "FONTCONFIG_FILE": ""}
+    assert sanitize_special_env_files(environ=env, stat_fn=fake_stat) == ()
+    assert env == {"OPENSSL_CONF": "/nonexistent-xyz", "FONTCONFIG_FILE": ""}
+    # 逃生开关整段跳过
+    env = {
+        "OPENSSL_CONF": "/fifo",
+        "TYPETYPE_KEEP_SPECIAL_ENV_FILES": "1",
+    }
+    assert sanitize_special_env_files(environ=env, stat_fn=fake_stat) == ()
+    assert env["OPENSSL_CONF"] == "/fifo"
+    assert os.devnull  # /dev/null 豁免以 os.devnull 为准
+
+
+def test_special_env_files_launch_and_escape_hatch(tmp_path: Path) -> None:
+    """ADR-778：三变量同指 FIFO 剔除后播满；逃生开关原样挂死。"""
+    import os
+    import shutil
+    import subprocess
+    import sys
+    import time
+
+    if not hasattr(os, "mkfifo"):
+        return
+    fifo = tmp_path / "conf-fifo"
+    os.mkfifo(fifo)
+
+    def launch(name: str, extra_env: dict[str, str], timeout: float):
+        home = tmp_path / name
+        home.mkdir()
+        (home / "run").mkdir()
+        env = {
+            **os.environ,
+            "HOME": str(home),
+            "XDG_CONFIG_HOME": str(home / ".config"),
+            "XDG_DATA_HOME": str(home / ".local" / "share"),
+            "XDG_CACHE_HOME": str(home / ".cache"),
+            "XDG_RUNTIME_DIR": str(home / "run"),
+            "QT_QPA_PLATFORM": "offscreen",
+            **extra_env,
+        }
+        err_file = tmp_path / f"{name}-stderr.txt"
+        with err_file.open("w", encoding="utf-8") as err_handle:
+            proc = subprocess.Popen(
+                [sys.executable, "main.py"],
+                cwd=ROOT,
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=err_handle,
+            )
+        deadline = time.monotonic() + timeout
+        seeded = 0
+        while time.monotonic() < deadline:
+            seeded = len([p for p in home.rglob("*") if p.is_file()])
+            if seeded >= 100 and proc.poll() is None:
+                break
+            if proc.poll() is not None:
+                break
+            time.sleep(0.2)
+        text = err_file.read_text(encoding="utf-8", errors="replace")
+        return proc, seeded, text, home
+
+    # 三变量同指 FIFO：警告明说后播满存活，不再无限挂死
+    proc, seeded, text, home = launch(
+        "fifo-stripped",
+        {
+            "OPENSSL_CONF": str(fifo),
+            "FONTCONFIG_FILE": str(fifo),
+            "QT_QUICK_CONTROLS_CONF": str(fifo),
+        },
+        timeout=60,
+    )
+    try:
+        assert seeded >= 100
+        assert proc.poll() is None
+        assert "OPENSSL_CONF、FONTCONFIG_FILE、QT_QUICK_CONTROLS_CONF" in text
+        assert "TYPETYPE_KEEP_SPECIAL_ENV_FILES=1" in text
+        assert "Traceback" not in text
+    finally:
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=30)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=30)
+        shutil.rmtree(home, ignore_errors=True)
+    # 逃生开关：不剔除不警告，fontconfig 打开 FIFO 原样挂死（后果自负）
+    proc, seeded, text, home = launch(
+        "fifo-keep",
+        {
+            "FONTCONFIG_FILE": str(fifo),
+            "TYPETYPE_KEEP_SPECIAL_ENV_FILES": "1",
+        },
+        timeout=12,
+    )
+    try:
+        assert proc.poll() is None
+        assert seeded < 100
+        assert "特殊设备" not in text
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=30)
+        shutil.rmtree(home, ignore_errors=True)
+    # 接线顺序：预检在 ssl 预检导入与 worker 分发之前，bootstrap 不改宿主
+    main_text = (ROOT / "main.py").read_text(encoding="utf-8")
+    assert main_text.index("sanitize_special_env_files()") < main_text.index(
+        "sanitize_ssl_keylog_env"
+    )
+    assert main_text.index("sanitize_special_env_files()") < main_text.index(
+        "_dispatch_worker(sys.argv)"
+    )
+    bootstrap_text = main_text[main_text.index("def bootstrap(") :]
+    assert "sanitize_special_env_files" not in bootstrap_text

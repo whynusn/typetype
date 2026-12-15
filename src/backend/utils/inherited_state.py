@@ -94,12 +94,33 @@ TYPETYPE_KEEP_NONBLOCK_STDIO=1 分别整段跳过。
 O_PATH/目录形态的标准 fd 在解释器预初始化
 init_sys_streams 即 fatal，应用代码够不着，
 记局限。
+
+环境配置文件指向特殊文件（ADR-778）：继承
+环境里 ``OPENSSL_CONF`` / ``FONTCONFIG_FILE``
+/ ``QT_QUICK_CONTROLS_CONF`` 若指向 FIFO
+或 /dev/zero 之类特殊文件，读取方（OpenSSL/
+fontconfig/Qt）打开即阻塞或无尽
+读取，启动无限挂死且零输出（实测三者分别
+播种 0/30/30 后 20 秒不返回；不存在/目录/
+坏内容形态各库自行明说降级，ADR-763/765/773
+已排除）。修复在 main 最前只 stat 不打开：
+存在且非普通文件、非目录、非 /dev/null 的
+整变量剔除并明说，按各库默认继续启动；
+普通文件/目录/不存在/空串
+逐字不动，逃生开关
+TYPETYPE_KEEP_SPECIAL_ENV_FILES=1 整段跳过。
+``SSLKEYLOGFILE`` 的 FIFO 形态已由 ADR-773
+探写 ENXIO 剔除，不在此重复判定。文件形
+``TZ``（``:/path``）指向 FIFO 时解释器初始
+化 tzset 即挂（``python3 -c`` 同挂），应用
+代码够不着，记局限。
 """
 
 from __future__ import annotations
 
 import os
 import signal
+import stat
 import sys
 from collections.abc import Callable, MutableMapping
 from typing import TextIO
@@ -113,6 +134,7 @@ __all__ = [
     "normalize_umask",
     "repair_wrong_mode_standard_fds",
     "restore_ignored_signal_dispositions",
+    "sanitize_special_env_files",
     "safe_write",
 ]
 
@@ -479,3 +501,67 @@ def repair_wrong_mode_standard_fds(
             continue
         repaired.append(name)
     return tuple(repaired)
+
+
+# ADR-778：启动期会被整文件读取的环境配置文件变量。
+# 值是路径（相对/绝对均可）。文件形 TZ 指向 FIFO 时
+# 解释器初始化 tzset 即挂、应用代码够不着，记局限。
+_ENV_FILE_VARS = ("OPENSSL_CONF", "FONTCONFIG_FILE", "QT_QUICK_CONTROLS_CONF")
+
+
+def _is_special_env_file(
+    path: str,
+    stat_fn: Callable[[str], os.stat_result],
+) -> bool:
+    """路径存在且为特殊文件（FIFO/设备/socket）时为真。
+
+    只 stat 不打开，判定本身永不阻塞。普通文件与目录
+    为假（目录读取快速失败、各库自行明说降级）；
+    /dev/null 为假（空配置的合法写法，fontconfig 已
+    实证降级）；不存在/stat 失败为假（各库自行明说，
+    不在此重复判定）。
+    """
+    try:
+        mode = stat_fn(path).st_mode
+    except (OSError, ValueError):
+        return False
+    if stat.S_ISREG(mode) or stat.S_ISDIR(mode):
+        return False
+    if stat.S_ISCHR(mode) and os.path.realpath(path) == os.path.realpath(os.devnull):
+        return False
+    return True
+
+
+def sanitize_special_env_files(
+    environ: MutableMapping[str, str] | None = None,
+    stat_fn: Callable[[str], os.stat_result] | None = None,
+) -> tuple[str, ...]:
+    """剔除指向特殊文件的环境配置文件变量，返回被剔除的变量名。
+
+    ``OPENSSL_CONF`` / ``FONTCONFIG_FILE`` /
+    ``QT_QUICK_CONTROLS_CONF`` 指向 FIFO 或 /dev/zero
+    之类特殊文件时，读取方打开即阻塞或无尽读取，
+    启动无限挂死且零输出（ADR-778 实测）。整变量
+    剔除后按各库默认继续启动；普通文件、目录、
+    不存在与空串逐字不动。文件形 ``TZ`` 指向 FIFO
+    时解释器初始化 tzset 即挂，应用代码够不着，
+    记局限不在此判定。
+    逃生开关整段跳过；单变量失败降级跳过，守卫
+    不成为新启动失败源。
+    """
+    env = os.environ if environ is None else environ
+    if env.get("TYPETYPE_KEEP_SPECIAL_ENV_FILES") == "1":
+        return ()
+    do_stat = os.stat if stat_fn is None else stat_fn
+    removed: list[str] = []
+    for name in _ENV_FILE_VARS:
+        value = env.get(name)
+        if not value:
+            continue
+        if _is_special_env_file(value, do_stat):
+            try:
+                del env[name]
+            except (KeyError, TypeError):
+                continue
+            removed.append(name)
+    return tuple(removed)
