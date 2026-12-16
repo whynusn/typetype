@@ -7,12 +7,32 @@ Dialog {
     id: root
     modal: true
     title: qsTr("发现历史进度")
+    // HCI H9（ADR-433）：打开即获焦点——键盘用户不用先点框内控件
+    // 就能 Tab 进对话框、Esc 关对话框（见下 closePolicy；ADR-448 补三件套）。
+    focus: true
+    // HCI H9（ADR-433）：RinUI Dialog 默认 closePolicy 是 NoAutoClose，
+    // Esc 不关窗；Dialog 是 Popup 不是 Item，不能直接挂 Keys；
+    // Esc 只靠 closePolicy + 内容根的 Keys 兜底。
+    closePolicy: QQC.Popup.CloseOnEscape
     width: 380
 
     property var progressInfo: ({})
+    // ADR-725：progressInfo 非普通对象时绑定走空对象，不裸崩；
+    // 数值/文本字段逐个验型（saved_ks 非 number 不调 toFixed）。
+    readonly property var _info: (typeof progressInfo === "object"
+            && progressInfo !== null && !Array.isArray(progressInfo)
+            && Object.prototype.toString.call(progressInfo)
+                !== "[object V4Sequence]")
+        ? progressInfo : ({})
+    function _num(value) {
+        return (typeof value === "number" && isFinite(value) && value > 0)
+            ? Math.min(1000000000, value) : 0;
+    }
+    function _str(value) {
+        return typeof value === "string" ? value : "";
+    }
     signal startFresh()
     signal restoreAccepted()
-    signal restoreRejected()
 
     function advanceModeText(mode) {
         if (mode === "random") return qsTr("随机下一段");
@@ -20,6 +40,8 @@ Dialog {
     }
 
     function cleanTitle(title) {
+        // ADR-725：cleanTitle 只认 string。
+        if (typeof title !== "string") return "";
         return title.replace(/（乱序）$/, "").replace(/\(乱序\)$/, "");
     }
 
@@ -31,6 +53,10 @@ Dialog {
 
     contentItem: ColumnLayout {
         spacing: 12
+        // ADR-448（R4 第三遍，I1）：Esc 关窗兜底——closePolicy 只在
+        // 对话框本身获焦时生效；框内控件获焦时按 Esc，事件经冒泡到达
+        // 内容根（Item，可挂 Keys），在这里关窗（H9 同款）。
+        Keys.onEscapePressed: function(event) { root.close(); event.accepted = true }
 
         GridLayout {
             columns: 2
@@ -46,7 +72,7 @@ Dialog {
             Text {
                 Layout.fillWidth: true
                 typography: Typography.Caption
-                text: root.cleanTitle(root.progressInfo.saved_title || "")
+                text: root.cleanTitle(root._str(root._info.saved_title))
                 elide: Text.ElideRight
             }
 
@@ -60,19 +86,19 @@ Dialog {
                 spacing: 4
                 Text {
                     typography: Typography.Caption
-                    text: qsTr("恢复点: 第 %1 / %2 段").arg(root.progressInfo.resume_slice || root.progressInfo.saved_slice || 0).arg(root.progressInfo.saved_total || 0)
+                    text: qsTr("恢复点: 第 %1 / %2 段").arg(root._num(root._info.resume_slice) || root._num(root._info.saved_slice)).arg(root._num(root._info.saved_total))
                 }
                 Text {
-                    visible: (root.progressInfo.resume_slice || 0) !== (root.progressInfo.saved_slice || 0)
+                    visible: root._num(root._info.resume_slice) !== root._num(root._info.saved_slice)
                     typography: Typography.Caption
                     color: Theme.currentTheme.colors.textSecondaryColor
-                    text: qsTr("(当前浏览: 第 %1 段)").arg(root.progressInfo.saved_slice || 0)
+                    text: qsTr("(当前浏览: 第 %1 段)").arg(root._num(root._info.saved_slice))
                 }
                 ProgressBar {
                     Layout.fillWidth: true
                     from: 0
-                    to: Math.max(1, root.progressInfo.saved_total || 0)
-                    value: root.progressInfo.resume_slice || root.progressInfo.saved_slice || 0
+                    to: Math.max(1, root._num(root._info.saved_total))
+                    value: root._num(root._info.resume_slice) || root._num(root._info.saved_slice)
                 }
             }
 
@@ -83,7 +109,7 @@ Dialog {
             }
             Text {
                 typography: Typography.Caption
-                text: root.progressInfo.slice_size || 0
+                text: root._num(root._info.slice_size)
             }
 
             Text {
@@ -93,7 +119,7 @@ Dialog {
             }
             Text {
                 typography: Typography.Caption
-                text: root.advanceModeText(root.progressInfo.advance_mode || "sequential")
+                text: root.advanceModeText(root._str(root._info.advance_mode) || "sequential")
             }
 
             Text {
@@ -104,7 +130,7 @@ Dialog {
             Text {
                 Layout.fillWidth: true
                 typography: Typography.Caption
-                text: root.progressInfo.last_accessed || "-"
+                text: root._str(root._info.last_accessed) || "-"
                 elide: Text.ElideRight
             }
         }
@@ -128,8 +154,8 @@ Dialog {
             }
             Text {
                 typography: Typography.Caption
-                text: (root.progressInfo.saved_pass_count_min || 1) > 1
-                    ? qsTr("%1 / %2 次").arg(root.progressInfo.current_pass_count || 0).arg(root.progressInfo.saved_pass_count_min || 1)
+                text: (root._num(root._info.saved_pass_count_min) || 1) > 1
+                    ? qsTr("%1 / %2 次").arg(root._num(root._info.current_pass_count)).arg(root._num(root._info.saved_pass_count_min) || 1)
                     : qsTr("需达标 1 次")
             }
 
@@ -143,12 +169,12 @@ Dialog {
                 typography: Typography.Caption
                 text: {
                     var parts = [];
-                    if ((root.progressInfo.saved_ks || 0) > 0)
-                        parts.push(qsTr("击键≥%1").arg(root.progressInfo.saved_ks.toFixed(1)));
-                    if ((root.progressInfo.saved_spd || 0) > 0)
-                        parts.push(qsTr("速度≥%1").arg(root.progressInfo.saved_spd));
-                    if ((root.progressInfo.saved_acc || 0) > 0)
-                        parts.push(qsTr("准确≥%1%").arg(root.progressInfo.saved_acc));
+                    if (root._num(root._info.saved_ks) > 0)
+                        parts.push(qsTr("击键≥%1").arg(root._num(root._info.saved_ks).toFixed(1)));
+                    if (root._num(root._info.saved_spd) > 0)
+                        parts.push(qsTr("速度≥%1").arg(root._num(root._info.saved_spd)));
+                    if (root._num(root._info.saved_acc) > 0)
+                        parts.push(qsTr("准确≥%1%").arg(root._num(root._info.saved_acc)));
                     return parts.length > 0 ? parts.join("  ") : qsTr("无");
                 }
             }
@@ -160,7 +186,7 @@ Dialog {
             }
             Text {
                 typography: Typography.Caption
-                text: root.onFailText(root.progressInfo.saved_onfail || "retype")
+                text: root.onFailText(root._str(root._info.saved_onfail) || "retype")
             }
         }
     }
@@ -188,7 +214,6 @@ Dialog {
         }
         onRejected: {
             root.close();
-            root.restoreRejected();
         }
     }
 }

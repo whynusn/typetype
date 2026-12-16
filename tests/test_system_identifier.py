@@ -2,9 +2,8 @@
 SystemIdentifier 模块测试
 """
 
-from types import SimpleNamespace
-
 from src.backend.integration.system_identifier import SystemIdentifier
+from src.backend.utils.subprocess_output import BoundedResult
 
 
 class TestSystemIdentifier:
@@ -67,10 +66,8 @@ class TestSystemIdentifier:
         )
 
         monkeypatch.setattr(
-            "src.backend.integration.system_identifier.subprocess.run",
-            lambda *args, **kwargs: SimpleNamespace(
-                returncode=0, stdout="Type=wayland\n"
-            ),
+            "src.backend.integration.system_identifier.run_bounded",
+            lambda *args, **kwargs: BoundedResult(0, b"Type=wayland\n", b""),
         )
 
         assert SystemIdentifier().get_system_info() == ("Linux", "Wayland")
@@ -85,8 +82,8 @@ class TestSystemIdentifier:
         )
 
         monkeypatch.setattr(
-            "src.backend.integration.system_identifier.subprocess.run",
-            lambda *args, **kwargs: SimpleNamespace(returncode=0, stdout="Type=x11\n"),
+            "src.backend.integration.system_identifier.run_bounded",
+            lambda *args, **kwargs: BoundedResult(0, b"Type=x11\n", b""),
         )
 
         assert SystemIdentifier().get_system_info() == ("Linux", "X11")
@@ -101,7 +98,7 @@ class TestSystemIdentifier:
             raise RuntimeError("loginctl unavailable")
 
         monkeypatch.setattr(
-            "src.backend.integration.system_identifier.subprocess.run", raise_error
+            "src.backend.integration.system_identifier.run_bounded", raise_error
         )
 
         assert SystemIdentifier().get_system_info() == ("Linux", "Unknown")

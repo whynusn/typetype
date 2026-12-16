@@ -33,40 +33,56 @@ QQC.Pane {
         anchors.fill: parent
         anchors.leftMargin: 20
 
+        // ADR-449（R4 第三遍，I8）：6 个成绩 pill 是纯展示——此前是可勾选
+        // 的 RoundButton，默认进 Tab 链，每次 Tab 白停 6 次，Space/Enter
+        // 还会翻转 checked → highlighted 高亮，无功能、无反馈、无恢复；
+        // 现不进 Tab 链、不可勾选（checked: true 保留，外观不变）。
         PillButton {
             id: typeSpeed
             text: qsTr("速度: %1").arg(appBridge ? appBridge.typeSpeed.toFixed(2) : "0.00")
             checked: true
+            activeFocusOnTab: false
+            checkable: false
             Layout.alignment: Qt.AlignVCenter
         }
         PillButton {
             id: keyStroke
             text: qsTr("击键: %1").arg(appBridge ? appBridge.keyStroke.toFixed(2) : "0.00")
             checked: true
+            activeFocusOnTab: false
+            checkable: false
             Layout.alignment: Qt.AlignVCenter
         }
         PillButton {
             id: codeLength
             text: qsTr("码长: %1").arg(appBridge ? appBridge.codeLength.toFixed(2) : "0.00")
             checked: true
+            activeFocusOnTab: false
+            checkable: false
             Layout.alignment: Qt.AlignVCenter
         }
         PillButton {
             id: keyAccuracy
             text: qsTr("键准: %1").arg(appBridge ? appBridge.keyAccuracy.toFixed(1) : "0.0")
             checked: true
+            activeFocusOnTab: false
+            checkable: false
             Layout.alignment: Qt.AlignVCenter
         }
         PillButton {
             id: charNum
             text: qsTr("字数: %1").arg(appBridge ? appBridge.charNum : 0)
             checked: true
+            activeFocusOnTab: false
+            checkable: false
             Layout.alignment: Qt.AlignVCenter
         }
         PillButton {
             id: totalTime
-            text: qsTr("用时: %1").arg(appBridge ? appBridge.totalTime.toFixed(1) : "0.0")
+            text: qsTr("用时: %1").arg(appBridge ? appBridge.totalTime.toFixed(2) : "0.00")
             checked: true
+            activeFocusOnTab: false
+            checkable: false
             Layout.alignment: Qt.AlignVCenter
         }
     }

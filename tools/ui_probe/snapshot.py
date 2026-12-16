@@ -223,6 +223,9 @@ def build_snapshot_report(results: list[SnapshotResult], repo_root: Path) -> dic
 
 
 def main(argv: list[str] | None = None) -> int:
+    from .env import ensure_utf8_filesystem
+
+    ensure_utf8_filesystem("snapshot", argv)
     parser = argparse.ArgumentParser(description="ui-probe 结构化快照")
     parser.add_argument("--repo-root", default=".", help="仓库根目录")
     parser.add_argument(
@@ -248,6 +251,9 @@ def main(argv: list[str] | None = None) -> int:
     if not targets:
         print("未指定目标（--target 或 --all）", file=sys.stderr)
         return 2
+    if args.root_width <= 0 or args.root_height <= 0:
+        print("根尺寸必须为正（零/负尺寸拍出的对象树无验收意义）", file=sys.stderr)
+        return 2
 
     options = SnapshotOptions(root_width=args.root_width, root_height=args.root_height)
     harness = OffscreenHarness(repo_root)
@@ -266,14 +272,19 @@ def main(argv: list[str] | None = None) -> int:
         separators=None if args.pretty else (",", ":"),
     )
     if args.out:
-        Path(args.out).write_text(text + "\n", encoding="utf-8")
+        Path(args.out).write_text(text + "\n", encoding="utf-8", newline="\n")
         print(
             f"快照：{payload['summary']['total']} 个目标，"
             f"{payload['summary']['nodes']} 个节点，写入 {args.out}"
         )
     else:
         print(text)
-    return 1 if payload["summary"]["failed"] else 0
+    # root 在但 load_errors 非空同样是失败（与判定层同口径，ADR-729）
+    if payload["summary"]["failed"] or any(
+        t.get("load_errors") for t in payload["targets"]
+    ):
+        return 1
+    return 0
 
 
 if __name__ == "__main__":

@@ -48,9 +48,13 @@ def test_restore_all_three_branches():
     assert ctx._slice_metrics[0]["key_stroke_min"] == 7.0
     assert ctx._slice_metrics[1]["key_stroke_min"] == 6.0
     assert ctx._slice_metrics[2]["key_stroke_min"] == 5.0
-    assert ctx._slice_stats[0] == {"speed": 120, "keyAccuracy": 98.0}
+    # ADR-698：快照恢复补全为完整形状，缺键填 0
+    assert ctx._slice_stats[0]["speed"] == 120.0
+    assert ctx._slice_stats[0]["keyAccuracy"] == 98.0
+    assert ctx._slice_stats[0]["char_count"] == 0
     assert ctx._slice_stats[1] is None
-    assert ctx._slice_stats[2] == {"speed": 90, "keyAccuracy": 95.0}
+    assert ctx._slice_stats[2]["speed"] == 90.0
+    assert ctx._slice_stats[2]["keyAccuracy"] == 95.0
     # restore_slice_metrics(ctx.slice_index) 已应用到当前片标量指标
     assert ctx._key_stroke_min == 7.0
     assert ctx._speed_min == 110
@@ -66,7 +70,7 @@ def test_restore_pass_counts_out_of_range_truncated():
     assert ctx._slice_pass_counts == [5, 6, 7]
 
 
-def test_restore_metrics_mixed_types_stored_as_is():
+def test_restore_metrics_mixed_types_sanitized():
     ctx = _make_ctx()
     adapter = _make_adapter(ctx)
 
@@ -81,9 +85,12 @@ def test_restore_metrics_mixed_types_stored_as_is():
         }
     )
 
-    assert ctx._slice_metrics[0] == {"key_stroke_min": 3.0}
-    assert ctx._slice_metrics[1] == "raw-non-dict"
-    assert ctx._slice_metrics[2] == 42
+    # ADR-698：部分指标以生效值为底补全；非 dict 条目保持生效值，
+    # 不再原样存入（恢复当前片时曾 AttributeError 崩溃）
+    assert ctx._slice_metrics[0]["key_stroke_min"] == 3.0
+    assert ctx._slice_metrics[0]["speed_min"] == 100
+    assert ctx._slice_metrics[1]["key_stroke_min"] == 6.0
+    assert ctx._slice_metrics[2]["key_stroke_min"] == 6.0
     assert len(ctx._slice_metrics) == 3
 
 
@@ -107,7 +114,8 @@ def test_restore_slice_stats_pads_with_none_up_to_slice_total():
     )
 
     assert len(ctx._slice_stats) == 3
-    assert ctx._slice_stats[0] == {"speed": 100, "keyAccuracy": 99.0}
+    assert ctx._slice_stats[0]["speed"] == 100.0
+    assert ctx._slice_stats[0]["keyAccuracy"] == 99.0
     assert ctx._slice_stats[1] is None
     assert ctx._slice_stats[2] is None
 
@@ -121,9 +129,9 @@ def test_restore_slice_stats_out_of_range_truncated():
     )
 
     assert len(ctx._slice_stats) == 3
-    assert ctx._slice_stats[2] == {"speed": 3}
+    assert ctx._slice_stats[2]["speed"] == 3.0
     # 第 4 条越界，未写入
-    assert all(s != {"speed": 4} for s in ctx._slice_stats)
+    assert all(s["speed"] != 4.0 for s in ctx._slice_stats if s)
 
 
 def test_restore_without_session_context_is_noop():
@@ -184,7 +192,7 @@ def test_restore_metrics_scalar_branch_applies_metrics_dict():
                 "speed_min": 80,
                 "accuracy_min": 90,
                 "pass_count_min": 2,
-                "on_fail_action": "retry",
+                "on_fail_action": "shuffle",
                 "auto_decrease_enabled": True,
                 "key_stroke_decrease": 0.5,
                 "speed_decrease": 10,
@@ -197,7 +205,7 @@ def test_restore_metrics_scalar_branch_applies_metrics_dict():
     assert ctx._speed_min == 80
     assert ctx._accuracy_min == 90
     assert ctx._pass_count_min == 2
-    assert ctx._on_fail_action == "retry"
+    assert ctx._on_fail_action == "shuffle"
     assert ctx._auto_decrease_enabled is True
 
 

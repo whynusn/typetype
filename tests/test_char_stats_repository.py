@@ -75,6 +75,55 @@ class TestSqliteCharStatsRepository:
         repo, path = self._create_repo()
         assert repo.get("Z") is None
 
+    def test_wal_mode_and_connection_reuse(self):
+        repo, path = self._create_repo()
+        repo.save(CharStat(char="A", char_count=1))
+        with sqlite3.connect(path) as conn:
+            mode = conn.execute("PRAGMA journal_mode").fetchone()[0]
+        assert mode == "wal"
+        # 单连接复用：多次调用不更换连接对象
+        conn_before = repo._conn
+        assert conn_before is not None
+        repo.get("A")
+        repo.get_all()
+        assert repo._conn is conn_before
+        repo.close()
+        assert repo._conn is None
+
+    def test_concurrent_read_write_no_lock_error(self):
+        """主线程读 + 多线程批量写并发，不得出现 database is locked。"""
+        import threading
+
+        repo, _path = self._create_repo()
+        errors: list[Exception] = []
+        barrier = threading.Barrier(5)
+
+        def writer(idx: int):
+            try:
+                barrier.wait(timeout=10)
+                for i in range(50):
+                    repo.save_batch([CharStat(char=chr(0x4E00 + idx), char_count=i)])
+            except Exception as e:  # noqa: BLE001 - 收集后统一断言
+                errors.append(e)
+
+        def reader():
+            try:
+                barrier.wait(timeout=10)
+                for _ in range(50):
+                    repo.get("一")
+                    repo.get_all()
+            except Exception as e:  # noqa: BLE001
+                errors.append(e)
+
+        threads = [threading.Thread(target=writer, args=(i,)) for i in range(4)]
+        threads.append(threading.Thread(target=reader))
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=30)
+        assert errors == []
+        repo.close()
+
 
 class TestNoopCharStatsRepository:
     def test_all_noop(self):

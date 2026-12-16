@@ -15,7 +15,6 @@ QQC.Pane {
     signal requestAiText
     signal requestRetype
     signal requestShuffle
-    signal requestOpenSliceConfig // 打开载文设置 Dialog
     signal requestSendText // 发文：复制文本段+元数据到剪贴板
 
     // 自定义 Pane 的背景（跟随 RinUI 主题）

@@ -1,0 +1,89 @@
+schema: ui-probe/scenario@1
+name: component-slice-status-focus
+description: >-
+  ADR-448（R4 第三遍，I5）：切片导航按钮只禁用不消失——到首段 / 末段 /
+  非分片模式时对应按钮失能但仍占位（此前 visible: enabled 直接消失，
+  焦点滑到页面根）。组件模式只验使能/可见状态表；焦点交接（上一段失能
+  时焦点落到下一段）须在真实窗口下验证，见 app_slice_progression 的
+  I5 步骤——组件模式离屏无窗口，activeFocus 恒 false，forceActiveFocus
+  也不生效（实测本场景初版两步焦点断言因此失败，已移出）。
+mode: component
+target: src/qml/typing/SliceStatusBar.qml
+root_width: 900
+root_height: 120
+wait_ms: 200
+steps:
+  - name: 第 2 段（共 5 段）：三键都可用
+    action: set
+    find: {objectName: sliceStatusBar}
+    props: {sliceMode: true, sliceIndex: 2, totalSliceCount: 5}
+
+  - name: 上一段可用
+    action: assert
+    find: {text_equals: "← 上一段[C^O]"}
+    expect:
+      visible: true
+      enabled: true
+
+  - name: 下一段可用
+    action: assert
+    find: {text_equals: "下一段[C^P] →"}
+    expect:
+      visible: true
+      enabled: true
+
+  - name: 切到第 1 段（sliceIndex 从 1 开始）：上一段失能但仍在
+    action: set
+    find: {objectName: sliceStatusBar}
+    props: {sliceIndex: 1}
+
+  - name: 上一段失能不消失
+    action: assert
+    find: {text_equals: "← 上一段[C^O]"}
+    expect:
+      visible: true
+      enabled: false
+
+  - name: 下一段仍可用
+    action: assert
+    find: {text_equals: "下一段[C^P] →"}
+    expect:
+      visible: true
+      enabled: true
+
+  - name: 切到末段：下一段失能但仍在
+    action: set
+    find: {objectName: sliceStatusBar}
+    props: {sliceIndex: 5}
+
+  - name: 下一段失能不消失
+    action: assert
+    find: {text_equals: "下一段[C^P] →"}
+    expect:
+      visible: true
+      enabled: false
+
+  - name: 上一段回到可用
+    action: assert
+    find: {text_equals: "← 上一段[C^O]"}
+    expect:
+      visible: true
+      enabled: true
+
+  - name: 退出分片模式：随机段失能但仍在
+    action: set
+    find: {objectName: sliceStatusBar}
+    props: {sliceMode: false}
+
+  - name: 随机段失能不消失
+    action: assert
+    find: {text_equals: "随机段[C^R]"}
+    expect:
+      visible: true
+      enabled: false
+
+  - name: 全程无新增 QML 噪声
+    action: assert
+    find: {context: appBridge}
+    expect:
+      no_new_messages: true

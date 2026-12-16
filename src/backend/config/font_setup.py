@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import os
-import subprocess
 import sys
 from typing import TYPE_CHECKING
 
 import darkdetect
 
 import RinUI.core.theme as _rinui_theme
+
+from ..utils.packaging import resource_path
+from ..utils.subprocess_output import run_bounded
 
 if TYPE_CHECKING:
     from PySide6.QtWidgets import QApplication
@@ -40,16 +42,23 @@ def find_system_cjk_font() -> str | None:
         "WenQuanYi Zen Hei",
     ]
     try:
-        result = subprocess.run(
+        # fc-list 输出有界读取（ADR-669）：字体再多也远小于 8 MiB，
+        # 超限/超时按无可用字体回退 subset。
+        result = run_bounded(
             ["fc-list", ":lang=zh", "family"],
-            capture_output=True,
-            text=True,
             timeout=5,
+            stdout_limit=8 * 1024 * 1024,
+            stderr_limit=64 * 1024,
         )
+        stdout = result.stdout.decode("utf-8", errors="replace")
         available = (
-            set(result.stdout.strip().split("\n")) if result.returncode == 0 else set()
+            set(stdout.strip().split("\n"))
+            if result.returncode == 0
+            and not result.timed_out
+            and not result.stdout_overflow
+            else set()
         )
-    except (OSError, subprocess.TimeoutExpired):
+    except OSError:
         available = set()
     for name in preferred:
         if any(name in f for f in available):
@@ -71,14 +80,8 @@ def setup_app_font(app: QApplication) -> None:
     """
     from PySide6.QtGui import QFont, QFontDatabase
 
-    ui_font_path = os.path.join(
-        os.path.dirname(os.path.abspath(__file__)),
-        "..",
-        "..",
-        "..",
-        "resources",
-        "fonts",
-        "HarmonyOS_Sans_SC_Regular.ttf",
+    ui_font_path = str(
+        resource_path("resources", "fonts", "HarmonyOS_Sans_SC_Regular-subset.ttf")
     )
     # subset 字体仍注册到 Qt 数据库，供字体 Dialog 的 FontLoader 使用
     font_id = QFontDatabase.addApplicationFont(ui_font_path)
@@ -92,23 +95,30 @@ def setup_app_font(app: QApplication) -> None:
         if families:
             app.setFont(QFont(families[0]))
 
+    # ADR-785：QML 打字区回退字体族写的是通用名 monospace——
+    # fontconfig 会映射到真实等宽字体，macOS/Windows 的 Qt
+    # 却找不到名为 Monospace 的字体，每次场景启动刷一条
+    # "Populating font family aliases" 警告（CI macOS 实测）。
+    # 把通用名替身登记为系统等宽字体，三平台同口径。
+    fixed_family = QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont).family()
+    if fixed_family:
+        QFont.insertSubstitution("monospace", fixed_family)
+        QFont.insertSubstitution("Monospace", fixed_family)
+
 
 def ensure_utf8_stdio() -> None:
     """把 stdout/stderr 切到 UTF-8（errors="replace"）。
 
     Windows 控制台/管道默认 cp1252/GBK，RinUI 启动时 ``print("✨ ...")``
     会直接抛 UnicodeEncodeError 中断启动。无控制台（Nuitka GUI）时流为 None，跳过。
-    """
-    import sys
 
-    for stream in (sys.stdout, sys.stderr):
-        reconfigure = getattr(stream, "reconfigure", None)
-        if reconfigure is None:
-            continue
-        try:
-            reconfigure(encoding="utf-8", errors="replace")
-        except (ValueError, OSError):
-            pass
+    政策单点在 ``utils.inherited_state``（ADR-760）：
+    main 入口最前已切过一遍（CLI 判定输出在其之前），
+    这里保留给 main 模块导入期/程序化路径幂等重切。
+    """
+    from ..utils.inherited_state import ensure_utf8_output_streams
+
+    ensure_utf8_output_streams()
 
 
 def setup_quick_controls_style() -> None:

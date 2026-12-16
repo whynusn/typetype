@@ -4,7 +4,9 @@ import time
 
 import httpx
 
+from ..utils.http_body import FetchDeadline, deadline_chunks, fetch_limited
 from ..utils.logger import log_warning
+from ..utils.safe_json import bounded_json_loads
 from .network_errors import (
     NetworkDecodeError,
     NetworkError,
@@ -51,16 +53,32 @@ class ApiClient:
         """
         started_at = time.perf_counter()
         try:
-            response = self._client.request(
-                method=method,
-                url=url,
+            # ADR-663：JSON 响应流式上限 8 MiB（晴发文/AI 正常体量
+            # 远小于此），超限按解码失败吸收。
+            response = fetch_limited(
+                self._client,
+                method,
+                url,
+                8 * 1024 * 1024,
+                request_style=True,
+                # ADR-666：生成型面总时长按配置空闲超时放宽
+                # （默认 ai 30s→120s、晴发文 20s→80s），滴流
+                # 仍有界；FetchDeadlineError 是 TimeoutException
+                # 子类，下方超时分类不变。
+                deadline_s=max(60.0, 4.0 * self._timeout),
                 params=params,
                 json=json,
                 data=data,
                 files=files,
                 headers=headers,
             )
-            result = response.json()
+            result = bounded_json_loads(response.content)
+            # ADR-703：契约是 dict | None。远端返回 JSON 数组/
+            # 字符串/数字/布尔/null 时原样返回会让调用方 .get
+            # 抛 AttributeError（晴发文 _data 实测）；非对象
+            # 一律按解码失败吸收，last_error 供调用方上抛。
+            if not isinstance(result, dict):
+                raise ValueError("响应不是 JSON 对象")
             self.clear_last_error()
             return result
         except httpx.TimeoutException as e:
@@ -100,16 +118,49 @@ class ApiClient:
 
         用于 LLM 流式生成等场景。调用方负责解析每行 JSON。
         """
+        # ADR-666：SSE 总时长预算（默认 300s）；空闲超时
+        # 收紧到剩余内，逐行检查，滴流不能无限占用生成线程。
+        deadline = FetchDeadline(max(300.0, 4.0 * self._timeout))
+        stream_kwargs: dict[str, object] = {"json": json, "headers": headers}
+        if type(self._client) is httpx.Client:
+            stream_kwargs["timeout"] = deadline.capped_timeout(self._client.timeout)
         try:
-            with self._client.stream(
-                "POST", url, json=json, headers=headers
-            ) as response:
+            with self._client.stream("POST", url, **stream_kwargs) as response:
                 response.raise_for_status()
-                for line in response.iter_lines():
-                    if line.startswith("data: "):
-                        payload = line[6:]
-                        if payload.strip() == "[DONE]":
-                            break
+                # ADR-663：SSE 总量上限 8 MiB，防无限流拖死生成线程。
+                # ADR-666：不用 iter_lines——LineDecoder 攒满整行
+                # 才 yield，无换行滴流下 deadline 检查跑不到；
+                # iter_text 逐原始块 yield，自行切行（\r\n/\n，
+                # 行尾 \r 剥离），半行缓冲受总量上限约束。
+                total = 0
+                buffer = ""
+                done = False
+                # 测试替身只有 iter_lines：补换行后走同一拆行
+                # 逻辑（生产恒为真实 Response 的 iter_text）。
+                texts = (
+                    response.iter_text()
+                    if type(response) is httpx.Response
+                    else (line + "\n" for line in response.iter_lines())
+                )
+                for text in deadline_chunks(texts, deadline):
+                    total += len(text)
+                    if total > 8 * 1024 * 1024:
+                        raise AiStreamError("AI 流式响应超限")
+                    buffer += text
+                    while "\n" in buffer:
+                        line, buffer = buffer.split("\n", 1)
+                        line = line.rstrip("\r")
+                        if line.startswith("data: "):
+                            payload = line[6:]
+                            if payload.strip() == "[DONE]":
+                                done = True
+                                break
+                            yield payload
+                    if done:
+                        break
+                if not done and buffer.rstrip("\r").startswith("data: "):
+                    payload = buffer.rstrip("\r")[6:]
+                    if payload.strip() != "[DONE]":
                         yield payload
             self.clear_last_error()
         except httpx.TimeoutException as e:

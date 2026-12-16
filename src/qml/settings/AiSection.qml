@@ -9,6 +9,41 @@ ColumnLayout {
     spacing: 4
 
     property bool syncingAiControls: false
+    // ADR-637：配置写失败错误行（成功回写时清；失败信号在回滚之后到）。
+    property string _aiConfigErrorText: ""
+
+    // ADR-725：直达面形状收口——只认有限 number / 严格数字串，
+    // bool/数组/对象/十六进制串不强转；入口非数组收口、截断上限。
+    function _finiteNumber(value) {
+        if (typeof value === "number")
+            return Number.isFinite(value) ? value : NaN
+        if (typeof value === "string" && /^-?\d+(\.\d+)?([eE][+-]?\d+)?$/.test(value)) {
+            var parsed = Number(value)
+            return Number.isFinite(parsed) ? parsed : NaN
+        }
+        return NaN
+    }
+    function _isEntry(value) {
+        return value !== null && typeof value === "object" && !(Array.isArray(value) || Object.prototype.toString.call(value) === "[object V4Sequence]")
+    }
+    function _cleanEntries(value, limit) {
+        var kept = []
+        if (!(Array.isArray(value) || Object.prototype.toString.call(value) === "[object V4Sequence]"))
+            return kept
+        var count = Math.min(value.length, limit)
+        for (var i = 0; i < count; i++) {
+            if (_isEntry(value[i]))
+                kept.push(value[i])
+        }
+        return kept
+    }
+    function _countValue(value) {
+        var v = _finiteNumber(value)
+        return (Number.isFinite(v) && v >= 0 && v <= 1000000000) ? Math.floor(v) : 0
+    }
+    function _textValue(value) {
+        return typeof value === "string" ? value : ""
+    }
 
     function applyAiConfig() {
         if (!appBridge || syncingAiControls)
@@ -32,9 +67,14 @@ ColumnLayout {
     function applyAiMaxChars() {
         if (!appBridge || syncingAiControls)
             return
-        var value = parseInt(aiMaxCharsField.text)
-        if (Number.isInteger(value) && value >= 50) {
+        // ADR-725：全串数字才认（"50abc"/"0x32" 部分解析拒绝），
+        // 上限与后端 AiConfig 值域对齐（≤100000）；非法回显原值。
+        var text = aiMaxCharsField.text.trim()
+        var value = /^\d+$/.test(text) ? parseInt(text, 10) : NaN
+        if (Number.isInteger(value) && value >= 50 && value <= 100000) {
             appBridge.updateAiMaxChars(value)
+        } else {
+            aiMaxCharsField.text = String(appBridge.aiMaxChars)
         }
     }
 
@@ -46,23 +86,29 @@ ColumnLayout {
         Layout.fillWidth: true
         title: qsTr("AI 服务配置")
         icon.name: "ic_fluent_lightbulb_20_regular"
-        description: qsTr("API 地址、模型和请求格式")
 
         RowLayout {
             spacing: 8
 
             TextField {
                 id: aiBaseUrlField
+                objectName: "aiBaseUrlField"
                 implicitWidth: 220
                 text: appBridge ? appBridge.aiBaseUrl : ""
                 placeholderText: qsTr("API Base URL")
+                // ADR-450（R4 第三遍，I16）：Enter 即应用，与同文件
+                // aiMaxCharsField 的 onAccepted 惯例一致（此前漏网）。
+                onAccepted: applyAiConfig()
             }
 
             TextField {
                 id: aiModelField
+                objectName: "aiModelField"
                 implicitWidth: 140
                 text: appBridge ? appBridge.aiModel : ""
                 placeholderText: qsTr("模型名称")
+                // ADR-450（R4 第三遍，I16）：同上。
+                onAccepted: applyAiConfig()
             }
 
             ComboBox {
@@ -75,7 +121,8 @@ ColumnLayout {
                 }
                 textRole: "name"
                 onCurrentIndexChanged: {
-                    if (appBridge && !syncingAiControls) {
+                    if (appBridge && !syncingAiControls
+                            && currentIndex >= 0 && currentIndex < model.count) {
                         appBridge.updateAiApiFormat(model.get(currentIndex).value)
                     }
                 }
@@ -102,7 +149,6 @@ ColumnLayout {
             TextField {
                 id: aiApiKeyField
                 implicitWidth: 300
-                placeholderText: qsTr("输入 API Key")
                 echoMode: TextInput.Password
             }
 
@@ -137,7 +183,6 @@ ColumnLayout {
         Layout.fillWidth: true
         title: qsTr("生成参数")
         icon.name: "ic_fluent_options_20_regular"
-        description: qsTr("生成文本的目标字数")
 
         RowLayout {
             spacing: 8
@@ -161,20 +206,39 @@ ColumnLayout {
         }
     }
 
+    Text {
+        objectName: "aiConfigErrorText"
+        Layout.fillWidth: true
+        visible: text.length > 0
+        text: _aiConfigErrorText
+        color: Theme.currentTheme.colors.systemCriticalColor
+        typography: Typography.Caption
+        wrapMode: Text.WordWrap
+    }
+
     Connections {
         target: appBridge
         enabled: appBridge !== null
 
+        function onAiConfigChangeFailed(message) {
+            _aiConfigErrorText = typeof message === "string" && message.length > 0
+                ? message : qsTr("AI 设置保存失败")
+        }
+
         function onAiConfigChanged() {
+            _aiConfigErrorText = ""
             syncingAiControls = true
-            aiBaseUrlField.text = appBridge.aiBaseUrl
-            aiModelField.text = appBridge.aiModel
-            aiMaxCharsField.text = String(appBridge.aiMaxChars)
-            var f = appBridge.aiApiFormat
-            if (f === "openai_response") aiApiFormatCombo.currentIndex = 1
-            else if (f === "anthropic") aiApiFormatCombo.currentIndex = 2
-            else aiApiFormatCombo.currentIndex = 0
-            syncingAiControls = false
+            try {
+                aiBaseUrlField.text = _textValue(appBridge.aiBaseUrl)
+                aiModelField.text = _textValue(appBridge.aiModel)
+                aiMaxCharsField.text = String(appBridge.aiMaxChars)
+                var f = appBridge.aiApiFormat
+                if (f === "openai_response") aiApiFormatCombo.currentIndex = 1
+                else if (f === "anthropic") aiApiFormatCombo.currentIndex = 2
+                else aiApiFormatCombo.currentIndex = 0
+            } finally {
+                syncingAiControls = false
+            }
         }
     }
 }

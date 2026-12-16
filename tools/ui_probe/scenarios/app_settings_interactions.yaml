@@ -71,6 +71,48 @@ steps:
     expect:
       no_new_messages: true
 
+  # ADR-448 I2：字体列表进 Tab 链——页脚 Close 先（ADR-439 同款），
+  # 再 Tab 到列表；Down 移行、Enter 选中（与点行同一入口）。
+  # 沙箱内置字体顺序固定：0 HarmonyOS_Sans_SC_Regular-subset、
+  # 1 HarmonyOS_Sans_SC_Regular、2 LXGWWenKai-Regular-subset、
+  # 3 LXGWWenKai-Regular（_scan_dir 排序）；顶部文本直接断言选中行标签，
+  # 不用 count（对话框内容在对象树里可能多份，见 AGENTS.md 陷阱）。
+  - name: Tab 一次到页脚 Close
+    action: key
+    key: Tab
+
+  - name: 再 Tab 一次进字体列表
+    action: key
+    key: Tab
+
+  - name: 列表已获焦点且首行选中
+    action: assert
+    find: {objectName: fontListView}
+    expect:
+      prop_true: [activeFocus]
+      prop_equals: {currentIndex: 0}
+
+  - name: Down 移到第二行
+    action: key
+    key: Down
+
+  - name: 当前行已是第二行
+    action: assert
+    find: {objectName: fontListView}
+    expect:
+      prop_equals: {currentIndex: 1}
+
+  - name: Enter 选中第二行字体
+    action: key
+    key: Return
+
+  - name: 顶部文本已换成第二行字体（选中生效）
+    action: assert
+    timeout_ms: 5000
+    find: {objectName: selectedFontLabel}
+    expect:
+      text_equals: "HarmonyOS_Sans_SC_Regular (内置)"
+
   - name: Escape 关闭对话框
     action: key
     key: Escape
@@ -78,6 +120,18 @@ steps:
   - name: 等待关闭动画收尾
     action: wait
     ms: 400
+
+  # ADR-448 I20：此前只断言「关闭未引入噪声」，从不验证对话框真关了——
+  # Esc 缺口就是在这条场景全绿的情况下漏网的。现在断言标题节点已从
+  # 树里消失（对话框对象挂在窗口下、内容随关窗移除；visible 断言定位
+  # 不到已移除节点会直接报错，exists: false 才是正确写法）。必须带
+  # timeout_ms 轮询：无超时的 assert 只求值一次，关窗动画稍慢就误判。
+  - name: 对话框已真关（标题节点消失）
+    action: assert
+    timeout_ms: 5000
+    find: {text_equals: "管理阅读字体"}
+    expect:
+      exists: false
 
   - name: 关闭未引入噪声
     action: assert

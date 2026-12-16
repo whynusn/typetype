@@ -3,6 +3,8 @@ import re
 
 from ...config.text_source_config import TextSourceEntry
 from ...ports.clipboard import ClipboardReader
+from ...utils.safe_numbers import clean_bounded_text, clean_text_id
+from ...utils.text_normalize import prepare_typing_text
 from ..gateways.text_source_gateway import TextSourceGateway
 
 
@@ -21,6 +23,7 @@ class LoadTextResult:
     source_label: str = ""
     source_key: str = ""
     error_message: str = ""
+    segment_no: str = ""
 
 
 class LoadTextUseCase:
@@ -35,8 +38,12 @@ class LoadTextUseCase:
     - Qt 信号、UI 状态
     """
 
-    _SEGMENT_MARK_PATTERN = re.compile(r"-----第\S*段")
-    _INVISIBLE_CHAR_PATTERN = re.compile(r"[\u200b-\u200f\ufeff\u2060\u00ad]")
+    # 发文标记前缀（ADR-676）：不用正则 `-----第(.+?)段`——单行
+    # 多个前缀且其后无「段」时，每个前缀都惰性扩张扫到行尾，
+    # 二次方回溯（48K 字符实测 UI 线程冻结 ~4s）。线性 find
+    # 与正则逐字等价：正则从最左前缀尝试、取其后第一个「段」；
+    # 最左前缀后无「段」则更右前缀后同样无，整行必失败。
+    _SEGMENT_MARK_PREFIX = "-----第"
 
     def __init__(
         self,
@@ -60,26 +67,54 @@ class LoadTextUseCase:
         Returns:
             LoadTextResult: 加载结果
         """
-        success, fetched, error_message = self._text_gateway.load_from_plan(
-            plan.source_entry
-        )
-        if not success or fetched is None:
-            return LoadTextResult(success=False, text="", error_message=error_message)
+        # ADR-719：plan/回包形状校验——success 只认真 True（"false"
+        # 不冒充载文成功），内容只认 str，text_id 钳 Qt 界，标签/
+        # 错误展示截断，source_key 身份整串拒绝回空。
+        source_entry = getattr(plan, "source_entry", None)
+        if source_entry is None:
+            return LoadTextResult(success=False, text="", error_message="文本来源非法")
+        result = self._text_gateway.load_from_plan(source_entry)
+        if not isinstance(result, tuple) or len(result) != 3:
+            return LoadTextResult(
+                success=False, text="", error_message="无法读取本地文件"
+            )
+        success, fetched, error_message = result
+        content = getattr(fetched, "content", None)
+        if success is not True or not isinstance(content, str):
+            return LoadTextResult(
+                success=False,
+                text="",
+                error_message=clean_bounded_text(error_message, 512)
+                or "无法读取本地文件",
+            )
 
         # 如果远程加载返回了具体标题，使用具体标题；否则使用来源标签
-        result_title = fetched.title if fetched.title else plan.source_entry.label
+        fetched_title = getattr(fetched, "title", "")
+        result_title = (
+            fetched_title
+            if isinstance(fetched_title, str) and fetched_title
+            else getattr(source_entry, "label", "")
+        )
+        source_key = getattr(source_entry, "key", "")
 
         return LoadTextResult(
             success=True,
-            text=fetched.content,
-            text_id=fetched.text_id,
-            source_label=result_title,
-            source_key=plan.source_entry.key,
+            text=content,
+            text_id=clean_text_id(getattr(fetched, "text_id", None)) or None,
+            source_label=clean_bounded_text(result_title, 512),
+            source_key=(
+                source_key
+                if isinstance(source_key, str) and len(source_key) <= 512
+                else ""
+            ),
         )
 
     def load_from_clipboard(self) -> LoadTextResult:
         """从剪贴板加载文本。"""
-        text = self._extract_clipboard_text(self._clipboard_reader.text())
+        raw = self._clipboard_reader.text()
+        text, segment_no = self._extract_clipboard_text(
+            raw if isinstance(raw, str) else ""
+        )
         if not text:
             return LoadTextResult(
                 success=False, text="", error_message="当前剪贴板无文本内容"
@@ -91,30 +126,45 @@ class LoadTextUseCase:
             text_id=None,
             source_label="剪贴板",
             source_key="",
+            segment_no=segment_no,
         )
 
     @classmethod
-    def _extract_clipboard_text(cls, raw_text: str) -> str:
-        if raw_text == "":
-            return ""
+    def _extract_clipboard_text(cls, raw_text: str) -> tuple[str, str]:
+        if not isinstance(raw_text, str) or raw_text == "":
+            return "", ""
 
         lines = re.split(r"[\n\r]", raw_text)
         lines = [line for line in lines if line]
-        marker_index = cls._find_segment_marker_index(lines)
+        marker_index, segment_no = cls._find_segment_marker(lines)
 
         if marker_index >= 0:
             text = cls._extract_sender_body(lines, marker_index)
         else:
-            text = raw_text.replace("\n", "").replace("\r", "").replace("\t", "")
+            text = raw_text
 
-        return cls._INVISIBLE_CHAR_PATTERN.sub("", text)
+        # ADR-693：不可打字符剥离归单点（旧剪贴板正则连 ZWJ/ZWNJ
+        # 一起剥、发文正文漏 tab，与其他载文面口径不一致）
+        return prepare_typing_text(text), clean_bounded_text(segment_no, 64)
 
     @classmethod
-    def _find_segment_marker_index(cls, lines: list[str]) -> int:
+    def _find_segment_marker(cls, lines: list[str]) -> tuple[int, str]:
+        """一次线性扫描找首个发文标记行，返回 (行号, 段号)。
+
+        段号捕获至少 1 字符且可含「段」本身（`-----第段-----第1段`
+        段号为 `段-----第1`），故从前缀后第 2 个字符起找「段」；
+        `-----第段` 单独出现不算标记。与旧正则语义逐字等价。
+        """
+        prefix = cls._SEGMENT_MARK_PREFIX
         for index, line in enumerate(lines):
-            if cls._SEGMENT_MARK_PATTERN.search(line):
-                return index
-        return -1
+            pos = line.find(prefix)
+            if pos < 0:
+                continue
+            end = line.find("段", pos + len(prefix) + 1)
+            if end < 0:
+                continue
+            return index, line[pos + len(prefix) : end]
+        return -1, ""
 
     @classmethod
     def _extract_sender_body(cls, lines: list[str], marker_index: int) -> str:

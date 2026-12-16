@@ -36,24 +36,30 @@ Dialog {
         standardButtons: root.standardButtons
     }
 
-    background: Rectangle {
-        id: background
+    // 背景 + 阴影：阴影是背景矩形的独立兄弟项（z 在下），背景矩形本身
+    // 不再挂 layer.effect。离屏渲染画不出 layer 层时，背景仍不透明；
+    // 见 RinUI/LOCAL_MODIFICATIONS.md 修改 8。
+    background: Item {
         anchors.fill: parent
-        color: Theme.currentTheme.colors.backgroundAcrylicColor
-        border.color: Theme.currentTheme.colors.windowBorderColor
-        border.width: 1
-        radius: Theme.currentTheme.appearance.windowRadius
 
-        Behavior on color {
-            ColorAnimation {
-                duration: Utils.backdropEnabled ? 0 : 150
-            }
+        Shadow {
+            style: "dialog"
+            source: backgroundRect
         }
 
-        layer.enabled: true
-        layer.effect: Shadow {
-            style: "dialog"
-            source: background
+        Rectangle {
+            id: backgroundRect
+            anchors.fill: parent
+            color: Theme.currentTheme.colors.backgroundAcrylicColor
+            border.color: Theme.currentTheme.colors.windowBorderColor
+            border.width: 1
+            radius: Theme.currentTheme.appearance.windowRadius
+
+            Behavior on color {
+                ColorAnimation {
+                    duration: Utils.backdropEnabled ? 0 : 150
+                }
+            }
         }
     }
 

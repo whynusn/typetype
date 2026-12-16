@@ -9,7 +9,7 @@
 
 | 示例 | 难度 | 说明 |
 |:---|:---|:---|
-| 暂无独立示例 | - | 当前可参考 `tests/` 中的用例和 `docs/reference/` 的接口速查 |
+| [ott-sdk-mini-client](./ott-sdk-mini-client/README.md) | 入门 | 约 50 行第三方客户端：订阅 OTT Repo Manifest 并拉取 OTT Core v1 静态实例条目与分段（Phase 3b 验收，ADR-071） |
 
 ---
 

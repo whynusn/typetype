@@ -20,15 +20,21 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 
 from PySide6.QtCore import QObject
+from PySide6.QtQml import QJSValue
 from PySide6.QtQuick import QQuickItem
 
 from .snapshot import normalize_type
 
 # 承担"文本标识"职责的属性（与快照一致，两处口径必须同步）
 _TEXT_PROPS = ("text", "title", "label", "description", "placeholderText")
+
+#: infer_role 能产出的全部角色（from_dict 校验用，ADR-728）
+_ROLES = {"text-input", "static-text", "button", "checkbox", "list", "generic"}
+_PATH_RE = re.compile(r"\d+(/\d+)*")
 
 
 @dataclass
@@ -47,7 +53,18 @@ class Selector:
 
     @classmethod
     def from_dict(cls, data: dict | None) -> Selector:
-        data = dict(data or {})
+        """从场景 YAML 构造选择器，形状不对直接报错（ADR-728）。
+
+        旧口径只拦未知字段、不限类型：``index: -1`` 静默取最后一个
+        命中、``text: ""`` 包含匹配恒真、``context`` 与其他字段
+        并存时其他字段被静默忽略——都是定位假成功。``None`` /
+        空 dict 仍返回空选择器（内部快照根节点用），但场景步骤
+        层要求 ``find`` 非空，见 scenario.validate_step。
+        """
+        if data is None:
+            data = {}
+        if not isinstance(data, dict):
+            raise ValueError(f"选择器应为对象，实际 {type(data).__name__}：{data!r}")
         known = {
             "role",
             "text",
@@ -63,6 +80,38 @@ class Selector:
         if unknown:
             raise ValueError(
                 f"选择器含未知字段 {sorted(unknown)}（可用：{sorted(known)}）"
+            )
+        for name in ("role", "text", "objectName", "type", "path", "context"):
+            if name in data and not (isinstance(data[name], str) and data[name]):
+                raise ValueError(f"选择器 {name} 应为非空字符串，实际 {data[name]!r}")
+        if "text_equals" in data and not isinstance(data["text_equals"], str):
+            raise ValueError(
+                f"选择器 text_equals 应为字符串，实际 {data['text_equals']!r}"
+            )
+        if "role" in data and data["role"] not in _ROLES:
+            raise ValueError(
+                f"选择器 role 未知 {data['role']!r}（可用：{sorted(_ROLES)}）"
+            )
+        if "path" in data and not _PATH_RE.fullmatch(data["path"]):
+            raise ValueError(
+                f"选择器 path 应为索引路径如 '0/2/1'，实际 {data['path']!r}"
+            )
+        if "props" in data:
+            props = data["props"]
+            if not isinstance(props, dict) or not props:
+                raise ValueError(f"选择器 props 应为非空对象，实际 {props!r}")
+            bad = [k for k in props if not (isinstance(k, str) and k)]
+            if bad:
+                raise ValueError(f"选择器 props 键应为非空字符串，实际 {bad!r}")
+        if "index" in data:
+            index = data["index"]
+            if not isinstance(index, int) or isinstance(index, bool) or index < 0:
+                raise ValueError(f"选择器 index 应为非负整数，实际 {index!r}")
+        if "context" in data and len(data) > 1:
+            # context 定位直接取上下文对象，其余字段不会参与匹配；
+            # 并存等于写了不生效的过滤条件，必须显式报错。
+            raise ValueError(
+                f"选择器 context 不能与其它字段并存（会被忽略）：{sorted(data)}"
             )
         return cls(**data)
 
@@ -96,7 +145,14 @@ def read_prop(obj: QObject, name: str):
     try:
         if not has_prop(obj, name):
             return None
-        return obj.property(name)
+        value = obj.property(name)
+        # var 属性里装 JS 对象/数组时读到的是 QJSValue：断言比较前先展开，
+        # 否则 prop_equals 永远对不上 dict/list 期望值（HCI H1 场景断言
+        # 对话框 _subStates 状态表时实测）。原语属性本就返回 Python 值，
+        # 不受影响。
+        if isinstance(value, QJSValue):
+            return value.toVariant()
+        return value
     except Exception:
         return None
 
@@ -175,6 +231,10 @@ def resolve_one(root: QObject, selector: Selector) -> tuple[QObject, str]:
     hits = resolve_all(root, selector)
     if not hits:
         raise LookupError(f"未找到节点：{selector.describe()}")
+    if selector.index < 0:
+        # 直接构造 Selector(index=-1) 绕过 from_dict 时也不许
+        # 静默取最后一个命中（ADR-728）。
+        raise LookupError(f"选择器 index 不能为负：{selector.index}")
     if selector.index >= len(hits):
         raise LookupError(
             f"选择器命中 {len(hits)} 个，取不到 index={selector.index}：{selector.describe()}"

@@ -1,13 +1,27 @@
+import codecs
 import hashlib
 import json
 import re
-import codecs
 from collections.abc import Iterator
 from pathlib import Path
-from typing import Any
 
 from ..models.dto.local_article import LocalArticleCatalogItem
 from ..ports.local_article_repository import LocalArticleRepository
+from ..utils.atomic_write import atomic_write_text
+from ..utils.file_lock import sidecar_lock
+from ..utils.file_read import (
+    MAX_LOCAL_TEXT_BYTES,
+    FileTooLargeError,
+    open_regular_file,
+    sniff_bom_encoding,
+)
+from ..utils.file_scan import paths_with_suffixes, same_file, stem_identity_key
+from ..utils.segment_progress import (
+    MAX_PROGRESS_ID_CHARS,
+    clean_segment_index,
+    read_segment_progress,
+)
+from ..utils.text_normalize import natural_sort_key, normalize_text
 
 
 class FileLocalArticleRepository(LocalArticleRepository):
@@ -23,11 +37,14 @@ class FileLocalArticleRepository(LocalArticleRepository):
     ) -> None:
         self._article_dir = Path(article_dir).expanduser().resolve()
         self._progress_file = self._article_dir / progress_filename
+        # ADR-684：落盘失败暂存（article_id -> 段号），同练单器仓储。
+        self._pending: dict[str, int] = {}
         self._bundled_names: set[str] = set()
         if bundled_source_dir is not None:
             src = Path(bundled_source_dir)
-            if src.exists():
-                self._bundled_names = {p.name for p in src.glob("*.txt")}
+            self._bundled_names = {
+                p.name for p in paths_with_suffixes(src, {".txt"}) if p.is_file()
+            }
 
     def list_articles(self) -> list[LocalArticleCatalogItem]:
         articles: list[LocalArticleCatalogItem] = []
@@ -64,23 +81,44 @@ class FileLocalArticleRepository(LocalArticleRepository):
             raise FileNotFoundError(f"unknown article_id: {article_id}")
         return self._count_article_chars(path)
 
-    def save_current_segment(self, article_id: str, segment_index: int) -> None:
-        self._article_dir.mkdir(parents=True, exist_ok=True)
-        progress = self._read_progress()
-        progress[article_id] = {"current_segment": segment_index}
-        self._progress_file.write_text(
-            json.dumps(progress, ensure_ascii=False, indent=2, sort_keys=True),
-            encoding="utf-8",
-        )
+    def save_current_segment(self, article_id: str, segment_index: int) -> bool:
+        # ADR-684：先记暂存再落盘，OSError 降级返回 False 不抛穿
+        # 调用方（此前靠用例吞错、腾出磁盘也补不回）。
+        # ADR-709：写入侧与读回同口径清洗，非法段号/超长 id
+        # 不进暂存（消费端本就钳制，毒化值不落盘驻留）。
+        cleaned = clean_segment_index(segment_index)
+        if cleaned is not None and len(article_id) <= MAX_PROGRESS_ID_CHARS:
+            self._pending[article_id] = cleaned
+        return self.flush_pending()
+
+    def flush_pending(self) -> bool:
+        """重试暂存段号落盘（ADR-684）；无暂存视为已落盘。"""
+        if not self._pending:
+            return True
+        try:
+            self._article_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+            # ADR-679：读-改-写全程持旁路锁，他方进度不被覆盖
+            with sidecar_lock(self._progress_file):
+                progress = self._read_progress()
+                for article_id, segment_index in self._pending.items():
+                    progress[article_id] = {"current_segment": segment_index}
+                atomic_write_text(
+                    self._progress_file,
+                    json.dumps(progress, ensure_ascii=False, indent=2, sort_keys=True),
+                    mode=0o600,
+                )
+        except OSError:
+            return False
+        self._pending = {}
+        return True
 
     def load_current_segment(self, article_id: str) -> int | None:
+        if article_id in self._pending:  # ADR-684：读含暂存
+            return self._pending[article_id]
         article_progress = self._read_progress().get(article_id)
-        if not isinstance(article_progress, dict):
+        if article_progress is None:
             return None
-        segment_index = article_progress.get("current_segment")
-        if isinstance(segment_index, int):
-            return segment_index
-        return None
+        return article_progress["current_segment"]
 
     def make_article_id(self, relative_path: str | Path) -> str:
         rel_posix = Path(relative_path).as_posix()
@@ -92,18 +130,20 @@ class FileLocalArticleRepository(LocalArticleRepository):
         return f"{slug}-{digest}"
 
     def _article_paths(self) -> list[Path]:
-        if not self._article_dir.exists():
-            return []
+        # ADR-686：大小写不敏感扫描，.TXT 长文不再隐形。文章 id
+        # 含相对路径摘要，A.txt 与 A.TXT 是两个 id，不去重。
         paths = [
             path
-            for path in self._article_dir.rglob("*.txt")
+            for path in paths_with_suffixes(self._article_dir, {".txt"}, recursive=True)
             if path.is_file() and not path.is_symlink()
         ]
+        # ADR-692：同层按相对路径自然序——第 2 章在第 10 章前、
+        # 大小写/全角不沉底（旧码点序三者全反）；层级优先不变。
         return sorted(
             paths,
             key=lambda path: (
                 len(path.relative_to(self._article_dir).parts),
-                path.relative_to(self._article_dir).as_posix(),
+                natural_sort_key(path.relative_to(self._article_dir).as_posix()),
             ),
         )
 
@@ -131,7 +171,16 @@ class FileLocalArticleRepository(LocalArticleRepository):
         return str(path.resolve())
 
     def _read_article(self, path: Path) -> str:
-        return "".join(self._iter_decoded_chunks(path))
+        # ADR-664：全文物化有界（预览缓存最多 50 份全文）；
+        # 超限长文走 load_article_segment 分段读，不在此 OOM。
+        parts: list[str] = []
+        total = 0
+        for chunk in self._iter_decoded_chunks(path):
+            total += len(chunk)
+            if total > MAX_LOCAL_TEXT_BYTES:
+                raise FileTooLargeError(MAX_LOCAL_TEXT_BYTES, total)
+            parts.append(chunk)
+        return "".join(parts)
 
     def _count_article_chars(self, path: Path) -> int:
         return sum(len(chunk) for chunk in self._iter_decoded_chunks(path))
@@ -160,9 +209,17 @@ class FileLocalArticleRepository(LocalArticleRepository):
         yield from self._iter_text_file(path, encoding)
 
     def _detect_encoding(self, path: Path) -> str:
+        # ADR-688：先嗅探 BOM（UTF-32/16/8，流解码消费 BOM，
+        # 不进正文与字数）；无 BOM 维持 utf-8 全文试探 →
+        # gb18030 回落。旧口径 UTF-16 文章列表隐形、UTF-8 BOM
+        # 把 U+FEFF 计进正文首字。
+        with open_regular_file(path, "rb") as f:
+            bom_encoding = sniff_bom_encoding(f.read(4))
+        if bom_encoding is not None:
+            return bom_encoding
         decoder = codecs.getincrementaldecoder("utf-8")()
         try:
-            with path.open("rb") as f:
+            with open_regular_file(path, "rb") as f:
                 while True:
                     chunk = f.read(64 * 1024)
                     if not chunk:
@@ -174,7 +231,7 @@ class FileLocalArticleRepository(LocalArticleRepository):
         return "utf-8"
 
     def _iter_text_file(self, path: Path, encoding: str) -> Iterator[str]:
-        with path.open("r", encoding=encoding) as f:
+        with open_regular_file(path, encoding=encoding) as f:
             while True:
                 chunk = f.read(64 * 1024)
                 if not chunk:
@@ -186,43 +243,113 @@ class FileLocalArticleRepository(LocalArticleRepository):
         if path is None or not path.exists():
             return False
         path.unlink()
-        progress = self._read_progress()
-        if article_id in progress:
-            del progress[article_id]
-            self._progress_file.write_text(
-                json.dumps(progress, ensure_ascii=False, indent=2, sort_keys=True),
-                encoding="utf-8",
-            )
+        # ADR-684：暂存段号随文章删除一并丢弃，flush 不得复活；
+        # 进度清理写失败不抛（文件已删，报错与事实相反），残留
+        # 进度条目无文章对应、后续同 id 文章会覆盖。
+        self._pending.pop(article_id, None)
+        try:
+            with sidecar_lock(self._progress_file):  # ADR-679
+                progress = self._read_progress()
+                if article_id in progress:
+                    del progress[article_id]
+                    atomic_write_text(
+                        self._progress_file,
+                        json.dumps(
+                            progress, ensure_ascii=False, indent=2, sort_keys=True
+                        ),
+                        mode=0o600,
+                    )
+        except OSError:
+            pass
         return True
+
+    # Windows 保留设备名（ADR-676）：标题作文件名主干时拒绝，
+    # 含 `CON.txt` 形（主干第一段判定）。
+    _WINDOWS_RESERVED = frozenset(
+        {"CON", "PRN", "AUX", "NUL"}
+        | {f"COM{i}" for i in range(1, 10)}
+        | {f"LPT{i}" for i in range(1, 10)}
+    )
+    _TITLE_FORBIDDEN = frozenset('/\\<>:"|?*')
+
+    @classmethod
+    def _is_safe_title(cls, new_title: str, suffix: str) -> bool:
+        """重命名标题校验（ADR-676）：拒绝而非清洗——用户显式
+        命名，报错比悄悄改名诚实。旧实现零校验，`../x` /
+        绝对路径可把文章移出文库（绝对路径 + 有进度时文件已
+        移走才抛 ValueError，失败信号与事实相反）。"""
+        if not new_title or new_title != new_title.strip():
+            return False
+        if new_title in {".", ".."} or new_title.endswith((".", " ")):
+            return False
+        if any(char in cls._TITLE_FORBIDDEN or ord(char) < 0x20 for char in new_title):
+            return False
+        if new_title.split(".")[0].upper() in cls._WINDOWS_RESERVED:
+            return False
+        # 单分量 255 字节上限（ext4/NTFS/APFS 同口径）
+        return len(f"{new_title}{suffix}".encode()) <= 255
 
     def rename_article(self, article_id: str, new_title: str) -> bool:
         path = self._path_for_article_id(article_id)
         if path is None or not path.exists():
             return False
-        new_path = path.parent / f"{new_title}{path.suffix}"
-        if new_path.exists() and new_path != path:
+        # ADR-695：标题落盘规范化 NFC；同目录已有同身份
+        # （大小写/NFC-NFD 变体）文章时拒绝——旧口径只查
+        # 精确路径，Other 改名 book 与既有 Book.txt 在
+        # Linux 上双份共存、同步到 Windows/macOS 互相覆盖。
+        # 只改自己大小写/NFC 形态（同身份且就是自己）放行。
+        new_title = normalize_text(new_title)
+        if not self._is_safe_title(new_title, path.suffix):
             return False
+        new_path = path.parent / f"{new_title}{path.suffix}"
+        if new_path.parent != path.parent:
+            return False
+        # ADR-785：碰撞判定按同一文件而非字符串——大小写
+        # 不敏感文件系统上只改自己大小写时 new_path 与
+        # path 字符串不等却指向同一目录项，旧口径误拒。
+        if new_path.exists() and not same_file(new_path, path):
+            return False
+        new_key = stem_identity_key(new_title)
+        for sibling in paths_with_suffixes(path.parent, {".txt"}):
+            if not same_file(sibling, path) and (
+                stem_identity_key(sibling.stem) == new_key
+            ):
+                return False
         path.rename(new_path)
-        progress = self._read_progress()
-        if article_id in progress:
-            del progress[article_id]
-            new_article_id = self.make_article_id(
-                new_path.relative_to(self._article_dir)
-            )
-            progress[new_article_id] = progress.get(article_id, {})
-            self._progress_file.write_text(
-                json.dumps(progress, ensure_ascii=False, indent=2, sort_keys=True),
-                encoding="utf-8",
-            )
+        new_article_id = self.make_article_id(new_path.relative_to(self._article_dir))
+        # ADR-684：暂存段号随重命名迁移到新 id；进度迁移写失败
+        # 时把段号记入暂存待 flush（文件已改名，抛错与事实相反、
+        # 且旧 id 进度留在盘上新 id 读不到）。
+        pending_segment = self._pending.pop(article_id, None)
+        try:
+            with sidecar_lock(self._progress_file):  # ADR-679
+                progress = self._read_progress()
+                if article_id in progress:
+                    # ADR-676：先 pop 取值再迁移，旧实现先 del 后 get
+                    # 使新 id 进度恒为 {}，段落号每次重命名必丢。
+                    saved = progress.pop(article_id)
+                    progress[new_article_id] = saved
+                    atomic_write_text(
+                        self._progress_file,
+                        json.dumps(
+                            progress, ensure_ascii=False, indent=2, sort_keys=True
+                        ),
+                        mode=0o600,
+                    )
+        except OSError:
+            if pending_segment is None:
+                current = self._read_progress().get(article_id)
+                if current is not None:
+                    pending_segment = current["current_segment"]
+            if pending_segment is not None:
+                self._pending[new_article_id] = pending_segment
+            return True
+        if pending_segment is not None:
+            self._pending[new_article_id] = pending_segment
+            self.flush_pending()
         return True
 
-    def _read_progress(self) -> dict[str, Any]:
-        if not self._progress_file.exists():
-            return {}
-        try:
-            data = json.loads(self._progress_file.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            return {}
-        if isinstance(data, dict):
-            return data
-        return {}
+    def _read_progress(self) -> dict[str, dict[str, int]]:
+        # ADR-709：读回清洗归单点（只留合法条目，未知字段/
+        # 幽灵条目/超长键不再随 flush 写回驻留）。
+        return read_segment_progress(self._progress_file)

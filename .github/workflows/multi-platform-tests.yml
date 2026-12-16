@@ -1,26 +1,36 @@
 name: Multi-Platform Tests
 
+permissions:
+  contents: read
+
+concurrency:
+  group: multi-platform-${{ github.ref }}
+  cancel-in-progress: true
+
 on:
   push:
-    branches: [ main, develop ]
+    branches: [ main, develop, dev/overhaul ]
   pull_request:
-    branches: [ main, develop ]
+    branches: [ main, develop, dev/overhaul ]
 
 jobs:
   test-linux:
     name: 测试 - Linux
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
     steps:
       - name: 检出代码
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - name: 设置 Python 3.12
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: '3.12'
 
       - name: 安装 uv
-        uses: astral-sh/setup-uv@v4
+        uses: astral-sh/setup-uv@38f3f104447c67c051c4a08e39b64a148898af3a # v4.2.0
         with:
           version: '0.9.26'
 
@@ -30,69 +40,81 @@ jobs:
       - name: 安装依赖
         run: uv sync --frozen
 
-      - name: 安装测试依赖
-        run: uv pip install pytest
 
       - name: 运行测试
         env:
           # 子进程段错误时打印 Python 栈，便于定位原生崩溃
           PYTHONFAULTHANDLER: '1'
-        run: uv run --with pytest-github-actions-annotate-failures pytest --verbose
+          # CI 无显示器：Linux 上 QGuiApplication 无 offscreen 直接 abort
+          # （exit 134）；三平台统一 offscreen 与本地全量口径一致，键盘/
+          # 剪贴板事件投递不随原生平台漂移（ADR-648）
+          QT_QPA_PLATFORM: 'offscreen'
+        run: uv run --with pytest-github-actions-annotate-failures==0.4.3 pytest --verbose
 
   test-windows:
     name: 测试 - Windows
-    runs-on: windows-latest
+    runs-on: windows-2025
+    timeout-minutes: 90
     steps:
       - name: 检出代码
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - name: 设置 Python 3.12
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: '3.12'
 
       - name: 安装 uv
-        uses: astral-sh/setup-uv@v4
+        uses: astral-sh/setup-uv@38f3f104447c67c051c4a08e39b64a148898af3a # v4.2.0
         with:
           version: '0.9.26'
 
       - name: 安装依赖
         run: uv sync --frozen
 
-      - name: 安装测试依赖
-        run: uv pip install pytest
 
       - name: 运行测试
         env:
           # 子进程段错误时打印 Python 栈，便于定位原生崩溃
           PYTHONFAULTHANDLER: '1'
-        run: uv run --with pytest-github-actions-annotate-failures pytest --verbose
+          # CI 无显示器：Linux 上 QGuiApplication 无 offscreen 直接 abort
+          # （exit 134）；三平台统一 offscreen 与本地全量口径一致，键盘/
+          # 剪贴板事件投递不随原生平台漂移（ADR-648）
+          QT_QPA_PLATFORM: 'offscreen'
+        run: uv run --with pytest-github-actions-annotate-failures==0.4.3 pytest --verbose
 
   test-macos:
     name: 测试 - macOS
-    runs-on: macos-latest
+    runs-on: macos-15
+    timeout-minutes: 90
     steps:
       - name: 检出代码
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - name: 设置 Python 3.12
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: '3.12'
 
       - name: 安装 uv
-        uses: astral-sh/setup-uv@v4
+        uses: astral-sh/setup-uv@38f3f104447c67c051c4a08e39b64a148898af3a # v4.2.0
         with:
           version: '0.9.26'
 
       - name: 安装依赖
         run: uv sync --frozen
 
-      - name: 安装测试依赖
-        run: uv pip install pytest
 
       - name: 运行测试
         env:
           # 子进程段错误时打印 Python 栈，便于定位原生崩溃
           PYTHONFAULTHANDLER: '1'
-        run: uv run --with pytest-github-actions-annotate-failures pytest --verbose
+          # CI 无显示器：Linux 上 QGuiApplication 无 offscreen 直接 abort
+          # （exit 134）；三平台统一 offscreen 与本地全量口径一致，键盘/
+          # 剪贴板事件投递不随原生平台漂移（ADR-648）
+          QT_QPA_PLATFORM: 'offscreen'
+        run: uv run --with pytest-github-actions-annotate-failures==0.4.3 pytest --verbose

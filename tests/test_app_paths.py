@@ -152,6 +152,9 @@ def test_ensure_user_trainer_seeded_copies_missing_txt_files(
 def test_linux_user_config_path(monkeypatch, tmp_path: Path) -> None:
     monkeypatch.setattr("src.backend.config.app_paths.platform.system", lambda: "Linux")
     monkeypatch.setattr("src.backend.config.app_paths.Path.home", lambda: tmp_path)
+    # ADR-651 起 Linux 尊重 XDG_*，默认口径断言须先清掉宿主环境
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    monkeypatch.delenv("XDG_DATA_HOME", raising=False)
 
     assert (
         app_paths.user_config_path()

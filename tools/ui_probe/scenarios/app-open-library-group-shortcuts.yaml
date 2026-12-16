@@ -1,0 +1,118 @@
+schema: ui-probe/scenario@1
+name: app-open-library-group-shortcuts
+description: >-
+  ADR-444（R4 第三遍收尾，I5）：组头刷新 / 详情按钮的键盘等价——行内
+  快捷键 R / I。真实客户端、内置离线仓库（file://），不走网络。
+  组头行按 R → 只刷新这个源：成功后条目行出现「刚检查，内容无变化」
+  （快照装饰 checked_without_change 的持久证据，不依赖转圈一瞬的时序；
+  先断言后缀不存在、再按 R、再轮询到后缀出现）。组头行按 I → 打开源
+  详情弹窗，Esc 关窗（ADR-442 K2 同款关窗路径）。按 R/I 前先把焦点
+  确定地送进列表（搜索框 Down），按 I 前同样；刷新后模型重发、焦点行
+  可能复位，故 I 之前重新走一遍搜索框 Down。
+mode: app
+wait_ms: 800
+seed:
+  config:
+    source_repos:
+      - {url: "{{builtin_repo_url}}", enabled: true}
+steps:
+  - name: 切到载文页
+    action: click
+    find: {text: "载文", index: 0}
+
+  - name: 切到「开源文库」
+    action: click
+    find: {text_equals: "开源文库"}
+
+  - name: 内置源分组出现
+    action: wait
+    until:
+      find: {objectName: repoGroupHeader, props: {groupKey: typetype-builtin-static}}
+    timeout_ms: 10000
+
+  # 沉淀 2s：checked_without_change 的边界是 checked >= captured + 1.0s
+  # （快照装饰，见 ADR 正文）。条目在进 tab 时物化（captured），若按 R
+  # 距物化不到 1s，刷新重查后后缀仍不出现——轮询 10s 也等不到（刷新已
+  # 完成，不会再变）。沉淀后按 R，checked - captured >= 2s，后缀必出现。
+  - name: 沉淀 2s（让物化时间超过 checked_without_change 的 1s 边界）
+    action: pump
+    ms: 2000
+
+  - name: 刷新前条目行还没有「刚检查，内容无变化」（首次物化 checked == captured）
+    action: assert
+    find: {text: "刚检查，内容无变化"}
+    expect:
+      exists: false
+
+  - name: 点搜索框（给它键盘焦点）
+    action: click
+    find: {objectName: repoSearchField}
+
+  - name: 搜索框 Down → 焦点进列表，焦点行落到组头
+    action: key
+    key: Down
+
+  - action: assert
+    find: {objectName: repoGroupList}
+    expect:
+      prop_equals: {currentIndex: 0}
+
+  - action: assert
+    find: {objectName: repoGroupHeader, props: {groupKey: typetype-builtin-static}}
+    expect:
+      prop_true: [rowFocused]
+
+  - name: 组头行按 R → 只刷新这个源
+    action: key
+    key: R
+
+  - name: 刷新成功：条目行出现「刚检查，内容无变化」（持久证据，轮询等）
+    action: wait
+    until:
+      find: {text: "刚检查，内容无变化"}
+    timeout_ms: 10000
+
+  - name: 刷新后模型重发，重新把焦点送进列表（搜索框 Down）
+    action: click
+    find: {objectName: repoSearchField}
+
+  - action: key
+    key: Down
+
+  - action: assert
+    find: {objectName: repoGroupHeader, props: {groupKey: typetype-builtin-static}}
+    timeout_ms: 3000
+    expect:
+      prop_true: [rowFocused]
+
+  - name: 组头行按 I → 打开源详情弹窗
+    action: key
+    key: I
+
+  - name: 源详情弹窗打开（对话框对象挂在窗口下、不在 contentItem 树里，
+      按 AGENTS.md 陷阱定位其内容按钮，不定位对话框对象本身）
+    action: wait
+    until:
+      find: {objectName: sourceInfoRefreshButton, props: {visible: true}}
+    timeout_ms: 5000
+
+  - name: Esc 关闭源详情（先把焦点送进弹窗里的刷新按钮）
+    action: call
+    find: {objectName: sourceInfoRefreshButton}
+    method: forceActiveFocus
+
+  - action: key
+    key: Escape
+
+  - action: assert
+    find: {objectName: sourceInfoRefreshButton}
+    timeout_ms: 3000
+    expect:
+      exists: false
+
+  # 注意：本场景不断言 no_new_messages（与 app-open-library-keyboard 同款
+  # 处理）。本环境打开载文页就会触发 12 条既有警告（TypingPage /
+  # TextLoadHubPage / HubMainLayout 里旧式信号 handler 的 "Parameter
+  # ... is not declared"，另加一处 [undefined] 赋 bool），与本轮无关——
+  # R/I 自身的噪声自由由静态契约测试覆盖（新函数与处理器里无 qsTr，
+  # Keys 接线不吞专用按键）。

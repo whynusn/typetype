@@ -13,29 +13,38 @@ InstantSourcePanel {
 
     icon: "ic_fluent_book_20_regular"
     title: qsTr("晴发文")
-    description: qsTr("每次从晴发文随机获取一篇文章，分段连载，即点即打。")
-    loading: appBridge ? appBridge.wenlaiLoading : false
+    loading: appBridge ? appBridge.wenlaiLoading === true : false
     actionText: qsTr("随机一篇")
     actionEnabled: !!appBridge
 
     // ---- 登录状态行 ----
+    // ADR-456（R2，M4b）：「未登录（部分书库受限）」缩为「未登录」，
+    // 受限由锁形图标表达（未登录才出现）；「去登录」按钮不变。
     RowLayout {
         Layout.fillWidth: true
         Layout.preferredHeight: 32
         spacing: 8
 
+        IconWidget {
+            Layout.preferredWidth: 16
+            Layout.preferredHeight: 16
+            icon: "ic_fluent_lock_closed_20_regular"
+            color: Theme.currentTheme.colors.textSecondaryColor
+            visible: !(appBridge && appBridge.wenlaiLoggedIn === true)
+        }
+
         Text {
             Layout.fillWidth: true
             typography: Typography.Body
             color: Theme.currentTheme.colors.textColor
-            text: (appBridge && appBridge.wenlaiLoggedIn)
-                  ? qsTr("已登录：%1").arg(appBridge.wenlaiCurrentUser)
-                  : qsTr("未登录（部分书库受限）")
+            text: (appBridge && appBridge.wenlaiLoggedIn === true)
+                  ? qsTr("已登录：%1").arg(typeof appBridge.wenlaiCurrentUser === "string" ? appBridge.wenlaiCurrentUser : "")
+                  : qsTr("未登录")
             elide: Text.ElideRight
         }
 
         Button {
-            text: (appBridge && appBridge.wenlaiLoggedIn) ? qsTr("账号设置") : qsTr("去登录")
+            text: (appBridge && appBridge.wenlaiLoggedIn === true) ? qsTr("账号设置") : qsTr("去登录")
             flat: true
             icon.name: "ic_fluent_settings_20_regular"
             onClicked: root.openSettings()
@@ -64,7 +73,7 @@ InstantSourcePanel {
                 Text {
                     typography: Typography.Body
                     color: Theme.currentTheme.colors.textColor
-                    text: (appBridge && appBridge.wenlaiLength > 0) ? appBridge.wenlaiLength : qsTr("默认")
+                    text: (appBridge && typeof appBridge.wenlaiLength === "number" && isFinite(appBridge.wenlaiLength) && appBridge.wenlaiLength > 0) ? appBridge.wenlaiLength : qsTr("默认")
                 }
             }
 
@@ -79,7 +88,7 @@ InstantSourcePanel {
                 Text {
                     typography: Typography.Body
                     color: Theme.currentTheme.colors.textColor
-                    text: (appBridge && appBridge.wenlaiDifficultyLevel > 0) ? appBridge.wenlaiDifficultyLevel : qsTr("全部")
+                    text: (appBridge && typeof appBridge.wenlaiDifficultyLevel === "number" && isFinite(appBridge.wenlaiDifficultyLevel) && appBridge.wenlaiDifficultyLevel > 0) ? appBridge.wenlaiDifficultyLevel : qsTr("全部")
                 }
             }
 
@@ -94,7 +103,7 @@ InstantSourcePanel {
                 Text {
                     typography: Typography.Body
                     color: Theme.currentTheme.colors.textColor
-                    text: (appBridge && appBridge.wenlaiCategory) ? appBridge.wenlaiCategory : qsTr("全部")
+                    text: (appBridge && typeof appBridge.wenlaiCategory === "string" && appBridge.wenlaiCategory) ? appBridge.wenlaiCategory : qsTr("全部")
                     elide: Text.ElideRight
                 }
             }

@@ -106,18 +106,18 @@ def test_secure_token_store_updates_cache_on_save_and_delete(monkeypatch):
     deleted: list[str] = []
     monkeypatch.setattr(
         "src.backend.integration.secure_token_store.SecureStorage.save_jwt",
-        lambda key, token: saved.append((key, token)),
+        lambda key, token: saved.append((key, token)) or True,
     )
     monkeypatch.setattr(
         "src.backend.integration.secure_token_store.SecureStorage.delete_jwt",
-        lambda key: deleted.append(key),
+        lambda key: deleted.append(key) or True,
     )
     store = SecureTokenStore()
 
-    store.save_token("wenlai_user", "new-token")
+    assert store.save_token("wenlai_user", "new-token") is True
     assert store.get_token("wenlai_user") == "new-token"
 
-    store.delete_token("wenlai_user")
+    assert store.delete_token("wenlai_user") is True
 
     assert store.get_token("wenlai_user") is None
     assert saved == [("wenlai_user", "new-token")]

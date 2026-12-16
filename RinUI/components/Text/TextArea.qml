@@ -36,7 +36,8 @@ TextArea {
     // 背景 / Background //
     background: Rectangle {
         id: background
-        anchors.fill: parent
+        // 不用 anchors.fill: Control 自动把 background 尺寸设为控件尺寸，
+        // 锚定 parent 与 implicitHeight 推导成环、退出期刷 anchor loop（ADR-653）
         radius: Theme.currentTheme.appearance.buttonRadius
         color: frameless ? "transparent" : Theme.currentTheme.colors.controlColor
         clip: true

@@ -22,7 +22,7 @@ Item {
 
     // 初始化时设置默认主题
     Component.onCompleted: {
-        if (typeof ThemeManager === "undefined") {
+        if (!_isThemeMgrInitialized()) {
             currentTheme = Qt.createQmlObject("import '../themes'; Light {}", themeManager)
         } else {
             Utils.primaryColor = getThemeColor()
@@ -31,7 +31,9 @@ Item {
     }
 
     function _isThemeMgrInitialized() {
-        return typeof ThemeManager!== "undefined"
+        // 退出期 context property 先被清成 null（不是 undefined），
+        // 只判 undefined 会让绑定在析构期对 null 调方法刷 TypeError（ADR-653）
+        return typeof ThemeManager !== "undefined" && ThemeManager !== null
     }
 
     function isDark() {
@@ -43,7 +45,7 @@ Item {
             console.error("ThemeManager is not defined.")
             return -1
         }
-        ThemeManager.apply_backdrop_effect(effect)
+        return ThemeManager.apply_backdrop_effect(effect)
     }
 
     function getBackdropEffect() {
@@ -74,8 +76,12 @@ Item {
             return
         }
 
+        // 非法色不落盘也不污染 primaryColor（ADR-714）
+        if (!ThemeManager.set_theme_color(hex)) {
+            console.error("Invalid color format:", color)
+            return
+        }
         Utils.primaryColor = hex
-        ThemeManager.set_theme_color(hex)
     }
 
     function getThemeColor() {
@@ -96,8 +102,9 @@ Item {
 
     function getTheme() {
         if (!_isThemeMgrInitialized()) {
-            console.error("ThemeManager is not defined.")
-            return -1
+            // 无管理器（组件预览/退出期绑定重算）静默回退当前主题，
+            // 不刷 console.error 噪声（ADR-653）
+            return currentTheme && currentTheme.isDark ? mode.Dark : mode.Light
         }
         return ThemeManager.get_theme_name()
     }

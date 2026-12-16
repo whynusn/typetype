@@ -1,0 +1,445 @@
+schema: ui-probe/scenario@1
+name: app-open-library-dialogs-keyboard
+description: >
+  ADR-442（R4 第三遍：两下钻弹窗交互）——RepoConfigDialog / SourceInfoDialog
+  的真实键盘走查：Tab 顺序与焦点回归。播种内置离线仓库（file://）+
+  两个带有效签名、待确认的示例订阅（tests/fixtures/ott-static/
+  ott-repo-signed-pending.json 与 ott-repo-signed-pending-2.json；
+  签名经 ott_sdk 验签通过）+
+  一个 raw 地址的坏订阅（manifest 拉不到，_pinnable 为真，信任
+  unverified）。注意：file:// 订阅经 load_local_manifest 直读，
+  设计上绕过缓存与 _verify_trust（本地文件即最新源），故真实 pending
+  态只能由远端拉取写出；本场景在配置里把示例订阅预置为 pending +
+  已固定公钥——与远端首次验签后写盘的状态完全一致，信任确认/拒绝
+  的后端转移（confirm/reject_source_repo_trust → refreshRepos →
+  _setRepo）走的都是真实路径。file:// 语义修正（ADR-442 核实）：
+  E11 两点击回路只对远端订阅成立——file:// 刷新不重评估信任，
+  拒绝态点「信任」不回 pending、不确认，状态保持 unverified、
+  焦点留在信任按钮；确认路径（pending + 已固定公钥 → verified）
+  与拒绝路径各用一个待确认订阅覆盖（订阅 1 走 J1 拒绝、
+  订阅 2 走 J2 确认）。两点击回路的标志保留逻辑由组件场景
+  （mock 桥不改态、刷新回 pending）确定性覆盖。键盘约定：
+  QQC2 按钮由 Space 激活，Return 只激活对话框默认按钮——
+  本场景按钮激活一律用 Space。全部走真实 UI 与
+  后端回包，不注入摘要；对话框对象挂在窗口下不在 contentItem 树
+  里，故等待与定位一律用框内控件（删除按钮 / 刷新按钮），不用对话
+  框根 objectName。定位全部用 objectName，不依赖文案。注意：本场
+  景不断言 no_new_messages（与 app-open-library-keyboard 同款处理：
+  打开载文页即有 12 条既有旧式信号处理器警告，与本遍无关）。
+mode: app
+wait_ms: 800
+seed:
+  config:
+    source_repos:
+      - {url: "{{builtin_repo_url}}", enabled: true}
+      - url: "file://{{repo_root}}/tests/fixtures/ott-static/ott-repo-signed-pending.json"
+        enabled: true
+        trust_state: "pending"
+        pinned_pubkey: "ed25519:661f650380ac1b3a27c4aec55c619c2c134db08e8e9985a8b14679aa2f46b7ff"
+      - url: "file://{{repo_root}}/tests/fixtures/ott-static/ott-repo-signed-pending-2.json"
+        enabled: true
+        trust_state: "pending"
+        pinned_pubkey: "ed25519:99c38ffa67ab4d81d7d55baccd3a746a29193d357967e8bea2f6c560da54c192"
+      - {url: "https://raw.githubusercontent.com/owner/repo/main/ott-repo.json", enabled: true}
+steps:
+  - name: 切到载文页
+    action: click
+    find: {text: "载文", index: 0}
+
+  - name: 切到「开源文库」
+    action: click
+    find: {text_equals: "开源文库"}
+
+  - name: 内置源分组出现
+    action: wait
+    until:
+      find: {objectName: repoGroupHeader, props: {groupKey: typetype-builtin-static}}
+    timeout_ms: 10000
+
+  - name: 打开「我的订阅」
+    action: click
+    find: {objectName: repoSubscriptionsButton}
+
+  - name: 四个订阅全部列出
+    action: wait
+    until:
+      find: {objectName: subscriptionRow}
+      expect: {count: 4}
+    timeout_ms: 8000
+
+  - name: J8：点订阅行空白处打开管理弹窗
+    action: click
+    find: {objectName: subscriptionRow, index: 0}
+  - name: 管理弹窗打开（行点按）
+    action: wait
+    until:
+      find: {objectName: repoConfigDeleteButton}
+      expect: {visible: true}
+    timeout_ms: 5000
+  - name: J8：Esc 前把焦点送进框内删除按钮
+    action: call
+    find: {objectName: repoConfigDeleteButton}
+    method: forceActiveFocus
+  - name: J8：Esc 关闭管理弹窗，回到「我的订阅」
+    action: key
+    key: Escape
+  - name: 等关窗动画与遮罩落定（紧跟 Esc 点按会被未落定的遮罩吃掉，见探针）
+    action: wait
+    ms: 1000
+  - action: assert
+    find: {objectName: subscriptionRow}
+    timeout_ms: 3000
+    expect:
+      exists: true
+
+  - name: 打开待确认订阅的管理弹窗
+    action: click
+    find: {objectName: subscriptionManageButton, index: 1}
+
+  - name: 管理弹窗打开（框内删除按钮可见为准）
+    action: wait
+    until:
+      find: {objectName: repoConfigDeleteButton}
+      expect: {visible: true}
+    timeout_ms: 8000
+
+  - name: 等打开时的摘要刷新落定
+    action: wait
+    ms: 1000
+
+  - name: J5 Tab 走查起点：信任按钮获焦
+    action: call
+    find: {objectName: trustConfirmButton}
+    method: forceActiveFocus
+  - action: assert
+    find: {objectName: trustConfirmButton}
+    expect:
+      prop_true: [activeFocus]
+
+  - name: Tab → 拒绝按钮（pending 态信任行成对出现）
+    action: key
+    key: Tab
+  - action: assert
+    find: {objectName: trustRejectButton}
+    expect:
+      prop_true: [activeFocus]
+
+  - name: Tab → 启用开关（file:// 不可钉，跳过钉扎区）
+    action: key
+    key: Tab
+  - action: assert
+    find: {objectName: repoConfigEnableSwitch}
+    expect:
+      prop_true: [activeFocus]
+
+  - name: Tab → 删除订阅
+    action: key
+    key: Tab
+  - action: assert
+    find: {objectName: repoConfigDeleteButton}
+    expect:
+      prop_true: [activeFocus]
+
+  - name: Tab ×2 越过页脚 Close 回到信任确认（回绕）
+    action: key
+    key: Tab
+  - action: key
+    key: Tab
+  - action: assert
+    find: {objectName: trustConfirmButton}
+    expect:
+      prop_true: [activeFocus]
+
+  - name: J1：Tab 到拒绝按钮并按 Space，焦点落信任按钮
+    action: key
+    key: Tab
+  - action: assert
+    find: {objectName: trustRejectButton}
+    expect:
+      prop_true: [activeFocus]
+  - action: key
+    key: Space
+  - action: assert
+    find: {objectName: trustConfirmButton}
+    expect:
+      prop_true: [activeFocus]
+
+  - name: J1：等拒绝触发的刷新落定（拒绝按钮随 unverified 回包隐藏）
+    action: wait
+    until:
+      find: {objectName: trustRejectButton}
+      expect: {visible: false}
+    timeout_ms: 15000
+
+  - name: J2-rejected：拒绝态点「信任」——file:// 刷新不重评估信任，不回 pending、不确认
+    action: click
+    find: {objectName: trustConfirmButton}
+  - name: 等拒绝态点击的刷新落定
+    action: wait
+    ms: 1000
+  - name: 拒绝按钮仍隐藏（状态保持 unverified）
+    action: assert
+    find: {objectName: trustRejectButton}
+    expect:
+      visible: false
+  - name: 焦点留在信任按钮（_trustFocusReturn 保留、按钮组仍在）
+    action: assert
+    find: {objectName: trustConfirmButton}
+    expect:
+      prop_true: [activeFocus]
+
+  - name: J7：Esc 关闭管理弹窗，回到「我的订阅」
+    action: key
+    key: Escape
+  - action: assert
+    find: {objectName: subscriptionRow}
+    timeout_ms: 3000
+    expect:
+      exists: true
+
+  - name: 等订阅列表重排落定再点下一行
+    action: wait
+    ms: 1000
+
+  - name: 打开第二个待确认订阅的管理弹窗（J2 确认路径）
+    action: click
+    find: {objectName: subscriptionManageButton, index: 2}
+  - name: 管理弹窗打开（框内删除按钮可见为准）
+    action: wait
+    until:
+      find: {objectName: repoConfigDeleteButton}
+      expect: {visible: true}
+    timeout_ms: 8000
+  - name: 等打开时的摘要刷新落定
+    action: wait
+    ms: 1000
+
+  - name: J2：pending 态点「信任」即确认（pending + 已固定公钥 → verified），焦点回落到启用开关
+    action: click
+    find: {objectName: trustConfirmButton}
+  - action: wait
+    until:
+      find: {objectName: repoConfigEnableSwitch}
+      expect:
+        prop_true: [activeFocus]
+    timeout_ms: 15000
+
+  - name: J4：焦点在启用开关，Tab 到删除按钮
+    action: key
+    key: Tab
+  - action: assert
+    find: {objectName: repoConfigDeleteButton}
+    expect:
+      prop_true: [activeFocus]
+
+  - name: J4：按 Space 打开删除确认（QQC2 按钮由 Space 激活）
+    action: key
+    key: Space
+  - name: 删除确认弹窗打开
+    action: wait
+    until:
+      find: {text: "确认删除订阅"}
+    timeout_ms: 5000
+
+  - name: J4：Esc 取消确认，焦点回到删除按钮（onRejected 交接即关窗证明：确认弹窗内容节点关窗后仍在对象树里、弹窗根不在 contentItem 树里，故不另断言 visible/exists）
+    action: key
+    key: Escape
+  - action: assert
+    find: {objectName: repoConfigDeleteButton}
+    expect:
+      prop_true: [activeFocus]
+
+  - name: J7：Esc 关闭管理弹窗，回到「我的订阅」
+    action: key
+    key: Escape
+  - action: assert
+    find: {objectName: subscriptionRow}
+    timeout_ms: 3000
+    expect:
+      exists: true
+
+  - name: 等订阅列表重排落定再点下一行
+    action: wait
+    ms: 1000
+
+  - name: 打开 raw 坏订阅的管理弹窗（钉扎区走查）
+    action: click
+    find: {objectName: subscriptionManageButton, index: 3}
+  - action: wait
+    until:
+      find: {objectName: repoConfigDeleteButton}
+      expect: {visible: true}
+    timeout_ms: 8000
+  - action: wait
+    ms: 1000
+
+  - name: 钉扎到 v1.2.3（真实提交，等回包后清除按钮出现）
+    action: type
+    find: {objectName: pinRefField}
+    text: "v1.2.3"
+  - action: click
+    find: {objectName: pinRefApplyButton}
+  - action: wait
+    until:
+      find: {objectName: pinRefClearButton}
+      expect: {visible: true}
+    timeout_ms: 15000
+
+  - name: J5 钉扎区 Tab 走查起点：启用开关获焦
+    action: call
+    find: {objectName: repoConfigEnableSwitch}
+    method: forceActiveFocus
+  - action: key
+    key: Tab
+  - action: assert
+    find: {objectName: pinRefField}
+    expect:
+      prop_true: [activeFocus]
+
+  - name: Tab → 钉扎按钮
+    action: key
+    key: Tab
+  - action: assert
+    find: {objectName: pinRefApplyButton}
+    expect:
+      prop_true: [activeFocus]
+
+  - name: Tab → Releases 按钮
+    action: key
+    key: Tab
+  - action: assert
+    find: {objectName: pinRefReleasesButton}
+    expect:
+      prop_true: [activeFocus]
+
+  - name: Tab → 清除钉扎
+    action: key
+    key: Tab
+  - action: assert
+    find: {objectName: pinRefClearButton}
+    expect:
+      prop_true: [activeFocus]
+
+  - name: Tab → 删除订阅，再 Tab ×2 回绕到启用开关
+    action: key
+    key: Tab
+  - action: assert
+    find: {objectName: repoConfigDeleteButton}
+    expect:
+      prop_true: [activeFocus]
+  - action: key
+    key: Tab
+  - action: key
+    key: Tab
+  - action: assert
+    find: {objectName: repoConfigEnableSwitch}
+    expect:
+      prop_true: [activeFocus]
+
+  - name: J7：Esc 关闭管理弹窗，回到「我的订阅」
+    action: key
+    key: Escape
+  - action: assert
+    find: {objectName: subscriptionRow}
+    timeout_ms: 3000
+    expect:
+      exists: true
+
+  - name: J7：Esc 前先把焦点送进「我的订阅」里的添加按钮（焦点不在框内时 Esc 无反应，app_open_library_keyboard 同款）
+    action: call
+    find: {objectName: subscriptionAddButton}
+    method: forceActiveFocus
+  - name: J7：Esc 关闭「我的订阅」，回到面板
+    action: key
+    key: Escape
+  - action: assert
+    find: {objectName: repoGroupHeader, props: {groupKey: typetype-builtin-static}}
+    timeout_ms: 3000
+    expect:
+      exists: true
+
+  - name: 等面板重排落定再点组头信息按钮
+    action: wait
+    ms: 1000
+
+  - name: 打开源详情（组头「源详情」按钮）
+    action: click
+    find: {objectName: repoGroupInfoButton, index: 0}
+  - name: 源详情弹窗打开（框内刷新按钮可见为准）
+    action: wait
+    until:
+      find: {objectName: sourceInfoRefreshButton}
+      expect: {visible: true}
+    timeout_ms: 8000
+  - name: 等弹窗打开动画与焦点落定再走查 Tab
+    action: wait
+    ms: 500
+
+  - name: K3 Tab 走查：打开后 Tab ×2 到刷新频率下拉框
+    action: key
+    key: Tab
+  - action: key
+    key: Tab
+  - action: assert
+    find: {objectName: sourceInfoRefreshModeCombo}
+    expect:
+      prop_true: [activeFocus]
+
+  - name: Tab → 立即刷新这个源
+    action: key
+    key: Tab
+  - action: assert
+    find: {objectName: sourceInfoRefreshButton}
+    expect:
+      prop_true: [activeFocus]
+
+  - name: Tab → 管理所属订阅
+    action: key
+    key: Tab
+  - action: assert
+    find: {objectName: sourceInfoManageRepoButton}
+    expect:
+      prop_true: [activeFocus]
+
+  - name: K2：键盘打开「管理所属订阅」，管理弹窗打开（QQC2 按钮由 Space 激活）
+    action: key
+    key: Space
+  - action: wait
+    until:
+      find: {objectName: repoConfigDeleteButton}
+      expect: {visible: true}
+    timeout_ms: 8000
+  - name: 等转场动画与焦点落定再走查 Tab（源详情关 + 管理开，两层弹窗交接；整场景跑到此处后台刷新多，500ms 不够）
+    action: wait
+    ms: 1500
+
+  - name: K2：转场后焦点记忆——上次关窗时焦点在启用开关，重开即落回开关（探针核实：同一对话框重开恢复上次焦点）
+    action: assert
+    find: {objectName: repoConfigEnableSwitch}
+    expect:
+      prop_true: [activeFocus]
+  - name: K2：Tab → 删除订阅
+    action: key
+    key: Tab
+  - action: assert
+    find: {objectName: repoConfigDeleteButton}
+    expect:
+      prop_true: [activeFocus]
+  - name: K2：Tab ×2 越过页脚 Close 回绕到启用开关
+    action: key
+    key: Tab
+  - action: key
+    key: Tab
+  - action: assert
+    find: {objectName: repoConfigEnableSwitch}
+    expect:
+      prop_true: [activeFocus]
+
+  - name: J7：Esc 关闭管理弹窗（源详情已随转场关闭），回到面板
+    action: key
+    key: Escape
+  - action: assert
+    find: {objectName: repoGroupHeader, props: {groupKey: typetype-builtin-static}}
+    timeout_ms: 3000
+    expect:
+      exists: true

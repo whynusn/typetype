@@ -18,6 +18,7 @@
 | `wenlai` | `dict` | 见下 | 晴发文服务配置 |
 | `ai` | `dict` | 见下 | AI 智能推荐配置 |
 | `text_session` | `dict` | 见下 | 载文会话配置 |
+| `weak_practice` | `dict` | 见下 | 薄弱字练习生成参数（Phase 5-part5，见 ADR-124） |
 | `ui` | `dict` | 见下 | UI 主题与外观配置 |
 
 > **v2 已删除字段**（v1 → v2 迁移时丢弃）：`base_url`、`api_timeout`、`registry` 段（含 `registry.primary_url` / `registry.mirror_url`）、`text_sources` 中的 server/registry 条目与 `loader`/`leaderboard_mode`/`source_type`/`has_ranking` 字段、`font_config.json`（合并进 `ui.reader_font_path` 后文件退役）。干净 v2 配置允许 `text_sources: {}` 表示暂不配置本地来源；只有新配置、迁移配置或损坏的非对象字段会补入内置默认来源。
@@ -77,7 +78,9 @@
 | `source_repos[].refresh_ttl_seconds` | `int` | `86400` | manifest 刷新 TTL（秒） |
 | `source_repos[].etag` | `str` | `""` | HTTP ETag（缓存优化，自动管理） |
 | `source_repos[].added_at` | `str` | `""` | 订阅添加时间（ISO 8601） |
+| `source_repos[].pinned_ref` | `str` | `""` | D2 钉扎的 git ref（tag / 分支 / commit SHA，单段）；空串 = 跟随订阅 URL 自带的 ref；仅 raw.githubusercontent.com 地址可钉扎（ADR-416） |
 | `source_repos[].last_snapshot_hash` | `str` | `""` | 上一版已接受 manifest 的 sha256（TUF-lite 链式快照，3.6 落地，自动管理） |
+| `source_repos[].ipfs_cid` | `str` | `""` | 订阅时从注册表 hub 携带的 IPFS 目录 CID（ADR-464：只用于首次 manifest 拉取；非法落空串；已缓存 manifest 的 CID 优先） |
 
 > 协议细节见 open-typing-texts 仓 `docs/repo-manifest-spec.md`（OTT Repo v1）。
 
@@ -116,6 +119,16 @@ AI API Key 不写入 JSON 配置，走系统密钥环 `ai_api_key`。
 |------|------|--------|------|
 | `text_session.small_file_threshold` | `int` | `100000` | 小文件阈值（低于此大小不启用分片优化） |
 | `text_session.full_shuffle_threshold` | `int` | `1000000` | 全文乱序阈值 |
+
+## weak_practice 子字段
+
+| 字段 | 类型 | 默认值 | 说明 |
+|------|------|--------|------|
+| `weak_practice.char_count` | `int` | `10` | 生成取前 N 个薄弱字（钳制 1–50） |
+| `weak_practice.repetitions_per_char` | `int` | `5` | 每字重复遍数（钳制 1–20） |
+| `weak_practice.line_length` | `int` | `20` | 每行字数（钳制 5–100） |
+| `weak_practice.seed` | `int` | `-1` | 生成顺序种子：`-1` 为每次随机，`>= 0` 为固定种子（负值读回归一为 `-1`，上限不钳制，见 ADR-125） |
+| `weak_practice.weighted_repetitions` | `bool` | `false` | 按错误率加权遍数：`false` 为每字等遍数，`true` 为遍数按错误率在基准一半到一倍间缩放（非法类型读回 `false`，见 ADR-128） |
 
 ## UI 子字段
 

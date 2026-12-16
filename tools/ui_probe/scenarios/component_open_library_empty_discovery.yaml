@@ -1,0 +1,39 @@
+schema: ui-probe/scenario@1
+name: component-open-library-empty-discovery
+description: >
+  HCI H6 首屏与入口（ADR-430）：空态三个按钮并排（添加订阅 / 浏览注册表 /
+  我的订阅），点「浏览注册表」发 discoveryRequested 且全程无 QML 噪声。
+  注意：组件模式下信号无父级接线，断言只到“点下不报错”；信号链
+  （面板 → 来源栈 → 主布局 → 页面打开发现页）由静态契约测试覆盖；
+  首组默认展开是模型规则，由 tests/test_open_library_model.py 覆盖，
+  app 模式由 app-open-library 场景的首组断言覆盖。
+mode: component
+target: src/qml/components/RepoEntriesPanel.qml
+root_width: 500
+root_height: 600
+wait_ms: 200
+steps:
+  - name: 空态三个按钮可见且文案在位
+    action: assert
+    find: {objectName: emptyAddRepoButton}
+    expect:
+      text_equals: "添加订阅"
+      visible: true
+  - action: assert
+    find: {objectName: emptyBrowseRegistryButton}
+    expect:
+      text_equals: "浏览注册表"
+      visible: true
+  - action: assert
+    find: {objectName: emptySubscriptionsButton}
+    expect:
+      text_equals: "我的订阅"
+      visible: true
+  - name: 点「浏览注册表」（信号无父级接线，点下不报错即通过）
+    action: click
+    find: {objectName: emptyBrowseRegistryButton}
+  - name: 全程无新增 QML 噪声
+    action: assert
+    find: {context: appBridge}
+    expect:
+      no_new_messages: true

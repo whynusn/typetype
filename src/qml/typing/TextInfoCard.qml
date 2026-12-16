@@ -7,6 +7,7 @@ import RinUI
 // 可折叠文本信息卡（footer 模式），展示标题、ID、字数与内容预览
 Frame {
     id: root
+    objectName: "textInfoCard"
 
     property string title: ""
     property var textId: null
@@ -15,6 +16,19 @@ Frame {
     property string sourceIcon: "ic_fluent_document_text_20_filled"
 
     visible: title.length > 0
+
+    // ADR-449（R4 第三遍，I4）：卡片整体进 Tab 链——此前展开 / 折叠是
+    // 整卡 MouseArea 独占，键盘打不开卡片，也就够不到「复制预览」按钮；
+    // 现 Enter/Space 与鼠标同入口翻 _expanded，焦点环 2px 主色描边。
+    activeFocusOnTab: true
+    Keys.onReturnPressed: function(event) { _toggleExpanded(); event.accepted = true }
+    Keys.onEnterPressed: function(event) { _toggleExpanded(); event.accepted = true }
+    Keys.onSpacePressed: function(event) { _toggleExpanded(); event.accepted = true }
+
+    function _toggleExpanded() {
+        if (root.content.length > 0)
+            root._expanded = !root._expanded
+    }
 
     // 折叠高度 80，展开时根据内容
     property bool _expanded: false
@@ -30,8 +44,10 @@ Frame {
         hoverEnabled: true
         cursorShape: Qt.PointingHandCursor
         onClicked: {
-            if (root.content.length > 0)
-                root._expanded = !root._expanded
+            // ADR-449（R4 第三遍，I4）：鼠标点卡同步键盘焦点（ADR-439 同款），
+            // 点后 Enter/Space 从当前展开态继续翻。
+            root.forceActiveFocus()
+            root._toggleExpanded()
         }
     }
 
@@ -97,13 +113,16 @@ Frame {
                 visible: root._expanded && root.content.length > 0
                 onClicked: {
                     if (root.content.length > 0 && appBridge) {
-                        appBridge.copyToClipboard(root.content)
+                        // ADR-639：复制真落地才报成功。
+                        var copied = appBridge.copyToClipboard(root.content)
                         if (Window.window && Window.window.appNotificationManager) {
-                            var msg = root.content.length >= 1000
+                            var msg = !copied ? qsTr("复制失败")
+                                : root.content.length >= 1000
                                 ? qsTr("已复制预览内容（前 1000 字），全文过长请在载文后直接跟打")
                                 : qsTr("已复制到剪贴板")
                             Window.window.appNotificationManager.show(
-                                Severity.Success, "", msg, 3000)
+                                copied ? Severity.Success : Severity.Warning,
+                                "", msg, 3000)
                         }
                     }
                 }
@@ -117,6 +136,9 @@ Frame {
 
         // 文本内容（展开时显示）
         Rectangle {
+            // 命名关键交互节点：自动化验收（tools/ui_probe）靠 objectName 稳定
+            // 指认展开内容区（ADR-627：折叠提示删后，场景断言展开态改走本节点）。
+            objectName: "textInfoContent"
             Layout.fillWidth: true
             Layout.preferredHeight: root._expanded && root.content.length > 0 ? Math.min(textContentText.implicitHeight + 16, 250) : 0
             color: Theme.currentTheme.colors.subtleColor
@@ -145,16 +167,18 @@ Frame {
             }
         }
 
-        // 提示文字（折叠时显示）
-        Text {
-            Layout.fillWidth: true
-            Layout.preferredHeight: 20
-            typography: Typography.Caption
-            color: Theme.currentTheme.colors.textSecondaryColor
-            text: qsTr("点击展开查看全文")
-            visible: !root._expanded && root.content.length > 0
-            verticalAlignment: Text.AlignVCenter
-        }
+    }
+
+    // ADR-449（R4 第三遍，I4）：键盘焦点环（ADR-439 同款）——纯 Rectangle
+    // 不拦截鼠标，点按仍落在下方 MouseArea。
+    Rectangle {
+        anchors.fill: parent
+        anchors.margins: 1
+        color: "transparent"
+        border.width: 2
+        border.color: Theme.currentTheme.colors.primaryColor
+        radius: 8
+        visible: root.activeFocus
     }
 
 }

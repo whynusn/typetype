@@ -1,0 +1,43 @@
+{
+  "description": "测试夹具：与内置源共用静态条目，唯一区别是源级 rights.status=unmaintained，供 ui_probe 场景与截图验证降级展示。仅供测试订阅，不作为默认订阅。",
+  "license": "CC-BY-SA-4.0",
+  "maintainer": {
+    "name": "typetype"
+  },
+  "mirrors": [
+    {
+      "priority": 1,
+      "url": "file://__BUILTIN_DIR__/ott-repo-unmaintained.json"
+    }
+  ],
+  "name": "TypeType 无人维护示例源",
+  "protocol": "ott-repo",
+  "repo_id": "typetype-fixture-unmaintained",
+  "sources": [
+    {
+      "authority": "typetype-fixture-unmaintained",
+      "default_enabled": true,
+      "endpoints": [
+        {
+          "priority": 1,
+          "profile": "static",
+          "url": "file://__BUILTIN_DIR__/static/"
+        }
+      ],
+      "label": "经典中文短句",
+      "rights": {
+        "license": "CC-BY-SA",
+        "status": "unmaintained"
+      },
+      "tags": [
+        "chinese",
+        "classic",
+        "builtin"
+      ],
+      "type": "ott-instance"
+    }
+  ],
+  "type": "repository",
+  "updated_at": "2026-08-16T22:50:00+08:00",
+  "version": "1.1"
+}

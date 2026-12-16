@@ -1,0 +1,48 @@
+schema: ui-probe/scenario@1
+name: app-weak-chars-empty-state
+description: >
+  薄弱字页加载三态（ADR-629）：新鲜沙箱（无字频记录）打开薄弱字页，
+  空态「暂无薄弱字记录」必须在查询成功回包后出现，错误行与转圈
+  均不可见。
+
+  此前页面只有“模型为空”一个判据：未回包时空态先亮（把“还没查完”
+  说成“无记录”），查询失败无信号到 QML、与空态同貌。本场景锁定
+  成功空态这一路的终态；失败路的信号由单元测试覆盖
+  （tests/test_weak_chars_load_states.py），错误行渲染由截图定格复核。
+mode: app
+wait_ms: 1500
+steps:
+  - name: 打开「薄弱字」页
+    action: click
+    find: {text: "薄弱字", index: 0}
+
+  - name: 排序方式在位
+    action: assert
+    find: {text_equals: "排序方式"}
+    expect:
+      visible: true
+
+  - name: 成功回包后空态可见（无字频记录）
+    action: assert
+    timeout_ms: 6000
+    find: {text_equals: "暂无薄弱字记录"}
+    expect:
+      visible: true
+
+  - name: 错误行不可见（成功路不误报）
+    action: assert
+    find: {objectName: weakCharsErrorText}
+    expect:
+      visible: false
+
+  - name: 加载转圈已停（回包清 loading）
+    action: assert
+    find: {objectName: weakCharsLoadingIndicator}
+    expect:
+      visible: false
+
+  - name: 全程无 QML 噪声
+    action: assert
+    find: {context: appBridge}
+    expect:
+      no_new_messages: true

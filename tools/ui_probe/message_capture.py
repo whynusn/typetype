@@ -93,10 +93,20 @@ _LOG_SEVERITY_EXIT = {
 }
 
 
+_ANSI_ESCAPE = re.compile(r"\x1b\[[0-9;]*m")
+
+
 def parse_exit_messages(stderr: str) -> list[CapturedMessage]:
-    """从子进程 stderr 里还原退出期的 Qt 消息。"""
+    """从子进程 stderr 里还原退出期的 Qt 消息。
+
+    ADR-653: 先剥 ANSI 转义——app 控制台日志曾无条件上色，
+    ``[\x1b[33mWARNING\x1b[0m]`` 让 _CONSOLE_QT 永远匹配不上，
+    退出期警告被整段掩盖（theme.qml null 调用、anchor loop）。
+    app 侧已改非 tty 不上色，这里再剥一层防回归掩盖。
+    """
     found: list[CapturedMessage] = []
     for line in (stderr or "").splitlines():
+        line = _ANSI_ESCAPE.sub("", line)
         match = _CONSOLE_QT.match(line.strip())
         if match:
             found.append(

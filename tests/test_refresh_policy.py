@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from src.backend.integration.refresh_policy import (
+from src.backend.ott_sdk.refresh_policy import (
     MODE_INTERVAL,
     MODE_ON_DEMAND,
     MODE_STATIC,

@@ -32,6 +32,12 @@ from urllib.parse import urlparse
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
+# 让脚本能从项目根导入 src 包（原子写单点，ADR-658）
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+from src.backend.utils.atomic_write import atomic_write_text  # noqa: E402
+
 
 def _normalize_sha256(value: str) -> str:
     """规范化并校验 SHA-256，返回小写裸 hex。"""
@@ -56,7 +62,11 @@ def _load_private_key() -> Ed25519PrivateKey:
         )
         sys.exit(1)
     if ":" in raw:
-        raw = raw.split(":", 1)[1]
+        # ADR-730：只认 ed25519: 前缀，别的前缀可能是拿错了钥匙类型。
+        prefix, _, raw = raw.partition(":")
+        if prefix != "ed25519":
+            print("错误：UPDATE_SIGNING_SECRET_KEY 前缀只认 ed25519:", file=sys.stderr)
+            sys.exit(1)
     try:
         key_bytes = bytes.fromhex(raw)
     except ValueError:
@@ -100,18 +110,38 @@ def _canonical_bytes(manifest: dict) -> bytes:
     ).encode("utf-8")
 
 
+def _ensure_utf8_stdio() -> None:
+    """stdout/stderr 切 UTF-8：非 UTF-8 locale（Windows cp1252/C）下中文 print 不崩（ADR-649）。"""
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is None:
+            continue
+        try:
+            reconfigure(encoding="utf-8", errors="replace")
+        except (ValueError, OSError):
+            pass
+
+
 def main() -> None:
+    _ensure_utf8_stdio()
     parser = argparse.ArgumentParser(description="生成并签名 version.json")
     parser.add_argument("--version", help="发布版本（如 v0.5.0）")
     parser.add_argument("--assets", help="资产列表 name=url,name=url...")
     parser.add_argument("--sha256", help="资产 sha256 name=hash,name=hash...")
-    parser.add_argument("--out", default="version.json", help="输出路径")
+    parser.add_argument("--out", default=None, help="输出路径（默认 version.json）")
     args = parser.parse_args()
 
-    version = args.version or os.environ.get("UPDATE_VERSION", "").strip()
+    version = (args.version or os.environ.get("UPDATE_VERSION", "")).strip()
+    # ADR-730：空白/含空白或控制字符的版本号不许签名发布。
+    if version and any(c.isspace() or ord(c) < 32 for c in version):
+        print("错误：--version 不许含空白或控制字符", file=sys.stderr)
+        sys.exit(1)
     assets_raw = args.assets or os.environ.get("UPDATE_ASSETS", "").strip()
     sha256_raw = args.sha256 or os.environ.get("UPDATE_SHA256", "").strip()
-    out = args.out or os.environ.get("UPDATE_OUT", "version.json")
+    out = (args.out or os.environ.get("UPDATE_OUT", "version.json")).strip()
+    if not out:
+        print("错误：--out 不许为空", file=sys.stderr)
+        sys.exit(1)
 
     if not version:
         print("错误：必须提供 --version 或环境变量 UPDATE_VERSION", file=sys.stderr)
@@ -121,15 +151,41 @@ def main() -> None:
         sys.exit(1)
 
     assets_map = _parse_pairs(assets_raw)
+    # ADR-730："," 这类解析出零资产的输入不许签出空清单。
+    if not assets_map:
+        print("错误：--assets 解析出零个资产", file=sys.stderr)
+        sys.exit(1)
     for name, url in assets_map.items():
+        if (
+            Path(name).name != name
+            or name in (".", "..")
+            or any(c.isspace() or ord(c) < 32 for c in name)
+        ):
+            print(f"错误：资产名非法（须为裸文件名）: {name!r}", file=sys.stderr)
+            sys.exit(1)
         parsed = urlparse(url)
-        if parsed.scheme != "https" or not parsed.netloc:
+        try:
+            _port = parsed.port
+        except ValueError:
+            _port = -1
+        if (
+            parsed.scheme != "https"
+            or not parsed.netloc
+            or parsed.username
+            or parsed.password
+            or parsed.fragment
+            or _port == -1
+            or any(c.isspace() or ord(c) < 32 for c in url)
+        ):
             print(f"错误：资产 {name} 的 URL 必须是完整 https URL", file=sys.stderr)
             sys.exit(1)
     if not sha256_raw:
         print("错误：必须提供 --sha256 或环境变量 UPDATE_SHA256", file=sys.stderr)
         sys.exit(1)
     sha256_map = _parse_pairs(sha256_raw)
+    if not sha256_map:
+        print("错误：--sha256 解析出零个资产", file=sys.stderr)
+        sys.exit(1)
     if set(sha256_map) != set(assets_map):
         missing = sorted(set(assets_map) - set(sha256_map))
         extra = sorted(set(sha256_map) - set(assets_map))
@@ -161,9 +217,9 @@ def main() -> None:
 
     out_path = Path(out)
     try:
-        out_path.write_text(
+        atomic_write_text(
+            out_path,
             json.dumps(manifest, ensure_ascii=False, indent=2) + "\n",
-            encoding="utf-8",
         )
     except OSError as e:
         print(f"错误：写入失败 {out_path} — {e}", file=sys.stderr)

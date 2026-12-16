@@ -133,7 +133,7 @@ def test_trainer_failures_clear_loading_and_emit_failure_signal() -> None:
     pool.started_workers[0].run()
 
     assert adapter.trainer_loading is False
-    assert failures == ["加载练单器词库列表失败：boom"]
+    assert failures == ["加载练单器词库列表失败：操作未完成，请稍后重试"]  # ADR-638
 
 
 def test_clear_active_invalidates_pending_segment_worker() -> None:
