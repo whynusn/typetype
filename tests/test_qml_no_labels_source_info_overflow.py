@@ -131,9 +131,10 @@ def test_no_text_changes():
     ADR-637 新增刷新覆盖写失败空文案兜底 1 处（错误行动项，R2 例外）。
     ADR-794 新增刷新频率 ComboBox 的 Accessible.name 1 处
     （读屏名、不可见，可见文案零改动）。
+    ADR-795 新增刷新转圈的 Accessible.name 1 处（同上）。
     """
     code = _read(SOURCE_INFO)
-    assert code.count("qsTr(") == 26
+    assert code.count("qsTr(") == 27
     for text in (
         "立即刷新这个源",
         "管理所属订阅",

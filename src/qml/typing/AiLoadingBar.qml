@@ -19,6 +19,7 @@ Rectangle {
         spacing: 8
 
         BusyIndicator {
+            Accessible.name: qsTr("AI 正在生成文本…")
             Layout.preferredWidth: 16
             Layout.preferredHeight: 16
             running: parent.parent.visible

@@ -838,6 +838,7 @@ Dialog {
                         }
 
                         BusyIndicator {
+                            Accessible.name: qsTr("正在订阅%1…").arg(modelData.name || modelData.repo_id)
                             Layout.preferredWidth: 20
                             Layout.preferredHeight: 20
                             running: root._subState(modelData.manifest_url) === "subscribing"

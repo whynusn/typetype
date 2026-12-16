@@ -419,6 +419,7 @@ ColumnLayout {
                     Layout.preferredHeight: 20
 
                     BusyIndicator {
+                        Accessible.name: qsTr("正在登录…")
                         anchors.centerIn: parent
                         width: 16
                         height: 16

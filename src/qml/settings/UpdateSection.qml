@@ -156,6 +156,7 @@ ColumnLayout {
                 spacing: 8
 
                 BusyIndicator {
+                    Accessible.name: qsTr("正在检查更新…")
                     Layout.preferredWidth: 18
                     Layout.preferredHeight: 18
                     running: updateChecking

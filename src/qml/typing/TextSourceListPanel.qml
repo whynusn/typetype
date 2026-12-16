@@ -149,6 +149,7 @@ Frame {
             }
 
             BusyIndicator {
+                Accessible.name: qsTr("正在载入%1…").arg(root.title)
                 Layout.preferredWidth: 18
                 Layout.preferredHeight: 18
                 running: root.loading

@@ -339,6 +339,7 @@ Frame {
             }
 
             BusyIndicator {
+                Accessible.ignored: true
                 Layout.preferredWidth: 18
                 Layout.preferredHeight: 18
                 running: root.loading
@@ -833,6 +834,7 @@ Frame {
                                             }
                                         }
                                         BusyIndicator {
+                                            Accessible.name: qsTr("正在刷新%1…").arg(model.name)
                                             anchors.centerIn: parent
                                             width: 16
                                             height: 16
@@ -1167,6 +1169,7 @@ Frame {
                 visible: root.loading
 
                 BusyIndicator {
+                    Accessible.name: qsTr("正在聚合开源文本…")
                     Layout.alignment: Qt.AlignHCenter
                     Layout.preferredWidth: 24
                     Layout.preferredHeight: 24

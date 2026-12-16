@@ -245,6 +245,7 @@ ColumnLayout {
         }
 
         BusyIndicator {
+            Accessible.name: qsTr("正在载入跟打文本…")
             Layout.preferredWidth: 18
             Layout.preferredHeight: 18
             running: root.federatedContentLoading

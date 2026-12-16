@@ -507,6 +507,7 @@ Dialog {
                 Layout.preferredWidth: 20
                 Layout.preferredHeight: 20
                 BusyIndicator {
+                    Accessible.name: qsTr("正在刷新这个源…")
                     objectName: "sourceInfoRefreshSpinner"
                     anchors.centerIn: parent
                     width: 16

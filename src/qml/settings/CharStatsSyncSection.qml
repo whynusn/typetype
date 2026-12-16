@@ -527,6 +527,7 @@ ColumnLayout {
                 Layout.preferredHeight: 20
 
                 BusyIndicator {
+                    Accessible.name: qsTr("正在导出快照…")
                     objectName: "snapshotBusyIndicator"
                     anchors.centerIn: parent
                     width: 16
@@ -580,6 +581,7 @@ ColumnLayout {
                 Layout.preferredHeight: 20
 
                 BusyIndicator {
+                    Accessible.name: qsTr("正在导入快照…")
                     objectName: "snapshotImportBusyIndicator"
                     anchors.centerIn: parent
                     width: 16
@@ -620,6 +622,7 @@ ColumnLayout {
                 Layout.preferredHeight: 20
 
                 BusyIndicator {
+                    Accessible.name: qsTr("正在恢复快照…")
                     objectName: "snapshotRestoreBusyIndicator"
                     anchors.centerIn: parent
                     width: 16
@@ -727,6 +730,7 @@ ColumnLayout {
                     Layout.preferredHeight: 20
 
                     BusyIndicator {
+                        Accessible.name: qsTr("按日明细传输处理中…")
                         objectName: "dailyDetailBusyIndicator"
                         anchors.centerIn: parent
                         width: 16
@@ -780,6 +784,7 @@ ColumnLayout {
                     Layout.preferredHeight: 20
 
                     BusyIndicator {
+                        Accessible.name: qsTr("正在恢复按日明细…")
                         objectName: "dailyDetailRestoreBusyIndicator"
                         anchors.centerIn: parent
                         width: 16
@@ -865,6 +870,7 @@ ColumnLayout {
                     Layout.preferredHeight: 20
 
                     BusyIndicator {
+                        Accessible.name: qsTr("正在删除按日明细…")
                         objectName: "dailyDetailDeleteBusyIndicator"
                         anchors.centerIn: parent
                         width: 16
@@ -962,6 +968,7 @@ ColumnLayout {
                     Layout.preferredHeight: 20
 
                     BusyIndicator {
+                        Accessible.name: qsTr("区间汇总处理中…")
                         objectName: "dailyRangeSummaryBusyIndicator"
                         anchors.centerIn: parent
                         width: 16
@@ -1102,6 +1109,7 @@ ColumnLayout {
                     Layout.preferredHeight: 20
 
                     BusyIndicator {
+                        Accessible.name: qsTr("区间单字榜单处理中…")
                         objectName: "dailyRangeRankingBusyIndicator"
                         anchors.centerIn: parent
                         width: 16
@@ -1345,6 +1353,7 @@ ColumnLayout {
                     Layout.preferredHeight: 20
 
                     BusyIndicator {
+                        Accessible.name: qsTr("区间对比处理中…")
                         objectName: "dailyRangeComparisonBusyIndicator"
                         anchors.centerIn: parent
                         width: 16
@@ -1527,6 +1536,7 @@ ColumnLayout {
                     Layout.preferredHeight: 20
 
                     BusyIndicator {
+                        Accessible.name: qsTr("单字历史轨迹处理中…")
                         objectName: "dailyCharHistoryBusyIndicator"
                         anchors.centerIn: parent
                         width: 16
@@ -1715,6 +1725,7 @@ ColumnLayout {
                     Layout.preferredHeight: 20
 
                     BusyIndicator {
+                        Accessible.name: qsTr("区间账本处理中…")
                         objectName: "dailyExportLedgerBusyIndicator"
                         anchors.centerIn: parent
                         width: 16
@@ -1796,6 +1807,7 @@ ColumnLayout {
                     Layout.preferredHeight: 20
 
                     BusyIndicator {
+                        Accessible.name: qsTr("导入回执处理中…")
                         objectName: "dailyImportReceiptsBusyIndicator"
                         anchors.centerIn: parent
                         width: 16
@@ -1915,6 +1927,7 @@ ColumnLayout {
                     Layout.preferredHeight: 20
 
                     BusyIndicator {
+                        Accessible.name: qsTr("学习分析报告处理中…")
                         objectName: "reportBusyIndicator"
                         anchors.centerIn: parent
                         width: 16
@@ -2077,6 +2090,7 @@ ColumnLayout {
                     Layout.preferredHeight: 20
 
                     BusyIndicator {
+                        Accessible.name: qsTr("按日趋势处理中…")
                         objectName: "dailyTrendBusyIndicator"
                         anchors.centerIn: parent
                         width: 16
@@ -2299,6 +2313,7 @@ ColumnLayout {
                     Layout.preferredHeight: 20
 
                     BusyIndicator {
+                        Accessible.name: qsTr("今日单字榜单处理中…")
                         objectName: "dailyRankingBusyIndicator"
                         anchors.centerIn: parent
                         width: 16

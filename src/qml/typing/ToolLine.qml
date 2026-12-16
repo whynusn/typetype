@@ -102,6 +102,7 @@ QQC.Pane {
             height: 36
 
             BusyIndicator {
+                Accessible.name: qsTr("正在载入晴发文…")
                 anchors.centerIn: parent
                 width: 24
                 height: 24
@@ -126,6 +127,7 @@ QQC.Pane {
             width: 24
             height: 36
             BusyIndicator {
+                Accessible.ignored: true
                 anchors.centerIn: parent
                 width: 24
                 height: 24

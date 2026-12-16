@@ -50,6 +50,7 @@ ColumnLayout {
         Layout.preferredHeight: 20
 
         BusyIndicator {
+            Accessible.name: qsTr("正在加载薄弱字…")
             objectName: "weakCharsLoadingIndicator"
             anchors.centerIn: parent
             width: 16

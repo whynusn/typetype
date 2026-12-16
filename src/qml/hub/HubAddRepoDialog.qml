@@ -453,6 +453,7 @@ Dialog {
                 Layout.preferredHeight: 20
 
                 BusyIndicator {
+                    Accessible.name: qsTr("正在预览订阅…")
                     anchors.centerIn: parent
                     width: 16
                     height: 16
@@ -518,6 +519,7 @@ Dialog {
                         }
 
                         BusyIndicator {
+                            Accessible.ignored: true
                             Layout.preferredWidth: 20
                             Layout.preferredHeight: 20
                             running: root._dirSubState(modelData.url) === "subscribing"

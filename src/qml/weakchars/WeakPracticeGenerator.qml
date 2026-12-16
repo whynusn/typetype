@@ -540,6 +540,7 @@ ColumnLayout {
         }
 
         BusyIndicator {
+            Accessible.name: qsTr("正在生成薄弱字练习…")
             Layout.preferredWidth: 18
             Layout.preferredHeight: 18
             running: root.generating
