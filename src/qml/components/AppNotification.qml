@@ -37,6 +37,46 @@ InfoBar {
     showCopy: true
     copyText: root.text
 
+    // ADR-796：通知此前读屏完全静默——InfoBar 是 Frame，标题/正文
+    // 在内层 Text（不在无障碍树），role=Border、Name 为空，自动
+    // 关闭后更无从回看。给 AlertMessage 角色 + 完整名称供浏览，
+    // 创建时主动播报（排队中的通知在真正显示时才创建、才播报）：
+    // Error/Warning 用 Assertive 打断，Success/Info 用 Polite。
+    // 严重度视觉上靠图标+底色传达，播报文本给 Warning/Error
+    // 加前缀补回；带动作按钮时附动作名，读屏用户才知道有可操作项。
+    Accessible.role: Accessible.AlertMessage
+    Accessible.name: root._announceText()
+
+    function _announceText() {
+        var parts = []
+        if (root.severity === Severity.Error)
+            parts.push(qsTr("错误"))
+        else if (root.severity === Severity.Warning)
+            parts.push(qsTr("警告"))
+        if (root.title.length > 0)
+            parts.push(root.title)
+        if (root.text.length > 0)
+            parts.push(root.text)
+        var labels = []
+        for (var i = 0; i < root.actions.length; i++) {
+            var label = root.actions[i] && root.actions[i].label
+            if (typeof label === "string" && label.length > 0)
+                labels.push(label)
+        }
+        if (labels.length > 0)
+            parts.push(qsTr("可操作：%1").arg(labels.join(qsTr("、"))))
+        return parts.join(qsTr("："))
+    }
+
+    Component.onCompleted: {
+        var message = root._announceText()
+        if (message.length > 0)
+            Accessible.announce(message,
+                (root.severity === Severity.Error
+                 || root.severity === Severity.Warning)
+                ? Accessible.Assertive : Accessible.Polite)
+    }
+
     // 动作按钮（默认属性进 InfoBar 的 custom 行，见 InfoBar.qml）。
     Repeater {
         model: root.actions

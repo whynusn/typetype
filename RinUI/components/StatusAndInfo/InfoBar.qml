@@ -196,6 +196,10 @@ Frame {
                 Layout.preferredWidth: 38
                 Layout.preferredHeight: 38
                 visible: closable
+                // ADR-796（LOCAL_MODIFICATIONS 15）：纯图标关闭钮此前
+                // 读屏名为空；获焦也显示提示（delay+!pressed 防提示
+                // 在按下/松开间弹出吃掉点击，ADR-793 同款）。
+                Accessible.name: qsTr("关闭通知")
                 onClicked: {
                     exitAnimation.start()
                     // if (infoBar.isDynamic) {
@@ -205,9 +209,11 @@ Frame {
                     // }
                 }
                 ToolTip {
-                    text: qsTr("Close")
+                    text: qsTr("关闭通知")
                     parent: parent
-                    visible: parent.hovered
+                    delay: 600
+                    visible: (parent.hovered || parent.activeFocus)
+                             && !parent.pressed
                 }
             }
         }

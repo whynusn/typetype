@@ -812,6 +812,7 @@
 | 793 | [图标按钮无障碍名收口（Accessible.name + 获焦提示）](./793-icon-button-accessible-name.md) | 2026-12-16 | accepted |
 | 794 | [输入控件无障碍名收口（Accessible.name 取可见标签）](./794-input-accessible-name.md) | 2026-12-16 | accepted |
 | 795 | [BusyIndicator 无障碍名收口（加载态读屏可达）](./795-busy-indicator-accessible-name.md) | 2026-12-16 | accepted |
+| 796 | [全局通知无障碍收口（创建即播报）](./796-notification-accessible-announce.md) | 2026-12-16 | accepted |
 
 ---
 

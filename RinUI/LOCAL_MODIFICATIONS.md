@@ -517,6 +517,16 @@ null 后仍调 `get_theme_name()` 刷 TypeError；`TextArea.qml` background
 
 ---
 
+## 15. InfoBar 关闭钮无障碍名（2026-12-16，ADR-796）
+
+**问题**: InfoBar 关闭钮纯图标无 `Accessible.name`，读屏只报「按钮」；ToolTip 英文 "Close" 只认 hovered。
+
+**修改**: 关闭钮给名「关闭通知」，ToolTip 文案同步并获焦显示（delay 600 + `!pressed`）。
+
+**验证**: `tests/test_adr796_notification_accessible_announce.py` + 离屏探针（子节点 accName 含关闭通知）；全量 pytest 新增失败 0。
+
+---
+
 ## 📊 修改统计
 
 | 维度 | 数值 |
