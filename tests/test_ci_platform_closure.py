@@ -2131,6 +2131,9 @@ def _run_main_cli(tmp_path: Path, *args: str, env_overrides=None):
     env = dict(
         os.environ,
         HOME=str(home),
+        USERPROFILE=str(home),
+        APPDATA=str(home / "AppData" / "Roaming"),
+        LOCALAPPDATA=str(home / "AppData" / "Local"),
         XDG_CONFIG_HOME=str(home / "c"),
         XDG_DATA_HOME=str(home / "d"),
         XDG_CACHE_HOME=str(home / "ca"),
@@ -2475,6 +2478,9 @@ def test_second_instance_exits_1_without_seeding(tmp_path: Path) -> None:
         lock_path = home / "c" / "typetype" / "instance.lock"
         overrides = {
             "HOME": str(home),
+            "USERPROFILE": str(home),
+            "APPDATA": str(home / "AppData" / "Roaming"),
+            "LOCALAPPDATA": str(home / "AppData" / "Local"),
             "XDG_CONFIG_HOME": str(home / "c"),
             "XDG_DATA_HOME": str(home / "d"),
         }
@@ -2596,6 +2602,9 @@ def test_cli_closed_stdout_and_broken_pipe_keep_exit_code(tmp_path: Path) -> Non
     env = dict(
         os.environ,
         HOME=str(home),
+        USERPROFILE=str(home),
+        APPDATA=str(home / "AppData" / "Roaming"),
+        LOCALAPPDATA=str(home / "AppData" / "Local"),
         XDG_CONFIG_HOME=str(home / "c"),
         XDG_DATA_HOME=str(home / "d"),
         QT_QPA_PLATFORM="offscreen",
@@ -2893,6 +2902,9 @@ def test_unwritable_startup_dirs_warn_but_help_stays_clean(
         env = {
             **os.environ,
             "HOME": str(home),
+            "USERPROFILE": str(home),
+            "APPDATA": str(home / "AppData" / "Roaming"),
+            "LOCALAPPDATA": str(home / "AppData" / "Local"),
             "XDG_CONFIG_HOME": str(blocker / "config"),
             "XDG_DATA_HOME": str(blocker / "data"),
             "QT_QPA_PLATFORM": "offscreen",
@@ -3056,6 +3068,9 @@ def test_memory_hard_limit_too_low_exits_before_seeding(tmp_path: Path) -> None:
     env = {
         **os.environ,
         "HOME": str(home),
+        "USERPROFILE": str(home),
+        "APPDATA": str(home / "AppData" / "Roaming"),
+        "LOCALAPPDATA": str(home / "AppData" / "Local"),
         "XDG_CONFIG_HOME": str(home / ".config"),
         "XDG_DATA_HOME": str(home / ".local/share"),
         "XDG_CACHE_HOME": str(home / ".cache"),
@@ -3222,6 +3237,9 @@ def test_bad_qt_env_warns_launches_and_help_stays_clean(
     env = {
         **os.environ,
         "HOME": str(home),
+        "USERPROFILE": str(home),
+        "APPDATA": str(home / "AppData" / "Roaming"),
+        "LOCALAPPDATA": str(home / "AppData" / "Local"),
         "XDG_CONFIG_HOME": str(home / ".config"),
         "XDG_DATA_HOME": str(home / ".local" / "share"),
         "QT_QPA_PLATFORM": "offscreen",
@@ -3401,6 +3419,9 @@ def test_bad_qt_screen_scale_warns_launches_and_escape_hatch(
     env = {
         **os.environ,
         "HOME": str(home),
+        "USERPROFILE": str(home),
+        "APPDATA": str(home / "AppData" / "Roaming"),
+        "LOCALAPPDATA": str(home / "AppData" / "Local"),
         "XDG_CONFIG_HOME": str(home / ".config"),
         "XDG_DATA_HOME": str(home / ".local" / "share"),
         "QT_QPA_PLATFORM": "offscreen",
@@ -3467,6 +3488,9 @@ def test_bad_qt_style_and_dpi_warn_launch_and_escape_hatch(
     env = {
         **os.environ,
         "HOME": str(home),
+        "USERPROFILE": str(home),
+        "APPDATA": str(home / "AppData" / "Roaming"),
+        "LOCALAPPDATA": str(home / "AppData" / "Local"),
         "XDG_CONFIG_HOME": str(home / ".config"),
         "XDG_DATA_HOME": str(home / ".local" / "share"),
         "QT_QPA_PLATFORM": "offscreen",
@@ -3584,6 +3608,9 @@ def test_display_error_utf8_under_ascii_stdio(tmp_path: Path) -> None:
     env = {
         **os.environ,
         "HOME": str(home),
+        "USERPROFILE": str(home),
+        "APPDATA": str(home / "AppData" / "Roaming"),
+        "LOCALAPPDATA": str(home / "AppData" / "Local"),
         "XDG_CONFIG_HOME": str(home / ".config"),
         "XDG_DATA_HOME": str(home / ".local" / "share"),
         "PYTHONIOENCODING": "ascii",
@@ -3722,6 +3749,9 @@ def test_bad_qwindowgeometry_warns_launches_and_term_clean(
     env = {
         **os.environ,
         "HOME": str(home),
+        "USERPROFILE": str(home),
+        "APPDATA": str(home / "AppData" / "Roaming"),
+        "LOCALAPPDATA": str(home / "AppData" / "Local"),
         "XDG_CONFIG_HOME": str(home / ".config"),
         "XDG_DATA_HOME": str(home / ".local" / "share"),
         "QT_QPA_PLATFORM": "offscreen",
@@ -3825,6 +3855,9 @@ def test_bad_qt_fatal_warnings_warn_launch_and_escape_hatch(
     env = {
         **os.environ,
         "HOME": str(home),
+        "USERPROFILE": str(home),
+        "APPDATA": str(home / "AppData" / "Roaming"),
+        "LOCALAPPDATA": str(home / "AppData" / "Local"),
         "XDG_CONFIG_HOME": str(home / ".config"),
         "XDG_DATA_HOME": str(home / ".local" / "share"),
         "QT_QPA_PLATFORM": "offscreen",
@@ -4008,6 +4041,9 @@ def test_pythonpath_shadow_warn_launch_and_escape_hatch(
     env = {
         **os.environ,
         "HOME": str(home),
+        "USERPROFILE": str(home),
+        "APPDATA": str(home / "AppData" / "Roaming"),
+        "LOCALAPPDATA": str(home / "AppData" / "Local"),
         "XDG_CONFIG_HOME": str(home / ".config"),
         "XDG_DATA_HOME": str(home / ".local" / "share"),
         "QT_QPA_PLATFORM": "offscreen",
@@ -4179,6 +4215,9 @@ def test_python_inspect_warn_launch_and_escape_hatch(tmp_path: Path) -> None:
     env = {
         **os.environ,
         "HOME": str(home),
+        "USERPROFILE": str(home),
+        "APPDATA": str(home / "AppData" / "Roaming"),
+        "LOCALAPPDATA": str(home / "AppData" / "Local"),
         "XDG_CONFIG_HOME": str(home / ".config"),
         "XDG_DATA_HOME": str(home / ".local" / "share"),
         "QT_QPA_PLATFORM": "offscreen",
@@ -4377,6 +4416,9 @@ def test_file_size_limit_warn_launch_and_escape_hatch(tmp_path: Path) -> None:
         env = {
             **os.environ,
             "HOME": str(home),
+            "USERPROFILE": str(home),
+            "APPDATA": str(home / "AppData" / "Roaming"),
+            "LOCALAPPDATA": str(home / "AppData" / "Local"),
             "XDG_CONFIG_HOME": str(home / ".config"),
             "XDG_DATA_HOME": str(home / ".local" / "share"),
             "QT_QPA_PLATFORM": "offscreen",
@@ -4463,6 +4505,9 @@ def test_file_size_limit_warn_launch_and_escape_hatch(tmp_path: Path) -> None:
         env={
             **os.environ,
             "HOME": str(home),
+            "USERPROFILE": str(home),
+            "APPDATA": str(home / "AppData" / "Roaming"),
+            "LOCALAPPDATA": str(home / "AppData" / "Local"),
             "XDG_CONFIG_HOME": str(home / ".config"),
             "XDG_DATA_HOME": str(home / ".local" / "share"),
             "QT_QPA_PLATFORM": "offscreen",
@@ -4585,6 +4630,9 @@ def test_stack_limit_exit_warn_launch_and_escape_hatch(tmp_path: Path) -> None:
         env = {
             **os.environ,
             "HOME": str(home),
+            "USERPROFILE": str(home),
+            "APPDATA": str(home / "AppData" / "Roaming"),
+            "LOCALAPPDATA": str(home / "AppData" / "Local"),
             "XDG_CONFIG_HOME": str(home / ".config"),
             "XDG_DATA_HOME": str(home / ".local" / "share"),
             "QT_QPA_PLATFORM": "offscreen",
@@ -4730,6 +4778,9 @@ def test_safe_path_full_launch_seeds(tmp_path: Path) -> None:
     env = {
         **os.environ,
         "HOME": str(home),
+        "USERPROFILE": str(home),
+        "APPDATA": str(home / "AppData" / "Roaming"),
+        "LOCALAPPDATA": str(home / "AppData" / "Local"),
         "XDG_CONFIG_HOME": str(home / ".config"),
         "XDG_DATA_HOME": str(home / ".local" / "share"),
         "QT_QPA_PLATFORM": "offscreen",
@@ -4908,6 +4959,9 @@ def test_process_limit_exit_launch_and_escape_hatch(tmp_path: Path) -> None:
         env = {
             **os.environ,
             "HOME": str(home),
+            "USERPROFILE": str(home),
+            "APPDATA": str(home / "AppData" / "Roaming"),
+            "LOCALAPPDATA": str(home / "AppData" / "Local"),
             "XDG_CONFIG_HOME": str(home / ".config"),
             "XDG_DATA_HOME": str(home / ".local" / "share"),
             "QT_QPA_PLATFORM": "offscreen",
@@ -5064,6 +5118,9 @@ def test_ssl_keylog_launch_and_escape_hatch(tmp_path: Path) -> None:
         env = {
             **os.environ,
             "HOME": str(home),
+            "USERPROFILE": str(home),
+            "APPDATA": str(home / "AppData" / "Roaming"),
+            "LOCALAPPDATA": str(home / "AppData" / "Local"),
             "XDG_CONFIG_HOME": str(home / ".config"),
             "XDG_DATA_HOME": str(home / ".local" / "share"),
             "QT_QPA_PLATFORM": "offscreen",
@@ -5207,6 +5264,9 @@ def test_ssl_cert_launch_and_escape_hatch(tmp_path: Path) -> None:
         env = {
             **os.environ,
             "HOME": str(home),
+            "USERPROFILE": str(home),
+            "APPDATA": str(home / "AppData" / "Roaming"),
+            "LOCALAPPDATA": str(home / "AppData" / "Local"),
             "XDG_CONFIG_HOME": str(home / ".config"),
             "XDG_DATA_HOME": str(home / ".local" / "share"),
             "QT_QPA_PLATFORM": "offscreen",
@@ -5363,6 +5423,9 @@ def test_ignored_sigchld_sigterm_launch_and_escape_hatch(
         env = {
             **os.environ,
             "HOME": str(home),
+            "USERPROFILE": str(home),
+            "APPDATA": str(home / "AppData" / "Roaming"),
+            "LOCALAPPDATA": str(home / "AppData" / "Local"),
             "XDG_CONFIG_HOME": str(home / ".config"),
             "XDG_DATA_HOME": str(home / ".local" / "share"),
             "QT_QPA_PLATFORM": "offscreen",
@@ -5557,6 +5620,9 @@ def test_inherited_timer_nonblock_launch_and_escape_hatch(tmp_path: Path) -> Non
         env = {
             **os.environ,
             "HOME": str(home),
+            "USERPROFILE": str(home),
+            "APPDATA": str(home / "AppData" / "Roaming"),
+            "LOCALAPPDATA": str(home / "AppData" / "Local"),
             "XDG_CONFIG_HOME": str(home / ".config"),
             "XDG_DATA_HOME": str(home / ".local" / "share"),
             "QT_QPA_PLATFORM": "offscreen",
@@ -5801,6 +5867,9 @@ def test_wrong_mode_stdio_launch_and_escape_hatch(tmp_path: Path) -> None:
         launch_env = {
             **env,
             "HOME": str(home),
+            "USERPROFILE": str(home),
+            "APPDATA": str(home / "AppData" / "Roaming"),
+            "LOCALAPPDATA": str(home / "AppData" / "Local"),
             "XDG_CONFIG_HOME": str(home / ".config"),
             "XDG_DATA_HOME": str(home / ".local" / "share"),
             "XDG_CACHE_HOME": str(home / ".cache"),
@@ -5956,6 +6025,9 @@ def test_special_env_files_launch_and_escape_hatch(tmp_path: Path) -> None:
         env = {
             **os.environ,
             "HOME": str(home),
+            "USERPROFILE": str(home),
+            "APPDATA": str(home / "AppData" / "Roaming"),
+            "LOCALAPPDATA": str(home / "AppData" / "Local"),
             "XDG_CONFIG_HOME": str(home / ".config"),
             "XDG_DATA_HOME": str(home / ".local" / "share"),
             "XDG_CACHE_HOME": str(home / ".cache"),
@@ -6149,6 +6221,9 @@ def test_cpu_limit_launch_and_escape_hatch(tmp_path: Path) -> None:
         env = {
             **os.environ,
             "HOME": str(home),
+            "USERPROFILE": str(home),
+            "APPDATA": str(home / "AppData" / "Roaming"),
+            "LOCALAPPDATA": str(home / "AppData" / "Local"),
             "XDG_CONFIG_HOME": str(home / ".config"),
             "XDG_DATA_HOME": str(home / ".local" / "share"),
             "XDG_CACHE_HOME": str(home / ".cache"),
@@ -6296,6 +6371,9 @@ def test_inherited_path_launch_and_escape_hatch(tmp_path: Path) -> None:
         env = {
             **os.environ,
             "HOME": str(home),
+            "USERPROFILE": str(home),
+            "APPDATA": str(home / "AppData" / "Roaming"),
+            "LOCALAPPDATA": str(home / "AppData" / "Local"),
             "XDG_CONFIG_HOME": str(home / ".config"),
             "XDG_DATA_HOME": str(home / ".local" / "share"),
             "XDG_CACHE_HOME": str(home / ".cache"),
@@ -6468,6 +6546,9 @@ def test_dynamic_linker_env_launch_and_escape_hatch(tmp_path: Path) -> None:
         env = {
             **os.environ,
             "HOME": str(home),
+            "USERPROFILE": str(home),
+            "APPDATA": str(home / "AppData" / "Roaming"),
+            "LOCALAPPDATA": str(home / "AppData" / "Local"),
             "XDG_CONFIG_HOME": str(home / ".config"),
             "XDG_DATA_HOME": str(home / ".local" / "share"),
             "XDG_CACHE_HOME": str(home / ".cache"),
@@ -6615,6 +6696,9 @@ def test_qt_code_path_launch_and_escape_hatch(tmp_path: Path) -> None:
         env = {
             **os.environ,
             "HOME": str(home),
+            "USERPROFILE": str(home),
+            "APPDATA": str(home / "AppData" / "Roaming"),
+            "LOCALAPPDATA": str(home / "AppData" / "Local"),
             "XDG_CONFIG_HOME": str(home / ".config"),
             "XDG_DATA_HOME": str(home / ".local" / "share"),
             "XDG_CACHE_HOME": str(home / ".cache"),
@@ -6734,6 +6818,9 @@ def test_relative_temp_env_launch_and_escape_hatch(tmp_path: Path) -> None:
         env = {
             **os.environ,
             "HOME": str(home),
+            "USERPROFILE": str(home),
+            "APPDATA": str(home / "AppData" / "Roaming"),
+            "LOCALAPPDATA": str(home / "AppData" / "Local"),
             "XDG_CONFIG_HOME": str(home / ".config"),
             "XDG_DATA_HOME": str(home / ".local" / "share"),
             "XDG_CACHE_HOME": str(home / ".cache"),
@@ -6902,6 +6989,9 @@ def test_python_executable_env_launch_and_escape_hatch(tmp_path: Path) -> None:
         env = {
             **os.environ,
             "HOME": str(home),
+            "USERPROFILE": str(home),
+            "APPDATA": str(home / "AppData" / "Roaming"),
+            "LOCALAPPDATA": str(home / "AppData" / "Local"),
             "XDG_CONFIG_HOME": str(home / ".config"),
             "XDG_DATA_HOME": str(home / ".local" / "share"),
             "XDG_CACHE_HOME": str(home / ".cache"),
