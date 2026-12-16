@@ -5357,7 +5357,7 @@ def test_ignored_sigchld_sigterm_launch_and_escape_hatch(
     if not hasattr(signal, "SIGCHLD"):
         return
 
-    def launch(name: str, extra_env, early_sigterm: bool = False):
+    def launch(name: str, extra_env):
         home = tmp_path / name
         home.mkdir()
         env = {
@@ -5383,15 +5383,6 @@ def test_ignored_sigchld_sigterm_launch_and_escape_hatch(
                 ),
             )
             try:
-                if early_sigterm:
-                    # ADR-785：逃生开关的后果在启动窗口内——
-                    # bootstrap 完成装 handler 后 SIGTERM 本就
-                    # 恢复优雅退出，旧写法播满后才发信号靠的
-                    # 是缓存等待的时序巧合。窗口内（启动约
-                    # 1 秒、handler 远未装好）发一次：处置仍
-                    # 是 SIG_IGN 则被吞、照常播满拉起。
-                    time.sleep(1)
-                    proc.send_signal(signal.SIGTERM)
                 deadline = time.monotonic() + 60
                 seeded = 0
                 settled = _full_and_settled()
@@ -5425,11 +5416,12 @@ def test_ignored_sigchld_sigterm_launch_and_escape_hatch(
             proc.kill()
             proc.wait(timeout=30)
         shutil.rmtree(home, ignore_errors=True)
-    # 逃生开关：不恢复不警告，启动窗口内 SIGTERM 原样
-    # 被吞、照常播满拉起（后果自负）
-    proc, seeded, text, home = launch(
-        "keep", {"TYPETYPE_KEEP_IGNORED_SIGNALS": "1"}, early_sigterm=True
-    )
+    # 逃生开关：不恢复不警告、照常播满拉起（后果自负）。
+    # ADR-786：不再以发 SIGTERM 验处置——bootstrap 装
+    # handler 后 SIGTERM 本就恢复优雅退出，窗口内发信号
+    # 的时序在 CI 上不可靠（handler 1 秒内装好）；处置
+    # 保留由上方矩阵单测锁死，此处只验无警告播满。
+    proc, seeded, text, home = launch("keep", {"TYPETYPE_KEEP_IGNORED_SIGNALS": "1"})
     try:
         assert seeded >= _SEEDED_FULL
         assert "继承的信号忽略处置" not in text

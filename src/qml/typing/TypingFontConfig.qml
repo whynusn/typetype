@@ -15,13 +15,15 @@ Item {
     property string readerFontPath: ""
     // 阅读/跟打共享字号（初始 40，与原 FontMetrics.sharedFontSize 一致）
     property int sharedFontSize: 40
-    // 解析后的字体族：用户字体就绪优先，次选内置字体，均未就绪回退 monospace
+    // 解析后的字体族：用户字体就绪优先，次选内置字体，均未就绪回退
+    // 系统等宽族（ADR-786：通用名 monospace 在 macOS/Windows
+    // 触发 Qt 字体别名警告；上下文属性缺席的独立预览回退通用名）
     readonly property string fontFamily: {
         if (userFontLoader.status === FontLoader.Ready)
             return userFontLoader.name;
         if (defaultFontLoader.status === FontLoader.Ready)
             return defaultFontLoader.name;
-        return "monospace";
+        return typeof systemFixedFontFamily !== "undefined" ? systemFixedFontFamily : "monospace";
     }
     // 当前字号下的行高（原 fontMetricsText.height 的调用方等价物）
     readonly property real lineHeight: fontMetrics.height

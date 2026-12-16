@@ -62,7 +62,7 @@ Item {
 
     // ---- 字体与状态输入 ----
     property int fontSize: 40
-    property string fontFamily: "monospace"
+    property string fontFamily: typeof systemFixedFontFamily !== "undefined" ? systemFixedFontFamily : "monospace"
     property real lineHeight: 0
     property bool wenlaiLoading: false
     property bool aiTextLoading: false

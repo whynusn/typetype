@@ -95,15 +95,30 @@ def setup_app_font(app: QApplication) -> None:
         if families:
             app.setFont(QFont(families[0]))
 
-    # ADR-785：QML 打字区回退字体族写的是通用名 monospace——
+    # ADR-785/786：QML 打字区回退字体族原写通用名 monospace——
     # fontconfig 会映射到真实等宽字体，macOS/Windows 的 Qt
-    # 却找不到名为 Monospace 的字体，每次场景启动刷一条
-    # "Populating font family aliases" 警告（CI macOS 实测）。
-    # 把通用名替身登记为系统等宽字体，三平台同口径。
-    fixed_family = QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont).family()
-    if fixed_family:
+    # 却找不到名为 Monospace 的字体，每次启动刷一条
+    # "Populating font family aliases" 警告（CI macOS 实测；
+    # insertSubstitution 替身登记压不掉该警告，ADR-786）。
+    # 通用名替身仍登记（其它面偶发引用时解析到等宽字体），
+    # QML 回退改走 system_fixed_font_family 上下文属性。
+    fixed_family = system_fixed_font_family()
+    if fixed_family != "monospace":
         QFont.insertSubstitution("monospace", fixed_family)
         QFont.insertSubstitution("Monospace", fixed_family)
+
+
+def system_fixed_font_family() -> str:
+    """系统等宽字体族名（ADR-786），解析不到回退通用名。
+
+    QML 打字区字体未就绪时的回退族：必须用真实存在的族名，
+    通用名 monospace 在 macOS/Windows 触发 Qt 字体别名
+    警告。Linux 上 FixedFont 本就是 monospace，逐字不变。
+    """
+    from PySide6.QtGui import QFontDatabase
+
+    family = QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont).family()
+    return family or "monospace"
 
 
 def ensure_utf8_stdio() -> None:

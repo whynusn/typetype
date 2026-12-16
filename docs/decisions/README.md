@@ -802,6 +802,7 @@
 | 783 | [相对临时目录预检——更新暂存与脚本临时文件不再落进启动目录](./783-relative-temp-dir-preflight.md) | 2026-12-16 | accepted |
 | 784 | [PYTHONEXECUTABLE 预检——继承的宿主解释器路径不再弄丢 venv 前缀](./784-python-executable-preflight.md) | 2026-12-16 | accepted |
 | 785 | [CI 三平台收口二轮——播种计数口径、同文件判定与平台前提](./785-ci-platform-closure-round2.md) | 2026-12-16 | accepted |
+| 786 | [CI 二轮残差——字体别名警告真修与信号时序断言](./786-ci-round2-residuals.md) | 2026-12-16 | accepted |
 
 ---
 

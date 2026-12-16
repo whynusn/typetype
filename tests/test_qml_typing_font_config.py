@@ -46,7 +46,7 @@ def test_component_declares_expected_interface():
     # 用户字体回退链与原页面逐字一致：用户就绪 > 内置就绪 > monospace
     assert "userFontLoader.status === FontLoader.Ready" in source
     assert "defaultFontLoader.status === FontLoader.Ready" in source
-    assert 'return "monospace";' in source
+    assert "systemFixedFontFamily" in source
     # Windows 路径转 file:/// 处理保留在组件内（操作对象改为传入属性）；
     # ADR-743：路径段逐段 encodeURIComponent 后再拼前缀，裸拼会让
     # #/%/? 路径被 URL 解析截断或误解码、字体静默加载失败

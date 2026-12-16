@@ -655,6 +655,13 @@ def bootstrap(argv: list[str] | None = None) -> AppRuntime:
         "resourceBaseUrl", resource_base_url.toString()
     )
     engine.rootContext().setContextProperty("qmlDebug", is_debug_enabled())
+    # ADR-786：打字区回退字体族用真实系统等宽族名，
+    # 通用名 monospace 在 macOS/Windows 刷字体别名警告
+    from src.backend.config.font_setup import system_fixed_font_family
+
+    engine.rootContext().setContextProperty(
+        "systemFixedFontFamily", system_fixed_font_family()
+    )
 
     main_qml_path = str(qml_root / "src" / "qml" / "Main.qml")
     log_debug(f"Loading QML from: {main_qml_path}")

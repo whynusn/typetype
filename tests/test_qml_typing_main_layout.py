@@ -81,7 +81,7 @@ def test_component_declares_inputs_aliases_and_signals():
     # 全部展示输入属性。
     for prop in (
         "property int fontSize: 40",
-        'property string fontFamily: "monospace"',
+        "property string fontFamily: typeof systemFixedFontFamily",
         "property real lineHeight: 0",
         "property bool wenlaiLoading: false",
         "property bool aiTextLoading: false",
