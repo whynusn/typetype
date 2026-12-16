@@ -502,6 +502,11 @@ Frame {
                     if (activeFocus && currentIndex < 0 && count > 0)
                         currentIndex = 0
                 }
+                // ADR-789：模型在获焦后才到/重建时同样补焦点行。
+                onCountChanged: {
+                    if (activeFocus && currentIndex < 0 && count > 0)
+                        currentIndex = 0
+                }
                 // Enter/Space：选中 / 二次载入 / 组头展开收起（见
                 // _activateCurrentRow）；Ctrl+Enter：条目直接载入。
                 // 注意：这里不接 Up/Down——纵向列表的上下导航由

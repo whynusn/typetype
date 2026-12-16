@@ -108,6 +108,15 @@ QQC.Pane {
             if (activeFocus && root._currentRow < 0 && model.rows.length > 0)
                 root._currentRow = 0
         }
+        // ADR-789：行集在获焦后才到/缩短时补/钳焦点行（同 ListView
+        // onCountChanged 守卫）；未获焦不自动选行。
+        onRowsChanged: {
+            if (!activeFocus) return
+            if (root._currentRow < 0 && model.rows.length > 0)
+                root._currentRow = 0
+            else if (root._currentRow >= model.rows.length)
+                root._currentRow = model.rows.length - 1
+        }
         Keys.onUpPressed: function(event) {
             if (root._currentRow > 0) {
                 root._currentRow--

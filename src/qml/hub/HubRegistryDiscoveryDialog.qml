@@ -765,6 +765,11 @@ Dialog {
                 if (activeFocus && currentIndex < 0 && count > 0)
                     currentIndex = 0
             }
+            // ADR-789：模型在获焦后才到/重建时同样补焦点行。
+            onCountChanged: {
+                if (activeFocus && currentIndex < 0 && count > 0)
+                    currentIndex = 0
+            }
             // Enter/Space：订阅当前行（失败行再按即重试）；上下键留给
             // keyNavigationEnabled，不另接 onUp/onDown。
             Keys.onReturnPressed: function(event) {

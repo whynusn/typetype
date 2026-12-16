@@ -101,6 +101,11 @@ Dialog {
                 if (activeFocus && fontListView.currentIndex < 0 && fontListView.count > 0)
                     fontListView.currentIndex = 0
             }
+            // ADR-789：模型在获焦后才到/重建时同样补焦点行。
+            onCountChanged: {
+                if (activeFocus && fontListView.currentIndex < 0 && fontListView.count > 0)
+                    fontListView.currentIndex = 0
+            }
             // Enter/Space：选中当前行；Delete：删当前行（内置字体跳过）；
             // 上下键留给 keyNavigationEnabled，不另接。
             Keys.onReturnPressed: function(event) { _selectCurrentRow(); event.accepted = true }

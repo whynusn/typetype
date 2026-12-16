@@ -805,6 +805,7 @@
 | 786 | [CI 二轮残差——字体别名警告真修与信号时序断言](./786-ci-round2-residuals.md) | 2026-12-16 | accepted |
 | 787 | [Windows launch 测试环境隔离补齐](./787-windows-launch-env-isolation.md) | 2026-12-16 | accepted |
 | 788 | [macOS CI 残差收口——平台默认值不再假警告、venv 自重启走对解释器](./788-macos-ci-residuals.md) | 2026-12-16 | accepted |
+| 789 | [键盘焦点行在模型晚到/重建后不得缺席](./789-focus-row-rebuild.md) | 2026-12-16 | accepted |
 
 ---
 

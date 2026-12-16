@@ -210,6 +210,12 @@ Dialog {
                 if (activeFocus && repoList.currentIndex < 0 && repoList.count > 0)
                     repoList.currentIndex = 0
             }
+            // ADR-789：模型在获焦后才到/重建时同样补焦点行（只靠获焦
+            // 事件会在 count 为 0 时错过，之后焦点环一直缺席）。
+            onCountChanged: {
+                if (activeFocus && repoList.currentIndex < 0 && repoList.count > 0)
+                    repoList.currentIndex = 0
+            }
             // Enter：打开管理（pending 行直达信任确认）；Space：切换启用
             // 开关；上下键留给 keyNavigationEnabled，不另接 onUp/onDown。
             Keys.onReturnPressed: function(event) {

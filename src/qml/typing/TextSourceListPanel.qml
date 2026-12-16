@@ -88,6 +88,7 @@ Frame {
             if (candidate.subtitle !== undefined
                     && typeof candidate.subtitle !== "string") return;
         }
+        var prevIndex = listView.currentIndex
         listModel.clear()
         var filter = searchField.text.trim()
         for (var i = 0; i < sourceItems.length; i++) {
@@ -102,8 +103,17 @@ Frame {
             }
         }
         // ⚠️ 不自动选中首行：高亮必须等于真实用户选择（旧实现 currentIndex = 0
-        // 只高亮不回发 itemClicked，右栏预览与高亮脱节）
-        listView.currentIndex = -1
+        // 只高亮不回发 itemClicked，右栏预览与高亮脱节）。
+        // ADR-789 例外：列表正持有键盘焦点时重建不得把焦点行打回 -1
+        // ——onSourceItemsChanged 经 Qt.callLater 异步 rebuild，获焦在前、
+        // 重建在后时焦点环消失、Down 只落首行（keyboard-nav 场景抖动
+        // 根因）。保原焦点行（越界钳到末行），无原行从首行起；未获焦
+        // （搜索过滤等）仍 -1，不自动选中。
+        if (listView.activeFocus && listModel.count > 0)
+            listView.currentIndex = prevIndex >= 0
+                ? Math.min(prevIndex, listModel.count - 1) : 0
+        else
+            listView.currentIndex = -1
     }
 
     onSourceItemsChanged: Qt.callLater(rebuild)
