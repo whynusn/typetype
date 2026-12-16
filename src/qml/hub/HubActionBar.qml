@@ -203,7 +203,8 @@ ColumnLayout {
             onClicked: root.copyStatusRequested(statusText.text)
             // ADR-457（R4 第三遍，H6）：悬停提示获焦时也显示（ADR-451
             // I12c 同款）——图标按钮无文字，提示是其唯一名称。
-            ToolTip { text: qsTr("复制"); visible: parent.hovered || parent.activeFocus }
+            Accessible.name: qsTr("复制")
+            ToolTip { text: qsTr("复制"); delay: 600; visible: (parent.hovered || parent.activeFocus) && !parent.pressed }
         }
     }
 

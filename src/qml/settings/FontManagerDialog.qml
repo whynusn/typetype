@@ -203,6 +203,7 @@ Dialog {
                             root._deletingFontName = fontDlgDelegate.fontName;
                             appBridge.removeFont(fontDlgDelegate.fontName);
                         }
+                        Accessible.name: qsTr("删除此字体")
                         ToolTip {
                             text: qsTr("删除此字体")
                             visible: hovered

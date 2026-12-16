@@ -46,6 +46,9 @@ Item {
         clip: true
         flat: true
         accessibliityIndicator: false
+        // ADR-793：标题在内层 Text 里、按钮 text 为空，读屏名为空——
+        // 把标题收进 Accessible.name（LOCAL_MODIFICATIONS 修改 13）。
+        Accessible.name: itemData.title || ""
         background.opacity: navigationItems.highlighted ? 1 : hovered ? 1 : 0
 
         // accessibility
@@ -127,6 +130,7 @@ Item {
             size: 14
             icon.name: "ic_fluent_chevron_down_20_filled"
             accessibliityIndicator: false
+            Accessible.name: collapsed ? qsTr("展开") : qsTr("收起")
 
             FocusIndicator {
                 control: parent

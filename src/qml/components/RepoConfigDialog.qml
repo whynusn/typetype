@@ -447,9 +447,13 @@ Dialog {
                     }
                     // HCI H10（ADR-434）：按钮后果说明——点之前就
                     // 知道点了会怎样（H-19 的另一半）。
+                    // ADR-793：后果说明获焦时也显示（键盘用户点之前
+                    // 同样要知道点了会怎样），并收进 Accessible.description。
+                    Accessible.description: qsTr("确认后，这个订阅里的脚本类文本就能启用")
                     ToolTip {
                         text: qsTr("确认后，这个订阅里的脚本类文本就能启用")
-                        visible: parent.hovered
+                        delay: 600
+                        visible: (parent.hovered || parent.activeFocus) && !parent.pressed
                     }
                 }
                 Button {
@@ -466,9 +470,11 @@ Dialog {
                         trustConfirmButton.forceActiveFocus()
                         if (appBridge) appBridge.rejectRepoTrust(root.repoUrl)
                     }
+                    Accessible.description: qsTr("拒绝后，脚本类文本保持不启用；下次刷新时会重新问你")
                     ToolTip {
                         text: qsTr("拒绝后，脚本类文本保持不启用；下次刷新时会重新问你")
-                        visible: parent.hovered
+                        delay: 600
+                        visible: (parent.hovered || parent.activeFocus) && !parent.pressed
                     }
                 }
             }

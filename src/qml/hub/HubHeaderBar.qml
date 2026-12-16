@@ -73,7 +73,8 @@ RowLayout {
             // ADR-457（R4 第三遍，H6）：悬停提示获焦时也显示（ADR-451
             // I12c 同款）——图标按钮无文字，提示是其唯一名称；此前只在
             // hovered 时出现，键盘 Tab 到它时没有任何标签可见。
-            ToolTip { text: qsTr("重命名"); visible: parent.hovered || parent.activeFocus }
+            Accessible.name: qsTr("重命名")
+            ToolTip { text: qsTr("重命名"); delay: 600; visible: (parent.hovered || parent.activeFocus) && !parent.pressed }
         }
         ToolButton {
             objectName: "hubHeaderDeleteButton"
@@ -83,7 +84,8 @@ RowLayout {
             enabled: root.hasSelected && !root.selectedIsBundled
             onClicked: root.deleteRequested()
             // ADR-457（R4 第三遍，H6）：同上，获焦时也显示提示。
-            ToolTip { text: qsTr("删除"); visible: parent.hovered || parent.activeFocus }
+            Accessible.name: qsTr("删除")
+            ToolTip { text: qsTr("删除"); delay: 600; visible: (parent.hovered || parent.activeFocus) && !parent.pressed }
         }
     }
 }

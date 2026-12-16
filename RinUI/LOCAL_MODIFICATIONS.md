@@ -497,6 +497,16 @@ null 后仍调 `get_theme_name()` 刷 TypeError；`TextArea.qml` background
 
 ---
 
+## 13. 图标按钮无障碍名（2026-12-16，ADR-793）
+
+**问题**: NavigationItem/NavigationSubItem 标题在内层 Text、按钮 text 为空，读屏名为空；展开钮、导航收起钮、ComboBox 展开/清除钮纯图标无名，收起钮 ToolTip 只认 hovered、键盘获焦不可见。
+
+**修改**: 导航标题收进 `Accessible.name`；展开钮「展开/收起」、收起钮与 ToolTip 同文案且获焦显示、ComboBox 两钮给名。
+
+**验证**: `tests/test_adr793_icon_button_accessible_name.py` + 离屏探针（改前 accName 为空/获焦提示不可见）；全量 pytest 新增失败 0。
+
+---
+
 ## 📊 修改统计
 
 | 维度 | 数值 |

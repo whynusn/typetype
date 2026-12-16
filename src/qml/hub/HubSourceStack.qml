@@ -119,7 +119,8 @@ StackLayout {
             icon.name: "ic_fluent_add_20_regular"
             flat: true
             onClicked: root.importRequested()
-            ToolTip { text: qsTr("导入文本"); visible: parent.hovered }
+            Accessible.name: qsTr("导入文本")
+            ToolTip { text: qsTr("导入文本"); delay: 600; visible: (parent.hovered || parent.activeFocus) && !parent.pressed }
         }
     }
 

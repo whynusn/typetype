@@ -79,6 +79,7 @@ ComboBox {
         anchors.margins: 4
         anchors.verticalCenter: parent.verticalCenter
         icon.name: "ic_fluent_chevron_down_20_regular"
+        Accessible.name: qsTr("展开选项")
         size: 14
         color: Theme.currentTheme.colors.textSecondaryColor
         hoverable: editable
@@ -97,6 +98,7 @@ ComboBox {
         anchors.rightMargin: 4
         anchors.verticalCenter: parent.verticalCenter
         icon.name: "ic_fluent_dismiss_20_regular"
+        Accessible.name: qsTr("清除")
         size: 14
         color: Theme.currentTheme.colors.textSecondaryColor
         hoverable: root.editable

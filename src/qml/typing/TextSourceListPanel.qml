@@ -175,7 +175,8 @@ Frame {
                     })
                 }
                 onClicked: root.refreshRequested()
-                ToolTip { text: qsTr("刷新"); visible: parent.hovered }
+                Accessible.name: qsTr("刷新")
+                ToolTip { text: qsTr("刷新"); delay: 600; visible: (parent.hovered || parent.activeFocus) && !parent.pressed }
             }
         }
 

@@ -259,10 +259,11 @@ Item {
             collapsedByAutoResize = false
         }
 
+        Accessible.name: collapsed ? qsTr("Open Navigation") : qsTr("Close Navigation")
         ToolTip {
             parent: parent
             delay: 500
-            visible: parent.hovered && !parent.pressed
+            visible: (parent.hovered || parent.activeFocus) && !parent.pressed
             text: collapsed ? qsTr("Open Navigation") : qsTr("Close Navigation")
       }
     }

@@ -238,11 +238,11 @@ def test_hub_header_bar_edit_buttons():
     assert "visible: root.supportsEdit && root.hasSelected" not in code
     assert "enabled: root.hasSelected && !root.selectedIsBundled" in code
     assert (
-        'ToolTip { text: qsTr("重命名"); visible: parent.hovered || parent.activeFocus }'
+        'ToolTip { text: qsTr("重命名"); delay: 600; visible: (parent.hovered || parent.activeFocus) && !parent.pressed }'
         in code
     )
     assert (
-        'ToolTip { text: qsTr("删除"); visible: parent.hovered || parent.activeFocus }'
+        'ToolTip { text: qsTr("删除"); delay: 600; visible: (parent.hovered || parent.activeFocus) && !parent.pressed }'
         in code
     )
 

@@ -373,7 +373,14 @@ Frame {
                     root._focusReturnTarget = "refreshAll"
                     root.refreshRequested()
                 }
-                ToolTip { text: qsTr("刷新全部源"); visible: parent.hovered }
+                // ADR-793：图标按钮无文字，提示即其唯一名称——获焦时
+                // 也显示（ADR-457 同款），并收进 Accessible.name 供读屏；
+                // pressed 时隐藏 + delay 600：否则提示在按下/松开间
+                // 弹出吃掉点击、源详情弹窗打不开（场景
+                // app-open-library-dialogs-keyboard 实证，单加
+                // !pressed 守卫不够，退出动画期 overlay 仍吃松开）。
+                Accessible.name: qsTr("刷新全部源")
+                ToolTip { text: qsTr("刷新全部源"); delay: 600; visible: (parent.hovered || parent.activeFocus) && !parent.pressed }
                 // HCI H9（ADR-433）：Tab 链按设计 S-09 走——搜索框 →
                 // 来源筛选 → 列表 → 组头按钮 → 底部操作；表头按钮的
                 // 下一站是搜索框（不是默认的来源筛选，见下）。
@@ -462,6 +469,7 @@ Frame {
                     focusPolicy: Qt.NoFocus
                     visible: searchField.text.length > 0
                     onClicked: searchField.text = ""
+                    Accessible.name: qsTr("清除搜索")
                     ToolTip { text: qsTr("清除搜索"); visible: parent.hovered }
                 }
             }
@@ -811,11 +819,15 @@ Frame {
                                                 }
                                             }
                                             onClicked: root.refreshSourceRequested(model.groupKey)
+                                            Accessible.name: model.sourceType === "ott-instance"
+                                                ? qsTr("只刷新这个源（内容未变不刷新时间）")
+                                                : qsTr("只刷新这个源")
                                             ToolTip {
                                                 text: model.sourceType === "ott-instance"
                                                       ? qsTr("只刷新这个源（内容未变不刷新时间）")
                                                       : qsTr("只刷新这个源")
-                                                visible: parent.hovered
+                                                delay: 600
+                                                visible: (parent.hovered || parent.activeFocus) && !parent.pressed
                                             }
                                         }
                                         BusyIndicator {
@@ -836,7 +848,8 @@ Frame {
                                         icon.name: "ic_fluent_info_20_regular"
                                         flat: true
                                         onClicked: root.sourceInfoRequested(model.groupKey)
-                                        ToolTip { text: qsTr("源详情与订阅管理"); visible: parent.hovered }
+                                        Accessible.name: qsTr("源详情与订阅管理")
+                                        ToolTip { text: qsTr("源详情与订阅管理"); delay: 600; visible: (parent.hovered || parent.activeFocus) && !parent.pressed }
                                     }
                                 }
 

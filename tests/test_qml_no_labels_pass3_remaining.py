@@ -124,7 +124,10 @@ def test_update_focus_return_target_and_restore():
     assert "visible: updateAvailable\n" in code
     assert "enabled: !updateDownloading" in code
     # 忽略按钮 ToolTip：键盘获焦时也显示。
-    assert "visible: dismissButton.hovered || dismissButton.activeFocus" in code
+    assert (
+        "visible: (dismissButton.hovered || dismissButton.activeFocus) && !dismissButton.pressed"
+        in code
+    )
 
 
 # ---------------------------------------------------------------------------

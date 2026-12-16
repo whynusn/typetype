@@ -640,6 +640,8 @@ Dialog {
             ToolButton {
                 objectName: "discoverySearchClearButton"
                 text: qsTr("✕")
+                // ADR-793：「✕」字形不是名称，读屏名另给。
+                Accessible.name: qsTr("清除搜索")
                 flat: true
                 visible: searchField.text.length > 0
                 onClicked: {
