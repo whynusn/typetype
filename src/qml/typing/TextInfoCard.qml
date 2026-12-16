@@ -3,6 +3,7 @@ import QtQuick.Controls 2.15 as QQC
 import QtQuick.Layouts 1.15
 import QtQuick.Window 2.15
 import RinUI
+import "../helpers/FocusScroll.js" as FocusScroll
 
 // 可折叠文本信息卡（footer 模式），展示标题、ID、字数与内容预览
 Frame {
@@ -147,11 +148,38 @@ Frame {
             clip: true
 
             Flickable {
+                id: previewFlickable
+                objectName: "textInfoPreviewFlickable"
                 anchors.fill: parent
                 anchors.margins: 8
                 contentWidth: width
                 contentHeight: textContentText.implicitHeight
                 clip: true
+
+                // ADR-791：长预览键盘可滚——此前展开区只有滚轮/拖
+                // 滚动条一条鼠标路径，方向键无人接、Tab 也到不了
+                // （探针实证 PageDown/End 后 contentY 纹丝不动）。
+                // 只在真溢出时进 Tab 链，内容装得下不添空站；
+                // 上/下小步、PageUp/PageDown 翻页、Home/End 到
+                // 两端，几何走 FocusScroll 单点钳制。Enter/Space
+                // 不接，冒泡回卡片仍是展开/折叠。
+                activeFocusOnTab: contentHeight > height
+                Keys.onPressed: function(event) {
+                    var action = ""
+                    if (event.key === Qt.Key_Up) action = "up"
+                    else if (event.key === Qt.Key_Down) action = "down"
+                    else if (event.key === Qt.Key_PageUp) action = "pageUp"
+                    else if (event.key === Qt.Key_PageDown) action = "pageDown"
+                    else if (event.key === Qt.Key_Home) action = "home"
+                    else if (event.key === Qt.Key_End) action = "end"
+                    if (action === "")
+                        return
+                    previewFlickable.contentY = FocusScroll.keyScrollY(
+                        action, previewFlickable.contentY,
+                        previewFlickable.height,
+                        previewFlickable.contentHeight)
+                    event.accepted = true
+                }
 
                 Text {
                     id: textContentText
@@ -164,6 +192,18 @@ Frame {
                 QQC.ScrollBar.vertical: ScrollBar {
                     policy: ScrollBar.AsNeeded
                 }
+            }
+
+            // ADR-791：预览区焦点环（ADR-449 卡片环同款）——纯
+            // Rectangle 不拦截鼠标，描在内容区内沿不推布局。
+            Rectangle {
+                anchors.fill: parent
+                anchors.margins: 1
+                color: "transparent"
+                border.width: 2
+                border.color: Theme.currentTheme.colors.primaryColor
+                radius: 4
+                visible: previewFlickable.activeFocus
             }
         }
 

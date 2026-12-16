@@ -55,6 +55,7 @@
 //   改动范围；本组件自身不新增任何桥接直引。
 import QtQuick 2.15
 import QtQuick.Layouts 1.15
+import "../helpers/FocusScroll.js" as FocusScroll
 
 Item {
     id: root
@@ -177,10 +178,27 @@ Item {
             // 左侧主要内容区
             Flickable {
                 id: leftFlickable
+                objectName: "typingLeftFlickable"
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 contentHeight: Math.max(leftColumn.implicitHeight, leftFlickable.height)
                 clip: true
+
+                // ADR-791：焦点跟随滚动——小窗口下左栏内容超高时，
+                // Tab 获焦的后代（拖动柄/分片按钮/历史表）不会被
+                // Flickable 自动滚回视口，焦点落在视口外看不见。
+                // 本组件不碰 Window 附加属性（纯布局约定），由栏内
+                // 各可聚焦区块在获焦时调本函数做最小滚动
+                // （FocusScroll 单点；Pane 根能感知内部焦点，
+                // 分片条经 focusEntered 信号）。
+                function ensureItemVisible(item) {
+                    if (!item || !FocusScroll.isDescendantOf(item, leftColumn))
+                        return
+                    var p = item.mapToItem(leftFlickable.contentItem, 0, 0)
+                    leftFlickable.contentY = FocusScroll.ensureVisibleY(
+                        p.y, item.height, leftFlickable.contentY,
+                        leftFlickable.height, leftFlickable.contentHeight)
+                }
 
                 ColumnLayout {
                     id: leftColumn
@@ -195,6 +213,11 @@ Item {
                         Layout.fillWidth: true
                         Layout.preferredHeight: root.upperPaneHeight
                         Layout.minimumHeight: root.upperPaneMinHeight
+                        // ADR-791：获焦跟随滚动（见 leftFlickable）。
+                        onActiveFocusChanged: {
+                            if (activeFocus)
+                                leftFlickable.ensureItemVisible(upperPaneItem)
+                        }
                     }
 
                     Rectangle {
@@ -240,6 +263,12 @@ Item {
                             // 调节的快路）；鼠标点柄同步键盘焦点（ADR-449
                             // I4 同款）。
                             activeFocusOnTab: true
+                            // ADR-791：获焦跟随滚动（见 leftFlickable；
+                            // 以分隔线整行判定，拖动柄只有 10px 高）。
+                            onActiveFocusChanged: {
+                                if (activeFocus)
+                                    leftFlickable.ensureItemVisible(upperPaneResizeHandle)
+                            }
                             Keys.onUpPressed: function(event) {
                                 var step = (root.lineHeight > 0 ? root.lineHeight : 10)
                                     * (event.modifiers & Qt.ShiftModifier ? 5 : 1)
@@ -296,12 +325,18 @@ Item {
                         fontFamily: root.fontFamily
                         Layout.fillWidth: true
                         enabled: root.lowerPaneEnabled
+                        // ADR-791：获焦跟随滚动（见 leftFlickable）。
+                        onActiveFocusChanged: {
+                            if (activeFocus)
+                                leftFlickable.ensureItemVisible(lowerPaneItem)
+                        }
                         // 固定高度：2倍字体高
                         Layout.preferredHeight: root.lineHeight > 0 ? root.lineHeight * 3 : 80
                         Layout.minimumHeight: root.lineHeight > 0 ? root.lineHeight * 2 : 80 // 保证最少能显示2行
                     }
 
                     SliceStatusBar {
+                        id: sliceStatusBarItem
                         Layout.fillWidth: true
                         Layout.topMargin: 8
                         Layout.bottomMargin: 8
@@ -324,6 +359,10 @@ Item {
                         onNextSliceRequested: {
                             root.nextSliceRequested();
                         }
+                        // ADR-791：获焦跟随滚动（见 leftFlickable）。
+                        onFocusEntered: {
+                            leftFlickable.ensureItemVisible(sliceStatusBarItem)
+                        }
                     }
 
                     HistoryArea {
@@ -331,6 +370,11 @@ Item {
                         Layout.fillWidth: true
                         Layout.fillHeight: true  // 拿走所有剩余空间
                         Layout.minimumHeight: 72  // 最小高度保证至少能看到一条历史记录
+                        // ADR-791：获焦跟随滚动（见 leftFlickable）。
+                        onActiveFocusChanged: {
+                            if (activeFocus)
+                                leftFlickable.ensureItemVisible(historyAreaItem)
+                        }
                     }
                 }
             }

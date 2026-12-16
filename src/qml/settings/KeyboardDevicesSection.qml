@@ -3,6 +3,7 @@ import QtQuick.Controls 2.15 as QQC
 import QtQuick.Layouts 1.15
 import RinUI
 import "../components"
+import "../helpers/FocusScroll.js" as FocusScroll
 
 // 键盘设备设置区块：设备卡片 + 管理对话框（勾选监听设备/恢复自动发现）。
 // 设备列表模型与勾选回写（_populatingDeviceList 锁）自洽于本组件。
@@ -262,10 +263,28 @@ ColumnLayout {
             }
 
             QQC.ScrollView {
+                id: deviceScrollView
+                objectName: "keyboardDeviceScrollView"
                 Layout.fillWidth: true
                 Layout.preferredHeight: Math.min(deviceListModel.count * 36 + 4, 240)
                 clip: true
                 visible: deviceListModel.count > 0
+
+                // ADR-791：焦点跟随滚动——ScrollView 不会把 Tab
+                // 获焦的后代滚回视口（探针实证焦点落在视口外
+                // 数百像素、contentY 不动），设备多于一屏时键盘
+                // 用户看不见自己勾的是哪台。滚动走内部 Flickable
+                // （ScrollView 本身无 contentY，AGENTS.md 陷阱），
+                // 几何走 FocusScroll 单点最小滚动。
+                function ensureItemVisible(item) {
+                    var flick = deviceScrollView.contentItem
+                    if (!item || !flick || !flick.contentItem)
+                        return
+                    var p = item.mapToItem(flick.contentItem, 0, 0)
+                    flick.contentY = FocusScroll.ensureVisibleY(
+                        p.y, item.height, flick.contentY,
+                        flick.height, flick.contentHeight)
+                }
 
                 ColumnLayout {
                     spacing: 2
@@ -300,6 +319,13 @@ ColumnLayout {
                                     implicitHeight: 20
                                     implicitWidth: 20
                                     padding: 0
+                                    // ADR-791：获焦把整行滚回视口
+                                    // （以行高判定，勾选框本身只有
+                                    // 20px，贴边时行文字不能出界）。
+                                    onActiveFocusChanged: {
+                                        if (activeFocus)
+                                            deviceScrollView.ensureItemVisible(devDlgDelegate)
+                                    }
                                     onCheckedChanged: {
                                         if (_populatingDeviceList)
                                             return

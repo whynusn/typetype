@@ -3,6 +3,7 @@ import QtQuick.Controls 2.15 as QQC
 import QtQuick.Layouts 1.15
 import RinUI
 import "../helpers/SourceBadges.js" as Badges
+import "../helpers/FocusScroll.js" as FocusScroll
 
 /**
  * 开源文库源详情弹窗（只读信息 + 刷新频率覆盖）。
@@ -276,6 +277,21 @@ Dialog {
             Layout.fillHeight: true
             clip: true
 
+            // ADR-791：焦点跟随滚动——ScrollView 不会把 Tab 获焦
+            // 的后代滚回视口，内容超高时刷新频率下拉框可以落在
+            // 视口外获焦（探针实证同类形态 contentY 不动）。
+            // 滚动走内部 Flickable（ScrollView 本身无 contentY），
+            // 几何走 FocusScroll 单点最小滚动。
+            function ensureItemVisible(item) {
+                var flick = bodyScrollView.contentItem
+                if (!item || !flick || !flick.contentItem)
+                    return
+                var p = item.mapToItem(flick.contentItem, 0, 0)
+                flick.contentY = FocusScroll.ensureVisibleY(
+                    p.y, item.height, flick.contentY,
+                    flick.height, flick.contentHeight)
+            }
+
             ColumnLayout {
                 width: parent.width
                 spacing: 10
@@ -383,6 +399,11 @@ Dialog {
                         id: refreshModeCombo
                         objectName: "sourceInfoRefreshModeCombo"
                         Layout.preferredWidth: 150
+                        // ADR-791：获焦把下拉框滚回视口。
+                        onActiveFocusChanged: {
+                            if (activeFocus)
+                                bodyScrollView.ensureItemVisible(refreshModeCombo)
+                        }
                         model: [
                             // HCI H8（ADR-432）：“跟随来源声明”是行话，换成人话；
                             // ADR-441：下方说明文字已删，选项文案自明（“仅手动”

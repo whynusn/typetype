@@ -25,6 +25,9 @@ Rectangle {
     signal prevSliceRequested
     signal randomSliceRequested
     signal nextSliceRequested
+    // ADR-791：任一导航按钮获焦时发出，调用方据此把状态条
+    // 滚回视口（根为 Rectangle，感知不到内部焦点）。
+    signal focusEntered
 
     // ADR-448（R4 第三遍，I5）：导航按钮禁用时焦点回落——焦点正落在其上
     // 的按钮被禁用时，把焦点交给仍可用的导航按钮（顺序：下一段 → 上一段
@@ -149,6 +152,9 @@ Rectangle {
             onEnabledChanged: {
                 if (!enabled) Qt.callLater(function() { root._refocusAfterDisable(prevSliceButton) })
             }
+            onActiveFocusChanged: {
+                if (activeFocus) root.focusEntered()
+            }
             onClicked: root.prevSliceRequested()
         }
 
@@ -159,6 +165,9 @@ Rectangle {
             onEnabledChanged: {
                 if (!enabled) Qt.callLater(function() { root._refocusAfterDisable(randomSliceButton) })
             }
+            onActiveFocusChanged: {
+                if (activeFocus) root.focusEntered()
+            }
             onClicked: root.randomSliceRequested()
         }
 
@@ -168,6 +177,9 @@ Rectangle {
             enabled: root.sliceIndex < root.totalSliceCount
             onEnabledChanged: {
                 if (!enabled) Qt.callLater(function() { root._refocusAfterDisable(nextSliceButton) })
+            }
+            onActiveFocusChanged: {
+                if (activeFocus) root.focusEntered()
             }
             onClicked: root.nextSliceRequested()
         }
