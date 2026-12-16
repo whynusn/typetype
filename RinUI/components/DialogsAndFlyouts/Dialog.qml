@@ -58,7 +58,7 @@ Dialog {
 
             Behavior on color {
                 ColorAnimation {
-                    duration: Utils.backdropEnabled ? 0 : 150
+                    duration: Utils.animationDuration(Utils.backdropEnabled ? 0 : 150)
                 }
             }
         }
@@ -76,7 +76,7 @@ Dialog {
                 property: "opacity"
                 from: 0
                 to: 1
-                duration: Utils.appearanceSpeed
+                duration: Utils.animationDuration(Utils.appearanceSpeed)
                 easing.type: Easing.InOutQuart
             }
             NumberAnimation {
@@ -84,7 +84,7 @@ Dialog {
                 property: "scale"
                 from: 1.1
                 to: 1
-                duration: Utils.animationSpeedMiddle
+                duration: Utils.animationDuration(Utils.animationSpeedMiddle)
                 easing.type: Easing.OutQuint
             }
         }
@@ -97,7 +97,7 @@ Dialog {
                 property: "opacity"
                 from: 1
                 to: 0
-                duration: 100
+                duration: Utils.animationDuration(100)
                 easing.type: Easing.InOutQuart
             }
             NumberAnimation {
@@ -105,7 +105,7 @@ Dialog {
                 property: "scale"
                 from: 1
                 to: 1.1
-                duration: Utils.animationSpeedMiddle
+                duration: Utils.animationDuration(Utils.animationSpeedMiddle)
                 easing.type: Easing.OutQuint
             }
         }

@@ -69,7 +69,7 @@ ComboBox {
             color: Theme.currentTheme.colors.controlBottomBorderColor
         }
 
-        Behavior on color { ColorAnimation { duration: Utils.appearanceSpeed; easing.type: Easing.OutQuart } }
+        Behavior on color { ColorAnimation { duration: Utils.animationDuration(Utils.appearanceSpeed); easing.type: Easing.OutQuart } }
         opacity: flat && !hovered ? 0 : 1
     }
 
@@ -148,8 +148,8 @@ ComboBox {
     }
 
     // 动画
-    Behavior on opacity { NumberAnimation { duration: 150; easing.type: Easing.OutQuart } }
-    Behavior on implicitWidth { NumberAnimation { duration: 100; easing.type: Easing.InOutQuart } }
+    Behavior on opacity { NumberAnimation { duration: Utils.animationDuration(150); easing.type: Easing.OutQuart } }
+    Behavior on implicitWidth { NumberAnimation { duration: Utils.animationDuration(100); easing.type: Easing.InOutQuart } }
 
 
     // 状态变化

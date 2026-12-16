@@ -34,7 +34,7 @@ Text {
     // 主题切换动画  TODO: 会坠机
     // Behavior on color {
     //     ColorAnimation {
-    //         duration: Utils.appearanceSpeed
+    //         duration: Utils.animationDuration(Utils.appearanceSpeed)
     //         easing.type: Easing.OutQuart
     //     }
     // }

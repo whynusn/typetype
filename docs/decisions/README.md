@@ -1,4 +1,4 @@
-<!-- 状态: active | 最后验证: 2026-12-16 -->
+<!-- 状态: active | 最后验证: 2026-12-17 -->
 # 架构决策记录
 
 > 记录重要的架构决策及其上下文。每个 ADR 包含：背景、选项、决策、影响。
@@ -819,6 +819,7 @@
 | 800 | [设置页图表无障碍收口](./800-settings-charts-accessible.md) | 2026-12-17 | accepted |
 | 801 | [ComboBox 下拉选项无障碍收口](./801-combobox-popup-accessible.md) | 2026-12-17 | accepted |
 | 802 | [页面结构无障碍收口（标题层级 + 当前页 + 装饰图）](./802-page-structure-accessible.md) | 2026-12-17 | accepted |
+| 803 | [减少动态效果落地（死代码 reducedMotion 接通全链）](./803-reduced-motion.md) | 2026-12-17 | accepted |
 
 ---
 

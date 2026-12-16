@@ -137,5 +137,6 @@ AI API Key 不写入 JSON 配置，走系统密钥环 `ai_api_key`。
 | `ui.theme.current_theme` | `str` | `"Auto"` | 主题模式（Auto/Light/Dark） |
 | `ui.theme_color` | `str` | `"#605ed2"` | 主题色 |
 | `ui.backdrop_effect` | `str` | `"none"` | 背景特效 |
+| `ui.reduced_motion` | `bool` | `false` | 减少动态效果（只认严格 bool，非法读回 `false`，见 ADR-803） |
 | `ui.win10_feat` | `dict` | `{backdrop_light, backdrop_dark}` | Windows 10 背景特效参数 |
 | `ui.reader_font_path` | `str` | `""` | 阅读字体文件路径（`font_config.json` 已并入此字段） |

@@ -29,16 +29,16 @@ ListView {
 
     // 交换动画
     // move: Transition {
-    //     NumberAnimation { property: "y"; duration: 200 }
+    //     NumberAnimation { property: "y"; duration: Utils.animationDuration(200) }
     // }
     // moveDisplaced: Transition {
-    //     NumberAnimation { property: "y"; duration: 200 }
+    //     NumberAnimation { property: "y"; duration: Utils.animationDuration(200) }
     // }
 
     displaced: Transition {
         NumberAnimation {
             property: "y"
-            duration: Utils.animationSpeedMiddle
+            duration: Utils.animationDuration(Utils.animationSpeedMiddle)
             easing.type: Easing.OutQuint
         }
     }
@@ -49,14 +49,14 @@ ListView {
                 property: "opacity"
                 from: 0
                 to: 1
-                duration: Utils.animationSpeed
+                duration: Utils.animationDuration(Utils.animationSpeed)
                 easing.type: Easing.OutQuint
             }
             NumberAnimation {
                 properties: "scale"
                 from: 0.9
                 to: 1
-                duration: Utils.animationSpeed
+                duration: Utils.animationDuration(Utils.animationSpeed)
                 easing.type: Easing.OutQuint
             }
         }
@@ -69,14 +69,14 @@ ListView {
                 property: "opacity"
                 from: 1
                 to: 0
-                duration: Utils.animationSpeed
+                duration: Utils.animationDuration(Utils.animationSpeed)
                 easing.type: Easing.OutQuint
             }
             NumberAnimation {
                 properties: "scale"
                 from: 1
                 to: 0.9
-                duration: Utils.animationSpeed
+                duration: Utils.animationDuration(Utils.animationSpeed)
                 easing.type: Easing.OutQuint
             }
         }
@@ -88,7 +88,7 @@ ListView {
             property: "contentY"
             from: -12
             to: 0
-            duration: Utils.animationSpeedMiddle
+            duration: Utils.animationDuration(Utils.animationSpeedMiddle)
             easing.type: Easing.OutQuint
         }
         NumberAnimation {
@@ -96,7 +96,7 @@ ListView {
             property: "opacity"
             from: 0
             to: 1
-            duration: Utils.animationSpeed
+            duration: Utils.animationDuration(Utils.animationSpeed)
             easing.type: Easing.OutQuart
         }
     }

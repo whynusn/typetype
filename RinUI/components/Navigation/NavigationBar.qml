@@ -178,13 +178,13 @@ Item {
 
     Behavior on width {
         NumberAnimation {
-            duration: Utils.animationSpeed
+            duration: Utils.animationDuration(Utils.animationSpeed)
             easing.type: Easing.OutQuint
         }
     }
     Behavior on implicitWidth {
         NumberAnimation {
-            duration: Utils.animationSpeed
+            duration: Utils.animationDuration(Utils.animationSpeed)
             easing.type: Easing.OutQuint
         }
     }
@@ -202,7 +202,7 @@ Item {
 
         Behavior on visible {
             NumberAnimation {
-                duration: collapsed ? Utils.animationSpeed / 2 : 50
+                duration: Utils.animationDuration(collapsed ? Utils.animationSpeed / 2 : 50)
             }
         }
 

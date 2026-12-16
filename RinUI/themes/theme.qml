@@ -26,6 +26,9 @@ Item {
             currentTheme = Qt.createQmlObject("import '../themes'; Light {}", themeManager)
         } else {
             Utils.primaryColor = getThemeColor()
+            // ADR-803：启动即把持久化的减少动态效果同步进 Utils，
+            // 此前 reducedMotion 从未被赋值、恒为 false。
+            Utils.reducedMotion = ThemeManager.get_reduced_motion()
             setTheme(ThemeManager.get_theme_name())
         }
     }
@@ -46,6 +49,24 @@ Item {
             return -1
         }
         return ThemeManager.apply_backdrop_effect(effect)
+    }
+
+    // ADR-803：减少动态效果读写（持久化在 ThemeManager，
+    // 生效面是 Utils.reducedMotion + animationDuration 路由）。
+    function getReducedMotion() {
+        if (!_isThemeMgrInitialized())
+            return Utils.reducedMotion
+        return ThemeManager.get_reduced_motion()
+    }
+
+    function setReducedMotion(enabled) {
+        if (!_isThemeMgrInitialized()) {
+            Utils.reducedMotion = enabled === true
+            return
+        }
+        // 落盘成功后经 reducedMotionChanged 同步 Utils；
+        // 等值时 ThemeManager 不发信号，Utils 本就一致。
+        ThemeManager.set_reduced_motion(enabled === true)
     }
 
     function getBackdropEffect() {
@@ -167,6 +188,9 @@ Item {
         }
         function onBackdropChanged(effect) {
             Utils.backdropEnabled = effect !== "none";
+        }
+        function onReducedMotionChanged(enabled) {
+            Utils.reducedMotion = enabled === true;
         }
     }
 }

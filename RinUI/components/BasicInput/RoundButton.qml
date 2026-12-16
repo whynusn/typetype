@@ -21,7 +21,7 @@ Button {
             enabled ? highlighted ? primaryColor : Theme.currentTheme.colors.controlBorderColor :
             highlighted ? Theme.currentTheme.colors.disabledColor : Theme.currentTheme.colors.controlBorderColor
 
-        Behavior on color { ColorAnimation { duration: Utils.appearanceSpeed; easing.type: Easing.OutQuart } }
+        Behavior on color { ColorAnimation { duration: Utils.animationDuration(Utils.appearanceSpeed); easing.type: Easing.OutQuart } }
         opacity: flat && !hovered || !hoverable ? 0 : 1
     }
 }

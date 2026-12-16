@@ -30,7 +30,7 @@ Rectangle {
 
         Behavior on width {
             NumberAnimation {
-                duration: 120
+                duration: Utils.animationDuration(120)
                 easing.type: Easing.OutCubic
             }
         }

@@ -85,8 +85,8 @@ Base {
         opacity: macStyle ? (root.enabled ? 1 : 0.28) : 0
         scale: 1
 
-        Behavior on opacity { NumberAnimation { duration: 100; easing.type: Easing.InOutQuad } }
-        Behavior on scale { NumberAnimation { duration: 100; easing.type: Easing.InOutQuad } }
+        Behavior on opacity { NumberAnimation { duration: Utils.animationDuration(100); easing.type: Easing.InOutQuad } }
+        Behavior on scale { NumberAnimation { duration: Utils.animationDuration(100); easing.type: Easing.InOutQuad } }
     }
 
     Rectangle {

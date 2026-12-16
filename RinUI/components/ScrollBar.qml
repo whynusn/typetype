@@ -100,7 +100,7 @@ ScrollBar {
 
             Behavior on color {
                 ColorAnimation {
-                    duration: Utils.appearanceSpeed
+                    duration: Utils.animationDuration(Utils.appearanceSpeed)
                     easing.type: Easing.OutCubic
                 }
             }
@@ -134,7 +134,7 @@ ScrollBar {
                     NumberAnimation {
                         target: bar
                         properties: vertical ? "width"  : "height"
-                        duration: 167
+                        duration: Utils.animationDuration(167)
                         easing.type: Easing.OutCubic
                     }
                 }
@@ -146,7 +146,7 @@ ScrollBar {
                     NumberAnimation {
                         target: bar
                         properties: vertical ? "width"  : "height"
-                        duration: 167
+                        duration: Utils.animationDuration(167)
                         easing.type: Easing.OutCubic
                     }
                 }
@@ -189,7 +189,7 @@ ScrollBar {
                     NumberAnimation {
                         target: background
                         properties: "opacity"
-                        duration: 167
+                        duration: Utils.animationDuration(167)
                         easing.type: Easing.OutCubic
                     }
                 }
@@ -201,7 +201,7 @@ ScrollBar {
                     NumberAnimation {
                         target: background
                         properties: "opacity"
-                        duration: 167
+                        duration: Utils.animationDuration(167)
                         easing.type: Easing.OutCubic
                     }
                 }

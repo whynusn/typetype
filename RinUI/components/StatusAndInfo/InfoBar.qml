@@ -228,7 +228,7 @@ Frame {
         enterAnimation.start()
     }
 
-    // Behavior on y { NumberAnimation { duration: Utils.animationSpeed; easing.type: Easing.OutQuint } }
+    // Behavior on y { NumberAnimation { duration: Utils.animationDuration(Utils.animationSpeed); easing.type: Easing.OutQuint } }
     transform: Translate {
         id: slideTransform
         y: 0
@@ -243,7 +243,7 @@ Frame {
             from: infoBar.startPosX
             to: infoBar.endPosX
             easing.type: Easing.OutQuart
-            duration: Utils.animationSpeed
+            duration: Utils.animationDuration(Utils.animationSpeed)
         }
         NumberAnimation {
             target: slideTransform
@@ -251,14 +251,14 @@ Frame {
             from: infoBar.startPosY
             to: 0
             easing.type: Easing.OutCubic
-            duration: Utils.animationSpeed
+            duration: Utils.animationDuration(Utils.animationSpeed)
         }
         NumberAnimation{
             target: infoBar
             property: "opacity"
             from: 0
             to: 1
-            duration: Utils.appearanceSpeed
+            duration: Utils.animationDuration(Utils.appearanceSpeed)
         }
     }
 
@@ -271,7 +271,7 @@ Frame {
                 property: "y"
                 to: infoBar.startPosY
                 easing.type: Easing.OutQuart
-                duration: Utils.animationSpeed
+                duration: Utils.animationDuration(Utils.animationSpeed)
                 running: false
             }
             NumberAnimation{
@@ -279,7 +279,7 @@ Frame {
                 property: "opacity"
                 from: 1
                 to: 0
-                duration: Utils.appearanceSpeed
+                duration: Utils.animationDuration(Utils.appearanceSpeed)
             }
         }
         ScriptAction{

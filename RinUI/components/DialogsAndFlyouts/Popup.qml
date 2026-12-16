@@ -93,7 +93,7 @@ Popup {
 
         Behavior on color {
             ColorAnimation {
-                duration: Utils.appearanceSpeed
+                duration: Utils.animationDuration(Utils.appearanceSpeed)
                 easing.type: Easing.OutQuart
             }
         }
@@ -113,7 +113,7 @@ Popup {
                 property: "opacity"
                 from: 0
                 to: 1
-                duration: Utils.appearanceSpeed
+                duration: Utils.animationDuration(Utils.appearanceSpeed)
                 easing.type: Easing.OutQuint
             }
             NumberAnimation {
@@ -122,7 +122,7 @@ Popup {
                 from: posY + (position !== Position.Center
                     ? (position === Position.Top ? 15 : position === Position.Bottom ? -15 : 0) : 0)
                 to: posY
-                duration: Utils.animationSpeedMiddle * 1.25
+                duration: Utils.animationDuration(Utils.animationSpeedMiddle * 1.25)
                 easing.type: Easing.OutQuint
             }
             NumberAnimation {
@@ -131,7 +131,7 @@ Popup {
                 from: posX + (position !== Position.Center
                     ? (position === Position.Left ? 15 : position === Position.Right ? -15 : 0) : 0)
                 to: posX
-                duration: Utils.animationSpeedMiddle * 1.25
+                duration: Utils.animationDuration(Utils.animationSpeedMiddle * 1.25)
                 easing.type: Easing.OutQuint
             }
         }
@@ -143,7 +143,7 @@ Popup {
                 property: "opacity"
                 from: 1
                 to: 0
-                duration: Utils.animationSpeed
+                duration: Utils.animationDuration(Utils.animationSpeed)
                 easing.type: Easing.OutQuint
             }
         }

@@ -77,7 +77,7 @@ Item {
     // 动画
     Behavior on opacity {
         NumberAnimation {
-            duration: Utils.appearanceSpeed
+            duration: Utils.animationDuration(Utils.appearanceSpeed)
             easing.type: Easing.InOutQuint
         }
     }

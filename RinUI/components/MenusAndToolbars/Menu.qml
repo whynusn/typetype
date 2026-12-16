@@ -48,7 +48,7 @@ Menu {
                 property: "opacity"
                 from: 0
                 to: 1
-                duration: Utils.animationSpeed
+                duration: Utils.animationDuration(Utils.animationSpeed)
                 easing.type: Easing.InOutQuart
             }
             NumberAnimation {
@@ -56,7 +56,7 @@ Menu {
                 property: "height"
                 from: (position === Position.Top || position === Position.Bottom ? 0 : root.implicitHeight)
                 to: root.implicitHeight
-                duration: Utils.animationSpeed
+                duration: Utils.animationDuration(Utils.animationSpeed)
                 easing.type: Easing.OutQuart
             }
             NumberAnimation {
@@ -64,7 +64,7 @@ Menu {
                 property: "x"
                 from: posX + (position === Position.Left ? 5 : position === Position.Right ? -5 : 0)
                 to: posX
-                duration: Utils.animationSpeedMiddle
+                duration: Utils.animationDuration(Utils.animationSpeedMiddle)
                 easing.type: Easing.OutQuint
                 onRunningChanged: {
                     scrollBar.visible = true;
@@ -77,7 +77,7 @@ Menu {
                     ? (position === Position.Top ? implicitHeight / 2 : position === Position.Bottom ? -implicitHeight / 2 : implicitHeight / 2)
                     : 0)
                 to: posY
-                duration: Utils.animationSpeedMiddle
+                duration: Utils.animationDuration(Utils.animationSpeedMiddle)
                 easing.type: Easing.OutQuint
                 onRunningChanged: {
                     scrollBar.visible = true;
@@ -92,7 +92,7 @@ Menu {
                 property: "opacity"
                 from: 1
                 to: 0
-                duration: 150
+                duration: Utils.animationDuration(150)
                 easing.type: Easing.InOutQuart
             }
         }

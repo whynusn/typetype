@@ -80,7 +80,7 @@ ItemDelegate {
             visible: highlighted
         }
 
-        Behavior on color { ColorAnimation { duration: Utils.appearanceSpeed; easing.type:Easing.InOutQuart } }
+        Behavior on color { ColorAnimation { duration: Utils.animationDuration(Utils.appearanceSpeed); easing.type:Easing.InOutQuart } }
     }
 
     onClicked: {

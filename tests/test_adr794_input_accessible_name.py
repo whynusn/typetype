@@ -60,8 +60,9 @@ def test_every_src_input_control_has_accessible_name():
                 pass
             else:
                 unnamed.append(f"{rel}:{lineno} {kind}")
-    assert total == 96, total
-    assert named == 95, named
+    # ADR-803 新增「减少动态效果」开关（带 Accessible.name）：96→97
+    assert total == 97, total
+    assert named == 96, named
     assert unnamed == [], unnamed
 
 

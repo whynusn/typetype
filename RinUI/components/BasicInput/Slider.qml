@@ -40,7 +40,7 @@ Slider {
 
         Behavior on color {
             ColorAnimation {
-                duration: Utils.appearanceSpeed
+                duration: Utils.animationDuration(Utils.appearanceSpeed)
                 easing.type: Easing.OutQuart
             }
         }
@@ -55,19 +55,19 @@ Slider {
 
             Behavior on width {
                 NumberAnimation {
-                    duration: Utils.animationSpeedFaster
+                    duration: Utils.animationDuration(Utils.animationSpeedFaster)
                     easing.type: Easing.OutCubic
                 }
             }
             Behavior on color {
                 ColorAnimation {
-                    duration: Utils.appearanceSpeed
+                    duration: Utils.animationDuration(Utils.appearanceSpeed)
                     easing.type: Easing.OutQuart
                 }
             }
             Behavior on height {
                 NumberAnimation {
-                    duration: Utils.animationSpeedFaster
+                    duration: Utils.animationDuration(Utils.animationSpeedFaster)
                     easing.type: Easing.OutCubic
                 }
             }
@@ -146,7 +146,7 @@ Slider {
 
             Behavior on color {
                 ColorAnimation {
-                    duration: Utils.appearanceSpeed
+                    duration: Utils.animationDuration(Utils.appearanceSpeed)
                     easing.type: Easing.OutQuart
                 }
             }
@@ -170,13 +170,13 @@ Slider {
             // 动画
             Behavior on color {
                 ColorAnimation {
-                    duration: Utils.appearanceSpeed
+                    duration: Utils.animationDuration(Utils.appearanceSpeed)
                     easing.type: Easing.OutCubic
                 }
             }
             Behavior on scale {
                 NumberAnimation {
-                    duration: Utils.animationSpeed
+                    duration: Utils.animationDuration(Utils.animationSpeed)
                     easing.type: Easing.OutBack
                 }
             }
@@ -184,13 +184,13 @@ Slider {
 
         Behavior on x {
             NumberAnimation {
-                duration: Utils.animationSpeedFaster
+                duration: Utils.animationDuration(Utils.animationSpeedFaster)
                 easing.type: Easing.OutCubic
             }
         }
         Behavior on y {
             NumberAnimation {
-                duration: Utils.animationSpeedFaster
+                duration: Utils.animationDuration(Utils.animationSpeedFaster)
                 easing.type: Easing.OutCubic
             }
         }

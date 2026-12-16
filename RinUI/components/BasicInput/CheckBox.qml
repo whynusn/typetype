@@ -38,8 +38,8 @@ CheckBox {
         border.color: checkState !== Qt.Unchecked ? "transparent" : Theme.currentTheme.colors.controlBorderStrongColor
         border.width: Theme.currentTheme.appearance.borderWidth
 
-        Behavior on color { ColorAnimation { duration: Utils.animationSpeed; easing.type: Easing.OutQuart } }
-        Behavior on opacity { NumberAnimation { duration: Utils.appearanceSpeed; easing.type: Easing.OutQuart } }
+        Behavior on color { ColorAnimation { duration: Utils.animationDuration(Utils.animationSpeed); easing.type: Easing.OutQuart } }
+        Behavior on opacity { NumberAnimation { duration: Utils.animationDuration(Utils.appearanceSpeed); easing.type: Easing.OutQuart } }
 
         // 指示器 / Indicator //
         Rectangle {
@@ -52,7 +52,7 @@ CheckBox {
             clip: true
             color: "transparent"
 
-            Behavior on width { NumberAnimation { duration: Utils.animationSpeedMiddle; easing.type: Easing.OutQuint } }
+            Behavior on width { NumberAnimation { duration: Utils.animationDuration(Utils.animationSpeedMiddle); easing.type: Easing.OutQuint } }
 
             IconWidget {
                 id: indicator
@@ -62,12 +62,12 @@ CheckBox {
                 size: 12
                 color: Theme.currentTheme.colors.textOnAccentColor
 
-                Behavior on color { ColorAnimation { duration: Utils.appearanceSpeed; easing.type: Easing.OutQuart } }
+                Behavior on color { ColorAnimation { duration: Utils.animationDuration(Utils.appearanceSpeed); easing.type: Easing.OutQuart } }
             }
         }
     }
 
-    Behavior on opacity { NumberAnimation { duration: Utils.appearanceSpeed; easing.type: Easing.OutQuart } }
+    Behavior on opacity { NumberAnimation { duration: Utils.animationDuration(Utils.appearanceSpeed); easing.type: Easing.OutQuart } }
 
     // 状态变化
     states: [

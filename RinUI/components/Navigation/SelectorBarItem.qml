@@ -15,7 +15,7 @@ TabButton {
 
     Behavior on opacity {
         NumberAnimation {
-            duration: Utils.animationSpeed
+            duration: Utils.animationDuration(Utils.animationSpeed)
             easing.type: Easing.InOutQuint
         }
     }

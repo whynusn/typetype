@@ -557,6 +557,16 @@ null 后仍调 `get_theme_name()` 刷 TypeError；`TextArea.qml` background
 
 ---
 
+## 19. 减少动态效果接通（2026-12-17，ADR-803）
+
+**问题**: `Utils.reducedMotion` + `animationDuration` 是死代码——从未被赋值、无设置项无持久化，且 184 处动画 duration 只有 6 处经路由。
+
+**修改**: `core/config.py` ui 段新增 `reduced_motion`（默认关、只认严格 bool）；`core/theme.py` 新增 `get/set_reduced_motion` 槽与 `reducedMotionChanged` 信号（拒非 bool、等值不重复落盘）；`themes/theme.qml` 启动+信号同步 `Utils.reducedMotion` 并提供 `Theme.get/setReducedMotion`；src+RinUI 全部动画 duration 经 `animationDuration` 路由（新增 166 处）。例外：不确定态 ProgressBar/ProgressRing 无限循环（加载指示本质信息、0 时长空转）、ScrollBar PauseAnimation 延迟、通知自动关闭时长。外观设置开关在应用侧。
+
+**验证**: `tests/test_adr803_reduced_motion.py` 5 则（配置清洗/槽/全仓路由盘点 172+12 例外/QML 接线）+ 离屏探针（duration 绑定 250→0→250 即时跟随）；全量 pytest 新增失败 0。
+
+---
+
 ## 📊 修改统计
 
 | 维度 | 数值 |

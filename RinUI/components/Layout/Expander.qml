@@ -86,7 +86,7 @@ Item {
                 // 展开动画
                 transform: Rotation {
                     angle: !expanded ? 0 : 180 ; origin.x: 40/2; origin.y: 40/2
-                    Behavior on angle { NumberAnimation { duration: Utils.animationSpeed; easing.type: Easing.OutQuint } }
+                    Behavior on angle { NumberAnimation { duration: Utils.animationDuration(Utils.animationSpeed); easing.type: Easing.OutQuint } }
                 }
                 opacity: 0.7
 
@@ -97,7 +97,7 @@ Item {
         onClicked: expanded =!expanded
 
         Behavior on y {
-            NumberAnimation { duration: Utils.animationSpeed; easing.type: Easing.OutQuint }
+            NumberAnimation { duration: Utils.animationDuration(Utils.animationSpeed); easing.type: Easing.OutQuint }
         }
     }
 
@@ -130,22 +130,22 @@ Item {
             }
 
             Behavior on y {
-                NumberAnimation { duration: Utils.animationSpeedExpander; easing.type: expanded ? Easing.InQuint : Easing.OutQuint }
+                NumberAnimation { duration: Utils.animationDuration(Utils.animationSpeedExpander); easing.type: expanded ? Easing.InQuint : Easing.OutQuint }
             }
 
             Behavior on opacity {
-                NumberAnimation { duration: Utils.appearanceSpeed; easing.type: expanded ? Easing.InQuint : Easing.OutQuint }
+                NumberAnimation { duration: Utils.animationDuration(Utils.appearanceSpeed); easing.type: expanded ? Easing.InQuint : Easing.OutQuint }
             }
         }
 
         Behavior on height {
-            NumberAnimation { duration: Utils.animationSpeedExpander; easing.type: expanded ? Easing.InQuint : Easing.OutQuint }
+            NumberAnimation { duration: Utils.animationDuration(Utils.animationSpeedExpander); easing.type: expanded ? Easing.InQuint : Easing.OutQuint }
         }
     }
 
     // 动画
     Behavior on implicitHeight {
-        NumberAnimation { duration: Utils.animationSpeedExpander; easing.type: expanded ? Easing.InQuint : Easing.OutQuint }
+        NumberAnimation { duration: Utils.animationDuration(Utils.animationSpeedExpander); easing.type: expanded ? Easing.InQuint : Easing.OutQuint }
     }
 
     // 圆角裁切

@@ -104,6 +104,28 @@ ColumnLayout {
         }
     }
 
+    // ADR-803：减少动态效果——此前 Utils.reducedMotion 是死代码
+    // （从未赋值、无设置项），前庭敏感用户无路可关动画。开关经
+    // Theme 落盘 ui.reduced_motion 并同步 Utils，全仓 duration
+    // 经 animationDuration 路由，开启即全部归零（加载指示的
+    // 不确定态循环除外，见 ADR-803）。
+    SettingCard {
+        Layout.fillWidth: true
+        title: qsTr("减少动态效果")
+        icon.name: "ic_fluent_accessibility_20_regular"
+
+        Switch {
+            Accessible.name: qsTr("减少动态效果")
+            checked: Utils.reducedMotion
+            onCheckedChanged: {
+                // 等值守卫同 TypingSection：绑定回写与信号同步
+                // 形成反馈环时只在确有不一致时写回。
+                if (checked !== Utils.reducedMotion)
+                    Theme.setReducedMotion(checked)
+            }
+        }
+    }
+
     SettingCard {
         Layout.fillWidth: true
         title: qsTr("阅读字体")

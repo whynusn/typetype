@@ -22,7 +22,8 @@ def test_upper_pane_keeps_typing_line_on_third_visible_line():
         "scrollView.contentItem.contentHeight - scrollView.contentItem.height" in source
     )
     assert "scrollAnimation.start();" in source
-    assert "duration: 180" in source
+    # ADR-803：滚动动画时长经 animationDuration 路由（减少动态效果时归零）
+    assert "duration: Rin.Utils.animationDuration(180)" in source
     assert "Easing.OutCubic" in source
     assert "root.backwardScrollPending < root.backwardScrollThreshold" in source
     assert "enteredPreviousLine" in source

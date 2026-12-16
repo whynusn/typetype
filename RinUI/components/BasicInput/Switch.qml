@@ -34,7 +34,7 @@ Switch {
         border.color: checked ? "transparent" : Theme.currentTheme.colors.controlBorderStrongColor
         border.width: Theme.currentTheme.appearance.borderWidth
 
-        Behavior on color { ColorAnimation { duration: Utils.animationSpeed; easing.type: Easing.OutQuart } }
+        Behavior on color { ColorAnimation { duration: Utils.animationDuration(Utils.animationSpeed); easing.type: Easing.OutQuart } }
     }
 
     // 指示器 / Indicator //
@@ -48,10 +48,10 @@ Switch {
         radius: height / 2
         color: checked ? Theme.currentTheme.colors.textOnAccentColor : Theme.currentTheme.colors.controlBorderStrongColor
 
-        Behavior on color { ColorAnimation { duration: Utils.animationSpeed; easing.type: Easing.OutQuart } }
+        Behavior on color { ColorAnimation { duration: Utils.animationDuration(Utils.animationSpeed); easing.type: Easing.OutQuart } }
 
-        Behavior on x { NumberAnimation { duration: Utils.animationSpeed; easing.type: Easing.OutQuint } }
-        Behavior on height { NumberAnimation { duration: Utils.animationSpeed; easing.type: Easing.OutQuint } }
+        Behavior on x { NumberAnimation { duration: Utils.animationDuration(Utils.animationSpeed); easing.type: Easing.OutQuint } }
+        Behavior on height { NumberAnimation { duration: Utils.animationDuration(Utils.animationSpeed); easing.type: Easing.OutQuint } }
 
         x: (hovered || pressed) && enabled
             ? visualPosition * (background.width - 3 - width) + (checked ? 0 : 3)
@@ -99,5 +99,5 @@ Switch {
     ]
 
     // 动画
-    Behavior on opacity { NumberAnimation { duration: Utils.appearanceSpeed; easing.type: Easing.OutQuart } }
+    Behavior on opacity { NumberAnimation { duration: Utils.animationDuration(Utils.appearanceSpeed); easing.type: Easing.OutQuart } }
 }

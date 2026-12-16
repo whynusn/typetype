@@ -54,7 +54,7 @@ TabButton {
 
         Behavior on scale {
             NumberAnimation {
-                duration: Utils.animationSpeed
+                duration: Utils.animationDuration(Utils.animationSpeed)
                 easing.type: Easing.OutQuart
             }
         }
@@ -62,7 +62,7 @@ TabButton {
 
     Behavior on opacity {
         NumberAnimation {
-            duration: Utils.animationSpeed
+            duration: Utils.animationDuration(Utils.animationSpeed)
             easing.type: Easing.InOutQuint
         }
     }

@@ -74,14 +74,14 @@ ItemDelegate {
 
                 Behavior on x {
                     NumberAnimation {
-                        duration: Utils.appearanceSpeed
+                        duration: Utils.animationDuration(Utils.appearanceSpeed)
                         easing.type: Easing.InOutQuint
                     }
                 }
 
                 Behavior on opacity {
                     NumberAnimation {
-                        duration: Utils.appearanceSpeed
+                        duration: Utils.animationDuration(Utils.appearanceSpeed)
                     }
                 }
             }
@@ -98,7 +98,7 @@ ItemDelegate {
 
         Behavior on color {
             ColorAnimation {
-                duration: Utils.appearanceSpeed
+                duration: Utils.animationDuration(Utils.appearanceSpeed)
                 easing.type: Easing.InOutQuart
             }
         }

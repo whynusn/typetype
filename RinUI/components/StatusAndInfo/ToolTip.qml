@@ -34,9 +34,9 @@ ToolTip {
 
 
     // 颜色动画 / Color Animation
-    Behavior on backgroundColor { ColorAnimation { duration: 150; easing.type: Easing.OutQuart } }
-    Behavior on textColor { ColorAnimation { duration: 150; easing.type: Easing.OutQuart } }
-    Behavior on borderColor { ColorAnimation { duration: 150; easing.type: Easing.OutQuart } }
+    Behavior on backgroundColor { ColorAnimation { duration: Utils.animationDuration(150); easing.type: Easing.OutQuart } }
+    Behavior on textColor { ColorAnimation { duration: Utils.animationDuration(150); easing.type: Easing.OutQuart } }
+    Behavior on borderColor { ColorAnimation { duration: Utils.animationDuration(150); easing.type: Easing.OutQuart } }
 
     property string tipText: text  // 传递 tip 文字
 
@@ -73,7 +73,7 @@ ToolTip {
                 property: "opacity"
                 from: 0
                 to: 1
-                duration: 250
+                duration: Utils.animationDuration(250)
                 easing.type: Easing.InOutQuart
             }
         }
@@ -85,7 +85,7 @@ ToolTip {
                 property: "opacity"
                 from: 1
                 to: 0
-                duration: 300
+                duration: Utils.animationDuration(300)
                 easing.type: Easing.InOutQuart
             }
         }

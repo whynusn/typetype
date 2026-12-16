@@ -168,7 +168,7 @@ Popup {
                 property: "opacity"
                 from: 0
                 to: 1
-                duration: Utils.appearanceSpeed
+                duration: Utils.animationDuration(Utils.appearanceSpeed)
                 easing.type: Easing.OutQuint
             }
             NumberAnimation {
@@ -176,7 +176,7 @@ Popup {
                 property: "height"
                 from: implicitHeight / 2
                 to: implicitHeight
-                duration: Utils.animationSpeedMiddle * 0.8
+                duration: Utils.animationDuration(Utils.animationSpeedMiddle * 0.8)
                 easing.type: Easing.OutQuint
             }
             ScriptAction {
@@ -210,7 +210,7 @@ Popup {
 
         Behavior on color {
             ColorAnimation {
-                duration: Utils.appearanceSpeed
+                duration: Utils.animationDuration(Utils.appearanceSpeed)
                 easing.type: Easing.OutQuart
             }
         }

@@ -129,6 +129,8 @@ class ThemeListener(QThread):
 class ThemeManager(QObject):
     themeChanged = Signal(str)
     backdropChanged = Signal(str)
+    # ADR-803：减少动态效果开关（持久化 ui.reduced_motion）。
+    reducedMotionChanged = Signal(bool)
     _instance = None
 
     # DWM 常量保持不变
@@ -416,3 +418,24 @@ class ThemeManager(QObject):
         """获取当前主题颜色"""
         color = AppUIConfig["theme_color"]
         return color if is_valid_theme_color(color) else DEFAULT_CONFIG["theme_color"]
+
+    @Slot(result=bool)
+    def get_reduced_motion(self):
+        """减少动态效果是否开启（ADR-803，只认严格 bool）。"""
+        value = AppUIConfig["reduced_motion"]
+        return value if isinstance(value, bool) else DEFAULT_CONFIG["reduced_motion"]
+
+    @Slot(bool, result=bool)
+    def set_reduced_motion(self, enabled):
+        """设置减少动态效果并落盘（ADR-803）。
+
+        直达面形状收口同 ADR-714：只认严格 bool（Slot(bool)
+        会把 QML 侧真值强转，Python 直调的 1/"true" 在此拒绝），
+        非法不落盘不发信号。等值不重复落盘/发信号。
+        """
+        if not isinstance(enabled, bool):
+            return False
+        if self.get_reduced_motion() != enabled:
+            AppUIConfig["reduced_motion"] = enabled  # __setitem__ 即保存
+            self.reducedMotionChanged.emit(enabled)
+        return True

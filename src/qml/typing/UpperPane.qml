@@ -65,7 +65,8 @@ QQC.Pane {
             id: scrollAnimation
             target: scrollView.contentItem
             property: "contentY"
-            duration: 180
+            // ADR-803：本文件 RinUI 以 Rin 别名导入，Utils 须带前缀
+            duration: Rin.Utils.animationDuration(180)
             easing.type: Easing.OutCubic
         }
 

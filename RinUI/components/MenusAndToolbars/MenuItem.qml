@@ -119,7 +119,7 @@ MenuItem {
             ? Theme.currentTheme.colors.subtleSecondaryColor
             : "transparent" : "transparent"
 
-        Behavior on color { ColorAnimation { duration: Utils.animationSpeed; easing.type: Easing.OutQuart } }
+        Behavior on color { ColorAnimation { duration: Utils.animationDuration(Utils.animationSpeed); easing.type: Easing.OutQuart } }
     }
 
     // States //

@@ -96,14 +96,14 @@ Item {
 
                 Behavior on x {
                     NumberAnimation {
-                        duration: Utils.appearanceSpeed
+                        duration: Utils.animationDuration(Utils.appearanceSpeed)
                         easing.type: Easing.InOutQuint
                     }
                 }
 
                 Behavior on opacity {
                     NumberAnimation {
-                        duration: Utils.appearanceSpeed
+                        duration: Utils.animationDuration(Utils.appearanceSpeed)
                     }
                 }
             }
@@ -146,7 +146,7 @@ Item {
 
             transform: Rotation {
                 angle: collapsed ? 0 : 180 ; origin.x: 37/2; origin.y: 37/2
-                Behavior on angle { NumberAnimation { duration: Utils.animationSpeed; easing.type: Easing.OutQuint } }
+                Behavior on angle { NumberAnimation { duration: Utils.animationDuration(Utils.animationSpeed); easing.type: Easing.OutQuint } }
             }
 
             visible: subItem && !navigationBar.collapsed
@@ -180,7 +180,7 @@ Item {
     }
 
     // 动画 / Animation //
-    Behavior on height { NumberAnimation { duration: Utils.animationSpeed; easing.type: Easing.OutQuint } }
+    Behavior on height { NumberAnimation { duration: Utils.animationDuration(Utils.animationSpeed); easing.type: Easing.OutQuint } }
 
     // 折叠菜单
     Menu {
@@ -209,7 +209,7 @@ Item {
         width: parent.width
         anchors.topMargin: 1
         anchors.leftMargin: 16
-        Behavior on opacity { NumberAnimation { duration: Utils.animationSpeed; easing.type: Easing.OutQuint } }
+        Behavior on opacity { NumberAnimation { duration: Utils.animationDuration(Utils.animationSpeed); easing.type: Easing.OutQuint } }
 
         Repeater {
             id: subItemsRepeater

@@ -87,6 +87,10 @@ DEFAULT_CONFIG = {
         "backdrop_dark": 0xA6000000,
     },
     "theme_color": "#605ed2",
+    # ADR-803：减少动态效果（默认关；只认严格 bool，见
+    # clean_ui_config）。此前 Utils.reducedMotion 是死代码：
+    # 从未被赋值、无设置项、duration 只有 7 处路由。
+    "reduced_motion": False,
     "backdrop_effect": "mica" if is_win11() else "acrylic" if is_win10() else "none",
 }
 
@@ -247,6 +251,11 @@ def clean_ui_config(raw, defaults):
         elif key == "backdrop_effect":
             if value in ("none", "acrylic", "mica", "tabbed"):
                 result["backdrop_effect"] = value
+        elif key == "reduced_motion":
+            # ADR-803：只认严格 bool，1/"true" 等毒化值回默认关，
+            # 不让手改配置把动画意外全关（或反之）。
+            if isinstance(value, bool):
+                result["reduced_motion"] = value
         else:
             if len(result) >= _BOUNDED_MAX_ITEMS:
                 continue

@@ -72,7 +72,7 @@ Button {
                     : "transparent"
         }
 
-        Behavior on color { ColorAnimation { duration: Utils.appearanceSpeed; easing.type: Easing.OutQuart } }
+        Behavior on color { ColorAnimation { duration: Utils.animationDuration(Utils.appearanceSpeed); easing.type: Easing.OutQuart } }
         opacity: flat && !hovered || !hoverable ? 0 : 1
     }
 
@@ -133,7 +133,7 @@ Button {
         }
     }
 
-    Behavior on opacity { NumberAnimation { duration: Utils.appearanceSpeed; easing.type: Easing.OutQuart } }
+    Behavior on opacity { NumberAnimation { duration: Utils.animationDuration(Utils.appearanceSpeed); easing.type: Easing.OutQuart } }
 
     // 状态变化
     states: [

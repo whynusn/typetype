@@ -38,7 +38,7 @@ Popup {
     // 首次打开时 contentHeight 从 0 变为正确值，height 跟随 implicitHeight 自然展开
     Behavior on height {
         NumberAnimation {
-            duration: Utils.animationSpeedMiddle
+            duration: Utils.animationDuration(Utils.animationSpeedMiddle)
             easing.type: Easing.OutQuint
         }
     }
@@ -131,7 +131,7 @@ Popup {
                     visible: highlighted && keyboardNavigation
                 }
 
-                Behavior on color { ColorAnimation { duration: Utils.appearanceSpeed; easing.type:Easing.InOutQuart } }
+                Behavior on color { ColorAnimation { duration: Utils.animationDuration(Utils.appearanceSpeed); easing.type:Easing.InOutQuart } }
             }
 
             Keys.onUpPressed: {
@@ -181,7 +181,7 @@ Popup {
                 property: "opacity"
                 from: 0
                 to: 1
-                duration: 70
+                duration: Utils.animationDuration(70)
                 easing.type: Easing.InOutQuart
             }
             NumberAnimation {
@@ -189,7 +189,7 @@ Popup {
                 property: "opacity"
                 from: 0
                 to: 1
-                duration: 1000
+                duration: Utils.animationDuration(1000)
                 easing.type: Easing.InOutCubic
             }
         }
@@ -201,7 +201,7 @@ Popup {
                 property: "opacity"
                 from: 1
                 to: 0
-                duration: 150
+                duration: Utils.animationDuration(150)
                 easing.type: Easing.InOutQuart
             }
         }
