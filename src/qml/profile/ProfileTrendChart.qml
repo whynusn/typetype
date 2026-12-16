@@ -219,6 +219,7 @@ Frame {
                 Segmented {
                     id: trendMetricSelectorTotals
                     objectName: "trendMetricSelectorTotals"
+                    Accessible.name: qsTr("总量指标")  // ADR-799：PageTabList 组名
                     visible: metricGroupIndex === 0
                     currentIndex: 0  // 默认"字数"
 
@@ -257,6 +258,7 @@ Frame {
                 Segmented {
                     id: trendMetricSelectorRates
                     objectName: "trendMetricSelectorRates"
+                    Accessible.name: qsTr("速率指标")  // ADR-799：PageTabList 组名
                     visible: metricGroupIndex === 1
                     currentIndex: 0  // 默认"正确率"
 
@@ -288,6 +290,7 @@ Frame {
                 Segmented {
                     id: trendMetricSelectorAverages
                     objectName: "trendMetricSelectorAverages"
+                    Accessible.name: qsTr("平均指标")  // ADR-799：PageTabList 组名
                     visible: metricGroupIndex === 2
                     currentIndex: 0  // 默认"平均正确率"
 
@@ -332,6 +335,7 @@ Frame {
                 Segmented {
                     id: trendMetricSelectorPeaks
                     objectName: "trendMetricSelectorPeaks"
+                    Accessible.name: qsTr("峰值指标")  // ADR-799：PageTabList 组名
                     visible: metricGroupIndex === 3
                     currentIndex: 0  // 默认"最高速度"
 
@@ -377,6 +381,7 @@ Frame {
                 Segmented {
                     id: trendMetricSelectorAvgPeaks
                     objectName: "trendMetricSelectorAvgPeaks"
+                    Accessible.name: qsTr("平均峰值指标")  // ADR-799：PageTabList 组名
                     visible: metricGroupIndex === 4
                     currentIndex: 0  // 默认"平均峰值速度"
 
@@ -407,6 +412,7 @@ Frame {
 
             Segmented {
                 id: trendRangeSelector
+                Accessible.name: qsTr("趋势范围")  // ADR-799：PageTabList 组名
                 currentIndex: 1  // 默认"按天"
 
                 SegmentedItem { text: qsTr("按小时") }
@@ -450,6 +456,7 @@ Frame {
             Segmented {
                 id: trendMetricGroupSelector
                 objectName: "trendMetricGroupSelector"
+                Accessible.name: qsTr("指标分组")  // ADR-799：PageTabList 组名
                 currentIndex: 0  // 默认"总量"
 
                 SegmentedItem {
@@ -1577,6 +1584,29 @@ Frame {
                 return categories
             }
 
+            // ADR-799：ChartView 无无障碍接口，柱值读屏全静默（横轴
+            // 日期标签已由 ADR-798 可读，值没有）。摘要给读屏：当前
+            // 指标名（取当前组条选中项文字，与可见选中态同源）+ 周期
+            // 数 + 最高 + 最近，精度与纵轴刻度同款（axisLabelFormat）。
+            property string accessibleSummary: {
+                var values = chartValues
+                if (!hasData || !values || values.length === 0)
+                    return qsTr("暂无趋势数据")
+                var sel = metricGroupSelectors[metricGroupIndex]
+                var metric = sel && sel.currentItem ? sel.currentItem.text : ""
+                var max = 0
+                for (var i = 0; i < values.length; i++)
+                    if (isFinite(values[i]) && values[i] > max)
+                        max = values[i]
+                var digits = axisLabelFormat === "%.2f" ? 2
+                        : (axisLabelFormat === "%.1f" ? 1 : 0)
+                var latest = values[values.length - 1]
+                return qsTr("%1，共 %2 个周期，最高 %3，最近 %4")
+                    .arg(metric).arg(values.length)
+                    .arg(Number(max).toFixed(digits))
+                    .arg(Number(isFinite(latest) ? latest : 0).toFixed(digits))
+            }
+
             function formatAxisLabel(item, index) {
                 if (typeof index !== "number" || !Number.isFinite(index)
                         || Math.trunc(index) !== index || index < 0)
@@ -1602,6 +1632,9 @@ Frame {
 
             ChartView {
                 id: trendChartView
+                Accessible.role: Accessible.Graphic  // ADR-799
+                Accessible.name: qsTr("打字趋势图")
+                Accessible.description: trendChart.accessibleSummary
                 anchors.fill: parent
                 anchors.bottomMargin: 28
                 visible: trendChart.hasData

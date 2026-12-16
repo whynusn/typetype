@@ -22,6 +22,7 @@ import RinUI
 Segmented {
     id: root
     objectName: "hubSourceSwitcher"
+    Accessible.name: qsTr("文本来源")  // ADR-799：PageTabList 组名
 
     // 六来源键的唯一定义（顺序与原页面 sourceKeys 一一对应；
     // HubSourceStack 的 StackLayout 顺序与此一致，见 ADR-098 注释）。

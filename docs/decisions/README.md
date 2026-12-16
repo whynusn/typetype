@@ -815,6 +815,7 @@
 | 796 | [全局通知无障碍收口（创建即播报）](./796-notification-accessible-announce.md) | 2026-12-16 | accepted |
 | 797 | [键盘可达列表行无障碍收口（行名 + 移行播报）](./797-list-row-accessible-announce.md) | 2026-12-16 | accepted |
 | 798 | [静态文字无障碍收口（RinUI Text 默认 StaticText）](./798-static-text-accessible.md) | 2026-12-16 | accepted |
+| 799 | [图表 / 分段组 / 打字进度无障碍收口](./799-chart-segmented-progress-accessible.md) | 2026-12-17 | accepted |
 
 ---
 
