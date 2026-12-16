@@ -95,6 +95,7 @@ Dialog {
                     text: qsTr("(当前浏览: 第 %1 段)").arg(root._num(root._info.saved_slice))
                 }
                 ProgressBar {
+                    Accessible.name: qsTr("分段进度")
                     Layout.fillWidth: true
                     from: 0
                     to: Math.max(1, root._num(root._info.saved_total))

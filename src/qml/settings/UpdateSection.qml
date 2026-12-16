@@ -228,6 +228,7 @@ ColumnLayout {
 
             // 下载进度（RinUI ProgressBar，主题化；API 与 QQC 兼容）
             ProgressBar {
+                Accessible.name: qsTr("更新下载进度")
                 visible: updateDownloading
                 Layout.fillWidth: true
                 from: 0

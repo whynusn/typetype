@@ -30,10 +30,17 @@ def _read(path: Path) -> str:
 
 
 def _code(source: str) -> str:
-    """去掉 // 行注释与 /* */ 块注释后的代码体。"""
+    """去掉注释与 Accessible.name 行后的代码体。
+
+    Accessible.name 是读屏名、不可见（ADR-794 起标签收进
+    读屏名），不算可见文字残留，盘点消项不计入。
+    """
     source = re.sub(r"/\*.*?\*/", "", source, flags=re.DOTALL)
     return "\n".join(
-        line for line in source.splitlines() if not line.strip().startswith("//")
+        line
+        for line in source.splitlines()
+        if not line.strip().startswith("//")
+        and not line.strip().startswith("Accessible.name:")
     )
 
 

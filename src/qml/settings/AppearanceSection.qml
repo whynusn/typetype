@@ -82,6 +82,7 @@ ColumnLayout {
         icon.name: "ic_fluent_dark_theme_20_regular"
 
         ComboBox {
+            Accessible.name: qsTr("主题模式")
             id: themeComboBox
             model: [qsTr("亮色"), qsTr("暗色"), qsTr("跟随系统")]
             currentIndex: {

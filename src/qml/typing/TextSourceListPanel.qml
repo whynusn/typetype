@@ -181,6 +181,7 @@ Frame {
         }
 
         TextField {
+            Accessible.name: qsTr("搜索%1").arg(root.title)
             id: searchField
             Layout.fillWidth: true
             Layout.preferredHeight: 30

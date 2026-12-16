@@ -26,6 +26,7 @@ ColumnLayout {
             spacing: 8
 
             SpinBox {
+                Accessible.name: qsTr("打字历史上限")
                 id: historyMaxSpinBox
                 from: 100
                 to: 100000

@@ -180,6 +180,7 @@ ColumnLayout {
             spacing: 8
 
             TextField {
+                Accessible.name: qsTr("晴发文服务地址")
                 id: wenlaiBaseUrlField
                 implicitWidth: 260
                 text: appBridge ? appBridge.wenlaiBaseUrl : "https://qingfawen.fcxxz.com"
@@ -217,6 +218,7 @@ ColumnLayout {
             spacing: 8
 
             TextField {
+                Accessible.name: qsTr("晴发文载文长度")
                 id: wenlaiLengthField
                 implicitWidth: 90
                 text: appBridge && appBridge.wenlaiLength > 0 ? String(appBridge.wenlaiLength) : ""
@@ -225,6 +227,7 @@ ColumnLayout {
             }
 
             ComboBox {
+                Accessible.name: qsTr("晴发文难度")
                 id: wenlaiDifficultyCombo
                 implicitWidth: 130
                 model: wenlaiDifficultyModel
@@ -238,6 +241,7 @@ ColumnLayout {
             }
 
             ComboBox {
+                Accessible.name: qsTr("晴发文分类")
                 id: wenlaiCategoryCombo
                 implicitWidth: 110
                 model: wenlaiCategoryModel
@@ -354,6 +358,7 @@ ColumnLayout {
             Keys.onEscapePressed: function(event) { wenlaiLoginDialog.close(); event.accepted = true }
 
             TextField {
+                Accessible.name: qsTr("用户名")
                 id: wenlaiUsernameField
                 objectName: "wenlaiUsernameField"
                 placeholderText: qsTr("用户名")
@@ -365,6 +370,7 @@ ColumnLayout {
             }
 
             TextField {
+                Accessible.name: qsTr("密码")
                 id: wenlaiPasswordField
                 objectName: "wenlaiPasswordField"
                 placeholderText: qsTr("密码")

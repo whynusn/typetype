@@ -398,6 +398,7 @@ Frame {
             ListModel { id: sourceFilterModel }
 
             ComboBox {
+                Accessible.name: qsTr("来源筛选")
                 id: sourceFilterCombo
                 Layout.preferredWidth: 150
                 model: sourceFilterModel
@@ -416,6 +417,7 @@ Frame {
             }
 
             TextField {
+                Accessible.name: qsTr("搜索")
                 id: searchField
                 objectName: "repoSearchField"
                 Layout.fillWidth: true

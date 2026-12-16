@@ -61,6 +61,8 @@ SpinBox {
 
     up.indicator: ToolButton {
         id: upBtn
+        // ADR-794：纯图标增减钮补读屏名（LOCAL_MODIFICATIONS 14）。
+        Accessible.name: qsTr("增加")
         flat: true
         z: 9
         focusPolicy: editable ? Qt.StrongFocus : Qt.NoFocus
@@ -83,6 +85,7 @@ SpinBox {
 
     down.indicator: ToolButton {
         id: downBtn
+        Accessible.name: qsTr("减少")
         z: 9
         flat: true
         focusPolicy: editable ? Qt.StrongFocus : Qt.NoFocus

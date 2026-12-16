@@ -612,6 +612,7 @@ Dialog {
             spacing: 8
 
             TextField {
+                Accessible.name: qsTr("搜索")
                 id: searchField
                 objectName: "discoverySearchField"
                 Layout.fillWidth: true
@@ -661,6 +662,7 @@ Dialog {
             ListModel { id: tagFilterModel }
 
             ComboBox {
+                Accessible.name: qsTr("标签筛选")
                 id: tagFilterCombo
                 objectName: "discoveryTagFilter"
                 Layout.preferredWidth: 150
@@ -681,6 +683,7 @@ Dialog {
             }
 
             ComboBox {
+                Accessible.name: qsTr("排序")
                 id: sortCombo
                 objectName: "discoverySortCombo"
                 Layout.preferredWidth: 120

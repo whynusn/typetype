@@ -391,6 +391,7 @@ Dialog {
                     }
 
                     Switch {
+                        Accessible.name: qsTr("启用订阅 %1").arg((typeof row.modelData.name === "string" && row.modelData.name) || row.url)
                         objectName: "subscriptionEnabledSwitch"
                         checked: row.modelData.enabled === true
                         onCheckedChanged: {

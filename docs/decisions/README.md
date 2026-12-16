@@ -810,6 +810,7 @@
 | 791 | [滚动容器键盘收口（预览可滚 + 焦点跟随）](./791-focus-scroll-closure.md) | 2026-12-16 | accepted |
 | 792 | [Segmented 键盘收口（单 Tab 停点 + 焦点环 + Home/End）](./792-segmented-keyboard-closure.md) | 2026-12-16 | accepted |
 | 793 | [图标按钮无障碍名收口（Accessible.name + 获焦提示）](./793-icon-button-accessible-name.md) | 2026-12-16 | accepted |
+| 794 | [输入控件无障碍名收口（Accessible.name 取可见标签）](./794-input-accessible-name.md) | 2026-12-16 | accepted |
 
 ---
 

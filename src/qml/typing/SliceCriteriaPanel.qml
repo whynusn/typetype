@@ -209,6 +209,7 @@ Frame {
             Item { Layout.fillWidth: true }
 
             CheckBox {
+                Accessible.name: qsTr("自动推进")
                 id: conditionCheck
                 text: qsTr("开启")
             }
@@ -220,6 +221,7 @@ Frame {
             spacing: 8
 
             ComboBox {
+                Accessible.name: qsTr("自动推进方式")
                 id: advanceModeCombo
                 model: ListModel {
                     ListElement { text: qsTr("顺序下一段"); value: "sequential" }
@@ -239,6 +241,7 @@ Frame {
 
             Text { typography: Typography.Body; text: qsTr("击键 ≥") }
             SpinBox {
+                Accessible.name: qsTr("击键 ≥（次/秒）")
                 id: keyStrokeMinSpin
                 Layout.preferredWidth: 128
                 Layout.preferredHeight: 34
@@ -260,6 +263,7 @@ Frame {
                 color: Theme.currentTheme ? Theme.currentTheme.colors.primaryColor : Utils.fallbackPrimaryColor
             }
             SpinBox {
+                Accessible.name: qsTr("击键失败降低值")
                 id: keyStrokeDecreaseSpin
                 visible: root.autoDecreaseEnabled === true
                 Layout.preferredWidth: 100
@@ -284,6 +288,7 @@ Frame {
 
             Text { typography: Typography.Body; text: qsTr("速度 ≥") }
             SpinBox {
+                Accessible.name: qsTr("速度 ≥（字/分）")
                 id: speedMinSpin
                 Layout.preferredWidth: 128
                 Layout.preferredHeight: 34
@@ -299,6 +304,7 @@ Frame {
                 color: Theme.currentTheme ? Theme.currentTheme.colors.primaryColor : Utils.fallbackPrimaryColor
             }
             SpinBox {
+                Accessible.name: qsTr("速度失败降低值")
                 id: speedDecreaseSpin
                 visible: root.autoDecreaseEnabled === true
                 Layout.preferredWidth: 100
@@ -322,6 +328,7 @@ Frame {
 
             Text { typography: Typography.Body; text: qsTr("键准 ≥") }
             SpinBox {
+                Accessible.name: qsTr("键准 ≥（%）")
                 id: accuracyMinSpin
                 Layout.preferredWidth: 128
                 Layout.preferredHeight: 34
@@ -337,6 +344,7 @@ Frame {
                 color: Theme.currentTheme ? Theme.currentTheme.colors.primaryColor : Utils.fallbackPrimaryColor
             }
             SpinBox {
+                Accessible.name: qsTr("键准失败降低值")
                 id: accuracyDecreaseSpin
                 visible: root.autoDecreaseEnabled === true
                 Layout.preferredWidth: 100
@@ -360,6 +368,7 @@ Frame {
 
             Text { typography: Typography.Body; text: qsTr("连达标 ≥") }
             SpinBox {
+                Accessible.name: qsTr("连达标 ≥（次）")
                 id: passCountMinSpin
                 Layout.preferredWidth: 128
                 Layout.preferredHeight: 34
@@ -383,6 +392,7 @@ Frame {
             Text { typography: Typography.Body; text: qsTr("未达标/有错字") }
 
             ComboBox {
+                Accessible.name: qsTr("未达标/有错字")
                 id: onFailActionCombo
                 model: ListModel {
                     ListElement { text: qsTr("乱序重打"); value: "shuffle" }

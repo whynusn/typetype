@@ -129,9 +129,11 @@ def test_no_text_changes():
     """本轮零文案改动：qsTr 数量与改前一致（25 处），关键文案原样在位。
 
     ADR-637 新增刷新覆盖写失败空文案兜底 1 处（错误行动项，R2 例外）。
+    ADR-794 新增刷新频率 ComboBox 的 Accessible.name 1 处
+    （读屏名、不可见，可见文案零改动）。
     """
     code = _read(SOURCE_INFO)
-    assert code.count("qsTr(") == 25
+    assert code.count("qsTr(") == 26
     for text in (
         "立即刷新这个源",
         "管理所属订阅",

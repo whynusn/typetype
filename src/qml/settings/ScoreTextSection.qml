@@ -134,6 +134,7 @@ ColumnLayout {
                 }
 
                 SpinBox {
+                    Accessible.name: qsTr("慢字词上限")
                     from: 1
                     to: 10
                     value: appBridge ? appBridge.scoreTextSlowCharsLimit : 10

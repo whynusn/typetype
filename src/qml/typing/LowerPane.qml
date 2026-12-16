@@ -54,6 +54,7 @@ QQC.Pane {
         }
 
         QQC.TextArea {
+            Accessible.name: qsTr("下栏打字输入")
             id: textArea
             // 命名关键交互节点：自动化验收（tools/ui_probe）靠 objectName 稳定
             // 指认输入区——本项目 QML 习惯不设 objectName，靠类型/位置定位在

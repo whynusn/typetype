@@ -315,6 +315,7 @@ ColumnLayout {
                                 spacing: 8
 
                                 CheckBox {
+                                    Accessible.name: devDlgDelegate.devName
                                     checked: devDlgDelegate.devSelected
                                     implicitHeight: 20
                                     implicitWidth: 20

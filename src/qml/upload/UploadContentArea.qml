@@ -53,6 +53,7 @@ ColumnLayout {
             anchors.fill: parent
 
             TextArea {
+                Accessible.name: qsTr("导入文件预览")
                 id: previewArea
                 readOnly: true
                 wrapMode: TextArea.Wrap
@@ -78,6 +79,7 @@ ColumnLayout {
                 anchors.fill: parent
 
                 TextArea {
+                    Accessible.name: qsTr("内容")
                     id: contentArea
                     wrapMode: TextArea.Wrap
                     font.pixelSize: 14

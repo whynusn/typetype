@@ -570,6 +570,7 @@ Dialog {
             }
 
             Switch {
+                Accessible.name: qsTr("启用该订阅源")
                 id: enableRepoSwitch
                 objectName: "repoConfigEnableSwitch"
                 checked: root._repo ? root._repo.enabled === true : false
@@ -630,6 +631,7 @@ Dialog {
                 visible: root._pinnable
 
                 QQC.TextField {
+                    Accessible.name: qsTr("钉扎 tag")
                     id: pinRefInput
                     objectName: "pinRefField"
                     Layout.fillWidth: true

@@ -21,6 +21,7 @@ RowLayout {
         color: Theme.currentTheme.colors.textSecondaryColor
     }
     ComboBox {
+        Accessible.name: qsTr("排序方式")
         id: sortModeCombo
         Layout.preferredWidth: 140
         model: ListModel {

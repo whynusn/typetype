@@ -89,6 +89,8 @@ TextField {
     // 清空按钮
     Button {
         id: clearBtn
+        // ADR-794：纯图标清除钮补读屏名（LOCAL_MODIFICATIONS 14）。
+        Accessible.name: qsTr("清除")
         anchors.right: parent.right
         anchors.margins: 4
         anchors.rightMargin: root.rightPadding - width + 2

@@ -393,6 +393,7 @@ Dialog {
         // ADR-438（R4 第二遍，C1）：输入框上方的长句说明删了——输入框
         // placeholder 已有格式示例（https://example.com/ott-repo.json）。
         TextField {
+            Accessible.name: qsTr("订阅源地址")
             id: addRepoUrlField
             objectName: "addRepoUrlField"
             Layout.fillWidth: true

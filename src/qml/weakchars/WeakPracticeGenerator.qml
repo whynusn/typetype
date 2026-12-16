@@ -407,6 +407,7 @@ ColumnLayout {
                 text: qsTr("字数")
             }
             SpinBox {
+                Accessible.name: qsTr("字数")
                 Layout.preferredWidth: 96
                 Layout.preferredHeight: 30
                 from: 1
@@ -425,6 +426,7 @@ ColumnLayout {
                 text: qsTr("每字遍数")
             }
             SpinBox {
+                Accessible.name: qsTr("每字遍数")
                 Layout.preferredWidth: 96
                 Layout.preferredHeight: 30
                 from: 1
@@ -443,6 +445,7 @@ ColumnLayout {
                 text: qsTr("每行字数")
             }
             SpinBox {
+                Accessible.name: qsTr("每行字数")
                 Layout.preferredWidth: 96
                 Layout.preferredHeight: 30
                 from: 5
@@ -470,6 +473,7 @@ ColumnLayout {
                 text: qsTr("种子")
             }
             SpinBox {
+                Accessible.name: qsTr("种子")
                 Layout.preferredWidth: 120
                 Layout.preferredHeight: 30
                 from: 0
@@ -503,6 +507,7 @@ ColumnLayout {
         spacing: 8
 
         Switch {
+            Accessible.name: qsTr("按错误率加权遍数")
             checked: root.weightedRepetitions
             onCheckedChanged: root.weightedRepetitions = checked
         }
@@ -608,6 +613,7 @@ ColumnLayout {
             anchors.fill: parent
 
             TextArea {
+                Accessible.name: qsTr("薄弱字练习材料预览")
                 readOnly: true
                 wrapMode: TextArea.Wrap
                 text: root.practiceText

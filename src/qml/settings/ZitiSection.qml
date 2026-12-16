@@ -153,6 +153,7 @@ ColumnLayout {
             spacing: 8
 
             Switch {
+                Accessible.name: qsTr("字提示")
                 id: zitiEnabledSwitch
                 // 命名关键交互节点：页面里同源 Switch 有多个（AI/键盘/…），
                 // 自动化验收靠 objectName 才指得准，只按类型+顺序会点到别的开关
@@ -165,6 +166,7 @@ ColumnLayout {
             }
 
             ComboBox {
+                Accessible.name: qsTr("字提示方案")
                 id: zitiSchemeCombo
                 implicitWidth: 180
                 model: zitiSchemeModel

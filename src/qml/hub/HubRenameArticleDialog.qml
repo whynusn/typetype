@@ -44,6 +44,7 @@ Dialog {
         Keys.onEscapePressed: function(event) { root.close(); event.accepted = true }
 
         TextField {
+            Accessible.name: qsTr("新名称")
             id: renameTextField
             objectName: "renameTextField"
             Layout.fillWidth: true

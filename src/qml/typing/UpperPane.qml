@@ -91,6 +91,7 @@ QQC.Pane {
         }
 
         QQC.TextArea {
+            Accessible.name: qsTr("上栏跟打文本")
             id: textArea
             // 同 LowerPane：命名上屏区，供自动化验收稳定指认
             objectName: "typingReader"

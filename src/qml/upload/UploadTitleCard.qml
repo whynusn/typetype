@@ -13,6 +13,7 @@ SettingCard {
     icon.name: "ic_fluent_text_font_20_regular"
 
     TextField {
+        Accessible.name: qsTr("标题")
         id: titleField
         Layout.preferredWidth: 260
     }

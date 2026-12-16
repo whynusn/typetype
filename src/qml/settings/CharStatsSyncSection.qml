@@ -649,6 +649,7 @@ ColumnLayout {
                 }
 
                 SpinBox {
+                    Accessible.name: qsTr("按日明细传输·最近天数")
                     id: dailyDetailDaysSpinBox
                     objectName: "dailyDetailDaysSpinBox"
                     enabled: !root.dailyDetailBusy
@@ -818,6 +819,7 @@ ColumnLayout {
                 }
 
                 TextField {
+                    Accessible.name: qsTr("按日明细删除·开始日期")
                     id: dailyDetailDeleteStartDayTextField
                     objectName: "dailyDetailDeleteStartDayTextField"
                     enabled: !root.dailyDetailDeleteBusy
@@ -831,6 +833,7 @@ ColumnLayout {
                 }
 
                 TextField {
+                    Accessible.name: qsTr("按日明细删除·结束日期")
                     id: dailyDetailDeleteEndDayTextField
                     objectName: "dailyDetailDeleteEndDayTextField"
                     enabled: !root.dailyDetailDeleteBusy
@@ -900,6 +903,7 @@ ColumnLayout {
                 }
 
                 TextField {
+                    Accessible.name: qsTr("区间汇总·开始日期")
                     id: dailyRangeSummaryStartDayTextField
                     objectName: "dailyRangeSummaryStartDayTextField"
                     enabled: !root.dailyRangeSummaryBusy
@@ -913,6 +917,7 @@ ColumnLayout {
                 }
 
                 TextField {
+                    Accessible.name: qsTr("区间汇总·结束日期")
                     id: dailyRangeSummaryEndDayTextField
                     objectName: "dailyRangeSummaryEndDayTextField"
                     enabled: !root.dailyRangeSummaryBusy
@@ -1004,6 +1009,7 @@ ColumnLayout {
                 }
 
                 TextField {
+                    Accessible.name: qsTr("区间单字榜单·开始日期")
                     id: dailyRangeRankingStartDayTextField
                     objectName: "dailyRangeRankingStartDayTextField"
                     enabled: !root.dailyRangeRankingBusy
@@ -1017,6 +1023,7 @@ ColumnLayout {
                 }
 
                 TextField {
+                    Accessible.name: qsTr("区间单字榜单·结束日期")
                     id: dailyRangeRankingEndDayTextField
                     objectName: "dailyRangeRankingEndDayTextField"
                     enabled: !root.dailyRangeRankingBusy
@@ -1034,6 +1041,7 @@ ColumnLayout {
                 }
 
                 SpinBox {
+                    Accessible.name: qsTr("区间单字榜单·榜单字数")
                     id: dailyRangeRankingTopNSpinBox
                     objectName: "dailyRangeRankingTopNSpinBox"
                     enabled: !root.dailyRangeRankingBusy
@@ -1048,6 +1056,7 @@ ColumnLayout {
                 }
 
                 SpinBox {
+                    Accessible.name: qsTr("区间单字榜单·最低次数")
                     id: dailyRangeRankingMinCountSpinBox
                     objectName: "dailyRangeRankingMinCountSpinBox"
                     enabled: !root.dailyRangeRankingBusy
@@ -1211,6 +1220,7 @@ ColumnLayout {
                 }
 
                 TextField {
+                    Accessible.name: qsTr("区间对比·基准区间开始日期")
                     id: dailyRangeComparisonBaseStartDayTextField
                     objectName: "dailyRangeComparisonBaseStartDayTextField"
                     enabled: !root.dailyRangeComparisonBusy
@@ -1224,6 +1234,7 @@ ColumnLayout {
                 }
 
                 TextField {
+                    Accessible.name: qsTr("区间对比·基准区间结束日期")
                     id: dailyRangeComparisonBaseEndDayTextField
                     objectName: "dailyRangeComparisonBaseEndDayTextField"
                     enabled: !root.dailyRangeComparisonBusy
@@ -1241,6 +1252,7 @@ ColumnLayout {
                 }
 
                 TextField {
+                    Accessible.name: qsTr("区间对比·对比区间开始日期")
                     id: dailyRangeComparisonCompareStartDayTextField
                     objectName: "dailyRangeComparisonCompareStartDayTextField"
                     enabled: !root.dailyRangeComparisonBusy
@@ -1254,6 +1266,7 @@ ColumnLayout {
                 }
 
                 TextField {
+                    Accessible.name: qsTr("区间对比·对比区间结束日期")
                     id: dailyRangeComparisonCompareEndDayTextField
                     objectName: "dailyRangeComparisonCompareEndDayTextField"
                     enabled: !root.dailyRangeComparisonBusy
@@ -1271,6 +1284,7 @@ ColumnLayout {
                 }
 
                 SpinBox {
+                    Accessible.name: qsTr("区间对比·榜单字数")
                     id: dailyRangeComparisonTopNSpinBox
                     objectName: "dailyRangeComparisonTopNSpinBox"
                     enabled: !root.dailyRangeComparisonBusy
@@ -1285,6 +1299,7 @@ ColumnLayout {
                 }
 
                 SpinBox {
+                    Accessible.name: qsTr("区间对比·最低次数")
                     id: dailyRangeComparisonMinCountSpinBox
                     objectName: "dailyRangeComparisonMinCountSpinBox"
                     enabled: !root.dailyRangeComparisonBusy
@@ -1438,6 +1453,7 @@ ColumnLayout {
                 }
 
                 TextField {
+                    Accessible.name: qsTr("单字历史轨迹·字")
                     id: dailyCharHistoryCharTextField
                     objectName: "dailyCharHistoryCharTextField"
                     enabled: !root.dailyCharHistoryBusy
@@ -1452,6 +1468,7 @@ ColumnLayout {
                 }
 
                 TextField {
+                    Accessible.name: qsTr("单字历史轨迹·开始日期")
                     id: dailyCharHistoryStartDayTextField
                     objectName: "dailyCharHistoryStartDayTextField"
                     enabled: !root.dailyCharHistoryBusy
@@ -1465,6 +1482,7 @@ ColumnLayout {
                 }
 
                 TextField {
+                    Accessible.name: qsTr("单字历史轨迹·结束日期")
                     id: dailyCharHistoryEndDayTextField
                     objectName: "dailyCharHistoryEndDayTextField"
                     enabled: !root.dailyCharHistoryBusy
@@ -1825,6 +1843,7 @@ ColumnLayout {
                 }
 
                 SpinBox {
+                    Accessible.name: qsTr("学习分析报告·榜单字数")
                     id: reportTopNSpinBox
                     objectName: "reportTopNSpinBox"
                     enabled: !root.reportBusy
@@ -1844,6 +1863,7 @@ ColumnLayout {
                 }
 
                 SpinBox {
+                    Accessible.name: qsTr("学习分析报告·最低次数")
                     id: reportMinCountSpinBox
                     objectName: "reportMinCountSpinBox"
                     enabled: !root.reportBusy
@@ -1987,6 +2007,7 @@ ColumnLayout {
                 }
 
                 SpinBox {
+                    Accessible.name: qsTr("按日趋势·最近天数")
                     id: dailyTrendDaysSpinBox
                     objectName: "dailyTrendDaysSpinBox"
                     enabled: !root.dailyTrendBusy
@@ -2010,6 +2031,7 @@ ColumnLayout {
                 }
 
                 TextField {
+                    Accessible.name: qsTr("按日趋势·截止日期")
                     id: dailyTrendEndDayTextField
                     objectName: "dailyTrendEndDayTextField"
                     enabled: !root.dailyTrendBusy
@@ -2197,6 +2219,7 @@ ColumnLayout {
                 }
 
                 SpinBox {
+                    Accessible.name: qsTr("今日单字榜单·榜单字数")
                     id: dailyRankingTopNSpinBox
                     objectName: "dailyRankingTopNSpinBox"
                     enabled: !root.dailyRankingBusy
@@ -2211,6 +2234,7 @@ ColumnLayout {
                 }
 
                 SpinBox {
+                    Accessible.name: qsTr("今日单字榜单·最低次数")
                     id: dailyRankingMinCountSpinBox
                     objectName: "dailyRankingMinCountSpinBox"
                     enabled: !root.dailyRankingBusy
@@ -2229,6 +2253,7 @@ ColumnLayout {
                 }
 
                 TextField {
+                    Accessible.name: qsTr("今日单字榜单·日期")
                     id: dailyRankingDayTextField
                     objectName: "dailyRankingDayTextField"
                     enabled: !root.dailyRankingBusy

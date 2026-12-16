@@ -22,6 +22,7 @@ RowLayout {
         spacing: 4
         Text { text: qsTr("错误率"); color: Theme.currentTheme.colors.textColor; typography: Typography.Body }
         ComboBox {
+            Accessible.name: qsTr("错误率权重")
             id: errorRateWeight
             Layout.preferredWidth: 56
             model: ["0", "0.1", "0.2", "0.3", "0.4", "0.5", "0.6", "0.7", "0.8", "0.9", "1"]
@@ -34,6 +35,7 @@ RowLayout {
         spacing: 4
         Text { text: qsTr("出现频率"); color: Theme.currentTheme.colors.textColor; typography: Typography.Body }
         ComboBox {
+            Accessible.name: qsTr("出现频率权重")
             id: totalCountWeight
             Layout.preferredWidth: 56
             model: ["0", "0.1", "0.2", "0.3", "0.4", "0.5", "0.6", "0.7", "0.8", "0.9", "1"]
@@ -46,6 +48,7 @@ RowLayout {
         spacing: 4
         Text { text: qsTr("错误次数"); color: Theme.currentTheme.colors.textColor; typography: Typography.Body }
         ComboBox {
+            Accessible.name: qsTr("错误次数权重")
             id: errorCountWeight
             Layout.preferredWidth: 56
             model: ["0", "0.1", "0.2", "0.3", "0.4", "0.5", "0.6", "0.7", "0.8", "0.9", "1"]

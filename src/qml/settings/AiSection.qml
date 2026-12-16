@@ -91,6 +91,7 @@ ColumnLayout {
             spacing: 8
 
             TextField {
+                Accessible.name: qsTr("API Base URL")
                 id: aiBaseUrlField
                 objectName: "aiBaseUrlField"
                 implicitWidth: 220
@@ -102,6 +103,7 @@ ColumnLayout {
             }
 
             TextField {
+                Accessible.name: qsTr("模型名称")
                 id: aiModelField
                 objectName: "aiModelField"
                 implicitWidth: 140
@@ -112,6 +114,7 @@ ColumnLayout {
             }
 
             ComboBox {
+                Accessible.name: qsTr("AI 请求格式")
                 id: aiApiFormatCombo
                 implicitWidth: 160
                 model: ListModel {
@@ -147,6 +150,7 @@ ColumnLayout {
             spacing: 8
 
             TextField {
+                Accessible.name: qsTr("AI API Key")
                 id: aiApiKeyField
                 implicitWidth: 300
                 echoMode: TextInput.Password
@@ -193,6 +197,7 @@ ColumnLayout {
             }
 
             TextField {
+                Accessible.name: qsTr("目标字数")
                 id: aiMaxCharsField
                 implicitWidth: 80
                 text: appBridge ? String(appBridge.aiMaxChars) : "300"

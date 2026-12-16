@@ -22,6 +22,7 @@ Item {
 
         // 上传进度
         ProgressBar {
+            Accessible.name: qsTr("上传进度")
             Layout.fillWidth: true
             visible: root.uploading
             indeterminate: true

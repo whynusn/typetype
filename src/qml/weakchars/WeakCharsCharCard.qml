@@ -86,6 +86,7 @@ Frame {
             }
 
             ProgressBar {
+                Accessible.name: qsTr("%1 错误率").arg(ch)
                 Layout.fillWidth: true
                 Layout.preferredHeight: 6
                 from: 0

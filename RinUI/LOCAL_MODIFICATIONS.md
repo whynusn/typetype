@@ -507,6 +507,16 @@ null 后仍调 `get_theme_name()` 刷 TypeError；`TextArea.qml` background
 
 ---
 
+## 14. SpinBox 增减钮 / TextField 清除钮无障碍名（2026-12-16，ADR-794）
+
+**问题**: SpinBox 上下增减钮、TextField 清除钮纯图标无 `Accessible.name`，读屏只报「按钮」。
+
+**修改**: 增减钮给名「增加 / 减少」，清除钮给名「清除」。
+
+**验证**: `tests/test_adr794_input_accessible_name.py` + 离屏探针（子控件 accName 含增加/减少/清除）；全量 pytest 新增失败 0。
+
+---
+
 ## 📊 修改统计
 
 | 维度 | 数值 |

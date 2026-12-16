@@ -396,6 +396,7 @@ Dialog {
                     }
 
                     ComboBox {
+                        Accessible.name: qsTr("刷新频率")
                         id: refreshModeCombo
                         objectName: "sourceInfoRefreshModeCombo"
                         Layout.preferredWidth: 150
