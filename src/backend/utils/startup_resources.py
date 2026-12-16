@@ -165,6 +165,7 @@ __all__ = [
     "raise_process_soft_limit",
     "raise_stack_soft_limit",
     "stack_limit_problem",
+    "stack_limit_warning",
 ]
 
 KEEP_MEMORY_LIMITS_ENV = "TYPETYPE_KEEP_MEMORY_LIMITS"
@@ -188,6 +189,11 @@ TARGET_FILE_SIZE_LIMIT = 64 * 1024 * 1024
 # 256 KiB 以下实测界面必坏（RangeError 洪泛）。
 TARGET_STACK_LIMIT = 8 * 1024 * 1024
 DANGER_STACK_LIMIT = 256 * 1024
+# 警告线低于抬升目标一截：macOS 主线程栈默认
+# 8176 KiB（8 MiB 扣系统保留），按目标判警告会让
+# 每个 macOS 用户每次启动都吃一条假警告（ADR-788
+# CI 实测）。生效值在警告线与目标之间视为够用。
+WARN_STACK_LIMIT = 4 * 1024 * 1024
 
 # 进程数下限相对化（ADR-772）：上限按真实 UID 全
 # 系统计数，绝对下限在任务多的桌面上仍不够。
@@ -198,6 +204,12 @@ DANGER_STACK_LIMIT = 256 * 1024
 TARGET_PROCESS_LIMIT = 4096
 _PROCESS_RAISE_HEADROOM = 512
 _PROCESS_WARN_HEADROOM = 128
+# 当前任务数数不到的平台（macOS 无 /proc）警告线：
+# macOS 每用户进程软上限默认仅 1333–2000，按
+# 4096 目标判警告等于每次启动假警告（ADR-788）。
+# 应用稳态约 8 线程，生效值 512 以上余量充足；
+# 低于此值才警告，危险判定仍靠 16 线程实探。
+_PROCESS_WARN_FLOOR_UNKNOWN = 512
 _PROCESS_PROBE_THREADS = 16
 
 # CPU 时间危险线（ADR-779）：启动播满实测约耗
@@ -368,6 +380,21 @@ def stack_limit_problem(limit: tuple[int, int] | None) -> str | None:
         "请提高上限后重试（shell 里 ulimit -s，"
         "systemd 单元里 LimitSTACK=），"
         f"或设置 {KEEP_STACK_LIMIT_ENV}=1 跳过此检查。\n"
+    )
+
+
+def stack_limit_warning(limit: tuple[int, int] | None) -> str | None:
+    """生效值低于警告线（且未判退出）时返回警告文本。"""
+    if limit is None or limit[1] >= WARN_STACK_LIMIT:
+        return None
+    if stack_limit_problem(limit) is not None:
+        return None
+    return (
+        f"警告: 进程栈上限过低（{limit[1] // 1024} KiB），"
+        "界面深层加载可能失败；请提高进程的 RLIMIT_STACK "
+        "硬上限（shell 里 ulimit -s，systemd 单元里 "
+        "LimitSTACK=），或设置 "
+        f"{KEEP_STACK_LIMIT_ENV}=1 跳过此检查。\n"
     )
 
 
@@ -545,7 +572,7 @@ def process_limit_warning(status: ProcessLimitStatus | None) -> str | None:
     threshold = (
         status.current + _PROCESS_WARN_HEADROOM
         if status.current is not None
-        else TARGET_PROCESS_LIMIT
+        else _PROCESS_WARN_FLOOR_UNKNOWN
     )
     if status.effective >= threshold:
         return None
@@ -728,7 +755,7 @@ def raise_cpu_soft_limit(
         soft, hard = getrlimit_fn(rlimit_cpu)
     except (OSError, ValueError, AttributeError):
         return None
-    if soft == infinity:
+    if soft == infinity or soft >= 2**62:
         return None
     effective = soft
     if hard != soft:
@@ -737,6 +764,12 @@ def raise_cpu_soft_limit(
             effective = hard
         except (OSError, ValueError, AttributeError):
             effective = soft
+    # 无穷的表示平台不一：Linux RLIM_INFINITY=-1，
+    # macOS 是 INT64_MAX。状态里统一归一为 -1，
+    # 否则警告文本会印出 9223372036854775807 秒
+    # 且「已抬升为无上限」分支永不命中（ADR-788）。
+    if effective == infinity or effective >= 2**62:
+        effective = -1
     return CpuLimitStatus(soft_before=soft, effective=effective)
 
 
@@ -828,13 +861,24 @@ def probe_writable_dirs(
     任何既有文件。
     """
     failures: list[WritableProbeFailure] = []
-    seen: set[str] = set()
+    seen: dict[str, int] = {}
     for label, path in dirs:
         key = os.path.normcase(os.path.normpath(str(path)))
         if key in seen:
+            # 同根只探一次，但标签合并明说两处同堵
+            # （macOS/Windows 配置与数据同目录，只报
+            # 「配置目录」会让用户以为数据还落得了盘）。
+            index = seen[key]
+            if index >= 0 and label not in failures[index].label:
+                old = failures[index]
+                failures[index] = WritableProbeFailure(
+                    f"{old.label}/{label}", old.path, old.reason
+                )
             continue
-        seen.add(key)
         reason = _probe_one_dir(path)
         if reason is not None:
+            seen[key] = len(failures)
             failures.append(WritableProbeFailure(label, path, reason))
+        else:
+            seen[key] = -1
     return tuple(failures)

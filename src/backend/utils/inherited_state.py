@@ -942,8 +942,27 @@ def sanitize_python_executable_env(
         if base_executable is None
         else base_executable
     )
-    if value == base:
+    # venv 形态下真实拉起的是 $VIRTUAL_ENV/bin/python，
+    # _base_executable 是 venv 外的宿主解释器：拿它
+    # 自重启会丢掉 venv 的 site-packages，播种后
+    # PySide6 导入即崩（ADR-788 macOS CI 实测播种
+    # 1/33）。VIRTUAL_ENV 在时以 venv 解释器为准：
+    # 值恰等于它视为正确不动，重启也走它。
+    venv_python = ""
+    virtual_env = env.get("VIRTUAL_ENV") or ""
+    if virtual_env:
+        for _rel in (
+            ("bin", "python"),
+            ("bin", "python3"),
+            ("Scripts", "python.exe"),
+        ):
+            _candidate = os.path.join(virtual_env, *_rel)
+            if os.path.isfile(_candidate):
+                venv_python = _candidate
+                break
+    if value == base or (venv_python and value == venv_python):
         return ()
+    target = venv_python or base
     try:
         del env["PYTHONEXECUTABLE"]
     except (KeyError, TypeError):
@@ -951,8 +970,8 @@ def sanitize_python_executable_env(
     detail = f"PYTHONEXECUTABLE={value!r}"
 
     def _degrade(reason: str) -> tuple[str, ...]:
-        if environ is None and base:
-            sys.executable = base
+        if environ is None and target:
+            sys.executable = target
         return (
             f"警告: 检测到继承的 {detail} 与真实解释器不一致，{reason}，"
             "本次按现状继续，依赖包可能找不到、worker 可能拉起错的"
@@ -962,12 +981,15 @@ def sanitize_python_executable_env(
     if env.get(_PYTHON_EXECUTABLE_REEXEC_MARKER) == "1":
         return _degrade("自动重启过仍在")
     args = list(sys.argv if argv is None else argv)
-    if not base or not args or args[0] in ("-c", "-m", "-"):
+    if not target or not args or args[0] in ("-c", "-m", "-"):
         return _degrade("已剔除该变量护住子进程，但当前启动形态无法自动重启")
-    if os.path.abspath(args[0]) == os.path.abspath(base):
+    if os.path.abspath(args[0]) in (
+        os.path.abspath(base) if base else "",
+        os.path.abspath(target),
+    ):
         command = args  # 打包形态：argv[0] 即二进制本身
     else:
-        command = [base, *args]
+        command = [target, *args]
     exec_env = dict(env)
     exec_env[_PYTHON_EXECUTABLE_REEXEC_MARKER] = "1"
     warnings = (
@@ -987,8 +1009,8 @@ def sanitize_python_executable_env(
             "警告: 自动重启失败，本次按现状继续，依赖包可能找不到、"
             "worker 可能拉起错的二进制；请移除上述变量后重新启动。\n"
         )
-        if environ is None and base:
-            sys.executable = base
+        if environ is None and target:
+            sys.executable = target
         if exec_fn is None:
             return (failure,)  # 前面的警告已写过，不重复
         return (*warnings, failure)

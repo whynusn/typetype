@@ -436,18 +436,12 @@ if __name__ == "__main__":
         )
     from src.backend.utils.startup_resources import (
         TARGET_FILE_SIZE_LIMIT,
-        TARGET_STACK_LIMIT,
+        stack_limit_warning,
     )
 
-    if _stack_limit is not None and _stack_limit[1] < TARGET_STACK_LIMIT:
-        _startup_warnings.append(
-            "警告: 进程栈上限过低"
-            f"（{_stack_limit[1] // 1024} KiB），界面深层"
-            "加载可能失败；请提高进程的 RLIMIT_STACK "
-            "硬上限（shell 里 ulimit -s，systemd 单元里 "
-            "LimitSTACK=），或设置 "
-            "TYPETYPE_KEEP_STACK_LIMIT=1 跳过此检查。\n"
-        )
+    _stack_warning = stack_limit_warning(_stack_limit)
+    if _stack_warning is not None:
+        _startup_warnings.append(_stack_warning)
 
     if _fsize_limit is not None and _fsize_limit[1] < TARGET_FILE_SIZE_LIMIT:
         _startup_warnings.append(

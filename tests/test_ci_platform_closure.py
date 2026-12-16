@@ -2861,7 +2861,8 @@ def test_writable_probe_reports_unwritable_dirs(tmp_path: Path) -> None:
         [("配置目录", bad_dir), ("数据目录", bad_dir), ("数据目录", ok_dir)]
     )
     assert len(failures) == 1  # 同目录去重，可写目录不报
-    assert failures[0].label == "配置目录"
+    # 标签合并明说两处同堵（ADR-788）
+    assert failures[0].label == "配置目录/数据目录"
     assert failures[0].path == bad_dir
     assert failures[0].reason
 
@@ -2939,13 +2940,18 @@ def test_unwritable_startup_dirs_warn_but_help_stays_clean(
             text = ""
             while time.monotonic() < deadline:
                 text = err_file.read_text(encoding="utf-8", errors="replace")
-                if "数据目录不可写" in text:
+                if "不可写" in text:
                     break
                 if proc.poll() is not None:
                     break
                 time.sleep(0.2)
-            assert "配置目录不可写" in text
-            assert "数据目录不可写" in text
+            if sys.platform == "darwin":
+                # 配置/数据同根：只探一次、标签合并明说
+                # 两处同堵（ADR-788），不报两遍。
+                assert "配置目录/数据目录不可写" in text
+            else:
+                assert "配置目录不可写" in text
+                assert "数据目录不可写" in text
             assert "可能不落盘" in text
             assert proc.poll() is None  # 警告后继续降级运行，不退出
         finally:
@@ -4539,6 +4545,7 @@ def test_stack_soft_limit_raised_within_hard_limit() -> None:
     from src.backend.utils.startup_resources import (
         raise_stack_soft_limit,
         stack_limit_problem,
+        stack_limit_warning,
     )
 
     mib = 1024 * 1024
@@ -4606,6 +4613,14 @@ def test_stack_soft_limit_raised_within_hard_limit() -> None:
     assert "TYPETYPE_KEEP_STACK_LIMIT=1" in problem
     assert stack_limit_problem((128 * kib, 256 * kib)) is None
     assert stack_limit_problem(None) is None
+    # 警告线 4 MiB：macOS 默认 8176 KiB 不假警告，
+    # 512 KiB 警告，危险线下只退出不重复警告（ADR-788）
+    assert stack_limit_warning((8176 * kib, 8176 * kib)) is None
+    warning = stack_limit_warning((512 * kib, 512 * kib))
+    assert warning is not None and "栈上限过低" in warning
+    assert "TYPETYPE_KEEP_STACK_LIMIT=1" in warning
+    assert stack_limit_warning((128 * kib, 128 * kib)) is None
+    assert stack_limit_warning(None) is None
 
 
 def test_stack_limit_exit_warn_launch_and_escape_hatch(tmp_path: Path) -> None:
@@ -4937,7 +4952,11 @@ def test_process_soft_limit_raised_within_hard_limit() -> None:
     warning = process_limit_warning(thin)
     assert warning is not None and "进程数上限余量过低" in warning
     assert process_limit_warning(ProcessLimitStatus(32, 512, 28, 4096)) is None
-    assert process_limit_warning(ProcessLimitStatus(32, 512, None, 4096)) is not None
+    # 当前数未知（macOS）：512 以下才警告，默认
+    # 1333–2000 不假警告（ADR-788）
+    assert process_limit_warning(ProcessLimitStatus(32, 512, None, 4096)) is None
+    assert process_limit_warning(ProcessLimitStatus(32, 511, None, 4096)) is not None
+    assert process_limit_warning(ProcessLimitStatus(32, 1333, None, 4096)) is None
     assert process_limit_warning(None) is None
 
 
@@ -5927,14 +5946,23 @@ def test_wrong_mode_stdio_launch_and_escape_hatch(tmp_path: Path) -> None:
                 proc.kill()
                 proc.wait(timeout=30)
         shutil.rmtree(home, ignore_errors=True)
-    # 逃生开关：不清除，数据到达 SIGIO 原样杀进程（后果自负）
+    # 逃生开关：不清除，数据到达 SIGIO 原样杀进程（后果自负）。
+    # macOS 管道 O_ASYNC 不投递 SIGIO（ADR-788 CI 实测
+    # wait 满 30 秒超时），杀进程前提只在 Linux 成立；
+    # darwin 只验不警告、存活后正常终止。
     proc, write_fd, err_file, home = launch_async(
         "async-keep", {"TYPETYPE_KEEP_NONBLOCK_STDIO": "1"}
     )
     try:
         time.sleep(2)
         os.write(write_fd, b"hello\n")
-        assert proc.wait(timeout=30) == -signal.SIGIO
+        if sys.platform == "darwin":
+            time.sleep(2)
+            assert proc.poll() is None
+            proc.terminate()
+            proc.wait(timeout=30)
+        else:
+            assert proc.wait(timeout=30) == -signal.SIGIO
     finally:
         os.close(write_fd)
         if proc.poll() is None:
@@ -6142,6 +6170,18 @@ def test_cpu_limit_matrix() -> None:
     assert warning is not None and "已抬升为无上限" in warning
     assert "TYPETYPE_KEEP_CPU_LIMIT=1" in warning
     assert cpu_limit_problem(status) is None
+    # macOS 无穷形态 INT64_MAX：归一为 -1，警告走
+    # 「已抬升为无上限」不印天文秒数（ADR-788）
+    calls.clear()
+    status = raise_cpu_soft_limit(
+        getrlimit_fn=lambda _w: (2, 9223372036854775807),
+        setrlimit_fn=fake_set,
+        environ={},
+    )
+    assert status == CpuLimitStatus(soft_before=2, effective=-1)
+    warning = cpu_limit_warning(status)
+    assert warning is not None and "已抬升为无上限" in warning
+    assert "9223372036854775807" not in warning
     # 软低、硬有限过危险线：抬到硬上限，警告将被杀掉
     calls.clear()
     status = raise_cpu_soft_limit(
@@ -6436,8 +6476,14 @@ def test_inherited_path_launch_and_escape_hatch(tmp_path: Path) -> None:
     proc, seeded, text, _out, marker = launch(
         "keep", ".", {"TYPETYPE_KEEP_INHERITED_PATH": "1"}
     )
-    assert "trojan-fc-list" in marker
-    assert "trojan-loginctl" in marker
+    if sys.platform == "darwin":
+        # fc-list 在 darwin 早退、loginctl 非 macOS
+        # 工具，假工具执行前提不成立（ADR-788 CI
+        # 实测 marker 为空）；只验不警告、播满。
+        assert seeded >= _SEEDED_FULL
+    else:
+        assert "trojan-fc-list" in marker
+        assert "trojan-loginctl" in marker
     assert "PATH 含空/相对条目" not in text
     # --help：警告走 stderr，帮助照常输出退出 0
     proc, seeded, text, out_text, marker = launch("help", ".", argv=("--help",))
@@ -6892,7 +6938,7 @@ def test_relative_temp_env_launch_and_escape_hatch(tmp_path: Path) -> None:
     assert "sanitize_relative_temp_env" not in bootstrap_text
 
 
-def test_python_executable_env_matrix() -> None:
+def test_python_executable_env_matrix(tmp_path: Path) -> None:
     """ADR-784：PYTHONEXECUTABLE 与真实解释器不一致时剔除自重启。"""
     import sys
 
@@ -6937,6 +6983,29 @@ def test_python_executable_env_matrix() -> None:
         exec_fn=lambda cmd, args, exec_env: calls.append((cmd, args, exec_env)),
     )
     assert calls[0][1] == ["/real/python", "--flag"]
+    # venv 形态（ADR-788）：VIRTUAL_ENV 在时重启走
+    # venv 解释器而非宿主 base（走 base 丢 site-
+    # packages）；值恰等于 venv 解释器视为正确不动
+    venv_bin = tmp_path / "venv" / "bin"
+    venv_bin.mkdir(parents=True)
+    venv_python = venv_bin / "python"
+    venv_python.write_text("", encoding="utf-8")
+    env = {"PYTHONEXECUTABLE": "/bin/false", "VIRTUAL_ENV": str(tmp_path / "venv")}
+    calls.clear()
+    sanitize_python_executable_env(
+        env,
+        argv=["main.py"],
+        base_executable="/real/python",
+        exec_fn=lambda cmd, args, exec_env: calls.append((cmd, args, exec_env)),
+    )
+    assert calls[0][0] == str(venv_python)
+    assert calls[0][1] == [str(venv_python), "main.py"]
+    env = {
+        "PYTHONEXECUTABLE": str(venv_python),
+        "VIRTUAL_ENV": str(tmp_path / "venv"),
+    }
+    assert sanitize_python_executable_env(env, base_executable="/real/python") == ()
+    assert env["PYTHONEXECUTABLE"] == str(venv_python)
     # 逃生开关整段跳过、逐字不动
     env = {"PYTHONEXECUTABLE": "/bin/false", "TYPETYPE_KEEP_PYTHONEXECUTABLE": "1"}
     assert sanitize_python_executable_env(env, base_executable="/real/python") == ()
