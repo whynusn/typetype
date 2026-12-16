@@ -36,6 +36,7 @@ Item {
 
         // 文本
         Text {
+            Accessible.ignored: true // ADR-798：控件内层标签，名字由控件本体承载，避免重复播报
             id: textLabel
             anchors.centerIn: parent
             font.pixelSize: size * 0.41

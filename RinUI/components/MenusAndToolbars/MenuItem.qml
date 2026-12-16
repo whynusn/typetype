@@ -88,6 +88,7 @@ MenuItem {
             source: root.icon.source
         }
         Text {
+            Accessible.ignored: true // ADR-798：控件内层标签，名字由控件本体承载，避免重复播报
             id: menuText
             Layout.fillWidth: true
             Layout.alignment: Qt.AlignVCenter | Qt.AlignLeft
@@ -96,6 +97,7 @@ MenuItem {
             wrapMode: Text.NoWrap
         }
         Text {
+            Accessible.ignored: true // ADR-798：控件内层标签，名字由控件本体承载，避免重复播报
             id: shortcutText
             Layout.alignment: Qt.AlignVCenter | Qt.AlignRight
             typography: Typography.Caption

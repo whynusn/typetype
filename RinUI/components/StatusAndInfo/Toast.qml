@@ -102,12 +102,14 @@ Frame {
             spacing: bodyText.wrap ? 0 :12
 
             Text {
+                Accessible.ignored: true // ADR-798：控件内层标签，名字由控件本体承载，避免重复播报
                 id: titleText
                 typography: Typography.BodyStrong
                 text: infoBar.title
                 topPadding: 6
             }
             Text {
+                Accessible.ignored: true // ADR-798：控件内层标签，名字由控件本体承载，避免重复播报
                 id: bodyText
                 property bool wrap: (parent.width - titleText.width - custom.width - 24) < implicitWidth
                 width: wrap ?

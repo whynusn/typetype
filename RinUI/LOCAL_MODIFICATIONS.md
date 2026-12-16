@@ -527,6 +527,16 @@ null 后仍调 `get_theme_name()` 刷 TypeError；`TextArea.qml` background
 
 ---
 
+## 16. 静态文字无障碍（2026-12-16，ADR-798）
+
+**问题**: RinUI `Text` 基于 QtQuick `Text`、无无障碍接口（QQC `Label` 自带 `StaticText`），src 399 处静态文字（弹窗正文、设置说明、成绩数字）读屏全静默；`visible: false` 给了角色后仍留在无障碍树。
+
+**修改**: `Text.qml` 默认 `Accessible.role: StaticText` + `Accessible.name: text` + `Accessible.ignored: text.length === 0 || !visible`；控件内层标签 37 处（Button/CheckBox/Switch/MenuItem/导航/Calendar 系等，名字已由控件本体承载）与 `Icon` 字形、InfoBar/Toast 标题正文、Dialog 标题显式 `Accessible.ignored: true` 覆盖默认；SettingCard 标题/说明、InfoBadge 计数等独立内容保留可读。
+
+**验证**: `tests/test_adr798_static_text_accessible.py` 3 则 + 离屏探针（删除确认弹窗树：Dialog 名 + 正文 StaticText + 按钮无重复；SettingCard/InfoBadge 可读；空/隐藏排除）；全量 pytest 新增失败 0。
+
+---
+
 ## 📊 修改统计
 
 | 维度 | 数值 |

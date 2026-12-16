@@ -64,6 +64,7 @@ Switch {
         Rectangle { width: 40; height: 20; color: "transparent" }  // 占位符
 
         Text {
+            Accessible.ignored: true // ADR-798：控件内层标签，名字由控件本体承载，避免重复播报
             text: (root.text === '') ? root.checked ? checkedText : uncheckedText : root.text
         }
     }

@@ -381,7 +381,7 @@ ColumnLayout {
                         }
                     }
                 }
-                Text { text: "#"; anchors.left: parent.left; anchors.leftMargin: 8; anchors.verticalCenter: parent.verticalCenter }
+                Text { Accessible.ignored: true; text: "#"; anchors.left: parent.left; anchors.leftMargin: 8; anchors.verticalCenter: parent.verticalCenter }
             }
         }
 
@@ -418,7 +418,7 @@ ColumnLayout {
                             }
                         }
                     }
-                    Text { text: modelData.label; Layout.fillWidth: true; verticalAlignment: Text.AlignVCenter }
+                    Text { Accessible.ignored: true; text: modelData.label; Layout.fillWidth: true; verticalAlignment: Text.AlignVCenter }
                 }
             }
 
@@ -437,9 +437,9 @@ ColumnLayout {
                         }
                     }
 
-                    Text { text: "%"; anchors.right: parent.right; anchors.rightMargin: 8; anchors.verticalCenter: parent.verticalCenter }
+                    Text { Accessible.ignored: true; text: "%"; anchors.right: parent.right; anchors.rightMargin: 8; anchors.verticalCenter: parent.verticalCenter }
                 }
-                Text { text: qsTr("Opacity"); Layout.fillWidth: true; verticalAlignment: Text.AlignVCenter }
+                Text { Accessible.ignored: true; text: qsTr("Opacity"); Layout.fillWidth: true; verticalAlignment: Text.AlignVCenter }
             }
         }
     }

@@ -42,6 +42,7 @@ Popup {
         id: delegateComponent
 
         Text {
+            Accessible.ignored: true // ADR-798：控件内层标签，名字由控件本体承载，避免重复播报
             readonly property bool highlighted: Tumbler.displacement < 0.5 && Tumbler.displacement > -0.5
             text: formatText(Tumbler.tumbler.count, modelData)
             color: highlighted? Theme.currentTheme.colors.textOnAccentColor : Theme.currentTheme.colors.textColor

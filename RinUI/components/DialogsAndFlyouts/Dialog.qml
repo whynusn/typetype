@@ -21,6 +21,7 @@ Dialog {
     contentItem: ColumnLayout {
         spacing: 12
         Text {
+            Accessible.ignored: true // ADR-798：控件内层标签，名字由控件本体承载，避免重复播报
             Layout.fillWidth: true
             typography: Typography.Subtitle
             text: root.title

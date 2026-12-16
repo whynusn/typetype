@@ -284,6 +284,7 @@ Item {
             Layout.fillWidth: true
             height: headerBackground.height
             Text {
+                Accessible.ignored: true // ADR-798：控件内层标签，名字由控件本体承载，避免重复播报
                 id: headerTitle
                 anchors.verticalCenter: parent.verticalCenter
                 typography: Typography.Body
@@ -396,6 +397,7 @@ Item {
                 width: gridArea.cellSize
                 height: parent.height
                 Text {
+                    Accessible.ignored: true // ADR-798：控件内层标签，名字由控件本体承载，避免重复播报
                     anchors.centerIn: parent
                     typography: Typography.BodyStrong
                     color: Theme.currentTheme.colors.textColor
@@ -443,6 +445,7 @@ Item {
                         width: weekNumbers.width
                         height: gridArea.cellSize
                         Text {
+                            Accessible.ignored: true // ADR-798：控件内层标签，名字由控件本体承载，避免重复播报
                             anchors.centerIn: parent
                             typography: Typography.Body
                             color: Theme.currentTheme.colors.textSecondaryColor
@@ -521,6 +524,7 @@ Item {
                                 Behavior on color { ColorAnimation { duration: Utils.animationSpeed; easing.type: Easing.OutQuad } }
                             }
                             Text {
+                                Accessible.ignored: true // ADR-798：控件内层标签，名字由控件本体承载，避免重复播报
                                 anchors.centerIn: parent
                                 typography: Typography.Body
                                 color: isSelected ? Theme.currentTheme.colors.textOnAccentColor
@@ -583,6 +587,7 @@ Item {
                                 Behavior on color { ColorAnimation { duration: Utils.animationSpeed; easing.type: Easing.OutQuad } }
                             }
                             Text {
+                                Accessible.ignored: true // ADR-798：控件内层标签，名字由控件本体承载，避免重复播报
                                 anchors.centerIn: parent
                                 typography: Typography.Body
                                 color: isSelected ? Theme.currentTheme.colors.textOnAccentColor : Theme.currentTheme.colors.textColor
@@ -644,6 +649,7 @@ Item {
                 }
             }
             Text {
+                Accessible.ignored: true // ADR-798：控件内层标签，名字由控件本体承载，避免重复播报
                 anchors.centerIn: parent
                 typography: Typography.Body
                 color: !inMonth ? Theme.currentTheme.colors.textSecondaryColor
