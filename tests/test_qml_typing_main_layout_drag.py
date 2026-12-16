@@ -49,7 +49,9 @@ def test_resize_handle_has_keyboard_equivalent_adr452():
     assert "activeFocusOnTab: true" in source
     assert "Keys.onUpPressed: function(event) {" in source
     assert "Keys.onDownPressed: function(event) {" in source
-    assert "root.setUpperPaneHeight(root.upperPaneHeight" in source
+    # ADR-804：上下键收进 _adjustByKeyboard 共用入口（真变才
+    # 播报新高度），仍经 setUpperPaneHeight 钳制。
+    assert "root.setUpperPaneHeight(before + direction * step)" in source
     assert "(root.lineHeight > 0 ? root.lineHeight : 10)" in source
     assert source.count("event.accepted = true") >= 2
 

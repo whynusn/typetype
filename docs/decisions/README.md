@@ -820,6 +820,7 @@
 | 801 | [ComboBox 下拉选项无障碍收口](./801-combobox-popup-accessible.md) | 2026-12-17 | accepted |
 | 802 | [页面结构无障碍收口（标题层级 + 当前页 + 装饰图）](./802-page-structure-accessible.md) | 2026-12-17 | accepted |
 | 803 | [减少动态效果落地（死代码 reducedMotion 接通全链）](./803-reduced-motion.md) | 2026-12-17 | accepted |
+| 804 | [自定义可聚焦项无障碍收口（静默 Tab 站）](./804-custom-focusable-accessible.md) | 2026-12-17 | accepted |
 
 ---
 

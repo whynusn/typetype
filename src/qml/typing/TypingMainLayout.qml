@@ -108,6 +108,18 @@ Item {
             Math.min(upperPaneMaxHeight, height));
     }
 
+    // ADR-804：分隔条读屏描述的单一事实源——行高已知时报行数
+    // （与键盘步长同口径），未知时报像素；高度被毒化时不报假数。
+    function upperPaneHeightDescription() {
+        if (typeof root.upperPaneHeight !== "number"
+                || !isFinite(root.upperPaneHeight))
+            return "";
+        if (root.lineHeight > 0 && isFinite(root.lineHeight))
+            return qsTr("约 %1 行").arg(
+                Math.round(root.upperPaneHeight / root.lineHeight));
+        return qsTr("%1 像素").arg(Math.round(root.upperPaneHeight));
+    }
+
     // ---- 布局内对象转发（别名）----
     property alias toolLine: toolLineItem
     property alias upperPane: upperPaneItem
@@ -263,22 +275,42 @@ Item {
                             // 调节的快路）；鼠标点柄同步键盘焦点（ADR-449
                             // I4 同款）。
                             activeFocusOnTab: true
+                            // ADR-804：拖动柄是 Tab 站，此前 MouseArea
+                            // 无读屏接口、获焦静默、当前高度无从得知。
+                            // Splitter 角色 + 名 + 高度描述；键盘调
+                            // 高度后主动播报新高度（无 value 接口，
+                            // description 变化读屏不会自己念），
+                            // 钳制到界、高度没变时不播免刷屏。
+                            Accessible.role: Accessible.Splitter
+                            Accessible.name: qsTr("上栏高度")
+                            Accessible.description:
+                                root.upperPaneHeightDescription()
                             // ADR-791：获焦跟随滚动（见 leftFlickable；
                             // 以分隔线整行判定，拖动柄只有 10px 高）。
                             onActiveFocusChanged: {
                                 if (activeFocus)
                                     leftFlickable.ensureItemVisible(upperPaneResizeHandle)
                             }
-                            Keys.onUpPressed: function(event) {
+                            function _adjustByKeyboard(direction, modifiers) {
                                 var step = (root.lineHeight > 0 ? root.lineHeight : 10)
-                                    * (event.modifiers & Qt.ShiftModifier ? 5 : 1)
-                                root.setUpperPaneHeight(root.upperPaneHeight - step)
+                                    * (modifiers & Qt.ShiftModifier ? 5 : 1)
+                                var before = root.upperPaneHeight
+                                root.setUpperPaneHeight(before + direction * step)
+                                // ADR-804：真变了才播报新高度。
+                                if (root.upperPaneHeight !== before) {
+                                    var message =
+                                        root.upperPaneHeightDescription()
+                                    if (message.length > 0)
+                                        Accessible.announce(message,
+                                                            Accessible.Polite)
+                                }
+                            }
+                            Keys.onUpPressed: function(event) {
+                                _adjustByKeyboard(-1, event.modifiers)
                                 event.accepted = true
                             }
                             Keys.onDownPressed: function(event) {
-                                var step = (root.lineHeight > 0 ? root.lineHeight : 10)
-                                    * (event.modifiers & Qt.ShiftModifier ? 5 : 1)
-                                root.setUpperPaneHeight(root.upperPaneHeight + step)
+                                _adjustByKeyboard(1, event.modifiers)
                                 event.accepted = true
                             }
 

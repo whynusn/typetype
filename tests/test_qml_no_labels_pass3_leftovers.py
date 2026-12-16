@@ -88,13 +88,16 @@ def test_param_inputs_disabled_only_by_own_card_flag():
 
 def test_resize_handle_shift_accelerates_by_five_lines():
     source = _read(LAYOUT)
-    # 上下键各一处 Shift 判定，步长 = 行高（为 0 时退 10px）× 5；
-    # 无 Shift 时乘 1，与 ADR-452 行为一致；钳制仍走 setUpperPaneHeight。
-    assert source.count("Qt.ShiftModifier") == 2
-    assert source.count("* (event.modifiers & Qt.ShiftModifier ? 5 : 1)") == 2
-    assert source.count("var step = (root.lineHeight > 0 ? root.lineHeight : 10)") == 2
-    assert "root.setUpperPaneHeight(root.upperPaneHeight - step)" in source
-    assert "root.setUpperPaneHeight(root.upperPaneHeight + step)" in source
+    # ADR-804：上下键收进 _adjustByKeyboard 共用入口，Shift
+    # 判定只剩一处，步长 = 行高（为 0 时退 10px）× 5；无
+    # Shift 时乘 1，与 ADR-452 行为一致；钳制仍走
+    # setUpperPaneHeight，方向由 ±1 传入。
+    assert source.count("Qt.ShiftModifier") == 1
+    assert source.count("* (modifiers & Qt.ShiftModifier ? 5 : 1)") == 1
+    assert source.count("var step = (root.lineHeight > 0 ? root.lineHeight : 10)") == 1
+    assert "root.setUpperPaneHeight(before + direction * step)" in source
+    assert "_adjustByKeyboard(-1, event.modifiers)" in source
+    assert "_adjustByKeyboard(1, event.modifiers)" in source
     # 事件仍受理，不冒泡到页面快捷键。
     assert source.count("event.accepted = true") >= 2
 

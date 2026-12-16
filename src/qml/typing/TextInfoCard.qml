@@ -22,6 +22,19 @@ Frame {
     // 整卡 MouseArea 独占，键盘打不开卡片，也就够不到「复制预览」按钮；
     // 现 Enter/Space 与鼠标同入口翻 _expanded，焦点环 2px 主色描边。
     activeFocusOnTab: true
+    // ADR-804：卡片是 Tab 站 + Enter/Space 翻展开态，此前读屏
+    // 接口是无名 Border，获焦静默、展开态只在 chevron 图标里。
+    // 名取标题，字数与展开态进 description；无 expanded 属性
+    // （ADR-802 实证），展开态同时走 checkable/checked。
+    // 无内容时翻不动，不报 checkable 免得读屏许诺假动作。
+    Accessible.role: Accessible.Button
+    Accessible.name: root.title
+    Accessible.description: root.content.length > 0
+        ? qsTr("%1字，%2").arg(root.charCount)
+            .arg(root._expanded ? qsTr("已展开") : qsTr("已折叠"))
+        : qsTr("%1字").arg(root.charCount)
+    Accessible.checkable: root.content.length > 0
+    Accessible.checked: root.content.length > 0 && root._expanded
     Keys.onReturnPressed: function(event) { _toggleExpanded(); event.accepted = true }
     Keys.onEnterPressed: function(event) { _toggleExpanded(); event.accepted = true }
     Keys.onSpacePressed: function(event) { _toggleExpanded(); event.accepted = true }
@@ -166,6 +179,11 @@ Frame {
                 // 两端，几何走 FocusScroll 单点钳制。Enter/Space
                 // 不接，冒泡回卡片仍是展开/折叠。
                 activeFocusOnTab: contentHeight > height
+                // ADR-804：溢出时是 Tab 站，此前无读屏接口、获焦
+                // 静默；名报清这是可滚的预览区，正文仍由内层
+                // Text 的 StaticText 承载，不重复。
+                Accessible.role: Accessible.Pane
+                Accessible.name: qsTr("文本预览")
                 Keys.onPressed: function(event) {
                     var action = ""
                     if (event.key === Qt.Key_Up) action = "up"
