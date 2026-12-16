@@ -74,11 +74,25 @@ if __name__ == "__main__":
         safe_write,
         sanitize_dynamic_linker_env,
         sanitize_inherited_path,
+        sanitize_python_executable_env,
         sanitize_relative_temp_env,
         sanitize_special_env_files,
     )
 
     ensure_inherited_process_state()
+    # ADR-784：继承的 PYTHONEXECUTABLE——非空
+    # 时解释器原样把它当 sys.executable、安装
+    # 前缀按它的路径推导，从带内嵌 Python 的
+    # 宿主拉起时 venv site-packages 整段丢失
+    # （实测播种 1/114 后 PySide6 导入裸
+    # traceback），worker/更新重启也拉起错的
+    # 二进制。必须排在一切自重启（链接器/
+    # locale）与 worker 分发之前：那些重启
+    # 命令都以 sys.executable 拼。与真实解释
+    # 器不一致时剔除并自重启一次明说，未设/
+    # 空串/恰等于真实值逐字不动。
+    for _python_executable_warning in sanitize_python_executable_env():
+        safe_write(sys.stderr, _python_executable_warning)
     # ADR-781：继承的动态链接器搜索路径空/相对
     # 条目——LD_LIBRARY_PATH 的空条目（首尾冒号）
     # 与相对条目指当前目录，Qt 导入加载的

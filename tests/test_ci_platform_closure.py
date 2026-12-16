@@ -2684,9 +2684,10 @@ def test_inherited_state_wiring_before_everything() -> None:
     # 定时器警告、ADR-778 特殊环境文件警告、ADR-779
     # CPU 时间上限错误/警告、ADR-780 PATH 相对条目
     # 警告、ADR-781 动态链接器路径警告、ADR-783 相对
-    # 临时目录警告同走 safe_write
-    # （4 → 5 → 6 → 7 → 9 → 10 → 11 → 13 → 14 → 15 → 16 → 18 → 19 → 21 → 22 → 23 → 24）
-    assert len(re.findall(r"safe_write\(\s*sys\.", main_text)) == 24
+    # 临时目录警告、ADR-784 PYTHONEXECUTABLE
+    # 警告同走 safe_write
+    # （4 → 5 → 6 → 7 → 9 → 10 → 11 → 13 → 14 → 15 → 16 → 18 → 19 → 21 → 22 → 23 → 24 → 25）
+    assert len(re.findall(r"safe_write\(\s*sys\.", main_text)) == 25
     # 程序化 bootstrap 不改宿主进程的流与 umask
     bootstrap_text = main_text[main_text.index("def bootstrap(") :]
     assert "ensure_inherited_process_state" not in bootstrap_text
@@ -6694,3 +6695,178 @@ def test_relative_temp_env_launch_and_escape_hatch(tmp_path: Path) -> None:
     )
     bootstrap_text = main_text[main_text.index("def bootstrap(") :]
     assert "sanitize_relative_temp_env" not in bootstrap_text
+
+
+def test_python_executable_env_matrix() -> None:
+    """ADR-784：PYTHONEXECUTABLE 与真实解释器不一致时剔除自重启。"""
+    import sys
+
+    sys.path.insert(0, str(ROOT))
+    from src.backend.utils.inherited_state import sanitize_python_executable_env
+
+    # 未设/空串/恰等于真实解释器：逐字不动、不警告
+    for env in (
+        {},
+        {"PYTHONEXECUTABLE": ""},
+        {"PYTHONEXECUTABLE": "/real/python"},
+    ):
+        before = dict(env)
+        assert sanitize_python_executable_env(env, base_executable="/real/python") == ()
+        assert env == before
+    # 不一致：删变量、以真实解释器重构命令自重启一次、防环标记入环境
+    env = {"PYTHONEXECUTABLE": "/bin/false", "KEEP": "1"}
+    calls: list = []
+    warnings = sanitize_python_executable_env(
+        env,
+        argv=["main.py", "--help"],
+        base_executable="/real/python",
+        exec_fn=lambda cmd, args, exec_env: calls.append((cmd, args, exec_env)),
+    )
+    assert env == {"KEEP": "1"}
+    assert calls == [
+        (
+            "/real/python",
+            ["/real/python", "main.py", "--help"],
+            {"KEEP": "1", "TYPETYPE_PYTHONEXECUTABLE_REEXEC": "1"},
+        )
+    ]
+    assert "PYTHONEXECUTABLE='/bin/false'" in warnings[0]
+    assert "TYPETYPE_KEEP_PYTHONEXECUTABLE=1" in warnings[0]
+    # 打包形态 argv[0] 即真实二进制：原样重跑
+    env = {"PYTHONEXECUTABLE": "/bin/false"}
+    calls.clear()
+    sanitize_python_executable_env(
+        env,
+        argv=["/real/python", "--flag"],
+        base_executable="/real/python",
+        exec_fn=lambda cmd, args, exec_env: calls.append((cmd, args, exec_env)),
+    )
+    assert calls[0][1] == ["/real/python", "--flag"]
+    # 逃生开关整段跳过、逐字不动
+    env = {"PYTHONEXECUTABLE": "/bin/false", "TYPETYPE_KEEP_PYTHONEXECUTABLE": "1"}
+    assert sanitize_python_executable_env(env, base_executable="/real/python") == ()
+    assert env["PYTHONEXECUTABLE"] == "/bin/false"
+    # 已重启过仍不一致 / 形态无法重构 / exec 失败：删变量明说降级、不再重启
+    for env, argv, exec_fn in (
+        (
+            {
+                "PYTHONEXECUTABLE": "/bin/false",
+                "TYPETYPE_PYTHONEXECUTABLE_REEXEC": "1",
+            },
+            ["main.py"],
+            None,
+        ),
+        ({"PYTHONEXECUTABLE": "/bin/false"}, ["-c"], None),
+        ({"PYTHONEXECUTABLE": "/bin/false"}, ["main.py"], _raise_os_error),
+    ):
+        warnings = sanitize_python_executable_env(
+            env,
+            argv=argv,
+            base_executable="/real/python",
+            exec_fn=exec_fn,
+        )
+        assert "PYTHONEXECUTABLE" not in env
+        assert (
+            warnings
+            and "PYTHONEXECUTABLE" in warnings[0]
+            or "自动重启失败" in (warnings[-1])
+        )
+
+
+def _raise_os_error(cmd: str, args: list, exec_env: dict) -> None:
+    raise OSError("exec denied")
+
+
+def test_python_executable_env_launch_and_escape_hatch(tmp_path: Path) -> None:
+    """ADR-784：PYTHONEXECUTABLE=/bin/false 时警告自重启播满；逃生开关原样崩。"""
+    import os
+    import shutil
+    import subprocess
+    import sys
+    import time
+
+    def launch(name: str, extra_env=None, argv=()):
+        home = tmp_path / name
+        home.mkdir()
+        (home / "run").mkdir()
+        work = tmp_path / f"{name}-work"
+        work.mkdir()
+        env = {
+            **os.environ,
+            "HOME": str(home),
+            "XDG_CONFIG_HOME": str(home / ".config"),
+            "XDG_DATA_HOME": str(home / ".local" / "share"),
+            "XDG_CACHE_HOME": str(home / ".cache"),
+            "XDG_RUNTIME_DIR": str(home / "run"),
+            "QT_QPA_PLATFORM": "offscreen",
+            "PYTHONEXECUTABLE": "/bin/false",
+            **(extra_env or {}),
+        }
+        err_file = tmp_path / f"{name}-stderr.txt"
+        out_file = tmp_path / f"{name}-stdout.txt"
+        with (
+            err_file.open("w", encoding="utf-8") as err_handle,
+            out_file.open("w", encoding="utf-8") as out_handle,
+        ):
+            proc = subprocess.Popen(
+                [sys.executable, str(ROOT / "main.py"), *argv],
+                cwd=work,
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=out_handle,
+                stderr=err_handle,
+            )
+            try:
+                deadline = time.monotonic() + 60
+                seeded = 0
+                while time.monotonic() < deadline:
+                    seeded = len([p for p in home.rglob("*") if p.is_file()])
+                    if seeded >= 100 and proc.poll() is None:
+                        break
+                    if proc.poll() is not None:
+                        break
+                    time.sleep(0.2)
+                text = err_file.read_text(encoding="utf-8", errors="replace")
+                out_text = out_file.read_text(encoding="utf-8", errors="replace")
+                seeded = len([p for p in home.rglob("*") if p.is_file()])
+                shutil.rmtree(home, ignore_errors=True)
+                return proc, seeded, text, out_text
+            finally:
+                if proc.poll() is None:
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=30)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                        proc.wait(timeout=30)
+
+    # 不一致值：剔除自重启、警告明说、播满存活
+    proc, seeded, text, _out = launch("bad")
+    assert seeded >= 100
+    assert "PYTHONEXECUTABLE='/bin/false'" in text
+    assert "TYPETYPE_KEEP_PYTHONEXECUTABLE=1" in text
+    assert "Traceback" not in text
+    # 恰等于真实解释器：逐字不动、不警告、播满
+    proc, seeded, text, _out = launch("exact", {"PYTHONEXECUTABLE": sys.executable})
+    assert seeded >= 100
+    assert "PYTHONEXECUTABLE" not in text
+    # 逃生开关：不剔除不警告，venv 前缀丢失原样崩
+    proc, seeded, text, _out = launch("keep", {"TYPETYPE_KEEP_PYTHONEXECUTABLE": "1"})
+    assert proc.returncode == 1
+    assert seeded < 100
+    assert "与真实解释器不一致" not in text
+    # --help：预检在 CLI 判定之前，警告走 stderr，帮助照常退出 0
+    proc, seeded, text, out_text = launch("help", argv=("--help",))
+    assert proc.returncode == 0
+    assert "用法" in out_text
+    assert "PYTHONEXECUTABLE='/bin/false'" in text
+    # 接线顺序：净化在链接器自重启与 worker 分发之前，bootstrap 不改宿主
+    main_text = (ROOT / "main.py").read_text(encoding="utf-8")
+    assert main_text.index("sanitize_python_executable_env()") < main_text.index(
+        "sanitize_dynamic_linker_env()"
+    )
+    assert main_text.index("sanitize_python_executable_env()") < main_text.index(
+        "_dispatch_worker(sys.argv)"
+    )
+    bootstrap_text = main_text[main_text.index("def bootstrap(") :]
+    assert "sanitize_python_executable_env" not in bootstrap_text

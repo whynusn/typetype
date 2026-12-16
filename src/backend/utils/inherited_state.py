@@ -180,6 +180,29 @@ cwd/tmp），本应用的更新下载/暂存/updater
 开关 TYPETYPE_KEEP_RELATIVE_TEMP_DIR=1
 整段跳过。相对 ``XDG_RUNTIME_DIR`` 实测
 被 Qt 当未设置忽略，不在此判定。
+
+继承的 ``PYTHONEXECUTABLE``（ADR-784）：
+该变量非空时 CPython 把它原样当
+``sys.executable``，且安装前缀按它的路径
+推导——从带内嵌 Python 的宿主（Blender/
+FreeCAD/QGIS 类应用为子进程预置此变量）
+或包装脚本拉起时，值指向宿主的解释器，
+venv 的 ``pyvenv.cfg`` 找不到、site-packages
+整段丢失，实测 ``PYTHONEXECUTABLE=/bin/false``
+与指向系统 python 两形态播种 1/114 后
+PySide6 导入裸 traceback；即便导入侥幸
+成功，worker 子进程与更新重启也以
+``sys.executable`` 拉起，会跑错二进制。
+真实被拉起的解释器保存在
+``sys._base_executable``；变量非空且与它
+不一致时剔除变量、带防环标记以真实解释器
+自重启一次并明说，子进程继承净化后环境。
+未设、空串（解释器本就忽略）与恰等于真实
+解释器的值逐字不动；已重启过仍不一致、
+启动形态无法重构或 exec 失败时明说降级、
+删变量并把 ``sys.executable`` 修回真实值
+护住子进程。逃生开关
+TYPETYPE_KEEP_PYTHONEXECUTABLE=1 整段跳过。
 """
 
 from __future__ import annotations
@@ -202,6 +225,7 @@ __all__ = [
     "restore_ignored_signal_dispositions",
     "sanitize_dynamic_linker_env",
     "sanitize_inherited_path",
+    "sanitize_python_executable_env",
     "sanitize_relative_temp_env",
     "sanitize_special_env_files",
     "safe_write",
@@ -870,6 +894,101 @@ def sanitize_dynamic_linker_env(
             "警告: 自动重启失败，本次按现状继续，当前目录里的同名库"
             "仍可能被加载；请移除上述条目后重新启动。\n"
         )
+        if exec_fn is None:
+            return (failure,)  # 前面的警告已写过，不重复
+        return (*warnings, failure)
+    return warnings
+
+
+_PYTHON_EXECUTABLE_ESCAPE_HATCH = "TYPETYPE_KEEP_PYTHONEXECUTABLE"
+_PYTHON_EXECUTABLE_REEXEC_MARKER = "TYPETYPE_PYTHONEXECUTABLE_REEXEC"
+
+
+def sanitize_python_executable_env(
+    environ: MutableMapping[str, str] | None = None,
+    *,
+    argv: Sequence[str] | None = None,
+    base_executable: str | None = None,
+    exec_fn: Callable[[str, list[str], dict[str, str]], None] | None = None,
+) -> tuple[str, ...]:
+    """剔除与真实解释器不一致的 PYTHONEXECUTABLE 并自重启一次（ADR-784）。
+
+    ``PYTHONEXECUTABLE`` 非空时 CPython 原样把它当
+    ``sys.executable``、安装前缀按它的路径推导：
+    指向宿主/系统解释器时 venv 的 site-packages
+    整段丢失（实测播种 1/114 后 PySide6 导入裸
+    traceback），worker 与更新重启也会拉起错的
+    二进制。真实被拉起的解释器在
+    ``sys._base_executable``；变量非空且与它不
+    一致时删变量、带防环标记以真实解释器自重启
+    一次并明说。未设、空串与恰等于真实解释器
+    的值逐字不动。已重启过仍不一致、启动形态
+    无法重构、真实解释器取不到或 exec 失败时
+    明说降级：删变量护住子进程，并把本进程
+    ``sys.executable`` 修回真实值（仅真实环境
+    调用时）。逃生开关整段跳过；守卫不成为新
+    启动失败源。返回警告清单（真 exec 成功时
+    不返回，警告已先写 stderr；注入 ``exec_fn``
+    时只返回清单）。
+    """
+    env = os.environ if environ is None else environ
+    if env.get(_PYTHON_EXECUTABLE_ESCAPE_HATCH) == "1":
+        return ()
+    value = env.get("PYTHONEXECUTABLE")
+    if not value:
+        return ()
+    base = (
+        getattr(sys, "_base_executable", "") or ""
+        if base_executable is None
+        else base_executable
+    )
+    if value == base:
+        return ()
+    try:
+        del env["PYTHONEXECUTABLE"]
+    except (KeyError, TypeError):
+        return ()
+    detail = f"PYTHONEXECUTABLE={value!r}"
+
+    def _degrade(reason: str) -> tuple[str, ...]:
+        if environ is None and base:
+            sys.executable = base
+        return (
+            f"警告: 检测到继承的 {detail} 与真实解释器不一致，{reason}，"
+            "本次按现状继续，依赖包可能找不到、worker 可能拉起错的"
+            "二进制；请从环境中移除该变量后重新启动。\n",
+        )
+
+    if env.get(_PYTHON_EXECUTABLE_REEXEC_MARKER) == "1":
+        return _degrade("自动重启过仍在")
+    args = list(sys.argv if argv is None else argv)
+    if not base or not args or args[0] in ("-c", "-m", "-"):
+        return _degrade("已剔除该变量护住子进程，但当前启动形态无法自动重启")
+    if os.path.abspath(args[0]) == os.path.abspath(base):
+        command = args  # 打包形态：argv[0] 即二进制本身
+    else:
+        command = [base, *args]
+    exec_env = dict(env)
+    exec_env[_PYTHON_EXECUTABLE_REEXEC_MARKER] = "1"
+    warnings = (
+        f"警告: 检测到继承的 {detail} 与真实解释器不一致，已剔除并"
+        "自动重启一次：安装前缀与 worker 拉起不再被它带偏。"
+        "如确需保留，设置 TYPETYPE_KEEP_PYTHONEXECUTABLE=1。\n",
+    )
+    # 真 exec 成功即替换进程镜像，警告必须先落盘；
+    # 注入 exec_fn（门禁）时不写 stderr，只返回清单。
+    if exec_fn is None:
+        safe_write(sys.stderr, warnings[0])
+    run = exec_fn if exec_fn is not None else os.execvpe
+    try:
+        run(command[0], command, exec_env)
+    except OSError:
+        failure = (
+            "警告: 自动重启失败，本次按现状继续，依赖包可能找不到、"
+            "worker 可能拉起错的二进制；请移除上述变量后重新启动。\n"
+        )
+        if environ is None and base:
+            sys.executable = base
         if exec_fn is None:
             return (failure,)  # 前面的警告已写过，不重复
         return (*warnings, failure)
