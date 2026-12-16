@@ -369,7 +369,8 @@ class TestExistingEightColumnsUntouched:
 
     def test_right_click_copy_and_empty_state_unchanged(self) -> None:
         code = _read(RECENT)
-        assert "acceptedButtons: Qt.RightButton" in code
+        # ADR-790：左键点行同步焦点行，右键仍复制该行。
+        assert "acceptedButtons: Qt.LeftButton | Qt.RightButton" in code
         assert "copyToClipboard(data.scoreText)" in code
         assert "暂无历史记录" in code
         assert "Layout.minimumHeight: 60" in code

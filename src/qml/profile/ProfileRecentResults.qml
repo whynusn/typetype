@@ -1296,8 +1296,16 @@ Frame {
             }
         }
 
+        // ADR-790：全仓最后一个不可键盘到达的 ListView——此前 Tab
+        // 进不来、方向键滚不了、右键复制只有鼠标路径。口径与
+        // HistoryArea（ADR-449）/字体列表（ADR-448）一致：列表整体
+        // 进 Tab 链，上下键移焦点行，Enter/Space/Ctrl+C 复制当前行
+        // 成绩，焦点环只在列表持有键盘焦点时描；无选中态，焦点行
+        // 与斑马纹底色分离。获焦/模型晚到补首行、缩短钳末行
+        // （ADR-789 同款守卫）。
         ListView {
             id: historyList
+            objectName: "profileHistoryList"
             Layout.fillWidth: true
             Layout.preferredHeight: Math.min(count * 36, 240)
             Layout.minimumHeight: 60
@@ -1306,12 +1314,62 @@ Frame {
             visible: typingHistoryRecords.length > 0
             model: typingHistoryRecords
 
+            keyNavigationEnabled: true
+            activeFocusOnTab: true
+            onActiveFocusChanged: {
+                if (activeFocus && currentIndex < 0 && count > 0)
+                    currentIndex = 0
+            }
+            onCountChanged: {
+                if (!activeFocus) return
+                if (currentIndex < 0 && count > 0)
+                    currentIndex = 0
+                else if (currentIndex >= count)
+                    currentIndex = count - 1
+            }
+            Keys.onReturnPressed: function(event) { _copyCurrentRow(); event.accepted = true }
+            Keys.onEnterPressed: function(event) { _copyCurrentRow(); event.accepted = true }
+            Keys.onSpacePressed: function(event) { _copyCurrentRow(); event.accepted = true }
+            Keys.onPressed: function(event) {
+                if ((event.modifiers & Qt.ControlModifier) !== 0 && event.key === Qt.Key_C) {
+                    _copyCurrentRow()
+                    event.accepted = true
+                }
+            }
+
+            function _copyCurrentRow() {
+                if (currentIndex < 0 || currentIndex >= count) return
+                _copyRowData(typingHistoryRecords[currentIndex])
+            }
+
+            function _copyRowData(data) {
+                if (!appBridge) return
+                if (data && typeof data.scoreText === "string"
+                        && data.scoreText
+                        && data.scoreText.length <= 100000
+                        && typeof appBridge.copyToClipboard
+                            === "function") {
+                    // ADR-639：复制真落地才报成功。
+                    var copied = appBridge.copyToClipboard(data.scoreText);
+                    if (Window.window && Window.window.appNotificationManager)
+                        Window.window.appNotificationManager.show(copied === true ? Severity.Success : Severity.Warning, "", copied === true ? qsTr("已复制到剪贴板") : qsTr("复制失败"), 1600);
+                }
+            }
+
             delegate: Rectangle {
                 width: historyList.width
                 height: 36
                 color: index % 2 === 0
                     ? "transparent"
                     : Theme.currentTheme.colors.subtleColor
+                // ADR-790：键盘焦点环（ADR-448/449 同款 2px 主色描边，
+                // 只在列表获焦时描当前行；边框画在行内不推布局）。
+                readonly property bool rowFocused:
+                    ListView.isCurrentItem && historyList.activeFocus
+                border.color: rowFocused
+                    ? Theme.currentTheme.colors.primaryColor
+                    : "transparent"
+                border.width: rowFocused ? 2 : 0
 
                 property var rowData: modelData
 
@@ -1606,21 +1664,16 @@ Frame {
 
                 MouseArea {
                     anchors.fill: parent
-                    acceptedButtons: Qt.RightButton
+                    acceptedButtons: Qt.LeftButton | Qt.RightButton
                     propagateComposedEvents: true
                     onClicked: (mouse) => {
-                        if (mouse.button !== Qt.RightButton || !appBridge) return;
-                        var data = modelData;
-                        if (data && typeof data.scoreText === "string"
-                                && data.scoreText
-                                && data.scoreText.length <= 100000
-                                && typeof appBridge.copyToClipboard
-                                    === "function") {
-                            // ADR-639：复制真落地才报成功。
-                            var copied = appBridge.copyToClipboard(data.scoreText);
-                            if (Window.window && Window.window.appNotificationManager)
-                                Window.window.appNotificationManager.show(copied === true ? Severity.Success : Severity.Warning, "", copied === true ? qsTr("已复制到剪贴板") : qsTr("复制失败"), 1600);
-                        }
+                        // ADR-790：点行同步键盘焦点行（ADR-448 同款），
+                        // 点后方向键从该行继续走；右键在同步后复制该行，
+                        // 复制口径与键盘路径共用 _copyRowData。
+                        historyList.currentIndex = index
+                        historyList.forceActiveFocus()
+                        if (mouse.button === Qt.RightButton)
+                            historyList._copyRowData(modelData)
                     }
                 }
             }

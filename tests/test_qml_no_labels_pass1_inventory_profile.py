@@ -290,9 +290,12 @@ def test_recent_missing_value_fallback_dash():
 
 def test_recent_right_click_copy():
     code = _code(_read(RECENT))
-    # 右键行复制成绩文本：只认右键、无桥接或无成绩文本时不复制不通知。
-    assert "acceptedButtons: Qt.RightButton" in code
-    assert "if (mouse.button !== Qt.RightButton || !appBridge) return;" in code
+    # 右键行复制成绩文本：无桥接或无成绩文本时不复制不通知。
+    # ADR-790：左键点行同步键盘焦点行，右键同步后复制该行，
+    # 复制口径与键盘路径共用 _copyRowData。
+    assert "acceptedButtons: Qt.LeftButton | Qt.RightButton" in code
+    assert "if (mouse.button === Qt.RightButton)" in code
+    assert "historyList._copyRowData(modelData)" in code
     assert 'if (data && typeof data.scoreText === "string"' in code
     # ADR-639：成功反馈只认复制真落地，失败报「复制失败」。
     assert "var copied = appBridge.copyToClipboard(data.scoreText);" in code
