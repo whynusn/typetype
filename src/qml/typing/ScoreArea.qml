@@ -36,53 +36,74 @@ QQC.Pane {
         // ADR-449（R4 第三遍，I8）：6 个成绩 pill 是纯展示——此前是可勾选
         // 的 RoundButton，默认进 Tab 链，每次 Tab 白停 6 次，Space/Enter
         // 还会翻转 checked → highlighted 高亮，无功能、无反馈、无恢复；
-        // 现不进 Tab 链、不可勾选（checked: true 保留，外观不变）。
+        // 现不进 Tab 链、不可勾选。ADR-805：高亮改 highlighted 直给
+        // （不再借 checked，读屏不再报「已勾选的按钮」假动作），角色
+        // 改 StaticText、名取可见文字，focusPolicy NoFocus 鼠标点
+        // 也不抢焦点——纯展示就只报数值。
         PillButton {
             id: typeSpeed
             text: qsTr("速度: %1").arg(appBridge ? appBridge.typeSpeed.toFixed(2) : "0.00")
-            checked: true
+            highlighted: true
             activeFocusOnTab: false
             checkable: false
+            focusPolicy: Qt.NoFocus
+            Accessible.role: Accessible.StaticText
+            Accessible.name: text
             Layout.alignment: Qt.AlignVCenter
         }
         PillButton {
             id: keyStroke
             text: qsTr("击键: %1").arg(appBridge ? appBridge.keyStroke.toFixed(2) : "0.00")
-            checked: true
+            highlighted: true
             activeFocusOnTab: false
             checkable: false
+            focusPolicy: Qt.NoFocus
+            Accessible.role: Accessible.StaticText
+            Accessible.name: text
             Layout.alignment: Qt.AlignVCenter
         }
         PillButton {
             id: codeLength
             text: qsTr("码长: %1").arg(appBridge ? appBridge.codeLength.toFixed(2) : "0.00")
-            checked: true
+            highlighted: true
             activeFocusOnTab: false
             checkable: false
+            focusPolicy: Qt.NoFocus
+            Accessible.role: Accessible.StaticText
+            Accessible.name: text
             Layout.alignment: Qt.AlignVCenter
         }
         PillButton {
             id: keyAccuracy
             text: qsTr("键准: %1").arg(appBridge ? appBridge.keyAccuracy.toFixed(1) : "0.0")
-            checked: true
+            highlighted: true
             activeFocusOnTab: false
             checkable: false
+            focusPolicy: Qt.NoFocus
+            Accessible.role: Accessible.StaticText
+            Accessible.name: text
             Layout.alignment: Qt.AlignVCenter
         }
         PillButton {
             id: charNum
             text: qsTr("字数: %1").arg(appBridge ? appBridge.charNum : 0)
-            checked: true
+            highlighted: true
             activeFocusOnTab: false
             checkable: false
+            focusPolicy: Qt.NoFocus
+            Accessible.role: Accessible.StaticText
+            Accessible.name: text
             Layout.alignment: Qt.AlignVCenter
         }
         PillButton {
             id: totalTime
             text: qsTr("用时: %1").arg(appBridge ? appBridge.totalTime.toFixed(2) : "0.00")
-            checked: true
+            highlighted: true
             activeFocusOnTab: false
             checkable: false
+            focusPolicy: Qt.NoFocus
+            Accessible.role: Accessible.StaticText
+            Accessible.name: text
             Layout.alignment: Qt.AlignVCenter
         }
     }

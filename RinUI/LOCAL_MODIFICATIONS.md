@@ -567,6 +567,16 @@ null 后仍调 `get_theme_name()` 刷 TypeError；`TextArea.qml` background
 
 ---
 
+## 20. InfoBadge 纯展示无障碍（2026-12-17，ADR-805）
+
+**问题**: InfoBadge 本体无无障碍接口，计数靠内层 Text 散读成裸数字（是什么无从得知），图标形态（severity 图标）内层 Icon 已 ignored、读屏全静默。
+
+**修改**: `InfoBadge.qml` 本体 StaticText + 名（有计数报计数、调用方应覆盖 `Accessible.name` 补语义；无计数报 severity 词 成功/警告/错误/提示；dot 纯装饰 ignored 不进树），内层计数 Text ignored 防重复播报。成绩 pill 与薄弱字语义名在应用侧。
+
+**验证**: `tests/test_adr805_display_only_accessible.py` 4 则 + 离屏探针（警告/成功/99+ 各一节点、dot 不在树、薄弱字卡「的 错 5 次」）；全量 pytest 新增失败 0。
+
+---
+
 ## 📊 修改统计
 
 | 维度 | 数值 |

@@ -64,6 +64,10 @@ Frame {
                 spacing: 8
 
                 InfoBadge {
+                    // ADR-805：徽章裸数字补语义——此前读屏只听「5」，
+                    // 不知道是该字错的次数（相邻文字只有已打次数/
+                    // 平均耗时/错误率，错次只在徽章里）。
+                    Accessible.name: qsTr("%1 错 %2 次").arg(ch).arg(errorCharCount)
                     count: errorCharCount
                     severity: errorRate > 20 ? Severity.Error : (errorRate > 10 ? Severity.Warning : Severity.Success)
                     Layout.alignment: Qt.AlignVCenter

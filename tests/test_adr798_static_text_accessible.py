@@ -10,7 +10,8 @@ InfoBar 与 AlertMessage 全名重复；visible:false 仍留在树里，
 
 决策：RinUI Text 默认 StaticText + 全文名 + 空/自隐藏忽略；
 控件内层标签 37 处显式 Accessible.ignored: true 覆盖默认；
-独立内容（SettingCard 标题/说明、InfoBadge 计数等）保留可读。
+独立内容（SettingCard 标题/说明等）保留可读。ADR-805 起
+InfoBadge 本体承载计数名，内层计数移入 ignored 组（共 38 处）。
 """
 
 from pathlib import Path
@@ -43,6 +44,8 @@ IGNORED = {
     "RinUI/components/Navigation/NavigationSubItem.qml": 1,
     "RinUI/components/Navigation/SegmentedItem.qml": 1,
     "RinUI/components/Navigation/SelectorBarItem.qml": 1,
+    # ADR-805：徽章本体 StaticText 承载计数/语义名，内层裸数字忽略
+    "RinUI/components/StatusAndInfo/InfoBadge.qml": 1,
 }
 
 # 独立内容：没有控件本体代言，静态文字就是信息本身，不得忽略。
@@ -53,7 +56,6 @@ KEPT = [
     "RinUI/components/Layout/Expander.qml",
     "RinUI/components/DialogsAndFlyouts/Flyout.qml",
     "RinUI/components/Navigation/ErrorPage.qml",
-    "RinUI/components/StatusAndInfo/InfoBadge.qml",
     "RinUI/components/Navigation/NavigationBar.qml",
     "RinUI/components/ListAndCollections/TableView.qml",
 ]
@@ -78,7 +80,7 @@ def test_control_inner_labels_ignored():
         src = _read(rel)
         assert src.count("Accessible.ignored: true") == expected, rel
         total += expected
-    assert total == 37
+    assert total == 38
 
 
 def test_standalone_content_kept_readable():

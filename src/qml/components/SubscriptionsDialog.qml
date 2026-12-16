@@ -101,6 +101,10 @@ Dialog {
 
     // ADR-439（R4 第三遍）：键盘操作当前行——Enter 打开管理；pending 行
     // 直达信任确认（即行内「去确认」按钮的键盘等价）；其余行打开管理。
+    // ADR-805：有已下架源的行 Enter 直达已下架一节——徽章点按是
+    // 鼠标专属入口，键盘此前只能进管理再自己找那一节；与 pending
+    // 直达信任同口径（行点按仍是普通管理，Enter 落最相关一节，
+    // pending 优先于已下架）。
     function _activateCurrentRow() {
         if (!(Array.isArray(root._repos) || Object.prototype.toString.call(root._repos) === "[object V4Sequence]")) return
         var row = root._repos[repoList.currentIndex]
@@ -108,9 +112,11 @@ Dialog {
         // ADR-442：manageRequested 是 4 参信号（H10 加 focusTakenDown），
         // 少传一参 QML 报 "Insufficient arguments"、信号根本不发——
         // 键盘 Enter 进管理自 H10 起就是断的，此处补齐第 4 参。
+        var pending = (row.trust_state || "") === "pending"
         root.manageRequested(typeof row.repo_id === "string" ? row.repo_id : "",
                              typeof row.url === "string" ? row.url : "",
-                             (row.trust_state || "") === "pending", false)
+                             pending,
+                             !pending && root._listCount(row.taken_down_sources) > 0)
     }
 
     // ADR-439（R4 第三遍）：Space 切换当前行的启用开关——Switch 本身

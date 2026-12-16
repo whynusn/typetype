@@ -204,11 +204,16 @@ def test_i11_refresh_button_focus_fallback():
 
 
 def test_i8_score_pills_not_focusable_nor_checkable():
-    """I8：6 个成绩 pill 不进 Tab 链、不可勾选；checked 外观保留。"""
+    """I8：6 个成绩 pill 不进 Tab 链、不可勾选；高亮外观保留。
+
+    ADR-805：高亮改 highlighted 直给，不再借 checked（checked
+    会进无障碍状态位，读屏报假勾选按钮）。
+    """
     code = _code(_read(SCORE))
     assert code.count("activeFocusOnTab: false") == 6
     assert code.count("checkable: false") == 6
-    assert code.count("checked: true") == 6
+    assert code.count("highlighted: true") == 6
+    assert "checked: true" not in code
     assert code.count("PillButton {") == 6
 
 
