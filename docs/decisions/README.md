@@ -817,6 +817,7 @@
 | 798 | [静态文字无障碍收口（RinUI Text 默认 StaticText）](./798-static-text-accessible.md) | 2026-12-16 | accepted |
 | 799 | [图表 / 分段组 / 打字进度无障碍收口](./799-chart-segmented-progress-accessible.md) | 2026-12-17 | accepted |
 | 800 | [设置页图表无障碍收口](./800-settings-charts-accessible.md) | 2026-12-17 | accepted |
+| 801 | [ComboBox 下拉选项无障碍收口](./801-combobox-popup-accessible.md) | 2026-12-17 | accepted |
 
 ---
 

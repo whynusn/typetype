@@ -14,6 +14,9 @@ Popup {
     property alias currentIndex: listView.currentIndex
     property int maximumHeight: 300  // 最大高度
     property string textRole: ""
+    // ADR-801：弹窗名（Popup 不是 Item，Accessible 附加属性挂
+    // 上去会刷警告；经普通属性传入，落到 contentItem 列表名）。
+    property string accessibleName: ""
     property bool keyboardNavigation: false
 
     implicitWidth: 100
@@ -22,6 +25,14 @@ Popup {
     height: implicitHeight
     closePolicy: Popup.CloseOnPressOutside
     focus: true
+
+    // ADR-801：打开即播当前项——焦点落进弹窗、内层文字 ignored，
+    // 不播读屏只听到无名弹窗，不知道当前选的是哪项。
+    onOpened: {
+        if (listView.currentItem && listView.currentItem.Accessible.name)
+            listView.Accessible.announce(listView.currentItem.Accessible.name,
+                                Accessible.Polite)
+    }
 
     // 展开动画：当 height 随 implicitHeight 变化时平滑过渡
     // 首次打开时 contentHeight 从 0 变为正确值，height 跟随 implicitHeight 自然展开
@@ -50,9 +61,31 @@ Popup {
         }
         model: control.popup.visible ? control.delegateModel : null
 
+        // ADR-801：列表名取弹窗名（ComboBox 传入自身标签）；方向键
+        // 移项播报新项名（ADR-797 同款）。鼠标悬停不改 currentIndex，
+        // 不会误播；未打开时模型重建改 currentIndex 也不播。
+        Accessible.name: contextMenu.accessibleName
+        onCurrentIndexChanged: {
+            if (contextMenu.visible && currentItem
+                    && currentItem.Accessible.name)
+                Accessible.announce(currentItem.Accessible.name,
+                                    Accessible.Polite)
+        }
+
         // 选择器 / Selection //
         delegate: ItemDelegate {
             id: delegate
+            // ADR-801：选项文字单一事实源——可见 Text 与无障碍名
+            // 同源。此前 delegate 本体名为空、内层 Text 又被
+            // ADR-798 ignored，选项读屏全静默。
+            property string optionText: {
+                var value = model[contextMenu.parent.textRole]
+                return value === undefined || value === null
+                    ? "" : String(value)
+            }
+            Accessible.name: optionText
+            Accessible.selectable: true
+            Accessible.selected: highlighted
             width: listView.width
             height: text.implicitHeight + 20  // 自适应
             highlighted: ListView.isCurrentItem  // 当前项高亮
@@ -83,7 +116,7 @@ Popup {
 
                     typography: Typography.Body
                     wrapMode: Text.Wrap
-                    text: model[contextMenu.parent.textRole]
+                    text: delegate.optionText
                 }
 
                 // 选择指示器

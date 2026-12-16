@@ -14,6 +14,11 @@ ComboBox {
     property alias maximumHeight: menu.maximumHeight
     property string headerText: ""
 
+    // ADR-801：本体名是调用方标签（如「排序方式」），当前值走
+    // description——QQC ComboBox 无 value 接口，不给则读屏只报
+    // 标签、不知道当前选了什么。未选（displayText 空）不报假值。
+    Accessible.description: displayText
+
     implicitWidth: Math.max(contentItem.implicitWidth + 50, 60)
     // implicitHeight: contentItem.implicitHeight + 12
 
@@ -113,6 +118,11 @@ ComboBox {
 
     contentItem: TextField {
         id: text
+        // ADR-801：内层输入框此前是无名 EditableText 节点。不可
+        // 编辑时值已由本体 description 承载，ignored 去重；可编辑
+        // 时焦点落在这里，名取本体标签。
+        Accessible.name: root.Accessible.name
+        Accessible.ignored: !root.editable
         anchors.fill: parent
         text: root.displayText
         editable: root.editable
@@ -124,6 +134,8 @@ ComboBox {
     // 弹出菜单 / Menu //
     popup: ContextMenu {
         id: menu
+        // ADR-801：弹窗/列表名取本体标签，打开时读屏先定位语境。
+        accessibleName: root.Accessible.name
         width: root.width
         model: root.model
         currentIndex: root.currentIndex

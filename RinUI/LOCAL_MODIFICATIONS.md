@@ -537,6 +537,16 @@ null 后仍调 `get_theme_name()` 刷 TypeError；`TextArea.qml` background
 
 ---
 
+## 17. ComboBox 下拉选项无障碍（2026-12-17，ADR-801）
+
+**问题**: ComboBox 本体名是调用方标签、description 空且无 value 接口，读屏不知道当前值；下拉 `ContextMenu` 的 ItemDelegate 本体名为空、内层 Text 被修改 16 ignored，选项读屏全静默、移项无播报；内层 TextField 是无名 EditableText 节点。
+
+**修改**: `ComboBox.qml` 默认 `Accessible.description: displayText`；内层 TextField 名取本体标签、不可编辑时 ignored；弹窗经普通属性 `accessibleName` 传本体标签（Popup 非 Item，Accessible 附加属性挂上去刷警告）。`ContextMenu.qml` delegate 抽 `optionText` 单一事实源（可见 Text 与 Accessible.name 同源，selectable + selected 跟 highlighted），列表名取 accessibleName，打开即播当前项、可见时移项播新项。
+
+**验证**: `tests/test_adr801_combobox_popup_accessible.py` 4 则 + 离屏探针（字符串/textRole/可编辑三形态当前值、选项名、selected、列表名、ignored 全对，无附加属性警告）；全量 pytest 新增失败 0。
+
+---
+
 ## 📊 修改统计
 
 | 维度 | 数值 |
