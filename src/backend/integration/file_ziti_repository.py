@@ -8,7 +8,12 @@ from ..utils.file_read import (
     decode_local_text,
     read_bytes_limited,
 )
-from ..utils.file_scan import dedupe_by_stem, paths_with_suffixes, stem_identity_key
+from ..utils.file_scan import (
+    dedupe_by_stem,
+    paths_with_suffixes,
+    same_file,
+    stem_identity_key,
+)
 from ..utils.text_normalize import normalize_text
 
 
@@ -58,14 +63,25 @@ class FileZitiRepository(ZitiRepository):
         if source != target:
             atomic_write_bytes(target, raw, mode=0o600)
         for variant in paths_with_suffixes(self._scheme_dir, {".txt"}):
-            if (
-                stem_identity_key(variant.stem) == stem_identity_key(source.stem)
-                and variant != target
-            ):
+            if stem_identity_key(variant.stem) != stem_identity_key(source.stem):
+                continue
+            if variant == target:
+                continue
+            if same_file(variant, target):
+                # ADR-785：大小写不敏感文件系统上变体与目标是
+                # 同一目录项的两个拼写——旧口径只比字符串，
+                # 清理把刚写入的方案自己删掉，导入报成功却
+                # 载入 FileNotFound。只把目录项大小写订正为
+                # 规范名，不删文件。
                 try:
-                    variant.unlink()
+                    variant.replace(target)
                 except OSError:
-                    pass  # 去重偏好 .txt，残留变体不遮蔽新方案
+                    pass
+                continue
+            try:
+                variant.unlink()
+            except OSError:
+                pass  # 去重偏好 .txt，残留变体不遮蔽新方案
         return target.stem
 
     def load_scheme(self, name: str) -> ZitiSchemeData:

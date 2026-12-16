@@ -128,4 +128,12 @@ def test_article_rename_refuses_identity_collision_allows_own_case(tmp_path):
     # 只改自己大小写放行
     assert repo.rename_article(items["Book"].article_id, "BOOK") is True
     assert (tmp_path / "BOOK.txt").is_file()
-    assert Path(tmp_path / "Book.txt").exists() is False
+    # ADR-785：大小写不敏感文件系统上旧拼写与新名是同一
+    # 目录项，exists() 恒真；只有大小写敏感时才断言旧名消失。
+    probe = tmp_path / "CaseProbe.tmp"
+    probe.write_text("x", encoding="utf-8")
+    try:
+        if not (tmp_path / "caseprobe.tmp").exists():
+            assert Path(tmp_path / "Book.txt").exists() is False
+    finally:
+        probe.unlink()

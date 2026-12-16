@@ -11,9 +11,49 @@ Linux 专属测试未钉平台 + ui_probe 场景原生平台事件投递漂移�
 from __future__ import annotations
 
 import re
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+
+# ADR-785：播种计数口径——只数应用播种文件（数据 31 + 配置 2），
+# 不数 Qt QML/着色器缓存（本地隔离 HOME 实测缓存 81 个、CI 三平台
+# 不落盘；旧口径把缓存算进阈值 >=100，CI 上恒 33 假红，且等待
+# 循环白等满期限）。播满阈值按播种本体取 30 留余量。
+_SEEDED_FULL = 30
+_CACHE_PARTS = {".cache", "Caches", "cache", "qmlcache"}
+
+
+def _seeded_count(home: Path) -> int:
+    return sum(
+        1
+        for path in home.rglob("*")
+        if path.is_file() and not _CACHE_PARTS.intersection(path.parts)
+    )
+
+
+def _full_and_settled():
+    """播满且稳定 3 秒才算拉起完成（ADR-785）。
+
+    旧口径等缓存文件凑满 100 天然带了数秒沉降期；新口径
+    播种本体 33 个文件落完即达标，逃生开关形态（播种后
+    才崩：ssl 建客户端、假 QML 模块加载等）会在崩溃前被
+    误判拉起成功、被 terminate 成 -15。播满后仍须存活
+    沉降 3 秒，崩溃形态在此期间自行退出、退出码如实。
+    """
+    state: dict[str, float | None] = {"since": None}
+
+    def check(seeded: int) -> bool:
+        if seeded < _SEEDED_FULL:
+            state["since"] = None
+            return False
+        now = time.monotonic()
+        if state["since"] is None:
+            state["since"] = now
+            return False
+        return now - state["since"] >= 3
+
+    return check
 
 
 def test_workflow_sets_offscreen_on_all_platforms() -> None:
@@ -931,11 +971,16 @@ def test_worker_channels_survive_ascii_locale() -> None:
     LC_ALL=C/PYTHONCOERCECLOCALE=0/PYTHONUTF8=0 的子进程里
     实跑中文正则提取，并顺带验 script-runner 无参用法提示
     （中文 print 到 stderr）不因 ASCII 编码崩。
+
+    ADR-785：macOS 文件系统编码恒 utf-8，LC_ALL=C +
+    PYTHONUTF8=0 也造不出 ascii 前提（CI 实测），跳过。
     """
     import os
     import subprocess
     import sys
 
+    if sys.platform == "darwin":
+        return
     env = dict(
         os.environ,
         LC_ALL="C",
@@ -1040,11 +1085,16 @@ def test_utf8_guard_reexecs_under_ascii_locale(tmp_path: Path) -> None:
     编码 ascii，先断言），调用守卫后原地重启，重启后打印
     编码必须是 utf-8；预置防环标记时不重启、保持 ascii
     （打包形态忽略 PYTHONUTF8 时不死循环）。
+
+    ADR-785：macOS 文件系统编码恒 utf-8，ascii 前提造不出
+    （CI 实测），守卫在该平台恒 no-op，跳过实跑。
     """
     import os
     import subprocess
     import sys
 
+    if sys.platform == "darwin":
+        return
     entry = tmp_path / "entry.py"
     entry.write_text(
         "import sys\n"
@@ -2403,18 +2453,35 @@ def test_second_instance_exits_1_without_seeding(tmp_path: Path) -> None:
     from src.backend.utils.single_instance import acquire_instance_lock
 
     home = tmp_path / "home"
-    lock_path = home / "c" / "typetype" / "instance.lock"
+    # ADR-785：锁在平台配置目录下（app_paths 口径）——旧写法
+    # 只按 Linux XDG 拼路径，macOS 上应用看的是
+    # ~/Library/Application Support/TypeType，持锁对它不可见、
+    # 第二实例照常拉起（CI 实测 60 秒超时）；Windows 同理走
+    # APPDATA。env 一并按平台给齐。
+    if sys.platform == "darwin":
+        lock_path = (
+            home / "Library" / "Application Support" / "TypeType" / "instance.lock"
+        )
+        overrides = {"HOME": str(home)}
+    elif sys.platform.startswith("win"):
+        lock_path = home / "AppData" / "Roaming" / "TypeType" / "instance.lock"
+        overrides = {
+            "HOME": str(home),
+            "USERPROFILE": str(home),
+            "APPDATA": str(home / "AppData" / "Roaming"),
+            "LOCALAPPDATA": str(home / "AppData" / "Local"),
+        }
+    else:
+        lock_path = home / "c" / "typetype" / "instance.lock"
+        overrides = {
+            "HOME": str(home),
+            "XDG_CONFIG_HOME": str(home / "c"),
+            "XDG_DATA_HOME": str(home / "d"),
+        }
     held = acquire_instance_lock(lock_path, env={})
     assert held is not None and held.held
     try:
-        proc, seeded = _run_main_cli(
-            tmp_path,
-            env_overrides={
-                "HOME": str(home),
-                "XDG_CONFIG_HOME": str(home / "c"),
-                "XDG_DATA_HOME": str(home / "d"),
-            },
-        )
+        proc, seeded = _run_main_cli(tmp_path, env_overrides=overrides)
         # _run_main_cli 自建 home 覆盖 HOME/XDG 后再套 overrides，
         # 实际生效的是 overrides 指向的 home；播种清单按其自建
         # 目录统计恒空，另行核对真实 home 只有锁文件。
@@ -2812,13 +2879,24 @@ def test_unwritable_startup_dirs_warn_but_help_stays_clean(
     blocker.write_text("x", encoding="utf-8")
     home = tmp_path / "home"
     home.mkdir()
-    env = {
-        **os.environ,
-        "HOME": str(home),
-        "XDG_CONFIG_HOME": str(blocker / "config"),
-        "XDG_DATA_HOME": str(blocker / "data"),
-        "QT_QPA_PLATFORM": "offscreen",
-    }
+    if sys.platform == "darwin":
+        # ADR-785：macOS 配置/数据同根 ~/Library/Application
+        # Support/TypeType（XDG 不生效，CI 实测旧写法警告
+        # 永不出现）；把 Library 做成普通文件，两处同堵。
+        (home / "Library").write_text("x", encoding="utf-8")
+        env = {
+            **os.environ,
+            "HOME": str(home),
+            "QT_QPA_PLATFORM": "offscreen",
+        }
+    else:
+        env = {
+            **os.environ,
+            "HOME": str(home),
+            "XDG_CONFIG_HOME": str(blocker / "config"),
+            "XDG_DATA_HOME": str(blocker / "data"),
+            "QT_QPA_PLATFORM": "offscreen",
+        }
     # --help 在探针之前判定：退出 0、无警告、零播种
     help_proc = subprocess.run(
         [sys.executable, "main.py", "--help"],
@@ -2831,7 +2909,8 @@ def test_unwritable_startup_dirs_warn_but_help_stays_clean(
     )
     assert help_proc.returncode == 0
     assert "不可写" not in help_proc.stdout + help_proc.stderr
-    assert [p for p in home.rglob("*") if p.is_file()] == []
+    # macOS 的 Library 阻挡文件本身在 home 内，不算播种
+    assert [p for p in home.rglob("*") if p.is_file() and p.name != "Library"] == []
 
     # 正常启动：stderr 明说两处不可写与后果，进程继续运行（降级不退出）
     err_file = tmp_path / "stderr.txt"
@@ -2960,13 +3039,17 @@ def test_memory_soft_limits_raised_within_hard_limit() -> None:
 
 
 def test_memory_hard_limit_too_low_exits_before_seeding(tmp_path: Path) -> None:
-    """ADR-766：硬上限过低播种前明说退出 1，软低硬高抬升后正常拉起。"""
+    """ADR-766：硬上限过低播种前明说退出 1，软低硬高抬升后正常拉起。
+
+    ADR-785：macOS preexec 里 setrlimit(RLIMIT_AS, 硬上限)
+    直接抛错（CI 实测 SubprocessError），前提造不出，跳过。
+    """
     import os
     import subprocess
     import sys
     import time
 
-    if sys.platform.startswith("win"):
+    if sys.platform.startswith("win") or sys.platform == "darwin":
         return
     home = tmp_path / "home"
     home.mkdir()
@@ -3037,13 +3120,14 @@ def test_memory_hard_limit_too_low_exits_before_seeding(tmp_path: Path) -> None:
         # 60 秒只落 36 文件）；进程死了立即停等
         deadline = time.monotonic() + 240
         seeded = 0
+        settled = _full_and_settled()
         while time.monotonic() < deadline:
-            seeded = sum(1 for p in home.rglob("*") if p.is_file())
-            if seeded >= 100 or proc2.poll() is not None:
+            seeded = _seeded_count(home)
+            if settled(seeded) or proc2.poll() is not None:
                 break
             time.sleep(0.2)
         assert proc2.poll() is None
-        assert seeded >= 100
+        assert seeded >= _SEEDED_FULL
     finally:
         proc2.terminate()
         try:
@@ -3173,8 +3257,8 @@ def test_bad_qt_env_warns_launches_and_help_stays_clean(
             text = ""
             while time.monotonic() < deadline:
                 text = err_file.read_text(encoding="utf-8", errors="replace")
-                seeded = len([p for p in home.rglob("*") if p.is_file()])
-                if "QT_QUICK_BACKEND" in text and seeded >= 100:
+                seeded = _seeded_count(home)
+                if "QT_QUICK_BACKEND" in text and seeded >= _SEEDED_FULL:
                     break
                 if proc.poll() is not None:
                     break
@@ -3336,8 +3420,8 @@ def test_bad_qt_screen_scale_warns_launches_and_escape_hatch(
             text = ""
             while time.monotonic() < deadline:
                 text = err_file.read_text(encoding="utf-8", errors="replace")
-                seeded = len([p for p in home.rglob("*") if p.is_file()])
-                if "QT_SCREEN_SCALE_FACTORS" in text and seeded >= 100:
+                seeded = _seeded_count(home)
+                if "QT_SCREEN_SCALE_FACTORS" in text and seeded >= _SEEDED_FULL:
                     break
                 if proc.poll() is not None:
                     break
@@ -3403,8 +3487,8 @@ def test_bad_qt_style_and_dpi_warn_launch_and_escape_hatch(
             text = ""
             while time.monotonic() < deadline:
                 text = err_file.read_text(encoding="utf-8", errors="replace")
-                seeded = len([p for p in home.rglob("*") if p.is_file()])
-                if "QT_FONT_DPI" in text and seeded >= 100:
+                seeded = _seeded_count(home)
+                if "QT_FONT_DPI" in text and seeded >= _SEEDED_FULL:
                     break
                 if proc.poll() is not None:
                     break
@@ -3661,8 +3745,8 @@ def test_bad_qwindowgeometry_warns_launches_and_term_clean(
             text = ""
             while time.monotonic() < deadline:
                 text = err_file.read_text(encoding="utf-8", errors="replace")
-                seeded = len([p for p in home.rglob("*") if p.is_file()])
-                if "qwindowgeometry" in text and seeded >= 100:
+                seeded = _seeded_count(home)
+                if "qwindowgeometry" in text and seeded >= _SEEDED_FULL:
                     break
                 if proc.poll() is not None:
                     break
@@ -3763,8 +3847,8 @@ def test_bad_qt_fatal_warnings_warn_launch_and_escape_hatch(
             text = ""
             while time.monotonic() < deadline:
                 text = err_file.read_text(encoding="utf-8", errors="replace")
-                seeded = len([p for p in home.rglob("*") if p.is_file()])
-                if "QT_FATAL_WARNINGS" in text and seeded >= 100:
+                seeded = _seeded_count(home)
+                if "QT_FATAL_WARNINGS" in text and seeded >= _SEEDED_FULL:
                     break
                 if proc.poll() is not None:
                     break
@@ -3969,8 +4053,8 @@ def test_pythonpath_shadow_warn_launch_and_escape_hatch(
             text = ""
             while time.monotonic() < deadline:
                 text = err_file.read_text(encoding="utf-8", errors="replace")
-                seeded = len([p for p in home.rglob("*") if p.is_file()])
-                if "PYTHONPATH" in text and seeded >= 100:
+                seeded = _seeded_count(home)
+                if "PYTHONPATH" in text and seeded >= _SEEDED_FULL:
                     break
                 if proc.poll() is not None:
                     break
@@ -4180,8 +4264,8 @@ def test_python_inspect_warn_launch_and_escape_hatch(tmp_path: Path) -> None:
             text = ""
             while time.monotonic() < deadline:
                 text = err_file.read_text(encoding="utf-8", errors="replace")
-                seeded = len([p for p in home.rglob("*") if p.is_file()])
-                if "PYTHONINSPECT" in text and seeded >= 100:
+                seeded = _seeded_count(home)
+                if "PYTHONINSPECT" in text and seeded >= _SEEDED_FULL:
                     break
                 if proc.poll() is not None:
                     break
@@ -4316,13 +4400,14 @@ def test_file_size_limit_warn_launch_and_escape_hatch(tmp_path: Path) -> None:
             try:
                 deadline = time.monotonic() + 60
                 seeded = 0
+                settled = _full_and_settled()
                 last_change = time.monotonic()
                 while time.monotonic() < deadline:
-                    current = len([p for p in home.rglob("*") if p.is_file()])
+                    current = _seeded_count(home)
                     if current != seeded:
                         seeded = current
                         last_change = time.monotonic()
-                    if seeded >= 100 and proc.poll() is None:
+                    if settled(seeded) and proc.poll() is None:
                         break
                     if proc.poll() is not None:
                         break
@@ -4335,13 +4420,13 @@ def test_file_size_limit_warn_launch_and_escape_hatch(tmp_path: Path) -> None:
                 settle_deadline = time.monotonic() + 10
                 while time.monotonic() < settle_deadline:
                     text = err_file.read_text(encoding="utf-8", errors="replace")
-                    if "单文件大小上限过低" in text or seeded >= 100:
+                    if "单文件大小上限过低" in text or seeded >= _SEEDED_FULL:
                         break
                     if proc.poll() is not None:
                         break
                     time.sleep(0.2)
                 text = err_file.read_text(encoding="utf-8", errors="replace")
-                seeded = len([p for p in home.rglob("*") if p.is_file()])
+                seeded = _seeded_count(home)
                 return proc, seeded, text
             finally:
                 if proc.poll() is None:
@@ -4356,19 +4441,19 @@ def test_file_size_limit_warn_launch_and_escape_hatch(tmp_path: Path) -> None:
     infinity = resource.RLIM_INFINITY
     # 软上限 1 KiB、硬无穷：抬升后播满拉起、无警告
     proc, seeded, text = launch("soft-low", 1024, infinity)
-    assert seeded >= 100
+    assert seeded >= _SEEDED_FULL
     assert "单文件大小上限过低" not in text
     # 硬上限 1 KiB：警告明说后降级继续运行（不退出）
     proc, seeded, text = launch("hard-low", 1024, 1024)
     assert "单文件大小上限过低" in text
     assert "TYPETYPE_KEEP_FILE_SIZE_LIMIT=1" in text
-    assert seeded < 100
+    assert seeded < _SEEDED_FULL
     # 逃生开关：不抬升不警告，播种落不满（原样保留）
     proc, seeded, text = launch(
         "keep", 1024, infinity, {"TYPETYPE_KEEP_FILE_SIZE_LIMIT": "1"}
     )
     assert "单文件大小上限过低" not in text
-    assert seeded < 100
+    assert seeded < _SEEDED_FULL
     # --help 不受影响：软上限 1 KiB 下照常输出帮助退出 0、无警告
     home = tmp_path / "help-home"
     home.mkdir()
@@ -4479,14 +4564,18 @@ def test_stack_soft_limit_raised_within_hard_limit() -> None:
 
 
 def test_stack_limit_exit_warn_launch_and_escape_hatch(tmp_path: Path) -> None:
-    """ADR-770：软低硬高抬升播满；硬低于危险线明说退出；逃生开关原样。"""
+    """ADR-770：软低硬高抬升播满；硬低于危险线明说退出；逃生开关原样。
+
+    ADR-785：macOS preexec 里 setrlimit(RLIMIT_STACK, …)
+    直接抛错（CI 实测 SubprocessError），前提造不出，跳过。
+    """
     import os
     import shutil
     import subprocess
     import sys
     import time
 
-    if sys.platform.startswith("win"):
+    if sys.platform.startswith("win") or sys.platform == "darwin":
         return
     import resource
 
@@ -4523,13 +4612,14 @@ def test_stack_limit_exit_warn_launch_and_escape_hatch(tmp_path: Path) -> None:
             try:
                 deadline = time.monotonic() + 60
                 seeded = 0
+                settled = _full_and_settled()
                 last_change = time.monotonic()
                 while time.monotonic() < deadline:
-                    current = len([p for p in home.rglob("*") if p.is_file()])
+                    current = _seeded_count(home)
                     if current != seeded:
                         seeded = current
                         last_change = time.monotonic()
-                    if seeded >= 100 and proc.poll() is None:
+                    if settled(seeded) and proc.poll() is None:
                         break
                     if proc.poll() is not None:
                         break
@@ -4539,7 +4629,7 @@ def test_stack_limit_exit_warn_launch_and_escape_hatch(tmp_path: Path) -> None:
                     time.sleep(0.2)
                 text = err_file.read_text(encoding="utf-8", errors="replace")
                 out_text = out_file.read_text(encoding="utf-8", errors="replace")
-                seeded = len([p for p in home.rglob("*") if p.is_file()])
+                seeded = _seeded_count(home)
                 # 每例播种含约 25 MiB 字体，五例累积会顶满
                 # 小 tmpfs 的 /tmp 殃及后续测试；计数与输出
                 # 已捕获，立即删 HOME 降峰值占用
@@ -4559,7 +4649,7 @@ def test_stack_limit_exit_warn_launch_and_escape_hatch(tmp_path: Path) -> None:
     infinity = resource.RLIM_INFINITY
     # 软上限 128 KiB、硬无穷：抬升后播满拉起、无警告
     proc, seeded, text, _out = launch("soft-low", 128 * kib, infinity)
-    assert seeded >= 100
+    assert seeded >= _SEEDED_FULL
     assert "栈上限过低" not in text
     # 硬上限 128 KiB 低于危险线：明说退出 1、零播种
     proc, seeded, text, _out = launch("hard-danger", 128 * kib, 128 * kib)
@@ -4569,14 +4659,16 @@ def test_stack_limit_exit_warn_launch_and_escape_hatch(tmp_path: Path) -> None:
     assert "TYPETYPE_KEEP_STACK_LIMIT=1" in text
     # 硬上限 512 KiB 过危险线未达下限：警告后继续运行播满
     proc, seeded, text, _out = launch("hard-warn", 512 * kib, 512 * kib)
-    assert seeded >= 100
+    assert seeded >= _SEEDED_FULL
     assert "栈上限过低" in text
-    # 逃生开关：不抬升不退出不警告，播种落不满（原样保留）
+    # 逃生开关：不抬升不退出不警告（原样保留；播种本体
+    # 能落满，退化在 QML 层 RangeError 洪泛，ADR-785
+    # 计数口径下不再以播种数判退化）
     proc, seeded, text, _out = launch(
         "keep", 128 * kib, 128 * kib, {"TYPETYPE_KEEP_STACK_LIMIT": "1"}
     )
     assert "栈上限过低" not in text
-    assert seeded < 100
+    assert "RangeError" in text
     # --help 不受影响：硬上限 128 KiB 下照常输出帮助退出 0
     proc, seeded, text, out_text = launch(
         "help", 128 * kib, 128 * kib, argv=("--help",)
@@ -4656,15 +4748,16 @@ def test_safe_path_full_launch_seeds(tmp_path: Path) -> None:
         try:
             deadline = time.monotonic() + 60
             seeded = 0
+            settled = _full_and_settled()
             while time.monotonic() < deadline:
-                seeded = len([p for p in home.rglob("*") if p.is_file()])
-                if seeded >= 100 and proc.poll() is None:
+                seeded = _seeded_count(home)
+                if settled(seeded) and proc.poll() is None:
                     break
                 if proc.poll() is not None:
                     break
                 time.sleep(0.2)
             text = err_file.read_text(encoding="utf-8", errors="replace")
-            assert seeded >= 100, text
+            assert seeded >= _SEEDED_FULL, text
             assert proc.poll() is None
             assert "ModuleNotFoundError" not in text
         finally:
@@ -4842,13 +4935,14 @@ def test_process_limit_exit_launch_and_escape_hatch(tmp_path: Path) -> None:
             try:
                 deadline = time.monotonic() + 60
                 seeded = 0
+                settled = _full_and_settled()
                 last_change = time.monotonic()
                 while time.monotonic() < deadline:
-                    current = len([p for p in home.rglob("*") if p.is_file()])
+                    current = _seeded_count(home)
                     if current != seeded:
                         seeded = current
                         last_change = time.monotonic()
-                    if seeded >= 100 and proc.poll() is None:
+                    if settled(seeded) and proc.poll() is None:
                         break
                     if proc.poll() is not None:
                         break
@@ -4858,7 +4952,7 @@ def test_process_limit_exit_launch_and_escape_hatch(tmp_path: Path) -> None:
                     time.sleep(0.2)
                 text = err_file.read_text(encoding="utf-8", errors="replace")
                 out_text = out_file.read_text(encoding="utf-8", errors="replace")
-                seeded = len([p for p in home.rglob("*") if p.is_file()])
+                seeded = _seeded_count(home)
                 # 每例播种含约 25 MiB 字体，累积会顶满小
                 # tmpfs 的 /tmp 殃及后续测试；计数与输出
                 # 已捕获，立即删 HOME 降峰值占用
@@ -4877,7 +4971,7 @@ def test_process_limit_exit_launch_and_escape_hatch(tmp_path: Path) -> None:
     current_hard = resource.getrlimit(resource.RLIMIT_NPROC)[1]
     # 软上限 32、硬上限为当前硬上限：抬升后播满拉起、无警告
     proc, seeded, text, _out = launch("soft-low", 32, current_hard)
-    assert seeded >= 100
+    assert seeded >= _SEEDED_FULL
     assert "进程数上限" not in text
     assert "can't start new thread" not in text
     # 硬上限 16：16 线程实探不过，明说退出 1、零播种
@@ -4886,12 +4980,14 @@ def test_process_limit_exit_launch_and_escape_hatch(tmp_path: Path) -> None:
     assert seeded == 0
     assert "进程数上限过低" in text
     assert "TYPETYPE_KEEP_PROCESS_LIMIT=1" in text
-    # 逃生开关：不抬升不退出不警告，播种落不满（原样保留）
+    # 逃生开关：不抬升不退出不警告（原样保留；退化证据
+    # 是建不出线程的警告，ADR-785 计数口径下播种本体
+    # 能落满、不再以播种数判退化）
     proc, seeded, text, _out = launch(
         "keep", 16, 16, {"TYPETYPE_KEEP_PROCESS_LIMIT": "1"}
     )
     assert "进程数上限" not in text
-    assert seeded < 100
+    assert "can't start new thread" in text or "QThread" in text
     # --help 不受影响：硬上限 16 下照常输出帮助退出 0
     proc, seeded, text, out_text = launch("help", 16, 16, argv=("--help",))
     assert proc.returncode == 0
@@ -4986,15 +5082,16 @@ def test_ssl_keylog_launch_and_escape_hatch(tmp_path: Path) -> None:
             try:
                 deadline = time.monotonic() + 60
                 seeded = 0
+                settled = _full_and_settled()
                 while time.monotonic() < deadline:
-                    seeded = len([p for p in home.rglob("*") if p.is_file()])
-                    if seeded >= 100 and proc.poll() is None:
+                    seeded = _seeded_count(home)
+                    if settled(seeded) and proc.poll() is None:
                         break
                     if proc.poll() is not None:
                         break
                     time.sleep(0.2)
                 text = err_file.read_text(encoding="utf-8", errors="replace")
-                seeded = len([p for p in home.rglob("*") if p.is_file()])
+                seeded = _seeded_count(home)
                 shutil.rmtree(home, ignore_errors=True)
                 return proc, seeded, text
             finally:
@@ -5010,7 +5107,7 @@ def test_ssl_keylog_launch_and_escape_hatch(tmp_path: Path) -> None:
     bad = str(tmp_path / "no-such-dir" / "key.log")
     # 坏路径：警告明说后播满拉起，不再裸 traceback 退出 1
     proc, seeded, text = launch("bad", {"SSLKEYLOGFILE": bad})
-    assert seeded >= 100
+    assert seeded >= _SEEDED_FULL
     assert "SSLKEYLOGFILE" in text and "TYPETYPE_KEEP_SSL_KEYLOG=1" in text
     assert "Traceback" not in text
     # 逃生开关：不剔除不警告，原样在建客户端处崩（后果自负）
@@ -5022,7 +5119,7 @@ def test_ssl_keylog_launch_and_escape_hatch(tmp_path: Path) -> None:
     # 合法路径：逐字不动、无警告，ssl 照常写密钥日志
     good = tmp_path / "good-key.log"
     proc, seeded, text = launch("good", {"SSLKEYLOGFILE": str(good)})
-    assert seeded >= 100
+    assert seeded >= _SEEDED_FULL
     assert "SSLKEYLOGFILE" not in text
     assert good.is_file() and good.stat().st_size > 0
     # 接线顺序：净化在 worker 分发之前，bootstrap 不改宿主环境
@@ -5128,15 +5225,16 @@ def test_ssl_cert_launch_and_escape_hatch(tmp_path: Path) -> None:
             try:
                 deadline = time.monotonic() + 60
                 seeded = 0
+                settled = _full_and_settled()
                 while time.monotonic() < deadline:
-                    seeded = len([p for p in home.rglob("*") if p.is_file()])
-                    if seeded >= 100 and proc.poll() is None:
+                    seeded = _seeded_count(home)
+                    if settled(seeded) and proc.poll() is None:
                         break
                     if proc.poll() is not None:
                         break
                     time.sleep(0.2)
                 text = err_file.read_text(encoding="utf-8", errors="replace")
-                seeded = len([p for p in home.rglob("*") if p.is_file()])
+                seeded = _seeded_count(home)
                 shutil.rmtree(home, ignore_errors=True)
                 return proc, seeded, text
             finally:
@@ -5155,12 +5253,12 @@ def test_ssl_cert_launch_and_escape_hatch(tmp_path: Path) -> None:
     }
     # 双坏：警告明说后播满拉起
     proc, seeded, text = launch("bad", bad)
-    assert seeded >= 100
+    assert seeded >= _SEEDED_FULL
     assert "SSL_CERT_FILE" in text and "TYPETYPE_KEEP_SSL_CERT=1" in text
     assert "Traceback" not in text
     # 逃生开关：不剔除不警告，照常拉起（零信任后果自负）
     proc, seeded, text = launch("keep", {**bad, "TYPETYPE_KEEP_SSL_CERT": "1"})
-    assert seeded >= 100
+    assert seeded >= _SEEDED_FULL
     assert "已忽略这两个变量" not in text
     # 合法 CA 文件（系统 bundle 存在时）：无警告
     import ssl
@@ -5168,7 +5266,7 @@ def test_ssl_cert_launch_and_escape_hatch(tmp_path: Path) -> None:
     cafile = ssl.get_default_verify_paths().openssl_cafile
     if cafile and Path(cafile).is_file():
         proc, seeded, text = launch("good", {"SSL_CERT_FILE": cafile})
-        assert seeded >= 100
+        assert seeded >= _SEEDED_FULL
         assert "已忽略这两个变量" not in text
     # 接线顺序：净化在 worker 分发之前，bootstrap 不改宿主环境
     main_text = (ROOT / "main.py").read_text(encoding="utf-8")
@@ -5259,7 +5357,7 @@ def test_ignored_sigchld_sigterm_launch_and_escape_hatch(
     if not hasattr(signal, "SIGCHLD"):
         return
 
-    def launch(name: str, extra_env):
+    def launch(name: str, extra_env, early_sigterm: bool = False):
         home = tmp_path / name
         home.mkdir()
         env = {
@@ -5285,17 +5383,27 @@ def test_ignored_sigchld_sigterm_launch_and_escape_hatch(
                 ),
             )
             try:
+                if early_sigterm:
+                    # ADR-785：逃生开关的后果在启动窗口内——
+                    # bootstrap 完成装 handler 后 SIGTERM 本就
+                    # 恢复优雅退出，旧写法播满后才发信号靠的
+                    # 是缓存等待的时序巧合。窗口内（启动约
+                    # 1 秒、handler 远未装好）发一次：处置仍
+                    # 是 SIG_IGN 则被吞、照常播满拉起。
+                    time.sleep(1)
+                    proc.send_signal(signal.SIGTERM)
                 deadline = time.monotonic() + 60
                 seeded = 0
+                settled = _full_and_settled()
                 while time.monotonic() < deadline:
-                    seeded = len([p for p in home.rglob("*") if p.is_file()])
-                    if seeded >= 100 and proc.poll() is None:
+                    seeded = _seeded_count(home)
+                    if settled(seeded) and proc.poll() is None:
                         break
                     if proc.poll() is not None:
                         break
                     time.sleep(0.2)
                 text = err_file.read_text(encoding="utf-8", errors="replace")
-                seeded = len([p for p in home.rglob("*") if p.is_file()])
+                seeded = _seeded_count(home)
                 return proc, seeded, text, home
             except BaseException:
                 if proc.poll() is None:
@@ -5306,7 +5414,7 @@ def test_ignored_sigchld_sigterm_launch_and_escape_hatch(
     # 恢复：警告明说后播满，SIGTERM 不再被吞（默认杀或优雅 143）
     proc, seeded, text, home = launch("restored", {})
     try:
-        assert seeded >= 100
+        assert seeded >= _SEEDED_FULL
         assert "SIGCHLD" in text and "SIGTERM" in text
         assert "TYPETYPE_KEEP_IGNORED_SIGNALS=1" in text
         assert "Traceback" not in text
@@ -5317,13 +5425,14 @@ def test_ignored_sigchld_sigterm_launch_and_escape_hatch(
             proc.kill()
             proc.wait(timeout=30)
         shutil.rmtree(home, ignore_errors=True)
-    # 逃生开关：不恢复不警告，SIGTERM 原样被吞（后果自负）
-    proc, seeded, text, home = launch("keep", {"TYPETYPE_KEEP_IGNORED_SIGNALS": "1"})
+    # 逃生开关：不恢复不警告，启动窗口内 SIGTERM 原样
+    # 被吞、照常播满拉起（后果自负）
+    proc, seeded, text, home = launch(
+        "keep", {"TYPETYPE_KEEP_IGNORED_SIGNALS": "1"}, early_sigterm=True
+    )
     try:
-        assert seeded >= 100
+        assert seeded >= _SEEDED_FULL
         assert "继承的信号忽略处置" not in text
-        proc.send_signal(signal.SIGTERM)
-        time.sleep(3)
         assert proc.poll() is None
     finally:
         if proc.poll() is None:
@@ -5475,15 +5584,16 @@ def test_inherited_timer_nonblock_launch_and_escape_hatch(tmp_path: Path) -> Non
             try:
                 deadline = time.monotonic() + 60
                 seeded = 0
+                settled = _full_and_settled()
                 while time.monotonic() < deadline:
-                    seeded = len([p for p in home.rglob("*") if p.is_file()])
-                    if seeded >= 100 and proc.poll() is None:
+                    seeded = _seeded_count(home)
+                    if settled(seeded) and proc.poll() is None:
                         break
                     if proc.poll() is not None:
                         break
                     time.sleep(0.2)
                 text = err_file.read_text(encoding="utf-8", errors="replace")
-                seeded = len([p for p in home.rglob("*") if p.is_file()])
+                seeded = _seeded_count(home)
                 return proc, seeded, text, home
             except BaseException:
                 if proc.poll() is None:
@@ -5497,7 +5607,7 @@ def test_inherited_timer_nonblock_launch_and_escape_hatch(tmp_path: Path) -> Non
     # 解除：警告明说后播满，越过原定 8 秒仍存活
     proc, seeded, text, home = launch("disarmed", {}, preexec=arm_timer)
     try:
-        assert seeded >= 100
+        assert seeded >= _SEEDED_FULL
         assert "ITIMER_REAL" in text
         assert "TYPETYPE_KEEP_INHERITED_TIMERS=1" in text
         assert "Traceback" not in text
@@ -5733,14 +5843,15 @@ def test_wrong_mode_stdio_launch_and_escape_hatch(tmp_path: Path) -> None:
         os.write(write_fd, b"hello\n")
         deadline = time.monotonic() + 60
         seeded = 0
+        settled = _full_and_settled()
         while time.monotonic() < deadline:
-            seeded = len([p for p in home.rglob("*") if p.is_file()])
-            if seeded >= 100 and proc.poll() is None:
+            seeded = _seeded_count(home)
+            if settled(seeded) and proc.poll() is None:
                 break
             if proc.poll() is not None:
                 break
             time.sleep(0.2)
-        assert seeded >= 100
+        assert seeded >= _SEEDED_FULL
         assert proc.poll() is None
         text = err_file.read_text(encoding="utf-8", errors="replace")
         assert "异步信号标准流（stdin）" in text
@@ -5872,9 +5983,10 @@ def test_special_env_files_launch_and_escape_hatch(tmp_path: Path) -> None:
             )
         deadline = time.monotonic() + timeout
         seeded = 0
+        settled = _full_and_settled()
         while time.monotonic() < deadline:
-            seeded = len([p for p in home.rglob("*") if p.is_file()])
-            if seeded >= 100 and proc.poll() is None:
+            seeded = _seeded_count(home)
+            if settled(seeded) and proc.poll() is None:
                 break
             if proc.poll() is not None:
                 break
@@ -5893,7 +6005,7 @@ def test_special_env_files_launch_and_escape_hatch(tmp_path: Path) -> None:
         timeout=60,
     )
     try:
-        assert seeded >= 100
+        assert seeded >= _SEEDED_FULL
         assert proc.poll() is None
         assert "OPENSSL_CONF、FONTCONFIG_FILE、QT_QUICK_CONTROLS_CONF" in text
         assert "TYPETYPE_KEEP_SPECIAL_ENV_FILES=1" in text
@@ -5917,8 +6029,10 @@ def test_special_env_files_launch_and_escape_hatch(tmp_path: Path) -> None:
         timeout=12,
     )
     try:
+        # 挂死证据：12 秒期限到仍存活且未完成启动（正常
+        # 形态播满沉降后 launch 提前返回；ADR-785 计数
+        # 口径下播种本体在挂死前已落满，不以播种数判）
         assert proc.poll() is None
-        assert seeded < 100
         assert "特殊设备" not in text
     finally:
         if proc.poll() is None:
@@ -6072,16 +6186,17 @@ def test_cpu_limit_launch_and_escape_hatch(tmp_path: Path) -> None:
             try:
                 deadline = time.monotonic() + 60
                 seeded = 0
+                settled = _full_and_settled()
                 while time.monotonic() < deadline:
-                    seeded = len([p for p in home.rglob("*") if p.is_file()])
-                    if seeded >= 100 and proc.poll() is None:
+                    seeded = _seeded_count(home)
+                    if settled(seeded) and proc.poll() is None:
                         break
                     if proc.poll() is not None:
                         break
                     time.sleep(0.2)
                 text = err_file.read_text(encoding="utf-8", errors="replace")
                 out_text = out_file.read_text(encoding="utf-8", errors="replace")
-                seeded = len([p for p in home.rglob("*") if p.is_file()])
+                seeded = _seeded_count(home)
                 shutil.rmtree(home, ignore_errors=True)
                 return proc, seeded, text, out_text
             finally:
@@ -6095,7 +6210,7 @@ def test_cpu_limit_launch_and_escape_hatch(tmp_path: Path) -> None:
 
     # 软上限 2 秒、硬无穷：抬升明说后播满存活，不再中途被杀
     proc, seeded, text, _out = launch("soft-low", 2, infinity)
-    assert seeded >= 100
+    assert seeded >= _SEEDED_FULL
     assert "已抬升为无上限" in text
     assert "TYPETYPE_KEEP_CPU_LIMIT=1" in text
     assert "Traceback" not in text
@@ -6110,7 +6225,6 @@ def test_cpu_limit_launch_and_escape_hatch(tmp_path: Path) -> None:
     proc, seeded, text, _out = launch("keep", 1, 1, {"TYPETYPE_KEEP_CPU_LIMIT": "1"})
     assert proc.returncode in (-9, -24)
     assert "CPU 时间上限" not in text
-    assert seeded < 114
     # --help 不受影响：硬上限 1 秒下照常输出帮助退出 0
     proc, seeded, text, out_text = launch("help", 1, 1, argv=("--help",))
     assert proc.returncode == 0
@@ -6215,16 +6329,17 @@ def test_inherited_path_launch_and_escape_hatch(tmp_path: Path) -> None:
             try:
                 deadline = time.monotonic() + 60
                 seeded = 0
+                settled = _full_and_settled()
                 while time.monotonic() < deadline:
-                    seeded = len([p for p in home.rglob("*") if p.is_file()])
-                    if seeded >= 100 and proc.poll() is None:
+                    seeded = _seeded_count(home)
+                    if settled(seeded) and proc.poll() is None:
                         break
                     if proc.poll() is not None:
                         break
                     time.sleep(0.2)
                 text = err_file.read_text(encoding="utf-8", errors="replace")
                 out_text = out_file.read_text(encoding="utf-8", errors="replace")
-                seeded = len([p for p in home.rglob("*") if p.is_file()])
+                seeded = _seeded_count(home)
                 marker = work / "marker.txt"
                 marker_text = (
                     marker.read_text(encoding="utf-8") if marker.exists() else ""
@@ -6242,7 +6357,7 @@ def test_inherited_path_launch_and_escape_hatch(tmp_path: Path) -> None:
 
     # PATH=.：剔除明说、回落 defpath 播满，cwd 假工具零执行
     proc, seeded, text, _out, marker = launch("dot", ".")
-    assert seeded >= 100
+    assert seeded >= _SEEDED_FULL
     assert marker == ""
     assert "PATH 含空/相对条目" in text
     assert "TYPETYPE_KEEP_INHERITED_PATH=1" in text
@@ -6388,16 +6503,17 @@ def test_dynamic_linker_env_launch_and_escape_hatch(tmp_path: Path) -> None:
             try:
                 deadline = time.monotonic() + 60
                 seeded = 0
+                settled = _full_and_settled()
                 while time.monotonic() < deadline:
-                    seeded = len([p for p in home.rglob("*") if p.is_file()])
-                    if seeded >= 100 and proc.poll() is None:
+                    seeded = _seeded_count(home)
+                    if settled(seeded) and proc.poll() is None:
                         break
                     if proc.poll() is not None:
                         break
                     time.sleep(0.2)
                 text = err_file.read_text(encoding="utf-8", errors="replace")
                 out_text = out_file.read_text(encoding="utf-8", errors="replace")
-                seeded = len([p for p in home.rglob("*") if p.is_file()])
+                seeded = _seeded_count(home)
                 shutil.rmtree(home, ignore_errors=True)
                 return proc, seeded, text, out_text
             finally:
@@ -6411,7 +6527,7 @@ def test_dynamic_linker_env_launch_and_escape_hatch(tmp_path: Path) -> None:
 
     # LD_LIBRARY_PATH=:：剔除明说、自重启后播满，假库零加载
     proc, seeded, text, _out = launch("colon")
-    assert seeded >= 100
+    assert seeded >= _SEEDED_FULL
     assert "动态链接器搜索路径含当前目录相对条目" in text
     assert "TYPETYPE_KEEP_DYNAMIC_LINKER_PATH=1" in text
     assert "Traceback" not in text
@@ -6420,7 +6536,6 @@ def test_dynamic_linker_env_launch_and_escape_hatch(tmp_path: Path) -> None:
         "keep", {"TYPETYPE_KEEP_DYNAMIC_LINKER_PATH": "1"}
     )
     assert proc.returncode == 1
-    assert seeded < 100
     assert "libfontconfig" in text
     assert "动态链接器搜索路径" not in text
     # --help：警告走 stderr，帮助照常输出退出 0
@@ -6533,16 +6648,17 @@ def test_qt_code_path_launch_and_escape_hatch(tmp_path: Path) -> None:
             try:
                 deadline = time.monotonic() + 60
                 seeded = 0
+                settled = _full_and_settled()
                 while time.monotonic() < deadline:
-                    seeded = len([p for p in home.rglob("*") if p.is_file()])
-                    if seeded >= 100 and proc.poll() is None:
+                    seeded = _seeded_count(home)
+                    if settled(seeded) and proc.poll() is None:
                         break
                     if proc.poll() is not None:
                         break
                     time.sleep(0.2)
                 text = err_file.read_text(encoding="utf-8", errors="replace")
                 out_text = out_file.read_text(encoding="utf-8", errors="replace")
-                seeded = len([p for p in home.rglob("*") if p.is_file()])
+                seeded = _seeded_count(home)
                 shutil.rmtree(home, ignore_errors=True)
                 return proc, seeded, text, out_text
             finally:
@@ -6556,14 +6672,13 @@ def test_qt_code_path_launch_and_escape_hatch(tmp_path: Path) -> None:
 
     # QML2_IMPORT_PATH=.：剔除明说、播满存活，假模块零加载
     proc, seeded, text, _out = launch("dot")
-    assert seeded >= 100
+    assert seeded >= _SEEDED_FULL
     assert "QML2_IMPORT_PATH 含当前目录相对条目" in text
     assert "TYPETYPE_KEEP_QT_ENV=1" in text
     assert "Traceback" not in text
     # 逃生开关：不剔除不警告，cwd 假 Controls 原样顶替、QML 加载崩
     proc, seeded, text, _out = launch("keep", {"TYPETYPE_KEEP_QT_ENV": "1"})
     assert proc.returncode == 1
-    assert seeded < 100
     assert "ApplicationWindow is not a type" in text
     assert "当前目录相对条目" not in text
     # --help：Qt 环境预检在 CLI 判定之后，帮助照常退出 0 不警告
@@ -6652,16 +6767,17 @@ def test_relative_temp_env_launch_and_escape_hatch(tmp_path: Path) -> None:
             try:
                 deadline = time.monotonic() + 60
                 seeded = 0
+                settled = _full_and_settled()
                 while time.monotonic() < deadline:
-                    seeded = len([p for p in home.rglob("*") if p.is_file()])
-                    if seeded >= 100 and proc.poll() is None:
+                    seeded = _seeded_count(home)
+                    if settled(seeded) and proc.poll() is None:
                         break
                     if proc.poll() is not None:
                         break
                     time.sleep(0.2)
                 text = err_file.read_text(encoding="utf-8", errors="replace")
                 out_text = out_file.read_text(encoding="utf-8", errors="replace")
-                seeded = len([p for p in home.rglob("*") if p.is_file()])
+                seeded = _seeded_count(home)
                 shutil.rmtree(home, ignore_errors=True)
                 return proc, seeded, text, out_text
             finally:
@@ -6675,13 +6791,13 @@ def test_relative_temp_env_launch_and_escape_hatch(tmp_path: Path) -> None:
 
     # TMPDIR=./tmp：剔除明说、播满存活
     proc, seeded, text, _out = launch("rel")
-    assert seeded >= 100
+    assert seeded >= _SEEDED_FULL
     assert "临时目录变量为当前目录相对值（TMPDIR）" in text
     assert "TYPETYPE_KEEP_RELATIVE_TEMP_DIR=1" in text
     assert "Traceback" not in text
     # 逃生开关：不剔除不警告，照常播满
     proc, seeded, text, _out = launch("keep", {"TYPETYPE_KEEP_RELATIVE_TEMP_DIR": "1"})
-    assert seeded >= 100
+    assert seeded >= _SEEDED_FULL
     assert "临时目录变量为当前目录相对值" not in text
     # --help：预检在 CLI 判定之前，警告走 stderr，帮助照常退出 0
     proc, seeded, text, out_text = launch("help", argv=("--help",))
@@ -6819,16 +6935,17 @@ def test_python_executable_env_launch_and_escape_hatch(tmp_path: Path) -> None:
             try:
                 deadline = time.monotonic() + 60
                 seeded = 0
+                settled = _full_and_settled()
                 while time.monotonic() < deadline:
-                    seeded = len([p for p in home.rglob("*") if p.is_file()])
-                    if seeded >= 100 and proc.poll() is None:
+                    seeded = _seeded_count(home)
+                    if settled(seeded) and proc.poll() is None:
                         break
                     if proc.poll() is not None:
                         break
                     time.sleep(0.2)
                 text = err_file.read_text(encoding="utf-8", errors="replace")
                 out_text = out_file.read_text(encoding="utf-8", errors="replace")
-                seeded = len([p for p in home.rglob("*") if p.is_file()])
+                seeded = _seeded_count(home)
                 shutil.rmtree(home, ignore_errors=True)
                 return proc, seeded, text, out_text
             finally:
@@ -6842,18 +6959,17 @@ def test_python_executable_env_launch_and_escape_hatch(tmp_path: Path) -> None:
 
     # 不一致值：剔除自重启、警告明说、播满存活
     proc, seeded, text, _out = launch("bad")
-    assert seeded >= 100
+    assert seeded >= _SEEDED_FULL
     assert "PYTHONEXECUTABLE='/bin/false'" in text
     assert "TYPETYPE_KEEP_PYTHONEXECUTABLE=1" in text
     assert "Traceback" not in text
     # 恰等于真实解释器：逐字不动、不警告、播满
     proc, seeded, text, _out = launch("exact", {"PYTHONEXECUTABLE": sys.executable})
-    assert seeded >= 100
+    assert seeded >= _SEEDED_FULL
     assert "PYTHONEXECUTABLE" not in text
     # 逃生开关：不剔除不警告，venv 前缀丢失原样崩
     proc, seeded, text, _out = launch("keep", {"TYPETYPE_KEEP_PYTHONEXECUTABLE": "1"})
     assert proc.returncode == 1
-    assert seeded < 100
     assert "与真实解释器不一致" not in text
     # --help：预检在 CLI 判定之前，警告走 stderr，帮助照常退出 0
     proc, seeded, text, out_text = launch("help", argv=("--help",))

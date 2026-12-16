@@ -15,7 +15,7 @@ from ..utils.file_read import (
     open_regular_file,
     sniff_bom_encoding,
 )
-from ..utils.file_scan import paths_with_suffixes, stem_identity_key
+from ..utils.file_scan import paths_with_suffixes, same_file, stem_identity_key
 from ..utils.segment_progress import (
     MAX_PROGRESS_ID_CHARS,
     clean_segment_index,
@@ -304,11 +304,16 @@ class FileLocalArticleRepository(LocalArticleRepository):
         new_path = path.parent / f"{new_title}{path.suffix}"
         if new_path.parent != path.parent:
             return False
-        if new_path.exists() and new_path != path:
+        # ADR-785：碰撞判定按同一文件而非字符串——大小写
+        # 不敏感文件系统上只改自己大小写时 new_path 与
+        # path 字符串不等却指向同一目录项，旧口径误拒。
+        if new_path.exists() and not same_file(new_path, path):
             return False
         new_key = stem_identity_key(new_title)
         for sibling in paths_with_suffixes(path.parent, {".txt"}):
-            if sibling != path and stem_identity_key(sibling.stem) == new_key:
+            if not same_file(sibling, path) and (
+                stem_identity_key(sibling.stem) == new_key
+            ):
                 return False
         path.rename(new_path)
         new_article_id = self.make_article_id(new_path.relative_to(self._article_dir))

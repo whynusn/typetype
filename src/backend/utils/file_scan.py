@@ -24,6 +24,7 @@ Windows / macOS 文件系统上根本不能共存（大小写与规范化
 文件系统上都是两个文件），与搜索折叠的 NFKC 刻意不同。
 """
 
+import os
 import unicodedata
 from pathlib import Path
 
@@ -63,6 +64,22 @@ def stem_identity_key(stem: str) -> str:
     if not isinstance(stem, str) or len(stem) > 1024:
         return ""
     return unicodedata.normalize("NFC", stem).casefold()
+
+
+def same_file(first: Path, second: Path) -> bool:
+    """两路径是否指向同一文件（ADR-785）。
+
+    大小写不敏感文件系统（APFS/NTFS）上 ``Scheme.TXT`` 与
+    ``Scheme.txt`` 是同一目录项的两个拼写：字符串不等、
+    ``resolve()`` 也不归一大小写。变体清理 / 重命名碰撞
+    判定只比字符串会把刚写入的目标自己删掉、或把只改
+    自己大小写的重命名误判为与他人碰撞。任一路径不存在
+    回 False（不存在即不是同一文件）。
+    """
+    try:
+        return os.path.samefile(first, second)
+    except OSError:
+        return False
 
 
 def paths_with_suffixes(

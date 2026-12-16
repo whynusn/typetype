@@ -138,6 +138,9 @@ def _make_font_db(font_id: int, families: list[str]):
     calls: list[str] = []
 
     class _DB:
+        class SystemFont:
+            FixedFont = object()
+
         @staticmethod
         def addApplicationFont(path: str) -> int:
             calls.append(path)
@@ -146,6 +149,10 @@ def _make_font_db(font_id: int, families: list[str]):
         @staticmethod
         def applicationFontFamilies(_font_id: int) -> list[str]:
             return list(families)
+
+        @staticmethod
+        def systemFont(_kind) -> QFont:
+            return QFont("Stub Fixed")
 
     _DB.calls = calls  # type: ignore[attr-defined]
     return _DB
@@ -992,6 +999,18 @@ def test_find_system_cjk_font_none_when_fc_list_times_out(
 def _patch_font_db(monkeypatch, font_id, families):
     db = _make_font_db(font_id, families)
     monkeypatch.setattr("PySide6.QtGui.QFontDatabase", db)
+
+    # ADR-785：monospace 替身登记走 QFont.insertSubstitution，
+    # 记录入参不断言真 Qt 全局状态
+    substitutions: list[tuple[str, str]] = []
+
+    class _RecordingFont(QFont):
+        @staticmethod
+        def insertSubstitution(name: str, substitute: str) -> None:
+            substitutions.append((name, substitute))
+
+    monkeypatch.setattr("PySide6.QtGui.QFont", _RecordingFont)
+    db.substitutions = substitutions
     return db
 
 
@@ -1013,6 +1032,10 @@ def test_setup_app_font_uses_system_cjk_font(monkeypatch) -> None:
         "fonts",
         "HarmonyOS_Sans_SC_Regular-subset.ttf",
     )
+    assert db.substitutions == [
+        ("monospace", "Stub Fixed"),
+        ("Monospace", "Stub Fixed"),
+    ]
 
 
 def test_setup_app_font_falls_back_to_subset_when_no_system_font(

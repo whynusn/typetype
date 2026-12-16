@@ -24,6 +24,19 @@ _TTF = b"\x00\x01\x00\x00x"
 _OTF = b"OTTOx"
 
 
+def _skip_if_case_insensitive_fs(path: Path) -> None:
+    """ADR-785：大小写变体双份共存的前提只在大小写敏感
+    文件系统成立；APFS/NTFS 上后写直接覆盖先写，断言的
+    是文件系统而非产品行为，跳过。"""
+    probe = path / "CaseProbe.tmp"
+    probe.write_text("x", encoding="utf-8")
+    try:
+        if (path / "caseprobe.tmp").exists():
+            pytest.skip("case-insensitive filesystem: variants cannot coexist")
+    finally:
+        probe.unlink()
+
+
 def test_paths_with_suffixes_case_insensitive_and_missing_dir(tmp_path):
     (tmp_path / "a.TXT").write_text("x", encoding="utf-8")
     (tmp_path / "b.txt").write_text("x", encoding="utf-8")
@@ -62,6 +75,7 @@ def test_ziti_import_overwrites_case_variant(tmp_path):
 
 
 def test_ziti_manual_uppercase_file_listed_once(tmp_path):
+    _skip_if_case_insensitive_fs(tmp_path)
     scheme_dir = tmp_path / "ziti"
     scheme_dir.mkdir()
     (scheme_dir / "Dup.TXT").write_text("a\t一\n", encoding="utf-8")
@@ -100,6 +114,7 @@ def test_font_duplicate_stem_listed_once_and_remove_deletes_all(tmp_path):
 
 
 def test_trainer_uppercase_suffix_visible_and_deduped(tmp_path):
+    _skip_if_case_insensitive_fs(tmp_path)
     (tmp_path / "Words.TXT").write_text("hello\n", encoding="utf-8")
     (tmp_path / "Dup.txt").write_text("one\n", encoding="utf-8")
     (tmp_path / "Dup.TXT").write_text("two\n", encoding="utf-8")
@@ -120,6 +135,7 @@ def test_local_article_uppercase_suffix_visible(tmp_path):
 
 
 def test_seeding_case_insensitive_and_stem_aware(tmp_path, monkeypatch):
+    _skip_if_case_insensitive_fs(tmp_path)
     source = tmp_path / "bundled"
     source.mkdir()
     (source / "New.TXT").write_text("new", encoding="utf-8")
