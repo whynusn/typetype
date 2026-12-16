@@ -507,11 +507,25 @@ Frame {
                 keyNavigationEnabled: true
                 activeFocusOnTab: true
                 KeyNavigation.backtab: sourceFilterCombo
+                Accessible.name: qsTr("开源文本列表")
+                // ADR-797：键盘移行播报行名（焦点在列表本体、行内
+                // Text 不在无障碍树）；鼠标点行先设 currentIndex 后
+                // forceActiveFocus，未获焦时不播。获焦时已有焦点行
+                // 也播一次（Tab 进列表定位）。
+                onCurrentIndexChanged: {
+                    if (activeFocus && currentItem && currentItem.Accessible.name)
+                        Accessible.announce(currentItem.Accessible.name,
+                                            Accessible.Polite)
+                }
                 // Tab 进列表时焦点行从首行起（currentIndex 为 -1 时
                 // 下方向键也会落到首行，这里只是让焦点环立刻可见）。
                 onActiveFocusChanged: {
-                    if (activeFocus && currentIndex < 0 && count > 0)
+                    if (!activeFocus) return
+                    if (currentIndex < 0 && count > 0)
                         currentIndex = 0
+                    else if (currentItem && currentItem.Accessible.name)
+                        Accessible.announce(currentItem.Accessible.name,
+                                            Accessible.Polite)
                 }
                 // ADR-789：模型在获焦后才到/重建时同样补焦点行。
                 onCountChanged: {
@@ -583,6 +597,24 @@ Frame {
                     readonly property bool rowHistoryExpanded: !!model.historyExpanded
                     readonly property bool rowFocused:
                         ListView.isCurrentItem && groupList.activeFocus
+                    // ADR-797：行名挂在 Loader 上统一三类行（组头/
+                    // 条目/历史切换），取各自可见主文字；组头展开态
+                    // 视觉靠 chevron 旋转、Qt Accessible 无 expanded
+                    // 位，写进行名。selected 只给条目的持久选中态
+                    // （底色 + 指示条），组头/历史行不冒充选中。
+                    Accessible.role: Accessible.ListItem
+                    Accessible.name: model.kind === "header"
+                        ? qsTr("%1，%2 条，%3").arg(model.name).arg(model.count)
+                              .arg(model.expanded ? qsTr("已展开") : qsTr("已收起"))
+                        : model.kind === "entry"
+                          ? ((model.entry && typeof model.entry.title === "string" && model.entry.title)
+                             || (model.entry && typeof model.entry.entry_id === "string" ? model.entry.entry_id : ""))
+                          : (model.historyExpanded
+                             ? qsTr("收起历史")
+                             : qsTr("显示更早 %1 条").arg(model.historyCount))
+                    Accessible.selectable: model.kind === "entry"
+                    Accessible.selected: model.kind === "entry"
+                        && root._isSelected(rowLoader.rowEntry)
                     sourceComponent: model.kind === "header" ? headerComp
                                    : model.kind === "entry" ? entryComp
                                    : historyComp

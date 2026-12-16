@@ -206,9 +206,23 @@ Dialog {
             keyNavigationEnabled: true
             activeFocusOnTab: true
             KeyNavigation.backtab: subscriptionAddButton
+            Accessible.name: qsTr("我的订阅列表")
+            // ADR-797：键盘移行播报行名——焦点在列表本体、行内
+            // Text 不在无障碍树，不播报读屏用户不知道移到了哪行；
+            // 鼠标点行先设 currentIndex 后 forceActiveFocus，未获焦
+            // 时不播。获焦时已有焦点行也播一次（Tab 进列表定位）。
+            onCurrentIndexChanged: {
+                if (activeFocus && currentItem && currentItem.Accessible.name)
+                    Accessible.announce(currentItem.Accessible.name,
+                                        Accessible.Polite)
+            }
             onActiveFocusChanged: {
-                if (activeFocus && repoList.currentIndex < 0 && repoList.count > 0)
+                if (!activeFocus) return
+                if (repoList.currentIndex < 0 && repoList.count > 0)
                     repoList.currentIndex = 0
+                else if (currentItem && currentItem.Accessible.name)
+                    Accessible.announce(currentItem.Accessible.name,
+                                        Accessible.Polite)
             }
             // ADR-789：模型在获焦后才到/重建时同样补焦点行（只靠获焦
             // 事件会在 count 为 0 时错过，之后焦点环一直缺席）。
@@ -257,6 +271,13 @@ Dialog {
                     root._listCount(modelData.taken_down_sources)
                 width: repoList.width
                 height: 56
+                // ADR-797：Rectangle 行此前无无障碍接口，行名取可见
+                // 名称 + 状态短句（与 statusText 单一事实源一致）。
+                Accessible.role: Accessible.ListItem
+                Accessible.name: ((typeof row.modelData.name === "string" && row.modelData.name) || row.url)
+                    + (row.statusText.length > 0 ? "，" + row.statusText : "")
+                Accessible.selectable: true
+                Accessible.selected: ListView.isCurrentItem
                 radius: Utils.radiusCard
                 // HCI H10（ADR-434）：整行可点——点行空白处与点「管理」
                 // 同一入口（打开 RepoConfigDialog）。MouseArea 垫在最

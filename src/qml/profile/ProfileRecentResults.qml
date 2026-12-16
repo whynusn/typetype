@@ -1316,9 +1316,23 @@ Frame {
 
             keyNavigationEnabled: true
             activeFocusOnTab: true
+            Accessible.name: qsTr("历史成绩列表")
+            // ADR-797：键盘移行播报行名——焦点在列表本体、行内
+            // Text 不在无障碍树，不播报读屏用户不知道移到了哪行；
+            // 鼠标点行先设 currentIndex 后 forceActiveFocus，未获焦
+            // 时不播。获焦时已有焦点行也播一次（Tab 进列表定位）。
+            onCurrentIndexChanged: {
+                if (activeFocus && currentItem && currentItem.Accessible.name)
+                    Accessible.announce(currentItem.Accessible.name,
+                                        Accessible.Polite)
+            }
             onActiveFocusChanged: {
-                if (activeFocus && currentIndex < 0 && count > 0)
+                if (!activeFocus) return
+                if (currentIndex < 0 && count > 0)
                     currentIndex = 0
+                else if (currentItem && currentItem.Accessible.name)
+                    Accessible.announce(currentItem.Accessible.name,
+                                        Accessible.Polite)
             }
             onCountChanged: {
                 if (!activeFocus) return
@@ -1372,6 +1386,21 @@ Frame {
                 border.width: rowFocused ? 2 : 0
 
                 property var rowData: modelData
+                // ADR-797：34 列行此前无无障碍接口。行名给可播报的
+                // 摘要（日期 + 速度 + 键准 + 字数，首列与核心指标），
+                // 完整成绩文本放 description 供浏览时读（与复制同源）。
+                Accessible.role: Accessible.ListItem
+                Accessible.name: rowData
+                    ? qsTr("%1，速度 %2，键准 %3，字数 %4")
+                          .arg(typeof rowData.date === "string" ? rowData.date.substring(0, 16) : "")
+                          .arg(typeof rowData.speed === "number" && Number.isFinite(rowData.speed) ? rowData.speed : "-")
+                          .arg(typeof rowData.keyAccuracy === "number" && Number.isFinite(rowData.keyAccuracy) ? rowData.keyAccuracy : "-")
+                          .arg(typeof rowData.charNum === "number" && Number.isFinite(rowData.charNum) ? rowData.charNum : "-")
+                    : ""
+                Accessible.description: rowData && typeof rowData.scoreText === "string"
+                    ? rowData.scoreText : ""
+                Accessible.selectable: true
+                Accessible.selected: ListView.isCurrentItem
 
                 RowLayout {
                     anchors.fill: parent

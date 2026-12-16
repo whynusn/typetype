@@ -39,13 +39,18 @@ def test_listviews_focus_row_on_count_changed():
         src = _read(rel)
         assert "onCountChanged" in src, rel
         if prefix:
-            guard = (
+            focus_guard = f"if ({prefix}.currentIndex < 0 && {prefix}.count > 0)"
+            count_guard = (
                 f"if (activeFocus && {prefix}.currentIndex < 0 && {prefix}.count > 0)"
             )
         else:
-            guard = "if (activeFocus && currentIndex < 0 && count > 0)"
-        # 获焦与 count 变化两处同口径
-        assert src.count(guard) == 2, (rel, src.count(guard))
+            focus_guard = "if (currentIndex < 0 && count > 0)"
+            count_guard = "if (activeFocus && currentIndex < 0 && count > 0)"
+        # ADR-797：获焦处理先 `if (!activeFocus) return`（还要播报
+        # 已有焦点行），补行 guard 不再重复 activeFocus；count 变化
+        # 处口径不变。两处补行语义与 ADR-789 一致。
+        assert src.count(focus_guard) == 1, (rel, src.count(focus_guard))
+        assert src.count(count_guard) == 1, (rel, src.count(count_guard))
 
 
 def test_history_area_rows_changed_guard():

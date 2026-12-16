@@ -97,9 +97,23 @@ Dialog {
 
             keyNavigationEnabled: true
             activeFocusOnTab: true
+            Accessible.name: qsTr("字体列表")
+            // ADR-797：键盘移行播报行名——焦点在列表本体、行内
+            // Text 不在无障碍树，不播报读屏用户不知道移到了哪行；
+            // 鼠标点行先设 currentIndex 后 forceActiveFocus，未获焦
+            // 时不播。获焦时已有焦点行也播一次（Tab 进列表定位）。
+            onCurrentIndexChanged: {
+                if (activeFocus && currentItem && currentItem.Accessible.name)
+                    Accessible.announce(currentItem.Accessible.name,
+                                        Accessible.Polite)
+            }
             onActiveFocusChanged: {
-                if (activeFocus && fontListView.currentIndex < 0 && fontListView.count > 0)
+                if (!activeFocus) return
+                if (fontListView.currentIndex < 0 && fontListView.count > 0)
                     fontListView.currentIndex = 0
+                else if (currentItem && currentItem.Accessible.name)
+                    Accessible.announce(currentItem.Accessible.name,
+                                        Accessible.Polite)
             }
             // ADR-789：模型在获焦后才到/重建时同样补焦点行。
             onCountChanged: {
@@ -142,6 +156,15 @@ Dialog {
 
                 width: fontListView.width
                 height: 40
+                // ADR-797：行名取可见字体标签；selected 是「当前字体」
+                // （主色条 + 加粗的视觉选中态），不是键盘焦点行。
+                Accessible.role: Accessible.ListItem
+                Accessible.name: fontDlgDelegate.fontIndex === root.selectedFontIndex
+                    ? qsTr("%1，当前字体").arg(fontDlgDelegate.fontLabel)
+                    : fontDlgDelegate.fontLabel
+                Accessible.selectable: true
+                Accessible.selected:
+                    fontDlgDelegate.fontIndex === root.selectedFontIndex
                 radius: 4
                 color: _highlighted
                     ? Theme.currentTheme.colors.subtleSecondaryColor

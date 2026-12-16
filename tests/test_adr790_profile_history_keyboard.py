@@ -22,8 +22,9 @@ def test_history_list_in_tab_chain_with_key_navigation():
 
 
 def test_focus_row_guards():
-    # 获焦补首行 + 模型晚到/缩短补/钳（ADR-789 同款）
-    assert "if (activeFocus && currentIndex < 0 && count > 0)" in SRC
+    # 获焦补首行 + 模型晚到/缩短补/钳（ADR-789 同款；ADR-797 后
+    # 获焦处理先 `if (!activeFocus) return`，补行 guard 不重复它）
+    assert "if (currentIndex < 0 && count > 0)" in SRC
     assert "onCountChanged" in SRC
     assert "if (!activeFocus) return" in SRC
     assert "currentIndex = count - 1" in SRC

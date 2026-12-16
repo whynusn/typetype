@@ -766,9 +766,23 @@ Dialog {
             keyNavigationEnabled: true
             activeFocusOnTab: true
             KeyNavigation.backtab: sortCombo
+            Accessible.name: qsTr("Hub 发现列表")
+            // ADR-797：键盘移行播报行名——焦点在列表本体、行内
+            // Text 不在无障碍树，不播报读屏用户不知道移到了哪行；
+            // 鼠标点行先设 currentIndex 后 forceActiveFocus，未获焦
+            // 时不播。获焦时已有焦点行也播一次（Tab 进列表定位）。
+            onCurrentIndexChanged: {
+                if (activeFocus && currentItem && currentItem.Accessible.name)
+                    Accessible.announce(currentItem.Accessible.name,
+                                        Accessible.Polite)
+            }
             onActiveFocusChanged: {
-                if (activeFocus && currentIndex < 0 && count > 0)
+                if (!activeFocus) return
+                if (currentIndex < 0 && count > 0)
                     currentIndex = 0
+                else if (currentItem && currentItem.Accessible.name)
+                    Accessible.announce(currentItem.Accessible.name,
+                                        Accessible.Polite)
             }
             // ADR-789：模型在获焦后才到/重建时同样补焦点行。
             onCountChanged: {
@@ -798,6 +812,14 @@ Dialog {
                 // ADR-439（R4 第三遍）：键盘焦点态（H9 面板列表同款）。
                 readonly property bool rowFocused:
                     ListView.isCurrentItem && discoveryList.activeFocus
+                // ADR-797：Item 行此前无无障碍接口，行名取可见名称 +
+                // 状态 + 推荐数（与行内三处 Text 同源）。
+                Accessible.role: Accessible.ListItem
+                Accessible.name: (modelData.name || modelData.repo_id)
+                    + "，" + root._statusText(modelData.status)
+                    + "，" + qsTr("被 %1 个 Hub 推荐").arg(modelData.endorsements || 0)
+                Accessible.selectable: true
+                Accessible.selected: ListView.isCurrentItem
 
                 ColumnLayout {
                     id: rowCol

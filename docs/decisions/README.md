@@ -813,6 +813,7 @@
 | 794 | [输入控件无障碍名收口（Accessible.name 取可见标签）](./794-input-accessible-name.md) | 2026-12-16 | accepted |
 | 795 | [BusyIndicator 无障碍名收口（加载态读屏可达）](./795-busy-indicator-accessible-name.md) | 2026-12-16 | accepted |
 | 796 | [全局通知无障碍收口（创建即播报）](./796-notification-accessible-announce.md) | 2026-12-16 | accepted |
+| 797 | [键盘可达列表行无障碍收口（行名 + 移行播报）](./797-list-row-accessible-announce.md) | 2026-12-16 | accepted |
 
 ---
 

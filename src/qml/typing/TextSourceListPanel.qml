@@ -219,9 +219,23 @@ Frame {
             // 焦点行从首行起；焦点环与选中态（highlighted 底色）分离。
             keyNavigationEnabled: true
             activeFocusOnTab: true
+            Accessible.name: qsTr("文本源列表")
+            // ADR-797：键盘移行播报行名——焦点在列表本体、行内
+            // Text 不在无障碍树，不播报读屏用户不知道移到了哪行；
+            // 鼠标点行先设 currentIndex 后 forceActiveFocus，未获焦
+            // 时不播。获焦时已有焦点行也播一次（Tab 进列表定位）。
+            onCurrentIndexChanged: {
+                if (activeFocus && currentItem && currentItem.Accessible.name)
+                    Accessible.announce(currentItem.Accessible.name,
+                                        Accessible.Polite)
+            }
             onActiveFocusChanged: {
-                if (activeFocus && listView.currentIndex < 0 && listView.count > 0)
+                if (!activeFocus) return
+                if (listView.currentIndex < 0 && listView.count > 0)
                     listView.currentIndex = 0
+                else if (currentItem && currentItem.Accessible.name)
+                    Accessible.announce(currentItem.Accessible.name,
+                                        Accessible.Polite)
             }
             // Enter/Space：选中当前行（与鼠标点行同一入口）；上下键留给
             // keyNavigationEnabled，不另接 onUp/onDown。
@@ -249,6 +263,12 @@ Frame {
                     ListView.isCurrentItem && listView.activeFocus
                 width: listView.width
                 highlighted: listView.currentIndex === index
+                // ADR-797：ListViewDelegate 自带 ListItem 角色但名为空
+                // （标题在 middleArea 的 Text 里，不在无障碍树）。
+                Accessible.name: model.subtitle.length > 0
+                    ? model.title + "，" + model.subtitle : model.title
+                Accessible.selectable: true
+                Accessible.selected: ListView.isCurrentItem
 
                 middleArea: [
                     ColumnLayout {

@@ -17,6 +17,55 @@ QQC.Pane {
     // （与选中态无关——历史表无选中态）。
     property int _currentRow: -1
 
+    // ADR-797：列头与单元格角色键单一事实源（表头 model、单元格
+    // 文本、单元格无障碍名共用，改列只改这里）。
+    readonly property var _columnHeaders:
+        ["段号", "速度", "击键", "码长", "错字", "回改", "退格", "键准", "字数", "用时", "日期"]
+    readonly property var _columnKeys: [
+        "segmentNo", "speed", "keyStroke", "codeLength", "wrongNum",
+        "correctionCount", "backspaceCount", "keyAccuracy", "charNum",
+        "time", "date"
+    ]
+
+    function _cellText(row, column) {
+        var rowData = tableView.model.rows[row]
+        if (!rowData)
+            return ""
+        var roleKey = root._columnKeys[column]
+        if (!roleKey)
+            return ""
+        var value = rowData[roleKey]
+        return value === undefined || value === null ? "" : value
+    }
+
+    // ADR-797：键盘移行播报的行摘要（段号 + 速度 + 键准 + 字数 +
+    // 日期，与表内首列/核心列同源；完整成绩走 Enter 复制）。
+    function _rowAnnounceText(row) {
+        var rowData = tableView.model.rows[row]
+        if (!rowData)
+            return ""
+        return qsTr("第 %1 段，速度 %2，键准 %3，字数 %4，%5")
+            .arg(rowData.segmentNo === undefined ? row + 1 : rowData.segmentNo)
+            .arg(rowData.speed === undefined ? "-" : rowData.speed)
+            .arg(rowData.keyAccuracy === undefined ? "-" : rowData.keyAccuracy)
+            .arg(rowData.charNum === undefined ? "-" : rowData.charNum)
+            .arg(rowData.date === undefined ? "" : rowData.date)
+    }
+
+    function _announceCurrentRow() {
+        var message = root._rowAnnounceText(root._currentRow)
+        if (message.length > 0)
+            tableView.Accessible.announce(message, Accessible.Polite)
+    }
+
+    on_CurrentRowChanged: {
+        // ADR-797：焦点在表本体、单元格 Text 不在无障碍树，移行
+        // 不播报读屏用户不知道到了哪行；鼠标点行先设 _currentRow
+        // 后 forceActiveFocus，未获焦时不播。
+        if (tableView.activeFocus)
+            root._announceCurrentRow()
+    }
+
     function _copyRow(row) {
         if (!appBridge) return
         if (row < 0 || row >= tableView.model.rows.length) return
@@ -65,7 +114,7 @@ QQC.Pane {
         property color borderColor: Theme.currentTheme ? Theme.currentTheme.colors.dividerBorderColor : "#e0e0e0"
         property color textColor: Theme.currentTheme ? Theme.currentTheme.colors.textSecondaryColor : palette.windowText
 
-        model: ["段号", "速度", "击键", "码长", "错字", "回改", "退格", "键准", "字数", "用时", "日期"]
+        model: root._columnHeaders
 
         delegate: Rectangle {
             required property int column
@@ -73,6 +122,9 @@ QQC.Pane {
             required property var headerView
 
             implicitHeight: headerView.headerRowHeight
+            // ADR-797：表头此前无无障碍接口。
+            Accessible.role: Accessible.ColumnHeader
+            Accessible.name: typeof modelData !== "undefined" ? modelData : ""
 
             color: headerView.headerBgColor
             border.color: headerView.borderColor
@@ -104,9 +156,15 @@ QQC.Pane {
         // keyNavigationEnabled，上下键自管 _currentRow 并滚入视口；
         // 获焦时焦点行从首行起。Enter/Space/Ctrl+C 复制当前行成绩。
         activeFocusOnTab: true
+        Accessible.name: qsTr("历史成绩表")
         onActiveFocusChanged: {
-            if (activeFocus && root._currentRow < 0 && model.rows.length > 0)
+            if (!activeFocus) return
+            if (root._currentRow < 0 && model.rows.length > 0)
                 root._currentRow = 0
+            else if (root._currentRow >= 0)
+                // ADR-797：Tab 进表时已有焦点行，播报定位（补行
+                // 路径由 on_CurrentRowChanged 播，不重复）。
+                root._announceCurrentRow()
         }
         // ADR-789：行集在获焦后才到/缩短时补/钳焦点行（同 ListView
         // onCountChanged 守卫）；未获焦不自动选行。
@@ -187,33 +245,14 @@ QQC.Pane {
                 ? (Theme.currentTheme ? Theme.currentTheme.colors.cardColor : palette.base)
                 : (Theme.currentTheme ? Theme.currentTheme.colors.cardSecondaryColor : palette.alternateBase)
 
+            // ADR-797：单元格此前无无障碍接口，名 = 列头 + 值。
+            Accessible.role: Accessible.Cell
+            Accessible.name: root._columnHeaders[column] + " "
+                + root._cellText(row, column)
+
             Text {
                 anchors.centerIn: parent
-                text: {
-                    var rowData = tableView.model.rows[row];
-                    if (!rowData) {
-                        return "";
-                    }
-                    var roleKeyByColumn = [
-                        "segmentNo",
-                        "speed",
-                        "keyStroke",
-                        "codeLength",
-                        "wrongNum",
-                        "correctionCount",
-                        "backspaceCount",
-                        "keyAccuracy",
-                        "charNum",
-                        "time",
-                        "date"
-                    ];
-                    var roleKey = roleKeyByColumn[column];
-                    if (!roleKey) {
-                        return "";
-                    }
-                    var value = rowData[roleKey];
-                    return value === undefined || value === null ? "" : value;
-                }
+                text: root._cellText(row, column)
                 color: Theme.currentTheme ? Theme.currentTheme.colors.textColor : palette.text
                 typography: Typography.Body
             }
