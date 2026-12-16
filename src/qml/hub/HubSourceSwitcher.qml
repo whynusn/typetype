@@ -33,7 +33,7 @@ Segmented {
     // 时的焦点锚点（经 HubMainLayout.focusCurrentSourceItem 转发）。
     // Container.itemAt 取当前下标的 SegmentedItem；QQC2 TabBar 原生
     // 支持方向键切 tab（ADR-457 审计探针实测），此处只做获焦，不另接
-    // 方向键。SegmentedItem 无焦点环绘制，当前 tab 的选中态即视觉锚点。
+    // 方向键。整组单 Tab 停点 + 焦点环见 ADR-792（SegmentedItem）。
     function focusCurrentItem() {
         if (typeof root.currentIndex !== "number"
                 || !Number.isFinite(root.currentIndex)

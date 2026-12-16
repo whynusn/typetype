@@ -808,6 +808,7 @@
 | 789 | [键盘焦点行在模型晚到/重建后不得缺席](./789-focus-row-rebuild.md) | 2026-12-16 | accepted |
 | 790 | [个人中心历史表键盘可达（最后一个 ListView 收口）](./790-profile-history-keyboard.md) | 2026-12-16 | accepted |
 | 791 | [滚动容器键盘收口（预览可滚 + 焦点跟随）](./791-focus-scroll-closure.md) | 2026-12-16 | accepted |
+| 792 | [Segmented 键盘收口（单 Tab 停点 + 焦点环 + Home/End）](./792-segmented-keyboard-closure.md) | 2026-12-16 | accepted |
 
 ---
 

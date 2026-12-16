@@ -487,6 +487,16 @@ null 后仍调 `get_theme_name()` 刷 TypeError；`TextArea.qml` background
 
 ---
 
+## 12. SegmentedItem 键盘收口（2026-12-16，ADR-792）
+
+**问题**: SegmentedItem（TabButton）是常用控件里唯一没有 FocusIndicator 的：每项都进 Tab 链（六来源切换 Tab 六次才穿过），焦点落在未选中项时背景只有 checked/hovered 两态、毫无指示；TabBar 原生只有 Left/Right，无 Home/End。
+
+**修改**: `activeFocusOnTab: checked` 整组单停点（组内方向键原生移焦并选中）；补同款 FocusIndicator（smallRadius）；Home/End 经 `TabBar.tabBar` 直达首/末项，非 Home/End 不吞键。
+
+**验证**: `tests/test_adr792_segmented_keyboard_closure.py` 5 则 + 离屏探针（Tab 一站/Backtab 落选中项/Home-End 直达/点选不变）；全量 pytest 新增失败 0。
+
+---
+
 ## 📊 修改统计
 
 | 维度 | 数值 |

@@ -11,6 +11,36 @@ TabButton {
     implicitWidth: Math.max(row.implicitWidth + 26 , 40)
     implicitHeight: 32
 
+    // ADR-792：整组只留一个 Tab 停点（当前选中项），组内靠方向键
+    // 移动（TabBar 原生 Left/Right 移焦并选中）。此前每项都进 Tab
+    // 链：六来源切换要 Tab 六次才穿过，且焦点落在未选中项时背景
+    // 只有 checked/hovered 两态、毫无指示，键盘用户看不见焦点在哪。
+    // 焦点环与 Button/CheckBox 同款 FocusIndicator（仅 Tab/Backtab
+    // 获焦时显示；方向键获焦时选中态随焦点走，选中填充即锚点）。
+    activeFocusOnTab: checked
+
+    FocusIndicator {
+        control: root
+        radius: Theme.currentTheme.appearance.smallRadius
+    }
+
+    // ADR-792：Home/End 直达首/末项（ARIA tabs 惯例；TabBar 原生
+    // 只处理 Left/Right，六项组从首项到末项要按五次方向键）。
+    Keys.onPressed: function(event) {
+        if (event.key !== Qt.Key_Home && event.key !== Qt.Key_End)
+            return
+        var bar = root.TabBar.tabBar
+        if (!bar || bar.count <= 0)
+            return
+        var index = event.key === Qt.Key_Home ? 0 : bar.count - 1
+        var item = bar.itemAt(index)
+        if (!item)
+            return
+        bar.currentIndex = index
+        item.forceActiveFocus()
+        event.accepted = true
+    }
+
     background: Rectangle {
         id: background
         anchors.fill: parent
