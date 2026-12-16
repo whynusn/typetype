@@ -15,7 +15,14 @@ Text {
     // 须靠 ignored 排除；父级隐藏 Qt 树自动排除）。控件内层标签
     // （按钮/导航/开关等，名字已由控件本体承载）在各控件里显式
     // Accessible.ignored: true 覆盖此默认，避免重复播报。
-    Accessible.role: Accessible.StaticText
+    // ADR-802：Subtitle 字级在本应用只作标题用（SettingSectionHeader
+    // 11 处、InstantSourcePanel 标题、本地打字统计、ErrorPage；
+    // Dialog 标题已 ignored 覆盖），给 Heading 角色让读屏能按标题
+    // 跳转定位区块。Title/Display 不自动升标题——统计数字与薄弱字
+    // 卡大字也是这两级，升了会报假标题；页面大标题在 FluentPage
+    // 显式给 Heading。
+    Accessible.role: typography === Typography.Subtitle
+                     ? Accessible.Heading : Accessible.StaticText
     Accessible.name: text
     Accessible.ignored: text.length === 0 || !visible
 

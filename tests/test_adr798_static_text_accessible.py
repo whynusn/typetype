@@ -65,7 +65,8 @@ def _read(rel: str) -> str:
 
 def test_rinui_text_defaults_to_static_text():
     src = _read("RinUI/components/Text/Text.qml")
-    assert "Accessible.role: Accessible.StaticText" in src
+    # ADR-802 后 role 按字级分流：Subtitle 标题 Heading，其余 StaticText
+    assert "? Accessible.Heading : Accessible.StaticText" in src
     assert "Accessible.name: text" in src
     # 空文本与自隐藏不进无障碍树（visible:false 探针实证仍留树）
     assert "Accessible.ignored: text.length === 0 || !visible" in src

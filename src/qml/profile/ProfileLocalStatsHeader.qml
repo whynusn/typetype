@@ -24,6 +24,9 @@ Frame {
         spacing: __md
 
         Image {
+            // ADR-802：纯装饰 logo，无相邻品牌文字承载信息；不忽略
+            // 会在无障碍树留无名 Client 节点，读屏浏览时白停一站。
+            Accessible.ignored: true
             source: resourceBaseUrl + "images/TypeTypeLogo.png"
             Layout.preferredWidth: 56
             Layout.preferredHeight: 56

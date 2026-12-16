@@ -818,6 +818,7 @@
 | 799 | [图表 / 分段组 / 打字进度无障碍收口](./799-chart-segmented-progress-accessible.md) | 2026-12-17 | accepted |
 | 800 | [设置页图表无障碍收口](./800-settings-charts-accessible.md) | 2026-12-17 | accepted |
 | 801 | [ComboBox 下拉选项无障碍收口](./801-combobox-popup-accessible.md) | 2026-12-17 | accepted |
+| 802 | [页面结构无障碍收口（标题层级 + 当前页 + 装饰图）](./802-page-structure-accessible.md) | 2026-12-17 | accepted |
 
 ---
 

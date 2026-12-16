@@ -49,6 +49,12 @@ Item {
         // ADR-793：标题在内层 Text 里、按钮 text 为空，读屏名为空——
         // 把标题收进 Accessible.name（LOCAL_MODIFICATIONS 修改 13）。
         Accessible.name: itemData.title || ""
+        // ADR-802：当前页此前只有视觉高亮（底色+指示条），读屏
+        // Tab 到导航不知道自己在哪一页。selectable+selected 跟
+        // highlighted 同口径（子页命中时父项也 highlighted，与
+        // 视觉一致）。
+        Accessible.selectable: true
+        Accessible.selected: navigationItems.highlighted
         background.opacity: navigationItems.highlighted ? 1 : hovered ? 1 : 0
 
         // accessibility

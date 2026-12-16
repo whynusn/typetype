@@ -16,6 +16,9 @@ ItemDelegate {
     focusPolicy: collapsed ? Qt.NoFocus : Qt.StrongFocus  // to get keyboard focus
     // ADR-793：同 NavigationItem，标题收进 Accessible.name。
     Accessible.name: itemData.title || ""
+    // ADR-802：同 NavigationItem，当前子页选中态给读屏。
+    Accessible.selectable: true
+    Accessible.selected: highlighted
 
     // accessibility
     FocusIndicator {

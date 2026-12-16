@@ -34,6 +34,9 @@ Page {
             height: parent.height
 
             Text {
+                // ADR-802：页面大标题是全页一级标题（Title 字级在
+                // 别处是统计数字，不能靠字级自动判定，见 Text.qml）。
+                Accessible.role: Accessible.Heading
                 // anchors.left: parent.left
                 // anchors.bottom: parent.bottom
                 Layout.alignment: Qt.AlignLeft | Qt.AlignBottom

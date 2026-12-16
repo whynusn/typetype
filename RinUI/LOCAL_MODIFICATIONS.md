@@ -547,6 +547,16 @@ null 后仍调 `get_theme_name()` 刷 TypeError；`TextArea.qml` background
 
 ---
 
+## 18. 页面结构无障碍（2026-12-17，ADR-802）
+
+**问题**: Subtitle/Title 标题全是 StaticText，读屏不能按标题跳转；导航当前页只有视觉高亮、无 selected；logo 是无名 Client 节点。
+
+**修改**: `Text.qml` role 按字级分流（Subtitle→Heading，其余 StaticText；Title/Display 是统计数字/大字不自动升）；`FluentPage.qml` 页面大标题显式 Heading；`NavigationItem.qml`/`NavigationSubItem.qml` selectable+selected 跟 highlighted。src 两处 logo ignored 在应用侧。`Accessible.expanded` 本 Qt 版本 QML 不存在，展开态靠按钮名。
+
+**验证**: `tests/test_adr802_page_structure_accessible.py` 4 则 + 离屏探针（Heading/StaticText 分流、Dialog 标题 ignored、页面标题 Heading）；全量 pytest 新增失败 0。
+
+---
+
 ## 📊 修改统计
 
 | 维度 | 数值 |
