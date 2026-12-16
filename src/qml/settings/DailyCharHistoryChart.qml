@@ -150,6 +150,20 @@ Item {
     onHistorySeriesChanged: _refreshSeries()
     Component.onCompleted: _refreshSeries()
 
+    // ADR-800：ChartView 无无障碍接口，图上的值读屏静默（图例与
+    // 横轴标签已由 ADR-798 可读，值没有）。摘要与画线同源，
+    // 精度与纵轴刻度同款；无数据报空态，不报假 0。
+    property string accessibleSummary: {
+        var recorded = recordedSeries || []
+        if (!hasData || recorded.length === 0)
+            return qsTr("暂无有记录天")
+        var latest = _pointValue(recorded[recorded.length - 1])
+        return qsTr("共 %1 个有记录天，最高 %2%，最近 %3%")
+            .arg(recorded.length)
+            .arg(Number(maxValue).toFixed(1))
+            .arg(Number(Number.isFinite(latest) ? latest : 0).toFixed(1))
+    }
+
     ColumnLayout {
         anchors.fill: parent
         spacing: 4
@@ -183,6 +197,9 @@ Item {
 
             ChartView {
                 id: historyChartView
+                Accessible.role: Accessible.Graphic  // ADR-800
+                Accessible.name: qsTr("单字历史错误率图")
+                Accessible.description: accessibleSummary
                 anchors.fill: parent
                 anchors.bottomMargin: 28
                 visible: hasData

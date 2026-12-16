@@ -135,6 +135,31 @@ Item {
     onMetricFieldChanged: _refreshSeries()
     Component.onCompleted: _refreshSeries()
 
+    // ADR-800：ChartView 无无障碍接口，图上的值读屏静默（图例与
+    // 横轴标签已由 ADR-798 可读，值没有）。摘要与画线同源，
+    // 精度与纵轴刻度同款；无数据报空态，不报假 0。
+    property string accessibleSummary: {
+        var days = displayDays || []
+        var count = 0
+        var latest = 0
+        for (var i = 0; i < days.length; i++) {
+            if (!_isEntry(days[i]))
+                continue
+            var value = _metricValue(days[i])
+            if (Number.isFinite(value)) {
+                count++
+                latest = value
+            }
+        }
+        if (count === 0)
+            return qsTr("该区间内暂无日记录")
+        var digits = axisLabelFormat === "%.1f" ? 1 : 0
+        return qsTr("%1，共 %2 天，最高 %3%4，最近 %5%4")
+            .arg(metricLabel).arg(count)
+            .arg(Number(maxValue).toFixed(digits)).arg(metricUnit)
+            .arg(Number(latest).toFixed(digits))
+    }
+
     ColumnLayout {
         anchors.fill: parent
         spacing: 4
@@ -167,6 +192,9 @@ Item {
 
             ChartView {
                 id: metricChartView
+                Accessible.role: Accessible.Graphic  // ADR-800
+                Accessible.name: qsTr("按日%1图").arg(metricLabel)
+                Accessible.description: accessibleSummary
                 anchors.fill: parent
                 anchors.bottomMargin: 28
                 visible: hasData

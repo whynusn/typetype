@@ -207,6 +207,29 @@ Item {
     onHistorySeriesChanged: _refreshSeries()
     Component.onCompleted: _refreshSeries()
 
+    // ADR-800：ChartView 无无障碍接口，图上的值读屏静默（图例与
+    // 横轴标签已由 ADR-798 可读，值没有）。摘要与画线同源，
+    // 精度与纵轴刻度同款；无数据报空态，不报假 0。
+    property string accessibleSummary: {
+        var recorded = recordedSeries || []
+        if (!hasData || recorded.length === 0)
+            return qsTr("暂无有记录天")
+        var last = recorded[recorded.length - 1]
+        var parts = [qsTr("共 %1 个有记录天").arg(recorded.length)]
+        var minMs = _lineValue(last, "minMs")
+        var avgMs = _lineValue(last, "avgMs")
+        var maxMs = _lineValue(last, "maxMs")
+        // minMs 哨兵 0 不是真最快（见文件头），不进摘要谎称 0 毫秒
+        if (Number.isFinite(minMs) && minMs > 0)
+            parts.push(qsTr("最近一天最快 %1 毫秒").arg(minMs.toFixed(1)))
+        if (Number.isFinite(avgMs))
+            parts.push(qsTr("平均 %1 毫秒").arg(avgMs.toFixed(1)))
+        if (Number.isFinite(maxMs))
+            parts.push(qsTr("最慢 %1 毫秒").arg(maxMs.toFixed(1)))
+        parts.push(qsTr("区间最高 %1 毫秒").arg(Number(maxValue).toFixed(1)))
+        return parts.join(qsTr("，"))
+    }
+
     ColumnLayout {
         anchors.fill: parent
         spacing: 4
@@ -266,6 +289,9 @@ Item {
 
             ChartView {
                 id: historyChartView
+                Accessible.role: Accessible.Graphic  // ADR-800
+                Accessible.name: qsTr("单字历史耗时区间图")
+                Accessible.description: accessibleSummary
                 anchors.fill: parent
                 anchors.bottomMargin: 28
                 visible: hasData

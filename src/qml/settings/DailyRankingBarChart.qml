@@ -110,6 +110,23 @@ Item {
     property real plotLeft: rankingChartView.plotArea ? rankingChartView.plotArea.x : 42
     property real plotWidth: rankingChartView.plotArea ? rankingChartView.plotArea.width : Math.max(0, rankingChartView.width - plotLeft - 8)
 
+    // ADR-800：ChartView 无无障碍接口，图上的值读屏静默（图例与
+    // 横轴标签已由 ADR-798 可读，值没有）。摘要与画线同源，
+    // 精度与纵轴刻度同款；无数据报空态，不报假 0。
+    property string accessibleSummary: {
+        var entries = displayEntries || []
+        if (!hasData || entries.length === 0)
+            return qsTr("暂无达标字")
+        var digits = axisLabelFormat === "%.1f" ? 1 : 0
+        var top = entries[0]
+        var topChar = _isEntry(top) && typeof top.ch === "string" ? top.ch : ""
+        var topValue = _isEntry(top) ? _boundedValue(top[metricField], 0, _metricCap()) : NaN
+        return qsTr("共 %1 个字，第一名「%2」%3%4")
+            .arg(entries.length).arg(topChar)
+            .arg(Number(Number.isFinite(topValue) ? topValue : 0).toFixed(digits))
+            .arg(metricUnit)
+    }
+
     ColumnLayout {
         anchors.fill: parent
         spacing: 4
@@ -142,6 +159,9 @@ Item {
 
             ChartView {
                 id: rankingChartView
+                Accessible.role: Accessible.Graphic  // ADR-800
+                Accessible.name: chartTitle ? chartTitle + qsTr("榜单图") : qsTr("榜单图")
+                Accessible.description: accessibleSummary
                 anchors.fill: parent
                 anchors.bottomMargin: 28
                 visible: hasData

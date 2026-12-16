@@ -101,6 +101,43 @@ Item {
     onTrendDaysChanged: _refreshSeries()
     Component.onCompleted: _refreshSeries()
 
+    // ADR-800：ChartView 无无障碍接口，图上的值读屏静默（图例与
+    // 横轴标签已由 ADR-798 可读，值没有）。摘要与画线同源，
+    // 精度与纵轴刻度同款；无数据报空态，不报假 0。
+    property string accessibleSummary: {
+        var days = displayDays || []
+        var keyCount = 0
+        var keyMax = 0
+        var keyLatest = 0
+        var errCount = 0
+        var errMax = 0
+        var errLatest = 0
+        for (var i = 0; i < days.length; i++) {
+            if (!_isEntry(days[i]))
+                continue
+            var keys = _boundedValue(days[i].total_keystrokes, 0, 1000000000)
+            if (Number.isFinite(keys)) {
+                keyCount++
+                keyLatest = keys
+                if (keys > keyMax) keyMax = keys
+            }
+            var errors = _boundedValue(days[i].total_errors, 0, 1000000000)
+            if (Number.isFinite(errors)) {
+                errCount++
+                errLatest = errors
+                if (errors > errMax) errMax = errors
+            }
+        }
+        if (keyCount === 0 && errCount === 0)
+            return qsTr("该区间内暂无日记录")
+        var parts = [qsTr("共 %1 天").arg(Math.max(keyCount, errCount))]
+        if (keyCount > 0)
+            parts.push(qsTr("击键最高 %1，最近 %2").arg(keyMax).arg(keyLatest))
+        if (errCount > 0)
+            parts.push(qsTr("错误最高 %1，最近 %2").arg(errMax).arg(errLatest))
+        return parts.join(qsTr("，"))
+    }
+
     ColumnLayout {
         anchors.fill: parent
         spacing: 4
@@ -154,6 +191,9 @@ Item {
 
             ChartView {
                 id: trendChartView
+                Accessible.role: Accessible.Graphic  // ADR-800
+                Accessible.name: qsTr("按日击键与错误趋势图")
+                Accessible.description: accessibleSummary
                 anchors.fill: parent
                 anchors.bottomMargin: 28
                 visible: hasData
