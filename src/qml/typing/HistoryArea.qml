@@ -254,6 +254,33 @@ QQC.Pane {
             event.accepted = true
         }
         Keys.onPressed: function(event) {
+            // ADR-828：长历史此前只有上下单步，PageUp/PageDown
+            // 无人接、Ctrl+Home/End 被当普通 Home/End 只横滚
+            // 不移行。翻页按视口整行数移焦点行（FocusScroll
+            // 页步口径），Ctrl+Home/End 到首/末行；普通
+            // Home/End 仍是 ADR-826 的横滚。移行播报走既有
+            // on_CurrentRowChanged。
+            var ctrl = (event.modifiers & Qt.ControlModifier) !== 0
+            if (event.key === Qt.Key_PageUp
+                    || event.key === Qt.Key_PageDown
+                    || (ctrl && (event.key === Qt.Key_Home
+                                 || event.key === Qt.Key_End))) {
+                if (model.rows.length > 0) {
+                    if (ctrl && event.key === Qt.Key_Home)
+                        root._currentRow = 0
+                    else if (ctrl && event.key === Qt.Key_End)
+                        root._currentRow = model.rows.length - 1
+                    else
+                        root._currentRow = FocusScroll.pageRowTarget(
+                            root._currentRow, model.rows.length,
+                            FocusScroll.pageRowStep(tableView.height,
+                                                    root.rowHeight),
+                            event.key === Qt.Key_PageDown ? 1 : -1)
+                    positionViewAtRow(root._currentRow, TableView.Visible)
+                }
+                event.accepted = true
+                return
+            }
             // ADR-826：Keys 无 onHomePressed/onEndPressed 专用
             // 信号，Home/End 在通用入口接（同 TextInfoCard）。
             if (event.key === Qt.Key_Home || event.key === Qt.Key_End) {

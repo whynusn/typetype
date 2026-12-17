@@ -927,7 +927,7 @@ src/qml/helpers/CodePointText.js            # QML 用户文本码点口径单点
 src/qml/helpers/SearchText.js               # QML 搜索折叠单点（NFKC + casefold + 多词 AND，与后端 text_normalize.fold_for_search 同口径，全角/NFD 查询可命中，见 ADR-691）
 src/qml/helpers/NaturalSort.js              # QML 自然序单点（折叠后按数字数值排、原文码点序收尾，与后端 text_normalize.natural_sort_key 同口径，见 ADR-692）
 src/qml/helpers/SliceCriteria.js            # QML 达标参数取值单点（pickDefined 只对缺键回退，合法 0 阈值不被 || 默认值吞掉，见 ADR-696）
-src/qml/helpers/FocusScroll.js              # QML 滚动容器键盘几何单点（纵横钳制/焦点最小滚动/按键滚动落点/后代判定，毒化值不产 NaN，见 ADR-791/826）
+src/qml/helpers/FocusScroll.js              # QML 滚动容器键盘几何单点（纵横钳制/焦点最小滚动/按键滚动落点/行式翻页页步与落点/后代判定，毒化值不产 NaN，见 ADR-791/826/828）
 src/qml/settings/                           # SettingsPage 拆分区块（WenlaiSection/AiSection/KeyboardDevicesSection/FontManagerDialog/UpdateSection/AppearanceSection/NetworkSection/ZitiSection/CharStatsSyncSection，各自包含模型/对话框/Connections；八区块全部组件化后页面只做编排）
 src/qml/settings/UpdateSection.qml          # 设置页关于与更新区块（Phase 4-part31：当前版本卡片 + 更新状态卡片 + 三路更新信号处理 + 七项更新状态，根为 ColumnLayout，标题行在组件内，桥接经上下文 appBridge 直引；忽略按钮 ToolTip 显式绑按钮自身 hovered——原页面 ambient hovered 解析到 FluentPage，组件根 ColumnLayout 无此属性，见 ADR-102）
 src/qml/settings/AppearanceSection.qml      # 设置页外观区块（Phase 4-part32：主题模式卡片 + 阅读字体卡片 + 字体模型/选中索引/三路字体信号处理 + 字体管理对话框接线，根为 ColumnLayout，标题行在组件内，桥接经上下文 appBridge 直引；字体加载由组件 Component.onCompleted 触发，见 ADR-103）

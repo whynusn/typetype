@@ -116,6 +116,39 @@ function keyScrollX(action, contentX, viewportWidth, contentWidth) {
     return clampContentX(contentX, contentWidth, viewportWidth);
 }
 
+// 行式列表翻页（ADR-828）：页步长 = 视口 90% 能容纳的
+// 整行数（与 keyScrollY 的 PAGE_RATIO 同口径，保留一行
+// 上下文），至少 1 行——视口只露一行时翻页不退化为不动。
+// 毒化值（非有限/非正）一律回 1，不产 NaN。
+function pageRowStep(viewportHeight, rowHeight) {
+    var viewport = _finite(viewportHeight);
+    var row = _finite(rowHeight);
+    if (isNaN(viewport) || isNaN(row) || viewport <= 0 || row <= 0)
+        return 1;
+    return Math.max(1, Math.floor(viewport * PAGE_RATIO / row));
+}
+
+// 翻页落点行：direction 只认 -1/1，其余（含毒化值）
+// 返回钳制后的当前行；空表返回 -1（无行可落）。
+// 当前行毒化时按首行起算，步长毒化/非正按 1 行。
+function pageRowTarget(currentRow, rowCount, step, direction) {
+    var count = _finite(rowCount);
+    if (isNaN(count) || count <= 0)
+        return -1;
+    count = Math.floor(count);
+    var current = _finite(currentRow);
+    if (isNaN(current))
+        current = 0;
+    current = Math.max(0, Math.min(count - 1, Math.floor(current)));
+    if (direction !== -1 && direction !== 1)
+        return current;
+    var stride = _finite(step);
+    if (isNaN(stride) || stride <= 0)
+        stride = 1;
+    return Math.max(0, Math.min(count - 1,
+                                 current + direction * Math.floor(stride)));
+}
+
 // item 是否为 ancestor 的后代（含自身）。父链成环或异常
 // 时深度上限兜底返回 false，不无限循环。
 function isDescendantOf(item, ancestor) {
