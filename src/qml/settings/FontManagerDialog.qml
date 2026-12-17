@@ -254,6 +254,8 @@ Dialog {
             objectName: "fontDialogErrorText"
             Layout.fillWidth: true
             visible: root.fontErrorMessage.length > 0
+            announceOnChange: true
+            announcePriority: Accessible.Assertive
             text: root.fontErrorMessage
             typography: Typography.Caption
             color: Theme.currentTheme.colors.systemCriticalColor

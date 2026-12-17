@@ -26,6 +26,70 @@ Text {
     Accessible.name: text
     Accessible.ignored: text.length === 0 || !visible
 
+    // ADR-808：状态/错误文案出现时读屏播报（WCAG 4.1.3 状态消息）。
+    // 静态文字进无障碍树只解决「浏览得到」，操作后新出现的错误行/
+    // 状态行焦点不转移、读屏无从得知。调用方对单例状态区显式开
+    // announceOnChange（错误行配 Assertive，状态/成功 Polite）；
+    // 默认关，普通动态文字（计数、进度百分比、行内状态）不播，
+    // 防刷屏。500ms 防抖合并连续变化（校验文案随输入逐字变时只
+    // 播停下来的最后一句）；初始文案不播（创建完成时已可见的记为
+    // 已播）；清空后重置，同一句再次出现仍播；祖先隐藏
+    // （弹窗未开/页面不在前台）时不播，旧状态不抢话。
+    property bool announceOnChange: false
+    property int announcePriority: Accessible.Polite
+    property bool _announceReady: false
+    property string _announcedText: ""
+
+    function _effectivelyVisible() {
+        var node = label
+        while (node) {
+            if (node.visible === false)
+                return false
+            node = node.parent
+        }
+        return true
+    }
+
+    function _scheduleAnnounce() {
+        if (!label.announceOnChange || !label._announceReady)
+            return
+        if (label.text.length === 0) {
+            label._announcedText = ""
+            announceTimer.stop()
+            return
+        }
+        // 文案先变、显隐后跟（错误行 visible 绑文案长度、保存状态
+        // 先赋值再 visible=true）是常态，故调度时不查可见性，
+        // 防抖到期时再查有效可见性（见 Timer）。
+        announceTimer.restart()
+    }
+
+    // 只认文案变化，不认 visible 变化：visible 是有效可见性，
+    // 祖先显隐（切页/开弹窗）同样触发，旧状态会抢话（探针实证）。
+    // 常文案成功行靠调用方把文案绑成条件式（无结果时空串）走
+    // 本通道。隐藏期间变的文案到期时被有效可见性挡下且不记已
+    // 播，之后祖先显示也不补播——旧状态只留在无障碍树里可浏览。
+    onTextChanged: label._scheduleAnnounce()
+    Component.onCompleted: {
+        label._announceReady = true
+        if (label.announceOnChange && label.text.length > 0
+                && label._effectivelyVisible())
+            label._announcedText = label.text
+    }
+
+    Timer {
+        id: announceTimer
+        interval: 500
+        onTriggered: {
+            if (!label.announceOnChange || label.text.length === 0
+                    || label.text === label._announcedText
+                    || !label._effectivelyVisible())
+                return
+            label._announcedText = label.text
+            label.Accessible.announce(label.text, label.announcePriority)
+        }
+    }
+
     color: targetColor
     linkColor: Theme.currentTheme.colors.primaryColor
     property color targetColor: Theme.currentTheme.colors.textColor  // 目标颜色，用于切换动画

@@ -192,6 +192,8 @@ Dialog {
             typography: Typography.Caption
             color: Theme.currentTheme.colors.systemCriticalColor
             wrapMode: Text.Wrap
+            announceOnChange: true
+            announcePriority: Accessible.Assertive
             text: root._error
         }
 

@@ -176,6 +176,7 @@ ColumnLayout {
             }
 
             Text {
+                announceOnChange: true
                 id: aiApiKeyStatus
                 visible: false
                 typography: Typography.Caption
@@ -215,6 +216,8 @@ ColumnLayout {
         objectName: "aiConfigErrorText"
         Layout.fillWidth: true
         visible: text.length > 0
+        announceOnChange: true
+        announcePriority: Accessible.Assertive
         text: _aiConfigErrorText
         color: Theme.currentTheme.colors.systemCriticalColor
         typography: Typography.Caption

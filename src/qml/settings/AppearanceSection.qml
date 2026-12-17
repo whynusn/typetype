@@ -228,6 +228,8 @@ ColumnLayout {
         objectName: "fontErrorText"
         Layout.fillWidth: true
         visible: root._fontErrorMessage.length > 0
+        announceOnChange: true
+        announcePriority: Accessible.Assertive
         text: root._fontErrorMessage
         typography: Typography.Caption
         color: Theme.currentTheme.colors.systemCriticalColor

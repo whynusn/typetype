@@ -74,7 +74,8 @@ def test_component_holds_update_state_and_cards():
     assert "id: updateCheckButton" in code
     assert "enabled: !updateChecking && !updateDownloading" in code
     assert "appBridge.checkForUpdate()" in code
-    assert 'text: qsTr("已是最新版本")' in code
+    # ADR-808：条件文案（无结果空串）走状态播报通道
+    assert 'text: visible ? qsTr("已是最新版本") : ""' in code
     assert 'qsTr("发现新版本")' in code
     assert "appBridge.downloadAndInstallUpdate(updateVersion)" in code
     assert "appBridge.dismissUpdate()" in code

@@ -575,6 +575,15 @@ null 后仍调 `get_theme_name()` 刷 TypeError；`TextArea.qml` background
 
 **验证**: `tests/test_adr805_display_only_accessible.py` 4 则 + 离屏探针（警告/成功/99+ 各一节点、dot 不在树、薄弱字卡「的 错 5 次」）；全量 pytest 新增失败 0。
 
+
+## 21. Text 状态播报 opt-in（2026-12-17，ADR-808）
+
+**问题**: 内联状态/错误文案进无障碍树后仍静默——操作后新出现的错误行/状态行焦点不转移，读屏无从得知（WCAG 4.1.3）。
+
+**修改**: `components/Text/Text.qml` 加 `announceOnChange`（默认关）+ `announcePriority`（默认 Polite）；开启后文案变化经 500ms 防抖播报，初始文案不播、清空重置同文再播、到期查有效可见性（祖先隐藏不播不补播）；只认文案变化不认 visible 变化（有效可见性会让祖先显隐抢话）。应用侧标记 38 处单例状态区。
+
+**验证**: `tests/test_adr808_status_announce.py` 6 则 + 离屏探针（初始/变化/清空/防抖/祖先隐藏/先赋值后显隐/条件文案）；全量 pytest 新增失败 0。
+
 ---
 
 ## 📊 修改统计

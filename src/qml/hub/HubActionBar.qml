@@ -181,6 +181,9 @@ ColumnLayout {
             // 原因由布局承接（同行 Busy + 已等秒数 / 左栏列表头 Busy /
             // 左栏未选中态 + 信息卡缺席 + 按钮置灰），不再留一句人话；
             // 成功状态另有 toast 承载。
+            announceOnChange: true
+            announcePriority: root.errorMessage.length > 0
+                              ? Accessible.Assertive : Accessible.Polite
             text: root.errorMessage.length > 0 ? root.errorMessage : root.loadHint.length > 0 ? root.loadHint : root.statusMessage
             wrapMode: Text.Wrap
             maximumLineCount: 2

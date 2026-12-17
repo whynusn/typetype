@@ -68,6 +68,8 @@ ColumnLayout {
         objectName: "weakCharsErrorText"
         Layout.fillWidth: true
         visible: root.errorMessage.length > 0
+        announceOnChange: true
+        announcePriority: Accessible.Assertive
         text: root.errorMessage
         typography: Typography.Caption
         color: Theme.currentTheme.colors.systemCriticalColor

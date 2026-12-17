@@ -599,6 +599,8 @@ ColumnLayout {
         Layout.fillWidth: true
         typography: Typography.Caption
         color: Theme.currentTheme.colors.systemCriticalColor
+        announceOnChange: true
+        announcePriority: Accessible.Assertive
         text: root.practiceError
         elide: Text.ElideRight
     }

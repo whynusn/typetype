@@ -257,6 +257,8 @@ ColumnLayout {
                 objectName: "keyboardRefreshErrorText"
                 Layout.fillWidth: true
                 visible: keyboardManagerDialog._refreshErrorMessage.length > 0
+                announceOnChange: true
+                announcePriority: Accessible.Assertive
                 text: keyboardManagerDialog._refreshErrorMessage
                 typography: Typography.Caption
                 color: Theme.currentTheme.colors.systemCriticalColor

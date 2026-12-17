@@ -221,6 +221,8 @@ ColumnLayout {
         objectName: "zitiErrorText"
         Layout.fillWidth: true
         visible: root._zitiErrorMessage.length > 0
+        announceOnChange: true
+        announcePriority: Accessible.Assertive
         text: root._zitiErrorMessage
         typography: Typography.Caption
         color: Theme.currentTheme.colors.systemCriticalColor

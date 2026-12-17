@@ -1282,6 +1282,8 @@ Frame {
                     Layout.fillWidth: true
                     typography: Typography.Body
                     color: Theme.currentTheme.colors.systemCriticalColor
+                    announceOnChange: true
+                    announcePriority: Accessible.Assertive
                     text: root.errorText
                     wrapMode: Text.Wrap
                     horizontalAlignment: Text.AlignHCenter

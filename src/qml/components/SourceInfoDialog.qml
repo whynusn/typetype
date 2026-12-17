@@ -427,6 +427,8 @@ Dialog {
                     objectName: "sourceInfoOverrideErrorText"
                     Layout.fillWidth: true
                     visible: text.length > 0
+                    announceOnChange: true
+                    announcePriority: Accessible.Assertive
                     text: root._overrideErrorText
                     color: Theme.currentTheme.colors.systemCriticalColor
                     typography: Typography.Caption

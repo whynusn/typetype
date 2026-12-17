@@ -288,6 +288,8 @@ ColumnLayout {
         objectName: "wenlaiOptionsErrorText"
         Layout.fillWidth: true
         visible: text.length > 0
+        announceOnChange: true
+        announcePriority: Accessible.Assertive
         text: wenlaiDifficultiesErrorText && wenlaiCategoriesErrorText
             ? wenlaiDifficultiesErrorText + "\n" + wenlaiCategoriesErrorText
             : (wenlaiDifficultiesErrorText || wenlaiCategoriesErrorText)
@@ -300,6 +302,8 @@ ColumnLayout {
         objectName: "wenlaiSettingsErrorText"
         Layout.fillWidth: true
         visible: text.length > 0
+        announceOnChange: true
+        announcePriority: Accessible.Assertive
         text: wenlaiSettingsErrorText
         color: Theme.currentTheme.colors.systemCriticalColor
         typography: Typography.Caption

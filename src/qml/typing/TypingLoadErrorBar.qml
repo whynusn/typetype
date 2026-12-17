@@ -37,6 +37,8 @@ Rectangle {
 
         Text {
             objectName: "loadErrorText"
+            announceOnChange: true
+            announcePriority: Accessible.Assertive
             text: root.errorText
             typography: Typography.Body
             color: Theme.currentTheme.colors.systemCriticalColor

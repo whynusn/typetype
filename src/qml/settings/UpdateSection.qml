@@ -167,7 +167,10 @@ ColumnLayout {
             Text {
                 visible: updateChecked && !updateChecking && !updateAvailable && updateErrorText.length === 0 && !updateDownloading
                 typography: Typography.Body
-                text: qsTr("已是最新版本")
+                announceOnChange: true
+                // ADR-808：文案绑条件式（无结果空串），结果出现即
+                // 文案变化、走播报通道；visible 条件与此同口径。
+                text: visible ? qsTr("已是最新版本") : ""
                 color: Theme.currentTheme.colors.systemSuccessColor
             }
 
@@ -181,6 +184,7 @@ ColumnLayout {
 
                 Text {
                     typography: Typography.Body
+                    announceOnChange: true
                     text: qsTr("新版本：") + "v" + updateVersion
                     color: Theme.currentTheme.colors.primaryColor
                     Layout.fillWidth: true
@@ -249,6 +253,8 @@ ColumnLayout {
             Text {
                 visible: updateErrorText.length > 0
                 typography: Typography.Caption
+                announceOnChange: true
+                announcePriority: Accessible.Assertive
                 text: updateErrorText
                 color: Theme.currentTheme.colors.systemCriticalColor
                 wrapMode: Text.WordWrap

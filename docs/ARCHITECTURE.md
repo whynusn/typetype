@@ -1143,6 +1143,7 @@ RinUI 是 vendored 第三方框架。必要的修改记录在 `RinUI/LOCAL_MODIF
 4. `FluentPage.qml` — 移除 OpacityMask（GPU 阻塞）+ anchors 替换为 x/y
 5. `core/config.py` — ui 段形状收口（ADR-713）+ 主题色值域/平台 build 解析（ADR-714）
 6. `core/theme.py` / `core/launcher.py` / `themes/theme.qml` — 主题直达面形状收口（ADR-714）
+7. `components/Text/Text.qml` — 静态文字 StaticText/Heading 默认（ADR-798/802）+ 状态文案 opt-in 播报 announceOnChange（ADR-808）
 
 ---
 

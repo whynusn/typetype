@@ -128,6 +128,8 @@ Frame {
         Text {
             Layout.fillWidth: true
             visible: root.errorText.length > 0
+            announceOnChange: true
+            announcePriority: Accessible.Assertive
             text: root.errorText
             typography: Typography.Caption
             color: Theme.currentTheme.colors.systemCriticalColor

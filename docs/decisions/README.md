@@ -824,6 +824,7 @@
 | 805 | [纯展示控件无障碍收口（不许诺假动作、裸数字补语义）](./805-display-only-accessible.md) | 2026-12-17 | accepted |
 | 806 | [上栏字符状态不只靠颜色（错字下划线 + 主题配色）](./806-char-state-accessible.md) | 2026-12-17 | accepted |
 | 807 | [悬停专属解释补键盘/读屏等价（行 description）](./807-hover-tooltip-accessible.md) | 2026-12-17 | accepted |
+| 808 | [内联状态/错误文案出现时读屏播报](./808-status-announce.md) | 2026-12-17 | accepted |
 
 ---
 

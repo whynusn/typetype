@@ -744,6 +744,7 @@ ColumnLayout {
             Text {
                 Layout.fillWidth: true
                 wrapMode: Text.WordWrap
+                announceOnChange: true
                 text: dailyDetailStatusText
                 visible: dailyDetailStatusText.length > 0
                 typography: Typography.Caption
@@ -798,6 +799,7 @@ ColumnLayout {
             Text {
                 Layout.fillWidth: true
                 wrapMode: Text.WordWrap
+                announceOnChange: true
                 text: dailyDetailRestoreStatusText
                 visible: dailyDetailRestoreStatusText.length > 0
                 typography: Typography.Caption
@@ -884,6 +886,7 @@ ColumnLayout {
             Text {
                 Layout.fillWidth: true
                 wrapMode: Text.WordWrap
+                announceOnChange: true
                 text: dailyDetailDeleteStatusText
                 visible: dailyDetailDeleteStatusText.length > 0
                 typography: Typography.Caption
@@ -991,6 +994,7 @@ ColumnLayout {
             Text {
                 Layout.fillWidth: true
                 wrapMode: Text.WordWrap
+                announceOnChange: true
                 text: dailyRangeSummaryStatusText
                 visible: dailyRangeSummaryStatusText.length > 0
                 typography: Typography.Caption
@@ -1205,6 +1209,7 @@ ColumnLayout {
         Layout.fillWidth: true
         Layout.leftMargin: 16
         wrapMode: Text.WordWrap
+        announceOnChange: true
         text: dailyRangeRankingStatusText
         visible: dailyRangeRankingStatusText.length > 0
         typography: Typography.Caption
@@ -1439,6 +1444,7 @@ ColumnLayout {
         Layout.fillWidth: true
         Layout.leftMargin: 16
         wrapMode: Text.WordWrap
+        announceOnChange: true
         text: dailyRangeComparisonStatusText
         visible: dailyRangeComparisonStatusText.length > 0
         typography: Typography.Caption
@@ -1668,6 +1674,7 @@ ColumnLayout {
         Layout.fillWidth: true
         Layout.leftMargin: 16
         wrapMode: Text.WordWrap
+        announceOnChange: true
         text: dailyCharHistoryStatusText
         visible: dailyCharHistoryStatusText.length > 0
         typography: Typography.Caption
@@ -1748,6 +1755,7 @@ ColumnLayout {
             Text {
                 Layout.fillWidth: true
                 wrapMode: Text.WordWrap
+                announceOnChange: true
                 text: dailyExportLedgerStatusText
                 visible: dailyExportLedgerStatusText.length > 0
                 typography: Typography.Caption
@@ -1830,6 +1838,7 @@ ColumnLayout {
             Text {
                 Layout.fillWidth: true
                 wrapMode: Text.WordWrap
+                announceOnChange: true
                 text: dailyImportReceiptsStatusText
                 visible: dailyImportReceiptsStatusText.length > 0
                 typography: Typography.Caption
@@ -1997,6 +2006,7 @@ ColumnLayout {
         Layout.fillWidth: true
         Layout.leftMargin: 16
         wrapMode: Text.WordWrap
+        announceOnChange: true
         text: reportStatusText
         visible: reportStatusText.length > 0
         typography: Typography.Caption
@@ -2210,6 +2220,7 @@ ColumnLayout {
         Layout.fillWidth: true
         Layout.leftMargin: 16
         wrapMode: Text.WordWrap
+        announceOnChange: true
         text: dailyTrendStatusText
         visible: dailyTrendStatusText.length > 0
         typography: Typography.Caption
@@ -2440,6 +2451,7 @@ ColumnLayout {
         Layout.fillWidth: true
         Layout.leftMargin: 16
         wrapMode: Text.WordWrap
+        announceOnChange: true
         text: dailyRankingStatusText
         visible: dailyRankingStatusText.length > 0
         typography: Typography.Caption
@@ -2717,6 +2729,7 @@ ColumnLayout {
         Layout.fillWidth: true
         Layout.leftMargin: 16
         wrapMode: Text.WordWrap
+        announceOnChange: true
         text: statusText
         visible: statusText.length > 0
         typography: Typography.Caption

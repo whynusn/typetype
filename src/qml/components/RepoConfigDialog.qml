@@ -591,6 +591,8 @@ Dialog {
             typography: Typography.Caption
             color: Theme.currentTheme.colors.systemCriticalColor
             wrapMode: Text.Wrap
+            announceOnChange: true
+            announcePriority: Accessible.Assertive
             text: root._repoError
         }
         Rectangle {
@@ -667,6 +669,8 @@ Dialog {
                 typography: Typography.Caption
                 color: Theme.currentTheme.colors.systemCriticalColor
                 wrapMode: Text.Wrap
+                announceOnChange: true
+                announcePriority: Accessible.Assertive
                 text: root._pinFormatError
             }
 
@@ -708,6 +712,8 @@ Dialog {
                 typography: Typography.Caption
                 color: Theme.currentTheme.colors.systemCriticalColor
                 wrapMode: Text.Wrap
+                announceOnChange: true
+                announcePriority: Accessible.Assertive
                 text: root._pinError
             }
 
