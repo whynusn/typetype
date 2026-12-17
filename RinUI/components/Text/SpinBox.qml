@@ -71,8 +71,11 @@ SpinBox {
         anchors.top: parent.top
         anchors.right: downBtn.left
         anchors.bottom: parent.bottom
-        anchors.margins: 4
-        anchors.bottomMargin: 6
+        // ADR-810：锚定后实际高 = 框高32-4-6=22 < 24 下限，
+        // 边距收 2/4 后实际高 26（implicitHeight 24 被锚定覆盖，
+        // 此前是假达标）。
+        anchors.margins: 2
+        anchors.bottomMargin: 4
         icon.name: "ic_fluent_chevron_up_20_regular"
         size: 16
         color: Theme.currentTheme.colors.textSecondaryColor
@@ -94,8 +97,8 @@ SpinBox {
         anchors.top: parent.top
         anchors.right: parent.right
         anchors.bottom: parent.bottom
-        anchors.margins: 4
-        anchors.bottomMargin: 6
+        anchors.margins: 2
+        anchors.bottomMargin: 4
         icon.name: "ic_fluent_chevron_down_20_regular"
         size: 16
         color: Theme.currentTheme.colors.textSecondaryColor

@@ -826,6 +826,7 @@
 | 807 | [悬停专属解释补键盘/读屏等价（行 description）](./807-hover-tooltip-accessible.md) | 2026-12-17 | accepted |
 | 808 | [内联状态/错误文案出现时读屏播报](./808-status-announce.md) | 2026-12-17 | accepted |
 | 809 | [文字对比度收口（浅色徽章/强调/系统色过 AA）](./809-text-contrast.md) | 2026-12-17 | accepted |
+| 810 | [点按目标尺寸收口（WCAG 2.5.8 下限 24×24）](./810-target-size.md) | 2026-12-17 | accepted |
 
 ---
 

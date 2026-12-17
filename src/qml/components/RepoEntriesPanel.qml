@@ -521,10 +521,12 @@ Frame {
                     id: searchClearButton
                     objectName: "repoSearchClearButton"
                     anchors.right: parent.right
-                    anchors.rightMargin: 4
+                    anchors.rightMargin: 2
                     anchors.verticalCenter: parent.verticalCenter
-                    width: 22
-                    height: 22
+                    // ADR-810：清除钮 22x22 < WCAG 2.5.8 下限 24，
+                    // 提到 28x28（搜索框高 32 内，图标不变）。
+                    width: 28
+                    height: 28
                     icon.name: "ic_fluent_dismiss_20_regular"
                     flat: true
                     focusPolicy: Qt.NoFocus

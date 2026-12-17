@@ -8,7 +8,10 @@ Switch {
     id: root
 
     // width: 40
-    implicitHeight: 20
+    // ADR-810：点按目标高 20 < WCAG 2.5.8 下限 24（其余控件
+    // 均 >=32）；命中高提到 32 与 Button/ComboBox 对齐，轨道
+    // 仍 40x20 居中，视觉不变、只是上下各多 6px 可点区。
+    implicitHeight: 32
 
     property color backgroundColor: Theme.currentTheme.colors.controlSecondaryColor
     property color primaryColor: Theme.currentTheme.colors.primaryColor
@@ -26,6 +29,7 @@ Switch {
         id: background
         width: 40
         height: 20
+        anchors.verticalCenter: parent.verticalCenter
         radius: height / 2
         color: checked ? primaryColor :
             hovered ? Theme.currentTheme.colors.controlTertiaryColor : backgroundColor
@@ -59,7 +63,8 @@ Switch {
     }
 
     contentItem: Row {
-        anchors.fill: parent
+        anchors.left: parent.left
+        anchors.verticalCenter: parent.verticalCenter
         spacing: 12
         Rectangle { width: 40; height: 20; color: "transparent" }  // 占位符
 

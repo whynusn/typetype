@@ -96,7 +96,8 @@ TextField {
         anchors.rightMargin: root.rightPadding - width + 2
         anchors.verticalCenter: parent.verticalCenter
         implicitWidth: 26
-        implicitHeight: 22
+        // ADR-810：清除钮高 22 < 24 下限，提到 26（框高 31 内）
+        implicitHeight: 26
         focusPolicy: Qt.NoFocus
         flat: true
         highlighted: true

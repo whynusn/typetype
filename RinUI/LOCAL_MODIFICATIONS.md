@@ -596,6 +596,16 @@ null 后仍调 `get_theme_name()` 刷 TypeError；`TextArea.qml` background
 
 ---
 
+## 23. 点按目标尺寸（2026-12-17，ADR-810）
+
+**问题**: Switch 命中高 20、TextField 清除钮 26x22、SpinBox 增减钮锚定后实际 32x22（implicitHeight 24 被 margins 覆盖，假达标），均低于 WCAG 2.5.8 下限 24x24；其余控件均 >=32。
+
+**修改**: `Switch.qml` implicitHeight 20->32、轨道与标签行垂直居中（轨道仍 40x20）；`Text/TextField.qml` 清除钮高 22->26；`Text/SpinBox.qml` 增减钮边距 4/6->2/4（实际高 26）。应用侧搜索清除钮 22->28。ScrollBar 箭头/滑块走等价例外不改（理由见 ADR-810）。
+
+**验证**: `tests/test_adr810_target_size.py` 5 则 + 离屏探针实测（Switch 32、清除钮 26x26、增减钮 32x26）；全量 pytest 新增失败 0。
+
+---
+
 ## 📊 修改统计
 
 | 维度 | 数值 |
