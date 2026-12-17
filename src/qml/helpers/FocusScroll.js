@@ -95,6 +95,27 @@ function keyScrollY(action, contentY, viewportHeight, contentHeight) {
     return current;
 }
 
+// 横向同款（ADR-826）：宽表（列总宽 > 视口）键盘横滚。
+// 几何与纵向完全对称，直接委托 Y 口径，不复制钳制逻辑；
+// action 取 left/right/home/end，其余返回钳制后的当前值。
+function maxContentX(contentWidth, viewportWidth) {
+    return maxContentY(contentWidth, viewportWidth);
+}
+
+function clampContentX(contentX, contentWidth, viewportWidth) {
+    return clampContentY(contentX, contentWidth, viewportWidth);
+}
+
+function keyScrollX(action, contentX, viewportWidth, contentWidth) {
+    if (action === "left")
+        return keyScrollY("up", contentX, viewportWidth, contentWidth);
+    if (action === "right")
+        return keyScrollY("down", contentX, viewportWidth, contentWidth);
+    if (action === "home" || action === "end")
+        return keyScrollY(action, contentX, viewportWidth, contentWidth);
+    return clampContentX(contentX, contentWidth, viewportWidth);
+}
+
 // item 是否为 ancestor 的后代（含自身）。父链成环或异常
 // 时深度上限兜底返回 false，不无限循环。
 function isDescendantOf(item, ancestor) {

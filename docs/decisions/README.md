@@ -842,6 +842,7 @@
 | 823 | [弹窗 chrome 紧凑化 × 最小窗高](./823-dialog-chrome-compact.md) | 2026-12-18 | accepted |
 | 824 | [FluentPage 头部容器宽出视口 51px 根因修复](./824-fluentpage-header-container-width.md) | 2026-12-18 | accepted |
 | 825 | [短窗重排——最小窗高 520→440](./825-short-window-440.md) | 2026-12-18 | accepted |
+| 826 | [跟打历史表键盘横滚收口](./826-history-table-hscroll-keyboard.md) | 2026-12-18 | accepted |
 
 ---
 

@@ -3,6 +3,7 @@ import QtQuick.Controls 2.15 as QQC
 import QtQuick.Window 2.15
 import Qt.labs.qmlmodels
 import RinUI
+import "../helpers/FocusScroll.js" as FocusScroll
 
 QQC.Pane {
     id: root
@@ -189,6 +190,23 @@ QQC.Pane {
             }
             event.accepted = true
         }
+        // ADR-826：列总宽 842 > 视口（560 窗 505、1024 窗
+        // 809），右段列（键准/字数/用时/日期）此前只有拖
+        // 滚动条/横向 flick 的鼠标路径，键盘左右/Home/End
+        // 无人接、contentX 纹丝不动。左右单步与纵向同口径
+        // （FocusScroll 48px），Home/End 到行首/行尾列。
+        Keys.onLeftPressed: function(event) {
+            tableView.contentX = FocusScroll.keyScrollX(
+                "left", tableView.contentX,
+                tableView.width, tableView.contentWidth)
+            event.accepted = true
+        }
+        Keys.onRightPressed: function(event) {
+            tableView.contentX = FocusScroll.keyScrollX(
+                "right", tableView.contentX,
+                tableView.width, tableView.contentWidth)
+            event.accepted = true
+        }
         Keys.onReturnPressed: function(event) { root._copyRow(root._currentRow); event.accepted = true }
         Keys.onEnterPressed: function(event) { root._copyRow(root._currentRow); event.accepted = true }
         Keys.onSpacePressed: function(event) { root._copyRow(root._currentRow); event.accepted = true }
@@ -208,6 +226,16 @@ QQC.Pane {
             event.accepted = true
         }
         Keys.onPressed: function(event) {
+            // ADR-826：Keys 无 onHomePressed/onEndPressed 专用
+            // 信号，Home/End 在通用入口接（同 TextInfoCard）。
+            if (event.key === Qt.Key_Home || event.key === Qt.Key_End) {
+                tableView.contentX = FocusScroll.keyScrollX(
+                    event.key === Qt.Key_Home ? "home" : "end",
+                    tableView.contentX,
+                    tableView.width, tableView.contentWidth)
+                event.accepted = true
+                return
+            }
             if ((event.modifiers & Qt.ControlModifier) !== 0 && event.key === Qt.Key_C) {
                 root._copyRow(root._currentRow)
                 event.accepted = true
