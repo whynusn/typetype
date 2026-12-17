@@ -837,6 +837,7 @@
 | 818 | [文字放大 × 窄窗叠加盘点（设置页多控件行换列）](./818-text-scale-narrow-settings.md) | 2026-12-17 | accepted |
 | 819 | [文字放大 × 窄窗叠加收口（跟打胶囊行 + 薄弱字页换列）](./819-text-scale-narrow-typing-weak.md) | 2026-12-17 | accepted |
 | 820 | [文字放大 × 窄窗叠加收口（载文/开源文库/个人中心）](./820-text-scale-narrow-hub-profile.md) | 2026-12-17 | accepted |
+| 821 | [文字放大 × 窄窗叠加收口（弹窗族）](./821-text-scale-narrow-dialogs.md) | 2026-12-17 | accepted |
 
 ---
 

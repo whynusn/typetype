@@ -19,7 +19,11 @@ Dialog {
     // Esc 不关窗；Dialog 是 Popup 不是 Item，不能直接挂 Keys；
     // Esc 只靠 closePolicy + 内容根的 Keys 兜底。
     closePolicy: QQC.Popup.CloseOnEscape
-    width: 420
+    // ADR-821：宽随倍率、overlay 留边（100% 仍 420）；此前固定 420，
+    // 200% 时内容隐式宽 580 溢出弹窗 184px 被裁。
+    width: Math.min(420 * Utils.textScale,
+                    Math.max(300, (QQC.Overlay.overlay
+                                   ? QQC.Overlay.overlay.width : 444) - 24))
 
     property var fontModel
     property int selectedFontIndex: -1
@@ -87,6 +91,11 @@ Dialog {
             }
             typography: Typography.Body
             color: Theme.currentTheme.colors.textSecondaryColor
+            // ADR-821：长字体名省略不撑列（此前整行溢出弹窗）。
+            Layout.fillWidth: true
+            Layout.minimumWidth: 0
+            wrapMode: Text.NoWrap
+            elide: Text.ElideRight
         }
 
         Rectangle {
@@ -105,7 +114,13 @@ Dialog {
             id: fontListView
             objectName: "fontListView"
             Layout.fillWidth: true
-            Layout.preferredHeight: Math.min((root.fontModel ? root.fontModel.count : 0) * 40 + 4, 280)
+            // ADR-821：列表高三重上限——行数、280×倍率、overlay 高 45%
+            // （200%×700 窗此前弹窗高 674，矮窗 Close 出屏）。
+            Layout.preferredHeight: Math.min(
+                (root.fontModel ? root.fontModel.count : 0) * 40 * Utils.textScale + 4,
+                280 * Utils.textScale,
+                QQC.Overlay.overlay ? QQC.Overlay.overlay.height * 0.45
+                                    : 280 * Utils.textScale)
             clip: true
             spacing: 2
             visible: root.fontModel ? root.fontModel.count > 0 : false
@@ -171,7 +186,7 @@ Dialog {
                     ListView.isCurrentItem && fontListView.activeFocus
 
                 width: fontListView.width
-                height: 40
+                height: 40 * Utils.textScale
                 // ADR-797：行名取可见字体标签；selected 是「当前字体」
                 // （主色条 + 加粗的视觉选中态），不是键盘焦点行。
                 Accessible.role: Accessible.ListItem
@@ -215,7 +230,7 @@ Dialog {
 
                     Rectangle {
                         width: 3
-                        height: 14
+                        height: 14 * Utils.textScale
                         radius: Utils.radiusSmall
                         color: Theme.currentTheme.colors.primaryColor
                         visible: fontDlgDelegate.fontIndex === root.selectedFontIndex
@@ -225,8 +240,10 @@ Dialog {
                         text: fontDlgDelegate.fontLabel
                         typography: Typography.Body
                         font.bold: fontDlgDelegate.fontIndex === root.selectedFontIndex
+                        wrapMode: Text.NoWrap
                         elide: Text.ElideRight
                         Layout.fillWidth: true
+                        Layout.minimumWidth: 0
                     }
 
                     ToolButton {
@@ -323,7 +340,10 @@ Dialog {
                 text: qsTr("确定删除字体「%1」吗？字体文件将从本机删除，此操作不可撤销。")
                     .arg(root._pendingDeleteFontLabel)
                 wrapMode: Text.Wrap
-                width: 360
+                width: Math.min(360 * Utils.textScale,
+                                QQC.Overlay.overlay
+                                ? QQC.Overlay.overlay.width - 72
+                                : 360 * Utils.textScale)
             }
         }
 

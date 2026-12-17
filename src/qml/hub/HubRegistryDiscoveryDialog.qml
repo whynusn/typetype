@@ -524,7 +524,15 @@ Dialog {
     }
 
     ColumnLayout {
-        width: 460
+        id: discoveryColumn
+        // ADR-821：列宽随倍率、overlay 留边（100% 仍 460）；此前
+        // 固定 460 + Dialog 600 上限，200%×560 弹窗满窗、筛选行重叠。
+        width: Math.min(460 * Utils.textScale,
+                        QQC.Overlay.overlay
+                        ? QQC.Overlay.overlay.width - 72
+                        : 460 * Utils.textScale)
+        readonly property bool _filterStacked:
+            width < 430 * Utils.textScale
         spacing: 8
         // HCI H9（ADR-433）：Esc 关窗兜底——closePolicy 只在对话框本身
         // 获焦时生效；框内控件获焦时按 Esc，事件经冒泡到达内容根（Item，
@@ -664,9 +672,13 @@ Dialog {
             }
         }
 
-        RowLayout {
+        // ADR-821：筛选行窄/大字时计数落第二行（ADR-818 换列口径），
+        // 两下拉各占一列不重叠；100% 单行三列几何不变。
+        GridLayout {
             Layout.fillWidth: true
-            spacing: 8
+            columns: discoveryColumn._filterStacked ? 2 : 3
+            columnSpacing: 8
+            rowSpacing: 8
 
             ListModel { id: tagFilterModel }
 
@@ -674,7 +686,9 @@ Dialog {
                 Accessible.name: qsTr("标签筛选")
                 id: tagFilterCombo
                 objectName: "discoveryTagFilter"
-                Layout.preferredWidth: 150
+                Layout.preferredWidth: 150 * Utils.textScale
+                Layout.fillWidth: discoveryColumn._filterStacked
+                Layout.minimumWidth: 0
                 model: tagFilterModel
                 textRole: "label"
                 // ADR-439（R4 第三遍）：Tab 链 pin 住——搜索框 → 标签筛选
@@ -695,7 +709,9 @@ Dialog {
                 Accessible.name: qsTr("排序")
                 id: sortCombo
                 objectName: "discoverySortCombo"
-                Layout.preferredWidth: 120
+                Layout.preferredWidth: 120 * Utils.textScale
+                Layout.fillWidth: discoveryColumn._filterStacked
+                Layout.minimumWidth: 0
                 model: [qsTr("推荐最多"), qsTr("名称")]
                 // ADR-439（R4 第三遍）：排序的下一站是列表（Tab 进列表
                 // 后方向键浏览、Enter 订阅）。
@@ -708,6 +724,8 @@ Dialog {
 
             Text {
                 Layout.fillWidth: true
+                Layout.minimumWidth: 0
+                Layout.columnSpan: discoveryColumn._filterStacked ? 2 : 1
                 typography: Typography.Caption
                 color: Theme.currentTheme.colors.textSecondaryColor
                 elide: Text.ElideRight

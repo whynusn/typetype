@@ -385,7 +385,11 @@ Dialog {
     }
 
     ColumnLayout {
-        width: 420
+        // ADR-821：列宽随倍率、overlay 留边（100% 仍 420）。
+        width: Math.min(420 * Utils.textScale,
+                        QQC.Overlay.overlay
+                        ? QQC.Overlay.overlay.width - 72
+                        : 420 * Utils.textScale)
         spacing: 8
         // HCI H9（ADR-433）：Esc 关窗兜底（见发现页同款注释）。
         Keys.onEscapePressed: function(event) { root.close(); event.accepted = true }

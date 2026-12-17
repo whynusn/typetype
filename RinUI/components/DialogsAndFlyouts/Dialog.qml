@@ -16,7 +16,14 @@ Dialog {
     padding: 24
     topPadding: 24
     bottomPadding: 24
-    implicitWidth: Math.max(Utils.dialogMinimumWidth, Math.min(implicitContentWidth + 48, Utils.dialogMaximumWidth))
+    // ADR-821（本地修改 32）：上限随文字倍率且不超 overlay 留边——
+    // 此前固定 600 上限，200% 时内容隐式宽超限、弹窗被 overlay
+    // 钳成满窗宽（560 窗 x=0 无边距），内容仍溢出被裁。
+    implicitWidth: Math.max(Utils.dialogMinimumWidth,
+        Math.min(implicitContentWidth + 48,
+                 Utils.dialogMaximumWidth * Utils.textScale,
+                 Overlay.overlay ? Overlay.overlay.width - 24
+                                 : Utils.dialogMaximumWidth * Utils.textScale))
 
     contentItem: ColumnLayout {
         spacing: 12

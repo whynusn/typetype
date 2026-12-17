@@ -14,7 +14,10 @@ Dialog {
     // Esc 不关窗；Dialog 是 Popup 不是 Item，不能直接挂 Keys；
     // Esc 只靠 closePolicy + 内容根的 Keys 兜底。
     closePolicy: QQC.Popup.CloseOnEscape
-    width: 380
+    // ADR-821：宽随倍率、overlay 留边（100% 仍 380）。
+    width: Math.min(380 * Utils.textScale,
+                    Math.max(300, (QQC.Overlay.overlay
+                                   ? QQC.Overlay.overlay.width : 404) - 24))
 
     property var progressInfo: ({})
     // ADR-725：progressInfo 非普通对象时绑定走空对象，不裸崩；

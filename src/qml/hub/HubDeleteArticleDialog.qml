@@ -39,6 +39,11 @@ Dialog {
         Keys.onEscapePressed: function(event) { root.close(); event.accepted = true }
 
         Text {
+            // ADR-821：换行 + minimumWidth 0——200% 时整句隐式宽 672
+            // 撑出弹窗被裁（满窗仍溢 136px）。
+            Layout.fillWidth: true
+            Layout.minimumWidth: 0
+            wrapMode: Text.Wrap
             text: qsTr("确定要删除文章「%1」吗？此操作不可撤销。").arg(SrcBehav.articleTitle(root.selectedItem))
         }
     }

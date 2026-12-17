@@ -686,6 +686,16 @@ null 后仍调 `get_theme_name()` 刷 TypeError；`TextArea.qml` background
 
 ---
 
+## 32. Dialog 隐式宽上限随文字倍率（2026-12-17，ADR-821）
+
+**问题**: `components/DialogsAndFlyouts/Dialog.qml` 的 `implicitWidth` 上限固定 `dialogMaximumWidth`（600），不随界面文字大小（ADR-815）缩放：200% 时发现 Hub / 删除确认等隐式宽弹窗内容超限，弹窗被 overlay 钳成满窗宽（560 窗 x=0 无边距），内容仍溢出被裁（删除句溢 136px）。
+
+**修改**: `implicitWidth: max(dialogMinimumWidth, min(内容+48, dialogMaximumWidth × textScale, overlay 宽-24))`（100%×宽窗仍 600 上限，几何不变；200%×560 为 536 两侧留边）。
+
+**验证**: `tests/test_adr821_text_scale_narrow_dialogs.py` + 离屏探针（八弹窗 200%×560 / 150%×800 溢出 0，100%×1024 几何与改前一致）；全量 pytest 新增失败 0。
+
+---
+
 ## 📊 修改统计
 
 | 维度 | 数值 |
