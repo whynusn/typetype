@@ -27,8 +27,9 @@ def _read(rel: str) -> str:
 
 
 def test_minimum_window_width_640():
+    # ADR-817 已把最小窗宽再降到 560，本则只锁最小高不变
     main = _read("src/qml/Main.qml")
-    assert "minimumWidth: 640" in main
+    assert "minimumWidth: 560" in main
     assert "minimumHeight: 520" in main
 
 
@@ -51,9 +52,12 @@ def test_hub_source_switcher_horizontal_flickable():
 def test_setting_card_content_fill_width_opt_in():
     card = _read("RinUI/components/ListAndCollections/SettingCard.qml")
     assert "property bool contentFillWidth: false" in card
-    assert "Layout.fillWidth: settingCard.contentFillWidth" in card
     assert (
-        "Layout.minimumWidth: settingCard.contentFillWidth ? 0 : implicitWidth" in card
+        "Layout.fillWidth: settingCard.contentFillWidth || settingCard.stacked" in card
+    )
+    assert (
+        "settingCard.contentFillWidth || settingCard.stacked) ? 0 : implicitWidth"
+        in card
     )
 
 

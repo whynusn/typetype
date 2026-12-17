@@ -833,6 +833,7 @@
 | 814 | [WCAG 2.1 AA 剩余准则盘点收口（通知时限 + 悬停内容 + 输入用途）](./814-wcag21-remaining-criteria.md) | 2026-12-17 | accepted |
 | 815 | [界面文字大小落地（WCAG 1.4.4 文字缩放残差收口）](./815-interface-text-scale.md) | 2026-12-17 | accepted |
 | 816 | [窄窗重排（WCAG 1.4.10 残差收窄）](./816-narrow-window-reflow.md) | 2026-12-17 | accepted |
+| 817 | [窄窗重排二档（最小窗宽 640→560）](./817-narrow-window-560.md) | 2026-12-17 | accepted |
 
 ---
 

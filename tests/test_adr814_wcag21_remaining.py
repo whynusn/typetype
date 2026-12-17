@@ -166,7 +166,7 @@ def test_144_1410_1412_text_resize_position():
     # 窗口最小尺寸与纵向滚动（320px 重排/文字间距残差见 ADR，
     # 此处锁死现状，改动时须重新盘点）
     main = _read("src/qml/Main.qml")
-    assert "minimumWidth: 640"  # ADR-816 窄窗重排 in main
+    assert "minimumWidth: 560"  # ADR-817 窄窗重排 in main
     assert "minimumHeight: 520" in main
 
 

@@ -16,6 +16,10 @@ Frame {
     // 内容含可收缩控件（日期框等）的卡开启，窄窗时内容列拿到可用宽、
     // 内层可收缩项才有收缩空间；不开时内容按隐式宽右对齐，窄窗溢出卡外。
     property bool contentFillWidth: false
+    // ADR-817：卡宽 <520 时标题与内容上下堆叠（640 窗卡宽约 472、560 窗
+    // 约 392，左右并排时标题被挤压换行、日期/计数行溢出；堆叠后
+    // 内容拿满卡宽）。1024 窗卡宽约 660 不堆叠、布局不变。
+    readonly property bool stacked: width > 0 && width < 520
 
     leftPadding: 15
     rightPadding: 15
@@ -23,14 +27,18 @@ Frame {
     bottomPadding: 13
     // implicitHeight: 62
 
-    RowLayout {
+    GridLayout {
         anchors.fill: parent
-        spacing: 16
+        columns: settingCard.stacked ? 1 : 2
+        columnSpacing: 16
+        rowSpacing: 12
 
         RowLayout {
             id: leftContent
-            Layout.maximumWidth: parent.width * 0.6
-            Layout.fillHeight: true
+            Layout.fillWidth: true
+            Layout.minimumWidth: settingCard.stacked ? 0 : 110
+            Layout.maximumWidth: parent.width * (settingCard.stacked ? 1 : 0.6)
+            Layout.fillHeight: !settingCard.stacked
             spacing: 16
 
             Icon {
@@ -66,10 +74,10 @@ Frame {
         }
         RowLayout {
             id: rightContent
-            Layout.fillHeight: true
-            Layout.fillWidth: settingCard.contentFillWidth
-            Layout.minimumWidth: settingCard.contentFillWidth ? 0 : implicitWidth
-            Layout.alignment: Qt.AlignRight
+            Layout.fillHeight: !settingCard.stacked
+            Layout.fillWidth: settingCard.contentFillWidth || settingCard.stacked
+            Layout.minimumWidth: (settingCard.contentFillWidth || settingCard.stacked) ? 0 : implicitWidth
+            Layout.alignment: settingCard.stacked ? Qt.AlignLeft : Qt.AlignRight
             spacing: 16
         }
     }

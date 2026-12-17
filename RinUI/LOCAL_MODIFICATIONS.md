@@ -656,6 +656,16 @@ null 后仍调 `get_theme_name()` 刷 TypeError；`TextArea.qml` background
 
 ---
 
+## 29. SettingCard 窄卡上下堆叠（2026-12-17，ADR-817）
+
+**问题**: `components/ListAndCollections/SettingCard.qml` 左右并排时，窄窗下标题列吃掉内容宽度，设置页日期/计数行溢出卡外（560 窗 157 个溢出项）；宽窗下长内容说明又会把标题列挤没。
+
+**修改**: 外层 RowLayout 改 GridLayout，新增只读属性 `stacked`（卡宽 <520）：堆叠时单列、内容拿满卡宽左对齐、标题列不受 60% 上限；非堆叠时双列同构、标题列最小宽 110。1024 窗卡宽约 660 不堆叠。最小窗宽随之 640→560。
+
+**验证**: `tests/test_adr817_narrow_window_560.py` 3 则 + 离屏探针（560 五页、1024/640/560 设置页溢出扫描只剩设计内横向滚动与 7px 出血）；全量 pytest 新增失败 0。
+
+---
+
 ## 📊 修改统计
 
 | 维度 | 数值 |

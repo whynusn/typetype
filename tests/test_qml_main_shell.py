@@ -126,7 +126,7 @@ def test_main_shell_only_holds_window_props_and_wiring():
     assert "FluentWindow {" in code
     assert "width: 1024" in code
     assert "height: 780" in code
-    assert "minimumWidth: 640"  # ADR-816 窄窗重排 in code
+    assert "minimumWidth: 560"  # ADR-817 窄窗重排 in code
     assert "minimumHeight: 520" in code
     assert 'title: appBridge ? appBridge.windowTitle : "TypeType"' in code
     assert (
