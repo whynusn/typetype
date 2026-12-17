@@ -148,10 +148,49 @@ Item {
         spacing: 16
 
         // ---- 顶部来源切换（见 HubSourceSwitcher.qml，Phase 4-part30）----
-        HubSourceSwitcher {
-            id: sourceSwitcher
-            currentIndex: hubLayout.currentSourceIndex
-            onSourceSelected: function(key) { hubLayout.sourceSelected(key) }
+        // ADR-816：六来源条隐式宽约 589px，裸放会把整页内容撑宽到
+        // 视口外（窄窗时末项「自定义」被裁且够不着）；包一层横向
+        // Flickable（与 ADR-466 指标条同款），宽窗条宽小于视口时
+        // 逐像素不变，窄窗条内横向滚动、当前项跟随滚回视口。
+        Flickable {
+            id: sourceSwitcherFlickable
+            objectName: "hubSourceSwitcherFlickable"
+            Layout.fillWidth: true
+            Layout.minimumWidth: 0
+            Layout.preferredHeight: sourceSwitcher.implicitHeight
+            contentWidth: sourceSwitcher.implicitWidth
+            contentHeight: sourceSwitcher.implicitHeight
+            flickableDirection: Flickable.HorizontalFlick
+            clip: true
+
+            // 把当前来源项完整滚进视口：已在视口内不动；左右出界贴边；
+            // 两端钳制在 [0, contentWidth - width]（ADR-467 同款口径）。
+            function ensureCurrentVisible() {
+                var idx = sourceSwitcher.currentIndex
+                if (typeof idx !== "number" || !Number.isFinite(idx)
+                        || Math.trunc(idx) !== idx || idx < 0
+                        || !Number.isFinite(width)
+                        || !Number.isFinite(contentWidth)
+                        || width <= 0 || contentWidth <= width)
+                    return
+                var item = sourceSwitcher.itemAt(idx)
+                if (!item || item.width <= 0)
+                    return
+                var maxX = Math.max(0, contentWidth - width)
+                if (item.x < contentX)
+                    contentX = Math.max(0, item.x)
+                else if (item.x + item.width > contentX + width)
+                    contentX = Math.min(maxX, item.x + item.width - width)
+            }
+
+            HubSourceSwitcher {
+                id: sourceSwitcher
+                currentIndex: hubLayout.currentSourceIndex
+                onSourceSelected: function(key) { hubLayout.sourceSelected(key) }
+                // 方向键/Home/End 切项时 currentIndex 随焦点走（ADR-792），
+                // 跟随滚动保证键盘走到的项始终在视口内。
+                onCurrentIndexChanged: sourceSwitcherFlickable.ensureCurrentVisible()
+            }
         }
 
         // ---- 主体 ----

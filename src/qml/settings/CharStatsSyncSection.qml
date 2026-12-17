@@ -810,14 +810,17 @@ ColumnLayout {
 
     SettingCard {
         Layout.fillWidth: true
+        contentFillWidth: true  // ADR-816：日期行窄窗可收缩
         title: qsTr("按日明细删除")
         icon.name: "ic_fluent_delete_20_regular"
         description: qsTr("原子删除起止日期闭区间内的日行；先预览区间内现有行数与有记录的天，确认后才删除。回执与账本不动，删除不是撤销导入——删后重导同一文件仍会被回执挡住；删前请先用传输卡导出该区间备份，删错后可用恢复卡把备份写回该区间")
 
         ColumnLayout {
+            Layout.fillWidth: true  // ADR-816
             spacing: 8
 
             RowLayout {
+                Layout.fillWidth: true  // ADR-816
                 spacing: 8
 
                 Text {
@@ -831,6 +834,11 @@ ColumnLayout {
                     objectName: "dailyDetailDeleteStartDayTextField"
                     enabled: !root.dailyDetailDeleteBusy
                     implicitWidth: 160
+                    // ADR-816：窄窗可收缩（下限 102 仍容 YYYY-MM-DD），
+                    // 上限 160 保证宽窗与改前逐像素一致。
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 102
+                    Layout.maximumWidth: 160
                     placeholderText: qsTr("YYYY-MM-DD")
                     inputMethodHints: Qt.ImhDate
                 }
@@ -846,6 +854,11 @@ ColumnLayout {
                     objectName: "dailyDetailDeleteEndDayTextField"
                     enabled: !root.dailyDetailDeleteBusy
                     implicitWidth: 160
+                    // ADR-816：窄窗可收缩（下限 102 仍容 YYYY-MM-DD），
+                    // 上限 160 保证宽窗与改前逐像素一致。
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 102
+                    Layout.maximumWidth: 160
                     placeholderText: qsTr("YYYY-MM-DD")
                     inputMethodHints: Qt.ImhDate
                 }
@@ -899,13 +912,16 @@ ColumnLayout {
 
     SettingCard {
         Layout.fillWidth: true
+        contentFillWidth: true  // ADR-816：日期行窄窗可收缩
         title: qsTr("区间汇总")
         icon.name: "ic_fluent_calendar_20_regular"
 
         ColumnLayout {
+            Layout.fillWidth: true  // ADR-816
             spacing: 8
 
             RowLayout {
+                Layout.fillWidth: true  // ADR-816
                 spacing: 8
 
                 Text {
@@ -919,6 +935,11 @@ ColumnLayout {
                     objectName: "dailyRangeSummaryStartDayTextField"
                     enabled: !root.dailyRangeSummaryBusy
                     implicitWidth: 160
+                    // ADR-816：窄窗可收缩（下限 102 仍容 YYYY-MM-DD），
+                    // 上限 160 保证宽窗与改前逐像素一致。
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 102
+                    Layout.maximumWidth: 160
                     placeholderText: qsTr("YYYY-MM-DD")
                     inputMethodHints: Qt.ImhDate
                 }
@@ -934,6 +955,11 @@ ColumnLayout {
                     objectName: "dailyRangeSummaryEndDayTextField"
                     enabled: !root.dailyRangeSummaryBusy
                     implicitWidth: 160
+                    // ADR-816：窄窗可收缩（下限 102 仍容 YYYY-MM-DD），
+                    // 上限 160 保证宽窗与改前逐像素一致。
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 102
+                    Layout.maximumWidth: 160
                     placeholderText: qsTr("YYYY-MM-DD")
                     inputMethodHints: Qt.ImhDate
                 }
@@ -1009,13 +1035,16 @@ ColumnLayout {
 
     SettingCard {
         Layout.fillWidth: true
+        contentFillWidth: true  // ADR-816：日期行窄窗可收缩
         title: qsTr("区间单字榜单")
         icon.name: "ic_fluent_calendar_20_regular"
 
         ColumnLayout {
+            Layout.fillWidth: true  // ADR-816
             spacing: 8
 
             RowLayout {
+                Layout.fillWidth: true  // ADR-816
                 spacing: 8
 
                 Text {
@@ -1029,6 +1058,11 @@ ColumnLayout {
                     objectName: "dailyRangeRankingStartDayTextField"
                     enabled: !root.dailyRangeRankingBusy
                     implicitWidth: 160
+                    // ADR-816：窄窗可收缩（下限 102 仍容 YYYY-MM-DD），
+                    // 上限 160 保证宽窗与改前逐像素一致。
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 102
+                    Layout.maximumWidth: 160
                     placeholderText: qsTr("YYYY-MM-DD")
                     inputMethodHints: Qt.ImhDate
                 }
@@ -1044,6 +1078,11 @@ ColumnLayout {
                     objectName: "dailyRangeRankingEndDayTextField"
                     enabled: !root.dailyRangeRankingBusy
                     implicitWidth: 160
+                    // ADR-816：窄窗可收缩（下限 102 仍容 YYYY-MM-DD），
+                    // 上限 160 保证宽窗与改前逐像素一致。
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 102
+                    Layout.maximumWidth: 160
                     placeholderText: qsTr("YYYY-MM-DD")
                     inputMethodHints: Qt.ImhDate
                 }
@@ -1224,13 +1263,16 @@ ColumnLayout {
 
     SettingCard {
         Layout.fillWidth: true
+        contentFillWidth: true  // ADR-816：日期行窄窗可收缩
         title: qsTr("区间对比")
         icon.name: "ic_fluent_calendar_20_regular"
 
         ColumnLayout {
+            Layout.fillWidth: true  // ADR-816
             spacing: 8
 
             RowLayout {
+                Layout.fillWidth: true  // ADR-816
                 spacing: 8
 
                 Text {
@@ -1244,6 +1286,11 @@ ColumnLayout {
                     objectName: "dailyRangeComparisonBaseStartDayTextField"
                     enabled: !root.dailyRangeComparisonBusy
                     implicitWidth: 160
+                    // ADR-816：窄窗可收缩（下限 102 仍容 YYYY-MM-DD），
+                    // 上限 160 保证宽窗与改前逐像素一致。
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 102
+                    Layout.maximumWidth: 160
                     placeholderText: qsTr("YYYY-MM-DD")
                     inputMethodHints: Qt.ImhDate
                 }
@@ -1259,12 +1306,18 @@ ColumnLayout {
                     objectName: "dailyRangeComparisonBaseEndDayTextField"
                     enabled: !root.dailyRangeComparisonBusy
                     implicitWidth: 160
+                    // ADR-816：窄窗可收缩（下限 102 仍容 YYYY-MM-DD），
+                    // 上限 160 保证宽窗与改前逐像素一致。
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 102
+                    Layout.maximumWidth: 160
                     placeholderText: qsTr("YYYY-MM-DD")
                     inputMethodHints: Qt.ImhDate
                 }
             }
 
             RowLayout {
+                Layout.fillWidth: true  // ADR-816
                 spacing: 8
 
                 Text {
@@ -1278,6 +1331,11 @@ ColumnLayout {
                     objectName: "dailyRangeComparisonCompareStartDayTextField"
                     enabled: !root.dailyRangeComparisonBusy
                     implicitWidth: 160
+                    // ADR-816：窄窗可收缩（下限 102 仍容 YYYY-MM-DD），
+                    // 上限 160 保证宽窗与改前逐像素一致。
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 102
+                    Layout.maximumWidth: 160
                     placeholderText: qsTr("YYYY-MM-DD")
                     inputMethodHints: Qt.ImhDate
                 }
@@ -1293,6 +1351,11 @@ ColumnLayout {
                     objectName: "dailyRangeComparisonCompareEndDayTextField"
                     enabled: !root.dailyRangeComparisonBusy
                     implicitWidth: 160
+                    // ADR-816：窄窗可收缩（下限 102 仍容 YYYY-MM-DD），
+                    // 上限 160 保证宽窗与改前逐像素一致。
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 102
+                    Layout.maximumWidth: 160
                     placeholderText: qsTr("YYYY-MM-DD")
                     inputMethodHints: Qt.ImhDate
                 }
@@ -1463,13 +1526,16 @@ ColumnLayout {
 
     SettingCard {
         Layout.fillWidth: true
+        contentFillWidth: true  // ADR-816：日期行窄窗可收缩
         title: qsTr("单字历史轨迹")
         icon.name: "ic_fluent_calendar_20_regular"
 
         ColumnLayout {
+            Layout.fillWidth: true  // ADR-816
             spacing: 8
 
             RowLayout {
+                Layout.fillWidth: true  // ADR-816
                 spacing: 8
 
                 Text {
@@ -1482,7 +1548,8 @@ ColumnLayout {
                     id: dailyCharHistoryCharTextField
                     objectName: "dailyCharHistoryCharTextField"
                     enabled: !root.dailyCharHistoryBusy
-                    implicitWidth: 80
+                    // ADR-816：单字框 80→60，给同行两日期框让出收缩空间。
+                    implicitWidth: 60
                     maximumLength: 1
                     placeholderText: qsTr("单个字")
                 }
@@ -1498,6 +1565,11 @@ ColumnLayout {
                     objectName: "dailyCharHistoryStartDayTextField"
                     enabled: !root.dailyCharHistoryBusy
                     implicitWidth: 160
+                    // ADR-816：窄窗可收缩（下限 102 仍容 YYYY-MM-DD），
+                    // 上限 160 保证宽窗与改前逐像素一致。
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 102
+                    Layout.maximumWidth: 160
                     placeholderText: qsTr("YYYY-MM-DD")
                     inputMethodHints: Qt.ImhDate
                 }
@@ -1513,6 +1585,11 @@ ColumnLayout {
                     objectName: "dailyCharHistoryEndDayTextField"
                     enabled: !root.dailyCharHistoryBusy
                     implicitWidth: 160
+                    // ADR-816：窄窗可收缩（下限 102 仍容 YYYY-MM-DD），
+                    // 上限 160 保证宽窗与改前逐像素一致。
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 102
+                    Layout.maximumWidth: 160
                     placeholderText: qsTr("YYYY-MM-DD")
                     inputMethodHints: Qt.ImhDate
                 }
@@ -2027,10 +2104,12 @@ ColumnLayout {
 
     SettingCard {
         Layout.fillWidth: true
+        contentFillWidth: true  // ADR-816：日期行窄窗可收缩
         title: qsTr("按日趋势")
         icon.name: "ic_fluent_calendar_20_regular"
 
         ColumnLayout {
+            Layout.fillWidth: true  // ADR-816
             spacing: 8
 
             RowLayout {
@@ -2058,6 +2137,7 @@ ColumnLayout {
             }
 
             RowLayout {
+                Layout.fillWidth: true  // ADR-816
                 spacing: 8
 
                 Text {
@@ -2071,6 +2151,11 @@ ColumnLayout {
                     objectName: "dailyTrendEndDayTextField"
                     enabled: !root.dailyTrendBusy
                     implicitWidth: 160
+                    // ADR-816：窄窗可收缩（下限 102 仍容 YYYY-MM-DD），
+                    // 上限 160 保证宽窗与改前逐像素一致。
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 102
+                    Layout.maximumWidth: 160
                     placeholderText: qsTr("YYYY-MM-DD，留空为今天")
                     inputMethodHints: Qt.ImhDate
                 }
@@ -2242,10 +2327,12 @@ ColumnLayout {
 
     SettingCard {
         Layout.fillWidth: true
+        contentFillWidth: true  // ADR-816：日期行窄窗可收缩
         title: qsTr("今日单字榜单")
         icon.name: "ic_fluent_calendar_20_regular"
 
         ColumnLayout {
+            Layout.fillWidth: true  // ADR-816
             spacing: 8
 
             RowLayout {
@@ -2283,6 +2370,7 @@ ColumnLayout {
             }
 
             RowLayout {
+                Layout.fillWidth: true  // ADR-816
                 spacing: 8
 
                 Text {
@@ -2296,6 +2384,11 @@ ColumnLayout {
                     objectName: "dailyRankingDayTextField"
                     enabled: !root.dailyRankingBusy
                     implicitWidth: 160
+                    // ADR-816：窄窗可收缩（下限 102 仍容 YYYY-MM-DD），
+                    // 上限 160 保证宽窗与改前逐像素一致。
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 102
+                    Layout.maximumWidth: 160
                     placeholderText: qsTr("YYYY-MM-DD，留空为今天")
                     inputMethodHints: Qt.ImhDate
                 }

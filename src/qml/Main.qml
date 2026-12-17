@@ -8,7 +8,10 @@ FluentWindow {
     visible: true
     width: 1024
     height: 780
-    minimumWidth: 800
+    // ADR-816：窄窗重排——导航 <900 自动折叠为图标栏，五页在 640
+    // 宽下无横向溢出（来源切换条横向滚动、日期框可收缩），最小窗宽
+    // 由 800 降到 640（半屏分屏可用），WCAG 1.4.10 残差收窄。
+    minimumWidth: 640
     minimumHeight: 520
     title: appBridge ? appBridge.windowTitle : "TypeType"
 

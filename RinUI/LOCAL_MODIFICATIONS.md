@@ -646,6 +646,16 @@ null 后仍调 `get_theme_name()` 刷 TypeError；`TextArea.qml` background
 
 ---
 
+## 28. SettingCard 内容区填充开关（2026-12-17，ADR-816）
+
+**问题**: `components/ListAndCollections/SettingCard.qml` 的内容区（rightContent）按隐式宽右对齐、不占标题右侧剩余宽度，内容含固定宽控件（设置页 14 个 160px 日期框）时窄窗溢出卡外且不可达，内层控件无收缩空间。
+
+**修改**: 新增 opt-in 属性 `contentFillWidth`（默认 false，既有卡逐像素不变）；开启时 rightContent `Layout.fillWidth: true` + `Layout.minimumWidth: 0`，内容列拿到可用宽，内层可收缩项（日期框 102–160）才能收缩。含日期框的 7 张卡开启。
+
+**验证**: `tests/test_adr816_narrow_window.py` 4 则 + 离屏探针（640 五页溢出扫描、日期框右缘 ≤632、宽窗不变）；全量 pytest 新增失败 0。
+
+---
+
 ## 📊 修改统计
 
 | 维度 | 数值 |

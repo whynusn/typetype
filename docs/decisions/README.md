@@ -832,6 +832,7 @@
 | 813 | [WCAG 2.2 新增准则盘点收口（页面焦点跟随 + 输入焦点环 + 分隔条点击步进）](./813-wcag22-new-criteria.md) | 2026-12-17 | accepted |
 | 814 | [WCAG 2.1 AA 剩余准则盘点收口（通知时限 + 悬停内容 + 输入用途）](./814-wcag21-remaining-criteria.md) | 2026-12-17 | accepted |
 | 815 | [界面文字大小落地（WCAG 1.4.4 文字缩放残差收口）](./815-interface-text-scale.md) | 2026-12-17 | accepted |
+| 816 | [窄窗重排（WCAG 1.4.10 残差收窄）](./816-narrow-window-reflow.md) | 2026-12-17 | accepted |
 
 ---
 

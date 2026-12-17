@@ -61,10 +61,10 @@ def _code(source: str) -> str:
 
 def test_window_geometry_title_and_default_page():
     code = _code(_read(MAIN))
-    # 窗口几何与初始页：1024×780、最小 800×520，初始页为跟打页。
+    # 窗口几何与初始页：1024×780、最小 640×520（ADR-816），初始页为跟打页。
     assert "width: 1024" in code
     assert "height: 780" in code
-    assert "minimumWidth: 800" in code
+    assert "minimumWidth: 640"  # ADR-816 窄窗重排 in code
     assert "minimumHeight: 520" in code
     assert 'defaultPage: Qt.resolvedUrl("pages/TypingPage.qml")' in code
     # 标题由桥接下发，桥接为空时兜底应用名（S0，保留）。
