@@ -6,7 +6,15 @@ import "../components"
 // AI 智能推荐设置区块：API 地址/模型/请求格式、API Key 保存、目标字数。
 // syncingAiControls 锁 + onAiConfigChanged 回写模式自洽于本组件。
 ColumnLayout {
+    id: root
     spacing: 4
+
+    // ADR-818：多控件行换行开关（口径同 CharStatsSyncSection）。
+    readonly property bool wrapRows: width > 0
+        && (width < 520 ? width - 30 : width - 156)
+            < Math.max(288 + 140 * Utils.textScale,
+                       100 + 284 * Utils.textScale,
+                       560 + 40 * Utils.textScale)  // ADR-818：AI 配置行更宽
 
     property bool syncingAiControls: false
     // ADR-637：配置写失败错误行（成功回写时清；失败信号在回滚之后到）。
@@ -87,8 +95,11 @@ ColumnLayout {
         title: qsTr("AI 服务配置")
         icon.name: "ic_fluent_lightbulb_20_regular"
 
-        RowLayout {
-            spacing: 8
+        GridLayout {  // ADR-818：窄/大字时单列
+            Layout.fillWidth: root.wrapRows
+            columns: root.wrapRows ? 2 : 4
+            columnSpacing: 8
+            rowSpacing: 8
 
             TextField {
                 Accessible.name: qsTr("API Base URL")
@@ -96,6 +107,8 @@ ColumnLayout {
                 inputMethodHints: Qt.ImhUrlCharactersOnly | Qt.ImhNoAutoUppercase | Qt.ImhNoPredictiveText
                 objectName: "aiBaseUrlField"
                 implicitWidth: 220
+                Layout.fillWidth: true
+                Layout.minimumWidth: 140  // ADR-818：换列后可收缩
                 text: appBridge ? appBridge.aiBaseUrl : ""
                 placeholderText: qsTr("API Base URL")
                 // ADR-450（R4 第三遍，I16）：Enter 即应用，与同文件
@@ -108,6 +121,8 @@ ColumnLayout {
                 id: aiModelField
                 objectName: "aiModelField"
                 implicitWidth: 140
+                Layout.fillWidth: true
+                Layout.minimumWidth: 100  // ADR-818：换列后可收缩
                 text: appBridge ? appBridge.aiModel : ""
                 placeholderText: qsTr("模型名称")
                 // ADR-450（R4 第三遍，I16）：同上。
@@ -118,6 +133,8 @@ ColumnLayout {
                 Accessible.name: qsTr("AI 请求格式")
                 id: aiApiFormatCombo
                 implicitWidth: 160
+                Layout.fillWidth: true
+                Layout.minimumWidth: 120  // ADR-818：换列后可收缩
                 model: ListModel {
                     ListElement { name: "Chat Completions"; value: "openai_chat" }
                     ListElement { name: "Responses API"; value: "openai_response" }

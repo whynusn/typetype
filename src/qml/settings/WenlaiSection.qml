@@ -11,7 +11,15 @@ import "../components"
 // 按钮后缀（上一段[C^O] / 随机段[C^R] / 下一段[C^P]）表达，开关本身
 // 即当前模式；切到手动不再弹窗。
 ColumnLayout {
+    id: root
     spacing: 4
+
+    // ADR-818：多控件行换行开关（口径同 CharStatsSyncSection）。
+    readonly property bool wrapRows: width > 0
+        && (width < 520 ? width - 30 : width - 156)
+            < Math.max(288 + 140 * Utils.textScale,
+                       100 + 284 * Utils.textScale,
+                       520 * Utils.textScale)  // ADR-818：载文参数行更宽
 
     property int selectedWenlaiDifficultyLevel: appBridge ? appBridge.wenlaiDifficultyLevel : 0
     property string selectedWenlaiCategory: appBridge ? appBridge.wenlaiCategory : ""
@@ -176,8 +184,11 @@ ColumnLayout {
             ? qsTr("已登录：") + appBridge.wenlaiCurrentUser
             : qsTr("未登录")
 
-        RowLayout {
-            spacing: 8
+        GridLayout {  // ADR-818：窄/大字时换列
+            Layout.fillWidth: root.wrapRows
+            columns: root.wrapRows ? 2 : 3
+            columnSpacing: 8
+            rowSpacing: 8
 
             TextField {
                 Accessible.name: qsTr("晴发文服务地址")
@@ -215,8 +226,11 @@ ColumnLayout {
         title: qsTr("晴发文载文")
         icon.name: "ic_fluent_document_text_20_regular"
 
-        RowLayout {
-            spacing: 8
+        GridLayout {  // ADR-818：窄/大字时换列
+            Layout.fillWidth: root.wrapRows
+            columns: root.wrapRows ? 3 : 7
+            columnSpacing: 8
+            rowSpacing: 8
 
             TextField {
                 Accessible.name: qsTr("晴发文载文长度")

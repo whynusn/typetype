@@ -19,7 +19,9 @@ Frame {
     // ADR-817：卡宽 <520 时标题与内容上下堆叠（640 窗卡宽约 472、560 窗
     // 约 392，左右并排时标题被挤压换行、日期/计数行溢出；堆叠后
     // 内容拿满卡宽）。1024 窗卡宽约 660 不堆叠、布局不变。
-    readonly property bool stacked: width > 0 && width < 520
+    // ADR-818：阈值随界面文字倍率缩放——200% 时 1024 窗卡宽 667
+    // 等效 100% 的 333，左右并排时说明文字与内容互挤出卡外。
+    readonly property bool stacked: width > 0 && width < 520 * Utils.textScale
 
     leftPadding: 15
     rightPadding: 15
@@ -52,6 +54,7 @@ Frame {
                 Text {
                     id: titleLabel
                     Layout.fillWidth: true
+                    Layout.minimumWidth: 0  // ADR-818：可省略/换行不得撑宽卡片
                     typography: Typography.Body
                     text: title
                     maximumLineCount: 2  // 限制最多两行
@@ -62,6 +65,7 @@ Frame {
                 Text {
                     id: discriptionLabel
                     Layout.fillWidth: true
+                    Layout.minimumWidth: 0  // ADR-818：可省略/换行不得撑宽卡片
                     typography: Typography.Caption
                     text: description
                     color: Theme.currentTheme.colors.textSecondaryColor

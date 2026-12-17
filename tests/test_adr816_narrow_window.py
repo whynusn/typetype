@@ -63,12 +63,14 @@ def test_setting_card_content_fill_width_opt_in():
 
 def test_date_fields_shrinkable_in_fill_cards():
     section = _read("src/qml/settings/CharStatsSyncSection.qml")
-    # 14 个日期框全部可收缩：上限 160 宽窗不变，下限 102 容 YYYY-MM-DD
-    assert section.count("implicitWidth: 160") == 14
+    # 14 个日期框全部可收缩：上限随文字倍率（ADR-818，100% 时
+    # 仍为 160 宽窗不变），下限 102 容 YYYY-MM-DD
+    assert section.count("implicitWidth: 160 * Utils.textScale") == 14
     assert section.count("Layout.minimumWidth: 102") == 14
-    assert section.count("Layout.maximumWidth: 160") == 14
-    # 含日期框的 7 张卡开启 contentFillWidth，内容列与日期行 fillWidth
-    assert section.count("contentFillWidth: true") == 7
+    assert section.count("Layout.maximumWidth: 160 * Utils.textScale") == 14
+    # 含日期框的 7 张卡 + 学习分析报告卡（ADR-818）开启
+    # contentFillWidth，内容列与日期行 fillWidth
+    assert section.count("contentFillWidth: true") == 8
     # 单字框收窄给日期框让空间
     assert "implicitWidth: 60" in section
     # 日期框 objectName 一个不少（接线/探针锚点不丢）

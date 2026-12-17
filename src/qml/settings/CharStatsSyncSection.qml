@@ -18,6 +18,20 @@ ColumnLayout {
     objectName: "charStatsSyncSection"
     spacing: 4
 
+    // ADR-818：多控件行（日期/计数）换行开关。文字放大或窄窗时
+    // 行的最小宽超过卡片内容宽，整列被撑出卡外（200%×560 结束
+    // 框溢窗 45px、计数框 57–89px；100%×560 报告行亦伸出卡外，
+    // 只是没出窗）。内容宽按卡片形态估：堆叠（卡宽<520，ADR-817）
+    // 扣左右 padding 30，非堆叠再扣标题列下限 110 与列距 16。
+    // 需求宽取最宽两行：报告行（两计数框固定 124×2 + 间距 40 +
+    // 标签/单位文字约 140×倍率）与单字历史行（固定 100 + 文字与
+    // 两日期框下限约 284×倍率）。不够时行改两列（报告行三列）
+    // 上下排，标签与控件的对应关系由同行位置表达，不加说明文字。
+    readonly property bool wrapRows: width > 0
+        && (width < 520 ? width - 30 : width - 156)
+            < Math.max(288 + 140 * Utils.textScale,
+                       100 + 284 * Utils.textScale)
+
     property string statusText: ""
     property string pendingRestorePath: ""
     property int pendingRestoreDeleted: 0
@@ -489,8 +503,11 @@ ColumnLayout {
         title: qsTr("导出快照")
         icon.name: "ic_fluent_arrow_upload_20_regular"
 
-        RowLayout {
-            spacing: 8
+        GridLayout {  // ADR-818：按钮行窄/大字时单列
+            Layout.fillWidth: root.wrapRows
+            columns: root.wrapRows ? 1 : 3
+            columnSpacing: 8
+            rowSpacing: 8
 
             Button {
                 objectName: "exportSnapshotFullButton"
@@ -544,8 +561,11 @@ ColumnLayout {
         title: qsTr("导入快照")
         icon.name: "ic_fluent_arrow_download_20_regular"
 
-        RowLayout {
-            spacing: 8
+        GridLayout {  // ADR-818：按钮行窄/大字时单列
+            Layout.fillWidth: root.wrapRows
+            columns: root.wrapRows ? 1 : 3
+            columnSpacing: 8
+            rowSpacing: 8
 
             Button {
                 text: qsTr("预览导入")
@@ -667,8 +687,11 @@ ColumnLayout {
                 }
             }
 
-            RowLayout {
-                spacing: 8
+            GridLayout {  // ADR-818：按钮行窄/大字时单列
+                Layout.fillWidth: root.wrapRows
+                columns: root.wrapRows ? 1 : 5
+                columnSpacing: 8
+                rowSpacing: 8
 
                 Button {
                     text: qsTr("导出按日明细")
@@ -819,9 +842,11 @@ ColumnLayout {
             Layout.fillWidth: true  // ADR-816
             spacing: 8
 
-            RowLayout {
+            GridLayout {  // ADR-818：窄/大字时换两列
                 Layout.fillWidth: true  // ADR-816
-                spacing: 8
+                columns: root.wrapRows ? 2 : 4
+                columnSpacing: 8
+                rowSpacing: 8
 
                 Text {
                     typography: Typography.Body
@@ -833,12 +858,12 @@ ColumnLayout {
                     id: dailyDetailDeleteStartDayTextField
                     objectName: "dailyDetailDeleteStartDayTextField"
                     enabled: !root.dailyDetailDeleteBusy
-                    implicitWidth: 160
+                    implicitWidth: 160 * Utils.textScale  // ADR-818
                     // ADR-816：窄窗可收缩（下限 102 仍容 YYYY-MM-DD），
                     // 上限 160 保证宽窗与改前逐像素一致。
                     Layout.fillWidth: true
                     Layout.minimumWidth: 102
-                    Layout.maximumWidth: 160
+                    Layout.maximumWidth: 160 * Utils.textScale  // ADR-818
                     placeholderText: qsTr("YYYY-MM-DD")
                     inputMethodHints: Qt.ImhDate
                 }
@@ -853,12 +878,12 @@ ColumnLayout {
                     id: dailyDetailDeleteEndDayTextField
                     objectName: "dailyDetailDeleteEndDayTextField"
                     enabled: !root.dailyDetailDeleteBusy
-                    implicitWidth: 160
+                    implicitWidth: 160 * Utils.textScale  // ADR-818
                     // ADR-816：窄窗可收缩（下限 102 仍容 YYYY-MM-DD），
                     // 上限 160 保证宽窗与改前逐像素一致。
                     Layout.fillWidth: true
                     Layout.minimumWidth: 102
-                    Layout.maximumWidth: 160
+                    Layout.maximumWidth: 160 * Utils.textScale  // ADR-818
                     placeholderText: qsTr("YYYY-MM-DD")
                     inputMethodHints: Qt.ImhDate
                 }
@@ -920,9 +945,11 @@ ColumnLayout {
             Layout.fillWidth: true  // ADR-816
             spacing: 8
 
-            RowLayout {
+            GridLayout {  // ADR-818：窄/大字时换两列
                 Layout.fillWidth: true  // ADR-816
-                spacing: 8
+                columns: root.wrapRows ? 2 : 4
+                columnSpacing: 8
+                rowSpacing: 8
 
                 Text {
                     typography: Typography.Body
@@ -934,12 +961,12 @@ ColumnLayout {
                     id: dailyRangeSummaryStartDayTextField
                     objectName: "dailyRangeSummaryStartDayTextField"
                     enabled: !root.dailyRangeSummaryBusy
-                    implicitWidth: 160
+                    implicitWidth: 160 * Utils.textScale  // ADR-818
                     // ADR-816：窄窗可收缩（下限 102 仍容 YYYY-MM-DD），
                     // 上限 160 保证宽窗与改前逐像素一致。
                     Layout.fillWidth: true
                     Layout.minimumWidth: 102
-                    Layout.maximumWidth: 160
+                    Layout.maximumWidth: 160 * Utils.textScale  // ADR-818
                     placeholderText: qsTr("YYYY-MM-DD")
                     inputMethodHints: Qt.ImhDate
                 }
@@ -954,19 +981,22 @@ ColumnLayout {
                     id: dailyRangeSummaryEndDayTextField
                     objectName: "dailyRangeSummaryEndDayTextField"
                     enabled: !root.dailyRangeSummaryBusy
-                    implicitWidth: 160
+                    implicitWidth: 160 * Utils.textScale  // ADR-818
                     // ADR-816：窄窗可收缩（下限 102 仍容 YYYY-MM-DD），
                     // 上限 160 保证宽窗与改前逐像素一致。
                     Layout.fillWidth: true
                     Layout.minimumWidth: 102
-                    Layout.maximumWidth: 160
+                    Layout.maximumWidth: 160 * Utils.textScale  // ADR-818
                     placeholderText: qsTr("YYYY-MM-DD")
                     inputMethodHints: Qt.ImhDate
                 }
             }
 
-            RowLayout {
-                spacing: 8
+            GridLayout {  // ADR-818：按钮行窄/大字时单列
+                Layout.fillWidth: root.wrapRows
+                columns: root.wrapRows ? 1 : 3
+                columnSpacing: 8
+                rowSpacing: 8
 
                 Button {
                     text: qsTr("查看区间汇总")
@@ -1043,9 +1073,11 @@ ColumnLayout {
             Layout.fillWidth: true  // ADR-816
             spacing: 8
 
-            RowLayout {
+            GridLayout {  // ADR-818：窄/大字时换两列
                 Layout.fillWidth: true  // ADR-816
-                spacing: 8
+                columns: root.wrapRows ? 2 : 4
+                columnSpacing: 8
+                rowSpacing: 8
 
                 Text {
                     typography: Typography.Body
@@ -1057,12 +1089,12 @@ ColumnLayout {
                     id: dailyRangeRankingStartDayTextField
                     objectName: "dailyRangeRankingStartDayTextField"
                     enabled: !root.dailyRangeRankingBusy
-                    implicitWidth: 160
+                    implicitWidth: 160 * Utils.textScale  // ADR-818
                     // ADR-816：窄窗可收缩（下限 102 仍容 YYYY-MM-DD），
                     // 上限 160 保证宽窗与改前逐像素一致。
                     Layout.fillWidth: true
                     Layout.minimumWidth: 102
-                    Layout.maximumWidth: 160
+                    Layout.maximumWidth: 160 * Utils.textScale  // ADR-818
                     placeholderText: qsTr("YYYY-MM-DD")
                     inputMethodHints: Qt.ImhDate
                 }
@@ -1077,19 +1109,22 @@ ColumnLayout {
                     id: dailyRangeRankingEndDayTextField
                     objectName: "dailyRangeRankingEndDayTextField"
                     enabled: !root.dailyRangeRankingBusy
-                    implicitWidth: 160
+                    implicitWidth: 160 * Utils.textScale  // ADR-818
                     // ADR-816：窄窗可收缩（下限 102 仍容 YYYY-MM-DD），
                     // 上限 160 保证宽窗与改前逐像素一致。
                     Layout.fillWidth: true
                     Layout.minimumWidth: 102
-                    Layout.maximumWidth: 160
+                    Layout.maximumWidth: 160 * Utils.textScale  // ADR-818
                     placeholderText: qsTr("YYYY-MM-DD")
                     inputMethodHints: Qt.ImhDate
                 }
             }
 
-            RowLayout {
-                spacing: 8
+            GridLayout {  // ADR-818：窄/大字时换列
+                Layout.fillWidth: root.wrapRows
+                columns: root.wrapRows ? 2 : 4
+                columnSpacing: 8
+                rowSpacing: 8
 
                 Text {
                     typography: Typography.Body
@@ -1122,8 +1157,11 @@ ColumnLayout {
                 }
             }
 
-            RowLayout {
-                spacing: 8
+            GridLayout {  // ADR-818：按钮行窄/大字时单列
+                Layout.fillWidth: root.wrapRows
+                columns: root.wrapRows ? 1 : 3
+                columnSpacing: 8
+                rowSpacing: 8
 
                 Button {
                     text: qsTr("查看区间单字榜单")
@@ -1271,9 +1309,11 @@ ColumnLayout {
             Layout.fillWidth: true  // ADR-816
             spacing: 8
 
-            RowLayout {
+            GridLayout {  // ADR-818：窄/大字时换两列
                 Layout.fillWidth: true  // ADR-816
-                spacing: 8
+                columns: root.wrapRows ? 2 : 4
+                columnSpacing: 8
+                rowSpacing: 8
 
                 Text {
                     typography: Typography.Body
@@ -1285,12 +1325,12 @@ ColumnLayout {
                     id: dailyRangeComparisonBaseStartDayTextField
                     objectName: "dailyRangeComparisonBaseStartDayTextField"
                     enabled: !root.dailyRangeComparisonBusy
-                    implicitWidth: 160
+                    implicitWidth: 160 * Utils.textScale  // ADR-818
                     // ADR-816：窄窗可收缩（下限 102 仍容 YYYY-MM-DD），
                     // 上限 160 保证宽窗与改前逐像素一致。
                     Layout.fillWidth: true
                     Layout.minimumWidth: 102
-                    Layout.maximumWidth: 160
+                    Layout.maximumWidth: 160 * Utils.textScale  // ADR-818
                     placeholderText: qsTr("YYYY-MM-DD")
                     inputMethodHints: Qt.ImhDate
                 }
@@ -1305,20 +1345,22 @@ ColumnLayout {
                     id: dailyRangeComparisonBaseEndDayTextField
                     objectName: "dailyRangeComparisonBaseEndDayTextField"
                     enabled: !root.dailyRangeComparisonBusy
-                    implicitWidth: 160
+                    implicitWidth: 160 * Utils.textScale  // ADR-818
                     // ADR-816：窄窗可收缩（下限 102 仍容 YYYY-MM-DD），
                     // 上限 160 保证宽窗与改前逐像素一致。
                     Layout.fillWidth: true
                     Layout.minimumWidth: 102
-                    Layout.maximumWidth: 160
+                    Layout.maximumWidth: 160 * Utils.textScale  // ADR-818
                     placeholderText: qsTr("YYYY-MM-DD")
                     inputMethodHints: Qt.ImhDate
                 }
             }
 
-            RowLayout {
+            GridLayout {  // ADR-818：窄/大字时换两列
                 Layout.fillWidth: true  // ADR-816
-                spacing: 8
+                columns: root.wrapRows ? 2 : 4
+                columnSpacing: 8
+                rowSpacing: 8
 
                 Text {
                     typography: Typography.Body
@@ -1330,12 +1372,12 @@ ColumnLayout {
                     id: dailyRangeComparisonCompareStartDayTextField
                     objectName: "dailyRangeComparisonCompareStartDayTextField"
                     enabled: !root.dailyRangeComparisonBusy
-                    implicitWidth: 160
+                    implicitWidth: 160 * Utils.textScale  // ADR-818
                     // ADR-816：窄窗可收缩（下限 102 仍容 YYYY-MM-DD），
                     // 上限 160 保证宽窗与改前逐像素一致。
                     Layout.fillWidth: true
                     Layout.minimumWidth: 102
-                    Layout.maximumWidth: 160
+                    Layout.maximumWidth: 160 * Utils.textScale  // ADR-818
                     placeholderText: qsTr("YYYY-MM-DD")
                     inputMethodHints: Qt.ImhDate
                 }
@@ -1350,19 +1392,22 @@ ColumnLayout {
                     id: dailyRangeComparisonCompareEndDayTextField
                     objectName: "dailyRangeComparisonCompareEndDayTextField"
                     enabled: !root.dailyRangeComparisonBusy
-                    implicitWidth: 160
+                    implicitWidth: 160 * Utils.textScale  // ADR-818
                     // ADR-816：窄窗可收缩（下限 102 仍容 YYYY-MM-DD），
                     // 上限 160 保证宽窗与改前逐像素一致。
                     Layout.fillWidth: true
                     Layout.minimumWidth: 102
-                    Layout.maximumWidth: 160
+                    Layout.maximumWidth: 160 * Utils.textScale  // ADR-818
                     placeholderText: qsTr("YYYY-MM-DD")
                     inputMethodHints: Qt.ImhDate
                 }
             }
 
-            RowLayout {
-                spacing: 8
+            GridLayout {  // ADR-818：窄/大字时换列
+                Layout.fillWidth: root.wrapRows
+                columns: root.wrapRows ? 2 : 4
+                columnSpacing: 8
+                rowSpacing: 8
 
                 Text {
                     typography: Typography.Body
@@ -1395,8 +1440,11 @@ ColumnLayout {
                 }
             }
 
-            RowLayout {
-                spacing: 8
+            GridLayout {  // ADR-818：按钮行窄/大字时单列
+                Layout.fillWidth: root.wrapRows
+                columns: root.wrapRows ? 1 : 3
+                columnSpacing: 8
+                rowSpacing: 8
 
                 Button {
                     text: qsTr("查看区间对比")
@@ -1534,9 +1582,11 @@ ColumnLayout {
             Layout.fillWidth: true  // ADR-816
             spacing: 8
 
-            RowLayout {
+            GridLayout {  // ADR-818：窄/大字时换两列
                 Layout.fillWidth: true  // ADR-816
-                spacing: 8
+                columns: root.wrapRows ? 2 : 6
+                columnSpacing: 8
+                rowSpacing: 8
 
                 Text {
                     typography: Typography.Body
@@ -1564,12 +1614,12 @@ ColumnLayout {
                     id: dailyCharHistoryStartDayTextField
                     objectName: "dailyCharHistoryStartDayTextField"
                     enabled: !root.dailyCharHistoryBusy
-                    implicitWidth: 160
+                    implicitWidth: 160 * Utils.textScale  // ADR-818
                     // ADR-816：窄窗可收缩（下限 102 仍容 YYYY-MM-DD），
                     // 上限 160 保证宽窗与改前逐像素一致。
                     Layout.fillWidth: true
                     Layout.minimumWidth: 102
-                    Layout.maximumWidth: 160
+                    Layout.maximumWidth: 160 * Utils.textScale  // ADR-818
                     placeholderText: qsTr("YYYY-MM-DD")
                     inputMethodHints: Qt.ImhDate
                 }
@@ -1584,19 +1634,22 @@ ColumnLayout {
                     id: dailyCharHistoryEndDayTextField
                     objectName: "dailyCharHistoryEndDayTextField"
                     enabled: !root.dailyCharHistoryBusy
-                    implicitWidth: 160
+                    implicitWidth: 160 * Utils.textScale  // ADR-818
                     // ADR-816：窄窗可收缩（下限 102 仍容 YYYY-MM-DD），
                     // 上限 160 保证宽窗与改前逐像素一致。
                     Layout.fillWidth: true
                     Layout.minimumWidth: 102
-                    Layout.maximumWidth: 160
+                    Layout.maximumWidth: 160 * Utils.textScale  // ADR-818
                     placeholderText: qsTr("YYYY-MM-DD")
                     inputMethodHints: Qt.ImhDate
                 }
             }
 
-            RowLayout {
-                spacing: 8
+            GridLayout {  // ADR-818：按钮行窄/大字时单列
+                Layout.fillWidth: root.wrapRows
+                columns: root.wrapRows ? 1 : 3
+                columnSpacing: 8
+                rowSpacing: 8
 
                 Button {
                     text: qsTr("查看单字轨迹")
@@ -1778,8 +1831,11 @@ ColumnLayout {
         ColumnLayout {
             spacing: 8
 
-            RowLayout {
-                spacing: 8
+            GridLayout {  // ADR-818：按钮行窄/大字时单列
+                Layout.fillWidth: root.wrapRows
+                columns: root.wrapRows ? 1 : 4
+                columnSpacing: 8
+                rowSpacing: 8
 
                 Button {
                     text: qsTr("查看导出区间账本")
@@ -1861,8 +1917,11 @@ ColumnLayout {
         ColumnLayout {
             spacing: 8
 
-            RowLayout {
-                spacing: 8
+            GridLayout {  // ADR-818：按钮行窄/大字时单列
+                Layout.fillWidth: root.wrapRows
+                columns: root.wrapRows ? 1 : 4
+                columnSpacing: 8
+                rowSpacing: 8
 
                 Button {
                     text: qsTr("查看导入回执")
@@ -1938,14 +1997,19 @@ ColumnLayout {
 
     SettingCard {
         Layout.fillWidth: true
+        contentFillWidth: true  // ADR-818：计数行换列需内容列拿满宽
         title: qsTr("学习分析报告")
         icon.name: "ic_fluent_document_text_20_regular"
 
         ColumnLayout {
+            Layout.fillWidth: true  // ADR-818
             spacing: 8
 
-            RowLayout {
-                spacing: 8
+            GridLayout {  // ADR-818：窄/大字时换列
+                Layout.fillWidth: root.wrapRows
+                columns: root.wrapRows ? 3 : 6
+                columnSpacing: 8
+                rowSpacing: 8
 
                 Text {
                     typography: Typography.Body
@@ -1988,8 +2052,11 @@ ColumnLayout {
                 }
             }
 
-            RowLayout {
-                spacing: 8
+            GridLayout {  // ADR-818：按钮行窄/大字时单列
+                Layout.fillWidth: root.wrapRows
+                columns: root.wrapRows ? 1 : 3
+                columnSpacing: 8
+                rowSpacing: 8
 
                 Button {
                     text: qsTr("查看学习报告")
@@ -2150,19 +2217,22 @@ ColumnLayout {
                     id: dailyTrendEndDayTextField
                     objectName: "dailyTrendEndDayTextField"
                     enabled: !root.dailyTrendBusy
-                    implicitWidth: 160
+                    implicitWidth: 160 * Utils.textScale  // ADR-818
                     // ADR-816：窄窗可收缩（下限 102 仍容 YYYY-MM-DD），
                     // 上限 160 保证宽窗与改前逐像素一致。
                     Layout.fillWidth: true
                     Layout.minimumWidth: 102
-                    Layout.maximumWidth: 160
+                    Layout.maximumWidth: 160 * Utils.textScale  // ADR-818
                     placeholderText: qsTr("YYYY-MM-DD，留空为今天")
                     inputMethodHints: Qt.ImhDate
                 }
             }
 
-            RowLayout {
-                spacing: 8
+            GridLayout {  // ADR-818：按钮行窄/大字时单列
+                Layout.fillWidth: root.wrapRows
+                columns: root.wrapRows ? 1 : 3
+                columnSpacing: 8
+                rowSpacing: 8
 
                 Button {
                     text: qsTr("查看按日趋势")
@@ -2209,8 +2279,11 @@ ColumnLayout {
                 }
             }
 
-            RowLayout {
-                spacing: 8
+            GridLayout {  // ADR-818：按钮行窄/大字时单列
+                Layout.fillWidth: root.wrapRows
+                columns: root.wrapRows ? 1 : 2
+                columnSpacing: 8
+                rowSpacing: 8
 
                 Button {
                     text: qsTr("查看截止日趋势")
@@ -2335,8 +2408,11 @@ ColumnLayout {
             Layout.fillWidth: true  // ADR-816
             spacing: 8
 
-            RowLayout {
-                spacing: 8
+            GridLayout {  // ADR-818：窄/大字时换列
+                Layout.fillWidth: root.wrapRows
+                columns: root.wrapRows ? 2 : 4
+                columnSpacing: 8
+                rowSpacing: 8
 
                 Text {
                     typography: Typography.Body
@@ -2383,19 +2459,22 @@ ColumnLayout {
                     id: dailyRankingDayTextField
                     objectName: "dailyRankingDayTextField"
                     enabled: !root.dailyRankingBusy
-                    implicitWidth: 160
+                    implicitWidth: 160 * Utils.textScale  // ADR-818
                     // ADR-816：窄窗可收缩（下限 102 仍容 YYYY-MM-DD），
                     // 上限 160 保证宽窗与改前逐像素一致。
                     Layout.fillWidth: true
                     Layout.minimumWidth: 102
-                    Layout.maximumWidth: 160
+                    Layout.maximumWidth: 160 * Utils.textScale  // ADR-818
                     placeholderText: qsTr("YYYY-MM-DD，留空为今天")
                     inputMethodHints: Qt.ImhDate
                 }
             }
 
-            RowLayout {
-                spacing: 8
+            GridLayout {  // ADR-818：按钮行窄/大字时单列
+                Layout.fillWidth: root.wrapRows
+                columns: root.wrapRows ? 1 : 3
+                columnSpacing: 8
+                rowSpacing: 8
 
                 Button {
                     text: qsTr("查看今日单字榜单")
@@ -2442,8 +2521,11 @@ ColumnLayout {
                 }
             }
 
-            RowLayout {
-                spacing: 8
+            GridLayout {  // ADR-818：按钮行窄/大字时单列
+                Layout.fillWidth: root.wrapRows
+                columns: root.wrapRows ? 1 : 2
+                columnSpacing: 8
+                rowSpacing: 8
 
                 Button {
                     text: qsTr("查看指定日单字榜单")

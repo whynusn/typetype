@@ -52,19 +52,22 @@ ColumnLayout {
     SettingCard {
         id: registryUrlCard
         Layout.fillWidth: true
+        contentFillWidth: true  // ADR-818：长句说明换行需内容列拿满宽
         title: qsTr("开源文库")
         icon.name: "ic_fluent_text_bullet_list_20_regular"
 
         ColumnLayout {
+            Layout.fillWidth: true  // ADR-818
             spacing: 6
 
             RowLayout {
+                Layout.fillWidth: true  // ADR-818
                 spacing: 8
 
                 Text {
                     typography: Typography.Caption
                     text: qsTr("远程脚本")
-                    Layout.preferredWidth: 48
+                    Layout.preferredWidth: 48 * Utils.textScale  // ADR-818
                 }
 
                 Switch {
@@ -85,16 +88,22 @@ ColumnLayout {
                 Text {
                     typography: Typography.Caption
                     Layout.fillWidth: true
+                    Layout.minimumWidth: 0  // ADR-818：长句换行而非撑宽
                     wrapMode: Text.WordWrap
                     text: qsTr("执行开源文库分发的 ott-script 脚本（Windows 默认关闭：沙箱隔离强度不足）")
                 }
 
-                Text {
-                    typography: Typography.Caption
-                    Layout.fillWidth: true
-                    wrapMode: Text.WordWrap
-                    text: qsTr("TypeType 为中立打字工具，不含广告与聚合搜索；对订阅来源的内容与脚本不承担审核责任，请仅订阅可信来源。")
-                }
+            }
+
+            // ADR-818：免责句整行排在开关行下——此前与开关同行，
+            // 两句长文的隐式宽把内容列撑出卡外（200% 溢 393px，
+            // 100% 亦靠布局硬压）。整行后按卡宽换行，文字不删。
+            Text {
+                typography: Typography.Caption
+                Layout.fillWidth: true
+                Layout.minimumWidth: 0
+                wrapMode: Text.WordWrap
+                text: qsTr("TypeType 为中立打字工具，不含广告与聚合搜索；对订阅来源的内容与脚本不承担审核责任，请仅订阅可信来源。")
             }
         }
     }

@@ -175,6 +175,7 @@ ColumnLayout {
                 typography: Typography.Body
                 elide: Text.ElideRight
                 Layout.fillWidth: true
+                Layout.minimumWidth: 0  // ADR-818：长字体名省略而非撑宽
                 color: Theme.currentTheme.colors.textColor
             }
 

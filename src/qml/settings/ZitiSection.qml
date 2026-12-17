@@ -19,6 +19,12 @@ ColumnLayout {
     id: root
     spacing: 4
 
+    // ADR-818：多控件行换行开关（口径同 CharStatsSyncSection）。
+    readonly property bool wrapRows: width > 0
+        && (width < 520 ? width - 30 : width - 156)
+            < Math.max(288 + 140 * Utils.textScale,
+                       100 + 284 * Utils.textScale)
+
     property bool syncingZitiControls: false
 
     // ADR-451（R4 第三遍，I14b）：刷新进行中标志——刷新走 worker 异步
@@ -149,8 +155,11 @@ ColumnLayout {
             ? appBridge.zitiCurrentScheme + qsTr("，") + appBridge.zitiLoadedCount + qsTr(" 字")
             : ""
 
-        RowLayout {
-            spacing: 8
+        GridLayout {  // ADR-818：窄/大字时换列
+            Layout.fillWidth: root.wrapRows
+            columns: root.wrapRows ? 2 : 5
+            columnSpacing: 8
+            rowSpacing: 8
 
             Switch {
                 Accessible.name: qsTr("字提示")

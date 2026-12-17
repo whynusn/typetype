@@ -666,6 +666,16 @@ null 后仍调 `get_theme_name()` 刷 TypeError；`TextArea.qml` background
 
 ---
 
+## 30. SettingCard 堆叠阈值随文字倍率（2026-12-17，ADR-818）
+
+**问题**: `components/ListAndCollections/SettingCard.qml` 的堆叠阈值固定卡宽 <520，不随界面文字大小（ADR-815）缩放：200% 时 1024 窗卡宽 667 等效 100% 的 333，左右并排时说明文字与内容互挤出卡外（阅读字体、开源文库、和弦模式等卡实测溢出）；标题/说明文字的布局最小宽为隐式宽，长句直接撑宽卡片。
+
+**修改**: `stacked` 改为卡宽 < 520×Utils.textScale（100% 不变）；标题与说明标签加 `Layout.minimumWidth: 0`，可省略/换行者不得撑宽卡片。
+
+**验证**: `tests/test_adr818_text_scale_narrow.py` + 离屏探针（设置页四档文字 × 560/800/1024 溢出扫描无控件出窗）；全量 pytest 新增失败 0。
+
+---
+
 ## 📊 修改统计
 
 | 维度 | 数值 |
