@@ -56,7 +56,7 @@ EXPECTED = {
     "src/qml/settings/FontManagerDialog.qml": (1, 1),
     "src/qml/settings/KeyboardDevicesSection.qml": (1, 1),
     "src/qml/settings/UpdateSection.qml": (3, 1),
-    "src/qml/settings/WenlaiSection.qml": (2, 2),
+    "src/qml/settings/WenlaiSection.qml": (3, 3),  # ADR-812 补登录错误行
     "src/qml/settings/ZitiSection.qml": (1, 1),
     "src/qml/typing/TextSourceListPanel.qml": (1, 1),
     "src/qml/typing/TypingLoadErrorBar.qml": (1, 1),
@@ -74,7 +74,7 @@ def test_status_sites_marked():
             code.count("announcePriority: Accessible.Assertive") == assertive_count
         ), rel
         total += announce_count
-    assert total == 38
+    assert total == 39  # ADR-812：38 + 晴发文登录错误行
 
 
 def test_no_unmarked_status_sites():

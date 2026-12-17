@@ -67,7 +67,9 @@ def test_button_tooltips_focus_visible():
         "visible: (parent.hovered || parent.activeFocus) && !parent.pressed }" in panel
     )
     font = _read("src/qml/settings/FontManagerDialog.qml")
-    assert "visible: (hovered || activeFocus) && !pressed" in font
+    # ADR-812：裸 hovered 在 ToolTip 作用域解析不到（探针
+    # ReferenceError），改与全仓同款 parent. 形式
+    assert "visible: (parent.hovered || parent.activeFocus) && !parent.pressed" in font
 
 
 def test_hover_only_tooltips_are_truncated_full_text_only():

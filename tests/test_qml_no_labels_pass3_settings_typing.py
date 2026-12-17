@@ -88,7 +88,8 @@ def test_i1_login_dialog_focuses_username_on_open():
     """I1：登录对话框打开即把焦点给用户名输入框。"""
     code = _code(_read(WENLAI))
     block = _dialog_block(code, "wenlaiLoginDialog")
-    assert "onOpened: wenlaiUsernameField.forceActiveFocus()" in block
+    # ADR-812：onOpened 先清旧错误行再给焦点
+    assert "wenlaiUsernameField.forceActiveFocus()" in block
 
 
 def test_i1_qqc_import_present_where_needed():
@@ -127,7 +128,8 @@ def test_i2_font_list_keyboard_actions():
     assert "_deleteCurrentRow()" in code
     assert "root.fontSelected(currentIndex, item.filePath)" in code
     assert "item.fontIsBundled" in code
-    assert "appBridge.removeFont(item.fontName)" in code
+    # ADR-812：Delete 键改走确认弹窗，不再直删
+    assert "root._requestDeleteFont(item.fontName, item.fontLabel)" in code
 
 
 def test_i2_font_list_focus_ring_and_mouse_sync():

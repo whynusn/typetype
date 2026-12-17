@@ -345,6 +345,9 @@ ColumnLayout {
                 wenlaiPasswordField.forceActiveFocus()
                 return
             }
+            // ADR-812：隐藏时连文案一起清——announceOnChange 只认
+            // 文案变化，留着旧文案同句错误再现时不会再播。
+            wenlaiLoginErrorText.text = ""
             wenlaiLoginErrorText.visible = false
             wenlaiLoginDialog._loggingIn = true
             wenlaiLoginButton.enabled = false
@@ -352,7 +355,13 @@ ColumnLayout {
         }
 
         // ADR-448（R4 第三遍，I1）：打开即把焦点给用户名输入框。
-        onOpened: wenlaiUsernameField.forceActiveFocus()
+        onOpened: {
+            // ADR-812：重开不带上次的错误行（旧状态不抢话，
+            // ADR-808 同口径）；清文案也保证同句错误再现仍播。
+            wenlaiLoginErrorText.text = ""
+            wenlaiLoginErrorText.visible = false
+            wenlaiUsernameField.forceActiveFocus()
+        }
         ColumnLayout {
             width: 300
             spacing: 12
@@ -399,6 +408,11 @@ ColumnLayout {
             Text {
                 id: wenlaiLoginErrorText
                 objectName: "wenlaiLoginErrorText"
+                // ADR-812：登录错误行补播报——ADR-808 清单漏了这处
+                // 命令式赋值 + visible 切换的错误行，读屏用户提交后
+                // 只知焦点跳走、不知为什么（WCAG 3.3.1/4.1.3）。
+                announceOnChange: true
+                announcePriority: Accessible.Assertive
                 visible: false
                 color: Theme.currentTheme.colors.systemCriticalColor
                 typography: Typography.Caption

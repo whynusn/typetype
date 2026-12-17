@@ -141,8 +141,9 @@ def test_font_delete_flag_is_dialog_level_and_cleared_on_reply():
     assert 'property string _deletingFontName: ""' in code
     assert "property bool _deleting" not in code
     assert "enabled: root._deletingFontName !== fontDlgDelegate.fontName" in code
-    assert "root._deletingFontName = item.fontName" in code
-    assert "root._deletingFontName = fontDlgDelegate.fontName" in code
+    # ADR-812：_deletingFontName 改在确认弹窗 onAccepted 置位
+    assert "root._deletingFontName = root._pendingDeleteFontName" in code
+    assert "appBridge.removeFont(root._pendingDeleteFontName)" in code
     # 回包处理：清标志 + 焦点回列表。
     assert "function notifyFontRemoved()" in code
     assert 'root._deletingFontName = ""' in code

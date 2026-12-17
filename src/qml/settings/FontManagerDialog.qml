@@ -37,6 +37,23 @@ Dialog {
     // 滑到对话框根，焦点回列表。
     property string _deletingFontName: ""
 
+    // ADR-812：待确认删除的字体（名 + 可见标签）——删除是 unlink
+    // 本机字体文件（含同主干双份，ADR-686），不可撤销；行内按钮与
+    // Delete 键都不再直删，先经确认弹窗（与订阅/文章/明细删除同
+    // 口径，WCAG 3.3.4 错误预防）。确认后才置 _deletingFontName
+    // 并调 removeFont；取消/Esc 清待确认、焦点回字体列表。
+    property string _pendingDeleteFontName: ""
+    property string _pendingDeleteFontLabel: ""
+
+    function _requestDeleteFont(name, label) {
+        if (!appBridge || typeof name !== "string" || name.length === 0)
+            return
+        root._pendingDeleteFontName = name
+        root._pendingDeleteFontLabel =
+            typeof label === "string" && label.length > 0 ? label : name
+        deleteFontConfirmDialog.open()
+    }
+
     // ADR-451（R4 第三遍，I13）：删除回包处理——成功 / 失败两路清进行
     // 中标志；对话框还开着时焦点回字体列表（删除按钮失能瞬间焦点已滑
     // 走；失败时按钮恢复可用，成功时 delegate 已销毁）。
@@ -137,9 +154,8 @@ Dialog {
             function _deleteCurrentRow() {
                 var item = currentItem
                 if (!item || item.fontIsBundled === true) return
-                if (!appBridge || typeof item.fontName !== "string" || item.fontName.length === 0) return
-                root._deletingFontName = item.fontName
-                appBridge.removeFont(item.fontName)
+                // ADR-812：Delete 键只打开确认弹窗，不直删。
+                root._requestDeleteFont(item.fontName, item.fontLabel)
             }
 
             delegate: Rectangle {
@@ -221,16 +237,20 @@ Dialog {
                         // ADR-448（R4 第三遍，I2）：行内删除按钮不进 Tab 链，
                         // 键盘删字体走焦点行的 Delete 键（_deleteCurrentRow）。
                         activeFocusOnTab: false
-                        onClicked: {
-                            if (!appBridge) return;
-                            root._deletingFontName = fontDlgDelegate.fontName;
-                            appBridge.removeFont(fontDlgDelegate.fontName);
-                        }
-                        Accessible.name: qsTr("删除此字体")
+                        onClicked: root._requestDeleteFont(
+                            fontDlgDelegate.fontName,
+                            fontDlgDelegate.fontLabel)
+                        // ADR-812：行名带字体标签——多行同名「删除此
+                        // 字体」读屏/语音控制分不清删的是哪一行。
+                        Accessible.name: qsTr("删除字体「%1」")
+                            .arg(fontDlgDelegate.fontLabel)
                         ToolTip {
                             text: qsTr("删除此字体")
                             delay: 600
-                            visible: (hovered || activeFocus) && !pressed
+                            // ADR-812：parent. 前缀——裸 hovered 在
+                            // ToolTip 作用域解析不到（探针 ReferenceError，
+                            // 提示从未显示），与全仓其余 ToolTip 同款。
+                            visible: (parent.hovered || parent.activeFocus) && !parent.pressed
                         }
                     }
                 }
@@ -277,6 +297,51 @@ Dialog {
             onClicked: {
                 if (appBridge) appBridge.openFontFileDialog();
             }
+        }
+    }
+
+    // ---- ADR-812：删除确认（嵌套弹窗，RepoConfigDialog 同款）----
+    Dialog {
+        id: deleteFontConfirmDialog
+        objectName: "deleteFontConfirmDialog"
+        title: qsTr("确认删除字体")
+        modal: true
+        standardButtons: Dialog.Ok | Dialog.Cancel
+        // 打开即获焦点、Esc 关窗（RinUI 默认 NoAutoClose，ADR-442）；
+        // 内容根 Keys 是 Tab 进内容后的第二道关（ADR-433）。
+        focus: true
+        closePolicy: QQC.Popup.CloseOnEscape
+
+        ColumnLayout {
+            Keys.onEscapePressed: function(event) {
+                deleteFontConfirmDialog.close()
+                event.accepted = true
+            }
+
+            Text {
+                text: qsTr("确定删除字体「%1」吗？字体文件将从本机删除，此操作不可撤销。")
+                    .arg(root._pendingDeleteFontLabel)
+                wrapMode: Text.Wrap
+                width: 360
+            }
+        }
+
+        onAccepted: {
+            if (!appBridge || root._pendingDeleteFontName.length === 0)
+                return
+            root._deletingFontName = root._pendingDeleteFontName
+            appBridge.removeFont(root._pendingDeleteFontName)
+            root._pendingDeleteFontName = ""
+            root._pendingDeleteFontLabel = ""
+        }
+
+        // 取消 / Esc：清待确认，焦点回字体列表（行内删除按钮不进
+        // Tab 链，列表是两条删除路径共同的键盘落点，ADR-448）。
+        onRejected: {
+            root._pendingDeleteFontName = ""
+            root._pendingDeleteFontLabel = ""
+            if (root.visible && fontListView.count > 0)
+                fontListView.forceActiveFocus()
         }
     }
 }
