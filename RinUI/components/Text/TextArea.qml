@@ -14,6 +14,14 @@ TextArea {
     selectByMouse: true
     enabled: editable
 
+    // ADR-813（WCAG 2.4.13 焦点外观，AAA）：同 TextField——
+    // 底部主色条之外补周长焦点环（仅 Tab/Backtab 显示）；
+    // frameless 时关环由外层承载，避免双环。
+    FocusIndicator {
+        control: root
+        active: !root.frameless
+    }
+
     // Menu
     TextInputMenu {
         id: contextMenu

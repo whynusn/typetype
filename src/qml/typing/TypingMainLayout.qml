@@ -236,6 +236,12 @@ Item {
                         id: upperPaneResizeHandle
                         Layout.fillWidth: true
                         Layout.preferredHeight: 1
+                        // ADR-813：拖动柄上下各溢出 5px，后置兄弟
+                        // ScoreArea 会盖住下半抓取区（探针实证：
+                        // 下半点击/按下无反应，拖拽实际只有上半
+                        // 5px 能抓）。分隔线提一层 z，抓取区完整；
+                        // 1px 线与焦点环的绘制位置不变。
+                        z: 1
                         // 本文件未引 RinUI（布局组件不直读主题），分隔线用
                         // fork 的回退灰，避免新增主题依赖。
                         color: "#c8c8c8"
@@ -291,13 +297,24 @@ Item {
                                 if (activeFocus)
                                     leftFlickable.ensureItemVisible(upperPaneResizeHandle)
                             }
-                            function _adjustByKeyboard(direction, modifiers) {
+                            // ADR-813（WCAG 2.5.7 拖拽替代）：键盘
+                            // 步进不满足单指针非拖拽替代——不能拖
+                            // 的指针用户此前无路可走。步进逻辑抽
+                            // 成键盘/点击共用：点击柄上半步减、
+                            // 下半步增（与上/下键同方向同粒度，
+                            // Shift 同样 ×5），连点可达任意高度；
+                            // 真拖动（位移 >4px）不触发点击步进。
+                            property bool _dragMoved: false
+                            function _stepHeight(direction, modifiers) {
                                 var step = (root.lineHeight > 0 ? root.lineHeight : 10)
                                     * (modifiers & Qt.ShiftModifier ? 5 : 1)
                                 var before = root.upperPaneHeight
                                 root.setUpperPaneHeight(before + direction * step)
+                                return root.upperPaneHeight !== before
+                            }
+                            function _adjustByKeyboard(direction, modifiers) {
                                 // ADR-804：真变了才播报新高度。
-                                if (root.upperPaneHeight !== before) {
+                                if (_stepHeight(direction, modifiers)) {
                                     var message =
                                         root.upperPaneHeightDescription()
                                     if (message.length > 0)
@@ -319,14 +336,28 @@ Item {
                                 dragStartPageY = resizeArea.mapToItem(
                                     root, mouse.x, mouse.y).y;
                                 dragStartHeight = root.upperPaneHeight;
+                                _dragMoved = false;
                                 root.resizingUpperPane = true;
                             }
                             onPositionChanged: function(mouse) {
                                 if (pressed) {
                                     var pageY = resizeArea.mapToItem(
                                         root, mouse.x, mouse.y).y;
+                                    if (Math.abs(pageY - dragStartPageY) > 4)
+                                        _dragMoved = true;
                                     root.setUpperPaneHeight(
                                         dragStartHeight + pageY - dragStartPageY);
+                                }
+                            }
+                            onClicked: function(mouse) {
+                                // ADR-813：无拖动位移的点击按落点
+                                // 半区步进；鼠标路径视觉反馈已足够，
+                                // 不播报（ADR-804 同口径）。
+                                if (!_dragMoved) {
+                                    _stepHeight(
+                                        mouse.y < resizeArea.height / 2
+                                            ? -1 : 1,
+                                        mouse.modifiers);
                                 }
                             }
                             onReleased: root.resizingUpperPane = false

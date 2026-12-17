@@ -1,6 +1,7 @@
 import QtQuick 2.15
 import QtQuick.Controls 2.15
 import QtQuick.Layouts 2.15
+import QtQuick.Window 2.15
 import "../themes"
 import "../components"
 import "../windows"
@@ -56,11 +57,79 @@ Page {
 
     background: Item {}
 
+    // ADR-813（WCAG 2.4.11 焦点不被遮挡）：页面 Flickable 此前
+    // 不把 Tab 获焦的后代滚回视口（ADR-791 只收了三处局部
+    // 滚动容器，漏了五页共用的本组件）——设置页 Tab 到折叠
+    // 线以下的控件时焦点整个落在视口外（离屏探针：视口高
+    // 359、焦点 y=1352、contentY 纹丝不动）。页眉在
+    // Flickable 之外（Page.header），视口即未遮挡区；获焦
+    // 后代最小滚动进视口（口径同 ADR-791 ensureVisibleY：
+    // 已完整可见不动、出界最小滚动、项比视口高时部分可见
+    // 不动/完全出界贴上沿、两端钳制），上下各留 4px 给
+    // 焦点环（环在控件外扩 2px，贴边会被 clip 裁掉）。
+    // 弹窗/菜单内焦点不在 Flickable 子树内，不触发；页眉
+    // 附加项同理（页眉恒可见）。窗口引用先落到本页属性再
+    // 给 Connections（Connections 不是 Item，作用域里没有
+    // Window 附加属性，见 AGENTS.md 陷阱）。
+    property var _focusWindow: Window.window
+
+    function _ensureFocusVisible() {
+        if (!fluentPage.visible || !fluentPage._focusWindow)
+            return
+        var item = fluentPage._focusWindow.activeFocusItem
+        if (!item || item === fluentPage)
+            return
+        var ancestor = item.parent
+        var depth = 0
+        while (ancestor && ancestor !== contentFlickable && depth < 64) {
+            ancestor = ancestor.parent
+            depth++
+        }
+        if (ancestor !== contentFlickable)
+            return
+        var viewport = contentFlickable.height
+        if (!(viewport > 0) || !(item.height > 0))
+            return
+        var top = item.mapToItem(contentFlickable.contentItem, 0, 0).y - 4
+        var height = item.height + 8
+        if (!isFinite(top) || !isFinite(height))
+            return
+        var current = contentFlickable.contentY
+        var target = current
+        if (height >= viewport) {
+            if (top + height <= current || top >= current + viewport)
+                target = top
+        } else if (top < current) {
+            target = top
+        } else if (top + height > current + viewport) {
+            target = top + height - viewport
+        }
+        var maxY = Math.max(0, contentFlickable.contentHeight - viewport)
+        contentFlickable.contentY = Math.max(0, Math.min(maxY, target))
+    }
+
+    Connections {
+        target: fluentPage._focusWindow
+        function onActiveFocusItemChanged() {
+            fluentPage._ensureFocusVisible()
+        }
+    }
+
+    // 页面切回可见时焦点可能已停在折叠线以下（焦点变化时
+    // 本页不可见被上面的 visible 守卫挡掉），补查一次。
+    onVisibleChanged: {
+        if (visible)
+            Qt.callLater(fluentPage._ensureFocusVisible)
+    }
+
     Flickable {
+        id: contentFlickable
         anchors.fill: parent
         clip: true
         ScrollBar.vertical: ScrollBar {}
-        contentHeight: container.height + 18 + headerContainer.height
+        // +8：末项获焦时焦点环下沿的滚动余量（ADR-813，
+        // 否则 contentY 钳到上限时环底边贴视口边被裁）。
+        contentHeight: container.height + 18 + headerContainer.height + 8
 
         Row {
             id: headerContainer

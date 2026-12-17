@@ -616,6 +616,16 @@ null 后仍调 `get_theme_name()` 刷 TypeError；`TextArea.qml` background
 
 ---
 
+## 25. WCAG 2.2 新增准则（2026-12-17，ADR-813）
+
+**问题**: `windows/FluentPage.qml` 的 Flickable 不把 Tab 获焦后代滚回视口（五页共用，焦点可整个落在视口外，WCAG 2.4.11）；TextField/TextArea/SpinBox 键盘焦点只有 2px 底部主色条，面积远小于 2px 周长带（WCAG 2.4.13 AAA），同族 ComboBox 早有周长焦点环。
+
+**修改**: `FluentPage.qml` 监听窗口 `activeFocusItemChanged`，焦点在 Flickable 子树内时最小滚动进视口（口径同应用侧 ADR-791 ensureVisibleY，上下留 4px 焦点环余量、内容高补 8px、弹窗/页眉焦点不触发、切回可见补查）；`Text/TextField.qml` / `Text/TextArea.qml` / `Text/SpinBox.qml` 加 `FocusIndicator` 对齐 ComboBox（仅 Tab/Backtab 显示）；`components/FocusIndicator.qml` 新增 `active` 开关（frameless 内层框关环由外层承载、SpinBox 数值区获焦才亮，不双环）。
+
+**验证**: `tests/test_adr813_wcag22_new_criteria.py` 6 则 + 离屏探针（末项获焦 contentY 0→1083 焦点完整进视口、TextField Tab 环亮/鼠标环灭、SpinBox 单环）；全量 pytest 新增失败 0。
+
+---
+
 ## 📊 修改统计
 
 | 维度 | 数值 |

@@ -15,6 +15,16 @@ TextField {
     selectByMouse: true
     enabled: editable
 
+    // ADR-813（WCAG 2.4.13 焦点外观，AAA）：此前键盘焦点
+    // 只有 2px 高的底部主色条，面积远小于 2px 周长带；
+    // 与同族 ComboBox 对齐加周长焦点环（仅 Tab/Backtab
+    // 显示，鼠标获焦仍只有底边）。frameless 内层框关环，
+    // 由外层控件（ComboBox）承载，避免双环。
+    FocusIndicator {
+        control: root
+        active: !root.frameless
+    }
+
     // Menu
     TextInputMenu {
         id: contextMenu

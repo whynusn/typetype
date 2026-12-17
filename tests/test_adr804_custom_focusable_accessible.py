@@ -71,9 +71,11 @@ def test_resize_handle_splitter_with_height_description():
     assert "function upperPaneHeightDescription()" in src
     assert 'qsTr("约 %1 行")' in src
     assert 'qsTr("%1 像素")' in src
-    # 键盘调高共用一入口，真变才播报（钳制到界不刷屏）
+    # 键盘调高共用一入口，真变才播报（钳制到界不刷屏）；
+    # ADR-813 步进抽 _stepHeight 与点击步进共用，播报条件
+    # 改为步进返回真变
     assert "function _adjustByKeyboard(direction, modifiers)" in src
     assert "_adjustByKeyboard(-1, event.modifiers)" in src
     assert "_adjustByKeyboard(1, event.modifiers)" in src
-    assert "if (root.upperPaneHeight !== before)" in src
+    assert "if (_stepHeight(direction, modifiers))" in src
     assert "Accessible.announce(message," in src

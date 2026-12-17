@@ -11,7 +11,17 @@ SpinBox {
 
     property color primaryColor: Theme.currentTheme.colors.primaryColor
 
+    // ADR-813（WCAG 2.4.13 焦点外观，AAA）：同 TextField——
+    // 底部主色条之外补周长焦点环（仅 Tab/Backtab 显示）。
+    // 只在数值输入区获焦时亮：增减钮是独立 Tab 站、自带
+    // Button 焦点环，本体环同亮会成双环。
+    FocusIndicator {
+        control: root
+        active: spinInput.activeFocus
+    }
+
     contentItem: TextInput {
+        id: spinInput
         selectByMouse: true
         text: root.textFromValue(root.value, root.locale)
         horizontalAlignment: Qt.AlignLeft
