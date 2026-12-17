@@ -26,6 +26,7 @@
 // TypingToolRequests 的 toolLine 供给惯例。组件不直引 sliceStatus，
 // 状态写入与成对同步一律由接线方执行。
 import QtQuick 2.15
+import RinUI
 
 Item {
     id: root
@@ -50,6 +51,10 @@ Item {
 
     // 分片模式变化转发（调用方调 typingSliceStatus.sync 成对同步）。
     signal sliceModeRequested
+
+    // 主题深浅转发（ADR-806：调用方调 appBridge.setDarkMode，
+    // 上栏已打字符按新配色重着色、错字下划线为非颜色线索）。
+    signal darkModeRequested(bool dark)
 
     // 光标/字体状态变化需要守卫，防止页面切换后旧事件干扰——
     // 此处是焦点同步：页面非活跃时 LowerPane 焦点变化不转发。
@@ -76,6 +81,23 @@ Item {
 
         function onSliceModeChanged() {
             root.sliceModeRequested();
+        }
+    }
+
+    // 主题深浅同步（ADR-806）：启动先发一次当前值，之后随
+    // Theme.currentTheme 变化转发；currentTheme 未就绪时跳过，
+    // 下次切换补上。不受页面 active 守卫约束——后台切主题，
+    // 回到跟打页时已打字符也应是新配色。
+    function _emitDarkMode() {
+        if (Theme.currentTheme)
+            root.darkModeRequested(Theme.currentTheme.isDark === true);
+    }
+    Component.onCompleted: _emitDarkMode()
+    Connections {
+        target: Theme
+
+        function onCurrentThemeChanged() {
+            root._emitDarkMode();
         }
     }
 }

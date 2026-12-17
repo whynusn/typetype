@@ -98,6 +98,11 @@ def test_every_connections_handler_maps_to_a_real_signal() -> None:
     for text in TEXTS.values():
         known.update(SIGNAL_DECL.findall(text))
         known.update(f"{name}Changed" for name in PROP_DECL.findall(text))
+    # RinUI 单例/组件属性的 Changed 同为真实信号（ADR-806 起
+    # TypingBridgeSync 听 Theme.currentThemeChanged 同步深浅）。
+    for path in (PROJECT_ROOT / "RinUI").rglob("*.qml"):
+        text = path.read_text(encoding="utf-8", errors="ignore")
+        known.update(f"{name}Changed" for name in PROP_DECL.findall(text))
     orphans = []
     handlers = 0
     for path, text in TEXTS.items():

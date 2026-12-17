@@ -42,6 +42,37 @@ from ...utils.text_normalize import normalize_text, shuffle_text_clusters
 _MAX_SOURCE_KEY_CHARS = 4096
 _MAX_TITLE_CHARS = 4096
 
+# ADR-806：上栏字符状态配色单点。此前正确字 gray 底、错字 red 底，
+# 两主题共用：与主题文字色（浅 #1b1b1b / 深 #ffffff）的对比度
+# 浅色 4.36/4.31、深色 3.95/4.00，均低于 WCAG AA 正文 4.5；
+# 两底色相对亮度差仅 0.0033，对/错只靠色相区分，红绿色觉异常
+# 下红底近灰、与正确字难分。现按主题分开取色：错字底色与下划线
+# 色取 RinUI 主题 systemCriticalBackgroundColor / systemCriticalColor
+# 令牌值（light.qml / dark.qml），正确字保留中性灰语义（已打完），
+# 错字另加下划线作非颜色线索（拼写检查惯例，不改变字宽不重排）。
+# 文字对比度：浅 12.2/14.6、深 10.9/13.4；下划线对错字底色
+# 浅 4.79、深 6.61。由 tests/test_adr806 锁死下限。
+_CHAR_STATE_COLORS = {
+    False: ("#d9d9d9", "#fde7e9", "#c42b1c"),
+    True: ("#3d3d3d", "#442726", "#ff99a4"),
+}
+
+
+def char_state_formats(
+    dark: bool,
+) -> tuple[QTextCharFormat, QTextCharFormat]:
+    """按主题构造（正确字， 错字）字符格式。dark 只认严格 True。"""
+    correct_bg, error_bg, underline = _CHAR_STATE_COLORS[dark is True]
+    correct_fmt = QTextCharFormat()
+    correct_fmt.setBackground(QColor(correct_bg))
+    correct_fmt.setFontUnderline(False)
+    error_fmt = QTextCharFormat()
+    error_fmt.setBackground(QColor(error_bg))
+    error_fmt.setFontUnderline(True)
+    error_fmt.setUnderlineStyle(QTextCharFormat.UnderlineStyle.SingleUnderline)
+    error_fmt.setUnderlineColor(QColor(underline))
+    return correct_fmt, error_fmt
+
 
 def _clamp_or_none(value: Any, low: int = 0, high: int = MAX_QT_INT) -> int | None:
     """整数量清洗：非法类型回 None（与钳到边界区分），巨数钳界。"""
@@ -128,6 +159,11 @@ class TypingAdapter(QObject):
         # Qt 相关
         self._rich_doc = None
         self._cursor = None
+        # ADR-806：当前主题深浅（QML 经 setDarkMode 同步）与已着色
+        # 位置登记（pos -> is_error），主题切换时按登记重着色，
+        # 不靠从文档反推对错。载文清格式时一并清空。
+        self._dark_mode = False
+        self._colored: dict[int, bool] = {}
         self._no_fmt = QTextCharFormat()
         self._correct_fmt = QTextCharFormat()
         self._error_fmt = QTextCharFormat()
@@ -150,8 +186,30 @@ class TypingAdapter(QObject):
 
     def _match_color_format(self) -> None:
         self._no_fmt.setBackground(QColor("transparent"))
-        self._correct_fmt.setBackground(QColor("gray"))
-        self._error_fmt.setBackground(QColor("red"))
+        self._no_fmt.setFontUnderline(False)
+        self._correct_fmt, self._error_fmt = char_state_formats(self._dark_mode)
+
+    @Slot(bool)
+    def setDarkMode(self, dark: bool) -> None:
+        """同步当前主题深浅并重着色已打字符（ADR-806）。
+
+        只认严格 bool（与 ADR-803 reduced_motion 同口径），等值
+        不重复重着色；无文档/无已着色字符时只更新格式供后续着色。
+        """
+        if not isinstance(dark, bool) or dark == self._dark_mode:
+            return
+        self._dark_mode = dark
+        self._match_color_format()
+        if not self._cursor or not self._colored:
+            return
+        self._cursor.beginEditBlock()
+        try:
+            for pos, is_error in self._colored.items():
+                self._color_char_at(
+                    pos, self._error_fmt if is_error else self._correct_fmt
+                )
+        finally:
+            self._cursor.endEditBlock()
 
     def _color_text(self, begin_pos: int, n: int, fmt: QTextCharFormat) -> None:
         if not self._cursor or not self._rich_doc:
@@ -219,6 +277,7 @@ class TypingAdapter(QObject):
 
     def _clear_formatting(self) -> None:
         """清除 QTextDocument 上的所有字符格式（着色），不改文本内容。"""
+        self._colored.clear()
         if not self._rich_doc:
             return
         cursor = QTextCursor(self._rich_doc)
@@ -481,22 +540,25 @@ class TypingAdapter(QObject):
             self._cursor.beginEditBlock()
             try:
                 if codepoint_grow_length > 0:
-                    # 新增字符：着色
+                    # 新增字符：着色并登记（ADR-806 主题切换重着色）
                     for pos, char, is_error in char_updates:
                         if char:
+                            self._colored[pos] = is_error is True
                             self._color_char_at(
                                 pos,
                                 self._correct_fmt if not is_error else self._error_fmt,
                             )
                 else:
-                    # 删除/替换：着色
+                    # 删除/替换：着色并同步登记
                     for pos, char, is_error in char_updates:
                         if char:
+                            self._colored[pos] = is_error is True
                             self._color_char_at(
                                 pos,
                                 self._correct_fmt if not is_error else self._error_fmt,
                             )
                         else:
+                            self._colored.pop(pos, None)
                             self._color_char_at(pos, self._no_fmt)
             finally:
                 self._cursor.endEditBlock()
@@ -546,6 +608,7 @@ class TypingAdapter(QObject):
     def handleLoadFailed(self) -> None:
         """Leave the loading state without turning an error message into text."""
         self._cursor = None
+        self._colored.clear()
         changed = self._typing_service.set_read_only(False)
         if changed is True:
             self.readOnlyChanged.emit()

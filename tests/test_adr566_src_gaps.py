@@ -277,18 +277,18 @@ def test_committed_delete_clears_removed_char_color():
 
     adapter.handleCommittedText("abc", 3)
     # 三字同色并进同一个 span，toHtml 只计 1 处；逐字用 _char_bg 断言
-    assert _char_bg(doc, 0) == "#808080"
-    assert _char_bg(doc, 1) == "#808080"
-    assert _char_bg(doc, 2) == "#808080"
+    assert _char_bg(doc, 0) == "#d9d9d9"
+    assert _char_bg(doc, 1) == "#d9d9d9"
+    assert _char_bg(doc, 2) == "#d9d9d9"
 
     adapter.handleCommittedText("ab", -1)
 
     assert service.state.score_data.char_count == 2
-    assert _char_bg(doc, 0) == "#808080"
-    assert _char_bg(doc, 1) == "#808080"
-    assert _char_bg(doc, 2) != "#808080"
+    assert _char_bg(doc, 0) == "#d9d9d9"
+    assert _char_bg(doc, 1) == "#d9d9d9"
+    assert _char_bg(doc, 2) != "#d9d9d9"
     # 被删字符改涂 _no_fmt（transparent 背景），灰色只剩 ab 两字一个 span
-    assert doc.toHtml().count("#808080") == 1
+    assert doc.toHtml().count("#d9d9d9") == 1
 
 
 # ---------------------------------------------------------------------------

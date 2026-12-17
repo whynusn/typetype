@@ -1367,7 +1367,7 @@ class TestBridgeSpecialPlatform:
         typing_adapter.handleCommittedText("𪸩", 2)
 
         html_after_first_char = doc.toHtml()
-        assert '<span style=" background-color:#808080;">𪸩</span>耳' in (
+        assert '<span style=" background-color:#d9d9d9;">𪸩</span>耳' in (
             html_after_first_char
         )
 
@@ -1377,7 +1377,7 @@ class TestBridgeSpecialPlatform:
         cursor.setPosition(2)
         ear_color = cursor.charFormat().background().color().name()
 
-        assert ear_color == "#808080"
+        assert ear_color == "#d9d9d9"
 
     def test_bridge_forwards_trainer_navigation_slots(self):
         typing_adapter, text_adapter, char_stats_adapter = self._create_mock_services()

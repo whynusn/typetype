@@ -222,14 +222,13 @@ Item {
         lowerPane: typingMainLayout.lowerPane
         active: typingPage.active
         onLowerPaneFocusRequested: function(hasFocus) { appBridge.setLowerPaneFocused(hasFocus) }
-        onSliceStatusRequested: function(status) {
-            typingSliceStatus.sliceStatusText = status;
-        }
+        onSliceStatusRequested: function(status) { typingSliceStatus.sliceStatusText = status }
         onSliceModeRequested: {
             typingSliceStatus.sync(
                 appBridge ? appBridge.getSliceStatus() : "",
                 appBridge ? appBridge.getSliceCriteria() : "");
         }
+        onDarkModeRequested: function(dark) { if (appBridge) appBridge.setDarkMode(dark) }  // ADR-806 主题深浅同步
     }
 
     Keys.onPressed: function (event) {

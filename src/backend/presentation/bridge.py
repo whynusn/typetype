@@ -1706,6 +1706,11 @@ class Bridge(QObject):
         """Release the loading lock without committing an error as practice text."""
         self._typing_adapter.handleLoadFailed()
 
+    @Slot(bool)
+    def setDarkMode(self, dark: bool) -> None:
+        """同步当前主题深浅，上栏已打字符按新配色重着色（ADR-806）。"""
+        self._typing_adapter.setDarkMode(dark)
+
     @Slot(str)
     def setTextTitle(self, title: str) -> None:
         """设置当前文本标题（用于上传）。"""

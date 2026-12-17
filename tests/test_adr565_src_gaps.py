@@ -164,9 +164,9 @@ def test_color_text_success_colors_range_and_moves_cursor():
     adapter._color_text(0, 2, adapter._correct_fmt)
 
     assert adapter._cursor.position() == 2
-    assert _char_bg(doc, 0) == "#808080"
-    assert _char_bg(doc, 1) == "#808080"
-    assert _char_bg(doc, 2) != "#808080"
+    assert _char_bg(doc, 0) == "#d9d9d9"
+    assert _char_bg(doc, 1) == "#d9d9d9"
+    assert _char_bg(doc, 2) != "#d9d9d9"
 
 
 def test_color_text_boundary_end_passes_guard_at_doc_len():
@@ -286,9 +286,9 @@ def test_color_char_at_astral_char_colors_two_utf16_units():
     adapter._color_char_at(1, adapter._correct_fmt)  # 😀：qt_pos 1，qt_len 2
 
     assert adapter._cursor.position() == 3
-    assert _char_bg(doc, 1) == "#808080"
-    assert _char_bg(doc, 2) == "#808080"
-    assert _char_bg(doc, 0) != "#808080"
+    assert _char_bg(doc, 1) == "#d9d9d9"
+    assert _char_bg(doc, 2) == "#d9d9d9"
+    assert _char_bg(doc, 0) != "#d9d9d9"
 
 
 def test_color_char_at_after_astral_char_uses_qt_position():
@@ -298,7 +298,7 @@ def test_color_char_at_after_astral_char_uses_qt_position():
     adapter._color_char_at(2, adapter._correct_fmt)  # 'b'：qt_pos 3，qt_len 1
 
     assert adapter._cursor.position() == 4
-    assert _char_bg(doc, 3) == "#808080"
+    assert _char_bg(doc, 3) == "#d9d9d9"
 
 
 # ---------------------------------------------------------------------------
@@ -315,7 +315,7 @@ def test_clear_formatting_removes_color_keeps_text():
     adapter = _make_adapter()
     doc = _attach_doc(adapter, "abc")
     adapter._color_text(0, 2, adapter._correct_fmt)
-    assert _char_bg(doc, 0) == "#808080"
+    assert _char_bg(doc, 0) == "#d9d9d9"
 
     adapter._clear_formatting()
 
