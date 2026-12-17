@@ -586,6 +586,16 @@ null 后仍调 `get_theme_name()` 刷 TypeError；`TextArea.qml` background
 
 ---
 
+## 22. 浅色主题文字色对比度（2026-12-17，ADR-809）
+
+**问题**: 浅色徽章文字（系统色/primary 在同色 16-18% tint 底上）3.72-3.86:1、primary 文字在悬停底 4.33:1、systemNeutral 2.99:1、textTertialyColor alpha 0.4458 仅 3.25:1，Caption 小字与主色数字不过 WCAG AA 4.5。深色主题同口径全过。
+
+**修改**: `themes/light.qml` 系统色按 0.85 等比加深（成功 #0d690d / 警告 #854f00 / 错误 #a72518 / 中性 #6e6e6e）、textTertialyColor alpha 提到 0.55、textAccentColor 改 `primaryColor.darker(1.18)`（填充仍用 primaryColor）；`InfoBadge.qml` 非实心 Info 文字走 textAccentColor。应用侧 30 处 Text 主色文字迁 textAccentColor。
+
+**验证**: `tests/test_adr809_text_contrast.py` 6 则（两主题令牌逐对算对比度 + Text 盘点）；全量 pytest 新增失败 0。
+
+---
+
 ## 📊 修改统计
 
 | 维度 | 数值 |

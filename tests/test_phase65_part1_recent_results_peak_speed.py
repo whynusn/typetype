@@ -198,7 +198,8 @@ class TestRecentResultsRenderSessionPeakSpeed:
         code = _read(RECENT)
         correct = code.index("_formatCorrectChars(rowData.charNum, rowData.wrongNum)")
         peak = code.index("_formatPeakSpeed(rowData.peakSpeed)")
-        assert "primaryColor" in code[correct:peak]
+        # ADR-809：主色文字迁 textAccentColor（悬停底 primary 4.33:1 不过 AA）
+        assert "textAccentColor" in code[correct:peak]
 
     def test_existing_columns_and_behaviour_untouched(self) -> None:
         code = _read(RECENT)

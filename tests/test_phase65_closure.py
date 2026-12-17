@@ -310,10 +310,11 @@ class TestRecentResultsPeakSpeedColumn:
         assert "Layout.preferredWidth: 70" in hpeak[:400]
         assert "horizontalAlignment: Text.AlignRight" in hpeak[:400]
         # 行末峰值速度单元格柱色主色（速率量纲，与速度列同款）：
-        # 正确字单元格到峰值速度单元格之间的片段含 primaryColor。
+        # 正确字单元格到峰值速度单元格之间的片段含强调文字色。
         correct = code.index("_formatCorrectChars(rowData.charNum, rowData.wrongNum)")
         peak = code.index("_formatPeakSpeed(rowData.peakSpeed)")
-        assert "primaryColor" in code[correct:peak]
+        # ADR-809：主色文字迁 textAccentColor（悬停底 primary 4.33:1 不过 AA）
+        assert "textAccentColor" in code[correct:peak]
 
     def test_peak_speed_format_one_decimal_and_fallback(self) -> None:
         code = _read(RECENT)

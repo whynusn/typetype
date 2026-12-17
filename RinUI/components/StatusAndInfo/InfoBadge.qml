@@ -75,7 +75,10 @@ Rectangle {
             Accessible.ignored: true // ADR-805：计数由徽章本体名承载，避免裸数字重复播报
             typography: Typography.Caption
             text: root.text
-            color: solid ? Theme.currentTheme.colors.textOnAccentColor : primaryColor
+            // ADR-809：非实心 Info 文字是 primary 原色，tint/悬停底不过 AA，走 textAccent
+            color: solid ? Theme.currentTheme.colors.textOnAccentColor
+                         : severity === Severity.Info ? Theme.currentTheme.colors.textAccentColor
+                         : primaryColor
             visible: root.text
         }
     }

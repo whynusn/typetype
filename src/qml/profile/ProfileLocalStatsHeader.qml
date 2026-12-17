@@ -50,7 +50,7 @@ Frame {
         Text {
             Layout.alignment: Qt.AlignVCenter
             typography: Typography.BodyStrong
-            color: Theme.currentTheme.colors.primaryColor
+            color: Theme.currentTheme.colors.textAccentColor
             text: qsTr("%1 场").arg(typingHistoryCount)
             visible: typingHistoryCount > 0
         }

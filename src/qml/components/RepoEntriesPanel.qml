@@ -1098,7 +1098,10 @@ Frame {
                                                       : parent.fr === "stale" ? qsTr("可刷新")
                                                       : qsTr("最新")
                                                 typography: Typography.Caption
-                                                color: parent.freshColor
+                                                // ADR-809：随机徽章文字走 textAccent（tint 底上 primary 原色 3.72:1）
+                                                color: parent.fr === "on_demand"
+                                                       ? Theme.currentTheme.colors.textAccentColor
+                                                       : parent.freshColor
                                             }
                                             HoverHandler { id: freshHover }
                                             ToolTip {
@@ -1213,7 +1216,7 @@ Frame {
                                           ? qsTr("收起历史")
                                           : qsTr("显示更早 %1 条").arg(model.historyCount)
                                     typography: Typography.Caption
-                                    color: Theme.currentTheme.colors.primaryColor
+                                    color: Theme.currentTheme.colors.textAccentColor
                                 }
 
                                 IconWidget {

@@ -163,7 +163,7 @@ GridLayout {
 
                     Text {
                         typography: Typography.Title
-                        color: Theme.currentTheme.colors.primaryColor
+                        color: Theme.currentTheme.colors.textAccentColor
                         text: String(modelData.value)
                     }
                     Text {

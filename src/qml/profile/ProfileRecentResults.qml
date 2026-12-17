@@ -1426,7 +1426,7 @@ Frame {
                         Layout.preferredWidth: 70
                         horizontalAlignment: Text.AlignRight
                         typography: Typography.Caption
-                        color: Theme.currentTheme.colors.primaryColor
+                        color: Theme.currentTheme.colors.textAccentColor
                         text: rowData ? (typeof rowData.speed === "number" && Number.isFinite(rowData.speed) && rowData.speed >= 0 && rowData.speed <= 1000000000000000 ? Number(rowData.speed).toFixed(1) : "-") : "-"
                     }
                     Text {
@@ -1480,7 +1480,7 @@ Frame {
                         Layout.preferredWidth: 70
                         horizontalAlignment: Text.AlignRight
                         typography: Typography.Caption
-                        color: Theme.currentTheme.colors.primaryColor
+                        color: Theme.currentTheme.colors.textAccentColor
                         text: rowData ? _formatPeakSpeed(rowData.peakSpeed) : "-"
                     }
                     Text {
@@ -1542,7 +1542,7 @@ Frame {
                         Layout.preferredWidth: 70
                         horizontalAlignment: Text.AlignRight
                         typography: Typography.Caption
-                        color: Theme.currentTheme.colors.primaryColor
+                        color: Theme.currentTheme.colors.textAccentColor
                         text: rowData ? _formatPeakKeyStroke(rowData.peakKeyStroke) : "-"
                     }
                     Text {
@@ -1550,7 +1550,7 @@ Frame {
                         Layout.preferredWidth: 70
                         horizontalAlignment: Text.AlignRight
                         typography: Typography.Caption
-                        color: Theme.currentTheme.colors.primaryColor
+                        color: Theme.currentTheme.colors.textAccentColor
                         text: rowData ? _formatPeakCodeLength(rowData.peakCodeLength) : "-"
                     }
                     Text {
@@ -1558,7 +1558,7 @@ Frame {
                         Layout.preferredWidth: 70
                         horizontalAlignment: Text.AlignRight
                         typography: Typography.Caption
-                        color: Theme.currentTheme.colors.primaryColor
+                        color: Theme.currentTheme.colors.textAccentColor
                         text: rowData ? _formatCodeLength(rowData.codeLength) : "-"
                     }
                     Text {
@@ -1566,7 +1566,7 @@ Frame {
                         Layout.preferredWidth: 70
                         horizontalAlignment: Text.AlignRight
                         typography: Typography.Caption
-                        color: Theme.currentTheme.colors.primaryColor
+                        color: Theme.currentTheme.colors.textAccentColor
                         text: rowData ? _formatKeyStroke(rowData.keyStroke) : "-"
                     }
                     Text {
@@ -1574,7 +1574,7 @@ Frame {
                         Layout.preferredWidth: 70
                         horizontalAlignment: Text.AlignRight
                         typography: Typography.Caption
-                        color: Theme.currentTheme.colors.primaryColor
+                        color: Theme.currentTheme.colors.textAccentColor
                         text: rowData ? _formatEffectiveSpeed(rowData.effectiveSpeed) : "-"
                     }
                     Text {
@@ -1582,7 +1582,7 @@ Frame {
                         Layout.preferredWidth: 70
                         horizontalAlignment: Text.AlignRight
                         typography: Typography.Caption
-                        color: Theme.currentTheme.colors.primaryColor
+                        color: Theme.currentTheme.colors.textAccentColor
                         text: rowData ? _formatAccuracyValue(rowData.accuracy) : "-"
                     }
                     Text {
@@ -1590,7 +1590,7 @@ Frame {
                         Layout.preferredWidth: 70
                         horizontalAlignment: Text.AlignRight
                         typography: Typography.Caption
-                        color: Theme.currentTheme.colors.primaryColor
+                        color: Theme.currentTheme.colors.textAccentColor
                         text: rowData ? _formatPenalizedCharCount(rowData.penalizedCharCount) : "-"
                     }
                     Text {
@@ -1598,7 +1598,7 @@ Frame {
                         Layout.preferredWidth: 70
                         horizontalAlignment: Text.AlignRight
                         typography: Typography.Caption
-                        color: Theme.currentTheme.colors.primaryColor
+                        color: Theme.currentTheme.colors.textAccentColor
                         text: rowData ? _formatCorrectionRate(rowData.correctionRate) : "-"
                     }
                     Text {
@@ -1606,7 +1606,7 @@ Frame {
                         Layout.preferredWidth: 70
                         horizontalAlignment: Text.AlignRight
                         typography: Typography.Caption
-                        color: Theme.currentTheme.colors.primaryColor
+                        color: Theme.currentTheme.colors.textAccentColor
                         text: rowData ? _formatBackspaceRate(rowData.backspaceRate) : "-"
                     }
                     Text {
@@ -1614,7 +1614,7 @@ Frame {
                         Layout.preferredWidth: 70
                         horizontalAlignment: Text.AlignRight
                         typography: Typography.Caption
-                        color: Theme.currentTheme.colors.primaryColor
+                        color: Theme.currentTheme.colors.textAccentColor
                         text: rowData ? _formatBiaoDingRate(rowData.biaoDingRate) : "-"
                     }
                     Text {
@@ -1622,7 +1622,7 @@ Frame {
                         Layout.preferredWidth: 70
                         horizontalAlignment: Text.AlignRight
                         typography: Typography.Caption
-                        color: Theme.currentTheme.colors.primaryColor
+                        color: Theme.currentTheme.colors.textAccentColor
                         text: rowData ? _formatSlowestCharTime(rowData.slowestCharTime) : "-"
                     }
                     Text {
@@ -1630,7 +1630,7 @@ Frame {
                         Layout.preferredWidth: 70
                         horizontalAlignment: Text.AlignRight
                         typography: Typography.Caption
-                        color: Theme.currentTheme.colors.primaryColor
+                        color: Theme.currentTheme.colors.textAccentColor
                         text: rowData ? _formatSlowCharCount(rowData.slowCharCount) : "-"
                     }
                     Text {
@@ -1638,7 +1638,7 @@ Frame {
                         Layout.preferredWidth: 70
                         horizontalAlignment: Text.AlignRight
                         typography: Typography.Caption
-                        color: Theme.currentTheme.colors.primaryColor
+                        color: Theme.currentTheme.colors.textAccentColor
                         text: rowData ? _formatSlowCharTotalTime(rowData.slowCharTotalTime) : "-"
                     }
                     Text {
@@ -1646,7 +1646,7 @@ Frame {
                         Layout.preferredWidth: 70
                         horizontalAlignment: Text.AlignRight
                         typography: Typography.Caption
-                        color: Theme.currentTheme.colors.primaryColor
+                        color: Theme.currentTheme.colors.textAccentColor
                         text: rowData ? _formatFirstCharTime(rowData.firstCharTime) : "-"
                     }
                     Text {
@@ -1654,7 +1654,7 @@ Frame {
                         Layout.preferredWidth: 70
                         horizontalAlignment: Text.AlignRight
                         typography: Typography.Caption
-                        color: Theme.currentTheme.colors.primaryColor
+                        color: Theme.currentTheme.colors.textAccentColor
                         text: rowData ? _formatFastestCharTime(rowData.fastestCharTime) : "-"
                     }
                     Text {
@@ -1662,7 +1662,7 @@ Frame {
                         Layout.preferredWidth: 70
                         horizontalAlignment: Text.AlignRight
                         typography: Typography.Caption
-                        color: Theme.currentTheme.colors.primaryColor
+                        color: Theme.currentTheme.colors.textAccentColor
                         text: rowData ? _formatLongestCorrectStreak(rowData.longestCorrectStreak) : "-"
                     }
                     Text {
@@ -1670,7 +1670,7 @@ Frame {
                         Layout.preferredWidth: 70
                         horizontalAlignment: Text.AlignRight
                         typography: Typography.Caption
-                        color: Theme.currentTheme.colors.primaryColor
+                        color: Theme.currentTheme.colors.textAccentColor
                         text: rowData ? _formatLongestWrongStreak(rowData.longestWrongStreak) : "-"
                     }
                     Text {
@@ -1678,7 +1678,7 @@ Frame {
                         Layout.preferredWidth: 70
                         horizontalAlignment: Text.AlignRight
                         typography: Typography.Caption
-                        color: Theme.currentTheme.colors.primaryColor
+                        color: Theme.currentTheme.colors.textAccentColor
                         text: rowData ? _formatAvgCorrectStreak(rowData.avgCorrectStreak) : "-"
                     }
                     Text {
@@ -1686,7 +1686,7 @@ Frame {
                         Layout.preferredWidth: 70
                         horizontalAlignment: Text.AlignRight
                         typography: Typography.Caption
-                        color: Theme.currentTheme.colors.primaryColor
+                        color: Theme.currentTheme.colors.textAccentColor
                         text: rowData ? _formatAvgWrongStreak(rowData.avgWrongStreak) : "-"
                     }
                 }

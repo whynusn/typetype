@@ -186,7 +186,7 @@ ColumnLayout {
                     typography: Typography.Body
                     announceOnChange: true
                     text: qsTr("新版本：") + "v" + updateVersion
-                    color: Theme.currentTheme.colors.primaryColor
+                    color: Theme.currentTheme.colors.textAccentColor
                     Layout.fillWidth: true
                     elide: Text.ElideRight
                 }

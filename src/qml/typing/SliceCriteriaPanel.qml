@@ -260,7 +260,7 @@ Frame {
                 visible: root.autoDecreaseEnabled === true
                 typography: Typography.Caption
                 text: qsTr("失败降")
-                color: Theme.currentTheme ? Theme.currentTheme.colors.primaryColor : Utils.fallbackPrimaryColor
+                color: Theme.currentTheme ? Theme.currentTheme.colors.textAccentColor : Utils.fallbackPrimaryColor
             }
             SpinBox {
                 Accessible.name: qsTr("击键失败降低值")
@@ -301,7 +301,7 @@ Frame {
                 visible: root.autoDecreaseEnabled === true
                 typography: Typography.Caption
                 text: qsTr("失败降")
-                color: Theme.currentTheme ? Theme.currentTheme.colors.primaryColor : Utils.fallbackPrimaryColor
+                color: Theme.currentTheme ? Theme.currentTheme.colors.textAccentColor : Utils.fallbackPrimaryColor
             }
             SpinBox {
                 Accessible.name: qsTr("速度失败降低值")
@@ -341,7 +341,7 @@ Frame {
                 visible: root.autoDecreaseEnabled === true
                 typography: Typography.Caption
                 text: qsTr("失败降")
-                color: Theme.currentTheme ? Theme.currentTheme.colors.primaryColor : Utils.fallbackPrimaryColor
+                color: Theme.currentTheme ? Theme.currentTheme.colors.textAccentColor : Utils.fallbackPrimaryColor
             }
             SpinBox {
                 Accessible.name: qsTr("键准失败降低值")

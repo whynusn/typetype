@@ -51,9 +51,9 @@ _MAX_TITLE_CHARS = 4096
 # 令牌值（light.qml / dark.qml），正确字保留中性灰语义（已打完），
 # 错字另加下划线作非颜色线索（拼写检查惯例，不改变字宽不重排）。
 # 文字对比度：浅 12.2/14.6、深 10.9/13.4；下划线对错字底色
-# 浅 4.79、深 6.61。由 tests/test_adr806 锁死下限。
+# 浅 6.09（ADR-809 令牌加深后）、深 6.61。由 tests/test_adr806 锁死下限。
 _CHAR_STATE_COLORS = {
-    False: ("#d9d9d9", "#fde7e9", "#c42b1c"),
+    False: ("#d9d9d9", "#fde7e9", "#a72518"),  # ADR-809 随 systemCriticalColor 加深
     True: ("#3d3d3d", "#442726", "#ff99a4"),
 }
 

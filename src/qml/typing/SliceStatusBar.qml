@@ -98,7 +98,7 @@ Rectangle {
                 text: qsTr("段")
                 typography: Typography.Caption
                 font.bold: true
-                color: Theme.currentTheme ? Theme.currentTheme.colors.primaryColor : Utils.fallbackPrimaryColor
+                color: Theme.currentTheme ? Theme.currentTheme.colors.textAccentColor : Utils.fallbackPrimaryColor
             }
         }
 
@@ -132,7 +132,7 @@ Rectangle {
             text: "达标次数: " + root.passCount
             typography: Typography.Body
             font.bold: true
-            color: Theme.currentTheme ? Theme.currentTheme.colors.primaryColor : Utils.fallbackPrimaryColor
+            color: Theme.currentTheme ? Theme.currentTheme.colors.textAccentColor : Utils.fallbackPrimaryColor
             visible: root.sliceMode
         }
 
