@@ -706,6 +706,16 @@ null 后仍调 `get_theme_name()` 刷 TypeError；`TextArea.qml` background
 
 ---
 
+## 34. Dialog chrome 紧凑化 + 空页脚收起（2026-12-18，ADR-823）
+
+**问题**: 200%×520 最小窗高下弹窗 chrome（上下 padding 48 + 页脚 101 + 标题 58 + 间距 12）占弹窗高 496 的 44%，源详情滚动视口只剩 102px；无标准按钮的弹窗（晴发文登录）页脚是 48px 纯 padding 空条，任何窗高都白占。
+
+**修改**: `Dialog.qml` 与 `DialogButtonBox.qml` 同口径判定 overlay 高 ≤640 为紧凑档：Dialog 上下 padding 24→16、标题间距 12→8，页脚上下 padding 24→12；页脚无按钮时 padding 归零、背景不画。窗高 >640 几何不变（空页脚除外）。
+
+**验证**: `tests/test_adr823_dialog_chrome_compact.py` + 离屏探针（200%×560×520 源详情视口 102→146px、晴发文页脚 48→0，100%×1024×700 几何不变）；全量 pytest 新增失败 0。
+
+---
+
 ## 📊 修改统计
 
 | 维度 | 数值 |

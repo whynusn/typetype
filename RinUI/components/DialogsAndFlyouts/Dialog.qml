@@ -13,9 +13,17 @@ Dialog {
     anchors.centerIn: Overlay.overlay  // Center in the overlay
     closePolicy: Popup.NoAutoClose  // 更符合fds规范
 
+    // ADR-823（本地修改 34）：窗高 ≤640 时 chrome 紧凑化——200%×520
+    // 最小窗高下上下 padding 48 + 页脚 101 + 标题 58+间距 12 = 219，
+    // 占弹窗高 496 的 44%，源详情滚动视口只剩 102px。紧凑档上下
+    // padding 16、标题间距 8（页脚 padding 同步见 DialogButtonBox），
+    // 共还给内容约 44px；窗高 >640（含 100%×700 基线）几何不变。
+    readonly property bool _compactChrome:
+        Overlay.overlay ? Overlay.overlay.height <= 640 : false
+
     padding: 24
-    topPadding: 24
-    bottomPadding: 24
+    topPadding: _compactChrome ? 16 : 24
+    bottomPadding: _compactChrome ? 16 : 24
     // ADR-821（本地修改 32）：上限随文字倍率且不超 overlay 留边——
     // 此前固定 600 上限，200% 时内容隐式宽超限、弹窗被 overlay
     // 钳成满窗宽（560 窗 x=0 无边距），内容仍溢出被裁。
@@ -38,7 +46,7 @@ Dialog {
                           + (footer ? footer.implicitHeight : 0))
 
     contentItem: ColumnLayout {
-        spacing: 12
+        spacing: root._compactChrome ? 8 : 12
         Text {
             Accessible.ignored: true // ADR-798：控件内层标签，名字由控件本体承载，避免重复播报
             Layout.fillWidth: true

@@ -1,4 +1,4 @@
-<!-- 状态: active | 最后验证: 2026-12-17 -->
+<!-- 状态: active | 最后验证: 2026-12-18 -->
 # 架构决策记录
 
 > 记录重要的架构决策及其上下文。每个 ADR 包含：背景、选项、决策、影响。
@@ -839,6 +839,7 @@
 | 820 | [文字放大 × 窄窗叠加收口（载文/开源文库/个人中心）](./820-text-scale-narrow-hub-profile.md) | 2026-12-17 | accepted |
 | 821 | [文字放大 × 窄窗叠加收口（弹窗族）](./821-text-scale-narrow-dialogs.md) | 2026-12-17 | accepted |
 | 822 | [弹窗纵向 × 最小窗高收口](./822-dialog-vertical-min-height.md) | 2026-12-17 | accepted |
+| 823 | [弹窗 chrome 紧凑化 × 最小窗高](./823-dialog-chrome-compact.md) | 2026-12-18 | accepted |
 
 ---
 
