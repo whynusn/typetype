@@ -222,7 +222,7 @@ Item {
         lowerPane: typingMainLayout.lowerPane
         active: typingPage.active
         onLowerPaneFocusRequested: function(hasFocus) { appBridge.setLowerPaneFocused(hasFocus) }
-        onSliceStatusRequested: function(status) { typingSliceStatus.sliceStatusText = status }
+        onSliceStatusRequested: function(status) { typingSliceStatus.sliceStatusText = status; }
         onSliceModeRequested: {
             typingSliceStatus.sync(
                 appBridge ? appBridge.getSliceStatus() : "",

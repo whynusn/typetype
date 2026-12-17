@@ -864,7 +864,7 @@ Directory（可选，发现层）                ← 未来 Phase 2+
 | `RegistryAdapter` | `presentation/adapters/registry_adapter.py` | 订阅管理 + 条目聚合 + 源级刷新/健康状态的 Qt 适配层（Worker 异步）；联邦依赖只走 `ports/registry_federation_provider.py` 协议（ADR-487），manifest 缓存与注册表抓取依赖只走 `ports/repo_manifest_cache.py` / `ports/registry_fetcher.py` 协议（ADR-488）；订阅时从注册表索引缓存查 hub 的 `ipfs_cid` 随订阅带进配置，索引刷新后同步已订阅 hub 的更新 CID（ADR-464），并重发已缓存条目带上认领标注（ADR-465） |
 | `LlmTextProvider` | `integration/llm_text_provider.py`（用例与适配器只依赖 `ports/llm_text_provider.py` 协议，ADR-489） | LLM 流式文本生成（OpenAI Chat Completions / Responses / Anthropic 三格式；无 API Key 时 raise `AiServiceError`；ADR-702：三格式帧提取单点逐层形状判定、正文只认 str、总量预算 max_chars×4+1024 截断停读） |
 | `AiTextAdapter` | `presentation/adapters/ai_text_adapter.py` | AI 智能推荐 Qt 适配层（Worker 流式）；LLM 依赖只走 `ports/llm_text_provider.py` 协议、token 存储只走 `ports/token_store.py` 协议（ADR-489）；用例为 `GenerateAiTextUseCase`（薄弱字 → 流式文本，超长在句末标点处截断到 `max_chars`） |
-| `RepoEntriesPanel` | `components/RepoEntriesPanel.qml` | 载文中心「开源文库」标签的联邦条目列表面板（源组卡片 + 选中即载入） |
+| `RepoEntriesPanel` | `components/RepoEntriesPanel.qml` | 载文中心「开源文库」标签的联邦条目列表面板（源组卡片 + 选中即载入；悬停解释与行 Accessible.description 同源 helper，ADR-807） |
 | `RepoConfigDialog` | `components/RepoConfigDialog.qml` | 订阅源管理弹窗（启用/信任/删除 + 元数据/不兼容原因 + 版本钉扎：钉扎输入/更新到新 tag/清除钉扎，见 ADR-417） |
 | `SubscriptionsDialog` | `components/SubscriptionsDialog.qml` | 「我的订阅」订阅级列表（含无条目组的订阅；每行钉扎徽章展示 pinned_ref，见 ADR-417；有源被下架时亮「已下架」红徽章 + 状态行报已下架数，见 ADR-424） |
 | `SourceInfoDialog` | `components/SourceInfoDialog.qml` | 源详情弹窗（tier/健康/刷新频率覆盖；信息区可滚 + 操作行钉底，见 ADR-443） |

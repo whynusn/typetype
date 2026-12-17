@@ -189,6 +189,64 @@ Frame {
         return message
     }
 
+    // ADR-807：悬停提示里的解释此前只有鼠标悬停能看到——键盘焦点行
+    // 播报只有行名（ADR-797），读屏用户拿不到失败全文 / 缓存上限 /
+    // 新鲜度解释，组头徽章状态也不在行名里。解释文案抽单一事实源，
+    // 悬停提示与行 Accessible.description 共用同一句，不各写一份。
+    function _cacheExplanation(cnt, maxN) {
+        return maxN > 0
+            ? qsTr("当前缓存 %1 条，仓库声明上限 %2 条").arg(cnt).arg(maxN)
+            : qsTr("当前缓存 %1 条").arg(cnt)
+    }
+
+    function _freshnessExplanation(fr) {
+        if (fr === "on_demand")
+            return qsTr("每次返回随机内容，可在源组头点刷新抽新")
+        if (fr === "stale")
+            return qsTr("内容已过期，可在源组头点刷新获取最新")
+        if (typeof fr === "string" && fr !== "")
+            return qsTr("内容为最新")
+        return ""
+    }
+
+    // 组头行 description：副行（所属订阅）+ 只在需要注意时出现的
+    // 信任/权利徽章 + 刷新失败全文 + 缓存上限；无附加信息时为空串，
+    // 不报假信息。徽章出现条件与组头徽章 visible 同口径。
+    function _headerRowDescription(subtitle, trustState, rightsStatus,
+                                   claimedBy, count, maxEntries, groupKey) {
+        var parts = []
+        if (typeof subtitle === "string" && subtitle.length > 0)
+            parts.push(subtitle)
+        if (trustState === "pending" || trustState === "failed")
+            parts.push(Badges.trustLabel(trustState))
+        if (rightsStatus === "disputed" || rightsStatus === "unmaintained")
+            parts.push(rightsStatus === "unmaintained"
+                       && typeof claimedBy === "string" && claimedBy.length > 0
+                       ? Badges.claimedBadgeLabel()
+                       : Badges.rightsStatusLabel(rightsStatus))
+        var status = root._statusOf(groupKey)
+        if (status !== null && status.state === "failed")
+            parts.push(root._plainSourceStatusMessage(
+                           typeof status.message === "string"
+                           ? status.message : ""))
+        if (typeof maxEntries === "number" && maxEntries > 0)
+            parts.push(root._cacheExplanation(count, maxEntries))
+        return parts.join("；")
+    }
+
+    // 条目行 description：分段徽章 + 新鲜度解释（徽章短词的展开）。
+    function _entryRowDescription(entry) {
+        if (!root._isObject(entry)) return ""
+        var parts = []
+        if (entry.content_mode === "segmented")
+            parts.push(qsTr("分段"))
+        var fresh = root._freshnessExplanation(
+            typeof entry.freshness === "string" ? entry.freshness : "")
+        if (fresh.length > 0)
+            parts.push(fresh)
+        return parts.join("；")
+    }
+
     // 先落地尚在去抖中的搜索词：否则「清空搜索后立刻点组头」会把切换记到
     // 搜索态里，随后去抖触发、搜索态清空，这次点击就丢了
     function _flushSearch() {
@@ -473,7 +531,7 @@ Frame {
                     visible: searchField.text.length > 0
                     onClicked: searchField.text = ""
                     Accessible.name: qsTr("清除搜索")
-                    ToolTip { text: qsTr("清除搜索"); visible: parent.hovered }
+                    ToolTip { text: qsTr("清除搜索"); delay: 600; visible: (parent.hovered || parent.activeFocus) && !parent.pressed }
                 }
             }
         }
@@ -615,6 +673,16 @@ Frame {
                     Accessible.selectable: model.kind === "entry"
                     Accessible.selected: model.kind === "entry"
                         && root._isSelected(rowLoader.rowEntry)
+                    // ADR-807：悬停专属解释（失败全文/缓存上限/新鲜度）
+                    // 与徽章状态进 description，键盘/读屏与悬停同信息。
+                    Accessible.description: model.kind === "header"
+                        ? root._headerRowDescription(
+                              model.subtitle, model.trustState,
+                              model.rightsStatus, model.claimedBy,
+                              model.count, model.maxEntries, model.groupKey)
+                        : model.kind === "entry"
+                          ? root._entryRowDescription(model.entry)
+                          : ""
                     sourceComponent: model.kind === "header" ? headerComp
                                    : model.kind === "entry" ? entryComp
                                    : historyComp
@@ -827,9 +895,7 @@ Frame {
                                                : Theme.currentTheme.colors.textSecondaryColor
                                         HoverHandler { id: countHover }
                                         ToolTip {
-                                            text: parent.maxN > 0
-                                                  ? qsTr("当前缓存 %1 条，仓库声明上限 %2 条").arg(parent.cnt).arg(parent.maxN)
-                                                  : qsTr("当前缓存 %1 条").arg(parent.cnt)
+                                            text: root._cacheExplanation(parent.cnt, parent.maxN)
                                             visible: countHover.hovered
                                         }
                                     }
@@ -1036,11 +1102,7 @@ Frame {
                                             }
                                             HoverHandler { id: freshHover }
                                             ToolTip {
-                                                text: parent.fr === "on_demand"
-                                                      ? qsTr("每次返回随机内容，可在源组头点刷新抽新")
-                                                      : parent.fr === "stale"
-                                                        ? qsTr("内容已过期，可在源组头点刷新获取最新")
-                                                        : qsTr("内容为最新")
+                                                text: root._freshnessExplanation(parent.fr)
                                                 visible: freshHover.hovered
                                             }
                                         }

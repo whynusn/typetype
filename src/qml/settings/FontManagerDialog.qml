@@ -229,7 +229,8 @@ Dialog {
                         Accessible.name: qsTr("删除此字体")
                         ToolTip {
                             text: qsTr("删除此字体")
-                            visible: hovered
+                            delay: 600
+                            visible: (hovered || activeFocus) && !pressed
                         }
                     }
                 }

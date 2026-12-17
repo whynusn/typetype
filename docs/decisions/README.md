@@ -823,6 +823,7 @@
 | 804 | [自定义可聚焦项无障碍收口（静默 Tab 站）](./804-custom-focusable-accessible.md) | 2026-12-17 | accepted |
 | 805 | [纯展示控件无障碍收口（不许诺假动作、裸数字补语义）](./805-display-only-accessible.md) | 2026-12-17 | accepted |
 | 806 | [上栏字符状态不只靠颜色（错字下划线 + 主题配色）](./806-char-state-accessible.md) | 2026-12-17 | accepted |
+| 807 | [悬停专属解释补键盘/读屏等价（行 description）](./807-hover-tooltip-accessible.md) | 2026-12-17 | accepted |
 
 ---
 

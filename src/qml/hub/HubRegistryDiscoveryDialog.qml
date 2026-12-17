@@ -400,6 +400,15 @@ Dialog {
         return qsTr("正常")
     }
 
+    // ADR-807：状态短句的完整解释此前只有悬停提示能看到，键盘/读屏
+    // 只有行名里的短句。解释抽单一事实源，悬停提示与行
+    // Accessible.description 共用；无解释的状态返回空串。
+    function _statusExplanation(status) {
+        if (status === "unmaintained")
+            return qsTr("内容还能用，但可能过时")
+        return ""
+    }
+
     // 注册表加载失败：后端信号原文（registry_adapter.py）保持不动，
     // 只在展示层转述成人话（S-08 约束：后端信号原文不动，断言见
     // tests/test_qml_hci_h8_plain_language.py）。注意生产路径的消息带
@@ -820,6 +829,7 @@ Dialog {
                     + "，" + qsTr("被 %1 个 Hub 推荐").arg(modelData.endorsements || 0)
                 Accessible.selectable: true
                 Accessible.selected: ListView.isCurrentItem
+                Accessible.description: root._statusExplanation(modelData.status)
 
                 ColumnLayout {
                     id: rowCol
@@ -846,7 +856,7 @@ Dialog {
                             // HCI H8（ADR-432）：状态短句“很久没更新”的完整解释
                             // 放悬停提示（RepoEntriesPanel 失败 chip 同款写法）。
                             ToolTip {
-                                text: qsTr("内容还能用，但可能过时")
+                                text: root._statusExplanation(modelData.status)
                                 visible: statusHover.hovered && modelData.status === "unmaintained"
                             }
                             HoverHandler { id: statusHover }

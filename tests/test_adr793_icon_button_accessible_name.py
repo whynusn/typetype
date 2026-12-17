@@ -59,7 +59,9 @@ def test_focusable_icon_buttons_show_tooltip_on_focus():
     ):
         assert "delay: 600" in _read(rel), rel
     panel = _read("src/qml/components/RepoEntriesPanel.qml")
-    assert panel.count("visible: parent.hovered }") == 1  # NoFocus 清除钮
+    # ADR-807：NoFocus 清除钮提示也补 activeFocus 条件（与全仓同式），
+    # 不再有 hover 专属的按钮提示
+    assert panel.count("visible: parent.hovered }") == 0
     assert "focusPolicy: Qt.NoFocus" in panel
 
 
