@@ -90,6 +90,27 @@ QQC.Pane {
         }
     }
 
+    // ADR-827：空表时 TableView contentWidth=0（列宽全 -1，
+    // 列宽提供函数也不救），表头右段列名（键准/字数/
+    // 用时/日期，x 到 842）被裁且键盘横滚/滚动条都无从到达
+    // ——ADR-826 的残差。空表把 contentWidth 托到列宽总和，
+    // 表头经 syncView 同步、End/滚动条即可达；有行后
+    // TableView 自行接管（实测托底值不被冲掉、清行后靠
+    // onRowsChanged 再托）。拖宽过的列以最近一次非零
+    // contentWidth 为准，不被默认总和压回去。
+    property real _lastContentWidth: 0
+
+    function _ensureEmptyTableContentWidth() {
+        if (tableView.model.rows.length > 0)
+            return
+        var total = 0
+        for (var i = 0; i < defaultColumnWidths.length; i++)
+            total += defaultColumnWidths[i]
+        var target = Math.max(total, root._lastContentWidth)
+        if (tableView.contentWidth < target)
+            tableView.contentWidth = target
+    }
+
     background: Rectangle {
         color: Theme.currentTheme ? Theme.currentTheme.colors.cardColor : palette.window
         border.color: Theme.currentTheme ? Theme.currentTheme.colors.dividerBorderColor : "#e0e0e0"
@@ -169,7 +190,14 @@ QQC.Pane {
         }
         // ADR-789：行集在获焦后才到/缩短时补/钳焦点行（同 ListView
         // onCountChanged 守卫）；未获焦不自动选行。
+        onContentWidthChanged: {
+            if (contentWidth > 0)
+                root._lastContentWidth = contentWidth
+        }
         onRowsChanged: {
+            // ADR-827：清行回空表时 contentWidth 归零，先托底
+            // 再走焦点行守卫（未获焦也要托，滚动条靠它出现）。
+            root._ensureEmptyTableContentWidth()
             if (!activeFocus) return
             if (root._currentRow < 0 && model.rows.length > 0)
                 root._currentRow = 0
@@ -306,7 +334,10 @@ QQC.Pane {
             }
         }
 
-        Component.onCompleted: root.resetColumnWidths()
+        Component.onCompleted: {
+            root.resetColumnWidths()
+            root._ensureEmptyTableContentWidth()
+        }
     }
 
 }
