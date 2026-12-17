@@ -182,6 +182,7 @@ ColumnLayout {
             TextField {
                 Accessible.name: qsTr("晴发文服务地址")
                 id: wenlaiBaseUrlField
+                inputMethodHints: Qt.ImhUrlCharactersOnly | Qt.ImhNoAutoUppercase | Qt.ImhNoPredictiveText
                 implicitWidth: 260
                 text: appBridge ? appBridge.wenlaiBaseUrl : "https://qingfawen.fcxxz.com"
                 placeholderText: "https://qingfawen.fcxxz.com"
@@ -220,6 +221,7 @@ ColumnLayout {
             TextField {
                 Accessible.name: qsTr("晴发文载文长度")
                 id: wenlaiLengthField
+                inputMethodHints: Qt.ImhDigitsOnly
                 implicitWidth: 90
                 text: appBridge && appBridge.wenlaiLength > 0 ? String(appBridge.wenlaiLength) : ""
                 placeholderText: qsTr("不限制")
@@ -373,6 +375,10 @@ ColumnLayout {
             TextField {
                 Accessible.name: qsTr("用户名")
                 id: wenlaiUsernameField
+                // ADR-814（WCAG 1.3.5 输入用途）：此前全仓无 inputMethodHints，
+                // 输入法对用户名/密码/URL 一律当普通文本（自动大写、
+                // 联想预测）。按用途声明，桌面端不限制实际输入。
+                inputMethodHints: Qt.ImhNoAutoUppercase | Qt.ImhNoPredictiveText
                 objectName: "wenlaiUsernameField"
                 placeholderText: qsTr("用户名")
                 Layout.fillWidth: true
@@ -385,6 +391,7 @@ ColumnLayout {
             TextField {
                 Accessible.name: qsTr("密码")
                 id: wenlaiPasswordField
+                inputMethodHints: Qt.ImhSensitiveData | Qt.ImhNoAutoUppercase | Qt.ImhNoPredictiveText
                 objectName: "wenlaiPasswordField"
                 placeholderText: qsTr("密码")
                 echoMode: TextInput.Password

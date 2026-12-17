@@ -142,10 +142,11 @@ Frame {
                 }
                 Accessible.name: root.content.length >= 1000 ? qsTr("复制预览（前 1000 字）") : qsTr("复制预览")
                 ToolTip {
+                    id: copyPreviewTip
                     text: root.content.length >= 1000 ? qsTr("复制预览（前 1000 字）") : qsTr("复制预览")
                     parent: parent
                     delay: 600
-                    visible: (parent.hovered || parent.activeFocus) && !parent.pressed
+                    visible: (parent.hovered || parent.activeFocus || copyPreviewTip.hovered) && !parent.pressed
                 }
             }
         }

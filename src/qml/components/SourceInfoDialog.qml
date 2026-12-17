@@ -226,8 +226,9 @@ Dialog {
                 elide: Text.ElideRight
                 HoverHandler { id: sourceLabelHover }
                 ToolTip {
+                    id: sourceLabelTip
                     text: root.sourceLabel || root.authority || qsTr("未知源")
-                    visible: sourceLabelHover.hovered
+                    visible: sourceLabelHover.hovered || sourceLabelTip.hovered
                 }
             }
 
@@ -259,8 +260,9 @@ Dialog {
                     elide: Text.ElideMiddle
                     HoverHandler { id: authorityHover }
                     ToolTip {
+                        id: authorityTip
                         text: root.authority
-                        visible: authorityHover.hovered
+                        visible: authorityHover.hovered || authorityTip.hovered
                     }
                 }
             }
@@ -459,8 +461,9 @@ Dialog {
                         elide: Text.ElideRight
                         HoverHandler { id: repoNameHover }
                         ToolTip {
+                            id: repoNameTip
                             text: root._repo && typeof root._repo.name === "string" && root._repo.name ? root._repo.name : root.repoUrl
-                            visible: repoNameHover.hovered
+                            visible: repoNameHover.hovered || repoNameTip.hovered
                         }
                     }
 

@@ -152,8 +152,8 @@ def test_upload_bridge_sync_result_branches():
 
 def test_upload_notifier_duration_rule():
     code = _code(_read(NOTIFIER))
-    # 验证类错误停留较久（5000ms），其余 2500ms；规则收敛于此一处。
-    assert "severity === Severity.Error ? 5000 : 2500" in code
+    # 错误常驻（-1，ADR-814），其余 2500ms；规则收敛于此一处。
+    assert "severity === Severity.Error ? -1 : 2500" in code
     assert (
         "Window.window.appNotificationManager.show(severity, title, text, duration)"
         in code

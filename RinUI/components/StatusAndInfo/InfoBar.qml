@@ -66,10 +66,19 @@ Frame {
     hoverable: false
     opacity: 0
 
+    // ADR-814（WCAG 2.2.1 时限）：指针悬停或键盘焦点在通知
+    // 内（正读正文 / 正要按复制、关闭、动作按钮）时暂停自动
+    // 关闭，离开后重新计满整个时长——此前计时不认悬停与
+    // 焦点，读到一半通知自己消失。focus 为真当且仅当本条或
+    // 其后代持有键盘焦点（探针实证）。
+    HoverHandler {
+        id: infoHover
+    }
+
     Timer {
         id: autoCloseTimer
         interval: timeout
-        running: timeout >= 0
+        running: timeout >= 0 && !infoHover.hovered && !infoBar.focus
         repeat: false
         onTriggered: {
             // infoBar.visible = false
@@ -177,9 +186,10 @@ Frame {
                     }
                 }
                 ToolTip {
+                    id: copyTip
                     text: qsTr("Copy")
                     parent: parent
-                    visible: parent.hovered
+                    visible: parent.hovered || copyTip.hovered
                 }
             }
 
@@ -211,10 +221,11 @@ Frame {
                     // }
                 }
                 ToolTip {
+                    id: closeTip
                     text: qsTr("关闭通知")
                     parent: parent
                     delay: 600
-                    visible: (parent.hovered || parent.activeFocus)
+                    visible: (parent.hovered || parent.activeFocus || closeTip.hovered)
                              && !parent.pressed
                 }
             }

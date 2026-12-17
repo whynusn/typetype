@@ -61,10 +61,12 @@ def test_notification_action_click_emits_id_and_closes():
 
 def test_manager_passes_actions_and_callback_through():
     code = _code(_read(MANAGER))
+    # ADR-814：actions 先解析成变量（Error/带动作常驻判定要用）
     assert (
-        'actions: (Array.isArray(opts.actions) || Object.prototype.toString.call(opts.actions) === "[object V4Sequence]") ? opts.actions : []'
+        'var actions = (Array.isArray(opts.actions) || Object.prototype.toString.call(opts.actions) === "[object V4Sequence]") ? opts.actions : []'
         in code
     )
+    assert "actions: actions," in code
     assert (
         'onAction: (typeof opts.onAction === "function") ? opts.onAction : null' in code
     )

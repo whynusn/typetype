@@ -9,6 +9,7 @@ hovered，键盘 Tab 到时名称不可见（ADR-457 只修了载文中心
 按钮 text 为空，同款为空，一并收口（LOCAL_MODIFICATIONS 13）。
 """
 
+import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -43,9 +44,12 @@ def test_focusable_icon_buttons_show_tooltip_on_focus():
         "src/qml/hub/HubHeaderBar.qml",
         "src/qml/hub/HubActionBar.qml",
     ):
-        assert (
-            "visible: (parent.hovered || parent.activeFocus) && !parent.pressed"
-            in _read(rel)
+        # ADR-814：visible 另并入提示自身 hovered（指针移到
+        # 提示上不消失，WCAG 1.4.13），形态随 id 而异
+        assert re.search(
+            r"visible: \(parent\.hovered \|\| parent\.activeFocus"
+            r" \|\| \w+\.hovered\) && !parent\.pressed",
+            _read(rel),
         ), rel
     # delay 600：无延迟提示在按下/松开间弹出吃掉点击（4 场景实证）
     for rel in (
@@ -87,7 +91,10 @@ def test_rinui_navigation_titles_reach_accessible_name():
     assert "Accessible.name: itemData.title" in sub
     bar = (RINUI / "Navigation/NavigationBar.qml").read_text(encoding="utf-8")
     assert "Accessible.name: collapsed" in bar
-    assert "(parent.hovered || parent.activeFocus) && !parent.pressed" in bar
+    assert (
+        "(parent.hovered || parent.activeFocus || navTip.hovered)"
+        " && !parent.pressed" in bar
+    )
 
 
 def test_rinui_combobox_icon_buttons_named():
@@ -100,6 +107,12 @@ def test_trust_consequence_tooltips_show_on_focus():
     code = _read("src/qml/components/RepoConfigDialog.qml")
     assert code.count("Accessible.description:") == 2
     assert (
-        code.count("visible: (parent.hovered || parent.activeFocus) && !parent.pressed")
+        len(
+            re.findall(
+                r"visible: \(parent\.hovered \|\| parent\.activeFocus"
+                r" \|\| \w+\.hovered\) && !parent\.pressed",
+                code,
+            )
+        )
         == 2
     )

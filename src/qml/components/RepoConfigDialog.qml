@@ -288,8 +288,9 @@ Dialog {
                 elide: Text.ElideRight
                 HoverHandler { id: repoNameHover }
                 ToolTip {
+                    id: repoNameTip
                     text: root._repo && typeof root._repo.name === "string" && root._repo.name ? root._repo.name : (root.repoId || qsTr("未知订阅源"))
-                    visible: repoNameHover.hovered
+                    visible: repoNameHover.hovered || repoNameTip.hovered
                 }
             }
 
@@ -303,8 +304,9 @@ Dialog {
                 elide: Text.ElideMiddle
                 HoverHandler { id: repoUrlHover }
                 ToolTip {
+                    id: repoUrlTip
                     text: root.repoUrl || root.repoId
-                    visible: repoUrlHover.hovered
+                    visible: repoUrlHover.hovered || repoUrlTip.hovered
                 }
             }
 
@@ -451,9 +453,10 @@ Dialog {
                     // 同样要知道点了会怎样），并收进 Accessible.description。
                     Accessible.description: qsTr("确认后，这个订阅里的脚本类文本就能启用")
                     ToolTip {
+                        id: trustConfirmTip
                         text: qsTr("确认后，这个订阅里的脚本类文本就能启用")
                         delay: 600
-                        visible: (parent.hovered || parent.activeFocus) && !parent.pressed
+                        visible: (parent.hovered || parent.activeFocus || trustConfirmTip.hovered) && !parent.pressed
                     }
                 }
                 Button {
@@ -472,9 +475,10 @@ Dialog {
                     }
                     Accessible.description: qsTr("拒绝后，脚本类文本保持不启用；下次刷新时会重新问你")
                     ToolTip {
+                        id: trustRejectTip
                         text: qsTr("拒绝后，脚本类文本保持不启用；下次刷新时会重新问你")
                         delay: 600
-                        visible: (parent.hovered || parent.activeFocus) && !parent.pressed
+                        visible: (parent.hovered || parent.activeFocus || trustRejectTip.hovered) && !parent.pressed
                     }
                 }
             }
@@ -635,6 +639,7 @@ Dialog {
                 QQC.TextField {
                     Accessible.name: qsTr("钉扎 tag")
                     id: pinRefInput
+                    inputMethodHints: Qt.ImhNoAutoUppercase | Qt.ImhNoPredictiveText
                     objectName: "pinRefField"
                     Layout.fillWidth: true
                     Layout.preferredHeight: 30

@@ -395,6 +395,7 @@ Dialog {
         TextField {
             Accessible.name: qsTr("订阅源地址")
             id: addRepoUrlField
+            inputMethodHints: Qt.ImhUrlCharactersOnly | Qt.ImhNoAutoUppercase | Qt.ImhNoPredictiveText
             objectName: "addRepoUrlField"
             Layout.fillWidth: true
             placeholderText: "https://example.com/ott-repo.json"

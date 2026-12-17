@@ -193,8 +193,9 @@ ColumnLayout {
             // 移动），与组头标题提示同款。
             HoverHandler { id: statusHover }
             ToolTip {
+                id: statusTip
                 text: statusText.text
-                visible: statusHover.hovered && statusText.truncated
+                visible: (statusHover.hovered || statusTip.hovered) && statusText.truncated
             }
         }
 
@@ -207,7 +208,7 @@ ColumnLayout {
             // ADR-457（R4 第三遍，H6）：悬停提示获焦时也显示（ADR-451
             // I12c 同款）——图标按钮无文字，提示是其唯一名称。
             Accessible.name: qsTr("复制")
-            ToolTip { text: qsTr("复制"); delay: 600; visible: (parent.hovered || parent.activeFocus) && !parent.pressed }
+            ToolTip { id: copyTip; text: qsTr("复制"); delay: 600; visible: (parent.hovered || parent.activeFocus || copyTip.hovered) && !parent.pressed }
         }
     }
 
@@ -293,9 +294,10 @@ ColumnLayout {
                 visible: !loadButton.enabled
                 hoverEnabled: true
                 ToolTip {
+                    id: loadTip
                     objectName: "loadButtonToolTip"
                     text: root.loadHint
-                    visible: parent.containsMouse && root.loadHint.length > 0
+                    visible: (parent.containsMouse || loadTip.hovered) && root.loadHint.length > 0
                 }
             }
         }

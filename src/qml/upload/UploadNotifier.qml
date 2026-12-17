@@ -11,16 +11,16 @@ import RinUI
 Item {
     id: root
 
-    // 通知展示（原 showInfo 逐字保留）：验证类错误停留较久，
-    // 成功 / 提示类自动关闭；无窗口或无通知管理器时静默丢弃。
+    // 通知展示（原 showInfo 逐字保留）：错误常驻由用户关闭
+    // （ADR-814，管理器同口径强制），成功 / 提示类自动关闭；
+    // 无窗口或无通知管理器时静默丢弃。
     function show(severity, title, text) {
         if (typeof severity !== "number" || !Number.isFinite(severity))
             return
         if (typeof title !== "string") title = ""
         if (typeof text !== "string") text = ""
         if (Window.window && Window.window.appNotificationManager) {
-            // 验证类错误停留较久，成功/提示类自动关闭
-            var duration = severity === Severity.Error ? 5000 : 2500
+            var duration = severity === Severity.Error ? -1 : 2500
             Window.window.appNotificationManager.show(severity, title, text, duration)
         }
     }

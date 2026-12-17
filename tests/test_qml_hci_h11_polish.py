@@ -118,7 +118,7 @@ def test_status_text_expands_to_two_lines():
     assert "Layout.preferredHeight: 24" not in bar
     # 悬停看全文：只在被截断时弹（Text.truncated 判定），不常驻。
     assert "statusText.truncated" in bar
-    assert "statusHover.hovered && statusText.truncated" in bar
+    assert "(statusHover.hovered || statusTip.hovered) && statusText.truncated" in bar
     # 回归锁：ToolTip 不挂在 MouseArea 下面（AGENTS.md 陷阱：吞点击）。
     # 状态区的 ToolTip 挂在 Text 本身，可见条件走 HoverHandler。
     assert "HoverHandler { id: statusHover }" in bar

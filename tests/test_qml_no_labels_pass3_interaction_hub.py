@@ -153,7 +153,10 @@ def test_action_bar_continue_only_disabled_not_hidden():
 def test_action_bar_copy_tooltip_shows_on_focus():
     """错误复制图标按钮：悬停提示获焦时也显示（图标按钮唯一名称）。"""
     code = _code(_read(ACTION_BAR))
-    assert "visible: (parent.hovered || parent.activeFocus) && !parent.pressed" in code
+    assert (
+        "visible: (parent.hovered || parent.activeFocus"
+        " || copyTip.hovered) && !parent.pressed" in code
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -175,10 +178,8 @@ def test_header_bar_edit_row_only_disabled_not_hidden():
 def test_header_bar_tooltips_show_on_focus():
     """重命名 / 删除图标按钮：悬停提示获焦时也显示。"""
     code = _code(_read(HEADER_BAR))
-    assert (
-        code.count("visible: (parent.hovered || parent.activeFocus) && !parent.pressed")
-        == 2
-    )
+    assert code.count("|| parent.activeFocus || ") == 2
+    assert "renameTip.hovered" in code and "deleteTip.hovered" in code
 
 
 # ---------------------------------------------------------------------------

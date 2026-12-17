@@ -111,7 +111,8 @@ Item {
 
         // 提示
         ToolTip {
-            visible: navigationBar.collapsed && itemBtn.hovered
+            id: navItemTip
+            visible: navigationBar.collapsed && (itemBtn.hovered || navItemTip.hovered)
             delay: 500
             text: itemData.title
         }

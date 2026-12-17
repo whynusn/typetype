@@ -115,8 +115,9 @@ Slider {
 
 
         ToolTip {
+            id: valueTip
             text: root.value.toString()
-            visible: root.showTooltip ? (handle.hovered || root.pressed)  : false
+            visible: root.showTooltip ? (handle.hovered || root.pressed || valueTip.hovered)  : false
             delay: 50
         }
 

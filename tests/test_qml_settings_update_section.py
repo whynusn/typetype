@@ -83,8 +83,8 @@ def test_component_holds_update_state_and_cards():
     # FluentPage，组件根 ColumnLayout 无此属性，裸写会在冒烟报 undefined。
     assert "id: dismissButton" in code
     assert (
-        "visible: (dismissButton.hovered || dismissButton.activeFocus) && !dismissButton.pressed"
-        in code
+        "visible: (dismissButton.hovered || dismissButton.activeFocus"
+        " || dismissTip.hovered) && !dismissButton.pressed" in code
     )
     assert "visible: hovered" not in code
     assert "visible: updateChecking || updateAvailable" in code

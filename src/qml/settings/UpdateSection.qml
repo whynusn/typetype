@@ -212,6 +212,7 @@ ColumnLayout {
                     icon.name: "ic_fluent_dismiss_20_regular"
                     Accessible.name: qsTr("忽略此版本")
                     ToolTip {
+                        id: dismissTip
                         text: qsTr("忽略此版本")
                         // 原页面里 hovered 解析到 FluentPage（QQC Page 自带
                         // hovered），并非按钮本身；组件根为 ColumnLayout，
@@ -220,7 +221,7 @@ ColumnLayout {
                         // ADR-451（R4 第三遍，I12c）：键盘 Tab 到按钮时也
                         // 显示提示——此前只认 hovered，键盘用户看不到标签。
                         delay: 600
-                        visible: (dismissButton.hovered || dismissButton.activeFocus) && !dismissButton.pressed
+                        visible: (dismissButton.hovered || dismissButton.activeFocus || dismissTip.hovered) && !dismissButton.pressed
                     }
                     onClicked: {
                         if (appBridge) appBridge.dismissUpdate()

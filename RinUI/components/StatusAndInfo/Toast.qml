@@ -155,9 +155,10 @@ Frame {
                     // }
                 }
                 ToolTip {
+                    id: closeTip
                     text: qsTr("Close")
                     parent: parent
-                    visible: parent.hovered
+                    visible: parent.hovered || closeTip.hovered
                 }
             }
         }

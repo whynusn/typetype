@@ -832,6 +832,7 @@ ColumnLayout {
                     enabled: !root.dailyDetailDeleteBusy
                     implicitWidth: 160
                     placeholderText: qsTr("YYYY-MM-DD")
+                    inputMethodHints: Qt.ImhDate
                 }
 
                 Text {
@@ -846,6 +847,7 @@ ColumnLayout {
                     enabled: !root.dailyDetailDeleteBusy
                     implicitWidth: 160
                     placeholderText: qsTr("YYYY-MM-DD")
+                    inputMethodHints: Qt.ImhDate
                 }
             }
 
@@ -918,6 +920,7 @@ ColumnLayout {
                     enabled: !root.dailyRangeSummaryBusy
                     implicitWidth: 160
                     placeholderText: qsTr("YYYY-MM-DD")
+                    inputMethodHints: Qt.ImhDate
                 }
 
                 Text {
@@ -932,6 +935,7 @@ ColumnLayout {
                     enabled: !root.dailyRangeSummaryBusy
                     implicitWidth: 160
                     placeholderText: qsTr("YYYY-MM-DD")
+                    inputMethodHints: Qt.ImhDate
                 }
             }
 
@@ -1026,6 +1030,7 @@ ColumnLayout {
                     enabled: !root.dailyRangeRankingBusy
                     implicitWidth: 160
                     placeholderText: qsTr("YYYY-MM-DD")
+                    inputMethodHints: Qt.ImhDate
                 }
 
                 Text {
@@ -1040,6 +1045,7 @@ ColumnLayout {
                     enabled: !root.dailyRangeRankingBusy
                     implicitWidth: 160
                     placeholderText: qsTr("YYYY-MM-DD")
+                    inputMethodHints: Qt.ImhDate
                 }
             }
 
@@ -1239,6 +1245,7 @@ ColumnLayout {
                     enabled: !root.dailyRangeComparisonBusy
                     implicitWidth: 160
                     placeholderText: qsTr("YYYY-MM-DD")
+                    inputMethodHints: Qt.ImhDate
                 }
 
                 Text {
@@ -1253,6 +1260,7 @@ ColumnLayout {
                     enabled: !root.dailyRangeComparisonBusy
                     implicitWidth: 160
                     placeholderText: qsTr("YYYY-MM-DD")
+                    inputMethodHints: Qt.ImhDate
                 }
             }
 
@@ -1271,6 +1279,7 @@ ColumnLayout {
                     enabled: !root.dailyRangeComparisonBusy
                     implicitWidth: 160
                     placeholderText: qsTr("YYYY-MM-DD")
+                    inputMethodHints: Qt.ImhDate
                 }
 
                 Text {
@@ -1285,6 +1294,7 @@ ColumnLayout {
                     enabled: !root.dailyRangeComparisonBusy
                     implicitWidth: 160
                     placeholderText: qsTr("YYYY-MM-DD")
+                    inputMethodHints: Qt.ImhDate
                 }
             }
 
@@ -1489,6 +1499,7 @@ ColumnLayout {
                     enabled: !root.dailyCharHistoryBusy
                     implicitWidth: 160
                     placeholderText: qsTr("YYYY-MM-DD")
+                    inputMethodHints: Qt.ImhDate
                 }
 
                 Text {
@@ -1503,6 +1514,7 @@ ColumnLayout {
                     enabled: !root.dailyCharHistoryBusy
                     implicitWidth: 160
                     placeholderText: qsTr("YYYY-MM-DD")
+                    inputMethodHints: Qt.ImhDate
                 }
             }
 
@@ -2060,6 +2072,7 @@ ColumnLayout {
                     enabled: !root.dailyTrendBusy
                     implicitWidth: 160
                     placeholderText: qsTr("YYYY-MM-DD，留空为今天")
+                    inputMethodHints: Qt.ImhDate
                 }
             }
 
@@ -2284,6 +2297,7 @@ ColumnLayout {
                     enabled: !root.dailyRankingBusy
                     implicitWidth: 160
                     placeholderText: qsTr("YYYY-MM-DD，留空为今天")
+                    inputMethodHints: Qt.ImhDate
                 }
             }
 

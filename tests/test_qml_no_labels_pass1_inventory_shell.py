@@ -172,10 +172,13 @@ def test_notification_manager_queue_and_actions():
     assert "internal.pending.shift()" in code
     # 动作按钮机制（HCI H2，ADR-426；S7 第二遍的承接点）：show() 第 5 参
     # options 支持 actions + onAction 回调，无 actions 时行为与旧版一致。
+    # ADR-814：actions 先解析成变量（Error/带动作常驻判定要用），
+    # 再进 data
     assert (
-        'actions: (Array.isArray(opts.actions) || Object.prototype.toString.call(opts.actions) === "[object V4Sequence]") ? opts.actions : []'
+        'var actions = (Array.isArray(opts.actions) || Object.prototype.toString.call(opts.actions) === "[object V4Sequence]") ? opts.actions : []'
         in code
     )
+    assert "actions: actions," in code
     assert (
         'onAction: (typeof opts.onAction === "function") ? opts.onAction : null' in code
     )

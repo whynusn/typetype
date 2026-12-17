@@ -8,7 +8,7 @@
 关键语义（逐字保留原页面实现，仅调用点改道）：
 - 通知（UploadNotifier）：show(severity, title, text) 在 Item 作用域内
   解析 Window.window（与 TypingNotifier 惯例一致），无窗口或无通知
-  管理器时静默丢弃；时长规则收敛于此一处——验证类错误 5000ms、
+  管理器时静默丢弃；时长规则收敛于此一处——错误常驻 -1（ADR-814）、
   其余 2500ms；组件不碰 appBridge，不弹页面属性；
 - 上传进度区（UploadProgressSection）：根为 Item、内层 ColumnLayout
   撑满父项（与 HubMainLayout / TypingMainLayout 同构）；进度条仍为
@@ -67,7 +67,7 @@ def test_notifier_holds_show_with_duration_rule():
     assert "id: root" in code
     assert "function show(severity, title, text) {" in code
     assert "Window.window && Window.window.appNotificationManager" in code
-    assert "severity === Severity.Error ? 5000 : 2500" in code
+    assert "severity === Severity.Error ? -1 : 2500" in code
     assert "appNotificationManager.show(severity, title, text, duration)" in code
     for forbidden in (
         "appBridge",

@@ -830,6 +830,7 @@
 | 811 | [非文字对比度收口（WCAG 1.4.11 下限 3:1）](./811-non-text-contrast.md) | 2026-12-17 | accepted |
 | 812 | [错误预防/识别收口（字体删除确认 + 登录错误播报）](./812-error-prevention.md) | 2026-12-17 | accepted |
 | 813 | [WCAG 2.2 新增准则盘点收口（页面焦点跟随 + 输入焦点环 + 分隔条点击步进）](./813-wcag22-new-criteria.md) | 2026-12-17 | accepted |
+| 814 | [WCAG 2.1 AA 剩余准则盘点收口（通知时限 + 悬停内容 + 输入用途）](./814-wcag21-remaining-criteria.md) | 2026-12-17 | accepted |
 
 ---
 

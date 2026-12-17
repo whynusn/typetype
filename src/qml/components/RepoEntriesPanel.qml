@@ -439,7 +439,7 @@ Frame {
                 // app-open-library-dialogs-keyboard 实证，单加
                 // !pressed 守卫不够，退出动画期 overlay 仍吃松开）。
                 Accessible.name: qsTr("刷新全部源")
-                ToolTip { text: qsTr("刷新全部源"); delay: 600; visible: (parent.hovered || parent.activeFocus) && !parent.pressed }
+                ToolTip { id: refreshAllTip; text: qsTr("刷新全部源"); delay: 600; visible: (parent.hovered || parent.activeFocus || refreshAllTip.hovered) && !parent.pressed }
                 // HCI H9（ADR-433）：Tab 链按设计 S-09 走——搜索框 →
                 // 来源筛选 → 列表 → 组头按钮 → 底部操作；表头按钮的
                 // 下一站是搜索框（不是默认的来源筛选，见下）。
@@ -533,7 +533,7 @@ Frame {
                     visible: searchField.text.length > 0
                     onClicked: searchField.text = ""
                     Accessible.name: qsTr("清除搜索")
-                    ToolTip { text: qsTr("清除搜索"); delay: 600; visible: (parent.hovered || parent.activeFocus) && !parent.pressed }
+                    ToolTip { id: clearSearchTip; text: qsTr("清除搜索"); delay: 600; visible: (parent.hovered || parent.activeFocus || clearSearchTip.hovered) && !parent.pressed }
                 }
             }
         }
@@ -786,9 +786,10 @@ Frame {
                                                 elide: Text.ElideRight
                                                 HoverHandler { id: groupNameHover }
                                                 ToolTip {
+                                                    id: groupNameTip
                                                     text: model.subtitle.length > 0
                                                           ? model.name + " · " + model.subtitle : model.name
-                                                    visible: groupNameHover.hovered
+                                                    visible: groupNameHover.hovered || groupNameTip.hovered
                                                 }
                                             }
 
@@ -873,9 +874,10 @@ Frame {
                                                     color: Theme.currentTheme.colors.systemCautionColor
                                                 }
                                                 ToolTip {
+                                                    id: failTip
                                                     text: root._plainSourceStatusMessage(
                                                               headerRect.status ? headerRect.status.message : "")
-                                                    visible: failHover.hovered
+                                                    visible: failHover.hovered || failTip.hovered
                                                 }
                                                 HoverHandler { id: failHover }
                                             }
@@ -897,8 +899,9 @@ Frame {
                                                : Theme.currentTheme.colors.textSecondaryColor
                                         HoverHandler { id: countHover }
                                         ToolTip {
+                                            id: countTip
                                             text: root._cacheExplanation(parent.cnt, parent.maxN)
-                                            visible: countHover.hovered
+                                            visible: countHover.hovered || countTip.hovered
                                         }
                                     }
 
@@ -926,11 +929,12 @@ Frame {
                                                 ? qsTr("只刷新这个源（内容未变不刷新时间）")
                                                 : qsTr("只刷新这个源")
                                             ToolTip {
+                                                id: refreshGroupTip
                                                 text: model.sourceType === "ott-instance"
                                                       ? qsTr("只刷新这个源（内容未变不刷新时间）")
                                                       : qsTr("只刷新这个源")
                                                 delay: 600
-                                                visible: (parent.hovered || parent.activeFocus) && !parent.pressed
+                                                visible: (parent.hovered || parent.activeFocus || refreshGroupTip.hovered) && !parent.pressed
                                             }
                                         }
                                         BusyIndicator {
@@ -953,7 +957,7 @@ Frame {
                                         flat: true
                                         onClicked: root.sourceInfoRequested(model.groupKey)
                                         Accessible.name: qsTr("源详情与订阅管理")
-                                        ToolTip { text: qsTr("源详情与订阅管理"); delay: 600; visible: (parent.hovered || parent.activeFocus) && !parent.pressed }
+                                        ToolTip { id: sourceInfoTip; text: qsTr("源详情与订阅管理"); delay: 600; visible: (parent.hovered || parent.activeFocus || sourceInfoTip.hovered) && !parent.pressed }
                                     }
                                 }
 
@@ -1025,9 +1029,10 @@ Frame {
                                         elide: Text.ElideRight
                                         HoverHandler { id: entryTitleHover }
                                         ToolTip {
+                                            id: entryTitleTip
                                             text: (typeof rowRoot.entry.title === "string" && rowRoot.entry.title)
                                               || (typeof rowRoot.entry.entry_id === "string" ? rowRoot.entry.entry_id : "")
-                                            visible: entryTitleHover.hovered
+                                            visible: entryTitleHover.hovered || entryTitleTip.hovered
                                         }
                                     }
 
@@ -1107,8 +1112,9 @@ Frame {
                                             }
                                             HoverHandler { id: freshHover }
                                             ToolTip {
+                                                id: freshTip
                                                 text: root._freshnessExplanation(parent.fr)
-                                                visible: freshHover.hovered
+                                                visible: freshHover.hovered || freshTip.hovered
                                             }
                                         }
                                     }

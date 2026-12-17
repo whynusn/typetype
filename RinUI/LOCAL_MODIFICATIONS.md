@@ -626,6 +626,16 @@ null 后仍调 `get_theme_name()` 刷 TypeError；`TextArea.qml` background
 
 ---
 
+## 26. WCAG 2.1 剩余准则（2026-12-17，ADR-814）
+
+**问题**: `StatusAndInfo/ToolTip.qml` 提示不可解除（Esc 无效，探针实证）、不可悬停（指针移到提示上触发控件失悬停、提示消失），WCAG 1.4.13；`StatusAndInfo/InfoBar.qml` 自动关闭计时不认悬停与键盘焦点，正读/正操作时通知消失，WCAG 2.2.1。
+
+**修改**: `ToolTip.qml` 暴露 `hovered`（背景内 HoverHandler，只跟移动不接按压）供 35 处站点 visible 绑定并入；Esc 置 `dismissed` 只藏视觉不打断 visible 绑定、关闭后复位，双提示歧义回调同样解除（连按逐个关）；`InfoBar.qml` 计时加 `!infoHover.hovered && !infoBar.focus` 暂停条件，离开后重新计满。RinUI 内 8 处 ToolTip 站点（ColorPicker/Slider/NavigationBar/NavigationItem/InfoBar×2/Toast/CtrlBtn）同步并入自身 hovered。
+
+**验证**: `tests/test_adr814_wcag21_remaining.py` 7 则 + 离屏探针（Esc 解除/失焦复位/再现、双提示连按逐个解除、InfoBar 获焦超时仍在失焦关闭）；全量 pytest 新增失败 0。
+
+---
+
 ## 📊 修改统计
 
 | 维度 | 数值 |

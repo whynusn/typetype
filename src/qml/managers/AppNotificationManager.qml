@@ -43,6 +43,15 @@ ColumnLayout {
             duration = 2500
         var opts = (options !== null && typeof options === "object"
                     && !(Array.isArray(options) || Object.prototype.toString.call(options) === "[object V4Sequence]")) ? options : {}
+        var actions = (Array.isArray(opts.actions) || Object.prototype.toString.call(opts.actions) === "[object V4Sequence]") ? opts.actions : []
+        // ADR-814（WCAG 2.2.1 时限）：错误通知与带动作按钮的
+        // 通知一律常驻、由用户关闭——此前口径不一：跟打页错误
+        // 常驻，导入页错误 5 秒消失，「去更新」6 秒、「去确认
+        // 信任」默认 4 秒，动作入口会赶在用户反应前消失。集中
+        // 在管理器强制，调用方传什么时长都不再漏。成功/提示/
+        // 警告短文案仍自动关闭（悬停/焦点暂停见 InfoBar）。
+        if (severity === Severity.Error || actions.length > 0)
+            duration = -1
         var data = {
             severity: severity,
             title: typeof title === "string" ? title : "",
@@ -50,7 +59,7 @@ ColumnLayout {
             duration: duration,
             showCopy: opts.showCopy === true,
             // 动作按钮（HCI H2，ADR-426）：[{id, label}] + 回调 onAction(id)。
-            actions: (Array.isArray(opts.actions) || Object.prototype.toString.call(opts.actions) === "[object V4Sequence]") ? opts.actions : [],
+            actions: actions,
             onAction: (typeof opts.onAction === "function") ? opts.onAction : null
         }
         if (internal.active.length < root._visibleCap()

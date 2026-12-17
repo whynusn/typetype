@@ -23,9 +23,10 @@ Base {
 
     // tooltip
     ToolTip {
+        id: ctrlTip
         parent: parent
         delay: 500
-        visible: !macStyle && hoverHandler.hovered
+        visible: !macStyle && (hoverHandler.hovered || ctrlTip.hovered)
         text: mode === 0 ? qsTr("Maximize") : mode === 1 ? qsTr("Minimize") : mode === 2 ? qsTr("Close") : qsTr("Unknown")
     }
 

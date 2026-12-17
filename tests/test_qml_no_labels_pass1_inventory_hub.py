@@ -238,12 +238,14 @@ def test_hub_header_bar_edit_buttons():
     assert "visible: root.supportsEdit && root.hasSelected" not in code
     assert "enabled: root.hasSelected && !root.selectedIsBundled" in code
     assert (
-        'ToolTip { text: qsTr("重命名"); delay: 600; visible: (parent.hovered || parent.activeFocus) && !parent.pressed }'
-        in code
+        'ToolTip { id: renameTip; text: qsTr("重命名"); delay: 600; '
+        "visible: (parent.hovered || parent.activeFocus"
+        " || renameTip.hovered) && !parent.pressed }" in code
     )
     assert (
-        'ToolTip { text: qsTr("删除"); delay: 600; visible: (parent.hovered || parent.activeFocus) && !parent.pressed }'
-        in code
+        'ToolTip { id: deleteTip; text: qsTr("删除"); delay: 600; '
+        "visible: (parent.hovered || parent.activeFocus"
+        " || deleteTip.hovered) && !parent.pressed }" in code
     )
 
 
@@ -302,7 +304,10 @@ def test_hub_action_bar_load_hint_priority():
     assert "actionBarDoubleClickHint" not in code
     assert "双击条目可直接载入" not in code
     # 禁用按钮悬停层：loadHint 为空时 tooltip 隐藏，不留空 tooltip。
-    assert "visible: parent.containsMouse && root.loadHint.length > 0" in code
+    assert (
+        "visible: (parent.containsMouse || loadTip.hovered)"
+        " && root.loadHint.length > 0" in code
+    )
     # 三按钮使能 / 可见：刷新加载中禁用（开源文库右栏不重复刷新）；
     # 继续只禁用不消失（ADR-457 H4）；载入跟打就绪 + 非联邦载入中才可点。
     assert "enabled: !root.currentSourceLoading" in code

@@ -168,11 +168,12 @@ ColumnLayout {
                 y: root.ringMode ? colorField.height/2 + root.saturation * Math.min(colorField.width,colorField.height)/2 * Math.sin(root.hue*Math.PI/180) - 7 : (1 - root.saturation) * colorField.height - 7
 
                 ToolTip {
+                    id: colorNameTip
                     text: root.colorName
                     timeout: -1
                     y: -22 - parent.height
                     closePolicy: Popup.NoAutoClose
-                    visible: root.activeFocus
+                    visible: root.activeFocus || colorNameTip.hovered
                 }
             }
 

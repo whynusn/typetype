@@ -93,6 +93,7 @@ ColumnLayout {
             TextField {
                 Accessible.name: qsTr("API Base URL")
                 id: aiBaseUrlField
+                inputMethodHints: Qt.ImhUrlCharactersOnly | Qt.ImhNoAutoUppercase | Qt.ImhNoPredictiveText
                 objectName: "aiBaseUrlField"
                 implicitWidth: 220
                 text: appBridge ? appBridge.aiBaseUrl : ""
@@ -152,6 +153,7 @@ ColumnLayout {
             TextField {
                 Accessible.name: qsTr("AI API Key")
                 id: aiApiKeyField
+                inputMethodHints: Qt.ImhSensitiveData | Qt.ImhNoAutoUppercase | Qt.ImhNoPredictiveText
                 implicitWidth: 300
                 echoMode: TextInput.Password
             }
@@ -200,6 +202,7 @@ ColumnLayout {
             TextField {
                 Accessible.name: qsTr("目标字数")
                 id: aiMaxCharsField
+                inputMethodHints: Qt.ImhDigitsOnly
                 implicitWidth: 80
                 text: appBridge ? String(appBridge.aiMaxChars) : "300"
                 onAccepted: applyAiMaxChars()

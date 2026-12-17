@@ -245,12 +245,13 @@ Dialog {
                         Accessible.name: qsTr("删除字体「%1」")
                             .arg(fontDlgDelegate.fontLabel)
                         ToolTip {
+                            id: deleteFontTip
                             text: qsTr("删除此字体")
                             delay: 600
                             // ADR-812：parent. 前缀——裸 hovered 在
                             // ToolTip 作用域解析不到（探针 ReferenceError，
                             // 提示从未显示），与全仓其余 ToolTip 同款。
-                            visible: (parent.hovered || parent.activeFocus) && !parent.pressed
+                            visible: (parent.hovered || parent.activeFocus || deleteFontTip.hovered) && !parent.pressed
                         }
                     }
                 }

@@ -177,7 +177,7 @@ Frame {
                 }
                 onClicked: root.refreshRequested()
                 Accessible.name: qsTr("刷新")
-                ToolTip { text: qsTr("刷新"); delay: 600; visible: (parent.hovered || parent.activeFocus) && !parent.pressed }
+                ToolTip { id: refreshTip; text: qsTr("刷新"); delay: 600; visible: (parent.hovered || parent.activeFocus || refreshTip.hovered) && !parent.pressed }
             }
         }
 

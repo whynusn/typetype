@@ -75,7 +75,10 @@ def test_font_delete_button_name_and_tooltip():
     assert 'qsTr("删除此字体")' in code  # ToolTip 可见文案保留
     assert 'Accessible.name: qsTr("删除此字体")' not in code
     # ToolTip visible 走 parent.（裸 hovered 解析不到，探针实证）
-    assert "visible: (parent.hovered || parent.activeFocus) && !parent.pressed" in code
+    assert (
+        "visible: (parent.hovered || parent.activeFocus"
+        " || deleteFontTip.hovered) && !parent.pressed" in code
+    )
     assert "visible: (hovered" not in code
 
 

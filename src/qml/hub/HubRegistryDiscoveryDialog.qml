@@ -858,8 +858,9 @@ Dialog {
                             // HCI H8（ADR-432）：状态短句“很久没更新”的完整解释
                             // 放悬停提示（RepoEntriesPanel 失败 chip 同款写法）。
                             ToolTip {
+                                id: statusTip
                                 text: root._statusExplanation(modelData.status)
-                                visible: statusHover.hovered && modelData.status === "unmaintained"
+                                visible: (statusHover.hovered || statusTip.hovered) && modelData.status === "unmaintained"
                             }
                             HoverHandler { id: statusHover }
                         }

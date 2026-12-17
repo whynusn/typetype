@@ -63,13 +63,17 @@ def test_button_tooltips_focus_visible():
     panel = _read("src/qml/components/RepoEntriesPanel.qml")
     # 清除搜索钮提示与全仓按钮提示同式（hover 或焦点、按下隐藏）
     assert (
-        'ToolTip { text: qsTr("清除搜索"); delay: 600; '
-        "visible: (parent.hovered || parent.activeFocus) && !parent.pressed }" in panel
+        'ToolTip { id: clearSearchTip; text: qsTr("清除搜索"); delay: 600; '
+        "visible: (parent.hovered || parent.activeFocus"
+        " || clearSearchTip.hovered) && !parent.pressed }" in panel
     )
     font = _read("src/qml/settings/FontManagerDialog.qml")
     # ADR-812：裸 hovered 在 ToolTip 作用域解析不到（探针
     # ReferenceError），改与全仓同款 parent. 形式
-    assert "visible: (parent.hovered || parent.activeFocus) && !parent.pressed" in font
+    assert (
+        "visible: (parent.hovered || parent.activeFocus"
+        " || deleteFontTip.hovered) && !parent.pressed" in font
+    )
 
 
 def test_hover_only_tooltips_are_truncated_full_text_only():

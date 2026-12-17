@@ -120,7 +120,7 @@ StackLayout {
             flat: true
             onClicked: root.importRequested()
             Accessible.name: qsTr("导入文本")
-            ToolTip { text: qsTr("导入文本"); delay: 600; visible: (parent.hovered || parent.activeFocus) && !parent.pressed }
+            ToolTip { id: importTip; text: qsTr("导入文本"); delay: 600; visible: (parent.hovered || parent.activeFocus || importTip.hovered) && !parent.pressed }
         }
     }
 

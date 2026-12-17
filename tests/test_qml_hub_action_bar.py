@@ -173,7 +173,10 @@ def test_buttons_and_busy_logic():
     assert "hoverEnabled: true" in code
     assert 'objectName: "loadButtonToolTip"' in code
     assert "text: root.loadHint" in code
-    assert "visible: parent.containsMouse && root.loadHint.length > 0" in code
+    assert (
+        "visible: (parent.containsMouse || loadTip.hovered)"
+        " && root.loadHint.length > 0" in code
+    )
 
 
 def test_component_has_no_page_refs():
