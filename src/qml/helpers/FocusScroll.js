@@ -149,6 +149,78 @@ function pageRowTarget(currentRow, rowCount, step, direction) {
                                  current + direction * Math.floor(stride)));
 }
 
+// 列表导航键落点（ADR-829）：action 取 pageUp/pageDown/
+// home/end，其余（含毒化值）返回 -2，调用方据此不吞键；
+// 空列表返回 -1（无行可落，但键仍归列表）。翻页步长与
+// 落点复用 pageRowStep/pageRowTarget 单点口径（ADR-828），
+// 列表与历史表翻页手感一致。当前行 -1（未选）时翻页按
+// 首行起算——六个键盘列表获焦即补首行，实际不可达。
+function listNavTarget(action, currentIndex, count,
+                       viewportHeight, rowHeight) {
+    var total = _finite(count);
+    if (action !== "pageUp" && action !== "pageDown"
+            && action !== "home" && action !== "end")
+        return -2;
+    if (isNaN(total) || total <= 0)
+        return -1;
+    total = Math.floor(total);
+    if (action === "home")
+        return 0;
+    if (action === "end")
+        return total - 1;
+    return pageRowTarget(currentIndex, total,
+                         pageRowStep(viewportHeight, rowHeight),
+                         action === "pageDown" ? 1 : -1);
+}
+
+// ListView 翻页/首末键接线单点（ADR-829）：Qt 的
+// keyNavigationEnabled 只接上下单步，PageUp/PageDown/
+// Home/End 无人接，长列表键盘用户只能逐行走（探针实证
+// 60 行四键纹丝不动）。六个键盘列表共用本入口：行高取
+// 平均行高（contentHeight/count，含 spacing，变高行
+// 列表的页步更贴近真实一页），平均不可得时退当前行高；
+// 移行后 positionViewAtIndex(Contain) 立即滚入视口——
+// 只设 currentIndex 时 highlight 跟随动画恒速滚动，长跳
+// （End 到 60 行末）contentY 数秒才到位、焦点行不在
+// 视口内（探针实证）；Contain 枚举由调用方传入（JS 库
+// 无 ListView 类型）。播报走各列表既有
+// onCurrentIndexChanged。Alt/Meta
+// 组合不吞（留给系统/窗口管理），Ctrl/Shift/无修饰
+// 同义——列表无横滚，Home/End 不必像宽表那样靠 Ctrl
+// 区分。处理了返回 true 并 accepted（含空列表与已在
+// 两端：焦点在列表内，键不漏给外层滚动区）。
+function handleListNavKey(list, event, containMode) {
+    if (!list || !event)
+        return false;
+    if ((event.modifiers & (Qt.AltModifier | Qt.MetaModifier)) !== 0)
+        return false;
+    var action = "";
+    if (event.key === Qt.Key_PageUp)
+        action = "pageUp";
+    else if (event.key === Qt.Key_PageDown)
+        action = "pageDown";
+    else if (event.key === Qt.Key_Home)
+        action = "home";
+    else if (event.key === Qt.Key_End)
+        action = "end";
+    else
+        return false;
+    var rowHeight = 0;
+    if (list.count > 0 && list.contentHeight > 0)
+        rowHeight = list.contentHeight / list.count;
+    else if (list.currentItem)
+        rowHeight = list.currentItem.height;
+    var target = listNavTarget(action, list.currentIndex, list.count,
+                               list.height, rowHeight);
+    if (target >= 0) {
+        list.currentIndex = target;
+        if (typeof containMode === "number" && list.positionViewAtIndex)
+            list.positionViewAtIndex(target, containMode);
+    }
+    event.accepted = true;
+    return true;
+}
+
 // item 是否为 ancestor 的后代（含自身）。父链成环或异常
 // 时深度上限兜底返回 false，不无限循环。
 function isDescendantOf(item, ancestor) {

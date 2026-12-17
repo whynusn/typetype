@@ -3,6 +3,7 @@ import QtQuick.Controls 2.15 as QQC
 import QtQuick.Layouts 1.15
 import RinUI
 import "../helpers/SourceBadges.js" as Badges
+import "../helpers/FocusScroll.js" as FocusScroll
 
 /**
  * 开源文库条目列表面板（联邦聚合条目的统一展示）。
@@ -623,6 +624,9 @@ Frame {
                 // 组合不吞，留给以后。Return/Space/方向键走各自的专用处理
                 // 器，不进这里（专用处理先接、接了就不再进 onPressed）。
                 Keys.onPressed: function(event) {
+                    // ADR-829：PageUp/PageDown 翻页、Home/End 首末行
+                    // （keyNavigationEnabled 只接上下单步）。
+                    if (FocusScroll.handleListNavKey(groupList, event, ListView.Contain)) return
                     if ((event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)) !== 0) return
                     if (event.key === Qt.Key_R) {
                         root._refreshCurrentRowGroup()

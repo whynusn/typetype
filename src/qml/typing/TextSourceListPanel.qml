@@ -4,6 +4,7 @@ import QtQuick.Layouts 1.15
 import QtQuick.Window 2.15
 import RinUI
 import "../helpers/SearchText.js" as SearchText
+import "../helpers/FocusScroll.js" as FocusScroll
 
 /**
  * 通用文本/文章/词库列表面板。
@@ -242,6 +243,11 @@ Frame {
             Keys.onReturnPressed: function(event) { _selectCurrentRow(); event.accepted = true }
             Keys.onEnterPressed: function(event) { _selectCurrentRow(); event.accepted = true }
             Keys.onSpacePressed: function(event) { _selectCurrentRow(); event.accepted = true }
+            // ADR-829：PageUp/PageDown 翻页、Home/End 首末行
+            // （keyNavigationEnabled 只接上下单步）。
+            Keys.onPressed: function(event) {
+                FocusScroll.handleListNavKey(listView, event, ListView.Contain)
+            }
 
             function _selectCurrentRow() {
                 if (currentIndex < 0 || currentIndex >= count) return

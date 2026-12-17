@@ -845,6 +845,7 @@
 | 826 | [跟打历史表键盘横滚收口](./826-history-table-hscroll-keyboard.md) | 2026-12-18 | accepted |
 | 827 | [空历史表表头右段列名可达](./827-empty-history-table-header.md) | 2026-12-18 | accepted |
 | 828 | [跟打历史表翻页键收口](./828-history-table-page-keys.md) | 2026-12-18 | accepted |
+| 829 | [六个键盘 ListView 翻页/首末键收口](./829-list-page-keys.md) | 2026-12-18 | accepted |
 
 ---
 

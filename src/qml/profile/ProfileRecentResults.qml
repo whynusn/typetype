@@ -4,6 +4,7 @@ import QtQuick.Layouts 1.15
 import QtQuick.Window 2.15
 import RinUI
 import "../components"
+import "../helpers/FocusScroll.js" as FocusScroll
 
 // 个人中心最近成绩区块：表头行（日期 / 段 / 速度 / 键准 / 字数 / 耗时 / 错字 / 正确字 / 峰值速度 / 正确率 / 击键总数 / 回改 / 退格 / 打词率 / 标顶 / 峰值击键 / 最短码长 / 平均码长 / 击键 / 有效速度 / 字准 / 有效字数 / 回改率 / 退格率 / 标顶率 / 最慢字耗时 / 慢字个数 / 慢字总耗时 / 首字耗时 / 最快字耗时 / 最长连对 / 最长连错 / 平均连对 / 平均连错）
 // + 历史记录 ListView（id historyList，斑马纹行、键准着色、右键复制
@@ -1345,6 +1346,9 @@ Frame {
             Keys.onEnterPressed: function(event) { _copyCurrentRow(); event.accepted = true }
             Keys.onSpacePressed: function(event) { _copyCurrentRow(); event.accepted = true }
             Keys.onPressed: function(event) {
+                // ADR-829：PageUp/PageDown 翻页、Home/End 首末行
+                // （keyNavigationEnabled 只接上下单步）。
+                if (FocusScroll.handleListNavKey(historyList, event, ListView.Contain)) return
                 if ((event.modifiers & Qt.ControlModifier) !== 0 && event.key === Qt.Key_C) {
                     _copyCurrentRow()
                     event.accepted = true

@@ -3,6 +3,7 @@ import QtQuick.Controls 2.15 as QQC
 import QtQuick.Layouts 1.15
 import RinUI
 import "../components"
+import "../helpers/FocusScroll.js" as FocusScroll
 
 // 阅读字体管理对话框：列出已装字体、切换当前字体、删除/添加自定义字体。
 // 字体模型与选中索引由外观区块组件持有（单一事实源），选中经 fontSelected 信号回写。
@@ -158,6 +159,11 @@ Dialog {
             Keys.onEnterPressed: function(event) { _selectCurrentRow(); event.accepted = true }
             Keys.onSpacePressed: function(event) { _selectCurrentRow(); event.accepted = true }
             Keys.onDeletePressed: function(event) { _deleteCurrentRow(); event.accepted = true }
+            // ADR-829：PageUp/PageDown 翻页、Home/End 首末行
+            // （keyNavigationEnabled 只接上下单步）。
+            Keys.onPressed: function(event) {
+                FocusScroll.handleListNavKey(fontListView, event, ListView.Contain)
+            }
 
             function _selectCurrentRow() {
                 if (currentIndex < 0 || currentIndex >= count) return

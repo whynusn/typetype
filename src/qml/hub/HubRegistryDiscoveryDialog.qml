@@ -32,6 +32,7 @@ import QtQuick.Layouts 1.15
 import RinUI
 import "../helpers/SearchText.js" as SearchText
 import "../helpers/NaturalSort.js" as NaturalSort
+import "../helpers/FocusScroll.js" as FocusScroll
 
 Dialog {
     id: root
@@ -831,6 +832,11 @@ Dialog {
             Keys.onSpacePressed: function(event) {
                 root._subscribeCurrentRow()
                 event.accepted = true
+            }
+            // ADR-829：PageUp/PageDown 翻页、Home/End 首末行
+            // （keyNavigationEnabled 只接上下单步）。
+            Keys.onPressed: function(event) {
+                FocusScroll.handleListNavKey(discoveryList, event, ListView.Contain)
             }
 
             delegate: Item {

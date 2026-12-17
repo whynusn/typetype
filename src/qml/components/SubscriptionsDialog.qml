@@ -3,6 +3,7 @@ import QtQuick.Controls 2.15 as QQC
 import QtQuick.Layouts 1.15
 import RinUI
 import "../helpers/SourceBadges.js" as Badges
+import "../helpers/FocusScroll.js" as FocusScroll
 
 /**
  * 「我的订阅」：订阅（repo）级列表，与条目快照无关。
@@ -253,6 +254,11 @@ Dialog {
             Keys.onSpacePressed: function(event) {
                 root._toggleCurrentRowEnabled()
                 event.accepted = true
+            }
+            // ADR-829：PageUp/PageDown 翻页、Home/End 首末行
+            // （keyNavigationEnabled 只接上下单步）。
+            Keys.onPressed: function(event) {
+                FocusScroll.handleListNavKey(repoList, event, ListView.Contain)
             }
 
             delegate: Rectangle {
