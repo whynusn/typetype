@@ -1713,7 +1713,9 @@ Frame {
         EmptyState {
             Layout.alignment: Qt.AlignHCenter
             Layout.fillWidth: true
-            Layout.preferredHeight: 60
+            // ADR-820：空态高随倍率（探针 boundingRect 偏移是居中
+            // 文本的包围盒、非溢出，item 本体整宽居中无误）。
+            Layout.preferredHeight: 60 * Utils.textScale
             verticalAlignment: Text.AlignVCenter
             text: qsTr("暂无历史记录")
             visible: typingHistoryRecords.length === 0

@@ -676,6 +676,16 @@ null 后仍调 `get_theme_name()` 刷 TypeError；`TextArea.qml` background
 
 ---
 
+## 31. SegmentedItem 行高随文字倍率（2026-12-17，ADR-820）
+
+**问题**: `components/Navigation/SegmentedItem.qml` 的 `implicitHeight` 固定 32，不随界面文字大小（ADR-815）缩放：150%/200% 时载文来源条、个人中心趋势指标/分组/范围条的 tab 文字上下被裁切（200% 截图实证字形上下被切）。
+
+**修改**: `implicitHeight: Math.max(32, row.implicitHeight + 11)`（100% 时 row 高约 21，仍为 32 不变；200% 为 52）。
+
+**验证**: `tests/test_adr820_text_scale_narrow_hub_profile.py` + 离屏探针（载文/个人中心四档文字 × 560/800/1024，100% 几何与改前逐项一致）；全量 pytest 新增失败 0。
+
+---
+
 ## 📊 修改统计
 
 | 维度 | 数值 |

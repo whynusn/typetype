@@ -65,8 +65,8 @@ def _layout_block(code: str, keyword: str, start: int = 0) -> str:
 def test_group_selector_not_in_title_row():
     code = _code(_read(COMPONENT))
     col = code.index("ColumnLayout {")
-    # 标题行：ColumnLayout 内第一个 RowLayout。
-    title_row = _layout_block(code, "RowLayout {", col)
+    # 标题行：ColumnLayout 内第一个 GridLayout（ADR-820 改）。
+    title_row = _layout_block(code, "GridLayout {", col)
     assert 'text: qsTr("打字趋势")' in title_row
     assert "id: trendMetricFlickable" in title_row
     assert "id: trendRangeSelector" in title_row
@@ -78,8 +78,8 @@ def test_group_selector_not_in_title_row():
 def test_group_selector_has_own_row_between_title_and_chart():
     code = _code(_read(COMPONENT))
     col = code.index("ColumnLayout {")
-    title_row_start = code.index("RowLayout {", col)
-    title_row = _layout_block(code, "RowLayout {", col)
+    title_row_start = code.index("GridLayout {", col)
+    title_row = _layout_block(code, "GridLayout {", col)
     title_row_end = title_row_start + len(title_row)
     # 分组行：标题行之后、趋势图之前，ColumnLayout 的直接子 RowLayout。
     group_row_start = code.index("RowLayout {", title_row_end)
@@ -99,7 +99,8 @@ def test_group_selector_has_own_row_between_title_and_chart():
 
 def test_group_buttons_keynav_tab_jumps_to_active_strip():
     code = _code(_read(COMPONENT))
-    group_row_start = code.index("RowLayout {", code.index("RowLayout {") + 1)
+    # ADR-820：标题行改 GridLayout 后第一个 RowLayout 即分组行。
+    group_row_start = code.index("RowLayout {")
     # 取分组切换 Segmented 的完整块（分组行内唯一的 Segmented）。
     seg_start = code.index("Segmented {", group_row_start)
     brace = code.index("{", seg_start)

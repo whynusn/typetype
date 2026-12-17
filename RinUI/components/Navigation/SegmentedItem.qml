@@ -9,7 +9,10 @@ TabButton {
     id: root
 
     implicitWidth: Math.max(row.implicitWidth + 26 , 40)
-    implicitHeight: 32
+    // ADR-820：行高随文字倍率——固定 32 在 150%/200% 时把 tab
+    // 文字上下裁切（载文来源条/趋势指标条实测）；100% 时 row
+    // 高约 21+11=32，仍为 32 不变。
+    implicitHeight: Math.max(32, row.implicitHeight + 11)
 
     // ADR-792：整组只留一个 Tab 停点（当前选中项），组内靠方向键
     // 移动（TabBar 原生 Left/Right 移焦并选中）。此前每项都进 Tab

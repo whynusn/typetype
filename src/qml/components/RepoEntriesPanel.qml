@@ -377,12 +377,12 @@ Frame {
         // HCI H11（ADR-435）：行高 28 → 32 px，容纳 32 px 的刷新按钮。
         RowLayout {
             Layout.fillWidth: true
-            Layout.preferredHeight: 32
+            Layout.preferredHeight: 32 * Utils.textScale  // ADR-820
             spacing: 8
 
             IconWidget {
-                Layout.preferredWidth: 18
-                Layout.preferredHeight: 18
+                Layout.preferredWidth: 18 * Utils.textScale  // ADR-820
+                Layout.preferredHeight: 18 * Utils.textScale  // ADR-820
                 icon: "ic_fluent_cloud_arrow_down_20_regular"
                 color: Theme.currentTheme.colors.primaryColor
             }
@@ -398,8 +398,8 @@ Frame {
 
             BusyIndicator {
                 Accessible.ignored: true
-                Layout.preferredWidth: 18
-                Layout.preferredHeight: 18
+                Layout.preferredWidth: 18 * Utils.textScale  // ADR-820
+                Layout.preferredHeight: 18 * Utils.textScale  // ADR-820
                 running: root.loading
                 visible: running
             }
@@ -750,8 +750,8 @@ Frame {
                                     spacing: 8
 
                                     IconWidget {
-                                        Layout.preferredWidth: 16
-                                        Layout.preferredHeight: 16
+                                        Layout.preferredWidth: 16 * Utils.textScale  // ADR-820
+                                        Layout.preferredHeight: 16 * Utils.textScale  // ADR-820
                                         icon: "ic_fluent_chevron_right_20_regular"
                                         color: Theme.currentTheme.colors.textSecondaryColor
                                         transform: Rotation {
@@ -797,8 +797,8 @@ Frame {
                                             Rectangle {
                                                 visible: model.trustState === "pending" || model.trustState === "failed"
                                                 Layout.preferredWidth: trustBadgeText.implicitWidth + 8
-                                                Layout.preferredHeight: 16
-                                                radius: 8
+                                                Layout.preferredHeight: 16 * Utils.textScale  // ADR-820
+                                                radius: 8 * Utils.textScale  // ADR-820
                                                 readonly property color trustColor:
                                                     Badges.trustColor(model.trustState, Theme.currentTheme.colors)
                                                 color: Qt.rgba(trustColor.r, trustColor.g, trustColor.b, 0.16)
@@ -819,8 +819,8 @@ Frame {
                                             Rectangle {
                                                 visible: model.rightsStatus === "disputed" || model.rightsStatus === "unmaintained"
                                                 Layout.preferredWidth: rightsBadgeText.implicitWidth + 8
-                                                Layout.preferredHeight: 16
-                                                radius: 8
+                                                Layout.preferredHeight: 16 * Utils.textScale  // ADR-820
+                                                radius: 8 * Utils.textScale  // ADR-820
                                                 readonly property color rightsColor:
                                                     Badges.rightsStatusColor(model.rightsStatus, Theme.currentTheme.colors)
                                                 color: Qt.rgba(rightsColor.r, rightsColor.g, rightsColor.b, 0.16)
@@ -857,9 +857,9 @@ Frame {
                                             // 源级健康芯片：失败时明确「正在显示缓存」，不盖整列表
                                             Rectangle {
                                                 visible: headerRect.status !== null && headerRect.status.state === "failed"
-                                                Layout.preferredHeight: 16
+                                                Layout.preferredHeight: 16 * Utils.textScale  // ADR-820
                                                 Layout.preferredWidth: failText.implicitWidth + 10
-                                                radius: 8
+                                                radius: 8 * Utils.textScale  // ADR-820
                                                 color: Qt.rgba(Theme.currentTheme.colors.systemCautionColor.r,
                                                                Theme.currentTheme.colors.systemCautionColor.g,
                                                                Theme.currentTheme.colors.systemCautionColor.b, 0.18)
@@ -1038,6 +1038,7 @@ Frame {
 
                                     Text {
                                         Layout.fillWidth: true
+                                        Layout.minimumWidth: 0  // ADR-820
                                         typography: Typography.Caption
                                         color: Theme.currentTheme.colors.textSecondaryColor
                                         text: root.entryPreview(rowRoot.entry)
@@ -1049,6 +1050,7 @@ Frame {
 
                                     Text {
                                         Layout.fillWidth: true
+                                        Layout.minimumWidth: 0  // ADR-820
                                         typography: Typography.Caption
                                         color: Theme.currentTheme.colors.textSecondaryColor
                                         text: root._rightsCaption(rowRoot.entry)
@@ -1060,9 +1062,15 @@ Frame {
 
                                 ColumnLayout {
                                     Layout.alignment: Qt.AlignVCenter
-                                    Layout.minimumWidth: 0
-                                    Layout.maximumWidth: 132
-                                    Layout.preferredWidth: 112
+                                    // ADR-820：元信息列随倍率（固定 112 在
+                                    // 200% 把「N 字 · 内容 刚刚」左省略成
+                                    // 「…容 刚刚」），上限为行宽一半保左列。
+                                    Layout.maximumWidth: Math.min(132 * Utils.textScale,
+                                                                  rowLayout.width / 2)
+                                    Layout.preferredWidth: Math.min(112 * Utils.textScale,
+                                                                    rowLayout.width / 2)
+                                    Layout.minimumWidth: Math.min(112 * Utils.textScale,
+                                                                  rowLayout.width / 2)
                                     spacing: 3
 
                                     RowLayout {
@@ -1072,8 +1080,8 @@ Frame {
                                         Rectangle {
                                             visible: rowRoot.entry.content_mode === "segmented"
                                             Layout.preferredWidth: segBadgeText.implicitWidth + 10
-                                            Layout.preferredHeight: 18
-                                            radius: 9
+                                            Layout.preferredHeight: 18 * Utils.textScale  // ADR-820
+                                            radius: 9 * Utils.textScale  // ADR-820
                                             color: Qt.rgba(Theme.currentTheme.colors.systemCautionColor.r,
                                                            Theme.currentTheme.colors.systemCautionColor.g,
                                                            Theme.currentTheme.colors.systemCautionColor.b, 0.16)
@@ -1091,8 +1099,8 @@ Frame {
                                             readonly property string fr: typeof rowRoot.entry.freshness === "string" ? rowRoot.entry.freshness : ""
                                             visible: fr !== ""
                                             Layout.preferredWidth: freshBadgeText.implicitWidth + 12
-                                            Layout.preferredHeight: 18
-                                            radius: 9
+                                            Layout.preferredHeight: 18 * Utils.textScale  // ADR-820
+                                            radius: 9 * Utils.textScale  // ADR-820
                                             readonly property color freshColor:
                                                 fr === "on_demand" ? Theme.currentTheme.colors.primaryColor
                                                 : fr === "stale" ? Theme.currentTheme.colors.systemCautionColor

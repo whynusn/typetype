@@ -115,10 +115,30 @@ Frame {
             property int currentIndex: 0  // 默认"字数"（扁平下标 0）
         }
 
-        RowLayout {
+        // ADR-820：标题行改 GridLayout——指标条视口被标题+范围
+        // 切换挤到 150%×560 只剩 49px、200%×560 为 0（指标项
+        // 整体不可见）；视口将小于 120×倍率时指标条落到第二行
+        // 独占整宽，标题与范围切换仍同行。宽窗/100% 单行三列，
+        // 几何与原 RowLayout 一致。
+        GridLayout {
+            id: trendTitleGrid
             Layout.fillWidth: true
+            // 嵌套 GridLayout 的 fillWidth 不拉伸（探针实证：宽窗仍
+            // 停在隐式宽 470），显式给父列宽。
+            Layout.preferredWidth: parent.width
+            columns: _trendTitleStacked ? 2 : 3
+            columnSpacing: 5
+            rowSpacing: 8
+
+            readonly property bool _trendTitleStacked: width > 0
+                && width < trendTitleText.implicitWidth
+                    + trendRangeSelector.implicitWidth
+                    + 120 * Utils.textScale + 10
 
             Text {
+                id: trendTitleText
+                Layout.row: 0
+                Layout.column: 0
                 typography: Typography.BodyStrong
                 text: qsTr("打字趋势")
             }
@@ -181,7 +201,11 @@ Frame {
             Flickable {
                 id: trendMetricFlickable
                 objectName: "trendMetricFlickable"
+                Layout.row: trendTitleGrid._trendTitleStacked ? 1 : 0
+                Layout.column: trendTitleGrid._trendTitleStacked ? 0 : 1
+                Layout.columnSpan: trendTitleGrid._trendTitleStacked ? 2 : 1
                 Layout.fillWidth: true
+                Layout.minimumWidth: 0
                 Layout.preferredHeight: activeMetricSelector ? activeMetricSelector.implicitHeight : 0
                 contentWidth: activeMetricSelector ? activeMetricSelector.implicitWidth : 0
                 contentHeight: activeMetricSelector ? activeMetricSelector.implicitHeight : 0
@@ -410,6 +434,44 @@ Frame {
                 }
             }
 
+            // ADR-820：范围条包横向 Flickable——堆叠行里标题+范围
+            // 隐式宽 470 超卡内宽 433 时范围条在视口内横滚、选中项
+            // 跟随；放得下时视口=隐式宽，几何不变。
+            Flickable {
+                id: trendRangeFlickable
+                objectName: "trendRangeFlickable"
+                Layout.row: 0
+                Layout.column: trendTitleGrid._trendTitleStacked ? 1 : 2
+                Layout.minimumWidth: 0
+                Layout.preferredWidth: trendTitleGrid._trendTitleStacked
+                    ? Math.min(trendRangeSelector.implicitWidth,
+                               Math.max(0, trendTitleGrid.width
+                                           - trendTitleText.implicitWidth - 5))
+                    : trendRangeSelector.implicitWidth
+                Layout.preferredHeight: trendRangeSelector.implicitHeight
+                contentWidth: trendRangeSelector.implicitWidth
+                contentHeight: trendRangeSelector.implicitHeight
+                flickableDirection: Flickable.HorizontalFlick
+                clip: true
+
+                function ensureRangeVisible(index) {
+                    if (typeof index !== "number"
+                            || !Number.isFinite(index)
+                            || Math.trunc(index) !== index
+                            || index < 0 || !Number.isFinite(width)
+                            || !Number.isFinite(contentWidth)
+                            || width <= 0 || contentWidth <= width)
+                        return
+                    var item = trendRangeSelector.itemAt(index)
+                    if (!item || item.width <= 0)
+                        return
+                    var maxX = Math.max(0, contentWidth - width)
+                    if (item.x < contentX)
+                        contentX = Math.max(0, item.x)
+                    else if (item.x + item.width > contentX + width)
+                        contentX = Math.min(maxX, item.x + item.width - width)
+                }
+
             Segmented {
                 id: trendRangeSelector
                 Accessible.name: qsTr("趋势范围")  // ADR-799：PageTabList 组名
@@ -424,11 +486,17 @@ Frame {
                     if (typeof currentIndex !== "number"
                             || Math.trunc(currentIndex) !== currentIndex
                             || currentIndex < 0 || currentIndex > 3) return
+                    trendRangeFlickable.ensureRangeVisible(currentIndex)
                     var range = ["hour", "day", "week", "month"][currentIndex]
                     if (appBridge
                             && typeof appBridge.setTrendRange === "function")
                         appBridge.setTrendRange(range)
                 }
+                onActiveFocusChanged: {
+                    if (activeFocus)
+                        trendRangeFlickable.ensureRangeVisible(currentIndex)
+                }
+            }
             }
         }
 
@@ -452,6 +520,38 @@ Frame {
         // 默认链（条 → 范围 → 分组），不另接线。
         RowLayout {
             Layout.fillWidth: true
+
+            // ADR-820：分组条 200% 宽 462 超卡内宽 433，末项被挤出
+            // 卡外；包横向 Flickable（与指标条/来源条同款），选中项
+            // 跟随滚动。放得下时不滚动、几何不变。
+            Flickable {
+                id: trendMetricGroupFlickable
+                objectName: "trendMetricGroupFlickable"
+                Layout.fillWidth: true
+                Layout.minimumWidth: 0
+                Layout.preferredHeight: trendMetricGroupSelector.implicitHeight
+                contentWidth: trendMetricGroupSelector.implicitWidth
+                contentHeight: trendMetricGroupSelector.implicitHeight
+                flickableDirection: Flickable.HorizontalFlick
+                clip: true
+
+                function ensureGroupVisible(index) {
+                    if (typeof index !== "number"
+                            || !Number.isFinite(index)
+                            || Math.trunc(index) !== index
+                            || index < 0 || !Number.isFinite(width)
+                            || !Number.isFinite(contentWidth)
+                            || width <= 0 || contentWidth <= width)
+                        return
+                    var item = trendMetricGroupSelector.itemAt(index)
+                    if (!item || item.width <= 0)
+                        return
+                    var maxX = Math.max(0, contentWidth - width)
+                    if (item.x < contentX)
+                        contentX = Math.max(0, item.x)
+                    else if (item.x + item.width > contentX + width)
+                        contentX = Math.min(maxX, item.x + item.width - width)
+                }
 
             Segmented {
                 id: trendMetricGroupSelector
@@ -502,7 +602,13 @@ Frame {
                     trendMetricSelector.currentIndex
                             = metricGroupFlatIndices[currentIndex][pos]
                     trendMetricFlickable.ensureMetricVisible(pos)
+                    trendMetricGroupFlickable.ensureGroupVisible(currentIndex)
                 }
+                onActiveFocusChanged: {
+                    if (activeFocus)
+                        trendMetricGroupFlickable.ensureGroupVisible(currentIndex)
+                }
+            }
             }
         }
 
