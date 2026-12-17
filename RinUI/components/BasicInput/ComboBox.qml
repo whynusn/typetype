@@ -58,15 +58,25 @@ ComboBox {
             }
         }
 
-        // 底部border
+        // 底部指示器 / indicator //
+        // ADR-811：底边是输入类控件的边界标识（WCAG 1.4.11
+        // 非文字对比度下限 3:1）。旧 controlBottomBorderColor
+        // 浅色 alpha 0.16 仅 1.45:1、深色 alpha 0.03 仅
+        // 1.01:1，边界几乎不可见；与 TextField/TextArea/
+        // SpinBox 同族对齐 textControlBorderColor（浅 3.30 /
+        // 深 5.68），聚焦时同族走 primary + 高 2。
         Rectangle {
             id: indicator
             width: parent.width
             anchors.horizontalCenter: parent.horizontalCenter
             anchors.bottom: parent.bottom
-            height: Theme.currentTheme.appearance.borderWidth
+            radius: 999
+            height: root.activeFocus ? Theme.currentTheme.appearance.borderWidth * 2 : Theme.currentTheme.appearance.borderWidth
 
-            color: Theme.currentTheme.colors.controlBottomBorderColor
+            color: root.activeFocus ? Theme.currentTheme.colors.primaryColor : Theme.currentTheme.colors.textControlBorderColor
+
+            Behavior on color { ColorAnimation { duration: Utils.animationDuration(Utils.animationSpeed); easing.type: Easing.OutQuint } }
+            Behavior on height { NumberAnimation { duration: Utils.animationDuration(Utils.animationSpeed); easing.type: Easing.OutQuint } }
         }
 
         Behavior on color { ColorAnimation { duration: Utils.animationDuration(Utils.appearanceSpeed); easing.type: Easing.OutQuart } }

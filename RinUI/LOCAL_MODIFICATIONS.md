@@ -606,6 +606,16 @@ null 后仍调 `get_theme_name()` 刷 TypeError；`TextArea.qml` background
 
 ---
 
+## 24. 非文字对比度（2026-12-17，ADR-811）
+
+**问题**: ComboBox 底边走 `controlBottomBorderColor`（浅 alpha 0.16 = 1.45:1、深 alpha 0.03 = 1.01:1），低于 WCAG 1.4.11 非文字对比度下限 3:1，边界几乎不可见；同族 TextField/TextArea/SpinBox 早已走 `textControlBorderColor`（浅 3.30 / 深 5.68）。
+
+**修改**: `BasicInput/ComboBox.qml` 底边对齐 `textControlBorderColor`，聚焦走 primary + 高 2（与 TextField 同族）。Button 边框/底边属 Fluent 深度装饰、按钮由标签标识，不改（理由见 ADR-811）。
+
+**验证**: `tests/test_adr811_non_text_contrast.py` 5 则（必需非文字项逐对算对比度 + 接线断言）；全量 pytest 新增失败 0。
+
+---
+
 ## 📊 修改统计
 
 | 维度 | 数值 |

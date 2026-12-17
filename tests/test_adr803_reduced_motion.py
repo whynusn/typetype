@@ -111,8 +111,8 @@ def test_all_animation_durations_routed():
                     routed += 1
                 else:
                     exceptions.append((str(qml.relative_to(ROOT)), line.strip()))
-    # 既有 6 + ADR-803 新增 166
-    assert routed == 172
+    # 既有 6 + ADR-803 新增 166 + ADR-811 ComboBox 底边 2
+    assert routed == 174
     assert len(exceptions) == 12
     # RinUI 别名导入的文件里裸 Utils 未定义（UpperPane 实测
     # ReferenceError 刷屏），必须带 Rin. 前缀
