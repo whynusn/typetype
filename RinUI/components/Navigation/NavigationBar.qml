@@ -297,8 +297,11 @@ Item {
         anchors.right: parent.right
         anchors.top: parent.top
         anchors.topMargin: 38
-        // 置顶区域最大高度：导航栏可用高度的 20%
-        height: getTopItems().length > 0 ? Math.min(topNavigationColumn.implicitHeight, (parent.height - 40) * 0.2) : 0
+        // 置顶区域最大高度：导航栏可用高度的 20%，但至少容纳
+        // 两项的自然高度（ADR-825：440 短窗下 20% 上限 80px <
+        // 两项 82px，底项被裁出窗外；固定区先保自然高，
+        // 超出部分才滚动，中间区让位）。
+        height: getTopItems().length > 0 ? Math.min(topNavigationColumn.implicitHeight, Math.max((parent.height - 40) * 0.2, Math.min(topNavigationColumn.implicitHeight, 96))) : 0
         contentWidth: parent.width
         contentHeight: topNavigationColumn.implicitHeight
         clip: true
@@ -415,8 +418,8 @@ Item {
         anchors.right: parent.right
         anchors.bottom: parent.bottom
         anchors.bottomMargin: -2
-        // 底部区域最大高度：导航栏可用高度的 20%
-        height: getBottomItems().length > 0 ? Math.min(bottomNavigationColumn.implicitHeight, (parent.height - 40) * 0.2) : 0
+        // 底部区域最大高度：与置顶区同口径（ADR-825）。
+        height: getBottomItems().length > 0 ? Math.min(bottomNavigationColumn.implicitHeight, Math.max((parent.height - 40) * 0.2, Math.min(bottomNavigationColumn.implicitHeight, 96))) : 0
         contentWidth: parent.width
         contentHeight: bottomNavigationColumn.implicitHeight
         clip: true
@@ -431,6 +434,15 @@ Item {
 
         // 内容高度变化时保持在底部
         onContentHeightChanged: {
+            if (contentHeight > height) {
+                contentY = contentHeight - height;
+            }
+        }
+
+        // ADR-825：视口高度变化（窗高缩放）时同样保持贴底——
+        // 此前只在内容高变化时贴底，缩窗后 contentY 停在 0，
+        // 末项被裁在视口外且无滚动提示。
+        onHeightChanged: {
             if (contentHeight > height) {
                 contentY = contentHeight - height;
             }

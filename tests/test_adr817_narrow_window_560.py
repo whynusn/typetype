@@ -25,7 +25,7 @@ def _read(rel: str) -> str:
 def test_minimum_window_width_560():
     main = _read("src/qml/Main.qml")
     assert "minimumWidth: 560" in main
-    assert "minimumHeight: 520" in main
+    assert "minimumHeight: 440" in main  # ADR-825 短窗重排
 
 
 def test_setting_card_stacked_below_520():

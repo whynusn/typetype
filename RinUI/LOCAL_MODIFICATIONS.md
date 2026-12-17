@@ -726,6 +726,16 @@ null 后仍调 `get_theme_name()` 刷 TypeError；`TextArea.qml` background
 
 ---
 
+## 36. NavigationBar 顶/底固定区保自然高 + 底区贴底（2026-12-18，ADR-825）
+
+**问题**: `components/Navigation/NavigationBar.qml` 顶/底固定区高度上限为可用高 20%，440 短窗下上限 80px < 两项自然高 82px，末项出窗 10px 被裁；底区只在内容高变化时滚动贴底，缩窗后末项落视口外。
+
+**修改**: 上限改为 `max(20% 上限, min(自然高, 96))`（两项以内永不裁切，更多项仍滚动）；底区补 `onHeightChanged` 贴底。520 及以上几何不变。
+
+**验证**: `tests/test_adr825_short_window_440.py` + 离屏探针（560×440 导航末项 bottom 450→437，560×520 不变 517）；全量 pytest 新增失败 0。
+
+---
+
 ## 📊 修改统计
 
 | 维度 | 数值 |

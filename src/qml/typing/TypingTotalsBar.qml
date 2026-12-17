@@ -29,7 +29,13 @@ Rectangle {
 
         Text {
             Layout.fillWidth: true
+            Layout.minimumWidth: 0
             text: root.titleText
+            // ADR-825：合计条高固定（30×倍率），标题此前在窄宽×
+            // 大字下换行成两行（200%×560 高 82 > 条高 60），下半
+            // 被窗底裁掉。单行省略，完整标题仍在窗口标题栏。
+            maximumLineCount: 1
+            wrapMode: Text.NoWrap
             elide: Text.ElideRight
             typography: Typography.Body
             color: Theme.currentTheme
@@ -40,6 +46,8 @@ Rectangle {
         Text {
             text: root.statsText
             elide: Text.ElideRight  // ADR-819：窄窗省略不撑宽
+            maximumLineCount: 1  // ADR-825：与标题同口径单行
+            wrapMode: Text.NoWrap
             Layout.minimumWidth: 0
             typography: Typography.Body
             font.bold: true

@@ -127,7 +127,7 @@ def test_main_shell_only_holds_window_props_and_wiring():
     assert "width: 1024" in code
     assert "height: 780" in code
     assert "minimumWidth: 560"  # ADR-817 窄窗重排 in code
-    assert "minimumHeight: 520" in code
+    assert "minimumHeight: 440" in code  # ADR-825 短窗重排
     assert 'title: appBridge ? appBridge.windowTitle : "TypeType"' in code
     assert (
         "property alias appNotificationManager: globalNotifier.notificationManager"

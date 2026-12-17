@@ -167,7 +167,7 @@ def test_144_1410_1412_text_resize_position():
     # 此处锁死现状，改动时须重新盘点）
     main = _read("src/qml/Main.qml")
     assert "minimumWidth: 560"  # ADR-817 窄窗重排 in main
-    assert "minimumHeight: 520" in main
+    assert "minimumHeight: 440" in main  # ADR-825 短窗重排
 
 
 def test_222_311_333_audit():

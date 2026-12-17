@@ -13,7 +13,9 @@ FluentWindow {
     // SettingCard 窄卡上下堆叠），最小窗宽由 800 经 640 降到 560，
     // WCAG 1.4.10 残差继续收窄。
     minimumWidth: 560
-    minimumHeight: 520
+    // ADR-825：短窗重排——440 高下六页内容由页内滚动承接、
+    // 导航/合计条裁切已修、弹窗不溢出，最小窗高 520→440。
+    minimumHeight: 440
     title: appBridge ? appBridge.windowTitle : "TypeType"
 
     // 全局通知管理器（见 shell/MainGlobalNotifier.qml，Phase 4-part39）：

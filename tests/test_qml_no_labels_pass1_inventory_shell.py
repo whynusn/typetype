@@ -65,7 +65,7 @@ def test_window_geometry_title_and_default_page():
     assert "width: 1024" in code
     assert "height: 780" in code
     assert "minimumWidth: 560"  # ADR-817 窄窗重排 in code
-    assert "minimumHeight: 520" in code
+    assert "minimumHeight: 440" in code  # ADR-825 短窗重排
     assert 'defaultPage: Qt.resolvedUrl("pages/TypingPage.qml")' in code
     # 标题由桥接下发，桥接为空时兜底应用名（S0，保留）。
     assert 'title: appBridge ? appBridge.windowTitle : "TypeType"' in code

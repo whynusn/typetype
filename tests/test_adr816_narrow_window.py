@@ -30,7 +30,7 @@ def test_minimum_window_width_640():
     # ADR-817 已把最小窗宽再降到 560，本则只锁最小高不变
     main = _read("src/qml/Main.qml")
     assert "minimumWidth: 560" in main
-    assert "minimumHeight: 520" in main
+    assert "minimumHeight: 440" in main  # ADR-825 短窗重排
 
 
 def test_hub_source_switcher_horizontal_flickable():
