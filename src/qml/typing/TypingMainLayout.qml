@@ -55,6 +55,7 @@
 //   改动范围；本组件自身不新增任何桥接直引。
 import QtQuick 2.15
 import QtQuick.Layouts 1.15
+import RinUI  // ADR-819：Utils.textScale（条高随倍率）
 import "../helpers/FocusScroll.js" as FocusScroll
 
 Item {
@@ -367,16 +368,16 @@ Item {
 
                     ScoreArea {
                         Layout.fillWidth: true
-                        Layout.preferredHeight: 36
-                        Layout.minimumHeight: 36
-                        Layout.maximumHeight: 36
+                        // ADR-819：换行后高度随行数，不再钉死 36。
+                        Layout.preferredHeight: implicitHeight
+                        Layout.minimumHeight: implicitHeight
                     }
 
                     ZitiHintBar {
                         Layout.fillWidth: true
-                        Layout.preferredHeight: 30
-                        Layout.minimumHeight: 30
-                        Layout.maximumHeight: 30
+                        Layout.preferredHeight: 30 * Utils.textScale  // ADR-819
+                        Layout.minimumHeight: 30 * Utils.textScale
+                        Layout.maximumHeight: 30 * Utils.textScale
                         visible: root.zitiVisible
                         schemeText: root.zitiSchemeText
                         hintText: root.zitiHintText
@@ -403,8 +404,8 @@ Item {
                         Layout.fillWidth: true
                         Layout.topMargin: 8
                         Layout.bottomMargin: 8
-                        Layout.preferredHeight: 40
-                        Layout.minimumHeight: 40
+                        Layout.preferredHeight: 40 * Utils.textScale  // ADR-819
+                        Layout.minimumHeight: 40 * Utils.textScale
                         visible: root.sliceVisible
                         primaryText: root.slicePrimaryText
                         secondaryText: root.sliceSecondaryText
@@ -445,9 +446,9 @@ Item {
 
         TypingTotalsBar {
             Layout.fillWidth: true
-            Layout.preferredHeight: 30
-            Layout.minimumHeight: 30
-            Layout.maximumHeight: 30
+            Layout.preferredHeight: 30 * Utils.textScale  // ADR-819
+            Layout.minimumHeight: 30 * Utils.textScale
+            Layout.maximumHeight: 30 * Utils.textScale
             titleText: root.totalsTitleText
             statsText: root.totalsStatsText
         }

@@ -8,6 +8,9 @@ QQC.Pane {
     id: root
 
     padding: 0
+    // ADR-819：胶囊行按可用宽换行（100%×560 用时溢窗 69px、
+    // 200%×1024 溢 140px）；高度随行数长，不再钉死 36。
+    implicitHeight: Math.max(36, gridLayout.implicitHeight + 8)
 
     background: Rectangle {
         color: Theme.currentTheme ? Theme.currentTheme.colors.cardColor : Utils.fallbackSurfaceColor
@@ -28,10 +31,18 @@ QQC.Pane {
         }
     }
 
-    RowLayout {
-        id: rowLayout
+    GridLayout {  // ADR-819
+        id: gridLayout
         anchors.fill: parent
         anchors.leftMargin: 20
+        anchors.rightMargin: 8
+        anchors.topMargin: 4
+        anchors.bottomMargin: 4
+        columnSpacing: 5
+        rowSpacing: 5
+        // 每枚胶囊约 102×倍率宽；宽窗 100% 仍 6 列单行不变。
+        columns: Math.max(2, Math.min(6,
+            Math.floor((root.width - 28) / (102 * Utils.textScale))))
 
         // ADR-449（R4 第三遍，I8）：6 个成绩 pill 是纯展示——此前是可勾选
         // 的 RoundButton，默认进 Tab 链，每次 Tab 白停 6 次，Space/Enter

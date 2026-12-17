@@ -39,6 +39,8 @@ Rectangle {
 
         Text {
             text: root.statsText
+            elide: Text.ElideRight  // ADR-819：窄窗省略不撑宽
+            Layout.minimumWidth: 0
             typography: Typography.Body
             font.bold: true
             color: Theme.currentTheme

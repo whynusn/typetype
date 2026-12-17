@@ -71,7 +71,14 @@ ColumnLayout {
     id: root
     spacing: 8
 
+    // ADR-819：参数行换行开关（口径同 ADR-818 设置页）——
+    // 200%×560 四行全溢窗、内容列被撑到 778px；窄/大字改
+    // GridLayout 换列，标签与控件对应关系由同行位置表达。
+    readonly property bool wrapRows: width > 0
+        && width < 404 * Utils.textScale
+
     Layout.fillWidth: true
+    Layout.minimumWidth: 0  // ADR-819：不以隐式宽撑出页面列
 
     // 桥接与排序输入（页面绑定供给）。
     property var bridge: null
@@ -395,12 +402,17 @@ ColumnLayout {
 
     // ---- 生成参数（Phase 5-part3：三组 SpinBox，范围见各 from/to；
     // onValueChanged 直写属性，generate() 调用时现取，不提前缓存）----
-    RowLayout {
+    GridLayout {  // ADR-819
         Layout.fillWidth: true
-        spacing: 16
+        Layout.minimumWidth: 0
+        columnSpacing: 16
+        rowSpacing: 8
+        columns: !root.wrapRows ? 3
+            : root.width >= 260 * Utils.textScale ? 2 : 1
 
         RowLayout {
             spacing: 4
+            Layout.minimumWidth: 0  // ADR-819
             Text {
                 typography: Typography.Caption
                 color: Theme.currentTheme.colors.textSecondaryColor
@@ -408,8 +420,8 @@ ColumnLayout {
             }
             SpinBox {
                 Accessible.name: qsTr("字数")
-                Layout.preferredWidth: 96
-                Layout.preferredHeight: 30
+                Layout.preferredWidth: 96 * Utils.textScale  // ADR-819
+                Layout.preferredHeight: 30 * Utils.textScale
                 from: 1
                 to: 50
                 value: root.practiceCharCount
@@ -420,6 +432,7 @@ ColumnLayout {
 
         RowLayout {
             spacing: 4
+            Layout.minimumWidth: 0  // ADR-819
             Text {
                 typography: Typography.Caption
                 color: Theme.currentTheme.colors.textSecondaryColor
@@ -427,8 +440,8 @@ ColumnLayout {
             }
             SpinBox {
                 Accessible.name: qsTr("每字遍数")
-                Layout.preferredWidth: 96
-                Layout.preferredHeight: 30
+                Layout.preferredWidth: 96 * Utils.textScale  // ADR-819
+                Layout.preferredHeight: 30 * Utils.textScale
                 from: 1
                 to: 20
                 value: root.repetitionsPerChar
@@ -439,6 +452,7 @@ ColumnLayout {
 
         RowLayout {
             spacing: 4
+            Layout.minimumWidth: 0  // ADR-819
             Text {
                 typography: Typography.Caption
                 color: Theme.currentTheme.colors.textSecondaryColor
@@ -446,8 +460,8 @@ ColumnLayout {
             }
             SpinBox {
                 Accessible.name: qsTr("每行字数")
-                Layout.preferredWidth: 96
-                Layout.preferredHeight: 30
+                Layout.preferredWidth: 96 * Utils.textScale  // ADR-819
+                Layout.preferredHeight: 30 * Utils.textScale
                 from: 5
                 to: 100
                 stepSize: 5
@@ -461,12 +475,16 @@ ColumnLayout {
     // ---- 生成顺序种子（Phase 5-part6：种子输入框 + 模式切换按钮；
     // 输入框改值即选固定种子，按钮在“随机顺序 / 固定顺序”间切换，
     // 固定时沿用输入框的 seedDraft，不必重填；种子模式由状态行明示）----
-    RowLayout {
+    GridLayout {  // ADR-819
         Layout.fillWidth: true
-        spacing: 16
+        Layout.minimumWidth: 0
+        columnSpacing: 16
+        rowSpacing: 8
+        columns: root.wrapRows ? 2 : 3
 
         RowLayout {
             spacing: 4
+            Layout.minimumWidth: 0  // ADR-819
             Text {
                 typography: Typography.Caption
                 color: Theme.currentTheme.colors.textSecondaryColor
@@ -474,8 +492,8 @@ ColumnLayout {
             }
             SpinBox {
                 Accessible.name: qsTr("种子")
-                Layout.preferredWidth: 120
-                Layout.preferredHeight: 30
+                Layout.preferredWidth: 120 * Utils.textScale  // ADR-819
+                Layout.preferredHeight: 30 * Utils.textScale
                 from: 0
                 to: 999999
                 value: root.seedDraft
@@ -485,7 +503,7 @@ ColumnLayout {
         }
 
         Button {
-            Layout.preferredHeight: 30
+            Layout.preferredHeight: 30 * Utils.textScale  // ADR-819
             text: root.practiceSeed >= 0 ? qsTr("随机顺序") : qsTr("固定顺序")
             onClicked: root.practiceSeed = root.practiceSeed >= 0 ? -1 : root.seedDraft
         }
@@ -497,14 +515,20 @@ ColumnLayout {
             // 短状态词 + 种子框数值表达，按钮仍显示切换目标动作。
             text: root.practiceSeed >= 0 ? qsTr("固定种子 %1").arg(root.practiceSeed) : qsTr("每次随机顺序")
             elide: Text.ElideRight
+            Layout.minimumWidth: 0  // ADR-819
+            Layout.fillWidth: true
+            Layout.columnSpan: root.wrapRows ? 2 : 1
         }
     }
 
     // ---- 加权遍数开关（Phase 5-part9：Switch 直写 weightedRepetitions
     // 属性，generate() 调用时现取；说明文案明示缩放区间与方向）----
-    RowLayout {
+    GridLayout {  // ADR-819
         Layout.fillWidth: true
-        spacing: 8
+        Layout.minimumWidth: 0
+        columnSpacing: 8
+        rowSpacing: 4
+        columns: root.width < 760 * Utils.textScale ? 2 : 3
 
         Switch {
             Accessible.name: qsTr("按错误率加权遍数")
@@ -525,15 +549,21 @@ ColumnLayout {
             // 两点保留，其余通用行为删。
             text: qsTr("遍数 = 基准 × 0.5～1，错得越多越接近 1 倍")
             elide: Text.ElideRight
+            Layout.minimumWidth: 0  // ADR-819
+            Layout.fillWidth: true
+            Layout.columnSpan: root.width < 760 * Utils.textScale ? 2 : 1
         }
     }
 
-    RowLayout {
+    GridLayout {  // ADR-819
         Layout.fillWidth: true
-        spacing: 8
+        Layout.minimumWidth: 0
+        columnSpacing: 8
+        rowSpacing: 8
+        columns: root.width < 300 * Utils.textScale + 40 ? 3 : 5
 
         Button {
-            Layout.preferredHeight: 34
+            Layout.preferredHeight: 34 * Utils.textScale
             text: qsTr("生成薄弱字练习")
             enabled: !root.generating
             onClicked: root.generate()
@@ -550,14 +580,14 @@ ColumnLayout {
         Item { Layout.fillWidth: true }
 
         Button {
-            Layout.preferredHeight: 34
+            Layout.preferredHeight: 34 * Utils.textScale  // ADR-819
             text: root.materialCopied ? qsTr("已复制") : qsTr("复制材料")
             enabled: root.hasMaterial
             onClicked: root.copyMaterial()
         }
 
         Button {
-            Layout.preferredHeight: 34
+            Layout.preferredHeight: 34 * Utils.textScale  // ADR-819
             text: qsTr("开始练习")
             highlighted: root.hasMaterial
             enabled: root.hasMaterial

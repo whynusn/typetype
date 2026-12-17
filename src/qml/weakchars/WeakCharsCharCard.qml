@@ -31,9 +31,10 @@ Frame {
     }
 
     Layout.fillWidth: true
+    Layout.minimumWidth: 0  // ADR-819
     radius: 8
     hoverable: false
-    height: 72
+    height: 72 * Utils.textScale  // ADR-819：大字时卡高随倍率
 
     RowLayout {
         anchors.fill: parent
@@ -42,8 +43,8 @@ Frame {
         spacing: 16
 
         Text {
-            Layout.preferredWidth: 48
-            Layout.preferredHeight: 48
+            Layout.preferredWidth: 48 * Utils.textScale  // ADR-819
+            Layout.preferredHeight: 48 * Utils.textScale
             Layout.alignment: Qt.AlignVCenter
             horizontalAlignment: Qt.AlignHCenter
             verticalAlignment: Qt.AlignVCenter
@@ -79,6 +80,8 @@ Frame {
                     typography: Typography.Caption
                     color: Theme.currentTheme.colors.textSecondaryColor
                     text: qsTr("已打 %1 次").arg(charCount)
+                    elide: Text.ElideRight  // ADR-819
+                    Layout.minimumWidth: 0
                 }
 
                 Text {
@@ -86,6 +89,8 @@ Frame {
                     typography: Typography.Caption
                     color: Theme.currentTheme.colors.textSecondaryColor
                     text: qsTr("平均 %1 ms").arg(avgMs)
+                    elide: Text.ElideRight  // ADR-819
+                    Layout.minimumWidth: 0
                 }
             }
 
@@ -106,12 +111,16 @@ Frame {
                     typography: Typography.Caption
                     color: Theme.currentTheme.colors.textSecondaryColor
                     text: qsTr("错误率: %1%").arg(errorRate)
+                    elide: Text.ElideRight  // ADR-819
+                    Layout.minimumWidth: 0
                 }
 
                 Text {
                     typography: Typography.Caption
                     color: Theme.currentTheme.colors.textSecondaryColor
                     text: qsTr("总耗时 %1 ms").arg(totalMs || 0)
+                    elide: Text.ElideRight  // ADR-819
+                    Layout.minimumWidth: 0
                 }
 
                 Item {
@@ -122,6 +131,8 @@ Frame {
                     typography: Typography.Caption
                     color: Theme.currentTheme.colors.textSecondaryColor
                     text: lastSeen
+                    elide: Text.ElideRight  // ADR-819
+                    Layout.minimumWidth: 0
                     visible: lastSeen.length > 0
                 }
             }

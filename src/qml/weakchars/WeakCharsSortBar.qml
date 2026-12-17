@@ -13,6 +13,7 @@ RowLayout {
     signal sortChanged(string newSort)
 
     Layout.fillWidth: true
+    Layout.minimumWidth: 0  // ADR-819
     spacing: 8
 
     Text {
@@ -23,7 +24,7 @@ RowLayout {
     ComboBox {
         Accessible.name: qsTr("排序方式")
         id: sortModeCombo
-        Layout.preferredWidth: 140
+        Layout.preferredWidth: 140 * Utils.textScale  // ADR-819
         model: ListModel {
             id: sortModeModel
             ListElement { text: "按错误率"; value: "error_rate" }

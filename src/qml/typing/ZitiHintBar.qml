@@ -30,6 +30,8 @@ Rectangle {
 
         Text {
             text: root.schemeText
+            elide: Text.ElideRight  // ADR-819
+            Layout.minimumWidth: 0
             typography: Typography.Caption
             color: Theme.currentTheme
                 ? Theme.currentTheme.colors.textSecondaryColor
