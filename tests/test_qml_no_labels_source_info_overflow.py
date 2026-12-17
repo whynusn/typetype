@@ -98,12 +98,13 @@ def test_body_sections_inside_scroll_view_action_row_outside():
 
 
 def test_inner_column_width_bound_to_scroll_view():
-    """滚动区内的内容列宽度绑 parent.width（FontManagerDialog 同款），
+    """滚动区内的内容列宽度绑视口可用宽（ADR-822：parent 是
+    Flickable contentItem、宽随内容隐式宽循环会压窄行），
     内容换行宽度与视口一致，不横向溢出。"""
     code = _read(SOURCE_INFO)
     scroll = _block(code, "QQC.ScrollView {")
     inner = _block(scroll, "ColumnLayout {")
-    assert "width: parent.width" in inner
+    assert "width: bodyScrollView.availableWidth" in inner
 
 
 # ---------------------------------------------------------------------------
@@ -156,9 +157,10 @@ def test_no_text_changes():
 
 
 def test_dialog_height_cap_unchanged():
-    """460 px 高度上限不动——小窗下的兜底是滚动，不是抬高上限。"""
+    """460 上限随文字倍率（ADR-822，100% 仍 460）且封顶 overlay
+    ——小窗下的兜底仍是滚动，不是无上限抬高。"""
     code = _read(SOURCE_INFO)
-    assert "height: Math.min(460, Math.max(240," in code
+    assert "height: Math.min(460 * Utils.textScale, Math.max(240," in code
 
 
 def test_tab_order_combo_before_refresh_button():

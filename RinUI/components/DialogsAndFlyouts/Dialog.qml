@@ -24,6 +24,18 @@ Dialog {
                  Utils.dialogMaximumWidth * Utils.textScale,
                  Overlay.overlay ? Overlay.overlay.width - 24
                                  : Utils.dialogMaximumWidth * Utils.textScale))
+    // ADR-822（本地修改 33）：隐式高同样不超 overlay 留边——此前
+    // 只有宽度钳制，200%×520 最小窗高下发现 Hub / 字体管理隐式高
+    // 527/584 超窗，弹窗被钳成满高（y=0 无边距）。显式 height 的
+    // 弹窗不受影响；内容超高由各弹窗内滚动区承接。
+    implicitHeight: Math.min(
+        implicitContentHeight + topPadding + bottomPadding
+            + (header ? header.implicitHeight : 0)
+            + (footer ? footer.implicitHeight : 0),
+        Overlay.overlay ? Overlay.overlay.height - 24
+                        : implicitContentHeight + topPadding + bottomPadding
+                          + (header ? header.implicitHeight : 0)
+                          + (footer ? footer.implicitHeight : 0))
 
     contentItem: ColumnLayout {
         spacing: 12

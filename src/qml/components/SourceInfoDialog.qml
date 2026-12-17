@@ -59,8 +59,9 @@ Dialog {
     closePolicy: QQC.Popup.CloseOnEscape
     // Popup 非 Item 派生，Window.window 附加属性不可用；Overlay.overlay 支持附加到
     // Popup 且尺寸等于窗口内容区（RinUI Dialog 的 Overlay.modal 同款机制）
-    width: Math.min(440, Math.max(280, (QQC.Overlay.overlay ? QQC.Overlay.overlay.width : 464) - 24))
-    height: Math.min(460, Math.max(240, (QQC.Overlay.overlay ? QQC.Overlay.overlay.height : 484) - 24))
+    // ADR-822：宽高随文字倍率封顶 overlay（100% 440×460 不变）。
+    width: Math.min(440 * Utils.textScale, Math.max(280, (QQC.Overlay.overlay ? QQC.Overlay.overlay.width : 464) - 24))
+    height: Math.min(460 * Utils.textScale, Math.max(240, (QQC.Overlay.overlay ? QQC.Overlay.overlay.height : 484) - 24))
 
     // tier 标签统一走 helpers/SourceBadges.js（单一事实源）
 
@@ -238,7 +239,7 @@ Dialog {
 
                 Rectangle {
                     Layout.preferredWidth: tierText.implicitWidth + 12
-                    Layout.preferredHeight: 20
+                    Layout.preferredHeight: 20 * Utils.textScale
                     radius: Utils.radiusCard
                     color: Theme.currentTheme.colors.controlColor
                     Text {
@@ -295,7 +296,10 @@ Dialog {
             }
 
             ColumnLayout {
-                width: parent.width
+                width: bodyScrollView.availableWidth
+                // ADR-822：高取内容与视口较大者——此前内列被视口
+                // 高压缩，200%×520 信息行互相重叠（截图实证）。
+                height: Math.max(implicitHeight, bodyScrollView.availableHeight)
                 spacing: 10
 
                 // 权利信息（D6）：源级 rights；disputed / taken-down /
@@ -510,7 +514,7 @@ Dialog {
             // 后面的按钮，ADR-439 添加订阅预览转圈同款）。
             Item {
                 Layout.preferredWidth: 20
-                Layout.preferredHeight: 20
+                Layout.preferredHeight: 20 * Utils.textScale
                 BusyIndicator {
                     Accessible.name: qsTr("正在刷新这个源…")
                     objectName: "sourceInfoRefreshSpinner"

@@ -3,6 +3,7 @@ import QtQuick.Controls 2.15 as QQC
 import QtQuick.Layouts 1.15
 import RinUI
 import "../helpers/SourceBadges.js" as Badges
+import "../helpers/FocusScroll.js" as FocusScroll
 
 /**
  * 订阅源（repo）配置弹窗：管理单个订阅源。
@@ -96,8 +97,10 @@ Dialog {
     closePolicy: QQC.Popup.CloseOnEscape
     // Popup 非 Item 派生，Window.window 附加属性不可用；Overlay.overlay 支持附加到
     // Popup 且尺寸等于窗口内容区（RinUI Dialog 的 Overlay.modal 同款机制）
-    width: Math.min(420, Math.max(280, (QQC.Overlay.overlay ? QQC.Overlay.overlay.width : 444) - 24))
-    height: Math.min(540, Math.max(300, (QQC.Overlay.overlay ? QQC.Overlay.overlay.height : 564) - 24))
+    // ADR-822：宽高随文字倍率封顶 overlay（100% 420×540 不变）；
+    // 正文进滚动区（见下），200%×520 内容超高时区内滚、删除按钮可达。
+    width: Math.min(420 * Utils.textScale, Math.max(280, (QQC.Overlay.overlay ? QQC.Overlay.overlay.width : 444) - 24))
+    height: Math.min(540 * Utils.textScale, Math.max(300, (QQC.Overlay.overlay ? QQC.Overlay.overlay.height : 564) - 24))
 
     // trust 徽章文案与配色统一走 helpers/SourceBadges.js（单一事实源）
 
@@ -263,11 +266,40 @@ Dialog {
         }
     }
 
-    ColumnLayout {
+    // ADR-822：正文滚动区——此前 ColumnLayout 直接 fillHeight，
+    // 200%×520 内容隐式高 551 > 弹窗 496，布局压缩各节、删除
+    // 按钮半截压在 footer 下不可达。内列 height 钉 implicitHeight
+    // 防压缩重叠（源详情同款病灶），焦点跟随滚动走 FocusScroll。
+    QQC.ScrollView {
+        id: bodyScrollView
+        objectName: "repoConfigBodyScrollView"
         Layout.fillWidth: true
         Layout.fillHeight: true
-        Layout.margins: 4
+        clip: true
+
+        function ensureItemVisible(item) {
+            var flick = bodyScrollView.contentItem
+            if (!item || !flick || !flick.contentItem)
+                return
+            var p = item.mapToItem(flick.contentItem, 0, 0)
+            flick.contentY = FocusScroll.ensureVisibleY(
+                p.y, item.height, flick.contentY,
+                flick.height, flick.contentHeight)
+        }
+
+    ColumnLayout {
+        // 宽取视口可用宽（parent 是 Flickable contentItem，宽随
+        // 内容隐式宽循环、行会被压窄）；高取内容与视口较大者，
+        // 短内容时 spacer 撑满、删除区钉底（100% 几何不变），
+        // 长内容时超高滚动不压缩。
+        width: bodyScrollView.availableWidth
+        height: Math.max(implicitHeight, bodyScrollView.availableHeight)
         spacing: 10
+        property var _focusItem: Window.window ? Window.window.activeFocusItem : null
+        on_FocusItemChanged: {
+            if (_focusItem && FocusScroll.isDescendantOf(_focusItem, this))
+                bodyScrollView.ensureItemVisible(_focusItem)
+        }
         // ADR-442（R4 第三遍，J7）：Esc 关窗兜底——closePolicy 只在
         // 对话框本身获焦时生效；框内控件获焦时按 Esc，事件经冒泡到达
         // 内容根（Item，可挂 Keys），在这里关窗（H9 同款）。
@@ -410,7 +442,7 @@ Dialog {
 
             Rectangle {
                 Layout.preferredWidth: badgeText.implicitWidth + 12
-                Layout.preferredHeight: 20
+                Layout.preferredHeight: 20 * Utils.textScale
                 radius: Utils.radiusCard
                 readonly property color badgeColor:
                     Badges.trustColor(root._repo ? root._repo.trust_state || "" : "", Theme.currentTheme.colors)
@@ -754,6 +786,7 @@ Dialog {
             }
         }
     }
+    }
 
     // ---- 删除确认 ----
     Dialog {
@@ -772,7 +805,10 @@ Dialog {
             text: qsTr("确定删除订阅源「%1」吗？该源的全部已缓存文本将一并清除，此操作不可撤销。")
                 .arg(root._repo && typeof root._repo.name === "string" && root._repo.name ? root._repo.name : root.repoUrl)
             wrapMode: Text.Wrap
-            width: 360
+            width: Math.min(360 * Utils.textScale,
+                            QQC.Overlay.overlay
+                            ? QQC.Overlay.overlay.width - 72
+                            : 360 * Utils.textScale)
         }
 
         onAccepted: {

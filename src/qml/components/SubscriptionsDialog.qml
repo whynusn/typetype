@@ -40,8 +40,10 @@ Dialog {
     // 不是 Item，不能直接挂 Keys（会报 "Could not attach Keys property
     // ... is not an Item"）；Esc 只靠 closePolicy + 内容根的 Keys 兜底。
     closePolicy: QQC.Popup.CloseOnEscape
-    width: Math.min(520, Math.max(300, (QQC.Overlay.overlay ? QQC.Overlay.overlay.width : 544) - 24))
-    height: Math.min(480, Math.max(260, (QQC.Overlay.overlay ? QQC.Overlay.overlay.height : 504) - 24))
+    // ADR-822：宽高随文字倍率封顶 overlay（100% 520×480 不变），
+    // 行高随倍率防 200% 两行文字溢出行框。
+    width: Math.min(520 * Utils.textScale, Math.max(300, (QQC.Overlay.overlay ? QQC.Overlay.overlay.width : 544) - 24))
+    height: Math.min(480 * Utils.textScale, Math.max(260, (QQC.Overlay.overlay ? QQC.Overlay.overlay.height : 504) - 24))
 
     function _isObject(value) {
         return value !== null && typeof value === "object" && !(Array.isArray(value) || Object.prototype.toString.call(value) === "[object V4Sequence]")
@@ -278,7 +280,7 @@ Dialog {
                 readonly property int takenDownCount:
                     root._listCount(modelData.taken_down_sources)
                 width: repoList.width
-                height: 56
+                height: 56 * Utils.textScale
                 // ADR-797：Rectangle 行此前无无障碍接口，行名取可见
                 // 名称 + 状态短句（与 statusText 单一事实源一致）。
                 Accessible.role: Accessible.ListItem

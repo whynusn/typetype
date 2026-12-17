@@ -696,6 +696,16 @@ null 后仍调 `get_theme_name()` 刷 TypeError；`TextArea.qml` background
 
 ---
 
+## 33. Dialog 隐式高钳 overlay 留边（2026-12-17，ADR-822）
+
+**问题**: `components/DialogsAndFlyouts/Dialog.qml` 此前只钳隐式宽（修改 32），隐式高不钳：200%×520 最小窗高下发现 Hub / 字体管理隐式高 527/584 超窗，弹窗被 overlay 钳成满高（y=0 无边距）。
+
+**修改**: `implicitHeight: min(内容+上下 padding+header+footer, overlay 高-24)`（显式 height 的弹窗不受影响；内容超高由各弹窗内滚动区承接）。
+
+**验证**: `tests/test_adr822_dialog_vertical_min_height.py` + 离屏探针（九弹窗 200%×560×520 全部 y≥12、h≤496、溢出 0，100%×1024×700 几何不变）；全量 pytest 新增失败 0。
+
+---
+
 ## 📊 修改统计
 
 | 维度 | 数值 |
