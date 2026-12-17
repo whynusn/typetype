@@ -716,6 +716,16 @@ null 后仍调 `get_theme_name()` 刷 TypeError；`TextArea.qml` background
 
 ---
 
+## 35. FluentPage 头部容器与内容列同宽（2026-12-18，ADR-824）
+
+**问题**: `windows/FluentPage.qml` 的 headerContainer（contentHeader 插槽 Row）此前 `width: fluentPage.width` 取整页宽，但它在 Flickable 内、Flickable 已被 Page leftPadding（默认 56，个人中心/载文页 20）偏移，右缘宽出窗口 padding−5px（默认档 51px，历轮探针残差）。当前无页面用 contentHeader、Row 高 0 且 Flickable clip，无可见溢出；放入内容后右段会被裁且无横向滚动可达。
+
+**修改**: headerContainer 改 `x: container.x; width: container.width`，与内容列左右缘对齐（wrapperWidth 封顶居中时同理）；加 objectName `fluentPageHeaderContainer` 供探针定位。内容列/页眉/padding 不动，常规几何不变。
+
+**验证**: `tests/test_adr824_fluentpage_header_width.py` + 离屏探针（五页 × 560/800/1024 头部容器右缘与内容列齐平，51/15px 宽出归零，100%×1024×700 几何不变）；全量 pytest 新增失败 0。
+
+---
+
 ## 📊 修改统计
 
 | 维度 | 数值 |

@@ -840,6 +840,7 @@
 | 821 | [文字放大 × 窄窗叠加收口（弹窗族）](./821-text-scale-narrow-dialogs.md) | 2026-12-17 | accepted |
 | 822 | [弹窗纵向 × 最小窗高收口](./822-dialog-vertical-min-height.md) | 2026-12-17 | accepted |
 | 823 | [弹窗 chrome 紧凑化 × 最小窗高](./823-dialog-chrome-compact.md) | 2026-12-18 | accepted |
+| 824 | [FluentPage 头部容器宽出视口 51px 根因修复](./824-fluentpage-header-container-width.md) | 2026-12-18 | accepted |
 
 ---
 

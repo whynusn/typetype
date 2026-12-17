@@ -131,9 +131,19 @@ Page {
         // 否则 contentY 钳到上限时环底边贴视口边被裁）。
         contentHeight: container.height + 18 + headerContainer.height + 8
 
+        // ADR-824：此前 width: fluentPage.width——本 Row 在
+        // Flickable 内，Flickable 已被 Page 的 leftPadding
+        // （默认 56，个人中心/载文页 20）偏移，再取整页宽
+        // 右缘就宽出窗口 padding-5px（默认档 51px，历轮
+        // 探针残差）。当前无页面用 contentHeader、Row 高 0
+        // 且 Flickable clip，无可见溢出；但一旦放入内容，
+        // 右段会被裁且无横向滚动可达。改与内容列同 x 同宽，
+        // 头部与正文左右缘对齐（wrapperWidth 封顶居中时同理）。
         Row {
             id: headerContainer
-            width: fluentPage.width
+            objectName: "fluentPageHeaderContainer"
+            x: container.x
+            width: container.width
         }
 
         ColumnLayout {
