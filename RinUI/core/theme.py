@@ -11,6 +11,7 @@ from .config import (
     DEFAULT_CONFIG,
     AppUIConfig,
     BackdropEffect,
+    clean_text_scale,
     is_valid_theme_color,
     is_win10,
     is_win11,
@@ -131,6 +132,8 @@ class ThemeManager(QObject):
     backdropChanged = Signal(str)
     # ADR-803：减少动态效果开关（持久化 ui.reduced_motion）。
     reducedMotionChanged = Signal(bool)
+    # ADR-815：界面文字大小（持久化 ui.text_scale）。
+    textScaleChanged = Signal(float)
     _instance = None
 
     # DWM 常量保持不变
@@ -438,4 +441,28 @@ class ThemeManager(QObject):
         if self.get_reduced_motion() != enabled:
             AppUIConfig["reduced_motion"] = enabled  # __setitem__ 即保存
             self.reducedMotionChanged.emit(enabled)
+        return True
+
+    @Slot(result=float)
+    def get_text_scale(self):
+        """界面文字大小档位（ADR-815，毒化值回默认 1.0）。"""
+        cleaned = clean_text_scale(AppUIConfig["text_scale"])
+        return cleaned if cleaned is not None else DEFAULT_CONFIG["text_scale"]
+
+    @Slot(float, result=bool)
+    def set_text_scale(self, scale):
+        """设置界面文字大小并落盘（ADR-815）。
+
+        直达面形状收口同 ADR-714：bool/字符串/容器/非有限
+        拒绝不落盘不发信号（Slot(float) 会把 QML 侧真值
+        强转，Python 直调的 True/"1.5" 在此拒绝）；合法
+        数值吸附最近档位（1.0/1.25/1.5/2.0）。等值不重复
+        落盘/发信号。
+        """
+        cleaned = clean_text_scale(scale)
+        if cleaned is None:
+            return False
+        if self.get_text_scale() != cleaned:
+            AppUIConfig["text_scale"] = cleaned  # __setitem__ 即保存
+            self.textScaleChanged.emit(cleaned)
         return True

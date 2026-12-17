@@ -620,7 +620,8 @@ ColumnLayout {
                 readOnly: true
                 wrapMode: TextArea.Wrap
                 text: root.practiceText
-                font.pixelSize: 14
+                // ADR-815：预览正文随界面文字大小缩放。
+                font.pixelSize: Theme.currentTheme.typography.bodySize
             }
         }
     }

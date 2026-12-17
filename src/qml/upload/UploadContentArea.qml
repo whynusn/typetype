@@ -58,7 +58,7 @@ ColumnLayout {
                 readOnly: true
                 wrapMode: TextArea.Wrap
                 text: ""
-                font.pixelSize: 14
+                font.pixelSize: Theme.currentTheme.typography.bodySize
             }
         }
     }
@@ -82,7 +82,7 @@ ColumnLayout {
                     Accessible.name: qsTr("内容")
                     id: contentArea
                     wrapMode: TextArea.Wrap
-                    font.pixelSize: 14
+                    font.pixelSize: Theme.currentTheme.typography.bodySize
                     onTextChanged: {
                         // ADR-690：上限是字数（码点口径）——码元口径下
                         // 星平面字算两个、截断还会拆代理对产孤立代理。

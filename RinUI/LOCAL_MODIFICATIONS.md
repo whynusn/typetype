@@ -636,6 +636,16 @@ null 后仍调 `get_theme_name()` 刷 TypeError；`TextArea.qml` background
 
 ---
 
+## 27. 界面文字大小（2026-12-17，ADR-815）
+
+**问题**: `themes/light.qml` / `themes/dark.qml` 的 typography 字阶是固定 int（12–68px），界面文字无应用内缩放、放大只能靠 OS 显示缩放（WCAG 1.4.4 残差，ADR-814）；导航栏量宽 TextMetrics 硬编码 14 与标签字号脱钩。
+
+**修改**: `themes/utils.qml` 新增 `textScale` 倍率，两主题 8 级字阶改 `Math.round(基准 * Utils.textScale)`（基准不变）；`themes/theme.qml` 启动/信号同步 + get/setTextScale；`core/config.py` 新增 `ui.text_scale` 默认与 `clean_text_scale` 清洗（吸附档位 1.0/1.25/1.5/2.0、毒化回默认）；`core/theme.py` 新增 get/set_text_scale 槽与 `textScaleChanged` 信号；`NavigationBar.qml` 量宽改走 bodySize。
+
+**验证**: `tests/test_adr815_text_scale.py` 6 则 + 离屏探针（四档字阶 14/18/21/28、控件高随档位长、100% 与 200% 截图对照）；全量 pytest 新增失败 0。
+
+---
+
 ## 📊 修改统计
 
 | 维度 | 数值 |

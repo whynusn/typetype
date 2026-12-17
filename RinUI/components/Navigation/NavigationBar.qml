@@ -168,7 +168,8 @@ Item {
     // TextMetrics 用于计算文本宽度
     TextMetrics {
         id: navigationTextMetrics
-        font.pixelSize: 14  // Typography.Body
+        // ADR-815：量宽须与导航标签同字号，随界面文字大小缩放。
+        font.pixelSize: Theme.currentTheme.typography.bodySize
         font.family: "Microsoft YaHei"
     }
 

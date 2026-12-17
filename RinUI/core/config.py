@@ -91,8 +91,28 @@ DEFAULT_CONFIG = {
     # clean_ui_config）。此前 Utils.reducedMotion 是死代码：
     # 从未被赋值、无设置项、duration 只有 7 处路由。
     "reduced_motion": False,
+    # ADR-815：界面文字大小（WCAG 1.4.4 文字缩放残差收口）。
+    # 字阶集中在 themes/light|dark 的 typography，此前固定
+    # 12–68px、无应用内缩放，界面文字放大只能靠 OS 显示缩放。
+    "text_scale": 1.0,
     "backdrop_effect": "mica" if is_win11() else "acrylic" if is_win10() else "none",
 }
+
+
+# ADR-815：界面文字大小档位（100% / 125% / 150% / 200%，
+# 200% 对齐 WCAG 1.4.4 上限口径）。手改配置的中间值吸附到
+# 最近档位；毒化值（bool/字符串/容器/非有限）回 None 由
+# 调用方回默认 1.0，不让手改配置把界面字号打到不可读。
+TEXT_SCALE_STEPS = (1.0, 1.25, 1.5, 2.0)
+
+
+def clean_text_scale(value):
+    """界面文字大小清洗：合法数值吸附最近档位，毒化回 None。"""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    if not math.isfinite(value):
+        return None
+    return min(TEXT_SCALE_STEPS, key=lambda step: abs(step - value))
 
 
 class Theme(Enum):
@@ -251,6 +271,11 @@ def clean_ui_config(raw, defaults):
         elif key == "backdrop_effect":
             if value in ("none", "acrylic", "mica", "tabbed"):
                 result["backdrop_effect"] = value
+        elif key == "text_scale":
+            # ADR-815：合法数值吸附档位落盘，毒化值回默认。
+            cleaned_scale = clean_text_scale(value)
+            if cleaned_scale is not None:
+                result["text_scale"] = cleaned_scale
         elif key == "reduced_motion":
             # ADR-803：只认严格 bool，1/"true" 等毒化值回默认关，
             # 不让手改配置把动画意外全关（或反之）。

@@ -19,6 +19,9 @@ QtObject {
 
     // Product-level tokens layered on top of RinUI's theme vocabulary.
     property bool reducedMotion: false
+    // ADR-815：界面文字大小倍率（1.0/1.25/1.5/2.0），
+    // themes/light|dark 的 typography 字阶乘此倍率。
+    property real textScale: 1.0
     readonly property int radiusSmall: 4
     readonly property int radiusControl: 6
     readonly property int radiusCard: 8

@@ -29,6 +29,8 @@ Item {
             // ADR-803：启动即把持久化的减少动态效果同步进 Utils，
             // 此前 reducedMotion 从未被赋值、恒为 false。
             Utils.reducedMotion = ThemeManager.get_reduced_motion()
+            // ADR-815：启动即同步持久化的界面文字大小。
+            Utils.textScale = ThemeManager.get_text_scale()
             setTheme(ThemeManager.get_theme_name())
         }
     }
@@ -67,6 +69,29 @@ Item {
         // 落盘成功后经 reducedMotionChanged 同步 Utils；
         // 等值时 ThemeManager 不发信号，Utils 本就一致。
         ThemeManager.set_reduced_motion(enabled === true)
+    }
+
+    // ADR-815：界面文字大小读写（持久化在 ThemeManager，
+    // 生效面是 Utils.textScale + typography 字阶绑定）。
+    function getTextScale() {
+        if (!_isThemeMgrInitialized())
+            return Utils.textScale
+        return ThemeManager.get_text_scale()
+    }
+
+    function setTextScale(scale) {
+        if (!_isThemeMgrInitialized()) {
+            var steps = [1.0, 1.25, 1.5, 2.0]
+            var best = steps[0]
+            for (var i = 0; i < steps.length; i++)
+                if (Math.abs(steps[i] - scale) < Math.abs(best - scale))
+                    best = steps[i]
+            Utils.textScale = best
+            return
+        }
+        // 落盘成功后经 textScaleChanged 同步 Utils；
+        // 等值时 ThemeManager 不发信号，Utils 本就一致。
+        ThemeManager.set_text_scale(scale)
     }
 
     function getBackdropEffect() {
@@ -191,6 +216,9 @@ Item {
         }
         function onReducedMotionChanged(enabled) {
             Utils.reducedMotion = enabled === true;
+        }
+        function onTextScaleChanged(scale) {
+            Utils.textScale = scale;
         }
     }
 }

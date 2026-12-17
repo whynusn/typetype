@@ -126,6 +126,35 @@ ColumnLayout {
         }
     }
 
+    // ADR-815：界面文字大小（WCAG 1.4.4）——此前字阶固定、
+    // 界面文字放大只能靠 OS 显示缩放。档位经 Theme 落盘
+    // ui.text_scale 并同步 Utils.textScale，typography 字阶
+    // 全仓绑定随之缩放；跟打字号有自己的 Ctrl+加/减，不受
+    // 此档位影响。
+    SettingCard {
+        Layout.fillWidth: true
+        title: qsTr("界面文字大小")
+        icon.name: "ic_fluent_text_font_size_20_regular"
+
+        ComboBox {
+            Accessible.name: qsTr("界面文字大小")
+            id: textScaleComboBox
+            model: ["100%", "125%", "150%", "200%"]
+            currentIndex: {
+                var steps = [1.0, 1.25, 1.5, 2.0]
+                var idx = steps.indexOf(Utils.textScale)
+                return idx >= 0 ? idx : 0
+            }
+            onCurrentIndexChanged: {
+                var steps = [1.0, 1.25, 1.5, 2.0]
+                if (currentIndex < 0 || currentIndex >= steps.length)
+                    return
+                if (Utils.textScale !== steps[currentIndex])
+                    Theme.setTextScale(steps[currentIndex])
+            }
+        }
+    }
+
     SettingCard {
         Layout.fillWidth: true
         title: qsTr("阅读字体")
