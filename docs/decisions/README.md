@@ -854,6 +854,7 @@
 | 835 | [修饰键组合不误触改值/激活控件（基类单点）](./835-modifier-key-guard.md) | 2026-12-18 | accepted |
 | 836 | [死/冗余 Tab 停点收口（滚动箭头、表头、指标钮）](./836-dead-tab-stops.md) | 2026-12-18 | accepted |
 | 837 | [ComboBox 弹窗键盘收口二（Tab 移焦、Alt+Up、首字母跳转）](./837-combo-popup-keyboard.md) | 2026-12-18 | accepted |
+| 838 | [应用层键盘处理器修饰键收口（激活只认无修饰）](./838-app-level-modifier-guard.md) | 2026-12-18 | accepted |
 
 ---
 

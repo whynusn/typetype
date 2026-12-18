@@ -41,7 +41,7 @@ Dialog {
         Layout.fillWidth: true
         // HCI H9（ADR-433）：Esc 关窗兜底——closePolicy 只在对话框本身
         // 获焦时生效，内容根的 Keys 是 Tab 进内容后的第二道关。
-        Keys.onEscapePressed: function(event) { root.close(); event.accepted = true }
+        Keys.onEscapePressed: function(event) { if (event.modifiers !== Qt.NoModifier && event.modifiers !== Qt.KeypadModifier) return; root.close(); event.accepted = true }
 
         TextField {
             Accessible.name: qsTr("新名称")

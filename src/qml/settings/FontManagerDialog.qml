@@ -77,7 +77,7 @@ Dialog {
         // ADR-448（R4 第三遍，I1）：Esc 关窗兜底——closePolicy 只在
         // 对话框本身获焦时生效；框内控件获焦时按 Esc，事件经冒泡到达
         // 内容根（Item，可挂 Keys），在这里关窗（H9 同款）。
-        Keys.onEscapePressed: function(event) { root.close(); event.accepted = true }
+        Keys.onEscapePressed: function(event) { if (event.modifiers !== Qt.NoModifier && event.modifiers !== Qt.KeypadModifier) return; root.close(); event.accepted = true }
 
         // S57（ADR-447）：删「当前字体：」前缀——当前字体由下方选中行
         // 的 3px 主色条 + 加粗标签表达；未选时本行只显示「未选择」。
@@ -155,10 +155,12 @@ Dialog {
             }
             // Enter/Space：选中当前行；Delete：删当前行（内置字体跳过）；
             // 上下键留给 keyNavigationEnabled，不另接。
-            Keys.onReturnPressed: function(event) { _selectCurrentRow(); event.accepted = true }
-            Keys.onEnterPressed: function(event) { _selectCurrentRow(); event.accepted = true }
-            Keys.onSpacePressed: function(event) { _selectCurrentRow(); event.accepted = true }
-            Keys.onDeletePressed: function(event) { _deleteCurrentRow(); event.accepted = true }
+            // ADR-838：选中/删除只认无修饰（Ctrl/Shift+Delete 此前
+            // 照样删字体）。
+            Keys.onReturnPressed: function(event) { if (event.modifiers !== Qt.NoModifier && event.modifiers !== Qt.KeypadModifier) return; _selectCurrentRow(); event.accepted = true }
+            Keys.onEnterPressed: function(event) { if (event.modifiers !== Qt.NoModifier && event.modifiers !== Qt.KeypadModifier) return; _selectCurrentRow(); event.accepted = true }
+            Keys.onSpacePressed: function(event) { if (event.modifiers !== Qt.NoModifier && event.modifiers !== Qt.KeypadModifier) return; _selectCurrentRow(); event.accepted = true }
+            Keys.onDeletePressed: function(event) { if (event.modifiers !== Qt.NoModifier && event.modifiers !== Qt.KeypadModifier) return; _deleteCurrentRow(); event.accepted = true }
             // ADR-829：PageUp/PageDown 翻页、Home/End 首末行
             // （keyNavigationEnabled 只接上下单步）。
             Keys.onPressed: function(event) {
@@ -338,6 +340,7 @@ Dialog {
 
         ColumnLayout {
             Keys.onEscapePressed: function(event) {
+                if (event.modifiers !== Qt.NoModifier && event.modifiers !== Qt.KeypadModifier) return
                 deleteFontConfirmDialog.close()
                 event.accepted = true
             }

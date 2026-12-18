@@ -1342,14 +1342,14 @@ Frame {
                 else if (currentIndex >= count)
                     currentIndex = count - 1
             }
-            Keys.onReturnPressed: function(event) { _copyCurrentRow(); event.accepted = true }
-            Keys.onEnterPressed: function(event) { _copyCurrentRow(); event.accepted = true }
-            Keys.onSpacePressed: function(event) { _copyCurrentRow(); event.accepted = true }
+            Keys.onReturnPressed: function(event) { if (event.modifiers !== Qt.NoModifier && event.modifiers !== Qt.KeypadModifier) return; _copyCurrentRow(); event.accepted = true }
+            Keys.onEnterPressed: function(event) { if (event.modifiers !== Qt.NoModifier && event.modifiers !== Qt.KeypadModifier) return; _copyCurrentRow(); event.accepted = true }
+            Keys.onSpacePressed: function(event) { if (event.modifiers !== Qt.NoModifier && event.modifiers !== Qt.KeypadModifier) return; _copyCurrentRow(); event.accepted = true }
             Keys.onPressed: function(event) {
                 // ADR-829：PageUp/PageDown 翻页、Home/End 首末行
                 // （keyNavigationEnabled 只接上下单步）。
                 if (FocusScroll.handleListNavKey(historyList, event, ListView.Contain)) return
-                if ((event.modifiers & Qt.ControlModifier) !== 0 && event.key === Qt.Key_C) {
+                if (event.modifiers === Qt.ControlModifier && event.key === Qt.Key_C) {
                     _copyCurrentRow()
                     event.accepted = true
                 }

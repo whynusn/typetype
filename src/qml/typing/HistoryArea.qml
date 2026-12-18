@@ -210,7 +210,10 @@ QQC.Pane {
             else if (root._currentRow >= model.rows.length)
                 root._currentRow = model.rows.length - 1
         }
+        // ADR-838：方向导航拒 Alt/Meta（Ctrl/Shift 同义，ADR-829
+        // 口径）；Enter/Space 复制只认无修饰。
         Keys.onUpPressed: function(event) {
+            if ((event.modifiers & (Qt.AltModifier | Qt.MetaModifier)) !== 0) return
             if (root._currentRow > 0) {
                 root._currentRow--
                 positionViewAtRow(root._currentRow, TableView.Visible)
@@ -218,6 +221,7 @@ QQC.Pane {
             event.accepted = true
         }
         Keys.onDownPressed: function(event) {
+            if ((event.modifiers & (Qt.AltModifier | Qt.MetaModifier)) !== 0) return
             if (root._currentRow < model.rows.length - 1) {
                 root._currentRow++
                 positionViewAtRow(root._currentRow, TableView.Visible)
@@ -230,20 +234,22 @@ QQC.Pane {
         // 无人接、contentX 纹丝不动。左右单步与纵向同口径
         // （FocusScroll 48px），Home/End 到行首/行尾列。
         Keys.onLeftPressed: function(event) {
+            if ((event.modifiers & (Qt.AltModifier | Qt.MetaModifier)) !== 0) return
             tableView.contentX = FocusScroll.keyScrollX(
                 "left", tableView.contentX,
                 tableView.width, tableView.contentWidth)
             event.accepted = true
         }
         Keys.onRightPressed: function(event) {
+            if ((event.modifiers & (Qt.AltModifier | Qt.MetaModifier)) !== 0) return
             tableView.contentX = FocusScroll.keyScrollX(
                 "right", tableView.contentX,
                 tableView.width, tableView.contentWidth)
             event.accepted = true
         }
-        Keys.onReturnPressed: function(event) { root._copyRow(root._currentRow); event.accepted = true }
-        Keys.onEnterPressed: function(event) { root._copyRow(root._currentRow); event.accepted = true }
-        Keys.onSpacePressed: function(event) { root._copyRow(root._currentRow); event.accepted = true }
+        Keys.onReturnPressed: function(event) { if (event.modifiers !== Qt.NoModifier && event.modifiers !== Qt.KeypadModifier) return; root._copyRow(root._currentRow); event.accepted = true }
+        Keys.onEnterPressed: function(event) { if (event.modifiers !== Qt.NoModifier && event.modifiers !== Qt.KeypadModifier) return; root._copyRow(root._currentRow); event.accepted = true }
+        Keys.onSpacePressed: function(event) { if (event.modifiers !== Qt.NoModifier && event.modifiers !== Qt.KeypadModifier) return; root._copyRow(root._currentRow); event.accepted = true }
         // ADR-477（R4 第三遍）：TableView 会吞 Tab——焦点进表后 Tab
         // 再也走不出去（实测 40 次 Tab 仍停在表上，_currentRow 不变），
         // 链上下一位的「去更新」按钮够不着。表内键盘模型是行式（上下
@@ -266,6 +272,7 @@ QQC.Pane {
             // 页步口径），Ctrl+Home/End 到首/末行；普通
             // Home/End 仍是 ADR-826 的横滚。移行播报走既有
             // on_CurrentRowChanged。
+            if ((event.modifiers & (Qt.AltModifier | Qt.MetaModifier)) !== 0) return
             var ctrl = (event.modifiers & Qt.ControlModifier) !== 0
             if (event.key === Qt.Key_PageUp
                     || event.key === Qt.Key_PageDown
@@ -297,7 +304,7 @@ QQC.Pane {
                 event.accepted = true
                 return
             }
-            if ((event.modifiers & Qt.ControlModifier) !== 0 && event.key === Qt.Key_C) {
+            if (event.modifiers === Qt.ControlModifier && event.key === Qt.Key_C) {
                 root._copyRow(root._currentRow)
                 event.accepted = true
             }

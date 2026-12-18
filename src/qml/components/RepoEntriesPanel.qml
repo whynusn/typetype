@@ -502,6 +502,7 @@ Frame {
                 KeyNavigation.tab: sourceFilterCombo
                 KeyNavigation.backtab: repoRefreshAll
                 Keys.onDownPressed: function(event) {
+                    if ((event.modifiers & (Qt.AltModifier | Qt.MetaModifier)) !== 0) return
                     groupList.forceActiveFocus()
                     if (groupList.currentIndex < 0 && groupList.count > 0)
                         groupList.currentIndex = 0
@@ -601,24 +602,33 @@ Frame {
                 // 注意：这里不接 Up/Down——纵向列表的上下导航由
                 // keyNavigationEnabled 负责，接了反而会吞掉原生移动。
                 Keys.onReturnPressed: function(event) {
+                    if (event.modifiers !== Qt.NoModifier
+                            && event.modifiers !== Qt.KeypadModifier
+                            && event.modifiers !== Qt.ControlModifier) return
                     root._activateCurrentRow(
                         (event.modifiers & Qt.ControlModifier) !== 0)
                     event.accepted = true
                 }
                 Keys.onEnterPressed: function(event) {
+                    if (event.modifiers !== Qt.NoModifier
+                            && event.modifiers !== Qt.KeypadModifier
+                            && event.modifiers !== Qt.ControlModifier) return
                     root._activateCurrentRow(
                         (event.modifiers & Qt.ControlModifier) !== 0)
                     event.accepted = true
                 }
                 Keys.onSpacePressed: function(event) {
+                    if (event.modifiers !== Qt.NoModifier && event.modifiers !== Qt.KeypadModifier) return
                     root._activateCurrentRow(false)
                     event.accepted = true
                 }
                 Keys.onLeftPressed: function(event) {
+                    if (event.modifiers !== Qt.NoModifier && event.modifiers !== Qt.KeypadModifier) return
                     root._setCurrentGroupExpanded(false)
                     event.accepted = true
                 }
                 Keys.onRightPressed: function(event) {
+                    if (event.modifiers !== Qt.NoModifier && event.modifiers !== Qt.KeypadModifier) return
                     root._setCurrentGroupExpanded(true)
                     event.accepted = true
                 }

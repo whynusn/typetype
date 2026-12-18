@@ -243,7 +243,7 @@ def test_dialogs_escape_to_close_wired_like_h9():
         assert "focus: true" in code
         assert "closePolicy: QQC.Popup.CloseOnEscape" in code
         assert (
-            "Keys.onEscapePressed: function(event) { root.close(); event.accepted = true }"
+            "Keys.onEscapePressed: function(event) { if (event.modifiers !== Qt.NoModifier && event.modifiers !== Qt.KeypadModifier) return; root.close(); event.accepted = true }"
             in code
         )
     # 嵌套删除确认弹窗：closePolicy 同款；内容只有一个 Text（无可聚焦

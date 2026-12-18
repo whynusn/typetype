@@ -330,10 +330,12 @@ Item {
                                 }
                             }
                             Keys.onUpPressed: function(event) {
+                                if ((event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)) !== 0) return
                                 _adjustByKeyboard(-1, event.modifiers)
                                 event.accepted = true
                             }
                             Keys.onDownPressed: function(event) {
+                                if ((event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)) !== 0) return
                                 _adjustByKeyboard(1, event.modifiers)
                                 event.accepted = true
                             }

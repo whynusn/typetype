@@ -539,7 +539,7 @@ Dialog {
         // 获焦时生效；框内控件获焦时按 Esc，事件经冒泡到达内容根（Item，
         // 可挂 Keys），在这里关窗。层叠对话框逐层关：顶层关后焦点回到
         // 下一层，再按 Esc 同样从这里关。
-        Keys.onEscapePressed: function(event) { root.close(); event.accepted = true }
+        Keys.onEscapePressed: function(event) { if (event.modifiers !== Qt.NoModifier && event.modifiers !== Qt.KeypadModifier) return; root.close(); event.accepted = true }
 
         // ADR-438（R4 第二遍，A1）：删掉页头“注册表只做发现，不做
         // 信任”长句——信任关系由布局说：签名状态行置顶（本列第一项）
@@ -642,6 +642,7 @@ Dialog {
                 // ADR-439（R4 第三遍）：Down 直接把焦点送进列表（焦点行
                 // 从首行起），与 RepoEntriesPanel 搜索框同款。
                 Keys.onDownPressed: function(event) {
+                    if ((event.modifiers & (Qt.AltModifier | Qt.MetaModifier)) !== 0) return
                     discoveryList.forceActiveFocus()
                     if (discoveryList.currentIndex < 0 && discoveryList.count > 0)
                         discoveryList.currentIndex = 0
@@ -824,14 +825,17 @@ Dialog {
             // Enter/Space：订阅当前行（失败行再按即重试）；上下键留给
             // keyNavigationEnabled，不另接 onUp/onDown。
             Keys.onReturnPressed: function(event) {
+                if (event.modifiers !== Qt.NoModifier && event.modifiers !== Qt.KeypadModifier) return
                 root._subscribeCurrentRow()
                 event.accepted = true
             }
             Keys.onEnterPressed: function(event) {
+                if (event.modifiers !== Qt.NoModifier && event.modifiers !== Qt.KeypadModifier) return
                 root._subscribeCurrentRow()
                 event.accepted = true
             }
             Keys.onSpacePressed: function(event) {
+                if (event.modifiers !== Qt.NoModifier && event.modifiers !== Qt.KeypadModifier) return
                 root._subscribeCurrentRow()
                 event.accepted = true
             }

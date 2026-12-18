@@ -194,6 +194,7 @@ Frame {
             // ADR-449（R4 第三遍，I11）：搜索框 Down 进列表（此前搜索框
             // Tab 下来无路进列表）。
             Keys.onDownPressed: function(event) {
+                if ((event.modifiers & (Qt.AltModifier | Qt.MetaModifier)) !== 0) return
                 if (listView.count > 0) {
                     listView.forceActiveFocus()
                     event.accepted = true
@@ -242,9 +243,9 @@ Frame {
             }
             // Enter/Space：选中当前行（与鼠标点行同一入口）；上下键留给
             // keyNavigationEnabled，不另接 onUp/onDown。
-            Keys.onReturnPressed: function(event) { _selectCurrentRow(); event.accepted = true }
-            Keys.onEnterPressed: function(event) { _selectCurrentRow(); event.accepted = true }
-            Keys.onSpacePressed: function(event) { _selectCurrentRow(); event.accepted = true }
+            Keys.onReturnPressed: function(event) { if (event.modifiers !== Qt.NoModifier && event.modifiers !== Qt.KeypadModifier) return; _selectCurrentRow(); event.accepted = true }
+            Keys.onEnterPressed: function(event) { if (event.modifiers !== Qt.NoModifier && event.modifiers !== Qt.KeypadModifier) return; _selectCurrentRow(); event.accepted = true }
+            Keys.onSpacePressed: function(event) { if (event.modifiers !== Qt.NoModifier && event.modifiers !== Qt.KeypadModifier) return; _selectCurrentRow(); event.accepted = true }
             // ADR-829：PageUp/PageDown 翻页、Home/End 首末行
             // （keyNavigationEnabled 只接上下单步）。
             Keys.onPressed: function(event) {

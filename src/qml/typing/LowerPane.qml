@@ -127,7 +127,11 @@ QQC.Pane {
                     event.accepted = true;
                     return;
                 }
-                if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                // ADR-838：Enter 暂停只认无修饰、Ctrl 组合须恰为
+                // Ctrl/Meta 单独（口径见 TypingShortcuts.handleKeyPress）。
+                if ((event.modifiers === Qt.NoModifier
+                        || event.modifiers === Qt.KeypadModifier)
+                        && (event.key === Qt.Key_Return || event.key === Qt.Key_Enter)) {
                     event.accepted = true;
                     if (appBridge)
                         appBridge.toggleTypingPause();
@@ -139,7 +143,8 @@ QQC.Pane {
                 }
                 // Ctrl+R/O/U/P 由 TypingPage 的 Shortcut（WindowShortcut）接管，此处只保留
                 // 未被 Shortcut 声明的 V/L；同名分支会被 shortcut-override 遮蔽成死代码。
-                var shortcutPressed = (event.modifiers & Qt.ControlModifier) || (event.modifiers & Qt.MetaModifier);
+                var shortcutPressed = event.modifiers === Qt.ControlModifier
+                    || event.modifiers === Qt.MetaModifier;
                 if (shortcutPressed) {
                     if (event.key === Qt.Key_V) {
                         event.accepted = true;

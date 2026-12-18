@@ -78,8 +78,9 @@ def test_i1_dialogs_have_h9_triple():
             f"{path.name} {dialog_id} 缺 closePolicy"
         )
         assert (
-            f"Keys.onEscapePressed: function(event) {{ {close_target}.close(); event.accepted = true }}"
-            in block
+            f"Keys.onEscapePressed: function(event) {{ if (event.modifiers !== Qt.NoModifier "
+            f"&& event.modifiers !== Qt.KeypadModifier) return; {close_target}.close(); "
+            f"event.accepted = true }}" in block
         ), f"{path.name} {dialog_id} 缺 Keys 兜底"
         assert "NoAutoClose" in _read(path), f"{path.name} 缺 H9 注释"
 

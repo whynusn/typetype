@@ -392,7 +392,7 @@ Dialog {
                         : 420 * Utils.textScale)
         spacing: 8
         // HCI H9（ADR-433）：Esc 关窗兜底（见发现页同款注释）。
-        Keys.onEscapePressed: function(event) { root.close(); event.accepted = true }
+        Keys.onEscapePressed: function(event) { if (event.modifiers !== Qt.NoModifier && event.modifiers !== Qt.KeypadModifier) return; root.close(); event.accepted = true }
 
         // ADR-438（R4 第二遍，C1）：输入框上方的长句说明删了——输入框
         // placeholder 已有格式示例（https://example.com/ott-repo.json）。

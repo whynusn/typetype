@@ -115,9 +115,11 @@ def test_dialogs_close_on_escape():
         assert code.count("Keys.onEscapePressed") == 1, (
             f"{path.name} 的 Esc 兜底须恰好一处"
         )
+        # ADR-838：Esc 只认无修饰（带修饰组合不关窗）。
         assert (
-            "Keys.onEscapePressed: function(event) { root.close(); event.accepted = true }"
-            in code
+            "Keys.onEscapePressed: function(event) { if (event.modifiers !== Qt.NoModifier"
+            " && event.modifiers !== Qt.KeypadModifier) return; root.close();"
+            " event.accepted = true }" in code
         ), f"{path.name} 的 Esc 兜底须调 root.close()"
         head = code.split("ColumnLayout {", 1)[0]
         assert "Keys.onEscapePressed" not in head, (

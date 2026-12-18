@@ -384,7 +384,7 @@ ColumnLayout {
             // ADR-448（R4 第三遍，I1）：Esc 关窗兜底——closePolicy 只在
             // 对话框本身获焦时生效；框内控件获焦时按 Esc，事件经冒泡到达
             // 内容根（Item，可挂 Keys），在这里关窗（H9 同款）。
-            Keys.onEscapePressed: function(event) { wenlaiLoginDialog.close(); event.accepted = true }
+            Keys.onEscapePressed: function(event) { if (event.modifiers !== Qt.NoModifier && event.modifiers !== Qt.KeypadModifier) return; wenlaiLoginDialog.close(); event.accepted = true }
 
             TextField {
                 Accessible.name: qsTr("用户名")

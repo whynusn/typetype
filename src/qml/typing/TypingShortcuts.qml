@@ -35,17 +35,29 @@ Item {
     // 由 TypingPage 的 Keys.onPressed 调用：保留原 handleKeyPressEvent 的
     // 全部分支与守卫，只把动作换成信号。
     function handleKeyPress(event) {
-        var shortcutPressed = (event.modifiers & Qt.ControlModifier) || (event.modifiers & Qt.MetaModifier);
+        // ADR-838：修饰键口径与 ADR-832/835 对齐——Enter/F2/F3/F4
+        // 只认无修饰（此前 Alt+F4 乱序而不是关窗、Shift+F3 重打、
+        // Ctrl+Enter 暂停，探针实证）；Ctrl 组合须恰为 Ctrl 或
+        // Meta 单独（此前 Ctrl+Shift+V 粘贴纯文本惯例组合被当
+        // 剪贴板载文、Ctrl+Alt+V 同样误触）。缩放键例外放行
+        // Shift：+ 号本身在多数布局要 Shift 才能打出。
+        var plain = event.modifiers === Qt.NoModifier
+            || event.modifiers === Qt.KeypadModifier;
+        var shortcutPressed = event.modifiers === Qt.ControlModifier
+            || event.modifiers === Qt.MetaModifier;
+        var zoomPressed = shortcutPressed
+            || event.modifiers === (Qt.ControlModifier | Qt.ShiftModifier)
+            || event.modifiers === (Qt.MetaModifier | Qt.ShiftModifier);
 
         // --- Enter 暂停 / 继续 ---
-        if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+        if (plain && (event.key === Qt.Key_Return || event.key === Qt.Key_Enter)) {
             root.pauseToggled();
             event.accepted = true;
             return;
         }
 
         // 检测是否按下了平台快捷键修饰键（Windows/Linux: Ctrl, macOS: Command）
-        if (shortcutPressed) {
+        if (zoomPressed) {
             if (event.key === Qt.Key_Plus || event.key === Qt.Key_Equal) {
                 // 放大
                 root.zoomInRequested();
@@ -58,19 +70,19 @@ Item {
         }
 
         // --- F2 按键响应（载文设置）---
-        if (event.key === Qt.Key_F2) {
+        if (plain && event.key === Qt.Key_F2) {
             root.sliceConfigRequested();
             event.accepted = true;
         }
 
         // --- F3 按键响应 ---
-        if (event.key === Qt.Key_F3) {
+        if (plain && event.key === Qt.Key_F3) {
             root.retypeRequested();
             event.accepted = true;
         }
 
         // --- F4 按键响应 ---
-        if (event.key === Qt.Key_F4) {
+        if (plain && event.key === Qt.Key_F4) {
             root.shuffleRequested();
             event.accepted = true;
         }

@@ -163,7 +163,7 @@ Dialog {
         Layout.fillHeight: true
         spacing: 8
         // HCI H9（ADR-433）：Esc 关窗兜底（见发现页同款注释）。
-        Keys.onEscapePressed: function(event) { root.close(); event.accepted = true }
+        Keys.onEscapePressed: function(event) { if (event.modifiers !== Qt.NoModifier && event.modifiers !== Qt.KeypadModifier) return; root.close(); event.accepted = true }
 
         RowLayout {
             Layout.fillWidth: true
@@ -243,15 +243,20 @@ Dialog {
             }
             // Enter：打开管理（pending 行直达信任确认）；Space：切换启用
             // 开关；上下键留给 keyNavigationEnabled，不另接 onUp/onDown。
+            // ADR-838：激活/切换只认无修饰（Ctrl/Alt/Shift+Space 此前
+            // 照样切换启用，口径与 ADR-832/835 按钮族一致）。
             Keys.onReturnPressed: function(event) {
+                if (event.modifiers !== Qt.NoModifier && event.modifiers !== Qt.KeypadModifier) return
                 root._activateCurrentRow()
                 event.accepted = true
             }
             Keys.onEnterPressed: function(event) {
+                if (event.modifiers !== Qt.NoModifier && event.modifiers !== Qt.KeypadModifier) return
                 root._activateCurrentRow()
                 event.accepted = true
             }
             Keys.onSpacePressed: function(event) {
+                if (event.modifiers !== Qt.NoModifier && event.modifiers !== Qt.KeypadModifier) return
                 root._toggleCurrentRowEnabled()
                 event.accepted = true
             }

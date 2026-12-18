@@ -66,15 +66,15 @@ def test_i3_history_table_keyboard_copy():
     code = _code(_read(HISTORY))
     assert "function _copyRow(row)" in code
     assert (
-        "Keys.onReturnPressed: function(event) { root._copyRow(root._currentRow); event.accepted = true }"
+        "Keys.onReturnPressed: function(event) { if (event.modifiers !== Qt.NoModifier && event.modifiers !== Qt.KeypadModifier) return; root._copyRow(root._currentRow); event.accepted = true }"
         in code
     )
     assert (
-        "Keys.onEnterPressed: function(event) { root._copyRow(root._currentRow); event.accepted = true }"
+        "Keys.onEnterPressed: function(event) { if (event.modifiers !== Qt.NoModifier && event.modifiers !== Qt.KeypadModifier) return; root._copyRow(root._currentRow); event.accepted = true }"
         in code
     )
     assert (
-        "Keys.onSpacePressed: function(event) { root._copyRow(root._currentRow); event.accepted = true }"
+        "Keys.onSpacePressed: function(event) { if (event.modifiers !== Qt.NoModifier && event.modifiers !== Qt.KeypadModifier) return; root._copyRow(root._currentRow); event.accepted = true }"
         in code
     )
     assert "Qt.Key_C" in code
@@ -110,15 +110,15 @@ def test_i4_info_card_is_keyboard_expandable():
     assert "activeFocusOnTab: true" in code
     assert "function _toggleExpanded()" in code
     assert (
-        "Keys.onReturnPressed: function(event) { _toggleExpanded(); event.accepted = true }"
+        "Keys.onReturnPressed: function(event) { if (event.modifiers !== Qt.NoModifier && event.modifiers !== Qt.KeypadModifier) return; _toggleExpanded(); event.accepted = true }"
         in code
     )
     assert (
-        "Keys.onEnterPressed: function(event) { _toggleExpanded(); event.accepted = true }"
+        "Keys.onEnterPressed: function(event) { if (event.modifiers !== Qt.NoModifier && event.modifiers !== Qt.KeypadModifier) return; _toggleExpanded(); event.accepted = true }"
         in code
     )
     assert (
-        "Keys.onSpacePressed: function(event) { _toggleExpanded(); event.accepted = true }"
+        "Keys.onSpacePressed: function(event) { if (event.modifiers !== Qt.NoModifier && event.modifiers !== Qt.KeypadModifier) return; _toggleExpanded(); event.accepted = true }"
         in code
     )
     # 无内容时不展开（与鼠标同守卫）。
@@ -158,15 +158,15 @@ def test_i11_list_keyboard_select_and_focus_ring():
     code = _code(_read(LIST_PANEL))
     assert "function _selectCurrentRow()" in code
     assert (
-        "Keys.onReturnPressed: function(event) { _selectCurrentRow(); event.accepted = true }"
+        "Keys.onReturnPressed: function(event) { if (event.modifiers !== Qt.NoModifier && event.modifiers !== Qt.KeypadModifier) return; _selectCurrentRow(); event.accepted = true }"
         in code
     )
     assert (
-        "Keys.onEnterPressed: function(event) { _selectCurrentRow(); event.accepted = true }"
+        "Keys.onEnterPressed: function(event) { if (event.modifiers !== Qt.NoModifier && event.modifiers !== Qt.KeypadModifier) return; _selectCurrentRow(); event.accepted = true }"
         in code
     )
     assert (
-        "Keys.onSpacePressed: function(event) { _selectCurrentRow(); event.accepted = true }"
+        "Keys.onSpacePressed: function(event) { if (event.modifiers !== Qt.NoModifier && event.modifiers !== Qt.KeypadModifier) return; _selectCurrentRow(); event.accepted = true }"
         in code
     )
     assert "root.itemClicked(item.originalIndex)" in code

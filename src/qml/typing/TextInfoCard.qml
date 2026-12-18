@@ -35,9 +35,9 @@ Frame {
         : qsTr("%1字").arg(root.charCount)
     Accessible.checkable: root.content.length > 0
     Accessible.checked: root.content.length > 0 && root._expanded
-    Keys.onReturnPressed: function(event) { _toggleExpanded(); event.accepted = true }
-    Keys.onEnterPressed: function(event) { _toggleExpanded(); event.accepted = true }
-    Keys.onSpacePressed: function(event) { _toggleExpanded(); event.accepted = true }
+    Keys.onReturnPressed: function(event) { if (event.modifiers !== Qt.NoModifier && event.modifiers !== Qt.KeypadModifier) return; _toggleExpanded(); event.accepted = true }
+    Keys.onEnterPressed: function(event) { if (event.modifiers !== Qt.NoModifier && event.modifiers !== Qt.KeypadModifier) return; _toggleExpanded(); event.accepted = true }
+    Keys.onSpacePressed: function(event) { if (event.modifiers !== Qt.NoModifier && event.modifiers !== Qt.KeypadModifier) return; _toggleExpanded(); event.accepted = true }
 
     function _toggleExpanded() {
         if (root.content.length > 0)
@@ -186,6 +186,7 @@ Frame {
                 Accessible.role: Accessible.Pane
                 Accessible.name: qsTr("文本预览")
                 Keys.onPressed: function(event) {
+                    if ((event.modifiers & (Qt.AltModifier | Qt.MetaModifier)) !== 0) return
                     var action = ""
                     if (event.key === Qt.Key_Up) action = "up"
                     else if (event.key === Qt.Key_Down) action = "down"
