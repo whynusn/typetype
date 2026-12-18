@@ -5042,7 +5042,7 @@ class Bridge(QObject):
 
         dialog = QFileDialog()
         dialog.setFileMode(QFileDialog.FileMode.ExistingFile)
-        dialog.setNameFilter("文本文件 (*.txt)")
+        dialog.setNameFilter("文本文件 (*.txt *.md *.markdown)")
         dialog.setWindowTitle("导入文本文件")
         if dialog.exec():
             files = dialog.selectedFiles()
@@ -5078,13 +5078,14 @@ class Bridge(QObject):
     def loadDroppedTextFile(self, url: str) -> bool:
         """拖放导入文本（ADR-841）：QML DropArea 传 file:// URL。
 
-        只认 .txt（与对话框过滤器同口径）；不认的直接返回
+        只认 .txt/.md/.markdown（与对话框过滤器同口径，
+        ADR-847）；不认的直接返回
         False 且不发信号——页面已有表单内容不被误拖清掉。
         认下的文件走与对话框同一条预览回流，读失败发空预览/
         空路径（页面弹导入失败，与对话框一致）。返回 True
         表示已受理（不保证读成功，成败看信号）。
         """
-        file_path = self._dropped_file_path(url, (".txt",))
+        file_path = self._dropped_file_path(url, (".txt", ".md", ".markdown"))
         if not file_path:
             return False
         self._emit_text_file_preview(file_path)

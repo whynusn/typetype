@@ -69,7 +69,7 @@ def test_load_dropped_rejects_without_signals():
     bridge, captured = _bridge_with_capture()
     for bad in (
         "",
-        "file:///tmp/readme.md",
+        "file:///tmp/readme.pdf",  # ADR-847 起 .md 已扩认
         "https://example.com/x.txt",
         "file:///tmp/noext",
         None,

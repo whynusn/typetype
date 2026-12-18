@@ -1,0 +1,80 @@
+"""ADR-847：.md/.markdown 文本导入（对话框与拖放同口径）。
+
+Markdown 本就是纯文本，下游预览/上传落盘对源文件扩展名
+无依赖；此前对话框过滤器与拖放都只认 .txt，.md 只能改
+扩展名或复制粘贴。本轮三处同改：对话框过滤器、
+UploadDropArea 文本判定、桥接 loadDroppedTextFile 后缀集。
+标记不剥、原样进预览；无扩展名与 .mdx 不扩。
+"""
+
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def _read(rel):
+    return (ROOT / rel).read_text(encoding="utf-8")
+
+
+def _bridge_with_capture():
+    from src.backend.presentation.bridge import Bridge
+
+    bridge = Bridge.__new__(Bridge)
+    captured = []
+    bridge._emit_text_file_preview = captured.append
+    return bridge, captured
+
+
+def test_load_dropped_accepts_markdown_urls():
+    bridge, captured = _bridge_with_capture()
+    assert bridge.loadDroppedTextFile("file:///tmp/notes.md")
+    assert captured == ["/tmp/notes.md"]
+    assert bridge.loadDroppedTextFile("file:///tmp/long%20form.markdown")
+    assert captured[-1] == "/tmp/long form.markdown"
+    # 大小写不敏感，与 .TXT 同口径
+    assert bridge.loadDroppedTextFile("file:///tmp/README.MD")
+    assert captured[-1] == "/tmp/README.MD"
+    # .txt 不回归
+    assert bridge.loadDroppedTextFile("file:///tmp/a.txt")
+    assert captured[-1] == "/tmp/a.txt"
+
+
+def test_load_dropped_still_rejects_non_text():
+    bridge, captured = _bridge_with_capture()
+    for bad in (
+        "file:///tmp/component.mdx",  # 带 JSX，不是纯文本
+        "file:///tmp/doc.pdf",
+        "file:///tmp/noext",
+        "file:///tmp/a.md.exe",
+        "https://example.com/x.md",
+    ):
+        assert bridge.loadDroppedTextFile(bad) is False
+    assert captured == []
+
+
+def test_dialog_drop_and_bridge_same_suffixes():
+    bridge_src = _read("src/backend/presentation/bridge.py")
+    assert '"文本文件 (*.txt *.md *.markdown)"' in bridge_src
+    assert 'self._dropped_file_path(url, (".txt", ".md", ".markdown"))' in bridge_src
+    drop_src = _read("src/qml/upload/UploadDropArea.qml")
+    assert r"/\.(txt|md|markdown)$/i" in drop_src
+    # kind 仍为 text：图标/分发/只取第一个全不变
+    assert 'fileKind = "text"' in drop_src
+
+
+def test_markdown_preview_shares_dialog_path(tmp_path):
+    from types import SimpleNamespace
+
+    from src.backend.presentation.bridge import Bridge
+
+    target = tmp_path / "练习.md"
+    target.write_text("# 标题\n正文一行\n", encoding="utf-8")
+    loaded, paths = [], []
+    fake = SimpleNamespace(
+        textFileLoaded=SimpleNamespace(emit=loaded.append),
+        textFilePathLoaded=SimpleNamespace(emit=paths.append),
+    )
+    Bridge._emit_text_file_preview(fake, str(target))
+    # 标记原样保留进预览，用户自己决定是否导入
+    assert loaded == ["# 标题\n正文一行"]
+    assert paths == [str(target)]

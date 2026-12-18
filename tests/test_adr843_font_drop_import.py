@@ -88,7 +88,8 @@ def test_load_dropped_font_rejects_without_signals():
 def test_text_and_font_share_path_parser():
     s = _read("src/backend/presentation/bridge.py")
     assert "def _dropped_file_path" in s
-    assert 'self._dropped_file_path(url, (".txt",))' in s
+    # ADR-847：文本扩认 .md/.markdown
+    assert 'self._dropped_file_path(url, (".txt", ".md", ".markdown"))' in s
     assert 'self._dropped_file_path(url, (".ttf", ".otf"))' in s
     # 字体对话框过滤器与拖放口径一致
     assert '"字体文件 (*.ttf *.otf)"' in s

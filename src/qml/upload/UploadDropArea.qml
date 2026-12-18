@@ -3,7 +3,7 @@ import RinUI
 
 // UploadDropArea.qml — 文件拖放区（ADR-841，ADR-842 提升窗口级，
 // ADR-843 扩认字体，ADR-844 字体批量，ADR-845 扩认快照，
-// ADR-846 扩认纯文本）
+// ADR-846 扩认纯文本，ADR-847 扩认 .md/.markdown）
 // 此前导入本地文本只有「从文件导入」按钮一条路：把 .txt 从文件
 // 管理器拖到窗口上毫无反应（全仓无 DropArea）。本组件由
 // shell/MainDropImport 覆盖整个窗口：拖入可认文件时整窗描边 +
@@ -17,11 +17,13 @@ import RinUI
 // （合并/恢复都是写操作，拖放不替用户决定，ADR-845）；
 // 纯文本（浏览器/编辑器选中文字）发 textDropped，跳跟打页
 // 调 loadDroppedText 与 Ctrl+V 剪贴板载文同路（ADR-846）。
+// 文本认 .txt/.md/.markdown（ADR-847，与导入对话框过滤器
+// 同口径，Markdown 本就是纯文本，标记原样保留、预览可见）。
 // 类型由列表里第一个可认文件决定（混合拖入按用户排列顺序）；
 // 字体是库条目、彼此独立，同批字体全部导入，覆盖层图标
 // 角标显示个数（>1 时），松手前就知道会收几个；文本是单
 // 文档预览确认流，只取第一个 .txt（角标不出现）。
-// 非 .txt/.ttf/.otf/.json 且无纯文本在 onEntered 就拒绝，
+// 非 .txt/.md/.markdown/.ttf/.otf/.json 且无纯文本在 onEntered 就拒绝，
 // 光标显示禁止，不进 onDropped、不弹错误通知。带
 // uri-list 的拖拽只认文件：拖链接/图片（uri-list 是
 // https、text/plain 是地址）不把地址当正文载入。
@@ -53,7 +55,7 @@ DropArea {
             if (!/^file:/i.test(url))
                 continue;
             var fileKind = "";
-            if (/\.txt$/i.test(url))
+            if (/\.(txt|md|markdown)$/i.test(url))
                 fileKind = "text";
             else if (/\.(ttf|otf)$/i.test(url))
                 fileKind = "font";
