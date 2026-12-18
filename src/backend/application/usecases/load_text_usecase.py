@@ -3,6 +3,12 @@ import re
 
 from ...config.text_source_config import TextSourceEntry
 from ...ports.clipboard import ClipboardReader
+from ...utils.file_read import (
+    MAX_LOCAL_TEXT_BYTES,
+    FileTooLargeError,
+    decode_local_text,
+    read_bytes_limited,
+)
 from ...utils.safe_numbers import clean_bounded_text, clean_text_id
 from ...utils.text_normalize import prepare_typing_text
 from ..gateways.text_source_gateway import TextSourceGateway
@@ -109,13 +115,95 @@ class LoadTextUseCase:
             ),
         )
 
+    # 剪贴板文件载文认的扩展名（ADR-849）：与导入对话框/
+    # 拖放文本同口径（ADR-847）。
+    _CLIPBOARD_TEXT_SUFFIXES = (".txt", ".md", ".markdown")
+
     def load_from_clipboard(self) -> LoadTextResult:
-        """从剪贴板加载文本。"""
+        """从剪贴板加载文本。
+
+        剪贴板里是文件管理器复制的本地文件（text/uri-list
+        含 file://）时按文件载文（ADR-849）：第一个可认
+        文本文件（.txt/.md/.markdown）读内容载入，来源标签
+        记文件名；只有不可认文件时明说拒绝——文件复制的
+        text/plain 往往是路径串，绝不把路径当正文打。
+        无 file://（纯文本/链接复制）走原文本路不变。
+        """
+        file_urls = [
+            url for url in self._clipboard_urls() if url.lower().startswith("file:")
+        ]
+        if file_urls:
+            for url in file_urls:
+                path = self._clipboard_file_path(url)
+                if path:
+                    return self._load_from_clipboard_file(path)
+            return LoadTextResult(
+                success=False,
+                text="",
+                error_message="剪贴板中的文件不是可载入的文本文件",
+            )
         raw = self._clipboard_reader.text()
         return self._load_from_raw_text(
             raw if isinstance(raw, str) else "",
             source_label="剪贴板",
             empty_message="当前剪贴板无文本内容",
+        )
+
+    def _clipboard_urls(self) -> list[str]:
+        """读剪贴板 URL 列表；旧 reader/毒化回包一律回空。"""
+        urls_fn = getattr(self._clipboard_reader, "urls", None)
+        if not callable(urls_fn):
+            return []
+        try:
+            urls = urls_fn()
+        except Exception:
+            return []
+        if not isinstance(urls, (list, tuple)):
+            return []
+        return [url for url in urls[:64] if isinstance(url, str) and url]
+
+    @classmethod
+    def _clipboard_file_path(cls, url: str) -> str:
+        """file:// URL → 本地文本文件路径；不认回空串。
+
+        解析口径与桥接拖放 _dropped_file_path 一致（unquote
+        还原、Windows 盘符/UNC、扩展名大小写不敏感）。
+        """
+        from urllib.parse import unquote, urlparse
+
+        parsed = urlparse(url)
+        if parsed.scheme.lower() != "file":
+            return ""
+        file_path = unquote(parsed.path)
+        if parsed.netloc and parsed.netloc.lower() != "localhost":
+            file_path = f"//{parsed.netloc}{file_path}"
+        elif len(file_path) >= 3 and file_path[0] == "/" and file_path[2] == ":":
+            file_path = file_path[1:]
+        if not file_path.lower().endswith(cls._CLIPBOARD_TEXT_SUFFIXES):
+            return ""
+        return file_path
+
+    def _load_from_clipboard_file(self, path: str) -> LoadTextResult:
+        """读剪贴板文本文件内容载文（有界读 + 本地编码口径）。"""
+        import os
+
+        name = os.path.basename(path) or "剪贴板"
+        try:
+            raw = decode_local_text(read_bytes_limited(path, MAX_LOCAL_TEXT_BYTES))
+        except FileTooLargeError:
+            return LoadTextResult(
+                success=False, text="", error_message="剪贴板中的文本文件过大"
+            )
+        except (OSError, ValueError):
+            return LoadTextResult(
+                success=False,
+                text="",
+                error_message="无法读取剪贴板中的文本文件",
+            )
+        return self._load_from_raw_text(
+            raw,
+            source_label=name,
+            empty_message="剪贴板中的文本文件为空",
         )
 
     def load_from_dropped_text(self, raw: object) -> LoadTextResult:

@@ -12,6 +12,9 @@ from ..utils.subprocess_output import run_bounded
 # （ADR-664）。超限不截断（截断的剪贴板文本静默丢内容），按
 # wl-paste 失败回退 Qt 剪贴板。
 CLIPBOARD_MAX_BYTES = 32 * 1024 * 1024
+# uri-list 上限（ADR-849）：路径列表正常体量在 KiB 量级，
+# 1 MiB 足够上万个文件；超限按 wl-paste 失败回退 Qt。
+CLIPBOARD_URLS_MAX_BYTES = 1024 * 1024
 
 
 class WaylandClipboardReader(ClipboardReader):
@@ -43,6 +46,43 @@ class WaylandClipboardReader(ClipboardReader):
         if bounded.timed_out or bounded.stdout_overflow or bounded.returncode != 0:
             return None
         return bounded.stdout.decode("utf-8", errors="replace") or None
+
+    def _wl_paste_urls(self) -> list[str] | None:
+        """wl-paste 读 text/uri-list；失败/超时/超限/无条目返回 None 走 Qt 回退。"""
+        try:
+            bounded = run_bounded(
+                ["wl-paste", "--type", "text/uri-list"],
+                timeout=2,
+                stdout_limit=CLIPBOARD_URLS_MAX_BYTES,
+                stderr_limit=64 * 1024,
+            )
+        except OSError:
+            return None
+        if bounded.timed_out or bounded.stdout_overflow or bounded.returncode != 0:
+            return None
+        urls = [
+            line.strip()
+            for line in bounded.stdout.decode("utf-8", errors="replace").splitlines()
+            if line.strip() and not line.strip().startswith("#")
+        ]
+        return urls or None
+
+    def urls(self) -> list[str]:
+        """Return clipboard URLs, preferring wl-paste on Wayland (ADR-849)."""
+        if self._wayland_display:
+            pasted = self._wl_paste_urls()
+            if pasted:
+                return pasted
+
+        if self._qt_clipboard is None:
+            return []
+        try:
+            mime = self._qt_clipboard.mimeData()
+            if mime is None or not mime.hasUrls():
+                return []
+            return [url.toString() for url in mime.urls()]
+        except Exception:
+            return []
 
     def text(self) -> str:
         """Return clipboard text, preferring wl-paste on Wayland."""

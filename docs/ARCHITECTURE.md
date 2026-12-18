@@ -180,7 +180,7 @@ XDG_CONFIG_HOME/XDG_DATA_HOME 会让"只改 HOME"的隔离形同虚设**，必�
 
 | 入口 | 文件 | 触发方式 | 分类 | 分段模式 | 乱序 |
 |:--- |:--- |:--- |:--- |:---|:---|
-| 剪贴板 | `ToolLine.qml` 按钮 | Ctrl+V | 本地 | ✅ | ✅ |
+| 剪贴板 | `ToolLine.qml` 按钮 | Ctrl+V（纯文本或复制的 .txt/.md/.markdown 文件，ADR-849） | 本地 | ✅ | ✅ |
 | 载文中心 | `TextLoadHubPage.qml` | 侧边栏 / F2（自定义） | 本地 + OTT 订阅 | ✅ | ✅ |
 | 晴发文 | `TypingPage.qml` Ctrl+R | 快捷键 / 工具栏按钮 | **第三方网络** | **服务端分段** ¹ | ❌ |
 | AI 智能推荐 | 设置页 / 工具栏按钮 | 手动触发 | **第三方网络**（LLM 出题） | ❌ | ❌ |
