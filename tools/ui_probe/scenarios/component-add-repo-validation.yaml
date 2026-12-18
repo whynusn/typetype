@@ -3,7 +3,7 @@ name: component-add-repo-validation
 description: >
   HCI H3 添加订阅输入校验（ADR-427）：空输入 / 非法 URL 点「确定」
   不再静默关窗——_submitUrl() 写红字、不调 bridge.addRepo（以
-  _awaitingAdd/_awaitingUrl 为提交记录）；合法 https:// 与 file://
+  _awaitingAdd/_awaitingUrl 为提交记录）；合法 https://、file:// 与 GitHub 仓库主页地址（ADR-850 转 raw 规范形）
   才提交。注意：离屏组件模式下 Dialog 打不开（无窗口附着），「确定」
   点后对话框仍在的断言由真机截图覆盖；本场景断言校验函数与提交守卫
   的同一状态表。file:// 是后端实支持的本地订阅形态（见 ADR-427），
@@ -26,7 +26,7 @@ steps:
     method: _submitUrl
     expect:
       prop_equals: {_error: "请先粘贴订阅地址", _awaitingAdd: false, _awaitingUrl: ""}
-  - name: 仓库主页地址提交：格式红字、不提交
+  - name: 仓库主页地址提交：转 raw manifest 规范形提交（ADR-850）
     action: set
     find: {objectName: addRepoUrlField}
     props: {text: "https://github.com/xxx/yyy"}
@@ -35,8 +35,13 @@ steps:
     method: _submitUrl
     expect:
       prop_equals:
-        _error: "地址格式不对：订阅地址一般以 https:// 开头、以 ott-repo.json 结尾，你粘贴的是不是仓库主页地址？"
-        _awaitingAdd: false
+        _error: ""
+        _awaitingAdd: true
+        _awaitingUrl: "https://raw.githubusercontent.com/xxx/yyy/HEAD/ott-repo.json"
+  - name: 重置提交守卫，验 http 路
+    action: set
+    find: {objectName: addRepoDialog}
+    props: {_awaitingAdd: false, _awaitingUrl: ""}
   - name: http 地址提交：格式红字、不提交
     action: set
     find: {objectName: addRepoUrlField}
@@ -46,7 +51,7 @@ steps:
     method: _submitUrl
     expect:
       prop_equals:
-        _error: "地址格式不对：订阅地址一般以 https:// 开头、以 ott-repo.json 结尾，你粘贴的是不是仓库主页地址？"
+        _error: "地址格式不对：请粘贴以 ott-repo.json 结尾的订阅地址，或 GitHub 仓库主页地址"
         _awaitingAdd: false
   - name: 改到合法地址：红字即清
     action: set

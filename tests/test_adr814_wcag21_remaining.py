@@ -30,7 +30,7 @@
 - 3.1.1 页面语言：界面为中文、无语言切换，读屏语言随
   系统，记残差。
 - 3.3.3 错误建议：达标——订阅地址格式错误给出修正
-  方向（https 开头/ott-repo.json 结尾/是不是仓库主页）。
+  方向（ott-repo.json 结尾或 GitHub 仓库主页，ADR-850）。
 """
 
 import re
@@ -182,5 +182,5 @@ def test_222_311_333_audit():
     assert "running: root.indeterminate && root.state === 0" in progress
     # 3.3.3 错误建议：订阅地址给出修正方向，不只说格式不对
     add_repo = _read("src/qml/hub/HubAddRepoDialog.qml")
-    assert "订阅地址一般以 https:// 开头、以 ott-repo.json 结尾" in add_repo
-    assert "是不是仓库主页地址" in add_repo
+    assert "请粘贴以 ott-repo.json 结尾的订阅地址" in add_repo
+    assert "或 GitHub 仓库主页地址" in add_repo

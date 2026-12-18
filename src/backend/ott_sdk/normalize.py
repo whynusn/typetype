@@ -26,6 +26,8 @@ ott_script_client / smart_router / update_checker）行为零改动。
   sha2-512（``0x13``）且摘要长度与声明一致、全长恰好耗尽。网关只用公开只读
   网关（ipfs.io / dweb.link / cf-ipfs.com），不引入账号与付费服务；
   仓内路径只从 GitHub raw / jsDelivr 形 URL 派生，其余 URL 不映射。
+- ``normalize_repo_subscription_url``（ADR-850）：GitHub 仓库
+  主页/clone/blob/tree 地址确定性转 raw manifest 地址，其余原样。
 - ``redact_url``：仅保留 scheme://hostname，端口、路径、查询、片段一律
   丢弃；无 scheme 或无 hostname 时返回 ``<invalid-url>``。
 - ``safe_int``：bool 一律回 default（``int(True)==1`` 属于意外接受）；
@@ -134,6 +136,163 @@ def to_jsdelivr_url(url: str) -> str | None:
     if _has_unsafe_url_chars(url) or ".." in path.split("/"):
         return None
     return f"https://cdn.jsdelivr.net/gh/{owner}/{repo}@{ref}/{path}"
+
+
+# GitHub 仓库地址 → manifest raw 地址（ADR-850）：用户从浏览器/
+# git clone 处复制到的多是仓库主页/clone/blob 地址，此前添加
+# 订阅只认以 ott-repo.json 结尾的地址，主页地址被拒并反问
+# 「是不是仓库主页地址」——能确定性转换的形态直接转，不让
+# 用户自己拼 raw 地址。主页/clone 形默认分支未知，用 HEAD
+# （GitHub API download_url 同形，服务端解析默认分支）；
+# blob/tree 形带显式 ref，原样保留。转换结果是
+# raw.githubusercontent.com 形，jsDelivr 降级与 tag 钉扎
+# （ADR-416）随之可用。非 GitHub/形态不确定（releases 等
+# 子页、保留路径、查询串带路径语义）一律原样返回，交
+# 调用方既有校验拒绝，不猜。
+_GITHUB_RESERVED_OWNERS = frozenset(
+    {
+        "about",
+        "account",
+        "collections",
+        "contact",
+        "customer-stories",
+        "dashboard",
+        "enterprise",
+        "events",
+        "explore",
+        "features",
+        "gist",
+        "import",
+        "issues",
+        "join",
+        "login",
+        "logout",
+        "marketplace",
+        "new",
+        "notifications",
+        "orgs",
+        "pricing",
+        "pulls",
+        "readme",
+        "search",
+        "security",
+        "settings",
+        "signup",
+        "site",
+        "sponsors",
+        "team",
+        "topics",
+        "trending",
+        "users",
+    }
+)
+_GITHUB_OWNER_RE = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?")
+_GITHUB_REPO_RE = re.compile(r"[A-Za-z0-9._-]+")
+_GITHUB_REF_RE = re.compile(r"[A-Za-z0-9._~+@-]+")
+_GITHUB_PATH_SEG_RE = re.compile(r"[A-Za-z0-9._~+@%()-]+")
+
+
+def _github_owner_repo(owner: str, repo: str) -> tuple[str, str] | None:
+    if repo.endswith(".git"):
+        repo = repo[:-4]
+    if owner.lower() in _GITHUB_RESERVED_OWNERS:
+        return None
+    if not _GITHUB_OWNER_RE.fullmatch(owner) or len(owner) > 39:
+        return None
+    if repo in ("", ".", "..") or not _GITHUB_REPO_RE.fullmatch(repo):
+        return None
+    if len(repo) > 100:
+        return None
+    return owner, repo
+
+
+def normalize_repo_subscription_url(url: object) -> str:
+    """GitHub 仓库主页/clone/blob/tree 地址 → raw manifest 地址。
+
+    认的形态（ADR-850）：``https://github.com/{owner}/{repo}``
+    （www/http/.git/尾斜杠/``?tab=``/``#`` 锚点同认）、
+    ``git@github.com:{owner}/{repo}[.git]``、
+    ``ssh://git@github.com/{owner}/{repo}[.git]``、
+    ``.../blob/{ref}/{path}/ott-repo.json``、
+    ``.../tree/{ref}[/{subdir}]``。其余输入原样返回
+    （非 str 回空串），不抛异常。
+    """
+    if not isinstance(url, str) or not url or len(url) > 4096:
+        return url if isinstance(url, str) else ""
+    if _has_unsafe_url_chars(url):
+        return url
+    text = url.strip()
+    # clone 形：git@github.com:owner/repo[.git]
+    if text.startswith("git@github.com:"):
+        parts = text[len("git@github.com:") :].strip("/").split("/")
+        if len(parts) == 2:
+            pair = _github_owner_repo(parts[0], parts[1])
+            if pair:
+                owner, repo = pair
+                return (
+                    f"https://raw.githubusercontent.com/{owner}/{repo}"
+                    "/HEAD/ott-repo.json"
+                )
+        return url
+    try:
+        parsed = urlparse(text)
+    except ValueError:
+        return url
+    host = (parsed.hostname or "").lower()
+    if host not in ("github.com", "www.github.com"):
+        return url
+    if parsed.password or (
+        parsed.username and not (parsed.scheme == "ssh" and parsed.username == "git")
+    ):
+        return url
+    try:
+        if parsed.port is not None:
+            return url
+    except ValueError:
+        return url
+    segments = [seg for seg in parsed.path.split("/") if seg]
+    if parsed.scheme == "ssh":
+        if parsed.username not in (None, "git") or len(segments) != 2:
+            return url
+        pair = _github_owner_repo(segments[0], segments[1])
+        if not pair:
+            return url
+        owner, repo = pair
+        return f"https://raw.githubusercontent.com/{owner}/{repo}/HEAD/ott-repo.json"
+    if parsed.scheme not in ("http", "https") or len(segments) < 2:
+        return url
+    pair = _github_owner_repo(segments[0], segments[1])
+    if not pair:
+        return url
+    owner, repo = pair
+    raw = f"https://raw.githubusercontent.com/{owner}/{repo}"
+    if len(segments) == 2:
+        # 主页形：?tab=readme / #readme 之类展示参数直接丢弃。
+        return f"{raw}/HEAD/ott-repo.json"
+    if parsed.query or parsed.fragment:
+        return url
+    kind, rest = segments[2], segments[3:]
+    if kind == "blob" and len(rest) >= 2 and rest[-1] == "ott-repo.json":
+        ref, path = rest[0], rest[1:]
+        if not _GITHUB_REF_RE.fullmatch(ref) or ref in (".", ".."):
+            return url
+        if any(
+            seg in (".", "..") or not _GITHUB_PATH_SEG_RE.fullmatch(seg) for seg in path
+        ):
+            return url
+        return f"{raw}/{ref}/" + "/".join(path)
+    if kind == "tree" and rest:
+        ref, subdir = rest[0], rest[1:]
+        if not _GITHUB_REF_RE.fullmatch(ref) or ref in (".", ".."):
+            return url
+        if any(
+            seg in (".", "..") or not _GITHUB_PATH_SEG_RE.fullmatch(seg)
+            for seg in subdir
+        ):
+            return url
+        suffix = ("/" + "/".join(subdir)) if subdir else ""
+        return f"{raw}/{ref}{suffix}/ott-repo.json"
+    return url
 
 
 # IPFS 第四镜像通道（ADR-463）：公开只读网关，不引入账号与付费服务。

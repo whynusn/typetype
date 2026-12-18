@@ -211,10 +211,11 @@ def test_h3_url_validation_rules():
     assert "function _urlValidationError(u) {" in code
     # 空输入。
     assert 'return qsTr("请先粘贴订阅地址")' in code
-    # 格式非法：人话红字，点出“是不是仓库主页地址”并指往注册表备选
-    # （「浏览注册表」按钮本就常驻对话框内，见下）。
-    assert "地址格式不对：订阅地址一般以 https:// 开头、以 ott-repo.json 结尾" in code
-    assert "你粘贴的是不是仓库主页地址？" in code
+    # 格式非法：人话红字，给出两种可粘贴形态并指往注册表备选
+    # （「浏览注册表」按钮本就常驻对话框内，见下）。ADR-850 起
+    # GitHub 仓库主页地址直接转 raw 订阅，不再反问用户。
+    assert "地址格式不对：请粘贴以 ott-repo.json 结尾的订阅地址" in code
+    assert "或 GitHub 仓库主页地址" in code
     # 合法形态：https:// 与 file:// 开头、ott-repo.json 结尾。
     assert 's.indexOf("https://") === 0' in code
     assert 's.indexOf("file://") === 0' in code

@@ -178,6 +178,70 @@ Dialog {
         return ""
     }
 
+    // ADR-850：GitHub 仓库主页/clone/blob/tree 地址转 raw
+    // manifest 地址，与后端 normalize_repo_subscription_url
+    // 同口径（后端还会再转一次兜底；这里先转是为了提交前
+    // 校验与 _awaitingUrl 等待匹配都按规范形走）。转不了的
+    // 原样返回，交 _urlValidationError 拒绝。主页形默认分支
+    // 未知用 HEAD（GitHub download_url 同形）。
+    function _normalizeRepoUrl(u) {
+        var s = (typeof u === "string" ? u : "").trim()
+        if (s.length === 0 || s.length > 4096 || /[\s\u0000-\u001f\u007f]/.test(s))
+            return s
+        var reserved = ["about","account","collections","contact",
+            "customer-stories","dashboard","enterprise","events",
+            "explore","features","gist","import","issues","join",
+            "login","logout","marketplace","new","notifications",
+            "orgs","pricing","pulls","readme","search","security",
+            "settings","signup","site","sponsors","team","topics",
+            "trending","users"]
+        function pair(owner, repo) {
+            if (repo.slice(-4) === ".git") repo = repo.slice(0, -4)
+            if (reserved.indexOf(owner.toLowerCase()) >= 0) return null
+            if (!/^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?$/.test(owner)
+                    || owner.length > 39) return null
+            if (repo === "" || repo === "." || repo === ".."
+                    || !/^[A-Za-z0-9._-]+$/.test(repo)
+                    || repo.length > 100) return null
+            return [owner, repo]
+        }
+        var m = s.match(/^git@github\.com:([^\/]+)\/([^\/]+)\/?$/)
+        if (m) {
+            var cp = pair(m[1], m[2])
+            return cp ? "https://raw.githubusercontent.com/" + cp[0]
+                + "/" + cp[1] + "/HEAD/ott-repo.json" : s
+        }
+        m = s.match(/^ssh:\/\/git@github\.com\/([^\/]+)\/([^\/]+)\/?$/)
+        if (m) {
+            var sp = pair(m[1], m[2])
+            return sp ? "https://raw.githubusercontent.com/" + sp[0]
+                + "/" + sp[1] + "/HEAD/ott-repo.json" : s
+        }
+        m = s.match(/^https?:\/\/(?:www\.)?github\.com\/([^\/?#]+)\/([^\/?#]+)(\/[^?#]*)?(?:[?#].*)?$/)
+        if (!m) return s
+        var pr = pair(m[1], m[2])
+        if (!pr) return s
+        var raw = "https://raw.githubusercontent.com/" + pr[0] + "/" + pr[1]
+        var rest = (m[3] || "").split("/").filter(function (x) { return x !== "" })
+        if (rest.length === 0)
+            return raw + "/HEAD/ott-repo.json"
+        if (/[?#]/.test(s)) return s
+        var segOk = function (x) {
+            return x !== "." && x !== ".."
+                && /^[A-Za-z0-9._~+@%()-]+$/.test(x)
+        }
+        if (rest[0] === "blob" && rest.length >= 3
+                && rest[rest.length - 1] === "ott-repo.json"
+                && /^[A-Za-z0-9._~+@-]+$/.test(rest[1])
+                && rest.slice(2).every(segOk))
+            return raw + "/" + rest.slice(1).join("/")
+        if (rest[0] === "tree" && rest.length >= 2
+                && /^[A-Za-z0-9._~+@-]+$/.test(rest[1])
+                && rest.slice(2).every(segOk))
+            return raw + "/" + rest.slice(1).join("/") + "/ott-repo.json"
+        return s
+    }
+
     // HCI H3（ADR-427）：订阅地址前端校验——空输入与格式非法在提交前拦住，
     // 不再静默关窗。规则（见设计文档 S-03）：以 https:// 开头且以
     // ott-repo.json 结尾（末尾斜杠先去掉，与后端 addRepo 的 rstrip("/")
@@ -187,7 +251,8 @@ Dialog {
     // 后端 addRepo 不做格式校验（任意非空串都入库），格式门禁只在展示层。
     // 返回 "" 表示通过，否则返回要显示的红字文案。
     function _urlValidationError(u) {
-        var s = (typeof u === "string" ? u : "").trim().replace(/\/+$/, "")
+        var s = root._normalizeRepoUrl(
+            (typeof u === "string" ? u : "").trim()).replace(/\/+$/, "")
         if (s.length === 0)
             return qsTr("请先粘贴订阅地址")
         // ADR-725：整串拒绝——空白/控制字符、超长、无主机段的
@@ -199,7 +264,7 @@ Dialog {
                     || (s.indexOf("file://") === 0
                         && /^file:\/\/(?:[^\/]+)?\/(?:.*\/)?ott-repo\.json$/.test(s))))
             return ""
-        return qsTr("地址格式不对：订阅地址一般以 https:// 开头、以 ott-repo.json 结尾，你粘贴的是不是仓库主页地址？")
+        return qsTr("地址格式不对：请粘贴以 ott-repo.json 结尾的订阅地址，或 GitHub 仓库主页地址")
     }
 
     // HCI H3：URL 输入的唯一提交入口（「确定」按钮与输入框回车共用；
@@ -210,7 +275,7 @@ Dialog {
     // accept()（ADR-439：提交中锁定，见下「确定」按钮与输入框）。
     function _submitUrl() {
         if (root._awaitingAdd) return false
-        var u = addRepoUrlField.text.trim()
+        var u = root._normalizeRepoUrl(addRepoUrlField.text.trim())
         var err = root._urlValidationError(u)
         if (err !== "") {
             root._error = err
@@ -442,7 +507,8 @@ Dialog {
                     root.previewStartedRequested()
                     try {
                         root.bridge.previewRepoManifest(
-                            addRepoUrlField.text.trim())
+                            root._normalizeRepoUrl(
+                                addRepoUrlField.text.trim()))
                     } catch (e) {
                         root._previewing = false
                         root.previewFinishedRequested()

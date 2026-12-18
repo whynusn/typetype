@@ -20,7 +20,10 @@ from typing import TYPE_CHECKING, Any
 from PySide6.QtCore import QObject, QThreadPool, QTimer, Signal, Slot
 
 from ...application.exception_handler import GlobalExceptionHandler
-from ...ott_sdk.normalize import is_valid_ipfs_cid
+from ...ott_sdk.normalize import (
+    is_valid_ipfs_cid,
+    normalize_repo_subscription_url,
+)
 from ...ott_sdk.registry import (
     DEFAULT_REGISTRY_URL,
     MAX_REGISTRY_BYTES,
@@ -255,8 +258,13 @@ class RegistryAdapter(QObject):
 
     @Slot(str, result="QVariantMap")
     def previewRepoManifest(self, url: str) -> dict:
-        """预览 manifest（不订阅），结果通过 repoManifestPreviewed 异步返回。"""
-        url = _clean_url(url)
+        """预览 manifest（不订阅），结果通过 repoManifestPreviewed 异步返回。
+
+        ADR-850：GitHub 仓库主页/clone/blob 地址先转 raw
+        manifest 地址再预览，与 addRepo 同口径——预览看到的
+        就是将要订阅的地址。
+        """
+        url = normalize_repo_subscription_url(_clean_url(url))
         if not _is_http_url(url):
             error = "订阅地址不能为空" if not url else "订阅地址不合法"
             self.repoManifestPreviewed.emit({"url": url, "error": error})
@@ -290,7 +298,10 @@ class RegistryAdapter(QObject):
         CID（未加载过索引 / 该 hub 未声明 / 手动输入地址时为空串，首次
         manifest 拉取即无 IPFS 候选，与 ADR-463 之前一致）。
         """
-        url = _clean_url(url)
+        # ADR-850：GitHub 仓库主页/clone/blob 地址转 raw
+        # manifest 地址后入库，订阅身份即规范形（去重/钉扎/
+        # jsDelivr 降级都按规范形走）。
+        url = normalize_repo_subscription_url(_clean_url(url))
         if not _is_http_url(url):
             self.reposLoadFailed.emit(
                 "订阅地址不能为空" if not url else "订阅地址不合法"
