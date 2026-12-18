@@ -850,6 +850,7 @@
 | 831 | [侧边导航键盘收口（单 Tab 停点 + 方向键移焦 + Enter 激活）](./831-nav-keyboard-closure.md) | 2026-12-18 | accepted |
 | 832 | [按钮族 Enter 激活收口（基类单点）](./832-enter-activation.md) | 2026-12-18 | accepted |
 | 833 | [下拉与数字框键盘收口（Enter 开弹窗/选定 + 翻页键）](./833-combo-spin-page-keys.md) | 2026-12-18 | accepted |
+| 834 | [搜索框 Esc 清空收口（opt-in 基类单点）](./834-search-escape-clear.md) | 2026-12-18 | accepted |
 
 ---
 

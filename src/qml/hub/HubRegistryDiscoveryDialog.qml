@@ -633,6 +633,8 @@ Dialog {
                 Accessible.name: qsTr("搜索")
                 id: searchField
                 objectName: "discoverySearchField"
+                // ADR-834：有词时 Esc 先清空不关窗，空框 Esc 关窗。
+                escapeClearEnabled: true
                 Layout.fillWidth: true
                 Layout.preferredHeight: 30
                 // ADR-438（R4 第二遍，A4）：搜索框 placeholder 删了——

@@ -776,6 +776,16 @@ null 后仍调 `get_theme_name()` 刷 TypeError；`TextArea.qml` background
 
 ---
 
+## 41. 搜索框 Esc 清空（2026-12-18，ADR-834）
+
+**问题**: 三处搜索框清除钮 NoFocus 不进 Tab 链，键盘清空只能逐字退格；发现弹窗 Esc 直接关窗、搜索词保留（探针实证）。
+
+**修改**: `TextField.qml` 加 opt-in `escapeClearEnabled`（默认关）：通用 `Keys.onPressed` 接 Esc，有词清空并吞键、空框不设 accepted 冒泡关窗（特定键处理器默认吞键放行不了，探针实证）。三处搜索框开启，表单字段不变。
+
+**验证**: `tests/test_adr834_search_escape_clear.py` + 离屏探针（条目搜索 Esc 清空、发现弹窗 Esc1 清空不关窗/Esc2 关窗；探针须 QML_DISABLE_DISK_CACHE=1）；全量 pytest 新增失败 0。
+
+---
+
 ## 📊 修改统计
 
 | 维度 | 数值 |

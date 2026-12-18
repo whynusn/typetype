@@ -492,6 +492,9 @@ Frame {
                 // 就显示，点后清空并经去抖恢复全表；右内边距同步留出
                 // 30 px，免得文字跑到按钮底下。
                 clearEnabled: false
+                // ADR-834：Esc 清空（清除钮 NoFocus 不进 Tab 链，
+                // 键盘清空靠 Esc；空框 Esc 不接管）。
+                escapeClearEnabled: true
                 rightPadding: 30
                 // HCI H9（ADR-433）：Tab 链——表头按钮 → 本框 → 来源
                 // 筛选 → 列表；Down 直接把焦点送进列表（焦点行从首行起），

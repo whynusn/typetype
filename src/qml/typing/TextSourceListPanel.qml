@@ -188,6 +188,8 @@ Frame {
             Layout.fillWidth: true
             Layout.preferredHeight: 30
             visible: root.searchable
+            // ADR-834：Esc 清空搜索词（空框不接管）。
+            escapeClearEnabled: true
             onTextChanged: root.rebuild()
             // ADR-449（R4 第三遍，I11）：搜索框 Down 进列表（此前搜索框
             // Tab 下来无路进列表）。

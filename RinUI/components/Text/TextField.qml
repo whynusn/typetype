@@ -11,6 +11,22 @@ TextField {
     property bool editable: true
     property color primaryColor: Theme.currentTheme.colors.primaryColor
     property bool clearEnabled: true
+    // ADR-834：Esc 清空 opt-in（默认关）。搜索框开启后，有词时
+    // Esc 清空并吞键（与清除钮同路、去抖随 onTextChanged 恢复
+    // 全表），空框时不接管、Esc 继续上行（弹窗里关窗）。表单
+    // 字段默认不开，Esc 语义不变。
+    property bool escapeClearEnabled: false
+
+    // 用通用 onPressed 而非 onEscapePressed：特定键处理器默认
+    // 吞键且 accepted=false 也放行不了（探针实证空框 Esc 关不
+    // 了窗）；通用处理器不设 accepted 即继续冒泡。
+    Keys.onPressed: function(event) {
+        if (event.key === Qt.Key_Escape
+                && root.escapeClearEnabled && root.text.length > 0) {
+            root.text = ""
+            event.accepted = true
+        }
+    }
 
     selectByMouse: true
     enabled: editable
