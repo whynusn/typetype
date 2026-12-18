@@ -51,7 +51,7 @@ steps:
     method: _submitUrl
     expect:
       prop_equals:
-        _error: "地址格式不对：请粘贴以 ott-repo.json 结尾的订阅地址，或 GitHub 仓库主页地址"
+        _error: "地址格式不对：请粘贴以 ott-repo.json 结尾的订阅地址，或 GitHub 仓库主页地址、Gitee/GitLab 文件页地址"
         _awaitingAdd: false
   - name: 改到合法地址：红字即清
     action: set

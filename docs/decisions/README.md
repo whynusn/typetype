@@ -867,6 +867,7 @@
 | 848 | [.ttc 集合字体导入（对话框/拖放/仓储同口径）](./848-ttc-font-import.md) | 2026-12-19 | accepted |
 | 849 | [Ctrl+V 粘贴本地文本文件载文（与拖放同口径）](./849-clipboard-file-paste.md) | 2026-12-19 | accepted |
 | 850 | [GitHub 仓库主页/clone/blob 地址自动转 raw manifest 订阅](./850-github-repo-url-normalize.md) | 2026-12-19 | accepted |
+| 851 | [Gitee/GitLab blob/tree 地址自动转 raw manifest 订阅](./851-gitee-gitlab-url-normalize.md) | 2026-12-19 | accepted |
 
 ---
 

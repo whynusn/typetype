@@ -26,8 +26,9 @@ ott_script_client / smart_router / update_checker）行为零改动。
   sha2-512（``0x13``）且摘要长度与声明一致、全长恰好耗尽。网关只用公开只读
   网关（ipfs.io / dweb.link / cf-ipfs.com），不引入账号与付费服务；
   仓内路径只从 GitHub raw / jsDelivr 形 URL 派生，其余 URL 不映射。
-- ``normalize_repo_subscription_url``（ADR-850）：GitHub 仓库
-  主页/clone/blob/tree 地址确定性转 raw manifest 地址，其余原样。
+- ``normalize_repo_subscription_url``（ADR-850/851）：GitHub 仓库
+  主页/clone/blob/tree、Gitee/GitLab blob/tree 地址确定性转
+  raw manifest 地址，其余原样。
 - ``redact_url``：仅保留 scheme://hostname，端口、路径、查询、片段一律
   丢弃；无 scheme 或无 hostname 时返回 ``<invalid-url>``。
 - ``safe_int``：bool 一律回 default（``int(True)==1`` 属于意外接受）；
@@ -149,6 +150,12 @@ def to_jsdelivr_url(url: str) -> str | None:
 # （ADR-416）随之可用。非 GitHub/形态不确定（releases 等
 # 子页、保留路径、查询串带路径语义）一律原样返回，交
 # 调用方既有校验拒绝，不猜。
+# Gitee/GitLab（ADR-851）：只转带显式 ref 的 blob/tree 形——
+# Gitee raw 没有 HEAD 写法（须写分支名，2026-12-19 查证），
+# 主页/clone 形默认分支未知不猜 master；GitLab 项目可嵌套
+# 子组，主页形分不清组与项目，只认 /-/ 标记后的 blob/tree。
+# blob 形以 ott-repo.json 结尾、旧校验会放行，但抓回的是
+# HTML 文件页不是 raw JSON，转换后才真能订阅。
 _GITHUB_RESERVED_OWNERS = frozenset(
     {
         "about",
@@ -190,6 +197,12 @@ _GITHUB_OWNER_RE = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?")
 _GITHUB_REPO_RE = re.compile(r"[A-Za-z0-9._-]+")
 _GITHUB_REF_RE = re.compile(r"[A-Za-z0-9._~+@-]+")
 _GITHUB_PATH_SEG_RE = re.compile(r"[A-Za-z0-9._~+@%()-]+")
+_GITEE_RESERVED_OWNERS = frozenset(
+    {"about", "api", "explore", "help", "login", "search", "signup"}
+)
+_GITEE_OWNER_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
+_GITLAB_QUERY_RE = re.compile(r"ref_type=(?:heads|tags)")
+_GITLAB_FRAGMENT_RE = re.compile(r"L[0-9]+(?:-L[0-9]+)?")
 
 
 def _github_owner_repo(owner: str, repo: str) -> tuple[str, str] | None:
@@ -206,16 +219,50 @@ def _github_owner_repo(owner: str, repo: str) -> tuple[str, str] | None:
     return owner, repo
 
 
-def normalize_repo_subscription_url(url: object) -> str:
-    """GitHub 仓库主页/clone/blob/tree 地址 → raw manifest 地址。
+def _blob_tree_raw(raw: str, kind: str, rest: list[str]) -> str | None:
+    """blob/tree 段 → raw manifest 地址，形态不对回 None。
 
-    认的形态（ADR-850）：``https://github.com/{owner}/{repo}``
+    blob 须以 ott-repo.json 结尾（ref + 路径原样保留）；tree
+    在 ref[/子目录] 后补 ott-repo.json。ref/路径段字符口径与
+    ADR-850 一致：穿越段与非常规字符不转。
+    """
+    if kind == "blob" and len(rest) >= 2 and rest[-1] == "ott-repo.json":
+        ref, path = rest[0], rest[1:]
+        if not _GITHUB_REF_RE.fullmatch(ref) or ref in (".", ".."):
+            return None
+        if any(
+            seg in (".", "..") or not _GITHUB_PATH_SEG_RE.fullmatch(seg) for seg in path
+        ):
+            return None
+        return f"{raw}/{ref}/" + "/".join(path)
+    if kind == "tree" and rest:
+        ref, subdir = rest[0], rest[1:]
+        if not _GITHUB_REF_RE.fullmatch(ref) or ref in (".", ".."):
+            return None
+        if any(
+            seg in (".", "..") or not _GITHUB_PATH_SEG_RE.fullmatch(seg)
+            for seg in subdir
+        ):
+            return None
+        suffix = ("/" + "/".join(subdir)) if subdir else ""
+        return f"{raw}/{ref}{suffix}/ott-repo.json"
+    return None
+
+
+def normalize_repo_subscription_url(url: object) -> str:
+    """仓库主页/clone/blob/tree 地址 → raw manifest 地址。
+
+    认的形态：GitHub（ADR-850）
+    ``https://github.com/{owner}/{repo}``
     （www/http/.git/尾斜杠/``?tab=``/``#`` 锚点同认）、
     ``git@github.com:{owner}/{repo}[.git]``、
     ``ssh://git@github.com/{owner}/{repo}[.git]``、
     ``.../blob/{ref}/{path}/ott-repo.json``、
-    ``.../tree/{ref}[/{subdir}]``。其余输入原样返回
-    （非 str 回空串），不抛异常。
+    ``.../tree/{ref}[/{subdir}]``；Gitee/GitLab（ADR-851）
+    只认带显式 ref 的 blob/tree 形（主页/clone 默认分支
+    未知不猜），GitLab 项目路径可嵌套子组、认 ``/-/``
+    标记，``?ref_type=heads|tags`` 与行号锚点丢弃。其余
+    输入原样返回（非 str 回空串），不抛异常。
     """
     if not isinstance(url, str) or not url or len(url) > 4096:
         return url if isinstance(url, str) else ""
@@ -239,7 +286,7 @@ def normalize_repo_subscription_url(url: object) -> str:
     except ValueError:
         return url
     host = (parsed.hostname or "").lower()
-    if host not in ("github.com", "www.github.com"):
+    if host not in ("github.com", "www.github.com", "gitee.com", "gitlab.com"):
         return url
     if parsed.password or (
         parsed.username and not (parsed.scheme == "ssh" and parsed.username == "git")
@@ -251,6 +298,43 @@ def normalize_repo_subscription_url(url: object) -> str:
     except ValueError:
         return url
     segments = [seg for seg in parsed.path.split("/") if seg]
+    if host in ("gitee.com", "gitlab.com"):
+        if parsed.scheme not in ("http", "https"):
+            return url
+        if host == "gitee.com":
+            if parsed.query or parsed.fragment or len(segments) < 4:
+                return url
+            owner, repo = segments[0], segments[1]
+            if (
+                owner.lower() in _GITEE_RESERVED_OWNERS
+                or not _GITEE_OWNER_RE.fullmatch(owner)
+                or len(owner) > 64
+                or repo in ("", ".", "..")
+                or not _GITHUB_REPO_RE.fullmatch(repo)
+                or len(repo) > 100
+            ):
+                return url
+            raw = f"https://gitee.com/{owner}/{repo}/raw"
+            return _blob_tree_raw(raw, segments[2], segments[3:]) or url
+        # GitLab：/-/ 之前是项目路径（可嵌套子组，至少两段），
+        # 之后是 blob/tree + ref + 路径。
+        if "-" not in segments:
+            return url
+        mark = segments.index("-")
+        project, tail = segments[:mark], segments[mark + 1 :]
+        if len(project) < 2 or len(tail) < 2:
+            return url
+        if any(
+            seg in (".", "..") or not _GITHUB_REPO_RE.fullmatch(seg) or len(seg) > 255
+            for seg in project
+        ):
+            return url
+        if parsed.query and not _GITLAB_QUERY_RE.fullmatch(parsed.query):
+            return url
+        if parsed.fragment and not _GITLAB_FRAGMENT_RE.fullmatch(parsed.fragment):
+            return url
+        raw = "https://gitlab.com/" + "/".join(project) + "/-/raw"
+        return _blob_tree_raw(raw, tail[0], tail[1:]) or url
     if parsed.scheme == "ssh":
         if parsed.username not in (None, "git") or len(segments) != 2:
             return url
@@ -271,28 +355,7 @@ def normalize_repo_subscription_url(url: object) -> str:
         return f"{raw}/HEAD/ott-repo.json"
     if parsed.query or parsed.fragment:
         return url
-    kind, rest = segments[2], segments[3:]
-    if kind == "blob" and len(rest) >= 2 and rest[-1] == "ott-repo.json":
-        ref, path = rest[0], rest[1:]
-        if not _GITHUB_REF_RE.fullmatch(ref) or ref in (".", ".."):
-            return url
-        if any(
-            seg in (".", "..") or not _GITHUB_PATH_SEG_RE.fullmatch(seg) for seg in path
-        ):
-            return url
-        return f"{raw}/{ref}/" + "/".join(path)
-    if kind == "tree" and rest:
-        ref, subdir = rest[0], rest[1:]
-        if not _GITHUB_REF_RE.fullmatch(ref) or ref in (".", ".."):
-            return url
-        if any(
-            seg in (".", "..") or not _GITHUB_PATH_SEG_RE.fullmatch(seg)
-            for seg in subdir
-        ):
-            return url
-        suffix = ("/" + "/".join(subdir)) if subdir else ""
-        return f"{raw}/{ref}{suffix}/ott-repo.json"
-    return url
+    return _blob_tree_raw(raw, segments[2], segments[3:]) or url
 
 
 # IPFS 第四镜像通道（ADR-463）：公开只读网关，不引入账号与付费服务。

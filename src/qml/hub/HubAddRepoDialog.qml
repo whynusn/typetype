@@ -178,12 +178,14 @@ Dialog {
         return ""
     }
 
-    // ADR-850：GitHub 仓库主页/clone/blob/tree 地址转 raw
-    // manifest 地址，与后端 normalize_repo_subscription_url
-    // 同口径（后端还会再转一次兜底；这里先转是为了提交前
-    // 校验与 _awaitingUrl 等待匹配都按规范形走）。转不了的
-    // 原样返回，交 _urlValidationError 拒绝。主页形默认分支
-    // 未知用 HEAD（GitHub download_url 同形）。
+    // ADR-850/851：GitHub 仓库主页/clone/blob/tree、Gitee/
+    // GitLab blob/tree 地址转 raw manifest 地址，与后端
+    // normalize_repo_subscription_url 同口径（后端还会再转
+    // 一次兜底；这里先转是为了提交前校验与 _awaitingUrl
+    // 等待匹配都按规范形走）。转不了的原样返回，交
+    // _urlValidationError 拒绝。GitHub 主页形默认分支未知
+    // 用 HEAD（download_url 同形）；Gitee raw 无 HEAD 写法、
+    // GitLab 项目可嵌套子组，两家主页/clone 形不猜。
     function _normalizeRepoUrl(u) {
         var s = (typeof u === "string" ? u : "").trim()
         if (s.length === 0 || s.length > 4096 || /[\s\u0000-\u001f\u007f]/.test(s))
@@ -216,6 +218,53 @@ Dialog {
             var sp = pair(m[1], m[2])
             return sp ? "https://raw.githubusercontent.com/" + sp[0]
                 + "/" + sp[1] + "/HEAD/ott-repo.json" : s
+        }
+        var segOk2 = function (x) {
+            return x !== "." && x !== ".."
+                && /^[A-Za-z0-9._~+@%()-]+$/.test(x)
+        }
+        function blobTree(raw, kind, rest) {
+            if (kind === "blob" && rest.length >= 2
+                    && rest[rest.length - 1] === "ott-repo.json"
+                    && /^[A-Za-z0-9._~+@-]+$/.test(rest[0])
+                    && rest[0] !== "." && rest[0] !== ".."
+                    && rest.slice(1).every(segOk2))
+                return raw + "/" + rest.join("/")
+            if (kind === "tree" && rest.length >= 1
+                    && /^[A-Za-z0-9._~+@-]+$/.test(rest[0])
+                    && rest[0] !== "." && rest[0] !== ".."
+                    && rest.slice(1).every(segOk2))
+                return raw + "/" + rest.join("/") + "/ott-repo.json"
+            return null
+        }
+        m = s.match(/^https?:\/\/gitee\.com\/([^\/?#]+)\/([^\/?#]+)\/(blob|tree)\/([^?#]+)$/)
+        if (m) {
+            var gReserved = ["about","api","explore","help",
+                "login","search","signup"]
+            if (gReserved.indexOf(m[1].toLowerCase()) >= 0
+                    || !/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(m[1])
+                    || m[1].length > 64
+                    || m[2] === "." || m[2] === ".."
+                    || !/^[A-Za-z0-9._-]+$/.test(m[2])
+                    || m[2].length > 100)
+                return s
+            var gRest = m[4].split("/").filter(function (x) { return x !== "" })
+            var gRaw = blobTree("https://gitee.com/" + m[1] + "/" + m[2]
+                + "/raw", m[3], gRest)
+            return gRaw === null ? s : gRaw
+        }
+        m = s.match(/^https?:\/\/gitlab\.com\/(.+?)\/-\/(blob|tree)\/([^?#]+?)(?:\?ref_type=(?:heads|tags))?(?:#L[0-9]+(?:-L[0-9]+)?)?$/)
+        if (m) {
+            var proj = m[1].split("/")
+            if (proj.length < 2 || !proj.every(function (x) {
+                    return x !== "." && x !== ".."
+                        && /^[A-Za-z0-9._-]+$/.test(x) && x.length <= 255
+                }))
+                return s
+            var lRest = m[3].split("/").filter(function (x) { return x !== "" })
+            var lRaw = blobTree("https://gitlab.com/" + proj.join("/")
+                + "/-/raw", m[2], lRest)
+            return lRaw === null ? s : lRaw
         }
         m = s.match(/^https?:\/\/(?:www\.)?github\.com\/([^\/?#]+)\/([^\/?#]+)(\/[^?#]*)?(?:[?#].*)?$/)
         if (!m) return s
@@ -264,7 +313,7 @@ Dialog {
                     || (s.indexOf("file://") === 0
                         && /^file:\/\/(?:[^\/]+)?\/(?:.*\/)?ott-repo\.json$/.test(s))))
             return ""
-        return qsTr("地址格式不对：请粘贴以 ott-repo.json 结尾的订阅地址，或 GitHub 仓库主页地址")
+        return qsTr("地址格式不对：请粘贴以 ott-repo.json 结尾的订阅地址，或 GitHub 仓库主页地址、Gitee/GitLab 文件页地址")
     }
 
     // HCI H3：URL 输入的唯一提交入口（「确定」按钮与输入框回车共用；
