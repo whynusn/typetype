@@ -856,6 +856,7 @@
 | 837 | [ComboBox 弹窗键盘收口二（Tab 移焦、Alt+Up、首字母跳转）](./837-combo-popup-keyboard.md) | 2026-12-18 | accepted |
 | 838 | [应用层键盘处理器修饰键收口（激活只认无修饰）](./838-app-level-modifier-guard.md) | 2026-12-18 | accepted |
 | 839 | [自定义元素读屏动作收口（宣告的动作必须真能执行）](./839-accessible-actions.md) | 2026-12-18 | accepted |
+| 840 | [文本编辑菜单收口（鼠标/键盘都打得开、菜单内键盘完整）](./840-text-edit-menu.md) | 2026-12-18 | accepted |
 
 ---
 

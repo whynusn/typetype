@@ -11,6 +11,23 @@ Menu {
 
     property var target: parent
 
+    // ADR-840：关菜单后焦点归还输入框（Esc/Tab 移焦
+    // 基准），选区与光标不动。
+    returnFocusItem: target
+
+    // ADR-840：键盘打开（Shift+F10 / Menu 键）落在
+    // 光标下方并聚焦首个可用项；popup 坐标是父项
+    // （输入框）相对坐标，cursorRectangle 同系。
+    function popupAtCursor() {
+        contextMenu.focusFirstItemOnOpen = true
+        var rect = target && target.cursorRectangle
+            ? target.cursorRectangle : null
+        if (rect)
+            contextMenu.popup(rect.x, rect.y + rect.height)
+        else
+            contextMenu.popup()
+    }
+
     onAboutToShow: {
         if (target) target.forceActiveFocus()
     }

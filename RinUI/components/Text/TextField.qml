@@ -25,6 +25,20 @@ TextField {
                 && root.escapeClearEnabled && root.text.length > 0) {
             root.text = ""
             event.accepted = true
+            return
+        }
+        // ADR-840：编辑菜单键盘打开（Shift+F10 / Menu
+        // 键，Windows/Linux 上下文菜单惯例）；此前菜单
+        // 只有右键一条路且右键还被内层文本盖住打不开。
+        // 组合须恰为 Shift+F10 或无修饰 Menu 键。
+        if ((event.key === Qt.Key_Menu
+                && (event.modifiers === Qt.NoModifier
+                    || event.modifiers === Qt.KeypadModifier))
+            || (event.key === Qt.Key_F10
+                && event.modifiers === Qt.ShiftModifier)) {
+            event.accepted = true
+            if (!event.isAutoRepeat)
+                contextMenu.popupAtCursor()
         }
     }
 
@@ -48,11 +62,17 @@ TextField {
 
     MouseArea {
         anchors.fill: parent
+        // ADR-840：z 抬到内层文本之上——此前 MouseArea
+        // 被 contentItem 盖住，右键永远到不了，编辑菜单
+        // 鼠标也打不开。只接右键，左键点选/拖选/清除钮
+        // 不受影响；坐标用父项相对 mouse.x/y（popup
+        // 坐标系），scenePosition 会再叠一层父项偏移。
+        z: 1
         acceptedButtons: Qt.RightButton
         propagateComposedEvents: false
         onPressed: (mouse) => {
             if (mouse.button === Qt.RightButton)
-                contextMenu.popup(mouse.scenePosition)
+                contextMenu.popup(mouse.x, mouse.y)
             mouse.accepted = true
         }
 

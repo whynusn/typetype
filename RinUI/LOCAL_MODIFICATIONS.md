@@ -816,6 +816,16 @@ null 后仍调 `get_theme_name()` 刷 TypeError；`TextArea.qml` background
 
 ---
 
+## 45. 文本编辑菜单收口（2026-12-18，ADR-840）
+
+**问题**: 编辑菜单（剪切/复制/粘贴/全选）基本是摆设——TextField/SpinBox 内层右键打不开（MouseArea 被内层文本盖住、TextInput 右键传播被当弹窗外按压），TextArea 右键能开但菜单被 enter 动画甩到窗口左上角外（position -1 的 posX/posY 自引用 + scenePosition 叠父项偏移）；Shift+F10/Menu 键无反应；菜单内 Home/End/翻页/首字母跳转无反应、Tab 项间打转、Esc 后焦点丢到窗口根、Ctrl+Down 移项、Ctrl+Space/Ctrl+Enter 照样触发、键盘当前项无底色、重开落在上次项上。
+
+**修改**: Menu 基类加 `_menuKey` 单点（MenuItem 本体转发——Tab/Space 原生处理在冒泡之前；contentItem 兜底）：Home/End/翻页±10/首字母跳转、Tab/Shift+Tab 关菜单移焦、Esc 归还焦点、带修饰导航/激活吞键、Ctrl+字母不接管；键盘打开落首个可用项（callLater 覆盖原生恢复的上次项）；关闭焦点只在丢到窗口根时归还。enter 动画自由定位锁定弹出坐标（NumberAnimation 无 enabled 属性）。MenuItem 背景认 highlighted。TextInputMenu 加 `popupAtCursor()` 与 returnFocusItem。三输入基类加 Shift+F10/Menu 键打开、右键坐标父项相对、MouseArea 抬 z/不传播。
+
+**验证**: `tests/test_adr840_text_edit_menu.py` + 离屏探针 30 余项（键盘/右键打开、菜单导航、Esc/Tab 焦点、修饰守卫、左键点选与清除钮不回归、窗边翻转、DropDownButton 不回归；探针须 QML_DISABLE_DISK_CACHE=1、坐标 mapToScene）；全量 pytest 新增失败 0。
+
+---
+
 ## 📊 修改统计
 
 | 维度 | 数值 |

@@ -27,13 +27,29 @@ TextArea {
         id: contextMenu
     }
 
+    // ADR-840：编辑菜单键盘打开（Shift+F10 / Menu 键，
+    // 与 TextField 同口径）。
+    Keys.onPressed: function(event) {
+        if ((event.key === Qt.Key_Menu
+                && (event.modifiers === Qt.NoModifier
+                    || event.modifiers === Qt.KeypadModifier))
+            || (event.key === Qt.Key_F10
+                && event.modifiers === Qt.ShiftModifier)) {
+            event.accepted = true
+            if (!event.isAutoRepeat)
+                contextMenu.popupAtCursor()
+        }
+    }
+
     MouseArea {
         anchors.fill: parent
         acceptedButtons: Qt.RightButton
         propagateComposedEvents: false
         onPressed: (mouse) => {
             if (mouse.button === Qt.RightButton)
-                contextMenu.popup(mouse.scenePosition)
+                // ADR-840：popup 坐标是父项相对坐标，
+                // scenePosition 会再叠一层父项偏移。
+                contextMenu.popup(mouse.x, mouse.y)
             mouse.accepted = true
         }
 
