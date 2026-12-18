@@ -48,7 +48,16 @@ FluentWindow {
     // 全窗口拖放导入（见 shell/MainDropImport.qml，ADR-842）：
     // 任意页拖入 .txt 跳导入页填预览；Main 只注入导航视图。
     MainDropImport {
+        id: mainDropImport
         navigationView: root.navigationView
+    }
+
+    // 全窗口粘贴文件导入（见 shell/MainPasteImport.qml，
+    // ADR-852）：任意页 Ctrl+V 粘贴字体/快照/文本文件按
+    // 拖放同路分发；Main 只注入导航视图与分发组件。
+    MainPasteImport {
+        navigationView: root.navigationView
+        dropImport: mainDropImport
     }
 
     defaultPage: Qt.resolvedUrl("pages/TypingPage.qml")

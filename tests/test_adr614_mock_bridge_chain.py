@@ -279,11 +279,11 @@ def test_parse_real_bridge_counts():
     api = parse_bridge_file(REPO_ROOT / "src/backend/presentation/bridge.py")
     assert len(api.properties) == 70  # ADR-642 删 8 个死属性
     assert (
-        len(api.slots) == 182
-    )  # ADR-641 删 14 个死槽；ADR-689 加 shuffleText；ADR-806 加 setDarkMode；ADR-841 加 loadDroppedTextFile；ADR-843 加 loadDroppedFontFile、ADR-844 改批量槽 loadDroppedFontFiles（单槽并入）；ADR-845 加 loadDroppedSnapshotFile；ADR-846 加 loadDroppedText
+        len(api.slots) == 183
+    )  # ADR-641 删 14 个死槽；ADR-689 加 shuffleText；ADR-806 加 setDarkMode；ADR-841 加 loadDroppedTextFile；ADR-843 加 loadDroppedFontFile、ADR-844 改批量槽 loadDroppedFontFiles（单槽并入）；ADR-845 加 loadDroppedSnapshotFile；ADR-846 加 loadDroppedText；ADR-852 加 clipboardImportFiles
     assert (
-        len(api.signals) == 154
-    )  # ADR-640 删 6、ADR-642 删 6 个死信号；ADR-845 加 charStatsSyncDropPreviewStarted
+        len(api.signals) == 155
+    )  # ADR-640 删 6、ADR-642 删 6 个死信号；ADR-845 加 charStatsSyncDropPreviewStarted；ADR-852 加 clipboardImportRequested
     assert set(api.properties.values()) <= {
         "bool",
         "int",

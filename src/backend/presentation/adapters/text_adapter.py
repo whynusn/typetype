@@ -231,6 +231,10 @@ class TextAdapter(QObject):
         """从剪贴板加载文本。"""
         self._load_text_sync(self._load_text_usecase.load_from_clipboard)
 
+    def clipboard_import_files(self) -> tuple[str, list[str]]:
+        """剪贴板文件导入分类（ADR-852），只分类不读文件。"""
+        return self._load_text_usecase.clipboard_import_files()
+
     @Slot(str)
     def loadTextFromDroppedText(self, text: str) -> None:
         """从拖入窗口的纯文本加载（ADR-846，与剪贴板同路）。"""

@@ -51,7 +51,9 @@ PAGE_BUDGETS = {
     / "SettingsPage.qml": 74,  # ADR-148：新增成绩文本区块实例化（页面仍只做实例化）
     # ADR-842：全窗口拖放导入接线（MainDropImport 实例化 + 注释
     # +6 行，本体在 shell/），预算 50 → 55（当前行数）。
-    QML_DIR / "Main.qml": 55,
+    # ADR-852：全窗口粘贴导入接线（MainPasteImport 实例化 +
+    # 注释 +9 行，本体在 shell/），预算 55 → 64（当前行数）。
+    QML_DIR / "Main.qml": 64,
 }
 
 # 收口实测组件数（2026-10-31）→ 下限 = 实测 − 1（容忍一次有 ADR 的

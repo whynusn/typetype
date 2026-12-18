@@ -868,6 +868,7 @@
 | 849 | [Ctrl+V 粘贴本地文本文件载文（与拖放同口径）](./849-clipboard-file-paste.md) | 2026-12-19 | accepted |
 | 850 | [GitHub 仓库主页/clone/blob 地址自动转 raw manifest 订阅](./850-github-repo-url-normalize.md) | 2026-12-19 | accepted |
 | 851 | [Gitee/GitLab blob/tree 地址自动转 raw manifest 订阅](./851-gitee-gitlab-url-normalize.md) | 2026-12-19 | accepted |
+| 852 | [全窗口 Ctrl+V 粘贴文件导入（字体/快照/文本与拖放同路）](./852-clipboard-paste-import.md) | 2026-12-19 | accepted |
 
 ---
 

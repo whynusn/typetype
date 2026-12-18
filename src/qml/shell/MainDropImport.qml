@@ -3,7 +3,8 @@ import "../upload"
 
 // MainDropImport.qml — 全窗口拖放导入（ADR-842，ADR-843 扩字体，
 // ADR-844 字体批量，ADR-845 扩快照预览，ADR-846 扩纯文本，
-// ADR-847 文本扩认 .md/.markdown，ADR-848 字体扩认 .ttc）
+// ADR-847 文本扩认 .md/.markdown，ADR-848 字体扩认 .ttc，
+// ADR-852 分发抽 routeFiles 供粘贴导入共用）
 // ADR-841 的拖放区只覆盖导入文本页：应用默认停在跟打页，
 // 把 .txt 拖到窗口上仍毫无反应，用户得先自己找到导入页
 // 才拖得进去。本组件把同一 UploadDropArea 提升到窗口级
@@ -51,6 +52,14 @@ UploadDropArea {
     }
 
     onFilesDropped: function(urls, kind) {
+        root.routeFiles(urls, kind);
+    }
+
+    // 按类型分发导入（拖放与粘贴共用，ADR-852）：先 push
+    // 承接页、核对 currentPage、再调桥接，顺序与理由见
+    // 文件头。MainPasteImport 的 Ctrl+V 文件导入走同一路，
+    // 不另写一份路由。
+    function routeFiles(urls, kind) {
         if (kind === "snapshot") {
             if (!appBridge
                     || typeof appBridge.loadDroppedSnapshotFile !== "function")

@@ -1,0 +1,99 @@
+import QtQuick 2.15
+import QtQuick.Window 2.15
+
+// MainPasteImport.qml — 全窗口 Ctrl+V 粘贴文件导入（ADR-852）
+// 拖放线（ADR-841–848）与粘贴文本文件（ADR-849）之后剩的
+// 对称缺口：在文件管理器复制字体/快照后 Ctrl+V，此前跟打页
+// 只明说拒绝、其他页毫无反应，用户得改用拖放或文件对话框。
+// 本组件与 MainDropImport 对称：任意页 Ctrl+V 粘贴可认文件
+// 按拖放同路分发（routeFiles 先 push 承接页再调桥接）——
+// 字体批量进设置页汇总回报、快照进设置页干跑预览（零写盘）、
+// 文本文件在非跟打页进导入页预览；跟打页粘贴文本/纯文本
+// 仍走 loadTextFromClipboard 直接载文（ADR-849 不变）。
+// 焦点守卫：可编辑文本项（有 paste/cursorPosition 且非
+// readOnly）聚焦时快捷键禁用，原生粘贴归输入框（探针实证
+// TextField 粘贴不被劫持）；跟打输入区（objectName
+// typingInput）同理不靠本快捷键——TextArea 的 Paste
+// shortcut-override 先于 Shortcut，Ctrl+V 由 LowerPane
+// 接 loadTextFromClipboard，桥接 peek 到字体/快照改发
+// clipboardImportRequested 信号，本组件 Connections 承接
+// 路由。剪贴板是纯文本/不可认文件且不在跟打页时不动作
+// （按钮上 Ctrl+V 本就无事发生，不弹错误惊动用户）。
+Item {
+    id: root
+
+    // Main 注入的 NavigationView 与拖放分发组件。
+    property var navigationView: null
+    property var dropImport: null
+
+    function _editableFocus() {
+        var win = Window.window;
+        var item = win ? win.activeFocusItem : null;
+        if (!item)
+            return false;
+        return typeof item.paste === "function"
+            && typeof item.cursorPosition === "number"
+            && item.readOnly !== true;
+    }
+
+    function _onTypingPage() {
+        if (!root.navigationView)
+            return false;
+        var typingPage = Qt.resolvedUrl("../pages/TypingPage.qml");
+        return root.navigationView.currentPage === typingPage.toString();
+    }
+
+    function _route(urls, kind) {
+        if (root.dropImport
+                && typeof root.dropImport.routeFiles === "function")
+            root.dropImport.routeFiles(urls, kind);
+    }
+
+    // 非跟打输入区聚焦时的 Ctrl+V（窗口级 Shortcut）：
+    // 先向桥接 peek 分类再决定路由。跟打页（焦点在按钮等
+    // 非编辑项）与既有 Keys 冒泡口径一致走载文路，字体/
+    // 快照由桥接信号转回本组件路由。
+    function handlePaste() {
+        if (!appBridge
+                || typeof appBridge.clipboardImportFiles !== "function")
+            return;
+        var hit = appBridge.clipboardImportFiles();
+        var kind = hit && typeof hit.kind === "string" ? hit.kind : "";
+        var urls = hit && hit.urls ? hit.urls : [];
+        if ((kind === "font" || kind === "snapshot") && urls.length > 0) {
+            root._route(urls, kind);
+            return;
+        }
+        if (root._onTypingPage()) {
+            if (typeof appBridge.loadTextFromClipboard === "function")
+                appBridge.loadTextFromClipboard();
+            return;
+        }
+        if (kind === "text" && urls.length > 0)
+            root._route(urls, kind);
+    }
+
+    Shortcut {
+        sequence: "Ctrl+V"
+        context: Qt.WindowShortcut
+        enabled: !root._editableFocus()
+        onActivated: root.handlePaste()
+    }
+
+    Shortcut {
+        sequence: "Meta+V"
+        context: Qt.WindowShortcut
+        enabled: !root._editableFocus()
+        onActivated: root.handlePaste()
+    }
+
+    // 跟打输入区 Ctrl+V 桥接分流（ADR-852）：字体/快照不
+    // 载文，信号到此按拖放同路进设置页。
+    Connections {
+        target: appBridge
+        enabled: appBridge !== null
+        function onClipboardImportRequested(kind, urls) {
+            root._route(urls, kind);
+        }
+    }
+}

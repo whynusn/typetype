@@ -83,6 +83,7 @@
 | `requestLoadText` | `(str sourceKey)` | 请求加载文本 |
 | `queueTextSession` | `(dict request)` | 统一的分片载文意图入口；当前支持 `{source: "local"|"trainer", identifier, segmentIndex, segmentSize}` |
 | `loadTextFromClipboard` | 无 | 从剪贴板载文 |
+| `clipboardImportFiles` | → `dict` | 剪贴板文件导入分类 `{kind, urls}`（ADR-852，只分类不读文件） |
 | `uploadText` | `(str title, str content, str sourceKey, bool toLocal, bool toCloud)` | 保存文本到本地（云端上传已移除，toCloud 参数保留兼容） |
 | `uploadTextFromFile` | `(str title, str filePath, str sourceKey, bool toLocal, bool toCloud)` | 从文件保存文本到本地（云端上传已移除） |
 | `handleStartStatus` | `(bool status)` | 处理开始/停止状态 |

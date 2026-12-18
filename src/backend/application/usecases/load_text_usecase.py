@@ -118,6 +118,42 @@ class LoadTextUseCase:
     # 剪贴板文件载文认的扩展名（ADR-849）：与导入对话框/
     # 拖放文本同口径（ADR-847）。
     _CLIPBOARD_TEXT_SUFFIXES = (".txt", ".md", ".markdown")
+    # 粘贴文件导入认的字体/快照扩展名（ADR-852）：与拖放
+    # （UploadDropArea/桥接 loadDropped*）同口径（ADR-843/
+    # 845/848）。
+    _CLIPBOARD_FONT_SUFFIXES = (".ttf", ".otf", ".ttc")
+    _CLIPBOARD_SNAPSHOT_SUFFIXES = (".json",)
+
+    def clipboard_import_files(self) -> tuple[str, list[str]]:
+        """剪贴板文件导入分类（ADR-852）：(kind, urls)。
+
+        与拖放 UploadDropArea._droppableFiles 同口径：只认
+        file: URL，第一个可认文件决定 kind（text/font/
+        snapshot），字体同批全收（库条目彼此独立，ADR-844），
+        文本/快照只取第一个（单文档预览流）；无可认文件回
+        ("", [])。只分类不读文件——路由与成败承接在 QML/
+        桥接既有拖放路上。
+        """
+        kind = ""
+        urls: list[str] = []
+        for url in self._clipboard_urls():
+            if not url.lower().startswith("file:"):
+                continue
+            lowered = url.lower()
+            if lowered.endswith(self._CLIPBOARD_TEXT_SUFFIXES):
+                file_kind = "text"
+            elif lowered.endswith(self._CLIPBOARD_FONT_SUFFIXES):
+                file_kind = "font"
+            elif lowered.endswith(self._CLIPBOARD_SNAPSHOT_SUFFIXES):
+                file_kind = "snapshot"
+            else:
+                continue
+            if not kind:
+                kind = file_kind
+                urls.append(url)
+            elif file_kind == kind == "font":
+                urls.append(url)
+        return (kind, urls) if kind else ("", [])
 
     def load_from_clipboard(self) -> LoadTextResult:
         """从剪贴板加载文本。

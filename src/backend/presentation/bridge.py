@@ -358,6 +358,10 @@ class Bridge(QObject):
     # ADR-845：拖放快照预览已派发——设置页据此置导入卡 busy
     # （按钮路径的 busy 由点击置，拖放路径无点击）。
     charStatsSyncDropPreviewStarted = Signal()
+    # ADR-852：Ctrl+V 粘贴的是字体/快照文件——成败承接面在
+    # 设置页，桥接只发 (kind, urls)，MainPasteImport 按拖放
+    # 同路 push 设置页再调 loadDropped*。
+    clipboardImportRequested = Signal(str, list)
     charStatsSyncExportFailed = Signal(str)
     charStatsSyncImportFailed = Signal(str)
     charStatsSyncRestoreFailed = Signal(str)
@@ -1793,8 +1797,44 @@ class Bridge(QObject):
         self._coordinator.pending_standard_source_key = source_key
         self._text_adapter.requestLoadText(source_key)
 
+    @Slot(result="QVariantMap")
+    def clipboardImportFiles(self) -> dict:
+        """剪贴板文件导入分类（ADR-852）：{"kind", "urls"}。
+
+        只分类不读文件，供 MainPasteImport 在非跟打页 Ctrl+V
+        时决定路由；适配器缺失/回包毒化一律回空分类。
+        """
+        kind, urls = self._clipboard_import_files()
+        return {"kind": kind, "urls": urls}
+
+    def _clipboard_import_files(self) -> tuple[str, list[str]]:
+        adapter = self._text_adapter
+        classify = getattr(adapter, "clipboard_import_files", None)
+        if not callable(classify):
+            return "", []
+        try:
+            result = classify()
+        except Exception:
+            return "", []
+        if not isinstance(result, (tuple, list)) or len(result) != 2:
+            return "", []
+        kind, urls = result
+        if kind not in ("text", "font", "snapshot"):
+            return "", []
+        if not isinstance(urls, (list, tuple)) or not urls:
+            return "", []
+        clean = [url for url in urls[:64] if isinstance(url, str) and url]
+        return (kind, clean) if clean else ("", [])
+
     @Slot()
     def loadTextFromClipboard(self) -> None:
+        # ADR-852：剪贴板是字体/快照文件时不载文、不动会话，
+        # 发信号由 MainPasteImport 按拖放同路导入（此前
+        # ADR-849 只明说拒绝，成败承接面不在跟打页）。
+        kind, urls = self._clipboard_import_files()
+        if kind in ("font", "snapshot"):
+            self.clipboardImportRequested.emit(kind, urls)
+            return
         self._load_clipboard_like_text(self._text_adapter.loadTextFromClipboard)
 
     def _load_clipboard_like_text(self, loader) -> None:
