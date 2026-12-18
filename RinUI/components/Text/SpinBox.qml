@@ -20,7 +20,17 @@ SpinBox {
     // TextInput 时未接受的翻页键冒泡到本体。
     Keys.onPressed: function(event) { _pageStep(event) }
 
+    // ADR-835：QQC SpinBox 原生 Up/Down 无视修饰键——
+    // Alt/Ctrl/Shift/Meta+Up 照样步进改值（探针实证），
+    // 改值键只认无修饰，带修饰吞键。内层输入框的
+    // Ctrl+Left/Right/Home/End 文本导航不碰。
     function _pageStep(event) {
+        if (event.key === Qt.Key_Up || event.key === Qt.Key_Down) {
+            if (event.modifiers !== Qt.NoModifier
+                    && event.modifiers !== Qt.KeypadModifier)
+                event.accepted = true
+            return
+        }
         if (event.key !== Qt.Key_PageUp && event.key !== Qt.Key_PageDown)
             return
         if (event.modifiers !== Qt.NoModifier

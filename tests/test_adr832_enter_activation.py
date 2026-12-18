@@ -45,9 +45,10 @@ def test_only_plain_enter_and_no_repeat_spam():
         assert "event.modifiers !== Qt.KeypadModifier" in src, name
         # 长按重复只在 autoRepeat 时连发，与 Space 口径一致
         assert "event.isAutoRepeat && !autoRepeat" in src, name
-        # 禁用态不激活；Space 原生不变（不接管）
+        # 禁用态不激活；无修饰 Space 原生不变（ADR-835 起
+        # 只守卫带修饰的 Space 组合，不接管无修饰激活）
         assert "if (!enabled" in src, name
-        assert "Qt.Key_Space" not in src, name
+        assert "function _spaceGuard(event)" in src, name
 
 
 def test_derived_buttons_inherit_single_point():

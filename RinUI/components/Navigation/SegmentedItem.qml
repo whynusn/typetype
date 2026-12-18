@@ -30,6 +30,19 @@ TabButton {
     // ADR-792：Home/End 直达首/末项（ARIA tabs 惯例；TabBar 原生
     // 只处理 Left/Right，六项组从首项到末项要按五次方向键）。
     Keys.onPressed: function(event) {
+        // ADR-835：TabBar 原生 Left/Right 与 TabButton Space
+        // 无视修饰键——Ctrl/Alt+Right 直接切页（探针实证
+        // 载文来源条逐项右移），Home/End 处理器此前也不查
+        // 修饰（Ctrl+Home 直达首项）。切页是改状态，只认
+        // 无修饰，带修饰吞键。
+        if (event.modifiers !== Qt.NoModifier
+                && event.modifiers !== Qt.KeypadModifier) {
+            if (event.key === Qt.Key_Left || event.key === Qt.Key_Right
+                    || event.key === Qt.Key_Home || event.key === Qt.Key_End
+                    || event.key === Qt.Key_Space)
+                event.accepted = true
+            return
+        }
         if (event.key !== Qt.Key_Home && event.key !== Qt.Key_End)
             return
         var bar = root.TabBar.tabBar

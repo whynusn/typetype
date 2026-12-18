@@ -16,6 +16,18 @@ CheckBox {
     // 口径一致；click() 与鼠标点击同路（toggled/clicked 全发）。
     Keys.onReturnPressed: function(event) { _enterActivate(event) }
     Keys.onEnterPressed: function(event) { _enterActivate(event) }
+    // ADR-835：QQC AbstractButton 原生 Space 无视修饰键——
+    // Ctrl/Alt+Shift+Space 照样激活/切换（探针实证 Switch
+    // Ctrl+Space 翻转），与 ADR-832 Enter 只认无修饰不一致，
+    // 组合键本应留给输入法/系统/上层快捷键。带修饰吞键不
+    // 激活；无修饰不设 accepted，原生 Space 按压/释放不变。
+    Keys.onPressed: function(event) { _spaceGuard(event) }
+    function _spaceGuard(event) {
+        if (event.key === Qt.Key_Space
+                && event.modifiers !== Qt.NoModifier
+                && event.modifiers !== Qt.KeypadModifier)
+            event.accepted = true
+    }
     function _enterActivate(event) {
         if (event.modifiers !== Qt.NoModifier
                 && event.modifiers !== Qt.KeypadModifier)

@@ -786,6 +786,16 @@ null 后仍调 `get_theme_name()` 刷 TypeError；`TextArea.qml` background
 
 ---
 
+## 42. 修饰键组合守卫（2026-12-18，ADR-835）
+
+**问题**: QQC 原生改值/激活键无视修饰键——ComboBox Ctrl/Shift/Alt+方向键改选中、SpinBox Alt/Ctrl/Shift/Meta+Up 步进、AbstractButton Ctrl+Space 激活、TabBar Ctrl+Right 切页、SegmentedItem Home/End 处理器不查修饰、ContextMenu 弹窗 Ctrl+Down 移高亮（探针逐项实证）。
+
+**修改**: 改值/激活键只认无修饰（KeypadModifier 除外）、带修饰吞键，收口基类单点：按钮族四基类 Space 通用 `Keys.onPressed` 守卫（无修饰不设 accepted，原生不变）；ComboBox `_pageKey` 前置守卫 Up/Down/Home/End，Alt+Down 改开弹窗（ARIA combobox 惯例）；SpinBox `_pageStep` 前置守卫 Up/Down（内层文本导航不碰）；SegmentedItem Left/Right/Home/End/Space 守卫；ContextMenu delegate Up/Down 补修饰检查。纯导航键（列表/滚动面/侧边导航 Ctrl 同义，ADR-829/830/831）不变。
+
+**验证**: `tests/test_adr835_modifier_key_guard.py` + 离屏探针 27 项（各组合不改状态、Alt+Down 开弹窗、无修饰不回归；探针须 QML_DISABLE_DISK_CACHE=1）；全量 pytest 新增失败 0。
+
+---
+
 ## 📊 修改统计
 
 | 维度 | 数值 |

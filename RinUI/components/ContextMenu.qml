@@ -134,12 +134,22 @@ Popup {
                 Behavior on color { ColorAnimation { duration: Utils.animationDuration(Utils.appearanceSpeed); easing.type:Easing.InOutQuart } }
             }
 
-            Keys.onUpPressed: {
+            // ADR-835：带修饰的 Up/Down 不移高亮（此前
+            // Ctrl+Down 照样下移，与 ADR-833 翻页键只认
+            // 无修饰不一致）；特定键处理器默认吞键，
+            // return 即吞而不动。
+            Keys.onUpPressed: function(event) {
+                if (event.modifiers !== Qt.NoModifier
+                        && event.modifiers !== Qt.KeypadModifier)
+                    return
                 contextMenu.keyboardNavigation = true
                 listView.decrementCurrentIndex()
             }
 
-            Keys.onDownPressed: {
+            Keys.onDownPressed: function(event) {
+                if (event.modifiers !== Qt.NoModifier
+                        && event.modifiers !== Qt.KeypadModifier)
+                    return
                 contextMenu.keyboardNavigation = true
                 listView.incrementCurrentIndex()
             }

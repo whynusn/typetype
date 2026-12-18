@@ -44,7 +44,28 @@ ComboBox {
         menu.open()
     }
 
+    // ADR-835：QQC ComboBox 原生 Up/Down/Home/End 无视修饰
+    // 键——Ctrl/Shift/Alt+方向键直接改选中（探针实证文字
+    // 大小下拉 Ctrl+Down 100% 变 125%），改值键只认无修饰
+    // 与 ADR-832/833 同口径，带修饰吞键不改值。例外
+    // Alt+Down 开弹窗（ARIA combobox 惯例，此前静默改选
+    // 中一项）；可编辑时内层输入框先接受的 Ctrl+Home/End
+    // 等文本导航不冒泡到此，不受影响。
     function _pageKey(event) {
+        if (event.key === Qt.Key_Down
+                && event.modifiers === Qt.AltModifier) {
+            event.accepted = true
+            if (root.enabled && !menu.visible && !event.isAutoRepeat)
+                menu.open()
+            return
+        }
+        if (event.key === Qt.Key_Up || event.key === Qt.Key_Down
+                || event.key === Qt.Key_Home || event.key === Qt.Key_End) {
+            if (event.modifiers !== Qt.NoModifier
+                    && event.modifiers !== Qt.KeypadModifier)
+                event.accepted = true
+            return
+        }
         if (event.key !== Qt.Key_PageDown && event.key !== Qt.Key_PageUp)
             return
         if (event.modifiers !== Qt.NoModifier
