@@ -853,6 +853,7 @@
 | 834 | [搜索框 Esc 清空收口（opt-in 基类单点）](./834-search-escape-clear.md) | 2026-12-18 | accepted |
 | 835 | [修饰键组合不误触改值/激活控件（基类单点）](./835-modifier-key-guard.md) | 2026-12-18 | accepted |
 | 836 | [死/冗余 Tab 停点收口（滚动箭头、表头、指标钮）](./836-dead-tab-stops.md) | 2026-12-18 | accepted |
+| 837 | [ComboBox 弹窗键盘收口二（Tab 移焦、Alt+Up、首字母跳转）](./837-combo-popup-keyboard.md) | 2026-12-18 | accepted |
 
 ---
 

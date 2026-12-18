@@ -806,6 +806,16 @@ null 后仍调 `get_theme_name()` 刷 TypeError；`TextArea.qml` background
 
 ---
 
+## 44. ComboBox 弹窗 Tab 移焦 / Alt+Up / 首字母跳转（2026-12-18，ADR-837）
+
+**问题**: 离屏探针实证 ComboBox 弹窗三处键盘缺口——Tab/Shift+Tab 在弹窗内被困（弹窗不关、焦点不动）；Alt+Down 能开弹窗（修改 42）却没有 Alt+Up 关；首字母跳转只在关闭态原生可用、弹窗内按字母高亮不动。
+
+**修改**: 只改 `ContextMenu` 基类：delegate 加 Tab/Backtab 处理器（选定高亮、关弹窗，移焦挂 `onClosed` 在 close 焦点恢复之后落地，ComboBox 的 `KeyNavigation.tab/backtab` 覆盖优先于 `nextItemInFocusChain`）；Alt+Up 写在 `onUpPressed` 特定处理器内选定关弹窗（通用 `onPressed` 等不到）；通用处理器加首字母/前缀跳转（800ms 缓冲、同字连按轮换、环绕、焦点跟随，选项文字按模型形态取）。Esc/Enter/Space/方向/翻页不变。
+
+**验证**: `tests/test_adr837_combo_popup_keyboard.py` + 离屏探针 24 项（Tab 落 KeyNavigation 目标、Shift+Tab 移上一站、Alt+Up 选定关弹窗、ListModel 前缀跳转、同字轮换、修饰组合不误触；探针须 QML_DISABLE_DISK_CACHE=1）；全量 pytest 新增失败 0。
+
+---
+
 ## 📊 修改统计
 
 | 维度 | 数值 |
