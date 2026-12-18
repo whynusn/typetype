@@ -130,6 +130,12 @@ QQC.Pane {
         boundsBehavior: Flickable.StopAtBounds
         clip: true
         resizableColumns: true
+        // ADR-836：表头不进 Tab 链——QQC 默认 activeFocusOnTab，
+        // 但获焦后方向键/End/Space 全无反应（探针实证）、本体又无
+        // 无障碍名，是个死停点；键盘横滚/移行都在下方 TableView
+        // （ADR-826/828），列名由 delegate 的 ColumnHeader 承载。
+        // 只去 Tab 停靠，鼠标拖列宽不变。
+        activeFocusOnTab: false
 
         property int headerRowHeight: root.rowHeight
         property color headerBgColor: Theme.currentTheme ? Theme.currentTheme.colors.cardSecondaryColor : "#ececec"

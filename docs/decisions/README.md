@@ -852,6 +852,7 @@
 | 833 | [下拉与数字框键盘收口（Enter 开弹窗/选定 + 翻页键）](./833-combo-spin-page-keys.md) | 2026-12-18 | accepted |
 | 834 | [搜索框 Esc 清空收口（opt-in 基类单点）](./834-search-escape-clear.md) | 2026-12-18 | accepted |
 | 835 | [修饰键组合不误触改值/激活控件（基类单点）](./835-modifier-key-guard.md) | 2026-12-18 | accepted |
+| 836 | [死/冗余 Tab 停点收口（滚动箭头、表头、指标钮）](./836-dead-tab-stops.md) | 2026-12-18 | accepted |
 
 ---
 

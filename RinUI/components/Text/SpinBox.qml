@@ -49,7 +49,7 @@ SpinBox {
 
     // ADR-813（WCAG 2.4.13 焦点外观，AAA）：同 TextField——
     // 底部主色条之外补周长焦点环（仅 Tab/Backtab 显示）。
-    // 只在数值输入区获焦时亮：增减钮是独立 Tab 站、自带
+    // 只在数值输入区获焦时亮：增减钮点击获焦时自带
     // Button 焦点环，本体环同亮会成双环。
     FocusIndicator {
         control: root
@@ -111,6 +111,11 @@ SpinBox {
         Accessible.name: qsTr("增加")
         flat: true
         z: 9
+        // ADR-836（本地修改 43）：增减钮不进 Tab 链——一个
+        // SpinBox 此前占 3 个停点（内层文本+增加+减少，设置页
+        // 实测），键盘步进在内层文本上已有 Up/Down 与翻页键
+        // （ADR-833/835）。只去 Tab 停靠，点击步进与读屏名不变。
+        activeFocusOnTab: false
         focusPolicy: editable ? Qt.StrongFocus : Qt.NoFocus
         implicitWidth: 32
         implicitHeight: 24
@@ -137,6 +142,7 @@ SpinBox {
         Accessible.name: qsTr("减少")
         z: 9
         flat: true
+        activeFocusOnTab: false
         focusPolicy: editable ? Qt.StrongFocus : Qt.NoFocus
         implicitWidth: 32
         implicitHeight: 24

@@ -154,6 +154,12 @@ ComboBox {
         flat: true
         width: 32
         height: 24
+        // ADR-836（本地修改 43）：展开/清除钮不进 Tab 链——
+        // 可编辑 ComboBox 此前占 3 个停点（内层文本+展开+清除），
+        // 键盘开弹窗已有 Enter/Space/Alt+Down（ADR-833/835）、
+        // 清空可全选删除；TextField 清除钮早已 NoFocus（ADR-834
+        // 同口径）。只去 Tab 停靠，点击与读屏名不变。
+        activeFocusOnTab: false
         focusPolicy: editable ? Qt.StrongFocus : Qt.NoFocus
         anchors.right: parent.right
         anchors.margins: 4
@@ -173,6 +179,7 @@ ComboBox {
         flat: true
         width: 24
         height: 24
+        activeFocusOnTab: false
         focusPolicy: root.editable ? Qt.StrongFocus : Qt.NoFocus
         anchors.right: dropIndicator.left
         anchors.rightMargin: 4

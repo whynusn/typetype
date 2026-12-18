@@ -796,6 +796,16 @@ null 后仍调 `get_theme_name()` 刷 TypeError；`TextArea.qml` background
 
 ---
 
+## 43. 死/冗余 Tab 停点退出 Tab 链（2026-12-18，ADR-836）
+
+**问题**: 整页走 Tab 链实证三类冗余停点——ScrollBar 两端 15px 箭头钮无名进链（ListView/TableView/ScrollView 基类都挂本组件，每条可滚滚动条 2 个，打字页 13 个停点占 2 个）；SpinBox 一个控件占 3 个停点（内层文本+增加+减少）；可编辑 ComboBox 同理（内层文本+展开+清除）。键盘路径在本体/内层文本上已有（方向/翻页/Enter/Alt+Down），指标钮只是鼠标步进。
+
+**修改**: ScrollBar 箭头钮、SpinBox 增减钮、ComboBox 展开/清除钮加 `activeFocusOnTab: false`（只去 Tab 停靠，点击与 StrongFocus 点击获焦不变）；ScrollBar 箭头补方向读屏名（向上/向下/向左/向右滚动）。应用侧历史表 `HorizontalHeaderView` 同批退出 Tab 链（见 ADR-836）。
+
+**验证**: `tests/test_adr836_dead_tab_stops.py` + 离屏探针（打字页链 13→10、箭头点击 contentX 0→33、设置页 40 步无箭头/指标钮停点、SpinBox 点击与 Up 步进不回归；探针须 QML_DISABLE_DISK_CACHE=1）；全量 pytest 新增失败 0。
+
+---
+
 ## 📊 修改统计
 
 | 维度 | 数值 |
