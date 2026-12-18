@@ -190,7 +190,12 @@ def test_add_repo_preview_feedback_timing():
         preview_at : code.index('objectName: "addRepoBrowseRegistryButton"', preview_at)
     ]
     assert "!root._previewing" in preview_body
-    assert "root._previewing = true" in preview_body
+    # ADR-853：预览派发抽 _startPreview（按钮与预填自动
+    # 预览共用），点下即置进行中在该函数体内。
+    assert "onClicked: root._startPreview()" in preview_body
+    start = code.index("function _startPreview()")
+    start_body = code[start : code.index("onOpened:", start)]
+    assert "root._previewing = true" in start_body
     # 转圈由 _previewing 驱动；结果到达（成功或失败）即清掉。
     assert "running: root._previewing" in code
     # onOpened + 结果到达 + ADR-725 同步抛错清标志，共三处。

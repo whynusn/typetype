@@ -235,6 +235,10 @@ class TextAdapter(QObject):
         """剪贴板文件导入分类（ADR-852），只分类不读文件。"""
         return self._load_text_usecase.clipboard_import_files()
 
+    def clipboard_repo_url(self) -> str:
+        """剪贴板仓库订阅地址判定（ADR-853），只判定不联网。"""
+        return self._load_text_usecase.clipboard_repo_url()
+
     @Slot(str)
     def loadTextFromDroppedText(self, text: str) -> None:
         """从拖入窗口的纯文本加载（ADR-846，与剪贴板同路）。"""

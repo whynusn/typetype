@@ -53,6 +53,10 @@ Dialog {
     // ADR-439（R4 第三遍）：预览进行中——预览按钮禁用防重复点，转圈占位。
     property bool _previewing: false
     property string _awaitingUrl: ""  // HCI H2：URL 输入路径待确认的订阅地址
+    // ADR-853：拖入/粘贴仓库链接的预填地址——openWithUrl
+    // 写入、onOpened 消费（填框 + 自动预览），普通 open()
+    // 不带预填、行为逐字不变。
+    property string _prefillUrl: ""
     property var _preview: null
     property var _directoryRepos: []
 
@@ -347,8 +351,41 @@ Dialog {
         return true
     }
 
+    // ADR-853：拖入/粘贴仓库链接打开——预填规范形地址，
+    // onOpened 填框后自动预览（只预览不自动订阅，确认
+    // 与信任门仍归用户）；非串/空串回落普通打开。
+    function openWithUrl(url) {
+        root._prefillUrl = typeof url === "string" ? url : ""
+        root.open()
+    }
+
+    // 预览入口（预览按钮与 ADR-853 预填自动预览共用）：
+    // 校验口径与按钮 enabled 同款——空输入/无桥接/预览
+    // 中不派发。
+    function _startPreview() {
+        if (!root.bridge
+                || typeof root.bridge.previewRepoManifest !== "function")
+            return
+        if (addRepoUrlField.text.trim().length === 0 || root._previewing)
+            return
+        root._error = ""
+        root._preview = null
+        root._directoryRepos = []
+        root._previewing = true
+        root.previewStartedRequested()
+        try {
+            root.bridge.previewRepoManifest(
+                root._normalizeRepoUrl(addRepoUrlField.text.trim()))
+        } catch (e) {
+            root._previewing = false
+            root.previewFinishedRequested()
+            root._error = qsTr("订阅失败")
+        }
+    }
+
     onOpened: {
-        addRepoUrlField.text = ""
+        addRepoUrlField.text = root._prefillUrl
+        root._prefillUrl = ""
         root._error = ""
         root._preview = null
         root._directoryRepos = []
@@ -357,6 +394,10 @@ Dialog {
         // ADR-439（R4 第三遍）：每次打开都是全新提交/预览态。
         root._previewing = false
         addRepoUrlField.forceActiveFocus()
+        // ADR-853：预填打开即预览，用户落眼就看到这是
+        // 什么源，再决定订不订。
+        if (addRepoUrlField.text.trim().length > 0)
+            root._startPreview()
     }
     // HCI H3：accept 的唯一入口是自定义 footer 的「确定」按钮（已校验），
     // 此处只作兜底——其他路径触发 accept 时同样先校验再提交；对话框已在
@@ -381,6 +422,14 @@ Dialog {
     // addRepo / previewRepoManifest 调用。
     Connections {
         target: appBridge
+        // ADR-853：拖入/粘贴仓库链接路由到载文页后桥接
+        // 发此信号——预填规范形打开并自动预览。挂在对话
+        // 框自身 Connections（常驻、无 active 守卫）：页面
+        // 已创建但不在前台时信号也不丢。
+        function onOpenAddRepoRequested(url) {
+            if (typeof url !== "string" || url === "") return
+            root.openWithUrl(url)
+        }
         function onReposLoadFailed(message) {
             // ADR-636：只承接自己发起的添加——无等待中添加且无订阅中
             // 目录行时，这是别的弹窗的操作失败（启停/钉扎/刷新），
@@ -545,25 +594,7 @@ Dialog {
                 // 按钮同款防重入）；结果到达即恢复（见 onRepoManifestPreviewed）。
                 enabled: addRepoUrlField.text.trim().length > 0 && root.bridge !== null
                          && !root._previewing
-                onClicked: {
-                    if (!root.bridge
-                            || typeof root.bridge.previewRepoManifest
-                                !== "function") return
-                    root._error = ""
-                    root._preview = null
-                    root._directoryRepos = []
-                    root._previewing = true
-                    root.previewStartedRequested()
-                    try {
-                        root.bridge.previewRepoManifest(
-                            root._normalizeRepoUrl(
-                                addRepoUrlField.text.trim()))
-                    } catch (e) {
-                        root._previewing = false
-                        root.previewFinishedRequested()
-                        root._error = qsTr("订阅失败")
-                    }
-                }
+                onClicked: root._startPreview()
             }
 
             // ADR-439（R4 第三遍）：预览进行中的转圈——占位固定 20 px，

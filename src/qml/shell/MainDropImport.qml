@@ -4,7 +4,8 @@ import "../upload"
 // MainDropImport.qml — 全窗口拖放导入（ADR-842，ADR-843 扩字体，
 // ADR-844 字体批量，ADR-845 扩快照预览，ADR-846 扩纯文本，
 // ADR-847 文本扩认 .md/.markdown，ADR-848 字体扩认 .ttc，
-// ADR-852 分发抽 routeFiles 供粘贴导入共用）
+// ADR-852 分发抽 routeFiles 供粘贴导入共用，ADR-853 扩认
+// 仓库订阅链接 routeRepo）
 // ADR-841 的拖放区只覆盖导入文本页：应用默认停在跟打页，
 // 把 .txt 拖到窗口上仍毫无反应，用户得先自己找到导入页
 // 才拖得进去。本组件把同一 UploadDropArea 提升到窗口级
@@ -53,6 +54,29 @@ UploadDropArea {
 
     onFilesDropped: function(urls, kind) {
         root.routeFiles(urls, kind);
+    }
+
+    onRepoDropped: function(url) {
+        root.routeRepo(url);
+    }
+
+    // 仓库订阅链接分发（拖放与粘贴共用，ADR-853）：先
+    // push 载文页（添加订阅对话框的承接页，对话框随页面
+    // 创建、其 Connections 才在位）、核对 currentPage、
+    // 再请桥接发 openAddRepoRequested 预填预览。顺序与
+    // routeFiles 同理：信号先于页面创建发出会无人接收。
+    // 不自动订阅——对话框里确认与信任门仍归用户。
+    function routeRepo(url) {
+        if (!appBridge
+                || typeof appBridge.requestOpenAddRepo !== "function")
+            return;
+        var hubPage = Qt.resolvedUrl("../pages/TextLoadHubPage.qml");
+        if (root.navigationView)
+            root.navigationView.push(hubPage);
+        if (root.navigationView
+                && root.navigationView.currentPage !== hubPage.toString())
+            return;
+        appBridge.requestOpenAddRepo(url);
     }
 
     // 按类型分发导入（拖放与粘贴共用，ADR-852）：先 push

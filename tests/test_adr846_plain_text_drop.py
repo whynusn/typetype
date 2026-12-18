@@ -23,8 +23,10 @@ def test_drop_area_recognizes_plain_text_but_not_links():
     assert 'keys: ["text/uri-list", "text/plain"]' in s
     assert "signal textDropped(string text)" in s
     # 文件优先；带 uri-list（链接/图片/不可认文件）不回落纯文本
+    # （ADR-853 起仓库订阅链接例外认 repo，其余链接仍拒绝）
     assert s.index("root._droppableFiles(drag)") < s.index("drag.hasText")
-    assert "if (drag.hasUrls)\n            return null;" in s
+    assert "if (drag.hasUrls) {" in s
+    assert "root._repoUrl(lines[i].trim())" in s
     # 空白纯文本 entered 就拒绝
     assert 'text.trim() === ""' in s
     assert 'kind: "plain"' in s

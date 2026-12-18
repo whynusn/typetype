@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Any
 from PySide6.QtCore import Property, QObject, Signal, Slot
 from PySide6.QtQuick import QQuickTextDocument
 
+from ..ott_sdk.normalize import classify_repo_subscription_url
 from ..ports.key_codes import KeyCodes
 from ..utils.file_read import ensure_regular_file, open_regular_file
 from ..utils.logger import log_info, log_warning
@@ -360,8 +361,14 @@ class Bridge(QObject):
     charStatsSyncDropPreviewStarted = Signal()
     # ADR-852：Ctrl+V 粘贴的是字体/快照文件——成败承接面在
     # 设置页，桥接只发 (kind, urls)，MainPasteImport 按拖放
-    # 同路 push 设置页再调 loadDropped*。
+    # 同路 push 设置页再调 loadDropped*。ADR-853 起 kind
+    # 另有 "repo"（粘贴的是仓库订阅地址，urls 只含规范形
+    # 一条），MainPasteImport 转 routeRepo 进添加订阅。
     clipboardImportRequested = Signal(str, list)
+    # ADR-853：拖入/粘贴仓库链接路由已到载文页——添加订阅
+    # 对话框据此预填规范形地址并自动预览（不自动订阅，
+    # 确认与信任门仍归用户）。
+    openAddRepoRequested = Signal(str)
     charStatsSyncExportFailed = Signal(str)
     charStatsSyncImportFailed = Signal(str)
     charStatsSyncRestoreFailed = Signal(str)
@@ -1807,6 +1814,51 @@ class Bridge(QObject):
         kind, urls = self._clipboard_import_files()
         return {"kind": kind, "urls": urls}
 
+    @Slot(str, result=str)
+    def classifyRepoUrl(self, url: str) -> str:
+        """拖入链接是不是仓库订阅地址（ADR-853）。
+
+        供 UploadDropArea 在 entered/dropped 判定：可订阅
+        回规范形 manifest 地址，其余回空串（普通链接/图片
+        照旧拒绝）。判定口径单点在 ott_sdk，不在 QML 再
+        镜像一份规范化规则。
+        """
+        return classify_repo_subscription_url(url)
+
+    @Slot(result=str)
+    def clipboardRepoUrl(self) -> str:
+        """剪贴板文本的仓库订阅地址判定（ADR-853）。
+
+        供 MainPasteImport 在非跟打页 Ctrl+V 时决定路由；
+        适配器缺失/回包毒化一律回空串。
+        """
+        return self._clipboard_repo_url()
+
+    @Slot(str)
+    def requestOpenAddRepo(self, url: str) -> None:
+        """请求打开添加订阅对话框并预填（ADR-853）。
+
+        MainDropImport.routeRepo 先 push 载文页、核对
+        currentPage 后调用；这里再分类一次，只发规范形，
+        不认的地址不发信号（不弹空对话框惊动用户）。
+        """
+        normalized = classify_repo_subscription_url(url)
+        if normalized:
+            self.openAddRepoRequested.emit(normalized)
+
+    def _clipboard_repo_url(self) -> str:
+        adapter = self._text_adapter
+        classify = getattr(adapter, "clipboard_repo_url", None)
+        if not callable(classify):
+            return ""
+        try:
+            result = classify()
+        except Exception:
+            return ""
+        # 回包再分类一次：毒化适配器回的任意串不得冒充
+        # 订阅地址进对话框预填。
+        return classify_repo_subscription_url(result)
+
     def _clipboard_import_files(self) -> tuple[str, list[str]]:
         adapter = self._text_adapter
         classify = getattr(adapter, "clipboard_import_files", None)
@@ -1831,9 +1883,16 @@ class Bridge(QObject):
         # ADR-852：剪贴板是字体/快照文件时不载文、不动会话，
         # 发信号由 MainPasteImport 按拖放同路导入（此前
         # ADR-849 只明说拒绝，成败承接面不在跟打页）。
+        # ADR-853：整串是仓库订阅地址同理分流——把仓库主页
+        # 地址当正文打没有意义，进添加订阅对话框预填预览，
+        # Esc 即可取消、会话不动；其余纯文本载文不变。
         kind, urls = self._clipboard_import_files()
         if kind in ("font", "snapshot"):
             self.clipboardImportRequested.emit(kind, urls)
+            return
+        repo_url = self._clipboard_repo_url()
+        if repo_url:
+            self.clipboardImportRequested.emit("repo", [repo_url])
             return
         self._load_clipboard_like_text(self._text_adapter.loadTextFromClipboard)
 

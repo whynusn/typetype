@@ -2,6 +2,7 @@ from dataclasses import dataclass
 import re
 
 from ...config.text_source_config import TextSourceEntry
+from ...ott_sdk.normalize import classify_repo_subscription_url
 from ...ports.clipboard import ClipboardReader
 from ...utils.file_read import (
     MAX_LOCAL_TEXT_BYTES,
@@ -154,6 +155,24 @@ class LoadTextUseCase:
             elif file_kind == kind == "font":
                 urls.append(url)
         return (kind, urls) if kind else ("", [])
+
+    def clipboard_repo_url(self) -> str:
+        """剪贴板文本是不是仓库订阅地址（ADR-853）。
+
+        复制的整串是可订阅的仓库主页/clone/blob/tree 或
+        manifest 地址时回规范形，供 Ctrl+V 分流进添加订阅
+        对话框（预填 + 预览，不自动订阅）；其余回空串，
+        载文路逐字不变。剪贴板含 file://（文件管理器复制）
+        时文件优先、回空——那时 text/plain 往往是路径串，
+        不与文件导入抢。只判定不联网。
+        """
+        if any(url.lower().startswith("file:") for url in self._clipboard_urls()):
+            return ""
+        try:
+            raw = self._clipboard_reader.text()
+        except Exception:
+            return ""
+        return classify_repo_subscription_url(raw)
 
     def load_from_clipboard(self) -> LoadTextResult:
         """从剪贴板加载文本。

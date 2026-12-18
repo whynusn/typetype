@@ -1,4 +1,4 @@
-<!-- 状态: active | 最后验证: 2026-12-18 -->
+<!-- 状态: active | 最后验证: 2026-12-19 -->
 # 架构决策记录
 
 > 记录重要的架构决策及其上下文。每个 ADR 包含：背景、选项、决策、影响。
@@ -869,6 +869,7 @@
 | 850 | [GitHub 仓库主页/clone/blob 地址自动转 raw manifest 订阅](./850-github-repo-url-normalize.md) | 2026-12-19 | accepted |
 | 851 | [Gitee/GitLab blob/tree 地址自动转 raw manifest 订阅](./851-gitee-gitlab-url-normalize.md) | 2026-12-19 | accepted |
 | 852 | [全窗口 Ctrl+V 粘贴文件导入（字体/快照/文本与拖放同路）](./852-clipboard-paste-import.md) | 2026-12-19 | accepted |
+| 853 | [拖入/粘贴仓库链接进添加订阅（预填 + 自动预览）](./853-repo-link-drop-paste.md) | 2026-12-19 | accepted |
 
 ---
 

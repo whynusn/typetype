@@ -29,6 +29,8 @@ ott_script_client / smart_router / update_checker）行为零改动。
 - ``normalize_repo_subscription_url``（ADR-850/851）：GitHub 仓库
   主页/clone/blob/tree、Gitee/GitLab blob/tree 地址确定性转
   raw manifest 地址，其余原样。
+- ``classify_repo_subscription_url``（ADR-853）：拖入/粘贴分流
+  判定——可转的仓库地址或已是 manifest 形回规范形，其余回空。
 - ``redact_url``：仅保留 scheme://hostname，端口、路径、查询、片段一律
   丢弃；无 scheme 或无 hostname 时返回 ``<invalid-url>``。
 - ``safe_int``：bool 一律回 default（``int(True)==1`` 属于意外接受）；
@@ -356,6 +358,40 @@ def normalize_repo_subscription_url(url: object) -> str:
     if parsed.query or parsed.fragment:
         return url
     return _blob_tree_raw(raw, segments[2], segments[3:]) or url
+
+
+# 已是 manifest 形的订阅地址（ADR-853）：与添加订阅对话框
+# _urlValidationError 同口径——https 须有主机段、file 可无
+# 主机段，路径以 ott-repo.json 结尾（尾斜杠先去掉）。
+_MANIFEST_URL_RE = re.compile(
+    r"^(?:https://[^/]+/(?:.*/)?ott-repo\.json"
+    r"|file://(?:[^/]+)?/(?:.*/)?ott-repo\.json)$"
+)
+
+
+def classify_repo_subscription_url(url: object) -> str:
+    """文本是不是可订阅的仓库/manifest 地址（ADR-853）。
+
+    拖入/粘贴分流的判定口径：能被
+    ``normalize_repo_subscription_url`` 确定性转成 manifest
+    地址的仓库主页/clone/blob/tree 形，或本身已是 manifest
+    形（https/file 以 ott-repo.json 结尾），返回规范形；
+    其余（普通链接、图片地址、任意文本）回空串。整串判定：
+    前后空白先去掉，串内空白/控制字符/超长一律不认——
+    一段正文里夹着仓库链接不冒充订阅意图。
+    """
+    if not isinstance(url, str):
+        return ""
+    text = url.strip()
+    if not text or len(text) > 4096 or _has_unsafe_url_chars(text):
+        return ""
+    normalized = normalize_repo_subscription_url(text)
+    if normalized != text and normalized.endswith("/ott-repo.json"):
+        return normalized
+    candidate = text.rstrip("/")
+    if _MANIFEST_URL_RE.fullmatch(candidate):
+        return candidate
+    return ""
 
 
 # IPFS 第四镜像通道（ADR-463）：公开只读网关，不引入账号与付费服务。

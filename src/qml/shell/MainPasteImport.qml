@@ -1,7 +1,8 @@
 import QtQuick 2.15
 import QtQuick.Window 2.15
 
-// MainPasteImport.qml — 全窗口 Ctrl+V 粘贴文件导入（ADR-852）
+// MainPasteImport.qml — 全窗口 Ctrl+V 粘贴导入（ADR-852 文件，
+// ADR-853 仓库订阅链接）
 // 拖放线（ADR-841–848）与粘贴文本文件（ADR-849）之后剩的
 // 对称缺口：在文件管理器复制字体/快照后 Ctrl+V，此前跟打页
 // 只明说拒绝、其他页毫无反应，用户得改用拖放或文件对话框。
@@ -19,6 +20,10 @@ import QtQuick.Window 2.15
 // clipboardImportRequested 信号，本组件 Connections 承接
 // 路由。剪贴板是纯文本/不可认文件且不在跟打页时不动作
 // （按钮上 Ctrl+V 本就无事发生，不弹错误惊动用户）。
+// ADR-853：整串是仓库订阅地址时任意页进添加订阅对话框
+// 预填预览（跟打页经桥接 clipboardImportRequested 的
+// "repo" 分流、非跟打页经 clipboardRepoUrl peek），与
+// 拖入仓库链接同路，不自动订阅。
 Item {
     id: root
 
@@ -44,8 +49,15 @@ Item {
     }
 
     function _route(urls, kind) {
-        if (root.dropImport
-                && typeof root.dropImport.routeFiles === "function")
+        if (!root.dropImport)
+            return;
+        if (kind === "repo") {
+            if (typeof root.dropImport.routeRepo === "function"
+                    && urls && urls.length > 0)
+                root.dropImport.routeRepo(urls[0]);
+            return;
+        }
+        if (typeof root.dropImport.routeFiles === "function")
             root.dropImport.routeFiles(urls, kind);
     }
 
@@ -69,8 +81,17 @@ Item {
                 appBridge.loadTextFromClipboard();
             return;
         }
-        if (kind === "text" && urls.length > 0)
+        if (kind === "text" && urls.length > 0) {
             root._route(urls, kind);
+            return;
+        }
+        // ADR-853：非跟打页粘贴仓库订阅地址进添加订阅
+        // 对话框；其余纯文本照旧不动作。
+        if (typeof appBridge.clipboardRepoUrl === "function") {
+            var repoUrl = appBridge.clipboardRepoUrl();
+            if (typeof repoUrl === "string" && repoUrl !== "")
+                root._route([repoUrl], "repo");
+        }
     }
 
     Shortcut {
