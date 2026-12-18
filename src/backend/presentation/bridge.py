@@ -5031,38 +5031,72 @@ class Bridge(QObject):
         if dialog.exec():
             files = dialog.selectedFiles()
             if files:
-                file_path = files[0]
-                try:
-                    # 只读取前 20 行 / 前 4096 字节用于预览（防止单行大文件炸内存）
-                    preview_lines = []
-                    byte_count = 0
-                    max_preview_bytes = 4096
-                    from charset_normalizer import from_path
+                self._emit_text_file_preview(files[0])
 
-                    # ADR-747：from_path 内部打开，特殊文件先 stat 预检。
-                    ensure_regular_file(file_path)
-                    result = from_path(file_path).best()
-                    encoding = result.encoding if result else "utf-8"
-                    with open_regular_file(file_path, encoding=encoding) as f:
-                        for i, line in enumerate(f):
-                            if i >= 20:
-                                preview_lines.append("... [仅显示前 20 行预览]")
-                                break
-                            line_bytes = len(line.encode("utf-8"))
-                            if byte_count + line_bytes > max_preview_bytes:
-                                preview_lines.append(
-                                    "... [预览截断，上传时传输完整文件]"
-                                )
-                                break
-                            preview_lines.append(line.rstrip("\n\r"))
-                            byte_count += line_bytes
+    @Slot(str, result=bool)
+    def loadDroppedTextFile(self, url: str) -> bool:
+        """拖放导入（ADR-841）：QML DropArea 传 file:// URL。
 
-                    preview = "\n".join(preview_lines)
-                    self.textFileLoaded.emit(preview)
-                    self.textFilePathLoaded.emit(file_path)
-                except OSError:
-                    self.textFileLoaded.emit("")
-                    self.textFilePathLoaded.emit("")
+        只认 .txt（与对话框过滤器同口径，大小写不敏感）；非 .txt、
+        非 file://、空串直接返回 False 且不发信号——页面已有表单
+        内容不被误拖清掉。认下的文件走与对话框同一条预览回流，
+        读失败发空预览/空路径（页面弹导入失败，与对话框一致）。
+        返回 True 表示已受理（不保证读成功，成败看信号）。
+        """
+        if not isinstance(url, str) or not url:
+            return False
+        from urllib.parse import unquote, urlparse
+
+        parsed = urlparse(url)
+        if parsed.scheme.lower() != "file":
+            return False
+        file_path = unquote(parsed.path)
+        # Windows file:///C:/... 去掉盘符前的斜杠；UNC 主机名拼回。
+        if parsed.netloc and parsed.netloc.lower() != "localhost":
+            file_path = f"//{parsed.netloc}{file_path}"
+        elif len(file_path) >= 3 and file_path[0] == "/" and file_path[2] == ":":
+            file_path = file_path[1:]
+        if not file_path.lower().endswith(".txt"):
+            return False
+        self._emit_text_file_preview(file_path)
+        return True
+
+    def _emit_text_file_preview(self, file_path: str) -> None:
+        """读前 20 行预览并发 textFileLoaded/textFilePathLoaded。
+
+        对话框与拖放共用（ADR-841）；失败发空串对，页面据此弹
+        导入失败。只读取前 20 行 / 前 4096 字节用于预览（防止
+        单行大文件炸内存），上传时直接传输完整文件。
+        """
+        try:
+            # 只读取前 20 行 / 前 4096 字节用于预览（防止单行大文件炸内存）
+            preview_lines = []
+            byte_count = 0
+            max_preview_bytes = 4096
+            from charset_normalizer import from_path
+
+            # ADR-747：from_path 内部打开，特殊文件先 stat 预检。
+            ensure_regular_file(file_path)
+            result = from_path(file_path).best()
+            encoding = result.encoding if result else "utf-8"
+            with open_regular_file(file_path, encoding=encoding) as f:
+                for i, line in enumerate(f):
+                    if i >= 20:
+                        preview_lines.append("... [仅显示前 20 行预览]")
+                        break
+                    line_bytes = len(line.encode("utf-8"))
+                    if byte_count + line_bytes > max_preview_bytes:
+                        preview_lines.append("... [预览截断，上传时传输完整文件]")
+                        break
+                    preview_lines.append(line.rstrip("\n\r"))
+                    byte_count += line_bytes
+
+            preview = "\n".join(preview_lines)
+            self.textFileLoaded.emit(preview)
+            self.textFilePathLoaded.emit(file_path)
+        except OSError:
+            self.textFileLoaded.emit("")
+            self.textFilePathLoaded.emit("")
 
     # ==========================================
     # 键盘设备选择
