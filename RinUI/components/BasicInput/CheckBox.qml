@@ -6,6 +6,25 @@ import "../../components"
 
 CheckBox {
     id: root
+
+    // ADR-832：Enter/Return 激活（QQC AbstractButton 原生只有
+    // Space，探针实证聚焦 Button/Switch 按 Enter 纹丝不动；
+    // 导航项 ADR-831 已单独补过，现收口到按钮族基类单点，
+    // ToolButton/PillButton 等根为本类自动继承）。只认无修饰
+    // （小键盘 Enter 带 KeypadModifier），Ctrl/Alt+Enter 留给
+    // 上层快捷键；长按重复只在 autoRepeat 时连发，与 Space
+    // 口径一致；click() 与鼠标点击同路（toggled/clicked 全发）。
+    Keys.onReturnPressed: function(event) { _enterActivate(event) }
+    Keys.onEnterPressed: function(event) { _enterActivate(event) }
+    function _enterActivate(event) {
+        if (event.modifiers !== Qt.NoModifier
+                && event.modifiers !== Qt.KeypadModifier)
+            return
+        event.accepted = true
+        if (!enabled || (event.isAutoRepeat && !autoRepeat))
+            return
+        click()
+    }
     property color backgroundColor: Theme.currentTheme.colors.controlSecondaryColor
     property color primaryColor: Theme.currentTheme.colors.primaryColor
 

@@ -756,6 +756,16 @@ null 后仍调 `get_theme_name()` 刷 TypeError；`TextArea.qml` background
 
 ---
 
+## 39. 按钮族 Enter 激活（2026-12-18，ADR-832）
+
+**问题**: QQC AbstractButton 原生只有 Space 激活，聚焦 Button/Switch 按 Enter 纹丝不动（探针实证）；ADR-831 只给侧边导航单独补了 Enter，全应用其余按钮/开关/复选框/单选钮仍是缺口。
+
+**修改**: `Button.qml` / `Switch.qml` / `CheckBox.qml` / `RadioButton.qml` 各接 `Keys.onReturnPressed` / `onEnterPressed` -> `_enterActivate` -> `click()`（与鼠标同路）；只认无修饰（小键盘 KeypadModifier 除外），Ctrl/Alt+Enter 不吞留给上层；长按重复仅 autoRepeat 连发；禁用态吞键不激活。ToolButton/PillButton/ToggleButton/RoundButton 根为 RinUI Button 自动继承、不得各自再接（双触发）；NavigationItem 的 ADR-831 专用 Enter 分支退役，落 onClicked 单点。
+
+**验证**: `tests/test_adr832_enter_activation.py` + 离屏探针（Switch/Button/CheckBox/RadioButton/ToggleButton Enter 激活、修饰键不接、Space 与导航移焦不回归、clicked 恰一次）；全量 pytest 新增失败 0。
+
+---
+
 ## 📊 修改统计
 
 | 维度 | 数值 |

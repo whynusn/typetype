@@ -60,7 +60,9 @@ def test_enter_activates_like_click():
     # 激活本体单点，鼠标与 Enter 共用；Space 原生不变（不吞）
     assert "function activateItem()" in ITEM
     assert "onClicked: navigationItems.activateItem()" in ITEM
-    assert "event.key === Qt.Key_Return || event.key === Qt.Key_Enter" in ITEM
+    # ADR-832：Enter 分支收口到 RinUI Button 基类单点，导航项
+    # 不再重复接（防双触发），click() 落 onClicked -> activateItem
+    assert "event.key === Qt.Key_Return" not in ITEM
     assert "navigationItems.activateItem()" in ITEM
     assert "Qt.Key_Space" not in ITEM
 

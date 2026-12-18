@@ -95,12 +95,9 @@ Item {
             if (activeFocus)
                 navigationBar.deferNavStop(navigationItems)
         }
+        // Enter 激活走 RinUI Button 基类单点（ADR-832），
+        // click() 落到 onClicked -> activateItem，不在此重复接。
         Keys.onPressed: function(event) {
-            if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
-                navigationItems.activateItem()
-                event.accepted = true
-                return
-            }
             if (navigationBar.moveNavFocus(navigationItems, event.key,
                                            event.modifiers))
                 event.accepted = true
