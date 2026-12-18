@@ -5026,7 +5026,7 @@ class Bridge(QObject):
 
         dialog = QFileDialog()
         dialog.setFileMode(QFileDialog.FileMode.ExistingFiles)
-        dialog.setNameFilter("字体文件 (*.ttf *.otf)")
+        dialog.setNameFilter("字体文件 (*.ttf *.otf *.ttc)")
         dialog.setWindowTitle("选择字体文件")
         if dialog.exec():
             files = dialog.selectedFiles()
@@ -5095,7 +5095,7 @@ class Bridge(QObject):
     def loadDroppedFontFiles(self, urls: list) -> int:
         """拖放批量导入字体（ADR-844）：QML 传 file:// URL 列表。
 
-        逐个只认 file:// 的 .ttf/.otf（与字体对话框过滤器
+        逐个只认 file:// 的 .ttf/.otf/.ttc（与字体对话框过滤器
         同口径，ADR-843 单槽已并入本槽），不认的静默跳过；
         认下 0 个返回 0
         不发信号，1 个走原 addFont 单加文案，多个走
@@ -5107,7 +5107,7 @@ class Bridge(QObject):
             return 0
         paths = [
             path
-            for path in (self._dropped_file_path(url, (".ttf", ".otf")) for url in urls)
+            for path in (self._dropped_file_path(url, (".ttf", ".otf", ".ttc")) for url in urls)
             if path
         ]
         if not paths:

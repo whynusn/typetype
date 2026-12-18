@@ -21,7 +21,7 @@ def _read(rel):
 def test_drop_area_recognizes_font_and_switches_icon():
     s = _read("src/qml/upload/UploadDropArea.qml")
     assert "signal filesDropped(var urls, string kind)" in s  # ADR-844
-    assert r"/\.(ttf|otf)$/i" in s
+    assert r"/\.(ttf|otf|ttc)$/i" in s  # ADR-848 扩认 .ttc
     # ADR-844：kind 由首个可认文件定，同批字体全收
     assert 'fileKind = "font"' in s
     assert 'fileKind = "text"' in s
@@ -90,6 +90,6 @@ def test_text_and_font_share_path_parser():
     assert "def _dropped_file_path" in s
     # ADR-847：文本扩认 .md/.markdown
     assert 'self._dropped_file_path(url, (".txt", ".md", ".markdown"))' in s
-    assert 'self._dropped_file_path(url, (".ttf", ".otf"))' in s
+    assert 'self._dropped_file_path(url, (".ttf", ".otf", ".ttc"))' in s  # ADR-848
     # 字体对话框过滤器与拖放口径一致
-    assert '"字体文件 (*.ttf *.otf)"' in s
+    assert '"字体文件 (*.ttf *.otf *.ttc)"' in s  # ADR-848

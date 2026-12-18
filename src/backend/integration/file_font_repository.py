@@ -19,7 +19,11 @@ class FileFontRepository(FontRepository):
     FontLoader 切换到其它字体，旧文件不再被 Qt 引用，可安全 unlink。
     """
 
-    _FONT_EXTENSIONS = {".ttf", ".otf"}
+    _FONT_EXTENSIONS = {
+        ".ttf",
+        ".otf",
+        ".ttc",
+    }  # ADR-848：.ttc 集合字体（魔数 ttcf 本就在白名单）
     # ADR-676：导入校验与落盘同口径——大小上限 + sfnt magic。
     # 旧实现只看后缀，假字体/空文件/64MiB 任意文件都报「添加
     # 成功」，选中后 FontLoader 静默回落，成功是假的。

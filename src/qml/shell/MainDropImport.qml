@@ -3,7 +3,7 @@ import "../upload"
 
 // MainDropImport.qml — 全窗口拖放导入（ADR-842，ADR-843 扩字体，
 // ADR-844 字体批量，ADR-845 扩快照预览，ADR-846 扩纯文本，
-// ADR-847 文本扩认 .md/.markdown）
+// ADR-847 文本扩认 .md/.markdown，ADR-848 字体扩认 .ttc）
 // ADR-841 的拖放区只覆盖导入文本页：应用默认停在跟打页，
 // 把 .txt 拖到窗口上仍毫无反应，用户得先自己找到导入页
 // 才拖得进去。本组件把同一 UploadDropArea 提升到窗口级

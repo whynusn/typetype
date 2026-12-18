@@ -174,7 +174,7 @@ def ensure_user_fonts_seeded(source_dir: Path | None = None) -> int:
     """
     if source_dir is None:
         source_dir = resource_path("resources", "fonts")
-    return _seed_dir(source_dir, user_fonts_dir(), {".ttf", ".otf"})
+    return _seed_dir(source_dir, user_fonts_dir(), {".ttf", ".otf", ".ttc"})
 
 
 def char_stats_db_path() -> Path:

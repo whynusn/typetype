@@ -3,12 +3,13 @@ import RinUI
 
 // UploadDropArea.qml — 文件拖放区（ADR-841，ADR-842 提升窗口级，
 // ADR-843 扩认字体，ADR-844 字体批量，ADR-845 扩认快照，
-// ADR-846 扩认纯文本，ADR-847 扩认 .md/.markdown）
+// ADR-846 扩认纯文本，ADR-847 扩认 .md/.markdown，
+// ADR-848 字体扩认 .ttc）
 // 此前导入本地文本只有「从文件导入」按钮一条路：把 .txt 从文件
 // 管理器拖到窗口上毫无反应（全仓无 DropArea）。本组件由
 // shell/MainDropImport 覆盖整个窗口：拖入可认文件时整窗描边 +
 // 半透明填充 + 居中图标（布局自己会说话，不加提示文字，R2；
-// 图标随文件类型切换——.txt 文档图标、.ttf/.otf 字体图标，
+// 图标随文件类型切换——.txt 文档图标、.ttf/.otf/.ttc 字体图标，
 // 拖进来的是什么一眼看清）；松手只发 filesDropped 信号
 // （urls + kind），MainDropImport 按类型分发：文本跳导入页调
 // appBridge.loadDroppedTextFile 走预览回流，字体跳设置页调
@@ -23,7 +24,7 @@ import RinUI
 // 字体是库条目、彼此独立，同批字体全部导入，覆盖层图标
 // 角标显示个数（>1 时），松手前就知道会收几个；文本是单
 // 文档预览确认流，只取第一个 .txt（角标不出现）。
-// 非 .txt/.md/.markdown/.ttf/.otf/.json 且无纯文本在 onEntered 就拒绝，
+// 非 .txt/.md/.markdown/.ttf/.otf/.ttc/.json 且无纯文本在 onEntered 就拒绝，
 // 光标显示禁止，不进 onDropped、不弹错误通知。带
 // uri-list 的拖拽只认文件：拖链接/图片（uri-list 是
 // https、text/plain 是地址）不把地址当正文载入。
@@ -57,7 +58,7 @@ DropArea {
             var fileKind = "";
             if (/\.(txt|md|markdown)$/i.test(url))
                 fileKind = "text";
-            else if (/\.(ttf|otf)$/i.test(url))
+            else if (/\.(ttf|otf|ttc)$/i.test(url))
                 fileKind = "font";
             else if (/\.json$/i.test(url))
                 fileKind = "snapshot";
