@@ -112,19 +112,37 @@ class LoadTextUseCase:
     def load_from_clipboard(self) -> LoadTextResult:
         """从剪贴板加载文本。"""
         raw = self._clipboard_reader.text()
-        text, segment_no = self._extract_clipboard_text(
-            raw if isinstance(raw, str) else ""
+        return self._load_from_raw_text(
+            raw if isinstance(raw, str) else "",
+            source_label="剪贴板",
+            empty_message="当前剪贴板无文本内容",
         )
+
+    def load_from_dropped_text(self, raw: object) -> LoadTextResult:
+        """从拖入窗口的纯文本加载（ADR-846）。
+
+        与剪贴板同路：发文标记解析、不可打字符剥离、段号
+        提取全部共用——从浏览器/QQ 拖一段发文进来与复制
+        粘贴结果一致。来源标签记「拖放」，与剪贴板区分。
+        """
+        return self._load_from_raw_text(
+            raw if isinstance(raw, str) else "",
+            source_label="拖放",
+            empty_message="拖入的文本为空",
+        )
+
+    def _load_from_raw_text(
+        self, raw: str, *, source_label: str, empty_message: str
+    ) -> LoadTextResult:
+        text, segment_no = self._extract_clipboard_text(raw)
         if not text:
-            return LoadTextResult(
-                success=False, text="", error_message="当前剪贴板无文本内容"
-            )
-        # 剪贴板文本不参与排行榜，text_id 为 None
+            return LoadTextResult(success=False, text="", error_message=empty_message)
+        # 剪贴板/拖放文本不参与排行榜，text_id 为 None
         return LoadTextResult(
             success=True,
             text=text,
             text_id=None,
-            source_label="剪贴板",
+            source_label=source_label,
             source_key="",
             segment_no=segment_no,
         )

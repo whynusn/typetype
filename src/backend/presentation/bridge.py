@@ -1795,6 +1795,12 @@ class Bridge(QObject):
 
     @Slot()
     def loadTextFromClipboard(self) -> None:
+        self._load_clipboard_like_text(self._text_adapter.loadTextFromClipboard)
+
+    def _load_clipboard_like_text(self, loader) -> None:
+        # 剪贴板载文与拖入纯文本（ADR-846）共用会话切换序：
+        # 退出分片、作废在飞请求、清各模式激活、备载文，
+        # 加载后会话状态机记剪贴板模式（不参与排行榜）。
         # 确保退出之前可能的分片模式
         if self._typing_adapter.is_slice_mode():
             self.exitSliceMode()
@@ -1804,7 +1810,7 @@ class Bridge(QObject):
         self._clear_trainer_active()
         self._typing_adapter.prepare_for_text_load()
         self._coordinator.pending_standard_source_key = ""
-        self._text_adapter.loadTextFromClipboard()
+        loader()
         # 设置会话状态机
         self._typing_adapter.setup_clipboard_session()
 
@@ -5134,6 +5140,23 @@ class Bridge(QObject):
             return False
         self.charStatsSyncDropPreviewStarted.emit()
         self.importCharStatsSnapshotFrom(file_path, True)
+        return True
+
+    @Slot(str, result=bool)
+    def loadDroppedText(self, text: str) -> bool:
+        """拖入纯文本载文（ADR-846）：QML DropArea 传 text/plain。
+
+        从浏览器/编辑器选中文字拖到窗口，与 Ctrl+V 剪贴板
+        载文同路（发文标记解析、段号、不参与排行榜），
+        来源标签记「拖放」。非 str / 空白一律返回 False
+        不发信号、不动当前会话——误拖不惊动页面状态；
+        认下返回 True，成败看载文信号（与剪贴板一致）。
+        """
+        if not isinstance(text, str) or not text.strip():
+            return False
+        self._load_clipboard_like_text(
+            lambda: self._text_adapter.loadTextFromDroppedText(text)
+        )
         return True
 
     def _emit_text_file_preview(self, file_path: str) -> None:

@@ -19,7 +19,7 @@ def _read(rel):
 
 def test_drop_area_component_contract():
     s = _read("src/qml/upload/UploadDropArea.qml")
-    assert 'keys: ["text/uri-list"]' in s
+    assert 'keys: ["text/uri-list", "text/plain"]' in s  # ADR-846 扩纯文本
     # 取 uri-list 编码原文，桥接 unquote 还原空格/# 等字符
     assert 'getDataAsString("text/uri-list")' in s
     assert "signal filesDropped(var urls, string kind)" in s  # ADR-844 批量列表

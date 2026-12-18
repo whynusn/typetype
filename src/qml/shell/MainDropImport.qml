@@ -2,7 +2,7 @@ import QtQuick 2.15
 import "../upload"
 
 // MainDropImport.qml — 全窗口拖放导入（ADR-842，ADR-843 扩字体，
-// ADR-844 字体批量，ADR-845 扩快照预览）
+// ADR-844 字体批量，ADR-845 扩快照预览，ADR-846 扩纯文本）
 // ADR-841 的拖放区只覆盖导入文本页：应用默认停在跟打页，
 // 把 .txt 拖到窗口上仍毫无反应，用户得先自己找到导入页
 // 才拖得进去。本组件把同一 UploadDropArea 提升到窗口级
@@ -22,7 +22,11 @@ import "../upload"
 // 了目标页才调桥接——页面创建失败时回流信号无人接收，
 // 不白读文件、不把 filePath 写进隐藏的缓存页。页级
 // DropArea 已移除，窗口级是唯一拖放区，不存在双触发。
-// DropArea 不吃点击，全窗覆盖不挡任何按钮/输入框。
+// 纯文本先 push 跟打页再调 loadDroppedText（ADR-846，与
+// Ctrl+V 剪贴板载文同路）：载文结果由跟打页承接，先到
+// 页再载，成功直接开打、失败通知不落空。已在跟打页时
+// push 同页早退，直接载入（与 Ctrl+V 同口径，替换当前
+// 文本）。DropArea 不吃点击，全窗覆盖不挡按钮/输入框。
 UploadDropArea {
     id: root
 
@@ -31,6 +35,19 @@ UploadDropArea {
 
     anchors.fill: parent
     z: 9999
+
+    onTextDropped: function(text) {
+        if (!appBridge
+                || typeof appBridge.loadDroppedText !== "function")
+            return;
+        var typingPage = Qt.resolvedUrl("../pages/TypingPage.qml");
+        if (root.navigationView)
+            root.navigationView.push(typingPage);
+        if (root.navigationView
+                && root.navigationView.currentPage !== typingPage.toString())
+            return;
+        appBridge.loadDroppedText(text);
+    }
 
     onFilesDropped: function(urls, kind) {
         if (kind === "snapshot") {

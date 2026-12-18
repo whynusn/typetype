@@ -229,12 +229,22 @@ class TextAdapter(QObject):
     @Slot()
     def loadTextFromClipboard(self) -> None:
         """从剪贴板加载文本。"""
+        self._load_text_sync(self._load_text_usecase.load_from_clipboard)
+
+    @Slot(str)
+    def loadTextFromDroppedText(self, text: str) -> None:
+        """从拖入窗口的纯文本加载（ADR-846，与剪贴板同路）。"""
+        self._load_text_sync(
+            lambda: self._load_text_usecase.load_from_dropped_text(text)
+        )
+
+    def _load_text_sync(self, loader) -> None:
         if self._text_loading:
             self.clear_active()
 
         self._set_text_loading(True)
         try:
-            result = self._load_text_usecase.load_from_clipboard()
+            result = loader()
             # ADR-722：success 只认真 True（"false" 不冒充成功）。
             if getattr(result, "success", None) is True:
                 self._on_text_loaded(result)
