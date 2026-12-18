@@ -221,6 +221,45 @@ function handleListNavKey(list, event, containMode) {
     return true;
 }
 
+// 表单滚动面翻页键接线单点（ADR-830）：长表单滚动区
+// （弹窗正文、设备列表、打字页左栏）此前只有 Tab 获焦
+// 跟随滚动（ADR-791），PageUp/PageDown/Home/End 无人接
+// ——键盘用户看长表单只能逐个 Tab 走遍每个控件（设置页
+// 探针实证：contentH 4046、视口 623，四键 contentY
+// 纹丝不动）。落点复用 keyScrollY 口径（翻页步长视口
+// 90% 保留一行上下文、两端钳制）。只接翻页/首末四键，
+// 上下键不碰（控件自有语义）；控件先接受的键不冒泡到
+// 本入口（探针实证：ComboBox/TextField 的 Home/End、
+// ListView/历史表的翻页键自有处理），无人接的键
+// （ComboBox/TextField 的 PageUp/PageDown）落到滚动面
+// 只滚页面、控件状态不变。
+// Alt/Meta 组合不吞（留给系统/窗口管理），Ctrl/Shift/
+// 无修饰同义——表单无横滚。已在两端仍吞键（焦点在
+// 滚动面内，不漏给外层页面再滚一层）。flick 传
+// Flickable 本体（ScrollView 传 contentItem，本身无
+// contentY）。处理了返回 true 并 accepted。
+function handleScrollKey(flick, event) {
+    if (!flick || !event)
+        return false;
+    if ((event.modifiers & (Qt.AltModifier | Qt.MetaModifier)) !== 0)
+        return false;
+    var action = "";
+    if (event.key === Qt.Key_PageUp)
+        action = "pageUp";
+    else if (event.key === Qt.Key_PageDown)
+        action = "pageDown";
+    else if (event.key === Qt.Key_Home)
+        action = "home";
+    else if (event.key === Qt.Key_End)
+        action = "end";
+    else
+        return false;
+    flick.contentY = keyScrollY(action, flick.contentY,
+                                flick.height, flick.contentHeight);
+    event.accepted = true;
+    return true;
+}
+
 // item 是否为 ancestor 的后代（含自身）。父链成环或异常
 // 时深度上限兜底返回 false，不无限循环。
 function isDescendantOf(item, ancestor) {

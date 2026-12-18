@@ -127,6 +127,41 @@ Page {
         anchors.fill: parent
         clip: true
         ScrollBar.vertical: ScrollBar {}
+
+        // ADR-830：页面翻页键——长页面（设置页 contentH
+        // 4046、视口 623）此前只有 Tab 获焦跟随滚动
+        // （ADR-813），PageUp/PageDown/Home/End 无人接，
+        // 键盘用户只能逐个 Tab 走遍每个控件（探针实证
+        // 四键 contentY 纹丝不动）。口径同应用侧
+        // FocusScroll.handleScrollKey/keyScrollY（翻页
+        // 步长视口 90% 保留一行上下文、两端钳制、Alt/
+        // Meta 不吞、Ctrl/Shift/无修饰同义）；vendored
+        // 库不反向依赖应用 helpers（ADR-813 同款内联）。
+        // 控件先接受的键不冒泡到这里（探针实证：
+        // ComboBox/TextField 的 Home/End、ListView/
+        // 历史表的翻页键自有处理），无人接的键
+        // （ComboBox/TextField 的 PageUp/PageDown）
+        // 落到页面只滚页面、控件状态不变。上下键不碰。
+        Keys.onPressed: function(event) {
+            if ((event.modifiers & (Qt.AltModifier | Qt.MetaModifier)) !== 0)
+                return
+            var viewport = contentFlickable.height
+            var maxY = Math.max(0, contentFlickable.contentHeight - viewport)
+            var page = viewport > 0 ? Math.max(48, viewport * 0.9) : 48
+            var target = contentFlickable.contentY
+            if (event.key === Qt.Key_PageDown)
+                target += page
+            else if (event.key === Qt.Key_PageUp)
+                target -= page
+            else if (event.key === Qt.Key_Home)
+                target = 0
+            else if (event.key === Qt.Key_End)
+                target = maxY
+            else
+                return
+            contentFlickable.contentY = Math.max(0, Math.min(maxY, target))
+            event.accepted = true
+        }
         // +8：末项获焦时焦点环下沿的滚动余量（ADR-813，
         // 否则 contentY 钳到上限时环底边贴视口边被裁）。
         contentHeight: container.height + 18 + headerContainer.height + 8

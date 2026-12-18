@@ -736,6 +736,16 @@ null 后仍调 `get_theme_name()` 刷 TypeError；`TextArea.qml` background
 
 ---
 
+## 37. FluentPage 页面翻页键（2026-12-18，ADR-830）
+
+**问题**: `windows/FluentPage.qml` 的 Flickable 只有 Tab 获焦跟随滚动（ADR-813），PageUp/PageDown/Home/End 无人接，长页面（设置页 contentH 4046、视口 623）键盘用户只能逐个 Tab 走遍每个控件。
+
+**修改**: `contentFlickable` 加 `Keys.onPressed` 内联翻页（步长视口 90%、两端钳制、Alt/Meta 不吞、Ctrl/Shift/无修饰同义，口径同应用侧 FocusScroll.handleScrollKey；vendored 不反向依赖应用 helpers，ADR-813 同款）；控件先接受的键不冒泡（ComboBox/TextField 的 Home/End 自有处理），上下键不碰。
+
+**验证**: `tests/test_adr830_form_scroll_page_keys.py` + 离屏探针（设置页 PageDown/End/PageUp/Home 落点、ComboBox/TextField 不干扰）；全量 pytest 新增失败 0。
+
+---
+
 ## 📊 修改统计
 
 | 维度 | 数值 |

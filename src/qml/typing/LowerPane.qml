@@ -115,6 +115,18 @@ QQC.Pane {
             }
 
             Keys.onPressed: function(event) {
+                // ADR-830：翻页/首末键归打字区所有——空文本
+                // 时 TextArea 不接受这四键，事件冒泡到左栏/
+                // 页面滚动面会让打字视图跳走（探针实证
+                // contentY 10→388）。光标本就钉在文末
+                // （中段编辑被还原逻辑拉回），吞键无功能损失。
+                if (event.key === Qt.Key_PageUp
+                        || event.key === Qt.Key_PageDown
+                        || event.key === Qt.Key_Home
+                        || event.key === Qt.Key_End) {
+                    event.accepted = true;
+                    return;
+                }
                 if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
                     event.accepted = true;
                     if (appBridge)

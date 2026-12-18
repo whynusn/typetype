@@ -292,6 +292,12 @@ ColumnLayout {
                 ColumnLayout {
                     spacing: 2
                     width: parent.width
+                    // ADR-830：设备列表翻页键（口径见
+                    // FocusScroll.handleScrollKey）。
+                    Keys.onPressed: function(event) {
+                        FocusScroll.handleScrollKey(
+                            deviceScrollView.contentItem, event)
+                    }
 
                     Repeater {
                         model: deviceListModel

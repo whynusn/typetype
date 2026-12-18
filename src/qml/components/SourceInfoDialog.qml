@@ -212,6 +212,10 @@ Dialog {
         // 对话框本身获焦时生效；框内控件获焦时按 Esc，事件经冒泡到达
         // 内容根（Item，可挂 Keys），在这里关窗（H9 同款）。
         Keys.onEscapePressed: function(event) { root.close(); event.accepted = true }
+        // ADR-830：正文翻页键（口径见 FocusScroll.handleScrollKey）。
+        Keys.onPressed: function(event) {
+            FocusScroll.handleScrollKey(bodyScrollView.contentItem, event)
+        }
 
         ColumnLayout {
             Layout.fillWidth: true

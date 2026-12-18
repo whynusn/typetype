@@ -196,6 +196,12 @@ Item {
                 Layout.fillHeight: true
                 contentHeight: Math.max(leftColumn.implicitHeight, leftFlickable.height)
                 clip: true
+                // ADR-830：左栏翻页键（口径见
+                // FocusScroll.handleScrollKey；打字输入区/
+                // 历史表自有按键先接受，不冒泡到这里）。
+                Keys.onPressed: function(event) {
+                    FocusScroll.handleScrollKey(leftFlickable, event)
+                }
 
                 // ADR-791：焦点跟随滚动——小窗口下左栏内容超高时，
                 // Tab 获焦的后代（拖动柄/分片按钮/历史表）不会被
