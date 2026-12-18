@@ -22,9 +22,10 @@ def test_drop_area_component_contract():
     assert 'keys: ["text/uri-list"]' in s
     # 取 uri-list 编码原文，桥接 unquote 还原空格/# 等字符
     assert 'getDataAsString("text/uri-list")' in s
-    assert "signal fileDropped(string url)" in s
-    # 非 .txt 在 entered 拒绝（禁止光标），不进 dropped
-    assert 'drag.accepted = root._firstTextFile(drag) !== ""' in s
+    assert "signal fileDropped(string url, string kind)" in s  # ADR-843 带类型
+    # 非可认文件在 entered 拒绝（禁止光标），不进 dropped
+    # （ADR-843 起可认 = .txt/.ttf/.otf）
+    assert "drag.accepted = hit !== null" in s
     assert "visible: root.containsDrag" in s
     # 布局自己会说话：覆盖层无提示文字
     assert "Text {" not in s

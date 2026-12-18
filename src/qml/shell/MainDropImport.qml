@@ -1,22 +1,25 @@
 import QtQuick 2.15
 import "../upload"
 
-// MainDropImport.qml — 全窗口拖放导入（ADR-842）
+// MainDropImport.qml — 全窗口拖放导入（ADR-842，ADR-843 扩字体）
 // ADR-841 的拖放区只覆盖导入文本页：应用默认停在跟打页，
 // 把 .txt 拖到窗口上仍毫无反应，用户得先自己找到导入页
 // 才拖得进去。本组件把同一 UploadDropArea 提升到窗口级
 // （Main 的 freeContainer 覆盖全窗，含导航栏）：任意页
-// 拖入 .txt，覆盖层整窗描边 + 文档图标（无提示文字，
-// R2）；松手先 push 导入文本页、再调桥接
-// loadDroppedTextFile 走既有预览回流。顺序不可换：导入页
-// onActiveChanged 会清表单，先激活清完、后回流填预览；
-// 已在导入页时 push 是 NavigationView 的同页早退（不
-// 触发 active 切换），表单不被清、预览直接填。push 后
-// 核对 currentPage 真到了导入页才调桥接——页面创建失败
-// 时预览信号无人接收，不白读文件、不把 filePath 写进
-// 隐藏的缓存页。页级 DropArea 已移除，窗口级是唯一
-// 拖放区，不存在双触发。DropArea 不吃点击，全窗覆盖
-// 不挡任何按钮/输入框。
+// 拖入可认文件，覆盖层整窗描边 + 类型图标（无提示文字，
+// R2）；松手按类型分发——文本先 push 导入文本页、再调
+// 桥接 loadDroppedTextFile 走既有预览回流；字体先 push
+// 设置页、再调 loadDroppedFontFile 走 addFont。两条路
+// 顺序都不可换：导入页 onActiveChanged 会清表单，先激活
+// 清完、后回流填预览；fontAdded 的成败只由设置页外观区
+// 承接（错误行 + 字体列表），先到设置页再添加，成功看
+// 见新字体、失败看见错误行，不静默。已在目标页时 push
+// 是 NavigationView 的同页早退（不触发 active 切换），
+// 表单不被清、预览直接填。push 后核对 currentPage 真到
+// 了目标页才调桥接——页面创建失败时回流信号无人接收，
+// 不白读文件、不把 filePath 写进隐藏的缓存页。页级
+// DropArea 已移除，窗口级是唯一拖放区，不存在双触发。
+// DropArea 不吃点击，全窗覆盖不挡任何按钮/输入框。
 UploadDropArea {
     id: root
 
@@ -26,7 +29,20 @@ UploadDropArea {
     anchors.fill: parent
     z: 9999
 
-    onFileDropped: function(url) {
+    onFileDropped: function(url, kind) {
+        if (kind === "font") {
+            if (!appBridge
+                    || typeof appBridge.loadDroppedFontFile !== "function")
+                return;
+            var settingsPage = Qt.resolvedUrl("../pages/SettingsPage.qml");
+            if (root.navigationView)
+                root.navigationView.push(settingsPage);
+            if (root.navigationView
+                    && root.navigationView.currentPage !== settingsPage.toString())
+                return;
+            appBridge.loadDroppedFontFile(url);
+            return;
+        }
         if (!appBridge
                 || typeof appBridge.loadDroppedTextFile !== "function")
             return;

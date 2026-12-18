@@ -5033,32 +5033,61 @@ class Bridge(QObject):
             if files:
                 self._emit_text_file_preview(files[0])
 
-    @Slot(str, result=bool)
-    def loadDroppedTextFile(self, url: str) -> bool:
-        """拖放导入（ADR-841）：QML DropArea 传 file:// URL。
+    @staticmethod
+    def _dropped_file_path(url: str, suffixes: tuple[str, ...]) -> str:
+        """拖放 URL → 本地路径（ADR-841/843 共用解析）。
 
-        只认 .txt（与对话框过滤器同口径，大小写不敏感）；非 .txt、
-        非 file://、空串直接返回 False 且不发信号——页面已有表单
-        内容不被误拖清掉。认下的文件走与对话框同一条预览回流，
-        读失败发空预览/空路径（页面弹导入失败，与对话框一致）。
-        返回 True 表示已受理（不保证读成功，成败看信号）。
+        只认 file:// 且扩展名在 suffixes 内（大小写不敏感）；
+        非 str、空串、非 file://、扩展名不符一律返回空串，
+        调用方据此静默拒绝、不发信号——误拖不惊动页面状态。
         """
         if not isinstance(url, str) or not url:
-            return False
+            return ""
         from urllib.parse import unquote, urlparse
 
         parsed = urlparse(url)
         if parsed.scheme.lower() != "file":
-            return False
+            return ""
         file_path = unquote(parsed.path)
         # Windows file:///C:/... 去掉盘符前的斜杠；UNC 主机名拼回。
         if parsed.netloc and parsed.netloc.lower() != "localhost":
             file_path = f"//{parsed.netloc}{file_path}"
         elif len(file_path) >= 3 and file_path[0] == "/" and file_path[2] == ":":
             file_path = file_path[1:]
-        if not file_path.lower().endswith(".txt"):
+        if not file_path.lower().endswith(suffixes):
+            return ""
+        return file_path
+
+    @Slot(str, result=bool)
+    def loadDroppedTextFile(self, url: str) -> bool:
+        """拖放导入文本（ADR-841）：QML DropArea 传 file:// URL。
+
+        只认 .txt（与对话框过滤器同口径）；不认的直接返回
+        False 且不发信号——页面已有表单内容不被误拖清掉。
+        认下的文件走与对话框同一条预览回流，读失败发空预览/
+        空路径（页面弹导入失败，与对话框一致）。返回 True
+        表示已受理（不保证读成功，成败看信号）。
+        """
+        file_path = self._dropped_file_path(url, (".txt",))
+        if not file_path:
             return False
         self._emit_text_file_preview(file_path)
+        return True
+
+    @Slot(str, result=bool)
+    def loadDroppedFontFile(self, url: str) -> bool:
+        """拖放导入字体（ADR-843）：QML DropArea 传 file:// URL。
+
+        只认 .ttf/.otf（与字体对话框过滤器同口径）；不认的
+        直接返回 False 且不发信号。认下的走 addFont 同一条
+        路：适配器校验路径、复制入库，成败经 fontAdded 回
+        报（设置页外观区承接，拖放落点先跳设置页保证有人
+        承接）。返回 True 表示已受理（成败看 fontAdded）。
+        """
+        file_path = self._dropped_file_path(url, (".ttf", ".otf"))
+        if not file_path:
+            return False
+        self.addFont(file_path)
         return True
 
     def _emit_text_file_preview(self, file_path: str) -> None:
