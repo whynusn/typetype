@@ -766,6 +766,16 @@ null 后仍调 `get_theme_name()` 刷 TypeError；`TextArea.qml` background
 
 ---
 
+## 40. 下拉与数字框键盘收口（2026-12-18，ADR-833）
+
+**问题**: QQC ComboBox 原生只有 Space 开弹窗、关闭态 PageUp/PageDown 无反应（探针实证）；弹窗 ContextMenu 列表只有上下单步、ItemDelegate 不在 ADR-832 按钮族内 Enter 选不中；QQC SpinBox 只有上下单步、翻页键无反应，大范围只能逐格按。
+
+**修改**: `ComboBox.qml` 接 Return/Enter -> `menu.open()`（可编辑/弹窗已开不接管、只认无修饰、长按不连发）+ 关闭态 PageUp/PageDown 跳十项钳制；`ContextMenu.qml` delegate 接 PageUp/PageDown（一屏项数）/Home/End 移项滚入视口 + Enter 发 `clicked()` 选定；`SpinBox.qml` 接 PageUp/PageDown 十步钳制、值变才发 valueModified。
+
+**验证**: `tests/test_adr833_combo_spin_page_keys.py` + 离屏探针（Enter 开弹窗/弹窗翻页首末/Enter 选定/关闭态翻页钳制/Ctrl+Enter 不开/SpinBox 十步与 Alt 不接/上下单步不回归）；全量 pytest 新增失败 0。
+
+---
+
 ## 📊 修改统计
 
 | 维度 | 数值 |

@@ -144,6 +144,54 @@ Popup {
                 listView.incrementCurrentIndex()
             }
 
+            // ADR-833：弹窗列表此前只有上下单步，长列表（字体
+            // 等）只能逐项走。PageUp/PageDown 按一屏项数跳、
+            // Home/End 到首末，两端钳制不回绕；播报走既有
+            // onCurrentIndexChanged。只认无修饰，Alt/Meta 组合
+            // 不吞留上层。
+            Keys.onPressed: function(event) {
+                if (event.modifiers !== Qt.NoModifier
+                        && event.modifiers !== Qt.KeypadModifier)
+                    return
+                var count = listView.count
+                if (count <= 0)
+                    return
+                var page = Math.max(1, Math.floor(
+                    listView.height / Math.max(1, height)))
+                var target = -1
+                if (event.key === Qt.Key_PageDown)
+                    target = Math.min(count - 1,
+                                      listView.currentIndex + page)
+                else if (event.key === Qt.Key_PageUp)
+                    target = Math.max(0, listView.currentIndex - page)
+                else if (event.key === Qt.Key_Home)
+                    target = 0
+                else if (event.key === Qt.Key_End)
+                    target = count - 1
+                else
+                    return
+                event.accepted = true
+                contextMenu.keyboardNavigation = true
+                listView.currentIndex = target
+                listView.positionViewAtIndex(target, ListView.Contain)
+            }
+
+            // ADR-833：ItemDelegate 不在 ADR-832 按钮族基类内，
+            // 原生只有 Space 选定；Enter 开弹窗后按 Enter 选
+            // 不中是断头路。Enter 发 clicked() 走与鼠标同一点。
+            Keys.onReturnPressed: function(event) { _enterSelect(event) }
+            Keys.onEnterPressed: function(event) { _enterSelect(event) }
+
+            function _enterSelect(event) {
+                if (event.modifiers !== Qt.NoModifier
+                        && event.modifiers !== Qt.KeypadModifier)
+                    return
+                event.accepted = true
+                if (!enabled || event.isAutoRepeat)
+                    return
+                clicked()
+            }
+
             onClicked: {
                 contextMenu.close()
                 listView.currentIndex = index

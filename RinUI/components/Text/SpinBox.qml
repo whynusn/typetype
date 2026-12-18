@@ -11,6 +11,32 @@ SpinBox {
 
     property color primaryColor: Theme.currentTheme.colors.primaryColor
 
+    // ADR-833：QQC SpinBox 原生只有上下单步，PageUp/PageDown
+    // 无反应（探针实证：100..100000 步长 1000 的框按 PageUp
+    // 值纹丝不动），大范围只能逐格按或打字。翻页键十步
+    // （Qt Widgets SpinBox 同口径），两端钳制，值变才发
+    // valueModified 与滚轮/增减钮同路。只认无修饰，Alt/Meta
+    // 组合不吞留上层；长按连发与上下键同口径。焦点在内层
+    // TextInput 时未接受的翻页键冒泡到本体。
+    Keys.onPressed: function(event) { _pageStep(event) }
+
+    function _pageStep(event) {
+        if (event.key !== Qt.Key_PageUp && event.key !== Qt.Key_PageDown)
+            return
+        if (event.modifiers !== Qt.NoModifier
+                && event.modifiers !== Qt.KeypadModifier)
+            return
+        event.accepted = true
+        if (!root.enabled)
+            return
+        var delta = (event.key === Qt.Key_PageUp ? 10 : -10) * root.stepSize
+        var next = Math.max(root.from, Math.min(root.to, root.value + delta))
+        if (next !== root.value) {
+            root.value = next
+            root.valueModified()
+        }
+    }
+
     // ADR-813（WCAG 2.4.13 焦点外观，AAA）：同 TextField——
     // 底部主色条之外补周长焦点环（仅 Tab/Backtab 显示）。
     // 只在数值输入区获焦时亮：增减钮是独立 Tab 站、自带

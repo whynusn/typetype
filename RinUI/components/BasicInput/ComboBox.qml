@@ -19,6 +19,50 @@ ComboBox {
     // 标签、不知道当前选了什么。未选（displayText 空）不报假值。
     Accessible.description: displayText
 
+    // ADR-833：QQC ComboBox 原生只有 Space 开弹窗、关闭态
+    // PageUp/PageDown 无反应（探针实证：聚焦主题下拉按 Enter
+    // 弹窗不开、PageDown 选中不动），与 ADR-832 按钮族 Enter
+    // 同族缺口。Enter 开弹窗与下拉钮 onClicked 同路
+    // （menu.open()）；关闭态翻页键跳十项钳制，与列表
+    // PageUp/PageDown（ADR-829）同口径。只认无修饰（小键盘
+    // Enter 除外），Ctrl/Alt 组合不吞留上层；可编辑时 Enter
+    // 是提交编辑文本的原生语义，不接管；弹窗已开时 Enter
+    // 是选定当前项，不接管；长按 Enter 不连发开弹窗。
+    Keys.onReturnPressed: function(event) { _enterOpen(event) }
+    Keys.onEnterPressed: function(event) { _enterOpen(event) }
+    Keys.onPressed: function(event) { _pageKey(event) }
+
+    function _enterOpen(event) {
+        if (event.modifiers !== Qt.NoModifier
+                && event.modifiers !== Qt.KeypadModifier)
+            return
+        if (root.editable || menu.visible)
+            return
+        event.accepted = true
+        if (!root.enabled || event.isAutoRepeat)
+            return
+        menu.open()
+    }
+
+    function _pageKey(event) {
+        if (event.key !== Qt.Key_PageDown && event.key !== Qt.Key_PageUp)
+            return
+        if (event.modifiers !== Qt.NoModifier
+                && event.modifiers !== Qt.KeypadModifier)
+            return
+        event.accepted = true
+        if (!root.enabled || menu.visible || root.count <= 0)
+            return
+        if (root.currentIndex < 0) {
+            if (event.key === Qt.Key_PageDown)
+                root.currentIndex = 0
+            return
+        }
+        var step = event.key === Qt.Key_PageDown ? 10 : -10
+        root.currentIndex = Math.max(0, Math.min(root.count - 1,
+                                                 root.currentIndex + step))
+    }
+
     implicitWidth: Math.max(contentItem.implicitWidth + 50, 60)
     // implicitHeight: contentItem.implicitHeight + 12
 
