@@ -270,6 +270,90 @@ Item {
       }
     }
 
+    // ADR-831：侧边导航键盘收口（LOCAL_MODIFICATIONS 38）。
+    // 此前五项各占一个 Tab 站、Up/Down/Home/End 无人接，
+    // 键盘穿过侧栏要连按五次 Tab（离屏探针实证）。改与
+    // Segmented（ADR-792）/ ListView（ADR-829）同口径：
+    // 整组单 Tab 停点 + 组内方向键。停点是 roving 的——
+    // 跟随上次获焦项，Tab 离开再回来落回原地；页面切换
+    // 时清掉记忆，停点回到当前页项（highlighted），无
+    // 当前页项时落首项，侧栏永远有一站可达。方向键只
+    // 移焦不激活（切页是重动作，路过不触发），Enter/
+    // Space 仍走 Button 原生激活；两端钳制不回绕，与
+    // ListView 上下键口径一致。
+    property var _navStopItem: null
+
+    // 页面切换清掉 roving 记忆，停点回到当前页项；
+    // 导航定义变化（代理重建）后同样重解析，停点不
+    // 指向已销毁的项。停点是显式状态、项侧直读绑定；
+    // 赋值一律延到下一 tick——焦点转移同 tick 内改
+    // 旧焦点项的 activeFocusOnTab 会被吞，绑定滞后
+    // 一项、侧栏短暂双停点（离屏探针实证）。
+    onCurrentPageChanged: Qt.callLater(resolveNavStop)
+    onNavigationItemsChanged: Qt.callLater(resolveNavStop)
+
+    function deferNavStop(item) {
+        Qt.callLater(function() { _navStopItem = item })
+    }
+
+    // 三区（顶/中/底）导航项按视觉顺序展平。
+    function navItemsInOrder() {
+        var items = []
+        var repeaters = [topRepeater, mainRepeater, bottomRepeater]
+        for (var r = 0; r < repeaters.length; r++) {
+            for (var i = 0; i < repeaters[r].count; i++) {
+                var item = repeaters[r].itemAt(i)
+                if (item)
+                    items.push(item)
+            }
+        }
+        return items
+    }
+
+    // 停点重解析：当前页项优先，无当前页项落首项，
+    // 组空为 null（侧栏无站，但组空本就无项可达）。
+    function resolveNavStop() {
+        var items = navItemsInOrder()
+        var stop = items.length > 0 ? items[0] : null
+        for (var i = 0; i < items.length; i++) {
+            if (items[i].highlighted) {
+                stop = items[i]
+                break
+            }
+        }
+        _navStopItem = stop
+    }
+
+    // 组内移焦：Up/Down 单步钳制，Home/End 直达首/末。
+    // Alt/Meta 组合不接（留给系统/窗口管理），Ctrl/Shift/
+    // 无修饰同义（ADR-829/830 同口径）。处理了返回 true，
+    // 调用方据此 accepted；已在两端仍返回 true，键不漏
+    // 给页面滚动区。移焦带 TabFocusReason，焦点环随行
+    // （FocusIndicator 只认 Tab/Backtab 获焦，ADR-792）。
+    function moveNavFocus(fromItem, key, modifiers) {
+        if ((modifiers & (Qt.AltModifier | Qt.MetaModifier)) !== 0)
+            return false
+        if (key !== Qt.Key_Up && key !== Qt.Key_Down
+                && key !== Qt.Key_Home && key !== Qt.Key_End)
+            return false
+        var items = navItemsInOrder()
+        var index = items.indexOf(fromItem)
+        if (index < 0 || items.length === 0)
+            return false
+        var target = index
+        if (key === Qt.Key_Up)
+            target = Math.max(0, index - 1)
+        else if (key === Qt.Key_Down)
+            target = Math.min(items.length - 1, index + 1)
+        else if (key === Qt.Key_Home)
+            target = 0
+        else
+            target = items.length - 1
+        items[target].focusButton()
+        deferNavStop(items[target])
+        return true
+    }
+
     // 数据过滤逻辑
     function getTopItems() {
         return navigationItems.filter(function(item) {

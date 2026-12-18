@@ -847,6 +847,7 @@
 | 828 | [跟打历史表翻页键收口](./828-history-table-page-keys.md) | 2026-12-18 | accepted |
 | 829 | [六个键盘 ListView 翻页/首末键收口](./829-list-page-keys.md) | 2026-12-18 | accepted |
 | 830 | [表单滚动面翻页/首末键收口](./830-form-scroll-page-keys.md) | 2026-12-18 | accepted |
+| 831 | [侧边导航键盘收口（单 Tab 停点 + 方向键移焦 + Enter 激活）](./831-nav-keyboard-closure.md) | 2026-12-18 | accepted |
 
 ---
 

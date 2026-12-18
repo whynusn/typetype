@@ -36,6 +36,33 @@ Item {
     height: 40 + (!collapsed && subItem ? subItemsColumn.height : 0)
     width: parent ? parent.width : 200
 
+    // ADR-831：导航栏组内移焦入口（NavigationBar.moveNavFocus
+    // 调用）。带 TabFocusReason 让 FocusIndicator 显示——
+    // 方向键移焦后焦点不在当前页项上，没有选中填充可锚，
+    // 环必须随行。
+    function focusButton() {
+        itemBtn.forceActiveFocus(Qt.TabFocusReason)
+    }
+
+    // ADR-831：激活本体单点，鼠标点击与 Enter 共用
+    // （原 onClicked 本体逐字迁入，时序与守卫不变）。
+    function activateItem() {
+        if (subItem) {
+            if (!navigationBar.collapsed) {
+                collapsed = !collapsed
+                if (navigationBar && typeof navigationBar.requestLayoutUpdate === "function") {
+                    Qt.callLater(navigationBar.requestLayoutUpdate)
+                }
+            } else {
+                subMenu.open()
+            }
+        }
+        if (itemData.page && currentPage && String(navigationBar.currentPage) !== String(itemData.page)) {
+            // 记录上一次的索引
+            navigationView.safePush(itemData.page, false, false)
+        }
+    }
+
     Button {
         id: itemBtn
         // anchors.fill: parent
@@ -56,6 +83,28 @@ Item {
         Accessible.selectable: true
         Accessible.selected: navigationItems.highlighted
         background.opacity: navigationItems.highlighted ? 1 : hovered ? 1 : 0
+        // ADR-831：整组单 Tab 停点（roving，停点状态见
+        // NavigationBar._navStopItem，直读绑定）；获焦即记
+        // 为停点，Tab 离开再回来落回原地。Up/Down/Home/
+        // End 组内移焦只移焦不激活；Enter 补激活（QQC
+        // Button 原生只有 Space，探针实证 Enter 无反应），
+        // Space 原生不变；其余键不吞（moveNavFocus 返回
+        // false 时不 accepted）。
+        activeFocusOnTab: navigationBar._navStopItem === navigationItems
+        onActiveFocusChanged: {
+            if (activeFocus)
+                navigationBar.deferNavStop(navigationItems)
+        }
+        Keys.onPressed: function(event) {
+            if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                navigationItems.activateItem()
+                event.accepted = true
+                return
+            }
+            if (navigationBar.moveNavFocus(navigationItems, event.key,
+                                           event.modifiers))
+                event.accepted = true
+        }
 
         // accessibility
         FocusIndicator {
@@ -109,10 +158,14 @@ Item {
             }
         }
 
-        // 提示
+        // 提示（ADR-831：折叠态键盘获焦也出标题提示，
+        // 与折叠钮同口径——只剩图标时焦点落在哪项须可见；
+        // 展开态标题常显，不出提示）
         ToolTip {
             id: navItemTip
-            visible: navigationBar.collapsed && (itemBtn.hovered || navItemTip.hovered)
+            visible: navigationBar.collapsed
+                     && (itemBtn.hovered || itemBtn.activeFocus
+                         || navItemTip.hovered)
             delay: 500
             text: itemData.title
         }
@@ -162,22 +215,7 @@ Item {
             }
         }
 
-        onClicked: {
-            if (subItem) {
-                if (!navigationBar.collapsed) {
-                    collapsed = !collapsed
-                    if (navigationBar && typeof navigationBar.requestLayoutUpdate === "function") {
-                        Qt.callLater(navigationBar.requestLayoutUpdate)
-                    }
-                } else {
-                    subMenu.open()
-                }
-            }
-            if (itemData.page && currentPage && String(navigationBar.currentPage) !== String(itemData.page)) {
-                // 记录上一次的索引
-                navigationView.safePush(itemData.page, false, false)
-            }
-        }
+        onClicked: navigationItems.activateItem()
     }
 
     // 动画 / Animation //

@@ -746,6 +746,16 @@ null 后仍调 `get_theme_name()` 刷 TypeError；`TextArea.qml` background
 
 ---
 
+## 38. 侧边导航键盘收口（2026-12-18，ADR-831）
+
+**问题**: `NavigationBar` 五项各占一个 Tab 站、Up/Down/Home/End 无人接，键盘穿过侧栏要连按五次 Tab；Enter 不激活（QQC Button 原生只有 Space）；折叠态标题提示只认 hover，键盘获焦不知道落在哪一项。
+
+**修改**: 整组单 Tab 停点（roving：`NavigationBar._navStopItem` 显式状态、项侧直读绑定，获焦记停点，页面切换/定义变化重解析到当前页项、无当前页项落首项）；停点赋值延到下一 tick（焦点转移同 tick 内改旧焦点项 `activeFocusOnTab` 会被吞、绑定滞后一项成双停点，探针实证）；Up/Down/Home/End 三区展平组内移焦（钳制不回绕、只移焦不激活、Alt/Meta 不接、移焦带 TabFocusReason 焦点环随行）；激活本体抽 `activateItem()` 单点供点击与 Enter 共用；折叠态提示可见条件补 `activeFocus`。
+
+**验证**: `tests/test_adr831_nav_keyboard_closure.py` + 离屏探针（单停点跟随、方向键/Home/End/钳制、Tab 回落 roving 项、Enter 切页、Alt+Down 不接、鼠标点选不回归、折叠态环+提示）；全量 pytest 新增失败 0。
+
+---
+
 ## 📊 修改统计
 
 | 维度 | 数值 |
