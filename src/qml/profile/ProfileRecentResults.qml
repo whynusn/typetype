@@ -1405,6 +1405,12 @@ Frame {
                     ? rowData.scoreText : ""
                 Accessible.selectable: true
                 Accessible.selected: ListView.isCurrentItem
+                // ADR-839：读屏 Press 与 Enter/Space/右键同义
+                // （复制该行成绩）；先同步焦点行再复制。
+                Accessible.onPressAction: {
+                    historyList.currentIndex = index
+                    historyList._copyCurrentRow()
+                }
 
                 RowLayout {
                     anchors.fill: parent

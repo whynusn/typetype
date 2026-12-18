@@ -345,6 +345,12 @@ QQC.Pane {
             Accessible.role: Accessible.Cell
             Accessible.name: root._columnHeaders[column] + " "
                 + root._cellText(row, column)
+            // ADR-839：读屏 Press 与 Enter/Space/右键同义（复制
+            // 该行成绩）；先同步焦点行，复制后方向键从该行继续。
+            Accessible.onPressAction: {
+                root._currentRow = row
+                root._copyRow(row)
+            }
 
             Text {
                 anchors.centerIn: parent

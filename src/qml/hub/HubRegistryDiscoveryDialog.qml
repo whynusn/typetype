@@ -849,6 +849,7 @@ Dialog {
                 width: ListView.view.width
                 height: rowCol.implicitHeight
                 property string hubUrl: modelData.manifest_url || ""
+                property int rowIndex: index
                 objectName: "discoveryHubRow"
                 // ADR-439（R4 第三遍）：键盘焦点态（H9 面板列表同款）。
                 readonly property bool rowFocused:
@@ -862,6 +863,13 @@ Dialog {
                 Accessible.selectable: true
                 Accessible.selected: ListView.isCurrentItem
                 Accessible.description: root._statusExplanation(modelData.status)
+                // ADR-839：读屏 Press 与 Enter/Space 同义（订阅
+                // 当前行，守卫在 _subscribeCurrentRow 内：订阅中/
+                // 已订阅不重复）；先同步焦点行再订阅。
+                Accessible.onPressAction: {
+                    discoveryList.currentIndex = rowIndex
+                    root._subscribeCurrentRow()
+                }
 
                 ColumnLayout {
                     id: rowCol

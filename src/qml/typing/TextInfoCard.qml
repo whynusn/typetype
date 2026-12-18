@@ -35,6 +35,13 @@ Frame {
         : qsTr("%1字").arg(root.charCount)
     Accessible.checkable: root.content.length > 0
     Accessible.checked: root.content.length > 0 && root._expanded
+    // ADR-839：Button 角色向读屏宣告 Press 动作，此前无处理器，
+    // 读屏激活（VO+Space/NVDA Enter）按下去毫无反应（探针实证
+    // actionNames 有 Press、展开态纹丝不动）。Press/Toggle 与
+    // Enter/Space/鼠标同入口翻展开；无内容时 _toggleExpanded
+    // 自行守卫，不许诺假动作。
+    Accessible.onPressAction: root._toggleExpanded()
+    Accessible.onToggleAction: root._toggleExpanded()
     Keys.onReturnPressed: function(event) { if (event.modifiers !== Qt.NoModifier && event.modifiers !== Qt.KeypadModifier) return; _toggleExpanded(); event.accepted = true }
     Keys.onEnterPressed: function(event) { if (event.modifiers !== Qt.NoModifier && event.modifiers !== Qt.KeypadModifier) return; _toggleExpanded(); event.accepted = true }
     Keys.onSpacePressed: function(event) { if (event.modifiers !== Qt.NoModifier && event.modifiers !== Qt.KeypadModifier) return; _toggleExpanded(); event.accepted = true }
@@ -185,6 +192,19 @@ Frame {
                 // Text 的 StaticText 承载，不重复。
                 Accessible.role: Accessible.Pane
                 Accessible.name: qsTr("文本预览")
+                // ADR-839：读屏滚动动作与键盘滚动同路（几何仍走
+                // FocusScroll 单点钳制）；此前预览区对读屏只有名，
+                // Scroll/翻页动作无处理器。
+                function _scrollBy(action) {
+                    previewFlickable.contentY = FocusScroll.keyScrollY(
+                        action, previewFlickable.contentY,
+                        previewFlickable.height,
+                        previewFlickable.contentHeight)
+                }
+                Accessible.onScrollUpAction: _scrollBy("up")
+                Accessible.onScrollDownAction: _scrollBy("down")
+                Accessible.onPreviousPageAction: _scrollBy("pageUp")
+                Accessible.onNextPageAction: _scrollBy("pageDown")
                 Keys.onPressed: function(event) {
                     if ((event.modifiers & (Qt.AltModifier | Qt.MetaModifier)) !== 0) return
                     var action = ""
@@ -196,10 +216,7 @@ Frame {
                     else if (event.key === Qt.Key_End) action = "end"
                     if (action === "")
                         return
-                    previewFlickable.contentY = FocusScroll.keyScrollY(
-                        action, previewFlickable.contentY,
-                        previewFlickable.height,
-                        previewFlickable.contentHeight)
+                    _scrollBy(action)
                     event.accepted = true
                 }
 

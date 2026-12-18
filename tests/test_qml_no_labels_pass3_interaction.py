@@ -80,7 +80,8 @@ def test_discovery_subscribe_current_row_guards():
     assert "root._isSubscribed(url)" in body
     assert "root._subscribeHub(url)" in body
     # 三个按键入口都调同一函数（行为单一事实源）。
-    assert code.count("root._subscribeCurrentRow()") == 3  # 3 个按键入口
+    # ADR-839：读屏 Press 是第四个入口，同样调同一函数。
+    assert code.count("root._subscribeCurrentRow()") == 4  # 3 按键 + 读屏 Press
 
 
 def test_discovery_focus_ring_distinct_from_subscribed_state():

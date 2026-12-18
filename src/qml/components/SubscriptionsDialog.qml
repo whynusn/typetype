@@ -299,6 +299,14 @@ Dialog {
                     + (row.statusText.length > 0 ? "，" + row.statusText : "")
                 Accessible.selectable: true
                 Accessible.selected: ListView.isCurrentItem
+                // ADR-839：读屏 Press 与 Enter 同义（打开管理）；
+                // 先同步焦点行再激活，免得读屏停在非当前行时
+                // 打开的是另一行（鼠标点行同款同步，不抢键盘焦点，
+                // 焦点归属由读屏 SetFocus 决定）。
+                Accessible.onPressAction: {
+                    repoList.currentIndex = index
+                    root._activateCurrentRow()
+                }
                 radius: Utils.radiusCard
                 // HCI H10（ADR-434）：整行可点——点行空白处与点「管理」
                 // 同一入口（打开 RepoConfigDialog）。MouseArea 垫在最

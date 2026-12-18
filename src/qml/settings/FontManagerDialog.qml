@@ -204,6 +204,13 @@ Dialog {
                 Accessible.selectable: true
                 Accessible.selected:
                     fontDlgDelegate.fontIndex === root.selectedFontIndex
+                // ADR-839：读屏 Press 与 Enter/Space/点行同义
+                // （选中该字体）；先同步焦点行再选中。
+                Accessible.onPressAction: {
+                    fontListView.currentIndex = fontDlgDelegate.fontIndex
+                    root.fontSelected(fontDlgDelegate.fontIndex,
+                                      fontDlgDelegate.fontFilePath)
+                }
                 radius: 4
                 color: _highlighted
                     ? Theme.currentTheme.colors.subtleSecondaryColor

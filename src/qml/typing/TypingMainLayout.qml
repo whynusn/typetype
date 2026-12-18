@@ -298,6 +298,14 @@ Item {
                             Accessible.name: qsTr("上栏高度")
                             Accessible.description:
                                 root.upperPaneHeightDescription()
+                            // ADR-839：Splitter 的读屏增减动作与
+                            // 上/下键同路（同粒度、真变才播报）；
+                            // 此前只有角色+名+描述，读屏调不了高度。
+                            // Increase = 高度增大 = 下键方向。
+                            Accessible.onIncreaseAction:
+                                _adjustByKeyboard(1, Qt.NoModifier)
+                            Accessible.onDecreaseAction:
+                                _adjustByKeyboard(-1, Qt.NoModifier)
                             // ADR-791：获焦跟随滚动（见 leftFlickable；
                             // 以分隔线整行判定，拖动柄只有 10px 高）。
                             onActiveFocusChanged: {

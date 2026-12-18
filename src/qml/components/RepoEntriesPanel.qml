@@ -692,6 +692,13 @@ Frame {
                     Accessible.selectable: model.kind === "entry"
                     Accessible.selected: model.kind === "entry"
                         && root._isSelected(rowLoader.rowEntry)
+                    // ADR-839：读屏 Press 与 Enter 同义（条目选中/
+                    // 二次载入、组头与历史行展开收起）；先同步
+                    // 焦点行，_activateCurrentRow 读的是 currentItem。
+                    Accessible.onPressAction: {
+                        groupList.currentIndex = index
+                        root._activateCurrentRow(false)
+                    }
                     // ADR-807：悬停专属解释（失败全文/缓存上限/新鲜度）
                     // 与徽章状态进 description，键盘/读屏与悬停同信息。
                     Accessible.description: model.kind === "header"
