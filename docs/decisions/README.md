@@ -861,6 +861,7 @@
 | 842 | [全窗口拖放 .txt 导入](./842-window-drop-import.md) | 2026-12-18 | accepted |
 | 843 | [全窗口拖放字体导入](./843-font-drop-import.md) | 2026-12-18 | accepted |
 | 844 | [多字体导入（拖放批量 + 对话框多选）](./844-font-batch-import.md) | 2026-12-18 | accepted |
+| 845 | [快照 .json 拖放预览（只预览不写盘，预览记住文件供合并）](./845-snapshot-drop-preview.md) | 2026-12-18 | accepted |
 
 ---
 

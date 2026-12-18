@@ -2,7 +2,7 @@ import QtQuick 2.15
 import "../upload"
 
 // MainDropImport.qml — 全窗口拖放导入（ADR-842，ADR-843 扩字体，
-// ADR-844 字体批量）
+// ADR-844 字体批量，ADR-845 扩快照预览）
 // ADR-841 的拖放区只覆盖导入文本页：应用默认停在跟打页，
 // 把 .txt 拖到窗口上仍毫无反应，用户得先自己找到导入页
 // 才拖得进去。本组件把同一 UploadDropArea 提升到窗口级
@@ -15,7 +15,9 @@ import "../upload"
 // 清完、后回流填预览；fontAdded 的成败只由设置页外观区
 // 承接（错误行 + 字体列表），先到设置页再添加，成功看
 // 见新字体、失败看见错误行，不静默。已在目标页时 push
-// 是 NavigationView 的同页早退（不触发 active 切换），
+// 快照同字体先 push 设置页再调 loadDroppedSnapshotFile 干跑
+// 预览（ADR-845，只预览不写盘，状态行承接结果、合并按钮
+// 记住预览文件）；已在目标页时 push 是同页早退（不触发切换），
 // 表单不被清、预览直接填。push 后核对 currentPage 真到
 // 了目标页才调桥接——页面创建失败时回流信号无人接收，
 // 不白读文件、不把 filePath 写进隐藏的缓存页。页级
@@ -31,6 +33,19 @@ UploadDropArea {
     z: 9999
 
     onFilesDropped: function(urls, kind) {
+        if (kind === "snapshot") {
+            if (!appBridge
+                    || typeof appBridge.loadDroppedSnapshotFile !== "function")
+                return;
+            var snapshotSettingsPage = Qt.resolvedUrl("../pages/SettingsPage.qml");
+            if (root.navigationView)
+                root.navigationView.push(snapshotSettingsPage);
+            if (root.navigationView
+                    && root.navigationView.currentPage !== snapshotSettingsPage.toString())
+                return;
+            appBridge.loadDroppedSnapshotFile(urls[0]);
+            return;
+        }
         if (kind === "font") {
             if (!appBridge
                     || typeof appBridge.loadDroppedFontFiles !== "function")

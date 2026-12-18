@@ -57,7 +57,8 @@ BUTTONS_PER_FLAG = {
     "dailyRankingBusy": 4,
 }
 # ADR-459：每卡标志 → 该卡对话框按钮数（callLater 内取 dispatched，
-# 未派发才立即清标志）。合计 20 个。
+# 未派发才立即清标志）。合计 20 个。ADR-845：导入卡合并按钮改
+# 混合形（已预览直达/未预览对话框），仍计对话框形 1 个。
 DIALOG_BUTTONS_PER_FLAG = {
     "snapshotBusy": 2,
     "snapshotImportBusy": 2,
@@ -219,7 +220,9 @@ def test_every_bridge_button_disabled_while_busy_and_guarded():
             flag, 0
         )
         assert code.count(f"if (root.{flag}) return") == buttons
-        assert code.count(f"root.{flag} = true") == buttons
+        # ADR-845：导入卡另有拖放预览 started 信号置标志一次。
+        extra_true = 1 if flag == "snapshotImportBusy" else 0
+        assert code.count(f"root.{flag} = true") == buttons + extra_true
         # 清标志总数 = 对话框未派发清 + 直通无桥接清 + 处理器清。
         assert code.count(f"root.{flag} = false") == (
             DIALOG_BUTTONS_PER_FLAG[flag]
@@ -239,7 +242,8 @@ def test_every_bridge_button_disabled_while_busy_and_guarded():
     assert code.count("BusyIndicator {") == 15
     assert code.count("Layout.preferredWidth: 20") == 15
     assert code.count("visible: running") == 15
-    assert code.count("var dispatched = appBridge ? appBridge.") == 20
+    # ADR-845：合并按钮混合形不再是单行三元，19 个纯对话框形。
+    assert code.count("var dispatched = appBridge ? appBridge.") == 19
 
 
 def test_confirm_buttons_share_card_flag_and_close_after_call():

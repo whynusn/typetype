@@ -355,6 +355,9 @@ class Bridge(QObject):
     weakPracticeFailed = Signal(str)
     charStatsSyncExported = Signal(dict)
     charStatsSyncImported = Signal(dict)
+    # ADR-845：拖放快照预览已派发——设置页据此置导入卡 busy
+    # （按钮路径的 busy 由点击置，拖放路径无点击）。
+    charStatsSyncDropPreviewStarted = Signal()
     charStatsSyncExportFailed = Signal(str)
     charStatsSyncImportFailed = Signal(str)
     charStatsSyncRestoreFailed = Signal(str)
@@ -5109,6 +5112,29 @@ class Bridge(QObject):
         else:
             self.fontAdded.emit(False, "字体管理不可用")
         return len(paths)
+
+    @Slot(str, result=bool)
+    def loadDroppedSnapshotFile(self, url: str) -> bool:
+        """拖放快照预览（ADR-845）：QML DropArea 传 file:// URL。
+
+        只认 .json（与快照对话框过滤器同口径）；不认返回
+        False 不发信号。认下只做干跑预览（dry_run=True，
+        零写盘）——合并与恢复都是写操作，拖放不替用户
+        决定走哪条；预览结果经 charStatsSyncImported
+        （dry_run 标记 + path）回设置页状态行，合并按钮
+        记住该文件。导入卡已有操作在飞时直接返回 False
+        不派发（适配层同名守卫会发失败信号，误清在飞
+        操作的 busy 标志）。
+        """
+        file_path = self._dropped_file_path(url, (".json",))
+        if not file_path:
+            return False
+        adapter = self._char_stats_adapter
+        if adapter is not None and adapter.snapshot_import_in_flight:
+            return False
+        self.charStatsSyncDropPreviewStarted.emit()
+        self.importCharStatsSnapshotFrom(file_path, True)
+        return True
 
     def _emit_text_file_preview(self, file_path: str) -> None:
         """读前 20 行预览并发 textFileLoaded/textFilePathLoaded。

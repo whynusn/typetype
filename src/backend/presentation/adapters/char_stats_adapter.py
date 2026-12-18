@@ -646,6 +646,11 @@ class CharStatsAdapter(QObject):
             self.charStatsSyncExportFailed.emit,
         )
 
+    @property
+    def snapshot_import_in_flight(self) -> bool:
+        """快照导入/预览是否在飞（ADR-845 拖放预览派发前查）。"""
+        return "importSnapshot" in self._inflight_methods
+
     def importSnapshot(self, path: str, dry_run: bool = False) -> None:
         """从文件导入字符统计快照（Phase 7-part1，见 ADR-135）。
 

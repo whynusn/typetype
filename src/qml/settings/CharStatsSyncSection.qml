@@ -34,6 +34,10 @@ ColumnLayout {
 
     property string statusText: ""
     property string pendingRestorePath: ""
+    // ADR-845：最近一次干跑预览的快照文件——「导入合并」优先
+    // 合并它（预览后不必再开对话框重选同一文件）；无预览时
+    // 合并按钮仍走对话框。合并成功后清，失败保留可重试。
+    property string pendingSnapshotImportPath: ""
     property int pendingRestoreDeleted: 0
     property int pendingRestoreRestored: 0
     property string pendingRestoreCharsText: ""
@@ -588,7 +592,14 @@ ColumnLayout {
                     if (root.snapshotImportBusy) return
                     root.snapshotImportBusy = true
                     Qt.callLater(function() {
-                        var dispatched = appBridge ? appBridge.importCharStatsSnapshot(false) : false
+                        // ADR-845：已预览过的文件直接合并，不重选。
+                        var dispatched = false
+                        if (appBridge && root.pendingSnapshotImportPath.length > 0) {
+                            appBridge.importCharStatsSnapshotFrom(root.pendingSnapshotImportPath, false)
+                            dispatched = true
+                        } else if (appBridge) {
+                            dispatched = appBridge.importCharStatsSnapshot(false)
+                        }
                         if (!dispatched) root.snapshotImportBusy = false
                     })
                 }
@@ -2935,10 +2946,26 @@ ColumnLayout {
                 .arg(_countDisplay(data.entries))
                 .arg(_textValue(data.path))
         }
+        function onCharStatsSyncDropPreviewStarted() {
+            // ADR-845：拖放预览无按钮点击，busy 由本信号置；
+            // 结果仍由 Imported/ImportFailed 清（ADR-459）。
+            root.snapshotImportBusy = true
+        }
         function onCharStatsSyncImported(data) {
             root.snapshotImportBusy = false
             if (!_isEntry(data)) return
-            var prefix = data.dry_run === true ? qsTr("预览（未写盘）：") : qsTr("导入成功：")
+            // ADR-845：预览记住文件供合并直达；状态行带文件名，
+            // 合并的是哪份一眼看清（内容本身，非提示文字）。
+            // 合并成功清记住的文件，失败保留（见 ImportFailed）。
+            var snapshotPath = _textValue(data.path)
+            if (data.dry_run === true)
+                root.pendingSnapshotImportPath = snapshotPath
+            else
+                root.pendingSnapshotImportPath = ""
+            var snapshotName = snapshotPath.split(/[\\/]/).pop()
+            var prefix = data.dry_run === true
+                ? qsTr("预览（未写盘）%1：").arg(snapshotName)
+                : qsTr("导入成功：")
             statusText = prefix + qsTr("共 %1 字，新增 %2 字，变化 %3 字")
                 .arg(_countDisplay(data.imported))
                 .arg(_countDisplay(data.new))
