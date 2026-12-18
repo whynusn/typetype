@@ -29,18 +29,9 @@ FluentPage {
         id: uploadNotifier
     }
 
-    // 拖放导入（ADR-841）：.txt 拖到页面任意处松手即导入，
-    // 与「从文件导入」对话框共用预览回流。DropArea 须挂回页面
-    // 本体（FluentPage 默认内容进 ColumnLayout，锚定容器盖不住
-    // 页眉且与布局打架）；不吃点击，不挡按钮/输入框。
-    UploadDropArea {
-        parent: uploadPage
-        anchors.fill: parent
-        z: 999
-        onFileDropped: function(url) {
-            if (appBridge) appBridge.loadDroppedTextFile(url);
-        }
-    }
+    // 拖放导入在窗口级（shell/MainDropImport.qml，ADR-842）：
+    // 任意页拖入 .txt 跳到本页填预览，本页不再自带 DropArea，
+    // 避免与窗口级双触发；预览回流仍走下方 UploadBridgeSync。
 
     // 标题（见 upload/UploadTitleCard.qml，Phase 4-part38）：
     // 标题卡片整体迁入组件；页面只以别名读写标题文本与清空。

@@ -858,6 +858,7 @@
 | 839 | [自定义元素读屏动作收口（宣告的动作必须真能执行）](./839-accessible-actions.md) | 2026-12-18 | accepted |
 | 840 | [文本编辑菜单收口（鼠标/键盘都打得开、菜单内键盘完整）](./840-text-edit-menu.md) | 2026-12-18 | accepted |
 | 841 | [导入文本页拖放 .txt 导入](./841-upload-drop-import.md) | 2026-12-18 | accepted |
+| 842 | [全窗口拖放 .txt 导入](./842-window-drop-import.md) | 2026-12-18 | accepted |
 
 ---
 

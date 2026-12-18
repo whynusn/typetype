@@ -32,11 +32,13 @@ def test_drop_area_component_contract():
 
 
 def test_upload_page_wires_drop_area():
+    # ADR-842：拖放区提升到窗口级（shell/MainDropImport），
+    # 导入页不再自带 DropArea，避免双触发。
     s = _read("src/qml/pages/UploadTextPage.qml")
-    assert "UploadDropArea {" in s
-    # 挂回页面本体盖住页眉（FluentPage 默认内容进 ColumnLayout）
-    assert "parent: uploadPage" in s
-    assert "appBridge.loadDroppedTextFile(url)" in s
+    assert "UploadDropArea {" not in s
+    shell = _read("src/qml/shell/MainDropImport.qml")
+    assert "UploadDropArea {" in shell
+    assert "appBridge.loadDroppedTextFile(url)" in shell
     qmldir = _read("src/qml/upload/qmldir")
     assert "UploadDropArea 254.0 UploadDropArea.qml" in qmldir
 

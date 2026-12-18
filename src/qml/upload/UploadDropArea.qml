@@ -1,16 +1,17 @@
 import QtQuick 2.15
 import RinUI
 
-// UploadDropArea.qml — 导入文本页拖放区（ADR-841）
+// UploadDropArea.qml — .txt 拖放区（ADR-841，ADR-842 提升窗口级）
 // 此前导入本地文本只有「从文件导入」按钮一条路：把 .txt 从文件
-// 管理器拖到窗口上毫无反应（全仓无 DropArea）。本组件覆盖整个
-// 导入页：拖入 .txt 时整页描边 + 半透明填充 + 居中文档图标
-// （布局自己会说话，不加提示文字，R2）；松手只发 fileDropped
-// 信号，页面负责调 appBridge.loadDroppedTextFile，与对话框导入
-// 共用同一条预览回流（textFileLoaded/textFilePathLoaded）。
+// 管理器拖到窗口上毫无反应（全仓无 DropArea）。本组件由
+// shell/MainDropImport 覆盖整个窗口：拖入 .txt 时整窗描边 +
+// 半透明填充 + 居中文档图标（布局自己会说话，不加提示文字，
+// R2）；松手只发 fileDropped 信号，MainDropImport 负责跳导入页
+// 并调 appBridge.loadDroppedTextFile，与对话框导入共用同一条
+// 预览回流（textFileLoaded/textFilePathLoaded）。
 // 非 .txt 在 onEntered 就拒绝，拖放光标显示禁止，不进 onDropped、
 // 不弹错误通知；多文件取第一个 .txt（与对话框单选口径一致）。
-// DropArea 不吃鼠标点击，覆盖全页不挡按钮/输入框。
+// DropArea 不吃鼠标点击，覆盖全窗不挡按钮/输入框。
 DropArea {
     id: root
 
