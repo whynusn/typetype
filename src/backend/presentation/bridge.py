@@ -5003,7 +5003,12 @@ class Bridge(QObject):
 
     @Slot()
     def openFontFileDialog(self) -> None:
-        """打开系统文件对话框选择字体文件。"""
+        """打开系统文件对话框选择字体文件（ADR-844 可多选）。
+
+        字体是库条目、彼此独立，多选后逐个入库、汇总回报
+        （FontAdapter.addFonts）；只选一个时走原 addFont，
+        成功/失败文案与单选时代逐字一致。
+        """
         if not self._font_adapter:
             # ADR-635：无适配器先报失败，不让用户选完文件才发现无事发生。
             self.fontAdded.emit(False, "字体管理不可用")
@@ -5011,13 +5016,15 @@ class Bridge(QObject):
         from PySide6.QtWidgets import QFileDialog
 
         dialog = QFileDialog()
-        dialog.setFileMode(QFileDialog.FileMode.ExistingFile)
+        dialog.setFileMode(QFileDialog.FileMode.ExistingFiles)
         dialog.setNameFilter("字体文件 (*.ttf *.otf)")
         dialog.setWindowTitle("选择字体文件")
         if dialog.exec():
             files = dialog.selectedFiles()
-            if files:
+            if len(files) == 1:
                 self.addFont(files[0])
+            elif files:
+                self._font_adapter.addFonts(files)
 
     @Slot()
     def openTextFileDialog(self) -> None:
@@ -5074,21 +5081,34 @@ class Bridge(QObject):
         self._emit_text_file_preview(file_path)
         return True
 
-    @Slot(str, result=bool)
-    def loadDroppedFontFile(self, url: str) -> bool:
-        """拖放导入字体（ADR-843）：QML DropArea 传 file:// URL。
+    @Slot("QVariantList", result=int)
+    def loadDroppedFontFiles(self, urls: list) -> int:
+        """拖放批量导入字体（ADR-844）：QML 传 file:// URL 列表。
 
-        只认 .ttf/.otf（与字体对话框过滤器同口径）；不认的
-        直接返回 False 且不发信号。认下的走 addFont 同一条
-        路：适配器校验路径、复制入库，成败经 fontAdded 回
-        报（设置页外观区承接，拖放落点先跳设置页保证有人
-        承接）。返回 True 表示已受理（成败看 fontAdded）。
+        逐个只认 file:// 的 .ttf/.otf（与字体对话框过滤器
+        同口径，ADR-843 单槽已并入本槽），不认的静默跳过；
+        认下 0 个返回 0
+        不发信号，1 个走原 addFont 单加文案，多个走
+        FontAdapter.addFonts 汇总回报。返回认下的个数
+        （成败看 fontAdded）。无适配器时与 addFont 同口径
+        发失败信号。
         """
-        file_path = self._dropped_file_path(url, (".ttf", ".otf"))
-        if not file_path:
-            return False
-        self.addFont(file_path)
-        return True
+        if not isinstance(urls, (list, tuple)):
+            return 0
+        paths = [
+            path
+            for path in (self._dropped_file_path(url, (".ttf", ".otf")) for url in urls)
+            if path
+        ]
+        if not paths:
+            return 0
+        if len(paths) == 1:
+            self.addFont(paths[0])
+        elif self._font_adapter:
+            self._font_adapter.addFonts(paths)
+        else:
+            self.fontAdded.emit(False, "字体管理不可用")
+        return len(paths)
 
     def _emit_text_file_preview(self, file_path: str) -> None:
         """读前 20 行预览并发 textFileLoaded/textFilePathLoaded。

@@ -20,29 +20,31 @@ def _read(rel):
 
 def test_drop_area_recognizes_font_and_switches_icon():
     s = _read("src/qml/upload/UploadDropArea.qml")
-    assert "signal fileDropped(string url, string kind)" in s
+    assert "signal filesDropped(var urls, string kind)" in s  # ADR-844
     assert r"/\.(ttf|otf)$/i" in s
-    assert 'kind: "font"' in s
-    assert 'kind: "text"' in s
+    # ADR-844：kind 由首个可认文件定，同批字体全收
+    assert 'fileKind = "font"' in s
+    assert 'fileKind = "text"' in s
     # 图标随类型切换，覆盖层仍无提示文字
     assert '"ic_fluent_text_font_20_regular"' in s
     assert '"ic_fluent_document_text_20_regular"' in s
-    assert "Text {" not in s
-    assert "qsTr" not in s
+    # ADR-844：角标数字是内容；qsTr 只许出现在角标读屏名
+    assert s.count("qsTr") == 1
+    assert "将导入 %1 个字体" in s
 
 
 def test_main_drop_import_dispatches_by_kind():
     s = _read("src/qml/shell/MainDropImport.qml")
     # 字体：先 push 设置页后调桥接，push 后核对 currentPage
     push = s.index("root.navigationView.push(settingsPage)")
-    load = s.index("appBridge.loadDroppedFontFile(url)")
+    load = s.index("appBridge.loadDroppedFontFiles(urls)")  # ADR-844 批量槽
     assert push < load
     assert "root.navigationView.currentPage !== settingsPage.toString()" in s
     assert 'Qt.resolvedUrl("../pages/SettingsPage.qml")' in s
-    assert 'typeof appBridge.loadDroppedFontFile !== "function"' in s
+    assert 'typeof appBridge.loadDroppedFontFiles !== "function"' in s
     # 文本路径不变：先 push 导入页后回流
     assert s.index("root.navigationView.push(uploadPage)") < s.index(
-        "appBridge.loadDroppedTextFile(url)"
+        "appBridge.loadDroppedTextFile(urls[0])"
     )
     assert "qsTr" not in s
 
@@ -57,13 +59,14 @@ def _bridge_with_font_capture():
 
 
 def test_load_dropped_font_accepts_ttf_otf_urls():
+    # ADR-844：单槽并入批量槽，单文件仍走 addFont 单加文案
     bridge, captured = _bridge_with_font_capture()
-    assert bridge.loadDroppedFontFile("file:///tmp/my%20font.ttf")
+    assert bridge.loadDroppedFontFiles(["file:///tmp/my%20font.ttf"]) == 1
     assert captured == ["/tmp/my font.ttf"]
-    assert bridge.loadDroppedFontFile("file:///tmp/B.OTF")
+    assert bridge.loadDroppedFontFiles(["file:///tmp/B.OTF"]) == 1
     assert captured[-1] == "/tmp/B.OTF"
     # Windows 盘符形式去掉前导斜杠
-    assert bridge.loadDroppedFontFile("file:///C:/fonts/a.ttf")
+    assert bridge.loadDroppedFontFiles(["file:///C:/fonts/a.ttf"]) == 1
     assert captured[-1] == "C:/fonts/a.ttf"
 
 
@@ -78,7 +81,7 @@ def test_load_dropped_font_rejects_without_signals():
         None,
         123,
     ):
-        assert bridge.loadDroppedFontFile(bad) is False
+        assert bridge.loadDroppedFontFiles([bad]) == 0
     assert captured == []
 
 

@@ -1,7 +1,8 @@
 import QtQuick 2.15
 import "../upload"
 
-// MainDropImport.qml — 全窗口拖放导入（ADR-842，ADR-843 扩字体）
+// MainDropImport.qml — 全窗口拖放导入（ADR-842，ADR-843 扩字体，
+// ADR-844 字体批量）
 // ADR-841 的拖放区只覆盖导入文本页：应用默认停在跟打页，
 // 把 .txt 拖到窗口上仍毫无反应，用户得先自己找到导入页
 // 才拖得进去。本组件把同一 UploadDropArea 提升到窗口级
@@ -9,7 +10,7 @@ import "../upload"
 // 拖入可认文件，覆盖层整窗描边 + 类型图标（无提示文字，
 // R2）；松手按类型分发——文本先 push 导入文本页、再调
 // 桥接 loadDroppedTextFile 走既有预览回流；字体先 push
-// 设置页、再调 loadDroppedFontFile 走 addFont。两条路
+// 设置页、再调 loadDroppedFontFiles 批量入库汇总回报。两条路
 // 顺序都不可换：导入页 onActiveChanged 会清表单，先激活
 // 清完、后回流填预览；fontAdded 的成败只由设置页外观区
 // 承接（错误行 + 字体列表），先到设置页再添加，成功看
@@ -29,10 +30,10 @@ UploadDropArea {
     anchors.fill: parent
     z: 9999
 
-    onFileDropped: function(url, kind) {
+    onFilesDropped: function(urls, kind) {
         if (kind === "font") {
             if (!appBridge
-                    || typeof appBridge.loadDroppedFontFile !== "function")
+                    || typeof appBridge.loadDroppedFontFiles !== "function")
                 return;
             var settingsPage = Qt.resolvedUrl("../pages/SettingsPage.qml");
             if (root.navigationView)
@@ -40,7 +41,7 @@ UploadDropArea {
             if (root.navigationView
                     && root.navigationView.currentPage !== settingsPage.toString())
                 return;
-            appBridge.loadDroppedFontFile(url);
+            appBridge.loadDroppedFontFiles(urls);
             return;
         }
         if (!appBridge
@@ -52,6 +53,6 @@ UploadDropArea {
         if (root.navigationView
                 && root.navigationView.currentPage !== uploadPage.toString())
             return;
-        appBridge.loadDroppedTextFile(url);
+        appBridge.loadDroppedTextFile(urls[0]);
     }
 }

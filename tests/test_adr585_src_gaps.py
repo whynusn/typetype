@@ -149,6 +149,7 @@ class _FakeFileDialog:
 
     class FileMode:
         ExistingFile = 0
+        ExistingFiles = 1  # ADR-844 字体对话框多选
 
     def __init__(self, *args, **kwargs):
         pass
@@ -609,15 +610,19 @@ def test_p2_open_font_dialog_no_files_no_add(monkeypatch):
     bridge.addFont.assert_not_called()
 
 
-def test_p3_open_font_dialog_selected_adds_first(monkeypatch):
+def test_p3_open_font_dialog_selected_adds_all(monkeypatch):
+    # ADR-844：对话框多选，选中几个入库几个（批量汇总回报），
+    # 不再只取第一个静默丢弃其余。
     _patch_dialog(monkeypatch)
     _FakeFileDialog.exec_value = True
     _FakeFileDialog.files_value = ["/x/y.ttf", "/x/z.ttf"]
     # ADR-635：无适配器时对话框不开、直接报失败，故此处给适配器替身
-    bridge = _build_bridge(_font_adapter=MagicMock())
+    adapter = MagicMock()
+    bridge = _build_bridge(_font_adapter=adapter)
     bridge.addFont = MagicMock()
     bridge.openFontFileDialog()
-    bridge.addFont.assert_called_once_with("/x/y.ttf")
+    bridge.addFont.assert_not_called()
+    adapter.addFonts.assert_called_once_with(["/x/y.ttf", "/x/z.ttf"])
 
 
 # ============================================================

@@ -12,6 +12,10 @@ from ...utils.safe_numbers import clean_identity_text
 _MAX_PATH_CHARS = 4096
 _MAX_NAME_CHARS = 512
 _MAX_FONTS = 1000
+# ADR-844：单次批量添加上限——拖放/多选可一次带入上千文件，
+# 每个字体同步复制入库（上限 64MiB），无界批量会长时间冻住
+# 界面；超出部分计入失败汇总，不静默丢弃。
+_MAX_BATCH_FONTS = 100
 
 
 def _valid_identity(value: object, max_len: int) -> bool:
@@ -118,6 +122,61 @@ class FontAdapter(QObject):
             self.loadFonts()
         except Exception as e:
             self.fontAdded.emit(False, GlobalExceptionHandler.handle(e))
+
+    def addFonts(self, file_paths: list) -> None:
+        """批量添加字体（ADR-844）：逐个入库、只发一次汇总。
+
+        逐个调 addFont 的问题：fontAdded 成功清错误行、失败
+        写错误行，批量里先失败后成功会把失败抹掉，用户只
+        看见少了字体却不知道为什么。故批量路径收集全部
+        结果后发一条汇总 fontAdded：全成功 success=True；
+        有失败 success=False 且文案带成功/失败计数与每个
+        失败文件的主干名+原因（错误行承接，列表同时显示
+        已添加的）。重复路径去重（同一文件拖入两次只算
+        一次）；非法路径计失败；超出 _MAX_BATCH_FONTS 的
+        部分计失败并在文案注明。任一成功后 loadFonts 一次
+        （与单加成功刷新口径一致，失败不刷新）。
+        """
+        if not isinstance(file_paths, (list, tuple)):
+            self.fontAdded.emit(False, "字体路径无效")
+            return
+        seen: set[str] = set()
+        paths: list[str] = []
+        for value in file_paths:
+            if isinstance(value, str) and value in seen:
+                continue
+            if isinstance(value, str):
+                seen.add(value)
+            paths.append(value)
+        overflow = max(0, len(paths) - _MAX_BATCH_FONTS)
+        paths = paths[:_MAX_BATCH_FONTS]
+        added = 0
+        failures: list[str] = []
+        for value in paths:
+            if not _valid_identity(value, _MAX_PATH_CHARS):
+                failures.append("（无效路径）")
+                continue
+            try:
+                self._gateway.add_font(value)
+                added += 1
+            except Exception as e:
+                name = value.replace(chr(92), "/").rsplit("/", 1)[-1]
+                failures.append(f"{name}：{GlobalExceptionHandler.handle(e)}")
+        failed = len(failures) + overflow
+        if failed == 0:
+            message = f"已添加 {added} 个字体"
+        else:
+            detail = "；".join(failures)
+            if overflow:
+                detail = (detail + "；" if detail else "") + (
+                    f"另有 {overflow} 个超出单次上限 {_MAX_BATCH_FONTS}"
+                )
+            message = f"已添加 {added} 个，{failed} 个失败：{detail}"
+            if len(message) > 1000:
+                message = message[:999] + "…"
+        self.fontAdded.emit(failed == 0, message)
+        if added:
+            self.loadFonts()
 
     @Slot(str)
     def removeFont(self, name: str) -> None:

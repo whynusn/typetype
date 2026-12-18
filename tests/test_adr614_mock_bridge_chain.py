@@ -280,7 +280,7 @@ def test_parse_real_bridge_counts():
     assert len(api.properties) == 70  # ADR-642 删 8 个死属性
     assert (
         len(api.slots) == 180
-    )  # ADR-641 删 14 个死槽；ADR-689 加 shuffleText；ADR-806 加 setDarkMode；ADR-841 加 loadDroppedTextFile；ADR-843 加 loadDroppedFontFile
+    )  # ADR-641 删 14 个死槽；ADR-689 加 shuffleText；ADR-806 加 setDarkMode；ADR-841 加 loadDroppedTextFile；ADR-843 加 loadDroppedFontFile、ADR-844 改批量槽 loadDroppedFontFiles（单槽并入）
     assert len(api.signals) == 153  # ADR-640 删 6、ADR-642 删 6 个死信号
     assert set(api.properties.values()) <= {
         "bool",

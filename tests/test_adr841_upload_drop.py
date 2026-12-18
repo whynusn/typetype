@@ -22,14 +22,15 @@ def test_drop_area_component_contract():
     assert 'keys: ["text/uri-list"]' in s
     # 取 uri-list 编码原文，桥接 unquote 还原空格/# 等字符
     assert 'getDataAsString("text/uri-list")' in s
-    assert "signal fileDropped(string url, string kind)" in s  # ADR-843 带类型
+    assert "signal filesDropped(var urls, string kind)" in s  # ADR-844 批量列表
     # 非可认文件在 entered 拒绝（禁止光标），不进 dropped
     # （ADR-843 起可认 = .txt/.ttf/.otf）
     assert "drag.accepted = hit !== null" in s
     assert "visible: root.containsDrag" in s
     # 布局自己会说话：覆盖层无提示文字
     assert "Text {" not in s
-    assert "qsTr" not in s
+    # ADR-844：qsTr 只许角标读屏名一处（数字是内容）
+    assert s.count("qsTr") == 1
 
 
 def test_upload_page_wires_drop_area():
@@ -39,7 +40,7 @@ def test_upload_page_wires_drop_area():
     assert "UploadDropArea {" not in s
     shell = _read("src/qml/shell/MainDropImport.qml")
     assert "UploadDropArea {" in shell
-    assert "appBridge.loadDroppedTextFile(url)" in shell
+    assert "appBridge.loadDroppedTextFile(urls[0])" in shell  # ADR-844
     qmldir = _read("src/qml/upload/qmldir")
     assert "UploadDropArea 254.0 UploadDropArea.qml" in qmldir
 
