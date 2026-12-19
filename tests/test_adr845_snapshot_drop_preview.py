@@ -22,8 +22,8 @@ def test_drop_area_recognizes_snapshot_json():
     assert 'fileKind = "snapshot";' in s
     # 图标随类型切换：快照用导入卡同款下载图标
     assert '"ic_fluent_arrow_download_20_regular"' in s
-    # ADR-857：按类型分组全收，快照组仍只取第一个
-    assert 'fileKind === "snapshot" && bucket.length >= 1' in s
+    # ADR-857 分组全收；ADR-860 快照组至多 20 个批量预览
+    assert 'fileKind === "snapshot" && bucket.length >= 20' in s
 
 
 def test_main_drop_import_routes_snapshot_to_settings_first():
@@ -46,7 +46,7 @@ def test_section_remembers_previewed_snapshot_for_merge():
     )
     assert "dispatched = appBridge.importCharStatsSnapshot(false)" in s
     # 预览记住、合并成功清；拖放预览 busy 由 started 信号置
-    assert "root.pendingSnapshotImportPath = snapshotPath" in s
+    assert "root._addPendingSnapshotPath(snapshotPath)" in s  # ADR-860 待合并列表
     assert "function onCharStatsSyncDropPreviewStarted()" in s
 
 

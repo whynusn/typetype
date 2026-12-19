@@ -143,6 +143,11 @@ class CharStatsAdapter(QObject):
     # 卡同一确认流程，与按日明细导入预览 / 导入共用 failed 同款。
     charStatsSyncExported = Signal(dict)
     charStatsSyncImported = Signal(dict)
+    # ADR-860：多快照批量预览/合并结果——逐份 results
+    # （path/ok/报告或 error），一份坏不连累其余；整批
+    # 派发失败（同名在飞/worker 意外）也走此信号带
+    # error + 空 results，等待方不靠超时才推进。
+    charStatsSyncBatchImported = Signal(dict)
     charStatsSyncExportFailed = Signal(str)
     charStatsSyncImportFailed = Signal(str)
     charStatsSyncRestoreFailed = Signal(str)
@@ -701,6 +706,106 @@ class CharStatsAdapter(QObject):
             _task,
             self.charStatsSyncImported.emit,
             self.charStatsSyncImportFailed.emit,
+        )
+
+    def importSnapshots(self, paths: object, dry_run: bool = False) -> None:
+        """批量导入/预览多份快照（ADR-860）：逐份顺序处理。
+
+        此前快照封顶 1：拖入/粘贴/命令行给多份快照只预览
+        第一份、其余静默丢弃。合并是 max 语义、幂等，多份
+        顺序合并安全；干跑预览逐份对当前库算（不含同批
+        前一份的假想合并，报告逐份标注文件名，用户看的
+        是每份各自的新增/变化）。一份读坏/校验坏只记它
+        自己的 error、其余照常——批量承接面逐行展示，
+        不因一份坏文件整批无结果。结果经
+        charStatsSyncBatchImported 一次回齐（results 逐份
+        path/ok + 报告或 error）；无服务同样逐份记
+        error 回齐，不发单份失败信号。参数非法（非列表/
+        空/超 20/路径非法/dry_run 非 bool）发
+        charStatsSyncImportFailed 整批拒绝（桥接已校验，
+        程序化直达的毒化参数不派发 worker）。与单份
+        importSnapshot 共用同名在飞守卫，互斥不并发。
+        """
+        if (
+            not isinstance(paths, (list, tuple))
+            or not 1 <= len(paths) <= 20
+            or not _valid_bool(dry_run)
+            or any(not _valid_path(path) for path in paths)
+        ):
+            self.charStatsSyncImportFailed.emit("导入快照参数非法")
+            return
+        clean_paths = [str(path) for path in paths]
+        service = self._char_stats_service
+        if not service:
+            self.charStatsSyncBatchImported.emit(
+                {
+                    "dry_run": dry_run,
+                    "results": [
+                        {
+                            "path": path,
+                            "ok": False,
+                            "error": "字符统计服务不可用，无法导入快照",
+                        }
+                        for path in clean_paths
+                    ],
+                    "succeeded": 0,
+                    "failed": len(clean_paths),
+                }
+            )
+            return
+
+        def _one(path: str) -> dict:
+            try:
+                raw = bounded_json_loads(
+                    read_text_limited(Path(path), MAX_LOCAL_JSON_BYTES)
+                )
+            except (OSError, json.JSONDecodeError) as exc:
+                return {
+                    "path": path,
+                    "ok": False,
+                    "error": "无法读取快照文件：" + GlobalExceptionHandler.handle(exc),
+                }
+            try:
+                preview = service.preview_import(raw)
+                if dry_run:
+                    return {**preview, "path": path, "ok": True}
+                report = service.import_snapshot(raw)
+            except ValueError as exc:
+                return {
+                    "path": path,
+                    "ok": False,
+                    "error": "快照校验失败：" + GlobalExceptionHandler.handle(exc),
+                }
+            return {
+                **report,
+                "changed_chars": preview.get("changed_chars", []),
+                "path": path,
+                "ok": True,
+            }
+
+        def _task():
+            results = [_one(path) for path in clean_paths]
+            succeeded = sum(1 for item in results if item["ok"])
+            return {
+                "dry_run": dry_run,
+                "results": results,
+                "succeeded": succeeded,
+                "failed": len(results) - succeeded,
+            }
+
+        def _failed(message: str) -> None:
+            self.charStatsSyncBatchImported.emit(
+                {
+                    "dry_run": dry_run,
+                    "results": [],
+                    "succeeded": 0,
+                    "failed": len(clean_paths),
+                    "error": message,
+                }
+            )
+
+        self._dispatch(
+            "importSnapshot", _task, self.charStatsSyncBatchImported.emit, _failed
         )
 
     def previewRestoreSnapshot(self, path: str) -> None:

@@ -876,6 +876,7 @@
 | 857 | [混合类型拖放/粘贴分组导入（全收逐组分发）](./857-mixed-kind-import.md) | 2026-12-19 | accepted |
 | 858 | [拖入/粘贴文件夹展开导入（分类下沉后端单点）](./858-folder-import.md) | 2026-12-19 | accepted |
 | 859 | [命令行/单实例转发扩字体/快照/文件夹（与拖放同口径）](./859-cli-import-kinds.md) | 2026-12-19 | accepted |
+| 860 | [多快照批量干跑预览 + 一次合并全部](./860-snapshot-batch-import.md) | 2026-12-19 | accepted |
 
 ---
 

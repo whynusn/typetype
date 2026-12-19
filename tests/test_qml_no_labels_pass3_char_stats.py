@@ -99,7 +99,7 @@ DIRECT_BUTTONS_PER_FLAG = {
 # 按卡拆分后每卡仍各多一次（各走本卡专用失败信号），次数不变。
 HANDLER_CLEARS_PER_FLAG = {
     "snapshotBusy": 2,  # Exported + ExportFailed
-    "snapshotImportBusy": 2,  # Imported + ImportFailed
+    "snapshotImportBusy": 3,  # Imported + ImportFailed + BatchImported（ADR-860）
     "snapshotRestoreBusy": 3,  # RestorePreviewed + Restored + RestoreFailed
     "dailyDetailBusy": 8,
     "dailyDetailRestoreBusy": 3,

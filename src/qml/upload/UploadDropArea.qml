@@ -25,7 +25,8 @@ import RinUI
 // 一半）；松手发 groupsDropped 分组列表，MainDropImport
 // 逐组分发。字体是库条目、彼此独立，同批字体全部导入；
 // 文本同批全收进导入队列逐个预览确认（ADR-856，至多
-// 20 个）；快照只取第一个（单文档预览流）。覆盖层按组
+// 20 个）；快照同批全收批量干跑预览（ADR-860，至多
+// 20 个）。覆盖层按组
 // 并排显示类型图标、角标显示收下的总个数（>1 时），
 // 松手前就知道会收什么、收几个。
 // 文件夹拖入递归展开（ADR-858：分类下沉桥接
@@ -75,7 +76,8 @@ DropArea {
                 parts.push(qsTr("将导入 %1 个字体")
                     .arg(group.urls.length));
             else if (group.kind === "snapshot")
-                parts.push(qsTr("将预览 1 个快照"));
+                parts.push(qsTr("将预览 %1 个快照")
+                    .arg(group.urls.length));
         }
         return parts.join("，");
     }
@@ -117,7 +119,7 @@ DropArea {
         if (!result || !result.groups
                 || typeof result.groups.length !== "number")
             return null;
-        var caps = { text: 20, font: 100, snapshot: 1 };
+        var caps = { text: 20, font: 100, snapshot: 20 };
         var groups = [];
         var count = 0;
         for (var i = 0; i < result.groups.length; i++) {
@@ -183,11 +185,11 @@ DropArea {
             }
             var bucket = byKind[fileKind].urls;
             // ADR-844 同批字体全部收；ADR-856 文本同批
-            // 全收进队列（至多 20 个）；快照单文档预览
-            // 只取第一个（ADR-845）。
+            // 全收进队列（至多 20 个）；ADR-860 快照同批
+            // 全收批量预览（至多 20 个）。
             if (fileKind === "text" && bucket.length >= 20)
                 continue;
-            if (fileKind === "snapshot" && bucket.length >= 1)
+            if (fileKind === "snapshot" && bucket.length >= 20)
                 continue;
             bucket.push(url);
             count++;

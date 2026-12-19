@@ -68,10 +68,10 @@ def test_cli_direct_caps_per_kind(tmp_path):
     decision = evaluate_cli_args([str(f) for f in fonts], "0.0.0")
     assert decision.exit_code == 2
     assert "一次至多打开 100 个字体文件" in decision.stderr
-    snaps = [_touch(tmp_path / f"s{i}.json", "{}") for i in range(2)]
+    snaps = [_touch(tmp_path / f"s{i}.json", "{}") for i in range(21)]
     decision = evaluate_cli_args([str(s) for s in snaps], "0.0.0")
     assert decision.exit_code == 2
-    assert "一次至多打开 1 个快照文件" in decision.stderr
+    assert "一次至多打开 20 个快照文件" in decision.stderr  # ADR-860
     # 恰好封顶内混合放行
     ok = evaluate_cli_args([str(f) for f in fonts[:100]] + [str(snaps[0])], "0.0.0")
     assert ok.exit_code is None
@@ -114,7 +114,9 @@ def test_inbox_accepts_over_twenty_up_to_cap(tmp_path):
     assert post_instance_request(config, files) is True
     drained = drain_instance_requests(config)
     assert len(drained) == 1 and len(drained[0]) == 100
-    assert post_instance_request(config, ["/tmp/a.txt"] * 142) is False
+    assert (
+        post_instance_request(config, ["/tmp/a.txt"] * 161) is False
+    )  # ADR-860 上限 160
 
 
 # ------------------------------------------------------------------

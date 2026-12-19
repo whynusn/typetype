@@ -34,10 +34,36 @@ ColumnLayout {
 
     property string statusText: ""
     property string pendingRestorePath: ""
-    // ADR-845：最近一次干跑预览的快照文件——「导入合并」优先
+    // ADR-845：干跑预览过的快照文件——「导入合并」优先
     // 合并它（预览后不必再开对话框重选同一文件）；无预览时
     // 合并按钮仍走对话框。合并成功后清，失败保留可重试。
+    // ADR-860：待合并是列表（批量预览逐份进、手动单份
+    // 预览同样进、同路径不重复）；pendingSnapshotImportPath
+    // 恒为列表首项（旧承接面兼容），合并一次合全部。
     property string pendingSnapshotImportPath: ""
+    property var pendingSnapshotImportPaths: []
+
+    function _setPendingSnapshotPaths(paths) {
+        root.pendingSnapshotImportPaths = paths;
+        root.pendingSnapshotImportPath =
+            paths.length > 0 ? paths[0] : "";
+    }
+
+    function _addPendingSnapshotPath(path) {
+        if (!path || root.pendingSnapshotImportPaths.indexOf(path) >= 0)
+            return;
+        root._setPendingSnapshotPaths(
+            root.pendingSnapshotImportPaths.concat([path]));
+    }
+
+    function _removePendingSnapshotPath(path) {
+        var kept = [];
+        for (var i = 0; i < root.pendingSnapshotImportPaths.length; i++) {
+            if (root.pendingSnapshotImportPaths[i] !== path)
+                kept.push(root.pendingSnapshotImportPaths[i]);
+        }
+        root._setPendingSnapshotPaths(kept);
+    }
     property int pendingRestoreDeleted: 0
     property int pendingRestoreRestored: 0
     property string pendingRestoreCharsText: ""
@@ -592,9 +618,16 @@ ColumnLayout {
                     if (root.snapshotImportBusy) return
                     root.snapshotImportBusy = true
                     Qt.callLater(function() {
-                        // ADR-845：已预览过的文件直接合并，不重选。
+                        // ADR-845/860：已预览过的文件直接合并
+                        // 全部待合并列表，不重选；无待合并仍
+                        // 走对话框单选。
                         var dispatched = false
-                        if (appBridge && root.pendingSnapshotImportPath.length > 0) {
+                        if (appBridge
+                                && root.pendingSnapshotImportPaths.length > 0
+                                && typeof appBridge.importCharStatsSnapshotsFrom === "function") {
+                            dispatched = appBridge.importCharStatsSnapshotsFrom(
+                                root.pendingSnapshotImportPaths)
+                        } else if (appBridge && root.pendingSnapshotImportPath.length > 0) {
                             appBridge.importCharStatsSnapshotFrom(root.pendingSnapshotImportPath, false)
                             dispatched = true
                         } else if (appBridge) {
@@ -2959,9 +2992,9 @@ ColumnLayout {
             // 合并成功清记住的文件，失败保留（见 ImportFailed）。
             var snapshotPath = _textValue(data.path)
             if (data.dry_run === true)
-                root.pendingSnapshotImportPath = snapshotPath
+                root._addPendingSnapshotPath(snapshotPath)
             else
-                root.pendingSnapshotImportPath = ""
+                root._removePendingSnapshotPath(snapshotPath)
             var snapshotName = snapshotPath.split(/[\\/]/).pop()
             var prefix = data.dry_run === true
                 ? qsTr("预览（未写盘）%1：").arg(snapshotName)
@@ -2970,6 +3003,49 @@ ColumnLayout {
                 .arg(_countDisplay(data.imported))
                 .arg(_countDisplay(data.new))
                 .arg(_countDisplay(data.changed))
+        }
+        function onCharStatsSyncBatchImported(data) {
+            // ADR-860：批量预览/合并逐份承接——每份一行
+            // （文件名 + 报告或失败原因，内容本身非提示
+            // 文字）；预览成功份进待合并列表、合并成功份
+            // 出列表、失败份保留可重试。整批派发失败
+            // （results 空 + error）只报一行。
+            root.snapshotImportBusy = false
+            if (!_isEntry(data)) return
+            var results = data.results
+            if (!results || typeof results.length !== "number"
+                    || results.length === 0) {
+                var batchError = _textValue(data.error)
+                if (batchError.length > 0)
+                    statusText = qsTr("同步失败：%1").arg(batchError)
+                return
+            }
+            var lines = []
+            for (var i = 0; i < results.length && i < 20; i++) {
+                var item = results[i]
+                if (!_isEntry(item)) continue
+                var itemPath = _textValue(item.path)
+                var itemName = itemPath.split(/[\\/]/).pop()
+                if (item.ok === true) {
+                    if (data.dry_run === true)
+                        root._addPendingSnapshotPath(itemPath)
+                    else
+                        root._removePendingSnapshotPath(itemPath)
+                    var itemPrefix = data.dry_run === true
+                        ? qsTr("预览（未写盘）%1：").arg(itemName)
+                        : qsTr("导入成功 %1：").arg(itemName)
+                    lines.push(itemPrefix
+                        + qsTr("共 %1 字，新增 %2 字，变化 %3 字")
+                            .arg(_countDisplay(item.imported))
+                            .arg(_countDisplay(item.new))
+                            .arg(_countDisplay(item.changed)))
+                } else {
+                    lines.push(qsTr("%1：%2").arg(itemName)
+                        .arg(_textValue(item.error)))
+                }
+            }
+            if (lines.length > 0)
+                statusText = lines.join("\n")
         }
         function onCharStatsSyncExportFailed(message) {
             root.snapshotBusy = false

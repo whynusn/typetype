@@ -358,6 +358,10 @@ class Bridge(QObject):
     weakPracticeFailed = Signal(str)
     charStatsSyncExported = Signal(dict)
     charStatsSyncImported = Signal(dict)
+    # ADR-860：多快照批量预览/合并逐份结果（适配层同名
+    # 信号转发）；设置页逐行承接、MainDropImport 等它
+    # 推进分组队列。
+    charStatsSyncBatchImported = Signal(dict)
     # ADR-845：拖放快照预览已派发——设置页据此置导入卡 busy
     # （按钮路径的 busy 由点击置，拖放路径无点击）。
     charStatsSyncDropPreviewStarted = Signal()
@@ -840,6 +844,9 @@ class Bridge(QObject):
         )
         self._char_stats_adapter.charStatsSyncImported.connect(
             self.charStatsSyncImported.emit
+        )
+        self._char_stats_adapter.charStatsSyncBatchImported.connect(
+            self.charStatsSyncBatchImported.emit
         )
         self._char_stats_adapter.charStatsSyncExportFailed.connect(
             self.charStatsSyncExportFailed.emit
@@ -1939,7 +1946,7 @@ class Bridge(QObject):
         if not isinstance(args, (list, tuple)):
             return 0
         urls = [
-            url for url in (self._open_import_url(arg) for arg in args[:141]) if url
+            url for url in (self._open_import_url(arg) for arg in args[:160]) if url
         ]
         if not urls:
             return 0
@@ -2015,8 +2022,8 @@ class Bridge(QObject):
 
     # 分组单组上限（ADR-857）：与分类口径一致——文本队列
     # 至多 20、字体单次入库至多 100（FontAdapter）、
-    # 快照单文档预览只取第一个。
-    _CLIPBOARD_GROUP_CAPS = {"text": 20, "font": 100, "snapshot": 1}
+    # 快照批量预览至多 20（ADR-860）。
+    _CLIPBOARD_GROUP_CAPS = {"text": 20, "font": 100, "snapshot": 20}
 
     def _clipboard_import_groups(self) -> list[tuple[str, list[str]]]:
         """剪贴板分组分类校验（ADR-857）：毒化回包逐组过滤。
@@ -5489,6 +5496,54 @@ class Bridge(QObject):
             return False
         self.charStatsSyncDropPreviewStarted.emit()
         self.importCharStatsSnapshotFrom(file_path, True)
+        return True
+
+    @Slot("QVariantList", result=bool)
+    def loadDroppedSnapshotFiles(self, urls: list) -> bool:
+        """拖放多快照批量预览（ADR-860）：QML 传 file:// 列表。
+
+        逐个只认 file:// 的 .json（与单份同口径），至多
+        20 份；认下 0 份返回 False 不发信号。认下只做
+        干跑预览（零写盘），逐份结果经
+        charStatsSyncBatchImported 回设置页逐行承接、
+        成功份进待合并列表。导入已有操作在飞时返回
+        False 不派发（与单份同口径，不误清 busy）。
+        """
+        if not isinstance(urls, (list, tuple)):
+            return False
+        paths = [
+            path
+            for path in (self._dropped_file_path(url, (".json",)) for url in urls)
+            if path
+        ][:20]
+        if not paths:
+            return False
+        adapter = self._char_stats_adapter
+        if adapter is None or adapter.snapshot_import_in_flight:
+            return False
+        self.charStatsSyncDropPreviewStarted.emit()
+        adapter.importSnapshots(paths, True)
+        return True
+
+    @Slot("QVariantList", result=bool)
+    def importCharStatsSnapshotsFrom(self, paths: list) -> bool:
+        """批量合并已预览快照（ADR-860）：设置页待合并列表。
+
+        只认至多 20 条非空字符串路径（逐份校验在适配
+        层）；派发返回 True、参数全不认返回 False（QML
+        据此清 busy）。逐份结果经
+        charStatsSyncBatchImported 回设置页：成功份出
+        待合并列表、失败份保留可重试。
+        """
+        if not isinstance(paths, (list, tuple)):
+            return False
+        clean = [path for path in paths if isinstance(path, str) and path][:20]
+        if not clean:
+            return False
+        adapter = self._char_stats_adapter
+        if adapter is None:
+            return False
+        adapter.importSnapshots(clean, False)
         return True
 
     @Slot(str, result=bool)

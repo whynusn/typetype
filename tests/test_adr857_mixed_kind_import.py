@@ -58,11 +58,15 @@ def test_groups_collect_all_kinds_in_first_seen_order():
 
 
 def test_groups_snapshot_first_only_and_text_capped():
+    # ADR-860：快照同批全收批量预览（至多 20），不再只取第一个
     groups = _groups(
         ["file:///tmp/one.json", "file:///tmp/two.json"]
         + [f"file:///tmp/{i}.txt" for i in range(25)]
     )
-    assert groups[0] == ("snapshot", ["file:///tmp/one.json"])
+    assert groups[0] == (
+        "snapshot",
+        ["file:///tmp/one.json", "file:///tmp/two.json"],
+    )
     assert groups[1][0] == "text"
     assert len(groups[1][1]) == 20
 
@@ -127,7 +131,10 @@ def test_bridge_groups_poisoned_filtered_and_merged():
     )
     assert bridge.clipboardImportFiles()["groups"] == [
         {"kind": "text", "urls": ["file:///tmp/a.txt", "file:///tmp/b.md"]},
-        {"kind": "snapshot", "urls": ["file:///tmp/one.json"]},
+        {
+            "kind": "snapshot",
+            "urls": ["file:///tmp/one.json", "file:///tmp/two.json"],
+        },  # ADR-860
     ]
 
 
@@ -179,7 +186,7 @@ def test_qml_drop_area_groups_and_overlay():
     assert "model: root._dragKinds" in s
     assert "root._kindIcon(modelData)" in s
     assert "Accessible.name: root._dragAccessibleName()" in s
-    assert "将预览 1 个快照" in s
+    assert "将预览 %1 个快照" in s  # ADR-860 读屏报个数
 
 
 def test_qml_drop_import_group_queue():

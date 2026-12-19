@@ -87,7 +87,10 @@ def test_folder_merges_with_direct_files_and_caps(tmp_path):
     assert groups[0][0] == "text"
     assert groups[0][1][0] == direct.as_uri()  # 用户排列序在前
     assert len(groups[0][1]) == 20  # 合并后统一封顶
-    assert groups[1] == ("snapshot", [(folder / "one.json").as_uri()])
+    assert groups[1] == (
+        "snapshot",
+        [(folder / "one.json").as_uri(), (folder / "two.json").as_uri()],
+    )  # ADR-860
 
 
 def test_expanded_duplicate_of_direct_file_collected_once(tmp_path):

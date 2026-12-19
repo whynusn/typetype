@@ -59,6 +59,10 @@ UploadDropArea {
     property var _pendingGroups: []
     property string _groupStage: ""
     property bool _awaitingSnapshot: false
+    // ADR-860：本轮快照阶段走批量槽（等 batch 结果信号
+    // 推进）；旧桥接无批量槽时回落单份槽、等单份信号。
+    // 批量在飞时手动合并的单份失败信号不误推进本阶段。
+    property bool _snapshotBatch: false
     property int _stageToken: 0
 
     anchors.fill: parent
@@ -120,11 +124,20 @@ UploadDropArea {
         }
         // ADR-857：快照组等干跑预览结果（成功/失败都
         // 算走完，结果已落设置页状态行）再推进下一组。
+        // ADR-860：批量走 batch 信号；单份信号只推进
+        // 回落单份槽的阶段（批量在飞时手动操作的单份
+        // 结果不误推进）。
+        function onCharStatsSyncBatchImported(data) {
+            if (root._snapshotBatch)
+                root._completeSnapshotStage();
+        }
         function onCharStatsSyncImported(data) {
-            root._completeSnapshotStage();
+            if (!root._snapshotBatch)
+                root._completeSnapshotStage();
         }
         function onCharStatsSyncImportFailed(message) {
-            root._completeSnapshotStage();
+            if (!root._snapshotBatch)
+                root._completeSnapshotStage();
         }
     }
 
@@ -211,11 +224,11 @@ UploadDropArea {
 
     // 分组规范化（ADR-857）：只认 text/font/snapshot，
     // 同类合并、空组丢弃，单组封顶与分类口径一致
-    // （文本 40 队列总长、字体 100 单次入库、快照 1
-    // 单文档预览）；组序固定字体→快照→文本（自动
+    // （文本 40 队列总长、字体 100 单次入库、快照 20
+    // 批量预览 ADR-860）；组序固定字体→快照→文本（自动
     // 阶段先行、交互阶段殿后，见 _pendingGroups）。
     function _normalizeGroups(groups) {
-        var caps = { "font": 100, "snapshot": 1, "text": 40 };
+        var caps = { "font": 100, "snapshot": 20, "text": 40 };
         var merged = {};
         if (!groups || typeof groups.length !== "number")
             return [];
@@ -304,24 +317,32 @@ UploadDropArea {
         appBridge.loadDroppedFontFiles(urls);
     }
 
-    // 快照组：干跑预览异步，等结果信号（或超时）推进。
-    // 派发被拒（已有导入在飞/文件不认）立即推进，不等
-    // 一个永远不会来的信号。
+    // 快照组：批量干跑预览异步（ADR-860，至多 20 份
+    // 一次派发、逐份结果回齐），等 batch 结果信号（或
+    // 超时）推进。派发被拒（已有导入在飞/文件不认）
+    // 立即推进，不等一个永远不会来的信号。旧桥接无
+    // 批量槽时回落单份槽只预览第一份（旧口径）。
     function _stageSnapshot(urls) {
         if (!appBridge
-                || typeof appBridge.loadDroppedSnapshotFile !== "function")
+                || (typeof appBridge.loadDroppedSnapshotFiles !== "function"
+                    && typeof appBridge.loadDroppedSnapshotFile !== "function"))
             return;
         if (!root._pushSettingsPage())
             return;
         root._groupStage = "snapshot";
         root._awaitingSnapshot = true;
+        root._snapshotBatch =
+            typeof appBridge.loadDroppedSnapshotFiles === "function";
         root._stageToken++;
         var token = root._stageToken;
         snapshotStageTimer.restart();
-        var accepted = appBridge.loadDroppedSnapshotFile(urls[0]);
+        var accepted = root._snapshotBatch
+            ? appBridge.loadDroppedSnapshotFiles(urls)
+            : appBridge.loadDroppedSnapshotFile(urls[0]);
         if (accepted !== true && root._awaitingSnapshot
                 && root._stageToken === token) {
             root._awaitingSnapshot = false;
+            root._snapshotBatch = false;
             root._groupStage = "";
             snapshotStageTimer.stop();
         }
@@ -331,6 +352,7 @@ UploadDropArea {
         if (!root._awaitingSnapshot)
             return;
         root._awaitingSnapshot = false;
+        root._snapshotBatch = false;
         snapshotStageTimer.stop();
         if (root._groupStage !== "snapshot")
             return;

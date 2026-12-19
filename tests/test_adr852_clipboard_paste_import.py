@@ -61,7 +61,11 @@ def test_classify_first_recognizable_decides_kind():
     )
     assert (kind, urls) == ("text", ["file:///tmp/a.md"])
     kind, urls = _classify(["file:///tmp/snap.JSON", "file:///tmp/other.json"])
-    assert (kind, urls) == ("snapshot", ["file:///tmp/snap.JSON"])
+    # ADR-860：快照首组同批全收（至多 20），不再只取第一个
+    assert (kind, urls) == (
+        "snapshot",
+        ["file:///tmp/snap.JSON", "file:///tmp/other.json"],
+    )
 
 
 def test_classify_unrecognized_and_non_file_empty():
