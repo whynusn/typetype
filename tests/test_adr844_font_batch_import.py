@@ -21,8 +21,8 @@ def test_drop_area_collects_all_fonts_with_count_badge():
     s = _read("src/qml/upload/UploadDropArea.qml")
     assert "signal filesDropped(var urls, string kind)" in s
     assert "function _droppableFiles(drag)" in s
-    # 同批字体全部收、文本只取第一个
-    assert 'fileKind === kind && kind === "font"' in s
+    # 同批字体全部收；ADR-856 起文本同批全收进队列
+    assert 'kind === "font" || kind === "text"' in s
     # 角标：>1 才出现，数字即内容
     assert "InfoBadge {" in s
     assert "visible: root._dragCount > 1" in s
@@ -36,7 +36,7 @@ def test_main_drop_import_routes_batch_to_bridge():
     assert s.index("root.navigationView.push(settingsPage)") < s.index(
         "appBridge.loadDroppedFontFiles(urls)"
     )
-    assert "appBridge.loadDroppedTextFile(urls[0])" in s
+    assert "appBridge.loadDroppedTextFile(url)" in s
 
 
 def test_font_dialog_multi_select():

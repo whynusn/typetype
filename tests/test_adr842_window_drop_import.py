@@ -31,7 +31,7 @@ def test_drop_import_covers_window_and_orders_push_before_load():
     assert "anchors.fill: parent" in s
     # 先 push（激活清表单）后回流填预览，顺序不可换
     push = s.index("root.navigationView.push(uploadPage)")
-    load = s.index("appBridge.loadDroppedTextFile(urls[0])")  # ADR-844
+    load = s.index("appBridge.loadDroppedTextFile(url)")  # ADR-844
     assert push < load
     # push 后核对真到了导入页才调桥接，创建失败不白读文件
     assert "root.navigationView.currentPage !== uploadPage.toString()" in s

@@ -5,7 +5,8 @@ import "../upload"
 // ADR-844 字体批量，ADR-845 扩快照预览，ADR-846 扩纯文本，
 // ADR-847 文本扩认 .md/.markdown，ADR-848 字体扩认 .ttc，
 // ADR-852 分发抽 routeFiles 供粘贴导入共用，ADR-853 扩认
-// 仓库订阅链接 routeRepo，ADR-854 命令行文本文件同路）
+// 仓库订阅链接 routeRepo，ADR-854 命令行文本文件同路，
+// ADR-856 多文本文件导入队列）
 // ADR-841 的拖放区只覆盖导入文本页：应用默认停在跟打页，
 // 把 .txt 拖到窗口上仍毫无反应，用户得先自己找到导入页
 // 才拖得进去。本组件把同一 UploadDropArea 提升到窗口级
@@ -36,6 +37,17 @@ UploadDropArea {
     // Main 注入的 NavigationView（root.navigationView 别名）。
     property var navigationView: null
 
+    // ADR-856 文本导入队列：多文件（拖放/粘贴/命令行/
+    // 单实例转发）逐个进导入页预览确认，不再只取第一
+    // 个、其余静默丢弃。_textQueue 是待预览的 file://
+    // 地址，_textQueueActive 表示当前预览属于队列——
+    // 导入成功/取消（跳过）/读失败自动载入下一个；
+    // 导入失败留在当前预览重试不推进；离开导入页
+    // （表单会被 onActiveChanged 清掉）整队作废，不留
+    // 悬空队列堵住下一次导入。
+    property var _textQueue: []
+    property bool _textQueueActive: false
+
     anchors.fill: parent
     z: 9999
 
@@ -60,17 +72,71 @@ UploadDropArea {
         root.routeRepo(url);
     }
 
-    // 命令行文本文件（ADR-854）：bootstrap 加载主窗口
-    // 后经桥接发 file:// 地址，按拖放文本同路 push
-    // 导入页填预览。常驻 Connections（无 active 守卫，
-    // 启动时信号不丢）；地址非串/空不动作。
+    // 命令行/转发文本文件（ADR-854/856）：bootstrap
+    // 加载主窗口后经桥接发 file:// 地址列表，按拖放
+    // 文本同路进队列逐个预览。常驻 Connections（无
+    // active 守卫，启动时信号不丢）；非列表/空不动作。
     Connections {
         target: appBridge
-        function onOpenTextFileRequested(url) {
-            if (typeof url !== "string" || url === "")
+        function onOpenTextFilesRequested(urls) {
+            if (!urls || typeof urls.length !== "number"
+                    || urls.length === 0)
                 return;
-            root.routeFiles([url], "text");
+            root.routeFiles(urls, "text");
         }
+        // 队列推进三路：导入成功、取消跳过、读失败
+        // （空预览）。导入失败不推进，留在当前重试。
+        function onUploadResult(success, message, textId) {
+            if (success === true)
+                root._advanceTextQueue();
+        }
+        function onImportPreviewCancelled() {
+            root._advanceTextQueue();
+        }
+        function onTextFileLoaded(preview) {
+            if (typeof preview !== "string" || preview === "")
+                root._advanceTextQueue();
+        }
+    }
+
+    // 离开导入页整队作废（见 _textQueue 注释）；路由
+    // 进导入页本身不触发（currentPage 正是导入页）。
+    Connections {
+        target: root.navigationView
+        function onCurrentPageChanged() {
+            if (!root._textQueueActive || !root.navigationView)
+                return;
+            var uploadPage = Qt.resolvedUrl("../pages/UploadTextPage.qml");
+            if (root.navigationView.currentPage !== uploadPage.toString()) {
+                root._textQueue = [];
+                root._textQueueActive = false;
+            }
+        }
+    }
+
+    function _advanceTextQueue() {
+        if (!root._textQueueActive)
+            return;
+        if (root._textQueue.length === 0) {
+            root._textQueueActive = false;
+            return;
+        }
+        var next = root._textQueue[0];
+        root._textQueue = root._textQueue.slice(1);
+        root._loadTextPreview(next);
+    }
+
+    function _loadTextPreview(url) {
+        var uploadPage = Qt.resolvedUrl("../pages/UploadTextPage.qml");
+        if (root.navigationView)
+            root.navigationView.push(uploadPage);
+        if (root.navigationView
+                && root.navigationView.currentPage !== uploadPage.toString()) {
+            root._textQueue = [];
+            root._textQueueActive = false;
+            return;
+        }
+        appBridge.loadDroppedTextFile(url);
     }
 
     // 仓库订阅链接分发（拖放与粘贴共用，ADR-853）：先
@@ -126,12 +192,25 @@ UploadDropArea {
         if (!appBridge
                 || typeof appBridge.loadDroppedTextFile !== "function")
             return;
-        var uploadPage = Qt.resolvedUrl("../pages/UploadTextPage.qml");
-        if (root.navigationView)
-            root.navigationView.push(uploadPage);
-        if (root.navigationView
-                && root.navigationView.currentPage !== uploadPage.toString())
+        // ADR-856：文本进队列逐个预览。已有队列在走时
+        // 新文件排队尾（总长封顶 40，超出不收）；否则
+        // 第一个立即预览、其余排队。
+        var incoming = [];
+        for (var i = 0; i < urls.length; i++) {
+            if (typeof urls[i] === "string" && urls[i] !== "")
+                incoming.push(urls[i]);
+        }
+        if (incoming.length === 0)
             return;
-        appBridge.loadDroppedTextFile(urls[0]);
+        if (root._textQueueActive) {
+            var room = 40 - root._textQueue.length;
+            if (room > 0)
+                root._textQueue = root._textQueue.concat(
+                    incoming.slice(0, room));
+            return;
+        }
+        root._textQueueActive = true;
+        root._textQueue = incoming.slice(1, 40);
+        root._loadTextPreview(incoming[0]);
     }
 }

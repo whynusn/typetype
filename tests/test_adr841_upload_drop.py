@@ -30,7 +30,7 @@ def test_drop_area_component_contract():
     # 布局自己会说话：覆盖层无提示文字
     assert "Text {" not in s
     # ADR-844：qsTr 只许角标读屏名一处（数字是内容）
-    assert s.count("qsTr") == 1
+    assert s.count("qsTr") == 2  # ADR-856 角标读屏名字体/文本两形
 
 
 def test_upload_page_wires_drop_area():
@@ -40,7 +40,7 @@ def test_upload_page_wires_drop_area():
     assert "UploadDropArea {" not in s
     shell = _read("src/qml/shell/MainDropImport.qml")
     assert "UploadDropArea {" in shell
-    assert "appBridge.loadDroppedTextFile(urls[0])" in shell  # ADR-844
+    assert "appBridge.loadDroppedTextFile(url)" in shell  # ADR-844
     qmldir = _read("src/qml/upload/qmldir")
     assert "UploadDropArea 254.0 UploadDropArea.qml" in qmldir
 

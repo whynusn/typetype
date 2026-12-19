@@ -40,7 +40,7 @@ def test_post_and_drain_roundtrip(tmp_path):
     config = tmp_path / "cfg"
     assert post_instance_request(config, str(target)) is True
     assert len(_inbox_files(config)) == 1
-    assert drain_instance_requests(config) == [str(target.resolve())]
+    assert drain_instance_requests(config) == [(str(target.resolve()),)]
     # 消费即删，第二次 drain 为空
     assert _inbox_files(config) == []
     assert drain_instance_requests(config) == []
@@ -59,14 +59,14 @@ def test_relative_path_absolutized_by_poster(tmp_path, monkeypatch):
     config = tmp_path / "cfg"
     assert post_instance_request(config, "rel.txt") is True
     # 主实例 cwd 与投递方无关：drain 拿到的是绝对路径
-    assert drain_instance_requests(config) == [str(target.resolve())]
+    assert drain_instance_requests(config) == [(str(target.resolve()),)]
 
 
 def test_file_url_passes_through(tmp_path):
     config = tmp_path / "cfg"
     url = "file:///tmp/hello%20world.txt"
     assert post_instance_request(config, url) is True
-    assert drain_instance_requests(config) == [url]
+    assert drain_instance_requests(config) == [(url,)]
 
 
 def test_post_rejects_bad_input(tmp_path):
@@ -85,7 +85,7 @@ def test_drain_order_is_posting_order(tmp_path):
             config, str(tmp_path / name), now=now + index * 0.01
         )
     drained = drain_instance_requests(config, now=now + 1)
-    assert [Path(p).name for p in drained] == ["a.txt", "b.txt", "c.txt"]
+    assert [Path(p[0]).name for p in drained] == ["a.txt", "b.txt", "c.txt"]
 
 
 def test_stale_and_future_requests_dropped(tmp_path):
@@ -104,7 +104,7 @@ def test_invalid_requests_deleted_not_executed(tmp_path):
     now = time.time()
     bad_payloads = [
         "not json",
-        json.dumps({"version": 2, "open_file": "/tmp/a.txt", "posted_at": now}),
+        json.dumps({"version": 3, "open_files": ["/tmp/a.txt"], "posted_at": now}),
         json.dumps({"version": 1, "open_file": 42, "posted_at": now}),
         json.dumps({"version": 1, "open_file": "", "posted_at": now}),
         json.dumps({"version": 1, "open_file": "x" * 9000, "posted_at": now}),
@@ -167,7 +167,7 @@ def test_main_wiring_forwards_and_polls():
     # 第二实例投递在锁判定后、Qt 导入前
     qt_at = main_text.index("from PySide6.QtWidgets import QApplication")
     assert main_text.index("acquire_instance_lock(_instance_lock_path)") < qt_at
-    assert "post_instance_request(_config_dir, _cli.open_file)" in main_text
+    assert "post_instance_request(_config_dir, _cli.open_files)" in main_text
     assert "已把文本文件交给" in main_text
     # 只有真持锁才轮询；bootstrap 默认不轮询
     assert "_lock.held" in main_text
@@ -229,7 +229,7 @@ def test_second_instance_with_file_forwards_and_exits_0(tmp_path):
     assert proc.returncode == 0, proc.stderr
     assert "已把文本文件交给" in proc.stdout
     # 请求落信箱、零播种（配置目录只有锁+信箱）
-    assert drain_instance_requests(config) == [str(target.resolve())]
+    assert drain_instance_requests(config) == [(str(target.resolve()),)]
     files = {p.name for p in config.rglob("*") if p.is_file()}
     assert files == {"instance.lock"}
 

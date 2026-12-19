@@ -19,14 +19,15 @@
   ``-platform offscreen`` 同路。
 - 其余未知开关：错误 + 用法打 stderr，退出 2
   （argparse 约定），不播种、不拉 GUI。
-- 位置参数收一个文本文件（ADR-854）：.txt/.md/
-  .markdown（大小写不敏感，与导入对话框/拖放同
-  口径），本地路径或 file:// 地址（桌面文件关联
-  %f/%u 两种形态）；启动后进导入文本页预览确认，
-  与拖放同路，不直接载入跟打。文件不存在/不是
-  普通文件/扩展名不认/一次给多个：退出 2 明说，
-  不播种——脚本拼错路径立刻知道，不等窗口开了
-  才发现没打开。``-``（标准输入约定）明说不支持。
+- 位置参数收文本文件（ADR-854 单个，ADR-856 扩
+  多个、至多 20 个）：.txt/.md/.markdown（大小写
+  不敏感，与导入对话框/拖放同口径），本地路径或
+  file:// 地址（桌面文件关联 %f/%u/%F/%U 形态）；
+  启动后逐个进导入文本页预览确认（队列），与拖放
+  同路，不直接载入跟打。任一文件不存在/不是普通
+  文件/扩展名不认/超过 20 个：退出 2 明说，不播
+  种——脚本拼错路径立刻知道，不等窗口开了才发现
+  没打开。``-``（标准输入约定）明说不支持。
 - 错误回显的参数先清洗：控制字符（含 ESC 终端
   转义）剥掉、截断 80 字，参数不能借错误信息
   往终端注入转义序列。
@@ -122,27 +123,30 @@ _GEOMETRY_RE = re.compile(r"([0-9]+)x([0-9]+)(?:[+-][0-9]+[+-][0-9]+)?")
 class CliDecision:
     """参数判定：exit_code 为 None 表示照常启动 GUI。
 
-    open_file 是要打开的文本文件参数原文（路径或
-    file:// 地址，ADR-854）；调用方须把它从 argv
-    剥掉再交给 QApplication，并传给 bootstrap 进
-    导入预览。exit_code 非 None 时恒为 None。
+    open_files 是要打开的文本文件参数原文（路径或
+    file:// 地址，ADR-854/856，至多 20 个）；调用方
+    须把它们从 argv 剥掉再交给 QApplication，并传给
+    bootstrap 逐个进导入预览。open_file 是其中第一
+    个（无文件为 None），供单文件旧调用方。exit_code
+    非 None 时两者恒空。
     """
 
     exit_code: int | None
     stdout: str = ""
     stderr: str = ""
     open_file: str | None = None
+    open_files: tuple[str, ...] = ()
 
 
 def usage_text(version: str) -> str:
     """用法文本（help 与错误共用，单一事实源）。"""
     return (
         f"typetype {version} — 中文跟打练习\n"
-        "用法: typetype [选项] [文本文件]\n"
+        "用法: typetype [选项] [文本文件...]\n"
         "  -h, --help       显示本用法并退出\n"
         "  -V, --version    显示版本并退出\n"
-        "文本文件: 一个 .txt/.md/.markdown 文件（路径或 file 地址），\n"
-        "  启动后进入导入预览确认，与拖放同路。\n"
+        "文本文件: 至多 20 个 .txt/.md/.markdown 文件（路径或 file 地址），\n"
+        "  启动后逐个进入导入预览确认，与拖放同路。\n"
         "Qt 平台/样式等开关（如 -platform offscreen）原样透传。\n"
     )
 
@@ -160,6 +164,11 @@ def _error(version: str, message: str) -> CliDecision:
 
 
 _TEXT_FILE_SUFFIXES = (".txt", ".md", ".markdown")
+
+# 一次打开的文本文件上限（ADR-856）：每个都要逐个
+# 预览确认，给多了队列长到没人走得完；文件管理器
+# 多选与终端通配的常见批量远在此内。
+MAX_OPEN_FILES = 20
 
 
 def _open_file_problem(arg: str) -> str | None:
@@ -201,7 +210,7 @@ def _open_file_problem(arg: str) -> str | None:
 def evaluate_cli_args(args: list[str], version: str) -> CliDecision:
     """判定 argv[1:]：放行 GUI，或给出退出码与输出。"""
     index = 0
-    open_file: str | None = None
+    open_files: list[str] = []
     positional_only = False
     while index < len(args):
         arg = args[index]
@@ -227,18 +236,23 @@ def evaluate_cli_args(args: list[str], version: str) -> CliDecision:
                 index += 2
                 continue
             return _error(version, f"未知选项: {_echo(arg)}")
-        # 位置参数：一个文本文件（ADR-854）。
-        if open_file is not None:
+        # 位置参数：文本文件（ADR-854 单个，ADR-856
+        # 扩多个进导入队列，至多 MAX_OPEN_FILES 个）。
+        if len(open_files) >= MAX_OPEN_FILES:
             return _error(
                 version,
-                f"一次只能打开一个文本文件，多余的参数: {_echo(arg)}",
+                f"一次至多打开 {MAX_OPEN_FILES} 个文本文件，多余的参数: {_echo(arg)}",
             )
         problem = _open_file_problem(arg)
         if problem is not None:
             return _error(version, problem)
-        open_file = arg
+        open_files.append(arg)
         index += 1
-    return CliDecision(exit_code=None, open_file=open_file)
+    return CliDecision(
+        exit_code=None,
+        open_file=open_files[0] if open_files else None,
+        open_files=tuple(open_files),
+    )
 
 
 def _oversized_geometry(value: str) -> bool:

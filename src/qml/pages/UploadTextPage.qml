@@ -104,6 +104,11 @@ FluentPage {
             titleCard.titleText = "";
             contentArea.contentText = "";
             uploadPage.filePath = "";
+            // ADR-856：取消 = 跳过队列当前文件，通知
+            // MainDropImport 载入下一个预览（无队列无动作）。
+            if (appBridge
+                    && typeof appBridge.notifyImportPreviewCancelled === "function")
+                appBridge.notifyImportPreviewCancelled();
         }
         onUploadRequested: uploadSubmitHandler.submit()
     }

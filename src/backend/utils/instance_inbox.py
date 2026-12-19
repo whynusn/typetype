@@ -52,7 +52,11 @@ __all__ = [
 
 INBOX_DIR_NAME = "instance-inbox"
 
-_REQUEST_VERSION = 1
+# v2（ADR-856）：open_files 列表（多文件队列）；
+# drain 仍认 v1 的 open_file 单文件（升级期间旧
+# 第二进程投递不丢）。
+_REQUEST_VERSION = 2
+_MAX_OPEN_FILES = 20
 # 请求文件大小上限：路径再长也远小于此，超限即毒化/误投。
 _MAX_REQUEST_BYTES = 64 * 1024
 # open_file 长度上限（字符）：主流文件系统路径上限
@@ -72,36 +76,49 @@ def _inbox_dir(config_dir: Path) -> Path:
 
 def post_instance_request(
     config_dir: Path | None,
-    open_file: str | None,
+    open_file: str | list[str] | tuple[str, ...] | None,
     now: float | None = None,
 ) -> bool:
     """把请求投进运行中实例的信箱；成功返回 True。
 
     任何 IO 失败返回 False，调用方回落旧口径（明说
     已在运行、退出 1），转发失败不装成功。open_file
-    为 None 表示只请窗口来到前台。
+    为 None/空表示只请窗口来到前台；单个字符串或
+    至多 20 个的列表（ADR-856 多文件队列）同路。
     """
     if config_dir is None:
         return False
-    if open_file is not None:
-        if not isinstance(open_file, str) or not open_file:
+    if isinstance(open_file, str):
+        open_files: list[str] = [open_file]
+    elif isinstance(open_file, (list, tuple)):
+        open_files = list(open_file)
+    elif open_file is None:
+        open_files = []
+    else:
+        return False
+    if len(open_files) > _MAX_OPEN_FILES:
+        return False
+    normalized: list[str] = []
+    for item in open_files:
+        if not isinstance(item, str) or not item:
             return False
-        if len(open_file) > _MAX_OPEN_FILE_CHARS:
+        if len(item) > _MAX_OPEN_FILE_CHARS:
             return False
-        if not open_file.lower().startswith("file:"):
+        if not item.lower().startswith("file:"):
             # 相对路径按投递方 cwd 绝对化：主实例的 cwd
             # 与文件管理器/终端的 cwd 无关（ADR-854 桥接
             # 按当前目录解析，转发时必须先钉死）。
             try:
-                open_file = str(Path(open_file).resolve())
+                item = str(Path(item).resolve())
             except (OSError, RuntimeError, ValueError):
                 return False
-            if len(open_file) > _MAX_OPEN_FILE_CHARS:
+            if len(item) > _MAX_OPEN_FILE_CHARS:
                 return False
+        normalized.append(item)
     payload = json.dumps(
         {
             "version": _REQUEST_VERSION,
-            "open_file": open_file,
+            "open_files": normalized,
             "posted_at": time.time() if now is None else now,
             "pid": os.getpid(),
         },
@@ -134,8 +151,11 @@ def post_instance_request(
     return True
 
 
-def _read_request(path: Path, now: float) -> tuple[bool, str | None]:
-    """读一份请求：(是否有效, open_file)。无效一律 False。"""
+def _read_request(path: Path, now: float) -> tuple[bool, tuple[str, ...] | None]:
+    """读一份请求：(是否有效, open_files)。无效一律 False。
+
+    None = 只请窗口来到前台。v1 的 open_file 单文件
+    与 v2 的 open_files 列表都认（ADR-856）。"""
     try:
         info = os.lstat(path)
     except OSError:
@@ -152,7 +172,7 @@ def _read_request(path: Path, now: float) -> tuple[bool, str | None]:
         data = bounded_json_loads(raw)
     except ValueError:
         return False, None
-    if not isinstance(data, dict) or data.get("version") != _REQUEST_VERSION:
+    if not isinstance(data, dict) or data.get("version") not in (1, 2):
         return False, None
     posted_at = data.get("posted_at")
     if not isinstance(posted_at, (int, float)) or isinstance(posted_at, bool):
@@ -160,23 +180,33 @@ def _read_request(path: Path, now: float) -> tuple[bool, str | None]:
     age = now - float(posted_at)
     if age > _FRESH_WINDOW_SECONDS or age < -_FUTURE_TOLERANCE_SECONDS:
         return False, None
-    open_file = data.get("open_file")
-    if open_file is None:
+    if data.get("version") == 1:
+        open_file = data.get("open_file")
+        if open_file is None:
+            return True, None
+        if (
+            not isinstance(open_file, str)
+            or not open_file
+            or len(open_file) > _MAX_OPEN_FILE_CHARS
+        ):
+            return False, None
+        return True, (open_file,)
+    open_files = data.get("open_files")
+    if open_files is None or open_files == []:
         return True, None
-    if (
-        not isinstance(open_file, str)
-        or not open_file
-        or len(open_file) > _MAX_OPEN_FILE_CHARS
-    ):
+    if not isinstance(open_files, list) or len(open_files) > _MAX_OPEN_FILES:
         return False, None
-    return True, open_file
+    for item in open_files:
+        if not isinstance(item, str) or not item or len(item) > _MAX_OPEN_FILE_CHARS:
+            return False, None
+    return True, tuple(open_files)
 
 
 def drain_instance_requests(
     config_dir: Path | None,
     now: float | None = None,
-) -> list[str | None]:
-    """消费信箱里全部请求，按投递序返回 open_file 列表。
+) -> list[tuple[str, ...] | None]:
+    """消费信箱里全部请求，按投递序返回 open_files 列表。
 
     None 条目 = 请窗口来到前台。读到的每份文件无论
     有效与否都删除（坏/过期请求不留着反复判定）；
@@ -190,16 +220,16 @@ def drain_instance_requests(
     except OSError:
         return []
     moment = time.time() if now is None else now
-    requests: list[str | None] = []
+    requests: list[tuple[str, ...] | None] = []
     for name in names:
         if not (name.startswith("request-") and name.endswith(".json")):
             continue
         path = inbox / name
-        valid, open_file = _read_request(path, moment)
+        valid, open_files = _read_request(path, moment)
         try:
             os.unlink(path)
         except OSError:
             pass
         if valid:
-            requests.append(open_file)
+            requests.append(open_files)
     return requests

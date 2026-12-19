@@ -369,10 +369,14 @@ class Bridge(QObject):
     # 对话框据此预填规范形地址并自动预览（不自动订阅，
     # 确认与信任门仍归用户）。
     openAddRepoRequested = Signal(str)
-    # ADR-854：命令行文本文件参数——bootstrap 在主窗口
-    # 加载后发 file:// 地址，MainDropImport 按拖放同路
-    # push 导入文本页填预览（确认归用户，不直接载入）。
-    openTextFileRequested = Signal(str)
+    # ADR-854/856：命令行/转发文本文件参数——bootstrap
+    # 在主窗口加载后发 file:// 地址列表，MainDropImport
+    # 按拖放同路进导入队列逐个 push 导入文本页填预览
+    # （确认归用户，不直接载入）。
+    openTextFilesRequested = Signal(list)
+    # ADR-856：导入页取消当前预览——MainDropImport 据此
+    # 把导入队列推进到下一个文件（无队列时无动作）。
+    importPreviewCancelled = Signal()
     charStatsSyncExportFailed = Signal(str)
     charStatsSyncImportFailed = Signal(str)
     charStatsSyncRestoreFailed = Signal(str)
@@ -1850,31 +1854,53 @@ class Bridge(QObject):
         if normalized:
             self.openAddRepoRequested.emit(normalized)
 
-    def request_open_text_file(self, arg: str) -> bool:
-        """请求打开命令行文本文件进导入预览（ADR-854）。
-
-        arg 是 cli_args 已校验的参数原文：本地路径或
-        file:// 地址。这里再认一次扩展名（防御程序化
-        调用），统一成 file:// 地址发 openTextFileRequested，
-        MainDropImport 按拖放同路分发。不认返回 False
-        不发信号。相对路径按当前目录解析成绝对地址，
-        页面切换后 cwd 变化不影响已发出的地址。
-        """
+    def _open_text_file_url(self, arg: object) -> str:
+        """单个文本文件参数 → file:// 地址，不认回空串。"""
         if not isinstance(arg, str) or not arg:
-            return False
+            return ""
         suffixes = (".txt", ".md", ".markdown")
         if arg.lower().startswith("file:"):
-            if not self._dropped_file_path(arg, suffixes):
-                return False
-            self.openTextFileRequested.emit(arg)
-            return True
+            return arg if self._dropped_file_path(arg, suffixes) else ""
         if "://" in arg or not arg.lower().endswith(suffixes):
             # https://…/x.txt 不是本地路径，不冒充文件打开。
-            return False
+            return ""
         from pathlib import Path
 
-        self.openTextFileRequested.emit(Path(arg).resolve().as_uri())
-        return True
+        return Path(arg).resolve().as_uri()
+
+    def request_open_text_file(self, arg: str) -> bool:
+        """请求打开命令行文本文件进导入预览（ADR-854）。"""
+        return self.request_open_text_files([arg]) == 1
+
+    def request_open_text_files(self, args: object) -> int:
+        """请求打开多个文本文件进导入队列（ADR-856）。
+
+        args 是 cli_args/信箱已校验的参数原文列表：本地
+        路径或 file:// 地址。这里逐个再认扩展名（防御
+        程序化调用），统一成 file:// 地址列表发
+        openTextFilesRequested，MainDropImport 按拖放同路
+        逐个预览。不认的跳过、全不认不发信号；返回认下
+        的个数（至多 20 个）。相对路径按当前目录解析成
+        绝对地址，页面切换后 cwd 变化不影响已发地址。
+        """
+        if not isinstance(args, (list, tuple)):
+            return 0
+        urls = [
+            url for url in (self._open_text_file_url(arg) for arg in args[:20]) if url
+        ]
+        if urls:
+            self.openTextFilesRequested.emit(urls)
+        return len(urls)
+
+    @Slot()
+    def notifyImportPreviewCancelled(self) -> None:
+        """导入页取消当前预览（ADR-856）：通知队列推进。
+
+        页面只清自己的表单；队列状态在 MainDropImport，
+        经此信号得知当前文件已被跳过，载入下一个预览。
+        无队列时信号无人动作。
+        """
+        self.importPreviewCancelled.emit()
 
     def _clipboard_repo_url(self) -> str:
         adapter = self._text_adapter
@@ -5236,7 +5262,9 @@ class Bridge(QObject):
             return 0
         paths = [
             path
-            for path in (self._dropped_file_path(url, (".ttf", ".otf", ".ttc")) for url in urls)
+            for path in (
+                self._dropped_file_path(url, (".ttf", ".otf", ".ttc")) for url in urls
+            )
             if path
         ]
         if not paths:

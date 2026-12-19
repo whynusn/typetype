@@ -318,13 +318,16 @@ if __name__ == "__main__":
     from src.backend.version import APP_VERSION
 
     _cli = evaluate_cli_args(sys.argv[1:], APP_VERSION)
-    # ADR-854：文本文件参数从 argv 剥掉再交给 Qt（位置
-    # 参数不是 Qt 开关），原文留给 bootstrap 进导入预览。
-    if _cli.open_file is not None:
+    # ADR-854/856：文本文件参数从 argv 剥掉再交给 Qt
+    # （位置参数不是 Qt 开关），原文留给 bootstrap 进
+    # 导入队列逐个预览。逐个 remove 只剥一份（同名
+    # 文件给两次是两个队列项，argv 里也有两份）。
+    if _cli.open_files:
         _rest = sys.argv[1:]
-        _rest.remove(_cli.open_file)
+        for _open_file in _cli.open_files:
+            _rest.remove(_open_file)
         sys.argv[1:] = _rest
-        del _rest
+        del _rest, _open_file
     if _cli.exit_code is not None:
         # ADR-756：safe_write 吞破裂管道，退出码由判定
         # 决定（help 0/未知 2），不由读者是否提前关闭决定。
@@ -430,7 +433,7 @@ if __name__ == "__main__":
         _config_dir = (
             _instance_lock_path.parent if _instance_lock_path is not None else None
         )
-        if post_instance_request(_config_dir, _cli.open_file):
+        if post_instance_request(_config_dir, _cli.open_files):
             if _cli.open_file is not None:
                 safe_write(
                     sys.stdout,
@@ -576,12 +579,14 @@ def bootstrap(
     argv: list[str] | None = None,
     open_file: str | None = None,
     instance_config_dir: Path | None = None,
+    open_files: tuple[str, ...] | list[str] | None = None,
 ) -> AppRuntime:
     """构建对象图并加载主窗口（不进入事件循环）。
 
     argv 可传 ``["-platform", "offscreen"]`` 之类参数供离屏自动化使用。
-    open_file 是命令行文本文件参数原文（ADR-854，cli_args
-    已校验）；主窗口加载后经桥接进导入预览，与拖放同路。
+    open_files 是命令行文本文件参数原文列表（ADR-856，
+    cli_args 已校验；open_file 单文件旧调用同路合并）；
+    主窗口加载后经桥接进导入队列逐个预览，与拖放同路。
     instance_config_dir 非 None 时轮询单实例信箱
     （ADR-855）：只有真持锁的主实例传（main 入口判定），
     程序化调用默认不轮询、不碰真实配置目录。
@@ -701,10 +706,14 @@ def bootstrap(
     log_debug(f"Loading QML from: {main_qml_path}")
     rin_window.load(main_qml_path)
 
-    # ADR-854：命令行文本文件在主窗口（含 MainDropImport
-    # 的 Connections）加载后才发信号，启动信号不丢。
+    # ADR-854/856：命令行文本文件在主窗口（含
+    # MainDropImport 的 Connections）加载后才发信号，
+    # 启动信号不丢；多个进导入队列逐个预览。
+    _open_files = list(open_files) if open_files else []
     if open_file:
-        bridge.request_open_text_file(open_file)
+        _open_files.insert(0, open_file)
+    if _open_files:
+        bridge.request_open_text_files(_open_files)
 
     # ADR-855：真持锁的主实例轮询单实例信箱——第二次
     # 启动（文件管理器双击/终端带文件）投递的请求在
@@ -729,7 +738,7 @@ def bootstrap(
                     except Exception:  # noqa: BLE001 - 带前台失败不挡打开文件
                         pass
                 if _request:
-                    bridge.request_open_text_file(_request)
+                    bridge.request_open_text_files(list(_request))
 
         _inbox_timer = QTimer(app)
         _inbox_timer.setInterval(500)
@@ -767,10 +776,12 @@ def shutdown(runtime: AppRuntime) -> None:
 def main(
     open_file: str | None = None,
     instance_config_dir: Path | None = None,
+    open_files: tuple[str, ...] | list[str] | None = None,
 ):
     runtime = bootstrap(
         open_file=open_file,
         instance_config_dir=instance_config_dir,
+        open_files=open_files,
     )
     # ADR-752：SIGTERM/SIGINT/SIGHUP 先 quit 走 shutdown flush
     # 再以 128+信号号退出，不再被操作系统直接杀掉丢暂存数据。
@@ -790,7 +801,7 @@ if __name__ == "__main__":
     # 用/显式多开）时可能有多个实例，抢消费会把请求
     # 送进错的窗口，不如不转发。
     main(
-        _cli_decision.open_file if _cli_decision is not None else None,
+        open_files=(_cli_decision.open_files if _cli_decision is not None else None),
         instance_config_dir=(
             _lock_path.parent
             if _lock is not None and _lock.held and _lock_path is not None

@@ -22,8 +22,9 @@ import RinUI
 // 同口径，Markdown 本就是纯文本，标记原样保留、预览可见）。
 // 类型由列表里第一个可认文件决定（混合拖入按用户排列顺序）；
 // 字体是库条目、彼此独立，同批字体全部导入，覆盖层图标
-// 角标显示个数（>1 时），松手前就知道会收几个；文本是单
-// 文档预览确认流，只取第一个 .txt（角标不出现）。
+// 角标显示个数（>1 时），松手前就知道会收几个；文本同批
+// 全收进导入队列逐个预览确认（ADR-856，至多 20 个，角标
+// 同显个数），不再只取第一个、其余静默丢弃。
 // 非 .txt/.md/.markdown/.ttf/.otf/.ttc/.json 且无纯文本在 onEntered 就拒绝，
 // 光标显示禁止，不进 onDropped、不弹错误通知。带
 // uri-list 的拖拽只认文件与仓库订阅链接（ADR-853：
@@ -74,8 +75,12 @@ DropArea {
             if (kind === "") {
                 kind = fileKind;
                 urls.push(url);
-            } else if (fileKind === kind && kind === "font") {
-                // ADR-844：同批字体全部收；文本只取第一个。
+            } else if (fileKind === kind
+                    && (kind === "font" || kind === "text")) {
+                // ADR-844 同批字体全部收；ADR-856 文本同批
+                // 全收进队列（至多 20 个，角标显实际个数）。
+                if (kind === "text" && urls.length >= 20)
+                    continue;
                 urls.push(url);
             }
         }
@@ -196,7 +201,9 @@ DropArea {
                 anchors.top: parent.top
                 anchors.rightMargin: -8
                 anchors.topMargin: -4
-                Accessible.name: qsTr("将导入 %1 个字体").arg(root._dragCount)
+                Accessible.name: root._dragKind === "text"
+                    ? qsTr("将逐个预览 %1 个文本文件").arg(root._dragCount)
+                    : qsTr("将导入 %1 个字体").arg(root._dragCount)
             }
         }
     }

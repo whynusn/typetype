@@ -29,7 +29,7 @@ def test_drop_area_recognizes_font_and_switches_icon():
     assert '"ic_fluent_text_font_20_regular"' in s
     assert '"ic_fluent_document_text_20_regular"' in s
     # ADR-844：角标数字是内容；qsTr 只许出现在角标读屏名
-    assert s.count("qsTr") == 1
+    assert s.count("qsTr") == 2  # ADR-856 角标读屏名字体/文本两形
     assert "将导入 %1 个字体" in s
 
 
@@ -44,7 +44,7 @@ def test_main_drop_import_dispatches_by_kind():
     assert 'typeof appBridge.loadDroppedFontFiles !== "function"' in s
     # 文本路径不变：先 push 导入页后回流
     assert s.index("root.navigationView.push(uploadPage)") < s.index(
-        "appBridge.loadDroppedTextFile(urls[0])"
+        "appBridge.loadDroppedTextFile(url)"
     )
     assert "qsTr" not in s
 

@@ -105,12 +105,14 @@ def test_directory_named_like_text_exit_2(tmp_path):
     assert "不是普通文件" in decision.stderr
 
 
-def test_two_files_exit_2(tmp_path):
+def test_two_files_queue(tmp_path):
+    # ADR-856：多文件进导入队列，不再退出 2。
     first = _text_file(tmp_path, "a.txt")
     second = _text_file(tmp_path, "b.txt")
     decision = evaluate_cli_args([str(first), str(second)], "0.0.0")
-    assert decision.exit_code == 2
-    assert "一次只能打开一个文本文件" in decision.stderr
+    assert decision.exit_code is None
+    assert decision.open_files == (str(first), str(second))
+    assert decision.open_file == str(first)
 
 
 def test_stdin_dash_exit_2():
@@ -129,7 +131,7 @@ def test_help_and_version_still_win(tmp_path):
 
 def test_usage_mentions_text_file():
     usage = usage_text("1.2.3")
-    assert "typetype [选项] [文本文件]" in usage
+    assert "typetype [选项] [文本文件...]" in usage
     assert ".txt/.md/.markdown" in usage
     assert "命令行不收文件参数" not in usage
 
@@ -150,8 +152,10 @@ def _bridge_with_capture():
 
     captured = []
     fake = SimpleNamespace(
-        openTextFileRequested=SimpleNamespace(emit=captured.append),
+        openTextFilesRequested=SimpleNamespace(emit=captured.append),
         _dropped_file_path=Bridge._dropped_file_path,
+        _open_text_file_url=lambda arg: Bridge._open_text_file_url(fake, arg),
+        request_open_text_files=lambda args: Bridge.request_open_text_files(fake, args),
     )
     return Bridge, fake, captured
 
@@ -160,14 +164,14 @@ def test_bridge_emits_file_url_for_path(tmp_path):
     bridge_cls, fake, captured = _bridge_with_capture()
     target = _text_file(tmp_path, "hello world.txt")
     assert bridge_cls.request_open_text_file(fake, str(target)) is True
-    assert captured == [target.resolve().as_uri()]
+    assert captured == [[target.resolve().as_uri()]]
 
 
 def test_bridge_passes_file_url_through():
     bridge_cls, fake, captured = _bridge_with_capture()
     url = "file:///tmp/hello%20world.txt"
     assert bridge_cls.request_open_text_file(fake, url) is True
-    assert captured == [url]
+    assert captured == [[url]]
 
 
 def test_bridge_rejects_without_signal():
@@ -185,11 +189,11 @@ def test_bridge_rejects_without_signal():
 def test_main_strips_and_passes_open_file():
     main_text = _read("main.py")
     # 文件参数从 argv 剥掉再交给 Qt，原文传 bootstrap
-    assert "_rest.remove(_cli.open_file)" in main_text
-    assert "bridge.request_open_text_file(open_file)" in main_text
+    assert "_rest.remove(_open_file)" in main_text
+    assert "bridge.request_open_text_files(_open_files)" in main_text
     # 信号在主窗口加载后才发（Connections 已在位）
     assert main_text.index("rin_window.load(main_qml_path)") < main_text.index(
-        "bridge.request_open_text_file(open_file)"
+        "bridge.request_open_text_files(_open_files)"
     )
     assert "def bootstrap(" in main_text
     assert "open_file: str | None = None" in main_text
@@ -197,5 +201,5 @@ def test_main_strips_and_passes_open_file():
 
 def test_drop_import_routes_open_text_file():
     shell = _read("src/qml/shell/MainDropImport.qml")
-    assert "function onOpenTextFileRequested(url)" in shell
-    assert 'root.routeFiles([url], "text")' in shell
+    assert "function onOpenTextFilesRequested(urls)" in shell
+    assert 'root.routeFiles(urls, "text")' in shell

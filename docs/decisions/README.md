@@ -872,6 +872,7 @@
 | 853 | [拖入/粘贴仓库链接进添加订阅（预填 + 自动预览）](./853-repo-link-drop-paste.md) | 2026-12-19 | accepted |
 | 854 | [命令行打开文本文件（位置参数进导入预览）](./854-cli-open-text-file.md) | 2026-12-19 | accepted |
 | 855 | [单实例转发（第二次启动把文件交给运行中窗口）](./855-single-instance-forward.md) | 2026-12-19 | accepted |
+| 856 | [多文本文件导入队列（逐个预览确认）](./856-text-import-queue.md) | 2026-12-19 | accepted |
 
 ---
 

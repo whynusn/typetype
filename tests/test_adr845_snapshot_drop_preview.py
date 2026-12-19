@@ -23,7 +23,8 @@ def test_drop_area_recognizes_snapshot_json():
     # 图标随类型切换：快照用导入卡同款下载图标
     assert '"ic_fluent_arrow_download_20_regular"' in s
     # 批量角标仍只属字体（快照单文件预览，urls 只收第一个）
-    assert 'fileKind === kind && kind === "font"' in s
+    # ADR-856：同批字体/文本全收，快照仍只取第一个
+    assert 'kind === "font" || kind === "text"' in s
 
 
 def test_main_drop_import_routes_snapshot_to_settings_first():

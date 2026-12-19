@@ -131,9 +131,10 @@ class LoadTextUseCase:
         与拖放 UploadDropArea._droppableFiles 同口径：只认
         file: URL，第一个可认文件决定 kind（text/font/
         snapshot），字体同批全收（库条目彼此独立，ADR-844），
-        文本/快照只取第一个（单文档预览流）；无可认文件回
-        ("", [])。只分类不读文件——路由与成败承接在 QML/
-        桥接既有拖放路上。
+        文本同批全收进导入队列逐个预览（ADR-856，至多
+        20 个），快照只取第一个（单文档预览流）；无可认
+        文件回 ("", [])。只分类不读文件——路由与成败承接
+        在 QML/桥接既有拖放路上。
         """
         kind = ""
         urls: list[str] = []
@@ -152,7 +153,9 @@ class LoadTextUseCase:
             if not kind:
                 kind = file_kind
                 urls.append(url)
-            elif file_kind == kind == "font":
+            elif file_kind == kind and kind in ("font", "text"):
+                if kind == "text" and len(urls) >= 20:
+                    continue
                 urls.append(url)
         return (kind, urls) if kind else ("", [])
 
