@@ -10,7 +10,7 @@ import RinUI
 // shell/MainDropImport 覆盖整个窗口：拖入可认文件时整窗描边 +
 // 半透明填充 + 居中图标（布局自己会说话，不加提示文字，R2；
 // 图标随文件类型切换——.txt 文档图标、.ttf/.otf/.ttc 字体图标，
-// 拖进来的是什么一眼看清）；松手只发 filesDropped 信号
+// 拖进来的是什么一眼看清）；松手只发 groupsDropped 信号
 // （urls + kind），MainDropImport 按类型分发：文本跳导入页调
 // appBridge.loadDroppedTextFile 走预览回流，字体跳设置页调
 // loadDroppedFontFiles 走批量入库汇总回报；快照（.json）
@@ -20,11 +20,14 @@ import RinUI
 // 调 loadDroppedText 与 Ctrl+V 剪贴板载文同路（ADR-846）。
 // 文本认 .txt/.md/.markdown（ADR-847，与导入对话框过滤器
 // 同口径，Markdown 本就是纯文本，标记原样保留、预览可见）。
-// 类型由列表里第一个可认文件决定（混合拖入按用户排列顺序）；
-// 字体是库条目、彼此独立，同批字体全部导入，覆盖层图标
-// 角标显示个数（>1 时），松手前就知道会收几个；文本同批
-// 全收进导入队列逐个预览确认（ADR-856，至多 20 个，角标
-// 同显个数），不再只取第一个、其余静默丢弃。
+// 可认文件按类型全部分组收下（ADR-857：此前第一个可认
+// 文件决定类型、其余类型静默丢弃，文本+字体一起拖只进
+// 一半）；松手发 groupsDropped 分组列表，MainDropImport
+// 逐组分发。字体是库条目、彼此独立，同批字体全部导入；
+// 文本同批全收进导入队列逐个预览确认（ADR-856，至多
+// 20 个）；快照只取第一个（单文档预览流）。覆盖层按组
+// 并排显示类型图标、角标显示收下的总个数（>1 时），
+// 松手前就知道会收什么、收几个。
 // 非 .txt/.md/.markdown/.ttf/.otf/.ttc/.json 且无纯文本在 onEntered 就拒绝，
 // 光标显示禁止，不进 onDropped、不弹错误通知。带
 // uri-list 的拖拽只认文件与仓库订阅链接（ADR-853：
@@ -39,14 +42,34 @@ import RinUI
 DropArea {
     id: root
 
-    signal filesDropped(var urls, string kind)
+    signal groupsDropped(var groups)
     signal textDropped(string text)
     signal repoDropped(string url)
 
-    // 当前拖入的类型（"text"/"font"/"snapshot"/"plain"/"repo"/""）与个数，
-    // 驱动覆盖层图标与角标；entered 时定、exited/dropped 时清。
-    property string _dragKind: ""
+    // 当前拖入的类型组（["text","font",...] 或
+    // ["plain"]/["repo"]/[]）与收下的总个数，驱动覆盖层
+    // 并排图标与角标；entered 时定、exited/dropped 时清。
+    property var _dragKinds: []
+    property var _dragGroups: []
     property int _dragCount: 0
+
+    // 覆盖层读屏名（ADR-857）：逐组报个数，混合拖入
+    // 读屏也知道会收什么；单组文案与此前一致。
+    function _dragAccessibleName() {
+        var parts = [];
+        for (var i = 0; i < root._dragGroups.length; i++) {
+            var group = root._dragGroups[i];
+            if (group.kind === "text")
+                parts.push(qsTr("将逐个预览 %1 个文本文件")
+                    .arg(group.urls.length));
+            else if (group.kind === "font")
+                parts.push(qsTr("将导入 %1 个字体")
+                    .arg(group.urls.length));
+            else if (group.kind === "snapshot")
+                parts.push(qsTr("将预览 1 个快照"));
+        }
+        return parts.join("，");
+    }
 
     keys: ["text/uri-list", "text/plain"]
 
@@ -57,8 +80,11 @@ DropArea {
         // 的 toString() 会解码 %20 等转义，空格/# 等字符在
         // URL 串里再解析容易变形。
         var lines = drag.getDataAsString("text/uri-list").split(/\r?\n/);
-        var kind = "";
-        var urls = [];
+        // ADR-857：按类型分组全收，组序按各类型首次
+        // 出现序、组内保持用户排列序。
+        var groups = [];
+        var byKind = {};
+        var count = 0;
         for (var i = 0; i < lines.length; i++) {
             var url = lines[i].trim();
             if (!/^file:/i.test(url))
@@ -72,21 +98,45 @@ DropArea {
                 fileKind = "snapshot";
             else
                 continue;
-            if (kind === "") {
-                kind = fileKind;
-                urls.push(url);
-            } else if (fileKind === kind
-                    && (kind === "font" || kind === "text")) {
-                // ADR-844 同批字体全部收；ADR-856 文本同批
-                // 全收进队列（至多 20 个，角标显实际个数）。
-                if (kind === "text" && urls.length >= 20)
-                    continue;
-                urls.push(url);
+            if (!byKind[fileKind]) {
+                byKind[fileKind] = { kind: fileKind, urls: [] };
+                groups.push(byKind[fileKind]);
             }
+            var bucket = byKind[fileKind].urls;
+            // ADR-844 同批字体全部收；ADR-856 文本同批
+            // 全收进队列（至多 20 个）；快照单文档预览
+            // 只取第一个（ADR-845）。
+            if (fileKind === "text" && bucket.length >= 20)
+                continue;
+            if (fileKind === "snapshot" && bucket.length >= 1)
+                continue;
+            bucket.push(url);
+            count++;
         }
-        if (kind === "")
+        if (groups.length === 0)
             return null;
-        return { urls: urls, kind: kind };
+        var kinds = [];
+        for (var g = 0; g < groups.length; g++)
+            kinds.push(groups[g].kind);
+        return {
+            groups: groups,
+            kinds: kinds,
+            count: count,
+            kind: groups[0].kind,
+            urls: groups[0].urls
+        };
+    }
+
+    function _kindIcon(kind) {
+        return kind === "font"
+            ? "ic_fluent_text_font_20_regular"
+            : kind === "snapshot"
+                ? "ic_fluent_arrow_download_20_regular"
+                : kind === "plain"
+                    ? "ic_fluent_clipboard_20_regular"
+                    : kind === "repo"
+                        ? "ic_fluent_library_20_regular"
+                        : "ic_fluent_document_text_20_regular";
     }
 
     // ADR-853：仓库订阅链接判定经桥接（口径单点在后端
@@ -114,7 +164,7 @@ DropArea {
             for (var i = 0; i < lines.length; i++) {
                 var repo = root._repoUrl(lines[i].trim());
                 if (repo !== "")
-                    return { urls: [repo], kind: "repo" };
+                    return { urls: [repo], kind: "repo", kinds: ["repo"], count: 1, groups: [] };
             }
             return null;
         }
@@ -127,27 +177,30 @@ DropArea {
         // 拖链接同路；正文里夹链接整串判定不认，仍 plain。
         var plainRepo = root._repoUrl(text.trim());
         if (plainRepo !== "")
-            return { urls: [plainRepo], kind: "repo" };
-        return { urls: [], kind: "plain", text: text };
+            return { urls: [plainRepo], kind: "repo", kinds: ["repo"], count: 1, groups: [] };
+        return { urls: [], kind: "plain", kinds: ["plain"], count: 0, groups: [], text: text };
     }
 
     onEntered: function(drag) {
         var hit = root._dropHit(drag);
-        root._dragKind = hit ? hit.kind : "";
-        root._dragCount = hit ? hit.urls.length : 0;
+        root._dragKinds = hit ? hit.kinds : [];
+        root._dragGroups = hit ? hit.groups : [];
+        root._dragCount = hit ? hit.count : 0;
         drag.accepted = hit !== null;
         if (drag.accepted)
             drag.accept(Qt.CopyAction);
     }
 
     onExited: {
-        root._dragKind = "";
+        root._dragKinds = [];
+        root._dragGroups = [];
         root._dragCount = 0;
     }
 
     onDropped: function(drop) {
         var hit = root._dropHit(drop);
-        root._dragKind = "";
+        root._dragKinds = [];
+        root._dragGroups = [];
         root._dragCount = 0;
         if (hit === null)
             return;
@@ -157,7 +210,7 @@ DropArea {
         else if (hit.kind === "repo")
             root.repoDropped(hit.urls[0]);
         else
-            root.filesDropped(hit.urls, hit.kind);
+            root.groupsDropped(hit.groups);
     }
 
     Rectangle {
@@ -174,25 +227,28 @@ DropArea {
 
         Item {
             anchors.centerIn: parent
-            width: 48
+            width: Math.max(48, iconRow.width)
             height: 48
 
-            IconWidget {
+            // ADR-857：混合拖入按组并排图标，收什么
+            // 一眼看清（布局自己会说话，不加提示文字）。
+            Row {
+                id: iconRow
                 anchors.centerIn: parent
-                size: 48
-                icon: root._dragKind === "font"
-                    ? "ic_fluent_text_font_20_regular"
-                    : root._dragKind === "snapshot"
-                        ? "ic_fluent_arrow_download_20_regular"
-                        : root._dragKind === "plain"
-                            ? "ic_fluent_clipboard_20_regular"
-                            : root._dragKind === "repo"
-                                ? "ic_fluent_library_20_regular"
-                                : "ic_fluent_document_text_20_regular"
-                color: Theme.currentTheme.colors.primaryColor
+                spacing: 12
+
+                Repeater {
+                    model: root._dragKinds
+                    IconWidget {
+                        required property string modelData
+                        size: 48
+                        icon: root._kindIcon(modelData)
+                        color: Theme.currentTheme.colors.primaryColor
+                    }
+                }
             }
 
-            // ADR-844：批量角标——数字是内容本身（将导入
+            // ADR-844：批量角标——数字是内容本身（将收
             // 几个），不是提示文字；单文件不出现。
             InfoBadge {
                 visible: root._dragCount > 1
@@ -201,9 +257,7 @@ DropArea {
                 anchors.top: parent.top
                 anchors.rightMargin: -8
                 anchors.topMargin: -4
-                Accessible.name: root._dragKind === "text"
-                    ? qsTr("将逐个预览 %1 个文本文件").arg(root._dragCount)
-                    : qsTr("将导入 %1 个字体").arg(root._dragCount)
+                Accessible.name: root._dragAccessibleName()
             }
         }
     }

@@ -19,21 +19,21 @@ def _read(rel):
 
 def test_drop_area_collects_all_fonts_with_count_badge():
     s = _read("src/qml/upload/UploadDropArea.qml")
-    assert "signal filesDropped(var urls, string kind)" in s
+    assert "signal groupsDropped(var groups)" in s  # ADR-857
     assert "function _droppableFiles(drag)" in s
-    # 同批字体全部收；ADR-856 起文本同批全收进队列
-    assert 'kind === "font" || kind === "text"' in s
+    # 同批字体全部收；ADR-857 起按类型分组全收
+    assert "byKind[fileKind]" in s
     # 角标：>1 才出现，数字即内容
     assert "InfoBadge {" in s
     assert "visible: root._dragCount > 1" in s
     assert "count: root._dragCount" in s
-    assert "root._dragCount = hit ? hit.urls.length : 0" in s
+    assert "root._dragCount = hit ? hit.count : 0" in s
 
 
 def test_main_drop_import_routes_batch_to_bridge():
     s = _read("src/qml/shell/MainDropImport.qml")
-    assert "onFilesDropped: function(urls, kind)" in s
-    assert s.index("root.navigationView.push(settingsPage)") < s.index(
+    assert "onGroupsDropped: function(groups)" in s
+    assert s.index("root._pushSettingsPage()") < s.index(
         "appBridge.loadDroppedFontFiles(urls)"
     )
     assert "appBridge.loadDroppedTextFile(url)" in s

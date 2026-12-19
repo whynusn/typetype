@@ -1814,13 +1814,21 @@ class Bridge(QObject):
 
     @Slot(result="QVariantMap")
     def clipboardImportFiles(self) -> dict:
-        """剪贴板文件导入分类（ADR-852）：{"kind", "urls"}。
+        """剪贴板文件导入分类（ADR-852，ADR-857 分组）。
 
-        只分类不读文件，供 MainPasteImport 在非跟打页 Ctrl+V
-        时决定路由；适配器缺失/回包毒化一律回空分类。
+        {"kind", "urls", "groups"}：groups 是全部可认文件
+        按类型分组的 [{"kind", "urls"}]（混合复制全收，
+        不再只进首类）；kind/urls 是首组，旧调用方不变。
+        只分类不读文件，供 MainPasteImport 在 Ctrl+V 时
+        决定路由；适配器缺失/回包毒化一律回空分类。
         """
-        kind, urls = self._clipboard_import_files()
-        return {"kind": kind, "urls": urls}
+        groups = self._clipboard_import_groups()
+        kind, urls = groups[0] if groups else ("", [])
+        return {
+            "kind": kind,
+            "urls": urls,
+            "groups": [{"kind": k, "urls": u} for k, u in groups],
+        }
 
     @Slot(str, result=str)
     def classifyRepoUrl(self, url: str) -> str:
@@ -1915,6 +1923,53 @@ class Bridge(QObject):
         # 订阅地址进对话框预填。
         return classify_repo_subscription_url(result)
 
+    # 分组单组上限（ADR-857）：与分类口径一致——文本队列
+    # 至多 20、字体单次入库至多 100（FontAdapter）、
+    # 快照单文档预览只取第一个。
+    _CLIPBOARD_GROUP_CAPS = {"text": 20, "font": 100, "snapshot": 1}
+
+    def _clipboard_import_groups(self) -> list[tuple[str, list[str]]]:
+        """剪贴板分组分类校验（ADR-857）：毒化回包逐组过滤。
+
+        优先适配器 clipboard_import_groups；旧适配器只有
+        clipboard_import_files 首组口径时回落单组。同类
+        多组并入一组（保持首次出现序），未知 kind/空组/
+        非串 url 丢弃，全毒化回 []。
+        """
+        adapter = self._text_adapter
+        classify = getattr(adapter, "clipboard_import_groups", None)
+        if callable(classify):
+            try:
+                result = classify()
+            except Exception:
+                return []
+            if not isinstance(result, (list, tuple)):
+                return []
+            raw_groups = result
+        else:
+            kind, urls = self._clipboard_import_files()
+            raw_groups = [(kind, urls)] if kind else []
+        merged: dict[str, list[str]] = {}
+        for item in raw_groups:
+            if isinstance(item, dict):
+                kind, urls = item.get("kind"), item.get("urls")
+            elif isinstance(item, (tuple, list)) and len(item) == 2:
+                kind, urls = item
+            else:
+                continue
+            if kind not in self._CLIPBOARD_GROUP_CAPS:
+                continue
+            if not isinstance(urls, (list, tuple)):
+                continue
+            bucket = merged.setdefault(kind, [])
+            cap = self._CLIPBOARD_GROUP_CAPS[kind]
+            for url in urls:
+                if len(bucket) >= cap:
+                    break
+                if isinstance(url, str) and url:
+                    bucket.append(url)
+        return [(kind, urls) for kind, urls in merged.items() if urls]
+
     def _clipboard_import_files(self) -> tuple[str, list[str]]:
         adapter = self._text_adapter
         classify = getattr(adapter, "clipboard_import_files", None)
@@ -1942,9 +1997,20 @@ class Bridge(QObject):
         # ADR-853：整串是仓库订阅地址同理分流——把仓库主页
         # 地址当正文打没有意义，进添加订阅对话框预填预览，
         # Esc 即可取消、会话不动；其余纯文本载文不变。
-        kind, urls = self._clipboard_import_files()
-        if kind in ("font", "snapshot"):
+        # ADR-857：混合类型或多个文本文件同理分流（kind
+        # "mixed"，载荷是分组列表）——此前只进首类/首个，
+        # 其余静默丢弃；单个文本文件仍直接载文不变。
+        groups = self._clipboard_import_groups()
+        if len(groups) == 1 and groups[0][0] in ("font", "snapshot"):
+            kind, urls = groups[0]
             self.clipboardImportRequested.emit(kind, urls)
+            return
+        if groups and not (
+            len(groups) == 1 and groups[0][0] == "text" and len(groups[0][1]) == 1
+        ):
+            self.clipboardImportRequested.emit(
+                "mixed", [{"kind": k, "urls": u} for k, u in groups]
+            )
             return
         repo_url = self._clipboard_repo_url()
         if repo_url:

@@ -22,19 +22,18 @@ def test_drop_area_recognizes_snapshot_json():
     assert 'fileKind = "snapshot";' in s
     # 图标随类型切换：快照用导入卡同款下载图标
     assert '"ic_fluent_arrow_download_20_regular"' in s
-    # 批量角标仍只属字体（快照单文件预览，urls 只收第一个）
-    # ADR-856：同批字体/文本全收，快照仍只取第一个
-    assert 'kind === "font" || kind === "text"' in s
+    # ADR-857：按类型分组全收，快照组仍只取第一个
+    assert 'fileKind === "snapshot" && bucket.length >= 1' in s
 
 
 def test_main_drop_import_routes_snapshot_to_settings_first():
     s = _read("src/qml/shell/MainDropImport.qml")
-    assert 'if (kind === "snapshot") {' in s
-    assert s.index("root.navigationView.push(snapshotSettingsPage)") < s.index(
+    assert "function _stageSnapshot(urls)" in s
+    assert s.index("root._pushSettingsPage()") < s.index(
         "appBridge.loadDroppedSnapshotFile(urls[0])"
     )
     # push 后核对 currentPage 才调桥接（与文本/字体同口径）
-    assert "currentPage !== snapshotSettingsPage.toString()" in s
+    assert "settingsPage.toString()" in s
 
 
 def test_section_remembers_previewed_snapshot_for_merge():

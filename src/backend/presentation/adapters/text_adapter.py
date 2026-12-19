@@ -232,8 +232,12 @@ class TextAdapter(QObject):
         self._load_text_sync(self._load_text_usecase.load_from_clipboard)
 
     def clipboard_import_files(self) -> tuple[str, list[str]]:
-        """剪贴板文件导入分类（ADR-852），只分类不读文件。"""
+        """剪贴板文件导入分类首组（ADR-852），只分类不读文件。"""
         return self._load_text_usecase.clipboard_import_files()
+
+    def clipboard_import_groups(self) -> list[tuple[str, list[str]]]:
+        """剪贴板文件导入分组分类（ADR-857），只分类不读文件。"""
+        return self._load_text_usecase.clipboard_import_groups()
 
     def clipboard_repo_url(self) -> str:
         """剪贴板仓库订阅地址判定（ADR-853），只判定不联网。"""

@@ -873,6 +873,7 @@
 | 854 | [命令行打开文本文件（位置参数进导入预览）](./854-cli-open-text-file.md) | 2026-12-19 | accepted |
 | 855 | [单实例转发（第二次启动把文件交给运行中窗口）](./855-single-instance-forward.md) | 2026-12-19 | accepted |
 | 856 | [多文本文件导入队列（逐个预览确认）](./856-text-import-queue.md) | 2026-12-19 | accepted |
+| 857 | [混合类型拖放/粘贴分组导入（全收逐组分发）](./857-mixed-kind-import.md) | 2026-12-19 | accepted |
 
 ---
 

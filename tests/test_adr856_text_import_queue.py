@@ -207,8 +207,8 @@ def test_bridge_cancel_notify_emits():
 
 def test_drop_area_collects_text_with_badge():
     s = _read("src/qml/upload/UploadDropArea.qml")
-    assert 'kind === "font" || kind === "text"' in s
-    assert "urls.length >= 20" in s
+    assert "byKind[fileKind]" in s  # ADR-857 分组全收
+    assert "bucket.length >= 20" in s
     assert "将逐个预览 %1 个文本文件" in s
 
 

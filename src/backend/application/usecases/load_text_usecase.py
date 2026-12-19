@@ -125,19 +125,22 @@ class LoadTextUseCase:
     _CLIPBOARD_FONT_SUFFIXES = (".ttf", ".otf", ".ttc")
     _CLIPBOARD_SNAPSHOT_SUFFIXES = (".json",)
 
-    def clipboard_import_files(self) -> tuple[str, list[str]]:
-        """剪贴板文件导入分类（ADR-852）：(kind, urls)。
+    def clipboard_import_groups(self) -> list[tuple[str, list[str]]]:
+        """剪贴板文件导入分组分类（ADR-857）：[(kind, urls)]。
 
         与拖放 UploadDropArea._droppableFiles 同口径：只认
-        file: URL，第一个可认文件决定 kind（text/font/
-        snapshot），字体同批全收（库条目彼此独立，ADR-844），
-        文本同批全收进导入队列逐个预览（ADR-856，至多
-        20 个），快照只取第一个（单文档预览流）；无可认
-        文件回 ("", [])。只分类不读文件——路由与成败承接
-        在 QML/桥接既有拖放路上。
+        file: URL，可认文件按类型全部分组收下（此前第一个
+        可认文件决定 kind、其余类型静默丢弃——复制文本+
+        字体一起粘贴只进一半）；组序按各类型首次出现序，
+        组内保持用户排列序。字体同批全收（库条目彼此独立，
+        ADR-844，单次入库上限在 FontAdapter），文本同批
+        全收进导入队列逐个预览（ADR-856，至多 20 个），
+        快照只取第一个（单文档预览流，预览记住文件供
+        合并，后面的快照预览会覆盖它，故不收）。无可认
+        文件回 []。只分类不读文件——路由与成败承接在
+        QML/桥接既有拖放路上。
         """
-        kind = ""
-        urls: list[str] = []
+        groups: dict[str, list[str]] = {}
         for url in self._clipboard_urls():
             if not url.lower().startswith("file:"):
                 continue
@@ -150,14 +153,22 @@ class LoadTextUseCase:
                 file_kind = "snapshot"
             else:
                 continue
-            if not kind:
-                kind = file_kind
-                urls.append(url)
-            elif file_kind == kind and kind in ("font", "text"):
-                if kind == "text" and len(urls) >= 20:
-                    continue
-                urls.append(url)
-        return (kind, urls) if kind else ("", [])
+            urls = groups.setdefault(file_kind, [])
+            if file_kind == "snapshot" and urls:
+                continue
+            if file_kind == "text" and len(urls) >= 20:
+                continue
+            urls.append(url)
+        return [(kind, urls) for kind, urls in groups.items() if urls]
+
+    def clipboard_import_files(self) -> tuple[str, list[str]]:
+        """剪贴板文件导入分类首组（ADR-852 旧口径）。
+
+        ADR-857 起全部分组见 clipboard_import_groups；本
+        方法保留首组形态供旧调用方，无可认文件回 ("", [])。
+        """
+        groups = self.clipboard_import_groups()
+        return groups[0] if groups else ("", [])
 
     def clipboard_repo_url(self) -> str:
         """剪贴板文本是不是仓库订阅地址（ADR-853）。

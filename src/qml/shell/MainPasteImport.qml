@@ -2,7 +2,7 @@ import QtQuick 2.15
 import QtQuick.Window 2.15
 
 // MainPasteImport.qml — 全窗口 Ctrl+V 粘贴导入（ADR-852 文件，
-// ADR-853 仓库订阅链接）
+// ADR-853 仓库订阅链接，ADR-857 混合类型分组）
 // 拖放线（ADR-841–848）与粘贴文本文件（ADR-849）之后剩的
 // 对称缺口：在文件管理器复制字体/快照后 Ctrl+V，此前跟打页
 // 只明说拒绝、其他页毫无反应，用户得改用拖放或文件对话框。
@@ -57,6 +57,13 @@ Item {
                 root.dropImport.routeRepo(urls[0]);
             return;
         }
+        // ADR-857：混合分组载荷是 [{kind, urls}]，
+        // 整组交 routeGroups 逐组分发，不只进首类。
+        if (kind === "mixed") {
+            if (typeof root.dropImport.routeGroups === "function")
+                root.dropImport.routeGroups(urls);
+            return;
+        }
         if (typeof root.dropImport.routeFiles === "function")
             root.dropImport.routeFiles(urls, kind);
     }
@@ -70,10 +77,16 @@ Item {
                 || typeof appBridge.clipboardImportFiles !== "function")
             return;
         var hit = appBridge.clipboardImportFiles();
-        var kind = hit && typeof hit.kind === "string" ? hit.kind : "";
-        var urls = hit && hit.urls ? hit.urls : [];
-        if ((kind === "font" || kind === "snapshot") && urls.length > 0) {
-            root._route(urls, kind);
+        var groups = hit && hit.groups ? hit.groups : [];
+        // ADR-857：可认文件全部分组收下。单个文本文件
+        // 在跟打页仍直接载文（ADR-849）；混合类型/多个
+        // 文本/字体/快照整组分发（字体批量、快照预览、
+        // 文本逐个预览确认），不再只进首类/首个。
+        var singleText = groups.length === 1
+            && groups[0].kind === "text"
+            && groups[0].urls && groups[0].urls.length === 1;
+        if (groups.length > 0 && !singleText) {
+            root._route(groups, "mixed");
             return;
         }
         if (root._onTypingPage()) {
@@ -81,8 +94,8 @@ Item {
                 appBridge.loadTextFromClipboard();
             return;
         }
-        if (kind === "text" && urls.length > 0) {
-            root._route(urls, kind);
+        if (singleText) {
+            root._route(groups[0].urls, "text");
             return;
         }
         // ADR-853：非跟打页粘贴仓库订阅地址进添加订阅

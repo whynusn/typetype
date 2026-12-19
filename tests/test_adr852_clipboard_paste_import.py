@@ -54,8 +54,8 @@ def test_classify_font_batch_collects_all_fonts():
 
 
 def test_classify_first_recognizable_decides_kind():
-    # 混合复制按用户排列顺序，与拖放同口径：文本在前只取
-    # 第一个文本，后面的字体不收。
+    # 旧口径只回首组（ADR-857 全部分组见 adr857 测试）：
+    # 文本在前首组是文本。
     kind, urls = _classify(
         ["file:///tmp/x.png", "file:///tmp/a.md", "file:///tmp/b.ttf"]
     )
@@ -105,6 +105,7 @@ def test_bridge_slot_returns_classification_map():
     assert bridge.clipboardImportFiles() == {
         "kind": "font",
         "urls": ["file:///tmp/a.ttf"],
+        "groups": [{"kind": "font", "urls": ["file:///tmp/a.ttf"]}],
     }
 
 
@@ -138,7 +139,7 @@ def test_bridge_poisoned_classification_falls_through():
         MagicMock(),
     ):
         bridge = _bridge(result)
-        assert bridge.clipboardImportFiles() == {"kind": "", "urls": []}
+        assert bridge.clipboardImportFiles() == {"kind": "", "urls": [], "groups": []}
         bridge.loadTextFromClipboard()
         assert bridge.clipboardImportRequested.emitted == []
         bridge._load_clipboard_like_text.assert_called_once()
@@ -168,4 +169,4 @@ def test_qml_paste_import_wiring_and_focus_guard():
 
     drop = _read("src/qml/shell/MainDropImport.qml")
     assert "function routeFiles(urls, kind)" in drop
-    assert "root.routeFiles(urls, kind);" in drop
+    assert "root.routeGroups(groups);" in drop  # ADR-857

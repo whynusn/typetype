@@ -22,7 +22,7 @@ def test_drop_area_component_contract():
     assert 'keys: ["text/uri-list", "text/plain"]' in s  # ADR-846 扩纯文本
     # 取 uri-list 编码原文，桥接 unquote 还原空格/# 等字符
     assert 'getDataAsString("text/uri-list")' in s
-    assert "signal filesDropped(var urls, string kind)" in s  # ADR-844 批量列表
+    assert "signal groupsDropped(var groups)" in s  # ADR-857 分组列表
     # 非可认文件在 entered 拒绝（禁止光标），不进 dropped
     # （ADR-843 起可认 = .txt/.ttf/.otf）
     assert "drag.accepted = hit !== null" in s
@@ -30,7 +30,7 @@ def test_drop_area_component_contract():
     # 布局自己会说话：覆盖层无提示文字
     assert "Text {" not in s
     # ADR-844：qsTr 只许角标读屏名一处（数字是内容）
-    assert s.count("qsTr") == 2  # ADR-856 角标读屏名字体/文本两形
+    assert s.count("qsTr") == 3  # ADR-857 角标读屏名文本/字体/快照三形
 
 
 def test_upload_page_wires_drop_area():

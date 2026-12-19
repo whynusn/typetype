@@ -6,7 +6,7 @@ import "../upload"
 // ADR-847 文本扩认 .md/.markdown，ADR-848 字体扩认 .ttc，
 // ADR-852 分发抽 routeFiles 供粘贴导入共用，ADR-853 扩认
 // 仓库订阅链接 routeRepo，ADR-854 命令行文本文件同路，
-// ADR-856 多文本文件导入队列）
+// ADR-856 多文本文件导入队列，ADR-857 混合类型分组分发）
 // ADR-841 的拖放区只覆盖导入文本页：应用默认停在跟打页，
 // 把 .txt 拖到窗口上仍毫无反应，用户得先自己找到导入页
 // 才拖得进去。本组件把同一 UploadDropArea 提升到窗口级
@@ -48,6 +48,19 @@ UploadDropArea {
     property var _textQueue: []
     property bool _textQueueActive: false
 
+    // ADR-857 混合类型分组队列：一次拖放/粘贴收下的
+    // 文本+字体+快照逐组分发，不再只进首类。组序固定
+    // 字体→快照→文本：字体批量入库与快照干跑预览是
+    // 自动阶段（结果留在设置页承接面），文本逐个预览
+    // 确认是交互阶段殿后，用户确认完正好停在导入页。
+    // _groupStage 是正在走的组（"" 表示空闲），
+    // _pendingGroups 是排队等候的组；已有组在走时新
+    // 分组并入排队（同类合并），不打断当前阶段。
+    property var _pendingGroups: []
+    property string _groupStage: ""
+    property bool _awaitingSnapshot: false
+    property int _stageToken: 0
+
     anchors.fill: parent
     z: 9999
 
@@ -64,8 +77,8 @@ UploadDropArea {
         appBridge.loadDroppedText(text);
     }
 
-    onFilesDropped: function(urls, kind) {
-        root.routeFiles(urls, kind);
+    onGroupsDropped: function(groups) {
+        root.routeGroups(groups);
     }
 
     onRepoDropped: function(url) {
@@ -97,6 +110,22 @@ UploadDropArea {
             if (typeof preview !== "string" || preview === "")
                 root._advanceTextQueue();
         }
+        // ADR-857：快照组等干跑预览结果（成功/失败都
+        // 算走完，结果已落设置页状态行）再推进下一组。
+        function onCharStatsSyncImported(data) {
+            root._completeSnapshotStage();
+        }
+        function onCharStatsSyncImportFailed(message) {
+            root._completeSnapshotStage();
+        }
+    }
+
+    // 快照预览信号万一丢失，超时推进不堵死后续组。
+    Timer {
+        id: snapshotStageTimer
+        interval: 60000
+        repeat: false
+        onTriggered: root._completeSnapshotStage()
     }
 
     // 离开导入页整队作废（见 _textQueue 注释）；路由
@@ -110,6 +139,12 @@ UploadDropArea {
             if (root.navigationView.currentPage !== uploadPage.toString()) {
                 root._textQueue = [];
                 root._textQueueActive = false;
+                // ADR-857：离开导入页同样作废排队分组，
+                // 不在用户走开后又把页面拽回来。
+                if (root._groupStage === "text") {
+                    root._groupStage = "";
+                    root._pendingGroups = [];
+                }
             }
         }
     }
@@ -119,6 +154,10 @@ UploadDropArea {
             return;
         if (root._textQueue.length === 0) {
             root._textQueueActive = false;
+            if (root._groupStage === "text") {
+                root._groupStage = "";
+                root._runNextGroup();
+            }
             return;
         }
         var next = root._textQueue[0];
@@ -134,6 +173,10 @@ UploadDropArea {
                 && root.navigationView.currentPage !== uploadPage.toString()) {
             root._textQueue = [];
             root._textQueueActive = false;
+            if (root._groupStage === "text") {
+                root._groupStage = "";
+                root._pendingGroups = [];
+            }
             return;
         }
         appBridge.loadDroppedTextFile(url);
@@ -158,59 +201,161 @@ UploadDropArea {
         appBridge.requestOpenAddRepo(url);
     }
 
-    // 按类型分发导入（拖放与粘贴共用，ADR-852）：先 push
-    // 承接页、核对 currentPage、再调桥接，顺序与理由见
-    // 文件头。MainPasteImport 的 Ctrl+V 文件导入走同一路，
-    // 不另写一份路由。
+    // 分组规范化（ADR-857）：只认 text/font/snapshot，
+    // 同类合并、空组丢弃，单组封顶与分类口径一致
+    // （文本 40 队列总长、字体 100 单次入库、快照 1
+    // 单文档预览）；组序固定字体→快照→文本（自动
+    // 阶段先行、交互阶段殿后，见 _pendingGroups）。
+    function _normalizeGroups(groups) {
+        var caps = { "font": 100, "snapshot": 1, "text": 40 };
+        var merged = {};
+        if (!groups || typeof groups.length !== "number")
+            return [];
+        for (var i = 0; i < groups.length; i++) {
+            var group = groups[i];
+            if (!group || !(group.kind in caps)
+                    || !group.urls
+                    || typeof group.urls.length !== "number")
+                continue;
+            if (!merged[group.kind])
+                merged[group.kind] = [];
+            var bucket = merged[group.kind];
+            for (var j = 0; j < group.urls.length; j++) {
+                if (bucket.length >= caps[group.kind])
+                    break;
+                if (typeof group.urls[j] === "string"
+                        && group.urls[j] !== "")
+                    bucket.push(group.urls[j]);
+            }
+        }
+        var ordered = [];
+        var priority = ["font", "snapshot", "text"];
+        for (var k = 0; k < priority.length; k++) {
+            var kind = priority[k];
+            if (merged[kind] && merged[kind].length > 0)
+                ordered.push({ kind: kind, urls: merged[kind] });
+        }
+        return ordered;
+    }
+
+    // 混合类型分组分发（拖放与粘贴共用，ADR-857）：
+    // 逐组先 push 承接页、核对 currentPage、再调桥接，
+    // 顺序与理由见文件头。已有组在走时新分组排队
+    // （同类合并进排队组），当前阶段走完自动推进。
+    function routeGroups(groups) {
+        var incoming = root._normalizeGroups(groups);
+        if (incoming.length === 0)
+            return;
+        if (root._groupStage !== "") {
+            root._pendingGroups = root._normalizeGroups(
+                root._pendingGroups.concat(incoming));
+            return;
+        }
+        root._pendingGroups = incoming;
+        root._runNextGroup();
+    }
+
+    // 单类型分发（ADR-852 旧入口）：命令行/转发文本与
+    // 粘贴单类走同一分组队列，不另写一份路由。
     function routeFiles(urls, kind) {
-        if (kind === "snapshot") {
-            if (!appBridge
-                    || typeof appBridge.loadDroppedSnapshotFile !== "function")
-                return;
-            var snapshotSettingsPage = Qt.resolvedUrl("../pages/SettingsPage.qml");
-            if (root.navigationView)
-                root.navigationView.push(snapshotSettingsPage);
-            if (root.navigationView
-                    && root.navigationView.currentPage !== snapshotSettingsPage.toString())
-                return;
-            appBridge.loadDroppedSnapshotFile(urls[0]);
+        root.routeGroups([{ kind: kind, urls: urls }]);
+    }
+
+    function _runNextGroup() {
+        while (root._groupStage === ""
+                && root._pendingGroups.length > 0) {
+            var group = root._pendingGroups[0];
+            root._pendingGroups = root._pendingGroups.slice(1);
+            if (group.kind === "font")
+                root._stageFont(group.urls);
+            else if (group.kind === "snapshot")
+                root._stageSnapshot(group.urls);
+            else
+                root._stageText(group.urls);
+        }
+    }
+
+    function _pushSettingsPage() {
+        var settingsPage = Qt.resolvedUrl("../pages/SettingsPage.qml");
+        if (root.navigationView)
+            root.navigationView.push(settingsPage);
+        return !root.navigationView
+            || root.navigationView.currentPage
+                === settingsPage.toString();
+    }
+
+    // 字体组：批量入库同步完成（fontAdded 汇总已发），
+    // 不占阶段等待；桥接缺失/页面没到只跳过本组，
+    // 不连累排队的其他组。
+    function _stageFont(urls) {
+        if (!appBridge
+                || typeof appBridge.loadDroppedFontFiles !== "function")
+            return;
+        if (!root._pushSettingsPage())
+            return;
+        appBridge.loadDroppedFontFiles(urls);
+    }
+
+    // 快照组：干跑预览异步，等结果信号（或超时）推进。
+    // 派发被拒（已有导入在飞/文件不认）立即推进，不等
+    // 一个永远不会来的信号。
+    function _stageSnapshot(urls) {
+        if (!appBridge
+                || typeof appBridge.loadDroppedSnapshotFile !== "function")
+            return;
+        if (!root._pushSettingsPage())
+            return;
+        root._groupStage = "snapshot";
+        root._awaitingSnapshot = true;
+        root._stageToken++;
+        var token = root._stageToken;
+        snapshotStageTimer.restart();
+        var accepted = appBridge.loadDroppedSnapshotFile(urls[0]);
+        if (accepted !== true && root._awaitingSnapshot
+                && root._stageToken === token) {
+            root._awaitingSnapshot = false;
+            root._groupStage = "";
+            snapshotStageTimer.stop();
+        }
+    }
+
+    function _completeSnapshotStage() {
+        if (!root._awaitingSnapshot)
+            return;
+        root._awaitingSnapshot = false;
+        snapshotStageTimer.stop();
+        if (root._groupStage !== "snapshot")
+            return;
+        root._groupStage = "";
+        // 预览期间用户已离开设置页：作废排队分组，
+        // 不把页面拽回来（与离开导入页作废同口径）。
+        var settingsPage = Qt.resolvedUrl("../pages/SettingsPage.qml");
+        if (root.navigationView
+                && root._pendingGroups.length > 0
+                && root.navigationView.currentPage
+                    !== settingsPage.toString()) {
+            root._pendingGroups = [];
             return;
         }
-        if (kind === "font") {
-            if (!appBridge
-                    || typeof appBridge.loadDroppedFontFiles !== "function")
-                return;
-            var settingsPage = Qt.resolvedUrl("../pages/SettingsPage.qml");
-            if (root.navigationView)
-                root.navigationView.push(settingsPage);
-            if (root.navigationView
-                    && root.navigationView.currentPage !== settingsPage.toString())
-                return;
-            appBridge.loadDroppedFontFiles(urls);
-            return;
-        }
+        root._runNextGroup();
+    }
+
+    // 文本组：进 ADR-856 队列逐个预览，队列排空
+    // （_advanceTextQueue）时推进下一组。
+    function _stageText(urls) {
         if (!appBridge
                 || typeof appBridge.loadDroppedTextFile !== "function")
-            return;
-        // ADR-856：文本进队列逐个预览。已有队列在走时
-        // 新文件排队尾（总长封顶 40，超出不收）；否则
-        // 第一个立即预览、其余排队。
-        var incoming = [];
-        for (var i = 0; i < urls.length; i++) {
-            if (typeof urls[i] === "string" && urls[i] !== "")
-                incoming.push(urls[i]);
-        }
-        if (incoming.length === 0)
             return;
         if (root._textQueueActive) {
             var room = 40 - root._textQueue.length;
             if (room > 0)
                 root._textQueue = root._textQueue.concat(
-                    incoming.slice(0, room));
+                    urls.slice(0, room));
             return;
         }
+        root._groupStage = "text";
         root._textQueueActive = true;
-        root._textQueue = incoming.slice(1, 40);
-        root._loadTextPreview(incoming[0]);
+        root._textQueue = urls.slice(1, 40);
+        root._loadTextPreview(urls[0]);
     }
 }

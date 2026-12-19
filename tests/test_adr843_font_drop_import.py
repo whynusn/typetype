@@ -20,7 +20,7 @@ def _read(rel):
 
 def test_drop_area_recognizes_font_and_switches_icon():
     s = _read("src/qml/upload/UploadDropArea.qml")
-    assert "signal filesDropped(var urls, string kind)" in s  # ADR-844
+    assert "signal groupsDropped(var groups)" in s  # ADR-857 分组
     assert r"/\.(ttf|otf|ttc)$/i" in s  # ADR-848 扩认 .ttc
     # ADR-844：kind 由首个可认文件定，同批字体全收
     assert 'fileKind = "font"' in s
@@ -29,7 +29,7 @@ def test_drop_area_recognizes_font_and_switches_icon():
     assert '"ic_fluent_text_font_20_regular"' in s
     assert '"ic_fluent_document_text_20_regular"' in s
     # ADR-844：角标数字是内容；qsTr 只许出现在角标读屏名
-    assert s.count("qsTr") == 2  # ADR-856 角标读屏名字体/文本两形
+    assert s.count("qsTr") == 3  # ADR-857 角标读屏名文本/字体/快照三形
     assert "将导入 %1 个字体" in s
 
 
@@ -39,7 +39,7 @@ def test_main_drop_import_dispatches_by_kind():
     push = s.index("root.navigationView.push(settingsPage)")
     load = s.index("appBridge.loadDroppedFontFiles(urls)")  # ADR-844 批量槽
     assert push < load
-    assert "root.navigationView.currentPage !== settingsPage.toString()" in s
+    assert "settingsPage.toString()" in s
     assert 'Qt.resolvedUrl("../pages/SettingsPage.qml")' in s
     assert 'typeof appBridge.loadDroppedFontFiles !== "function"' in s
     # 文本路径不变：先 push 导入页后回流
