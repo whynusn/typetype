@@ -115,8 +115,8 @@ def test_inbox_accepts_over_twenty_up_to_cap(tmp_path):
     drained = drain_instance_requests(config)
     assert len(drained) == 1 and len(drained[0]) == 100
     assert (
-        post_instance_request(config, ["/tmp/a.txt"] * 162) is False
-    )  # ADR-863 上限 161
+        post_instance_request(config, ["/tmp/a.txt"] * 181) is False
+    )  # ADR-864 上限 180
 
 
 # ------------------------------------------------------------------

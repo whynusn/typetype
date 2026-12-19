@@ -212,10 +212,10 @@ def test_load_text_from_clipboard_file_still_first():
 
 def test_drop_area_repo_kind_contract():
     drop = _read("src/qml/upload/UploadDropArea.qml")
-    assert "signal repoDropped(string url)" in drop
+    assert "signal repoDropped(var urls)" in drop  # ADR-864 多链接
     assert "appBridge.classifyRepoUrl" in drop
     assert 'kind: "repo"' in drop
-    assert "root.repoDropped(hit.urls[0])" in drop
+    assert "root.repoDropped(hit.urls)" in drop
     assert "ic_fluent_library_20_regular" in drop
 
 
@@ -224,7 +224,7 @@ def test_drop_import_route_repo_contract():
     assert "function routeRepo(url)" in shell
     assert "onRepoDropped" in shell
     assert "TextLoadHubPage.qml" in shell
-    assert "appBridge.requestOpenAddRepo(url)" in shell
+    assert "appBridge.requestOpenAddRepo(urls[i])" in shell  # ADR-864 逐个
 
 
 def test_paste_import_repo_contract():

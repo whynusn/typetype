@@ -164,9 +164,10 @@ def usage_text(version: str) -> str:
         "  -V, --version    显示版本并退出\n"
         "文件: 文本 .txt/.md/.markdown（至多 20 个）、字体 .ttf/.otf/.ttc\n"
         "  （至多 100 个）、快照 .json（至多 20 个），或装有这些文件的文件夹\n"
-        "  （路径或 file 地址），启动后按拖放同路分组导入；也可给一个\n"
-        "  仓库订阅链接（GitHub/Gitee/GitLab 仓库或 ott-repo.json 地址），\n"
-        "  启动后打开添加订阅并预览，不自动订阅。\n"
+        "  （路径或 file 地址），启动后按拖放同路分组导入；也可给\n"
+        "  仓库订阅链接（GitHub/Gitee/GitLab 仓库或 ott-repo.json\n"
+        "  地址，至多 20 个），启动后逐个打开添加订阅并预览，\n"
+        "  不自动订阅。\n"
         "Qt 平台/样式等开关（如 -platform offscreen）原样透传。\n"
     )
 
@@ -197,10 +198,10 @@ _KIND_LABELS = {
     "snapshot": "快照文件",
     "repo": "仓库订阅链接",
 }
-# 仓库订阅链接一次至多一个（ADR-863）：添加订阅对话框
-# 单份预填预览，多个链接逐个确认是另一套队列设计；
-# 直给多于一个明说退出，不静默丢弃点名给的链接。
-MAX_OPEN_REPOS = 1
+# 仓库订阅链接一次至多 20 个（ADR-864）：添加订阅
+# 对话框逐个预填预览确认（与文本队列同封顶）；直给
+# 超封顶明说退出，不静默丢弃点名给的链接。
+MAX_OPEN_REPOS = 20
 
 
 def _open_arg_kind(

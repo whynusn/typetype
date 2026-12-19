@@ -30,7 +30,7 @@ def test_drop_area_component_contract():
     # 布局自己会说话：覆盖层无提示文字
     assert "Text {" not in s
     # ADR-844：qsTr 只许角标读屏名一处（数字是内容）
-    assert s.count("qsTr") == 3  # ADR-857 角标读屏名文本/字体/快照三形
+    assert s.count("qsTr") == 4  # ADR-864 角标读屏名文本/字体/快照/仓库四形
 
 
 def test_upload_page_wires_drop_area():

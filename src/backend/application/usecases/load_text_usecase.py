@@ -154,23 +154,42 @@ class LoadTextUseCase:
         groups = self.clipboard_import_groups()
         return groups[0] if groups else ("", [])
 
-    def clipboard_repo_url(self) -> str:
-        """剪贴板文本是不是仓库订阅地址（ADR-853）。
+    def clipboard_repo_urls(self) -> list[str]:
+        """剪贴板文本是不是仓库订阅地址（ADR-853，ADR-864 扩多行）。
 
-        复制的整串是可订阅的仓库主页/clone/blob/tree 或
-        manifest 地址时回规范形，供 Ctrl+V 分流进添加订阅
-        对话框（预填 + 预览，不自动订阅）；其余回空串，
-        载文路逐字不变。剪贴板含 file://（文件管理器复制）
-        时文件优先、回空——那时 text/plain 往往是路径串，
-        不与文件导入抢。只判定不联网。
+        复制的每一非空行都是可订阅的仓库主页/clone/blob/
+        tree 或 manifest 地址时回规范形列表（去重、至多
+        20 个），供 Ctrl+V 分流进添加订阅对话框逐个预填
+        预览（不自动订阅）；混有普通文字行则整串仍是
+        正文、回 []，载文路逐字不变。剪贴板含 file://
+        （文件管理器复制）时文件优先、回 []——那时
+        text/plain 往往是路径串，不与文件导入抢。只判定
+        不联网。
         """
         if any(url.lower().startswith("file:") for url in self._clipboard_urls()):
-            return ""
+            return []
         try:
             raw = self._clipboard_reader.text()
         except Exception:
-            return ""
-        return classify_repo_subscription_url(raw)
+            return []
+        if not isinstance(raw, str):
+            return []
+        urls: list[str] = []
+        for line in raw.splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            normalized = classify_repo_subscription_url(line)
+            if not normalized:
+                return []
+            if normalized not in urls:
+                urls.append(normalized)
+        return urls[:20]
+
+    def clipboard_repo_url(self) -> str:
+        """剪贴板首个仓库订阅地址（ADR-853 旧口径，ADR-864 起取多行首个）。"""
+        urls = self.clipboard_repo_urls()
+        return urls[0] if urls else ""
 
     def load_from_clipboard(self) -> LoadTextResult:
         """从剪贴板加载文本。

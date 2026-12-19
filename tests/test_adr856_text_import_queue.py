@@ -83,8 +83,8 @@ def test_inbox_multiple_files_roundtrip(tmp_path):
 def test_inbox_rejects_over_twenty_and_bad_items(tmp_path):
     config = tmp_path / "cfg"
     assert (
-        post_instance_request(config, [f"/tmp/{i}.txt" for i in range(162)]) is False
-    )  # ADR-863 上限 161
+        post_instance_request(config, [f"/tmp/{i}.txt" for i in range(181)]) is False
+    )  # ADR-864 上限 180
     assert post_instance_request(config, ["/tmp/a.txt", ""]) is False
     assert post_instance_request(config, ["/tmp/a.txt", 42]) is False
     assert post_instance_request(config, 42) is False
@@ -118,9 +118,9 @@ def test_inbox_v2_bad_shapes_dropped(tmp_path):
         {"version": 2, "open_files": [42], "posted_at": now},
         {
             "version": 2,
-            "open_files": ["/tmp/a.txt"] * 162,
+            "open_files": ["/tmp/a.txt"] * 181,
             "posted_at": now,
-        },  # ADR-863 上限 161
+        },  # ADR-864 上限 180
         {"version": 2, "open_files": [""], "posted_at": now},
     ]
     for index, payload in enumerate(bad):

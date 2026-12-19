@@ -39,15 +39,15 @@ def test_cli_accepts_repo_url_forms():
         assert decision.open_files == (arg,)
 
 
-def test_cli_repo_mixed_with_files_and_cap_one(tmp_path):
+def test_cli_repo_mixed_with_files_and_cap(tmp_path):
     text = tmp_path / "a.txt"
     text.write_text("正文", encoding="utf-8")
     decision = _eval([REPO, str(text)])
     assert decision.exit_code is None
     assert decision.open_files == (REPO, str(text))
+    # ADR-864：多链接逐个确认队列，封顶 20。
     decision = _eval([REPO, "https://github.com/whynusn/open-typing-texts"])
-    assert decision.exit_code == 2
-    assert "一次至多打开 1 个仓库订阅链接" in decision.stderr
+    assert decision.exit_code is None
 
 
 def test_cli_non_repo_url_still_exit_2():
@@ -94,8 +94,8 @@ def test_inbox_forwards_repo_url_verbatim(tmp_path):
     assert post_instance_request(config, args) is True
     drained = drain_instance_requests(config)
     assert drained == [tuple(args)]
-    assert post_instance_request(config, ["/tmp/a.txt"] * 161) is True
-    assert post_instance_request(config, ["/tmp/a.txt"] * 162) is False
+    assert post_instance_request(config, ["/tmp/a.txt"] * 180) is True
+    assert post_instance_request(config, ["/tmp/a.txt"] * 181) is False
 
 
 def _bridge_with_capture():
@@ -122,13 +122,25 @@ def test_bridge_repo_group_normalized_last(tmp_path):
     assert groups[0]["kind"] == "text"
 
 
-def test_bridge_repo_only_and_second_repo_dropped():
+def test_bridge_repo_only_and_second_repo_kept():
+    # ADR-864：第二个链接进确认队列，不再丢弃。
     Bridge, fake, captured = _bridge_with_capture()
     count = Bridge.request_open_import_files(
         fake, [REPO, "https://github.com/whynusn/open-typing-texts"]
     )
-    assert count == 1
-    assert captured == [[{"kind": "repo", "urls": [MANIFEST]}]]
+    assert count == 2
+    assert captured == [
+        [
+            {
+                "kind": "repo",
+                "urls": [
+                    MANIFEST,
+                    "https://raw.githubusercontent.com/whynusn/"
+                    "open-typing-texts/HEAD/ott-repo.json",
+                ],
+            }
+        ]
+    ]
 
 
 def test_bridge_non_repo_url_dropped():
@@ -146,14 +158,16 @@ def test_validate_repo_group_reclassifies():
             {"kind": "repo", "urls": ["https://github.com/a/b"]},
         ],
     )
-    assert groups == [("repo", [MANIFEST])]
+    assert groups == [
+        ("repo", [MANIFEST, "https://raw.githubusercontent.com/a/b/HEAD/ott-repo.json"])
+    ]
 
 
 def test_qml_and_main_wiring():
     qml = (ROOT / "src/qml/shell/MainDropImport.qml").read_text(encoding="utf-8")
-    assert '"repo": 1' in qml
+    assert '"repo": 20' in qml  # ADR-864 队列封顶
     assert '["font", "snapshot", "text", "repo"]' in qml
-    assert "root.routeRepo(group.urls[0])" in qml
+    assert "root.routeRepos(group.urls)" in qml
     main = (ROOT / "main.py").read_text(encoding="utf-8")
     assert "classify_repo_subscription_url" in main
     cli = (ROOT / "src/backend/utils/cli_args.py").read_text(encoding="utf-8")

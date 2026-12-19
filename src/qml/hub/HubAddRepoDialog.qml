@@ -57,6 +57,21 @@ Dialog {
     // 写入、onOpened 消费（填框 + 自动预览），普通 open()
     // 不带预填、行为逐字不变。
     property string _prefillUrl: ""
+    // ADR-864 多仓库链接确认队列：拖放/粘贴/命令行给的
+    // 多个链接逐个预填预览确认（与文本导入队列同口径）。
+    // 对话框已打开（或提交在飞、队列非空）时新到的链接
+    // 进 _urlQueue 排队，不打断当前确认；关窗（确认提交
+    // /取消/Esc）推进下一个。提交后对话框先关、结果后
+    // 到：_advanceAfterAdd 表示等添加结果再推进——成功
+    // 打开下一个，失败重开当前（队列暂停，用户再关窗
+    // 才推进）；结果 60 秒不到超时推进不堵死队列。
+    property var _urlQueue: []
+    property bool _advanceAfterAdd: false
+    // 队列占用标志：分发层同步连发多个链接时，第一个
+    // open() 的 opened 还没置位（探针实证第二个会覆盖
+    // 第一个预填），靠本标志判定「队列正在走」；队列
+    // 排空关窗后清零，手动打开不置位。
+    property bool _queueActive: false
     property var _preview: null
     property var _directoryRepos: []
 
@@ -359,6 +374,55 @@ Dialog {
         root.open()
     }
 
+    // ADR-864：队列推进——取下一个链接预填打开；队列空
+    // 只清推进标志。打开前停超时计时（新一轮确认开始）。
+    function _advanceUrlQueue() {
+        root._advanceAfterAdd = false
+        repoQueueTimer.stop()
+        if (root._urlQueue.length === 0) {
+            root._queueActive = false
+            return
+        }
+        root._queueActive = true
+        var next = root._urlQueue[0]
+        root._urlQueue = root._urlQueue.slice(1)
+        root.openWithUrl(next)
+    }
+
+    // ADR-864：新链接到达（openAddRepoRequested）——
+    // 对话框空闲直接预填打开；已打开/提交在飞/队列
+    // 非空则排队（去重、队列至多 20 个，超限丢弃同
+    // 拖放封顶），当前确认不被打断、不被覆盖。
+    function _enqueueUrl(url) {
+        if (typeof url !== "string" || url === "")
+            return
+        if (!root.opened && !root._awaitingAdd
+                && !root._queueActive
+                && root._urlQueue.length === 0) {
+            root._queueActive = true
+            root.openWithUrl(url)
+            return
+        }
+        if (root._urlQueue.indexOf(url) >= 0
+                || root._urlQueue.length >= 20)
+            return
+        root._urlQueue = root._urlQueue.concat([url])
+    }
+
+    // ADR-864：添加结果超时——成功/失败信号 60 秒不到
+    // （与快照阶段同口径）清等待态推进队列，不让一个
+    // 丢失的结果堵死后面全部链接。
+    Timer {
+        id: repoQueueTimer
+        interval: 60000
+        repeat: false
+        onTriggered: {
+            root._awaitingAdd = false
+            root._awaitingUrl = ""
+            root._advanceUrlQueue()
+        }
+    }
+
     // 预览入口（预览按钮与 ADR-853 预填自动预览共用）：
     // 校验口径与按钮 enabled 同款——空输入/无桥接/预览
     // 中不派发。
@@ -384,6 +448,16 @@ Dialog {
     }
 
     onOpened: {
+        // ADR-864：等添加结果期间用户手动打开（无预填）
+        // 是接管对话框——作废排队链接，不在用户手输时
+        // 突然被队列的下一个覆盖。失败重开在发 open 前
+        // 已清 _advanceAfterAdd，不误触发本作废。
+        if (root._advanceAfterAdd && root._prefillUrl === "") {
+            root._urlQueue = []
+            root._advanceAfterAdd = false
+            root._queueActive = false
+            repoQueueTimer.stop()
+        }
         addRepoUrlField.text = root._prefillUrl
         root._prefillUrl = ""
         root._error = ""
@@ -404,6 +478,23 @@ Dialog {
     // 关闭，校验失败也只写 _error，不重开（重开是失败信号的职责，见下）。
     onAccepted: {
         root._submitUrl()
+    }
+
+    // ADR-864：关窗推进队列——取消/Esc 直接打开下一个
+    // （跳过当前）；提交关窗时添加在飞，等结果信号
+    // （成功推进、失败重开暂停，见 Connections）或
+    // 60 秒超时推进。队列空时关窗行为逐字不变。
+    onClosed: {
+        if (root._urlQueue.length === 0) {
+            root._queueActive = false
+            return
+        }
+        if (root._awaitingAdd) {
+            root._advanceAfterAdd = true
+            repoQueueTimer.restart()
+        } else {
+            root._advanceUrlQueue()
+        }
     }
 
     // 添加失败（网络/校验）→ 弹窗内提示，不关闭
@@ -427,8 +518,9 @@ Dialog {
         // 框自身 Connections（常驻、无 active 守卫）：页面
         // 已创建但不在前台时信号也不丢。
         function onOpenAddRepoRequested(url) {
-            if (typeof url !== "string" || url === "") return
-            root.openWithUrl(url)
+            // ADR-864：多链接逐个到达，对话框忙时排队
+            // 逐个确认（_enqueueUrl），不再覆盖当前预填。
+            root._enqueueUrl(url)
         }
         function onReposLoadFailed(message) {
             // ADR-636：只承接自己发起的添加——无等待中添加且无订阅中
@@ -445,6 +537,11 @@ Dialog {
             if (!root._awaitingAdd && !subscribing) return
             root._awaitingAdd = false
             root._awaitingUrl = ""
+            // ADR-864：失败重开当前链接，队列暂停——先清
+            // 等结果推进标志再 open（onOpened 的手动接管
+            // 作废不误触发），用户关窗时 onClosed 推进。
+            root._advanceAfterAdd = false
+            repoQueueTimer.stop()
             root._error = message
             for (var i = 0; i < urls.length; i++) {
                 if (root._dirSubState(urls[i]) === "subscribing") {
@@ -479,6 +576,11 @@ Dialog {
             var u = root._awaitingUrl
             root._awaitingUrl = ""
             root.subscriptionAddedRequested(u, "")
+            // ADR-864：提交关窗后等的结果到了——打开队列
+            // 下一个链接逐个确认（对话框仍开着时不抢，
+            // 关窗自会推进）。
+            if (root._advanceAfterAdd && !root.opened)
+                root._advanceUrlQueue()
         }
         function onRepoMaterializeFailed(url, message) {
             var s = root._dirSubState(url)

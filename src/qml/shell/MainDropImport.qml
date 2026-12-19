@@ -85,8 +85,8 @@ UploadDropArea {
         root.routeGroups(groups);
     }
 
-    onRepoDropped: function(url) {
-        root.routeRepo(url);
+    onRepoDropped: function(urls) {
+        root.routeRepos(urls);
     }
 
     // 命令行/转发文本文件（ADR-854/856）：bootstrap
@@ -203,15 +203,18 @@ UploadDropArea {
         appBridge.loadDroppedTextFile(url);
     }
 
-    // 仓库订阅链接分发（拖放与粘贴共用，ADR-853）：先
-    // push 载文页（添加订阅对话框的承接页，对话框随页面
-    // 创建、其 Connections 才在位）、核对 currentPage、
-    // 再请桥接发 openAddRepoRequested 预填预览。顺序与
-    // routeFiles 同理：信号先于页面创建发出会无人接收。
-    // 不自动订阅——对话框里确认与信任门仍归用户。
-    function routeRepo(url) {
+    // 仓库订阅链接分发（拖放与粘贴共用，ADR-853；ADR-864
+    // 多链接）：先 push 载文页（添加订阅对话框的承接页，
+    // 对话框随页面创建、其 Connections 才在位）、核对
+    // currentPage、再逐个请桥接发 openAddRepoRequested
+    // 预填预览——对话框已打开时后续链接进其确认队列
+    // （HubAddRepoDialog._urlQueue），逐个确认/取消跳过。
+    // 顺序与 routeFiles 同理：信号先于页面创建发出会
+    // 无人接收。不自动订阅——确认与信任门仍归用户。
+    function routeRepos(urls) {
         if (!appBridge
-                || typeof appBridge.requestOpenAddRepo !== "function")
+                || typeof appBridge.requestOpenAddRepo !== "function"
+                || !urls || typeof urls.length !== "number")
             return;
         var hubPage = Qt.resolvedUrl("../pages/TextLoadHubPage.qml");
         if (root.navigationView)
@@ -219,7 +222,12 @@ UploadDropArea {
         if (root.navigationView
                 && root.navigationView.currentPage !== hubPage.toString())
             return;
-        appBridge.requestOpenAddRepo(url);
+        for (var i = 0; i < urls.length && i < 20; i++)
+            appBridge.requestOpenAddRepo(urls[i]);
+    }
+
+    function routeRepo(url) {
+        root.routeRepos([url]);
     }
 
     // 分组规范化（ADR-857）：只认 text/font/snapshot，
@@ -228,7 +236,7 @@ UploadDropArea {
     // 批量预览 ADR-860）；组序固定字体→快照→文本（自动
     // 阶段先行、交互阶段殿后，见 _pendingGroups）。
     function _normalizeGroups(groups) {
-        var caps = { "font": 100, "snapshot": 20, "text": 40, "repo": 1 };
+        var caps = { "font": 100, "snapshot": 20, "text": 40, "repo": 20 };
         var merged = {};
         if (!groups || typeof groups.length !== "number")
             return [];
@@ -295,7 +303,7 @@ UploadDropArea {
             else if (group.kind === "snapshot")
                 root._stageSnapshot(group.urls);
             else if (group.kind === "repo")
-                root.routeRepo(group.urls[0]);
+                root.routeRepos(group.urls);
             else
                 root._stageText(group.urls);
         }

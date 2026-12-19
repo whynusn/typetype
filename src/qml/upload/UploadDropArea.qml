@@ -49,7 +49,7 @@ DropArea {
 
     signal groupsDropped(var groups)
     signal textDropped(string text)
-    signal repoDropped(string url)
+    signal repoDropped(var urls)
 
     // 当前拖入的类型组（["text","font",...] 或
     // ["plain"]/["repo"]/[]）与收下的总个数，驱动覆盖层
@@ -77,6 +77,9 @@ DropArea {
                     .arg(group.urls.length));
             else if (group.kind === "snapshot")
                 parts.push(qsTr("将预览 %1 个快照")
+                    .arg(group.urls.length));
+            else if (group.kind === "repo")
+                parts.push(qsTr("将逐个确认 %1 个仓库订阅")
                     .arg(group.urls.length));
         }
         return parts.join("，");
@@ -119,7 +122,7 @@ DropArea {
         if (!result || !result.groups
                 || typeof result.groups.length !== "number")
             return null;
-        var caps = { text: 20, font: 100, snapshot: 20 };
+        var caps = { text: 20, font: 100, snapshot: 20, repo: 20 };
         var groups = [];
         var count = 0;
         for (var i = 0; i < result.groups.length; i++) {
@@ -231,22 +234,45 @@ DropArea {
         return typeof normalized === "string" ? normalized : "";
     }
 
+    // ADR-864：uri-list 里全部可订阅的仓库链接（去重、
+    // 至多 20 个）——多链接逐个进添加订阅对话框确认，
+    // 不再只取第一个、其余静默丢弃。
+    function _repoUrls(drag) {
+        var urls = [];
+        if (!drag.hasUrls)
+            return urls;
+        var lines = drag.getDataAsString("text/uri-list")
+            .split(/\r?\n/);
+        for (var i = 0; i < lines.length && urls.length < 20; i++) {
+            var repo = root._repoUrl(lines[i].trim());
+            if (repo !== "" && urls.indexOf(repo) < 0)
+                urls.push(repo);
+        }
+        return urls;
+    }
+
     function _dropHit(drag) {
         var files = root._droppableFiles(drag);
-        if (files !== null)
+        var repos = root._repoUrls(drag);
+        if (files !== null) {
+            // ADR-864：文件与仓库链接混拖全收——repo 组
+            // 附在文件组后（MainDropImport 组序殿后逐个
+            // 确认），不再因文件优先丢掉链接。
+            if (repos.length > 0) {
+                files.groups = files.groups.concat(
+                    [{ kind: "repo", urls: repos }]);
+                files.kinds = files.kinds.concat(["repo"]);
+                files.count += repos.length;
+            }
             return files;
+        }
         if (drag.hasUrls) {
-            // ADR-853：uri-list 里第一个可订阅的仓库链接认
+            // ADR-853/864：uri-list 里可订阅的仓库链接认
             // repo（浏览器拖链接）；其余链接/图片/不可认
             // 文件照 ADR-846 拒绝，不回落纯文本——
             // text/plain 里是地址，不是正文。
-            var lines = drag.getDataAsString("text/uri-list")
-                .split(/\r?\n/);
-            for (var i = 0; i < lines.length; i++) {
-                var repo = root._repoUrl(lines[i].trim());
-                if (repo !== "")
-                    return { urls: [repo], kind: "repo", kinds: ["repo"], count: 1, groups: [] };
-            }
+            if (repos.length > 0)
+                return { urls: repos, kind: "repo", kinds: ["repo"], count: repos.length, groups: [{ kind: "repo", urls: repos }] };
             return null;
         }
         if (!drag.hasText)
@@ -258,7 +284,7 @@ DropArea {
         // 拖链接同路；正文里夹链接整串判定不认，仍 plain。
         var plainRepo = root._repoUrl(text.trim());
         if (plainRepo !== "")
-            return { urls: [plainRepo], kind: "repo", kinds: ["repo"], count: 1, groups: [] };
+            return { urls: [plainRepo], kind: "repo", kinds: ["repo"], count: 1, groups: [{ kind: "repo", urls: [plainRepo] }] };
         return { urls: [], kind: "plain", kinds: ["plain"], count: 0, groups: [], text: text };
     }
 
@@ -296,7 +322,7 @@ DropArea {
         if (hit.kind === "plain")
             root.textDropped(hit.text);
         else if (hit.kind === "repo")
-            root.repoDropped(hit.urls[0]);
+            root.repoDropped(hit.urls);
         else
             root.groupsDropped(hit.groups);
     }

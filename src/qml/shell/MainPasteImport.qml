@@ -52,9 +52,10 @@ Item {
         if (!root.dropImport)
             return;
         if (kind === "repo") {
-            if (typeof root.dropImport.routeRepo === "function"
+            // ADR-864：多链接整组进确认队列，不只取第一个。
+            if (typeof root.dropImport.routeRepos === "function"
                     && urls && urls.length > 0)
-                root.dropImport.routeRepo(urls[0]);
+                root.dropImport.routeRepos(urls);
             return;
         }
         // ADR-857：混合分组载荷是 [{kind, urls}]，
@@ -98,9 +99,15 @@ Item {
             root._route(groups[0].urls, "text");
             return;
         }
-        // ADR-853：非跟打页粘贴仓库订阅地址进添加订阅
-        // 对话框；其余纯文本照旧不动作。
-        if (typeof appBridge.clipboardRepoUrl === "function") {
+        // ADR-853/864：非跟打页粘贴仓库订阅地址（多行
+        // 多链接同理）进添加订阅对话框逐个确认；其余
+        // 纯文本照旧不动作。旧桥接无多串槽时回落单串。
+        if (typeof appBridge.clipboardRepoUrls === "function") {
+            var repoUrls = appBridge.clipboardRepoUrls();
+            if (repoUrls && typeof repoUrls.length === "number"
+                    && repoUrls.length > 0)
+                root._route(repoUrls, "repo");
+        } else if (typeof appBridge.clipboardRepoUrl === "function") {
             var repoUrl = appBridge.clipboardRepoUrl();
             if (typeof repoUrl === "string" && repoUrl !== "")
                 root._route([repoUrl], "repo");

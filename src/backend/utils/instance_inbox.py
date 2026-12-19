@@ -56,11 +56,11 @@ INBOX_DIR_NAME = "instance-inbox"
 # drain 仍认 v1 的 open_file 单文件（升级期间旧
 # 第二进程投递不丢）。
 _REQUEST_VERSION = 2
-# ADR-859/860/863：上限随命令行口径放宽——文本 20+字体
-# 100+快照 20+文件夹 20+仓库链接 1；形状不变仍是 v2 open_files，
+# ADR-859/860/864：上限随命令行口径放宽——文本 20+字体
+# 100+快照 20+文件夹 20+仓库链接 20；形状不变仍是 v2 open_files，
 # 旧实例 drain 认的上限小，升级期超 20 的转发会被
 # 旧实例丢弃（同版本内无此问题）。
-_MAX_OPEN_FILES = 161
+_MAX_OPEN_FILES = 180
 # 请求文件大小上限：路径再长也远小于此，超限即毒化/误投。
 _MAX_REQUEST_BYTES = 64 * 1024
 # open_file 长度上限（字符）：主流文件系统路径上限
@@ -88,8 +88,8 @@ def post_instance_request(
     任何 IO 失败返回 False，调用方回落旧口径（明说
     已在运行、退出 1），转发失败不装成功。open_file
     为 None/空表示只请窗口来到前台；单个字符串或
-    至多 161 个的列表（ADR-856 队列、ADR-859 扩类、
-    ADR-860 快照封顶 20、ADR-863 仓库链接 1）同路。
+    至多 180 个的列表（ADR-856 队列、ADR-859 扩类、
+    ADR-860 快照封顶 20、ADR-864 仓库链接 20）同路。
     """
     if config_dir is None:
         return False

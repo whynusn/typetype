@@ -1881,6 +1881,16 @@ class Bridge(QObject):
         """
         return self._clipboard_repo_url()
 
+    @Slot(result="QVariantList")
+    def clipboardRepoUrls(self) -> list[str]:
+        """剪贴板多行仓库订阅地址判定（ADR-864）。
+
+        供 MainPasteImport 在非跟打页 Ctrl+V 时决定路由，
+        多个链接逐个进添加订阅对话框确认；适配器缺失/
+        回包毒化一律回 []。
+        """
+        return self._clipboard_repo_urls()
+
     @Slot(str)
     def requestOpenAddRepo(self, url: str) -> None:
         """请求打开添加订阅对话框并预填（ADR-853）。
@@ -1936,38 +1946,35 @@ class Bridge(QObject):
 
         args 是 cli_args/信箱已校验的参数原文列表：文本/
         字体/快照文件或文件夹（本地路径或 file:// 地址），
-        或一个仓库订阅链接（ADR-863，https/clone 形）。
-        文件逐个统一成 file:// 地址（未知后缀/特殊文件
-        跳过，防御程序化调用），经分类单点 import_expand
-        分组（文件夹展开、统一封顶同拖放）；仓库链接再
-        分类一次只取第一个规范形作 repo 组（多余的丢弃，
-        同拖放只取第一个可订阅链接），发
+        或仓库订阅链接（ADR-863，https/clone 形；ADR-864
+        至多 20 个）。文件逐个统一成 file:// 地址（未知
+        后缀/特殊文件跳过，防御程序化调用），经分类单点
+        import_expand 分组（文件夹展开、统一封顶同拖放）；
+        仓库链接逐个再分类、去重后作 repo 组，发
         openImportGroupsRequested 由 MainDropImport
-        routeGroups 逐组分发（repo 组殿后进添加订阅预填
-        预览，不自动订阅）。返回收下的总数（文件展开后
-        + 仓库链接）；全不认不发信号。
+        routeGroups 逐组分发（repo 组殿后进添加订阅逐个
+        预填预览确认，不自动订阅）。返回收下的总数（文件
+        展开后 + 仓库链接）；全不认不发信号。
         """
         if not isinstance(args, (list, tuple)):
             return 0
         urls: list[str] = []
-        repo_url = ""
-        for arg in args[:161]:
-            if (
-                not repo_url
-                and isinstance(arg, str)
-                and not arg.lower().startswith("file:")
-            ):
+        repo_urls: list[str] = []
+        for arg in args[:180]:
+            if isinstance(arg, str) and not arg.lower().startswith("file:"):
                 # 本地 ott-repo.json 文件仍按快照导入（文件
                 # 优先，同 ADR-853 剪贴板口径），不抢订阅。
                 repo_url = classify_repo_subscription_url(arg)
                 if repo_url:
+                    if repo_url not in repo_urls and len(repo_urls) < 20:
+                        repo_urls.append(repo_url)
                     continue
             url = self._open_import_url(arg)
             if url:
                 urls.append(url)
         groups = self._validate_import_groups(_classify_import_urls_core(urls))
-        if repo_url:
-            groups = [*groups, ("repo", [repo_url])]
+        if repo_urls:
+            groups = [*groups, ("repo", repo_urls)]
         if not groups:
             return 0
         self.openImportGroupsRequested.emit(
@@ -2025,22 +2032,44 @@ class Bridge(QObject):
         self.importPreviewCancelled.emit()
 
     def _clipboard_repo_url(self) -> str:
+        urls = self._clipboard_repo_urls()
+        return urls[0] if urls else ""
+
+    def _clipboard_repo_urls(self) -> list[str]:
         adapter = self._text_adapter
-        classify = getattr(adapter, "clipboard_repo_url", None)
-        if not callable(classify):
-            return ""
+        classify = getattr(adapter, "clipboard_repo_urls", None)
+        if callable(classify):
+            try:
+                result = classify()
+            except Exception:
+                return []
+            if not isinstance(result, (list, tuple)):
+                return []
+            # 回包逐个再分类：毒化适配器回的任意串不得冒充
+            # 订阅地址进对话框预填；去重、封顶 20。
+            urls: list[str] = []
+            for item in result:
+                normalized = classify_repo_subscription_url(item)
+                if normalized and normalized not in urls:
+                    urls.append(normalized)
+                    if len(urls) >= 20:
+                        break
+            return urls
+        # 旧适配器只有单串口径（ADR-853）时回落单元素。
+        classify_single = getattr(adapter, "clipboard_repo_url", None)
+        if not callable(classify_single):
+            return []
         try:
-            result = classify()
+            result = classify_single()
         except Exception:
-            return ""
-        # 回包再分类一次：毒化适配器回的任意串不得冒充
-        # 订阅地址进对话框预填。
-        return classify_repo_subscription_url(result)
+            return []
+        normalized = classify_repo_subscription_url(result)
+        return [normalized] if normalized else []
 
     # 分组单组上限（ADR-857）：与分类口径一致——文本队列
     # 至多 20、字体单次入库至多 100（FontAdapter）、
     # 快照批量预览至多 20（ADR-860）。
-    _CLIPBOARD_GROUP_CAPS = {"text": 20, "font": 100, "snapshot": 20, "repo": 1}
+    _CLIPBOARD_GROUP_CAPS = {"text": 20, "font": 100, "snapshot": 20, "repo": 20}
 
     def _clipboard_import_groups(self) -> list[tuple[str, list[str]]]:
         """剪贴板分组分类校验（ADR-857）：毒化回包逐组过滤。
@@ -2167,9 +2196,9 @@ class Bridge(QObject):
                 "mixed", [{"kind": k, "urls": u} for k, u in groups]
             )
             return
-        repo_url = self._clipboard_repo_url()
-        if repo_url:
-            self.clipboardImportRequested.emit("repo", [repo_url])
+        repo_urls = self._clipboard_repo_urls()
+        if repo_urls:
+            self.clipboardImportRequested.emit("repo", repo_urls)
             return
         self._load_clipboard_like_text(self._text_adapter.loadTextFromClipboard)
 

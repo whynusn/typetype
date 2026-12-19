@@ -29,7 +29,7 @@ def test_drop_area_recognizes_font_and_switches_icon():
     assert '"ic_fluent_text_font_20_regular"' in s
     assert '"ic_fluent_document_text_20_regular"' in s
     # ADR-844：角标数字是内容；qsTr 只许出现在角标读屏名
-    assert s.count("qsTr") == 3  # ADR-857 角标读屏名文本/字体/快照三形
+    assert s.count("qsTr") == 4  # ADR-864 角标读屏名文本/字体/快照/仓库四形
     assert "将导入 %1 个字体" in s
 
 
