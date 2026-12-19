@@ -239,6 +239,10 @@ class TextAdapter(QObject):
         """剪贴板文件导入分组分类（ADR-857），只分类不读文件。"""
         return self._load_text_usecase.clipboard_import_groups()
 
+    def classify_import_urls(self, urls: object) -> list[tuple[str, list[str]]]:
+        """拖放 file: URL 分组分类（ADR-858，文件夹展开）。"""
+        return self._load_text_usecase.classify_import_urls(urls)
+
     def clipboard_repo_url(self) -> str:
         """剪贴板仓库订阅地址判定（ADR-853），只判定不联网。"""
         return self._load_text_usecase.clipboard_repo_url()

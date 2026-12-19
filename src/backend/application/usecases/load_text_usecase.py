@@ -10,6 +10,7 @@ from ...utils.file_read import (
     decode_local_text,
     read_bytes_limited,
 )
+from ...utils.import_expand import classify_import_urls, file_url_to_path
 from ...utils.safe_numbers import clean_bounded_text, clean_text_id
 from ...utils.text_normalize import prepare_typing_text
 from ..gateways.text_source_gateway import TextSourceGateway
@@ -119,47 +120,30 @@ class LoadTextUseCase:
     # 剪贴板文件载文认的扩展名（ADR-849）：与导入对话框/
     # 拖放文本同口径（ADR-847）。
     _CLIPBOARD_TEXT_SUFFIXES = (".txt", ".md", ".markdown")
-    # 粘贴文件导入认的字体/快照扩展名（ADR-852）：与拖放
-    # （UploadDropArea/桥接 loadDropped*）同口径（ADR-843/
-    # 845/848）。
-    _CLIPBOARD_FONT_SUFFIXES = (".ttf", ".otf", ".ttc")
-    _CLIPBOARD_SNAPSHOT_SUFFIXES = (".json",)
+
+    def classify_import_urls(self, urls: object) -> list[tuple[str, list[str]]]:
+        """拖放 file: URL 分组分类（ADR-858）：[(kind, urls)]。
+
+        口径单点在 utils.import_expand：目录判定先于后缀、
+        文件夹递归展开（深度/预算/隐藏/符号链接口径见
+        该模块），与直拖文件合并统一封顶。供桥接
+        classifyImportUrls 在拖入 entered 时同步判定，
+        覆盖层角标报展开后实际收下的个数。
+        """
+        return classify_import_urls(urls)
 
     def clipboard_import_groups(self) -> list[tuple[str, list[str]]]:
-        """剪贴板文件导入分组分类（ADR-857）：[(kind, urls)]。
+        """剪贴板文件导入分组分类（ADR-857/858）：[(kind, urls)]。
 
-        与拖放 UploadDropArea._droppableFiles 同口径：只认
-        file: URL，可认文件按类型全部分组收下（此前第一个
-        可认文件决定 kind、其余类型静默丢弃——复制文本+
-        字体一起粘贴只进一半）；组序按各类型首次出现序，
-        组内保持用户排列序。字体同批全收（库条目彼此独立，
-        ADR-844，单次入库上限在 FontAdapter），文本同批
-        全收进导入队列逐个预览（ADR-856，至多 20 个），
-        快照只取第一个（单文档预览流，预览记住文件供
-        合并，后面的快照预览会覆盖它，故不收）。无可认
-        文件回 []。只分类不读文件——路由与成败承接在
-        QML/桥接既有拖放路上。
+        与拖放同口径（utils.import_expand 单点）：只认
+        file: URL，可认文件按类型全部分组收下，复制的
+        文件夹递归展开（此前文件夹粘贴静默无动作/明说
+        拒绝）；组序按各类型首次出现序，组内保持用户
+        排列序，封顶文本 20/字体 100/快照 1。无可认
+        文件回 []。只分类不读文件内容——路由与成败
+        承接在 QML/桥接既有拖放路上。
         """
-        groups: dict[str, list[str]] = {}
-        for url in self._clipboard_urls():
-            if not url.lower().startswith("file:"):
-                continue
-            lowered = url.lower()
-            if lowered.endswith(self._CLIPBOARD_TEXT_SUFFIXES):
-                file_kind = "text"
-            elif lowered.endswith(self._CLIPBOARD_FONT_SUFFIXES):
-                file_kind = "font"
-            elif lowered.endswith(self._CLIPBOARD_SNAPSHOT_SUFFIXES):
-                file_kind = "snapshot"
-            else:
-                continue
-            urls = groups.setdefault(file_kind, [])
-            if file_kind == "snapshot" and urls:
-                continue
-            if file_kind == "text" and len(urls) >= 20:
-                continue
-            urls.append(url)
-        return [(kind, urls) for kind, urls in groups.items() if urls]
+        return classify_import_urls(self._clipboard_urls())
 
     def clipboard_import_files(self) -> tuple[str, list[str]]:
         """剪贴板文件导入分类首组（ADR-852 旧口径）。
@@ -202,8 +186,14 @@ class LoadTextUseCase:
             url for url in self._clipboard_urls() if url.lower().startswith("file:")
         ]
         if file_urls:
-            for url in file_urls:
-                path = self._clipboard_file_path(url)
+            # ADR-858：复制的文件夹展开后取第一个文本载入
+            # （分类说单文本、载文也认同一展开结果，不留
+            # 「分类认、载文拒」的断头）；直贴文本文件与
+            # 此前同路。
+            for kind, urls in self.clipboard_import_groups():
+                if kind != "text":
+                    continue
+                path = self._clipboard_file_path(urls[0])
                 if path:
                     return self._load_from_clipboard_file(path)
             return LoadTextResult(
@@ -235,19 +225,11 @@ class LoadTextUseCase:
     def _clipboard_file_path(cls, url: str) -> str:
         """file:// URL → 本地文本文件路径；不认回空串。
 
-        解析口径与桥接拖放 _dropped_file_path 一致（unquote
-        还原、Windows 盘符/UNC、扩展名大小写不敏感）。
+        解析口径单点在 utils.import_expand.file_url_to_path
+        （unquote 还原、Windows 盘符/UNC），这里只加文本
+        后缀判定（大小写不敏感）。
         """
-        from urllib.parse import unquote, urlparse
-
-        parsed = urlparse(url)
-        if parsed.scheme.lower() != "file":
-            return ""
-        file_path = unquote(parsed.path)
-        if parsed.netloc and parsed.netloc.lower() != "localhost":
-            file_path = f"//{parsed.netloc}{file_path}"
-        elif len(file_path) >= 3 and file_path[0] == "/" and file_path[2] == ":":
-            file_path = file_path[1:]
+        file_path = file_url_to_path(url)
         if not file_path.lower().endswith(cls._CLIPBOARD_TEXT_SUFFIXES):
             return ""
         return file_path

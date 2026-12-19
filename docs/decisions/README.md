@@ -874,6 +874,7 @@
 | 855 | [单实例转发（第二次启动把文件交给运行中窗口）](./855-single-instance-forward.md) | 2026-12-19 | accepted |
 | 856 | [多文本文件导入队列（逐个预览确认）](./856-text-import-queue.md) | 2026-12-19 | accepted |
 | 857 | [混合类型拖放/粘贴分组导入（全收逐组分发）](./857-mixed-kind-import.md) | 2026-12-19 | accepted |
+| 858 | [拖入/粘贴文件夹展开导入（分类下沉后端单点）](./858-folder-import.md) | 2026-12-19 | accepted |
 
 ---
 

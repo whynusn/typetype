@@ -1830,6 +1830,24 @@ class Bridge(QObject):
             "groups": [{"kind": k, "urls": u} for k, u in groups],
         }
 
+    @Slot("QVariantList", result="QVariantMap")
+    def classifyImportUrls(self, urls: list) -> dict:
+        """拖放 file: URL 分组分类（ADR-858，文件夹展开）。
+
+        供 UploadDropArea 在 entered 同步判定：文件夹递归
+        展开后与直拖文件合并分组，覆盖层角标报实际收下
+        的个数；回包形态与 clipboardImportFiles 一致
+        （{"kind", "urls", "groups"}）。适配器缺失/回包
+        毒化一律回空分类（拖放拒绝，不误收）。
+        """
+        groups = self._classify_import_urls(urls)
+        kind, first_urls = groups[0] if groups else ("", [])
+        return {
+            "kind": kind,
+            "urls": first_urls,
+            "groups": [{"kind": k, "urls": u} for k, u in groups],
+        }
+
     @Slot(str, result=str)
     def classifyRepoUrl(self, url: str) -> str:
         """拖入链接是不是仓库订阅地址（ADR-853）。
@@ -1949,6 +1967,41 @@ class Bridge(QObject):
         else:
             kind, urls = self._clipboard_import_files()
             raw_groups = [(kind, urls)] if kind else []
+        return self._validate_import_groups(raw_groups)
+
+    def _classify_import_urls(self, urls: object) -> list[tuple[str, list[str]]]:
+        """拖放分组分类校验（ADR-858）：毒化回包逐组过滤。
+
+        入参只认至多 64 条字符串 URL；适配器缺 classify_
+        import_urls（旧适配器）回 []，QML 回落后缀判定。
+        """
+        if not isinstance(urls, (list, tuple)):
+            return []
+        clean = [url for url in urls[:64] if isinstance(url, str) and url]
+        if not clean:
+            return []
+        classify = getattr(self._text_adapter, "classify_import_urls", None)
+        if not callable(classify):
+            return []
+        try:
+            result = classify(clean)
+        except Exception:
+            return []
+        if not isinstance(result, (list, tuple)):
+            return []
+        return self._validate_import_groups(result)
+
+    def _validate_import_groups(
+        self, raw_groups: object
+    ) -> list[tuple[str, list[str]]]:
+        """分组回包校验单点（ADR-857/858 剪贴板与拖放共用）。
+
+        同类多组并入一组（保持首次出现序），未知 kind/
+        空组/非串 url 丢弃，单组封顶与分类口径一致，
+        全毒化回 []。
+        """
+        if not isinstance(raw_groups, (list, tuple)):
+            return []
         merged: dict[str, list[str]] = {}
         for item in raw_groups:
             if isinstance(item, dict):

@@ -28,6 +28,10 @@ import RinUI
 // 20 个）；快照只取第一个（单文档预览流）。覆盖层按组
 // 并排显示类型图标、角标显示收下的总个数（>1 时），
 // 松手前就知道会收什么、收几个。
+// 文件夹拖入递归展开（ADR-858：分类下沉桥接
+// classifyImportUrls 同步判定，目录判定先于后缀、
+// 展开与直拖合并封顶，角标报实际收下个数；桥接
+// 缺失时回落本地后缀判定，文件夹照旧拒绝）。
 // 非 .txt/.md/.markdown/.ttf/.otf/.ttc/.json 且无纯文本在 onEntered 就拒绝，
 // 光标显示禁止，不进 onDropped、不弹错误通知。带
 // uri-list 的拖拽只认文件与仓库订阅链接（ADR-853：
@@ -52,6 +56,11 @@ DropArea {
     property var _dragKinds: []
     property var _dragGroups: []
     property int _dragCount: 0
+    // ADR-858：entered 的判定结果缓存供 dropped 复用
+    // ——文件夹展开要扫盘，entered/dropped 各算一遍
+    // 既双扫、两次结果还可能不一致（角标与实际收下
+    // 对不上）。exited/dropped 时清。
+    property var _enteredHit: null
 
     // 覆盖层读屏名（ADR-857）：逐组报个数，混合拖入
     // 读屏也知道会收什么；单组文案与此前一致。
@@ -74,6 +83,76 @@ DropArea {
     keys: ["text/uri-list", "text/plain"]
 
     function _droppableFiles(drag) {
+        if (!drag.hasUrls)
+            return null;
+        // ADR-858：优先桥接分类（文件夹展开、目录判定
+        // 先于后缀）；桥接/槽缺失才回落本地后缀判定。
+        // 桥接回空组是真判定（空文件夹/无可认文件），
+        // 不回落——回落会把 x.txt 文件夹误收成文本。
+        if (appBridge
+                && typeof appBridge.classifyImportUrls === "function") {
+            var lines = drag.getDataAsString("text/uri-list")
+                .split(/\r?\n/);
+            var fileUrls = [];
+            for (var i = 0; i < lines.length; i++) {
+                var line = lines[i].trim();
+                if (/^file:/i.test(line))
+                    fileUrls.push(line);
+            }
+            if (fileUrls.length === 0)
+                return null;
+            return root._groupsHit(
+                appBridge.classifyImportUrls(fileUrls));
+        }
+        return root._droppableFilesBySuffix(drag);
+    }
+
+    // ADR-858：桥接分组回包校验（毒化回包不冒充导入：
+    // 未知 kind/空组/非串 url 丢弃，单组封顶与后端
+    // 分类口径一致），整形与本地判定同形。桥接回包的
+    // 列表是 V4Sequence、Array.isArray 为假，数组判定
+    // 走 length 类型（MainDropImport._normalizeGroups
+    // 同口径，探针实证）。
+    function _groupsHit(result) {
+        if (!result || !result.groups
+                || typeof result.groups.length !== "number")
+            return null;
+        var caps = { text: 20, font: 100, snapshot: 1 };
+        var groups = [];
+        var count = 0;
+        for (var i = 0; i < result.groups.length; i++) {
+            var group = result.groups[i];
+            if (!group || !caps.hasOwnProperty(group.kind)
+                    || !group.urls
+                    || typeof group.urls.length !== "number")
+                continue;
+            var urls = [];
+            for (var j = 0; j < group.urls.length
+                    && urls.length < caps[group.kind]; j++) {
+                if (typeof group.urls[j] === "string"
+                        && group.urls[j] !== "")
+                    urls.push(group.urls[j]);
+            }
+            if (urls.length === 0)
+                continue;
+            groups.push({ kind: group.kind, urls: urls });
+            count += urls.length;
+        }
+        if (groups.length === 0)
+            return null;
+        var kinds = [];
+        for (var g = 0; g < groups.length; g++)
+            kinds.push(groups[g].kind);
+        return {
+            groups: groups,
+            kinds: kinds,
+            count: count,
+            kind: groups[0].kind,
+            urls: groups[0].urls
+        };
+    }
+
+    function _droppableFilesBySuffix(drag) {
         if (!drag.hasUrls)
             return null;
         // 取 uri-list 编码原文交给桥接 unquote 还原：drag.urls
@@ -183,6 +262,7 @@ DropArea {
 
     onEntered: function(drag) {
         var hit = root._dropHit(drag);
+        root._enteredHit = hit;
         root._dragKinds = hit ? hit.kinds : [];
         root._dragGroups = hit ? hit.groups : [];
         root._dragCount = hit ? hit.count : 0;
@@ -192,13 +272,19 @@ DropArea {
     }
 
     onExited: {
+        root._enteredHit = null;
         root._dragKinds = [];
         root._dragGroups = [];
         root._dragCount = 0;
     }
 
     onDropped: function(drop) {
-        var hit = root._dropHit(drop);
+        // ADR-858：复用 entered 的判定（扫盘只扫一遍、
+        // 角标与收下一致）；无 entered 先行（合成投递）
+        // 才现算。
+        var hit = root._enteredHit !== null
+            ? root._enteredHit : root._dropHit(drop);
+        root._enteredHit = null;
         root._dragKinds = [];
         root._dragGroups = [];
         root._dragCount = 0;
