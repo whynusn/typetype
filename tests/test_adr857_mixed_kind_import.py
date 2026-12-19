@@ -194,8 +194,8 @@ def test_qml_drop_import_group_queue():
     assert "onGroupsDropped: function(groups)" in s
     assert "function routeGroups(groups)" in s
     assert "function routeFiles(urls, kind)" in s
-    # 组序字体→快照→文本，自动先行、交互殿后
-    assert 'var priority = ["font", "snapshot", "text"];' in s
+    # 组序字体→快照→文本→repo，自动先行、交互殿后（ADR-863）
+    assert 'var priority = ["font", "snapshot", "text", "repo"];' in s
     # 快照等结果信号推进 + 超时兜底 + 派发被拒不等
     assert "function onCharStatsSyncImported(data)" in s
     assert "function onCharStatsSyncImportFailed(message)" in s

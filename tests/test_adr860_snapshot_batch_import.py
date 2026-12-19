@@ -85,7 +85,7 @@ def test_cli_twenty_snapshots_ok_and_inbox_160(tmp_path):
     config = tmp_path / "cfg"
     assert post_instance_request(config, ["/tmp/a.txt"] * 160) is True
     assert len(drain_instance_requests(config)[0]) == 160
-    assert post_instance_request(config, ["/tmp/a.txt"] * 161) is False
+    assert post_instance_request(config, ["/tmp/a.txt"] * 162) is False
 
 
 def test_adapter_batch_preview_partial_failure_zero_write(tmp_path):

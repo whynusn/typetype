@@ -228,7 +228,7 @@ UploadDropArea {
     // 批量预览 ADR-860）；组序固定字体→快照→文本（自动
     // 阶段先行、交互阶段殿后，见 _pendingGroups）。
     function _normalizeGroups(groups) {
-        var caps = { "font": 100, "snapshot": 20, "text": 40 };
+        var caps = { "font": 100, "snapshot": 20, "text": 40, "repo": 1 };
         var merged = {};
         if (!groups || typeof groups.length !== "number")
             return [];
@@ -250,7 +250,10 @@ UploadDropArea {
             }
         }
         var ordered = [];
-        var priority = ["font", "snapshot", "text"];
+        // ADR-863：repo 组殿后——字体/快照自动阶段与文本
+        // 逐个预览确认都走完，才打开添加订阅对话框预填
+        // 预览（交互阶段最后，不自动订阅）。
+        var priority = ["font", "snapshot", "text", "repo"];
         for (var k = 0; k < priority.length; k++) {
             var kind = priority[k];
             if (merged[kind] && merged[kind].length > 0)
@@ -291,6 +294,8 @@ UploadDropArea {
                 root._stageFont(group.urls);
             else if (group.kind === "snapshot")
                 root._stageSnapshot(group.urls);
+            else if (group.kind === "repo")
+                root.routeRepo(group.urls[0]);
             else
                 root._stageText(group.urls);
         }

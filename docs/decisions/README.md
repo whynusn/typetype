@@ -879,6 +879,7 @@
 | 860 | [多快照批量干跑预览 + 一次合并全部](./860-snapshot-batch-import.md) | 2026-12-19 | accepted |
 | 861 | [快照导出/导入/恢复状态行归位到各自卡内](./861-snapshot-status-in-card.md) | 2026-12-19 | accepted |
 | 862 | [文本/快照导入文件对话框多选（与拖放/粘贴/命令行同口径）](./862-dialog-multi-select.md) | 2026-12-19 | accepted |
+| 863 | [命令行/单实例转发认仓库订阅链接（与拖放/粘贴同口径）](./863-cli-repo-url.md) | 2026-12-19 | accepted |
 
 ---
 

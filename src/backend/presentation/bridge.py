@@ -1935,22 +1935,39 @@ class Bridge(QObject):
         """请求打开命令行/转发导入参数（ADR-859）。
 
         args 是 cli_args/信箱已校验的参数原文列表：文本/
-        字体/快照文件或文件夹，本地路径或 file:// 地址。
-        这里逐个统一成 file:// 地址（https 冒充/未知
-        后缀/特殊文件跳过，防御程序化调用），经分类
-        单点 import_expand 分组（文件夹展开、统一封顶
-        同拖放），发 openImportGroupsRequested 由
-        MainDropImport routeGroups 逐组分发。返回收下
-        的文件总数（展开后）；全不认不发信号。
+        字体/快照文件或文件夹（本地路径或 file:// 地址），
+        或一个仓库订阅链接（ADR-863，https/clone 形）。
+        文件逐个统一成 file:// 地址（未知后缀/特殊文件
+        跳过，防御程序化调用），经分类单点 import_expand
+        分组（文件夹展开、统一封顶同拖放）；仓库链接再
+        分类一次只取第一个规范形作 repo 组（多余的丢弃，
+        同拖放只取第一个可订阅链接），发
+        openImportGroupsRequested 由 MainDropImport
+        routeGroups 逐组分发（repo 组殿后进添加订阅预填
+        预览，不自动订阅）。返回收下的总数（文件展开后
+        + 仓库链接）；全不认不发信号。
         """
         if not isinstance(args, (list, tuple)):
             return 0
-        urls = [
-            url for url in (self._open_import_url(arg) for arg in args[:160]) if url
-        ]
-        if not urls:
-            return 0
+        urls: list[str] = []
+        repo_url = ""
+        for arg in args[:161]:
+            if (
+                not repo_url
+                and isinstance(arg, str)
+                and not arg.lower().startswith("file:")
+            ):
+                # 本地 ott-repo.json 文件仍按快照导入（文件
+                # 优先，同 ADR-853 剪贴板口径），不抢订阅。
+                repo_url = classify_repo_subscription_url(arg)
+                if repo_url:
+                    continue
+            url = self._open_import_url(arg)
+            if url:
+                urls.append(url)
         groups = self._validate_import_groups(_classify_import_urls_core(urls))
+        if repo_url:
+            groups = [*groups, ("repo", [repo_url])]
         if not groups:
             return 0
         self.openImportGroupsRequested.emit(
@@ -2023,7 +2040,7 @@ class Bridge(QObject):
     # 分组单组上限（ADR-857）：与分类口径一致——文本队列
     # 至多 20、字体单次入库至多 100（FontAdapter）、
     # 快照批量预览至多 20（ADR-860）。
-    _CLIPBOARD_GROUP_CAPS = {"text": 20, "font": 100, "snapshot": 20}
+    _CLIPBOARD_GROUP_CAPS = {"text": 20, "font": 100, "snapshot": 20, "repo": 1}
 
     def _clipboard_import_groups(self) -> list[tuple[str, list[str]]]:
         """剪贴板分组分类校验（ADR-857）：毒化回包逐组过滤。
@@ -2098,6 +2115,12 @@ class Bridge(QObject):
             for url in urls:
                 if len(bucket) >= cap:
                     break
+                if kind == "repo":
+                    # 仓库组回包再分类（ADR-863）：毒化适配器
+                    # 回的任意串不得冒充订阅地址进对话框。
+                    url = classify_repo_subscription_url(url)
+                    if not url:
+                        continue
                 if isinstance(url, str) and url:
                     bucket.append(url)
         return [(kind, urls) for kind, urls in merged.items() if urls]

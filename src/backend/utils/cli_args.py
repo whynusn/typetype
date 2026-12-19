@@ -28,7 +28,9 @@
   （桌面文件关联 %f/%u/%F/%U 形态）。启动后按拖放
   分组分发：字体批量入库、快照干跑预览、文本逐个
   进导入预览确认，不直接载入跟打。直给文件按类
-  封顶明说（文本 20/字体 100/快照 20，ADR-860，
+  封顶明说（文本 20/字体 100/快照 20，ADR-860；
+  仓库订阅链接至多 1 个，ADR-863，判定经入口注入的
+  ott_sdk 分类器、只预填预览不自动订阅，
   文件夹展开
   封顶同拖放静默截断）；任一参数不存在/特殊文件/
   扩展名不认/空文件夹（无可认文件）/超封顶：退出
@@ -60,7 +62,7 @@ from __future__ import annotations
 import os
 import re
 import stat
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -161,8 +163,10 @@ def usage_text(version: str) -> str:
         "  -h, --help       显示本用法并退出\n"
         "  -V, --version    显示版本并退出\n"
         "文件: 文本 .txt/.md/.markdown（至多 20 个）、字体 .ttf/.otf/.ttc\n"
-        "  （至多 100 个）、快照 .json（1 个），或装有这些文件的文件夹\n"
-        "  （路径或 file 地址），启动后按拖放同路分组导入。\n"
+        "  （至多 100 个）、快照 .json（至多 20 个），或装有这些文件的文件夹\n"
+        "  （路径或 file 地址），启动后按拖放同路分组导入；也可给一个\n"
+        "  仓库订阅链接（GitHub/Gitee/GitLab 仓库或 ott-repo.json 地址），\n"
+        "  启动后打开添加订阅并预览，不自动订阅。\n"
         "Qt 平台/样式等开关（如 -platform offscreen）原样透传。\n"
     )
 
@@ -187,10 +191,22 @@ def _error(version: str, message: str) -> CliDecision:
 # 直给文件夹上限：展开内容另有分类封顶与扫盘预算，
 # 文件夹本身给多了多半是通配误伤，明说退出。
 MAX_OPEN_FOLDERS = 20
-_KIND_LABELS = {"text": "文本文件", "font": "字体文件", "snapshot": "快照文件"}
+_KIND_LABELS = {
+    "text": "文本文件",
+    "font": "字体文件",
+    "snapshot": "快照文件",
+    "repo": "仓库订阅链接",
+}
+# 仓库订阅链接一次至多一个（ADR-863）：添加订阅对话框
+# 单份预填预览，多个链接逐个确认是另一套队列设计；
+# 直给多于一个明说退出，不静默丢弃点名给的链接。
+MAX_OPEN_REPOS = 1
 
 
-def _open_arg_kind(arg: str) -> tuple[str, str | None]:
+def _open_arg_kind(
+    arg: str,
+    classify_repo_url: Callable[[str], str] | None = None,
+) -> tuple[str, str | None]:
     """导入参数校验（ADR-859）：(kind, problem)。
 
     kind 是 text/font/snapshot/folder，problem 非 None
@@ -202,12 +218,25 @@ def _open_arg_kind(arg: str) -> tuple[str, str | None]:
     import_expand.file_url_to_path）。
     """
     if arg == "-":
-        return "", "不支持从标准输入打开，请给文本/字体/快照文件或文件夹路径"
+        return "", "不支持从标准输入打开，请给文本/字体/快照文件、文件夹或仓库订阅链接"
+    # 仓库订阅链接（ADR-863）：判定口径单点在 ott_sdk
+    # classify_repo_subscription_url，utils 层不得导入
+    # ott_sdk（分层门禁），由入口 main 注入分类器；未注入
+    # 时链接照旧明说不支持。file: 形不走仓库判定——本地
+    # ott-repo.json 文件仍按快照 .json 导入（与拖放同口径，
+    # 文件优先于订阅意图，同 ADR-853 剪贴板）。
+    if classify_repo_url is not None and not arg.lower().startswith("file:"):
+        try:
+            normalized = classify_repo_url(arg)
+        except Exception:  # noqa: BLE001 - 分类器异常不冒充认下链接
+            normalized = ""
+        if normalized:
+            return "repo", None
     if re.match(r"[a-zA-Z][a-zA-Z0-9+.-]*://", arg) and not arg.lower().startswith(
         "file://"
     ):
         return "", (
-            f"不支持的地址: {_echo(arg)}（只支持本地文件/文件夹路径或 file 地址）"
+            f"不支持的地址: {_echo(arg)}（只支持本地文件/文件夹路径、file 地址或仓库订阅链接）"
         )
     path = file_url_to_path(arg) if arg.lower().startswith("file:") else arg
     if not path:
@@ -238,7 +267,11 @@ def _open_arg_kind(arg: str) -> tuple[str, str | None]:
     )
 
 
-def evaluate_cli_args(args: list[str], version: str) -> CliDecision:
+def evaluate_cli_args(
+    args: list[str],
+    version: str,
+    classify_repo_url: Callable[[str], str] | None = None,
+) -> CliDecision:
     """判定 argv[1:]：放行 GUI，或给出退出码与输出。"""
     index = 0
     open_files: list[str] = []
@@ -271,10 +304,16 @@ def evaluate_cli_args(args: list[str], version: str) -> CliDecision:
         # 位置参数：导入文件/文件夹（ADR-854/856 文本，
         # ADR-859 扩字体/快照/文件夹同拖放口径）。直给
         # 按类封顶明说，文件夹展开封顶在分类单点。
-        kind, problem = _open_arg_kind(arg)
+        kind, problem = _open_arg_kind(arg, classify_repo_url)
         if problem is not None:
             return _error(version, problem)
-        cap = MAX_OPEN_FOLDERS if kind == "folder" else IMPORT_KIND_CAPS[kind]
+        cap = (
+            MAX_OPEN_FOLDERS
+            if kind == "folder"
+            else MAX_OPEN_REPOS
+            if kind == "repo"
+            else IMPORT_KIND_CAPS[kind]
+        )
         if kind_counts.get(kind, 0) >= cap:
             label = "文件夹" if kind == "folder" else _KIND_LABELS[kind]
             return _error(

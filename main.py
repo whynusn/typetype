@@ -311,13 +311,16 @@ if __name__ == "__main__":
         sys.exit(_worker_exit)
     # ADR-753：--help/--version/未知开关/位置参数在导入
     # Qt 与任何播种之前判定并退出，不再拉起 GUI 吞掉。
+    from src.backend.ott_sdk.normalize import classify_repo_subscription_url
     from src.backend.utils.cli_args import (
         evaluate_cli_args,
         sanitize_qt_args,
     )
     from src.backend.version import APP_VERSION
 
-    _cli = evaluate_cli_args(sys.argv[1:], APP_VERSION)
+    # ADR-863：仓库订阅链接判定口径在 ott_sdk，utils 层
+    # 的 cli_args 不得导入 ott_sdk（分层门禁），入口注入。
+    _cli = evaluate_cli_args(sys.argv[1:], APP_VERSION, classify_repo_subscription_url)
     # ADR-854/856：文本文件参数从 argv 剥掉再交给 Qt
     # （位置参数不是 Qt 开关），原文留给 bootstrap 进
     # 导入队列逐个预览。逐个 remove 只剥一份（同名
