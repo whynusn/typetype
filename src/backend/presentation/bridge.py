@@ -23,6 +23,7 @@ from ..utils.file_read import ensure_regular_file, open_regular_file
 from ..utils.import_expand import (
     ARCHIVE_SUFFIXES,
     EPUB_SUFFIXES,
+    OFFICE_SUFFIXES,
     IMPORT_KIND_SUFFIXES,
     single_compressed_kind,
 )
@@ -2026,9 +2027,10 @@ class Bridge(QObject):
         if (
             lowered.endswith(ARCHIVE_SUFFIXES)
             or lowered.endswith(EPUB_SUFFIXES)
+            or lowered.endswith(OFFICE_SUFFIXES)
             or single_compressed_kind(path)[0]
         ):
-            # ADR-865/868/870：压缩包/单文件压缩/电子书
+            # ADR-865/868/870/871：压缩包/单文件压缩/电子书/办公文档
             # 钉绝对地址，分类单点展开。
             return Path(path).resolve().as_uri()
         if any(lowered.endswith(s) for s in IMPORT_KIND_SUFFIXES.values()):
@@ -5515,14 +5517,16 @@ class Bridge(QObject):
         预览/队列（封顶 20），包内无文本发空预览对，页面
         弹导入失败（与读失败同承接面），不静默。ADR-870
         过滤器认 .epub：章节展开后同口径进预览/队列，
-        坏书/无正文同走空预览对。
+        坏书/无正文同走空预览对。ADR-871 过滤器认
+        .docx/.odt：正文抽成单个文本同口径进预览，
+        坏文档/无正文同走空预览对。
         """
         from PySide6.QtWidgets import QFileDialog
 
         dialog = QFileDialog()
         dialog.setFileMode(QFileDialog.FileMode.ExistingFiles)
         dialog.setNameFilter(
-            "文本文件 (*.txt *.md *.markdown *.epub *.txt.gz *.md.gz *.markdown.gz *.txt.bz2 *.md.bz2 *.markdown.bz2 *.txt.xz *.md.xz *.markdown.xz *.zip *.tar *.tar.gz *.tgz *.tar.bz2 *.tbz2 *.tbz *.tar.xz *.txz)"
+            "文本文件 (*.txt *.md *.markdown *.epub *.docx *.odt *.txt.gz *.md.gz *.markdown.gz *.txt.bz2 *.md.bz2 *.markdown.bz2 *.txt.xz *.md.xz *.markdown.xz *.zip *.tar *.tar.gz *.tgz *.tar.bz2 *.tbz2 *.tbz *.tar.xz *.txz)"
         )
         dialog.setWindowTitle("导入文本文件")
         if dialog.exec() and dialog.selectedFiles():

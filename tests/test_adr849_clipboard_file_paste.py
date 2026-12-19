@@ -197,5 +197,5 @@ def test_suffixes_same_as_dialog_and_drop():
     bridge_src = (ROOT / "src/backend/presentation/bridge.py").read_text(
         encoding="utf-8"
     )
-    assert '"文本文件 (*.txt *.md *.markdown *.epub *.txt.gz *.md.gz *.markdown.gz *.txt.bz2 *.md.bz2 *.markdown.bz2 *.txt.xz *.md.xz *.markdown.xz *.zip *.tar *.tar.gz *.tgz *.tar.bz2 *.tbz2 *.tbz *.tar.xz *.txz)"' in bridge_src
+    assert '"文本文件 (*.txt *.md *.markdown *.epub *.docx *.odt *.txt.gz *.md.gz *.markdown.gz *.txt.bz2 *.md.bz2 *.markdown.bz2 *.txt.xz *.md.xz *.markdown.xz *.zip *.tar *.tar.gz *.tgz *.tar.bz2 *.tbz2 *.tbz *.tar.xz *.txz)"' in bridge_src
     assert 'self._dropped_file_path(url, (".txt", ".md", ".markdown"))' in bridge_src

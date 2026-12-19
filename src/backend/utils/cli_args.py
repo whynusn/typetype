@@ -69,6 +69,7 @@ from pathlib import Path
 from .import_expand import (
     ARCHIVE_SUFFIXES,
     EPUB_SUFFIXES,
+    OFFICE_SUFFIXES,
     IMPORT_KIND_CAPS,
     IMPORT_KIND_SUFFIXES,
     classify_import_urls,
@@ -169,7 +170,8 @@ def usage_text(version: str) -> str:
         "  （至多 100 个）、快照 .json（至多 20 个），或装有这些文件的文件夹/\n"
         "  .zip/.tar/.tar.gz 等压缩包（各至多 20 个）；单个文件也可\n"
         "  压缩一层（.txt.gz/.ttf.xz/.json.bz2，内层后缀定类）；\n"
-        "  电子书 .epub 按章节展开为文本（至多 20 本）\n"
+        "  电子书 .epub 按章节展开为文本（至多 20 本）、\n"
+        "  办公文档 .docx/.odt 抽正文为文本（至多 20 个）\n"
         "  （路径或 file 地址），启动后按拖放同路分组导入；也可给\n"
         "  仓库订阅链接（GitHub/Gitee/GitLab 仓库或 ott-repo.json\n"
         "  地址，至多 20 个），启动后逐个打开添加订阅并预览，\n"
@@ -294,6 +296,18 @@ def _open_arg_kind(
                 "（.epub 按章节展开，加密或损坏的书读不出正文）"
             )
         return "epub", None
+    if lowered.endswith(OFFICE_SUFFIXES):
+        # ADR-871：办公文档与电子书同口径预扫分类
+        # 单点，坏文档/无正文明说退出。
+        document = Path(path)
+        if not document.is_absolute():
+            document = document.resolve()
+        if not classify_import_urls([document.as_uri()]):
+            return "", (
+                f"办公文档里没有可导入的文本: {_echo(arg)}"
+                "（.docx/.odt 抽正文，加密或损坏的文档读不出正文）"
+            )
+        return "office", None
     single_kind, _inner = single_compressed_kind(path)
     if single_kind:
         # ADR-868：单文件压缩预扫分类单点解压，坏流
@@ -313,7 +327,7 @@ def _open_arg_kind(
             return kind, None
     return "", (
         f"不支持的文件类型: {_echo(arg)}"
-        "（只支持 .txt/.md/.markdown 文本、.ttf/.otf/.ttc 字体、.json 快照、.epub 电子书、文件夹或压缩包）"
+        "（只支持 .txt/.md/.markdown 文本、.ttf/.otf/.ttc 字体、.json 快照、.epub 电子书、.docx/.odt 办公文档、文件夹或压缩包）"
     )
 
 
@@ -361,7 +375,7 @@ def evaluate_cli_args(
             MAX_OPEN_FOLDERS
             if kind == "folder"
             else MAX_OPEN_ARCHIVES
-            if kind in ("archive", "epub")
+            if kind in ("archive", "epub", "office")
             else MAX_OPEN_REPOS
             if kind == "repo"
             else IMPORT_KIND_CAPS[kind]
@@ -374,6 +388,8 @@ def evaluate_cli_args(
                 if kind == "archive"
                 else "电子书"
                 if kind == "epub"
+                else "办公文档"
+                if kind == "office"
                 else _KIND_LABELS[kind]
             )
             return _error(

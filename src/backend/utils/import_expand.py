@@ -82,6 +82,19 @@ text 进同一预览队列；顶层拖放/粘贴/命令行/转发、
 nav 目录文档、linear=no 辅助页、空章节（封面图
 页）跳过。压缩包内的 .epub 是嵌套容器，同嵌套
 压缩包先例不递归。
+
+办公文档展开（ADR-871）：.docx/.odt 同样是 zip
+容器装 XML 正文（word/document.xml /
+content.xml），此前全路不认——老师/同学发的
+Word 文档是最常见的跟打文本来源之一，却只能先
+另存为 txt。按段落/标题/表格抽纯文本为单个
+.txt 进同一缓存口径（typetype-import-office、
+64MiB 封顶、7 天自清），kind 恒为 text；顶层
+四路、文本对话框、文件夹内成员都认。修订删除
+（w:del）、域代码、注音注释、批注、脚注不进
+正文；加密文档（OLE 容器非 zip）读不出按坏
+文档承接。压缩包内的办公文档同嵌套容器先例
+不递归；旧二进制 .doc/.wps 无 stdlib 解码不认。
 """
 
 import bz2
@@ -142,6 +155,9 @@ SINGLE_COMPRESSED_SUFFIXES = (".gz", ".bz2", ".xz")
 # 电子书后缀（ADR-870）：zip 容器 + XHTML 章节，
 # stdlib zipfile/html.parser 零依赖抽纯文本。
 EPUB_SUFFIXES = (".epub",)
+# 办公文档后缀（ADR-871）：zip 容器 + XML 正文，
+# stdlib zipfile/ElementTree 零依赖抽纯文本。
+OFFICE_SUFFIXES = (".docx", ".odt")
 _MAX_ZIP_MEMBER_BYTES = 64 * 1024 * 1024
 _MAX_ZIP_TOTAL_BYTES = 64 * 1024 * 1024
 _ZIP_CACHE_MAX_AGE = 7 * 24 * 3600
@@ -251,6 +267,12 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # ADR-870：夹内电子书同顶层口径展开，
                 # 章节占电子书的位置、阅读序保持。
                 for member_kind, member_url in _expand_epub(path, budget):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(OFFICE_SUFFIXES):
+                # ADR-871：夹内办公文档同顶层口径展开，
+                # 抽出的文本占文档在夹内排序中的位置。
+                for member_kind, member_url in _expand_office(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -859,6 +881,168 @@ def _expand_epub(book: Path, budget: list[int]) -> list[tuple[str, str]]:
     return [(kind, cache.joinpath(*parts).as_uri()) for kind, parts in extracted]
 
 
+# ---- 办公文档展开（ADR-871） ----
+
+# docx/odt 正文成员名（容器内固定路径）。
+_OFFICE_BODY_MEMBER = {".docx": "word/document.xml", ".odt": "content.xml"}
+# 不进正文的子树（本地名）：修订删除/域代码/注音
+# 注释/批注/脚注/修订记录/回落副本（AlternateContent
+# 的 Fallback 与 Choice 内容重复，两份都收会翻倍）。
+_OFFICE_SKIP_TAGS = frozenset(
+    {
+        "del",
+        "instrText",
+        "rt",
+        "ruby-text",
+        "annotation",
+        "note",
+        "tracked-changes",
+        "Fallback",
+        "sectPr",
+        "pPr",
+        "rPr",
+        "tblPr",
+        "trPr",
+        "tcPr",
+        "styles",
+        "automatic-styles",
+        "font-face-decls",
+        "settings",
+        "meta",
+        "scripts",
+    }
+)
+
+
+def _office_inline_text(element: ElementTree.Element) -> str:
+    """段落元素 → 行内文本（跳过删除/注释等子树）。
+
+    docx 取 w:t、w:tab、w:br/w:cr；odt 取文本节点、
+    text:s（连续空格，c 属性给个数）、text:tab、
+    text:line-break。隐藏 run（w:vanish）不进正文。
+    """
+    parts: list[str] = []
+
+    def walk(node: ElementTree.Element) -> None:
+        tag = _local_tag(node.tag)
+        if tag in _OFFICE_SKIP_TAGS:
+            return
+        if tag == "r":
+            # docx run：rPr 里有 vanish 是隐藏文字。
+            for child in node:
+                if _local_tag(child.tag) == "rPr" and any(
+                    _local_tag(prop.tag) == "vanish" for prop in child
+                ):
+                    return
+        if tag == "t":
+            parts.append(node.text or "")
+            return
+        if tag in ("tab",):
+            parts.append("\t")
+            return
+        if tag in ("br", "cr", "line-break"):
+            parts.append("\n")
+            return
+        if tag == "s":
+            count = 1
+            for key, value in node.attrib.items():
+                if _local_tag(key) == "c":
+                    try:
+                        count = min(max(int(value), 0), 1000)
+                    except ValueError:
+                        count = 1
+            parts.append(" " * count)
+            return
+        if node.text and tag not in ("document", "body", "text"):
+            # odt 行内文本直接挂在 span/a/p 上；docx 的
+            # 文本只在 w:t 里。纯格式化空白（带换行的
+            # 缩进）不是正文，不进。
+            if node.text.strip() or "\n" not in node.text:
+                parts.append(node.text)
+        for child in node:
+            walk(child)
+            if child.tail and (child.tail.strip() or "\n" not in child.tail):
+                parts.append(child.tail)
+
+    walk(element)
+    return "".join(parts)
+
+
+def _office_lines(element: ElementTree.Element) -> list[str]:
+    """正文 XML 树 → 文本行（段落/标题/表格行）。"""
+    tag = _local_tag(element.tag)
+    if tag in _OFFICE_SKIP_TAGS:
+        return []
+    if tag in ("p", "h"):
+        text = _office_inline_text(element)
+        return [line for line in text.split("\n") if line.strip()]
+    if tag in ("tbl", "table"):
+        lines: list[str] = []
+        for row in element:
+            if _local_tag(row.tag) not in ("tr", "table-row"):
+                continue
+            cells = []
+            for cell in row:
+                if _local_tag(cell.tag) not in ("tc", "table-cell"):
+                    continue
+                cells.append(" ".join(_office_lines(cell)))
+            if any(cells):
+                lines.append("\t".join(cells))
+        return lines
+    lines = []
+    for child in element:
+        lines.extend(_office_lines(child))
+    return lines
+
+
+def _expand_office(document: Path) -> list[tuple[str, str]]:
+    """展开一个 .docx/.odt → [(text, 抽出 txt 的 URL)]。
+
+    与电子书同缓存/封顶口径（ADR-871）：正文抽成
+    单个纯文本 .txt（文件名取文档主干）；坏文档/
+    无正文/加密（非 zip）回 []，调用方按空包口径
+    承接。正文 XML 声明与流式双封顶 64MiB，带
+    DOCTYPE 的一律拒绝（真文档不带，防实体膨胀）。
+    """
+    suffix = document.suffix.lower()
+    member = _OFFICE_BODY_MEMBER.get(suffix, "")
+    if not member:
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-office")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    try:
+        bundle = zipfile.ZipFile(document)
+    except (OSError, zipfile.BadZipFile):
+        return []
+    with bundle:
+        data = _epub_member_bytes(bundle, member, _MAX_ZIP_MEMBER_BYTES)
+    if data is None or b"<!DOCTYPE" in data[:4096]:
+        return []
+    try:
+        root = ElementTree.fromstring(data)
+    except ElementTree.ParseError:
+        return []
+    lines = _office_lines(root)
+    if not lines:
+        return []
+    stem = "".join(
+        ch if ch not in '/\\:*?"<>|' and ch.isprintable() else " "
+        for ch in document.stem
+    )
+    filename = (" ".join(stem.split()).strip(". ")[:80].strip() or "文档") + ".txt"
+    payload = ("\n".join(lines) + "\n").encode("utf-8")
+    extracted = _extract_archive_members(
+        cache, [((filename,), "text", len(payload), lambda: io.BytesIO(payload))]
+    )
+    if not extracted:
+        return []
+    return [(kind, cache.joinpath(*parts).as_uri()) for kind, parts in extracted]
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -931,6 +1115,15 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
                 accept(kind, expanded_url, expanded=True)
                 if all_full():
                     break
+            continue
+        if mode is not None and path.lower().endswith(OFFICE_SUFFIXES):
+            # ADR-871：办公文档正文抽成单个文本进文本
+            # 组（占文档在队列中的位置）；不存在的无
+            # 从展开、不按后缀照收（同电子书）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_office(Path(path)):
+                accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
             # ADR-868：单文件压缩与压缩包同口径展开
