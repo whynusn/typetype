@@ -886,6 +886,7 @@
 | 867 | [导入文件对话框认压缩包（与拖放同口径）](./867-dialog-archive-import.md) | 2026-12-19 | accepted |
 | 868 | [单文件压缩导入（内层后缀定类）](./868-single-compressed-import.md) | 2026-12-19 | accepted |
 | 869 | [文件夹内压缩包展开导入](./869-folder-archive-import.md) | 2026-12-19 | accepted |
+| 870 | [.epub 电子书章节展开导入](./870-epub-import.md) | 2026-12-19 | accepted |
 
 ---
 

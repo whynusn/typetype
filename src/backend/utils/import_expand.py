@@ -70,21 +70,37 @@ foo.gz 内层无类不猜），stdlib gzip/bz2/lzma 解压
 与文件夹共用同一 4096 目录项预算，隐藏/符号链接
 压缩包随夹内规则跳过，坏包/空包静默跳过不拖垮
 同夹其他文件。压缩包内的嵌套压缩包仍不递归。
+
+电子书展开（ADR-870）：.epub 是 zip 容器装 XHTML
+章节，此前全路不认——书在手边却只能先用别的工具
+转 txt。按 container.xml → OPF spine 阅读序把
+章节抽成纯文本 .txt 进同一缓存口径（typetype-
+import-epub、64MiB 封顶、7 天自清），kind 恒为
+text 进同一预览队列；顶层拖放/粘贴/命令行/转发、
+文本对话框、文件夹内成员都认。OPF 缺失/损坏时
+回落包内 XHTML 自然序（畸形书能救多少救多少）；
+nav 目录文档、linear=no 辅助页、空章节（封面图
+页）跳过。压缩包内的 .epub 是嵌套容器，同嵌套
+压缩包先例不递归。
 """
 
 import bz2
 import gzip
 import hashlib
+import io
 import lzma
 import os
+import posixpath
 import shutil
 import stat
 import tarfile
 import tempfile
 import time
 import zipfile
+from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import unquote, urlparse
+from xml.etree import ElementTree
 
 from .text_normalize import natural_sort_key
 
@@ -123,6 +139,9 @@ ARCHIVE_SUFFIXES = ZIP_SUFFIXES + TAR_SUFFIXES
 # 单文件压缩后缀（ADR-868）：内层后缀定类，
 # .tar.gz 先被 ARCHIVE_SUFFIXES 认作 tar 包。
 SINGLE_COMPRESSED_SUFFIXES = (".gz", ".bz2", ".xz")
+# 电子书后缀（ADR-870）：zip 容器 + XHTML 章节，
+# stdlib zipfile/html.parser 零依赖抽纯文本。
+EPUB_SUFFIXES = (".epub",)
 _MAX_ZIP_MEMBER_BYTES = 64 * 1024 * 1024
 _MAX_ZIP_TOTAL_BYTES = 64 * 1024 * 1024
 _ZIP_CACHE_MAX_AGE = 7 * 24 * 3600
@@ -226,6 +245,12 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                     else _expand_tar
                 )
                 for member_kind, member_url in expand(path, budget):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(EPUB_SUFFIXES):
+                # ADR-870：夹内电子书同顶层口径展开，
+                # 章节占电子书的位置、阅读序保持。
+                for member_kind, member_url in _expand_epub(path, budget):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -518,6 +543,322 @@ def _expand_single_compressed(path: Path) -> list[tuple[str, str]]:
     return [(kind, cache.joinpath(inner).as_uri())]
 
 
+# ---- 电子书展开（ADR-870） ----
+
+_EPUB_DOC_SUFFIXES = (".xhtml", ".html", ".htm")
+# container.xml / OPF 是小元数据：声明大小超限即
+# 当损坏处理走回落，不给实体膨胀留空间。
+_EPUB_META_MAX_BYTES = 1024 * 1024
+_EPUB_BLOCK_TAGS = frozenset(
+    {
+        "address",
+        "article",
+        "aside",
+        "blockquote",
+        "dd",
+        "div",
+        "dl",
+        "dt",
+        "figcaption",
+        "figure",
+        "footer",
+        "h1",
+        "h2",
+        "h3",
+        "h4",
+        "h5",
+        "h6",
+        "header",
+        "hr",
+        "li",
+        "main",
+        "nav",
+        "ol",
+        "p",
+        "pre",
+        "section",
+        "table",
+        "td",
+        "th",
+        "tr",
+        "ul",
+    }
+)
+# script/style 不是正文；rt/rp 是注音（拼音/假名注
+# 释混进正文会污染跟打）；head 只取 title 作章名。
+_EPUB_SKIP_TAGS = frozenset({"script", "style", "rt", "rp"})
+
+
+class _XhtmlTextExtractor(HTMLParser):
+    """XHTML 章节 → 纯文本行 + 章名（ADR-870）。
+
+    块级标签断行、<br> 断行、段内空白折叠（源码
+    缩进/换行不是正文）；<pre> 保留原行（诗歌/
+    代码的换行是内容）。畸形 XHTML 不抛错——
+    HTMLParser 本就容错，抽多少算多少。
+    """
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.lines: list[str] = []
+        self._current: list[str] = []
+        self._skip_depth = 0
+        self._pre_depth = 0
+        self._in_head = False
+        self._capture: str | None = None  # "title" | "heading"
+        self.title_parts: list[str] = []
+        self.heading_parts: list[str] = []
+
+    def _flush(self) -> None:
+        text = "".join(self._current)
+        self._current = []
+        if self._pre_depth:
+            for line in text.split("\n"):
+                if line.strip():
+                    self.lines.append(line.rstrip())
+            return
+        collapsed = " ".join(text.split())
+        if collapsed:
+            self.lines.append(collapsed)
+
+    def handle_starttag(self, tag: str, attrs) -> None:
+        if tag == "head":
+            self._in_head = True
+        elif tag == "title" and self._in_head:
+            self._capture = "title"
+        elif tag in ("h1", "h2", "h3") and not self.heading_parts:
+            self._capture = "heading"
+        if tag in _EPUB_SKIP_TAGS:
+            self._skip_depth += 1
+        if tag == "pre":
+            self._flush()
+            self._pre_depth += 1
+        elif tag in _EPUB_BLOCK_TAGS or tag == "br":
+            self._flush()
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag == "head":
+            self._in_head = False
+        elif tag == "title" and self._capture == "title":
+            self._capture = None
+        elif tag in ("h1", "h2", "h3") and self._capture == "heading":
+            self._capture = None
+        if tag in _EPUB_SKIP_TAGS and self._skip_depth:
+            self._skip_depth -= 1
+        if tag == "pre":
+            self._flush()
+            if self._pre_depth:
+                self._pre_depth -= 1
+        elif tag in _EPUB_BLOCK_TAGS:
+            self._flush()
+
+    def handle_data(self, data: str) -> None:
+        if self._capture == "title":
+            self.title_parts.append(data)
+            return
+        if self._in_head or self._skip_depth:
+            return
+        if self._capture == "heading":
+            self.heading_parts.append(data)
+        self._current.append(data)
+
+    def result(self) -> tuple[str, str]:
+        """(章名, 正文)：章名优先首个标题、次 head title。"""
+        self._flush()
+        heading = " ".join("".join(self.heading_parts).split())
+        title = " ".join("".join(self.title_parts).split())
+        return heading or title, "\n".join(self.lines)
+
+
+def _decode_epub_doc(data: bytes) -> str:
+    """章节字节 → 文本：BOM 嗅探（UTF-32/16/8），余 utf-8。"""
+    if data.startswith((b"\xff\xfe\x00\x00", b"\x00\x00\xfe\xff")):
+        return data.decode("utf-32", errors="replace")
+    if data.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return data.decode("utf-16", errors="replace")
+    return data.decode("utf-8-sig", errors="replace")
+
+
+def _epub_member_bytes(
+    bundle: zipfile.ZipFile, name: str, max_bytes: int
+) -> bytes | None:
+    """读一个成员（声明+流式双封顶），失败回 None。"""
+    try:
+        info = bundle.getinfo(name)
+    except KeyError:
+        return None
+    if info.flag_bits & 0x1 or info.file_size > max_bytes:
+        return None
+    try:
+        with bundle.open(info) as source:
+            data = source.read(max_bytes + 1)
+    except (OSError, RuntimeError, EOFError, zipfile.BadZipFile):
+        return None
+    return data if len(data) <= max_bytes else None
+
+
+def _local_tag(tag: str) -> str:
+    return tag.rsplit("}", 1)[-1]
+
+
+def _epub_spine_names(bundle: zipfile.ZipFile) -> list[str]:
+    """container.xml → OPF → spine 阅读序的章节成员名。
+
+    任一步失败回 []，调用方回落自然序。nav 目录
+    文档与 linear=no 辅助页（封面/版权页多在此）
+    不进正文队列；href 相对 OPF 目录解析、去片段。
+    """
+    container = _epub_member_bytes(
+        bundle, "META-INF/container.xml", _EPUB_META_MAX_BYTES
+    )
+    if container is None:
+        return []
+    try:
+        root = ElementTree.fromstring(container)
+    except ElementTree.ParseError:
+        return []
+    opf_name = ""
+    for element in root.iter():
+        if _local_tag(element.tag) == "rootfile":
+            opf_name = element.get("full-path", "")
+            break
+    if not opf_name:
+        return []
+    opf = _epub_member_bytes(bundle, opf_name, _EPUB_META_MAX_BYTES)
+    if opf is None:
+        return []
+    try:
+        root = ElementTree.fromstring(opf)
+    except ElementTree.ParseError:
+        return []
+    manifest: dict[str, tuple[str, str, str]] = {}
+    spine: list[tuple[str, str]] = []
+    for element in root.iter():
+        tag = _local_tag(element.tag)
+        if tag == "item" and element.get("id"):
+            manifest[element.get("id", "")] = (
+                element.get("href", ""),
+                element.get("media-type", ""),
+                element.get("properties", ""),
+            )
+        elif tag == "itemref" and element.get("idref"):
+            spine.append((element.get("idref", ""), element.get("linear", "")))
+    opf_dir = posixpath.dirname(opf_name)
+    names: list[str] = []
+    for idref, linear in spine:
+        if linear == "no":
+            continue
+        href, media_type, properties = manifest.get(idref, ("", "", ""))
+        if not href or "nav" in properties.split():
+            continue
+        if media_type and media_type != "application/xhtml+xml":
+            continue
+        href = unquote(href.split("#", 1)[0])
+        if not href.lower().endswith(_EPUB_DOC_SUFFIXES):
+            continue
+        name = posixpath.normpath(posixpath.join(opf_dir, href))
+        if name.startswith("../") or name == "..":
+            continue
+        if name not in names:
+            names.append(name)
+    return names
+
+
+def _epub_fallback_names(bundle: zipfile.ZipFile) -> list[str]:
+    """OPF 不可用时：包内 XHTML 自然序（救畸形书）。
+
+    nav/toc 目录文档按名跳过（目录不是正文）；
+    隐藏段与加密成员同压缩包口径跳过。
+    """
+    names = []
+    for info in bundle.infolist():
+        if info.is_dir() or info.flag_bits & 0x1:
+            continue
+        name = _zip_member_name(info)
+        lowered = name.lower()
+        if not lowered.endswith(_EPUB_DOC_SUFFIXES):
+            continue
+        parts = name.replace("\\", "/").split("/")
+        if any(part.startswith(".") for part in parts):
+            continue
+        stem = parts[-1].rsplit(".", 1)[0].lower()
+        if stem in ("nav", "toc"):
+            continue
+        names.append(name)
+    names.sort(key=natural_sort_key)
+    return names
+
+
+def _epub_chapter_filename(index: int, title: str, member_name: str) -> str:
+    """章节缓存文件名：序号保阅读序 + 章名可读。
+
+    章名清洗路径分隔/控制字符并截断；无章名用
+    成员主干。序号三位起、自然序下 1000 章后
+    仍有序（缓存复用按自然序回放）。
+    """
+    cleaned = "".join(
+        ch if ch not in '/\\:*?"<>|' and ch.isprintable() else " " for ch in title
+    )
+    cleaned = " ".join(cleaned.split()).strip(". ")[:60].strip()
+    if not cleaned:
+        stem = member_name.replace("\\", "/").rsplit("/", 1)[-1]
+        cleaned = stem.rsplit(".", 1)[0] or "章节"
+    return f"{index:03d} {cleaned}.txt"
+
+
+def _expand_epub(book: Path, budget: list[int]) -> list[tuple[str, str]]:
+    """展开一个 .epub → [(text, 章节 txt file_url)]。
+
+    与压缩包同缓存/封顶口径（ADR-870）：章节按
+    spine 阅读序抽纯文本落缓存，空章节跳过；坏
+    书/无正文回 []，调用方按空包口径承接（拖放
+    拒绝、命令行明说、对话框失败信号）。成员扫
+    描与文件夹共用 4096 预算。
+    """
+    cache = _zip_cache_dir(book, "typetype-import-epub")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    try:
+        bundle = zipfile.ZipFile(book)
+    except (OSError, zipfile.BadZipFile):
+        return []
+    chapters: list[tuple[tuple[str, ...], str, int, object]] = []
+    with bundle:
+        names = _epub_spine_names(bundle) or _epub_fallback_names(bundle)
+        for name in names:
+            if budget[0] <= 0:
+                break
+            budget[0] -= 1
+            data = _epub_member_bytes(bundle, name, _MAX_ZIP_MEMBER_BYTES)
+            if data is None:
+                continue
+            extractor = _XhtmlTextExtractor()
+            try:
+                extractor.feed(_decode_epub_doc(data))
+                extractor.close()
+            except Exception:  # noqa: BLE001 - 畸形章节不拖垮整书
+                continue
+            title, text = extractor.result()
+            if not text.strip():
+                continue
+            filename = _epub_chapter_filename(len(chapters) + 1, title, name)
+            payload = (text + "\n").encode("utf-8")
+            chapters.append(
+                ((filename,), "text", len(payload), lambda p=payload: io.BytesIO(p))
+            )
+    if not chapters:
+        return []
+    extracted = _extract_archive_members(cache, chapters)
+    if not extracted:
+        return []
+    # _extract_archive_members 回解压序即阅读序，
+    # 不再按深度/自然序重排（序号前缀已保序）。
+    return [(kind, cache.joinpath(*parts).as_uri()) for kind, parts in extracted]
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -577,6 +918,16 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
                 continue
             expand = _expand_zip if path.lower().endswith(ZIP_SUFFIXES) else _expand_tar
             for kind, expanded_url in expand(Path(path), budget):
+                accept(kind, expanded_url, expanded=True)
+                if all_full():
+                    break
+            continue
+        if mode is not None and path.lower().endswith(EPUB_SUFFIXES):
+            # ADR-870：电子书章节展开进文本组（占电子
+            # 书在队列中的位置）；不存在的无从展开。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_epub(Path(path), budget):
                 accept(kind, expanded_url, expanded=True)
                 if all_full():
                     break
