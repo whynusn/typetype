@@ -33,7 +33,9 @@ file: URL 列表 → [(kind, urls)] 分组，目录判定先于后缀
   移走时预览报错推进，与 ADR-857 之前一致）；存在
   但既非普通文件也非目录（FIFO/设备）不收。
 
-压缩包展开（ADR-865）：.zip 与文件夹同口径——包内
+压缩包展开（ADR-865/866）：.zip 与 tar 家族
+（.tar/.tar.gz/.tgz/.tar.bz2/.tbz2/.tar.xz/.txz，
+stdlib tarfile 透明解压）与文件夹同口径——包内
 可认文件（文本/字体/快照）展开进同一分组封顶，下游
 预览/入库/干跑零改动。成员不是本地文件，分类时把
 收下的成员解压到系统临时目录的缓存子目录（按包的
@@ -48,13 +50,16 @@ file: URL 列表 → [(kind, urls)] 分组，目录判定先于后缀
 成员路径逐段校验（绝对路径/``..``/空段拒绝），解压
 目标恒在缓存目录内。缓存子目录 7 天未用在下次解压
 时顺手清掉。坏包/空包（无可认成员）回无组，拖放
-拒绝、命令行明说，不弹空预览。
+拒绝、命令行明说，不弹空预览。tar 成员只认普通
+文件（符号/硬链接、设备、FIFO 跳过），``./`` 前缀
+（GNU tar 常见形）归一剥掉；嵌套压缩包不递归。
 """
 
 import hashlib
 import os
 import shutil
 import stat
+import tarfile
 import tempfile
 import time
 import zipfile
@@ -79,9 +84,22 @@ IMPORT_KIND_CAPS = {"text": 20, "font": 100, "snapshot": 20}
 _MAX_INPUT_URLS = 192
 _MAX_SCAN_ENTRIES = 4096
 _MAX_DEPTH = 4
-# 压缩包后缀（ADR-865）：只认 .zip（stdlib zipfile
-# 零依赖；.7z/.rar 无 stdlib 解码，不引入新依赖）。
-ARCHIVE_SUFFIXES = (".zip",)
+# 压缩包后缀（ADR-865/866）：.zip 与 tar 家族
+# （stdlib zipfile/tarfile 零依赖，tar 的 gz/bz2/xz
+# 压缩层 tarfile 透明解；.7z/.rar/.tar.zst 无
+# stdlib 解码，不引入新依赖）。
+ZIP_SUFFIXES = (".zip",)
+TAR_SUFFIXES = (
+    ".tar",
+    ".tar.gz",
+    ".tgz",
+    ".tar.bz2",
+    ".tbz2",
+    ".tbz",
+    ".tar.xz",
+    ".txz",
+)
+ARCHIVE_SUFFIXES = ZIP_SUFFIXES + TAR_SUFFIXES
 _MAX_ZIP_MEMBER_BYTES = 64 * 1024 * 1024
 _MAX_ZIP_TOTAL_BYTES = 64 * 1024 * 1024
 _ZIP_CACHE_MAX_AGE = 7 * 24 * 3600
@@ -175,15 +193,18 @@ def _zip_member_name(info: zipfile.ZipInfo) -> str:
         return name
 
 
-def _zip_member_rel(name: str) -> tuple[str, ...] | None:
+def _archive_member_rel(name: str) -> tuple[str, ...] | None:
     """成员名 → 安全相对路径段，不合口径回 None。
 
     绝对路径、``..``、空段、隐藏段（含 __MACOSX 的
     ``._`` 资源叉）一律拒绝；深度与文件夹同口径
-    （至多 4 层子目录）。
+    （至多 4 层子目录）。tar 的 ``./`` 前缀（GNU tar
+    常见形）归一剥掉，剥完为空拒绝。
     """
     normalized = name.replace("\\", "/")
-    if normalized.startswith("/") or normalized.endswith("/"):
+    while normalized.startswith("./"):
+        normalized = normalized[2:]
+    if not normalized or normalized.startswith("/") or normalized.endswith("/"):
         return None
     parts = tuple(normalized.split("/"))
     if len(parts) - 1 > _MAX_DEPTH:
@@ -194,7 +215,9 @@ def _zip_member_rel(name: str) -> tuple[str, ...] | None:
     return parts
 
 
-def _zip_cache_dir(archive: Path) -> Path | None:
+def _zip_cache_dir(
+    archive: Path, root_name: str = "typetype-import-zip"
+) -> Path | None:
     """压缩包解压缓存目录（路径+mtime+大小作键）。"""
     try:
         info = archive.stat()
@@ -202,7 +225,7 @@ def _zip_cache_dir(archive: Path) -> Path | None:
         return None
     key_source = f"{archive.resolve()}|{info.st_mtime_ns}|{info.st_size}"
     key = hashlib.sha256(key_source.encode("utf-8")).hexdigest()[:32]
-    return Path(tempfile.gettempdir()) / "typetype-import-zip" / key
+    return Path(tempfile.gettempdir()) / root_name / key
 
 
 def _prune_zip_cache(root: Path) -> None:
@@ -220,6 +243,139 @@ def _prune_zip_cache(root: Path) -> None:
             continue
 
 
+def _cached_archive_members(cache: Path) -> list[tuple[str, str]] | None:
+    """缓存已完整解压时回成员分组；未缓存回 None。"""
+    marker = cache / ".complete"
+    if not marker.is_file():
+        return None
+    try:
+        os.utime(cache)
+    except OSError:
+        pass
+    found = []
+    for path in cache.rglob("*"):
+        if path.is_file() and path != marker:
+            kind = _kind_for_name(path.name)
+            if kind:
+                rel = path.relative_to(cache)
+                found.append(
+                    (len(rel.parts) - 1, natural_sort_key(rel.as_posix()), kind, path)
+                )
+    found.sort(key=lambda item: (item[0], item[1]))
+    return [(kind, path.as_uri()) for _d, _k, kind, path in found]
+
+
+def _extract_archive_members(cache, members):
+    """把成员流解压进 staging 再原子落缓存。
+
+    members: [(parts, kind, declared_size, open_fn)]，
+    open_fn() 回可读二进制流或 None。单成员/单包
+    解压总量封顶与 zip 同口径（声明先筛、流式计数）。
+    回 [(kind, parts)]（解压序）或 None（无成员/失败）。
+    """
+    staging = cache.with_name(f"{cache.name}.tmp-{os.getpid()}")
+    shutil.rmtree(staging, ignore_errors=True)
+    extracted: dict[tuple[str, ...], str] = {}
+    total = 0
+    try:
+        for parts, kind, declared, open_fn in members:
+            if declared > _MAX_ZIP_MEMBER_BYTES:
+                continue
+            if total + declared > _MAX_ZIP_TOTAL_BYTES:
+                continue
+            target = staging.joinpath(*parts)
+            target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            written = 0
+            try:
+                source = open_fn()
+                if source is None:
+                    continue
+                with source, open(target, "wb") as sink:
+                    while chunk := source.read(1024 * 1024):
+                        written += len(chunk)
+                        if written > _MAX_ZIP_MEMBER_BYTES:
+                            break
+                        sink.write(chunk)
+            except (
+                OSError,
+                RuntimeError,
+                EOFError,
+                zipfile.BadZipFile,
+                tarfile.TarError,
+            ):
+                target.unlink(missing_ok=True)
+                continue
+            if written > _MAX_ZIP_MEMBER_BYTES:
+                target.unlink(missing_ok=True)
+                continue
+            total += written
+            extracted[parts] = kind  # 同名成员后者覆盖
+        if not extracted:
+            shutil.rmtree(staging, ignore_errors=True)
+            return None
+        os.close(os.open(staging / ".complete", os.O_CREAT | os.O_WRONLY, 0o600))
+        cache.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        _prune_zip_cache(cache.parent)
+        try:
+            os.replace(staging, cache)
+        except OSError:
+            # 并发分类已先落同一缓存：用已有的那份。
+            shutil.rmtree(staging, ignore_errors=True)
+            if not (cache / ".complete").is_file():
+                return None
+    except OSError:
+        shutil.rmtree(staging, ignore_errors=True)
+        return None
+    return [(kind, parts) for parts, kind in extracted.items()]
+
+
+def _expand_tar(archive: Path, budget: list[int]) -> list[tuple[str, str]]:
+    """展开一个 tar 家族包 → [(kind, file_url)]。
+
+    与 .zip 同口径（ADR-866）：只认普通文件成员，
+    符号/硬链接、设备、FIFO 跳过；成员按包内序流式
+    解压（gz/bz2/xz 不回退寻道），结果按深度+自然序。
+    """
+    cache = _zip_cache_dir(archive, "typetype-import-tar")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    try:
+        bundle = tarfile.open(archive, "r:*")
+    except (OSError, tarfile.TarError, EOFError):
+        return []
+
+    def members():
+        # 边迭代边解压：gz/bz2/xz 流不回退寻道重解。
+        for info in bundle:
+            if budget[0] <= 0:
+                break
+            budget[0] -= 1
+            if not info.isfile():
+                continue
+            parts = _archive_member_rel(info.name)
+            if parts is None:
+                continue
+            kind = _kind_for_name(parts[-1])
+            if not kind:
+                continue
+            yield (parts, kind, info.size, lambda i=info: bundle.extractfile(i))
+
+    with bundle:
+        try:
+            extracted = _extract_archive_members(cache, members())
+        except (OSError, tarfile.TarError, EOFError):
+            return []
+    if not extracted:
+        return []
+    extracted.sort(
+        key=lambda item: (len(item[1]) - 1, natural_sort_key("/".join(item[1])))
+    )
+    return [(kind, cache.joinpath(*parts).as_uri()) for kind, parts in extracted]
+
+
 def _expand_zip(archive: Path, budget: list[int]) -> list[tuple[str, str]]:
     """展开一个 .zip → [(kind, file_url)]（排序后、未封顶）。
 
@@ -229,28 +385,9 @@ def _expand_zip(archive: Path, budget: list[int]) -> list[tuple[str, str]]:
     cache = _zip_cache_dir(archive)
     if cache is None:
         return []
-    marker = cache / ".complete"
-    if marker.is_file():
-        try:
-            os.utime(cache)
-        except OSError:
-            pass
-        found = []
-        for path in cache.rglob("*"):
-            if path.is_file() and path != marker:
-                kind = _kind_for_name(path.name)
-                if kind:
-                    rel = path.relative_to(cache)
-                    found.append(
-                        (
-                            len(rel.parts) - 1,
-                            natural_sort_key(rel.as_posix()),
-                            kind,
-                            path,
-                        )
-                    )
-        found.sort(key=lambda item: (item[0], item[1]))
-        return [(kind, path.as_uri()) for _d, _k, kind, path in found]
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
     try:
         bundle = zipfile.ZipFile(archive)
     except (OSError, zipfile.BadZipFile):
@@ -266,7 +403,7 @@ def _expand_zip(archive: Path, budget: list[int]) -> list[tuple[str, str]]:
             mode = (info.external_attr >> 16) & 0o170000
             if mode == 0o120000:  # 符号链接成员不跟随
                 continue
-            parts = _zip_member_rel(_zip_member_name(info))
+            parts = _archive_member_rel(_zip_member_name(info))
             if parts is None:
                 continue
             kind = _kind_for_name(parts[-1])
@@ -280,48 +417,15 @@ def _expand_zip(archive: Path, budget: list[int]) -> list[tuple[str, str]]:
                 natural_sort_key("/".join(item[0])),
             ),
         )
-        staging = cache.with_name(f"{cache.name}.tmp-{os.getpid()}")
-        shutil.rmtree(staging, ignore_errors=True)
-        extracted: list[tuple[str, str]] = []
-        total = 0
-        try:
-            for parts, (kind, info) in ordered:
-                if total + info.file_size > _MAX_ZIP_TOTAL_BYTES:
-                    continue
-                target = staging.joinpath(*parts)
-                target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-                written = 0
-                try:
-                    with bundle.open(info) as source, open(target, "wb") as sink:
-                        while chunk := source.read(1024 * 1024):
-                            written += len(chunk)
-                            if written > _MAX_ZIP_MEMBER_BYTES:
-                                break
-                            sink.write(chunk)
-                except (OSError, RuntimeError, zipfile.BadZipFile):
-                    target.unlink(missing_ok=True)
-                    continue
-                if written > _MAX_ZIP_MEMBER_BYTES:
-                    target.unlink(missing_ok=True)
-                    continue
-                total += written
-                extracted.append((kind, parts))
-            if not extracted:
-                shutil.rmtree(staging, ignore_errors=True)
-                return []
-            os.close(os.open(staging / ".complete", os.O_CREAT | os.O_WRONLY, 0o600))
-            cache.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-            _prune_zip_cache(cache.parent)
-            try:
-                os.replace(staging, cache)
-            except OSError:
-                # 并发分类已先落同一缓存：用已有的那份。
-                shutil.rmtree(staging, ignore_errors=True)
-                if not marker.is_file():
-                    return []
-        except OSError:
-            shutil.rmtree(staging, ignore_errors=True)
-            return []
+        extracted = _extract_archive_members(
+            cache,
+            [
+                (parts, kind, info.file_size, lambda i=info: bundle.open(i))
+                for parts, (kind, info) in ordered
+            ],
+        )
+    if not extracted:
+        return []
     return [(kind, cache.joinpath(*parts).as_uri()) for kind, parts in extracted]
 
 
@@ -377,12 +481,13 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
         if mode is not None and not stat.S_ISREG(mode):
             continue
         if mode is not None and path.lower().endswith(ARCHIVE_SUFFIXES):
-            # ADR-865：压缩包与文件夹同口径展开（解压
-            # 缓存文件占压缩包在队列中的位置）；不存在
-            # 的 .zip 无从展开、不按后缀照收。
+            # ADR-865/866：压缩包与文件夹同口径展开
+            # （解压缓存文件占压缩包在队列中的位置）；
+            # 不存在的包无从展开、不按后缀照收。
             if not os.path.isabs(path):
                 continue
-            for kind, expanded_url in _expand_zip(Path(path), budget):
+            expand = _expand_zip if path.lower().endswith(ZIP_SUFFIXES) else _expand_tar
+            for kind, expanded_url in expand(Path(path), budget):
                 accept(kind, expanded_url, expanded=True)
                 if all_full():
                     break

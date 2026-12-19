@@ -135,7 +135,7 @@ def test_cli_zip_accepted_and_empty_archive_explained(tmp_path):
     assert decision.exit_code == 2
     assert "压缩包里没有可导入的文件" in decision.stderr
     usage = usage_text("0.0.0")
-    assert ".zip 压缩包" in usage
+    assert ".zip/.tar" in usage
 
 
 def test_cli_zip_cap_explained(tmp_path):

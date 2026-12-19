@@ -1247,9 +1247,10 @@ def test_no_unguarded_read_open_in_product_code() -> None:
         ("src/backend/integration/qt_local_text_loader.py", "text_file", None),
         # 网络 opener，非文件系统
         ("src/backend/ott_sdk/http_body.py", "opener", None),
-        # ADR-865：zip 成员流（包已 stat 判定普通文件）+
-        # 解压写自有 staging 缓存文件
+        # ADR-865/866：zip/tar 成员流（包已 stat 判定
+        # 普通文件）+ 解压写自有 staging 缓存文件
         ("src/backend/utils/import_expand.py", "bundle", None),
+        ("src/backend/utils/import_expand.py", "tarfile", "r:*"),
         ("src/backend/utils/import_expand.py", None, "wb"),
     }
     found = 0

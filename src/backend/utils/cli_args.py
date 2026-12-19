@@ -165,7 +165,7 @@ def usage_text(version: str) -> str:
         "  -V, --version    显示版本并退出\n"
         "文件: 文本 .txt/.md/.markdown（至多 20 个）、字体 .ttf/.otf/.ttc\n"
         "  （至多 100 个）、快照 .json（至多 20 个），或装有这些文件的文件夹/\n"
-        "  .zip 压缩包（各至多 20 个）\n"
+        "  .zip/.tar/.tar.gz 等压缩包（各至多 20 个）\n"
         "  （路径或 file 地址），启动后按拖放同路分组导入；也可给\n"
         "  仓库订阅链接（GitHub/Gitee/GitLab 仓库或 ott-repo.json\n"
         "  地址，至多 20 个），启动后逐个打开添加订阅并预览，\n"
@@ -194,7 +194,7 @@ def _error(version: str, message: str) -> CliDecision:
 # 直给文件夹上限：展开内容另有分类封顶与扫盘预算，
 # 文件夹本身给多了多半是通配误伤，明说退出。
 MAX_OPEN_FOLDERS = 20
-# 直给压缩包上限（ADR-865）：与文件夹同口径。
+# 直给压缩包上限（ADR-865/866）：与文件夹同口径。
 MAX_OPEN_ARCHIVES = 20
 _KIND_LABELS = {
     "text": "文本文件",
@@ -225,7 +225,7 @@ def _open_arg_kind(
     if arg == "-":
         return (
             "",
-            "不支持从标准输入打开，请给文本/字体/快照文件、文件夹、.zip 压缩包或仓库订阅链接",
+            "不支持从标准输入打开，请给文本/字体/快照文件、文件夹、压缩包或仓库订阅链接",
         )
     # 仓库订阅链接（ADR-863）：判定口径单点在 ott_sdk
     # classify_repo_subscription_url，utils 层不得导入
@@ -244,7 +244,7 @@ def _open_arg_kind(
         "file://"
     ):
         return "", (
-            f"不支持的地址: {_echo(arg)}（只支持本地文件/文件夹/.zip 压缩包路径、file 地址或仓库订阅链接）"
+            f"不支持的地址: {_echo(arg)}（只支持本地文件/文件夹/压缩包路径、file 地址或仓库订阅链接）"
         )
     path = file_url_to_path(arg) if arg.lower().startswith("file:") else arg
     if not path:
@@ -283,7 +283,7 @@ def _open_arg_kind(
             return kind, None
     return "", (
         f"不支持的文件类型: {_echo(arg)}"
-        "（只支持 .txt/.md/.markdown 文本、.ttf/.otf/.ttc 字体、.json 快照、文件夹或 .zip 压缩包）"
+        "（只支持 .txt/.md/.markdown 文本、.ttf/.otf/.ttc 字体、.json 快照、文件夹或压缩包）"
     )
 
 
