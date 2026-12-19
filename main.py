@@ -33,6 +33,7 @@ if __name__ == "__main__":
     write_warnings(sanitize_pythonpath())
 
 from dataclasses import dataclass  # noqa: E402
+from pathlib import Path  # noqa: E402
 
 
 def _dispatch_worker(argv: list[str]) -> int | None:
@@ -419,6 +420,29 @@ if __name__ == "__main__":
         _instance_lock_path = None
     _instance_lock = acquire_instance_lock(_instance_lock_path)
     if _instance_lock is None:
+        # ADR-855：已有实例运行时不再只明说退出——把
+        # 文本文件（或无文件 = 请窗口来到前台）投进
+        # 配置目录信箱，运行中实例轮询消费、按拖放
+        # 同路进导入预览；投递成功退出 0，投不进去
+        # 才回落旧口径明说退出 1。
+        from src.backend.utils.instance_inbox import post_instance_request
+
+        _config_dir = (
+            _instance_lock_path.parent if _instance_lock_path is not None else None
+        )
+        if post_instance_request(_config_dir, _cli.open_file):
+            if _cli.open_file is not None:
+                safe_write(
+                    sys.stdout,
+                    "TypeType 已在运行，已把文本文件交给"
+                    "运行中的窗口打开（导入预览确认）。\n",
+                )
+            else:
+                safe_write(
+                    sys.stdout,
+                    "TypeType 已在运行，已请运行中的窗口来到前台。\n",
+                )
+            sys.exit(0)
         safe_write(
             sys.stderr,
             "错误: TypeType 已在运行（同一配置目录），"
@@ -551,12 +575,16 @@ class AppRuntime:
 def bootstrap(
     argv: list[str] | None = None,
     open_file: str | None = None,
+    instance_config_dir: Path | None = None,
 ) -> AppRuntime:
     """构建对象图并加载主窗口（不进入事件循环）。
 
     argv 可传 ``["-platform", "offscreen"]`` 之类参数供离屏自动化使用。
     open_file 是命令行文本文件参数原文（ADR-854，cli_args
     已校验）；主窗口加载后经桥接进导入预览，与拖放同路。
+    instance_config_dir 非 None 时轮询单实例信箱
+    （ADR-855）：只有真持锁的主实例传（main 入口判定），
+    程序化调用默认不轮询、不碰真实配置目录。
     """
     # ADR-754：程序化调用同口径——无显示环境在播种与
     # QApplication 构造（abort）之前抛错；已有实例不拦。
@@ -678,6 +706,37 @@ def bootstrap(
     if open_file:
         bridge.request_open_text_file(open_file)
 
+    # ADR-855：真持锁的主实例轮询单实例信箱——第二次
+    # 启动（文件管理器双击/终端带文件）投递的请求在
+    # 这里消费：窗口来到前台，文件按拖放同路进导入
+    # 预览。启动期间投递的先立即 drain 一次，之后
+    # 500ms 轮询（信箱空时只是一次 listdir）。
+    if instance_config_dir is not None:
+        from PySide6.QtCore import QTimer
+        from PySide6.QtGui import QWindow
+
+        from src.backend.utils.instance_inbox import drain_instance_requests
+
+        def _drain_instance_inbox() -> None:
+            for _request in drain_instance_requests(instance_config_dir):
+                _root = getattr(rin_window, "root_window", None)
+                if _root is not None:
+                    try:
+                        if _root.visibility() == QWindow.Visibility.Minimized:
+                            _root.showNormal()
+                        _root.raise_()
+                        _root.requestActivate()
+                    except Exception:  # noqa: BLE001 - 带前台失败不挡打开文件
+                        pass
+                if _request:
+                    bridge.request_open_text_file(_request)
+
+        _inbox_timer = QTimer(app)
+        _inbox_timer.setInterval(500)
+        _inbox_timer.timeout.connect(_drain_instance_inbox)
+        _inbox_timer.start()
+        _drain_instance_inbox()
+
     return AppRuntime(
         app=app,
         window=rin_window,
@@ -705,8 +764,14 @@ def shutdown(runtime: AppRuntime) -> None:
         theme_manager.clean_up()
 
 
-def main(open_file: str | None = None):
-    runtime = bootstrap(open_file=open_file)
+def main(
+    open_file: str | None = None,
+    instance_config_dir: Path | None = None,
+):
+    runtime = bootstrap(
+        open_file=open_file,
+        instance_config_dir=instance_config_dir,
+    )
     # ADR-752：SIGTERM/SIGINT/SIGHUP 先 quit 走 shutdown flush
     # 再以 128+信号号退出，不再被操作系统直接杀掉丢暂存数据。
     signals = install_graceful_signal_shutdown(runtime.app)
@@ -719,4 +784,16 @@ def main(open_file: str | None = None):
 
 if __name__ == "__main__":
     _cli_decision = globals().get("_cli")
-    main(_cli_decision.open_file if _cli_decision is not None else None)
+    _lock = globals().get("_instance_lock")
+    _lock_path = globals().get("_instance_lock_path")
+    # ADR-855：只有真持锁才轮询信箱——降级放行（锁不可
+    # 用/显式多开）时可能有多个实例，抢消费会把请求
+    # 送进错的窗口，不如不转发。
+    main(
+        _cli_decision.open_file if _cli_decision is not None else None,
+        instance_config_dir=(
+            _lock_path.parent
+            if _lock is not None and _lock.held and _lock_path is not None
+            else None
+        ),
+    )

@@ -871,6 +871,7 @@
 | 852 | [全窗口 Ctrl+V 粘贴文件导入（字体/快照/文本与拖放同路）](./852-clipboard-paste-import.md) | 2026-12-19 | accepted |
 | 853 | [拖入/粘贴仓库链接进添加订阅（预填 + 自动预览）](./853-repo-link-drop-paste.md) | 2026-12-19 | accepted |
 | 854 | [命令行打开文本文件（位置参数进导入预览）](./854-cli-open-text-file.md) | 2026-12-19 | accepted |
+| 855 | [单实例转发（第二次启动把文件交给运行中窗口）](./855-single-instance-forward.md) | 2026-12-19 | accepted |
 
 ---
 

@@ -2448,7 +2448,11 @@ def test_display_preflight_wiring_and_real_probe() -> None:
 
 
 def test_second_instance_exits_1_without_seeding(tmp_path: Path) -> None:
-    """ADR-755：已有实例持锁时第二次启动退出 1 说明原因，零播种。"""
+    """ADR-755/855：已有实例持锁时第二次启动转发后退出 0，零播种。
+
+    ADR-855 前是明说退出 1；现投信箱请运行中窗口来到
+    前台（无文件参数），投递失败才回落退出 1。
+    """
     import os
     import sys
 
@@ -2491,12 +2495,16 @@ def test_second_instance_exits_1_without_seeding(tmp_path: Path) -> None:
         # _run_main_cli 自建 home 覆盖 HOME/XDG 后再套 overrides，
         # 实际生效的是 overrides 指向的 home；播种清单按其自建
         # 目录统计恒空，另行核对真实 home 只有锁文件。
-        assert proc.returncode == 1
-        assert "已在运行" in proc.stderr
-        assert "TYPETYPE_ALLOW_MULTIPLE_INSTANCES=1" in proc.stderr
+        assert proc.returncode == 0
+        assert "已在运行" in proc.stdout
+        assert "来到前台" in proc.stdout
         assert seeded == []
-        files = [p for p in home.rglob("*") if p.is_file()]
-        assert files == [lock_path]
+        files = sorted(p for p in home.rglob("*") if p.is_file())
+        assert lock_path in files
+        requests = [p for p in files if p.name.startswith("request-")]
+        assert len(requests) == 1
+        assert requests[0].parent.name == "instance-inbox"
+        assert len(files) == 2
         assert lock_path.read_text(encoding="utf-8").strip() == str(os.getpid())
     finally:
         held.close()
@@ -2761,9 +2769,9 @@ def test_inherited_state_wiring_before_everything() -> None:
     # CPU 时间上限错误/警告、ADR-780 PATH 相对条目
     # 警告、ADR-781 动态链接器路径警告、ADR-783 相对
     # 临时目录警告、ADR-784 PYTHONEXECUTABLE
-    # 警告同走 safe_write
-    # （4 → 5 → 6 → 7 → 9 → 10 → 11 → 13 → 14 → 15 → 16 → 18 → 19 → 21 → 22 → 23 → 24 → 25）
-    assert len(re.findall(r"safe_write\(\s*sys\.", main_text)) == 25
+    # 警告同走 safe_write，ADR-855 单实例转发两句说明同走
+    # （4 → 5 → 6 → 7 → 9 → 10 → 11 → 13 → 14 → 15 → 16 → 18 → 19 → 21 → 22 → 23 → 24 → 25 → 27）
+    assert len(re.findall(r"safe_write\(\s*sys\.", main_text)) == 27
     # 程序化 bootstrap 不改宿主进程的流与 umask
     bootstrap_text = main_text[main_text.index("def bootstrap(") :]
     assert "ensure_inherited_process_state" not in bootstrap_text
