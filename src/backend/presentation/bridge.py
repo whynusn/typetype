@@ -26,6 +26,7 @@ from ..utils.import_expand import (
     OFFICE_SUFFIXES,
     PDF_SUFFIXES,
     RICH_TEXT_SUFFIXES,
+    SUBTITLE_SUFFIXES,
     IMPORT_KIND_SUFFIXES,
     single_compressed_kind,
 )
@@ -2032,9 +2033,10 @@ class Bridge(QObject):
             or lowered.endswith(OFFICE_SUFFIXES)
             or lowered.endswith(RICH_TEXT_SUFFIXES)
             or lowered.endswith(PDF_SUFFIXES)
+            or lowered.endswith(SUBTITLE_SUFFIXES)
             or single_compressed_kind(path)[0]
         ):
-            # ADR-865/868/870/871/872/873：压缩包/单文件压缩/电子书/办公文档/富文本/PDF
+            # ADR-865/868/870/871/872/873/874：压缩包/单文件压缩/电子书/办公文档/富文本/PDF/字幕
             # 钉绝对地址，分类单点展开。
             return Path(path).resolve().as_uri()
         if any(lowered.endswith(s) for s in IMPORT_KIND_SUFFIXES.values()):
@@ -5528,14 +5530,16 @@ class Bridge(QObject):
         口径进预览，坏文件/无正文同走空预览对。
         ADR-873 过滤器认 .pdf：文字层抽成单个文本
         同口径进预览，加密/扫描型/坏文件同走空预
-        览对。
+        览对。ADR-874 过滤器认 .srt/.vtt/.ass/.ssa：
+        台词抽成单个文本同口径进预览，无台词/坏文
+        件同走空预览对。
         """
         from PySide6.QtWidgets import QFileDialog
 
         dialog = QFileDialog()
         dialog.setFileMode(QFileDialog.FileMode.ExistingFiles)
         dialog.setNameFilter(
-            "文本文件 (*.txt *.md *.markdown *.epub *.docx *.odt *.html *.htm *.xhtml *.rtf *.pdf *.txt.gz *.md.gz *.markdown.gz *.txt.bz2 *.md.bz2 *.markdown.bz2 *.txt.xz *.md.xz *.markdown.xz *.zip *.tar *.tar.gz *.tgz *.tar.bz2 *.tbz2 *.tbz *.tar.xz *.txz)"
+            "文本文件 (*.txt *.md *.markdown *.epub *.docx *.odt *.html *.htm *.xhtml *.rtf *.pdf *.srt *.vtt *.ass *.ssa *.txt.gz *.md.gz *.markdown.gz *.txt.bz2 *.md.bz2 *.markdown.bz2 *.txt.xz *.md.xz *.markdown.xz *.zip *.tar *.tar.gz *.tgz *.tar.bz2 *.tbz2 *.tbz *.tar.xz *.txz)"
         )
         dialog.setWindowTitle("导入文本文件")
         if dialog.exec() and dialog.selectedFiles():

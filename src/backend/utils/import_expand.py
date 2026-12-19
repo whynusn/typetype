@@ -123,6 +123,15 @@ PDF 展开（ADR-873）：.pdf 是课文/教材/电子
 字层）/损坏回空，压缩包内 .pdf 同嵌套先
 例不递归。QtPdf 懒导入：只在真遇到 .pdf
 时加载，--help 与无 PDF 的分类不碰 Qt。
+
+字幕展开（ADR-874）：.srt/.vtt/.ass/.ssa 此前
+全路不认——影视/课程字幕是跟打台词的常见来
+源，改扩展名当 txt 又会把序号、时间轴、样式
+标签一起打进去。只抽台词为单个 .txt 进同一
+缓存口径（typetype-import-subtitle、64MiB 封
+顶、7 天自清），顶层四路、文本对话框、文件
+夹内成员都认；相邻重复台词只留一份（滚动字
+幕逐字重复），压缩包内字幕同嵌套先例不递归。
 """
 
 import bz2
@@ -140,12 +149,17 @@ import tarfile
 import tempfile
 import time
 import zipfile
+from html import unescape as _html_unescape
 from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import unquote, urlparse
 from xml.etree import ElementTree
 
-from .file_read import ensure_regular_file, read_bytes_limited
+from .file_read import (
+    decode_local_text,
+    ensure_regular_file,
+    read_bytes_limited,
+)
 from .text_normalize import natural_sort_key
 
 # kind → 后缀表（与导入对话框过滤器同口径，ADR-847/848）。
@@ -195,6 +209,9 @@ RICH_TEXT_SUFFIXES = (".html", ".htm", ".xhtml", ".rtf")
 # PDF 后缀（ADR-873）：QtPdf（pyside6-addons
 # 已声明依赖）逐页抽文字层为纯文本。
 PDF_SUFFIXES = (".pdf",)
+# 字幕后缀（ADR-874）：纯文本容器装台词+时间
+# 轴/样式，stdlib 手写有界解析零依赖抽台词。
+SUBTITLE_SUFFIXES = (".srt", ".vtt", ".ass", ".ssa")
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -326,6 +343,12 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # ADR-873：夹内 PDF 同顶层口径展开，
                 # 抽出的文本占原文件在夹内排序中的位置。
                 for member_kind, member_url in _expand_pdf(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(SUBTITLE_SUFFIXES):
+                # ADR-874：夹内字幕同顶层口径展开，
+                # 抽出的台词占原文件在夹内排序中的位置。
+                for member_kind, member_url in _expand_subtitle(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -1528,6 +1551,157 @@ def _expand_pdf(document: Path) -> list[tuple[str, str]]:
     return [(kind, cache.joinpath(*parts).as_uri()) for kind, parts in extracted]
 
 
+# ---- 字幕展开（ADR-874） ----
+
+# 时间轴行（SRT 逗号毫秒 / VTT 点毫秒、小时可省）。
+_SUBTITLE_TIMING_RE = re.compile(r"^\d{1,3}:\d{2}(?::\d{2})?[.,]\d{1,3}\s*-->")
+_SUBTITLE_TAG_RE = re.compile(r"<[^>]*>")
+_SUBTITLE_OVERRIDE_RE = re.compile(r"\{[^}]*\}")
+
+
+def _clean_cue_text(raw: str) -> list[str]:
+    """一条字幕的原始文本 → 台词行（剥标签/特效码）。
+
+    HTML 形标签（<i>/<font>/<v 名字>/VTT 内嵌时间戳）、
+    ASS 特效覆写块 {\\an8}、实体转义都不进正文；
+    空行不进（同电子书/办公文档口径）。
+    """
+    text = _SUBTITLE_OVERRIDE_RE.sub("", raw)
+    text = _SUBTITLE_TAG_RE.sub("", text)
+    text = _html_unescape(text)
+    return [line.strip() for line in text.splitlines() if line.strip()]
+
+
+def _srt_vtt_lines(text: str, *, vtt: bool) -> list[str]:
+    """SRT/VTT → 台词行：只取时间轴行之后的正文。
+
+    序号、cue 标识、时间轴与 VTT 的 WEBVTT 头、
+    NOTE/STYLE/REGION 块不进正文；无时间轴的块
+    不是一条字幕，跳过（畸形块不拖垮整份）。
+    """
+    lines: list[str] = []
+    for block in re.split(r"\n[ \t]*\n", text.replace("\r\n", "\n")):
+        block_lines = [line for line in block.split("\n") if line.strip()]
+        if not block_lines:
+            continue
+        if vtt and block_lines[0].split(None, 1)[0] in (
+            "WEBVTT",
+            "NOTE",
+            "STYLE",
+            "REGION",
+        ):
+            continue
+        timing = next(
+            (
+                index
+                for index, line in enumerate(block_lines)
+                if _SUBTITLE_TIMING_RE.match(line.strip())
+            ),
+            None,
+        )
+        if timing is None:
+            continue
+        lines.extend(_clean_cue_text("\n".join(block_lines[timing + 1 :])))
+    return lines
+
+
+def _ass_lines(text: str) -> list[str]:
+    """ASS/SSA → 台词行：只取 [Events] 的 Dialogue。
+
+    Text 列位置按 Format 行判定（列序各工具不一），
+    缺 Format 时按标准列序（Text 第 10 列）；Comment
+    行与样式/字体段不进正文。\\N/\\n 是行内换行、
+    \\h 是硬空格，特效覆写块由 _clean_cue_text 剥。
+    """
+    lines: list[str] = []
+    in_events = False
+    text_index = 9
+    field_count = 10
+    for raw_line in text.replace("\r\n", "\n").split("\n"):
+        line = raw_line.strip()
+        if line.startswith("[") and line.endswith("]"):
+            in_events = line.lower() == "[events]"
+            continue
+        if not in_events:
+            continue
+        if line.lower().startswith("format:"):
+            fields = [field.strip().lower() for field in line[7:].split(",")]
+            if "text" in fields:
+                text_index = fields.index("text")
+                field_count = len(fields)
+            continue
+        if not line.lower().startswith("dialogue:"):
+            continue
+        parts = line[9:].split(",")
+        if len(parts) <= text_index:
+            continue
+        if len(parts) > field_count:
+            # 台词本身含逗号：多出的段并回 Text 列
+            # （Text 在末列是常态，非末列同样成立）。
+            excess = len(parts) - field_count
+            parts[text_index : text_index + excess + 1] = [
+                ",".join(parts[text_index : text_index + excess + 1])
+            ]
+        cue = (
+            parts[text_index]
+            .replace("\\N", "\n")
+            .replace("\\n", "\n")
+            .replace("\\h", " ")
+        )
+        lines.extend(_clean_cue_text(cue))
+    return lines
+
+
+def _expand_subtitle(document: Path) -> list[tuple[str, str]]:
+    """展开一个字幕文件 → [(text, 抽出 txt 的 URL)]。
+
+    与 PDF 同缓存/封顶口径（ADR-874）：台词抽成单个
+    纯文本 .txt（文件名取原文件主干），序号/时间轴/
+    样式标签不进正文，相邻完全相同的台词行只留一
+    份（滚动字幕同一句逐字重复多条，重复打无意义；
+    非相邻的重复台词照留）。编码走本地文本单点
+    decode_local_text（BOM → utf-8 → gb18030，中文
+    字幕常见 GBK/UTF-16）。坏文件/无台词/超 64MiB
+    回 []，调用方按空包口径承接。
+    """
+    suffix = document.suffix.lower()
+    if suffix not in SUBTITLE_SUFFIXES:
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-subtitle")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_MEMBER_BYTES)
+        text = decode_local_text(data)
+    except (OSError, UnicodeDecodeError):
+        return []
+    if suffix in (".ass", ".ssa"):
+        cue_lines = _ass_lines(text)
+    else:
+        cue_lines = _srt_vtt_lines(text, vtt=suffix == ".vtt")
+    lines: list[str] = []
+    for line in cue_lines:
+        if not lines or lines[-1] != line:
+            lines.append(line)
+    if not lines:
+        return []
+    stem = "".join(
+        ch if ch not in '/\\:*?"<>|' and ch.isprintable() else " "
+        for ch in document.stem
+    )
+    filename = (" ".join(stem.split()).strip(". ")[:80].strip() or "字幕") + ".txt"
+    payload = ("\n".join(lines) + "\n").encode("utf-8")
+    extracted = _extract_archive_members(
+        cache, [((filename,), "text", len(payload), lambda: io.BytesIO(payload))]
+    )
+    if not extracted:
+        return []
+    return [(kind, cache.joinpath(*parts).as_uri()) for kind, parts in extracted]
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -1626,6 +1800,15 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_pdf(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(SUBTITLE_SUFFIXES):
+            # ADR-874：字幕台词抽成单个文本进文本组
+            # （占原文件在队列中的位置）；不存在的无
+            # 从展开、不按后缀照收（同电子书）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_subtitle(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:

@@ -890,6 +890,7 @@
 | 871 | [.docx/.odt 办公文档抽正文导入](./871-office-import.md) | 2026-12-20 | accepted |
 | 872 | [.html/.htm/.xhtml 网页与 .rtf 抽正文导入](./872-rich-text-import.md) | 2026-12-20 | accepted |
 | 873 | [.pdf 抽文字层导入](./873-pdf-import.md) | 2026-12-20 | accepted |
+| 874 | [.srt/.vtt/.ass/.ssa 字幕抽台词导入](./874-subtitle-import.md) | 2026-12-20 | accepted |
 
 ---
 
