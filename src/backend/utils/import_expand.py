@@ -62,6 +62,14 @@ foo.gz 内层无类不猜），stdlib gzip/bz2/lzma 解压
 封顶流式计数）。顶层拖入/粘贴/命令行/转发/对话框
 与文件夹内成员都认；压缩包内成员是嵌套压缩，同
 嵌套 .zip 先例不递归。
+
+文件夹内压缩包（ADR-869）：文件夹不是压缩容器，
+夹内的 .zip/tar 家族同顶层口径展开（与夹内单文件
+压缩 ADR-868 同理），成员占压缩包在夹内排序中的
+位置、包内序保持展开函数的深度+自然序；成员扫描
+与文件夹共用同一 4096 目录项预算，隐藏/符号链接
+压缩包随夹内规则跳过，坏包/空包静默跳过不拖垮
+同夹其他文件。压缩包内的嵌套压缩包仍不递归。
 """
 
 import bz2
@@ -200,18 +208,31 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 continue
             kind = _kind_for_name(entry.name)
             path = Path(entry.path)
-            url = path.as_uri()
-            if not kind:
-                # ADR-868：夹内单文件压缩同口径解压收下。
-                expanded = _expand_single_compressed(path)
-                if not expanded:
-                    continue
-                kind, url = expanded[0]
             try:
                 rel = path.relative_to(root).as_posix()
             except ValueError:
                 rel = entry.name
-            found.append((depth, natural_sort_key(rel), kind, url))
+            key = natural_sort_key(rel)
+            if kind:
+                found.append((depth, key, kind, path.as_uri()))
+                continue
+            if entry.name.lower().endswith(ARCHIVE_SUFFIXES):
+                # ADR-869：夹内压缩包同顶层口径展开，成员
+                # 占压缩包的位置（同 depth+key，稳定排序
+                # 保持包内深度+自然序），扫描共用预算。
+                expand = (
+                    _expand_zip
+                    if entry.name.lower().endswith(ZIP_SUFFIXES)
+                    else _expand_tar
+                )
+                for member_kind, member_url in expand(path, budget):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            # ADR-868：夹内单文件压缩同口径解压收下。
+            expanded = _expand_single_compressed(path)
+            if expanded:
+                member_kind, member_url = expanded[0]
+                found.append((depth, key, member_kind, member_url))
     found.sort(key=lambda item: (item[0], item[1]))
     return [(kind, url) for _depth, _key, kind, url in found]
 
