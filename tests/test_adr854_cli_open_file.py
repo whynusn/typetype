@@ -85,7 +85,8 @@ def test_missing_file_exit_2(tmp_path):
 
 
 def test_unsupported_type_exit_2(tmp_path):
-    target = _text_file(tmp_path, "a.pdf")
+    # ADR-873 起 .pdf 已认抽文字层，不支持类型例子换 .xyz。
+    target = _text_file(tmp_path, "a.xyz")
     decision = evaluate_cli_args([str(target)], "0.0.0")
     assert decision.exit_code == 2
     assert "不支持的文件类型" in decision.stderr

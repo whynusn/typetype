@@ -70,6 +70,7 @@ from .import_expand import (
     ARCHIVE_SUFFIXES,
     EPUB_SUFFIXES,
     OFFICE_SUFFIXES,
+    PDF_SUFFIXES,
     RICH_TEXT_SUFFIXES,
     IMPORT_KIND_CAPS,
     IMPORT_KIND_SUFFIXES,
@@ -173,7 +174,8 @@ def usage_text(version: str) -> str:
         "  压缩一层（.txt.gz/.ttf.xz/.json.bz2，内层后缀定类）；\n"
         "  电子书 .epub 按章节展开为文本（至多 20 本）、\n"
         "  办公文档 .docx/.odt 抽正文为文本（至多 20 个）、\n"
-        "  网页 .html/.htm/.xhtml 与 .rtf 抽正文为文本（至多 20 个）\n"
+        "  网页 .html/.htm/.xhtml 与 .rtf 抽正文为文本（至多 20 个）、\n"
+        "  .pdf 抽文字层为文本（至多 20 个）\n"
         "  （路径或 file 地址），启动后按拖放同路分组导入；也可给\n"
         "  仓库订阅链接（GitHub/Gitee/GitLab 仓库或 ott-repo.json\n"
         "  地址，至多 20 个），启动后逐个打开添加订阅并预览，\n"
@@ -322,6 +324,18 @@ def _open_arg_kind(
                 "（.html/.htm/.xhtml 网页与 .rtf 抽正文，损坏或只有脚本/样式的文件读不出正文）"
             )
         return "richtext", None
+    if lowered.endswith(PDF_SUFFIXES):
+        # ADR-873：PDF 与富文本同口径预扫分类单
+        # 点，加密/扫描型/坏文件明说退出。
+        document = Path(path)
+        if not document.is_absolute():
+            document = document.resolve()
+        if not classify_import_urls([document.as_uri()]):
+            return "", (
+                f"PDF 里没有可导入的文本: {_echo(arg)}"
+                "（.pdf 抽文字层，加密、扫描图片型或损坏的 PDF 读不出正文）"
+            )
+        return "pdf", None
     single_kind, _inner = single_compressed_kind(path)
     if single_kind:
         # ADR-868：单文件压缩预扫分类单点解压，坏流
@@ -341,7 +355,7 @@ def _open_arg_kind(
             return kind, None
     return "", (
         f"不支持的文件类型: {_echo(arg)}"
-        "（只支持 .txt/.md/.markdown 文本、.ttf/.otf/.ttc 字体、.json 快照、.epub 电子书、.docx/.odt 办公文档、.html/.htm/.xhtml 网页、.rtf 富文本、文件夹或压缩包）"
+        "（只支持 .txt/.md/.markdown 文本、.ttf/.otf/.ttc 字体、.json 快照、.epub 电子书、.docx/.odt 办公文档、.html/.htm/.xhtml 网页、.rtf 富文本、.pdf、文件夹或压缩包）"
     )
 
 
@@ -389,7 +403,7 @@ def evaluate_cli_args(
             MAX_OPEN_FOLDERS
             if kind == "folder"
             else MAX_OPEN_ARCHIVES
-            if kind in ("archive", "epub", "office", "richtext")
+            if kind in ("archive", "epub", "office", "richtext", "pdf")
             else MAX_OPEN_REPOS
             if kind == "repo"
             else IMPORT_KIND_CAPS[kind]
@@ -406,6 +420,8 @@ def evaluate_cli_args(
                 if kind == "office"
                 else "富文本文件"
                 if kind == "richtext"
+                else "PDF 文件"
+                if kind == "pdf"
                 else _KIND_LABELS[kind]
             )
             return _error(

@@ -109,6 +109,20 @@ GBK）；.rtf 用 stdlib 手写有界解析（目的地组
 顶层四路、文本对话框、文件夹内成员都认；压
 缩包内成员同嵌套先例不递归，.mhtml/.doc 等
 无 stdlib 口径不认。
+
+PDF 展开（ADR-873）：.pdf 是课文/教材/电子
+书最常见的形态之一，此前全路不认。抽取走
+已声明依赖 pyside6-addons 的 QtPdf
+（QPdfDocument.getAllText，pdfium 内核，
+中文 CID 字体经 ToUnicode 正确还原），不
+新增依赖、不手写 PDF 解析器（xref 流/
+对象流/CID 映射手写质量不可靠）。正文抽
+单个 .txt 进 typetype-import-pdf 缓存同
+封顶，顶层四路、文本对话框、文件夹内成
+员都认；加密（需密码）/扫描图片型（无文
+字层）/损坏回空，压缩包内 .pdf 同嵌套先
+例不递归。QtPdf 懒导入：只在真遇到 .pdf
+时加载，--help 与无 PDF 的分类不碰 Qt。
 """
 
 import bz2
@@ -131,7 +145,7 @@ from pathlib import Path
 from urllib.parse import unquote, urlparse
 from xml.etree import ElementTree
 
-from .file_read import read_bytes_limited
+from .file_read import ensure_regular_file, read_bytes_limited
 from .text_normalize import natural_sort_key
 
 # kind → 后缀表（与导入对话框过滤器同口径，ADR-847/848）。
@@ -178,6 +192,13 @@ OFFICE_SUFFIXES = (".docx", ".odt")
 # 富文本后缀（ADR-872）：网页 + RTF，stdlib
 # html.parser / 手写有界 RTF 解析零依赖抽纯文本。
 RICH_TEXT_SUFFIXES = (".html", ".htm", ".xhtml", ".rtf")
+# PDF 后缀（ADR-873）：QtPdf（pyside6-addons
+# 已声明依赖）逐页抽文字层为纯文本。
+PDF_SUFFIXES = (".pdf",)
+# entered 是同步判定：页数与抽出文字量封顶
+# （同文件夹扫描预算口径，超限只取前部）。
+_MAX_PDF_PAGES = 2000
+_MAX_PDF_TEXT_CHARS = 16_000_000
 _MAX_ZIP_MEMBER_BYTES = 64 * 1024 * 1024
 _MAX_ZIP_TOTAL_BYTES = 64 * 1024 * 1024
 _ZIP_CACHE_MAX_AGE = 7 * 24 * 3600
@@ -299,6 +320,12 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # ADR-872：夹内网页/RTF 同顶层口径展开，
                 # 抽出的文本占原文件在夹内排序中的位置。
                 for member_kind, member_url in _expand_rich_text(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(PDF_SUFFIXES):
+                # ADR-873：夹内 PDF 同顶层口径展开，
+                # 抽出的文本占原文件在夹内排序中的位置。
+                for member_kind, member_url in _expand_pdf(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -1431,6 +1458,76 @@ def _expand_rich_text(document: Path) -> list[tuple[str, str]]:
     return [(kind, cache.joinpath(*parts).as_uri()) for kind, parts in extracted]
 
 
+# ---- PDF 展开（ADR-873） ----
+
+
+def _expand_pdf(document: Path) -> list[tuple[str, str]]:
+    """展开一个 .pdf → [(text, 抽出 txt 的 URL)]。
+
+    与富文本同缓存/封顶口径（ADR-873）：逐页抽
+    文字层为单个纯文本 .txt（文件名取原文件主
+    干），空行不进正文（同电子书/办公文档）；
+    加密（需密码）、扫描图片型（无文字层）、
+    损坏、超 64MiB 一律回 []，调用方按空包口
+    径承接。QtPdf 自行打开文件，先经
+    ensure_regular_file 做普通文件预检（ADR-747，
+    FIFO/设备不挂死）并以 stat 尺寸封顶；QtPdf
+    懒导入，模块缺失（平台未带 addons）回 []。
+    """
+    if document.suffix.lower() not in PDF_SUFFIXES:
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-pdf")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    try:
+        ensure_regular_file(document)
+        if document.stat().st_size > _MAX_ZIP_MEMBER_BYTES:
+            return []
+    except OSError:
+        return []
+    try:
+        from PySide6.QtPdf import QPdfDocument
+    except ImportError:
+        return []
+    pdf = QPdfDocument()
+    try:
+        pdf.load(str(document))
+        if pdf.status() != QPdfDocument.Status.Ready:
+            return []
+        lines: list[str] = []
+        total_chars = 0
+        for page in range(min(pdf.pageCount(), _MAX_PDF_PAGES)):
+            for line in pdf.getAllText(page).text().splitlines():
+                cleaned = line.rstrip()
+                if not cleaned.strip():
+                    continue
+                lines.append(cleaned)
+                total_chars += len(cleaned) + 1
+            if total_chars > _MAX_PDF_TEXT_CHARS:
+                break
+    except Exception:  # noqa: BLE001 - 畸形 PDF 不拖垮导入
+        return []
+    finally:
+        pdf.close()
+    if not lines:
+        return []
+    stem = "".join(
+        ch if ch not in '/\\:*?"<>|' and ch.isprintable() else " "
+        for ch in document.stem
+    )
+    filename = (" ".join(stem.split()).strip(". ")[:80].strip() or "文档") + ".txt"
+    payload = ("\n".join(lines) + "\n").encode("utf-8")
+    extracted = _extract_archive_members(
+        cache, [((filename,), "text", len(payload), lambda: io.BytesIO(payload))]
+    )
+    if not extracted:
+        return []
+    return [(kind, cache.joinpath(*parts).as_uri()) for kind, parts in extracted]
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -1520,6 +1617,15 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_rich_text(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(PDF_SUFFIXES):
+            # ADR-873：PDF 正文抽成单个文本进文本组
+            # （占原文件在队列中的位置）；不存在的无
+            # 从展开、不按后缀照收（同电子书）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_pdf(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
