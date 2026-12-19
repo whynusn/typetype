@@ -2429,17 +2429,25 @@ class Bridge(QObject):
 
         dry_run 为真时只干跑预览、不写盘；用户取消时不调用 Adapter。
         自 ADR-459（I15a）起返回 bool：选中文件派发即 True，取消 / 未选即 False，QML 据此决定 busy 标志由信号清还是立即清。
+        ADR-862 对话框可多选（至多 20 份，与拖放/粘贴/命令行
+        批量口径一致）：只选一份走原单份路（状态行文案逐字
+        不变），多选走适配层 importSnapshots 批量预览/合并、
+        逐份结果进导入卡状态行。恢复对话框仍单选——整表
+        替换语义一份即全量，多选无意义。
         """
         from PySide6.QtWidgets import QFileDialog
 
         dialog = QFileDialog()
-        dialog.setFileMode(QFileDialog.FileMode.ExistingFile)
+        dialog.setFileMode(QFileDialog.FileMode.ExistingFiles)
         dialog.setNameFilter("快照 JSON (*.json)")
         dialog.setWindowTitle("导入字符统计快照")
         if dialog.exec():
-            files = dialog.selectedFiles()
-            if files:
+            files = dialog.selectedFiles()[:20]
+            if len(files) == 1:
                 self.importCharStatsSnapshotFrom(files[0], dry_run)
+                return True
+            if files:
+                self._char_stats_adapter.importSnapshots(files, dry_run)
                 return True
         return False
 
@@ -5390,17 +5398,26 @@ class Bridge(QObject):
 
     @Slot()
     def openTextFileDialog(self) -> None:
-        """打开系统文件对话框导入文本文件。只读取前 20 行用于预览，上传时直接传输文件。"""
+        """打开系统文件对话框导入文本文件。只读取前 20 行用于预览，上传时直接传输文件。
+
+        ADR-862 对话框可多选（至多 20 个，与拖放/粘贴/命令行
+        队列口径一致）：只选一个走原预览回流（文案逐字不
+        变），多选经 request_open_text_files 发
+        openTextFilesRequested 进 MainDropImport 导入队列
+        逐个预览确认（成功/取消跳过/读失败自动推进）。
+        """
         from PySide6.QtWidgets import QFileDialog
 
         dialog = QFileDialog()
-        dialog.setFileMode(QFileDialog.FileMode.ExistingFile)
+        dialog.setFileMode(QFileDialog.FileMode.ExistingFiles)
         dialog.setNameFilter("文本文件 (*.txt *.md *.markdown)")
         dialog.setWindowTitle("导入文本文件")
         if dialog.exec():
-            files = dialog.selectedFiles()
-            if files:
+            files = dialog.selectedFiles()[:20]
+            if len(files) == 1:
                 self._emit_text_file_preview(files[0])
+            elif files:
+                self.request_open_text_files(files)
 
     @staticmethod
     def _dropped_file_path(url: str, suffixes: tuple[str, ...]) -> str:

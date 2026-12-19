@@ -71,6 +71,7 @@ class _FakeFileDialog:
 
     class FileMode:
         ExistingFile = 0
+        ExistingFiles = 1  # ADR-862 文本/快照对话框多选
 
     def setAcceptMode(self, *_args) -> None:
         pass

@@ -642,7 +642,7 @@ ColumnLayout {
                         Qt.callLater(function() {
                             // ADR-845/860：已预览过的文件直接合并
                             // 全部待合并列表，不重选；无待合并仍
-                            // 走对话框单选。
+                            // 走对话框选择（ADR-862 可多选批量）。
                             var dispatched = false
                             if (appBridge
                                     && root.pendingSnapshotImportPaths.length > 0
