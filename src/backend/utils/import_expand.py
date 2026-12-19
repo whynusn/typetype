@@ -132,10 +132,26 @@ PDF 展开（ADR-873）：.pdf 是课文/教材/电子
 顶、7 天自清），顶层四路、文本对话框、文件
 夹内成员都认；相邻重复台词只留一份（滚动字
 幕逐字重复），压缩包内字幕同嵌套先例不递归。
+
+歌词与表格展开（ADR-876）：.lrc 歌词与
+.csv/.tsv 表格同为纯文本容器，此前全路不
+认——歌词改扩展名当 txt 会把时间戳与元数据
+标签一起打，Excel/词典导出的生词表 CSV 只
+能先另存 txt 且引号逗号全进正文。歌词只抽
+歌词行（多时间戳副歌按时间展开排序、逐字
+时间戳剥掉、元数据/段落标记不进），表格按
+分隔符抽单元格（行内制表符连、空位保列对
+齐，同 xlsx/ods 口径），各抽单个 .txt 进同
+一缓存口径（typetype-import-lyrics /
+typetype-import-table），顶层四路、文本对
+话框、文件夹内成员都认；压缩包内成员同嵌
+套先例不递归，.krc/.qrc 等加密歌词无
+stdlib 口径不认。
 """
 
 import bz2
 import codecs
+import csv
 import gzip
 import hashlib
 import io
@@ -214,6 +230,12 @@ PDF_SUFFIXES = (".pdf",)
 # 字幕后缀（ADR-874）：纯文本容器装台词+时间
 # 轴/样式，stdlib 手写有界解析零依赖抽台词。
 SUBTITLE_SUFFIXES = (".srt", ".vtt", ".ass", ".ssa")
+# 歌词后缀（ADR-876）：纯文本容器装歌词+时间戳/
+# 元数据标签，stdlib 手写有界解析零依赖抽歌词。
+LYRICS_SUFFIXES = (".lrc",)
+# 表格后缀（ADR-876）：纯文本容器装分隔单元格，
+# stdlib csv 零依赖抽单元格（行内制表符连）。
+TABLE_SUFFIXES = (".csv", ".tsv")
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -351,6 +373,18 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # ADR-874：夹内字幕同顶层口径展开，
                 # 抽出的台词占原文件在夹内排序中的位置。
                 for member_kind, member_url in _expand_subtitle(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(LYRICS_SUFFIXES):
+                # ADR-876：夹内歌词同顶层口径展开，
+                # 抽出的歌词占原文件在夹内排序中的位置。
+                for member_kind, member_url in _expand_lyrics(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(TABLE_SUFFIXES):
+                # ADR-876：夹内表格同顶层口径展开，
+                # 抽出的单元格占原文件在夹内排序中的位置。
+                for member_kind, member_url in _expand_table(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -2052,6 +2086,190 @@ def _expand_subtitle(document: Path) -> list[tuple[str, str]]:
     return [(kind, cache.joinpath(*parts).as_uri()) for kind, parts in extracted]
 
 
+# ---- 歌词与表格展开（ADR-876） ----
+
+# LRC 时间戳标签 [mm:ss.xx]（小数点或冒号分隔、
+# 小数可省）；逐字歌词的 <mm:ss.xx> 同款剥掉。
+_LRC_TIME_TAG_RE = re.compile(r"\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]")
+_LRC_WORD_TAG_RE = re.compile(r"<\d{1,3}:\d{2}(?:[.:]\d{1,3})?>")
+# 整行方括号是元数据（[ti:歌名]/[offset:+500]）
+# 或段落标记（[Chorus]），不是歌词。
+_LRC_META_LINE_RE = re.compile(r"^\[[^\]]*\]$")
+
+
+def _lrc_lines(text: str) -> list[str]:
+    """LRC → 歌词行：只抽歌词、按时间戳排序。
+
+    多时间戳一行（副歌重复）按每个时间戳展开
+    进排序后的位置，还原整首歌的演唱序（同
+    pptx 播放序/epub 阅读序口径）；同一时间戳
+    的行保持文件序。元数据与段落标记整行跳
+    过、逐字时间戳剥掉、空歌词行（间奏标记）
+    跳过。相邻重复歌词照留（重复唱是歌词本
+    身，与滚动字幕逐字重复不同）。有时间戳行
+    时无时间戳的散行多是制作信息，不进正文；
+    全无时间戳时散行即歌词（畸形文件能救多
+    少救多少），元数据行仍跳过。
+    """
+    timed: list[tuple[float, int, str]] = []
+    plain: list[str] = []
+    sequence = 0
+    for raw_line in text.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+        line = raw_line.strip()
+        if not line:
+            continue
+        stamps: list[float] = []
+        rest = line
+        while match := _LRC_TIME_TAG_RE.match(rest):
+            minutes, seconds, fraction = match.groups()
+            stamp = int(minutes) * 60 + int(seconds)
+            if fraction:
+                stamp += int(fraction) / 10 ** len(fraction)
+            stamps.append(stamp)
+            rest = rest[match.end() :].lstrip()
+        lyric = _LRC_WORD_TAG_RE.sub("", rest).strip()
+        if stamps:
+            if lyric:
+                for stamp in stamps:
+                    timed.append((stamp, sequence, lyric))
+                    sequence += 1
+            continue
+        if _LRC_META_LINE_RE.match(line):
+            continue
+        plain.append(_LRC_WORD_TAG_RE.sub("", line).strip())
+    if timed:
+        timed.sort(key=lambda item: (item[0], item[1]))
+        return [lyric for _stamp, _sequence, lyric in timed]
+    return [line for line in plain if line]
+
+
+# 表格列数封顶（同 xlsx/ods _MAX_SHEET_COLUMNS）。
+_MAX_TABLE_COLUMNS = 256
+# csv 单字段上限抬到 16MiB：stdlib 默认 128KiB
+# 会让装了长文章的单元格整份报错；文件本身已
+# 有 64MiB 封顶，字段上限不另成攻击面。
+_MAX_TABLE_FIELD_BYTES = 16 * 1024 * 1024
+
+
+def _table_lines(text: str, *, delimiter: str, quoting: int) -> list[str]:
+    """CSV/TSV → 文本行（行内单元格制表符连）。
+
+    同 xlsx/ods 口径：单元格 strip、中间空位保
+    列对齐、行尾空位去掉、整行全空跳过、列数
+    封顶 256。引号内含分隔符/换行的单元格按
+    csv 规则还原，单元格内换行与制表符换空格
+    （不伪造行列结构）。畸形到 csv 报错（如
+    NUL 字节）时保留已抽出的行、不拖垮整份。
+    """
+    lines: list[str] = []
+    reader = csv.reader(
+        io.StringIO(text, newline=""), delimiter=delimiter, quoting=quoting
+    )
+    previous_limit = csv.field_size_limit()
+    csv.field_size_limit(max(previous_limit, _MAX_TABLE_FIELD_BYTES))
+    try:
+        for row in reader:
+            cells = [
+                cell.replace("\r\n", " ")
+                .replace("\r", " ")
+                .replace("\n", " ")
+                .replace("\t", " ")
+                .strip()
+                for cell in row[:_MAX_TABLE_COLUMNS]
+            ]
+            while cells and not cells[-1]:
+                cells.pop()
+            if any(cells):
+                lines.append("\t".join(cells))
+    except csv.Error:
+        pass
+    finally:
+        csv.field_size_limit(previous_limit)
+    return lines
+
+
+def _finish_text_extract(
+    document: Path, cache: Path, fallback_stem: str, lines: list[str]
+) -> list[tuple[str, str]]:
+    """抽出的行落缓存单个 .txt（ADR-876 两路共用）。
+
+    文件名取原文件主干（清洗同字幕口径），无行
+    回 []，调用方按空包口径承接。
+    """
+    if not lines:
+        return []
+    stem = "".join(
+        ch if ch not in '/\\:*?"<>|' and ch.isprintable() else " "
+        for ch in document.stem
+    )
+    filename = (
+        " ".join(stem.split()).strip(". ")[:80].strip() or fallback_stem
+    ) + ".txt"
+    payload = ("\n".join(lines) + "\n").encode("utf-8")
+    extracted = _extract_archive_members(
+        cache, [((filename,), "text", len(payload), lambda: io.BytesIO(payload))]
+    )
+    if not extracted:
+        return []
+    return [(kind, cache.joinpath(*parts).as_uri()) for kind, parts in extracted]
+
+
+def _expand_lyrics(document: Path) -> list[tuple[str, str]]:
+    """展开一个 .lrc → [(text, 抽出 txt 的 URL)]。
+
+    与字幕同缓存/封顶口径（ADR-876）：歌词抽
+    成单个纯文本 .txt 进 typetype-import-lyrics
+    缓存，时间戳/元数据不进正文。编码走本地
+    文本单点 decode_local_text（中文歌词常见
+    GBK）。坏文件/无歌词/超 64MiB 回 []。
+    """
+    if document.suffix.lower() not in LYRICS_SUFFIXES:
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-lyrics")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    try:
+        text = decode_local_text(read_bytes_limited(document, _MAX_ZIP_MEMBER_BYTES))
+    except (OSError, UnicodeDecodeError):
+        return []
+    return _finish_text_extract(document, cache, "歌词", _lrc_lines(text))
+
+
+def _expand_table(document: Path) -> list[tuple[str, str]]:
+    """展开一个 .csv/.tsv → [(text, 抽出 txt 的 URL)]。
+
+    与歌词同缓存/封顶口径（ADR-876）：单元格
+    抽成单个纯文本 .txt 进 typetype-import-table
+    缓存。.csv 按逗号分隔、引号规则同 Excel
+    导出；.tsv 按制表符分隔且不认引号（TSV
+    无引号机制，引号是单元格内容本身）。编码
+    走 decode_local_text（Excel 中文 CSV 常见
+    GBK、UTF-8 BOM 不进正文）。坏文件/全空/
+    超 64MiB 回 []。
+    """
+    suffix = document.suffix.lower()
+    if suffix not in TABLE_SUFFIXES:
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-table")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    try:
+        text = decode_local_text(read_bytes_limited(document, _MAX_ZIP_MEMBER_BYTES))
+    except (OSError, UnicodeDecodeError):
+        return []
+    if suffix == ".tsv":
+        lines = _table_lines(text, delimiter="\t", quoting=csv.QUOTE_NONE)
+    else:
+        lines = _table_lines(text, delimiter=",", quoting=csv.QUOTE_MINIMAL)
+    return _finish_text_extract(document, cache, "表格", lines)
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -2159,6 +2377,24 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_subtitle(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(LYRICS_SUFFIXES):
+            # ADR-876：歌词抽成单个文本进文本组
+            # （占原文件在队列中的位置）；不存在的无
+            # 从展开、不按后缀照收（同电子书）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_lyrics(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(TABLE_SUFFIXES):
+            # ADR-876：表格单元格抽成单个文本进文本
+            # 组（占原文件在队列中的位置）；不存在的
+            # 无从展开、不按后缀照收（同电子书）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_table(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
