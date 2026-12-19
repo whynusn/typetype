@@ -2178,7 +2178,7 @@ def test_cli_help_and_version_exit_without_seeding(tmp_path: Path) -> None:
 def test_cli_unknown_and_positional_exit_2_without_seeding(
     tmp_path: Path,
 ) -> None:
-    """ADR-753：未知开关/文件参数退出 2 明说拒绝，不再静默拉 GUI。"""
+    """ADR-753/854：未知开关/不存在的文本文件退出 2 明说，不静默拉 GUI。"""
     proc, seeded = _run_main_cli(tmp_path, "--bogus-xyz")
     assert proc.returncode == 2
     assert "未知选项: --bogus-xyz" in proc.stderr
@@ -2186,7 +2186,7 @@ def test_cli_unknown_and_positional_exit_2_without_seeding(
 
     proc, seeded = _run_main_cli(tmp_path, "/tmp/some.txt")
     assert proc.returncode == 2
-    assert "不支持的位置参数: /tmp/some.txt" in proc.stderr
+    assert "文件不存在: /tmp/some.txt" in proc.stderr  # ADR-854
     assert seeded == []
 
 

@@ -5,7 +5,7 @@ import "../upload"
 // ADR-844 字体批量，ADR-845 扩快照预览，ADR-846 扩纯文本，
 // ADR-847 文本扩认 .md/.markdown，ADR-848 字体扩认 .ttc，
 // ADR-852 分发抽 routeFiles 供粘贴导入共用，ADR-853 扩认
-// 仓库订阅链接 routeRepo）
+// 仓库订阅链接 routeRepo，ADR-854 命令行文本文件同路）
 // ADR-841 的拖放区只覆盖导入文本页：应用默认停在跟打页，
 // 把 .txt 拖到窗口上仍毫无反应，用户得先自己找到导入页
 // 才拖得进去。本组件把同一 UploadDropArea 提升到窗口级
@@ -58,6 +58,19 @@ UploadDropArea {
 
     onRepoDropped: function(url) {
         root.routeRepo(url);
+    }
+
+    // 命令行文本文件（ADR-854）：bootstrap 加载主窗口
+    // 后经桥接发 file:// 地址，按拖放文本同路 push
+    // 导入页填预览。常驻 Connections（无 active 守卫，
+    // 启动时信号不丢）；地址非串/空不动作。
+    Connections {
+        target: appBridge
+        function onOpenTextFileRequested(url) {
+            if (typeof url !== "string" || url === "")
+                return;
+            root.routeFiles([url], "text");
+        }
     }
 
     // 仓库订阅链接分发（拖放与粘贴共用，ADR-853）：先

@@ -369,6 +369,10 @@ class Bridge(QObject):
     # 对话框据此预填规范形地址并自动预览（不自动订阅，
     # 确认与信任门仍归用户）。
     openAddRepoRequested = Signal(str)
+    # ADR-854：命令行文本文件参数——bootstrap 在主窗口
+    # 加载后发 file:// 地址，MainDropImport 按拖放同路
+    # push 导入文本页填预览（确认归用户，不直接载入）。
+    openTextFileRequested = Signal(str)
     charStatsSyncExportFailed = Signal(str)
     charStatsSyncImportFailed = Signal(str)
     charStatsSyncRestoreFailed = Signal(str)
@@ -1845,6 +1849,32 @@ class Bridge(QObject):
         normalized = classify_repo_subscription_url(url)
         if normalized:
             self.openAddRepoRequested.emit(normalized)
+
+    def request_open_text_file(self, arg: str) -> bool:
+        """请求打开命令行文本文件进导入预览（ADR-854）。
+
+        arg 是 cli_args 已校验的参数原文：本地路径或
+        file:// 地址。这里再认一次扩展名（防御程序化
+        调用），统一成 file:// 地址发 openTextFileRequested，
+        MainDropImport 按拖放同路分发。不认返回 False
+        不发信号。相对路径按当前目录解析成绝对地址，
+        页面切换后 cwd 变化不影响已发出的地址。
+        """
+        if not isinstance(arg, str) or not arg:
+            return False
+        suffixes = (".txt", ".md", ".markdown")
+        if arg.lower().startswith("file:"):
+            if not self._dropped_file_path(arg, suffixes):
+                return False
+            self.openTextFileRequested.emit(arg)
+            return True
+        if "://" in arg or not arg.lower().endswith(suffixes):
+            # https://…/x.txt 不是本地路径，不冒充文件打开。
+            return False
+        from pathlib import Path
+
+        self.openTextFileRequested.emit(Path(arg).resolve().as_uri())
+        return True
 
     def _clipboard_repo_url(self) -> str:
         adapter = self._text_adapter

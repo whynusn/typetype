@@ -17,10 +17,16 @@
   ``=`` 形、带值开关消费下一参数）：平台/样式/会话
   等既有启动方式逐字不变，ui_probe 的
   ``-platform offscreen`` 同路。
-- 其余未知开关与位置参数：错误 + 用法打 stderr，
-  退出 2（argparse 约定），不播种、不拉 GUI。
-  打开文本文件走应用内入口，命令行不收文件参数，
-  明说拒绝好过静默忽略让用户以为已打开。
+- 其余未知开关：错误 + 用法打 stderr，退出 2
+  （argparse 约定），不播种、不拉 GUI。
+- 位置参数收一个文本文件（ADR-854）：.txt/.md/
+  .markdown（大小写不敏感，与导入对话框/拖放同
+  口径），本地路径或 file:// 地址（桌面文件关联
+  %f/%u 两种形态）；启动后进导入文本页预览确认，
+  与拖放同路，不直接载入跟打。文件不存在/不是
+  普通文件/扩展名不认/一次给多个：退出 2 明说，
+  不播种——脚本拼错路径立刻知道，不等窗口开了
+  才发现没打开。``-``（标准输入约定）明说不支持。
 - 错误回显的参数先清洗：控制字符（含 ESC 终端
   转义）剥掉、截断 80 字，参数不能借错误信息
   往终端注入转义序列。
@@ -45,6 +51,8 @@ from __future__ import annotations
 
 import os
 import re
+import stat
+from urllib.parse import unquote, urlparse
 from collections.abc import Mapping
 from dataclasses import dataclass
 
@@ -112,22 +120,30 @@ _GEOMETRY_RE = re.compile(r"([0-9]+)x([0-9]+)(?:[+-][0-9]+[+-][0-9]+)?")
 
 @dataclass(frozen=True)
 class CliDecision:
-    """参数判定：exit_code 为 None 表示照常启动 GUI。"""
+    """参数判定：exit_code 为 None 表示照常启动 GUI。
+
+    open_file 是要打开的文本文件参数原文（路径或
+    file:// 地址，ADR-854）；调用方须把它从 argv
+    剥掉再交给 QApplication，并传给 bootstrap 进
+    导入预览。exit_code 非 None 时恒为 None。
+    """
 
     exit_code: int | None
     stdout: str = ""
     stderr: str = ""
+    open_file: str | None = None
 
 
 def usage_text(version: str) -> str:
     """用法文本（help 与错误共用，单一事实源）。"""
     return (
         f"typetype {version} — 中文跟打练习\n"
-        "用法: typetype [选项]\n"
+        "用法: typetype [选项] [文本文件]\n"
         "  -h, --help       显示本用法并退出\n"
         "  -V, --version    显示版本并退出\n"
+        "文本文件: 一个 .txt/.md/.markdown 文件（路径或 file 地址），\n"
+        "  启动后进入导入预览确认，与拖放同路。\n"
         "Qt 平台/样式等开关（如 -platform offscreen）原样透传。\n"
-        "打开文本文件请在应用内操作，命令行不收文件参数。\n"
     )
 
 
@@ -143,21 +159,61 @@ def _error(version: str, message: str) -> CliDecision:
     return CliDecision(exit_code=2, stderr=f"错误: {message}\n" + usage_text(version))
 
 
+_TEXT_FILE_SUFFIXES = (".txt", ".md", ".markdown")
+
+
+def _open_file_problem(arg: str) -> str | None:
+    """文本文件参数校验（ADR-854）：None 表示可打开。
+
+    只 stat 不打开：FIFO/设备文件在预览读取时会阻塞
+    或无尽读，预检就明说拒绝。file:// 地址先还原
+    本地路径（% 转义、Windows 盘符、UNC 主机名，
+    与桥接 _dropped_file_path 同口径）。
+    """
+    if arg == "-":
+        return "不支持从标准输入打开文本，请给 .txt/.md/.markdown 文件路径"
+    path = arg
+    if re.match(r"[a-zA-Z][a-zA-Z0-9+.-]*://", arg) and not arg.lower().startswith(
+        "file://"
+    ):
+        return (
+            f"不支持的地址: {_echo(arg)}"
+            "（只支持本地 .txt/.md/.markdown 文件路径或 file 地址）"
+        )
+    if arg.lower().startswith("file:"):
+        parsed = urlparse(arg)
+        path = unquote(parsed.path)
+        if parsed.netloc and parsed.netloc.lower() != "localhost":
+            path = f"//{parsed.netloc}{path}"
+        elif len(path) >= 3 and path[0] == "/" and path[2] == ":":
+            path = path[1:]
+    if not path.lower().endswith(_TEXT_FILE_SUFFIXES):
+        return f"不支持的文件类型: {_echo(arg)}（只支持 .txt/.md/.markdown 文本文件）"
+    try:
+        mode = os.stat(path).st_mode
+    except OSError:
+        return f"文件不存在: {_echo(arg)}"
+    if not stat.S_ISREG(mode):
+        return f"不是普通文件: {_echo(arg)}"
+    return None
+
+
 def evaluate_cli_args(args: list[str], version: str) -> CliDecision:
     """判定 argv[1:]：放行 GUI，或给出退出码与输出。"""
     index = 0
+    open_file: str | None = None
+    positional_only = False
     while index < len(args):
         arg = args[index]
-        if arg in _HELP_FLAGS:
+        if not positional_only and arg in _HELP_FLAGS:
             return CliDecision(exit_code=0, stdout=usage_text(version))
-        if arg in _VERSION_FLAGS:
+        if not positional_only and arg in _VERSION_FLAGS:
             return CliDecision(exit_code=0, stdout=f"typetype {version}\n")
-        if arg == "--":
+        if not positional_only and arg == "--":
+            positional_only = True
             index += 1
-            if index < len(args):
-                return _error(version, f"不支持的位置参数: {_echo(args[index])}")
-            break
-        if arg.startswith("-") and arg != "-":
+            continue
+        if not positional_only and arg.startswith("-") and arg != "-":
             name, eq, _value = arg.lstrip("-").partition("=")
             if name in _QT_FLAG_OPTIONS and not eq:
                 index += 1
@@ -171,8 +227,18 @@ def evaluate_cli_args(args: list[str], version: str) -> CliDecision:
                 index += 2
                 continue
             return _error(version, f"未知选项: {_echo(arg)}")
-        return _error(version, f"不支持的位置参数: {_echo(arg)}")
-    return CliDecision(exit_code=None)
+        # 位置参数：一个文本文件（ADR-854）。
+        if open_file is not None:
+            return _error(
+                version,
+                f"一次只能打开一个文本文件，多余的参数: {_echo(arg)}",
+            )
+        problem = _open_file_problem(arg)
+        if problem is not None:
+            return _error(version, problem)
+        open_file = arg
+        index += 1
+    return CliDecision(exit_code=None, open_file=open_file)
 
 
 def _oversized_geometry(value: str) -> bool:

@@ -317,6 +317,13 @@ if __name__ == "__main__":
     from src.backend.version import APP_VERSION
 
     _cli = evaluate_cli_args(sys.argv[1:], APP_VERSION)
+    # ADR-854：文本文件参数从 argv 剥掉再交给 Qt（位置
+    # 参数不是 Qt 开关），原文留给 bootstrap 进导入预览。
+    if _cli.open_file is not None:
+        _rest = sys.argv[1:]
+        _rest.remove(_cli.open_file)
+        sys.argv[1:] = _rest
+        del _rest
     if _cli.exit_code is not None:
         # ADR-756：safe_write 吞破裂管道，退出码由判定
         # 决定（help 0/未知 2），不由读者是否提前关闭决定。
@@ -541,10 +548,15 @@ class AppRuntime:
     adapters: object
 
 
-def bootstrap(argv: list[str] | None = None) -> AppRuntime:
+def bootstrap(
+    argv: list[str] | None = None,
+    open_file: str | None = None,
+) -> AppRuntime:
     """构建对象图并加载主窗口（不进入事件循环）。
 
     argv 可传 ``["-platform", "offscreen"]`` 之类参数供离屏自动化使用。
+    open_file 是命令行文本文件参数原文（ADR-854，cli_args
+    已校验）；主窗口加载后经桥接进导入预览，与拖放同路。
     """
     # ADR-754：程序化调用同口径——无显示环境在播种与
     # QApplication 构造（abort）之前抛错；已有实例不拦。
@@ -661,6 +673,11 @@ def bootstrap(argv: list[str] | None = None) -> AppRuntime:
     log_debug(f"Loading QML from: {main_qml_path}")
     rin_window.load(main_qml_path)
 
+    # ADR-854：命令行文本文件在主窗口（含 MainDropImport
+    # 的 Connections）加载后才发信号，启动信号不丢。
+    if open_file:
+        bridge.request_open_text_file(open_file)
+
     return AppRuntime(
         app=app,
         window=rin_window,
@@ -688,8 +705,8 @@ def shutdown(runtime: AppRuntime) -> None:
         theme_manager.clean_up()
 
 
-def main():
-    runtime = bootstrap()
+def main(open_file: str | None = None):
+    runtime = bootstrap(open_file=open_file)
     # ADR-752：SIGTERM/SIGINT/SIGHUP 先 quit 走 shutdown flush
     # 再以 128+信号号退出，不再被操作系统直接杀掉丢暂存数据。
     signals = install_graceful_signal_shutdown(runtime.app)
@@ -701,4 +718,5 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    _cli_decision = globals().get("_cli")
+    main(_cli_decision.open_file if _cli_decision is not None else None)
