@@ -211,4 +211,4 @@ def test_import_expand_single_point_wiring():
     assert "def classifyImportUrls(self, urls: list) -> dict:" in bridge
     assert "def _validate_import_groups(" in bridge
     # 剪贴板与拖放共用同一校验单点
-    assert bridge.count("self._validate_import_groups(") == 2
+    assert bridge.count("self._validate_import_groups(") == 3  # ADR-859 命令行同路

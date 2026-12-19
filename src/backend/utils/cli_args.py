@@ -19,15 +19,21 @@
   ``-platform offscreen`` 同路。
 - 其余未知开关：错误 + 用法打 stderr，退出 2
   （argparse 约定），不播种、不拉 GUI。
-- 位置参数收文本文件（ADR-854 单个，ADR-856 扩
-  多个、至多 20 个）：.txt/.md/.markdown（大小写
-  不敏感，与导入对话框/拖放同口径），本地路径或
-  file:// 地址（桌面文件关联 %f/%u/%F/%U 形态）；
-  启动后逐个进导入文本页预览确认（队列），与拖放
-  同路，不直接载入跟打。任一文件不存在/不是普通
-  文件/扩展名不认/超过 20 个：退出 2 明说，不播
-  种——脚本拼错路径立刻知道，不等窗口开了才发现
-  没打开。``-``（标准输入约定）明说不支持。
+- 位置参数收导入文件与文件夹（ADR-854 文本单个、
+  ADR-856 多文本队列，ADR-859 扩字体/快照/文件夹
+  与拖放同口径）：文本 .txt/.md/.markdown、字体
+  .ttf/.otf/.ttc、快照 .json（大小写不敏感，分类
+  单点 utils.import_expand），或装有可认文件的文件
+  夹（递归展开同拖放）；本地路径或 file:// 地址
+  （桌面文件关联 %f/%u/%F/%U 形态）。启动后按拖放
+  分组分发：字体批量入库、快照干跑预览、文本逐个
+  进导入预览确认，不直接载入跟打。直给文件按类
+  封顶明说（文本 20/字体 100/快照 1，文件夹展开
+  封顶同拖放静默截断）；任一参数不存在/特殊文件/
+  扩展名不认/空文件夹（无可认文件）/超封顶：退出
+  2 明说，不播种——脚本拼错路径立刻知道，不等窗
+  口开了才发现没打开。``-``（标准输入约定）明说
+  不支持。
 - 错误回显的参数先清洗：控制字符（含 ESC 终端
   转义）剥掉、截断 80 字，参数不能借错误信息
   往终端注入转义序列。
@@ -53,9 +59,16 @@ from __future__ import annotations
 import os
 import re
 import stat
-from urllib.parse import unquote, urlparse
 from collections.abc import Mapping
 from dataclasses import dataclass
+from pathlib import Path
+
+from .import_expand import (
+    IMPORT_KIND_CAPS,
+    IMPORT_KIND_SUFFIXES,
+    classify_import_urls,
+    file_url_to_path,
+)
 
 __all__ = [
     "CliDecision",
@@ -123,8 +136,9 @@ _GEOMETRY_RE = re.compile(r"([0-9]+)x([0-9]+)(?:[+-][0-9]+[+-][0-9]+)?")
 class CliDecision:
     """参数判定：exit_code 为 None 表示照常启动 GUI。
 
-    open_files 是要打开的文本文件参数原文（路径或
-    file:// 地址，ADR-854/856，至多 20 个）；调用方
+    open_files 是要打开的导入参数原文（文本/字体/
+    快照文件或文件夹的路径或 file:// 地址，ADR-854/
+    856/859）；调用方
     须把它们从 argv 剥掉再交给 QApplication，并传给
     bootstrap 逐个进导入预览。open_file 是其中第一
     个（无文件为 None），供单文件旧调用方。exit_code
@@ -142,11 +156,12 @@ def usage_text(version: str) -> str:
     """用法文本（help 与错误共用，单一事实源）。"""
     return (
         f"typetype {version} — 中文跟打练习\n"
-        "用法: typetype [选项] [文本文件...]\n"
+        "用法: typetype [选项] [文件或文件夹...]\n"
         "  -h, --help       显示本用法并退出\n"
         "  -V, --version    显示版本并退出\n"
-        "文本文件: 至多 20 个 .txt/.md/.markdown 文件（路径或 file 地址），\n"
-        "  启动后逐个进入导入预览确认，与拖放同路。\n"
+        "文件: 文本 .txt/.md/.markdown（至多 20 个）、字体 .ttf/.otf/.ttc\n"
+        "  （至多 100 个）、快照 .json（1 个），或装有这些文件的文件夹\n"
+        "  （路径或 file 地址），启动后按拖放同路分组导入。\n"
         "Qt 平台/样式等开关（如 -platform offscreen）原样透传。\n"
     )
 
@@ -163,54 +178,70 @@ def _error(version: str, message: str) -> CliDecision:
     return CliDecision(exit_code=2, stderr=f"错误: {message}\n" + usage_text(version))
 
 
-_TEXT_FILE_SUFFIXES = (".txt", ".md", ".markdown")
+# 直给文件按类封顶（ADR-859，口径单点 import_expand）：
+# 文本每个都要逐个预览确认（ADR-856 上限 20）、字体
+# 单次入库 100（ADR-844）、快照单文档预览 1（ADR-845）。
+# 文件夹展开的封顶在分类单点静默截断（同拖放），直给
+# 超封顶则明说退出——逐个点名的文件丢哪个都不该静默。
+# 直给文件夹上限：展开内容另有分类封顶与扫盘预算，
+# 文件夹本身给多了多半是通配误伤，明说退出。
+MAX_OPEN_FOLDERS = 20
+_KIND_LABELS = {"text": "文本文件", "font": "字体文件", "snapshot": "快照文件"}
 
-# 一次打开的文本文件上限（ADR-856）：每个都要逐个
-# 预览确认，给多了队列长到没人走得完；文件管理器
-# 多选与终端通配的常见批量远在此内。
-MAX_OPEN_FILES = 20
 
+def _open_arg_kind(arg: str) -> tuple[str, str | None]:
+    """导入参数校验（ADR-859）：(kind, problem)。
 
-def _open_file_problem(arg: str) -> str | None:
-    """文本文件参数校验（ADR-854）：None 表示可打开。
-
-    只 stat 不打开：FIFO/设备文件在预览读取时会阻塞
-    或无尽读，预检就明说拒绝。file:// 地址先还原
-    本地路径（% 转义、Windows 盘符、UNC 主机名，
-    与桥接 _dropped_file_path 同口径）。
+    kind 是 text/font/snapshot/folder，problem 非 None
+    时 kind 为空。只 stat 不打开文件内容：FIFO/设备
+    文件在导入读取时会阻塞或无尽读，预检就明说拒绝。
+    文件夹预扫一遍分类单点：里面没有可认文件（或全
+    在深度/预算外）明说退出，不开一个什么都不发生
+    的窗口。file:// 地址先还原本地路径（口径单点
+    import_expand.file_url_to_path）。
     """
     if arg == "-":
-        return "不支持从标准输入打开文本，请给 .txt/.md/.markdown 文件路径"
-    path = arg
+        return "", "不支持从标准输入打开，请给文本/字体/快照文件或文件夹路径"
     if re.match(r"[a-zA-Z][a-zA-Z0-9+.-]*://", arg) and not arg.lower().startswith(
         "file://"
     ):
-        return (
-            f"不支持的地址: {_echo(arg)}"
-            "（只支持本地 .txt/.md/.markdown 文件路径或 file 地址）"
+        return "", (
+            f"不支持的地址: {_echo(arg)}（只支持本地文件/文件夹路径或 file 地址）"
         )
-    if arg.lower().startswith("file:"):
-        parsed = urlparse(arg)
-        path = unquote(parsed.path)
-        if parsed.netloc and parsed.netloc.lower() != "localhost":
-            path = f"//{parsed.netloc}{path}"
-        elif len(path) >= 3 and path[0] == "/" and path[2] == ":":
-            path = path[1:]
-    if not path.lower().endswith(_TEXT_FILE_SUFFIXES):
-        return f"不支持的文件类型: {_echo(arg)}（只支持 .txt/.md/.markdown 文本文件）"
+    path = file_url_to_path(arg) if arg.lower().startswith("file:") else arg
+    if not path:
+        return "", f"不支持的地址: {_echo(arg)}（只支持本地路径或 file 地址）"
     try:
         mode = os.stat(path).st_mode
     except OSError:
-        return f"文件不存在: {_echo(arg)}"
+        return "", f"文件不存在: {_echo(arg)}"
+    if stat.S_ISDIR(mode):
+        folder = Path(path)
+        if not folder.is_absolute():
+            folder = folder.resolve()
+        if not classify_import_urls([folder.as_uri()]):
+            return "", (
+                f"文件夹里没有可导入的文件: {_echo(arg)}"
+                "（认 .txt/.md/.markdown 文本、.ttf/.otf/.ttc 字体、.json 快照）"
+            )
+        return "folder", None
     if not stat.S_ISREG(mode):
-        return f"不是普通文件: {_echo(arg)}"
-    return None
+        return "", f"不是普通文件: {_echo(arg)}"
+    lowered = path.lower()
+    for kind, suffixes in IMPORT_KIND_SUFFIXES.items():
+        if lowered.endswith(suffixes):
+            return kind, None
+    return "", (
+        f"不支持的文件类型: {_echo(arg)}"
+        "（只支持 .txt/.md/.markdown 文本、.ttf/.otf/.ttc 字体、.json 快照或文件夹）"
+    )
 
 
 def evaluate_cli_args(args: list[str], version: str) -> CliDecision:
     """判定 argv[1:]：放行 GUI，或给出退出码与输出。"""
     index = 0
     open_files: list[str] = []
+    kind_counts: dict[str, int] = {}
     positional_only = False
     while index < len(args):
         arg = args[index]
@@ -236,16 +267,20 @@ def evaluate_cli_args(args: list[str], version: str) -> CliDecision:
                 index += 2
                 continue
             return _error(version, f"未知选项: {_echo(arg)}")
-        # 位置参数：文本文件（ADR-854 单个，ADR-856
-        # 扩多个进导入队列，至多 MAX_OPEN_FILES 个）。
-        if len(open_files) >= MAX_OPEN_FILES:
-            return _error(
-                version,
-                f"一次至多打开 {MAX_OPEN_FILES} 个文本文件，多余的参数: {_echo(arg)}",
-            )
-        problem = _open_file_problem(arg)
+        # 位置参数：导入文件/文件夹（ADR-854/856 文本，
+        # ADR-859 扩字体/快照/文件夹同拖放口径）。直给
+        # 按类封顶明说，文件夹展开封顶在分类单点。
+        kind, problem = _open_arg_kind(arg)
         if problem is not None:
             return _error(version, problem)
+        cap = MAX_OPEN_FOLDERS if kind == "folder" else IMPORT_KIND_CAPS[kind]
+        if kind_counts.get(kind, 0) >= cap:
+            label = "文件夹" if kind == "folder" else _KIND_LABELS[kind]
+            return _error(
+                version,
+                f"一次至多打开 {cap} 个{label}，多余的参数: {_echo(arg)}",
+            )
+        kind_counts[kind] = kind_counts.get(kind, 0) + 1
         open_files.append(arg)
         index += 1
     return CliDecision(

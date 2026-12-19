@@ -20,6 +20,8 @@ from PySide6.QtQuick import QQuickTextDocument
 from ..ott_sdk.normalize import classify_repo_subscription_url
 from ..ports.key_codes import KeyCodes
 from ..utils.file_read import ensure_regular_file, open_regular_file
+from ..utils.import_expand import IMPORT_KIND_SUFFIXES, file_url_to_path
+from ..utils.import_expand import classify_import_urls as _classify_import_urls_core
 from ..utils.logger import log_info, log_warning
 from ..utils.safe_json import bounded_json_loads
 from ..utils.safe_numbers import (
@@ -374,6 +376,10 @@ class Bridge(QObject):
     # 按拖放同路进导入队列逐个 push 导入文本页填预览
     # （确认归用户，不直接载入）。
     openTextFilesRequested = Signal(list)
+    # ADR-859：命令行/转发导入分组（文本/字体/快照/
+    # 文件夹展开）——[{kind, urls}]，MainDropImport
+    # routeGroups 按拖放同路逐组分发。
+    openImportGroupsRequested = Signal(list)
     # ADR-856：导入页取消当前预览——MainDropImport 据此
     # 把导入队列推进到下一个文件（无队列时无动作）。
     importPreviewCancelled = Signal()
@@ -1918,6 +1924,72 @@ class Bridge(QObject):
             self.openTextFilesRequested.emit(urls)
         return len(urls)
 
+    def request_open_import_files(self, args: object) -> int:
+        """请求打开命令行/转发导入参数（ADR-859）。
+
+        args 是 cli_args/信箱已校验的参数原文列表：文本/
+        字体/快照文件或文件夹，本地路径或 file:// 地址。
+        这里逐个统一成 file:// 地址（https 冒充/未知
+        后缀/特殊文件跳过，防御程序化调用），经分类
+        单点 import_expand 分组（文件夹展开、统一封顶
+        同拖放），发 openImportGroupsRequested 由
+        MainDropImport routeGroups 逐组分发。返回收下
+        的文件总数（展开后）；全不认不发信号。
+        """
+        if not isinstance(args, (list, tuple)):
+            return 0
+        urls = [
+            url for url in (self._open_import_url(arg) for arg in args[:141]) if url
+        ]
+        if not urls:
+            return 0
+        groups = self._validate_import_groups(_classify_import_urls_core(urls))
+        if not groups:
+            return 0
+        self.openImportGroupsRequested.emit(
+            [{"kind": kind, "urls": group_urls} for kind, group_urls in groups]
+        )
+        return sum(len(group_urls) for _kind, group_urls in groups)
+
+    def _open_import_url(self, arg: object) -> str:
+        """单个导入参数 → file:// 地址，不认回空串（ADR-859）。
+
+        目录判定先于后缀（x.txt 文件夹展开不误收）；
+        不存在的路径按后缀照收（预览/入库报错承接，
+        同拖放）；特殊文件不收。
+        """
+        if not isinstance(arg, str) or not arg:
+            return ""
+        import os
+        import stat as _stat
+        from pathlib import Path
+
+        if arg.lower().startswith("file:"):
+            path = file_url_to_path(arg)
+            if not path:
+                return ""
+            url = arg
+        elif "://" in arg:
+            return ""
+        else:
+            path = arg
+            url = Path(arg).resolve().as_uri()
+        try:
+            mode = os.stat(path).st_mode
+        except OSError:
+            mode = None
+        if mode is not None:
+            if _stat.S_ISDIR(mode):
+                # 分类单点只展开绝对路径文件夹；相对 file
+                # 地址（file:rel）在此钉成绝对。
+                return Path(path).resolve().as_uri()
+            if not _stat.S_ISREG(mode):
+                return ""
+        lowered = path.lower()
+        if any(lowered.endswith(s) for s in IMPORT_KIND_SUFFIXES.values()):
+            return url
+        return ""
+
     @Slot()
     def notifyImportPreviewCancelled(self) -> None:
         """导入页取消当前预览（ADR-856）：通知队列推进。
@@ -1972,12 +2044,12 @@ class Bridge(QObject):
     def _classify_import_urls(self, urls: object) -> list[tuple[str, list[str]]]:
         """拖放分组分类校验（ADR-858）：毒化回包逐组过滤。
 
-        入参只认至多 64 条字符串 URL；适配器缺 classify_
+        入参只认至多 192 条字符串 URL（ADR-859）；适配器缺 classify_
         import_urls（旧适配器）回 []，QML 回落后缀判定。
         """
         if not isinstance(urls, (list, tuple)):
             return []
-        clean = [url for url in urls[:64] if isinstance(url, str) and url]
+        clean = [url for url in urls[:192] if isinstance(url, str) and url]
         if not clean:
             return []
         classify = getattr(self._text_adapter, "classify_import_urls", None)
@@ -2039,7 +2111,7 @@ class Bridge(QObject):
             return "", []
         if not isinstance(urls, (list, tuple)) or not urls:
             return "", []
-        clean = [url for url in urls[:64] if isinstance(url, str) and url]
+        clean = [url for url in urls[:192] if isinstance(url, str) and url]
         return (kind, clean) if clean else ("", [])
 
     @Slot()

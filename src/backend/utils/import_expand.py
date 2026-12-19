@@ -48,7 +48,11 @@ IMPORT_KIND_SUFFIXES = {
 }
 # kind → 单次收下上限（ADR-844/845/856）。
 IMPORT_KIND_CAPS = {"text": 20, "font": 100, "snapshot": 1}
-_MAX_INPUT_URLS = 64
+# 输入条数上限（ADR-859 由 64 抬到 192）：字体单次
+# 封顶 100，直拖/命令行给 100 个字体时输入面不能先
+# 截到 64；192 覆盖三类封顶和（121）加文件夹余量，
+# entered 同步 stat 有界、扫盘预算另有封顶。
+_MAX_INPUT_URLS = 192
 _MAX_SCAN_ENTRIES = 4096
 _MAX_DEPTH = 4
 

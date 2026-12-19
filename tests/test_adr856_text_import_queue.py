@@ -82,7 +82,7 @@ def test_inbox_multiple_files_roundtrip(tmp_path):
 
 def test_inbox_rejects_over_twenty_and_bad_items(tmp_path):
     config = tmp_path / "cfg"
-    assert post_instance_request(config, [f"/tmp/{i}.txt" for i in range(21)]) is False
+    assert post_instance_request(config, [f"/tmp/{i}.txt" for i in range(142)]) is False  # ADR-859 上限 141
     assert post_instance_request(config, ["/tmp/a.txt", ""]) is False
     assert post_instance_request(config, ["/tmp/a.txt", 42]) is False
     assert post_instance_request(config, 42) is False
@@ -114,7 +114,7 @@ def test_inbox_v2_bad_shapes_dropped(tmp_path):
     bad = [
         {"version": 2, "open_files": "a.txt", "posted_at": now},
         {"version": 2, "open_files": [42], "posted_at": now},
-        {"version": 2, "open_files": ["/tmp/a.txt"] * 21, "posted_at": now},
+        {"version": 2, "open_files": ["/tmp/a.txt"] * 142, "posted_at": now},  # ADR-859
         {"version": 2, "open_files": [""], "posted_at": now},
     ]
     for index, payload in enumerate(bad):
@@ -234,5 +234,5 @@ def test_upload_page_cancel_notifies_queue():
 def test_main_passes_open_files():
     main_text = _read("main.py")
     assert "post_instance_request(_config_dir, _cli.open_files)" in main_text
-    assert "bridge.request_open_text_files(list(_request))" in main_text
+    assert "bridge.request_open_import_files(list(_request))" in main_text  # ADR-859
     assert "open_files: tuple[str, ...] | list[str] | None = None" in main_text

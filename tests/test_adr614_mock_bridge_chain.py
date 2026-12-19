@@ -282,8 +282,8 @@ def test_parse_real_bridge_counts():
         len(api.slots) == 188
     )  # ADR-641 删 14 个死槽；ADR-689 加 shuffleText；ADR-806 加 setDarkMode；ADR-841 加 loadDroppedTextFile；ADR-843 加 loadDroppedFontFile、ADR-844 改批量槽 loadDroppedFontFiles（单槽并入）；ADR-845 加 loadDroppedSnapshotFile；ADR-846 加 loadDroppedText；ADR-852 加 clipboardImportFiles；ADR-853 加 classifyRepoUrl/clipboardRepoUrl/requestOpenAddRepo；ADR-856 加 notifyImportPreviewCancelled；ADR-858 加 classifyImportUrls
     assert (
-        len(api.signals) == 158
-    )  # ADR-640 删 6、ADR-642 删 6 个死信号；ADR-845 加 charStatsSyncDropPreviewStarted；ADR-852 加 clipboardImportRequested；ADR-853 加 openAddRepoRequested；ADR-854 加 openTextFileRequested（ADR-856 改名 openTextFilesRequested 并加 importPreviewCancelled）
+        len(api.signals) == 159
+    )  # ADR-640 删 6、ADR-642 删 6 个死信号；ADR-845 加 charStatsSyncDropPreviewStarted；ADR-852 加 clipboardImportRequested；ADR-853 加 openAddRepoRequested；ADR-854 加 openTextFileRequested（ADR-856 改名 openTextFilesRequested 并加 importPreviewCancelled；ADR-859 加 openImportGroupsRequested）
     assert set(api.properties.values()) <= {
         "bool",
         "int",

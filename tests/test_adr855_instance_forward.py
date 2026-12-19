@@ -168,7 +168,7 @@ def test_main_wiring_forwards_and_polls():
     qt_at = main_text.index("from PySide6.QtWidgets import QApplication")
     assert main_text.index("acquire_instance_lock(_instance_lock_path)") < qt_at
     assert "post_instance_request(_config_dir, _cli.open_files)" in main_text
-    assert "已把文本文件交给" in main_text
+    assert "已把文件交给" in main_text
     # 只有真持锁才轮询；bootstrap 默认不轮询
     assert "_lock.held" in main_text
     assert "instance_config_dir: Path | None = None" in main_text
@@ -227,7 +227,7 @@ def test_second_instance_with_file_forwards_and_exits_0(tmp_path):
     target.write_text("转发正文\n", encoding="utf-8")
     proc, config = _run_second_instance(tmp_path, str(target))
     assert proc.returncode == 0, proc.stderr
-    assert "已把文本文件交给" in proc.stdout
+    assert "已把文件交给" in proc.stdout
     # 请求落信箱、零播种（配置目录只有锁+信箱）
     assert drain_instance_requests(config) == [(str(target.resolve()),)]
     files = {p.name for p in config.rglob("*") if p.is_file()}

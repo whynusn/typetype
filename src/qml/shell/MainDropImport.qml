@@ -97,6 +97,14 @@ UploadDropArea {
                 return;
             root.routeFiles(urls, "text");
         }
+        // 命令行/转发导入分组（ADR-859）：字体/快照/
+        // 文件夹展开与文本同批到达，按拖放分组分发。
+        function onOpenImportGroupsRequested(groups) {
+            if (!groups || typeof groups.length !== "number"
+                    || groups.length === 0)
+                return;
+            root.routeGroups(groups);
+        }
         // 队列推进三路：导入成功、取消跳过、读失败
         // （空预览）。导入失败不推进，留在当前重试。
         function onUploadResult(success, message, textId) {

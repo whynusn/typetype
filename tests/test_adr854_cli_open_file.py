@@ -99,10 +99,12 @@ def test_https_url_exit_2():
 
 
 def test_directory_named_like_text_exit_2(tmp_path):
+    # ADR-859：文件夹位置参数展开导入；空文件夹明说退出 2，
+    # 不再按普通文件误收/误拒。
     (tmp_path / "dir.txt").mkdir()
     decision = evaluate_cli_args([str(tmp_path / "dir.txt")], "0.0.0")
     assert decision.exit_code == 2
-    assert "不是普通文件" in decision.stderr
+    assert "文件夹里没有可导入的文件" in decision.stderr
 
 
 def test_two_files_queue(tmp_path):
@@ -131,7 +133,7 @@ def test_help_and_version_still_win(tmp_path):
 
 def test_usage_mentions_text_file():
     usage = usage_text("1.2.3")
-    assert "typetype [选项] [文本文件...]" in usage
+    assert "typetype [选项] [文件或文件夹...]" in usage  # ADR-859
     assert ".txt/.md/.markdown" in usage
     assert "命令行不收文件参数" not in usage
 
@@ -190,10 +192,10 @@ def test_main_strips_and_passes_open_file():
     main_text = _read("main.py")
     # 文件参数从 argv 剥掉再交给 Qt，原文传 bootstrap
     assert "_rest.remove(_open_file)" in main_text
-    assert "bridge.request_open_text_files(_open_files)" in main_text
+    assert "bridge.request_open_import_files(_open_files)" in main_text  # ADR-859
     # 信号在主窗口加载后才发（Connections 已在位）
     assert main_text.index("rin_window.load(main_qml_path)") < main_text.index(
-        "bridge.request_open_text_files(_open_files)"
+        "bridge.request_open_import_files(_open_files)"
     )
     assert "def bootstrap(" in main_text
     assert "open_file: str | None = None" in main_text

@@ -437,8 +437,8 @@ if __name__ == "__main__":
             if _cli.open_file is not None:
                 safe_write(
                     sys.stdout,
-                    "TypeType 已在运行，已把文本文件交给"
-                    "运行中的窗口打开（导入预览确认）。\n",
+                    "TypeType 已在运行，已把文件交给"
+                    "运行中的窗口打开（按拖放同路导入）。\n",
                 )
             else:
                 safe_write(
@@ -713,7 +713,7 @@ def bootstrap(
     if open_file:
         _open_files.insert(0, open_file)
     if _open_files:
-        bridge.request_open_text_files(_open_files)
+        bridge.request_open_import_files(_open_files)
 
     # ADR-855：真持锁的主实例轮询单实例信箱——第二次
     # 启动（文件管理器双击/终端带文件）投递的请求在
@@ -738,7 +738,7 @@ def bootstrap(
                     except Exception:  # noqa: BLE001 - 带前台失败不挡打开文件
                         pass
                 if _request:
-                    bridge.request_open_text_files(list(_request))
+                    bridge.request_open_import_files(list(_request))
 
         _inbox_timer = QTimer(app)
         _inbox_timer.setInterval(500)

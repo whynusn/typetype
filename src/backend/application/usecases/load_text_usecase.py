@@ -219,7 +219,7 @@ class LoadTextUseCase:
             return []
         if not isinstance(urls, (list, tuple)):
             return []
-        return [url for url in urls[:64] if isinstance(url, str) and url]
+        return [url for url in urls[:192] if isinstance(url, str) and url]
 
     @classmethod
     def _clipboard_file_path(cls, url: str) -> str:
