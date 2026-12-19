@@ -95,14 +95,30 @@ Word 文档是最常见的跟打文本来源之一，却只能先
 正文；加密文档（OLE 容器非 zip）读不出按坏
 文档承接。压缩包内的办公文档同嵌套容器先例
 不递归；旧二进制 .doc/.wps 无 stdlib 解码不认。
+
+富文本展开（ADR-872）：.html/.htm/.xhtml 网页与
+.rtf 此前全路不认——浏览器另存的课文、写字板/
+Word 另存的 .rtf 都只能先转 txt。网页复用电子
+书 XHTML 抽取器（块级断行、script/style/注音
+剥离，另跳 noscript/template/svg 与隐藏元素），
+编码按 BOM/meta charset 判定（中文另存页常见
+GBK）；.rtf 用 stdlib 手写有界解析（目的地组
+跳过、\\'xx 按 ansicpg 解码、\\uN 含代理对、
+隐藏/修订删除文字不进正文）。两者同抽单个
+.txt 进 typetype-import-richtext 缓存同封顶，
+顶层四路、文本对话框、文件夹内成员都认；压
+缩包内成员同嵌套先例不递归，.mhtml/.doc 等
+无 stdlib 口径不认。
 """
 
 import bz2
+import codecs
 import gzip
 import hashlib
 import io
 import lzma
 import os
+import re
 import posixpath
 import shutil
 import stat
@@ -115,6 +131,7 @@ from pathlib import Path
 from urllib.parse import unquote, urlparse
 from xml.etree import ElementTree
 
+from .file_read import read_bytes_limited
 from .text_normalize import natural_sort_key
 
 # kind → 后缀表（与导入对话框过滤器同口径，ADR-847/848）。
@@ -158,6 +175,9 @@ EPUB_SUFFIXES = (".epub",)
 # 办公文档后缀（ADR-871）：zip 容器 + XML 正文，
 # stdlib zipfile/ElementTree 零依赖抽纯文本。
 OFFICE_SUFFIXES = (".docx", ".odt")
+# 富文本后缀（ADR-872）：网页 + RTF，stdlib
+# html.parser / 手写有界 RTF 解析零依赖抽纯文本。
+RICH_TEXT_SUFFIXES = (".html", ".htm", ".xhtml", ".rtf")
 _MAX_ZIP_MEMBER_BYTES = 64 * 1024 * 1024
 _MAX_ZIP_TOTAL_BYTES = 64 * 1024 * 1024
 _ZIP_CACHE_MAX_AGE = 7 * 24 * 3600
@@ -273,6 +293,12 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # ADR-871：夹内办公文档同顶层口径展开，
                 # 抽出的文本占文档在夹内排序中的位置。
                 for member_kind, member_url in _expand_office(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(RICH_TEXT_SUFFIXES):
+                # ADR-872：夹内网页/RTF 同顶层口径展开，
+                # 抽出的文本占原文件在夹内排序中的位置。
+                for member_kind, member_url in _expand_rich_text(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -608,7 +634,31 @@ _EPUB_BLOCK_TAGS = frozenset(
 )
 # script/style 不是正文；rt/rp 是注音（拼音/假名注
 # 释混进正文会污染跟打）；head 只取 title 作章名。
-_EPUB_SKIP_TAGS = frozenset({"script", "style", "rt", "rp"})
+_EPUB_SKIP_TAGS = frozenset(
+    {"script", "style", "rt", "rp", "noscript", "template", "svg", "select"}
+)
+# 隐藏元素判定（ADR-872）：hidden 属性、
+# aria-hidden=true、行内 display:none /
+# visibility:hidden——页面上看不见的文字混进
+# 跟打是污染（同办公文档 w:vanish 口径）。
+_HTML_VOID_TAGS = frozenset(
+    {
+        "area",
+        "base",
+        "br",
+        "col",
+        "embed",
+        "hr",
+        "img",
+        "input",
+        "link",
+        "meta",
+        "param",
+        "source",
+        "track",
+        "wbr",
+    }
+)
 
 
 class _XhtmlTextExtractor(HTMLParser):
@@ -625,6 +675,8 @@ class _XhtmlTextExtractor(HTMLParser):
         self.lines: list[str] = []
         self._current: list[str] = []
         self._skip_depth = 0
+        self._tag_stack: list[tuple[str, bool]] = []
+        self._hidden_depth = 0
         self._pre_depth = 0
         self._in_head = False
         self._capture: str | None = None  # "title" | "heading"
@@ -644,6 +696,18 @@ class _XhtmlTextExtractor(HTMLParser):
             self.lines.append(collapsed)
 
     def handle_starttag(self, tag: str, attrs) -> None:
+        attr_map = {name.lower(): (value or "") for name, value in attrs}
+        style = "".join(attr_map.get("style", "").lower().split())
+        hidden = (
+            "hidden" in attr_map
+            or attr_map.get("aria-hidden", "").lower() == "true"
+            or "display:none" in style
+            or "visibility:hidden" in style
+        )
+        if tag not in _HTML_VOID_TAGS and len(self._tag_stack) < 100_000:
+            self._tag_stack.append((tag, hidden))
+            if hidden:
+                self._hidden_depth += 1
         if tag == "head":
             self._in_head = True
         elif tag == "title" and self._in_head:
@@ -659,6 +723,14 @@ class _XhtmlTextExtractor(HTMLParser):
             self._flush()
 
     def handle_endtag(self, tag: str) -> None:
+        floor = max(len(self._tag_stack) - 64, 0)
+        for position in range(len(self._tag_stack) - 1, floor - 1, -1):
+            if self._tag_stack[position][0] == tag:
+                self._hidden_depth -= sum(
+                    1 for _tag, hidden in self._tag_stack[position:] if hidden
+                )
+                del self._tag_stack[position:]
+                break
         if tag == "head":
             self._in_head = False
         elif tag == "title" and self._capture == "title":
@@ -678,7 +750,7 @@ class _XhtmlTextExtractor(HTMLParser):
         if self._capture == "title":
             self.title_parts.append(data)
             return
-        if self._in_head or self._skip_depth:
+        if self._in_head or self._skip_depth or self._hidden_depth:
             return
         if self._capture == "heading":
             self.heading_parts.append(data)
@@ -1043,6 +1115,322 @@ def _expand_office(document: Path) -> list[tuple[str, str]]:
     return [(kind, cache.joinpath(*parts).as_uri()) for kind, parts in extracted]
 
 
+# ---- 富文本展开（ADR-872） ----
+
+
+def _decode_html_doc(data: bytes) -> str:
+    """网页字节 → 文本：BOM 优先，次 meta/XML 编码声明。
+
+    中文浏览器另存页常见 GBK 且只在 <meta charset>
+    里声明；gb2312/gbk 统一按 gb18030 解（超集）。
+    声明的编码不认识/解不开回落 utf-8 replace，
+    畸形页面抽多少算多少，不抛错。
+    """
+    if data.startswith((b"\xff\xfe\x00\x00", b"\x00\x00\xfe\xff")):
+        return data.decode("utf-32", errors="replace")
+    if data.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return data.decode("utf-16", errors="replace")
+    if data.startswith(b"\xef\xbb\xbf"):
+        return data.decode("utf-8-sig", errors="replace")
+    match = re.search(
+        rb"(?:charset|encoding)\s*=\s*[\"']?\s*([A-Za-z0-9._-]+)",
+        data[:4096],
+        re.IGNORECASE,
+    )
+    if match:
+        name = match.group(1).decode("ascii", errors="replace").lower()
+        if name in ("gb2312", "gbk", "gb-2312", "x-gbk"):
+            name = "gb18030"
+        try:
+            codecs.lookup(name)
+        except LookupError:
+            name = ""
+        if name:
+            return data.decode(name, errors="replace")
+    return data.decode("utf-8", errors="replace")
+
+
+# RTF 不进正文的目的地组（字体/颜色/样式表、图片、
+# 页眉页脚、脚注批注、列表与主题元数据等）。
+_RTF_SKIP_DESTINATIONS = frozenset(
+    {
+        "fonttbl",
+        "colortbl",
+        "stylesheet",
+        "info",
+        "pict",
+        "object",
+        "objdata",
+        "header",
+        "headerl",
+        "headerr",
+        "headerf",
+        "footer",
+        "footerl",
+        "footerr",
+        "footerf",
+        "footnote",
+        "annotation",
+        "atnauthor",
+        "listtable",
+        "listoverridetable",
+        "rsidtbl",
+        "generator",
+        "themedata",
+        "colorschememapping",
+        "datastore",
+        "latentstyles",
+        "wgrffmtfilter",
+        "shpinst",
+        "shprslt",
+        "nonshppict",
+        "background",
+        "filetbl",
+        "revtbl",
+        "protusertbl",
+        "keycode",
+        "bkmkstart",
+        "bkmkend",
+    }
+)
+_RTF_SYMBOL_WORDS = {
+    "bullet": "•",
+    "endash": "–",
+    "emdash": "—",
+    "lquote": "‘",
+    "rquote": "’",
+    "ldblquote": "“",
+    "rdblquote": "”",
+    "enspace": " ",
+    "emspace": " ",
+    "qmspace": " ",
+}
+_RTF_CODEPAGES = {
+    932: "shift_jis",
+    936: "gb18030",
+    949: "euc_kr",
+    950: "big5",
+    65001: "utf-8",
+}
+
+
+def _rtf_text(data: bytes) -> str:
+    """RTF 字节 → 纯文本；不是 RTF/无正文回空串。
+
+    有界手写解析：组栈复制状态（跳过目的地、
+    \\uc 回落字数、隐藏/修订删除），\\'xx 字节
+    与原始高字节攒齐按 ansicpg 代码页解码（GBK
+    双字节不拆），\\uN 按 UTF-16 码元收集、代理
+    对在收尾合并。深度封顶防畸形嵌套耗尽栈。
+    """
+    stripped = data.lstrip(b"\xef\xbb\xbf \t\r\n")
+    if not stripped.startswith(b"{\\rtf"):
+        return ""
+    codepage = "cp1252"
+    # 状态栈：[skip, uc, hidden, pending, star]
+    # pending=组内首个控制词未判定目的地。
+    stack: list[list] = [[False, 1, False, True, False]]
+    out: list[str] = []
+    pending_bytes = bytearray()
+    skip_fallback = 0
+
+    def flush_bytes() -> None:
+        if pending_bytes:
+            out.append(bytes(pending_bytes).decode(codepage, errors="replace"))
+            pending_bytes.clear()
+
+    def visible() -> bool:
+        return not stack[-1][0] and not stack[-1][2]
+
+    index = 0
+    size = len(data)
+    while index < size:
+        byte = data[index]
+        if byte == 0x7B:  # {
+            if len(stack) >= 200:
+                return ""
+            parent = stack[-1]
+            stack.append([parent[0], parent[1], parent[2], True, False])
+            index += 1
+            continue
+        if byte == 0x7D:  # }
+            flush_bytes()
+            if len(stack) > 1:
+                stack.pop()
+            index += 1
+            continue
+        if byte in (0x0D, 0x0A):
+            index += 1
+            continue
+        if byte != 0x5C:  # 普通文本字节
+            if skip_fallback:
+                skip_fallback -= 1
+            elif visible():
+                pending_bytes.append(byte)
+            stack[-1][3] = False
+            index += 1
+            continue
+        # 反斜杠：控制词 / 控制符号 / \'xx
+        index += 1
+        if index >= size:
+            break
+        following = data[index]
+        if following == 0x27:  # \'xx 十六进制字节
+            hex_part = data[index + 1 : index + 3]
+            try:
+                value = int(hex_part, 16)
+            except ValueError:
+                index += 1
+                continue
+            if skip_fallback:
+                skip_fallback -= 1
+            elif visible():
+                pending_bytes.append(value)
+            stack[-1][3] = False
+            index += 3
+            continue
+        if following in (0x0D, 0x0A):  # \<换行> 同 \par
+            if visible():
+                flush_bytes()
+                out.append("\n")
+            index += 1
+            continue
+        if not (0x41 <= following <= 0x5A or 0x61 <= following <= 0x7A):
+            symbol = chr(following)
+            if symbol == "*":
+                stack[-1][4] = True
+            elif visible():
+                flush_bytes()
+                out.append(
+                    {
+                        "{": "{",
+                        "}": "}",
+                        "\\": "\\",
+                        "~": "\u00a0",
+                        "_": "\u2011",
+                    }.get(symbol, "")
+                )
+            index += 1
+            continue
+        start = index
+        while index < size and (
+            0x41 <= data[index] <= 0x5A or 0x61 <= data[index] <= 0x7A
+        ):
+            index += 1
+        word = data[start:index].decode("ascii")
+        number: int | None = None
+        sign = 1
+        if index < size and data[index] == 0x2D:  # -
+            sign = -1
+            index += 1
+        digits_start = index
+        while index < size and 0x30 <= data[index] <= 0x39:
+            index += 1
+        if index > digits_start:
+            number = sign * int(data[digits_start:index])
+        elif sign < 0:
+            index -= 1
+        if index < size and data[index] == 0x20:  # 分隔空格
+            index += 1
+        state = stack[-1]
+        if state[3]:
+            state[3] = False
+            if word in _RTF_SKIP_DESTINATIONS or state[4]:
+                # {\*\...} 是可忽略目的地：不认识的一律
+                # 跳过（书签/批注引用等不是正文）。
+                state[0] = True
+                continue
+        if word == "ansicpg" and number is not None:
+            flush_bytes()
+            candidate = _RTF_CODEPAGES.get(number, f"cp{number}")
+            try:
+                codecs.lookup(candidate)
+                codepage = candidate
+            except LookupError:
+                pass
+            continue
+        if word == "uc" and number is not None:
+            state[1] = max(number, 0)
+            continue
+        if word in ("v", "deleted"):
+            state[2] = number != 0
+            continue
+        if not visible():
+            continue
+        if word == "u" and number is not None:
+            flush_bytes()
+            out.append(chr(number if number >= 0 else number + 65536))
+            skip_fallback = state[1]
+        elif word in ("par", "line", "sect", "page", "row"):
+            flush_bytes()
+            out.append("\n")
+        elif word in ("tab", "cell"):
+            flush_bytes()
+            out.append("\t")
+        elif word in _RTF_SYMBOL_WORDS:
+            flush_bytes()
+            out.append(_RTF_SYMBOL_WORDS[word])
+    flush_bytes()
+    # \u 代理对合并、孤代理换替换符。
+    text = (
+        "".join(out)
+        .encode("utf-16-le", errors="surrogatepass")
+        .decode("utf-16-le", errors="replace")
+    )
+    lines = [line.strip() for line in text.split("\n")]
+    return "\n".join(line for line in lines if line)
+
+
+def _expand_rich_text(document: Path) -> list[tuple[str, str]]:
+    """展开一个网页/RTF → [(text, 抽出 txt 的 URL)]。
+
+    与办公文档同缓存/封顶口径（ADR-872）：正文抽
+    成单个纯文本 .txt（文件名取原文件主干）；坏
+    文件/无正文/超 64MiB 回 []，调用方按空包口径
+    承接。网页不做正文抽取算法（导航/页脚等可见
+    文字都在），只剥脚本/样式/隐藏元素。
+    """
+    suffix = document.suffix.lower()
+    if suffix not in RICH_TEXT_SUFFIXES:
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-richtext")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    try:
+        # ADR-747：普通文件判定 + 有界读单点，
+        # FIFO/设备不挂死、超 64MiB 抛错回空。
+        data = read_bytes_limited(document, _MAX_ZIP_MEMBER_BYTES)
+    except OSError:
+        return []
+    if suffix == ".rtf":
+        text = _rtf_text(data)
+    else:
+        extractor = _XhtmlTextExtractor()
+        try:
+            extractor.feed(_decode_html_doc(data))
+            extractor.close()
+        except Exception:  # noqa: BLE001 - 畸形页面不拖垮导入
+            return []
+        _title, text = extractor.result()
+    if not text.strip():
+        return []
+    stem = "".join(
+        ch if ch not in '/\\:*?"<>|' and ch.isprintable() else " "
+        for ch in document.stem
+    )
+    filename = (" ".join(stem.split()).strip(". ")[:80].strip() or "文档") + ".txt"
+    payload = (text.rstrip("\n") + "\n").encode("utf-8")
+    extracted = _extract_archive_members(
+        cache, [((filename,), "text", len(payload), lambda: io.BytesIO(payload))]
+    )
+    if not extracted:
+        return []
+    return [(kind, cache.joinpath(*parts).as_uri()) for kind, parts in extracted]
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -1123,6 +1511,15 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_office(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(RICH_TEXT_SUFFIXES):
+            # ADR-872：网页/RTF 正文抽成单个文本进文本
+            # 组（占原文件在队列中的位置）；不存在的无
+            # 从展开、不按后缀照收（同电子书）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_rich_text(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
