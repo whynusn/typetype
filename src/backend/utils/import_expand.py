@@ -147,11 +147,26 @@ typetype-import-table），顶层四路、文本对
 话框、文件夹内成员都认；压缩包内成员同嵌
 套先例不递归，.krc/.qrc 等加密歌词无
 stdlib 口径不认。
+
+邮件展开（ADR-877）：.eml 单封邮件与
+.mbox 邮箱导出此前全路不认——老师/同学
+发的课文邮件、订阅的通讯、导出的邮箱只能
+先复制粘贴或另存 txt，改扩展名当 txt 又会
+把邮件头、MIME 边界与 base64 一起打。只抽
+主题与正文为单个 .txt 进同一缓存口径
+（typetype-import-mail、64MiB 封顶、7 天
+自清），顶层四路、文本对话框、文件夹内成
+员都认；附件不进正文，压缩包内邮件同嵌套
+先例不递归，Outlook 二进制 .msg 无 stdlib
+口径不认。
 """
 
 import bz2
 import codecs
 import csv
+import email
+import email.parser
+import email.policy
 import gzip
 import hashlib
 import io
@@ -236,6 +251,9 @@ LYRICS_SUFFIXES = (".lrc",)
 # 表格后缀（ADR-876）：纯文本容器装分隔单元格，
 # stdlib csv 零依赖抽单元格（行内制表符连）。
 TABLE_SUFFIXES = (".csv", ".tsv")
+# 邮件后缀（ADR-877）：MIME 容器装主题+正文，
+# stdlib email 零依赖抽正文（附件不进）。
+MAIL_SUFFIXES = (".eml", ".mbox")
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -385,6 +403,12 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # ADR-876：夹内表格同顶层口径展开，
                 # 抽出的单元格占原文件在夹内排序中的位置。
                 for member_kind, member_url in _expand_table(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(MAIL_SUFFIXES):
+                # ADR-877：夹内邮件同顶层口径展开，
+                # 抽出的正文占原文件在夹内排序中的位置。
+                for member_kind, member_url in _expand_mail(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -2270,6 +2294,188 @@ def _expand_table(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "表格", lines)
 
 
+# ---- 邮件展开（ADR-877） ----
+
+# mbox 分隔行（From_ 行）：行首 From + 发件人 +
+# 日期（含星期缩写），且须在文件开头或空行之后
+# ——正文里以 From 开头的普通行不切分。Gmail/
+# Thunderbird/Apple Mail 导出同此形。
+_MBOX_SEPARATOR_RE = re.compile(
+    rb"(?m)^From [^\r\n]*\b(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)\b[^\r\n]*\r?\n"
+)
+# mboxrd 转义：正文行首 >From / >>From 是存储时
+# 加的转义，抽正文时剥一层。
+_MBOX_ESCAPED_FROM_RE = re.compile(rb"(?m)^>(>*From )")
+# entered 是同步判定：单文件邮件封数与单封
+# MIME 部件数封顶（同 PDF 页数口径，超限只
+# 取前部）。
+_MAX_MAIL_MESSAGES = 1000
+_MAX_MAIL_PARTS = 10000
+
+
+def _mbox_messages(data: bytes) -> list[bytes]:
+    """mbox 字节 → 每封邮件的原始字节。
+
+    分隔行只认文件开头或空行之后的 From_ 行；
+    无分隔行时整份按一封（部分工具导出的单封
+    mbox 无 From_ 行）。分隔行本身不进正文，
+    mboxrd 的 >From 转义剥一层。封数封顶。
+    """
+    starts: list[tuple[int, int]] = []
+    for match in _MBOX_SEPARATOR_RE.finditer(data):
+        start = match.start()
+        if start == 0 or data[:start].endswith((b"\n\n", b"\r\n\r\n")):
+            starts.append((start, match.end()))
+    if not starts:
+        return [data]
+    messages: list[bytes] = []
+    for index, (_start, body_start) in enumerate(starts):
+        end = starts[index + 1][0] if index + 1 < len(starts) else len(data)
+        chunk = data[body_start:end]
+        messages.append(_MBOX_ESCAPED_FROM_RE.sub(rb"\1", chunk))
+        if len(messages) >= _MAX_MAIL_MESSAGES:
+            break
+    return messages
+
+
+def _mail_part_text(part: email.message.Message) -> str:
+    """一个 text/* 部件 → 纯文本（解码失败回空串）。
+
+    传输编码（base64/quoted-printable）由 stdlib
+    还原；字符集按声明解（gb2312/gbk 按 gb18030
+    超集），声明不认识或解不开回落本地文本单点
+    decode_local_text（BOM → utf-8 → gb18030）。
+    text/html 复用网页抽取器剥标签/脚本/样式。
+    """
+    try:
+        payload = part.get_payload(decode=True)
+    except Exception:  # noqa: BLE001 - 畸形部件不拖垮整封
+        return ""
+    if not isinstance(payload, bytes) or not payload:
+        return ""
+    charset = (part.get_content_charset() or "").lower()
+    if charset in ("gb2312", "gbk", "gb-2312", "x-gbk"):
+        charset = "gb18030"
+    text = ""
+    if charset:
+        try:
+            text = payload.decode(charset)
+        except (LookupError, UnicodeDecodeError, ValueError):
+            text = ""
+    if not text:
+        if part.get_content_type() == "text/html":
+            text = _decode_html_doc(payload)
+        else:
+            try:
+                text = decode_local_text(payload)
+            except UnicodeDecodeError:
+                text = payload.decode("utf-8", errors="replace")
+    if part.get_content_type() == "text/html":
+        extractor = _XhtmlTextExtractor()
+        try:
+            extractor.feed(text)
+            extractor.close()
+        except Exception:  # noqa: BLE001 - 畸形 HTML 不拖垮整封
+            return ""
+        _title, text = extractor.result()
+    return text
+
+
+def _mail_subject(message: email.message.Message) -> str:
+    """邮件主题 → 单行文本（RFC 2047 解码，缺失回空）。
+
+    主题是正文的一部分（同电子书章节题口径）；
+    发件人/日期/路由头是元数据，不进正文。折行
+    与多余空白压成单行，孤代理换替换符。
+    """
+    try:
+        raw = message["Subject"]
+        subject = str(raw) if raw is not None else ""
+    except Exception:  # noqa: BLE001 - 畸形主题不拖垮整封
+        return ""
+    subject = " ".join(subject.split())
+    return subject.encode("utf-8", errors="replace").decode("utf-8")
+
+
+def _mail_lines(raw: bytes) -> list[str]:
+    """一封邮件原始字节 → 主题+正文行。
+
+    无任何邮件头的不是邮件（改扩展名的纯文本
+    不冒充），回 []。正文优先 text/plain 部件
+    （multipart/alternative 的 HTML 版不重复
+    进），全无 plain 时才抽 text/html；附件
+    （Content-Disposition: attachment）不进
+    正文，转发内嵌的 message/rfc822 其主题与
+    正文照进。空行不进（同电子书/办公文档）。
+    """
+    try:
+        message = email.parser.BytesParser(policy=email.policy.default).parsebytes(raw)
+    except Exception:  # noqa: BLE001 - 畸形邮件不拖垮整份
+        return []
+    if len(message.keys()) == 0:
+        return []
+    subjects = [_mail_subject(message)]
+    plain: list[str] = []
+    html: list[str] = []
+    for index, part in enumerate(message.walk()):
+        if index >= _MAX_MAIL_PARTS:
+            break
+        content_type = part.get_content_type()
+        if content_type == "message/rfc822":
+            payload = part.get_payload()
+            if isinstance(payload, list) and payload:
+                subjects.append(_mail_subject(payload[0]))
+            continue
+        if content_type not in ("text/plain", "text/html"):
+            continue
+        if part.get_content_disposition() == "attachment":
+            continue
+        text = _mail_part_text(part)
+        if not text.strip():
+            continue
+        (plain if content_type == "text/plain" else html).append(text)
+    body = plain or html
+    lines = [subject for subject in subjects if subject]
+    for text in body:
+        lines.extend(line.strip() for line in text.splitlines() if line.strip())
+    return lines
+
+
+def _expand_mail(document: Path) -> list[tuple[str, str]]:
+    """展开一个 .eml/.mbox → [(text, 抽出 txt 的 URL)]。
+
+    与歌词/表格同缓存/封顶口径（ADR-877）：主题
+    +正文抽成单个纯文本 .txt 进
+    typetype-import-mail 缓存，邮件头/MIME 边
+    界/附件不进正文。.mbox 多封按文件序拼接、
+    封间空一行。坏文件/无正文/超 64MiB 回 []，
+    调用方按空包口径承接。
+    """
+    suffix = document.suffix.lower()
+    if suffix not in MAIL_SUFFIXES:
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-mail")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_MEMBER_BYTES)
+    except OSError:
+        return []
+    chunks = _mbox_messages(data) if suffix == ".mbox" else [data]
+    lines: list[str] = []
+    for chunk in chunks:
+        message_lines = _mail_lines(chunk)
+        if not message_lines:
+            continue
+        if lines:
+            lines.append("")
+        lines.extend(message_lines)
+    return _finish_text_extract(document, cache, "邮件", lines)
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -2395,6 +2601,15 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_table(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(MAIL_SUFFIXES):
+            # ADR-877：邮件主题+正文抽成单个文本进
+            # 文本组（占原文件在队列中的位置）；不
+            # 存在的无从展开、不按后缀照收（同电子书）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_mail(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:

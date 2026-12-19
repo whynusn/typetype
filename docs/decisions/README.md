@@ -893,6 +893,7 @@
 | 874 | [.srt/.vtt/.ass/.ssa 字幕抽台词导入](./874-subtitle-import.md) | 2026-12-20 | accepted |
 | 875 | [.pptx/.xlsx/.odp/.ods 演示文稿与表格抽文本导入](./875-office-slides-sheets-import.md) | 2026-12-20 | accepted |
 | 876 | [.lrc 歌词与 .csv/.tsv 表格抽正文导入](./876-lyrics-table-import.md) | 2026-12-20 | accepted |
+| 877 | [.eml/.mbox 邮件抽主题与正文导入](./877-mail-import.md) | 2026-12-20 | accepted |
 
 ---
 

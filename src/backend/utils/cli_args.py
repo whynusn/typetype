@@ -70,6 +70,7 @@ from .import_expand import (
     ARCHIVE_SUFFIXES,
     EPUB_SUFFIXES,
     LYRICS_SUFFIXES,
+    MAIL_SUFFIXES,
     OFFICE_SUFFIXES,
     PDF_SUFFIXES,
     RICH_TEXT_SUFFIXES,
@@ -182,7 +183,8 @@ def usage_text(version: str) -> str:
         "  .pdf 抽文字层为文本（至多 20 个）、\n"
         "  字幕 .srt/.vtt/.ass/.ssa 抽台词为文本（至多 20 个）、\n"
         "  歌词 .lrc 抽歌词为文本（至多 20 个）、\n"
-        "  表格 .csv/.tsv 抽单元格为文本（至多 20 个）\n"
+        "  表格 .csv/.tsv 抽单元格为文本（至多 20 个）、\n"
+        "  邮件 .eml/.mbox 抽主题与正文为文本（至多 20 个）\n"
         "  （路径或 file 地址），启动后按拖放同路分组导入；也可给\n"
         "  仓库订阅链接（GitHub/Gitee/GitLab 仓库或 ott-repo.json\n"
         "  地址，至多 20 个），启动后逐个打开添加订阅并预览，\n"
@@ -379,6 +381,18 @@ def _open_arg_kind(
                 "（.csv/.tsv 抽单元格，损坏或全空的表格读不出正文）"
             )
         return "table", None
+    if lowered.endswith(MAIL_SUFFIXES):
+        # ADR-877：邮件与表格同口径预扫分类单
+        # 点，无正文/坏文件明说退出。
+        document = Path(path)
+        if not document.is_absolute():
+            document = document.resolve()
+        if not classify_import_urls([document.as_uri()]):
+            return "", (
+                f"邮件文件里没有可导入的文本: {_echo(arg)}"
+                "（.eml/.mbox 抽主题与正文，损坏或只有附件/邮件头的邮件读不出正文）"
+            )
+        return "mail", None
     single_kind, _inner = single_compressed_kind(path)
     if single_kind:
         # ADR-868：单文件压缩预扫分类单点解压，坏流
@@ -398,7 +412,7 @@ def _open_arg_kind(
             return kind, None
     return "", (
         f"不支持的文件类型: {_echo(arg)}"
-        "（只支持 .txt/.md/.markdown 文本、.ttf/.otf/.ttc 字体、.json 快照、.epub 电子书、.docx/.odt/.pptx/.xlsx/.odp/.ods 办公文档、.html/.htm/.xhtml 网页、.rtf 富文本、.pdf、.srt/.vtt/.ass/.ssa 字幕、.lrc 歌词、.csv/.tsv 表格、文件夹或压缩包）"
+        "（只支持 .txt/.md/.markdown 文本、.ttf/.otf/.ttc 字体、.json 快照、.epub 电子书、.docx/.odt/.pptx/.xlsx/.odp/.ods 办公文档、.html/.htm/.xhtml 网页、.rtf 富文本、.pdf、.srt/.vtt/.ass/.ssa 字幕、.lrc 歌词、.csv/.tsv 表格、.eml/.mbox 邮件、文件夹或压缩包）"
     )
 
 
@@ -456,6 +470,7 @@ def evaluate_cli_args(
                 "subtitle",
                 "lyrics",
                 "table",
+                "mail",
             )
             else MAX_OPEN_REPOS
             if kind == "repo"
@@ -481,6 +496,8 @@ def evaluate_cli_args(
                 if kind == "lyrics"
                 else "表格文件"
                 if kind == "table"
+                else "邮件文件"
+                if kind == "mail"
                 else _KIND_LABELS[kind]
             )
             return _error(
