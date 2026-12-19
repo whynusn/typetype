@@ -81,7 +81,7 @@ def test_all_five_sites_same_suffixes():
     paths_src = _read("src/backend/config/app_paths.py")
     assert '{".ttf", ".otf", ".ttc"}' in paths_src
     bridge_src = _read("src/backend/presentation/bridge.py")
-    assert '"字体文件 (*.ttf *.otf *.ttc)"' in bridge_src
+    assert '"字体文件 (*.ttf *.otf *.ttc *.zip *.tar *.tar.gz *.tgz *.tar.bz2 *.tbz2 *.tbz *.tar.xz *.txz)"' in bridge_src
     assert 'self._dropped_file_path(url, (".ttf", ".otf", ".ttc"))' in bridge_src
     drop_src = _read("src/qml/upload/UploadDropArea.qml")
     assert r"/\.(ttf|otf|ttc)$/i" in drop_src

@@ -92,4 +92,4 @@ def test_text_and_font_share_path_parser():
     assert 'self._dropped_file_path(url, (".txt", ".md", ".markdown"))' in s
     assert 'self._dropped_file_path(url, (".ttf", ".otf", ".ttc"))' in s  # ADR-848
     # 字体对话框过滤器与拖放口径一致
-    assert '"字体文件 (*.ttf *.otf *.ttc)"' in s  # ADR-848
+    assert '"字体文件 (*.ttf *.otf *.ttc *.zip *.tar *.tar.gz *.tgz *.tar.bz2 *.tbz2 *.tbz *.tar.xz *.txz)"' in s  # ADR-848

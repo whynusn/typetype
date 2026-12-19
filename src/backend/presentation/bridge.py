@@ -2489,22 +2489,29 @@ class Bridge(QObject):
         批量口径一致）：只选一份走原单份路（状态行文案逐字
         不变），多选走适配层 importSnapshots 批量预览/合并、
         逐份结果进导入卡状态行。恢复对话框仍单选——整表
-        替换语义一份即全量，多选无意义。
+        替换语义一份即全量，多选无意义。ADR-867 过滤器认
+        压缩包：包内快照展开后同口径（封顶 20），包内无
+        快照发 charStatsSyncImportFailed 明说并返回 True
+        （失败信号清 busy，ADR-459 口径），不静默。
         """
         from PySide6.QtWidgets import QFileDialog
 
         dialog = QFileDialog()
         dialog.setFileMode(QFileDialog.FileMode.ExistingFiles)
-        dialog.setNameFilter("快照 JSON (*.json)")
+        dialog.setNameFilter(
+            "快照 JSON (*.json *.zip *.tar *.tar.gz *.tgz *.tar.bz2 *.tbz2 *.tbz *.tar.xz *.txz)"
+        )
         dialog.setWindowTitle("导入字符统计快照")
-        if dialog.exec():
-            files = dialog.selectedFiles()[:20]
+        if dialog.exec() and dialog.selectedFiles():
+            files = self._dialog_import_paths(dialog.selectedFiles(), "snapshot")
             if len(files) == 1:
                 self.importCharStatsSnapshotFrom(files[0], dry_run)
                 return True
             if files:
                 self._char_stats_adapter.importSnapshots(files, dry_run)
                 return True
+            self.charStatsSyncImportFailed.emit("压缩包里没有可导入的快照文件")
+            return True
         return False
 
     @Slot(str)
@@ -5427,13 +5434,42 @@ class Bridge(QObject):
 
         self._font_adapter.removeFont(name)
 
+    @staticmethod
+    def _dialog_import_paths(files: object, kind: str) -> list[str]:
+        """对话框选中文件 → 本类可导入路径（ADR-867）。
+
+        直选文件与压缩包混选同口径：统一成 file:// 地址经
+        分类单点 import_expand 分组（压缩包展开、统一封
+        顶、展开成员占压缩包在队列中的位置，与拖放/粘贴/
+        命令行一致），只取本对话框那一类——字体对话框选
+        的包里混着文本不顺手打开文本预览，上下文不串。
+        直选文件按后缀照收（不存在也收，成败由下游承接，
+        与 ADR-862 前一致）；坏包/空包/包内无本类文件回
+        空列表，调用方走各自既有失败信号，不静默无事。
+        """
+        if not isinstance(files, (list, tuple)):
+            return []
+        from pathlib import Path
+
+        urls = [
+            Path(f).absolute().as_uri()
+            for f in files
+            if isinstance(f, str) and f and "\x00" not in f
+        ]
+        groups = dict(_classify_import_urls_core(urls))
+        return [
+            path for path in (file_url_to_path(u) for u in groups.get(kind, [])) if path
+        ]
+
     @Slot()
     def openFontFileDialog(self) -> None:
         """打开系统文件对话框选择字体文件（ADR-844 可多选）。
 
         字体是库条目、彼此独立，多选后逐个入库、汇总回报
         （FontAdapter.addFonts）；只选一个时走原 addFont，
-        成功/失败文案与单选时代逐字一致。
+        成功/失败文案与单选时代逐字一致。ADR-867 过滤器
+        认压缩包：包内字体展开后同口径入库（封顶 100），
+        包内无字体发失败信号明说，不静默。
         """
         if not self._font_adapter:
             # ADR-635：无适配器先报失败，不让用户选完文件才发现无事发生。
@@ -5443,14 +5479,18 @@ class Bridge(QObject):
 
         dialog = QFileDialog()
         dialog.setFileMode(QFileDialog.FileMode.ExistingFiles)
-        dialog.setNameFilter("字体文件 (*.ttf *.otf *.ttc)")
+        dialog.setNameFilter(
+            "字体文件 (*.ttf *.otf *.ttc *.zip *.tar *.tar.gz *.tgz *.tar.bz2 *.tbz2 *.tbz *.tar.xz *.txz)"
+        )
         dialog.setWindowTitle("选择字体文件")
-        if dialog.exec():
-            files = dialog.selectedFiles()
+        if dialog.exec() and dialog.selectedFiles():
+            files = self._dialog_import_paths(dialog.selectedFiles(), "font")
             if len(files) == 1:
                 self.addFont(files[0])
             elif files:
                 self._font_adapter.addFonts(files)
+            else:
+                self.fontAdded.emit(False, "压缩包里没有可导入的字体文件")
 
     @Slot()
     def openTextFileDialog(self) -> None:
@@ -5461,19 +5501,27 @@ class Bridge(QObject):
         变），多选经 request_open_text_files 发
         openTextFilesRequested 进 MainDropImport 导入队列
         逐个预览确认（成功/取消跳过/读失败自动推进）。
+        ADR-867 过滤器认压缩包：包内文本展开后同口径进
+        预览/队列（封顶 20），包内无文本发空预览对，页面
+        弹导入失败（与读失败同承接面），不静默。
         """
         from PySide6.QtWidgets import QFileDialog
 
         dialog = QFileDialog()
         dialog.setFileMode(QFileDialog.FileMode.ExistingFiles)
-        dialog.setNameFilter("文本文件 (*.txt *.md *.markdown)")
+        dialog.setNameFilter(
+            "文本文件 (*.txt *.md *.markdown *.zip *.tar *.tar.gz *.tgz *.tar.bz2 *.tbz2 *.tbz *.tar.xz *.txz)"
+        )
         dialog.setWindowTitle("导入文本文件")
-        if dialog.exec():
-            files = dialog.selectedFiles()[:20]
+        if dialog.exec() and dialog.selectedFiles():
+            files = self._dialog_import_paths(dialog.selectedFiles(), "text")
             if len(files) == 1:
                 self._emit_text_file_preview(files[0])
             elif files:
                 self.request_open_text_files(files)
+            else:
+                self.textFileLoaded.emit("")
+                self.textFilePathLoaded.emit("")
 
     @staticmethod
     def _dropped_file_path(url: str, suffixes: tuple[str, ...]) -> str:
