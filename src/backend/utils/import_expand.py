@@ -200,9 +200,11 @@ SINGLE_COMPRESSED_SUFFIXES = (".gz", ".bz2", ".xz")
 # 电子书后缀（ADR-870）：zip 容器 + XHTML 章节，
 # stdlib zipfile/html.parser 零依赖抽纯文本。
 EPUB_SUFFIXES = (".epub",)
-# 办公文档后缀（ADR-871）：zip 容器 + XML 正文，
-# stdlib zipfile/ElementTree 零依赖抽纯文本。
-OFFICE_SUFFIXES = (".docx", ".odt")
+# 办公文档后缀（ADR-871/875）：zip 容器 + XML
+# 正文，stdlib zipfile/ElementTree 零依赖抽纯
+# 文本。875 补演示文稿与表格（.pptx/.xlsx/
+# .odp/.ods），与 .docx/.odt 同一展开单点。
+OFFICE_SUFFIXES = (".docx", ".odt", ".pptx", ".xlsx", ".odp", ".ods")
 # 富文本后缀（ADR-872）：网页 + RTF，stdlib
 # html.parser / 手写有界 RTF 解析零依赖抽纯文本。
 RICH_TEXT_SUFFIXES = (".html", ".htm", ".xhtml", ".rtf")
@@ -1005,8 +1007,19 @@ def _expand_epub(book: Path, budget: list[int]) -> list[tuple[str, str]]:
 
 # ---- 办公文档展开（ADR-871） ----
 
-# docx/odt 正文成员名（容器内固定路径）。
-_OFFICE_BODY_MEMBER = {".docx": "word/document.xml", ".odt": "content.xml"}
+# 单成员正文的容器内固定路径（pptx/xlsx 多
+# 成员按关系表走，见 _pptx_lines/_xlsx_lines）。
+_OFFICE_BODY_MEMBER = {
+    ".docx": "word/document.xml",
+    ".odt": "content.xml",
+    ".odp": "content.xml",
+    ".ods": "content.xml",
+}
+# 幻灯片/工作表/抽出行数与列数封顶（entered
+# 同步判定，超限只取前部，同 PDF 页数口径）。
+_MAX_OFFICE_PARTS = 2000
+_MAX_OFFICE_LINES = 200_000
+_MAX_SHEET_COLUMNS = 256
 # 不进正文的子树（本地名）：修订删除/域代码/注音
 # 注释/批注/脚注/修订记录/回落副本（AlternateContent
 # 的 Fallback 与 Choice 内容重复，两份都收会翻倍）。
@@ -1018,6 +1031,8 @@ _OFFICE_SKIP_TAGS = frozenset(
         "ruby-text",
         "annotation",
         "note",
+        "notes",
+        "rPh",
         "tracked-changes",
         "Fallback",
         "sectPr",
@@ -1117,18 +1132,351 @@ def _office_lines(element: ElementTree.Element) -> list[str]:
     return lines
 
 
-def _expand_office(document: Path) -> list[tuple[str, str]]:
-    """展开一个 .docx/.odt → [(text, 抽出 txt 的 URL)]。
+def _office_xml(
+    bundle: zipfile.ZipFile, member: str, budget: list[int]
+) -> ElementTree.Element | None:
+    """读一个正文 XML 成员（预算内、拒 DOCTYPE）。
 
-    与电子书同缓存/封顶口径（ADR-871）：正文抽成
-    单个纯文本 .txt（文件名取文档主干）；坏文档/
-    无正文/加密（非 zip）回 []，调用方按空包口径
-    承接。正文 XML 声明与流式双封顶 64MiB，带
-    DOCTYPE 的一律拒绝（真文档不带，防实体膨胀）。
+    budget 是全文档共享的剩余字节数：多成员
+    （幻灯片/工作表）合计封顶 64MiB，单成员
+    声明与流式双封顶同电子书口径。坏成员回
+    None，调用方跳过不拖垮整份。
+    """
+    if budget[0] <= 0:
+        return None
+    data = _epub_member_bytes(bundle, member, budget[0])
+    if data is None:
+        return None
+    budget[0] -= len(data)
+    if b"<!DOCTYPE" in data[:4096]:
+        return None
+    try:
+        return ElementTree.fromstring(data)
+    except ElementTree.ParseError:
+        return None
+
+
+def _office_rels(
+    bundle: zipfile.ZipFile, member: str, budget: list[int]
+) -> dict[str, str]:
+    """成员的关系表 → {Id: 容器内目标路径}。
+
+    pptx/xlsx 的幻灯片/工作表顺序与文件名由
+    presentation.xml/workbook.xml 的 r:id 经
+    _rels 指向（文件名序号不等于播放/排列序，
+    删页后更对不上）。外部目标不收，目标按
+    成员所在目录归一。
+    """
+    directory, _, name = member.rpartition("/")
+    rels_member = (
+        f"{directory}/_rels/{name}.rels" if directory else f"_rels/{name}.rels"
+    )
+    root = _office_xml(bundle, rels_member, budget)
+    targets: dict[str, str] = {}
+    if root is None:
+        return targets
+    for rel in root:
+        if _local_tag(rel.tag) != "Relationship":
+            continue
+        if rel.get("TargetMode") == "External":
+            continue
+        rel_id = rel.get("Id") or ""
+        target = rel.get("Target") or ""
+        if not rel_id or not target:
+            continue
+        if target.startswith("/"):
+            resolved = posixpath.normpath(target.lstrip("/"))
+        else:
+            resolved = posixpath.normpath(posixpath.join(directory, target))
+        if resolved.startswith("../") or resolved == "..":
+            continue
+        targets[rel_id] = resolved
+    return targets
+
+
+def _office_rid(element: ElementTree.Element) -> str:
+    """元素的 r:id（与普通 id 属性区分命名空间）。"""
+    for key, value in element.attrib.items():
+        if key.endswith("}id"):
+            return value
+    return ""
+
+
+def _pptx_lines(bundle: zipfile.ZipFile, budget: list[int]) -> list[str]:
+    """演示文稿 → 文本行（播放序，隐藏页跳过）。
+
+    顺序取 presentation.xml 的 sldIdLst 经关系
+    表指向的幻灯片成员；关系表缺失/对不上时
+    回落 ppt/slides/slide*.xml 自然序。每页按
+    段落/表格抽（a:p/a:t 与 docx 同本地名口
+    径）；演讲者备注在 notesSlides 成员里，
+    不读、不进正文。
+    """
+    members: list[str] = []
+    root = _office_xml(bundle, "ppt/presentation.xml", budget)
+    if root is not None:
+        rels = _office_rels(bundle, "ppt/presentation.xml", budget)
+        for element in root.iter():
+            if _local_tag(element.tag) != "sldId":
+                continue
+            if element.get("show") in ("0", "false"):
+                continue
+            target = rels.get(_office_rid(element), "")
+            if target:
+                members.append(target)
+    if not members:
+        members = sorted(
+            (
+                name
+                for name in bundle.namelist()
+                if name.startswith("ppt/slides/slide") and name.endswith(".xml")
+            ),
+            key=natural_sort_key,
+        )
+    lines: list[str] = []
+    for member in members[:_MAX_OFFICE_PARTS]:
+        slide = _office_xml(bundle, member, budget)
+        if slide is None:
+            continue
+        lines.extend(_office_lines(slide))
+        if len(lines) >= _MAX_OFFICE_LINES:
+            break
+    return lines[:_MAX_OFFICE_LINES]
+
+
+def _xlsx_cell_text(cell: ElementTree.Element, shared: list[str]) -> str:
+    """一个单元格 → 显示文本（公式只取缓存值）。
+
+    t=s 查共享字符串表、inlineStr 取内联文本、
+    str 取公式缓存字符串、b 是布尔、e 是错误
+    值（不进正文）；无 t 是数字，整数形去掉
+    小数尾巴。日期/货币等数字格式在 styles
+    里，不解读、按原值进（已知局限）。
+    """
+    cell_type = cell.get("t") or ""
+    value = ""
+    inline = None
+    for child in cell:
+        tag = _local_tag(child.tag)
+        if tag == "v":
+            value = child.text or ""
+        elif tag == "is":
+            inline = child
+    if cell_type == "inlineStr":
+        return _office_inline_text(inline) if inline is not None else ""
+    if cell_type == "s":
+        try:
+            index = int(value)
+        except ValueError:
+            return ""
+        return shared[index] if 0 <= index < len(shared) else ""
+    if cell_type == "e":
+        return ""
+    if cell_type == "b":
+        return "TRUE" if value in ("1", "true") else "FALSE" if value else ""
+    if cell_type in ("str", "") and value:
+        try:
+            number = float(value)
+        except ValueError:
+            return value
+        if number == int(number) and abs(number) < 1e15:
+            return str(int(number))
+        return repr(number)
+    return value
+
+
+def _xlsx_sheet_lines(sheet: ElementTree.Element, shared: list[str]) -> list[str]:
+    """一张工作表 → 文本行（行内单元格制表符连）。
+
+    稀疏单元格按 r 属性列字母补空位保列对齐
+    （词表两列中间缺一格不串列），列数封顶
+    256；整行全空跳过。
+    """
+    lines: list[str] = []
+    for row in sheet.iter():
+        if _local_tag(row.tag) != "row":
+            continue
+        cells: dict[int, str] = {}
+        next_column = 0
+        for cell in row:
+            if _local_tag(cell.tag) != "c":
+                continue
+            ref = cell.get("r") or ""
+            column = 0
+            for char in ref:
+                if not char.isalpha():
+                    break
+                column = column * 26 + (ord(char.upper()) - ord("A") + 1)
+            column = column - 1 if column else next_column
+            next_column = column + 1
+            if column >= _MAX_SHEET_COLUMNS:
+                continue
+            text = _xlsx_cell_text(cell, shared).strip()
+            if text:
+                cells[column] = text
+        if cells:
+            width = max(cells) + 1
+            lines.append("\t".join(cells.get(index, "") for index in range(width)))
+        if len(lines) >= _MAX_OFFICE_LINES:
+            break
+    return lines
+
+
+def _xlsx_lines(bundle: zipfile.ZipFile, budget: list[int]) -> list[str]:
+    """电子表格 → 文本行（工作表排列序）。
+
+    表序与表名取 workbook.xml 经关系表指向的
+    工作表成员，隐藏表跳过；关系表缺失回落
+    xl/worksheets/sheet*.xml 自然序。多张表
+    时表名作一行标在该表内容前（单表不标，
+    同电子书章名口径的简化）。共享字符串表
+    先读，注音 rPh 不进正文。
+    """
+    shared: list[str] = []
+    shared_root = _office_xml(bundle, "xl/sharedStrings.xml", budget)
+    if shared_root is not None:
+        for item in shared_root:
+            if _local_tag(item.tag) == "si":
+                shared.append(_office_inline_text(item))
+    sheets: list[tuple[str, str]] = []
+    root = _office_xml(bundle, "xl/workbook.xml", budget)
+    if root is not None:
+        rels = _office_rels(bundle, "xl/workbook.xml", budget)
+        for element in root.iter():
+            if _local_tag(element.tag) != "sheet":
+                continue
+            if (element.get("state") or "") in ("hidden", "veryHidden"):
+                continue
+            target = rels.get(_office_rid(element), "")
+            if target:
+                sheets.append((element.get("name") or "", target))
+    if not sheets:
+        sheets = [
+            ("", name)
+            for name in sorted(
+                (
+                    name
+                    for name in bundle.namelist()
+                    if name.startswith("xl/worksheets/sheet") and name.endswith(".xml")
+                ),
+                key=natural_sort_key,
+            )
+        ]
+    lines: list[str] = []
+    named = len(sheets) > 1
+    for name, member in sheets[:_MAX_OFFICE_PARTS]:
+        sheet = _office_xml(bundle, member, budget)
+        if sheet is None:
+            continue
+        sheet_lines = _xlsx_sheet_lines(sheet, shared)
+        if not sheet_lines:
+            continue
+        if named and name.strip():
+            lines.append(name.strip())
+        lines.extend(sheet_lines)
+        if len(lines) >= _MAX_OFFICE_LINES:
+            break
+    return lines[:_MAX_OFFICE_LINES]
+
+
+def _ods_lines(root: ElementTree.Element) -> list[str]:
+    """OpenDocument 表格 → 文本行（表序同 xlsx）。
+
+    行/列重复属性（空行常写成重复一百多万
+    行）不展开：空行整行跳过、非空行重复封
+    顶、列重复封顶 256。合并格的影子格
+    covered-table-cell 不进正文。多张表表名
+    作一行，同 xlsx 口径。
+    """
+    tables = [element for element in root.iter() if _local_tag(element.tag) == "table"]
+    # 单元格内嵌套表只算外层（内层行已随外层
+    # 单元格文本进，不重复收）。
+    outer = []
+    for table in tables:
+        if any(table is not other and _is_descendant(table, other) for other in tables):
+            continue
+        outer.append(table)
+    lines: list[str] = []
+    named = len(outer) > 1
+    for table in outer[:_MAX_OFFICE_PARTS]:
+        table_lines: list[str] = []
+        rows: list[ElementTree.Element] = []
+
+        def collect_rows(element: ElementTree.Element) -> None:
+            for child in element:
+                tag = _local_tag(child.tag)
+                if tag == "table-row":
+                    rows.append(child)
+                elif tag not in ("table-cell", "covered-table-cell"):
+                    collect_rows(child)
+
+        collect_rows(table)
+        for row in rows:
+            cells: list[str] = []
+            for cell in row:
+                tag = _local_tag(cell.tag)
+                if tag == "covered-table-cell":
+                    cells.append("")
+                    continue
+                if tag != "table-cell":
+                    continue
+                text = " ".join(_office_lines(cell)).strip()
+                repeat = 1
+                for key, value in cell.attrib.items():
+                    if _local_tag(key) == "number-columns-repeated":
+                        try:
+                            repeat = max(int(value), 1)
+                        except ValueError:
+                            repeat = 1
+                cells.extend([text] * min(repeat, _MAX_SHEET_COLUMNS))
+                if len(cells) >= _MAX_SHEET_COLUMNS:
+                    break
+            cells = cells[:_MAX_SHEET_COLUMNS]
+            while cells and not cells[-1]:
+                cells.pop()
+            if not any(cells):
+                continue
+            repeat = 1
+            for key, value in row.attrib.items():
+                if _local_tag(key) == "number-rows-repeated":
+                    try:
+                        repeat = max(int(value), 1)
+                    except ValueError:
+                        repeat = 1
+            table_lines.extend(["\t".join(cells)] * min(repeat, 100))
+            if len(table_lines) >= _MAX_OFFICE_LINES:
+                break
+        if not table_lines:
+            continue
+        name = ""
+        for key, value in table.attrib.items():
+            if _local_tag(key) == "name":
+                name = value.strip()
+        if named and name:
+            lines.append(name)
+        lines.extend(table_lines)
+        if len(lines) >= _MAX_OFFICE_LINES:
+            break
+    return lines[:_MAX_OFFICE_LINES]
+
+
+def _is_descendant(element: ElementTree.Element, ancestor: ElementTree.Element) -> bool:
+    return any(node is element for node in ancestor.iter())
+
+
+def _expand_office(document: Path) -> list[tuple[str, str]]:
+    """展开一个办公文档 → [(text, 抽出 txt 的 URL)]。
+
+    与电子书同缓存/封顶口径（ADR-871/875）：
+    .docx/.odt 正文、.pptx/.odp 幻灯片文字、
+    .xlsx/.ods 表格单元格抽成单个纯文本 .txt
+    （文件名取文档主干）；坏文档/无正文/加密
+    （非 zip）回 []，调用方按空包口径承接。
+    正文 XML 合计封顶 64MiB、带 DOCTYPE 的
+    一律拒绝（真文档不带，防实体膨胀）。
     """
     suffix = document.suffix.lower()
-    member = _OFFICE_BODY_MEMBER.get(suffix, "")
-    if not member:
+    if suffix not in OFFICE_SUFFIXES:
         return []
     cache = _zip_cache_dir(document, "typetype-import-office")
     if cache is None:
@@ -1140,15 +1488,17 @@ def _expand_office(document: Path) -> list[tuple[str, str]]:
         bundle = zipfile.ZipFile(document)
     except (OSError, zipfile.BadZipFile):
         return []
+    budget = [_MAX_ZIP_TOTAL_BYTES]
     with bundle:
-        data = _epub_member_bytes(bundle, member, _MAX_ZIP_MEMBER_BYTES)
-    if data is None or b"<!DOCTYPE" in data[:4096]:
-        return []
-    try:
-        root = ElementTree.fromstring(data)
-    except ElementTree.ParseError:
-        return []
-    lines = _office_lines(root)
+        if suffix == ".pptx":
+            lines = _pptx_lines(bundle, budget)
+        elif suffix == ".xlsx":
+            lines = _xlsx_lines(bundle, budget)
+        else:
+            root = _office_xml(bundle, _OFFICE_BODY_MEMBER[suffix], budget)
+            if root is None:
+                return []
+            lines = _ods_lines(root) if suffix == ".ods" else _office_lines(root)
     if not lines:
         return []
     stem = "".join(

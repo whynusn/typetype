@@ -5525,7 +5525,10 @@ class Bridge(QObject):
         过滤器认 .epub：章节展开后同口径进预览/队列，
         坏书/无正文同走空预览对。ADR-871 过滤器认
         .docx/.odt：正文抽成单个文本同口径进预览，
-        坏文档/无正文同走空预览对。ADR-872 过滤器认
+        坏文档/无正文同走空预览对。ADR-875 过滤
+        器认 .pptx/.xlsx/.odp/.ods：幻灯片文字/
+        表格单元格抽成单个文本同口径进预览，坏
+        文档/无正文同走空预览对。ADR-872 过滤器认
         .html/.htm/.xhtml/.rtf：正文抽成单个文本同
         口径进预览，坏文件/无正文同走空预览对。
         ADR-873 过滤器认 .pdf：文字层抽成单个文本
@@ -5539,7 +5542,7 @@ class Bridge(QObject):
         dialog = QFileDialog()
         dialog.setFileMode(QFileDialog.FileMode.ExistingFiles)
         dialog.setNameFilter(
-            "文本文件 (*.txt *.md *.markdown *.epub *.docx *.odt *.html *.htm *.xhtml *.rtf *.pdf *.srt *.vtt *.ass *.ssa *.txt.gz *.md.gz *.markdown.gz *.txt.bz2 *.md.bz2 *.markdown.bz2 *.txt.xz *.md.xz *.markdown.xz *.zip *.tar *.tar.gz *.tgz *.tar.bz2 *.tbz2 *.tbz *.tar.xz *.txz)"
+            "文本文件 (*.txt *.md *.markdown *.epub *.docx *.odt *.pptx *.xlsx *.odp *.ods *.html *.htm *.xhtml *.rtf *.pdf *.srt *.vtt *.ass *.ssa *.txt.gz *.md.gz *.markdown.gz *.txt.bz2 *.md.bz2 *.markdown.bz2 *.txt.xz *.md.xz *.markdown.xz *.zip *.tar *.tar.gz *.tgz *.tar.bz2 *.tbz2 *.tbz *.tar.xz *.txz)"
         )
         dialog.setWindowTitle("导入文本文件")
         if dialog.exec() and dialog.selectedFiles():

@@ -1,4 +1,4 @@
-<!-- 状态: active | 最后验证: 2026-12-19 -->
+<!-- 状态: active | 最后验证: 2026-12-20 -->
 # 架构决策记录
 
 > 记录重要的架构决策及其上下文。每个 ADR 包含：背景、选项、决策、影响。
@@ -891,6 +891,7 @@
 | 872 | [.html/.htm/.xhtml 网页与 .rtf 抽正文导入](./872-rich-text-import.md) | 2026-12-20 | accepted |
 | 873 | [.pdf 抽文字层导入](./873-pdf-import.md) | 2026-12-20 | accepted |
 | 874 | [.srt/.vtt/.ass/.ssa 字幕抽台词导入](./874-subtitle-import.md) | 2026-12-20 | accepted |
+| 875 | [.pptx/.xlsx/.odp/.ods 演示文稿与表格抽文本导入](./875-office-slides-sheets-import.md) | 2026-12-20 | accepted |
 
 ---
 
