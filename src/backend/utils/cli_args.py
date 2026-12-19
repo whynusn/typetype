@@ -72,6 +72,7 @@ from .import_expand import (
     IMPORT_KIND_SUFFIXES,
     classify_import_urls,
     file_url_to_path,
+    single_compressed_kind,
 )
 
 __all__ = [
@@ -165,7 +166,8 @@ def usage_text(version: str) -> str:
         "  -V, --version    显示版本并退出\n"
         "文件: 文本 .txt/.md/.markdown（至多 20 个）、字体 .ttf/.otf/.ttc\n"
         "  （至多 100 个）、快照 .json（至多 20 个），或装有这些文件的文件夹/\n"
-        "  .zip/.tar/.tar.gz 等压缩包（各至多 20 个）\n"
+        "  .zip/.tar/.tar.gz 等压缩包（各至多 20 个）；单个文件也可\n"
+        "  压缩一层（.txt.gz/.ttf.xz/.json.bz2，内层后缀定类）\n"
         "  （路径或 file 地址），启动后按拖放同路分组导入；也可给\n"
         "  仓库订阅链接（GitHub/Gitee/GitLab 仓库或 ott-repo.json\n"
         "  地址，至多 20 个），启动后逐个打开添加订阅并预览，\n"
@@ -278,6 +280,20 @@ def _open_arg_kind(
                 "（认 .txt/.md/.markdown 文本、.ttf/.otf/.ttc 字体、.json 快照）"
             )
         return "archive", None
+    single_kind, _inner = single_compressed_kind(path)
+    if single_kind:
+        # ADR-868：单文件压缩预扫分类单点解压，坏流
+        # 明说退出；按内层类封顶（一个文件一份）。
+        single = Path(path)
+        if not single.is_absolute():
+            single = single.resolve()
+        if not classify_import_urls([single.as_uri()]):
+            return "", (
+                f"压缩文件解不开或里面没有可导入的文件: {_echo(arg)}"
+                "（认 .txt/.md/.markdown 文本、.ttf/.otf/.ttc 字体、.json 快照"
+                "压缩一层 .gz/.bz2/.xz）"
+            )
+        return single_kind, None
     for kind, suffixes in IMPORT_KIND_SUFFIXES.items():
         if lowered.endswith(suffixes):
             return kind, None

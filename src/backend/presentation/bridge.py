@@ -20,7 +20,11 @@ from PySide6.QtQuick import QQuickTextDocument
 from ..ott_sdk.normalize import classify_repo_subscription_url
 from ..ports.key_codes import KeyCodes
 from ..utils.file_read import ensure_regular_file, open_regular_file
-from ..utils.import_expand import ARCHIVE_SUFFIXES, IMPORT_KIND_SUFFIXES
+from ..utils.import_expand import (
+    ARCHIVE_SUFFIXES,
+    IMPORT_KIND_SUFFIXES,
+    single_compressed_kind,
+)
 from ..utils.import_expand import file_url_to_path
 from ..utils.import_expand import classify_import_urls as _classify_import_urls_core
 from ..utils.logger import log_info, log_warning
@@ -2018,8 +2022,9 @@ class Bridge(QObject):
             if not _stat.S_ISREG(mode):
                 return ""
         lowered = path.lower()
-        if lowered.endswith(ARCHIVE_SUFFIXES):
-            # ADR-865：压缩包钉绝对地址，分类单点展开。
+        if lowered.endswith(ARCHIVE_SUFFIXES) or single_compressed_kind(path)[0]:
+            # ADR-865/868：压缩包/单文件压缩钉绝对地址，
+            # 分类单点展开。
             return Path(path).resolve().as_uri()
         if any(lowered.endswith(s) for s in IMPORT_KIND_SUFFIXES.values()):
             return url
@@ -2499,7 +2504,7 @@ class Bridge(QObject):
         dialog = QFileDialog()
         dialog.setFileMode(QFileDialog.FileMode.ExistingFiles)
         dialog.setNameFilter(
-            "快照 JSON (*.json *.zip *.tar *.tar.gz *.tgz *.tar.bz2 *.tbz2 *.tbz *.tar.xz *.txz)"
+            "快照 JSON (*.json *.json.gz *.json.bz2 *.json.xz *.zip *.tar *.tar.gz *.tgz *.tar.bz2 *.tbz2 *.tbz *.tar.xz *.txz)"
         )
         dialog.setWindowTitle("导入字符统计快照")
         if dialog.exec() and dialog.selectedFiles():
@@ -5480,7 +5485,7 @@ class Bridge(QObject):
         dialog = QFileDialog()
         dialog.setFileMode(QFileDialog.FileMode.ExistingFiles)
         dialog.setNameFilter(
-            "字体文件 (*.ttf *.otf *.ttc *.zip *.tar *.tar.gz *.tgz *.tar.bz2 *.tbz2 *.tbz *.tar.xz *.txz)"
+            "字体文件 (*.ttf *.otf *.ttc *.ttf.gz *.otf.gz *.ttc.gz *.ttf.bz2 *.otf.bz2 *.ttc.bz2 *.ttf.xz *.otf.xz *.ttc.xz *.zip *.tar *.tar.gz *.tgz *.tar.bz2 *.tbz2 *.tbz *.tar.xz *.txz)"
         )
         dialog.setWindowTitle("选择字体文件")
         if dialog.exec() and dialog.selectedFiles():
@@ -5510,7 +5515,7 @@ class Bridge(QObject):
         dialog = QFileDialog()
         dialog.setFileMode(QFileDialog.FileMode.ExistingFiles)
         dialog.setNameFilter(
-            "文本文件 (*.txt *.md *.markdown *.zip *.tar *.tar.gz *.tgz *.tar.bz2 *.tbz2 *.tbz *.tar.xz *.txz)"
+            "文本文件 (*.txt *.md *.markdown *.txt.gz *.md.gz *.markdown.gz *.txt.bz2 *.md.bz2 *.markdown.bz2 *.txt.xz *.md.xz *.markdown.xz *.zip *.tar *.tar.gz *.tgz *.tar.bz2 *.tbz2 *.tbz *.tar.xz *.txz)"
         )
         dialog.setWindowTitle("导入文本文件")
         if dialog.exec() and dialog.selectedFiles():

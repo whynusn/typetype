@@ -884,6 +884,7 @@
 | 865 | [.zip 压缩包展开导入（拖放/粘贴/命令行同口径）](./865-zip-import.md) | 2026-12-19 | accepted |
 | 866 | [tar 家族压缩包展开导入（拖放/粘贴/命令行同口径）](./866-tar-import.md) | 2026-12-19 | accepted |
 | 867 | [导入文件对话框认压缩包（与拖放同口径）](./867-dialog-archive-import.md) | 2026-12-19 | accepted |
+| 868 | [单文件压缩导入（内层后缀定类）](./868-single-compressed-import.md) | 2026-12-19 | accepted |
 
 ---
 

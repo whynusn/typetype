@@ -53,9 +53,21 @@ stdlib tarfile 透明解压）与文件夹同口径——包内
 拒绝、命令行明说，不弹空预览。tar 成员只认普通
 文件（符号/硬链接、设备、FIFO 跳过），``./`` 前缀
 （GNU tar 常见形）归一剥掉；嵌套压缩包不递归。
+
+单文件压缩（ADR-868）：.txt.gz/.ttf.xz/.json.bz2
+这类「可认文件 + 一层 gz/bz2/xz」同口径认——内层
+后缀定类（剥掉压缩后缀后须是文本/字体/快照后缀，
+foo.gz 内层无类不猜），stdlib gzip/bz2/lzma 解压
+进同一缓存口径（typetype-import-single、64MiB
+封顶流式计数）。顶层拖入/粘贴/命令行/转发/对话框
+与文件夹内成员都认；压缩包内成员是嵌套压缩，同
+嵌套 .zip 先例不递归。
 """
 
+import bz2
+import gzip
 import hashlib
+import lzma
 import os
 import shutil
 import stat
@@ -100,6 +112,9 @@ TAR_SUFFIXES = (
     ".txz",
 )
 ARCHIVE_SUFFIXES = ZIP_SUFFIXES + TAR_SUFFIXES
+# 单文件压缩后缀（ADR-868）：内层后缀定类，
+# .tar.gz 先被 ARCHIVE_SUFFIXES 认作 tar 包。
+SINGLE_COMPRESSED_SUFFIXES = (".gz", ".bz2", ".xz")
 _MAX_ZIP_MEMBER_BYTES = 64 * 1024 * 1024
 _MAX_ZIP_TOTAL_BYTES = 64 * 1024 * 1024
 _ZIP_CACHE_MAX_AGE = 7 * 24 * 3600
@@ -130,6 +145,26 @@ def _kind_for_name(name: str) -> str:
         if lowered.endswith(suffixes):
             return kind
     return ""
+
+
+def single_compressed_kind(name: str) -> tuple[str, str]:
+    """单文件压缩名 → (kind, 内层文件名)，不认回 ("", "")。
+
+    只认「可认后缀 + .gz/.bz2/.xz」一层：text.txt.gz
+    是文本，foo.gz / foo.dat.gz 内层无类不猜，
+    text.txt.gz.gz 双层不递归。内层名取 basename
+    原样大小写（解压缓存里看到的还是原名）。
+    """
+    base = name.replace("\\", "/").rsplit("/", 1)[-1]
+    lowered = base.lower()
+    for suffix in SINGLE_COMPRESSED_SUFFIXES:
+        if lowered.endswith(suffix):
+            inner = base[: -len(suffix)]
+            kind = _kind_for_name(inner)
+            if kind:
+                return kind, inner
+            return "", ""
+    return "", ""
 
 
 def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
@@ -164,14 +199,19 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
             except OSError:
                 continue
             kind = _kind_for_name(entry.name)
-            if not kind:
-                continue
             path = Path(entry.path)
+            url = path.as_uri()
+            if not kind:
+                # ADR-868：夹内单文件压缩同口径解压收下。
+                expanded = _expand_single_compressed(path)
+                if not expanded:
+                    continue
+                kind, url = expanded[0]
             try:
                 rel = path.relative_to(root).as_posix()
             except ValueError:
                 rel = entry.name
-            found.append((depth, natural_sort_key(rel), kind, path.as_uri()))
+            found.append((depth, natural_sort_key(rel), kind, url))
     found.sort(key=lambda item: (item[0], item[1]))
     return [(kind, url) for _depth, _key, kind, url in found]
 
@@ -302,6 +342,7 @@ def _extract_archive_members(cache, members):
                 EOFError,
                 zipfile.BadZipFile,
                 tarfile.TarError,
+                lzma.LZMAError,
             ):
                 target.unlink(missing_ok=True)
                 continue
@@ -429,6 +470,33 @@ def _expand_zip(archive: Path, budget: list[int]) -> list[tuple[str, str]]:
     return [(kind, cache.joinpath(*parts).as_uri()) for kind, parts in extracted]
 
 
+def _expand_single_compressed(path: Path) -> list[tuple[str, str]]:
+    """展开一个单文件压缩 → [(kind, file_url)] 或 []。
+
+    与压缩包同缓存口径（路径+mtime+大小作键、7 天
+    自清、64MiB 流式封顶）；坏流/超限回 []，调用方
+    按空包口径承接（拖放拒绝、命令行明说、对话框
+    失败信号）。声明大小未知（gz 头只有模 4GiB 的
+    ISIZE，不可信），declared 传 0 只靠流式计数。
+    """
+    kind, inner = single_compressed_kind(path.name)
+    if not kind:
+        return []
+    cache = _zip_cache_dir(path, "typetype-import-single")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    opener = {".gz": gzip.open, ".bz2": bz2.open, ".xz": lzma.open}[path.suffix.lower()]
+    extracted = _extract_archive_members(
+        cache, [((inner,), kind, 0, lambda: opener(path, "rb"))]
+    )
+    if not extracted:
+        return []
+    return [(kind, cache.joinpath(inner).as_uri())]
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -491,6 +559,15 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
                 accept(kind, expanded_url, expanded=True)
                 if all_full():
                     break
+            continue
+        if mode is not None and single_compressed_kind(path)[0]:
+            # ADR-868：单文件压缩与压缩包同口径展开
+            # （解压缓存文件占其在队列中的位置）；不存
+            # 在的无从展开、不按后缀照收（同压缩包）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_single_compressed(Path(path)):
+                accept(kind, expanded_url, expanded=True)
             continue
         kind = _kind_for_name(path)
         if kind:
