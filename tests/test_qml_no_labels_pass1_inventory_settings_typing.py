@@ -137,7 +137,9 @@ def test_update_states_are_driven_by_state_properties():
 def test_char_stats_states_are_driven_by_state_properties():
     code = _code(_read(CHAR_STATS))
     for prop in (
-        "property string statusText",
+        "property string snapshotExportStatusText",
+        "property string snapshotImportStatusText",
+        "property string snapshotRestoreStatusText",
         "property string reportStatusText",
         "property string dailyTrendStatusText",
         "property string dailyRankingStatusText",
@@ -168,12 +170,17 @@ def test_char_stats_states_are_driven_by_state_properties():
     # 日期 placeholder 承载“留空为今天”（S11-14/S11-15 的布局承接点）。
     assert code.count('placeholderText: qsTr("YYYY-MM-DD，留空为今天")') == 2
     # 失败只改状态行（不断言文案内容，只断言失败分支存在）。
-    assert 'statusText = qsTr("同步失败：%1")' in code
+    # ADR-861：失败只改本卡状态行（三卡各一）
+    assert 'snapshotExportStatusText = qsTr("同步失败：%1")' in code
+    assert 'snapshotImportStatusText = qsTr("同步失败：%1")' in code
+    assert 'snapshotRestoreStatusText = qsTr("同步失败：%1")' in code
     assert 'reportStatusText = qsTr("报告生成失败：%1")' in code
     # S12（ADR-447 已删 12 条）：初始状态行平时空着，有动作后才显示
     # 真实状态；删除卡那条含“删前备份”警告，例外保留（S12-7）。
     for prop in (
-        'property string statusText: ""',
+        'property string snapshotExportStatusText: ""',
+        'property string snapshotImportStatusText: ""',
+        'property string snapshotRestoreStatusText: ""',
         'property string reportStatusText: ""',
         'property string dailyTrendStatusText: ""',
         'property string dailyRankingStatusText: ""',
@@ -190,7 +197,9 @@ def test_char_stats_states_are_driven_by_state_properties():
     assert 'qsTr("尚未删除：填起止日期' in code
     # 状态行只在有文本时可见（空着时塌陷，不留空行）。
     for prop in (
-        "statusText",
+        "snapshotExportStatusText",
+        "snapshotImportStatusText",
+        "snapshotRestoreStatusText",
         "reportStatusText",
         "dailyTrendStatusText",
         "dailyRankingStatusText",

@@ -224,7 +224,10 @@ class TestQmlContract:
         assert "function onCharStatsSyncExportFailed(message)" in source
         assert "function onCharStatsSyncImportFailed(message)" in source
         assert "function onCharStatsSyncRestoreFailed(message)" in source
-        assert "statusText" in source
+        # ADR-861：三卡各有状态行，共用 statusText 已退役
+        assert "snapshotExportStatusText" in source
+        assert "snapshotImportStatusText" in source
+        assert "snapshotRestoreStatusText" in source
         # 恢复已进界面（Phase 7-part3，ADR-137 取代 ADR-135 的排除）：
         # 区块须有恢复卡与确认对话框，且确认路径恒带备份后缀。
         assert "restoreCharStatsSnapshot" in source

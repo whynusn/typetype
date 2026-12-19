@@ -877,6 +877,7 @@
 | 858 | [拖入/粘贴文件夹展开导入（分类下沉后端单点）](./858-folder-import.md) | 2026-12-19 | accepted |
 | 859 | [命令行/单实例转发扩字体/快照/文件夹（与拖放同口径）](./859-cli-import-kinds.md) | 2026-12-19 | accepted |
 | 860 | [多快照批量干跑预览 + 一次合并全部](./860-snapshot-batch-import.md) | 2026-12-19 | accepted |
+| 861 | [快照导出/导入/恢复状态行归位到各自卡内](./861-snapshot-status-in-card.md) | 2026-12-19 | accepted |
 
 ---
 

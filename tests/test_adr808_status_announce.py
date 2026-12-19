@@ -52,7 +52,7 @@ EXPECTED = {
     "src/qml/hub/HubRegistryDiscoveryDialog.qml": (1, 1),
     "src/qml/settings/AiSection.qml": (2, 1),
     "src/qml/settings/AppearanceSection.qml": (1, 1),
-    "src/qml/settings/CharStatsSyncSection.qml": (13, 0),
+    "src/qml/settings/CharStatsSyncSection.qml": (15, 0),  # ADR-861 快照三卡各一
     "src/qml/settings/FontManagerDialog.qml": (1, 1),
     "src/qml/settings/KeyboardDevicesSection.qml": (1, 1),
     "src/qml/settings/UpdateSection.qml": (3, 1),
@@ -74,7 +74,7 @@ def test_status_sites_marked():
             code.count("announcePriority: Accessible.Assertive") == assertive_count
         ), rel
         total += announce_count
-    assert total == 39  # ADR-812：38 + 晴发文登录错误行
+    assert total == 41  # ADR-812：38 + 晴发文登录错误行；ADR-861：+2（快照一拆三）
 
 
 def test_no_unmarked_status_sites():

@@ -32,7 +32,12 @@ ColumnLayout {
             < Math.max(288 + 140 * Utils.textScale,
                        100 + 284 * Utils.textScale)
 
-    property string statusText: ""
+    // ADR-861：快照三卡各有状态行（此前共用 statusText 一行、
+    // 挂在全部 15 张卡之后，顶部操作的结果要滚到底才看得见；
+    // 其余卡状态都在卡内）。结果紧跟各自按钮，位置即归属。
+    property string snapshotExportStatusText: ""
+    property string snapshotImportStatusText: ""
+    property string snapshotRestoreStatusText: ""
     property string pendingRestorePath: ""
     // ADR-845：干跑预览过的快照文件——「导入合并」优先
     // 合并它（预览后不必再开对话框重选同一文件）；无预览时
@@ -533,55 +538,69 @@ ColumnLayout {
         title: qsTr("导出快照")
         icon.name: "ic_fluent_arrow_upload_20_regular"
 
-        GridLayout {  // ADR-818：按钮行窄/大字时单列
-            Layout.fillWidth: root.wrapRows
-            columns: root.wrapRows ? 1 : 3
-            columnSpacing: 8
-            rowSpacing: 8
+        ColumnLayout {
+            spacing: 8
 
-            Button {
-                objectName: "exportSnapshotFullButton"
-                text: qsTr("导出全量快照")
-                enabled: !root.snapshotBusy
-                onClicked: {
-                    if (root.snapshotBusy) return
-                    root.snapshotBusy = true
-                    Qt.callLater(function() {
-                        var dispatched = appBridge ? appBridge.exportCharStatsSnapshot(false) : false
-                        if (!dispatched) root.snapshotBusy = false
-                    })
+            GridLayout {  // ADR-818：按钮行窄/大字时单列
+                Layout.fillWidth: root.wrapRows
+                columns: root.wrapRows ? 1 : 3
+                columnSpacing: 8
+                rowSpacing: 8
+
+                Button {
+                    objectName: "exportSnapshotFullButton"
+                    text: qsTr("导出全量快照")
+                    enabled: !root.snapshotBusy
+                    onClicked: {
+                        if (root.snapshotBusy) return
+                        root.snapshotBusy = true
+                        Qt.callLater(function() {
+                            var dispatched = appBridge ? appBridge.exportCharStatsSnapshot(false) : false
+                            if (!dispatched) root.snapshotBusy = false
+                        })
+                    }
+                }
+
+                Button {
+                    objectName: "exportSnapshotDeltaButton"
+                    text: qsTr("导出增量快照")
+                    enabled: !root.snapshotBusy
+                    onClicked: {
+                        if (root.snapshotBusy) return
+                        root.snapshotBusy = true
+                        Qt.callLater(function() {
+                            var dispatched = appBridge ? appBridge.exportCharStatsSnapshot(true) : false
+                            if (!dispatched) root.snapshotBusy = false
+                        })
+                    }
+                }
+
+                // ADR-452（R4 第三遍，I15）：进行中转圈——占位固定 20 px，
+                // 出现 / 消失不推挤两边按钮（ADR-451 I14 同款）。
+                Item {
+                    Layout.preferredWidth: 20
+                    Layout.preferredHeight: 20
+
+                    BusyIndicator {
+                        Accessible.name: qsTr("正在导出快照…")
+                        objectName: "snapshotBusyIndicator"
+                        anchors.centerIn: parent
+                        width: 16
+                        height: 16
+                        running: root.snapshotBusy
+                        visible: running
+                    }
                 }
             }
 
-            Button {
-                objectName: "exportSnapshotDeltaButton"
-                text: qsTr("导出增量快照")
-                enabled: !root.snapshotBusy
-                onClicked: {
-                    if (root.snapshotBusy) return
-                    root.snapshotBusy = true
-                    Qt.callLater(function() {
-                        var dispatched = appBridge ? appBridge.exportCharStatsSnapshot(true) : false
-                        if (!dispatched) root.snapshotBusy = false
-                    })
-                }
-            }
-
-            // ADR-452（R4 第三遍，I15）：进行中转圈——占位固定 20 px，
-            // 出现 / 消失不推挤两边按钮（ADR-451 I14 同款）。
-            Item {
-                Layout.preferredWidth: 20
-                Layout.preferredHeight: 20
-
-                BusyIndicator {
-                    Accessible.name: qsTr("正在导出快照…")
-                    objectName: "snapshotBusyIndicator"
-                    anchors.centerIn: parent
-                    width: 16
-                    height: 16
-                    running: root.snapshotBusy
-                    visible: running
-                }
+            Text {
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+                announceOnChange: true
+                text: snapshotExportStatusText
+                visible: snapshotExportStatusText.length > 0
+                typography: Typography.Caption
+                color: Theme.currentTheme.colors.textSecondaryColor
             }
         }
     }
@@ -591,68 +610,82 @@ ColumnLayout {
         title: qsTr("导入快照")
         icon.name: "ic_fluent_arrow_download_20_regular"
 
-        GridLayout {  // ADR-818：按钮行窄/大字时单列
-            Layout.fillWidth: root.wrapRows
-            columns: root.wrapRows ? 1 : 3
-            columnSpacing: 8
-            rowSpacing: 8
+        ColumnLayout {
+            spacing: 8
 
-            Button {
-                text: qsTr("预览导入")
-                enabled: !root.snapshotImportBusy
-                onClicked: {
-                    if (root.snapshotImportBusy) return
-                    root.snapshotImportBusy = true
-                    Qt.callLater(function() {
-                        var dispatched = appBridge ? appBridge.importCharStatsSnapshot(true) : false
-                        if (!dispatched) root.snapshotImportBusy = false
-                    })
+            GridLayout {  // ADR-818：按钮行窄/大字时单列
+                Layout.fillWidth: root.wrapRows
+                columns: root.wrapRows ? 1 : 3
+                columnSpacing: 8
+                rowSpacing: 8
+
+                Button {
+                    text: qsTr("预览导入")
+                    enabled: !root.snapshotImportBusy
+                    onClicked: {
+                        if (root.snapshotImportBusy) return
+                        root.snapshotImportBusy = true
+                        Qt.callLater(function() {
+                            var dispatched = appBridge ? appBridge.importCharStatsSnapshot(true) : false
+                            if (!dispatched) root.snapshotImportBusy = false
+                        })
+                    }
+                }
+
+                Button {
+                    text: qsTr("导入合并")
+                    enabled: !root.snapshotImportBusy
+                    highlighted: true
+                    onClicked: {
+                        if (root.snapshotImportBusy) return
+                        root.snapshotImportBusy = true
+                        Qt.callLater(function() {
+                            // ADR-845/860：已预览过的文件直接合并
+                            // 全部待合并列表，不重选；无待合并仍
+                            // 走对话框单选。
+                            var dispatched = false
+                            if (appBridge
+                                    && root.pendingSnapshotImportPaths.length > 0
+                                    && typeof appBridge.importCharStatsSnapshotsFrom === "function") {
+                                dispatched = appBridge.importCharStatsSnapshotsFrom(
+                                    root.pendingSnapshotImportPaths)
+                            } else if (appBridge && root.pendingSnapshotImportPath.length > 0) {
+                                appBridge.importCharStatsSnapshotFrom(root.pendingSnapshotImportPath, false)
+                                dispatched = true
+                            } else if (appBridge) {
+                                dispatched = appBridge.importCharStatsSnapshot(false)
+                            }
+                            if (!dispatched) root.snapshotImportBusy = false
+                        })
+                    }
+                }
+
+                // ADR-452（R4 第三遍，I15）：进行中转圈——占位固定 20 px，
+                // 出现 / 消失不推挤两边按钮（ADR-451 I14 同款）。
+                Item {
+                    Layout.preferredWidth: 20
+                    Layout.preferredHeight: 20
+
+                    BusyIndicator {
+                        Accessible.name: qsTr("正在导入快照…")
+                        objectName: "snapshotImportBusyIndicator"
+                        anchors.centerIn: parent
+                        width: 16
+                        height: 16
+                        running: root.snapshotImportBusy
+                        visible: running
+                    }
                 }
             }
 
-            Button {
-                text: qsTr("导入合并")
-                enabled: !root.snapshotImportBusy
-                highlighted: true
-                onClicked: {
-                    if (root.snapshotImportBusy) return
-                    root.snapshotImportBusy = true
-                    Qt.callLater(function() {
-                        // ADR-845/860：已预览过的文件直接合并
-                        // 全部待合并列表，不重选；无待合并仍
-                        // 走对话框单选。
-                        var dispatched = false
-                        if (appBridge
-                                && root.pendingSnapshotImportPaths.length > 0
-                                && typeof appBridge.importCharStatsSnapshotsFrom === "function") {
-                            dispatched = appBridge.importCharStatsSnapshotsFrom(
-                                root.pendingSnapshotImportPaths)
-                        } else if (appBridge && root.pendingSnapshotImportPath.length > 0) {
-                            appBridge.importCharStatsSnapshotFrom(root.pendingSnapshotImportPath, false)
-                            dispatched = true
-                        } else if (appBridge) {
-                            dispatched = appBridge.importCharStatsSnapshot(false)
-                        }
-                        if (!dispatched) root.snapshotImportBusy = false
-                    })
-                }
-            }
-
-            // ADR-452（R4 第三遍，I15）：进行中转圈——占位固定 20 px，
-            // 出现 / 消失不推挤两边按钮（ADR-451 I14 同款）。
-            Item {
-                Layout.preferredWidth: 20
-                Layout.preferredHeight: 20
-
-                BusyIndicator {
-                    Accessible.name: qsTr("正在导入快照…")
-                    objectName: "snapshotImportBusyIndicator"
-                    anchors.centerIn: parent
-                    width: 16
-                    height: 16
-                    running: root.snapshotImportBusy
-                    visible: running
-                }
+            Text {
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+                announceOnChange: true
+                text: snapshotImportStatusText
+                visible: snapshotImportStatusText.length > 0
+                typography: Typography.Caption
+                color: Theme.currentTheme.colors.textSecondaryColor
             }
         }
     }
@@ -663,37 +696,51 @@ ColumnLayout {
         icon.name: "ic_fluent_arrow_reset_20_regular"
         description: qsTr("用全量快照整表替换本机统计（快照里没有的字会被删除）；先预览删除清单，确认后才恢复，恢复前自动写一份备份")
 
-        RowLayout {
+        ColumnLayout {
             spacing: 8
 
-            Button {
-                text: qsTr("预览恢复")
-                enabled: !root.snapshotRestoreBusy
-                onClicked: {
-                    if (root.snapshotRestoreBusy) return
-                    root.snapshotRestoreBusy = true
-                    Qt.callLater(function() {
-                        var dispatched = appBridge ? appBridge.restoreCharStatsSnapshot() : false
-                        if (!dispatched) root.snapshotRestoreBusy = false
-                    })
+            RowLayout {
+                spacing: 8
+
+                Button {
+                    text: qsTr("预览恢复")
+                    enabled: !root.snapshotRestoreBusy
+                    onClicked: {
+                        if (root.snapshotRestoreBusy) return
+                        root.snapshotRestoreBusy = true
+                        Qt.callLater(function() {
+                            var dispatched = appBridge ? appBridge.restoreCharStatsSnapshot() : false
+                            if (!dispatched) root.snapshotRestoreBusy = false
+                        })
+                    }
+                }
+
+                // ADR-452（R4 第三遍，I15）：进行中转圈——占位固定 20 px，
+                // 出现 / 消失不推挤两边按钮（ADR-451 I14 同款）。
+                Item {
+                    Layout.preferredWidth: 20
+                    Layout.preferredHeight: 20
+
+                    BusyIndicator {
+                        Accessible.name: qsTr("正在恢复快照…")
+                        objectName: "snapshotRestoreBusyIndicator"
+                        anchors.centerIn: parent
+                        width: 16
+                        height: 16
+                        running: root.snapshotRestoreBusy
+                        visible: running
+                    }
                 }
             }
 
-            // ADR-452（R4 第三遍，I15）：进行中转圈——占位固定 20 px，
-            // 出现 / 消失不推挤两边按钮（ADR-451 I14 同款）。
-            Item {
-                Layout.preferredWidth: 20
-                Layout.preferredHeight: 20
-
-                BusyIndicator {
-                    Accessible.name: qsTr("正在恢复快照…")
-                    objectName: "snapshotRestoreBusyIndicator"
-                    anchors.centerIn: parent
-                    width: 16
-                    height: 16
-                    running: root.snapshotRestoreBusy
-                    visible: running
-                }
+            Text {
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+                announceOnChange: true
+                text: snapshotRestoreStatusText
+                visible: snapshotRestoreStatusText.length > 0
+                typography: Typography.Caption
+                color: Theme.currentTheme.colors.textSecondaryColor
             }
         }
     }
@@ -2958,23 +3005,12 @@ ColumnLayout {
         }
     }
 
-    Text {
-        Layout.fillWidth: true
-        Layout.leftMargin: 16
-        wrapMode: Text.WordWrap
-        announceOnChange: true
-        text: statusText
-        visible: statusText.length > 0
-        typography: Typography.Caption
-        color: Theme.currentTheme.colors.textSecondaryColor
-    }
-
     Connections {
         target: appBridge
         function onCharStatsSyncExported(data) {
             root.snapshotBusy = false
             if (!_isEntry(data)) return
-            statusText = qsTr("导出成功：%1快照，%2 字 → %3")
+            snapshotExportStatusText = qsTr("导出成功：%1快照，%2 字 → %3")
                 .arg(data.kind === "delta" ? qsTr("增量") : qsTr("全量"))
                 .arg(_countDisplay(data.entries))
                 .arg(_textValue(data.path))
@@ -2999,7 +3035,7 @@ ColumnLayout {
             var prefix = data.dry_run === true
                 ? qsTr("预览（未写盘）%1：").arg(snapshotName)
                 : qsTr("导入成功：")
-            statusText = prefix + qsTr("共 %1 字，新增 %2 字，变化 %3 字")
+            snapshotImportStatusText = prefix + qsTr("共 %1 字，新增 %2 字，变化 %3 字")
                 .arg(_countDisplay(data.imported))
                 .arg(_countDisplay(data.new))
                 .arg(_countDisplay(data.changed))
@@ -3017,7 +3053,7 @@ ColumnLayout {
                     || results.length === 0) {
                 var batchError = _textValue(data.error)
                 if (batchError.length > 0)
-                    statusText = qsTr("同步失败：%1").arg(batchError)
+                    snapshotImportStatusText = qsTr("同步失败：%1").arg(batchError)
                 return
             }
             var lines = []
@@ -3045,19 +3081,19 @@ ColumnLayout {
                 }
             }
             if (lines.length > 0)
-                statusText = lines.join("\n")
+                snapshotImportStatusText = lines.join("\n")
         }
         function onCharStatsSyncExportFailed(message) {
             root.snapshotBusy = false
-            statusText = qsTr("同步失败：%1").arg(_textValue(message))
+            snapshotExportStatusText = qsTr("同步失败：%1").arg(_textValue(message))
         }
         function onCharStatsSyncImportFailed(message) {
             root.snapshotImportBusy = false
-            statusText = qsTr("同步失败：%1").arg(_textValue(message))
+            snapshotImportStatusText = qsTr("同步失败：%1").arg(_textValue(message))
         }
         function onCharStatsSyncRestoreFailed(message) {
             root.snapshotRestoreBusy = false
-            statusText = qsTr("同步失败：%1").arg(_textValue(message))
+            snapshotRestoreStatusText = qsTr("同步失败：%1").arg(_textValue(message))
         }
         function onCharStatsSyncRestorePreviewed(data) {
             root.snapshotRestoreBusy = false
@@ -3083,7 +3119,7 @@ ColumnLayout {
         function onCharStatsSyncRestored(data) {
             root.snapshotRestoreBusy = false
             if (!_isEntry(data)) return
-            statusText = qsTr("恢复成功：共 %1 字，删除 %2 字，恢复前备份 → %3")
+            snapshotRestoreStatusText = qsTr("恢复成功：共 %1 字，删除 %2 字，恢复前备份 → %3")
                 .arg(_countDisplay(data.restored))
                 .arg(_countDisplay(data.deleted))
                 .arg(_textValue(data.backup_path))
