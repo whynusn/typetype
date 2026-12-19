@@ -245,6 +245,8 @@ def test_write_surface_inventory():
         ("src/backend/integration/ott_script_client.py", "write_text"): 1,
         ("src/backend/integration/update_checker.py", "open"): 2,
         ("src/backend/presentation/adapters/update_adapter.py", "copy2"): 1,
+        # ADR-865：zip 成员解压写进自有 staging 缓存目录
+        ("src/backend/utils/import_expand.py", "open"): 1,
     }
     found: dict[tuple[str, str], int] = {}
     scan = sorted((REPO_ROOT / "src").rglob("*.py")) + sorted(

@@ -67,6 +67,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .import_expand import (
+    ARCHIVE_SUFFIXES,
     IMPORT_KIND_CAPS,
     IMPORT_KIND_SUFFIXES,
     classify_import_urls,
@@ -159,11 +160,12 @@ def usage_text(version: str) -> str:
     """用法文本（help 与错误共用，单一事实源）。"""
     return (
         f"typetype {version} — 中文跟打练习\n"
-        "用法: typetype [选项] [文件或文件夹...]\n"
+        "用法: typetype [选项] [文件、文件夹或压缩包...]\n"
         "  -h, --help       显示本用法并退出\n"
         "  -V, --version    显示版本并退出\n"
         "文件: 文本 .txt/.md/.markdown（至多 20 个）、字体 .ttf/.otf/.ttc\n"
-        "  （至多 100 个）、快照 .json（至多 20 个），或装有这些文件的文件夹\n"
+        "  （至多 100 个）、快照 .json（至多 20 个），或装有这些文件的文件夹/\n"
+        "  .zip 压缩包（各至多 20 个）\n"
         "  （路径或 file 地址），启动后按拖放同路分组导入；也可给\n"
         "  仓库订阅链接（GitHub/Gitee/GitLab 仓库或 ott-repo.json\n"
         "  地址，至多 20 个），启动后逐个打开添加订阅并预览，\n"
@@ -192,6 +194,8 @@ def _error(version: str, message: str) -> CliDecision:
 # 直给文件夹上限：展开内容另有分类封顶与扫盘预算，
 # 文件夹本身给多了多半是通配误伤，明说退出。
 MAX_OPEN_FOLDERS = 20
+# 直给压缩包上限（ADR-865）：与文件夹同口径。
+MAX_OPEN_ARCHIVES = 20
 _KIND_LABELS = {
     "text": "文本文件",
     "font": "字体文件",
@@ -219,7 +223,10 @@ def _open_arg_kind(
     import_expand.file_url_to_path）。
     """
     if arg == "-":
-        return "", "不支持从标准输入打开，请给文本/字体/快照文件、文件夹或仓库订阅链接"
+        return (
+            "",
+            "不支持从标准输入打开，请给文本/字体/快照文件、文件夹、.zip 压缩包或仓库订阅链接",
+        )
     # 仓库订阅链接（ADR-863）：判定口径单点在 ott_sdk
     # classify_repo_subscription_url，utils 层不得导入
     # ott_sdk（分层门禁），由入口 main 注入分类器；未注入
@@ -237,7 +244,7 @@ def _open_arg_kind(
         "file://"
     ):
         return "", (
-            f"不支持的地址: {_echo(arg)}（只支持本地文件/文件夹路径、file 地址或仓库订阅链接）"
+            f"不支持的地址: {_echo(arg)}（只支持本地文件/文件夹/.zip 压缩包路径、file 地址或仓库订阅链接）"
         )
     path = file_url_to_path(arg) if arg.lower().startswith("file:") else arg
     if not path:
@@ -259,12 +266,24 @@ def _open_arg_kind(
     if not stat.S_ISREG(mode):
         return "", f"不是普通文件: {_echo(arg)}"
     lowered = path.lower()
+    if lowered.endswith(ARCHIVE_SUFFIXES):
+        # ADR-865：压缩包与文件夹同口径预扫分类单点，
+        # 空包/坏包明说退出，不开无事发生的窗口。
+        archive = Path(path)
+        if not archive.is_absolute():
+            archive = archive.resolve()
+        if not classify_import_urls([archive.as_uri()]):
+            return "", (
+                f"压缩包里没有可导入的文件: {_echo(arg)}"
+                "（认 .txt/.md/.markdown 文本、.ttf/.otf/.ttc 字体、.json 快照）"
+            )
+        return "archive", None
     for kind, suffixes in IMPORT_KIND_SUFFIXES.items():
         if lowered.endswith(suffixes):
             return kind, None
     return "", (
         f"不支持的文件类型: {_echo(arg)}"
-        "（只支持 .txt/.md/.markdown 文本、.ttf/.otf/.ttc 字体、.json 快照或文件夹）"
+        "（只支持 .txt/.md/.markdown 文本、.ttf/.otf/.ttc 字体、.json 快照、文件夹或 .zip 压缩包）"
     )
 
 
@@ -311,12 +330,20 @@ def evaluate_cli_args(
         cap = (
             MAX_OPEN_FOLDERS
             if kind == "folder"
+            else MAX_OPEN_ARCHIVES
+            if kind == "archive"
             else MAX_OPEN_REPOS
             if kind == "repo"
             else IMPORT_KIND_CAPS[kind]
         )
         if kind_counts.get(kind, 0) >= cap:
-            label = "文件夹" if kind == "folder" else _KIND_LABELS[kind]
+            label = (
+                "文件夹"
+                if kind == "folder"
+                else "压缩包"
+                if kind == "archive"
+                else _KIND_LABELS[kind]
+            )
             return _error(
                 version,
                 f"一次至多打开 {cap} 个{label}，多余的参数: {_echo(arg)}",

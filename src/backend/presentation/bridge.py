@@ -20,7 +20,8 @@ from PySide6.QtQuick import QQuickTextDocument
 from ..ott_sdk.normalize import classify_repo_subscription_url
 from ..ports.key_codes import KeyCodes
 from ..utils.file_read import ensure_regular_file, open_regular_file
-from ..utils.import_expand import IMPORT_KIND_SUFFIXES, file_url_to_path
+from ..utils.import_expand import ARCHIVE_SUFFIXES, IMPORT_KIND_SUFFIXES
+from ..utils.import_expand import file_url_to_path
 from ..utils.import_expand import classify_import_urls as _classify_import_urls_core
 from ..utils.logger import log_info, log_warning
 from ..utils.safe_json import bounded_json_loads
@@ -2017,6 +2018,9 @@ class Bridge(QObject):
             if not _stat.S_ISREG(mode):
                 return ""
         lowered = path.lower()
+        if lowered.endswith(ARCHIVE_SUFFIXES):
+            # ADR-865：压缩包钉绝对地址，分类单点展开。
+            return Path(path).resolve().as_uri()
         if any(lowered.endswith(s) for s in IMPORT_KIND_SUFFIXES.values()):
             return url
         return ""

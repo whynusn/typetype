@@ -133,7 +133,7 @@ def test_help_and_version_still_win(tmp_path):
 
 def test_usage_mentions_text_file():
     usage = usage_text("1.2.3")
-    assert "typetype [选项] [文件或文件夹...]" in usage  # ADR-859
+    assert "typetype [选项] [文件、文件夹或压缩包...]" in usage  # ADR-865
     assert ".txt/.md/.markdown" in usage
     assert "命令行不收文件参数" not in usage
 
