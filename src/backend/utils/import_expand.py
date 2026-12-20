@@ -358,6 +358,10 @@ CALENDAR_CARD_SUFFIXES = (".ics", ".ical", ".vcf", ".vcard")
 # AsciiDoc 容器装标题/段落/列表，stdlib
 # 手写有界解析零依赖抽正文。
 MARKUP_SUFFIXES = (".tex", ".org", ".rst", ".adoc", ".asciidoc")
+# 剧本后缀（ADR-887）：Fountain 纯文本与
+# Final Draft XML 容器装场景/动作/对白，
+# stdlib 手写有界解析零依赖抽正文。
+SCREENPLAY_SUFFIXES = (".fountain", ".fdx")
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -565,6 +569,12 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # ADR-886：夹内标记文本同顶层口
                 # 径展开，抽出的正文占原文件位置。
                 for member_kind, member_url in _expand_markup(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(SCREENPLAY_SUFFIXES):
+                # ADR-887：夹内剧本同顶层口径展
+                # 开，抽出的正文占原文件位置。
+                for member_kind, member_url in _expand_screenplay(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -5049,6 +5059,243 @@ def _expand_markup(document: Path) -> list[tuple[str, str]]:
     )
 
 
+# ADR-887：剧本（Fountain/Final Draft）抽
+# 标题/场景/动作/人物/对白。行数/抽出文字
+# 封顶与标记文本同口径；对白重复是原文，
+# 不做逐行去重。
+_MAX_SCREENPLAY_LINES = 100_000
+_MAX_SCREENPLAY_TEXT_CHARS = 16_000_000
+
+
+def _screenplay_finish(lines: list[str]) -> list[str]:
+    """剧本抽出行收口：折叠空行、封顶、去首尾空。"""
+    out: list[str] = []
+    total = 0
+    for line in lines:
+        line = line.rstrip()
+        if not line.strip():
+            if out and out[-1]:
+                out.append("")
+            continue
+        total += len(line) + 1
+        if total > _MAX_SCREENPLAY_TEXT_CHARS or len(out) >= _MAX_SCREENPLAY_LINES:
+            break
+        out.append(line)
+    while out and not out[-1]:
+        out.pop()
+    if not any(line.strip() for line in out):
+        return []
+    return out
+
+
+_FOUNTAIN_TITLE_KEYS = {
+    "title",
+    "credit",
+    "author",
+    "authors",
+    "source",
+    "draft date",
+    "contact",
+    "copyright",
+    "notes",
+    "revision",
+}
+_FOUNTAIN_KEEP_KEYS = {"title", "author", "authors"}
+_FOUNTAIN_SCENE_RE = re.compile(
+    r"^(?:INT|EXT|EST|INT\.?/EXT|I/E)(?:\.|\s)", re.IGNORECASE
+)
+_FOUNTAIN_CN_SCENE_RE = re.compile(r"^(?:内景|外景|内外景)(?:[：:·\s]|$)")
+
+
+def _fountain_clean(line: str) -> str:
+    """Fountain 行内强调标记剥掉，转义字面还原。"""
+    line = line.replace("\\*", "\x00").replace("\\_", "\x01")
+    line = re.sub(r"\*\*\*(.+?)\*\*\*", r"\1", line)
+    line = re.sub(r"\*\*(.+?)\*\*", r"\1", line)
+    line = re.sub(r"\*(.+?)\*", r"\1", line)
+    line = re.sub(r"(?<![\w])_(.+?)_(?![\w])", r"\1", line)
+    return line.replace("\x00", "*").replace("\x01", "_")
+
+
+def _fountain_lines(text: str) -> list[str]:
+    """Fountain 文本 → 标题/作者+场景/动作/对白行。
+
+    标题页只取 Title/Author(s)（联系方式/日
+    期不进），boneyard /* */ 与 [[注释]] 整
+    段跳过，# 章节、= 梗概、=== 分页不进；
+    场景标题（INT./EXT. 与强制 . 开头、中文
+    内景/外景）剥场景号，> 转场与居中、~
+    歌词、! 强制动作、@ 强制人物、人物行尾
+    ^ 双人对白标记都还原成纯文字行，强调标
+    记剥掉。只有标题页/注释没有正文回 []
+    （同只有书名的电子书）。
+    """
+    text = re.sub(r"/\*.*?\*/", "", text, flags=re.DOTALL)
+    text = re.sub(r"\[\[.*?\]\]", "", text, flags=re.DOTALL)
+    raw_lines = text.splitlines()
+    head: list[str] = []
+    index = 0
+    while index < len(raw_lines) and not raw_lines[index].strip():
+        index += 1
+    if index < len(raw_lines):
+        match = re.match(r"^([A-Za-z][A-Za-z ]*):\s*(.*)$", raw_lines[index])
+        if match and match.group(1).strip().lower() in _FOUNTAIN_TITLE_KEYS:
+            keep = False
+            while index < len(raw_lines) and raw_lines[index].strip():
+                line = raw_lines[index]
+                entry = re.match(r"^([A-Za-z][A-Za-z ]*):\s*(.*)$", line)
+                if entry and not line[:1].isspace():
+                    keep = entry.group(1).strip().lower() in _FOUNTAIN_KEEP_KEYS
+                    if keep and entry.group(2).strip():
+                        head.append(_fountain_clean(entry.group(2).strip()))
+                elif keep and line[:1].isspace():
+                    head.append(_fountain_clean(line.strip()))
+                index += 1
+    lines: list[str] = []
+    for raw in raw_lines[index:]:
+        line = raw.strip()
+        if not line:
+            lines.append("")
+            continue
+        if re.fullmatch(r"={3,}", line) or line.startswith("#"):
+            continue
+        if line.startswith("="):
+            continue
+        if line.startswith(".") and len(line) > 1 and not line[1].isspace():
+            line = line[1:]
+            line = re.sub(r"\s*#[^#]*#\s*$", "", line)
+        elif _FOUNTAIN_SCENE_RE.match(line) or _FOUNTAIN_CN_SCENE_RE.match(line):
+            line = re.sub(r"\s*#[^#]*#\s*$", "", line)
+        elif line.startswith(">"):
+            line = line[1:].strip()
+            if line.endswith("<"):
+                line = line[:-1].strip()
+        elif line.startswith("~"):
+            line = line[1:].strip()
+        elif line.startswith("!"):
+            line = line[1:].strip()
+        elif line.startswith("@"):
+            line = line[1:].strip().removesuffix("^").strip()
+        elif line.endswith("^"):
+            line = line[:-1].strip()
+        line = _fountain_clean(line)
+        if line:
+            lines.append(line)
+    if not any(line.strip() for line in lines):
+        return []
+    return _screenplay_finish(head + ([""] if head else []) + lines)
+
+
+_FDX_SKIP_TYPES = {"page break", "header", "footer"}
+_FDX_NO_BLANK_TYPES = {"dialogue", "parenthetical", "lyrics"}
+
+
+def _fdx_paragraph_text(paragraph: ElementTree.Element) -> str:
+    """一个 FDX Paragraph → 纯文字（批注子树不进）。"""
+    parts: list[str] = []
+
+    def walk(node: ElementTree.Element) -> None:
+        if _local_tag(node.tag) in ("ScriptNote", "TagData"):
+            return
+        if node.text:
+            parts.append(node.text)
+        for child in node:
+            walk(child)
+            if child.tail:
+                parts.append(child.tail)
+
+    walk(paragraph)
+    return "".join(parts).strip()
+
+
+def _fdx_lines(data: bytes) -> list[str]:
+    """Final Draft 字节 → 标题页+正文行。
+
+    根元素不是 FinalDraft 的不冒充；正文只
+    取 Content 的 Paragraph（双人对白
+    DualDialogue 嵌套照进），标题页取
+    TitlePage 的 Paragraph 行，页眉页脚/
+    批注/标签数据不进。段界空行按类型补：
+    对白/括号提示紧跟人物行，其余段前空一
+    行。只有标题页没有正文回 []。带 ENTITY
+    声明拒绝，编码声明 expat 不认识时回落
+    网页解码单点（同 fb2 口径）。
+    """
+    if b"<!ENTITY" in data[:65536]:
+        return []
+    try:
+        root = ElementTree.fromstring(data)
+    except (ElementTree.ParseError, ValueError):
+        text = _decode_html_doc(data)
+        text = re.sub(r"^\s*<\?xml[^>]*\?>", "", text, count=1)
+        try:
+            root = ElementTree.fromstring(text.encode("utf-8"))
+        except (ElementTree.ParseError, ValueError):
+            return []
+    if _local_tag(root.tag) != "FinalDraft":
+        return []
+    head: list[str] = []
+    body: list[str] = []
+    for section in root:
+        tag = _local_tag(section.tag)
+        if tag == "TitlePage":
+            for element in section.iter():
+                if _local_tag(element.tag) == "Paragraph":
+                    line = _fdx_paragraph_text(element)
+                    if line:
+                        head.append(line)
+        elif tag == "Content":
+            for element in section.iter():
+                if _local_tag(element.tag) != "Paragraph":
+                    continue
+                kind = (element.get("Type") or "").strip().lower()
+                if kind in _FDX_SKIP_TYPES:
+                    continue
+                line = _fdx_paragraph_text(element)
+                if not line:
+                    continue
+                if body and kind not in _FDX_NO_BLANK_TYPES:
+                    body.append("")
+                body.append(line)
+    if not body:
+        return []
+    return _screenplay_finish(head + ([""] if head else []) + body)
+
+
+def _expand_screenplay(document: Path) -> list[tuple[str, str]]:
+    """展开一个剧本 → [(text, URL)]。
+
+    与标记文本同缓存/封顶口径（ADR-887）：
+    标题/场景/动作/人物/对白抽成单个纯文本
+    .txt 进 typetype-import-screenplay 缓
+    存，注释/批注/页眉页脚不进正文。Fountain
+    编码走 decode_local_text 本地文本单点。
+    坏文件/无正文/超 64MiB 回 []，调用方按
+    空包承接。
+    """
+    suffix = document.suffix.lower()
+    if suffix not in SCREENPLAY_SUFFIXES:
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-screenplay")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_MEMBER_BYTES)
+    except OSError:
+        return []
+    if suffix == ".fdx":
+        lines = _fdx_lines(data)
+    else:
+        try:
+            lines = _fountain_lines(decode_local_text(data))
+        except UnicodeDecodeError:
+            return []
+    return _finish_text_extract(document, cache, "剧本", lines)
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -5266,6 +5513,16 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_markup(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(SCREENPLAY_SUFFIXES):
+            # ADR-887：剧本场景/动作/对白抽成
+            # 单个文本进文本组（占原文件在队
+            # 列中的位置）；不存在的无从展开、
+            # 不按后缀照收（同电子书）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_screenplay(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
