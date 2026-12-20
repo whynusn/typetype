@@ -374,6 +374,10 @@ OFD_SUFFIXES = (".ofd",)
 # PalmDOC 压缩 HTML，stdlib 手写有界解析零
 # 依赖抽纯文本。
 MOBI_SUFFIXES = (".mobi", ".azw", ".azw3", ".prc")
+# XLIFF/TMX 翻译文件后缀（ADR-900）：XML
+# 句对容器装原文/译文，stdlib ElementTree
+# 零依赖抽句子（同 gettext 句对口径）。
+XLIFF_SUFFIXES = (".xliff", ".xlf", ".sdlxliff", ".tmx")
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -605,6 +609,13 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # ADR-897：夹内 MOBI 同顶层口径展开，
                 # 抽出的正文占原文件位置。
                 for member_kind, member_url in _expand_mobi(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(XLIFF_SUFFIXES):
+                # ADR-900：夹内 XLIFF/TMX 翻译文件
+                # 同顶层口径展开，抽出的句子占原
+                # 文件位置。
+                for member_kind, member_url in _expand_xliff(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -6173,6 +6184,165 @@ def _expand_mobi(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "电子书", _mobi_lines(data))
 
 
+# ---- XLIFF/TMX 翻译文件展开（ADR-900） ----
+
+# entered 是同步判定：条目数与抽出文字量
+# 封顶（同 gettext 条目口径，超限只取前
+# 部）。
+_MAX_XLIFF_ENTRIES = 100_000
+_MAX_XLIFF_TEXT_CHARS = 16_000_000
+
+# 行内代码标签：装的是原生格式代码/占位
+# 符、不是句子文字，整段跳过（tail 照
+# 进）。XLIFF 1.2 的 x/bx/ex/ph/it、2.0
+# 的 ph/sc/ec/cp、TMX 的 bpt/ept/ph/it
+# 同此；g/mrk/pc/hi/sub 是包文字的容器，
+# 里面的文字照进。
+_XLIFF_CODE_TAGS = frozenset(
+    {"x", "bx", "ex", "ph", "it", "sc", "ec", "cp", "bpt", "ept"}
+)
+
+
+def _xliff_inline_text(element: ElementTree.Element) -> str:
+    """句内行内文本（迭代收集，防深嵌套爆栈）。
+
+    代码/占位标签整段跳过，容器标签的文字
+    照进；排版空白折叠成单个空格（同 FB2
+    行内口径）。
+    """
+    parts: list[str] = []
+    stack: list[tuple[ElementTree.Element, bool]] = [(element, False)]
+    while stack:
+        node, exiting = stack.pop()
+        if exiting:
+            if node is not element and node.tail:
+                parts.append(node.tail)
+            continue
+        if node is not element and _local_tag(node.tag) in _XLIFF_CODE_TAGS:
+            stack.append((node, True))
+            continue
+        if node.text:
+            parts.append(node.text)
+        stack.append((node, True))
+        stack.extend((child, False) for child in reversed(list(node)))
+    return " ".join("".join(parts).split())
+
+
+def _xliff_unit_candidates(unit: ElementTree.Element) -> list[str]:
+    """一个翻译单元 → 原文/译文候选句（文件序）。
+
+    XLIFF 1.2 trans-unit 与 2.0 segment 只
+    取直接子项 source/target：alt-trans 备
+    选译文、note/context-group 注释不进，
+    无 source 时 seg-source 分段原文顶上。
+    TMX tu 取每个 tuv 的直接子项 seg（多语
+    言轨逐条进），prop/note 不进。
+    """
+    tag = _local_tag(unit.tag)
+    if tag == "tu":
+        candidates = []
+        for tuv in unit:
+            if _local_tag(tuv.tag) != "tuv":
+                continue
+            for child in tuv:
+                if _local_tag(child.tag) == "seg":
+                    candidates.append(_xliff_inline_text(child))
+                    break
+        return candidates
+    source = ""
+    segmented = ""
+    target = ""
+    for child in unit:
+        child_tag = _local_tag(child.tag)
+        if child_tag == "source" and not source:
+            source = _xliff_inline_text(child)
+        elif child_tag == "seg-source" and not segmented:
+            segmented = _xliff_inline_text(child)
+        elif child_tag == "target" and not target:
+            target = _xliff_inline_text(child)
+    return [source or segmented, target]
+
+
+def _xliff_lines(data: bytes, *, tmx: bool) -> list[str]:
+    """一份 XLIFF/TMX 字节 → 原文/译文行。
+
+    根元素与后缀对不上不冒充（.xliff 认
+    xliff 根、.tmx 认 tmx 根，改扩展名的
+    XML 回 []）。只抽 trans-unit/segment/
+    tu 的原文与译文句对：文件头工具信息、
+    注释、上下文、备选译文、属性不进；未
+    译（target 空）只进原文，原文与译文相
+    同或全文重复的句子逐行去重保首现（同
+    gettext 口径）。带 ENTITY 声明的拒绝
+    防实体膨胀，编码声明 expat 不认识（如
+    gbk）时回落网页解码单点按声明解、剥
+    XML 声明再解析（同 FB2 口径）。
+    """
+    if b"<!ENTITY" in data[:65536]:
+        return []
+    try:
+        root = ElementTree.fromstring(data)
+    except (ElementTree.ParseError, ValueError):
+        text = _decode_html_doc(data)
+        text = re.sub(r"^\s*<\?xml[^>]*\?>", "", text, count=1)
+        try:
+            root = ElementTree.fromstring(text.encode("utf-8"))
+        except (ElementTree.ParseError, ValueError):
+            return []
+    if _local_tag(root.tag) != ("tmx" if tmx else "xliff"):
+        return []
+    unit_tags = {"tu"} if tmx else {"trans-unit", "segment"}
+    lines: list[str] = []
+    seen: set[str] = set()
+    total_chars = 0
+    units = 0
+    for element in root.iter():
+        if _local_tag(element.tag) not in unit_tags:
+            continue
+        units += 1
+        if units > _MAX_XLIFF_ENTRIES:
+            break
+        for candidate in _xliff_unit_candidates(element):
+            for piece in candidate.splitlines():
+                cleaned = piece.strip()
+                if not cleaned or cleaned in seen:
+                    continue
+                seen.add(cleaned)
+                lines.append(cleaned)
+                total_chars += len(cleaned) + 1
+                if total_chars > _MAX_XLIFF_TEXT_CHARS:
+                    return lines
+    return lines
+
+
+def _expand_xliff(document: Path) -> list[tuple[str, str]]:
+    """展开一个 XLIFF/TMX 翻译文件 → [(text, URL)]。
+
+    与 gettext 同缓存/封顶口径（ADR-900）：
+    原文与译文句子抽成单个纯文本 .txt 进
+    typetype-import-xliff 缓存，注释/上下
+    文/文件头元数据不进正文。坏文件/无句
+    子/超 64MiB 回 []，调用方按空包口径
+    承接。
+    """
+    suffix = document.suffix.lower()
+    if suffix not in XLIFF_SUFFIXES:
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-xliff")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_MEMBER_BYTES)
+    except OSError:
+        return []
+    return _finish_text_extract(
+        document, cache, "翻译", _xliff_lines(data, tmx=suffix == ".tmx")
+    )
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -6430,6 +6600,16 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_mobi(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(XLIFF_SUFFIXES):
+            # ADR-900：XLIFF/TMX 原文与译文抽成单
+            # 个文本进文本组（占原文件在队列中
+            # 的位置）；不存在的无从展开、不按
+            # 后缀照收（同电子书）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_xliff(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:

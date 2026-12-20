@@ -88,6 +88,7 @@ from .import_expand import (
     SUBTITLE_SUFFIXES,
     TABLE_SUFFIXES,
     WEB_ARCHIVE_SUFFIXES,
+    XLIFF_SUFFIXES,
     IMPORT_KIND_CAPS,
     IMPORT_KIND_SUFFIXES,
     classify_import_urls,
@@ -212,7 +213,9 @@ def usage_text(version: str) -> str:
         "  剧本 .fountain/.fdx 抽场景与对白为文本（至多 20 个）、\n"
         "  MIDI .mid/.midi/.kar 抽歌词为文本（至多 20 个）、\n"
         "  OFD 版式文档 .ofd 抽正文为文本（至多 20 个）、\n"
-        "  电子书 .mobi/.azw/.azw3/.prc 抽书名与正文为文本（至多 20 本）\n"
+        "  电子书 .mobi/.azw/.azw3/.prc 抽书名与正文为文本（至多 20 本）、\n"
+        "  翻译文件 .xliff/.xlf/.sdlxliff/.tmx 抽原文与译文为文本\n"
+        "  （至多 20 个）\n"
         "  （路径或 file 地址），启动后按拖放同路分组导入；也可给\n"
         "  仓库订阅链接（GitHub/Gitee/GitLab 仓库或 ott-repo.json\n"
         "  地址，至多 20 个），启动后逐个打开添加订阅并预览，\n"
@@ -572,6 +575,20 @@ def _open_arg_kind(
                 "或只有图片的电子书读不出文字）"
             )
         return "mobi", None
+    if lowered.endswith(XLIFF_SUFFIXES):
+        # ADR-900：XLIFF/TMX 与 MOBI 同口径预
+        # 扫分类单点，无句子/坏文件明说
+        # 退出。
+        document = Path(path)
+        if not document.is_absolute():
+            document = document.resolve()
+        if not classify_import_urls([document.as_uri()]):
+            return "", (
+                f"翻译文件里没有可导入的文本: {_echo(arg)}"
+                "（.xliff/.xlf/.sdlxliff/.tmx 抽原文与译文，损坏或只有"
+                "文件头/注释的翻译文件读不出文字）"
+            )
+        return "xliff", None
     single_kind, _inner = single_compressed_kind(path)
     if single_kind:
         # ADR-868：单文件压缩预扫分类单点解压，坏流
@@ -591,7 +608,7 @@ def _open_arg_kind(
             return kind, None
     return "", (
         f"不支持的文件类型: {_echo(arg)}"
-        "（只支持 .txt/.md/.markdown 文本、.ttf/.otf/.ttc 字体、.json 快照、.epub 电子书、.docx/.odt/.pptx/.xlsx/.odp/.ods 办公文档、.html/.htm/.xhtml 网页、.rtf 富文本、.pdf、.srt/.vtt/.ass/.ssa/.ttml/.dfxp/.sbv/.smi/.sami 字幕、.lrc 歌词、.csv/.tsv 表格、.eml/.mbox 邮件、.fb2 电子书、.mhtml/.mht 网页存档、.ipynb 笔记本、.xmind/.mm/.opml 大纲/思维导图、.po/.pot 翻译文件、.bib/.ris/.nbib 文献库、.ics/.ical/.vcf/.vcard 日历/名片、.tex/.org/.rst/.adoc/.asciidoc 标记文本、.fountain/.fdx 剧本、.mid/.midi/.kar MIDI 歌词、.ofd OFD 版式文档、.mobi/.azw/.azw3/.prc 电子书、文件夹或压缩包）"
+        "（只支持 .txt/.md/.markdown 文本、.ttf/.otf/.ttc 字体、.json 快照、.epub 电子书、.docx/.odt/.pptx/.xlsx/.odp/.ods 办公文档、.html/.htm/.xhtml 网页、.rtf 富文本、.pdf、.srt/.vtt/.ass/.ssa/.ttml/.dfxp/.sbv/.smi/.sami 字幕、.lrc 歌词、.csv/.tsv 表格、.eml/.mbox 邮件、.fb2 电子书、.mhtml/.mht 网页存档、.ipynb 笔记本、.xmind/.mm/.opml 大纲/思维导图、.po/.pot 翻译文件、.bib/.ris/.nbib 文献库、.ics/.ical/.vcf/.vcard 日历/名片、.tex/.org/.rst/.adoc/.asciidoc 标记文本、.fountain/.fdx 剧本、.mid/.midi/.kar MIDI 歌词、.ofd OFD 版式文档、.mobi/.azw/.azw3/.prc 电子书、.xliff/.xlf/.sdlxliff/.tmx 翻译文件、文件夹或压缩包）"
     )
 
 
@@ -662,6 +679,7 @@ def evaluate_cli_args(
                 "midi",
                 "ofd",
                 "mobi",
+                "xliff",
             )
             else MAX_OPEN_REPOS
             if kind == "repo"
@@ -713,6 +731,8 @@ def evaluate_cli_args(
                 if kind == "ofd"
                 else "MOBI 电子书"
                 if kind == "mobi"
+                else "XLIFF/TMX 翻译文件"
+                if kind == "xliff"
                 else _KIND_LABELS[kind]
             )
             return _error(
