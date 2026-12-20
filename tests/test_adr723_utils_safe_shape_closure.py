@@ -268,7 +268,9 @@ def _run(**kwargs):
     kwargs.setdefault("timeout", 5)
     kwargs.setdefault("stdout_limit", 1024)
     kwargs.setdefault("stderr_limit", 1024)
-    return so.run_bounded([sys.executable, "-c", "print('hi')"], **kwargs)
+    # 写字节而非 print：Windows 文本模式把 \n 转 CRLF（ADR-894）
+    code = "import sys; sys.stdout.buffer.write(b'hi\\n')"
+    return so.run_bounded([sys.executable, "-c", code], **kwargs)
 
 
 def test_run_bounded_poison_rejected_before_spawn(tmp_path: Path):

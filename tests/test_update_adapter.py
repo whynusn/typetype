@@ -1042,7 +1042,11 @@ def test_run_updater_win32_uses_cmd(monkeypatch, tmp_path):
     assert args[3].startswith('call "')
     assert '"C:\\typetype"' in args[3]
     assert str(tmp_path / "stage") in args[3]
-    assert kwargs["creationflags"] == 0
+    # 真 Windows 上 DETACHED_PROCESS|CREATE_NEW_PROCESS_GROUP
+    # 常量存在（520），非 Windows getattr 缺省 0（ADR-894）
+    assert kwargs["creationflags"] == getattr(
+        subprocess, "DETACHED_PROCESS", 0
+    ) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
     assert kwargs["stdin"] is subprocess.DEVNULL
     assert kwargs["stdout"] is subprocess.DEVNULL
     assert kwargs["stderr"] is subprocess.DEVNULL

@@ -6199,7 +6199,10 @@ def test_cpu_limit_matrix() -> None:
 
     # 软有限、硬无穷：抬到无穷并明说（无有限值够长驻进程用）
     status = raise_cpu_soft_limit(
-        getrlimit_fn=lambda _w: (2, -1), setrlimit_fn=fake_set, environ={}
+        getrlimit_fn=lambda _w: (2, -1),
+        setrlimit_fn=fake_set,
+        platform_name="linux",
+        environ={},
     )
     assert status == CpuLimitStatus(soft_before=2, effective=-1)
     assert calls == [(0, (-1, -1))]
@@ -6213,6 +6216,7 @@ def test_cpu_limit_matrix() -> None:
     status = raise_cpu_soft_limit(
         getrlimit_fn=lambda _w: (2, 9223372036854775807),
         setrlimit_fn=fake_set,
+        platform_name="linux",
         environ={},
     )
     assert status == CpuLimitStatus(soft_before=2, effective=-1)
@@ -6222,7 +6226,10 @@ def test_cpu_limit_matrix() -> None:
     # 软低、硬有限过危险线：抬到硬上限，警告将被杀掉
     calls.clear()
     status = raise_cpu_soft_limit(
-        getrlimit_fn=lambda _w: (5, 60), setrlimit_fn=fake_set, environ={}
+        getrlimit_fn=lambda _w: (5, 60),
+        setrlimit_fn=fake_set,
+        platform_name="linux",
+        environ={},
     )
     assert status == CpuLimitStatus(soft_before=5, effective=60)
     assert calls == [(0, (60, 60))]
@@ -6232,7 +6239,10 @@ def test_cpu_limit_matrix() -> None:
     # 软硬同为危险线下：不抬升，明说退出文本、无警告
     calls.clear()
     status = raise_cpu_soft_limit(
-        getrlimit_fn=lambda _w: (1, 1), setrlimit_fn=fake_set, environ={}
+        getrlimit_fn=lambda _w: (1, 1),
+        setrlimit_fn=fake_set,
+        platform_name="linux",
+        environ={},
     )
     assert status == CpuLimitStatus(soft_before=1, effective=1)
     assert calls == []
@@ -6242,7 +6252,10 @@ def test_cpu_limit_matrix() -> None:
     # 软上限已无穷：逐字不动
     assert (
         raise_cpu_soft_limit(
-            getrlimit_fn=lambda _w: (-1, -1), setrlimit_fn=fake_set, environ={}
+            getrlimit_fn=lambda _w: (-1, -1),
+            setrlimit_fn=fake_set,
+            platform_name="linux",
+            environ={},
         )
         is None
     )
@@ -6251,6 +6264,7 @@ def test_cpu_limit_matrix() -> None:
         raise_cpu_soft_limit(
             getrlimit_fn=lambda _w: (1, 1),
             setrlimit_fn=fake_set,
+            platform_name="linux",
             environ={"TYPETYPE_KEEP_CPU_LIMIT": "1"},
         )
         is None
@@ -6269,7 +6283,10 @@ def test_cpu_limit_matrix() -> None:
         raise OSError("denied")
 
     status = raise_cpu_soft_limit(
-        getrlimit_fn=lambda _w: (2, -1), setrlimit_fn=failing_set, environ={}
+        getrlimit_fn=lambda _w: (2, -1),
+        setrlimit_fn=failing_set,
+        platform_name="linux",
+        environ={},
     )
     assert status == CpuLimitStatus(soft_before=2, effective=2)
     assert cpu_limit_problem(status) is not None

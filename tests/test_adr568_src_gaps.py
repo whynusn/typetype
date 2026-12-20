@@ -19,6 +19,8 @@ from __future__ import annotations
 
 import ctypes
 import errno
+import os
+import select
 import socket
 import subprocess
 import sys
@@ -29,13 +31,30 @@ import pytest
 from src.backend.integration import ott_script_runner as runner
 
 
+_REAL_PLATFORM = sys.platform
+
+
 @pytest.fixture(autouse=True)
 def _assume_linux(monkeypatch):
     """本文件测 Linux 专属 seccomp 路径：钉平台为 linux（ADR-648）。
 
     非 Linux 分支由 test_a3/test_d1 显式改钉 win32 覆盖。
+    真 Windows 上再补读路径替身：select 只认 socket 而 os.read
+    不认 socket fd，探针的有界读循环两头都落空判不可用
+    （ADR-894 CI 实测，ADR-893 的 socketpair 只补了 select 半边）。
     """
     monkeypatch.setattr(sys, "platform", "linux")
+    if _REAL_PLATFORM == "win32":
+        real_read = os.read
+
+        def fake_read(fd, n):
+            sock = _FakeProbePopen.by_fd.get(fd)
+            if sock is None:
+                return real_read(fd, n)
+            return sock.recv(n)
+
+        monkeypatch.setattr(select, "select", lambda r, w, x, t=None: (r, [], []))
+        monkeypatch.setattr(os, "read", fake_read)
 
 
 @pytest.fixture(autouse=True)
@@ -49,15 +68,19 @@ def _reset_seccomp_cache():
 class _FakeProbePopen:
     """seccomp 探针 Popen 替身：stdout 是预填数据的真实管道。"""
 
+    by_fd: dict = {}
+
     def __init__(self, returncode: int, stdout: bytes | None) -> None:
         self._returncode = returncode
         # socketpair 而非 os.pipe：Windows select 只认 socket，
-        # 管道 fd 会让探针判不可用（ADR-893）
+        # 管道 fd 会让探针判不可用（ADR-893）；os.read 半边由
+        # _assume_linux 的 fake_read 经 by_fd 转 recv（ADR-894）
         r, w = socket.socketpair()
         if stdout:
             w.sendall(stdout)
         w.close()
         self.stdout = r.makefile("rb")
+        _FakeProbePopen.by_fd[r.fileno()] = r
 
     def wait(self) -> int:
         return self._returncode

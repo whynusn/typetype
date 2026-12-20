@@ -667,7 +667,9 @@ def test_q3_open_text_dialog_small_file_preview(monkeypatch, tmp_path):
     path_loaded = _capture_str(bridge, "textFilePathLoaded")
     bridge.openTextFileDialog()
     assert loaded == ["第一行\n第二行\n第三行"]
-    assert path_loaded == [str(target)]
+    # 产品发正斜杠形路径（as_posix），Windows 上与 str(target)
+    # 的反斜杠形不等字面、等路径（ADR-894）
+    assert [Path(p) for p in path_loaded] == [target]
 
 
 def test_q4_open_text_dialog_25_lines_truncated(monkeypatch, tmp_path):

@@ -51,6 +51,7 @@ import os
 import shutil
 import stat
 import tempfile
+import time
 from pathlib import Path
 
 from .file_read import open_regular_file
@@ -176,6 +177,27 @@ def stage_bytes(path: Path, data: bytes, mode: int | None = None) -> Path:
     return staged
 
 
+def _replace_with_retry(staged: Path, path: Path) -> None:
+    """os.replace，Windows sharing violation 时有界重试（ADR-894）。
+
+    Windows 上目标文件被另一写者/读者打开、或两个 replace
+    并发时，replace 抛 PermissionError（Access is denied）——
+    POSIX 同场景原子成功。并发保存同一文件（多线程写同一
+    store）不该因此丢一次保存：短暂退避重试，总预算约
+    1 秒；真权限错误（目录只读等）重试耗尽后原样抛错。
+    """
+    delay = 0.005
+    for attempt in range(60):
+        try:
+            os.replace(staged, path)
+            return
+        except PermissionError:
+            if attempt == 59:
+                raise
+            time.sleep(delay)
+            delay = min(delay * 1.5, 0.05)
+
+
 def commit_staged(staged: Path, path: Path, mode: int | None = None) -> None:
     """fsync staged 内容后原子 replace 到目标，再 fsync 目录。
 
@@ -201,7 +223,7 @@ def commit_staged(staged: Path, path: Path, mode: int | None = None) -> None:
         with staged.open("r+b") as f:
             os.fsync(f.fileno())
         _apply_mode(staged, path, mode)
-        os.replace(staged, path)
+        _replace_with_retry(staged, path)
     except BaseException:
         discard_staged(staged)
         raise

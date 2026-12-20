@@ -244,8 +244,11 @@ def test_snapshot_dialog_direct_files_unchanged():
 
     assert bridge.importCharStatsSnapshot(False) is True
 
+    # 直选文件经 absolute().as_posix() 归一后下发（Windows 上
+    # "/tmp/a.json" 变 "D:/tmp/a.json"，ADR-894）；内容不展开不变
     bridge._char_stats_adapter.importSnapshots.assert_called_once_with(
-        ["/tmp/a.json", "/tmp/b.json"], False
+        [Path(f).absolute().as_posix() for f in ("/tmp/a.json", "/tmp/b.json")],
+        False,
     )
 
 

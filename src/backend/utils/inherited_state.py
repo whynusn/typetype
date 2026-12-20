@@ -620,7 +620,12 @@ def _is_special_env_file(
         return False
     if stat.S_ISREG(mode) or stat.S_ISDIR(mode):
         return False
-    if stat.S_ISCHR(mode) and os.path.realpath(path) == os.path.realpath(os.devnull):
+    # /dev/null 字面量一并豁免：Windows 的 os.devnull 是 "nul"，
+    # realpath("/dev/null") 与之对不上，跨平台配置里写的
+    # /dev/null 会被误剔（ADR-894 CI 实测）。
+    if stat.S_ISCHR(mode) and (
+        path == "/dev/null" or os.path.realpath(path) == os.path.realpath(os.devnull)
+    ):
         return False
     return True
 

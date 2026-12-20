@@ -1,4 +1,4 @@
-<!-- 状态: active | 最后验证: 2026-12-20 -->
+<!-- 状态: active | 最后验证: 2026-12-21 -->
 # 架构决策记录
 
 > 记录重要的架构决策及其上下文。每个 ADR 包含：背景、选项、决策、影响。
@@ -910,6 +910,7 @@
 | 891 | [导航量宽字体改读 Utils.fontFamily + CPU 上限逃生开关测试竞态收口](./891-navigation-font-family-and-cpu-test-race.md) | 2026-12-20 | accepted |
 | 892 | [Windows CI 收口（一）——摘要超时掩盖 + 超长参数 id + 路径口径](./892-windows-ci-closure-part1.md) | 2026-12-20 | accepted |
 | 893 | [Windows CI 收口（二）——剩余失败逐类 + 子集字体真 TTF](./893-windows-ci-closure-part2.md) | 2026-12-20 | accepted |
+| 894 | [CI 收口（三）——三平台残余失败逐类](./894-ci-closure-part3.md) | 2026-12-21 | accepted |
 
 ---
 

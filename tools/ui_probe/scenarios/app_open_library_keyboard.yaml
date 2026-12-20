@@ -30,12 +30,14 @@ steps:
   - name: 只有一个源时默认展开（HCI H6 回归守卫）
     action: assert
     find: {objectName: repoGroupHeader, props: {groupKey: typetype-builtin-static}}
+    timeout_ms: 5000
     expect:
       prop_true: [groupExpanded]
 
-  - name: 点搜索框（给它键盘焦点）
-    action: click
+  - name: 搜索框获键盘焦点（合成 click 落点在 macOS 离屏不可靠，ADR-894）
+    action: call
     find: {objectName: repoSearchField}
+    method: forceActiveFocus
 
   - name: 搜索框 Down → 焦点进列表，焦点行落到组头
     action: key
@@ -128,6 +130,7 @@ steps:
 
   - action: assert
     find: {objectName: repoEntryRow, props: {entryId: classic_sentences}}
+    timeout_ms: 3000
     expect:
       prop_true: [rowFocused]
 

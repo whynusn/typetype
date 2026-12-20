@@ -384,7 +384,14 @@ def test_main_apply_repairs_drift_and_updates_stamp(monkeypatch, repo3, capsys):
     text = readme.read_text(encoding="utf-8")
     assert "Thing 002" in text  # 标题回归文件 H1
     assert f"最后验证: {regen.TODAY}" in text  # 新鲜度标记写当天（UTC+8）
-    assert _today_cst() == regen.TODAY
+    # TODAY 在 import 时定格：CI 跨 CST 午夜时 import 与断言
+    # 分属两天（ADR-894 三平台同红），今/昨任一都成立。
+    yesterday = (
+        (datetime.now(timezone(timedelta(hours=8))) - timedelta(days=1))
+        .date()
+        .isoformat()
+    )
+    assert regen.TODAY in {_today_cst(), yesterday}
     out = capsys.readouterr().out
     assert "rewrote " in out
     assert "verify OK: all links resolve, row count matches" in out
