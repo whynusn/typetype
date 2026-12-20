@@ -196,6 +196,16 @@ notebook、64MiB 封顶、7 天自清），顶
 层四路、文本对话框、文件夹内成员都
 认；图片/HTML 输出与附件不进正文，压
 缩包内笔记本同嵌套先例不递归。
+
+字幕家族补齐（ADR-881）：.ttml/.dfxp
+（W3C TTML/IMSC，流媒体与广播字幕）、
+.sbv（YouTube 导出）、.smi/.sami（SAMI，
+韩剧/老播放器常见）此前全路不认——同
+为台词容器却要先转 srt，改扩展名当
+txt 会把 XML/样式/时间戳一起打。只抽
+台词进同一字幕缓存口径，顶层四路、文
+本对话框、文件夹内成员都认；压缩包内
+成员同嵌套先例不递归。
 """
 
 import bz2
@@ -280,9 +290,19 @@ RICH_TEXT_SUFFIXES = (".html", ".htm", ".xhtml", ".rtf")
 # PDF 后缀（ADR-873）：QtPdf（pyside6-addons
 # 已声明依赖）逐页抽文字层为纯文本。
 PDF_SUFFIXES = (".pdf",)
-# 字幕后缀（ADR-874）：纯文本容器装台词+时间
-# 轴/样式，stdlib 手写有界解析零依赖抽台词。
-SUBTITLE_SUFFIXES = (".srt", ".vtt", ".ass", ".ssa")
+# 字幕后缀（ADR-874/881）：台词+时间轴/样式
+# 容器，stdlib 手写有界解析零依赖抽台词。
+SUBTITLE_SUFFIXES = (
+    ".srt",
+    ".vtt",
+    ".ass",
+    ".ssa",
+    ".ttml",
+    ".dfxp",
+    ".sbv",
+    ".smi",
+    ".sami",
+)
 # 歌词后缀（ADR-876）：纯文本容器装歌词+时间戳/
 # 元数据标签，stdlib 手写有界解析零依赖抽歌词。
 LYRICS_SUFFIXES = (".lrc",)
@@ -2127,6 +2147,132 @@ def _ass_lines(text: str) -> list[str]:
     return lines
 
 
+# SBV 时间轴行（YouTube 导出：起,止 逗号分隔）。
+_SBV_TIMING_RE = re.compile(
+    r"^\d{1,3}:\d{2}:\d{2}[.,]\d{1,3}\s*,\s*\d{1,3}:\d{2}:\d{2}[.,]\d{1,3}\s*$"
+)
+# SAMI 的 SYNC 切分与要整段丢弃的头/样式/注释。
+_SAMI_SYNC_RE = re.compile(r"<\s*sync\b[^>]*>", re.IGNORECASE)
+_SAMI_DROP_RE = re.compile(
+    r"<!--.*?-->|<\s*(head|style|title)\b[^>]*>.*?</\s*\1\s*>",
+    re.IGNORECASE | re.DOTALL,
+)
+_SAMI_BREAK_RE = re.compile(r"<\s*(br|p)\b[^>]*>", re.IGNORECASE)
+
+
+def _sbv_lines(text: str) -> list[str]:
+    """SBV → 台词行：只取时间轴行之后的正文。
+
+    块与块之间空行分隔（个别导出无空行、时间轴
+    行直接跟在上一条台词后，同样切分）；无时间
+    轴的散行不是一条字幕，跳过。台词里的 <br>
+    是行内换行。
+    """
+    lines: list[str] = []
+    in_cue = False
+    for raw_line in text.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+        line = raw_line.strip()
+        if _SBV_TIMING_RE.match(line):
+            in_cue = True
+            continue
+        if not line:
+            in_cue = False
+            continue
+        if in_cue:
+            cue = re.sub(r"<\s*br\b[^>]*>", "\n", line, flags=re.IGNORECASE)
+            lines.extend(_clean_cue_text(cue))
+    return lines
+
+
+def _ttml_cue_lines(paragraph: ElementTree.Element) -> list[str]:
+    """一个 TTML <p> → 台词行（span 拼、br 断行）。
+
+    display="none" 的 span/p 是隐藏轨，不进正文；
+    排版缩进的空白折成单个空格（xml:space 默认
+    collapse 口径），行首尾空白去掉。
+    """
+    parts: list[str] = []
+
+    def walk(node: ElementTree.Element) -> None:
+        if any(
+            _local_tag(key) == "display" and value.strip().lower() == "none"
+            for key, value in node.attrib.items()
+        ):
+            return
+        if node.text:
+            parts.append(node.text)
+        for child in node:
+            if _local_tag(child.tag) == "br":
+                # 哨兵区别于排版换行：源文件缩进
+                # 换行只是空白，<br/> 才是断行。
+                parts.append("\x00")
+            else:
+                walk(child)
+            if child.tail:
+                parts.append(child.tail)
+
+    walk(paragraph)
+    lines = []
+    for line in "".join(parts).split("\x00"):
+        cleaned = " ".join(line.split())
+        if cleaned:
+            lines.append(cleaned)
+    return lines
+
+
+def _ttml_lines(text: str) -> list[str]:
+    """TTML/DFXP → 台词行：只取 body 里的 <p>。
+
+    根元素不是 tt 的不是 TTML（改扩展名的 XML
+    不冒充），回 []；head 里的样式/区域/元数据
+    （含 ttm:title）不进正文。带 ENTITY 声明的
+    拒绝（防实体膨胀，同 FB2 口径）。编码已由
+    decode_local_text 判定（GBK/UTF-16 可救），
+    XML 声明剥掉再解析、声明里的编码不再左右。
+    """
+    if "<!ENTITY" in text[:65536]:
+        return []
+    stripped = re.sub(r"^\s*<\?xml[^>]*\?>", "", text, count=1)
+    stripped = re.sub(r"<!DOCTYPE[^>\[]*(\[[^\]]*\])?\s*>", "", stripped, count=1)
+    try:
+        root = ElementTree.fromstring(stripped.encode("utf-8"))
+    except (ElementTree.ParseError, ValueError):
+        return []
+    if _local_tag(root.tag) != "tt":
+        return []
+    bodies = [node for node in root.iter() if _local_tag(node.tag) == "body"]
+    scopes = bodies or [root]
+    lines: list[str] = []
+    for scope in scopes:
+        for node in scope.iter():
+            if _local_tag(node.tag) == "p":
+                lines.extend(_ttml_cue_lines(node))
+    return lines
+
+
+def _sami_lines(text: str) -> list[str]:
+    """SAMI → 台词行：只取 SYNC 段里的正文。
+
+    head/style/title 与注释整段丢弃；SYNC 之后
+    的 <P Class=...> 各语言轨逐行进（同 ASS 双
+    语口径），清屏段（只有 &nbsp;）与无 SYNC
+    的散行不进。没有 SYNC 的不是 SAMI（改扩展
+    名的 HTML 不冒充），回 []。
+    """
+    if not _SAMI_SYNC_RE.search(text):
+        return []
+    cleaned = _SAMI_DROP_RE.sub("", text)
+    lines: list[str] = []
+    for segment in _SAMI_SYNC_RE.split(cleaned)[1:]:
+        segment = re.split(r"</\s*(body|sami)\s*>", segment, flags=re.IGNORECASE)[0]
+        cue = _SAMI_BREAK_RE.sub("\n", segment)
+        for line in _clean_cue_text(cue):
+            # &nbsp; 清屏段解出来是 U+00A0，不是台词。
+            if line.strip("\u00a0 \t"):
+                lines.append(line.replace("\u00a0", " ").strip())
+    return [line for line in lines if line]
+
+
 def _expand_subtitle(document: Path) -> list[tuple[str, str]]:
     """展开一个字幕文件 → [(text, 抽出 txt 的 URL)]。
 
@@ -2155,6 +2301,12 @@ def _expand_subtitle(document: Path) -> list[tuple[str, str]]:
         return []
     if suffix in (".ass", ".ssa"):
         cue_lines = _ass_lines(text)
+    elif suffix in (".ttml", ".dfxp"):
+        cue_lines = _ttml_lines(text)
+    elif suffix == ".sbv":
+        cue_lines = _sbv_lines(text)
+    elif suffix in (".smi", ".sami"):
+        cue_lines = _sami_lines(text)
     else:
         cue_lines = _srt_vtt_lines(text, vtt=suffix == ".vtt")
     lines: list[str] = []

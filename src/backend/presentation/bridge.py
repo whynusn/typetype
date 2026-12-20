@@ -5559,14 +5559,17 @@ class Bridge(QObject):
         个文本同口径进预览，坏存档/无正文同
         走空预览对。ADR-880 过滤器认 .ipynb：
         单元正文抽成单个文本同口径进预览，
-        坏笔记本/无正文同走空预览对。
+        坏笔记本/无正文同走空预览对。ADR-881
+        过滤器认 .ttml/.dfxp/.sbv/.smi/.sami：
+        台词抽成单个文本同口径进预览，无台
+        词/坏文件同走空预览对。
         """
         from PySide6.QtWidgets import QFileDialog
 
         dialog = QFileDialog()
         dialog.setFileMode(QFileDialog.FileMode.ExistingFiles)
         dialog.setNameFilter(
-            "文本文件 (*.txt *.md *.markdown *.epub *.docx *.odt *.pptx *.xlsx *.odp *.ods *.html *.htm *.xhtml *.rtf *.pdf *.srt *.vtt *.ass *.ssa *.lrc *.csv *.tsv *.eml *.mbox *.fb2 *.mhtml *.mht *.ipynb *.txt.gz *.md.gz *.markdown.gz *.txt.bz2 *.md.bz2 *.markdown.bz2 *.txt.xz *.md.xz *.markdown.xz *.zip *.tar *.tar.gz *.tgz *.tar.bz2 *.tbz2 *.tbz *.tar.xz *.txz)"
+            "文本文件 (*.txt *.md *.markdown *.epub *.docx *.odt *.pptx *.xlsx *.odp *.ods *.html *.htm *.xhtml *.rtf *.pdf *.srt *.vtt *.ass *.ssa *.ttml *.dfxp *.sbv *.smi *.sami *.lrc *.csv *.tsv *.eml *.mbox *.fb2 *.mhtml *.mht *.ipynb *.txt.gz *.md.gz *.markdown.gz *.txt.bz2 *.md.bz2 *.markdown.bz2 *.txt.xz *.md.xz *.markdown.xz *.zip *.tar *.tar.gz *.tgz *.tar.bz2 *.tbz2 *.tbz *.tar.xz *.txz)"
         )
         dialog.setWindowTitle("导入文本文件")
         if dialog.exec() and dialog.selectedFiles():

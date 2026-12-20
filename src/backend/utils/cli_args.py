@@ -184,7 +184,8 @@ def usage_text(version: str) -> str:
         "  （至多 20 个）、\n"
         "  网页 .html/.htm/.xhtml 与 .rtf 抽正文为文本（至多 20 个）、\n"
         "  .pdf 抽文字层为文本（至多 20 个）、\n"
-        "  字幕 .srt/.vtt/.ass/.ssa 抽台词为文本（至多 20 个）、\n"
+        "  字幕 .srt/.vtt/.ass/.ssa/.ttml/.dfxp/.sbv/.smi/.sami\n"
+        "  抽台词为文本（至多 20 个）、\n"
         "  歌词 .lrc 抽歌词为文本（至多 20 个）、\n"
         "  表格 .csv/.tsv 抽单元格为文本（至多 20 个）、\n"
         "  邮件 .eml/.mbox 抽主题与正文为文本（至多 20 个）、\n"
@@ -360,7 +361,8 @@ def _open_arg_kind(
         if not classify_import_urls([document.as_uri()]):
             return "", (
                 f"字幕文件里没有可导入的文本: {_echo(arg)}"
-                "（.srt/.vtt/.ass/.ssa 抽台词，损坏或只有时间轴/样式的字幕读不出正文）"
+                "（.srt/.vtt/.ass/.ssa/.ttml/.dfxp/.sbv/.smi/.sami 抽台词，"
+                "损坏或只有时间轴/样式的字幕读不出正文）"
             )
         return "subtitle", None
     if lowered.endswith(LYRICS_SUFFIXES):
@@ -454,7 +456,7 @@ def _open_arg_kind(
             return kind, None
     return "", (
         f"不支持的文件类型: {_echo(arg)}"
-        "（只支持 .txt/.md/.markdown 文本、.ttf/.otf/.ttc 字体、.json 快照、.epub 电子书、.docx/.odt/.pptx/.xlsx/.odp/.ods 办公文档、.html/.htm/.xhtml 网页、.rtf 富文本、.pdf、.srt/.vtt/.ass/.ssa 字幕、.lrc 歌词、.csv/.tsv 表格、.eml/.mbox 邮件、.fb2 电子书、.mhtml/.mht 网页存档、.ipynb 笔记本、文件夹或压缩包）"
+        "（只支持 .txt/.md/.markdown 文本、.ttf/.otf/.ttc 字体、.json 快照、.epub 电子书、.docx/.odt/.pptx/.xlsx/.odp/.ods 办公文档、.html/.htm/.xhtml 网页、.rtf 富文本、.pdf、.srt/.vtt/.ass/.ssa/.ttml/.dfxp/.sbv/.smi/.sami 字幕、.lrc 歌词、.csv/.tsv 表格、.eml/.mbox 邮件、.fb2 电子书、.mhtml/.mht 网页存档、.ipynb 笔记本、文件夹或压缩包）"
     )
 
 
