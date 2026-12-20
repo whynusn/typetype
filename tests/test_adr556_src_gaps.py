@@ -140,6 +140,7 @@ def _make_font_db(font_id: int, families: list[str]):
     class _DB:
         class SystemFont:
             FixedFont = object()
+            GeneralFont = object()
 
         @staticmethod
         def addApplicationFont(path: str) -> int:
@@ -153,6 +154,15 @@ def _make_font_db(font_id: int, families: list[str]):
         @staticmethod
         def systemFont(_kind) -> QFont:
             return QFont("Stub Fixed")
+
+        @staticmethod
+        def families() -> list[str]:
+            # ADR-890：解析族名须在字体库中才算数
+            return ["Stub Fixed", *families]
+
+        @staticmethod
+        def isFixedPitch(_family: str) -> bool:
+            return True
 
     _DB.calls = calls  # type: ignore[attr-defined]
     return _DB
@@ -1080,6 +1090,75 @@ def test_setup_app_font_no_font_when_no_families(monkeypatch) -> None:
     font_setup.setup_app_font(app)
 
     assert app.fonts == []
+
+
+# ---------------------------------------------------------------------------
+# font_setup.system_fixed_font_family（ADR-890）
+# ---------------------------------------------------------------------------
+
+
+def _patch_fixed_font_db(monkeypatch, fixed, general, families, fixed_pitch):
+    class _DB:
+        class SystemFont:
+            FixedFont = "fixed"
+            GeneralFont = "general"
+
+        @staticmethod
+        def systemFont(kind) -> QFont:
+            return QFont(fixed if kind == "fixed" else general)
+
+        @staticmethod
+        def families() -> list[str]:
+            return list(families)
+
+        @staticmethod
+        def isFixedPitch(family: str) -> bool:
+            return family in fixed_pitch
+
+    monkeypatch.setattr("PySide6.QtGui.QFontDatabase", _DB)
+
+
+def test_fixed_font_family_keeps_resolved_family_in_database(
+    monkeypatch,
+) -> None:
+    _patch_fixed_font_db(
+        monkeypatch, "monospace", "Sans Serif", ["Monospace"], {"Monospace"}
+    )
+    assert font_setup.system_fixed_font_family() == "monospace"
+
+
+def test_fixed_font_family_replaces_missing_generic_name(monkeypatch) -> None:
+    # macOS 实测形态：FixedFont 解析为通用名 Monospace，
+    # 字体库无此族——须换成真实存在的等宽族（Menlo 优先）
+    _patch_fixed_font_db(
+        monkeypatch,
+        "Monospace",
+        ".AppleSystemUIFont",
+        [".AppleSystemUIFont", "Courier New", "Menlo", "Helvetica"],
+        {"Courier New", "Menlo"},
+    )
+    assert font_setup.system_fixed_font_family() == "Menlo"
+
+
+def test_fixed_font_family_falls_back_to_any_fixed_pitch(monkeypatch) -> None:
+    _patch_fixed_font_db(
+        monkeypatch,
+        "Monospace",
+        "Sans Serif",
+        ["Aardvark Mono", "Sans Serif"],
+        {"Aardvark Mono"},
+    )
+    assert font_setup.system_fixed_font_family() == "Aardvark Mono"
+
+
+def test_fixed_font_family_falls_back_to_general_font(monkeypatch) -> None:
+    _patch_fixed_font_db(monkeypatch, "Monospace", "Helvetica", ["Helvetica"], set())
+    assert font_setup.system_fixed_font_family() == "Helvetica"
+
+
+def test_fixed_font_family_last_resort_generic_name(monkeypatch) -> None:
+    _patch_fixed_font_db(monkeypatch, "", "", [], set())
+    assert font_setup.system_fixed_font_family() == "monospace"
 
 
 # ---------------------------------------------------------------------------

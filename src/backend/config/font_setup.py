@@ -103,21 +103,58 @@ def setup_app_font(app: QApplication) -> None:
     # 通用名替身仍登记（其它面偶发引用时解析到等宽字体），
     # QML 回退改走 system_fixed_font_family 上下文属性。
     fixed_family = system_fixed_font_family()
-    if fixed_family != "monospace":
+    if fixed_family.lower() != "monospace":
         QFont.insertSubstitution("monospace", fixed_family)
         QFont.insertSubstitution("Monospace", fixed_family)
 
 
+# ADR-890：FixedFont 解析出的族名不在字体库时（macOS 实测
+# 解析结果即通用名 Monospace 本身，CI 场景噪声警告逐字
+# 点名它），按此序挑真实存在的等宽族；monospace 只在
+# 字体库真有此族（Linux/fontconfig）时才算数。
+_PREFERRED_FIXED_FAMILIES = (
+    "Menlo",
+    "SF Mono",
+    "Monaco",
+    "Consolas",
+    "Cascadia Mono",
+    "Courier New",
+    "DejaVu Sans Mono",
+    "Liberation Mono",
+    "Noto Sans Mono",
+    "monospace",
+)
+
+
 def system_fixed_font_family() -> str:
-    """系统等宽字体族名（ADR-786），解析不到回退通用名。
+    """系统等宽字体族名（ADR-786/890），保证族名真实存在。
 
     QML 打字区字体未就绪时的回退族：必须用真实存在的族名，
     通用名 monospace 在 macOS/Windows 触发 Qt 字体别名
-    警告。Linux 上 FixedFont 本就是 monospace，逐字不变。
+    警告。ADR-890：FixedFont 的解析结果本身也可能是
+    通用名（macOS 返回 Monospace 而字体库无此族），
+    故解析结果先与字体库核对，不在库则按偏好序挑
+    真实等宽族，再不行取库中首个等宽族、系统通用族，
+    全无才回退通用名。Linux 上 FixedFont 是 monospace
+    且库中有此族，逐字不变。
     """
     from PySide6.QtGui import QFontDatabase
 
     family = QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont).family()
+    families = QFontDatabase.families()
+    by_lower = {name.lower(): name for name in families}
+    if family and family.lower() in by_lower:
+        return family
+    for preferred in _PREFERRED_FIXED_FAMILIES:
+        actual = by_lower.get(preferred.lower())
+        if actual is not None and QFontDatabase.isFixedPitch(actual):
+            return actual
+    for name in families:
+        if QFontDatabase.isFixedPitch(name):
+            return name
+    general = QFontDatabase.systemFont(QFontDatabase.SystemFont.GeneralFont).family()
+    if general and general.lower() in by_lower:
+        return general
     return family or "monospace"
 
 
