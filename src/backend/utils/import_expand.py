@@ -239,6 +239,7 @@ import stat
 import tarfile
 import tempfile
 import time
+import unicodedata
 import zipfile
 from html import unescape as _html_unescape
 from html.parser import HTMLParser
@@ -344,6 +345,10 @@ OUTLINE_SUFFIXES = (".xmind", ".mm", ".opml")
 # 原文/译文句对，stdlib 手写有界解析零依
 # 赖抽句子。
 GETTEXT_SUFFIXES = (".po", ".pot")
+# 文献库后缀（ADR-884）：条目容器装题
+# 名/作者/出处/摘要，stdlib 手写有界
+# 解析零依赖抽文字。
+BIBLIOGRAPHY_SUFFIXES = (".bib", ".ris", ".nbib")
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -531,6 +536,13 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 同顶层口径展开，抽出的句子占原
                 # 文件位置。
                 for member_kind, member_url in _expand_gettext(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(BIBLIOGRAPHY_SUFFIXES):
+                # ADR-884：夹内文献库同顶层口径
+                # 展开，抽出的条目文字占原文件
+                # 位置。
+                for member_kind, member_url in _expand_bibliography(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -3767,6 +3779,472 @@ def _expand_gettext(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "翻译", _gettext_lines(text))
 
 
+# ---- 文献库展开（ADR-884） ----
+
+# entered 是同步判定：条目数与抽出文字量
+# 封顶（同 gettext 条目口径，超限只取前
+# 部）。
+_MAX_BIBLIOGRAPHY_ENTRIES = 100_000
+_MAX_BIBLIOGRAPHY_TEXT_CHARS = 16_000_000
+
+# 一条文献只抽文字字段：题名/作者/编者/
+# 出处（刊名/书名/学校/机构/出版社取一）/
+# 摘要/关键词。年/页码/DOI/链接是标识不
+# 是练打文字，同 OPML 订阅 URL 不进。
+_BIB_SOURCE_FIELDS = ("journal", "booktitle", "school", "institution", "publisher")
+
+_LATEX_ACCENTS = {
+    "'": "\u0301",
+    "`": "\u0300",
+    "^": "\u0302",
+    '"': "\u0308",
+    "~": "\u0303",
+    "=": "\u0304",
+    ".": "\u0307",
+    "u": "\u0306",
+    "v": "\u030c",
+    "H": "\u030b",
+    "c": "\u0327",
+    "d": "\u0323",
+    "b": "\u0331",
+    "r": "\u030a",
+    "k": "\u0328",
+    "t": "\u0361",
+}
+_LATEX_LETTERS = {
+    "aa": "å",
+    "AA": "Å",
+    "ae": "æ",
+    "AE": "Æ",
+    "oe": "œ",
+    "OE": "Œ",
+    "o": "ø",
+    "O": "Ø",
+    "ss": "ß",
+    "l": "ł",
+    "L": "Ł",
+    "i": "ı",
+    "j": "ȷ",
+    "dh": "ð",
+    "DH": "Ð",
+    "th": "þ",
+    "TH": "Þ",
+    "ng": "ŋ",
+    "NG": "Ŋ",
+    "LaTeX": "LaTeX",
+    "TeX": "TeX",
+    "BibTeX": "BibTeX",
+}
+_LATEX_ACCENT_RE = re.compile(
+    r"\\(['`^\"~=.uvHcdbrkt])\s*(?:\{\s*([A-Za-z])\s*\}|([A-Za-z]))"
+)
+_LATEX_COMMAND_ARG_RE = re.compile(r"\\[A-Za-z@]+\*?(?:\[[^\]]*\])?\{([^{}]*)\}")
+_LATEX_COMMAND_RE = re.compile(r"\\[A-Za-z@]+\*?")
+
+
+def _latex_to_text(raw: str) -> str:
+    """BibTeX 字段值 → 纯文本（LaTeX 标记还原）。
+
+    重音命令（\\'e、\\"{o}、\\c{c}）合成预
+    组字、特殊字母（\\ae、\\ss、\\o）还原、
+    转义符号（\\&、\\%）留字面、排版命令
+    （\\emph{…}）只留参数、裸命令丢弃，花
+    括号（大小写保护）去除、~ 变空格、
+    --/--- 与 `` '' 变对应标点。宽容读：认
+    不出的标记丢标记留文字，不因一处手误
+    丢整字段。
+    """
+    text = raw
+
+    def accent(match: re.Match) -> str:
+        mark = _LATEX_ACCENTS.get(match.group(1), "")
+        letter = match.group(2) or match.group(3)
+        return unicodedata.normalize("NFC", letter + mark)
+
+    text = _LATEX_ACCENT_RE.sub(accent, text)
+    for name in sorted(_LATEX_LETTERS, key=len, reverse=True):
+        text = re.sub(
+            r"\\" + name + r"(?:\{\}|(?![A-Za-z]))", _LATEX_LETTERS[name], text
+        )
+    text = re.sub(r"\\([&%$#_{}])", r"\1", text)
+    text = text.replace("\\\\", " ")
+    text = re.sub(r"\\[,;: ]", " ", text)
+    text = text.replace("\\-", "").replace("\\!", "")
+    for _ in range(8):
+        replaced = _LATEX_COMMAND_ARG_RE.sub(r"\1", text)
+        if replaced == text:
+            break
+        text = replaced
+    text = _LATEX_COMMAND_RE.sub("", text)
+    text = text.replace("{", "").replace("}", "").replace("~", " ")
+    text = text.replace("---", "—").replace("--", "–")
+    text = text.replace("``", "“").replace("''", "”").replace("`", "‘")
+    return " ".join(text.split())
+
+
+def _bib_person_name(raw: str) -> str:
+    """一个作者名 → 自然序（姓, 名 → 名 姓）。
+
+    BibTeX/RIS 都是「姓, 名」序；三段形
+    「姓, Jr, 名」名在后。团体作者的双花
+    括号由 _latex_to_text 去壳。others 是
+    「等」的意思，照译不丢。
+    """
+    cleaned = _latex_to_text(raw)
+    if cleaned.lower() == "others":
+        return "等"
+    parts = [part.strip() for part in cleaned.split(",")]
+    parts = [part for part in parts if part]
+    if len(parts) == 2:
+        return f"{parts[1]} {parts[0]}"
+    if len(parts) >= 3:
+        return " ".join([parts[-1], parts[0], *parts[1:-1]])
+    return cleaned
+
+
+def _split_bib_authors(raw: str) -> list[str]:
+    """作者串按顶层 and 切分（团体名内不切）。"""
+    parts: list[str] = []
+    depth = 0
+    start = 0
+    index = 0
+    while index < len(raw):
+        char = raw[index]
+        if char == "\\":
+            index += 2
+            continue
+        if char == "{":
+            depth += 1
+        elif char == "}":
+            depth = max(0, depth - 1)
+        elif depth == 0 and raw.startswith(" and ", index):
+            parts.append(raw[start:index])
+            index += len(" and ")
+            start = index
+            continue
+        index += 1
+    parts.append(raw[start:])
+    return parts
+
+
+def _join_names(names: list[str]) -> str:
+    """作者名单 → 一行（中文名用顿号分隔）。"""
+    separator = (
+        "、" if any("\u4e00" <= ch <= "\u9fff" for n in names for ch in n) else ", "
+    )
+    return separator.join(names)
+
+
+def _bibliography_lines(records: list[dict]) -> list[str]:
+    """文献条目列表 → 题名/作者/出处/摘要行。
+
+    每条目按题名、作者（无作者才出编者）、
+    出处、摘要、关键词序出，条目之间不加
+    分隔行（布局即层级，R1）；全文逐行去
+    重保首现（同一刊名/关键词在多条目重
+    复只打一遍，同 gettext 口径）。无文字
+    字段的条目不冒充。
+    """
+    lines: list[str] = []
+    seen: set[str] = set()
+    total_chars = 0
+    for record in records[:_MAX_BIBLIOGRAPHY_ENTRIES]:
+        candidates = [
+            record.get("title", ""),
+            _join_names(record["authors"]) if record.get("authors") else "",
+            ""
+            if record.get("authors")
+            else _join_names(record["editors"])
+            if record.get("editors")
+            else "",
+            record.get("source", ""),
+            record.get("abstract", ""),
+            record.get("keywords", ""),
+        ]
+        for candidate in candidates:
+            cleaned = " ".join(candidate.split())
+            if not cleaned or cleaned in seen:
+                continue
+            seen.add(cleaned)
+            lines.append(cleaned)
+            total_chars += len(cleaned) + 1
+            if total_chars > _MAX_BIBLIOGRAPHY_TEXT_CHARS:
+                return lines
+    return lines
+
+
+def _bib_value_parts(text: str, index: int, macros: dict) -> tuple[str, int]:
+    """解析一个 BibTeX 字段值 → (原文, 新下标)。
+
+    值是 # 拼接的片段：{平衡花括号}、
+    "引号串（内层花括号须平衡）"、裸词
+    （数字照留、宏名查 @string 表，未知
+    宏丢弃不冒充文字）。
+    """
+    parts: list[str] = []
+    length = len(text)
+    while index < length:
+        while index < length and text[index] in " \t\r\n":
+            index += 1
+        if index >= length:
+            break
+        char = text[index]
+        if char == "{":
+            depth = 0
+            start = index + 1
+            while index < length:
+                if text[index] == "\\":
+                    index += 2
+                    continue
+                if text[index] == "{":
+                    depth += 1
+                elif text[index] == "}":
+                    depth -= 1
+                    if depth == 0:
+                        break
+                index += 1
+            parts.append(text[start:index])
+            index += 1
+        elif char == '"':
+            depth = 0
+            start = index + 1
+            index += 1
+            while index < length:
+                if text[index] == "\\":
+                    index += 2
+                    continue
+                if text[index] == "{":
+                    depth += 1
+                elif text[index] == "}":
+                    depth = max(0, depth - 1)
+                elif text[index] == '"' and depth == 0:
+                    break
+                index += 1
+            parts.append(text[start:index])
+            index += 1
+        elif char == "," or char in "})":
+            break
+        else:
+            start = index
+            while index < length and text[index] not in " \t\r\n,#})":
+                index += 1
+            token = text[start:index]
+            if token:
+                parts.append(
+                    token if token.isdigit() else macros.get(token.lower(), "")
+                )
+        while index < length and text[index] in " \t\r\n":
+            index += 1
+        if index < length and text[index] == "#":
+            index += 1
+            continue
+        break
+    return "".join(parts), index
+
+
+def _bib_records(text: str) -> list[dict]:
+    """BibTeX 文本 → 文献条目列表。
+
+    @string 先收宏表（刊名缩写靠它展开）、
+    @comment/@preamble 不进；条目分隔符
+    {} 与 () 两形都认，% 注释在条目外跳
+    过。字段名大小写不敏感，只收文字字
+    段。无 @条目的普通文本回 []，不冒充
+    文献库。
+    """
+    macros: dict[str, str] = {}
+    records: list[dict] = []
+    index = 0
+    length = len(text)
+    while index < length:
+        at = text.find("@", index)
+        if at < 0:
+            break
+        match = re.match(r"@([A-Za-z]+)\s*([{(])", text[at:])
+        if not match:
+            index = at + 1
+            continue
+        entry_type = match.group(1).lower()
+        opener = match.group(2)
+        closer = "}" if opener == "{" else ")"
+        body_start = at + match.end()
+        depth = 1
+        cursor = body_start
+        while cursor < length and depth:
+            char = text[cursor]
+            if char == "\\":
+                cursor += 2
+                continue
+            if char == opener:
+                depth += 1
+            elif char == closer:
+                depth -= 1
+            cursor += 1
+        body = text[body_start : cursor - 1] if depth == 0 else text[body_start:]
+        index = cursor
+        if entry_type in ("comment", "preamble"):
+            continue
+        if entry_type == "string":
+            name_match = re.match(r"\s*([A-Za-z][\w-]*)\s*=", body)
+            if name_match:
+                value, _ = _bib_value_parts(body, name_match.end(), macros)
+                macros[name_match.group(1).lower()] = value
+            continue
+        comma = body.find(",")
+        fields_text = body[comma + 1 :] if comma >= 0 else ""
+        fields: dict[str, str] = {}
+        pos = 0
+        while pos < len(fields_text):
+            field_match = re.compile(r"([A-Za-z][\w-]*)\s*=").search(fields_text, pos)
+            if not field_match:
+                break
+            value, pos = _bib_value_parts(fields_text, field_match.end(), macros)
+            fields[field_match.group(1).lower()] = value
+        record: dict = {"authors": [], "editors": []}
+        if fields.get("title"):
+            record["title"] = _latex_to_text(fields["title"])
+        for key, target in (("author", "authors"), ("editor", "editors")):
+            if fields.get(key):
+                record[target] = [
+                    name
+                    for name in (
+                        _bib_person_name(part)
+                        for part in _split_bib_authors(fields[key])
+                    )
+                    if name
+                ]
+        for key in _BIB_SOURCE_FIELDS:
+            if fields.get(key):
+                record["source"] = _latex_to_text(fields[key])
+                break
+        if fields.get("abstract"):
+            record["abstract"] = _latex_to_text(fields["abstract"])
+        if fields.get("keywords"):
+            words = [
+                _latex_to_text(word) for word in re.split(r"[;,]", fields["keywords"])
+            ]
+            record["keywords"] = ", ".join(word for word in words if word)
+        if any(record.get(key) for key in ("title", "authors", "abstract")):
+            records.append(record)
+    return records
+
+
+_RIS_TAG_RE = re.compile(r"^([A-Z][A-Z0-9])  - ?(.*)$")
+_RIS_TITLE_TAGS = ("TI", "T1", "CT")
+_RIS_AUTHOR_TAGS = ("AU", "A1")
+_RIS_EDITOR_TAGS = ("ED", "A2")
+_RIS_SOURCE_TAGS = ("JO", "JF", "JA", "T2")
+_RIS_ABSTRACT_TAGS = ("AB", "N2")
+
+
+def _ris_records(text: str) -> list[dict]:
+    """RIS/NBIB 文本 → 文献条目列表。
+
+    TY 开条、ER 收条（无 TY 但有题名/摘
+    要的条目同样收，容导出工具省 TY）；
+    续行（不合标签形）并回上一字段。只
+    收题名/作者/编者/出处/摘要/关键词，
+    链接与标识标签不进。无标签行的普通
+    文本回 []，不冒充文献库。
+    """
+    records: list[dict] = []
+    current: dict | None = None
+    last_key: str | None = None
+
+    def fresh() -> dict:
+        return {"authors": [], "editors": [], "keywords_list": []}
+
+    def flush() -> None:
+        nonlocal current, last_key
+        if current is not None and any(
+            current.get(key) for key in ("title", "authors", "abstract")
+        ):
+            if current["keywords_list"]:
+                current["keywords"] = ", ".join(current.pop("keywords_list"))
+            else:
+                current.pop("keywords_list", None)
+            records.append(current)
+        current = None
+        last_key = None
+
+    for raw_line in text.splitlines():
+        match = _RIS_TAG_RE.match(raw_line.rstrip())
+        if not match:
+            if current is not None and last_key and raw_line.strip():
+                if last_key in ("authors", "editors", "keywords_list"):
+                    if current[last_key]:
+                        current[last_key][-1] += " " + raw_line.strip()
+                elif current.get(last_key):
+                    current[last_key] += " " + raw_line.strip()
+            continue
+        tag, value = match.group(1), match.group(2).strip()
+        if tag == "TY":
+            flush()
+            current = fresh()
+            last_key = None
+            continue
+        if tag == "ER":
+            flush()
+            continue
+        if current is None:
+            current = fresh()
+        if tag in _RIS_TITLE_TAGS:
+            if not current.get("title"):
+                current["title"] = value
+            last_key = "title"
+        elif tag in _RIS_AUTHOR_TAGS:
+            current["authors"].append(_bib_person_name(value))
+            last_key = "authors"
+        elif tag in _RIS_EDITOR_TAGS:
+            current["editors"].append(_bib_person_name(value))
+            last_key = "editors"
+        elif tag in _RIS_SOURCE_TAGS:
+            if not current.get("source"):
+                current["source"] = value
+            last_key = "source"
+        elif tag in _RIS_ABSTRACT_TAGS:
+            current["abstract"] = (
+                f"{current['abstract']} {value}" if current.get("abstract") else value
+            )
+            last_key = "abstract"
+        elif tag == "KW":
+            current["keywords_list"].append(value)
+            last_key = "keywords_list"
+        else:
+            last_key = None
+    flush()
+    return records
+
+
+def _expand_bibliography(document: Path) -> list[tuple[str, str]]:
+    """展开一个 .bib/.ris/.nbib → [(text, URL)]。
+
+    与翻译文件同缓存/封顶口径（ADR-884）：
+    题名/作者/出处/摘要/关键词抽成单个纯
+    文本 .txt 进 typetype-import-bibliography
+    缓存，年/页码/DOI/链接不进正文。编码
+    走 decode_local_text 本地文本单点。坏
+    文件/无条目文字/超 64MiB 回 []，调用
+    方按空包口径承接。
+    """
+    if document.suffix.lower() not in BIBLIOGRAPHY_SUFFIXES:
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-bibliography")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    try:
+        text = decode_local_text(read_bytes_limited(document, _MAX_ZIP_MEMBER_BYTES))
+    except (OSError, UnicodeDecodeError):
+        return []
+    records = (
+        _bib_records(text) if document.suffix.lower() == ".bib" else _ris_records(text)
+    )
+    return _finish_text_extract(document, cache, "文献", _bibliography_lines(records))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -3952,6 +4430,17 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_gettext(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(BIBLIOGRAPHY_SUFFIXES):
+            # ADR-884：文献库题名/作者/出处/
+            # 摘要抽成单个文本进文本组（占原
+            # 文件在队列中的位置）；不存在的
+            # 无从展开、不按后缀照收（同电子
+            # 书）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_bibliography(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
