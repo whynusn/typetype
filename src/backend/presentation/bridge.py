@@ -24,6 +24,7 @@ from ..utils.import_expand import (
     ARCHIVE_SUFFIXES,
     EPUB_SUFFIXES,
     FB2_SUFFIXES,
+    GETTEXT_SUFFIXES,
     LYRICS_SUFFIXES,
     MAIL_SUFFIXES,
     NOTEBOOK_SUFFIXES,
@@ -2048,9 +2049,10 @@ class Bridge(QObject):
             or lowered.endswith(WEB_ARCHIVE_SUFFIXES)
             or lowered.endswith(NOTEBOOK_SUFFIXES)
             or lowered.endswith(OUTLINE_SUFFIXES)
+            or lowered.endswith(GETTEXT_SUFFIXES)
             or single_compressed_kind(path)[0]
         ):
-            # ADR-865/868/870/871/872/873/874/876/877/878/879/880/882：压缩包/单文件压缩/电子书/办公文档/富文本/PDF/字幕/歌词/表格/邮件/FictionBook/网页存档/笔记本/大纲
+            # ADR-865/868/870/871/872/873/874/876/877/878/879/880/882/883：压缩包/单文件压缩/电子书/办公文档/富文本/PDF/字幕/歌词/表格/邮件/FictionBook/网页存档/笔记本/大纲/gettext 翻译
             # 钉绝对地址，分类单点展开。
             return Path(path).resolve().as_uri()
         if any(lowered.endswith(s) for s in IMPORT_KIND_SUFFIXES.values()):
@@ -5567,14 +5569,17 @@ class Bridge(QObject):
         词/坏文件同走空预览对。ADR-882 过
         滤器认 .xmind/.mm/.opml：节点文字
         抽成单个文本同口径进预览，无节点文
-        字/坏文件同走空预览对。
+        字/坏文件同走空预览对。ADR-883
+        过滤器认 .po/.pot：原文与译文抽成
+        单个文本同口径进预览，无句子/坏文
+        件同走空预览对。
         """
         from PySide6.QtWidgets import QFileDialog
 
         dialog = QFileDialog()
         dialog.setFileMode(QFileDialog.FileMode.ExistingFiles)
         dialog.setNameFilter(
-            "文本文件 (*.txt *.md *.markdown *.epub *.docx *.odt *.pptx *.xlsx *.odp *.ods *.html *.htm *.xhtml *.rtf *.pdf *.srt *.vtt *.ass *.ssa *.ttml *.dfxp *.sbv *.smi *.sami *.lrc *.csv *.tsv *.eml *.mbox *.fb2 *.mhtml *.mht *.ipynb *.xmind *.mm *.opml *.txt.gz *.md.gz *.markdown.gz *.txt.bz2 *.md.bz2 *.markdown.bz2 *.txt.xz *.md.xz *.markdown.xz *.zip *.tar *.tar.gz *.tgz *.tar.bz2 *.tbz2 *.tbz *.tar.xz *.txz)"
+            "文本文件 (*.txt *.md *.markdown *.epub *.docx *.odt *.pptx *.xlsx *.odp *.ods *.html *.htm *.xhtml *.rtf *.pdf *.srt *.vtt *.ass *.ssa *.ttml *.dfxp *.sbv *.smi *.sami *.lrc *.csv *.tsv *.eml *.mbox *.fb2 *.mhtml *.mht *.ipynb *.xmind *.mm *.opml *.po *.pot *.txt.gz *.md.gz *.markdown.gz *.txt.bz2 *.md.bz2 *.markdown.bz2 *.txt.xz *.md.xz *.markdown.xz *.zip *.tar *.tar.gz *.tgz *.tar.bz2 *.tbz2 *.tbz *.tar.xz *.txz)"
         )
         dialog.setWindowTitle("导入文本文件")
         if dialog.exec() and dialog.selectedFiles():

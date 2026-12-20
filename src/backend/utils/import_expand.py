@@ -340,6 +340,10 @@ NOTEBOOK_SUFFIXES = (".ipynb",)
 # 容器装标题+备注，stdlib zipfile/JSON/
 # ElementTree 零依赖抽节点文字。
 OUTLINE_SUFFIXES = (".xmind", ".mm", ".opml")
+# gettext 翻译后缀（ADR-883）：条目容器装
+# 原文/译文句对，stdlib 手写有界解析零依
+# 赖抽句子。
+GETTEXT_SUFFIXES = (".po", ".pot")
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -520,6 +524,13 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 层口径展开，抽出的节点文字占原
                 # 文件位置。
                 for member_kind, member_url in _expand_outline(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(GETTEXT_SUFFIXES):
+                # ADR-883：夹内 gettext 翻译文件
+                # 同顶层口径展开，抽出的句子占原
+                # 文件位置。
+                for member_kind, member_url in _expand_gettext(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -3569,6 +3580,193 @@ def _expand_outline(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "大纲", lines)
 
 
+# ---- gettext 翻译展开（ADR-883） ----
+
+# entered 是同步判定：条目数与抽出文字量
+# 封顶（同大纲节点/FB2 口径，超限只取前
+# 部）。
+_MAX_GETTEXT_ENTRIES = 100_000
+_MAX_GETTEXT_TEXT_CHARS = 16_000_000
+
+_PO_FIELD_RE = re.compile(r"^(msgctxt|msgid_plural|msgid|msgstr(?:\[(\d+)\])?)\s+(.*)$")
+_PO_STRING_RE = re.compile(r'"((?:\\.|[^"\\])*)"')
+_PO_CHARSET_RE = re.compile(rb"charset=([A-Za-z0-9._-]{1,32})")
+_PO_ESCAPES = {
+    "n": "\n",
+    "t": "\t",
+    "r": "\r",
+    '"': '"',
+    "\\": "\\",
+    "a": "\a",
+    "b": "\b",
+    "f": "\f",
+    "v": "\v",
+}
+
+
+def _po_unescape(raw: str) -> str:
+    """PO 字符串内容 → 原文（C 转义还原）。
+
+    只认 PO 规范的转义集与八进制；未知转义
+    丢反斜杠留字符本身（宽容读，不因一处手
+    误丢整句）。
+    """
+    out: list[str] = []
+    index = 0
+    while index < len(raw):
+        char = raw[index]
+        if char != "\\" or index + 1 >= len(raw):
+            out.append(char)
+            index += 1
+            continue
+        nxt = raw[index + 1]
+        if nxt in _PO_ESCAPES:
+            out.append(_PO_ESCAPES[nxt])
+            index += 2
+        elif nxt in "01234567":
+            end = index + 1
+            while end < len(raw) and end < index + 4 and raw[end] in "01234567":
+                end += 1
+            out.append(chr(int(raw[index + 1 : end], 8) & 0xFF))
+            index = end
+        else:
+            out.append(nxt)
+            index += 2
+    return "".join(out)
+
+
+def _po_string_parts(text: str) -> list[str]:
+    """一行里的全部引号串 → 还原后的片段。"""
+    return [_po_unescape(match) for match in _PO_STRING_RE.findall(text)]
+
+
+def _gettext_lines(text: str) -> list[str]:
+    """PO/POT 文本 → 原文与译文句子行。
+
+    每条目按 msgid、msgid_plural、msgstr[n]
+    序出句（原文译文相邻、对照着打）；文件
+    头条目（msgid 为空，装元数据）不进，注
+    释（含 #, fuzzy 标记本身）、msgctxt 上
+    下文、已废弃 #~ 与旧译文 #| 不进，fuzzy
+    条目的句子照进（译文可能不准但文字是真
+    的），未译（msgstr 空）只进原文。相邻
+    字符串拼接还原多行句，句内换行逐行出；
+    全文逐行去重保首现（同一句在不同上下文
+    重复出现只打一遍）。无 msgid 条目的普
+    通文本回 []，不冒充翻译文件。
+    """
+    entries: list[dict] = []
+    current: dict = {}
+    field: str | tuple[str, int] | None = None
+
+    def flush() -> None:
+        nonlocal current, field
+        if "msgid" in current:
+            entries.append(current)
+        current = {}
+        field = None
+
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line:
+            flush()
+            continue
+        if line.startswith("#"):
+            # 注释/标记/已废弃/旧译文整行不进；
+            # 它们夹在条目之间，不切断当前条目
+            # 的字段续行判定之外无副作用。
+            continue
+        match = _PO_FIELD_RE.match(line)
+        if match:
+            keyword, plural_index, rest = match.groups()
+            if keyword in ("msgctxt", "msgid") and "msgid" in current:
+                flush()
+            if keyword.startswith("msgstr"):  # msgstr 或 msgstr[n]
+                field = ("msgstr", int(plural_index) if plural_index else 0)
+            else:
+                field = keyword
+            current.setdefault(field, []).extend(_po_string_parts(rest))
+            continue
+        if line.startswith('"') and field is not None:
+            current.setdefault(field, []).extend(_po_string_parts(line))
+            continue
+        # 认不出的行（手误/异形）跳过，不拖垮
+        # 其余条目；当前字段续行资格随之失效。
+        field = None
+    flush()
+
+    lines: list[str] = []
+    seen: set[str] = set()
+    total_chars = 0
+    for entry in entries[:_MAX_GETTEXT_ENTRIES]:
+        if not "".join(entry["msgid"]):
+            continue
+        candidates = ["".join(entry["msgid"])]
+        if "msgid_plural" in entry:
+            candidates.append("".join(entry["msgid_plural"]))
+        for key in sorted(k for k in entry if isinstance(k, tuple)):
+            candidates.append("".join(entry[key]))
+        for candidate in candidates:
+            for piece in candidate.splitlines():
+                cleaned = piece.strip()
+                if not cleaned or cleaned in seen:
+                    continue
+                seen.add(cleaned)
+                lines.append(cleaned)
+                total_chars += len(cleaned) + 1
+                if total_chars > _MAX_GETTEXT_TEXT_CHARS:
+                    return lines
+    return lines
+
+
+def _decode_gettext(data: bytes) -> str:
+    """PO 字节 → 文本：文件头 charset 优先。
+
+    PO 规范在文件头 Content-Type 里声明编
+    码（老文件常见 iso-8859-1/GBK），声明
+    可用且严格解得动就按声明解；模板占位
+    charset=CHARSET、声明不认识或解不动时
+    回落 decode_local_text 本地文本单点。
+    """
+    match = _PO_CHARSET_RE.search(data[:8192])
+    if match:
+        try:
+            encoding = codecs.lookup(match.group(1).decode("ascii")).name
+        except (LookupError, UnicodeDecodeError):
+            encoding = ""
+        if encoding and encoding not in ("utf-8", "ascii"):
+            try:
+                return data.decode(encoding)
+            except (UnicodeDecodeError, ValueError):
+                pass
+    return decode_local_text(data)
+
+
+def _expand_gettext(document: Path) -> list[tuple[str, str]]:
+    """展开一个 .po/.pot → [(text, 抽出 txt 的 URL)]。
+
+    与大纲同缓存/封顶口径（ADR-883）：原
+    文与译文句子抽成单个纯文本 .txt 进
+    typetype-import-gettext 缓存，注释/上
+    下文/文件头元数据不进正文。坏文件/无
+    句子/超 64MiB 回 []，调用方按空包口
+    径承接。
+    """
+    if document.suffix.lower() not in GETTEXT_SUFFIXES:
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-gettext")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    try:
+        text = _decode_gettext(read_bytes_limited(document, _MAX_ZIP_MEMBER_BYTES))
+    except (OSError, UnicodeDecodeError):
+        return []
+    return _finish_text_extract(document, cache, "翻译", _gettext_lines(text))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -3743,6 +3941,17 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_outline(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(GETTEXT_SUFFIXES):
+            # ADR-883：gettext 翻译文件原文与
+            # 译文抽成单个文本进文本组（占原
+            # 文件在队列中的位置）；不存在的
+            # 无从展开、不按后缀照收（同电子
+            # 书）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_gettext(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:

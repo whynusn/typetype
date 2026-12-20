@@ -899,6 +899,7 @@
 | 880 | [.ipynb 笔记本抽单元正文导入](./880-notebook-import.md) | 2026-12-20 | accepted |
 | 881 | [.ttml/.dfxp/.sbv/.smi/.sami 字幕抽台词导入](./881-subtitle-formats-import.md) | 2026-12-20 | accepted |
 | 882 | [.xmind/.mm/.opml 大纲/思维导图抽节点文字导入](./882-outline-import.md) | 2026-12-20 | accepted |
+| 883 | [.po/.pot gettext 翻译文件抽原文与译文导入](./883-gettext-import.md) | 2026-12-20 | accepted |
 
 ---
 
