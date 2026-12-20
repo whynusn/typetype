@@ -344,6 +344,7 @@ def _install_mock_harness(monkeypatch, *, engine, component_cls, platform=None):
     monkeypatch.setattr(loader_mod, "QQmlComponent", component_cls)
     font_module = ModuleType("src.backend.config.font_setup")
     font_module.setup_quick_controls_style = lambda: None
+    font_module.system_fixed_font_family = lambda: "Stub Fixed"
     monkeypatch.setitem(sys.modules, "src.backend.config.font_setup", font_module)
     rinui_module = ModuleType("RinUI")
     rinui_module.RinUIWindow = lambda: _FakeWindow(engine)
@@ -378,6 +379,8 @@ def test_mock_init_owns_app_when_no_instance(monkeypatch) -> None:
         assert harness._mock_bridge is bridge
         assert engine.context.props["ThemeManager"] is not None
         assert engine.context.props["qmlDebug"] is False
+        # ADR-889：探针与 main.py 同口径注入系统等宽族名
+        assert engine.context.props["systemFixedFontFamily"] == "Stub Fixed"
         assert engine.context.props["appBridge"] is bridge
         assert engine.context.props["resourceBaseUrl"].endswith("/resources/")
         assert str(REPO_ROOT) in engine.import_paths

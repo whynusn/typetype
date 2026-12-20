@@ -122,7 +122,7 @@ tools/ui_probe/
 ├── fixtures.json         # 各目标孤立加载所需的注入声明
 ├── message_capture.py    # qInstallMessageHandler 消息捕获（覆盖 bootstrap 前后两个窗口）
 ├── env.py                # 真机沙箱：HOME + XDG_* + QML 磁盘缓存隔离
-├── loader.py             # 离屏环境装配 + 组件加载（组件与实例同生命周期）
+├── loader.py             # 离屏环境装配 + 组件加载（组件与实例同生命周期；上下文属性与 main.py 同口径含 systemFixedFontFamily，ADR-889）
 ├── report.py             # 结构化报告聚合（ui-probe/report@1）
 ├── snapshot.py           # 结构化对象树快照 + CLI（ui-probe/snapshot@1）
 ├── app_run.py            # 真机验收：真实客户端离屏启动 + 快照（ui-probe/app-run@1）

@@ -5060,20 +5060,32 @@ def test_process_limit_exit_launch_and_escape_hatch(tmp_path: Path) -> None:
     assert seeded >= _SEEDED_FULL
     assert "进程数上限" not in text
     assert "can't start new thread" not in text
-    # 硬上限 16：16 线程实探不过，明说退出 1、零播种
+    # 硬上限 16：Linux 上 16 线程实探不过，明说退出 1、零播种。
+    # Darwin 的 RLIMIT_NPROC 不限制线程创建（ADR-889，CI
+    # macOS 实测：探针通过、应用警告后正常播种运行、被
+    # terminate 后退出 143）——探针口径下放行是正确产品
+    # 行为，断言改为余量警告 + 播满，不假装它会退出。
     proc, seeded, text, _out = launch("hard-danger", 16, 16)
-    assert proc.returncode == 1
-    assert seeded == 0
-    assert "进程数上限过低" in text
-    assert "TYPETYPE_KEEP_PROCESS_LIMIT=1" in text
+    if sys.platform == "darwin":
+        assert seeded >= _SEEDED_FULL
+        assert "进程数上限过低" not in text
+    else:
+        assert proc.returncode == 1
+        assert seeded == 0
+        assert "进程数上限过低" in text
+        assert "TYPETYPE_KEEP_PROCESS_LIMIT=1" in text
     # 逃生开关：不抬升不退出不警告（原样保留；退化证据
     # 是建不出线程的警告，ADR-785 计数口径下播种本体
-    # 能落满、不再以播种数判退化）
+    # 能落满、不再以播种数判退化；Darwin 线程不受该上限
+    # 限制，无退化证据，断言播满，ADR-889）
     proc, seeded, text, _out = launch(
         "keep", 16, 16, {"TYPETYPE_KEEP_PROCESS_LIMIT": "1"}
     )
     assert "进程数上限" not in text
-    assert "can't start new thread" in text or "QThread" in text
+    if sys.platform == "darwin":
+        assert seeded >= _SEEDED_FULL
+    else:
+        assert "can't start new thread" in text or "QThread" in text
     # --help 不受影响：硬上限 16 下照常输出帮助退出 0
     proc, seeded, text, out_text = launch("help", 16, 16, argv=("--help",))
     assert proc.returncode == 0

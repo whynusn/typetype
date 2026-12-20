@@ -905,6 +905,7 @@
 | 886 | [.tex/.org/.rst/.adoc/.asciidoc 标记文本抽正文导入](./886-markup-import.md) | 2026-12-20 | accepted |
 | 887 | [.fountain/.fdx 剧本抽场景与对白导入](./887-screenplay-import.md) | 2026-12-20 | accepted |
 | 888 | [ruff format CI 修复——两处长断言行格式化](./888-ruff-format-ci-fix.md) | 2026-12-20 | accepted |
+| 889 | [macOS CI 收口——探针字体注入 + 两处平台口径断言](./889-macos-ci-closure.md) | 2026-12-20 | accepted |
 
 ---
 

@@ -93,7 +93,11 @@ def test_inbox_forwards_repo_url_verbatim(tmp_path):
     args = [REPO, "git@github.com:whynusn/typetype.git", "/tmp/a.txt"]
     assert post_instance_request(config, args) is True
     drained = drain_instance_requests(config)
-    assert drained == [tuple(args)]
+    # 本地路径投递时 resolve() 绝对化（ADR-855）：macOS 上
+    # /tmp 是 /private/tmp 的符号链接，期望值同口径解析，
+    # 仓库链接两项原样（ADR-889，CI macOS 实测）。
+    expected = (args[0], args[1], str(Path("/tmp/a.txt").resolve()))
+    assert drained == [expected]
     assert post_instance_request(config, ["/tmp/a.txt"] * 180) is True
     assert post_instance_request(config, ["/tmp/a.txt"] * 181) is False
 
