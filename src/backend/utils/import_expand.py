@@ -169,8 +169,8 @@ txt 又会把 XML 标签与 base64 图片一起打。
 7 天自清），顶层四路、文本对话框、文件夹
 内成员都认；description 元数据、binary
 图片、脚注 body 不进正文，压缩包内 .fb2
-同嵌套先例不递归，.mobi/.azw 等二进制电
-子书无 stdlib 口径不认。
+同嵌套先例不递归，.mobi/.azw 自
+ADR-897 起认。
 
 网页存档展开（ADR-879）：.mhtml/.mht 是
 浏览器「另存为单文件」的 MIME 容器（主
@@ -370,6 +370,10 @@ MIDI_SUFFIXES = (".mid", ".midi", ".kar")
 # XML 逐页文字对象，stdlib zipfile/
 # ElementTree 零依赖抽纯文本。
 OFD_SUFFIXES = (".ofd",)
+# MOBI 电子书后缀（ADR-897）：PalmDB 容器 +
+# PalmDOC 压缩 HTML，stdlib 手写有界解析零
+# 依赖抽纯文本。
+MOBI_SUFFIXES = (".mobi", ".azw", ".azw3", ".prc")
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -595,6 +599,12 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # ADR-896：夹内 OFD 同顶层口径展开，
                 # 抽出的正文占原文件位置。
                 for member_kind, member_url in _expand_ofd(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(MOBI_SUFFIXES):
+                # ADR-897：夹内 MOBI 同顶层口径展开，
+                # 抽出的正文占原文件位置。
+                for member_kind, member_url in _expand_mobi(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -5877,6 +5887,292 @@ def _expand_ofd(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "文档", lines)
 
 
+# ADR-897：MOBI 电子书（.mobi/.azw/.azw3/
+# .prc）抽书名/作者与正文。PalmDB 记录表 +
+# PalmDOC 头 + MOBI 头/EXTH 元数据，正文记
+# 录逐条 PalmDOC 解压拼回 HTML 复用网页抽
+# 取器。记录/行数/抽出文字封顶与电子书同
+# 口径；重复行是原文，不做逐行去重。
+_MAX_MOBI_RECORDS = 100_000
+_MAX_MOBI_TEXT_RECORDS = 20_000
+_MAX_MOBI_TEXT_BYTES = 64 * 1024 * 1024
+_MAX_MOBI_LINES = 100_000
+_MAX_MOBI_TEXT_CHARS = 16_000_000
+_MOBI_PAGEBREAK_RE = re.compile(r"<\s*mbp:pagebreak\b[^>]*>", re.IGNORECASE)
+
+
+def _mobi_u16(data: bytes, offset: int) -> int:
+    return int.from_bytes(data[offset : offset + 2], "big")
+
+
+def _mobi_u32(data: bytes, offset: int) -> int:
+    return int.from_bytes(data[offset : offset + 4], "big")
+
+
+def _palmdoc_decompress(data: bytes, cap: int) -> bytes:
+    """一条 PalmDOC 压缩记录 → 原文字节（有界）。
+
+    字节分四类：1–8 后跟同数直抄字节、0 与
+    9–0x7F 直抄、0xC0 起是空格加异或 0x80
+    的字符、0x80–0xBF 与下一字节拼回指距
+    离（11 位）与长度（3 位加 3）。坏回指
+    （距离为 0 或越过已输出）停在本条、已
+    解出的前缀保留，坏一条不拖垮整本书。
+    """
+    out = bytearray()
+    index = 0
+    while index < len(data) and len(out) < cap:
+        byte = data[index]
+        index += 1
+        if 1 <= byte <= 8:
+            out += data[index : index + byte]
+            index += byte
+        elif byte <= 0x7F:
+            out.append(byte)
+        elif byte >= 0xC0:
+            out.append(0x20)
+            out.append(byte ^ 0x80)
+        elif index < len(data):
+            pair = (byte << 8) | data[index]
+            index += 1
+            distance = (pair >> 3) & 0x7FF
+            length = (pair & 0x7) + 3
+            if distance == 0 or distance > len(out):
+                break
+            for _ in range(length):
+                out.append(out[-distance])
+        else:
+            break
+    return bytes(out[:cap])
+
+
+def _mobi_trailing_size(data: bytes, flags: int) -> int:
+    """正文记录去掉尾部附加条目后的有效长度。
+
+    MOBI 头 extraDataFlags：低位表示末尾有
+    多字节字符重叠计数（末字节低 2 位加 1
+    字节），其余每置一位对应一条附加条目，
+    条目长是记录尾部的变长整数（从尾往前
+    读、每字节低 7 位、高位置位为起始字节，
+    值含变长整数自身）。算不合口径回原长，
+    宁可多几字节尾巴不误删正文。
+    """
+    size = len(data)
+    test_flags = flags >> 1
+    while test_flags:
+        if test_flags & 1:
+            value = 0
+            shift = 0
+            pos = size - 1
+            while pos >= 0 and shift < 28:
+                byte = data[pos]
+                value |= (byte & 0x7F) << shift
+                shift += 7
+                pos -= 1
+                if byte & 0x80:
+                    break
+            if value == 0 or value > size:
+                return len(data)
+            size -= value
+        test_flags >>= 1
+    if flags & 1:
+        if size == 0:
+            return len(data)
+        overlap = (data[size - 1] & 0x3) + 1
+        if overlap > size:
+            return len(data)
+        size -= overlap
+    return size
+
+
+def _mobi_decode(raw: bytes, encoding: int) -> str:
+    """正文字节 → 文本：按 MOBI 头编码字段。
+
+    65001 是 UTF-8、1252 是西欧单字节；其
+    余（含 0）回落本地文本单点（BOM/UTF-8/
+    GB18030），中文旧书常见 GBK 正文。
+    """
+    if encoding == 65001:
+        return raw.decode("utf-8", errors="replace")
+    if encoding == 1252:
+        return raw.decode("cp1252", errors="replace")
+    try:
+        return decode_local_text(raw)
+    except UnicodeDecodeError:
+        return raw.decode("utf-8", errors="replace")
+
+
+def _mobi_metadata(record0: bytes, encoding: int) -> tuple[str, str, int]:
+    """记录 0 → (书名, 作者, extraDataFlags)。
+
+    书名优先 EXTH 503（更新后书名）、次 MOBI
+    头 full name；作者取 EXTH 100（多位以
+    顿号连）。EXTH 只在 MOBI 头标志置位且
+    紧跟 MOBI 头时认，条目逐条有界校验，
+    坏条目停在该条、已收的保留。其余 EXTH
+    （出版者/简介/ASIN 等）不进正文。
+    """
+    header_len = _mobi_u32(record0, 20)
+    title = ""
+    authors: list[str] = []
+    name_offset = _mobi_u32(record0, 84)
+    name_length = _mobi_u32(record0, 88)
+    if 0 < name_length <= 4096 and name_offset + name_length <= len(record0):
+        title = _mobi_decode(
+            record0[name_offset : name_offset + name_length], encoding
+        ).strip("\x00 \t\r\n")
+    flags = 0
+    if header_len >= 0xE4 and len(record0) >= 0xF4:
+        flags = _mobi_u16(record0, 0xF2)
+    exth_flags = _mobi_u32(record0, 128) if len(record0) >= 132 else 0
+    start = 16 + header_len
+    if exth_flags & 0x40 and record0[start : start + 4] == b"EXTH":
+        if start + 12 <= len(record0):
+            total = _mobi_u32(record0, start + 4)
+            count = min(_mobi_u32(record0, start + 8), 10_000)
+            end = min(start + total, len(record0))
+            pos = start + 12
+            for _ in range(count):
+                if pos + 8 > end:
+                    break
+                kind = _mobi_u32(record0, pos)
+                length = _mobi_u32(record0, pos + 4)
+                if length < 8 or pos + length > end:
+                    break
+                value = _mobi_decode(record0[pos + 8 : pos + length], encoding).strip(
+                    "\x00 \t\r\n"
+                )
+                if kind == 503 and value:
+                    title = value
+                elif kind == 100 and value and value not in authors:
+                    authors.append(value)
+                pos += length
+    return title, "、".join(authors), flags
+
+
+def _mobi_lines(data: bytes) -> list[str]:
+    """一份 MOBI/PalmDOC 电子书 → 书名/作者+正文行。
+
+    入口只认 PalmDB 头的类型/创建者：BOOK/
+    MOBI（.mobi/.azw/.azw3 与 Mobipocket
+    .prc）与 TEXt/REAd（纯文本 PalmDOC
+    .prc，正文不是 HTML）；改扩展名的普通
+    文件不冒充。加密（DRM）与 HUFF/CDIC
+    压缩无 stdlib 口径回 []，不做破解。正
+    文记录按 PalmDOC 头的记录数逐条解压
+    （无压缩形直抄），拼齐后按声明正文长
+    截断；图片/字体/索引记录在正文记录之
+    后，不进。坏记录跳过、其余照进。只有
+    书名没有正文回 []（同只有书名的电子
+    书）。
+    """
+    if len(data) < 78:
+        return []
+    signature = data[60:68]
+    if signature not in (b"BOOKMOBI", b"TEXtREAd"):
+        return []
+    record_total = _mobi_u16(data, 76)
+    if not 2 <= record_total <= _MAX_MOBI_RECORDS:
+        return []
+    table_end = 78 + 8 * record_total
+    if table_end + 2 > len(data):
+        return []
+    offsets = [_mobi_u32(data, 78 + 8 * index) for index in range(record_total)]
+    if offsets[0] < table_end or offsets[0] >= len(data):
+        return []
+    if any(offsets[index] > offsets[index + 1] for index in range(record_total - 1)):
+        return []
+    bounds = [*offsets, len(data)]
+    record0 = data[bounds[0] : bounds[1]]
+    if len(record0) < 16:
+        return []
+    compression = _mobi_u16(record0, 0)
+    text_length = _mobi_u32(record0, 4)
+    text_records = _mobi_u16(record0, 8)
+    encryption = _mobi_u16(record0, 12)
+    if encryption != 0 or compression not in (1, 2):
+        return []
+    if text_length == 0 or text_length > _MAX_MOBI_TEXT_BYTES:
+        return []
+    if not 1 <= text_records <= _MAX_MOBI_TEXT_RECORDS:
+        return []
+    text_records = min(text_records, record_total - 1)
+    title = ""
+    author = ""
+    encoding = 0
+    extra_flags = 0
+    if signature == b"BOOKMOBI":
+        if len(record0) < 132 or record0[16:20] != b"MOBI":
+            return []
+        encoding = _mobi_u32(record0, 28)
+        title, author, extra_flags = _mobi_metadata(record0, encoding)
+    chunks: list[bytes] = []
+    collected = 0
+    for index in range(1, text_records + 1):
+        raw = data[bounds[index] : bounds[index + 1]]
+        if extra_flags:
+            raw = raw[: _mobi_trailing_size(raw, extra_flags)]
+        remaining = text_length - collected
+        if remaining <= 0:
+            break
+        if compression == 2:
+            chunk = _palmdoc_decompress(raw, remaining)
+        else:
+            chunk = raw[:remaining]
+        chunks.append(chunk)
+        collected += len(chunk)
+    if collected == 0:
+        return []
+    text = _mobi_decode(b"".join(chunks)[:text_length], encoding)
+    if signature == b"TEXtREAd":
+        lines = [line.rstrip() for line in text.splitlines()]
+    else:
+        extractor = _XhtmlTextExtractor()
+        try:
+            extractor.feed(_MOBI_PAGEBREAK_RE.sub("<hr/>", text))
+            extractor.close()
+        except Exception:  # noqa: BLE001 - 畸形正文不拖垮导入
+            return []
+        _heading, body = extractor.result()
+        lines = body.split("\n") if body else []
+    lines = [line for line in lines if line.strip()]
+    if not lines:
+        return []
+    head = [value for value in (title, author) if value and value != lines[0]]
+    out: list[str] = []
+    total = 0
+    for line in head + ([""] if head else []) + lines:
+        total += len(line) + 1
+        if total > _MAX_MOBI_TEXT_CHARS or len(out) >= _MAX_MOBI_LINES:
+            break
+        out.append(line)
+    return out
+
+
+def _expand_mobi(document: Path) -> list[tuple[str, str]]:
+    """展开一个 MOBI 电子书 → [(text, URL)]。
+
+    与 epub 同缓存/封顶口径（ADR-897）：书
+    名/作者+正文抽成单个纯文本 .txt 进
+    typetype-import-mobi 缓存，图片/索引/
+    DRM 密钥记录不进正文。坏文件/加密/无
+    正文回 []，调用方按空包承接。
+    """
+    if document.suffix.lower() not in MOBI_SUFFIXES:
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-mobi")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_MEMBER_BYTES)
+    except OSError:
+        return []
+    return _finish_text_extract(document, cache, "电子书", _mobi_lines(data))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -6124,6 +6420,16 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_ofd(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(MOBI_SUFFIXES):
+            # ADR-897：MOBI 正文抽成单个文本进文本
+            # 组（占原文件在队列中的位置）；不存
+            # 在的无从展开、不按后缀照收（同电子
+            # 书）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_mobi(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
