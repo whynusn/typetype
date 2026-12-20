@@ -6353,9 +6353,20 @@ def test_cpu_limit_launch_and_escape_hatch(tmp_path: Path) -> None:
     assert "CPU 时间上限过低（1 秒）" in text
     # 逃生开关：不抬升不退出不警告，硬 1 秒播种中途
     # 累计 CPU 到点原样被系统杀掉（2 秒时播满约耗
-    # 1.97 CPU 秒、计数先到 100，竞态不稳定不用）
+    # 1.97 CPU 秒、计数先到 100，竞态不稳定不用）。
+    # ADR-891：快 runner 上播种可在 1 CPU 秒内完成、
+    # 进程空转不再耗 CPU，沉降判定先成立、被测试
+    # terminate 优雅退出 143（128+SIGTERM，ADR-752）
+    # 或 -15——与被杀同为「未抬升未警告」的证据：
+    # 若逃生开关失效被抬升，stderr 必有上限说明；
+    # 若误判危险线退出，退出码 1 且零播种。两种
+    # 结局都须无上限说明，存活结局还须播满。
     proc, seeded, text, _out = launch("keep", 1, 1, {"TYPETYPE_KEEP_CPU_LIMIT": "1"})
-    assert proc.returncode in (-9, -24)
+    if proc.returncode in (-9, -24):
+        pass  # 累计 CPU 到点被系统杀掉
+    else:
+        assert proc.returncode in (143, -15)
+        assert seeded >= _SEEDED_FULL
     assert "CPU 时间上限" not in text
     # --help 不受影响：硬上限 1 秒下照常输出帮助退出 0
     proc, seeded, text, out_text = launch("help", 1, 1, argv=("--help",))
@@ -6370,6 +6381,32 @@ def test_cpu_limit_launch_and_escape_hatch(tmp_path: Path) -> None:
     bootstrap_text = main_text[main_text.index("def bootstrap(") :]
     assert "raise_cpu_soft_limit" not in bootstrap_text
     assert "cpu_limit_problem" not in bootstrap_text
+
+
+def test_qml_font_family_never_hardcoded_literal() -> None:
+    """ADR-891：QML font.family 不得写死族名字面量。
+
+    NavigationBar 量宽 TextMetrics 硬编码 Microsoft YaHei，
+    macOS 无此族、每 app 场景刷一条字体别名警告（场景噪声
+    门禁 macOS 双事件失败），且量宽与标签实际字体不一致。
+    族名一律经 Utils.fontFamily（Windows YaHei、其余应用
+    字体）或注入的真实族名，字面量形态全仓清零锁死。
+    """
+    import re
+
+    offenders = []
+    for base in (ROOT / "RinUI", ROOT / "src"):
+        for path in sorted(base.rglob("*.qml")):
+            for lineno, line in enumerate(
+                path.read_text(encoding="utf-8").splitlines(), 1
+            ):
+                if re.search(r"font\.family:\s*[\"']", line):
+                    offenders.append(f"{path.relative_to(ROOT)}:{lineno}")
+    assert offenders == []
+    nav = (ROOT / "RinUI/components/Navigation/NavigationBar.qml").read_text(
+        encoding="utf-8"
+    )
+    assert "font.family: Utils.fontFamily" in nav
 
 
 def test_inherited_path_matrix() -> None:

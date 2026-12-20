@@ -907,6 +907,7 @@
 | 888 | [ruff format CI 修复——两处长断言行格式化](./888-ruff-format-ci-fix.md) | 2026-12-20 | accepted |
 | 889 | [macOS CI 收口——探针字体注入 + 两处平台口径断言](./889-macos-ci-closure.md) | 2026-12-20 | accepted |
 | 890 | [等宽族名须经字体库校验——FixedFont 解析结果本身可能是通用名](./890-fixed-font-family-validation.md) | 2026-12-20 | accepted |
+| 891 | [导航量宽字体改读 Utils.fontFamily + CPU 上限逃生开关测试竞态收口](./891-navigation-font-family-and-cpu-test-race.md) | 2026-12-20 | accepted |
 
 ---
 

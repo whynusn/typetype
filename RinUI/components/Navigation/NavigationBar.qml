@@ -170,7 +170,10 @@ Item {
         id: navigationTextMetrics
         // ADR-815：量宽须与导航标签同字号，随界面文字大小缩放。
         font.pixelSize: Theme.currentTheme.typography.bodySize
-        font.family: "Microsoft YaHei"
+        // ADR-891：量宽须与导航标签同族（Utils.fontFamily，
+        // Windows 为 Microsoft YaHei、其余为应用字体）；
+        // 硬编码 YaHei 在 macOS 刷字体别名警告且量宽失真。
+        font.family: Utils.fontFamily
     }
 
     // 展开收缩动画 //

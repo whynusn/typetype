@@ -826,6 +826,16 @@ null 后仍调 `get_theme_name()` 刷 TypeError；`TextArea.qml` background
 
 ---
 
+## 46. NavigationBar 量宽字体改读 Utils.fontFamily（2026-12-20，ADR-891）
+
+**问题**: 量宽 `TextMetrics` 硬编码 `font.family: "Microsoft YaHei"`，macOS 无此族、每 app 场景刷一条 Qt 字体别名警告（场景噪声门禁 macOS 双事件失败），且非 Windows 平台量宽字体与导航标签实际字体（`Utils.fontFamily`）不一致、宽度量错。
+
+**修改**: `components/Navigation/NavigationBar.qml` 量宽 `font.family` 改读 `Utils.fontFamily`（Windows 仍为 Microsoft YaHei、其余为应用字体），与标签同族；全仓 QML `font.family` 字面量清零由守卫测试锁死。
+
+**验证**: `tests/test_ci_platform_closure.py::test_qml_font_family_never_hardcoded_literal`；macOS 噪声清零以推送后 CI 复核为准。
+
+---
+
 ## 📊 修改统计
 
 | 维度 | 数值 |
