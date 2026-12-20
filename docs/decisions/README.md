@@ -901,6 +901,7 @@
 | 882 | [.xmind/.mm/.opml 大纲/思维导图抽节点文字导入](./882-outline-import.md) | 2026-12-20 | accepted |
 | 883 | [.po/.pot gettext 翻译文件抽原文与译文导入](./883-gettext-import.md) | 2026-12-20 | accepted |
 | 884 | [.bib/.ris/.nbib 文献库抽题名与摘要导入](./884-bibliography-import.md) | 2026-12-20 | accepted |
+| 885 | [.ics/.ical/.vcf/.vcard 日历与名片抽标题与说明导入](./885-calendar-card-import.md) | 2026-12-20 | accepted |
 
 ---
 

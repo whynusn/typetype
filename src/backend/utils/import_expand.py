@@ -234,6 +234,7 @@ import lzma
 import os
 import re
 import posixpath
+import quopri
 import shutil
 import stat
 import tarfile
@@ -349,6 +350,10 @@ GETTEXT_SUFFIXES = (".po", ".pot")
 # 名/作者/出处/摘要，stdlib 手写有界
 # 解析零依赖抽文字。
 BIBLIOGRAPHY_SUFFIXES = (".bib", ".ris", ".nbib")
+# 日历/名片后缀（ADR-885）：iCalendar/vCard
+# 条目容器装标题/地点/说明/姓名/机构，
+# stdlib 手写有界解析零依赖抽文字。
+CALENDAR_CARD_SUFFIXES = (".ics", ".ical", ".vcf", ".vcard")
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -543,6 +548,13 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 展开，抽出的条目文字占原文件
                 # 位置。
                 for member_kind, member_url in _expand_bibliography(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(CALENDAR_CARD_SUFFIXES):
+                # ADR-885：夹内日历/名片同顶层口
+                # 径展开，抽出的条目文字占原文件
+                # 位置。
+                for member_kind, member_url in _expand_calendar_card(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -4245,6 +4257,325 @@ def _expand_bibliography(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "文献", _bibliography_lines(records))
 
 
+# ---- 日历/名片展开（ADR-885） ----
+
+# entered 是同步判定：条目数与抽出文字量
+# 封顶（同文献库条目口径，超限只取前部）。
+_MAX_CALENDAR_CARD_ENTRIES = 100_000
+_MAX_CALENDAR_CARD_TEXT_CHARS = 16_000_000
+
+# 只抽文字字段：日历条目的标题/参与人姓名/
+# 地点/说明/分类，名片的姓名/机构/职务/
+# 备注。时间、UID、邮箱、电话、链接、地址
+# 是标识与联系通道不是练打文字，同 DOI 不进。
+_ICAL_EVENT_TYPES = ("VEVENT", "VTODO", "VJOURNAL")
+
+
+def _ical_unfold(text: str) -> list[str]:
+    """iCalendar/vCard 折行还原（续行首空白剥一层）。"""
+    lines: list[str] = []
+    for raw in text.splitlines():
+        if raw[:1] in (" ", "\t") and lines:
+            lines[-1] += raw[1:]
+        elif raw.strip():
+            lines.append(raw.rstrip())
+    return lines
+
+
+def _ical_unescape(raw: str) -> str:
+    """TEXT 转义还原：\\n 断行、\\, \\; \\\\ 留字面。"""
+    out: list[str] = []
+    index = 0
+    while index < len(raw):
+        char = raw[index]
+        if char == "\\" and index + 1 < len(raw):
+            nxt = raw[index + 1]
+            out.append("\n" if nxt in "nN" else nxt)
+            index += 2
+        else:
+            out.append(char)
+            index += 1
+    return "".join(out)
+
+
+def _ical_split(raw: str, separator: str) -> list[str]:
+    """按未转义分隔符切分并逐段还原转义。"""
+    parts: list[str] = []
+    start = 0
+    index = 0
+    while index < len(raw):
+        if raw[index] == "\\":
+            index += 2
+            continue
+        if raw[index] == separator:
+            parts.append(_ical_unescape(raw[start:index]).strip())
+            start = index + 1
+        index += 1
+    parts.append(_ical_unescape(raw[start:]).strip())
+    return parts
+
+
+def _ical_property(line: str) -> tuple[str, dict, str] | None:
+    """一行 → (属性名, 参数表, 原始值)，不合形回 None。
+
+    认分组前缀（item1.EMAIL）、带引号参数
+    （CN="Doe, Jane" 引号内分号/冒号不切）、
+    vCard 2.1 裸参数（;HOME;VOICE）。
+    """
+    match = re.match(r"([A-Za-z0-9-]+)(?:\.([A-Za-z0-9-]+))?", line)
+    if not match:
+        return None
+    name = (match.group(2) or match.group(1)).upper()
+    rest = line[match.end() :]
+    params: dict[str, str] = {}
+    while rest.startswith(";"):
+        depth_quote = False
+        cursor = 1
+        while cursor < len(rest):
+            char = rest[cursor]
+            if char == '"':
+                depth_quote = not depth_quote
+            elif not depth_quote and char in ";:":
+                break
+            cursor += 1
+        token = rest[1:cursor]
+        if "=" in token:
+            key, value = token.split("=", 1)
+            params[key.strip().upper()] = value.strip().strip('"')
+        elif token.strip():
+            params[token.strip().upper()] = ""
+        rest = rest[cursor:]
+    if not rest.startswith(":"):
+        return None
+    return name, params, rest[1:]
+
+
+def _ical_value(params: dict, raw: str) -> str:
+    """属性值 → 纯文本（QP 解码 + TEXT 转义还原）。
+
+    vCard 2.1 常见 ENCODING=QUOTED-PRINTABLE
+    配 CHARSET；折行吃掉的软断行等号在此
+    按非十六进制形态清掉。字符集认不出回
+    落本地文本单点口径。
+    """
+    if params.get("ENCODING", "").upper() == "QUOTED-PRINTABLE":
+        cleaned = re.sub(r"=(?![0-9A-Fa-f]{2})", "", raw)
+        data = quopri.decodestring(cleaned.encode("utf-8", "replace"))
+        charset = params.get("CHARSET", "").strip() or "utf-8"
+        try:
+            return _ical_unescape(data.decode(charset))
+        except (UnicodeDecodeError, LookupError):
+            return _ical_unescape(decode_local_text(data))
+    return _ical_unescape(raw)
+
+
+def _ical_cn(params: dict) -> str:
+    """CN 参数（组织者/参与人显示名）→ 纯文本。"""
+    raw = params.get("CN", "").strip()
+    raw = raw.replace("^n", "\n").replace("^'", '"').replace("^^", "^")
+    return " ".join(_ical_unescape(raw).split())
+
+
+def _card_name(fields: list) -> str:
+    """名片姓名：FN 优先，无 FN 由 N 结构拼自然序。"""
+    for name, params, raw in fields:
+        if name == "FN":
+            value = " ".join(_ical_value(params, raw).split())
+            if value:
+                return value
+    for name, params, raw in fields:
+        if name != "N":
+            continue
+        parts = _ical_split(_ical_raw_value(params, raw), ";")
+        parts += [""] * (5 - len(parts))
+        family, given, additional, prefix, suffix = parts[:5]
+        if any("\u4e00" <= ch <= "\u9fff" for ch in family + given):
+            return "".join(part for part in (family, given, additional) if part)
+        return " ".join(
+            part for part in (prefix, given, additional, family, suffix) if part
+        )
+    return ""
+
+
+def _ical_raw_value(params: dict, raw: str) -> str:
+    """结构值（N/ORG/CATEGORIES）解码但保留转义分隔符语义。
+
+    QP 先解码回转义形文本，再由 _ical_split
+    按未转义分隔符切；非 QP 原样。
+    """
+    if params.get("ENCODING", "").upper() == "QUOTED-PRINTABLE":
+        cleaned = re.sub(r"=(?![0-9A-Fa-f]{2})", "", raw)
+        data = quopri.decodestring(cleaned.encode("utf-8", "replace"))
+        charset = params.get("CHARSET", "").strip() or "utf-8"
+        try:
+            return data.decode(charset)
+        except (UnicodeDecodeError, LookupError):
+            return decode_local_text(data)
+    return raw
+
+
+def _calendar_card_lines(text: str) -> list[str]:
+    """iCalendar/vCard 文本 → 条目文字行。
+
+    每条目按标题/姓名、参与人/机构、地点/
+    职务、说明/备注、分类序出行，条目之间
+    不加分隔行（布局即层级，R1）；全文逐行
+    去重保首现。VTIMEZONE/VALARM 子组件整
+    组跳过（时区规则与提醒文案不是正文，
+    提醒说明多与条目说明重复）。无条目文
+    字的普通文本回 []，不冒充日历/名片。
+    """
+    records: list[list[str]] = []
+    calendar_name = ""
+    stack: list[tuple[str, list]] = []
+    for line in _ical_unfold(text):
+        prop = _ical_property(line)
+        if prop is None:
+            continue
+        name, params, raw = prop
+        if name == "BEGIN":
+            stack.append((raw.strip().upper(), []))
+            continue
+        if name == "END":
+            component = raw.strip().upper()
+            fields: list = []
+            while stack:
+                top_type, top_fields = stack.pop()
+                if top_type == component:
+                    fields = top_fields
+                    break
+            if component in _ICAL_EVENT_TYPES:
+                records.append(_event_lines(fields))
+            elif component == "VCARD":
+                records.append(_card_lines(fields))
+            continue
+        if not stack:
+            continue
+        if stack[-1][0] == "VCALENDAR" and name in ("X-WR-CALNAME", "NAME"):
+            if not calendar_name:
+                calendar_name = " ".join(_ical_value(params, raw).split())
+            continue
+        stack[-1][1].append(prop)
+    candidates: list[str] = []
+    if any(records):
+        if calendar_name:
+            candidates.append(calendar_name)
+        for record in records[:_MAX_CALENDAR_CARD_ENTRIES]:
+            candidates.extend(record)
+    lines: list[str] = []
+    seen: set[str] = set()
+    total_chars = 0
+    for candidate in candidates:
+        for piece in candidate.split("\n"):
+            cleaned = " ".join(piece.split())
+            if not cleaned or cleaned in seen:
+                continue
+            seen.add(cleaned)
+            lines.append(cleaned)
+            total_chars += len(cleaned) + 1
+            if total_chars > _MAX_CALENDAR_CARD_TEXT_CHARS:
+                return lines
+    return lines
+
+
+def _event_lines(fields: list) -> list[str]:
+    """一个日历条目 → 标题/参与人/地点/说明/分类行。"""
+    summary = location = description = comment = ""
+    people: list[str] = []
+    categories: list[str] = []
+    resources: list[str] = []
+    for name, params, raw in fields:
+        if name == "SUMMARY" and not summary:
+            summary = _ical_value(params, raw)
+        elif name in ("ORGANIZER", "ATTENDEE"):
+            person = _ical_cn(params)
+            if person and person not in people:
+                people.append(person)
+        elif name == "LOCATION" and not location:
+            location = _ical_value(params, raw)
+        elif name == "DESCRIPTION" and not description:
+            description = _ical_value(params, raw)
+        elif name == "COMMENT" and not comment:
+            comment = _ical_value(params, raw)
+        elif name == "CATEGORIES":
+            categories.extend(
+                part for part in _ical_split(_ical_raw_value(params, raw), ",") if part
+            )
+        elif name == "RESOURCES":
+            resources.extend(
+                part for part in _ical_split(_ical_raw_value(params, raw), ",") if part
+            )
+    lines = [summary]
+    if people:
+        separator = (
+            "、"
+            if any("\u4e00" <= ch <= "\u9fff" for p in people for ch in p)
+            else ", "
+        )
+        lines.append(separator.join(people))
+    lines.extend([location, description, comment])
+    if categories:
+        lines.append(", ".join(dict.fromkeys(categories)))
+    if resources:
+        lines.append(", ".join(dict.fromkeys(resources)))
+    return [line for line in lines if line.strip()]
+
+
+def _card_lines(fields: list) -> list[str]:
+    """一张名片 → 姓名/机构/职务/备注/分类行。"""
+    nickname = org = title = role = note = ""
+    categories: list[str] = []
+    for name, params, raw in fields:
+        if name == "NICKNAME" and not nickname:
+            nickname = ", ".join(
+                part for part in _ical_split(_ical_raw_value(params, raw), ",") if part
+            )
+        elif name == "ORG" and not org:
+            org = " ".join(
+                part for part in _ical_split(_ical_raw_value(params, raw), ";") if part
+            )
+        elif name == "TITLE" and not title:
+            title = _ical_value(params, raw)
+        elif name == "ROLE" and not role:
+            role = _ical_value(params, raw)
+        elif name == "NOTE" and not note:
+            note = _ical_value(params, raw)
+        elif name == "CATEGORIES":
+            categories.extend(
+                part for part in _ical_split(_ical_raw_value(params, raw), ",") if part
+            )
+    lines = [_card_name(fields), nickname, org, title, role, note]
+    if categories:
+        lines.append(", ".join(dict.fromkeys(categories)))
+    return [line for line in lines if line.strip()]
+
+
+def _expand_calendar_card(document: Path) -> list[tuple[str, str]]:
+    """展开一个 .ics/.ical/.vcf/.vcard → [(text, URL)]。
+
+    与文献库同缓存/封顶口径（ADR-885）：标
+    题/地点/说明/姓名/机构/备注抽成单个纯
+    文本 .txt 进 typetype-import-calendar-card
+    缓存，时间/邮箱/电话/链接不进正文。编
+    码走 decode_local_text 本地文本单点。坏
+    文件/无条目文字/超 64MiB 回 []，调用方
+    按空包口径承接。
+    """
+    if document.suffix.lower() not in CALENDAR_CARD_SUFFIXES:
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-calendar-card")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    try:
+        text = decode_local_text(read_bytes_limited(document, _MAX_ZIP_MEMBER_BYTES))
+    except (OSError, UnicodeDecodeError):
+        return []
+    return _finish_text_extract(document, cache, "日历名片", _calendar_card_lines(text))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -4441,6 +4772,17 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_bibliography(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(CALENDAR_CARD_SUFFIXES):
+            # ADR-885：日历/名片标题/地点/说
+            # 明/姓名/机构抽成单个文本进文本
+            # 组（占原文件在队列中的位置）；
+            # 不存在的无从展开、不按后缀照收
+            # （同电子书）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_calendar_card(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
