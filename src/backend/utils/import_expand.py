@@ -171,6 +171,19 @@ txt 又会把 XML 标签与 base64 图片一起打。
 图片、脚注 body 不进正文，压缩包内 .fb2
 同嵌套先例不递归，.mobi/.azw 等二进制电
 子书无 stdlib 口径不认。
+
+网页存档展开（ADR-879）：.mhtml/.mht 是
+浏览器「另存为单文件」的 MIME 容器（主
+文档 HTML + 图片/CSS/脚本部件），此前全
+路不认——另存的课文只能先在浏览器打开再
+复制，改扩展名当 txt 又会把 MIME 边界、
+quoted-printable 与 base64 图片一起打。
+只抽标题与 HTML 部件正文为单个 .txt 进
+同一缓存口径（typetype-import-webarchive、
+64MiB 封顶、7 天自清），顶层四路、文本
+对话框、文件夹内成员都认；图片/CSS/脚本
+部件不进正文，压缩包内成员同嵌套先例不
+递归，.webarchive（Safari plist）不认。
 """
 
 import bz2
@@ -269,6 +282,10 @@ MAIL_SUFFIXES = (".eml", ".mbox")
 # FictionBook 后缀（ADR-878）：XML 电子书，
 # stdlib ElementTree 零依赖抽书名+正文。
 FB2_SUFFIXES = (".fb2",)
+# 网页存档后缀（ADR-879）：MIME 容器装
+# HTML 主文档+资源部件，stdlib email +
+# 网页抽取器零依赖抽标题+正文。
+WEB_ARCHIVE_SUFFIXES = (".mhtml", ".mht")
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -430,6 +447,12 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # ADR-878：夹内 FictionBook 同顶层
                 # 口径展开，抽出的正文占原文件位置。
                 for member_kind, member_url in _expand_fb2(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(WEB_ARCHIVE_SUFFIXES):
+                # ADR-879：夹内网页存档同顶层口径
+                # 展开，抽出的正文占原文件位置。
+                for member_kind, member_url in _expand_web_archive(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -2359,14 +2382,15 @@ def _mbox_messages(data: bytes) -> list[bytes]:
     return messages
 
 
-def _mail_part_text(part: email.message.Message) -> str:
-    """一个 text/* 部件 → 纯文本（解码失败回空串）。
+def _part_decoded_text(part: email.message.Message) -> str:
+    """一个 text/* 部件 → 解码后原文（失败回空串）。
 
     传输编码（base64/quoted-printable）由 stdlib
     还原；字符集按声明解（gb2312/gbk 按 gb18030
-    超集），声明不认识或解不开回落本地文本单点
+    超集），声明不认识或解不开回落网页解码单
+    点（HTML，按 meta charset）或本地文本单点
     decode_local_text（BOM → utf-8 → gb18030）。
-    text/html 复用网页抽取器剥标签/脚本/样式。
+    邮件（ADR-877）与网页存档（ADR-879）共用。
     """
     try:
         payload = part.get_payload(decode=True)
@@ -2384,14 +2408,24 @@ def _mail_part_text(part: email.message.Message) -> str:
         except (LookupError, UnicodeDecodeError, ValueError):
             text = ""
     if not text:
-        if part.get_content_type() == "text/html":
+        if part.get_content_type() in ("text/html", "application/xhtml+xml"):
             text = _decode_html_doc(payload)
         else:
             try:
                 text = decode_local_text(payload)
             except UnicodeDecodeError:
                 text = payload.decode("utf-8", errors="replace")
-    if part.get_content_type() == "text/html":
+    return text
+
+
+def _mail_part_text(part: email.message.Message) -> str:
+    """一个 text/* 邮件部件 → 纯文本（失败回空串）。
+
+    解码走 _part_decoded_text 单点；text/html
+    复用网页抽取器剥标签/脚本/样式。
+    """
+    text = _part_decoded_text(part)
+    if text and part.get_content_type() == "text/html":
         extractor = _XhtmlTextExtractor()
         try:
             extractor.feed(text)
@@ -2676,6 +2710,111 @@ def _expand_fb2(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "电子书", _fb2_lines(data))
 
 
+# ---- 网页存档展开（ADR-879） ----
+
+# entered 是同步判定：抽出文字量封顶（同
+# FB2/PDF 口径，超限只取前部）。
+_MAX_WEB_ARCHIVE_TEXT_CHARS = 16_000_000
+_HTML_PART_TYPES = frozenset({"text/html", "application/xhtml+xml"})
+
+
+def _web_archive_lines(raw: bytes) -> list[str]:
+    """一份网页存档字节 → 标题+正文行。
+
+    无任何 MIME 头的不是存档（改扩展名的纯
+    HTML 不冒充，走 .html 路），回 []。正文
+    取全部非附件 HTML 部件按文件序（主文档
+    在前、框架页随后；与前一部件逐字相同的
+    重复部件只留一份），图片/CSS/脚本等资
+    源部件不进；全无 HTML 时才抽 text/plain
+    部件。标题取 Subject 头（浏览器写页面
+    标题，RFC 2047 解码同邮件），缺失取首
+    个 HTML 部件的标题/首个标题行，与正文
+    首行重复时不重复进。只有标题无正文回
+    []（同只有主题的邮件）。
+    """
+    try:
+        message = email.parser.BytesParser(policy=email.policy.default).parsebytes(raw)
+    except Exception:  # noqa: BLE001 - 畸形存档不拖垮导入
+        return []
+    if len(message.keys()) == 0:
+        return []
+    html_texts: list[str] = []
+    html_title = ""
+    plain_texts: list[str] = []
+    for index, part in enumerate(message.walk()):
+        if index >= _MAX_MAIL_PARTS:
+            break
+        content_type = part.get_content_type()
+        if content_type not in _HTML_PART_TYPES and content_type != "text/plain":
+            continue
+        if part.get_content_disposition() == "attachment":
+            continue
+        text = _part_decoded_text(part)
+        if not text.strip():
+            continue
+        if content_type == "text/plain":
+            plain_texts.append(text)
+            continue
+        extractor = _XhtmlTextExtractor()
+        try:
+            extractor.feed(text)
+            extractor.close()
+        except Exception:  # noqa: BLE001 - 畸形 HTML 不拖垮整份
+            continue
+        title, body = extractor.result()
+        if not html_title:
+            html_title = title
+        if not body.strip():
+            continue
+        if html_texts and html_texts[-1] == body:
+            continue
+        html_texts.append(body)
+    lines: list[str] = []
+    total_chars = 0
+    for text in html_texts or plain_texts:
+        for line in text.splitlines():
+            cleaned = line.strip()
+            if not cleaned:
+                continue
+            lines.append(cleaned)
+            total_chars += len(cleaned) + 1
+            if total_chars > _MAX_WEB_ARCHIVE_TEXT_CHARS:
+                break
+        if total_chars > _MAX_WEB_ARCHIVE_TEXT_CHARS:
+            break
+    if not lines:
+        return []
+    title = _mail_subject(message) or html_title
+    if title and title != lines[0]:
+        lines.insert(0, title)
+    return lines
+
+
+def _expand_web_archive(document: Path) -> list[tuple[str, str]]:
+    """展开一个 .mhtml/.mht → [(text, 抽出 txt 的 URL)]。
+
+    与 FictionBook 同缓存/封顶口径（ADR-879）：
+    标题+正文抽成单个纯文本 .txt 进
+    typetype-import-webarchive 缓存，资源部件
+    与 MIME 边界不进正文。坏文件/无正文/超
+    64MiB 回 []，调用方按空包口径承接。
+    """
+    if document.suffix.lower() not in WEB_ARCHIVE_SUFFIXES:
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-webarchive")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_MEMBER_BYTES)
+    except OSError:
+        return []
+    return _finish_text_extract(document, cache, "网页存档", _web_archive_lines(data))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -2820,6 +2959,16 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_fb2(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(WEB_ARCHIVE_SUFFIXES):
+            # ADR-879：网页存档标题+正文抽成单个
+            # 文本进文本组（占原文件在队列中的位
+            # 置）；不存在的无从展开、不按后缀照
+            # 收（同电子书）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_web_archive(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:

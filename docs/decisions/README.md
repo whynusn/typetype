@@ -895,6 +895,7 @@
 | 876 | [.lrc 歌词与 .csv/.tsv 表格抽正文导入](./876-lyrics-table-import.md) | 2026-12-20 | accepted |
 | 877 | [.eml/.mbox 邮件抽主题与正文导入](./877-mail-import.md) | 2026-12-20 | accepted |
 | 878 | [.fb2 FictionBook 电子书抽书名与正文导入](./878-fb2-import.md) | 2026-12-20 | accepted |
+| 879 | [.mhtml/.mht 网页存档抽标题与正文导入](./879-web-archive-import.md) | 2026-12-20 | accepted |
 
 ---
 
