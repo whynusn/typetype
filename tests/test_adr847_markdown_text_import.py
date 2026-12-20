@@ -54,7 +54,7 @@ def test_load_dropped_still_rejects_non_text():
 
 def test_dialog_drop_and_bridge_same_suffixes():
     bridge_src = _read("src/backend/presentation/bridge.py")
-    assert '"文本文件 (*.txt *.md *.markdown *.epub *.docx *.odt *.pptx *.xlsx *.odp *.ods *.html *.htm *.xhtml *.rtf *.pdf *.srt *.vtt *.ass *.ssa *.lrc *.csv *.tsv *.eml *.mbox *.txt.gz *.md.gz *.markdown.gz *.txt.bz2 *.md.bz2 *.markdown.bz2 *.txt.xz *.md.xz *.markdown.xz *.zip *.tar *.tar.gz *.tgz *.tar.bz2 *.tbz2 *.tbz *.tar.xz *.txz)"' in bridge_src
+    assert '"文本文件 (*.txt *.md *.markdown *.epub *.docx *.odt *.pptx *.xlsx *.odp *.ods *.html *.htm *.xhtml *.rtf *.pdf *.srt *.vtt *.ass *.ssa *.lrc *.csv *.tsv *.eml *.mbox *.fb2 *.txt.gz *.md.gz *.markdown.gz *.txt.bz2 *.md.bz2 *.markdown.bz2 *.txt.xz *.md.xz *.markdown.xz *.zip *.tar *.tar.gz *.tgz *.tar.bz2 *.tbz2 *.tbz *.tar.xz *.txz)"' in bridge_src
     assert 'self._dropped_file_path(url, (".txt", ".md", ".markdown"))' in bridge_src
     drop_src = _read("src/qml/upload/UploadDropArea.qml")
     assert r"/\.(txt|md|markdown)$/i" in drop_src

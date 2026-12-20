@@ -23,6 +23,7 @@ from ..utils.file_read import ensure_regular_file, open_regular_file
 from ..utils.import_expand import (
     ARCHIVE_SUFFIXES,
     EPUB_SUFFIXES,
+    FB2_SUFFIXES,
     LYRICS_SUFFIXES,
     MAIL_SUFFIXES,
     OFFICE_SUFFIXES,
@@ -2040,9 +2041,10 @@ class Bridge(QObject):
             or lowered.endswith(LYRICS_SUFFIXES)
             or lowered.endswith(TABLE_SUFFIXES)
             or lowered.endswith(MAIL_SUFFIXES)
+            or lowered.endswith(FB2_SUFFIXES)
             or single_compressed_kind(path)[0]
         ):
-            # ADR-865/868/870/871/872/873/874/876/877：压缩包/单文件压缩/电子书/办公文档/富文本/PDF/字幕/歌词/表格/邮件
+            # ADR-865/868/870/871/872/873/874/876/877/878：压缩包/单文件压缩/电子书/办公文档/富文本/PDF/字幕/歌词/表格/邮件/FictionBook
             # 钉绝对地址，分类单点展开。
             return Path(path).resolve().as_uri()
         if any(lowered.endswith(s) for s in IMPORT_KIND_SUFFIXES.values()):
@@ -5546,14 +5548,16 @@ class Bridge(QObject):
         进预览，无歌词/全空/坏文件同走空预览对。
         ADR-877 过滤器认 .eml/.mbox：主题+正文
         抽成单个文本同口径进预览，无正文/坏文
-        件同走空预览对。
+        件同走空预览对。ADR-878 过滤器认 .fb2：
+        书名+正文抽成单个文本同口径进预览，
+        坏书/无正文同走空预览对。
         """
         from PySide6.QtWidgets import QFileDialog
 
         dialog = QFileDialog()
         dialog.setFileMode(QFileDialog.FileMode.ExistingFiles)
         dialog.setNameFilter(
-            "文本文件 (*.txt *.md *.markdown *.epub *.docx *.odt *.pptx *.xlsx *.odp *.ods *.html *.htm *.xhtml *.rtf *.pdf *.srt *.vtt *.ass *.ssa *.lrc *.csv *.tsv *.eml *.mbox *.txt.gz *.md.gz *.markdown.gz *.txt.bz2 *.md.bz2 *.markdown.bz2 *.txt.xz *.md.xz *.markdown.xz *.zip *.tar *.tar.gz *.tgz *.tar.bz2 *.tbz2 *.tbz *.tar.xz *.txz)"
+            "文本文件 (*.txt *.md *.markdown *.epub *.docx *.odt *.pptx *.xlsx *.odp *.ods *.html *.htm *.xhtml *.rtf *.pdf *.srt *.vtt *.ass *.ssa *.lrc *.csv *.tsv *.eml *.mbox *.fb2 *.txt.gz *.md.gz *.markdown.gz *.txt.bz2 *.md.bz2 *.markdown.bz2 *.txt.xz *.md.xz *.markdown.xz *.zip *.tar *.tar.gz *.tgz *.tar.bz2 *.tbz2 *.tbz *.tar.xz *.txz)"
         )
         dialog.setWindowTitle("导入文本文件")
         if dialog.exec() and dialog.selectedFiles():

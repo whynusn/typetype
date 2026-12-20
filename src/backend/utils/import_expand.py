@@ -159,6 +159,18 @@ stdlib 口径不认。
 员都认；附件不进正文，压缩包内邮件同嵌套
 先例不递归，Outlook 二进制 .msg 无 stdlib
 口径不认。
+
+FictionBook 展开（ADR-878）：.fb2 是 XML
+电子书（俄语区与国产阅读器常见），此前全
+路不认——书在手边只能先转 txt，改扩展名当
+txt 又会把 XML 标签与 base64 图片一起打。
+只抽书名与 body 正文为单个 .txt 进同一缓
+存口径（typetype-import-fb2、64MiB 封顶、
+7 天自清），顶层四路、文本对话框、文件夹
+内成员都认；description 元数据、binary
+图片、脚注 body 不进正文，压缩包内 .fb2
+同嵌套先例不递归，.mobi/.azw 等二进制电
+子书无 stdlib 口径不认。
 """
 
 import bz2
@@ -254,6 +266,9 @@ TABLE_SUFFIXES = (".csv", ".tsv")
 # 邮件后缀（ADR-877）：MIME 容器装主题+正文，
 # stdlib email 零依赖抽正文（附件不进）。
 MAIL_SUFFIXES = (".eml", ".mbox")
+# FictionBook 后缀（ADR-878）：XML 电子书，
+# stdlib ElementTree 零依赖抽书名+正文。
+FB2_SUFFIXES = (".fb2",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -409,6 +424,12 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # ADR-877：夹内邮件同顶层口径展开，
                 # 抽出的正文占原文件在夹内排序中的位置。
                 for member_kind, member_url in _expand_mail(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(FB2_SUFFIXES):
+                # ADR-878：夹内 FictionBook 同顶层
+                # 口径展开，抽出的正文占原文件位置。
+                for member_kind, member_url in _expand_fb2(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -2476,6 +2497,185 @@ def _expand_mail(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "邮件", lines)
 
 
+# ---- FictionBook 展开（ADR-878） ----
+
+# entered 是同步判定：抽出文字量封顶（同
+# PDF 口径，超限只取前部）。
+_MAX_FB2_TEXT_CHARS = 16_000_000
+# 正文块级标签：各成一行（title 的行在其
+# p 子项里，容器标签只递归不自成行）。
+_FB2_LINE_TAGS = frozenset({"p", "v", "subtitle", "text-author"})
+# 脚注 body 的 name 值：有正文 body 时跳过
+# （脚注脱离上下文排在书末会污染跟打，同
+# epub linear=no 口径）。
+_FB2_NOTE_BODY_NAMES = frozenset({"notes", "comments", "footnotes"})
+
+
+def _fb2_inline_text(element: ElementTree.Element) -> str:
+    """块内行内文本（迭代收集，防深嵌套爆栈）。
+
+    emphasis/strong/a 等行内标签的文字照进；
+    脚注链接（a type=note）的标记（如 [1]）
+    与 image 不进正文，其 tail 照进。
+    """
+    parts: list[str] = []
+    stack: list[tuple[ElementTree.Element, bool]] = [(element, False)]
+    while stack:
+        node, exiting = stack.pop()
+        if exiting:
+            if node is not element and node.tail:
+                parts.append(node.tail)
+            continue
+        tag = _local_tag(node.tag)
+        if node is not element and (
+            tag == "image" or (tag == "a" and node.get("type") == "note")
+        ):
+            stack.append((node, True))
+            continue
+        if node.text:
+            parts.append(node.text)
+        stack.append((node, True))
+        stack.extend((child, False) for child in reversed(list(node)))
+    return " ".join("".join(parts).split())
+
+
+def _fb2_body_lines(
+    body: ElementTree.Element, lines: list[str], budget: list[int]
+) -> None:
+    """一个 body → 正文行（文档序，迭代遍历）。
+
+    section/title/epigraph/cite/poem/stanza/
+    annotation 等容器递归；p/v/subtitle/
+    text-author 各成一行；table 按行抽单元格
+    （制表符连，同表格导入口径）；empty-line
+    与 image 跳过。budget 是剩余字符数，耗尽
+    即停（同 PDF 封顶口径）。
+    """
+    stack = list(reversed(list(body)))
+    while stack and budget[0] > 0:
+        node = stack.pop()
+        tag = _local_tag(node.tag)
+        if tag in ("empty-line", "image", "binary"):
+            continue
+        if tag == "table":
+            for row in node:
+                if _local_tag(row.tag) != "tr":
+                    continue
+                cells = [
+                    _fb2_inline_text(cell)
+                    for cell in row
+                    if _local_tag(cell.tag) in ("td", "th")
+                ]
+                while cells and not cells[-1]:
+                    cells.pop()
+                if any(cells):
+                    line = "\t".join(cells)
+                    lines.append(line)
+                    budget[0] -= len(line)
+            continue
+        if tag == "title" and not any(_local_tag(child.tag) == "p" for child in node):
+            # 少数生成器把章名直接写在 title 里
+            # （无 p 子项），整段作一行。
+            line = _fb2_inline_text(node)
+            if line:
+                lines.append(line)
+                budget[0] -= len(line)
+            continue
+        if tag in _FB2_LINE_TAGS:
+            line = _fb2_inline_text(node)
+            if line:
+                lines.append(line)
+                budget[0] -= len(line)
+            continue
+        stack.extend(reversed(list(node)))
+
+
+def _fb2_lines(data: bytes) -> list[str]:
+    """FictionBook 字节 → 书名+正文行。
+
+    根元素不是 FictionBook 的不是电子书（改
+    扩展名的 XML 不冒充），回 []。description
+    只取 book-title 作首行（同邮件主题口径），
+    作者/简介/出版信息等元数据不进；binary
+    图片与 stylesheet 不进。有正文 body 时
+    name=notes/comments/footnotes 的脚注
+    body 跳过。带 ENTITY 声明的拒绝（防实体
+    膨胀，同办公文档 DOCTYPE 口径；裸
+    DOCTYPE 引用外部 DTD 时解析器不抓取，
+    照常抽）。编码声明 expat 不认识（如
+    gbk）时回落网页解码单点按声明解、剥
+    XML 声明再解析。
+    """
+    if b"<!ENTITY" in data[:65536]:
+        return []
+    try:
+        root = ElementTree.fromstring(data)
+    except (ElementTree.ParseError, ValueError):
+        # 编码声明 expat 不认识（如 gbk）抛
+        # ValueError 而非 ParseError。
+        text = _decode_html_doc(data)
+        text = re.sub(r"^\s*<\?xml[^>]*\?>", "", text, count=1)
+        try:
+            root = ElementTree.fromstring(text.encode("utf-8"))
+        except (ElementTree.ParseError, ValueError):
+            return []
+    if _local_tag(root.tag) != "FictionBook":
+        return []
+    lines: list[str] = []
+    budget = [_MAX_FB2_TEXT_CHARS]
+    for child in root:
+        if _local_tag(child.tag) != "description":
+            continue
+        for element in child.iter():
+            if _local_tag(element.tag) == "book-title":
+                title = _fb2_inline_text(element)
+                if title:
+                    lines.append(title)
+                    budget[0] -= len(title)
+                break
+        break
+    bodies = [child for child in root if _local_tag(child.tag) == "body"]
+    main_bodies = [
+        body
+        for body in bodies
+        if (body.get("name") or "").strip().lower() not in _FB2_NOTE_BODY_NAMES
+    ]
+    body_start = len(lines)
+    for body in main_bodies or bodies:
+        _fb2_body_lines(body, lines, budget)
+        if budget[0] <= 0:
+            break
+    if len(lines) == body_start:
+        # 只有书名没有正文的不是可打的书，
+        # 同只有邮件头的邮件回空。
+        return []
+    return lines
+
+
+def _expand_fb2(document: Path) -> list[tuple[str, str]]:
+    """展开一个 .fb2 → [(text, 抽出 txt 的 URL)]。
+
+    与邮件同缓存/封顶口径（ADR-878）：书名+
+    正文抽成单个纯文本 .txt 进
+    typetype-import-fb2 缓存，元数据/图片/
+    脚注不进正文。坏文件/无正文/超 64MiB
+    回 []，调用方按空包口径承接。
+    """
+    if document.suffix.lower() not in FB2_SUFFIXES:
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-fb2")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_MEMBER_BYTES)
+    except OSError:
+        return []
+    return _finish_text_extract(document, cache, "电子书", _fb2_lines(data))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -2610,6 +2810,16 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_mail(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(FB2_SUFFIXES):
+            # ADR-878：FictionBook 书名+正文抽成
+            # 单个文本进文本组（占原文件在队列中
+            # 的位置）；不存在的无从展开、不按后
+            # 缀照收（同电子书）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_fb2(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
