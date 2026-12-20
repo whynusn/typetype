@@ -72,6 +72,7 @@ from .import_expand import (
     FB2_SUFFIXES,
     LYRICS_SUFFIXES,
     MAIL_SUFFIXES,
+    NOTEBOOK_SUFFIXES,
     OFFICE_SUFFIXES,
     PDF_SUFFIXES,
     RICH_TEXT_SUFFIXES,
@@ -188,7 +189,8 @@ def usage_text(version: str) -> str:
         "  表格 .csv/.tsv 抽单元格为文本（至多 20 个）、\n"
         "  邮件 .eml/.mbox 抽主题与正文为文本（至多 20 个）、\n"
         "  电子书 .fb2 抽书名与正文为文本（至多 20 本）、\n"
-        "  网页存档 .mhtml/.mht 抽标题与正文为文本（至多 20 个）\n"
+        "  网页存档 .mhtml/.mht 抽标题与正文为文本（至多 20 个）、\n"
+        "  笔记本 .ipynb 抽单元正文为文本（至多 20 个）\n"
         "  （路径或 file 地址），启动后按拖放同路分组导入；也可给\n"
         "  仓库订阅链接（GitHub/Gitee/GitLab 仓库或 ott-repo.json\n"
         "  地址，至多 20 个），启动后逐个打开添加订阅并预览，\n"
@@ -421,6 +423,18 @@ def _open_arg_kind(
                 "（.mhtml/.mht 抽标题与正文，损坏或只有图片/样式的存档读不出正文）"
             )
         return "webarchive", None
+    if lowered.endswith(NOTEBOOK_SUFFIXES):
+        # ADR-880：笔记本与网页存档同口径预扫
+        # 分类单点，无正文/坏文件明说退出。
+        document = Path(path)
+        if not document.is_absolute():
+            document = document.resolve()
+        if not classify_import_urls([document.as_uri()]):
+            return "", (
+                f"笔记本里没有可导入的文本: {_echo(arg)}"
+                "（.ipynb 抽单元正文，损坏或只有图片输出的笔记本读不出正文）"
+            )
+        return "notebook", None
     single_kind, _inner = single_compressed_kind(path)
     if single_kind:
         # ADR-868：单文件压缩预扫分类单点解压，坏流
@@ -440,7 +454,7 @@ def _open_arg_kind(
             return kind, None
     return "", (
         f"不支持的文件类型: {_echo(arg)}"
-        "（只支持 .txt/.md/.markdown 文本、.ttf/.otf/.ttc 字体、.json 快照、.epub 电子书、.docx/.odt/.pptx/.xlsx/.odp/.ods 办公文档、.html/.htm/.xhtml 网页、.rtf 富文本、.pdf、.srt/.vtt/.ass/.ssa 字幕、.lrc 歌词、.csv/.tsv 表格、.eml/.mbox 邮件、.fb2 电子书、.mhtml/.mht 网页存档、文件夹或压缩包）"
+        "（只支持 .txt/.md/.markdown 文本、.ttf/.otf/.ttc 字体、.json 快照、.epub 电子书、.docx/.odt/.pptx/.xlsx/.odp/.ods 办公文档、.html/.htm/.xhtml 网页、.rtf 富文本、.pdf、.srt/.vtt/.ass/.ssa 字幕、.lrc 歌词、.csv/.tsv 表格、.eml/.mbox 邮件、.fb2 电子书、.mhtml/.mht 网页存档、.ipynb 笔记本、文件夹或压缩包）"
     )
 
 
@@ -501,6 +515,7 @@ def evaluate_cli_args(
                 "mail",
                 "fb2",
                 "webarchive",
+                "notebook",
             )
             else MAX_OPEN_REPOS
             if kind == "repo"
@@ -532,6 +547,8 @@ def evaluate_cli_args(
                 if kind == "fb2"
                 else "网页存档"
                 if kind == "webarchive"
+                else "笔记本"
+                if kind == "notebook"
                 else _KIND_LABELS[kind]
             )
             return _error(

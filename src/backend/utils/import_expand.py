@@ -184,6 +184,18 @@ quoted-printable 与 base64 图片一起打。
 对话框、文件夹内成员都认；图片/CSS/脚本
 部件不进正文，压缩包内成员同嵌套先例不
 递归，.webarchive（Safari plist）不认。
+
+笔记本展开（ADR-880）：.ipynb 是 JSON
+容器装 markdown/code 单元与输出，此前
+全路不认——课程/教程笔记本只能先在
+Jupyter 里逐单元复制，改扩展名当 txt
+又会把 JSON 结构、base64 图片输出一起
+打。只抽单元源码与文本输出为单个
+.txt 进同一缓存口径（typetype-import-
+notebook、64MiB 封顶、7 天自清），顶
+层四路、文本对话框、文件夹内成员都
+认；图片/HTML 输出与附件不进正文，压
+缩包内笔记本同嵌套先例不递归。
 """
 
 import bz2
@@ -216,6 +228,7 @@ from .file_read import (
     ensure_regular_file,
     read_bytes_limited,
 )
+from .safe_json import bounded_json_loads
 from .text_normalize import natural_sort_key
 
 # kind → 后缀表（与导入对话框过滤器同口径，ADR-847/848）。
@@ -286,6 +299,10 @@ FB2_SUFFIXES = (".fb2",)
 # HTML 主文档+资源部件，stdlib email +
 # 网页抽取器零依赖抽标题+正文。
 WEB_ARCHIVE_SUFFIXES = (".mhtml", ".mht")
+# 笔记本后缀（ADR-880）：JSON 容器装
+# markdown/code 单元与输出，stdlib
+# 有界 JSON 解析零依赖抽纯文本。
+NOTEBOOK_SUFFIXES = (".ipynb",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -453,6 +470,12 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # ADR-879：夹内网页存档同顶层口径
                 # 展开，抽出的正文占原文件位置。
                 for member_kind, member_url in _expand_web_archive(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(NOTEBOOK_SUFFIXES):
+                # ADR-880：夹内笔记本同顶层口径
+                # 展开，抽出的正文占原文件位置。
+                for member_kind, member_url in _expand_notebook(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -2815,6 +2838,184 @@ def _expand_web_archive(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "网页存档", _web_archive_lines(data))
 
 
+# ---- 笔记本展开（ADR-880） ----
+
+# entered 是同步判定：单元数与抽出文字量
+# 封顶（同邮件部件/FB2 口径，超限只取前部）。
+_MAX_NOTEBOOK_CELLS = 10_000
+_MAX_NOTEBOOK_TEXT_CHARS = 16_000_000
+# 输出里的 ANSI 颜色/光标序列不是正文。
+_ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+
+
+def _notebook_source_text(value: object) -> str:
+    """单元源码/输出文本：str 或 list[str] 两形。"""
+    if isinstance(value, str):
+        return value
+    if isinstance(value, list):
+        return "".join(item for item in value if isinstance(item, str))
+    return ""
+
+
+def _notebook_output_texts(output: object) -> list[str]:
+    """一个输出 → 文本段（图片/HTML 输出不进）。
+
+    nbformat 4：stream 取 text，execute_result/
+    display_data 只取 data 的 text/plain，error
+    取 ename: evalue（traceback 带 ANSI 与框架
+    噪声，不进）。nbformat 3：stream 同形，
+    pyout 取 text，pyerr 同 error 口径。
+    """
+    if not isinstance(output, dict):
+        return []
+    output_type = output.get("output_type")
+    if output_type == "stream":
+        return [_notebook_source_text(output.get("text"))]
+    if output_type in ("execute_result", "display_data"):
+        data = output.get("data")
+        if isinstance(data, dict):
+            return [_notebook_source_text(data.get("text/plain"))]
+        return []
+    if output_type == "pyout":
+        return [_notebook_source_text(output.get("text"))]
+    if output_type in ("error", "pyerr"):
+        ename = output.get("ename")
+        evalue = output.get("evalue")
+        parts = [
+            part.strip()
+            for part in (ename, evalue)
+            if isinstance(part, str) and part.strip()
+        ]
+        return [": ".join(parts)] if parts else []
+    return []
+
+
+def _notebook_cells(document: dict) -> list | None:
+    """笔记本 → 单元列表；不是笔记本回 None。
+
+    nbformat 4 顶层 cells；nbformat 3 在
+    worksheets[].cells。两者皆无（改扩展名
+    的普通 JSON）不冒充，回 None。
+    """
+    cells = document.get("cells")
+    if isinstance(cells, list):
+        return cells
+    worksheets = document.get("worksheets")
+    if isinstance(worksheets, list):
+        merged: list = []
+        for sheet in worksheets:
+            if isinstance(sheet, dict) and isinstance(sheet.get("cells"), list):
+                merged.extend(sheet["cells"])
+        return merged
+    return None
+
+
+def _notebook_lines(text: str) -> list[str]:
+    """一份笔记本 JSON 文本 → 单元正文行。
+
+    markdown/code/raw 单元按序抽源码（代码
+    缩进保留、只去行尾空白，空行不进），
+    code 单元后跟其文本输出；heading 单元
+    （nbformat 3）按 level 补 # 前缀同
+    markdown 标题形。markdown 附件（base64
+    图片）、图片/HTML 输出、元数据不进；
+    metadata.title 在场且与首行不重复时作
+    首行。无单元/无正文回 []。
+    """
+    try:
+        document = bounded_json_loads(text)
+    except ValueError:
+        return []
+    if not isinstance(document, dict):
+        return []
+    cells = _notebook_cells(document)
+    if cells is None:
+        return []
+    lines: list[str] = []
+    total_chars = 0
+
+    def take(segment: str) -> bool:
+        nonlocal total_chars
+        for line in segment.splitlines():
+            cleaned = _ANSI_ESCAPE_RE.sub("", line).rstrip()
+            if not cleaned.strip():
+                continue
+            lines.append(cleaned)
+            total_chars += len(cleaned) + 1
+            if total_chars > _MAX_NOTEBOOK_TEXT_CHARS:
+                return False
+        return True
+
+    for cell in cells[:_MAX_NOTEBOOK_CELLS]:
+        if not isinstance(cell, dict):
+            continue
+        cell_type = cell.get("cell_type")
+        if cell_type == "heading":
+            level = cell.get("level")
+            marks = "#" * level if isinstance(level, int) and 1 <= level <= 6 else "#"
+            source = _notebook_source_text(cell.get("source")).strip()
+            if source and not take(f"{marks} {source}"):
+                break
+            continue
+        if cell_type not in ("markdown", "code", "raw"):
+            continue
+        # nbformat 3 的 code 单元源码在 input。
+        source = _notebook_source_text(cell.get("source"))
+        if not source and cell_type == "code":
+            source = _notebook_source_text(cell.get("input"))
+        if not take(source):
+            break
+        if cell_type != "code":
+            continue
+        outputs = cell.get("outputs")
+        if not isinstance(outputs, list):
+            continue
+        exhausted = False
+        for output in outputs:
+            for segment in _notebook_output_texts(output):
+                if not take(segment):
+                    exhausted = True
+                    break
+            if exhausted:
+                break
+        if exhausted:
+            break
+    if not lines:
+        return []
+    metadata = document.get("metadata")
+    title = metadata.get("title") if isinstance(metadata, dict) else None
+    if isinstance(title, str) and title.strip() and title.strip() != lines[0]:
+        lines.insert(0, title.strip())
+    return lines
+
+
+def _expand_notebook(document: Path) -> list[tuple[str, str]]:
+    """展开一个 .ipynb → [(text, 抽出 txt 的 URL)]。
+
+    与网页存档同缓存/封顶口径（ADR-880）：
+    单元源码与文本输出抽成单个纯文本 .txt
+    进 typetype-import-notebook 缓存，JSON
+    结构与 base64 图片不进正文。坏文件/无
+    正文/超 64MiB 回 []，调用方按空包口径
+    承接。编码走 decode_local_text 本地文本
+    单点（笔记本规范是 UTF-8，GBK 另存的
+    也能救）。
+    """
+    if document.suffix.lower() not in NOTEBOOK_SUFFIXES:
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-notebook")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    try:
+        text = decode_local_text(read_bytes_limited(document, _MAX_ZIP_MEMBER_BYTES))
+    except (OSError, UnicodeDecodeError):
+        return []
+    return _finish_text_extract(document, cache, "笔记本", _notebook_lines(text))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -2969,6 +3170,16 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_web_archive(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(NOTEBOOK_SUFFIXES):
+            # ADR-880：笔记本单元正文抽成单个文
+            # 本进文本组（占原文件在队列中的位
+            # 置）；不存在的无从展开、不按后缀照
+            # 收（同电子书）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_notebook(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
