@@ -601,7 +601,7 @@ def test_set_search_active_to_active_rebuilds():
 
 
 def test_is_expanded_slot():
-    # ADR-643：isExpanded QML 槽无调用方已删，Python 侧 is_expanded 保留。
+    # ADR-643 删无调用方 isExpanded 槽；ADR-899 复活（键盘读真值）。
     m = _model_two_groups()
     assert m.is_expanded("a") is True
     assert m.is_expanded("b") is False

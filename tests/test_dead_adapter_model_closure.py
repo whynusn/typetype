@@ -7,7 +7,8 @@ ADR-640/641/642 锁死了桥接信号/槽/属性三面；ADR-642 已知局限留
 冒充两处）。盘点同时扫到模型面真死项：OpenLibraryListModel 四个
 无 QML 读取方的属性（totalEntryCount/matchedEntryCount/groupCount/
 searchActive）连同独占 notify（countsChanged/searchActiveChanged）
-与无调用方槽 isExpanded 删除；模型属性/槽盘点一并锁死。
+与无调用方槽 isExpanded 删除（ADR-899 已复活：键盘判定读模型
+真值，QML 调用方在位，盘点测试锁死有调用方）；模型属性/槽盘点一并锁死。
 """
 
 import ast
@@ -26,7 +27,6 @@ DEAD_MODEL_NAMES = [
     "searchActive",
     "countsChanged",
     "searchActiveChanged",
-    "isExpanded",
 ]
 
 

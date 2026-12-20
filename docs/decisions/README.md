@@ -915,6 +915,7 @@
 | 896 | [.ofd OFD 版式文档抽正文导入](./896-ofd-import.md) | 2026-12-21 | accepted |
 | 897 | [.mobi/.azw/.azw3/.prc 电子书抽正文导入](./897-mobi-import.md) | 2026-12-21 | accepted |
 | 898 | [CI 收口（四）——FetchDeadline 剩余量钳总预算](./898-deadline-remaining-clamp.md) | 2026-12-21 | accepted |
+| 899 | [CI 收口（五）——键盘收起组后焦点行落回组头](./899-keyboard-collapse-focus-restore.md) | 2026-12-21 | accepted |
 
 ---
 

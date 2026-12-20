@@ -21,9 +21,17 @@ def test_every_scenario_passes(scenario_suite):
             problems.append(f"{item['name']}: 装配失败 {item['setup_error'][:200]}")
         for step in item["steps"]:
             if step["status"] == "fail":
+                # ADR-899：failures（期望 vs 实际）前置——detail 里它排在
+                # node/props 之后，旧口径截断 200 字符恰好把关键值切掉，
+                # CI 日志只剩节点路径、看不出期望与实际差在哪。
+                detail = step.get("detail", {})
+                failures = detail.get("failures") or []
+                head = "; ".join(str(f) for f in failures) or str(
+                    detail.get("error", "")
+                )
                 problems.append(
-                    f"{item['name']}/{step['name']}: "
-                    f"{json.dumps(step.get('detail', {}), ensure_ascii=False)[:200]}"
+                    f"{item['name']}/{step['name']}: {head} "
+                    f"{json.dumps(detail, ensure_ascii=False)[:300]}"
                 )
     assert not problems, "场景步骤失败：\n" + "\n".join(problems)
 

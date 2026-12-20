@@ -358,6 +358,28 @@ class OpenLibraryListModel(QAbstractListModel):
             return key not in self._search_collapsed
         return self._explicit.get(key, self.default_expanded(key))
 
+    @Slot(str, result=bool)
+    def isExpanded(self, key: str) -> bool:  # noqa: N802 - QML 入口
+        # ADR-899：展开态真值只在模型。delegate 的 expanded 角色是
+        # 展示缓存，行移除/插入的清理时序在平台间不一致（macOS CI
+        # 实测：Left 收起后立刻 Right，当前行读到的仍是旧展开态或
+        # 当前行已消失，Right 被吞）；键盘判定一律问模型，不问行。
+        return self.is_expanded(key)
+
+    @Slot(str, str, result=int)
+    def groupRowIndex(self, key: str, kind: str) -> int:  # noqa: N802 - QML 入口
+        # ADR-899：组头/历史行的当前行号，供键盘切换后把焦点行
+        # 确定地落回该行（不依赖 delegate 是否已创建/已清理）。
+        # 未知组、毒化键、非 header/history 种类一律 -1。
+        if kind not in (KIND_HEADER, KIND_HISTORY):
+            return -1
+        if not clean_identity_text(key, _MAX_KEY_CHARS):
+            return -1
+        for i, r in enumerate(self._rows):
+            if r.kind == kind and r.group.key == key:
+                return i
+        return -1
+
     @Slot(str)
     def toggleGroup(self, key: str) -> None:  # noqa: N802
         # ADR-716：只认当前已知组——未知/毒化键不建幽灵条目、

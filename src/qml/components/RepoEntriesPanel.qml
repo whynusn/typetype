@@ -268,8 +268,8 @@ Frame {
     }
 
     // HCI H9（ADR-433）：键盘操作当前行。焦点行状态只在 QML 层维护，
-    // 不改 OpenLibraryListModel 的行结构；model.expanded 角色对全部
-    // 行（组头/条目/历史）都返回所属组的展开态（见模型 data()）。
+    // 不改 OpenLibraryListModel 的行结构；展开态真值与组头/历史行号
+    // 问模型只读槽（ADR-899），delegate 的 expanded 角色只作展示。
     function _currentRowInfo() {
         var item = groupList.currentItem
         if (!item) return null
@@ -278,6 +278,18 @@ Frame {
                  groupKey: typeof item.rowGroupKey === "string" ? item.rowGroupKey : "",
                  expanded: item.rowGroupExpanded === true,
                  historyExpanded: item.rowHistoryExpanded === true }
+    }
+
+    // ADR-899：键盘切换展开/历史后，焦点行确定地落回组头/历史行。
+    // 收起会删掉当前条目行，ListView 的 currentIndex/currentItem
+    // 清理时序平台间不一致（macOS CI 实测：Left 收起后 Right 被吞、
+    // 焦点行丢失）；行号问模型（groupRowIndex），不依赖 delegate
+    // 是否已创建或已清理。多组时也落回本组组头，不是列表首行。
+    function _restoreKeyboardRow(key, kind) {
+        if (!root.olModel) return
+        var idx = root.olModel.groupRowIndex(key, kind)
+        if (idx >= 0) groupList.currentIndex = idx
+        groupList.forceActiveFocus()
     }
 
     // Enter：条目行——未选中先选中、已选中再按一次直接载入（双击的
@@ -293,18 +305,27 @@ Frame {
                 root.entryClicked(info.entry)
         } else if (info.kind === "header" && info.groupKey) {
             root.toggleGroup(info.groupKey)
+            root._restoreKeyboardRow(info.groupKey, "header")
         } else if (info.kind === "history" && info.groupKey) {
             root.toggleHistory(info.groupKey)
+            root._restoreKeyboardRow(info.groupKey, "history")
         }
     }
 
     // 左/右方向键：只在当前态与目标不一致时切换（已收起时按左不做事，
-    // 避免误触把组翻个面）。
+    // 避免误触把组翻个面）。当前态问模型真值（isExpanded），不读
+    // delegate 的 expanded 角色缓存——行移除清理未完时它可能是旧值
+    // （ADR-899，macOS CI 实测 Right 被吞）。切换后焦点行落回组头：
+    // 在条目行按 Left 收起，当前行随即被删，焦点不能跟着消失。
     function _setCurrentGroupExpanded(want) {
         if (typeof want !== "boolean") return
         var info = root._currentRowInfo()
         if (!info || !info.groupKey) return
-        if (info.expanded !== want) root.toggleGroup(info.groupKey)
+        var expanded = root.olModel
+            ? root.olModel.isExpanded(info.groupKey) : info.expanded
+        if (expanded === want) return
+        root.toggleGroup(info.groupKey)
+        root._restoreKeyboardRow(info.groupKey, "header")
     }
 
     // ADR-444（I5 收口）：组头刷新/详情按钮的键盘等价——行内快捷键。

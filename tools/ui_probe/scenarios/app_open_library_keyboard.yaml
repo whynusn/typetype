@@ -103,6 +103,21 @@ steps:
     expect:
       prop_false: [groupExpanded]
 
+  # ADR-899：收起删掉当前条目行后，焦点行必须落回组头（currentIndex
+  # 回到组头行、组头 rowFocused），不能随被删行一起消失——macOS CI
+  # 实测焦点行丢失时紧接着的 Right 被吞、后续断言连环错位。
+  - action: assert
+    find: {objectName: repoGroupList}
+    timeout_ms: 2000
+    expect:
+      prop_equals: {currentIndex: 0}
+
+  - action: assert
+    find: {objectName: repoGroupHeader, props: {groupKey: typetype-builtin-static}}
+    timeout_ms: 2000
+    expect:
+      prop_true: [rowFocused]
+
   - name: 组头行按 Right → 组重新展开
     action: key
     key: Right

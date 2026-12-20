@@ -10,7 +10,8 @@ app-open-library-keyboard.yaml（真机离屏）在同一阶段覆盖：
 - Tab 链：搜索框 → 来源筛选 → 列表 → 组头按钮（设计 S-09 明文顺序）。
 - 对话框 Esc：RinUI Dialog 默认 closePolicy 是 NoAutoClose，Esc 默认
   不关窗（附录项 5，H8 截图流程实测）；三个对话框须显式允许 Esc 关闭。
-- 不改模型：OpenLibraryListModel 的行结构不动，焦点行状态只在 QML 层维护。
+- 模型行结构不动，焦点行状态只在 QML 层维护；展开态真值与组头/
+  历史行号经模型只读槽查询（ADR-899，delegate 缓存时序不可靠）。
 """
 
 from pathlib import Path
@@ -134,14 +135,19 @@ def test_keyboard_state_stays_in_qml_layer():
     ).read_text(encoding="utf-8")
     assert "rowFocused" not in model
     assert "isCurrentItem" not in model
-    # 左右键用的组展开态走既有 model.expanded 角色（data() 对全部行返回
-    # 所属组的 is_expanded），不是新加的角色。
+    # model.expanded 角色仍在（data() 对全部行返回所属组的
+    # is_expanded，展示用）；键盘判定走 isExpanded 槽读真值。
     assert '"expanded"' in model
-    # 键盘路径只用模型既有 API：toggleGroup / toggleHistory；不新增模型调用。
+    # 键盘路径用模型 API：toggleGroup / toggleHistory 切换，
+    # isExpanded / groupRowIndex 只读查询（ADR-899 推翻旧「不新增
+    # 模型调用」一条：delegate 的 expanded 角色缓存与当前行存续在
+    # 行移除清理时序上平台不一致，macOS CI 实测 Right 被吞；焦点行
+    # 状态仍只在 QML 层，模型不持有 rowFocused/currentIndex）。
     code = _read(PANEL)
     assert "olModel.toggleGroup" in code
     assert "olModel.toggleHistory" in code
-    assert "olModel.isExpanded" not in code
+    assert "olModel.isExpanded" in code
+    assert "olModel.groupRowIndex" in code
 
 
 def test_no_new_qml_noise_markers():
