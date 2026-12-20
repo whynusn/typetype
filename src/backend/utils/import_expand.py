@@ -206,6 +206,19 @@ txt 会把 XML/样式/时间戳一起打。只抽
 台词进同一字幕缓存口径，顶层四路、文
 本对话框、文件夹内成员都认；压缩包内
 成员同嵌套先例不递归。
+
+大纲/思维导图展开（ADR-882）：.xmind
+（XMind，zip 装 content.json/content.xml）、
+.mm（FreeMind/Freeplane）、.opml（大纲/
+订阅清单）此前全路不认——读书笔记与
+课程大纲只能在原工具里逐节点复制，改
+扩展名当 txt 会把 JSON/XML 结构与样式
+一起打。只抽节点标题（按层级缩进，布
+局即层级）与备注/标签为单个 .txt 进同
+一缓存口径（typetype-import-outline、
+64MiB 封顶、7 天自清），顶层四路、文
+本对话框、文件夹内成员都认；压缩包内
+成员同嵌套先例不递归。
 """
 
 import bz2
@@ -323,6 +336,10 @@ WEB_ARCHIVE_SUFFIXES = (".mhtml", ".mht")
 # markdown/code 单元与输出，stdlib
 # 有界 JSON 解析零依赖抽纯文本。
 NOTEBOOK_SUFFIXES = (".ipynb",)
+# 大纲/思维导图后缀（ADR-882）：节点树
+# 容器装标题+备注，stdlib zipfile/JSON/
+# ElementTree 零依赖抽节点文字。
+OUTLINE_SUFFIXES = (".xmind", ".mm", ".opml")
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -496,6 +513,13 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # ADR-880：夹内笔记本同顶层口径
                 # 展开，抽出的正文占原文件位置。
                 for member_kind, member_url in _expand_notebook(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(OUTLINE_SUFFIXES):
+                # ADR-882：夹内大纲/思维导图同顶
+                # 层口径展开，抽出的节点文字占原
+                # 文件位置。
+                for member_kind, member_url in _expand_outline(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -3168,6 +3192,383 @@ def _expand_notebook(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "笔记本", _notebook_lines(text))
 
 
+# ---- 大纲/思维导图展开（ADR-882） ----
+
+# entered 是同步判定：节点数与抽出文字量
+# 封顶（同笔记本单元/FB2 口径，超限只取
+# 前部）；缩进层级封顶，深层节点不再右移。
+_MAX_OUTLINE_NODES = 100_000
+_MAX_OUTLINE_TEXT_CHARS = 16_000_000
+_MAX_OUTLINE_INDENT_DEPTH = 20
+
+
+def _collect_outline(items) -> list[str]:
+    """节点流 (深度, 标题, 备注列表, 标签列表) → 文本行。
+
+    层级由缩进表达（每层两个空格，布局即
+    层级，R1），备注缩进一层跟在节点后，
+    标签并到标题行尾括号里；标题/备注的
+    多行逐行同缩进，空行不进。
+    """
+    lines: list[str] = []
+    total_chars = 0
+    nodes = 0
+    for depth, title, notes, labels in items:
+        nodes += 1
+        if nodes > _MAX_OUTLINE_NODES:
+            break
+        label_text = "、".join(label.strip() for label in labels if label.strip())
+        if label_text and title.strip():
+            title = title.rstrip() + "（" + label_text + "）"
+            label_text = ""
+        segments = [(depth, title)] if title.strip() else []
+        if label_text:
+            segments.append((depth, label_text))
+        segments.extend((depth + 1, note) for note in notes if note.strip())
+        for segment_depth, segment in segments:
+            pad = "  " * min(segment_depth, _MAX_OUTLINE_INDENT_DEPTH)
+            for line in segment.splitlines():
+                cleaned = line.strip()
+                if not cleaned:
+                    continue
+                lines.append(pad + cleaned)
+                total_chars += len(pad) + len(cleaned) + 1
+                if total_chars > _MAX_OUTLINE_TEXT_CHARS:
+                    return lines
+    return lines
+
+
+def _html_fragment_lines(markup: str) -> list[str]:
+    """HTML 片段 → 纯文本行（复用网页抽取器）。"""
+    extractor = _XhtmlTextExtractor()
+    extractor.feed(markup)
+    extractor.close()
+    return extractor.result()[1].splitlines()
+
+
+def _parse_outline_xml(data: bytes) -> ElementTree.Element | None:
+    """大纲 XML 字节 → 根元素；坏文件回 None。
+
+    带 ENTITY 声明拒绝防实体膨胀（同 FB2
+    口径）；编码声明 expat 不认识（如 gbk）
+    时回落网页解码单点按声明解、剥 XML
+    声明再解析。
+    """
+    if b"<!ENTITY" in data[:65536]:
+        return None
+    try:
+        return ElementTree.fromstring(data)
+    except (ElementTree.ParseError, ValueError):
+        text = _decode_html_doc(data).lstrip()
+        if text.startswith("<?xml"):
+            end = text.find("?>")
+            if end >= 0:
+                text = text[end + 2 :]
+        try:
+            return ElementTree.fromstring(text.encode("utf-8"))
+        except (ElementTree.ParseError, ValueError):
+            return None
+
+
+def _xmind_json_notes(topic: dict) -> list[str]:
+    """XMind JSON 主题 → 备注文本（纯文本优先）。"""
+    raw = topic.get("notes")
+    if not isinstance(raw, dict):
+        return []
+    plain = raw.get("plain")
+    if isinstance(plain, dict) and isinstance(plain.get("content"), str):
+        return [plain["content"]]
+    if isinstance(plain, str):
+        return [plain]
+    html = raw.get("html")
+    if isinstance(html, dict) and isinstance(html.get("content"), str):
+        return ["\n".join(_html_fragment_lines(html["content"]))]
+    return []
+
+
+def _xmind_json_items(sheets: list):
+    """XMind content.json 画布列表 → 节点流。
+
+    子主题 attached 在前、callout 标注与
+    detached 浮动主题随后；summary 概要
+    括号的文字是范围复述，不进。多画布
+    时画布名作一行、根主题缩进一层，单
+    画布的画布名多是「画布 1」式噪声，
+    不进。
+    """
+    multi = len(sheets) > 1
+    for sheet in sheets:
+        if not isinstance(sheet, dict):
+            continue
+        root_topic = sheet.get("rootTopic")
+        if not isinstance(root_topic, dict):
+            continue
+        depth = 0
+        sheet_title = sheet.get("title")
+        root_title = root_topic.get("title")
+        root_text = root_title.strip() if isinstance(root_title, str) else ""
+        if (
+            multi
+            and isinstance(sheet_title, str)
+            and sheet_title.strip()
+            and sheet_title.strip() != root_text
+        ):
+            yield 0, sheet_title, [], []
+            depth = 1
+        stack = [(root_topic, depth)]
+        while stack:
+            topic, topic_depth = stack.pop()
+            title = topic.get("title")
+            labels = topic.get("labels")
+            yield (
+                topic_depth,
+                title if isinstance(title, str) else "",
+                _xmind_json_notes(topic),
+                [label for label in labels if isinstance(label, str)]
+                if isinstance(labels, list)
+                else [],
+            )
+            children = topic.get("children")
+            ordered: list[dict] = []
+            if isinstance(children, dict):
+                for key in ("attached", "callout", "detached"):
+                    group = children.get(key)
+                    if isinstance(group, list):
+                        ordered.extend(
+                            child for child in group if isinstance(child, dict)
+                        )
+            stack.extend((child, topic_depth + 1) for child in reversed(ordered))
+
+
+def _xmind_xml_topic_parts(topic: ElementTree.Element):
+    """XMind 旧版 XML 主题 → (标题, 备注, 标签, 子主题)。"""
+    title = ""
+    notes: list[str] = []
+    labels: list[str] = []
+    groups: dict[str, list[ElementTree.Element]] = {
+        "attached": [],
+        "callout": [],
+        "detached": [],
+    }
+    for child in topic:
+        tag = _local_tag(child.tag)
+        if tag == "title":
+            title = "".join(child.itertext())
+        elif tag == "notes":
+            for part in child:
+                if _local_tag(part.tag) == "plain":
+                    notes.append("".join(part.itertext()))
+                elif _local_tag(part.tag) == "html" and not notes:
+                    markup = ElementTree.tostring(part, encoding="unicode")
+                    notes.append("\n".join(_html_fragment_lines(markup)))
+        elif tag == "labels":
+            labels = [
+                "".join(label.itertext())
+                for label in child
+                if _local_tag(label.tag) == "label"
+            ]
+        elif tag == "children":
+            for group in child:
+                if _local_tag(group.tag) != "topics":
+                    continue
+                kind = group.get("type") or "attached"
+                if kind in groups:
+                    groups[kind].extend(
+                        node for node in group if _local_tag(node.tag) == "topic"
+                    )
+    ordered = groups["attached"] + groups["callout"] + groups["detached"]
+    return title, notes, labels, ordered
+
+
+def _xmind_xml_items(root: ElementTree.Element):
+    """XMind content.xml 根 → 节点流（口径同 JSON 版）。"""
+    sheets = [child for child in root if _local_tag(child.tag) == "sheet"]
+    multi = len(sheets) > 1
+    for sheet in sheets:
+        root_topic = next(
+            (child for child in sheet if _local_tag(child.tag) == "topic"),
+            None,
+        )
+        if root_topic is None:
+            continue
+        depth = 0
+        sheet_title = ""
+        for child in sheet:
+            if _local_tag(child.tag) == "title":
+                sheet_title = "".join(child.itertext())
+                break
+        root_title = _xmind_xml_topic_parts(root_topic)[0]
+        if (
+            multi
+            and sheet_title.strip()
+            and sheet_title.strip() != (root_title.strip())
+        ):
+            yield 0, sheet_title, [], []
+            depth = 1
+        stack = [(root_topic, depth)]
+        while stack:
+            topic, topic_depth = stack.pop()
+            title, notes, labels, ordered = _xmind_xml_topic_parts(topic)
+            yield topic_depth, title, notes, labels
+            stack.extend((child, topic_depth + 1) for child in reversed(ordered))
+
+
+def _xmind_lines(document: Path) -> list[str]:
+    """一份 .xmind → 节点文字行；不是 XMind 回 []。
+
+    新版 content.json 优先，旧版（XMind 8
+    及更早）content.xml 次之；两者皆无或
+    结构不对（改扩展名的普通 zip）不冒充。
+    图片/附件成员不读。
+    """
+    try:
+        bundle = zipfile.ZipFile(document)
+    except (OSError, zipfile.BadZipFile):
+        return []
+    with bundle:
+        data = _epub_member_bytes(bundle, "content.json", _MAX_ZIP_MEMBER_BYTES)
+        if data is not None:
+            try:
+                sheets = bounded_json_loads(decode_local_text(data))
+            except (ValueError, UnicodeDecodeError):
+                sheets = None
+            if isinstance(sheets, list) and any(
+                isinstance(sheet, dict) and isinstance(sheet.get("rootTopic"), dict)
+                for sheet in sheets
+            ):
+                return _collect_outline(_xmind_json_items(sheets))
+        data = _epub_member_bytes(bundle, "content.xml", _MAX_ZIP_MEMBER_BYTES)
+        if data is not None:
+            root = _parse_outline_xml(data)
+            if root is not None and _local_tag(root.tag) == "xmap-content":
+                return _collect_outline(_xmind_xml_items(root))
+    return []
+
+
+def _richcontent_text(element: ElementTree.Element) -> str:
+    """FreeMind richcontent → 纯文本（内嵌 HTML 抽行）。"""
+    for child in element:
+        if _local_tag(child.tag) == "html":
+            markup = ElementTree.tostring(child, encoding="unicode")
+            return "\n".join(_html_fragment_lines(markup))
+    return "".join(element.itertext()).strip()
+
+
+def _mm_lines(data: bytes) -> list[str]:
+    """一份 .mm 字节 → 节点文字行；根不是 map 回 []。
+
+    节点标题取 TEXT 属性，富文本节点（无
+    TEXT、richcontent TYPE=NODE）抽内嵌
+    HTML；备注取 richcontent TYPE=NOTE。
+    折叠（FOLDED）只是视图状态，文字照
+    进；图标/连线/云框/属性不进。
+    """
+    root = _parse_outline_xml(data)
+    if root is None or _local_tag(root.tag) != "map":
+        return []
+    root_node = next((child for child in root if _local_tag(child.tag) == "node"), None)
+    if root_node is None:
+        return []
+
+    def items():
+        stack = [(root_node, 0)]
+        while stack:
+            node, depth = stack.pop()
+            title = node.get("TEXT") or ""
+            notes: list[str] = []
+            children: list[ElementTree.Element] = []
+            for child in node:
+                tag = _local_tag(child.tag)
+                if tag == "node":
+                    children.append(child)
+                elif tag == "richcontent":
+                    kind = (child.get("TYPE") or "").upper()
+                    if kind == "NOTE":
+                        notes.append(_richcontent_text(child))
+                    elif kind == "NODE" and not title:
+                        title = _richcontent_text(child)
+            yield depth, title, notes, []
+            stack.extend((child, depth + 1) for child in reversed(children))
+
+    return _collect_outline(items())
+
+
+def _opml_lines(data: bytes) -> list[str]:
+    """一份 .opml 字节 → 大纲行；根不是 opml 回 []。
+
+    条目标题取 text 属性（缺失取 title），
+    备注取 _note/note 属性；head 的 title
+    与首条不重复时作首行、条目缩进一层。
+    订阅清单形（条目带 xmlUrl）标题照进，
+    URL 本身不进。
+    """
+    root = _parse_outline_xml(data)
+    if root is None or _local_tag(root.tag) != "opml":
+        return []
+    head_title = ""
+    body = None
+    for child in root:
+        tag = _local_tag(child.tag)
+        if tag == "head":
+            for part in child:
+                if _local_tag(part.tag) == "title":
+                    head_title = "".join(part.itertext()).strip()
+                    break
+        elif tag == "body":
+            body = child
+    if body is None:
+        return []
+    top = [child for child in body if _local_tag(child.tag) == "outline"]
+    if not top:
+        return []
+    first_text = (top[0].get("text") or top[0].get("title") or "").strip()
+    base_depth = 1 if head_title and head_title != first_text else 0
+
+    def items():
+        if base_depth:
+            yield 0, head_title, [], []
+        stack = [(node, base_depth) for node in reversed(top)]
+        while stack:
+            node, depth = stack.pop()
+            title = node.get("text") or node.get("title") or ""
+            note = node.get("_note") or node.get("note") or ""
+            yield depth, title, [note] if note else [], []
+            children = [child for child in node if _local_tag(child.tag) == "outline"]
+            stack.extend((child, depth + 1) for child in reversed(children))
+
+    return _collect_outline(items())
+
+
+def _expand_outline(document: Path) -> list[tuple[str, str]]:
+    """展开一个大纲/思维导图 → [(text, 抽出 txt 的 URL)]。
+
+    与笔记本同缓存/封顶口径（ADR-882）：
+    节点标题（层级缩进）与备注/标签抽成
+    单个纯文本 .txt 进 typetype-import-
+    outline 缓存，结构/样式/图片不进正
+    文。坏文件/无节点文字/超 64MiB 回
+    []，调用方按空包口径承接。
+    """
+    suffix = document.suffix.lower()
+    if suffix not in OUTLINE_SUFFIXES:
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-outline")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    if suffix == ".xmind":
+        lines = _xmind_lines(document)
+    else:
+        try:
+            data = read_bytes_limited(document, _MAX_ZIP_MEMBER_BYTES)
+        except OSError:
+            return []
+        lines = _mm_lines(data) if suffix == ".mm" else _opml_lines(data)
+    return _finish_text_extract(document, cache, "大纲", lines)
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -3332,6 +3733,16 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_notebook(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(OUTLINE_SUFFIXES):
+            # ADR-882：大纲/思维导图节点文字抽
+            # 成单个文本进文本组（占原文件在队
+            # 列中的位置）；不存在的无从展开、
+            # 不按后缀照收（同电子书）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_outline(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:

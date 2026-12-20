@@ -73,6 +73,7 @@ from .import_expand import (
     LYRICS_SUFFIXES,
     MAIL_SUFFIXES,
     NOTEBOOK_SUFFIXES,
+    OUTLINE_SUFFIXES,
     OFFICE_SUFFIXES,
     PDF_SUFFIXES,
     RICH_TEXT_SUFFIXES,
@@ -191,7 +192,9 @@ def usage_text(version: str) -> str:
         "  邮件 .eml/.mbox 抽主题与正文为文本（至多 20 个）、\n"
         "  电子书 .fb2 抽书名与正文为文本（至多 20 本）、\n"
         "  网页存档 .mhtml/.mht 抽标题与正文为文本（至多 20 个）、\n"
-        "  笔记本 .ipynb 抽单元正文为文本（至多 20 个）\n"
+        "  笔记本 .ipynb 抽单元正文为文本（至多 20 个）、\n"
+        "  大纲/思维导图 .xmind/.mm/.opml 抽节点文字为文本\n"
+        "  （至多 20 个）\n"
         "  （路径或 file 地址），启动后按拖放同路分组导入；也可给\n"
         "  仓库订阅链接（GitHub/Gitee/GitLab 仓库或 ott-repo.json\n"
         "  地址，至多 20 个），启动后逐个打开添加订阅并预览，\n"
@@ -437,6 +440,19 @@ def _open_arg_kind(
                 "（.ipynb 抽单元正文，损坏或只有图片输出的笔记本读不出正文）"
             )
         return "notebook", None
+    if lowered.endswith(OUTLINE_SUFFIXES):
+        # ADR-882：大纲/思维导图与笔记本同口
+        # 径预扫分类单点，无节点文字/坏文件
+        # 明说退出。
+        document = Path(path)
+        if not document.is_absolute():
+            document = document.resolve()
+        if not classify_import_urls([document.as_uri()]):
+            return "", (
+                f"大纲/思维导图里没有可导入的文本: {_echo(arg)}"
+                "（.xmind/.mm/.opml 抽节点标题与备注，损坏或只有图片/样式的导图读不出文字）"
+            )
+        return "outline", None
     single_kind, _inner = single_compressed_kind(path)
     if single_kind:
         # ADR-868：单文件压缩预扫分类单点解压，坏流
@@ -456,7 +472,7 @@ def _open_arg_kind(
             return kind, None
     return "", (
         f"不支持的文件类型: {_echo(arg)}"
-        "（只支持 .txt/.md/.markdown 文本、.ttf/.otf/.ttc 字体、.json 快照、.epub 电子书、.docx/.odt/.pptx/.xlsx/.odp/.ods 办公文档、.html/.htm/.xhtml 网页、.rtf 富文本、.pdf、.srt/.vtt/.ass/.ssa/.ttml/.dfxp/.sbv/.smi/.sami 字幕、.lrc 歌词、.csv/.tsv 表格、.eml/.mbox 邮件、.fb2 电子书、.mhtml/.mht 网页存档、.ipynb 笔记本、文件夹或压缩包）"
+        "（只支持 .txt/.md/.markdown 文本、.ttf/.otf/.ttc 字体、.json 快照、.epub 电子书、.docx/.odt/.pptx/.xlsx/.odp/.ods 办公文档、.html/.htm/.xhtml 网页、.rtf 富文本、.pdf、.srt/.vtt/.ass/.ssa/.ttml/.dfxp/.sbv/.smi/.sami 字幕、.lrc 歌词、.csv/.tsv 表格、.eml/.mbox 邮件、.fb2 电子书、.mhtml/.mht 网页存档、.ipynb 笔记本、.xmind/.mm/.opml 大纲/思维导图、文件夹或压缩包）"
     )
 
 
@@ -518,6 +534,7 @@ def evaluate_cli_args(
                 "fb2",
                 "webarchive",
                 "notebook",
+                "outline",
             )
             else MAX_OPEN_REPOS
             if kind == "repo"
@@ -551,6 +568,8 @@ def evaluate_cli_args(
                 if kind == "webarchive"
                 else "笔记本"
                 if kind == "notebook"
+                else "大纲/思维导图文件"
+                if kind == "outline"
                 else _KIND_LABELS[kind]
             )
             return _error(

@@ -898,6 +898,7 @@
 | 879 | [.mhtml/.mht 网页存档抽标题与正文导入](./879-web-archive-import.md) | 2026-12-20 | accepted |
 | 880 | [.ipynb 笔记本抽单元正文导入](./880-notebook-import.md) | 2026-12-20 | accepted |
 | 881 | [.ttml/.dfxp/.sbv/.smi/.sami 字幕抽台词导入](./881-subtitle-formats-import.md) | 2026-12-20 | accepted |
+| 882 | [.xmind/.mm/.opml 大纲/思维导图抽节点文字导入](./882-outline-import.md) | 2026-12-20 | accepted |
 
 ---
 
