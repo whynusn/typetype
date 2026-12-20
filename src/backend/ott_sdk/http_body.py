@@ -123,6 +123,9 @@ class FetchDeadline:
     NaN / 非数值 / 抛错一律按已到期处理（fail-closed，
     NaN 比较恒假不得绕过 deadline 守卫）；``_end`` 事后
     被改毒化同样按到期。
+    ADR-898：remaining() 钳到 total_s——(start+total)-now
+    在 now==start（粗粒度单调钟）时浮点舍入可超总预算，
+    剩余量永不大于总预算；total_s 事后毒化同样按到期。
     """
 
     def __init__(
@@ -141,12 +144,13 @@ class FetchDeadline:
 
     def remaining(self) -> float:
         end = _finite_number(getattr(self, "_end", None))
-        if end is None:
+        total = _finite_number(getattr(self, "total_s", None))
+        if end is None or total is None or total <= 0:
             return 0.0
         now = self._now()
         if now is None:
             return 0.0
-        return end - now
+        return min(total, end - now)
 
     @property
     def expired(self) -> bool:

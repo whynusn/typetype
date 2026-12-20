@@ -914,6 +914,7 @@
 | 895 | [.mid/.midi/.kar MIDI 卡拉OK抽歌词导入](./895-midi-lyrics-import.md) | 2026-12-21 | accepted |
 | 896 | [.ofd OFD 版式文档抽正文导入](./896-ofd-import.md) | 2026-12-21 | accepted |
 | 897 | [.mobi/.azw/.azw3/.prc 电子书抽正文导入](./897-mobi-import.md) | 2026-12-21 | accepted |
+| 898 | [CI 收口（四）——FetchDeadline 剩余量钳总预算](./898-deadline-remaining-clamp.md) | 2026-12-21 | accepted |
 
 ---
 

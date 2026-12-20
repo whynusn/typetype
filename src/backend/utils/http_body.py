@@ -141,6 +141,10 @@ class FetchDeadline:
     ADR-723：clock 非可调用回落 monotonic；clock 返回
     NaN / 非数值 / 抛错一律按已到期处理（fail-closed，
     NaN 比较恒假不得绕过 deadline 守卫）。
+    ADR-898：remaining() 钳到 total_s——(start+total)-now
+    在 now==start（粗粒度单调钟）时浮点舍入可超总预算
+    （Windows CI 实测 30.000000000000057），剩余量永不
+    大于总预算；_end/total_s 事后毒化同样按到期。
     """
 
     def __init__(
@@ -158,12 +162,14 @@ class FetchDeadline:
             return None
 
     def remaining(self) -> float:
-        if self._end is None:
+        end = _finite_number(getattr(self, "_end", None))
+        total = _finite_number(getattr(self, "total_s", None))
+        if end is None or total is None or total <= 0:
             return 0.0
         now = self._now()
         if now is None:
             return 0.0
-        return self._end - now
+        return min(total, end - now)
 
     def check(self) -> None:
         if self.remaining() <= 0:
