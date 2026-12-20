@@ -366,6 +366,10 @@ SCREENPLAY_SUFFIXES = (".fountain", ".fdx")
 # 歌词/文本 meta 事件, stdlib 手写有界
 # 解析零依赖抽歌词。
 MIDI_SUFFIXES = (".mid", ".midi", ".kar")
+# OFD 版式文档后缀（ADR-896）：zip 容器 +
+# XML 逐页文字对象，stdlib zipfile/
+# ElementTree 零依赖抽纯文本。
+OFD_SUFFIXES = (".ofd",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -585,6 +589,12 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # ADR-895：夹内 MIDI 同顶层口径
                 # 展开，抽出的歌词占原文件位置。
                 for member_kind, member_url in _expand_midi(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(OFD_SUFFIXES):
+                # ADR-896：夹内 OFD 同顶层口径展开，
+                # 抽出的正文占原文件位置。
+                for member_kind, member_url in _expand_ofd(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -5544,6 +5554,329 @@ def _expand_midi(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "歌词", _midi_lines(data))
 
 
+# ADR-896：OFD 版式文档 (.ofd) 抽标题/作者
+# 与逐页正文。页数/片段/行数/抽出文字封顶与
+# PDF/剧本同口径；重复行（页眉页脚）是原文，
+# 不做逐行去重。
+_MAX_OFD_DOCS = 20
+_MAX_OFD_PAGES = 2000
+_MAX_OFD_FRAGMENTS = 1_000_000
+_MAX_OFD_LINES = 100_000
+_MAX_OFD_TEXT_CHARS = 16_000_000
+
+
+def _ofd_finish(lines: list[str]) -> list[str]:
+    """OFD 抽出行收口：折叠空行、封顶、去首尾空。"""
+    out: list[str] = []
+    total = 0
+    for line in lines:
+        line = line.rstrip()
+        if not line.strip():
+            if out and out[-1]:
+                out.append("")
+            continue
+        total += len(line) + 1
+        if total > _MAX_OFD_TEXT_CHARS or len(out) >= _MAX_OFD_LINES:
+            break
+        out.append(line)
+    while out and not out[-1]:
+        out.pop()
+    if not any(line.strip() for line in out):
+        return []
+    return out
+
+
+def _ofd_xml(
+    bundle: zipfile.ZipFile, name: str, budget: list[int]
+) -> ElementTree.Element | None:
+    """读包内一份 XML（合计预算封顶），失败回 None。
+
+    带 ENTITY 声明拒绝（防实体膨胀，同 fb2 口
+    径）；编码声明 expat 不认识（如 gbk）时回
+    落网页解码单点按声明解。
+    """
+    if budget[0] <= 0:
+        return None
+    data = _epub_member_bytes(bundle, name, min(budget[0], _MAX_ZIP_MEMBER_BYTES))
+    if data is None:
+        return None
+    budget[0] -= len(data)
+    if b"<!ENTITY" in data[:65536]:
+        return None
+    try:
+        return ElementTree.fromstring(data)
+    except (ElementTree.ParseError, ValueError):
+        text = _decode_html_doc(data)
+        text = re.sub(r"^\s*<\?xml[^>]*\?>", "", text, count=1)
+        try:
+            return ElementTree.fromstring(text.encode("utf-8"))
+        except (ElementTree.ParseError, ValueError):
+            return None
+
+
+def _ofd_member_path(base_dir: str, loc: str) -> str:
+    """OFD 内部引用 → 包内成员名，不合口径回空串。
+
+    DocRoot 相对包根、Page BaseLoc 相对
+    Document.xml 所在目录；前导斜杠按包根解。
+    ``..`` 越出包根、盘符形、空引用一律拒绝，
+    百分号编码还原、片段剥掉。
+    """
+    loc = unquote((loc or "").strip()).split("#", 1)[0].replace(chr(92), "/")
+    if not loc or re.match(r"^[A-Za-z]:", loc):
+        return ""
+    if loc.startswith("/"):
+        joined = loc.lstrip("/")
+    elif base_dir:
+        joined = posixpath.join(base_dir, loc)
+    else:
+        joined = loc
+    normalized = posixpath.normpath(joined)
+    if normalized in (".", "") or normalized.startswith("../"):
+        return ""
+    return normalized
+
+
+def _ofd_floats(value: str | None) -> list[float]:
+    """空格分隔浮点属性 → 有限浮点列表（坏值丢弃）。"""
+    out: list[float] = []
+    for part in (value or "").split():
+        try:
+            number = float(part)
+        except ValueError:
+            continue
+        if number == number and abs(number) != float("inf"):
+            out.append(number)
+    return out
+
+
+def _ofd_text_code_text(code: ElementTree.Element) -> str:
+    """一个 TextCode → 纯文字（CGTransform 字形表不进）。"""
+    parts = [code.text or ""]
+    for child in code:
+        if child.tail:
+            parts.append(child.tail)
+    text = "".join(parts)
+    return "".join(
+        ch if ch not in chr(13) + chr(10) + chr(9) else " "
+        for ch in text
+        if ch.isprintable() or ch == " "
+    ).strip()
+
+
+def _ofd_page_lines(root: ElementTree.Element, budget: list[int]) -> list[str]:
+    """一页 Content → 按版面位置排好的文字行。
+
+    TextObject 的 Boundary 给位置、TextCode 给
+    文字（X/Y 是相对 Boundary 原点的偏移）；
+    片段按 y 再 x 排序，同行（y 差在半个行高
+    内）按 x 拼行：大间隔（表格列）以制表符
+    连、词间间隔补空格、中文片段直接相连。
+    段距明显大于本页行距中位数的补空行。隐藏
+    图层/对象（Visible=false、Alpha=0）不进；
+    模板页不在 Pages 里、批注与附件不在页
+    Content 里，天然不进。CTM 变换不参与排
+    序（旋转文字按 Boundary 位置排）。
+    """
+    fragments: list[tuple[float, float, float, float, int, str]] = []
+    order = 0
+    stack: list[tuple[ElementTree.Element, bool]] = [(root, True)]
+    while stack:
+        node, visible = stack.pop()
+        tag = _local_tag(node.tag)
+        if visible and (
+            (node.get("Visible") or "").strip().lower() == "false"
+            or (node.get("Alpha") or "").strip() in ("0", "0.0")
+        ):
+            visible = False
+        if visible and tag == "TextObject":
+            boundary = _ofd_floats(node.get("Boundary"))
+            bx, by = (boundary + [0.0, 0.0])[:2]
+            bw = boundary[2] if len(boundary) > 2 else 0.0
+            bh = boundary[3] if len(boundary) > 3 else 0.0
+            size = _ofd_floats(node.get("Size"))
+            height = bh or (size[0] if size else 4.0)
+            codes = [child for child in node if _local_tag(child.tag) == "TextCode"]
+            for code in codes:
+                if budget[0] <= 0:
+                    break
+                budget[0] -= 1
+                text = _ofd_text_code_text(code)
+                if not text:
+                    continue
+                cx = _ofd_floats(code.get("X"))
+                cy = _ofd_floats(code.get("Y"))
+                width = bw if len(codes) == 1 else 0.0
+                fragments.append(
+                    (
+                        by + (cy[0] if cy else 0.0),
+                        bx + (cx[0] if cx else 0.0),
+                        width,
+                        height,
+                        order,
+                        text,
+                    )
+                )
+                order += 1
+            continue
+        for child in reversed(list(node)):
+            stack.append((child, visible))
+    if not fragments:
+        return []
+    fragments.sort(key=lambda item: (item[0], item[1], item[4]))
+    grouped: list[list] = []
+    for frag in fragments:
+        y, _x, _w, height, _order, _text = frag
+        if grouped:
+            line_y, line_h, _items = grouped[-1]
+            if y - line_y <= 0.5 * max(line_h, height):
+                grouped[-1][1] = max(line_h, height)
+                grouped[-1][2].append(frag)
+                continue
+        grouped.append([y, height, [frag]])
+    pitches = sorted(
+        grouped[index + 1][0] - grouped[index][0]
+        for index in range(len(grouped) - 1)
+        if grouped[index + 1][0] > grouped[index][0]
+    )
+    median_pitch = pitches[len(pitches) // 2] if pitches else 0.0
+    lines: list[str] = []
+    previous_y: float | None = None
+    for line_y, _line_h, items in grouped:
+        items.sort(key=lambda item: (item[1], item[4]))
+        text = ""
+        previous: tuple | None = None
+        for item in items:
+            _y, x, _w, height, _order, fragment = item
+            if previous is not None and text:
+                gap = x - (previous[1] + previous[2])
+                if gap > 8.0:
+                    text += chr(9)
+                elif (
+                    gap > max(0.8, 0.3 * height)
+                    and text[-1].isascii()
+                    and text[-1].isalnum()
+                    and fragment[0].isascii()
+                    and fragment[0].isalnum()
+                ):
+                    text += " "
+            text += fragment
+            previous = item
+        if (
+            previous_y is not None
+            and median_pitch > 0
+            and line_y - previous_y > 1.6 * median_pitch
+        ):
+            lines.append("")
+        lines.append(text)
+        previous_y = line_y
+    return lines
+
+
+def _ofd_lines(bundle: zipfile.ZipFile) -> list[str]:
+    """一份 OFD 包 → 标题/作者+逐页正文行。
+
+    入口只认包根 OFD.xml（根元素 OFD、DocBody
+    的 DocRoot 指 Document.xml）；改扩展名的
+    普通 zip、无 OFD.xml 不冒充。DocInfo 只取
+    Title/Author 作首行（与正文首行重复去重），
+    其余元数据/大纲/签名/附件不进。页序按
+    Document.xml 的 Pages 序，页间空一行；多
+    DocBody 按序拼接。只有标题没有正文回 []
+    （同只有书名的电子书）。
+    """
+    budget = [_MAX_ZIP_TOTAL_BYTES]
+    entry = _ofd_xml(bundle, "OFD.xml", budget)
+    if entry is None or _local_tag(entry.tag) != "OFD":
+        return []
+    bodies = [child for child in entry if _local_tag(child.tag) == "DocBody"][
+        :_MAX_OFD_DOCS
+    ]
+    if not bodies:
+        return []
+    fragment_budget = [_MAX_OFD_FRAGMENTS]
+    page_budget = [_MAX_OFD_PAGES]
+    all_lines: list[str] = []
+    for body in bodies:
+        title = ""
+        author = ""
+        doc_root_loc = ""
+        for child in body:
+            tag = _local_tag(child.tag)
+            if tag == "DocInfo":
+                for field in child:
+                    field_tag = _local_tag(field.tag)
+                    value = "".join(field.itertext()).strip()
+                    if field_tag == "Title" and not title:
+                        title = value
+                    elif field_tag == "Author" and not author:
+                        author = value
+            elif tag == "DocRoot":
+                doc_root_loc = "".join(child.itertext()).strip()
+        document_name = _ofd_member_path("", doc_root_loc)
+        if not document_name:
+            continue
+        document = _ofd_xml(bundle, document_name, budget)
+        if document is None or _local_tag(document.tag) != "Document":
+            continue
+        base_dir = posixpath.dirname(document_name)
+        page_locs: list[str] = []
+        for child in document:
+            if _local_tag(child.tag) != "Pages":
+                continue
+            for page in child:
+                if _local_tag(page.tag) == "Page":
+                    loc = _ofd_member_path(base_dir, page.get("BaseLoc") or "")
+                    if loc:
+                        page_locs.append(loc)
+        doc_lines: list[str] = []
+        for loc in page_locs:
+            if page_budget[0] <= 0:
+                break
+            page_budget[0] -= 1
+            page_root = _ofd_xml(bundle, loc, budget)
+            if page_root is None or _local_tag(page_root.tag) != "Page":
+                continue
+            page_lines = _ofd_page_lines(page_root, fragment_budget)
+            if page_lines:
+                if doc_lines:
+                    doc_lines.append("")
+                doc_lines.extend(page_lines)
+        if not doc_lines:
+            continue
+        head = [value for value in (title, author) if value and value != doc_lines[0]]
+        if all_lines:
+            all_lines.append("")
+        all_lines.extend(head + ([""] if head else []) + doc_lines)
+    return _ofd_finish(all_lines)
+
+
+def _expand_ofd(document: Path) -> list[tuple[str, str]]:
+    """展开一个 OFD → [(text, URL)]。
+
+    与办公文档同缓存/封顶口径（ADR-896）：
+    标题/作者+逐页正文抽成单个纯文本 .txt 进
+    typetype-import-ofd 缓存，模板/批注/附件/
+    签名不进正文。坏包/无正文/加密回 []，调
+    用方按空包承接。
+    """
+    if document.suffix.lower() not in OFD_SUFFIXES:
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-ofd")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    try:
+        bundle = zipfile.ZipFile(document)
+    except (OSError, zipfile.BadZipFile):
+        return []
+    with bundle:
+        lines = _ofd_lines(bundle)
+    return _finish_text_extract(document, cache, "文档", lines)
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -5781,6 +6114,16 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_midi(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(OFD_SUFFIXES):
+            # ADR-896：OFD 正文抽成单个文本进文本
+            # 组（占原文件在队列中的位置）；不存
+            # 在的无从展开、不按后缀照收（同电子
+            # 书）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_ofd(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
