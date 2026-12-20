@@ -13,14 +13,17 @@ import lzma
 import zipfile
 from pathlib import Path
 from unittest.mock import MagicMock
-from urllib.parse import unquote
 
 import pytest
 from PySide6.QtCore import QObject
 
 from src.backend.presentation.bridge import Bridge
 from src.backend.utils.cli_args import evaluate_cli_args, usage_text
-from src.backend.utils.import_expand import classify_import_urls, single_compressed_kind
+from src.backend.utils.import_expand import (
+    classify_import_urls,
+    single_compressed_kind,
+    file_url_to_path,
+)
 
 _OPENERS = {".gz": gzip.open, ".bz2": bz2.open, ".xz": lzma.open}
 
@@ -34,13 +37,13 @@ def _make_single(path, data):
 
 def _names(groups):
     return [
-        (kind, [Path(unquote(url.replace("file://", ""))).name for url in urls])
+        (kind, [Path(file_url_to_path(url)).name for url in urls])
         for kind, urls in groups
     ]
 
 
 def _read(url):
-    return Path(unquote(url.replace("file://", ""))).read_bytes()
+    return Path(file_url_to_path(url)).read_bytes()
 
 
 def test_kind_inner_suffix_decides_no_guessing():

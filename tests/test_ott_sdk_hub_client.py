@@ -39,7 +39,7 @@ def _signed_manifest(tmp_path, sources, requires=None):
     manifest["trust"]["signature"] = signature
     path = tmp_path / "ott-repo.json"
     path.write_text(json.dumps(manifest), encoding="utf-8")
-    return f"file://{path}", pubkey
+    return path.as_uri(), pubkey
 
 
 def _instance_source():
@@ -98,8 +98,8 @@ def test_subscribe_file_manifest_verifies_raw_signature_and_lists_sources(tmp_pa
 def test_subscribe_rejects_invalid_manifest_and_missing_file(tmp_path):
     bad = tmp_path / "bad.json"
     bad.write_text(json.dumps({"protocol": "nope"}), encoding="utf-8")
-    assert subscribe(f"file://{bad}") is None
-    assert subscribe(f"file://{tmp_path}/nope.json") is None
+    assert subscribe(bad.as_uri()) is None
+    assert subscribe((tmp_path / "nope.json").as_uri()) is None
     assert (
         subscribe("https://example.com/ott-repo.json", fetch_json=lambda url: None)
         is None
@@ -118,7 +118,7 @@ def test_subscribe_unsigned_manifest_is_unverified_not_failed(tmp_path):
     }
     path = tmp_path / "ott-repo.json"
     path.write_text(json.dumps(manifest), encoding="utf-8")
-    sub = subscribe(f"file://{path}")
+    sub = subscribe(path.as_uri())
     assert sub is not None
     assert sub.signature_valid is False
     assert sub.trust_decision.verdict == "unverified"
@@ -217,8 +217,8 @@ def test_mini_client_runs_against_fixtures(tmp_path):
 
     repo_root = Path(__file__).resolve().parents[1]
     script = repo_root / "docs" / "examples" / "ott-sdk-mini-client" / "main.py"
-    hub_url = f"file://{repo_root / 'tests' / 'fixtures' / 'hub' / 'ott-repo.json'}"
-    instance_url = f"file://{repo_root / 'tests' / 'fixtures' / 'ott-static'}"
+    hub_url = (repo_root / "tests" / "fixtures" / "hub" / "ott-repo.json").as_uri()
+    instance_url = (repo_root / "tests" / "fixtures" / "ott-static").as_uri()
     result = subprocess.run(
         [sys.executable, str(script), hub_url, instance_url],
         capture_output=True,

@@ -421,7 +421,7 @@ def _edge_violation(
     )
     if message is None:
         return None
-    return Violation(str(file), lineno, message)
+    return Violation(file.as_posix(), lineno, message)
 
 
 def _resolve_base(name: str, base_aliases: dict[str, str] | None) -> str:
@@ -2082,7 +2082,7 @@ def list_dynamic_import_sites(
             bindings.const_strings,
         )
         visitor.visit(tree)
-        rel = str(file.relative_to(repo_root))
+        rel = file.relative_to(repo_root).as_posix()
         for lineno, qualname, literal in visitor.sites:
             sites.append((rel, qualname, lineno, literal))
     return sites
@@ -2110,7 +2110,7 @@ def check_dynamic_import_sites(repo_root: Path) -> list[Violation]:
             continue
         violations.append(
             Violation(
-                str(repo_root / rel),
+                (repo_root / rel).as_posix(),
                 lineno,
                 f"非字面量动态导入站点未登记（{qualname}）：首参不是字符串"
                 "字面量，静态门禁无法判定目标模块；确需动态导入请在 "
@@ -2131,7 +2131,7 @@ def check_file(file: Path, backend_root: Path, repo_root: Path) -> list[Violatio
         # ADR-730：解析不了的文件不许静默跳过——跳过即假绿。
         return [
             Violation(
-                str(file),
+                file.as_posix(),
                 getattr(exc, "lineno", 0) or 0,
                 f"文件无法解析，分层未验收：{exc}（ADR-730）",
             )
@@ -2198,7 +2198,7 @@ def check_tree(repo_root: Path) -> list[Violation]:
         # ADR-730：根写错 / 树缺失时零扫描不许报通过。
         return [
             Violation(
-                str(backend_root),
+                backend_root.as_posix(),
                 0,
                 "未扫描到任何 backend 文件，分层未验收（ADR-730）",
             )

@@ -53,7 +53,7 @@ def _signed_manifest(tmp_path, sources, requires=None):
     manifest["trust"]["signature"] = signature
     path = tmp_path / "ott-repo.json"
     path.write_text(json.dumps(manifest), encoding="utf-8")
-    return f"file://{path}", pubkey
+    return path.as_uri(), pubkey
 
 
 def _instance_source():

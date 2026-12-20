@@ -12,14 +12,13 @@
 import zipfile
 from pathlib import Path
 from unittest.mock import MagicMock
-from urllib.parse import unquote
 
 import pytest
 from PySide6.QtCore import QObject
 
 from src.backend.presentation.bridge import Bridge
 from src.backend.utils.cli_args import evaluate_cli_args, usage_text
-from src.backend.utils.import_expand import classify_import_urls
+from src.backend.utils.import_expand import classify_import_urls, file_url_to_path
 
 _CONTAINER = (
     '<?xml version="1.0"?>'
@@ -70,13 +69,13 @@ def _chapter(title, *paragraphs):
 
 def _names(groups):
     return [
-        (kind, [Path(unquote(url.replace("file://", ""))).name for url in urls])
+        (kind, [Path(file_url_to_path(url)).name for url in urls])
         for kind, urls in groups
     ]
 
 
 def _read(url):
-    return Path(unquote(url.replace("file://", ""))).read_text(encoding="utf-8")
+    return Path(file_url_to_path(url)).read_text(encoding="utf-8")
 
 
 def test_epub_spine_order_and_text_extraction(tmp_path):
@@ -291,7 +290,7 @@ def test_text_dialog_epub_expands_and_filter_lists_it(tmp_path):
 
     assert "*.epub" in _FakeFileDialog.filters[0]
     assert len(requested) == 1
-    assert [Path(unquote(u.removeprefix("file://"))).name for u in requested[0]] == [
+    assert [Path(file_url_to_path(u) or u).name for u in requested[0]] == [
         "001 第一章.txt",
         "002 第二章.txt",
     ]

@@ -13,14 +13,13 @@ SAMI（韩剧/老播放器）合法文件顶层与文件夹分类
 import zipfile
 from pathlib import Path
 from unittest.mock import MagicMock
-from urllib.parse import unquote
 
 import pytest
 from PySide6.QtCore import QObject
 
 from src.backend.presentation.bridge import Bridge
 from src.backend.utils.cli_args import evaluate_cli_args, usage_text
-from src.backend.utils.import_expand import classify_import_urls
+from src.backend.utils.import_expand import classify_import_urls, file_url_to_path
 
 _TTML = (
     '<?xml version="1.0" encoding="UTF-8"?>\n'
@@ -59,13 +58,13 @@ _SAMI = (
 
 def _names(groups):
     return [
-        (kind, [Path(unquote(url.replace("file://", ""))).name for url in urls])
+        (kind, [Path(file_url_to_path(url)).name for url in urls])
         for kind, urls in groups
     ]
 
 
 def _read(url):
-    return Path(unquote(url.replace("file://", ""))).read_text(encoding="utf-8")
+    return Path(file_url_to_path(url)).read_text(encoding="utf-8")
 
 
 def test_ttml_dialogue_only_head_and_hidden_skipped(tmp_path):
@@ -259,9 +258,7 @@ def test_text_dialog_expands_and_filter_lists_new_formats(tmp_path):
 
     for pattern in ("*.ttml", "*.dfxp", "*.sbv", "*.smi", "*.sami"):
         assert pattern in _FakeFileDialog.filters[0]
-    assert [Path(unquote(u.removeprefix("file://"))).name for u in previews] == [
-        "a.txt"
-    ]
+    assert [Path(file_url_to_path(u) or u).name for u in previews] == ["a.txt"]
     assert Bridge._dialog_import_paths([str(doc)], "font") == []
 
 

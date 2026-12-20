@@ -11,14 +11,13 @@
 import zipfile
 from pathlib import Path
 from unittest.mock import MagicMock
-from urllib.parse import unquote
 
 import pytest
 from PySide6.QtCore import QObject
 
 from src.backend.presentation.bridge import Bridge
 from src.backend.utils.cli_args import evaluate_cli_args, usage_text
-from src.backend.utils.import_expand import classify_import_urls
+from src.backend.utils.import_expand import classify_import_urls, file_url_to_path
 
 _A = (
     'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" '
@@ -174,13 +173,13 @@ def _make_ods(path):
 
 def _names(groups):
     return [
-        (kind, [Path(unquote(url.replace("file://", ""))).name for url in urls])
+        (kind, [Path(file_url_to_path(url)).name for url in urls])
         for kind, urls in groups
     ]
 
 
 def _read(url):
-    return Path(unquote(url.replace("file://", ""))).read_text(encoding="utf-8")
+    return Path(file_url_to_path(url)).read_text(encoding="utf-8")
 
 
 def test_pptx_play_order_hidden_and_notes_skipped(tmp_path):
@@ -338,9 +337,7 @@ def test_text_dialog_slides_sheets_expand_and_filter_lists_them(tmp_path):
 
     for pattern in ("*.pptx", "*.xlsx", "*.odp", "*.ods"):
         assert pattern in _FakeFileDialog.filters[0]
-    assert [Path(unquote(u.removeprefix("file://"))).name for u in previews] == [
-        "a.txt"
-    ]
+    assert [Path(file_url_to_path(u) or u).name for u in previews] == ["a.txt"]
     # 字体对话框选表格不串上下文：只取本类为空。
     assert Bridge._dialog_import_paths([str(doc)], "font") == []
 

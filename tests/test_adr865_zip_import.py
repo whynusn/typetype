@@ -11,10 +11,9 @@ entered 拒绝——压缩包是文本集/字体包最常见的分发
 import zipfile
 from types import SimpleNamespace
 from pathlib import Path
-from urllib.parse import unquote
 
 from src.backend.utils.cli_args import evaluate_cli_args, usage_text
-from src.backend.utils.import_expand import classify_import_urls
+from src.backend.utils.import_expand import classify_import_urls, file_url_to_path
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -32,7 +31,7 @@ def _make_zip(path, members):
 
 def _names(groups):
     return [
-        (kind, [Path(unquote(url.replace("file://", ""))).name for url in urls])
+        (kind, [Path(file_url_to_path(url)).name for url in urls])
         for kind, urls in groups
     ]
 
@@ -59,10 +58,7 @@ def test_zip_expands_mixed_kinds_depth_and_natural_order(tmp_path):
     ]
     # 解压文件真实存在且内容是成员原文。
     text_url = groups[0][1][1]
-    assert (
-        Path(unquote(text_url.replace("file://", ""))).read_text(encoding="utf-8")
-        == "二"
-    )
+    assert Path(file_url_to_path(text_url)).read_text(encoding="utf-8") == "二"
 
 
 def test_zip_skips_hidden_traversal_symlink_and_deep(tmp_path):

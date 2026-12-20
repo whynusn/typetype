@@ -97,3 +97,23 @@ def _isolate_user_config(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
         "src.backend.config.runtime_config.user_config_dir",
         lambda: config_dir,
     )
+
+
+def pytest_make_parametrize_id(config, val, argname):
+    """超长参数值短化 id（ADR-892）。
+
+    参数化把整份 QML 源码/十万字毒串当参数时，默认 id 即参数
+    原文，nodeid 可达数万字符：pytest 在 setup/teardown 把
+    nodeid 写进 PYTEST_CURRENT_TEST 环境变量，Windows 环境
+    变量上限 32767 字符，超限即 ValueError 让整例 ERROR
+    （2026-12-20 Windows CI 实测 103 例 setup/teardown
+    ERROR），失败摘要也因此膨胀到把 job 拖过 90 分钟超时。
+    长字符串/bytes 参数改用「参数名-长度-内容指纹」短 id，
+    唯一性由指纹保证，短参数保持默认 id 不动。
+    """
+    if isinstance(val, (str, bytes)) and len(val) > 64:
+        import hashlib
+
+        raw = val.encode("utf-8", "surrogatepass") if isinstance(val, str) else val
+        return f"{argname}-{len(val)}-{hashlib.sha1(raw).hexdigest()[:8]}"
+    return None

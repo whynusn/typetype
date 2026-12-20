@@ -74,7 +74,7 @@ def _fake_fetchers(fail_first_base: str | None = None):
 def _subscribe_with_texts():
     fetch_json, fetch_text = _fake_fetchers()
     sub = subscribe(
-        f"file://{LIVE_MANIFEST}", fetch_json=fetch_json, fetch_text=fetch_text
+        LIVE_MANIFEST.as_uri(), fetch_json=fetch_json, fetch_text=fetch_text
     )
     assert sub is not None, "live hub manifest 订阅失败"
     return sub
@@ -163,7 +163,7 @@ def test_texts_library_rehearsal_text_detail_matches_body_and_hash():
 def test_texts_library_mirror_fallback_first_endpoint_down():
     fetch_json, fetch_text = _fake_fetchers(fail_first_base=ENDPOINT_BASES[0])
     sub = subscribe(
-        f"file://{LIVE_MANIFEST}", fetch_json=fetch_json, fetch_text=fetch_text
+        LIVE_MANIFEST.as_uri(), fetch_json=fetch_json, fetch_text=fetch_text
     )
     assert sub is not None
     entries = sub.instances()[0].list_entries()

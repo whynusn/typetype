@@ -13,13 +13,12 @@ import io
 import tarfile
 import zipfile
 from pathlib import Path
-from urllib.parse import unquote
 
 import pytest
 
 from src.backend.utils import import_expand
 from src.backend.utils.cli_args import evaluate_cli_args
-from src.backend.utils.import_expand import classify_import_urls
+from src.backend.utils.import_expand import classify_import_urls, file_url_to_path
 
 
 def _make_zip(path, members):
@@ -41,13 +40,13 @@ def _make_tar(path, members):
 
 def _names(groups):
     return [
-        (kind, [Path(unquote(url.replace("file://", ""))).name for url in urls])
+        (kind, [Path(file_url_to_path(url)).name for url in urls])
         for kind, urls in groups
     ]
 
 
 def _read(url):
-    return Path(unquote(url.replace("file://", ""))).read_bytes()
+    return Path(file_url_to_path(url)).read_bytes()
 
 
 def test_folder_zip_and_tar_expand_at_archive_position(tmp_path):

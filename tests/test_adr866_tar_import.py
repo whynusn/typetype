@@ -10,10 +10,9 @@ import io
 import tarfile
 from pathlib import Path
 from types import SimpleNamespace
-from urllib.parse import unquote
 
 from src.backend.utils.cli_args import evaluate_cli_args, usage_text
-from src.backend.utils.import_expand import classify_import_urls
+from src.backend.utils.import_expand import classify_import_urls, file_url_to_path
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -30,7 +29,7 @@ def _make_tar(path, members, mode="w:gz"):
 
 def _names(groups):
     return [
-        (kind, [Path(unquote(url.replace("file://", ""))).name for url in urls])
+        (kind, [Path(file_url_to_path(url)).name for url in urls])
         for kind, urls in groups
     ]
 
@@ -56,10 +55,7 @@ def test_tar_gz_expands_mixed_kinds_and_dot_slash_prefix(tmp_path):
         ("snapshot", ["s.json"]),
     ]
     text_url = groups[0][1][1]
-    assert (
-        Path(unquote(text_url.replace("file://", ""))).read_text(encoding="utf-8")
-        == "二"
-    )
+    assert Path(file_url_to_path(text_url)).read_text(encoding="utf-8") == "二"
 
 
 def test_tar_family_suffixes_all_expand(tmp_path):
@@ -130,7 +126,7 @@ def test_tar_cache_reused_and_duplicate_member_last_wins(tmp_path):
     second = classify_import_urls([archive.as_uri()])
     assert first == second
     url = first[0][1][0]
-    assert Path(unquote(url.replace("file://", ""))).read_text(encoding="utf-8") == "新"
+    assert Path(file_url_to_path(url)).read_text(encoding="utf-8") == "新"
 
 
 def test_tar_oversized_member_skipped(tmp_path, monkeypatch):

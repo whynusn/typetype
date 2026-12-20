@@ -18,6 +18,7 @@ import pytest
 from PySide6.QtCore import QObject
 
 from src.backend.presentation.bridge import Bridge
+from src.backend.utils.import_expand import file_url_to_path
 
 ROOT = Path(__file__).resolve().parents[1]
 BRIDGE = ROOT / "src/backend/presentation/bridge.py"
@@ -103,7 +104,7 @@ def test_text_dialog_zip_expands_into_queue(tmp_path):
     assert loaded == []  # 包内两份文本进队列逐个预览，不直发单份
     assert len(requested) == 1
     urls = requested[0][0]
-    assert [Path(u.removeprefix("file://")).name for u in urls] == ["a.txt", "b.txt"]
+    assert [Path(file_url_to_path(u) or u).name for u in urls] == ["a.txt", "b.txt"]
 
 
 def test_text_dialog_single_member_keeps_preview_flow(tmp_path):
@@ -132,7 +133,7 @@ def test_text_dialog_mixed_direct_and_archive_order(tmp_path):
 
     bridge.openTextFileDialog()
 
-    names = [Path(u.removeprefix("file://")).name for u in requested[0][0]]
+    names = [Path(file_url_to_path(u) or u).name for u in requested[0][0]]
     assert names == ["inner.md", "direct.txt"]  # 展开成员占压缩包的位置
 
 

@@ -12,14 +12,13 @@
 import zipfile
 from pathlib import Path
 from unittest.mock import MagicMock
-from urllib.parse import unquote
 
 import pytest
 from PySide6.QtCore import QObject
 
 from src.backend.presentation.bridge import Bridge
 from src.backend.utils.cli_args import evaluate_cli_args, usage_text
-from src.backend.utils.import_expand import classify_import_urls
+from src.backend.utils.import_expand import classify_import_urls, file_url_to_path
 
 _SRT = (
     "1\n00:00:01,000 --> 00:00:03,000\n你好，世界。\n\n"
@@ -52,13 +51,13 @@ _ASS = (
 
 def _names(groups):
     return [
-        (kind, [Path(unquote(url.replace("file://", ""))).name for url in urls])
+        (kind, [Path(file_url_to_path(url)).name for url in urls])
         for kind, urls in groups
     ]
 
 
 def _read(url):
-    return Path(unquote(url.replace("file://", ""))).read_text(encoding="utf-8")
+    return Path(file_url_to_path(url)).read_text(encoding="utf-8")
 
 
 def test_srt_dialogue_extracted_single_txt(tmp_path):
@@ -233,9 +232,7 @@ def test_text_dialog_subtitle_expands_and_filter_lists_it(tmp_path):
 
     assert "*.srt" in _FakeFileDialog.filters[0]
     assert "*.ass" in _FakeFileDialog.filters[0]
-    assert [Path(unquote(u.removeprefix("file://"))).name for u in previews] == [
-        "a.txt"
-    ]
+    assert [Path(file_url_to_path(u) or u).name for u in previews] == ["a.txt"]
     # 字体对话框选字幕不串上下文：只取本类为空。
     assert Bridge._dialog_import_paths([str(doc)], "font") == []
 

@@ -14,14 +14,13 @@
 import zipfile
 from pathlib import Path
 from unittest.mock import MagicMock
-from urllib.parse import unquote
 
 import pytest
 from PySide6.QtCore import QObject
 
 from src.backend.presentation.bridge import Bridge
 from src.backend.utils.cli_args import evaluate_cli_args, usage_text
-from src.backend.utils.import_expand import classify_import_urls
+from src.backend.utils.import_expand import classify_import_urls, file_url_to_path
 
 _LRC = (
     "[ti:歌名]\n[ar:歌手]\n[offset:+500]\n"
@@ -45,13 +44,13 @@ _CSV = (
 
 def _names(groups):
     return [
-        (kind, [Path(unquote(url.replace("file://", ""))).name for url in urls])
+        (kind, [Path(file_url_to_path(url)).name for url in urls])
         for kind, urls in groups
     ]
 
 
 def _read(url):
-    return Path(unquote(url.replace("file://", ""))).read_text(encoding="utf-8")
+    return Path(file_url_to_path(url)).read_text(encoding="utf-8")
 
 
 def test_lrc_metadata_skipped_and_chorus_expanded_in_time_order(tmp_path):
@@ -266,9 +265,7 @@ def test_text_dialog_lyrics_expands_and_filter_lists_them(tmp_path):
     assert "*.lrc" in _FakeFileDialog.filters[0]
     assert "*.csv" in _FakeFileDialog.filters[0]
     assert "*.tsv" in _FakeFileDialog.filters[0]
-    assert [Path(unquote(u.removeprefix("file://"))).name for u in previews] == [
-        "a.txt"
-    ]
+    assert [Path(file_url_to_path(u) or u).name for u in previews] == ["a.txt"]
     # 字体对话框选歌词/表格不串上下文：只取本类为空。
     assert Bridge._dialog_import_paths([str(doc)], "font") == []
     csv_doc = tmp_path / "a.csv"
