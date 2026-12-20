@@ -103,7 +103,9 @@ def test_unshipped_detection_covers_only_listed_paths(tmp_path):
         ),
     ]
     dead = inventory.unshipped_resource_files(tmp_path, includes)
-    assert [str(p.relative_to(tmp_path)) for p in dead] == ["resources/fonts/a.ttf"]
+    assert [p.relative_to(tmp_path).as_posix() for p in dead] == [
+        "resources/fonts/a.ttf"
+    ]
 
 
 def test_repo_workflow_includes_exist_and_match_across_jobs():

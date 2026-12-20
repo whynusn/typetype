@@ -87,7 +87,7 @@ def test_no_unmarked_status_sites():
     marked = set()
     for path in sorted((ROOT / "src/qml").rglob("*.qml")):
         if "announceOnChange: true" in path.read_text(encoding="utf-8"):
-            marked.add(str(path.relative_to(ROOT)))
+            marked.add(path.relative_to(ROOT).as_posix())
     assert marked == set(EXPECTED)
 
 

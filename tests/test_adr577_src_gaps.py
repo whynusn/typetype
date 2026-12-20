@@ -14,8 +14,10 @@ test_adr573/574/575/576_src_gaps.py）；adapters 一律 MagicMock，行为属�
 test_adr459_char_stats_worker.py 手法，exec 返回值与选文件由类属性控制）。
 """
 
-import pytest
+from pathlib import Path
 from unittest.mock import MagicMock
+
+import pytest
 
 from PySide6.QtCore import QObject
 
@@ -387,7 +389,7 @@ class TestImportCharStatsSnapshotDialog:
         assert bridge.importCharStatsSnapshot(False) is True
 
         bridge._char_stats_adapter.importSnapshot.assert_called_once_with(
-            "/tmp/snap.json", False
+            Path("/tmp/snap.json").absolute().as_posix(), False
         )
 
     def test_accepted_file_dispatches_dry_run_true(self):
@@ -398,7 +400,7 @@ class TestImportCharStatsSnapshotDialog:
         assert bridge.importCharStatsSnapshot(True) is True
 
         bridge._char_stats_adapter.importSnapshot.assert_called_once_with(
-            "/tmp/snap.json", True
+            Path("/tmp/snap.json").absolute().as_posix(), True
         )
 
     def test_cancelled_returns_false_without_dispatch(self):

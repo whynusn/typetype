@@ -121,7 +121,9 @@ def test_text_dialog_single_select_keeps_preview_flow(tmp_path):
 
     assert requested == []
     assert loaded == ["第一行\n第二行"]
-    assert path_loaded == [str(target)]
+    # 产品回流路径走 file_url_to_path 正斜杠口径，Windows 上与
+    # str(target) 反斜杠不同形（ADR-893）
+    assert path_loaded == [target.as_posix()]
 
 
 def test_text_dialog_cancelled_no_dispatch():
@@ -147,8 +149,10 @@ def test_snapshot_dialog_multi_select_batch_preview():
     assert bridge.importCharStatsSnapshot(True) is True
 
     assert _FakeFileDialog.modes == [_FakeFileDialog.FileMode.ExistingFiles]
+    # 对话框路径经 absolute+as_uri 规范化：Windows 上 /tmp/a.json
+    # 变 D:/tmp/a.json，期望同口径构造（ADR-893）
     bridge._char_stats_adapter.importSnapshots.assert_called_once_with(
-        ["/tmp/a.json", "/tmp/b.json"], True
+        [Path(f).absolute().as_posix() for f in ("/tmp/a.json", "/tmp/b.json")], True
     )
     bridge._char_stats_adapter.importSnapshot.assert_not_called()
 
@@ -161,7 +165,7 @@ def test_snapshot_dialog_multi_select_batch_merge_caps_at_20():
     assert bridge.importCharStatsSnapshot(False) is True
 
     bridge._char_stats_adapter.importSnapshots.assert_called_once_with(
-        files[:20], False
+        [Path(f).absolute().as_posix() for f in files[:20]], False
     )
 
 
@@ -172,7 +176,7 @@ def test_snapshot_dialog_single_select_keeps_single_flow():
     assert bridge.importCharStatsSnapshot(True) is True
 
     bridge._char_stats_adapter.importSnapshot.assert_called_once_with(
-        "/tmp/only.json", True
+        Path("/tmp/only.json").absolute().as_posix(), True
     )
     bridge._char_stats_adapter.importSnapshots.assert_not_called()
 

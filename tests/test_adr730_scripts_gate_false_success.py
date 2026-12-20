@@ -340,6 +340,10 @@ def test_debug_directory_as_rule_file_rejected(tmp_path):
 
 @pytest.mark.parametrize("argv", [["/nonexistent-730"], [".", "extra"]])
 def test_verify_framework_bad_root(argv):
+    if sys.platform.startswith("win"):
+        # Windows 的 bash 是 WSL 启动器、无发行版时直接报错，
+        # verify-framework.sh 是 POSIX 开发门禁脚本（ADR-893）
+        pytest.skip("Windows 无 POSIX bash，跳过 shell 门禁实跑")
     proc = subprocess.run(
         ["bash", "scripts/verify-framework.sh", *argv],
         cwd=REPO,

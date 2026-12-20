@@ -26,6 +26,7 @@ main / __main__ 守卫）的全部进程内可测分支。
 from __future__ import annotations
 
 import json
+import os
 import runpy
 import sys
 import tempfile
@@ -163,7 +164,7 @@ def test_run_stage_success_returns_report(monkeypatch, tmp_path, capsys, name):
     assert kwargs["errors"] == "replace"
     assert kwargs["timeout"] == 900
     assert kwargs["cwd"] == str(tmp_path)
-    assert kwargs["env"]["PYTHONPATH"].split(":")[0] == str(tmp_path / "tools")
+    assert kwargs["env"]["PYTHONPATH"].split(os.pathsep)[0] == str(tmp_path / "tools")
     assert kwargs["env"]["PYTHONPATH"].endswith("/existing-py-path")
     out, _ = capsys.readouterr()
     assert f"[{name}] ok -> {name}.json" in out

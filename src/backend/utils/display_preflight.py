@@ -137,7 +137,8 @@ def _wayland_problem(environ: Mapping[str, str], probe: SocketProbe) -> str | No
         runtime_dir = environ.get("XDG_RUNTIME_DIR") or ""
         if not runtime_dir:
             return "XDG_RUNTIME_DIR 未设置，找不到 Wayland socket"
-        path = os.path.join(runtime_dir, name)
+        # Wayland socket 是 Linux 路径，恒用 / 拼接
+        path = f"{runtime_dir}/{name}"
     if probe(path) is False:
         return f"Wayland socket {_clean(path)} 不存在"
     return None

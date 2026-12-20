@@ -911,7 +911,7 @@ def test_install_dir_non_frozen_uses_argv(monkeypatch):
     adapter, _ = _build_adapter()
     monkeypatch.setattr(sys, "argv", ["/some/dir/typetype"])
 
-    assert adapter._install_dir() == Path("/some/dir")
+    assert adapter._install_dir() == Path("/some/dir").resolve()
 
 
 def test_install_dir_frozen_uses_executable_parent(monkeypatch):
@@ -919,7 +919,7 @@ def test_install_dir_frozen_uses_executable_parent(monkeypatch):
     monkeypatch.setattr(sys, "frozen", True, raising=False)
     monkeypatch.setattr(sys, "executable", "/opt/tt/typetype")
 
-    assert adapter._install_dir() == Path("/opt/tt")
+    assert adapter._install_dir() == Path("/opt/tt").resolve()
 
 
 def test_install_dir_frozen_darwin_returns_app_bundle(monkeypatch):
@@ -930,10 +930,12 @@ def test_install_dir_frozen_darwin_returns_app_bundle(monkeypatch):
         sys, "executable", "/Applications/Typetype.app/Contents/MacOS/typetype"
     )
 
-    assert adapter._install_dir() == Path("/Applications/Typetype.app")
+    assert adapter._install_dir() == Path("/Applications/Typetype.app").resolve()
 
 
-def test_updater_script_path_non_frozen_returns_repo_script():
+def test_updater_script_path_non_frozen_returns_repo_script(monkeypatch):
+    # .sh 是 POSIX 口径；Windows 真机走 .bat（win32 用例覆盖）
+    monkeypatch.setattr(sys, "platform", "linux")
     adapter, _ = _build_adapter()
     repo_root = Path(__file__).resolve().parent.parent
 
@@ -949,6 +951,7 @@ def test_updater_script_path_frozen_finds_executable_dir_script(tmp_path, monkey
     script = exe_dir / "resources" / "updater" / "updater.sh"
     script.parent.mkdir(parents=True)
     script.write_text("#!/bin/bash\n", encoding="utf-8")
+    monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.setattr(sys, "frozen", True, raising=False)
     monkeypatch.setattr(sys, "executable", str(exe_dir / "typetype"))
 
@@ -998,7 +1001,7 @@ def test_run_updater_copies_script_and_detaches_bash(tmp_path, monkeypatch):
     assert runtime_script.parent.name.startswith("typetype-updater-")
     assert runtime_script.name == "updater.sh"
     assert runtime_script.read_text(encoding="utf-8") == "#!/bin/bash\necho hi\n"
-    assert args[2] == "/opt/tt"
+    assert args[2] == str(Path("/opt/tt"))
     assert args[3] == str(tmp_path / "stage")
     assert kwargs["start_new_session"] is True
     assert kwargs["stdout"] is subprocess.DEVNULL

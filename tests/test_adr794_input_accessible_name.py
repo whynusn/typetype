@@ -46,7 +46,7 @@ def test_every_src_input_control_has_accessible_name():
     total = named = 0
     unnamed = []
     for path in sorted(SRC.rglob("*.qml")):
-        rel = str(path.relative_to(ROOT))
+        rel = path.relative_to(ROOT).as_posix()
         for kind, lineno, body in _blocks(path):
             total += 1
             has_name = "Accessible.name:" in body

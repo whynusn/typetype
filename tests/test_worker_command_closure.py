@@ -127,5 +127,5 @@ def test_no_bare_worker_spawns_left_in_src():
             continue
         text = path.read_text(encoding="utf-8")
         if "[sys.executable," in text:
-            offenders.append(str(path.relative_to(REPO_ROOT)))
+            offenders.append(path.relative_to(REPO_ROOT).as_posix())
     assert offenders == []

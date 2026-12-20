@@ -150,7 +150,7 @@ def test_no_hardcoded_body_font_size_outside_typing_panes():
         for qml in sorted((ROOT / base).rglob("*.qml")):
             for line in qml.read_text(encoding="utf-8").splitlines():
                 if re.search(r"font\.pixelSize:\s*\d", line):
-                    found.append(str(qml.relative_to(ROOT)))
+                    found.append(qml.relative_to(ROOT).as_posix())
     assert found == [
         "src/qml/typing/LowerPane.qml",
         "src/qml/typing/UpperPane.qml",

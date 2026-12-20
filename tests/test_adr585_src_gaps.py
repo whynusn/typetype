@@ -622,7 +622,9 @@ def test_p3_open_font_dialog_selected_adds_all(monkeypatch):
     bridge.addFont = MagicMock()
     bridge.openFontFileDialog()
     bridge.addFont.assert_not_called()
-    adapter.addFonts.assert_called_once_with(["/x/y.ttf", "/x/z.ttf"])
+    adapter.addFonts.assert_called_once_with(
+        [Path(f).absolute().as_posix() for f in ("/x/y.ttf", "/x/z.ttf")]
+    )
 
 
 # ============================================================
@@ -656,7 +658,8 @@ def test_q2_open_text_dialog_no_files_no_emit(monkeypatch):
 def test_q3_open_text_dialog_small_file_preview(monkeypatch, tmp_path):
     _patch_dialog(monkeypatch)
     target = tmp_path / "a.txt"
-    target.write_text("第一行\r\n第二行\n第三行\n", encoding="utf-8")
+    # newline="" 防 Windows 把 \n 再转 CRLF 造出 \r\r\n（ADR-893）
+    target.write_text("第一行\r\n第二行\n第三行\n", encoding="utf-8", newline="")
     _FakeFileDialog.exec_value = True
     _FakeFileDialog.files_value = [str(target)]
     bridge = _build_bridge()

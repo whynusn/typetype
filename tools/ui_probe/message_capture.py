@@ -109,6 +109,10 @@ def parse_exit_messages(stderr: str) -> list[CapturedMessage]:
         line = _ANSI_ESCAPE.sub("", line)
         match = _CONSOLE_QT.match(line.strip())
         if match:
+            # 良性噪声与 _record 同口径过滤：退出期 stderr 兜底
+            # 此前漏滤，Windows 字体目录警告在场景报告里计警告
+            if match.group("message").startswith(_BENIGN_PREFIXES):
+                continue
             found.append(
                 CapturedMessage(
                     severity=_LOG_SEVERITY_EXIT.get(match.group("level"), "warning"),

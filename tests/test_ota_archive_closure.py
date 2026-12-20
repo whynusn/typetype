@@ -75,7 +75,7 @@ def test_install_dir_compiled_darwin_returns_app_bundle(monkeypatch):
         sys, "executable", "/Applications/Typetype.app/Contents/MacOS/main"
     )
 
-    assert adapter._install_dir() == Path("/Applications/Typetype.app")
+    assert adapter._install_dir() == Path("/Applications/Typetype.app").resolve()
 
 
 def test_updater_script_path_compiled_uses_executable_dir(tmp_path, monkeypatch):
@@ -84,6 +84,7 @@ def test_updater_script_path_compiled_uses_executable_dir(tmp_path, monkeypatch)
     script.parent.mkdir(parents=True)
     script.write_text("#!/bin/bash\n", encoding="utf-8")
     # ADR-655 起 updater 定位走 packaging.resource_path 单点
+    monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.setattr(packaging, "is_compiled", lambda: True)
     monkeypatch.setattr(sys, "executable", str(tmp_path / "main"))
 

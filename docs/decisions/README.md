@@ -909,6 +909,7 @@
 | 890 | [等宽族名须经字体库校验——FixedFont 解析结果本身可能是通用名](./890-fixed-font-family-validation.md) | 2026-12-20 | accepted |
 | 891 | [导航量宽字体改读 Utils.fontFamily + CPU 上限逃生开关测试竞态收口](./891-navigation-font-family-and-cpu-test-race.md) | 2026-12-20 | accepted |
 | 892 | [Windows CI 收口（一）——摘要超时掩盖 + 超长参数 id + 路径口径](./892-windows-ci-closure-part1.md) | 2026-12-20 | accepted |
+| 893 | [Windows CI 收口（二）——剩余失败逐类 + 子集字体真 TTF](./893-windows-ci-closure-part2.md) | 2026-12-20 | accepted |
 
 ---
 

@@ -729,7 +729,8 @@ class TestScriptCache:
     def _write_cached_script(cache_dir: Path, url: str, source: str) -> None:
         cache_dir.mkdir(parents=True, exist_ok=True)
         cache_file = cache_dir / f"{script_cache_key(url)}.py"
-        cache_file.write_text(source, encoding="utf-8")
+        # newline="\n"：产品缓存恒 LF，Windows 默认写会转 CRLF 致校验和不符
+        cache_file.write_text(source, encoding="utf-8", newline="\n")
 
     @staticmethod
     def _stream_response(mock_http: MagicMock, source: str) -> None:
@@ -791,7 +792,7 @@ class TestScriptCache:
         cache_dir = tmp_path / "scripts"
         cache_dir.mkdir(parents=True, exist_ok=True)
         cache_file = cache_dir / f"{script_cache_key('https://example.com/s.py')}.py"
-        cache_file.write_text(safe_source, encoding="utf-8")
+        cache_file.write_text(safe_source, encoding="utf-8", newline="\n")
 
         # 网络失败
         mock_http = MagicMock(spec=httpx.Client)

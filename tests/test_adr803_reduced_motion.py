@@ -110,7 +110,7 @@ def test_all_animation_durations_routed():
                 if "Utils.animationDuration(" in line:
                     routed += 1
                 else:
-                    exceptions.append((str(qml.relative_to(ROOT)), line.strip()))
+                    exceptions.append((qml.relative_to(ROOT).as_posix(), line.strip()))
     # 既有 6 + ADR-803 新增 166 + ADR-811 ComboBox 底边 2
     assert routed == 174
     assert len(exceptions) == 12

@@ -95,7 +95,7 @@ def test_every_signal_declaring_file_is_in_a_covered_surface() -> None:
             continue
         if path in COVERED_FILES or any(d in path.parents for d in COVERED_DIRS):
             continue
-        uncovered.append(str(path.relative_to(PROJECT_ROOT)))
+        uncovered.append(path.relative_to(PROJECT_ROOT).as_posix())
     assert uncovered == [], (
         f"未登记盘点的 Signal 声明文件（新面须先补盘点断言）：{uncovered}"
     )

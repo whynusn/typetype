@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import ctypes
 import errno
-import os
+import socket
 import subprocess
 import sys
 from unittest.mock import MagicMock
@@ -51,11 +51,13 @@ class _FakeProbePopen:
 
     def __init__(self, returncode: int, stdout: bytes | None) -> None:
         self._returncode = returncode
-        r, w = os.pipe()
+        # socketpair 而非 os.pipe：Windows select 只认 socket，
+        # 管道 fd 会让探针判不可用（ADR-893）
+        r, w = socket.socketpair()
         if stdout:
-            os.write(w, stdout)
-        os.close(w)
-        self.stdout = os.fdopen(r, "rb")
+            w.sendall(stdout)
+        w.close()
+        self.stdout = r.makefile("rb")
 
     def wait(self) -> int:
         return self._returncode

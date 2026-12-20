@@ -34,7 +34,7 @@ def test_every_src_tab_stop_file_names_its_focusable():
         if re.search(r"activeFocusOnTab:(?!\s*false\b)", text) and (
             "Accessible.name" not in text
         ):
-            offenders.append(str(qml.relative_to(ROOT)))
+            offenders.append(qml.relative_to(ROOT).as_posix())
     assert offenders == []
 
 

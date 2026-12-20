@@ -646,7 +646,7 @@ def test_install_dir_darwin_without_app_bundle(monkeypatch) -> None:
     monkeypatch.setattr(sys, "platform", "darwin")
     monkeypatch.setattr(sys, "executable", "/usr/local/bin/typetype")
 
-    assert adapter._install_dir() == Path("/usr/local/bin")
+    assert adapter._install_dir() == Path("/usr/local/bin").resolve()
 
 
 def test_run_updater_win32_uses_detached_process(monkeypatch, tmp_path) -> None:
@@ -692,10 +692,14 @@ def test_updater_script_path_skips_duplicate_roots(monkeypatch) -> None:
     """frozen 根目录可执行文件导致 roots 重复时跳过重复项、兜底返回首选路径
     （437 行、440->434 弧、442 行）。"""
     adapter, _ = _build_update_adapter()
+    monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.setattr(sys, "frozen", True, raising=False)
     monkeypatch.setattr(sys, "executable", "/typetype")
 
-    assert adapter._updater_script_path() == Path("/resources/updater/updater.sh")
+    assert (
+        adapter._updater_script_path()
+        == Path("/resources/updater/updater.sh").resolve()
+    )
 
 
 # ======================================================================

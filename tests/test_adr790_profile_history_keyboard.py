@@ -67,5 +67,5 @@ def test_no_listview_left_keyboard_unreachable():
         for m in re.finditer(r"(?m)^(\s*)ListView \{", text):
             block = text[m.start() : m.start() + 4000]
             if "activeFocusOnTab: true" not in block:
-                offenders.append(str(qml.relative_to(ROOT)))
+                offenders.append(qml.relative_to(ROOT).as_posix())
     assert offenders == []

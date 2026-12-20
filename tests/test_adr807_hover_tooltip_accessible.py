@@ -103,7 +103,10 @@ def test_hover_only_tooltips_are_truncated_full_text_only():
                 continue
             text = re.search(r"text:\s*([^\n;]+)", body)
             hover_only.append(
-                (str(path.relative_to(ROOT)), text.group(1).strip() if text else "")
+                (
+                    path.relative_to(ROOT).as_posix(),
+                    text.group(1).strip() if text else "",
+                )
             )
     # 截断全文类：源名/URL/条目标题/状态文案/禁用原因（状态区同文可见）
     allowed_fragments = (

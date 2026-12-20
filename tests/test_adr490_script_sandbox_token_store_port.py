@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import ast
+import sys
 from pathlib import Path
 
 from src.backend.integration.ott_script_client import ScriptSandbox
@@ -86,8 +87,13 @@ def test_resolve_secrets_without_names_needs_no_store() -> None:
     assert sandbox._resolve_secrets([]) == {}
 
 
-def test_injected_store_still_resolves_secrets() -> None:
-    """注入的 store 仍被采用（正向对照：改动只删回退，不动注入路径）。"""
+def test_injected_store_still_resolves_secrets(monkeypatch) -> None:
+    """注入的 store 仍被采用（正向对照：改动只删回退，不动注入路径）。
+
+    凭据 fd 注入在 Windows 恒拒绝（产品门控），钉 linux 真走
+    解析路（ADR-893）。
+    """
+    monkeypatch.setattr(sys, "platform", "linux")
     store = _FakeTokenStore({"k": "v"})
     sandbox = ScriptSandbox(token_store=store)
     assert sandbox._token_store is store

@@ -537,13 +537,18 @@ def test_file_uri_round_trip_special_chars() -> None:
     """
     from src.backend.ott_sdk.normalize import local_path_from_file_uri
 
+    import sys
+
     for raw in (
         "/home/张三/我的 文库/ott.json",
         "/home/user/a#b.json",
         "/home/user/a%20b.json",
         "/home/user/a?b.json",
     ):
-        assert local_path_from_file_uri(Path(raw).as_uri()) == Path(raw), raw
+        # Windows 无盘符的 /home/... 不是绝对路径，as_uri 直接抛
+        # ValueError；补盘符后往返口径不变（ADR-893）
+        path = Path(f"C:{raw}") if sys.platform.startswith("win") else Path(raw)
+        assert local_path_from_file_uri(path.as_uri()) == path, raw
     assert (
         local_path_from_file_uri(
             "file:///D:/%E5%AD%97%E4%BD%93/my%20font.ttf"
@@ -974,12 +979,13 @@ def test_worker_channels_survive_ascii_locale() -> None:
 
     ADR-785：macOS 文件系统编码恒 utf-8，LC_ALL=C +
     PYTHONUTF8=0 也造不出 ascii 前提（CI 实测），跳过。
+    Windows 同理恒 utf-8（ADR-893 CI 实测），一并跳过。
     """
     import os
     import subprocess
     import sys
 
-    if sys.platform == "darwin":
+    if sys.platform == "darwin" or sys.platform.startswith("win"):
         return
     env = dict(
         os.environ,
@@ -1087,13 +1093,14 @@ def test_utf8_guard_reexecs_under_ascii_locale(tmp_path: Path) -> None:
     （打包形态忽略 PYTHONUTF8 时不死循环）。
 
     ADR-785：macOS 文件系统编码恒 utf-8，ascii 前提造不出
-    （CI 实测），守卫在该平台恒 no-op，跳过实跑。
+    （CI 实测），守卫在该平台恒 no-op，跳过实跑。Windows
+    同理恒 utf-8（ADR-893），一并跳过。
     """
     import os
     import subprocess
     import sys
 
-    if sys.platform == "darwin":
+    if sys.platform == "darwin" or sys.platform.startswith("win"):
         return
     entry = tmp_path / "entry.py"
     entry.write_text(
@@ -2510,9 +2517,10 @@ def test_second_instance_exits_1_without_seeding(tmp_path: Path) -> None:
         assert len(requests) == 1
         assert requests[0].parent.name == "instance-inbox"
         assert len(files) == 2
-        assert lock_path.read_text(encoding="utf-8").strip() == str(os.getpid())
     finally:
         held.close()
+    # 持锁期间读锁文件在 Windows 被 msvcrt 字节锁拒绝，释放后读
+    assert lock_path.read_text(encoding="utf-8").strip() == str(os.getpid())
 
 
 def test_instance_lock_contention_and_release(tmp_path: Path) -> None:
@@ -2532,11 +2540,12 @@ def test_instance_lock_contention_and_release(tmp_path: Path) -> None:
         other = acquire_instance_lock(tmp_path / "cfg2" / "instance.lock", env={})
         assert other is not None and other.held
         other.close()
-        assert lock_path.read_text(encoding="utf-8").strip() == str(os.getpid())
         if not sys.platform.startswith("win"):
             assert lock_path.stat().st_mode & 0o777 == 0o600
     finally:
         first.close()
+    # pid 落盘：持锁期间 Windows 读锁文件被拒，释放后核对
+    assert lock_path.read_text(encoding="utf-8").strip() == str(os.getpid())
     # 释放后可再取得（崩溃/退出不留死锁，锁文件保留不删）
     again = acquire_instance_lock(lock_path, env={})
     assert again is not None and again.held
@@ -3559,7 +3568,9 @@ def test_utf8_output_streams_switch_matrix() -> None:
     from src.backend.utils.inherited_state import ensure_utf8_output_streams
 
     raw = io.BytesIO()
-    ascii_stream = io.TextIOWrapper(raw, encoding="ascii", errors="strict")
+    ascii_stream = io.TextIOWrapper(
+        raw, encoding="ascii", errors="strict", newline="\n"
+    )
     assert ensure_utf8_output_streams((("stdout", ascii_stream),)) == ("stdout",)
     ascii_stream.write("中文跟打\n")
     ascii_stream.flush()
@@ -5832,7 +5843,6 @@ def test_wrong_mode_stdio_and_async_flag_matrix() -> None:
 
 def test_wrong_mode_stdio_launch_and_escape_hatch(tmp_path: Path) -> None:
     """ADR-777：只读 stdout 警告可见、只读 stderr 警告改道、O_ASYNC 不再杀进程。"""
-    import fcntl
     import os
     import shutil
     import signal
@@ -5842,6 +5852,8 @@ def test_wrong_mode_stdio_launch_and_escape_hatch(tmp_path: Path) -> None:
 
     if not getattr(os, "O_ASYNC", 0) or not hasattr(signal, "SIGIO"):
         return
+    import fcntl  # noqa: F401  # POSIX 专属，平台门控后才导入
+
     env = {**os.environ, "QT_QPA_PLATFORM": "offscreen"}
     # 只读 stdout 的 --help：退出 0、警告走 stderr 明说（不再静默假成功）
     ro_path = tmp_path / "ro.txt"
@@ -7106,6 +7118,13 @@ def _raise_os_error(cmd: str, args: list, exec_env: dict) -> None:
 def test_python_executable_env_launch_and_escape_hatch(tmp_path: Path) -> None:
     """ADR-784：PYTHONEXECUTABLE=/bin/false 时警告自重启播满；逃生开关原样崩。"""
     import os
+    import sys as _sys
+
+    if _sys.platform.startswith("win"):
+        # Windows 上 PYTHONEXECUTABLE=/bin/false 让解释器按 /bin
+        # 推前缀、进 main 前就找不到标准库，产品守卫无从介入；
+        # 判定逻辑由 matrix 用例三平台覆盖（ADR-893）
+        return
     import shutil
     import subprocess
     import sys

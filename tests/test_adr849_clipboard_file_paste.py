@@ -9,7 +9,6 @@
 """
 
 from pathlib import Path
-from urllib.request import pathname2url
 
 from src.backend.application.usecases.load_text_usecase import LoadTextUseCase
 from src.backend.integration import wayland_clipboard_reader as wl_mod
@@ -36,7 +35,9 @@ def _usecase(clipboard):
 
 
 def _file_url(path):
-    return "file://" + pathname2url(str(path))
+    # as_uri 三平台同口径；pathname2url 在 Windows 返回 ///C:/...
+    # 再拼 file:// 成五斜杠非法 URL（ADR-893 Windows CI 实测）
+    return Path(path).as_uri()
 
 
 def test_paste_txt_file_loads_content_not_path(tmp_path):

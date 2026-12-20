@@ -57,7 +57,7 @@ def test_every_busy_indicator_named_or_ignored():
     total = named = ignored = 0
     bare = []
     for path in sorted(SRC.rglob("*.qml")):
-        rel = str(path.relative_to(ROOT))
+        rel = path.relative_to(ROOT).as_posix()
         for lineno, body in _blocks(path):
             total += 1
             has_name = "Accessible.name:" in body

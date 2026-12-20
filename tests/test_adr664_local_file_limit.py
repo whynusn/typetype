@@ -175,7 +175,7 @@ class TestLocalFileSurfaces:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(b"x" * (SCRIPT_MAX_BYTES + 1))
         assert cache._read_cache("k") is None
-        path.write_text("print(1)\n", encoding="utf-8")
+        path.write_text("print(1)\n", encoding="utf-8", newline="\n")
         assert cache._read_cache("k") == "print(1)\n"
 
     def test_article_full_content_bounded_segment_still_works(

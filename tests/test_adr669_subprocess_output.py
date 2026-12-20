@@ -51,7 +51,11 @@ def test_stdout_exact_limit_ok_and_one_over_rejected() -> None:
 
 
 def test_stderr_flood_keeps_tail_and_success() -> None:
-    code = "import sys\nsys.stderr.write('y'*300000 + '\\nLASTLINE\\n')\nprint('[1]')"
+    code = (
+        "import sys\n"
+        "sys.stderr.buffer.write(b'y'*300000 + b'\\nLASTLINE\\n')\n"
+        "sys.stdout.buffer.write(b'[1]\\n')"
+    )
     result = _py(code, stderr_limit=4096)
     assert result.returncode == 0
     assert result.stdout == b"[1]\n"
@@ -61,7 +65,7 @@ def test_stderr_flood_keeps_tail_and_success() -> None:
 
 
 def test_stderr_within_limit_not_overflow() -> None:
-    result = _py("import sys; sys.stderr.write('warn\\n')")
+    result = _py("import sys; sys.stderr.buffer.write(b'warn\\n')")
     assert result.stderr == b"warn\n"
     assert result.stderr_overflow is False
 
@@ -83,7 +87,10 @@ def test_large_stdin_echo_roundtrip() -> None:
 
 
 def test_child_closing_stdin_early_is_not_error() -> None:
-    result = _py("print('hi')", input_bytes=b"x" * (1024 * 1024))
+    result = _py(
+        "import sys; sys.stdout.buffer.write(b'hi\\n')",
+        input_bytes=b"x" * (1024 * 1024),
+    )
     assert result.stdout == b"hi\n"
     assert result.returncode == 0
 
@@ -99,7 +106,7 @@ def test_spawn_failure_raises_oserror() -> None:
 
 
 def test_nonzero_returncode_preserved() -> None:
-    result = _py("import sys; sys.stderr.write('boom\\n'); sys.exit(3)")
+    result = _py("import sys; sys.stderr.buffer.write(b'boom\\n'); sys.exit(3)")
     assert result.returncode == 3
     assert result.stderr == b"boom\n"
 

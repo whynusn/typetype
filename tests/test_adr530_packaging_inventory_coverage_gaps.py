@@ -159,7 +159,9 @@ def test_unshipped_resources_with_subdir_skips_non_files(tmp_path):
     dead = inventory.unshipped_resource_files(tmp_path, includes)
     # 子目录本身不是文件（116 行生成器 is_file() 假侧）；已覆盖的
     # texts/t.txt 不列入（119 行 any() 真侧），只剩未覆盖的 full.ttf。
-    assert [str(p.relative_to(tmp_path)) for p in dead] == ["resources/fonts/full.ttf"]
+    assert [p.relative_to(tmp_path).as_posix() for p in dead] == [
+        "resources/fonts/full.ttf"
+    ]
 
 
 # C：JobInventory.total_bytes —— 缺失文件跳过（63 行生成器假侧）

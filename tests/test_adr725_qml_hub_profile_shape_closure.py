@@ -364,5 +364,5 @@ def test_every_array_check_also_accepts_bridge_v4sequence():
     for path in sorted([*root.rglob("*.qml"), *root.rglob("*.js")]):
         text = path.read_text(encoding="utf-8")
         if text.count("Array.isArray(") != text.count("[object V4Sequence]"):
-            offenders.append(str(path.relative_to(root)))
+            offenders.append(path.relative_to(root).as_posix())
     assert offenders == []

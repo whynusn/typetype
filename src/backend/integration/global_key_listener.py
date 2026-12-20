@@ -286,7 +286,9 @@ class GlobalKeyListener(QObject):
                     return path
                 real = os.path.realpath(path)
                 for name in os.listdir(by_id):
-                    target = os.path.join(by_id, name)
+                    # by-id 是 Linux 路径，恒用 / 拼接（Windows
+                    # os.path.join 会拼反斜杠，ADR-893）
+                    target = f"{by_id}/{name}"
                     if os.path.islink(target) and os.path.realpath(target) == real:
                         GlobalKeyListener._resolve_cache[path] = target
                         return target

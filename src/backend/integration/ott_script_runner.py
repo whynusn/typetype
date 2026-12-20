@@ -220,7 +220,9 @@ def _apply_landlock(script_dir: str) -> None:
     try:
         for path, access in paths.items():
             try:
-                parent_fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+                # O_DIRECTORY 在 Windows os 上不存在；本函数已门控
+                # Linux，getattr 只为钉平台的跨平台测试不裸崩
+                parent_fd = os.open(path, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
             except OSError:
                 continue
             try:

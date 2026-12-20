@@ -185,7 +185,7 @@ def build_inventory(root: Path) -> dict:
         },
         "drift": drift,
         "problems": problems,
-        "unshipped_resource_files": [str(p.relative_to(root)) for p in dead],
+        "unshipped_resource_files": [p.relative_to(root).as_posix() for p in dead],
         "unshipped_resource_bytes": sum(p.stat().st_size for p in dead),
     }
 

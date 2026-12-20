@@ -38,6 +38,18 @@ from src.backend.integration.ott_script_client import (
 )
 
 _SAFE_SOURCE = "def fetch_entries():\n    return []\n"
+
+
+@pytest.fixture(autouse=True)
+def _assume_linux(monkeypatch):
+    """凭据 fd 注入是 POSIX 路径：钉 linux 三平台真走（ADR-893）。
+
+    Windows 分支由 test_resolve_secrets_returns_none_on_win32
+    显式改钉 win32 覆盖（后钉覆盖先钉）。
+    """
+    monkeypatch.setattr(sys, "platform", "linux")
+
+
 _SCRIPT_URL = "https://example.com/s.py"
 
 
@@ -65,7 +77,9 @@ class _FakeRouter:
 
 def _write_cached_script(cache_dir: Path, url: str, source: str) -> None:
     cache_dir.mkdir(parents=True, exist_ok=True)
-    (cache_dir / f"{script_cache_key(url)}.py").write_text(source, encoding="utf-8")
+    (cache_dir / f"{script_cache_key(url)}.py").write_text(
+        source, encoding="utf-8", newline="\n"
+    )
 
 
 def _mock_http_client() -> MagicMock:
@@ -297,6 +311,8 @@ def test_is_owner_returns_false_when_stat_raises(monkeypatch) -> None:
     def _boom(self, *args, **kwargs):
         raise OSError("boom")
 
+    # Windows os 无 getuid 会先行回 True；补上 uid 让 stat 分支真走
+    monkeypatch.setattr(os, "getuid", lambda: 1000, raising=False)
     monkeypatch.setattr(Path, "stat", _boom)
     assert osc._is_owner(Path("/tmp/anything.py")) is False  # 284-285
 

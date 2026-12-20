@@ -40,7 +40,7 @@ def test_no_other_field_opts_in():
         (ROOT / "RinUI").rglob("*.qml")
     ):
         if "escapeClearEnabled: true" in path.read_text(encoding="utf-8"):
-            hits.append(str(path.relative_to(ROOT)))
+            hits.append(path.relative_to(ROOT).as_posix())
     assert sorted(hits) == [
         "src/qml/components/RepoEntriesPanel.qml",
         "src/qml/hub/HubRegistryDiscoveryDialog.qml",

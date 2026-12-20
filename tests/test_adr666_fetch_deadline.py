@@ -421,7 +421,7 @@ class TestSurfaceInventory:
                         "iter_lines",
                         "iter_raw",
                     ):
-                        rel = str(path.relative_to(ROOT))
+                        rel = path.relative_to(ROOT).as_posix()
                         found[rel] = path.read_text(encoding="utf-8")
         assert set(found) == set(self.EXPECTED), set(found) ^ set(self.EXPECTED)
         for rel, marker in self.EXPECTED.items():
