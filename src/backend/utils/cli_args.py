@@ -76,6 +76,7 @@ from .import_expand import (
     LYRICS_SUFFIXES,
     MAIL_SUFFIXES,
     MARKUP_SUFFIXES,
+    MIDI_SUFFIXES,
     NOTEBOOK_SUFFIXES,
     OUTLINE_SUFFIXES,
     OFFICE_SUFFIXES,
@@ -206,7 +207,8 @@ def usage_text(version: str) -> str:
         "  （至多 20 个）、\n"
         "  标记文本 .tex/.org/.rst/.adoc/.asciidoc 抽正文为文本\n"
         "  （至多 20 个）、\n"
-        "  剧本 .fountain/.fdx 抽场景与对白为文本（至多 20 个）\n"
+        "  剧本 .fountain/.fdx 抽场景与对白为文本（至多 20 个）、\n"
+        "  MIDI .mid/.midi/.kar 抽歌词为文本（至多 20 个）\n"
         "  （路径或 file 地址），启动后按拖放同路分组导入；也可给\n"
         "  仓库订阅链接（GitHub/Gitee/GitLab 仓库或 ott-repo.json\n"
         "  地址，至多 20 个），启动后逐个打开添加订阅并预览，\n"
@@ -529,6 +531,18 @@ def _open_arg_kind(
                 "（.fountain/.fdx 抽场景/动作/对白，损坏或只有标题页/注释的剧本读不出文字）"
             )
         return "screenplay", None
+    if lowered.endswith(MIDI_SUFFIXES):
+        # ADR-895：MIDI 与剧本同口径预扫分
+        # 类单点，无歌词/坏文件明说退出。
+        document = Path(path)
+        if not document.is_absolute():
+            document = document.resolve()
+        if not classify_import_urls([document.as_uri()]):
+            return "", (
+                f"MIDI 文件里没有可导入的文本: {_echo(arg)}"
+                "（.mid/.midi/.kar 抽歌词，损坏或只有乐器轨/没有歌词事件的 MIDI 读不出文字）"
+            )
+        return "midi", None
     single_kind, _inner = single_compressed_kind(path)
     if single_kind:
         # ADR-868：单文件压缩预扫分类单点解压，坏流
@@ -548,7 +562,7 @@ def _open_arg_kind(
             return kind, None
     return "", (
         f"不支持的文件类型: {_echo(arg)}"
-        "（只支持 .txt/.md/.markdown 文本、.ttf/.otf/.ttc 字体、.json 快照、.epub 电子书、.docx/.odt/.pptx/.xlsx/.odp/.ods 办公文档、.html/.htm/.xhtml 网页、.rtf 富文本、.pdf、.srt/.vtt/.ass/.ssa/.ttml/.dfxp/.sbv/.smi/.sami 字幕、.lrc 歌词、.csv/.tsv 表格、.eml/.mbox 邮件、.fb2 电子书、.mhtml/.mht 网页存档、.ipynb 笔记本、.xmind/.mm/.opml 大纲/思维导图、.po/.pot 翻译文件、.bib/.ris/.nbib 文献库、.ics/.ical/.vcf/.vcard 日历/名片、.tex/.org/.rst/.adoc/.asciidoc 标记文本、.fountain/.fdx 剧本、文件夹或压缩包）"
+        "（只支持 .txt/.md/.markdown 文本、.ttf/.otf/.ttc 字体、.json 快照、.epub 电子书、.docx/.odt/.pptx/.xlsx/.odp/.ods 办公文档、.html/.htm/.xhtml 网页、.rtf 富文本、.pdf、.srt/.vtt/.ass/.ssa/.ttml/.dfxp/.sbv/.smi/.sami 字幕、.lrc 歌词、.csv/.tsv 表格、.eml/.mbox 邮件、.fb2 电子书、.mhtml/.mht 网页存档、.ipynb 笔记本、.xmind/.mm/.opml 大纲/思维导图、.po/.pot 翻译文件、.bib/.ris/.nbib 文献库、.ics/.ical/.vcf/.vcard 日历/名片、.tex/.org/.rst/.adoc/.asciidoc 标记文本、.fountain/.fdx 剧本、.mid/.midi/.kar MIDI 歌词、文件夹或压缩包）"
     )
 
 
@@ -616,6 +630,7 @@ def evaluate_cli_args(
                 "calendarcard",
                 "markup",
                 "screenplay",
+                "midi",
             )
             else MAX_OPEN_REPOS
             if kind == "repo"
@@ -661,6 +676,8 @@ def evaluate_cli_args(
                 if kind == "markup"
                 else "剧本文件"
                 if kind == "screenplay"
+                else "MIDI 文件"
+                if kind == "midi"
                 else _KIND_LABELS[kind]
             )
             return _error(

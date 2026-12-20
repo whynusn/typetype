@@ -362,6 +362,10 @@ MARKUP_SUFFIXES = (".tex", ".org", ".rst", ".adoc", ".asciidoc")
 # Final Draft XML 容器装场景/动作/对白，
 # stdlib 手写有界解析零依赖抽正文。
 SCREENPLAY_SUFFIXES = (".fountain", ".fdx")
+# MIDI 卡拉OK后缀（ADR-895）：SMF 容器装
+# 歌词/文本 meta 事件, stdlib 手写有界
+# 解析零依赖抽歌词。
+MIDI_SUFFIXES = (".mid", ".midi", ".kar")
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -575,6 +579,12 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # ADR-887：夹内剧本同顶层口径展
                 # 开，抽出的正文占原文件位置。
                 for member_kind, member_url in _expand_screenplay(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(MIDI_SUFFIXES):
+                # ADR-895：夹内 MIDI 同顶层口径
+                # 展开，抽出的歌词占原文件位置。
+                for member_kind, member_url in _expand_midi(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -5296,6 +5306,244 @@ def _expand_screenplay(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "剧本", lines)
 
 
+# ADR-895：MIDI 卡拉OK (.mid/.midi/.kar)
+# 抽歌词。轨数/事件/行数/抽出文字封顶与
+# 剧本同口径; 副歌重复是原文, 不去重。
+_MAX_MIDI_TRACKS = 256
+_MAX_MIDI_EVENTS = 1_000_000
+_MAX_MIDI_LINES = 100_000
+_MAX_MIDI_TEXT_CHARS = 16_000_000
+
+
+def _midi_finish(lines: list[str]) -> list[str]:
+    """MIDI 抽出行收口: 折叠空行、封顶、去首尾空。"""
+    out: list[str] = []
+    total = 0
+    for line in lines:
+        line = line.rstrip()
+        if not line.strip():
+            if out and out[-1]:
+                out.append("")
+            continue
+        total += len(line) + 1
+        if total > _MAX_MIDI_TEXT_CHARS or len(out) >= _MAX_MIDI_LINES:
+            break
+        out.append(line)
+    while out and not out[-1]:
+        out.pop()
+    if not any(line.strip() for line in out):
+        return []
+    return out
+
+
+def _midi_vlq(data: bytes, pos: int, end: int) -> tuple[int, int] | None:
+    """SMF 变长量 (至多 4 字节) -> (值, 新位置), 坏形回 None。"""
+    value = 0
+    for _ in range(4):
+        if pos >= end:
+            return None
+        byte = data[pos]
+        pos += 1
+        value = (value << 7) | (byte & 0x7F)
+        if not byte & 0x80:
+            return value, pos
+    return None
+
+
+def _midi_decode(raw: bytes) -> str:
+    """歌词事件字节 -> 文字 (逐事件解码)。
+
+    编码走 decode_local_text 本地文本单点
+    (UTF-8 -> gb18030, 中文 KAR 常见 GBK);
+    两者都失败回落 latin-1 保字形不丢整行。
+    逐事件解码而非拼字节后解: GBK 尾字节可
+    为反斜杠, 拼字节再切换段标记会切坏汉字。
+    """
+    try:
+        return decode_local_text(raw).replace(chr(0), "")
+    except UnicodeDecodeError:
+        return raw.decode("latin-1").replace(chr(0), "")
+
+
+def _midi_track_texts(
+    data: bytes, start: int, end: int, budget: list[int]
+) -> list[tuple[int, int, bytes]]:
+    """一轨 -> [(tick, meta 类型, 原始字节)] (只收文本/歌词)。
+
+    有界手写 SMF 事件解析: delta 变长量、
+    running status、通道消息按类跳数据字节
+    (C/D 类 1 字节、其余 2 字节)、SysEx 与
+    其余 meta 按长度跳过。坏形 (变长量超 4
+    字节、截断、无 running status 的数据字
+    节、SMF 不该出现的系统消息) 停本轨,
+    已收歌词保留不丢。事件预算全文件共享。
+    """
+    found: list[tuple[int, int, bytes]] = []
+    pos = start
+    tick = 0
+    running: int | None = None
+    while pos < end:
+        if budget[0] <= 0:
+            break
+        budget[0] -= 1
+        delta = _midi_vlq(data, pos, end)
+        if delta is None:
+            break
+        tick += delta[0]
+        pos = delta[1]
+        if pos >= end:
+            break
+        byte = data[pos]
+        if byte & 0x80:
+            status = byte
+            pos += 1
+            running = status if status < 0xF0 else None
+        elif running is not None:
+            status = running
+        else:
+            break
+        if status == 0xFF:
+            if pos >= end:
+                break
+            meta_type = data[pos]
+            pos += 1
+            length = _midi_vlq(data, pos, end)
+            if length is None or pos + length[0] > end:
+                break
+            pos = length[1]
+            payload = data[pos : pos + length[0]]
+            pos += length[0]
+            if meta_type in (0x01, 0x05):
+                found.append((tick, meta_type, payload))
+            elif meta_type == 0x2F:
+                break
+        elif status in (0xF0, 0xF7):
+            length = _midi_vlq(data, pos, end)
+            if length is None:
+                break
+            pos = length[1] + length[0]
+            if pos > end:
+                break
+        elif 0x80 <= status <= 0xEF:
+            pos += 1 if status >> 4 in (0xC, 0xD) else 2
+            if pos > end:
+                break
+        else:
+            break
+    return found
+
+
+def _midi_lines(data: bytes) -> list[str]:
+    """SMF 字节 -> 标题+歌词行。
+
+    头不是 MThd / format 不在 0/1/2 不冒充。
+    歌词事件 (meta 0x05) 优先; 全无才回落
+    KAR 文本事件 (meta 0x01), 其中 @ 头跳
+    过、@T 作标题行。版权/轨名/乐器名/段落
+    标记 meta 不进。音节逐事件拼接: 斜杠换
+    行、反斜杠换段 (空一行)、事件内换行同
+    换行; 音节尾连字符是拼接标记剥掉。多
+    轨按 tick 合并 (对唱两轨同序), format
+    2 各轨是独立歌曲按轨序。只有标题/头没
+    有歌词回 [] (纯乐器 MIDI 不冒充)。
+    """
+    if len(data) < 14 or data[:4] != b"MThd":
+        return []
+    header_len = int.from_bytes(data[4:8], "big")
+    if header_len < 6:
+        return []
+    fmt = int.from_bytes(data[8:10], "big")
+    if fmt not in (0, 1, 2):
+        return []
+    pos = 8 + header_len
+    budget = [_MAX_MIDI_EVENTS]
+    events: list[tuple[int, int, int, bytes]] = []
+    tracks = 0
+    chunks = 0
+    while pos + 8 <= len(data) and chunks < 1024:
+        chunks += 1
+        chunk_type = data[pos : pos + 4]
+        chunk_len = int.from_bytes(data[pos + 4 : pos + 8], "big")
+        start = pos + 8
+        end = min(start + chunk_len, len(data))
+        if chunk_type == b"MTrk" and tracks < _MAX_MIDI_TRACKS:
+            for tick, meta_type, payload in _midi_track_texts(data, start, end, budget):
+                events.append((tracks, tick, meta_type, payload))
+            tracks += 1
+        pos = start + chunk_len
+        if end >= len(data):
+            break
+    if fmt == 2:
+        events.sort(key=lambda item: (item[0], item[1]))
+    else:
+        events.sort(key=lambda item: (item[1], item[0]))
+    lyrics = [payload for _t, _tick, kind, payload in events if kind == 0x05]
+    title = ""
+    if any(_midi_decode(payload).strip(" /" + chr(92)) for payload in lyrics):
+        fragments = [_midi_decode(payload) for payload in lyrics]
+    else:
+        fragments = []
+        for _t, _tick, kind, payload in events:
+            if kind != 0x01:
+                continue
+            text = _midi_decode(payload)
+            stripped = text.strip()
+            if stripped.startswith("@") and len(stripped) > 1:
+                if stripped[1] in "Tt" and not title:
+                    title = stripped[2:].strip()
+                continue
+            fragments.append(text)
+    lines: list[str] = []
+    current = ""
+    for fragment in fragments:
+        for ch in fragment:
+            if ch == "/":
+                lines.append(current)
+                current = ""
+            elif ch == chr(92):
+                lines.append(current)
+                lines.append("")
+                current = ""
+            elif ch in chr(13) + chr(10):
+                if current:
+                    lines.append(current)
+                    current = ""
+            else:
+                if current.endswith("-") and not ch.isspace():
+                    current = current[:-1]
+                current += ch
+    lines.append(current)
+    body = _midi_finish(lines)
+    if not body:
+        return []
+    head = [title] if title and title != body[0] else []
+    return _midi_finish(head + ([""] if head else []) + body)
+
+
+def _expand_midi(document: Path) -> list[tuple[str, str]]:
+    """展开一个 MIDI -> [(text, URL)]。
+
+    与剧本同缓存/封顶口径 (ADR-895): 歌词
+    抽成单个纯文本 .txt 进
+    typetype-import-midi 缓存, 乐器轨/版权/
+    轨名不进正文。坏文件/无歌词/超 64MiB
+    回 [], 调用方按空包承接。
+    """
+    if document.suffix.lower() not in MIDI_SUFFIXES:
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-midi")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_MEMBER_BYTES)
+    except OSError:
+        return []
+    return _finish_text_extract(document, cache, "歌词", _midi_lines(data))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -5523,6 +5771,16 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_screenplay(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(MIDI_SUFFIXES):
+            # ADR-895：MIDI 歌词抽成单个文本
+            # 进文本组（占原文件在队列中的位
+            # 置）；不存在的无从展开、不按后
+            # 缀照收（同电子书）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_midi(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:

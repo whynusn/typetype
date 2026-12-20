@@ -911,6 +911,7 @@
 | 892 | [Windows CI 收口（一）——摘要超时掩盖 + 超长参数 id + 路径口径](./892-windows-ci-closure-part1.md) | 2026-12-20 | accepted |
 | 893 | [Windows CI 收口（二）——剩余失败逐类 + 子集字体真 TTF](./893-windows-ci-closure-part2.md) | 2026-12-20 | accepted |
 | 894 | [CI 收口（三）——三平台残余失败逐类](./894-ci-closure-part3.md) | 2026-12-21 | accepted |
+| 895 | [.mid/.midi/.kar MIDI 卡拉OK抽歌词导入](./895-midi-lyrics-import.md) | 2026-12-21 | accepted |
 
 ---
 
