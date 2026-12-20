@@ -75,6 +75,7 @@ from .import_expand import (
     GETTEXT_SUFFIXES,
     LYRICS_SUFFIXES,
     MAIL_SUFFIXES,
+    MARKUP_SUFFIXES,
     NOTEBOOK_SUFFIXES,
     OUTLINE_SUFFIXES,
     OFFICE_SUFFIXES,
@@ -201,6 +202,8 @@ def usage_text(version: str) -> str:
         "  翻译文件 .po/.pot 抽原文与译文为文本（至多 20 个）、\n"
         "  文献库 .bib/.ris/.nbib 抽题名与摘要为文本（至多 20 个）、\n"
         "  日历/名片 .ics/.ical/.vcf/.vcard 抽标题与说明为文本\n"
+        "  （至多 20 个）、\n"
+        "  标记文本 .tex/.org/.rst/.adoc/.asciidoc 抽正文为文本\n"
         "  （至多 20 个）\n"
         "  （路径或 file 地址），启动后按拖放同路分组导入；也可给\n"
         "  仓库订阅链接（GitHub/Gitee/GitLab 仓库或 ott-repo.json\n"
@@ -499,6 +502,19 @@ def _open_arg_kind(
                 "（.ics/.ical/.vcf/.vcard 抽标题/地点/说明/姓名/机构，损坏或只有时间/邮箱/电话的日历名片读不出文字）"
             )
         return "calendarcard", None
+    if lowered.endswith(MARKUP_SUFFIXES):
+        # ADR-886：标记文本与日历名片同口径
+        # 预扫分类单点，无正文/坏文件明说
+        # 退出。
+        document = Path(path)
+        if not document.is_absolute():
+            document = document.resolve()
+        if not classify_import_urls([document.as_uri()]):
+            return "", (
+                f"标记文本里没有可导入的文本: {_echo(arg)}"
+                "（.tex/.org/.rst/.adoc/.asciidoc 抽标题/段落/列表，损坏或只有注释/代码/指令的标记文本读不出文字）"
+            )
+        return "markup", None
     single_kind, _inner = single_compressed_kind(path)
     if single_kind:
         # ADR-868：单文件压缩预扫分类单点解压，坏流
@@ -518,7 +534,7 @@ def _open_arg_kind(
             return kind, None
     return "", (
         f"不支持的文件类型: {_echo(arg)}"
-        "（只支持 .txt/.md/.markdown 文本、.ttf/.otf/.ttc 字体、.json 快照、.epub 电子书、.docx/.odt/.pptx/.xlsx/.odp/.ods 办公文档、.html/.htm/.xhtml 网页、.rtf 富文本、.pdf、.srt/.vtt/.ass/.ssa/.ttml/.dfxp/.sbv/.smi/.sami 字幕、.lrc 歌词、.csv/.tsv 表格、.eml/.mbox 邮件、.fb2 电子书、.mhtml/.mht 网页存档、.ipynb 笔记本、.xmind/.mm/.opml 大纲/思维导图、.po/.pot 翻译文件、.bib/.ris/.nbib 文献库、.ics/.ical/.vcf/.vcard 日历/名片、文件夹或压缩包）"
+        "（只支持 .txt/.md/.markdown 文本、.ttf/.otf/.ttc 字体、.json 快照、.epub 电子书、.docx/.odt/.pptx/.xlsx/.odp/.ods 办公文档、.html/.htm/.xhtml 网页、.rtf 富文本、.pdf、.srt/.vtt/.ass/.ssa/.ttml/.dfxp/.sbv/.smi/.sami 字幕、.lrc 歌词、.csv/.tsv 表格、.eml/.mbox 邮件、.fb2 电子书、.mhtml/.mht 网页存档、.ipynb 笔记本、.xmind/.mm/.opml 大纲/思维导图、.po/.pot 翻译文件、.bib/.ris/.nbib 文献库、.ics/.ical/.vcf/.vcard 日历/名片、.tex/.org/.rst/.adoc/.asciidoc 标记文本、文件夹或压缩包）"
     )
 
 
@@ -584,6 +600,7 @@ def evaluate_cli_args(
                 "gettext",
                 "bibliography",
                 "calendarcard",
+                "markup",
             )
             else MAX_OPEN_REPOS
             if kind == "repo"
@@ -625,6 +642,8 @@ def evaluate_cli_args(
                 if kind == "bibliography"
                 else "日历/名片文件"
                 if kind == "calendarcard"
+                else "标记文本文件"
+                if kind == "markup"
                 else _KIND_LABELS[kind]
             )
             return _error(

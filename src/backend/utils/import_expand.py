@@ -354,6 +354,10 @@ BIBLIOGRAPHY_SUFFIXES = (".bib", ".ris", ".nbib")
 # 条目容器装标题/地点/说明/姓名/机构，
 # stdlib 手写有界解析零依赖抽文字。
 CALENDAR_CARD_SUFFIXES = (".ics", ".ical", ".vcf", ".vcard")
+# 标记文本后缀（ADR-886）：LaTeX/Org/RST/
+# AsciiDoc 容器装标题/段落/列表，stdlib
+# 手写有界解析零依赖抽正文。
+MARKUP_SUFFIXES = (".tex", ".org", ".rst", ".adoc", ".asciidoc")
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -555,6 +559,12 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 径展开，抽出的条目文字占原文件
                 # 位置。
                 for member_kind, member_url in _expand_calendar_card(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(MARKUP_SUFFIXES):
+                # ADR-886：夹内标记文本同顶层口
+                # 径展开，抽出的正文占原文件位置。
+                for member_kind, member_url in _expand_markup(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -4576,6 +4586,469 @@ def _expand_calendar_card(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "日历名片", _calendar_card_lines(text))
 
 
+# ADR-886：标记文本（LaTeX/Org/RST/AsciiDoc）
+# 抽正文。行数/抽出文字封顶与文献库同口径；
+# 正文重复段落是原文，不做逐行去重。
+_MAX_MARKUP_LINES = 100_000
+_MAX_MARKUP_TEXT_CHARS = 16_000_000
+
+
+def _markup_finish(lines: list[str]) -> list[str]:
+    """标记抽出行收口：折叠空行、封顶、去首尾空。"""
+    out: list[str] = []
+    total = 0
+    for line in lines:
+        line = line.rstrip()
+        if not line.strip():
+            if out and out[-1]:
+                out.append("")
+            continue
+        total += len(line) + 1
+        if total > _MAX_MARKUP_TEXT_CHARS or len(out) >= _MAX_MARKUP_LINES:
+            break
+        out.append(line)
+    while out and not out[-1]:
+        out.pop()
+    if not any(line.strip() for line in out):
+        return []
+    return out
+
+
+_TEX_DROP_ARG_COMMANDS = {
+    "label",
+    "ref",
+    "eqref",
+    "pageref",
+    "autoref",
+    "cref",
+    "Cref",
+    "cite",
+    "citep",
+    "citet",
+    "citeauthor",
+    "citeyear",
+    "parencite",
+    "textcite",
+    "includegraphics",
+    "input",
+    "include",
+    "bibliography",
+    "bibliographystyle",
+    "addbibresource",
+    "usepackage",
+    "documentclass",
+    "setlength",
+    "addtolength",
+    "color",
+    "definecolor",
+    "hypersetup",
+    "addcontentsline",
+    "index",
+    "glsadd",
+    "url",
+    "path",
+    "verb",
+    "begin",
+    "end",
+    "vspace",
+    "hspace",
+    "rule",
+    "raisebox",
+}
+_TEX_GREEK = {
+    "alpha": "α",
+    "beta": "β",
+    "gamma": "γ",
+    "delta": "δ",
+    "epsilon": "ε",
+    "theta": "θ",
+    "lambda": "λ",
+    "mu": "μ",
+    "pi": "π",
+    "sigma": "σ",
+    "phi": "φ",
+    "omega": "ω",
+    "infty": "∞",
+    "times": "×",
+    "leq": "≤",
+    "geq": "≥",
+    "neq": "≠",
+    "approx": "≈",
+    "pm": "±",
+    "cdot": "·",
+}
+_TEX_SKIP_ENVS = {
+    "verbatim",
+    "lstlisting",
+    "minted",
+    "comment",
+    "equation",
+    "equation*",
+    "align",
+    "align*",
+    "gather",
+    "gather*",
+    "multline",
+    "multline*",
+    "displaymath",
+    "tikzpicture",
+    "thebibliography",
+}
+
+
+def _tex_inline(text: str) -> str:
+    """LaTeX 行内标记 → 纯文本（命令取文字参数）。"""
+    protected: dict[str, str] = {}
+
+    def protect(match: re.Match) -> str:
+        key = f"\x00{len(protected)}\x00"
+        protected[key] = match.group(1)
+        return key
+
+    text = re.sub(r"\\([%&#_$^{}~\\])", protect, text)
+    text = re.sub(r"\\href\{[^{}]*\}\{([^{}]*)\}", r"\1", text)
+    for _ in range(8):
+        changed = re.sub(
+            r"\\([A-Za-z@]+)\*?(?:\[[^\]]*\])?\{([^{}]*)\}",
+            lambda m: "" if m.group(1) in _TEX_DROP_ARG_COMMANDS else m.group(2),
+            text,
+        )
+        if changed == text:
+            break
+        text = changed
+    text = re.sub(
+        r"\\([A-Za-z@]+)\*?",
+        lambda m: _TEX_GREEK.get(m.group(1), ""),
+        text,
+    )
+    text = text.replace("---", "—").replace("--", "–")
+    text = text.replace("``", "“").replace("''", "”")
+    text = text.replace("~", " ").replace("$", "")
+    text = text.replace("{", "").replace("}", "")
+    for key, value in protected.items():
+        text = text.replace(key, " " if value == "\\" else value)
+    return " ".join(text.split()) if "\t" not in text else text.strip()
+
+
+def _tex_lines(text: str) -> list[str]:
+    raw_lines = text.splitlines()
+    has_document = any(r"\begin{document}" in line for line in raw_lines)
+    lines: list[str] = []
+    head: list[str] = []
+    in_document = not has_document
+    skip_env = ""
+    in_display_math = False
+    in_tabular = False
+    for raw in raw_lines:
+        line = re.sub(r"(?<!\\)%.*$", "", raw).rstrip()
+        stripped = line.strip()
+        if not in_document:
+            match = re.match(r"\\(title|author)\{(.+)\}\s*$", stripped)
+            if match:
+                value = _tex_inline(match.group(2))
+                if value:
+                    head.append(value)
+            if r"\begin{document}" in line:
+                in_document = True
+            continue
+        if r"\end{document}" in line:
+            break
+        if skip_env:
+            if f"\\end{{{skip_env}}}" in line:
+                skip_env = ""
+            continue
+        if in_display_math:
+            if "$$" in line or r"\]" in line:
+                in_display_math = False
+            continue
+        begin = re.search(r"\\begin\{([^}]+)\}", line)
+        if begin and begin.group(1) in _TEX_SKIP_ENVS:
+            if f"\\end{{{begin.group(1)}}}" not in line:
+                skip_env = begin.group(1)
+            continue
+        if stripped in ("$$", r"\["):
+            in_display_math = True
+            continue
+        if begin and begin.group(1).startswith(("tabular", "array")):
+            in_tabular = True
+            line = re.sub(r"\\begin\{[^}]+\}(?:\{[^{}]*\})?", "", line)
+            stripped = line.strip()
+            if not stripped:
+                continue
+        if r"\end{tabular}" in line or r"\end{array}" in line:
+            in_tabular = False
+            line = re.sub(r"\\end\{(?:tabular|array)\}", "", line)
+            stripped = line.strip()
+            if not stripped:
+                continue
+        line = re.sub(r"\\(?:begin|end)\{[^}]+\}(?:\[[^\]]*\])?", "", line)
+        line = re.sub(r"\\item(?:\[([^\]]*)\])?", r"\1 ", line)
+        line = line.replace(r"\hline", "").replace(r"\cline", "")
+        if in_tabular:
+            for row in re.split(r"\\\\", line):
+                cells = [_tex_inline(cell) for cell in row.split("&")]
+                cells = [cell for cell in cells if cell]
+                if cells:
+                    lines.append("\t".join(cells))
+            continue
+        cleaned = _tex_inline(line.replace("\\\\", " "))
+        lines.append(cleaned)
+    return _markup_finish(head + lines)
+
+
+def _org_inline(text: str) -> str:
+    text = re.sub(r"\[\[[^\]]*\]\[([^\]]*)\]\]", r"\1", text)
+    text = re.sub(r"\[\[[^\]]*\]\]", "", text)
+    text = re.sub(r"\[fn:[^\]]*\]", "", text)
+    text = re.sub(r"[<\[]\d{4}-\d{2}-\d{2}[^>\]]*[>\]]", "", text)
+    text = re.sub(r"(?<![\w*])\*([^*]+)\*(?![\w*])", r"\1", text)
+    text = re.sub(r"(?<![\w/])/([^/\s][^/]*)/(?![\w/])", r"\1", text)
+    text = re.sub(r"(?<![\w_])_([^_]+)_(?![\w_])", r"\1", text)
+    text = re.sub(r"(?<![\w+])\+([^+]+)\+(?![\w+])", r"\1", text)
+    text = re.sub(r"[~=]([^~=]+)[~=]", r"\1", text)
+    return re.sub(r"\s+([，。；：！？、])", r"\1", text).strip()
+
+
+def _org_lines(text: str) -> list[str]:
+    lines: list[str] = []
+    skip_block = ""
+    in_drawer = False
+    for raw in text.splitlines():
+        stripped = raw.strip()
+        upper = stripped.upper()
+        if skip_block:
+            if upper.startswith(f"#+END_{skip_block}"):
+                skip_block = ""
+            continue
+        if in_drawer:
+            if upper == ":END:":
+                in_drawer = False
+            continue
+        begin = re.match(r"#\+BEGIN_(\w+)", upper)
+        if begin:
+            if begin.group(1) in ("SRC", "EXAMPLE", "EXPORT", "COMMENT"):
+                skip_block = begin.group(1)
+            continue
+        if upper.startswith("#+END_"):
+            continue
+        keyword = re.match(r"#\+(TITLE|AUTHOR):\s*(.+)$", stripped, re.I)
+        if keyword:
+            value = _org_inline(keyword.group(2))
+            if value:
+                lines.append(value)
+            continue
+        if stripped.startswith("#+") or stripped.startswith("# "):
+            continue
+        if re.match(r":[A-Za-z][\w-]*:$", stripped):
+            in_drawer = True
+            continue
+        if re.match(r"(SCHEDULED|DEADLINE|CLOSED):", stripped):
+            continue
+        heading = re.match(r"\*+\s+(.+)$", stripped)
+        if heading:
+            title = re.sub(r"^(TODO|DONE|NEXT|WAITING)\s+", "", heading.group(1))
+            title = re.sub(r"\[#[A-Z]\]\s*", "", title)
+            title = re.sub(r"\s+:[A-Za-z0-9_@:]+:\s*$", "", title)
+            lines.append(_org_inline(title))
+            continue
+        if re.match(r"-{5,}$", stripped):
+            continue
+        if stripped.startswith("|"):
+            if re.match(r"\|[-+| ]+\|?$", stripped):
+                continue
+            cells = [_org_inline(c) for c in stripped.strip("|").split("|")]
+            cells = [c for c in cells if c]
+            if cells:
+                lines.append("\t".join(cells))
+            continue
+        item = re.sub(r"^(?:[-+]|\d+[.)])\s+", "", stripped)
+        item = re.sub(r"^\[[ Xx-]\]\s+", "", item)
+        item = re.sub(r"^\[fn:[^\]]+\]\s+", "", item)
+        lines.append(_org_inline(item) if item else "")
+    return _markup_finish(lines)
+
+
+def _rst_inline(text: str) -> str:
+    text = re.sub(r"``([^`]+)``", r"\1", text)
+    text = re.sub(r":[\w-]+:`([^`]+)`", r"\1", text)
+    text = re.sub(r"`([^`<>]+)\s*<[^`>]*>`__?", r"\1", text)
+    text = re.sub(r"`([^`]+)`__?", r"\1", text)
+    text = re.sub(r"\*\*([^*]+)\*\*", r"\1", text)
+    text = re.sub(r"\*([^*]+)\*", r"\1", text)
+    text = re.sub(r"\[[\w-]+\]_", "", text)
+    text = re.sub(r"\|([^|]+)\|", r"\1", text)
+    text = re.sub(r"\\([*_`\\])", r"\1", text)
+    return re.sub(r"\s+([，。；：！？、])", r"\1", text).strip()
+
+
+_RST_ADMONITIONS = {"note", "warning", "tip", "important", "caution", "attention"}
+
+
+def _rst_lines(text: str) -> list[str]:
+    lines: list[str] = []
+    skip_indent: int | None = None
+    literal_indent: int | None = None
+    for raw in text.splitlines():
+        stripped = raw.strip()
+        indent = len(raw) - len(raw.lstrip())
+        if skip_indent is not None:
+            if not stripped or indent > skip_indent:
+                continue
+            skip_indent = None
+        if literal_indent is not None:
+            if not stripped or indent > literal_indent:
+                continue
+            literal_indent = None
+        if not stripped:
+            lines.append("")
+            continue
+        if re.match(r"([=\-~^\"'#_*+])\1{2,}$", stripped):
+            continue
+        if re.match(r"\+[-=+]+\+$", stripped):
+            continue
+        directive = re.match(r"\.\.\s+([\w-]+)::\s*(.*)$", stripped)
+        if directive:
+            if directive.group(1).lower() in _RST_ADMONITIONS:
+                if directive.group(2):
+                    lines.append(_rst_inline(directive.group(2)))
+            else:
+                skip_indent = indent
+            continue
+        footnote = re.match(r"\.\.\s+\[[\w-]+\]\s+(.+)$", stripped)
+        if footnote:
+            lines.append(_rst_inline(footnote.group(1)))
+            continue
+        if stripped.startswith(".."):
+            skip_indent = indent
+            continue
+        if stripped.startswith("|") and stripped.endswith("|"):
+            cells = [_rst_inline(c) for c in stripped.strip("|").split("|")]
+            cells = [c for c in cells if c]
+            if cells:
+                lines.append("\t".join(cells))
+            continue
+        field = re.match(r":[\w -]+:\s+(.+)$", stripped)
+        if field:
+            lines.append(_rst_inline(field.group(1)))
+            continue
+        item = re.sub(r"^(?:[-*+]|\d+[.)]|#\.)\s+", "", stripped)
+        if item.endswith("::"):
+            item = item[:-1]
+            literal_indent = indent
+        lines.append(_rst_inline(item))
+    return _markup_finish(lines)
+
+
+def _adoc_inline(text: str) -> str:
+    text = re.sub(r"(?:link|xref):[^\[]*\[([^\]]*)\]", r"\1", text)
+    text = re.sub(r"https?://\S+\[([^\]]*)\]", r"\1", text)
+    text = re.sub(r"<<[^,>]+,([^>]+)>>", r"\1", text)
+    text = re.sub(r"<<[^>]+>>", "", text)
+    text = re.sub(r"\[\[[^\]]+\]\]", "", text)
+    text = re.sub(r"footnote:\[([^\]]*)\]", r"\1", text)
+    text = re.sub(r"\*([^*]+)\*", r"\1", text)
+    text = re.sub(r"(?<![\w_])_([^_]+)_(?![\w_])", r"\1", text)
+    text = re.sub(r"`([^`]+)`", r"\1", text)
+    text = re.sub(r"#([^#]+)#", r"\1", text)
+    text = re.sub(r"https?://\S+", "", text)
+    return re.sub(r"\s+([，。；：！？、])", r"\1", text).strip()
+
+
+_ADOC_SKIP_BLOCKS = {"----", "....", "++++", "////"}
+_ADOC_KEEP_BLOCKS = {"____", "****", "====", "--"}
+
+
+def _adoc_lines(text: str) -> list[str]:
+    lines: list[str] = []
+    skip_block = ""
+    in_table = False
+    for raw in text.splitlines():
+        stripped = raw.strip()
+        if skip_block:
+            if stripped == skip_block:
+                skip_block = ""
+            continue
+        if stripped in _ADOC_SKIP_BLOCKS:
+            skip_block = stripped
+            continue
+        if stripped in _ADOC_KEEP_BLOCKS:
+            continue
+        if stripped == "|===":
+            in_table = not in_table
+            continue
+        if stripped.startswith("//"):
+            continue
+        if re.match(r":[\w-]+:(\s.*)?$", stripped):
+            continue
+        if re.match(
+            r"(?:image|video|audio|include|toc|ifdef|ifndef|endif)::", stripped
+        ):
+            continue
+        if re.match(r"^\[.*\]$", stripped):
+            continue
+        heading = re.match(r"=+\s+(.+)$", stripped)
+        if heading:
+            lines.append(_adoc_inline(heading.group(1)))
+            continue
+        if re.match(r"\.[^\s.].*$", stripped) and not stripped.startswith(".."):
+            lines.append(_adoc_inline(stripped[1:]))
+            continue
+        if in_table and stripped.startswith("|"):
+            cells = [_adoc_inline(c) for c in stripped.lstrip("|").split("|")]
+            cells = [c for c in cells if c]
+            if cells:
+                lines.append("\t".join(cells))
+            continue
+        admonition = re.match(
+            r"(?:NOTE|TIP|WARNING|IMPORTANT|CAUTION):\s+(.+)$", stripped
+        )
+        if admonition:
+            lines.append(_adoc_inline(admonition.group(1)))
+            continue
+        item = re.sub(r"^(?:\*+|\.+|-)\s+", "", stripped)
+        item = re.sub(r"^\[[ xX*]\]\s+", "", item)
+        lines.append(_adoc_inline(item) if item else "")
+    return _markup_finish(lines)
+
+
+def _markup_lines(suffix: str, text: str) -> list[str]:
+    if suffix == ".tex":
+        return _tex_lines(text)
+    if suffix == ".org":
+        return _org_lines(text)
+    if suffix == ".rst":
+        return _rst_lines(text)
+    return _adoc_lines(text)
+
+
+def _expand_markup(document: Path) -> list[tuple[str, str]]:
+    """展开一个标记文本 → [(text, URL)]。
+
+    与日历名片同缓存/封顶口径（ADR-886）：标
+    题/段落/列表/表格单元格抽成单个纯文本
+    .txt 进 typetype-import-markup 缓存，注释/
+    代码块/指令目标/链接地址不进正文。编码走
+    decode_local_text 本地文本单点。坏文件/无
+    正文/超 64MiB 回 []，调用方按空包承接。
+    """
+    suffix = document.suffix.lower()
+    if suffix not in MARKUP_SUFFIXES:
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-markup")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    try:
+        text = decode_local_text(read_bytes_limited(document, _MAX_ZIP_MEMBER_BYTES))
+    except (OSError, UnicodeDecodeError):
+        return []
+    return _finish_text_extract(
+        document, cache, "标记文本", _markup_lines(suffix, text)
+    )
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -4783,6 +5256,16 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_calendar_card(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(MARKUP_SUFFIXES):
+            # ADR-886：标记文本标题/段落/列表
+            # 抽成单个文本进文本组（占原文件在
+            # 队列中的位置）；不存在的无从展开、
+            # 不按后缀照收（同电子书）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_markup(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
