@@ -935,6 +935,7 @@
 | 916 | [.musicxml/.mxl/.mscz/.mscx 乐谱抽歌词与谱面文字导入](./916-score-import.md) | 2026-12-21 | accepted |
 | 917 | [.resx/.strings/.arb/.ftl/.mo 本地化翻译抽文案导入](./917-localization-import.md) | 2026-12-21 | accepted |
 | 918 | [.ps/.eps/.epsf PostScript 抽正文导入](./918-postscript-import.md) | 2026-12-22 | accepted |
+| 919 | [音频内嵌歌词抽文本导入](./919-audio-lyrics-import.md) | 2026-12-22 | accepted |
 
 ---
 

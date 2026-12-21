@@ -45,6 +45,7 @@ from ..utils.import_expand import (
     SCORE_SUFFIXES,
     LOCALIZATION_SUFFIXES,
     POSTSCRIPT_SUFFIXES,
+    AUDIO_SUFFIXES,
     NOTEBOOK_SUFFIXES,
     OFD_SUFFIXES,
     OUTLINE_SUFFIXES,
@@ -2094,6 +2095,7 @@ class Bridge(QObject):
             or lowered.endswith(SCORE_SUFFIXES)
             or lowered.endswith(LOCALIZATION_SUFFIXES)
             or lowered.endswith(POSTSCRIPT_SUFFIXES)
+            or lowered.endswith(AUDIO_SUFFIXES)
             or single_compressed_kind(path)[0]
         ):
             # ADR-865/868/870/871/872/873/874/876/877/878/879/880/882/883/884/885/886/887/895/896：压缩包/单文件压缩/电子书/办公文档/富文本/PDF/字幕/歌词/表格/邮件/FictionBook/网页存档/笔记本/大纲/gettext 翻译/文献库/日历名片/标记文本/剧本/MIDI 歌词/OFD 版式文档/MOBI 电子书/XLIFF·TMX 翻译文件/RSS·Atom·RDF 订阅源/.enex 笔记导出/.xps·.oxps XPS 版式文档/.apkg·.colpkg Anki 卡组/.doc·.dot·.xls·.xlt·.ppt·.pps 旧版办公文档/.msg Outlook 邮件/.vsdx·.vsdm·.vstx·.vstm·.vssx·.vssm Visio 绘图/.drawio·.dio·.excalidraw·.svg·.svgz 图表/.dxf CAD 图纸/.kml·.kmz·.gpx 地理标注/.m3u·.m3u8·.pls·.cue·.xspf·.asx 播放列表/.musicxml·.mxl·.mscz·.mscx 乐谱/.resx·.strings·.arb·.ftl·.mo 本地化翻译
@@ -5700,13 +5702,17 @@ class Bridge(QObject):
         PostScript 正文抽成单个文本同口径
         进预览，字体/图片数据从不读、不执
         行，无正文/坏文件同走空预览对。
+        ADR-919 过滤器认音频后缀：内嵌歌
+        词抽成单个文本同口径进预览，音频
+        数据/封面图从不读，无歌词/坏文件
+        同走空预览对。
         """
         from PySide6.QtWidgets import QFileDialog
 
         dialog = QFileDialog()
         dialog.setFileMode(QFileDialog.FileMode.ExistingFiles)
         dialog.setNameFilter(
-            "文本文件 (*.txt *.md *.markdown *.epub *.docx *.docm *.dotx *.dotm *.odt *.ott *.pptx *.pptm *.potx *.potm *.ppsx *.ppsm *.odp *.otp *.xlsx *.xlsm *.xltx *.xltm *.ods *.ots *.odg *.otg *.fodt *.fodp *.fods *.fodg *.html *.htm *.xhtml *.rtf *.pdf *.srt *.vtt *.ass *.ssa *.ttml *.dfxp *.sbv *.smi *.sami *.lrc *.csv *.tsv *.eml *.mbox *.fb2 *.mhtml *.mht *.webarchive *.ipynb *.xmind *.mm *.opml *.po *.pot *.bib *.ris *.nbib *.ics *.ical *.vcf *.vcard *.tex *.org *.rst *.adoc *.asciidoc *.fountain *.fdx *.mid *.midi *.kar *.ofd *.mobi *.azw *.azw3 *.prc *.xliff *.xlf *.sdlxliff *.tmx *.rss *.atom *.rdf *.enex *.xps *.oxps *.apkg *.colpkg *.doc *.dot *.xls *.xlt *.ppt *.pps *.msg *.vsdx *.vsdm *.vstx *.vstm *.vssx *.vssm *.drawio *.dio *.excalidraw *.svg *.svgz *.dxf *.kml *.kmz *.gpx *.m3u *.m3u8 *.pls *.cue *.xspf *.asx *.wax *.wvx *.wmx *.musicxml *.mxl *.mscz *.mscx *.resx *.strings *.arb *.ftl *.mo *.ps *.eps *.epsf *.txt.gz *.md.gz *.markdown.gz *.txt.bz2 *.md.bz2 *.markdown.bz2 *.txt.xz *.md.xz *.markdown.xz *.zip *.tar *.tar.gz *.tgz *.tar.bz2 *.tbz2 *.tbz *.tar.xz *.txz)"
+            "文本文件 (*.txt *.md *.markdown *.epub *.docx *.docm *.dotx *.dotm *.odt *.ott *.pptx *.pptm *.potx *.potm *.ppsx *.ppsm *.odp *.otp *.xlsx *.xlsm *.xltx *.xltm *.ods *.ots *.odg *.otg *.fodt *.fodp *.fods *.fodg *.html *.htm *.xhtml *.rtf *.pdf *.srt *.vtt *.ass *.ssa *.ttml *.dfxp *.sbv *.smi *.sami *.lrc *.csv *.tsv *.eml *.mbox *.fb2 *.mhtml *.mht *.webarchive *.ipynb *.xmind *.mm *.opml *.po *.pot *.bib *.ris *.nbib *.ics *.ical *.vcf *.vcard *.tex *.org *.rst *.adoc *.asciidoc *.fountain *.fdx *.mid *.midi *.kar *.ofd *.mobi *.azw *.azw3 *.prc *.xliff *.xlf *.sdlxliff *.tmx *.rss *.atom *.rdf *.enex *.xps *.oxps *.apkg *.colpkg *.doc *.dot *.xls *.xlt *.ppt *.pps *.msg *.vsdx *.vsdm *.vstx *.vstm *.vssx *.vssm *.drawio *.dio *.excalidraw *.svg *.svgz *.dxf *.kml *.kmz *.gpx *.m3u *.m3u8 *.pls *.cue *.xspf *.asx *.wax *.wvx *.wmx *.musicxml *.mxl *.mscz *.mscx *.resx *.strings *.arb *.ftl *.mo *.ps *.eps *.epsf *.mp3 *.flac *.ogg *.oga *.opus *.spx *.m4a *.m4b *.aac *.wav *.wave *.aif *.aiff *.aifc *.wma *.ape *.mpc *.wv *.tta *.ofr *.ofs *.tak *.dsf *.dff *.txt.gz *.md.gz *.markdown.gz *.txt.bz2 *.md.bz2 *.markdown.bz2 *.txt.xz *.md.xz *.markdown.xz *.zip *.tar *.tar.gz *.tgz *.tar.bz2 *.tbz2 *.tbz *.tar.xz *.txz)"
         )
         dialog.setWindowTitle("导入文本文件")
         if dialog.exec() and dialog.selectedFiles():

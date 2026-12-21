@@ -278,6 +278,20 @@ PostScript 展开（ADR-918）：.ps/.eps/
 框、文件夹内成员都认；绝不执行
 PostScript，压缩包内成员同嵌套先例不
 递归、不引入新依赖。
+
+音频内嵌歌词展开（ADR-919）：.mp3/.flac/
+.ogg/.opus/.m4a/.wav/.wma 等音频容器里内嵌
+的歌词（ID3 USLT/SYLT、Vorbis comment、
+MP4 ©lyr、ASF WM/Lyrics、APEv2、Lyrics3）
+此前全路不认——歌在手边、词在标签里，却只
+能在播放器里逐行复制。只 seek 读标签区抽
+歌词（章节/简介兜底、歌名歌手作首行）为单
+个 .txt 进同一缓存口径（typetype-import-
+audio、标签区封顶、7 天自清），音频数据从
+不读入、整文件大小不设限，顶层四路、文本
+对话框、文件夹内成员都认；压缩包内成员同
+嵌套先例不递归，.mka/.ra 专有/EBML 标签不
+认、不引入新依赖。
 """
 
 import base64
@@ -316,6 +330,7 @@ from xml.etree import ElementTree
 from .file_read import (
     decode_local_text,
     ensure_regular_file,
+    open_regular_file,
     read_bytes_limited,
 )
 from .safe_json import bounded_json_loads
@@ -591,6 +606,37 @@ LOCALIZATION_SUFFIXES = (".resx", ".strings", ".arb", ".ftl", ".mo")
 # 体程序/图片数据/eexec 加密段整段跳
 # 过，未显示的字符串不进正文。
 POSTSCRIPT_SUFFIXES = (".ps", ".eps", ".epsf")
+# 音频后缀（ADR-919）：音频容器装内嵌歌词
+# 标签（ID3/Vorbis comment/MP4 ilst/ASF/
+# APEv2/Lyrics3），stdlib 手写有界 seek 解
+# 析零依赖抽歌词。音频数据/封面图从不读；
+# .mka 的 EBML 标签与 .ra 专有容器不认。
+AUDIO_SUFFIXES = (
+    ".mp3",
+    ".flac",
+    ".ogg",
+    ".oga",
+    ".opus",
+    ".spx",
+    ".m4a",
+    ".m4b",
+    ".aac",
+    ".wav",
+    ".wave",
+    ".aif",
+    ".aiff",
+    ".aifc",
+    ".wma",
+    ".ape",
+    ".mpc",
+    ".wv",
+    ".tta",
+    ".ofr",
+    ".ofs",
+    ".tak",
+    ".dsf",
+    ".dff",
+)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -927,6 +973,12 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 层口径展开，抽出的正文占原文
                 # 件位置。
                 for member_kind, member_url in _expand_postscript(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(AUDIO_SUFFIXES):
+                # ADR-919：夹内音频同顶层口径
+                # 展开，抽出的歌词占原文件位置。
+                for member_kind, member_url in _expand_audio(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -12235,6 +12287,993 @@ def _expand_postscript(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "PostScript", _postscript_lines(data))
 
 
+# ---- 音频内嵌歌词展开（ADR-919） ----
+
+# entered 是同步判定：只 seek 读标签区（文件头/
+# 尾、FLAC 元数据块、MP4 moov、ASF 头对象），
+# 音频数据从不读入，整文件大小不设限（FLAC/WAV
+# 常超 64MiB）；单个标签区与抽出文字量封顶。封
+# 面图/私有帧/编码器信息从不进正文，只有歌名歌
+# 手、没有歌词/章节/简介时不冒充正文。
+_MAX_AUDIO_TAG_BYTES = 32 * 1024 * 1024
+_MAX_AUDIO_TEXT_CHARS = 16_000_000
+_MAX_AUDIO_ENTRIES = 100_000
+
+
+class _AudioTag:
+    """一处标签抽出的文字（多处标签按优先级合并）。"""
+
+    __slots__ = ("artist", "chapters", "description", "lyrics", "title")
+
+    def __init__(self) -> None:
+        self.title = ""
+        self.artist = ""
+        self.lyrics: list[str] = []
+        self.chapters: list[str] = []
+        self.description: list[str] = []
+
+    def absorb(self, other: "_AudioTag") -> None:
+        """把低优先级标签填进本标签的空缺字段。"""
+        if not self.title:
+            self.title = other.title
+        if not self.artist:
+            self.artist = other.artist
+        if not self.lyrics:
+            self.lyrics = other.lyrics
+        if not self.chapters:
+            self.chapters = other.chapters
+        if not self.description:
+            self.description = other.description
+
+
+class _AudioReader:
+    """有界 seek 读：只读标签区，越界回短读。"""
+
+    __slots__ = ("_handle", "size")
+
+    def __init__(self, handle, size: int) -> None:
+        self._handle = handle
+        self.size = size
+
+    def read_at(self, offset: int, length: int) -> bytes:
+        if offset < 0 or length <= 0 or offset >= self.size:
+            return b""
+        length = min(length, self.size - offset, _MAX_AUDIO_TAG_BYTES)
+        self._handle.seek(offset)
+        chunks: list[bytes] = []
+        remaining = length
+        while remaining > 0:
+            chunk = self._handle.read(remaining)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            remaining -= len(chunk)
+        return b"".join(chunks)
+
+
+def _audio_plain_lines(text: str) -> list[str]:
+    """简介/章节等纯文本 → 行（去空行、封顶）。"""
+    lines: list[str] = []
+    total = 0
+    for raw in text.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+        line = raw.strip().strip("\x00").strip()
+        if not line:
+            continue
+        lines.append(line)
+        total += len(line)
+        if len(lines) >= _MAX_AUDIO_ENTRIES or total >= _MAX_AUDIO_TEXT_CHARS:
+            break
+    return lines
+
+
+def _audio_lyrics_lines(text: str) -> list[str]:
+    """内嵌歌词 → 行：LRC 时间戳形同 .lrc 口径。"""
+    lines = _lrc_lines(text)
+    capped: list[str] = []
+    total = 0
+    for line in lines[:_MAX_AUDIO_ENTRIES]:
+        capped.append(line)
+        total += len(line)
+        if total >= _MAX_AUDIO_TEXT_CHARS:
+            break
+    return capped
+
+
+def _audio_decode(raw: bytes) -> str:
+    """标签字节 → 文本（中文标签常见 GBK 形）。"""
+    try:
+        return decode_local_text(raw)
+    except UnicodeDecodeError:
+        return raw.decode("latin-1")
+
+
+def _id3_decode(raw: bytes, encoding: int) -> str:
+    """ID3 文本帧字节按编码字节解码。"""
+    raw = raw.rstrip(b"\x00")
+    if not raw:
+        return ""
+    if encoding == 1:
+        if raw.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+            return raw.decode("utf-16", errors="replace")
+        return raw.decode("utf-16-le", errors="replace")
+    if encoding == 2:
+        return raw.decode("utf-16-be", errors="replace")
+    # 0 是 ISO-8859-1、3 是 UTF-8；中文标签常把
+    # GBK 塞进 0 号槽，同本地文本口径先试 UTF-8
+    # 与 GB18030，解不开再回 Latin-1。
+    return _audio_decode(raw)
+
+
+def _id3_terminated(raw: bytes, pos: int, encoding: int) -> tuple[str, int]:
+    """读一段以终止符结尾的 ID3 文本，返回 (文本, 次位)。"""
+    if encoding in (1, 2):
+        index = pos
+        while index + 1 < len(raw) + 1:
+            if raw[index : index + 2] == b"\x00\x00" and (index - pos) % 2 == 0:
+                return _id3_decode(raw[pos:index], encoding), index + 2
+            index += 1
+        return _id3_decode(raw[pos:], encoding), len(raw)
+    end = raw.find(b"\x00", pos)
+    if end < 0:
+        return _id3_decode(raw[pos:], encoding), len(raw)
+    return _id3_decode(raw[pos:end], encoding), end + 1
+
+
+def _id3_text_values(payload: bytes) -> list[str]:
+    """ID3 文本帧 → 值列表（多值以终止符分隔）。"""
+    if not payload:
+        return []
+    encoding = payload[0]
+    values: list[str] = []
+    pos = 1
+    while pos < len(payload) and len(values) < _MAX_AUDIO_ENTRIES:
+        value, pos = _id3_terminated(payload, pos, encoding)
+        value = value.strip()
+        if value:
+            values.append(value)
+        elif pos >= len(payload):
+            break
+    return values
+
+
+def _id3_synchsafe(raw: bytes) -> int:
+    value = 0
+    for byte in raw:
+        value = (value << 7) | (byte & 0x7F)
+    return value
+
+
+def _id3_frame_payload(payload: bytes, version: int, flags: int) -> bytes | None:
+    """帧载荷去压缩/去 unsync；加密帧回 None。"""
+    if version == 4:
+        # 第二标志字节 %0h00kmnp：k=压缩 m=加密
+        # n=unsync p=数据长度指示。
+        if flags & 0x0004:  # 加密
+            return None
+        if flags & 0x0002:  # unsync
+            payload = payload.replace(b"\xff\x00", b"\xff")
+        if flags & 0x0001:  # 数据长度指示（synchsafe）
+            if len(payload) < 4:
+                return None
+            payload = payload[4:]
+        if flags & 0x0008:  # 压缩
+            try:
+                return zlib.decompress(payload, bufsize=_MAX_AUDIO_TAG_BYTES)[
+                    :_MAX_AUDIO_TAG_BYTES
+                ]
+            except zlib.error:
+                return None
+        return payload
+    # v2.3：第二标志字节 i=压缩 j=加密
+    if flags & 0x0040:
+        return None
+    if flags & 0x0080:
+        if len(payload) < 4:
+            return None
+        try:
+            return zlib.decompress(payload[4:], bufsize=_MAX_AUDIO_TAG_BYTES)[
+                :_MAX_AUDIO_TAG_BYTES
+            ]
+        except zlib.error:
+            return None
+    return payload
+
+
+_ID3_V22_NAMES = {"TT2": "TIT2", "TP1": "TPE1", "ULT": "USLT", "SLT": "SYLT"}
+
+
+def _id3_frames_tag(body: bytes, version: int) -> _AudioTag:
+    """ID3v2 帧区 → 标签文字（封面/私有帧不读）。"""
+    tag = _AudioTag()
+    lyrics_candidates: list[list[str]] = []
+    pos = 0
+    frames = 0
+    while frames < _MAX_AUDIO_ENTRIES:
+        frames += 1
+        if version == 2:
+            if pos + 6 > len(body):
+                break
+            frame_id = body[pos : pos + 3].decode("latin-1")
+            size = int.from_bytes(body[pos + 3 : pos + 6], "big")
+            flags = 0
+            header = 6
+        else:
+            if pos + 10 > len(body):
+                break
+            frame_id = body[pos : pos + 4].decode("latin-1")
+            if version == 4:
+                size = _id3_synchsafe(body[pos + 4 : pos + 8])
+            else:
+                size = int.from_bytes(body[pos + 4 : pos + 8], "big")
+            flags = int.from_bytes(body[pos + 8 : pos + 10], "big")
+            header = 10
+        if not frame_id.strip("\x00") or size < 0:
+            break
+        start = pos + header
+        end = min(start + size, len(body))
+        payload = body[start:end]
+        pos = start + size
+        if size > len(body):
+            break
+        frame_id = _ID3_V22_NAMES.get(frame_id, frame_id)
+        if frame_id not in ("TIT2", "TPE1", "USLT", "SYLT", "CHAP"):
+            continue
+        decoded = _id3_frame_payload(payload, version, flags)
+        if decoded is None:
+            continue
+        payload = decoded
+        if frame_id in ("TIT2", "TPE1"):
+            values = _id3_text_values(payload)
+            if values:
+                joined = " / ".join(values)
+                if frame_id == "TIT2" and not tag.title:
+                    tag.title = values[0]
+                elif frame_id == "TPE1" and not tag.artist:
+                    tag.artist = joined
+        elif frame_id == "USLT" and len(payload) > 4:
+            encoding = payload[0]
+            _desc, text_pos = _id3_terminated(payload, 4, encoding)
+            lines = _audio_lyrics_lines(_id3_decode(payload[text_pos:], encoding))
+            if lines:
+                lyrics_candidates.append(lines)
+        elif frame_id == "SYLT" and len(payload) > 6:
+            encoding = payload[0]
+            content_type = payload[5]
+            if content_type not in (0, 1, 2):
+                continue
+            _desc, entry_pos = _id3_terminated(payload, 6, encoding)
+            timed: list[tuple[int, int, str]] = []
+            sequence = 0
+            while entry_pos < len(payload) and sequence < _MAX_AUDIO_ENTRIES:
+                text, entry_pos = _id3_terminated(payload, entry_pos, encoding)
+                if entry_pos + 4 > len(payload):
+                    break
+                stamp = int.from_bytes(payload[entry_pos : entry_pos + 4], "big")
+                entry_pos += 4
+                text = text.strip()
+                if text:
+                    timed.append((stamp, sequence, text))
+                sequence += 1
+            timed.sort(key=lambda item: (item[0], item[1]))
+            lines = [text for _stamp, _seq, text in timed]
+            if lines:
+                lyrics_candidates.append(lines)
+        elif frame_id == "CHAP" and version in (3, 4):
+            _element, sub_pos = _id3_terminated(payload, 0, 0)
+            sub_pos += 16  # 起止时间与偏移
+            if sub_pos < len(payload):
+                sub = _id3_frames_tag(payload[sub_pos:], version)
+                if sub.title:
+                    tag.chapters.append(sub.title)
+    if lyrics_candidates:
+        # 多语言/多份歌词取最长一份，不拼凑。
+        tag.lyrics = max(lyrics_candidates, key=lambda lines: sum(map(len, lines)))
+    return tag
+
+
+def _id3v2_at(reader: _AudioReader, offset: int) -> tuple[_AudioTag, int] | None:
+    """指定偏移的 ID3v2 标签 → (标签, 标签总字节)。"""
+    header = reader.read_at(offset, 10)
+    if len(header) < 10 or header[:3] != b"ID3":
+        return None
+    version = header[3]
+    if version not in (2, 3, 4):
+        return None
+    flags = header[5]
+    size = _id3_synchsafe(header[6:10])
+    if size > _MAX_AUDIO_TAG_BYTES:
+        return None
+    body = reader.read_at(offset + 10, size)
+    total = 10 + size + (10 if version == 4 and flags & 0x10 else 0)
+    if flags & 0x80:
+        # 全标签 unsynchronisation：帧大小按解码后计。
+        body = body.replace(b"\xff\x00", b"\xff")
+    if version in (3, 4) and flags & 0x40 and len(body) >= 4:
+        if version == 4:
+            body = body[_id3_synchsafe(body[:4]) :]
+        else:
+            body = body[4 + int.from_bytes(body[:4], "big") :]
+    return _id3_frames_tag(body, version), total
+
+
+def _id3v2_bytes(data: bytes) -> _AudioTag | None:
+    """内存中的 ID3v2 字节（WAV/AIFF 的 id3 块）。"""
+    if len(data) < 10 or data[:3] != b"ID3":
+        return None
+    version = data[3]
+    if version not in (2, 3, 4):
+        return None
+    flags = data[5]
+    size = min(_id3_synchsafe(data[6:10]), len(data) - 10)
+    body = data[10 : 10 + size]
+    if flags & 0x80:
+        body = body.replace(b"\xff\x00", b"\xff")
+    if version in (3, 4) and flags & 0x40 and len(body) >= 4:
+        if version == 4:
+            body = body[_id3_synchsafe(body[:4]) :]
+        else:
+            body = body[4 + int.from_bytes(body[:4], "big") :]
+    return _id3_frames_tag(body, version)
+
+
+def _vorbis_comment_tag(data: bytes) -> _AudioTag:
+    """Vorbis comment 字节 → 标签文字。"""
+    tag = _AudioTag()
+    if len(data) < 8:
+        return tag
+    pos = 0
+    vendor_len = int.from_bytes(data[pos : pos + 4], "little")
+    pos += 4 + vendor_len
+    if pos + 4 > len(data):
+        return tag
+    count = int.from_bytes(data[pos : pos + 4], "little")
+    pos += 4
+    lyrics_candidates: list[list[str]] = []
+    for _ in range(min(count, _MAX_AUDIO_ENTRIES)):
+        if pos + 4 > len(data):
+            break
+        length = int.from_bytes(data[pos : pos + 4], "little")
+        pos += 4
+        entry = data[pos : pos + length]
+        pos += length
+        if length > _MAX_AUDIO_TAG_BYTES or b"=" not in entry:
+            continue
+        key, _eq, value = entry.partition(b"=")
+        key_text = key.decode("ascii", errors="ignore").strip().upper()
+        if key_text in ("METADATA_BLOCK_PICTURE", "COVERART"):
+            continue
+        value_text = _audio_decode(value)
+        if key_text == "TITLE" and not tag.title:
+            tag.title = value_text.strip()
+        elif key_text in ("ARTIST", "PERFORMER") and not tag.artist:
+            tag.artist = value_text.strip()
+        elif key_text in ("LYRICS", "UNSYNCEDLYRICS", "UNSYNCED LYRICS"):
+            lines = _audio_lyrics_lines(value_text)
+            if lines:
+                lyrics_candidates.append(lines)
+        elif key_text == "DESCRIPTION" and not tag.description:
+            tag.description = _audio_plain_lines(value_text)
+    if lyrics_candidates:
+        tag.lyrics = max(lyrics_candidates, key=lambda lines: sum(map(len, lines)))
+    return tag
+
+
+def _flac_tag(reader: _AudioReader, offset: int) -> _AudioTag | None:
+    """原生 FLAC 元数据块 → 标签（图片块 seek 跳过）。"""
+    if reader.read_at(offset, 4) != b"fLaC":
+        return None
+    pos = offset + 4
+    for _ in range(128):
+        header = reader.read_at(pos, 4)
+        if len(header) < 4:
+            return None
+        last = bool(header[0] & 0x80)
+        block_type = header[0] & 0x7F
+        length = int.from_bytes(header[1:4], "big")
+        if block_type == 4:
+            if length > _MAX_AUDIO_TAG_BYTES:
+                return None
+            return _vorbis_comment_tag(reader.read_at(pos + 4, length))
+        pos += 4 + length
+        if last or pos >= reader.size:
+            return None
+    return None
+
+
+def _ogg_flac_tag(data: bytes) -> _AudioTag | None:
+    """Ogg FLAC 已组装字节里的元数据块 → 标签。"""
+    start = data.find(b"fLaC")
+    if start < 0:
+        return None
+    pos = start + 4
+    for _ in range(128):
+        if pos + 4 > len(data):
+            return None
+        last = bool(data[pos] & 0x80)
+        block_type = data[pos] & 0x7F
+        length = int.from_bytes(data[pos + 1 : pos + 4], "big")
+        if block_type == 4:
+            if pos + 4 + length > len(data):
+                return None
+            return _vorbis_comment_tag(data[pos + 4 : pos + 4 + length])
+        pos += 4 + length
+        if last:
+            return None
+    return None
+
+
+def _ogg_tag(reader: _AudioReader, offset: int) -> _AudioTag | None:
+    """Ogg 页组装首批包 → Vorbis/Opus/Speex/FLAC 标签。"""
+    pos = offset
+    packets: dict[int, bytearray] = {}
+    speex_serials: set[int] = set()
+    flac_serials: set[int] = set()
+    read_bytes = 0
+    for _ in range(1024):
+        header = reader.read_at(pos, 27)
+        if len(header) < 27 or header[:4] != b"OggS":
+            return None
+        serial = int.from_bytes(header[14:18], "little")
+        segment_count = header[26]
+        table = reader.read_at(pos + 27, segment_count)
+        if len(table) < segment_count:
+            return None
+        page_size = sum(table)
+        read_bytes += 27 + segment_count + page_size
+        if read_bytes > _MAX_AUDIO_TAG_BYTES:
+            return None
+        data = reader.read_at(pos + 27 + segment_count, page_size)
+        pos += 27 + segment_count + page_size
+        packet = packets.setdefault(serial, bytearray())
+        cursor = 0
+        for segment in table:
+            packet += data[cursor : cursor + segment]
+            cursor += segment
+            if len(packet) > _MAX_AUDIO_TAG_BYTES:
+                return None
+            if segment < 255:
+                complete = bytes(packet)
+                packet.clear()
+                if complete.startswith(b"\x03vorbis"):
+                    return _vorbis_comment_tag(complete[7:])
+                if complete.startswith(b"OpusTags"):
+                    return _vorbis_comment_tag(complete[8:])
+                if complete.startswith(b"Speex"):
+                    speex_serials.add(serial)
+                    continue
+                if serial in speex_serials:
+                    return _vorbis_comment_tag(complete)
+                if complete.startswith(b"\x7fFLAC"):
+                    flac_serials.add(serial)
+                    tag = _ogg_flac_tag(complete)
+                    if tag is not None:
+                        return tag
+                    packet += complete
+                    continue
+                if serial in flac_serials:
+                    packet += complete
+                    tag = _ogg_flac_tag(bytes(packet))
+                    if tag is not None:
+                        return tag
+                    continue
+    return None
+
+
+def _mp4_atom_walk(data: bytes, start: int, end: int) -> list[tuple[bytes, int, int]]:
+    """MP4 原子表 [(类型, 载荷起, 载荷止)]，有界。"""
+    atoms: list[tuple[bytes, int, int]] = []
+    pos = start
+    while pos + 8 <= end and len(atoms) < _MAX_AUDIO_ENTRIES:
+        size = int.from_bytes(data[pos : pos + 4], "big")
+        atom_type = data[pos + 4 : pos + 8]
+        header = 8
+        if size == 1:
+            if pos + 16 > end:
+                break
+            size = int.from_bytes(data[pos + 8 : pos + 16], "big")
+            header = 16
+        elif size == 0:
+            size = end - pos
+        if size < header:
+            break
+        atoms.append((atom_type, pos + header, min(pos + size, end)))
+        pos += size
+    return atoms
+
+
+def _mp4_data_text(data: bytes, start: int, end: int) -> str:
+    """ilst 的 data 原子 → 文本（UTF-8/UTF-16）。"""
+    if end - start < 8:
+        return ""
+    data_type = int.from_bytes(data[start : start + 4], "big") & 0xFFFFFF
+    payload = data[start + 8 : end]
+    if data_type == 2:
+        if payload.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+            return payload.decode("utf-16", errors="replace")
+        return payload.decode("utf-16-be", errors="replace")
+    return _audio_decode(payload)
+
+
+def _mp4_ilst_tag(data: bytes, start: int, end: int, tag: _AudioTag) -> None:
+    for atom_type, payload_start, payload_end in _mp4_atom_walk(data, start, end):
+        for child_type, child_start, child_end in _mp4_atom_walk(
+            data, payload_start, payload_end
+        ):
+            if child_type != b"data":
+                continue
+            text = _mp4_data_text(data, child_start, child_end)
+            if atom_type == b"\xa9nam" and not tag.title:
+                tag.title = text.strip()
+            elif atom_type in (b"\xa9ART", b"aART") and not tag.artist:
+                tag.artist = text.strip()
+            elif atom_type == b"\xa9lyr" and not tag.lyrics:
+                tag.lyrics = _audio_lyrics_lines(text)
+            elif atom_type in (b"desc", b"ldes") and not tag.description:
+                tag.description = _audio_plain_lines(text)
+
+
+def _mp4_chpl_tag(data: bytes, start: int, end: int, tag: _AudioTag) -> None:
+    """Nero chpl 章节表 → 章节标题。"""
+    pos = start + 5  # 版本/标志 + 保留字节
+    if pos + 4 > end:
+        return
+    count = int.from_bytes(data[pos : pos + 4], "big")
+    pos += 4
+    for _ in range(min(count, _MAX_AUDIO_ENTRIES)):
+        if pos + 9 > end:
+            break
+        pos += 8  # 时间戳（100ns）
+        title_len = data[pos]
+        pos += 1
+        title = _audio_decode(data[pos : pos + title_len]).strip()
+        pos += title_len
+        if title:
+            tag.chapters.append(title)
+
+
+def _mp4_tag(reader: _AudioReader) -> _AudioTag | None:
+    """MP4/M4A：seek 走顶层原子，只读 moov。"""
+    pos = 0
+    moov: bytes | None = None
+    for _ in range(_MAX_AUDIO_ENTRIES):
+        header = reader.read_at(pos, 16)
+        if len(header) < 8:
+            break
+        size = int.from_bytes(header[:4], "big")
+        atom_type = header[4:8]
+        header_len = 8
+        if size == 1:
+            if len(header) < 16:
+                break
+            size = int.from_bytes(header[8:16], "big")
+            header_len = 16
+        elif size == 0:
+            size = reader.size - pos
+        if size < header_len:
+            break
+        if atom_type == b"moov":
+            moov = reader.read_at(pos + header_len, size - header_len)
+            break
+        pos += size
+        if pos >= reader.size:
+            break
+    if moov is None:
+        return None
+    tag = _AudioTag()
+    for atom_type, start, end in _mp4_atom_walk(moov, 0, len(moov)):
+        if atom_type == b"udta":
+            for child_type, child_start, child_end in _mp4_atom_walk(moov, start, end):
+                if child_type == b"meta":
+                    for meta_type, meta_start, meta_end in _mp4_atom_walk(
+                        moov, child_start + 4, child_end
+                    ):
+                        if meta_type == b"ilst":
+                            _mp4_ilst_tag(moov, meta_start, meta_end, tag)
+                elif child_type == b"chpl":
+                    _mp4_chpl_tag(moov, child_start, child_end, tag)
+        elif atom_type == b"meta":
+            for meta_type, meta_start, meta_end in _mp4_atom_walk(moov, start + 4, end):
+                if meta_type == b"ilst":
+                    _mp4_ilst_tag(moov, meta_start, meta_end, tag)
+    return tag
+
+
+def _riff_tag(reader: _AudioReader) -> _AudioTag | None:
+    """WAV：seek 走 RIFF 块，读 id3 块与 LIST INFO。"""
+    header = reader.read_at(0, 12)
+    if len(header) < 12 or header[:4] not in (b"RIFF", b"RF64"):
+        return None
+    if header[8:12] != b"WAVE":
+        return None
+    tag = _AudioTag()
+    pos = 12
+    for _ in range(10_000):
+        chunk_header = reader.read_at(pos, 8)
+        if len(chunk_header) < 8:
+            break
+        chunk_id = chunk_header[:4]
+        size = int.from_bytes(chunk_header[4:8], "little")
+        payload = pos + 8
+        if size == 0xFFFFFFFF:
+            break
+        if chunk_id in (b"id3 ", b"ID3 ") and size <= _MAX_AUDIO_TAG_BYTES:
+            found = _id3v2_bytes(reader.read_at(payload, size))
+            if found is not None:
+                tag.absorb(found)
+        elif chunk_id == b"LIST" and size <= _MAX_AUDIO_TAG_BYTES:
+            data = reader.read_at(payload, size)
+            if data[:4] == b"INFO":
+                sub = 4
+                while sub + 8 <= len(data):
+                    sub_id = data[sub : sub + 4]
+                    sub_size = int.from_bytes(data[sub + 4 : sub + 8], "little")
+                    value = _audio_decode(data[sub + 8 : sub + 8 + sub_size]).strip(
+                        "\x00 "
+                    )
+                    if sub_id == b"INAM" and value and not tag.title:
+                        tag.title = value
+                    elif sub_id == b"IART" and value and not tag.artist:
+                        tag.artist = value
+                    elif sub_id == b"ILYR" and value and not tag.lyrics:
+                        tag.lyrics = _audio_lyrics_lines(value)
+                    sub += 8 + sub_size + (sub_size & 1)
+        pos = payload + size + (size & 1)
+        if pos >= reader.size:
+            break
+    return tag
+
+
+def _aiff_tag(reader: _AudioReader) -> _AudioTag | None:
+    """AIFF/AIFC：seek 走 FORM 块，读 ID3 与名称块。"""
+    header = reader.read_at(0, 12)
+    if len(header) < 12 or header[:4] != b"FORM":
+        return None
+    if header[8:12] not in (b"AIFF", b"AIFC"):
+        return None
+    tag = _AudioTag()
+    pos = 12
+    for _ in range(10_000):
+        chunk_header = reader.read_at(pos, 8)
+        if len(chunk_header) < 8:
+            break
+        chunk_id = chunk_header[:4]
+        size = int.from_bytes(chunk_header[4:8], "big")
+        payload = pos + 8
+        if chunk_id in (b"ID3 ", b"id3 ") and size <= _MAX_AUDIO_TAG_BYTES:
+            found = _id3v2_bytes(reader.read_at(payload, size))
+            if found is not None:
+                tag.absorb(found)
+        elif chunk_id in (b"NAME", b"AUTH", b"ANNO") and size <= 1_048_576:
+            value = _audio_decode(reader.read_at(payload, size)).strip("\x00 ")
+            if chunk_id == b"NAME" and value and not tag.title:
+                tag.title = value
+            elif chunk_id == b"AUTH" and value and not tag.artist:
+                tag.artist = value
+            elif chunk_id == b"ANNO" and value and not tag.description:
+                tag.description = _audio_plain_lines(value)
+        pos = payload + size + (size & 1)
+        if pos >= reader.size:
+            break
+    return tag
+
+
+_ASF_CONTENT_DESC = bytes.fromhex("3326b2758e66cf11a6d900aa0062ce6c")
+_ASF_EXT_CONTENT_DESC = bytes.fromhex("4026b2758e66cf11a6d900aa0062ce6c")
+
+
+def _asf_utf16(raw: bytes) -> str:
+    return raw.decode("utf-16-le", errors="replace").strip("\x00 ")
+
+
+def _asf_synced_lyrics(raw: bytes) -> list[str]:
+    """WM/Lyrics_Synchronised → 按时间排序的歌词行。"""
+    pos = 0
+    while pos + 1 < len(raw) and raw[pos : pos + 2] != b"\x00\x00":
+        pos += 2
+    pos += 2  # 语言串终止符
+    if pos + 5 > len(raw):
+        return []
+    pos += 1  # 歌词类型（1=同步）
+    count = int.from_bytes(raw[pos : pos + 4], "little")
+    pos += 4
+    timed: list[tuple[int, int, str]] = []
+    for sequence in range(min(count, _MAX_AUDIO_ENTRIES)):
+        if pos + 4 > len(raw):
+            break
+        stamp = int.from_bytes(raw[pos : pos + 4], "little")
+        pos += 4
+        end = pos
+        while end + 1 < len(raw) + 1 and raw[end : end + 2] != b"\x00\x00":
+            end += 2
+        text = _asf_utf16(raw[pos:end])
+        pos = end + 2
+        if text:
+            timed.append((stamp, sequence, text))
+    timed.sort(key=lambda item: (item[0], item[1]))
+    return [text for _stamp, _seq, text in timed]
+
+
+def _asf_tag(reader: _AudioReader) -> _AudioTag | None:
+    """WMA/ASF：只走头对象，读内容描述对象。"""
+    header = reader.read_at(0, 30)
+    if len(header) < 30 or header[:16] != bytes.fromhex(
+        "3026b2758e66cf11a6d900aa0062ce6c"
+    ):
+        return None
+    header_size = int.from_bytes(header[16:24], "little")
+    if header_size > _MAX_AUDIO_TAG_BYTES:
+        return None
+    data = reader.read_at(30, header_size - 30)
+    tag = _AudioTag()
+    pos = 0
+    while pos + 24 <= len(data):
+        guid = data[pos : pos + 16]
+        size = int.from_bytes(data[pos + 16 : pos + 24], "little")
+        if size < 24:
+            break
+        payload = data[pos + 24 : pos + size]
+        if guid == _ASF_CONTENT_DESC and len(payload) >= 10:
+            lengths = [
+                int.from_bytes(payload[i : i + 2], "little") for i in range(0, 10, 2)
+            ]
+            cursor = 10
+            fields: list[str] = []
+            for length in lengths:
+                fields.append(_asf_utf16(payload[cursor : cursor + length]))
+                cursor += length
+            if fields and fields[0] and not tag.title:
+                tag.title = fields[0]
+            if len(fields) > 1 and fields[1] and not tag.artist:
+                tag.artist = fields[1]
+        elif guid == _ASF_EXT_CONTENT_DESC and len(payload) >= 2:
+            count = int.from_bytes(payload[:2], "little")
+            cursor = 2
+            for _ in range(min(count, _MAX_AUDIO_ENTRIES)):
+                if cursor + 2 > len(payload):
+                    break
+                name_len = int.from_bytes(payload[cursor : cursor + 2], "little")
+                cursor += 2
+                name = _asf_utf16(payload[cursor : cursor + name_len])
+                cursor += name_len
+                if cursor + 4 > len(payload):
+                    break
+                value_type = int.from_bytes(payload[cursor : cursor + 2], "little")
+                value_len = int.from_bytes(payload[cursor + 2 : cursor + 4], "little")
+                cursor += 4
+                value = payload[cursor : cursor + value_len]
+                cursor += value_len
+                if name == "WM/Lyrics" and value_type == 0 and not tag.lyrics:
+                    tag.lyrics = _audio_lyrics_lines(_asf_utf16(value))
+                elif name == "WM/Lyrics_Synchronised" and not tag.lyrics:
+                    tag.lyrics = _asf_synced_lyrics(value)
+        pos += size
+    return tag
+
+
+def _ape_items_tag(data: bytes, count: int) -> _AudioTag:
+    tag = _AudioTag()
+    pos = 0
+    for _ in range(min(count, _MAX_AUDIO_ENTRIES)):
+        if pos + 8 > len(data):
+            break
+        value_size = int.from_bytes(data[pos : pos + 4], "little")
+        flags = int.from_bytes(data[pos + 4 : pos + 8], "little")
+        key_end = data.find(b"\x00", pos + 8)
+        if key_end < 0:
+            break
+        key = data[pos + 8 : key_end].decode("ascii", errors="ignore")
+        value_start = key_end + 1
+        value = data[value_start : value_start + value_size]
+        pos = value_start + value_size
+        if (flags >> 1) & 0x3:  # 二进制/外链条目不读
+            continue
+        key_text = key.strip().upper()
+        value_text = _audio_decode(value)
+        if key_text == "TITLE" and not tag.title:
+            tag.title = value_text.strip()
+        elif key_text == "ARTIST" and not tag.artist:
+            tag.artist = value_text.strip()
+        elif key_text in ("LYRICS", "UNSYNCEDLYRICS", "UNSYNCED LYRICS"):
+            if not tag.lyrics:
+                tag.lyrics = _audio_lyrics_lines(value_text)
+    return tag
+
+
+def _ape_tag(reader: _AudioReader) -> _AudioTag | None:
+    """APEv2 标签（文件尾 footer 或文件头 header）。"""
+    for footer_pos in (reader.size - 32, reader.size - 32 - 128):
+        footer = reader.read_at(footer_pos, 32)
+        if len(footer) == 32 and footer[:8] == b"APETAGEX":
+            tag_size = int.from_bytes(footer[12:16], "little")
+            count = int.from_bytes(footer[16:20], "little")
+            items_size = tag_size - 32
+            if 0 <= items_size <= _MAX_AUDIO_TAG_BYTES:
+                data = reader.read_at(footer_pos - items_size, items_size)
+                return _ape_items_tag(data, count)
+    header = reader.read_at(0, 32)
+    if len(header) == 32 and header[:8] == b"APETAGEX":
+        tag_size = int.from_bytes(header[12:16], "little")
+        count = int.from_bytes(header[16:20], "little")
+        items_size = tag_size - 32
+        if 0 <= items_size <= _MAX_AUDIO_TAG_BYTES:
+            return _ape_items_tag(reader.read_at(32, items_size), count)
+    return None
+
+
+def _lyrics3_tag(reader: _AudioReader) -> _AudioTag | None:
+    """Lyrics3v2（文件尾，ID3v1 之前）→ 标签。"""
+    for end in (reader.size, reader.size - 128):
+        marker = reader.read_at(end - 9, 9)
+        if marker != b"LYRICS200":
+            continue
+        size_field = reader.read_at(end - 15, 6)
+        if not size_field.isdigit():
+            return None
+        total = int(size_field)
+        if total > _MAX_AUDIO_TAG_BYTES:
+            return None
+        data = reader.read_at(end - 15 - total, total)
+        if not data.startswith(b"LYRICSBEGIN"):
+            return None
+        tag = _AudioTag()
+        pos = len(b"LYRICSBEGIN")
+        while pos + 8 <= len(data):
+            field_id = data[pos : pos + 3].decode("latin-1")
+            size_field = data[pos + 3 : pos + 8]
+            if not size_field.isdigit():
+                break
+            size = int(size_field)
+            value = _audio_decode(data[pos + 8 : pos + 8 + size])
+            pos += 8 + size
+            if field_id == "LYR" and not tag.lyrics:
+                tag.lyrics = _audio_lyrics_lines(value)
+            elif field_id == "ETT" and not tag.title:
+                tag.title = value.strip()
+            elif field_id == "EAR" and not tag.artist:
+                tag.artist = value.strip()
+        return tag
+    return None
+
+
+def _id3v1_tag(reader: _AudioReader) -> _AudioTag | None:
+    """ID3v1 尾标签：只有歌名歌手，作首行补位。"""
+    data = reader.read_at(reader.size - 128, 128)
+    if len(data) < 128 or data[:3] != b"TAG":
+        return None
+    tag = _AudioTag()
+    tag.title = _audio_decode(data[3:33]).strip("\x00 ")
+    tag.artist = _audio_decode(data[33:63]).strip("\x00 ")
+    return tag
+
+
+def _dsf_tag(reader: _AudioReader) -> _AudioTag | None:
+    """DSF：头里元数据偏移指向 ID3v2。"""
+    header = reader.read_at(0, 28)
+    if len(header) < 28 or header[:4] != b"DSD ":
+        return None
+    metadata_offset = int.from_bytes(header[20:28], "little")
+    if metadata_offset <= 0 or metadata_offset >= reader.size:
+        return None
+    found = _id3v2_at(reader, metadata_offset)
+    return found[0] if found else None
+
+
+def _dff_tag(reader: _AudioReader) -> _AudioTag | None:
+    """DFF：FRM8 块表里的 ID3 块。"""
+    header = reader.read_at(0, 16)
+    if len(header) < 16 or header[:4] != b"FRM8" or header[12:16] != b"DSD ":
+        return None
+    pos = 16
+    for _ in range(10_000):
+        chunk_header = reader.read_at(pos, 12)
+        if len(chunk_header) < 12:
+            break
+        chunk_id = chunk_header[:4]
+        size = int.from_bytes(chunk_header[4:12], "big")
+        payload = pos + 12
+        if chunk_id in (b"ID3 ", b"id3 ") and size <= _MAX_AUDIO_TAG_BYTES:
+            return _id3v2_bytes(reader.read_at(payload, size))
+        pos = payload + size + (size & 1)
+        if pos >= reader.size:
+            break
+    return None
+
+
+def _audio_tag(document: Path, suffix: str) -> _AudioTag:
+    """按后缀分发到容器标签解析，多处标签合并。"""
+    tag = _AudioTag()
+    try:
+        handle = open_regular_file(document, "rb")
+    except OSError:
+        return tag
+    with handle:
+        reader = _AudioReader(handle, os.fstat(handle.fileno()).st_size)
+        found: list[_AudioTag | None] = []
+        if suffix in (".m4a", ".m4b"):
+            found.append(_mp4_tag(reader))
+        elif suffix in (".wav", ".wave"):
+            found.append(_riff_tag(reader))
+        elif suffix in (".aif", ".aiff", ".aifc"):
+            found.append(_aiff_tag(reader))
+        elif suffix == ".wma":
+            found.append(_asf_tag(reader))
+        elif suffix == ".dsf":
+            found.append(_dsf_tag(reader))
+        elif suffix == ".dff":
+            found.append(_dff_tag(reader))
+        elif suffix == ".flac":
+            head = _id3v2_at(reader, 0)
+            if head is not None:
+                found.append(head[0])
+                found.append(_flac_tag(reader, head[1]))
+            else:
+                found.append(_flac_tag(reader, 0))
+            found.append(_ape_tag(reader))
+        elif suffix in (".ogg", ".oga", ".opus", ".spx"):
+            head = _id3v2_at(reader, 0)
+            if head is not None:
+                found.append(head[0])
+                found.append(_ogg_tag(reader, head[1]))
+            else:
+                found.append(_ogg_tag(reader, 0))
+        elif suffix in (".ape", ".mpc", ".wv", ".tta", ".ofr", ".ofs", ".tak"):
+            head = _id3v2_at(reader, 0)
+            if head is not None:
+                found.append(head[0])
+            found.append(_ape_tag(reader))
+            found.append(_id3v1_tag(reader))
+        else:  # .mp3/.aac
+            head = _id3v2_at(reader, 0)
+            if head is not None:
+                found.append(head[0])
+            if suffix == ".mp3":
+                found.append(_ape_tag(reader))
+                found.append(_lyrics3_tag(reader))
+                found.append(_id3v1_tag(reader))
+        for item in found:
+            if item is not None:
+                tag.absorb(item)
+    return tag
+
+
+def _audio_lines(document: Path) -> list[str]:
+    """音频标签 → 正文行：歌词优先，章节/简介兜底。"""
+    tag = _audio_tag(document, document.suffix.lower())
+    body = tag.lyrics or tag.chapters or tag.description
+    if not body:
+        return []
+    header = " - ".join(part for part in (tag.title, tag.artist) if part)
+    lines = [header, *body] if header and header != body[0] else list(body)
+    capped: list[str] = []
+    total = 0
+    for line in lines[: _MAX_AUDIO_ENTRIES + 1]:
+        capped.append(line)
+        total += len(line)
+        if total >= _MAX_AUDIO_TEXT_CHARS:
+            break
+    return capped
+
+
+def _expand_audio(document: Path) -> list[tuple[str, str]]:
+    """展开音频内嵌歌词 → [(text, URL)]。
+
+    与 PostScript 同缓存口径（ADR-919）：歌词抽
+    成单个纯文本 .txt 进 typetype-import-audio
+    缓存；只 seek 读标签区、音频数据从不读入，
+    封面图/私有帧不进正文。坏文件/无歌词章节简
+    介回 []，调用方按空包承接。只读本地文件。
+    """
+    if document.suffix.lower() not in AUDIO_SUFFIXES:
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-audio")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "音频", _audio_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -12643,6 +13682,16 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_postscript(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(AUDIO_SUFFIXES):
+            # ADR-919：音频内嵌歌词抽成单个
+            # 文本进文本组（占原文件在队列中
+            # 的位置）；不存在的无从展开、不
+            # 按后缀照收（同电子书）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_audio(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
