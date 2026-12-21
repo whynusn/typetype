@@ -422,6 +422,11 @@ XLIFF_SUFFIXES = (".xliff", ".xlf", ".sdlxliff", ".tmx")
 # ElementTree 零依赖抽文字。只读本地文
 # 件、不联网抓取（零服务器铁律）。
 FEED_SUFFIXES = (".rss", ".atom", ".rdf")
+# 笔记导出后缀（ADR-903）：Evernote/印象笔记
+# .enex 是 XML 条目容器装笔记标题+ENML 正文
+# （附件 base64 随行），stdlib ElementTree +
+# 网页抽取器零依赖抽文字。只读本地文件。
+ENEX_SUFFIXES = (".enex",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -667,6 +672,13 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 源同顶层口径展开，抽出的标题与
                 # 正文占原文件位置。
                 for member_kind, member_url in _expand_feed(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(ENEX_SUFFIXES):
+                # ADR-903：夹内 .enex 笔记导出同顶
+                # 层口径展开，抽出的标题与正文占
+                # 原文件位置。
+                for member_kind, member_url in _expand_enex(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -6666,6 +6678,123 @@ def _expand_feed(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "订阅源", _feed_lines(data, suffix))
 
 
+# ---- .enex 笔记导出展开（ADR-903） ----
+
+# entered 是同步判定：笔记数与抽出文字量
+# 封顶（同订阅源条目口径，超限只取前
+# 部）。附件 base64 随行使单文件常达数
+# 十 MiB，64MiB 读封顶同其余展开类。
+_MAX_ENEX_NOTES = 100_000
+_MAX_ENEX_TEXT_CHARS = 16_000_000
+
+# ENML 里不是正文的元素：en-crypt 是加密
+# 块的密文（base64），en-media 是附件占
+# 位（hash/alt 属性与回落文字都不进）。
+# 进网页抽取器前整段剔除，尾巴文字照进。
+_ENEX_DROP_RE = re.compile(
+    r"<en-(?:crypt|media)\b[^>]*(?:/>|>.*?</en-(?:crypt|media)\s*>)",
+    re.IGNORECASE | re.DOTALL,
+)
+
+
+def _enex_content_lines(content: ElementTree.Element) -> list[str]:
+    """一篇笔记的 content 元素 → 正文行。
+
+    标准形是 CDATA 包 ENML 文档（en-note 根
+    + div/p/li 块），复用网页抽取器按块断
+    行（script/style/隐藏跳过同网页口
+    径）；个别工具把 en-note 写成真子元
+    素，序列化后同路。纯文本 content 按
+    原行，a < b 不误判 HTML。加密块密文
+    与附件占位先剔（见 _ENEX_DROP_RE）。
+    """
+    if len(content):
+        raw = (content.text or "") + "".join(
+            ElementTree.tostring(child, encoding="unicode") for child in content
+        )
+    else:
+        raw = content.text or ""
+    raw = _ENEX_DROP_RE.sub("", raw)
+    if "<en-note" in raw.lower() or _FEED_HTML_HINT.search(raw):
+        return _html_fragment_lines(raw)
+    return [line.strip() for line in raw.splitlines() if line.strip()]
+
+
+def _enex_lines(data: bytes) -> list[str]:
+    """一份 .enex 字节 → 笔记标题与正文行。
+
+    根元素只认 en-export（改扩展名的 XML
+    不冒充）；只抽每篇 note 的 title 与
+    content 正文，笔记间空一行、重复段落
+    保留不去重（同订阅源口径）。创建/更
+    新时间、标签、作者、来源链接、提醒、
+    附件（resource 的 base64 数据/文件名/
+    类型）不进；只有附件/只有元数据的笔
+    记不凑块，全文件无标题正文回 []。
+    ENTITY 声明拒绝、GBK 编码声明回落同
+    大纲 XML 单点（外部 DTD 声明不取）。
+    """
+    root = _parse_outline_xml(data)
+    if root is None or _local_tag(root.tag) != "en-export":
+        return []
+    blocks: list[list[str]] = []
+    notes = 0
+    for note in root:
+        if _local_tag(note.tag) != "note":
+            continue
+        notes += 1
+        if notes > _MAX_ENEX_NOTES:
+            break
+        title = ""
+        body: list[str] = []
+        for child in note:
+            tag = _local_tag(child.tag)
+            if tag == "title" and not title:
+                title = " ".join("".join(child.itertext()).split())
+            elif tag == "content":
+                body.extend(_enex_content_lines(child))
+        block = ([title] if title else []) + body
+        if block:
+            blocks.append(block)
+    lines: list[str] = []
+    total_chars = 0
+    for block in blocks:
+        if lines:
+            lines.append("")
+            total_chars += 1
+        for line in block:
+            lines.append(line)
+            total_chars += len(line) + 1
+            if total_chars > _MAX_ENEX_TEXT_CHARS:
+                return lines
+    return lines
+
+
+def _expand_enex(document: Path) -> list[tuple[str, str]]:
+    """展开一个 .enex 笔记导出 → [(text, URL)]。
+
+    与订阅源同缓存/封顶口径（ADR-903）：
+    笔记标题与正文抽成单个纯文本 .txt 进
+    typetype-import-enex 缓存，时间/标签/
+    作者/来源/附件不进正文。坏文件/无标
+    题正文/超 64MiB 回 []，调用方按空包
+    口径承接。只读本地文件，不联网。
+    """
+    if document.suffix.lower() not in ENEX_SUFFIXES:
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-enex")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_MEMBER_BYTES)
+    except OSError:
+        return []
+    return _finish_text_extract(document, cache, "笔记", _enex_lines(data))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -6943,6 +7072,16 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_feed(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(ENEX_SUFFIXES):
+            # ADR-903：.enex 笔记标题与正文抽成
+            # 单个文本进文本组（占原文件在队列
+            # 中的位置）；不存在的无从展开、不
+            # 按后缀照收（同电子书）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_enex(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
