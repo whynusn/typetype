@@ -925,6 +925,7 @@
 | 906 | [.doc/.xls/.ppt 旧版 Office 抽正文导入](./906-legacy-office-import.md) | 2026-12-21 | accepted |
 | 907 | [.msg Outlook 邮件抽主题与正文导入](./907-msg-import.md) | 2026-12-21 | accepted |
 | 908 | [CI 收口（六）——信息卡预览未到时展开意图不被吞](./908-info-card-pending-expand.md) | 2026-12-21 | accepted |
+| 909 | [CI 收口（七）——脚本缓存 ttl=0 时 mtime 略在未来也不回退旧脚本](./909-script-cache-ttl-zero-future-mtime.md) | 2026-12-21 | accepted |
 
 ---
 

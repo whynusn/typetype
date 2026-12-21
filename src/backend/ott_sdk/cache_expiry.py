@@ -49,15 +49,21 @@ def is_cache_expired(
     """缓存是否已过 TTL：age = now - mtime。
 
     ``inclusive=False``（默认）：age > ttl 才过期；
-    ``inclusive=True``：age >= ttl 即过期（脚本缓存口径，ttl=0
-    时 age 恒 >= 0，等于“总是刷新”）。时钟回拨致 age 为负时两
-    种口径均不过期。任一时间量毒化（非真数值/NaN/inf）视为
-    过期——宁可刷新，不让坏时间戳把缓存钉死不过期（ADR-724）。
+    ``inclusive=True``：age >= ttl 即过期（脚本缓存口径）。
+    inclusive 且 ttl <= 0 时无条件过期（“总是刷新”）：age
+    并不恒 >= 0——Windows 上文件 mtime 与 time.time() 时钟
+    粒度不同，刚写入的文件 mtime 可略在未来、age 为负，
+    只比 age >= ttl 会把旧缓存误判未过期（ADR-909）。
+    ttl > 0 时时钟回拨致 age 为负仍不过期（两种口径）。
+    任一时间量毒化（非真数值/NaN/inf）视为过期——宁可
+    刷新，不让坏时间戳把缓存钉死不过期（ADR-724）。
     """
     clean_mtime = _finite_time(mtime)
     clean_now = _finite_time(now)
     clean_ttl = _finite_time(ttl_seconds)
     if clean_mtime is None or clean_now is None or clean_ttl is None:
+        return True
+    if inclusive is True and clean_ttl <= 0:
         return True
     age = clean_now - clean_mtime
     if inclusive is True:
