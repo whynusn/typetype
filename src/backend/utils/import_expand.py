@@ -216,6 +216,18 @@ txt 会把 XML/样式/时间戳一起打。只抽
 本对话框、文件夹内成员都认；压缩包内
 成员同嵌套先例不递归。
 
+乐谱展开（ADR-916）：.musicxml/.mxl/
+.mscz/.mscx 此前全路不认——乐谱里的歌词
+与谱面文字只能在打谱软件里逐音节复制，
+改扩展名当 txt 又会把 XML 标签与排版参
+数一起打。只抽标题/作者/谱面文字/歌词
+为单个 .txt 进同一缓存口径（typetype-
+import-score、64MiB 封顶、7 天自清），
+顶层四路、文本对话框、文件夹内成员都
+认；压缩包内乐谱同嵌套先例不递归，
+Sibelius/Finale/Dorico 专有二进制不认、
+不引入新依赖。
+
 大纲/思维导图展开（ADR-882）：.xmind
 （XMind，zip 装 content.json/content.xml）、
 .mm（FreeMind/Freeplane）、.opml（大纲/
@@ -523,6 +535,16 @@ PLAYLIST_SUFFIXES = (
     ".wvx",
     ".wmx",
 )
+# 乐谱后缀（ADR-916）：.musicxml 是
+# MusicXML 交换格式、.mxl 是其 zip 打包，
+# .mscx 是 MuseScore 谱面 XML、.mscz 是
+# 其 zip 打包，均装标题/作者/谱面文字/
+# 歌词，stdlib zipfile/ElementTree 零依
+# 赖抽纯文本。音高/时值/排版/和弦符号
+# 从不进正文；Sibelius .sib、Finale
+# .musx、Dorico .dorico 专有二进制无
+# stdlib 解码，不认、不引入新依赖。
+SCORE_SUFFIXES = (".musicxml", ".mxl", ".mscz", ".mscx")
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -838,6 +860,13 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 径展开，抽出的曲目文字占原文件
                 # 位置。
                 for member_kind, member_url in _expand_playlist(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(SCORE_SUFFIXES):
+                # ADR-916：夹内乐谱同顶层口径展
+                # 开，抽出的歌词文字占原文件位
+                # 置。
+                for member_kind, member_url in _expand_score(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -10453,6 +10482,516 @@ def _expand_playlist(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "播放列表", lines)
 
 
+# ---- 乐谱展开（ADR-916） ----
+
+# entered 是同步判定：歌词音节与文字条目
+# 数、抽出文字量封顶（同播放列表曲目口
+# 径，超限只取前部）。音高/时值/排版再多
+# 也不进正文，封顶只数带文字的条目。
+_MAX_SCORE_ITEMS = 100_000
+_MAX_SCORE_TEXT_CHARS = 16_000_000
+
+# MuseScore 里装乐谱文字的元素：框架文本/
+# 谱表文本/系统文本/排练标记/速度文字/
+# 跳转与标记文字。和弦符号（Harmony）、
+# 力度（Dynamic）、指法（Fingering）、
+# 跳房子（Volta）是记号不是正文，不进；
+# Spanner 子树是跨小节线条的副本，不进。
+_MUSESCORE_WORD_TAGS = frozenset(
+    {
+        "Text",
+        "StaffText",
+        "SystemText",
+        "RehearsalMark",
+        "Tempo",
+        "Jump",
+        "Marker",
+        "Expression",
+    }
+)
+_MUSESCORE_SKIP_TAGS = frozenset(
+    {"Spanner", "Harmony", "Dynamic", "Fingering", "Volta", "Tuplet"}
+)
+
+# MuseScore 元数据里作段首的字段（曲名/乐
+# 章/作曲/编曲/作词/译配）；版权与来源是
+# 文件元数据不是谱面文字，不进。
+_MUSESCORE_META_HEADER = (
+    "workTitle",
+    "movementTitle",
+    "composer",
+    "arranger",
+    "lyricist",
+    "poet",
+    "translator",
+)
+
+
+def _score_clean(value: str) -> str:
+    return " ".join(value.split())
+
+
+def _score_child_text(elem: ElementTree.Element, tag: str) -> str:
+    """直属子元素文字（同名取首个），无则空串。"""
+    for child in elem:
+        if _local_tag(child.tag) == tag:
+            return "".join(child.itertext())
+    return ""
+
+
+def _score_text_lines(value: str) -> list[str]:
+    """谱面文字 → 行：HTML 形剥标签、按行保留。
+
+    MuseScore 带格式的文本在 .mscx 里是
+    HTML 片段（或转义后的标签串），抽纯文
+    本行同地理标注说明口径；纯文本按行保
+    留。链接地址与图片不进正文。
+    """
+    if "<" in value and ">" in value:
+        return [
+            _score_clean(line)
+            for line in _html_fragment_lines(value)
+            if _score_clean(line)
+        ]
+    return [_score_clean(line) for line in value.splitlines() if _score_clean(line)]
+
+
+def _score_verse_key(value: str) -> tuple[int, str]:
+    """歌词段号 → 排序键：数字段号按数值序。"""
+    cleaned = value.strip()
+    return (int(cleaned), "") if cleaned.isdigit() else (1 << 30, cleaned)
+
+
+def _score_lyric_lines(measures: list[list[tuple[str, bool]]]) -> list[str]:
+    """一段歌词的小节音节表 → 行（一小节一行）。
+
+    音节按 syllabic 拼词：begin/middle 与
+    下一音节连写不加连字符（打的是词本
+    身），single/end 后是词界——两侧都是
+    ASCII 字母数字才补空格，中文逐字连写
+    不插空格。无音节的小节不留空行。
+    """
+    lines: list[str] = []
+    for tokens in measures:
+        line = ""
+        join_next = False
+        for text, token_join in tokens:
+            if (
+                line
+                and not join_next
+                and line[-1].isascii()
+                and line[-1].isalnum()
+                and text[0].isascii()
+                and text[0].isalnum()
+            ):
+                line += " "
+            line += text
+            join_next = token_join
+        if line:
+            lines.append(line)
+    return lines
+
+
+def _score_assemble(
+    header: list[str],
+    words: list[str],
+    parts: list[tuple[str, list[list[str]]]],
+) -> list[str]:
+    """段首 + 谱面文字 + 各声部歌词段 → 行。
+
+    只有标题/作者、没有歌词也没有谱面文字
+    时回 []（同播放列表只有段首口径）。
+    多个声部有歌词时声部名作该声部首段的
+    段首，单声部不加（标题已说明）。块间
+    空一行，抽出文字量封顶同播放列表。
+    """
+    lyric_parts = [(name, verses) for name, verses in parts if verses]
+    if not words and not lyric_parts:
+        return []
+    blocks: list[list[str]] = []
+    if header:
+        blocks.append(header)
+    if words:
+        blocks.append(words)
+    multi = len(lyric_parts) > 1
+    for name, verses in lyric_parts:
+        for index, verse_lines in enumerate(verses):
+            block = list(verse_lines)
+            if multi and name and index == 0:
+                block.insert(0, name)
+            blocks.append(block)
+    lines: list[str] = []
+    total = 0
+    for block in blocks:
+        if lines:
+            lines.append("")
+            total += 1
+        for line in block:
+            lines.append(line)
+            total += len(line) + 1
+            if total > _MAX_SCORE_TEXT_CHARS:
+                return lines
+    return lines
+
+
+def _musicxml_lyric_token(lyric: ElementTree.Element) -> tuple[str, bool] | None:
+    """一个 MusicXML lyric → (音节文字, 与下音节连写)。
+
+    text 与 elision 按文件序拼（省音记号如
+    l'amour 的撇号照留）；连写与否看末个
+    syllabic（省音形首个是 begin、末个才
+    是词界），begin/middle 时与下一音节连
+    写。纯下划线/连字符的拖腔占位不冒充
+    歌词。
+    """
+    syllabic = ""
+    for child in lyric:
+        if _local_tag(child.tag) == "syllabic":
+            syllabic = "".join(child.itertext()).strip().lower()
+    pieces = [
+        "".join(child.itertext())
+        for child in lyric
+        if _local_tag(child.tag) in ("text", "elision")
+    ]
+    text = _score_clean("".join(pieces))
+    if not text or not any(ch.isalnum() for ch in text):
+        return None
+    return text, syllabic in ("begin", "middle")
+
+
+def _musicxml_lines(data: bytes) -> list[str]:
+    """一份 MusicXML 字节 → 标题/文字/歌词行。
+
+    只认 score-partwise/score-timewise 根
+    （改扩展名的 XML 不冒充）；段首取曲名/
+    乐章名/作者/credit-words（页码类纯数
+    字不进、重复只出一次），谱面文字取
+    direction 的 words/rehearsal，歌词按
+    声部与段号（lyric number）分段、一小
+    节一行。和弦符号/力度/指法/排版不进。
+    ENTITY 声明拒绝、编码声明回落同大纲
+    XML 单点；外部 DTD 从不抓取。
+    """
+    root = _parse_outline_xml(data)
+    if root is None or _local_tag(root.tag) not in (
+        "score-partwise",
+        "score-timewise",
+    ):
+        return []
+    header: list[str] = []
+    part_names: dict[str, str] = {}
+    for child in root:
+        tag = _local_tag(child.tag)
+        if tag == "work":
+            title = _score_clean(_score_child_text(child, "work-title"))
+            if title and title not in header:
+                header.append(title)
+        elif tag == "movement-title":
+            title = _score_clean("".join(child.itertext()))
+            if title and title not in header:
+                header.append(title)
+        elif tag == "identification":
+            for creator in child:
+                if _local_tag(creator.tag) != "creator":
+                    continue
+                name = _score_clean("".join(creator.itertext()))
+                if name and name not in header:
+                    header.append(name)
+        elif tag == "credit":
+            for words in child:
+                if _local_tag(words.tag) != "credit-words":
+                    continue
+                line = _score_clean("".join(words.itertext()))
+                if line and any(ch.isalpha() for ch in line) and line not in header:
+                    header.append(line)
+        elif tag == "part-list":
+            for score_part in child:
+                if _local_tag(score_part.tag) != "score-part":
+                    continue
+                part_id = score_part.get("id") or ""
+                name = _score_clean(_score_child_text(score_part, "part-name"))
+                if part_id and name:
+                    part_names[part_id] = name
+    words_block: list[str] = []
+    # 声部 id → 段号 → 小节音节表（文件序）。
+    part_verses: dict[str, dict[str, list[list[tuple[str, bool]]]]] = {}
+    part_order: list[str] = []
+    items = [0]
+
+    def process_measure(part_id: str, measure: ElementTree.Element) -> None:
+        verses = part_verses.setdefault(part_id, {})
+        if part_id not in part_order:
+            part_order.append(part_id)
+        measure_tokens: dict[str, list[tuple[str, bool]]] = {}
+        for elem in measure.iter():
+            if items[0] >= _MAX_SCORE_ITEMS:
+                break
+            tag = _local_tag(elem.tag)
+            if tag == "direction":
+                for direction_type in elem:
+                    if _local_tag(direction_type.tag) != "direction-type":
+                        continue
+                    for item in direction_type:
+                        if _local_tag(item.tag) not in ("words", "rehearsal"):
+                            continue
+                        for line in _score_text_lines("".join(item.itertext())):
+                            if line not in header and line not in words_block:
+                                words_block.append(line)
+                                items[0] += 1
+            elif tag == "lyric":
+                token = _musicxml_lyric_token(elem)
+                if token is None:
+                    continue
+                verse = (elem.get("number") or "1").strip() or "1"
+                measure_tokens.setdefault(verse, []).append(token)
+                items[0] += 1
+        for verse, tokens in measure_tokens.items():
+            verses.setdefault(verse, []).append(tokens)
+
+    if _local_tag(root.tag) == "score-partwise":
+        for part in root:
+            if _local_tag(part.tag) != "part":
+                continue
+            for measure in part:
+                if _local_tag(measure.tag) == "measure":
+                    process_measure(part.get("id") or "", measure)
+    else:
+        for measure in root:
+            if _local_tag(measure.tag) != "measure":
+                continue
+            for part in measure:
+                if _local_tag(part.tag) == "part":
+                    process_measure(part.get("id") or "", part)
+    parts: list[tuple[str, list[list[str]]]] = []
+    for part_id in part_order:
+        verses = part_verses.get(part_id, {})
+        verse_lines = [
+            _score_lyric_lines(verses[key])
+            for key in sorted(verses, key=_score_verse_key)
+        ]
+        parts.append((part_names.get(part_id, ""), [v for v in verse_lines if v]))
+    return _score_assemble(header, words_block, parts)
+
+
+def _musescore_lyric_token(lyric: ElementTree.Element) -> tuple[str, bool] | None:
+    """一个 MuseScore Lyrics → (音节文字, 与下音节连写)。
+
+    口径同 MusicXML：syllabic 为 begin/
+    middle 连写，纯标点拖腔占位不冒充。
+    """
+    syllabic = _score_child_text(lyric, "syllabic").strip().lower()
+    text = _score_clean(_score_child_text(lyric, "text"))
+    if not text or not any(ch.isalnum() for ch in text):
+        return None
+    return text, syllabic in ("begin", "middle")
+
+
+def _musescore_lines(data: bytes) -> list[str]:
+    """一份 MuseScore .mscx 字节 → 标题/文字/歌词行。
+
+    只认 museScore 根与主 Score（Excerpt
+    分谱副本整棵不进，免得歌词重复）；段首
+    取 metaTag 曲名/作者，谱面文字取框架/
+    谱表/系统文本与排练/速度/跳转标记，
+    歌词按谱表与段号（Lyrics verse）分
+    段、一小节一行，多谱表有歌词时声部名
+    作段首。和弦符号/力度/指法/跳房子与
+    Spanner 副本不进。ENTITY 声明拒绝同大
+    纲 XML 单点。
+    """
+    root = _parse_outline_xml(data)
+    if root is None or _local_tag(root.tag) != "museScore":
+        return []
+    score = next((child for child in root if _local_tag(child.tag) == "Score"), None)
+    if score is None:
+        return []
+    meta: dict[str, str] = {}
+    staff_names: dict[str, str] = {}
+    for child in score:
+        tag = _local_tag(child.tag)
+        if tag == "metaTag":
+            name = child.get("name") or ""
+            value = _score_clean("".join(child.itertext()))
+            if name and value and name not in meta:
+                meta[name] = value
+        elif tag == "Part":
+            part_name = _score_clean(
+                _score_child_text(child, "longName")
+                or _score_child_text(child, "trackName")
+            )
+            for staff in child:
+                if _local_tag(staff.tag) != "Staff":
+                    continue
+                staff_id = (staff.get("id") or "").strip() or _score_clean(
+                    _score_child_text(staff, "id")
+                )
+                if staff_id and part_name:
+                    staff_names[staff_id] = part_name
+    header: list[str] = []
+    for field in _MUSESCORE_META_HEADER:
+        value = meta.get(field, "")
+        if value and value not in header:
+            header.append(value)
+    words_block: list[str] = []
+    # 谱表 id → 段号 → 小节音节表（文件序）。
+    staff_verses: dict[str, dict[str, list[list[tuple[str, bool]]]]] = {}
+    staff_order: list[str] = []
+    items = [0]
+
+    def add_words(raw: str) -> None:
+        for line in _score_text_lines(raw):
+            if items[0] >= _MAX_SCORE_ITEMS:
+                return
+            if line not in header and line not in words_block:
+                words_block.append(line)
+                items[0] += 1
+
+    def walk_measure(
+        elem: ElementTree.Element,
+        measure_tokens: dict[str, list[tuple[str, bool]]],
+    ) -> None:
+        for child in elem:
+            if items[0] >= _MAX_SCORE_ITEMS:
+                return
+            tag = _local_tag(child.tag)
+            if tag in _MUSESCORE_SKIP_TAGS:
+                continue
+            if tag == "Lyrics":
+                token = _musescore_lyric_token(child)
+                if token is not None:
+                    verse = _score_child_text(child, "verse").strip() or "0"
+                    measure_tokens.setdefault(verse, []).append(token)
+                    items[0] += 1
+                continue
+            if tag in _MUSESCORE_WORD_TAGS:
+                add_words(_score_child_text(child, "text"))
+                continue
+            walk_measure(child, measure_tokens)
+
+    for staff in score:
+        if _local_tag(staff.tag) != "Staff":
+            continue
+        staff_id = staff.get("id") or ""
+        if staff_id not in staff_order:
+            staff_order.append(staff_id)
+        verses = staff_verses.setdefault(staff_id, {})
+        for child in staff:
+            tag = _local_tag(child.tag)
+            if tag == "Measure":
+                measure_tokens: dict[str, list[tuple[str, bool]]] = {}
+                walk_measure(child, measure_tokens)
+                for verse, tokens in measure_tokens.items():
+                    verses.setdefault(verse, []).append(tokens)
+            elif tag in ("VBox", "HBox"):
+                for item in child:
+                    if _local_tag(item.tag) in _MUSESCORE_WORD_TAGS:
+                        add_words(_score_child_text(item, "text"))
+    parts: list[tuple[str, list[list[str]]]] = []
+    for staff_id in staff_order:
+        verses = staff_verses.get(staff_id, {})
+        verse_lines = [
+            _score_lyric_lines(verses[key])
+            for key in sorted(verses, key=_score_verse_key)
+        ]
+        parts.append((staff_names.get(staff_id, ""), [v for v in verse_lines if v]))
+    return _score_assemble(header, words_block, parts)
+
+
+def _score_container_bytes(
+    document: Path, member_suffixes: tuple[str, ...]
+) -> bytes | None:
+    """乐谱压缩包 → 主乐谱成员字节。
+
+    .mxl/.mscz 都是 zip + META-INF/
+    container.xml 指主文件（rootfile），
+    照指认；指认失败回落自然序首个乐谱成
+    员。隐藏段与 __MACOSX 资源叉不算，加密/
+    超 64MiB 成员不读，图片/音频等其余成
+    员从不打开。
+    """
+    try:
+        bundle = zipfile.ZipFile(document)
+    except (OSError, zipfile.BadZipFile):
+        return None
+    with bundle:
+        names = []
+        for info in bundle.infolist():
+            name = _zip_member_name(info)
+            parts = name.replace("\\", "/").split("/")
+            if name.endswith("/") or any(
+                part.startswith(".") or part == "__MACOSX" for part in parts
+            ):
+                continue
+            names.append(name)
+        chosen = None
+        container = next(
+            (
+                n
+                for n in names
+                if n.replace("\\", "/").lower() == "meta-inf/container.xml"
+            ),
+            None,
+        )
+        if container is not None:
+            raw = _epub_member_bytes(bundle, container, _MAX_ZIP_MEMBER_BYTES)
+            root = _parse_outline_xml(raw) if raw is not None else None
+            if root is not None:
+                for elem in root.iter():
+                    if _local_tag(elem.tag) != "rootfile":
+                        continue
+                    full_path = (elem.get("full-path") or "").replace("\\", "/")
+                    match = next(
+                        (n for n in names if n.replace("\\", "/") == full_path),
+                        None,
+                    )
+                    if match is not None:
+                        chosen = match
+                        break
+        if chosen is None:
+            candidates = [n for n in names if n.lower().endswith(member_suffixes)]
+            if not candidates:
+                return None
+            chosen = sorted(candidates, key=natural_sort_key)[0]
+        return _epub_member_bytes(bundle, chosen, _MAX_ZIP_MEMBER_BYTES)
+
+
+def _expand_score(document: Path) -> list[tuple[str, str]]:
+    """展开乐谱 → [(text, URL)]。
+
+    与播放列表同缓存/封顶口径（ADR-916）：
+    歌词与谱面文字抽成单个纯文本 .txt 进
+    typetype-import-score 缓存，音高/时值/
+    排版不进正文。.musicxml/.mscx 是 XML
+    单文件，.mxl/.mscz 是 zip 容器认主乐谱
+    成员；坏文件/无歌词文字回 []，调用方
+    按空包承接。只读本地文件。
+    """
+    suffix = document.suffix.lower()
+    if suffix not in SCORE_SUFFIXES:
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-score")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    if suffix == ".mxl":
+        data = _score_container_bytes(document, (".musicxml", ".xml"))
+        lines = _musicxml_lines(data) if data is not None else []
+    elif suffix == ".mscz":
+        data = _score_container_bytes(document, (".mscx",))
+        lines = _musescore_lines(data) if data is not None else []
+    else:
+        try:
+            data = read_bytes_limited(document, _MAX_ZIP_MEMBER_BYTES)
+        except OSError:
+            return []
+        lines = (
+            _musicxml_lines(data) if suffix == ".musicxml" else _musescore_lines(data)
+        )
+    return _finish_text_extract(document, cache, "乐谱", lines)
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -10831,6 +11370,16 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_playlist(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(SCORE_SUFFIXES):
+            # ADR-916：乐谱歌词文字抽成单个文
+            # 本进文本组（占原文件在队列中的
+            # 位置）；不存在的无从展开、不按
+            # 后缀照收（同电子书）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_score(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
