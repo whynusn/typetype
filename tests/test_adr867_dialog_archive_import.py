@@ -98,7 +98,7 @@ def test_text_dialog_zip_expands_into_queue(tmp_path):
     assert (
         _FakeFileDialog.filters
         == [
-            f"文本文件 (*.txt *.md *.markdown *.epub *.docx *.docm *.dotx *.dotm *.odt *.ott *.pptx *.pptm *.potx *.potm *.ppsx *.ppsm *.odp *.otp *.xlsx *.xlsm *.xltx *.xltm *.ods *.ots *.odg *.otg *.fodt *.fodp *.fods *.fodg *.html *.htm *.xhtml *.rtf *.pdf *.srt *.vtt *.ass *.ssa *.ttml *.dfxp *.sbv *.smi *.sami *.lrc *.csv *.tsv *.eml *.mbox *.fb2 *.mhtml *.mht *.ipynb *.xmind *.mm *.opml *.po *.pot *.bib *.ris *.nbib *.ics *.ical *.vcf *.vcard *.tex *.org *.rst *.adoc *.asciidoc *.fountain *.fdx *.mid *.midi *.kar *.ofd *.mobi *.azw *.azw3 *.prc *.xliff *.xlf *.sdlxliff *.tmx *.rss *.atom *.rdf *.enex *.txt.gz *.md.gz *.markdown.gz *.txt.bz2 *.md.bz2 *.markdown.bz2 *.txt.xz *.md.xz *.markdown.xz {ARCHIVE_PATTERNS})"  # ADR-868
+            f"文本文件 (*.txt *.md *.markdown *.epub *.docx *.docm *.dotx *.dotm *.odt *.ott *.pptx *.pptm *.potx *.potm *.ppsx *.ppsm *.odp *.otp *.xlsx *.xlsm *.xltx *.xltm *.ods *.ots *.odg *.otg *.fodt *.fodp *.fods *.fodg *.html *.htm *.xhtml *.rtf *.pdf *.srt *.vtt *.ass *.ssa *.ttml *.dfxp *.sbv *.smi *.sami *.lrc *.csv *.tsv *.eml *.mbox *.fb2 *.mhtml *.mht *.ipynb *.xmind *.mm *.opml *.po *.pot *.bib *.ris *.nbib *.ics *.ical *.vcf *.vcard *.tex *.org *.rst *.adoc *.asciidoc *.fountain *.fdx *.mid *.midi *.kar *.ofd *.mobi *.azw *.azw3 *.prc *.xliff *.xlf *.sdlxliff *.tmx *.rss *.atom *.rdf *.enex *.xps *.oxps *.txt.gz *.md.gz *.markdown.gz *.txt.bz2 *.md.bz2 *.markdown.bz2 *.txt.xz *.md.xz *.markdown.xz {ARCHIVE_PATTERNS})"  # ADR-868
         ]
     )
     assert loaded == []  # 包内两份文本进队列逐个预览，不直发单份

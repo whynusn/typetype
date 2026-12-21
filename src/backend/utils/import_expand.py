@@ -427,6 +427,11 @@ FEED_SUFFIXES = (".rss", ".atom", ".rdf")
 # （附件 base64 随行），stdlib ElementTree +
 # 网页抽取器零依赖抽文字。只读本地文件。
 ENEX_SUFFIXES = (".enex",)
+# XPS 版式文档后缀（ADR-904）：.xps/.oxps 是
+# OPC zip 容器 + FixedPage XML 的 Glyphs 文
+# 字对象（Windows 打印存档），stdlib
+# zipfile/ElementTree 零依赖抽纯文本。
+XPS_SUFFIXES = (".xps", ".oxps")
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -679,6 +684,13 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 层口径展开，抽出的标题与正文占
                 # 原文件位置。
                 for member_kind, member_url in _expand_enex(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(XPS_SUFFIXES):
+                # ADR-904：夹内 .xps/.oxps 版式文
+                # 档同顶层口径展开，抽出的正文占
+                # 原文件位置。
+                for member_kind, member_url in _expand_xps(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -6795,6 +6807,270 @@ def _expand_enex(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "笔记", _enex_lines(data))
 
 
+# ---- .xps/.oxps 版式文档展开（ADR-904） ----
+
+# entered 是同步判定：文档/页数/片段/行数
+# 与抽出文字量封顶（同 OFD 口径，超限只取
+# 前部）。
+_MAX_XPS_DOCS = 20
+_MAX_XPS_PAGES = 2000
+_MAX_XPS_FRAGMENTS = 1_000_000
+_MAX_XPS_LINES = 100_000
+_MAX_XPS_TEXT_CHARS = 16_000_000
+
+
+def _xps_finish(lines: list[str]) -> list[str]:
+    """行列表按行数/字符封顶截断（同 OFD）。"""
+    out: list[str] = []
+    total = 0
+    for line in lines:
+        total += len(line) + 1
+        if total > _MAX_XPS_TEXT_CHARS or len(out) >= _MAX_XPS_LINES:
+            break
+        out.append(line)
+    while out and not out[-1]:
+        out.pop()
+    return out
+
+
+def _xps_transform(value: str | None) -> tuple[float, float, float]:
+    """RenderTransform 矩阵 → (平移 x, 平移 y, y 缩放)。
+
+    只认 "a,b,c,d,tx,ty" 六数形（空格分隔同
+    认）；旋转/斜切不参与排序（同 OFD CTM
+    口径），坏值回恒等。
+    """
+    parts = _ofd_floats((value or "").replace(",", " "))
+    if len(parts) != 6:
+        return 0.0, 0.0, 1.0
+    scale_y = parts[3] if parts[3] else 1.0
+    return parts[4], parts[5], scale_y
+
+
+def _xps_page_lines(root: ElementTree.Element, budget: list[int]) -> list[str]:
+    """一页 FixedPage → 按版面位置排好的文字行。
+
+    Glyphs 的 UnicodeString 给文字、OriginX/
+    OriginY 给基线位置、FontRenderingEmSize
+    给字号；片段按 y 再 x 排序，同行（y 差
+    在半个字号内）按 x 拼行：大间隔（表格
+    列）以制表符连、词间间隔补空格、中文
+    片段直接相连。段距明显大于本页行距中
+    位数的补空行。Canvas 的 RenderTransform
+    平移累进子元素位置；Opacity=0 的子树不
+    进。只有字形索引（Indices）没有
+    UnicodeString 的 Glyphs 无文字可抽，跳
+    过；图片/路径/字体部件不在页 XML 里，
+    天然不进。
+    """
+    fragments: list[tuple[float, float, float, float, int, str]] = []
+    order = 0
+    stack: list[tuple[ElementTree.Element, bool, float, float, float]] = [
+        (root, True, 0.0, 0.0, 1.0)
+    ]
+    while stack:
+        node, visible, offset_x, offset_y, scale_y = stack.pop()
+        if visible:
+            opacity = _ofd_floats(node.get("Opacity"))
+            if opacity and opacity[0] == 0:
+                visible = False
+        tag = _local_tag(node.tag)
+        if visible and tag == "Glyphs":
+            if budget[0] <= 0:
+                break
+            budget[0] -= 1
+            text = "".join(
+                ch if ch not in chr(13) + chr(10) + chr(9) else " "
+                for ch in (node.get("UnicodeString") or "")
+                if ch.isprintable() or ch == " "
+            ).strip()
+            if text:
+                size = _ofd_floats(node.get("FontRenderingEmSize"))
+                height = (size[0] if size else 12.0) * abs(scale_y) or 12.0
+                origin_x = _ofd_floats(node.get("OriginX"))
+                origin_y = _ofd_floats(node.get("OriginY"))
+                width = height * sum(1.0 if ord(ch) > 0x2E7F else 0.5 for ch in text)
+                fragments.append(
+                    (
+                        offset_y + (origin_y[0] if origin_y else 0.0) * scale_y,
+                        offset_x + (origin_x[0] if origin_x else 0.0),
+                        width,
+                        height,
+                        order,
+                        text,
+                    )
+                )
+                order += 1
+            continue
+        move_x, move_y, child_scale = _xps_transform(node.get("RenderTransform"))
+        for child in reversed(list(node)):
+            stack.append(
+                (
+                    child,
+                    visible,
+                    offset_x + move_x,
+                    offset_y + move_y * scale_y,
+                    scale_y * child_scale,
+                )
+            )
+    if not fragments:
+        return []
+    fragments.sort(key=lambda item: (item[0], item[1], item[4]))
+    grouped: list[list] = []
+    for frag in fragments:
+        y, _x, _w, height, _order, _text = frag
+        if grouped:
+            line_y, line_h, _items = grouped[-1]
+            if y - line_y <= 0.5 * max(line_h, height):
+                grouped[-1][1] = max(line_h, height)
+                grouped[-1][2].append(frag)
+                continue
+        grouped.append([y, height, [frag]])
+    pitches = sorted(
+        grouped[index + 1][0] - grouped[index][0]
+        for index in range(len(grouped) - 1)
+        if grouped[index + 1][0] > grouped[index][0]
+    )
+    median_pitch = pitches[len(pitches) // 2] if pitches else 0.0
+    lines: list[str] = []
+    previous_y: float | None = None
+    for line_y, _line_h, items in grouped:
+        items.sort(key=lambda item: (item[1], item[4]))
+        text = ""
+        previous: tuple | None = None
+        for item in items:
+            _y, x, _w, height, _order, fragment = item
+            if previous is not None and text:
+                gap = x - (previous[1] + previous[2])
+                if gap > 2.0 * height:
+                    text += chr(9)
+                elif (
+                    gap > max(1.0, 0.25 * height)
+                    and text[-1].isascii()
+                    and text[-1].isalnum()
+                    and fragment[0].isascii()
+                    and fragment[0].isalnum()
+                ):
+                    text += " "
+            text += fragment
+            previous = item
+        if (
+            previous_y is not None
+            and median_pitch > 0
+            and line_y - previous_y > 1.6 * median_pitch
+        ):
+            lines.append("")
+        lines.append(text)
+        previous_y = line_y
+    return lines
+
+
+def _xps_lines(bundle: zipfile.ZipFile) -> list[str]:
+    """一份 XPS 包 → 标题/作者+逐页正文行。
+
+    入口只认 .fdseq（根 FixedDocumentSequence
+    的 DocumentReference 指 .fdoc，.fdoc 的
+    PageContent 指 .fpage 页序）；无 .fdseq
+    时回落包内 .fdoc 自然序，改扩展名的普
+    通 zip、无文档部件不冒充。docProps/
+    core.xml 只取 title/creator 作首行（与
+    正文首行重复去重），其余元数据/大纲/
+    签名/附件不进。页间空一行；多文档按序
+    拼接。只有标题没有正文回 []（同只有书
+    名的电子书）。内部引用越界拒绝、ENTITY
+    声明拒绝、GBK 编码声明回落同 OFD 单点。
+    """
+    names = [_zip_member_name(info) for info in bundle.infolist()]
+    budget = [_MAX_ZIP_TOTAL_BYTES]
+    doc_names: list[str] = []
+    for name in sorted(n for n in names if n.lower().endswith(".fdseq")):
+        sequence = _ofd_xml(bundle, name, budget)
+        if sequence is None or _local_tag(sequence.tag) != "FixedDocumentSequence":
+            continue
+        base_dir = posixpath.dirname(name)
+        for child in sequence:
+            if _local_tag(child.tag) == "DocumentReference":
+                loc = _ofd_member_path(base_dir, child.get("Source") or "")
+                if loc and loc not in doc_names:
+                    doc_names.append(loc)
+    if not doc_names:
+        doc_names = sorted(n for n in names if n.lower().endswith(".fdoc"))
+    doc_names = doc_names[:_MAX_XPS_DOCS]
+    if not doc_names:
+        return []
+    title = ""
+    author = ""
+    core = _ofd_xml(bundle, "docProps/core.xml", budget)
+    if core is not None:
+        for field in core:
+            field_tag = _local_tag(field.tag)
+            value = " ".join("".join(field.itertext()).split())
+            if field_tag == "title" and not title:
+                title = value
+            elif field_tag == "creator" and not author:
+                author = value
+    fragment_budget = [_MAX_XPS_FRAGMENTS]
+    page_budget = [_MAX_XPS_PAGES]
+    all_lines: list[str] = []
+    for doc_name in doc_names:
+        document = _ofd_xml(bundle, doc_name, budget)
+        if document is None or _local_tag(document.tag) != "FixedDocument":
+            continue
+        base_dir = posixpath.dirname(doc_name)
+        doc_lines: list[str] = []
+        for child in document:
+            if _local_tag(child.tag) != "PageContent":
+                continue
+            if page_budget[0] <= 0:
+                break
+            loc = _ofd_member_path(base_dir, child.get("Source") or "")
+            if not loc:
+                continue
+            page_budget[0] -= 1
+            page_root = _ofd_xml(bundle, loc, budget)
+            if page_root is None or _local_tag(page_root.tag) != "FixedPage":
+                continue
+            page_lines = _xps_page_lines(page_root, fragment_budget)
+            if page_lines:
+                if doc_lines:
+                    doc_lines.append("")
+                doc_lines.extend(page_lines)
+        if doc_lines:
+            if all_lines:
+                all_lines.append("")
+            all_lines.extend(doc_lines)
+    if not all_lines:
+        return []
+    head = [value for value in (title, author) if value and value != all_lines[0]]
+    return _xps_finish(head + ([""] if head else []) + all_lines)
+
+
+def _expand_xps(document: Path) -> list[tuple[str, str]]:
+    """展开一个 XPS/OXPS → [(text, URL)]。
+
+    与 OFD 同缓存/封顶口径（ADR-904）：标题/
+    作者+逐页正文抽成单个纯文本 .txt 进
+    typetype-import-xps 缓存，图片/字体/签
+    名/附件不进正文。坏包/无正文/加密回
+    []，调用方按空包承接。
+    """
+    if document.suffix.lower() not in XPS_SUFFIXES:
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-xps")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    try:
+        bundle = zipfile.ZipFile(document)
+    except (OSError, zipfile.BadZipFile):
+        return []
+    with bundle:
+        lines = _xps_lines(bundle)
+    return _finish_text_extract(document, cache, "文档", lines)
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -7082,6 +7358,16 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_enex(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(XPS_SUFFIXES):
+            # ADR-904：.xps/.oxps 逐页正文抽成
+            # 单个文本进文本组（占原文件在队列
+            # 中的位置）；不存在的无从展开、不
+            # 按后缀照收（同电子书）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_xps(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
