@@ -230,6 +230,7 @@ txt 会把 XML/样式/时间戳一起打。只抽
 成员同嵌套先例不递归。
 """
 
+import base64
 import bz2
 import codecs
 import csv
@@ -254,6 +255,7 @@ import tarfile
 import tempfile
 import time
 import unicodedata
+import zlib
 import zipfile
 from html import unescape as _html_unescape
 from html.parser import HTMLParser
@@ -468,6 +470,13 @@ VISIO_SUFFIXES = (
     ".vssx",
     ".vssm",
 )
+# 图表后缀（ADR-912）：draw.io（.drawio/.dio
+# 是 mxfile XML，页内容可压缩）、Excalidraw
+# （.excalidraw 是 JSON 元素表）与 SVG 矢量图
+# （.svg/.svgz 的 text 元素）装形状/节点标签
+# 文字，stdlib 手写有界解析零依赖抽纯文本。
+# 脚本/样式/图片数据从不读、不执行。
+DIAGRAM_SUFFIXES = (".drawio", ".dio", ".excalidraw", ".svg", ".svgz")
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -755,6 +764,13 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 口径展开，抽出的形状文字占原
                 # 文件位置。
                 for member_kind, member_url in _expand_visio(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(DIAGRAM_SUFFIXES):
+                # ADR-912：夹内图表同顶层口径展
+                # 开，抽出的标签文字占原文件位
+                # 置。
+                for member_kind, member_url in _expand_diagram(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -8746,6 +8762,353 @@ def _expand_visio(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "绘图", lines)
 
 
+# ---- 图表展开（ADR-912） ----
+
+# entered 是同步判定：页数/元素数/抽出文字
+# 量封顶（同 Visio 口径，超限只取前部）。
+_MAX_DIAGRAM_PAGES = 2000
+_MAX_DIAGRAM_ELEMENTS = 100_000
+_MAX_DIAGRAM_LINES = 100_000
+_MAX_DIAGRAM_TEXT_CHARS = 16_000_000
+_DIAGRAM_DEFAULT_PAGE_RE = re.compile(r"^(?:Page|页)[- ]?\d+$")
+
+
+def _diagram_finish(lines: list[str]) -> list[str]:
+    """行列表按行数/字符封顶截断（同 Visio）。"""
+    out: list[str] = []
+    total = 0
+    for line in lines:
+        total += len(line) + 1
+        if total > _MAX_DIAGRAM_TEXT_CHARS or len(out) >= _MAX_DIAGRAM_LINES:
+            break
+        out.append(line)
+    while out and not out[-1]:
+        out.pop()
+    return out
+
+
+def _diagram_label_lines(value: str) -> list[str]:
+    """一个标签值 → 纯文本行。
+
+    draw.io 标签是 HTML 片段（div/br 分行、
+    font/b 只留文字），复用网页抽取器；纯文
+    本标签同路。占位符 %name% 是 draw.io 的
+    属性引用、不是正文，整段占位不进。
+    """
+    lines = []
+    for line in _html_fragment_lines(value):
+        cleaned = line.strip()
+        if cleaned and not re.fullmatch(r"%[^%]+%", cleaned):
+            lines.append(cleaned)
+    return lines
+
+
+def _drawio_model_lines(model: ElementTree.Element, budget: list[int]) -> list[str]:
+    """一页 mxGraphModel → 形状/连线标签行。
+
+    mxCell 的 value 是标签（顶点与连线同
+    口径）；object/UserObject 包裹时 label
+    属性是标签、与 value 不同时随后。隐藏
+    层/隐藏形状（visible=0）连同其子孙整
+    棵不进；样式/几何/链接/自定义属性不是
+    正文，不进。元素总数封顶（budget）。
+    """
+    cells: list[tuple[ElementTree.Element, str]] = []
+    wrapped: set[int] = set()
+    for node in model.iter():
+        if _local_tag(node.tag) in ("object", "UserObject"):
+            label = node.get("label") or ""
+            for child in node:
+                if _local_tag(child.tag) == "mxCell":
+                    cells.append((child, label))
+                    wrapped.add(id(child))
+        elif _local_tag(node.tag) == "mxCell" and id(node) not in wrapped:
+            cells.append((node, ""))
+    hidden: set[str] = set()
+    changed = True
+    while changed:
+        changed = False
+        for cell, _label in cells:
+            cell_id = cell.get("id") or ""
+            if not cell_id or cell_id in hidden:
+                continue
+            if cell.get("visible") == "0" or (cell.get("parent") or "") in hidden:
+                hidden.add(cell_id)
+                changed = True
+    lines: list[str] = []
+    for cell, label in cells:
+        if budget[0] <= 0:
+            break
+        budget[0] -= 1
+        if (cell.get("id") or "") in hidden:
+            continue
+        seen: list[str] = []
+        for value in (label, cell.get("value") or ""):
+            for line in _diagram_label_lines(value):
+                if line not in seen:
+                    seen.append(line)
+                    lines.append(line)
+    return lines
+
+
+def _drawio_page_model(diagram: ElementTree.Element) -> ElementTree.Element | None:
+    """一个 diagram 页 → mxGraphModel 根。
+
+    未压缩形是子元素；压缩形是文本内容：
+    base64(raw deflate(url 编码的 XML))，
+    stdlib 有界解（解出量封顶 64MiB，防
+    膨胀）。解不开回 None。
+    """
+    for child in diagram:
+        if _local_tag(child.tag) == "mxGraphModel":
+            return child
+    payload = "".join(diagram.itertext()).strip()
+    if not payload:
+        return None
+    try:
+        compressed = base64.b64decode(payload, validate=True)
+        inflater = zlib.decompressobj(-15)
+        raw = inflater.decompress(compressed, _MAX_ZIP_MEMBER_BYTES + 1)
+    except (ValueError, zlib.error):
+        return None
+    if len(raw) > _MAX_ZIP_MEMBER_BYTES:
+        return None
+    try:
+        text = unquote(raw.decode("utf-8"))
+    except UnicodeDecodeError:
+        return None
+    return _parse_outline_xml(text.encode("utf-8"))
+
+
+def _drawio_lines(data: bytes) -> list[str]:
+    """一份 draw.io 文件 → 逐页标签行。
+
+    入口只认 mxfile 根（diagram 页）或裸
+    mxGraphModel 根，改扩展名的普通 XML
+    不冒充。页名作段首（多页必带、单页默
+    认名 Page-1/页-1 不带，同 Visio）。只有
+    页名没有标签回 []。ENTITY 声明拒绝、
+    GBK 编码声明回落同大纲单点。
+    """
+    root = _parse_outline_xml(data)
+    if root is None:
+        return []
+    budget = [_MAX_DIAGRAM_ELEMENTS]
+    sections: list[tuple[str, list[str]]] = []
+    if _local_tag(root.tag) == "mxGraphModel":
+        lines = _drawio_model_lines(root, budget)
+        if lines:
+            sections.append(("", lines))
+    elif _local_tag(root.tag) == "mxfile":
+        for diagram in root:
+            if _local_tag(diagram.tag) != "diagram":
+                continue
+            if len(sections) >= _MAX_DIAGRAM_PAGES:
+                break
+            model = _drawio_page_model(diagram)
+            if model is None or _local_tag(model.tag) != "mxGraphModel":
+                continue
+            lines = _drawio_model_lines(model, budget)
+            if lines:
+                name = " ".join((diagram.get("name") or "").split())
+                sections.append((name, lines))
+    else:
+        return []
+    if not sections:
+        return []
+    all_lines: list[str] = []
+    for name, lines in sections:
+        head = name
+        if head and len(sections) == 1 and _DIAGRAM_DEFAULT_PAGE_RE.match(head):
+            head = ""
+        if head == lines[0]:
+            head = ""
+        if all_lines:
+            all_lines.append("")
+        if head:
+            all_lines.append(head)
+            all_lines.append("")
+        all_lines.extend(lines)
+    return _diagram_finish(all_lines)
+
+
+def _excalidraw_lines(data: bytes) -> list[str]:
+    """一份 Excalidraw 文件 → 文字元素行。
+
+    入口只认 type=excalidraw + elements 列
+    表，普通 JSON 不冒充。文字元素按元素
+    序（画布层叠序）取 text（容器标签也
+    是独立文字元素，照进），frame 名是可
+    见标题照进；已删元素（isDeleted）不
+    进，图片/文件数据与样式不读。只有
+    frame 名没有文字回 []。
+    """
+    try:
+        document = bounded_json_loads(decode_local_text(data))
+    except (ValueError, UnicodeDecodeError):
+        return []
+    if not isinstance(document, dict) or document.get("type") != "excalidraw":
+        return []
+    elements = document.get("elements")
+    if not isinstance(elements, list):
+        return []
+    lines: list[str] = []
+    has_text = False
+    for element in elements[:_MAX_DIAGRAM_ELEMENTS]:
+        if not isinstance(element, dict) or element.get("isDeleted"):
+            continue
+        kind = element.get("type")
+        if kind == "text":
+            value = element.get("text")
+            if not isinstance(value, str) or not value.strip():
+                value = element.get("originalText")
+            if isinstance(value, str):
+                cleaned = [line.strip() for line in value.splitlines() if line.strip()]
+                if cleaned:
+                    has_text = True
+                    lines.extend(cleaned)
+        elif kind == "frame":
+            name = element.get("name")
+            if isinstance(name, str) and name.strip():
+                lines.append(" ".join(name.split()))
+    if not has_text:
+        return []
+    return _diagram_finish(lines)
+
+
+def _svg_hidden(node: ElementTree.Element) -> bool:
+    """SVG 元素是否隐藏（display/visibility）。"""
+    if node.get("display") == "none" or node.get("visibility") == "hidden":
+        return True
+    style = re.sub(r"\s+", "", (node.get("style") or "").lower())
+    return "display:none" in style or "visibility:hidden" in style
+
+
+def _svg_text_lines(node: ElementTree.Element) -> list[str]:
+    """一个 SVG text 元素 → 行。
+
+    tspan 带 x/y/dy 定位是新行（导出工具的
+    逐行形），行内 tspan 拼接；title/desc/
+    script/style 子树是提示与代码，不进。
+    """
+    segments: list[str] = [""]
+    stack: list[tuple[ElementTree.Element, bool]] = [(node, False)]
+    order: list[tuple[str, bool]] = []
+    while stack:
+        current, is_tail = stack.pop()
+        if is_tail:
+            order.append((current.tail or "", False))
+            continue
+        tag = _local_tag(current.tag)
+        if current is not node and tag in ("title", "desc", "script", "style"):
+            order.append((current.tail or "", False))
+            continue
+        starts_line = (
+            current is not node
+            and tag in ("tspan", "textPath")
+            and any(current.get(attr) for attr in ("x", "y", "dy"))
+        )
+        order.append((current.text or "", starts_line))
+        stack.append((current, True))
+        stack.extend((child, False) for child in reversed(list(current)))
+    for text, starts_line in order:
+        if starts_line and segments[-1].strip():
+            segments.append("")
+        segments[-1] += text
+    return [" ".join(segment.split()) for segment in segments if segment.split()]
+
+
+def _svg_lines(data: bytes) -> list[str]:
+    """一份 SVG 文件 → 标题/说明+文字行。
+
+    入口只认 svg 根，改扩展名的普通 XML
+    不冒充。根级 title/desc 作首行（与正
+    文首行重复去重），text 元素按文档序，
+    foreignObject 的 HTML 文字照进；defs/
+    script/style/metadata 与隐藏子树整棵
+    不进，图片/链接地址不读。只有标题/
+    说明没有文字回 []。
+    """
+    root = _parse_outline_xml(data)
+    if root is None or _local_tag(root.tag) != "svg":
+        return []
+    head: list[str] = []
+    for child in root:
+        if _local_tag(child.tag) in ("title", "desc"):
+            value = " ".join("".join(child.itertext()).split())
+            if value and value not in head:
+                head.append(value)
+    lines: list[str] = []
+    budget = [_MAX_DIAGRAM_ELEMENTS]
+    stack = [root]
+    while stack:
+        node = stack.pop()
+        if budget[0] <= 0:
+            break
+        budget[0] -= 1
+        tag = _local_tag(node.tag)
+        if node is not root and (
+            tag in ("defs", "script", "style", "metadata", "title", "desc")
+            or _svg_hidden(node)
+        ):
+            continue
+        if tag == "text":
+            lines.extend(_svg_text_lines(node))
+            continue
+        if tag == "foreignObject":
+            for line in _html_fragment_lines("".join(node.itertext())):
+                if line.strip():
+                    lines.append(line.strip())
+            continue
+        stack.extend(reversed(list(node)))
+    if not lines:
+        return []
+    head = [value for value in head if value != lines[0]]
+    return _diagram_finish(head + ([""] if head else []) + lines)
+
+
+def _expand_diagram(document: Path) -> list[tuple[str, str]]:
+    """展开一个图表 → [(text, URL)]。
+
+    与 Visio 同缓存/封顶口径（ADR-912）：
+    draw.io/Excalidraw/SVG 的标签文字抽成
+    单个纯文本 .txt 进 typetype-import-
+    diagram 缓存，脚本/样式/图片数据不进
+    正文。.svgz 先有界 gzip 解。坏文件/无
+    标签文字回 []，调用方按空包承接。只读
+    本地文件，不执行脚本与内嵌对象。
+    """
+    suffix = document.suffix.lower()
+    if suffix not in DIAGRAM_SUFFIXES:
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-diagram")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_MEMBER_BYTES)
+    except OSError:
+        return []
+    if suffix == ".svgz":
+        try:
+            with gzip.GzipFile(fileobj=io.BytesIO(data)) as source:
+                data = source.read(_MAX_ZIP_MEMBER_BYTES + 1)
+        except (OSError, EOFError, zlib.error):
+            return []
+        if len(data) > _MAX_ZIP_MEMBER_BYTES:
+            return []
+        lines = _svg_lines(data)
+    elif suffix in (".drawio", ".dio"):
+        lines = _drawio_lines(data)
+    elif suffix == ".excalidraw":
+        lines = _excalidraw_lines(data)
+    else:
+        lines = _svg_lines(data)
+    return _finish_text_extract(document, cache, "图表", lines)
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -9084,6 +9447,16 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_visio(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(DIAGRAM_SUFFIXES):
+            # ADR-912：图表标签文字抽成单个文
+            # 本进文本组（占原文件在队列中的
+            # 位置）；不存在的无从展开、不按
+            # 后缀照收（同电子书）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_diagram(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
