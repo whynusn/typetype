@@ -251,6 +251,21 @@ import-playlist、64MiB 封顶、7 天自
 清），顶层四路、文本对话框、文件夹内成
 员都认；清单里的远程地址从不抓取，压缩
 包内播放列表同嵌套先例不递归。
+
+本地化翻译展开（ADR-917）：.resx
+（.NET 资源 XML）、.strings（Apple
+本地化，旧式文本与 plist 两形）、.arb
+（Flutter ARB JSON）、.ftl（Mozilla
+Fluent）、.mo（gettext 编译目录）此前
+全路不认——界面文案与译文只能在原工具
+里逐条复制，改扩展名当 txt 又会把键名、
+元数据与二进制表一起打。只抽文案句子
+为单个 .txt 进同一缓存口径
+（typetype-import-localization、64MiB
+封顶、7 天自清），顶层四路、文本对话
+框、文件夹内成员都认；压缩包内成员同
+嵌套先例不递归，Qt .ts 与 MPEG-TS/
+TypeScript 撞后缀不认、不引入新依赖。
 """
 
 import base64
@@ -545,6 +560,17 @@ PLAYLIST_SUFFIXES = (
 # .musx、Dorico .dorico 专有二进制无
 # stdlib 解码，不认、不引入新依赖。
 SCORE_SUFFIXES = (".musicxml", ".mxl", ".mscz", ".mscx")
+# 本地化翻译后缀（ADR-917）：.resx 是
+# .NET 资源 XML、.strings 是 Apple 本地
+# 化（旧式文本/plist 两形）、.arb 是
+# Flutter ARB JSON、.ftl 是 Mozilla
+# Fluent 消息表、.mo 是 gettext 编译目
+# 录，均装界面文案句子，stdlib
+# ElementTree/plistlib/有界 JSON/手写有
+# 界解析零依赖抽纯文本。键名/元数据/二
+# 进制资源从不进正文；Qt Linguist .ts
+# 与 MPEG-TS/TypeScript 撞后缀，不认。
+LOCALIZATION_SUFFIXES = (".resx", ".strings", ".arb", ".ftl", ".mo")
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -867,6 +893,13 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 开，抽出的歌词文字占原文件位
                 # 置。
                 for member_kind, member_url in _expand_score(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(LOCALIZATION_SUFFIXES):
+                # ADR-917：夹内本地化翻译同顶层
+                # 口径展开，抽出的文案占原文件
+                # 位置。
+                for member_kind, member_url in _expand_localization(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -10992,6 +11025,524 @@ def _expand_score(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "乐谱", lines)
 
 
+# ---- 本地化翻译展开（ADR-917） ----
+
+# entered 是同步判定：条目数与抽出文字
+# 量封顶（同 gettext 条目口径，超限只取
+# 前部）。键名/元数据再多也不进正文，
+# 封顶只数带文案的条目。
+_MAX_LOCALIZATION_ENTRIES = 100_000
+_MAX_LOCALIZATION_TEXT_CHARS = 16_000_000
+
+# 标识符形键名（hello_world / app.title
+# 之类）是代码标识不是练打文字；键本身
+# 是原文句（.strings 常见）才与译文成
+# 对进，同 gettext 原文译文相邻口径。
+_LOCALIZATION_IDENT_RE = re.compile(r"[A-Za-z0-9_.\-]+")
+
+
+def _localization_lines(candidates: list[str]) -> list[str]:
+    """文案候选串 → 行：逐行去重保首现。
+
+    同 gettext 口径：句内换行逐行出、全
+    文逐行去重（同一句在不同键下重复只
+    打一遍），抽出文字量封顶。
+    """
+    lines: list[str] = []
+    seen: set[str] = set()
+    total_chars = 0
+    for candidate in candidates:
+        for piece in candidate.splitlines():
+            cleaned = piece.strip()
+            if not cleaned or cleaned in seen:
+                continue
+            seen.add(cleaned)
+            lines.append(cleaned)
+            total_chars += len(cleaned) + 1
+            if total_chars > _MAX_LOCALIZATION_TEXT_CHARS:
+                return lines
+    return lines
+
+
+def _localization_key_is_ident(key: str) -> bool:
+    """键名是不是代码标识（hello_world 形）。
+
+    含 _.-、全小写、驼峰或全大写的单串
+    是标识；带空格的句子与首字母大写的
+    单词（Quit/Save）是原文文案。
+    """
+    if not _LOCALIZATION_IDENT_RE.fullmatch(key):
+        return False
+    if any(char in key for char in "_.-"):
+        return True
+    if key == key.lower() or key.isupper():
+        return True
+    return any(a.islower() and b.isupper() for a, b in zip(key, key[1:]))
+
+
+def _localization_pair(candidates: list[str], key: str, value: str) -> None:
+    """一对键值进候选：键是原文句才进。
+
+    键与值相同只进一份；标识符形键名不
+    进（代码标识不是文案），值照进。
+    """
+    key = key.strip()
+    if key and key != value.strip() and not _localization_key_is_ident(key):
+        candidates.append(key)
+    if value.strip():
+        candidates.append(value)
+
+
+def _resx_lines(data: bytes) -> list[str]:
+    """一份 .resx 字节 → 文案行。
+
+    只认 root 根（改扩展名的 XML 不冒
+    充）；只取直属 data 的 value，带
+    type/mimetype 的是二进制/序列化资
+    源（base64）不进，resheader 与
+    metadata 与 comment 不进，>> 开头
+    的设计器元数据不进。键名是标识不
+    进。ENTITY 声明拒绝同大纲 XML 单
+    点；外部引用从不抓取。
+    """
+    root = _parse_outline_xml(data)
+    if root is None or _local_tag(root.tag) != "root":
+        return []
+    candidates: list[str] = []
+    entries = 0
+    for child in root:
+        if _local_tag(child.tag) != "data" or entries >= _MAX_LOCALIZATION_ENTRIES:
+            continue
+        name = child.get("name") or ""
+        if name.startswith(">>") or child.get("type") or child.get("mimetype"):
+            continue
+        value = ""
+        for item in child:
+            if _local_tag(item.tag) == "value":
+                value = "".join(item.itertext())
+                break
+        if not value.strip():
+            continue
+        entries += 1
+        candidates.append(value)
+    return _localization_lines(candidates)
+
+
+def _strings_unescape(raw: str) -> str:
+    """旧式 .strings 引号串内容 → 还原文字。
+
+    认 \\" \\\\ \\n \\r \\t 与 \\Uxxxx
+    （Apple 形）；其余转义保留被转义字
+    符本身，坏 \\U 形原样保留不猜。
+    """
+    out: list[str] = []
+    index = 0
+    while index < len(raw):
+        char = raw[index]
+        if char != "\\" or index + 1 >= len(raw):
+            out.append(char)
+            index += 1
+            continue
+        nxt = raw[index + 1]
+        if nxt in ("U", "u") and index + 5 < len(raw) + 1:
+            digits = raw[index + 2 : index + 6]
+            if len(digits) == 4 and all(c in "0123456789abcdefABCDEF" for c in digits):
+                out.append(chr(int(digits, 16)))
+                index += 6
+                continue
+        out.append({"n": "\n", "r": "\r", "t": "\t"}.get(nxt, nxt))
+        index += 2
+    return "".join(out)
+
+
+def _strings_pairs(text: str) -> list[tuple[str, str]]:
+    """旧式 .strings 文本 → (键, 值) 对。
+
+    扫描器只认 "键" = "值"; 形（键值可
+    为裸词），/* */ 与 // 注释跳过，
+    外层花括号可有可无；认不出的字符逐
+    个跳过不拖垮其余条目。无键值对的普
+    通文本回 []，不冒充本地化文件。
+    """
+    pairs: list[tuple[str, str]] = []
+    index = 0
+    length = len(text)
+
+    def skip_space(pos: int) -> int:
+        while pos < length:
+            if text[pos].isspace() or text[pos] in "{}":
+                pos += 1
+            elif text.startswith("/*", pos):
+                end = text.find("*/", pos + 2)
+                pos = length if end < 0 else end + 2
+            elif text.startswith("//", pos):
+                end = text.find("\n", pos + 2)
+                pos = length if end < 0 else end + 1
+            else:
+                break
+        return pos
+
+    def read_token(pos: int) -> tuple[str, int] | None:
+        if pos >= length:
+            return None
+        if text[pos] == '"':
+            cursor = pos + 1
+            raw: list[str] = []
+            while cursor < length:
+                char = text[cursor]
+                if char == "\\" and cursor + 1 < length:
+                    raw.append(text[cursor : cursor + 2])
+                    cursor += 2
+                    continue
+                if char == '"':
+                    return _strings_unescape("".join(raw)), cursor + 1
+                raw.append(char)
+                cursor += 1
+            return None
+        match = re.match(r"[^\s=;{}]+", text[pos:])
+        if match:
+            return match.group(0), pos + match.end()
+        return None
+
+    while len(pairs) < _MAX_LOCALIZATION_ENTRIES:
+        index = skip_space(index)
+        if index >= length:
+            break
+        first = read_token(index)
+        if first is None:
+            index += 1
+            continue
+        key, index = first
+        index = skip_space(index)
+        if index >= length or text[index] != "=":
+            continue
+        index = skip_space(index + 1)
+        second = read_token(index)
+        if second is None:
+            continue
+        value, index = second
+        index = skip_space(index)
+        if index < length and text[index] == ";":
+            index += 1
+        pairs.append((key, value))
+    return pairs
+
+
+def _strings_lines(data: bytes) -> list[str]:
+    """一份 .strings 字节 → 文案行。
+
+    二进制/XML plist 形走 plistlib 只认
+    顶层 dict 的字符串值；旧式文本形走
+    键值对扫描。编码走 decode_local_text
+    （.strings 常见 UTF-16 带 BOM）。键
+    是原文句才与译文成对进。
+    """
+    pairs: list[tuple[str, str]] = []
+    if data.startswith(b"bplist00") or data.lstrip().startswith(b"<?xml"):
+        try:
+            document = plistlib.loads(data)
+        except Exception:
+            return []
+        if not isinstance(document, dict):
+            return []
+        pairs = [
+            (str(key), value)
+            for key, value in list(document.items())[:_MAX_LOCALIZATION_ENTRIES]
+            if isinstance(value, str)
+        ]
+    else:
+        try:
+            text = decode_local_text(data)
+        except UnicodeDecodeError:
+            return []
+        pairs = _strings_pairs(text)
+    candidates: list[str] = []
+    for key, value in pairs:
+        _localization_pair(candidates, key, value)
+    return _localization_lines(candidates)
+
+
+def _arb_lines(data: bytes) -> list[str]:
+    """一份 .arb 字节 → 文案行。
+
+    只认带 @ 元数据（@@locale 或 @键描
+    述）的 JSON dict（普通 JSON 不冒
+    充）；不带 @ 的字符串值是文案，@
+    描述/占位符元数据不进。ICU 占位符
+    {name} 是文案的一部分照留。JSON 解
+    析走 bounded_json_loads 有界单点。
+    """
+    try:
+        document = bounded_json_loads(decode_local_text(data))
+    except (ValueError, UnicodeDecodeError):
+        return []
+    if not isinstance(document, dict):
+        return []
+    if not any(isinstance(key, str) and key.startswith("@") for key in document):
+        return []
+    candidates: list[str] = []
+    entries = 0
+    for key, value in document.items():
+        if entries >= _MAX_LOCALIZATION_ENTRIES:
+            break
+        if not isinstance(key, str) or key.startswith("@"):
+            continue
+        if isinstance(value, str) and value.strip():
+            entries += 1
+            candidates.append(value)
+    return _localization_lines(candidates)
+
+
+def _ftl_placeable_end(pattern: str, start: int) -> int:
+    """pattern[start] 为 { 时匹配的 } 下标。
+
+    引号串内的花括号不计数；无匹配回
+    -1（调用方按普通文字承接）。
+    """
+    depth = 0
+    index = start
+    while index < len(pattern):
+        char = pattern[index]
+        if char == '"':
+            index += 1
+            while index < len(pattern) and pattern[index] != '"':
+                if pattern[index] == "\\":
+                    index += 1
+                index += 1
+        elif char == "{":
+            depth += 1
+        elif char == "}":
+            depth -= 1
+            if depth == 0:
+                return index
+        index += 1
+    return -1
+
+
+def _ftl_clean_pattern(pattern: str, depth: int = 0) -> list[str]:
+    """Fluent 模式 → 文案行。
+
+    placeable（{ $变量 }、{ -术语 }、
+    { 消息 }、函数调用）不进正文，字符
+    串字面量 placeable 留字面文字；
+    select 表达式逐变体展开成行，前后
+    文与每个变体拼成完整句。嵌套封顶
+    防自引用式膨胀。
+    """
+    if depth > 8:
+        return []
+    start = pattern.find("{")
+    if start < 0:
+        return [pattern]
+    end = _ftl_placeable_end(pattern, start)
+    if end < 0:
+        return [pattern]
+    prefix = pattern[:start]
+    suffix = pattern[end + 1 :]
+    inner = pattern[start + 1 : end]
+    arrow = inner.find("->")
+    middles: list[str] = []
+    if arrow >= 0:
+        variants = inner[arrow + 2 :]
+        marks = list(re.finditer(r"\*?\[[^\]]*\]", variants))
+        for pos, mark in enumerate(marks):
+            stop = marks[pos + 1].start() if pos + 1 < len(marks) else len(variants)
+            middles.append(variants[mark.end() : stop])
+        if not middles:
+            middles = [""]
+    else:
+        literal = re.fullmatch(r'\s*"((?:[^"\\]|\\.)*)"\s*', inner, re.DOTALL)
+        middles = [_strings_unescape(literal.group(1)) if literal else ""]
+    lines: list[str] = []
+    for middle in middles:
+        for piece in _ftl_clean_pattern(middle, depth + 1):
+            for tail in _ftl_clean_pattern(suffix, depth + 1):
+                lines.append(prefix + piece + tail)
+    return lines
+
+
+_FTL_ENTRY_RE = re.compile(r"^(-?[A-Za-z][A-Za-z0-9_-]*)\s*=\s?(.*)$")
+_FTL_ATTRIBUTE_RE = re.compile(r"^\s+\.([A-Za-z][A-Za-z0-9_-]*)\s*=\s?(.*)$")
+
+
+def _ftl_lines(text: str) -> list[str]:
+    """Fluent 文本 → 文案行。
+
+    消息与属性（.attr）的值照进，术语
+    （-term）是被引用的片段同样照进；
+    # 注释不进，缩进续行并回当前值。
+    无消息条目的普通文本回 []，不冒充
+    本地化文件。
+    """
+    patterns: list[str] = []
+    current: list[str] | None = None
+    for raw_line in text.splitlines():
+        if raw_line.lstrip().startswith("#"):
+            continue
+        # select 表达式未闭合时续行不看缩进
+        # （收尾 } 常在第 0 列），花括号平衡
+        # 前整段都属当前值。
+        if current is not None:
+            joined = "\n".join(current)
+            if joined.count("{") > joined.count("}"):
+                current.append(raw_line.strip())
+                continue
+        entry = _FTL_ENTRY_RE.match(raw_line)
+        attribute = _FTL_ATTRIBUTE_RE.match(raw_line)
+        if entry or attribute:
+            if current is not None:
+                patterns.append("\n".join(current))
+            current = [(entry or attribute).group(2)]
+            if len(patterns) >= _MAX_LOCALIZATION_ENTRIES:
+                break
+            continue
+        if current is not None and raw_line[:1] in (" ", "\t") and raw_line.strip():
+            current.append(raw_line.strip())
+            continue
+        if not raw_line.strip():
+            continue
+        if current is not None:
+            patterns.append("\n".join(current))
+            current = None
+    if current is not None:
+        patterns.append("\n".join(current))
+    candidates: list[str] = []
+    for pattern in patterns[:_MAX_LOCALIZATION_ENTRIES]:
+        for line in _ftl_clean_pattern(pattern):
+            cleaned = " ".join(line.split())
+            if cleaned:
+                candidates.append(cleaned)
+    return _localization_lines(candidates)
+
+
+_MO_CHARSET_RE = re.compile(rb"charset=([A-Za-z0-9_.\-]+)")
+
+
+def _mo_lines(data: bytes) -> list[str]:
+    """一份 .mo 字节 → 原文与译文行。
+
+    只认魔数对账的 gettext 编译目录
+    （大小端两形）；文件头条目（msgid
+    空，装元数据）不进，msgctxt 上下文
+    剥掉，复数 msgid/msgstr 逐形进，未
+    译只进原文，同 .po 口径。编码按文
+    件头 charset 声明解（gbk 按
+    gb18030），声明缺失/解不动回落
+    utf-8 替换解。表偏移逐项校验，越
+    界条目跳过不拖垮其余。
+    """
+    if len(data) < 28:
+        return []
+    if data[:4] == b"\xde\x12\x04\x95":
+        endian = "<"
+    elif data[:4] == b"\x95\x04\x12\xde":
+        endian = ">"
+    else:
+        return []
+    try:
+        _magic, _revision, count, orig_offset, trans_offset = struct.unpack_from(
+            endian + "IIIII", data, 0
+        )
+    except struct.error:
+        return []
+
+    def table(offset: int) -> list[bytes] | None:
+        if offset < 0 or offset + count * 8 > len(data):
+            return None
+        strings: list[bytes] = []
+        for index in range(count):
+            size, position = struct.unpack_from(endian + "II", data, offset + index * 8)
+            if position + size > len(data):
+                strings.append(b"")
+            else:
+                strings.append(data[position : position + size])
+        return strings
+
+    originals = table(orig_offset)
+    translations = table(trans_offset)
+    if originals is None or translations is None:
+        return []
+    encoding = "utf-8"
+    for original, translation in zip(originals, translations):
+        if not original:
+            match = _MO_CHARSET_RE.search(translation)
+            if match:
+                try:
+                    encoding = codecs.lookup(match.group(1).decode("ascii")).name
+                except (LookupError, UnicodeDecodeError):
+                    encoding = "utf-8"
+                if encoding == "gbk":
+                    encoding = "gb18030"
+            break
+
+    def decode(raw: bytes) -> str:
+        try:
+            return raw.decode(encoding)
+        except (UnicodeDecodeError, LookupError):
+            return raw.decode("utf-8", errors="replace")
+
+    candidates: list[str] = []
+    entries = 0
+    for original, translation in zip(originals, translations):
+        if entries >= _MAX_LOCALIZATION_ENTRIES:
+            break
+        if not original:
+            continue
+        entries += 1
+        source = decode(original)
+        if "\x04" in source:
+            source = source.split("\x04", 1)[1]
+        for piece in source.split("\x00"):
+            if piece.strip():
+                candidates.append(piece)
+        for piece in decode(translation).split("\x00"):
+            if piece.strip():
+                candidates.append(piece)
+    return _localization_lines(candidates)
+
+
+def _expand_localization(document: Path) -> list[tuple[str, str]]:
+    """展开本地化翻译 → [(text, URL)]。
+
+    与乐谱同缓存/封顶口径（ADR-917）：
+    文案抽成单个纯文本 .txt 进
+    typetype-import-localization 缓存，
+    键名/元数据/二进制资源不进正文。文
+    本形编码走 decode_local_text（中文
+    .strings/.ftl 常见 UTF-16/GBK）；坏
+    文件/无文案回 []，调用方按空包承
+    接。只读本地文件。
+    """
+    suffix = document.suffix.lower()
+    if suffix not in LOCALIZATION_SUFFIXES:
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-localization")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_MEMBER_BYTES)
+    except OSError:
+        return []
+    if suffix == ".resx":
+        lines = _resx_lines(data)
+    elif suffix == ".strings":
+        lines = _strings_lines(data)
+    elif suffix == ".arb":
+        lines = _arb_lines(data)
+    elif suffix == ".mo":
+        lines = _mo_lines(data)
+    else:
+        try:
+            text = decode_local_text(data)
+        except UnicodeDecodeError:
+            return []
+        lines = _ftl_lines(text)
+    return _finish_text_extract(document, cache, "翻译", lines)
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -11380,6 +11931,16 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_score(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(LOCALIZATION_SUFFIXES):
+            # ADR-917：本地化翻译文案抽成单个
+            # 文本进文本组（占原文件在队列中
+            # 的位置）；不存在的无从展开、不
+            # 按后缀照收（同电子书）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_localization(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
