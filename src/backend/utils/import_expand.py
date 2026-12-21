@@ -477,6 +477,13 @@ VISIO_SUFFIXES = (
 # 文字，stdlib 手写有界解析零依赖抽纯文本。
 # 脚本/样式/图片数据从不读、不执行。
 DIAGRAM_SUFFIXES = (".drawio", ".dio", ".excalidraw", ".svg", ".svgz")
+# CAD 图纸后缀（ADR-913）：.dxf 是组码/值
+# 成对的文本容器装 TEXT/MTEXT/ATTRIB/
+# DIMENSION/MLEADER 标注文字，stdlib 手
+# 写有界解析零依赖抽纯文本。二进制 DXF
+# 与 .dwg 专有二进制不认（无 stdlib 解
+# 码，不引入新依赖）。
+DXF_SUFFIXES = (".dxf",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -771,6 +778,13 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 开，抽出的标签文字占原文件位
                 # 置。
                 for member_kind, member_url in _expand_diagram(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(DXF_SUFFIXES):
+                # ADR-913：夹内 CAD 图纸同顶层口
+                # 径展开，抽出的标注文字占原文件
+                # 位置。
+                for member_kind, member_url in _expand_dxf(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -9109,6 +9123,428 @@ def _expand_diagram(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "图表", lines)
 
 
+_MAX_DXF_PAIRS = 4_000_000
+_MAX_DXF_ENTITIES = 100_000
+_MAX_DXF_LINES = 100_000
+_MAX_DXF_TEXT_CHARS = 16_000_000
+# $DWGCODEPAGE → Python 编解码名（ADR-913）：
+# R2007 前的 DXF 按图纸代码页存字节，中文图
+# 纸常见 ANSI_936；未登记/缺失回落 gb18030
+# （decode_local_text 同口径）。
+_DXF_CODEPAGES = {
+    "ANSI_874": "cp874",
+    "ANSI_932": "cp932",
+    "ANSI_936": "gb18030",
+    "ANSI_949": "cp949",
+    "ANSI_950": "big5",
+    "ANSI_1250": "cp1250",
+    "ANSI_1251": "cp1251",
+    "ANSI_1252": "cp1252",
+    "ANSI_1253": "cp1253",
+    "ANSI_1254": "cp1254",
+    "ANSI_1255": "cp1255",
+    "ANSI_1256": "cp1256",
+    "ANSI_1257": "cp1257",
+    "ANSI_1258": "cp1258",
+}
+_DXF_TEXT_ENTITIES = {"TEXT", "MTEXT", "ATTRIB", "DIMENSION", "MLEADER"}
+_DXF_COLLECT = _DXF_TEXT_ENTITIES | {"SECTION", "TABLE", "LAYER", "BLOCK"}
+_DXF_PERCENT_RE = re.compile(r"%%(\d{3}|.)")
+_DXF_CODEPAGE_RE = re.compile(rb"\$DWGCODEPAGE[^\n]*\n\s*3\s*\n\s*([A-Za-z0-9_-]+)")
+
+
+def _dxf_finish(lines: list[str]) -> list[str]:
+    """行列表按行数/字符封顶截断（同图表）。"""
+    out: list[str] = []
+    total = 0
+    for line in lines:
+        total += len(line) + 1
+        if total > _MAX_DXF_TEXT_CHARS or len(out) >= _MAX_DXF_LINES:
+            break
+        out.append(line)
+    while out and not out[-1]:
+        out.pop()
+    return out
+
+
+def _dxf_decode(data: bytes) -> str | None:
+    """DXF 字节 → 文本；二进制 DXF/解不出回 None。
+
+    二进制 DXF 有固定哨兵头，不认（同 .dwg
+    专有二进制，无 stdlib 解码）。UTF-16/32
+    BOM 走本地文本单点；其余先严格 UTF-8
+    （R2007 起 DXF 恒 UTF-8），失败按
+    $DWGCODEPAGE 声明的代码页解、坏字节替
+    换不拖垮整图。解出 NUL 视为改名二进制，
+    不冒充图纸。
+    """
+    if data.startswith(b"AutoCAD Binary DXF"):
+        return None
+    if data[:2] in (b"\xff\xfe", b"\xfe\xff"):
+        try:
+            text = decode_local_text(data)
+        except UnicodeDecodeError:
+            return None
+    else:
+        try:
+            text = data.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            match = _DXF_CODEPAGE_RE.search(data)
+            declared = (
+                match.group(1).decode("ascii", "replace").upper() if match else ""
+            )
+            codec = _DXF_CODEPAGES.get(declared, "gb18030")
+            text = data.decode(codec, errors="replace")
+    if "\x00" in text:
+        return None
+    return text
+
+
+def _dxf_strip_fields(value: str) -> str:
+    """字段表达式 %<...>% 整段剥（可嵌套）。
+
+    显示值不在文件里（须 CAD 求值），剥掉
+    不冒充；嵌套按 %< 与 >% 配对计数，未闭
+    合的尾段一并剥。
+    """
+    out: list[str] = []
+    index = 0
+    while True:
+        start = value.find("%<", index)
+        if start < 0:
+            out.append(value[index:])
+            break
+        out.append(value[index:start])
+        depth = 1
+        cursor = start + 2
+        while cursor < len(value) and depth:
+            if value.startswith("%<", cursor):
+                depth += 1
+                cursor += 2
+            elif value.startswith(">%", cursor):
+                depth -= 1
+                cursor += 2
+            else:
+                cursor += 1
+        index = cursor
+    return "".join(out)
+
+
+def _dxf_percent(match: re.Match) -> str:
+    """%% 控制码 → 显示字符（ADR-913）。
+
+    %%c 直径、%%d 度、%%p 正负号、%%% 百分
+    号本身、%%nnn 三位十进制字符码；%%u/
+    %%o/%%k 是下划线/上划线/删除线开关，不
+    是正文；其余未知码原样留。
+    """
+    code = match.group(1)
+    if code.isdigit():
+        value = int(code)
+        return chr(value) if 32 <= value < 256 else ""
+    return {
+        "c": "⌀",
+        "C": "⌀",
+        "d": "°",
+        "D": "°",
+        "p": "±",
+        "P": "±",
+        "%": "%",
+        "u": "",
+        "U": "",
+        "o": "",
+        "O": "",
+        "k": "",
+        "K": "",
+    }.get(code, "%%" + code)
+
+
+def _dxf_clean_line(value: str) -> str:
+    """一行标注文字清洗：%% 码展开、控制符去。
+
+    字段表达式 %<...>% 在调用方先剥（其内含
+    反斜杠，须在格式扫描前去掉）。
+    """
+    cleaned = _DXF_PERCENT_RE.sub(_dxf_percent, value)
+    return "".join(ch for ch in cleaned if ch.isprintable() or ch == " ").strip()
+
+
+def _dxf_inline_lines(value: str) -> list[str]:
+    """TEXT/ATTRIB 单行文字 → 0/1 行。
+
+    \\U+XXXX 是旧图纸的 Unicode 转义、\\M+nXXXX
+    是 MIF 转义（代码页索引不可靠，整段剥）；
+    字段表达式的显示值不在文件里，剥掉不冒
+    充。%% 码同 _dxf_clean_line。
+    """
+    value = _dxf_strip_fields(value)
+    value = re.sub(
+        r"\\U\+([0-9A-Fa-f]{4})",
+        lambda m: chr(int(m.group(1), 16)) if int(m.group(1), 16) >= 32 else "",
+        value,
+    )
+    value = re.sub(r"\\M\+[0-9A-Fa-f]{5}", "", value)
+    line = _dxf_clean_line(value)
+    return [line] if line else []
+
+
+def _dxf_mtext_lines(value: str) -> list[str]:
+    """MTEXT 格式串 → 纯文本行（ADR-913）。
+
+    \\P/\\X 分行、\\~ 空格、\\\\/\\{/\\} 字面、
+    \\L/\\O/\\K 等开关剥、\\S 分式/公差堆叠写
+    成 a/b、带参格式（字体/字高/颜色/对齐/
+    段落等 \\f…; 形）整段剥、分组花括号剥
+    壳留字、\\U+XXXX 转义展开、字段表达式
+    先剥。未知转义留字符本身。
+    """
+    value = _dxf_strip_fields(value)
+    out: list[str] = []
+    index = 0
+    while index < len(value):
+        char = value[index]
+        if char in "{}":
+            index += 1
+            continue
+        if char != "\\" or index + 1 >= len(value):
+            out.append(char)
+            index += 1
+            continue
+        code = value[index + 1]
+        if code in "PX":
+            out.append("\n")
+            index += 2
+        elif code == "~":
+            out.append(" ")
+            index += 2
+        elif code in "\\{}":
+            out.append(code)
+            index += 2
+        elif code in "LlOoKk":
+            index += 2
+        elif code == "S":
+            end = value.find(";", index + 2)
+            stacked = value[index + 2 : end if end >= 0 else len(value)]
+            for separator in "^#/":
+                if separator in stacked:
+                    head, _, tail = stacked.partition(separator)
+                    stacked = f"{head}/{tail}"
+                    break
+            out.append(stacked)
+            index = end + 1 if end >= 0 else len(value)
+        elif code == "U" and re.match(
+            r"\+[0-9A-Fa-f]{4}", value[index + 2 : index + 7]
+        ):
+            point = int(value[index + 3 : index + 7], 16)
+            if point >= 32:
+                out.append(chr(point))
+            index += 7
+        elif code == "M" and re.match(
+            r"\+[0-9A-Fa-f]{5}", value[index + 2 : index + 8]
+        ):
+            index += 8
+        elif code in "fFHWQTCcAp":
+            end = value.find(";", index + 2)
+            index = end + 1 if end >= 0 else len(value)
+        else:
+            out.append(code)
+            index += 2
+    lines = []
+    for line in "".join(out).split("\n"):
+        cleaned = _dxf_clean_line(line)
+        if cleaned:
+            lines.append(cleaned)
+    return lines
+
+
+def _dxf_entity_lines(entity_type: str, codes: list[tuple[int, str]]) -> list[str]:
+    """一个标注实体 → 纯文本行（ADR-913）。
+
+    TEXT/ATTRIB 取组码 1（ATTRIB 隐形标志
+    70 位 1 不进、标签名组码 2 不是正文）；
+    MTEXT 组码 3 分片与组码 1 按序拼接后剥
+    格式；DIMENSION 只认组码 1 覆盖文字，
+    空/<> 是实测值不在文件里、不冒充，覆盖
+    串里的 <> 占位去掉；MLEADER 引线文字在
+    组码 304。ATTDEF 默认值是模板占位、实
+    际值在 ATTRIB，不在此列。
+    """
+    values: dict[int, list[str]] = {}
+    for code, value in codes:
+        values.setdefault(code, []).append(value)
+    if entity_type == "ATTRIB":
+        flags = values.get(70, ["0"])[0].strip()
+        if flags.lstrip("-").isdigit() and int(flags) & 1:
+            return []
+    if entity_type in ("TEXT", "ATTRIB"):
+        return _dxf_inline_lines(values.get(1, [""])[0])
+    if entity_type == "MTEXT":
+        joined = "".join(value for code, value in codes if code in (1, 3))
+        return _dxf_mtext_lines(joined)
+    if entity_type == "DIMENSION":
+        override = values.get(1, [""])[0]
+        if override.strip() in ("", "<>"):
+            return []
+        return _dxf_mtext_lines(override.replace("<>", ""))
+    if entity_type == "MLEADER":
+        lines: list[str] = []
+        for value in values.get(304, []):
+            lines.extend(_dxf_mtext_lines(value))
+        return lines
+    return []
+
+
+def _dxf_lines(data: bytes) -> list[str]:
+    """DXF 字节 → 标注文字行（ADR-913）。
+
+    组码/值成对流式扫：TABLES 的 LAYER 表先
+    登记关闭（颜色负）/冻结（标志位 1）的
+    图层，其上标注与隐形实体（组码 60=1）
+    整棵不进（同图表隐藏层口径）；BLOCKS 只
+    取具名块定义里的标注（图框标签/图章文
+    字），匿名块（*Model_Space/*D 尺寸块等）
+    与外部参照块不进、免与 ENTITIES 重复；
+    ENTITIES 按文件序取模型/图纸空间标注。
+    没有 BLOCKS/ENTITIES 段不认是图纸；组
+    码对/实体/行/字符封顶，超限只取前部。
+    """
+    text = _dxf_decode(data)
+    if text is None:
+        return []
+    raw_lines = re.split(r"\r\n|\r|\n", text)
+    hidden_layers: set[str] = set()
+    lines: list[str] = []
+    total_chars = 0
+    section: str | None = None
+    table_name: str | None = None
+    block_ok = False
+    saw_drawing_section = False
+    entity_type: str | None = None
+    entity_codes: list[tuple[int, str]] | None = None
+    entities_seen = 0
+
+    def first_value(codes: list[tuple[int, str]], wanted: int) -> str:
+        for code, value in codes:
+            if code == wanted:
+                return value
+        return ""
+
+    def flush() -> None:
+        nonlocal section, table_name, block_ok, saw_drawing_section
+        nonlocal total_chars, entities_seen
+        if entity_type is None:
+            return
+        codes = entity_codes or []
+        if entity_type == "SECTION":
+            section = first_value(codes, 2).strip().upper() or None
+            if section in ("BLOCKS", "ENTITIES"):
+                saw_drawing_section = True
+            return
+        if entity_type == "ENDSEC":
+            section = None
+            table_name = None
+            block_ok = False
+            return
+        if section == "TABLES" and entity_type == "TABLE":
+            table_name = first_value(codes, 2).strip().upper() or None
+            return
+        if section == "TABLES" and entity_type == "ENDTAB":
+            table_name = None
+            return
+        if section == "TABLES" and table_name == "LAYER":
+            if entity_type == "LAYER":
+                name = first_value(codes, 2).strip()
+                flags = first_value(codes, 70).strip()
+                color = first_value(codes, 62).strip()
+                frozen = flags.lstrip("-").isdigit() and int(flags) & 1
+                off = color.lstrip("-").isdigit() and int(color) < 0
+                if name and (frozen or off):
+                    hidden_layers.add(name)
+            return
+        if section == "BLOCKS" and entity_type == "BLOCK":
+            name = first_value(codes, 2).strip()
+            flags = first_value(codes, 70).strip()
+            xref = flags.lstrip("-").isdigit() and int(flags) & 0x0C
+            block_ok = bool(name) and not name.startswith("*") and not xref
+            return
+        if section == "BLOCKS" and entity_type == "ENDBLK":
+            block_ok = False
+            return
+        if entity_type not in _DXF_TEXT_ENTITIES:
+            return
+        if section == "BLOCKS" and not block_ok:
+            return
+        if section not in ("BLOCKS", "ENTITIES"):
+            return
+        entities_seen += 1
+        if entities_seen > _MAX_DXF_ENTITIES:
+            return
+        layer = first_value(codes, 8).strip() or "0"
+        if layer in hidden_layers:
+            return
+        visibility = first_value(codes, 60).strip()
+        if visibility == "1":
+            return
+        for line in _dxf_entity_lines(entity_type, codes):
+            lines.append(line)
+            total_chars += len(line) + 1
+
+    pair_count = 0
+    index = 0
+    while index + 1 < len(raw_lines):
+        if pair_count >= _MAX_DXF_PAIRS:
+            break
+        if len(lines) >= _MAX_DXF_LINES or total_chars > _MAX_DXF_TEXT_CHARS:
+            break
+        code_text = raw_lines[index].strip()
+        value = raw_lines[index + 1]
+        index += 2
+        pair_count += 1
+        if not code_text.lstrip("-").isdigit():
+            # 组码行不是整数：结构已坏，停在已
+            # 收集部分（无图纸段时下方回空）。
+            break
+        code = int(code_text)
+        if code == 0:
+            flush()
+            entity_type = value.strip().upper()
+            entity_codes = [] if entity_type in _DXF_COLLECT else None
+            if entity_type == "EOF":
+                break
+            continue
+        if entity_codes is not None:
+            entity_codes.append((code, value))
+    flush()
+    if not saw_drawing_section:
+        return []
+    return _dxf_finish(lines)
+
+
+def _expand_dxf(document: Path) -> list[tuple[str, str]]:
+    """展开一个 .dxf → [(text, URL)]。
+
+    与图表同缓存/封顶口径（ADR-913）：CAD
+    图纸标注文字抽成单个纯文本 .txt 进
+    typetype-import-dxf 缓存，几何/样式/图
+    块引用不进正文。二进制 DXF/坏文件/无标
+    注文字回 []，调用方按空包承接。只读本
+    地文件，不执行内嵌对象与字段表达式。
+    """
+    if document.suffix.lower() not in DXF_SUFFIXES:
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-dxf")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_MEMBER_BYTES)
+    except OSError:
+        return []
+    return _finish_text_extract(document, cache, "图纸", _dxf_lines(data))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -9457,6 +9893,16 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_diagram(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(DXF_SUFFIXES):
+            # ADR-913：CAD 图纸标注文字抽成单
+            # 个文本进文本组（占原文件在队列
+            # 中的位置）；不存在的无从展开、
+            # 不按后缀照收（同电子书）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_dxf(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:

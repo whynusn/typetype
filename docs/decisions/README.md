@@ -929,6 +929,7 @@
 | 910 | [.webarchive Safari 网页存档抽标题与正文导入](./910-webarchive-import.md) | 2026-12-21 | accepted |
 | 911 | [.vsdx/.vsdm/.vstx/.vstm/.vssx/.vssm Visio 绘图抽形状文字导入](./911-visio-import.md) | 2026-12-21 | accepted |
 | 912 | [.drawio/.dio/.excalidraw/.svg/.svgz 图表抽标签文字导入](./912-diagram-import.md) | 2026-12-21 | accepted |
+| 913 | [.dxf CAD 图纸抽标注文字导入](./913-dxf-import.md) | 2026-12-21 | accepted |
 
 ---
 
