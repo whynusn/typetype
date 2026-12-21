@@ -95,6 +95,14 @@ Word 文档是最常见的跟打文本来源之一，却只能先
 正文；加密文档（OLE 容器非 zip）读不出按坏
 文档承接。压缩包内的办公文档同嵌套容器先例
 不递归；旧二进制 .doc/.wps 无 stdlib 解码不认。
+续 ADR-901：办公家族补齐同容器变体——OOXML 宏/
+模板/放映（.docm/.dotx/.dotm/.pptm/.potx/.potm/
+.ppsx/.ppsm/.xlsm/.xltx/.xltm）、ODF 模板与绘图
+（.ott/.otp/.ots/.odg/.otg）与扁平 ODF 单文件
+XML（.fodt/.fodp/.fods/.fodg，根与 body 类型与
+后缀对账）；宏部件（vbaProject.bin 等）从不读、
+不执行，只抽正文 XML。二进制 .xlsb 与旧 .doc/
+.ppt/.xls 仍不认。
 
 富文本展开（ADR-872）：.html/.htm/.xhtml 网页与
 .rtf 此前全路不认——浏览器另存的课文、写字板/
@@ -294,11 +302,42 @@ SINGLE_COMPRESSED_SUFFIXES = (".gz", ".bz2", ".xz")
 # 电子书后缀（ADR-870）：zip 容器 + XHTML 章节，
 # stdlib zipfile/html.parser 零依赖抽纯文本。
 EPUB_SUFFIXES = (".epub",)
-# 办公文档后缀（ADR-871/875）：zip 容器 + XML
-# 正文，stdlib zipfile/ElementTree 零依赖抽纯
-# 文本。875 补演示文稿与表格（.pptx/.xlsx/
-# .odp/.ods），与 .docx/.odt 同一展开单点。
-OFFICE_SUFFIXES = (".docx", ".odt", ".pptx", ".xlsx", ".odp", ".ods")
+# 办公文档后缀（ADR-871/875/901）：zip 容器 +
+# XML 正文（扁平 ODF 为单文件 XML），stdlib
+# zipfile/ElementTree 零依赖抽纯文本。875 补
+# 演示文稿与表格（.pptx/.xlsx/.odp/.ods），901
+# 补同容器变体：OOXML 宏/模板/放映、ODF 模
+# 板/绘图与扁平 .fodt/.fodp/.fods/.fodg，与
+# .docx/.odt 同一展开单点。宏部件从不读、不
+# 执行，只抽正文 XML。
+OFFICE_SUFFIXES = (
+    ".docx",
+    ".docm",
+    ".dotx",
+    ".dotm",
+    ".odt",
+    ".ott",
+    ".pptx",
+    ".pptm",
+    ".potx",
+    ".potm",
+    ".ppsx",
+    ".ppsm",
+    ".odp",
+    ".otp",
+    ".xlsx",
+    ".xlsm",
+    ".xltx",
+    ".xltm",
+    ".ods",
+    ".ots",
+    ".odg",
+    ".otg",
+    ".fodt",
+    ".fodp",
+    ".fods",
+    ".fodg",
+)
 # 富文本后缀（ADR-872）：网页 + RTF，stdlib
 # html.parser / 手写有界 RTF 解析零依赖抽纯文本。
 RICH_TEXT_SUFFIXES = (".html", ".htm", ".xhtml", ".rtf")
@@ -1276,9 +1315,35 @@ def _expand_epub(book: Path, budget: list[int]) -> list[tuple[str, str]]:
 # 成员按关系表走，见 _pptx_lines/_xlsx_lines）。
 _OFFICE_BODY_MEMBER = {
     ".docx": "word/document.xml",
+    ".docm": "word/document.xml",
+    ".dotx": "word/document.xml",
+    ".dotm": "word/document.xml",
     ".odt": "content.xml",
+    ".ott": "content.xml",
     ".odp": "content.xml",
+    ".otp": "content.xml",
     ".ods": "content.xml",
+    ".ots": "content.xml",
+    ".odg": "content.xml",
+    ".otg": "content.xml",
+}
+# 演示/表格变体与正体同成员结构（ADR-901）：
+# 宏/模板/放映只差 [Content_Types] 声明与宏
+# 部件，正文成员路径不变。
+_OFFICE_SLIDE_SUFFIXES = frozenset(
+    {".pptx", ".pptm", ".potx", ".potm", ".ppsx", ".ppsm"}
+)
+_OFFICE_SHEET_SUFFIXES = frozenset({".xlsx", ".xlsm", ".xltx", ".xltm"})
+_OFFICE_ODS_SUFFIXES = frozenset({".ods", ".ots", ".fods"})
+# 扁平 ODF（ADR-901）：单文件 XML，根
+# office:document 的 body 子元素类型与后缀
+# 对账（text/spreadsheet/presentation/
+# drawing），错配不冒充。
+_FLAT_ODF_BODY = {
+    ".fodt": "text",
+    ".fods": "spreadsheet",
+    ".fodp": "presentation",
+    ".fodg": "drawing",
 }
 # 幻灯片/工作表/抽出行数与列数封顶（entered
 # 同步判定，超限只取前部，同 PDF 页数口径）。
@@ -1729,16 +1794,59 @@ def _is_descendant(element: ElementTree.Element, ancestor: ElementTree.Element) 
     return any(node is element for node in ancestor.iter())
 
 
+def _flat_odf_lines(data: bytes, suffix: str) -> list[str]:
+    """扁平 ODF 单文件 XML → 文本行（ADR-901）。
+
+    根只认 office:document、body 子元素类型
+    与后缀对账（.fodt=text、.fods=spreadsheet、
+    .fodp=presentation、.fodg=drawing），改扩
+    展名的 XML 与互改的四种扁平文档回 [] 不
+    冒充。只抽 body：meta/settings/scripts/
+    styles 等子树由 _OFFICE_SKIP_TAGS 跳过，
+    脚本从不执行。带 ENTITY 声明的拒绝防实
+    体膨胀；编码声明 expat 不认识（如 gbk）
+    时回落网页解码单点按声明解、剥 XML 声明
+    再解析（同 FB2/XLIFF 口径）。
+    """
+    if b"<!ENTITY" in data[:65536]:
+        return []
+    try:
+        root = ElementTree.fromstring(data)
+    except (ElementTree.ParseError, ValueError):
+        text = _decode_html_doc(data)
+        text = re.sub(r"^\s*<\?xml[^>]*\?>", "", text, count=1)
+        try:
+            root = ElementTree.fromstring(text.encode("utf-8"))
+        except (ElementTree.ParseError, ValueError):
+            return []
+    if _local_tag(root.tag) != "document":
+        return []
+    body = None
+    for child in root:
+        if _local_tag(child.tag) == "body":
+            body = child
+            break
+    if body is None or not len(body):
+        return []
+    if _local_tag(body[0].tag) != _FLAT_ODF_BODY[suffix]:
+        return []
+    lines = _ods_lines(body) if suffix == ".fods" else _office_lines(body)
+    return lines[:_MAX_OFFICE_LINES]
+
+
 def _expand_office(document: Path) -> list[tuple[str, str]]:
     """展开一个办公文档 → [(text, 抽出 txt 的 URL)]。
 
-    与电子书同缓存/封顶口径（ADR-871/875）：
-    .docx/.odt 正文、.pptx/.odp 幻灯片文字、
-    .xlsx/.ods 表格单元格抽成单个纯文本 .txt
-    （文件名取文档主干）；坏文档/无正文/加密
-    （非 zip）回 []，调用方按空包口径承接。
-    正文 XML 合计封顶 64MiB、带 DOCTYPE 的
-    一律拒绝（真文档不带，防实体膨胀）。
+    与电子书同缓存/封顶口径（ADR-871/875/
+    901）：文字处理正文、演示幻灯片文字、表
+    格单元格、绘图文字框抽成单个纯文本 .txt
+    （文件名取文档主干）；宏/模板/放映变体与
+    正体同成员结构，宏部件从不读、不执行；
+    扁平 ODF 读单文件 XML、根与 body 类型与
+    后缀对账。坏文档/无正文/加密（非 zip）
+    回 []，调用方按空包口径承接。正文 XML
+    合计封顶 64MiB、zip 内带 DOCTYPE 的一律
+    拒绝（真文档不带，防实体膨胀）。
     """
     suffix = document.suffix.lower()
     if suffix not in OFFICE_SUFFIXES:
@@ -1749,21 +1857,32 @@ def _expand_office(document: Path) -> list[tuple[str, str]]:
     cached = _cached_archive_members(cache)
     if cached is not None:
         return cached
-    try:
-        bundle = zipfile.ZipFile(document)
-    except (OSError, zipfile.BadZipFile):
-        return []
-    budget = [_MAX_ZIP_TOTAL_BYTES]
-    with bundle:
-        if suffix == ".pptx":
-            lines = _pptx_lines(bundle, budget)
-        elif suffix == ".xlsx":
-            lines = _xlsx_lines(bundle, budget)
-        else:
-            root = _office_xml(bundle, _OFFICE_BODY_MEMBER[suffix], budget)
-            if root is None:
-                return []
-            lines = _ods_lines(root) if suffix == ".ods" else _office_lines(root)
+    if suffix in _FLAT_ODF_BODY:
+        try:
+            data = read_bytes_limited(document, _MAX_ZIP_MEMBER_BYTES)
+        except OSError:
+            return []
+        lines = _flat_odf_lines(data, suffix)
+    else:
+        try:
+            bundle = zipfile.ZipFile(document)
+        except (OSError, zipfile.BadZipFile):
+            return []
+        budget = [_MAX_ZIP_TOTAL_BYTES]
+        with bundle:
+            if suffix in _OFFICE_SLIDE_SUFFIXES:
+                lines = _pptx_lines(bundle, budget)
+            elif suffix in _OFFICE_SHEET_SUFFIXES:
+                lines = _xlsx_lines(bundle, budget)
+            else:
+                root = _office_xml(bundle, _OFFICE_BODY_MEMBER[suffix], budget)
+                if root is None:
+                    return []
+                lines = (
+                    _ods_lines(root)
+                    if suffix in _OFFICE_ODS_SUFFIXES
+                    else _office_lines(root)
+                )
     if not lines:
         return []
     stem = "".join(
