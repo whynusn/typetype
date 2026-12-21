@@ -208,7 +208,8 @@ def usage_text(version: str) -> str:
         "  表格 .csv/.tsv 抽单元格为文本（至多 20 个）、\n"
         "  邮件 .eml/.mbox 抽主题与正文为文本（至多 20 个）、\n"
         "  电子书 .fb2 抽书名与正文为文本（至多 20 本）、\n"
-        "  网页存档 .mhtml/.mht 抽标题与正文为文本（至多 20 个）、\n"
+        "  网页存档 .mhtml/.mht/.webarchive 抽标题与正文为文本\n"
+        "  （至多 20 个）、\n"
         "  笔记本 .ipynb 抽单元正文为文本（至多 20 个）、\n"
         "  大纲/思维导图 .xmind/.mm/.opml 抽节点文字为文本\n"
         "  （至多 20 个）、\n"
@@ -461,7 +462,7 @@ def _open_arg_kind(
         if not classify_import_urls([document.as_uri()]):
             return "", (
                 f"网页存档里没有可导入的文本: {_echo(arg)}"
-                "（.mhtml/.mht 抽标题与正文，损坏或只有图片/样式的存档读不出正文）"
+                "（.mhtml/.mht/.webarchive 抽标题与正文，损坏或只有图片/样式的存档读不出正文）"
             )
         return "webarchive", None
     if lowered.endswith(NOTEBOOK_SUFFIXES):
@@ -708,7 +709,7 @@ def _open_arg_kind(
             return kind, None
     return "", (
         f"不支持的文件类型: {_echo(arg)}"
-        "（只支持 .txt/.md/.markdown 文本、.ttf/.otf/.ttc 字体、.json 快照、.epub 电子书、.docx/.docm/.dotx/.dotm/.odt/.ott/.pptx/.pptm/.potx/.potm/.ppsx/.ppsm/.odp/.otp/.xlsx/.xlsm/.xltx/.xltm/.ods/.ots/.odg/.otg/.fodt/.fodp/.fods/.fodg 办公文档、.html/.htm/.xhtml 网页、.rtf 富文本、.pdf、.srt/.vtt/.ass/.ssa/.ttml/.dfxp/.sbv/.smi/.sami 字幕、.lrc 歌词、.csv/.tsv 表格、.eml/.mbox 邮件、.fb2 电子书、.mhtml/.mht 网页存档、.ipynb 笔记本、.xmind/.mm/.opml 大纲/思维导图、.po/.pot 翻译文件、.bib/.ris/.nbib 文献库、.ics/.ical/.vcf/.vcard 日历/名片、.tex/.org/.rst/.adoc/.asciidoc 标记文本、.fountain/.fdx 剧本、.mid/.midi/.kar MIDI 歌词、.ofd OFD 版式文档、.mobi/.azw/.azw3/.prc 电子书、.xliff/.xlf/.sdlxliff/.tmx 翻译文件、.rss/.atom/.rdf 订阅源、.enex 笔记导出、.xps/.oxps XPS 版式文档、.apkg/.colpkg Anki 卡组、.doc/.dot/.xls/.xlt/.ppt/.pps 旧版办公文档、.msg Outlook 邮件、文件夹或压缩包）"
+        "（只支持 .txt/.md/.markdown 文本、.ttf/.otf/.ttc 字体、.json 快照、.epub 电子书、.docx/.docm/.dotx/.dotm/.odt/.ott/.pptx/.pptm/.potx/.potm/.ppsx/.ppsm/.odp/.otp/.xlsx/.xlsm/.xltx/.xltm/.ods/.ots/.odg/.otg/.fodt/.fodp/.fods/.fodg 办公文档、.html/.htm/.xhtml 网页、.rtf 富文本、.pdf、.srt/.vtt/.ass/.ssa/.ttml/.dfxp/.sbv/.smi/.sami 字幕、.lrc 歌词、.csv/.tsv 表格、.eml/.mbox 邮件、.fb2 电子书、.mhtml/.mht/.webarchive 网页存档、.ipynb 笔记本、.xmind/.mm/.opml 大纲/思维导图、.po/.pot 翻译文件、.bib/.ris/.nbib 文献库、.ics/.ical/.vcf/.vcard 日历/名片、.tex/.org/.rst/.adoc/.asciidoc 标记文本、.fountain/.fdx 剧本、.mid/.midi/.kar MIDI 歌词、.ofd OFD 版式文档、.mobi/.azw/.azw3/.prc 电子书、.xliff/.xlf/.sdlxliff/.tmx 翻译文件、.rss/.atom/.rdf 订阅源、.enex 笔记导出、.xps/.oxps XPS 版式文档、.apkg/.colpkg Anki 卡组、.doc/.dot/.xls/.xlt/.ppt/.pps 旧版办公文档、.msg Outlook 邮件、文件夹或压缩包）"
     )
 
 

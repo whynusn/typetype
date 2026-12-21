@@ -191,7 +191,8 @@ quoted-printable 与 base64 图片一起打。
 64MiB 封顶、7 天自清），顶层四路、文本
 对话框、文件夹内成员都认；图片/CSS/脚本
 部件不进正文，压缩包内成员同嵌套先例不
-递归，.webarchive（Safari plist）不认。
+递归。Safari 的 .webarchive（plist 容器）
+自 ADR-910 起同走网页存档展开单点。
 
 笔记本展开（ADR-880）：.ipynb 是 JSON
 容器装 markdown/code 单元与输出，此前
@@ -241,6 +242,7 @@ import io
 import lzma
 import math
 import os
+import plistlib
 import re
 import posixpath
 import quopri
@@ -372,10 +374,11 @@ MAIL_SUFFIXES = (".eml", ".mbox")
 # FictionBook 后缀（ADR-878）：XML 电子书，
 # stdlib ElementTree 零依赖抽书名+正文。
 FB2_SUFFIXES = (".fb2",)
-# 网页存档后缀（ADR-879）：MIME 容器装
-# HTML 主文档+资源部件，stdlib email +
-# 网页抽取器零依赖抽标题+正文。
-WEB_ARCHIVE_SUFFIXES = (".mhtml", ".mht")
+# 网页存档后缀（ADR-879/910）：.mhtml/.mht
+# 是 MIME 容器、.webarchive 是 Safari plist
+# 容器，均装 HTML 主文档+资源部件，stdlib
+# email/plistlib + 网页抽取器零依赖抽标题+正文。
+WEB_ARCHIVE_SUFFIXES = (".mhtml", ".mht", ".webarchive")
 # 笔记本后缀（ADR-880）：JSON 容器装
 # markdown/code 单元与输出，stdlib
 # 有界 JSON 解析零依赖抽纯文本。
@@ -3282,14 +3285,136 @@ def _web_archive_lines(raw: bytes) -> list[str]:
     return lines
 
 
-def _expand_web_archive(document: Path) -> list[tuple[str, str]]:
-    """展开一个 .mhtml/.mht → [(text, 抽出 txt 的 URL)]。
+# Safari 子框架存档封顶：框架数与嵌套深度
+# （entered 同步判定，plist 引用别名防重复抽）。
+_MAX_WEB_ARCHIVE_FRAMES = 100
+_MAX_WEB_ARCHIVE_DEPTH = 8
 
-    与 FictionBook 同缓存/封顶口径（ADR-879）：
-    标题+正文抽成单个纯文本 .txt 进
-    typetype-import-webarchive 缓存，资源部件
-    与 MIME 边界不进正文。坏文件/无正文/超
-    64MiB 回 []，调用方按空包口径承接。
+
+def _safari_resource_body(resource: object) -> tuple[str, str]:
+    """一个 WebResource → (标题, 正文)，不认回 ("", "")。
+
+    只认 text/html、application/xhtml+xml 与
+    text/plain 主资源（MIME 缺失按 Safari 主
+    文档口径作 HTML）；图片/PDF 等主资源不冒
+    充。编码优先 WebResourceTextEncodingName
+    声明（gbk 按 gb18030），不认识/解不开回
+    落网页解码单点（BOM/meta charset）。
+    """
+    if not isinstance(resource, dict):
+        return "", ""
+    data = resource.get("WebResourceData")
+    if not isinstance(data, (bytes, bytearray)) or not data:
+        return "", ""
+    mime = resource.get("WebResourceMIMEType")
+    mime = mime.strip().lower() if isinstance(mime, str) else ""
+    mime = mime.split(";")[0].strip() or "text/html"
+    if mime not in _HTML_PART_TYPES and mime != "text/plain":
+        return "", ""
+    encoding = resource.get("WebResourceTextEncodingName")
+    text = ""
+    if isinstance(encoding, str) and encoding.strip():
+        name = encoding.strip().lower()
+        if name in ("gb2312", "gbk", "gb-2312", "x-gbk"):
+            name = "gb18030"
+        try:
+            codecs.lookup(name)
+        except LookupError:
+            name = ""
+        if name:
+            text = bytes(data).decode(name, errors="replace")
+    if not text:
+        text = _decode_html_doc(bytes(data))
+    if mime == "text/plain":
+        return "", text
+    extractor = _XhtmlTextExtractor()
+    try:
+        extractor.feed(text)
+        extractor.close()
+    except Exception:  # noqa: BLE001 - 畸形 HTML 不拖垮整份
+        return "", ""
+    return extractor.result()
+
+
+def _safari_web_archive_lines(raw: bytes) -> list[str]:
+    """一份 Safari .webarchive 字节 → 标题+正文行。
+
+    plist（二进制/XML 两形，stdlib plistlib）
+    根须是带 WebMainResource 的 dict，改扩展
+    名的普通 plist/MHTML 不冒充，回 []。正文
+    取主资源 + WebSubframeArchives 子框架主
+    资源按序（与前一框架逐字相同的只留一
+    份）；WebSubresources 资源部件（图片/
+    CSS/脚本）与 URL/帧名不进。标题取主资
+    源页面标题，与正文首行重复时不重复进；
+    只有标题无正文回 []（同 .mhtml 口径）。
+    二进制 plist 引用可别名同一资源/框架，
+    按对象身份去重防重复抽取放大；框架数/
+    深度/抽出文字量封顶。
+    """
+    try:
+        root = plistlib.loads(raw)
+    except Exception:  # noqa: BLE001 - 畸形 plist 不拖垮导入
+        return []
+    if not isinstance(root, dict) or "WebMainResource" not in root:
+        return []
+    bodies: list[str] = []
+    title = ""
+    seen: set[int] = set()
+    frames = 0
+    stack: list[tuple[object, int]] = [(root, 0)]
+    while stack:
+        archive, depth = stack.pop()
+        if not isinstance(archive, dict) or id(archive) in seen:
+            continue
+        seen.add(id(archive))
+        frames += 1
+        if frames > _MAX_WEB_ARCHIVE_FRAMES:
+            break
+        resource = archive.get("WebMainResource")
+        if isinstance(resource, dict) and id(resource) not in seen:
+            seen.add(id(resource))
+            frame_title, body = _safari_resource_body(resource)
+            if not title:
+                title = frame_title
+            if body.strip() and (not bodies or bodies[-1] != body):
+                bodies.append(body)
+        if depth >= _MAX_WEB_ARCHIVE_DEPTH:
+            continue
+        subframes = archive.get("WebSubframeArchives")
+        if isinstance(subframes, list):
+            # 栈后进先出：逆序压入保文档序。
+            stack.extend((item, depth + 1) for item in reversed(subframes))
+    lines: list[str] = []
+    total_chars = 0
+    for body in bodies:
+        for line in body.splitlines():
+            cleaned = line.strip()
+            if not cleaned:
+                continue
+            lines.append(cleaned)
+            total_chars += len(cleaned) + 1
+            if total_chars > _MAX_WEB_ARCHIVE_TEXT_CHARS:
+                break
+        if total_chars > _MAX_WEB_ARCHIVE_TEXT_CHARS:
+            break
+    if not lines:
+        return []
+    if title and title != lines[0]:
+        lines.insert(0, title)
+    return lines
+
+
+def _expand_web_archive(document: Path) -> list[tuple[str, str]]:
+    """展开一个网页存档 → [(text, 抽出 txt 的 URL)]。
+
+    与 FictionBook 同缓存/封顶口径（ADR-879/
+    910）：.mhtml/.mht 走 MIME 部件口径，
+    .webarchive 走 Safari plist 口径，标题+正
+    文抽成单个纯文本 .txt 进 typetype-import-
+    webarchive 缓存，资源部件不进正文。坏文
+    件/无正文/超 64MiB 回 []，调用方按空包
+    口径承接。
     """
     if document.suffix.lower() not in WEB_ARCHIVE_SUFFIXES:
         return []
@@ -3303,7 +3428,11 @@ def _expand_web_archive(document: Path) -> list[tuple[str, str]]:
         data = read_bytes_limited(document, _MAX_ZIP_MEMBER_BYTES)
     except OSError:
         return []
-    return _finish_text_extract(document, cache, "网页存档", _web_archive_lines(data))
+    if document.suffix.lower() == ".webarchive":
+        lines = _safari_web_archive_lines(data)
+    else:
+        lines = _web_archive_lines(data)
+    return _finish_text_extract(document, cache, "网页存档", lines)
 
 
 # ---- 笔记本展开（ADR-880） ----
