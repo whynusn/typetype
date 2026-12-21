@@ -266,6 +266,18 @@ Fluent）、.mo（gettext 编译目录）此前
 框、文件夹内成员都认；压缩包内成员同
 嵌套先例不递归，Qt .ts 与 MPEG-TS/
 TypeScript 撞后缀不认、不引入新依赖。
+
+PostScript 展开（ADR-918）：.ps/.eps/
+.epsf 此前全路不认——学术论文、打印存
+档与 EPS 图形标签只能在阅读器里逐段复
+制，改扩展名当 txt 会把字体程序、图片
+数据与操作符一起打。只抽 show 家族操
+作数正文为单个 .txt 进同一缓存口径
+（typetype-import-postscript、64MiB
+封顶、7 天自清），顶层四路、文本对话
+框、文件夹内成员都认；绝不执行
+PostScript，压缩包内成员同嵌套先例不
+递归、不引入新依赖。
 """
 
 import base64
@@ -571,6 +583,14 @@ SCORE_SUFFIXES = (".musicxml", ".mxl", ".mscz", ".mscx")
 # 进制资源从不进正文；Qt Linguist .ts
 # 与 MPEG-TS/TypeScript 撞后缀，不认。
 LOCALIZATION_SUFFIXES = (".resx", ".strings", ".arb", ".ftl", ".mo")
+# PostScript 后缀（ADR-918）：.ps 是
+# 版式文档、.eps/.epsf 是封装图形
+# （含 DOS EPS 二进制预览头形），均装
+# show 家族操作数正文，stdlib 手写有
+# 界分词零依赖抽纯文本。绝不执行：字
+# 体程序/图片数据/eexec 加密段整段跳
+# 过，未显示的字符串不进正文。
+POSTSCRIPT_SUFFIXES = (".ps", ".eps", ".epsf")
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -900,6 +920,13 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 口径展开，抽出的文案占原文件
                 # 位置。
                 for member_kind, member_url in _expand_localization(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(POSTSCRIPT_SUFFIXES):
+                # ADR-918：夹内 PostScript 同顶
+                # 层口径展开，抽出的正文占原文
+                # 件位置。
+                for member_kind, member_url in _expand_postscript(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -11543,6 +11570,671 @@ def _expand_localization(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "翻译", lines)
 
 
+# ---- PostScript 展开（ADR-918） ----
+
+# entered 是同步判定：show 次数与抽出
+# 文字量封顶（同本地化条目口径，超限只
+# 取前部）。只认 show 家族操作数，绝不
+# 执行 PostScript：字体程序/图片数据/
+# 未显示的字符串从不进正文。
+_MAX_POSTSCRIPT_SHOWS = 100_000
+_MAX_POSTSCRIPT_TEXT_CHARS = 16_000_000
+_MAX_POSTSCRIPT_TOKENS = 4_000_000
+
+_PS_SHOW_OPS = frozenset(
+    {
+        "show",
+        "Tj",
+        "ashow",
+        "widthshow",
+        "awidthshow",
+        "xshow",
+        "yshow",
+        "xyshow",
+        "kshow",
+    }
+)
+_PS_DELIMITERS = b"()<>[]{}/%"
+_PS_WHITESPACE = b"\x00\t\n\x0c\r "
+
+
+def _ps_decode(raw: bytes) -> str:
+    """show 字符串字节 → 文本（不可信回空）。
+
+    顺序：UTF-16 BOM、UTF-16BE 无 BOM
+    （CID UniGB-UCS2 常见形）、UTF-8、
+    GB18030（中文 PS 字面串常见）、
+    cp1252（WinAnsi）。控制字符占比过高
+    视为子集字体字形码/二进制，不冒充
+    正文。
+    """
+    if not raw:
+        return ""
+    if all(0x09 <= byte <= 0x0D or 0x20 <= byte <= 0x7E for byte in raw):
+        # 纯可打印 ASCII 就是 ASCII，不按
+        # UTF-16BE 双字节码误读。
+        return raw.decode("ascii")
+    text = ""
+    if raw.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+        text = raw.decode("utf-16", errors="replace")
+    elif len(raw) >= 4 and len(raw) % 2 == 0:
+        pairs = list(zip(raw[::2], raw[1::2]))
+        zero_high = sum(1 for high, _low in pairs if high == 0)
+        cjk_high = sum(1 for high, _low in pairs if 0x4E <= high <= 0x9F)
+        if zero_high + cjk_high >= len(pairs) * 0.8 and cjk_high:
+            try:
+                candidate = raw.decode("utf-16-be")
+            except UnicodeDecodeError:
+                candidate = ""
+            if candidate and all(
+                char.isprintable() or char in "\t " for char in candidate
+            ):
+                text = candidate
+    if not text:
+        try:
+            text = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            text = ""
+    if not text:
+        try:
+            candidate = raw.decode("gb18030")
+        except UnicodeDecodeError:
+            candidate = ""
+        cjk = sum(1 for char in candidate if "\u4e00" <= char <= "\u9fff")
+        if candidate and cjk >= 2 and cjk * 2 >= len(candidate.strip()):
+            text = candidate
+    if not text:
+        text = raw.decode("cp1252", errors="replace")
+    bad = sum(
+        1
+        for char in text
+        if (not char.isprintable() and char not in "\t\n\r ") or char == "\ufffd"
+    )
+    if bad > max(1, len(text) // 10):
+        return ""
+    cleaned = "".join(
+        char if char.isprintable() or char in "\t\n " else "" for char in text
+    )
+    return cleaned
+
+
+class _PsTokenizer:
+    """PostScript 字节 → token 流（有界）。
+
+    token 形：("str", bytes) / ("name", s)
+    / ("num", float) / ("op", s) /
+    ("[", None) 等单字形。注释跳过；字
+    面串嵌套括号与转义、十六进制串、
+    ASCII85 串三形都认。只分词不执行。
+    """
+
+    def __init__(self, data: bytes) -> None:
+        self.data = data
+        self.pos = 0
+        self.count = 0
+        self._peeked: tuple[str, object] | None = None
+
+    def peek(self) -> tuple[str, object] | None:
+        if self._peeked is None:
+            self._peeked = self._next()
+        return self._peeked
+
+    def next(self) -> tuple[str, object] | None:
+        if self._peeked is not None:
+            token, self._peeked = self._peeked, None
+            return token
+        return self._next()
+
+    def skip_bytes(self, count: int) -> None:
+        """跳过 RD/-| 后的二进制段（+1 空白）。"""
+        self._peeked = None
+        self.pos = min(len(self.data), self.pos + max(0, count) + 1)
+
+    def skip_until_word(self, word: bytes) -> None:
+        """跳到某词之后（eexec 加密段收尾）。"""
+        self._peeked = None
+        index = self.data.find(word, self.pos)
+        self.pos = len(self.data) if index < 0 else index + len(word)
+
+    def skip_inline_image(self) -> None:
+        """跳过 ID 后的内联图片数据到 EI。"""
+        self._peeked = None
+        if self.pos < len(self.data) and self.data[self.pos] in _PS_WHITESPACE:
+            self.pos += 1
+        index = self.pos
+        while True:
+            index = self.data.find(b"EI", index)
+            if index < 0:
+                self.pos = len(self.data)
+                return
+            before = self.data[index - 1] if index else 0x20
+            after_at = index + 2
+            after = self.data[after_at] if after_at < len(self.data) else 0x20
+            if before in _PS_WHITESPACE and (
+                after in _PS_WHITESPACE or after in _PS_DELIMITERS
+            ):
+                self.pos = after_at
+                return
+            index += 2
+
+    def _next(self) -> tuple[str, object] | None:
+        data = self.data
+        size = len(data)
+        while self.pos < size:
+            byte = data[self.pos]
+            if byte in _PS_WHITESPACE:
+                self.pos += 1
+                continue
+            if byte == 0x25:  # % 注释到行尾
+                end = data.find(b"\n", self.pos)
+                self.pos = size if end < 0 else end + 1
+                continue
+            break
+        if self.pos >= size or self.count >= _MAX_POSTSCRIPT_TOKENS:
+            return None
+        self.count += 1
+        byte = data[self.pos]
+        if byte == 0x28:  # ( 字面串
+            return ("str", self._literal_string())
+        if byte == 0x3C:  # < 十六进制/ASCII85/字典
+            if data[self.pos : self.pos + 2] == b"<<":
+                self.pos += 2
+                return ("<<", None)
+            if data[self.pos : self.pos + 2] == b"<~":
+                return ("str", self._ascii85_string())
+            return ("str", self._hex_string())
+        if data[self.pos : self.pos + 2] == b">>":
+            self.pos += 2
+            return (">>", None)
+        if byte in b"[]{}":
+            self.pos += 1
+            return (chr(byte), None)
+        if byte == 0x2F:  # /名字
+            self.pos += 1
+            return ("name", self._word())
+        word = self._word()
+        if not word:
+            self.pos += 1
+            return self._next()
+        try:
+            return ("num", float(word))
+        except ValueError:
+            return ("op", word)
+
+    def _word(self) -> str:
+        data = self.data
+        start = self.pos
+        while self.pos < len(data):
+            byte = data[self.pos]
+            if byte in _PS_WHITESPACE or byte in _PS_DELIMITERS:
+                break
+            self.pos += 1
+        raw = data[start : self.pos]
+        # 名字里的 #xx 十六进制转义还原。
+        if b"#" in raw:
+            raw = re.sub(
+                rb"#([0-9A-Fa-f]{2})",
+                lambda match: bytes([int(match.group(1), 16)]),
+                raw,
+            )
+        return raw.decode("latin-1")
+
+    def _literal_string(self) -> bytes:
+        data = self.data
+        self.pos += 1
+        depth = 1
+        out = bytearray()
+        escapes = {
+            0x6E: 0x0A,
+            0x72: 0x0D,
+            0x74: 0x09,
+            0x62: 0x08,
+            0x66: 0x0C,
+            0x28: 0x28,
+            0x29: 0x29,
+            0x5C: 0x5C,
+        }
+        while self.pos < len(data) and depth:
+            byte = data[self.pos]
+            self.pos += 1
+            if byte == 0x5C:  # 反斜杠转义
+                if self.pos >= len(data):
+                    break
+                nxt = data[self.pos]
+                if nxt in b"\r\n":  # 续行不进串
+                    if nxt == 0x0D and data[self.pos + 1 : self.pos + 2] == b"\n":
+                        self.pos += 1
+                    self.pos += 1
+                elif 0x30 <= nxt <= 0x37:  # 八进制至多三位
+                    value = 0
+                    for _ in range(3):
+                        if self.pos < len(data) and 0x30 <= data[self.pos] <= 0x37:
+                            value = value * 8 + data[self.pos] - 0x30
+                            self.pos += 1
+                        else:
+                            break
+                    out.append(value & 0xFF)
+                elif nxt in escapes:
+                    out.append(escapes[nxt])
+                    self.pos += 1
+                else:
+                    out.append(nxt)
+                    self.pos += 1
+            elif byte == 0x28:
+                depth += 1
+                out.append(byte)
+            elif byte == 0x29:
+                depth -= 1
+                if depth:
+                    out.append(byte)
+            else:
+                out.append(byte)
+        return bytes(out)
+
+    def _hex_string(self) -> bytes:
+        end = self.data.find(b">", self.pos)
+        if end < 0:
+            end = len(self.data)
+        digits = re.sub(rb"[^0-9A-Fa-f]", b"", self.data[self.pos + 1 : end])
+        self.pos = min(len(self.data), end + 1)
+        if len(digits) % 2:
+            digits += b"0"
+        try:
+            return bytes.fromhex(digits.decode("ascii"))
+        except ValueError:
+            return b""
+
+    def _ascii85_string(self) -> bytes:
+        end = self.data.find(b"~>", self.pos)
+        if end < 0:
+            end = len(self.data)
+        chunk = self.data[self.pos : end + 2]
+        self.pos = min(len(self.data), end + 2)
+        try:
+            return base64.a85decode(chunk, adobe=True)
+        except ValueError:
+            return b""
+
+
+def _ps_strip_binary_sections(data: bytes) -> bytes:
+    """剥 DSC 二进制段与字体程序段。
+
+    %%BeginBinary/%%BeginData/%%BeginFont
+    到对应 %%End* 整段不分词：图片数据与
+    CharStrings 二进制里偶然的括号/Tj 不
+    得冒充正文。段外逐字保留。
+    """
+    lines = data.split(b"\n")
+    kept: list[bytes] = []
+    skipping = ""
+    for line in lines:
+        stripped = line.strip()
+        if skipping:
+            if stripped.startswith(b"%%End" + skipping.encode()):
+                skipping = ""
+            continue
+        matched = False
+        for section in ("Binary", "Data", "Font", "Preview"):
+            if stripped.startswith(b"%%Begin" + section.encode()):
+                skipping = section
+                matched = True
+                break
+        if not matched:
+            kept.append(line)
+    return b"\n".join(kept)
+
+
+def _ps_glyph_text(name: str) -> str:
+    """glyphshow 字形名 → 字符（认不准回空）。"""
+    if len(name) == 1:
+        return name
+    if name == "space":
+        return " "
+    for prefix in ("uni", "u"):
+        if name.startswith(prefix):
+            digits = name[len(prefix) :]
+            if len(digits) >= 4 and len(digits) % 4 == 0:
+                try:
+                    return "".join(
+                        chr(int(digits[i : i + 4], 16))
+                        for i in range(0, len(digits), 4)
+                    )
+                except ValueError:
+                    return ""
+    return ""
+
+
+def _postscript_lines(data: bytes) -> list[str]:
+    """一份 .ps/.eps 字节 → 正文行。
+
+    只认 %!PS 头（DOS EPS 二进制预览头按
+    其偏移取 PostScript 段、预览图不读）；
+    正文只取 show 家族/TJ/'/"/glyphshow
+    的操作数与别名/字符串变量的实参，
+    DSC %%Title 与 pdfmark DOCINFO 的
+    Title/Author 作首行（无正文不冒充）。
+    行界由 T*/'/"、Td/TD 纵移、Tm、BT/ET、
+    moveto 纵移与 showpage 给出；TJ 大间
+    距调整补空格。绝不执行：eexec 加密
+    段、内联图片、RD 二进制段整段跳过。
+    """
+    if data.startswith(b"\xc5\xd0\xd3\xc6") and len(data) >= 30:
+        # DOS EPS：头里是 PS 段偏移/长度与
+        # TIFF/WMF 预览段，预览从不读。
+        offset, length = struct.unpack_from("<II", data, 4)
+        if offset + length > len(data) or not length:
+            return []
+        data = data[offset : offset + length]
+    data = data.removeprefix(codecs.BOM_UTF8).lstrip()
+    if not data.startswith(b"%!PS"):
+        return []
+    title = ""
+    for line in data.split(b"\n", 64)[:64]:
+        match = re.match(rb"%%Title:\s*(.+?)\s*$", line.strip())
+        if match:
+            raw_title = match.group(1)
+            if raw_title.startswith(b"(") and raw_title.endswith(b")"):
+                raw_title = raw_title[1:-1]
+            title = _ps_decode(raw_title).strip()
+            break
+    tokenizer = _PsTokenizer(_ps_strip_binary_sections(data))
+    lines: list[str] = []
+    buffer: list[str] = []
+    total_chars = 0
+    shows = 0
+    stack: list[tuple[str, object]] = []
+    aliases: dict[str, str] = {}
+    variables: dict[str, tuple[str, object]] = {}
+    docinfo: list[str] = []
+    last_move_y: float | None = None
+
+    def flush() -> None:
+        nonlocal total_chars
+        text = "".join(buffer).strip()
+        buffer.clear()
+        for piece in text.splitlines():
+            piece = piece.strip()
+            if piece:
+                lines.append(piece)
+                total_chars += len(piece) + 1
+
+    def emit(raw: bytes) -> None:
+        nonlocal shows
+        shows += 1
+        text = _ps_decode(raw)
+        if text and (any(char.isalnum() for char in text) or buffer):
+            buffer.append(text)
+
+    def operand_text(token: tuple[str, object]) -> None:
+        kind, value = token
+        if kind == "str":
+            emit(value)  # type: ignore[arg-type]
+        elif kind == "name" and value in variables:
+            operand_text(variables[value])  # type: ignore[index]
+        elif kind == "array":
+            for item in value:  # type: ignore[union-attr]
+                if item[0] == "num":
+                    # TJ 调整为负且大 = 词间
+                    # 距，补一个空格。
+                    if item[1] <= -250 and buffer and not buffer[-1].endswith(" "):
+                        buffer.append(" ")
+                else:
+                    operand_text(item)
+
+    def show_from_stack() -> None:
+        for token in reversed(stack[-3:]):
+            if token[0] in ("str", "array") or (
+                token[0] == "name" and token[1] in variables
+            ):
+                operand_text(token)
+                return
+
+    def process(tokens: list[tuple[str, object]]) -> None:
+        nonlocal shows, last_move_y
+        index = 0
+        while index < len(tokens):
+            if shows >= _MAX_POSTSCRIPT_SHOWS or (
+                total_chars > _MAX_POSTSCRIPT_TEXT_CHARS
+            ):
+                return
+            kind, value = tokens[index]
+            index += 1
+            if kind != "op":
+                stack.append((kind, value))
+                del stack[:-64]
+                continue
+            op = aliases.get(value, value)  # type: ignore[arg-type]
+            if value in variables and op == value:
+                # 裸词引用字符串变量：把值压
+                # 回栈，等 show 家族消费。
+                stack.append(variables[value])  # type: ignore[index]
+                continue
+            if op in _PS_SHOW_OPS or op == "TJ":
+                show_from_stack()
+            elif op in ("'", '"'):
+                flush()
+                show_from_stack()
+            elif op == "glyphshow":
+                if stack and stack[-1][0] == "name":
+                    text = _ps_glyph_text(stack[-1][1])  # type: ignore[arg-type]
+                    if text:
+                        shows += 1
+                        buffer.append(text)
+            elif op in ("T*", "BT", "ET", "showpage", "copypage"):
+                flush()
+            elif op in ("Td", "TD"):
+                numbers = [item[1] for item in stack if item[0] == "num"]
+                if len(numbers) >= 2 and numbers[-1] != 0:
+                    flush()
+                elif buffer and not buffer[-1].endswith(" "):
+                    buffer.append(" ")
+            elif op == "Tm":
+                flush()
+            elif op in ("moveto", "rmoveto"):
+                numbers = [item[1] for item in stack if item[0] == "num"]
+                if len(numbers) >= 2:
+                    move_y = numbers[-1] if op == "moveto" else None
+                    if (
+                        move_y is not None
+                        and last_move_y is not None
+                        and move_y != last_move_y
+                    ):
+                        flush()
+                    if move_y is not None:
+                        last_move_y = move_y
+            elif op == "pdfmark":
+                flat: list[tuple[str, object]] = []
+                for item in stack:
+                    if item[0] == "array":
+                        flat.extend(item[1])  # type: ignore[arg-type]
+                    else:
+                        flat.append(item)
+                for at in range(len(flat) - 1):
+                    name_token, value_token = flat[at], flat[at + 1]
+                    if (
+                        name_token[0] == "name"
+                        and name_token[1] in ("Title", "Author")
+                        and value_token[0] == "str"
+                    ):
+                        text = _ps_decode(value_token[1]).strip()  # type: ignore[arg-type]
+                        if text and text not in docinfo:
+                            docinfo.append(text)
+            elif op == "dup":
+                if stack:
+                    stack.append(stack[-1])
+                continue
+            elif op == "pop":
+                if stack:
+                    stack.pop()
+                continue
+            elif op == "exch":
+                if len(stack) >= 2:
+                    stack[-1], stack[-2] = stack[-2], stack[-1]
+                continue
+            stack.clear()
+
+    pdfmark_pending = [False]
+
+    def collect_until(close: str) -> list[tuple[str, object]]:
+        """收 [ ]/{ } 内 token（嵌套同形计数）。
+
+        pdfmark 的 [ 是 mark 没有配对 ]：
+        撞到 pdfmark 就停，交回主循环按
+        mark 内容处理，不吞后续正文。
+        """
+        collected: list[tuple[str, object]] = []
+        depth = 1
+        open_kind = "[" if close == "]" else "{"
+        while True:
+            token = tokenizer.next()
+            if token is None:
+                break
+            if close == "]" and depth == 1 and token == ("op", "pdfmark"):
+                pdfmark_pending[0] = True
+                break
+            if token[0] == open_kind:
+                depth += 1
+            elif token[0] == close:
+                depth -= 1
+                if not depth:
+                    break
+            collected.append(token)
+        return collected
+
+    def resolve_arrays(
+        tokens: list[tuple[str, object]],
+    ) -> list[tuple[str, object]]:
+        """[ ... ] 收成 array token（嵌套递归）。"""
+        resolved: list[tuple[str, object]] = []
+        index = 0
+        while index < len(tokens):
+            if tokens[index][0] == "[":
+                depth = 1
+                end = index + 1
+                while end < len(tokens) and depth:
+                    if tokens[end][0] == "[":
+                        depth += 1
+                    elif tokens[end][0] == "]":
+                        depth -= 1
+                    end += 1
+                inner = resolve_arrays(tokens[index + 1 : end - 1])
+                resolved.append(("array", inner))
+                index = end
+            else:
+                resolved.append(tokens[index])
+                index += 1
+        return resolved
+
+    while shows < _MAX_POSTSCRIPT_SHOWS and total_chars <= _MAX_POSTSCRIPT_TEXT_CHARS:
+        token = tokenizer.next()
+        if token is None:
+            break
+        kind, value = token
+        if kind == "[":
+            collected = resolve_arrays(collect_until("]"))
+            if pdfmark_pending[0]:
+                pdfmark_pending[0] = False
+                stack.extend(collected)
+                del stack[:-64]
+                process([("op", "pdfmark")])
+            else:
+                stack.append(("array", collected))
+                del stack[:-64]
+            continue
+        if kind == "{":
+            body = resolve_arrays(collect_until("}"))
+            following = tokenizer.peek()
+            defined_name = stack[-1][1] if stack and stack[-1][0] == "name" else None
+            if (
+                defined_name is not None
+                and following is not None
+                and (following == ("op", "def") or following == ("op", "bind"))
+            ):
+                # /名 { ... } def：过程定义不
+                # 执行；体内恰一个 show 家族
+                # 操作且无字面串时记作别名
+                # （dvips 的 /s {show} 形），
+                # 调用处才抽实参。
+                tokenizer.next()
+                if following == ("op", "bind"):
+                    after_bind = tokenizer.peek()
+                    if after_bind == ("op", "def"):
+                        tokenizer.next()
+                ops = [item[1] for item in body if item[0] == "op"]
+                has_string = any(item[0] == "str" for item in body)
+                show_ops = [
+                    item
+                    for item in ops
+                    if item in _PS_SHOW_OPS or item in ("TJ", "'", '"')
+                ]
+                if len(show_ops) == 1 and not has_string:
+                    aliases[defined_name] = show_ops[0]  # type: ignore[assignment]
+                stack.clear()
+            else:
+                # 非定义过程（exec/if/for 体）
+                # 照常扫：show 操作数照抽。
+                process(body)
+            continue
+        if kind == "op":
+            if value == "eexec":
+                tokenizer.skip_until_word(b"cleartomark")
+                stack.clear()
+                continue
+            if value == "ID":
+                tokenizer.skip_inline_image()
+                stack.clear()
+                continue
+            if value in ("RD", "-|"):
+                numbers = [item[1] for item in stack if item[0] == "num"]
+                if numbers:
+                    tokenizer.skip_bytes(int(numbers[-1]))
+                stack.clear()
+                continue
+            if value == "def":
+                if len(stack) >= 2 and stack[-2][0] == "name":
+                    if stack[-1][0] in ("str", "array"):
+                        variables[stack[-2][1]] = stack[-1]  # type: ignore[index]
+                stack.clear()
+                continue
+            process([token])
+            continue
+        stack.append(token)
+        del stack[:-64]
+    flush()
+    if not lines:
+        return []
+    head = [text for text in ([title] if title else []) + docinfo if text]
+    for text in reversed(head):
+        if text not in lines[: len(head) + 1]:
+            lines.insert(0, text)
+    return lines
+
+
+def _expand_postscript(document: Path) -> list[tuple[str, str]]:
+    """展开 PostScript → [(text, URL)]。
+
+    与本地化翻译同缓存/封顶口径
+    （ADR-918）：正文抽成单个纯文本
+    .txt 进 typetype-import-postscript
+    缓存，字体/图片/未显示字符串不进正
+    文。坏文件/无正文回 []，调用方按空
+    包承接。只读本地文件、绝不执行。
+    """
+    if document.suffix.lower() not in POSTSCRIPT_SUFFIXES:
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-postscript")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_MEMBER_BYTES)
+    except OSError:
+        return []
+    return _finish_text_extract(document, cache, "PostScript", _postscript_lines(data))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -11941,6 +12633,16 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_localization(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(POSTSCRIPT_SUFFIXES):
+            # ADR-918：PostScript 正文抽成单
+            # 个文本进文本组（占原文件在队列
+            # 中的位置）；不存在的无从展开、
+            # 不按后缀照收（同电子书）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_postscript(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:

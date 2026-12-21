@@ -934,6 +934,7 @@
 | 915 | [.m3u/.m3u8/.pls/.cue/.xspf/.asx 播放列表抽曲目文字导入](./915-playlist-import.md) | 2026-12-21 | accepted |
 | 916 | [.musicxml/.mxl/.mscz/.mscx 乐谱抽歌词与谱面文字导入](./916-score-import.md) | 2026-12-21 | accepted |
 | 917 | [.resx/.strings/.arb/.ftl/.mo 本地化翻译抽文案导入](./917-localization-import.md) | 2026-12-21 | accepted |
+| 918 | [.ps/.eps/.epsf PostScript 抽正文导入](./918-postscript-import.md) | 2026-12-22 | accepted |
 
 ---
 
