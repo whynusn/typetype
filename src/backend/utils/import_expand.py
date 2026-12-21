@@ -417,6 +417,11 @@ MOBI_SUFFIXES = (".mobi", ".azw", ".azw3", ".prc")
 # 句对容器装原文/译文，stdlib ElementTree
 # 零依赖抽句子（同 gettext 句对口径）。
 XLIFF_SUFFIXES = (".xliff", ".xlf", ".sdlxliff", ".tmx")
+# RSS/Atom/RDF 订阅源后缀（ADR-902）：XML
+# 条目容器装频道/条目标题与正文，stdlib
+# ElementTree 零依赖抽文字。只读本地文
+# 件、不联网抓取（零服务器铁律）。
+FEED_SUFFIXES = (".rss", ".atom", ".rdf")
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -655,6 +660,13 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 同顶层口径展开，抽出的句子占原
                 # 文件位置。
                 for member_kind, member_url in _expand_xliff(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(FEED_SUFFIXES):
+                # ADR-902：夹内 RSS/Atom/RDF 订阅
+                # 源同顶层口径展开，抽出的标题与
+                # 正文占原文件位置。
+                for member_kind, member_url in _expand_feed(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -6462,6 +6474,198 @@ def _expand_xliff(document: Path) -> list[tuple[str, str]]:
     )
 
 
+# ---- RSS/Atom/RDF 订阅源展开（ADR-902） ----
+
+# entered 是同步判定：条目数与抽出文字量
+# 封顶（同 XLIFF 条目口径，超限只取前
+# 部）。
+_MAX_FEED_ENTRIES = 100_000
+_MAX_FEED_TEXT_CHARS = 16_000_000
+
+# 条目正文候选（优先序）：全文在前、摘要
+# 在后——content:encoded / Atom content 在
+# 场时 description/summary 只是摘录，不重
+# 复进；全文为空（如 Atom content 只给
+# src 外链）才回落摘要。subtitle 是
+# iTunes 播客短简介，殿后。
+_FEED_BODY_TAGS = ("encoded", "content", "description", "summary", "subtitle")
+
+# 正文里像 HTML 的痕迹：description /
+# content 常见 CDATA 包 HTML，纯文本里
+# 的 "a < b" 不误判。
+_FEED_HTML_HINT = re.compile(
+    r"<(?:p|br|div|li|ul|ol|h[1-6]|blockquote|pre|table|a|span|strong|em|b|i)"
+    r"(?:\s[^>]*)?/?>",
+    re.IGNORECASE,
+)
+
+
+def _feed_child_lines(element: ElementTree.Element) -> list[str]:
+    """一个标题/正文元素 → 纯文本行。
+
+    三形同收：Atom type=xhtml 的真子元素
+    按块级标签断行（script/style/隐藏元素
+    整段跳过、tail 照进，迭代走防深嵌套爆
+    栈）；CDATA/转义包的 HTML 片段复用网页
+    抽取器；纯文本按原行。链接/日期/GUID
+    等属性与兄弟元数据不在此列、不进。
+    """
+    if len(element):
+        lines: list[str] = []
+        current: list[str] = []
+
+        def flush() -> None:
+            collapsed = " ".join("".join(current).split())
+            current.clear()
+            if collapsed:
+                lines.append(collapsed)
+
+        stack: list[tuple[ElementTree.Element, bool]] = [(element, False)]
+        while stack:
+            node, exiting = stack.pop()
+            tag = _local_tag(node.tag)
+            if exiting:
+                if tag in _EPUB_BLOCK_TAGS or tag == "br":
+                    flush()
+                if node is not element and node.tail:
+                    current.append(node.tail)
+                continue
+            if node is not element:
+                style = "".join(node.get("style", "").lower().split())
+                hidden = (
+                    "hidden" in node.attrib
+                    or node.get("aria-hidden", "").lower() == "true"
+                    or "display:none" in style
+                    or "visibility:hidden" in style
+                )
+                if tag in _EPUB_SKIP_TAGS or hidden:
+                    stack.append((node, True))
+                    continue
+            if tag in _EPUB_BLOCK_TAGS or tag == "br":
+                flush()
+            if node.text:
+                current.append(node.text)
+            stack.append((node, True))
+            stack.extend((child, False) for child in reversed(list(node)))
+        flush()
+        return lines
+    raw = element.text or ""
+    type_attr = element.get("type", "").lower()
+    if "html" in type_attr or _FEED_HTML_HINT.search(raw):
+        return _html_fragment_lines(raw)
+    return [line.strip() for line in raw.splitlines() if line.strip()]
+
+
+def _feed_first_lines(parent: ElementTree.Element, tags: tuple[str, ...]) -> list[str]:
+    """直接子项里按 tags 优先序取首个非空文字。"""
+    for tag in tags:
+        for child in parent:
+            if _local_tag(child.tag) == tag:
+                lines = _feed_child_lines(child)
+                if lines:
+                    return lines
+    return []
+
+
+def _feed_lines(data: bytes, suffix: str) -> list[str]:
+    """一份 RSS/Atom/RDF 字节 → 标题与正文行。
+
+    根元素与后缀对账不冒充：.atom 只认
+    feed 根、.rdf 只认 RDF 根（RSS 1.0）、
+    .rss 认 rss 根与 RDF 根（1.0 源常存
+    .rss）。只抽频道/源标题与简介、条目
+    标题与正文：链接、日期、GUID、作者、
+    分类、附件（enclosure）不进；条目间
+    空一行，重复段落保留不去重（同标记
+    文本口径）。只有频道信息、条目只有
+    链接的回 []。ENTITY 声明拒绝、GBK
+    编码声明回落同大纲 XML 单点。
+    """
+    root = _parse_outline_xml(data)
+    if root is None:
+        return []
+    root_tag = _local_tag(root.tag)
+    expected = {
+        ".atom": {"feed"},
+        ".rdf": {"RDF"},
+        ".rss": {"rss", "RDF"},
+    }[suffix]
+    if root_tag not in expected:
+        return []
+    if root_tag == "feed":
+        header: ElementTree.Element | None = root
+        entries = [c for c in root if _local_tag(c.tag) == "entry"]
+    elif root_tag == "RDF":
+        header = next((c for c in root if _local_tag(c.tag) == "channel"), None)
+        entries = [c for c in root if _local_tag(c.tag) == "item"]
+    else:
+        header = next((c for c in root if _local_tag(c.tag) == "channel"), None)
+        if header is None:
+            return []
+        entries = [c for c in header if _local_tag(c.tag) == "item"]
+    blocks: list[list[str]] = []
+    if header is not None:
+        head_block = []
+        title = " ".join(_feed_first_lines(header, ("title",)))
+        if title:
+            head_block.append(title)
+        head_block.extend(
+            _feed_first_lines(header, ("subtitle", "description", "tagline"))
+        )
+        if head_block:
+            blocks.append(head_block)
+    entry_blocks: list[list[str]] = []
+    for entry in entries[:_MAX_FEED_ENTRIES]:
+        block = []
+        title = " ".join(_feed_first_lines(entry, ("title",)))
+        if title:
+            block.append(title)
+        block.extend(_feed_first_lines(entry, _FEED_BODY_TAGS))
+        if block:
+            entry_blocks.append(block)
+    if not entry_blocks:
+        return []
+    lines: list[str] = []
+    total_chars = 0
+    for block in blocks + entry_blocks:
+        if lines:
+            lines.append("")
+            total_chars += 1
+        for line in block:
+            lines.append(line)
+            total_chars += len(line) + 1
+            if total_chars > _MAX_FEED_TEXT_CHARS:
+                return lines
+    return lines
+
+
+def _expand_feed(document: Path) -> list[tuple[str, str]]:
+    """展开一个 RSS/Atom/RDF 订阅源 → [(text, URL)]。
+
+    与 XLIFF 同缓存/封顶口径（ADR-902）：
+    标题与正文抽成单个纯文本 .txt 进
+    typetype-import-feed 缓存，链接/日期/
+    GUID/作者/分类/附件不进正文。坏文件/
+    无条目文字/超 64MiB 回 []，调用方按
+    空包口径承接。不联网抓取——只读本地
+    文件（零服务器铁律）。
+    """
+    suffix = document.suffix.lower()
+    if suffix not in FEED_SUFFIXES:
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-feed")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_MEMBER_BYTES)
+    except OSError:
+        return []
+    return _finish_text_extract(document, cache, "订阅源", _feed_lines(data, suffix))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -6729,6 +6933,16 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_xliff(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(FEED_SUFFIXES):
+            # ADR-902：RSS/Atom/RDF 标题与正文抽
+            # 成单个文本进文本组（占原文件在队
+            # 列中的位置）；不存在的无从展开、
+            # 不按后缀照收（同电子书）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_feed(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:

@@ -26,6 +26,7 @@ from ..utils.import_expand import (
     CALENDAR_CARD_SUFFIXES,
     EPUB_SUFFIXES,
     FB2_SUFFIXES,
+    FEED_SUFFIXES,
     GETTEXT_SUFFIXES,
     LYRICS_SUFFIXES,
     MAIL_SUFFIXES,
@@ -2066,9 +2067,10 @@ class Bridge(QObject):
             or lowered.endswith(OFD_SUFFIXES)
             or lowered.endswith(MOBI_SUFFIXES)
             or lowered.endswith(XLIFF_SUFFIXES)
+            or lowered.endswith(FEED_SUFFIXES)
             or single_compressed_kind(path)[0]
         ):
-            # ADR-865/868/870/871/872/873/874/876/877/878/879/880/882/883/884/885/886/887/895/896：压缩包/单文件压缩/电子书/办公文档/富文本/PDF/字幕/歌词/表格/邮件/FictionBook/网页存档/笔记本/大纲/gettext 翻译/文献库/日历名片/标记文本/剧本/MIDI 歌词/OFD 版式文档/MOBI 电子书/XLIFF·TMX 翻译文件
+            # ADR-865/868/870/871/872/873/874/876/877/878/879/880/882/883/884/885/886/887/895/896：压缩包/单文件压缩/电子书/办公文档/富文本/PDF/字幕/歌词/表格/邮件/FictionBook/网页存档/笔记本/大纲/gettext 翻译/文献库/日历名片/标记文本/剧本/MIDI 歌词/OFD 版式文档/MOBI 电子书/XLIFF·TMX 翻译文件/RSS·Atom·RDF 订阅源
             # 钉绝对地址，分类单点展开。
             return Path(path).resolve().as_uri()
         if any(lowered.endswith(s) for s in IMPORT_KIND_SUFFIXES.values()):
@@ -5616,14 +5618,17 @@ class Bridge(QObject):
         （宏/模板/放映/绘图/扁平 ODF）：正文
         抽成单个文本同口径进预览，宏部件从
         不读、不执行，坏文档/无正文同走空预
-        览对。
+        览对。ADR-902 过滤器认 .rss/.atom/
+        .rdf：标题与正文抽成单个文本同口径
+        进预览，无条目文字/坏文件同走空预览
+        对。
         """
         from PySide6.QtWidgets import QFileDialog
 
         dialog = QFileDialog()
         dialog.setFileMode(QFileDialog.FileMode.ExistingFiles)
         dialog.setNameFilter(
-            "文本文件 (*.txt *.md *.markdown *.epub *.docx *.docm *.dotx *.dotm *.odt *.ott *.pptx *.pptm *.potx *.potm *.ppsx *.ppsm *.odp *.otp *.xlsx *.xlsm *.xltx *.xltm *.ods *.ots *.odg *.otg *.fodt *.fodp *.fods *.fodg *.html *.htm *.xhtml *.rtf *.pdf *.srt *.vtt *.ass *.ssa *.ttml *.dfxp *.sbv *.smi *.sami *.lrc *.csv *.tsv *.eml *.mbox *.fb2 *.mhtml *.mht *.ipynb *.xmind *.mm *.opml *.po *.pot *.bib *.ris *.nbib *.ics *.ical *.vcf *.vcard *.tex *.org *.rst *.adoc *.asciidoc *.fountain *.fdx *.mid *.midi *.kar *.ofd *.mobi *.azw *.azw3 *.prc *.xliff *.xlf *.sdlxliff *.tmx *.txt.gz *.md.gz *.markdown.gz *.txt.bz2 *.md.bz2 *.markdown.bz2 *.txt.xz *.md.xz *.markdown.xz *.zip *.tar *.tar.gz *.tgz *.tar.bz2 *.tbz2 *.tbz *.tar.xz *.txz)"
+            "文本文件 (*.txt *.md *.markdown *.epub *.docx *.docm *.dotx *.dotm *.odt *.ott *.pptx *.pptm *.potx *.potm *.ppsx *.ppsm *.odp *.otp *.xlsx *.xlsm *.xltx *.xltm *.ods *.ots *.odg *.otg *.fodt *.fodp *.fods *.fodg *.html *.htm *.xhtml *.rtf *.pdf *.srt *.vtt *.ass *.ssa *.ttml *.dfxp *.sbv *.smi *.sami *.lrc *.csv *.tsv *.eml *.mbox *.fb2 *.mhtml *.mht *.ipynb *.xmind *.mm *.opml *.po *.pot *.bib *.ris *.nbib *.ics *.ical *.vcf *.vcard *.tex *.org *.rst *.adoc *.asciidoc *.fountain *.fdx *.mid *.midi *.kar *.ofd *.mobi *.azw *.azw3 *.prc *.xliff *.xlf *.sdlxliff *.tmx *.rss *.atom *.rdf *.txt.gz *.md.gz *.markdown.gz *.txt.bz2 *.md.bz2 *.markdown.bz2 *.txt.xz *.md.xz *.markdown.xz *.zip *.tar *.tar.gz *.tgz *.tar.bz2 *.tbz2 *.tbz *.tar.xz *.txz)"
         )
         dialog.setWindowTitle("导入文本文件")
         if dialog.exec() and dialog.selectedFiles():

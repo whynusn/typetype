@@ -918,6 +918,7 @@
 | 899 | [CI 收口（五）——键盘收起组后焦点行落回组头](./899-keyboard-collapse-focus-restore.md) | 2026-12-21 | accepted |
 | 900 | [.xliff/.xlf/.sdlxliff/.tmx 翻译文件抽句对导入](./900-xliff-tmx-import.md) | 2026-12-21 | accepted |
 | 901 | [办公文档变体抽正文导入（宏/模板/放映/绘图/扁平 ODF）](./901-office-variants-import.md) | 2026-12-21 | accepted |
+| 902 | [.rss/.atom/.rdf 订阅源抽标题与正文导入](./902-feed-import.md) | 2026-12-21 | accepted |
 
 ---
 
