@@ -350,6 +350,21 @@ import-design、成员合计封顶、7 天自
 员都认；只有小节行不冒充，压缩包内成
 员同嵌套先例不递归，.fig 等专有二进
 制不认、不引入新依赖。
+
+白板文字展开（ADR-924）：.canvas
+（Obsidian Canvas）与 .tldr
+（tldraw）都是 JSON 容器装白板上
+的文字卡片，此前全路不认——头脑风
+暴/读书笔记白板在手边却只能逐张复
+制。抽单个 .txt 进同一缓存口径
+（typetype-import-board、整读封
+顶、7 天自清），分组/页面/画框名
+作小节行、白板文字为正文，路径/
+URL/资产数据从不读入，顶层四路、
+文本对话框、文件夹内成员都认；只
+有小节行不冒充，压缩包内成员同嵌
+套先例不递归，.miro/.figjam 等专
+有云端格式不认、不引入新依赖。
 """
 
 import base64
@@ -795,6 +810,14 @@ MODEL_SUFFIXES = (
 # 读；.fig/.ai/.indd 专有二进制与
 # .bmpr 数据库形不认。
 DESIGN_SUFFIXES = (".sketch", ".xd", ".bmml")
+# 白板后缀（ADR-924）：.canvas 是
+# Obsidian Canvas 的 JSON 节点/连
+# 线表、.tldr 是 tldraw 的 JSON 记
+# 录表，均装白板文字卡片，stdlib
+# 有界 JSON 零依赖抽纯文本。路径/
+# URL/图片资产/坐标样式从不读；
+# .miro/.figjam 专有云端格式不认。
+BOARD_SUFFIXES = (".canvas", ".tldr")
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -1163,6 +1186,13 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 展开，抽出的界面文字占原文件
                 # 位置。
                 for member_kind, member_url in _expand_design(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(BOARD_SUFFIXES):
+                # ADR-924：夹内白板同顶层口径
+                # 展开，抽出的文字占原文件位
+                # 置。
+                for member_kind, member_url in _expand_board(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -16810,6 +16840,232 @@ def _expand_design(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "设计稿", _design_lines(document))
 
 
+# ---- 白板文字展开（ADR-924） ----
+
+# entered 是同步判定：.canvas/.tldr 都是
+# JSON 容器整读封顶 64MiB，只抽人写在白
+# 板上的文字（Canvas 文本节点与连线标
+# 签、tldraw 形状 text/richText），分组/
+# 页面/画框名作小节行；文件/链接节点指
+# 向的路径与 URL、图片资产数据、坐标/
+# 样式从不进正文，软件自动名不作小节
+# 行；只有小节行、没有白板文字时不冒
+# 充。普通 JSON 改扩展名不冒充：.canvas
+# 只认带 nodes 列表的根、.tldr 只认带
+# records 列表或 store 记录表的根。
+_MAX_BOARD_SCAN = 1_000_000
+
+# 软件自动生成的分组/画框名不是内容（同
+# 设计稿页面名口径）：命中即跳过小节行。
+_BOARD_GENERIC_NAME = re.compile(r"(?i)^(group|frame|分组|画框)[\s\-–—]*\d*$")
+
+
+def _board_heading(board: _DesignText, name: object) -> None:
+    """白板小节行（自动名跳过，同设计稿）。"""
+    if isinstance(name, str) and _BOARD_GENERIC_NAME.match(name.strip()):
+        return
+    board.add_heading(name)
+
+
+def _canvas_board(root: object) -> _DesignText:
+    """Obsidian Canvas → 文字（节点文件序）。
+
+    text 节点的 markdown 原文作正文（同
+    .md 直拖口径不剥标记）、group 节点
+    label 作小节行、连线 label 殿后作正
+    文；file/link 节点的路径与 URL 不是
+    白板上写的字，不进正文。
+    """
+    board = _DesignText()
+    if not isinstance(root, dict):
+        return board
+    nodes = root.get("nodes")
+    if not isinstance(nodes, list):
+        return board
+    scanned = 0
+    for node in nodes:
+        scanned += 1
+        if scanned > _MAX_BOARD_SCAN:
+            break
+        if not isinstance(node, dict):
+            continue
+        kind = node.get("type")
+        if kind == "text":
+            board.add_text(node.get("text"))
+        elif kind == "group":
+            _board_heading(board, node.get("label"))
+    edges = root.get("edges")
+    if isinstance(edges, list):
+        for edge in edges:
+            scanned += 1
+            if scanned > _MAX_BOARD_SCAN:
+                break
+            if isinstance(edge, dict):
+                board.add_text(edge.get("label"))
+    return board
+
+
+def _rich_text_lines(node: object, budget: list[int]) -> list[str]:
+    """tldraw richText（ProseMirror 文档）→ 行。
+
+    段落/标题等块级节点各成一行、hardBreak
+    断行、text 节点拼进当前行；标记与属性
+    不进正文。迭代走、预算封顶防深嵌套。
+    """
+    lines: list[str] = []
+    current: list[str] = []
+
+    def flush() -> None:
+        text = "".join(current).strip()
+        current.clear()
+        if text:
+            lines.append(text)
+
+    stack: list[object] = [node]
+    while stack:
+        if budget[0] <= 0:
+            break
+        budget[0] -= 1
+        item = stack.pop()
+        if item is None:  # 块级节点收尾标记
+            flush()
+            continue
+        if not isinstance(item, dict):
+            continue
+        kind = item.get("type")
+        if kind == "text":
+            value = item.get("text")
+            if isinstance(value, str):
+                current.append(value)
+            continue
+        if kind == "hardBreak":
+            flush()
+            continue
+        content = item.get("content")
+        if isinstance(content, list):
+            if kind in ("paragraph", "heading", "blockquote", "listItem"):
+                stack.append(None)
+            stack.extend(reversed(content))
+    flush()
+    return lines
+
+
+def _tldraw_shape_text(board: _DesignText, shape: dict, budget: list[int]) -> None:
+    """一个 tldraw 形状 → 文字（画框名作小节行）。
+
+    frame 形状 props.name 作小节行；其余形
+    状 props.text（旧形）或 props.richText
+    （新形）作正文。图片/视频形状无文字属
+    性自然不进，资产数据从不读。
+    """
+    props = shape.get("props")
+    if not isinstance(props, dict):
+        return
+    if shape.get("type") == "frame":
+        _board_heading(board, props.get("name"))
+        return
+    text = props.get("text")
+    if isinstance(text, str) and text.strip():
+        board.add_text(text)
+        return
+    rich = props.get("richText")
+    if isinstance(rich, dict):
+        for line in _rich_text_lines(rich, budget):
+            board.add_text(line)
+
+
+def _tldraw_board(root: object) -> _DesignText:
+    """tldraw .tldr → 文字（页面序分组形状）。
+
+    只认 records 列表（.tldr 文件形）或
+    store 记录表（快照形）两根；page 记录
+    名作小节行、其下形状（parentId 指向该
+    页或页内画框）按记录序进，无页归属的
+    形状殿后。asset/instance 等非形状记录
+    不进。
+    """
+    board = _DesignText()
+    if not isinstance(root, dict):
+        return board
+    records = root.get("records")
+    if not isinstance(records, list):
+        store = root.get("store")
+        if isinstance(store, dict):
+            records = list(store.values())
+        else:
+            return board
+    pages: list[dict] = []
+    shapes: list[dict] = []
+    for record in records[:_MAX_BOARD_SCAN]:
+        if not isinstance(record, dict):
+            continue
+        if record.get("typeName") == "page":
+            pages.append(record)
+        elif record.get("typeName") == "shape":
+            shapes.append(record)
+    budget = [_MAX_BOARD_SCAN]
+    placed: set[int] = set()
+    for page in pages:
+        board.add_heading(page.get("name"))
+        page_id = page.get("id")
+        # 页内画框里的形状 parentId 指向画框，
+        # 先收本页直属与画框 id，再按记录序进。
+        frame_ids = {
+            shape.get("id")
+            for shape in shapes
+            if shape.get("parentId") == page_id and shape.get("type") == "frame"
+        }
+        for index, shape in enumerate(shapes):
+            if index in placed:
+                continue
+            if shape.get("parentId") == page_id or shape.get("parentId") in frame_ids:
+                placed.add(index)
+                _tldraw_shape_text(board, shape, budget)
+    for index, shape in enumerate(shapes):
+        if index not in placed:
+            _tldraw_shape_text(board, shape, budget)
+    return board
+
+
+def _board_lines(document: Path) -> list[str]:
+    """一份白板 → 文字行（坏文件回空）。"""
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_MEMBER_BYTES)
+    except OSError:
+        return []
+    try:
+        root = bounded_json_loads(decode_local_text(data))
+    except ValueError:
+        return []
+    suffix = document.suffix.lower()
+    if suffix == ".canvas":
+        return _canvas_board(root).body()
+    if suffix == ".tldr":
+        return _tldraw_board(root).body()
+    return []
+
+
+def _expand_board(document: Path) -> list[tuple[str, str]]:
+    """展开白板文字 → [(text, URL)]。
+
+    与设计稿同缓存口径（ADR-924）：分组/
+    页面/画框名与白板文字抽成单个纯文本
+    .txt 进 typetype-import-board 缓存；
+    路径/URL/资产数据从不读入。坏文件/只
+    有小节行回 []，调用方按空包承接。只
+    读本地文件。
+    """
+    if document.suffix.lower() not in BOARD_SUFFIXES:
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-board")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "白板", _board_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -17269,6 +17525,16 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_design(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(BOARD_SUFFIXES):
+            # ADR-924：白板文字抽成单个文本
+            # 进文本组（占原文件在队列中的
+            # 位置）；不存在的无从展开、不按
+            # 后缀照收（同电子书）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_board(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
