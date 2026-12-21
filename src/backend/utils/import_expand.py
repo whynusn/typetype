@@ -455,6 +455,19 @@ LEGACY_OFFICE_SUFFIXES = (".doc", ".dot", ".xls", ".xlt", ".ppt", ".pps")
 # stdlib 手写有界 CFB + 属性流解析零依赖
 # 抽主题与正文。附件数据从不打开。
 MSG_SUFFIXES = (".msg",)
+# Visio 绘图后缀（ADR-911）：.vsdx 家族是
+# OPC zip 容器 + XML 页/母版部件的形状文
+# 字（流程图/组织图/模具/模板），stdlib
+# zipfile/ElementTree 零依赖抽纯文本。宏
+# 部件从不读、不执行。
+VISIO_SUFFIXES = (
+    ".vsdx",
+    ".vsdm",
+    ".vstx",
+    ".vstm",
+    ".vssx",
+    ".vssm",
+)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -735,6 +748,13 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 层口径展开，抽出的主题与正文占
                 # 原文件位置。
                 for member_kind, member_url in _expand_msg(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(VISIO_SUFFIXES):
+                # ADR-911：夹内 Visio 绘图同顶层
+                # 口径展开，抽出的形状文字占原
+                # 文件位置。
+                for member_kind, member_url in _expand_visio(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -8475,6 +8495,257 @@ def _expand_msg(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "邮件", lines)
 
 
+# ---- Visio 绘图展开（ADR-911） ----
+
+# entered 是同步判定：页数/形状数/抽出文字
+# 量封顶（同 XPS 口径，超限只取前部）。
+_MAX_VISIO_PAGES = 2000
+_MAX_VISIO_SHAPES = 100_000
+_MAX_VISIO_LINES = 100_000
+_MAX_VISIO_TEXT_CHARS = 16_000_000
+_VISIO_DEFAULT_PAGE_RE = re.compile(r"^(?:Page|页)[- ]?\d+$")
+
+
+def _visio_finish(lines: list[str]) -> list[str]:
+    """行列表按行数/字符封顶截断（同 XPS）。"""
+    out: list[str] = []
+    total = 0
+    for line in lines:
+        total += len(line) + 1
+        if total > _MAX_VISIO_TEXT_CHARS or len(out) >= _MAX_VISIO_LINES:
+            break
+        out.append(line)
+    while out and not out[-1]:
+        out.pop()
+    return out
+
+
+def _visio_shape_lines(root: ElementTree.Element, budget: list[int]) -> list[str]:
+    """一页/一个母版的形状文字行（文档序）。
+
+    Shape 的直接 Text 子元素是形状文字（混排
+    cp/pp/tp/fld 格式与域标记只留文字，域的
+    显示结果在标记后的文本节点里照进）；组合
+    形状的嵌套 Shapes 按文档序随后。Del=1
+    的已删形状、NoShow=1 的隐藏形状整棵不
+    进；形状名/连接点/数据字段/图层名是标识
+    不是正文，不进。形状总数封顶（budget）。
+    """
+    lines: list[str] = []
+    stack = [root]
+    while stack:
+        node = stack.pop()
+        if _local_tag(node.tag) == "Shape":
+            if budget[0] <= 0:
+                break
+            budget[0] -= 1
+            hidden = node.get("Del") == "1" or any(
+                _local_tag(cell.tag) == "Cell"
+                and cell.get("N") == "NoShow"
+                and (cell.get("V") or "").strip() in ("1", "true")
+                for cell in node
+            )
+            if hidden:
+                continue
+            for child in node:
+                if _local_tag(child.tag) == "Text":
+                    text = "".join(child.itertext())
+                    text = text.replace(chr(11), chr(10)).replace(chr(13), "")
+                    lines.extend(
+                        line.strip() for line in text.split(chr(10)) if line.strip()
+                    )
+                    break
+        stack.extend(reversed(list(node)))
+    return lines
+
+
+def _visio_part_order(
+    bundle: zipfile.ZipFile,
+    names: list[str],
+    index_name: str,
+    rels_name: str,
+    part_re: "re.Pattern[str]",
+    budget: list[int],
+) -> list[tuple[str, str]]:
+    """pages.xml/masters.xml → [(部件名, 显示名)] 页序。
+
+    索引的 Page/Master 元素按文档序，Name 作
+    显示名，r:id 经 _rels 指到部件（外部引用
+    不跟、越界拒绝同 OFD 单点）；索引缺失/
+    坏/指不到部件时回落包内部件自然序、显
+    示名为空。重复部件只留一份。
+    """
+    rels: dict[str, str] = {}
+    rels_root = _ofd_xml(bundle, rels_name, budget)
+    if rels_root is not None:
+        base_dir = posixpath.dirname(posixpath.dirname(rels_name))
+        for rel in rels_root:
+            if _local_tag(rel.tag) != "Relationship":
+                continue
+            if rel.get("TargetMode") == "External":
+                continue
+            rel_id = rel.get("Id") or ""
+            target = _ofd_member_path(base_dir, rel.get("Target") or "")
+            if rel_id and target:
+                rels[rel_id] = target
+    ordered: list[tuple[str, str]] = []
+    index_root = _ofd_xml(bundle, index_name, budget)
+    if index_root is not None:
+        for entry in index_root:
+            if _local_tag(entry.tag) not in ("Page", "Master"):
+                continue
+            rel_id = ""
+            for key, value in entry.attrib.items():
+                if _local_tag(key) == "id":
+                    rel_id = value
+                    break
+            part = rels.get(rel_id, "")
+            if part and part in names and part not in [p for p, _n in ordered]:
+                name = " ".join((entry.get("Name") or "").split())
+                ordered.append((part, name))
+    if not ordered:
+        ordered = [
+            (name, "")
+            for name in sorted(
+                (n for n in names if part_re.match(n)), key=natural_sort_key
+            )
+        ]
+    return ordered[:_MAX_VISIO_PAGES]
+
+
+def _visio_lines(bundle: zipfile.ZipFile) -> list[str]:
+    """一份 Visio 包 → 标题/作者+逐页形状文字行。
+
+    入口只认 visio/document.xml（根须
+    VisioDocument）+ 页部件或母版部件，改扩
+    展名的普通 zip/docx 不冒充。页序/页名走
+    pages.xml+rels（回落自然序），页名作段
+    首（多页必带、单页默认名 Page-1/页-1 不
+    带）；无页文字时回落母版（模具 .vssx 的
+    内容在母版里，母版名作段首）。批注部件
+    visio/comments/*.xml 的 Comment 文字殿
+    后。docProps/core.xml 只取 title/creator
+    作首行（与正文首行重复去重）。宏部件
+    （.vsdm 的 vbaProject.bin）/图片/外部引
+    用从不读、不执行。只有标题/页名没有形
+    状文字回 []。内部引用越界拒绝、ENTITY
+    声明拒绝同 OFD 单点。
+    """
+    names = [_zip_member_name(info) for info in bundle.infolist()]
+    if "visio/document.xml" not in names:
+        return []
+    budget = [_MAX_ZIP_TOTAL_BYTES]
+    document = _ofd_xml(bundle, "visio/document.xml", budget)
+    if document is None or _local_tag(document.tag) != "VisioDocument":
+        return []
+    shape_budget = [_MAX_VISIO_SHAPES]
+    sections: list[tuple[str, list[str]]] = []
+    for part, page_name in _visio_part_order(
+        bundle,
+        names,
+        "visio/pages/pages.xml",
+        "visio/pages/_rels/pages.xml.rels",
+        re.compile(r"^visio/pages/page\d+\.xml$"),
+        budget,
+    ):
+        root = _ofd_xml(bundle, part, budget)
+        if root is None or _local_tag(root.tag) != "PageContents":
+            continue
+        lines = _visio_shape_lines(root, shape_budget)
+        if lines:
+            sections.append((page_name, lines))
+    if not sections:
+        for part, master_name in _visio_part_order(
+            bundle,
+            names,
+            "visio/masters/masters.xml",
+            "visio/masters/_rels/masters.xml.rels",
+            re.compile(r"^visio/masters/master\d+\.xml$"),
+            budget,
+        ):
+            root = _ofd_xml(bundle, part, budget)
+            if root is None or _local_tag(root.tag) != "MasterContents":
+                continue
+            lines = _visio_shape_lines(root, shape_budget)
+            if lines:
+                sections.append((master_name, lines))
+    if not sections:
+        return []
+    all_lines: list[str] = []
+    for name, lines in sections:
+        head = name
+        if head and len(sections) == 1 and _VISIO_DEFAULT_PAGE_RE.match(head):
+            head = ""
+        if head == lines[0]:
+            head = ""
+        if all_lines:
+            all_lines.append("")
+        if head:
+            all_lines.append(head)
+            all_lines.append("")
+        all_lines.extend(lines)
+    comments: list[str] = []
+    for name in sorted(
+        (n for n in names if re.match(r"^visio/comments/[^/]+\.xml$", n)),
+        key=natural_sort_key,
+    ):
+        root = _ofd_xml(bundle, name, budget)
+        if root is None:
+            continue
+        for node in root.iter():
+            if _local_tag(node.tag) != "Comment":
+                continue
+            text = node.get("Text") or "".join(node.itertext())
+            comments.extend(
+                line.strip()
+                for line in text.replace(chr(13), "").split(chr(10))
+                if line.strip()
+            )
+    if comments:
+        all_lines.append("")
+        all_lines.extend(comments)
+    title = ""
+    author = ""
+    core = _ofd_xml(bundle, "docProps/core.xml", budget)
+    if core is not None:
+        for field in core:
+            field_tag = _local_tag(field.tag)
+            value = " ".join("".join(field.itertext()).split())
+            if field_tag == "title" and not title:
+                title = value
+            elif field_tag == "creator" and not author:
+                author = value
+    head = [value for value in (title, author) if value and value != all_lines[0]]
+    return _visio_finish(head + ([""] if head else []) + all_lines)
+
+
+def _expand_visio(document: Path) -> list[tuple[str, str]]:
+    """展开一个 Visio 绘图 → [(text, URL)]。
+
+    与 XPS 同缓存/封顶口径（ADR-911）：标题/
+    作者+逐页形状文字抽成单个纯文本 .txt 进
+    typetype-import-visio 缓存，图片/宏/外部
+    引用不进正文。坏包/无形状文字/加密回
+    []，调用方按空包承接。只读本地文件，
+    不执行宏与内嵌对象。
+    """
+    if document.suffix.lower() not in VISIO_SUFFIXES:
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-visio")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    try:
+        bundle = zipfile.ZipFile(document)
+    except (OSError, zipfile.BadZipFile):
+        return []
+    with bundle:
+        lines = _visio_lines(bundle)
+    return _finish_text_extract(document, cache, "绘图", lines)
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -8803,6 +9074,16 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_msg(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(VISIO_SUFFIXES):
+            # ADR-911：Visio 绘图形状文字抽成
+            # 单个文本进文本组（占原文件在队
+            # 列中的位置）；不存在的无从展开、
+            # 不按后缀照收（同电子书）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_visio(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
