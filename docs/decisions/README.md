@@ -931,6 +931,7 @@
 | 912 | [.drawio/.dio/.excalidraw/.svg/.svgz 图表抽标签文字导入](./912-diagram-import.md) | 2026-12-21 | accepted |
 | 913 | [.dxf CAD 图纸抽标注文字导入](./913-dxf-import.md) | 2026-12-21 | accepted |
 | 914 | [.kml/.kmz/.gpx 地理标注抽名称与说明导入](./914-geo-import.md) | 2026-12-21 | accepted |
+| 915 | [.m3u/.m3u8/.pls/.cue/.xspf/.asx 播放列表抽曲目文字导入](./915-playlist-import.md) | 2026-12-21 | accepted |
 
 ---
 

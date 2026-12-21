@@ -228,6 +228,17 @@ txt 会把 XML/样式/时间戳一起打。只抽
 64MiB 封顶、7 天自清），顶层四路、文
 本对话框、文件夹内成员都认；压缩包内
 成员同嵌套先例不递归。
+
+播放列表展开（ADR-915）：.m3u/.m3u8/
+.pls/.cue/.xspf/.asx 此前全路不认——歌单
+与整轨分轨表里的曲名/艺人/专辑只能在播
+放器里逐条复制，改扩展名当 txt 又会把路
+径、链接与时间轴一起打。只抽曲目文字为
+单个 .txt 进同一缓存口径（typetype-
+import-playlist、64MiB 封顶、7 天自
+清），顶层四路、文本对话框、文件夹内成
+员都认；清单里的远程地址从不抓取，压缩
+包内播放列表同嵌套先例不递归。
 """
 
 import base64
@@ -492,6 +503,26 @@ DXF_SUFFIXES = (".dxf",)
 # 纯文本。坐标/样式/网络链接从不读、不抓取
 # （零服务器铁律）。
 GEO_SUFFIXES = (".kml", ".kmz", ".gpx")
+# 播放列表后缀（ADR-915）：.m3u/.m3u8 是
+# EXTINF 曲目清单（IPTV/HLS 同容器）、
+# .pls 是 INI 形曲目表、.cue 是整轨分轨
+# 表、.xspf/.asx（及 .wax/.wvx/.wmx 变
+# 体）是 XML 曲目表，均装曲名/艺人/专辑
+# 文字，stdlib 手写有界解析/ElementTree
+# 零依赖抽纯文本。路径/链接/时长从不进
+# 正文、远程地址从不抓取（零服务器铁
+# 律）。
+PLAYLIST_SUFFIXES = (
+    ".m3u",
+    ".m3u8",
+    ".pls",
+    ".cue",
+    ".xspf",
+    ".asx",
+    ".wax",
+    ".wvx",
+    ".wmx",
+)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -800,6 +831,13 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 径展开，抽出的名称与说明占原
                 # 文件位置。
                 for member_kind, member_url in _expand_geo(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(PLAYLIST_SUFFIXES):
+                # ADR-915：夹内播放列表同顶层口
+                # 径展开，抽出的曲目文字占原文件
+                # 位置。
+                for member_kind, member_url in _expand_playlist(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -9924,6 +9962,497 @@ def _expand_geo(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "地理标注", lines)
 
 
+# ---- 播放列表展开（ADR-915） ----
+
+# entered 是同步判定：曲目数与抽出文字量
+# 封顶（同地理标注要素口径，超限只取前
+# 部）。时长/路径/链接再多也不进正文，封
+# 顶只数带文字的曲目。
+_MAX_PLAYLIST_TRACKS = 100_000
+_MAX_PLAYLIST_TEXT_CHARS = 16_000_000
+
+# 无标题时可用文件主干顶替的媒体后缀：播
+# 放器同样以文件名显示无标签曲目。主干不
+# 是媒体文件的行不冒充曲目（改扩展名的
+# 纯文本清单读不出曲目），嵌套播放列表不
+# 递归（同压缩包内成员口径）。
+_PLAYLIST_MEDIA_SUFFIXES = (
+    ".mp3",
+    ".flac",
+    ".wav",
+    ".wave",
+    ".ogg",
+    ".oga",
+    ".opus",
+    ".m4a",
+    ".m4b",
+    ".aac",
+    ".wma",
+    ".ape",
+    ".aif",
+    ".aiff",
+    ".alac",
+    ".dsf",
+    ".dff",
+    ".mp4",
+    ".m4v",
+    ".mkv",
+    ".avi",
+    ".mov",
+    ".webm",
+    ".wmv",
+    ".flv",
+    ".mpg",
+    ".mpeg",
+    ".ts",
+    ".m2ts",
+    ".rm",
+    ".rmvb",
+    ".3gp",
+)
+
+
+def _playlist_clean(value: str) -> str:
+    return " ".join(value.split())
+
+
+def _playlist_block(title: str, extras: list[str]) -> list[str]:
+    """一个曲目 → 标题行 + 补充行。
+
+    艺人/专辑已写进标题（如「艺人 - 曲名」）
+    时不重复；说明按原行保留。标题与说明
+    都没有的曲目回 []，不拿路径冒充。
+    """
+    block: list[str] = []
+    title = _playlist_clean(title)
+    if title:
+        block.append(title)
+    # 标题已按「艺人 - 曲名」写明的一段不重
+    # 复；只是标题子串的补充（如电台名）照
+    # 进，不误杀。
+    title_parts = {part.strip() for part in re.split(r"\s[-–—]\s", title)}
+    for extra in extras:
+        for line in extra.splitlines():
+            line = _playlist_clean(line)
+            if line and line not in block and line not in title_parts:
+                block.append(line)
+    return block
+
+
+def _playlist_flatten(header: list[str], blocks: list[list[str]]) -> list[str]:
+    """段首 + 曲目块 → 行（块间空一行）。
+
+    没有曲目文字时回 []：只有列表名/专辑
+    名不冒充正文（同地理标注只有标题口
+    径）。
+    """
+    if not blocks:
+        return []
+    all_blocks = ([header] if header else []) + blocks
+    lines: list[str] = []
+    total = 0
+    for block in all_blocks:
+        if lines:
+            lines.append("")
+            total += 1
+        for line in block:
+            lines.append(line)
+            total += len(line) + 1
+            if total > _MAX_PLAYLIST_TEXT_CHARS:
+                return lines
+    return lines
+
+
+def _playlist_entry_stem(entry: str) -> str:
+    """条目路径/链接 → 文件主干；非媒体回空。
+
+    只留最后一段主干（本地目录与链接地址
+    不进正文），百分号编码还原；查询串与
+    片段先剥。HLS 分片名不走这里（调用方
+    在流媒体清单里禁用回落）。
+    """
+    cleaned = entry.strip().strip('"')
+    cleaned = cleaned.split("#", 1)[0].split("?", 1)[0]
+    name = cleaned.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1]
+    name = unquote(name)
+    lowered = name.lower()
+    for suffix in _PLAYLIST_MEDIA_SUFFIXES:
+        if lowered.endswith(suffix):
+            return _playlist_clean(name[: -len(suffix)])
+    return ""
+
+
+def _m3u_extinf(line: str) -> tuple[str, dict[str, str]]:
+    """#EXTINF 行 → (标题, 属性表)。
+
+    形如 ``#EXTINF:213 tvg-name="…" group-
+    title="…",艺人 - 曲名``（IPTV 清单）：
+    标题是引号外首个逗号之后的部分，标题
+    内的逗号照留；属性只取带引号的键值。
+    """
+    rest = line[len("#EXTINF:") :]
+    attrs = {
+        key.lower(): value
+        for key, value in re.findall(r'([A-Za-z0-9_-]+)="([^"]*)"', rest)
+    }
+    in_quotes = False
+    for index, char in enumerate(rest):
+        if char == '"':
+            in_quotes = not in_quotes
+        elif char == "," and not in_quotes:
+            return rest[index + 1 :].strip(), attrs
+    return "", attrs
+
+
+def _m3u_attr_value(line: str, key: str) -> str:
+    match = re.search(rf'{key}="([^"]*)"', line, re.IGNORECASE)
+    return match.group(1).strip() if match else ""
+
+
+def _m3u_lines(text: str) -> list[str]:
+    """一份 M3U/M3U8 文本 → 曲目行。
+
+    #PLAYLIST 作段首、#EXTGRP 与 group-
+    title 作分组段首（分组下无曲目不留孤
+    标题）；#EXTINF 标题（无则 tvg-name）
+    配 #EXTART/#EXTALB 补充；无标题条目
+    以媒体文件主干顶替。HLS 流清单（带
+    #EXT-X- 指令）只取 EXTINF 章节标题与
+    EXT-X-MEDIA 音轨名，分片文件名不冒充
+    曲目、``no desc`` 占位标题跳过。链接
+    只读本地清单、从不抓取（零服务器铁
+    律）。
+    """
+    header: list[str] = []
+    blocks: list[list[str]] = []
+    pending_title = ""
+    pending_extras: list[str] = []
+    pending_group = ""
+    shown_group = ""
+    is_hls = "#EXT-X-" in text
+
+    def add_block(block: list[str], group: str) -> None:
+        nonlocal shown_group
+        if not block or len(blocks) >= _MAX_PLAYLIST_TRACKS:
+            return
+        if group and group != shown_group:
+            blocks.append([group])
+            shown_group = group
+        blocks.append(block)
+
+    for raw in text.splitlines():
+        if len(blocks) >= _MAX_PLAYLIST_TRACKS:
+            break
+        line = raw.strip()
+        if not line:
+            continue
+        upper = line.upper()
+        if upper.startswith("#PLAYLIST:"):
+            title = _playlist_clean(line.split(":", 1)[1])
+            if title and not header:
+                header.append(title)
+            continue
+        if upper.startswith("#EXTGRP:"):
+            pending_group = _playlist_clean(line.split(":", 1)[1])
+            continue
+        if upper.startswith("#EXTINF:"):
+            pending_title, attrs = _m3u_extinf(line)
+            if not pending_title:
+                pending_title = attrs.get("tvg-name") or attrs.get("name", "")
+            if attrs.get("group-title"):
+                pending_group = _playlist_clean(attrs["group-title"])
+            continue
+        if upper.startswith(("#EXTART:", "#EXTALB:")):
+            pending_extras.append(line.split(":", 1)[1].strip())
+            continue
+        if upper.startswith("#EXT-X-MEDIA:"):
+            name = _m3u_attr_value(line, "NAME")
+            if name:
+                add_block(_playlist_block(name, []), pending_group)
+            continue
+        if line.startswith("#"):
+            continue
+        # 条目行：嵌套播放列表不递归。
+        if line.lower().split("?", 1)[0].endswith(PLAYLIST_SUFFIXES):
+            pending_title, pending_extras = "", []
+            continue
+        title = pending_title
+        if title.strip().lower() == "no desc":
+            title = ""
+        if not title and not is_hls:
+            title = _playlist_entry_stem(line)
+        add_block(_playlist_block(title, pending_extras), pending_group)
+        pending_title, pending_extras = "", []
+    return _playlist_flatten(header, blocks)
+
+
+def _pls_lines(text: str) -> list[str]:
+    """一份 PLS 文本 → 曲目行。
+
+    只认 [playlist] 段（改扩展名的 INI 不
+    冒充）；FileN/TitleN 按编号序进，无标
+    题以媒体文件主干顶替，Length/Version/
+    NumberOfEntries 不进。
+    """
+    entries: dict[int, dict[str, str]] = {}
+    in_playlist = False
+    saw_playlist = False
+    for raw in text.splitlines():
+        line = raw.strip()
+        if line.startswith("[") and line.endswith("]"):
+            in_playlist = line[1:-1].strip().lower() == "playlist"
+            saw_playlist = saw_playlist or in_playlist
+            continue
+        if not in_playlist or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        match = re.fullmatch(r"(file|title)(\d+)", key.strip().lower())
+        if match:
+            entries.setdefault(int(match.group(2)), {})[match.group(1)] = value.strip()
+    if not saw_playlist:
+        return []
+    blocks: list[list[str]] = []
+    for number in sorted(entries)[:_MAX_PLAYLIST_TRACKS]:
+        entry = entries[number]
+        title = entry.get("title", "")
+        if not title:
+            title = _playlist_entry_stem(entry.get("file", ""))
+        block = _playlist_block(title, [])
+        if block:
+            blocks.append(block)
+    return _playlist_flatten([], blocks)
+
+
+def _cue_value(rest: str) -> str:
+    """CUE 键后值：引号串取引号内，无引号取整段。"""
+    rest = rest.strip()
+    if rest.startswith('"'):
+        end = rest.find('"', 1)
+        if end > 0:
+            return rest[1:end].strip()
+    return rest
+
+
+def _cue_lines(text: str) -> list[str]:
+    """一份 CUE 分轨表 → 专辑与曲目行。
+
+    首个 TRACK 之前的 TITLE/PERFORMER/
+    SONGWRITER 与 REM GENRE/DATE/COMMENT
+    作段首；每轨取 TITLE/PERFORMER/
+    SONGWRITER/REM COMMENT（与段首相同
+    的艺人/词曲不重复）。FILE 文件名、
+    INDEX 时间、ISRC/CATALOG/FLAGS 不进；
+    非 AUDIO 轨与无标题轨不进；只有段首
+    无曲目回 []。
+    """
+    header_fields: dict[str, str] = {}
+    tracks: list[dict[str, str]] = []
+    current: dict[str, str] | None = None
+    saw_track = False
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        parts = line.split(None, 1)
+        key = parts[0].upper()
+        rest = parts[1] if len(parts) > 1 else ""
+        if key == "TRACK":
+            saw_track = True
+            fields = rest.split()
+            if len(fields) > 1 and fields[1].upper() != "AUDIO":
+                current = None
+                continue
+            current = {}
+            tracks.append(current)
+            continue
+        if key == "FILE":
+            current = None
+            continue
+        if key == "REM":
+            rem_parts = rest.split(None, 1)
+            if not rem_parts:
+                continue
+            rem_key = rem_parts[0].upper()
+            rem_rest = rem_parts[1] if len(rem_parts) > 1 else ""
+            field = {
+                "GENRE": "genre",
+                "DATE": "date",
+                "COMMENT": "comment",
+                "COMPOSER": "songwriter",
+            }.get(rem_key)
+            if field:
+                target = current if current is not None else header_fields
+                target.setdefault(field, _cue_value(rem_rest))
+            continue
+        field = {
+            "TITLE": "title",
+            "PERFORMER": "performer",
+            "SONGWRITER": "songwriter",
+        }.get(key)
+        if field:
+            target = current if current is not None else header_fields
+            if current is None and saw_track and field in header_fields:
+                continue
+            target.setdefault(field, _cue_value(rest))
+    if not saw_track:
+        return []
+    header = _playlist_block(
+        header_fields.get("title", ""),
+        [
+            header_fields.get("performer", ""),
+            header_fields.get("songwriter", ""),
+            header_fields.get("genre", ""),
+            header_fields.get("date", ""),
+            header_fields.get("comment", ""),
+        ],
+    )
+    blocks: list[list[str]] = []
+    for track in tracks[:_MAX_PLAYLIST_TRACKS]:
+        extras = []
+        for field in ("performer", "songwriter"):
+            value = track.get(field, "")
+            if value and value != header_fields.get(field):
+                extras.append(value)
+        extras.append(track.get("comment", ""))
+        block = _playlist_block(track.get("title", ""), extras)
+        if block:
+            blocks.append(block)
+    return _playlist_flatten(header, blocks)
+
+
+def _playlist_child_text(elem: ElementTree.Element, tag: str) -> str:
+    for child in elem:
+        if _local_tag(child.tag).lower() == tag:
+            return "".join(child.itertext())
+    return ""
+
+
+def _xspf_lines(data: bytes) -> list[str]:
+    """一份 XSPF 字节 → 曲目行。
+
+    只认 playlist 根与 trackList/track；
+    段首取 title/creator/annotation，曲
+    目取 title/creator/album/annotation；
+    location/identifier/image/link/meta/
+    extension 不进、链接从不抓取。
+    """
+    root = _parse_outline_xml(data)
+    if root is None or _local_tag(root.tag).lower() != "playlist":
+        return []
+    header = _playlist_block(
+        _playlist_child_text(root, "title"),
+        [
+            _playlist_child_text(root, "creator"),
+            _playlist_child_text(root, "annotation"),
+        ],
+    )
+    blocks: list[list[str]] = []
+    for child in root:
+        if _local_tag(child.tag).lower() != "tracklist":
+            continue
+        for track in child:
+            if _local_tag(track.tag).lower() != "track":
+                continue
+            if len(blocks) >= _MAX_PLAYLIST_TRACKS:
+                break
+            block = _playlist_block(
+                _playlist_child_text(track, "title"),
+                [
+                    _playlist_child_text(track, "creator"),
+                    _playlist_child_text(track, "album"),
+                    _playlist_child_text(track, "annotation"),
+                ],
+            )
+            if block:
+                blocks.append(block)
+    return _playlist_flatten(header, blocks)
+
+
+def _asx_lines(data: bytes) -> list[str]:
+    """一份 ASX 字节 → 曲目行。
+
+    只认 ASX 根（.asx/.wax/.wvx/.wmx 同
+    容器）；段首与条目取 TITLE/AUTHOR/
+    ABSTRACT，REPEAT 内的 ENTRY 照进；
+    REF/ENTRYREF 链接与 PARAM/BANNER
+    不进、链接从不抓取。版权行不进。
+    """
+    root = _parse_outline_xml(data)
+    if root is None or _local_tag(root.tag).lower() != "asx":
+        return []
+    header = _playlist_block(
+        _playlist_child_text(root, "title"),
+        [
+            _playlist_child_text(root, "author"),
+            _playlist_child_text(root, "abstract"),
+        ],
+    )
+    blocks: list[list[str]] = []
+
+    def walk(elem: ElementTree.Element) -> None:
+        for child in elem:
+            if len(blocks) >= _MAX_PLAYLIST_TRACKS:
+                return
+            if _local_tag(child.tag).lower() == "entry":
+                block = _playlist_block(
+                    _playlist_child_text(child, "title"),
+                    [
+                        _playlist_child_text(child, "author"),
+                        _playlist_child_text(child, "abstract"),
+                    ],
+                )
+                if block:
+                    blocks.append(block)
+                continue
+            walk(child)
+
+    walk(root)
+    return _playlist_flatten(header, blocks)
+
+
+def _expand_playlist(document: Path) -> list[tuple[str, str]]:
+    """展开播放列表/分轨表 → [(text, URL)]。
+
+    与地理标注同缓存/封顶口径（ADR-915）：
+    曲目文字抽成单个纯文本 .txt 进
+    typetype-import-playlist 缓存，路径/
+    链接/时长不进正文。文本形编码走本地
+    文本单点 decode_local_text（中文
+    .m3u/.cue 常见 GBK）；坏文件/无曲目
+    文字回 []，调用方按空包承接。只读本
+    地文件，不抓取清单里的远程地址。
+    """
+    suffix = document.suffix.lower()
+    if suffix not in PLAYLIST_SUFFIXES:
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-playlist")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_MEMBER_BYTES)
+    except OSError:
+        return []
+    if suffix == ".xspf":
+        lines = _xspf_lines(data)
+    elif suffix in (".asx", ".wax", ".wvx", ".wmx"):
+        lines = _asx_lines(data)
+    else:
+        try:
+            text = decode_local_text(data)
+        except UnicodeDecodeError:
+            return []
+        if suffix in (".m3u", ".m3u8"):
+            lines = _m3u_lines(text)
+        elif suffix == ".pls":
+            lines = _pls_lines(text)
+        else:
+            lines = _cue_lines(text)
+    return _finish_text_extract(document, cache, "播放列表", lines)
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -10292,6 +10821,16 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_geo(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(PLAYLIST_SUFFIXES):
+            # ADR-915：播放列表曲目文字抽成单
+            # 个文本进文本组（占原文件在队列中
+            # 的位置）；不存在的无从展开、不按
+            # 后缀照收（同电子书）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_playlist(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
