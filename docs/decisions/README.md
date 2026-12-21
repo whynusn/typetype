@@ -923,6 +923,7 @@
 | 904 | [.xps/.oxps XPS 版式文档抽正文导入](./904-xps-import.md) | 2026-12-21 | accepted |
 | 905 | [.apkg/.colpkg Anki 卡组抽卡片文字导入](./905-anki-import.md) | 2026-12-21 | accepted |
 | 906 | [.doc/.xls/.ppt 旧版 Office 抽正文导入](./906-legacy-office-import.md) | 2026-12-21 | accepted |
+| 907 | [.msg Outlook 邮件抽主题与正文导入](./907-msg-import.md) | 2026-12-21 | accepted |
 
 ---
 

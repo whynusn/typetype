@@ -165,8 +165,8 @@ stdlib 口径不认。
 （typetype-import-mail、64MiB 封顶、7 天
 自清），顶层四路、文本对话框、文件夹内成
 员都认；附件不进正文，压缩包内邮件同嵌套
-先例不递归，Outlook 二进制 .msg 无 stdlib
-口径不认。
+先例不递归，Outlook 二进制 .msg 自
+ADR-907 起认。
 
 FictionBook 展开（ADR-878）：.fb2 是 XML
 电子书（俄语区与国产阅读器常见），此前全
@@ -446,6 +446,12 @@ ANKI_SUFFIXES = (".apkg", ".colpkg")
 # 依赖抽纯文本。宏流从不读、不执行。(.pot
 # 已是 gettext 模板口径，不在此列。)
 LEGACY_OFFICE_SUFFIXES = (".doc", ".dot", ".xls", ".xlt", ".ppt", ".pps")
+# Outlook 邮件后缀（ADR-907）：.msg 是 OLE
+# 复合文件容器装 MAPI 属性流（主题/正文/
+# HTML/压缩 RTF）与附件/收件人子存储，
+# stdlib 手写有界 CFB + 属性流解析零依赖
+# 抽主题与正文。附件数据从不打开。
+MSG_SUFFIXES = (".msg",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -719,6 +725,13 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 口径展开，抽出的正文占原文件位
                 # 置。
                 for member_kind, member_url in _expand_legacy_office(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(MSG_SUFFIXES):
+                # ADR-907：夹内 Outlook 邮件同顶
+                # 层口径展开，抽出的主题与正文占
+                # 原文件位置。
+                for member_kind, member_url in _expand_msg(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -7373,13 +7386,18 @@ def _legacy_clean(text: str) -> str:
     )
 
 
-def _cfb_streams(data: bytes) -> dict[str, bytes]:
-    """OLE 复合文件 → {流名: 字节}，结构坏回 {}。
+def _cfb_stream_paths(data: bytes) -> dict[tuple[str, ...], bytes]:
+    """OLE 复合文件 → {存储路径: 流字节}，坏回 {}。
 
-    手写有界 MS-CFB 读取（ADR-906）：扇区链/
-    迷你扇区链都带已访集合防环，链长不超过
-    文件实际扇区数；只回根下同名首现的流，
-    宏流（_VBA_PROJECT 等）从不被上层打开。
+    手写有界 MS-CFB 读取（ADR-906/907）：扇
+    区链/迷你扇区链都带已访集合防环，链长
+    不超过文件实际扇区数。目录红黑树
+    （左/右兄弟 + 子项）决定流的存储路径，
+    子存储里的同名流不与根下流混淆（.msg
+    附件内嵌邮件的主题/正文与主邮件同名）；
+    树缺失或走不出任何流的异形文件回落平
+    铺口径（全部流按名首现）。宏流
+    （_VBA_PROJECT 等）从不被上层打开。
     """
     if len(data) < 512 or data[:8] != _CFB_SIGNATURE:
         return {}
@@ -7446,18 +7464,22 @@ def _cfb_streams(data: bytes) -> dict[str, bytes]:
 
     regular_blob = data[sector_size:]
     directory = chain_bytes(first_dir, fat, sector_size, regular_blob)
-    entries: list[tuple[str, int, int, int]] = []
+    # 目录项下标即树节点 ID（空槽 type 0 也
+    # 占位），左/右/子 ID 才能对上号。
+    entries: list[tuple[str, int, int, int, int, int, int] | None] = []
     for offset in range(0, len(directory) - 127, 128):
         entry = directory[offset : offset + 128]
         name_length = struct.unpack_from("<H", entry, 64)[0]
         entry_type = entry[66]
-        if entry_type not in (2, 5) or not 2 <= name_length <= 64:
+        if entry_type not in (1, 2, 5) or not 2 <= name_length <= 64:
+            entries.append(None)
             continue
         name = entry[: name_length - 2].decode("utf-16le", "replace")
+        left, right, child = struct.unpack_from("<III", entry, 68)
         start = struct.unpack_from("<I", entry, 116)[0]
         size = struct.unpack_from("<Q", entry, 120)[0]
-        entries.append((name, entry_type, start, size))
-    if not entries:
+        entries.append((name, entry_type, start, size, left, right, child))
+    if not any(entries):
         return {}
 
     minifat: list[int] = []
@@ -7467,21 +7489,63 @@ def _cfb_streams(data: bytes) -> dict[str, bytes]:
         for index in range(len(minifat_blob) // 4)
     )
     mini_blob = b""
-    for _name, entry_type, start, size in entries:
-        if entry_type == 5:
-            mini_blob = chain_bytes(start, fat, sector_size, regular_blob)[:size]
+    root_child = 0xFFFFFFFF
+    for item in entries:
+        if item is not None and item[1] == 5:
+            mini_blob = chain_bytes(item[2], fat, sector_size, regular_blob)[: item[3]]
+            root_child = item[6]
             break
 
-    streams: dict[str, bytes] = {}
-    for name, entry_type, start, size in entries:
-        if entry_type != 2 or name in streams:
-            continue
+    def stream_bytes(item: tuple[str, int, int, int, int, int, int]) -> bytes:
+        _name, _type, start, size, _left, _right, _child = item
         if size < mini_cutoff and mini_blob:
             blob = chain_bytes(start, minifat, mini_size, mini_blob)
         else:
             blob = chain_bytes(start, fat, sector_size, regular_blob)
-        streams[name] = blob[:size]
-    return streams
+        return blob[:size]
+
+    paths: dict[tuple[str, ...], bytes] = {}
+    if root_child != 0xFFFFFFFF:
+        visited: set[int] = set()
+        stack: list[tuple[int, tuple[str, ...]]] = [(root_child, ())]
+        while stack:
+            entry_id, prefix = stack.pop()
+            if entry_id in visited or not 0 <= entry_id < len(entries):
+                continue
+            visited.add(entry_id)
+            item = entries[entry_id]
+            if item is None:
+                continue
+            name, entry_type, _start, _size, left, right, child = item
+            path = (*prefix, name)
+            if entry_type == 2 and path not in paths:
+                paths[path] = stream_bytes(item)
+            stack.append((left, prefix))
+            stack.append((right, prefix))
+            if entry_type == 1 and len(path) < 32:
+                stack.append((child, path))
+    if not paths:
+        # 树缺失/损坏的异形文件回落平铺口径。
+        for item in entries:
+            if item is None or item[1] != 2:
+                continue
+            if (item[0],) not in paths:
+                paths[(item[0],)] = stream_bytes(item)
+    return paths
+
+
+def _cfb_streams(data: bytes) -> dict[str, bytes]:
+    """OLE 复合文件 → {根下流名: 字节}（ADR-906）。
+
+    子存储里的流不进（宏存储/附件存储同名
+    流不冒充根下正文流）；树缺失的异形文
+    件由 _cfb_stream_paths 平铺回落承接。
+    """
+    return {
+        path[0]: blob
+        for path, blob in _cfb_stream_paths(data).items()
+        if len(path) == 1
+    }
 
 
 def _legacy_doc_lines(streams: dict[str, bytes]) -> list[str]:
@@ -8026,6 +8090,262 @@ def _expand_legacy_office(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, fallback, lines)
 
 
+# ---- Outlook .msg 邮件展开（ADR-907） ----
+
+# 抽出文字封顶（同 .eml/旧版 Office 口径）；
+# 内嵌邮件（附件里的 .msg 存储）递归封顶。
+_MAX_MSG_TEXT_CHARS = 16_000_000
+_MAX_MSG_EMBEDDED = 20
+_MAX_MSG_DEPTH = 4
+# LZFu 压缩 RTF 的初始字典（MS-OXRTFCP
+# 固定 207 字节，环形字典 4096 字节）。
+_RTF_LZFU_DICT = (
+    b"{\\rtf1\\ansi\\mac\\deff0\\deftab720{\\fonttbl;}"
+    b"{\\f0\\fnil \\froman \\fswiss \\fmodern \\fscript "
+    b"\\fdecor MS Sans SerifSymbolArialTimes New Roman"
+    b"Courier{\\colortbl\\red0\\green0\\blue0\r\n"
+    b"\\par \\pard\\plain\\f0\\fs20\\b\\i\\u\\tab\\tx"
+)
+
+
+def _msg_codepage(root: dict[str, bytes]) -> int:
+    """属性流里的消息代码页（缺失/坏回 0）。
+
+    __properties_version1.0 头 32 字节后是
+    16 字节定长属性项（标签/标志/值）：只
+    认 PidTagMessageCodepage(0x3FFD) 与
+    PidTagInternetCodepage(0x3FDE) 两个
+    PT_LONG，8 位字符串按它解（中文旧邮件
+    多 936=GBK，不按 cp1252 猜）。
+    """
+    data = root.get("__properties_version1.0", b"")
+    found: dict[int, int] = {}
+    for offset in range(32, len(data) - 15, 16):
+        tag = struct.unpack_from("<I", data, offset)[0]
+        prop_id, prop_type = tag >> 16, tag & 0xFFFF
+        if prop_type == 0x0003 and prop_id in (0x3FFD, 0x3FDE):
+            found[prop_id] = struct.unpack_from("<I", data, offset + 8)[0]
+    return found.get(0x3FFD) or found.get(0x3FDE) or 0
+
+
+def _msg_ansi_text(raw: bytes, codepage: int) -> str:
+    """8 位属性字符串 → 文本（尾 NUL 剥掉）。"""
+    raw = raw.rstrip(b"\x00")
+    codec = _LEGACY_CODEPAGES.get(codepage, "")
+    if codec == "gbk":
+        codec = "gb18030"  # 同邮件字符集口径：超集解
+    if codec:
+        return _legacy_clean(raw.decode(codec, "replace"))
+    try:
+        return _legacy_clean(decode_local_text(raw))
+    except UnicodeDecodeError:
+        return _legacy_clean(raw.decode("cp1252", "replace"))
+
+
+def _msg_property_text(root: dict[str, bytes], prop_id: int, codepage: int) -> str:
+    """一个字符串属性 → 文本（Unicode 优先）。
+
+    属性流命名 __substg1.0_<ID><类型>：001F
+    是 UTF-16LE，001E 是 8 位字按消息代码
+    页解。两种都在时认 Unicode 形（Outlook
+    双写时 8 位形常是截断/乱码副本）。
+    """
+    unicode_raw = root.get(f"__substg1.0_{prop_id:04X}001F")
+    if unicode_raw is not None:
+        return _legacy_clean(unicode_raw.decode("utf-16le", "replace")).rstrip("\x00")
+    ansi_raw = root.get(f"__substg1.0_{prop_id:04X}001E")
+    if ansi_raw is not None:
+        return _msg_ansi_text(ansi_raw, codepage)
+    return ""
+
+
+def _msg_html_text(root: dict[str, bytes], codepage: int) -> str:
+    """PidTagHtml(0x1013) → 纯文本（无回空串）。
+
+    常见形是 PT_BINARY(0102) 字节：BOM/meta
+    charset 声明优先（网页解码单点），无声
+    明按消息代码页解。抽取复用网页抽取器
+    （script/style/隐藏元素跳过）。
+    """
+    text = _msg_property_text(root, 0x1013, codepage)
+    if not text:
+        raw = root.get("__substg1.0_10130102", b"").rstrip(b"\x00")
+        if not raw:
+            return ""
+        if raw.startswith((b"\xff\xfe", b"\xfe\xff", b"\xef\xbb\xbf")) or re.search(
+            rb"(?:charset|encoding)\s*=", raw[:4096], re.IGNORECASE
+        ):
+            text = _decode_html_doc(raw)
+        else:
+            text = _msg_ansi_text(raw, codepage)
+    extractor = _XhtmlTextExtractor()
+    try:
+        extractor.feed(text)
+        extractor.close()
+    except Exception:  # noqa: BLE001 - 畸形 HTML 不拖垮整封
+        return ""
+    _title, extracted = extractor.result()
+    return extracted
+
+
+def _msg_rtf_text(root: dict[str, bytes]) -> str:
+    """PidTagRtfCompressed(0x1009) → 纯文本。
+
+    MS-OXRTFCP：16 字节头（压缩长/原始长/
+    魔数/CRC）后是 LZFu 压缩流或 MELA 未
+    压缩 RTF。LZFu 是 4096 环形字典的
+    LZ77：控制字节逐位（低位先）0 为字面
+    字节、1 为 (偏移, 长度) 引用，引用偏
+    移恰等于当前写位置是结束标记。解压有
+    界（原始长封顶 64MiB），坏流回空串；
+    还原的 RTF 复用富文本抽取器。
+    """
+    raw = root.get("__substg1.0_10090102", b"")
+    if len(raw) < 16:
+        return ""
+    _compressed_size, raw_size = struct.unpack_from("<II", raw, 0)
+    magic = raw[8:12]
+    if magic == b"MELA":
+        return _rtf_text(raw[16 : 16 + raw_size] if raw_size else raw[16:])
+    if magic != b"LZFu" or raw_size > _MAX_ZIP_MEMBER_BYTES:
+        return ""
+    dictionary = bytearray(4096)
+    dictionary[: len(_RTF_LZFU_DICT)] = _RTF_LZFU_DICT
+    write_pos = len(_RTF_LZFU_DICT)
+    out = bytearray()
+    pos = 16
+    while pos < len(raw) and len(out) < raw_size:
+        control = raw[pos]
+        pos += 1
+        for bit in range(8):
+            if len(out) >= raw_size or pos >= len(raw):
+                break
+            if not control & (1 << bit):
+                byte = raw[pos]
+                pos += 1
+                out.append(byte)
+                dictionary[write_pos] = byte
+                write_pos = (write_pos + 1) % 4096
+                continue
+            if pos + 2 > len(raw):
+                return _rtf_text(bytes(out))
+            reference = (raw[pos] << 8) | raw[pos + 1]
+            pos += 2
+            offset, length = reference >> 4, (reference & 0x0F) + 2
+            if offset == write_pos:
+                return _rtf_text(bytes(out))
+            for _ in range(length):
+                if len(out) >= raw_size:
+                    break
+                byte = dictionary[offset]
+                out.append(byte)
+                dictionary[write_pos] = byte
+                write_pos = (write_pos + 1) % 4096
+                offset = (offset + 1) % 4096
+    return _rtf_text(bytes(out))
+
+
+def _msg_lines(
+    paths: dict[tuple[str, ...], bytes],
+    prefix: tuple[str, ...],
+    depth: int,
+    budget: list[int],
+) -> list[str]:
+    """一个消息存储 → 主题+正文行（无正文回 []）。
+
+    只抽主题（0x0037）与正文：纯文本正文
+    （0x1000）优先，HTML 正文（0x1013）与
+    压缩 RTF 正文（0x1009）只在无纯文本时
+    顶上（同 .eml alternative 不重复口径）。
+    发件人/收件人/日期等元数据不进正文（同
+    .eml 邮件头口径）；附件数据流从不打开，
+    只有附件里的内嵌邮件存储
+    （__substg1.0_3701000D）递归抽主题与
+    正文（同 .eml 转发内嵌口径，深度与封
+    数封顶）。根下无属性流也无属性字符串
+    流的不是 .msg（改扩展名的 .doc 不冒
+    充）；只有主题没有正文的回 []。
+    """
+    root = {
+        path[len(prefix)]: blob
+        for path, blob in paths.items()
+        if len(path) == len(prefix) + 1 and path[: len(prefix)] == prefix
+    }
+    if "__properties_version1.0" not in root and not any(
+        name.startswith("__substg1.0_") for name in root
+    ):
+        return []
+    codepage = _msg_codepage(root)
+    subject = " ".join(_msg_property_text(root, 0x0037, codepage).split())
+    body = _msg_property_text(root, 0x1000, codepage)
+    if not body.strip():
+        body = _msg_html_text(root, codepage)
+    if not body.strip():
+        body = _msg_rtf_text(root)
+    lines = [subject] if subject else []
+    body_lines = [line.strip() for line in body.splitlines() if line.strip()]
+    lines.extend(body_lines)
+    has_body = bool(body_lines)
+    if depth < _MAX_MSG_DEPTH:
+        embedded_prefixes = sorted(
+            {
+                path[: len(prefix) + 2]
+                for path in paths
+                if len(path) > len(prefix) + 2
+                and path[: len(prefix)] == prefix
+                and path[len(prefix)].startswith("__attach_version1.0_")
+                and path[len(prefix) + 1] == "__substg1.0_3701000D"
+            }
+        )
+        for embedded in embedded_prefixes:
+            if budget[0] <= 0:
+                break
+            budget[0] -= 1
+            sub_lines = _msg_lines(paths, embedded, depth + 1, budget)
+            if not sub_lines:
+                continue
+            has_body = True
+            if lines:
+                lines.append("")
+            lines.extend(sub_lines)
+    if not has_body:
+        return []
+    total = 0
+    capped: list[str] = []
+    for line in lines:
+        capped.append(line[: _MAX_MSG_TEXT_CHARS - total])
+        total += len(capped[-1])
+        if total >= _MAX_MSG_TEXT_CHARS:
+            break
+    return capped
+
+
+def _expand_msg(document: Path) -> list[tuple[str, str]]:
+    """展开一个 .msg → [(text, 抽出 txt 的 URL)]。
+
+    与邮件同缓存/封顶口径（ADR-907）：主题
+    +正文抽成单个纯文本 .txt 进
+    typetype-import-msg 缓存，元数据/附件
+    不进正文。坏文件/无正文/超 64MiB 回
+    []，调用方按空包口径承接。只读本地文
+    件，不执行附件与内嵌对象。
+    """
+    if document.suffix.lower() not in MSG_SUFFIXES:
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-msg")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_MEMBER_BYTES)
+    except OSError:
+        return []
+    lines = _msg_lines(_cfb_stream_paths(data), (), 0, [_MAX_MSG_EMBEDDED])
+    return _finish_text_extract(document, cache, "邮件", lines)
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -8344,6 +8664,16 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_legacy_office(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(MSG_SUFFIXES):
+            # ADR-907：Outlook 邮件主题与正文
+            # 抽成单个文本进文本组（占原文件
+            # 在队列中的位置）；不存在的无从
+            # 展开、不按后缀照收（同电子书）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_msg(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
