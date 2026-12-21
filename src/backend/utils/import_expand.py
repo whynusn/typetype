@@ -307,6 +307,20 @@ CAPTION 命令）此前全路不认——台词在文件
 员都认；压缩包内成员同嵌套先例不递归，
 位图字幕（PGS/VobSub）与 .mpg/.vob/.rm
 等无文本字幕轨的容器不认、不引入新依赖。
+
+图片内嵌文字展开（ADR-921）：.jpg/.png/
+.gif/.webp/.tif/.heic/.avif/.psd 与 RAW 等
+图片容器里人写的标题/说明/注释/关键词
+（EXIF、XMP、IPTC、PNG 文本块、GIF 注
+释）此前全路不认——照片说明只能在看图软
+件里逐条复制。只 seek 走容器结构抽文字为
+单个 .txt 进同一缓存口径（typetype-
+import-image、元数据区封顶、7 天自清），
+像素数据从不读入、整文件大小不设限，顶
+层四路、文本对话框、文件夹内成员都认；
+相机型号/日期/GPS 从不进正文，压缩包内
+成员同嵌套先例不递归，不做 OCR、不引入
+新依赖。
 """
 
 import base64
@@ -674,6 +688,44 @@ VIDEO_SUFFIXES = (
     ".3gp",
     ".3g2",
 )
+# 图片后缀（ADR-921）：图片容器装人写的
+# 标题/说明/注释/关键词（EXIF/XMP/IPTC/
+# PNG 文本块/GIF 注释），stdlib 手写有界
+# seek 解析零依赖抽文字。像素数据从不读，
+# 相机参数/GPS 不进正文；.bmp/.ico 无文字
+# 元数据口径、.x3f/.mrw 专有 RAW 不认。
+IMAGE_SUFFIXES = (
+    ".jpg",
+    ".jpeg",
+    ".jpe",
+    ".jfif",
+    ".png",
+    ".gif",
+    ".webp",
+    ".tif",
+    ".tiff",
+    ".heic",
+    ".heif",
+    ".hif",
+    ".avif",
+    ".jxl",
+    ".jp2",
+    ".j2k",
+    ".psd",
+    ".psb",
+    ".dng",
+    ".cr2",
+    ".nef",
+    ".nrw",
+    ".arw",
+    ".srf",
+    ".sr2",
+    ".pef",
+    ".srw",
+    ".orf",
+    ".rw2",
+    ".raf",
+)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -1022,6 +1074,12 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # ADR-920：夹内视频同顶层口径
                 # 展开，抽出的字幕占原文件位置。
                 for member_kind, member_url in _expand_video(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(IMAGE_SUFFIXES):
+                # ADR-921：夹内图片同顶层口径
+                # 展开，抽出的说明占原文件位置。
+                for member_kind, member_url in _expand_image(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -14319,6 +14377,1041 @@ def _expand_video(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "视频", _video_lines(document))
 
 
+# ---- 图片内嵌文字展开（ADR-921） ----
+
+# entered 是同步判定：只 seek 走容器结构
+# （JPEG 段、PNG/GIF/WebP 块、TIFF IFD、
+# PSD 资源段、ISOBMFF meta 项表），像素
+# 数据一律按尺寸跳过不读入，整文件大小
+# 不设限；单个元数据区与抽出文字量封顶，
+# 扫描的块/条目数封顶。只抽人写的文字
+# （标题/说明/注释/关键词/署名），相机
+# 型号、软件、日期与 GPS 位置从不进正
+# 文；只有标题、没有说明/注释/关键词时
+# 不冒充正文。不做 OCR、不联网识图。
+_MAX_IMAGE_META_BYTES = 32 * 1024 * 1024
+_MAX_IMAGE_TEXT_CHARS = 16_000_000
+_MAX_IMAGE_ENTRIES = 100_000
+_MAX_IMAGE_SCAN = 1_000_000
+
+
+class _ImageText:
+    """一处元数据抽出的文字（多处合并去重）。"""
+
+    __slots__ = (
+        "author",
+        "captions",
+        "comments",
+        "copyright",
+        "credit",
+        "headline",
+        "keywords",
+        "title",
+    )
+
+    def __init__(self) -> None:
+        self.title = ""
+        self.headline = ""
+        self.captions: list[str] = []
+        self.comments: list[str] = []
+        self.keywords: list[str] = []
+        self.author = ""
+        self.credit = ""
+        self.copyright = ""
+
+    def absorb(self, other: "_ImageText") -> None:
+        """把另一处元数据的文字并进来（去重）。"""
+        if not self.title:
+            self.title = other.title
+        if not self.headline:
+            self.headline = other.headline
+        for target, source in (
+            (self.captions, other.captions),
+            (self.comments, other.comments),
+            (self.keywords, other.keywords),
+        ):
+            for item in source:
+                if item and item not in target:
+                    target.append(item)
+        if not self.author:
+            self.author = other.author
+        if not self.credit:
+            self.credit = other.credit
+        if not self.copyright:
+            self.copyright = other.copyright
+
+
+def _image_clean(text: str) -> str:
+    """元数据文字清洗：去空字符与首尾空白。"""
+    return text.replace("\x00", " ").strip()
+
+
+def _image_decode(raw: bytes) -> str:
+    """元数据字节 → 文字（UTF-8 优先、GBK 兜底）。"""
+    raw = raw.strip(b"\x00 \t\r\n")
+    if not raw:
+        return ""
+    try:
+        return _image_clean(decode_local_text(raw))
+    except (UnicodeDecodeError, ValueError):
+        return _image_clean(raw.decode("utf-8", "replace"))
+
+
+def _image_lines_of(text: str) -> list[str]:
+    """多行说明 → 行（去空行、封顶）。"""
+    lines: list[str] = []
+    total = 0
+    normalized = text.replace("\r\n", "\n").replace("\r", "\n")
+    for raw in normalized.split("\n"):
+        line = _image_clean(raw)
+        if not line:
+            continue
+        lines.append(line)
+        total += len(line)
+        if len(lines) >= _MAX_IMAGE_ENTRIES:
+            break
+        if total >= _MAX_IMAGE_TEXT_CHARS:
+            break
+    return lines
+
+
+def _image_add(target: list[str], text: str) -> None:
+    for line in _image_lines_of(text):
+        if line not in target:
+            target.append(line)
+
+
+def _image_body(image: _ImageText) -> list[str]:
+    """图片文字 → 正文行；只有标题时回空。"""
+    if not (image.captions or image.comments or image.headline or image.keywords):
+        return []
+    lines: list[str] = []
+
+    def push(text: str) -> None:
+        for line in _image_lines_of(text):
+            if line not in lines:
+                lines.append(line)
+
+    push(image.title)
+    push(image.headline)
+    for caption in image.captions:
+        push(caption)
+    for comment in image.comments:
+        push(comment)
+    for keyword in image.keywords:
+        push(keyword)
+    push(image.author)
+    push(image.credit)
+    push(image.copyright)
+    total = 0
+    capped: list[str] = []
+    for line in lines:
+        capped.append(line)
+        total += len(line)
+        if len(capped) >= _MAX_IMAGE_ENTRIES:
+            break
+        if total >= _MAX_IMAGE_TEXT_CHARS:
+            break
+    return capped
+
+
+def _xmp_alt_text(element) -> str:
+    """rdf:Alt/Bag/Seq 或纯文本元素 → 选定文字。"""
+    items = []
+    for node in element.iter():
+        local = node.tag.rsplit("}", 1)[-1]
+        if local == "li" and node.text and node.text.strip():
+            lang = ""
+            for key, value in node.attrib.items():
+                if key.rsplit("}", 1)[-1] == "lang":
+                    lang = value
+            items.append((lang, node.text.strip()))
+    if items:
+        for wanted in ("x-default", "zh", "zh-cn", "zh-hans"):
+            for lang, text in items:
+                if lang.lower() == wanted:
+                    return text
+        return items[0][1]
+    if element.text and element.text.strip():
+        return element.text.strip()
+    return ""
+
+
+def _xmp_list(element) -> list[str]:
+    values = []
+    for node in element.iter():
+        local = node.tag.rsplit("}", 1)[-1]
+        if local == "li" and node.text and node.text.strip():
+            values.append(node.text.strip())
+    if not values and element.text and element.text.strip():
+        values.append(element.text.strip())
+    return values
+
+
+def _image_xmp(raw: bytes) -> _ImageText:
+    """XMP 包 → 图片文字（dc/photoshop 字段）。"""
+    image = _ImageText()
+    if not raw or len(raw) > _MAX_IMAGE_META_BYTES:
+        return image
+    start = raw.find(b"<")
+    if start < 0:
+        return image
+    try:
+        root = ElementTree.fromstring(raw[start:])
+    except ElementTree.ParseError:
+        return image
+    dc = "http://purl.org/dc/elements/1.1/"
+    photoshop = "http://ns.adobe.com/photoshop/1.0/"
+    for element in root.iter():
+        tag = element.tag
+        if not isinstance(tag, str):
+            continue
+        namespace, _, local = tag.partition("}")
+        namespace = namespace.lstrip("{")
+        # rdf:Description 属性形（photoshop:Headline 等）。
+        for key, value in element.attrib.items():
+            attr_ns, _, attr_local = key.partition("}")
+            attr_ns = attr_ns.lstrip("{")
+            if not value.strip():
+                continue
+            if attr_ns == photoshop and attr_local == "Headline":
+                image.headline = image.headline or value.strip()
+            elif attr_ns == photoshop and attr_local == "Credit":
+                image.credit = image.credit or value.strip()
+            elif attr_ns == photoshop and attr_local == "Source":
+                image.credit = image.credit or value.strip()
+        if namespace == dc and local == "title":
+            image.title = image.title or _xmp_alt_text(element)
+        elif namespace == dc and local == "description":
+            _image_add(image.captions, _xmp_alt_text(element))
+        elif namespace == dc and local == "subject":
+            for keyword in _xmp_list(element):
+                if keyword not in image.keywords:
+                    image.keywords.append(keyword)
+        elif namespace == dc and local == "creator":
+            creators = _xmp_list(element)
+            if creators and not image.author:
+                image.author = creators[0]
+        elif namespace == dc and local == "rights":
+            image.copyright = image.copyright or _xmp_alt_text(element)
+        elif namespace == photoshop and local == "Headline":
+            image.headline = image.headline or _xmp_alt_text(element)
+        elif namespace == photoshop and local == "Credit":
+            image.credit = image.credit or _xmp_alt_text(element)
+        elif namespace == photoshop and local == "Source":
+            image.credit = image.credit or _xmp_alt_text(element)
+        elif namespace == photoshop and local == "Instructions":
+            _image_add(image.comments, _xmp_alt_text(element))
+    return image
+
+
+def _image_iptc(raw: bytes) -> _ImageText:
+    """IPTC IIM 数据集 → 图片文字。"""
+    image = _ImageText()
+    utf8 = False
+    pos = 0
+    scanned = 0
+    while pos + 5 <= len(raw) and scanned < _MAX_IMAGE_SCAN:
+        scanned += 1
+        if raw[pos] != 0x1C:
+            pos += 1
+            continue
+        record, dataset = raw[pos + 1], raw[pos + 2]
+        length = int.from_bytes(raw[pos + 3 : pos + 5], "big")
+        cursor = pos + 5
+        if length & 0x8000:
+            width = length & 0x7FFF
+            if width > 4 or cursor + width > len(raw):
+                break
+            length = int.from_bytes(raw[cursor : cursor + width], "big")
+            cursor += width
+        if length > _MAX_IMAGE_META_BYTES or cursor + length > len(raw):
+            break
+        payload = raw[cursor : cursor + length]
+        pos = cursor + length
+        if record == 1 and dataset == 90:
+            utf8 = payload.startswith(b"\x1b%G")
+            continue
+        if record != 2:
+            continue
+        if utf8:
+            text = _image_clean(payload.decode("utf-8", "replace"))
+        else:
+            text = _image_decode(payload)
+        if not text:
+            continue
+        if dataset == 5:
+            image.title = image.title or text
+        elif dataset == 25:
+            if text not in image.keywords:
+                image.keywords.append(text)
+        elif dataset == 80:
+            image.author = image.author or text
+        elif dataset == 105:
+            image.headline = image.headline or text
+        elif dataset == 110:
+            image.credit = image.credit or text
+        elif dataset == 115:
+            image.credit = image.credit or text
+        elif dataset == 116:
+            image.copyright = image.copyright or text
+        elif dataset == 120:
+            _image_add(image.captions, text)
+    return image
+
+
+class _BytesReader:
+    """内存字节的有界读（与 _AudioReader 同形）。"""
+
+    __slots__ = ("_data", "size")
+
+    def __init__(self, data: bytes) -> None:
+        self._data = data
+        self.size = len(data)
+
+    def read_at(self, offset: int, length: int) -> bytes:
+        if offset < 0 or length <= 0 or offset >= self.size:
+            return b""
+        return self._data[offset : offset + length]
+
+
+_TIFF_TYPE_SIZES = {
+    1: 1,
+    2: 1,
+    3: 2,
+    4: 4,
+    5: 8,
+    6: 1,
+    7: 1,
+    8: 2,
+    9: 4,
+    10: 8,
+    11: 4,
+    12: 8,
+    13: 4,
+    16: 8,
+    17: 8,
+    18: 8,
+}
+
+
+def _tiff_image_text(reader, base: int, end: int) -> _ImageText:
+    """TIFF/EXIF IFD 链 → 图片文字（GPS 不跟）。"""
+    image = _ImageText()
+    header = reader.read_at(base, 8)
+    if len(header) < 8:
+        return image
+    if header[:2] == b"II":
+        endian = "little"
+    elif header[:2] == b"MM":
+        endian = "big"
+    else:
+        return image
+    magic = int.from_bytes(header[2:4], endian)
+    # 42 标准 TIFF；0x4F52 ORF；0x0055 RW2。
+    if magic not in (42, 0x4F52, 0x0055):
+        return image
+    first_ifd = int.from_bytes(header[4:8], endian)
+    pending = [first_ifd]
+    visited: set[int] = set()
+    scanned = 0
+    while pending and len(visited) < 32:
+        ifd_offset = pending.pop(0)
+        if ifd_offset in visited or ifd_offset <= 0:
+            continue
+        visited.add(ifd_offset)
+        count_raw = reader.read_at(base + ifd_offset, 2)
+        if len(count_raw) < 2:
+            continue
+        count = int.from_bytes(count_raw, endian)
+        if count > 4096:
+            continue
+        entries = reader.read_at(base + ifd_offset + 2, count * 12 + 4)
+        if len(entries) < count * 12:
+            continue
+        for index in range(count):
+            scanned += 1
+            if scanned > _MAX_IMAGE_SCAN:
+                return image
+            entry = entries[index * 12 : index * 12 + 12]
+            tag = int.from_bytes(entry[0:2], endian)
+            field_type = int.from_bytes(entry[2:4], endian)
+            value_count = int.from_bytes(entry[4:8], endian)
+            unit = _TIFF_TYPE_SIZES.get(field_type, 0)
+            if not unit or value_count > _MAX_IMAGE_META_BYTES:
+                continue
+            total = unit * value_count
+            if total > _MAX_IMAGE_META_BYTES:
+                continue
+            if total <= 4:
+                value = entry[8 : 8 + total]
+            else:
+                value_offset = int.from_bytes(entry[8:12], endian)
+                if base + value_offset + total > end:
+                    continue
+                value = reader.read_at(base + value_offset, total)
+                if len(value) < total:
+                    continue
+            if tag in (330, 34665, 40965):
+                # SubIFD / ExifIFD / InteropIFD 跟进；
+                # 34853 GPS IFD 故意不跟（位置不进正文）。
+                for step in range(0, len(value) - 3, 4):
+                    pending.append(int.from_bytes(value[step : step + 4], endian))
+                continue
+            if tag == 700:
+                image.absorb(_image_xmp(value))
+                continue
+            if tag == 33723:
+                image.absorb(_image_iptc(value))
+                continue
+            if tag in (40091, 40092, 40093, 40094, 40095):
+                text = _image_clean(value.decode("utf-16-le", "replace"))
+            elif tag == 37510:
+                text = _user_comment_text(value)
+            elif field_type == 2:
+                text = _image_decode(value)
+            else:
+                continue
+            if not text:
+                continue
+            if tag in (269, 40091):
+                image.title = image.title or text
+            elif tag in (270, 40095):
+                _image_add(image.captions, text)
+            elif tag in (37510, 40092):
+                _image_add(image.comments, text)
+            elif tag == 40094:
+                for keyword in re.split(r"[;,]", text):
+                    keyword = keyword.strip()
+                    if keyword and keyword not in image.keywords:
+                        image.keywords.append(keyword)
+            elif tag in (315, 40093):
+                image.author = image.author or text
+            elif tag == 33432:
+                image.copyright = image.copyright or text
+        next_raw = entries[count * 12 : count * 12 + 4]
+        if len(next_raw) == 4:
+            next_ifd = int.from_bytes(next_raw, endian)
+            if next_ifd:
+                pending.append(next_ifd)
+    return image
+
+
+def _user_comment_text(value: bytes) -> str:
+    """EXIF UserComment 字符集前缀 → 文字。"""
+    if len(value) >= 8:
+        charset = value[:8]
+        rest = value[8:]
+        if charset.startswith(b"UNICODE"):
+            for encoding in ("utf-16", "utf-16-le", "utf-16-be"):
+                try:
+                    return _image_clean(rest.decode(encoding))
+                except UnicodeDecodeError:
+                    continue
+            return _image_clean(rest.decode("utf-16-le", "replace"))
+        if charset.startswith(b"JIS"):
+            return _image_clean(rest.decode("shift_jis", "replace"))
+        if charset.startswith(b"ASCII") or not charset.strip(b"\x00"):
+            return _image_decode(rest)
+    return _image_decode(value)
+
+
+def _jpeg_image_text(reader, base: int, end: int) -> _ImageText:
+    """JPEG 段表 → 图片文字（扫描数据不读）。"""
+    image = _ImageText()
+    if reader.read_at(base, 2) != b"\xff\xd8":
+        return image
+    pos = base + 2
+    extended: list[tuple[int, bytes]] = []
+    extended_total = 0
+    scanned = 0
+    while pos + 4 <= end and scanned < _MAX_IMAGE_SCAN:
+        scanned += 1
+        marker_head = reader.read_at(pos, 2)
+        if len(marker_head) < 2 or marker_head[0] != 0xFF:
+            break
+        marker = marker_head[1]
+        if marker in (0xD9, 0xDA):
+            break
+        if marker == 0x01 or 0xD0 <= marker <= 0xD7:
+            pos += 2
+            continue
+        length_raw = reader.read_at(pos + 2, 2)
+        if len(length_raw) < 2:
+            break
+        length = int.from_bytes(length_raw, "big")
+        if length < 2 or pos + 2 + length > end:
+            break
+        payload_size = length - 2
+        if marker in (0xE1, 0xED, 0xFE) and (payload_size <= _MAX_IMAGE_META_BYTES):
+            payload = reader.read_at(pos + 4, payload_size)
+            if marker == 0xFE:
+                _image_add(image.comments, _image_decode(payload))
+            elif payload.startswith(b"Exif\x00\x00"):
+                image.absorb(
+                    _tiff_image_text(_BytesReader(payload[6:]), 0, len(payload) - 6)
+                )
+            elif payload.startswith(b"http://ns.adobe.com/xap/1.0/\x00"):
+                image.absorb(_image_xmp(payload[29:]))
+            elif payload.startswith(b"http://ns.adobe.com/xmp/extension/\x00"):
+                rest = payload[35:]
+                if len(rest) > 40:
+                    offset = int.from_bytes(rest[36:40], "big")
+                    chunk = rest[40:]
+                    extended_total += len(chunk)
+                    if extended_total <= _MAX_IMAGE_META_BYTES:
+                        extended.append((offset, chunk))
+            elif payload.startswith(b"Photoshop 3.0\x00"):
+                image.absorb(_photoshop_irb(payload[14:]))
+        pos += 2 + length
+    if extended:
+        joined = b"".join(chunk for _offset, chunk in sorted(extended))
+        image.absorb(_image_xmp(joined))
+    return image
+
+
+def _photoshop_irb(raw: bytes) -> _ImageText:
+    """Photoshop Image Resource Blocks → 文字。"""
+    image = _ImageText()
+    pos = 0
+    scanned = 0
+    while pos + 7 <= len(raw) and scanned < _MAX_IMAGE_SCAN:
+        scanned += 1
+        if raw[pos : pos + 4] not in (b"8BIM", b"PHUT"):
+            break
+        resource_id = int.from_bytes(raw[pos + 4 : pos + 6], "big")
+        cursor = pos + 6
+        name_size = raw[cursor]
+        cursor += 1 + name_size
+        if (name_size + 1) % 2:
+            cursor += 1
+        if cursor + 4 > len(raw):
+            break
+        size = int.from_bytes(raw[cursor : cursor + 4], "big")
+        cursor += 4
+        if size > _MAX_IMAGE_META_BYTES or cursor + size > len(raw):
+            break
+        payload = raw[cursor : cursor + size]
+        if resource_id == 0x0404:
+            image.absorb(_image_iptc(payload))
+        elif resource_id == 0x0424:
+            image.absorb(_image_xmp(payload))
+        pos = cursor + size + (size % 2)
+    return image
+
+
+def _png_image_text(reader, end: int) -> _ImageText:
+    """PNG 块表 → 图片文字（IDAT 按尺寸跳过）。"""
+    image = _ImageText()
+    if reader.read_at(0, 8) != b"\x89PNG\r\n\x1a\n":
+        return image
+    pos = 8
+    scanned = 0
+    while pos + 8 <= end and scanned < _MAX_IMAGE_SCAN:
+        scanned += 1
+        head = reader.read_at(pos, 8)
+        size = int.from_bytes(head[:4], "big")
+        chunk_type = head[4:8]
+        if pos + 12 + size > end:
+            break
+        if chunk_type in (b"tEXt", b"zTXt", b"iTXt", b"eXIf") and (
+            size <= _MAX_IMAGE_META_BYTES
+        ):
+            payload = reader.read_at(pos + 8, size)
+            if chunk_type == b"eXIf":
+                image.absorb(_tiff_image_text(_BytesReader(payload), 0, len(payload)))
+            else:
+                _png_text_chunk(image, chunk_type, payload)
+        pos += 12 + size
+        if chunk_type == b"IEND":
+            break
+    return image
+
+
+def _png_text_chunk(image: _ImageText, chunk_type: bytes, payload: bytes) -> None:
+    keyword_raw, sep, rest = payload.partition(b"\x00")
+    if not sep:
+        return
+    keyword = _image_decode(keyword_raw).lower()
+    if chunk_type == b"tEXt":
+        text = _image_decode(rest)
+    elif chunk_type == b"zTXt":
+        if not rest:
+            return
+        try:
+            raw = zlib.decompress(rest[1:], bufsize=_MAX_IMAGE_META_BYTES)[
+                :_MAX_IMAGE_META_BYTES
+            ]
+        except zlib.error:
+            return
+        text = _image_decode(raw)
+    else:
+        if len(rest) < 2:
+            return
+        compressed = rest[0] == 1
+        _lang, sep1, tail = rest[2:].partition(b"\x00")
+        if not sep1:
+            return
+        _translated, sep2, raw = tail.partition(b"\x00")
+        if not sep2:
+            return
+        if compressed:
+            try:
+                raw = zlib.decompress(raw, bufsize=_MAX_IMAGE_META_BYTES)[
+                    :_MAX_IMAGE_META_BYTES
+                ]
+            except zlib.error:
+                return
+        text = _image_clean(raw.decode("utf-8", "replace"))
+    if not text:
+        return
+    if keyword in ("title",):
+        image.title = image.title or text
+    elif keyword in ("description", "caption"):
+        _image_add(image.captions, text)
+    elif keyword in ("comment",):
+        _image_add(image.comments, text)
+    elif keyword in ("author",):
+        image.author = image.author or text
+    elif keyword in ("copyright",):
+        image.copyright = image.copyright or text
+    elif keyword in ("keywords",):
+        for item in re.split(r"[;,]", text):
+            item = item.strip()
+            if item and item not in image.keywords:
+                image.keywords.append(item)
+
+
+def _gif_sub_blocks(reader, pos: int, end: int) -> tuple[bytes, int]:
+    """GIF 子块链 → 拼接字节与结束位置。"""
+    chunks: list[bytes] = []
+    total = 0
+    scanned = 0
+    while pos < end and scanned < _MAX_IMAGE_SCAN:
+        scanned += 1
+        size_raw = reader.read_at(pos, 1)
+        if not size_raw:
+            break
+        size = size_raw[0]
+        pos += 1
+        if size == 0:
+            break
+        if pos + size > end:
+            break
+        if total + size <= _MAX_IMAGE_META_BYTES:
+            chunks.append(reader.read_at(pos, size))
+            total += size
+        pos += size
+    return b"".join(chunks), pos
+
+
+def _gif_image_text(reader, end: int) -> _ImageText:
+    """GIF 块表 → 图片文字（图像数据子块跳过）。"""
+    image = _ImageText()
+    header = reader.read_at(0, 13)
+    if len(header) < 13 or header[:6] not in (b"GIF87a", b"GIF89a"):
+        return image
+    packed = header[10]
+    pos = 13
+    if packed & 0x80:
+        pos += 3 * (2 ** ((packed & 0x07) + 1))
+    scanned = 0
+    while pos < end and scanned < _MAX_IMAGE_SCAN:
+        scanned += 1
+        introducer = reader.read_at(pos, 1)
+        if not introducer:
+            break
+        kind = introducer[0]
+        pos += 1
+        if kind == 0x3B:
+            break
+        if kind == 0x21:
+            label_raw = reader.read_at(pos, 1)
+            if not label_raw:
+                break
+            label = label_raw[0]
+            pos += 1
+            if label == 0xFE:
+                payload, pos = _gif_sub_blocks(reader, pos, end)
+                _image_add(image.comments, _image_decode(payload))
+            elif label == 0x01:
+                block = reader.read_at(pos, 1)
+                if not block:
+                    break
+                pos += 1 + block[0]
+                payload, pos = _gif_sub_blocks(reader, pos, end)
+                _image_add(image.captions, _image_decode(payload))
+            elif label == 0xFF:
+                block = reader.read_at(pos, 1)
+                if not block:
+                    break
+                app = reader.read_at(pos + 1, block[0])
+                pos += 1 + block[0]
+                payload, pos = _gif_sub_blocks(reader, pos, end)
+                if app.startswith(b"XMP DataXMP"):
+                    image.absorb(_image_xmp(payload))
+            else:
+                _payload, pos = _gif_sub_blocks(reader, pos, end)
+        elif kind == 0x2C:
+            descriptor = reader.read_at(pos, 9)
+            if len(descriptor) < 9:
+                break
+            pos += 9
+            if descriptor[8] & 0x80:
+                pos += 3 * (2 ** ((descriptor[8] & 0x07) + 1))
+            pos += 1  # LZW 最小码长
+            _payload, pos = _gif_sub_blocks(reader, pos, end)
+        else:
+            break
+    return image
+
+
+def _webp_image_text(reader, end: int) -> _ImageText:
+    """WebP RIFF 块表 → 图片文字（像素块跳过）。"""
+    image = _ImageText()
+    head = reader.read_at(0, 12)
+    if head[:4] != b"RIFF" or head[8:12] != b"WEBP":
+        return image
+    pos = 12
+    scanned = 0
+    while pos + 8 <= end and scanned < _MAX_IMAGE_SCAN:
+        scanned += 1
+        chunk_head = reader.read_at(pos, 8)
+        chunk_type = chunk_head[:4]
+        size = int.from_bytes(chunk_head[4:8], "little")
+        if pos + 8 + size > end:
+            break
+        if chunk_type in (b"EXIF", b"XMP ") and (size <= _MAX_IMAGE_META_BYTES):
+            payload = reader.read_at(pos + 8, size)
+            if chunk_type == b"EXIF":
+                image.absorb(_tiff_image_text(_BytesReader(payload), 0, len(payload)))
+            else:
+                image.absorb(_image_xmp(payload))
+        pos += 8 + size + (size % 2)
+    return image
+
+
+def _psd_image_text(reader, end: int) -> _ImageText:
+    """PSD/PSB 资源段 → 图片文字（图层不读）。"""
+    image = _ImageText()
+    header = reader.read_at(0, 26)
+    if len(header) < 26 or header[:4] != b"8BPS":
+        return image
+    pos = 26
+    for _section in range(2):
+        length_raw = reader.read_at(pos, 4)
+        if len(length_raw) < 4:
+            return image
+        length = int.from_bytes(length_raw, "big")
+        pos += 4
+        if _section == 1:
+            if length > _MAX_IMAGE_META_BYTES or pos + length > end:
+                return image
+            return _photoshop_irb(reader.read_at(pos, length))
+        pos += length
+        if pos > end:
+            return image
+    return image
+
+
+def _isobmff_boxes(reader, start: int, end: int):
+    """ISOBMFF 盒表 → (类型, 数据起, 数据止)。"""
+    pos = start
+    scanned = 0
+    while pos + 8 <= end and scanned < _MAX_IMAGE_SCAN:
+        scanned += 1
+        head = reader.read_at(pos, 16)
+        if len(head) < 8:
+            return
+        size = int.from_bytes(head[:4], "big")
+        box_type = head[4:8]
+        header_size = 8
+        if size == 1:
+            if len(head) < 16:
+                return
+            size = int.from_bytes(head[8:16], "big")
+            header_size = 16
+        elif size == 0:
+            size = end - pos
+        if size < header_size or pos + size > end:
+            return
+        yield box_type, pos + header_size, pos + size
+        pos += size
+
+
+def _isobmff_image_text(reader, end: int) -> _ImageText:
+    """HEIF/AVIF/JXL/JP2 盒表 → 图片文字。
+
+    认 meta 的 Exif/XMP 项（iloc 定位，含
+    idat 构造法）、顶层 Exif/xml 盒与 JP2
+    的 XMP uuid 盒；mdat 像素数据不读。
+    """
+    image = _ImageText()
+    for box_type, data_start, data_end in _isobmff_boxes(reader, 0, end):
+        size = data_end - data_start
+        if box_type == b"meta":
+            image.absorb(_isobmff_meta_text(reader, data_start + 4, data_end))
+        elif box_type == b"Exif" and size <= _MAX_IMAGE_META_BYTES:
+            payload = reader.read_at(data_start, size)
+            image.absorb(_exif_item_text(payload))
+        elif box_type in (b"xml ", b"xml\x00") and (size <= _MAX_IMAGE_META_BYTES):
+            image.absorb(_image_xmp(reader.read_at(data_start, size)))
+        elif box_type == b"uuid" and size <= _MAX_IMAGE_META_BYTES:
+            payload = reader.read_at(data_start, size)
+            xmp_uuid = bytes.fromhex("be7acfcb97a942e89c71999491e3afac")
+            if payload[:16] == xmp_uuid:
+                image.absorb(_image_xmp(payload[16:]))
+    return image
+
+
+def _exif_item_text(payload: bytes) -> _ImageText:
+    """Exif 项数据（4 字节偏移 + TIFF）→ 文字。"""
+    if len(payload) > 4:
+        offset = int.from_bytes(payload[:4], "big")
+        start = 4 + offset
+        if 4 <= start < len(payload):
+            return _tiff_image_text(
+                _BytesReader(payload[start:]),
+                0,
+                len(payload) - start,
+            )
+    return _tiff_image_text(_BytesReader(payload), 0, len(payload))
+
+
+def _isobmff_meta_text(reader, start: int, end: int) -> _ImageText:
+    image = _ImageText()
+    item_types: dict[int, bytes] = {}
+    item_mimes: dict[int, bytes] = {}
+    locations: dict[int, tuple[int, list[tuple[int, int]]]] = {}
+    idat = b""
+    for box_type, data_start, data_end in _isobmff_boxes(reader, start, end):
+        if box_type == b"idat":
+            size = data_end - data_start
+            if size <= _MAX_IMAGE_META_BYTES:
+                idat = reader.read_at(data_start, size)
+        elif box_type == b"iinf":
+            raw = reader.read_at(data_start, min(data_end - data_start, 4))
+            if len(raw) < 4:
+                continue
+            version = raw[0]
+            cursor = data_start + (6 if version == 0 else 8)
+            for child_type, child_start, child_end in _isobmff_boxes(
+                reader, cursor, data_end
+            ):
+                if child_type != b"infe":
+                    continue
+                payload = reader.read_at(
+                    child_start,
+                    min(child_end - child_start, 4096),
+                )
+                if len(payload) < 8:
+                    continue
+                infe_version = payload[0]
+                if infe_version >= 2:
+                    if infe_version == 3:
+                        if len(payload) < 12:
+                            continue
+                        item_id = int.from_bytes(payload[4:8], "big")
+                        item_type = payload[10:14]
+                        rest = payload[14:]
+                    else:
+                        item_id = int.from_bytes(payload[4:6], "big")
+                        item_type = payload[8:12]
+                        rest = payload[12:]
+                    item_types[item_id] = item_type
+                    if item_type == b"mime":
+                        _name, _sep, mime = rest.partition(b"\x00")
+                        item_mimes[item_id] = mime.split(b"\x00")[0]
+        elif box_type == b"iloc":
+            locations = _isobmff_iloc(reader, data_start, data_end)
+    for item_id, item_type in item_types.items():
+        is_exif = item_type == b"Exif"
+        is_xmp = item_type == b"mime" and (b"rdf+xml" in item_mimes.get(item_id, b""))
+        if not (is_exif or is_xmp):
+            continue
+        location = locations.get(item_id)
+        if location is None:
+            continue
+        method, extents = location
+        chunks: list[bytes] = []
+        total = 0
+        for offset, length in extents:
+            if length > _MAX_IMAGE_META_BYTES:
+                chunks = []
+                break
+            total += length
+            if total > _MAX_IMAGE_META_BYTES:
+                chunks = []
+                break
+            if method == 1:
+                chunks.append(idat[offset : offset + length])
+            else:
+                chunks.append(reader.read_at(offset, length))
+        payload = b"".join(chunks)
+        if not payload:
+            continue
+        if is_exif:
+            image.absorb(_exif_item_text(payload))
+        else:
+            image.absorb(_image_xmp(payload))
+    return image
+
+
+def _isobmff_iloc(
+    reader, start: int, end: int
+) -> dict[int, tuple[int, list[tuple[int, int]]]]:
+    """iloc 盒 → 项号 → (构造法, [(偏移, 长度)])。"""
+    locations: dict[int, tuple[int, list[tuple[int, int]]]] = {}
+    size = end - start
+    if size <= 0 or size > _MAX_IMAGE_META_BYTES:
+        return locations
+    raw = reader.read_at(start, size)
+    if len(raw) < 6:
+        return locations
+    version = raw[0]
+    offset_size = raw[4] >> 4
+    length_size = raw[4] & 0x0F
+    base_offset_size = raw[5] >> 4
+    index_size = raw[5] & 0x0F if version in (1, 2) else 0
+    cursor = 6
+    if version < 2:
+        if cursor + 2 > len(raw):
+            return locations
+        item_count = int.from_bytes(raw[cursor : cursor + 2], "big")
+        cursor += 2
+    else:
+        if cursor + 4 > len(raw):
+            return locations
+        item_count = int.from_bytes(raw[cursor : cursor + 4], "big")
+        cursor += 4
+    for _item in range(min(item_count, _MAX_IMAGE_ENTRIES)):
+        if version < 2:
+            if cursor + 2 > len(raw):
+                break
+            item_id = int.from_bytes(raw[cursor : cursor + 2], "big")
+            cursor += 2
+        else:
+            if cursor + 4 > len(raw):
+                break
+            item_id = int.from_bytes(raw[cursor : cursor + 4], "big")
+            cursor += 4
+        method = 0
+        if version in (1, 2):
+            if cursor + 2 > len(raw):
+                break
+            method = int.from_bytes(raw[cursor : cursor + 2], "big")
+            cursor += 2
+        cursor += 2  # data_reference_index
+        if cursor + base_offset_size + 2 > len(raw):
+            break
+        base_offset = int.from_bytes(raw[cursor : cursor + base_offset_size], "big")
+        cursor += base_offset_size
+        extent_count = int.from_bytes(raw[cursor : cursor + 2], "big")
+        cursor += 2
+        extents: list[tuple[int, int]] = []
+        valid = True
+        for _extent in range(min(extent_count, 1024)):
+            cursor += index_size
+            if cursor + offset_size + length_size > len(raw):
+                valid = False
+                break
+            offset = int.from_bytes(raw[cursor : cursor + offset_size], "big")
+            cursor += offset_size
+            length = int.from_bytes(raw[cursor : cursor + length_size], "big")
+            cursor += length_size
+            extents.append((base_offset + offset, length))
+        if valid and extents:
+            locations[item_id] = (method, extents)
+    return locations
+
+
+def _raf_image_text(reader, end: int) -> _ImageText:
+    """富士 RAF 内嵌 JPEG 预览的 EXIF → 文字。"""
+    header = reader.read_at(0, 92)
+    if len(header) < 92 or not header.startswith(b"FUJIFILMCCD-RAW"):
+        return _ImageText()
+    offset = int.from_bytes(header[84:88], "big")
+    length = int.from_bytes(header[88:92], "big")
+    if offset <= 0 or length <= 0 or offset + length > end:
+        return _ImageText()
+    return _jpeg_image_text(reader, offset, offset + length)
+
+
+def _image_lines(document: Path) -> list[str]:
+    """按后缀分发到图片容器解析 → 正文行。"""
+    suffix = document.suffix.lower()
+    try:
+        handle = open_regular_file(document, "rb")
+    except OSError:
+        return []
+    with handle:
+        size = os.fstat(handle.fileno()).st_size
+        reader = _AudioReader(handle, size)
+        if suffix in (".jpg", ".jpeg", ".jpe", ".jfif"):
+            image = _jpeg_image_text(reader, 0, size)
+        elif suffix == ".png":
+            image = _png_image_text(reader, size)
+        elif suffix == ".gif":
+            image = _gif_image_text(reader, size)
+        elif suffix == ".webp":
+            image = _webp_image_text(reader, size)
+        elif suffix in (".psd", ".psb"):
+            image = _psd_image_text(reader, size)
+        elif suffix in (
+            ".heic",
+            ".heif",
+            ".hif",
+            ".avif",
+            ".jxl",
+            ".jp2",
+            ".j2k",
+        ):
+            image = _isobmff_image_text(reader, size)
+        elif suffix == ".raf":
+            image = _raf_image_text(reader, size)
+        elif suffix in (
+            ".tif",
+            ".tiff",
+            ".dng",
+            ".cr2",
+            ".nef",
+            ".nrw",
+            ".arw",
+            ".srf",
+            ".sr2",
+            ".pef",
+            ".srw",
+            ".orf",
+            ".rw2",
+        ):
+            image = _tiff_image_text(reader, 0, size)
+        else:
+            return []
+    return _image_body(image)
+
+
+def _expand_image(document: Path) -> list[tuple[str, str]]:
+    """展开图片内嵌文字 → [(text, URL)]。
+
+    与视频同缓存口径（ADR-921）：说明/注释
+    抽成单个纯文本 .txt 进
+    typetype-import-image 缓存；只 seek 走
+    容器结构、像素数据从不读入，相机参数/
+    GPS/私有数据不进正文。坏文件/无说明注
+    释关键词回 []，调用方按空包承接。只读
+    本地文件，不做 OCR。
+    """
+    if document.suffix.lower() not in IMAGE_SUFFIXES:
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-image")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "图片", _image_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -14747,6 +15840,16 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_video(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(IMAGE_SUFFIXES):
+            # ADR-921：图片内嵌文字抽成单个
+            # 文本进文本组（占原文件在队列中
+            # 的位置）；不存在的无从展开、不
+            # 按后缀照收（同电子书）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_image(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
