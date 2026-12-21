@@ -938,6 +938,7 @@
 | 919 | [音频内嵌歌词抽文本导入](./919-audio-lyrics-import.md) | 2026-12-22 | accepted |
 | 920 | [视频内嵌字幕抽文本导入](./920-video-subtitle-import.md) | 2026-12-22 | accepted |
 | 921 | [图片内嵌文字抽文本导入](./921-image-text-import.md) | 2026-12-22 | accepted |
+| 922 | [3D 模型内嵌文字抽文本导入](./922-model-text-import.md) | 2026-12-22 | accepted |
 
 ---
 
