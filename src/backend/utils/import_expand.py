@@ -239,6 +239,7 @@ import gzip
 import hashlib
 import io
 import lzma
+import math
 import os
 import re
 import posixpath
@@ -246,6 +247,7 @@ import quopri
 import shutil
 import sqlite3
 import stat
+import struct
 import tarfile
 import tempfile
 import time
@@ -438,6 +440,12 @@ XPS_SUFFIXES = (".xps", ".oxps")
 # 媒体成员，stdlib zipfile/sqlite3 零
 # 依赖抽卡片字段文字（媒体不读）。
 ANKI_SUFFIXES = (".apkg", ".colpkg")
+# 旧版 Office 后缀（ADR-906）：OLE 复合文件
+# 容器装 Word/Excel/PowerPoint 97–2003 二进
+# 制流，stdlib 手写有界 CFB/BIFF/记录解析零
+# 依赖抽纯文本。宏流从不读、不执行。(.pot
+# 已是 gettext 模板口径，不在此列。)
+LEGACY_OFFICE_SUFFIXES = (".doc", ".dot", ".xls", ".xlt", ".ppt", ".pps")
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -704,6 +712,13 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 组同顶层口径展开，抽出的卡片文
                 # 字占原文件位置。
                 for member_kind, member_url in _expand_anki(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(LEGACY_OFFICE_SUFFIXES):
+                # ADR-906：夹内旧版 Office 同顶层
+                # 口径展开，抽出的正文占原文件位
+                # 置。
+                for member_kind, member_url in _expand_legacy_office(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -7305,6 +7320,712 @@ def _expand_anki(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "卡组", lines)
 
 
+# 旧版 Office 封顶（ADR-906）：抽出文字同
+# .enex/.apkg 口径，单元格/行数同 .xlsx
+# 口径；entered 同步判定，全部有界。
+_MAX_LEGACY_TEXT_CHARS = 16_000_000
+_MAX_LEGACY_CELLS = 1_000_000
+_CFB_SIGNATURE = bytes.fromhex("d0cf11e0a1b11ae1")
+# 8 位字符串代码页（.xls CODEPAGE 记录 /
+# .doc FIB lid）：中文旧文档的压缩片与
+# 标签多为 GBK/Big5，不按 cp1252 猜。
+_LEGACY_CODEPAGES = {
+    932: "shift_jis",
+    936: "gbk",
+    949: "euc_kr",
+    950: "big5",
+    1250: "cp1250",
+    1251: "cp1251",
+    1252: "cp1252",
+    1253: "cp1253",
+    1254: "cp1254",
+    1255: "cp1255",
+    1256: "cp1256",
+    1257: "cp1257",
+    1258: "cp1258",
+    874: "cp874",
+    437: "cp437",
+    850: "cp850",
+    852: "cp852",
+    866: "cp866",
+    10000: "mac_roman",
+    20866: "koi8_r",
+    21866: "koi8_u",
+    28591: "latin-1",
+    28592: "latin-2",
+    65001: "utf-8",
+}
+_LEGACY_LID_CODEPAGES = {
+    0x0804: "gbk",
+    0x1004: "gbk",
+    0x0404: "big5",
+    0x0C04: "big5",
+    0x1404: "big5",
+    0x0411: "shift_jis",
+    0x0412: "euc_kr",
+}
+
+
+def _legacy_clean(text: str) -> str:
+    """剥孤立代理与 NUL：落缓存 utf-8 编码不炸。"""
+    return "".join(
+        char for char in text if char != "\x00" and not 0xD800 <= ord(char) <= 0xDFFF
+    )
+
+
+def _cfb_streams(data: bytes) -> dict[str, bytes]:
+    """OLE 复合文件 → {流名: 字节}，结构坏回 {}。
+
+    手写有界 MS-CFB 读取（ADR-906）：扇区链/
+    迷你扇区链都带已访集合防环，链长不超过
+    文件实际扇区数；只回根下同名首现的流，
+    宏流（_VBA_PROJECT 等）从不被上层打开。
+    """
+    if len(data) < 512 or data[:8] != _CFB_SIGNATURE:
+        return {}
+    if struct.unpack_from("<H", data, 28)[0] != 0xFFFE:
+        return {}
+    sector_shift = struct.unpack_from("<H", data, 30)[0]
+    mini_shift = struct.unpack_from("<H", data, 32)[0]
+    if not 7 <= sector_shift <= 16 or not 4 <= mini_shift <= sector_shift:
+        return {}
+    sector_size = 1 << sector_shift
+    mini_size = 1 << mini_shift
+    sector_count = (len(data) - 1) // sector_size
+
+    def header_u32(offset: int) -> int:
+        return struct.unpack_from("<I", data, offset)[0]
+
+    first_dir = header_u32(48)
+    mini_cutoff = header_u32(56)
+    first_minifat = header_u32(60)
+    first_difat = header_u32(68)
+
+    def sector(sector_id: int) -> bytes:
+        start = (sector_id + 1) * sector_size
+        return data[start : start + sector_size].ljust(sector_size, b"\x00")
+
+    # FAT 扇区清单：头内 DIFAT 109 项 + DIFAT 链。
+    fat_ids = [header_u32(76 + 4 * index) for index in range(109)]
+    fat_ids = [item for item in fat_ids if item < 0xFFFFFFFA]
+    seen_difat: set[int] = set()
+    difat_id = first_difat
+    while difat_id < 0xFFFFFFFA and difat_id not in seen_difat:
+        if difat_id >= sector_count:
+            break
+        seen_difat.add(difat_id)
+        block = sector(difat_id)
+        entries = sector_size // 4
+        for index in range(entries - 1):
+            item = struct.unpack_from("<I", block, 4 * index)[0]
+            if item < 0xFFFFFFFA:
+                fat_ids.append(item)
+        difat_id = struct.unpack_from("<I", block, 4 * (entries - 1))[0]
+    fat: list[int] = []
+    for fat_id in fat_ids[: sector_count + 1]:
+        if fat_id >= sector_count:
+            continue
+        block = sector(fat_id)
+        fat.extend(
+            struct.unpack_from("<I", block, 4 * index)[0]
+            for index in range(sector_size // 4)
+        )
+
+    def chain_bytes(start: int, table: list[int], unit: int, blob: bytes) -> bytes:
+        chunks: list[bytes] = []
+        seen: set[int] = set()
+        current = start
+        while current < 0xFFFFFFFA and current not in seen:
+            if current >= len(table):
+                break
+            seen.add(current)
+            offset = current * unit
+            chunks.append(blob[offset : offset + unit])
+            current = table[current]
+        return b"".join(chunks)
+
+    regular_blob = data[sector_size:]
+    directory = chain_bytes(first_dir, fat, sector_size, regular_blob)
+    entries: list[tuple[str, int, int, int]] = []
+    for offset in range(0, len(directory) - 127, 128):
+        entry = directory[offset : offset + 128]
+        name_length = struct.unpack_from("<H", entry, 64)[0]
+        entry_type = entry[66]
+        if entry_type not in (2, 5) or not 2 <= name_length <= 64:
+            continue
+        name = entry[: name_length - 2].decode("utf-16le", "replace")
+        start = struct.unpack_from("<I", entry, 116)[0]
+        size = struct.unpack_from("<Q", entry, 120)[0]
+        entries.append((name, entry_type, start, size))
+    if not entries:
+        return {}
+
+    minifat: list[int] = []
+    minifat_blob = chain_bytes(first_minifat, fat, sector_size, regular_blob)
+    minifat.extend(
+        struct.unpack_from("<I", minifat_blob, 4 * index)[0]
+        for index in range(len(minifat_blob) // 4)
+    )
+    mini_blob = b""
+    for _name, entry_type, start, size in entries:
+        if entry_type == 5:
+            mini_blob = chain_bytes(start, fat, sector_size, regular_blob)[:size]
+            break
+
+    streams: dict[str, bytes] = {}
+    for name, entry_type, start, size in entries:
+        if entry_type != 2 or name in streams:
+            continue
+        if size < mini_cutoff and mini_blob:
+            blob = chain_bytes(start, minifat, mini_size, mini_blob)
+        else:
+            blob = chain_bytes(start, fat, sector_size, regular_blob)
+        streams[name] = blob[:size]
+    return streams
+
+
+def _legacy_doc_lines(streams: dict[str, bytes]) -> list[str]:
+    """Word 97–2003 .doc → 正文行（只抽主故事）。
+
+    FIB 定位表流 CLX 的 piece table：压缩片
+    按文档语言代码页解 8 位字，未压缩片是
+    UTF-16LE。域指令（0x13…0x14 之间，如
+    HYPERLINK 地址）不进、域结果进；页眉/
+    页脚/脚注/文本框是别的故事，不进正文。
+    加密/混淆文档回 []，不破解。
+    """
+    word = streams.get("WordDocument")
+    if word is None or len(word) < 0x200:
+        return []
+    if struct.unpack_from("<H", word, 0)[0] != 0xA5EC:
+        return []
+    if struct.unpack_from("<H", word, 2)[0] < 0x00C1:
+        return []  # Word 6/95 的 FIB 布局不同，不猜
+    flags = struct.unpack_from("<H", word, 0x0A)[0]
+    if flags & 0x0100 or flags & 0x8000:
+        return []  # fEncrypted / fObfuscated
+    table = streams.get("1Table" if flags & 0x0200 else "0Table")
+    if table is None:
+        table = streams.get("0Table" if flags & 0x0200 else "1Table")
+    if table is None:
+        return []
+    if struct.unpack_from("<H", word, 0x98)[0] < 34:
+        return []  # fibRgFcLcb 装不下 fcClx 一对
+    ccp_text = struct.unpack_from("<i", word, 0x4C)[0]
+    fc_clx, lcb_clx = struct.unpack_from("<II", word, 0x1A2)
+    if ccp_text <= 0 or lcb_clx <= 0 or fc_clx >= len(table):
+        return []
+    clx = table[fc_clx : fc_clx + lcb_clx]
+    plc = b""
+    pos = 0
+    while pos < len(clx):
+        tag = clx[pos]
+        if tag == 0x01:  # Prc：跳过属性组
+            if pos + 3 > len(clx):
+                return []
+            pos += 3 + struct.unpack_from("<H", clx, pos + 1)[0]
+        elif tag == 0x02:  # Pcdt：piece table 本体
+            if pos + 5 > len(clx):
+                return []
+            length = struct.unpack_from("<I", clx, pos + 1)[0]
+            plc = clx[pos + 5 : pos + 5 + length]
+            break
+        else:
+            return []
+    if len(plc) < 16 or (len(plc) - 4) % 12:
+        return []
+    pieces = (len(plc) - 4) // 12
+    lid = struct.unpack_from("<H", word, 6)[0]
+    codec = _LEGACY_LID_CODEPAGES.get(lid, "cp1252")
+    parts: list[str] = []
+    total = 0
+    for index in range(pieces):
+        cp_start, cp_end = struct.unpack_from("<II", plc, 4 * index)
+        take_start = max(cp_start, 0)
+        take_end = min(cp_end, ccp_text)
+        if take_end <= take_start:
+            continue
+        pcd = 4 * (pieces + 1) + 8 * index
+        fc_raw = struct.unpack_from("<I", plc, pcd + 2)[0]
+        count = take_end - take_start
+        skip = take_start - cp_start
+        if fc_raw & 0x40000000:
+            offset = (fc_raw & 0x3FFFFFFF) // 2 + skip
+            raw = word[offset : offset + count]
+            text = raw.decode(codec, "replace")
+        else:
+            offset = (fc_raw & 0x3FFFFFFF) + 2 * skip
+            raw = word[offset : offset + 2 * count]
+            text = raw.decode("utf-16le", "replace")
+        parts.append(text)
+        total += len(text)
+        if total > _MAX_LEGACY_TEXT_CHARS:
+            break
+    return _legacy_doc_text_lines("".join(parts))
+
+
+def _legacy_doc_text_lines(text: str) -> list[str]:
+    """主故事字符流 → 行：段落/表格/域口径。
+
+    0x0D 段落、0x0B 换行、0x0C 分页、0x0E
+    分栏都断行；0x07 单元格标记作制表符、
+    行尾双 0x07 断行（词表两列同 .xlsx
+    对齐）；图片/脚注引用等占位
+    控制符剥掉。
+    """
+    out: list[str] = []
+    field_stack: list[bool] = []  # 每层域是否已过分隔符
+    chars = _legacy_clean(text)
+    index = 0
+    while index < len(chars):
+        char = chars[index]
+        index += 1
+        if char == "\x13":
+            field_stack.append(False)
+            continue
+        if char == "\x14":
+            if field_stack:
+                field_stack[-1] = True
+            continue
+        if char == "\x15":
+            if field_stack:
+                field_stack.pop()
+            continue
+        if field_stack and not all(field_stack):
+            continue  # 域指令不进正文
+        if char in "\r\x0b\x0c\x0e":
+            out.append("\n")
+        elif char == "\x07":
+            if index < len(chars) and chars[index] == "\x07":
+                index += 1
+                out.append("\n")  # 双标记是行尾
+            else:
+                out.append("\t")
+        elif char == "\xa0":
+            out.append(" ")
+        elif char == "\x1e":
+            out.append("-")
+        elif char == "\t" or ord(char) >= 0x20:
+            out.append(char)
+    lines = []
+    for line in "".join(out).split("\n"):
+        cleaned = line.strip(" \t")
+        if cleaned.strip("\t"):
+            lines.append(cleaned)
+    return lines
+
+
+class _SstReader:
+    """SST+CONTINUE 段游标（BIFF8 共享字符串）。
+
+    字符串跨 CONTINUE 时，只有切在字符区
+    里下一段首字节才是新 grbit（剩余字符
+    压缩与否）；切在长度/富文本运行区则无
+    此字节。逐字区读、其余按字节读。
+    """
+
+    def __init__(self, segments: list[bytes], codec: str) -> None:
+        self._segments = segments
+        self._codec = codec
+        self._segment = 0
+        self._pos = 0
+
+    def _advance(self) -> bool:
+        while self._segment < len(self._segments):
+            if self._pos < len(self._segments[self._segment]):
+                return True
+            self._segment += 1
+            self._pos = 0
+        return False
+
+    def read(self, count: int) -> bytes:
+        chunks: list[bytes] = []
+        while count > 0 and self._advance():
+            segment = self._segments[self._segment]
+            take = min(count, len(segment) - self._pos)
+            chunks.append(segment[self._pos : self._pos + take])
+            self._pos += take
+            count -= take
+        return b"".join(chunks)
+
+    def read_chars(self, count: int, high_byte: bool) -> str:
+        parts: list[str] = []
+        pending = b""  # 被段界切开的 UTF-16 半字
+        while count > 0:
+            if self._segment >= len(self._segments):
+                break
+            segment = self._segments[self._segment]
+            available = len(segment) - self._pos
+            if available <= 0:
+                # 跨段：下一段首字节是剩余字符的
+                # grbit（段界恰在字符边界也一样）。
+                self._segment += 1
+                self._pos = 0
+                if not self._advance():
+                    break
+                grbit = self._segments[self._segment][self._pos]
+                self._pos += 1
+                high_byte = bool(grbit & 0x01)
+                if pending and not high_byte:
+                    pending = b""
+                continue
+            width = 2 if high_byte else 1
+            want = count * width - len(pending)
+            take = min(want, available)
+            if high_byte and take == available < want and (take + len(pending)) % 2:
+                take -= 1  # 半字留给跨段拼接
+            if take <= 0:
+                pending += segment[self._pos :]
+                self._pos = len(segment)
+                continue
+            raw = pending + segment[self._pos : self._pos + take]
+            pending = b""
+            self._pos += take
+            chars = len(raw) // width
+            pending = raw[chars * width :]
+            count -= chars
+            parts.append(
+                raw[: chars * width].decode(
+                    "utf-16le" if high_byte else self._codec,
+                    "replace",
+                )
+            )
+        return _legacy_clean("".join(parts))
+
+
+def _legacy_xls_number(value: float) -> str:
+    """数字单元格 → 显示文本（同 .xlsx 口径）。"""
+    if not math.isfinite(value):
+        return ""
+    if value == int(value) and abs(value) < 1e15:
+        return str(int(value))
+    return repr(value)
+
+
+def _legacy_xls_lines(streams: dict[str, bytes]) -> list[str]:
+    """Excel 97–2003 .xls → 表格行（BIFF8）。
+
+    表序/表名/隐藏取 BOUNDSHEET（按其字节
+    偏移认子流，不数 BOF，嵌入图表不串
+    表）；共享字符串查 SST，公式只取缓存
+    值，错误值不进，数字格式不解读按原值
+    （同 .xlsx 已知局限）。FILEPASS 加密
+    回 []。多表时表名作段首、单表不标，
+    行内制表符连、列对齐同 .xlsx 口径。
+    """
+    workbook = streams.get("Workbook") or streams.get("Book")
+    if workbook is None:
+        return []
+    records: list[tuple[int, int, bytes]] = []
+    pos = 0
+    while pos + 4 <= len(workbook):
+        record_id, length = struct.unpack_from("<HH", workbook, pos)
+        payload = workbook[pos + 4 : pos + 4 + length]
+        records.append((pos, record_id, payload))
+        pos += 4 + length
+        if length > len(payload):
+            break
+    codec = "cp1252"
+    sheets: list[tuple[str, bool]] = []  # (表名, 是否隐藏)
+    sheet_at: dict[int, int] = {}
+    shared: list[str] = []
+    cells: dict[int, dict[tuple[int, int], str]] = {}
+    current: int | None = None
+    pending_formula: tuple[int, int] | None = None
+    total_cells = 0
+    index = 0
+    while index < len(records):
+        offset, record_id, payload = records[index]
+        index += 1
+        if offset in sheet_at:
+            current = sheet_at[offset]
+            pending_formula = None
+        if record_id == 0x002F:  # FILEPASS：加密不破解
+            return []
+        if record_id == 0x0042 and len(payload) >= 2:
+            codepage = struct.unpack_from("<H", payload, 0)[0]
+            codec = _LEGACY_CODEPAGES.get(codepage, codec)
+        elif record_id == 0x0085 and len(payload) >= 8:
+            sheet_offset = struct.unpack_from("<I", payload, 0)[0]
+            hidden = payload[4] != 0
+            name_length = payload[6]
+            high_byte = payload[7] & 0x01
+            raw = payload[8:]
+            name = raw.decode("utf-16le" if high_byte else codec, "replace")[
+                :name_length
+            ]
+            sheet_at[sheet_offset] = len(sheets)
+            sheets.append((_legacy_clean(name).strip(), hidden))
+        elif record_id == 0x00FC and len(payload) >= 8:
+            segments = [payload]
+            while index < len(records) and records[index][1] == 0x003C:
+                segments.append(records[index][2])
+                index += 1
+            reader = _SstReader(segments, codec)
+            reader.read(8)
+            unique = struct.unpack_from("<I", payload, 4)[0]
+            for _ in range(min(unique, _MAX_LEGACY_CELLS)):
+                header = reader.read(3)
+                if len(header) < 3:
+                    break
+                char_count = struct.unpack_from("<H", header, 0)[0]
+                flag = header[2]
+                runs = 0
+                ext_size = 0
+                if flag & 0x08:
+                    raw = reader.read(2)
+                    runs = struct.unpack_from("<H", raw, 0)[0] if len(raw) == 2 else 0
+                if flag & 0x04:
+                    raw = reader.read(4)
+                    ext_size = (
+                        struct.unpack_from("<I", raw, 0)[0] if len(raw) == 4 else 0
+                    )
+                shared.append(reader.read_chars(char_count, bool(flag & 0x01)))
+                reader.read(runs * 4 + ext_size)
+        elif current is not None and record_id in (
+            0x00FD,
+            0x0204,
+            0x00D6,
+            0x0203,
+            0x027E,
+            0x00BD,
+            0x0205,
+            0x0006,
+            0x0207,
+        ):
+            if total_cells > _MAX_LEGACY_CELLS:
+                continue
+            sheet_cells = cells.setdefault(current, {})
+            if record_id == 0x0207:  # STRING：公式字符串缓存
+                if pending_formula is not None and len(payload) >= 3:
+                    char_count = struct.unpack_from("<H", payload, 0)[0]
+                    high_byte = payload[2] & 0x01
+                    raw = payload[3:]
+                    text = raw.decode("utf-16le" if high_byte else codec, "replace")[
+                        :char_count
+                    ]
+                    sheet_cells[pending_formula] = _legacy_clean(text).strip()
+                pending_formula = None
+                continue
+            if len(payload) < 6:
+                continue
+            pending_formula = None
+            row, column = struct.unpack_from("<HH", payload, 0)
+            if column >= _MAX_SHEET_COLUMNS:
+                continue
+            text = ""
+            if record_id == 0x00FD and len(payload) >= 10:
+                shared_index = struct.unpack_from("<I", payload, 6)[0]
+                if shared_index < len(shared):
+                    text = shared[shared_index]
+            elif record_id in (0x0204, 0x00D6) and len(payload) >= 9:
+                char_count = struct.unpack_from("<H", payload, 6)[0]
+                high_byte = payload[8] & 0x01
+                raw = payload[9:]
+                text = raw.decode("utf-16le" if high_byte else codec, "replace")[
+                    :char_count
+                ]
+            elif record_id == 0x0203 and len(payload) >= 14:
+                text = _legacy_xls_number(struct.unpack_from("<d", payload, 6)[0])
+            elif record_id == 0x027E and len(payload) >= 10:
+                text = _legacy_xls_number(
+                    _legacy_rk_value(struct.unpack_from("<I", payload, 6)[0])
+                )
+            elif record_id == 0x00BD and len(payload) >= 6:
+                last_column = struct.unpack_from("<H", payload, len(payload) - 2)[0]
+                rk_pos = 4
+                rk_column = column
+                while rk_pos + 6 <= len(payload) - 2 and rk_column <= last_column:
+                    if rk_column < _MAX_SHEET_COLUMNS:
+                        rk_text = _legacy_xls_number(
+                            _legacy_rk_value(
+                                struct.unpack_from("<I", payload, rk_pos + 2)[0]
+                            )
+                        ).strip()
+                        if rk_text:
+                            sheet_cells[(row, rk_column)] = rk_text
+                            total_cells += 1
+                    rk_pos += 6
+                    rk_column += 1
+                continue
+            elif record_id == 0x0205 and len(payload) >= 8:
+                if payload[7] == 0:  # 布尔；错误值不进
+                    text = "TRUE" if payload[6] else "FALSE"
+            elif record_id == 0x0006 and len(payload) >= 14:
+                result = payload[6:14]
+                if result[6] == 0xFF and result[7] == 0xFF:
+                    if result[0] == 0:
+                        pending_formula = (row, column)
+                        continue
+                    if result[0] == 1:
+                        text = "TRUE" if result[2] else "FALSE"
+                else:
+                    text = _legacy_xls_number(struct.unpack_from("<d", result, 0)[0])
+            text = _legacy_clean(text).strip()
+            # 单元格内换行压成空格（同 .csv 口径），
+            # 制表符同压，免得串列。
+            text = " ".join(text.split())
+            if text:
+                sheet_cells[(row, column)] = text
+                total_cells += 1
+    lines: list[str] = []
+    visible = [
+        (name, cells.get(sheet_index, {}))
+        for sheet_index, (name, hidden) in enumerate(sheets)
+        if not hidden and cells.get(sheet_index)
+    ]
+    named = len(visible) > 1
+    total_chars = 0
+    for name, sheet_cells in visible:
+        rows: dict[int, dict[int, str]] = {}
+        for (row, column), text in sheet_cells.items():
+            rows.setdefault(row, {})[column] = text
+        sheet_lines = []
+        for row in sorted(rows):
+            row_cells = rows[row]
+            width = max(row_cells) + 1
+            sheet_lines.append(
+                "\t".join(row_cells.get(column, "") for column in range(width))
+            )
+        if not sheet_lines:
+            continue
+        if named and name:
+            lines.append(name)
+        lines.extend(sheet_lines)
+        total_chars += sum(len(line) for line in sheet_lines)
+        if len(lines) >= _MAX_OFFICE_LINES or total_chars > _MAX_LEGACY_TEXT_CHARS:
+            break
+    return lines[:_MAX_OFFICE_LINES]
+
+
+def _legacy_rk_value(rk: int) -> float:
+    """RK 编码数字 → float（BIFF8 压缩数字）。"""
+    if rk & 0x02:
+        value = float(struct.unpack("<i", struct.pack("<I", rk))[0] >> 2)
+    else:
+        bits = (rk & 0xFFFFFFFC) << 32
+        value = struct.unpack("<d", struct.pack("<Q", bits))[0]
+    if rk & 0x01:
+        value /= 100
+    return value
+
+
+def _legacy_ppt_text_atoms(data: bytes, start: int, end: int, depth: int) -> list[str]:
+    """记录区间 → 文本原子原文（递归容器）。
+
+    TextCharsAtom(0x0FA0) 是 UTF-16LE，
+    TextBytesAtom(0x0FA8) 是 8 位字（按本
+    地文本单点解，中文旧稿多 GBK）。记录
+    头 8 字节：版本/实例、类型、长度；容
+    器版本 0xF。深度与区间双封顶，坏长
+    度截断不越界。
+    """
+    texts: list[str] = []
+    pos = start
+    while pos + 8 <= end and len(texts) <= _MAX_OFFICE_LINES:
+        version_instance, record_type, length = struct.unpack_from("<HHI", data, pos)
+        body_start = pos + 8
+        body_end = min(end, body_start + length)
+        if record_type == 0x0FA0:
+            texts.append(
+                _legacy_clean(data[body_start:body_end].decode("utf-16le", "replace"))
+            )
+        elif record_type == 0x0FA8:
+            raw = data[body_start:body_end]
+            try:
+                texts.append(_legacy_clean(decode_local_text(raw)))
+            except UnicodeDecodeError:
+                texts.append(_legacy_clean(raw.decode("cp1252", "replace")))
+        elif version_instance & 0x000F == 0x000F and depth < 64:
+            texts.extend(_legacy_ppt_text_atoms(data, body_start, body_end, depth + 1))
+        if body_end <= pos:
+            break
+        pos = body_start + length
+        if pos > end:
+            break
+    return texts
+
+
+def _legacy_ppt_lines(streams: dict[str, bytes]) -> list[str]:
+    """PowerPoint 97–2003 .ppt → 幻灯片文字行。
+
+    只抽顶层 SlideContainer(0x03EE) 内的文
+    本原子（播放序即流内序）：大纲
+    SlideListWithText 里的同文副本、母版
+    占位、演讲者备注都不进（同 .pptx 口
+    径）。无 SlideContainer 的异形文件回
+    落全流文本原子。段落 0x0D/换行 0x0B
+    断行，空行不进。
+    """
+    data = streams.get("PowerPoint Document")
+    if data is None:
+        return []
+    texts: list[str] = []
+    found_slide = False
+    pos = 0
+    while pos + 8 <= len(data):
+        _version_instance, record_type, length = struct.unpack_from("<HHI", data, pos)
+        body_start = pos + 8
+        body_end = min(len(data), body_start + length)
+        if record_type == 0x03EE:
+            found_slide = True
+            texts.extend(_legacy_ppt_text_atoms(data, body_start, body_end, 0))
+        if body_start + length <= pos:
+            break
+        pos = body_start + length
+    if not found_slide:
+        texts = _legacy_ppt_text_atoms(data, 0, len(data), 0)
+    lines: list[str] = []
+    total_chars = 0
+    for text in texts:
+        for line in re.split(r"[\r\x0b]", text):
+            cleaned = line.strip()
+            if cleaned:
+                lines.append(cleaned)
+                total_chars += len(cleaned)
+        if len(lines) >= _MAX_OFFICE_LINES or total_chars > _MAX_LEGACY_TEXT_CHARS:
+            break
+    return lines[:_MAX_OFFICE_LINES]
+
+
+def _expand_legacy_office(document: Path) -> list[tuple[str, str]]:
+    """展开一个旧版 Office 文档 → [(text, URL)]。
+
+    与办公文档同缓存/封顶口径（ADR-906）：
+    .doc/.dot 抽正文、.xls/.xlt 抽单元格、
+    .ppt/.pps 抽幻灯片文字，单个纯文本
+    .txt 进 typetype-import-legacy-office
+    缓存。后缀与流名对账（.doc 里装表格流
+    不冒充）；坏文件/加密/无文字/超
+    64MiB 回 []，调用方按空包口径承接。
+    宏流从不打开、不执行。
+    """
+    suffix = document.suffix.lower()
+    if suffix not in LEGACY_OFFICE_SUFFIXES:
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-legacy-office")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_MEMBER_BYTES)
+    except OSError:
+        return []
+    streams = _cfb_streams(data)
+    if suffix in (".doc", ".dot"):
+        lines = _legacy_doc_lines(streams)
+        fallback = "文档"
+    elif suffix in (".xls", ".xlt"):
+        lines = _legacy_xls_lines(streams)
+        fallback = "表格"
+    else:
+        lines = _legacy_ppt_lines(streams)
+        fallback = "演示文稿"
+    return _finish_text_extract(document, cache, fallback, lines)
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -7613,6 +8334,16 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_anki(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(LEGACY_OFFICE_SUFFIXES):
+            # ADR-906：旧版 Office 正文抽成单个
+            # 文本进文本组（占原文件在队列中
+            # 的位置）；不存在的无从展开、不
+            # 按后缀照收（同电子书）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_legacy_office(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
