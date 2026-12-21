@@ -244,6 +244,7 @@ import re
 import posixpath
 import quopri
 import shutil
+import sqlite3
 import stat
 import tarfile
 import tempfile
@@ -432,6 +433,11 @@ ENEX_SUFFIXES = (".enex",)
 # 字对象（Windows 打印存档），stdlib
 # zipfile/ElementTree 零依赖抽纯文本。
 XPS_SUFFIXES = (".xps", ".oxps")
+# Anki 卡组后缀（ADR-905）：.apkg/.colpkg
+# 是 zip 容器 + SQLite 卡组数据库 +
+# 媒体成员，stdlib zipfile/sqlite3 零
+# 依赖抽卡片字段文字（媒体不读）。
+ANKI_SUFFIXES = (".apkg", ".colpkg")
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -691,6 +697,13 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 档同顶层口径展开，抽出的正文占
                 # 原文件位置。
                 for member_kind, member_url in _expand_xps(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(ANKI_SUFFIXES):
+                # ADR-905：夹内 .apkg/.colpkg 卡
+                # 组同顶层口径展开，抽出的卡片文
+                # 字占原文件位置。
+                for member_kind, member_url in _expand_anki(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -7071,6 +7084,227 @@ def _expand_xps(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "文档", lines)
 
 
+# ---- .apkg/.colpkg Anki 卡组展开（ADR-905） ----
+
+# entered 是同步判定：笔记数与抽出文字量
+# 封顶（同 .enex 条目口径，超限只取前
+# 部）。媒体文件随包使单包常达数百 MiB，
+# 只读卡组数据库成员（64MiB 封顶），
+# 媒体成员从不打开。
+_MAX_ANKI_NOTES = 100_000
+_MAX_ANKI_TEXT_CHARS = 16_000_000
+
+# 包内卡组数据库成员（新版优先）：
+# collection.anki21 是新 schema 的
+# SQLite，collection.anki2 是旧版兼容
+# 形；只有 collection.anki21b（zstd
+# 压缩，stdlib 无解码）时回空不猜。
+_ANKI_DB_MEMBERS = ("collection.anki21", "collection.anki2")
+
+# 字段里的非正文标记：[sound:] 是音频
+# 引用，整段剔除；填空 {{c1::文字::
+# 提示}} 只留文字（提示是答题线索不进
+# 正文）；[latex]/[$]/[$$] 包裹剥掉
+# 留公式原文。
+_ANKI_SOUND_RE = re.compile(r"\[sound:[^\]]*\]", re.IGNORECASE)
+_ANKI_CLOZE_RE = re.compile(
+    r"\{\{c\d+::((?:(?!\{\{c\d+::).)*?)(?:::[^{}]*?)?\}\}", re.DOTALL
+)
+_ANKI_LATEX_RE = re.compile(
+    r"\[(?:latex|\$\$?)\](.*?)\[/(?:latex|\$\$?)\]",
+    re.IGNORECASE | re.DOTALL,
+)
+# 字段像 HTML 的痕迹（比订阅源口径多认
+# Anki 字段常见形：font/sub/sup/u/img/
+# ruby；注音 rt 由网页抽取器跳过、img
+# 无文字天然不进）。
+_ANKI_HTML_HINT = re.compile(
+    r"<(?:p|br|div|li|ul|ol|h[1-6]|blockquote|pre|table|a|span"
+    r"|strong|em|b|i|u|sub|sup|font|img|hr|center|ruby)"
+    r"(?:\s[^>]*)?/?>",
+    re.IGNORECASE,
+)
+
+
+def _anki_field_lines(field: str) -> list[str]:
+    """一个卡片字段 → 纯文本行（ADR-905）。
+
+    字段是 HTML 片段（div/br 断行、粗斜
+    体/颜色/上下标只留文字）复用网页抽
+    取器；纯文本字段按原行、实体还原。
+    音频引用/填空提示/LaTeX 包裹先剥
+    （见上方三正则），只有图片/音频的
+    字段回 []。
+    """
+    raw = _ANKI_SOUND_RE.sub("", field)
+    for _ in range(3):
+        cleaned = _ANKI_CLOZE_RE.sub(r"\1", raw)
+        if cleaned == raw:
+            break
+        raw = cleaned
+    raw = _ANKI_LATEX_RE.sub(r"\1", raw)
+    if _ANKI_HTML_HINT.search(raw):
+        return _html_fragment_lines(raw)
+    text = _html_unescape(raw)
+    return [line.strip() for line in text.splitlines() if line.strip()]
+
+
+def _anki_deck_names(connection: sqlite3.Connection) -> dict[int, str]:
+    """牌组 id → 牌组名（新旧两 schema）。
+
+    新 schema 有 decks 表（层级名以
+    \\x1f 分隔，显示形换 ::）；旧 schema
+    的牌组表在 col.decks 的 JSON 里。都
+    读不到回 {}，笔记照抽、只是无段首。
+    """
+    names: dict[int, str] = {}
+    try:
+        rows = connection.execute("SELECT id, name FROM decks").fetchall()
+    except sqlite3.Error:
+        rows = []
+    for deck_id, name in rows:
+        if isinstance(deck_id, int) and isinstance(name, str) and name.strip():
+            names[deck_id] = name.replace("\x1f", "::").strip()
+    if names:
+        return names
+    try:
+        row = connection.execute("SELECT decks FROM col").fetchone()
+    except sqlite3.Error:
+        row = None
+    if not row or not isinstance(row[0], str):
+        return names
+    try:
+        decks = bounded_json_loads(row[0])
+    except ValueError:
+        return names
+    if isinstance(decks, dict):
+        for key, value in decks.items():
+            if isinstance(value, dict):
+                name = value.get("name")
+                if isinstance(name, str) and name.strip():
+                    try:
+                        names[int(key)] = name.replace("\x1f", "::").strip()
+                    except (TypeError, ValueError, OverflowError):
+                        continue
+    return names
+
+
+def _anki_lines(data: bytes) -> list[str]:
+    """一份卡组数据库字节 → 牌组名与卡片文字行。
+
+    只认 SQLite 头 + notes 表的 flds
+    （字段以 \\x1f 分隔、按字段序逐行，
+    笔记间空一行、重复卡片保留不去
+    重）；牌组名作段首行（同牌组笔记
+    聚段、段序按首现，笔记在段内按 id
+    序）。标签/到期/复习记录/模板样式
+    不进；全包无卡片文字回 []。数据库
+    只在内存里 deserialize 只读查询，
+    VM 步数封顶， 恶意构造的库拖不死
+    entered 判定。
+    """
+    if not data.startswith(b"SQLite format 3\x00"):
+        return []
+    try:
+        connection = sqlite3.connect(":memory:")
+        connection.deserialize(data)
+    except sqlite3.Error:
+        return []
+    steps = [0]
+
+    def _progress() -> int:
+        steps[0] += 1
+        return 1 if steps[0] > 20_000 else 0
+
+    connection.set_progress_handler(_progress, 1000)
+    try:
+        deck_names = _anki_deck_names(connection)
+        note_decks: dict[int, str] = {}
+        try:
+            card_rows = connection.execute(
+                "SELECT nid, MIN(did) FROM cards GROUP BY nid ORDER BY nid LIMIT ?",
+                (_MAX_ANKI_NOTES,),
+            ).fetchall()
+        except sqlite3.Error:
+            card_rows = []
+        for note_id, deck_id in card_rows:
+            name = deck_names.get(deck_id) if isinstance(deck_id, int) else None
+            if name and isinstance(note_id, int):
+                note_decks[note_id] = name
+        try:
+            rows = connection.execute(
+                "SELECT id, flds FROM notes ORDER BY id LIMIT ?",
+                (_MAX_ANKI_NOTES,),
+            ).fetchall()
+        except sqlite3.Error:
+            return []
+    finally:
+        connection.close()
+    sections: dict[str, list[list[str]]] = {}
+    for note_id, flds in rows:
+        if isinstance(flds, bytes):
+            flds = flds.decode("utf-8", "replace")
+        if not isinstance(flds, str):
+            continue
+        block: list[str] = []
+        for field in flds.split("\x1f"):
+            block.extend(_anki_field_lines(field))
+        if block:
+            deck = note_decks.get(note_id, "") if isinstance(note_id, int) else ""
+            sections.setdefault(deck, []).append(block)
+    lines: list[str] = []
+    total_chars = 0
+    for deck, blocks in sections.items():
+        section: list[str] = [deck, ""] if deck else []
+        for index, block in enumerate(blocks):
+            if index:
+                section.append("")
+            section.extend(block)
+        if lines:
+            lines.append("")
+            total_chars += 1
+        for line in section:
+            lines.append(line)
+            total_chars += len(line) + 1
+            if total_chars > _MAX_ANKI_TEXT_CHARS:
+                return lines
+    return lines
+
+
+def _expand_anki(document: Path) -> list[tuple[str, str]]:
+    """展开一个 .apkg/.colpkg 卡组 → [(text, URL)]。
+
+    与 .enex 同缓存/封顶口径（ADR-905）：
+    牌组名与卡片字段文字抽成单个纯文本
+    .txt 进 typetype-import-anki 缓存，
+    媒体/标签/复习记录不进正文。坏包/
+    无卡片文字/数据库成员超 64MiB 回
+    []，调用方按空包口径承接。只读本地
+    文件，不联网、不执行卡片模板脚本。
+    """
+    if document.suffix.lower() not in ANKI_SUFFIXES:
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-anki")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    try:
+        bundle = zipfile.ZipFile(document)
+    except (OSError, zipfile.BadZipFile):
+        return []
+    with bundle:
+        lines: list[str] = []
+        for member in _ANKI_DB_MEMBERS:
+            data = _epub_member_bytes(bundle, member, _MAX_ZIP_MEMBER_BYTES)
+            if data is not None:
+                lines = _anki_lines(data)
+                if lines:
+                    break
+    return _finish_text_extract(document, cache, "卡组", lines)
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -7368,6 +7602,17 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_xps(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(ANKI_SUFFIXES):
+            # ADR-905：.apkg/.colpkg 卡片字段
+            # 文字抽成单个文本进文本组（占原
+            # 文件在队列中的位置）；不存在的
+            # 无从展开、不按后缀照收（同电子
+            # 书）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_anki(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:

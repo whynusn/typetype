@@ -921,6 +921,7 @@
 | 902 | [.rss/.atom/.rdf 订阅源抽标题与正文导入](./902-feed-import.md) | 2026-12-21 | accepted |
 | 903 | [.enex 笔记导出抽标题与正文导入](./903-enex-import.md) | 2026-12-21 | accepted |
 | 904 | [.xps/.oxps XPS 版式文档抽正文导入](./904-xps-import.md) | 2026-12-21 | accepted |
+| 905 | [.apkg/.colpkg Anki 卡组抽卡片文字导入](./905-anki-import.md) | 2026-12-21 | accepted |
 
 ---
 
