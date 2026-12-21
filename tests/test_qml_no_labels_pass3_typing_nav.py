@@ -121,8 +121,9 @@ def test_i4_info_card_is_keyboard_expandable():
         "Keys.onSpacePressed: function(event) { if (event.modifiers !== Qt.NoModifier && event.modifiers !== Qt.KeypadModifier) return; _toggleExpanded(); event.accepted = true }"
         in code
     )
-    # 无内容时不展开（与鼠标同守卫）。
-    assert "if (root.content.length > 0)" in code
+    # ADR-908：无内容也记展开意图（预览异步未到不吞按键），
+    # 可见绑定自带 content 守卫、内容到达即展开。
+    assert "root._expanded = !root._expanded" in code
 
 
 def test_i4_info_card_focus_ring_and_mouse_sync():

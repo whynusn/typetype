@@ -38,8 +38,9 @@ Frame {
     // ADR-839：Button 角色向读屏宣告 Press 动作，此前无处理器，
     // 读屏激活（VO+Space/NVDA Enter）按下去毫无反应（探针实证
     // actionNames 有 Press、展开态纹丝不动）。Press/Toggle 与
-    // Enter/Space/鼠标同入口翻展开；无内容时 _toggleExpanded
-    // 自行守卫，不许诺假动作。
+    // Enter/Space/鼠标同入口翻展开。ADR-908：无内容时也翻
+    // （预览异步未到先记展开意图，见 _toggleExpanded），
+    // checkable 仍只在有内容时宣告，不许诺假动作。
     Accessible.onPressAction: root._toggleExpanded()
     Accessible.onToggleAction: root._toggleExpanded()
     Keys.onReturnPressed: function(event) { if (event.modifiers !== Qt.NoModifier && event.modifiers !== Qt.KeypadModifier) return; _toggleExpanded(); event.accepted = true }
@@ -47,8 +48,16 @@ Frame {
     Keys.onSpacePressed: function(event) { if (event.modifiers !== Qt.NoModifier && event.modifiers !== Qt.KeypadModifier) return; _toggleExpanded(); event.accepted = true }
 
     function _toggleExpanded() {
-        if (root.content.length > 0)
-            root._expanded = !root._expanded
+        // ADR-908：预览内容异步到达（选中先写标题、content
+        // 后到），此前 content 为空时翻转被守卫吞掉——慢机器
+        // 上选中后立刻 Space/点击毫无反应，内容到了也不展开
+        // （PR #55 macOS CI 场景实证）。展开意图先记下：高度/
+        // 内容区/复制钮的可见绑定都自带 content.length > 0，
+        // 内容到达即按意图展开；内容永不到达（预览失败）时
+        // 无任何视觉变化，chevron 与 Accessible.checkable
+        // 仍只在有内容时出现，不许诺假动作。展开态本就不随
+        // 选中项重置（换一篇仍保持），待展开与之同口径。
+        root._expanded = !root._expanded
     }
 
     // 折叠高度 80，展开时根据内容

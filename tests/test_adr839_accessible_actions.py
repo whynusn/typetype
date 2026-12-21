@@ -20,8 +20,9 @@ def test_text_info_card_press_and_toggle():
     s = _read("src/qml/typing/TextInfoCard.qml")
     assert "Accessible.onPressAction: root._toggleExpanded()" in s
     assert "Accessible.onToggleAction: root._toggleExpanded()" in s
-    # 无内容不翻的守卫仍在 _toggleExpanded 内，动作不许诺假展开
-    assert "if (root.content.length > 0)" in s
+    # ADR-908：无内容也翻（预览未到先记展开意图），checkable
+    # 仍只在有内容时宣告，动作不许诺假展开
+    assert "Accessible.checkable: root.content.length > 0" in s
 
 
 def test_preview_scroll_actions_share_keyboard_path():
