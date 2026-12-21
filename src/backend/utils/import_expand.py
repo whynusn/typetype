@@ -484,6 +484,14 @@ DIAGRAM_SUFFIXES = (".drawio", ".dio", ".excalidraw", ".svg", ".svgz")
 # 与 .dwg 专有二进制不认（无 stdlib 解
 # 码，不引入新依赖）。
 DXF_SUFFIXES = (".dxf",)
+# 地理标注后缀（ADR-914）：.kml 是 XML 地标
+# 容器（Document/Folder/Placemark 树）、.kmz
+# 是其 zip 打包（doc.kml 为主文档）、.gpx 是
+# XML 航点/路线/轨迹容器，均装名称与说明
+# 文字，stdlib zipfile/ElementTree 零依赖抽
+# 纯文本。坐标/样式/网络链接从不读、不抓取
+# （零服务器铁律）。
+GEO_SUFFIXES = (".kml", ".kmz", ".gpx")
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -785,6 +793,13 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 径展开，抽出的标注文字占原文件
                 # 位置。
                 for member_kind, member_url in _expand_dxf(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(GEO_SUFFIXES):
+                # ADR-914：夹内地理标注同顶层口
+                # 径展开，抽出的名称与说明占原
+                # 文件位置。
+                for member_kind, member_url in _expand_geo(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -9545,6 +9560,370 @@ def _expand_dxf(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "图纸", _dxf_lines(data))
 
 
+# ---- 地理标注展开（ADR-914） ----
+
+# entered 是同步判定：地标/航点数与抽出
+# 文字量封顶（同 CAD 图纸实体口径，超限
+# 只取前部）。坐标点再多也不进正文，封顶
+# 只数带文字的要素。
+_MAX_GEO_FEATURES = 100_000
+_MAX_GEO_TEXT_CHARS = 16_000_000
+
+# KML 要素：带名称/说明的地理对象。
+# NetworkLink 只取本地写下的名称与说明，
+# 其 href 从不抓取（零服务器铁律）。
+_KML_FEATURE_TAGS = {
+    "Placemark",
+    "GroundOverlay",
+    "PhotoOverlay",
+    "ScreenOverlay",
+    "NetworkLink",
+}
+_KML_CONTAINER_TAGS = {"Document", "Folder"}
+# KML 里不是正文的子树：样式模板（含气球
+# 模板文字）、视角、区域、时间、巡游脚本
+# 与几何坐标整棵不进。
+_KML_SKIP_TAGS = {
+    "Style",
+    "StyleMap",
+    "Schema",
+    "LookAt",
+    "Camera",
+    "Region",
+    "TimeSpan",
+    "TimeStamp",
+    "Tour",
+    "Playlist",
+    "Point",
+    "LineString",
+    "LinearRing",
+    "Polygon",
+    "MultiGeometry",
+    "Model",
+    "Track",
+    "MultiTrack",
+    "Icon",
+    "Link",
+    "Url",
+    "hotSpot",
+    "ViewVolume",
+    "ImagePyramid",
+    "LatLonBox",
+    "LatLonQuad",
+}
+
+
+def _geo_child_text(elem: ElementTree.Element, tag: str) -> str:
+    """直属子元素文字（同名取首个），无则空串。"""
+    for child in elem:
+        if _local_tag(child.tag) == tag:
+            return "".join(child.itertext())
+    return ""
+
+
+def _geo_name_line(elem: ElementTree.Element) -> str:
+    return " ".join(_geo_child_text(elem, "name").split())
+
+
+def _geo_visible(elem: ElementTree.Element) -> bool:
+    """visibility=0/false 的要素与容器整棵不进。
+
+    文件夹 open=0 只是折叠、不是隐藏，照进。
+    """
+    value = _geo_child_text(elem, "visibility").strip().lower()
+    return value not in {"0", "false"}
+
+
+def _geo_desc_lines(text: str) -> list[str]:
+    """说明文字 → 行：HTML 说明走网页抽取器。
+
+    KML description 常是 CDATA 包的 HTML 片
+    段（表格/链接/图片），抽纯文本行、链接
+    地址与图片不进；纯文本说明按行保留。
+    """
+    if "<" in text and ">" in text:
+        return [line.strip() for line in _html_fragment_lines(text) if line.strip()]
+    return [line.strip() for line in text.splitlines() if line.strip()]
+
+
+def _kml_extended_lines(elem: ElementTree.Element) -> list[str]:
+    """ExtendedData 属性 → 「名：值」行。
+
+    Data 取 displayName（无则 name 属性）配
+    value；SchemaData/SimpleData 取 name 属
+    性配文字。无值的属性不进。
+    """
+    lines: list[str] = []
+    for child in elem:
+        if _local_tag(child.tag) != "ExtendedData":
+            continue
+        for item in child:
+            tag = _local_tag(item.tag)
+            if tag == "Data":
+                label = " ".join(
+                    _geo_child_text(item, "displayName").split()
+                ) or " ".join((item.get("name") or "").split())
+                value = " ".join(_geo_child_text(item, "value").split())
+            elif tag == "SchemaData":
+                for simple in item:
+                    if _local_tag(simple.tag) != "SimpleData":
+                        continue
+                    label = " ".join((simple.get("name") or "").split())
+                    value = " ".join("".join(simple.itertext()).split())
+                    if value:
+                        lines.append(f"{label}：{value}" if label else value)
+                continue
+            else:
+                continue
+            if value:
+                lines.append(f"{label}：{value}" if label else value)
+    return lines
+
+
+def _kml_feature_block(elem: ElementTree.Element) -> list[str]:
+    """一个 KML 要素 → 名称/地址/说明/属性行。"""
+    block: list[str] = []
+    name = _geo_name_line(elem)
+    if name:
+        block.append(name)
+    for tag in ("address", "phoneNumber"):
+        value = " ".join(_geo_child_text(elem, tag).split())
+        if value:
+            block.append(value)
+    desc = _geo_desc_lines(_geo_child_text(elem, "description"))
+    if not desc:
+        # snippet 是说明的预览摘要：无说明时
+        # 才进，避免与说明重复。
+        desc = _geo_desc_lines(_geo_child_text(elem, "snippet"))
+    block.extend(desc)
+    block.extend(_kml_extended_lines(elem))
+    return block
+
+
+def _geo_flatten(blocks: list[list[str]]) -> list[str]:
+    """块列表 → 行（块间空一行，文字量封顶）。"""
+    lines: list[str] = []
+    total = 0
+    for block in blocks:
+        if lines:
+            lines.append("")
+            total += 1
+        for line in block:
+            lines.append(line)
+            total += len(line) + 1
+            if total > _MAX_GEO_TEXT_CHARS:
+                return lines
+    return lines
+
+
+def _kml_lines(data: bytes) -> list[str]:
+    """一份 KML 字节 → 地标名称与说明行。
+
+    只认 kml 根（改扩展名的 XML 不冒充）；
+    Document/Folder 名称与说明作段首、其下
+    无可见要素时不留孤标题；要素按文件序
+    进，隐藏（visibility=0）整棵不进；样
+    式/视角/坐标/网络链接不进。只有容器
+    标题、要素只有坐标的回 []。ENTITY 声
+    明拒绝、GBK 编码声明回落同大纲 XML
+    单点。
+    """
+    root = _parse_outline_xml(data)
+    if root is None or _local_tag(root.tag) != "kml":
+        return []
+    blocks: list[list[str]] = []
+    features = [0]
+
+    def walk(elem: ElementTree.Element) -> bool:
+        found = False
+        for child in elem:
+            tag = _local_tag(child.tag)
+            if tag in _KML_SKIP_TAGS:
+                continue
+            if tag in _KML_CONTAINER_TAGS:
+                if not _geo_visible(child):
+                    continue
+                mark = len(blocks)
+                heading: list[str] = []
+                name = _geo_name_line(child)
+                if name:
+                    heading.append(name)
+                heading.extend(_geo_desc_lines(_geo_child_text(child, "description")))
+                if heading:
+                    blocks.append(heading)
+                if walk(child):
+                    found = True
+                else:
+                    del blocks[mark:]
+                continue
+            if tag in _KML_FEATURE_TAGS:
+                if features[0] >= _MAX_GEO_FEATURES:
+                    continue
+                if not _geo_visible(child):
+                    continue
+                block = _kml_feature_block(child)
+                if block:
+                    blocks.append(block)
+                    features[0] += 1
+                    found = True
+                continue
+            if walk(child):
+                found = True
+        return found
+
+    if not walk(root) or not features[0]:
+        return []
+    return _geo_flatten(blocks)
+
+
+def _gpx_point_block(elem: ElementTree.Element) -> list[str]:
+    """一个 GPX 航点/路线/轨迹 → 名称说明行。
+
+    取 name/cmt/desc 与 link 的文字标签；
+    坐标/高程/时间/符号/类型/来源与
+    extensions 厂商扩展不进。
+    """
+    block: list[str] = []
+    name = _geo_name_line(elem)
+    if name:
+        block.append(name)
+    for tag in ("cmt", "desc"):
+        block.extend(_geo_desc_lines(_geo_child_text(elem, tag)))
+    for child in elem:
+        if _local_tag(child.tag) == "link":
+            label = " ".join(_geo_child_text(child, "text").split())
+            if label:
+                block.append(label)
+    return block
+
+
+def _gpx_lines(data: bytes) -> list[str]:
+    """一份 GPX 字节 → 航点/路线/轨迹文字行。
+
+    只认 gpx 根；metadata 名称与说明作段
+    首（无航点文字时不冒充）；wpt 按文件
+    序、rte 后跟其 rtept、trk 后跟各
+    trkseg 的 trkpt（无文字的轨迹点不进，
+    坐标串不冒充正文）。只有 metadata、
+    只有坐标的回 []。
+    """
+    root = _parse_outline_xml(data)
+    if root is None or _local_tag(root.tag) != "gpx":
+        return []
+    header: list[str] = []
+    blocks: list[list[str]] = []
+    features = 0
+    for child in root:
+        tag = _local_tag(child.tag)
+        if tag == "metadata":
+            name = _geo_name_line(child)
+            if name:
+                header.append(name)
+            header.extend(_geo_desc_lines(_geo_child_text(child, "desc")))
+            continue
+        if tag == "wpt":
+            if features >= _MAX_GEO_FEATURES:
+                continue
+            block = _gpx_point_block(child)
+            if block:
+                blocks.append(block)
+                features += 1
+            continue
+        if tag in {"rte", "trk"}:
+            if features >= _MAX_GEO_FEATURES:
+                continue
+            block = _gpx_point_block(child)
+            if block:
+                blocks.append(block)
+                features += 1
+            points: list[ElementTree.Element] = []
+            if tag == "rte":
+                points = [c for c in child if _local_tag(c.tag) == "rtept"]
+            else:
+                for seg in child:
+                    if _local_tag(seg.tag) == "trkseg":
+                        points.extend(c for c in seg if _local_tag(c.tag) == "trkpt")
+            for point in points:
+                if features >= _MAX_GEO_FEATURES:
+                    break
+                point_block = _gpx_point_block(point)
+                if point_block:
+                    blocks.append(point_block)
+                    features += 1
+            continue
+    if not blocks:
+        return []
+    if header:
+        blocks.insert(0, header)
+    return _geo_flatten(blocks)
+
+
+def _kmz_kml_bytes(document: Path) -> bytes | None:
+    """KMZ 包 → 主 KML 字节（doc.kml 优先）。
+
+    无 doc.kml 时取自然序首个 .kml 成员；
+    隐藏段与 __MACOSX 资源叉不算，加密/
+    超 64MiB 成员不读，图片等其余成员从
+    不打开。
+    """
+    try:
+        bundle = zipfile.ZipFile(document)
+    except (OSError, zipfile.BadZipFile):
+        return None
+    with bundle:
+        names = []
+        for info in bundle.infolist():
+            name = _zip_member_name(info)
+            parts = name.replace("\\", "/").split("/")
+            if name.endswith("/") or any(
+                part.startswith(".") or part == "__MACOSX" for part in parts
+            ):
+                continue
+            if name.lower().endswith(".kml"):
+                names.append(name)
+        if not names:
+            return None
+        main = next(
+            (n for n in names if n.replace("\\", "/").lower() == "doc.kml"),
+            None,
+        )
+        chosen = main or sorted(names, key=natural_sort_key)[0]
+        return _epub_member_bytes(bundle, chosen, _MAX_ZIP_MEMBER_BYTES)
+
+
+def _expand_geo(document: Path) -> list[tuple[str, str]]:
+    """展开一个 .kml/.kmz/.gpx → [(text, URL)]。
+
+    与 CAD 图纸同缓存/封顶口径（ADR-914）：
+    地标与航点名称说明抽成单个纯文本 .txt
+    进 typetype-import-geo 缓存，坐标/样式/
+    网络链接不进正文。坏文件/无名称说明回
+    []，调用方按空包承接。只读本地文件，
+    不抓取 NetworkLink 等远程地址。
+    """
+    suffix = document.suffix.lower()
+    if suffix not in GEO_SUFFIXES:
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-geo")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    if suffix == ".kmz":
+        data = _kmz_kml_bytes(document)
+        if data is None:
+            return []
+        lines = _kml_lines(data)
+    else:
+        try:
+            data = read_bytes_limited(document, _MAX_ZIP_MEMBER_BYTES)
+        except OSError:
+            return []
+        lines = _kml_lines(data) if suffix == ".kml" else _gpx_lines(data)
+    return _finish_text_extract(document, cache, "地理标注", lines)
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -9903,6 +10282,16 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_dxf(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(GEO_SUFFIXES):
+            # ADR-914：地理标注名称与说明抽成
+            # 单个文本进文本组（占原文件在队
+            # 列中的位置）；不存在的无从展开、
+            # 不按后缀照收（同电子书）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_geo(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
