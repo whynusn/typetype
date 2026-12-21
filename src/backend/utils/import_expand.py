@@ -292,6 +292,21 @@ audio、标签区封顶、7 天自清），音频数据从
 对话框、文件夹内成员都认；压缩包内成员同
 嵌套先例不递归，.mka/.ra 专有/EBML 标签不
 认、不引入新依赖。
+
+视频内嵌字幕展开（ADR-920）：.mp4/.mov/
+.mkv/.webm/.avi/.wmv/.flv 等视频容器里内嵌
+的文本字幕轨（MP4 tx3g/stpp/wvtt、MKV
+S_TEXT、AVI txts、FLV 脚本字幕、ASF
+CAPTION 命令）此前全路不认——台词在文件
+里，却只能在播放器里逐句复制。只 seek 走
+容器结构抽字幕（章节/简介兜底、片名作首
+行）为单个 .txt 进同一缓存口径
+（typetype-import-video、结构区封顶、7 天
+自清），音视频数据从不读入、整文件大小不
+设限，顶层四路、文本对话框、文件夹内成
+员都认；压缩包内成员同嵌套先例不递归，
+位图字幕（PGS/VobSub）与 .mpg/.vob/.rm
+等无文本字幕轨的容器不认、不引入新依赖。
 """
 
 import base64
@@ -637,6 +652,28 @@ AUDIO_SUFFIXES = (
     ".dsf",
     ".dff",
 )
+# 视频后缀（ADR-920）：视频容器装内嵌文本
+# 字幕轨（MP4 tx3g/stpp/wvtt、MKV S_TEXT、
+# AVI txts、FLV 脚本字幕、ASF CAPTION），
+# stdlib 手写有界 seek 解析零依赖抽台词。
+# 音视频数据从不读；位图字幕与 .mpg/.vob/
+# .m2ts/.rm/.ogv 等不认。
+VIDEO_SUFFIXES = (
+    ".mp4",
+    ".m4v",
+    ".mov",
+    ".qt",
+    ".mkv",
+    ".webm",
+    ".avi",
+    ".divx",
+    ".wmv",
+    ".asf",
+    ".flv",
+    ".f4v",
+    ".3gp",
+    ".3g2",
+)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -979,6 +1016,12 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # ADR-919：夹内音频同顶层口径
                 # 展开，抽出的歌词占原文件位置。
                 for member_kind, member_url in _expand_audio(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(VIDEO_SUFFIXES):
+                # ADR-920：夹内视频同顶层口径
+                # 展开，抽出的字幕占原文件位置。
+                for member_kind, member_url in _expand_video(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -13025,6 +13068,10 @@ def _asf_tag(reader: _AudioReader) -> _AudioTag | None:
                 tag.title = fields[0]
             if len(fields) > 1 and fields[1] and not tag.artist:
                 tag.artist = fields[1]
+            if len(fields) > 3 and fields[3] and not tag.description:
+                # ADR-920：内容描述的 Description
+                # 字段作简介兜底（音频/视频同口径）。
+                tag.description = _audio_plain_lines(fields[3])
         elif guid == _ASF_EXT_CONTENT_DESC and len(payload) >= 2:
             count = int.from_bytes(payload[:2], "little")
             cursor = 2
@@ -13272,6 +13319,1004 @@ def _expand_audio(document: Path) -> list[tuple[str, str]]:
     if cached is not None:
         return cached
     return _finish_text_extract(document, cache, "音频", _audio_lines(document))
+
+
+# ---- 视频内嵌字幕展开（ADR-920） ----
+
+# entered 是同步判定：只 seek 走容器结构
+# （MP4 原子/样本表、MKV EBML 元素、AVI
+# 块表、FLV 标签头、ASF 头对象），音视频
+# 数据一律按尺寸跳过不读入，整文件大小不
+# 设限；单个结构区/单条字幕与抽出文字量
+# 封顶，扫描的块/标签数封顶。位图字幕
+# （PGS/VobSub/DVB）无文字层不抽；只有
+# 片名、没有字幕/章节/简介时不冒充正文。
+_MAX_VIDEO_TEXT_CHARS = 16_000_000
+_MAX_VIDEO_ENTRIES = 100_000
+_MAX_VIDEO_SCAN = 1_000_000
+_MAX_VIDEO_CUE_BYTES = 256 * 1024
+_MAX_VIDEO_META_BYTES = 16 * 1024 * 1024
+
+
+class _VideoText:
+    """一处视频容器抽出的文字。"""
+
+    __slots__ = ("chapters", "description", "header", "subtitles")
+
+    def __init__(self) -> None:
+        self.header = ""
+        self.subtitles: list[str] = []
+        self.chapters: list[str] = []
+        self.description: list[str] = []
+
+
+def _video_cue_lines(text: str) -> list[str]:
+    """一条字幕文本 → 台词行（ASS 换行/标签剥净）。"""
+    cue = (
+        text.replace("\\N", "\n")
+        .replace("\\n", "\n")
+        .replace("\\h", " ")
+        .strip("\x00 ")
+    )
+    if cue.lower().startswith("dialogue:"):
+        return _ass_lines("[Events]\n" + cue)
+    return _clean_cue_text(cue)
+
+
+def _video_add_lines(target: list[str], lines: list[str]) -> bool:
+    """台词行并入 target（相邻重复只留一条）。
+
+    回 False 表示已达条目/字数封顶，调用方停扫。
+    """
+    if lines and target[-len(lines) :] == lines:
+        # 整条 cue 与上一条相同（样本重复）只留一条。
+        return True
+    total = sum(len(line) for line in target)
+    for line in lines:
+        if target and target[-1] == line:
+            continue
+        target.append(line)
+        total += len(line)
+        if len(target) >= _MAX_VIDEO_ENTRIES or total >= _MAX_VIDEO_TEXT_CHARS:
+            return False
+    return True
+
+
+def _video_pick_track(
+    tracks: list[tuple[bool, bool, list[str]]],
+) -> list[str]:
+    """多条字幕轨选一条：非强制默认轨优先，
+    其次台词字数最多的一条（强制轨多是招牌
+    字幕，双语轨不拼凑以免逐句重复）。"""
+    candidates = [track for track in tracks if track[2]]
+    if not candidates:
+        return []
+    for forced, default, lines in candidates:
+        if default and not forced:
+            return lines
+    return max(candidates, key=lambda track: sum(len(line) for line in track[2]))[2]
+
+
+def _video_body(video: _VideoText) -> list[str]:
+    """字幕优先，章节、简介兜底；片名作首行。"""
+    body = video.subtitles or video.chapters or video.description
+    if not body:
+        return []
+    lines = [video.header, *body] if video.header and video.header != body[0] else body
+    capped: list[str] = []
+    total = 0
+    for line in lines[: _MAX_VIDEO_ENTRIES + 1]:
+        capped.append(line)
+        total += len(line)
+        if total >= _MAX_VIDEO_TEXT_CHARS:
+            break
+    return capped
+
+
+def _mp4_top_atoms(reader: _AudioReader) -> list[tuple[bytes, int, int]]:
+    """顶层原子 [(类型, 载荷起, 载荷止)]，seek 走。"""
+    atoms: list[tuple[bytes, int, int]] = []
+    pos = 0
+    while pos + 8 <= reader.size and len(atoms) < _MAX_VIDEO_SCAN:
+        header = reader.read_at(pos, 16)
+        if len(header) < 8:
+            break
+        size = int.from_bytes(header[:4], "big")
+        atom_type = header[4:8]
+        header_len = 8
+        if size == 1:
+            if len(header) < 16:
+                break
+            size = int.from_bytes(header[8:16], "big")
+            header_len = 16
+        elif size == 0:
+            size = reader.size - pos
+        if size < header_len:
+            break
+        atoms.append((atom_type, pos + header_len, min(pos + size, reader.size)))
+        pos += size
+    return atoms
+
+
+def _mp4_sample_text(fmt: bytes, payload: bytes) -> list[str]:
+    """一个字幕样本 → 台词行（tx3g/text/stpp/wvtt）。"""
+    if fmt == b"stpp":
+        try:
+            root = ElementTree.fromstring(payload)
+        except ElementTree.ParseError:
+            return []
+        lines: list[str] = []
+        for node in root.iter():
+            if node.tag.rsplit("}", 1)[-1] == "p":
+                text = "".join(node.itertext())
+                lines.extend(_video_cue_lines(text))
+        return lines
+    if fmt == b"wvtt":
+        lines = []
+        for box_type, start, end in _mp4_atom_walk(payload, 0, len(payload)):
+            if box_type != b"vttc":
+                continue
+            for child_type, child_start, child_end in _mp4_atom_walk(
+                payload, start, end
+            ):
+                if child_type == b"payl":
+                    lines.extend(
+                        _video_cue_lines(_audio_decode(payload[child_start:child_end]))
+                    )
+        return lines
+    # tx3g/text/sbtl/subt：uint16 长度 + 文本，
+    # 其后是样式盒；个别 QuickTime text 样本无
+    # 长度前缀，长度对不上就整段当文本。
+    raw = payload
+    if len(payload) >= 2:
+        declared = int.from_bytes(payload[:2], "big")
+        if declared <= len(payload) - 2:
+            raw = payload[2 : 2 + declared]
+    if raw.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+        text = raw.decode("utf-16", errors="replace")
+    elif len(raw) >= 4 and raw[0] == 0 and raw[2] == 0 and raw[1] and raw[3]:
+        # 无 BOM 的 UTF-16BE（tx3g 常见形）。
+        text = raw.decode("utf-16-be", errors="replace")
+    else:
+        text = _audio_decode(raw)
+    return _video_cue_lines(text)
+
+
+def _mp4_track_info(
+    moov: bytes, start: int, end: int
+) -> tuple[int, bytes, bytes, list[tuple[int, int]]]:
+    """一条 trak → (轨号, handler, 样本格式, 样本表)。
+
+    样本表 [(文件偏移, 尺寸)] 由 stsc/stco(co64)/
+    stsz 三表拼出；表不全回空表。
+    """
+    track_id = 0
+    handler = b""
+    fmt = b""
+    sizes: list[int] = []
+    chunk_offsets: list[int] = []
+    stsc: list[tuple[int, int, int]] = []
+    for atom_type, atom_start, atom_end in _mp4_atom_walk(moov, start, end):
+        if atom_type == b"tkhd" and atom_end - atom_start >= 24:
+            version = moov[atom_start]
+            id_pos = atom_start + (20 if version == 1 else 12)
+            track_id = int.from_bytes(moov[id_pos : id_pos + 4], "big")
+        elif atom_type == b"mdia":
+            for mdia_type, mdia_start, mdia_end in _mp4_atom_walk(
+                moov, atom_start, atom_end
+            ):
+                if mdia_type == b"hdlr" and mdia_end - mdia_start >= 12:
+                    handler = moov[mdia_start + 8 : mdia_start + 12]
+                elif mdia_type == b"minf":
+                    for minf_type, minf_start, minf_end in _mp4_atom_walk(
+                        moov, mdia_start, mdia_end
+                    ):
+                        if minf_type != b"stbl":
+                            continue
+                        for st_type, st_start, st_end in _mp4_atom_walk(
+                            moov, minf_start, minf_end
+                        ):
+                            payload = moov[st_start:st_end]
+                            if st_type == b"stsd" and len(payload) >= 16:
+                                fmt = payload[12:16]
+                            elif st_type == b"stsz" and len(payload) >= 12:
+                                sample_size = int.from_bytes(payload[4:8], "big")
+                                count = int.from_bytes(payload[8:12], "big")
+                                count = min(count, _MAX_VIDEO_ENTRIES)
+                                if sample_size:
+                                    sizes = [sample_size] * count
+                                else:
+                                    sizes = [
+                                        int.from_bytes(
+                                            payload[12 + i * 4 : 16 + i * 4], "big"
+                                        )
+                                        for i in range(count)
+                                        if 16 + i * 4 <= len(payload)
+                                    ]
+                            elif st_type in (b"stco", b"co64") and len(payload) >= 8:
+                                width = 4 if st_type == b"stco" else 8
+                                count = int.from_bytes(payload[4:8], "big")
+                                count = min(count, _MAX_VIDEO_ENTRIES)
+                                chunk_offsets = [
+                                    int.from_bytes(
+                                        payload[8 + i * width : 8 + (i + 1) * width],
+                                        "big",
+                                    )
+                                    for i in range(count)
+                                    if 8 + (i + 1) * width <= len(payload)
+                                ]
+                            elif st_type == b"stsc" and len(payload) >= 8:
+                                count = int.from_bytes(payload[4:8], "big")
+                                count = min(count, _MAX_VIDEO_ENTRIES)
+                                stsc = [
+                                    (
+                                        int.from_bytes(
+                                            payload[8 + i * 12 : 12 + i * 12], "big"
+                                        ),
+                                        int.from_bytes(
+                                            payload[12 + i * 12 : 16 + i * 12], "big"
+                                        ),
+                                        int.from_bytes(
+                                            payload[16 + i * 12 : 20 + i * 12], "big"
+                                        ),
+                                    )
+                                    for i in range(count)
+                                    if 20 + i * 12 <= len(payload)
+                                ]
+    samples: list[tuple[int, int]] = []
+    if sizes and chunk_offsets and stsc:
+        index = 0
+        for chunk_number, chunk_offset in enumerate(chunk_offsets, start=1):
+            per_chunk = 0
+            for first_chunk, samples_per_chunk, _desc in stsc:
+                if first_chunk <= chunk_number:
+                    per_chunk = samples_per_chunk
+            offset = chunk_offset
+            for _ in range(per_chunk):
+                if index >= len(sizes):
+                    break
+                samples.append((offset, sizes[index]))
+                offset += sizes[index]
+                index += 1
+            if index >= len(sizes):
+                break
+    return track_id, handler, fmt, samples
+
+
+def _mp4_fragment_samples(
+    reader: _AudioReader, top: list[tuple[bytes, int, int]]
+) -> dict[int, list[tuple[int, int]]]:
+    """碎片 MP4 的 moof/trun → {轨号: 样本表}。
+
+    只认带 data-offset 的 trun（DASH/录屏常形）；
+    样本尺寸取 trun 或 tfhd 默认值。
+    """
+    by_track: dict[int, list[tuple[int, int]]] = {}
+    for atom_type, atom_start, atom_end in top:
+        if atom_type != b"moof" or atom_end - atom_start > _MAX_VIDEO_META_BYTES:
+            continue
+        moof = reader.read_at(atom_start, atom_end - atom_start)
+        moof_pos = atom_start - 8
+        for traf_type, traf_start, traf_end in _mp4_atom_walk(moof, 0, len(moof)):
+            if traf_type != b"traf":
+                continue
+            track_id = 0
+            base_offset = moof_pos
+            default_size = 0
+            for child_type, child_start, child_end in _mp4_atom_walk(
+                moof, traf_start, traf_end
+            ):
+                payload = moof[child_start:child_end]
+                if child_type == b"tfhd" and len(payload) >= 8:
+                    flags = int.from_bytes(payload[1:4], "big")
+                    track_id = int.from_bytes(payload[4:8], "big")
+                    cursor = 8
+                    if flags & 0x000001:
+                        if cursor + 8 <= len(payload):
+                            base_offset = int.from_bytes(
+                                payload[cursor : cursor + 8], "big"
+                            )
+                        cursor += 8
+                    if flags & 0x000002:
+                        cursor += 4
+                    if flags & 0x000008:
+                        cursor += 4
+                    if flags & 0x000010:
+                        if cursor + 4 <= len(payload):
+                            default_size = int.from_bytes(
+                                payload[cursor : cursor + 4], "big"
+                            )
+                        cursor += 4
+                elif child_type == b"trun" and track_id and len(payload) >= 8:
+                    flags = int.from_bytes(payload[1:4], "big")
+                    count = int.from_bytes(payload[4:8], "big")
+                    cursor = 8
+                    data_offset = None
+                    if flags & 0x000001:
+                        if cursor + 4 <= len(payload):
+                            data_offset = int.from_bytes(
+                                payload[cursor : cursor + 4], "big", signed=True
+                            )
+                        cursor += 4
+                    if flags & 0x000004:
+                        cursor += 4
+                    if data_offset is None:
+                        continue
+                    offset = base_offset + data_offset
+                    samples = by_track.setdefault(track_id, [])
+                    for _ in range(min(count, _MAX_VIDEO_ENTRIES)):
+                        size = default_size
+                        if flags & 0x000100:
+                            cursor += 4
+                        if flags & 0x000200:
+                            if cursor + 4 <= len(payload):
+                                size = int.from_bytes(
+                                    payload[cursor : cursor + 4], "big"
+                                )
+                            cursor += 4
+                        if flags & 0x000400:
+                            cursor += 4
+                        if flags & 0x000800:
+                            cursor += 4
+                        if size:
+                            samples.append((offset, size))
+                        offset += size
+    return by_track
+
+
+def _mp4_video(reader: _AudioReader) -> _VideoText:
+    """MP4/MOV 家族：字幕轨样本 + ilst/chpl 标签。"""
+    video = _VideoText()
+    tag = _mp4_tag(reader)
+    if tag is not None:
+        video.header = " - ".join(part for part in (tag.title, tag.artist) if part)
+        video.chapters = tag.chapters
+        video.description = tag.lyrics or tag.description
+    top = _mp4_top_atoms(reader)
+    moov: bytes | None = None
+    for atom_type, atom_start, atom_end in top:
+        if atom_type == b"moov":
+            if atom_end - atom_start <= _MAX_AUDIO_TAG_BYTES:
+                moov = reader.read_at(atom_start, atom_end - atom_start)
+            break
+    if moov is None:
+        return video
+    tracks: list[tuple[int, bytes, list[tuple[int, int]]]] = []
+    for atom_type, atom_start, atom_end in _mp4_atom_walk(moov, 0, len(moov)):
+        if atom_type != b"trak":
+            continue
+        track_id, handler, fmt, samples = _mp4_track_info(moov, atom_start, atom_end)
+        # 只认文本样本格式：handler 是 sbtl 但
+        # 格式是 c608/c708 闭路字幕二进制的不抽。
+        if fmt in (b"tx3g", b"text", b"sbtl", b"subt", b"stpp", b"wvtt"):
+            tracks.append((track_id, fmt, samples))
+    if any(not samples for _tid, _fmt, samples in tracks):
+        fragments = _mp4_fragment_samples(reader, top)
+        tracks = [
+            (track_id, fmt, samples or fragments.get(track_id, []))
+            for track_id, fmt, samples in tracks
+        ]
+    candidates: list[tuple[bool, bool, list[str]]] = []
+    for _track_id, fmt, samples in tracks:
+        lines: list[str] = []
+        for offset, size in samples[:_MAX_VIDEO_ENTRIES]:
+            if size <= 0 or size > _MAX_VIDEO_CUE_BYTES:
+                continue
+            payload = reader.read_at(offset, size)
+            if not _video_add_lines(lines, _mp4_sample_text(fmt, payload)):
+                break
+        candidates.append((False, False, lines))
+    video.subtitles = _video_pick_track(candidates)
+    return video
+
+
+def _ebml_vint(data: bytes, pos: int, *, keep_marker: bool) -> tuple[int, int]:
+    """EBML 变长整数 → (值, 次位)；坏形回 (-1, pos)。"""
+    if pos >= len(data) or data[pos] == 0:
+        return -1, pos
+    length = 1
+    mask = 0x80
+    while length <= 8 and not data[pos] & mask:
+        length += 1
+        mask >>= 1
+    if length > 8 or pos + length > len(data):
+        return -1, pos
+    value = int.from_bytes(data[pos : pos + length], "big")
+    if not keep_marker:
+        value &= (1 << (7 * length)) - 1
+    return value, pos + length
+
+
+def _ebml_children(data: bytes, start: int, end: int) -> list[tuple[int, int, int]]:
+    """内存 EBML 元素表 [(ID, 载荷起, 载荷止)]。"""
+    elements: list[tuple[int, int, int]] = []
+    pos = start
+    while pos < end and len(elements) < _MAX_VIDEO_SCAN:
+        element_id, after_id = _ebml_vint(data, pos, keep_marker=True)
+        if element_id < 0:
+            break
+        size, after_size = _ebml_vint(data, after_id, keep_marker=False)
+        if size < 0:
+            break
+        unknown = size == (1 << (7 * (after_size - after_id))) - 1
+        payload_end = end if unknown else min(after_size + size, end)
+        elements.append((element_id, after_size, payload_end))
+        if unknown:
+            break
+        pos = after_size + size
+    return elements
+
+
+def _ebml_uint(data: bytes, start: int, end: int) -> int:
+    return int.from_bytes(data[start:end], "big") if end > start else 0
+
+
+def _ebml_string(data: bytes, start: int, end: int) -> str:
+    return data[start:end].decode("utf-8", errors="replace").strip("\x00 ")
+
+
+def _mkv_block_frames(
+    reader: _AudioReader, start: int, end: int, text_tracks: dict[int, dict]
+) -> tuple[int, int, list[bytes]] | None:
+    """一个 Block/SimpleBlock → (轨号, 时间码, 帧表)。
+
+    非字幕轨只读块头、不读载荷，回 None。
+    """
+    head = reader.read_at(start, min(16, end - start))
+    track_number, after_track = _ebml_vint(head, 0, keep_marker=False)
+    if track_number not in text_tracks or after_track + 3 > len(head):
+        return None
+    timecode = int.from_bytes(head[after_track : after_track + 2], "big", signed=True)
+    flags = head[after_track + 2]
+    payload_start = start + after_track + 3
+    if end - payload_start > _MAX_VIDEO_CUE_BYTES * 4:
+        return None
+    payload = reader.read_at(payload_start, end - payload_start)
+    lacing = (flags >> 1) & 0x03
+    if not lacing:
+        return track_number, timecode, [payload]
+    if not payload:
+        return None
+    frame_count = payload[0] + 1
+    cursor = 1
+    sizes: list[int] = []
+    if lacing == 1:  # Xiph
+        for _ in range(frame_count - 1):
+            size = 0
+            while cursor < len(payload):
+                size += payload[cursor]
+                cursor += 1
+                if payload[cursor - 1] < 255:
+                    break
+            sizes.append(size)
+    elif lacing == 2:  # fixed
+        frame_size = (len(payload) - 1) // frame_count
+        sizes = [frame_size] * (frame_count - 1)
+    else:  # EBML
+        size, cursor = _ebml_vint(payload, cursor, keep_marker=False)
+        if size < 0:
+            return None
+        sizes.append(size)
+        for _ in range(frame_count - 2):
+            width = 1
+            while cursor + width <= len(payload) and not payload[cursor] & (
+                0x80 >> (width - 1)
+            ):
+                width += 1
+            if width > 8:
+                return None
+            diff, cursor = _ebml_vint(payload, cursor, keep_marker=False)
+            if diff < 0:
+                return None
+            diff -= (1 << (7 * width - 1)) - 1
+            sizes.append(sizes[-1] + diff)
+    frames: list[bytes] = []
+    for size in sizes:
+        if size < 0 or cursor + size > len(payload):
+            return None
+        frames.append(payload[cursor : cursor + size])
+        cursor += size
+    frames.append(payload[cursor:])
+    return track_number, timecode, frames
+
+
+def _mkv_cue_lines(track: dict, frame: bytes) -> list[str]:
+    """MKV 字幕帧 → 台词行（按 CodecID 口径）。"""
+    codec = track["codec"]
+    text = frame.decode("utf-8", errors="replace")
+    if codec in ("S_TEXT/ASS", "S_TEXT/SSA"):
+        parts = text.split(",")
+        index = track["text_index"]
+        if len(parts) <= index:
+            return []
+        cue = ",".join(parts[index:])
+        return _video_cue_lines(cue)
+    return _video_cue_lines(text)
+
+
+def _mkv_video(reader: _AudioReader) -> _VideoText:
+    """MKV/WebM：EBML 轨道表 + Cluster 字幕块。"""
+    video = _VideoText()
+    head = reader.read_at(0, min(reader.size, 4096))
+    segment_start = -1
+    segment_end = reader.size
+    for element_id, start, end in _ebml_children(head, 0, len(head)):
+        if element_id == 0x18538067:  # Segment
+            segment_start = start
+            break
+        segment_start = end
+    if segment_start < 0:
+        return video
+    # 第一趟走 Segment 顶层：收元数据与 Cluster
+    # 位置，Cluster 载荷 seek 跳过。
+    clusters: list[tuple[int, int]] = []
+    tracks_data = b""
+    pos = segment_start
+    scanned = 0
+    while pos < segment_end and scanned < _MAX_VIDEO_SCAN:
+        scanned += 1
+        header = reader.read_at(pos, 16)
+        element_id, after_id = _ebml_vint(header, 0, keep_marker=True)
+        if element_id < 0:
+            break
+        size, after_size = _ebml_vint(header, after_id, keep_marker=False)
+        if size < 0:
+            break
+        unknown = size == (1 << (7 * (after_size - after_id))) - 1
+        payload_start = pos + after_size
+        payload_end = segment_end if unknown else min(payload_start + size, segment_end)
+        if element_id == 0x1F43B675:  # Cluster
+            clusters.append((payload_start, payload_end))
+        elif element_id in (0x1654AE6B, 0x1549A966, 0x1043A770, 0x1254C367):
+            if payload_end - payload_start <= _MAX_VIDEO_META_BYTES:
+                data = reader.read_at(payload_start, payload_end - payload_start)
+                if element_id == 0x1654AE6B:
+                    tracks_data = data
+                elif element_id == 0x1549A966:  # Info
+                    for child_id, child_start, child_end in _ebml_children(
+                        data, 0, len(data)
+                    ):
+                        if child_id == 0x7BA9:  # Title
+                            video.header = _ebml_string(data, child_start, child_end)
+                elif element_id == 0x1043A770:  # Chapters
+                    stack = [(0, len(data))]
+                    while stack and len(video.chapters) < _MAX_VIDEO_ENTRIES:
+                        range_start, range_end = stack.pop()
+                        for child_id, child_start, child_end in _ebml_children(
+                            data, range_start, range_end
+                        ):
+                            if child_id in (0x45B9, 0xB6, 0x80):
+                                if child_id == 0x80:
+                                    for name_id, name_start, name_end in _ebml_children(
+                                        data, child_start, child_end
+                                    ):
+                                        if name_id == 0x85:  # ChapString
+                                            title = _ebml_string(
+                                                data, name_start, name_end
+                                            )
+                                            if title:
+                                                video.chapters.append(title)
+                                else:
+                                    stack.append((child_start, child_end))
+                else:  # Tags
+                    for tag_id, tag_start, tag_end in _ebml_children(
+                        data, 0, len(data)
+                    ):
+                        if tag_id != 0x7373:
+                            continue
+                        for simple_id, simple_start, simple_end in _ebml_children(
+                            data, tag_start, tag_end
+                        ):
+                            if simple_id != 0x67C8:
+                                continue
+                            name = ""
+                            value = ""
+                            for field_id, field_start, field_end in _ebml_children(
+                                data, simple_start, simple_end
+                            ):
+                                if field_id == 0x45A3:
+                                    name = _ebml_string(data, field_start, field_end)
+                                elif field_id == 0x4487:
+                                    value = _ebml_string(data, field_start, field_end)
+                            if name.upper() == "TITLE" and value and not video.header:
+                                video.header = value
+                            elif name.upper() in ("DESCRIPTION", "SYNOPSIS") and value:
+                                if not video.description:
+                                    video.description = _audio_plain_lines(value)
+        if unknown:
+            break
+        pos = payload_end
+    text_tracks: dict[int, dict] = {}
+    for entry_id, entry_start, entry_end in _ebml_children(
+        tracks_data, 0, len(tracks_data)
+    ):
+        if entry_id != 0xAE:  # TrackEntry
+            continue
+        track: dict = {
+            "number": 0,
+            "type": 0,
+            "codec": "",
+            "private": b"",
+            "forced": False,
+            "default": True,
+            "text_index": 8,
+        }
+        for field_id, field_start, field_end in _ebml_children(
+            tracks_data, entry_start, entry_end
+        ):
+            if field_id == 0xD7:
+                track["number"] = _ebml_uint(tracks_data, field_start, field_end)
+            elif field_id == 0x83:
+                track["type"] = _ebml_uint(tracks_data, field_start, field_end)
+            elif field_id == 0x86:
+                track["codec"] = _ebml_string(tracks_data, field_start, field_end)
+            elif field_id == 0x63A2:
+                track["private"] = tracks_data[field_start:field_end]
+            elif field_id == 0x55AA:
+                track["forced"] = bool(_ebml_uint(tracks_data, field_start, field_end))
+            elif field_id == 0x88:
+                track["default"] = bool(_ebml_uint(tracks_data, field_start, field_end))
+        if track["codec"] in (
+            "S_TEXT/UTF8",
+            "S_TEXT/ASCII",
+            "S_TEXT/ASS",
+            "S_TEXT/SSA",
+            "S_TEXT/WEBVTT",
+        ):
+            private = track["private"].decode("utf-8", errors="replace")
+            for raw_line in private.splitlines():
+                if raw_line.strip().lower().startswith("format:"):
+                    fields = [
+                        field.strip().lower()
+                        for field in raw_line.split(":", 1)[1].split(",")
+                    ]
+                    block_fields = [f for f in fields if f not in ("start", "end")]
+                    if "text" in block_fields:
+                        # 块内首列是 ReadOrder，Text 列后移一。
+                        track["text_index"] = block_fields.index("text") + 1
+            text_tracks[track["number"]] = track
+    if not text_tracks:
+        return video
+    timed: dict[int, list[tuple[int, int, list[str]]]] = {
+        number: [] for number in text_tracks
+    }
+    sequence = 0
+    scanned = 0
+    for cluster_start, cluster_end in clusters:
+        cluster_time = 0
+        pos = cluster_start
+        while pos < cluster_end and scanned < _MAX_VIDEO_SCAN:
+            scanned += 1
+            header = reader.read_at(pos, 16)
+            element_id, after_id = _ebml_vint(header, 0, keep_marker=True)
+            if element_id < 0:
+                break
+            size, after_size = _ebml_vint(header, after_id, keep_marker=False)
+            if size < 0:
+                break
+            unknown = size == (1 << (7 * (after_size - after_id))) - 1
+            payload_start = pos + after_size
+            payload_end = (
+                cluster_end if unknown else min(payload_start + size, cluster_end)
+            )
+            blocks: list[tuple[int, int]] = []
+            if element_id == 0xA3:  # SimpleBlock
+                blocks.append((payload_start, payload_end))
+            elif element_id == 0xA0:  # BlockGroup
+                inner = payload_start
+                while inner < payload_end:
+                    inner_header = reader.read_at(inner, 16)
+                    inner_id, inner_after = _ebml_vint(
+                        inner_header, 0, keep_marker=True
+                    )
+                    if inner_id < 0:
+                        break
+                    inner_size, inner_after_size = _ebml_vint(
+                        inner_header, inner_after, keep_marker=False
+                    )
+                    if inner_size < 0:
+                        break
+                    inner_start = inner + inner_after_size
+                    inner_end = min(inner_start + inner_size, payload_end)
+                    if inner_id == 0xA1:  # Block
+                        blocks.append((inner_start, inner_end))
+                    inner = inner_end
+            elif element_id == 0xE7:  # Timestamp
+                raw = reader.read_at(payload_start, min(8, payload_end - payload_start))
+                cluster_time = int.from_bytes(raw, "big") if raw else 0
+            for block_start, block_end in blocks:
+                parsed = _mkv_block_frames(reader, block_start, block_end, text_tracks)
+                if parsed is None:
+                    continue
+                track_number, timecode, frames = parsed
+                lines: list[str] = []
+                for frame in frames:
+                    if len(frame) <= _MAX_VIDEO_CUE_BYTES:
+                        lines.extend(_mkv_cue_lines(text_tracks[track_number], frame))
+                if lines:
+                    sequence += 1
+                    timed[track_number].append(
+                        (cluster_time + timecode, sequence, lines)
+                    )
+            if unknown:
+                break
+            pos = payload_end
+    candidates: list[tuple[bool, bool, list[str]]] = []
+    for number, track in text_tracks.items():
+        lines = []
+        for _stamp, _seq, cue_lines in sorted(timed[number]):
+            if not _video_add_lines(lines, cue_lines):
+                break
+        candidates.append((track["forced"], track["default"], lines))
+    video.subtitles = _video_pick_track(candidates)
+    return video
+
+
+def _avi_video(reader: _AudioReader) -> _VideoText:
+    """AVI/DivX：RIFF 块表 seek，文本流块抽台词。"""
+    video = _VideoText()
+    stream_types: list[bytes] = []
+    timed: dict[int, list[str]] = {}
+    scanned = [0]
+
+    def walk(start: int, end: int, depth: int) -> None:
+        pos = start
+        while pos + 8 <= end and scanned[0] < _MAX_VIDEO_SCAN and depth <= 6:
+            scanned[0] += 1
+            header = reader.read_at(pos, 12)
+            if len(header) < 8:
+                return
+            chunk_id = header[:4]
+            size = int.from_bytes(header[4:8], "little")
+            payload = pos + 8
+            payload_end = min(payload + size, end)
+            if chunk_id in (b"RIFF", b"LIST") and len(header) >= 12:
+                form = header[8:12]
+                if form in (b"AVI ", b"AVIX", b"hdrl", b"movi", b"rec "):
+                    walk(payload + 4, payload_end, depth + 1)
+                elif form == b"strl":
+                    walk(payload + 4, payload_end, depth + 1)
+                elif form == b"INFO" and size <= _MAX_VIDEO_META_BYTES:
+                    data = reader.read_at(payload + 4, size - 4)
+                    sub = 0
+                    while sub + 8 <= len(data):
+                        sub_id = data[sub : sub + 4]
+                        sub_size = int.from_bytes(data[sub + 4 : sub + 8], "little")
+                        value = _audio_decode(data[sub + 8 : sub + 8 + sub_size]).strip(
+                            "\x00 "
+                        )
+                        if sub_id == b"INAM" and value and not video.header:
+                            video.header = value
+                        elif sub_id == b"ICMT" and value and not video.description:
+                            video.description = _audio_plain_lines(value)
+                        sub += 8 + sub_size + (sub_size & 1)
+            elif chunk_id == b"strh" and size >= 8:
+                stream_types.append(reader.read_at(payload, 4))
+            elif (
+                len(chunk_id) == 4
+                and chunk_id[:2].isdigit()
+                and chunk_id[2:] in (b"tx", b"st")
+                and size <= _MAX_VIDEO_CUE_BYTES
+            ):
+                index = int(chunk_id[:2])
+                if index >= len(stream_types) or stream_types[index] == b"txts":
+                    text = _audio_decode(reader.read_at(payload, size))
+                    lines = timed.setdefault(index, [])
+                    _video_add_lines(lines, _video_cue_lines(text))
+            pos = payload + size + (size & 1)
+
+    walk(0, reader.size, 0)
+    video.subtitles = _video_pick_track(
+        [(False, False, lines) for lines in timed.values()]
+    )
+    return video
+
+
+def _amf0_value(data: bytes, pos: int, depth: int = 0) -> tuple[object, int]:
+    """AMF0 值 → (值, 次位)；坏形回 (None, len)。"""
+    if pos >= len(data) or depth > 8:
+        return None, len(data)
+    kind = data[pos]
+    pos += 1
+    if kind == 0 and pos + 8 <= len(data):
+        return struct.unpack(">d", data[pos : pos + 8])[0], pos + 8
+    if kind == 1 and pos < len(data):
+        return bool(data[pos]), pos + 1
+    if kind in (2, 15) and pos + 2 <= len(data):
+        length = int.from_bytes(data[pos : pos + 2], "big")
+        pos += 2
+        return _audio_decode(data[pos : pos + length]), pos + length
+    if kind == 12 and pos + 4 <= len(data):
+        length = int.from_bytes(data[pos : pos + 4], "big")
+        pos += 4
+        return _audio_decode(data[pos : pos + length]), pos + length
+    if kind in (3, 8, 16):
+        if kind == 8:
+            pos += 4
+        elif kind == 16:
+            if pos + 2 > len(data):
+                return None, len(data)
+            pos += 2 + int.from_bytes(data[pos : pos + 2], "big")
+        result: dict[str, object] = {}
+        while pos + 2 <= len(data) and len(result) < _MAX_VIDEO_ENTRIES:
+            key_len = int.from_bytes(data[pos : pos + 2], "big")
+            pos += 2
+            if key_len == 0:
+                return result, pos + 1
+            key = _audio_decode(data[pos : pos + key_len])
+            pos += key_len
+            value, pos = _amf0_value(data, pos, depth + 1)
+            result[key] = value
+        return result, pos
+    if kind == 10 and pos + 4 <= len(data):
+        count = int.from_bytes(data[pos : pos + 4], "big")
+        pos += 4
+        items: list[object] = []
+        for _ in range(min(count, _MAX_VIDEO_ENTRIES)):
+            value, pos = _amf0_value(data, pos, depth + 1)
+            items.append(value)
+        return items, pos
+    if kind == 11 and pos + 10 <= len(data):
+        return None, pos + 10
+    if kind == 7 and pos + 2 <= len(data):
+        return None, pos + 2
+    return None, pos
+
+
+def _flv_video(reader: _AudioReader) -> _VideoText:
+    """FLV：标签头 seek，脚本标签 AMF0 抽字幕。"""
+    video = _VideoText()
+    header = reader.read_at(0, 13)
+    if len(header) < 13 or header[:3] != b"FLV":
+        return video
+    data_offset = int.from_bytes(header[5:9], "big")
+    pos = max(data_offset, 9) + 4
+    scanned = 0
+    while pos + 11 <= reader.size and scanned < _MAX_VIDEO_SCAN:
+        scanned += 1
+        tag_header = reader.read_at(pos, 11)
+        if len(tag_header) < 11:
+            break
+        tag_type = tag_header[0] & 0x1F
+        size = int.from_bytes(tag_header[1:4], "big")
+        payload = pos + 11
+        if tag_type == 18 and size <= _MAX_VIDEO_META_BYTES:
+            data = reader.read_at(payload, size)
+            event, cursor = _amf0_value(data, 0)
+            value, _cursor = _amf0_value(data, cursor)
+            if isinstance(event, str) and isinstance(value, dict):
+                if event == "onMetaData":
+                    title = value.get("title")
+                    if isinstance(title, str) and title.strip():
+                        video.header = title.strip()
+                    description = value.get("description")
+                    if isinstance(description, str) and description.strip():
+                        if not video.description:
+                            video.description = _audio_plain_lines(description)
+                elif event in ("onTextData", "onCaption", "onCaptions"):
+                    text = value.get("text") or value.get("caption")
+                    if isinstance(text, str):
+                        _video_add_lines(video.subtitles, _video_cue_lines(text))
+                elif event == "onCuePoint":
+                    name = value.get("name")
+                    if isinstance(name, str) and name.strip():
+                        video.chapters.append(name.strip())
+        pos = payload + size + 4
+    return video
+
+
+_ASF_SCRIPT_COMMAND = bytes.fromhex("301afb1e620bd011a39b00a0c90348f6")
+
+
+def _asf_video(reader: _AudioReader) -> _VideoText:
+    """WMV/ASF：头对象脚本命令 CAPTION 抽字幕，
+    内容描述/WM/Lyrics 兜底（同音频口径）。"""
+    video = _VideoText()
+    tag = _asf_tag(reader)
+    if tag is not None:
+        video.header = " - ".join(part for part in (tag.title, tag.artist) if part)
+        video.description = tag.lyrics or tag.description
+    header = reader.read_at(0, 30)
+    if len(header) < 30 or header[:16] != bytes.fromhex(
+        "3026b2758e66cf11a6d900aa0062ce6c"
+    ):
+        return video
+    header_size = int.from_bytes(header[16:24], "little")
+    if header_size > _MAX_AUDIO_TAG_BYTES:
+        return video
+    data = reader.read_at(30, header_size - 30)
+    pos = 0
+    while pos + 24 <= len(data):
+        guid = data[pos : pos + 16]
+        size = int.from_bytes(data[pos + 16 : pos + 24], "little")
+        if size < 24:
+            break
+        payload = data[pos + 24 : pos + size]
+        if guid == _ASF_SCRIPT_COMMAND and len(payload) >= 24:
+            cursor = 20  # 保留 GUID + 保留 DWORD
+            if cursor + 4 <= len(payload):
+                command_count = int.from_bytes(payload[cursor : cursor + 2], "little")
+                type_count = int.from_bytes(payload[cursor + 2 : cursor + 4], "little")
+                cursor += 4
+                types: list[str] = []
+                for _ in range(min(type_count, _MAX_VIDEO_ENTRIES)):
+                    if cursor + 2 > len(payload):
+                        break
+                    name_len = int.from_bytes(payload[cursor : cursor + 2], "little")
+                    cursor += 2
+                    types.append(_asf_utf16(payload[cursor : cursor + name_len]))
+                    cursor += name_len
+                timed: list[tuple[int, int, str]] = []
+                for sequence in range(min(command_count, _MAX_VIDEO_ENTRIES)):
+                    if cursor + 8 > len(payload):
+                        break
+                    stamp = int.from_bytes(payload[cursor : cursor + 4], "little")
+                    type_index = int.from_bytes(
+                        payload[cursor + 4 : cursor + 6], "little"
+                    )
+                    command_len = int.from_bytes(
+                        payload[cursor + 6 : cursor + 8], "little"
+                    )
+                    cursor += 8
+                    command = _asf_utf16(payload[cursor : cursor + command_len])
+                    cursor += command_len
+                    if (
+                        type_index < len(types)
+                        and types[type_index].upper() == "CAPTION"
+                        and command
+                    ):
+                        timed.append((stamp, sequence, command))
+                timed.sort(key=lambda item: (item[0], item[1]))
+                for _stamp, _seq, command in timed:
+                    if not _video_add_lines(video.subtitles, _video_cue_lines(command)):
+                        break
+        pos += size
+    return video
+
+
+def _video_lines(document: Path) -> list[str]:
+    """按后缀分发到视频容器解析 → 正文行。"""
+    suffix = document.suffix.lower()
+    try:
+        handle = open_regular_file(document, "rb")
+    except OSError:
+        return []
+    with handle:
+        reader = _AudioReader(handle, os.fstat(handle.fileno()).st_size)
+        if suffix in (".mp4", ".m4v", ".mov", ".qt", ".f4v", ".3gp", ".3g2"):
+            video = _mp4_video(reader)
+        elif suffix in (".mkv", ".webm"):
+            video = _mkv_video(reader)
+        elif suffix in (".avi", ".divx"):
+            video = _avi_video(reader)
+        elif suffix == ".flv":
+            video = _flv_video(reader)
+        elif suffix in (".wmv", ".asf"):
+            video = _asf_video(reader)
+        else:
+            return []
+    return _video_body(video)
+
+
+def _expand_video(document: Path) -> list[tuple[str, str]]:
+    """展开视频内嵌字幕 → [(text, URL)]。
+
+    与音频同缓存口径（ADR-920）：字幕抽成单
+    个纯文本 .txt 进 typetype-import-video
+    缓存；只 seek 走容器结构、音视频数据从
+    不读入，位图字幕/私有数据不进正文。坏文
+    件/无字幕章节简介回 []，调用方按空包承
+    接。只读本地文件。
+    """
+    if document.suffix.lower() not in VIDEO_SUFFIXES:
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-video")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "视频", _video_lines(document))
 
 
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
@@ -13692,6 +14737,16 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_audio(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(VIDEO_SUFFIXES):
+            # ADR-920：视频内嵌字幕抽成单个
+            # 文本进文本组（占原文件在队列中
+            # 的位置）；不存在的无从展开、不
+            # 按后缀照收（同电子书）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_video(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
