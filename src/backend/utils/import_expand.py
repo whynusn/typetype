@@ -336,6 +336,20 @@ model、结构区封顶、7 天自清），顶点/
 期/文件名不进正文，只有标题不冒充，压
 缩包内成员同嵌套先例不递归，不引入新
 依赖。
+
+设计稿文字展开（ADR-923）：.sketch/
+.xd 是 zip 容器装 JSON 图层树、.bmml
+是 Balsamiq XML 线框图，界面文案（按
+钮/标题/说明）此前全路不认——设计稿在
+手边却只能在设计软件里逐条复制。抽单
+个 .txt 进同一缓存口径（typetype-
+import-design、成员合计封顶、7 天自
+清），页面/画板名作小节行、界面文字
+为正文，图层名/样式/图片数据从不读
+入，顶层四路、文本对话框、文件夹内成
+员都认；只有小节行不冒充，压缩包内成
+员同嵌套先例不递归，.fig 等专有二进
+制不认、不引入新依赖。
 """
 
 import base64
@@ -772,6 +786,15 @@ MODEL_SUFFIXES = (
     ".usda",
     ".usdz",
 )
+# 设计稿后缀（ADR-923）：.sketch/.xd 是
+# zip 容器装 JSON 图层树（页面/画板/
+# 文字图层）、.bmml 是 Balsamiq XML 线
+# 框图，均装界面文案，stdlib zipfile/
+# 有界 JSON/ElementTree 零依赖抽纯文
+# 本。图层名/样式/坐标/图片数据从不
+# 读；.fig/.ai/.indd 专有二进制与
+# .bmpr 数据库形不认。
+DESIGN_SUFFIXES = (".sketch", ".xd", ".bmml")
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -1133,6 +1156,13 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 口径展开，抽出的名称占原文
                 # 件位置。
                 for member_kind, member_url in _expand_model(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(DESIGN_SUFFIXES):
+                # ADR-923：夹内设计稿同顶层口径
+                # 展开，抽出的界面文字占原文件
+                # 位置。
+                for member_kind, member_url in _expand_design(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -16478,6 +16508,308 @@ def _expand_model(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "模型", _model_lines(document))
 
 
+# ---- 设计稿文字展开（ADR-923） ----
+
+# entered 是同步判定：.sketch/.xd 是 zip 容
+# 器装 JSON 图层树，页面/画板成员合计封顶
+# 64MiB，图片/预览成员从不读；.bmml 是
+# XML 线框图整读封顶 64MiB。只抽人写的界
+# 面文字（Sketch attributedString 与文字
+# 覆盖、XD rawText、Balsamiq 控件 text），
+# 页面/画板名作小节行；图层名（Rectangle
+# 12 之类自动名）、样式/坐标/字体名从不进
+# 正文，隐藏图层不进；只有页面/画板名、
+# 没有界面文字时不冒充。
+_MAX_DESIGN_TEXT_CHARS = 16_000_000
+_MAX_DESIGN_ENTRIES = 100_000
+_MAX_DESIGN_SCAN = 1_000_000
+
+# 软件自动生成的页面/画板名不是内容（同图
+# 表 frame 默认名口径）：命中即跳过小节行。
+_DESIGN_GENERIC_NAME = re.compile(
+    r"(?i)^(page|artboard|symbols|页面|画板)[\s\-\u2013\u2014]*\d*$"
+)
+
+
+class _DesignText:
+    """一处设计稿抽出的文字（多处合并去重）。"""
+
+    __slots__ = ("has_text", "lines", "seen", "total")
+
+    def __init__(self) -> None:
+        self.lines: list[str] = []
+        self.seen: set[str] = set()
+        self.has_text = False
+        self.total = 0
+
+    def _add(self, text: str, *, is_text: bool) -> None:
+        for line in _design_lines_of(text):
+            if is_text:
+                self.has_text = True
+            if line in self.seen:
+                continue
+            if len(self.lines) >= _MAX_DESIGN_ENTRIES:
+                return
+            if self.total >= _MAX_DESIGN_TEXT_CHARS:
+                return
+            self.seen.add(line)
+            self.lines.append(line)
+            self.total += len(line)
+
+    def add_heading(self, name: object) -> None:
+        if not isinstance(name, str):
+            return
+        cleaned = name.replace("\x00", " ").strip()
+        if not cleaned or _DESIGN_GENERIC_NAME.match(cleaned):
+            return
+        self._add(cleaned, is_text=False)
+
+    def add_text(self, text: object) -> None:
+        if isinstance(text, str):
+            self._add(text, is_text=True)
+
+    def body(self) -> list[str]:
+        """设计稿文字 → 正文行；只有小节行回空。"""
+        return self.lines if self.has_text else []
+
+
+def _design_lines_of(text: str) -> list[str]:
+    """多行界面文字 → 行（去空行、封顶）。"""
+    lines: list[str] = []
+    total = 0
+    normalized = text.replace("\r\n", "\n").replace("\r", "\n")
+    for raw in normalized.split("\n"):
+        line = raw.replace("\x00", " ").strip()
+        if not line:
+            continue
+        lines.append(line)
+        total += len(line)
+        if len(lines) >= _MAX_DESIGN_ENTRIES:
+            break
+        if total >= _MAX_DESIGN_TEXT_CHARS:
+            break
+    return lines
+
+
+def _design_json(data: bytes) -> object:
+    """设计稿 JSON 成员 → 对象，坏了回 None。"""
+    try:
+        return bounded_json_loads(data.decode("utf-8-sig"))
+    except (ValueError, UnicodeDecodeError):
+        return None
+
+
+def _sketch_walk(design: _DesignText, root: object, budget: list[int]) -> None:
+    """Sketch 页面图层树 → 文字（迭代前序）。
+
+    page/artboard/symbolMaster 名作小节行，
+    text 图层的 attributedString.string 与
+    symbolInstance 的文字覆盖（overrideName
+    带 string、value 是字符串）作正文；隐藏
+    图层整棵跳过，图层名本身不进正文。
+    """
+    stack = [root]
+    while stack:
+        if budget[0] <= 0:
+            return
+        budget[0] -= 1
+        node = stack.pop()
+        if not isinstance(node, dict):
+            continue
+        if node.get("isVisible") is False:
+            continue
+        kind = node.get("_class")
+        if kind in ("page", "artboard", "symbolMaster"):
+            design.add_heading(node.get("name"))
+        attributed = node.get("attributedString")
+        if isinstance(attributed, dict):
+            design.add_text(attributed.get("string"))
+        overrides = node.get("overrides")
+        if isinstance(overrides, list):
+            for override in overrides:
+                if not isinstance(override, dict):
+                    continue
+                name = override.get("overrideName")
+                if isinstance(name, str) and "string" in name.lower():
+                    design.add_text(override.get("value"))
+        layers = node.get("layers")
+        if isinstance(layers, list):
+            stack.extend(reversed(layers))
+
+
+def _sketch_design(bundle: zipfile.ZipFile) -> _DesignText:
+    """Sketch 包 → 文字（document.json 页面序）。
+
+    页面序按 document.json 的 pages 引用，
+    缺失/损坏时回落 pages/*.json 自然序；
+    images/previews 等成员从不读。
+    """
+    design = _DesignText()
+    budget = _MAX_ZIP_TOTAL_BYTES
+    names: list[str] = []
+    document_data = _epub_member_bytes(bundle, "document.json", budget)
+    if document_data is not None:
+        budget -= len(document_data)
+        document = _design_json(document_data)
+        if isinstance(document, dict):
+            pages = document.get("pages")
+            if isinstance(pages, list):
+                for page in pages:
+                    if isinstance(page, dict):
+                        ref = page.get("_ref")
+                        if isinstance(ref, str) and ref:
+                            names.append(ref + ".json")
+    if not names:
+        names = sorted(
+            (
+                _zip_member_name(info)
+                for info in bundle.infolist()
+                if _zip_member_name(info).startswith("pages/")
+                and _zip_member_name(info).lower().endswith(".json")
+            ),
+            key=natural_sort_key,
+        )
+    scan = [_MAX_DESIGN_SCAN]
+    for name in names:
+        if budget <= 0:
+            break
+        data = _epub_member_bytes(bundle, name, budget)
+        if data is None:
+            continue
+        budget -= len(data)
+        _sketch_walk(design, _design_json(data), scan)
+    return design
+
+
+def _xd_walk(design: _DesignText, root: object, budget: list[int]) -> None:
+    """XD graphicContent 节点树 → 文字。
+
+    artboard 名作小节行，text 节点的
+    text.rawText 作正文；隐藏节点整棵跳
+    过，节点名/样式/坐标不进正文。
+    """
+    stack = [root]
+    while stack:
+        if budget[0] <= 0:
+            return
+        budget[0] -= 1
+        node = stack.pop()
+        if not isinstance(node, dict):
+            continue
+        if node.get("visible") is False:
+            continue
+        if node.get("type") == "artboard":
+            design.add_heading(node.get("name"))
+        text = node.get("text")
+        if isinstance(text, dict):
+            design.add_text(text.get("rawText"))
+        elif isinstance(text, str) and node.get("type") == "text":
+            design.add_text(text)
+        children = node.get("children")
+        if isinstance(children, list):
+            stack.extend(reversed(children))
+
+
+def _xd_design(bundle: zipfile.ZipFile) -> _DesignText:
+    """XD 包 → 文字（画板序 + 组件库殿后）。
+
+    artwork/*/graphics/graphicContent.agc
+    按自然序，resources 的组件库同口径殿
+    后（去重合并）；图片/交互成员从不读。
+    """
+    design = _DesignText()
+    budget = _MAX_ZIP_TOTAL_BYTES
+    members = sorted(
+        (
+            _zip_member_name(info)
+            for info in bundle.infolist()
+            if _zip_member_name(info).lower().endswith("/graphiccontent.agc")
+        ),
+        key=lambda name: (name.startswith("resources/"), natural_sort_key(name)),
+    )
+    scan = [_MAX_DESIGN_SCAN]
+    for name in members:
+        if budget <= 0:
+            break
+        data = _epub_member_bytes(bundle, name, budget)
+        if data is None:
+            continue
+        budget -= len(data)
+        _xd_walk(design, _design_json(data), scan)
+    return design
+
+
+def _bmml_design(data: bytes) -> _DesignText:
+    """Balsamiq .bmml 线框图 → 控件文字。
+
+    controlProperties 的 text/label 作正
+    文；Balsamiq 把换行等写成 %0A 形百分号
+    编码，命中才解（字面 % 不动）。带
+    DOCTYPE 拒绝（防实体膨胀，同办公口径）。
+    """
+    design = _DesignText()
+    if b"<!DOCTYPE" in data[:4096]:
+        return design
+    try:
+        root = ElementTree.fromstring(data)
+    except ElementTree.ParseError:
+        return design
+    scanned = 0
+    for element in root.iter():
+        scanned += 1
+        if scanned > _MAX_DESIGN_SCAN:
+            break
+        if _local_tag(element.tag) not in ("text", "label"):
+            continue
+        value = "".join(element.itertext())
+        if re.search(r"%0[0-9A-Fa-f]|%20", value):
+            value = unquote(value)
+        design.add_text(value)
+    return design
+
+
+def _design_lines(document: Path) -> list[str]:
+    """一份设计稿 → 界面文字行（坏文件回空）。"""
+    suffix = document.suffix.lower()
+    if suffix == ".bmml":
+        try:
+            data = read_bytes_limited(document, _MAX_ZIP_MEMBER_BYTES)
+        except OSError:
+            return []
+        return _bmml_design(data).body()
+    try:
+        bundle = zipfile.ZipFile(document)
+    except (OSError, zipfile.BadZipFile):
+        return []
+    with bundle:
+        if suffix == ".sketch":
+            return _sketch_design(bundle).body()
+        if suffix == ".xd":
+            return _xd_design(bundle).body()
+    return []
+
+
+def _expand_design(document: Path) -> list[tuple[str, str]]:
+    """展开设计稿界面文字 → [(text, URL)]。
+
+    与模型同缓存口径（ADR-923）：页面/画
+    板名与界面文字抽成单个纯文本 .txt 进
+    typetype-import-design 缓存；图层名/
+    样式/图片数据从不读入。坏文件/只有小
+    节行回 []，调用方按空包承接。只读本
+    地文件。
+    """
+    if document.suffix.lower() not in DESIGN_SUFFIXES:
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-design")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "设计稿", _design_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -16927,6 +17259,16 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_model(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(DESIGN_SUFFIXES):
+            # ADR-923：设计稿界面文字抽成单个
+            # 文本进文本组（占原文件在队列中
+            # 的位置）；不存在的无从展开、不
+            # 按后缀照收（同电子书）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_design(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
