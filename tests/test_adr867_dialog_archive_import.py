@@ -22,7 +22,7 @@ from src.backend.utils.import_expand import file_url_to_path
 
 ROOT = Path(__file__).resolve().parents[1]
 BRIDGE = ROOT / "src/backend/presentation/bridge.py"
-ARCHIVE_PATTERNS = "*.zip *.tar *.tar.gz *.tgz *.tar.bz2 *.tbz2 *.tbz *.tar.xz *.txz *.zipx *.jar *.war *.ear *.aar *.apk *.ipa *.whl *.egg *.nupkg *.vsix *.xpi *.crx *.oxt *.appx *.msix *.alfredworkflow *.box *.crate *.deb *.rpm"
+ARCHIVE_PATTERNS = "*.zip *.tar *.tar.gz *.tgz *.tar.bz2 *.tbz2 *.tbz *.tar.xz *.txz *.zipx *.jar *.war *.ear *.aar *.apk *.ipa *.whl *.egg *.nupkg *.vsix *.xpi *.crx *.oxt *.appx *.msix *.alfredworkflow *.box *.crate *.deb *.rpm *.iso"
 
 
 def _build_bridge():

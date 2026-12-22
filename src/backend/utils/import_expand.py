@@ -932,6 +932,13 @@ PLATFORM_SUFFIXES = (
 # 脚本从不读、不执行；zstd 载荷无 stdlib 解码
 # 不认；.msi/.dmg/.pkg/.snap 专有容器不认。
 PACKAGE_SUFFIXES = (".deb", ".rpm")
+# ISO 镜像后缀（ADR-930）：.iso 是 ISO9660 容器
+# （主卷 8.3 名 + Rock Ridge 长名，或 Joliet
+# UCS-2 长名），装 README/许可文本与字体，
+# 手写有界目录记录解析零依赖收文本/字体/快照
+# 成员。引导镜像从不读、不执行；纯 UDF 镜像、
+# .dmg/.img 等专有镜像不认。
+ISO_SUFFIXES = (".iso",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -1335,6 +1342,13 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 径展开，成员占安装包在夹内排序
                 # 中的位置，扫描共用预算。
                 for member_kind, member_url in _expand_package(path, budget):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(ISO_SUFFIXES):
+                # ADR-930：夹内 ISO 镜像同顶层口径
+                # 展开，成员占镜像在夹内排序中的
+                # 位置，扫描共用预算。
+                for member_kind, member_url in _expand_iso(path, budget):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -1928,6 +1942,275 @@ def _expand_package(package: Path, budget: list[int]) -> list[tuple[str, str]]:
             lzma.LZMAError,
             zlib.error,
         ):
+            return []
+    if not extracted:
+        return []
+    extracted.sort(
+        key=lambda item: (len(item[1]) - 1, natural_sort_key("/".join(item[1])))
+    )
+    return [(kind, cache.joinpath(*parts).as_uri()) for kind, parts in extracted]
+
+
+# ---- ISO 镜像展开（ADR-930） ----
+
+# ISO9660 逻辑扇区固定 2048（CD/DVD 镜像口径）；
+# 成员深度同系统包放宽到 8 层（pool/main/<首字母>/
+# <包>/<文件> 一类发行版镜像路径已 4 层起）。
+_ISO_SECTOR = 2048
+_ISO_MAX_DEPTH = 8
+# 单目录记录区读入封顶：预算 4096 条记录先到顶，
+# 超大目录只扫前部，不整段读入内存。
+_ISO_MAX_DIR_BYTES = 32 * 1024 * 1024
+
+
+def _iso_both32(data: bytes, offset: int) -> int | None:
+    """ISO both-endian 32 位（小端+大端须一致）。"""
+    if offset + 8 > len(data):
+        return None
+    little = int.from_bytes(data[offset : offset + 4], "little")
+    big = int.from_bytes(data[offset + 4 : offset + 8], "big")
+    return little if little == big else None
+
+
+def _iso_both16(data: bytes, offset: int) -> int | None:
+    """ISO both-endian 16 位（小端+大端须一致）。"""
+    if offset + 4 > len(data):
+        return None
+    little = int.from_bytes(data[offset : offset + 2], "little")
+    big = int.from_bytes(data[offset + 2 : offset + 4], "big")
+    return little if little == big else None
+
+
+def _iso_strip_version(name: str) -> str:
+    """剥 ISO9660 版本后缀（README.TXT;1 → README.TXT）。"""
+    head, sep, tail = name.rpartition(";")
+    if sep and head and tail.isdigit():
+        name = head
+    if name.endswith("."):
+        name = name[:-1]
+    return name
+
+
+def _iso_rock_ridge(record: bytes, name_len: int) -> tuple[str | None, bool]:
+    """Rock Ridge 系统区 → (NM 长名, 是否特殊文件)。
+
+    NM 分段续接（CONTINUE 位）拼全；续接要走 CE
+    续接区才补得全的名字回 None（回落 PVD 名，
+    不拿半截名冒充）。SL 符号链接、PX 模式非普通
+    文件/目录（设备/FIFO/socket）标特殊，调用方跳过。
+    """
+    offset = 33 + name_len + (0 if name_len % 2 else 1)
+    name_parts: list[bytes] = []
+    name_complete = False
+    special = False
+    while offset + 4 <= len(record):
+        signature = record[offset : offset + 2]
+        entry_len = record[offset + 2]
+        if entry_len < 4 or offset + entry_len > len(record):
+            break
+        entry = record[offset : offset + entry_len]
+        if signature == b"NM" and entry_len >= 5:
+            flags = entry[4]
+            if flags & 0b110:  # CURRENT/PARENT 不是真名
+                return None, special
+            name_parts.append(entry[5:])
+            name_complete = not flags & 0b001
+        elif signature == b"SL":
+            special = True
+        elif signature == b"PX" and entry_len >= 12:
+            mode = _iso_both32(entry, 4)
+            if mode is not None and mode & 0o170000 not in (0o100000, 0o040000):
+                special = True
+        offset += entry_len
+    if name_parts and name_complete:
+        name = b"".join(name_parts).decode("utf-8", "replace")
+        if name:
+            return name, special
+    return None, special
+
+
+def _iso_record_name(record: bytes, joliet: bool) -> tuple[str, bool] | None:
+    """目录记录 → (名字, 是否特殊文件)；./.. 回 ("", False)。
+
+    Joliet 名 UCS-2 大端；PVD 名优先 Rock Ridge NM
+    长名、回落 8.3 名（剥版本后缀）。名字含路径
+    分隔符的记录不认（成员名不该自带层级）。
+    """
+    name_len = record[32]
+    if name_len < 1 or 33 + name_len > len(record):
+        return None
+    raw_name = record[33 : 33 + name_len]
+    if raw_name in (b"\x00", b"\x01"):
+        return "", False
+    special = False
+    if joliet:
+        if name_len % 2:
+            return None
+        try:
+            name = raw_name.decode("utf-16-be")
+        except UnicodeDecodeError:
+            return None
+        name = name.rstrip("\x00")
+    else:
+        rr_name, special = _iso_rock_ridge(record, name_len)
+        name = rr_name or raw_name.decode("ascii", "replace")
+    name = _iso_strip_version(name)
+    if not name or "/" in name or "\\" in name:
+        return None
+    return name, special
+
+
+def _iso_volume_root(raw, file_size: int) -> tuple[int, int, bool] | None:
+    """卷描述符区 → (根目录 extent, 大小, 是否 Joliet)。
+
+    16 扇区起逐个读描述符（CD001 魔数守卫，普通文件
+    改后缀不冒充）；Joliet 补充卷（UCS-2 转义序列）
+    优先于主卷（长名/中文名不截断），无 Joliet 用
+    主卷 + Rock Ridge。纯 UDF 镜像无 CD001 不认。
+    """
+    primary = None
+    joliet = None
+    for sector in range(16, 64):
+        offset = sector * _ISO_SECTOR
+        if offset + _ISO_SECTOR > file_size:
+            break
+        raw.seek(offset)
+        descriptor = raw.read(_ISO_SECTOR)
+        if len(descriptor) < _ISO_SECTOR:
+            break
+        if descriptor[1:6] != b"CD001" or descriptor[6] != 1:
+            break
+        kind = descriptor[0]
+        if kind == 255:
+            break
+        if kind not in (1, 2):
+            continue
+        if _iso_both16(descriptor, 128) != _ISO_SECTOR:
+            continue
+        root = descriptor[156:190]
+        if len(root) < 34 or root[0] < 34:
+            continue
+        extent = _iso_both32(root, 2)
+        size = _iso_both32(root, 10)
+        if extent is None or size is None or not root[25] & 0x02:
+            continue
+        if kind == 1 and primary is None:
+            primary = (extent, size, False)
+        elif kind == 2 and joliet is None:
+            escapes = descriptor[88:120]
+            if any(mark in escapes for mark in (b"%/@", b"%/C", b"%/E")):
+                joliet = (extent, size, True)
+    return joliet or primary
+
+
+def _iso_members(raw, file_size: int, budget: list[int]):
+    """目录树迭代 → 可收成员 [(parts, kind, size, open_fn)]。
+
+    只收普通文件文本/字体/快照；隐藏/关联/多 extent/
+    交错文件、Rock Ridge 链接与特殊文件跳过；extent
+    越界、目录环（visited）、深度与扫描预算有界。
+    引导目录/El Torito 引导镜像不是成员，不读不执行。
+    """
+    root = _iso_volume_root(raw, file_size)
+    if root is None:
+        return []
+    root_extent, root_size, joliet = root
+    members = []
+    visited: set[int] = set()
+    stack: list[tuple[int, int, tuple[str, ...]]] = [(root_extent, root_size, ())]
+    while stack and budget[0] > 0:
+        extent, size, prefix = stack.pop()
+        if extent in visited or size <= 0:
+            continue
+        visited.add(extent)
+        start = extent * _ISO_SECTOR
+        if start + size > file_size:
+            continue
+        raw.seek(start)
+        data = raw.read(min(size, _ISO_MAX_DIR_BYTES))
+        offset = 0
+        while offset < len(data) and budget[0] > 0:
+            record_len = data[offset]
+            if record_len == 0:
+                # 记录不跨扇区：零长是扇区尾填充。
+                offset += _ISO_SECTOR - offset % _ISO_SECTOR
+                continue
+            if record_len < 34 or offset + record_len > len(data):
+                break
+            record = data[offset : offset + record_len]
+            offset += record_len
+            budget[0] -= 1
+            parsed = _iso_record_name(record, joliet)
+            if parsed is None:
+                continue
+            name, special = parsed
+            if not name or special:
+                continue
+            flags = record[25]
+            # 隐藏/关联文件、多 extent（>4GiB 分段）、
+            # 交错存放都不收（截断/错位内容不冒充）。
+            if flags & 0x85 or record[26] or record[27]:
+                continue
+            entry_extent = _iso_both32(record, 2)
+            entry_size = _iso_both32(record, 10)
+            if entry_extent is None or entry_size is None:
+                continue
+            # 扩展属性记录占 extent 前部若干块，数据在其后。
+            entry_extent += record[1]
+            entry_start = entry_extent * _ISO_SECTOR
+            if entry_start + entry_size > file_size:
+                continue
+            parts = _archive_member_rel("/".join((*prefix, name)), _ISO_MAX_DEPTH)
+            if parts is None:
+                continue
+            if flags & 0x02:
+                if len(prefix) < _ISO_MAX_DEPTH:
+                    stack.append((entry_extent, entry_size, parts))
+                continue
+            kind = _kind_for_name(name)
+            if not kind:
+                continue
+            members.append(
+                (
+                    parts,
+                    kind,
+                    entry_size,
+                    lambda s=entry_start, n=entry_size: _SectionReader(raw, s, n),
+                )
+            )
+    return members
+
+
+def _expand_iso(image: Path, budget: list[int]) -> list[tuple[str, str]]:
+    """展开一个 .iso → [(kind, file_url)]。
+
+    与压缩包同口径（ADR-865/866/929）：只收文本/字体/
+    快照成员，缓存/封顶/排序复用；嵌套包不递归、
+    引导镜像不读不执行。坏镜像、纯 UDF、无可收
+    成员回 []，调用方按空包口径承接。
+    """
+    cache = _zip_cache_dir(image, "typetype-import-iso")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    try:
+        raw = open_regular_file(image, "rb")
+    except OSError:
+        return []
+    with raw:
+        try:
+            file_size = os.fstat(raw.fileno()).st_size
+            members = _iso_members(raw, file_size, budget)
+            members.sort(
+                key=lambda item: (
+                    len(item[0]) - 1,
+                    natural_sort_key("/".join(item[0])),
+                )
+            )
+            extracted = _extract_archive_members(cache, members)
+        except OSError:
             return []
     if not extracted:
         return []
@@ -19123,6 +19406,18 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_package(Path(path), budget):
+                accept(kind, expanded_url, expanded=True)
+                if all_full():
+                    break
+            continue
+        if mode is not None and path.lower().endswith(ISO_SUFFIXES):
+            # ADR-930：ISO 镜像与压缩包同口径展开
+            # （缓存成员占镜像在队列中的位置）；
+            # 不存在的镜像无从展开、不按后缀照
+            # 收（同压缩包）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_iso(Path(path), budget):
                 accept(kind, expanded_url, expanded=True)
                 if all_full():
                     break

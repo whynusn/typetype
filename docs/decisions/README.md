@@ -946,6 +946,7 @@
 | 927 | [平台条目文字抽文本导入](./927-platform-text-import.md) | 2026-12-22 | accepted |
 | 928 | [容器包变体成员导入](./928-container-package-import.md) | 2026-12-22 | accepted |
 | 929 | [系统安装包成员导入](./929-system-package-import.md) | 2026-12-22 | accepted |
+| 930 | [ISO 镜像成员导入](./930-iso-image-import.md) | 2026-12-22 | accepted |
 
 ---
 

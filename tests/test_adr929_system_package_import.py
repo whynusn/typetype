@@ -317,7 +317,7 @@ def test_package_inside_archive_not_recursive(tmp_path):
 
 
 def test_excluded_installers_stay_unrecognized(tmp_path):
-    for suffix in (".msi", ".dmg", ".pkg", ".snap", ".appimage", ".iso"):
+    for suffix in (".msi", ".dmg", ".pkg", ".snap", ".appimage"):
         package = tmp_path / f"probe{suffix}"
         with zipfile.ZipFile(package, "w") as bundle:
             bundle.writestr("readme.txt", "中文正文\n")
