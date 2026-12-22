@@ -113,6 +113,7 @@ from .import_expand import (
     XDXF_SUFFIXES,
     TBX_SUFFIXES,
     TEI_SUFFIXES,
+    DITA_SUFFIXES,
     NOTEBOOK_SUFFIXES,
     OFD_SUFFIXES,
     OUTLINE_SUFFIXES,
@@ -319,7 +320,8 @@ def usage_text(version: str) -> str:
         "  XDXF 词典 .xdxf/.xdxf.dz 抽词条与释义为文本\n"
         "  （至多 20 个）、\n"
         "  TBX 术语库 .tbx 抽术语与释义为文本（至多 20 个）、\n"
-        "  TEI 学术文本 .tei 抽题名与正文为文本（至多 20 个）\n"
+        "  TEI 学术文本 .tei 抽题名与正文为文本（至多 20 个）、\n"
+        "  DITA 技术文档 .dita/.ditamap 抽题名与正文为文本（至多 20 个）\n"
         "  （路径或 file 地址），启动后按拖放同路分组导入；也可给\n"
         "  仓库订阅链接（GitHub/Gitee/GitLab 仓库或 ott-repo.json\n"
         "  地址，至多 20 个），启动后逐个打开添加订阅并预览，\n"
@@ -1115,6 +1117,20 @@ def _open_arg_kind(
                 "没有正文的文本读不出文字）"
             )
         return "tei", None
+    if lowered.endswith(DITA_SUFFIXES):
+        # ADR-943：DITA 技术文档与 TEI
+        # 同口径预扫分类单点，无文字/
+        # 坏文件明说退出。
+        document = Path(path)
+        if not document.is_absolute():
+            document = document.resolve()
+        if not classify_import_urls([document.as_uri()]):
+            return "", (
+                f"DITA 技术文档里没有可导入的文本: {_echo(arg)}"
+                "（抽题名与正文，损坏或只有题名"
+                "没有正文的文档读不出文字）"
+            )
+        return "dita", None
     if lowered.endswith(PACKAGE_SUFFIXES):
         # ADR-929：系统安装包与压缩包同口径预
         # 扫分类单点，坏包/无可收成员明说退出。
@@ -1327,6 +1343,7 @@ def evaluate_cli_args(
                 "xdxf",
                 "tbx",
                 "tei",
+                "dita",
             )
             else MAX_OPEN_REPOS
             if kind == "repo"
@@ -1452,6 +1469,8 @@ def evaluate_cli_args(
                 if kind == "tbx"
                 else "TEI 学术文本"
                 if kind == "tei"
+                else "DITA 技术文档"
+                if kind == "dita"
                 else _KIND_LABELS[kind]
             )
             return _error(

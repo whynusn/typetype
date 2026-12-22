@@ -1060,6 +1060,18 @@ TBX_SUFFIXES = (".tbx",)
 # 题外不进正文。.tei.xml 仍走 .xml 结
 # 构化口径，不在此列。
 TEI_SUFFIXES = (".tei",)
+# DITA 技术文档后缀（ADR-943）：.dita
+# 是 OASIS DITA 主题（topic/concept/
+# task/reference/glossentry 等，技术写
+# 作与产品文档通用），.ditamap 是其地
+# 图（bookmap 同形，topicref 组织主
+# 题），stdlib ElementTree 有界解析零
+# 依赖抽纯文本。判定一律
+# name.lower().endswith；根不是 DITA
+# 主题/地图（含 class 特化形）不认，
+# prolog 元数据与 related-links 导航
+# 不进正文，topicref 外链主题不跟随。
+DITA_SUFFIXES = (".dita", ".ditamap")
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -1552,6 +1564,13 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 口径展开，抽出的正文占原文件
                 # 位置。
                 for member_kind, member_url in _expand_tei(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(DITA_SUFFIXES):
+                # ADR-943：夹内 DITA 文档同顶
+                # 层口径展开，抽出的正文占原文
+                # 件位置。
+                for member_kind, member_url in _expand_dita(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -22958,6 +22977,362 @@ def _expand_tei(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "学术文本", _tei_lines(document))
 
 
+# ---- DITA 技术文档展开（ADR-943） ----
+
+# entered 是同步判定：行、字数与扫描字
+# 节全封顶（同 TEI 10 万行/1600 万字/
+# 64MiB），大文档只取前部。XML 整份解
+# 析，超封顶整份拒绝不猜（同 TEI 口
+# 径）；根不是 DITA 主题/地图、ENTITY
+# 声明拒绝（同大纲口径防实体膨胀）。
+# 主题形（topic/concept/task/
+# reference/glossentry/glossgroup/
+# troubleshooting 等，含 class 带
+# topic/topic 的特化根）：根 title 作
+# 卷首，shortdesc/abstract 与 body 各
+# 块（p/li/note/cmd/info/dt/dd/
+# glossdef 等各成一行，表格 row 的
+# entry 以制表符连，codeblock/pre/
+# lines 保行）按文档序出，嵌套主题同
+# 口径续走；prolog 元数据、titlealts
+# 备选题名、related-links 导航、
+# indexterm 索引词、draft-comment/
+# required-cleanup 编辑标记、fn 脚
+# 注、foreign/unknown 外来内容、图片
+# 与 alt 不进正文，xref/link 只留链
+# 文不带 href，menucascade 菜单链以
+# 「 > 」连。地图形（map/bookmap，含
+# class 带 map/map 的特化根）：根
+# title/booktitle 作卷首，topicref/
+# topichead/chapter 等引用只出
+# navtitle 与 topicmeta 的 shortdesc
+# （外链主题文件不跟随、不递归，同包
+# 内不递归口径），keydef 键定义与
+# reltable 关系表、bookmeta 与书单不
+# 进正文。只有卷首题名没有正文/引用题
+# 名不认（同 TEI）；块序保真不去重。
+_MAX_DITA_LINES = 100_000
+_MAX_DITA_TEXT_CHARS = 16_000_000
+_MAX_DITA_SCAN_BYTES = 64 * 1024 * 1024
+_DITA_TOPIC_ROOTS = frozenset(
+    {
+        "topic",
+        "concept",
+        "task",
+        "reference",
+        "glossentry",
+        "glossgroup",
+        "troubleshooting",
+        "machinerytask",
+        "learningcontent",
+        "learningoverview",
+        "learningassessment",
+        "learningsummary",
+        "learningplan",
+    }
+)
+_DITA_MAP_ROOTS = frozenset({"map", "bookmap", "subjectscheme", "classificationmap"})
+_DITA_BLOCKS = frozenset(
+    {
+        "title",
+        "shortdesc",
+        "abstract",
+        "p",
+        "li",
+        "note",
+        "cmd",
+        "info",
+        "stepresult",
+        "choice",
+        "dt",
+        "dd",
+        "pt",
+        "pd",
+        "glossterm",
+        "glossdef",
+        "desc",
+        "lq",
+    }
+)
+_DITA_PRE = frozenset({"codeblock", "pre", "lines", "msgblock", "screen"})
+_DITA_REFS = frozenset(
+    {
+        "topicref",
+        "topichead",
+        "topicgroup",
+        "chapter",
+        "appendix",
+        "part",
+        "mapref",
+        "glossref",
+        "subjectdef",
+    }
+)
+_DITA_SKIP = frozenset(
+    {
+        "prolog",
+        "titlealts",
+        "related-links",
+        "indexterm",
+        "indextermref",
+        "draft-comment",
+        "required-cleanup",
+        "fn",
+        "foreign",
+        "unknown",
+        "image",
+        "object",
+        "data",
+        "data-about",
+        "glossalt",
+        "bookmeta",
+        "reltable",
+        "keydef",
+        "topicmeta",
+        "toc",
+        "indexlist",
+        "glossarylist",
+        "tablelist",
+        "figurelist",
+        "booklist",
+        "abbrevlist",
+        "bibliolist",
+        "trademarklist",
+        "anchorref",
+        "navref",
+    }
+)
+
+
+def _dita_clean(text: str, *, attr: bool = False) -> str:
+    """空白压成单空格；正文里汉字间折行空格去掉。
+
+    属性值（navtitle）与汉字/英文间的作者
+    空格保留（同 TEI 清洗的收窄口径：
+    DITA 是作者排版源，空格多为有意）。
+    """
+    collapsed = " ".join(text.split())
+    if attr:
+        return collapsed
+    out: list[str] = []
+    for index, char in enumerate(collapsed):
+        if char == " " and out and index + 1 < len(collapsed):
+            before, after = out[-1], collapsed[index + 1]
+
+            def cjk(value: str) -> bool:
+                return (
+                    "\u3400" <= value <= "\u9fff"
+                    or "\uf900" <= value <= "\ufaff"
+                    or "\u3040" <= value <= "\u30ff"
+                    or "\uac00" <= value <= "\ud7af"
+                )
+
+            if (
+                (cjk(before) and cjk(after))
+                or after in "，。；：、？！）】」』·…"
+                or before in "（【「『"
+            ):
+                continue
+        out.append(char)
+    return "".join(out)
+
+
+def _dita_inline(node: ElementTree.Element) -> str:
+    """块内行内文字（元数据/导航/嵌套块不进）。"""
+    parts: list[str] = []
+
+    def collect(current: ElementTree.Element) -> None:
+        if current.text:
+            parts.append(current.text)
+        for child in current:
+            tag = _local_tag(child.tag).lower()
+            if (
+                tag in _DITA_SKIP
+                or tag in _DITA_BLOCKS
+                or tag in _DITA_PRE
+                or tag in _DITA_REFS
+                or tag in ("row", "strow", "sthead")
+            ):
+                pass
+            elif tag == "menucascade":
+                labels = [
+                    _dita_inline(item)
+                    for item in child
+                    if _local_tag(item.tag).lower() == "uicontrol"
+                ]
+                parts.append(" > ".join(label for label in labels if label))
+            else:
+                collect(child)
+            if child.tail:
+                parts.append(child.tail)
+
+    collect(node)
+    return _dita_clean("".join(parts))
+
+
+def _dita_cell_text(node: ElementTree.Element) -> str:
+    """表格格文字（格内块以空格连，不丢段）。"""
+    parts = [_dita_inline(node)]
+    for child in node:
+        tag = _local_tag(child.tag).lower()
+        if tag in _DITA_SKIP:
+            continue
+        if tag in _DITA_BLOCKS or tag in _DITA_PRE or _dita_has_block(child):
+            parts.append(_dita_cell_text(child))
+    return _dita_clean(" ".join(part for part in parts if part))
+
+
+def _dita_has_block(node: ElementTree.Element) -> bool:
+    """子树里有没有块/表格行/引用（跳过元数据）。"""
+    for child in node:
+        tag = _local_tag(child.tag).lower()
+        if tag in _DITA_SKIP:
+            continue
+        if (
+            tag in _DITA_BLOCKS
+            or tag in _DITA_PRE
+            or tag in _DITA_REFS
+            or tag in ("row", "strow", "sthead")
+            or _dita_has_block(child)
+        ):
+            return True
+    return False
+
+
+def _dita_lines(document: Path) -> list[str]:
+    """一份 DITA 文档 → 题名与正文行（坏文件回空）。"""
+    try:
+        data = read_bytes_limited(document, _MAX_DITA_SCAN_BYTES)
+    except OSError:
+        return []
+    root = _parse_outline_xml(data)
+    if root is None:
+        return []
+    root_tag = _local_tag(root.tag).lower()
+    class_tokens = (root.get("class") or "").split()
+    is_map = root_tag in _DITA_MAP_ROOTS or "map/map" in class_tokens
+    if not is_map and root_tag not in _DITA_TOPIC_ROOTS:
+        if "topic/topic" not in class_tokens:
+            return []
+    lines: list[str] = []
+    total = 0
+    has_body = False
+
+    def add(line: str, *, body: bool) -> bool:
+        nonlocal total, has_body
+        if not line:
+            return True
+        if len(lines) >= _MAX_DITA_LINES:
+            return False
+        if total + len(line) > _MAX_DITA_TEXT_CHARS:
+            return False
+        lines.append(line)
+        total += len(line)
+        has_body = has_body or body
+        return True
+
+    def ref_lines(node: ElementTree.Element) -> bool:
+        nav = _dita_clean(node.get("navtitle") or "", attr=True)
+        short = ""
+        for child in node:
+            if _local_tag(child.tag).lower() != "topicmeta":
+                continue
+            for meta in child:
+                meta_tag = _local_tag(meta.tag).lower()
+                if meta_tag == "navtitle" and not nav:
+                    nav = _dita_inline(meta)
+                elif meta_tag == "linktext" and not nav:
+                    nav = _dita_inline(meta)
+                elif meta_tag == "shortdesc" and not short:
+                    short = _dita_inline(meta)
+        if not add(nav, body=True):
+            return False
+        if short and short != nav and not add(short, body=True):
+            return False
+        for child in node:
+            if not walk(child):
+                return False
+        return True
+
+    def walk(node: ElementTree.Element) -> bool:
+        tag = _local_tag(node.tag).lower()
+        if tag in _DITA_SKIP:
+            return True
+        if tag in _DITA_REFS:
+            return ref_lines(node)
+        if tag in ("row", "strow", "sthead"):
+            cells = [
+                _dita_cell_text(cell)
+                for cell in node
+                if _local_tag(cell.tag).lower() in ("entry", "stentry")
+            ]
+            return add("\t".join(cell for cell in cells if cell), body=True)
+        if tag in _DITA_PRE:
+            for raw in "".join(node.itertext()).splitlines():
+                if not add(raw.strip(), body=True):
+                    return False
+            return True
+        if tag in _DITA_BLOCKS:
+            if not add(_dita_inline(node), body=tag != "glossterm"):
+                return False
+            for child in node:
+                child_tag = _local_tag(child.tag).lower()
+                if (
+                    child_tag in _DITA_BLOCKS
+                    or child_tag in _DITA_PRE
+                    or child_tag in _DITA_REFS
+                    or child_tag in ("row", "strow", "sthead")
+                    or _dita_has_block(child)
+                ) and not walk(child):
+                    return False
+            return True
+        if not _dita_has_block(node):
+            return add(_dita_inline(node), body=True)
+        for child in node:
+            if not walk(child):
+                return False
+        return True
+
+    for child in root:
+        tag = _local_tag(child.tag).lower()
+        if tag == "title":
+            add(_dita_inline(child), body=False)
+            break
+        if tag == "booktitle":
+            for sub in child:
+                if _local_tag(sub.tag).lower() == "mainbooktitle":
+                    add(_dita_inline(sub), body=False)
+                    break
+            break
+    for child in root:
+        if _local_tag(child.tag).lower() in ("title", "booktitle"):
+            continue
+        if not walk(child):
+            break
+    return lines if has_body else []
+
+
+def _expand_dita(document: Path) -> list[tuple[str, str]]:
+    """展开 DITA 技术文档 → [(text, URL)]。
+
+    与 TEI 同缓存口径（ADR-943）：题名与
+    正文抽成单个纯文本 .txt 进
+    typetype-import-dita 缓存；坏文件/只
+    有题名没有正文回 []，调用方按空包承
+    接。只读本地文件，地图外链主题不跟
+    随。
+    """
+    if not document.name.lower().endswith(DITA_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-dita")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "技术文档", _dita_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -23599,6 +23974,16 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_tei(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(DITA_SUFFIXES):
+            # ADR-943：DITA 技术文档正文抽
+            # 成单个文本进文本组（占原文在队
+            # 列中的位置）；不存在的无从展
+            # 开、不按后缀照收（同 TEI）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_dita(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
