@@ -1111,6 +1111,18 @@ DOCBOOK_SUFFIXES = (".dbk",)
 # 据不进正文。.xml 已走结构化口径
 # （ADR-926），只认专用扩展名。
 ABIWORD_SUFFIXES = (".abw", ".zabw")
+# GraphML 图后缀（ADR-947）：.graphml
+# 是图交换标准格式（graphml 根、key
+# 声明属性、graph 里 node/edge 以
+# data 载标签，yEd 的 y:NodeLabel/
+# y:EdgeLabel 同认），stdlib
+# ElementTree 有界解析零依赖抽纯文
+# 本。判定一律 name.lower().endswith；
+# 根不是 graphml 不认，数值/颜色等非
+# 文本属性与坐标不进正文。.xml 已走
+# 结构化口径（ADR-926），只认专用扩
+# 展名 .graphml。
+GRAPHML_SUFFIXES = (".graphml",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -1631,6 +1643,13 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 同顶层口径展开，抽出的正文
                 # 占原文件位置。
                 for member_kind, member_url in _expand_abiword(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(GRAPHML_SUFFIXES):
+                # ADR-947：夹内 GraphML 图同
+                # 顶层口径展开，抽出的正文占
+                # 原文件位置。
+                for member_kind, member_url in _expand_graphml(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -24256,6 +24275,248 @@ def _expand_abiword(document: Path) -> list[tuple[str, str]]:
     )
 
 
+# ---- GraphML 图展开（ADR-947） ----
+
+# entered 是同步判定：行、字数与扫描字
+# 节全封顶（同 AbiWord 10 万行/1600 万
+# 字/64MiB），大图只取前部。XML 整份解
+# 析，超封顶整份拒绝不猜；根不是
+# graphml、ENTITY 声明拒绝（同大纲口
+# 径防实体膨胀）。key 声明把 data 的
+# key 映射到 attr.name：图级 title/
+# name 作卷首，节点 label/name/title
+# 作节点行、description/comment/note
+# 随节点行之后，边 label/name/title
+# 与两端节点标签拼关系行；yEd 的
+# y:NodeLabel/y:EdgeLabel 同认（无
+# key 声明也认）。数值/布尔类型属性、
+# 颜色坐标等非文本属性、未声明 key 的
+# data、locator 外链不进正文；key 的
+# default 值在元素缺该 data 时作回落。
+# 嵌套图（node 里的 graph）按文档序
+# 走，hyperedge 端点标签顿号连。汉字
+# 间折行空格去掉而作者空格保留（复用
+# DocBook 清洗单点）。只有图题没有节
+# 点/边标签不认；文档序保真不去重。
+_MAX_GRAPHML_LINES = 100_000
+_MAX_GRAPHML_TEXT_CHARS = 16_000_000
+_MAX_GRAPHML_SCAN_BYTES = 64 * 1024 * 1024
+_GRAPHML_LABEL_NAMES = frozenset({"label", "name", "title", "text"})
+_GRAPHML_NOTE_NAMES = frozenset({"description", "comment", "note", "desc"})
+_GRAPHML_NON_TEXT_TYPES = frozenset({"int", "long", "float", "double", "boolean"})
+
+
+def _graphml_data_values(
+    node: ElementTree.Element,
+    keys: dict[str, tuple[str, str, str]],
+    names: frozenset,
+) -> list[str]:
+    """元素 data 里 attr.name 在 names 内的文本值（文档序）。"""
+    values: list[str] = []
+    seen_keys: set[str] = set()
+    for child in node:
+        if _local_tag(child.tag).lower() != "data":
+            continue
+        key_id = child.get("key", "")
+        seen_keys.add(key_id)
+        _scope, attr_name, attr_type = keys.get(key_id, ("", "", ""))
+        # data 里嵌 yEd 图形元素时只取标签子元素，不取坐标等；
+        # 图形 key 无 attr.name，标签子元素本身即认（只进 label 组）。
+        label_parts = [
+            "".join(desc.itertext())
+            for desc in child.iter()
+            if _local_tag(desc.tag).lower() in ("nodelabel", "edgelabel")
+        ]
+        if label_parts:
+            if names is not _GRAPHML_LABEL_NAMES:
+                continue
+        elif attr_name not in names or attr_type in _GRAPHML_NON_TEXT_TYPES:
+            continue
+        raw = " ".join(label_parts) if label_parts else "".join(child.itertext())
+        value = _docbook_clean(raw)
+        if value:
+            values.append(value)
+    for key_id, (_scope, attr_name, attr_type) in keys.items():
+        if key_id in seen_keys or attr_name not in names:
+            continue
+        if attr_type in _GRAPHML_NON_TEXT_TYPES:
+            continue
+        # default 回落只认与元素同 scope 的声明，调用方按 scope 过滤。
+        values.append("\x00default:" + key_id)
+    return values
+
+
+def _graphml_lines(document: Path) -> list[str]:
+    """一份 GraphML 图 → 图题与节点/边标签行（坏文件回空）。"""
+    try:
+        data = read_bytes_limited(document, _MAX_GRAPHML_SCAN_BYTES)
+    except OSError:
+        return []
+    root = _parse_outline_xml(data)
+    if root is None or _local_tag(root.tag).lower() != "graphml":
+        return []
+    # key id → (for, attr.name, attr.type)；default 值另存。
+    keys: dict[str, tuple[str, str, str]] = {}
+    defaults: dict[str, str] = {}
+    for child in root:
+        if _local_tag(child.tag).lower() != "key":
+            continue
+        key_id = child.get("id", "")
+        if not key_id:
+            continue
+        keys[key_id] = (
+            child.get("for", "").strip().lower(),
+            child.get("attr.name", "").strip().lower(),
+            child.get("attr.type", "").strip().lower(),
+        )
+        for sub in child:
+            if _local_tag(sub.tag).lower() == "default":
+                defaults[key_id] = _docbook_clean("".join(sub.itertext()))
+
+    def values(node: ElementTree.Element, scope: str, names: frozenset) -> list[str]:
+        scoped = {
+            key_id: meta
+            for key_id, meta in keys.items()
+            if meta[0] in (scope, "all", "")
+        }
+        raw_values = _graphml_data_values(node, scoped, names)
+        present = [v for v in raw_values if not v.startswith("\x00default:")]
+        if present:
+            return present
+        out: list[str] = []
+        for value in raw_values:
+            fallback = defaults.get(value[len("\x00default:") :], "")
+            if fallback:
+                out.append(fallback)
+        # yEd 标签也可能直接挂在 node/edge 的 data 外层图形里，
+        # _graphml_data_values 已覆盖 data 内层；此处不重复扫。
+        return out
+
+    # 节点 id → 首个标签（边关系行拼两端用；嵌套图节点同表）。
+    node_labels: dict[str, str] = {}
+    for node in root.iter():
+        if _local_tag(node.tag).lower() != "node":
+            continue
+        labels = values(node, "node", _GRAPHML_LABEL_NAMES)
+        if labels and node.get("id"):
+            node_labels.setdefault(node.get("id", ""), labels[0])
+
+    lines: list[str] = []
+    total = 0
+    has_body = False
+
+    def add(line: str, *, body: bool) -> bool:
+        nonlocal total, has_body
+        if not line:
+            return True
+        if len(lines) >= _MAX_GRAPHML_LINES:
+            return False
+        if total + len(line) > _MAX_GRAPHML_TEXT_CHARS:
+            return False
+        lines.append(line)
+        total += len(line)
+        has_body = has_body or body
+        return True
+
+    def endpoint(node_id: str) -> str:
+        return node_labels.get(node_id, "")
+
+    def walk(node: ElementTree.Element) -> bool:
+        tag = _local_tag(node.tag).lower()
+        if tag == "graph":
+            for title in values(node, "graph", _GRAPHML_LABEL_NAMES):
+                if not add(title, body=False):
+                    return False
+            for note in values(node, "graph", _GRAPHML_NOTE_NAMES):
+                if not add(note, body=False):
+                    return False
+            for child in node:
+                if not walk(child):
+                    return False
+            return True
+        if tag == "node":
+            for label in values(node, "node", _GRAPHML_LABEL_NAMES):
+                if not add(label, body=True):
+                    return False
+            for note in values(node, "node", _GRAPHML_NOTE_NAMES):
+                if not add(note, body=True):
+                    return False
+            for child in node:
+                if _local_tag(child.tag).lower() == "graph" and not walk(child):
+                    return False
+            return True
+        if tag == "edge":
+            labels = values(node, "edge", _GRAPHML_LABEL_NAMES)
+            notes = values(node, "edge", _GRAPHML_NOTE_NAMES)
+            source = endpoint(node.get("source", ""))
+            target = endpoint(node.get("target", ""))
+            if source and target:
+                relation = f"{source} \u2192 {target}"
+                if labels:
+                    relation = f"{relation}\uff1a{labels[0]}"
+                if not add(relation, body=True):
+                    return False
+                for extra in labels[1:]:
+                    if not add(extra, body=True):
+                        return False
+            else:
+                for label in labels:
+                    if not add(label, body=True):
+                        return False
+            for note in notes:
+                if not add(note, body=True):
+                    return False
+            return True
+        if tag == "hyperedge":
+            labels = values(node, "hyperedge", _GRAPHML_LABEL_NAMES)
+            ends = [
+                endpoint(child.get("node", ""))
+                for child in node
+                if _local_tag(child.tag).lower() == "endpoint"
+            ]
+            ends = [end for end in ends if end]
+            if ends:
+                relation = "\u3001".join(ends)
+                if labels:
+                    relation = f"{relation}\uff1a{labels[0]}"
+                if not add(relation, body=True):
+                    return False
+                for extra in labels[1:]:
+                    if not add(extra, body=True):
+                        return False
+            else:
+                for label in labels:
+                    if not add(label, body=True):
+                        return False
+            return True
+        return True
+
+    for child in root:
+        if _local_tag(child.tag).lower() == "graph" and not walk(child):
+            break
+    return lines if has_body else []
+
+
+def _expand_graphml(document: Path) -> list[tuple[str, str]]:
+    """展开 GraphML 图 → [(text, URL)]。
+
+    与 AbiWord 同缓存口径（ADR-947）：
+    图题与节点/边标签抽成单个纯文本
+    .txt 进 typetype-import-graphml 缓
+    存；坏文件/只有图题没有标签回 []，
+    调用方按空包承接。只读本地文件。
+    """
+    if not document.name.lower().endswith(GRAPHML_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-graphml")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "GraphML 图", _graphml_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -24937,6 +25198,16 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_abiword(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(GRAPHML_SUFFIXES):
+            # ADR-947：GraphML 图标签抽成
+            # 单个文本进文本组（占原图在队
+            # 列中的位置）；不存在的无从展
+            # 开、不按后缀照收（同 AbiWord）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_graphml(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:

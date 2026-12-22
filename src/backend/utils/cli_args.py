@@ -117,6 +117,7 @@ from .import_expand import (
     JATS_SUFFIXES,
     DOCBOOK_SUFFIXES,
     ABIWORD_SUFFIXES,
+    GRAPHML_SUFFIXES,
     NOTEBOOK_SUFFIXES,
     OFD_SUFFIXES,
     OUTLINE_SUFFIXES,
@@ -327,7 +328,8 @@ def usage_text(version: str) -> str:
         "  DITA 技术文档 .dita/.ditamap 抽题名与正文为文本（至多 20 个）、\n"
         "  JATS 期刊论文 .nxml 抽题名与正文为文本（至多 20 个）、\n"
         "  DocBook 文档 .dbk 抽题名与正文为文本（至多 20 个）、\n"
-        "  AbiWord 文档 .abw/.zabw 抽题名与正文为文本（至多 20 个）\n"
+        "  AbiWord 文档 .abw/.zabw 抽题名与正文为文本（至多 20 个）、\n"
+        "  GraphML 图 .graphml 抽图题与节点/边标签为文本（至多 20 个）\n"
         "  （路径或 file 地址），启动后按拖放同路分组导入；也可给\n"
         "  仓库订阅链接（GitHub/Gitee/GitLab 仓库或 ott-repo.json\n"
         "  地址，至多 20 个），启动后逐个打开添加订阅并预览，\n"
@@ -1179,6 +1181,20 @@ def _open_arg_kind(
                 "没有正文的文档读不出文字）"
             )
         return "abiword", None
+    if lowered.endswith(GRAPHML_SUFFIXES):
+        # ADR-947：GraphML 图与 AbiWord
+        # 同口径预扫分类单点，无标签/坏
+        # 文件明说退出。
+        document = Path(path)
+        if not document.is_absolute():
+            document = document.resolve()
+        if not classify_import_urls([document.as_uri()]):
+            return "", (
+                f"GraphML 图里没有可导入的文本: {_echo(arg)}"
+                "（抽图题与节点/边标签，损坏或只有图题"
+                "没有标签的图读不出文字）"
+            )
+        return "graphml", None
     if lowered.endswith(PACKAGE_SUFFIXES):
         # ADR-929：系统安装包与压缩包同口径预
         # 扫分类单点，坏包/无可收成员明说退出。
@@ -1395,6 +1411,7 @@ def evaluate_cli_args(
                 "jats",
                 "docbook",
                 "abiword",
+                "graphml",
             )
             else MAX_OPEN_REPOS
             if kind == "repo"
@@ -1528,6 +1545,8 @@ def evaluate_cli_args(
                 if kind == "docbook"
                 else "AbiWord 文档"
                 if kind == "abiword"
+                else "GraphML 图"
+                if kind == "graphml"
                 else _KIND_LABELS[kind]
             )
             return _error(
