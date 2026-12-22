@@ -1123,6 +1123,16 @@ ABIWORD_SUFFIXES = (".abw", ".zabw")
 # 结构化口径（ADR-926），只认专用扩
 # 展名 .graphml。
 GRAPHML_SUFFIXES = (".graphml",)
+# GEDCOM 家谱后缀（ADR-948）：.ged
+# 是家谱交换标准格式（HEAD 头、INDI
+# 人物/FAM 家庭/NOTE 备注记录，行格
+# 式「层级 [@引用@] 标签 值」），行
+# 解析零依赖抽纯文本。判定一律
+# name.lower().endswith；首条记录不
+# 是 HEAD 不认，软件信息/提交者等元
+# 数据不进正文。只认专用扩展名
+# .ged。
+GEDCOM_SUFFIXES = (".ged",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -1650,6 +1660,13 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 顶层口径展开，抽出的正文占
                 # 原文件位置。
                 for member_kind, member_url in _expand_graphml(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(GEDCOM_SUFFIXES):
+                # ADR-948：夹内 GEDCOM 家谱
+                # 同顶层口径展开，抽出的正文
+                # 占原文件位置。
+                for member_kind, member_url in _expand_gedcom(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -24517,6 +24534,334 @@ def _expand_graphml(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "GraphML 图", _graphml_lines(document))
 
 
+# ---- GEDCOM 家谱展开（ADR-948） ----
+
+# entered 是同步判定：行、字数与扫描字
+# 节全封顶（同 GraphML 10 万行/1600 万
+# 字/64MiB），大家谱只取前部。行格式
+# 「层级 [@引用@] 标签 值」有界解析：
+# 首条记录不是 HEAD 整份拒绝；INDI
+# 姓名（斜杠姓氏去斜杠）作人物行、事
+# 件（出生/逝世/结婚等）拼「姓名 ·
+# 事件：日期，地点」行、头衔/职业同
+# 形，FAM 拼配偶与子女关系行，NOTE
+# 记录与内联备注（CONT 续行/CONC 续
+# 接、指针备注就地展开不重复）作正文
+# 行，SOUR 题名/作者/原文、OBJE 题
+# 名同认。HEAD 软件信息、SUBM 提交
+# 者、REPO 馆藏、性别/引用指针等非
+# 文本不进正文。编码走本地文本单点
+# （BOM/UTF-8/GB18030）；CHAR ANSEL
+# 按 latin-1 近似（变音组合字节
+# 0xE0–0xFE 在基字之前、去掉保基
+# 字），CHAR UNICODE 无 BOM 按 NUL
+# 分布判端序。汉字间折行空格去掉而作
+# 者空格保留（复用 DocBook 清洗单
+# 点）。只有题名没有人物/备注不认；
+# 文档序保真不去重。
+_MAX_GEDCOM_LINES = 100_000
+_MAX_GEDCOM_TEXT_CHARS = 16_000_000
+_MAX_GEDCOM_SCAN_BYTES = 64 * 1024 * 1024
+_GEDCOM_LINE_RE = re.compile(
+    r"^(\d+)\s+(?:@([^@\s]+)@\s+)?([A-Za-z0-9_]+)(?:[ \t](.*))?$"
+)
+_GEDCOM_POINTER_RE = re.compile(r"^@([^@\s]+)@$")
+_GEDCOM_EVENT_LABELS = {
+    "BIRT": "出生",
+    "CHR": "洗礼",
+    "BAPM": "洗礼",
+    "DEAT": "逝世",
+    "BURI": "安葬",
+    "CREM": "火化",
+    "MARR": "结婚",
+    "DIV": "离婚",
+    "ENGA": "订婚",
+    "GRAD": "毕业",
+    "RETI": "退休",
+    "EMIG": "移出",
+    "IMMI": "移入",
+    "NATU": "入籍",
+    "CENS": "人口普查",
+    "RESI": "居住",
+    "EVEN": "事件",
+}
+_GEDCOM_DATE_PREFIXES = {
+    "ABT": "约",
+    "EST": "约",
+    "CAL": "约",
+    "BEF": "早于",
+    "AFT": "晚于",
+}
+
+
+def _gedcom_decode(data: bytes) -> str:
+    """GEDCOM 字节 → 文本（ANSEL/无 BOM UNICODE 特判）。"""
+    sample = data[:2000]
+    if sample.count(b"\x00") > 20:
+        # CHAR UNICODE 无 BOM：奇数位 NUL 多为小端。
+        odd = sum(1 for i in range(1, len(sample), 2) if sample[i] == 0)
+        even = sum(1 for i in range(0, len(sample), 2) if sample[i] == 0)
+        return data.decode("utf-16-le" if odd >= even else "utf-16-be")
+    if b"CHAR ANSEL" in data[:8192].upper():
+        stripped = bytes(b for b in data if not 0xE0 <= b <= 0xFE)
+        return stripped.decode("latin-1")
+    return decode_local_text(data)
+
+
+def _gedcom_value_lines(node: tuple) -> list[str]:
+    """节点值 + CONT/CONC 续接 → 清洗后的行列表。"""
+    _tag, value, children = node
+    segments = [value]
+    for child in children:
+        if child[0] == "CONT":
+            segments.append(child[1])
+        elif child[0] == "CONC":
+            segments[-1] += child[1]
+    lines = []
+    for segment in segments:
+        cleaned = _docbook_clean(segment.replace("@@", "@"))
+        if cleaned:
+            lines.append(cleaned)
+    return lines
+
+
+def _gedcom_name(node: tuple) -> str:
+    """NAME 节点 → 人名（斜杠姓氏去斜杠；无值拼子字段）。"""
+    _tag, value, children = node
+    raw = re.sub(r"/([^/]*)/", r"\1", value).replace("/", " ")
+    name = _docbook_clean(raw.replace("@@", "@"))
+    if name:
+        return name
+    parts = []
+    for wanted in ("NPFX", "GIVN", "SURN", "NSFX"):
+        for child in children:
+            if child[0] == wanted:
+                cleaned = _docbook_clean(child[1].replace("@@", "@"))
+                if cleaned:
+                    parts.append(cleaned)
+                break
+    return _docbook_clean(" ".join(parts))
+
+
+def _gedcom_date(raw: str) -> str:
+    """DATE 值清洗：ABT/BEF 等前缀译中文，其余保真。"""
+    cleaned = _docbook_clean(raw)
+    head, _, rest = cleaned.partition(" ")
+    prefix = _GEDCOM_DATE_PREFIXES.get(head.upper())
+    if prefix and rest:
+        return prefix + rest
+    return cleaned
+
+
+def _gedcom_lines(document: Path) -> list[str]:
+    """一份 GEDCOM 家谱 → 人物/关系/备注行（坏文件回空）。"""
+    try:
+        data = read_bytes_limited(document, _MAX_GEDCOM_SCAN_BYTES)
+        text = _gedcom_decode(data)
+    except (OSError, UnicodeDecodeError):
+        return []
+    # 记录树：(xref, tag, value, children)，children 同为
+    # (tag, value, children) 三元组。
+    records: list[tuple] = []
+    stack: list[tuple[int, tuple]] = []
+    for raw_line in text.splitlines():
+        match = _GEDCOM_LINE_RE.match(raw_line.rstrip())
+        if match is None:
+            continue
+        level = int(match.group(1))
+        xref, tag, value = (
+            match.group(2) or "",
+            match.group(3).upper(),
+            (match.group(4) or ""),
+        )
+        node = (tag, value, [])
+        if level == 0:
+            records.append((xref, node))
+            stack = [(0, node)]
+            continue
+        while stack and stack[-1][0] >= level:
+            stack.pop()
+        if not stack:
+            continue
+        stack[-1][1][2].append(node)
+        stack.append((level, node))
+    if not records or records[0][1][0] != "HEAD":
+        return []
+
+    # 人名表（FAM 关系行拼配偶/子女用）与备注表。
+    indi_names: dict[str, str] = {}
+    note_records: dict[str, tuple] = {}
+    for xref, node in records:
+        if node[0] == "INDI" and xref:
+            for child in node[2]:
+                if child[0] == "NAME":
+                    name = _gedcom_name(child)
+                    if name:
+                        indi_names.setdefault(xref, name)
+                    break
+        elif node[0] == "NOTE" and xref:
+            note_records[xref] = node
+    referenced_notes: set[str] = set()
+    for _xref, node in records:
+        pending = list(node[2])
+        while pending:
+            child = pending.pop()
+            pending.extend(child[2])
+            if child[0] == "NOTE":
+                pointer = _GEDCOM_POINTER_RE.match(child[1].strip())
+                if pointer:
+                    referenced_notes.add(pointer.group(1))
+
+    lines: list[str] = []
+    total = 0
+    has_body = False
+
+    def add(line: str, *, body: bool) -> bool:
+        nonlocal total, has_body
+        if not line:
+            return True
+        if len(lines) >= _MAX_GEDCOM_LINES:
+            return False
+        if total + len(line) > _MAX_GEDCOM_TEXT_CHARS:
+            return False
+        lines.append(line)
+        total += len(line)
+        has_body = has_body or body
+        return True
+
+    def add_notes(node: tuple) -> bool:
+        """NOTE 子节点（内联/指针）→ 正文行。"""
+        for child in node[2]:
+            if child[0] != "NOTE":
+                continue
+            pointer = _GEDCOM_POINTER_RE.match(child[1].strip())
+            target = note_records.get(pointer.group(1)) if pointer else child
+            if target is None:
+                continue
+            for line in _gedcom_value_lines(target):
+                if not add(line, body=True):
+                    return False
+        return True
+
+    def add_event(node: tuple, who: str) -> bool:
+        label = _GEDCOM_EVENT_LABELS[node[0]]
+        date = place = ""
+        for child in node[2]:
+            if child[0] == "DATE" and not date:
+                date = _gedcom_date(child[1])
+            elif child[0] == "PLAC" and not place:
+                place = _docbook_clean(child[1].replace("@@", "@"))
+            elif child[0] == "TYPE" and node[0] == "EVEN":
+                label = _docbook_clean(child[1]) or label
+        detail = "，".join(part for part in (date, place) if part)
+        value = _docbook_clean(node[1].replace("@@", "@"))
+        if value and value != "Y":
+            detail = "，".join(part for part in (detail, value) if part)
+        if detail:
+            head = f"{who} · " if who else ""
+            if not add(f"{head}{label}：{detail}", body=True):
+                return False
+        return add_notes(node)
+
+    for xref, node in records:
+        tag = node[0]
+        if tag == "INDI":
+            who = indi_names.get(xref, "")
+            for child in node[2]:
+                if child[0] == "NAME":
+                    if not add(_gedcom_name(child), body=True):
+                        return lines if has_body else []
+                elif child[0] in ("TITL", "OCCU"):
+                    label = "头衔" if child[0] == "TITL" else "职业"
+                    for value in _gedcom_value_lines(child):
+                        head = f"{who} · " if who else ""
+                        if not add(f"{head}{label}：{value}", body=True):
+                            return lines if has_body else []
+                elif child[0] in _GEDCOM_EVENT_LABELS:
+                    if not add_event(child, who):
+                        return lines if has_body else []
+            if not add_notes(node):
+                return lines if has_body else []
+        elif tag == "FAM":
+            spouses: list[str] = []
+            children_names: list[str] = []
+            for child in node[2]:
+                pointer = _GEDCOM_POINTER_RE.match(child[1].strip())
+                name = indi_names.get(pointer.group(1), "") if pointer else ""
+                if not name:
+                    continue
+                if child[0] in ("HUSB", "WIFE"):
+                    spouses.append(name)
+                elif child[0] == "CHIL":
+                    children_names.append(name)
+            who = " 与 ".join(spouses)
+            if len(spouses) >= 2 and not add(who, body=True):
+                return lines if has_body else []
+            if children_names and not add(
+                "子女：" + "、".join(children_names), body=True
+            ):
+                return lines if has_body else []
+            for child in node[2]:
+                if child[0] in _GEDCOM_EVENT_LABELS:
+                    if not add_event(child, who):
+                        return lines if has_body else []
+            if not add_notes(node):
+                return lines if has_body else []
+        elif tag == "NOTE":
+            if xref in referenced_notes:
+                continue
+            for line in _gedcom_value_lines(node):
+                if not add(line, body=True):
+                    return lines if has_body else []
+        elif tag == "SOUR":
+            for child in node[2]:
+                if child[0] == "TITL":
+                    for value in _gedcom_value_lines(child):
+                        if not add(value, body=False):
+                            return lines if has_body else []
+                elif child[0] == "AUTH":
+                    for value in _gedcom_value_lines(child):
+                        if not add(f"作者：{value}", body=False):
+                            return lines if has_body else []
+                elif child[0] == "TEXT":
+                    for value in _gedcom_value_lines(child):
+                        if not add(value, body=True):
+                            return lines if has_body else []
+            if not add_notes(node):
+                return lines if has_body else []
+        elif tag == "OBJE":
+            for child in node[2]:
+                if child[0] == "TITL":
+                    for value in _gedcom_value_lines(child):
+                        if not add(value, body=False):
+                            return lines if has_body else []
+            if not add_notes(node):
+                return lines if has_body else []
+        if len(lines) >= _MAX_GEDCOM_LINES:
+            break
+    return lines if has_body else []
+
+
+def _expand_gedcom(document: Path) -> list[tuple[str, str]]:
+    """展开 GEDCOM 家谱 → [(text, URL)]。
+
+    与 GraphML 同缓存口径（ADR-948）：
+    人物/关系/备注抽成单个纯文本 .txt
+    进 typetype-import-gedcom 缓存；坏
+    文件/只有题名没有人物回 []，调用
+    方按空包承接。只读本地文件。
+    """
+    if not document.name.lower().endswith(GEDCOM_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-gedcom")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "GEDCOM 家谱", _gedcom_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -25208,6 +25553,17 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_graphml(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(GEDCOM_SUFFIXES):
+            # ADR-948：GEDCOM 家谱人物/关
+            # 系抽成单个文本进文本组（占原
+            # 文件在队列中的位置）；不存在
+            # 的无从展开、不按后缀照收（同
+            # GraphML）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_gedcom(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
