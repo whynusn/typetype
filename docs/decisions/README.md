@@ -941,6 +941,7 @@
 | 922 | [3D 模型内嵌文字抽文本导入](./922-model-text-import.md) | 2026-12-22 | accepted |
 | 923 | [设计稿界面文字抽文本导入](./923-design-text-import.md) | 2026-12-22 | accepted |
 | 924 | [白板文字抽文本导入](./924-board-text-import.md) | 2026-12-22 | accepted |
+| 925 | [数据库文字抽文本导入](./925-database-text-import.md) | 2026-12-22 | accepted |
 
 ---
 

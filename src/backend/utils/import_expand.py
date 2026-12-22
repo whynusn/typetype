@@ -365,6 +365,21 @@ URL/资产数据从不读入，顶层四路、
 有小节行不冒充，压缩包内成员同嵌
 套先例不递归，.miro/.figjam 等专
 有云端格式不认、不引入新依赖。
+
+数据库文字展开（ADR-925）：.sqlite/
+.sqlite3/.db 是 SQLite 容器装表与文本
+单元格（笔记/词典/收藏等应用导出），
+此前全路不认——文字在库里却只能装
+数据库工具逐表复制。只读不可变连接
+抽文本单元格为单个 .txt 进同一缓存
+口径（typetype-import-database、扫描
+封顶、7 天自清），表名作小节行；二进
+制/数值单元格、内部表与全文索引影子
+表、口令/令牌类敏感列不进正文，顶层
+四路、文本对话框、文件夹内成员都
+认；压缩包内成员同嵌套先例不递归，
+加密库（SQLCipher 等）与 .mdb/.accdb
+专有格式不认、不引入新依赖。
 """
 
 import base64
@@ -397,7 +412,7 @@ import zipfile
 from html import unescape as _html_unescape
 from html.parser import HTMLParser
 from pathlib import Path
-from urllib.parse import unquote, urlparse
+from urllib.parse import quote, unquote, urlparse
 from xml.etree import ElementTree
 
 from .file_read import (
@@ -818,6 +833,15 @@ DESIGN_SUFFIXES = (".sketch", ".xd", ".bmml")
 # URL/图片资产/坐标样式从不读；
 # .miro/.figjam 专有云端格式不认。
 BOARD_SUFFIXES = (".canvas", ".tldr")
+# 数据库后缀（ADR-925）：.sqlite/.sqlite3/
+# .db 是 SQLite 容器装表与文本单元格，
+# stdlib sqlite3 只读不可变连接零依赖抽
+# 纯文本。文件头魔数守卫（普通文件改后
+# 缀不冒充，.db 后缀泛用更需魔数）；二
+# 进制/数值单元格、内部表、全文索引影
+# 子表、口令/令牌类敏感列从不进正文，
+# 加密库与 .mdb/.accdb 专有格式不认。
+DATABASE_SUFFIXES = (".sqlite", ".sqlite3", ".db")
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -1193,6 +1217,13 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 展开，抽出的文字占原文件位
                 # 置。
                 for member_kind, member_url in _expand_board(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(DATABASE_SUFFIXES):
+                # ADR-925：夹内数据库同顶层口
+                # 径展开，抽出的文字占原文件
+                # 位置。
+                for member_kind, member_url in _expand_database(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -17066,6 +17097,248 @@ def _expand_board(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "白板", _board_lines(document))
 
 
+# ---- 数据库文字展开（ADR-925） ----
+
+# entered 是同步判定：只读不可变连接
+# （mode=ro&immutable=1，不写源文件、
+# 不建 -shm/-wal、不读 WAL 侧车，主文
+# 件即全部口径）逐表扫文本单元格，表
+# 数/列数/扫描行数/单格字数与抽出文
+# 字（同设计稿 1600 万/10 万条）全封
+# 顶，VM 步数封顶防恶意构造库拖死判
+# 定。只抽 typeof='text' 的单元格，
+# 二进制/数值/空值不进；sqlite_ 内部
+# 表、虚拟表（全文索引）与其影子表不
+# 进（影子表装分词碎片、与原文重复）；
+# 口令/令牌/密钥类敏感表名列名整列跳
+# 过（库里常混凭据，导入跟打素材不该
+# 把它带出来）；纯 URL/纯 UUID 单元格
+# 不是人写的句子，不进。表名作小节
+# 行，无文本单元格的表不留小节行，只
+# 有表名不冒充；文件头魔数不对（普通
+# 文件改后缀、加密库）回空。
+_MAX_DATABASE_TABLES = 1000
+_MAX_DATABASE_COLUMNS = 256
+_MAX_DATABASE_ROWS = 1_000_000
+_MAX_DATABASE_CELL_CHARS = 1_000_000
+_DATABASE_SENSITIVE_SUBSTRINGS = (
+    "password",
+    "passwd",
+    "token",
+    "secret",
+    "credential",
+    "api_key",
+    "apikey",
+    "private_key",
+    "privatekey",
+    "access_key",
+    "密码",
+    "令牌",
+    "密钥",
+    "凭证",
+)
+_DATABASE_SENSITIVE_PARTS = frozenset(
+    {"pwd", "hash", "salt", "session", "cookie", "checksum", "digest", "signature"}
+)
+_DATABASE_UUID_RE = re.compile(
+    r"(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+)
+_DATABASE_URL_RE = re.compile(r"(?i)^(https?|ftp)://\S+$")
+_DATABASE_FTS_SHADOW_SUFFIXES = (
+    "_data",
+    "_idx",
+    "_content",
+    "_docsize",
+    "_config",
+    "_segments",
+    "_segdir",
+    "_stat",
+)
+
+
+def _database_sensitive_name(name: str) -> bool:
+    """表名/列名是否口令令牌类敏感名。"""
+    lowered = name.lower()
+    if any(part in lowered for part in _DATABASE_SENSITIVE_SUBSTRINGS):
+        return True
+    parts = re.split(r"[^0-9a-z]+", lowered)
+    return any(part in _DATABASE_SENSITIVE_PARTS for part in parts)
+
+
+def _database_quote(name: str) -> str:
+    """SQLite 标识符引用（双引号转义）。"""
+    return '"' + name.replace('"', '""') + '"'
+
+
+def _database_table_lines(
+    connection: sqlite3.Connection,
+    table: str,
+    row_budget: list[int],
+) -> list[str]:
+    """一张表 → 文本单元格行（无文字回空）。
+
+    列取 table_xinfo 的可见列（隐藏列与
+    敏感列跳过），单元格在 SQL 侧以
+    typeof 守卫 + substr 封顶，只把文本
+    值带进 Python；行扫描吃全局预算。
+    坏表（视图引用失效、文本编码损坏）
+    只丢本表已扫部分之后的行，不拖垮
+    整库。
+    """
+    try:
+        columns = connection.execute(
+            f"PRAGMA table_xinfo({_database_quote(table)})"
+        ).fetchall()
+    except sqlite3.Error:
+        return []
+    names = [
+        row[1]
+        for row in columns
+        if isinstance(row[1], str)
+        and row[1]
+        and (len(row) < 7 or not row[6])
+        and not _database_sensitive_name(row[1])
+    ][:_MAX_DATABASE_COLUMNS]
+    if not names or row_budget[0] <= 0:
+        return []
+    select = ", ".join(
+        f"CASE WHEN typeof({_database_quote(name)}) = 'text' "
+        f"THEN substr({_database_quote(name)}, 1, ?) END"
+        for name in names
+    )
+    collector = _DesignText()
+    try:
+        cursor = connection.execute(
+            f"SELECT {select} FROM {_database_quote(table)} LIMIT ?",
+            (*([_MAX_DATABASE_CELL_CHARS] * len(names)), row_budget[0]),
+        )
+        for row in cursor:
+            row_budget[0] -= 1
+            for value in row:
+                if not isinstance(value, str):
+                    continue
+                stripped = value.strip()
+                if not stripped:
+                    continue
+                if _DATABASE_URL_RE.match(stripped):
+                    continue
+                if _DATABASE_UUID_RE.match(stripped):
+                    continue
+                collector.add_text(value)
+            if len(collector.lines) >= _MAX_DESIGN_ENTRIES:
+                break
+            if collector.total >= _MAX_DESIGN_TEXT_CHARS:
+                break
+    except (sqlite3.Error, UnicodeDecodeError):
+        pass
+    return collector.body()
+
+
+def _database_lines(document: Path) -> list[str]:
+    """一份数据库 → 表名与文本单元格行。
+
+    文件头魔数先守卫；只读不可变连接，
+    表/视图按创建序，内部表、虚拟表与
+    其影子表、敏感表跳过。坏库回空。
+    """
+    try:
+        with open_regular_file(document, "rb") as source:
+            header = source.read(16)
+    except (OSError, ValueError):
+        return []
+    if header != b"SQLite format 3\x00":
+        return []
+    try:
+        ensure_regular_file(document)
+    except (OSError, ValueError):
+        return []
+    uri = (
+        "file:"
+        + quote(document.resolve().as_posix(), safe="/:")
+        + "?mode=ro&immutable=1"
+    )
+    try:
+        connection = sqlite3.connect(uri, uri=True)
+    except sqlite3.Error:
+        return []
+    steps = [0]
+
+    def _progress() -> int:
+        steps[0] += 1
+        return 1 if steps[0] > 100_000 else 0
+
+    connection.set_progress_handler(_progress, 1000)
+    database = _DesignText()
+    try:
+        connection.execute("PRAGMA query_only = ON")
+        try:
+            objects = connection.execute(
+                "SELECT type, name, sql FROM sqlite_master "
+                "WHERE type IN ('table', 'view') ORDER BY rowid LIMIT ?",
+                (_MAX_DATABASE_TABLES,),
+            ).fetchall()
+        except sqlite3.Error:
+            return []
+        virtual = {
+            name
+            for _kind, name, sql in objects
+            if isinstance(name, str)
+            and isinstance(sql, str)
+            and sql.lstrip().upper().startswith("CREATE VIRTUAL TABLE")
+        }
+        row_budget = [_MAX_DATABASE_ROWS]
+        for _kind, name, _sql in objects:
+            if row_budget[0] <= 0:
+                break
+            if not isinstance(name, str) or not name:
+                continue
+            if name.lower().startswith("sqlite_") or name in virtual:
+                continue
+            if any(
+                name.startswith(f"{table}{suffix}")
+                for table in virtual
+                for suffix in _DATABASE_FTS_SHADOW_SUFFIXES
+            ):
+                continue
+            if _database_sensitive_name(name):
+                continue
+            lines = _database_table_lines(connection, name, row_budget)
+            fresh = [line for line in lines if line not in database.seen]
+            if not fresh:
+                continue
+            database.add_heading(name)
+            for line in fresh:
+                database.add_text(line)
+            if len(database.lines) >= _MAX_DESIGN_ENTRIES:
+                break
+            if database.total >= _MAX_DESIGN_TEXT_CHARS:
+                break
+    finally:
+        connection.close()
+    return database.body()
+
+
+def _expand_database(document: Path) -> list[tuple[str, str]]:
+    """展开数据库文字 → [(text, URL)]。
+
+    与白板同缓存口径（ADR-925）：表名
+    与文本单元格抽成单个纯文本 .txt 进
+    typetype-import-database 缓存；二进
+    制/数值/敏感列从不进正文。坏文件/
+    只有表名回 []，调用方按空包承接。
+    只读本地文件，不写源库。
+    """
+    if document.suffix.lower() not in DATABASE_SUFFIXES:
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-database")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "数据库", _database_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -17535,6 +17808,16 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_board(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(DATABASE_SUFFIXES):
+            # ADR-925：数据库文字抽成单个文
+            # 本进文本组（占原文件在队列中
+            # 的位置）；不存在的无从展开、
+            # 不按后缀照收（同电子书）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_database(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:

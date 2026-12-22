@@ -79,6 +79,10 @@ def _write_apkg(
         bundle.writestr(member, _db_bytes(tmp_path, f"{name}.db", notes, **kw))
         bundle.writestr("media", "{}")
         bundle.writestr("0", b"fake-media-bytes")
+    # ADR-925：构建用的 .db 副产物本身已是可
+    # 导入数据库，留在文件夹里会被文件夹扫描
+    # 当成员展开，打包后删掉。
+    (tmp_path / f"{name}.db").unlink(missing_ok=True)
     return doc
 
 
