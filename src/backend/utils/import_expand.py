@@ -924,6 +924,14 @@ PLATFORM_SUFFIXES = (
     ".inf",
     ".service",
 )
+# 系统安装包后缀（ADR-929）：.deb 是 ar 容器 +
+# data.tar.* 载荷、.rpm 是 lead/header + cpio
+# 载荷，均装 README/许可文本与字体，stdlib
+# tarfile/gzip/lzma/bz2 + 手写有界 ar/cpio 解析
+# 零依赖收文本/字体/快照成员。控制段/签名/安装
+# 脚本从不读、不执行；zstd 载荷无 stdlib 解码
+# 不认；.msi/.dmg/.pkg/.snap 专有容器不认。
+PACKAGE_SUFFIXES = (".deb", ".rpm")
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -1322,6 +1330,13 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 for member_kind, member_url in _expand_platform(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
+            if entry.name.lower().endswith(PACKAGE_SUFFIXES):
+                # ADR-929：夹内系统安装包同顶层口
+                # 径展开，成员占安装包在夹内排序
+                # 中的位置，扫描共用预算。
+                for member_kind, member_url in _expand_package(path, budget):
+                    found.append((depth, key, member_kind, member_url))
+                continue
             # ADR-868：夹内单文件压缩同口径解压收下。
             expanded = _expand_single_compressed(path)
             if expanded:
@@ -1348,7 +1363,9 @@ def _zip_member_name(info: zipfile.ZipInfo) -> str:
         return name
 
 
-def _archive_member_rel(name: str) -> tuple[str, ...] | None:
+def _archive_member_rel(
+    name: str, max_depth: int = _MAX_DEPTH
+) -> tuple[str, ...] | None:
     """成员名 → 安全相对路径段，不合口径回 None。
 
     绝对路径、``..``、空段、隐藏段（含 __MACOSX 的
@@ -1362,7 +1379,7 @@ def _archive_member_rel(name: str) -> tuple[str, ...] | None:
     if not normalized or normalized.startswith("/") or normalized.endswith("/"):
         return None
     parts = tuple(normalized.split("/"))
-    if len(parts) - 1 > _MAX_DEPTH:
+    if len(parts) - 1 > max_depth:
         return None
     for part in parts:
         if not part or part in (".", "..") or part.startswith("."):
@@ -1582,6 +1599,341 @@ def _expand_zip(archive: Path, budget: list[int]) -> list[tuple[str, str]]:
         )
     if not extracted:
         return []
+    return [(kind, cache.joinpath(*parts).as_uri()) for kind, parts in extracted]
+
+
+# ---- 系统安装包展开（ADR-929） ----
+
+# 成员深度：系统包路径天然深（usr/share/fonts/
+# truetype/<族>/<字体>.ttf 已 5 层），放宽到 8 层；
+# 其余成员口径（隐藏段/越界/链接）与压缩包一致。
+_PACKAGE_MAX_DEPTH = 8
+# 载荷解压扫描封顶：顺序流跳过非收成员也要读过，
+# 超限整包不认，防解压炸弹拖死同步分类。
+_PACKAGE_MAX_SCAN_BYTES = 1024 * 1024 * 1024
+
+
+def _package_member_rel(name: str) -> tuple[str, ...] | None:
+    """系统包成员名 → 安全相对路径段，不合口径回 None。
+
+    载荷路径常带 ./ 或 / 前缀（装到系统根的口径），
+    剥掉后逐段校验与压缩包一致（.. /隐藏段拒绝），
+    落缓存的仍是相对路径，不写系统位置。
+    """
+    normalized = name.replace("\\", "/").lstrip("/")
+    return _archive_member_rel(normalized, _PACKAGE_MAX_DEPTH)
+
+
+class _SectionReader(io.RawIOBase):
+    """文件一段 [start, start+size) 的只读可寻道视图。"""
+
+    def __init__(self, raw, start: int, size: int) -> None:
+        self._raw = raw
+        self._start = start
+        self._size = size
+        self._pos = 0
+
+    def readable(self) -> bool:
+        return True
+
+    def seekable(self) -> bool:
+        return True
+
+    def read(self, size: int = -1) -> bytes:
+        if size is None or size < 0:
+            size = self._size - self._pos
+        size = min(size, self._size - self._pos)
+        if size <= 0:
+            return b""
+        self._raw.seek(self._start + self._pos)
+        data = self._raw.read(size)
+        self._pos += len(data)
+        return data
+
+    def seek(self, offset: int, whence: int = io.SEEK_SET) -> int:
+        if whence == io.SEEK_CUR:
+            offset += self._pos
+        elif whence == io.SEEK_END:
+            offset += self._size
+        self._pos = min(max(offset, 0), self._size)
+        return self._pos
+
+    def tell(self) -> int:
+        return self._pos
+
+
+_DEB_DATA_NAMES = frozenset(
+    {
+        "data.tar",
+        "data.tar.gz",
+        "data.tar.bz2",
+        "data.tar.xz",
+        "data.tar.lzma",
+    }
+)
+
+
+def _deb_data_section(raw) -> tuple[int, int] | None:
+    """ar 容器里定位 data.tar.* 段 (偏移, 大小)。
+
+    须有 debian-binary 成员才认 .deb（普通 ar 改后缀
+    不冒充）；data.tar.zst 无 stdlib 解码不认。成员
+    数与段大小有界，头损坏回 None。
+    """
+    raw.seek(0)
+    if raw.read(8) != b"!<arch>\n":
+        return None
+    seen_binary = False
+    section = None
+    for _ in range(64):
+        header = raw.read(60)
+        if len(header) < 60:
+            break
+        if header[58:60] != b"`\n":
+            return None
+        try:
+            size = int(header[48:58].decode("ascii").strip() or "0")
+        except (UnicodeDecodeError, ValueError):
+            return None
+        if size < 0:
+            return None
+        name = header[:16].decode("ascii", "replace").strip().rstrip("/")
+        start = raw.tell()
+        if name == "debian-binary":
+            seen_binary = True
+        elif name in _DEB_DATA_NAMES:
+            section = (start, size)
+        raw.seek(start + size + (size % 2))
+    if not seen_binary:
+        return None
+    return section
+
+
+def _deb_members(bundle, budget):
+    for info in bundle:
+        if budget[0] <= 0:
+            break
+        budget[0] -= 1
+        if not info.isfile():
+            continue
+        parts = _package_member_rel(info.name)
+        if parts is None:
+            continue
+        kind = _kind_for_name(parts[-1])
+        if not kind:
+            continue
+        yield (parts, kind, info.size, lambda i=info: bundle.extractfile(i))
+
+
+class _ScanCappedReader:
+    """解压流计数封顶：读/跳总量超限抛 OSError。"""
+
+    def __init__(self, stream) -> None:
+        self._stream = stream
+        self._scanned = 0
+
+    def _account(self, count: int) -> None:
+        self._scanned += count
+        if self._scanned > _PACKAGE_MAX_SCAN_BYTES:
+            raise OSError("package payload scan cap exceeded")
+
+    def read_exact(self, size: int) -> bytes:
+        chunks = []
+        remaining = size
+        while remaining > 0:
+            chunk = self._stream.read(min(remaining, 1024 * 1024))
+            if not chunk:
+                break
+            self._account(len(chunk))
+            chunks.append(chunk)
+            remaining -= len(chunk)
+        return b"".join(chunks)
+
+    def read_upto(self, size: int) -> bytes:
+        data = self._stream.read(size)
+        self._account(len(data))
+        return data
+
+    def skip(self, size: int) -> None:
+        remaining = size
+        while remaining > 0:
+            chunk = self._stream.read(min(remaining, 1024 * 1024))
+            if not chunk:
+                return
+            self._account(len(chunk))
+            remaining -= len(chunk)
+
+
+class _CpioEntryReader(io.RawIOBase):
+    """cpio 当前条目数据的有界只读视图（顺序流）。"""
+
+    def __init__(self, capped: _ScanCappedReader, size: int) -> None:
+        self._capped = capped
+        self.remaining = size
+
+    def readable(self) -> bool:
+        return True
+
+    def read(self, size: int = -1) -> bytes:
+        if size is None or size < 0:
+            size = self.remaining
+        size = min(size, self.remaining)
+        if size <= 0:
+            return b""
+        data = self._capped.read_upto(size)
+        self.remaining -= len(data)
+        return data
+
+
+def _rpm_header_size(raw, offset: int) -> int | None:
+    """RPM header 段总长（16 字节头+索引+存储区）。"""
+    raw.seek(offset)
+    head = raw.read(16)
+    if len(head) < 16 or head[:4] != b"\x8e\xad\xe8\x01":
+        return None
+    nindex, hsize = struct.unpack(">II", head[8:16])
+    if nindex > 1_000_000 or hsize > 256 * 1024 * 1024:
+        return None
+    return 16 + nindex * 16 + hsize
+
+
+def _rpm_payload_stream(raw):
+    """定位并打开 RPM 载荷解压流，不认回 None。
+
+    lead(96) + 签名 header（8 字节对齐）+ 主 header
+    之后是 cpio 载荷，压缩形认 gzip/xz/bzip2/lzma
+    alone/未压缩；zstd 无 stdlib 解码不认。签名与
+    header 内容从不读、不执行包内脚本。
+    """
+    raw.seek(0)
+    lead = raw.read(96)
+    if len(lead) < 96 or lead[:4] != b"\xed\xab\xee\xdb":
+        return None
+    if lead[4] not in (3, 4):
+        return None
+    sig_size = _rpm_header_size(raw, 96)
+    if sig_size is None:
+        return None
+    main_offset = 96 + sig_size + (-sig_size % 8)
+    main_size = _rpm_header_size(raw, main_offset)
+    if main_size is None:
+        return None
+    payload_offset = main_offset + main_size
+    raw.seek(payload_offset)
+    magic = raw.read(6)
+    raw.seek(payload_offset)
+    if magic[:2] == b"\x1f\x8b":
+        return gzip.GzipFile(fileobj=raw)
+    if magic == b"\xfd7zXZ\x00":
+        return lzma.LZMAFile(raw, format=lzma.FORMAT_XZ)
+    if magic[:3] == b"BZh":
+        return bz2.BZ2File(raw)
+    if magic[:6] in (b"070701", b"070702"):
+        return raw
+    if magic[:4] == b"\x28\xb5\x2f\xfd":
+        return None  # zstd 载荷无 stdlib 解码
+    # lzma alone（旧 RPM）：props 字节与字典大小先验，
+    # 防毒化头声明巨型字典。
+    if len(magic) == 6 and magic[0] <= 224:
+        dict_size = struct.unpack("<I", magic[1:5])[0]
+        if 0 < dict_size <= 64 * 1024 * 1024:
+            return lzma.LZMAFile(raw, format=lzma.FORMAT_ALONE)
+    return None
+
+
+def _rpm_members(stream, budget):
+    """cpio newc 顺序迭代 → 可收成员（边读边解压）。
+
+    只收普通文件；符号链接/目录/设备/FIFO 跳过；
+    零大小普通条目是硬链接占位（内容在同组另一条
+    目），跳过不落空文件。TRAILER!!! 收尾。
+    """
+    capped = _ScanCappedReader(stream)
+    while budget[0] > 0:
+        header = capped.read_exact(110)
+        if len(header) < 110 or header[:6] not in (b"070701", b"070702"):
+            return
+        try:
+            fields = [int(header[6 + i * 8 : 14 + i * 8], 16) for i in range(13)]
+        except ValueError:
+            return
+        mode, filesize, namesize = fields[1], fields[6], fields[11]
+        if namesize < 1 or namesize > 8192 or filesize < 0:
+            return
+        name_raw = capped.read_exact(namesize)
+        if len(name_raw) < namesize:
+            return
+        capped.skip((-(110 + namesize)) % 4)
+        name = name_raw.rstrip(b"\x00").decode("utf-8", "replace")
+        budget[0] -= 1
+        if name == "TRAILER!!!":
+            return
+        reader = _CpioEntryReader(capped, filesize)
+        parts = None
+        kind = ""
+        if mode & 0o170000 == 0o100000 and filesize > 0:
+            parts = _package_member_rel(name)
+            if parts is not None:
+                kind = _kind_for_name(parts[-1])
+        if parts is not None and kind:
+            yield (parts, kind, filesize, lambda r=reader: r)
+        # 解压侧未读完（超限跳过/读失败）时补跳剩余与
+        # 4 字节对齐填充，顺序流才能到下一条目头。
+        capped.skip(reader.remaining + (-filesize) % 4)
+
+
+def _expand_package(package: Path, budget: list[int]) -> list[tuple[str, str]]:
+    """展开一个 .deb/.rpm → [(kind, file_url)]。
+
+    与压缩包同口径（ADR-865/866/928）：只收文本/字体/
+    快照成员，缓存/封顶/排序复用；控制段/签名/脚本
+    从不读、不执行，嵌套包不递归。坏包、zstd 载荷、
+    无可收成员回 []，调用方按空包口径承接。
+    """
+    cache = _zip_cache_dir(package, "typetype-import-package")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    try:
+        raw = open_regular_file(package, "rb")
+    except OSError:
+        return []
+    extracted = None
+    with raw:
+        try:
+            if package.suffix.lower() == ".deb":
+                section = _deb_data_section(raw)
+                if section is None:
+                    return []
+                start, size = section
+                with tarfile.open(
+                    fileobj=_SectionReader(raw, start, size), mode="r:*"
+                ) as bundle:
+                    extracted = _extract_archive_members(
+                        cache, _deb_members(bundle, budget)
+                    )
+            else:
+                stream = _rpm_payload_stream(raw)
+                if stream is None:
+                    return []
+                extracted = _extract_archive_members(
+                    cache, _rpm_members(stream, budget)
+                )
+        except (
+            OSError,
+            EOFError,
+            tarfile.TarError,
+            lzma.LZMAError,
+            zlib.error,
+        ):
+            return []
+    if not extracted:
+        return []
+    extracted.sort(
+        key=lambda item: (len(item[1]) - 1, natural_sort_key("/".join(item[1])))
+    )
     return [(kind, cache.joinpath(*parts).as_uri()) for kind, parts in extracted]
 
 
@@ -18762,6 +19114,18 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
                 continue
             for kind, expanded_url in _expand_platform(Path(path)):
                 accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(PACKAGE_SUFFIXES):
+            # ADR-929：系统安装包与压缩包同口径
+            # 展开（解压缓存成员占安装包在队列
+            # 中的位置）；不存在的包无从展开、
+            # 不按后缀照收（同压缩包）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_package(Path(path), budget):
+                accept(kind, expanded_url, expanded=True)
+                if all_full():
+                    break
             continue
         if mode is not None and single_compressed_kind(path)[0]:
             # ADR-868：单文件压缩与压缩包同口径展开

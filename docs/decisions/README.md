@@ -1,4 +1,4 @@
-<!-- 状态: active | 最后验证: 2026-12-21 -->
+<!-- 状态: active | 最后验证: 2026-12-22 -->
 # 架构决策记录
 
 > 记录重要的架构决策及其上下文。每个 ADR 包含：背景、选项、决策、影响。
@@ -945,6 +945,7 @@
 | 926 | [结构化数据文字抽文本导入](./926-structured-data-text-import.md) | 2026-12-22 | accepted |
 | 927 | [平台条目文字抽文本导入](./927-platform-text-import.md) | 2026-12-22 | accepted |
 | 928 | [容器包变体成员导入](./928-container-package-import.md) | 2026-12-22 | accepted |
+| 929 | [系统安装包成员导入](./929-system-package-import.md) | 2026-12-22 | accepted |
 
 ---
 
