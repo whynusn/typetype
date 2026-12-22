@@ -111,6 +111,7 @@ from .import_expand import (
     DSL_SUFFIXES,
     DICTD_SUFFIXES,
     XDXF_SUFFIXES,
+    TBX_SUFFIXES,
     NOTEBOOK_SUFFIXES,
     OFD_SUFFIXES,
     OUTLINE_SUFFIXES,
@@ -315,7 +316,8 @@ def usage_text(version: str) -> str:
         "  dictd 词典 .index（同目录 .dict/.dict.dz 两件套）\n"
         "  抽词条与释义为文本（至多 20 个）、\n"
         "  XDXF 词典 .xdxf/.xdxf.dz 抽词条与释义为文本\n"
-        "  （至多 20 个）\n"
+        "  （至多 20 个）、\n"
+        "  TBX 术语库 .tbx 抽术语与释义为文本（至多 20 个）\n"
         "  （路径或 file 地址），启动后按拖放同路分组导入；也可给\n"
         "  仓库订阅链接（GitHub/Gitee/GitLab 仓库或 ott-repo.json\n"
         "  地址，至多 20 个），启动后逐个打开添加订阅并预览，\n"
@@ -1083,6 +1085,20 @@ def _open_arg_kind(
                 "释义的词典读不出文字）"
             )
         return "xdxf", None
+    if lowered.endswith(TBX_SUFFIXES):
+        # ADR-941：TBX 术语库与 XDXF 同
+        # 口径预扫分类单点，无文字/坏文
+        # 件明说退出。
+        document = Path(path)
+        if not document.is_absolute():
+            document = document.resolve()
+        if not classify_import_urls([document.as_uri()]):
+            return "", (
+                f"TBX 术语库里没有可导入的文本: {_echo(arg)}"
+                "（抽术语与释义，损坏或只有单个术语"
+                "没有释义与对应语的术语库读不出文字）"
+            )
+        return "tbx", None
     if lowered.endswith(PACKAGE_SUFFIXES):
         # ADR-929：系统安装包与压缩包同口径预
         # 扫分类单点，坏包/无可收成员明说退出。
@@ -1293,6 +1309,7 @@ def evaluate_cli_args(
                 "dsl",
                 "dictd",
                 "xdxf",
+                "tbx",
             )
             else MAX_OPEN_REPOS
             if kind == "repo"
@@ -1414,6 +1431,8 @@ def evaluate_cli_args(
                 if kind == "dictd"
                 else "XDXF 词典"
                 if kind == "xdxf"
+                else "TBX 术语库"
+                if kind == "tbx"
                 else _KIND_LABELS[kind]
             )
             return _error(

@@ -1038,6 +1038,17 @@ DICTD_SUFFIXES = (".index",)
 # xdxf 不认，缩略语全称表与 description
 # 元数据不进正文。
 XDXF_SUFFIXES = (".xdxf", ".xdxf.dz")
+# TBX 术语库后缀（ADR-941）：.tbx 是
+# ISO 30042 术语库交换格式（翻译工
+# 具与术语管理系统通用，martif 旧代
+# termEntry/langSet/tig 与 tbx 新代
+# conceptEntry/langSec/termSec 两形），
+# stdlib ElementTree 有界解析零依赖
+# 抽纯文本。判定一律
+# name.lower().endswith；根不是
+# martif/tbx 不认，文件头元数据除标
+# 题外不进正文。
+TBX_SUFFIXES = (".tbx",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -1516,6 +1527,13 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 口径展开，抽出的词条占原文件
                 # 位置。
                 for member_kind, member_url in _expand_xdxf(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(TBX_SUFFIXES):
+                # ADR-941：夹内 TBX 术语库同顶
+                # 层口径展开，抽出的术语占原文
+                # 件位置。
+                for member_kind, member_url in _expand_tbx(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -22484,6 +22502,179 @@ def _expand_xdxf(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "词典", _xdxf_lines(document))
 
 
+# ---- TBX 术语库展开（ADR-941） ----
+
+# entered 是同步判定：概念、行、字数与
+# 扫描字节全封顶（同 XDXF 10 万条/
+# 1600 万字/64MiB），大术语库只取前部
+# 概念。XML 整份解析，超封顶整份拒绝不
+# 猜（同 XDXF 口径）；根不是 martif/tbx、
+# ENTITY 声明拒绝（同大纲口径防实体膨
+# 胀）。两代方言同认：旧代 martif/
+# termEntry/langSet/tig·ntig、新代 tbx/
+# conceptEntry/langSec/termSec（带命名
+# 空间亦认，标签一律取 local 名）。文件
+# 头 title 作卷首行，其余元数据（来源、
+# 出版、修订记录）不进正文。每概念按语
+# 言组序输出：术语行在前（termNote 词
+# 性等附在术语行后，administrativeStatus
+# 管理状态不进正文）、该语言组与术语级
+# 的 descrip 定义/语境/例句与 note 在
+# 后，概念级定义殿后；descrip 的
+# subjectField/source 等元数据类型不进
+# 正文，hi/ref 行内标记剥掉留文字、目标
+# 属性不进正文。概念序保真不去重；只有
+# 单个术语、没有释义也没有对应语术语的
+# 概念跳过不冒充，整份无一概念合格回空
+# （同 XDXF）；多语术语互为对应语本身
+# 即释义，照收。
+_MAX_TBX_ENTRIES = 100_000
+_MAX_TBX_LINES = 100_000
+_MAX_TBX_TEXT_CHARS = 16_000_000
+_MAX_TBX_SCAN_BYTES = 64 * 1024 * 1024
+_TBX_DESCRIP_TYPES = frozenset({"definition", "context", "example", "explanation"})
+_TBX_SKIP_TERMNOTE_TYPES = frozenset({"administrativeStatus", "source", "termType"})
+
+
+def _tbx_text(node: ElementTree.Element) -> str:
+    """元素内全部文字压成一行（行内标记留文字）。"""
+    return " ".join("".join(node.itertext()).split())
+
+
+def _tbx_note_lines(container: ElementTree.Element) -> list[str]:
+    """容器直属 descrip/note → 释义行（元数据类型跳过）。"""
+    lines: list[str] = []
+    for child in container:
+        tag = _local_tag(child.tag).lower()
+        if tag == "descripgrp":
+            lines.extend(_tbx_note_lines(child))
+        elif tag == "descrip":
+            kind = (child.get("type") or "").strip()
+            if kind and kind not in _TBX_DESCRIP_TYPES:
+                continue
+            text = _tbx_text(child)
+            if text:
+                lines.append(text)
+        elif tag == "note":
+            text = _tbx_text(child)
+            if text:
+                lines.append(text)
+    return lines
+
+
+def _tbx_entry_lines(entry: ElementTree.Element) -> list[str]:
+    """一个概念 → 术语与释义行（不合格回空）。"""
+    lines: list[str] = []
+    terms = 0
+    for lang in entry:
+        if _local_tag(lang.tag).lower() not in ("langset", "langsec"):
+            continue
+        for group in lang:
+            if _local_tag(group.tag).lower() not in ("tig", "ntig", "termsec"):
+                continue
+            term_node = None
+            notes: list[str] = []
+            for node in group.iter():
+                tag = _local_tag(node.tag).lower()
+                if tag == "term" and term_node is None:
+                    term_node = node
+                elif tag == "termnote":
+                    kind = (node.get("type") or "").strip()
+                    if kind in _TBX_SKIP_TERMNOTE_TYPES:
+                        continue
+                    text = _tbx_text(node)
+                    if text:
+                        notes.append(text)
+            if term_node is None:
+                continue
+            term = _tbx_text(term_node)
+            if not term:
+                continue
+            if notes:
+                term = term + " · " + " · ".join(notes)
+            lines.append(term)
+            terms += 1
+            lines.extend(_tbx_note_lines(group))
+        lines.extend(_tbx_note_lines(lang))
+    lines.extend(_tbx_note_lines(entry))
+    if not terms or len(lines) < 2:
+        return []
+    return lines
+
+
+def _tbx_lines(document: Path) -> list[str]:
+    """一份 TBX 术语库 → 术语与释义行（坏文件回空）。"""
+    try:
+        data = read_bytes_limited(document, _MAX_TBX_SCAN_BYTES)
+    except OSError:
+        return []
+    root = _parse_outline_xml(data)
+    if root is None or _local_tag(root.tag).lower() not in ("martif", "tbx"):
+        return []
+    lines: list[str] = []
+    total = 0
+    has_entry = False
+
+    def add(line: str) -> bool:
+        nonlocal total
+        if len(lines) >= _MAX_TBX_LINES:
+            return False
+        if total + len(line) > _MAX_TBX_TEXT_CHARS:
+            return False
+        lines.append(line)
+        total += len(line)
+        return True
+
+    for node in root.iter():
+        if _local_tag(node.tag).lower() in ("martifheader", "tbxheader"):
+            for sub in node.iter():
+                if _local_tag(sub.tag).lower() == "title":
+                    title = _tbx_text(sub)
+                    if title:
+                        add(title)
+                    break
+            break
+    entries = 0
+    for node in root.iter():
+        if _local_tag(node.tag).lower() not in ("termentry", "conceptentry"):
+            continue
+        if entries >= _MAX_TBX_ENTRIES:
+            break
+        entry_lines = _tbx_entry_lines(node)
+        if not entry_lines:
+            continue
+        stop = False
+        for line in entry_lines:
+            if not add(line):
+                stop = True
+                break
+            has_entry = True
+        entries += 1
+        if stop:
+            break
+    return lines if has_entry else []
+
+
+def _expand_tbx(document: Path) -> list[tuple[str, str]]:
+    """展开 TBX 术语库 → [(text, URL)]。
+
+    与 XDXF 同缓存口径（ADR-941）：术语
+    与释义抽成单个纯文本 .txt 进
+    typetype-import-tbx 缓存；坏文件/只
+    有单个术语没有释义与对应语回 []，调
+    用方按空包承接。只读本地文件。
+    """
+    if not document.name.lower().endswith(TBX_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-tbx")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "术语库", _tbx_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -23105,6 +23296,16 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_xdxf(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(TBX_SUFFIXES):
+            # ADR-941：TBX 术语库术语与释义
+            # 抽成单个文本进文本组（占术语库
+            # 在队列中的位置）；不存在的无从
+            # 展开、不按后缀照收（同 XDXF）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_tbx(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:

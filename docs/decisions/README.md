@@ -957,6 +957,7 @@
 | 938 | [DSL 词典 .dsl 导入](./938-dsl-import.md) | 2026-12-22 | accepted |
 | 939 | [dictd 词典 .index 导入](./939-dictd-import.md) | 2026-12-22 | accepted |
 | 940 | [XDXF 词典 .xdxf/.xdxf.dz 导入](./940-xdxf-import.md) | 2026-12-22 | accepted |
+| 941 | [TBX 术语库 .tbx 导入](./941-tbx-import.md) | 2026-12-22 | accepted |
 
 ---
 
