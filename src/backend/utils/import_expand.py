@@ -458,8 +458,37 @@ _MAX_DEPTH = 4
 # 压缩包后缀（ADR-865/866）：.zip 与 tar 家族
 # （stdlib zipfile/tarfile 零依赖，tar 的 gz/bz2/xz
 # 压缩层 tarfile 透明解；.7z/.rar/.tar.zst 无
-# stdlib 解码，不引入新依赖）。
-ZIP_SUFFIXES = (".zip",)
+# stdlib 解码，不引入新依赖）。续 ADR-928：同容
+# 器的包变体全路认——zip 形 .zipx/.jar/.war/
+# .ear/.aar/.apk/.ipa/.whl/.egg/.nupkg/.vsix/
+# .xpi/.crx/.oxt/.appx/.msix/.alfredworkflow
+# 与 tar 形 .box/.crate，成员口径不变（只收
+# 文本/字体/快照，嵌套包不递归、从不执行包
+# 内代码）；.crx 的 Cr24 前缀头 zipfile 按自
+# 解压拼接形读。成员确无可收类的包不认：
+# .gem/.unitypackage/.appxbundle 等嵌套包、
+# .cbz/.cbt 纯图片漫画、.snupkg 纯符号、
+# .ova 纯磁盘镜像，认了也只回空包。
+ZIP_SUFFIXES = (
+    ".zip",
+    ".zipx",
+    ".jar",
+    ".war",
+    ".ear",
+    ".aar",
+    ".apk",
+    ".ipa",
+    ".whl",
+    ".egg",
+    ".nupkg",
+    ".vsix",
+    ".xpi",
+    ".crx",
+    ".oxt",
+    ".appx",
+    ".msix",
+    ".alfredworkflow",
+)
 TAR_SUFFIXES = (
     ".tar",
     ".tar.gz",
@@ -469,6 +498,8 @@ TAR_SUFFIXES = (
     ".tbz",
     ".tar.xz",
     ".txz",
+    ".box",
+    ".crate",
 )
 ARCHIVE_SUFFIXES = ZIP_SUFFIXES + TAR_SUFFIXES
 # 单文件压缩后缀（ADR-868）：内层后缀定类，
