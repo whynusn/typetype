@@ -955,6 +955,7 @@
 | 936 | [MDict 词典 .mdx 导入](./936-mdict-import.md) | 2026-12-22 | accepted |
 | 937 | [StarDict 词典 .ifo 导入](./937-stardict-import.md) | 2026-12-22 | accepted |
 | 938 | [DSL 词典 .dsl 导入](./938-dsl-import.md) | 2026-12-22 | accepted |
+| 939 | [dictd 词典 .index 导入](./939-dictd-import.md) | 2026-12-22 | accepted |
 
 ---
 

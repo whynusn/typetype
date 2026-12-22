@@ -1016,6 +1016,17 @@ STARDICT_SUFFIXES = (".ifo",)
 # .dz）；.ann 注释文件与资源文件不
 # 单独收，#INCLUDE 不跟随。
 DSL_SUFFIXES = (".dsl", ".dsl.dz")
+# dictd 词典后缀（ADR-939）：.index 是
+# dictd 词典索引头（同目录同主干 .dict/
+# .dict.dz 释义两件套，索引行是词头 +
+# dictd base64 偏移/长度），装词条与释
+# 义，手写有界解析零依赖抽纯文本。缺兄
+# 弟文件、索引行形不对不认；.dict/
+# .dict.dz 单独出现不认（无索引头定类，
+# 防与 .index 展开重复；.index 是泛用
+# 后缀，靠兄弟文件与索引行形双重对账
+# 才认）。
+DICTD_SUFFIXES = (".index",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -1478,6 +1489,15 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 径展开，抽出的词条占原文件位
                 # 置。
                 for member_kind, member_url in _expand_dsl(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(DICTD_SUFFIXES):
+                # ADR-939：夹内 dictd 词典同顶层
+                # 口径展开（兄弟文件同目录读
+                # 取），抽出的词条占原文件位置；
+                # .dict/.dict.dz 本身不单独收，
+                # 防重复。
+                for member_kind, member_url in _expand_dictd(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -22016,6 +22036,257 @@ def _expand_dsl(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "词典", _dsl_lines(document))
 
 
+# ---- dictd 词典展开（ADR-939） ----
+
+# entered 是同步判定：.index 索引头 +
+# .dict/.dict.dz 释义两件套同目录同主
+# 干，词条、行、字数与扫描字节全封顶
+# （同 StarDict/DSL 10 万条/1600 万字/
+# 64MiB），大词典只取前部词条、不整
+# 读。索引行形：词头 + tab + dictd
+# base64 偏移 + tab + dictd base64 长
+# 度（字母表 A-Za-z0-9+/、高位在前、
+# 无填充、零写作 A，非规范前导零位不
+# 认）。只抽人写的词条与释义：00data-
+# base-short 作卷首行、00database-info
+# 说明随卷首（封顶），其余 00database-
+# 元数据（url/utf8 等）不进正文；词条
+# 序保真不去重（同电子书章节口径），释
+# 义体首行与词头相同只留一份、不同则词
+# 头行在前释义行随后。普通文件改扩展名
+# 不冒充：缺 .dict 兄弟文件、索引任一非
+# 空行行形不对、偏移越界读不出释义整份
+# 不认（压缩包内 .index 同理不递归）。
+_MAX_DICTD_ENTRIES = 100_000
+_MAX_DICTD_LINES = 100_000
+_MAX_DICTD_TEXT_CHARS = 16_000_000
+_MAX_DICTD_SCAN_BYTES = 64 * 1024 * 1024
+_MAX_DICTD_ENTRY_BYTES = 4 * 1024 * 1024
+_DICTD_B64_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+_DICTD_B64_VALUES = {char: index for index, char in enumerate(_DICTD_B64_ALPHABET)}
+
+
+def _dictd_b64_decode(text: str) -> int | None:
+    """dictd base64 整数 → int（行形不对回 None）。"""
+    if not text or len(text) > 12:
+        return None
+    if len(text) > 1 and text[0] == "A":
+        return None
+    value = 0
+    for char in text:
+        digit = _DICTD_B64_VALUES.get(char)
+        if digit is None:
+            return None
+        value = value * 64 + digit
+    return value
+
+
+def _dictd_index_entries(
+    document: Path,
+) -> list[tuple[str, int, int]] | None:
+    """.index → [(词头, 释义偏移, 释义长度)]。
+
+    扫描封顶只读前部、截断处丢残行；任一
+    非空行不是「词头 tab 偏移 tab 长度」
+    三段行形整份回 None（.index 是泛用后
+    缀，不猜）。单条释义超封顶的词条跳过
+    不拖垮整份；一条都读不出回 None。
+    """
+    try:
+        with open_regular_file(document, "rb") as stream:
+            data = stream.read(_MAX_DICTD_SCAN_BYTES + 1)
+    except OSError:
+        return None
+    truncated = len(data) > _MAX_DICTD_SCAN_BYTES
+    text = _dsl_decode(data[:_MAX_DICTD_SCAN_BYTES])
+    if truncated:
+        text = text.rsplit("\n", 1)[0] if "\n" in text else ""
+    entries: list[tuple[str, int, int]] = []
+    for raw_line in text.splitlines():
+        if not raw_line.strip():
+            continue
+        parts = raw_line.split("\t")
+        if len(parts) != 3:
+            return None
+        headword = parts[0].strip()
+        offset = _dictd_b64_decode(parts[1].strip())
+        size = _dictd_b64_decode(parts[2].strip())
+        if not headword or offset is None or size is None:
+            return None
+        if 0 < size <= _MAX_DICTD_ENTRY_BYTES:
+            entries.append((headword, offset, size))
+            if len(entries) >= _MAX_DICTD_ENTRIES:
+                break
+    return entries or None
+
+
+def _dictd_entry_lines(headword: str, data: bytes) -> list[str]:
+    """一条释义记录 → 纯文本行（只有词头回空）。"""
+    lines = []
+    for raw_line in _dsl_decode(data).splitlines():
+        line = " ".join(raw_line.replace("\x00", " ").split())
+        if line:
+            lines.append(line)
+    if lines and lines[0] == headword:
+        lines = lines[1:]
+    if not lines:
+        return []
+    return [headword, *lines]
+
+
+def _dictd_lines(document: Path) -> list[str]:
+    """一份 dictd 词典 → 词条与释义行（坏文件回空）。"""
+    dict_path = _stardict_sibling(document, (".dict", ".dict.dz"))
+    if dict_path is None:
+        return []
+    entries = _dictd_index_entries(document)
+    if entries is None:
+        return []
+
+    # 释义数据面：未压缩形 seek 逐条读；
+    # dictzip 形顺序解压拼到覆盖已收词条
+    # 为止（扫描封顶），解压中途损坏保已
+    # 读前部，超出的词条跳过、保前部。
+    dict_stream = None
+    dict_blob = b""
+    budget = _MAX_DICTD_SCAN_BYTES
+    if dict_path.name.lower().endswith(".dz"):
+        needed = min(max(offset + size for _word, offset, size in entries), budget)
+        chunks: list[bytes] = []
+        total = 0
+        try:
+            with open_regular_file(dict_path, "rb") as raw_file:
+                stream = gzip.GzipFile(fileobj=raw_file)
+                try:
+                    while total < needed:
+                        chunk = stream.read(min(1024 * 1024, needed - total))
+                        if not chunk:
+                            break
+                        chunks.append(chunk)
+                        total += len(chunk)
+                except (OSError, EOFError, zlib.error):
+                    pass
+                finally:
+                    stream.close()
+        except OSError:
+            return []
+        dict_blob = b"".join(chunks)
+        if not dict_blob:
+            return []
+    else:
+        try:
+            dict_stream = open_regular_file(dict_path, "rb")
+        except OSError:
+            return []
+
+    def entry_data(offset: int, size: int) -> bytes | None:
+        if dict_stream is not None:
+            try:
+                dict_stream.seek(offset)
+                data = dict_stream.read(size)
+            except OSError:
+                return None
+            return data if len(data) == size else None
+        if offset + size > len(dict_blob):
+            return None
+        return dict_blob[offset : offset + size]
+
+    lines: list[str] = []
+    total_chars = 0
+    has_entry = False
+
+    def add(line: str) -> bool:
+        nonlocal total_chars
+        if len(lines) >= _MAX_DICTD_LINES:
+            return False
+        if total_chars + len(line) > _MAX_DICTD_TEXT_CHARS:
+            return False
+        lines.append(line)
+        total_chars += len(line)
+        return True
+
+    try:
+        # 卷首：00database-short 短名 +
+        # 00database-info 说明（合计封顶
+        # 100 行，同 StarDict 卷首口径）；
+        # 其余 00database- 元数据不进正文。
+        front = 0
+        for wanted in ("00database-short", "00database-info"):
+            for headword, offset, size in entries:
+                if headword != wanted:
+                    continue
+                data = entry_data(offset, size)
+                if data is None:
+                    break
+                for line in _dictd_entry_lines(headword, data)[1:]:
+                    if front >= 100 or not add(line):
+                        break
+                    front += 1
+                break
+        scanned = 0
+        for headword, offset, size in entries:
+            if headword.startswith("00database-"):
+                continue
+            if scanned > budget:
+                break
+            scanned += size
+            data = entry_data(offset, size)
+            if data is None:
+                continue
+            entry_lines = _dictd_entry_lines(headword, data)
+            if not entry_lines:
+                continue
+            stop = False
+            for line in entry_lines:
+                if not add(line):
+                    stop = True
+                    break
+                has_entry = True
+            if stop:
+                break
+    finally:
+        if dict_stream is not None:
+            dict_stream.close()
+    return lines if has_entry else []
+
+
+def _dictd_cache_dir(document: Path) -> Path | None:
+    """两件套共同作键的缓存目录（任一变即新缓存）。"""
+    dict_path = _stardict_sibling(document, (".dict", ".dict.dz"))
+    if dict_path is None:
+        return None
+    key_parts = []
+    for part in (document, dict_path):
+        try:
+            info = part.stat()
+        except OSError:
+            return None
+        key_parts.append(f"{part.resolve()}|{info.st_mtime_ns}|{info.st_size}")
+    key = hashlib.sha256("\n".join(key_parts).encode("utf-8")).hexdigest()[:32]
+    return Path(tempfile.gettempdir()) / "typetype-import-dictd" / key
+
+
+def _expand_dictd(document: Path) -> list[tuple[str, str]]:
+    """展开 dictd 词典 → [(text, URL)]。
+
+    与 StarDict 同缓存口径（ADR-939）：
+    词条与释义抽成单个纯文本 .txt 进
+    typetype-import-dictd 缓存（键含两件
+    套）；缺兄弟文件/索引行形不对/只有
+    词头没有释义回 []，调用方按空包承
+    接。只读本地文件。
+    """
+    if document.suffix.lower() not in DICTD_SUFFIXES:
+        return []
+    cache = _dictd_cache_dir(document)
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "词典", _dictd_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -22616,6 +22887,17 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_dsl(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(DICTD_SUFFIXES):
+            # ADR-939：dictd 词典词条与释义抽
+            # 成单个文本进文本组（占索引头在
+            # 队列中的位置，兄弟文件同目录读
+            # 取）；不存在的无从展开、不按后
+            # 缀照收（同 DSL）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_dictd(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
