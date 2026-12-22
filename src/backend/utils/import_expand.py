@@ -939,6 +939,14 @@ PACKAGE_SUFFIXES = (".deb", ".rpm")
 # 成员。引导镜像从不读、不执行；纯 UDF 镜像、
 # .dmg/.img 等专有镜像不认。
 ISO_SUFFIXES = (".iso",)
+# Cabinet 后缀（ADR-931）：.cab 是微软 Cabinet
+# 容器（folder 分块 stored/MSZIP deflate），装
+# 驱动/安装包里的 README/许可文本与字体，手写
+# 有界 CFHEADER/CFFOLDER/CFFILE/CFDATA 解析零
+# 依赖收文本/字体/快照成员。Quantum/LZX folder
+# 无 stdlib 解码不认，跨柜续接文件不收半截；
+# .msi/.dmg/.pkg/.snap 专有容器不认。
+CAB_SUFFIXES = (".cab",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -1349,6 +1357,13 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 展开，成员占镜像在夹内排序中的
                 # 位置，扫描共用预算。
                 for member_kind, member_url in _expand_iso(path, budget):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(CAB_SUFFIXES):
+                # ADR-931：夹内 Cabinet 包同顶层口径
+                # 展开，成员占包在夹内排序中的位置，
+                # 扫描共用预算。
+                for member_kind, member_url in _expand_cab(path, budget):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -2209,6 +2224,311 @@ def _expand_iso(image: Path, budget: list[int]) -> list[tuple[str, str]]:
                     natural_sort_key("/".join(item[0])),
                 )
             )
+            extracted = _extract_archive_members(cache, members)
+        except OSError:
+            return []
+    if not extracted:
+        return []
+    extracted.sort(
+        key=lambda item: (len(item[1]) - 1, natural_sort_key("/".join(item[1])))
+    )
+    return [(kind, cache.joinpath(*parts).as_uri()) for kind, parts in extracted]
+
+
+# ---- Cabinet 包展开（ADR-931） ----
+
+# 成员深度同系统包/ISO 放宽到 8 层（驱动包路径
+# drivers\x64\... 一类天然深）；其余成员口径
+# （隐藏段/越界/隐藏属性）与压缩包一致。
+_CAB_MAX_DEPTH = 8
+# CFDATA 单块解压上限：格式定死 32KiB，超限是
+# 损坏/毒化头，不按声明读入。
+_CAB_BLOCK_MAX = 32768
+# folder 解压扫描封顶同系统包：顺序解压跳过非收
+# 区间也要解过（MSZIP 字典链），超限整 folder
+# 不认，防解压炸弹拖死同步分类。
+_CAB_MAX_SCAN_BYTES = _PACKAGE_MAX_SCAN_BYTES
+# 跨柜续接文件标记：内容分在多个 .cab 里，单柜
+# 只有半截，不拿半截冒充完整成员。
+_CAB_CONTINUED = 0xFFFD
+
+
+def _cab_cstring(raw, offset, bound, cap=4096):
+    """有界读 NUL 结尾串 → (bytes, 下一偏移) 或 None。"""
+    if offset < 0 or offset >= bound:
+        return None
+    raw.seek(offset)
+    data = raw.read(min(cap, bound - offset))
+    end = data.find(bytes([0]))
+    if end < 0:
+        return None
+    return data[:end], offset + end + 1
+
+
+def _cab_name(raw_name: bytes, attribs: int) -> str:
+    """CFFILE 名解码：UTF-8 标记优先，无标记试 UTF-8/GBK。
+
+    无标记名是打包机 ANSI 代码页（中文 Windows 即
+    GBK）；能按 UTF-8 严格解就用 UTF-8，否则 GBK
+    还原（同 zip 成员名口径），再不行替换字符兜底。
+    """
+    if attribs & 0x80:
+        return raw_name.decode("utf-8", "replace")
+    try:
+        return raw_name.decode("utf-8")
+    except UnicodeDecodeError:
+        return raw_name.decode("gbk", "replace")
+
+
+def _cab_parse_header(raw, file_size: int):
+    """CFHEADER + CFFOLDER 表 → 结构元组或 None。
+
+    MSCF 魔数守卫（普通文件改后缀不冒充）；cbCabinet
+    是柜体总长（签名附加段在其外，不读），一切偏移
+    以它为界；RESERVE_PRESENT 的三级保留区与
+    PREV/NEXT 柜名串逐项跳过。回 (bound, coff_files,
+    c_files, folders, cb_data_reserve)，folders 为
+    [(coff_cab_start, c_blocks, type_compress)]。
+    """
+    if file_size < 36:
+        return None
+    raw.seek(0)
+    header = raw.read(36)
+    if len(header) < 36 or header[:4] != b"MSCF":
+        return None
+    cb_cabinet, coff_files = (
+        struct.unpack_from("<II", header, 8)[0],
+        struct.unpack_from("<I", header, 16)[0],
+    )
+    if header[25] != 1:  # versionMajor，格式定死 1.3
+        return None
+    c_folders, c_files, flags = struct.unpack_from("<HHH", header, 26)
+    if not 36 <= cb_cabinet <= file_size or coff_files >= cb_cabinet:
+        return None
+    if c_folders < 1 or c_files < 1:
+        return None
+    bound = cb_cabinet
+    offset = 36
+    cb_folder_reserve = 0
+    cb_data_reserve = 0
+    if flags & 0x0004:  # RESERVE_PRESENT
+        if offset + 4 > bound:
+            return None
+        raw.seek(offset)
+        reserve = raw.read(4)
+        if len(reserve) < 4:
+            return None
+        cb_header_reserve = struct.unpack_from("<H", reserve, 0)[0]
+        cb_folder_reserve = reserve[2]
+        cb_data_reserve = reserve[3]
+        offset += 4 + cb_header_reserve
+    for flag in (0x0001, 0x0002):  # PREV_CABINET / NEXT_CABINET
+        if flags & flag:
+            for _ in range(2):  # 柜名 + 盘名
+                parsed = _cab_cstring(raw, offset, bound, cap=1024)
+                if parsed is None:
+                    return None
+                offset = parsed[1]
+    entry_size = 8 + cb_folder_reserve
+    if offset + c_folders * entry_size > coff_files:
+        return None
+    folders = []
+    for index in range(c_folders):
+        raw.seek(offset + index * entry_size)
+        entry = raw.read(8)
+        if len(entry) < 8:
+            return None
+        coff_start, c_blocks, type_compress = struct.unpack_from("<IHH", entry, 0)
+        folders.append((coff_start, c_blocks, type_compress))
+    return bound, coff_files, c_files, folders, cb_data_reserve
+
+
+def _cab_file_entries(raw, bound, coff_files, c_files, folders, budget):
+    """CFFILE 表 → 可收成员 dict 或 None（表结构损坏）。
+
+    只收文本/字体/快照普通文件；隐藏/系统/目录
+    属性、跨柜续接、folder 索引越界、路径逐段校验
+    不过的一律跳过；同名成员后者覆盖（同 zip）。
+    扫描共用预算，预算耗尽只取前部。
+    """
+    wanted = {}
+    offset = coff_files
+    for _ in range(c_files):
+        if budget[0] <= 0:
+            break
+        budget[0] -= 1
+        if offset + 16 > bound:
+            return None
+        raw.seek(offset)
+        entry = raw.read(16)
+        if len(entry) < 16:
+            return None
+        cb_file, uoff = struct.unpack_from("<II", entry, 0)
+        i_folder, attribs = (
+            struct.unpack_from("<H", entry, 8)[0],
+            struct.unpack_from("<H", entry, 14)[0],
+        )
+        parsed = _cab_cstring(raw, offset + 16, bound)
+        if parsed is None:
+            return None
+        raw_name, offset = parsed
+        if i_folder >= _CAB_CONTINUED or i_folder >= len(folders):
+            continue
+        if attribs & 0x16:  # 隐藏/系统/目录
+            continue
+        parts = _archive_member_rel(_cab_name(raw_name, attribs), _CAB_MAX_DEPTH)
+        if parts is None:
+            continue
+        kind = _kind_for_name(parts[-1])
+        if not kind or cb_file > _MAX_ZIP_MEMBER_BYTES:
+            continue
+        wanted[parts] = (kind, i_folder, uoff, cb_file)
+    return wanted
+
+
+def _cab_folder_slices(raw, bound, folder, cb_data_reserve, needs, scan):
+    """解压一个 folder → {parts: bytes} 或 None（folder 损坏）。
+
+    needs 为 [(parts, uoff, size)]，只解到最远需求
+    区间为止、只留需求切片（内存有界）；MSZIP 块
+    CK 签名 + raw deflate，前块解压结果作字典链
+    （格式口径，独立块带字典也无害）；stored 块
+    直取。Quantum/LZX 无 stdlib 解码回 {}（该
+    folder 成员不收，其余 folder 照常）。块头越界、
+    解压失败、解压长度与声明不符整 folder 不认，
+    不拿错位内容冒充；需求区间超出 folder 实际
+    解压总长的成员单独丢弃。
+    """
+    coff_start, c_blocks, type_compress = folder
+    compression = type_compress & 0x000F
+    if compression not in (0, 1):
+        return {}
+    slices = {parts: bytearray() for parts, _uoff, _size in needs}
+    needed_end = max((uoff + size for _p, uoff, size in needs), default=0)
+    offset = coff_start
+    stream_pos = 0
+    previous = b""
+    for _ in range(c_blocks):
+        if stream_pos >= needed_end:
+            break
+        header_size = 8 + cb_data_reserve
+        if offset + header_size > bound:
+            return None
+        raw.seek(offset)
+        block_header = raw.read(header_size)
+        if len(block_header) < header_size:
+            return None
+        cb_data, cb_uncomp = struct.unpack_from("<HH", block_header, 4)
+        data_start = offset + header_size
+        data_end = data_start + cb_data
+        if data_end > bound or cb_uncomp > _CAB_BLOCK_MAX:
+            return None
+        scan[0] -= cb_uncomp
+        if scan[0] < 0:
+            return None
+        raw.seek(data_start)
+        data = raw.read(cb_data)
+        if len(data) < cb_data:
+            return None
+        if compression == 0:
+            if cb_data < cb_uncomp:
+                return None
+            block = data[:cb_uncomp]
+        else:
+            if cb_data < 2 or data[:2] != b"CK":
+                return None
+            try:
+                inflater = zlib.decompressobj(-15, zdict=previous)
+                block = inflater.decompress(data[2:], cb_uncomp + 1)
+            except zlib.error:
+                return None
+            if len(block) != cb_uncomp:
+                return None
+        block_end = stream_pos + cb_uncomp
+        for parts, uoff, size in needs:
+            start = max(uoff, stream_pos)
+            end = min(uoff + size, block_end)
+            if start < end:
+                slices[parts] += block[start - stream_pos : end - stream_pos]
+        previous = block
+        stream_pos = block_end
+        offset = data_end
+    return {
+        parts: bytes(data)
+        for (parts, _uoff, size), data in zip(
+            needs, (slices[parts] for parts, _u, _s in needs)
+        )
+        if len(data) == size
+    }
+
+
+def _expand_cab(cabinet: Path, budget: list[int]) -> list[tuple[str, str]]:
+    """展开一个 .cab → [(kind, file_url)]。
+
+    与压缩包同口径（ADR-865/866/929/930）：只收文本/
+    字体/快照成员，缓存/封顶/排序复用；嵌套包不
+    递归、包内代码从不执行。坏包、Quantum/LZX
+    folder、跨柜续接成员、无可收成员回 []，调用方
+    按空包口径承接。
+    """
+    cache = _zip_cache_dir(cabinet, "typetype-import-cab")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    try:
+        raw = open_regular_file(cabinet, "rb")
+    except OSError:
+        return []
+    with raw:
+        try:
+            file_size = os.fstat(raw.fileno()).st_size
+            parsed = _cab_parse_header(raw, file_size)
+            if parsed is None:
+                return []
+            bound, coff_files, c_files, folders, cb_data_reserve = parsed
+            wanted = _cab_file_entries(raw, bound, coff_files, c_files, folders, budget)
+            if not wanted:
+                return []
+            # 总量封顶在解压前按排序序裁剪（同
+            # _extract_archive_members 口径），切片
+            # 驻留内存不超单包解压总量封顶。
+            ordered = sorted(
+                wanted.items(),
+                key=lambda item: (
+                    len(item[0]) - 1,
+                    natural_sort_key("/".join(item[0])),
+                ),
+            )
+            kept = {}
+            total = 0
+            for parts, entry in ordered:
+                if total + entry[3] > _MAX_ZIP_TOTAL_BYTES:
+                    continue
+                total += entry[3]
+                kept[parts] = entry
+            needs_by_folder = {}
+            for parts, (_kind, i_folder, uoff, size) in kept.items():
+                needs_by_folder.setdefault(i_folder, []).append((parts, uoff, size))
+            scan = [_CAB_MAX_SCAN_BYTES]
+            collected = {}
+            for i_folder, needs in needs_by_folder.items():
+                slices = _cab_folder_slices(
+                    raw, bound, folders[i_folder], cb_data_reserve, needs, scan
+                )
+                if slices:
+                    collected.update(slices)
+            members = [
+                (
+                    parts,
+                    kept[parts][0],
+                    kept[parts][3],
+                    lambda data=collected[parts]: io.BytesIO(data),
+                )
+                for parts, _entry in ordered
+                if parts in collected
+            ]
             extracted = _extract_archive_members(cache, members)
         except OSError:
             return []
@@ -19418,6 +19738,17 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_iso(Path(path), budget):
+                accept(kind, expanded_url, expanded=True)
+                if all_full():
+                    break
+            continue
+        if mode is not None and path.lower().endswith(CAB_SUFFIXES):
+            # ADR-931：Cabinet 包与压缩包同口径展开
+            # （缓存成员占包在队列中的位置）；不存在
+            # 的包无从展开、不按后缀照收（同压缩包）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_cab(Path(path), budget):
                 accept(kind, expanded_url, expanded=True)
                 if all_full():
                     break

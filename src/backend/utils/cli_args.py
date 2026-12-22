@@ -102,6 +102,7 @@ from .import_expand import (
     PLATFORM_SUFFIXES,
     PACKAGE_SUFFIXES,
     ISO_SUFFIXES,
+    CAB_SUFFIXES,
     NOTEBOOK_SUFFIXES,
     OFD_SUFFIXES,
     OUTLINE_SUFFIXES,
@@ -288,6 +289,8 @@ def usage_text(version: str) -> str:
         "  系统安装包 .deb/.rpm 收包内文本/字体/快照成员\n"
         "  （至多 20 个）、\n"
         "  ISO 镜像 .iso 收镜像内文本/字体/快照成员\n"
+        "  （至多 20 个）、\n"
+        "  Cabinet 包 .cab 收包内文本/字体/快照成员\n"
         "  （至多 20 个）\n"
         "  （路径或 file 地址），启动后按拖放同路分组导入；也可给\n"
         "  仓库订阅链接（GitHub/Gitee/GitLab 仓库或 ott-repo.json\n"
@@ -1012,6 +1015,20 @@ def _open_arg_kind(
                 "损坏或无可收成员的镜像读不出）"
             )
         return "iso", None
+    if lowered.endswith(CAB_SUFFIXES):
+        # ADR-931：Cabinet 包与压缩包同口径预扫
+        # 分类单点，坏包/无可收成员明说退出。
+        cabinet = Path(path)
+        if not cabinet.is_absolute():
+            cabinet = cabinet.resolve()
+        if not classify_import_urls([cabinet.as_uri()]):
+            return "", (
+                f"Cabinet 包里没有可导入的文件: {_echo(arg)}"
+                "（.cab 只收包内 .txt/.md/.markdown 文本、"
+                ".ttf/.otf/.ttc 字体、.json 快照；Quantum/LZX"
+                " 压缩、损坏或无可收成员的包读不出）"
+            )
+        return "cab", None
     single_kind, _inner = single_compressed_kind(path)
     if single_kind:
         # ADR-868：单文件压缩预扫分类单点解压，坏流
@@ -1031,7 +1048,7 @@ def _open_arg_kind(
             return kind, None
     return "", (
         f"不支持的文件类型: {_echo(arg)}"
-        "（只支持 .txt/.md/.markdown 文本、.ttf/.otf/.ttc 字体、.json 快照、.epub 电子书、.docx/.docm/.dotx/.dotm/.odt/.ott/.pptx/.pptm/.potx/.potm/.ppsx/.ppsm/.odp/.otp/.xlsx/.xlsm/.xltx/.xltm/.ods/.ots/.odg/.otg/.fodt/.fodp/.fods/.fodg 办公文档、.html/.htm/.xhtml 网页、.rtf 富文本、.pdf、.srt/.vtt/.ass/.ssa/.ttml/.dfxp/.sbv/.smi/.sami 字幕、.lrc 歌词、.csv/.tsv 表格、.eml/.mbox 邮件、.fb2 电子书、.mhtml/.mht/.webarchive 网页存档、.ipynb 笔记本、.xmind/.mm/.opml 大纲/思维导图、.po/.pot 翻译文件、.bib/.ris/.nbib 文献库、.ics/.ical/.vcf/.vcard 日历/名片、.tex/.org/.rst/.adoc/.asciidoc 标记文本、.fountain/.fdx 剧本、.mid/.midi/.kar MIDI 歌词、.ofd OFD 版式文档、.mobi/.azw/.azw3/.prc 电子书、.xliff/.xlf/.sdlxliff/.tmx 翻译文件、.rss/.atom/.rdf 订阅源、.enex 笔记导出、.xps/.oxps XPS 版式文档、.apkg/.colpkg Anki 卡组、.doc/.dot/.xls/.xlt/.ppt/.pps 旧版办公文档、.msg Outlook 邮件、.vsdx/.vsdm/.vstx/.vstm/.vssx/.vssm Visio 绘图、.drawio/.dio/.excalidraw/.svg/.svgz 图表、.dxf CAD 图纸、.kml/.kmz/.gpx 地理标注、.m3u/.m3u8/.pls/.cue/.xspf/.asx/.wax/.wvx/.wmx 播放列表、.musicxml/.mxl/.mscz/.mscx 乐谱、.resx/.strings/.arb/.ftl/.mo 本地化翻译、.ps/.eps/.epsf PostScript、.mp3/.flac/.ogg/.oga/.opus/.spx/.m4a/.m4b/.aac/.wav/.wave/.aif/.aiff/.aifc/.wma/.ape/.mpc/.wv/.tta/.ofr/.ofs/.tak/.dsf/.dff 音频、.mp4/.m4v/.mov/.qt/.mkv/.webm/.avi/.divx/.wmv/.asf/.flv/.f4v/.3gp/.3g2 视频、.jpg/.jpeg/.jpe/.jfif/.png/.gif/.webp/.tif/.tiff/.heic/.heif/.hif/.avif/.jxl/.jp2/.j2k/.psd/.psb/.dng/.cr2/.nef/.nrw/.arw/.srf/.sr2/.pef/.srw/.orf/.rw2/.raf 图片、.obj/.stl/.ply/.gltf/.glb/.dae/.3mf/.amf/.x3d/.wrl/.vrml/.step/.stp/.iges/.igs/.ifc/.3ds/.lwo/.usda/.usdz 3D 模型、.sketch/.xd/.bmml 设计稿、.canvas/.tldr 白板、.sqlite/.sqlite3/.db 数据库、.xml/.jsonl/.ndjson/.yaml/.yml/.toml/.ini/.cfg 结构化数据、.plist/.properties/.desktop/.directory/.reg/.inf/.service 平台条目、.deb/.rpm 系统安装包、.iso ISO 镜像、文件夹或压缩包）"
+        "（只支持 .txt/.md/.markdown 文本、.ttf/.otf/.ttc 字体、.json 快照、.epub 电子书、.docx/.docm/.dotx/.dotm/.odt/.ott/.pptx/.pptm/.potx/.potm/.ppsx/.ppsm/.odp/.otp/.xlsx/.xlsm/.xltx/.xltm/.ods/.ots/.odg/.otg/.fodt/.fodp/.fods/.fodg 办公文档、.html/.htm/.xhtml 网页、.rtf 富文本、.pdf、.srt/.vtt/.ass/.ssa/.ttml/.dfxp/.sbv/.smi/.sami 字幕、.lrc 歌词、.csv/.tsv 表格、.eml/.mbox 邮件、.fb2 电子书、.mhtml/.mht/.webarchive 网页存档、.ipynb 笔记本、.xmind/.mm/.opml 大纲/思维导图、.po/.pot 翻译文件、.bib/.ris/.nbib 文献库、.ics/.ical/.vcf/.vcard 日历/名片、.tex/.org/.rst/.adoc/.asciidoc 标记文本、.fountain/.fdx 剧本、.mid/.midi/.kar MIDI 歌词、.ofd OFD 版式文档、.mobi/.azw/.azw3/.prc 电子书、.xliff/.xlf/.sdlxliff/.tmx 翻译文件、.rss/.atom/.rdf 订阅源、.enex 笔记导出、.xps/.oxps XPS 版式文档、.apkg/.colpkg Anki 卡组、.doc/.dot/.xls/.xlt/.ppt/.pps 旧版办公文档、.msg Outlook 邮件、.vsdx/.vsdm/.vstx/.vstm/.vssx/.vssm Visio 绘图、.drawio/.dio/.excalidraw/.svg/.svgz 图表、.dxf CAD 图纸、.kml/.kmz/.gpx 地理标注、.m3u/.m3u8/.pls/.cue/.xspf/.asx/.wax/.wvx/.wmx 播放列表、.musicxml/.mxl/.mscz/.mscx 乐谱、.resx/.strings/.arb/.ftl/.mo 本地化翻译、.ps/.eps/.epsf PostScript、.mp3/.flac/.ogg/.oga/.opus/.spx/.m4a/.m4b/.aac/.wav/.wave/.aif/.aiff/.aifc/.wma/.ape/.mpc/.wv/.tta/.ofr/.ofs/.tak/.dsf/.dff 音频、.mp4/.m4v/.mov/.qt/.mkv/.webm/.avi/.divx/.wmv/.asf/.flv/.f4v/.3gp/.3g2 视频、.jpg/.jpeg/.jpe/.jfif/.png/.gif/.webp/.tif/.tiff/.heic/.heif/.hif/.avif/.jxl/.jp2/.j2k/.psd/.psb/.dng/.cr2/.nef/.nrw/.arw/.srf/.sr2/.pef/.srw/.orf/.rw2/.raf 图片、.obj/.stl/.ply/.gltf/.glb/.dae/.3mf/.amf/.x3d/.wrl/.vrml/.step/.stp/.iges/.igs/.ifc/.3ds/.lwo/.usda/.usdz 3D 模型、.sketch/.xd/.bmml 设计稿、.canvas/.tldr 白板、.sqlite/.sqlite3/.db 数据库、.xml/.jsonl/.ndjson/.yaml/.yml/.toml/.ini/.cfg 结构化数据、.plist/.properties/.desktop/.directory/.reg/.inf/.service 平台条目、.deb/.rpm 系统安装包、.iso ISO 镜像、.cab Cabinet 包、文件夹或压缩包）"
     )
 
 
@@ -1128,6 +1145,7 @@ def evaluate_cli_args(
                 "platform",
                 "package",
                 "iso",
+                "cab",
             )
             else MAX_OPEN_REPOS
             if kind == "repo"
@@ -1231,6 +1249,8 @@ def evaluate_cli_args(
                 if kind == "package"
                 else "ISO 镜像"
                 if kind == "iso"
+                else "Cabinet 包"
+                if kind == "cab"
                 else _KIND_LABELS[kind]
             )
             return _error(
