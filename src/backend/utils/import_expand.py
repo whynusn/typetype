@@ -874,6 +874,25 @@ STRUCTURED_SUFFIXES = (
     ".ini",
     ".cfg",
 )
+# 平台条目后缀（ADR-927）：.plist 是
+# Apple 属性表、.properties 是 Java 资
+# 源表、.desktop/.directory 是
+# freedesktop 条目、.reg 是 Windows 注
+# 册表导出、.inf 是 Windows 安装信息、
+# .service 是 systemd 单元，均装名称/
+# 说明/文案字符串，stdlib plistlib 与
+# 手写有界解析零依赖抽纯文本。键名/路
+# 径/数值/二进制数据、敏感与元数据键、
+# 纯 URL/UUID 值从不进正文。
+PLATFORM_SUFFIXES = (
+    ".plist",
+    ".properties",
+    ".desktop",
+    ".directory",
+    ".reg",
+    ".inf",
+    ".service",
+)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -1263,6 +1282,13 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 层口径展开，抽出的文字占原
                 # 文件位置。
                 for member_kind, member_url in _expand_structured(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(PLATFORM_SUFFIXES):
+                # ADR-927：夹内平台条目同顶层
+                # 口径展开，抽出的文字占原文
+                # 件位置。
+                for member_kind, member_url in _expand_platform(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -17817,6 +17843,394 @@ def _expand_structured(document: Path) -> list[tuple[str, str]]:
     )
 
 
+# ---- 平台条目文字展开（ADR-927） ----
+
+# entered 是同步判定：整读 64MiB 封顶，
+# 行扫描 100 万、抽出文字（同设计稿
+# 1600 万/10 万条）全封顶。各平台把人
+# 写的名称/说明/文案装在自家条目容器
+# 里：.plist 是 Apple 属性表（XML/二进
+# 制两形）、.properties 是 Java 资源
+# 表、.desktop/.directory 是 freedesktop
+# 条目、.reg 是 Windows 注册表导出、
+# .inf 是 Windows 安装信息、.service 是
+# systemd 单元。只抽人写的字符串值：
+# 键名/节名/注册表路径不进正文，数值/
+# 布尔/二进制数据（dword/hex/data 形）
+# 不进；口令/令牌类敏感键与 id/url 等
+# 元数据键整棵跳过（同结构化数据口径，
+# 点分键逐段判），纯 URL/UUID 值不进。
+# .desktop 只认 Name/GenericName/
+# Comment/Keywords（含本地化变体），
+# Exec/Icon/Categories 等机器键不进；
+# .service 只认 Description；.inf 只
+# 认 [Strings] 节的字符串表（其余节多
+# 是文件名与注册表路径），%变量% 占位
+# 剥掉；.reg 须有注册表导出文件头，
+# 删除键/删除值/dword/hex 不进，敏感
+# 路径整节跳过。坏行只丢本行，只有键
+# 名没有字符串值时回空不冒充。只读本
+# 地文件、不联网（零服务器铁律）。
+_PLATFORM_DESKTOP_KEYS = frozenset({"name", "genericname", "comment", "keywords"})
+_PLATFORM_REG_SECTION = re.compile(r"^\[(-?)(.+)\]\s*$")
+_PLATFORM_REG_VALUE = re.compile(r'^("(?:\\.|[^"\\])*"|@)\s*=\s*(.*)$')
+_PLATFORM_INF_PLACEHOLDER = re.compile(r"%[A-Za-z0-9_.-]+%")
+
+
+def _platform_skip_key(name: str) -> bool:
+    """键名是否敏感/元数据键（点分逐段判）。"""
+    if _structured_skip_key(name):
+        return True
+    parts = re.split(r"[^0-9a-z]+", name.strip().lower())
+    return any(
+        part in _STRUCTURED_META_KEYS or part in _STRUCTURED_EXTRA_SENSITIVE_PARTS
+        for part in parts
+        if part
+    )
+
+
+def _platform_add(collector: _DesignText, value: str) -> None:
+    """一个平台条目字符串值 → 正文。
+
+    数值/布尔/日期形不进（同结构化数据
+    口径），纯 URL/UUID 由 _structured_add
+    拦下。
+    """
+    stripped = value.strip()
+    if not stripped or _STRUCTURED_PLAIN_NON_TEXT.match(stripped):
+        return
+    _structured_add(collector, value)
+
+
+def _platform_plist_lines(data: bytes) -> list[str]:
+    """一份 .plist → 字符串值行（XML/二进制）。
+
+    stdlib plistlib 两形同认；XML 形带
+    ENTITY 声明整份拒绝（防实体膨胀，
+    同结构化数据口径）。字典按文档序，
+    敏感/元数据键整棵跳过；data/日期/
+    数值/布尔不进（值树遍历同结构化数
+    据单点）。
+    """
+    if b"<!ENTITY" in data:
+        return []
+    try:
+        root = plistlib.loads(data)
+    except (
+        plistlib.InvalidFileException,
+        ValueError,
+        OverflowError,
+        RecursionError,
+    ):
+        return []
+    collector = _DesignText()
+    _structured_walk(collector, root, [_MAX_STRUCTURED_SCAN])
+    return collector.body()
+
+
+def _properties_unescape(value: str) -> str:
+    """Java properties 转义 → 原文。
+
+    认 \\uXXXX（多 u 形同认）、\\n/\\t/
+    \\r/\\f 与任意 \\x 取 x 本身（\\=/
+    \\:/\\#/\\! 与转义空格）；坏 \\u 序
+    列原样保留，不猜。
+    """
+    out: list[str] = []
+    index = 0
+    while index < len(value):
+        char = value[index]
+        if char != "\\" or index + 1 >= len(value):
+            out.append(char)
+            index += 1
+            continue
+        nxt = value[index + 1]
+        if nxt == "u":
+            end = index + 1
+            while end < len(value) and value[end] == "u":
+                end += 1
+            digits = value[end : end + 4]
+            if len(digits) == 4 and all(
+                digit in "0123456789abcdefABCDEF" for digit in digits
+            ):
+                out.append(chr(int(digits, 16)))
+                index = end + 4
+            else:
+                out.append(value[index:end])
+                index = end
+            continue
+        out.append({"n": "\n", "t": "\t", "r": "\r", "f": "\f"}.get(nxt, nxt))
+        index += 2
+    return "".join(out)
+
+
+def _platform_properties_lines(text: str) -> list[str]:
+    """一份 .properties → 值行（手写有界解析）。
+
+    认 #/! 注释、=/: /空白分隔、奇数反
+    斜杠续行与转义；键名不进正文，敏感/
+    元数据键（点分逐段判）与数值/布尔值
+    不进。无分隔符的行整行是键、值为空，
+    不冒充。
+    """
+    collector = _DesignText()
+    logical: list[str] = []
+    pending = ""
+    for raw in text.splitlines()[:_MAX_STRUCTURED_SCAN]:
+        line = pending + raw.lstrip() if pending else raw
+        trailing = len(line) - len(line.rstrip("\\"))
+        if trailing % 2 == 1:
+            pending = line[:-1]
+            continue
+        logical.append(line)
+        pending = ""
+    if pending:
+        logical.append(pending)
+    for line in logical:
+        stripped = line.lstrip()
+        if not stripped or stripped[0] in "#!":
+            continue
+        index = 0
+        while index < len(stripped):
+            char = stripped[index]
+            if char == "\\":
+                index += 2
+                continue
+            if char in "=:" or char.isspace():
+                break
+            index += 1
+        key = _properties_unescape(stripped[:index])
+        rest = stripped[index:].lstrip()
+        if rest[:1] in ("=", ":"):
+            rest = rest[1:].lstrip()
+        if not rest or _platform_skip_key(key):
+            continue
+        _platform_add(collector, _properties_unescape(rest))
+    return collector.body()
+
+
+def _desktop_unescape(value: str) -> str:
+    """freedesktop 条目值转义 → 原文。"""
+    out: list[str] = []
+    index = 0
+    while index < len(value):
+        char = value[index]
+        if char == "\\" and index + 1 < len(value):
+            nxt = value[index + 1]
+            out.append({"s": " ", "n": "\n", "t": "\t", "r": "\r"}.get(nxt, nxt))
+            index += 2
+        else:
+            out.append(char)
+            index += 1
+    return "".join(out)
+
+
+def _platform_entry_lines(text: str, *, service: bool) -> list[str]:
+    """一份 .desktop/.directory/.service → 文字行。
+
+    .desktop/.directory 只认 Name/
+    GenericName/Comment/Keywords（含
+    Name[zh_CN] 本地化变体，Keywords
+    分号逐词进），Exec/Icon/Categories/
+    Type/URL 等机器键不进；.service 只
+    认 Description。节名不进正文，注释
+    行不进；名称类值不按数值形过滤
+    （游戏名可以是 2048），纯 URL 仍拦。
+    """
+    collector = _DesignText()
+    for raw in text.splitlines()[:_MAX_STRUCTURED_SCAN]:
+        stripped = raw.strip()
+        if not stripped or stripped.startswith(("#", ";", "[")):
+            continue
+        key, sep, value = stripped.partition("=")
+        if not sep:
+            continue
+        base = key.strip().split("[", 1)[0].strip().lower()
+        if service:
+            if base != "description":
+                continue
+        elif base not in _PLATFORM_DESKTOP_KEYS:
+            continue
+        value = _desktop_unescape(value.strip())
+        if base == "keywords":
+            for word in value.split(";"):
+                _structured_add(collector, word)
+        else:
+            _structured_add(collector, value)
+    return collector.body()
+
+
+def _reg_unquote(value: str) -> str | None:
+    """注册表引号字符串 → 原文（坏引号回 None）。"""
+    if len(value) < 2 or value[0] != '"':
+        return None
+    out: list[str] = []
+    index = 1
+    while index < len(value):
+        char = value[index]
+        if char == "\\" and index + 1 < len(value):
+            out.append(value[index + 1])
+            index += 2
+        elif char == '"':
+            return "".join(out)
+        else:
+            out.append(char)
+            index += 1
+    return None
+
+
+def _platform_reg_lines(text: str) -> list[str]:
+    """一份 .reg → 字符串值行（手写有界解析）。
+
+    须有注册表导出文件头（Version 5.00
+    或 REGEDIT4），无头不认（改后缀的普
+    通文本不冒充）。只认 "名"="字符串"
+    与 @ 默认值；dword/hex/hex(2) 等二
+    进制形、删除键/删除值不进；敏感路
+    径整节、敏感/元数据值名跳过；注册
+    表路径本身不进正文。
+    """
+    lines = text.splitlines()[:_MAX_STRUCTURED_SCAN]
+    header = next((line.strip() for line in lines if line.strip()), "")
+    if not (
+        header.startswith("Windows Registry Editor Version")
+        or header.upper().startswith("REGEDIT4")
+    ):
+        return []
+    collector = _DesignText()
+    section_skip = False
+    for raw in lines:
+        stripped = raw.strip()
+        if not stripped or stripped.startswith(";"):
+            continue
+        section = _PLATFORM_REG_SECTION.match(stripped)
+        if section:
+            path = section.group(2)
+            section_skip = bool(section.group(1)) or any(
+                _platform_skip_key(segment) for segment in path.split("\\")
+            )
+            continue
+        if section_skip:
+            continue
+        match = _PLATFORM_REG_VALUE.match(stripped)
+        if not match:
+            continue
+        name = match.group(1)
+        if name != "@":
+            name = _reg_unquote(name) or ""
+            if _platform_skip_key(name):
+                continue
+        value = _reg_unquote(match.group(2).strip())
+        if value is None:
+            continue
+        _platform_add(collector, value)
+    return collector.body()
+
+
+def _platform_inf_lines(text: str) -> list[str]:
+    """一份 .inf → [Strings] 字符串表行。
+
+    只认 [Strings] 与 [Strings.<语言>] 节
+    （其余节多是文件名/注册表路径/设备
+    ID）；认引号值（双引号转义）、行尾
+    分号注释与反斜杠续行；%变量% 占位
+    剥掉，剥完为空不进；敏感/元数据键
+    与数值/布尔值不进。
+    """
+    collector = _DesignText()
+    in_strings = False
+    pending = ""
+    for raw in text.splitlines()[:_MAX_STRUCTURED_SCAN]:
+        line = pending + raw.strip() if pending else raw
+        if line.rstrip().endswith("\\") and not line.rstrip().endswith("\\\\"):
+            pending = line.rstrip()[:-1]
+            continue
+        pending = ""
+        stripped = line.strip()
+        if not stripped or stripped.startswith(";"):
+            continue
+        if stripped.startswith("[") and stripped.endswith("]"):
+            section = stripped[1:-1].strip().lower()
+            in_strings = section == "strings" or section.startswith("strings.")
+            continue
+        if not in_strings:
+            continue
+        key, sep, value = stripped.partition("=")
+        if not sep or _platform_skip_key(key.strip()):
+            continue
+        value = value.strip()
+        if value.startswith('"'):
+            end = 1
+            chars: list[str] = []
+            while end < len(value):
+                if value[end] == '"':
+                    if value[end + 1 : end + 2] == '"':
+                        chars.append('"')
+                        end += 2
+                        continue
+                    break
+                chars.append(value[end])
+                end += 1
+            value = "".join(chars)
+        else:
+            value = value.split(";", 1)[0].strip()
+        value = _PLATFORM_INF_PLACEHOLDER.sub("", value)
+        value = " ".join(value.split())
+        if value.startswith(("\\", "/")):
+            # %SystemRoot%\\drivers 一类路径
+            # 残片不是人写的句子，不进。
+            continue
+        _platform_add(collector, value)
+    return collector.body()
+
+
+def _platform_lines(document: Path) -> list[str]:
+    """一份平台条目 → 文字行（坏文件回空）。"""
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_MEMBER_BYTES)
+    except OSError:
+        return []
+    suffix = document.suffix.lower()
+    if suffix == ".plist":
+        return _platform_plist_lines(data)
+    try:
+        text = decode_local_text(data)
+    except (UnicodeDecodeError, ValueError):
+        return []
+    if suffix == ".properties":
+        return _platform_properties_lines(text)
+    if suffix in (".desktop", ".directory"):
+        return _platform_entry_lines(text, service=False)
+    if suffix == ".service":
+        return _platform_entry_lines(text, service=True)
+    if suffix == ".reg":
+        return _platform_reg_lines(text)
+    if suffix == ".inf":
+        return _platform_inf_lines(text)
+    return []
+
+
+def _expand_platform(document: Path) -> list[tuple[str, str]]:
+    """展开平台条目文字 → [(text, URL)]。
+
+    与结构化数据同缓存口径（ADR-927）：
+    字符串值抽成单个纯文本 .txt 进
+    typetype-import-platform 缓存；键
+    名/路径/数值/敏感与元数据字段从不
+    进正文。坏文件/只有键名回 []，调用
+    方按空包承接。只读本地文件。
+    """
+    if document.suffix.lower() not in PLATFORM_SUFFIXES:
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-platform")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "平台条目", _platform_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -18306,6 +18720,16 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_structured(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(PLATFORM_SUFFIXES):
+            # ADR-927：平台条目文字抽成单个
+            # 文本进文本组（占原文件在队列
+            # 中的位置）；不存在的无从展开、
+            # 不按后缀照收（同电子书）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_platform(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:

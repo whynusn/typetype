@@ -943,6 +943,7 @@
 | 924 | [白板文字抽文本导入](./924-board-text-import.md) | 2026-12-22 | accepted |
 | 925 | [数据库文字抽文本导入](./925-database-text-import.md) | 2026-12-22 | accepted |
 | 926 | [结构化数据文字抽文本导入](./926-structured-data-text-import.md) | 2026-12-22 | accepted |
+| 927 | [平台条目文字抽文本导入](./927-platform-text-import.md) | 2026-12-22 | accepted |
 
 ---
 
