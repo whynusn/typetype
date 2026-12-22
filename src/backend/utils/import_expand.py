@@ -1049,6 +1049,17 @@ XDXF_SUFFIXES = (".xdxf", ".xdxf.dz")
 # martif/tbx 不认，文件头元数据除标
 # 题外不进正文。
 TBX_SUFFIXES = (".tbx",)
+# TEI 学术文本后缀（ADR-942）：.tei 是
+# TEI P5 学术编辑/语料交换格式（数字
+# 人文与古籍语料通用，teiHeader 元数
+# 据 + text 正文两段，teiCorpus 装多
+# 篇），stdlib ElementTree 有界解析零
+# 依赖抽纯文本。判定一律
+# name.lower().endswith；根不是
+# TEI/teiCorpus 不认，页眉元数据除标
+# 题外不进正文。.tei.xml 仍走 .xml 结
+# 构化口径，不在此列。
+TEI_SUFFIXES = (".tei",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -1534,6 +1545,13 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 层口径展开，抽出的术语占原文
                 # 件位置。
                 for member_kind, member_url in _expand_tbx(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(TEI_SUFFIXES):
+                # ADR-942：夹内 TEI 文本同顶层
+                # 口径展开，抽出的正文占原文件
+                # 位置。
+                for member_kind, member_url in _expand_tei(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -22675,6 +22693,271 @@ def _expand_tbx(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "术语库", _tbx_lines(document))
 
 
+# ---- TEI 学术文本展开（ADR-942） ----
+
+# entered 是同步判定：行、字数与扫描字
+# 节全封顶（同 TBX 10 万行/1600 万字/
+# 64MiB），大语料只取前部。XML 整份解
+# 析，超封顶整份拒绝不猜（同 TBX 口
+# 径）；根不是 TEI/teiCorpus、ENTITY
+# 声明拒绝（同大纲口径防实体膨胀）。
+# teiHeader 只取 fileDesc 题名作卷首，
+# 来源/版本/编码说明等其余元数据不进正
+# 文。正文按 front/body/back 文档序走
+# 块元素（head/p/l/ab/item/speaker/
+# stage 等各成一行，表格 row 的 cell
+# 以制表符连），行内标记剥掉留文字、
+# ref 目标属性不进正文；编辑层不进正
+# 文：note 注释、del 删除、fw 页眉页
+# 脚、figDesc 图注说明跳过，choice 取
+# 规范形（reg/corr/expan 优先）、app
+# 校勘只取 lem 底本读法、subst 只剩
+# add，lb/pb 版面里程碑作空格后按中文
+# 无空格口径清洗（汉字/假名/谚文与中文
+# 标点旁的空格去掉，英文词间空格保
+# 留）。只有题名没有正文不认（同
+# TBX）；块序保真不去重。
+_MAX_TEI_LINES = 100_000
+_MAX_TEI_TEXT_CHARS = 16_000_000
+_MAX_TEI_SCAN_BYTES = 64 * 1024 * 1024
+_TEI_BLOCKS = frozenset(
+    {
+        "head",
+        "p",
+        "l",
+        "ab",
+        "item",
+        "speaker",
+        "stage",
+        "byline",
+        "dateline",
+        "salutation",
+        "signed",
+        "trailer",
+        "titlepart",
+    }
+)
+_TEI_SKIP = frozenset(
+    {
+        "note",
+        "del",
+        "fw",
+        "figdesc",
+        "graphic",
+        "media",
+        "binaryobject",
+        "metamark",
+        "index",
+        "rdg",
+        "witdetail",
+        "teiheader",
+    }
+)
+_TEI_CHOICE_PREFERRED = ("reg", "corr", "expan")
+
+
+def _tei_clean(text: str) -> str:
+    """空白压成单空格，中文相邻空格去掉。"""
+    collapsed = " ".join(text.split())
+    out: list[str] = []
+    for index, char in enumerate(collapsed):
+        if char == " " and out and index + 1 < len(collapsed):
+            before, after = out[-1], collapsed[index + 1]
+
+            def cjk(value: str) -> bool:
+                return (
+                    "\u3400" <= value <= "\u9fff"
+                    or "\uf900" <= value <= "\ufaff"
+                    or "\u3040" <= value <= "\u30ff"
+                    or "\uac00" <= value <= "\ud7af"
+                )
+
+            if (
+                cjk(before)
+                or cjk(after)
+                or after in "，。；：、？！）】」』·…"
+                or before in "（【「『"
+            ):
+                continue
+        out.append(char)
+    return "".join(out)
+
+
+def _tei_inline(node: ElementTree.Element) -> str:
+    """块内行内文字（编辑层与嵌套块不进）。"""
+    parts: list[str] = []
+
+    def collect(current: ElementTree.Element) -> None:
+        if current.text:
+            parts.append(current.text)
+        for child in current:
+            tag = _local_tag(child.tag).lower()
+            if tag in _TEI_SKIP or tag in _TEI_BLOCKS or tag == "row":
+                pass
+            elif tag == "choice":
+                picked = None
+                for wanted in _TEI_CHOICE_PREFERRED:
+                    for candidate in child:
+                        if _local_tag(candidate.tag).lower() == wanted:
+                            picked = candidate
+                            break
+                    if picked is not None:
+                        break
+                if picked is None and len(child):
+                    picked = child[0]
+                if picked is not None:
+                    collect(picked)
+            elif tag == "app":
+                for candidate in child:
+                    if _local_tag(candidate.tag).lower() == "lem":
+                        collect(candidate)
+                        break
+            elif tag in ("lb", "pb", "cb", "milestone"):
+                parts.append(" ")
+            elif tag in ("gap", "ptr", "anchor"):
+                pass
+            else:
+                collect(child)
+            if child.tail:
+                parts.append(child.tail)
+
+    collect(node)
+    return _tei_clean("".join(parts))
+
+
+def _tei_has_block(node: ElementTree.Element) -> bool:
+    """子树里有没有块/表格行（跳过编辑层）。"""
+    for child in node:
+        tag = _local_tag(child.tag).lower()
+        if tag in _TEI_SKIP:
+            continue
+        if tag in _TEI_BLOCKS or tag == "row" or _tei_has_block(child):
+            return True
+    return False
+
+
+def _tei_lines(document: Path) -> list[str]:
+    """一份 TEI 文本 → 题名与正文行（坏文件回空）。"""
+    try:
+        data = read_bytes_limited(document, _MAX_TEI_SCAN_BYTES)
+    except OSError:
+        return []
+    root = _parse_outline_xml(data)
+    if root is None:
+        return []
+    root_tag = _local_tag(root.tag).lower()
+    if root_tag not in ("tei", "teicorpus"):
+        return []
+    lines: list[str] = []
+    total = 0
+    has_body = False
+
+    def add(line: str, *, body: bool) -> bool:
+        nonlocal total, has_body
+        if not line:
+            return True
+        if len(lines) >= _MAX_TEI_LINES:
+            return False
+        if total + len(line) > _MAX_TEI_TEXT_CHARS:
+            return False
+        lines.append(line)
+        total += len(line)
+        has_body = has_body or body
+        return True
+
+    def header_title(container: ElementTree.Element) -> str:
+        for node in container:
+            if _local_tag(node.tag).lower() != "teiheader":
+                continue
+            for sub in node.iter():
+                if _local_tag(sub.tag).lower() == "titlestmt":
+                    for title in sub:
+                        if _local_tag(title.tag).lower() == "title":
+                            return _tei_inline(title)
+                    return ""
+            return ""
+        return ""
+
+    def walk(node: ElementTree.Element) -> bool:
+        tag = _local_tag(node.tag).lower()
+        if tag in _TEI_SKIP:
+            return True
+        if tag == "row":
+            cells = [
+                _tei_inline(cell)
+                for cell in node
+                if _local_tag(cell.tag).lower() == "cell"
+            ]
+            return add("\t".join(cell for cell in cells if cell), body=True)
+        if tag in _TEI_BLOCKS:
+            if not add(_tei_inline(node), body=True):
+                return False
+            for child in node:
+                child_tag = _local_tag(child.tag).lower()
+                if (
+                    child_tag in _TEI_BLOCKS
+                    or child_tag == "row"
+                    or _tei_has_block(child)
+                ) and not walk(child):
+                    return False
+            return True
+        if not _tei_has_block(node):
+            return add(_tei_inline(node), body=True)
+        for child in node:
+            if not walk(child):
+                return False
+        return True
+
+    def emit_unit(unit: ElementTree.Element) -> bool:
+        if not add(header_title(unit), body=False):
+            return False
+        text_node = None
+        for child in unit:
+            if _local_tag(child.tag).lower() == "text":
+                text_node = child
+                break
+        if text_node is None:
+            for child in unit:
+                if _local_tag(child.tag).lower() == "teiheader":
+                    continue
+                if not walk(child):
+                    return False
+            return True
+        for child in text_node:
+            if not walk(child):
+                return False
+        return True
+
+    if root_tag == "tei":
+        emit_unit(root)
+    else:
+        add(header_title(root), body=False)
+        for child in root:
+            if _local_tag(child.tag).lower() == "tei" and not emit_unit(child):
+                break
+    return lines if has_body else []
+
+
+def _expand_tei(document: Path) -> list[tuple[str, str]]:
+    """展开 TEI 学术文本 → [(text, URL)]。
+
+    与 TBX 同缓存口径（ADR-942）：题名与
+    正文抽成单个纯文本 .txt 进
+    typetype-import-tei 缓存；坏文件/只
+    有题名没有正文回 []，调用方按空包承
+    接。只读本地文件。
+    """
+    if not document.name.lower().endswith(TEI_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-tei")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "学术文本", _tei_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -23306,6 +23589,16 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_tbx(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(TEI_SUFFIXES):
+            # ADR-942：TEI 学术文本正文抽成
+            # 单个文本进文本组（占原文在队列
+            # 中的位置）；不存在的无从展开、
+            # 不按后缀照收（同 TBX）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_tei(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:

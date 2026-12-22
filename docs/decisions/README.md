@@ -958,6 +958,7 @@
 | 939 | [dictd 词典 .index 导入](./939-dictd-import.md) | 2026-12-22 | accepted |
 | 940 | [XDXF 词典 .xdxf/.xdxf.dz 导入](./940-xdxf-import.md) | 2026-12-22 | accepted |
 | 941 | [TBX 术语库 .tbx 导入](./941-tbx-import.md) | 2026-12-22 | accepted |
+| 942 | [TEI 学术文本 .tei 导入](./942-tei-import.md) | 2026-12-23 | accepted |
 
 ---
 
