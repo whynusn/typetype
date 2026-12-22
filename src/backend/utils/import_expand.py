@@ -965,6 +965,15 @@ XAR_SUFFIXES = (".pkg", ".xar")
 # 解码跳过（加密包因此无可收成员）；.msi/
 # .dmg/.snap 专有容器不认。
 SEVENZIP_SUFFIXES = (".7z",)
+# ar/cpio 归档后缀（ADR-934）：.ar/.a 是 Unix ar
+# 归档（静态库/字体包同形，成员名 GNU 长名表/
+# BSD #1/ 前缀两形）、.cpio 是 cpio 归档
+# （initramfs 同形，newc/odc 两形与多段拼接、
+# gz/bz2/xz 压缩形），手写有界解析零依赖收
+# 文本/字体/快照成员。thin ar（成员在包外文件）
+# 与 zstd 压缩 cpio 无 stdlib 解码不认；.rar/
+# .msi/.dmg/.snap 专有容器不认。
+AR_CPIO_SUFFIXES = (".ar", ".a", ".cpio", ".cpio.gz", ".cpio.bz2", ".cpio.xz")
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -1396,6 +1405,13 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 成员占包在夹内排序中的位置，扫描
                 # 共用预算。
                 for member_kind, member_url in _expand_7z(path, budget):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(AR_CPIO_SUFFIXES):
+                # ADR-934：夹内 ar/cpio 归档同顶层
+                # 口径展开，成员占归档在夹内排序
+                # 中的位置，扫描共用预算。
+                for member_kind, member_url in _expand_ar_cpio(path, budget):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -1903,7 +1919,7 @@ def _rpm_payload_stream(raw):
     return None
 
 
-def _cpio_members(stream, budget, prefix=()):
+def _cpio_members(stream, budget, prefix=(), segments=False):
     """cpio 顺序迭代 → 可收成员（边读边解压）。
 
     newc（070701/070702，RPM 载荷）与 odc
@@ -1912,10 +1928,30 @@ def _cpio_members(stream, budget, prefix=()):
     零大小普通条目是硬链接占位（内容在同组另一
     条目），跳过不落空文件。TRAILER!!! 收尾；
     prefix 是所在容器给成员路径加的前缀段。
+    segments=True（独立 cpio 归档，ADR-934）时
+    TRAILER!!! 后跳过段间零填充继续下一段
+    （initramfs 多段拼接形）；容器载荷默认一段。
     """
     capped = _ScanCappedReader(stream)
+    seen_trailer = False
     while budget[0] > 0:
-        magic = capped.read_exact(6)
+        if seen_trailer:
+            # 段间零填充有界跳过：填充超限或到流尾
+            # 都收尾，不拿填充后的垃圾冒充下一段。
+            first = b""
+            for _ in range(16 * 1024 * 1024):
+                byte = capped.read_exact(1)
+                if not byte:
+                    return
+                if byte != b"\x00":
+                    first = byte
+                    break
+            if not first:
+                return
+            magic = first + capped.read_exact(5)
+            seen_trailer = False
+        else:
+            magic = capped.read_exact(6)
         if len(magic) < 6:
             return
         if magic in (b"070701", b"070702"):
@@ -1957,7 +1993,11 @@ def _cpio_members(stream, budget, prefix=()):
         name = name_raw.rstrip(b"\x00").decode("utf-8", "replace")
         budget[0] -= 1
         if name == "TRAILER!!!":
-            return
+            if not segments:
+                return
+            capped.skip(filesize + pad)
+            seen_trailer = True
+            continue
         reader = _CpioEntryReader(capped, filesize)
         parts = None
         kind = ""
@@ -3801,6 +3841,158 @@ def _expand_7z(package: Path, budget: list[int]) -> list[tuple[str, str]]:
             ]
             extracted = _extract_archive_members(cache, members)
         except OSError:
+            return []
+    if not extracted:
+        return []
+    extracted.sort(
+        key=lambda item: (len(item[1]) - 1, natural_sort_key("/".join(item[1])))
+    )
+    return [(kind, cache.joinpath(*parts).as_uri()) for kind, parts in extracted]
+
+
+# ---- ar/cpio 归档展开（ADR-934） ----
+
+# GNU ar 长名表（// 成员）读入封顶：超限长名成员
+# 跳过、其余照常，不整表读入内存。
+_AR_STRING_TABLE_MAX_BYTES = 16 * 1024 * 1024
+# BSD ar #1/ 长名前缀封顶（与 cpio 名长同口径）。
+_AR_NAME_MAX_BYTES = 8192
+
+
+def _ar_members(raw, budget, file_size):
+    """ar 顺序迭代 → 可收成员（成员段定界视图）。
+
+    只认 !<arch> 普通归档（thin ar 成员在包外文件、
+    AIX 大格式都不认，魔数守卫）；GNU 形（name/
+    尾斜杠、// 长名表 + /<偏移> 引用、/ 与 /SYM64/
+    符号表）与 BSD 形（#1/<长> 名字前缀、__.SYMDEF
+    符号表）同认。模式字段带文件类型且非普通文件
+    的成员（链接等）跳过；头损坏/成员段越界即收尾
+    （顺序格式无从重新同步，已收成员照常）。成员
+    口径同压缩包：路径逐段校验、深度 4 层、零大小
+    照收、同名后者覆盖由解压侧统一处理。
+    """
+    raw.seek(0)
+    if raw.read(8) != b"!<arch>\n":
+        return
+    string_table = b""
+    while budget[0] > 0:
+        header = raw.read(60)
+        if len(header) < 60:
+            return
+        if header[58:60] != b"`\n":
+            return
+        try:
+            size = int(header[48:58].decode("ascii").strip() or "0")
+        except (UnicodeDecodeError, ValueError):
+            return
+        if size < 0:
+            return
+        start = raw.tell()
+        if start + size > file_size:
+            return
+        budget[0] -= 1
+        raw_name = header[:16].decode("utf-8", "replace").strip()
+        name = None
+        data_start = start
+        data_size = size
+        if raw_name in ("/", "/SYM64/") or raw_name.startswith("__.SYMDEF"):
+            pass  # 符号表不是成员内容
+        elif raw_name == "//":
+            if size <= _AR_STRING_TABLE_MAX_BYTES:
+                raw.seek(start)
+                string_table = raw.read(size)
+        elif raw_name.startswith("#1/"):
+            try:
+                name_len = int(raw_name[3:])
+            except ValueError:
+                name_len = -1
+            if 0 < name_len <= min(size, _AR_NAME_MAX_BYTES):
+                raw.seek(start)
+                name = raw.read(name_len).decode("utf-8", "replace").rstrip("\x00")
+                data_start = start + name_len
+                data_size = size - name_len
+        elif raw_name.startswith("/") and raw_name[1:].isdigit():
+            offset = int(raw_name[1:])
+            if offset < len(string_table):
+                end = string_table.find(b"\n", offset)
+                if end < 0:
+                    end = len(string_table)
+                name = (
+                    string_table[offset:end]
+                    .decode("utf-8", "replace")
+                    .rstrip("\r")
+                    .removesuffix("/")
+                )
+        else:
+            name = raw_name.removesuffix("/")
+        mode_ok = True
+        mode_text = header[40:48].decode("ascii", "replace").strip()
+        if mode_text:
+            try:
+                mode = int(mode_text, 8)
+            except ValueError:
+                mode_ok = False
+            else:
+                file_type = mode & 0o170000
+                if file_type and file_type != 0o100000:
+                    mode_ok = False
+        if name and mode_ok:
+            parts = _archive_member_rel(name)
+            kind = _kind_for_name(parts[-1]) if parts else ""
+            if parts and kind:
+                yield (
+                    parts,
+                    kind,
+                    data_size,
+                    lambda s=data_start, z=data_size: _SectionReader(raw, s, z),
+                )
+        raw.seek(start + size + (size % 2))
+
+
+def _expand_ar_cpio(package: Path, budget: list[int]) -> list[tuple[str, str]]:
+    """展开一个 .ar/.a/.cpio* → [(kind, file_url)]。
+
+    与压缩包同口径（ADR-865/866）：只收文本/字体/
+    快照成员，缓存/封顶/排序复用，嵌套包不递归、
+    包内代码从不执行。cpio 走 _cpio_members 单点
+    （newc/odc、多段拼接、gz/bz2/xz 压缩形，深度
+    同系统包 8 层，零大小硬链接占位口径不变）；
+    ar 走 _ar_members（GNU/BSD 两形，深度同压缩包
+    4 层）。坏包、无可收成员回 []。
+    """
+    cache = _zip_cache_dir(package, "typetype-import-ar-cpio")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    try:
+        raw = open_regular_file(package, "rb")
+    except OSError:
+        return []
+    extracted = None
+    lowered = package.name.lower()
+    with raw:
+        try:
+            if lowered.endswith((".cpio", ".cpio.gz", ".cpio.bz2", ".cpio.xz")):
+                if lowered.endswith(".gz"):
+                    stream = gzip.GzipFile(fileobj=raw)
+                elif lowered.endswith(".bz2"):
+                    stream = bz2.BZ2File(raw)
+                elif lowered.endswith(".xz"):
+                    stream = lzma.LZMAFile(raw, format=lzma.FORMAT_XZ)
+                else:
+                    stream = raw
+                extracted = _extract_archive_members(
+                    cache, _cpio_members(stream, budget, segments=True)
+                )
+            else:
+                file_size = os.fstat(raw.fileno()).st_size
+                extracted = _extract_archive_members(
+                    cache, _ar_members(raw, budget, file_size)
+                )
+        except (OSError, EOFError, lzma.LZMAError, zlib.error):
             return []
     if not extracted:
         return []
@@ -21041,6 +21233,19 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_7z(Path(path), budget):
+                accept(kind, expanded_url, expanded=True)
+                if all_full():
+                    break
+            continue
+        if mode is not None and path.lower().endswith(AR_CPIO_SUFFIXES):
+            # ADR-934：ar/cpio 归档与压缩包同口径
+            # 展开（缓存成员占归档在队列中的位
+            # 置）；不存在的归档无从展开、不按后缀
+            # 照收（同压缩包）。.cpio.gz 等压缩形
+            # 先于单文件压缩判定。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_ar_cpio(Path(path), budget):
                 accept(kind, expanded_url, expanded=True)
                 if all_full():
                     break
