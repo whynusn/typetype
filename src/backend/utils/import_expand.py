@@ -380,6 +380,20 @@ URL/资产数据从不读入，顶层四路、
 认；压缩包内成员同嵌套先例不递归，
 加密库（SQLCipher 等）与 .mdb/.accdb
 专有格式不认、不引入新依赖。
+
+结构化数据文字展开（ADR-926）：.xml/
+.jsonl/.ndjson/.yaml/.yml/.toml/.ini/
+.cfg 是键值容器装字符串值（导出/数据
+集/配置），此前全路不认——文字在字段里
+却只能逐字段复制。抽字符串值为单个
+.txt 进同一缓存口径（typetype-import-
+structured、整读/扫描封顶、7 天自清），
+INI 节名作小节行；键名/数值/布尔、口
+令令牌类敏感键与 id/role/url 等元数据
+键、纯 URL/UUID 值从不进正文，顶层四
+路、文本对话框、文件夹内成员都认；压
+缩包内成员同嵌套先例不递归，.json 仍
+是快照口径不改、不引入新依赖。
 """
 
 import base64
@@ -406,6 +420,7 @@ import struct
 import tarfile
 import tempfile
 import time
+import tomllib
 import unicodedata
 import zlib
 import zipfile
@@ -842,6 +857,23 @@ BOARD_SUFFIXES = (".canvas", ".tldr")
 # 子表、口令/令牌类敏感列从不进正文，
 # 加密库与 .mdb/.accdb 专有格式不认。
 DATABASE_SUFFIXES = (".sqlite", ".sqlite3", ".db")
+# 结构化数据后缀（ADR-926）：.xml/.jsonl/
+# .ndjson/.yaml/.yml/.toml/.ini/.cfg 是键
+# 值容器装字符串值，stdlib ElementTree/
+# 有界 JSON/tomllib 与手写有界 YAML/INI
+# 解析零依赖抽纯文本。键名/数值/布尔、
+# 敏感与元数据键、纯 URL/UUID 值从不进
+# 正文；.json 仍是快照口径，不在此列。
+STRUCTURED_SUFFIXES = (
+    ".xml",
+    ".jsonl",
+    ".ndjson",
+    ".yaml",
+    ".yml",
+    ".toml",
+    ".ini",
+    ".cfg",
+)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -1224,6 +1256,13 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 径展开，抽出的文字占原文件
                 # 位置。
                 for member_kind, member_url in _expand_database(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(STRUCTURED_SUFFIXES):
+                # ADR-926：夹内结构化数据同顶
+                # 层口径展开，抽出的文字占原
+                # 文件位置。
+                for member_kind, member_url in _expand_structured(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -17339,6 +17378,445 @@ def _expand_database(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "数据库", _database_lines(document))
 
 
+# ---- 结构化数据文字展开（ADR-926） ----
+
+# entered 是同步判定：整读 64MiB 封顶，
+# 节点/行扫描 100 万、抽出文字（同设计
+# 稿 1600 万/10 万条）全封顶。只抽人写
+# 的字符串值：键名/标签名本身不进正文
+# （INI 节名作小节行除外），数值/布尔/
+# 空值不进；口令/令牌类敏感键（同数据
+# 库口径）与 id/role/url 等元数据键整棵
+# 跳过——结构化文件常混凭据与机器字段，
+# 导入跟打素材不该把它们带出来（author
+# 不误伤）；纯 URL/纯 UUID 值不是人写的
+# 句子，不进。XML 带 ENTITY 声明整份拒
+# 绝（防实体膨胀，同 FB2 口径），script/
+# style 子树不进；YAML 只认标量值与块标
+# 量（锚点/别名/标签不展开），INI 只认
+# 节内键值。坏行/坏节只丢本行本节，只有
+# 键名/节名没有字符串值时回空不冒充。
+_MAX_STRUCTURED_SCAN = 1_000_000
+_STRUCTURED_XML_ATTRS = frozenset(
+    {
+        "title",
+        "name",
+        "description",
+        "label",
+        "alt",
+        "summary",
+        "caption",
+        "placeholder",
+    }
+)
+_STRUCTURED_SKIP_TAGS = frozenset({"script", "style"})
+_STRUCTURED_META_KEYS = frozenset(
+    {
+        "id",
+        "uuid",
+        "guid",
+        "role",
+        "type",
+        "kind",
+        "model",
+        "url",
+        "href",
+        "src",
+        "path",
+        "file",
+        "filename",
+        "created_at",
+        "updated_at",
+        "timestamp",
+        "date",
+        "time",
+        "lang",
+        "language",
+        "format",
+        "version",
+        "status",
+        "state",
+    }
+)
+_STRUCTURED_EXTRA_SENSITIVE_PARTS = frozenset(
+    {"auth", "authorization", "bearer", "jwt", "otp"}
+)
+_STRUCTURED_PLAIN_NON_TEXT = re.compile(
+    r"(?i)^(true|false|null|~|yes|no|on|off|"
+    r"[-+]?(\d[\d_]*(\.\d*)?|\.\d+)([eE][-+]?\d+)?|"
+    r"0x[0-9a-f_]+|\d{4}-\d{2}-\d{2}([ t].*)?)$"
+)
+_STRUCTURED_YAML_KEY = re.compile(r"^(.{1,64}?):(?:\s+(.*))?$")
+_STRUCTURED_BLOCK_SCALAR = re.compile(r"^[|>][+-]?\d*\s*(#.*)?$")
+_STRUCTURED_INI_SECTION = re.compile(r"^\[(.+)\]\s*$")
+_STRUCTURED_INI_PAIR = re.compile(r"^([^=:]+)[=:](.*)$")
+
+
+def _structured_skip_key(name: str) -> bool:
+    """键名是否敏感/元数据键（整棵跳过）。"""
+    lowered = name.strip().lower()
+    if lowered in _STRUCTURED_META_KEYS:
+        return True
+    if _database_sensitive_name(name):
+        return True
+    parts = re.split(r"[^0-9a-z]+", lowered)
+    return any(part in _STRUCTURED_EXTRA_SENSITIVE_PARTS for part in parts)
+
+
+def _structured_add(collector: _DesignText, value: object) -> None:
+    """一个字符串值 → 正文（纯 URL/UUID 不进）。"""
+    if not isinstance(value, str):
+        return
+    stripped = value.strip()
+    if not stripped:
+        return
+    if _DATABASE_URL_RE.match(stripped):
+        return
+    if _DATABASE_UUID_RE.match(stripped):
+        return
+    collector.add_text(value)
+
+
+def _structured_walk(collector: _DesignText, root: object, budget: list[int]) -> None:
+    """JSON/TOML 值树 → 字符串值（迭代前序）。
+
+    字典按文档序，敏感/元数据键整棵跳过；
+    列表逐项；字符串作正文，数值/布尔/空
+    值不进。预算封顶防深嵌套拖死判定。
+    """
+    stack: list[object] = [root]
+    while stack:
+        if budget[0] <= 0:
+            return
+        budget[0] -= 1
+        node = stack.pop()
+        if isinstance(node, dict):
+            values = [
+                value
+                for key, value in node.items()
+                if not (isinstance(key, str) and _structured_skip_key(key))
+            ]
+            stack.extend(reversed(values))
+        elif isinstance(node, (list, tuple)):
+            stack.extend(reversed(node))
+        elif isinstance(node, str):
+            _structured_add(collector, node)
+
+
+def _structured_xml_lines(data: bytes) -> list[str]:
+    """一份 XML → 元素文字与说明属性行。
+
+    带 ENTITY 声明整份拒绝；编码声明解析
+    器不认识（如 gbk）时回落本地文本解码
+    单点。script/style 与敏感/元数据标签
+    子树不进（其尾文本属父级，照进），属
+    性只认 title/name/description 等说明
+    类，id/href/class 等机器属性不进。
+    """
+    if b"<!ENTITY" in data:
+        return []
+    try:
+        root = ElementTree.fromstring(data)
+    except (ElementTree.ParseError, ValueError):
+        try:
+            text = decode_local_text(data)
+        except (UnicodeDecodeError, ValueError):
+            return []
+        text = re.sub(r"^\s*<\?xml[^>]*\?>", "", text, count=1)
+        try:
+            root = ElementTree.fromstring(text.encode("utf-8"))
+        except (ElementTree.ParseError, ValueError):
+            return []
+    collector = _DesignText()
+    budget = [_MAX_STRUCTURED_SCAN]
+    # (元素, 是否只处理尾文本)：迭代前序，
+    # 深嵌套不靠递归。
+    stack: list[tuple[ElementTree.Element, bool]] = [(root, False)]
+    while stack:
+        if budget[0] <= 0:
+            break
+        budget[0] -= 1
+        node, tail_only = stack.pop()
+        if tail_only:
+            _structured_add(collector, node.tail)
+            continue
+        tag = node.tag.rsplit("}", 1)[-1].lower() if isinstance(node.tag, str) else ""
+        stack.append((node, True))
+        if tag in _STRUCTURED_SKIP_TAGS or _structured_skip_key(tag):
+            continue
+        for attr, value in node.attrib.items():
+            local = attr.rsplit("}", 1)[-1].lower()
+            if local in _STRUCTURED_XML_ATTRS and not _structured_skip_key(local):
+                _structured_add(collector, value)
+        _structured_add(collector, node.text)
+        stack.extend((child, False) for child in reversed(list(node)))
+    return collector.body()
+
+
+def _structured_jsonl_lines(text: str) -> list[str]:
+    """一份 JSONL/NDJSON → 每行字符串值行。
+
+    逐行有界 JSON 解析，坏行只丢本行；行
+    本身是字符串、或对象/数组里的字符串
+    值作正文，敏感/元数据键整棵跳过。
+    """
+    collector = _DesignText()
+    budget = [_MAX_STRUCTURED_SCAN]
+    for raw in text.splitlines()[:_MAX_STRUCTURED_SCAN]:
+        stripped = raw.strip()
+        if not stripped:
+            continue
+        try:
+            value = bounded_json_loads(stripped)
+        except ValueError:
+            continue
+        _structured_walk(collector, value, budget)
+        if budget[0] <= 0:
+            break
+    return collector.body()
+
+
+def _structured_toml_lines(text: str) -> list[str]:
+    """一份 TOML → 字符串值行（stdlib tomllib）。
+
+    表名/键名不进正文，字符串值按文档序
+    进，敏感/元数据键整棵跳过；解析失败
+    回空（不猜半份）。
+    """
+    try:
+        root = tomllib.loads(text)
+    except (tomllib.TOMLDecodeError, ValueError):
+        return []
+    collector = _DesignText()
+    _structured_walk(collector, root, [_MAX_STRUCTURED_SCAN])
+    return collector.body()
+
+
+def _structured_yaml_unquote(value: str) -> str:
+    """YAML 引号标量 → 原文（坏引号原样去壳）。"""
+    if len(value) >= 2 and value[0] == '"' and value[-1] == '"':
+        try:
+            parsed = bounded_json_loads(value)
+        except ValueError:
+            parsed = None
+        if isinstance(parsed, str):
+            return parsed
+        return value[1:-1]
+    if len(value) >= 2 and value[0] == "'" and value[-1] == "'":
+        return value[1:-1].replace("''", "'")
+    return value
+
+
+def _structured_yaml_value(collector: _DesignText, value: str) -> None:
+    """一个 YAML 标量/流式值 → 正文。
+
+    锚点/标签前缀剥掉（别名不展开）；引号
+    标量还原；流式列表/映射逐项取标量；
+    纯标量去行尾注释，数值/布尔/空值/日
+    期形不进。
+    """
+    cleaned = value.strip()
+    while cleaned.startswith(("&", "!")):
+        _token, _sep, rest = cleaned.partition(" ")
+        if not rest:
+            return
+        cleaned = rest.strip()
+    if not cleaned or cleaned.startswith("*"):
+        return
+    if cleaned[0] in "\"'":
+        _structured_add(collector, _structured_yaml_unquote(cleaned))
+        return
+    if cleaned[0] in "[{" and cleaned[-1] in "]}":
+        inner = cleaned[1:-1].strip()
+        if not inner:
+            return
+        for part in inner.split(","):
+            item = part.strip()
+            if cleaned[0] == "{":
+                key, sep, item_value = item.partition(":")
+                if sep:
+                    if _structured_skip_key(_structured_yaml_unquote(key.strip())):
+                        continue
+                    item = item_value.strip()
+            _structured_yaml_value(collector, item)
+        return
+    plain = cleaned.split(" #", 1)[0].strip()
+    if not plain or _STRUCTURED_PLAIN_NON_TEXT.match(plain):
+        return
+    _structured_add(collector, plain)
+
+
+def _structured_yaml_lines(text: str) -> list[str]:
+    """一份 YAML → 标量值行（手写有界解析）。
+
+    只认键值标量、列表标量与块标量（|/>，
+    折叠/保留同按行进）；键名不进正文，敏
+    感/元数据键连同其嵌套块整棵跳过；注
+    释、文档标记、锚点/别名不进。锚点引
+    用展开、复杂键、合并键不在口径内。
+    """
+    collector = _DesignText()
+    skip_indent: int | None = None
+    block_indent: int | None = None
+    block_lines: list[str] = []
+
+    def flush_block() -> None:
+        if block_lines:
+            _structured_add(collector, "\n".join(block_lines))
+            block_lines.clear()
+
+    for raw in text.splitlines()[:_MAX_STRUCTURED_SCAN]:
+        stripped = raw.strip()
+        indent = len(raw) - len(raw.lstrip(" "))
+        if block_indent is not None:
+            if not stripped:
+                continue
+            if indent > block_indent:
+                block_lines.append(stripped)
+                continue
+            flush_block()
+            block_indent = None
+        if not stripped or stripped.startswith("#"):
+            continue
+        if stripped in ("---", "..."):
+            continue
+        if skip_indent is not None:
+            if indent > skip_indent:
+                continue
+            skip_indent = None
+        content = stripped
+        if content.startswith("- "):
+            content = content[2:].strip()
+        elif content == "-":
+            continue
+        match = _STRUCTURED_YAML_KEY.match(content)
+        key = match.group(1).strip() if match else ""
+        if (
+            match
+            and key.lower() not in ("http", "https", "ftp")
+            and not any(mark in key for mark in "。！？；")
+        ):
+            value = (match.group(2) or "").strip()
+            if _structured_skip_key(_structured_yaml_unquote(key)):
+                if not value or _STRUCTURED_BLOCK_SCALAR.match(value):
+                    skip_indent = indent
+                continue
+            if _STRUCTURED_BLOCK_SCALAR.match(value):
+                block_indent = indent
+                continue
+            if value:
+                _structured_yaml_value(collector, value)
+            continue
+        _structured_yaml_value(collector, content)
+    flush_block()
+    return collector.body()
+
+
+def _structured_ini_lines(text: str) -> list[str]:
+    """一份 INI/CFG → 节名小节行与键值行。
+
+    节名作小节行（整节无新文不留孤立小节
+    行，同数据库口径）；键名不进正文，敏
+    感/元数据键与敏感节整节跳过；注释行
+    不进，缩进续行接上一值，数值/布尔形
+    值不进。
+    """
+    collector = _DesignText()
+    section: str | None = None
+    section_sensitive = False
+    buffer = _DesignText()
+    previous_accepted = False
+
+    def flush_section() -> None:
+        fresh = [line for line in buffer.lines if line not in collector.seen]
+        if fresh:
+            if section:
+                collector.add_heading(section)
+            for line in fresh:
+                collector.add_text(line)
+
+    for raw in text.splitlines()[:_MAX_STRUCTURED_SCAN]:
+        stripped = raw.strip()
+        if not stripped or stripped.startswith((";", "#")):
+            previous_accepted = False
+            continue
+        section_match = _STRUCTURED_INI_SECTION.match(stripped)
+        if section_match:
+            flush_section()
+            section = section_match.group(1).strip()
+            section_sensitive = _structured_skip_key(section)
+            buffer = _DesignText()
+            previous_accepted = False
+            continue
+        pair = _STRUCTURED_INI_PAIR.match(stripped)
+        if pair and not raw[:1].isspace():
+            key = pair.group(1).strip()
+            value = pair.group(2).strip()
+            previous_accepted = False
+            if section_sensitive or _structured_skip_key(key):
+                continue
+            value = _structured_yaml_unquote(value)
+            if not value or _STRUCTURED_PLAIN_NON_TEXT.match(value):
+                continue
+            before = len(buffer.lines)
+            _structured_add(buffer, value)
+            previous_accepted = len(buffer.lines) > before
+            continue
+        if raw[:1].isspace() and previous_accepted and not section_sensitive:
+            _structured_add(buffer, stripped)
+            continue
+        previous_accepted = False
+    flush_section()
+    return collector.body()
+
+
+def _structured_lines(document: Path) -> list[str]:
+    """一份结构化数据 → 文字行（坏文件回空）。"""
+    try:
+        data = read_bytes_limited(document, _MAX_ZIP_MEMBER_BYTES)
+    except OSError:
+        return []
+    suffix = document.suffix.lower()
+    if suffix == ".xml":
+        return _structured_xml_lines(data)
+    try:
+        text = decode_local_text(data)
+    except (UnicodeDecodeError, ValueError):
+        return []
+    if suffix in (".jsonl", ".ndjson"):
+        return _structured_jsonl_lines(text)
+    if suffix == ".toml":
+        return _structured_toml_lines(text)
+    if suffix in (".yaml", ".yml"):
+        return _structured_yaml_lines(text)
+    if suffix in (".ini", ".cfg"):
+        return _structured_ini_lines(text)
+    return []
+
+
+def _expand_structured(document: Path) -> list[tuple[str, str]]:
+    """展开结构化数据文字 → [(text, URL)]。
+
+    与数据库同缓存口径（ADR-926）：字符串
+    值抽成单个纯文本 .txt 进
+    typetype-import-structured 缓存；键
+    名/数值/敏感与元数据字段从不进正文。
+    坏文件/只有键名回 []，调用方按空包承
+    接。只读本地文件。
+    """
+    if document.suffix.lower() not in STRUCTURED_SUFFIXES:
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-structured")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(
+        document, cache, "结构化数据", _structured_lines(document)
+    )
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -17818,6 +18296,16 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_database(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(STRUCTURED_SUFFIXES):
+            # ADR-926：结构化数据文字抽成单
+            # 个文本进文本组（占原文件在队
+            # 列中的位置）；不存在的无从展
+            # 开、不按后缀照收（同电子书）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_structured(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
