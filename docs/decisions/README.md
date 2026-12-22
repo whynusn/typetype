@@ -954,6 +954,7 @@
 | 935 | [compress .Z 与 LZMA-Alone 压缩导入](./935-compress-lzma-import.md) | 2026-12-22 | accepted |
 | 936 | [MDict 词典 .mdx 导入](./936-mdict-import.md) | 2026-12-22 | accepted |
 | 937 | [StarDict 词典 .ifo 导入](./937-stardict-import.md) | 2026-12-22 | accepted |
+| 938 | [DSL 词典 .dsl 导入](./938-dsl-import.md) | 2026-12-22 | accepted |
 
 ---
 

@@ -1006,6 +1006,16 @@ MDICT_SUFFIXES = (".mdx",)
 # .dict/.syn 单独出现不认（无词典头定
 # 类，防与 .ifo 展开重复）。
 STARDICT_SUFFIXES = (".ifo",)
+# DSL 词典后缀（ADR-938）：.dsl 是
+# ABBYY Lingvo / GoldenDict 词典源
+# 文本（顶格词头 + tab 缩进释义、
+# [m1]/[b] 等标记），.dsl.dz 是其
+# dictzip 压缩形，手写有界解析零依
+# 赖抽纯文本。判定一律 name.lower()
+# .endswith（.dsl.dz 的 suffix 是
+# .dz）；.ann 注释文件与资源文件不
+# 单独收，#INCLUDE 不跟随。
+DSL_SUFFIXES = (".dsl", ".dsl.dz")
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -1461,6 +1471,13 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 置；.idx/.dict/.syn 本身不单独
                 # 收，防重复。
                 for member_kind, member_url in _expand_stardict(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(DSL_SUFFIXES):
+                # ADR-938：夹内 DSL 词典同顶层口
+                # 径展开，抽出的词条占原文件位
+                # 置。
+                for member_kind, member_url in _expand_dsl(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -21716,6 +21733,289 @@ def _expand_stardict(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "词典", _stardict_lines(document))
 
 
+# ---- DSL 词典展开（ADR-938） ----
+
+# entered 是同步判定：.dsl 是 ABBYY
+# Lingvo / GoldenDict 的词典源文本（通
+# 常 UTF-16LE 带 BOM，GoldenDict 形
+# UTF-8），.dsl.dz 是 dictzip 压缩形
+# （gzip 容器）。顶格行是词头（连续多
+# 行同义词共用同一释义体），释义行以
+# tab 缩进（空格缩进兼容收下，防手写/
+# 转换形整份读不出；无词头在前的缩进
+# 行按词头收）。头部 # 指令只取 #NAME
+# 作卷首行，其余（语言/#INCLUDE 等）
+# 不进正文、不跟随包含文件。词头花括
+# 号可选部分去括号留字（不展开变体，
+# 跟打素材保原词形序），转义还原；释
+# 义 [m1]/[b]/[i]/[c]/[p]/[trn]/[ex]/
+# [ref]/[t]/['] 等标记剥掉留文字、未知
+# 标记同口径，[s] 资源文件名、{{}} 注
+# 释、[*] 隐藏注释整段跳过，~ 还原为
+# 首词头。词条/行/字数/扫描字节全封
+# 顶（同 MDict/StarDict 10 万条/1600
+# 万字/64MiB），超限只取前部、不整读
+# 大文件；只有词头没有释义不冒充。
+_MAX_DSL_ENTRIES = 100_000
+_MAX_DSL_LINES = 100_000
+_MAX_DSL_TEXT_CHARS = 16_000_000
+_MAX_DSL_SCAN_BYTES = 64 * 1024 * 1024
+_MAX_DSL_SCAN_LINES = 2_000_000
+_MAX_DSL_HEADWORDS = 1_000
+_DSL_NAME_RE = re.compile(r'^#NAME\s+(?:"([^"]*)"|(.+?))\s*$', re.IGNORECASE)
+_DSL_TAG_RE = re.compile(r"\[/?(?:[A-Za-z][A-Za-z0-9]*|')(?:\s[^\]]*)?\]")
+_DSL_TOKEN_RE = re.compile(
+    r"\{\{|\[\*\]|\[s(?:\s[^\]]*)?\]"
+    r"|\\[{}[\]\\~<>]|~"
+    r"|\[/?(?:[A-Za-z][A-Za-z0-9]*|')(?:\s[^\]]*)?\]",
+    re.IGNORECASE,
+)
+_DSL_SOUND_RE = re.compile(r"\[s(?:\s[^\]]*)?\]", re.IGNORECASE)
+
+
+def _dsl_decode(data: bytes) -> str:
+    """DSL 字节 → 文本：BOM 嗅探、无 BOM 试探。
+
+    与 decode_local_text 同口径（UTF-16
+    带 BOM 是 Lingvo 形、UTF-8 是
+    GoldenDict 形、无 BOM 中文词典常
+    GB18030），但封顶截断的前部可能切在
+    多字节中间，严格解码会整份丢弃，故
+    这里 errors="replace" 兜底保前部；
+    无 BOM 的 UTF-16 按 NUL 分布嗅探。
+    """
+    if data.startswith((codecs.BOM_UTF32_LE, codecs.BOM_UTF32_BE)):
+        return data.decode("utf-32", errors="replace")
+    if data.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+        return data.decode("utf-16", errors="replace")
+    if data.startswith(codecs.BOM_UTF8):
+        return data.decode("utf-8-sig", errors="replace")
+    sample = data[:4096]
+    if len(sample) >= 64:
+        even, odd = sample[0::2], sample[1::2]
+        if odd.count(0) > len(odd) * 0.3 and even.count(0) < len(even) * 0.05:
+            return data.decode("utf-16-le", errors="replace")
+        if even.count(0) > len(even) * 0.3 and odd.count(0) < len(odd) * 0.05:
+            return data.decode("utf-16-be", errors="replace")
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        return data.decode("gb18030", errors="replace")
+
+
+def _dsl_read(document: Path) -> str:
+    """有界读 DSL 全文（.dsl.dz 走 gzip 解压）。
+
+    只取封顶前部字节，超限截断处丢掉残
+    行；解压中途损坏保已读前部，整份读
+    不出回空串。
+    """
+    chunks: list[bytes] = []
+    total = 0
+    try:
+        with open_regular_file(document, "rb") as raw_file:
+            stream = (
+                gzip.GzipFile(fileobj=raw_file)
+                if document.name.lower().endswith(".dsl.dz")
+                else raw_file
+            )
+            try:
+                while total <= _MAX_DSL_SCAN_BYTES:
+                    chunk = stream.read(
+                        min(1024 * 1024, _MAX_DSL_SCAN_BYTES + 1 - total)
+                    )
+                    if not chunk:
+                        break
+                    chunks.append(chunk)
+                    total += len(chunk)
+            except (OSError, EOFError, zlib.error):
+                pass
+            finally:
+                if stream is not raw_file:
+                    stream.close()
+    except OSError:
+        return ""
+    data = b"".join(chunks)
+    truncated = len(data) > _MAX_DSL_SCAN_BYTES
+    text = _dsl_decode(data[:_MAX_DSL_SCAN_BYTES])
+    if truncated:
+        text = text.rsplit("\n", 1)[0] if "\n" in text else ""
+    return text
+
+
+def _dsl_clean_headword(raw: str) -> str:
+    """词头清洗：可选部分去括号留字、转义还原、标记剥掉。"""
+    out: list[str] = []
+    index = 0
+    while index < len(raw):
+        char = raw[index]
+        if char == "\\" and index + 1 < len(raw) and raw[index + 1] in "{}[]\\~<>":
+            out.append(raw[index + 1])
+            index += 2
+            continue
+        if char in "{}":
+            index += 1
+            continue
+        if char == "[":
+            match = _DSL_TAG_RE.match(raw, index)
+            if match:
+                index = match.end()
+                continue
+        out.append(char)
+        index += 1
+    return " ".join("".join(out).split())
+
+
+def _dsl_definition_lines(raw_lines: list[str], headword: str) -> list[str]:
+    """释义行清洗：剥标记留文字，资源/注释整段跳过，~ 还原词头。
+
+    {{}} 注释、[*] 隐藏注释与 [s] 资源段
+    可跨行，跳过状态在词条内延续。
+    """
+    lines: list[str] = []
+    skip_until = ""
+    for raw in raw_lines:
+        text = raw
+        out: list[str] = []
+        while text:
+            if skip_until:
+                match = re.search(re.escape(skip_until), text, re.IGNORECASE)
+                if match is None:
+                    text = ""
+                    break
+                text = text[match.end() :]
+                skip_until = ""
+                continue
+            match = _DSL_TOKEN_RE.search(text)
+            if match is None:
+                out.append(text)
+                break
+            out.append(text[: match.start()])
+            token = match.group()
+            text = text[match.end() :]
+            if token == "{{":
+                skip_until = "}}"
+            elif token == "[*]":
+                skip_until = "[/*]"
+            elif _DSL_SOUND_RE.fullmatch(token):
+                skip_until = "[/s]"
+            elif token == "~":
+                out.append(headword)
+            elif token.startswith("\\"):
+                out.append(token[1])
+            # 其余 [xxx] 标记剥掉、文字留下。
+        cleaned = " ".join("".join(out).split())
+        if cleaned:
+            lines.append(cleaned)
+    return lines
+
+
+def _dsl_lines(document: Path) -> list[str]:
+    """一份 DSL 词典 → 词条与释义行（坏文件回空）。"""
+    text = _dsl_read(document)
+    if not text:
+        return []
+    raw_lines = text.splitlines()
+    lines: list[str] = []
+    total = 0
+    has_entry = False
+    entries = 0
+
+    def add(line: str) -> bool:
+        nonlocal total
+        if len(lines) >= _MAX_DSL_LINES:
+            return False
+        if total + len(line) > _MAX_DSL_TEXT_CHARS:
+            return False
+        lines.append(line)
+        total += len(line)
+        return True
+
+    # 头部指令区：空行与 # 行，#NAME 作卷首行。
+    index = 0
+    while index < len(raw_lines):
+        stripped = raw_lines[index].strip()
+        if stripped and not stripped.startswith("#"):
+            break
+        match = _DSL_NAME_RE.match(stripped)
+        if match:
+            name = _dsl_clean_headword(match.group(1) or match.group(2) or "")
+            if name:
+                add(name)
+        index += 1
+
+    headwords: list[str] = []
+    raw_defs: list[str] = []
+
+    def flush() -> bool:
+        """收一个词条；封顶命中回 False 停扫。"""
+        nonlocal has_entry, entries
+        stop = False
+        if headwords and raw_defs:
+            definitions = _dsl_definition_lines(raw_defs, headwords[0])
+            if definitions:
+                for headword in headwords:
+                    if not add(headword):
+                        stop = True
+                        break
+                if not stop:
+                    for line in definitions:
+                        if not add(line):
+                            stop = True
+                            break
+                        has_entry = True
+                    entries += 1
+        headwords.clear()
+        raw_defs.clear()
+        return not stop and entries < _MAX_DSL_ENTRIES
+
+    scanned = 0
+    for raw in raw_lines[index:]:
+        scanned += 1
+        if scanned > _MAX_DSL_SCAN_LINES:
+            break
+        if not raw.strip():
+            if not flush():
+                break
+            continue
+        if raw[0] in "\t ":
+            if headwords:
+                raw_defs.append(raw.strip())
+            else:
+                headword = _dsl_clean_headword(raw.strip())
+                if headword:
+                    headwords.append(headword)
+            continue
+        if raw_defs and not flush():
+            break
+        headword = _dsl_clean_headword(raw.strip())
+        if headword and len(headwords) < _MAX_DSL_HEADWORDS:
+            headwords.append(headword)
+    else:
+        flush()
+    return lines if has_entry else []
+
+
+def _expand_dsl(document: Path) -> list[tuple[str, str]]:
+    """展开 DSL 词典 → [(text, URL)]。
+
+    与 StarDict 同缓存口径（ADR-938）：
+    词条与释义抽成单个纯文本 .txt 进
+    typetype-import-dsl 缓存；坏文件/只
+    有词头没有释义回 []，调用方按空包承
+    接。只读本地文件。
+    """
+    if not document.name.lower().endswith(DSL_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-dsl")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(document, cache, "词典", _dsl_lines(document))
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -22306,6 +22606,16 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_stardict(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(DSL_SUFFIXES):
+            # ADR-938：DSL 词典词条与释义抽成
+            # 单个文本进文本组（占词典在队列
+            # 中的位置）；不存在的无从展开、
+            # 不按后缀照收（同 StarDict）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_dsl(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:

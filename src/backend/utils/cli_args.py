@@ -108,6 +108,7 @@ from .import_expand import (
     AR_CPIO_SUFFIXES,
     MDICT_SUFFIXES,
     STARDICT_SUFFIXES,
+    DSL_SUFFIXES,
     NOTEBOOK_SUFFIXES,
     OFD_SUFFIXES,
     OUTLINE_SUFFIXES,
@@ -306,7 +307,9 @@ def usage_text(version: str) -> str:
         "  收归档内文本/字体/快照成员（至多 20 个）、\n"
         "  MDict 词典 .mdx 抽词条与释义为文本（至多 20 个）、\n"
         "  StarDict 词典 .ifo（同目录 .idx/.dict 三件套）\n"
-        "  抽词条与释义为文本（至多 20 个）\n"
+        "  抽词条与释义为文本（至多 20 个）、\n"
+        "  DSL 词典 .dsl/.dsl.dz 抽词条与释义为文本\n"
+        "  （至多 20 个）\n"
         "  （路径或 file 地址），启动后按拖放同路分组导入；也可给\n"
         "  仓库订阅链接（GitHub/Gitee/GitLab 仓库或 ott-repo.json\n"
         "  地址，至多 20 个），启动后逐个打开添加订阅并预览，\n"
@@ -1031,6 +1034,20 @@ def _open_arg_kind(
                 "释义的词典读不出文字）"
             )
         return "stardict", None
+    if lowered.endswith(DSL_SUFFIXES):
+        # ADR-938：DSL 词典与 StarDict 同口
+        # 径预扫分类单点，无文字/坏文件明说
+        # 退出。
+        document = Path(path)
+        if not document.is_absolute():
+            document = document.resolve()
+        if not classify_import_urls([document.as_uri()]):
+            return "", (
+                f"DSL 词典里没有可导入的文本: {_echo(arg)}"
+                "（抽词条与释义，损坏或只有词条没有"
+                "释义的词典读不出文字）"
+            )
+        return "dsl", None
     if lowered.endswith(PACKAGE_SUFFIXES):
         # ADR-929：系统安装包与压缩包同口径预
         # 扫分类单点，坏包/无可收成员明说退出。
@@ -1238,6 +1255,7 @@ def evaluate_cli_args(
                 "arcpio",
                 "mdict",
                 "stardict",
+                "dsl",
             )
             else MAX_OPEN_REPOS
             if kind == "repo"
@@ -1353,6 +1371,8 @@ def evaluate_cli_args(
                 if kind == "mdict"
                 else "StarDict 词典"
                 if kind == "stardict"
+                else "DSL 词典"
+                if kind == "dsl"
                 else _KIND_LABELS[kind]
             )
             return _error(
