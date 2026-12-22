@@ -500,11 +500,18 @@ TAR_SUFFIXES = (
     ".txz",
     ".box",
     ".crate",
+    ".tar.z",
+    ".taz",
+    ".tar.lzma",
 )
 ARCHIVE_SUFFIXES = ZIP_SUFFIXES + TAR_SUFFIXES
-# 单文件压缩后缀（ADR-868）：内层后缀定类，
-# .tar.gz 先被 ARCHIVE_SUFFIXES 认作 tar 包。
-SINGLE_COMPRESSED_SUFFIXES = (".gz", ".bz2", ".xz")
+# 单文件压缩后缀（ADR-868/935）：内层后缀定类，
+# .tar.gz 先被 ARCHIVE_SUFFIXES 认作 tar 包；
+# .Z 是 Unix compress LZW（手写有界解码），
+# .lzma 是 LZMA-Alone（stdlib lzma）；.tar.Z/
+# .taz/.tar.lzma 与 .cpio.Z/.cpio.lzma 同解码
+# 单点。zstd/brotli 无 stdlib 解码不认。
+SINGLE_COMPRESSED_SUFFIXES = (".gz", ".bz2", ".xz", ".z", ".lzma")
 # 电子书后缀（ADR-870）：zip 容器 + XHTML 章节，
 # stdlib zipfile/html.parser 零依赖抽纯文本。
 EPUB_SUFFIXES = (".epub",)
@@ -973,7 +980,16 @@ SEVENZIP_SUFFIXES = (".7z",)
 # 文本/字体/快照成员。thin ar（成员在包外文件）
 # 与 zstd 压缩 cpio 无 stdlib 解码不认；.rar/
 # .msi/.dmg/.snap 专有容器不认。
-AR_CPIO_SUFFIXES = (".ar", ".a", ".cpio", ".cpio.gz", ".cpio.bz2", ".cpio.xz")
+AR_CPIO_SUFFIXES = (
+    ".ar",
+    ".a",
+    ".cpio",
+    ".cpio.gz",
+    ".cpio.bz2",
+    ".cpio.xz",
+    ".cpio.z",
+    ".cpio.lzma",
+)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -1013,7 +1029,8 @@ def _kind_for_name(name: str) -> str:
 def single_compressed_kind(name: str) -> tuple[str, str]:
     """单文件压缩名 → (kind, 内层文件名)，不认回 ("", "")。
 
-    只认「可认后缀 + .gz/.bz2/.xz」一层：text.txt.gz
+    只认「可认后缀 + .gz/.bz2/.xz/.Z/.lzma」一层：
+    text.txt.gz
     是文本，foo.gz / foo.dat.gz 内层无类不猜，
     text.txt.gz.gz 双层不递归。内层名取 basename
     原样大小写（解压缓存里看到的还是原名）。
@@ -1593,9 +1610,24 @@ def _expand_tar(archive: Path, budget: list[int]) -> list[tuple[str, str]]:
     cached = _cached_archive_members(cache)
     if cached is not None:
         return cached
+    raw = None
     try:
-        bundle = tarfile.open(archive, "r:*")
-    except (OSError, tarfile.TarError, EOFError):
+        lowered = archive.name.lower()
+        if lowered.endswith((".tar.z", ".taz")):
+            # ADR-935：tarfile 不认 compress LZW，先过
+            # _CompressReader 单点再流式读 tar。
+            raw = open_regular_file(archive, "rb")
+            bundle = tarfile.open(fileobj=_CompressReader(raw), mode="r|")
+        elif lowered.endswith(".tar.lzma"):
+            raw = open_regular_file(archive, "rb")
+            bundle = tarfile.open(
+                fileobj=lzma.LZMAFile(raw, format=lzma.FORMAT_ALONE), mode="r|"
+            )
+        else:
+            bundle = tarfile.open(archive, "r:*")
+    except (OSError, tarfile.TarError, EOFError, lzma.LZMAError):
+        if raw is not None:
+            raw.close()
         return []
 
     def members():
@@ -1614,11 +1646,14 @@ def _expand_tar(archive: Path, budget: list[int]) -> list[tuple[str, str]]:
                 continue
             yield (parts, kind, info.size, lambda i=info: bundle.extractfile(i))
 
-    with bundle:
-        try:
+    try:
+        with bundle:
             extracted = _extract_archive_members(cache, members())
-        except (OSError, tarfile.TarError, EOFError):
-            return []
+    except (OSError, tarfile.TarError, EOFError, lzma.LZMAError):
+        return []
+    finally:
+        if raw is not None:
+            raw.close()
     if not extracted:
         return []
     extracted.sort(
@@ -3975,13 +4010,19 @@ def _expand_ar_cpio(package: Path, budget: list[int]) -> list[tuple[str, str]]:
     lowered = package.name.lower()
     with raw:
         try:
-            if lowered.endswith((".cpio", ".cpio.gz", ".cpio.bz2", ".cpio.xz")):
+            if lowered.endswith(
+                (".cpio", ".cpio.gz", ".cpio.bz2", ".cpio.xz", ".cpio.z", ".cpio.lzma")
+            ):
                 if lowered.endswith(".gz"):
                     stream = gzip.GzipFile(fileobj=raw)
                 elif lowered.endswith(".bz2"):
                     stream = bz2.BZ2File(raw)
                 elif lowered.endswith(".xz"):
                     stream = lzma.LZMAFile(raw, format=lzma.FORMAT_XZ)
+                elif lowered.endswith(".lzma"):
+                    stream = lzma.LZMAFile(raw, format=lzma.FORMAT_ALONE)
+                elif lowered.endswith(".z"):
+                    stream = _CompressReader(raw)
                 else:
                     stream = raw
                 extracted = _extract_archive_members(
@@ -4002,6 +4043,124 @@ def _expand_ar_cpio(package: Path, budget: list[int]) -> list[tuple[str, str]]:
     return [(kind, cache.joinpath(*parts).as_uri()) for kind, parts in extracted]
 
 
+# ---- Unix compress .Z 解码（ADR-935） ----
+
+
+class _CompressReader(io.RawIOBase):
+    """compress LZW 流 → 明文字节流（只读、不可寻道）。
+
+    头 1f 9d + 标志字节（0x80 块模式、低下 5 位最
+    大码宽 9–16）；码 LSB 先行、9 位起步，词典满
+    一档码宽 +1，码按 8 个一组对齐（变宽/clear 后
+    组内剩余填充丢弃）。词典存（前缀码， 尾字节）
+    链不存整串， crafted 流也撑不爆内存；码越界/
+    头损坏抛 OSError，调用方按坏流口径承接。块模
+    式 clear 码（256）重置词典与码宽。
+    """
+
+    def __init__(self, raw) -> None:
+        self._raw = raw
+        header = raw.read(3)
+        if len(header) < 3 or header[:2] != b"\x1f\x9d":
+            raise OSError("not a compress .Z stream")
+        self._block_mode = bool(header[2] & 0x80)
+        self._max_bits = header[2] & 0x1F
+        if not 9 <= self._max_bits <= 16:
+            raise OSError("compress .Z max bits out of range")
+        self._buffer = bytearray()
+        self._eof = False
+        self._chunk = b""
+        self._chunk_bitpos = 0
+        self._reset_table()
+        self._old_code = -1
+        self._old_entry = b""
+
+    def _reset_table(self) -> None:
+        # (前缀码， 尾字节， 串长)；256 是 clear 占位
+        # （块模式）或首个可分配项（非块模式）。
+        self._table = [(-1, value, 1) for value in range(256)]
+        if self._block_mode:
+            self._table.append((-1, 0, 0))
+        self._free_ent = len(self._table)
+        self._n_bits = 9
+        self._maxcode = (1 << self._n_bits) - 1
+
+    def readable(self) -> bool:
+        return True
+
+    def _next_code(self) -> int | None:
+        if self._free_ent > self._maxcode and self._n_bits < self._max_bits:
+            self._n_bits += 1
+            self._maxcode = (
+                (1 << self._n_bits) - 1
+                if self._n_bits < self._max_bits
+                else 1 << self._max_bits
+            )
+            self._chunk = b""
+            self._chunk_bitpos = 0
+        if self._chunk_bitpos + self._n_bits > len(self._chunk) * 8:
+            self._chunk = self._raw.read(self._n_bits)
+            self._chunk_bitpos = 0
+            if len(self._chunk) * 8 < self._n_bits:
+                return None
+        value = int.from_bytes(self._chunk, "little") >> self._chunk_bitpos
+        self._chunk_bitpos += self._n_bits
+        return value & ((1 << self._n_bits) - 1)
+
+    def _entry(self, code: int) -> bytes:
+        parts = bytearray()
+        while code >= 0:
+            prefix, last, _length = self._table[code]
+            parts.append(last)
+            code = prefix
+        parts.reverse()
+        return bytes(parts)
+
+    def _decode_one(self) -> bool:
+        code = self._next_code()
+        if code is None:
+            return False
+        if self._block_mode and code == 256:
+            self._reset_table()
+            self._old_code = -1
+            self._old_entry = b""
+            self._chunk = b""
+            self._chunk_bitpos = 0
+            return True
+        if code < len(self._table) and self._table[code][2]:
+            entry = self._entry(code)
+        elif code == self._free_ent and self._old_code >= 0:
+            entry = self._old_entry + self._old_entry[:1]
+        else:
+            raise OSError("compress .Z code out of range")
+        self._buffer += entry
+        if self._old_code >= 0 and self._free_ent < (1 << self._max_bits):
+            self._table.append((self._old_code, entry[0], len(self._old_entry) + 1))
+            self._free_ent += 1
+        self._old_code = code
+        self._old_entry = entry
+        return True
+
+    def read(self, size: int = -1) -> bytes:
+        if size is None or size < 0:
+            while not self._eof:
+                if not self._decode_one():
+                    self._eof = True
+            size = len(self._buffer)
+        while len(self._buffer) < size and not self._eof:
+            if not self._decode_one():
+                self._eof = True
+        out = bytes(self._buffer[:size])
+        del self._buffer[:size]
+        return out
+
+    def close(self) -> None:
+        try:
+            self._raw.close()
+        finally:
+            super().close()
+
+
 def _expand_single_compressed(path: Path) -> list[tuple[str, str]]:
     """展开一个单文件压缩 → [(kind, file_url)] 或 []。
 
@@ -4020,10 +4179,20 @@ def _expand_single_compressed(path: Path) -> list[tuple[str, str]]:
     cached = _cached_archive_members(cache)
     if cached is not None:
         return cached
-    opener = {".gz": gzip.open, ".bz2": bz2.open, ".xz": lzma.open}[path.suffix.lower()]
-    extracted = _extract_archive_members(
-        cache, [((inner,), kind, 0, lambda: opener(path, "rb"))]
-    )
+
+    def opener():
+        suffix = path.suffix.lower()
+        if suffix == ".z":
+            return _CompressReader(open_regular_file(path, "rb"))
+        if suffix == ".lzma":
+            return lzma.LZMAFile(
+                open_regular_file(path, "rb"), format=lzma.FORMAT_ALONE
+            )
+        return {".gz": gzip.open, ".bz2": bz2.open, ".xz": lzma.open}[suffix](
+            path, "rb"
+        )
+
+    extracted = _extract_archive_members(cache, [((inner,), kind, 0, opener)])
     if not extracted:
         return []
     return [(kind, cache.joinpath(inner).as_uri())]

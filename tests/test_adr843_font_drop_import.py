@@ -93,6 +93,6 @@ def test_text_and_font_share_path_parser():
     assert 'self._dropped_file_path(url, (".ttf", ".otf", ".ttc"))' in s  # ADR-848
     # 字体对话框过滤器与拖放口径一致
     assert (
-        '"字体文件 (*.ttf *.otf *.ttc *.ttf.gz *.otf.gz *.ttc.gz *.ttf.bz2 *.otf.bz2 *.ttc.bz2 *.ttf.xz *.otf.xz *.ttc.xz *.zip *.tar *.tar.gz *.tgz *.tar.bz2 *.tbz2 *.tbz *.tar.xz *.txz *.zipx *.jar *.war *.ear *.aar *.apk *.ipa *.whl *.egg *.nupkg *.vsix *.xpi *.crx *.oxt *.appx *.msix *.alfredworkflow *.box *.crate *.deb *.rpm *.iso *.cab *.pkg *.xar *.7z *.ar *.a *.cpio *.cpio.gz *.cpio.bz2 *.cpio.xz)"'
+        '"字体文件 (*.ttf *.otf *.ttc *.ttf.gz *.otf.gz *.ttc.gz *.ttf.bz2 *.otf.bz2 *.ttc.bz2 *.ttf.xz *.otf.xz *.ttc.xz *.ttf.Z *.otf.Z *.ttc.Z *.ttf.lzma *.otf.lzma *.ttc.lzma *.zip *.tar *.tar.gz *.tgz *.tar.bz2 *.tbz2 *.tbz *.tar.xz *.txz *.tar.Z *.taz *.tar.lzma *.zipx *.jar *.war *.ear *.aar *.apk *.ipa *.whl *.egg *.nupkg *.vsix *.xpi *.crx *.oxt *.appx *.msix *.alfredworkflow *.box *.crate *.deb *.rpm *.iso *.cab *.pkg *.xar *.7z *.ar *.a *.cpio *.cpio.gz *.cpio.bz2 *.cpio.xz *.cpio.Z *.cpio.lzma)"'
         in s
     )  # ADR-848

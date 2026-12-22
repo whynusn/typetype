@@ -1258,6 +1258,9 @@ def test_no_unguarded_read_open_in_product_code() -> None:
         # 普通文件）+ 解压写自有 staging 缓存文件
         ("src/backend/utils/import_expand.py", "bundle", None),
         ("src/backend/utils/import_expand.py", "tarfile", "r:*"),
+        # ADR-935：.tar.Z/.tar.lzma 先 open_regular_file
+        # 预检再解码单点，tarfile 流式读同一已检文件
+        ("src/backend/utils/import_expand.py", "tarfile", "r|"),
         ("src/backend/utils/import_expand.py", None, "wb"),
     }
     found = 0

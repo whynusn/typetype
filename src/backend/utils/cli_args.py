@@ -218,7 +218,8 @@ def usage_text(version: str) -> str:
         "  （至多 100 个）、快照 .json（至多 20 个），或装有这些文件的文件夹/\n"
         "  .zip/.tar/.tar.gz 等压缩包与 .jar/.apk/.whl/.nupkg/.vsix 等\n"
         "  同容器包（各至多 20 个）；单个文件也可\n"
-        "  压缩一层（.txt.gz/.ttf.xz/.json.bz2，内层后缀定类）；\n"
+        "  压缩一层（.txt.gz/.ttf.xz/.json.bz2/.txt.Z/.md.lzma，\n"
+        "  内层后缀定类；.tar.Z/.taz/.tar.lzma 同认）；\n"
         "  电子书 .epub 按章节展开为文本（至多 20 本）、\n"
         "  办公文档 .docx/.docm/.dotx/.dotm/.odt/.ott/.pptx/.pptm/\n"
         "  .potx/.potm/.ppsx/.ppsm/.odp/.otp/.xlsx/.xlsm/.xltx/.xltm/\n"
@@ -299,7 +300,7 @@ def usage_text(version: str) -> str:
         "  （至多 20 个）、\n"
         "  7z 包 .7z 收包内文本/字体/快照成员\n"
         "  （至多 20 个）、\n"
-        "  ar/cpio 归档 .ar/.a/.cpio（.cpio.gz/.bz2/.xz 压缩形）\n"
+        "  ar/cpio 归档 .ar/.a/.cpio（.cpio.gz/.bz2/.xz/.Z/.lzma 压缩形）\n"
         "  收归档内文本/字体/快照成员（至多 20 个）\n"
         "  （路径或 file 地址），启动后按拖放同路分组导入；也可给\n"
         "  仓库订阅链接（GitHub/Gitee/GitLab 仓库或 ott-repo.json\n"
@@ -1092,7 +1093,7 @@ def _open_arg_kind(
             return "", (
                 f"压缩文件解不开或里面没有可导入的文件: {_echo(arg)}"
                 "（认 .txt/.md/.markdown 文本、.ttf/.otf/.ttc 字体、.json 快照"
-                "压缩一层 .gz/.bz2/.xz）"
+                "压缩一层 .gz/.bz2/.xz/.Z/.lzma）"
             )
         return single_kind, None
     for kind, suffixes in IMPORT_KIND_SUFFIXES.items():

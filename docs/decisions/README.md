@@ -951,6 +951,7 @@
 | 932 | [XAR 包成员导入](./932-xar-import.md) | 2026-12-22 | accepted |
 | 933 | [7z 包成员导入](./933-7z-import.md) | 2026-12-22 | accepted |
 | 934 | [ar/cpio 归档成员导入](./934-ar-cpio-import.md) | 2026-12-22 | accepted |
+| 935 | [compress .Z 与 LZMA-Alone 压缩导入](./935-compress-lzma-import.md) | 2026-12-22 | accepted |
 
 ---
 
