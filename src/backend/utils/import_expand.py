@@ -1084,6 +1084,20 @@ DITA_SUFFIXES = (".dita", ".ditamap")
 # 元数据除题名/摘要外不进正文。
 # .xml 仍走结构化口径，不在此列。
 JATS_SUFFIXES = (".nxml",)
+# DocBook 文档后缀（ADR-945）：.dbk
+# 是 DocBook 技术文档/书籍的专用
+# 扩展名（OASIS DocBook 5 命名空间
+# 形与 DocBook 4 无命名空间形同
+# 认，book/article/chapter/section
+# 等根），stdlib ElementTree 有界
+# 解析零依赖抽纯文本。判定一律
+# name.lower().endswith；根不是
+# DocBook 文档根不认，info 里除题
+# 名/摘要外作者等元数据不进正文。
+# .xml 已走结构化口径（ADR-926），
+# 与其它 XML 导入冲突，不在此列，
+# 只认专用扩展名 .dbk。
+DOCBOOK_SUFFIXES = (".dbk",)
 # entered 是同步判定：页数与抽出文字量封顶
 # （同文件夹扫描预算口径，超限只取前部）。
 _MAX_PDF_PAGES = 2000
@@ -1590,6 +1604,13 @@ def _expand_folder(root: Path, budget: list[int]) -> list[tuple[str, str]]:
                 # 层口径展开，抽出的正文占原文
                 # 件位置。
                 for member_kind, member_url in _expand_jats(path):
+                    found.append((depth, key, member_kind, member_url))
+                continue
+            if entry.name.lower().endswith(DOCBOOK_SUFFIXES):
+                # ADR-945：夹内 DocBook 文档
+                # 同顶层口径展开，抽出的正文
+                # 占原文件位置。
+                for member_kind, member_url in _expand_docbook(path):
                     found.append((depth, key, member_kind, member_url))
                 continue
             # ADR-868：夹内单文件压缩同口径解压收下。
@@ -23645,6 +23666,343 @@ def _expand_jats(document: Path) -> list[tuple[str, str]]:
     return _finish_text_extract(document, cache, "期刊论文", _jats_lines(document))
 
 
+# ---- DocBook 文档展开（ADR-945） ----
+
+# entered 是同步判定：行、字数与扫描字
+# 节全封顶（同 JATS 10 万行/1600 万字/
+# 64MiB），大文档只取前部。XML 整份解
+# 析，超封顶整份拒绝不猜（同 JATS 口
+# 径）；根不是 DocBook 文档根（book/
+# article/chapter/section/part/
+# preface/appendix/refentry/set/
+# bibliography/glossary 等）、ENTITY
+# 声明拒绝（同大纲口径防实体膨胀）。
+# DocBook 5 命名空间形与 DocBook 4 无
+# 命名空间形同认，标签一律取 local
+# 名。info（及 DocBook 4 的 *info）只
+# 取 title/subtitle 作卷首与 abstract
+# 摘要块，authorgroup/author/editor/
+# copyright/keywordset 等作者出版元数
+# 据不进正文。正文按文档序走块元素
+# （title/para/simpara/listitem/
+# term/member 等各成一行，表格 row
+# 的 entry（及 HTML 形 tr 的 td/th）
+# 以制表符连、格内段落空格连，
+# programlisting/screen/
+# literallayout/synopsis 保行，note/
+# warning 等提示框题名与段落同口径
+# 走），行内标记（emphasis/literal/
+# code 等）剥掉留文字、link/ulink/
+# xref 只留链文不带 href；footnote
+# 脚注、indexterm 索引词、remark 编
+# 者注、graphic/mediaobject 图与媒
+# 体、equation 公式源、toc 目录不进
+# 正文。只有题名/标题没有正文段落不
+# 认（同 JATS）；块序保真不去重。
+_MAX_DOCBOOK_LINES = 100_000
+_MAX_DOCBOOK_TEXT_CHARS = 16_000_000
+_MAX_DOCBOOK_SCAN_BYTES = 64 * 1024 * 1024
+_DOCBOOK_ROOTS = frozenset(
+    {
+        "book",
+        "set",
+        "article",
+        "chapter",
+        "part",
+        "preface",
+        "appendix",
+        "section",
+        "sect1",
+        "sect2",
+        "sect3",
+        "sect4",
+        "sect5",
+        "simplesect",
+        "refentry",
+        "bibliography",
+        "glossary",
+        "index",
+        "dedication",
+        "colophon",
+        "acknowledgements",
+    }
+)
+_DOCBOOK_BLOCKS = frozenset(
+    {
+        "title",
+        "subtitle",
+        "bridgehead",
+        "para",
+        "simpara",
+        "listitem",
+        "term",
+        "member",
+        "seg",
+        "segtitle",
+        "glossterm",
+        "refname",
+        "refpurpose",
+        "attribution",
+        "line",
+    }
+)
+_DOCBOOK_HEADINGS = frozenset(
+    {"title", "subtitle", "bridgehead", "term", "segtitle", "glossterm", "refname"}
+)
+_DOCBOOK_PRE = frozenset({"programlisting", "screen", "literallayout", "synopsis"})
+_DOCBOOK_SKIP = frozenset(
+    {
+        "footnote",
+        "indexterm",
+        "remark",
+        "comment",
+        "graphic",
+        "inlinegraphic",
+        "imagedata",
+        "mediaobject",
+        "inlinemediaobject",
+        "equation",
+        "informalequation",
+        "inlineequation",
+        "toc",
+        "lot",
+        "authorgroup",
+        "author",
+        "editor",
+        "othercredit",
+        "affiliation",
+        "revhistory",
+        "keywordset",
+        "subjectset",
+        "copyright",
+        "biblioset",
+        "titleabbrev",
+        "objectinfo",
+    }
+)
+_DOCBOOK_META = frozenset(
+    {
+        "info",
+        "bookinfo",
+        "articleinfo",
+        "chapterinfo",
+        "sectioninfo",
+        "partinfo",
+        "prefaceinfo",
+        "appendixinfo",
+        "refentryinfo",
+        "setinfo",
+        "docinfo",
+        "bibliographyinfo",
+        "glossaryinfo",
+        "indexinfo",
+        "dedicationinfo",
+        "colophoninfo",
+        "sect1info",
+        "sect2info",
+        "sect3info",
+        "sect4info",
+        "sect5info",
+        "simplesectinfo",
+    }
+)
+
+
+def _docbook_clean(text: str) -> str:
+    """空白压成单空格；汉字间折行空格去掉。
+
+    汉字与英文间的作者空格保留（同 JATS
+    清洗口径：DocBook 是作者排版源）。
+    """
+    collapsed = " ".join(text.split())
+    out: list[str] = []
+    for index, char in enumerate(collapsed):
+        if char == " " and out and index + 1 < len(collapsed):
+            before, after = out[-1], collapsed[index + 1]
+
+            def cjk(value: str) -> bool:
+                return (
+                    "\u3400" <= value <= "\u9fff"
+                    or "\uf900" <= value <= "\ufaff"
+                    or "\u3040" <= value <= "\u30ff"
+                    or "\uac00" <= value <= "\ud7af"
+                )
+
+            if (
+                (cjk(before) and cjk(after))
+                or after in "，。；：、？！）】」』·…"
+                or before in "（【「『"
+            ):
+                continue
+        out.append(char)
+    return "".join(out)
+
+
+def _docbook_inline(node: ElementTree.Element) -> str:
+    """块内行内文字（元数据/脚注/嵌套块不进）。"""
+    parts: list[str] = []
+
+    def collect(current: ElementTree.Element) -> None:
+        if current.text:
+            parts.append(current.text)
+        for child in current:
+            tag = _local_tag(child.tag).lower()
+            if (
+                tag in _DOCBOOK_SKIP
+                or tag in _DOCBOOK_META
+                or tag in _DOCBOOK_BLOCKS
+                or tag in _DOCBOOK_PRE
+                or tag in ("row", "tr")
+            ):
+                pass
+            else:
+                collect(child)
+            if child.tail:
+                parts.append(child.tail)
+
+    collect(node)
+    return _docbook_clean("".join(parts))
+
+
+def _docbook_cell_text(node: ElementTree.Element) -> str:
+    """表格格文字（格内块以空格连，不丢段）。"""
+    parts = [_docbook_inline(node)]
+    for child in node:
+        tag = _local_tag(child.tag).lower()
+        if tag in _DOCBOOK_SKIP or tag in _DOCBOOK_META:
+            continue
+        if tag in _DOCBOOK_BLOCKS or tag in _DOCBOOK_PRE or _docbook_has_block(child):
+            parts.append(_docbook_cell_text(child))
+    return _docbook_clean(" ".join(part for part in parts if part))
+
+
+def _docbook_has_block(node: ElementTree.Element) -> bool:
+    """子树里有没有块/表格行（跳过元数据）。"""
+    for child in node:
+        tag = _local_tag(child.tag).lower()
+        if tag in _DOCBOOK_SKIP or tag in _DOCBOOK_META:
+            continue
+        if (
+            tag in _DOCBOOK_BLOCKS
+            or tag in _DOCBOOK_PRE
+            or tag in ("row", "tr")
+            or _docbook_has_block(child)
+        ):
+            return True
+    return False
+
+
+def _docbook_lines(document: Path) -> list[str]:
+    """一份 DocBook 文档 → 题名与正文行（坏文件回空）。"""
+    try:
+        data = read_bytes_limited(document, _MAX_DOCBOOK_SCAN_BYTES)
+    except OSError:
+        return []
+    root = _parse_outline_xml(data)
+    if root is None:
+        return []
+    if _local_tag(root.tag).lower() not in _DOCBOOK_ROOTS:
+        return []
+    lines: list[str] = []
+    total = 0
+    has_body = False
+
+    def add(line: str, *, body: bool) -> bool:
+        nonlocal total, has_body
+        if not line:
+            return True
+        if len(lines) >= _MAX_DOCBOOK_LINES:
+            return False
+        if total + len(line) > _MAX_DOCBOOK_TEXT_CHARS:
+            return False
+        lines.append(line)
+        total += len(line)
+        has_body = has_body or body
+        return True
+
+    def walk(node: ElementTree.Element) -> bool:
+        tag = _local_tag(node.tag).lower()
+        if tag in _DOCBOOK_SKIP:
+            return True
+        if tag in _DOCBOOK_META:
+            return meta_lines(node)
+        if tag in ("row", "tr"):
+            cells = [
+                _docbook_cell_text(cell)
+                for cell in node
+                if _local_tag(cell.tag).lower() in ("entry", "td", "th")
+            ]
+            return add("\t".join(cell for cell in cells if cell), body=True)
+        if tag in _DOCBOOK_PRE:
+            for raw in "".join(node.itertext()).splitlines():
+                if not add(raw.strip(), body=True):
+                    return False
+            return True
+        if tag in _DOCBOOK_BLOCKS:
+            if not add(
+                _docbook_inline(node),
+                body=tag not in _DOCBOOK_HEADINGS,
+            ):
+                return False
+            for child in node:
+                child_tag = _local_tag(child.tag).lower()
+                if (
+                    child_tag in _DOCBOOK_BLOCKS
+                    or child_tag in _DOCBOOK_PRE
+                    or child_tag in ("row", "tr")
+                    or _docbook_has_block(child)
+                ) and not walk(child):
+                    return False
+            return True
+        if not _docbook_has_block(node):
+            return add(_docbook_inline(node), body=True)
+        for child in node:
+            if not walk(child):
+                return False
+        return True
+
+    def meta_lines(node: ElementTree.Element) -> bool:
+        for child in node:
+            tag = _local_tag(child.tag).lower()
+            if tag in ("title", "subtitle"):
+                if not add(_docbook_inline(child), body=False):
+                    return False
+            elif tag == "abstract":
+                for sub in child:
+                    if not walk(sub):
+                        return False
+                if not len(child) and not add(_docbook_inline(child), body=True):
+                    return False
+        return True
+
+    for child in root:
+        if not walk(child):
+            break
+    return lines if has_body else []
+
+
+def _expand_docbook(document: Path) -> list[tuple[str, str]]:
+    """展开 DocBook 文档 → [(text, URL)]。
+
+    与 JATS 同缓存口径（ADR-945）：题名
+    与正文抽成单个纯文本 .txt 进
+    typetype-import-docbook 缓存；坏文
+    件/只有题名没有正文回 []，调用方按
+    空包承接。只读本地文件。
+    """
+    if not document.name.lower().endswith(DOCBOOK_SUFFIXES):
+        return []
+    cache = _zip_cache_dir(document, "typetype-import-docbook")
+    if cache is None:
+        return []
+    cached = _cached_archive_members(cache)
+    if cached is not None:
+        return cached
+    return _finish_text_extract(
+        document, cache, "DocBook 文档", _docbook_lines(document)
+    )
+
+
 def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
     """file: URL 列表 → [(kind, urls)] 分组（文件夹展开）。
 
@@ -24306,6 +24664,16 @@ def classify_import_urls(urls: object) -> list[tuple[str, list[str]]]:
             if not os.path.isabs(path):
                 continue
             for kind, expanded_url in _expand_jats(Path(path)):
+                accept(kind, expanded_url, expanded=True)
+            continue
+        if mode is not None and path.lower().endswith(DOCBOOK_SUFFIXES):
+            # ADR-945：DocBook 文档正文抽
+            # 成单个文本进文本组（占原文在队
+            # 列中的位置）；不存在的无从展
+            # 开、不按后缀照收（同 JATS）。
+            if not os.path.isabs(path):
+                continue
+            for kind, expanded_url in _expand_docbook(Path(path)):
                 accept(kind, expanded_url, expanded=True)
             continue
         if mode is not None and single_compressed_kind(path)[0]:
